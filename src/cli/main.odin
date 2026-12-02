@@ -26,10 +26,17 @@ Usage:
   toolgun project templates [--engine DIR]
   toolgun project new TITLE [--template NAME] [--folder DIR] [--engine DIR]
   toolgun update [--engine DIR] [--all] [--dry-run]
+  toolgun retarget map FILE [--preset NAME] [--target FILE] [--engine DIR] [--json]
+  toolgun retarget clips FILE [--engine DIR]
+  toolgun retarget presets
+  toolgun retarget save-preset FILE NAME [--preset NAME]
 
 PATH is a .sbproj file or a folder in a project; the working directory when left out.
 The s&box install is the folder given with --engine, else the one chosen before,
 else FACEPUNCH_ENGINE, Steam's, a running one, or one found by a search.
+FILE is a rig or clip: FBX, glTF, GLB, BVH or an s&box VMDL. retarget map shows
+which bone plays each humanoid role, the preset used and the body profile, and with
+--target whether the motion fits that model.
 `
 
 main :: proc() {
@@ -57,6 +64,21 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return engine_command(s, args[1:])
 	case "update":
 		return update_command(s, args[1:])
+	case "retarget":
+		if len(args) < 2 {
+			return usage_error("retarget needs a command: map, clips, presets or save-preset")
+		}
+		switch args[1] {
+		case "map":
+			return retarget_map_command(s, args[2:])
+		case "clips":
+			return retarget_clips_command(s, args[2:])
+		case "presets":
+			return retarget_presets_command(s, args[2:])
+		case "save-preset":
+			return retarget_save_preset_command(s, args[2:])
+		}
+		return usage_error(fmt.tprintf("unknown retarget command '%s'", args[1]))
 	case "project":
 		if len(args) < 2 {
 			return usage_error("project needs a command: info, check, list, open, templates or new")
