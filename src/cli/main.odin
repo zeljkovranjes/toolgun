@@ -18,6 +18,7 @@ EXIT_USAGE :: 2
 USAGE :: `toolgun, a toolkit for s&box developers
 
 Usage:
+  toolgun doctor [--engine DIR] [--offline] [--json]
   toolgun engine [--engine DIR]
   toolgun project info [PATH]
   toolgun project check [PATH]
@@ -49,6 +50,8 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 	case "help", "-h", "--help":
 		fmt.print(USAGE)
 		return EXIT_OK
+	case "doctor":
+		return doctor_command(s, args[1:])
 	case "engine":
 		return engine_command(s, args[1:])
 	case "project":
@@ -83,15 +86,16 @@ failure :: proc(message: string) -> int {
 	return EXIT_FAILURE
 }
 
-// A command's arguments: positionals in order and --name value flags.
+// A command's arguments: positionals in order and --name flags.
 Arguments :: struct {
 	positional: [dynamic]string,
 	flags:      map[string]string,
 }
 
 // Splits arguments, accepting the flags in allowed and at most max_positional
-// positionals. Flags take a value, as --name value or --name=value.
-parse_arguments :: proc(args: []string, allowed: []string, max_positional: int) -> (parsed: Arguments, error: string, ok: bool) {
+// positionals. Flags take a value, as --name value or --name=value; switches
+// take none.
+parse_arguments :: proc(args: []string, allowed: []string, max_positional: int, switches: []string = nil) -> (parsed: Arguments, error: string, ok: bool) {
 	parsed.positional.allocator = context.temp_allocator
 	parsed.flags.allocator = context.temp_allocator
 	for i := 0; i < len(args); i += 1 {
@@ -101,14 +105,17 @@ parse_arguments :: proc(args: []string, allowed: []string, max_positional: int) 
 			continue
 		}
 		name, separator, value := strings.partition(arg[2:], "=")
-		is_allowed := false
+		is_switch, is_allowed := false, false
+		for a in switches {
+			is_switch ||= a == name
+		}
 		for a in allowed {
 			is_allowed ||= a == name
 		}
-		if !is_allowed {
+		if !is_switch && !is_allowed {
 			return parsed, fmt.tprintf("unknown option --%s", name), false
 		}
-		if separator == "" {
+		if is_allowed && separator == "" {
 			if i + 1 >= len(args) {
 				return parsed, fmt.tprintf("--%s needs a value", name), false
 			}
