@@ -8,7 +8,7 @@ import "../usecases"
 
 // The step of the retargeter that is built. Everything from a later step is
 // shown, turned off, with the step it comes in.
-RETARGET_STEP :: 0
+RETARGET_STEP :: 1
 
 RETARGET_STEP_NAMES := [7]string {
 	"Bone mapping",
@@ -18,15 +18,6 @@ RETARGET_STEP_NAMES := [7]string {
 	"Contact terms",
 	"Penetration pass",
 	"Patch matching",
-}
-
-// "Comes in step 2: foot contacts" for a feature of a later step, "" for one
-// that is built.
-retarget_step_note :: proc(step: int) -> string {
-	if step <= RETARGET_STEP {
-		return ""
-	}
-	return fmt.tprintf("Comes in step %d: %s", step, strings.to_lower(RETARGET_STEP_NAMES[step], context.temp_allocator))
 }
 
 // A threshold or weight of the retargeter, as the options panel lists it.
@@ -39,18 +30,6 @@ Retarget_Option :: struct {
 
 // Every threshold and weight of the spec, grouped by the step that uses it.
 RETARGET_OPTIONS := [?]Retarget_Option {
-	{1, "Proportions", "Target's own", "Keep the target's limb lengths, or match the source's (the proportion trick)"},
-	{1, "Rest pose alignment", "Auto (T/A)", "Align the rest poses before copying rotations"},
-	{1, "Spine spread", "By length", "Spread spine rotation across differing spine counts"},
-	{1, "Root motion scale", "Leg ratio", "Scale root motion by the leg-length ratio"},
-	{1, "Twist bones", "Regenerate", "Rebuild twist bones on the target"},
-	{1, "Starting pose model", "Off", "A pretrained skeleton-agnostic model gives the starting pose (optional)"},
-	{2, "Toe height", "5% of height", "A toe below this is a contact candidate"},
-	{2, "Toe speed", "15% of height/s", "A toe slower than this is a contact candidate"},
-	{2, "Heel speed", "15% of height/s", "Heel contacts come from displacement only"},
-	{2, "Gap window", "5 frames", "Sliding window that fills short gaps between contacts"},
-	{2, "FABRIK iterations", "10", "Passes that restore bone lengths after pinning"},
-	{2, "FABRIK tolerance", "0.1% of height", "Stop once the chain is this close"},
 	{3, "Spheres", "40 (8 torso, 8 per limb)", "Proxies tied to bones, same layout on both rigs"},
 	{3, "Pair distance", "10% of height", "Sphere pairs closer than this keep their offset"},
 	{3, "Solver iterations", "8", "Bone-length-preserving projection passes"},
@@ -67,11 +46,6 @@ RETARGET_OPTIONS := [?]Retarget_Option {
 	{5, "Stay-close weight", "1.0", "How strongly the pass keeps to its input"},
 	{5, "Smoothing weight", "0.5", "Temporal smoothing of the nudges"},
 	{5, "Sampled vertices", "512", "Vertices tested per frame"},
-	{6, "Patch length", "11 frames", "Sliding patches matched against the examples"},
-	{6, "Mapped weight", "0.85", "Weight of mapped dimensions in the patch distance"},
-	{6, "Unmapped weight", "0.15", "Weight of unmapped dimensions in the patch distance"},
-	{6, "Passes", "3", "Times the matching repeats"},
-	{6, "Noise", "Gaussian, σ 1.0", "Fills unmapped dimensions before the first pass"},
 }
 
 // What an export can do, from humanoid-retargeter's feature list, with the
@@ -92,7 +66,6 @@ RETARGET_EXPORT_FEATURES := [?]Retarget_Feature {
 	{1, "Mirrored variants (_M)", "Also write a left/right-mirrored twin of every clip"},
 	{1, "Additive variants", "Also write <clip>_delta against a chosen frame"},
 	{1, "Trim", "Cut a frame range out or keep only it, with undo, redo and restore, from Trim… under the preview; travel stays continuous across cuts"},
-	{2, "Footstep events", "AE_FOOTSTEP events from detected foot plants"},
 }
 
 // A verdict as a heading: "Compatible with losses".
@@ -238,7 +211,17 @@ chain_span :: proc(skeleton: domain.Skeleton, chain: domain.Chain) -> string {
 
 // ---- retargeting options as words ---------------------------------------------
 
-// The pipeline's passes as the CLI and the Options tab name them.
+// The pipeline's passes as the Options tab lists them.
+RETARGET_PASS_LABELS := [domain.Retarget_Pass]string {
+	.Baseline      = "1 · Baseline",
+	.Foot_Contacts = "2 · Foot contacts",
+	.Contacts      = "3-4 · Sphere proxies and contact terms",
+	.Patch_Match   = "6 · Patch matching, when the bodies differ",
+	.Penetration   = "5 · Penetration pass",
+	.Final_Check   = "Final check (zero penetration)",
+}
+
+// The pipeline's passes as the CLI names them.
 RETARGET_PASS_NAMES := [domain.Retarget_Pass]string {
 	.Baseline      = "baseline",
 	.Foot_Contacts = "contacts",

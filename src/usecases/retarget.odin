@@ -241,10 +241,12 @@ retarget_load_clip :: proc(s: Services, source: Retarget_Source, index: int, all
 	if error != "" {
 		return {}, error
 	}
-	if clip.name == "" && index < len(source.clips) {
-		clip.name = source.clips[index].name
-	}
-	return fit_clip(clip, own, source.skeleton, from), ""
+	// Readers may name the clip from their scratch memory: the name is kept
+	// with the clip.
+	name := clip.name != "" ? clip.name : source.clips[index].name
+	fitted := fit_clip(clip, own, source.skeleton, from)
+	fitted.name = strings.clone(name)
+	return fitted, ""
 }
 
 // A clip on another skeleton carried onto this one by bone name, scaled and

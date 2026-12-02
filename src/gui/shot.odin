@@ -8,10 +8,11 @@ import "core:strings"
 import sdl "vendor:sdl3"
 
 import "../domain"
+import "../presenters"
 
 // toolgun-gui --screenshot FILE.bmp|FILE.png [--screen NAME] [--folder DIR]
 // [--project PATH] [--window main|retarget] [--source PATH] [--target PATH]
-// [--output VMDL] [--side source|target] [--clip NAME] [--time SECONDS] [--focus BONE] [--zoom N]
+// [--output VMDL] [--side source|target] [--clip NAME] [--time SECONDS] [--focus BONE] [--zoom N] [--passes LIST]
 // [--input STEPS] [--scale N] [--theme dark|light] [--size WxH] [--setup-os OS] draws a screen,
 // gives it the input, waits for its jobs, saves the frame and exits: how a
 // screen is checked at each scale and theme without anyone at the window.
@@ -37,6 +38,8 @@ Shot :: struct {
 	time:   f32,
 	focus:  string,
 	zoom:   f32,
+	// The retargeting passes the preview runs (the CLI's names), when given.
+	passes: Maybe(bit_set[domain.Retarget_Pass]),
 	scale:  f32,
 	theme:  Maybe(Palette),
 	width:  i32,
@@ -98,6 +101,10 @@ shot_parse :: proc(args: []string) {
 			shot.focus = value
 		case "--zoom":
 			shot.zoom, _ = strconv.parse_f32(value)
+		case "--passes":
+			if passes, bad := presenters.names_to_set(value, presenters.RETARGET_PASS_NAMES); bad == "" {
+				shot.passes = passes
+			}
 		case "--folder":
 			shot.folder = value
 		case "--setup-os":
@@ -140,6 +147,9 @@ shot_start :: proc() {
 		app.retarget.camera.focus = shot.focus
 		if shot.zoom > 0 {
 			app.retarget.camera.zoom = shot.zoom
+		}
+		if passes, ok := shot.passes.?; ok {
+			app.retarget.options.passes = passes
 		}
 	}
 	if shot.source != "" {

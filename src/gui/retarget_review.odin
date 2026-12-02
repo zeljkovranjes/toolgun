@@ -2,6 +2,7 @@ package main
 
 import "core:fmt"
 import "core:path/filepath"
+import "core:strconv"
 import "core:strings"
 
 import sdl "vendor:sdl3"
@@ -12,8 +13,8 @@ import "../usecases"
 import clay "../vendor/clay"
 
 // The retargeter's review tabs: the mapping of each rig's bones to roles, the
-// body profile that follows from it, and the options and export features of
-// the steps to come.
+// body profile that follows from it, the pipeline's options (step 1's live)
+// and the export features to come.
 
 @(private = "file")
 side_switch :: proc(id: string) {
@@ -457,34 +458,75 @@ body_tab :: proc() {
 	muted("Steps 0 to 5 need the same limb slots on both rigs; step 6 (patch matching) takes any.", SIZE_SMALL)
 }
 
-// A step's heading in the options and export tabs, with when it comes.
+// A step's heading in the options and export tabs, with a note when its pass
+// is not built yet.
 @(private = "file")
-step_heading :: proc(step: int) {
+step_heading :: proc(step: int, built: bool) {
 	t := ui.theme
 	if row(SPACE_2) {
 		label(fmt.tprintf("Step %d · %s", step, presenters.RETARGET_STEP_NAMES[step]), t.text, font = .Semibold, wrap = .None)
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		if step > presenters.RETARGET_STEP {
+		if !built {
 			label(fmt.tprintf("Comes in step %d", step), t.text_muted, SIZE_SMALL, wrap = .None)
 		}
 	}
 }
 
+// The pass a step runs.
+@(private = "file")
+STEP_PASSES := [7]domain.Retarget_Pass{.Baseline, .Baseline, .Foot_Contacts, .Contacts, .Contacts, .Penetration, .Patch_Match}
+
+@(private = "file")
+step_built :: proc(step: int) -> bool {
+	return domain.RETARGET_PASSES[STEP_PASSES[step]] != nil
+}
+
 options_tab :: proc() {
 	t := ui.theme
-	muted("Every threshold and weight of the retargeter, by the step that uses it. Each turns on when its step lands.", SIZE_SMALL)
+	s := &app.retarget
+	muted("Every threshold and weight of the retargeter, by the step that uses it. Changes show in the Target preview and go into Convert.", SIZE_SMALL)
+	divider()
+	if column(SPACE_2) {
+		label("Steps to run", t.text, font = .Semibold, wrap = .None)
+		muted("1 · Baseline always runs; the rest correct what it makes.", SIZE_SMALL)
+		for pass in domain.Retarget_Pass {
+			if pass == .Baseline {
+				continue
+			}
+			built := domain.RETARGET_PASSES[pass] != nil
+			on := pass in s.options.passes && built
+			if row() {
+				if checkbox("retarget-pass", &on, enabled = built, index = u32(pass)) {
+					if on {
+						s.options.passes += {pass}
+					} else {
+						s.options.passes -= {pass}
+					}
+					options_changed()
+				}
+				label(presenters.RETARGET_PASS_LABELS[pass], built ? t.text : t.disabled, SIZE_SMALL, wrap = .None)
+			}
+		}
+	}
 	for step in 1 ..< len(presenters.RETARGET_STEP_NAMES) {
 		divider()
 		if column(SPACE_2) {
-			step_heading(step)
+			step_heading(step, step_built(step))
+			if step == 1 {
+				baseline_options()
+			}
+			if step == 2 {
+				foot_contact_options()
+			}
+			if step == 6 {
+				patch_options()
+			}
 			for option in presenters.RETARGET_OPTIONS {
 				if option.step != step {
 					continue
 				}
-				if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2), childAlignment = {y = .Center}}}) {
-					if clay.UI()({layout = {sizing = {fixed(150), fit()}}}) {
-						label(option.label, t.disabled, SIZE_SMALL, wrap = .None)
-					}
+				if row() {
+					option_label(option.label, false)
 					if clay.UI()({
 						layout = {sizing = {grow(), fixed(24)}, padding = pad(SPACE_2, 0), childAlignment = {y = .Center}},
 						backgroundColor = t.surface,
@@ -494,11 +536,267 @@ options_tab :: proc() {
 						label(option.value, t.disabled, SIZE_SMALL, wrap = .None)
 					}
 				}
-				if option.help != "" {
-					if clay.UI()({layout = {sizing = {grow(), fit()}, padding = {left = pxu(158)}}}) {
-						label(option.help, t.text_muted, SIZE_SMALL)
+				option_help(option.help)
+			}
+		}
+	}
+}
+
+// Step 1's options, live: each change remakes the Target preview.
+@(private = "file")
+baseline_options :: proc() {
+	t := ui.theme
+	s := &app.retarget
+	b := &s.options.baseline
+
+	if row() {
+		option_label("Reference pose", true)
+		pose := int(b.reference)
+		if segmented("retarget-reference", {"Auto", "T", "A", "Own rests"}, &pose) {
+			b.reference = domain.Reference_Pose(pose)
+			options_changed()
+		}
+	}
+	option_help("Both rests are turned to this pose through the mapping before rotations are copied; Auto takes the target's own T or A.")
+	if row() {
+		option_label("A pose angle", true)
+		number_field(.A_Pose_Angle, &b.a_pose_angle, 0, 90)
+	}
+	option_help("Degrees the arms hang below the horizontal in the A reference.")
+
+	// Two to a row, so the column keeps its width.
+	for first in ([2]domain.Natural_Part{.Shoulders, .Head}) {
+		if row() {
+			option_label(first == .Shoulders ? "Natural parts" : "", true)
+			for part in ([2]domain.Natural_Part{first, domain.Natural_Part(int(first) + 1)}) {
+				on := part in b.natural
+				if checkbox("retarget-natural", &on, index = u32(part)) {
+					if on {
+						b.natural += {part}
+					} else {
+						b.natural -= {part}
 					}
+					options_changed()
 				}
+				if clay.UI()({layout = {sizing = {fixed(80), fit()}}}) {
+					label(presenters.sentence(presenters.NATURAL_NAMES[part]), t.text, SIZE_SMALL, wrap = .None)
+				}
+			}
+		}
+	}
+	option_help("The proportion trick: ticked parts keep the target's own posture and move as much as the source's do; unticked ones point where the source's point.")
+
+	if row() {
+		option_label("Spine spread", true)
+		label("By chain length", t.text_muted, SIZE_SMALL, wrap = .None)
+	}
+	option_help("The source spine's bend is spread over the target's spine bones by where each ends along the chain.")
+
+	if row() {
+		option_label("Twist bones", true)
+		mode := int(b.twist)
+		if segmented("retarget-twist", {"Where missing", "Always", "Follow"}, &mode) {
+			b.twist = domain.Twist_Mode(mode)
+			options_changed()
+		}
+	}
+	option_help("Regenerated from the limb's twist, spread by where each sits along it: where the source has no bone of that name, always, or never (they follow their parent).")
+	if row() {
+		option_label("Twist amount", true)
+		number_field(.Twist_Amount, &b.twist_amount, 0, 2)
+	}
+	option_help("Share of the limb's twist its twist bones take.")
+
+	if row() {
+		option_label("Root motion scale", true)
+		number_field(.Root_Scale, &b.root_scale, 0, 1000)
+	}
+	option_help("0 scales the root's motion by the ratio of hip heights.")
+	if row() {
+		option_label("In place", true)
+		if checkbox("retarget-in-place", &b.in_place) {
+			options_changed()
+		}
+		label("Drop the root's motion along the ground", t.text, SIZE_SMALL)
+	}
+	if row() {
+		option_label("Same-named bones", true)
+		if checkbox("retarget-by-name", &b.carry_by_name) {
+			options_changed()
+		}
+		label("Bones no role maps follow the source's bone of their name", t.text, SIZE_SMALL)
+	}
+	if row() {
+		option_label("Bone offsets", true)
+		if checkbox("retarget-offsets", &b.carry_offsets) {
+			options_changed()
+		}
+		label("Keep how far the source's bones move from their rest offsets", t.text, SIZE_SMALL)
+	}
+	if row() {
+		option_label("Shortest bone", true)
+		number_field(.Min_Bone, &b.min_bone, 0, 0.5)
+	}
+	option_help("A bone shorter than this share of the body's height is not aligned.")
+	if row() {
+		option_label("Starting pose model", false)
+		label("None installed", t.disabled, SIZE_SMALL, wrap = .None)
+	}
+	option_help("A pretrained skeleton-agnostic model can give the starting pose in place of the baseline (optional).")
+}
+
+// Step 2's options, live: each change remakes the Target preview.
+@(private = "file")
+foot_contact_options :: proc() {
+	t := ui.theme
+	c := &app.retarget.options.contacts
+
+	if row() {
+		option_label("Toe height", true)
+		number_field(.Toe_Height, &c.toe_height_scale, 0, 10)
+	}
+	option_help("Multiplies each leg's contact height (5% of the body's height by default): a toe lower than this above the ground can be planted.")
+	if row() {
+		option_label("Toe speed", true)
+		number_field(.Toe_Speed, &c.toe_speed_scale, 0, 10)
+	}
+	option_help("Multiplies each leg's contact speed (15% of the body's height per second by default): a toe slower than this can be planted.")
+	if row() {
+		option_label("Heel speed", true)
+		number_field(.Heel_Speed, &c.heel_speed, 0, 10)
+	}
+	option_help("Share of the body's height per second under which a heel is planted, whatever its height.")
+	if row() {
+		option_label("Toe joint", true)
+		number_field(.Toe_Joint, &c.toe_joint, 0, 1)
+	}
+	option_help("A contact bone whose joint is this share of the height above the ground at rest is a toe; a higher one (a paw, a hoof) is planted at its tip.")
+	if row() {
+		option_label("Own ground", true)
+		number_field(.Own_Ground, &c.own_ground, 0, 1)
+	}
+	option_help("A foot's ground is its own lowest point when that is within this share of the height of the lowest foot's.")
+	if row() {
+		option_label("Gap window", true)
+		number_field(.Fill_Gap, &c.fill_gap, 0, 2)
+	}
+	option_help("Seconds: gaps this short between contacts are filled.")
+	if row() {
+		option_label("Shortest contact", true)
+		number_field(.Min_Contact, &c.min_contact, 0, 2)
+	}
+	option_help("Seconds: contacts shorter than this are dropped.")
+	if row() {
+		option_label("Blend", true)
+		number_field(.Contact_Blend, &c.blend, 0, 2)
+	}
+	option_help("Seconds over which a pin eases in before and out after each contact.")
+
+	if row() {
+		option_label("Plant", true)
+		if checkbox("retarget-plant", &c.plant) {
+			options_changed()
+		}
+		label("Set planted feet on the ground at their rest height", t.text, SIZE_SMALL)
+	}
+	if row() {
+		option_label("Above ground", true)
+		if checkbox("retarget-keep-above", &c.keep_above) {
+			options_changed()
+		}
+		label("No heel or toe below the ground on any frame", t.text, SIZE_SMALL)
+	}
+	if row() {
+		option_label("Move hips", true)
+		if checkbox("retarget-lower-hips", &c.lower_hips) {
+			options_changed()
+		}
+		label("Drop or shift the hips when a leg cannot reach its pin", t.text, SIZE_SMALL)
+	}
+	if row() {
+		option_label("Leg reach", true)
+		number_field(.Max_Reach, &c.max_reach, 0.5, 1)
+	}
+	option_help("How far a leg may stretch, as a share of its length.")
+
+	if row() {
+		option_label("Treadmill speed", true)
+		number_field(.Treadmill, &c.treadmill, 0, 10)
+	}
+	option_help("An in-place walk is found when the feet share a ground speed faster than this share of the height per second.")
+	if row() {
+		option_label("Treadmill votes", true)
+		number_field(.Treadmill_Votes, &c.treadmill_votes, 1, 10)
+	}
+	option_help("...and that speed holds this many times more of the low toes than still ground does.")
+	if row() {
+		option_label("Treadmill slack", true)
+		number_field(.Treadmill_Speed, &c.treadmill_speed, 1, 10)
+	}
+	option_help("The speed limits are multiplied by this on moving ground, where hand-keyed feet slide.")
+
+	if row() {
+		option_label("Leg solver", true)
+		solver := int(c.solver)
+		if segmented("retarget-leg-solver", {"PBIK", "FABRIK"}, &solver) {
+			c.solver = domain.Leg_Solver(solver)
+			options_changed()
+		}
+	}
+	option_help("PBIK is Unreal's full-body IK on the legs; FABRIK moves each leg alone. Both keep bone lengths.")
+	if row() {
+		option_label("IK iterations", true)
+		iterations := f32(c.pbik_iterations)
+		number_field(.Pbik_Iterations, &iterations, 1, 200)
+		c.pbik_iterations = int(iterations)
+	}
+	if row() {
+		option_label("FABRIK iterations", true)
+		iterations := f32(c.iterations)
+		number_field(.Fabrik_Iterations, &iterations, 0, 500)
+		c.iterations = int(iterations)
+	}
+	option_help("Also the passes that land the full-body IK exactly on its pins.")
+	if row() {
+		option_label("FABRIK tolerance", true)
+		number_field(.Fabrik_Tolerance, &c.tolerance, 0, 0.01)
+	}
+	option_help("Close enough to a pin, as a share of the height.")
+}
+
+@(private = "file")
+option_label :: proc(text: string, enabled: bool) {
+	t := ui.theme
+	if clay.UI()({layout = {sizing = {fixed(150), fit()}}}) {
+		label(text, enabled ? t.text : t.disabled, SIZE_SMALL, wrap = .None)
+	}
+}
+
+@(private = "file")
+option_help :: proc(help: string) {
+	t := ui.theme
+	if help == "" {
+		return
+	}
+	if clay.UI()({layout = {sizing = {grow(), fit()}, padding = {left = pxu(158)}}}) {
+		label(help, t.text_muted, SIZE_SMALL)
+	}
+}
+
+// A number field bound to an option: a valid number in [low, high] is taken
+// as it is typed.
+@(private = "file")
+number_field :: proc(which: Number_Option, value: ^f32, low, high: f32) {
+	s := &app.retarget
+	f := &s.option_fields[which]
+	parsed, ok := strconv.parse_f32(strings.trim_space(field_text(f)))
+	valid := ok && parsed >= low && parsed <= high
+	if clay.UI()({layout = {sizing = {fixed(120), fit()}}}) {
+		if field(fmt.tprintf("retarget-option-%d", int(which)), f, "", invalid = !valid) {
+			parsed, ok = strconv.parse_f32(strings.trim_space(field_text(f)))
+			if ok && parsed >= low && parsed <= high && parsed != value^ {
+				value^ = parsed
+				options_changed()
 			}
 		}
 	}
@@ -516,7 +814,7 @@ export_tab :: proc() {
 			continue
 		}
 		divider()
-		step_heading(step)
+		step_heading(step, false)
 		for feature, i in presenters.RETARGET_EXPORT_FEATURES {
 			if feature.step != step {
 				continue

@@ -472,10 +472,11 @@ view_pose :: proc(rig: ^Retarget_Rig) {
 	}
 	duration := clip_duration(clip)
 	rig.time = duration > 0 ? math.mod(rig.time, duration) : 0
-	if view.posed && view.pose_clip == rig.clip_job && view.pose_trims == trims && view.pose_time == rig.time {
+	made_by := clip_job_of(rig)
+	if view.posed && view.pose_clip == made_by && view.pose_trims == trims && view.pose_time == rig.time {
 		return
 	}
-	view.posed, view.pose_clip, view.pose_trims, view.pose_time = true, rig.clip_job, trims, rig.time
+	view.posed, view.pose_clip, view.pose_trims, view.pose_time = true, made_by, trims, rig.time
 	view.pose_version += 1
 	domain.clip_pose(clip^, rig.time, view.local)
 	pose_world(view, bones)
@@ -542,6 +543,10 @@ Trimmed_Clip :: struct {
 trimmed: Trimmed_Clip
 
 shown_clip :: proc(rig: ^Retarget_Rig) -> (clip: ^domain.Clip, trims: int) {
+	// The target plays the source's clip retargeted onto it.
+	if rig == &app.retarget.rigs[.Target] {
+		return preview_clip(), 0
+	}
 	clip = rig_clip(rig)
 	if clip == nil || rig != &app.retarget.rigs[.Source] {
 		return clip, 0
@@ -570,6 +575,12 @@ shown_clip :: proc(rig: ^Retarget_Rig) -> (clip: ^domain.Clip, trims: int) {
 		t.version += 1
 	}
 	return &t.clip, t.version
+}
+
+// The job whose clip a rig shows: the retargeted preview's for the target.
+@(private = "file")
+clip_job_of :: proc(rig: ^Retarget_Rig) -> ^Job {
+	return rig == &app.retarget.rigs[.Target] ? app.retarget.preview_shown : rig.clip_job
 }
 
 clip_duration :: proc(clip: ^domain.Clip) -> f32 {
@@ -807,9 +818,7 @@ timeline :: proc(rig: ^Retarget_Rig) {
 	s := &app.retarget
 	t := ui.theme
 	if s.side == .Target {
-		if row() {
-			muted("The target shows its rest pose. Retargeted motion plays here from step 1.", SIZE_SMALL)
-		}
+		target_timeline(rig)
 		return
 	}
 	source := rig_source(rig)
@@ -1255,4 +1264,46 @@ srgb_to_linear :: proc(c: f32) -> f32 {
 linear_to_srgb :: proc(value: f32) -> f32 {
 	c := clamp(value, 0, 1)
 	return c <= 0.0031308 ? c * 12.92 : 1.055 * math.pow(c, 1 / 2.4) - 0.055
+}
+
+// The target's timeline: the source's previewed clip retargeted onto it, with
+// how the passes went; its rest pose until one is made.
+@(private = "file")
+target_timeline :: proc(rig: ^Retarget_Rig) {
+	s := &app.retarget
+	t := ui.theme
+	clip := preview_clip()
+	if clip == nil {
+		if row() {
+			switch {
+			case s.preview != nil && !job_done(s.preview):
+				muted("Retargeting the source's clip…", SIZE_SMALL)
+			case s.preview != nil && !s.preview.ok:
+				muted(s.preview.error, SIZE_SMALL)
+			case:
+				muted("The target shows its rest pose until the source has a clip to retarget.", SIZE_SMALL)
+			}
+		}
+		return
+	}
+	if row() {
+		if button("retarget-target-play", rig.playing ? "Pause" : "Play") {
+			rig.playing = !rig.playing
+		}
+		duration := clip_duration(clip)
+		fraction := duration > 0 ? clamp(rig.time / duration, 0, 1) : 0
+		if f, scrubbed, _ := scrubber("retarget-target-scrub", fraction, {1, 0}); scrubbed {
+			rig.time = f * duration
+			rig.playing = false
+		}
+		frame := clip.fps > 0 ? min(int(rig.time * clip.fps), clip.frames - 1) : 0
+		label(fmt.tprintf("%d / %d", frame + 1, clip.frames), t.text_muted, SIZE_SMALL, .Mono, .None)
+	}
+	if row() {
+		p := s.preview_shown
+		label(p.title, t.text, SIZE_SMALL, .Mono, .None)
+		report := &p.retarget_report
+		step := .Patch_Match in report.passes_run ? presenters.patch_text(report.patch_match) : presenters.baseline_text(report.baseline)
+		muted(fmt.tprintf("retargeted in %.1f ms; %s", p.map_ms, step), SIZE_SMALL)
+	}
 }

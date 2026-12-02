@@ -15,9 +15,10 @@ import "../usecases"
 import clay "../vendor/clay"
 
 // The retargeter's window: a source rig or clip, the s&box armature it goes
-// onto, the bone mapping of both for review, a preview, and the options of the
-// steps to come. Step 0 (mapping) works; later steps are laid out, turned off,
-// with the step they come in.
+// onto, the bone mapping of both for review, a preview of the source and of
+// its motion retargeted onto the target, the pipeline's options, and Convert,
+// which writes the picked clips retargeted. Options of steps not built yet are
+// laid out, turned off, with the step they come in.
 Retarget_Side :: enum {
 	Source,
 	Target,
@@ -53,6 +54,8 @@ Retarget_Rig :: struct {
 	profile:  domain.Body_Profile,
 	role_of:  []int,
 	profile_ms: f64,
+	// Counts the mapping's changes, for the retargeted preview to follow.
+	version:  int,
 	// Clips picked for retargeting, the filter over a long list, the one
 	// previewed and its frames.
 	picked:   [dynamic]bool,
@@ -106,6 +109,52 @@ Retarget_State :: struct {
 	camera:       Camera,
 	started:      bool,
 	last_tick:    u64,
+	// The pipeline's options as the Options tab sets them, and a count of
+	// their changes; the text of its number fields.
+	options:      domain.Retarget_Options,
+	options_version: int,
+	option_fields: [Number_Option]Field,
+	// The previewed clip being retargeted onto the target, the last one done
+	// (which the Target view plays), and what the running one was made from.
+	preview:      ^Job,
+	preview_shown: ^Job,
+	preview_key:  Preview_Key,
+}
+
+// What a retargeted preview is made from: when any of it changes, it is
+// made again.
+Preview_Key :: struct {
+	clip:     ^Job,
+	from:     ^Job,
+	onto:     ^Job,
+	presets:  ^Job,
+	from_version: int,
+	onto_version: int,
+	options:  int,
+	edits:    u64,
+}
+
+// The Options tab's number fields.
+Number_Option :: enum {
+	A_Pose_Angle,
+	Twist_Amount,
+	Root_Scale,
+	Min_Bone,
+	Toe_Height,
+	Toe_Speed,
+	Heel_Speed,
+	Toe_Joint,
+	Own_Ground,
+	Fill_Gap,
+	Min_Contact,
+	Contact_Blend,
+	Max_Reach,
+	Treadmill,
+	Treadmill_Votes,
+	Treadmill_Speed,
+	Pbik_Iterations,
+	Fabrik_Iterations,
+	Fabrik_Tolerance,
 }
 
 // A clip's trims and cuts in the order made, and those undone.
@@ -130,6 +179,8 @@ retarget_open_window :: proc() {
 		s.camera = CAMERA_DEFAULT
 		field_set(&s.output_name, "retargeted_animations")
 		field_set(&s.output_folder, "animations/retargeted")
+		s.options = domain.DEFAULT_RETARGET_OPTIONS
+		options_fields_reset()
 		s.presets = job_go(job_new(.Retarget_Presets))
 	}
 	retarget_targets_start()
@@ -155,7 +206,7 @@ retarget_busy :: proc() -> bool {
 		busy ||= rig.loading != nil && !job_done(rig.loading)
 		busy ||= rig.clip_job != nil && !job_done(rig.clip_job)
 	}
-	for job in ([?]^Job{s.presets, s.targets, s.output, s.saving, s.writing}) {
+	for job in ([?]^Job{s.presets, s.targets, s.output, s.saving, s.writing, s.preview}) {
 		busy ||= job != nil && !job_done(job)
 	}
 	return busy
@@ -254,11 +305,38 @@ retarget_job_run :: proc(job: ^Job, s: usecases.Services) {
 	case .Retarget_Save_Preset:
 		job.error = usecases.retarget_save_preset(s, job.title, job.skeleton, job.mapping)
 		job.ok = job.error == ""
-	case .Retarget_Export, .Retarget_Append:
+	case .Retarget_Preview:
+		from := usecases.retarget_rig_mapped(job.from_rig.source, job.from_rig.mapping, job.from_rig.preset, job.presets)
+		onto := usecases.retarget_rig_mapped(job.onto_rig.source, job.onto_rig.mapping, job.onto_rig.preset, job.presets)
+		clip := job.clip
+		for range in job.edits {
+			if trimmed, ok := domain.trim_clip(clip, range); ok {
+				clip = trimmed
+			}
+		}
+		options := job.retarget_options
+		compat := usecases.retarget_compatibility(from.profile, onto.profile, from.mapping, onto.mapping)
+		if job.error = usecases.retarget_plan_passes(compat, &options); job.error != "" {
+			return
+		}
+		if options.patch {
+			if job.error = usecases.retarget_patch_prepare(s, &onto, from.source.skeleton, job.patch_examples, nil, &options); job.error != "" {
+				return
+			}
+		}
+		start := time.tick_now()
+		job.clip, job.retarget_report = usecases.retarget_clip(from, onto, clip, options)
+		job.map_ms = time.duration_milliseconds(time.tick_since(start))
+		job.ok = true
+	case .Retarget_Export, .Retarget_Append, .Retarget_Convert:
 		engine := job.engine.? or_else {}
-		if job.kind == .Retarget_Export {
+		#partial switch job.kind {
+		case .Retarget_Export:
 			job.written, job.error = usecases.retarget_export(s, job.path, job.folder, job.export_options, engine.path)
-		} else {
+		case .Retarget_Convert:
+			job.converted, job.error = usecases.retarget_convert(s, job.convert_request, engine.path)
+			job.written = job.converted.written
+		case:
 			job.written, job.error = usecases.retarget_append(s, job.folder, job.append_request, engine.path)
 		}
 		job.ok = job.error == ""
@@ -327,10 +405,77 @@ retarget_poll :: proc() {
 	// A model clips were added to is read again for its clip list.
 	if s.writing != nil && job_done(s.writing) && s.writing != s.written_seen {
 		s.written_seen = s.writing
-		if s.writing.ok && s.writing.kind == .Retarget_Append && s.output_path != "" {
+		if s.writing.ok && (s.writing.kind == .Retarget_Append || s.writing.kind == .Retarget_Convert && s.output_mode == .Existing) && s.output_path != "" {
 			retarget_output_open(s.output_path)
 		}
 	}
+	preview_update()
+}
+
+// Retargets the previewed clip onto the target whenever the clip, a rig, its
+// mapping, the trims or the options change; the Target view plays the last
+// one made, starting where the source's is.
+@(private = "file")
+preview_update :: proc() {
+	s := &app.retarget
+	if s.preview != nil && job_done(s.preview) {
+		if s.preview.ok {
+			job_drop(&s.preview_shown)
+			s.preview_shown = s.preview
+			s.preview = nil
+			onto := &s.rigs[.Target]
+			onto.time, onto.playing = s.rigs[.Source].time, s.rigs[.Source].playing
+		}
+	}
+	from, onto := &s.rigs[.Source], &s.rigs[.Target]
+	clip := from.clip_job
+	compat, judged := s.compat.?
+	if from.shown == nil || onto.shown == nil || clip == nil || !job_done(clip) || !clip.ok || s.presets == nil || !job_done(s.presets) || !judged {
+		return
+	}
+	if compat.verdict == .Incompatible && domain.RETARGET_PASSES[.Patch_Match] == nil {
+		return
+	}
+	edits := clip_edits(from.clip)
+	key := Preview_Key{clip, from.shown, onto.shown, s.presets, from.version, onto.version, s.options_version, edits_hash(edits)}
+	if key == s.preview_key {
+		return
+	}
+	s.preview_key = key
+	job_drop(&s.preview)
+	job := job_new(.Retarget_Preview)
+	job.from_rig = {source = from.shown.source, mapping = from.mapping, preset = job_text(job, from.preset)}
+	job.onto_rig = {source = onto.shown.source, mapping = onto.mapping, preset = job_text(job, onto.preset)}
+	job.presets = s.presets.presets
+	job.clip = clip.clip
+	job.title = job_text(job, from.shown.source.clips[from.clip].name)
+	if edits != nil && len(edits.done) > 0 {
+		job.edits = make([]domain.Frame_Range, len(edits.done), job_allocator(job))
+		copy(job.edits, edits.done[:])
+	}
+	job.retarget_options = s.options
+	job.patch_examples = patch_example_specs(job)
+	s.preview = job_go_reading(job, from.shown, onto.shown, clip, s.presets)
+}
+
+@(private = "file")
+edits_hash :: proc(edits: ^Clip_Edits) -> (h: u64) {
+	if edits == nil {
+		return
+	}
+	h = 1469598103934665603
+	for e in edits.done {
+		h = (h ~ u64(e.first)) * 1099511628211
+		h = (h ~ u64(e.last)) * 1099511628211
+		h = (h ~ u64(e.cut)) * 1099511628211
+	}
+	return
+}
+
+// The retargeted preview the Target view plays, or nil.
+preview_clip :: proc() -> ^domain.Clip {
+	p := app.retarget.preview_shown
+	return p != nil && p.ok ? &p.clip : nil
 }
 
 // Shows a file that was read: the old one goes, with its clip and textures.
@@ -406,6 +551,7 @@ rig_derive :: proc(rig: ^Retarget_Rig) {
 		}
 	}
 	view_frame(&rig.view, source, rig.profile)
+	rig.version += 1
 	retarget_compat_update()
 }
 
@@ -527,8 +673,13 @@ retarget_header :: proc() {
 			verdict_chip(compat.verdict)
 		}
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		muted(presenters.retarget_step_note(1), SIZE_SMALL)
-		_ = button("retarget-convert", "Convert", .Primary, enabled = false)
+		problem := convert_problem()
+		if problem != "" {
+			muted(problem, SIZE_SMALL)
+		}
+		if button("retarget-convert", "Convert", .Primary, enabled = problem == "") {
+			convert_start()
+		}
 	}
 	if compat, ok := s.compat.?; ok && (compat.verdict != .Compatible || len(compat.reasons) > 0) {
 		if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_4, SPACE_2)}}) {
@@ -878,10 +1029,10 @@ segmented :: proc(id: string, choices: []string, selected: ^int, enabled := true
 	return
 }
 
-// Where the clips go: a new VMDL of the source (its mesh, materials,
-// textures, skeleton and the picked clips), or the picked clips added to one
-// that exists, never overwriting what is in it. Step 0 writes the source as
-// it is; retargeting comes with step 1.
+// Where the clips go: a new VMDL (Export writes the source as it is, with its
+// mesh, materials, textures, skeleton and the picked clips; Convert writes the
+// target's model with the picked clips retargeted onto it), or the picked
+// clips added to one that exists, never overwriting what is in it.
 @(private = "file")
 output_panel :: proc() {
 	s := &app.retarget
@@ -951,7 +1102,6 @@ output_panel :: proc() {
 			trim_panel(rig, source)
 		}
 		output_result()
-		muted(presenters.retarget_step_note(1), SIZE_SMALL)
 	}
 }
 
@@ -1047,6 +1197,9 @@ output_result :: proc() {
 			if column(SPACE_1) {
 				body(fmt.tprintf("Wrote %s (%s).", w.vmdl, presenters.plural(len(w.files), "file", "files")))
 				label(fmt_tprint("Read back: ", presenters.check_text(s.writing.check)), t.text_muted, SIZE_SMALL)
+				for c in s.writing.converted.converted {
+					label(fmt_tprint("Retargeted ", presenters.converted_text(c)), t.text_muted, SIZE_SMALL)
+				}
 				for note in w.notes {
 					label(note, t.text_muted, SIZE_SMALL)
 				}
@@ -1216,4 +1369,118 @@ tab_button :: proc(tab: Retarget_Tab, current: bool) {
 	if clay.UI(id)({layout = {sizing = {fit(), fit()}, padding = {0, 0, 0, pxu(SPACE_2)}}, border = edge}) {
 		label(TAB_NAMES[tab], current ? t.text : t.text_muted, font = current ? .Semibold : .Regular, wrap = .None)
 	}
+}
+
+// Why Convert cannot run yet ("" when it can): it writes the picked clips,
+// retargeted onto the target, where the Output panel says.
+@(private = "file")
+convert_problem :: proc() -> string {
+	s := &app.retarget
+	from, onto := &s.rigs[.Source], &s.rigs[.Target]
+	source := rig_source(from)
+	switch {
+	case source == nil:
+		return "Open a source."
+	case rig_source(onto) == nil:
+		return "Choose a target."
+	case len(source.clips) == 0:
+		return "The source has no clips."
+	case len(picked_clips()) == 0:
+		return "Pick the clips to convert."
+	case s.writing != nil && !job_done(s.writing):
+		return "Writing…"
+	}
+	if compat, ok := s.compat.?; ok && compat.verdict == .Incompatible && domain.RETARGET_PASSES[.Patch_Match] == nil {
+		return "The bodies differ: comes in step 6."
+	}
+	switch s.output_mode {
+	case .New_File:
+		if _, problem := output_vmdl_path(); problem != "" {
+			return problem
+		}
+	case .Existing:
+		if s.output == nil || !job_done(s.output) || !s.output.ok {
+			return "Choose the VMDL to add to."
+		}
+	}
+	return ""
+}
+
+// Writes the picked clips retargeted onto the target, with the mappings as
+// reviewed and the Options tab's options: a new VMDL of the target, or added
+// to the chosen one.
+@(private = "file")
+convert_start :: proc() {
+	s := &app.retarget
+	from, onto := &s.rigs[.Source], &s.rigs[.Target]
+	source := rig_source(from)
+	if source == nil || onto.shown == nil {
+		return
+	}
+	job_drop(&s.writing)
+	job := job_new(.Retarget_Convert)
+	allocator := job_allocator(job)
+	retarget_job_engine(job)
+	picked := picked_clips()
+	clips := make([]usecases.Append_Clip, len(picked), allocator)
+	for i, k in picked {
+		clips[k].clip = job_text(job, source.clips[i].name)
+		if edits := clip_edits(i); edits != nil {
+			clips[k].trims = make([]domain.Frame_Range, len(edits.done), allocator)
+			copy(clips[k].trims, edits.done[:])
+		}
+	}
+	request := usecases.Convert_Request {
+		source         = job_text(job, source.path),
+		clips          = clips,
+		target         = job_text(job, onto.path),
+		source_preset  = job_text(job, from.preset),
+		target_preset  = job_text(job, onto.preset),
+		source_mapping = from.mapping,
+		target_mapping = onto.mapping,
+		options        = s.options,
+		examples       = patch_example_specs(job),
+	}
+	switch s.output_mode {
+	case .New_File:
+		path, _ := output_vmdl_path()
+		request.to = job_text(job, path)
+	case .Existing:
+		request.append_to = job_text(job, s.output_path)
+	}
+	job.convert_request = request
+	job.path = request.source
+	job.folder = request.to != "" ? request.to : request.append_to
+	s.writing = job_go(job)
+}
+
+// The Options tab's number fields as the options hold them.
+options_fields_reset :: proc() {
+	s := &app.retarget
+	b := s.options.baseline
+	field_set(&s.option_fields[.A_Pose_Angle], fmt.tprintf("%g", b.a_pose_angle))
+	field_set(&s.option_fields[.Twist_Amount], fmt.tprintf("%g", b.twist_amount))
+	field_set(&s.option_fields[.Root_Scale], fmt.tprintf("%g", b.root_scale))
+	field_set(&s.option_fields[.Min_Bone], fmt.tprintf("%g", b.min_bone))
+	c := s.options.contacts
+	field_set(&s.option_fields[.Toe_Height], fmt.tprintf("%g", c.toe_height_scale))
+	field_set(&s.option_fields[.Toe_Speed], fmt.tprintf("%g", c.toe_speed_scale))
+	field_set(&s.option_fields[.Heel_Speed], fmt.tprintf("%g", c.heel_speed))
+	field_set(&s.option_fields[.Toe_Joint], fmt.tprintf("%g", c.toe_joint))
+	field_set(&s.option_fields[.Own_Ground], fmt.tprintf("%g", c.own_ground))
+	field_set(&s.option_fields[.Fill_Gap], fmt.tprintf("%g", c.fill_gap))
+	field_set(&s.option_fields[.Min_Contact], fmt.tprintf("%g", c.min_contact))
+	field_set(&s.option_fields[.Contact_Blend], fmt.tprintf("%g", c.blend))
+	field_set(&s.option_fields[.Max_Reach], fmt.tprintf("%g", c.max_reach))
+	field_set(&s.option_fields[.Treadmill], fmt.tprintf("%g", c.treadmill))
+	field_set(&s.option_fields[.Treadmill_Votes], fmt.tprintf("%g", c.treadmill_votes))
+	field_set(&s.option_fields[.Treadmill_Speed], fmt.tprintf("%g", c.treadmill_speed))
+	field_set(&s.option_fields[.Pbik_Iterations], fmt.tprintf("%d", c.pbik_iterations))
+	field_set(&s.option_fields[.Fabrik_Iterations], fmt.tprintf("%d", c.iterations))
+	field_set(&s.option_fields[.Fabrik_Tolerance], fmt.tprintf("%g", c.tolerance))
+}
+
+// The options changed: the preview is made again.
+options_changed :: proc() {
+	app.retarget.options_version += 1
 }

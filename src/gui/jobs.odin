@@ -42,6 +42,10 @@ Job_Kind :: enum {
 	Retarget_Save_Preset,
 	Retarget_Export,
 	Retarget_Append,
+	// The previewed clip retargeted onto the target; the picked clips
+	// retargeted and written.
+	Retarget_Preview,
+	Retarget_Convert,
 	// How the hook stands; turning it on or off.
 	Hook_Status,
 	Hook_Set,
@@ -70,10 +74,10 @@ Job :: struct {
 	remember:  bool,
 	looked:    []domain.Engine_Candidate,
 	targets:   []usecases.Update_Target,
-	// A job whose results this one reads (a file's skeleton, a clip's file): it
-	// is kept until this one ends, however early it is dropped. readers counts
-	// the running jobs that read this one.
-	reads:     ^Job,
+	// Jobs whose results this one reads (a file's skeleton, a clip's file):
+	// each is kept until this one ends, however early it is dropped. readers
+	// counts the running jobs that read this one.
+	reads:     [4]^Job,
 	readers:   int,
 	source:    usecases.Retarget_Source,
 	skeleton:  domain.Skeleton,
@@ -84,6 +88,19 @@ Job :: struct {
 	// is folder.
 	export_options: usecases.Export_Options,
 	append_request: usecases.Append_Request,
+	// A retarget: both rigs as mapped, the clip, the options, and where the
+	// clips go (convert_request; the rigs replace its files' own mapping).
+	from_rig:  usecases.Retarget_Rig,
+	onto_rig:  usecases.Retarget_Rig,
+	retarget_options: domain.Retarget_Options,
+	// The target's clips patch matching rebuilds motion from (FILE:CLIP;
+	// all of its own when empty).
+	patch_examples: []string,
+	convert_request: usecases.Convert_Request,
+	converted: usecases.Convert_Result,
+	retarget_report: domain.Retarget_Report,
+	// The trims and cuts made to a previewed clip, in order.
+	edits:     []domain.Frame_Range,
 	// Hook_Set: on or off, and whether Steam may be restarted for it.
 	on:        bool,
 	restart:   bool,
@@ -173,11 +190,13 @@ job_go :: proc(job: ^Job) -> ^Job {
 	return job
 }
 
-// Starts a job that reads another job's results, keeping that job alive until
-// this one ends.
-job_go_reading :: proc(job: ^Job, reads: ^Job) -> ^Job {
-	job.reads = reads
-	sync.atomic_add(&reads.readers, 1)
+// Starts a job that reads other jobs' results (up to four), keeping them
+// alive until this one ends.
+job_go_reading :: proc(job: ^Job, reads: ..^Job) -> ^Job {
+	for r, i in reads {
+		job.reads[i] = r
+		sync.atomic_add(&r.readers, 1)
+	}
 	return job_go(job)
 }
 
@@ -225,8 +244,10 @@ jobs_collect :: proc(running: ..^Job) -> (busy: bool) {
 @(private = "file")
 job_run :: proc(job: ^Job) {
 	defer {
-		if job.reads != nil {
-			sync.atomic_sub(&job.reads.readers, 1)
+		for r in job.reads {
+			if r != nil {
+				sync.atomic_sub(&r.readers, 1)
+			}
 		}
 		sync.atomic_store(&job.done, true)
 		wake()
@@ -289,7 +310,7 @@ job_run :: proc(job: ^Job) {
 		job.targets = usecases.update_targets(s, usecases.every_engine(s))
 	case .Update:
 		update_run(job)
-	case .Retarget_Open, .Retarget_Presets, .Retarget_Targets, .Retarget_Clip, .Retarget_Save_Preset, .Retarget_Export, .Retarget_Append:
+	case .Retarget_Open, .Retarget_Presets, .Retarget_Targets, .Retarget_Clip, .Retarget_Save_Preset, .Retarget_Export, .Retarget_Append, .Retarget_Preview, .Retarget_Convert:
 		retarget_job_run(job, s)
 	case .Hook_Set:
 		job.error, job.ok = usecases.hook_set(s, job.on, job.restart)
