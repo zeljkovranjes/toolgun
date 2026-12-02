@@ -53,6 +53,8 @@ Processes :: struct {
 	// The executables of running programs, as host paths: a program under Wine
 	// or Proton gives its Windows executable, through its prefix's drives.
 	executables: proc(allocator: runtime.Allocator) -> []string,
+	// Starts a program that outlives toolgun. error is the system's reason.
+	start:       proc(command: []string, working_directory: string) -> (error: string),
 }
 
 System_Probe :: struct {

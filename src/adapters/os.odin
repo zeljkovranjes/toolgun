@@ -29,7 +29,7 @@ os_services :: proc() -> usecases.Services {
 			steam_roots = steam_roots,
 			search_roots = search_roots,
 		},
-		processes = {executables = running_executables},
+		processes = {executables = running_executables, start = start_process},
 		system = {read = read_system},
 		http = {get_all = http_get_all},
 	}
