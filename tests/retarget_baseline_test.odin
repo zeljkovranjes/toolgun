@@ -187,3 +187,151 @@ mixamo_walk_on_the_human_keeps_its_feet_on_the_ground :: proc(t: ^testing.T) {
 	hip_rest := linalg.dot(rest_t[hips_t].translation, up_t) - ground_t
 	testing.expectf(t, worst_hips <= 0.01 * hip_rest, "hips height off the scaled source's by up to %v units (%v)", worst_hips, fmt.tprint(report.baseline))
 }
+
+// A clavicle's direction (its joint to the upper arm's) in its chest's rest
+// frame: degrees above the horizontal and towards the front.
+@(private = "file")
+clavicle_angles :: proc(world, rest: []model.Transform, skeleton: model.Skeleton, clavicle, upper: int, profile: domain.Body_Profile) -> [2]f64 {
+	chest := skeleton.bones[clavicle].parent
+	undo := rest[chest].rotation * conj(world[chest].rotation)
+	d := linalg.normalize(model.rotate(undo, world[upper].translation - world[clavicle].translation))
+	up := linalg.normalize(profile.up)
+	left := linalg.normalize(profile.left - up * linalg.dot(profile.left, up))
+	forward := linalg.cross(up, left)
+	return {f64(math.asin(linalg.dot(d, up))), f64(math.asin(linalg.dot(d, forward)))} * math.DEG_PER_RAD
+}
+
+// Each clavicle turns from its rest, relative to the chest, as the source's
+// does from its own (the proportion trick keeps the target's shoulder
+// posture), up and forward in every frame: within 4 degrees through steps
+// 1-4, and 10 with step 5, which turns a clavicle when an arm alone cannot
+// leave the body.
+@(test)
+clavicles_turn_from_their_rest_as_the_sources :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	s := adapters.os_services()
+	engine := citizen_engine(s)
+	if engine == "" {
+		return
+	}
+	human := join(engine, "addons/citizen/Assets/models/citizen_human/human.vmdl")
+	Case :: struct {
+		source, target: string,
+	}
+	cases := [?]Case {
+		{"/tmp/toolgun-fixtures/threejs/gltf/Soldier.glb", human},
+		{"/tmp/toolgun-fixtures/threejs/gltf/Soldier.glb", join(engine, "addons/citizen/Assets/models/citizen/citizen.vmdl")},
+		{"/tmp/toolgun-fixtures/kimodo/ue5-anims/manny_cmu_02_08_walk.glb", human},
+		{"/tmp/toolgun-fixtures/vm/datasets/cmu/02_01.bvh", human},
+	}
+	Run :: struct {
+		passes: bit_set[domain.Retarget_Pass],
+		bound:  f64,
+	}
+	runs := [2]Run{{{.Baseline, .Foot_Contacts, .Contacts}, 4}, {domain.DEFAULT_RETARGET_OPTIONS.passes - {.Patch_Match}, 10}}
+	for c in cases {
+		if !os.exists(c.source) {
+			continue
+		}
+		from, from_ok := open_rig(t, s, c.source, engine)
+		onto, onto_ok := open_rig(t, s, c.target, engine)
+		if !from_ok || !onto_ok {
+			continue
+		}
+		ns, nt := len(from.source.skeleton.bones), len(onto.source.skeleton.bones)
+		rest_s := make([]model.Transform, ns)
+		rest_t := make([]model.Transform, nt)
+		model.rest_world(from.source.skeleton, rest_s)
+		model.rest_world(onto.source.skeleton, rest_t)
+		world_s := make([]model.Transform, ns)
+		world_t := make([]model.Transform, nt)
+		sides := [2][2]domain.Role{{.Clavicle_L, .Upper_Arm_L}, {.Clavicle_R, .Upper_Arm_R}}
+		for info, index in from.source.clips {
+			clip, clip_error := usecases.retarget_load_clip(s, from.source, index)
+			if !testing.expectf(t, clip_error == "", "%s: %s", c.source, clip_error) {
+				continue
+			}
+			for run in runs {
+				options := domain.DEFAULT_RETARGET_OPTIONS
+				options.passes = run.passes
+				out, _ := usecases.retarget_clip(from, onto, clip, options)
+				worst: f64
+				worst_frame := -1
+				for f in 0 ..< out.frames {
+					domain.global_pose(from.source.skeleton, clip, f, world_s)
+					domain.global_pose(onto.source.skeleton, out, f, world_t)
+					for side in sides {
+						cs, us := from.mapping.bones[side[0]], from.mapping.bones[side[1]]
+						ct, ut := onto.mapping.bones[side[0]], onto.mapping.bones[side[1]]
+						if cs < 0 || us < 0 || ct < 0 || ut < 0 {
+							continue
+						}
+						turn_s := clavicle_angles(world_s, rest_s, from.source.skeleton, cs, us, from.profile) - clavicle_angles(rest_s, rest_s, from.source.skeleton, cs, us, from.profile)
+						turn_t := clavicle_angles(world_t, rest_t, onto.source.skeleton, ct, ut, onto.profile) - clavicle_angles(rest_t, rest_t, onto.source.skeleton, ct, ut, onto.profile)
+						if off := max(abs(turn_t.x - turn_s.x), abs(turn_t.y - turn_s.y)); off > worst {
+							worst, worst_frame = off, f
+						}
+					}
+				}
+				testing.expectf(t, worst <= run.bound, "%s on %s, %s, %v: a clavicle turns %.1f degrees off the source's at frame %d", c.source, c.target, info.name, run.passes, worst, worst_frame)
+			}
+		}
+	}
+}
+
+// Step 1 adds no snaps: on the Soldier's clips onto the Human, no role's
+// world rotation steps further between frames than the source's does, give
+// or take 3 degrees.
+@(test)
+baseline_steps_no_further_than_the_source :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	s := adapters.os_services()
+	engine := citizen_engine(s)
+	soldier := "/tmp/toolgun-fixtures/threejs/gltf/Soldier.glb"
+	if engine == "" || !os.exists(soldier) {
+		return
+	}
+	from, from_ok := open_rig(t, s, soldier, engine)
+	onto, onto_ok := open_rig(t, s, join(engine, "addons/citizen/Assets/models/citizen_human/human.vmdl"), engine)
+	if !from_ok || !onto_ok {
+		return
+	}
+	ns, nt := len(from.source.skeleton.bones), len(onto.source.skeleton.bones)
+	world_s := [2][]model.Transform{make([]model.Transform, ns), make([]model.Transform, ns)}
+	world_t := [2][]model.Transform{make([]model.Transform, nt), make([]model.Transform, nt)}
+	for info, index in from.source.clips {
+		clip, clip_error := usecases.retarget_load_clip(s, from.source, index)
+		if !testing.expectf(t, clip_error == "", "%s: %s", info.name, clip_error) {
+			continue
+		}
+		out, _ := usecases.retarget_clip(from, onto, clip, BASELINE_ONLY)
+		largest_s, largest_t: [domain.Role]f64
+		at: [domain.Role]int
+		for f in 0 ..< out.frames {
+			domain.global_pose(from.source.skeleton, clip, f, world_s[f % 2])
+			domain.global_pose(onto.source.skeleton, out, f, world_t[f % 2])
+			if f == 0 {
+				continue
+			}
+			for role in domain.Role {
+				bs, bt := from.mapping.bones[role], onto.mapping.bones[role]
+				if bs < 0 || bt < 0 {
+					continue
+				}
+				largest_s[role] = max(largest_s[role], angle_between(world_s[0][bs].rotation, world_s[1][bs].rotation))
+				if step := angle_between(world_t[0][bt].rotation, world_t[1][bt].rotation); step > largest_t[role] {
+					largest_t[role], at[role] = step, f
+				}
+			}
+		}
+		for role in domain.Role {
+			testing.expectf(t, largest_t[role] <= largest_s[role] + 3 * math.RAD_PER_DEG, "%s, %v: steps %.1f degrees at frame %d, the source at most %.1f", info.name, role, largest_t[role] * math.DEG_PER_RAD, at[role], largest_s[role] * math.DEG_PER_RAD)
+		}
+	}
+}
