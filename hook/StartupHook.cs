@@ -72,6 +72,7 @@ namespace Toolgun.Hook
 		{
 			SplashTab.Install( tools );
 			EditorBadge.Install( tools );
+			Compile.Compiling.Install( tools );
 		}
 	}
 
