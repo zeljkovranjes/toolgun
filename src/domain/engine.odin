@@ -1,6 +1,7 @@
 package domain
 
 import "core:path/filepath"
+import "core:strings"
 
 // s&box's Steam app and the folder Steam installs it to.
 STEAM_APP_ID :: "590830"
@@ -13,10 +14,23 @@ ENGINE_VARIABLE :: "FACEPUNCH_ENGINE"
 // Linux is the Windows build, run under Proton.
 ENGINE_EXECUTABLES :: [?]string{"sbox", "sbox.exe"}
 
+// The programs of an install that run from its folder, without .exe.
+ENGINE_PROGRAMS :: [?]string{"sbox", "sbox-dev", "sbox-server", "sbox-launcher", "sbox-standalone"}
+
+// How far a search goes below each folder it starts from, and how many folders
+// it lists in all before it stops.
+SEARCH_DEPTH :: 5
+SEARCH_LIMIT :: 50_000
+
+// Where an install was found, in the order toolgun tries them.
 Engine_Source :: enum {
 	Flag,
+	Saved,
 	Environment,
+	User_Environment,
 	Steam,
+	Running,
+	Search,
 }
 
 // An s&box install: the folder holding its game executable.
@@ -24,6 +38,8 @@ Engine :: struct {
 	path:       string,
 	source:     Engine_Source,
 	executable: string,
+	// The first line of its .version; empty for a source build.
+	version:    string,
 }
 
 // A place an install was looked for. problem is empty when one was there.
@@ -37,12 +53,47 @@ engine_source_name :: proc(source: Engine_Source) -> string {
 	switch source {
 	case .Flag:
 		return "--engine"
+	case .Saved:
+		return "saved choice"
 	case .Environment:
 		return ENGINE_VARIABLE
+	case .User_Environment:
+		return ENGINE_VARIABLE + " (user)"
 	case .Steam:
 		return "Steam"
+	case .Running:
+		return "running"
+	case .Search:
+		return "search"
 	}
 	return ""
+}
+
+// Whether an executable's file name is one of an install's programs.
+is_engine_program :: proc(name: string) -> bool {
+	base := name
+	if len(base) > 4 && strings.equal_fold(base[len(base) - 4:], ".exe") {
+		base = base[:len(base) - 4]
+	}
+	for program in ENGINE_PROGRAMS {
+		if strings.equal_fold(base, program) {
+			return true
+		}
+	}
+	return false
+}
+
+// Whether a search leaves a folder alone: hidden and system folders, and
+// folders that hold many files and never an install.
+search_skips :: proc(name: string) -> bool {
+	if strings.has_prefix(name, ".") || strings.has_prefix(name, "$") {
+		return true
+	}
+	switch name {
+	case "node_modules", "compatdata", "shadercache", "Windows", "System Volume Information", "proc", "sys", "dev":
+		return true
+	}
+	return false
 }
 
 is_windows_build :: proc(engine: Engine) -> bool {
