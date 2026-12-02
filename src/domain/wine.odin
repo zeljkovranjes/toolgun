@@ -150,8 +150,11 @@ steam_logged_on :: proc(line: string) -> bool {
 // Signed in online, it loses its session ("Logged In Elsewhere") whenever the
 // same account plays on another machine, s&box on Linux included, and the
 // editor then stops; offline it keeps no session to lose, and SteamAPI_Init
-// works the same. Under Wine s&box's web sign-in fails online too, so the
-// editor runs offline either way.
+// works the same. Offline Steam issues no web API tickets, so s&box's backend
+// sign-in cannot work and the editor runs offline (the hook skips the 10 s it
+// would wait for one, hook/Mac/OfflineSteam.cs). Online it fails the same way
+// while the account is in a game elsewhere: Steam logs this client off as the
+// editor starts, before s&box asks for its ticket.
 //
 // config/loginusers.vdf with each remembered account set to start offline
 // without asking; changed is false when there was nothing to change. Steam
