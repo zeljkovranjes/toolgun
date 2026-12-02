@@ -524,7 +524,8 @@ read_meshes :: proc(d: ^Document, scene: ^model.Scene) {
 		}
 		texture := -1
 		if t := int(number_of(object_of(pbr, "baseColorTexture"), "index", -1)); t >= 0 && t < len(textures) {
-			texture = int(number_of(textures[t], "source", -1))
+			// A WebP-only texture names its image in EXT_texture_webp.
+			texture = int(number_of(textures[t], "source", number_of(object_of(object_of(textures[t], "extensions"), "EXT_texture_webp"), "source", -1)))
 		}
 		alpha := model.Alpha_Mode.Opaque
 		switch string_of(m, "alphaMode") {
