@@ -9,18 +9,18 @@ namespace Toolgun.Hook.Speed;
 /// <summary>
 /// Opening a project leaves a lot behind that nothing uses any more: what the loaders read
 /// and threw away. .NET and the C allocator keep that memory for later instead of giving it
-/// back. Once, four seconds after the editor window shows, this patch asks both to give it
-/// back: one compacting collection of the whole .NET heap, and on Linux glibc's malloc_trim.
-/// The editor stops while the collection runs.
+/// back. Once, just before the editor window shows, this patch asks both to give it back:
+/// one compacting collection of the whole .NET heap, and on Linux glibc's malloc_trim. The
+/// collection stops the program while it runs, so it runs while the loading window is still
+/// up: the user is waiting then anyway, and the editor never stutters under their hands.
 /// </summary>
 internal static class Trim
 {
 	const string Patch = "trim";
-	const int AfterWindowMs = 4000;
 
-	// Kept so the detour lives as long as the program, and the timer until it has fired.
+	// Kept so the detour lives as long as the program.
 	static Detour hook;
-	static Timer timer;
+	static bool done;
 
 	[DllImport( "libc", EntryPoint = "malloc_trim" )]
 	static extern int MallocTrim( nuint pad );
@@ -34,14 +34,18 @@ internal static class Trim
 			return;
 		}
 
-		hook = Detours.On( startup, AfterStartup );
+		hook = Detours.On( startup, BeforeStartup );
 		Log.Write( $"speed: {Patch} installed" );
 	}
 
-	static void AfterStartup( Action<object> orig, object window )
+	static void BeforeStartup( Action<object> orig, object window )
 	{
+		if ( !done )
+		{
+			done = true;
+			Run();
+		}
 		orig( window );
-		timer ??= new Timer( _ => Run(), null, AfterWindowMs, Timeout.Infinite );
 	}
 
 	static void Run()
