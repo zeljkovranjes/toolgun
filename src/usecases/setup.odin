@@ -404,6 +404,19 @@ setup_act :: proc(r: ^Setup_Runner, facts: domain.Setup_Facts, kind: domain.Setu
 		}
 		return "Steam did not sign in within 10 minutes; sign in in its window, then run the setup again"
 
+	case .Slow_Mount:
+		say(log, "     %s asks for your password", filepath.base(command[0]))
+		say(log, "$ %s /bin/sh -c <toolgun's ntfs3 script> %s", command[0], strings.join(command[4:], " ", context.temp_allocator))
+		code, problem := s.processes.run(command, "/", log, progress)
+		switch {
+		case problem != "":
+			return fmt.aprintf("could not run %s: %s", command[0], problem)
+		case code == 126 || code == 127:
+			return fmt.aprintf("%s was refused or cancelled (exit code %d); nothing changed", command[0], code)
+		case code != 0:
+			return fmt.aprintf("the ntfs3 fix stopped with exit code %d; the console shows why", code)
+		}
+
 	case .Vulkan, .Git, .Mac_Unlocked, .Mac_Memory, .Shader_Notice:
 		// The user's to do: setup_run stops before.
 	}
@@ -610,6 +623,9 @@ setup_facts :: proc(s: Services, kinds: domain.Setup_Kinds, options: Setup_Optio
 	}
 	if .Native_Runs in kinds && f.built {
 		f.native_problem = native_problem(s, f)
+	}
+	if .Slow_Mount in kinds && ODIN_OS == .Linux {
+		slow_mount_facts(s, &f)
 	}
 	if ODIN_OS == .Darwin {
 		mac_facts(s, &f, kinds)
@@ -929,7 +945,7 @@ find_program :: proc(s: Services, name: string, allocator := context.allocator) 
 }
 
 // Runs a program and keeps up to 64 KiB of its output.
-@(private = "file")
+@(private)
 run_collect :: proc(s: Services, command: []string, folder: string) -> (output: string, exit_code: int, error: string) {
 	b := strings.builder_make(context.temp_allocator)
 	collect := Line_Handler {

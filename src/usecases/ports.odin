@@ -36,6 +36,18 @@ File_System :: struct {
 	// What a file holds from offset to its end, at most limit bytes, and its
 	// size: for following a log as it grows.
 	read_from:      proc(path: string, offset: i64, limit: int, allocator: runtime.Allocator) -> (data: []byte, size: i64, ok: bool),
+	// What a file, folder or link is, not following a link: its kind, size,
+	// permissions, modification time and, for a link, its target. path is left
+	// empty for the caller.
+	stat:           proc(path: string, allocator: runtime.Allocator) -> (entry: domain.Tree_Entry, ok: bool),
+	// A digest of a file's contents (XXH3-128), read in pieces.
+	hash_file:      proc(path: string) -> (digest: u128, ok: bool),
+	// Renames a file or folder within one file system.
+	rename:         proc(from, to: string) -> bool,
+	// Makes link a symbolic link to target.
+	make_link:      proc(target, link: string) -> bool,
+	// Removes a file, a link (not what it points to) or a folder with all it holds.
+	remove_all:     proc(path: string) -> bool,
 }
 
 Environment :: struct {
@@ -73,6 +85,10 @@ Processes :: struct {
 	// (executable file names) that runs, and which it was. Linux only; elsewhere
 	// name is empty.
 	environment: proc(names: []string, allocator: runtime.Allocator) -> (env: []string, name: string),
+	// The programs of this user with a file open, a working folder or a file
+	// mapped under one of folders (paths with links resolved). Other users'
+	// programs cannot be seen. ok is false where toolgun cannot tell (Windows).
+	holders:     proc(folders: []string, allocator: runtime.Allocator) -> (holders: []domain.Holder, ok: bool),
 }
 
 // Takes the lines of a running program; data is the caller's own.

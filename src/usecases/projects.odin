@@ -114,7 +114,7 @@ list_projects :: proc(s: Services, root: string, progress: ^Progress = nil, allo
 }
 
 // The names of the .sbproj files in a folder, sorted.
-@(private = "file")
+@(private)
 project_files :: proc(s: Services, folder: string) -> []string {
 	entries, ok := s.files.list_directory(folder, context.temp_allocator)
 	if !ok {

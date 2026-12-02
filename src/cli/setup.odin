@@ -62,7 +62,7 @@ run_setup :: proc(s: usecases.Services, options: usecases.Setup_Options, dry_run
 }
 
 // Asks a yes-or-no question; Enter is yes.
-@(private = "file")
+@(private)
 confirm :: proc(question: string) -> bool {
 	buffer: [64]u8
 	for {

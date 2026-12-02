@@ -56,6 +56,14 @@ editor hook, `build/toolgun-hook.dll`.
   source with `--source`, or on macOS under toolgun's own Wine. `toolgun
   doctor --fix` puts right what keeps an install from running, such as a
   `DOTNET_ROOT` that stops the editor under Proton.
+- **Off slow NTFS mounts.** Wine is 10–30 times slower per file operation on
+  an NTFS drive mounted with ntfs-3g (FUSE) than with the kernel's ntfs3:
+  `toolgun doctor` names the mount and its `/etc/fstab` line when the install
+  or a project is on one. `doctor --fix` switches the line to ntfs3 (with a
+  backup, the volume checked clean first, through pkexec's password dialog)
+  and mounts it again once nothing holds it; without root, `toolgun project
+  move` copies a project to a fast disk, checks every file, and leaves a link
+  at the old path.
 - **A faster, lighter editor.** `toolgun hook on` loads toolgun's hook into
   s&box's editor, which changes it in memory only and steps aside when an
   update moved what it changes. Compiled code, assets and shaders come from a

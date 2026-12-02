@@ -38,6 +38,9 @@ Job_Kind :: enum {
 	// The setup plan for the options given; carrying one out.
 	Setup_Plan,
 	Setup,
+	// What moving a project would do; moving it.
+	Move_Plan,
+	Move,
 }
 
 Job :: struct {
@@ -65,6 +68,8 @@ Job :: struct {
 	restart:   bool,
 	hook:      usecases.Hook_Status,
 	options:   usecases.Setup_Options,
+	move:      usecases.Move_Options,
+	move_plan: usecases.Move_Plan,
 
 	// Results.
 	ok:        bool,
@@ -255,6 +260,10 @@ job_run :: proc(job: ^Job) {
 		}
 	case .Setup:
 		job.ok, job.error = usecases.setup_run(s, job.plan, job.options, job_log(job), &job.setup)
+	case .Move_Plan:
+		job.move_plan = usecases.move_plan(s, job.move)
+	case .Move:
+		job.ok, job.error = usecases.move_run(s, job.move_plan, job.move, job_log(job), &job.progress)
 	}
 }
 
