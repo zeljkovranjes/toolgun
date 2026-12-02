@@ -111,8 +111,8 @@ new_project_screen :: proc() {
 	t := ui.theme
 	engine, has_engine := app.engine.?
 
-	if link("new-back", "< Projects") || key_pressed(sdl.K_ESCAPE) {
-		go(.Projects)
+	if back_link("new-back") || key_pressed(sdl.K_ESCAPE) {
+		go(app.back)
 		return
 	}
 	title("New project")
@@ -218,7 +218,7 @@ new_project_screen :: proc() {
 			new_project_create()
 		}
 		if button("new-cancel", "Cancel") {
-			go(.Projects)
+			go(app.back)
 		}
 		if reason != "" {
 			muted(reason)

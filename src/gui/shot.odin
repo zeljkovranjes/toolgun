@@ -22,7 +22,7 @@ Shot :: struct {
 	height: i32,
 	quiet:  int,
 	// Input given before the screenshot, one step a frame once jobs settle:
-	// "click X,Y", "type TEXT" or "key NAME", separated by ";".
+	// "click X,Y", "type TEXT", "key NAME" or "drop PATH", separated by ";".
 	steps:  [dynamic]string,
 	// Set when the next frame is the one to save; done once it is saved.
 	capture: bool,
@@ -123,6 +123,9 @@ shot_step :: proc(step: string) {
 	case "type":
 		event.type = .TEXT_INPUT
 		event.text.text = strings.clone_to_cstring(rest, ui.ctx.allocator)
+	case "drop":
+		event.type = .DROP_FILE
+		event.drop.data = strings.clone_to_cstring(rest, ui.ctx.allocator)
 	case "key":
 		name, _, mod := strings.partition(rest, "+")
 		if mod != "" {

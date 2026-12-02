@@ -124,8 +124,9 @@ button :: proc(id: string, text: string, kind := Button.Normal, enabled := true,
 	return
 }
 
-// A link: underlined accent text that activates like a button (rule FT3).
-link :: proc(id: string, text: string, index: u32 = 0) -> (activated: bool) {
+// A link: underlined accent text that activates like a button (rule FT3); plain,
+// text in the body colour without the underline, which still takes the focus.
+link :: proc(id: string, text: string, index: u32 = 0, size: f32 = SIZE_BODY, font := Font.Regular, plain := false) -> (activated: bool) {
 	eid := clay.ID(id, index)
 	focused := focusable(eid)
 	if clicked(eid) {
@@ -136,11 +137,14 @@ link :: proc(id: string, text: string, index: u32 = 0) -> (activated: bool) {
 		activated = true
 	}
 	edge := clay.BorderElementConfig{color = ui.theme.accent_text, width = {bottom = 1}}
+	if plain {
+		edge = {}
+	}
 	if focused {
 		edge = {color = ui.theme.focus, width = clay.BorderOutside(pxu(FOCUS_RING))}
 	}
 	if clay.UI(eid)({layout = {sizing = {fit(), fit()}}, border = edge}) {
-		label(text, ui.theme.accent_text, wrap = .None)
+		label(text, plain ? ui.theme.text : ui.theme.accent_text, size, font, .None)
 	}
 	return
 }
