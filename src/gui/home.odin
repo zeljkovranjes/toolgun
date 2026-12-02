@@ -21,14 +21,22 @@ home_screen :: proc() {
 			cornerRadius = clay.CornerRadiusAll(px(CORNER * 2)),
 			border = edge,
 		}) {
-			// The install in use and how it compares with upstream, at the top right.
-			if clay.UI()({
+			// The install in use and whether it is up to date, at the top right; the
+			// details on hover, the full report on click.
+			version_id := clay.ID("home-version")
+			if clicked(version_id) {
+				go(.Doctor)
+			}
+			if clay.UI(version_id)({
 				layout = {sizing = {fit(), fit()}, childGap = pxu(SPACE_3), childAlignment = {y = .Center}},
 				floating = {attachTo = .Parent, attachment = {element = .RightTop, parent = .RightTop}, offset = {-px(SPACE_4), px(SPACE_3)}},
 			}) {
 				if engine, ok := app.engine.?; ok {
-					label(fmt_tprint("s&box ", presenters.version_text(engine), ", ", domain.engine_source_name(engine.source)), t.text_muted, SIZE_SMALL, .Mono, .None)
+					label(fmt_tprint("s&box ", presenters.version_text(engine)), t.text_muted, SIZE_SMALL, .Mono, .None)
 					home_update_status()
+					if hovered(version_id) {
+						home_update_popup()
+					}
 				} else if app.install.lookup != nil {
 					label("Looking for s&box…", t.text_muted, SIZE_SMALL, wrap = .None)
 				} else {
@@ -67,19 +75,15 @@ home_screen :: proc() {
 	}
 }
 
-// The newest upstream version and whether the install is up to date, from the
-// Doctor report the window reads at start.
+// Whether the install is up to date, in a few words, from the Doctor report the
+// window reads at start.
 @(private = "file")
 home_update_status :: proc() {
 	t := ui.theme
 	s := &app.doctor
-	upstream_read := s.shown != nil && s.shown.report.upstream != nil
 	switch {
-	case upstream_read:
+	case s.shown != nil && s.shown.report.upstream != nil:
 		status := domain.update_status(s.shown.report)
-		if latest := presenters.latest_text(status); latest != "" {
-			label(latest, t.text_muted, SIZE_SMALL, .Mono, .None)
-		}
 		g := Glyph.Success
 		switch {
 		case status.state == .Behind || status.steam_pending:
@@ -91,8 +95,43 @@ home_update_status :: proc() {
 			severity(g, words, SIZE_SMALL)
 		}
 	case s.pending || s.full != nil:
-		label("checking for updates…", t.text_muted, SIZE_SMALL, wrap = .None)
+		label("Checking for updates…", t.text_muted, SIZE_SMALL, wrap = .None)
 	case s.shown != nil && s.shown.report.upstream_error != "":
-		label("updates not checked", t.text_muted, SIZE_SMALL, wrap = .None)
+		label("Updates not checked", t.text_muted, SIZE_SMALL, wrap = .None)
+	}
+}
+
+HOME_POPUP_WIDTH :: 380
+
+// The details under the status line while the pointer is over it: the install
+// against upstream, and what to do about it.
+@(private = "file")
+home_update_popup :: proc() {
+	t := ui.theme
+	s := &app.doctor
+	if clay.UI()({
+		layout = {sizing = {fixed(HOME_POPUP_WIDTH), fit()}, padding = pad(SPACE_3, SPACE_3), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
+		floating = {attachTo = .Parent, attachment = {element = .RightTop, parent = .RightBottom}, offset = {0, px(SPACE_2)}, zIndex = 10},
+		backgroundColor = t.raised,
+		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+		border = {color = t.border, width = clay.BorderOutside(1)},
+	}) {
+		if s.shown == nil {
+			muted("Checking for updates…", SIZE_SMALL)
+			return
+		}
+		report := s.shown.report
+		key_values(presenters.update_rows(report, domain.update_status(report)), label_width = 72)
+		// What to do, as Doctor says it.
+		for problem in s.shown.problems {
+			#partial switch problem.kind {
+			case .Steam_Update, .Releases_Behind, .Checkout_Behind, .Unknown_Release, .Upstream_Unchecked:
+				muted(problem.hint, SIZE_SMALL)
+			}
+		}
+		if s.pending || s.full != nil {
+			muted("Checking for updates…", SIZE_SMALL)
+		}
+		label("Click for the full report", t.accent_text, SIZE_SMALL)
 	}
 }
