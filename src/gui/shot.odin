@@ -8,7 +8,7 @@ import sdl "vendor:sdl3"
 
 // toolgun-gui --screenshot FILE.bmp|FILE.png [--screen NAME] [--folder DIR]
 // [--project PATH] [--window main|retarget] [--source PATH] [--target PATH]
-// [--output VMDL] [--input STEPS] [--scale N] [--theme dark|light] [--size WxH] draws a screen,
+// [--output VMDL] [--side source|target] [--input STEPS] [--scale N] [--theme dark|light] [--size WxH] draws a screen,
 // gives it the input, waits for its jobs, saves the frame and exits: how a
 // screen is checked at each scale and theme without anyone at the window.
 Shot :: struct {
@@ -19,11 +19,12 @@ Shot :: struct {
 	folder: string,
 	// The window shot and given the input; a tool's window opens for it. The
 	// retargeter's source and target files, and a VMDL to add clips to, opened
-	// at start.
+	// at start, and the side the preview and mapping show (the last opened by default).
 	window: Window,
 	source: string,
 	target: string,
 	output: string,
+	side:   Maybe(Retarget_Side),
 	scale:  f32,
 	theme:  Maybe(Palette),
 	width:  i32,
@@ -75,6 +76,8 @@ shot_parse :: proc(args: []string) {
 			shot.target = value
 		case "--output":
 			shot.output = value
+		case "--side":
+			shot.side = value == "source" ? .Source : .Target
 		case "--folder":
 			shot.folder = value
 		case "--screen":
@@ -114,6 +117,9 @@ shot_start :: proc() {
 	}
 	if shot.target != "" {
 		retarget_open_target(shot.target)
+	}
+	if side, ok := shot.side.?; ok {
+		app.retarget.side = side
 	}
 	if shot.output != "" {
 		app.retarget.output_mode = .Existing
