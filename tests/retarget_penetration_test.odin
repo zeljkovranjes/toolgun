@@ -1,6 +1,7 @@
 package tests
 
 import "core:fmt"
+import "core:math/linalg"
 import "core:mem/virtual"
 import "core:os"
 import "core:testing"
@@ -146,7 +147,10 @@ contact_clips_do_not_penetrate :: proc(t: ^testing.T) {
 			testing.expectf(t, c.frames == clip.frames && c.penetrating == 0, "%s onto %s: %d of %d frames penetrate (worst %.1f cm, %s in %s at %d)", path, target, c.penetrating, c.frames, c.worst_depth * 100, c.worst_part, c.worst_inside, c.worst_frame)
 			// The source's own contacts (hands together, on the hips, arms
 			// folded) stay touching onto the Human: no more than 1 cm apart.
-			if strings.has_suffix(target, "human.vmdl") && !strings.contains(path, "hug") {
+			// The Citizen's short arms reach the hips and the folded arms,
+			// not every clap.
+			human := strings.has_suffix(target, "human.vmdl")
+			if !strings.contains(path, "hug") && (human || !strings.contains(path, "clap")) {
 				k := report.contacts
 				testing.expectf(t, k.contacts > 0 && k.lost == 0 && k.worst_gap <= 0.01, "%s onto %s: %d of %d contacts open past 1 cm (worst %.2f cm, %s from %s at %d)", path, target, k.lost, k.contacts, k.worst_gap * 100, k.worst_part, k.worst_other, k.worst_frame)
 			}
@@ -193,10 +197,9 @@ walk_keeps_its_feet_through_the_contact_passes :: proc(t: ^testing.T) {
 }
 
 // Steps 3-5 add no pop to what steps 1-2 leave on the walks they used to
-// jerk the arms of (CMU 02_08 by about 45 degrees, Mixamo's by 18) onto the
-// Human: no arm or trunk bone's largest pop grows by more than 3 degrees.
-// (Step 5's leg solve still adds about 6.5 degrees to CMU 02_08's right
-// knee; the legs are left out until it does not.)
+// jerk the arms of (CMU 02_08 by about 45 degrees, Mixamo's by 18) and the
+// knees of (CMU 02_08's by 6.5) onto the Human: no bone's largest pop grows
+// by more than 3 degrees.
 @(test)
 walks_gain_no_pops_from_the_contact_passes :: proc(t: ^testing.T) {
 	arena: virtual.Arena
@@ -234,31 +237,87 @@ walks_gain_no_pops_from_the_contact_passes :: proc(t: ^testing.T) {
 		}
 		before := pops(from, onto, clip, {.Baseline, .Foot_Contacts})
 		after := pops(from, onto, clip, domain.DEFAULT_RETARGET_OPTIONS.passes)
-		leg := make([]bool, len(after))
-		for limb in onto.profile.limbs {
-			if limb.role == .Leg {
-				for b in limb.chain.bones {
-					for x := 0; x < len(leg); x += 1 {
-						leg[x] ||= x == b || is_below(onto.source.skeleton, x, b)
-					}
-				}
-			}
-		}
 		for p, i in after {
-			if leg[i] {
-				continue
-			}
 			testing.expectf(t, p <= before[i] + 3, "%s: %s pops %.1f degrees (steps 1-2: %.1f)", path, onto.source.skeleton.bones[i].name, p, before[i])
 		}
 	}
 }
 
-@(private = "file")
-is_below :: proc(skeleton: domain.Skeleton, bone, ancestor: int) -> bool {
-	for b := skeleton.bones[bone].parent; b >= 0; b = skeleton.bones[b].parent {
-		if b == ancestor {
-			return true
+// Walks and runs onto the Human through every pass (UE5's ThirdPersonWalk
+// and ThirdPersonRun, three.js's Soldier walk and run): the planted feet
+// hold (slide under 5 mm per contact), and no leg bone pops or steps much
+// more than the source's: its largest turn off the halfway turn between
+// the frames around it (a pop) and its largest turn from one frame to the
+// next (a step), in model space, by role, at most the source's plus 5
+// degrees. Step 2 used to pull a lifting foot back to its pin over the
+// blend and snap the foot, the toe and the knee where the blend ended, and
+// the run's fast feet slid where their contacts were found late.
+@(test)
+runs_keep_their_feet_and_the_source_steps :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	s := adapters.os_services()
+	engine := engine_with_citizen(s)
+	if engine == "" {
+		return
+	}
+	onto, onto_ok := rig_of(t, s, join(engine, "addons/citizen/Assets/models/citizen_human/human.vmdl"), engine)
+	if !onto_ok {
+		return
+	}
+	UE5 :: "/tmp/toolgun-fixtures/humanoid-retargeter/dev/corpus/ue_mannequin/"
+	sources := []string{UE5 + "ThirdPersonWalk.FBX", UE5 + "ThirdPersonRun.FBX", "/tmp/toolgun-fixtures/threejs/gltf/Soldier.glb"}
+	roles := []domain.Role{.Thigh_L, .Calf_L, .Foot_L, .Toe_L, .Thigh_R, .Calf_R, .Foot_R, .Toe_R}
+	for path in sources {
+		if !os.exists(path) {
+			continue
+		}
+		from, from_ok := rig_of(t, s, path, engine)
+		if !from_ok {
+			continue
+		}
+		for info, index in from.source.clips {
+			if !strings.contains(info.name, "Walk") && !strings.contains(info.name, "Run") && !strings.contains(info.name, "Take") {
+				continue
+			}
+			clip, clip_error := usecases.retarget_load_clip(s, from.source, index)
+			if !testing.expectf(t, clip_error == "", "%s: %s", path, clip_error) {
+				continue
+			}
+			out, report := usecases.retarget_clip(from, onto, clip, domain.DEFAULT_RETARGET_OPTIONS)
+			q := domain.measure_quality(onto.source.skeleton, onto.profile, onto.mapping.bones[.Hips], out, {}, report.check, domain.DEFAULT_FOOT_CONTACTS, domain.DEFAULT_QUALITY, onto.source.standing)
+			testing.expectf(t, q.contacts > 0 && q.slide < 5, "%s %s: the feet slide %.2f mm over %d contacts", path, info.name, q.slide, q.contacts)
+			testing.expectf(t, q.penetrating == 0, "%s %s: %d frames penetrate", path, info.name, q.penetrating)
+			for role in roles {
+				bs, bt := from.mapping.bones[role], onto.mapping.bones[role]
+				if bs < 0 || bt < 0 {
+					continue
+				}
+				source_pop, source_step := leg_motion(from.source.skeleton, clip, bs)
+				pop, step := leg_motion(onto.source.skeleton, out, bt)
+				testing.expectf(t, pop <= source_pop + 5, "%s %s, %v: pops %.1f degrees, the source %.1f", path, info.name, role, pop, source_pop)
+				testing.expectf(t, step <= source_step + 5, "%s %s, %v: steps %.1f degrees, the source %.1f", path, info.name, role, step, source_step)
+			}
 		}
 	}
-	return false
+}
+
+// A bone's largest pop and step over a clip, in model space, in degrees.
+@(private = "file")
+leg_motion :: proc(skeleton: domain.Skeleton, clip: domain.Clip, bone: int) -> (pop, step: f32) {
+	n := len(skeleton.bones)
+	world := [3][]domain.Transform{make([]domain.Transform, n), make([]domain.Transform, n), make([]domain.Transform, n)}
+	for f in 0 ..< clip.frames {
+		domain.global_pose(skeleton, clip, f, world[f % 3])
+		if f >= 1 {
+			step = max(step, domain.rotation_degrees(world[(f - 1) % 3][bone].rotation, world[f % 3][bone].rotation))
+		}
+		if f >= 2 {
+			halfway := linalg.quaternion_slerp(world[(f - 2) % 3][bone].rotation, world[f % 3][bone].rotation, 0.5)
+			pop = max(pop, domain.rotation_degrees(halfway, world[(f - 1) % 3][bone].rotation))
+		}
+	}
+	return
 }

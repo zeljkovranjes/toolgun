@@ -1034,11 +1034,36 @@ trim_selection :: proc(frames: int) -> (first, last: int, ok: bool) {
 	return a, min(b, frames - 1), true
 }
 
+// Each run of set flags as a bar over its frames' share of a bar width wide.
+@(private = "file")
+hit_runs :: proc(hit: []bool, width: f32, color: clay.Color, height: f32) {
+	frames := len(hit)
+	for f := 0; f < frames; {
+		if !hit[f] {
+			f += 1
+			continue
+		}
+		first := f
+		for f < frames && hit[f] {
+			f += 1
+		}
+		x := f32(first) / f32(frames) * width
+		w := max(f32(f - first) / f32(frames) * width, 2)
+		if clay.UI()({
+			layout = {sizing = {clay.SizingFixed(w), fixed(height)}},
+			floating = {attachTo = .Parent, offset = {x, 0}, attachment = {element = .LeftCenter, parent = .LeftCenter}, zIndex = 1},
+			backgroundColor = color,
+		}) {}
+	}
+}
+
 // A bar that sets a fraction by clicking or dragging on it; band, from and
 // to as fractions, shows a selection under it, and marks (fractions) ticks
-// on it; started says a drag began this frame.
+// on it; hit_before and hit_after (a flag per frame) light the frames that
+// penetrate before steps 3-5 (faint) and after them (strong); started says a
+// drag began this frame.
 @(private = "file")
-scrubber :: proc(id: string, fraction: f32, band := [2]f32{1, 0}, marks: []f32 = nil) -> (value: f32, changed, started: bool) {
+scrubber :: proc(id: string, fraction: f32, band := [2]f32{1, 0}, marks: []f32 = nil, hit_before: []bool = nil, hit_after: []bool = nil) -> (value: f32, changed, started: bool) {
 	t := ui.theme
 	eid := clay.ID(id)
 	@(static) dragging: bool
@@ -1071,6 +1096,8 @@ scrubber :: proc(id: string, fraction: f32, band := [2]f32{1, 0}, marks: []f32 =
 					border = {color = t.focus, width = clay.BorderOutside(1)},
 				}) {}
 			}
+			hit_runs(hit_before, width, {t.error.r, t.error.g, t.error.b, 70}, 10)
+			hit_runs(hit_after, width, t.error, 14)
 			for m in marks {
 				if clay.UI()({
 					layout = {sizing = {fixed(2), fixed(16)}},
@@ -1468,7 +1495,8 @@ target_timeline :: proc(rig: ^Retarget_Rig) {
 		}
 		duration := clip_duration(clip)
 		fraction := duration > 0 ? clamp(rig.time / duration, 0, 1) : 0
-		if f, scrubbed, _ := scrubber("retarget-target-scrub", fraction, {1, 0}); scrubbed {
+		report := &s.preview_shown.retarget_report
+		if f, scrubbed, _ := scrubber("retarget-target-scrub", fraction, {1, 0}, hit_before = report.check_before.hit, hit_after = report.check.hit); scrubbed {
 			rig.time = f * duration
 			rig.playing = false
 		}
@@ -1477,6 +1505,11 @@ target_timeline :: proc(rig: ^Retarget_Rig) {
 	}
 	if row() {
 		extras_play_controls(clip)
+	}
+	if report := &s.preview_shown.retarget_report; report.check_before.hit != nil || report.check.hit != nil {
+		if row() {
+			muted(fmt.tprintf("Penetrating frames: %d before steps 3-5 (faint), %d after (strong).", report.check_before.penetrating, report.check.penetrating), SIZE_SMALL)
+		}
 	}
 	if row() {
 		p := s.preview_shown

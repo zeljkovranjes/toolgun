@@ -7,6 +7,16 @@ import "base:runtime"
 // temp allocator when the job has none) and its scratch from the temp
 // allocator, freed after.
 
+// A flag per frame in the job's result allocator, for a check to keep; nil
+// when the job has none (a pass run on its own).
+@(private = "file")
+frame_flags :: proc(job: ^Retarget_Job, frames: int) -> []bool {
+	if job.allocator.procedure == nil {
+		return nil
+	}
+	return make([]bool, frames, job.allocator)
+}
+
 // Steps 3 (sphere proxies and sensors) then 4 (contact terms).
 contacts_pass :: proc(job: ^Retarget_Job, clip: ^Clip, report: ^Retarget_Report) {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
@@ -15,7 +25,7 @@ contacts_pass :: proc(job: ^Retarget_Job, clip: ^Clip, report: ^Retarget_Report)
 		return
 	}
 	context.allocator = context.temp_allocator
-	report.check_before = penetration_check(setup.target, clip^, job.options.check)
+	report.check_before = penetration_check(setup.target, clip^, job.options.check, frame_flags(job, clip.frames))
 	report.proxies = retarget_proxies(&setup, job.source_clip, clip, job.options.proxies)
 	report.terms = retarget_terms(&setup, job.source_clip, clip, job.options.terms)
 }
@@ -29,7 +39,7 @@ penetration_pass :: proc(job: ^Retarget_Job, clip: ^Clip, report: ^Retarget_Repo
 	}
 	context.allocator = context.temp_allocator
 	if .Contacts not_in report.passes_run {
-		report.check_before = penetration_check(setup.target, clip^, job.options.check)
+		report.check_before = penetration_check(setup.target, clip^, job.options.check, frame_flags(job, clip.frames))
 	}
 	report.penetration = retarget_penetration(&setup, clip, job.options.penetration, job.options.check, job.options.source_contacts)
 }
@@ -46,9 +56,9 @@ final_check_pass :: proc(job: ^Retarget_Job, clip: ^Clip, report: ^Retarget_Repo
 	if !ok {
 		options := job.options.body
 		body := body_cached(job.target_bodies, job.target, job.target_profile, job.target_meshes, options, limb_sphere_count(job.target_profile, options))
-		report.check = penetration_check(body, clip^, job.options.check)
+		report.check = penetration_check(body, clip^, job.options.check, frame_flags(job, clip.frames))
 		return
 	}
-	report.check = penetration_check(setup.target, clip^, job.options.check)
+	report.check = penetration_check(setup.target, clip^, job.options.check, frame_flags(job, clip.frames))
 	report.contacts = source_contact_check(setup.target, clip^, setup.contacts, job.options.source_contacts, setup.threads)
 }

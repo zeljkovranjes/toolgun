@@ -2,6 +2,7 @@ package domain
 
 import "core:math"
 import "core:math/linalg"
+import "core:slice"
 import "core:sync"
 import "core:thread"
 
@@ -16,7 +17,8 @@ import "../formats/model"
 // transpose; elbows and knees about their bend): first only the limbs, then
 // the clavicles and the spine leaning away too, then the hips, with more turn
 // allowed at the last stage. Legs keep their feet where they were (or where a
-// push on a foot moves them) by a two-bone solve whose knee follows the push.
+// push on a foot moves them; a foot step 2 holds planted only up out of the
+// ground) by a two-bone solve whose knee follows the push.
 // Frames are independent, so they are solved on several threads. A smooth
 // fit through the corrections over time (each bone's turn held to the solved
 // frames' and penalized for its acceleration, a banded least-squares solve)
@@ -271,6 +273,10 @@ Fixer :: struct {
 	// much more each may open as its weight fades to none.
 	contacts: Source_Contacts,
 	open, keep, press, fade: f32,
+	// How hard step 2 holds each part's foot per frame (empty for none): a
+	// held foot moves only up out of the ground, the leg's joints turning
+	// for other pushes.
+	planted:  []f32,
 }
 
 @(private = "file")
@@ -305,6 +311,10 @@ Fix_Scratch :: struct {
 	contacts:    []Source_Contact,
 	touching:    u64,
 	pulls:       [dynamic]Push_Group,
+	// Per part: its foot is held planted on the frame (and was, while a
+	// frame is solved again with its feet free).
+	held:        []bool,
+	was_held:    []bool,
 }
 
 @(private = "file")
@@ -328,7 +338,18 @@ fix_scratch_make :: proc(body: ^Contact_Body, allocator := context.allocator) ->
 	sc.peak = make([]f32, n)
 	sc.offset = make([][3]f32, len(body.parts))
 	sc.best_offset = make([][3]f32, len(body.parts))
+	sc.held = make([]bool, len(body.parts))
+	sc.was_held = make([]bool, len(body.parts))
 	return
+}
+
+// Loads which feet step 2 holds on frame f into the scratch.
+@(private = "file")
+frame_held :: proc(fx: ^Fixer, sc: ^Fix_Scratch, f: int) {
+	parts := len(sc.held)
+	for &h, p in sc.held {
+		h = (f + 1) * parts <= len(fx.planted) && fx.planted[f * parts + p] > 0
+	}
 }
 
 // Step 5 on clip (local poses on setup's target), checked with check.
@@ -353,6 +374,7 @@ retarget_penetration :: proc(setup: ^Contact_Setup, clip: ^Clip, options: Penetr
 		clean   = make([]bool, clip.frames, context.temp_allocator),
 		offsets = make([][3]f32, clip.frames * len(body.parts), context.temp_allocator),
 		contacts = setup.contacts,
+		planted  = setup.planted,
 	}
 	{
 		h := body.height
@@ -367,6 +389,11 @@ retarget_penetration :: proc(setup: ^Contact_Setup, clip: ^Clip, options: Penetr
 		f = i
 	}
 	work := make([dynamic]int, 0, clip.frames, context.temp_allocator)
+	kept := Kept {
+		rotations = make([]quaternion128, len(clip.rotations), context.temp_allocator),
+		offsets   = make([][3]f32, len(fx.offsets), context.temp_allocator),
+		have      = make([]bool, clip.frames, context.temp_allocator),
+	}
 	changed := make([]bool, clip.frames, context.temp_allocator)
 
 	// Which frames penetrate, then solve them.
@@ -382,6 +409,7 @@ retarget_penetration :: proc(setup: ^Contact_Setup, clip: ^Clip, options: Penetr
 		for f in work {
 			changed[f] = true
 		}
+		keep_clean(&fx, &kept, work[:])
 	}
 
 	// Fit smooth corrections through the solved ones (each bone's turn and
@@ -399,6 +427,7 @@ retarget_penetration :: proc(setup: ^Contact_Setup, clip: ^Clip, options: Penetr
 			fit_round(&fx, &fit)
 			clear(&work)
 			fix_run(&fx, all, false)
+			keep_clean(&fx, &kept, all)
 			for f in 0 ..< clip.frames {
 				if !fx.clean[f] {
 					append(&work, f)
@@ -410,6 +439,7 @@ retarget_penetration :: proc(setup: ^Contact_Setup, clip: ^Clip, options: Penetr
 			}
 			report.resolved += len(work)
 			fix_run(&fx, work[:], true)
+			keep_clean(&fx, &kept, work[:])
 		}
 		// The last round's solves are sharp: fit once more, and a frame the
 		// fit leaves failing takes back its solve and holds the next fit
@@ -423,6 +453,7 @@ retarget_penetration :: proc(setup: ^Contact_Setup, clip: ^Clip, options: Penetr
 				copy(saved_offsets, fx.offsets)
 				fit_round(&fx, &fit)
 				fix_run(&fx, all, false)
+				keep_clean(&fx, &kept, all)
 				reverted := 0
 				for f in 0 ..< clip.frames {
 					if fx.clean[f] {
@@ -448,6 +479,7 @@ retarget_penetration :: proc(setup: ^Contact_Setup, clip: ^Clip, options: Penetr
 	retry: Fix_Scratch
 	parts := len(body.parts)
 	own_offsets := make([][3]f32, parts, context.temp_allocator)
+	swept := make([]bool, clip.frames, context.temp_allocator)
 	for sweep in 0 ..< 2 {
 		for k in 0 ..< clip.frames {
 			f := sweep == 0 ? k : clip.frames - 1 - k
@@ -472,6 +504,7 @@ retarget_penetration :: proc(setup: ^Contact_Setup, clip: ^Clip, options: Penetr
 				copy(fx.offsets[f * parts:][:parts], fx.offsets[g * parts:][:parts])
 				if fx.clean[f] = fix_frame(&fx, &retry, f); fx.clean[f] {
 					report.resolved += 1
+					swept[f] = true
 					break
 				}
 			}
@@ -480,6 +513,21 @@ retarget_penetration :: proc(setup: ^Contact_Setup, clip: ^Clip, options: Penetr
 				copy(fx.offsets[f * parts:][:parts], own_offsets)
 			}
 		}
+	}
+
+	// A frame still failing takes back the last pose it was clean in, if it
+	// was in any (a later round's fit or solve can lose what an earlier one
+	// found), and is eased into as a frame solved last.
+	for f in 0 ..< clip.frames {
+		if !fx.clean[f] && kept.have[f] {
+			copy(clip.rotations[f * n:][:n], kept.rotations[f * n:][:n])
+			copy(fx.offsets[f * parts:][:parts], kept.offsets[f * parts:][:parts])
+			fx.clean[f] = true
+			swept[f] = true
+		}
+	}
+	if slice.contains(swept, true) {
+		feather(&fx, swept, max(int(math.round(options.smooth * max(clip.fps, 1) / 30)), 1))
 	}
 
 	// What the pass did.
@@ -503,6 +551,108 @@ retarget_penetration :: proc(setup: ^Contact_Setup, clip: ^Clip, options: Penetr
 		}
 	}
 	return
+}
+
+// Each frame's last clean pose in the pass (its bones' local turns and its
+// feet's offsets), if it had one.
+@(private = "file")
+Kept :: struct {
+	rotations: []quaternion128,
+	offsets:   [][3]f32,
+	have:      []bool,
+}
+
+// Keeps the pose of each of frames that is clean now as its last clean one.
+@(private = "file")
+keep_clean :: proc(fx: ^Fixer, kept: ^Kept, frames: []int) {
+	n, parts := fx.clip.bone_count, len(fx.body.parts)
+	for f in frames {
+		if fx.clean[f] {
+			copy(kept.rotations[f * n:][:n], fx.clip.rotations[f * n:][:n])
+			copy(kept.offsets[f * parts:][:parts], fx.offsets[f * parts:][:parts])
+			kept.have[f] = true
+		}
+	}
+}
+
+// Eases the frames around those solved last, one by one from a neighbour
+// (swept), towards their corrections over blend frames, so they do not jump
+// from the fitted frames beside them; a frame eased keeps it only if it stays
+// clean.
+@(private = "file")
+feather :: proc(fx: ^Fixer, swept: []bool, blend: int) {
+	clip, body := fx.clip, fx.body
+	frames, n, parts := clip.frames, len(body.skeleton.bones), len(body.parts)
+	// Each frame's nearest swept frame within blend, and how much of its
+	// correction it takes.
+	toward := make([]int, frames, context.temp_allocator)
+	share := make([]f32, frames, context.temp_allocator)
+	eased := make([dynamic]int, 0, frames, context.temp_allocator)
+	for f in 0 ..< frames {
+		toward[f] = -1
+		if swept[f] {
+			continue
+		}
+		for d in 1 ..= blend {
+			if f - d >= 0 && swept[f - d] {
+				toward[f] = f - d
+			} else if f + d < frames && swept[f + d] {
+				toward[f] = f + d
+			}
+			if toward[f] >= 0 {
+				x := 1 - f32(d) / f32(blend + 1)
+				share[f] = x * x * (3 - 2 * x)
+				append(&eased, f)
+				break
+			}
+		}
+	}
+	if len(eased) == 0 {
+		return
+	}
+	// The corrections as they are, then each eased frame's from them.
+	before := make([]quaternion128, len(eased) * n, context.temp_allocator)
+	before_offsets := make([][3]f32, len(eased) * parts, context.temp_allocator)
+	was_clean := make([]bool, len(eased), context.temp_allocator)
+	corrections := make([]quaternion128, frames * n, context.temp_allocator)
+	for f in 0 ..< frames {
+		for i in 0 ..< n {
+			corrections[f * n + i] = clip.rotations[f * n + i] * conj(fx.input[f * n + i].rotation)
+		}
+	}
+	offsets := make([][3]f32, len(fx.offsets), context.temp_allocator)
+	copy(offsets, fx.offsets)
+	sc := fix_scratch_make(body, context.temp_allocator)
+	for f, k in eased {
+		g := toward[f]
+		copy(before[k * n:][:n], clip.rotations[f * n:][:n])
+		was_clean[k] = fx.clean[f]
+		copy(before_offsets[k * parts:][:parts], fx.offsets[f * parts:][:parts])
+		for i in 0 ..< n {
+			d := linalg.quaternion_slerp(corrections[f * n + i], corrections[g * n + i], share[f])
+			clip.rotations[f * n + i] = linalg.normalize(d * fx.input[f * n + i].rotation)
+		}
+		for p in 0 ..< parts {
+			sc.offset[p] = math.lerp(offsets[f * parts + p], offsets[g * parts + p], share[f])
+		}
+		sc.input = fx.input[f * n:][:n]
+		frame_local(body.skeleton, clip^, f, sc.local)
+		forward(body.skeleton, sc.local, sc.world)
+		forward(body.skeleton, sc.input, sc.input_world)
+		for leg in fx.kin.legs {
+			leg_solve(body, &sc, leg)
+		}
+		write_local(clip, f, sc.local)
+		copy(fx.offsets[f * parts:][:parts], sc.offset)
+	}
+	fix_run(fx, eased[:], false)
+	for f, k in eased {
+		if !fx.clean[f] {
+			copy(clip.rotations[f * n:][:n], before[k * n:][:n])
+			copy(fx.offsets[f * parts:][:parts], before_offsets[k * parts:][:parts])
+			fx.clean[f] = was_clean[k]
+		}
+	}
 }
 
 // Runs the fixer over frames on options.threads threads and the caller's.
@@ -601,6 +751,7 @@ fix_frame :: proc(fx: ^Fixer, sc: ^Fix_Scratch, f: int, warm := false) -> bool {
 	options, check := fx.options, fx.check
 	sc.input = fx.input[f * n:][:n]
 	frame_contacts(fx, sc, f)
+	frame_held(fx, sc, f)
 	frame_local(skeleton, fx.clip^, f, sc.local)
 	copy(sc.start, sc.local)
 	forward(skeleton, sc.local, sc.world)
@@ -608,6 +759,13 @@ fix_frame :: proc(fx: ^Fixer, sc: ^Fix_Scratch, f: int, warm := false) -> bool {
 	parts := len(body.parts)
 	for &o, p in sc.offset {
 		o = fx.offsets[(warm ? f - 1 : f) * parts + p]
+		if sc.held[p] {
+			// Its own rise, not a neighbour's: one carried from frame to
+			// frame only grows, and a foot planted near a straight knee
+			// bends the knee far for a little rise.
+			own := fx.offsets[f * parts + p]
+			o = body.up * linalg.dot(own, body.up)
+		}
 		sc.start_offset[p] = o
 	}
 	// A neighbour's correction moves the legs off this frame's feet.
@@ -658,6 +816,30 @@ fix_frame :: proc(fx: ^Fixer, sc: ^Fix_Scratch, f: int, warm := false) -> bool {
 		} else {
 			copy(sc.best, sc.keep)
 			copy(sc.best_offset, sc.keep_offset)
+		}
+	}
+	// A frame its held feet leave penetrating (legs crossing where both are
+	// planted) is solved again with them free, and lets them go when that
+	// penetrates less: penetration comes first, a planted foot is a goal.
+	if best_fail > 0 && slice.contains(sc.held, true) {
+		copy(sc.keep, sc.best)
+		copy(sc.keep_offset, sc.best_offset)
+		copy(sc.local, sc.best)
+		copy(sc.offset, sc.best_offset)
+		forward(skeleton, sc.local, sc.world)
+		copy(sc.was_held, sc.held)
+		slice.fill(sc.held, false)
+		if fail, lost, rest := fix_stages(fx, sc, within, floor); fail < best_fail {
+			best_fail, best_lost, best_rest = fail, lost, rest
+			for was, p in sc.was_held {
+				if was {
+					fx.planted[f * parts + p] = 0
+				}
+			}
+		} else {
+			copy(sc.best, sc.keep)
+			copy(sc.best_offset, sc.keep_offset)
+			copy(sc.held, sc.was_held)
 		}
 	}
 	// The least of the correction from where the solve started (the input,
@@ -991,11 +1173,11 @@ push_pair :: proc(kin: ^Kinematics, body: ^Contact_Body, sc: ^Fix_Scratch, g: Pu
 	// The hips may turn for the upper body against a leg (the leg solve keeps
 	// the feet), but never for the ground.
 	hips := stage >= 2 && top == body.root && bone_b >= 0
-	side_weight :: proc(kin: ^Kinematics, bone, top: int, stage: int, hips: bool) -> (sum: f32, foot: bool) {
+	side_weight :: proc(kin: ^Kinematics, bone, top: int, stage: int, hips, held: bool) -> (sum: f32, foot: bool) {
 		if bone < 0 {
 			return
 		}
-		if kin.kind[bone] == .Foot {
+		if kin.kind[bone] == .Foot && !held {
 			return 1, true
 		}
 		for j := bone; j >= 0 && j != top; j = int(kin.up[j]) {
@@ -1007,8 +1189,12 @@ push_pair :: proc(kin: ^Kinematics, body: ^Contact_Body, sc: ^Fix_Scratch, g: Pu
 	}
 	a_leg := g.part_a > 0 && body.parts[g.part_a].role == .Leg
 	b_leg := g.part_b > 0 && body.parts[g.part_b].role == .Leg
-	sum_a, foot_a := side_weight(kin, bone_a, top, stage, hips && b_leg && !a_leg)
-	sum_b, foot_b := side_weight(kin, bone_b, top, stage, hips && a_leg && !b_leg)
+	// A held foot is pushed by the ground alone (up, by its offset), the
+	// rest of what reaches it taken by its leg's joints.
+	held_a := g.part_a > 0 && sc.held[g.part_a] && g.b >= 0
+	held_b := g.part_b > 0 && sc.held[g.part_b]
+	sum_a, foot_a := side_weight(kin, bone_a, top, stage, hips && b_leg && !a_leg, held_a)
+	sum_b, foot_b := side_weight(kin, bone_b, top, stage, hips && a_leg && !b_leg, held_b)
 	ya := sum_a > 0 ? part_yield(body, g.part_a, g.contact) : 0
 	yb := sum_b > 0 ? part_yield(body, g.part_b, g.contact) : 0
 	if ya + yb <= 0 {
@@ -1022,10 +1208,14 @@ push_pair :: proc(kin: ^Kinematics, body: ^Contact_Body, sc: ^Fix_Scratch, g: Pu
 			return
 		}
 		// A foot moves by its leg's offset; at the last stage a leg the knee
-		// alone cannot free moves its foot too.
-		if foot || (stage >= feet_free && part > 0 && body.parts[part].role == .Leg) {
+		// alone cannot free moves its foot too, unless it is held planted.
+		if foot || (stage >= feet_free && part > 0 && body.parts[part].role == .Leg && !sc.held[part]) {
 			if part > 0 && part < len(sc.offset) {
-				o := sc.offset[part] + (foot ? push : push * 0.5)
+				move := foot ? push : push * 0.5
+				if sc.held[part] {
+					move = body.up * linalg.dot(move, body.up)
+				}
+				o := sc.offset[part] + move
 				limit := 0.15 * body.height
 				if l := linalg.length(o); l > limit {
 					o *= limit / l
@@ -1149,6 +1339,11 @@ swing_bone :: proc(skeleton: Skeleton, sc: ^Fix_Scratch, bone: int, from, to: [3
 @(private = "file")
 Fit :: struct {
 	weight:  []f32,
+	// The weights for a leg whose foot is held planted on some frames.
+	held:    []f32,
+	// A held foot's rise per frame, and the frames it is eased over.
+	rise:    []f32,
+	blend:   int,
 	turns:   [][3]f32,
 	offsets: [][3]f32,
 	// The acceleration penalty, and the pull to no correction that fades it
@@ -1168,6 +1363,9 @@ fit_make :: proc(fx: ^Fixer, length: f32, allocator := context.allocator) -> (fi
 	context.allocator = allocator
 	frames, n, parts := fx.clip.frames, len(fx.body.skeleton.bones), len(fx.body.parts)
 	fit.weight = make([]f32, frames)
+	fit.held = make([]f32, frames)
+	fit.rise = make([]f32, frames)
+	fit.blend = max(int(math.round(length)), 1)
 	fit.turns = make([][3]f32, frames * n)
 	fit.offsets = make([][3]f32, frames * parts)
 	l2 := length * length
@@ -1211,12 +1409,12 @@ fit_round :: proc(fx: ^Fixer, fit: ^Fit) {
 		}
 		copy(fit.offsets[f * parts:][:parts], fx.offsets[f * parts:][:parts])
 	}
-	fit_factor(fit, frames)
+	fit_factor(fit, fit.weight, frames)
 	// Each series in turn: the fitted values over the solved ones.
-	series :: proc(fit: ^Fit, values: [][3]f32, stride, index, frames: int) {
+	series :: proc(fit: ^Fit, weight: []f32, values: [][3]f32, stride, index, frames: int) {
 		for c in 0 ..< 3 {
 			for f in 0 ..< frames {
-				fit.b[f] = fit.weight[f] > 0 ? fit.weight[f] * values[f * stride + index][c] : 0
+				fit.b[f] = weight[f] > 0 ? weight[f] * values[f * stride + index][c] : 0
 			}
 			fit_solve(fit, frames)
 			for f in 0 ..< frames {
@@ -1229,11 +1427,47 @@ fit_round :: proc(fx: ^Fixer, fit: ^Fit) {
 	smoothed := fit.turns
 	for i in 0 ..< n {
 		if fit.moved[i] {
-			series(fit, smoothed, n, i, frames)
+			series(fit, fit.weight, smoothed, n, i, frames)
 		}
 	}
+	// A foot held planted keeps no offset across the ground (only up out
+	// of it): held to none hard there, so the fit eases it in and out
+	// around the contact instead.
+	held := make([]bool, parts, context.temp_allocator)
 	for p in 0 ..< parts {
-		series(fit, fit.offsets, parts, p, frames)
+		if len(fx.planted) != frames * parts {
+			break
+		}
+		for f in 0 ..< frames {
+			held[p] ||= fx.planted[f * parts + p] > 0
+		}
+	}
+	up := body.up
+	for p in 0 ..< parts {
+		if !held[p] {
+			series(fit, fit.weight, fit.offsets, parts, p, frames)
+			continue
+		}
+		// Its rise out of the ground the most any frame near needs, eased
+		// (a rise that follows each frame's need bends a near-straight knee
+		// back and forth); what is left held to none where the foot is held.
+		for f in 0 ..< frames {
+			o := &fit.offsets[f * parts + p]
+			fit.rise[f] = fit.weight[f] > 0 ? max(linalg.dot(o^, up), 0) : 0
+			o^ -= up * linalg.dot(o^, up)
+			fit.held[f] = fit.weight[f]
+			if fx.planted[f * parts + p] > 0 {
+				fit.held[f] = HELD_FIT
+				o^ = {}
+			}
+		}
+		peak_ease(fit.rise, fit.blend, context.temp_allocator)
+		fit_factor(fit, fit.held, frames)
+		series(fit, fit.held, fit.offsets, parts, p, frames)
+		fit_factor(fit, fit.weight, frames)
+		for f in 0 ..< frames {
+			fit.offsets[f * parts + p] += up * fit.rise[f]
+		}
 	}
 	sc := &fit.scratch
 	for f in 0 ..< frames {
@@ -1263,15 +1497,19 @@ fit_round :: proc(fx: ^Fixer, fit: ^Fit) {
 	}
 }
 
-// Factors (W + lambda D^T D + mu I), D the second difference over frames, as
-// L D L^T with L unit lower triangular of bandwidth 2.
+// How hard the fit holds a held foot's offset to none.
 @(private = "file")
-fit_factor :: proc(fit: ^Fit, frames: int) {
+HELD_FIT :: 1024
+
+// Factors (W + lambda D^T D + mu I), W the weights per frame and D the second
+// difference over frames, as L D L^T with L unit lower triangular of bandwidth 2.
+@(private = "file")
+fit_factor :: proc(fit: ^Fit, weight: []f32, frames: int) {
 	// The bands of the matrix: a0 the diagonal, a1 and a2 the first and
 	// second off it (in d, m1, m2 until factored).
 	a0, a1, a2 := fit.d, fit.m1, fit.m2
 	for f in 0 ..< frames {
-		a0[f], a1[f], a2[f] = fit.weight[f] + fit.mu, 0, 0
+		a0[f], a1[f], a2[f] = weight[f] + fit.mu, 0, 0
 	}
 	coefficients := [3]f32{1, -2, 1}
 	for r in 0 ..< frames - 2 {

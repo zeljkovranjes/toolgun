@@ -1235,12 +1235,15 @@ Penetration_Report :: struct {
 	worst_part:      string,
 	worst_inside:    string,
 	samples:         int,
+	// Per frame, whether it penetrates (nil unless asked for).
+	hit:             []bool,
 }
 
 // Tests every frame of clip (local poses on body.skeleton) on the skinned
 // samples: limb against body, limb against limb, and the ground. Frames are
-// checked on options.threads threads.
-penetration_check :: proc(body: Contact_Body, clip: Clip, options: Check_Options) -> (report: Penetration_Report) {
+// checked on options.threads threads. hit, when given (one per frame), is
+// kept in the report with the penetrating frames set.
+penetration_check :: proc(body: Contact_Body, clip: Clip, options: Check_Options, hit: []bool = nil) -> (report: Penetration_Report) {
 	unit := body.skeleton.unit_meters > 0 ? body.skeleton.unit_meters : 1
 	report.frames = clip.frames
 	report.samples = len(body.sample_rest)
@@ -1296,9 +1299,15 @@ penetration_check :: proc(body: Contact_Body, clip: Clip, options: Check_Options
 			}
 		}
 	})
+	if len(hit) == clip.frames {
+		report.hit = hit
+	}
 	for found, f in w.found {
 		if found.kinds == {} {
 			continue
+		}
+		if report.hit != nil {
+			report.hit[f] = true
 		}
 		report.penetrating += 1
 		if 0 in found.kinds {report.limb_body += 1}

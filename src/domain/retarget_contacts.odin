@@ -19,7 +19,11 @@ import "ik"
 //
 // On the target, a planted point is pinned where it lands (the heel where the
 // heel lands, the toe where it lands with the heel held), set on the ground in
-// its rest clearance, and blended in and out around each contact. The hips
+// its rest clearance, and blended in and out around each contact: what the
+// pin moves the point by on the contact's first and last frames fades out
+// around it, or, between contacts too close for that, the point eases from
+// one pin to the next. Frames found planted on the result by the same rules
+// are pinned as well (a fast foot slows into them once pinned). The hips
 // drop (and move across) when a leg cannot reach its pin, and every leg is
 // re-solved with PBIK (Unreal's full-body IK, src/domain/ik) from the hips to
 // its heel, or with FABRIK alone, bone lengths kept and the foot keeping its
@@ -69,11 +73,21 @@ Foot_Contact_Options :: struct {
 	// On moving ground the feet of a hand-keyed in-place walk slide against
 	// it: the speed limits are multiplied by this there.
 	treadmill_speed:  f32,
-	// What re-solves the legs: Unreal's full-body IK, or FABRIK alone; a
-	// leg of two bones (hip, knee, heel) by a soft two-bone solve instead
-	// when soft_reach (a share of its length) is over 0.
+	// A low toe, also up to this share of the ground's own speed, if more:
+	// a planted toe keeps still on the ground and a swinging one passes it,
+	// faster than the ground, so a share of its speed tells them apart on a
+	// fast run in place, whose hand-keyed planted feet drift far more than a
+	// walk's (a half also took the frames a toe lifts off in, which then
+	// snapped). Not the heel, which is judged by its speed alone: it lifts
+	// slower than that as the foot rolls onto its toe.
+	treadmill_share:  f32,
+	// Contacts found on the result by the same rules are pinned too.
+	settle:           bool,
+	// What re-solves the legs: Unreal's full-body IK, or FABRIK alone, and
+	// how far (a fraction of the height) a two-bone leg's heel may miss its
+	// pin before the two-bone solve takes over (a straight leg).
 	solver:           Leg_Solver,
-	soft_reach:       f32,
+	miss:             f32,
 	pbik_iterations:  int,
 	// FABRIK (PBIK's finish too): iterations and the distance to the pin that is close enough.
 	iterations:       int,
@@ -101,8 +115,10 @@ DEFAULT_FOOT_CONTACTS :: Foot_Contact_Options {
 	treadmill        = 0.05,
 	treadmill_votes  = 1.5,
 	treadmill_speed  = 3,
+	treadmill_share  = 0.25,
+	settle           = true,
 	solver           = .PBIK,
-	soft_reach       = 0,
+	miss             = 0.001,
 	pbik_iterations  = 20,
 	iterations       = 64,
 	tolerance        = 1e-6,
@@ -154,10 +170,75 @@ Foot_Report :: struct {
 	hips_drop:         f32,
 }
 
+// How hard step 2 holds each leg's foot (the most of its heel's and its
+// ball's pin) on each frame: weight[frame * len(slots) + leg], legs by slot.
+Planted_Feet :: struct {
+	slots:  []string,
+	weight: []f32,
+}
+
+// How hard a leg (by slot) is held on frame f; 0 for a leg or frame not held.
+planted_weight :: proc(planted: Planted_Feet, slot: string, f: int) -> f32 {
+	legs := len(planted.slots)
+	for s, i in planted.slots {
+		if s == slot && (f + 1) * legs <= len(planted.weight) && f >= 0 {
+			return planted.weight[f * legs + i]
+		}
+	}
+	return 0
+}
+
 // The pass as the pipeline runs it.
 foot_contacts_pass :: proc(job: ^Retarget_Job, clip: ^Clip, report: ^Retarget_Report) {
 	contacts := detect_foot_contacts(job.source, job.source_clip, job.source_profile, job.options.contacts, job.source_standing, context.temp_allocator)
-	report.foot_contacts = foot_contacts(job.target, job.target_profile, contacts, job.source_clip.frames, clip, job.options.contacts, job.target_standing)
+	came := Clip{name = clip.name, fps = clip.fps, frames = clip.frames, bone_count = clip.bone_count, scales = clip.scales}
+	came.translations = slice.clone(clip.translations, context.temp_allocator)
+	came.rotations = slice.clone(clip.rotations, context.temp_allocator)
+	keep := job.scratch.procedure != nil ? &job.planted_feet : nil
+	report.foot_contacts = foot_contacts(job.target, job.target_profile, contacts, job.source_clip.frames, clip, job.options.contacts, job.target_standing, keep, job.scratch)
+	if !job.options.contacts.settle {
+		return
+	}
+	// Planted on the result too: pinning slows a foot around its contacts,
+	// so a fast foot (a run's) is found planted there by the same rules on
+	// the target, a frame or two either side of the source's contacts,
+	// where it still slid. Those frames are pinned as well, once, from the
+	// clip as it came.
+	found := detect_foot_contacts(job.target, clip^, job.target_profile, job.options.contacts, job.target_standing, context.temp_allocator)
+	grew := false
+	for &leg in contacts.legs {
+		for other in found.legs {
+			if other.slot == leg.slot {
+				heel_grew, ball_grew: bool
+				leg.heel, heel_grew = merge_intervals(resample(leg.heel, job.source_clip.frames, clip.frames, context.temp_allocator), other.heel, clip.frames)
+				leg.ball, ball_grew = merge_intervals(resample(leg.ball, job.source_clip.frames, clip.frames, context.temp_allocator), other.ball, clip.frames)
+				grew ||= heel_grew || ball_grew
+			}
+		}
+	}
+	if grew {
+		copy(clip.translations, came.translations)
+		copy(clip.rotations, came.rotations)
+		report.foot_contacts = foot_contacts(job.target, job.target_profile, contacts, clip.frames, clip, job.options.contacts, job.target_standing, keep, job.scratch)
+	}
+}
+
+// The union of two sets of intervals on frames frames, and whether b adds a frame to a.
+@(private = "file")
+merge_intervals :: proc(a, b: []Contact_Interval, frames: int) -> (merged: []Contact_Interval, grew: bool) {
+	mask := make([]bool, frames, context.temp_allocator)
+	for run in a {
+		for f in max(run.first, 0) ..= min(run.last, frames - 1) {
+			mask[f] = true
+		}
+	}
+	for run in b {
+		for f in max(run.first, 0) ..= min(run.last, frames - 1) {
+			grew ||= !mask[f]
+			mask[f] = true
+		}
+	}
+	return mask_intervals(mask, 0, 1, context.temp_allocator), grew
 }
 
 // What a leg pins: its heel (the bone it is solved to) and its ball (-1 for
@@ -347,6 +428,7 @@ detect_foot_contacts :: proc(skeleton: Skeleton, clip: Clip, profile: Body_Profi
 	}
 
 	slack: f32 = contacts.ground == {} ? 1 : options.treadmill_speed
+	share := linalg.length(contacts.ground) * options.treadmill_share
 	fill := int(math.round(options.fill_gap * fps))
 	shortest := max(int(math.round(options.min_contact * fps)), 1)
 	mask := make([]bool, frames, context.temp_allocator)
@@ -362,7 +444,7 @@ detect_foot_contacts :: proc(skeleton: Skeleton, clip: Clip, profile: Body_Profi
 				speed := linalg.length(velocity(path, np, frames, i, f, fps) - contacts.ground)
 				if p.toe_rule {
 					low := linalg.dot(path[f * np + i], up) - floors[i] < rule.height * options.toe_height_scale * h
-					mask[f] = low && speed < rule.speed * options.toe_speed_scale * slack * h
+					mask[f] = low && speed < max(rule.speed * options.toe_speed_scale * slack * h, share)
 				} else {
 					mask[f] = speed < options.heel_speed * slack * h
 				}
@@ -418,6 +500,8 @@ Pin_Track :: struct {
 	nearest:   []i32,
 	// Per interval: where its point is held at its first frame.
 	pins:      [][3]f32,
+	// Frames a pin blends in and out over.
+	blend:     int,
 }
 
 @(private = "file")
@@ -434,8 +518,9 @@ Target_Leg :: struct {
 // of a source clip of source_frames frames) where contacts says, re-solving
 // the legs, in place. Legs pair with the source's by slot. standing is the
 // target posed standing when its rest does not stand (the ground and the
-// feet's clearances come from it).
-foot_contacts :: proc(target: Skeleton, profile: Body_Profile, contacts: Foot_Contacts, source_frames: int, clip: ^Clip, options: Foot_Contact_Options, standing := Skeleton{}) -> (report: Foot_Report) {
+// feet's clearances come from it). planted, when given, gets how hard each
+// foot is held, from planted_allocator.
+foot_contacts :: proc(target: Skeleton, profile: Body_Profile, contacts: Foot_Contacts, source_frames: int, clip: ^Clip, options: Foot_Contact_Options, standing := Skeleton{}, planted: ^Planted_Feet = nil, planted_allocator := context.allocator) -> (report: Foot_Report) {
 	frames := clip.frames
 	n := len(target.bones)
 	if frames == 0 || n == 0 || profile.height <= 0 {
@@ -561,6 +646,17 @@ foot_contacts :: proc(target: Skeleton, profile: Body_Profile, contacts: Foot_Co
 		}
 	}
 
+	if planted != nil {
+		planted.slots = make([]string, len(legs), planted_allocator)
+		planted.weight = make([]f32, frames * len(legs), planted_allocator)
+		for leg, i in legs {
+			planted.slots[i] = profile.limbs[leg.foot.limb].slot
+			for f in 0 ..< frames {
+				planted.weight[f * len(legs) + i] = max(leg.heel.weight[f], leg.has_ball ? leg.ball.weight[f] : 0)
+			}
+		}
+	}
+
 	// Pins in the order their contacts start. A point that lands while the
 	// other point of its foot is held is pinned where the foot puts it (so
 	// the two pins keep the foot's shape); else where it lands, the foot
@@ -654,12 +750,15 @@ foot_contacts :: proc(target: Skeleton, profile: Body_Profile, contacts: Foot_Co
 			}
 			hw := leg.heel.weight[f]
 			if hw > 0 {
-				p = math.lerp(p, pin_at(leg.heel, f, ground_velocity, fps), hw)
+				p = math.lerp(p, held_at(leg.heel, f, ground_velocity, fps, before, len(legs), i, 0), hw)
 			}
 			if bw := leg.has_ball ? leg.ball.weight[f] : 0; bw > 0 {
-				pin := pin_at(leg.ball, f, ground_velocity, fps)
+				pin := held_at(leg.ball, f, ground_velocity, fps, before, len(legs), i, 1)
 				if hw > 0 {
-					turn := linalg.quaternion_slerp(quaternion128(1), linalg.quaternion_between_two_vector3(ball_offset, pin - p), bw)
+					// Turned towards the ball's pin as much as both hold: a
+					// turn by the ball's weight alone snapped the foot when
+					// the heel let go (its weight reaching 0) under a held ball.
+					turn := linalg.quaternion_slerp(quaternion128(1), linalg.quaternion_between_two_vector3(ball_offset, pin - p), bw * hw)
 					rotation = linalg.normalize(turn * rotation)
 					ball_offset = model.rotate(turn, ball_offset)
 					// Along that line, as far from the pin as the foot is long,
@@ -751,38 +850,14 @@ foot_contacts :: proc(target: Skeleton, profile: Body_Profile, contacts: Foot_Co
 			report.hips_drop = max(report.hips_drop, drop)
 			global_pose(target, clip^, f, world)
 		}
-		// Two-bone legs (hip, knee, heel) by a soft two-bone solve whose knee
-		// bends the way the baseline's does: continuous, never snapping
-		// straight. Others by PBIK or FABRIK.
-		pbik := false
-		// The way knees bend when a leg is near straight: the body's forward.
-		facing := profile.forward
-		if hips >= 0 {
-			facing = model.rotate(world[hips].rotation * conj(rest[hips].rotation), profile.forward)
-		}
-		for leg, i in legs {
-			if len(leg.chain) == 3 && options.soft_reach > 0 {
-				solve_two_bone_leg(world, leg.chain, goals[i].position, goals[i].rotation, facing, options.soft_reach)
-			} else {
-				pbik = true
-			}
-		}
-		if pbik && options.solver == .PBIK && hips >= 0 {
+		if options.solver == .PBIK && hips >= 0 {
 			for leg, i in legs {
 				effectors[i] = ik.effector(leg.foot.heel, goals[i].position, goals[i].rotation)
 				effectors[i].chain_depth = len(leg.chain)
-				if len(leg.chain) == 3 && options.soft_reach > 0 {
-					// Already solved: held where it is.
-					effectors[i].position = world[leg.foot.heel].translation
-					effectors[i].rotation = world[leg.foot.heel].rotation
-				}
 			}
 			ik.pbik_solve(&solver_skeleton, world, effectors, settings, &scratch)
-		} else if pbik {
+		} else {
 			for leg, i in legs {
-				if len(leg.chain) == 3 && options.soft_reach > 0 {
-					continue
-				}
 				chain := leg.chain
 				k := len(chain) - 1
 				for b, j in chain {
@@ -798,6 +873,22 @@ foot_contacts :: proc(target: Skeleton, profile: Body_Profile, contacts: Foot_Co
 				}
 				world[chain[k]].rotation = goals[i].rotation
 				world[chain[k]].translation = solved[k]
+			}
+		}
+		// A straight leg has no bend to start from: PBIK and FABRIK leave it
+		// straight, its heel past a goal nearer than the leg is long (the
+		// foot through the floor). A two-bone leg (hip, knee, heel) that
+		// misses is solved again by the two-bone solve, bending the way the
+		// knee does, or the body's forward when it is straight.
+		if miss := options.miss * profile.height; miss > 0 {
+			facing := profile.forward
+			if hips >= 0 {
+				facing = model.rotate(world[hips].rotation * conj(rest[hips].rotation), profile.forward)
+			}
+			for leg, i in legs {
+				if len(leg.chain) == 3 && linalg.length(world[leg.foot.heel].translation - goals[i].position) > miss {
+					solve_two_bone_leg(world, leg.chain, goals[i].position, goals[i].rotation, facing)
+				}
 			}
 		}
 		// Rotations only: the bones keep their lengths exactly.
@@ -847,43 +938,61 @@ foot_contacts :: proc(target: Skeleton, profile: Body_Profile, contacts: Foot_Co
 	return
 }
 
-// Drops eased over time: each the largest within blend frames, then averaged
-// over a raised cosine as wide, which is never below what the frame needed;
-// the moves across averaged alike.
+// Drops eased over time (peak_ease), the moves across averaged over the
+// same raised cosine.
 @(private = "file")
 smooth_hips :: proc(drops: []f32, acrosses: [][3]f32, blend: int, allocator := context.allocator) {
 	frames := len(drops)
 	if blend <= 0 || frames < 2 {
 		return
 	}
-	peak := make([]f32, frames, allocator)
-	for f in 0 ..< frames {
-		for g in max(f - blend, 0) ..= min(f + blend, frames - 1) {
-			peak[f] = max(peak[f], drops[g])
-		}
-	}
+	peak_ease(drops, blend, allocator)
 	across := make([][3]f32, frames, allocator)
 	copy(across, acrosses)
 	for f in 0 ..< frames {
-		sum, total: f32
+		total: f32
 		moved: [3]f32
 		for g in max(f - blend, 0) ..= min(f + blend, frames - 1) {
 			w := 0.5 * (1 + math.cos(math.PI * f32(g - f) / f32(blend + 1)))
-			sum += peak[g] * w
 			moved += across[g] * w
 			total += w
 		}
-		drops[f] = sum / total
 		acrosses[f] = moved / total
+	}
+}
+
+// Values eased over time in place: each the largest within blend frames,
+// then averaged over a raised cosine as wide, which is never below what the
+// frame had and never jumps between frames.
+@(private)
+peak_ease :: proc(values: []f32, blend: int, allocator := context.allocator) {
+	frames := len(values)
+	if blend <= 0 || frames < 2 {
+		return
+	}
+	peak := make([]f32, frames, allocator)
+	for f in 0 ..< frames {
+		for g in max(f - blend, 0) ..= min(f + blend, frames - 1) {
+			peak[f] = max(peak[f], values[g])
+		}
+	}
+	for f in 0 ..< frames {
+		sum, total: f32
+		for g in max(f - blend, 0) ..= min(f + blend, frames - 1) {
+			w := 0.5 * (1 + math.cos(math.PI * f32(g - f) / f32(blend + 1)))
+			sum += peak[g] * w
+			total += w
+		}
+		values[f] = sum / total
 	}
 }
 
 // Solves a hip-knee-heel leg in model space for the heel's goal and turn:
 // the knee bends towards where it is (the baseline's bend, carried from the
-// source; the body's facing when the leg is straight), the reach is soft.
-// Only the chain's world poses change.
+// source; the body's facing when the leg is straight). Only the chain's
+// world poses change.
 @(private = "file")
-solve_two_bone_leg :: proc(world: []Transform, chain: []int, goal: [3]f32, rotation: quaternion128, facing: [3]f32, softness: f32) {
+solve_two_bone_leg :: proc(world: []Transform, chain: []int, goal: [3]f32, rotation: quaternion128, facing: [3]f32) {
 	hip, knee, heel := chain[0], chain[1], chain[2]
 	h, k, a := world[hip].translation, world[knee].translation, world[heel].translation
 	l1, l2 := linalg.length(k - h), linalg.length(a - k)
@@ -892,7 +1001,7 @@ solve_two_bone_leg :: proc(world: []Transform, chain: []int, goal: [3]f32, rotat
 	}
 	// The knee's own bend, eased towards the body's forward as the leg
 	// straightens, so a straight leg does not flip its knee.
-	new_knee, new_heel := two_bone_soft(h, goal, (k - h) + facing * (0.05 * l1), l1, l2, softness)
+	new_knee, new_heel := two_bone_soft(h, goal, (k - h) + facing * (0.05 * l1), l1, l2, 0)
 	thigh := rotation_between(k - h, new_knee - h)
 	shin := rotation_between(model.rotate(thigh, a - k), new_heel - new_knee)
 	world[hip].rotation = linalg.normalize(thigh * world[hip].rotation)
@@ -928,7 +1037,37 @@ drift :: proc(v: [3]f32, from, to: int, fps: f32) -> [3]f32 {
 // Where a track's pin is at frame f: its interval's, carried by the ground.
 @(private = "file")
 pin_at :: proc(track: Pin_Track, f: int, ground: [3]f32, fps: f32) -> [3]f32 {
-	r := track.nearest[f]
+	return pin_of(track, int(track.nearest[f]), f, ground, fps)
+}
+
+// Where a track holds its point at frame f: its pin inside its interval.
+// Between two intervals whose blends meet (a foot barely lifted), eased
+// from one pin to the next. Else, around an interval, the point as it comes
+// (before, the feet as they came, stride legs a frame) moved as far as the
+// pin moved it on the interval's nearest frame, so the blend fades a fixed
+// correction in and out: blending to the pin itself pulled a swinging foot
+// back towards where it stood, further each frame, and snapped the knee and
+// the foot at the blend's ends.
+@(private = "file")
+held_at :: proc(track: Pin_Track, f: int, ground: [3]f32, fps: f32, before: [][2][3]f32, stride, leg, k: int) -> [3]f32 {
+	r := int(track.nearest[f])
+	run := track.intervals[r]
+	b := clamp(f, run.first, run.last)
+	if b == f {
+		return pin_at(track, f, ground, fps)
+	}
+	lo, hi := f < run.first ? r - 1 : r, f < run.first ? r : r + 1
+	if lo >= 0 && hi < len(track.intervals) && track.intervals[hi].first - track.intervals[lo].last - 1 <= 2 * track.blend {
+		a, z := track.intervals[lo].last, track.intervals[hi].first
+		x := f32(f - a) / f32(z - a)
+		return math.lerp(pin_of(track, lo, f, ground, fps), pin_of(track, hi, f, ground, fps), x * x * (3 - 2 * x))
+	}
+	return before[f * stride + leg][k] + pin_at(track, b, ground, fps) - before[b * stride + leg][k]
+}
+
+// Where interval r of a track holds its point at frame f, carried by the ground.
+@(private = "file")
+pin_of :: proc(track: Pin_Track, r, f: int, ground: [3]f32, fps: f32) -> [3]f32 {
 	return track.pins[r] + ground * f32(f - track.intervals[r].first) / fps
 }
 
@@ -939,6 +1078,7 @@ weigh :: proc(track: ^Pin_Track, frames, blend: int, allocator := context.alloca
 	track.weight = make([]f32, frames, allocator)
 	track.nearest = make([]i32, frames, allocator)
 	track.pins = make([][3]f32, len(track.intervals), allocator)
+	track.blend = blend
 	slice.fill(track.nearest, -1)
 	for run, r in track.intervals {
 		for f in max(run.first - blend, 0) ..= min(run.last + blend, frames - 1) {

@@ -57,6 +57,9 @@ Contact_Setup :: struct {
 	hits:        [dynamic]Body_Hit,
 	// The source's contacts as goals on the target, frame by frame.
 	contacts:    Source_Contacts,
+	// How hard step 2 holds each target part's foot per frame
+	// (planted[frame * len(target.parts) + part]); empty without step 2.
+	planted:     []f32,
 	// Threads for the work over frames, besides the caller's.
 	threads:     int,
 }
@@ -96,6 +99,18 @@ contact_setup :: proc(job: ^Retarget_Job, options: Body_Options, allocator := co
 		job.source_contacts = setup.contacts
 	} else {
 		setup.contacts = source_contacts(&setup, job.source_clip, job.source_clip.frames, job.options.source_contacts)
+	}
+	if len(job.planted_feet.slots) > 0 {
+		parts := len(setup.target.parts)
+		setup.planted = make([]f32, job.source_clip.frames * parts)
+		for chain, p in setup.target.parts {
+			if p == 0 || chain.role != .Leg {
+				continue
+			}
+			for f in 0 ..< job.source_clip.frames {
+				setup.planted[f * parts + p] = planted_weight(job.planted_feet, chain.slot, f)
+			}
+		}
 	}
 	return setup, true
 }
