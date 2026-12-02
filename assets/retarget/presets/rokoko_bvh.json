@@ -1,0 +1,101 @@
+{
+	"name": "rokoko_bvh",
+	"label": "Rokoko BVH",
+	"prefixes": [],
+	"rest_pose": "T",
+	"up_axis": "Y",
+	"units": "cm",
+	"root": "hips",
+	"root_bone": "",
+	"bones": {
+		"hips": [
+			"Hips"
+		],
+		"spine_1": [
+			"Spine",
+			"Spine1"
+		],
+		"spine_2": [
+			"Spine1",
+			"Spine2"
+		],
+		"spine_3": [
+			"Spine4",
+			"Spine3",
+			"Spine2",
+			"Spine1"
+		],
+		"neck": [
+			"Neck",
+			"Neck1"
+		],
+		"head": [
+			"Head"
+		],
+		"clavicle_l": [
+			"LeftShoulder",
+			"LeftCollar"
+		],
+		"upper_arm_l": [
+			"LeftArm",
+			"LeftUpperArm"
+		],
+		"forearm_l": [
+			"LeftForeArm",
+			"LeftLowerArm"
+		],
+		"hand_l": [
+			"LeftHand"
+		],
+		"clavicle_r": [
+			"RightShoulder",
+			"RightCollar"
+		],
+		"upper_arm_r": [
+			"RightArm",
+			"RightUpperArm"
+		],
+		"forearm_r": [
+			"RightForeArm",
+			"RightLowerArm"
+		],
+		"hand_r": [
+			"RightHand"
+		],
+		"thigh_l": [
+			"LeftUpLeg",
+			"LeftThigh",
+			"LeftUpperLeg"
+		],
+		"calf_l": [
+			"LeftLeg",
+			"LeftShin",
+			"LeftLowerLeg"
+		],
+		"foot_l": [
+			"LeftFoot"
+		],
+		"toe_l": [
+			"LeftToe",
+			"LeftToeBase"
+		],
+		"thigh_r": [
+			"RightUpLeg",
+			"RightThigh",
+			"RightUpperLeg"
+		],
+		"calf_r": [
+			"RightLeg",
+			"RightShin",
+			"RightLowerLeg"
+		],
+		"foot_r": [
+			"RightFoot"
+		],
+		"toe_r": [
+			"RightToe",
+			"RightToeBase"
+		]
+	},
+	"twist_bones": []
+}

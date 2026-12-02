@@ -1,0 +1,170 @@
+{
+	"name": "soma_bvh",
+	"label": "SOMA BVH",
+	"prefixes": [],
+	"rest_pose": "T",
+	"up_axis": "Y",
+	"units": "cm",
+	"root": "hips",
+	"root_bone": "",
+	"bones": {
+		"hips": [
+			"Hips"
+		],
+		"spine_1": [
+			"Spine1"
+		],
+		"spine_2": [
+			"Spine2"
+		],
+		"spine_3": [
+			"Chest",
+			"Spine2"
+		],
+		"neck": [
+			"Neck1"
+		],
+		"head": [
+			"Head"
+		],
+		"clavicle_l": [
+			"LeftShoulder"
+		],
+		"upper_arm_l": [
+			"LeftArm"
+		],
+		"forearm_l": [
+			"LeftForeArm"
+		],
+		"hand_l": [
+			"LeftHand"
+		],
+		"clavicle_r": [
+			"RightShoulder"
+		],
+		"upper_arm_r": [
+			"RightArm"
+		],
+		"forearm_r": [
+			"RightForeArm"
+		],
+		"hand_r": [
+			"RightHand"
+		],
+		"thigh_l": [
+			"LeftLeg"
+		],
+		"calf_l": [
+			"LeftShin"
+		],
+		"foot_l": [
+			"LeftFoot"
+		],
+		"toe_l": [
+			"LeftToeBase"
+		],
+		"thigh_r": [
+			"RightLeg"
+		],
+		"calf_r": [
+			"RightShin"
+		],
+		"foot_r": [
+			"RightFoot"
+		],
+		"toe_r": [
+			"RightToeBase"
+		],
+		"thumb_1_l": [
+			"LeftHandThumb1"
+		],
+		"thumb_2_l": [
+			"LeftHandThumb2"
+		],
+		"thumb_3_l": [
+			"LeftHandThumb3"
+		],
+		"index_1_l": [
+			"LeftHandIndex2"
+		],
+		"index_2_l": [
+			"LeftHandIndex3"
+		],
+		"index_3_l": [
+			"LeftHandIndex4"
+		],
+		"middle_1_l": [
+			"LeftHandMiddle2"
+		],
+		"middle_2_l": [
+			"LeftHandMiddle3"
+		],
+		"middle_3_l": [
+			"LeftHandMiddle4"
+		],
+		"ring_1_l": [
+			"LeftHandRing2"
+		],
+		"ring_2_l": [
+			"LeftHandRing3"
+		],
+		"ring_3_l": [
+			"LeftHandRing4"
+		],
+		"pinky_1_l": [
+			"LeftHandPinky2"
+		],
+		"pinky_2_l": [
+			"LeftHandPinky3"
+		],
+		"pinky_3_l": [
+			"LeftHandPinky4"
+		],
+		"thumb_1_r": [
+			"RightHandThumb1"
+		],
+		"thumb_2_r": [
+			"RightHandThumb2"
+		],
+		"thumb_3_r": [
+			"RightHandThumb3"
+		],
+		"index_1_r": [
+			"RightHandIndex2"
+		],
+		"index_2_r": [
+			"RightHandIndex3"
+		],
+		"index_3_r": [
+			"RightHandIndex4"
+		],
+		"middle_1_r": [
+			"RightHandMiddle2"
+		],
+		"middle_2_r": [
+			"RightHandMiddle3"
+		],
+		"middle_3_r": [
+			"RightHandMiddle4"
+		],
+		"ring_1_r": [
+			"RightHandRing2"
+		],
+		"ring_2_r": [
+			"RightHandRing3"
+		],
+		"ring_3_r": [
+			"RightHandRing4"
+		],
+		"pinky_1_r": [
+			"RightHandPinky2"
+		],
+		"pinky_2_r": [
+			"RightHandPinky3"
+		],
+		"pinky_3_r": [
+			"RightHandPinky4"
+		]
+	},
+	"twist_bones": []
+}

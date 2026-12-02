@@ -1,0 +1,99 @@
+{
+	"name": "smpl",
+	"label": "SMPL",
+	"prefixes": [
+		"m_avg_",
+		"f_avg_"
+	],
+	"rest_pose": "T",
+	"up_axis": "Y",
+	"units": "m",
+	"root": "hips",
+	"root_bone": "",
+	"bones": {
+		"hips": [
+			"Pelvis"
+		],
+		"spine_1": [
+			"Spine1"
+		],
+		"spine_2": [
+			"Spine2"
+		],
+		"spine_3": [
+			"Spine3",
+			"Spine2"
+		],
+		"neck": [
+			"Neck"
+		],
+		"head": [
+			"Head"
+		],
+		"clavicle_l": [
+			"L_Collar",
+			"left_collar"
+		],
+		"upper_arm_l": [
+			"L_Shoulder",
+			"left_shoulder"
+		],
+		"forearm_l": [
+			"L_Elbow",
+			"left_elbow"
+		],
+		"hand_l": [
+			"L_Wrist",
+			"left_wrist"
+		],
+		"clavicle_r": [
+			"R_Collar",
+			"right_collar"
+		],
+		"upper_arm_r": [
+			"R_Shoulder",
+			"right_shoulder"
+		],
+		"forearm_r": [
+			"R_Elbow",
+			"right_elbow"
+		],
+		"hand_r": [
+			"R_Wrist",
+			"right_wrist"
+		],
+		"thigh_l": [
+			"L_Hip",
+			"left_hip"
+		],
+		"calf_l": [
+			"L_Knee",
+			"left_knee"
+		],
+		"foot_l": [
+			"L_Ankle",
+			"left_ankle"
+		],
+		"toe_l": [
+			"L_Foot",
+			"left_foot"
+		],
+		"thigh_r": [
+			"R_Hip",
+			"right_hip"
+		],
+		"calf_r": [
+			"R_Knee",
+			"right_knee"
+		],
+		"foot_r": [
+			"R_Ankle",
+			"right_ankle"
+		],
+		"toe_r": [
+			"R_Foot",
+			"right_foot"
+		]
+	},
+	"twist_bones": []
+}
