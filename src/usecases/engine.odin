@@ -1,12 +1,40 @@
 package usecases
 
-import "core:mem/virtual"
 import "core:fmt"
+import "core:mem/virtual"
 import "core:path/filepath"
 import "core:strings"
+import "core:sync"
 
 import "../domain"
 import "../keyvalues"
+
+// How far a long use case has got, and a request to stop it, shared with the
+// thread that waits for it. Read and write it with progress_count and
+// progress_cancel.
+Progress :: struct {
+	count:     int,
+	cancelled: bool,
+}
+
+progress_count :: proc(p: ^Progress) -> int {
+	return p == nil ? 0 : sync.atomic_load(&p.count)
+}
+
+progress_cancel :: proc(p: ^Progress) {
+	if p != nil {
+		sync.atomic_store(&p.cancelled, true)
+	}
+}
+
+@(private)
+progress_step :: proc(p: ^Progress) -> (go_on: bool) {
+	if p == nil {
+		return true
+	}
+	sync.atomic_add(&p.count, 1)
+	return !sync.atomic_load(&p.cancelled)
+}
 
 // What a lookup found: every install, in the order of preference, and the
 // places that should have held one and do not.
@@ -21,10 +49,11 @@ Engine_Lookup :: struct {
 // Otherwise a saved choice that is still an install is the answer. Without
 // one, FACEPUNCH_ENGINE (as this process has it, then as the user saved it),
 // each Steam library and the folders of running s&box programs all count, and
-// only when none of them holds an install is the disk searched.
-find_engines :: proc(s: Services, explicit: string, use_saved := true, allocator := context.allocator) -> (lookup: Engine_Lookup) {
+// only when none of them holds an install is the disk searched. progress counts
+// the folders a search lists, and stops it when cancelled.
+find_engines :: proc(s: Services, explicit: string, use_saved := true, progress: ^Progress = nil, allocator := context.allocator) -> (lookup: Engine_Lookup) {
 	context.allocator = allocator
-	f := Finder{s = s}
+	f := Finder{s = s, progress = progress}
 
 	if explicit != "" {
 		try_engine(&f, .Flag, explicit)
@@ -62,11 +91,28 @@ find_engines :: proc(s: Services, explicit: string, use_saved := true, allocator
 	return
 }
 
+// Makes a folder the saved install, after checking it is one: what the GUI's
+// "Choose folder…" and toolgun engine --use DIR do.
+use_engine :: proc(s: Services, path: string, allocator := context.allocator) -> (engine: domain.Engine, error: string, ok: bool) {
+	context.allocator = allocator
+	f := Finder{s = s}
+	if !try_engine(&f, .Saved, path) {
+		candidate := f.looked[0]
+		return {}, fmt.aprintf("%s %s", candidate.path, candidate.problem), false
+	}
+	engine = f.installs[0]
+	if !save_engine(s, engine.path) {
+		return engine, "the install could not be saved in toolgun's settings", false
+	}
+	return engine, "", true
+}
+
 @(private = "file")
 Finder :: struct {
 	s:        Services,
 	installs: [dynamic]domain.Engine,
 	looked:   [dynamic]domain.Engine_Candidate,
+	progress: ^Progress,
 	// Folder listings of a search, freed level by level as it returns.
 	scratch:  virtual.Arena,
 }
@@ -102,7 +148,7 @@ try_engine :: proc(f: ^Finder, source: domain.Engine_Source, path: string, recor
 // all, for ones holding an install. An install's own folders are not entered.
 @(private = "file")
 search :: proc(f: ^Finder, folder: string, depth: int, budget: ^int) {
-	if budget^ <= 0 {
+	if budget^ <= 0 || !progress_step(f.progress) {
 		return
 	}
 	budget^ -= 1
