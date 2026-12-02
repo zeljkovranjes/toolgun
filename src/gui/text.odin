@@ -1,0 +1,181 @@
+package main
+
+import "core:math"
+import "core:strings"
+
+import fs "vendor:fontstash"
+import sdl "vendor:sdl3"
+
+import clay "../vendor/clay"
+
+// Inter for the interface and Roboto Mono for paths, idents, commands and
+// versions, compiled into the binary (rule FT1).
+@(private = "file")
+FONT_DATA := [Font][]u8 {
+	.Regular  = #load("../../assets/fonts/Inter-Regular.ttf"),
+	.Semibold = #load("../../assets/fonts/Inter-SemiBold.ttf"),
+	.Mono     = #load("../../assets/fonts/RobotoMono-Regular.ttf"),
+}
+
+@(private = "file")
+ATLAS_SIZE :: 1024
+
+Glyphs :: struct {
+	fonts:   fs.FontContext,
+	ids:     [Font]int,
+	texture: ^sdl.Texture,
+	width:   int,
+	height:  int,
+	rgba:    []u8,
+}
+
+glyphs: Glyphs
+
+text_init :: proc() {
+	fs.Init(&glyphs.fonts, ATLAS_SIZE, ATLAS_SIZE, .TOPLEFT)
+	names := [Font]string {
+		.Regular  = "Inter",
+		.Semibold = "Inter SemiBold",
+		.Mono     = "Roboto Mono",
+	}
+	for data, font in FONT_DATA {
+		glyphs.ids[font] = fs.AddFontMem(&glyphs.fonts, names[font], data, false)
+	}
+	clay.SetMeasureTextFunction(measure_text, nil)
+}
+
+// The line height of a text size: 20 for 14, as rule FT2 sets it.
+line_height :: proc(size: f32) -> f32 {
+	return math.round(size * 20 / 14)
+}
+
+@(private = "file")
+set_font :: proc(font: u16, size: u16) {
+	fs.SetFont(&glyphs.fonts, glyphs.ids[Font(font)])
+	fs.SetSize(&glyphs.fonts, f32(size))
+	fs.SetAlignHorizontal(&glyphs.fonts, .LEFT)
+	fs.SetAlignVertical(&glyphs.fonts, .MIDDLE)
+}
+
+// The width of a run of text in device pixels.
+text_width :: proc(text: string, font: Font, size: u16) -> f32 {
+	set_font(u16(font), size)
+	return fs.TextBounds(&glyphs.fonts, text)
+}
+
+// The longest part of text that fits in width device pixels, with an ellipsis
+// where the rest was cut: at the end, or at the start for paths, whose end
+// tells them apart.
+elide :: proc(text: string, font: Font, size: u16, width: f32, from_start := false) -> string {
+	if text_width(text, font, size) <= width {
+		return text
+	}
+	room := width - text_width("…", font, size)
+	// Rune starts, to cut on; then a binary search for the most that fits.
+	starts := make([dynamic]int, 0, len(text) + 1, context.temp_allocator)
+	for _, i in text {
+		append(&starts, i)
+	}
+	append(&starts, len(text))
+	keep :: proc(text: string, starts: []int, n: int, from_start: bool) -> string {
+		return from_start ? text[starts[len(starts) - 1 - n]:] : text[:starts[n]]
+	}
+	low, high := 0, len(starts) - 1
+	for low < high {
+		mid := (low + high + 1) / 2
+		if text_width(keep(text, starts[:], mid, from_start), font, size) <= room {
+			low = mid
+		} else {
+			high = mid - 1
+		}
+	}
+	part := keep(text, starts[:], low, from_start)
+	if from_start {
+		return strings.concatenate({"…", part}, context.temp_allocator)
+	}
+	return strings.concatenate({part, "…"}, context.temp_allocator)
+}
+
+@(private = "file")
+measure_text :: proc "c" (text: clay.StringSlice, config: ^clay.TextElementConfig, user_data: rawptr) -> clay.Dimensions {
+	context = ui.ctx
+	s := string(text.chars[:text.length])
+	set_font(config.fontId, config.fontSize)
+	return {fs.TextBounds(&glyphs.fonts, s), f32(config.lineHeight)}
+}
+
+// Rasterises every glyph the frame's text needs and uploads the atlas when it
+// changed, before anything is drawn.
+text_prepare :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
+	for i in 0 ..< commands.length {
+		command := clay.RenderCommandArray_Get(commands, i)
+		if command.commandType != .Text {
+			continue
+		}
+		data := command.renderData.text
+		set_font(data.fontId, data.fontSize)
+		s := string(data.stringContents.chars[:data.stringContents.length])
+		iter := fs.TextIterInit(&glyphs.fonts, 0, 0, s)
+		quad: fs.Quad
+		for fs.TextIterNext(&glyphs.fonts, &iter, &quad) {}
+	}
+
+	if glyphs.texture == nil || glyphs.width != glyphs.fonts.width || glyphs.height != glyphs.fonts.height {
+		if glyphs.texture != nil {
+			sdl.DestroyTexture(glyphs.texture)
+		}
+		glyphs.width, glyphs.height = glyphs.fonts.width, glyphs.fonts.height
+		glyphs.texture = sdl.CreateTexture(ui.renderer, .RGBA32, .STATIC, i32(glyphs.width), i32(glyphs.height))
+		_ = sdl.SetTextureBlendMode(glyphs.texture, sdl.BLENDMODE_BLEND)
+		delete(glyphs.rgba)
+		glyphs.rgba = make([]u8, glyphs.width * glyphs.height * 4)
+		upload_atlas()
+		return
+	}
+	dirty: [4]f32
+	if fs.ValidateTexture(&glyphs.fonts, &dirty) {
+		upload_atlas()
+	}
+}
+
+// The atlas is one alpha channel; the texture is white with that alpha, tinted
+// per vertex with the text's colour.
+@(private = "file")
+upload_atlas :: proc() {
+	for alpha, i in glyphs.fonts.textureData {
+		glyphs.rgba[i * 4 + 0] = 255
+		glyphs.rgba[i * 4 + 1] = 255
+		glyphs.rgba[i * 4 + 2] = 255
+		glyphs.rgba[i * 4 + 3] = alpha
+	}
+	_ = sdl.UpdateTexture(glyphs.texture, nil, raw_data(glyphs.rgba), i32(glyphs.width * 4))
+}
+
+// Draws one line of text centred in its box's line height.
+draw_text :: proc(box: clay.BoundingBox, data: clay.TextRenderData) {
+	set_font(data.fontId, data.fontSize)
+	s := string(data.stringContents.chars[:data.stringContents.length])
+	color := to_fcolor(data.textColor)
+	iter := fs.TextIterInit(&glyphs.fonts, math.round(box.x), math.round(box.y + box.height / 2), s)
+	quad: fs.Quad
+	vertices := make([dynamic]sdl.Vertex, 0, len(s) * 4, context.temp_allocator)
+	indices := make([dynamic]i32, 0, len(s) * 6, context.temp_allocator)
+	for fs.TextIterNext(&glyphs.fonts, &iter, &quad) {
+		if quad.x0 == quad.x1 {
+			continue
+		}
+		base := i32(len(vertices))
+		append(&vertices, sdl.Vertex{{quad.x0, quad.y0}, color, {quad.s0, quad.t0}})
+		append(&vertices, sdl.Vertex{{quad.x1, quad.y0}, color, {quad.s1, quad.t0}})
+		append(&vertices, sdl.Vertex{{quad.x1, quad.y1}, color, {quad.s1, quad.t1}})
+		append(&vertices, sdl.Vertex{{quad.x0, quad.y1}, color, {quad.s0, quad.t1}})
+		append(&indices, base, base + 1, base + 2, base, base + 2, base + 3)
+	}
+	if len(indices) > 0 {
+		_ = sdl.RenderGeometry(ui.renderer, glyphs.texture, raw_data(vertices), i32(len(vertices)), raw_data(indices), i32(len(indices)))
+	}
+}
+
+to_fcolor :: proc(c: clay.Color) -> sdl.FColor {
+	return {c.r / 255, c.g / 255, c.b / 255, c.a / 255}
+}

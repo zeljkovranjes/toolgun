@@ -1,0 +1,229 @@
+package main
+
+import "base:runtime"
+import "core:mem/virtual"
+import "core:strings"
+import "core:sync"
+import "core:thread"
+
+import sdl "vendor:sdl3"
+
+import "../domain"
+import "../usecases"
+
+// Every use case the GUI runs goes through a job on a thread of its own, so the
+// window never waits on the disk or the network (rule SW1). A job owns an arena
+// that holds its inputs and results until the GUI drops the job.
+Job_Kind :: enum {
+	Lookup,
+	Use_Engine,
+	Doctor,
+	List_Projects,
+	Load_Project,
+	Recent_Projects,
+	Create_Project,
+	Open_In_Editor,
+	Templates,
+}
+
+Job :: struct {
+	kind:      Job_Kind,
+	thread:    ^thread.Thread,
+	arena:     virtual.Arena,
+	progress:  usecases.Progress,
+	done:      bool,
+	started:   u64,
+
+	// Inputs, copied into the arena.
+	path:      string,
+	title:     string,
+	template:  string,
+	folder:    string,
+	engine:    Maybe(domain.Engine),
+	use_saved: bool,
+	search:    bool,
+	offline:   bool,
+	remember:  bool,
+	looked:    []domain.Engine_Candidate,
+
+	// Results.
+	ok:        bool,
+	error:     string,
+	lookup:    usecases.Engine_Lookup,
+	installed: domain.Engine,
+	report:    domain.Report,
+	problems:  []domain.Problem,
+	rows:      []Project_Row,
+	project:   Project_Row,
+	command:   []string,
+	templates: []domain.Template,
+}
+
+// A project with what the engine makes of it, as the project list and the
+// project view show it.
+Project_Row :: struct {
+	path:     string,
+	error:    string,
+	project:  domain.Project,
+	settings: domain.Project_Settings,
+	findings: []domain.Finding,
+	errors:   int,
+	warnings: int,
+}
+
+@(private = "file")
+retired: [dynamic]^Job
+
+// A job whose inputs are set next, with job_text for strings, before job_go
+// starts it.
+job_new :: proc(kind: Job_Kind) -> ^Job {
+	job := new(Job)
+	job.kind = kind
+	_ = virtual.arena_init_growing(&job.arena)
+	return job
+}
+
+// A copy of s in the job's arena, so the job does not share the window's memory.
+job_text :: proc(job: ^Job, s: string) -> string {
+	return strings.clone(s, virtual.arena_allocator(&job.arena))
+}
+
+job_allocator :: proc(job: ^Job) -> runtime.Allocator {
+	return virtual.arena_allocator(&job.arena)
+}
+
+job_go :: proc(job: ^Job) -> ^Job {
+	job.started = sdl.GetTicks()
+	job.thread = thread.create_and_start_with_poly_data(job, job_run, ui.ctx)
+	return job
+}
+
+job_done :: proc(job: ^Job) -> bool {
+	return job != nil && sync.atomic_load(&job.done)
+}
+
+// Whether a job has run for longer than ms without finishing: busy text shows
+// only then (rule SW3).
+job_slow :: proc(job: ^Job, ms: u64) -> bool {
+	return job != nil && !job_done(job) && sdl.GetTicks() - job.started >= ms
+}
+
+// Drops a job: a finished one is freed now, a running one is cancelled and freed
+// once it ends. Its results must not be used after this.
+job_drop :: proc(job: ^^Job) {
+	if job^ == nil {
+		return
+	}
+	usecases.progress_cancel(&job^.progress)
+	append(&retired, job^)
+	job^ = nil
+}
+
+// Frees dropped jobs that have ended. Reports whether any job still runs.
+jobs_collect :: proc(running: ..^Job) -> (busy: bool) {
+	for i := len(retired) - 1; i >= 0; i -= 1 {
+		job := retired[i]
+		if job_done(job) {
+			thread.join(job.thread)
+			thread.destroy(job.thread)
+			virtual.arena_destroy(&job.arena)
+			free(job)
+			unordered_remove(&retired, i)
+		}
+	}
+	for job in running {
+		busy ||= job != nil && !job_done(job)
+	}
+	return busy || len(retired) > 0
+}
+
+@(private = "file")
+job_run :: proc(job: ^Job) {
+	defer {
+		sync.atomic_store(&job.done, true)
+		wake()
+	}
+	// The thread's own scratch memory: the window's temporary allocator is not
+	// for other threads.
+	scratch: virtual.Arena
+	_ = virtual.arena_init_growing(&scratch)
+	defer virtual.arena_destroy(&scratch)
+	context.temp_allocator = virtual.arena_allocator(&scratch)
+	context.allocator = virtual.arena_allocator(&job.arena)
+	s := app.services
+
+	switch job.kind {
+	case .Lookup:
+		job.lookup = usecases.find_engines(s, "", job.use_saved, job.search, &job.progress)
+	case .Use_Engine:
+		job.installed, job.error, job.ok = usecases.use_engine(s, job.path)
+	case .Doctor:
+		job.report = usecases.doctor(s, job.engine, job.looked, job.offline)
+		job.problems = domain.report_problems(job.report)
+	case .List_Projects:
+		listed := usecases.list_projects(s, job.path, &job.progress)
+		rows := make([]Project_Row, len(listed))
+		for entry, i in listed {
+			rows[i] = project_row(s, entry.path, entry.project, entry.error)
+		}
+		job.rows = rows
+	case .Load_Project:
+		sbproj, find_error, found := usecases.find_project(s, job.path)
+		if !found {
+			job.error = find_error
+			break
+		}
+		project, load_error, _ := usecases.load_project(s, sbproj)
+		job.project = project_row(s, sbproj, project, load_error)
+		job.ok = true
+		if job.remember && load_error == "" {
+			usecases.remember_project(s, sbproj)
+		}
+	case .Recent_Projects:
+		recent := usecases.recent_projects(s)
+		rows := make([dynamic]Project_Row, 0, len(recent))
+		for path in recent {
+			project, load_error, _ := usecases.load_project(s, path)
+			append(&rows, project_row(s, path, project, load_error))
+		}
+		job.rows = rows[:]
+	case .Create_Project:
+		engine := job.engine.? or_else {}
+		job.path, _, job.error, job.ok = usecases.create_project(s, engine.path, job.title, job.template, job.folder)
+	case .Open_In_Editor:
+		engine := job.engine.? or_else {}
+		job.command, job.error, job.ok = usecases.open_in_editor(s, engine, job.path)
+	case .Templates:
+		engine := job.engine.? or_else {}
+		job.templates = usecases.list_templates(s, engine.path)
+	}
+}
+
+@(private = "file")
+project_row :: proc(s: usecases.Services, path: string, project: domain.Project, error: string) -> (row: Project_Row) {
+	row.path = path
+	row.error = error
+	row.project = project
+	if error != "" {
+		row.errors = 1
+		return
+	}
+	row.settings = domain.project_settings(project)
+	row.findings = usecases.check_project(s, project)
+	for finding in row.findings {
+		if finding.severity == .Error {
+			row.errors += 1
+		} else {
+			row.warnings += 1
+		}
+	}
+	return
+}
+
+// Wakes the window's event loop from another thread.
+wake :: proc "contextless" () {
+	event: sdl.Event
+	event.type = sdl.EventType(ui.wake_event)
+	_ = sdl.PushEvent(&event)
+}
+

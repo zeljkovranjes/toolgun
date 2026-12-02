@@ -1,0 +1,441 @@
+package main
+
+import "core:strings"
+import "core:unicode/utf8"
+
+import sdl "vendor:sdl3"
+
+import clay "../vendor/clay"
+
+grow :: proc() -> clay.SizingAxis {
+	return clay.SizingGrow({})
+}
+
+fit :: proc() -> clay.SizingAxis {
+	return clay.SizingFit({})
+}
+
+fixed :: proc(size: f32) -> clay.SizingAxis {
+	return clay.SizingFixed(px(size))
+}
+
+pad :: proc(x, y: f32) -> clay.Padding {
+	return {pxu(x), pxu(x), pxu(y), pxu(y)}
+}
+
+// Text in a token's colour. Paths, idents, commands and versions go in Mono
+// (rule WD8).
+label :: proc(s: string, color: clay.Color, size: f32 = SIZE_BODY, font := Font.Regular, wrap := clay.TextWrapMode.Words) {
+	clay.TextDynamic(s, {textColor = color, fontId = u16(font), fontSize = pxu(size), lineHeight = pxu(line_height(size)), wrapMode = wrap})
+}
+
+body :: proc(s: string) {
+	label(s, ui.theme.text)
+}
+
+muted :: proc(s: string, size: f32 = SIZE_BODY) {
+	label(s, ui.theme.text_muted, size)
+}
+
+mono :: proc(s: string, color: clay.Color = {}) {
+	label(s, color == {} ? ui.theme.text : color, SIZE_BODY, .Mono)
+}
+
+heading :: proc(s: string) {
+	label(s, ui.theme.text, SIZE_BODY, .Semibold)
+}
+
+title :: proc(s: string) {
+	label(s, ui.theme.text, SIZE_TITLE, .Semibold)
+}
+
+glyph :: proc(g: Glyph, size: f32 = SIZE_BODY) {
+	color := ui.theme.info
+	switch g {
+	case .Error:
+		color = ui.theme.error
+	case .Warning:
+		color = ui.theme.warning
+	case .Success:
+		color = ui.theme.success
+	case .Info, .None:
+	}
+	draw := new(Glyph_Draw, context.temp_allocator)
+	draw^ = {g, color}
+	if clay.UI()({layout = {sizing = {fixed(size), fixed(size)}}, custom = {customData = draw}}) {}
+}
+
+// A severity: its glyph and its word in its colour, the message in text (CC4).
+severity :: proc(g: Glyph, word: string) {
+	color := g == .Error ? ui.theme.error : g == .Warning ? ui.theme.warning : g == .Success ? ui.theme.success : ui.theme.info
+	if clay.UI()({layout = {childGap = pxu(SPACE_2), childAlignment = {y = .Center}}}) {
+		glyph(g)
+		if word != "" {
+			label(word, color, SIZE_BODY, .Semibold, .None)
+		}
+	}
+}
+
+Button :: enum {
+	Normal,
+	Primary,
+}
+
+// A button: a verb and its object (rule WD3). Activates on click, and on Enter
+// or Space while focused (rule KM5).
+button :: proc(id: string, text: string, kind := Button.Normal, enabled := true, index: u32 = 0) -> (activated: bool) {
+	eid := clay.ID(id, index)
+	focused := enabled && focusable(eid)
+	over := enabled && hovered(eid)
+	if enabled {
+		if clicked(eid) {
+			activated = true
+			focus_on(eid)
+		}
+		if focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER) || key_pressed(sdl.K_SPACE)) {
+			activated = true
+		}
+	}
+
+	t := ui.theme
+	background, foreground := t.raised, t.text
+	edge := clay.BorderElementConfig{color = t.border, width = clay.BorderOutside(1)}
+	switch {
+	case !enabled:
+		background, foreground = t.surface, t.disabled
+	case kind == .Primary:
+		background = over ? (ui.down ? t.accent_pressed : t.accent_hover) : t.accent
+		foreground = t.on_accent
+		edge = {}
+	case over:
+		background = ui.down ? t.border : t.hover
+	}
+	if focused {
+		edge = {color = t.focus, width = clay.BorderOutside(pxu(FOCUS_RING))}
+	}
+	if clay.UI(eid)({
+		layout = {sizing = {fit(), fixed(CONTROL_HEIGHT)}, padding = pad(SPACE_3, 0), childAlignment = {y = .Center}},
+		backgroundColor = background,
+		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+		border = edge,
+	}) {
+		label(text, foreground, wrap = .None)
+	}
+	return
+}
+
+// A link: underlined accent text that activates like a button (rule FT3).
+link :: proc(id: string, text: string, index: u32 = 0) -> (activated: bool) {
+	eid := clay.ID(id, index)
+	focused := focusable(eid)
+	if clicked(eid) {
+		activated = true
+		focus_on(eid)
+	}
+	if focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE)) {
+		activated = true
+	}
+	edge := clay.BorderElementConfig{color = ui.theme.accent_text, width = {bottom = 1}}
+	if focused {
+		edge = {color = ui.theme.focus, width = clay.BorderOutside(pxu(FOCUS_RING))}
+	}
+	if clay.UI(eid)({layout = {sizing = {fit(), fit()}}, border = edge}) {
+		label(text, ui.theme.accent_text, wrap = .None)
+	}
+	return
+}
+
+// A row of buttons and other controls.
+@(deferred_none = clay._CloseElement)
+row :: proc(gap: f32 = SPACE_2) -> bool {
+	clay._OpenElement()
+	clay.ConfigureOpenElement({layout = {sizing = {grow(), fit()}, childGap = pxu(gap), childAlignment = {y = .Center}}})
+	return true
+}
+
+@(deferred_none = clay._CloseElement)
+column :: proc(gap: f32 = SPACE_2) -> bool {
+	clay._OpenElement()
+	clay.ConfigureOpenElement({layout = {sizing = {grow(), fit()}, childGap = pxu(gap), layoutDirection = .TopToBottom}})
+	return true
+}
+
+// Label and value rows, the labels in one column (rule CL4: the CLI's words).
+key_values :: proc(rows: [][]string, mono_values := true, label_width: f32 = 112) {
+	if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
+		for r in rows {
+			if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_3)}}) {
+				if clay.UI()({layout = {sizing = {fixed(label_width), fit()}}}) {
+					muted(r[0])
+				}
+				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+					if mono_values {
+						mono(r[1])
+					} else {
+						body(r[1])
+					}
+				}
+			}
+		}
+	}
+}
+
+// The CLI command that does what the screen does, with a button to copy it
+// (rule CL5).
+command_line :: proc(id: string, command: string) {
+	if row() {
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+			label(command, ui.theme.text_muted, SIZE_SMALL, .Mono)
+		}
+		if button(id, "Copy") {
+			copy_text(command)
+		}
+	}
+}
+
+// A banner: a tinted line that states something about the whole screen.
+@(deferred_none = clay._CloseElement)
+banner :: proc(g: Glyph) -> bool {
+	t := ui.theme
+	fill := t.info_surface
+	switch g {
+	case .Error:
+		fill = t.error_surface
+	case .Warning:
+		fill = t.warning_surface
+	case .Success:
+		fill = t.success_surface
+	case .Info, .None:
+	}
+	clay._OpenElement()
+	clay.ConfigureOpenElement({
+		layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
+		backgroundColor = fill,
+		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+	})
+	return true
+}
+
+// A list's keyboard: Up, Down, Home and End move the selection while the list has
+// the focus (rule KM2).
+list_keys :: proc(id: clay.ElementId, selected: ^int, count: int) -> (focused, changed: bool) {
+	focused = focusable(id)
+	if !focused || count == 0 {
+		return
+	}
+	before := selected^
+	switch {
+	case key_pressed(sdl.K_DOWN):
+		selected^ = min(selected^ + 1, count - 1)
+	case key_pressed(sdl.K_UP):
+		selected^ = max(selected^ - 1, 0)
+	case key_pressed(sdl.K_HOME):
+		selected^ = 0
+	case key_pressed(sdl.K_END):
+		selected^ = count - 1
+	}
+	return focused, selected^ != before
+}
+
+// A list row: the selection fill, the hover fill under the pointer.
+list_row :: proc(id: clay.ElementId, selected: bool, direction := clay.LayoutDirection.LeftToRight) -> clay.ElementDeclaration {
+	t := ui.theme
+	fill := selected ? t.selection : (hovered(id) ? t.hover : clay.Color{})
+	return {
+		layout = {sizing = {grow(), clay.SizingFit({min = px(CONTROL_HEIGHT)})}, padding = pad(SPACE_3, SPACE_1), childGap = pxu(direction == .TopToBottom ? SPACE_1 : SPACE_3), childAlignment = {y = .Center}, layoutDirection = direction},
+		backgroundColor = fill,
+	}
+}
+
+// The outline of a list: the focus ring while the list has the focus.
+list_frame :: proc(focused: bool) -> clay.BorderElementConfig {
+	if focused {
+		return {color = ui.theme.focus, width = clay.BorderOutside(pxu(FOCUS_RING))}
+	}
+	return {color = ui.theme.border, width = clay.BorderOutside(1)}
+}
+
+// A one-line text field with the editing keys of rule KM11.
+Field :: struct {
+	text:   [dynamic]u8,
+	cursor: int,
+	anchor: int,
+}
+
+field_text :: proc(f: ^Field) -> string {
+	return string(f.text[:])
+}
+
+field_set :: proc(f: ^Field, s: string) {
+	clear(&f.text)
+	append(&f.text, s)
+	f.cursor, f.anchor = len(f.text), len(f.text)
+}
+
+field :: proc(id: string, f: ^Field, placeholder := "", invalid := false) -> (changed: bool) {
+	eid := clay.ID(id)
+	focused := focusable(eid)
+	if clicked(eid) {
+		focus_on(eid)
+		focused = true
+		f.cursor = field_offset_at(eid, f, ui.pointer.x)
+		f.anchor = f.cursor
+	}
+	if focused {
+		ui.text_field = true
+		changed = field_edit(f)
+	}
+
+	t := ui.theme
+	edge := clay.BorderElementConfig{color = invalid ? t.error : t.border_strong, width = clay.BorderOutside(1)}
+	if focused {
+		edge = {color = t.focus, width = clay.BorderOutside(pxu(FOCUS_RING))}
+	}
+	if clay.UI(eid)({
+		layout = {sizing = {grow(), fixed(CONTROL_HEIGHT)}, padding = pad(SPACE_2, 0), childAlignment = {y = .Center}},
+		backgroundColor = t.surface,
+		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+		border = edge,
+		clip = {horizontal = true},
+	}) {
+		s := field_text(f)
+		if s == "" && !focused {
+			label(placeholder, t.text_muted, wrap = .None)
+			return
+		}
+		lo, hi := min(f.cursor, f.anchor), max(f.cursor, f.anchor)
+		label(s[:lo], t.text, wrap = .None)
+		if focused && f.cursor == lo {
+			field_cursor()
+		}
+		if hi > lo {
+			if clay.UI()({layout = {sizing = {fit(), fit()}}, backgroundColor = t.selection}) {
+				label(s[lo:hi], t.text, wrap = .None)
+			}
+		}
+		if focused && f.cursor == hi && hi > lo {
+			field_cursor()
+		}
+		label(s[hi:], t.text, wrap = .None)
+	}
+	return
+}
+
+@(private = "file")
+field_cursor :: proc() {
+	if clay.UI()({layout = {sizing = {fixed(1), fixed(line_height(SIZE_BODY))}}, backgroundColor = ui.theme.text}) {}
+}
+
+// The byte offset in the field nearest a pointer position.
+@(private = "file")
+field_offset_at :: proc(eid: clay.ElementId, f: ^Field, x: f32) -> int {
+	data := clay.GetElementData(eid)
+	if !data.found {
+		return len(f.text)
+	}
+	s := field_text(f)
+	target := x - data.boundingBox.x - px(SPACE_2)
+	best, best_distance := 0, abs(target)
+	for i := 0; i < len(s); {
+		_, size := utf8.decode_rune_in_string(s[i:])
+		i += size
+		distance := abs(target - text_width(s[:i], .Regular, pxu(SIZE_BODY)))
+		if distance < best_distance {
+			best, best_distance = i, distance
+		}
+	}
+	return best
+}
+
+@(private = "file")
+field_edit :: proc(f: ^Field) -> (changed: bool) {
+	s := field_text(f)
+	lo, hi := min(f.cursor, f.anchor), max(f.cursor, f.anchor)
+	delete_selection :: proc(f: ^Field, lo, hi: int) {
+		remove_range(&f.text, lo, hi)
+		f.cursor, f.anchor = lo, lo
+	}
+	prev :: proc(s: string, at: int) -> int {
+		if at <= 0 {
+			return 0
+		}
+		_, size := utf8.decode_last_rune_in_string(s[:at])
+		return at - size
+	}
+	next :: proc(s: string, at: int) -> int {
+		if at >= len(s) {
+			return len(s)
+		}
+		_, size := utf8.decode_rune_in_string(s[at:])
+		return at + size
+	}
+
+	switch {
+	case key_pressed(sdl.K_A, CTRL):
+		f.anchor, f.cursor = 0, len(s)
+	case key_pressed(sdl.K_C, CTRL):
+		if hi > lo {
+			copy_text(s[lo:hi])
+		}
+	case key_pressed(sdl.K_X, CTRL):
+		if hi > lo {
+			copy_text(s[lo:hi])
+			delete_selection(f, lo, hi)
+			changed = true
+		}
+	case key_pressed(sdl.K_V, CTRL):
+		pasted, _ := strings.replace_all(paste_text(), "\n", "", context.temp_allocator)
+		delete_selection(f, lo, hi)
+		inject_at(&f.text, f.cursor, pasted)
+		f.cursor += len(pasted)
+		f.anchor = f.cursor
+		changed = true
+	case key_pressed(sdl.K_BACKSPACE):
+		if hi > lo {
+			delete_selection(f, lo, hi)
+		} else if f.cursor > 0 {
+			delete_selection(f, prev(s, f.cursor), f.cursor)
+		}
+		changed = true
+	case key_pressed(sdl.K_DELETE):
+		if hi > lo {
+			delete_selection(f, lo, hi)
+		} else if f.cursor < len(s) {
+			delete_selection(f, f.cursor, next(s, f.cursor))
+		}
+		changed = true
+	case key_pressed(sdl.K_LEFT):
+		f.cursor = hi > lo ? lo : prev(s, f.cursor)
+		f.anchor = f.cursor
+	case key_pressed(sdl.K_RIGHT):
+		f.cursor = hi > lo ? hi : next(s, f.cursor)
+		f.anchor = f.cursor
+	case key_pressed(sdl.K_LEFT, SHIFT):
+		f.cursor = prev(s, f.cursor)
+	case key_pressed(sdl.K_RIGHT, SHIFT):
+		f.cursor = next(s, f.cursor)
+	case key_pressed(sdl.K_HOME):
+		f.cursor, f.anchor = 0, 0
+	case key_pressed(sdl.K_END):
+		f.cursor, f.anchor = len(s), len(s)
+	case key_pressed(sdl.K_HOME, SHIFT):
+		f.cursor = 0
+	case key_pressed(sdl.K_END, SHIFT):
+		f.cursor = len(s)
+	}
+
+	typed := strings.to_string(ui.typed)
+	if typed != "" {
+		lo, hi = min(f.cursor, f.anchor), max(f.cursor, f.anchor)
+		delete_selection(f, lo, hi)
+		inject_at(&f.text, f.cursor, typed)
+		f.cursor += len(typed)
+		f.anchor = f.cursor
+		strings.builder_reset(&ui.typed)
+		changed = true
+	}
+	if changed {
+		ui.again = true
+	}
+	return
+}
