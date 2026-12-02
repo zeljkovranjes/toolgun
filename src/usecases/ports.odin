@@ -1,8 +1,10 @@
-// What toolgun does, written against ports for the disk and the environment so
-// the same use cases serve the CLI, a GUI and tests.
+// What toolgun does, written against ports for the disk, the environment, the
+// machine and the network so the same use cases serve the CLI, a GUI and tests.
 package usecases
 
 import "base:runtime"
+
+import "../domain"
 
 Entry_Kind :: enum {
 	Missing,
@@ -29,6 +31,8 @@ File_System :: struct {
 	absolute_path:  proc(path: string, allocator: runtime.Allocator) -> string,
 	// Whether two paths are the same file or folder, through links.
 	same:           proc(a, b: string) -> bool,
+	// When a file was last written, in Unix seconds.
+	modified:       proc(path: string) -> (unix_seconds: i64, ok: bool),
 }
 
 Environment :: struct {
@@ -37,8 +41,25 @@ Environment :: struct {
 	home_directory:    proc(allocator: runtime.Allocator) -> string,
 }
 
+System_Probe :: struct {
+	read: proc(allocator: runtime.Allocator) -> domain.System,
+}
+
+// The body of an HTTP GET, or why there is none.
+Http_Response :: struct {
+	body:  []byte,
+	error: string,
+}
+
+Http :: struct {
+	// GETs every URL at once and returns the responses in the same order.
+	get_all: proc(urls: []string, allocator: runtime.Allocator) -> []Http_Response,
+}
+
 // The ports every use case takes.
 Services :: struct {
-	files: File_System,
-	env:   Environment,
+	files:  File_System,
+	env:    Environment,
+	system: System_Probe,
+	http:   Http,
 }
