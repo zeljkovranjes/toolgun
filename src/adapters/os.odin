@@ -21,7 +21,15 @@ os_services :: proc() -> usecases.Services {
 			same = same,
 			modified = modified,
 		},
-		env = {get = get_env, working_directory = working_directory, home_directory = home_directory},
+		env = {
+			get = get_env,
+			get_saved = get_saved_env,
+			working_directory = working_directory,
+			config_directory = config_directory,
+			steam_roots = steam_roots,
+			search_roots = search_roots,
+		},
+		processes = {executables = running_executables},
 		system = {read = read_system},
 		http = {get_all = http_get_all},
 	}
@@ -99,6 +107,16 @@ working_directory :: proc(allocator: runtime.Allocator) -> string {
 }
 
 @(private = "file")
+config_directory :: proc(allocator: runtime.Allocator) -> string {
+	base, err := os.user_config_dir(context.temp_allocator)
+	if err != nil {
+		return ""
+	}
+	path, _ := os.join_path({base, "toolgun"}, allocator)
+	return path
+}
+
+@(private)
 home_directory :: proc(allocator: runtime.Allocator) -> string {
 	when ODIN_OS == .Windows {
 		home, _ := os.lookup_env("USERPROFILE", allocator)
