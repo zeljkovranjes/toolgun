@@ -155,6 +155,7 @@ Number_Option :: enum {
 	Pbik_Iterations,
 	Fabrik_Iterations,
 	Fabrik_Tolerance,
+	Footstep_Volume,
 }
 
 // A clip's trims and cuts in the order made, and those undone.
@@ -1246,7 +1247,8 @@ output_start :: proc(kind: Job_Kind, path: string) {
 				copy(clips[k].trims, edits.done[:])
 			}
 		}
-		job.append_request = {file = job.path, clips = clips}
+		// Marked up as the Options tab's step 2 says (footstep events on or off).
+		job.append_request = {file = job.path, clips = clips, contacts = s.options.contacts}
 	}
 	s.writing = job_go(job)
 }
@@ -1478,6 +1480,7 @@ options_fields_reset :: proc() {
 	field_set(&s.option_fields[.Pbik_Iterations], fmt.tprintf("%d", c.pbik_iterations))
 	field_set(&s.option_fields[.Fabrik_Iterations], fmt.tprintf("%d", c.iterations))
 	field_set(&s.option_fields[.Fabrik_Tolerance], fmt.tprintf("%g", c.tolerance))
+	field_set(&s.option_fields[.Footstep_Volume], fmt.tprintf("%g", c.footstep_volume))
 }
 
 // The options changed: the preview is made again.

@@ -171,8 +171,10 @@ write_model :: proc(skeleton: model.Skeleton, meshes: []model.Mesh, material_nam
 }
 
 // An animation DMX of one clip on its skeleton: a position and an orientation
-// channel per bone, a key per frame. Bones must carry no scale.
-write_animation :: proc(skeleton: model.Skeleton, clip: model.Clip, name: string, encoding := Encoding.Auto, allocator := context.allocator) -> []byte {
+// channel per bone, a key per frame, or with keys (per channel, 2 * bone for
+// its position and 2 * bone + 1 for its orientation) only on the frames
+// listed, ascending. Bones must carry no scale.
+write_animation :: proc(skeleton: model.Skeleton, clip: model.Clip, name: string, encoding := Encoding.Auto, keys: [][]i32 = nil, allocator := context.allocator) -> []byte {
 	n := len(skeleton.bones)
 	frames := max(clip.frames, 1)
 	text_size := 8192 + n * (2000 + frames * 70)
@@ -246,8 +248,12 @@ write_animation :: proc(skeleton: model.Skeleton, clip: model.Clip, name: string
 	}
 	channels := make([]^Node, 2 * n, context.temp_allocator)
 	for b, i in skeleton.bones {
-		channels[2 * i] = channel(&d, b.name, transforms[i], clip, i, times, true)
-		channels[2 * i + 1] = channel(&d, b.name, transforms[i], clip, i, times, false)
+		position_keys, orientation_keys: []i32
+		if len(keys) == 2 * n {
+			position_keys, orientation_keys = keys[2 * i], keys[2 * i + 1]
+		}
+		channels[2 * i] = channel(&d, b.name, transforms[i], clip, i, times, position_keys, true)
+		channels[2 * i + 1] = channel(&d, b.name, transforms[i], clip, i, times, orientation_keys, false)
 	}
 	set_elements(channels_clip, "channels", channels)
 	set_int(channels_clip, "frameRate", i32(math.round(fps)))
@@ -286,12 +292,23 @@ pick :: proc(encoding: Encoding, text_size: int) -> Encoding {
 	return encoding
 }
 
-// One bone's position or orientation channel, a key per frame; orientations
-// stay on one hemisphere so the engine's interpolation between keys does not
-// take the long way round.
+// One bone's position or orientation channel, a key on every frame or on the
+// frames kept lists; orientations stay on one hemisphere so the engine's
+// interpolation between keys does not take the long way round.
 @(private = "file")
-channel :: proc(d: ^Doc, bone: string, transform: ^Node, clip: model.Clip, index: int, times: []f32, position: bool) -> ^Node {
+channel :: proc(d: ^Doc, bone: string, transform: ^Node, clip: model.Clip, index: int, all_times: []f32, kept: []i32, position: bool) -> ^Node {
+	times := all_times
+	if kept != nil {
+		times = make([]f32, len(kept), context.temp_allocator)
+		for f, k in kept {
+			times[k] = all_times[f]
+		}
+	}
 	frames := len(times)
+	frame_of :: proc(kept: []i32, k, frames: int) -> int {
+		f := kept != nil ? int(kept[k]) : k
+		return min(f, max(frames - 1, 0))
+	}
 	c := element(d, "DmeChannel")
 	set_string(c, "name", concat(bone, position ? "_p" : "_o"))
 	set_element(c, "fromElement", nil)
@@ -310,16 +327,16 @@ channel :: proc(d: ^Doc, bone: string, transform: ^Node, clip: model.Clip, index
 	set_ints(layer, "curvetypes", nil)
 	if position {
 		values := make([][3]f32, frames, context.temp_allocator)
-		for &p, f in values {
-			p = clip.frames > 0 ? clip.translations[min(f, clip.frames - 1) * clip.bone_count + index] : {}
+		for &p, k in values {
+			p = clip.frames > 0 ? clip.translations[frame_of(kept, k, clip.frames) * clip.bone_count + index] : {}
 		}
 		set_floats(layer, "values", .Vector3_Array, flat(values))
 	} else {
 		values := make([][4]f32, frames, context.temp_allocator)
 		previous: quaternion128 = 1
-		for &v, f in values {
-			q: quaternion128 = clip.frames > 0 ? clip.rotations[min(f, clip.frames - 1) * clip.bone_count + index] : 1
-			if f > 0 && real(q) * real(previous) + imag(q) * imag(previous) + jmag(q) * jmag(previous) + kmag(q) * kmag(previous) < 0 {
+		for &v, k in values {
+			q: quaternion128 = clip.frames > 0 ? clip.rotations[frame_of(kept, k, clip.frames) * clip.bone_count + index] : 1
+			if k > 0 && real(q) * real(previous) + imag(q) * imag(previous) + jmag(q) * jmag(previous) + kmag(q) * kmag(previous) < 0 {
 				q = -q
 			}
 			previous = q

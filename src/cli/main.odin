@@ -35,11 +35,13 @@ Usage:
   toolgun retarget export FILE --to NEW.vmdl [--clips A,B] [--trim [CLIP:]A-B,...]
                           [--cut [CLIP:]A-B,...] [--engine DIR] [--dry-run]
   toolgun retarget append VMDL --clip FILE[:CLIP] [--as NAME] [--replace NAME]
-                          [--trim A-B | --cut A-B] [--engine DIR] [--dry-run]
+                          [--trim A-B | --cut A-B] [--no-footsteps]
+                          [--no-motion-extraction] [--engine DIR] [--dry-run]
   toolgun retarget convert FILE[:CLIP,...] (--target VMDL --to NEW.vmdl | --append VMDL)
                           [--preset NAME] [--target-preset NAME] [--passes LIST]
                           [--reference auto|t|a|rest] [--natural LIST|none] [--twist MODE]
                           [--root-scale X] [--in-place] [--no-names] [--engine DIR] [--dry-run]
+                          [--no-footsteps] [--no-motion-extraction]
                           [--mode auto|patch] [--examples FILE[:CLIP],...] [--pair SRC=TGT,...]
                           [--unpair TGT,...]
                           [--patch-frames N] [--patch-stride N] [--patch-iterations N]
@@ -63,6 +65,11 @@ skeleton and clips (all, or those --clips names); --trim keeps frames A to B of 
 clip, --cut removes them. retarget append adds one clip to a model that exists:
 a taken name gets a numbered suffix, the model is backed up first and nothing in it
 changes unless --replace names the clip to swap. Both read the model back after.
+Append and convert mark each clip as s&box's stock clips are marked: an AE_FOOTSTEP
+event where each foot comes down (found on the clip as written; --no-footsteps
+leaves them out), the AnimGraph2 clip's foot-down markers, looping when the first
+and last poses match, and motion extracted from the hips along the ground when the
+clip travels (--no-motion-extraction leaves the motion in the clip).
 retarget convert retargets FILE's clips (all, or those named) onto an s&box
 armature and writes them as a new VMDL of that armature (--to) or adds them to one
 (--append), the same way as append, then times each clip and reads the model back.

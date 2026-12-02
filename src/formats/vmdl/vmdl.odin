@@ -37,6 +37,9 @@ Animation :: struct {
 	start:      int,
 	end:        int,
 	fps:        f32,
+	looping:    bool,
+	footsteps:  []Footstep,
+	extract_motion: Extract_Motion,
 }
 
 Material_Remap :: struct {
@@ -48,6 +51,8 @@ Model :: struct {
 	// first choice.
 	meshes:          []Render_Mesh,
 	animations:      []Animation,
+	// Rest-pose sequences (AnimBindPose) by name.
+	poses:           []string,
 	// ScaleAndMirror's scale, 1 when the model has none.
 	scale:           f32,
 	material_remaps: []Material_Remap,
@@ -55,6 +60,8 @@ Model :: struct {
 	anim_graph:      string,
 	animation_graph: string,
 	base_model:      string,
+	// The attachments' names.
+	attachments:     []string,
 	// Prefabs the loader could not give.
 	missing:         []string,
 }
@@ -68,8 +75,10 @@ read :: proc(text: string, loader: Loader, allocator := context.allocator) -> (r
 	}
 	r.meshes = make([dynamic]Render_Mesh)
 	r.animations = make([dynamic]Animation)
+	r.poses = make([dynamic]string)
 	r.remaps = make([dynamic]Material_Remap)
 	r.missing = make([dynamic]string)
+	r.attachments = make([dynamic]string)
 	r.lod0 = make(map[string]bool)
 	r.lodded = make(map[string]bool)
 	r.hidden = make(map[string]bool)
@@ -86,11 +95,13 @@ read :: proc(text: string, loader: Loader, allocator := context.allocator) -> (r
 	return {
 			meshes = meshes[:],
 			animations = r.animations[:],
+			poses = r.poses[:],
 			scale = r.scale,
 			material_remaps = r.remaps[:],
 			anim_graph = r.anim_graph,
 			animation_graph = r.animation_graph,
 			base_model = r.base_model,
+			attachments = r.attachments[:],
 			missing = r.missing[:],
 		},
 		""
@@ -101,7 +112,9 @@ Reading :: struct {
 	loader:          Loader,
 	meshes:          [dynamic]Render_Mesh,
 	animations:      [dynamic]Animation,
+	poses:           [dynamic]string,
 	remaps:          [dynamic]Material_Remap,
+	attachments:     [dynamic]string,
 	missing:         [dynamic]string,
 	scale:           f32,
 	anim_graph:      string,
@@ -169,14 +182,41 @@ visit :: proc(r: ^Reading, node: kv3.Value, depth: int) {
 			append(&r.meshes, m)
 		}
 	case "AnimFile":
-		append(&r.animations, Animation {
-			name   = kv3.get_string(node, "name"),
-			source = kv3.get_string(node, "source_filename"),
-			take   = int(kv3.get_number(node, "take", 0)),
-			start  = int(kv3.get_number(node, "start_frame", -1)),
-			end    = int(kv3.get_number(node, "end_frame", -1)),
-			fps    = f32(kv3.get_number(node, "framerate", -1)),
-		})
+		a := Animation {
+			name    = kv3.get_string(node, "name"),
+			source  = kv3.get_string(node, "source_filename"),
+			take    = int(kv3.get_number(node, "take", 0)),
+			start   = int(kv3.get_number(node, "start_frame", -1)),
+			end     = int(kv3.get_number(node, "end_frame", -1)),
+			fps     = f32(kv3.get_number(node, "framerate", -1)),
+			looping = kv3.get_bool(node, "looping"),
+		}
+		steps := make([dynamic]Footstep)
+		for c in kv3.get_array(node, "children") {
+			switch kv3.get_string(c, "_class") {
+			case "AnimEvent":
+				if kv3.get_string(c, "event_class") == FOOTSTEP_EVENT {
+					append(&steps, footstep_of(kv3.get(c, "event_keys"), f32(kv3.get_number(c, "event_frame", 0))))
+				}
+			case "ExtractMotion":
+				a.extract_motion = {
+					bone   = kv3.get_string(c, "root_bone_name"),
+					tx     = kv3.get_bool(c, "extract_tx"),
+					ty     = kv3.get_bool(c, "extract_ty"),
+					tz     = kv3.get_bool(c, "extract_tz"),
+					rz     = kv3.get_bool(c, "extract_rz"),
+					linear = kv3.get_bool(c, "linear"),
+				}
+			}
+		}
+		a.footsteps = steps[:]
+		append(&r.animations, a)
+	case "Attachment":
+		if name := kv3.get_string(node, "name"); name != "" {
+			append(&r.attachments, name)
+		}
+	case "AnimBindPose":
+		append(&r.poses, kv3.get_string(node, "name"))
 	case "ModelModifier_ScaleAndMirror":
 		r.scale *= f32(kv3.get_number(node, "scale", 1))
 	case "DefaultMaterialGroup":
@@ -267,7 +307,64 @@ read_clip :: proc(text: string, name: string, allocator := context.allocator) ->
 		end    = int(kv3.get_number(root, "m_nEndFrame", -1)),
 		fps    = f32(kv3.get_number(root, "m_flImportFrameRate", -1)),
 	}
+	if kv3.get_bool(root, "m_bExtractMotion") {
+		// AnimGraph2 extracts along x and y unless told otherwise.
+		x, has_x := kv3.get(root, "m_bExtractMotionTX").(bool)
+		y, has_y := kv3.get(root, "m_bExtractMotionTY").(bool)
+		result.extract_motion = {
+			bone   = kv3.get_string(root, "m_motionExtractionBone"),
+			tx     = x || !has_x,
+			ty     = y || !has_y,
+			tz     = kv3.get_bool(root, "m_bExtractMotionTZ"),
+			rz     = kv3.get_bool(root, "m_bExtractMotionRZ"),
+			linear = kv3.get_bool(root, "m_bExtractMotionLinear"),
+		}
+	}
+	steps := make([dynamic]Footstep)
+	for track in kv3.get_array(root, "m_eventTracks") {
+		if kv3.get_string(track, "m_eventClassName") != "CGenericEvent" || kv3.get_bool(track, "m_bIsDisabled") {
+			continue
+		}
+		for e in kv3.get_array(track, "m_events") {
+			if kv3.get_string(e, "m_name") == FOOTSTEP_EVENT {
+				append(&steps, footstep_of(kv3.get(e, "m_eventData"), f32(kv3.get_number(e, "m_startTime", 0))))
+			}
+		}
+	}
+	result.footsteps = steps[:]
 	return result, kv3.get_string(root, "m_animationSkeletonName"), ""
+}
+
+// A footstep event's keys, written in either casing (models write Foot as a
+// string, AnimGraph2 clips as a number).
+@(private)
+footstep_of :: proc(keys: kv3.Value, frame: f32) -> (f: Footstep) {
+	f.frame = frame
+	f.volume = 1
+	o, _ := keys.(kv3.Object)
+	for m in o {
+		switch strings.to_lower(m.key, context.temp_allocator) {
+		case "foot":
+			#partial switch v in m.value {
+			case f64:
+				f.foot = int(v)
+			case string:
+				f.foot, _ = strconv.parse_int(v)
+			}
+		case "attachment":
+			f.attachment, _ = m.value.(string)
+		case "volume":
+			#partial switch v in m.value {
+			case f64:
+				f.volume = f32(v)
+			case string:
+				f.volume, _ = strconv.parse_f32(v)
+			}
+		case "leg":
+			f.leg, _ = m.value.(string)
+		}
+	}
+	return
 }
 
 // What an AnimGraph2 graph (.ag, JSON) uses: its model, its skeleton and every

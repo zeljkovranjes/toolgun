@@ -120,6 +120,8 @@ Convert_Request :: struct {
 	// Patch matching (step 6): what the user chose for it.
 	patch:         Patch_Choice,
 	dry_run:       bool,
+	// Leave clips whose root travels with their motion in them.
+	no_motion_extraction: bool,
 }
 
 // What a user chose for patch matching (the CLI's --examples, --pair and
@@ -279,7 +281,7 @@ retarget_convert :: proc(s: Services, request: Convert_Request, engine_path := "
 		result.written = {vmdl = model_path, clips = planned, notes = source.notes}
 		return
 	}
-	written, append_error := retarget_append(s, model_path, {file = source.path, clips = clips, dry_run = request.dry_run, maker = {maker, convert_make}, no_backup = made, graph_of = made && target.kind == .VMDL ? target.path : ""}, engine_path, allocator)
+	written, append_error := retarget_append(s, model_path, {file = source.path, clips = clips, dry_run = request.dry_run, maker = {data = maker, make = convert_make}, no_backup = made, graph_of = made && target.kind == .VMDL ? target.path : "", contacts = options.contacts, no_motion_extraction = request.no_motion_extraction}, engine_path, allocator)
 	result.written = written
 	result.converted = maker.converted[:]
 	return result, append_error

@@ -72,6 +72,10 @@ Foot_Contact_Options :: struct {
 	// FABRIK (PBIK's finish too): iterations and the distance to the pin that is close enough.
 	iterations:       int,
 	tolerance:        f32,
+	// A footstep event (AE_FOOTSTEP) where each foot comes down in the clip
+	// written, at this volume (stock walks use 0.75).
+	footsteps:        bool,
+	footstep_volume:  f32,
 }
 
 DEFAULT_FOOT_CONTACTS :: Foot_Contact_Options {
@@ -94,6 +98,8 @@ DEFAULT_FOOT_CONTACTS :: Foot_Contact_Options {
 	pbik_iterations  = 20,
 	iterations       = 64,
 	tolerance        = 1e-6,
+	footsteps        = true,
+	footstep_volume  = 0.75,
 }
 
 Leg_Solver :: enum u8 {

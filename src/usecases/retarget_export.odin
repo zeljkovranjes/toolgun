@@ -50,6 +50,14 @@ Output_Clip :: struct {
 	renamed:  bool,
 	// It takes the place of the clip of its name.
 	replaced: bool,
+	// Footstep events written, and the bone its root motion is extracted
+	// from ("" for none).
+	footsteps: int,
+	extracted: string,
+	// The clip's DMX in bytes, and when its keys were reduced, what it would
+	// be with a key on every frame (0 otherwise).
+	bytes:      int,
+	full_bytes: int,
 }
 
 Export_Result :: struct {
@@ -291,12 +299,30 @@ Append_Request :: struct {
 	// The model whose AnimGraph2 graph the clips get .anim files for, when
 	// not this one (a convert's copy plays in its target's graph).
 	graph_of:  string,
+	// Step 2's options, for the footstep events written (detected on each
+	// clip as written); the defaults when not given.
+	contacts:  Maybe(domain.Foot_Contact_Options),
+	// Leave a clip whose root travels with its motion in it: no ExtractMotion.
+	no_motion_extraction: bool,
 }
 
-// Makes clip index of source on model's skeleton, in model's space.
+// Makes clip index of source on model's skeleton, in model's space; finish,
+// when set, makes what is written of clip k after its trims (the convert's
+// loop, root motion and keys) and decides its looping and motion extraction.
 Clip_Maker :: struct {
-	data: rawptr,
-	make: proc(data: rawptr, s: Services, source: Retarget_Source, index: int, model: Retarget_Source, allocator := context.allocator) -> (clip: domain.Clip, error: string),
+	data:   rawptr,
+	make:   proc(data: rawptr, s: Services, source: Retarget_Source, index: int, model: Retarget_Source, allocator := context.allocator) -> (clip: domain.Clip, error: string),
+	finish: proc(data: rawptr, k: int, clip: domain.Clip, model: Retarget_Source, allocator := context.allocator) -> Finished_Clip,
+}
+
+// A clip as a maker's finish leaves it: the frames to write, whether it
+// loops, the motion ModelDoc extracts from it, and the frames each DMX
+// channel keeps (dmx.write_animation's keys; nil for every frame).
+Finished_Clip :: struct {
+	clip:    domain.Clip,
+	looping: bool,
+	extract: vmdl.Extract_Motion,
+	keys:    [][]i32,
 }
 
 // Adds clips to vmdl_path, which must exist: a DMX each on the model's
@@ -461,6 +487,10 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 		}
 		break
 	}
+	// How each clip is marked up: its footsteps and motion extraction.
+	contact_options := request.contacts.? or_else domain.DEFAULT_FOOT_CONTACTS
+	markup := clip_markup_for(target, retarget_presets(s, context.temp_allocator), context.temp_allocator)
+	hips := clip_markup_hips(&markup)
 	files := make([dynamic]Output_File)
 	clips := make([]Output_Clip, len(request.clips))
 	entries := make([]vmdl.Anim_Entry, len(request.clips))
@@ -581,15 +611,33 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 			}
 			carried = trimmed
 		}
+		finished := Finished_Clip{clip = carried}
+		if request.maker.finish != nil {
+			finished = request.maker.finish(request.maker.data, k, carried, target, context.temp_allocator)
+			carried = finished.clip
+		} else {
+			finished.looping = domain.clip_loops(target.skeleton, carried)
+			if !request.no_motion_extraction && domain.clip_travels(target.skeleton, carried, hips, markup.profile) {
+				finished.extract = {bone = target.skeleton.bones[hips].name, tx = true, ty = true}
+			}
+		}
 		clips[k].frames, clips[k].fps = carried.frames, carried.fps
-		clips[k].looping = domain.clip_loops(target.skeleton, carried)
-		entries[k].looping = clips[k].looping
+		clips[k].looping, entries[k].looping = finished.looping, finished.looping
+		entries[k].footsteps, entries[k].foot_phases = clip_events(&markup, carried, contact_options)
+		clips[k].footsteps = len(entries[k].footsteps)
+		entries[k].extract_motion = finished.extract
+		clips[k].extracted = finished.extract.bone
 		skeleton, clip := file_units(target.skeleton, carried, doc.scale)
-		if !write_bytes(s, dmx_files[k], dmx.write_animation(skeleton, clip, entries[k].name, allocator = context.temp_allocator)) {
+		written := dmx.write_animation(skeleton, clip, entries[k].name, keys = finished.keys, allocator = context.temp_allocator)
+		if !write_bytes(s, dmx_files[k], written) {
 			return result, fmt.aprintf("cannot write %s", dmx_files[k])
 		}
+		clips[k].bytes = len(written)
+		if finished.keys != nil {
+			clips[k].full_bytes = len(dmx.write_animation(skeleton, clip, entries[k].name, allocator = context.temp_allocator))
+		}
 		if anim_files[k] != "" {
-			if !write_bytes(s, anim_files[k], transmute([]byte)vmdl.write_clip_document(entries[k].source, graph_skeleton, doc.scale / skel_scale, context.temp_allocator)) {
+			if !write_bytes(s, anim_files[k], transmute([]byte)vmdl.write_clip_document({source = entries[k].source, skeleton = graph_skeleton, scale = doc.scale / skel_scale, entry = entries[k]}, context.temp_allocator)) {
 				return result, fmt.aprintf("cannot write %s", anim_files[k])
 			}
 			meta := strings.concatenate({anim_files[k], ".meta"}, context.temp_allocator)
@@ -645,6 +693,10 @@ Checked_Clip :: struct {
 	frames: int,
 	fps:    f32,
 	error:  string,
+	// The footstep events and motion extraction it is marked up with: its
+	// AnimFile's, or its .anim's for a clip only the AnimGraph2 graph plays.
+	footsteps: []vmdl.Footstep,
+	extracted: string,
 }
 
 // images false reads the model without decoding its textures (an append, which
@@ -678,6 +730,15 @@ retarget_check_output :: proc(s: Services, vmdl_path: string, expect: []string, 
 			clip, clip_error := retarget_load_clip(s, source, i, context.temp_allocator)
 			c.error = clip_error != "" ? strings.clone(clip_error) : ""
 			c.frames, c.fps = clip.frames, clip.fps
+			from := source.clip_sources[i]
+			c.footsteps, c.extracted = from.footsteps, from.extracted
+			if from.anim != "" {
+				if text, read := s.files.read_file(from.anim, context.temp_allocator); read {
+					if anim, _, anim_error := vmdl.read_clip(string(text), name); anim_error == "" {
+						c.footsteps, c.extracted = anim.footsteps, anim.extract_motion.bone
+					}
+				}
+			}
 			break
 		}
 	}

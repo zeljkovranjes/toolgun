@@ -14,13 +14,65 @@ import "../kv3"
 MODELDOC_HEADER :: "<!-- kv3 encoding:text:version{e21c7f3c-8a33-41c5-9977-a76d3a32aa0d} format:modeldoc30:version{8c2d7a91-9c42-4bf0-883a-5a3b1762d4f1} -->"
 GENERIC_HEADER :: "<!-- kv3 encoding:text:version{e21c7f3c-8a33-41c5-9977-a76d3a32aa0d} format:generic:version{7412167c-06e9-4698-aff2-e63eb59037e7} -->"
 
-// One AnimFile: a sequence named name playing source's first take.
+// One AnimFile: a sequence named name playing source's first take, with
+// the markup stock clips carry: footstep events, foot-down sync markers (an
+// AnimGraph2 clip's) and motion extraction.
 Anim_Entry :: struct {
-	name:    string,
+	name:           string,
 	// An s&box path (models/x/y.dmx).
-	source:  string,
-	looping: bool,
+	source:         string,
+	looping:        bool,
+	footsteps:      []Footstep,
+	foot_phases:    []Foot_Phase,
+	extract_motion: Extract_Motion,
+	// A delta, as stock _delta clips are: sequence subtract's pose at
+	// subtract_frame taken away (AnimSubtract); "" for none.
+	subtract:       string,
+	subtract_frame: int,
+	// Sequences layered onto this one (AnimAddLayer, Source's $addlayer).
+	add_layers:     []string,
+	// Adds itself onto the animation stack instead of blending (a layer).
+	delta:          bool,
+	// The model's rest pose, one frame (AnimBindPose); source is unused.
+	bind_pose:      bool,
 }
+
+// Root motion taken out of a clip and given to the graph (ModelDoc's
+// ExtractMotion, an AnimGraph2 clip's m_bExtractMotion): from bone ("" for
+// none), along the axes set; linear evens it out over the clip. Stock
+// locomotion extracts x and y from the pelvis.
+Extract_Motion :: struct {
+	bone:                  string,
+	tx, ty, tz, rz, linear: bool,
+}
+
+// An AE_FOOTSTEP event as s&box's stock clips write it and SceneModel reads
+// it: the foot (0 left, 1 right; what picks the left or right footstep
+// sound), the attachment it sounds at ("" for the model's origin) and its
+// volume. leg names an animal's leg slot (front-left); "" for a biped.
+Footstep :: struct {
+	frame:      f32,
+	foot:       int,
+	attachment: string,
+	volume:     f32,
+	leg:        string,
+}
+
+// Which foot is where (AnimGraph2's CFootEvent), by which clips of
+// different lengths are synced.
+Foot_Phase_Kind :: enum u8 {
+	Left_Foot_Down    = 0,
+	Right_Foot_Passing = 1,
+	Right_Foot_Down   = 2,
+	Left_Foot_Passing = 3,
+}
+
+Foot_Phase :: struct {
+	frame: f32,
+	phase: Foot_Phase_Kind,
+}
+
+FOOTSTEP_EVENT :: "AE_FOOTSTEP"
 
 // A model of its own: one mesh file, its materials remapped to .vmat files,
 // a scale onto s&box's inches and its clips.
@@ -279,21 +331,111 @@ collect_named :: proc(items: kv3.Array, out: ^[dynamic]Listed_Node, allocator :=
 	}
 }
 
-// An AnimGraph2 clip (.anim) playing source's first take on skeleton (a
-// .skel), its translations scaled by scale.
-write_clip_document :: proc(source, skeleton: string, scale: f32, allocator := context.allocator) -> string {
+// An AnimGraph2 clip (.anim): source's first take on skeleton (a .skel),
+// its translations scaled by scale, with the entry's markup.
+Clip_Document :: struct {
+	source:   string,
+	skeleton: string,
+	scale:    f32,
+	entry:    Anim_Entry,
+	// An additive clip (m_additiveType): "" for none, "RelativeToFrame"
+	// (base_frame of this clip), "RelativeToSkeleton" (the skeleton's rest),
+	// or "RelativeToClip" (base_frame of base_source's take base_take).
+	additive:    string,
+	base_source: string,
+	base_take:   int,
+	base_frame:  int,
+}
+
+write_clip_document :: proc(d: Clip_Document, allocator := context.allocator) -> string {
 	w := Writer {
-		b       = strings.builder_make(0, 512, allocator),
+		b       = strings.builder_make(0, 1024 + 300 * (len(d.entry.footsteps) + len(d.entry.foot_phases)), allocator),
 		newline = "\n",
 	}
 	strings.write_string(&w.b, GENERIC_HEADER)
 	strings.write_string(&w.b, w.newline)
 	open_object(&w, "")
 	str_member(&w, "_class", "CClipDocument")
-	str_member(&w, "m_sourceFilename", source)
-	str_member(&w, "m_animationSkeletonName", skeleton)
+	str_member(&w, "m_sourceFilename", d.source)
+	str_member(&w, "m_animationSkeletonName", d.skeleton)
 	number(&w, "m_nTake", 0)
-	number(&w, "m_flImportScale", scale)
+	number(&w, "m_nStartFrame", -1)
+	number(&w, "m_nEndFrame", -1)
+	number(&w, "m_flImportScale", d.scale)
+	switch d.additive {
+	case "":
+		str_member(&w, "m_additiveType", "None")
+	case "RelativeToClip":
+		str_member(&w, "m_additiveType", d.additive)
+		str_member(&w, "m_additiveBaseFilename", d.base_source)
+		number(&w, "m_nAdditiveBaseTake", f32(d.base_take))
+		number(&w, "m_nAdditiveBaseStartFrame", -1)
+		number(&w, "m_nAdditiveBaseEndFrame", -1)
+		number(&w, "m_nAdditiveBaseFrameIdx", f32(d.base_frame))
+	case "RelativeToFrame":
+		str_member(&w, "m_additiveType", d.additive)
+		number(&w, "m_nAdditiveBaseFrameIdx", f32(d.base_frame))
+	case:
+		str_member(&w, "m_additiveType", d.additive)
+	}
+	if e := d.entry.extract_motion; e.bone != "" {
+		boolean(&w, "m_bExtractMotion", true)
+		str_member(&w, "m_motionExtractionBone", e.bone)
+		boolean(&w, "m_bExtractMotionTX", e.tx)
+		boolean(&w, "m_bExtractMotionTY", e.ty)
+		boolean(&w, "m_bExtractMotionTZ", e.tz)
+		boolean(&w, "m_bExtractMotionRZ", e.rz)
+		boolean(&w, "m_bExtractMotionLinear", e.linear)
+		boolean(&w, "m_bExtractMotionQuadratic", false)
+		str_member(&w, "m_motionExtractionType", "Single")
+	}
+	if len(d.entry.footsteps) > 0 || len(d.entry.foot_phases) > 0 {
+		open_array(&w, "m_eventTracks")
+		if len(d.entry.foot_phases) > 0 {
+			open_object(&w, "")
+			str_member(&w, "m_eventClassName", "CFootEvent")
+			boolean(&w, "m_bIsSyncTrack", false)
+			boolean(&w, "m_bIsDisabled", false)
+			open_array(&w, "m_events")
+			for p in d.entry.foot_phases {
+				open_object(&w, "")
+				number(&w, "m_startTime", p.frame)
+				number(&w, "m_duration", 0)
+				number(&w, "m_phase", f32(p.phase))
+				close_object(&w, true)
+			}
+			close_array(&w)
+			close_object(&w, true)
+		}
+		if len(d.entry.footsteps) > 0 {
+			open_object(&w, "")
+			str_member(&w, "m_eventClassName", "CGenericEvent")
+			boolean(&w, "m_bIsSyncTrack", false)
+			boolean(&w, "m_bIsDisabled", false)
+			open_array(&w, "m_events")
+			for f in d.entry.footsteps {
+				open_object(&w, "")
+				str_member(&w, "m_name", FOOTSTEP_EVENT)
+				number(&w, "m_startTime", f.frame)
+				number(&w, "m_duration", 0)
+				open_object(&w, "m_eventData")
+				if f.attachment != "" {
+					str_member(&w, "attachment", f.attachment)
+				}
+				number(&w, "Foot", f32(f.foot))
+				number(&w, "volume", f.volume)
+				if f.leg != "" {
+					str_member(&w, "leg", f.leg)
+				}
+				close_object(&w, false)
+				close_object(&w, true)
+			}
+			close_array(&w)
+			close_object(&w, true)
+		}
+		close_array(&w)
+	}
+	number(&w, "m_flImportFrameRate", -1)
 	close_object(&w, false)
 	return strings.to_string(w.b)
 }
@@ -742,15 +884,46 @@ close_array :: proc(w: ^Writer) {
 @(private)
 anim_file :: proc(w: ^Writer, a: Anim_Entry, root_bone: string, last_comma := true) {
 	open_object(w, "")
-	str_member(w, "_class", "AnimFile")
+	str_member(w, "_class", a.bind_pose ? "AnimBindPose" : "AnimFile")
 	str_member(w, "name", a.name)
+	if a.bind_pose {
+		// As stock models write it (goatee.vmdl).
+		str_member(w, "activity_name", "")
+		number(w, "activity_weight", 1)
+		str_member(w, "weight_list_name", "")
+		number(w, "fade_in_time", 0.2)
+		number(w, "fade_out_time", 0.2)
+		boolean(w, "looping", false)
+		boolean(w, "delta", false)
+		boolean(w, "worldSpace", false)
+		boolean(w, "hidden", false)
+		boolean(w, "anim_markup_ordered", false)
+		boolean(w, "disable_compression", false)
+		boolean(w, "enable_scale", false)
+		number(w, "frame_count", 1)
+		number(w, "frame_rate", 30)
+	} else {
+		anim_file_fields(w, a)
+	}
+	if last_comma {
+		close_object(w, true)
+		return
+	}
+	w.depth -= 1
+	start_line(w)
+	strings.write_byte(&w.b, '}')
+}
+
+@(private)
+anim_file_fields :: proc(w: ^Writer, a: Anim_Entry) {
+	anim_children(w, a)
 	str_member(w, "activity_name", "")
 	number(w, "activity_weight", 1)
 	str_member(w, "weight_list_name", "")
 	number(w, "fade_in_time", 0.2)
 	number(w, "fade_out_time", 0.2)
 	boolean(w, "looping", a.looping)
-	boolean(w, "delta", false)
+	boolean(w, "delta", a.delta)
 	boolean(w, "worldSpace", false)
 	boolean(w, "hidden", false)
 	boolean(w, "anim_markup_ordered", false)
@@ -763,11 +936,62 @@ anim_file :: proc(w: ^Writer, a: Anim_Entry, root_bone: string, last_comma := tr
 	number(w, "framerate", -1)
 	number(w, "take", 0)
 	boolean(w, "reverse", false)
-	if last_comma {
-		close_object(w, true)
+}
+
+// An AnimFile's children, as stock clips list them: the delta's subtraction
+// and layers, motion extraction, then a footstep event (AnimEvent) per foot
+// coming down. None: no children list.
+@(private)
+anim_children :: proc(w: ^Writer, a: Anim_Entry) {
+	e := a.extract_motion
+	if e.bone == "" && len(a.footsteps) == 0 && a.subtract == "" && len(a.add_layers) == 0 {
 		return
 	}
-	w.depth -= 1
-	start_line(w)
-	strings.write_byte(&w.b, '}')
+	open_array(w, "children")
+	if a.subtract != "" {
+		open_object(w, "")
+		str_member(w, "_class", "AnimSubtract")
+		str_member(w, "anim_name", a.subtract)
+		number(w, "frame", f32(a.subtract_frame))
+		close_object(w, true)
+	}
+	for layer in a.add_layers {
+		open_object(w, "")
+		str_member(w, "_class", "AnimAddLayer")
+		str_member(w, "anim_name", layer)
+		close_object(w, true)
+	}
+	if e.bone != "" {
+		open_object(w, "")
+		str_member(w, "_class", "ExtractMotion")
+		boolean(w, "extract_tx", e.tx)
+		boolean(w, "extract_ty", e.ty)
+		boolean(w, "extract_tz", e.tz)
+		boolean(w, "extract_rz", e.rz)
+		boolean(w, "linear", e.linear)
+		boolean(w, "quadratic", false)
+		str_member(w, "root_bone_name", e.bone)
+		str_member(w, "motion_type", "Single")
+		close_object(w, true)
+	}
+	buffer: [32]byte
+	for f in a.footsteps {
+		open_object(w, "")
+		str_member(w, "_class", "AnimEvent")
+		str_member(w, "event_class", FOOTSTEP_EVENT)
+		number(w, "event_frame", f32(int(f.frame + 0.5)))
+		open_object(w, "event_keys")
+		if f.attachment != "" {
+			str_member(w, "Attachment", f.attachment)
+		}
+		// Stock models write the foot as a string.
+		str_member(w, "Foot", strconv.write_int(buffer[:], i64(f.foot), 10))
+		number(w, "Volume", f.volume)
+		if f.leg != "" {
+			str_member(w, "Leg", f.leg)
+		}
+		close_object(w, false)
+		close_object(w, true)
+	}
+	close_array(w)
 }

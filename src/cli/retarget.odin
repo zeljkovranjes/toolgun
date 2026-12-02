@@ -264,7 +264,7 @@ retarget_export_command :: proc(s: usecases.Services, args: []string) -> int {
 // [--trim A-B | --cut A-B] [--engine DIR] [--dry-run]: adds one clip to a model,
 // backing it up first, then reads it back.
 retarget_append_command :: proc(s: usecases.Services, args: []string) -> int {
-	parsed, error, ok := parse_arguments(args, {"clip", "as", "replace", "trim", "cut", "engine"}, 1, {"dry-run"})
+	parsed, error, ok := parse_arguments(args, {"clip", "as", "replace", "trim", "cut", "engine"}, 1, {"dry-run", "no-footsteps", "no-motion-extraction"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -290,6 +290,12 @@ retarget_append_command :: proc(s: usecases.Services, args: []string) -> int {
 		replace = parsed.flags["replace"],
 	}
 	_, request.dry_run = parsed.flags["dry-run"]
+	_, request.no_motion_extraction = parsed.flags["no-motion-extraction"]
+	if _, off := parsed.flags["no-footsteps"]; off {
+		contacts := domain.DEFAULT_FOOT_CONTACTS
+		contacts.footsteps = false
+		request.contacts = contacts
+	}
 	engine := engine_for(s, parsed)
 	result, append_error := usecases.retarget_append(s, parsed.positional[0], request, engine)
 	if append_error != "" {
@@ -376,7 +382,7 @@ parse_trims :: proc(parsed: Arguments) -> (trims: []usecases.Clip_Trim, error: s
 // clips by default), --pair SRC=TGT,..., --unpair TGT,... and the --patch-*
 // numbers.
 retarget_convert_command :: proc(s: usecases.Services, args: []string) -> int {
-	parsed, error, ok := parse_arguments(args, {"target", "to", "append", "preset", "target-preset", "passes", "reference", "natural", "twist", "root-scale", "engine", "mode", "examples", "pair", "unpair", "patch-frames", "patch-stride", "patch-iterations", "patch-weights", "patch-noise", "patch-seed", "patch-velocity", "patch-turn", "patch-reference", "patch-loop", "patch-threads"}, 1, {"in-place", "no-names", "dry-run"})
+	parsed, error, ok := parse_arguments(args, {"target", "to", "append", "preset", "target-preset", "passes", "reference", "proportion-trick", "natural", "twist", "root-scale", "engine", "mode", "examples", "pair", "unpair", "patch-frames", "patch-stride", "patch-iterations", "patch-weights", "patch-noise", "patch-seed", "patch-velocity", "patch-turn", "patch-reference", "patch-loop", "patch-threads"}, 1, {"in-place", "no-names", "dry-run", "no-footsteps", "no-motion-extraction"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -408,6 +414,10 @@ retarget_convert_command :: proc(s: usecases.Services, args: []string) -> int {
 		request.clips = clips
 	}
 	options := &request.options
+	if _, off := parsed.flags["no-footsteps"]; off {
+		options.contacts.footsteps = false
+	}
+	_, request.no_motion_extraction = parsed.flags["no-motion-extraction"]
 	if value, has := parsed.flags["passes"]; has {
 		passes, bad := presenters.names_to_set(value, presenters.RETARGET_PASS_NAMES)
 		if bad != "" {

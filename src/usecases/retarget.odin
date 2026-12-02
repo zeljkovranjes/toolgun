@@ -57,6 +57,8 @@ Retarget_Source :: struct {
 	// The skeleton posed in its first clip's first frame when its rest does not
 	// stand (bones nil otherwise): what its body profile is read from.
 	standing:     domain.Skeleton,
+	// A VMDL's attachments, by name (foot_L): where its footsteps sound.
+	attachments:  []string,
 }
 
 Material_Report :: domain.Material_Report
@@ -74,6 +76,10 @@ Clip_Source :: struct {
 	end:   int,
 	// Scales the clip's translations to the source's units.
 	scale: f32,
+	// The footstep events its AnimFile carries (an .anim's are in the .anim),
+	// and the bone it extracts motion from ("" for none).
+	footsteps: []vmdl.Footstep,
+	extracted: string,
 }
 
 // An s&box armature to retarget onto: a model in the install, opened with
@@ -699,6 +705,7 @@ open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: stri
 	for m in doc.missing {
 		append(notes, fmt.aprintf("prefab %s was not found", m))
 	}
+	source.attachments = doc.attachments
 	builder := Skeleton_Builder {
 		bones = make([dynamic]model.Bone),
 	}
@@ -835,7 +842,7 @@ open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: stri
 			info.frames, info.fps = take_length(s, file, a.take, info.fps)
 		}
 		append(&clips, info)
-		append(&clip_sources, Clip_Source{file = file, take = a.take, start = a.start, end = a.end, scale = doc.scale})
+		append(&clip_sources, Clip_Source{file = file, take = a.take, start = a.start, end = a.end, scale = doc.scale, footsteps = a.footsteps, extracted = a.extract_motion.bone})
 	}
 	graph_skeleton := ""
 	for graph_path in animation_graphs(s, source, doc) {

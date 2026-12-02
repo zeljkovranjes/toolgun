@@ -54,6 +54,12 @@ output_clip_text :: proc(c: usecases.Output_Clip) -> string {
 	if c.looping {
 		strings.write_string(&b, ", loops")
 	}
+	if c.footsteps > 0 {
+		fmt.sbprintf(&b, ", %d footsteps", c.footsteps)
+	}
+	if c.extracted != "" {
+		fmt.sbprintf(&b, ", motion extracted from %s", c.extracted)
+	}
 	if c.renamed {
 		strings.write_string(&b, ", renamed: its name was taken")
 	}
@@ -75,6 +81,20 @@ check_text :: proc(check: usecases.Output_Check) -> string {
 			fmt.sbprintf(&b, "\n  %s: does not load: %s", c.name, c.error)
 		case:
 			fmt.sbprintf(&b, "\n  %s: %d frames at %g fps", c.name, c.frames, c.fps)
+			if len(c.footsteps) > 0 {
+				strings.write_string(&b, ", footsteps at")
+				for f in c.footsteps {
+					side := f.foot == 0 ? "L" : "R"
+					if f.leg != "" {
+						fmt.sbprintf(&b, " %g (%s)", f.frame, f.leg)
+					} else {
+						fmt.sbprintf(&b, " %g%s", f.frame, side)
+					}
+				}
+			}
+			if c.extracted != "" {
+				fmt.sbprintf(&b, ", motion extracted from %s", c.extracted)
+			}
 		}
 	}
 	return strings.to_string(b)

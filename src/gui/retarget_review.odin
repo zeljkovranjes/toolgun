@@ -762,6 +762,20 @@ foot_contact_options :: proc() {
 		number_field(.Fabrik_Tolerance, &c.tolerance, 0, 0.01)
 	}
 	option_help("Close enough to a pin, as a share of the height.")
+
+	if row() {
+		option_label("Footstep events", true)
+		if checkbox("retarget-footsteps", &c.footsteps) {
+			options_changed()
+		}
+		label("Mark each foot coming down in the clips written", t.text, SIZE_SMALL)
+	}
+	option_help("An AE_FOOTSTEP event where each foot lands, as stock walks have, found on the clip as written: the model's AnimFile and its AnimGraph2 clip both get them.")
+	if row() {
+		option_label("Footstep volume", true)
+		number_field(.Footstep_Volume, &c.footstep_volume, 0, 1)
+	}
+	option_help("The events' volume; stock walks use 0.75.")
 }
 
 @(private = "file")
