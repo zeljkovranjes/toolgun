@@ -67,7 +67,7 @@ engine_command :: proc(s: usecases.Services, args: []string) -> int {
 // result is saved too, so the disk is searched once. With no install, prints
 // every place looked (unless report_missing is off) and returns false.
 resolve_engine :: proc(s: usecases.Services, explicit: string, choose := false, interactive := true, report_missing := true) -> (engine: domain.Engine, lookup: usecases.Engine_Lookup, found: bool) {
-	lookup = usecases.find_engines(s, explicit, !choose, nil, context.temp_allocator)
+	lookup = usecases.find_engines(s, explicit, !choose, true, nil, context.temp_allocator)
 	installs := lookup.installs
 
 	switch len(installs) {

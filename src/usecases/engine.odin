@@ -49,9 +49,10 @@ Engine_Lookup :: struct {
 // Otherwise a saved choice that is still an install is the answer. Without
 // one, FACEPUNCH_ENGINE (as this process has it, then as the user saved it),
 // each Steam library and the folders of running s&box programs all count, and
-// only when none of them holds an install is the disk searched. progress counts
-// the folders a search lists, and stops it when cancelled.
-find_engines :: proc(s: Services, explicit: string, use_saved := true, progress: ^Progress = nil, allocator := context.allocator) -> (lookup: Engine_Lookup) {
+// only when none of them holds an install is the disk searched, unless search
+// is off. progress counts the folders a search lists, and stops it when
+// cancelled.
+find_engines :: proc(s: Services, explicit: string, use_saved := true, search := true, progress: ^Progress = nil, allocator := context.allocator) -> (lookup: Engine_Lookup) {
 	context.allocator = allocator
 	f := Finder{s = s, progress = progress}
 
@@ -78,12 +79,12 @@ find_engines :: proc(s: Services, explicit: string, use_saved := true, progress:
 			try_engine(&f, .Running, filepath.dir(executable))
 		}
 	}
-	if len(f.installs) == 0 {
+	if search && len(f.installs) == 0 {
 		_ = virtual.arena_init_growing(&f.scratch)
 		defer virtual.arena_destroy(&f.scratch)
 		budget := domain.SEARCH_LIMIT
 		for root in s.env.search_roots(context.temp_allocator) {
-			search(&f, root, 0, &budget)
+			search_folder(&f, root, 0, &budget)
 		}
 		lookup.searched = true
 	}
@@ -147,7 +148,7 @@ try_engine :: proc(f: ^Finder, source: domain.Engine_Source, path: string, recor
 // Lists folders below root, up to SEARCH_DEPTH deep and SEARCH_LIMIT folders in
 // all, for ones holding an install. An install's own folders are not entered.
 @(private = "file")
-search :: proc(f: ^Finder, folder: string, depth: int, budget: ^int) {
+search_folder :: proc(f: ^Finder, folder: string, depth: int, budget: ^int) {
 	if budget^ <= 0 || !progress_step(f.progress) {
 		return
 	}
@@ -169,7 +170,7 @@ search :: proc(f: ^Finder, folder: string, depth: int, budget: ^int) {
 	}
 	for entry in entries {
 		if entry.kind == .Directory && !entry.link && !domain.search_skips(entry.name) {
-			search(f, join({folder, entry.name}, scratch), depth + 1, budget)
+			search_folder(f, join({folder, entry.name}, scratch), depth + 1, budget)
 		}
 	}
 }
