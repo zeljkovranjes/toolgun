@@ -191,7 +191,7 @@ short_commit :: proc(commit: string) -> string {
 // known. update_rows has the details.
 update_text :: proc(status: domain.Update_Status) -> string {
 	if status.steam_pending {
-		return "Update ready in Steam"
+		return "Update ready"
 	}
 	switch status.state {
 	case .Unknown:
