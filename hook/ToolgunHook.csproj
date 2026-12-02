@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<!--
+	toolgun's hook: loaded into s&box's programs by .NET's startup hook
+	(DOTNET_STARTUP_HOOKS) and changing them in memory only. It compiles against
+	MonoMod but runs on the copy s&box ships in bin/managed, so nothing of
+	MonoMod is copied to the output.
+	-->
+	<PropertyGroup>
+		<TargetFramework>net10.0</TargetFramework>
+		<AssemblyName>toolgun-hook</AssemblyName>
+		<RootNamespace>Toolgun.Hook</RootNamespace>
+		<Nullable>disable</Nullable>
+		<ImplicitUsings>enable</ImplicitUsings>
+		<LangVersion>latest</LangVersion>
+		<GenerateDocumentationFile>false</GenerateDocumentationFile>
+		<DebugType>embedded</DebugType>
+		<SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+		<CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+		<GenerateDependencyFile>false</GenerateDependencyFile>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<!-- The version s&box ships (engine/Sandbox.Hotload/Sandbox.Hotload.csproj). -->
+		<PackageReference Include="MonoMod.RuntimeDetour" Version="25.3.3" ExcludeAssets="runtime" PrivateAssets="all" />
+	</ItemGroup>
+
+</Project>

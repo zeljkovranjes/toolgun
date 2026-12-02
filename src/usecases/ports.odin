@@ -50,18 +50,29 @@ Environment :: struct {
 	steam_roots:       proc(allocator: runtime.Allocator) -> []string,
 	// Where a search for installs starts: drives, the home folder, mounts.
 	search_roots:      proc(allocator: runtime.Allocator) -> []string,
+	// The path of the running toolgun executable.
+	executable_path:   proc(allocator: runtime.Allocator) -> string,
 }
 
 Processes :: struct {
 	// The executables of running programs, as host paths: a program under Wine
 	// or Proton gives its Windows executable, through its prefix's drives.
 	executables: proc(allocator: runtime.Allocator) -> []string,
-	// Starts a program that outlives toolgun. error is the system's reason.
-	start:       proc(command: []string, working_directory: string) -> (error: string),
+	// Starts a program that outlives toolgun, with env (KEY=VALUE) added to
+	// toolgun's own environment. error is the system's reason.
+	start:       proc(command: []string, working_directory: string, env: []string) -> (error: string),
+	// Runs a program in toolgun's place, with env's KEY=VALUE entries set and a
+	// bare KEY removed: on Linux and macOS it replaces toolgun and returns only
+	// when it cannot start; on Windows toolgun waits for it and gives its exit code.
+	exec:        proc(command: []string, env: []string) -> (exit_code: int, error: string),
 	// Runs a program to its end, handing each line it writes (standard output
 	// and error, a carriage return ending a line too) to on_line as it comes.
 	// Cancelling progress kills the program. error is set when it could not start.
 	run:         proc(command: []string, working_directory: string, on_line: Line_Handler, progress: ^Progress) -> (exit_code: int, error: string),
+	// The environment of a running program of this user: the first of names
+	// (executable file names) that runs, and which it was. Linux only; elsewhere
+	// name is empty.
+	environment: proc(names: []string, allocator: runtime.Allocator) -> (env: []string, name: string),
 }
 
 // Takes the lines of a running program; data is the caller's own.

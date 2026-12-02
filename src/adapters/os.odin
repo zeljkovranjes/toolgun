@@ -29,11 +29,18 @@ os_services :: proc() -> usecases.Services {
 			config_directory = config_directory,
 			steam_roots = steam_roots,
 			search_roots = search_roots,
+			executable_path = executable_path,
 		},
-		processes = {executables = running_executables, start = start_process, run = run_process},
+		processes = {executables = running_executables, start = start_process, exec = exec_process, run = run_process, environment = program_environment},
 		system = {read = read_system},
 		http = {get_all = http_get_all},
 	}
+}
+
+@(private = "file")
+executable_path :: proc(allocator: runtime.Allocator) -> string {
+	path, _ := os.get_executable_path(allocator)
+	return path
 }
 
 @(private = "file")

@@ -1,6 +1,8 @@
 toolgun
 =======
 
+<img src="assets/toolgun.svg" alt="toolgun" width="96" align="right">
+
 [<img alt="github" src="https://img.shields.io/badge/github-zeljkovranjes/toolgun-8da0cb?style=for-the-badge&labelColor=555555&logo=github" height="20">](https://github.com/zeljkovranjes/toolgun)
 [<img alt="docs" src="https://img.shields.io/badge/docs-wiki-66c2a5?style=for-the-badge&labelColor=555555" height="20">](https://github.com/zeljkovranjes/toolgun/wiki)
 
@@ -18,6 +20,8 @@ $ build/toolgun-gui
 
 `build.sh` needs the Odin compiler on the `PATH` and writes `build/toolgun`
 and `build/toolgun-gui`; `./build.sh cli` builds only the command line tool.
+With the .NET 10 SDK (on the `PATH` or in `~/.dotnet`) it also builds the
+editor hook, `build/toolgun-hook.dll`.
 
 <br>
 
@@ -47,6 +51,18 @@ and `build/toolgun-gui`; `./build.sh cli` builds only the command line tool.
   nudges when it has not started, and follows step by step through its
   manifest and log; a checkout of `sbox-public` is pulled and set up again.
   With several installs it asks which to update.
+- **Sets s&box up.** With none found, `toolgun setup` installs it in one go:
+  through Steam (Proton on Linux, Steam from Flathub when it is missing), from
+  source with `--source`, or on macOS under toolgun's own Wine. `toolgun
+  doctor --fix` puts right what keeps an install from running, such as a
+  `DOTNET_ROOT` that stops the editor under Proton.
+- **A faster, lighter editor.** `toolgun hook on` loads toolgun's hook into
+  s&box's editor, which changes it in memory only and steps aside when an
+  update moved what it changes. Compiled code, assets and shaders come from a
+  cache while unchanged: through Proton, bullshido opens in 79 s instead of 99,
+  a fresh clone in 48 s instead of 106, with 4.3 GB instead of 6.0.
+- **The editor on a Mac.** s&box's Windows build under Wine, Rosetta 2 and
+  MoltenVK, with the hook fixing what Metal lacks: 60 fps on an M1.
 - **Fast.** One arena per run and folders listed with `getdents` on Linux:
   listing 46 projects in a tree of 50,000 files takes 0.4 s.
 - **A desktop app.** `toolgun-gui` shows the same things in a window: the

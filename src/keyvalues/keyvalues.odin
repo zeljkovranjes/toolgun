@@ -30,13 +30,15 @@ find :: proc(node: Node, key: string) -> (child: Node, found: bool) {
 	return {}, false
 }
 
-@(private = "file")
+@(private)
 Reader :: struct {
-	text: string,
-	i:    int,
+	text:  string,
+	i:     int,
+	// Where the last token began.
+	start: int,
 }
 
-@(private = "file")
+@(private)
 Token :: enum {
 	End,
 	String,
@@ -71,7 +73,7 @@ read_block :: proc(r: ^Reader, node: ^Node, closing: bool) -> bool {
 	}
 }
 
-@(private = "file")
+@(private)
 next :: proc(r: ^Reader) -> (kind: Token, text: string, ok: bool) {
 	s := r.text
 	for r.i < len(s) {
@@ -90,15 +92,19 @@ next :: proc(r: ^Reader) -> (kind: Token, text: string, ok: bool) {
 			}
 			r.i += end + 1
 		case c == '{':
+			r.start = r.i
 			r.i += 1
 			return .Open, "", true
 		case c == '}':
+			r.start = r.i
 			r.i += 1
 			return .Close, "", true
 		case c == '"':
+			r.start = r.i
 			return read_quoted(r)
 		case:
 			start := r.i
+			r.start = start
 			for r.i < len(s) && !strings.contains_rune(" \t\r\n\"{}", rune(s[r.i])) {
 				r.i += 1
 			}

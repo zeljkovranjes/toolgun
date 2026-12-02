@@ -77,6 +77,11 @@ home_screen :: proc() {
 					go(.Install)
 				}
 			}
+
+			// Nothing found once the lookup ends: offer to set s&box up.
+			if app.engine == nil && app.install.lookup == nil && app.install.shown != nil {
+				setup_card("home-setup")
+			}
 		}
 	}
 }
