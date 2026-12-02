@@ -98,6 +98,11 @@ fake: struct {
 // nothing to do.
 @(test)
 setup_edits_steam_files_once_and_only_while_steam_is_closed :: proc(t: ^testing.T) {
+	// Proton and Steam's launch options for it are the Linux route; a Mac sets up
+	// Wine instead.
+	when ODIN_OS != .Linux {
+		return
+	}
 	arena: virtual.Arena
 	_ = virtual.arena_init_growing(&arena)
 	defer virtual.arena_destroy(&arena)
