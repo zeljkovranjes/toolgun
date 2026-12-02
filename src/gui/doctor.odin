@@ -19,7 +19,8 @@ Doctor_State :: struct {
 	pending:  bool,
 }
 
-// Opening Doctor asks GitHub; nothing does before it (rule DR9).
+// Opening Doctor reads the report if the front page has not (it asks GitHub at
+// start, for its update line).
 doctor_enter :: proc() {
 	if app.doctor.shown == nil && app.doctor.local == nil {
 		doctor_run()
@@ -69,6 +70,19 @@ doctor_poll :: proc() {
 		job_drop(&s.shown)
 		s.shown, s.local = s.local, nil
 		ui.again = true
+	}
+	// A report on another install than the one in use is made again.
+	if s.shown != nil && s.local == nil && s.full == nil && !s.pending {
+		shown, in_use: string
+		if engine, ok := s.shown.report.engine.?; ok {
+			shown = engine.path
+		}
+		if engine, ok := app.engine.?; ok {
+			in_use = engine.path
+		}
+		if shown != in_use {
+			doctor_run()
+		}
 	}
 }
 

@@ -66,12 +66,12 @@ glyph :: proc(g: Glyph, size: f32 = SIZE_BODY) {
 }
 
 // A severity: its glyph and its word in its colour, the message in text (CC4).
-severity :: proc(g: Glyph, word: string) {
+severity :: proc(g: Glyph, word: string, size: f32 = SIZE_BODY) {
 	color := g == .Error ? ui.theme.error : g == .Warning ? ui.theme.warning : g == .Success ? ui.theme.success : ui.theme.info
 	if clay.UI()({layout = {childGap = pxu(SPACE_2), childAlignment = {y = .Center}}}) {
-		glyph(g)
+		glyph(g, size)
 		if word != "" {
-			label(word, color, SIZE_BODY, .Semibold, .None)
+			label(word, color, size, .Semibold, .None)
 		}
 	}
 }

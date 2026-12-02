@@ -46,6 +46,8 @@ app_start :: proc(services: usecases.Services) {
 	gui_settings_load()
 	install_start()
 	projects_start()
+	// The front page shows whether the install is up to date, from Doctor's report.
+	doctor_run()
 }
 
 // Whether any job runs, so the loop wakes for busy text.
