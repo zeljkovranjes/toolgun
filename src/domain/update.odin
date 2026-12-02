@@ -138,20 +138,24 @@ inside :: proc(path, folder: string) -> bool {
 // starts if it is not running.
 steam_uri_command :: proc(root: string, uri: string, host: runtime.Odin_OS_Type, allocator := context.allocator) -> []string {
 	context.allocator = allocator
-	#partial switch host {
-	case .Windows:
+	_, wine := wine_of_steam_root(root, context.temp_allocator)
+	switch {
+	case host == .Windows || wine:
 		// Steam's own handler for steam:// runs it as steam.exe -- URI.
 		return steam_client_command(root, host, "--", uri)
-	case .Darwin:
+	case host == .Darwin:
 		return slice_of("open", uri)
 	}
 	return steam_client_command(root, host, uri)
 }
 
-// The Steam client that owns root, run with args: steam.exe on Windows,
-// steam_osx in Steam.app on macOS, and on Linux the native, Flatpak or Snap
-// launcher by where root is.
+// The Steam client that owns root, run with args: steam.exe on Windows and in
+// toolgun's Wine on macOS, steam_osx in Steam.app on macOS, and on Linux the
+// native, Flatpak or Snap launcher by where root is.
 steam_client_command :: proc(root: string, host: runtime.Odin_OS_Type, args: ..string) -> []string {
+	if wine, ok := wine_of_steam_root(root); ok && host != .Windows {
+		return wine_steam_command(wine, ..args)
+	}
 	program: []string
 	switch {
 	case host == .Windows:

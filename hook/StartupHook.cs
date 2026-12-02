@@ -46,6 +46,7 @@ namespace Toolgun.Hook
 		static void Loaded( Assembly assembly )
 		{
 			var name = assembly.GetName().Name;
+			Mac.Wine.Loaded( assembly, name );
 			if ( name != "Sandbox.Tools" )
 				return;
 

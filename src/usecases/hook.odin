@@ -246,16 +246,28 @@ hook_run :: proc(s: Services, command: []string) -> (exit_code: int, error: stri
 }
 
 // The environment that loads the hook into a program toolgun starts itself
-// (toolgun project open on a native install), or none when it is off.
-hook_env :: proc(s: Services, allocator := context.allocator) -> []string {
+// (toolgun project open on a native install, or under toolgun's Wine on a Mac),
+// or none when it is off. Under Wine the program sees the hook on drive Z:, and
+// host .NET paths, which it cannot use, are taken out as under Proton.
+hook_env :: proc(s: Services, wine := false, allocator := context.allocator) -> []string {
 	path := hook_path(s, context.temp_allocator)
 	if s.files.kind(path) != .File || !hook_enabled(s) {
 		return nil
 	}
+	env := make([dynamic]string, 0, 1 + len(domain.PROTON_CLEARED_VARIABLES), allocator)
 	existing, _ := s.env.get(domain.HOOK_VARIABLE, context.temp_allocator)
-	env := make([]string, 1, allocator)
-	env[0] = domain.hook_variable(path, existing, false, ODIN_OS, allocator)
-	return env
+	if wine && domain.is_host_path(existing) {
+		existing = ""
+	}
+	append(&env, domain.hook_variable(path, existing, wine, ODIN_OS, allocator))
+	if wine {
+		for name in domain.PROTON_CLEARED_VARIABLES {
+			if value, found := s.env.get(name, context.temp_allocator); found && domain.is_host_path(value) {
+				append(&env, name)
+			}
+		}
+	}
+	return env[:]
 }
 
 // Whether s&box or its editor runs from a Steam install: restarting Steam would
@@ -291,14 +303,16 @@ steam_user_configs :: proc(s: Services, roots: []string, allocator := context.al
 	return configs[:]
 }
 
-// The Steam clients with s&box in one of their libraries, each once.
+// The Steam clients with s&box in one of their libraries, each once. Not the
+// Steam in toolgun's Wine: it cannot run toolgun, and toolgun starts the editor
+// there itself, hook included.
 @(private = "file")
 steam_roots_with_users :: proc(s: Services) -> []string {
 	roots: [dynamic]string
 	for install in steam_installs(s) {
 		library := filepath.dir(filepath.dir(filepath.dir(install)))
 		root, found := steam_root_of(s, library)
-		if !found {
+		if _, wine := domain.wine_of_steam_root(root, context.temp_allocator); !found || wine {
 			continue
 		}
 		known := false

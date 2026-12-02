@@ -1,5 +1,6 @@
 package domain
 
+import "base:runtime"
 import "core:path/filepath"
 import "core:strings"
 
@@ -118,20 +119,35 @@ STEAM_EDITOR_APP_ID :: "2129370"
 
 // The command that opens a project in an install's editor, or why there is none.
 // A native install runs its sbox-dev; the Windows build runs its sbox-dev.exe on
-// Windows and, elsewhere, starts through Steam and Proton, which see the host's
-// files on drive Z:.
-editor_command :: proc(engine: Engine, sbproj: string, host_is_windows: bool, allocator := context.allocator) -> (command: []string, problem: string) {
+// Windows; on macOS, under toolgun's Wine when it is in its prefix; elsewhere it
+// starts through Steam and Proton. Wine and Proton see the host's files on drive Z:.
+editor_command :: proc(engine: Engine, sbproj: string, host: runtime.Odin_OS_Type, wine: Wine, allocator := context.allocator) -> (command: []string, problem: string) {
 	context.allocator = allocator
-	if !is_windows_build(engine) || host_is_windows {
-		name := is_windows_build(engine) ? "sbox-dev.exe" : "sbox-dev"
-		program, _ := filepath.join({engine.path, name})
+	program := editor_program(engine)
+	if !is_windows_build(engine) || host == .Windows {
 		return slice_of(program, "-project", sbproj), ""
+	}
+	if host == .Darwin {
+		if !in_wine_prefix(wine, engine.path) {
+			return nil, strings.concatenate({"s&box's Windows build runs on a Mac only in toolgun's Wine, from its Steam in ", wine.steam})
+		}
+		env := wine_environment(wine)
+		command := make([dynamic]string, 0, len(env) + 5)
+		append(&command, "env")
+		append(&command, ..env)
+		append(&command, wine.wine, program, "-project", wine_path(sbproj))
+		return command[:], ""
 	}
 	if !strings.contains(engine.path, "steamapps") {
 		return nil, "a Windows build outside Steam cannot be started here; start it through Proton yourself"
 	}
-	windows, _ := strings.replace_all(sbproj, "/", `\`)
-	return slice_of("steam", "-applaunch", STEAM_EDITOR_APP_ID, "-project", strings.concatenate({"Z:", windows})), ""
+	return slice_of("steam", "-applaunch", STEAM_EDITOR_APP_ID, "-project", wine_path(sbproj)), ""
+}
+
+// The editor program of an install: sbox-dev, or sbox-dev.exe of the Windows build.
+editor_program :: proc(engine: Engine, allocator := context.allocator) -> string {
+	program, _ := filepath.join({engine.path, is_windows_build(engine) ? "sbox-dev.exe" : "sbox-dev"}, allocator)
+	return program
 }
 
 @(private)
