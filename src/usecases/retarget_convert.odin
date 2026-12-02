@@ -213,7 +213,7 @@ retarget_convert :: proc(s: Services, request: Convert_Request, engine_path := "
 		return result, plan_error
 	}
 	if options.patch {
-		error = patch_inputs(s, &onto, from.source.skeleton, request, &options)
+		error = retarget_patch_prepare(s, &onto, from.source.skeleton, request.examples, request.pairs, &options)
 		if error != "" {
 			return result, error
 		}
@@ -322,16 +322,17 @@ same_bones :: proc(a, b: domain.Skeleton) -> bool {
 	return true
 }
 
-// Patch matching's inputs: the target's example clips, the user's bone pairs
-// by index, and the search's threads (the machine's, unless set).
-@(private = "file")
-patch_inputs :: proc(s: Services, onto: ^Retarget_Rig, source: domain.Skeleton, request: Convert_Request, options: ^domain.Retarget_Options) -> (error: string) {
-	onto.examples, error = retarget_load_examples(s, onto.source, request.examples)
+// Patch matching's inputs, once options.patch is set: the target's example
+// clips (FILE[:CLIP] specs, its own clips when none), the user's bone pairs
+// by index (source bones on source), and the search's threads (the
+// machine's, unless set).
+retarget_patch_prepare :: proc(s: Services, onto: ^Retarget_Rig, source: domain.Skeleton, examples: []string, picked: []Bone_Pair_Name, options: ^domain.Retarget_Options) -> (error: string) {
+	onto.examples, error = retarget_load_examples(s, onto.source, examples)
 	if error != "" {
 		return
 	}
-	pairs := make([]domain.Bone_Pair, len(request.pairs))
-	for p, i in request.pairs {
+	pairs := make([]domain.Bone_Pair, len(picked))
+	for p, i in picked {
 		pairs[i] = {domain.find_bone(source, p.source), domain.find_bone(onto.source.skeleton, p.target)}
 		if pairs[i].source < 0 {
 			return fmt.aprintf("--pair %s=%s: the source has no bone %s", p.source, p.target, p.source)

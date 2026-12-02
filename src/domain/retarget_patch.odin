@@ -529,7 +529,7 @@ patch_match :: proc(input: Patch_Input, options: Patch_Options, allocator := con
 	// ---- the clip ----
 	context.allocator = allocator
 	result = Clip {
-		name         = strings.clone(input.clip.name),
+		name         = input.clip.name,
 		fps          = fps,
 		frames       = n,
 		bone_count   = nt,
