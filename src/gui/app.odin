@@ -362,6 +362,7 @@ dialog_collect :: proc() {
 	case .New_Project_Folder:
 		field_set(&app.new.folder, path)
 		new_project_replan()
+	case .Retarget_Source, .Retarget_Target, .Retarget_Output, .Retarget_Output_Folder, .Retarget_Batch:
 		retarget_dialog_answer(answer.purpose, path)
 	case .Retarget_Toyxyz_Import, .Retarget_Toyxyz_Export:
 		toyxyz_dialog_answer(answer.purpose, path)

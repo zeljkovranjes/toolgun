@@ -28,6 +28,7 @@ Retarget_Tab :: enum {
 	Mapping,
 	Body,
 	Options,
+	Clips,
 	Export,
 }
 
@@ -126,6 +127,9 @@ Retarget_State :: struct {
 	preview:      ^Job,
 	preview_shown: ^Job,
 	preview_key:  Preview_Key,
+	// The batch, the clips' finish and split markers, and how the preview
+	// plays (retarget_extras.odin).
+	extras:       Retarget_Extras,
 }
 
 // What a retargeted preview is made from: when any of it changes, it is
@@ -283,6 +287,8 @@ retarget_dialog_answer :: proc(purpose: Dialog, path: string) {
 		retarget_output_open(path)
 	case .Retarget_Output_Folder:
 		field_set(&s.output_folder, path)
+	case .Retarget_Batch:
+		extras_batch_add(path)
 	}
 }
 
@@ -359,6 +365,10 @@ retarget_job_run :: proc(job: ^Job, s: usecases.Services) {
 		}
 		start := time.tick_now()
 		job.clip, job.retarget_report = usecases.retarget_clip(from, onto, clip, options)
+		// As Convert writes it: the Clips tab's speed, root motion and loop.
+		if finish, given := job.finish.?; given {
+			job.clip, job.finish_report = domain.finish_clip(onto.source.skeleton, onto.profile, onto.mapping.bones[.Hips], job.clip, finish, onto.source.standing)
+		}
 		job.map_ms = time.duration_milliseconds(time.tick_since(start))
 		job.ok = true
 	case .Retarget_Export, .Retarget_Append, .Retarget_Convert:
@@ -367,8 +377,8 @@ retarget_job_run :: proc(job: ^Job, s: usecases.Services) {
 		case .Retarget_Export:
 			job.written, job.error = usecases.retarget_export(s, job.path, job.folder, job.export_options, engine.path)
 		case .Retarget_Convert:
-			job.converted, job.error = usecases.retarget_convert(s, job.convert_request, engine.path)
-			job.written = job.converted.written
+			job.batch, job.error = usecases.retarget_convert_batch(s, job.batch_request, engine.path)
+			job.written = usecases.retarget_batch_written(job.batch)
 		case:
 			job.written, job.error = usecases.retarget_append(s, job.folder, job.append_request, engine.path)
 		}
@@ -488,6 +498,7 @@ preview_update :: proc() {
 	}
 	job.retarget_options = s.options
 	job.patch_choice = patch_choice(job)
+	job.finish = extras_preview_finish()
 	s.preview = job_go_reading(job, from.shown, onto.shown, clip, s.presets)
 }
 
@@ -661,20 +672,8 @@ retarget_frame :: proc() {
 	now := sdl.GetTicks()
 	delta := f32(now - s.last_tick) / 1000
 	s.last_tick = now
-	for &rig in s.rigs {
-		if rig.playing {
-			rig.time += min(delta, 0.1)
-			ui.again = true
-		}
-	}
-	if ui.dropped != "" {
-		if clay.PointerOver(clay.ID("retarget-target")) {
-			retarget_open_target(ui.dropped)
-		} else {
-			retarget_open_source(ui.dropped)
-		}
-		ui.dropped = ""
-	}
+	extras_play(delta)
+	extras_take_drops()
 	if key_pressed(sdl.K_O, CTRL) {
 		dialog_open_file(.Retarget_Source)
 	}
@@ -714,7 +713,8 @@ retarget_header :: proc() {
 		if problem != "" {
 			muted(problem, SIZE_SMALL)
 		}
-		if button("retarget-convert", "Convert", .Primary, enabled = problem == "") {
+		// Ctrl+Enter converts too.
+		if button("retarget-convert", "Convert", .Primary, enabled = problem == "") || problem == "" && key_pressed(sdl.K_RETURN, CTRL) {
 			convert_start()
 		}
 	}
@@ -800,6 +800,7 @@ retarget_left :: proc() {
 		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 	}) {
 		source_panel()
+		batch_panel()
 		divider()
 		target_panel()
 		divider()
@@ -1249,8 +1250,14 @@ output_result :: proc() {
 			if column(SPACE_1) {
 				body(fmt.tprintf("Wrote %s (%s).", w.vmdl, presenters.plural(len(w.files), "file", "files")))
 				label(fmt_tprint("Read back: ", presenters.check_text(s.writing.check)), t.text_muted, SIZE_SMALL)
-				for c in s.writing.converted.converted {
-					label(fmt_tprint("Retargeted ", presenters.converted_text(c)), t.text_muted, SIZE_SMALL)
+				if s.writing.kind == .Retarget_Convert {
+					for item in s.writing.batch.items {
+						r := item.result
+						label(fmt.tprintf("%s: %s referenced, %s copied.", filepath.base(item.source), presenters.plural(r.referenced, "clip", "clips"), presenters.plural(r.copied, "animation file", "animation files")), t.text_muted, SIZE_SMALL)
+						for c in r.converted {
+							label(fmt_tprint("Retargeted ", presenters.converted_text(c), "; ", presenters.proportion_trick_text(c.report.baseline.proportion_trick, c.report.baseline.natural)), t.text_muted, SIZE_SMALL)
+						}
+					}
 				}
 				for note in w.notes {
 					label(note, t.text_muted, SIZE_SMALL)
@@ -1413,6 +1420,8 @@ retarget_right :: proc() {
 				body_tab()
 			case .Options:
 				options_tab()
+			case .Clips:
+				clips_tab()
 			case .Export:
 				export_tab()
 			}
@@ -1425,6 +1434,7 @@ TAB_NAMES := [Retarget_Tab]string {
 	.Mapping = "Mapping",
 	.Body    = "Body",
 	.Options = "Options",
+	.Clips   = "Clips",
 	.Export  = "Export",
 }
 
@@ -1481,9 +1491,10 @@ convert_problem :: proc() -> string {
 	return ""
 }
 
-// Writes the picked clips retargeted onto the target, with the mappings as
-// reviewed and the Options tab's options: a new VMDL of the target, or added
-// to the chosen one.
+// Writes the picked clips (cut into the pieces their split markers make)
+// retargeted onto the target, with the mappings as reviewed, the Options
+// tab's options and the Clips tab's finish, and then every file of the batch:
+// a new VMDL of the target, or added to the chosen one.
 @(private = "file")
 convert_start :: proc() {
 	s := &app.retarget
@@ -1494,30 +1505,17 @@ convert_start :: proc() {
 	}
 	job_drop(&s.writing)
 	job := job_new(.Retarget_Convert)
-	allocator := job_allocator(job)
 	retarget_job_engine(job)
-	picked := picked_clips()
-	clips := make([]usecases.Append_Clip, len(picked), allocator)
-	for i, k in picked {
-		clips[k].clip = job_text(job, source.clips[i].name)
-		if edits := clip_edits(i); edits != nil {
-			clips[k].trims = make([]domain.Frame_Range, len(edits.done), allocator)
-			copy(clips[k].trims, edits.done[:])
-		}
-	}
 	request := usecases.Convert_Request {
-		source         = job_text(job, source.path),
-		clips          = clips,
 		target         = job_text(job, onto.path),
-		source_preset  = job_text(job, from.preset),
 		target_preset  = job_text(job, onto.preset),
-		source_mapping = from.mapping,
 		target_mapping = onto.mapping,
 		options        = s.options,
 		patch          = patch_choice(job),
 		source_proportions = s.source_proportions && s.options.baseline.proportion_trick,
 		variants       = output_variants(job),
 	}
+	extras_finish_request(&request)
 	switch s.output_mode {
 	case .New_File:
 		path, _ := output_vmdl_path()
@@ -1525,8 +1523,14 @@ convert_start :: proc() {
 	case .Existing:
 		request.append_to = job_text(job, s.output_path)
 	}
-	job.convert_request = request
-	job.path = request.source
+	first := usecases.Batch_Source {
+		path    = job_text(job, source.path),
+		clips   = extras_append_clips(job, source, picked_clips()),
+		mapping = from.mapping,
+		preset  = job_text(job, from.preset),
+	}
+	job.batch_request = extras_batch_request(job, first, request)
+	job.path = first.path
 	job.folder = request.to != "" ? request.to : request.append_to
 	s.writing = job_go(job)
 }

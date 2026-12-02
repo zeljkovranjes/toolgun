@@ -599,13 +599,14 @@ clip_duration :: proc(clip: ^domain.Clip) -> f32 {
 	return clip.fps > 0 ? f32(clip.frames) / clip.fps : 0
 }
 
-// Frees what the window's renderer holds for the preview.
+// Frees what the window's renderer holds for a rig's preview.
 view_release_textures :: proc(view: ^Rig_View) {
-	if canvas.texture != nil {
-		sdl.DestroyTexture(canvas.texture)
-		canvas.texture = nil
+	c := &canvases[view == &app.retarget.rigs[.Target].view ? .Target : .Source]
+	if c.texture != nil {
+		sdl.DestroyTexture(c.texture)
+		c.texture = nil
 	}
-	canvas.version = -1
+	c.version = -1
 }
 
 // The camera's axes in the rig's space: right, up and towards the viewer.
@@ -648,19 +649,22 @@ project :: proc(rows: [3][3]f32, origin: [2]f32, scale: f32, center, p: [3]f32) 
 	return {origin.x + linalg.dot(rows[0], d) * scale, origin.y - linalg.dot(rows[1], d) * scale}, linalg.dot(rows[2], d)
 }
 
-// The centre column: preview toolbar, the preview, its legend and the clip's
-// timeline.
+// The centre column: preview toolbar, the preview (one rig, or source and
+// target side by side), its legend and the clip's timeline.
 retarget_center :: proc() {
 	s := &app.retarget
 	t := ui.theme
 	camera := &s.camera
-	rig := &s.rigs[s.side]
+	both := extras_side_by_side()
 	if clay.UI()({layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_3), childGap = pxu(SPACE_3), layoutDirection = .TopToBottom}}) {
 		if row() {
-			side := int(s.side)
-			if segmented("retarget-preview-side", {"Source", "Target"}, &side) {
-				s.side = Retarget_Side(side)
-				s.selected_role, s.picker_role = -1, -1
+			extras_layout_switch()
+			if !both {
+				side := int(s.side)
+				if segmented("retarget-preview-side", {"Source", "Target"}, &side) {
+					s.side = Retarget_Side(side)
+					s.selected_role, s.picker_role = -1, -1
+				}
 			}
 			angle := int(camera.angle)
 			if segmented("retarget-angle", {"Front", "Side", "Orbit"}, &angle) {
@@ -678,24 +682,46 @@ retarget_center :: proc() {
 			}
 		}
 
-		canvas := clay.ID("retarget-canvas")
-		preview_input(rig, canvas)
-		view_pose(rig)
-		draw := new(Custom_Draw, context.temp_allocator)
-		draw^ = Preview_Draw{rig}
-		if clay.UI(clay.ID("retarget-viewport"))({
-			layout = {sizing = {grow(), grow()}, childAlignment = {x = .Center, y = .Center}},
-			backgroundColor = t.viewport,
-			cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-			border = {color = t.border, width = clay.BorderOutside(1)},
-			clip = {horizontal = true, vertical = true},
-		}) {
-			if clay.UI(canvas)({layout = {sizing = {grow(), grow()}}, custom = {customData = draw}}) {
-				preview_overlay(rig)
+		// Side by side, the pane under the pointer takes the input and is the
+		// side the mapping table shows.
+		sides := both ? []Retarget_Side{.Source, .Target} : []Retarget_Side{s.side}
+		if both && !camera.dragging && hovered(clay.ID("retarget-canvas", u32(Retarget_Side.Target))) {
+			s.side = .Target
+		} else if both && !camera.dragging && hovered(clay.ID("retarget-canvas", u32(Retarget_Side.Source))) {
+			s.side = .Source
+		}
+		if clay.UI()({layout = {sizing = {grow(), grow()}, childGap = pxu(SPACE_2)}}) {
+			for side in sides {
+				rig := &s.rigs[side]
+				canvas := clay.ID("retarget-canvas", u32(side))
+				if side == s.side {
+					preview_input(rig, canvas)
+				}
+				view_pose(rig)
+				draw := new(Custom_Draw, context.temp_allocator)
+				draw^ = Preview_Draw{rig}
+				if clay.UI(clay.ID("retarget-viewport", u32(side)))({
+					layout = {sizing = {grow(), grow()}, childAlignment = {x = .Center, y = .Center}},
+					backgroundColor = t.viewport,
+					cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+					border = {color = both && side == s.side ? t.focus : t.border, width = clay.BorderOutside(1)},
+					clip = {horizontal = true, vertical = true},
+				}) {
+					if clay.UI(canvas)({layout = {sizing = {grow(), grow()}}, custom = {customData = draw}}) {
+						if side == s.side {
+							preview_overlay(rig)
+						}
+						if both {
+							if clay.UI()({layout = {sizing = {fit(), fit()}, padding = pad(SPACE_2, SPACE_1)}, floating = {attachTo = .Parent, attachment = {element = .LeftTop, parent = .LeftTop}, offset = {px(SPACE_2), px(SPACE_2)}}}) {
+								label(side == .Source ? "Source" : "Target", t.text_muted, SIZE_SMALL, .Semibold, .None)
+							}
+						}
+					}
+				}
 			}
 		}
 		preview_legend()
-		timeline(rig)
+		timeline(both ? &s.rigs[.Source] : &s.rigs[s.side])
 	}
 }
 
@@ -828,13 +854,14 @@ preview_legend :: proc() {
 	}
 }
 
-// Play, scrub and trim the clip shown: the source's clip, or the target's rest
-// pose until retargeted motion comes.
+// Play, scrub, trim and split the clip shown: the source's clip, or the
+// target's rest pose until retargeted motion comes; at a speed, a frame at a
+// time if asked.
 @(private = "file")
 timeline :: proc(rig: ^Retarget_Rig) {
 	s := &app.retarget
 	t := ui.theme
-	if s.side == .Target {
+	if rig == &s.rigs[.Target] {
 		target_timeline(rig)
 		return
 	}
@@ -862,7 +889,7 @@ timeline :: proc(rig: ^Retarget_Rig) {
 			frames := max(clip.frames, 1)
 			first, last, selected := trim_selection(frames)
 			band := selected ? [2]f32{f32(first) / f32(frames), f32(last + 1) / f32(frames)} : {1, 0}
-			if f, scrubbed, started := scrubber("retarget-scrub", fraction, band); scrubbed {
+			if f, scrubbed, started := scrubber("retarget-scrub", fraction, band, extras_marker_fractions(frames)); scrubbed {
 				rig.time = f * duration
 				rig.playing = false
 				// In trim mode, or with Shift held, a drag selects frames.
@@ -877,6 +904,10 @@ timeline :: proc(rig: ^Retarget_Rig) {
 			}
 			frame := clip.fps > 0 ? min(int(rig.time * clip.fps), clip.frames - 1) : 0
 			label(fmt.tprintf("%d / %d", frame + 1, clip.frames), t.text_muted, SIZE_SMALL, .Mono, .None)
+			// M places or takes away a split marker at the frame shown.
+			if !ui.text_field && key_pressed(sdl.K_M) {
+				extras_toggle_marker(clip.fps > 0 ? min(int(rig.time * clip.fps + 0.5), clip.frames - 1) : 0, clip.frames)
+			}
 			// Delete cuts the selected frames, K keeps them, as the Output
 			// panel's buttons do: the frames after are numbered anew.
 			if selected && edits != nil && !ui.text_field {
@@ -892,6 +923,9 @@ timeline :: proc(rig: ^Retarget_Rig) {
 		if button("retarget-trim", trim_selecting ? "Done" : "Trim…", trim_selecting ? .Primary : .Normal, enabled = clip != nil) {
 			trim_selecting = !trim_selecting
 		}
+	}
+	if row() {
+		extras_play_controls(clip)
 	}
 	if row() {
 		label(source.clips[max(rig.clip, 0)].name, t.text, SIZE_SMALL, .Mono, .None)
@@ -929,10 +963,10 @@ trim_selection :: proc(frames: int) -> (first, last: int, ok: bool) {
 }
 
 // A bar that sets a fraction by clicking or dragging on it; band, from and
-// to as fractions, shows a selection under it; started says a drag began
-// this frame.
+// to as fractions, shows a selection under it, and marks (fractions) ticks
+// on it; started says a drag began this frame.
 @(private = "file")
-scrubber :: proc(id: string, fraction: f32, band := [2]f32{1, 0}) -> (value: f32, changed, started: bool) {
+scrubber :: proc(id: string, fraction: f32, band := [2]f32{1, 0}, marks: []f32 = nil) -> (value: f32, changed, started: bool) {
 	t := ui.theme
 	eid := clay.ID(id)
 	@(static) dragging: bool
@@ -965,6 +999,13 @@ scrubber :: proc(id: string, fraction: f32, band := [2]f32{1, 0}) -> (value: f32
 					border = {color = t.focus, width = clay.BorderOutside(1)},
 				}) {}
 			}
+			for m in marks {
+				if clay.UI()({
+					layout = {sizing = {fixed(2), fixed(16)}},
+					floating = {attachTo = .Parent, offset = {m * width - 1, 0}, attachment = {element = .LeftCenter, parent = .LeftCenter}, zIndex = 2},
+					backgroundColor = t.warning,
+				}) {}
+			}
 			if clay.UI()({layout = {sizing = {clay.SizingPercent(value), grow()}}, backgroundColor = t.accent, cornerRadius = clay.CornerRadiusAll(px(2))}) {
 				if clay.UI()({
 					layout = {sizing = {fixed(12), fixed(12)}},
@@ -984,6 +1025,8 @@ scrubber :: proc(id: string, fraction: f32, band := [2]f32{1, 0}) -> (value: f32
 preview_draw :: proc(box: clay.BoundingBox, d: Preview_Draw) {
 	rig := d.rig
 	view := &rig.view
+	// Each rig draws into its own image, so both can show side by side.
+	canvas = &canvases[rig == &app.retarget.rigs[.Target] ? .Target : .Source]
 	if view.source == nil || box.width <= 0 || box.height <= 0 {
 		return
 	}
@@ -1047,12 +1090,10 @@ draw_floor :: proc(view: ^Rig_View, rows: [3][3]f32, origin: [2]f32, scale: f32,
 @(private = "file")
 LIGHT_DIRECTION :: [3]f32{-0.36, 0.56, 0.74}
 
-// The image the mesh is drawn into, the threads that draw it, and what it
-// shows, so a still frame is drawn once more supersampled and then kept.
+// The image a rig's mesh is drawn into, and what it shows, so a still frame
+// is drawn once more supersampled and then kept.
 @(private = "file")
 Canvas :: struct {
-	pool:        raster.Pool,
-	started:     bool,
 	target:      raster.Target,
 	texture:     ^sdl.Texture,
 	// The texture's size, and pixels per screen pixel along each side.
@@ -1075,9 +1116,20 @@ Canvas_Key :: struct {
 	plain:  clay.Color,
 }
 
+// One image per rig, the one drawn into now, and the threads that draw them.
 @(private = "file")
-canvas := Canvas {
-	version = -1,
+canvases := [Retarget_Side]Canvas {
+	.Source = {version = -1},
+	.Target = {version = -1},
+}
+
+@(private = "file")
+canvas: ^Canvas = &canvases[.Source]
+
+@(private = "file")
+raster_pool: struct {
+	pool:    raster.Pool,
+	started: bool,
 }
 
 // Pixels a still frame may take when supersampled; larger frames draw at
@@ -1122,9 +1174,9 @@ show_canvas :: proc(box: clay.BoundingBox) {
 // hands the image to the window's renderer.
 @(private = "file")
 render_mesh :: proc(view: ^Rig_View, rows: [3][3]f32, origin: [2]f32, scale: f32, box: clay.BoundingBox, plain: clay.Color, supersample: int) {
-	if !canvas.started {
-		raster.pool_init(&canvas.pool)
-		canvas.started = true
+	if !raster_pool.started {
+		raster.pool_init(&raster_pool.pool)
+		raster_pool.started = true
 	}
 	ss := f32(supersample)
 	width, height := int(math.ceil(box.width)) * supersample, int(math.ceil(box.height)) * supersample
@@ -1179,7 +1231,7 @@ render_mesh :: proc(view: ^Rig_View, rows: [3][3]f32, origin: [2]f32, scale: f32
 		material  = view.triangle_material,
 		materials = view.materials,
 	}
-	raster.draw(&canvas.pool, canvas.target, mesh)
+	raster.draw(&raster_pool.pool, canvas.target, mesh)
 	_ = sdl.UpdateTexture(canvas.texture, nil, raw_data(canvas.target.color), i32(width * 4))
 }
 
@@ -1315,6 +1367,9 @@ target_timeline :: proc(rig: ^Retarget_Rig) {
 		}
 		frame := clip.fps > 0 ? min(int(rig.time * clip.fps), clip.frames - 1) : 0
 		label(fmt.tprintf("%d / %d", frame + 1, clip.frames), t.text_muted, SIZE_SMALL, .Mono, .None)
+	}
+	if row() {
+		extras_play_controls(clip)
 	}
 	if row() {
 		p := s.preview_shown
