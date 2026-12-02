@@ -176,12 +176,20 @@ launch_option_edits :: proc(s: Services, on: bool) -> []Launch_Edit {
 // would have, so a missing hook never stops s&box.
 hook_run :: proc(s: Services, command: []string) -> (exit_code: int, error: string) {
 	path := hook_path(s, context.temp_allocator)
-	env: []string
+	proton := domain.runs_under_proton(command)
+	env := make([dynamic]string, context.temp_allocator)
 	if s.files.kind(path) == .File {
 		existing, _ := s.env.get(domain.HOOK_VARIABLE, context.temp_allocator)
-		env = {domain.hook_variable(path, existing, domain.runs_under_proton(command), ODIN_OS, context.temp_allocator)}
+		append(&env, domain.hook_variable(path, existing, proton, ODIN_OS, context.temp_allocator))
 	}
-	return s.processes.exec(command, env)
+	if proton {
+		for name in domain.PROTON_CLEARED_VARIABLES {
+			if value, found := s.env.get(name, context.temp_allocator); found && domain.is_host_path(value) {
+				append(&env, name)
+			}
+		}
+	}
+	return s.processes.exec(command, env[:])
 }
 
 // The environment that loads the hook into a program toolgun starts itself

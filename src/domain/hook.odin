@@ -81,6 +81,16 @@ runs_under_proton :: proc(command: []string) -> bool {
 	return false
 }
 
+// Variables that point a Windows program's .NET host at a folder. Set to a Linux
+// path (a .NET SDK in ~/.dotnet), they reach s&box under Proton, where its host
+// finds no runtime there and stops with "You must install .NET Desktop Runtime".
+PROTON_CLEARED_VARIABLES :: [?]string{"DOTNET_ROOT", "DOTNET_ROOT_X64", "DOTNET_ROOT(x86)"}
+
+// Whether a value is a Linux or macOS path, which a program under Proton cannot use.
+is_host_path :: proc(value: string) -> bool {
+	return strings.has_prefix(value, "/")
+}
+
 // DOTNET_STARTUP_HOOKS for a program: the hook's path as the program sees it
 // (Z:\… under Proton, where Wine's Z: drive is /), after any hooks already set.
 hook_variable :: proc(hook_path: string, existing: string, proton: bool, host: runtime.Odin_OS_Type, allocator := context.allocator) -> string {
