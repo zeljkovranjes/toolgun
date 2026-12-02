@@ -188,7 +188,10 @@ source_contacts :: proc(setup: ^Contact_Setup, source_clip: Clip, frames: int, o
 		}
 		kept := 0
 		for c in found[:n] {
-			if weight := 1 - clamp((c.weight - w.touch) / (w.release - w.touch), 0, 1); weight > 0 {
+			// Eased in and out (smoothstep) as the gap closes and opens, so
+			// a contact never switches on between frames.
+			x := clamp((c.weight - w.touch) / (w.release - w.touch), 0, 1)
+			if weight := 1 - x * x * (3 - 2 * x); weight > 0 {
 				found[kept] = c
 				found[kept].weight = weight
 				kept += 1

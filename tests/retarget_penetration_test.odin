@@ -247,14 +247,15 @@ walks_gain_no_pops_from_the_contact_passes :: proc(t: ^testing.T) {
 // What steps 3-5 add (each bone's local turn off steps 1-2's) changes
 // little from frame to frame: three.js's Soldier idle, run and walk, the
 // Mixamo walk and CMU 02_08 onto the Human, round the seam for the clips
-// that loop (the preview plays them round). Each clip's largest change per
-// frame and its largest acceleration stay within what it reaches now, and
-// across a loop's seam the change is no larger than inside the clip: steps 3
-// and 4 smoothed and step 5 fitted as if the clip ended there, so the
-// corrections jumped 11 degrees between the Soldier run's last frame and its
-// first, and step 5 eased a foot's rise from its last fit's, spreading it a
-// little further each round until a foot one frame put into the floor stood
-// 2 cm up the whole clip and bent its knee back and forth with the stride.
+// that loop (the preview plays them round), seam included. Each clip's
+// largest change per frame and its largest acceleration stay within what it
+// reaches now (the goal: 2 degrees for the Soldier's clips, 3 for the
+// others): steps 3 and 4 smoothed and step 5 fitted as if the clip ended
+// there, so the corrections jumped 11 degrees between the Soldier run's
+// last frame and its first; step 5 eased a foot's rise from its last fit's,
+// spreading it until a foot one frame put into the floor stood 2 cm up the
+// whole clip and bent its knee back and forth with the stride; and frames
+// solved alone switched their corrections on and off between neighbours.
 @(test)
 corrections_change_smoothly :: proc(t: ^testing.T) {
 	arena: virtual.Arena
@@ -278,9 +279,9 @@ corrections_change_smoothly :: proc(t: ^testing.T) {
 	bounds := []Bound {
 		{SOLDIER, "Idle", 1, 1},
 		{SOLDIER, "Run", 3, 3},
-		{SOLDIER, "Walk", 10, 12},
-		{"/tmp/toolgun-fixtures/mixamo/mixamo_walk.fbx", "", 9, 13},
-		{"/tmp/toolgun-fixtures/kimodo/ue5-anims/manny_cmu_02_08_walk.glb", "", 14, 15},
+		{SOLDIER, "Walk", 7, 12},
+		{"/tmp/toolgun-fixtures/mixamo/mixamo_walk.fbx", "", 7.5, 10.5},
+		{"/tmp/toolgun-fixtures/kimodo/ue5-anims/manny_cmu_02_08_walk.glb", "", 12.5, 12.5},
 	}
 	n := len(onto.source.skeleton.bones)
 	for bound in bounds {
@@ -324,7 +325,7 @@ corrections_change_smoothly :: proc(t: ^testing.T) {
 				correction[f * n + b] = v
 			}
 		}
-		step, accel, seam: f32
+		step, accel: f32
 		step_bone, accel_bone, step_frame, accel_frame := 0, 0, 0, 0
 		for b in 0 ..< n {
 			for f in 0 ..< frames {
@@ -334,9 +335,7 @@ corrections_change_smoothly :: proc(t: ^testing.T) {
 				before, after := (f + frames - 1) % frames, (f + 1) % frames
 				c := correction[f * n + b]
 				change := linalg.length(c - correction[before * n + b])
-				if f == 0 {
-					seam = max(seam, change)
-				} else if change > step {
+				if change > step {
 					step, step_bone, step_frame = change, b, f
 				}
 				if a := linalg.length(correction[after * n + b] - 2 * c + correction[before * n + b]); a > accel {
@@ -348,9 +347,6 @@ corrections_change_smoothly :: proc(t: ^testing.T) {
 		name := fmt.tprintf("%s %s", bound.path, bound.clip)
 		testing.expectf(t, step <= bound.step, "%s: %s's correction changes %.1f degrees into frame %d", name, bones[step_bone].name, step, step_frame)
 		testing.expectf(t, accel <= bound.accel, "%s: %s's correction accelerates %.1f degrees at frame %d", name, bones[accel_bone].name, accel, accel_frame)
-		if loop {
-			testing.expectf(t, seam <= max(step, 2), "%s: the correction changes %.1f degrees across the seam (inside: %.1f)", name, seam, step)
-		}
 	}
 }
 
