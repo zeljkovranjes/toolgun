@@ -1149,7 +1149,10 @@ body_penetrations :: proc(body: Contact_Body, pose: ^Body_Pose, options: Check_O
 // how far under the ground). Segment pairs whose bounds are apart are skipped
 // whole, and only the segments that may touch are skinned.
 body_contacts :: proc(body: Contact_Body, pose: ^Body_Pose, within, below_ground: f32, limb_limb: bool, hits: ^[dynamic]Body_Hit) {
+	// The segments of a part that a segment may reach, and how far from
+	// each one's centre its surface (and within) reaches.
 	near: [64]int
+	near_bound: [64]f32
 	for &a, sa in body.segments {
 		if a.sample_count == 0 {
 			continue
@@ -1174,9 +1177,11 @@ body_contacts :: proc(body: Contact_Body, pose: ^Body_Pose, within, below_ground
 				if (part == 0 && (body.segments[sb].girdle || body.segments[sb].crease == i32(sa))) || a.crease == i32(sb) {
 					continue
 				}
-				reach := ra + body.segments[sb].bound * pose.scales[sb] + max(within, 0)
+				bound := body.segments[sb].bound * pose.scales[sb]
+				reach := ra + bound + max(within, 0)
 				if linalg.length2(ca - pose.centers[sb]) <= reach * reach && count < len(near) {
 					near[count] = sb
+					near_bound[count] = bound + max(within, 0)
 					count += 1
 				}
 			}
@@ -1188,10 +1193,17 @@ body_contacts :: proc(body: Contact_Body, pose: ^Body_Pose, within, below_ground
 			// Cluster by cluster: only the segments its samples may reach.
 			for c in a.first_cluster ..< a.first_cluster + a.cluster_count {
 				close: [64]int
+				close_bound: [64]f32
 				nearby := 0
+				center, radius := pose.cluster_center[c], pose.cluster_radius[c]
 				for i in 0 ..< count {
-					if d, _ := segment_local(body, pose^, near[i], pose.cluster_center[c], within + pose.cluster_radius[c]); d != max(f32) {
+					// Spheres apart first: cheaper than the segment's own test.
+					if r := near_bound[i] + radius; linalg.length2(center - pose.centers[near[i]]) > r * r {
+						continue
+					}
+					if d, _ := segment_local(body, pose^, near[i], center, within + radius); d != max(f32) {
 						close[nearby] = near[i]
+						close_bound[nearby] = near_bound[i]
 						nearby += 1
 					}
 				}
@@ -1207,6 +1219,9 @@ body_contacts :: proc(body: Contact_Body, pose: ^Body_Pose, within, below_ground
 					out: [3]f32
 					seg := -1
 					for i in 0 ..< nearby {
+						if linalg.length2(v - pose.centers[close[i]]) > close_bound[i] * close_bound[i] {
+							continue
+						}
 						if d, o := segment_local(body, pose^, close[i], v, within); d < best {
 							best, out, seg = d, o, close[i]
 						}
