@@ -48,6 +48,10 @@ Usage:
                           [--patch-weights MAPPED,UNMAPPED] [--patch-noise X] [--patch-seed N]
                           [--patch-velocity X] [--patch-turn X] [--patch-reference mean|rest]
                           [--patch-loop X] [--patch-threads N]
+  toolgun retarget duo --a SRC[:TRACK] --a-target VMDL --b SRC[:TRACK] --b-target VMDL
+                          (--to DIR | --append) [--a-clip NAME] [--b-clip NAME] [--name NAME]
+                          [--a-preset NAME] [--a-target-preset NAME] (and --b-...) [--passes LIST]
+                          [--world-scale X] [--own-offsets on|off] [--engine DIR] [--dry-run]
   toolgun hook [on|off] [--restart-steam]
   toolgun run -- COMMAND...
 
@@ -83,6 +87,14 @@ found pairs, and --patch-* set the window length
 (11 frames), stride (1), rounds (3), weights (0.85,0.15), noise (1), seed (1), how much
 the hips' velocity and turn count (1, 1), the reference pose (mean), how close a clip's
 ends must be to loop (2 steps) and the search threads (all cores).
+retarget duo retargets two interacting characters together: each slot is a source
+and its character (TRACK: an index or the bone at its top, for a file holding two
+skeletons; two files play in sync) onto its own target (the source itself keeps its
+motion). Both roots stay in one shared world: the pair's motion is scaled by
+--world-scale (the mean of both root scales by default) and, with --own-offsets on,
+each character's offset from the pair by its own. Both clips get one name, free in
+both models (--name, else the source clip's), written into a new VMDL of each target
+in DIR (--to) or added to each target (--append).
 
 setup sets s&box up when none is found: through Steam (on Linux with Proton),
 or from source with --source (cloned into --folder, ~/sbox-public by default).
@@ -139,6 +151,8 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 			return retarget_presets_command(s, args[2:])
 		case "save-preset":
 			return retarget_save_preset_command(s, args[2:])
+		case "duo":
+			return retarget_duo_command(s, args[2:])
 		}
 		return usage_error(fmt.tprintf("unknown retarget command '%s'", args[1]))
 	case "hook":

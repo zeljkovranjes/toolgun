@@ -91,7 +91,7 @@ map_source :: proc(source: usecases.Retarget_Source, presets: []domain.Preset, n
 	return {}, "", fmt.tprintf("no preset named %s; toolgun retarget presets lists them", name)
 }
 
-@(private = "file")
+@(private)
 engine_for :: proc(s: usecases.Services, parsed: Arguments) -> string {
 	if engine, has := parsed.flags["engine"]; has {
 		return engine

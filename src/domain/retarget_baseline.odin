@@ -646,7 +646,7 @@ in_chain :: proc(chain: []int, bone: int) -> bool {
 
 // The rotation taking the source's body axes (left, up, and the forward they
 // make) onto the target's.
-@(private = "file")
+@(private)
 frame_change :: proc(source, target: Body_Profile) -> quaternion128 {
 	basis :: proc(p: Body_Profile) -> (matrix[3, 3]f32, bool) {
 		up := linalg.normalize0(p.up)
@@ -843,7 +843,7 @@ reference_rotations :: proc(skeleton: Skeleton, rest: []Transform, mapping: Bone
 
 // The hips' height above the ground (the lowest foot, toe or contact bone)
 // and the point on the ground under them.
-@(private = "file")
+@(private)
 hip_height :: proc(skeleton: Skeleton, hips: int, mapping: Bone_Mapping, profile: Body_Profile) -> (height: f32, origin: [3]f32) {	up := linalg.normalize0(profile.up)
 	if hips < 0 || linalg.length(up) < 0.5 {
 		return 0, {}
