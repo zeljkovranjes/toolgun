@@ -1,0 +1,99 @@
+package domain
+
+import "base:runtime"
+import "core:path/filepath"
+import "core:strings"
+
+// toolgun's hook: a .NET assembly that s&box's programs load at start through
+// .NET's startup hooks, and that changes them in memory only.
+HOOK_FILE :: "toolgun-hook.dll"
+HOOK_VARIABLE :: "DOTNET_STARTUP_HOOKS"
+
+// The Steam apps whose launches go through toolgun: s&box, and the s&box editor,
+// a launcher that starts sbox-dev from s&box's folder with its own environment.
+HOOK_APPS :: [?]string{STEAM_APP_ID, STEAM_EDITOR_APP_ID}
+
+// Where Steam keeps an app's launch options in a user's localconfig.vdf.
+launch_options_path :: proc(app_id: string, allocator := context.allocator) -> []string {
+	path := []string{"UserLocalConfigStore", "Software", "Valve", "Steam", "apps", app_id, "LaunchOptions"}
+	copied := make([]string, len(path), allocator)
+	copy(copied, path)
+	return copied
+}
+
+// What toolgun puts before the game's command in Steam's launch options:
+// "toolgun" run -- %command%. Steam runs toolgun, which runs the game with the
+// hook. The user's own options stay around it.
+@(private = "file")
+RUN_MARK :: `" run -- %command%`
+
+// Launch options with toolgun's run in front of %command%, whatever was there
+// before kept. Options that have it already get the new path to toolgun.
+hooked_launch_options :: proc(options: string, toolgun: string, allocator := context.allocator) -> string {
+	context.allocator = allocator
+	plain := unhooked_launch_options(options, context.temp_allocator)
+	run := strings.concatenate({`"`, toolgun, RUN_MARK})
+	switch {
+	case strings.trim_space(plain) == "":
+		return run
+	case strings.contains(plain, "%command%"):
+		hooked, _ := strings.replace(plain, "%command%", run, 1)
+		return hooked
+	}
+	// Without %command% Steam adds the options after the game's command.
+	return strings.concatenate({run, " ", plain})
+}
+
+// Launch options without toolgun's run, as they were before it.
+unhooked_launch_options :: proc(options: string, allocator := context.allocator) -> string {
+	context.allocator = allocator
+	result := options
+	for {
+		mark := strings.index(result, RUN_MARK)
+		if mark < 0 {
+			break
+		}
+		open := strings.last_index_byte(result[:mark], '"')
+		if open < 0 {
+			break
+		}
+		// "toolgun" run -- %command% back to %command%.
+		result = strings.concatenate({result[:open], "%command%", result[mark + len(RUN_MARK):]})
+	}
+	if strings.trim_space(result) == "%command%" {
+		return ""
+	}
+	return strings.clone(result)
+}
+
+launch_options_hooked :: proc(options: string) -> bool {
+	return strings.contains(options, RUN_MARK)
+}
+
+// Whether a game command runs under Proton (Steam's command for a Windows game
+// on Linux), so the program inside sees Windows paths.
+runs_under_proton :: proc(command: []string) -> bool {
+	for arg in command {
+		if filepath.base(arg) == "proton" {
+			return true
+		}
+	}
+	return false
+}
+
+// DOTNET_STARTUP_HOOKS for a program: the hook's path as the program sees it
+// (Z:\… under Proton, where Wine's Z: drive is /), after any hooks already set.
+hook_variable :: proc(hook_path: string, existing: string, proton: bool, host: runtime.Odin_OS_Type, allocator := context.allocator) -> string {
+	context.allocator = allocator
+	path := hook_path
+	separator := host == .Windows ? ";" : ":"
+	if proton {
+		windows, _ := strings.replace_all(hook_path, "/", `\`, context.temp_allocator)
+		path = strings.concatenate({"Z:", windows}, context.temp_allocator)
+		separator = ";"
+	}
+	if existing == "" {
+		return strings.concatenate({HOOK_VARIABLE, "=", path})
+	}
+	return strings.concatenate({HOOK_VARIABLE, "=", existing, separator, path})
+}
