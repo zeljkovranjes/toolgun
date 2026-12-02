@@ -1,0 +1,204 @@
+// The report is built from object literals; they allocate on the temporary allocator.
+#+feature dynamic-literals
+package main
+
+import "core:fmt"
+import "core:strings"
+import "core:time"
+
+import "../domain"
+import "../jsondoc"
+import "../usecases"
+
+TOOLGUN_VERSION :: "0.1.0"
+
+// toolgun doctor [--engine DIR] [--offline] [--json]: the machine, the s&box
+// install, how it compares to upstream, and what needs attention.
+doctor_command :: proc(s: usecases.Services, args: []string) -> int {
+	parsed, error, ok := parse_arguments(args, {"engine"}, 0, {"offline", "json"})
+	if !ok {
+		return usage_error(error)
+	}
+	_, offline := parsed.flags["offline"]
+	_, as_json := parsed.flags["json"]
+	report := usecases.doctor(s, parsed.flags["engine"], offline, context.temp_allocator)
+	problems := domain.report_problems(report, context.temp_allocator)
+
+	if as_json {
+		fmt.println(jsondoc.to_string(report_json(report, problems), context.temp_allocator))
+	} else {
+		print_report(report, problems)
+	}
+	return EXIT_OK
+}
+
+@(private = "file")
+print_report :: proc(report: domain.Report, problems: []string) {
+	fmt.printfln("toolgun %s, Odin %s\n", TOOLGUN_VERSION, ODIN_VERSION)
+
+	system := report.system
+	rows := make([dynamic][]string, context.temp_allocator)
+	append(&rows, row("os", system.os))
+	append(&rows, row("kernel", system.kernel))
+	append(&rows, row("arch", system.arch))
+	append(&rows, row("cpu", fmt.tprintf("%s, %d cores, %d threads", system.cpu, system.cores, system.threads)))
+	append(&rows, row("ram", format_bytes(system.ram)))
+	for gpu in system.gpus {
+		append(&rows, row("gpu", gpu))
+	}
+	print_section("System", rows[:])
+
+	clear(&rows)
+	if engine, found := report.engine.?; found {
+		append(&rows, row("install", engine.path))
+		append(&rows, row("found through", domain.engine_source_name(engine.source)))
+		append(&rows, row("executable", domain.is_windows_build(engine) ? "sbox.exe (the Windows build)" : engine.executable))
+	}
+	if version, ok := report.version.?; ok {
+		append(&rows, row("version", fmt.tprintf("%s, build %s from %s by %s", version.version, version.build, version.branch, version.builder)))
+		append(&rows, row("released", version.built))
+	}
+	if checkout, ok := report.checkout.?; ok {
+		append(&rows, row("checkout", fmt.tprintf("%s at %s in %s", checkout.branch != "" ? checkout.branch : "detached", short(checkout.commit), checkout.path)))
+	}
+	if app, ok := report.steam.?; ok {
+		append(&rows, row("steam", fmt.tprintf("build %s on %s, %s", app.build_id, app.branch, format_bytes(app.size_on_disk))))
+		append(&rows, row("updated", format_unix(app.last_updated)))
+	}
+	if report.built != 0 {
+		append(&rows, row("engine built", format_unix(report.built)))
+	}
+	if len(rows) > 0 {
+		print_section("s&box", rows[:])
+	}
+
+	if upstream, ok := report.upstream.?; ok {
+		clear(&rows)
+		if len(upstream.releases) > 0 {
+			append(&rows, row("release", upstream.releases[0]))
+		}
+		if upstream.master_commit != "" {
+			append(&rows, row(domain.UPSTREAM_BRANCH, fmt.tprintf("%s, %s", short(upstream.master_commit), format_iso(upstream.master_date))))
+			append(&rows, row("", upstream.master_subject))
+		}
+		print_section("Upstream, " + domain.UPSTREAM_REPOSITORY, rows[:])
+	}
+
+	if len(problems) == 0 {
+		fmt.println("No problems found.")
+		return
+	}
+	fmt.println("Problems")
+	for problem in problems {
+		fmt.printfln("  %s", problem)
+	}
+}
+
+@(private = "file")
+print_section :: proc(title: string, rows: [][]string) {
+	fmt.println(title)
+	fmt.print(format_table(rows, "  "))
+	fmt.println()
+}
+
+@(private = "file")
+report_json :: proc(report: domain.Report, problems: []string) -> jsondoc.Object {
+	context.allocator = context.temp_allocator
+	text :: proc(s: string) -> jsondoc.Value {return s}
+	number :: proc(n: i64) -> jsondoc.Value {return jsondoc.Number(fmt.tprint(n))}
+	strings_value :: proc(list: []string) -> jsondoc.Value {
+		array := make(jsondoc.Array, 0, len(list))
+		for s in list {
+			append(&array, s)
+		}
+		return array
+	}
+
+	system := report.system
+	root := jsondoc.Object{{"toolgun", text(TOOLGUN_VERSION)}, {"odin", text(ODIN_VERSION)}}
+	append(
+		&root,
+		jsondoc.Member {
+			"system",
+			jsondoc.Object {
+				{"os", text(system.os)},
+				{"os_release", text(system.os_release)},
+				{"kernel", text(system.kernel)},
+				{"arch", text(system.arch)},
+				{"cpu", text(system.cpu)},
+				{"cores", number(i64(system.cores))},
+				{"threads", number(i64(system.threads))},
+				{"ram", number(system.ram)},
+				{"gpus", strings_value(system.gpus)},
+			},
+		},
+	)
+
+	sbox: jsondoc.Value
+	if engine, found := report.engine.?; found {
+		object := jsondoc.Object {
+			{"path", text(engine.path)},
+			{"found_through", text(domain.engine_source_name(engine.source))},
+			{"executable", text(engine.executable)},
+			{"engine_built", number(report.built)},
+		}
+		if version, ok := report.version.?; ok {
+			append(&object, jsondoc.Member{"version", jsondoc.Object{{"version", text(version.version)}, {"release", text(domain.release_of(version.version))}, {"build", text(version.build)}, {"branch", text(version.branch)}, {"builder", text(version.builder)}, {"built", text(version.built)}}})
+		}
+		if app, ok := report.steam.?; ok {
+			append(&object, jsondoc.Member{"steam", jsondoc.Object{{"build", text(app.build_id)}, {"target_build", text(app.target_build_id)}, {"branch", text(app.branch)}, {"last_updated", number(app.last_updated)}, {"size_on_disk", number(app.size_on_disk)}}})
+		}
+		if checkout, ok := report.checkout.?; ok {
+			append(&object, jsondoc.Member{"checkout", jsondoc.Object{{"path", text(checkout.path)}, {"branch", text(checkout.branch)}, {"commit", text(checkout.commit)}}})
+		}
+		sbox = object
+	}
+	append(&root, jsondoc.Member{"sbox", sbox})
+
+	upstream_value: jsondoc.Value
+	if upstream, ok := report.upstream.?; ok {
+		object := jsondoc.Object {
+			{"repository", text(domain.UPSTREAM_REPOSITORY)},
+			{"latest_release", text(len(upstream.releases) > 0 ? upstream.releases[0] : "")},
+			{"master", jsondoc.Object{{"commit", text(upstream.master_commit)}, {"date", text(upstream.master_date)}, {"subject", text(upstream.master_subject)}}},
+		}
+		if behind, has_behind := upstream.behind_by.?; has_behind {
+			append(&object, jsondoc.Member{"behind_by", number(i64(behind))})
+		}
+		upstream_value = object
+	}
+	append(&root, jsondoc.Member{"upstream", upstream_value})
+	append(&root, jsondoc.Member{"upstream_error", text(report.upstream_error)})
+	append(&root, jsondoc.Member{"problems", strings_value(problems)})
+	return root
+}
+
+@(private = "file")
+short :: proc(commit: string) -> string {
+	return commit[:min(len(commit), 7)]
+}
+
+@(private = "file")
+format_unix :: proc(seconds: i64) -> string {
+	if seconds == 0 {
+		return "unknown"
+	}
+	t := time.unix(seconds, 0)
+	year, month, day := time.date(t)
+	hour, minute, _ := time.clock(t)
+	return fmt.tprintf("%04d-%02d-%02d %02d:%02d UTC", year, int(month), day, hour, minute)
+}
+
+// 2026-11-27T00:57:47Z as 2026-11-27 00:57 UTC.
+@(private = "file")
+format_iso :: proc(date: string) -> string {
+	if len(date) < 16 {
+		return date
+	}
+	return strings.concatenate({date[:10], " ", date[11:16], " UTC"}, context.temp_allocator)
+}
+
+@(private = "file")
+format_bytes :: proc(bytes: i64) -> string {
+	return fmt.tprintf("%.1f GiB", f64(bytes) / (1 << 30))
+}

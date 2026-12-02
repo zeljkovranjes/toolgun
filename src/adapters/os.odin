@@ -4,6 +4,7 @@ package adapters
 import "base:runtime"
 import "core:os"
 import "core:strings"
+import "core:time"
 
 import "../usecases"
 
@@ -18,9 +19,18 @@ os_services :: proc() -> usecases.Services {
 			list_directory = list_directory,
 			absolute_path = absolute_path,
 			same = same,
+			modified = modified,
 		},
 		env = {get = get_env, working_directory = working_directory, home_directory = home_directory},
+		system = {read = read_system},
+		http = {get_all = http_get_all},
 	}
+}
+
+@(private = "file")
+modified :: proc(path: string) -> (unix_seconds: i64, ok: bool) {
+	t, err := os.modification_time_by_path(path)
+	return time.time_to_unix(t), err == nil
 }
 
 @(private)
