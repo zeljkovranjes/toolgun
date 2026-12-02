@@ -428,8 +428,9 @@ rest_world :: proc(s: ^Loaded, index: int) -> matrix[4, 4]f32 {
 }
 
 // The models that make the skeleton: every LimbNode and Root and their model
-// ancestors. Files without limbs fall back to animated non-mesh models, then to
-// every non-mesh model.
+// ancestors. Files without limbs fall back to the models curves animate (a
+// rig of nulls, or meshes moved whole), then to every null; lights and
+// cameras are never bones.
 @(private)
 select_bones :: proc(s: ^Loaded) {
 	kept := make([]bool, len(s.objects), context.temp_allocator)
@@ -448,14 +449,14 @@ select_bones :: proc(s: ^Loaded) {
 	if !any_kept {
 		// Models a curve node animates.
 		for c in s.connections {
-			if c.parent >= 0 && s.objects[c.child].class == "AnimationCurveNode" && s.objects[c.parent].class == "Model" && s.objects[c.parent].sub != "Mesh" {
+			if c.parent >= 0 && s.objects[c.child].class == "AnimationCurveNode" && s.objects[c.parent].class == "Model" && !is_scene_prop(s.objects[c.parent]) {
 				any_kept |= keep(s, kept, c.parent)
 			}
 		}
 	}
 	if !any_kept {
 		for o, i in s.objects {
-			if o.class == "Model" && o.sub != "Mesh" {
+			if o.class == "Model" && o.sub != "Mesh" && !is_scene_prop(o) {
 				kept[i] = true
 			}
 		}
@@ -487,6 +488,12 @@ select_bones :: proc(s: ^Loaded) {
 	for m, b in s.bones {
 		s.bone_of[m] = b
 	}
+}
+
+// A light or camera: placed in the scene, never part of a rig.
+@(private)
+is_scene_prop :: proc(o: Object) -> bool {
+	return o.sub == "Light" || o.sub == "Camera" || o.sub == "CameraSwitcher"
 }
 
 // The bone a model hangs from: itself or its nearest ancestor that is a bone.

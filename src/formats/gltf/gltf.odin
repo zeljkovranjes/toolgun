@@ -11,6 +11,7 @@ import "core:math/linalg"
 import "core:slice"
 import "core:strings"
 
+import "../draco"
 import "../model"
 
 // glTF stores no frame rate; animations are sampled at this one.
@@ -607,15 +608,15 @@ read_mesh :: proc(d: ^Document, mesh: json.Value, node: int, skin: json.Value) -
 		if mode := int(number_of(primitive, "mode", 4)); mode != 4 {
 			continue
 		}
-		attributes := object_of(primitive, "attributes")
-		position, has_position := accessor(d, int(number_of(attributes, "POSITION", -1)))
+		prim := primitive_data(d, primitive)
+		position, has_position := prim.position, prim.has_position
 		if !has_position {
 			continue
 		}
-		normal, has_normal := accessor(d, int(number_of(attributes, "NORMAL", -1)))
-		uv, has_uv := accessor(d, int(number_of(attributes, "TEXCOORD_0", -1)))
-		joints, has_joints := accessor(d, int(number_of(attributes, "JOINTS_0", -1)))
-		weights, has_weights := accessor(d, int(number_of(attributes, "WEIGHTS_0", -1)))
+		normal, has_normal := prim.normal, prim.has_normal
+		uv, has_uv := prim.uv, prim.has_uv
+		joints, has_joints := prim.joints, prim.has_joints
+		weights, has_weights := prim.weights, prim.has_weights
 		skinned := skin != nil && has_joints && has_weights
 		all_normals &&= has_normal
 		all_uvs &&= has_uv
@@ -679,7 +680,7 @@ read_mesh :: proc(d: ^Document, mesh: json.Value, node: int, skin: json.Value) -
 			append(&weight_list, influence_weights)
 		}
 		first := len(indices)
-		if index, has_index := accessor(d, int(number_of(primitive, "indices", -1))); has_index {
+		if index, has_index := prim.index, prim.has_index; has_index {
 			for i in 0 ..< index.count {
 				append(&indices, base + read_uint(index, i, 0))
 			}
@@ -732,6 +733,102 @@ borrow_weights :: proc(joints: [][4]u16, weights: [][4]f32, indices: []u32) {
 			}
 		}
 	}
+}
+
+// A primitive's vertex streams: its accessors, or its Draco-compressed
+// (KHR_draco_mesh_compression) data decoded into float streams.
+@(private)
+Primitive :: struct {
+	position, normal, uv, joints, weights, index:                         Accessor,
+	has_position, has_normal, has_uv, has_joints, has_weights, has_index: bool,
+}
+
+@(private)
+primitive_data :: proc(d: ^Document, primitive: json.Value) -> (p: Primitive) {
+	attributes := object_of(primitive, "attributes")
+	if compressed := object_of(object_of(primitive, "extensions"), "KHR_draco_mesh_compression"); compressed != nil {
+		return draco_primitive(d, compressed, attributes)
+	}
+	p.position, p.has_position = accessor(d, int(number_of(attributes, "POSITION", -1)))
+	p.normal, p.has_normal = accessor(d, int(number_of(attributes, "NORMAL", -1)))
+	p.uv, p.has_uv = accessor(d, int(number_of(attributes, "TEXCOORD_0", -1)))
+	p.joints, p.has_joints = accessor(d, int(number_of(attributes, "JOINTS_0", -1)))
+	p.weights, p.has_weights = accessor(d, int(number_of(attributes, "WEIGHTS_0", -1)))
+	p.index, p.has_index = accessor(d, int(number_of(primitive, "indices", -1)))
+	return
+}
+
+// A Draco primitive is skipped when its stream does not decode.
+@(private)
+draco_primitive :: proc(d: ^Document, compressed, attributes: json.Value) -> (p: Primitive) {
+	view_index := int(number_of(compressed, "bufferView", -1))
+	if view_index < 0 || view_index >= len(d.views) {
+		return
+	}
+	view := d.views[view_index]
+	buffer := int(number_of(view, "buffer", 0))
+	start := int(number_of(view, "byteOffset", 0))
+	length := int(number_of(view, "byteLength", 0))
+	if buffer >= len(d.buffers) || start + length > len(d.buffers[buffer]) {
+		return
+	}
+	mesh, error := draco.decode(d.buffers[buffer][start:][:length], context.temp_allocator)
+	if error != "" {
+		return
+	}
+	stream :: proc(d: ^Document, mesh: draco.Mesh, compressed, attributes: json.Value, name: string) -> (a: Accessor, ok: bool) {
+		id := number_of(object_of(compressed, "attributes"), name, -1)
+		if id < 0 {
+			return
+		}
+		for &attribute in mesh.attributes {
+			if f64(attribute.unique_id) != id {
+				continue
+			}
+			// Normalized integers (weights, colours) as the accessor reads them.
+			acc_index := int(number_of(attributes, name, -1))
+			if acc_index >= 0 && acc_index < len(d.accessors) && bool_of(d.accessors[acc_index], "normalized") && attribute.data_type != .Float32 {
+				scale: f32
+				switch int(number_of(d.accessors[acc_index], "componentType", 5126)) {
+				case 5121:
+					scale = 1.0 / 255
+				case 5123:
+					scale = 1.0 / 65535
+				case 5120:
+					scale = 1.0 / 127
+				case 5122:
+					scale = 1.0 / 32767
+				}
+				if scale != 0 {
+					for &v in attribute.values {
+						v *= scale
+					}
+				}
+			}
+			return {
+				data = slice.to_bytes(attribute.values),
+				count = mesh.points,
+				components = attribute.components,
+				kind = 5126,
+				stride = 4 * attribute.components,
+			}, true
+		}
+		return
+	}
+	p.position, p.has_position = stream(d, mesh, compressed, attributes, "POSITION")
+	p.normal, p.has_normal = stream(d, mesh, compressed, attributes, "NORMAL")
+	p.uv, p.has_uv = stream(d, mesh, compressed, attributes, "TEXCOORD_0")
+	p.joints, p.has_joints = stream(d, mesh, compressed, attributes, "JOINTS_0")
+	p.weights, p.has_weights = stream(d, mesh, compressed, attributes, "WEIGHTS_0")
+	p.index = {
+		data       = slice.to_bytes(mesh.indices),
+		count      = len(mesh.indices),
+		components = 1,
+		kind       = 5125,
+		stride     = 4,
+	}
+	p.has_index = true
+	return
 }
 
 // ---- animations ---------------------------------------------------------------

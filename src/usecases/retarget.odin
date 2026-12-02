@@ -11,12 +11,15 @@ import "core:slice"
 import "core:strings"
 
 import "../domain"
+import "../formats/ant"
 import "../formats/bvh"
 import "../formats/dmx"
 import "../formats/fbx"
 import "../formats/gltf"
 import "../formats/mdl"
+import "../formats/mmd"
 import "../formats/model"
+import "../formats/renderware"
 import "../formats/texture"
 import "../formats/vmdl"
 import "../jsondoc"
@@ -45,6 +48,9 @@ Retarget_Source :: struct {
 	clip_sources: []Clip_Source,
 	// The folders s&box paths (models/...) resolve against, for a VMDL.
 	roots:        []string,
+	// The file a motion needs for its skeleton: an MMD motion's model, a
+	// RenderWare animation's .dff, an ANT package's joint table; "" for none.
+	companion:    string,
 	// What could not be read (a prefab, a mesh file, a texture), for review.
 	notes:        []string,
 	// The skeleton posed in its first clip's first frame when its rest does not
@@ -76,9 +82,10 @@ Retarget_Target :: struct {
 	path: string,
 }
 
-// Reads a rig or clip file: FBX, glTF/GLB, BVH or an s&box VMDL with the
-// meshes, prefabs, AnimGraph2 graphs and textures it uses. engine_path adds the
-// install's content (models/citizen/...) for a VMDL outside it.
+// Reads a rig or clip file: FBX, glTF/GLB, BVH, DMX, MDL, MMD, RenderWare,
+// EA ANT or an s&box VMDL with the meshes, prefabs, AnimGraph2 graphs and
+// textures it uses. engine_path adds the install's content (models/citizen/...)
+// for a VMDL outside it.
 retarget_open :: proc(s: Services, path: string, allocator := context.allocator, engine_path := "") -> (source: Retarget_Source, error: string) {
 	context.allocator = allocator
 	data, ok := s.files.read_file(path, allocator)
@@ -89,7 +96,7 @@ retarget_open :: proc(s: Services, path: string, allocator := context.allocator,
 	notes := make([dynamic]string)
 	defer source.notes = notes[:]
 	scene: model.Scene
-	switch strings.to_lower(filepath.ext(path), context.temp_allocator) {
+	switch format_of(path, data) {
 	case ".fbx":
 		source.kind = .FBX
 		scene, error = fbx.read(data)
@@ -110,9 +117,22 @@ retarget_open :: proc(s: Services, path: string, allocator := context.allocator,
 	case ".dmx":
 		source.kind = .DMX
 		scene, error = dmx.read(data)
+	case ".pmx", ".pmd", ".vmd", ".vpd":
+		source.kind = .MMD
+		source.companion = companion(s, path, data)
+		scene, error = mmd.read(data, read_companion(s, source.companion))
+	case ".dff", ".anm", ".an5":
+		source.kind = .RenderWare
+		source.companion = companion(s, path, data)
+		scene, error = renderware.read(data, read_companion(s, source.companion))
+	case ".cba":
+		source.kind = .ANT
+		source.companion = companion(s, path, data)
+		scene, error = ant.read(data, read_companion(s, source.companion))
 	case:
-		return {}, fmt.aprintf("%s: not a file the retargeter reads (FBX, glTF, GLB, BVH, VMDL, DMX or MDL)", filepath.base(path))
+		return {}, fmt.aprintf("%s: not a file the retargeter reads (FBX, glTF, GLB, BVH, VMDL, DMX, MDL, MMD, RenderWare or EA ANT)", filepath.base(path))
 	}
+	note_companion(&source, &notes)
 	if error != "" {
 		return {}, error
 	}
@@ -173,7 +193,7 @@ retarget_load_clip :: proc(s: Services, source: Retarget_Source, index: int, all
 		return {}, fmt.aprintf("cannot read %s", file)
 	}
 	own: model.Skeleton
-	switch strings.to_lower(filepath.ext(file), context.temp_allocator) {
+	switch format_of(file, data) {
 	case ".fbx":
 		clip, own, error = fbx.read_clip(data, from.take)
 	case ".glb", ".gltf", ".vrm":
@@ -186,6 +206,12 @@ retarget_load_clip :: proc(s: Services, source: Retarget_Source, index: int, all
 		if error == "" {
 			align_roots(&clip, own, source.skeleton, from.scale)
 		}
+	case ".vmd", ".vpd":
+		clip, own, error = mmd.read_clip(data, read_companion(s, source.companion))
+	case ".anm", ".an5":
+		clip, own, error = renderware.read_clip(data, read_companion(s, source.companion), from.take)
+	case ".cba":
+		clip, own, error = ant.read_clip(data, read_companion(s, source.companion), from.take)
 	case:
 		return {}, fmt.aprintf("%s: animations in this format are not read yet", filepath.base(file))
 	}
@@ -1495,4 +1521,149 @@ frame_alignment :: proc(onto: []model.Bone, skeleton: model.Skeleton, scale: f32
 		}
 	}
 	return best
+}
+
+// ---- formats by name and content ----------------------------------------------
+
+// A file's format as the extension the dispatch knows it by: its own, or one
+// its first bytes give away when the extension is unknown (a .anm that is
+// RenderWare, a renamed .glb).
+@(private)
+format_of :: proc(path: string, data: []byte) -> string {
+	extension := strings.to_lower(filepath.ext(path), context.temp_allocator)
+	switch extension {
+	case ".fbx", ".glb", ".gltf", ".vrm", ".bvh", ".vmdl", ".mdl", ".dmx", ".pmx", ".pmd", ".vmd", ".vpd", ".dff", ".anm", ".an5", ".cba":
+		return extension
+	}
+	head := string(data[:min(len(data), 32)])
+	switch {
+	case strings.has_prefix(head, "Kaydara FBX Binary"), strings.has_prefix(head, "; FBX"):
+		return ".fbx"
+	case strings.has_prefix(head, "glTF"):
+		return ".glb"
+	case strings.has_prefix(head, "HIERARCHY"):
+		return ".bvh"
+	case ant.is_ant(data):
+		return ".cba"
+	}
+	switch mmd.detect(data) {
+	case .PMX:
+		return ".pmx"
+	case .PMD:
+		return ".pmd"
+	case .VMD:
+		return ".vmd"
+	case .VPD:
+		return ".vpd"
+	case .None:
+	}
+	switch renderware.detect(data) {
+	case .Model:
+		return ".dff"
+	case .Animation:
+		return ".anm"
+	case .None:
+	}
+	return extension
+}
+
+// The file beside a motion that gives it a skeleton: an MMD motion's one
+// PMX/PMD model that it moves, a RenderWare animation's .dff (beside it or a
+// folder up) with enough nodes, an ANT package's joint table (.json) that
+// covers its joints; "" when there is none, or the file needs none.
+@(private)
+companion :: proc(s: Services, path: string, data: []byte) -> string {
+	format := format_of(path, data)
+	folders := [2]string{filepath.dir(path), filepath.dir(filepath.dir(path))}
+	switch format {
+	case ".vmd", ".vpd":
+		found := ""
+		entries, _ := s.files.list_directory(folders[0], context.temp_allocator)
+		for e in entries {
+			extension := strings.to_lower(filepath.ext(e.name), context.temp_allocator)
+			if e.kind != .File || (extension != ".pmx" && extension != ".pmd") {
+				continue
+			}
+			file := join({folders[0], e.name}, context.temp_allocator)
+			model_data, ok := s.files.read_file(file, context.temp_allocator)
+			if !ok {
+				continue
+			}
+			if _, error := mmd.read(data, model_data, context.temp_allocator); error != "" {
+				continue
+			}
+			if found != "" {
+				// Two models fit: the motion's own cannot be told.
+				return ""
+			}
+			found = strings.clone(file)
+		}
+		return found
+	case ".anm", ".an5":
+		needed := renderware.animation_nodes(data)
+		for folder, depth in folders {
+			if depth == 1 && folder == folders[0] {
+				break
+			}
+			entries, _ := s.files.list_directory(folder, context.temp_allocator)
+			for e in entries {
+				if e.kind != .File || strings.to_lower(filepath.ext(e.name), context.temp_allocator) != ".dff" {
+					continue
+				}
+				file := join({folder, e.name}, context.temp_allocator)
+				if model_data, ok := s.files.read_file(file, context.temp_allocator); ok && renderware.model_nodes(model_data) >= max(needed, 1) {
+					return strings.clone(file)
+				}
+			}
+		}
+	case ".cba":
+		entries, _ := s.files.list_directory(folders[0], context.temp_allocator)
+		for e in entries {
+			if e.kind != .File || strings.to_lower(filepath.ext(e.name), context.temp_allocator) != ".json" {
+				continue
+			}
+			file := join({folders[0], e.name}, context.temp_allocator)
+			if table, ok := s.files.read_file(file, context.temp_allocator); ok {
+				if _, error := ant.read(data, table, context.temp_allocator); error == "" {
+					return strings.clone(file)
+				}
+			}
+		}
+	}
+	return ""
+}
+
+@(private)
+read_companion :: proc(s: Services, file: string) -> []byte {
+	if file == "" {
+		return nil
+	}
+	data, _ := s.files.read_file(file, context.temp_allocator)
+	return data
+}
+
+// What a motion was read against, for review.
+@(private)
+note_companion :: proc(source: ^Retarget_Source, notes: ^[dynamic]string) {
+	format := filepath.ext(source.path)
+	switch source.kind {
+	case .MMD:
+		if source.companion != "" {
+			append(notes, fmt.aprintf("motion on %s's skeleton", filepath.base(source.companion)))
+		} else if strings.equal_fold(format, ".vmd") || strings.equal_fold(format, ".vpd") {
+			append(notes, "motion on a standard MMD humanoid: no PMX/PMD beside it moves its bones")
+		}
+		append(notes, "MMD rigid-body physics (hair, skirts) is not simulated")
+	case .RenderWare:
+		if source.companion != "" {
+			append(notes, fmt.aprintf("animation on %s's skeleton", filepath.base(source.companion)))
+		}
+	case .ANT:
+		if source.companion != "" {
+			append(notes, fmt.aprintf("joints named by %s; their rest is each one's first key", filepath.base(source.companion)))
+		} else {
+			append(notes, "no joint table (.json) beside the package: joints are numbered and unparented")
+		}
+	case .FBX, .GLTF, .BVH, .VMDL, .MDL, .DMX:
+	}
 }

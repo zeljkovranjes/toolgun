@@ -21,6 +21,12 @@ format_name :: proc(kind: domain.Model_Format) -> string {
 		return "MDL"
 	case .DMX:
 		return "DMX"
+	case .MMD:
+		return "MMD"
+	case .RenderWare:
+		return "RenderWare"
+	case .ANT:
+		return "EA ANT"
 	}
 	return ""
 }

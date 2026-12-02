@@ -311,4 +311,10 @@ Model_Format :: enum u8 {
 	MDL,
 	// Valve DMX models and animations, text or binary.
 	DMX,
+	// MikuMikuDance models (PMX, PMD), motions (VMD) and poses (VPD).
+	MMD,
+	// RenderWare models (.dff skeletons) and animations (.anm, .an5).
+	RenderWare,
+	// EA ANT animation packages (.cba).
+	ANT,
 }
