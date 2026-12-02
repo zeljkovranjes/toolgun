@@ -26,6 +26,7 @@ a_mac_opens_the_windows_build_under_toolguns_wine :: proc(t: ^testing.T) {
 		"WINEPREFIX=/Users/me/Library/Application Support/toolgun/wine/prefix",
 		"WINEDLLOVERRIDES=" + domain.WINE_DLL_OVERRIDES,
 		"WINEDEBUG=-all",
+		domain.WINE_DOTNET_ENVIRONMENT,
 		"/Users/me/Library/Application Support/toolgun/wine/Wine Stable.app/Contents/Resources/wine/bin/wine",
 		`C:\Program Files (x86)\Steam\steamapps\common\sbox\sbox-dev.exe`,
 		"-project",

@@ -86,10 +86,20 @@ in_wine_prefix :: proc(wine: Wine, path: string) -> bool {
 	return wine.prefix != "" && len(path) > len(wine.prefix) && strings.has_prefix(path, wine.prefix) && path[len(wine.prefix)] == '/'
 }
 
+// .NET runs s&box's programs under Rosetta 2 in this Wine, which translates
+// every method .NET compiles a second time. Dynamic PGO (DOTNET_TieredPGO) compiles
+// each hot method once more, instrumented, before its optimized code: off, the
+// editor on an M1 compiles some 12000 fewer methods and spends 8 s less in the
+// JIT getting to its window, shows it about 2.5 s sooner and holds about
+// 100 MB less, with the same frame rate. The GC settings tried with it
+// (conserve memory, a small gen0 budget, no background GC) and MoltenVK's
+// memory settings made no difference there.
+WINE_DOTNET_ENVIRONMENT :: "DOTNET_TieredPGO=0"
+
 // The environment a program in the Wine's prefix runs with.
 wine_environment :: proc(wine: Wine, allocator := context.allocator) -> []string {
 	context.allocator = allocator
-	return slice_of(strings.concatenate({"WINEPREFIX=", wine.prefix}), "WINEDLLOVERRIDES=" + WINE_DLL_OVERRIDES, "WINEDEBUG=-all")
+	return slice_of(strings.concatenate({"WINEPREFIX=", wine.prefix}), "WINEDLLOVERRIDES=" + WINE_DLL_OVERRIDES, "WINEDEBUG=-all", WINE_DOTNET_ENVIRONMENT)
 }
 
 // A host path as a program under Wine sees it: on drive Z:, which is /.
