@@ -94,8 +94,11 @@ retarget_open :: proc(s: Services, path: string, allocator := context.allocator,
 	case ".mdl":
 		source.kind = .MDL
 		scene, error = mdl.read(data)
+	case ".dmx":
+		source.kind = .DMX
+		scene, error = dmx.read(data)
 	case:
-		return {}, fmt.aprintf("%s: not a file the retargeter reads (FBX, glTF, GLB, BVH, VMDL or MDL)", filepath.base(path))
+		return {}, fmt.aprintf("%s: not a file the retargeter reads (FBX, glTF, GLB, BVH, VMDL, DMX or MDL)", filepath.base(path))
 	}
 	if error != "" {
 		return {}, error
@@ -154,6 +157,11 @@ retarget_load_clip :: proc(s: Services, source: Retarget_Source, index: int, all
 		clip, own, error = gltf.read_clip(data, {load_relative, &folder}, from.take)
 	case ".bvh":
 		clip, own, error = bvh.read_clip(string(data))
+	case ".dmx":
+		clip, own, error = dmx.read_clip(data, from.take)
+		if error == "" {
+			align_roots(&clip, own, source.skeleton, from.scale)
+		}
 	case:
 		return {}, fmt.aprintf("%s: animations in this format are not read yet", filepath.base(file))
 	}
@@ -447,7 +455,8 @@ load_prefab :: proc(data: rawptr, path: string) -> (text: string, ok: bool) {
 }
 
 // The skeleton of several mesh files as one, joined by bone name: a file's new
-// bones hang from their parent by name.
+// bones hang from their parent by name, its new roots turned by align (the
+// file's frame onto the model's).
 @(private)
 Skeleton_Builder :: struct {
 	bones: [dynamic]model.Bone,
@@ -455,7 +464,7 @@ Skeleton_Builder :: struct {
 }
 
 @(private)
-merge_bones :: proc(b: ^Skeleton_Builder, skeleton: model.Skeleton, scale: f32) -> []u16 {
+merge_bones :: proc(b: ^Skeleton_Builder, skeleton: model.Skeleton, scale: f32, align: model.Transform) -> []u16 {
 	index := make([]u16, len(skeleton.bones), context.temp_allocator)
 	for bone, i in skeleton.bones {
 		found := -1
@@ -468,8 +477,15 @@ merge_bones :: proc(b: ^Skeleton_Builder, skeleton: model.Skeleton, scale: f32) 
 		if found < 0 {
 			found = len(b.bones)
 			added := bone
-			added.parent = bone.parent >= 0 ? int(index[bone.parent]) : -1
 			added.rest.translation *= scale
+			if bone.parent >= 0 {
+				added.parent = int(index[bone.parent])
+				added.rest.translation *= align.scale
+			} else {
+				added.parent = -1
+				added.rest.translation = model.transform_point(align, added.rest.translation)
+				added.rest.rotation = align.rotation * added.rest.rotation
+			}
 			append(&b.bones, added)
 		}
 		index[i] = u16(found)
@@ -521,7 +537,7 @@ open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: stri
 			}
 			scene_error: string
 			if extension == ".dmx" {
-				scene, scene_error = dmx.read(string(data))
+				scene, scene_error = dmx.read(data)
 			} else {
 				scene, scene_error = fbx.read(data)
 			}
@@ -546,7 +562,7 @@ open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: stri
 		if len(builder.bones) > 0 && strings.has_suffix(strings.to_lower(file, context.temp_allocator), ".dmx") {
 			align = frame_alignment(builder.bones[:], scene.skeleton, scale)
 		}
-		bone_index := merge_bones(&builder, scene.skeleton, scale)
+		bone_index := merge_bones(&builder, scene.skeleton, scale, align)
 		mesh_folder := filepath.dir(render.filename)
 		for mesh in scene.meshes {
 			if !keeps(render, mesh.name) {
@@ -666,7 +682,7 @@ open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: stri
 		if fallback != "" {
 			base, base_error := retarget_open(s, fallback, context.allocator, engine_path)
 			if base_error == "" {
-				merge_bones(&builder, base.skeleton, strings.has_suffix(fallback, ".vmdl") ? 1 : doc.scale)
+				merge_bones(&builder, base.skeleton, strings.has_suffix(fallback, ".vmdl") ? 1 : doc.scale, model.TRANSFORM_IDENTITY)
 				up_axis = base.skeleton.up_axis
 				if base.skeleton.unit_meters > 0 {
 					unit_meters = strings.has_suffix(fallback, ".vmdl") ? base.skeleton.unit_meters : base.skeleton.unit_meters / doc.scale
@@ -1159,22 +1175,33 @@ retarget_sbox_targets :: proc(s: Services, engine_path: string, allocator := con
 	return targets[:]
 }
 
-// A take's frames and rate from an FBX's Takes record, read without its keys;
-// 0 frames when the file must be read whole for that.
+// A clip's frames and rate without its keys where the file allows: an FBX's
+// Takes record read by byte range, or a DMX's clip list; 0 frames when the
+// clip must be loaded for that.
 @(private)
 take_length :: proc(s: Services, file: string, take: int, fps: f32) -> (frames: int, rate: f32) {
 	rate = fps
-	if file == "" || !strings.has_suffix(strings.to_lower(file, context.temp_allocator), ".fbx") {
+	clips: []model.Clip_Info
+	switch strings.to_lower(filepath.ext(file), context.temp_allocator) {
+	case ".fbx":
+		range := File_Range{s, file}
+		ok: bool
+		if clips, ok = fbx.read_takes({read_range, &range}, context.temp_allocator); !ok {
+			return
+		}
+	case ".dmx":
+		data, ok := s.files.read_file(file, context.temp_allocator)
+		if !ok {
+			return
+		}
+		clips, _ = dmx.read_clip_infos(data, context.temp_allocator)
+	}
+	if take < 0 || take >= len(clips) {
 		return
 	}
-	range := File_Range{s, file}
-	takes, ok := fbx.read_takes({read_range, &range}, context.temp_allocator)
-	if !ok || take < 0 || take >= len(takes) {
-		return
-	}
-	frames = takes[take].frames
+	frames = clips[take].frames
 	if rate <= 0 {
-		rate = takes[take].fps
+		rate = clips[take].fps
 	}
 	return
 }
@@ -1192,9 +1219,44 @@ read_range :: proc(data: rawptr, offset: i64, size: int, allocator: runtime.Allo
 	return bytes
 }
 
-// The turn of the 24 that map one axis-aligned frame onto another (and the
-// shift after it) that best lays a file's bones onto the same-named bones
-// already in the model, both at the model's scale.
+// Carries a DMX clip's bones into the model's frame and size, found from the
+// bones they share in its first frame: an animation DMX's channels need not
+// share its skeleton's frame or units (the Citizen's are Y-up while its
+// skeleton is Z-up; some in inches, some in centimetres). fit_clip's scale
+// then brings it to the model.
+@(private)
+align_roots :: proc(clip: ^model.Clip, own: model.Skeleton, onto: model.Skeleton, scale: f32) {
+	if clip.frames == 0 || scale == 0 {
+		return
+	}
+	first := own
+	first.bones = slice.clone(own.bones, context.temp_allocator)
+	for &b, i in first.bones {
+		b.rest = {clip.translations[i], clip.rotations[i], clip.scales[i]}
+	}
+	align := frame_alignment(onto.bones, first, scale)
+	// A pose is not the rest: keep the clip's own origin, which the model shares.
+	align.translation = 0
+	if align == model.TRANSFORM_IDENTITY {
+		return
+	}
+	for b, i in own.bones {
+		root := b.parent < 0
+		for f in 0 ..< clip.frames {
+			o := f * clip.bone_count + i
+			if root {
+				clip.translations[o] = model.transform_point(align, clip.translations[o] * scale) / scale
+				clip.rotations[o] = align.rotation * clip.rotations[o]
+			} else {
+				clip.translations[o] *= align.scale
+			}
+		}
+	}
+}
+
+// The turn of the 24 that map one axis-aligned frame onto another, the size
+// and the shift after it that best lay a file's bones onto the same-named
+// bones already in the model, both at the model's scale.
 @(private)
 frame_alignment :: proc(onto: []model.Bone, skeleton: model.Skeleton, scale: f32) -> model.Transform {
 	target := make([]model.Transform, len(onto), context.temp_allocator)
@@ -1202,17 +1264,35 @@ frame_alignment :: proc(onto: []model.Bone, skeleton: model.Skeleton, scale: f32
 	source := make([]model.Transform, len(skeleton.bones), context.temp_allocator)
 	model.rest_world(skeleton, source)
 	pairs := make([dynamic][2][3]f32, context.temp_allocator)
+	// The size between them: the median ratio of the shared bones' lengths,
+	// which a pose leaves alone save for IK targets and the like. A DMX beside
+	// an FBX may already be in the model's units.
+	ratios := make([dynamic]f32, context.temp_allocator)
 	for b, i in skeleton.bones {
 		for o, k in onto {
 			if o.name == b.name {
 				append(&pairs, [2][3]f32{source[i].translation * scale, target[k].translation})
+				from, to := linalg.length(b.rest.translation) * scale, linalg.length(o.rest.translation)
+				if b.parent >= 0 && o.parent >= 0 && from > 1e-4 && to > 1e-4 {
+					append(&ratios, to / from)
+				}
 				break
 			}
 		}
 	}
-	if len(pairs) < 3 {
+	if len(pairs) < 3 || len(ratios) == 0 {
 		return model.TRANSFORM_IDENTITY
 	}
+	slice.sort(ratios[:])
+	size := ratios[len(ratios) / 2]
+	if abs(size - 1) < 0.02 {
+		size = 1
+	}
+	centre: [2][3]f32
+	for p in pairs {
+		centre += p
+	}
+	centre /= f32(len(pairs))
 	axes := [3][3]f32{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}
 	best := model.TRANSFORM_IDENTITY
 	best_error := max(f32)
@@ -1229,19 +1309,17 @@ frame_alignment :: proc(onto: []model.Bone, skeleton: model.Skeleton, scale: f32
 				cx.y, cy.y, cz.y,
 				cx.z, cy.z, cz.z,
 			}
-			// The shift that matches the centroids, then the error left.
-			shift: [3]f32
-			for p in pairs {
-				shift += p[1] - basis * p[0]
-			}
-			shift /= f32(len(pairs))
 			error: f32
 			for p in pairs {
-				error += linalg.length2(basis * p[0] + shift - p[1])
+				error += linalg.length2(size * (basis * (p[0] - centre[0])) - (p[1] - centre[1]))
 			}
 			if error < best_error {
 				best_error = error
-				best = {translation = shift, rotation = linalg.quaternion_from_matrix3_f32(basis), scale = {1, 1, 1}}
+				best = {
+					translation = centre[1] - size * (basis * centre[0]),
+					rotation    = linalg.quaternion_from_matrix3_f32(basis),
+					scale       = size,
+				}
 			}
 		}
 	}

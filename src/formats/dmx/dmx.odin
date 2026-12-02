@@ -1,17 +1,25 @@
-// Valve DMX models in KeyValues2 text (<!-- dmx encoding keyvalues2 ... -->):
-// the joint tree and the skinned meshes of a DmeModel, as the Citizen's head
-// is shipped. Binary DMX and DMX animation clips are not read yet.
+// Valve DMX files: KeyValues2 text and binary (encodings 1 to 9, as Source and
+// s&box ship them). Reads the joint tree and skinned meshes of a DmeModel, and
+// the DmeChannelsClip animations of an animation file, sampled per bone.
 package dmx
 
+import "core:math/linalg"
+import "core:mem"
 import "core:strconv"
 import "core:strings"
 
 import "../model"
 
+// An attribute's value: numbers flattened (a vector3 array is 3 floats per
+// item; time in seconds; bool, uint8 and color as ints), element references
+// resolved. Values the reader has no use for (binary blobs, uint64, object
+// ids) are nil.
 @(private)
 Value :: union {
 	string,
 	[]string,
+	[]f32,
+	[]i32,
 	^Element,
 	[]^Element,
 }
@@ -19,37 +27,521 @@ Value :: union {
 @(private)
 Attribute :: struct {
 	name:  string,
-	type:  string,
 	value: Value,
 }
 
 @(private)
 Element :: struct {
 	type:       string,
+	name:       string,
+	// KeyValues2 only: the id references name it by.
 	id:         string,
 	attributes: []Attribute,
 }
 
-@(private)
-Reader :: struct {
-	text:  string,
-	at:    int,
-	by_id: map[string]^Element,
+// The skeleton, meshes and clip list of a DMX model or animation file.
+read :: proc(data: []byte, allocator := context.allocator) -> (scene: model.Scene, error: string) {
+	root: ^Element
+	if root, error = parse(data); error != "" {
+		return
+	}
+	context.allocator = allocator
+	m := resolve_model(root)
+	if m == nil {
+		return {}, "DMX: no model or skeleton"
+	}
+	b := build_skeleton(root, m)
+	scene.skeleton = b.skeleton
+	meshes := make([dynamic]model.Mesh)
+	materials := make([dynamic]model.Material)
+	joints := elements_of(get(m, "jointList"))
+	joint_bone := make([]int, len(joints), context.temp_allocator)
+	for j, i in joints {
+		joint_bone[i] = b.bone_of[j] or_else -1
+	}
+	for shape in b.shapes {
+		if mesh, ok := read_mesh(shape, joint_bone, &materials); ok {
+			append(&meshes, mesh)
+		}
+	}
+	scene.meshes = meshes[:]
+	scene.materials = materials[:]
+	animations := clip_elements(root)
+	scene.clips = make([]model.Clip_Info, len(animations))
+	for a, i in animations {
+		timing := clip_timing(root, a)
+		scene.clips[i] = {
+			name   = strings.clone(a.name),
+			frames = timing.frames,
+			fps    = timing.fps,
+		}
+	}
+	return
 }
 
-read :: proc(text: string, allocator := context.allocator) -> (scene: model.Scene, error: string) {
+// The clips of a DMX file without its meshes: names, frames and rates.
+read_clip_infos :: proc(data: []byte, allocator := context.allocator) -> (clips: []model.Clip_Info, error: string) {
+	root: ^Element
+	if root, error = parse(data); error != "" {
+		return
+	}
+	animations := clip_elements(root)
+	clips = make([]model.Clip_Info, len(animations), allocator)
+	for a, i in animations {
+		timing := clip_timing(root, a)
+		clips[i] = {
+			name   = strings.clone(a.name, allocator),
+			frames = timing.frames,
+			fps    = timing.fps,
+		}
+	}
+	return
+}
+
+// One DmeChannelsClip sampled at its frame rate onto the file's own skeleton:
+// each bone's position and orientation channels, bones without channels at rest.
+read_clip :: proc(data: []byte, index: int, allocator := context.allocator) -> (clip: model.Clip, skeleton: model.Skeleton, error: string) {
+	root: ^Element
+	if root, error = parse(data); error != "" {
+		return
+	}
+	animations := clip_elements(root)
+	if index < 0 || index >= len(animations) {
+		return {}, {}, "DMX: no such animation"
+	}
+	m := resolve_model(root)
+	if m == nil {
+		return {}, {}, "DMX: no skeleton"
+	}
 	context.allocator = allocator
-	if !strings.contains(text[:min(len(text), 200)], "keyvalues2") {
-		return {}, "DMX: only KeyValues2 text DMX is read yet"
+	b := build_skeleton(root, m)
+	skeleton = b.skeleton
+	a := animations[index]
+	timing := clip_timing(root, a)
+	n := len(skeleton.bones)
+	frames := max(timing.frames, 1)
+	clip = {
+		name         = strings.clone(a.name),
+		fps          = timing.fps,
+		frames       = frames,
+		bone_count   = n,
+		translations = make([][3]f32, frames * n),
+		rotations    = make([]quaternion128, frames * n),
+		scales       = make([][3]f32, frames * n),
 	}
-	r := Reader {
-		text  = text,
-		by_id = make(map[string]^Element, 256, context.temp_allocator),
+	for f in 0 ..< frames {
+		for bone, i in skeleton.bones {
+			o := f * n + i
+			clip.translations[o], clip.rotations[o], clip.scales[o] = bone.rest.translation, bone.rest.rotation, bone.rest.scale
+		}
 	}
-	if end := strings.index(text, "-->"); end >= 0 {
-		r.at = end + 3
+	// Media time of frame f: the exported range's start, carried into the
+	// clip's own time by its time frame, plus f frames.
+	step := timing.scale / timing.fps
+	for channel in elements_of(get(a, "channels")) {
+		target := element_of(get(channel, "toElement"))
+		bone, moved := b.bone_of_transform[target]
+		if !moved {
+			continue
+		}
+		attribute := text_of(channel, "toAttribute")
+		width := 0
+		switch attribute {
+		case "position":
+			width = 3
+		case "orientation":
+			width = 4
+		case:
+			continue
+		}
+		log := element_of(get(channel, "log"))
+		times, values: []f32
+		if layers := elements_of(get(log, "layers")); len(layers) > 0 {
+			times = floats_of(get(layers[0], "times"))
+			values = floats_of(get(layers[0], "values"))
+		}
+		if len(values) < len(times) * width {
+			times = times[:len(values) / width]
+		}
+		if len(times) == 0 {
+			fallback := floats_of(get(log, "defaultvalue"))
+			if !bool_of(get(log, "usedefaultvalue")) || len(fallback) < width {
+				continue
+			}
+			zero := [1]f32{0}
+			times, values = zero[:], fallback[:width]
+		}
+		k := 0
+		for f in 0 ..< frames {
+			t := timing.start + f32(f) * step
+			for k + 1 < len(times) && times[k + 1] <= t {
+				k += 1
+			}
+			// Keys k and k+1 around t; hold the ends.
+			next := min(k + 1, len(times) - 1)
+			s: f32 = 0
+			if next != k && t > times[k] {
+				s = clamp((t - times[k]) / max(times[next] - times[k], 1e-6), 0, 1)
+			}
+			from := values[k * width:][:width]
+			to := values[next * width:][:width]
+			o := f * n + bone
+			if width == 3 {
+				clip.translations[o] = linalg.lerp([3]f32{from[0], from[1], from[2]}, [3]f32{to[0], to[1], to[2]}, s)
+			} else {
+				q0 := quaternion(x = from[0], y = from[1], z = from[2], w = from[3])
+				q1 := quaternion(x = to[0], y = to[1], z = to[2], w = to[3])
+				clip.rotations[o] = linalg.quaternion_slerp(q0, q1, s)
+			}
+		}
 	}
-	roots := make([dynamic]^Element, context.temp_allocator)
+	return
+}
+
+// ---- the element tree -----------------------------------------------------------
+
+// Parses a DMX into its element tree in the temp allocator; the root is the
+// first element.
+@(private)
+parse :: proc(data: []byte) -> (root: ^Element, error: string) {
+	context.allocator = context.temp_allocator
+	head := string(data[:min(len(data), 256)])
+	close := strings.index(head, "-->")
+	if !strings.has_prefix(head, "<!-- dmx") || close < 0 {
+		return nil, "DMX: no <!-- dmx encoding ... --> header"
+	}
+	fields := strings.fields(head[:close])
+	if len(fields) < 5 || fields[2] != "encoding" {
+		return nil, "DMX: unreadable header"
+	}
+	encoding := fields[3]
+	version, _ := strconv.parse_int(fields[4])
+	switch encoding {
+	case "binary":
+		at := strings.index_byte(string(data[close:]), 0)
+		if at < 0 {
+			return nil, "DMX: binary header not ended"
+		}
+		return parse_binary(data, close + at + 1, version)
+	case "keyvalues2", "keyvalues2_noids", "keyvalues2_flat":
+		return parse_text(string(data), close + 3)
+	}
+	return nil, strings.concatenate({"DMX: encoding ", encoding, " is not read"})
+}
+
+// Kinds of attribute, whatever number a binary version gives them.
+@(private)
+Kind :: enum u8 {
+	None,
+	Element,
+	Int,
+	Float,
+	Bool,
+	String,
+	Binary,
+	Time,
+	Color,
+	Vector2,
+	Vector3,
+	Vector4,
+	Angle,
+	Quaternion,
+	Matrix,
+	UInt64,
+	UInt8,
+	Object_Id,
+}
+
+@(private)
+Binary :: struct {
+	data:       []byte,
+	at:         int,
+	ok:         bool,
+	version:    int,
+	// The string table; empty in version 1, which writes strings inline.
+	strings:    []string,
+	// Table indices are 16-bit before version 5.
+	wide_index: bool,
+	elements:   []Element,
+}
+
+// Binary DMX: an optional prefix element (version 6 on), the string table,
+// element headers (type, name, GUID), then each element's attributes.
+@(private)
+parse_binary :: proc(data: []byte, at: int, version: int) -> (root: ^Element, error: string) {
+	if version < 1 || version > 9 {
+		return nil, "DMX: unknown binary version"
+	}
+	b := Binary {
+		data       = data,
+		at         = at,
+		ok         = true,
+		version    = version,
+		wide_index = version >= 5,
+	}
+	if version >= 6 {
+		for _ in 0 ..< read_count(&b) {
+			read_attributes(&b, true)
+		}
+	}
+	if version >= 2 {
+		count := version >= 4 ? read_count(&b) : int(read_i16(&b))
+		if count < 0 || count > len(data) {
+			return nil, "DMX: bad string table"
+		}
+		b.strings = make([]string, count)
+		for &s in b.strings {
+			s = read_inline(&b)
+		}
+	}
+	count := read_count(&b)
+	b.elements = make([]Element, count)
+	for &e in b.elements {
+		e.type = read_string(&b)
+		e.name = version >= 4 ? read_string(&b) : read_inline(&b)
+		// Versions 6 to 8 write two names; the second is the element's.
+		if version >= 6 && version < 9 {
+			if second := read_string(&b); second != "" {
+				e.name = second
+			}
+		}
+		take(&b, 16)
+	}
+	for &e in b.elements {
+		e.attributes = read_attributes(&b, false)
+	}
+	if !b.ok || len(b.elements) == 0 {
+		return nil, "DMX: truncated or unreadable binary"
+	}
+	return &b.elements[0], ""
+}
+
+@(private)
+read_attributes :: proc(b: ^Binary, inline: bool) -> []Attribute {
+	count := read_count(b)
+	attributes := make([]Attribute, count)
+	for &a in attributes {
+		a.name = inline ? read_inline(b) : read_string(b)
+		code := int(read_u8(b))
+		kind, array := kind_of(b.version, code)
+		a.value = read_value(b, kind, array, inline)
+		if !b.ok {
+			return attributes
+		}
+	}
+	return attributes
+}
+
+// The kind a binary type number stands for in a version, and whether it is an array.
+@(private)
+kind_of :: proc(version, code: int) -> (kind: Kind, array: bool) {
+	base := code
+	if version >= 9 {
+		array = code >= 32
+		base = array ? code - 32 : code
+		return base <= int(Kind.UInt8) ? Kind(base) : .None, array
+	}
+	array = code >= 15
+	base = array ? code - 14 : code
+	if base > int(Kind.Matrix) {
+		return .None, array
+	}
+	if base == int(Kind.Time) && version < 3 {
+		return .Object_Id, array
+	}
+	return Kind(base), array
+}
+
+@(private)
+read_value :: proc(b: ^Binary, kind: Kind, array, inline: bool) -> Value {
+	count := array ? read_count(b) : 1
+	switch kind {
+	case .None:
+		b.ok = false
+	case .Element:
+		if !array {
+			return element_at(b, int(read_i32(b)))
+		}
+		list := make([]^Element, count)
+		for &e in list {
+			e = element_at(b, int(read_i32(b)))
+		}
+		return list
+	case .Int:
+		return read_ints(b, count, 4)
+	case .Bool, .UInt8:
+		return read_ints(b, count, 1)
+	case .Color:
+		return read_ints(b, count * 4, 1)
+	case .Float:
+		return read_floats(b, count)
+	case .Vector2:
+		return read_floats(b, count * 2)
+	case .Vector3, .Angle:
+		return read_floats(b, count * 3)
+	case .Vector4, .Quaternion:
+		return read_floats(b, count * 4)
+	case .Matrix:
+		return read_floats(b, count * 16)
+	case .Time:
+		// Ten-thousandths of a second.
+		ticks := read_ints(b, count, 4)
+		seconds := make([]f32, len(ticks))
+		for t, i in ticks {
+			seconds[i] = f32(t) / 10000
+		}
+		return seconds
+	case .String:
+		if !array {
+			// One string sits in the table from version 4; arrays are inline.
+			return b.version >= 4 && !inline ? read_string(b) : read_inline(b)
+		}
+		list := make([]string, count)
+		for &s in list {
+			s = read_inline(b)
+		}
+		return list
+	case .Binary:
+		for _ in 0 ..< count {
+			take(b, read_count(b))
+		}
+	case .UInt64:
+		take(b, count * 8)
+	case .Object_Id:
+		take(b, count * 16)
+	}
+	return nil
+}
+
+// An element by its index; -1 is none, -2 a stub in another file (its GUID follows).
+@(private)
+element_at :: proc(b: ^Binary, index: int) -> ^Element {
+	if index == -2 {
+		read_inline(b)
+	}
+	return &b.elements[index] if index >= 0 && index < len(b.elements) else nil
+}
+
+@(private)
+take :: proc(b: ^Binary, n: int) -> []byte {
+	if n < 0 || n > len(b.data) - b.at {
+		b.ok = false
+		b.at = len(b.data)
+		return nil
+	}
+	s := b.data[b.at:][:n]
+	b.at += n
+	return s
+}
+
+@(private)
+read_u8 :: proc(b: ^Binary) -> u8 {
+	s := take(b, 1)
+	return s[0] if s != nil else 0
+}
+
+@(private)
+read_i16 :: proc(b: ^Binary) -> i16 {
+	v: i16
+	if s := take(b, 2); s != nil {
+		mem.copy(&v, raw_data(s), 2)
+	}
+	return v
+}
+
+@(private)
+read_i32 :: proc(b: ^Binary) -> i32 {
+	v: i32
+	if s := take(b, 4); s != nil {
+		mem.copy(&v, raw_data(s), 4)
+	}
+	return v
+}
+
+// A count, refused when it is larger than the bytes left could hold.
+@(private)
+read_count :: proc(b: ^Binary) -> int {
+	n := int(read_i32(b))
+	if n < 0 || n > len(b.data) - b.at {
+		b.ok = false
+		b.at = len(b.data)
+		return 0
+	}
+	return n
+}
+
+@(private)
+read_inline :: proc(b: ^Binary) -> string {
+	end := strings.index_byte(string(b.data[b.at:]), 0)
+	if end < 0 {
+		b.ok = false
+		b.at = len(b.data)
+		return ""
+	}
+	s := string(b.data[b.at:][:end])
+	b.at += end + 1
+	return s
+}
+
+@(private)
+read_string :: proc(b: ^Binary) -> string {
+	if b.version < 2 {
+		return read_inline(b)
+	}
+	index := b.wide_index ? int(read_i32(b)) : int(read_i16(b))
+	return b.strings[index] if index >= 0 && index < len(b.strings) else ""
+}
+
+@(private)
+read_floats :: proc(b: ^Binary, n: int) -> []f32 {
+	bytes := take(b, n * 4)
+	if bytes == nil {
+		return nil
+	}
+	out := make([]f32, n)
+	mem.copy(raw_data(out), raw_data(bytes), len(bytes))
+	return out
+}
+
+@(private)
+read_ints :: proc(b: ^Binary, n, size: int) -> []i32 {
+	bytes := take(b, n * size)
+	if bytes == nil {
+		return nil
+	}
+	out := make([]i32, n)
+	if size == 4 {
+		mem.copy(raw_data(out), raw_data(bytes), len(bytes))
+	} else {
+		for v, i in bytes {
+			out[i] = i32(v)
+		}
+	}
+	return out
+}
+
+// ---- KeyValues2 text ----------------------------------------------------------
+
+@(private)
+REFERENCE :: "\x00reference"
+
+@(private)
+Text :: struct {
+	text:     string,
+	at:       int,
+	by_id:    map[string]^Element,
+	elements: [dynamic]^Element,
+}
+
+@(private)
+parse_text :: proc(text: string, at: int) -> (root: ^Element, error: string) {
+	r := Text {
+		text     = text,
+		at       = at,
+		by_id    = make(map[string]^Element, 256),
+		elements = make([dynamic]^Element, 0, 256),
+	}
+	roots := make([dynamic]^Element)
 	for {
 		type, ok := token(&r)
 		if !ok {
@@ -58,18 +550,31 @@ read :: proc(text: string, allocator := context.allocator) -> (scene: model.Scen
 		append(&roots, read_element(&r, type))
 	}
 	if len(roots) == 0 {
-		return {}, "DMX: no elements"
+		return nil, "DMX: no elements"
 	}
-	m := resolve(&r, get(roots[0], "model"))
-	if m == nil {
-		return {}, "DMX: no model"
+	// References by id, now that every element is known.
+	for e in r.elements {
+		for &a in e.attributes {
+			#partial switch v in a.value {
+			case ^Element:
+				if v != nil && v.type == REFERENCE {
+					a.value = r.by_id[v.id]
+				}
+			case []^Element:
+				for &item in v {
+					if item != nil && item.type == REFERENCE {
+						item = r.by_id[item.id]
+					}
+				}
+			}
+		}
 	}
-	return build(&r, roots[0], m), ""
+	return roots[0], ""
 }
 
 // The next quoted string or bracket; ok false at the end.
 @(private)
-token :: proc(r: ^Reader) -> (s: string, ok: bool) {
+token :: proc(r: ^Text) -> (s: string, ok: bool) {
 	for r.at < len(r.text) {
 		c := r.text[r.at]
 		switch c {
@@ -97,9 +602,10 @@ token :: proc(r: ^Reader) -> (s: string, ok: bool) {
 
 // An element's block after its type: "name" "type" value pairs up to "}".
 @(private)
-read_element :: proc(r: ^Reader, type: string) -> ^Element {
+read_element :: proc(r: ^Text, type: string) -> ^Element {
 	e := new(Element)
 	e.type = type
+	append(&r.elements, e)
 	token(r) // {
 	attributes := make([dynamic]Attribute)
 	for {
@@ -110,7 +616,6 @@ read_element :: proc(r: ^Reader, type: string) -> ^Element {
 		kind, _ := token(r)
 		a := Attribute {
 			name = name,
-			type = kind,
 		}
 		switch {
 		case kind == "element_array":
@@ -123,32 +628,53 @@ read_element :: proc(r: ^Reader, type: string) -> ^Element {
 				}
 				if t == "element" {
 					id, _ := token(r)
-					append(&list, new_clone(Element{type = "ref", id = id}))
+					append(&list, reference(id))
 				} else {
 					append(&list, read_element(r, t))
 				}
 			}
 			a.value = list[:]
 		case strings.has_suffix(kind, "_array"):
+			item := kind[:len(kind) - len("_array")]
 			token(r) // [
-			list := make([dynamic]string)
-			for {
-				t, more := token(r)
-				if !more || t == "]" {
-					break
+			if text_kind(item) {
+				list := make([dynamic]string)
+				for {
+					t, more := token(r)
+					if !more || t == "]" {
+						break
+					}
+					append(&list, t)
 				}
-				append(&list, t)
+				a.value = list[:]
+			} else {
+				numbers := make([dynamic]f32)
+				for {
+					t, more := token(r)
+					if !more || t == "]" {
+						break
+					}
+					append_numbers(&numbers, t)
+				}
+				a.value = typed_numbers(item, numbers[:])
 			}
-			a.value = list[:]
 		case kind == "element":
 			id, _ := token(r)
-			a.value = new_clone(Element{type = "ref", id = id})
-		case is_value_type(kind):
+			a.value = reference(id)
+		case text_kind(kind):
 			v, _ := token(r)
 			a.value = v
-			if name == "id" && kind == "elementid" {
+			switch name {
+			case "id":
 				e.id = v
+			case "name":
+				e.name = v
 			}
+		case number_kind(kind):
+			v, _ := token(r)
+			numbers := make([dynamic]f32, 0, 4)
+			append_numbers(&numbers, v)
+			a.value = typed_numbers(kind, numbers[:])
 		case:
 			// An inline element: its type, then its block.
 			a.value = read_element(r, kind)
@@ -163,13 +689,56 @@ read_element :: proc(r: ^Reader, type: string) -> ^Element {
 }
 
 @(private)
-is_value_type :: proc(kind: string) -> bool {
+reference :: proc(id: string) -> ^Element {
+	return id == "" ? nil : new_clone(Element{type = REFERENCE, id = id})
+}
+
+@(private)
+text_kind :: proc(kind: string) -> bool {
 	switch kind {
-	case "elementid", "string", "int", "float", "bool", "vector2", "vector3", "vector4", "quaternion", "qangle", "matrix", "color", "time", "binary", "uint64", "uint8":
+	case "elementid", "string", "binary", "uint64":
 		return true
 	}
 	return false
 }
+
+@(private)
+number_kind :: proc(kind: string) -> bool {
+	switch kind {
+	case "int", "float", "bool", "vector2", "vector3", "vector4", "quaternion", "qangle", "angle", "matrix", "color", "time", "uint8":
+		return true
+	}
+	return false
+}
+
+@(private)
+append_numbers :: proc(out: ^[dynamic]f32, s: string) {
+	rest := s
+	for part in strings.fields_iterator(&rest) {
+		v, ok := strconv.parse_f32(part)
+		if !ok {
+			// bool as text
+			v = part == "true" ? 1 : 0
+		}
+		append(out, v)
+	}
+}
+
+// Ints for the integer kinds, as binary files give them.
+@(private)
+typed_numbers :: proc(kind: string, numbers: []f32) -> Value {
+	switch kind {
+	case "int", "bool", "uint8", "color":
+		ints := make([]i32, len(numbers))
+		for v, i in numbers {
+			ints[i] = i32(v)
+		}
+		return ints
+	}
+	return numbers
+}
+
+// ---- reading the tree -------------------------------------------------------------
 
 @(private)
 get :: proc(e: ^Element, name: string) -> Value {
@@ -185,28 +754,26 @@ get :: proc(e: ^Element, name: string) -> Value {
 }
 
 @(private)
-resolve :: proc(r: ^Reader, v: Value) -> ^Element {
+element_of :: proc(v: Value) -> ^Element {
 	e, _ := v.(^Element)
-	if e != nil && e.type == "ref" {
-		return r.by_id[e.id]
-	}
 	return e
 }
 
 @(private)
-elements :: proc(r: ^Reader, v: Value) -> []^Element {
+elements_of :: proc(v: Value) -> []^Element {
 	list, _ := v.([]^Element)
-	for &e in list {
-		if e.type == "ref" {
-			e = r.by_id[e.id]
-		}
-	}
 	return list
 }
 
 @(private)
-strings_of :: proc(v: Value) -> []string {
-	list, _ := v.([]string)
+floats_of :: proc(v: Value) -> []f32 {
+	list, _ := v.([]f32)
+	return list
+}
+
+@(private)
+ints_of :: proc(v: Value) -> []i32 {
+	list, _ := v.([]i32)
 	return list
 }
 
@@ -216,25 +783,106 @@ text_of :: proc(e: ^Element, name: string) -> string {
 	return s
 }
 
+// A number attribute, int or float.
 @(private)
-floats :: proc(s: string, out: []f32) {
-	rest := s
-	i := 0
-	for part in strings.fields_iterator(&rest) {
-		if i < len(out) {
-			out[i], _ = strconv.parse_f32(part)
-			i += 1
+number_of :: proc(v: Value, fallback: f32) -> f32 {
+	#partial switch n in v {
+	case []f32:
+		return n[0] if len(n) > 0 else fallback
+	case []i32:
+		return f32(n[0]) if len(n) > 0 else fallback
+	case string:
+		if x, ok := strconv.parse_f32(n); ok {
+			return x
 		}
 	}
+	return fallback
+}
+
+@(private)
+bool_of :: proc(v: Value) -> bool {
+	return number_of(v, 0) != 0
+}
+
+// A model file's DmeModel, or an animation file's skeleton.
+@(private)
+resolve_model :: proc(root: ^Element) -> ^Element {
+	if m := element_of(get(root, "model")); m != nil {
+		return m
+	}
+	return element_of(get(root, "skeleton"))
+}
+
+@(private)
+clip_elements :: proc(root: ^Element) -> []^Element {
+	list := element_of(get(root, "animationList"))
+	return elements_of(get(list, "animations"))
+}
+
+@(private)
+Clip_Timing :: struct {
+	// The clip's own time at its first frame, and its time per second of playback.
+	start:  f32,
+	scale:  f32,
+	frames: int,
+	fps:    f32,
+}
+
+// Where an animation's frames lie in its channels' time: the exported range
+// (exportTags' timeRange and frameCount), taken into the clip's time by its
+// time frame; without export tags, from its first key to its last.
+@(private)
+clip_timing :: proc(root, clip: ^Element) -> (t: Clip_Timing) {
+	tags := element_of(get(root, "exportTags"))
+	t.fps = number_of(get(clip, "frameRate"), 0)
+	if t.fps <= 0 {
+		rate := strings.trim_suffix(text_of(tags, "frameRate"), "fps")
+		t.fps, _ = strconv.parse_f32(rate)
+	}
+	if t.fps <= 0 {
+		t.fps = 30
+	}
+	frame := element_of(get(clip, "timeFrame"))
+	frame_start := number_of(get(frame, "start"), 0)
+	offset := number_of(get(frame, "offset"), 0)
+	t.scale = number_of(get(frame, "scale"), 1)
+	if t.scale <= 0 {
+		t.scale = 1
+	}
+	range := text_of(tags, "timeRange")
+	if count := int(number_of(get(tags, "frameCount"), 0)); count > 0 && range != "" {
+		dash := strings.index_byte(range[1:], '-') + 1
+		first, _ := strconv.parse_f32(range[:dash > 0 ? dash : len(range)])
+		t.start = (first - frame_start) * t.scale + offset
+		t.frames = count
+		return
+	}
+	low, high := max(f32), min(f32)
+	for channel in elements_of(get(clip, "channels")) {
+		log := element_of(get(channel, "log"))
+		for layer in elements_of(get(log, "layers")) {
+			times := floats_of(get(layer, "times"))
+			if len(times) > 1 {
+				low = min(low, times[0])
+				high = max(high, times[len(times) - 1])
+			}
+		}
+	}
+	if low > high {
+		t.frames = 1
+		return
+	}
+	t.start = low
+	t.frames = int((high - low) / t.scale * t.fps + 0.5) + 1
+	return
 }
 
 @(private)
 Building :: struct {
-	r:        ^Reader,
-	bones:    [dynamic]model.Bone,
-	bone_of:  map[^Element]int,
-	world:    [dynamic]model.Transform,
-	shapes:   [dynamic]Shape,
+	skeleton:          model.Skeleton,
+	bone_of:           map[^Element]int,
+	bone_of_transform: map[^Element]int,
+	shapes:            [dynamic]Shape,
 }
 
 @(private)
@@ -244,101 +892,92 @@ Shape :: struct {
 	name:  string,
 }
 
+// The joint tree under a model; its nodes holding meshes become shapes.
 @(private)
-build :: proc(r: ^Reader, root, m: ^Element) -> (scene: model.Scene) {
-	b := Building {
-		r       = r,
-		bones   = make([dynamic]model.Bone),
-		bone_of = make(map[^Element]int, 128, context.temp_allocator),
-		world   = make([dynamic]model.Transform, context.temp_allocator),
-		shapes  = make([dynamic]Shape, context.temp_allocator),
-	}
-	for c in elements(r, get(m, "children")) {
-		visit(&b, c, -1, model.TRANSFORM_IDENTITY)
+build_skeleton :: proc(root, m: ^Element) -> (b: Building) {
+	b.bone_of = make(map[^Element]int, 128, context.temp_allocator)
+	b.bone_of_transform = make(map[^Element]int, 128, context.temp_allocator)
+	b.shapes = make([dynamic]Shape, context.temp_allocator)
+	bones := make([dynamic]model.Bone)
+	for c in elements_of(get(m, "children")) {
+		visit(&b, &bones, c, -1, model.TRANSFORM_IDENTITY)
 	}
 	up := model.Up_Axis.Z
-	if axis := resolve(r, get(root, "axisSystem")); axis != nil {
-		n, _ := strconv.parse_int(text_of(axis, "upAxis"))
-		up = n == 2 ? .Y : n == 1 ? .X : .Z
+	axis := element_of(get(root, "axisSystem"))
+	if axis == nil {
+		axis = element_of(get(m, "axisSystem"))
 	}
-	scene.skeleton = {
-		bones   = b.bones[:],
-		up_axis = up,
-	}
-	// jointIndices count in the model's joint list.
-	joints := elements(r, get(m, "jointList"))
-	joint_bone := make([]int, len(joints), context.temp_allocator)
-	for j, i in joints {
-		joint_bone[i] = b.bone_of[j] or_else -1
-	}
-	meshes := make([dynamic]model.Mesh)
-	materials := make([dynamic]model.Material)
-	for shape in b.shapes {
-		if mesh, ok := read_mesh(r, shape, joint_bone, &materials); ok {
-			append(&meshes, mesh)
+	if axis != nil {
+		switch int(number_of(get(axis, "upAxis"), 3)) {
+		case 1:
+			up = .X
+		case 2:
+			up = .Y
 		}
 	}
-	scene.meshes = meshes[:]
-	scene.materials = materials[:]
+	b.skeleton = {
+		bones   = bones[:],
+		up_axis = up,
+	}
 	return
 }
 
 @(private)
-visit :: proc(b: ^Building, e: ^Element, parent: int, parent_world: model.Transform) {
+visit :: proc(b: ^Building, bones: ^[dynamic]model.Bone, e: ^Element, parent: int, parent_world: model.Transform) {
 	if e == nil {
 		return
 	}
 	local := model.TRANSFORM_IDENTITY
-	if t := resolve(b.r, get(e, "transform")); t != nil {
-		p: [3]f32
-		q: [4]f32
-		floats(text_of(t, "position"), p[:])
-		floats(text_of(t, "orientation"), q[:])
-		local.translation = p
-		local.rotation = quaternion(x = q[0], y = q[1], z = q[2], w = q[3])
-		if q == {} {
-			local.rotation = 1
-		}
+	transform := element_of(get(e, "transform"))
+	if p := floats_of(get(transform, "position")); len(p) >= 3 {
+		local.translation = {p[0], p[1], p[2]}
 	}
-	world := parent >= 0 || parent_world != model.TRANSFORM_IDENTITY ? model.transform_mul(parent_world, local) : local
-	if shape := resolve(b.r, get(e, "shape")); shape != nil && shape.type == "DmeMesh" {
-		append(&b.shapes, Shape{mesh = shape, world = world, name = text_of(e, "name")})
+	if q := floats_of(get(transform, "orientation")); len(q) >= 4 && (q[0] != 0 || q[1] != 0 || q[2] != 0 || q[3] != 0) {
+		local.rotation = quaternion(x = q[0], y = q[1], z = q[2], w = q[3])
+	}
+	world := model.transform_mul(parent_world, local)
+	if shape := element_of(get(e, "shape")); shape != nil && shape.type == "DmeMesh" {
+		append(&b.shapes, Shape{mesh = shape, world = world, name = e.name})
 		return
 	}
-	index := len(b.bones)
-	append(&b.bones, model.Bone{name = strings.clone(text_of(e, "name")), parent = parent, rest = local})
+	index := len(bones)
+	append(bones, model.Bone{name = strings.clone(e.name), parent = parent, rest = local})
 	b.bone_of[e] = index
-	for c in elements(b.r, get(e, "children")) {
-		visit(b, c, index, world)
+	if transform != nil {
+		b.bone_of_transform[transform] = index
+	}
+	for c in elements_of(get(e, "children")) {
+		visit(b, bones, c, index, world)
 	}
 }
 
 @(private)
-read_mesh :: proc(r: ^Reader, shape: Shape, joint_bone: []int, materials: ^[dynamic]model.Material) -> (mesh: model.Mesh, ok: bool) {
-	state := resolve(r, get(shape.mesh, "bindState"))
+read_mesh :: proc(shape: Shape, joint_bone: []int, materials: ^[dynamic]model.Material) -> (mesh: model.Mesh, ok: bool) {
+	state := element_of(get(shape.mesh, "bindState"))
 	if state == nil {
-		state = resolve(r, get(shape.mesh, "currentState"))
+		state = element_of(get(shape.mesh, "currentState"))
 	}
-	positions := strings_of(get(state, "position$0"))
-	position_index := strings_of(get(state, "position$0Indices"))
-	if len(positions) == 0 || len(position_index) == 0 {
+	positions := floats_of(get(state, "position$0"))
+	position_index := ints_of(get(state, "position$0Indices"))
+	if len(positions) < 3 || len(position_index) == 0 {
 		return {}, false
 	}
-	normals := strings_of(get(state, "normal$0"))
-	normal_index := strings_of(get(state, "normal$0Indices"))
-	uvs := strings_of(get(state, "texcoord$0"))
-	uv_index := strings_of(get(state, "texcoord$0Indices"))
+	normals := floats_of(get(state, "normal$0"))
+	normal_index := ints_of(get(state, "normal$0Indices"))
+	uvs := floats_of(get(state, "texcoord$0"))
+	uv_index := ints_of(get(state, "texcoord$0Indices"))
 	// Older files say jointWeights/jointIndices, newer ones blendweights$0/blendindices$0.
-	weights := strings_of(get(state, "jointWeights"))
-	joint_list := strings_of(get(state, "jointIndices"))
+	weights := floats_of(get(state, "jointWeights"))
+	joint_list := ints_of(get(state, "jointIndices"))
 	if len(weights) == 0 {
-		weights = strings_of(get(state, "blendweights$0"))
-		joint_list = strings_of(get(state, "blendindices$0"))
+		weights = floats_of(get(state, "blendweights$0"))
+		joint_list = ints_of(get(state, "blendindices$0"))
 	}
-	per_vertex, _ := strconv.parse_int(text_of(state, "jointCount"))
+	per_vertex := int(number_of(get(state, "jointCount"), 0))
+	vertex_count := len(positions) / 3
 
 	corners := len(position_index)
-	mesh.name = shape.name
+	mesh.name = strings.clone(shape.name)
 	mesh.positions = make([][3]f32, corners)
 	if len(normal_index) == corners {
 		mesh.normals = make([][3]f32, corners)
@@ -346,39 +985,33 @@ read_mesh :: proc(r: ^Reader, shape: Shape, joint_bone: []int, materials: ^[dyna
 	if len(uv_index) == corners {
 		mesh.uvs = make([][2]f32, corners)
 	}
-	skinned := per_vertex > 0 && len(weights) >= len(positions) * per_vertex
+	skinned := per_vertex > 0 && len(weights) >= vertex_count * per_vertex && len(joint_list) >= vertex_count * per_vertex
 	if skinned {
 		mesh.joints = make([][4]u16, corners)
 		mesh.weights = make([][4]f32, corners)
 	}
 	for c in 0 ..< corners {
-		pi, _ := strconv.parse_int(position_index[c])
-		if pi < 0 || pi >= len(positions) {
+		pi := int(position_index[c])
+		if pi < 0 || pi >= vertex_count {
 			continue
 		}
-		p: [3]f32
-		floats(positions[pi], p[:])
-		mesh.positions[c] = model.transform_point(shape.world, p)
+		p := positions[pi * 3:][:3]
+		mesh.positions[c] = model.transform_point(shape.world, {p[0], p[1], p[2]})
 		if mesh.normals != nil {
-			ni, _ := strconv.parse_int(normal_index[c])
-			if ni >= 0 && ni < len(normals) {
-				n: [3]f32
-				floats(normals[ni], n[:])
-				mesh.normals[c] = model.rotate(shape.world.rotation, n)
+			if ni := int(normal_index[c]); ni >= 0 && ni < len(normals) / 3 {
+				n := normals[ni * 3:][:3]
+				mesh.normals[c] = model.rotate(shape.world.rotation, {n[0], n[1], n[2]})
 			}
 		}
 		if mesh.uvs != nil {
-			ui, _ := strconv.parse_int(uv_index[c])
-			if ui >= 0 && ui < len(uvs) {
-				uv: [2]f32
-				floats(uvs[ui], uv[:])
-				mesh.uvs[c] = {uv.x, 1 - uv.y}
+			if ui := int(uv_index[c]); ui >= 0 && ui < len(uvs) / 2 {
+				mesh.uvs[c] = {uvs[ui * 2], 1 - uvs[ui * 2 + 1]}
 			}
 		}
 		if skinned {
 			for k in 0 ..< min(per_vertex, 4) {
-				w, _ := strconv.parse_f32(weights[pi * per_vertex + k])
-				j, _ := strconv.parse_int(joint_list[pi * per_vertex + k])
+				w := weights[pi * per_vertex + k]
+				j := int(joint_list[pi * per_vertex + k])
 				if w > 0 && j >= 0 && j < len(joint_bone) && joint_bone[j] >= 0 {
 					mesh.joints[c][k] = u16(joint_bone[j])
 					mesh.weights[c][k] = w
@@ -389,10 +1022,11 @@ read_mesh :: proc(r: ^Reader, shape: Shape, joint_bone: []int, materials: ^[dyna
 	// Faces: corner indices, each polygon ended by -1, fanned into triangles.
 	indices := make([dynamic]u32)
 	parts := make([dynamic]model.Mesh_Part)
-	for set in elements(r, get(shape.mesh, "faceSets")) {
+	polygon := make([dynamic]u32, context.temp_allocator)
+	for set in elements_of(get(shape.mesh, "faceSets")) {
 		material := -1
-		if m := resolve(r, get(set, "material")); m != nil {
-			name := text_of(m, "mtlName")
+		if m := element_of(get(set, "material")); m != nil {
+			name := base_name(text_of(m, "mtlName"))
 			for existing, i in materials {
 				if existing.name == name {
 					material = i
@@ -400,19 +1034,18 @@ read_mesh :: proc(r: ^Reader, shape: Shape, joint_bone: []int, materials: ^[dyna
 			}
 			if material < 0 {
 				material = len(materials)
-				append(materials, model.Material{name = strings.clone(base_name(name)), base_color = {1, 1, 1, 1}, texture = -1})
+				append(materials, model.Material{name = strings.clone(name), base_color = {1, 1, 1, 1}, texture = -1})
 			}
 		}
 		first := len(indices)
-		polygon := make([dynamic]u32, context.temp_allocator)
-		for f in strings_of(get(set, "faces")) {
-			k, _ := strconv.parse_int(f)
+		clear(&polygon)
+		for k in ints_of(get(set, "faces")) {
 			if k < 0 {
 				for t in 1 ..< len(polygon) - 1 {
 					append(&indices, polygon[0], polygon[t], polygon[t + 1])
 				}
 				clear(&polygon)
-			} else if k < corners {
+			} else if int(k) < corners {
 				append(&polygon, u32(k))
 			}
 		}
@@ -430,8 +1063,5 @@ base_name :: proc(path: string) -> string {
 	if i := strings.last_index_any(name, `/\`); i >= 0 {
 		name = name[i + 1:]
 	}
-	if strings.has_suffix(name, ".vmat") {
-		name = name[:len(name) - 5]
-	}
-	return name
+	return strings.trim_suffix(name, ".vmat")
 }

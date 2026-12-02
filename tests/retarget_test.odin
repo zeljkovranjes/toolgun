@@ -1,12 +1,14 @@
 package tests
 
 import "core:fmt"
+import "core:math/linalg"
 import "core:mem/virtual"
 import "core:os"
 import "core:testing"
 
 import "../src/adapters"
 import "../src/domain"
+import "../src/formats/model"
 import "../src/usecases"
 
 // A standing humanoid, Y up, facing +Z (left is +X): each bone's role, parent
@@ -178,5 +180,63 @@ quadrupeds_get_four_leg_slots :: proc(t: ^testing.T) {
 		for slot in ([]string{"front-left", "front-right", "back-left", "back-right"}) {
 			testing.expectf(t, slots[slot], "%s: no %s leg", file, slot)
 		}
+	}
+}
+
+// The Citizen's binary DMX face clip: its length is known before loading, and
+// once loaded its pelvis and head stand where the model's do (the Z-up DMX
+// turned onto the Y-up body). Skipped without an s&box install.
+@(test)
+citizen_dmx_clip_has_length_and_lands_on_the_body :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+
+	s := adapters.os_services()
+	engines := usecases.every_engine(s)
+	if len(engines) == 0 {
+		return
+	}
+	path := fmt.aprintf("%s/addons/citizen/Assets/models/citizen/citizen.vmdl", engines[0].path)
+	if !os.exists(path) {
+		return
+	}
+	source, error := usecases.retarget_open(s, path)
+	if !testing.expectf(t, error == "", "%s", error) {
+		return
+	}
+	index := -1
+	for c, i in source.clips {
+		if c.name == "FacialFidget_01" {
+			index = i
+		}
+	}
+	if !testing.expect(t, index >= 0, "no FacialFidget_01 clip") {
+		return
+	}
+	testing.expect_value(t, source.clips[index].frames, 54)
+	clip, clip_error := usecases.retarget_load_clip(s, source, index)
+	if !testing.expectf(t, clip_error == "", "%s", clip_error) {
+		return
+	}
+	testing.expect_value(t, clip.frames, 54)
+	n := len(source.skeleton.bones)
+	rest := make([]domain.Transform, n)
+	model.rest_world(source.skeleton, rest)
+	posed := domain.Skeleton{bones = make([]domain.Bone, n)}
+	copy(posed.bones, source.skeleton.bones)
+	for &b, i in posed.bones {
+		b.rest = {clip.translations[i], clip.rotations[i], clip.scales[i]}
+	}
+	world := make([]domain.Transform, n)
+	model.rest_world(posed, world)
+	for name in ([]string{"pelvis", "head"}) {
+		b := model.find_bone(source.skeleton, name)
+		if !testing.expectf(t, b >= 0, "no %s", name) {
+			return
+		}
+		gap := linalg.length(world[b].translation - rest[b].translation)
+		testing.expectf(t, gap < 5, "%s is %.1f units from its rest in frame 0", name, gap)
 	}
 }

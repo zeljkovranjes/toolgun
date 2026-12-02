@@ -19,6 +19,8 @@ format_name :: proc(kind: domain.Model_Format) -> string {
 		return "VMDL"
 	case .MDL:
 		return "MDL"
+	case .DMX:
+		return "DMX"
 	}
 	return ""
 }

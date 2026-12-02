@@ -302,4 +302,6 @@ Model_Format :: enum u8 {
 	VMDL,
 	// Source 1 models, skeleton only.
 	MDL,
+	// Valve DMX models and animations, text or binary.
+	DMX,
 }
