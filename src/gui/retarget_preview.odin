@@ -115,6 +115,10 @@ Rig_View :: struct {
 	ground:       f32,
 	height:       f32,
 	half:         [2]f32,
+	// The clip (its job and trims) the size above was measured over; nil
+	// while it is the rest's or the standing frame's.
+	framed_clip:  ^Job,
+	framed_trims: int,
 }
 
 Preview_Draw :: struct {
@@ -442,6 +446,7 @@ view_frame :: proc(view: ^Rig_View, source: ^usecases.Retarget_Source, profile: 
 	view.half = {max((hi.x - lo.x) / 2, 1e-3), max((hi.z - lo.z) / 2, 1e-3)}
 	// The pose shown without a clip may be that frame.
 	view.posed, view.pose_clip = true, nil
+	view.framed_clip, view.framed_trims = nil, 0
 }
 
 @(private)
@@ -473,6 +478,9 @@ view_pose :: proc(rig: ^Retarget_Rig) {
 		if !view.posed && view.pose_clip == nil {
 			return
 		}
+		if view.framed_clip != nil {
+			view_frame(view, source, rig.profile)
+		}
 		view.posed, view.pose_clip = false, nil
 		view.pose_version += 1
 		if len(source.standing.bones) == len(bones) {
@@ -494,6 +502,10 @@ view_pose :: proc(rig: ^Retarget_Rig) {
 	duration := clip_duration(clip)
 	rig.time = duration > 0 ? math.mod(rig.time, duration) : 0
 	made_by := clip_job_of(rig)
+	if view.framed_clip != made_by || view.framed_trims != trims {
+		frame_clip(view, bones, clip^, rig.mapping.bones[.Hips])
+		view.framed_clip, view.framed_trims = made_by, trims
+	}
 	if view.posed && view.pose_clip == made_by && view.pose_trims == trims && view.pose_time == rig.time {
 		return
 	}
@@ -502,6 +514,58 @@ view_pose :: proc(rig: ^Retarget_Rig) {
 	domain.clip_pose(clip^, rig.time, view.local)
 	pose_world(view, bones)
 	view_skin(view)
+}
+
+// Sizes the view to the joints over a clip, the hips' travel across the
+// ground taken out as the camera follows it: a clip whose root sits far from
+// the rest (a BVH's hips at their height, the rest's at the origin) stays in
+// view. The floor keeps the rest's gap between the lowest joint and the sole.
+@(private = "file")
+frame_clip :: proc(view: ^Rig_View, bones: []domain.Bone, clip: domain.Clip, hips: int) {
+	lo := [3]f32{max(f32), max(f32), max(f32)}
+	hi := -lo
+	hips_ok := hips >= 0 && hips < len(view.frame_joints)
+	frames := clip.frames
+	step := max(1, frames / 240)
+	for f := 0; f < frames; f += step {
+		domain.clip_pose(clip, f32(f) / max(clip.fps, 1e-6), view.local)
+		pose_world(view, bones)
+		shift: [3]f32
+		if hips_ok {
+			d := view.joints[hips] - view.frame_joints[hips]
+			shift = d - view.up * linalg.dot(d, view.up)
+		}
+		for p in view.joints {
+			q := p - shift
+			v := [3]f32{linalg.dot(q, view.left), linalg.dot(q, view.up), linalg.dot(q, view.forward)}
+			lo, hi = linalg.min(lo, v), linalg.max(hi, v)
+		}
+	}
+	if lo.x > hi.x {
+		return
+	}
+	// Below the lowest joint as far as the rest's flesh reaches below its own.
+	sole: f32
+	if len(view.rest_positions) > 0 {
+		lowest_joint, lowest_skin := max(f32), max(f32)
+		for p in view.rest_joints {
+			lowest_joint = min(lowest_joint, linalg.dot(p, view.up))
+		}
+		for p in view.rest_positions {
+			lowest_skin = min(lowest_skin, linalg.dot(p, view.up))
+		}
+		sole = max(lowest_joint - lowest_skin, 0)
+	}
+	pad := (hi.y - lo.y) * 0.06
+	floor := lo.y - sole
+	lo -= pad
+	hi += pad
+	lo.y = min(lo.y, floor)
+	mid := (lo + hi) / 2
+	view.center = view.left * mid.x + view.up * mid.y + view.forward * mid.z
+	view.ground = floor - mid.y
+	view.height = max(hi.y - lo.y, 1e-3)
+	view.half = {max((hi.x - lo.x) / 2, 1e-3), max((hi.z - lo.z) / 2, 1e-3)}
 }
 
 // Skins the meshes by the posed bones.
