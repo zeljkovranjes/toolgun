@@ -26,7 +26,14 @@ internal static class Wine
 			if ( host != "Darwin" )
 				return;
 			Log.Write( "mac: under Wine on macOS" );
-			VulkanLimits.Install();
+			// Every Vulkan call of the program ends in winevulkan, whatever loader it goes
+			// through; loading it early is harmless, as the program's own Vulkan loads it anyway.
+			if ( !NativeLibrary.TryLoad( "winevulkan.dll", out var vulkan ) )
+			{
+				Log.Write( "mac: Vulkan fixes skipped: no winevulkan.dll" );
+				return;
+			}
+			VulkanLimits.Install( vulkan );
 		}
 		catch ( Exception e )
 		{

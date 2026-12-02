@@ -35,14 +35,8 @@ internal static class VulkanLimits
 	static readonly List<NativeHook> hooks = new();
 	static int raised;
 
-	internal static void Install()
+	internal static void Install( IntPtr vulkan )
 	{
-		// Loading winevulkan early is harmless: the program's own Vulkan loads it anyway.
-		if ( !NativeLibrary.TryLoad( "winevulkan.dll", out var vulkan ) )
-		{
-			Log.Write( "mac: Vulkan limits skipped: no winevulkan.dll" );
-			return;
-		}
 		Detour( vulkan, "vkGetPhysicalDeviceProperties", After );
 		Detour( vulkan, "vkGetPhysicalDeviceProperties2", After2 );
 		Detour( vulkan, "vkGetPhysicalDeviceProperties2KHR", After2 );

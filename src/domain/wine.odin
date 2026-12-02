@@ -3,6 +3,8 @@ package domain
 import "core:path/filepath"
 import "core:strings"
 
+import "../keyvalues"
+
 // s&box has no macOS build. On a Mac toolgun runs its Windows build under Wine:
 // x86-64 code through Rosetta 2 and Vulkan through MoltenVK on Metal. Windows
 // Steam runs in the same Wine prefix, since SteamAPI_Init needs a Steam client
@@ -112,10 +114,46 @@ wine_steam_command :: proc(wine: Wine, args: ..string, allocator := context.allo
 	return command[:]
 }
 
-// Steam writes this line to logs/connection_log.txt each time it signs in.
-WINE_STEAM_LOGGED_ON :: "[Logged On,"
+// Steam's log of its sign-in, in its logs folder, and the line it writes there
+// once a user is signed in, online or offline.
+WINE_STEAM_LOGIN_LOG :: "steamui_login.txt"
+WINE_STEAM_LOGGED_ON :: "SetLoginState: Success"
 
-// Whether a line of Steam's connection log says it signed in.
+// Whether a line of Steam's sign-in log says a user is signed in.
 steam_logged_on :: proc(line: string) -> bool {
 	return strings.contains(line, WINE_STEAM_LOGGED_ON)
+}
+
+// Steam in toolgun's Wine starts in offline mode once it remembers an account.
+// Signed in online, it loses its session ("Logged In Elsewhere") whenever the
+// same account plays on another machine, s&box on Linux included, and the
+// editor then stops; offline it keeps no session to lose, and SteamAPI_Init
+// works the same. Under Wine s&box's web sign-in fails online too, so the
+// editor runs offline either way.
+//
+// config/loginusers.vdf with each remembered account set to start offline
+// without asking; changed is false when there was nothing to change. Steam
+// rewrites the file, so it must be closed while it is edited.
+steam_offline_login_users :: proc(text: string, allocator := context.allocator) -> (edited: string, changed: bool) {
+	root, ok := keyvalues.parse(text, context.temp_allocator)
+	users, has_users := keyvalues.find(root, "users")
+	if !ok || !has_users {
+		return text, false
+	}
+	edited = text
+	for user in users.children {
+		remembered, _ := keyvalues.find(user, "RememberPassword")
+		if remembered.value != "1" {
+			continue
+		}
+		for key in ([]string{"WantsOfflineMode", "SkipOfflineModeWarning"}) {
+			if value, _ := keyvalues.get_value(edited, {"users", user.key, key}, context.temp_allocator); value == "1" {
+				continue
+			}
+			if next, set := keyvalues.set_value(edited, {"users", user.key, key}, "1", context.temp_allocator); set {
+				edited, changed = next, true
+			}
+		}
+	}
+	return strings.clone(edited, allocator), changed
 }

@@ -18,8 +18,10 @@ toolgun_wine :: proc(s: Services, allocator := context.allocator) -> domain.Wine
 
 // Gets Windows Steam in the Wine running and signed in, as the editor needs:
 // when it does not run, puts the web helper wrapper in place (a Steam update
-// takes it out), starts Steam and waits until its connection log says it
-// signed in. The first time, that is the user signing in in Steam's window.
+// takes it out), sets a remembered account to start offline
+// (domain.steam_offline_login_users), starts Steam and waits until its
+// sign-in log says a user is signed in. The first time, that is the user
+// signing in in Steam's window.
 wine_steam_ready :: proc(s: Services, wine: domain.Wine, progress: ^Progress = nil) -> (error: string) {
 	if wine_steam_running(s, wine) {
 		return ""
@@ -27,8 +29,14 @@ wine_steam_ready :: proc(s: Services, wine: domain.Wine, progress: ^Progress = n
 	if problem := place_webhelper_wrapper(s, wine); problem != "" {
 		return problem
 	}
-	connection_log := join({wine.steam, "logs", "connection_log.txt"}, context.temp_allocator)
-	_, offset, _ := s.files.read_from(connection_log, -1, 0, context.temp_allocator)
+	users := join({wine.steam, "config", "loginusers.vdf"}, context.temp_allocator)
+	if data, found := s.files.read_file(users, context.temp_allocator); found {
+		if edited, changed := domain.steam_offline_login_users(string(data), context.temp_allocator); changed && !s.files.write_file(users, transmute([]byte)edited) {
+			return fmt.aprintf("could not set Steam to start offline in %s", users)
+		}
+	}
+	login_log := join({wine.steam, "logs", domain.WINE_STEAM_LOGIN_LOG}, context.temp_allocator)
+	_, offset, _ := s.files.read_from(login_log, -1, 0, context.temp_allocator)
 	if reason := s.processes.start(domain.wine_steam_command(wine, "-silent", allocator = context.temp_allocator), wine.steam, nil); reason != "" {
 		return fmt.aprintf("could not start Steam in toolgun's Wine: %s", reason)
 	}
@@ -36,7 +44,7 @@ wine_steam_ready :: proc(s: Services, wine: domain.Wine, progress: ^Progress = n
 		if !pause(progress, time.Second) {
 			return "cancelled while Steam signs in"
 		}
-		data, size, has := s.files.read_from(connection_log, offset, 1 << 20, context.temp_allocator)
+		data, size, has := s.files.read_from(login_log, offset, 1 << 20, context.temp_allocator)
 		if !has {
 			continue
 		}
