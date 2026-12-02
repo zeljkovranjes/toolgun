@@ -335,3 +335,142 @@ baseline_steps_no_further_than_the_source :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+// A hand's palm at rest: its way (the wrist to the middle knuckle), across it
+// (the index knuckle to the pinky's, else the ring's) and out of it.
+@(private = "file")
+Palm :: struct {
+	along, across, normal: [3]f32,
+	ok:                    bool,
+}
+
+@(private = "file")
+palm_at_rest :: proc(rest: []model.Transform, mapping: domain.Bone_Mapping, right: bool) -> (palm: Palm) {
+	o := right ? 15 : 0
+	finger :: proc(m: domain.Bone_Mapping, o, k: int) -> int {
+		return m.bones[domain.Role(int(domain.Role.Thumb_1_L) + o + 3 * k)]
+	}
+	hand := mapping.bones[right ? domain.Role.Hand_R : .Hand_L]
+	middle, index, pinky := finger(mapping, o, 2), finger(mapping, o, 1), finger(mapping, o, 4)
+	if pinky < 0 {
+		pinky = finger(mapping, o, 3)
+	}
+	if hand < 0 || middle < 0 || index < 0 || pinky < 0 {
+		return
+	}
+	palm.along = linalg.normalize(rest[middle].translation - rest[hand].translation)
+	across := rest[index].translation - rest[pinky].translation
+	palm.across = linalg.normalize(across - palm.along * linalg.dot(across, palm.along))
+	palm.normal = linalg.cross(palm.along, palm.across)
+	palm.ok = true
+	return
+}
+
+// A finger segment's way in its hand's rest frame, in degrees: curled out of
+// the palm and spread across it.
+@(private = "file")
+finger_angles :: proc(skeleton: model.Skeleton, world, rest: []model.Transform, mapping: domain.Bone_Mapping, role: domain.Role, palm: Palm, right: bool) -> (curl, spread: f64, ok: bool) {
+	bone := mapping.bones[role]
+	hand := mapping.bones[right ? domain.Role.Hand_R : .Hand_L]
+	next := -1
+	if (int(role) - int(domain.Role.Thumb_1_L)) % 3 < 2 {
+		next = mapping.bones[domain.Role(int(role) + 1)]
+	}
+	if bone < 0 || next < 0 || hand < 0 || !palm.ok {
+		return
+	}
+	undo := rest[hand].rotation * conj(world[hand].rotation)
+	d := linalg.normalize(model.rotate(undo, world[next].translation - world[bone].translation))
+	curl = f64(math.atan2(-linalg.dot(d, palm.normal), linalg.dot(d, palm.along))) * math.DEG_PER_RAD
+	spread = f64(math.asin(clamp(linalg.dot(d, palm.across), -1, 1))) * math.DEG_PER_RAD
+	return curl, spread, true
+}
+
+// Every pass on, every frame: each finger joint mapped on both rigs curls and
+// spreads from its hand as the source's does, within 4 degrees, and from one
+// frame to the next within 1 degree of the source's change. Rests whose
+// fingers curl (the s&box Human's) or whose palms roll differ from Mixamo's
+// straight, flat hands.
+@(test)
+fingers_curl_and_spread_as_the_sources :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	s := adapters.os_services()
+	engine := citizen_engine(s)
+	if engine == "" {
+		return
+	}
+	human := join(engine, "addons/citizen/Assets/models/citizen_human/human.vmdl")
+	Case :: struct {
+		source, target, clip: string,
+	}
+	soldier := "/tmp/toolgun-fixtures/threejs/gltf/Soldier.glb"
+	cases := [?]Case {
+		{soldier, human, "Walk"},
+		{soldier, human, "Run"},
+		{soldier, human, "Idle"},
+		{soldier, human, "TPose"},
+		{"/tmp/toolgun-fixtures/kimodo/ue5-anims/manny_cmu_02_08_walk.glb", human, ""},
+		{"/tmp/toolgun-fixtures/mixamo/mixamo_walk.fbx", join(engine, "addons/citizen/Assets/models/citizen/citizen.vmdl"), ""},
+	}
+	options := domain.DEFAULT_RETARGET_OPTIONS
+	options.passes -= {.Patch_Match}
+	for c in cases {
+		if !os.exists(c.source) {
+			continue
+		}
+		from, from_ok := open_rig(t, s, c.source, engine)
+		onto, onto_ok := open_rig(t, s, c.target, engine)
+		if !from_ok || !onto_ok {
+			continue
+		}
+		index := c.clip == "" ? 0 : clip_named(from.source, c.clip)
+		if !testing.expectf(t, index >= 0, "%s has no clip %s", c.source, c.clip) {
+			continue
+		}
+		clip, clip_error := usecases.retarget_load_clip(s, from.source, index)
+		if !testing.expectf(t, clip_error == "", "%s: %s", c.source, clip_error) {
+			continue
+		}
+		out, _ := usecases.retarget_clip(from, onto, clip, options)
+		ns, nt := len(from.source.skeleton.bones), len(onto.source.skeleton.bones)
+		rest_s := make([]model.Transform, ns)
+		rest_t := make([]model.Transform, nt)
+		model.rest_world(from.source.skeleton, rest_s)
+		model.rest_world(onto.source.skeleton, rest_t)
+		world_s := make([]model.Transform, ns)
+		world_t := make([]model.Transform, nt)
+		palms_s := [2]Palm{palm_at_rest(rest_s, from.mapping, false), palm_at_rest(rest_s, from.mapping, true)}
+		palms_t := [2]Palm{palm_at_rest(rest_t, onto.mapping, false), palm_at_rest(rest_t, onto.mapping, true)}
+		previous_s, previous_t: [domain.Role][2]f64
+		worst_pose, worst_step: f64
+		worst_role: domain.Role
+		worst_frame, measured := -1, 0
+		for f in 0 ..< out.frames {
+			domain.global_pose(from.source.skeleton, clip, f, world_s)
+			domain.global_pose(onto.source.skeleton, out, f, world_t)
+			for role in domain.Role.Thumb_1_L ..= domain.Role.Pinky_3_R {
+				right := role >= .Thumb_1_R
+				cs, ss, ok_s := finger_angles(from.source.skeleton, world_s, rest_s, from.mapping, role, palms_s[int(right)], right)
+				ct, st, ok_t := finger_angles(onto.source.skeleton, world_t, rest_t, onto.mapping, role, palms_t[int(right)], right)
+				if !ok_s || !ok_t {
+					continue
+				}
+				measured += 1
+				if off := max(abs(ct - cs), abs(st - ss)); off > worst_pose {
+					worst_pose, worst_role, worst_frame = off, role, f
+				}
+				if f > 0 {
+					step := max(abs((ct - previous_t[role].x) - (cs - previous_s[role].x)), abs((st - previous_t[role].y) - (ss - previous_s[role].y)))
+					worst_step = max(worst_step, step)
+				}
+				previous_s[role], previous_t[role] = {cs, ss}, {ct, st}
+			}
+		}
+		testing.expectf(t, measured > 0, "%s on %s: no finger joint mapped on both", c.source, c.target)
+		testing.expectf(t, worst_pose <= 4, "%s %s on %s: %v off the source's by %.1f degrees at frame %d", c.source, c.clip, c.target, worst_role, worst_pose, worst_frame)
+		testing.expectf(t, worst_step <= 1, "%s %s on %s: a finger joint moves %.1f degrees off the source's between frames", c.source, c.clip, c.target, worst_step)
+	}
+}

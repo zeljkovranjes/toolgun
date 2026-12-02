@@ -505,6 +505,27 @@ plan_baseline :: proc(job: Retarget_Job, report: ^Baseline_Report, allocator := 
 		plan.from[t] = s
 		plan.post[t] = conj(source_ref[s]) * plan.m_inv * target_ref[t]
 	}
+	// A finger segment the source lacks (the Soldier's two-bone pinky) moves
+	// with the segment before it, which the reference keeps it straight on.
+	if humanoids {
+		for role in Role.Thumb_1_L ..= Role.Pinky_3_R {
+			t := tm.bones[role]
+			segment := (int(role) - int(Role.Thumb_1_L)) % 3
+			if t < 0 || segment == 0 || sm.bones[role] >= 0 || plan.rule[t] != .Rest {
+				continue
+			}
+			s := sm.bones[Role(int(role) - 1)]
+			if s < 0 && segment == 2 {
+				s = sm.bones[Role(int(role) - 2)]
+			}
+			if s < 0 {
+				continue
+			}
+			plan.rule[t] = .Role
+			plan.from[t] = s
+			plan.post[t] = conj(source_ref[s]) * plan.m_inv * target_ref[t]
+		}
+	}
 
 	// Twist bones on limbs the source moves.
 	twists := make([dynamic]Twist_Plan)
@@ -823,10 +844,14 @@ reference_rotations :: proc(skeleton: Skeleton, rest: []Transform, mapping: Bone
 		}
 		corrections[s.upper] = align(rest, b[s.upper], b[s.fore], s.arm, min_length)
 		corrections[s.fore] = align(rest, b[s.fore], b[s.hand], s.arm, min_length)
-		corrections[s.hand] = corrections[s.fore]
-		for k in 0 ..< 15 {
-			corrections[Role(int(s.first_finger) + k)] = corrections[s.hand]
+		// The hand straight along the arm (the wrist to its middle knuckle),
+		// its palm laid flat; the forearm's turn without fingers to say how.
+		hand_turn := corrections[s.fore]
+		if along, _ := palm_axes(rest, b, s.hand, s.first_finger, 1); along != {} {
+			hand_turn = linalg.normalize(linalg.quaternion_between_two_vector3_f32(along, s.arm))
 		}
+		corrections[s.hand] = linalg.normalize(palm_turn(rest, b, s.hand, s.first_finger, hand_turn, forward) * hand_turn)
+		finger_corrections(skeleton, rest, b, s.hand, s.first_finger, min_length, &corrections)
 		corrections[s.thigh] = align(rest, b[s.thigh], b[s.calf], -up, min_length)
 		corrections[s.calf] = align(rest, b[s.calf], b[s.foot], -up, min_length)
 		if .Feet not_in natural && b[s.foot] >= 0 && b[s.toe] >= 0 {
@@ -849,6 +874,98 @@ reference_rotations :: proc(skeleton: Skeleton, rest: []Transform, mapping: Bone
 		ref[s] = linalg.normalize(spine_corrections[k] * rest[s].rotation)
 	}
 	return ref
+}
+
+// A hand's palm after a turn: its way (the wrist to the middle knuckle, else
+// the first mapped) and across it (the index knuckle to the pinky's, square
+// to the way); each zero when the knuckles are not mapped.
+@(private = "file")
+palm_axes :: proc(rest: []Transform, b: [Role]int, hand_role, first: Role, turn: quaternion128) -> (along, across: [3]f32) {
+	knuckle :: proc(b: [Role]int, first: Role, fingers: []int) -> int {
+		for finger in fingers {
+			if k := b[Role(int(first) + 3 * finger)]; k >= 0 {
+				return k
+			}
+		}
+		return -1
+	}
+	middle_order := [4]int{2, 1, 3, 4}
+	index_order := [2]int{1, 2}
+	pinky_order := [2]int{4, 3}
+	hand := b[hand_role]
+	middle := knuckle(b, first, middle_order[:])
+	if hand < 0 || middle < 0 {
+		return
+	}
+	along = linalg.normalize0(model.rotate(turn, rest[middle].translation - rest[hand].translation))
+	index, pinky := knuckle(b, first, index_order[:]), knuckle(b, first, pinky_order[:])
+	if along == {} || index < 0 || pinky < 0 || index == pinky {
+		return
+	}
+	across = model.rotate(turn, rest[index].translation - rest[pinky].translation)
+	across = linalg.normalize0(across - along * linalg.dot(across, along))
+	return
+}
+
+// The turn about a hand's way that lays its palm flat in the reference: the
+// knuckles across it towards the front, as a T pose's palms face down. Rests
+// that hold the palm otherwise (the s&box Human's is rolled about 16 degrees
+// from Mixamo's) would keep that roll, and every finger would curl askew.
+@(private = "file")
+palm_turn :: proc(rest: []Transform, b: [Role]int, hand_role, first: Role, turn: quaternion128, forward: [3]f32) -> quaternion128 {
+	along, across := palm_axes(rest, b, hand_role, first, turn)
+	want := linalg.normalize0(forward - along * linalg.dot(forward, along))
+	if across == {} || want == {} {
+		return 1
+	}
+	angle := math.atan2(linalg.dot(linalg.cross(across, want), along), linalg.dot(across, want))
+	return linalg.quaternion_angle_axis_f32(angle, along)
+}
+
+// A hand's fingers in the reference: flat and straight, the four along the
+// palm's way and the thumb halfway between it and across, towards the index.
+// Rests differ most here (Mixamo's fingers lie straight, the s&box Human's
+// curl, fan out and hold the thumb in), so copying each finger's turn from
+// its own rest would add the target's rest pose to the source's motion. Each
+// segment turns from the hand's correction by the least arc; one with no
+// joint after it moves with the one before.
+@(private = "file")
+finger_corrections :: proc(skeleton: Skeleton, rest: []Transform, b: [Role]int, hand_role, first: Role, min_length: f32, corrections: ^[Role]quaternion128) {
+	turn := corrections[hand_role]
+	along, across := palm_axes(rest, b, hand_role, first, turn)
+	thumb := across != {} ? linalg.normalize(along + across) : [3]f32{}
+	for finger in 0 ..< 5 {
+		straight := finger == 0 ? thumb : along
+		for segment in 0 ..< 3 {
+			role := Role(int(first) + 3 * finger + segment)
+			corrections[role] = segment > 0 ? corrections[Role(int(role) - 1)] : turn
+			bone := b[role]
+			if bone < 0 || straight == {} {
+				continue
+			}
+			next := segment < 2 ? b[Role(int(role) + 1)] : -1
+			if next < 0 {
+				next = first_child(skeleton, bone)
+			}
+			if next < 0 {
+				continue
+			}
+			d := model.rotate(turn, rest[next].translation - rest[bone].translation)
+			if length := linalg.length(d); length >= min_length {
+				corrections[role] = linalg.normalize(linalg.quaternion_between_two_vector3_f32(d / length, straight) * turn)
+			}
+		}
+	}
+}
+
+@(private = "file")
+first_child :: proc(skeleton: Skeleton, bone: int) -> int {
+	for b, i in skeleton.bones {
+		if b.parent == bone {
+			return i
+		}
+	}
+	return -1
 }
 
 // The hips' height above the ground (the lowest foot, toe or contact bone)
