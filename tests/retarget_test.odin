@@ -149,7 +149,8 @@ a_rig_with_meaningless_names_maps_by_structure :: proc(t: ^testing.T) {
 }
 
 // Animals with names (Fox, Horse, Pug) and without (Quaternius's Dog, Cat and
-// Wolf: Bone, Bone.001, ...): each is a quadruped with four leg slots.
+// Wolf: Bone, Bone.001, ...), and the Rat whose hind legs fold at rest with
+// their feet on IK targets: each is a quadruped with four leg slots.
 @(test)
 quadrupeds_get_four_leg_slots :: proc(t: ^testing.T) {
 	arena: virtual.Arena
@@ -158,7 +159,7 @@ quadrupeds_get_four_leg_slots :: proc(t: ^testing.T) {
 	context.allocator = virtual.arena_allocator(&arena)
 
 	s := adapters.os_services()
-	files := []string{"khronos/Fox.glb", "quaternius/Dog.glb", "quaternius/Cat.glb", "quaternius/Wolf.glb", "quaternius/Horse.glb", "quaternius/Pug.glb"}
+	files := []string{"khronos/Fox.glb", "quaternius/Dog.glb", "quaternius/Cat.glb", "quaternius/Wolf.glb", "quaternius/Horse.glb", "quaternius/Pug.glb", "quaternius/Rat.glb"}
 	for file in files {
 		path := fmt.aprintf("/tmp/toolgun-fixtures/%s", file)
 		if !os.exists(path) {

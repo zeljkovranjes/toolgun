@@ -155,7 +155,8 @@ role_from_name :: proc(name: string) -> (role: Role, ok: bool) {
 Bone_Mapping :: struct {
 	// Bone indices; -1 where no bone plays the role.
 	bones:      [Role]int,
-	// 0..1: 1 for a preset's name or a name and structure that agree.
+	// 0..1: 1 for a preset's name or a name and structure that agree. With no
+	// bone, 1 says the rig surely has none (a spine of two bones has no middle).
 	confidence: [Role]f32,
 }
 

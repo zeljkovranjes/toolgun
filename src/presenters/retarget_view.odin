@@ -171,7 +171,8 @@ role_label :: proc(role: domain.Role) -> string {
 // How sure a mapping is of a role, as a word that does not need colour.
 confidence_text :: proc(mapping: domain.Bone_Mapping, role: domain.Role) -> string {
 	if mapping.bones[role] < 0 {
-		return "—"
+		// Surely absent: the rig has no such bone.
+		return mapping.confidence[role] >= 1 ? "none" : "—"
 	}
 	return fmt.tprintf("%d%%", int(mapping.confidence[role] * 100 + 0.5))
 }

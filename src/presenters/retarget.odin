@@ -88,7 +88,7 @@ mapping_rows :: proc(skeleton: domain.Skeleton, mapping: domain.Bone_Mapping) ->
 		if !domain.role_is_core(role) && bone < 0 {
 			continue
 		}
-		confidence := bone >= 0 ? fmt.tprintf("%.2f", mapping.confidence[role]) : "unmapped"
+		confidence := bone >= 0 ? fmt.tprintf("%.2f", mapping.confidence[role]) : mapping.confidence[role] >= 1 ? "absent" : "unmapped"
 		append(&rows, row(domain.ROLE_NAMES[role], bone_name(skeleton, bone), confidence))
 	}
 	return rows[:]
