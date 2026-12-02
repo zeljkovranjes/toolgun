@@ -40,6 +40,8 @@ main :: proc() {
 		os.exit(1)
 	}
 	_ = sdl.SetRenderVSync(ui.renderer, 1)
+	// Translucent fills (the dimmed screen under a window) blend with what is under them.
+	_ = sdl.SetRenderDrawBlendMode(ui.renderer, sdl.BLENDMODE_BLEND)
 	ui.wake_event = sdl.RegisterEvents(1)
 	ui.typed = strings.builder_make()
 	follow_theme()

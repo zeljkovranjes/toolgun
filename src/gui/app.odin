@@ -35,6 +35,7 @@ App :: struct {
 	projects:   Projects_State,
 	project:    Project_State,
 	new:        New_Project_State,
+	update:     Update_Modal,
 	// The window's own settings, apart from the CLI's (rule CL6).
 	gui:        jsondoc.Object,
 }
@@ -62,6 +63,8 @@ app_busy :: proc() -> bool {
 		app.project.loading,
 		app.project.opening,
 		app.new.creating,
+		app.update.targets_job,
+		app.update.running,
 	)
 }
 
@@ -72,6 +75,9 @@ app_frame :: proc() {
 	projects_poll()
 	project_poll()
 	new_project_poll()
+	update_poll()
+	// With the update window open, the screen under it takes no input.
+	ui.inert = app.update.open
 	shortcuts()
 	if ui.dropped != "" {
 		project_open(ui.dropped)
@@ -82,27 +88,29 @@ app_frame :: proc() {
 	if clay.UI(clay.ID("root"))({layout = {sizing = {grow(), grow()}}, backgroundColor = t.background}) {
 		if app.screen == .Home {
 			home_screen()
-			return
-		}
-		sidebar()
-		if clay.UI(clay.ID("content"))({
-			layout = {sizing = {grow(), grow()}, padding = pad(SPACE_6, SPACE_4), childGap = pxu(SPACE_4), layoutDirection = .TopToBottom},
-			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-		}) {
-			switch app.screen {
-			case .Home:
-			case .Projects:
-				projects_screen()
-			case .Project:
-				project_screen()
-			case .Doctor:
-				doctor_screen()
-			case .Install:
-				install_screen()
-			case .New_Project:
-				new_project_screen()
+		} else {
+			sidebar()
+			if clay.UI(clay.ID("content"))({
+				layout = {sizing = {grow(), grow()}, padding = pad(SPACE_6, SPACE_4), childGap = pxu(SPACE_4), layoutDirection = .TopToBottom},
+				clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+			}) {
+				switch app.screen {
+				case .Home:
+				case .Projects:
+					projects_screen()
+				case .Project:
+					project_screen()
+				case .Doctor:
+					doctor_screen()
+				case .Install:
+					install_screen()
+				case .New_Project:
+					new_project_screen()
+				}
 			}
 		}
+		ui.inert = false
+		update_modal()
 	}
 }
 
