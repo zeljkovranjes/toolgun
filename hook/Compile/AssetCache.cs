@@ -25,11 +25,14 @@ namespace Toolgun.Hook.Compile;
 /// them are the same now. Paths are kept relative to the mounts, so a second clone finds them.
 ///
 /// Describing an asset (which other assets' compiled files it will read) is kept the same way.
+/// Where the content build has child sources (assets a compile declares as bytes it reports), a
+/// run keeps the children it declared, and a child's own compile is kept under its bytes and
+/// fingerprint as a file's is under its contents.
 /// </summary>
 internal static class AssetCache
 {
 	internal const string Patch = "compile-cache";
-	const string Format = "toolgun compiled asset 2";
+	const string Format = "toolgun compiled asset 3";
 
 	// An asset compiled in several states keeps this many of them.
 	const int Kept = 6;
@@ -37,7 +40,8 @@ internal static class AssetCache
 	// Kept so the detours live as long as the program.
 	static Detour compileHook, publishedHook, buildHook, buildSyncHook;
 
-	static Api api;
+	static AssetTypes api;
+	static Func<string, string> hashFile;
 	static string engine, engineId, folder;
 	static volatile bool off;
 	static bool storing = true;
@@ -64,9 +68,21 @@ internal static class AssetCache
 		if ( CacheStore.Root is null )
 			return;
 
-		var found = Api.Find( content );
+		var found = AssetTypes.Find( content, typeof( object ).Assembly, out var wrong );
 		if ( found is null )
+		{
+			Patches.Skipped( Patch, wrong );
 			return;
+		}
+
+		// What a compile reports the low half of: the 16 hex digits of a file's XXH3-64. A compile is
+		// only kept when the two agree, so another hash here would keep nothing rather than something wrong.
+		var hash = found.HashFile.CreateDelegate<Func<string, string>>();
+		if ( !HashesInHex( hash ) )
+		{
+			Patches.Skipped( Patch, "Hashing.File as the XXH3-64 of a file in hex" );
+			return;
+		}
 
 		var managed = Path.GetDirectoryName( content.Location );
 		if ( string.IsNullOrEmpty( managed ) || !File.Exists( Path.Combine( managed, "Sandbox.Engine.dll" ) ) )
@@ -76,6 +92,7 @@ internal static class AssetCache
 		}
 
 		api = found;
+		hashFile = hash;
 		engine = Path.GetFullPath( Path.Combine( managed, "..", ".." ) );
 		engineId = EngineIdentity.Of( engine );
 		folder = Path.Combine( CacheStore.Root, "assets" );
@@ -87,6 +104,21 @@ internal static class AssetCache
 		buildSyncHook = Detours.On( found.Build, AroundBuild );
 		CacheStore.PruneLater();
 		Log.Write( $"compile: {Patch} installed: compiled assets are kept in {CacheStore.Root} (engine {engineId[..12]})" );
+	}
+
+	static bool HashesInHex( Func<string, string> hash )
+	{
+		var probe = Path.Combine( CacheStore.Root, "tmp", Guid.NewGuid().ToString( "N" ) );
+		try
+		{
+			File.WriteAllText( probe, "toolgun" );
+			var text = hash( probe );
+			return text.Length == 16 && ulong.TryParse( text, NumberStyles.HexNumber, null, out _ );
+		}
+		finally
+		{
+			File.Delete( probe );
+		}
 	}
 
 	// ---------------------------------------------------------------- the build around the jobs
@@ -246,25 +278,31 @@ internal static class AssetCache
 			var mod = (string)api.RootMod.GetValue( root );
 			var rootPath = (string)api.RootPath.GetValue( root );
 			var code = codes.GetValue( compiler, static _ => Code.Read() );
-			var file = new FileInfo( source );
+
+			// A child source is compiled from the bytes its declaring compile reported, which the build wrote
+			// to a file beside staging, and their fingerprint: those stand where a file's contents do.
+			var input = api.JobInput?.GetValue( job );
+			var from = input is null ? source : (string)api.JobInputFile.GetValue( input );
+			var file = new FileInfo( from );
 			if ( code.Generators || code.Compilers.Contains( Path.GetExtension( source ).TrimStart( '.' ) ) || !file.Exists || file.Length > 1L << 30 )
 			{
 				Interlocked.Increment( ref bypassed );
 				return null;
 			}
 
-			var bytes = File.ReadAllBytes( source );
+			var bytes = File.ReadAllBytes( from );
 			if ( code.Compilers.Count > 0 && code.Embeds( bytes ) )
 			{
 				Interlocked.Increment( ref bypassed );
 				return null;
 			}
 
-			var roots = new Roots( (IEnumerable)api.JobMounts.GetValue( job ), (string)api.JobStaging.GetValue( job ) );
+			var roots = new Roots( (IEnumerable)api.JobMounts.GetValue( job ), (string)api.JobStaging.GetValue( job ), input is null ? null : from );
 			var relative = Path.GetRelativePath( rootPath, source ).Replace( '\\', '/' ).ToLowerInvariant();
 			var args = string.Join( '\u001f', (IEnumerable<string>)api.JobArgs.GetValue( job ) );
 			var sourceHash = CacheStore.Hex( System.Security.Cryptography.SHA256.HashData( bytes ) );
-			string Key( string of ) => CacheStore.Sha( $"{Format}\n{of}\n{engineId}\n{roots.Names}\n{mod}\n{relative}\n{sourceHash}\n{args}" );
+			var kind = input is null ? "file" : $"child {(uint)api.JobInputFingerprint.GetValue( input ):x8}";
+			string Key( string of ) => CacheStore.Sha( $"{Format}\n{of}\n{engineId}\n{roots.Names}\n{mod}\n{relative}\n{kind}\n{sourceHash}\n{args}" );
 
 			return new Job
 			{
@@ -563,6 +601,13 @@ internal static class AssetCache
 				manifest.Outputs.Add( new( relative, size, hash ) );
 			}
 
+			// The child sources it declared: restored with the outputs, the build declares them again.
+			if ( api.Sources?.GetValue( result ) is IEnumerable sources )
+			{
+				foreach ( var source in sources )
+					manifest.Sources.Add( new( roots.Token( (string)api.SourcePath.GetValue( source ) ), (uint)api.SourceFingerprint.GetValue( source ), (byte[])api.SourceBytes.GetValue( source ) ) );
+			}
+
 			var text = manifest.ToString();
 			var kept = new DirectoryInfo( Folder );
 			if ( kept.Exists )
@@ -588,15 +633,16 @@ internal static class AssetCache
 		if ( hashes.TryGetValue( path, out var known ) && known.Size == size && known.Time == time )
 			return known.Hash;
 
-		var hash = api.HashFile( path );
+		var hash = hashFile( path );
 		hashes[path] = (size, time, hash);
 		return hash;
 	}
 
 	/// <summary>
 	/// The folders a job reads from and writes to, by a name that is the same in every clone:
-	/// each mount by its mod and its place among the mounts of that mod, the job's staging, and
-	/// the engine's folder. A path in none of them keeps its full path.
+	/// each mount by its mod and its place among the mounts of that mod, the job's staging, the
+	/// file of the child source it compiles, and the engine's folder. A path in none of them keeps
+	/// its full path.
 	/// </summary>
 	sealed class Roots
 	{
@@ -605,14 +651,18 @@ internal static class AssetCache
 
 		internal readonly string Staging;
 
+		// The file holding the bytes of the child source the job compiles, or null.
+		readonly string input;
+
 		/// <summary>
 		/// The mounts' names in mount order: part of what a compile is kept under.
 		/// </summary>
 		internal readonly string Names;
 
-		internal Roots( IEnumerable jobMounts, string staging )
+		internal Roots( IEnumerable jobMounts, string staging, string input )
 		{
 			Staging = Folder( staging );
+			this.input = input is null ? null : Path.GetFullPath( input );
 			var counts = new Dictionary<string, int>( StringComparer.OrdinalIgnoreCase );
 			foreach ( ITuple mount in jobMounts )
 			{
@@ -633,6 +683,8 @@ internal static class AssetCache
 		internal string Token( string path )
 		{
 			var full = Path.GetFullPath( path );
+			if ( string.Equals( full, input, StringComparison.OrdinalIgnoreCase ) )
+				return "i|";
 			if ( full.StartsWith( Staging, StringComparison.OrdinalIgnoreCase ) )
 				return $"s|{full[Staging.Length..].Replace( '\\', '/' )}";
 
@@ -655,6 +707,8 @@ internal static class AssetCache
 				return rest;
 			if ( name == "s" )
 				return Path.Combine( Staging, rest );
+			if ( name == "i" )
+				return input;
 
 			foreach ( var (known, folder) in longestFirst )
 			{
@@ -693,6 +747,7 @@ internal static class AssetCache
 		internal record struct Input( string Path, bool Exists, uint Checksum, bool Game, string Hash );
 		internal record struct Special( string Compiler, uint Data, string Name, uint Fingerprint );
 		internal record struct Read( string Source, string Compiled, bool OrderOnly, string File, string Hash );
+		internal record struct Source( string Path, uint Fingerprint, byte[] Bytes );
 
 		internal double Seconds;
 		internal string Log = "";
@@ -701,6 +756,7 @@ internal static class AssetCache
 		internal readonly List<Special> Specials = [];
 		internal readonly List<string> Arguments = [];
 		internal readonly List<Read> Reads = [];
+		internal readonly List<Source> Sources = [];
 
 		public override string ToString()
 		{
@@ -713,6 +769,7 @@ internal static class AssetCache
 			foreach ( var x in Specials ) text.Append( $"special\t{x.Compiler}\t{x.Data}\t{x.Name}\t{x.Fingerprint:x8}\n" );
 			foreach ( var x in Arguments ) text.Append( $"arg\t{x}\n" );
 			foreach ( var x in Reads ) text.Append( $"read\t{x.Source}\t{x.Compiled}\t{(x.OrderOnly ? 1 : 0)}\t{x.File}\t{x.Hash}\n" );
+			foreach ( var x in Sources ) text.Append( $"source\t{x.Path}\t{x.Fingerprint:x8}\t{Convert.ToBase64String( x.Bytes )}\n" );
 			text.Append( "end\n" );
 			return text.ToString();
 		}
@@ -738,6 +795,7 @@ internal static class AssetCache
 					case ("special", 5 ): manifest.Specials.Add( new( f[1], uint.Parse( f[2] ), f[3], uint.Parse( f[4], NumberStyles.HexNumber ) ) ); break;
 					case ("arg", 2 ): manifest.Arguments.Add( f[1] ); break;
 					case ("read", 6 ): manifest.Reads.Add( new( f[1], f[2], f[3] == "1", f[4], f[5] ) ); break;
+					case ("source", 4 ): manifest.Sources.Add( new( f[1], uint.Parse( f[2], NumberStyles.HexNumber ), Convert.FromBase64String( f[3] ) ) ); break;
 					default: return null;
 				}
 			}
@@ -765,7 +823,14 @@ internal static class AssetCache
 			foreach ( var x in Reads )
 				reads.Add( api.NewRead.Invoke( [roots.Resolve( x.Source ), x.Compiled == "-" ? null : roots.Resolve( x.Compiled ), x.OrderOnly] ) );
 
-			return api.NewResult.Invoke( [true, Log, outputs, inputs, specials, new List<string>( Arguments ), reads] );
+			object[] parts = [true, Log, outputs, inputs, specials, new List<string>( Arguments ), reads];
+			if ( api.Sources is null )
+				return api.NewResult.Invoke( parts );
+
+			var sources = (IList)Activator.CreateInstance( api.ListOfSource );
+			foreach ( var x in Sources )
+				sources.Add( api.NewSource.Invoke( [Path.GetFullPath( roots.Resolve( x.Path ) ), x.Fingerprint, x.Bytes] ) );
+			return api.NewResult.Invoke( [.. parts, sources] );
 		}
 	}
 
@@ -850,138 +915,6 @@ internal static class AssetCache
 					return true;
 			}
 			return false;
-		}
-	}
-
-	/// <summary>
-	/// The content build's types as this patch uses them, found by name and checked for shape.
-	/// </summary>
-	sealed class Api
-	{
-		internal MethodInfo Compile, Published, Fingerprints, BuildAsync, Build;
-		internal PropertyInfo InProcess, Force;
-		internal PropertyInfo JobRoot, JobMounts, JobSource, JobStaging, JobArgs, JobMode, RootMod, RootPath;
-		internal PropertyInfo Success, ResultLog, Outputs, Inputs, Specials, Arguments, Prerequisites;
-		internal PropertyInfo InputPath, InputExists, InputChecksum, InputGame;
-		internal PropertyInfo SpecialCompiler, SpecialData, SpecialName, SpecialFingerprint;
-		internal PropertyInfo ReadSource, ReadCompiled, ReadOrderOnly;
-		internal ConstructorInfo NewResult, NewInput, NewSpecial, NewRead;
-		internal Type ListOfInput, ListOfSpecial, ListOfRead;
-		internal Func<string, string> HashFile;
-
-		internal static Api Find( Assembly content )
-		{
-			const string Space = "Sandbox.ContentBuild.";
-			var compiler = content.GetType( Space + "ResourceCompiler" );
-			var builder = content.GetType( Space + "ContentBuilder" );
-			var request = content.GetType( Space + "BuildRequest" );
-			var report = content.GetType( Space + "BuildReport" );
-			var contract = content.GetType( Space + "IAssetCompiler" );
-			var job = content.GetType( Space + "CompileJob" );
-			var root = content.GetType( Space + "ContentRoot" );
-			var result = content.GetType( Space + "CompileResult" );
-			var input = content.GetType( Space + "InputFact" );
-			var special = content.GetType( Space + "SpecialDependency" );
-			var read = content.GetType( Space + "PrerequisiteRead" );
-			var hashing = content.GetType( Space + "Hashing" );
-			if ( compiler is null || builder is null || request is null || report is null || contract is null || job is null || root is null || result is null || input is null || special is null || read is null || hashing is null )
-			{
-				Patches.Skipped( Patch, "Sandbox.ContentBuild's ResourceCompiler, ContentBuilder, CompileJob, CompileResult or their parts" );
-				return null;
-			}
-
-			var strings = typeof( IReadOnlyList<string> );
-			Type ListOf( Type item ) => typeof( IReadOnlyList<> ).MakeGenericType( item );
-			var api = new Api
-			{
-				Compile = compiler.GetMethod( "Compile", Patches.Instance, [job, typeof( CancellationToken )] ),
-				Published = compiler.GetMethod( "Published", Patches.Instance, [strings] ),
-				Fingerprints = compiler.GetMethod( "Fingerprints", Patches.Instance, [ListOf( special )] ),
-				BuildAsync = builder.GetMethod( "BuildAsync", Patches.Statics, [request, contract, typeof( CancellationToken )] ),
-				Build = builder.GetMethod( "Build", Patches.Statics, [request, contract, typeof( CancellationToken )] ),
-				InProcess = compiler.GetProperty( "InProcess" ),
-				Force = request.GetProperty( "Force" ),
-				JobRoot = job.GetProperty( "Root" ),
-				JobMounts = job.GetProperty( "Mounts" ),
-				JobSource = job.GetProperty( "Source" ),
-				JobStaging = job.GetProperty( "Staging" ),
-				JobArgs = job.GetProperty( "CompilerArgs" ),
-				JobMode = job.GetProperty( "Mode" ),
-				RootMod = root.GetProperty( "Mod" ),
-				RootPath = root.GetProperty( "Path" ),
-				Success = result.GetProperty( "Success" ),
-				ResultLog = result.GetProperty( "Log" ),
-				Outputs = result.GetProperty( "Outputs" ),
-				Inputs = result.GetProperty( "Inputs" ),
-				Specials = result.GetProperty( "Special" ),
-				Arguments = result.GetProperty( "Arguments" ),
-				Prerequisites = result.GetProperty( "Prerequisites" ),
-				InputPath = input.GetProperty( "Path" ),
-				InputExists = input.GetProperty( "Exists" ),
-				InputChecksum = input.GetProperty( "Checksum" ),
-				InputGame = input.GetProperty( "Game" ),
-				SpecialCompiler = special.GetProperty( "Compiler" ),
-				SpecialData = special.GetProperty( "Data" ),
-				SpecialName = special.GetProperty( "Name" ),
-				SpecialFingerprint = special.GetProperty( "Fingerprint" ),
-				ReadSource = read.GetProperty( "Source" ),
-				ReadCompiled = read.GetProperty( "Compiled" ),
-				ReadOrderOnly = read.GetProperty( "OrderOnly" ),
-				NewResult = result.GetConstructor( [typeof( bool ), typeof( string ), strings, ListOf( input ), ListOf( special ), strings, ListOf( read )] ),
-				NewInput = input.GetConstructor( [typeof( string ), typeof( bool ), typeof( uint ), typeof( bool )] ),
-				NewSpecial = special.GetConstructor( [typeof( string ), typeof( uint ), typeof( string ), typeof( uint )] ),
-				NewRead = read.GetConstructor( [typeof( string ), typeof( string ), typeof( bool )] ),
-				ListOfInput = typeof( List<> ).MakeGenericType( input ),
-				ListOfSpecial = typeof( List<> ).MakeGenericType( special ),
-				ListOfRead = typeof( List<> ).MakeGenericType( read ),
-			};
-
-			var hashFile = hashing.GetMethod( "File", Patches.Statics, [typeof( string )] );
-			bool Is( PropertyInfo property, Type type ) => property?.PropertyType == type;
-			var shaped = api.Compile?.ReturnType == result
-				&& api.Published?.ReturnType == typeof( void )
-				&& api.Fingerprints?.ReturnType == ListOf( typeof( uint? ) )
-				&& api.BuildAsync?.ReturnType == typeof( Task<> ).MakeGenericType( report )
-				&& api.Build?.ReturnType == report
-				&& api.InProcess is not null && Is( api.Force, typeof( bool ) )
-				&& Is( api.JobRoot, root ) && Is( api.JobMounts, typeof( IReadOnlyList<(string Mod, string Path)> ) )
-				&& Is( api.JobSource, typeof( string ) ) && Is( api.JobStaging, typeof( string ) ) && Is( api.JobArgs, strings )
-				&& api.JobMode is { PropertyType.IsEnum: true }
-				&& Enum.GetNames( api.JobMode.PropertyType ).AsSpan().SequenceEqual( ["Compile", "Describe", "Adopt"] )
-				&& Is( api.RootMod, typeof( string ) ) && Is( api.RootPath, typeof( string ) )
-				&& Is( api.Success, typeof( bool ) ) && Is( api.ResultLog, typeof( string ) ) && Is( api.Outputs, strings )
-				&& Is( api.Inputs, ListOf( input ) ) && Is( api.Specials, ListOf( special ) ) && Is( api.Arguments, strings ) && Is( api.Prerequisites, ListOf( read ) )
-				&& Is( api.InputPath, typeof( string ) ) && Is( api.InputExists, typeof( bool ) ) && Is( api.InputChecksum, typeof( uint ) ) && Is( api.InputGame, typeof( bool ) )
-				&& Is( api.SpecialCompiler, typeof( string ) ) && Is( api.SpecialData, typeof( uint ) ) && Is( api.SpecialName, typeof( string ) ) && Is( api.SpecialFingerprint, typeof( uint ) )
-				&& Is( api.ReadSource, typeof( string ) ) && Is( api.ReadCompiled, typeof( string ) ) && Is( api.ReadOrderOnly, typeof( bool ) )
-				&& api.NewResult is not null && api.NewInput is not null && api.NewSpecial is not null && api.NewRead is not null
-				&& hashFile?.ReturnType == typeof( string );
-			if ( !shaped )
-			{
-				Patches.Skipped( Patch, "the shape of Sandbox.ContentBuild's compile job, result or compiler" );
-				return null;
-			}
-
-			api.HashFile = hashFile.CreateDelegate<Func<string, string>>();
-
-			// What a compile reports the low half of: the 16 hex digits of a file's XXH3-64. A compile is
-			// only kept when the two agree, so another hash here would keep nothing rather than something wrong.
-			var probe = Path.Combine( CacheStore.Root, "tmp", Guid.NewGuid().ToString( "N" ) );
-			try
-			{
-				File.WriteAllText( probe, "toolgun" );
-				var hash = api.HashFile( probe );
-				if ( hash.Length != 16 || !ulong.TryParse( hash, NumberStyles.HexNumber, null, out _ ) )
-				{
-					Patches.Skipped( Patch, "Hashing.File as the XXH3-64 of a file in hex" );
-					return null;
-				}
-			}
-			finally
-			{
-				File.Delete( probe );
-			}
-			return api;
 		}
 	}
 }
