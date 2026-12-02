@@ -38,7 +38,9 @@ Term_Options :: struct {
 	// bones' lengths) are not pulled down.
 	max_extension:  f32,
 	iterations:     int,
-	smooth:         int,
+	// The time scale of the fit over time the corrections get (frames at
+	// 30 fps, 0 for none).
+	smooth:         f32,
 	root_mobility:  f32,
 	// Each leg stays as step 2 left it, knee and foot.
 	pin_legs:       bool,
@@ -106,7 +108,6 @@ retarget_terms :: proc(setup: ^Contact_Setup, source_clip: Clip, clip: ^Clip, op
 	report.key_points = len(keys)
 	unit := target.skeleton.unit_meters > 0 ? target.skeleton.unit_meters : 1
 	deltas := make([][3]f32, clip.frames * joints, context.temp_allocator)
-	scratch := make([][3]f32, clip.frames, context.temp_allocator)
 	terms := make([dynamic]Term, 0, 1024, context.temp_allocator)
 	previous_source := make([][3]f32, len(keys), context.temp_allocator)
 	previous_target := make([][3]f32, len(keys), context.temp_allocator)
@@ -245,7 +246,7 @@ retarget_terms :: proc(setup: ^Contact_Setup, source_clip: Clip, clip: ^Clip, op
 			deltas[f * joints + j] = s.positions[j] - s.start[j]
 		}
 	}
-	smooth_corrections(deltas, clip.frames, joints, options.smooth, scratch, plays_round(setup.target.skeleton, clip^))
+	fit_corrections(deltas, clip.frames, joints, options.smooth * max(clip.fps, 1) / 30, plays_round(setup.target.skeleton, clip^))
 	report.max_correction = solver_apply(setup, clip, deltas, options.root_mobility) * unit
 	return
 }

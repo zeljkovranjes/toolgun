@@ -16,10 +16,10 @@ import "core:math/linalg"
 // length, so neither side crosses to the other, while across it proportions
 // decide; a fixed set of far pairs asks only for the same direction. The target's limb joints move to meet them, bone
 // lengths kept by projection, and the chain bones turn to their new joints;
-// legs stay as step 2 left them. Corrections are smoothed over time and
-// applied whole: what penetration they leave is step 5's to fix. A limb in
-// one of the source's own contacts (contact_part_weights) is left to step 5,
-// which keeps the contact.
+// legs stay as step 2 left them. Corrections are fitted over time
+// (fit_corrections) and applied whole: what penetration they leave is step
+// 5's to fix. A limb in one of the source's own contacts
+// (contact_part_weights) is left to step 5, which keeps the contact.
 
 Proxy_Options :: struct {
 	spheres:       bool,
@@ -48,8 +48,9 @@ Proxy_Options :: struct {
 	distal:        f32,
 	iterations:    int,
 	rounds:        int,
-	// Frames of the Gaussian smoothing the corrections get (0 for none).
-	smooth:        int,
+	// The time scale of the fit over time the corrections get (frames at
+	// 30 fps, 0 for none).
+	smooth:        f32,
 	// How freely each limb's second joint (the shoulder, the hip's child) moves.
 	root_mobility: f32,
 	// Each leg stays as step 2 left it, knee and foot: turning a knee for
@@ -135,7 +136,6 @@ retarget_proxies :: proc(setup: ^Contact_Setup, source_clip: Clip, clip: ^Clip, 
 	far := far_pairs(target^, sensors, options.far_pairs)
 	unit := target.skeleton.unit_meters > 0 ? target.skeleton.unit_meters : 1
 	deltas := make([][3]f32, clip.frames * joints, context.temp_allocator)
-	scratch := make([][3]f32, clip.frames, context.temp_allocator)
 	constraints := make([dynamic]Pair_Constraint, 0, 1024, context.temp_allocator)
 	sensor_scratch := Sensor_Scratch {
 		valid   = sensors,
@@ -224,7 +224,7 @@ retarget_proxies :: proc(setup: ^Contact_Setup, source_clip: Clip, clip: ^Clip, 
 				deltas[f * joints + j] = s.positions[j] - s.start[j]
 			}
 		}
-		smooth_corrections(deltas, clip.frames, joints, options.smooth, scratch, plays_round(setup.target.skeleton, clip^))
+		fit_corrections(deltas, clip.frames, joints, options.smooth * max(clip.fps, 1) / 30, plays_round(setup.target.skeleton, clip^))
 		report.max_correction = max(report.max_correction, solver_apply(setup, clip, deltas, options.root_mobility) * unit)
 	}
 	report.near_pairs = f32(pair_count) / f32(clip.frames)

@@ -635,8 +635,11 @@ space_time :: proc(fx: ^Fixer, solved: []int, loop: bool) -> int {
 		fit:   ^Fit,
 		scope: []int,
 	}
-	for _ in 0 ..< options.rounds {
-		fit_round(fx, &fit)
+	for k in 0 ..< options.rounds {
+		// A round whose pushes barely change the fit has done what it can.
+		if change := fit_round(fx, &fit); k > 0 && change < ROUND_STILL * math.RAD_PER_DEG {
+			break
+		}
 		// The frames the fit moved, or holds to a goal: the rest have the
 		// input's clean pose.
 		clear(&scope)
@@ -730,6 +733,10 @@ WEIGHT_GROWTH :: f32(1.5)
 WEIGHT_MOST :: 64
 @(private = "file")
 GAIN_MOST :: 16
+// The largest change of any bone's fitted correction, in degrees, below
+// which a round stops the rounds.
+@(private = "file")
+ROUND_STILL :: 0.1
 
 // A bone's correction on frame f in the clip: its turn from the input.
 @(private = "file")
@@ -821,13 +828,12 @@ space_time_frame :: proc(fx: ^Fixer, fit: ^Fit, sc: ^Fix_Scratch, f: int) {
 fit_push :: proc(fx: ^Fixer, fit: ^Fit) {
 	frames, n, parts := fx.clip.frames, fx.clip.bone_count, len(fx.body.parts)
 	options := fx.options
-	fit_factor(fit, fit.weight, frames)
-	size := frames + 2 * fit.pad
-	for i in 0 ..< size {
+	time_fit_factor(&fit.band, fit.weight)
+	for &b, i in fit.b {
 		f := ((i - fit.pad) % frames + frames) % frames
-		fit.b[i] = fit.pushing[f] ? fit.weight[f] : 0
+		b = fit.pushing[f] ? fit.weight[f] : 0
 	}
-	fit_solve(fit, size)
+	time_fit_solve(&fit.band)
 	for f in 0 ..< frames {
 		if !fit.pushing[f] {
 			continue
@@ -1328,7 +1334,11 @@ fix_turns :: proc(fx: ^Fixer, sc: ^Fix_Scratch, stage: int, within, floor, gain:
 			}
 		}
 		if !found {
-			append(&sc.groups, Push_Group{a, b, int(hit.part), int(hit.inside), excess, sc.pose.samples[hit.sample], hit.out, b >= 0 && in_contact(sc.touching, int(hit.part), int(hit.inside))})
+			// Parts touching on the source keep to their surface only where
+			// an arm can give way: legs touching (thighs brushing in a walk)
+			// are pushed apart like any two, to the surface they touch at.
+			contact := b >= 0 && in_contact(sc.touching, int(hit.part), int(hit.inside)) && part_yield(body, int(hit.part), true) + part_yield(body, int(hit.inside), true) > 0
+			append(&sc.groups, Push_Group{a, b, int(hit.part), int(hit.inside), excess, sc.pose.samples[hit.sample], hit.out, contact})
 		}
 	}
 
@@ -1647,17 +1657,13 @@ Fit :: struct {
 	goal_offsets: [][3]f32,
 	turns:        [][3]f32,
 	offsets:      [][3]f32,
-	// The change and acceleration penalties, and the pull to no correction
-	// that fades it out away from the goals.
-	velocity, lambda, mu: f32,
-	// Frames carried round from the other end on each side when the clip
-	// plays round (0 when it does not): the fit runs over them too, so the
-	// corrections meet across the seam.
-	pad:        int,
-	// LDL^T of the pentadiagonal system: d, and the two subdiagonals of L.
-	d, m1, m2:  []f32,
-	// Right-hand side and solution of one series.
-	b, x:       []f32,
+	// The fitted corrections of the round before.
+	last_turns:   [][3]f32,
+	// The banded fit through the weights (its change and acceleration
+	// penalties, the pull to no correction that fades it out away from the
+	// goals, the frames carried round the seam), and through a held leg's.
+	using band: Time_Fit,
+	held_band:  Time_Fit,
 	// Per leg: its thigh's and shin's length, and per frame (leg-major) the
 	// way from its hip to its ankle in the input.
 	thigh, shin: []f32,
@@ -1691,25 +1697,13 @@ fit_make :: proc(fx: ^Fixer, length: f32, loop: bool, allocator := context.alloc
 	fit.goal_offsets = make([][3]f32, frames * parts)
 	fit.turns = make([][3]f32, frames * n)
 	fit.offsets = make([][3]f32, frames * parts)
+	fit.last_turns = make([][3]f32, frames * n)
 	fit.failing = make([]bool, frames)
 	fit.pushing = make([]bool, frames)
 	fit.push_turns = make([][3]f32, frames * n)
 	fit.push_offsets = make([][3]f32, frames * parts)
-	l2 := length * length
-	// A time scale of length frames: the penalties smooth over about as
-	// many, and the correction fades out over about twice as many.
-	fit.velocity = l2
-	fit.lambda = l2 * l2
-	fit.mu = 1.0 / 16
-	if loop {
-		fit.pad = min(frames, max(12, 4 * fit.blend))
-	}
-	size := frames + 2 * fit.pad
-	fit.d = make([]f32, size)
-	fit.m1 = make([]f32, size)
-	fit.m2 = make([]f32, size)
-	fit.b = make([]f32, size)
-	fit.x = make([]f32, size)
+	fit.band = time_fit_make(frames, length, loop)
+	fit.held_band = time_fit_make(frames, length, loop)
 	fit.moved = make([]bool, n)
 	fit.placed = make([]bool, n)
 	legs := len(fx.kin.legs)
@@ -1739,9 +1733,10 @@ fit_make :: proc(fx: ^Fixer, length: f32, loop: bool, allocator := context.alloc
 }
 
 // One round: the fit through the goals of the frames it holds to, written
-// over every frame, legs back on their feet.
+// over every frame, legs back on their feet. Returns how far it moved any
+// bone's fitted correction from the round before (radians).
 @(private = "file")
-fit_round :: proc(fx: ^Fixer, fit: ^Fit) {
+fit_round :: proc(fx: ^Fixer, fit: ^Fit) -> (change: f32) {
 	clip, body := fx.clip, fx.body
 	frames, n, parts := clip.frames, len(body.skeleton.bones), len(body.parts)
 	for &m in fit.moved {
@@ -1755,29 +1750,18 @@ fit_round :: proc(fx: ^Fixer, fit: ^Fit) {
 			fit.moved[i] ||= linalg.length2(fit.goal_turns[f * n + i]) > 1e-12
 		}
 	}
+	copy(fit.last_turns, fit.turns)
 	copy(fit.turns, fit.goal_turns)
 	copy(fit.offsets, fit.goal_offsets)
-	fit_factor(fit, fit.weight, frames)
-	// Each series in turn: the fitted values over the solved ones.
-	series :: proc(fit: ^Fit, weight: []f32, values: [][3]f32, stride, index, frames: int) {
-		size := frames + 2 * fit.pad
-		for c in 0 ..< 3 {
-			for i in 0 ..< size {
-				f := ((i - fit.pad) % frames + frames) % frames
-				fit.b[i] = weight[f] > 0 ? weight[f] * values[f * stride + index][c] : 0
-			}
-			fit_solve(fit, size)
-			for f in 0 ..< frames {
-				values[f * stride + index][c] = fit.x[f + fit.pad]
-			}
-		}
-	}
+	time_fit_factor(&fit.band, fit.weight)
 	// The fitted values replace the goals' copies in place.
-	smoothed := fit.turns
 	for i in 0 ..< n {
 		if fit.moved[i] {
-			series(fit, fit.weight, smoothed, n, i, frames)
+			time_fit_series(&fit.band, fit.weight, fit.turns, n, i)
 		}
+	}
+	for t, k in fit.turns {
+		change = max(change, linalg.length(t - fit.last_turns[k]))
 	}
 	// A foot held planted keeps no offset across the ground (only up out
 	// of it): held to none hard there, so the fit eases it in and out
@@ -1794,7 +1778,7 @@ fit_round :: proc(fx: ^Fixer, fit: ^Fit) {
 	up := body.up
 	for p in 0 ..< parts {
 		if !held[p] {
-			series(fit, fit.weight, fit.offsets, parts, p, frames)
+			time_fit_series(&fit.band, fit.weight, fit.offsets, parts, p)
 			continue
 		}
 		// Its rise out of the ground the most any frame near needs, eased
@@ -1811,9 +1795,8 @@ fit_round :: proc(fx: ^Fixer, fit: ^Fit) {
 			}
 		}
 		rise_ease(fx, fit, p)
-		fit_factor(fit, fit.held, frames)
-		series(fit, fit.held, fit.offsets, parts, p, frames)
-		fit_factor(fit, fit.weight, frames)
+		time_fit_factor(&fit.held_band, fit.held)
+		time_fit_series(&fit.held_band, fit.held, fit.offsets, parts, p)
 		for f in 0 ..< frames {
 			fit.offsets[f * parts + p] += up * fit.rise[f]
 		}
@@ -1854,6 +1837,7 @@ fit_round :: proc(fx: ^Fixer, fit: ^Fit) {
 		write_local(clip, f, sc.local)
 		copy(fx.offsets[f * parts:][:parts], sc.offset)
 	})
+	return
 }
 
 // A held foot's rise over time (fit.rise, what each frame needs), eased
@@ -1937,82 +1921,6 @@ peak_hold :: proc(values: []f32, blend: int, wrap: bool) {
 // How hard the fit holds a held foot's offset to none.
 @(private = "file")
 HELD_FIT :: 1024
-
-// Factors (W + velocity D1^T D1 + lambda D2^T D2 + mu I), W the weights per
-// frame and D1, D2 the first and second difference over frames, as L D L^T
-// with L unit lower triangular of bandwidth 2.
-@(private = "file")
-fit_factor :: proc(fit: ^Fit, weight: []f32, source: int) {
-	// The bands of the matrix: a0 the diagonal, a1 and a2 the first and
-	// second off it (in d, m1, m2 until factored), over the frames and those
-	// carried round on either side.
-	a0, a1, a2 := fit.d, fit.m1, fit.m2
-	frames := source + 2 * fit.pad
-	for i in 0 ..< frames {
-		a0[i], a1[i], a2[i] = weight[((i - fit.pad) % source + source) % source] + fit.mu, 0, 0
-	}
-	coefficients := [3]f32{1, -2, 1}
-	for r in 0 ..< frames - 2 {
-		for i in 0 ..< 3 {
-			a0[r + i] += fit.lambda * coefficients[i] * coefficients[i]
-			if i < 2 {
-				a1[r + i] += fit.lambda * coefficients[i] * coefficients[i + 1]
-			}
-		}
-		a2[r] += fit.lambda * coefficients[0] * coefficients[2]
-	}
-	for r in 0 ..< frames - 1 {
-		a0[r] += fit.velocity
-		a0[r + 1] += fit.velocity
-		a1[r] -= fit.velocity
-	}
-	for i in 0 ..< frames {
-		d := a0[i]
-		if i >= 1 {
-			d -= fit.m1[i - 1] * fit.m1[i - 1] * fit.d[i - 1]
-		}
-		if i >= 2 {
-			d -= fit.m2[i - 2] * fit.m2[i - 2] * fit.d[i - 2]
-		}
-		// a1[i] and a2[i] are still the matrix's: m1[i] and m2[i] are only
-		// written below.
-		below1 := a1[i]
-		below2 := a2[i]
-		if i >= 1 {
-			below1 -= fit.m2[i - 1] * fit.m1[i - 1] * fit.d[i - 1]
-		}
-		fit.d[i] = d
-		fit.m1[i] = below1 / d
-		fit.m2[i] = below2 / d
-	}
-}
-
-// Solves the factored system for fit.b into fit.x.
-@(private = "file")
-fit_solve :: proc(fit: ^Fit, frames: int) {
-	x := fit.x
-	for i in 0 ..< frames {
-		y := fit.b[i]
-		if i >= 1 {
-			y -= fit.m1[i - 1] * x[i - 1]
-		}
-		if i >= 2 {
-			y -= fit.m2[i - 2] * x[i - 2]
-		}
-		x[i] = y
-	}
-	for i in 0 ..< frames {
-		x[i] /= fit.d[i]
-	}
-	for i := frames - 1; i >= 0; i -= 1 {
-		if i + 1 < frames {
-			x[i] -= fit.m1[i] * x[i + 1]
-		}
-		if i + 2 < frames {
-			x[i] -= fit.m2[i] * x[i + 2]
-		}
-	}
-}
 
 // A unit quaternion (w >= 0) as its turn's axis times its angle.
 @(private = "file")

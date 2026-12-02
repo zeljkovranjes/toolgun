@@ -451,36 +451,170 @@ carry_vector :: #force_inline proc(scale: f32, source, target: Body_Axes, v: [3]
 	return target.left * c.x + target.up * c.y + target.forward * c.z
 }
 
-// Smooths per-frame joint corrections over time: a Gaussian of radius
-// frames (none at 0), each joint on its own, round the ends when the clip
-// loops.
-smooth_corrections :: proc(deltas: [][3]f32, frames, joints, radius: int, scratch: [][3]f32, loop := false) {
-	if radius <= 0 || frames < 2 {
+// A least-squares fit over time of per-frame values (one series at a time):
+// held to goals by a weight per frame, pulled a little towards none (mu),
+// and penalized for their change (velocity) and acceleration (lambda) over
+// frames, round the seam when the clip plays round.
+Time_Fit :: struct {
+	velocity, lambda, mu: f32,
+	// Frames carried round from the other end on each side when the clip
+	// plays round (0 when it does not): the fit runs over them too, so the
+	// values meet across the seam.
+	pad:                  int,
+	// LDL^T of the pentadiagonal system: d, and the two subdiagonals of L;
+	// the weights it was factored for.
+	d, m1, m2:            []f32,
+	factored:             []f32,
+	ready:                bool,
+	// Right-hand side and solution of one series.
+	b, x:                 []f32,
+}
+
+// A fit over frames with a time scale of length frames: the penalties
+// smooth over about as many, and a value fades to none over about twice as
+// many away from its goals.
+time_fit_make :: proc(frames: int, length: f32, loop: bool, allocator := context.allocator) -> (t: Time_Fit) {
+	context.allocator = allocator
+	l2 := length * length
+	t.velocity = l2
+	t.lambda = l2 * l2
+	t.mu = 1.0 / 16
+	if loop {
+		t.pad = min(frames, max(12, 4 * max(int(math.round(length)), 1)))
+	}
+	size := frames + 2 * t.pad
+	t.d = make([]f32, size)
+	t.m1 = make([]f32, size)
+	t.m2 = make([]f32, size)
+	t.b = make([]f32, size)
+	t.x = make([]f32, size)
+	t.factored = make([]f32, frames)
+	return
+}
+
+// Factors (W + velocity D1^T D1 + lambda D2^T D2 + mu I), W the weights per
+// frame and D1, D2 the first and second difference over frames, as L D L^T
+// with L unit lower triangular of bandwidth 2; kept while the weights stay.
+time_fit_factor :: proc(t: ^Time_Fit, weight: []f32) {
+	source := len(t.factored)
+	if t.ready && slice.equal(t.factored, weight[:source]) {
 		return
 	}
-	sigma := f32(radius) * 0.5
-	for j in 0 ..< joints {
-		for f in 0 ..< frames {
-			sum: [3]f32
-			weight: f32
-			for o in -radius ..= radius {
-				g := f + o
-				if loop {
-					g = (g % frames + frames) % frames
-				} else if g < 0 || g >= frames {
-					continue
-				}
-				w := math.exp(-f32(o * o) / (2 * sigma * sigma))
-				sum += deltas[g * joints + j] * w
-				weight += w
+	copy(t.factored, weight[:source])
+	t.ready = true
+	// The bands of the matrix: a0 the diagonal, a1 and a2 the first and
+	// second off it (in d, m1, m2 until factored), over the frames and those
+	// carried round on either side.
+	a0, a1, a2 := t.d, t.m1, t.m2
+	frames := source + 2 * t.pad
+	for i in 0 ..< frames {
+		a0[i], a1[i], a2[i] = weight[((i - t.pad) % source + source) % source] + t.mu, 0, 0
+	}
+	coefficients := [3]f32{1, -2, 1}
+	for r in 0 ..< frames - 2 {
+		for i in 0 ..< 3 {
+			a0[r + i] += t.lambda * coefficients[i] * coefficients[i]
+			if i < 2 {
+				a1[r + i] += t.lambda * coefficients[i] * coefficients[i + 1]
 			}
-			scratch[f] = sum / weight
 		}
-		for f in 0 ..< frames {
-			deltas[f * joints + j] = scratch[f]
+		a2[r] += t.lambda * coefficients[0] * coefficients[2]
+	}
+	for r in 0 ..< frames - 1 {
+		a0[r] += t.velocity
+		a0[r + 1] += t.velocity
+		a1[r] -= t.velocity
+	}
+	for i in 0 ..< frames {
+		d := a0[i]
+		if i >= 1 {
+			d -= t.m1[i - 1] * t.m1[i - 1] * t.d[i - 1]
+		}
+		if i >= 2 {
+			d -= t.m2[i - 2] * t.m2[i - 2] * t.d[i - 2]
+		}
+		// a1[i] and a2[i] are still the matrix's: m1[i] and m2[i] are only
+		// written below.
+		below1 := a1[i]
+		below2 := a2[i]
+		if i >= 1 {
+			below1 -= t.m2[i - 1] * t.m1[i - 1] * t.d[i - 1]
+		}
+		t.d[i] = d
+		t.m1[i] = below1 / d
+		t.m2[i] = below2 / d
+	}
+}
+
+// Solves the factored system for t.b into t.x.
+time_fit_solve :: proc(t: ^Time_Fit) {
+	x := t.x
+	frames := len(x)
+	for i in 0 ..< frames {
+		y := t.b[i]
+		if i >= 1 {
+			y -= t.m1[i - 1] * x[i - 1]
+		}
+		if i >= 2 {
+			y -= t.m2[i - 2] * x[i - 2]
+		}
+		x[i] = y
+	}
+	for i in 0 ..< frames {
+		x[i] /= t.d[i]
+	}
+	for i := frames - 1; i >= 0; i -= 1 {
+		if i + 1 < frames {
+			x[i] -= t.m1[i] * x[i + 1]
+		}
+		if i + 2 < frames {
+			x[i] -= t.m2[i] * x[i + 2]
 		}
 	}
 }
+
+// One series (values[f * stride + index], frame-major) fitted in place
+// through its goals, held by weight (factored for it).
+time_fit_series :: proc(t: ^Time_Fit, weight: []f32, values: [][3]f32, stride, index: int) {
+	frames := len(t.factored)
+	for c in 0 ..< 3 {
+		for i in 0 ..< len(t.b) {
+			f := ((i - t.pad) % frames + frames) % frames
+			t.b[i] = weight[f] > 0 ? weight[f] * values[f * stride + index][c] : 0
+		}
+		time_fit_solve(t)
+		for f in 0 ..< frames {
+			values[f * stride + index][c] = t.x[f + t.pad]
+		}
+	}
+}
+
+// Per-frame joint corrections (frame-major) fitted over time, with a time
+// scale of length frames (none at 0), round the seam when the clip plays
+// round: each joint held to its correction on every frame (none where the
+// frame's solve left it alone) and penalized for its change and
+// acceleration, as step 5's corrections are.
+fit_corrections :: proc(deltas: [][3]f32, frames, joints: int, length: f32, loop: bool) {
+	if length <= 0 || frames < 3 {
+		return
+	}
+	t := time_fit_make(frames, length, loop, context.temp_allocator)
+	weight := make([]f32, frames, context.temp_allocator)
+	slice.fill(weight, CORRECTION_WEIGHT)
+	time_fit_factor(&t, weight)
+	for j in 0 ..< joints {
+		for f in 0 ..< frames {
+			if linalg.length2(deltas[f * joints + j]) > 0 {
+				time_fit_series(&t, weight, deltas, joints, j)
+				break
+			}
+		}
+	}
+}
+
+// How hard fit_corrections holds each frame's correction: against the
+// pull to none (mu), how little of it the fit gives up.
+CORRECTION_WEIGHT :: 4
 
 // The chain index of a leg's contact bone, or -1.
 contact_index :: proc(chain: Body_Chain) -> int {

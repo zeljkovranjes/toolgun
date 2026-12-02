@@ -14,7 +14,6 @@ import "../src/domain"
 import "../src/usecases"
 
 // The s&box install with the Citizen addon, or "".
-@(private = "file")
 engine_with_citizen :: proc(s: usecases.Services) -> string {
 	for e in usecases.every_engine(s) {
 		if os.exists(join(e.path, "addons/citizen/Assets/models/citizen_human/human.vmdl")) {
@@ -250,12 +249,14 @@ walks_gain_no_pops_from_the_contact_passes :: proc(t: ^testing.T) {
 // that loop (the preview plays them round), seam included. Each clip's
 // largest change per frame and its largest acceleration stay within what it
 // reaches now (the goal: 2 degrees for the Soldier's clips, 3 for the
-// others): steps 3 and 4 smoothed and step 5 fitted as if the clip ended
-// there, so the corrections jumped 11 degrees between the Soldier run's
-// last frame and its first; step 5 eased a foot's rise from its last fit's,
-// spreading it until a foot one frame put into the floor stood 2 cm up the
-// whole clip and bent its knee back and forth with the stride; and frames
-// solved alone switched their corrections on and off between neighbours.
+// others): steps 3 and 4 smoothed (a box filter, until they were fitted
+// over time as step 5's corrections are) and step 5 fitted as if the clip
+// ended there, so the corrections jumped 11 degrees between the Soldier
+// run's last frame and its first; step 5 eased a foot's rise from its last
+// fit's, spreading it until a foot one frame put into the floor stood 2 cm
+// up the whole clip and bent its knee back and forth with the stride; and
+// frames solved alone switched their corrections on and off between
+// neighbours.
 @(test)
 corrections_change_smoothly :: proc(t: ^testing.T) {
 	arena: virtual.Arena
@@ -277,11 +278,11 @@ corrections_change_smoothly :: proc(t: ^testing.T) {
 	}
 	SOLDIER :: "/tmp/toolgun-fixtures/threejs/gltf/Soldier.glb"
 	bounds := []Bound {
-		{SOLDIER, "Idle", 1, 1},
-		{SOLDIER, "Run", 3, 3},
-		{SOLDIER, "Walk", 7, 12},
-		{"/tmp/toolgun-fixtures/mixamo/mixamo_walk.fbx", "", 7.5, 10.5},
-		{"/tmp/toolgun-fixtures/kimodo/ue5-anims/manny_cmu_02_08_walk.glb", "", 12.5, 12.5},
+		{SOLDIER, "Idle", 0.5, 0.5},
+		{SOLDIER, "Run", 2, 2},
+		{SOLDIER, "Walk", 6.5, 7},
+		{"/tmp/toolgun-fixtures/mixamo/mixamo_walk.fbx", "", 7, 10},
+		{"/tmp/toolgun-fixtures/kimodo/ue5-anims/manny_cmu_02_08_walk.glb", "", 12.5, 13},
 	}
 	n := len(onto.source.skeleton.bones)
 	for bound in bounds {
