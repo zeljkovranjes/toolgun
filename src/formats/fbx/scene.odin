@@ -55,6 +55,52 @@ mesh_names :: proc(data: []byte, allocator := context.allocator) -> (names: []st
 	return list[:], ""
 }
 
+// A binary file's takes from its Takes and GlobalSettings records only, for
+// listing clips without reading their keys. ok is false when the file has to
+// be read whole (ASCII, or no Takes record).
+read_takes :: proc(reader: Range_Reader, allocator := context.allocator) -> (clips: []model.Clip_Info, ok: bool) {
+	context.allocator = allocator
+	root: Node
+	root, ok = read_top_level(reader, {"GlobalSettings", "Takes"}, context.temp_allocator)
+	if !ok {
+		return
+	}
+	time_mode: i64
+	custom: f64 = -1
+	if settings, has := child(root, "GlobalSettings"); has {
+		if properties, has_properties := child(settings, "Properties70"); has_properties {
+			for p in properties.children {
+				switch prop_string(p, 0) {
+				case "TimeMode":
+					time_mode = prop_int(p, 4)
+				case "CustomFrameRate":
+					custom = prop_f64(p, 4)
+				}
+			}
+		}
+	}
+	fps := time_mode_fps(time_mode, custom)
+	takes, has_takes := child(root, "Takes")
+	if !has_takes {
+		return nil, false
+	}
+	list := make([dynamic]model.Clip_Info)
+	for take in takes.children {
+		if take.name != "Take" {
+			continue
+		}
+		info := model.Clip_Info {
+			name = strings.clone(split_name(prop_string(take, 0))),
+			fps  = fps,
+		}
+		if local, has_local := child(take, "LocalTime"); has_local && len(local.props) >= 2 {
+			info.frames = frame_count(prop_id(local, 0), prop_id(local, 1), fps)
+		}
+		append(&list, info)
+	}
+	return list[:], len(list) > 0
+}
+
 @(private)
 Object :: struct {
 	node:  Node,

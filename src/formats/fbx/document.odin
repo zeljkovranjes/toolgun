@@ -3,6 +3,7 @@
 package fbx
 
 import "base:intrinsics"
+import "base:runtime"
 import "core:compress/deflate"
 import "core:strconv"
 import "core:strings"
@@ -162,6 +163,66 @@ parse_binary :: proc(data: []byte) -> (root: Node, error: string) {
 	}
 	root.children = children[:]
 	return root, ""
+}
+
+// Gives up to size bytes of a file from offset; fewer at its end.
+Range_Reader :: struct {
+	procedure: proc(data: rawptr, offset: i64, size: int, allocator: runtime.Allocator) -> []byte,
+	data:      rawptr,
+}
+
+// The top-level records with these names, read without the rest of a binary
+// file: each record says where the next begins, so the large Objects record is
+// skipped unread. ok is false for ASCII files, which must be read whole.
+read_top_level :: proc(reader: Range_Reader, names: []string, allocator := context.allocator) -> (root: Node, ok: bool) {
+	context.allocator = allocator
+	header := reader.procedure(reader.data, 0, 27, context.temp_allocator)
+	if len(header) < 27 || string(header[:len(BINARY_MAGIC)]) != BINARY_MAGIC {
+		return {}, false
+	}
+	wide := intrinsics.unaligned_load((^u32)(&header[23])) >= 7500
+	record_header := wide ? 25 : 13
+	children := make([dynamic]Node)
+	at := 27
+	for {
+		head := reader.procedure(reader.data, i64(at), record_header + 255, context.temp_allocator)
+		if len(head) < record_header {
+			break
+		}
+		end := wide ? int(intrinsics.unaligned_load((^u64)(&head[0]))) : int(intrinsics.unaligned_load((^u32)(&head[0])))
+		name_length := int(head[record_header - 1])
+		if end <= at || record_header + name_length > len(head) {
+			break
+		}
+		name := string(head[record_header:][:name_length])
+		wanted := false
+		for n in names {
+			wanted ||= n == name
+		}
+		if wanted {
+			blob := reader.procedure(reader.data, i64(at), end - at, context.allocator)
+			if len(blob) < end - at {
+				return {}, false
+			}
+			// The record's offsets are the file's: a view of the blob that starts
+			// at offset zero lets the reader use them as they are. Nothing below
+			// the blob is ever read.
+			window := ([^]byte)(uintptr(raw_data(blob)) - uintptr(at))[:end]
+			r := Binary {
+				data = window,
+				at   = at,
+				wide = wide,
+			}
+			node, _, read := read_record(&r)
+			if !read {
+				return {}, false
+			}
+			append(&children, node)
+		}
+		at = end
+	}
+	root.children = children[:]
+	return root, true
 }
 
 @(private = "file")

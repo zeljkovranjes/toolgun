@@ -142,7 +142,8 @@ load :: proc(d: ^Document, data: []byte, loader: Loader) -> (error: string) {
 	}
 	select_bones(d)
 	if len(d.bones) == 0 {
-		return "glTF: the file has no skeleton"
+		// Every node holds a mesh and none is a joint or animated: a static mesh.
+		return "glTF: the file has no skeleton (an unrigged mesh: no skins, joints or animated nodes)"
 	}
 	bones := make([]model.Bone, len(d.bones))
 	for node, b in d.bones {
