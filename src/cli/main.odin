@@ -17,8 +17,9 @@ EXIT_USAGE :: 2
 USAGE :: `toolgun, a toolkit for s&box developers
 
 Usage:
-  toolgun doctor [--engine DIR] [--offline] [--json]
+  toolgun doctor [--engine DIR] [--offline] [--json] [--fix [--no-hook] [--yes]]
   toolgun engine [--engine DIR] [--choose] [--use DIR]
+  toolgun setup [--source] [--folder DIR] [--no-hook] [--dry-run] [--yes]
   toolgun project info [PATH]
   toolgun project check [PATH]
   toolgun project list [DIR]
@@ -32,6 +33,12 @@ Usage:
 PATH is a .sbproj file or a folder in a project; the working directory when left out.
 The s&box install is the folder given with --engine, else the one chosen before,
 else FACEPUNCH_ENGINE, Steam's, a running one, or one found by a search.
+
+setup sets s&box up when none is found: through Steam (on Linux with Proton),
+or from source with --source (cloned into --folder, ~/sbox-public by default).
+With an install it puts right what keeps it from running, as doctor --fix
+does. --dry-run prints the plan; --no-hook clears .NET variables from Steam's
+launch options with env -u rather than toolgun's run.
 `
 
 main :: proc() {
@@ -55,6 +62,8 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return EXIT_OK
 	case "doctor":
 		return doctor_command(s, args[1:])
+	case "setup":
+		return setup_command(s, args[1:])
 	case "engine":
 		return engine_command(s, args[1:])
 	case "update":

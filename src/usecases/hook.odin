@@ -1,5 +1,6 @@
 package usecases
 
+import "base:runtime"
 import "core:fmt"
 import "core:path/filepath"
 import "core:strings"
@@ -48,7 +49,7 @@ hook_status :: proc(s: Services, allocator := context.allocator) -> (status: Hoo
 	status.installed = s.files.kind(status.path) == .File
 	status.steam_running = steam_running(s)
 	launches: [dynamic]Hook_Launch
-	for config in steam_user_configs(s) {
+	for config in steam_user_configs(s, steam_roots_with_users(s)) {
 		data, ok := s.files.read_file(config, context.temp_allocator)
 		if !ok {
 			continue
@@ -77,58 +78,64 @@ hook_status :: proc(s: Services, allocator := context.allocator) -> (status: Hoo
 hook_set :: proc(s: Services, on: bool, restart_steam: bool, allocator := context.allocator) -> (error: string, ok: bool) {
 	context.allocator = allocator
 	if on {
-		built := built_hook_path(s, context.temp_allocator)
-		data, found := s.files.read_file(built, context.temp_allocator)
-		if !found {
-			return fmt.aprintf("there is no %s beside toolgun (%s): build it with ./build.sh hook", domain.HOOK_FILE, built), false
-		}
-		target := hook_path(s, context.temp_allocator)
-		if !s.files.make_directory(filepath.dir(target)) || !s.files.write_file(target, data) {
-			return fmt.aprintf("could not write %s", target), false
-		}
-	}
-	if !save_hook_enabled(s, on) {
+		hook_install(s) or_return
+	} else if !save_hook_enabled(s, false) {
 		return "could not save the choice in toolgun's settings", false
+	}
+	transform: Launch_Transform = on ? domain.hooked_launch_options : unhooked
+	unhooked :: proc(options, toolgun: string, allocator: runtime.Allocator) -> string {
+		return domain.unhooked_launch_options(options, allocator)
 	}
 
 	// Steam is closed only when a launch option has to change.
-	if len(launch_option_edits(s, on)) == 0 {
+	roots := steam_roots_with_users(s)
+	configs := steam_user_configs(s, roots)
+	if len(launch_option_edits(s, configs, transform)) == 0 {
 		return "", true
 	}
-	roots := steam_roots_with_users(s)
 	restarted := false
 	if steam_running(s) {
 		if !restart_steam {
 			return "Steam is running and would undo the change when it exits: close Steam first, or let toolgun restart it", false
 		}
-		if sbox_running(s) {
-			return "s&box is running, and restarting Steam would close it: close s&box first", false
-		}
-		for root in roots {
-			_ = s.processes.start(domain.steam_client_command(root, ODIN_OS, "-shutdown"), "", nil)
-		}
-		if !wait_for_steam_exit(s) {
-			return "Steam did not close; close it and try again", false
-		}
+		steam_close(s, roots) or_return
 		restarted = true
 	}
-
 	// Read again: Steam wrote its files as it closed.
-	for edit in launch_option_edits(s, on) {
-		if edit.error != "" {
-			return edit.error, false
-		}
-		if !s.files.write_file(edit.config, transmute([]byte)edit.text) {
-			return fmt.aprintf("could not write %s", edit.config), false
-		}
-	}
+	problem := write_launch_options(s, configs, transform)
 	if restarted {
 		for root in roots {
-			_ = s.processes.start(domain.steam_client_command(root, ODIN_OS), "", nil)
+			steam_start(s, root)
 		}
+	}
+	return problem, problem == ""
+}
+
+// Copies the hook built beside toolgun into toolgun's folder and turns it on.
+@(private)
+hook_install :: proc(s: Services) -> (error: string, ok: bool) {
+	built := built_hook_path(s, context.temp_allocator)
+	data, found := s.files.read_file(built, context.temp_allocator)
+	if !found {
+		return fmt.aprintf("there is no %s beside toolgun (%s): build it with ./build.sh hook", domain.HOOK_FILE, built), false
+	}
+	target := hook_path(s, context.temp_allocator)
+	if !s.files.make_directory(filepath.dir(target)) || !s.files.write_file(target, data) {
+		return fmt.aprintf("could not write %s", target), false
+	}
+	if !save_hook_enabled(s, true) {
+		return "could not save the choice in toolgun's settings", false
 	}
 	return "", true
 }
+
+// Whether the hook is built beside toolgun, so it can be turned on.
+hook_built :: proc(s: Services) -> bool {
+	return s.files.kind(built_hook_path(s, context.temp_allocator)) == .File
+}
+
+// What launch options become, given toolgun's CLI for its run.
+Launch_Transform :: #type proc(options, toolgun: string, allocator: runtime.Allocator) -> string
 
 // A localconfig.vdf with its launch options changed, or why they cannot be.
 @(private = "file")
@@ -138,12 +145,13 @@ Launch_Edit :: struct {
 	error:  string,
 }
 
-// The localconfig.vdf files whose launch options differ from what on wants.
+// The localconfig.vdf files whose launch options of HOOK_APPS differ from
+// what transform makes of them.
 @(private = "file")
-launch_option_edits :: proc(s: Services, on: bool) -> []Launch_Edit {
-	toolgun := s.env.executable_path(context.temp_allocator)
+launch_option_edits :: proc(s: Services, configs: []string, transform: Launch_Transform) -> []Launch_Edit {
+	toolgun := domain.toolgun_cli_path(s.env.executable_path(context.temp_allocator), ODIN_OS, context.temp_allocator)
 	edits: [dynamic]Launch_Edit
-	for config in steam_user_configs(s) {
+	for config in configs {
 		data, read := s.files.read_file(config, context.temp_allocator)
 		if !read {
 			continue
@@ -153,7 +161,7 @@ launch_option_edits :: proc(s: Services, on: bool) -> []Launch_Edit {
 		for app_id in domain.HOOK_APPS {
 			path := domain.launch_options_path(app_id, context.temp_allocator)
 			options, _ := keyvalues.get_value(text, path, context.temp_allocator)
-			wanted := on ? domain.hooked_launch_options(options, toolgun, context.temp_allocator) : domain.unhooked_launch_options(options, context.temp_allocator)
+			wanted := transform(options, toolgun, context.temp_allocator)
 			if wanted == options {
 				continue
 			}
@@ -169,6 +177,51 @@ launch_option_edits :: proc(s: Services, on: bool) -> []Launch_Edit {
 		}
 	}
 	return edits[:]
+}
+
+// Writes the launch options transform makes into each config. Steam must be
+// closed. Returns why not, or "".
+@(private)
+write_launch_options :: proc(s: Services, configs: []string, transform: Launch_Transform) -> (error: string) {
+	for edit in launch_option_edits(s, configs, transform) {
+		if edit.error != "" {
+			return edit.error
+		}
+		if !s.files.write_file(edit.config, transmute([]byte)edit.text) {
+			return fmt.aprintf("could not write %s", edit.config)
+		}
+	}
+	return ""
+}
+
+// Closes the Steam clients of roots, unless s&box runs (closing Steam would
+// end it), and waits for them to exit.
+@(private)
+steam_close :: proc(s: Services, roots: []string) -> (error: string, ok: bool) {
+	if sbox_running(s) {
+		return "s&box is running, and Steam has to close for this: close s&box first", false
+	}
+	for root in roots {
+		_ = s.processes.start(domain.steam_client_command(root, ODIN_OS, "-shutdown"), "", nil)
+	}
+	if !wait_for_steam_exit(s) {
+		return "Steam did not close; close it and try again", false
+	}
+	return "", true
+}
+
+// Starts a Steam client with the desktop session's environment where it can be
+// read (Linux), so a toolgun run from a terminal passes neither that shell's
+// variables (CI, LC_ALL, DOTNET_ROOT) to games nor a display without its
+// XAUTHORITY.
+@(private)
+steam_start :: proc(s: Services, root: string) -> (error: string) {
+	command := domain.steam_client_command(root, ODIN_OS)
+	desktop := domain.DESKTOP_PROGRAMS
+	if session, name := s.processes.environment(desktop[:], context.temp_allocator); name != "" {
+		command = domain.with_environment(session, command, context.temp_allocator)
+	}
+	return s.processes.start(command, "", nil)
 }
 
 // toolgun run -- COMMAND: what Steam's launch options call. Runs the game's
@@ -218,11 +271,11 @@ sbox_running :: proc(s: Services) -> bool {
 	return false
 }
 
-// Each Steam user's localconfig.vdf, of the Steam clients that have s&box.
-@(private = "file")
-steam_user_configs :: proc(s: Services) -> []string {
-	configs: [dynamic]string
-	for root in steam_roots_with_users(s) {
+// Each Steam user's localconfig.vdf of the Steam clients at roots.
+@(private)
+steam_user_configs :: proc(s: Services, roots: []string, allocator := context.allocator) -> []string {
+	configs := make([dynamic]string, allocator)
+	for root in roots {
 		userdata := join({root, "userdata"}, context.temp_allocator)
 		entries, ok := s.files.list_directory(userdata, context.temp_allocator)
 		if !ok {

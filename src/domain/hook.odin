@@ -107,3 +107,13 @@ hook_variable :: proc(hook_path: string, existing: string, proton: bool, host: r
 	}
 	return strings.concatenate({HOOK_VARIABLE, "=", existing, separator, path})
 }
+
+// The toolgun CLI beside the running program: Steam's launch options call
+// toolgun run, which the GUI (toolgun-gui) does not take.
+toolgun_cli_path :: proc(executable: string, host: runtime.Odin_OS_Type, allocator := context.allocator) -> string {
+	if !strings.has_prefix(filepath.base(executable), "toolgun-gui") {
+		return strings.clone(executable, allocator)
+	}
+	path, _ := filepath.join({filepath.dir(executable), host == .Windows ? "toolgun.exe" : "toolgun"}, allocator)
+	return path
+}

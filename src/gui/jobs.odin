@@ -1,9 +1,13 @@
 package main
 
 import "base:runtime"
+import "core:fmt"
 import "core:mem/virtual"
 import "core:strings"
 import "core:sync"
+import "core:time"
+import "core:time/datetime"
+import "core:time/timezone"
 import "core:thread"
 
 import sdl "vendor:sdl3"
@@ -31,6 +35,9 @@ Job_Kind :: enum {
 	// How the hook stands; turning it on or off.
 	Hook_Status,
 	Hook_Set,
+	// The setup plan for the options given; carrying one out.
+	Setup_Plan,
+	Setup,
 }
 
 Job :: struct {
@@ -57,6 +64,7 @@ Job :: struct {
 	on:        bool,
 	restart:   bool,
 	hook:      usecases.Hook_Status,
+	options:   usecases.Setup_Options,
 
 	// Results.
 	ok:        bool,
@@ -69,12 +77,15 @@ Job :: struct {
 	project:   Project_Row,
 	command:   []string,
 	templates: []domain.Template,
+	plan:      domain.Setup_Plan,
 
 	// An update: the target being updated, its progress, how each target ended
 	// (empty error when it went well), and the log, which the job appends to
-	// and the window reads, both under log_lock.
+	// and the window reads, both under log_lock. A setup has its own progress
+	// and the same log.
 	current:   int,
 	update:    usecases.Update_Progress,
+	setup:     usecases.Setup_Progress,
 	finished:  []bool,
 	errors:    []string,
 	log_lock:  sync.Mutex,
@@ -144,6 +155,7 @@ job_drop :: proc(job: ^^Job) {
 	}
 	usecases.progress_cancel(&job^.progress)
 	usecases.progress_cancel(&job^.update.base)
+	usecases.progress_cancel(&job^.setup.base)
 	append(&retired, job^)
 	job^ = nil
 }
@@ -235,6 +247,37 @@ job_run :: proc(job: ^Job) {
 		job.hook = usecases.hook_status(s)
 	case .Hook_Status:
 		job.hook = usecases.hook_status(s)
+	case .Setup_Plan:
+		job.plan = usecases.setup_plan(s, job.options)
+	case .Setup:
+		job.ok, job.error = usecases.setup_run(s, job.plan, job.options, job_log(job), &job.setup)
+	}
+}
+
+// A log that stamps each line with the local time and keeps it for the
+// console of an update or a setup.
+job_log :: proc(job: ^Job) -> usecases.Line_Handler {
+	Sink :: struct {
+		job:    ^Job,
+		region: ^datetime.TZ_Region,
+	}
+	sink := new(Sink, job_allocator(job))
+	sink.job = job
+	sink.region, _ = timezone.region_load("local", job_allocator(job))
+	return {
+		procedure = proc(data: rawptr, line: string) {
+			sink := (^Sink)(data)
+			moment, _ := time.time_to_datetime(time.now())
+			if sink.region != nil {
+				moment = timezone.datetime_to_tz(moment, sink.region)
+			}
+			job := sink.job
+			sync.mutex_lock(&job.log_lock)
+			append(&job.log, Log_Line{fmt.aprintf("%02d:%02d:%02d", moment.hour, moment.minute, moment.second, allocator = job_allocator(job)), job_text(job, line)})
+			sync.mutex_unlock(&job.log_lock)
+			wake()
+		},
+		data = sink,
 	}
 }
 

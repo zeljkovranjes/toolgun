@@ -69,6 +69,10 @@ Processes :: struct {
 	// and error, a carriage return ending a line too) to on_line as it comes.
 	// Cancelling progress kills the program. error is set when it could not start.
 	run:         proc(command: []string, working_directory: string, on_line: Line_Handler, progress: ^Progress) -> (exit_code: int, error: string),
+	// The environment of a running program of this user: the first of names
+	// (executable file names) that runs, and which it was. Linux only; elsewhere
+	// name is empty.
+	environment: proc(names: []string, allocator: runtime.Allocator) -> (env: []string, name: string),
 }
 
 // Takes the lines of a running program; data is the caller's own.

@@ -134,6 +134,9 @@ install_screen :: proc() {
 		if button("install-update", "Update…", enabled = len(installs) > 0) {
 			update_open()
 		}
+		if button("install-fix", "Fix my setup…", enabled = app.engine != nil) {
+			setup_open(.Fix)
+		}
 	}
 
 	switch {
@@ -166,14 +169,11 @@ install_screen :: proc() {
 	command_line("install-command", presenters.toolgun_command("engine", "--choose"))
 
 	if s.shown != nil && len(installs) == 0 {
+		setup_card("install-setup")
 		if column(SPACE_2) {
+			body("Already installed somewhere? Choose the folder holding sbox or sbox.exe, or search the drives.")
 			if row() {
-				severity(.Error, "")
-				heading("No s&box install found")
-			}
-			body("Install s&box from Steam, or choose the folder holding sbox or sbox.exe.")
-			if row() {
-				if button("install-empty-choose", "Choose folder…", .Primary) {
+				if button("install-empty-choose", "Choose folder…") {
 					dialog_open_folder(.Install_Folder)
 				}
 				if button("install-empty-search", "Search drives") {

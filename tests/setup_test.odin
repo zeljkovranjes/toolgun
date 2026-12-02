@@ -1,0 +1,168 @@
+package tests
+
+import "base:runtime"
+import "core:mem/virtual"
+import "core:os"
+import "core:slice"
+import "core:strings"
+import "core:testing"
+
+import "../src/adapters"
+import "../src/domain"
+import "../src/keyvalues"
+import "../src/usecases"
+
+// Where DOTNET_ROOT is set must be found in every shell's own syntax, and the
+// launch options that keep it from Proton must keep the user's own options.
+@(test)
+dotnet_variables_are_found_and_kept_from_proton :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+
+	shell := "# export DOTNET_ROOT=/old\nexport DOTNET_ROOT_X64=/x\nexport DOTNET_ROOT=\"$HOME/.dotnet\"\n"
+	lines, values := domain.variable_assignments(shell, "DOTNET_ROOT")
+	testing.expect_value(t, len(lines), 1)
+	testing.expect_value(t, lines[0], 3)
+	testing.expect_value(t, values[0], "$HOME/.dotnet")
+	fish := "set -gx DOTNET_ROOT /home/me/.dotnet\n"
+	_, values = domain.variable_assignments(fish, "DOTNET_ROOT")
+	testing.expect_value(t, values[0], "/home/me/.dotnet")
+	universal := "SETUVAR --export DOTNET_ROOT:/home/me/.dotnet\n"
+	_, values = domain.variable_assignments(universal, "DOTNET_ROOT")
+	testing.expect_value(t, values[0], "/home/me/.dotnet")
+	pam := "DOTNET_ROOT DEFAULT=/opt/dotnet\n"
+	_, values = domain.variable_assignments(pam, "DOTNET_ROOT")
+	testing.expect_value(t, values[0], "/opt/dotnet")
+
+	toolgun := "/opt/toolgun"
+	testing.expect_value(t, domain.dotnet_cleared_launch_options("", toolgun), "env -u DOTNET_ROOT -u DOTNET_ROOT_X64 %command%")
+	cleared := domain.dotnet_cleared_launch_options("PROTON_LOG=1 %command% -dev", toolgun)
+	testing.expect_value(t, cleared, "PROTON_LOG=1 env -u DOTNET_ROOT -u DOTNET_ROOT_X64 %command% -dev")
+	testing.expect_value(t, domain.dotnet_cleared_launch_options(cleared, toolgun), cleared)
+	testing.expect_value(t, domain.dotnet_cleared_launch_options("-dev", toolgun), "env -u DOTNET_ROOT -u DOTNET_ROOT_X64 %command% -dev")
+	hooked := domain.hooked_launch_options("", toolgun)
+	testing.expect(t, domain.launch_options_clear_dotnet(hooked))
+	testing.expect(t, !domain.launch_options_clear_dotnet("env -u DOTNET_ROOT %command%"))
+	testing.expect_value(t, domain.toolgun_cli_path("/opt/tg/toolgun-gui", .Linux), "/opt/tg/toolgun")
+}
+
+// Only a Proton from 9 on runs s&box; a Proton-CachyOS installed is preferred.
+@(test)
+compat_tools_are_rated_by_their_proton :: proc(t: ^testing.T) {
+	cases := [?]struct {
+		name:   string,
+		rating: domain.Compat_Rating,
+	}{{"", .None}, {"proton_8", .Fails}, {"proton_63", .Fails}, {"proton_9", .Works}, {"proton_10", .Works}, {"proton_experimental", .Works}, {"GE-Proton9-20", .Works}, {"GE-Proton8-32", .Fails}, {"Proton-CachyOS Latest", .Works}, {"steamlinuxruntime_sniper", .Fails}, {"luxtorpeda", .Unknown}}
+	for c in cases {
+		testing.expectf(t, domain.compat_tool_rating(c.name) == c.rating, "%s: %v, not %v", c.name, domain.compat_tool_rating(c.name), c.rating)
+	}
+	testing.expect_value(t, domain.recommended_compat_tool({"GE-Proton9-20", "proton-cachyos-slr"}), "proton-cachyos-slr")
+	testing.expect_value(t, domain.recommended_compat_tool({"GE-Proton9-20"}), domain.PROTON_EXPERIMENTAL)
+}
+
+// A Steam started from a shell is told apart from the desktop session's.
+@(test)
+a_steam_started_from_a_shell_is_noticed :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+
+	session := []string{"DISPLAY=:0", "XAUTHORITY=/run/user/1000/xauth", "LANG=en_US.UTF-8"}
+	testing.expect_value(t, len(domain.steam_environment_problems(session, session)), 0)
+	shell := []string{"DISPLAY=:0", "CI=true", "LC_ALL=C", "LANG=en_US.UTF-8"}
+	problems := domain.steam_environment_problems(shell, session)
+	testing.expect_value(t, len(problems), 3)
+	testing.expect(t, slice.contains(problems, "CI=true"))
+	testing.expect(t, slice.contains(problems, "no XAUTHORITY"))
+
+	testing.expect(t, domain.sdk_satisfies({"10.0.403"}, "10.0"))
+	testing.expect(t, domain.sdk_satisfies({"9.0.100", "10.0.403"}, "10.0.100"))
+	testing.expect(t, !domain.sdk_satisfies({"10.0.403"}, "10.0.500"))
+	testing.expect(t, !domain.sdk_satisfies({"9.0.300"}, "10.0"))
+	_, hardware := domain.parse_vulkan_summary("\tdeviceType = PHYSICAL_DEVICE_TYPE_CPU\n\tdeviceName = llvmpipe (LLVM 19.1.7, 256 bits)\n")
+	testing.expect(t, !hardware)
+}
+
+@(private = "file")
+fake: struct {
+	home:    string,
+	root:    string,
+	running: []string,
+}
+
+// The setup changes Steam's files only while Steam is closed, puts Proton and
+// the launch options in place in Steam's own format, and a second run finds
+// nothing to do.
+@(test)
+setup_edits_steam_files_once_and_only_while_steam_is_closed :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	fake.home = temp_folder(t)
+	defer os.remove_all(fake.home)
+	fake.root = join(fake.home, ".local", "share", "Steam")
+	put_file(t, join(fake.root, "config", "config.vdf"), "\"InstallConfigStore\"\n{\n\t\"Software\"\n\t{\n\t}\n}\n")
+	config := join(fake.root, "userdata", "1", "config", "localconfig.vdf")
+	put_file(t, config, "\"UserLocalConfigStore\"\n{\n\t\"Software\"\n\t{\n\t\t\"Valve\"\n\t\t{\n\t\t\t\"Steam\"\n\t\t\t{\n\t\t\t\t\"apps\"\n\t\t\t\t{\n\t\t\t\t\t\"590830\"\n\t\t\t\t\t{\n\t\t\t\t\t\t\"LaunchOptions\"\t\t\"-dev\"\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n")
+	put_file(t, join(fake.home, ".profile"), "export DOTNET_ROOT=$HOME/.dotnet\n")
+	// s&box runs from the library: Steam must not be closed under it.
+	put_file(t, join(fake.root, "steamapps", "common", "sbox", "sbox.exe"), "")
+	_ = os.make_directory_all(join(fake.root, "steamapps", "common", "sbox", "bin"))
+	fake.running = {"/usr/bin/steam", join(fake.root, "steamapps", "common", "sbox", "sbox-dev.exe")}
+
+	s := adapters.os_services()
+	s.env.get = proc(key: string, allocator: runtime.Allocator) -> (string, bool) {
+		if key == "HOME" {
+			return strings.clone(fake.home, allocator), true
+		}
+		return "", false
+	}
+	s.env.get_saved = proc(key: string, allocator: runtime.Allocator) -> (string, bool) {return "", false}
+	s.env.config_directory = proc(allocator: runtime.Allocator) -> string {return join(fake.home, "config")}
+	s.env.steam_roots = proc(allocator: runtime.Allocator) -> []string {return slice.clone([]string{fake.root}, allocator)}
+	s.processes.executables = proc(allocator: runtime.Allocator) -> []string {return slice.clone(fake.running, allocator)}
+	s.processes.environment = proc(names: []string, allocator: runtime.Allocator) -> ([]string, string) {return nil, ""}
+	s.processes.start = proc(command: []string, working_directory: string, env: []string) -> string {
+		panic("the setup started a program")
+	}
+
+	options := usecases.Setup_Options{route = .Steam}
+	plan := usecases.setup_plan(s, options)
+	steps := make([dynamic]domain.Setup_Step)
+	for step in plan.steps {
+		if step.kind == .Proton || step.kind == .Dotnet_Variables {
+			testing.expect_value(t, step.check, domain.Setup_Check.Fail)
+			append(&steps, step)
+		}
+	}
+	plan.steps = steps[:]
+	before := read_text(config)
+
+	progress: usecases.Setup_Progress
+	ok, error := usecases.setup_run(s, plan, options, {}, &progress)
+	testing.expect(t, !ok)
+	testing.expect(t, strings.contains(error, "s&box is running"))
+	testing.expect_value(t, read_text(config), before)
+
+	fake.running = nil
+	progress = {}
+	ok, error = usecases.setup_run(s, plan, options, {}, &progress)
+	testing.expectf(t, ok, "setup failed: %s", error)
+	options_text, _ := keyvalues.get_value(read_text(config), domain.launch_options_path(domain.STEAM_APP_ID))
+	testing.expect_value(t, options_text, "env -u DOTNET_ROOT -u DOTNET_ROOT_X64 %command% -dev")
+	editor_text, _ := keyvalues.get_value(read_text(config), domain.launch_options_path(domain.STEAM_EDITOR_APP_ID))
+	testing.expect_value(t, editor_text, "env -u DOTNET_ROOT -u DOTNET_ROOT_X64 %command%")
+	tool, _ := keyvalues.get_value(read_text(join(fake.root, "config", "config.vdf")), domain.compat_tool_path(domain.STEAM_EDITOR_APP_ID))
+	testing.expect(t, domain.compat_tool_rating(tool) == .Works)
+
+	again := usecases.setup_plan(s, options)
+	for step in again.steps {
+		if step.kind == .Proton || step.kind == .Dotnet_Variables {
+			testing.expectf(t, step.check == .Pass, "%v: %s", step.kind, step.finding)
+		}
+	}
+}

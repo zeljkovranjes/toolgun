@@ -135,9 +135,20 @@ doctor_screen :: proc() {
 					muted(problem.hint, SIZE_SMALL)
 				}
 				#partial switch problem.kind {
-				case .Passed_Over, .No_Install:
+				case .No_Install:
+					if button("doctor-setup", "Set up s&box…", .Primary, index = u32(i)) {
+						setup_open(.Steam)
+					}
 					if button("doctor-install", "Open Install", index = u32(i)) {
 						go(.Install)
+					}
+				case .Passed_Over:
+					if button("doctor-install", "Open Install", index = u32(i)) {
+						go(.Install)
+					}
+				case .Setup:
+					if button("doctor-fix", "Fix…", index = u32(i)) {
+						setup_open(.Fix)
 					}
 				}
 			}

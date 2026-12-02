@@ -1,6 +1,7 @@
 package domain
 
 import "core:fmt"
+import "core:strings"
 
 // The machine toolgun runs on.
 System :: struct {
@@ -36,6 +37,8 @@ Report :: struct {
 	upstream:       Maybe(Upstream),
 	// Why upstream was not read; empty when it was, or when it was not asked for.
 	upstream_error: string,
+	// The checks of the install's Fix plan that fail or cannot tell.
+	setup:          []Setup_Step,
 }
 
 Problem_Kind :: enum {
@@ -46,6 +49,8 @@ Problem_Kind :: enum {
 	Unknown_Release,
 	Releases_Behind,
 	Checkout_Behind,
+	// A check of the install's setup: toolgun doctor --fix puts it right.
+	Setup,
 }
 
 // Something in a report that needs the user's attention, and what to do about it.
@@ -78,7 +83,20 @@ report_problems :: proc(report: Report, allocator := context.allocator) -> []Pro
 		add(&problems, .Passed_Over, .Warning, hint, "%s %s %s", engine_source_name(candidate.source), candidate.path, candidate.problem)
 	}
 	if _, found := report.engine.?; !found {
-		add(&problems, .No_Install, .Error, "Install s&box from Steam, or name its folder: toolgun engine --use DIR", "no s&box install found")
+		add(&problems, .No_Install, .Error, "Let toolgun set it up: toolgun setup (--dry-run shows how). Or name its folder: toolgun engine --use DIR", "no s&box install found")
+	}
+	for step in report.setup {
+		hint := step.action
+		switch step.actor {
+		case .Toolgun:
+			hint = fmt.aprintf("toolgun doctor --fix: %s", step.action)
+		case .User:
+			if len(step.command) > 0 {
+				hint = fmt.aprintf("%s: %s", step.action, strings.join(step.command, " ", context.temp_allocator))
+			}
+		case .Nobody:
+		}
+		add(&problems, .Setup, step.check == .Fail ? .Error : .Warning, hint, "%s: %s", step.title, step.finding)
 	}
 	if app, ok := report.steam.?; ok && steam_update_pending(app) {
 		add(&problems, .Steam_Update, .Warning, "Let Steam update s&box: restart Steam, or start s&box once", "Steam has build %s ready to install over %s", app.target_build_id, app.build_id)

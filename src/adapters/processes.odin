@@ -35,6 +35,42 @@ running_executables :: proc(allocator: runtime.Allocator) -> []string {
 	return list[:]
 }
 
+// The environment of the first of names that runs, by executable file name.
+// Linux reads it from /proc; elsewhere no program's environment is read.
+@(private)
+program_environment :: proc(names: []string, allocator: runtime.Allocator) -> (env: []string, name: string) {
+	when ODIN_OS != .Linux {
+		return nil, ""
+	}
+	pids, err := os.process_list(context.temp_allocator)
+	if err != nil {
+		return nil, ""
+	}
+	best, best_pid := len(names), 0
+	for pid in pids {
+		info, _ := os.process_info_by_pid(pid, {.Executable_Path}, context.temp_allocator)
+		base := os.base(info.executable_path)
+		for candidate, i in names[:best] {
+			if base == candidate {
+				best, best_pid = i, pid
+				break
+			}
+		}
+	}
+	if best == len(names) {
+		return nil, ""
+	}
+	info, info_err := os.process_info_by_pid(best_pid, {.Environment}, context.temp_allocator)
+	if info_err != nil && len(info.environment) == 0 {
+		return nil, ""
+	}
+	list := make([]string, len(info.environment), allocator)
+	for entry, i in info.environment {
+		list[i] = strings.clone(entry, allocator)
+	}
+	return list, strings.clone(names[best], allocator)
+}
+
 // S:\steamapps\common\sbox\sbox-dev.exe as the folder the prefix's s: drive
 // links to, followed by steamapps/common/sbox/sbox-dev.exe.
 @(private = "file")
