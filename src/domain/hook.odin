@@ -1,6 +1,7 @@
 package domain
 
 import "base:runtime"
+import "core:fmt"
 import "core:path/filepath"
 import "core:strings"
 
@@ -89,6 +90,56 @@ PROTON_CLEARED_VARIABLES :: [?]string{"DOTNET_ROOT", "DOTNET_ROOT_X64", "DOTNET_
 // Whether a value is a Linux or macOS path, which a program under Proton cannot use.
 is_host_path :: proc(value: string) -> bool {
 	return strings.has_prefix(value, "/")
+}
+
+// What toolgun sets for the games it runs with the hook, before the environment
+// file, which can override it (DOTNET_gcServer=0 turns it off). Server GC collects
+// on several threads at once: under Proton s&box's start paused 5.0 s for its
+// collections with the default GC and 1.4 s with it. The heap count is half the
+// logical processors (at least one), so a collection leaves the other half free.
+// .NET reads the count as hexadecimal.
+run_gc_variables :: proc(threads: int, allocator := context.allocator) -> [2]string {
+	return {"DOTNET_gcServer=1", fmt.aprintf("DOTNET_GCHeapCount=%x", max(threads / 2, 1), allocator = allocator)}
+}
+
+// A file beside the hook with variables for the games toolgun runs, one KEY=VALUE
+// per line (a bare KEY removes one): how .NET and Wine settings reach s&box under
+// Steam, whose launch environment cannot be set from outside.
+RUN_ENVIRONMENT_FILE :: "environment"
+
+// The entries of an environment file, in order. Blank lines and lines starting
+// with # are skipped, as are names with spaces or quotes, which no shell would
+// have made.
+parse_run_environment :: proc(text: string, allocator := context.allocator) -> []string {
+	entries := make([dynamic]string, allocator)
+	rest := text
+	for line in strings.split_lines_iterator(&rest) {
+		entry := strings.trim_space(line)
+		if entry == "" || strings.has_prefix(entry, "#") {
+			continue
+		}
+		name, _, _ := strings.partition(entry, "=")
+		if name == "" || strings.contains_any(name, " \t\"'") {
+			continue
+		}
+		append(&entries, strings.clone(entry, allocator))
+	}
+	return entries[:]
+}
+
+// Sets entry (KEY=VALUE, or a bare KEY that removes it) in env, replacing what env
+// had for that name, so the last word on a variable is the one that counts.
+set_run_variable :: proc(env: ^[dynamic]string, entry: string) {
+	name, _, _ := strings.partition(entry, "=")
+	for i := 0; i < len(env); {
+		other, _, _ := strings.partition(env[i], "=")
+		if other == name {
+			ordered_remove(env, i)
+		} else {
+			i += 1
+		}
+	}
+	append(env, entry)
 }
 
 // DOTNET_STARTUP_HOOKS for a program: the hook's path as the program sees it

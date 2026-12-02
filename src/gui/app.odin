@@ -70,6 +70,8 @@ app_busy :: proc() -> bool {
 		app.hook.job,
 		app.setup.plan_job,
 		app.setup.running,
+		app.doctor.move_plan,
+		app.doctor.moving,
 	)
 }
 

@@ -1,22 +1,29 @@
 package main
 
 import "core:fmt"
+import "core:path/filepath"
 import "core:slice"
 
 import "../domain"
 import "../jsondoc"
 import "../presenters"
+import "../usecases"
 import clay "../vendor/clay"
 
 Doctor_State :: struct {
 	// The report without the network, shown at once, and the one with it, which
 	// replaces it when GitHub answers (rule DR2).
-	local:    ^Job,
-	full:     ^Job,
-	shown:    ^Job,
-	copied:   string,
+	local:     ^Job,
+	full:      ^Job,
+	shown:     ^Job,
+	copied:    string,
 	// Waiting for the install lookup before the report can say which install.
-	pending:  bool,
+	pending:   bool,
+	// Moving a project off a slow mount: the plan shown, then the move with
+	// its console.
+	move_plan: ^Job,
+	moving:    ^Job,
+	unpinned:  bool,
 }
 
 // Opening Doctor reads the report if the front page has not (it asks GitHub at
@@ -86,6 +93,92 @@ doctor_poll :: proc() {
 	}
 }
 
+// Works out what moving a project to ~/sbox-projects would do, to show before
+// it is done.
+@(private = "file")
+doctor_move_plan :: proc(path: string) {
+	s := &app.doctor
+	job_drop(&s.move_plan)
+	job_drop(&s.moving)
+	job := job_new(.Move_Plan)
+	job.move = {path = job_text(job, path)}
+	s.move_plan = job_go(job)
+}
+
+@(private = "file")
+doctor_move_start :: proc() {
+	s := &app.doctor
+	job := job_new(.Move)
+	job.move = {path = job_text(job, s.move_plan.move.path)}
+	plan := s.move_plan.move_plan
+	plan.project = job_text(job, plan.project)
+	plan.destination = job_text(job, plan.destination)
+	plan.aside = job_text(job, plan.aside)
+	plan.old_copies = nil
+	job.move_plan = plan
+	job.log.allocator = job_allocator(job)
+	job_drop(&s.move_plan)
+	s.unpinned = false
+	s.moving = job_go(job)
+}
+
+// The move of a project: its plan with Move and Cancel, then its console and
+// how it ended.
+@(private = "file")
+doctor_move_view :: proc() {
+	s := &app.doctor
+	if s.move_plan == nil && s.moving == nil {
+		return
+	}
+	if column(SPACE_2) {
+		heading("Move the project to a fast disk")
+		if s.move_plan != nil {
+			if !job_done(s.move_plan) {
+				muted("Looking at the project, the disk it goes to and who has files open in it…")
+				return
+			}
+			plan := s.move_plan.move_plan
+			for line in usecases.move_plan_lines(plan, s.move_plan.move, context.temp_allocator) {
+				body(line)
+			}
+			if plan.problem != "" {
+				severity(.Error, plan.problem)
+			}
+			command_line("doctor-move-command", presenters.toolgun_command("project", "move", plan.project))
+			if row() {
+				if button("doctor-move-go", "Move", .Primary, plan.problem == "") {
+					doctor_move_start()
+				}
+				if button("doctor-move-cancel", "Cancel") {
+					job_drop(&s.move_plan)
+				}
+			}
+			return
+		}
+		job := s.moving
+		switch {
+		case !job_done(job):
+			muted("Copying and checking every file; the project stays as it is until the copy is checked.")
+		case job.ok:
+			severity(.Success, "Moved: the old path links to the new folder")
+		case:
+			severity(.Error, job.error)
+		}
+		console_view(job, "doctor-move-console", &s.unpinned)
+		if job_done(job) {
+			if row() {
+				if button("doctor-move-copy", "Copy log") {
+					copy_text(log_text(job))
+				}
+				if button("doctor-move-close", "Close") {
+					job_drop(&s.moving)
+					doctor_run()
+				}
+			}
+		}
+	}
+}
+
 doctor_screen :: proc() {
 	s := &app.doctor
 	t := ui.theme
@@ -150,10 +243,18 @@ doctor_screen :: proc() {
 					if button("doctor-fix", "Fix…", index = u32(i)) {
 						setup_open(.Fix)
 					}
+					if problem.step == .Slow_Mount {
+						for path, k in problem.paths {
+							if button("doctor-move", fmt.tprintf("Move %s…", filepath.base(path)), enabled = s.moving == nil || job_done(s.moving), index = u32(i * 64 + k)) {
+								doctor_move_plan(path)
+							}
+						}
+					}
 				}
 			}
 		}
 	}
+	doctor_move_view()
 
 	for section in presenters.report_sections(report) {
 		if column(SPACE_2) {
