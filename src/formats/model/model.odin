@@ -101,10 +101,19 @@ Clip :: struct {
 }
 
 // A texture a material uses, before it is decoded: a path as the file wrote it
-// (relative to the file, or absolute), or the bytes the file embeds.
+// (relative to the file, or absolute), or the bytes the file embeds; or for a
+// material with no colour texture, a constant fill. Its alpha may come from a
+// second image's brightness (an s&box material's translucency), scaled by
+// opacity and cut at half for alpha-tested materials; or the pixels are
+// already made (an eye shader's iris).
 Texture_Source :: struct {
-	path: string,
-	data: []byte,
+	path:       string,
+	data:       []byte,
+	fill:       [4]f32,
+	alpha_path: string,
+	opacity:    f32,
+	alpha_test: bool,
+	image:      Image,
 }
 
 // Everything a reader takes from one file.

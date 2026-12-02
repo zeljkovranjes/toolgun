@@ -340,16 +340,36 @@ resource_path :: proc(v: json.Value) -> string {
 	return ""
 }
 
-// What a preview takes from a material: its colour texture and tint.
+// What a preview takes from a material: its shader, colour texture and tint,
+// how see-through it is, and for s&box's procedural eye shader its iris.
 Material_Document :: struct {
+	shader:        string,
+	// A file path, or "" when the colour is the constant in tint.
 	color_texture: string,
+	// Linear RGB; alpha 1 (a tint's fourth number is no opacity).
 	tint:          [4]f32,
+	// Alpha: a texture whose brightness is the opacity ("" for none), times opacity.
+	translucency:  string,
+	opacity:       f32,
+	// Cut out (alpha test) or blended (translucent) by that alpha.
+	alpha_test:    bool,
+	translucent:   bool,
+	eye:           Eye_Parameters,
+}
+
+// shaders/citizen_eye.shader draws the iris itself: its colour, its radius and
+// centre on the eyeball's UVs, and the pupil as a fraction of the iris.
+Eye_Parameters :: struct {
+	iris_color:  [4]f32,
+	iris_radius: f32,
+	iris_center: [2]f32,
+	pupil:       f32,
 }
 
 // Reads a .vmat, in KeyValues (Layer0 { ... }) or KV3 text.
 read_material :: proc(text: string, allocator := context.allocator) -> (result: Material_Document, error: string) {
 	context.allocator = allocator
-	result.tint = {1, 1, 1, 1}
+	values := make(map[string]string, 32, context.temp_allocator)
 	if strings.has_prefix(strings.trim_left_space(text), "<!--") {
 		root: kv3.Value
 		if root, error = kv3.parse(text); error != "" {
@@ -359,30 +379,54 @@ read_material :: proc(text: string, allocator := context.allocator) -> (result: 
 		if layer == nil {
 			layer = root
 		}
-		result.color_texture = kv3.get_string(layer, "TextureColor")
-		if tint := kv3.get_string(layer, "g_vColorTint"); tint != "" {
-			result.tint = parse_vector(tint)
+		for key in ([]string{"shader", "TextureColor", "g_vColorTint", "TextureTranslucency", "g_flOpacityScale", "F_ALPHA_TEST", "F_TRANSLUCENT", "g_vIrisColor", "g_flIrisRadius", "g_vIrisCenter", "g_flPupilSize"}) {
+			if v := kv3.get_string(layer, key); v != "" {
+				values[key] = v
+			}
 		}
-		return
+	} else {
+		root, ok := keyvalues.parse(text)
+		if !ok {
+			return result, "VMAT: the material does not parse"
+		}
+		layer := root
+		if l, found := keyvalues.find(root, "Layer0"); found {
+			layer = l
+		}
+		for child in layer.children {
+			values[child.key] = child.value
+		}
 	}
-	root, ok := keyvalues.parse(text)
-	if !ok {
-		return result, "VMAT: the material does not parse"
+	result.shader = values["shader"]
+	result.tint = {1, 1, 1, 1}
+	if tint, found := values["g_vColorTint"]; found {
+		result.tint = parse_vector(tint)
 	}
-	layer := root
-	if l, found := keyvalues.find(root, "Layer0"); found {
-		layer = l
-	}
-	if t, found := keyvalues.find(layer, "TextureColor"); found {
-		result.color_texture = t.value
-	}
-	if t, found := keyvalues.find(layer, "g_vColorTint"); found {
-		result.tint = parse_vector(t.value)
-	}
+	result.color_texture = values["TextureColor"]
 	// A texture written as a constant colour, "[r g b a]", is a tint too.
 	if strings.has_prefix(result.color_texture, "[") {
 		result.tint *= parse_vector(result.color_texture)
 		result.color_texture = ""
+	}
+	result.tint.a = 1
+	result.translucency = values["TextureTranslucency"]
+	result.opacity = 1
+	if strings.has_prefix(result.translucency, "[") {
+		result.opacity = parse_vector(result.translucency).r
+		result.translucency = ""
+	}
+	if scale, found := values["g_flOpacityScale"]; found {
+		result.opacity *= parse_vector(scale).r
+	}
+	result.alpha_test = values["F_ALPHA_TEST"] == "1"
+	result.translucent = values["F_TRANSLUCENT"] == "1"
+	if strings.contains(result.shader, "eye") {
+		result.eye = {
+			iris_color  = parse_vector(values["g_vIrisColor"] or_else "[0.3 0.2 0.1 1]"),
+			iris_radius = parse_vector(values["g_flIrisRadius"] or_else "0.17").r,
+			iris_center = parse_vector(values["g_vIrisCenter"] or_else "[0.5 0.5]").xy,
+			pupil       = parse_vector(values["g_flPupilSize"] or_else "0.3").r,
+		}
 	}
 	return
 }
