@@ -1,6 +1,7 @@
 package domain
 
 import "base:runtime"
+import "core:fmt"
 import "core:path/filepath"
 import "core:strings"
 
@@ -89,6 +90,16 @@ PROTON_CLEARED_VARIABLES :: [?]string{"DOTNET_ROOT", "DOTNET_ROOT_X64", "DOTNET_
 // Whether a value is a Linux or macOS path, which a program under Proton cannot use.
 is_host_path :: proc(value: string) -> bool {
 	return strings.has_prefix(value, "/")
+}
+
+// What toolgun sets for the games it runs with the hook, before the environment
+// file, which can override it (DOTNET_gcServer=0 turns it off). Server GC collects
+// on several threads at once: under Proton s&box's start paused 5.0 s for its
+// collections with the default GC and 1.4 s with it. The heap count is half the
+// logical processors (at least one), so a collection leaves the other half free.
+// .NET reads the count as hexadecimal.
+run_gc_variables :: proc(threads: int, allocator := context.allocator) -> [2]string {
+	return {"DOTNET_gcServer=1", fmt.aprintf("DOTNET_GCHeapCount=%x", max(threads / 2, 1), allocator = allocator)}
 }
 
 // A file beside the hook with variables for the games toolgun runs, one KEY=VALUE

@@ -39,7 +39,7 @@ os_services :: proc() -> usecases.Services {
 			executable_path = executable_path,
 		},
 		processes = {executables = running_executables, start = start_process, exec = exec_process, run = run_process, environment = program_environment, holders = holders},
-		system = {read = read_system},
+		system = {read = read_system, threads = system_threads},
 		http = {get_all = http_get_all},
 	}
 }
