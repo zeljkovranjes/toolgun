@@ -1,0 +1,467 @@
+package domain
+
+import "core:math"
+import "core:math/linalg"
+import "core:slice"
+
+import "../formats/model"
+
+// What steps 3 and 4 share: the two fitted bodies, how their parts pair, and a
+// position-based solver over the target's limb joints. The solver moves joint
+// positions (each limb's chain bones and a tip past its last bone; the trunk
+// and each limb's first joint stay), keeps every bone's length by projection,
+// then turns each chain bone to point at its moved child: corrections on the
+// clip it is given, never a fresh solve.
+
+// A body point as the solver moves it: on the link from joint a to the next,
+// t of the way, plus a fixed offset. a is -1 for a point that cannot move
+// (on the trunk), whose position is offset.
+Solver_Point :: struct {
+	a:      int,
+	t:      f32,
+	offset: [3]f32,
+}
+
+Joint_Solver :: struct {
+	// Per part: its first joint (-1 for the trunk) and joint count.
+	first:     []int,
+	count:     []int,
+	positions: [][3]f32,
+	start:     [][3]f32,
+	inv_mass:  []f32,
+	// From each joint to the next in its chain; 0 for the last.
+	lengths:   []f32,
+	// Each joint's part.
+	part:      []i32,
+	// The bones from below each joint's bone down to the next joint's
+	// (parents first): paths[path_start[j]:path_start[j + 1]].
+	paths:      []int,
+	path_start: []int,
+}
+
+// Both rigs of a retarget, fitted, with their scratch poses.
+Contact_Setup :: struct {
+	source:      Contact_Body,
+	target:      Contact_Body,
+	// For each target part, the source part in its place, or -1.
+	pairs:       []int,
+	// Target height over source height.
+	scale:       f32,
+	source_pose: Body_Pose,
+	target_pose: Body_Pose,
+	solver:      Joint_Solver,
+	// Each limb's local poses at the current frame, for the rebuild.
+	local:       []Transform,
+	saved:       []Transform,
+	positions:   [][3]f32,
+	hits:        [dynamic]Body_Hit,
+	// Each frame's penetration score (penetration_score) once known.
+	scores:      []f32,
+	scored:      []bool,
+}
+
+// Fits both bodies of a job (the target's surface lent to a source without a
+// mesh). False when either rig has no trunk.
+contact_setup :: proc(job: ^Retarget_Job, options: Body_Options, allocator := context.allocator) -> (setup: Contact_Setup, ok: bool) {
+	context.allocator = allocator
+	if len(job.target_profile.trunk) == 0 || len(job.source_profile.trunk) == 0 {
+		return
+	}
+	spheres := limb_sphere_count(job.target_profile, options)
+	setup.target = body_cached(job.target_bodies, job.target, job.target_profile, job.target_meshes, options, spheres)
+	setup.source = body_cached(job.source_bodies, job.source, job.source_profile, job.source_meshes, options, spheres)
+	standing_root(&setup.target, job.target_standing)
+	standing_root(&setup.source, job.source_standing)
+	setup.pairs = pair_parts(setup.target, setup.source)
+	if !setup.source.has_mesh {
+		setup.source = body_own_surface(setup.source)
+		back := pair_parts(setup.source, setup.target, context.temp_allocator)
+		body_borrow(&setup.source, setup.target, back)
+		body_mark_rest(&setup.source, options)
+	}
+	setup.scale = setup.target.height / max(setup.source.height, 1e-6)
+	setup.source_pose = body_pose_make(setup.source)
+	setup.target_pose = body_pose_make(setup.target)
+	setup.solver = joint_solver_make(setup.target)
+	setup.local = make([]Transform, len(job.target.bones))
+	setup.saved = make([]Transform, len(job.target.bones))
+	setup.positions = make([][3]f32, len(setup.solver.positions))
+	setup.hits = make([dynamic]Body_Hit, 0, 256)
+	setup.scores = make([]f32, job.source_clip.frames)
+	setup.scored = make([]bool, job.source_clip.frames)
+	return setup, true
+}
+
+// The root's turn in the standing pose a profile was read in.
+@(private = "file")
+standing_root :: proc(body: ^Contact_Body, standing: Skeleton) {
+	if len(standing.bones) != len(body.skeleton.bones) || len(standing.bones) == 0 {
+		return
+	}
+	world := make([]Transform, len(standing.bones), context.temp_allocator)
+	model.rest_world(standing, world)
+	body.root_rest = world[body.root].rotation
+}
+
+joint_solver_make :: proc(body: Contact_Body, allocator := context.allocator) -> (s: Joint_Solver) {
+	context.allocator = allocator
+	s.first = make([]int, len(body.parts))
+	s.count = make([]int, len(body.parts))
+	total := 0
+	for chain, p in body.parts {
+		if p == 0 {
+			s.first[p] = -1
+			continue
+		}
+		s.first[p] = total
+		s.count[p] = len(chain.bones) + 1
+		total += s.count[p]
+	}
+	s.positions = make([][3]f32, total)
+	s.start = make([][3]f32, total)
+	s.inv_mass = make([]f32, total)
+	s.lengths = make([]f32, total)
+	s.part = make([]i32, total)
+	for p in 1 ..< len(body.parts) {
+		for k in 0 ..< s.count[p] {
+			s.part[s.first[p] + k] = i32(p)
+		}
+	}
+	s.path_start = make([]int, total + 1)
+	paths := make([dynamic]int)
+	for chain, p in body.parts {
+		if p == 0 {
+			continue
+		}
+		for k in 0 ..< s.count[p] {
+			s.path_start[s.first[p] + k] = len(paths)
+			if k + 1 < len(chain.bones) {
+				from := len(paths)
+				for b := chain.bones[k + 1]; b >= 0 && b != chain.bones[k]; b = body.skeleton.bones[b].parent {
+					append(&paths, b)
+				}
+				slice.reverse(paths[from:])
+			}
+		}
+	}
+	s.path_start[total] = len(paths)
+	s.paths = paths[:]
+	return
+}
+
+// Loads the solver from a posed target: joint positions, lengths, and the
+// inverse masses (0 for each limb's first joint and for pinned joints, the
+// second joint root_mobility).
+joint_solver_load :: proc(s: ^Joint_Solver, body: Contact_Body, world: []Transform, root_mobility: f32) {
+	for chain, p in body.parts {
+		if p == 0 {
+			continue
+		}
+		first := s.first[p]
+		for k in 0 ..< s.count[p] {
+			j := first + k
+			if k < len(chain.bones) {
+				s.positions[j] = world[chain.bones[k]].translation
+			} else {
+				s.positions[j] = model.transform_point(world[chain.bones[k - 1]], chain.tip)
+			}
+			s.inv_mass[j] = k == 0 ? 0 : (k == 1 ? root_mobility : 1)
+		}
+		for k in 0 ..< s.count[p] {
+			j := first + k
+			s.lengths[j] = k + 1 < s.count[p] ? linalg.length(s.positions[j + 1] - s.positions[j]) : 0
+		}
+	}
+	copy(s.start, s.positions)
+}
+
+// Holds joints from chain index k of a part to its tip.
+joint_solver_pin :: proc(s: ^Joint_Solver, part, k: int) {
+	for i in max(k, 0) ..< s.count[part] {
+		s.inv_mass[s.first[part] + i] = 0
+	}
+}
+
+// Where a body point sits on the solver's links, from the posed target.
+solver_point :: proc(s: Joint_Solver, body: Contact_Body, world: []Transform, bone: int, local: [3]f32) -> Solver_Point {
+	at := model.transform_point(world[bone], local)
+	seg := body.bone_segment[bone]
+	if seg < 0 || body.segments[seg].part <= 0 {
+		return {a = -1, offset = at}
+	}
+	part := body.segments[seg].part
+	a := s.first[part] + body.segments[seg].link
+	p0, p1 := s.positions[a], s.positions[a + 1]
+	d := p1 - p0
+	l2 := linalg.dot(d, d)
+	t := l2 > 0 ? clamp(linalg.dot(at - p0, d) / l2, 0, 1) : 0
+	return {a = a, t = t, offset = at - (p0 + d * t)}
+}
+
+solver_position :: #force_inline proc(s: Joint_Solver, p: Solver_Point) -> [3]f32 {
+	if p.a < 0 {
+		return p.offset
+	}
+	return math.lerp(s.positions[p.a], s.positions[p.a + 1], p.t) + p.offset
+}
+
+// How much a point moves for a unit push, summed over its joints.
+@(private = "file")
+point_weight :: #force_inline proc(s: Joint_Solver, p: Solver_Point) -> f32 {
+	if p.a < 0 {
+		return 0
+	}
+	u := 1 - p.t
+	return u * u * s.inv_mass[p.a] + p.t * p.t * s.inv_mass[p.a + 1]
+}
+
+@(private = "file")
+point_move :: #force_inline proc(s: ^Joint_Solver, p: Solver_Point, delta: [3]f32) {
+	if p.a < 0 {
+		return
+	}
+	s.positions[p.a] += delta * ((1 - p.t) * s.inv_mass[p.a])
+	s.positions[p.a + 1] += delta * (p.t * s.inv_mass[p.a + 1])
+}
+
+// Moves a point by delta (times stiffness, 0..1) as far as its joints let it.
+solver_push :: proc(s: ^Joint_Solver, p: Solver_Point, delta: [3]f32, stiffness: f32) {
+	w := point_weight(s^, p)
+	if w <= 1e-9 {
+		return
+	}
+	point_move(s, p, delta * (stiffness / w))
+}
+
+// Changes b - a by delta (times stiffness), shared by how free each point is.
+solver_push_pair :: proc(s: ^Joint_Solver, a, b: Solver_Point, delta: [3]f32, stiffness: f32) {
+	w := point_weight(s^, a) + point_weight(s^, b)
+	if w <= 1e-9 {
+		return
+	}
+	k := stiffness / w
+	point_move(s, a, -delta * k)
+	point_move(s, b, delta * k)
+}
+
+// Restores every link's length (one projection sweep).
+solver_lengths :: proc(s: ^Joint_Solver) {
+	for p in 1 ..< len(s.first) {
+		first := s.first[p]
+		for k in 0 ..< s.count[p] - 1 {
+			i, j := first + k, first + k + 1
+			wi, wj := s.inv_mass[i], s.inv_mass[j]
+			if wi + wj <= 0 {
+				continue
+			}
+			d := s.positions[j] - s.positions[i]
+			l := linalg.length(d)
+			if l < 1e-9 {
+				continue
+			}
+			c := (l - s.lengths[i]) / (l * (wi + wj))
+			s.positions[i] += d * (c * wi)
+			s.positions[j] -= d * (c * wj)
+		}
+	}
+}
+
+// Turns each limb's chain bones so each child (and the tip) lies towards its
+// joint in positions; bone lengths stay as they are. world (from local) is
+// updated; the clip's frame gets the new local rotations.
+solver_rebuild :: proc(body: Contact_Body, positions: [][3]f32, s: Joint_Solver, world, local: []Transform, clip: ^Clip, frame: int) {
+	bones := body.skeleton.bones
+	for chain, p in body.parts {
+		if p == 0 {
+			continue
+		}
+		first := s.first[p]
+		for b, k in chain.bones {
+			current: [3]f32
+			if k + 1 < len(chain.bones) {
+				current = world[chain.bones[k + 1]].translation
+			} else {
+				current = model.transform_point(world[b], chain.tip)
+			}
+			origin := world[b].translation
+			from := current - origin
+			to := positions[first + k + 1] - origin
+			if linalg.length2(from) < 1e-12 || linalg.length2(to) < 1e-12 {
+				continue
+			}
+			swing := rotation_between(from, to)
+			world[b].rotation = linalg.normalize(swing * world[b].rotation)
+			parent := bones[b].parent
+			local[b].rotation = parent >= 0 ? linalg.normalize(conj(world[parent].rotation) * world[b].rotation) : world[b].rotation
+			// The bones down to the next chain bone follow.
+			for i in s.paths[s.path_start[first + k]:s.path_start[first + k + 1]] {
+				world[i] = model.transform_mul(world[bones[i].parent], local[i])
+			}
+		}
+		base := frame * clip.bone_count
+		for b in chain.bones {
+			if b < clip.bone_count {
+				clip.rotations[base + b] = local[b].rotation
+			}
+		}
+	}
+}
+
+// The shortest turn taking direction from onto direction to.
+rotation_between :: proc(from, to: [3]f32) -> quaternion128 {
+	a := linalg.normalize(from)
+	b := linalg.normalize(to)
+	d := linalg.dot(a, b)
+	if d > 0.999999 {
+		return 1
+	}
+	if d < -0.999999 {
+		axis := linalg.cross(a, [3]f32{1, 0, 0})
+		if linalg.length2(axis) < 1e-6 {
+			axis = linalg.cross(a, [3]f32{0, 1, 0})
+		}
+		return linalg.quaternion_angle_axis_f32(math.PI, linalg.normalize(axis))
+	}
+	c := linalg.cross(a, b)
+	q := quaternion(w = 1 + d, x = c.x, y = c.y, z = c.z)
+	return linalg.normalize(q)
+}
+
+// Local poses of a clip's frame (rest for bones past the clip).
+frame_local :: proc(skeleton: Skeleton, clip: Clip, frame: int, local: []Transform) {
+	base := frame * clip.bone_count
+	for bone, i in skeleton.bones {
+		if i < clip.bone_count {
+			local[i] = {clip.translations[base + i], clip.rotations[base + i], clip.scales[base + i]}
+		} else {
+			local[i] = bone.rest
+		}
+	}
+}
+
+// A body's left, up and forward at a pose.
+Body_Axes :: struct {
+	left, up, forward: [3]f32,
+}
+
+body_axes :: proc(body: Contact_Body, world: []Transform) -> Body_Axes {
+	turn := body_turn(body, world)
+	return {model.rotate(turn, body.left), model.rotate(turn, body.up), model.rotate(turn, body.forward)}
+}
+
+// A vector of the source at a frame carried into the target: the same
+// left/up/forward components in each body's frame, scaled by the heights.
+carry_vector :: #force_inline proc(scale: f32, source, target: Body_Axes, v: [3]f32) -> [3]f32 {
+	c := [3]f32{linalg.dot(v, source.left), linalg.dot(v, source.up), linalg.dot(v, source.forward)} * scale
+	return target.left * c.x + target.up * c.y + target.forward * c.z
+}
+
+// Smooths per-frame joint corrections over time: a Gaussian of radius
+// frames (none at 0), each joint on its own.
+smooth_corrections :: proc(deltas: [][3]f32, frames, joints, radius: int, scratch: [][3]f32) {
+	if radius <= 0 || frames < 2 {
+		return
+	}
+	sigma := f32(radius) * 0.5
+	for j in 0 ..< joints {
+		for f in 0 ..< frames {
+			sum: [3]f32
+			weight: f32
+			for o in -radius ..= radius {
+				g := f + o
+				if g < 0 || g >= frames {
+					continue
+				}
+				w := math.exp(-f32(o * o) / (2 * sigma * sigma))
+				sum += deltas[g * joints + j] * w
+				weight += w
+			}
+			scratch[f] = sum / weight
+		}
+		for f in 0 ..< frames {
+			deltas[f * joints + j] = scratch[f]
+		}
+	}
+}
+
+// The chain index of a leg's contact bone, or -1.
+contact_index :: proc(chain: Body_Chain) -> int {
+	for b, k in chain.bones {
+		if b == chain.contact {
+			return k
+		}
+	}
+	return -1
+}
+
+// Applies per-frame joint corrections (frame-major, the solver's joints) to
+// clip by turning the chain bones, doing no harm: a frame the full correction
+// leaves deeper in penetration than it was (by check) takes half, then a
+// quarter, then none. The largest correction applied, in skeleton units.
+solver_apply :: proc(setup: ^Contact_Setup, clip: ^Clip, deltas: [][3]f32, root_mobility: f32, check: Check_Options) -> (largest: f32) {
+	target := &setup.target
+	s := &setup.solver
+	tp := &setup.target_pose
+	joints := len(s.positions)
+	if joints == 0 {
+		return
+	}
+	for f in 0 ..< clip.frames {
+		// Frames the solve left alone are not touched.
+		moves := false
+		for d in deltas[f * joints:][:joints] {
+			moves ||= linalg.length2(d) > 1e-12
+		}
+		if !moves {
+			continue
+		}
+		body_pose_frame(target^, clip^, f, tp)
+		before := setup.scored[f] ? setup.scores[f] : penetration_score(target^, tp, check, &setup.hits)
+		frame_local(target.skeleton, clip^, f, setup.saved)
+		for scale in ([3]f32{1, 0.5, 0.25}) {
+			joint_solver_load(s, target^, tp.world, root_mobility)
+			moved: f32
+			for j in 0 ..< joints {
+				d := deltas[f * joints + j] * scale
+				setup.positions[j] = s.start[j] + d
+				moved = max(moved, linalg.length(d))
+			}
+			if moved <= 0 {
+				break
+			}
+			copy(setup.local, setup.saved)
+			solver_rebuild(target^, setup.positions, s^, tp.world, setup.local, clip, f)
+			body_pose_frame(target^, clip^, f, tp)
+			if after := penetration_score(target^, tp, check, &setup.hits); after <= before + 1e-4 * target.height {
+				largest = max(largest, moved)
+				setup.scores[f], setup.scored[f] = after, true
+				break
+			}
+			restore_frame(clip, f, setup.saved)
+			body_pose_frame(target^, clip^, f, tp)
+		}
+	}
+	return
+}
+
+// The summed depth of a posed body's penetrations past the check's tolerance.
+penetration_score :: proc(body: Contact_Body, pose: ^Body_Pose, check: Check_Options, hits: ^[dynamic]Body_Hit) -> f32 {
+	body_penetrations(body, pose, check, hits)
+	return hits_score(body, check, hits[:])
+}
+
+hits_score :: proc(body: Contact_Body, check: Check_Options, hits: []Body_Hit) -> (score: f32) {
+	tolerance := check.tolerance * body.height
+	for h in hits {
+		score += h.inside == PART_GROUND ? h.depth : h.depth - tolerance
+	}
+	return
+}
+
+@(private = "file")
+restore_frame :: proc(clip: ^Clip, frame: int, local: []Transform) {
+	base := frame * clip.bone_count
+	for i in 0 ..< min(len(local), clip.bone_count) {
+		clip.rotations[base + i] = local[i].rotation
+	}
+}

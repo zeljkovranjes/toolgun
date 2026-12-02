@@ -34,6 +34,9 @@ RETARGET_PASSES := #partial [Retarget_Pass]Retarget_Pass_Proc {
 	.Baseline      = baseline_pass,
 	.Foot_Contacts = foot_contacts_pass,
 	.Patch_Match   = patch_match_pass,
+	.Contacts      = contacts_pass,
+	.Penetration   = penetration_pass,
+	.Final_Check   = final_check_pass,
 }
 
 // Supplies the target's starting motion instead of the baseline: a pretrained
@@ -55,6 +58,13 @@ Retarget_Options :: struct {
 	provider: Pose_Provider,
 	contacts: Foot_Contact_Options,
 	patch_match: Patch_Options,
+	// Steps 3-5 and the final check: the fitted bodies, the sphere proxies
+	// and sensors, the contact terms, the post-pass and the check.
+	body:        Body_Options,
+	proxies:     Proxy_Options,
+	terms:       Term_Options,
+	penetration: Penetration_Options,
+	check:       Check_Options,
 }
 
 DEFAULT_RETARGET_OPTIONS :: Retarget_Options {
@@ -62,6 +72,11 @@ DEFAULT_RETARGET_OPTIONS :: Retarget_Options {
 	baseline = DEFAULT_BASELINE,
 	contacts = DEFAULT_FOOT_CONTACTS,
 	patch_match = PATCH_DEFAULTS,
+	body        = DEFAULT_BODY,
+	proxies     = DEFAULT_PROXIES,
+	terms       = DEFAULT_TERMS,
+	penetration = DEFAULT_PENETRATION,
+	check       = DEFAULT_CHECK,
 }
 
 // One source clip and the two rigs it goes between, with what the passes share.
@@ -84,6 +99,10 @@ Retarget_Job :: struct {
 	target_twists:   []Twist_Target,
 	// Local poses on source.
 	source_clip:     Clip,
+	// Where each rig's fitted collision body is kept between clips (steps
+	// 3-5 and the check); nil fits them for this job alone.
+	source_bodies:   ^Body_Cache,
+	target_bodies:   ^Body_Cache,
 	// Clips on target to rebuild the motion from (step 6).
 	examples:        []Clip,
 	options:         Retarget_Options,
@@ -103,6 +122,12 @@ Retarget_Report :: struct {
 	baseline:   Baseline_Report,
 	foot_contacts: Foot_Report,
 	patch_match: Patch_Report,
+	proxies:     Proxy_Report,
+	terms:       Term_Report,
+	penetration: Penetration_Pass_Report,
+	// The check on the clip as it came to steps 3-5, and on the result.
+	check_before: Penetration_Report,
+	check:        Penetration_Report,
 }
 
 // The pass order: with options.patch, Patch_Match in place of Contacts and

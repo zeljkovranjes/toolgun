@@ -1,0 +1,50 @@
+package domain
+
+import "base:runtime"
+
+// Steps 3-5 and the final check as the pipeline runs them. Each takes the
+// rigs' fitted bodies from their caches (fitting them on first use; in the
+// temp allocator when the job has none) and its scratch from the temp
+// allocator, freed after.
+
+// Steps 3 (sphere proxies and sensors) then 4 (contact terms).
+contacts_pass :: proc(job: ^Retarget_Job, clip: ^Clip, report: ^Retarget_Report) {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	setup, ok := contact_setup(job, job.options.body, context.temp_allocator)
+	if !ok {
+		return
+	}
+	context.allocator = context.temp_allocator
+	report.check_before = penetration_check(setup.target, clip^, job.options.check, setup.scores)
+	for &k in setup.scored {
+		k = true
+	}
+	report.proxies = retarget_proxies(&setup, job.source_clip, clip, job.options.proxies, job.options.check)
+	report.terms = retarget_terms(&setup, job.source_clip, clip, job.options.terms, job.options.check)
+}
+
+// Step 5.
+penetration_pass :: proc(job: ^Retarget_Job, clip: ^Clip, report: ^Retarget_Report) {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	setup, ok := contact_setup(job, job.options.body, context.temp_allocator)
+	if !ok {
+		return
+	}
+	context.allocator = context.temp_allocator
+	if .Contacts not_in report.passes_run {
+		report.check_before = penetration_check(setup.target, clip^, job.options.check)
+	}
+	report.penetration = retarget_penetration(&setup, clip, job.options.penetration, job.options.check)
+}
+
+// The zero-penetration check on the result; never changes the clip.
+final_check_pass :: proc(job: ^Retarget_Job, clip: ^Clip, report: ^Retarget_Report) {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	if len(job.target_profile.trunk) == 0 {
+		return
+	}
+	context.allocator = context.temp_allocator
+	options := job.options.body
+	body := body_cached(job.target_bodies, job.target, job.target_profile, job.target_meshes, options, limb_sphere_count(job.target_profile, options))
+	report.check = penetration_check(body, clip^, job.options.check)
+}

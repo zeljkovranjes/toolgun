@@ -22,6 +22,8 @@ Retarget_Rig :: struct {
 	twists:   []domain.Twist_Target,
 	// Clips on this rig's skeleton (retarget_load_examples), for step 6.
 	examples: []domain.Clip,
+	// The rig's fitted collision bodies (steps 3-5), kept for every clip.
+	bodies:   ^domain.Body_Cache,
 }
 
 // Maps a rig (by the named preset, else by detection) and profiles it.
@@ -58,6 +60,7 @@ retarget_rig_mapped :: proc(source: Retarget_Source, mapping: domain.Bone_Mappin
 		}
 	}
 	rig.twists = domain.twist_targets(source.skeleton, mapping, twist_preset, allocator)
+	rig.bodies = domain.body_cache_make(allocator)
 	return
 }
 
@@ -77,6 +80,8 @@ retarget_job_for :: proc(from, onto: Retarget_Rig, clip: domain.Clip, options: d
 		target_twists   = onto.twists,
 		examples        = onto.examples,
 		source_clip     = clip,
+		source_bodies   = from.bodies,
+		target_bodies   = onto.bodies,
 		options         = options,
 	}
 }
