@@ -70,6 +70,7 @@ namespace Toolgun.Hook
 		static void ApplyEditor( Assembly tools )
 		{
 			SplashTab.Install( tools );
+			EditorBadge.Install( tools );
 		}
 	}
 
