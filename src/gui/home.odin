@@ -23,8 +23,8 @@ home_screen :: proc() {
 		}) {
 			// The install in use and whether it is up to date, at the top right; the
 			// details on hover, the full report on click.
-			version_id := clay.ID("home-version")
-			if clicked(version_id) {
+			version_id, popup_id := clay.ID("home-version"), clay.ID("home-popup")
+			if clicked(version_id) || clicked(popup_id) {
 				go(.Doctor)
 			}
 			if clay.UI(version_id)({
@@ -34,8 +34,9 @@ home_screen :: proc() {
 				if engine, ok := app.engine.?; ok {
 					label(fmt_tprint("s&box ", presenters.version_text(engine)), t.text_muted, SIZE_SMALL, .Mono, .None)
 					home_update_status()
-					if hovered(version_id) {
-						home_update_popup()
+					// Open while the pointer is on the line or on the popup itself.
+					if hovered(version_id) || hovered(popup_id) {
+						home_update_popup(popup_id)
 					}
 				} else if app.install.lookup != nil {
 					label("Looking for s&box…", t.text_muted, SIZE_SMALL, wrap = .None)
@@ -106,32 +107,38 @@ HOME_POPUP_WIDTH :: 380
 // The details under the status line while the pointer is over it: the install
 // against upstream, and what to do about it.
 @(private = "file")
-home_update_popup :: proc() {
+home_update_popup :: proc(id: clay.ElementId) {
 	t := ui.theme
 	s := &app.doctor
-	if clay.UI()({
-		layout = {sizing = {fixed(HOME_POPUP_WIDTH), fit()}, padding = pad(SPACE_3, SPACE_3), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
-		floating = {attachTo = .Parent, attachment = {element = .RightTop, parent = .RightBottom}, offset = {0, px(SPACE_2)}, zIndex = 10},
-		backgroundColor = t.raised,
-		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-		border = {color = t.border, width = clay.BorderOutside(1)},
+	// The popup's top padding bridges the gap under the line, so the pointer can
+	// move onto the popup without leaving both.
+	if clay.UI(id)({
+		layout = {sizing = {fit(), fit()}, padding = {top = pxu(SPACE_2)}},
+		floating = {attachTo = .Parent, attachment = {element = .RightTop, parent = .RightBottom}, zIndex = 10},
 	}) {
-		if s.shown == nil {
-			muted("Checking for updates…", SIZE_SMALL)
-			return
-		}
-		report := s.shown.report
-		key_values(presenters.update_rows(report, domain.update_status(report)), label_width = 72)
-		// What to do, as Doctor says it.
-		for problem in s.shown.problems {
-			#partial switch problem.kind {
-			case .Steam_Update, .Releases_Behind, .Checkout_Behind, .Unknown_Release, .Upstream_Unchecked:
-				muted(problem.hint, SIZE_SMALL)
+		if clay.UI()({
+			layout = {sizing = {fixed(HOME_POPUP_WIDTH), fit()}, padding = pad(SPACE_3, SPACE_3), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
+			backgroundColor = t.raised,
+			cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+			border = {color = t.border, width = clay.BorderOutside(1)},
+		}) {
+			if s.shown == nil {
+				muted("Checking for updates…", SIZE_SMALL)
+				return
 			}
+			report := s.shown.report
+			key_values(presenters.update_rows(report, domain.update_status(report)), label_width = 72)
+			// What to do, as Doctor says it.
+			for problem in s.shown.problems {
+				#partial switch problem.kind {
+				case .Steam_Update, .Releases_Behind, .Checkout_Behind, .Unknown_Release, .Upstream_Unchecked:
+					muted(problem.hint, SIZE_SMALL)
+				}
+			}
+			if s.pending || s.full != nil {
+				muted("Checking for updates…", SIZE_SMALL)
+			}
+			label("Click for the full report", t.accent_text, SIZE_SMALL)
 		}
-		if s.pending || s.full != nil {
-			muted("Checking for updates…", SIZE_SMALL)
-		}
-		label("Click for the full report", t.accent_text, SIZE_SMALL)
 	}
 }
