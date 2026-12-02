@@ -276,7 +276,11 @@ retarget_duo_solve :: proc(s: Services, request: Duo_Request, engine_path := "",
 		return
 	}
 	result.setup_seconds = time.duration_seconds(time.tick_since(started))
-	job = retarget_duo_job(&setup, request.duo)
+	options := request.duo
+	if options.mesh.threads <= 0 {
+		options.mesh.threads = retarget_patch_threads(s) + 1
+	}
+	job = retarget_duo_job(&setup, options)
 	solving := time.tick_now()
 	clips, report := domain.duo_run(&job, allocator)
 	result.solve_seconds = time.duration_seconds(time.tick_since(solving))

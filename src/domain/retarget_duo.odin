@@ -53,18 +53,29 @@ DEFAULT_WORLD :: World_Options {
 	own_offsets = true,
 }
 
+// How the contacts between the two are met: each at one point with IK
+// (part C), or over the interaction mesh (part D).
+Duo_Mode :: enum u8 {
+	Point,
+	Mesh,
+}
+
 // Every threshold, weight and blend length of the two-character passes.
 Duo_Options :: struct {
 	world:    World_Options,
 	contacts: Duo_Contact_Options,
+	mode:     Duo_Mode,
 	point:    Point_Options,
+	mesh:     Mesh_Options,
 	check:    Duo_Check_Options,
 }
 
 DEFAULT_DUO :: Duo_Options {
 	world    = DEFAULT_WORLD,
 	contacts = DEFAULT_DUO_CONTACTS,
+	mode     = .Point,
 	point    = DEFAULT_POINT,
+	mesh     = DEFAULT_MESH,
 	check    = DEFAULT_DUO_CHECK,
 }
 
@@ -87,17 +98,20 @@ Duo_Report :: struct {
 	world:    World_Report,
 	// The contacts between the two characters on the source.
 	contacts: []Duo_Contact,
+	// The mode the contacts were met in.
+	mode:     Duo_Mode,
 	point:    Point_Report,
+	mesh:     Mesh_Report,
 	// No hand inside the other character, before and after separating them.
 	check_before: Duo_Check,
 	check:    Duo_Check,
 }
 
 // Retargets both slots: each up to foot pinning, both placed in one world,
-// the contacts between them found and met, each slot's steps 3-5 with the
-// contacts held after them, hands pushed out of the other character, and the
-// final checks. The clips' arrays come from allocator, scratch from the temp
-// allocator.
+// the contacts between them found and met (at points, or over the
+// interaction mesh), each slot's steps 3-5 with the contacts held after
+// them, hands pushed out of the other character, and the final checks. The
+// clips' arrays come from allocator, scratch from the temp allocator.
 duo_run :: proc(job: ^Duo_Job, allocator := context.allocator) -> (clips: [Duo_Side]Clip, report: Duo_Report) {
 	for side in Duo_Side {
 		slot := &job.slots[side]
@@ -116,10 +130,16 @@ duo_run :: proc(job: ^Duo_Job, allocator := context.allocator) -> (clips: [Duo_S
 
 	options := job.options
 	scene := duo_scene(job, &clips, world, options.contacts.sizes, context.temp_allocator)
-	goals := duo_point_goals(&scene, report.contacts, options.point, options.contacts.sizes, context.temp_allocator)
+	report.mode = options.mode
 	report.point.contacts = len(report.contacts)
 	report.point.miss_before, _ = duo_contact_misses(&scene, report.contacts, options.contacts.sizes)
-	duo_apply_goals(&scene, &goals, options.point, &report.point)
+	goals := duo_point_goals(&scene, report.contacts, options.point, options.contacts.sizes, context.temp_allocator)
+	switch report.mode {
+	case .Point:
+		duo_apply_goals(&scene, &goals, options.point, &report.point)
+	case .Mesh:
+		report.mesh = duo_mesh_solve(&scene, &goals, options.mesh)
+	}
 	duo_each(job, &clips, &report, duo_steps_after)
 	if options.point.hold {
 		duo_apply_goals(&scene, &goals, options.point, &report.point)

@@ -75,6 +75,10 @@ Usage:
                           [--point-blend S] [--trunk-reach X] [--max-reach X] [--reach-tolerance X]
                           [--max-lean DEG] [--max-crouch X] [--max-shift X] [--ik-iterations N]
                           [--hold on|off] [--separate-rounds N] [--separate-tolerance X]
+                          [--mode point|mesh] [--mesh-laplacian X] [--mesh-bones X]
+                          [--mesh-acceleration X] [--mesh-goals X] [--mesh-collision X]
+                          [--mesh-balance X] [--key-spacing N] [--mesh-iterations N]
+                          [--mesh-sweeps N] [--window-iterations N] [--mesh-threads N]
   toolgun hook [on|off] [--restart-steam]
   toolgun run -- COMMAND...
 
@@ -164,6 +168,14 @@ hips along the ground (--max-shift) with its feet held; a head or torso gives
 --trunk-reach of the height. The goals are held again after steps 3-5 (--hold), and a
 hand inside the other character past the source's own overlap (--separate-tolerance of
 the height) is pushed out to its surface, --separate-rounds times (2).
+--mode mesh meets sustained contact (a hug, a carry) over an interaction mesh instead:
+each frame both characters' joints are tetrahedralised (Delaunay) on the source and new
+positions minimise the change of each joint's offset from its neighbours (--mesh-laplacian),
+the bones' lengths, grown from the source's to the target's (--mesh-bones), the arms'
+meeting points (--mesh-goals), limbs out of the other (--mesh-collision), the trunk over
+the feet (--mesh-balance) and the acceleration of the change (--mesh-acceleration, 0.2),
+the feet pinned; keyframes every --key-spacing frames (8) first, then each window
+between them, on --mesh-threads (all cores); rotations are rebuilt from the positions.
 
 setup sets s&box up when none is found: through Steam (on Linux with Proton),
 or from source with --source (cloned into --folder, ~/sbox-public by default).

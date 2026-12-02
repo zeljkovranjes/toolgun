@@ -6,6 +6,7 @@ import "core:math/linalg"
 import "core:mem/virtual"
 import "core:os"
 import "core:testing"
+import "core:time"
 
 import "../src/adapters"
 import "../src/domain"
@@ -48,13 +49,18 @@ duo_self_setup :: proc(t: ^testing.T, a, b: string, options: domain.Retarget_Opt
 // Slot side's target replaced by a copy of its source rig, every bone k
 // times longer.
 @(private = "file")
-duo_scale_target :: proc(setup: ^usecases.Duo_Setup, side: domain.Duo_Side, k: f32) {
+duo_scale_target :: proc(setup: ^usecases.Duo_Setup, side: domain.Duo_Side, k: f32, arms: f32 = 1) {
 	slot := &setup.slots[side]
 	scaled := slot.from.source
 	scaled.skeleton.bones = make([]domain.Bone, len(slot.from.source.skeleton.bones))
 	copy(scaled.skeleton.bones, slot.from.source.skeleton.bones)
 	for &b in scaled.skeleton.bones {
 		b.rest.translation *= k
+	}
+	for role in ([]domain.Role{.Forearm_L, .Hand_L, .Forearm_R, .Hand_R}) {
+		if b := slot.from.mapping.bones[role]; b >= 0 {
+			scaled.skeleton.bones[b].rest.translation *= arms
+		}
 	}
 	scaled.standing = {}
 	slot.onto = usecases.retarget_rig_mapped(scaled, slot.from.mapping, slot.from.preset, setup.presets)
@@ -96,15 +102,24 @@ two_characters_onto_themselves_come_back_unchanged :: proc(t: ^testing.T) {
 	if !ok {
 		return
 	}
-	job := usecases.retarget_duo_job(&setup, domain.DEFAULT_DUO)
-	clips, report := domain.duo_run(&job)
+	for mode in domain.Duo_Mode {
+		options := domain.DEFAULT_DUO
+		options.mode = mode
+		job := usecases.retarget_duo_job(&setup, options)
+		clips, report := domain.duo_run(&job)
+		identity_unchanged(t, &job, clips, report, mode)
+	}
+}
+
+@(private = "file")
+identity_unchanged :: proc(t: ^testing.T, job: ^domain.Duo_Job, clips: [domain.Duo_Side]domain.Clip, report: domain.Duo_Report, mode: domain.Duo_Mode) {
 	for side in domain.Duo_Side {
 		slot := &job.slots[side]
 		testing.expectf(t, slot.identity, "slot %v is its own target", side)
 		before := joint_paths(slot.job.source, slot.job.source_clip)
 		after := joint_paths(slot.job.target, clips[side])
 		gap := largest_gap(before, after)
-		log.infof("slot %v onto itself: largest joint move %.6f units over %d frames", side, gap, clips[side].frames)
+		log.infof("%v mode, slot %v onto itself: largest joint move %.6f units over %d frames", mode, side, gap, clips[side].frames)
 		testing.expectf(t, gap < 1e-3, "slot %v: a joint moved %.6f units", side, gap)
 	}
 	testing.expect_value(t, report.world.scale, 1)
@@ -366,4 +381,65 @@ a_far_goal_leans_then_shifts_the_hips :: proc(t: ^testing.T) {
 			testing.expectf(t, report.shifted == 1, "%.2f: the hips did not shift", far)
 		}
 	}
+}
+
+// Part D: sustained contact (22 comforts 23, both hands on the shoulders) on
+// a 300-frame window, B 20% shorter with longer arms, over the interaction mesh: the source
+// contacts kept better than steps 1-2 left them, the feet on their pins, no
+// hand inside the other, the same clips from two runs; the solve's time per
+// frame logged.
+@(test)
+the_interaction_mesh_keeps_a_sustained_contact :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+
+	setup, ok := duo_self_setup(t, "22_06", "23_06", domain.DEFAULT_RETARGET_OPTIONS)
+	if !ok {
+		return
+	}
+	// B 20% shorter with arms 1.3 times as long: proportions steps 1-2 do not
+	// keep the two bodies' relations through.
+	duo_scale_target(&setup, .B, 0.8, arms = 1.3)
+	for side in domain.Duo_Side {
+		c := &setup.slots[side].clip
+		trimmed, _ := domain.trim_clip(c^, {first = 100, last = 399})
+		c^ = trimmed
+	}
+	options := domain.DEFAULT_DUO
+	options.mode = .Mesh
+	options.mesh.threads = 4
+	job := usecases.retarget_duo_job(&setup, options)
+	clips, report := domain.duo_run(&job)
+	m := report.mesh
+	h := job.slots[.B].job.target_profile.height
+	log.infof("mesh, %d frames: %d joints, %.1f tetrahedra a frame, %d keyframes, %d windows; Laplacian %.4f -> %.4f, bone length error %.4f, feet %.4f units (height %.2f); hands inside %d -> %d", m.frames, m.joints, m.tetrahedra, m.keyframes, m.windows, m.laplacian_before, m.laplacian_after, m.length_after, m.feet_after, h, report.check_before.penetrating, report.check.penetrating)
+	testing.expect_value(t, m.frames, 300)
+	p := report.point
+	log.infof("mesh: contact miss %.4f -> %.4f (worst %.4f) units", p.miss_before, p.miss_after, p.worst_after)
+	testing.expectf(t, p.miss_after < p.miss_before / 2, "the contacts miss by %.4f, %.4f before", p.miss_after, p.miss_before)
+	testing.expectf(t, m.feet_after < 0.01 * h, "a foot is %.4f off its pin", m.feet_after)
+	testing.expect_value(t, report.check.penetrating, 0)
+
+	// The same again on the same threads: the same clips.
+	again := usecases.retarget_duo_job(&setup, options)
+	clips2, _ := domain.duo_run(&again)
+	for side in domain.Duo_Side {
+		testing.expectf(t, largest_gap(joint_paths(job.slots[side].job.target, clips[side]), joint_paths(again.slots[side].job.target, clips2[side])) == 0, "slot %v differs between two runs", side)
+	}
+
+	// The mesh solve alone, timed (logged, not asserted).
+	scene_job := usecases.retarget_duo_job(&setup, options)
+	scene_clips: [domain.Duo_Side]domain.Clip
+	for side in domain.Duo_Side {
+		scene_clips[side] = domain.clone_clip(clips[side])
+	}
+	world := domain.duo_world(&scene_job)
+	scene := domain.duo_scene(&scene_job, &scene_clips, world, options.contacts.sizes)
+	goals := domain.duo_point_goals(&scene, report.contacts, options.point, options.contacts.sizes)
+	started := time.tick_now()
+	_ = domain.duo_mesh_solve(&scene, &goals, options.mesh)
+	took := time.duration_milliseconds(time.tick_since(started))
+	log.infof("mesh solve: %.1f ms for %d frames, %.3f ms a frame (%d threads)", took, scene.frames, took / f64(scene.frames), options.mesh.threads)
 }

@@ -15,7 +15,7 @@ import "../usecases"
 // under one name.
 retarget_duo_command :: proc(s: usecases.Services, args: []string) -> int {
 	flags := make([dynamic]string, context.temp_allocator)
-	append(&flags, "to", "name", "engine", "passes", "own-offsets", "hold", "ik-iterations", "separate-rounds")
+	append(&flags, "to", "name", "engine", "passes", "own-offsets", "hold", "ik-iterations", "separate-rounds", "mode", "key-spacing", "mesh-iterations", "mesh-sweeps", "window-iterations", "mesh-threads")
 	for side in ([]string{"a", "b"}) {
 		for suffix in ([]string{"", "-target", "-clip", "-preset", "-target-preset"}) {
 			append(&flags, strings.concatenate({side, suffix}, context.temp_allocator))
@@ -116,6 +116,12 @@ duo_numbers :: proc() -> []Duo_Number {
 		{"max-crouch", proc(o: ^domain.Duo_Options) -> ^f32 {return &o.point.max_crouch}, 0, 1},
 		{"max-shift", proc(o: ^domain.Duo_Options) -> ^f32 {return &o.point.max_shift}, 0, 10},
 		{"separate-tolerance", proc(o: ^domain.Duo_Options) -> ^f32 {return &o.check.tolerance}, 0, 1},
+		{"mesh-laplacian", proc(o: ^domain.Duo_Options) -> ^f32 {return &o.mesh.laplacian}, 0, 1000},
+		{"mesh-bones", proc(o: ^domain.Duo_Options) -> ^f32 {return &o.mesh.bones}, 0, 1000},
+		{"mesh-acceleration", proc(o: ^domain.Duo_Options) -> ^f32 {return &o.mesh.acceleration}, 0, 1000},
+		{"mesh-goals", proc(o: ^domain.Duo_Options) -> ^f32 {return &o.mesh.goals}, 0, 1000},
+		{"mesh-collision", proc(o: ^domain.Duo_Options) -> ^f32 {return &o.mesh.collision}, 0, 1000},
+		{"mesh-balance", proc(o: ^domain.Duo_Options) -> ^f32 {return &o.mesh.balance}, 0, 1000},
 	}
 	return numbers[:]
 }
@@ -148,7 +154,15 @@ parse_duo_options :: proc(parsed: Arguments, options: ^domain.Duo_Options) -> st
 		value: ^int,
 		low:   int,
 		high:  int,
-	}{{"ik-iterations", &options.point.iterations, 1, 1000}, {"separate-rounds", &options.check.rounds, 0, 100}}
+	}{
+		{"ik-iterations", &options.point.iterations, 1, 1000},
+		{"separate-rounds", &options.check.rounds, 0, 100},
+		{"key-spacing", &options.mesh.key_spacing, 1, 10},
+		{"mesh-iterations", &options.mesh.iterations, 1, 1000},
+		{"mesh-sweeps", &options.mesh.sweeps, 1, 100},
+		{"window-iterations", &options.mesh.window_iterations, 1, 100},
+		{"mesh-threads", &options.mesh.threads, 0, 256},
+	}
 	for c in counts {
 		if text, has := parsed.flags[c.flag]; has {
 			n, number := strconv.parse_int(text)
@@ -156,6 +170,16 @@ parse_duo_options :: proc(parsed: Arguments, options: ^domain.Duo_Options) -> st
 				return fmt.tprintf("--%s takes a whole number from %d to %d", c.flag, c.low, c.high)
 			}
 			c.value^ = n
+		}
+	}
+	if value, has := parsed.flags["mode"]; has {
+		switch value {
+		case "point":
+			options.mode = .Point
+		case "mesh":
+			options.mode = .Mesh
+		case:
+			return "--mode takes point or mesh"
 		}
 	}
 	if value, has := parsed.flags["hold"]; has {

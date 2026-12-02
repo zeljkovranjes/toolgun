@@ -167,6 +167,10 @@ duo_pose_make :: proc(skeleton: ^Skeleton, allocator := context.allocator) -> (p
 	return
 }
 
+duo_pose_destroy :: proc(p: ^Duo_Pose) {
+	ik.pbik_scratch_destroy(&p.scratch)
+}
+
 duo_pose_load :: proc(p: ^Duo_Pose, clip: Clip, frame: int) {
 	frame_local(p.skeleton^, clip, frame, p.local)
 	duo_pose_world(p)
@@ -388,7 +392,7 @@ duo_goal_weight :: proc(f, first, last, blend: int) -> f32 {
 }
 
 // The bone that carries a part's goal, and how it moves.
-@(private = "file")
+@(private)
 part_goal :: proc(rig: Duo_Rig, part: Duo_Part) -> (bone: int, kind: Goal_Kind, arm: int) {
 	switch part {
 	case .Hand_L, .Forearm_L:
@@ -407,7 +411,7 @@ part_goal :: proc(rig: Duo_Rig, part: Duo_Part) -> (bone: int, kind: Goal_Kind, 
 	return -1, .Hips, -1
 }
 
-@(private = "file")
+@(private)
 track_of :: proc(tracks: ^[dynamic]Goal_Track, bone: int, kind: Goal_Kind, arm, frames: int, allocator := context.allocator) -> ^Goal_Track {
 	for &t in tracks {
 		if t.bone == bone {
@@ -624,7 +628,7 @@ duo_apply_goals :: proc(scene: ^Duo_Scene, goals: ^Duo_Goals, options: Point_Opt
 		}
 		slot := &scene.job.slots[w.side]
 		pose := duo_pose_make(&slot.job.target, context.temp_allocator)
-		defer ik.pbik_scratch_destroy(&pose.scratch)
+		defer duo_pose_destroy(&pose)
 		clip := &scene.clips[w.side]
 		body := scene.target[w.side]
 		for f in 0 ..< scene.frames {
