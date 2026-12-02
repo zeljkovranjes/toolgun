@@ -104,3 +104,54 @@ report_problems :: proc(report: Report, allocator := context.allocator) -> []Pro
 	}
 	return problems[:]
 }
+
+Update_State :: enum {
+	// Upstream was not read, or there is nothing to compare with it.
+	Unknown,
+	Up_To_Date,
+	// Releases behind for an installed release, commits for a checkout.
+	Behind,
+	// The installed version is not one of upstream's releases (staging, local).
+	Not_Released,
+}
+
+// How an install compares with upstream: by release for an installed release,
+// by commit for a source checkout. The same comparison as report_problems.
+Update_Status :: struct {
+	state:         Update_State,
+	// The newest release, or master's commit for a checkout.
+	latest:        string,
+	behind:        int,
+	// Whether behind counts commits rather than releases.
+	commits:       bool,
+	// Steam has a newer build to install.
+	steam_pending: bool,
+}
+
+update_status :: proc(report: Report) -> (status: Update_Status) {
+	if app, ok := report.steam.?; ok {
+		status.steam_pending = steam_update_pending(app)
+	}
+	upstream, has_upstream := report.upstream.?
+	if !has_upstream {
+		return
+	}
+	if version, ok := report.version.?; ok && len(upstream.releases) > 0 {
+		status.latest = upstream.releases[0]
+		behind, known := releases_behind(upstream.releases, release_of(version.version))
+		switch {
+		case !known:
+			status.state = .Not_Released
+		case behind > 0:
+			status.state, status.behind = .Behind, behind
+		case:
+			status.state = .Up_To_Date
+		}
+		return
+	}
+	if behind, ok := upstream.behind_by.?; ok {
+		status.latest, status.commits, status.behind = upstream.master_commit, true, behind
+		status.state = behind > 0 ? Update_State.Behind : Update_State.Up_To_Date
+	}
+	return
+}

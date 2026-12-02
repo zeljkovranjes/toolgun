@@ -187,6 +187,35 @@ short_commit :: proc(commit: string) -> string {
 	return commit[:min(len(commit), 7)]
 }
 
+// The newest upstream version, as "latest 26.12.01" or "master e8449df".
+latest_text :: proc(status: domain.Update_Status) -> string {
+	if status.latest == "" {
+		return ""
+	}
+	if status.commits {
+		return fmt.tprintf("master %s", short_commit(status.latest))
+	}
+	return fmt.tprintf("latest %s", status.latest)
+}
+
+// Whether the install is up to date, in words; empty when that is not known.
+update_text :: proc(status: domain.Update_Status) -> string {
+	text: string
+	switch status.state {
+	case .Unknown:
+	case .Up_To_Date:
+		text = "up to date"
+	case .Behind:
+		text = status.commits ? plural(status.behind, "commit behind", "commits behind") : plural(status.behind, "release behind", "releases behind")
+	case .Not_Released:
+		text = "not a public release"
+	}
+	if status.steam_pending {
+		text = text == "" ? "update ready in Steam" : fmt.tprintf("%s, update ready in Steam", text)
+	}
+	return text
+}
+
 format_unix :: proc(seconds: i64) -> string {
 	if seconds == 0 {
 		return "unknown"

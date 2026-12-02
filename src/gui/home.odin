@@ -21,12 +21,14 @@ home_screen :: proc() {
 			cornerRadius = clay.CornerRadiusAll(px(CORNER * 2)),
 			border = edge,
 		}) {
+			// The install in use and how it compares with upstream, at the top right.
 			if clay.UI()({
-				layout = {sizing = {fit(), fit()}},
+				layout = {sizing = {fit(), fit()}, childGap = pxu(SPACE_3), childAlignment = {y = .Center}},
 				floating = {attachTo = .Parent, attachment = {element = .RightTop, parent = .RightTop}, offset = {-px(SPACE_4), px(SPACE_3)}},
 			}) {
 				if engine, ok := app.engine.?; ok {
 					label(fmt_tprint("s&box ", presenters.version_text(engine), ", ", domain.engine_source_name(engine.source)), t.text_muted, SIZE_SMALL, .Mono, .None)
+					home_update_status()
 				} else if app.install.lookup != nil {
 					label("Looking for s&box…", t.text_muted, SIZE_SMALL, wrap = .None)
 				} else {
@@ -62,5 +64,35 @@ home_screen :: proc() {
 				}
 			}
 		}
+	}
+}
+
+// The newest upstream version and whether the install is up to date, from the
+// Doctor report the window reads at start.
+@(private = "file")
+home_update_status :: proc() {
+	t := ui.theme
+	s := &app.doctor
+	upstream_read := s.shown != nil && s.shown.report.upstream != nil
+	switch {
+	case upstream_read:
+		status := domain.update_status(s.shown.report)
+		if latest := presenters.latest_text(status); latest != "" {
+			label(latest, t.text_muted, SIZE_SMALL, .Mono, .None)
+		}
+		g := Glyph.Success
+		switch {
+		case status.state == .Behind || status.steam_pending:
+			g = .Warning
+		case status.state == .Not_Released || status.state == .Unknown:
+			g = .Info
+		}
+		if words := presenters.update_text(status); words != "" {
+			severity(g, words, SIZE_SMALL)
+		}
+	case s.pending || s.full != nil:
+		label("checking for updates…", t.text_muted, SIZE_SMALL, wrap = .None)
+	case s.shown != nil && s.shown.report.upstream_error != "":
+		label("updates not checked", t.text_muted, SIZE_SMALL, wrap = .None)
 	}
 }
