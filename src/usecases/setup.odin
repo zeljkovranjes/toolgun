@@ -305,35 +305,51 @@ setup_act :: proc(r: ^Setup_Runner, facts: domain.Setup_Facts, kind: domain.Setu
 		set_state(progress, .Building)
 		return run_step(r, command, "")
 
+	case .Rosetta:
+		say(log, "     macOS asks for your password to install Rosetta 2")
+		set_state(progress, .Downloading)
+		return run_step(r, command, "")
+
+	case .Wine_Bootstrap:
+		// A first run can stop at 0% CPU after "Verification complete" without
+		// its web helper: end the Wine session and start Steam again.
+		set_state(progress, .Downloading)
+		helper_parts := domain.WINE_STEAM_BOOTSTRAPPED
+		helper := join({facts.wine.steam, join(helper_parts[:], context.temp_allocator)}, context.temp_allocator)
+		for attempt in 1 ..= 3 {
+			say(log, "$ %s", strings.join(command, " ", context.temp_allocator))
+			if reason := s.processes.start(command, facts.wine.steam, nil); reason != "" {
+				return fmt.aprintf("could not start Steam in toolgun's Wine: %s", reason)
+			}
+			for _ in 0 ..< 120 {
+				if !pause(&progress.base, time.Second) {
+					return "cancelled"
+				}
+				if s.files.kind(helper) == .File {
+					break
+				}
+			}
+			// Stopped either way: the sign-in starts Steam with the wrapper in place.
+			stop_wine(r, facts.wine)
+			if s.files.kind(helper) == .File {
+				return ""
+			}
+			say(log, "     Steam stalled on its first run (start %d); starting it again", attempt)
+		}
+		return "Steam did not finish its first run after three starts; the console shows Steam's last words"
+
 	case .Web_Helper:
-		build := command
-		if facts.mingw == "" {
-			install := domain.MINGW_INSTALL
-			install[0] = facts.brew
-			set_state(progress, .Downloading)
-			if problem := run_step(r, install[:], ""); problem != "" {
-				return problem
-			}
-			gcc := brew_program(s, domain.MINGW_GCC)
-			if gcc == "" {
-				return "Homebrew installed mingw-w64, but its " + domain.MINGW_GCC + " is not found"
-			}
-			build = make([]string, len(command), context.temp_allocator)
-			copy(build, command)
-			build[0] = gcc
+		wrapper := join({facts.wine.root, domain.WINE_WEBHELPER_WRAPPER}, context.temp_allocator)
+		if !s.files.write_file(wrapper, domain.WEBHELPER_WRAPPER_EXE) {
+			return fmt.aprintf("could not write %s", wrapper)
 		}
-		source := build[len(build) - 1]
-		if !s.files.write_file(source, transmute([]byte)string(domain.WEBHELPER_WRAPPER_SOURCE)) {
-			return fmt.aprintf("could not write %s", source)
-		}
-		set_state(progress, .Building)
-		return run_step(r, build, "")
 
 	case .Wine_Sign_In:
 		set_state(progress, .Waiting_For_Steam)
 		say(log, "     Sign in in Steam's window (tick Remember me); Steam may update itself first")
 		problem := wine_steam_ready(s, facts.wine, &progress.base)
 		if problem != "" && !progress_cancelled(progress) {
+			stop_wine(r, facts.wine)
 			// A first run can stop after updating itself: end the Wine session and start once more.
 			say(log, "     %s; starting Steam once more", problem)
 			kill := []string{"env", strings.concatenate({"WINEPREFIX=", facts.wine.prefix}, context.temp_allocator), join({filepath.dir(facts.wine.wine), "wineserver"}, context.temp_allocator), "-k"}
@@ -356,10 +372,17 @@ setup_act :: proc(r: ^Setup_Runner, facts: domain.Setup_Facts, kind: domain.Setu
 
 	case .Native_Runs:
 		// Nothing to do but check again: the build before it is done.
-	case .Steam_Installed, .Vulkan, .Git, .Rosetta, .Shader_Notice:
+	case .Steam_Installed, .Vulkan, .Git, .Mac_Unlocked, .Mac_Memory, .Shader_Notice:
 		// The user's to do: setup_run stops before.
 	}
 	return ""
+}
+
+// Ends the Wine session of toolgun's prefix, and Steam in it.
+@(private = "file")
+stop_wine :: proc(r: ^Setup_Runner, wine: domain.Wine) {
+	kill := []string{"env", strings.concatenate({"WINEPREFIX=", wine.prefix}, context.temp_allocator), join({filepath.dir(wine.wine), "wineserver"}, context.temp_allocator), "-k"}
+	_ = run_step(r, kill, "")
 }
 
 // Runs a step's program with its output in the log. Returns why it failed, or "".
@@ -905,17 +928,30 @@ mac_facts :: proc(s: Services, f: ^domain.Setup_Facts, kinds: domain.Setup_Kinds
 		_, code, problem := run_collect(s, check[:], "")
 		f.rosetta = problem == "" && code == 0
 	}
+	if .Mac_Unlocked in kinds {
+		// <key>CGSSessionScreenIsLocked</key> then <true/> while locked.
+		output, _, _ := run_collect(s, {"ioreg", "-n", "Root", "-d1", "-a"}, "")
+		if at := strings.index(output, "CGSSessionScreenIsLocked"); at >= 0 {
+			f.screen_locked = strings.has_prefix(strings.trim_left_space(output[at + strings.index(output[at:], ">") + 1:]), "<true/>")
+		}
+	}
+	if .Mac_Memory in kinds {
+		f.memory = s.system.read(context.temp_allocator).ram
+	}
 	f.wine_installed = s.files.kind(w.wine) == .File
 	f.wine_prefix = s.files.kind(join({w.prefix, "system.reg"}, context.temp_allocator)) == .File
 	f.wine_steam = s.files.kind(join({w.steam, "steam.exe"}, context.temp_allocator)) == .File
+	if .Wine_Bootstrap in kinds {
+		helper := domain.WINE_STEAM_BOOTSTRAPPED
+		f.bootstrapped = s.files.kind(join({w.steam, join(helper[:], context.temp_allocator)}, context.temp_allocator)) == .File
+	}
 	if .Web_Helper in kinds {
 		f.web_helper = s.files.kind(join({w.root, domain.WINE_WEBHELPER_WRAPPER}, context.temp_allocator)) == .File
-		f.mingw = brew_program(s, domain.MINGW_GCC)
-		f.brew = brew_program(s, "brew")
 	}
 	if .Wine_Sign_In in kinds {
-		if data, ok := s.files.read_file(join({w.steam, "logs", "connection_log.txt"}, context.temp_allocator), context.temp_allocator); ok {
-			f.signed_in = strings.contains(string(data), domain.WINE_STEAM_LOGGED_ON)
+		// Steam keeps the accounts that signed in with Remember me.
+		if data, ok := s.files.read_file(join({w.steam, "config", "loginusers.vdf"}, context.temp_allocator), context.temp_allocator); ok {
+			f.signed_in = strings.contains(string(data), "AccountName")
 		}
 	}
 	if .Wine_Dotnet in kinds {
@@ -935,17 +971,3 @@ mac_facts :: proc(s: Services, f: ^domain.Setup_Facts, kinds: domain.Setup_Kinds
 	}
 }
 
-// A program on the PATH or where Homebrew puts it: a program started from the
-// Dock has neither /opt/homebrew/bin nor /usr/local/bin on its PATH.
-@(private = "file")
-brew_program :: proc(s: Services, name: string) -> string {
-	if path := find_program(s, name); path != "" {
-		return path
-	}
-	for folder in ([]string{"/opt/homebrew/bin", "/usr/local/bin"}) {
-		if path := join({folder, name}); s.files.kind(path) == .File {
-			return path
-		}
-	}
-	return ""
-}

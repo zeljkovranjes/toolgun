@@ -36,9 +36,12 @@ Setup_Step_Kind :: enum {
 	Build,
 	Native_Runs,
 	Rosetta,
+	Mac_Unlocked,
+	Mac_Memory,
 	Wine,
 	Wine_Prefix,
 	Wine_Steam,
+	Wine_Bootstrap,
 	Web_Helper,
 	Wine_Sign_In,
 	Wine_Dotnet,
@@ -563,15 +566,23 @@ clone_command :: proc(folder: string) -> []string {
 // Rosetta 2, which runs x86-64 programs (Wine, the Windows build) on Apple
 // silicon: running an x86-64 program shows it is there.
 ROSETTA_CHECK :: [?]string{"/usr/bin/arch", "-x86_64", "/usr/bin/true"}
-ROSETTA_INSTALL :: [?]string{"sudo", "softwareupdate", "--install-rosetta", "--agree-to-license"}
+// macOS asks for an administrator's password in its own dialog: the one root
+// command toolgun runs, as the user agrees to it there.
+ROSETTA_INSTALL :: [?]string{"osascript", "-e", `do shell script "/usr/sbin/softwareupdate --install-rosetta --agree-to-license" with administrator privileges`}
 
 MAC_NOTE :: "s&box has no macOS build: toolgun runs its Windows build under Wine (x86-64 through Rosetta 2, Vulkan through MoltenVK) with Windows Steam in the same Wine prefix, all in toolgun's settings folder. You sign in to that Steam once. About 8 GB to download."
 
-// The C source of the web helper wrapper (WINE_WEBHELPER_WRAPPER), built with
-// MinGW on the Mac, and the compiler and its Homebrew package.
-WEBHELPER_WRAPPER_SOURCE :: #load("../../mac/steamwebhelper-wrapper.c", string)
-MINGW_GCC :: "x86_64-w64-mingw32-gcc"
-MINGW_INSTALL :: [?]string{"brew", "install", "mingw-w64"}
+// The web helper wrapper (WINE_WEBHELPER_WRAPPER), built once from
+// mac/steamwebhelper-wrapper.c with MinGW and carried by toolgun, so a Mac
+// needs neither Homebrew nor a compiler.
+WEBHELPER_WRAPPER_EXE :: #load("../../mac/steamwebhelper-wrapper.exe")
+
+// The Steam web helper a first run downloads: Steam's bootstrap is done when
+// it is there.
+WINE_STEAM_BOOTSTRAPPED :: [?]string{"bin", "cef", "cef.win64", "steamwebhelper.exe"}
+
+// Below this much memory the editor and Steam's CPU-drawn window swap.
+MAC_MEMORY_WANTED :: 16 << 30
 
 // The .NET runtime installer s&box ships for Wine's prefix, in its _redist.
 wine_dotnet_installer :: proc(names: []string) -> string {
@@ -641,17 +652,18 @@ Setup_Facts :: struct {
 	built:            bool,
 	native_problem:   string,
 	rosetta:          bool,
+	// The Mac's screen is locked: a Wine started then has no display.
+	screen_locked:    bool,
+	memory:           i64,
 	// toolgun's Wine on a Mac and what of it is in place: Wine, its prefix,
-	// Windows Steam, the web helper wrapper (and MinGW and Homebrew to build
-	// it), a sign-in, .NET in the prefix (and s&box's installer for it), and
-	// the hook.
+	// Windows Steam and its first-run download, the web helper wrapper, a
+	// sign-in, .NET in the prefix (and s&box's installer for it), and the hook.
 	wine:             Wine,
 	wine_installed:   bool,
 	wine_prefix:      bool,
 	wine_steam:       bool,
+	bootstrapped:     bool,
 	web_helper:       bool,
-	mingw:            string,
-	brew:             string,
 	signed_in:        bool,
 	wine_dotnet:      bool,
 	dotnet_installer: string,
@@ -665,7 +677,7 @@ Setup_Facts :: struct {
 setup_kinds :: proc(route: Setup_Route, host: runtime.Odin_OS_Type, engine: Maybe(Engine)) -> []Setup_Step_Kind {
 	@(static) steam_linux := [?]Setup_Step_Kind{.Steam_Installed, .Proton, .Dotnet_Variables, .Steam_Session, .Vulkan, .Install_Game, .Install_Editor, .Use_Install, .Shader_Notice}
 	@(static) steam_windows := [?]Setup_Step_Kind{.Steam_Installed, .Install_Game, .Install_Editor, .Use_Install}
-	@(static) mac := [?]Setup_Step_Kind{.Rosetta, .Wine, .Wine_Prefix, .Wine_Steam, .Web_Helper, .Wine_Sign_In, .Install_Game, .Wine_Dotnet, .Mac_Hook, .Use_Install, .Shader_Notice}
+	@(static) mac := [?]Setup_Step_Kind{.Mac_Memory, .Mac_Unlocked, .Rosetta, .Wine, .Wine_Prefix, .Wine_Steam, .Wine_Bootstrap, .Web_Helper, .Wine_Sign_In, .Install_Game, .Wine_Dotnet, .Mac_Hook, .Use_Install, .Shader_Notice}
 	@(static) source := [?]Setup_Step_Kind{.Git, .Clone, .Dotnet_Sdk, .Dotnet_Root, .Build, .Native_Runs, .Vulkan, .Use_Install}
 	@(static) fix_proton := [?]Setup_Step_Kind{.Proton, .Dotnet_Variables, .Steam_Session, .Vulkan, .Install_Editor, .Shader_Notice}
 	@(static) fix_native := [?]Setup_Step_Kind{.Dotnet_Sdk, .Dotnet_Root, .Native_Runs, .Vulkan}
@@ -770,17 +782,23 @@ setup_step_text :: proc(kind: Setup_Step_Kind) -> (title, detail, checks: string
 	case .Native_Runs:
 		return "The native build runs", "Its libraries must load and its .NET programs must start.", "ldd finds every library of game/sbox, and sbox-cli starts"
 	case .Rosetta:
-		return "Rosetta 2 is installed", "Wine and the Windows build of s&box are x86-64 programs.", "an x86-64 program runs (arch -x86_64 true)"
+		return "Rosetta 2 is installed", "Wine and the Windows build of s&box are x86-64 programs. macOS asks for your password to install it.", "an x86-64 program runs (arch -x86_64 true)"
+	case .Mac_Unlocked:
+		return "The Mac is unlocked", "A Wine started while the screen is locked gets no display, and s&box then stops with \"No displays available\".", "the session's screen is not locked (ioreg)"
+	case .Mac_Memory:
+		return "Memory", "s&box's editor and Steam's window, drawn without the GPU under Wine, take a lot of memory.", "16 GB or more"
 	case .Wine:
 		return "Wine for macOS", "Gcenx's Wine build (Homebrew's Wine casks are gone), with MoltenVK for Vulkan; 185 MB.", "its wine program is in toolgun's settings folder"
 	case .Wine_Prefix:
 		return "A Wine prefix", "The Windows folder s&box and Steam live in.", "the prefix has its system.reg"
 	case .Wine_Steam:
 		return "Windows Steam in the prefix", "s&box needs a Steam client of its own kind: SteamAPI_Init fails without one.", "the prefix has Steam's steam.exe"
+	case .Wine_Bootstrap:
+		return "Steam's first run", "Steam downloads the rest of itself (about 240 MB); under Wine it can stop halfway, and toolgun starts it again.", "Steam's web helper is downloaded"
 	case .Web_Helper:
-		return "Steam's window under Wine", "Steam's web helper paints a black window under Wine on macOS; a small wrapper starts it with --disable-gpu --single-process. It is built with MinGW from Homebrew.", WINE_WEBHELPER_WRAPPER + " is in toolgun's Wine folder"
+		return "Steam's window under Wine", "Steam's web helper paints a black window under Wine on macOS; toolgun carries a small wrapper that starts it with --disable-gpu --single-process.", WINE_WEBHELPER_WRAPPER + " is in toolgun's Wine folder"
 	case .Wine_Sign_In:
-		return "Sign in to Steam", "Steam starts in Wine and updates itself; sign in once in its window with Remember me.", "Steam's connection log says it signed in"
+		return "Sign in to Steam", "Steam's window opens: sign in once, with Remember me.", "Steam's loginusers.vdf has an account"
 	case .Wine_Dotnet:
 		return ".NET 10 in the prefix", "s&box's programs are .NET programs; Steam installs the runtime with s&box, or toolgun runs its installer from s&box's _redist.", "the prefix has Microsoft.NETCore.App"
 	case .Mac_Hook:
@@ -955,6 +973,21 @@ setup_check :: proc(facts: Setup_Facts, kind: Setup_Step_Kind, allocator := cont
 			return .Pass, "installed"
 		}
 		return .Fail, "not installed"
+	case .Mac_Unlocked:
+		if facts.screen_locked {
+			return .Fail, "the screen is locked"
+		}
+		return .Pass, "unlocked"
+	case .Mac_Memory:
+		if facts.memory >= MAC_MEMORY_WANTED {
+			return .Pass, fmt.aprintf("%d GB", facts.memory >> 30)
+		}
+		return .Unknown, fmt.aprintf("%d GB: s&box runs, but the editor and Steam will swap", (facts.memory + (1 << 29)) >> 30)
+	case .Wine_Bootstrap:
+		if facts.bootstrapped {
+			return .Pass, "done"
+		}
+		return .Fail, "Steam has not downloaded the rest of itself yet"
 	case .Wine:
 		if facts.wine_installed {
 			return .Pass, facts.wine.wine
@@ -972,9 +1005,9 @@ setup_check :: proc(facts: Setup_Facts, kind: Setup_Step_Kind, allocator := cont
 		return .Fail, "not installed"
 	case .Web_Helper:
 		if facts.web_helper {
-			return .Pass, "the wrapper is built"
+			return .Pass, "the wrapper is there"
 		}
-		return .Fail, "the wrapper is not built"
+		return .Fail, "the wrapper is not there yet"
 	case .Wine_Sign_In:
 		if facts.signed_in {
 			return .Pass, "Steam has signed in"
@@ -1098,7 +1131,13 @@ setup_action :: proc(facts: Setup_Facts, kind: Setup_Step_Kind, hook: bool, allo
 		return .User, "Fix what the check found", nil
 	case .Rosetta:
 		install := ROSETTA_INSTALL
-		return .User, "Install Rosetta 2 (it asks for your password)", slice_of(..install[:])
+		return .Toolgun, "Install Rosetta 2; macOS asks for your password", slice_of(..install[:])
+	case .Mac_Unlocked:
+		return .User, "Unlock the Mac", nil
+	case .Mac_Memory:
+		return .Nobody, "", nil
+	case .Wine_Bootstrap:
+		return .Toolgun, "Start Steam and wait for its first-run download; start it again if it stalls", wine_steam_command(facts.wine)
 	case .Wine:
 		return .Toolgun, fmt.aprintf("Download Wine and unpack it into %s", facts.wine.root), slice_of("sh", "-c", `curl -fL "$1" | tar -xJf - -C "$2"`, "sh", WINE_DOWNLOAD_URL, facts.wine.root)
 	case .Wine_Prefix:
@@ -1115,16 +1154,7 @@ setup_action :: proc(facts: Setup_Facts, kind: Setup_Step_Kind, hook: bool, allo
 		append(&command, facts.wine.wine, setup, "/S")
 		return .Toolgun, fmt.aprintf("Download %s and install Steam into the prefix", STEAM_SETUP_URL), command[:]
 	case .Web_Helper:
-		wrapper, _ := filepath.join({facts.wine.root, WINE_WEBHELPER_WRAPPER})
-		source, _ := filepath.join({facts.wine.root, "steamwebhelper-wrapper.c"})
-		build := slice_of(facts.mingw != "" ? facts.mingw : MINGW_GCC, "-O2", "-municode", "-mwindows", "-static", "-o", wrapper, source)
-		switch {
-		case facts.mingw != "":
-			return .Toolgun, "Build the wrapper", build
-		case facts.brew != "":
-			return .Toolgun, "Install MinGW with Homebrew (brew install mingw-w64), then build the wrapper", build
-		}
-		return .User, "Install Homebrew from https://brew.sh, then MinGW", slice_of("brew", "install", "mingw-w64")
+		return .Toolgun, "Write the wrapper toolgun carries into its Wine folder", nil
 	case .Wine_Sign_In:
 		return .Toolgun, "Start Steam in Wine and wait up to 3 minutes for you to sign in in its window", wine_steam_command(facts.wine, "-silent")
 	case .Wine_Dotnet:
