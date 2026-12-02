@@ -20,6 +20,7 @@ os_services :: proc() -> usecases.Services {
 			absolute_path = absolute_path,
 			same = same,
 			modified = modified,
+			read_from = read_from,
 		},
 		env = {
 			get = get_env,
@@ -29,7 +30,7 @@ os_services :: proc() -> usecases.Services {
 			steam_roots = steam_roots,
 			search_roots = search_roots,
 		},
-		processes = {executables = running_executables, start = start_process},
+		processes = {executables = running_executables, start = start_process, run = run_process},
 		system = {read = read_system},
 		http = {get_all = http_get_all},
 	}
@@ -39,6 +40,25 @@ os_services :: proc() -> usecases.Services {
 modified :: proc(path: string) -> (unix_seconds: i64, ok: bool) {
 	t, err := os.modification_time_by_path(path)
 	return time.time_to_unix(t), err == nil
+}
+
+@(private = "file")
+read_from :: proc(path: string, offset: i64, limit: int, allocator: runtime.Allocator) -> (data: []byte, size: i64, ok: bool) {
+	file, err := os.open(path)
+	if err != nil {
+		return
+	}
+	defer os.close(file)
+	size, err = os.file_size(file)
+	if err != nil {
+		return
+	}
+	if offset < 0 || offset >= size {
+		return nil, size, true
+	}
+	data = make([]byte, min(size - offset, i64(limit)), allocator)
+	n, _ := os.read_at(file, data, offset)
+	return data[:max(n, 0)], size, true
 }
 
 @(private)
