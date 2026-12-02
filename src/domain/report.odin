@@ -38,24 +38,53 @@ Report :: struct {
 	upstream_error: string,
 }
 
+Problem_Kind :: enum {
+	Passed_Over,
+	No_Install,
+	Steam_Update,
+	Upstream_Unchecked,
+	Unknown_Release,
+	Releases_Behind,
+	Checkout_Behind,
+}
+
+// Something in a report that needs the user's attention, and what to do about it.
+Problem :: struct {
+	kind:     Problem_Kind,
+	severity: Severity,
+	message:  string,
+	hint:     string,
+}
+
 // What in a report needs the user's attention.
-report_problems :: proc(report: Report, allocator := context.allocator) -> []string {
+report_problems :: proc(report: Report, allocator := context.allocator) -> []Problem {
 	context.allocator = allocator
-	problems: [dynamic]string
+	problems: [dynamic]Problem
+	add :: proc(problems: ^[dynamic]Problem, kind: Problem_Kind, severity: Severity, hint: string, format: string, args: ..any) {
+		append(problems, Problem{kind, severity, fmt.aprintf(format, ..args), hint})
+	}
 
 	for candidate in report.looked {
-		if candidate.problem != "" {
-			append(&problems, fmt.aprintf("%s %s %s", engine_source_name(candidate.source), candidate.path, candidate.problem))
+		if candidate.problem == "" {
+			continue
 		}
+		hint := "Choose an install again: toolgun engine --choose"
+		#partial switch candidate.source {
+		case .Environment, .User_Environment:
+			hint = "Set " + ENGINE_VARIABLE + " to the folder holding sbox or sbox.exe, or unset it"
+		case .Flag:
+			hint = "Name the folder holding sbox or sbox.exe"
+		}
+		add(&problems, .Passed_Over, .Warning, hint, "%s %s %s", engine_source_name(candidate.source), candidate.path, candidate.problem)
 	}
 	if _, found := report.engine.?; !found {
-		append(&problems, "no s&box install found")
+		add(&problems, .No_Install, .Error, "Install s&box from Steam, or name its folder: toolgun engine --use DIR", "no s&box install found")
 	}
 	if app, ok := report.steam.?; ok && steam_update_pending(app) {
-		append(&problems, fmt.aprintf("Steam has build %s ready to install over %s", app.target_build_id, app.build_id))
+		add(&problems, .Steam_Update, .Warning, "Let Steam update s&box: restart Steam, or start s&box once", "Steam has build %s ready to install over %s", app.target_build_id, app.build_id)
 	}
 	if report.upstream_error != "" {
-		append(&problems, fmt.aprintf("upstream not checked: %s", report.upstream_error))
+		add(&problems, .Upstream_Unchecked, .Warning, "Check the network and try again; GitHub allows 60 requests an hour without a token", "upstream not checked: %s", report.upstream_error)
 	}
 
 	upstream, has_upstream := report.upstream.?
@@ -65,13 +94,13 @@ report_problems :: proc(report: Report, allocator := context.allocator) -> []str
 	if version, ok := report.version.?; ok && len(upstream.releases) > 0 {
 		release := release_of(version.version)
 		if behind, known := releases_behind(upstream.releases, release); !known {
-			append(&problems, fmt.aprintf("release %s is not one of %s's", release, UPSTREAM_REPOSITORY))
+			add(&problems, .Unknown_Release, .Warning, "A staging or local build: compare it with the releases by hand", "release %s is not one of %s's", release, UPSTREAM_REPOSITORY)
 		} else if behind > 0 {
-			append(&problems, fmt.aprintf("%d release(s) behind: %s is out, %s is installed", behind, upstream.releases[0], version.version))
+			add(&problems, .Releases_Behind, .Warning, "Update s&box through Steam", "%d release(s) behind: %s is out, %s is installed", behind, upstream.releases[0], version.version)
 		}
 	}
 	if behind, ok := upstream.behind_by.?; ok && behind > 0 {
-		append(&problems, fmt.aprintf("the checkout is %d commit(s) behind %s %s", behind, UPSTREAM_REPOSITORY, UPSTREAM_BRANCH))
+		add(&problems, .Checkout_Behind, .Warning, "Pull " + UPSTREAM_REPOSITORY + " and build it again", "the checkout is %d commit(s) behind %s %s", behind, UPSTREAM_REPOSITORY, UPSTREAM_BRANCH)
 	}
 	return problems[:]
 }
