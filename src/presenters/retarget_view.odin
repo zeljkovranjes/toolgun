@@ -235,25 +235,3 @@ chain_span :: proc(skeleton: domain.Skeleton, chain: domain.Chain) -> string {
 	last := skeleton.bones[chain.bones[len(chain.bones) - 1]].name
 	return fmt.tprintf("%s … %s (%d)", first, last, len(chain.bones))
 }
-
-// Clip names an export would add to a VMDL that already has existing: names
-// it already has get a numbered suffix, as nothing in the file is overwritten.
-appended_name :: proc(name: string, existing: []usecases.Clip_Info) -> (final: string, renamed: bool) {
-	taken :: proc(name: string, existing: []usecases.Clip_Info) -> bool {
-		for clip in existing {
-			if strings.equal_fold(clip.name, name) {
-				return true
-			}
-		}
-		return false
-	}
-	if !taken(name, existing) {
-		return name, false
-	}
-	for n := 2; ; n += 1 {
-		candidate := fmt.tprintf("%s_%d", name, n)
-		if !taken(candidate, existing) {
-			return candidate, true
-		}
-	}
-}

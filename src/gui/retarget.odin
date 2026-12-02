@@ -83,6 +83,7 @@ Retarget_State :: struct {
 	// cuts made to each of the source's clips (undone ones kept for redo),
 	// for the file they were made on, with the frame range being typed.
 	writing:      ^Job,
+	written_seen: ^Job,
 	edits:        [dynamic]Clip_Edits,
 	edits_for:    ^Job,
 	trim_first:   Field,
@@ -956,7 +957,195 @@ output_panel :: proc() {
 
 // The picked clips by the names they will get, with their trims and cuts.
 @(private = "file")
-picked_clip_names :: proc() -> []string {
+planned_list :: proc(source: ^usecases.Retarget_Source, picked: []int, existing: []usecases.Clip_Info) {
+	t := ui.theme
+	for p, k in presenters.planned_names(source.clips, picked, source.path, existing) {
+		if row(SPACE_2) {
+			label(p.name, t.text, SIZE_SMALL, .Mono, .None)
+			if p.renamed {
+				label(fmt_tprint("(", p.from, " is taken)"), t.warning, SIZE_SMALL, wrap = .None)
+			}
+			if edits := clip_edits(picked[k]); edits != nil && len(edits.done) > 0 {
+				label(presenters.trims_text(edits.done[:]), t.text_muted, SIZE_SMALL, wrap = .None)
+			}
+		}
+	}
+}
+
+// Keeps or cuts a frame range of the previewed clip, as the export writes
+// it; each step can be undone, redone, or all of them dropped.
+@(private = "file")
+trim_panel :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source) {
+	s := &app.retarget
+	t := ui.theme
+	index := max(rig.clip, 0)
+	edits := clip_edits(index)
+	if edits == nil {
+		return
+	}
+	label(fmt_tprint("Trim ", source.clips[index].name), t.text, SIZE_SMALL, .Semibold, .None)
+	frames := source.clips[index].frames
+	if loaded := rig_clip(rig); loaded != nil {
+		frames = loaded.frames
+	}
+	if row(SPACE_2) {
+		_ = field("retarget-trim-first", &s.trim_first, "first")
+		_ = field("retarget-trim-last", &s.trim_last, "last")
+	}
+	first, first_ok := strconv.parse_int(strings.trim_space(field_text(&s.trim_first)))
+	last, last_ok := strconv.parse_int(strings.trim_space(field_text(&s.trim_last)))
+	valid := first_ok && last_ok && first >= 0 && last >= first
+	if row(SPACE_2) {
+		if button("retarget-trim-keep", "Keep frames", enabled = valid) {
+			append(&edits.done, domain.Frame_Range{first = first, last = last})
+			clear(&edits.undone)
+		}
+		if button("retarget-trim-cut", "Cut frames", enabled = valid) {
+			append(&edits.done, domain.Frame_Range{first = first, last = last, cut = true})
+			clear(&edits.undone)
+		}
+	}
+	if row(SPACE_2) {
+		if button("retarget-trim-undo", "Undo", enabled = len(edits.done) > 0) {
+			append(&edits.undone, pop(&edits.done))
+		}
+		if button("retarget-trim-redo", "Redo", enabled = len(edits.undone) > 0) {
+			append(&edits.done, pop(&edits.undone))
+		}
+		if button("retarget-trim-restore", "Restore", enabled = len(edits.done) > 0) {
+			clear(&edits.done)
+			clear(&edits.undone)
+		}
+	}
+	if len(edits.done) > 0 {
+		muted(fmt.tprintf("%s of %d frames: %s", source.clips[index].name, frames, presenters.trims_text(edits.done[:])), SIZE_SMALL)
+	} else if frames > 0 {
+		muted(fmt.tprintf("%d frames, written whole.", frames), SIZE_SMALL)
+	}
+}
+
+// What the last export or append wrote and read back, or why it failed.
+@(private = "file")
+output_result :: proc() {
+	s := &app.retarget
+	t := ui.theme
+	switch {
+	case s.writing == nil:
+	case !job_done(s.writing):
+		muted("Writing…", SIZE_SMALL)
+		progress_bar(-1)
+	case !s.writing.ok:
+		if banner(.Error) {
+			glyph(.Error)
+			body(s.writing.error)
+		}
+	case:
+		w := s.writing.written
+		passed := presenters.check_passed(s.writing.check)
+		if banner(passed ? .Success : .Warning) {
+			glyph(passed ? .Success : .Warning)
+			if column(SPACE_1) {
+				body(fmt.tprintf("Wrote %s (%s).", w.vmdl, presenters.plural(len(w.files), "file", "files")))
+				label(fmt_tprint("Read back: ", presenters.check_text(s.writing.check)), t.text_muted, SIZE_SMALL)
+				for note in w.notes {
+					label(note, t.text_muted, SIZE_SMALL)
+				}
+			}
+		}
+	}
+}
+
+// Starts writing: a new model at path, or the picked clips added to path.
+@(private = "file")
+output_start :: proc(kind: Job_Kind, path: string) {
+	s := &app.retarget
+	rig := &s.rigs[.Source]
+	source := rig_source(rig)
+	if source == nil {
+		return
+	}
+	job_drop(&s.writing)
+	job := job_new(kind)
+	allocator := job_allocator(job)
+	job.path = job_text(job, source.path)
+	job.folder = job_text(job, path)
+	retarget_job_engine(job)
+	picked := picked_clips()
+	if kind == .Retarget_Export {
+		names := make([]string, len(picked), allocator)
+		trims := make([dynamic]usecases.Clip_Trim, allocator)
+		for i, k in picked {
+			names[k] = job_text(job, source.clips[i].name)
+			if edits := clip_edits(i); edits != nil {
+				for e in edits.done {
+					append(&trims, usecases.Clip_Trim{clip = names[k], range = e})
+				}
+			}
+		}
+		// None picked: the mesh alone.
+		job.export_options = {clips = names, trims = trims[:], no_clips = len(names) == 0}
+	} else {
+		clips := make([]usecases.Append_Clip, len(picked), allocator)
+		for i, k in picked {
+			clips[k].clip = job_text(job, source.clips[i].name)
+			if edits := clip_edits(i); edits != nil {
+				clips[k].trims = make([]domain.Frame_Range, len(edits.done), allocator)
+				copy(clips[k].trims, edits.done[:])
+			}
+		}
+		job.append_request = {file = job.path, clips = clips}
+	}
+	s.writing = job_go(job)
+}
+
+// The source's clip edits for clip i, kept per source file; nil without one.
+@(private = "file")
+clip_edits :: proc(i: int) -> ^Clip_Edits {
+	s := &app.retarget
+	rig := &s.rigs[.Source]
+	source := rig_source(rig)
+	if source == nil || i < 0 || i >= len(source.clips) {
+		return nil
+	}
+	if s.edits_for != rig.shown {
+		for &e in s.edits {
+			delete(e.done)
+			delete(e.undone)
+		}
+		clear(&s.edits)
+		s.edits_for = rig.shown
+	}
+	if len(s.edits) != len(source.clips) {
+		resize(&s.edits, len(source.clips))
+	}
+	return &s.edits[i]
+}
+
+// The model a new export writes: the folder (absolute, or in the open
+// project's Assets) and name; problem says what is missing.
+@(private = "file")
+output_vmdl_path :: proc() -> (path, problem: string) {
+	s := &app.retarget
+	folder := strings.trim_space(field_text(&s.output_folder))
+	name := strings.trim_space(field_text(&s.output_name))
+	if name == "" {
+		return "", "Give the model a name."
+	}
+	file := strings.has_suffix(strings.to_lower(name, context.temp_allocator), ".vmdl") ? name : fmt_tprint(name, ".vmdl")
+	if filepath.is_abs(folder) {
+		joined, _ := filepath.join({folder, file}, context.temp_allocator)
+		return joined, ""
+	}
+	if app.project.shown == nil {
+		return "", "Open a project, or give an absolute folder."
+	}
+	joined, _ := filepath.join({app.project.shown.project.project.directory, "Assets", folder, file}, context.temp_allocator)
+	return joined, ""
+}
+
+// The indices of the clips ticked for writing.
+@(private = "file")
+picked_clips :: proc() -> []int {
 	rig := &app.retarget.rigs[.Source]
 	source := rig_source(rig)
 	if source == nil {

@@ -1,0 +1,986 @@
+// Writing for s&box without retargeting: a rig file with a mesh becomes a new
+// model (VMDL, a model DMX, a DMX per clip, a .vmat per material and its
+// textures), and clips are added to a model that exists, never overwriting
+// what is in it, the way humanoid-retargeter writes them.
+package usecases
+
+import "core:fmt"
+import "core:mem/virtual"
+import "core:path/filepath"
+import "core:strings"
+import "core:time"
+
+import "../domain"
+import "../formats/dmx"
+import "../formats/model"
+import "../formats/texture"
+import "../formats/vmdl"
+
+Output_File_Kind :: enum u8 {
+	Model,
+	Mesh,
+	Clip,
+	// An AnimGraph2 clip (.anim) naming a clip's DMX.
+	Anim,
+	Material,
+	Texture,
+	// An AnimGraph2 graph pointed at a replacement.
+	Graph,
+	Backup,
+}
+
+// A file an export or append writes, or would write.
+Output_File :: struct {
+	path: string,
+	kind: Output_File_Kind,
+	// What it holds or where it comes from: a clip's or material's name, the
+	// texture file it is copied or converted from.
+	note: string,
+}
+
+Output_Clip :: struct {
+	// The sequence name it gets, and the clip it is made from.
+	name:     string,
+	from:     string,
+	frames:   int,
+	fps:      f32,
+	looping:  bool,
+	// It had to take another name, as its own is taken.
+	renamed:  bool,
+	// It takes the place of the clip of its name.
+	replaced: bool,
+}
+
+Export_Result :: struct {
+	vmdl:    string,
+	files:   []Output_File,
+	clips:   []Output_Clip,
+	notes:   []string,
+	// False for a plan (dry_run): what would be written.
+	written: bool,
+	// Clip and pose nodes of an AnimGraph2 graph pointed at a replacement.
+	graph_references: int,
+}
+
+// A range kept or cut from a clip; clip "" for every clip.
+Clip_Trim :: struct {
+	clip:  string,
+	range: domain.Frame_Range,
+}
+
+Export_Options :: struct {
+	// The clips written, by name; every clip when empty, unless no_clips
+	// asks for the model alone.
+	clips:    []string,
+	no_clips: bool,
+	trims:   []Clip_Trim,
+	// Plan only: what would be written, nothing is.
+	dry_run: bool,
+}
+
+// Makes vmdl_path, a model that must not exist yet, from source_path's
+// skeleton, meshes, materials and clips. Beside it, in a folder of its name:
+// the model DMX, animations/<clip>.dmx, materials/<material>.vmat and the
+// textures (copied when s&box reads them as they are, else converted to TGA).
+retarget_export :: proc(s: Services, source_path, vmdl_path: string, options: Export_Options, engine_path := "", allocator := context.allocator) -> (result: Export_Result, error: string) {
+	context.allocator = allocator
+	out := s.files.absolute_path(vmdl_path, allocator)
+	if !strings.has_suffix(strings.to_lower(out, context.temp_allocator), ".vmdl") {
+		return {}, fmt.aprintf("%s: the model to write must be a .vmdl", filepath.base(out))
+	}
+	if reason := protected(s, out, engine_path); reason != "" {
+		return {}, reason
+	}
+	if s.files.kind(out) != .Missing {
+		return {}, fmt.aprintf("%s exists; export never overwrites a file: choose a new name, or add clips to it with retarget append", out)
+	}
+	source, open_error := retarget_open(s, source_path, allocator, engine_path)
+	if open_error != "" {
+		return {}, open_error
+	}
+	if source.kind == .VMDL {
+		return {}, fmt.aprintf("%s is an s&box model already: add its clips to another with retarget append", filepath.base(source.path))
+	}
+	if len(source.meshes) == 0 && len(source.clips) == 0 {
+		return {}, fmt.aprintf("%s has neither a mesh nor a clip to make a model of", filepath.base(source.path))
+	}
+
+	layout := output_layout(out)
+	stem := strings.to_lower(filepath.stem(out))
+	folder := join({filepath.dir(out), stem})
+	prefix := sbox_path({layout.prefix, stem})
+	notes := make([dynamic]string)
+	if len(source.meshes) == 0 {
+		append(&notes, fmt.aprintf("%s has no mesh: the model has its skeleton and clips only", filepath.base(source.path)))
+	}
+	for n in source.notes {
+		append(&notes, n)
+	}
+	files := make([dynamic]Output_File)
+	result.vmdl = out
+
+	skeleton := source.skeleton
+	scaled := domain.skeleton_scaled(skeleton)
+	if scaled {
+		skeleton = domain.rigid_skeleton(skeleton)
+	}
+	unit := domain.guess_unit_meters(source.skeleton)
+	if source.skeleton.unit_meters <= 0 {
+		append(&notes, fmt.aprintf("%s does not say its units: taken as %s", filepath.base(source.path), unit == 1 ? "metres" : "centimetres"))
+	}
+
+	// Clips: the ones asked for, under names ModelDoc takes and no two alike.
+	picked := make([dynamic]int, context.temp_allocator)
+	file_stem := filepath.stem(source.path)
+	switch {
+	case options.no_clips:
+	case len(options.clips) == 0:
+		for _, i in source.clips {
+			append(&picked, i)
+		}
+	case:
+		for want in options.clips {
+			found := -1
+			for c, i in source.clips {
+				if strings.equal_fold(c.name, want) || strings.equal_fold(domain.sanitize_clip_name(domain.clip_name_for(c.name, file_stem, len(source.clips)), context.temp_allocator), want) {
+					found = i
+					break
+				}
+			}
+			if found < 0 {
+				return {}, fmt.aprintf("%s has no clip named %s (it has %s)", filepath.base(source.path), want, clip_list(source.clips))
+			}
+			append(&picked, found)
+		}
+	}
+	if len(source.meshes) == 0 && len(picked) == 0 {
+		return {}, fmt.aprintf("%s has no mesh: pick a clip to make a model of its skeleton", filepath.base(source.path))
+	}
+	taken := make([dynamic]string, context.temp_allocator)
+	clips := make([dynamic]Output_Clip)
+	entries := make([dynamic]vmdl.Anim_Entry)
+	clip_files := make([dynamic]string, context.temp_allocator)
+	for i in picked {
+		info := source.clips[i]
+		name, renamed := domain.unique_name(domain.sanitize_clip_name(domain.clip_name_for(info.name, file_stem, len(source.clips)), context.temp_allocator), taken[:])
+		append(&taken, name)
+		file_name := strings.concatenate({strings.to_lower(name, context.temp_allocator), ".dmx"})
+		append(&clip_files, join({folder, "animations", file_name}))
+		append(&clips, Output_Clip{name = name, from = info.name, frames = info.frames, fps = info.fps, renamed = renamed})
+		append(&entries, vmdl.Anim_Entry{name = name, source = sbox_path({prefix, "animations", file_name})})
+		append(&files, Output_File{path = clip_files[len(clip_files) - 1], kind = .Clip, note = name})
+	}
+	for t in options.trims {
+		if t.clip == "" {
+			continue
+		}
+		known := false
+		for c in clips {
+			known ||= strings.equal_fold(c.name, t.clip) || strings.equal_fold(c.from, t.clip)
+		}
+		if !known {
+			return {}, fmt.aprintf("--trim/--cut names %s, which is not among the clips written", t.clip)
+		}
+	}
+
+	// Materials: a .vmat each, its textures beside it.
+	materials := plan_materials(s, source, folder, prefix)
+	for m in materials.files {
+		append(&files, m)
+	}
+	mesh_file := join({folder, strings.concatenate({stem, ".dmx"}, context.temp_allocator)})
+	append(&files, Output_File{path = mesh_file, kind = .Mesh, note = fmt.aprintf("%d meshes, %d bones", len(source.meshes), len(skeleton.bones))})
+	append(&files, Output_File{path = out, kind = .Model})
+	for f in files {
+		if s.files.kind(f.path) != .Missing {
+			return {}, fmt.aprintf("%s exists; export never overwrites a file: choose a new model name", f.path)
+		}
+	}
+	result.files = files[:]
+	result.clips = clips[:]
+	result.notes = notes[:]
+	if options.dry_run {
+		return
+	}
+
+	// Textures, materials, the mesh, the clips, and the model last.
+	if write_error := write_materials(s, source, materials); write_error != "" {
+		return result, write_error
+	}
+	if !write_bytes(s, mesh_file, dmx.write_model(skeleton, source.meshes, materials.names, stem, context.temp_allocator)) {
+		return result, fmt.aprintf("cannot write %s", mesh_file)
+	}
+	// Each clip's frames live in a scratch arena, emptied after it is written.
+	scratch: virtual.Arena
+	if virtual.arena_init_growing(&scratch) != nil {
+		return result, "out of memory"
+	}
+	defer virtual.arena_destroy(&scratch)
+	for i, k in picked {
+		context.temp_allocator = virtual.arena_allocator(&scratch)
+		defer free_all(context.temp_allocator)
+		clip, clip_error := retarget_load_clip(s, source, i, context.temp_allocator)
+		if clip_error != "" {
+			return result, fmt.aprintf("%s: %s", source.clips[i].name, clip_error)
+		}
+		trimmed, trim_error := apply_trims(clip, clips[k], options.trims)
+		if trim_error != "" {
+			return result, trim_error
+		}
+		if scaled {
+			trimmed = domain.rigid_clip(source.skeleton, trimmed, context.temp_allocator)
+		}
+		clips[k].frames, clips[k].fps = trimmed.frames, trimmed.fps
+		clips[k].looping = domain.clip_loops(skeleton, trimmed)
+		entries[k].looping = clips[k].looping
+		if !write_bytes(s, clip_files[k], dmx.write_animation(skeleton, trimmed, clips[k].name, context.temp_allocator)) {
+			return result, fmt.aprintf("cannot write %s", clip_files[k])
+		}
+	}
+	root_bone := ""
+	for b in skeleton.bones {
+		if b.parent < 0 {
+			root_bone = b.name
+			break
+		}
+	}
+	text := vmdl.write_model({
+		mesh_file  = sbox_path({prefix, strings.concatenate({stem, ".dmx"}, context.temp_allocator)}),
+		mesh_name  = stem,
+		scale      = domain.inch_scale(unit),
+		remaps     = materials.remaps,
+		animations = entries[:],
+		root_bone  = root_bone,
+	})
+	if !write_bytes(s, out, transmute([]byte)text) {
+		return result, fmt.aprintf("cannot write %s", out)
+	}
+	result.written = true
+	return
+}
+
+// A clip of the file to add, under its own name or as_name, trimmed and cut
+// in order.
+Append_Clip :: struct {
+	// Its name in the file; "" when the file holds one.
+	clip:    string,
+	as_name: string,
+	trims:   []domain.Frame_Range,
+}
+
+// Clips of one file to add to a model.
+Append_Request :: struct {
+	file:    string,
+	clips:   []Append_Clip,
+	// The model's clip the one clip added takes the place of; "" to add them
+	// beside the rest.
+	replace: string,
+	// Plan only: what would be written, nothing is.
+	dry_run: bool,
+}
+
+// Adds clips to vmdl_path, which must exist: a DMX each on the model's
+// skeleton in a <model>_animations folder beside it and an AnimFile each in its
+// AnimationList, spliced in so every other byte stays; for a model AnimGraph2
+// drives, an .anim each on the graph's skeleton too. A taken name gets a
+// numbered suffix. Nothing is overwritten unless request.replace names a
+// clip: then that clip alone is swapped (its AnimFile, or the graph's nodes
+// playing it). The model (and a graph changed) is first copied to
+// <file>.<UTC time>.bak.
+retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request, engine_path := "", allocator := context.allocator) -> (result: Export_Result, error: string) {
+	context.allocator = allocator
+	path := s.files.absolute_path(vmdl_path, allocator)
+	if reason := protected(s, path, engine_path); reason != "" {
+		return {}, reason
+	}
+	if len(request.clips) == 0 {
+		return {}, "no clip to add"
+	}
+	if request.replace != "" && len(request.clips) != 1 {
+		return {}, "a replacement takes one clip"
+	}
+	data, read := s.files.read_file(path, allocator)
+	if !read {
+		return {}, fmt.aprintf("cannot read %s", path)
+	}
+	text := string(data)
+	target, open_error := retarget_open(s, path, allocator, engine_path)
+	if open_error != "" {
+		return {}, open_error
+	}
+	content := Content{s, target.roots}
+	doc, doc_error := vmdl.read(text, {load_prefab, &content}, context.temp_allocator)
+	if doc_error != "" {
+		return {}, doc_error
+	}
+	own, own_error := vmdl.listed_animations(text, context.temp_allocator)
+	if own_error != "" {
+		return {}, own_error
+	}
+
+	// The clips' file, which must share bones with the model.
+	source, source_error := retarget_open(s, request.file, allocator, engine_path)
+	if source_error != "" {
+		return {}, source_error
+	}
+	if len(source.clips) == 0 {
+		return {}, fmt.aprintf("%s holds no animation", filepath.base(source.path))
+	}
+	shared := 0
+	for b in source.skeleton.bones {
+		shared += model.find_bone(target.skeleton, b.name) >= 0 ? 1 : 0
+	}
+	if shared == 0 {
+		return {}, fmt.aprintf("%s moves none of %s's bones: clips on another skeleton need retargeting (step 1)", filepath.base(source.path), filepath.base(path))
+	}
+	notes := make([dynamic]string)
+	if shared < len(target.skeleton.bones) / 2 {
+		append(&notes, fmt.aprintf("the clips move %d of the model's %d bones; the rest hold their rest pose", shared, len(target.skeleton.bones)))
+	}
+	for n in source.notes {
+		append(&notes, n)
+	}
+	indices := make([]int, len(request.clips), context.temp_allocator)
+	for want, k in request.clips {
+		indices[k] = -1
+		switch {
+		case want.clip == "" && len(source.clips) == 1:
+			indices[k] = 0
+		case want.clip == "":
+			return {}, fmt.aprintf("%s holds %d clips; name one as FILE:CLIP (%s)", filepath.base(source.path), len(source.clips), clip_list(source.clips))
+		case:
+			for c, i in source.clips {
+				if strings.equal_fold(c.name, want.clip) || strings.equal_fold(domain.sanitize_clip_name(c.name, context.temp_allocator), want.clip) {
+					indices[k] = i
+					break
+				}
+			}
+			if indices[k] < 0 {
+				return {}, fmt.aprintf("%s has no clip named %s (it has %s)", filepath.base(source.path), want.clip, clip_list(source.clips))
+			}
+		}
+	}
+
+	// Names: the replaced clip's, or each clip's own made unique among the
+	// model's and those added before it.
+	Replacing :: enum {
+		None,
+		// An AnimFile the model lists itself.
+		Own,
+		// A clip its AnimGraph2 graph plays.
+		Graph,
+	}
+	replacing := Replacing.None
+	taken := make([dynamic]string, context.temp_allocator)
+	for c in target.clips {
+		append(&taken, c.name)
+	}
+	for n in own {
+		append(&taken, n.name)
+	}
+	replaced_name := ""
+	if request.replace != "" {
+		for n in own {
+			if n.class == "AnimFile" && strings.equal_fold(n.name, request.replace) {
+				replacing, replaced_name = .Own, n.name
+			} else if strings.equal_fold(n.name, request.replace) {
+				return {}, fmt.aprintf("%s is a %s in %s, not a clip", n.name, n.class, filepath.base(path))
+			}
+		}
+		if replacing == .None {
+			for c, i in target.clips {
+				if !strings.equal_fold(c.name, request.replace) {
+					continue
+				}
+				if target.clip_sources[i].anim == "" {
+					return {}, fmt.aprintf("%s comes from a prefab %s pulls in: replace swaps clips the model lists itself or its AnimGraph2 graph plays", c.name, filepath.base(path))
+				}
+				replacing = .Graph
+			}
+		}
+		if replacing == .None {
+			return {}, fmt.aprintf("%s has no clip named %s", filepath.base(path), request.replace)
+		}
+	}
+
+	// Where they go: <model>_animations beside the model, under file names
+	// no file has.
+	layout := output_layout(path)
+	folder_name := strings.concatenate({strings.to_lower(filepath.stem(path), context.temp_allocator), "_animations"})
+	folder := join({filepath.dir(path), folder_name})
+	graph_path, graph_skeleton := "", ""
+	skel_scale: f32 = 1
+	for candidate in animation_graphs(s, &target, doc) {
+		graph_data, ok := s.files.read_file(candidate, context.temp_allocator)
+		if !ok {
+			continue
+		}
+		graph, graph_error := vmdl.read_graph(string(graph_data), context.temp_allocator)
+		if graph_error != "" || graph.skeleton == "" {
+			continue
+		}
+		graph_path, graph_skeleton = candidate, graph.skeleton
+		if skel_file := resolve(s, target.roots, graph.skeleton); skel_file != "" {
+			if skel_data, skel_ok := s.files.read_file(skel_file, context.temp_allocator); skel_ok {
+				if skel, skel_error := vmdl.read_skeleton(string(skel_data), context.temp_allocator); skel_error == "" && skel.scale > 0 {
+					skel_scale = skel.scale
+				}
+			}
+		}
+		break
+	}
+	files := make([dynamic]Output_File)
+	clips := make([]Output_Clip, len(request.clips))
+	entries := make([]vmdl.Anim_Entry, len(request.clips))
+	dmx_files := make([]string, len(request.clips), context.temp_allocator)
+	anim_files := make([]string, len(request.clips), context.temp_allocator)
+	used_files := make([dynamic]string, context.temp_allocator)
+	file_free :: proc(s: Services, folder, stem: string, used: []string) -> bool {
+		for u in used {
+			if u == stem {
+				return false
+			}
+		}
+		return s.files.kind(join({folder, strings.concatenate({stem, ".dmx"}, context.temp_allocator)}, context.temp_allocator)) == .Missing && s.files.kind(join({folder, strings.concatenate({stem, ".anim"}, context.temp_allocator)}, context.temp_allocator)) == .Missing
+	}
+	for want, k in request.clips {
+		info := source.clips[indices[k]]
+		name, renamed := replaced_name, false
+		if replacing != .Own {
+			wanted := want.as_name != "" ? want.as_name : domain.clip_name_for(info.name, filepath.stem(source.path), len(source.clips))
+			name, renamed = domain.unique_name(domain.sanitize_clip_name(wanted, context.temp_allocator), taken[:])
+			append(&taken, name)
+		}
+		stem := strings.to_lower(name)
+		for n := 2; !file_free(s, folder, stem, used_files[:]); n += 1 {
+			stem = fmt.aprintf("%s_%d", strings.to_lower(name, context.temp_allocator), n)
+		}
+		append(&used_files, stem)
+		dmx_files[k] = join({folder, strings.concatenate({stem, ".dmx"}, context.temp_allocator)})
+		entries[k] = {name = name, source = sbox_path({layout.prefix, folder_name, strings.concatenate({stem, ".dmx"}, context.temp_allocator)})}
+		clips[k] = {name = name, from = info.name, frames = info.frames, fps = info.fps, renamed = renamed, replaced = replacing != .None}
+		append(&files, Output_File{path = dmx_files[k], kind = .Clip, note = name})
+		if graph_path != "" {
+			anim_files[k] = join({folder, strings.concatenate({stem, ".anim"}, context.temp_allocator)})
+			append(&files, Output_File{path = anim_files[k], kind = .Anim, note = graph_skeleton})
+		}
+	}
+
+	// A clip the AnimGraph2 graph plays: its nodes play the new .anim.
+	graph_file, graph_text, graph_new: string
+	if replacing == .Graph {
+		if graph_path == "" {
+			return {}, fmt.aprintf("%s's AnimGraph2 graph that plays %s was not found", filepath.base(path), request.replace)
+		}
+		if reason := protected(s, graph_path, engine_path); reason != "" {
+			return {}, fmt.aprintf("%s plays %s, and %s", filepath.base(graph_path), request.replace, reason)
+		}
+		graph_data, _ := s.files.read_file(graph_path, allocator)
+		anim_path := sbox_path({layout.prefix, folder_name, filepath.base(anim_files[0])})
+		graph_new, result.graph_references = vmdl.repoint_graph(string(graph_data), request.replace, anim_path)
+		if result.graph_references == 0 {
+			return {}, fmt.aprintf("%s plays no clip named %s", filepath.base(graph_path), request.replace)
+		}
+		graph_file, graph_text = graph_path, string(graph_data)
+	}
+	stamp := backup_stamp()
+	backup := backup_path(s, path, stamp)
+	append(&files, Output_File{path = backup, kind = .Backup, note = filepath.base(path)})
+	graph_backup := ""
+	if graph_file != "" {
+		graph_backup = backup_path(s, graph_file, stamp)
+		append(&files, Output_File{path = graph_backup, kind = .Backup, note = filepath.base(graph_file)})
+		append(&files, Output_File{path = graph_file, kind = .Graph, note = fmt.aprintf("%d nodes play %s", result.graph_references, entries[0].name)})
+	}
+	append(&files, Output_File{path = path, kind = .Model, note = replacing == .Own ? fmt.aprintf("%s replaced", replaced_name) : fmt.aprintf("%d clips added", len(entries))})
+	result.vmdl = path
+	result.files = files[:]
+	result.clips = clips
+	result.notes = notes[:]
+	if request.dry_run {
+		return
+	}
+
+	// Each clip carried onto the model's skeleton by bone name, in the model's
+	// file units (its ScaleAndMirror scales it again) and frame, bones without
+	// scale; its frames in a scratch arena emptied after it is written.
+	scratch: virtual.Arena
+	if virtual.arena_init_growing(&scratch) != nil {
+		return result, "out of memory"
+	}
+	defer virtual.arena_destroy(&scratch)
+	for want, k in request.clips {
+		context.temp_allocator = virtual.arena_allocator(&scratch)
+		defer free_all(context.temp_allocator)
+		loaded, clip_error := retarget_load_clip(s, source, indices[k], context.temp_allocator)
+		if clip_error != "" {
+			return result, fmt.aprintf("%s: %s", clips[k].from, clip_error)
+		}
+		carried, _ := carry_clip(loaded, source.skeleton, target.skeleton)
+		for range in want.trims {
+			trimmed, ok := domain.trim_clip(carried, range, context.temp_allocator)
+			if !ok {
+				return result, fmt.aprintf("frames %d-%d leave nothing of %s (%d frames)", range.first, range.last, clips[k].from, carried.frames)
+			}
+			carried = trimmed
+		}
+		clips[k].frames, clips[k].fps = carried.frames, carried.fps
+		clips[k].looping = domain.clip_loops(target.skeleton, carried)
+		entries[k].looping = clips[k].looping
+		skeleton, clip := file_units(target.skeleton, carried, doc.scale)
+		if !write_bytes(s, dmx_files[k], dmx.write_animation(skeleton, clip, entries[k].name, context.temp_allocator)) {
+			return result, fmt.aprintf("cannot write %s", dmx_files[k])
+		}
+		if anim_files[k] != "" && !write_bytes(s, anim_files[k], transmute([]byte)vmdl.write_clip_document(entries[k].source, graph_skeleton, doc.scale / skel_scale, context.temp_allocator)) {
+			return result, fmt.aprintf("cannot write %s", anim_files[k])
+		}
+	}
+
+	// The model's text with the clips spliced in, every other byte as it was.
+	root_bone := ""
+	for b in target.skeleton.bones {
+		if b.parent < 0 {
+			root_bone = b.name
+			break
+		}
+	}
+	spliced, splice_error := vmdl.splice_animations(text, entries, replacing == .Own ? replaced_name : "", root_bone)
+	if splice_error != "" {
+		return result, splice_error
+	}
+	if !s.files.copy_file(path, backup) {
+		return result, fmt.aprintf("cannot back %s up to %s; the model is unchanged", path, backup)
+	}
+	if graph_file != "" {
+		if !write_bytes(s, graph_backup, transmute([]byte)graph_text) || !write_bytes(s, graph_file, transmute([]byte)graph_new) {
+			return result, fmt.aprintf("cannot write %s; the model is unchanged", graph_file)
+		}
+	}
+	if !write_bytes(s, path, transmute([]byte)spliced) {
+		return result, fmt.aprintf("cannot write %s; its backup is %s", path, backup)
+	}
+	result.written = true
+	return
+}
+
+// What toolgun's own reader finds in a written model: its skeleton, meshes and
+// materials with their textures, and the clips it should have.
+Output_Check :: struct {
+	bones:     int,
+	meshes:    int,
+	triangles: int,
+	materials: int,
+	textured:  int,
+	clips:     int,
+	checked:   []Checked_Clip,
+	notes:     []string,
+}
+
+Checked_Clip :: struct {
+	name:   string,
+	found:  bool,
+	frames: int,
+	fps:    f32,
+	error:  string,
+}
+
+retarget_check_output :: proc(s: Services, vmdl_path: string, expect: []string, engine_path := "", allocator := context.allocator) -> (check: Output_Check, error: string) {
+	context.allocator = allocator
+	source, open_error := retarget_open(s, vmdl_path, allocator, engine_path)
+	if open_error != "" {
+		return {}, open_error
+	}
+	check.bones = len(source.skeleton.bones)
+	check.meshes = len(source.meshes)
+	for m in source.meshes {
+		check.triangles += len(m.indices) / 3
+	}
+	check.materials = len(source.materials)
+	for m in source.materials {
+		check.textured += m.texture >= 0 ? 1 : 0
+	}
+	check.clips = len(source.clips)
+	check.notes = source.notes
+	check.checked = make([]Checked_Clip, len(expect))
+	for name, k in expect {
+		c := &check.checked[k]
+		c.name = name
+		for info, i in source.clips {
+			if !strings.equal_fold(info.name, name) {
+				continue
+			}
+			c.found = true
+			clip, clip_error := retarget_load_clip(s, source, i, context.temp_allocator)
+			c.error = clip_error != "" ? strings.clone(clip_error) : ""
+			c.frames, c.fps = clip.frames, clip.fps
+			break
+		}
+	}
+	return
+}
+
+// ---- materials and textures ---------------------------------------------------
+
+@(private)
+Planned_Texture :: struct {
+	// The image the source's textures list holds, and the file it was found as.
+	index:  int,
+	file:   string,
+	out:    string,
+	// Copied byte for byte, or decoded (power of two for alpha) and written as TGA.
+	copy:   bool,
+	pot:    bool,
+	// The alpha mask beside it ("" for none).
+	alpha:  string,
+}
+
+@(private)
+Planned_Materials :: struct {
+	// The name each material goes by in the mesh, by material index.
+	names:    []string,
+	remaps:   []vmdl.Material_Remap,
+	specs:    []vmdl.Material_Spec,
+	vmats:    []string,
+	textures: []Planned_Texture,
+	files:    []Output_File,
+}
+
+@(private)
+plan_materials :: proc(s: Services, source: Retarget_Source, folder, prefix: string) -> (p: Planned_Materials) {
+	n := len(source.materials)
+	p.names = make([]string, n)
+	p.remaps = make([]vmdl.Material_Remap, n)
+	p.specs = make([]vmdl.Material_Spec, n)
+	p.vmats = make([]string, n)
+	textures := make([dynamic]Planned_Texture)
+	files := make([dynamic]Output_File)
+	taken := make([dynamic]string, context.temp_allocator)
+	texture_names := make([dynamic]string, context.temp_allocator)
+	for m, i in source.materials {
+		safe, _ := domain.unique_name(strings.to_lower(domain.sanitize_clip_name(m.name != "" ? m.name : "material", context.temp_allocator)), taken[:])
+		append(&taken, safe)
+		vmat_name := strings.concatenate({safe, ".vmat"})
+		p.names[i] = safe
+		p.vmats[i] = join({folder, "materials", vmat_name})
+		p.remaps[i] = {from = vmat_name, to = sbox_path({prefix, "materials", vmat_name})}
+		alpha := m.alpha == .Mask || m.alpha == .Blend
+		spec := vmdl.Material_Spec {
+			tint         = m.base_color.rgb,
+			alpha_test   = m.alpha == .Mask,
+			cutoff       = m.alpha_cutoff,
+			translucent  = m.alpha == .Blend,
+			double_sided = m.double_sided,
+			note         = fmt.aprintf("Written by toolgun from %s's material %s.", filepath.base(source.path), m.name),
+		}
+		if m.texture >= 0 && m.texture < len(source.images) && len(source.images[m.texture].pixels) > 0 {
+			spec.tint = 1
+			// One file per image and treatment, shared by the materials using
+			// it, also where two of the file's textures name the same picture.
+			file := ""
+			if i < len(source.material_reports) {
+				file = source.material_reports[i].color.file
+			}
+			shared := -1
+			for t, k in textures {
+				if (t.index == m.texture || file != "" && t.file == file) && t.pot == alpha {
+					shared = k
+				}
+			}
+			if shared < 0 {
+				written := file != "" ? filepath.stem(file) : (source.images[m.texture].name != "" ? filepath.stem(base_name(source.images[m.texture].name)) : strings.concatenate({safe, "_color"}))
+				stem, _ := domain.unique_name(strings.to_lower(domain.sanitize_clip_name(written, context.temp_allocator)), texture_names[:])
+				append(&texture_names, stem)
+				t := Planned_Texture {
+					index = m.texture,
+					file  = file,
+					pot   = alpha,
+				}
+				extension := strings.to_lower(filepath.ext(file), context.temp_allocator)
+				// An image the model file embeds goes by what its bytes are.
+				if file == "" && m.texture < len(source.textures) {
+					data := source.textures[m.texture].data
+					switch {
+					case len(data) > 8 && string(data[1:4]) == "PNG":
+						extension = ".png"
+					case len(data) > 3 && data[0] == 0xff && data[1] == 0xd8:
+						extension = ".jpg"
+					}
+				}
+				t.copy = !alpha && (extension == ".png" || extension == ".jpg" || extension == ".jpeg" || extension == ".tga")
+				if extension == ".jpeg" {
+					extension = ".jpg"
+				}
+				t.out = join({folder, "materials", strings.concatenate({stem, t.copy ? extension : ".tga"}, context.temp_allocator)})
+				append(&files, Output_File{path = t.out, kind = .Texture, note = file != "" ? fmt.aprintf("%s %s", t.copy ? "copied from" : "converted from", file) : "converted from the model file"})
+				if alpha {
+					t.alpha = join({folder, "materials", strings.concatenate({stem, "_alpha.tga"}, context.temp_allocator)})
+					append(&files, Output_File{path = t.alpha, kind = .Texture, note = "alpha mask"})
+				}
+				shared = len(textures)
+				append(&textures, t)
+			}
+			t := textures[shared]
+			spec.color = sbox_path({prefix, "materials", filepath.base(t.out)})
+			if t.alpha != "" {
+				spec.translucency = sbox_path({prefix, "materials", filepath.base(t.alpha)})
+			}
+		}
+		p.specs[i] = spec
+		append(&files, Output_File{path = p.vmats[i], kind = .Material, note = m.name})
+	}
+	p.textures = textures[:]
+	p.files = files[:]
+	return
+}
+
+@(private)
+write_materials :: proc(s: Services, source: Retarget_Source, p: Planned_Materials) -> (error: string) {
+	scratch: virtual.Arena
+	if virtual.arena_init_growing(&scratch) != nil {
+		return "out of memory"
+	}
+	defer virtual.arena_destroy(&scratch)
+	for t in p.textures {
+		context.temp_allocator = virtual.arena_allocator(&scratch)
+		defer free_all(context.temp_allocator)
+		data: []byte
+		if t.file != "" {
+			data, _ = s.files.read_file(t.file, context.temp_allocator)
+		} else if t.index < len(source.textures) {
+			data = source.textures[t.index].data
+		}
+		if t.copy && len(data) > 0 {
+			if !write_bytes(s, t.out, data) {
+				return fmt.aprintf("cannot write %s", t.out)
+			}
+			continue
+		}
+		// Full size from the file when there is one; else the decoded image.
+		img := source.images[t.index]
+		if len(data) > 0 {
+			if full, ok := texture.decode(data, img.name, max(int), context.temp_allocator); ok {
+				if t.alpha != "" && !texture.has_alpha(full) && texture.has_alpha(img) {
+					// The alpha came from a translucency map: keep the decoded one's.
+					full = img
+				}
+				img = full
+			}
+		}
+		if t.pot {
+			img = texture.power_of_two(img, context.temp_allocator)
+		}
+		if !write_bytes(s, t.out, texture.encode_tga(img, context.temp_allocator)) {
+			return fmt.aprintf("cannot write %s", t.out)
+		}
+		if t.alpha != "" && !write_bytes(s, t.alpha, texture.encode_alpha_tga(img, context.temp_allocator)) {
+			return fmt.aprintf("cannot write %s", t.alpha)
+		}
+	}
+	for spec, i in p.specs {
+		if !write_bytes(s, p.vmats[i], transmute([]byte)vmdl.write_material(spec, context.temp_allocator)) {
+			return fmt.aprintf("cannot write %s", p.vmats[i])
+		}
+	}
+	return ""
+}
+
+// ---- clips ----------------------------------------------------------------------
+
+// A clip on one skeleton carried onto another by bone name: the files' frames
+// and sizes laid onto each other from the bones both rests share, then each
+// shared bone moved from the model's rest by as much as the clip moves it.
+// shared counts the bones both have.
+@(private)
+carry_clip :: proc(clip: model.Clip, from, onto: model.Skeleton) -> (out: model.Clip, shared: int) {
+	for b in from.bones {
+		if model.find_bone(onto, b.name) >= 0 {
+			shared += 1
+		}
+	}
+	if shared == 0 {
+		return
+	}
+	align := frame_alignment(onto.bones, from, 1)
+	if align == model.TRANSFORM_IDENTITY && from.unit_meters > 0 && onto.unit_meters > 0 {
+		align.scale = from.unit_meters / onto.unit_meters
+	}
+	// Both files keep their roots about their own origin: the shift that best
+	// lays one body on the other comes from their proportions, not from where
+	// the clip moves.
+	align.translation = 0
+	own := from
+	own.bones = make([]model.Bone, len(from.bones), context.temp_allocator)
+	moved := clip
+	moved.translations = make([][3]f32, len(clip.translations), context.temp_allocator)
+	copy(moved.translations, clip.translations)
+	moved.rotations = make([]quaternion128, len(clip.rotations), context.temp_allocator)
+	copy(moved.rotations, clip.rotations)
+	for b, i in from.bones {
+		own.bones[i] = b
+		root := b.parent < 0
+		if !root {
+			own.bones[i].rest.translation *= align.scale
+		}
+		for f in 0 ..< clip.frames {
+			o := f * clip.bone_count + i
+			if root {
+				moved.translations[o] = model.transform_point(align, clip.translations[o])
+				moved.rotations[o] = align.rotation * clip.rotations[o]
+			} else {
+				moved.translations[o] *= align.scale
+			}
+		}
+	}
+	return fit_clip(moved, own, onto, {start = -1, end = -1, scale = 1}), shared
+}
+
+@(private)
+apply_trims :: proc(clip: model.Clip, out: Output_Clip, trims: []Clip_Trim) -> (result: model.Clip, error: string) {
+	result = clip
+	for t in trims {
+		if t.clip != "" && !strings.equal_fold(t.clip, out.name) && !strings.equal_fold(t.clip, out.from) {
+			continue
+		}
+		trimmed, ok := domain.trim_clip(result, t.range, context.temp_allocator)
+		if !ok {
+			return {}, fmt.aprintf("frames %d-%d leave nothing of %s (%d frames)", t.range.first, t.range.last, out.name, result.frames)
+		}
+		result = trimmed
+	}
+	return
+}
+
+// A skeleton and clip in a model's space brought back into its files' units
+// (dividing by the model's ScaleAndMirror scale), bones without scale.
+@(private)
+file_units :: proc(skeleton: model.Skeleton, clip: model.Clip, scale: f32) -> (model.Skeleton, model.Clip) {
+	out_skeleton := skeleton
+	out_clip := clip
+	if domain.skeleton_scaled(skeleton) {
+		out_clip = domain.rigid_clip(skeleton, clip, context.temp_allocator)
+		out_skeleton = domain.rigid_skeleton(skeleton, context.temp_allocator)
+	}
+	if scale <= 0 || scale == 1 {
+		return out_skeleton, out_clip
+	}
+	bones := make([]model.Bone, len(out_skeleton.bones), context.temp_allocator)
+	for b, i in out_skeleton.bones {
+		bones[i] = b
+		bones[i].rest.translation /= scale
+	}
+	out_skeleton.bones = bones
+	translations := make([][3]f32, len(out_clip.translations), context.temp_allocator)
+	for t, i in out_clip.translations {
+		translations[i] = t / scale
+	}
+	out_clip.translations = translations
+	return out_skeleton, out_clip
+}
+
+@(private)
+clip_list :: proc(clips: []Clip_Info) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	for c, i in clips {
+		if i == 8 {
+			fmt.sbprintf(&b, ", … %d more", len(clips) - 8)
+			break
+		}
+		if i > 0 {
+			strings.write_string(&b, ", ")
+		}
+		strings.write_string(&b, c.name)
+	}
+	return strings.to_string(b)
+}
+
+// ---- where files go -------------------------------------------------------------
+
+// Where a model's s&box paths start: the Assets folder holding it, else its
+// own folder; prefix is the model's folder as an s&box path from there.
+@(private)
+Output_Layout :: struct {
+	root:   string,
+	prefix: string,
+}
+
+@(private)
+output_layout :: proc(path: string) -> Output_Layout {
+	folder := filepath.dir(path)
+	at := folder
+	for _ in 0 ..< 32 {
+		if strings.equal_fold(filepath.base(at), "Assets") {
+			relative := strings.trim_prefix(folder[len(at):], "/")
+			relative, _ = strings.replace_all(relative, `\`, "/")
+			return {root = strings.clone(at), prefix = strings.clone(strings.trim_prefix(relative, "/"))}
+		}
+		parent := filepath.dir(at)
+		if parent == at {
+			break
+		}
+		at = parent
+	}
+	return {root = strings.clone(folder), prefix = ""}
+}
+
+// Parts of an s&box path joined with /, empty parts left out.
+@(private)
+sbox_path :: proc(parts: []string, allocator := context.allocator) -> string {
+	b := strings.builder_make(allocator)
+	for p in parts {
+		if p == "" {
+			continue
+		}
+		if strings.builder_len(b) > 0 {
+			strings.write_byte(&b, '/')
+		}
+		strings.write_string(&b, strings.trim(p, "/"))
+	}
+	return strings.to_string(b)
+}
+
+// Why a path may not be written: it lies in an s&box install, whose content
+// the engine owns.
+@(private)
+protected :: proc(s: Services, path, engine_path: string) -> string {
+	if engine_path != "" {
+		engine := s.files.absolute_path(engine_path, context.temp_allocator)
+		if strings.has_prefix(path, strings.concatenate({strings.trim_right(engine, "/\\"), "/"}, context.temp_allocator)) {
+			return fmt.aprintf("%s lies in the s&box install, which toolgun never changes: copy it into your project first", path)
+		}
+	}
+	at := filepath.dir(path)
+	for _ in 0 ..< 32 {
+		if s.files.kind(join({at, "sbox-dev.exe"}, context.temp_allocator)) == .File || s.files.kind(join({at, "bin", "managed", "sbox-cli.dll"}, context.temp_allocator)) == .File {
+			return fmt.aprintf("%s lies in the s&box install, which toolgun never changes: copy it into your project first", path)
+		}
+		parent := filepath.dir(at)
+		if parent == at {
+			break
+		}
+		at = parent
+	}
+	return ""
+}
+
+@(private)
+backup_stamp :: proc() -> string {
+	now := time.now()
+	year, month, day := time.date(now)
+	hour, minute, second := time.clock_from_time(now)
+	return fmt.tprintf("%04d%02d%02d-%02d%02d%02d", year, int(month), day, hour, minute, second)
+}
+
+// <file>.<stamp>.bak, numbered when one exists.
+@(private)
+backup_path :: proc(s: Services, file, stamp: string) -> string {
+	path := fmt.aprintf("%s.%s.bak", file, stamp)
+	for n := 2; s.files.kind(path) != .Missing; n += 1 {
+		path = fmt.aprintf("%s.%s-%d.bak", file, stamp, n)
+	}
+	return path
+}
+
+@(private)
+write_bytes :: proc(s: Services, path: string, data: []byte) -> bool {
+	return s.files.make_directory(filepath.dir(path)) && s.files.write_file(path, data)
+}
