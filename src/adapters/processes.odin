@@ -3,6 +3,9 @@ package adapters
 import "base:runtime"
 import "core:os"
 import "core:strings"
+import "core:time"
+
+import "../usecases"
 
 // The executable of every running program this user can see. A program under
 // Wine or Proton runs as wine64-preloader; its Windows executable is its first
@@ -79,4 +82,67 @@ start_process :: proc(command: []string, working_directory: string) -> (error: s
 		return os.error_string(err)
 	}
 	return ""
+}
+
+// Runs a program with its output through a pipe, read as it comes. The loop
+// waits on the program at most 100 ms at a time, so a cancel lands quickly.
+@(private)
+run_process :: proc(command: []string, working_directory: string, on_line: usecases.Line_Handler, progress: ^usecases.Progress) -> (exit_code: int, error: string) {
+	r, w, err := os.pipe()
+	if err != nil {
+		return -1, os.error_string(err)
+	}
+	process, start_err := os.process_start({command = command, working_dir = working_directory, stdout = w, stderr = w})
+	os.close(w)
+	if start_err != nil {
+		os.close(r)
+		return -1, os.error_string(start_err)
+	}
+	defer os.close(r)
+
+	// Splits output into lines as it comes; a line may span reads.
+	line := make([dynamic]u8, 0, 256, context.temp_allocator)
+	take :: proc(bytes: []u8, line: ^[dynamic]u8, on_line: usecases.Line_Handler) {
+		for b in bytes {
+			if b != '\n' && b != '\r' {
+				append(line, b)
+				continue
+			}
+			if len(line) > 0 && on_line.procedure != nil {
+				on_line.procedure(on_line.data, string(line[:]))
+			}
+			clear(line)
+		}
+	}
+	// Reads what the pipe holds, never waiting: a program can leave a helper
+	// behind (a build server) that keeps the pipe open after it ends.
+	buffer: [4096]u8
+	closed := false
+	drain :: proc(r: ^os.File, buffer: []u8, line: ^[dynamic]u8, on_line: usecases.Line_Handler, closed: ^bool) {
+		for !closed^ {
+			ready, err := os.pipe_has_data(r)
+			if err != nil {
+				closed^ = true
+			}
+			if !ready {
+				return
+			}
+			n, read_err := os.read(r, buffer)
+			take(buffer[:max(n, 0)], line, on_line)
+			if n <= 0 || read_err != nil {
+				closed^ = true
+			}
+		}
+	}
+	state: os.Process_State
+	for !state.exited {
+		if usecases.progress_cancelled(progress) {
+			_ = os.process_kill(process)
+		}
+		drain(r, buffer[:], &line, on_line, &closed)
+		state, _ = os.process_wait(process, 100 * time.Millisecond)
+	}
+	drain(r, buffer[:], &line, on_line, &closed)
+	take({'\n'}, &line, on_line)
+	return state.exit_code, ""
 }

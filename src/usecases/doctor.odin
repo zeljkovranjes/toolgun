@@ -85,7 +85,7 @@ read_upstream :: proc(s: Services, checkout: Maybe(domain.Checkout)) -> (upstrea
 }
 
 // The branch and commit of a git checkout, read from its files.
-@(private = "file")
+@(private)
 read_checkout :: proc(s: Services, path: string) -> (checkout: domain.Checkout, ok: bool) {
 	git := join({path, ".git"}, context.temp_allocator)
 	switch s.files.kind(git) {

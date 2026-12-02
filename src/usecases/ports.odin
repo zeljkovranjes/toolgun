@@ -33,6 +33,9 @@ File_System :: struct {
 	same:           proc(a, b: string) -> bool,
 	// When a file was last written, in Unix seconds.
 	modified:       proc(path: string) -> (unix_seconds: i64, ok: bool),
+	// What a file holds from offset to its end, at most limit bytes, and its
+	// size: for following a log as it grows.
+	read_from:      proc(path: string, offset: i64, limit: int, allocator: runtime.Allocator) -> (data: []byte, size: i64, ok: bool),
 }
 
 Environment :: struct {
@@ -55,6 +58,16 @@ Processes :: struct {
 	executables: proc(allocator: runtime.Allocator) -> []string,
 	// Starts a program that outlives toolgun. error is the system's reason.
 	start:       proc(command: []string, working_directory: string) -> (error: string),
+	// Runs a program to its end, handing each line it writes (standard output
+	// and error, a carriage return ending a line too) to on_line as it comes.
+	// Cancelling progress kills the program. error is set when it could not start.
+	run:         proc(command: []string, working_directory: string, on_line: Line_Handler, progress: ^Progress) -> (exit_code: int, error: string),
+}
+
+// Takes the lines of a running program; data is the caller's own.
+Line_Handler :: struct {
+	procedure: proc(data: rawptr, line: string),
+	data:      rawptr,
 }
 
 System_Probe :: struct {

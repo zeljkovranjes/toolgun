@@ -27,6 +27,10 @@ progress_cancel :: proc(p: ^Progress) {
 	}
 }
 
+progress_cancelled :: proc(p: ^Progress) -> bool {
+	return p != nil && sync.atomic_load(&p.cancelled)
+}
+
 @(private)
 progress_step :: proc(p: ^Progress) -> (go_on: bool) {
 	if p == nil {
@@ -65,20 +69,7 @@ find_engines :: proc(s: Services, explicit: string, use_saved := true, search :=
 			return {f.installs[:], f.looked[:], false}
 		}
 	}
-	if value, ok := s.env.get(domain.ENGINE_VARIABLE, context.temp_allocator); ok && value != "" {
-		try_engine(&f, .Environment, value)
-	}
-	if value, ok := s.env.get_saved(domain.ENGINE_VARIABLE, context.temp_allocator); ok && value != "" {
-		try_engine(&f, .User_Environment, value)
-	}
-	for install in steam_installs(s) {
-		try_engine(&f, .Steam, install)
-	}
-	for executable in s.processes.executables(context.temp_allocator) {
-		if domain.is_engine_program(filepath.base(executable)) {
-			try_engine(&f, .Running, filepath.dir(executable))
-		}
-	}
+	look_everywhere(&f)
 	if search && len(f.installs) == 0 {
 		_ = virtual.arena_init_growing(&f.scratch)
 		defer virtual.arena_destroy(&f.scratch)
@@ -90,6 +81,39 @@ find_engines :: proc(s: Services, explicit: string, use_saved := true, search :=
 	}
 	lookup.installs, lookup.looked = f.installs[:], f.looked[:]
 	return
+}
+
+// Every install toolgun knows of without searching the disk, the saved choice
+// first: what an update chooses from, copies and checkouts beside the one in use.
+every_engine :: proc(s: Services, allocator := context.allocator) -> []domain.Engine {
+	context.allocator = allocator
+	f := Finder{s = s}
+	if saved := saved_engine(s, context.temp_allocator); saved != "" {
+		try_engine(&f, .Saved, saved)
+	}
+	look_everywhere(&f)
+	return f.installs[:]
+}
+
+// FACEPUNCH_ENGINE (as this process has it, then as the user saved it), each
+// Steam library and the folders of running s&box programs.
+@(private = "file")
+look_everywhere :: proc(f: ^Finder) {
+	s := f.s
+	if value, ok := s.env.get(domain.ENGINE_VARIABLE, context.temp_allocator); ok && value != "" {
+		try_engine(f, .Environment, value)
+	}
+	if value, ok := s.env.get_saved(domain.ENGINE_VARIABLE, context.temp_allocator); ok && value != "" {
+		try_engine(f, .User_Environment, value)
+	}
+	for install in steam_installs(s) {
+		try_engine(f, .Steam, install)
+	}
+	for executable in s.processes.executables(context.temp_allocator) {
+		if domain.is_engine_program(filepath.base(executable)) {
+			try_engine(f, .Running, filepath.dir(executable))
+		}
+	}
 }
 
 // Makes a folder the saved install, after checking it is one: what the GUI's
@@ -240,27 +264,54 @@ steam_libraries :: proc(s: Services) -> []string {
 
 	for root in s.env.steam_roots(context.allocator) {
 		add(s, &libraries, root)
-		data, ok := s.files.read_file(join({root, "steamapps", "libraryfolders.vdf"}), context.temp_allocator)
-		if !ok {
-			continue
-		}
-		vdf, parsed := keyvalues.parse(string(data), context.temp_allocator)
-		if !parsed {
-			continue
-		}
-		folders, _ := keyvalues.find(vdf, "libraryfolders")
-		for folder in folders.children {
-			// Older files give the path as the value; newer ones in a "path" key.
-			path := folder.value
-			if child, has_path := keyvalues.find(folder, "path"); has_path {
-				path = child.value
-			}
-			if path != "" {
-				add(s, &libraries, strings.clone(path))
-			}
+		for library in root_libraries(s, root) {
+			add(s, &libraries, library)
 		}
 	}
 	return libraries[:]
+}
+
+// The libraries a Steam client's libraryfolders.vdf lists.
+@(private)
+root_libraries :: proc(s: Services, root: string) -> []string {
+	data, ok := s.files.read_file(join({root, "steamapps", "libraryfolders.vdf"}, context.temp_allocator), context.temp_allocator)
+	if !ok {
+		return nil
+	}
+	vdf, parsed := keyvalues.parse(string(data), context.temp_allocator)
+	if !parsed {
+		return nil
+	}
+	libraries: [dynamic]string
+	folders, _ := keyvalues.find(vdf, "libraryfolders")
+	for folder in folders.children {
+		// Older files give the path as the value; newer ones in a "path" key.
+		path := folder.value
+		if child, has_path := keyvalues.find(folder, "path"); has_path {
+			path = child.value
+		}
+		if path != "" {
+			append(&libraries, strings.clone(path))
+		}
+	}
+	return libraries[:]
+}
+
+// The Steam client that owns a library: the root that is the library, or whose
+// libraryfolders.vdf lists it.
+@(private)
+steam_root_of :: proc(s: Services, library: string) -> (root: string, ok: bool) {
+	for candidate in s.env.steam_roots(context.allocator) {
+		if s.files.same(candidate, library) {
+			return candidate, true
+		}
+		for listed in root_libraries(s, candidate) {
+			if s.files.same(listed, library) {
+				return candidate, true
+			}
+		}
+	}
+	return "", false
 }
 
 @(private)

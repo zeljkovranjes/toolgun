@@ -4,16 +4,26 @@ import "core:strconv"
 
 import "../keyvalues"
 
-// What Steam records about its s&box install in appmanifest_590830.acf.
+// What Steam records about an installed app in its appmanifest_<appid>.acf.
 Steam_App :: struct {
-	build_id:        string,
+	app_id:            string,
+	build_id:          string,
 	// The build Steam will update to; the installed build when none is pending.
-	target_build_id: string,
+	target_build_id:   string,
 	// The Steam branch: public, or a beta such as staging.
-	branch:          string,
+	branch:            string,
 	// Unix seconds.
-	last_updated:    i64,
-	size_on_disk:    i64,
+	last_updated:      i64,
+	size_on_disk:      i64,
+	// Steam's EAppState bits, and the bytes of the update in progress: Steam
+	// downloads, then stages (writes) them into the install.
+	state_flags:       u32,
+	bytes_to_download: i64,
+	bytes_downloaded:  i64,
+	bytes_to_stage:    i64,
+	bytes_staged:      i64,
+	// Steam's EResult of the last update; 0 when it went well.
+	update_result:     int,
 }
 
 steam_app_from_manifest :: proc(manifest: keyvalues.Node) -> (app: Steam_App, ok: bool) {
@@ -22,10 +32,18 @@ steam_app_from_manifest :: proc(manifest: keyvalues.Node) -> (app: Steam_App, ok
 		child, _ := keyvalues.find(node, key)
 		return child.value
 	}
+	app.app_id = value(state, "appid")
 	app.build_id = value(state, "buildid")
 	app.target_build_id = value(state, "TargetBuildID")
 	app.last_updated, _ = strconv.parse_i64(value(state, "LastUpdated"), 10)
 	app.size_on_disk, _ = strconv.parse_i64(value(state, "SizeOnDisk"), 10)
+	flags, _ := strconv.parse_u64(value(state, "StateFlags"), 10)
+	app.state_flags = u32(flags)
+	app.bytes_to_download, _ = strconv.parse_i64(value(state, "BytesToDownload"), 10)
+	app.bytes_downloaded, _ = strconv.parse_i64(value(state, "BytesDownloaded"), 10)
+	app.bytes_to_stage, _ = strconv.parse_i64(value(state, "BytesToStage"), 10)
+	app.bytes_staged, _ = strconv.parse_i64(value(state, "BytesStaged"), 10)
+	app.update_result, _ = strconv.parse_int(value(state, "UpdateResult"), 10)
 	config, _ := keyvalues.find(state, "UserConfig")
 	app.branch = value(config, "BetaKey")
 	if app.branch == "" {

@@ -24,9 +24,17 @@ Install_State :: struct {
 // The lookup at start: the saved install, FACEPUNCH_ENGINE, Steam and running
 // s&box, but no disk search (rule PB14).
 install_start :: proc() {
+	install_refresh()
+}
+
+// The lookup at start again, as after an update: the install in use keeps its
+// place and gets its new version.
+install_refresh :: proc() {
+	s := &app.install
+	job_drop(&s.lookup)
 	job := job_new(.Lookup)
 	job.use_saved = true
-	app.install.lookup = job_go(job)
+	s.lookup = job_go(job)
 }
 
 // toolgun engine --choose: every place again, the saved choice ignored, and a
@@ -63,6 +71,8 @@ install_poll :: proc() {
 				for install, i in installs {
 					if install.path == engine.path {
 						s.selected, in_use = i, true
+						// The same install, read again: its version may be new.
+						app.engine = keep_engine(install)
 					}
 				}
 			}
@@ -119,6 +129,10 @@ install_screen :: proc() {
 		}
 		if button("install-again", "Look again", enabled = s.lookup == nil || job_done(s.lookup)) {
 			install_look_again()
+		}
+		// Every install can be updated from here, whatever upstream says.
+		if button("install-update", "Update…", enabled = len(installs) > 0) {
+			update_open()
 		}
 	}
 

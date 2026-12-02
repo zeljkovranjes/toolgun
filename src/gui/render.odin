@@ -14,6 +14,8 @@ Glyph :: enum uintptr {
 	Warning,
 	Success,
 	Info,
+	// A bare tick in the colour given, for a ticked box.
+	Check,
 }
 
 // What a custom element draws: Clay draws a rectangle for any element with a
@@ -191,6 +193,9 @@ draw_glyph :: proc(box: clay.BoundingBox, glyph: Glyph, color: clay.Color) {
 		fill_rounded({c.x - r, c.y - r, r * 2, r * 2}, color, r * 0.35)
 		line({c.x, c.y - r * 0.1}, {c.x, c.y + r * 0.55}, stroke, mark)
 		line({c.x, c.y - r * 0.55}, {c.x, c.y - r * 0.4}, stroke, mark)
+	case .Check:
+		line({c.x - r * 0.6, c.y}, {c.x - r * 0.15, c.y + r * 0.45}, stroke, fill)
+		line({c.x - r * 0.15, c.y + r * 0.45}, {c.x + r * 0.65, c.y - r * 0.45}, stroke, fill)
 	}
 }
 

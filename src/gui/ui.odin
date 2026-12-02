@@ -43,6 +43,9 @@ Ui :: struct {
 	// until a frame takes it.
 	dragging:    bool,
 	dropped:     string,
+	// Set while the screen under a window is drawn: it shows, but takes no
+	// keys, clicks or focus, which go to the window (rule KM9).
+	inert:       bool,
 }
 
 Key :: struct {
@@ -55,6 +58,9 @@ ui: Ui
 
 // Takes a key press of this frame, once.
 key_pressed :: proc(key: sdl.Keycode, mod: sdl.Keymod = {}) -> bool {
+	if ui.inert {
+		return false
+	}
 	for &k in ui.keys {
 		if !k.used && k.key == key && mods_match(k.mod, mod) {
 			k.used = true
@@ -80,6 +86,9 @@ SHIFT :: sdl.KMOD_SHIFT
 // Registers a focusable control in this frame's order and reports whether it
 // has the focus.
 focusable :: proc(id: clay.ElementId) -> bool {
+	if ui.inert {
+		return false
+	}
 	append(&ui.order, id.id)
 	return ui.focus == id.id
 }
@@ -93,7 +102,7 @@ focus_on :: proc(id: clay.ElementId) {
 
 // Whether a press and release of the pointer landed on an element.
 clicked :: proc(id: clay.ElementId) -> bool {
-	if ui.released && clay.PointerOver(id) {
+	if !ui.inert && ui.released && clay.PointerOver(id) {
 		ui.again = true
 		return true
 	}
@@ -101,7 +110,7 @@ clicked :: proc(id: clay.ElementId) -> bool {
 }
 
 hovered :: proc(id: clay.ElementId) -> bool {
-	return clay.PointerOver(id)
+	return !ui.inert && clay.PointerOver(id)
 }
 
 // Moves the focus for Tab and Shift+Tab, through last frame's order.

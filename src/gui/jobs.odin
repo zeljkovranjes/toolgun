@@ -24,6 +24,10 @@ Job_Kind :: enum {
 	Create_Project,
 	Open_In_Editor,
 	Templates,
+	// The installs given, and how each can be updated.
+	Update_Targets,
+	// Updates the targets given, one after another.
+	Update,
 }
 
 Job :: struct {
@@ -45,6 +49,7 @@ Job :: struct {
 	offline:   bool,
 	remember:  bool,
 	looked:    []domain.Engine_Candidate,
+	targets:   []usecases.Update_Target,
 
 	// Results.
 	ok:        bool,
@@ -57,6 +62,22 @@ Job :: struct {
 	project:   Project_Row,
 	command:   []string,
 	templates: []domain.Template,
+
+	// An update: the target being updated, its progress, how each target ended
+	// (empty error when it went well), and the log, which the job appends to
+	// and the window reads, both under log_lock.
+	current:   int,
+	update:    usecases.Update_Progress,
+	finished:  []bool,
+	errors:    []string,
+	log_lock:  sync.Mutex,
+	log:       [dynamic]Log_Line,
+}
+
+// A line of an update's console: the local time it came, and what it says.
+Log_Line :: struct {
+	clock: string,
+	text:  string,
 }
 
 // A project with what the engine makes of it, as the project list and the
@@ -115,6 +136,7 @@ job_drop :: proc(job: ^^Job) {
 		return
 	}
 	usecases.progress_cancel(&job^.progress)
+	usecases.progress_cancel(&job^.update.base)
 	append(&retired, job^)
 	job^ = nil
 }
@@ -196,6 +218,11 @@ job_run :: proc(job: ^Job) {
 	case .Templates:
 		engine := job.engine.? or_else {}
 		job.templates = usecases.list_templates(s, engine.path)
+	case .Update_Targets:
+		// Every install, so copies and checkouts beside the one in use show too.
+		job.targets = usecases.update_targets(s, usecases.every_engine(s))
+	case .Update:
+		update_run(job)
 	}
 }
 

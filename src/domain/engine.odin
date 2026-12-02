@@ -134,7 +134,7 @@ editor_command :: proc(engine: Engine, sbproj: string, host_is_windows: bool, al
 	return slice_of("steam", "-applaunch", STEAM_EDITOR_APP_ID, "-project", strings.concatenate({"Z:", windows})), ""
 }
 
-@(private = "file")
+@(private)
 slice_of :: proc(parts: ..string) -> []string {
 	list := make([]string, len(parts))
 	copy(list, parts)

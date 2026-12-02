@@ -58,8 +58,12 @@ glyph :: proc(g: Glyph, size: f32 = SIZE_BODY) {
 		color = ui.theme.warning
 	case .Success:
 		color = ui.theme.success
-	case .Info, .None:
+	case .Info, .None, .Check:
 	}
+	glyph_colored(g, color, size)
+}
+
+glyph_colored :: proc(g: Glyph, color: clay.Color, size: f32 = SIZE_BODY) {
 	draw := new(Glyph_Draw, context.temp_allocator)
 	draw^ = {g, color}
 	if clay.UI()({layout = {sizing = {fixed(size), fixed(size)}}, custom = {customData = draw}}) {}
@@ -209,7 +213,7 @@ banner :: proc(g: Glyph) -> bool {
 		fill = t.warning_surface
 	case .Success:
 		fill = t.success_surface
-	case .Info, .None:
+	case .Info, .None, .Check:
 	}
 	clay._OpenElement()
 	clay.ConfigureOpenElement({
@@ -257,6 +261,44 @@ list_frame :: proc(focused: bool) -> clay.BorderElementConfig {
 		return {color = ui.theme.focus, width = clay.BorderOutside(pxu(FOCUS_RING))}
 	}
 	return {color = ui.theme.border, width = clay.BorderOutside(1)}
+}
+
+// A box that is ticked or not; Space or a click turns it. Reports a change.
+checkbox :: proc(id: string, checked: ^bool, enabled := true, index: u32 = 0) -> (changed: bool) {
+	t := ui.theme
+	eid := clay.ID(id, index)
+	focused := enabled && focusable(eid)
+	if enabled && (clicked(eid) || focused && key_pressed(sdl.K_SPACE)) {
+		focus_on(eid)
+		checked^ = !checked^
+		changed = true
+	}
+	edge := clay.BorderElementConfig{color = enabled ? t.border_strong : t.border, width = clay.BorderOutside(1)}
+	if focused {
+		edge = {color = t.focus, width = clay.BorderOutside(pxu(FOCUS_RING))}
+	}
+	size: f32 = 16
+	if clay.UI(eid)({
+		layout = {sizing = {fixed(size), fixed(size)}, childAlignment = {x = .Center, y = .Center}},
+		backgroundColor = checked^ && enabled ? t.accent : t.surface,
+		cornerRadius = clay.CornerRadiusAll(px(3)),
+		border = edge,
+	}) {
+		if checked^ && enabled {
+			glyph_colored(.Check, t.on_accent, size - 4)
+		}
+	}
+	return
+}
+
+// How far something is, from 0 to 1000; a still bar when that is unknown.
+progress_bar :: proc(permille: int) {
+	t := ui.theme
+	if clay.UI()({layout = {sizing = {grow(), fixed(6)}}, backgroundColor = t.surface, cornerRadius = clay.CornerRadiusAll(px(3))}) {
+		if permille >= 0 {
+			if clay.UI()({layout = {sizing = {clay.SizingPercent(f32(clamp(permille, 0, 1000)) / 1000), grow()}}, backgroundColor = t.accent, cornerRadius = clay.CornerRadiusAll(px(3))}) {}
+		}
+	}
 }
 
 // A one-line text field with the editing keys of rule KM11.

@@ -21,8 +21,11 @@ Shot :: struct {
 	width:  i32,
 	height: i32,
 	quiet:  int,
+	// Ticks until which a wait step holds; after it, busy jobs are not waited for.
+	waited_until: u64,
 	// Input given before the screenshot, one step a frame once jobs settle:
-	// "click X,Y", "type TEXT", "key NAME" or "drop PATH", separated by ";".
+	// "click X,Y", "type TEXT", "key NAME", "drop PATH" or "wait MS", separated
+	// by ";". After a wait, busy jobs no longer hold steps back.
 	steps:  [dynamic]string,
 	// Set when the next frame is the one to save; done once it is saved.
 	capture: bool,
@@ -92,13 +95,24 @@ shot_taken :: proc(busy: bool) -> bool {
 	if shot.done {
 		return true
 	}
-	if busy {
+	// A wait step holds for its time; after one, jobs that never end (an update
+	// waiting on Steam) no longer hold the next step back.
+	switch {
+	case sdl.GetTicks() < shot.waited_until:
 		shot.quiet = 0
-	} else {
+	case busy && shot.waited_until == 0:
+		shot.quiet = 0
+	case:
 		shot.quiet += 1
 	}
 	if len(shot.steps) > 0 && shot.quiet >= 2 {
-		shot_step(pop_front(&shot.steps))
+		step := pop_front(&shot.steps)
+		if strings.has_prefix(step, "wait ") {
+			ms, _ := strconv.parse_u64(step[len("wait "):])
+			shot.waited_until = sdl.GetTicks() + ms
+		} else {
+			shot_step(step)
+		}
 		shot.quiet = 0
 	}
 	shot.capture = len(shot.steps) == 0 && shot.quiet >= 3

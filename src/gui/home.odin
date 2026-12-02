@@ -2,6 +2,7 @@ package main
 
 import "../domain"
 import "../presenters"
+import "../usecases"
 import clay "../vendor/clay"
 
 // The front page: the whole window is the drop area for a project, with New
@@ -25,7 +26,11 @@ home_screen :: proc() {
 			// details on hover, the full report on click.
 			version_id, popup_id := clay.ID("home-version"), clay.ID("home-popup")
 			if clicked(version_id) || clicked(popup_id) {
-				go(.Doctor)
+				if update_needed() || app.update.running != nil {
+					update_open()
+				} else {
+					go(.Doctor)
+				}
 			}
 			if clay.UI(version_id)({
 				layout = {sizing = {fit(), fit()}, childGap = pxu(SPACE_3), childAlignment = {y = .Center}},
@@ -83,6 +88,10 @@ home_update_status :: proc() {
 	t := ui.theme
 	s := &app.doctor
 	switch {
+	case app.update.running != nil && !job_done(app.update.running):
+		// An update runs: how it goes, while its window is hidden too.
+		state, permille := usecases.update_state(&app.update.running.update)
+		severity(.Info, presenters.update_state_text(state, permille), SIZE_SMALL)
 	case s.shown != nil && s.shown.report.upstream != nil:
 		status := domain.update_status(s.shown.report)
 		g := Glyph.Success
@@ -138,7 +147,18 @@ home_update_popup :: proc(id: clay.ElementId) {
 			if s.pending || s.full != nil {
 				muted("Checking for updates…", SIZE_SMALL)
 			}
-			label("Click for the full report", t.accent_text, SIZE_SMALL)
+			label(update_needed() ? "Click to update" : "Click for the full report", t.accent_text, SIZE_SMALL)
 		}
 	}
+}
+
+// Whether the report says there is an update to install: Steam has one ready,
+// or the install is behind upstream.
+update_needed :: proc() -> bool {
+	s := &app.doctor
+	if s.shown == nil {
+		return false
+	}
+	status := domain.update_status(s.shown.report)
+	return status.steam_pending || status.state == .Behind
 }

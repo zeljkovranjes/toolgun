@@ -25,6 +25,7 @@ Usage:
   toolgun project open [PATH] [--engine DIR] [--dry-run]
   toolgun project templates [--engine DIR]
   toolgun project new TITLE [--template NAME] [--folder DIR] [--engine DIR]
+  toolgun update [--engine DIR] [--all] [--dry-run]
 
 PATH is a .sbproj file or a folder in a project; the working directory when left out.
 The s&box install is the folder given with --engine, else the one chosen before,
@@ -54,6 +55,8 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return doctor_command(s, args[1:])
 	case "engine":
 		return engine_command(s, args[1:])
+	case "update":
+		return update_command(s, args[1:])
 	case "project":
 		if len(args) < 2 {
 			return usage_error("project needs a command: info, check, list, open, templates or new")
