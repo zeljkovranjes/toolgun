@@ -13,16 +13,17 @@ stb() {
 	fi
 }
 
+# The GUI builds with -o:speed so the software-rasterized preview holds 60 fps.
 case "${1:-build}" in
 build)
 	odin build src/cli -out:build/toolgun -vet -strict-style
 	stb
-	odin build src/gui -out:build/toolgun-gui -vet -strict-style
+	odin build src/gui -out:build/toolgun-gui -vet -strict-style -o:speed
 	;;
 cli) odin build src/cli -out:build/toolgun -vet -strict-style ;;
 gui)
 	stb
-	odin build src/gui -out:build/toolgun-gui -vet -strict-style
+	odin build src/gui -out:build/toolgun-gui -vet -strict-style -o:speed
 	;;
 test) odin test tests -out:build/tests -vet -strict-style ;;
 *)
