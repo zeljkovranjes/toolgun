@@ -68,6 +68,9 @@ Patch_Options :: struct {
 	// Bone pairs a user picked (source bone, target bone), ahead of those
 	// patch_correspondences finds: a user's pair wins for its target bone.
 	pairs:           []Bone_Pair,
+	// Target bones no found pair may drive (pairs a user removed); a pair
+	// the user picked still may.
+	unpaired:        []int,
 }
 
 PATCH_DEFAULTS :: Patch_Options {
@@ -112,15 +115,11 @@ Patch_Report :: struct {
 }
 
 // The pipeline's Patch_Match pass: rebuilds the clip from job.source_clip and
-// the target's examples (job.examples), through the user's pairs and then
-// those patch_correspondences finds. With no examples it leaves the clip as
-// it is and says why.
+// the target's examples (job.examples), through the pairs patch_pairs gives.
+// With no examples it leaves the clip as it is and says why.
 patch_match_pass :: proc(job: ^Retarget_Job, clip: ^Clip, report: ^Retarget_Report) {
-	picked := job.options.patch_match.pairs
 	found := patch_correspondences(job.source, job.source_profile, job.source_mapping, job.target, job.target_profile, job.target_mapping, context.temp_allocator)
-	pairs := make([]Bone_Pair, len(picked) + len(found), context.temp_allocator)
-	copy(pairs, picked)
-	copy(pairs[len(picked):], found)
+	pairs := patch_pairs(found, job.options.patch_match, context.temp_allocator)
 	input := Patch_Input {
 		source         = job.source,
 		source_profile = job.source_profile,
@@ -139,6 +138,27 @@ patch_match_pass :: proc(job: ^Retarget_Job, clip: ^Clip, report: ^Retarget_Repo
 	copy(clip.translations, result.translations)
 	copy(clip.rotations, result.rotations)
 	copy(clip.scales, result.scales)
+}
+
+// The pairs patch matching uses: the user's (options.pairs), then those found
+// whose target bone the user neither paired nor unpaired.
+patch_pairs :: proc(found: []Bone_Pair, options: Patch_Options, allocator := context.allocator) -> []Bone_Pair {
+	pairs := make([dynamic]Bone_Pair, 0, len(options.pairs) + len(found), allocator)
+	append(&pairs, ..options.pairs)
+	next: for p in found {
+		for q in options.pairs {
+			if q.target == p.target {
+				continue next
+			}
+		}
+		for t in options.unpaired {
+			if t == p.target {
+				continue next
+			}
+		}
+		append(&pairs, p)
+	}
+	return pairs[:]
 }
 
 // Rebuilds input.clip on the target from its examples (see above). Every

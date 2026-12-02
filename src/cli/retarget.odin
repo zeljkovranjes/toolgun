@@ -373,9 +373,10 @@ parse_trims :: proc(parsed: Arguments) -> (trims: []usecases.Clip_Trim, error: s
 // them as a VMDL, then times each clip and reads the model back. --mode patch
 // (or a target whose limbs differ) rebuilds the motion from the target's own
 // clips by patch matching (step 6): --examples FILE[:CLIP],... (the target's
-// clips by default), --pair SRC=TGT,... and the --patch-* numbers.
+// clips by default), --pair SRC=TGT,..., --unpair TGT,... and the --patch-*
+// numbers.
 retarget_convert_command :: proc(s: usecases.Services, args: []string) -> int {
-	parsed, error, ok := parse_arguments(args, {"target", "to", "append", "preset", "target-preset", "passes", "reference", "natural", "twist", "root-scale", "engine", "mode", "examples", "pair", "patch-frames", "patch-stride", "patch-iterations", "patch-weights", "patch-noise", "patch-seed", "patch-velocity", "patch-turn", "patch-reference", "patch-loop", "patch-threads"}, 1, {"in-place", "no-names", "dry-run"})
+	parsed, error, ok := parse_arguments(args, {"target", "to", "append", "preset", "target-preset", "passes", "reference", "natural", "twist", "root-scale", "engine", "mode", "examples", "pair", "unpair", "patch-frames", "patch-stride", "patch-iterations", "patch-weights", "patch-noise", "patch-seed", "patch-velocity", "patch-turn", "patch-reference", "patch-loop", "patch-threads"}, 1, {"in-place", "no-names", "dry-run"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -477,7 +478,8 @@ retarget_convert_command :: proc(s: usecases.Services, args: []string) -> int {
 	return report_output(s, result.written, engine, images = false)
 }
 
-// --mode, --examples, --pair and the --patch-* numbers of patch matching.
+// --mode, --examples, --pair, --unpair and the --patch-* numbers of patch
+// matching.
 @(private = "file")
 parse_patch :: proc(parsed: Arguments, request: ^usecases.Convert_Request) -> string {
 	options := &request.options
@@ -493,7 +495,7 @@ parse_patch :: proc(parsed: Arguments, request: ^usecases.Convert_Request) -> st
 		}
 	}
 	if value, has := parsed.flags["examples"]; has {
-		request.examples = strings.split(value, ",", context.temp_allocator)
+		request.patch.examples = strings.split(value, ",", context.temp_allocator)
 	}
 	if value, has := parsed.flags["pair"]; has {
 		items := strings.split(value, ",", context.temp_allocator)
@@ -505,7 +507,10 @@ parse_patch :: proc(parsed: Arguments, request: ^usecases.Convert_Request) -> st
 			}
 			pairs[i] = {source, target}
 		}
-		request.pairs = pairs
+		request.patch.pairs = pairs
+	}
+	if value, has := parsed.flags["unpair"]; has {
+		request.patch.unpaired = strings.split(value, ",", context.temp_allocator)
 	}
 	ints := [?]struct {
 		flag:  string,

@@ -320,7 +320,7 @@ retarget_job_run :: proc(job: ^Job, s: usecases.Services) {
 			return
 		}
 		if options.patch {
-			if job.error = usecases.retarget_patch_prepare(s, &onto, from.source.skeleton, job.patch_examples, nil, &options); job.error != "" {
+			if job.error = usecases.retarget_patch_prepare(s, &onto, from.source.skeleton, job.patch_choice, &options); job.error != "" {
 				return
 			}
 		}
@@ -454,7 +454,7 @@ preview_update :: proc() {
 		copy(job.edits, edits.done[:])
 	}
 	job.retarget_options = s.options
-	job.patch_examples = patch_example_specs(job)
+	job.patch_choice = patch_choice(job)
 	s.preview = job_go_reading(job, from.shown, onto.shown, clip, s.presets)
 }
 
@@ -1439,7 +1439,7 @@ convert_start :: proc() {
 		source_mapping = from.mapping,
 		target_mapping = onto.mapping,
 		options        = s.options,
-		examples       = patch_example_specs(job),
+		patch          = patch_choice(job),
 	}
 	switch s.output_mode {
 	case .New_File:

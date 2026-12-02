@@ -5,12 +5,14 @@ import "core:strconv"
 import "core:strings"
 
 import "../domain"
+import "../presenters"
+import "../usecases"
 import clay "../vendor/clay"
 
 // Step 6 in the retargeter's Options tab: when patch matching runs, which of
-// the target's clips it rebuilds the motion from, and its numbers. The
-// Target preview and Convert take them from app.retarget.options and
-// patch_example_specs.
+// the target's clips it rebuilds the motion from, the bone pairs that drive
+// it, and its numbers. The Target preview and Convert take them from
+// app.retarget.options and patch_choice.
 
 Patch_Number :: enum {
 	Frames,
@@ -49,16 +51,33 @@ PATCH_FIELDS := [Patch_Number]Patch_Field {
 }
 
 @(private = "file")
+Pair_Step :: enum {
+	None,
+	// Adding a pair: its source bone is picked first, then its target bone.
+	Source,
+	Target,
+}
+
+@(private = "file")
 Patch_Ui :: struct {
-	fields:  [Patch_Number]Field,
+	fields:   [Patch_Number]Field,
 	// The values the fields were last filled with, to refill them when the
 	// options change elsewhere (a reset).
-	shown:   [Patch_Number]f64,
-	filled:  bool,
+	shown:    [Patch_Number]f64,
+	filled:   bool,
 	// The target's clips left out of the examples, by name, and the target
 	// they belong to: every clip of the target by default.
-	dropped: [dynamic]string,
-	target:  string,
+	dropped:  [dynamic]string,
+	target:   string,
+	// Bone pairs the user picked and target bones taken out of the found
+	// pairs, by name, for the source and target files in rigs.
+	pairs:    [dynamic]usecases.Bone_Pair_Name,
+	unpaired: [dynamic]string,
+	rigs:     [Retarget_Side]string,
+	// A pair being added: the step, the source bone picked, the list's filter.
+	step:     Pair_Step,
+	pending:  string,
+	filter:   Field,
 }
 
 @(private = "file")
@@ -111,6 +130,7 @@ patch_options :: proc() {
 		}
 	}
 	patch_help("The target's own clips that patch matching takes its motion from; a walk on the target for a walk on the source.")
+	pairs_section()
 
 	for n in Patch_Number {
 		value := patch_value(p, n)
@@ -149,20 +169,223 @@ patch_options :: proc() {
 	patch_help("Bone pairs carry how far each source bone turns from its mean pose over the clip (robust to different rest poses), or from its rest.")
 }
 
-// The example clips for a job: nil for all of the target's own, else the
-// ticked ones as TARGET:CLIP, in the job's memory.
-patch_example_specs :: proc(job: ^Job) -> []string {
-	target := rig_source(&app.retarget.rigs[.Target])
-	if target == nil || len(patch_ui.dropped) == 0 {
-		return nil
+// What the user chose for patch matching, in the job's memory: the ticked
+// example clips as TARGET:CLIP (none for all of the target's own), the
+// picked bone pairs and the unpaired target bones.
+patch_choice :: proc(job: ^Job) -> (choice: usecases.Patch_Choice) {
+	allocator := job_allocator(job)
+	if target := rig_source(&app.retarget.rigs[.Target]); target != nil && len(patch_ui.dropped) > 0 {
+		specs := make([dynamic]string, allocator)
+		for c in target.clips {
+			if !patch_dropped(c.name) {
+				append(&specs, job_text(job, fmt.tprintf("%s:%s", target.path, c.name)))
+			}
+		}
+		choice.examples = specs[:]
 	}
-	specs := make([dynamic]string, job_allocator(job))
-	for c in target.clips {
-		if !patch_dropped(c.name) {
-			append(&specs, job_text(job, fmt.tprintf("%s:%s", target.path, c.name)))
+	choice.pairs = make([]usecases.Bone_Pair_Name, len(patch_ui.pairs), allocator)
+	for p, i in patch_ui.pairs {
+		choice.pairs[i] = {job_text(job, p.source), job_text(job, p.target)}
+	}
+	choice.unpaired = make([]string, len(patch_ui.unpaired), allocator)
+	for name, i in patch_ui.unpaired {
+		choice.unpaired[i] = job_text(job, name)
+	}
+	return
+}
+
+// While a pair is being added in the Options tab, a click on a bone in the
+// preview of the side being picked picks it; true when it did.
+patch_preview_click :: proc(side: Retarget_Side, bone: int) -> bool {
+	s := &app.retarget
+	if patch_ui.step == .None || s.tab != .Options || side != picking_side() {
+		return false
+	}
+	source := rig_source(&s.rigs[side])
+	if source == nil || bone < 0 || bone >= len(source.skeleton.bones) {
+		return false
+	}
+	pair_pick(source.skeleton.bones[bone].name)
+	return true
+}
+
+// What the preview says while a pair is being added; "" otherwise.
+patch_preview_hint :: proc() -> string {
+	if patch_ui.step == .None || app.retarget.tab != .Options {
+		return ""
+	}
+	if patch_ui.step == .Source {
+		return "Click the source bone of the new pair"
+	}
+	return fmt.tprintf("Click the target bone %s drives", patch_ui.pending)
+}
+
+// The bone pairs: those the user picked and those found from the mapping and
+// body profiles, each with Remove, then Add a pair.
+@(private = "file")
+pairs_section :: proc() {
+	t := ui.theme
+	s := &app.retarget
+	from, onto := rig_source(&s.rigs[.Source]), rig_source(&s.rigs[.Target])
+	// Pairs name the bones of the files they were picked on.
+	for side in Retarget_Side {
+		source := side == .Source ? from : onto
+		path := source != nil ? source.path : ""
+		if path != patch_ui.rigs[side] {
+			clear(&patch_ui.pairs)
+			clear(&patch_ui.unpaired)
+			patch_ui.step = .None
+			patch_ui.rigs[side] = strings.clone(path, ui.ctx.allocator)
 		}
 	}
-	return specs[:]
+	if row() {
+		patch_label("Bone pairs")
+		if from == nil || onto == nil {
+			label("Choose a source and a target", t.text_muted, SIZE_SMALL)
+		}
+	}
+	if from == nil || onto == nil {
+		return
+	}
+	source_rig, target_rig := &s.rigs[.Source], &s.rigs[.Target]
+	found := domain.patch_correspondences(from.skeleton, source_rig.profile, source_rig.mapping, onto.skeleton, target_rig.profile, target_rig.mapping, context.temp_allocator)
+	resolved := resolved_options(from.skeleton, onto.skeleton)
+	rows := presenters.patch_pair_rows(from.skeleton, source_rig.profile, onto.skeleton, target_rig.profile, found, resolved, context.temp_allocator)
+	if clay.UI()({layout = {sizing = {grow(), fit()}, padding = {left = pxu(158)}, layoutDirection = .TopToBottom, childGap = pxu(SPACE_1)}}) {
+		for r, i in rows {
+			if row() {
+				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+					label(r.text, r.picked ? t.text : t.text_muted, SIZE_SMALL, .Mono)
+				}
+				if link("retarget-patch-unpair", "Remove", index = u32(i), size = SIZE_SMALL) {
+					if r.picked {
+						ordered_remove(&patch_ui.pairs, r.index)
+					} else {
+						for b in r.targets {
+							append(&patch_ui.unpaired, strings.clone(onto.skeleton.bones[b].name, ui.ctx.allocator))
+						}
+					}
+					options_changed()
+				}
+			}
+		}
+		if len(rows) == 0 {
+			label("No pairs: nothing on the source drives the target.", t.text_muted, SIZE_SMALL)
+		}
+		if len(patch_ui.unpaired) > 0 {
+			if row() {
+				label(fmt.tprintf("%d found bones left unpaired", len(patch_ui.unpaired)), t.text_muted, SIZE_SMALL)
+				if link("retarget-patch-restore", "Restore", size = SIZE_SMALL) {
+					clear(&patch_ui.unpaired)
+					options_changed()
+				}
+			}
+		}
+		switch patch_ui.step {
+		case .None:
+			if button("retarget-patch-add", "Add a pair") {
+				patch_ui.step = .Source
+				s.side, s.selected_role, s.picker_role = .Source, -1, -1
+				field_set(&patch_ui.filter, "")
+			}
+		case .Source, .Target:
+			pair_picker(patch_ui.step == .Source ? from.skeleton : onto.skeleton)
+		}
+	}
+	patch_help("Each pair carries a source bone's motion onto a target bone; the rest of the target follows its own clips. Pairs are found from the mapping and body profiles; remove those that fight the target's gait, or add your own (a source arm onto a front leg).")
+}
+
+// The list a pair's bone is picked from while it is being added, besides a
+// click in the preview.
+@(private = "file")
+pair_picker :: proc(skeleton: domain.Skeleton) {
+	t := ui.theme
+	if row() {
+		label(patch_ui.step == .Source ? "Source bone: click it in the Source preview or pick it here" : fmt.tprintf("%s → target bone: click it in the Target preview or pick it here", patch_ui.pending), t.text, SIZE_SMALL)
+	}
+	if row() {
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+			_ = field("retarget-patch-filter", &patch_ui.filter, "Filter bones")
+		}
+		if link("retarget-patch-cancel", "Cancel", size = SIZE_SMALL) {
+			patch_ui.step = .None
+		}
+	}
+	filter := strings.to_lower(strings.trim_space(field_text(&patch_ui.filter)), context.temp_allocator)
+	if clay.UI(clay.ID("retarget-patch-bones"))({
+		layout = {sizing = {grow(), clay.SizingFit({max = px(200)})}, layoutDirection = .TopToBottom},
+		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+		border = {color = t.border, width = clay.BorderOutside(1)},
+		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+	}) {
+		for bone, i in skeleton.bones {
+			if filter != "" && !strings.contains(strings.to_lower(bone.name, context.temp_allocator), filter) {
+				continue
+			}
+			id := clay.ID("retarget-patch-bone", u32(i))
+			if clicked(id) {
+				pair_pick(bone.name)
+			}
+			decl := list_row(id, false)
+			decl.layout.padding = pad(SPACE_2, 2)
+			if clay.UI(id)(decl) {
+				label(bone.name, t.text, SIZE_SMALL, .Mono, .None)
+			}
+		}
+	}
+}
+
+// The side whose bone is picked next while a pair is being added.
+@(private = "file")
+picking_side :: proc() -> Retarget_Side {
+	return patch_ui.step == .Source ? .Source : .Target
+}
+
+// Takes a picked bone: the new pair's source, then its target, which ends
+// the pair (replacing a picked pair onto the same target bone).
+@(private = "file")
+pair_pick :: proc(name: string) {
+	switch patch_ui.step {
+	case .None:
+	case .Source:
+		patch_ui.pending = strings.clone(name, ui.ctx.allocator)
+		patch_ui.step = .Target
+		app.retarget.side = .Target
+		field_set(&patch_ui.filter, "")
+	case .Target:
+		for p, i in patch_ui.pairs {
+			if p.target == name {
+				ordered_remove(&patch_ui.pairs, i)
+				break
+			}
+		}
+		append(&patch_ui.pairs, usecases.Bone_Pair_Name{patch_ui.pending, strings.clone(name, ui.ctx.allocator)})
+		patch_ui.step = .None
+		options_changed()
+	}
+	ui.again = true
+}
+
+// The patch options with the user's pairs and unpaired bones as indices into
+// the rigs shown, for listing what patch matching will use.
+@(private = "file")
+resolved_options :: proc(source, target: domain.Skeleton) -> (options: domain.Patch_Options) {
+	options = app.retarget.options.patch_match
+	pairs := make([dynamic]domain.Bone_Pair, context.temp_allocator)
+	for p in patch_ui.pairs {
+		s, t := domain.find_bone(source, p.source), domain.find_bone(target, p.target)
+		if s >= 0 && t >= 0 {
+			append(&pairs, domain.Bone_Pair{s, t})
+		}
+	}
+	unpaired := make([dynamic]int, context.temp_allocator)
+	for name in patch_ui.unpaired {
+		if b := domain.find_bone(target, name); b >= 0 {
+			append(&unpaired, b)
+		}
+	}
+	options.pairs, options.unpaired = pairs[:], unpaired[:]
+	return
 }
 
 @(private = "file")

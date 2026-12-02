@@ -734,7 +734,9 @@ preview_input :: proc(rig: ^Retarget_Rig, canvas: clay.ElementId) {
 		}
 	}
 	if ui.released && camera.dragging {
-		if !camera.moved && camera.hover >= 0 {
+		// A bone clicked: one of a patch-matching pair being added, the role
+		// selected in the mapping table, or a selection of its own role.
+		if !camera.moved && camera.hover >= 0 && !patch_preview_click(s.side, camera.hover) {
 			if s.selected_role >= 0 {
 				rig_assign(rig, domain.Role(s.selected_role), camera.hover)
 			} else if role := rig.role_of[camera.hover]; role >= 0 {
@@ -762,8 +764,11 @@ preview_overlay :: proc(rig: ^Retarget_Rig) {
 		}
 		return
 	}
-	if s.selected_role >= 0 {
-		role := domain.Role(s.selected_role)
+	hint := patch_preview_hint()
+	if hint == "" && s.selected_role >= 0 {
+		hint = fmt.tprintf("Click a bone to make it %s", presenters.role_label(domain.Role(s.selected_role)))
+	}
+	if hint != "" {
 		if clay.UI()({
 			layout = {sizing = {fit(), fit()}, padding = pad(SPACE_2, SPACE_1)},
 			floating = {attachTo = .Parent, attachment = {element = .CenterTop, parent = .CenterTop}, offset = {0, px(SPACE_2)}},
@@ -771,7 +776,7 @@ preview_overlay :: proc(rig: ^Retarget_Rig) {
 			cornerRadius = clay.CornerRadiusAll(px(CORNER)),
 			border = {color = t.border, width = clay.BorderOutside(1)},
 		}) {
-			label(fmt.tprintf("Click a bone to make it %s", presenters.role_label(role)), t.text, SIZE_SMALL, wrap = .None)
+			label(hint, t.text, SIZE_SMALL, wrap = .None)
 		}
 	}
 	if hover := s.camera.hover; hover >= 0 && hover < len(source.skeleton.bones) {

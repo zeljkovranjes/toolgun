@@ -41,6 +41,7 @@ Usage:
                           [--reference auto|t|a|rest] [--natural LIST|none] [--twist MODE]
                           [--root-scale X] [--in-place] [--no-names] [--engine DIR] [--dry-run]
                           [--mode auto|patch] [--examples FILE[:CLIP],...] [--pair SRC=TGT,...]
+                          [--unpair TGT,...]
                           [--patch-frames N] [--patch-stride N] [--patch-iterations N]
                           [--patch-weights MAPPED,UNMAPPED] [--patch-noise X] [--patch-seed N]
                           [--patch-velocity X] [--patch-turn X] [--patch-reference mean|rest]
@@ -70,7 +71,8 @@ armature and writes them as a new VMDL of that armature (--to) or adds them to o
 When the source's limbs do not match the target's (a humanoid onto a dog), or with
 --mode patch, convert rebuilds the motion from clips on the target by patch matching:
 --examples names them (the target's own clips by default), --pair adds bone pairs to
-those found from the mapping and body profiles, and --patch-* set the window length
+those found from the mapping and body profiles, --unpair leaves target bones out of the
+found pairs, and --patch-* set the window length
 (11 frames), stride (1), rounds (3), weights (0.85,0.15), noise (1), seed (1), how much
 the hips' velocity and turn count (1, 1), the reference pose (mean), how close a clip's
 ends must be to loop (2 steps) and the search threads (all cores).

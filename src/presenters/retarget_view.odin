@@ -1,6 +1,7 @@
 package presenters
 
 import "core:fmt"
+import "core:slice"
 import "core:strings"
 
 import "../domain"
@@ -322,4 +323,84 @@ patch_text :: proc(r: domain.Patch_Report) -> string {
 		return fmt.tprintf("patch matching did not run: %s", r.error)
 	}
 	return fmt.tprintf("patch matching: %d of %d dimensions driven by %d bone pairs, %d-frame windows over %d example frames, mean distance %.3f", r.mapped, r.dimensions, r.pairs, r.window, r.example_frames, r.distance)
+}
+
+// One line of patch matching's bone pairs: a run of pairs found from the body
+// profiles between two parts ("left leg → back-left leg · 3 bones"), or a pair
+// a user picked ("hand_l → Bone.019").
+Pair_Row :: struct {
+	text:    string,
+	picked:  bool,
+	// A picked pair's index in options.pairs; -1 for found ones.
+	index:   int,
+	// The target bones of a found run, to unpair them.
+	targets: []int,
+}
+
+// The pairs patch matching will use, picked ones first, found ones grouped
+// by the trunk or limb each bone belongs to.
+patch_pair_rows :: proc(source: domain.Skeleton, source_profile: domain.Body_Profile, target: domain.Skeleton, target_profile: domain.Body_Profile, found: []domain.Bone_Pair, options: domain.Patch_Options, allocator := context.allocator) -> []Pair_Row {
+	context.allocator = allocator
+	rows := make([dynamic]Pair_Row)
+	for p, i in options.pairs {
+		append(&rows, Pair_Row{text = fmt.aprintf("%s → %s", bone_name(source, p.source), bone_name(target, p.target)), picked = true, index = i})
+	}
+	source_part, target_part := part_names(source, source_profile), part_names(target, target_profile)
+	Run :: struct {
+		from, onto: string,
+		targets:    [dynamic]int,
+		first:      domain.Bone_Pair,
+	}
+	runs := make([dynamic]Run, context.temp_allocator)
+	used := domain.patch_pairs(found, options, context.temp_allocator)
+	next: for p in used[len(options.pairs):] {
+		from := p.source < len(source_part) ? source_part[p.source] : ""
+		onto := p.target < len(target_part) ? target_part[p.target] : ""
+		for &r in runs {
+			if from != "" && onto != "" && r.from == from && r.onto == onto {
+				append(&r.targets, p.target)
+				continue next
+			}
+		}
+		r := Run{from = from, onto = onto, first = p, targets = make([dynamic]int, context.temp_allocator)}
+		append(&r.targets, p.target)
+		append(&runs, r)
+	}
+	for r in runs {
+		text: string
+		if len(r.targets) == 1 {
+			text = fmt.aprintf("%s → %s", bone_name(source, r.first.source), bone_name(target, r.first.target))
+		} else {
+			text = fmt.aprintf("%s → %s · %d bones", r.from, r.onto, len(r.targets))
+		}
+		append(&rows, Pair_Row{text = text, index = -1, targets = slice.clone(r.targets[:])})
+	}
+	return rows[:]
+}
+
+@(private = "file")
+bone_name :: proc(skeleton: domain.Skeleton, bone: int) -> string {
+	return bone >= 0 && bone < len(skeleton.bones) ? skeleton.bones[bone].name : "?"
+}
+
+// Each bone's part: "trunk", a limb's name, or "" for a bone in neither.
+@(private = "file")
+part_names :: proc(skeleton: domain.Skeleton, profile: domain.Body_Profile) -> []string {
+	names := make([]string, len(skeleton.bones), context.temp_allocator)
+	for chain in profile.trunk {
+		for b in chain.bones {
+			if b >= 0 && b < len(names) {
+				names[b] = "trunk"
+			}
+		}
+	}
+	for limb in profile.limbs {
+		name := domain.limb_name(limb, context.temp_allocator)
+		for b in limb.chain.bones {
+			if b >= 0 && b < len(names) {
+				names[b] = name
+			}
+		}
+	}
+	return names
 }

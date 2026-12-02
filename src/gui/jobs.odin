@@ -93,9 +93,8 @@ Job :: struct {
 	from_rig:  usecases.Retarget_Rig,
 	onto_rig:  usecases.Retarget_Rig,
 	retarget_options: domain.Retarget_Options,
-	// The target's clips patch matching rebuilds motion from (FILE:CLIP;
-	// all of its own when empty).
-	patch_examples: []string,
+	// What the user chose for patch matching (example clips, bone pairs).
+	patch_choice: usecases.Patch_Choice,
 	convert_request: usecases.Convert_Request,
 	converted: usecases.Convert_Result,
 	retarget_report: domain.Retarget_Report,

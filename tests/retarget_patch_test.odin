@@ -158,6 +158,18 @@ patch_matching_is_deterministic_for_a_seed :: proc(t: ^testing.T) {
 	testing.expect(t, slice.equal(a.rotations, b.rotations) && slice.equal(a.translations, b.translations), "one seed gave two clips")
 }
 
+// A user's pair wins for its target bone, and a found pair onto an unpaired
+// target bone is dropped; the other found pairs stay, after the user's.
+@(test)
+patch_pairs_put_picked_first_and_drop_unpaired :: proc(t: ^testing.T) {
+	found := []domain.Bone_Pair{{0, 0}, {3, 3}, {4, 4}, {6, 6}}
+	options := domain.PATCH_DEFAULTS
+	options.pairs = {{1, 4}}
+	options.unpaired = {6}
+	pairs := domain.patch_pairs(found, options, context.temp_allocator)
+	testing.expect(t, slice.equal(pairs, []domain.Bone_Pair{{1, 4}, {0, 0}, {3, 3}}), "wrong pairs")
+}
+
 // A humanoid walk onto the Quaternius dog, matched against the dog's own
 // walk: a clip with no NaNs, every bone at its rest length, and the feet
 // stepping in turn. Skipped without the fixtures.

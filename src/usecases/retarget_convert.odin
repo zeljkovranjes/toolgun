@@ -117,11 +117,19 @@ Convert_Request :: struct {
 	source_mapping: Maybe(domain.Bone_Mapping),
 	target_mapping: Maybe(domain.Bone_Mapping),
 	options:       domain.Retarget_Options,
-	// Patch matching (step 6): example clips on the target, FILE[:CLIP]
-	// (the target's own clips when empty), and bone pairs a user picked.
-	examples:      []string,
-	pairs:         []Bone_Pair_Name,
+	// Patch matching (step 6): what the user chose for it.
+	patch:         Patch_Choice,
 	dry_run:       bool,
+}
+
+// What a user chose for patch matching (the CLI's --examples, --pair and
+// --unpair, the GUI's step-6 options): example clips on the target as
+// FILE[:CLIP] (its own clips when none), bone pairs, and target bones no
+// found pair may drive.
+Patch_Choice :: struct {
+	examples: []string,
+	pairs:    []Bone_Pair_Name,
+	unpaired: []string,
 }
 
 // A source bone and the target bone it drives in patch matching, by name.
@@ -213,7 +221,7 @@ retarget_convert :: proc(s: Services, request: Convert_Request, engine_path := "
 		return result, plan_error
 	}
 	if options.patch {
-		error = retarget_patch_prepare(s, &onto, from.source.skeleton, request.examples, request.pairs, &options)
+		error = retarget_patch_prepare(s, &onto, from.source.skeleton, request.patch, &options)
 		if error != "" {
 			return result, error
 		}
@@ -297,6 +305,7 @@ convert_make :: proc(data: rawptr, s: Services, source: Retarget_Source, index: 
 		maker.onto.examples = fit_examples(maker.target, model.skeleton)
 		maker.onto_options = maker.options
 		maker.onto_options.patch_match.pairs = fit_pairs(maker.options.patch_match.pairs, maker.target.source.skeleton, model.skeleton)
+		maker.onto_options.patch_match.unpaired = fit_bones(maker.options.patch_match.unpaired, maker.target.source.skeleton, model.skeleton)
 	}
 	loaded, load_error := retarget_load_clip(s, source, index, context.temp_allocator)
 	if load_error != "" {
@@ -323,25 +332,31 @@ same_bones :: proc(a, b: domain.Skeleton) -> bool {
 }
 
 // Patch matching's inputs, once options.patch is set: the target's example
-// clips (FILE[:CLIP] specs, its own clips when none), the user's bone pairs
-// by index (source bones on source), and the search's threads (the
-// machine's, unless set).
-retarget_patch_prepare :: proc(s: Services, onto: ^Retarget_Rig, source: domain.Skeleton, examples: []string, picked: []Bone_Pair_Name, options: ^domain.Retarget_Options) -> (error: string) {
-	onto.examples, error = retarget_load_examples(s, onto.source, examples)
+// clips, the user's bone pairs and unpaired bones by index (source bones on
+// source), and the search's threads (the machine's, unless set).
+retarget_patch_prepare :: proc(s: Services, onto: ^Retarget_Rig, source: domain.Skeleton, choice: Patch_Choice, options: ^domain.Retarget_Options) -> (error: string) {
+	onto.examples, error = retarget_load_examples(s, onto.source, choice.examples)
 	if error != "" {
 		return
 	}
-	pairs := make([]domain.Bone_Pair, len(picked))
-	for p, i in picked {
+	pairs := make([]domain.Bone_Pair, len(choice.pairs))
+	for p, i in choice.pairs {
 		pairs[i] = {domain.find_bone(source, p.source), domain.find_bone(onto.source.skeleton, p.target)}
 		if pairs[i].source < 0 {
-			return fmt.aprintf("--pair %s=%s: the source has no bone %s", p.source, p.target, p.source)
+			return fmt.aprintf("bone pair %s=%s: the source has no bone %s", p.source, p.target, p.source)
 		}
 		if pairs[i].target < 0 {
-			return fmt.aprintf("--pair %s=%s: the target has no bone %s", p.source, p.target, p.target)
+			return fmt.aprintf("bone pair %s=%s: the target has no bone %s", p.source, p.target, p.target)
 		}
 	}
-	options.patch_match.pairs = pairs
+	unpaired := make([]int, len(choice.unpaired))
+	for name, i in choice.unpaired {
+		unpaired[i] = domain.find_bone(onto.source.skeleton, name)
+		if unpaired[i] < 0 {
+			return fmt.aprintf("unpaired bone %s: the target has no such bone", name)
+		}
+	}
+	options.patch_match.pairs, options.patch_match.unpaired = pairs, unpaired
 	options.passes += {.Patch_Match}
 	if options.patch_match.threads <= 0 {
 		options.patch_match.threads = retarget_patch_threads(s)
@@ -373,6 +388,21 @@ fit_pairs :: proc(pairs: []domain.Bone_Pair, from, skeleton: domain.Skeleton) ->
 	for p in pairs {
 		if t := domain.find_bone(skeleton, from.bones[p.target].name); t >= 0 {
 			append(&out, domain.Bone_Pair{p.source, t})
+		}
+	}
+	return out[:]
+}
+
+// Bones onto another skeleton's bones by name, dropping those it lacks.
+@(private = "file")
+fit_bones :: proc(bones: []int, from, skeleton: domain.Skeleton) -> []int {
+	if same_bones(from, skeleton) {
+		return bones
+	}
+	out := make([dynamic]int)
+	for b in bones {
+		if t := domain.find_bone(skeleton, from.bones[b].name); t >= 0 {
+			append(&out, t)
 		}
 	}
 	return out[:]
