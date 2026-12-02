@@ -30,6 +30,10 @@ $ build/toolgun project check ~/MyGame
   show a project, or every project under a folder.
 - **Finds s&box.** `FACEPUNCH_ENGINE`, then every Steam library, including
   Steam's Windows build under Proton.
+- **Doctor.** `toolgun doctor` reports the OS and its version, CPU, RAM and
+  GPUs, the installed s&box version and when it was built and updated, and how
+  it compares to the latest release and master of `Facepunch/sbox-public`,
+  as text or `--json`.
 - **Fast.** One arena per run and folders listed with `getdents` on Linux:
   listing 46 projects in a tree of 50,000 files takes 0.4 s.
 
