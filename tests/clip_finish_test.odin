@@ -1,0 +1,171 @@
+package tests
+
+import "core:math"
+import "core:math/linalg"
+import "core:mem/virtual"
+import "core:testing"
+
+import "../src/domain"
+import "../src/formats/dmx"
+
+// A walker: hips (the root, a metre up, travelling 1 m/s along +z with a
+// sway along x), a thigh and a foot that swing at 1 Hz, Y up, 30 fps.
+@(private = "file")
+walker :: proc(frames: int, cycles: f32) -> (skeleton: domain.Skeleton, profile: domain.Body_Profile, clip: domain.Clip) {
+	skeleton.bones = make([]domain.Bone, 3)
+	skeleton.bones[0] = {name = "hips", parent = -1, rest = {translation = {0, 1, 0}, rotation = 1, scale = 1}}
+	skeleton.bones[1] = {name = "thigh", parent = 0, rest = {translation = {0, -0.1, 0}, rotation = 1, scale = 1}}
+	skeleton.bones[2] = {name = "foot", parent = 1, rest = {translation = {0, -0.9, 0}, rotation = 1, scale = 1}}
+	skeleton.up_axis = .Y
+	skeleton.unit_meters = 1
+	profile = {up = {0, 1, 0}, forward = {0, 0, 1}, left = {1, 0, 0}, height = 1}
+	profile.limbs = make([]domain.Limb, 1)
+	profile.limbs[0] = {role = .Leg, slot = "left", chain = {bones = {1, 2}}, contact_bone = 2, contact = domain.DEFAULT_CONTACT}
+	clip = {name = "walk", fps = 30, frames = frames, bone_count = 3}
+	clip.translations = make([][3]f32, frames * 3)
+	clip.rotations = make([]quaternion128, frames * 3)
+	clip.scales = make([][3]f32, frames * 3)
+	for f in 0 ..< frames {
+		t := f32(f) / 30
+		phase := 2 * math.PI * cycles * f32(f) / f32(frames - 1)
+		clip.translations[f * 3 + 0] = {0.05 * math.sin(phase), 1, t}
+		clip.translations[f * 3 + 1] = {0, -0.1, 0}
+		clip.translations[f * 3 + 2] = {0, -0.9, 0}
+		clip.rotations[f * 3 + 0] = 1
+		clip.rotations[f * 3 + 1] = linalg.quaternion_angle_axis_f32(0.5 * math.sin(phase), {1, 0, 0})
+		clip.rotations[f * 3 + 2] = 1
+		for b in 0 ..< 3 {
+			clip.scales[f * 3 + b] = 1
+		}
+	}
+	return
+}
+
+// A loop made seamless ends in the pose it starts with, and its root
+// carries on travelling: the travel is not blended back to the start.
+@(test)
+a_looped_clip_ends_where_it_starts_and_keeps_travelling :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+
+	skeleton, profile, clip := walker(31, 0.95)
+	options := domain.DEFAULT_FINISH
+	options.root_motion, options.ground = .Keep, false
+	out, report := domain.finish_clip(skeleton, profile, 0, clip, options)
+	testing.expect(t, report.loopable, "a clip 0.95 of a cycle long loops")
+	testing.expect(t, report.looping)
+	testing.expect(t, report.seam_degrees_before > 1, "its ends differ before")
+	testing.expectf(t, domain.rotation_degrees(out.rotations[1], out.rotations[30 * 3 + 1]) < 0.05, "the thigh ends as it starts, %v", domain.rotation_degrees(out.rotations[1], out.rotations[30 * 3 + 1]))
+	travel := out.translations[30 * 3].z - out.translations[0].z
+	testing.expectf(t, abs(travel - 1) < 1e-4, "the hips still travel 1 m, not %v", travel)
+	// Frames before the blend are untouched.
+	testing.expect(t, out.rotations[3 + 1] == clip.rotations[3 + 1])
+}
+
+// In place takes the travel out and keeps the sway of each stride.
+@(test)
+in_place_keeps_the_sway_and_drops_the_travel :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+
+	skeleton, profile, clip := walker(91, 3)
+	options := domain.DEFAULT_FINISH
+	options.root_motion, options.ground, options.loop = .In_Place, false, .Off
+	options.in_place_window = 1
+	out, report := domain.finish_clip(skeleton, profile, 0, clip, options)
+	testing.expect(t, report.root_motion == .In_Place)
+	lo, hi: [3]f32 = max(f32), min(f32)
+	for f in 0 ..< out.frames {
+		lo = linalg.min(lo, out.translations[f * 3])
+		hi = linalg.max(hi, out.translations[f * 3])
+	}
+	testing.expectf(t, hi.z - lo.z < 0.02, "3 m of travel is gone, %v m left", hi.z - lo.z)
+	testing.expectf(t, hi.x - lo.x > 0.09, "the 10 cm sway stays, %v", hi.x - lo.x)
+}
+
+// Keys reduced and written to a DMX read back as the clip, within the
+// tolerance, with far fewer keys where the motion is a straight line.
+@(test)
+reduced_keys_read_back_within_tolerance :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+
+	skeleton, _, clip := walker(121, 2)
+	// No sway: the hips' path is a straight line.
+	for f in 0 ..< clip.frames {
+		clip.translations[f * 3].x = 0
+	}
+	keys, kept, total := domain.reduce_keys(clip, 0.1, 0.0005)
+	testing.expect_value(t, len(keys[0]), 2)
+	testing.expect_value(t, len(keys[4]), 2)
+	testing.expect(t, kept < total / 2)
+	data := dmx.write_animation(skeleton, clip, "walk", keys = keys)
+	full := dmx.write_animation(skeleton, clip, "walk")
+	testing.expect(t, len(data) < len(full))
+	back, _, error := dmx.read_clip(data, 0)
+	testing.expect_value(t, error, "")
+	testing.expect_value(t, back.frames, clip.frames)
+	for f in 0 ..< clip.frames {
+		for b in 0 ..< 3 {
+			o := f * 3 + b
+			testing.expectf(t, linalg.length(back.translations[o] - clip.translations[o]) < 0.0006, "frame %d bone %d moved", f, b)
+			testing.expectf(t, domain.rotation_degrees(back.rotations[o], clip.rotations[o]) < 0.12, "frame %d bone %d turned", f, b)
+		}
+	}
+}
+
+// Cuts named on the clip as it is all land on the frames named, however
+// they overlap.
+@(test)
+several_cuts_remove_the_frames_they_name :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+
+	_, _, clip := walker(60, 1)
+	// Each frame's number in its hips' height.
+	for f in 0 ..< clip.frames {
+		clip.translations[f * 3].y = f32(f)
+	}
+	ordered := domain.ordered_cuts({{first = 15, last = 30, cut = true}, {first = 40, last = 50, cut = true}, {first = 10, last = 20, cut = true}})
+	testing.expect_value(t, len(ordered), 2)
+	for range in ordered {
+		ok: bool
+		clip, ok = domain.trim_clip(clip, range)
+		testing.expect(t, ok)
+	}
+	testing.expect_value(t, clip.frames, 60 - 21 - 11)
+	for f in 0 ..< clip.frames {
+		frame := int(clip.translations[f * 3].y)
+		testing.expectf(t, (frame < 10 || frame > 30) && (frame < 40 || frame > 50), "frame %d was cut", frame)
+	}
+	pieces := domain.pieces_at_markers(100, {60, 30}, {"Walk_N", "", "Run_N"}, "take")
+	testing.expect_value(t, len(pieces), 3)
+	testing.expect(t, pieces[0] == {0, 29, "Walk_N"} && pieces[1] == {30, 59, "take_2"} && pieces[2] == {60, 99, "Run_N"})
+}
+
+// Twice as fast is half as many frames; reversed starts where it ended.
+@(test)
+retimed_and_reversed_clips_keep_their_ends :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+
+	_, _, clip := walker(31, 1)
+	fast := domain.resample_clip(clip, 30, 2)
+	testing.expect_value(t, fast.frames, 16)
+	testing.expect(t, fast.translations[15 * 3] == clip.translations[30 * 3])
+	smooth := domain.resample_clip(clip, 60, 1)
+	testing.expect_value(t, smooth.frames, 61)
+	testing.expect(t, linalg.length(smooth.translations[2 * 3] - clip.translations[1 * 3]) < 1e-6)
+	back := domain.reverse_clip(clip)
+	testing.expect(t, back.translations[0] == clip.translations[30 * 3])
+}
