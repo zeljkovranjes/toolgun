@@ -986,9 +986,16 @@ mac_facts :: proc(s: Services, f: ^domain.Setup_Facts, kinds: domain.Setup_Kinds
 		f.web_helper = s.files.kind(join({w.root, domain.WINE_WEBHELPER_WRAPPER}, context.temp_allocator)) == .File
 	}
 	if .Wine_Sign_In in kinds {
-		// Steam keeps the accounts that signed in with Remember me.
+		// Steam keeps the accounts that signed in with Remember me; with one,
+		// toolgun's Steam starts offline and never races a session elsewhere.
 		if data, ok := s.files.read_file(join({w.steam, "config", "loginusers.vdf"}, context.temp_allocator), context.temp_allocator); ok {
-			f.signed_in = strings.contains(string(data), "AccountName")
+			if root, parsed := keyvalues.parse(string(data), context.temp_allocator); parsed {
+				users, _ := keyvalues.find(root, "users")
+				for user in users.children {
+					remember, _ := keyvalues.find(user, "RememberPassword")
+					f.signed_in ||= remember.value == "1"
+				}
+			}
 		}
 	}
 	if .Wine_Dotnet in kinds {

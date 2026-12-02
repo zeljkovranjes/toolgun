@@ -801,7 +801,7 @@ setup_step_text :: proc(kind: Setup_Step_Kind) -> (title, detail, checks: string
 	case .Web_Helper:
 		return "Steam's window under Wine", "Steam's web helper paints a black window under Wine on macOS; toolgun carries a small wrapper that starts it with --disable-gpu --single-process.", WINE_WEBHELPER_WRAPPER + " is in toolgun's Wine folder"
 	case .Wine_Sign_In:
-		return "Sign in to Steam", "Steam's window opens: sign in once, with Remember me.", "Steam's loginusers.vdf has an account"
+		return "Sign in to Steam", "Steam's window opens: sign in once, with Remember me, while the account is not in use elsewhere. From then on toolgun starts this Steam offline, so it never takes over the account while it plays on another computer.", "loginusers.vdf has an account with Remember me"
 	case .Wine_Dotnet:
 		return ".NET 10 in the prefix", "s&box's programs are .NET programs; Steam installs the runtime with s&box, or toolgun runs its installer from s&box's _redist.", "the prefix has Microsoft.NETCore.App"
 	case .Mac_Hook:
