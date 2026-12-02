@@ -98,16 +98,28 @@ wine_path :: proc(path: string, allocator := context.allocator) -> string {
 	return strings.concatenate({"Z:", windows}, allocator)
 }
 
+// A path in the prefix's drive_c as C:\…, else as wine_path. Programs of the
+// prefix start by their C: path: Wine shows a program's own path as its
+// command line, and toolgun finds running Wine programs by a drive path there.
+wine_drive_path :: proc(wine: Wine, path: string, allocator := context.allocator) -> string {
+	drive_c := strings.concatenate({wine.prefix, "/drive_c/"}, context.temp_allocator)
+	if !strings.has_prefix(path, drive_c) {
+		return wine_path(path, allocator)
+	}
+	windows, _ := strings.replace_all(path[len(drive_c):], "/", `\`, context.temp_allocator)
+	return strings.concatenate({`C:\`, windows}, allocator)
+}
+
 // The command that runs Windows Steam in the Wine with args, its prefix set by
 // env so it works from any shell.
 wine_steam_command :: proc(wine: Wine, args: ..string, allocator := context.allocator) -> []string {
 	context.allocator = allocator
-	steam, _ := filepath.join({wine.steam, "steam.exe"})
+	steam, _ := filepath.join({wine.steam, "steam.exe"}, context.temp_allocator)
 	env := wine_environment(wine)
 	command := make([dynamic]string, 0, 3 + len(env) + len(WINE_STEAM_OPTIONS) + len(args))
 	append(&command, "env")
 	append(&command, ..env)
-	append(&command, wine.wine, steam)
+	append(&command, wine.wine, wine_drive_path(wine, steam))
 	options := WINE_STEAM_OPTIONS
 	append(&command, ..options[:])
 	append(&command, ..args)

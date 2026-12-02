@@ -27,7 +27,7 @@ a_mac_opens_the_windows_build_under_toolguns_wine :: proc(t: ^testing.T) {
 		"WINEDLLOVERRIDES=" + domain.WINE_DLL_OVERRIDES,
 		"WINEDEBUG=-all",
 		"/Users/me/Library/Application Support/toolgun/wine/Wine Stable.app/Contents/Resources/wine/bin/wine",
-		"/Users/me/Library/Application Support/toolgun/wine/prefix/drive_c/Program Files (x86)/Steam/steamapps/common/sbox/sbox-dev.exe",
+		`C:\Program Files (x86)\Steam\steamapps\common\sbox\sbox-dev.exe`,
 		"-project",
 		`Z:\Users\me\game\game.sbproj`,
 	}), "the editor runs from the prefix with the project on drive Z:")

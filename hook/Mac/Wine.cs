@@ -34,6 +34,7 @@ internal static class Wine
 				return;
 			}
 			VulkanLimits.Install( vulkan );
+			FailedPipelines.Install( vulkan );
 		}
 		catch ( Exception e )
 		{

@@ -135,7 +135,7 @@ editor_command :: proc(engine: Engine, sbproj: string, host: runtime.Odin_OS_Typ
 		command := make([dynamic]string, 0, len(env) + 5)
 		append(&command, "env")
 		append(&command, ..env)
-		append(&command, wine.wine, program, "-project", wine_path(sbproj))
+		append(&command, wine.wine, wine_drive_path(wine, program), "-project", wine_path(sbproj))
 		return command[:], ""
 	}
 	if !strings.contains(engine.path, "steamapps") {
