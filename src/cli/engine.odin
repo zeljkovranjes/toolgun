@@ -6,23 +6,37 @@ import "core:strconv"
 import "core:strings"
 
 import "../domain"
+import "../presenters"
 import "../usecases"
 
-// toolgun engine [--engine DIR] [--choose]: the install toolgun uses. --choose
-// lists every install again and asks which to use.
+// toolgun engine [--engine DIR] [--choose] [--use DIR]: the install toolgun uses.
+// --choose lists every install again and asks which to use; --use saves a folder
+// as the install after checking it is one.
 engine_command :: proc(s: usecases.Services, args: []string) -> int {
-	parsed, error, ok := parse_arguments(args, {"engine"}, 0, {"choose"})
+	parsed, error, ok := parse_arguments(args, {"engine", "use"}, 0, {"choose"})
 	if !ok {
 		return usage_error(error)
 	}
 	_, choose := parsed.flags["choose"]
-	engine, lookup, found := resolve_engine(s, parsed.flags["engine"], choose)
-	if !found {
-		return EXIT_FAILURE
+	engine: domain.Engine
+	lookup: usecases.Engine_Lookup
+	found: bool
+	if folder, use := parsed.flags["use"]; use {
+		use_error: string
+		engine, use_error, found = usecases.use_engine(s, folder, context.temp_allocator)
+		if !found {
+			return failure(use_error)
+		}
+		fmt.eprintfln("toolgun: saved %s; toolgun engine --choose picks another", engine.path)
+	} else {
+		engine, lookup, found = resolve_engine(s, parsed.flags["engine"], choose)
+		if !found {
+			return EXIT_FAILURE
+		}
 	}
 	if len(lookup.looked) > 0 {
 		fmt.eprintln("toolgun: passed over")
-		fmt.eprint(format_table(looked_rows(lookup.looked), "  "))
+		fmt.eprint(presenters.format_table(looked_rows(lookup.looked), "  "))
 	}
 
 	executable := engine.executable
@@ -33,10 +47,10 @@ engine_command :: proc(s: usecases.Services, args: []string) -> int {
 
 	fmt.println(engine.path)
 	fmt.print(
-		format_table(
+		presenters.format_table(
 			{
 				{"found through", domain.engine_source_name(engine.source)},
-				{"version", version_text(engine)},
+				{"version", presenters.version_text(engine)},
 				{"executable", executable},
 				{"sbox-cli", domain.engine_cli_path(engine, context.temp_allocator)},
 				{"templates", fmt.tprint(len(templates))},
@@ -53,14 +67,14 @@ engine_command :: proc(s: usecases.Services, args: []string) -> int {
 // result is saved too, so the disk is searched once. With no install, prints
 // every place looked (unless report_missing is off) and returns false.
 resolve_engine :: proc(s: usecases.Services, explicit: string, choose := false, interactive := true, report_missing := true) -> (engine: domain.Engine, lookup: usecases.Engine_Lookup, found: bool) {
-	lookup = usecases.find_engines(s, explicit, !choose, context.temp_allocator)
+	lookup = usecases.find_engines(s, explicit, !choose, nil, context.temp_allocator)
 	installs := lookup.installs
 
 	switch len(installs) {
 	case 0:
 		if report_missing {
 			fmt.eprintln("toolgun: no s&box install found")
-			fmt.eprint(format_table(looked_rows(lookup.looked), "  "))
+			fmt.eprint(presenters.format_table(looked_rows(lookup.looked), "  "))
 			fmt.eprintfln("Install s&box from Steam, or name the folder holding sbox or sbox.exe with --engine or %s.", domain.ENGINE_VARIABLE)
 		}
 		return {}, lookup, false
@@ -74,10 +88,10 @@ resolve_engine :: proc(s: usecases.Services, explicit: string, choose := false, 
 
 	rows := make([dynamic][]string, context.temp_allocator)
 	for install, i in installs {
-		append(&rows, row(fmt.tprint(i + 1), install.path, domain.engine_source_name(install.source), version_text(install)))
+		append(&rows, presenters.row(fmt.tprint(i + 1), install.path, domain.engine_source_name(install.source), presenters.version_text(install)))
 	}
 	fmt.eprintfln("toolgun: found %d s&box installs", len(installs))
-	fmt.eprint(format_table(rows[:], "  "))
+	fmt.eprint(presenters.format_table(rows[:], "  "))
 
 	if !interactive || !os.is_tty(os.stdin) || !os.is_tty(os.stderr) {
 		fmt.eprintfln("toolgun: using 1; toolgun engine --choose picks another")
@@ -120,15 +134,10 @@ remember :: proc(s: usecases.Services, engine: domain.Engine) {
 	}
 }
 
-@(private = "file")
-version_text :: proc(engine: domain.Engine) -> string {
-	return engine.version != "" ? engine.version : "source build"
-}
-
 looked_rows :: proc(looked: []domain.Engine_Candidate) -> [][]string {
 	rows := make([dynamic][]string, context.temp_allocator)
 	for candidate in looked {
-		append(&rows, row(domain.engine_source_name(candidate.source), candidate.path, candidate.problem))
+		append(&rows, presenters.row(domain.engine_source_name(candidate.source), candidate.path, candidate.problem))
 	}
 	return rows[:]
 }
