@@ -1,0 +1,99 @@
+// The ports of the use cases, on the operating system.
+package adapters
+
+import "base:runtime"
+import "core:os"
+import "core:strings"
+
+import "../usecases"
+
+os_services :: proc() -> usecases.Services {
+	return {
+		files = {
+			kind = kind,
+			read_file = read_file,
+			write_file = write_file,
+			copy_file = copy_file,
+			make_directory = make_directory,
+			list_directory = list_directory,
+			absolute_path = absolute_path,
+			same = same,
+		},
+		env = {get = get_env, working_directory = working_directory, home_directory = home_directory},
+	}
+}
+
+@(private)
+kind :: proc(path: string) -> usecases.Entry_Kind {
+	info, err := os.stat(path, context.temp_allocator)
+	if err != nil {
+		return .Missing
+	}
+	#partial switch info.type {
+	case .Regular:
+		return .File
+	case .Directory:
+		return .Directory
+	}
+	return .Other
+}
+
+@(private = "file")
+read_file :: proc(path: string, allocator: runtime.Allocator) -> (data: []byte, ok: bool) {
+	err: os.Error
+	data, err = os.read_entire_file(path, allocator)
+	return data, err == nil
+}
+
+@(private = "file")
+write_file :: proc(path: string, data: []byte) -> bool {
+	return os.write_entire_file(path, data) == nil
+}
+
+@(private = "file")
+copy_file :: proc(from, to: string) -> bool {
+	return os.copy_file(to, from) == nil
+}
+
+@(private = "file")
+make_directory :: proc(path: string) -> bool {
+	err := os.make_directory_all(path)
+	return err == nil || err == os.General_Error.Exist
+}
+
+@(private = "file")
+absolute_path :: proc(path: string, allocator: runtime.Allocator) -> string {
+	absolute, err := os.get_absolute_path(path, allocator)
+	if err != nil {
+		return strings.clone(path, allocator)
+	}
+	return absolute
+}
+
+@(private = "file")
+same :: proc(a, b: string) -> bool {
+	info_a, err_a := os.stat(a, context.temp_allocator)
+	info_b, err_b := os.stat(b, context.temp_allocator)
+	return err_a == nil && err_b == nil && os.same_file(info_a, info_b)
+}
+
+@(private = "file")
+get_env :: proc(key: string, allocator: runtime.Allocator) -> (value: string, found: bool) {
+	return os.lookup_env(key, allocator)
+}
+
+@(private = "file")
+working_directory :: proc(allocator: runtime.Allocator) -> string {
+	dir, _ := os.get_working_directory(allocator)
+	return dir
+}
+
+@(private = "file")
+home_directory :: proc(allocator: runtime.Allocator) -> string {
+	when ODIN_OS == .Windows {
+		home, _ := os.lookup_env("USERPROFILE", allocator)
+	} else {
+		home, _ := os.lookup_env("HOME", allocator)
+	}
+	return home
+}
