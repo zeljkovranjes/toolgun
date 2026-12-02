@@ -1,0 +1,227 @@
+// The data every model and animation reader gives back: a skeleton, textured
+// meshes and clips. A leaf package, so the readers and the retargeter's rules
+// share these types without copying between them.
+package model
+
+import "core:math"
+import "core:math/linalg"
+
+// The axis a file treats as up. Readers keep a skeleton in its file's frame.
+Up_Axis :: enum u8 {
+	Y,
+	Z,
+	X,
+}
+
+// A bone's pose relative to its parent.
+Transform :: struct {
+	translation: [3]f32,
+	rotation:    quaternion128,
+	scale:       [3]f32,
+}
+
+TRANSFORM_IDENTITY :: Transform {
+	rotation = 1,
+	scale    = {1, 1, 1},
+}
+
+Bone :: struct {
+	name:   string,
+	// The parent's index, always before the bone's own; -1 for a root.
+	parent: int,
+	// The rest (bind) pose, local to the parent. A skinned mesh is in this pose.
+	rest:   Transform,
+}
+
+Skeleton :: struct {
+	bones:       []Bone,
+	up_axis:     Up_Axis,
+	// How long one unit is in metres: 0.01 for centimetres, 0.0254 for s&box's
+	// inches; 0 when the file does not say.
+	unit_meters: f32,
+}
+
+// An image decoded to RGBA8, rows top-down.
+Image :: struct {
+	name:   string,
+	width:  int,
+	height: int,
+	pixels: []u8,
+}
+
+Material :: struct {
+	name:       string,
+	// Linear RGBA, 0..1; multiplies the texture.
+	base_color: [4]f32,
+	// Index in the images (a reader's Scene.textures); -1 for none.
+	texture:    int,
+}
+
+// A run of a mesh's triangles drawn with one material.
+Mesh_Part :: struct {
+	// Into Mesh.indices.
+	first:    int,
+	count:    int,
+	material: int,
+}
+
+// A triangle mesh in the skeleton's rest pose, in its model space and units.
+Mesh :: struct {
+	name:      string,
+	positions: [][3]f32,
+	// Empty when the file has none.
+	normals:   [][3]f32,
+	// Empty when the file has none; v grows downwards, as image rows do.
+	uvs:       [][2]f32,
+	// Bone indices and weights per vertex; empty for a mesh that is not skinned.
+	joints:    [][4]u16,
+	weights:   [][4]f32,
+	indices:   []u32,
+	parts:     []Mesh_Part,
+}
+
+// An animation a file holds, before its keys are read.
+Clip_Info :: struct {
+	name:   string,
+	// 0 when it is only known once the clip is loaded.
+	frames: int,
+	fps:    f32,
+}
+
+// A clip's local bone poses, one frame after another: the pose of bone b at
+// frame f is at f*bone_count + b. Bones the clip does not move hold their rest.
+Clip :: struct {
+	name:         string,
+	fps:          f32,
+	frames:       int,
+	bone_count:   int,
+	translations: [][3]f32,
+	rotations:    []quaternion128,
+	scales:       [][3]f32,
+}
+
+// A texture a material uses, before it is decoded: a path as the file wrote it
+// (relative to the file, or absolute), or the bytes the file embeds.
+Texture_Source :: struct {
+	path: string,
+	data: []byte,
+}
+
+// Everything a reader takes from one file.
+Scene :: struct {
+	skeleton:  Skeleton,
+	meshes:    []Mesh,
+	materials: []Material,
+	textures:  []Texture_Source,
+	clips:     []Clip_Info,
+}
+
+// parent * child: child's pose carried into the parent's space.
+transform_mul :: proc(parent, child: Transform) -> Transform {
+	return {
+		translation = parent.translation + rotate(parent.rotation, parent.scale * child.translation),
+		rotation = parent.rotation * child.rotation,
+		scale = parent.scale * child.scale,
+	}
+}
+
+// The pose that undoes t, exact for uniform scale.
+transform_inverse :: proc(t: Transform) -> Transform {
+	inverse_rotation := conj(t.rotation)
+	inverse_scale := [3]f32{safe_inverse(t.scale.x), safe_inverse(t.scale.y), safe_inverse(t.scale.z)}
+	return {translation = -(inverse_scale * rotate(inverse_rotation, t.translation)), rotation = inverse_rotation, scale = inverse_scale}
+}
+
+transform_point :: proc(t: Transform, p: [3]f32) -> [3]f32 {
+	return t.translation + rotate(t.rotation, t.scale * p)
+}
+
+rotate :: proc(q: quaternion128, v: [3]f32) -> [3]f32 {
+	return linalg.quaternion128_mul_vector3(q, v)
+}
+
+// Model-space rest transforms of every bone; parents come before children.
+rest_world :: proc(skeleton: Skeleton, out: []Transform) {
+	for bone, i in skeleton.bones {
+		out[i] = bone.parent < 0 ? bone.rest : transform_mul(out[bone.parent], bone.rest)
+	}
+}
+
+// A 4x4 matrix as a pose, dropping shear and fixing a mirrored basis so the
+// rotation stays proper.
+transform_from_matrix :: proc(m: matrix[4, 4]f32) -> Transform {
+	cx := [3]f32{m[0, 0], m[1, 0], m[2, 0]}
+	cy := [3]f32{m[0, 1], m[1, 1], m[2, 1]}
+	cz := [3]f32{m[0, 2], m[1, 2], m[2, 2]}
+	scale := [3]f32{linalg.length(cx), linalg.length(cy), linalg.length(cz)}
+	nx := normalize_or(cx, {1, 0, 0})
+	ny := normalize_or(cy, {0, 1, 0})
+	nz := normalize_or(cz, {0, 0, 1})
+	if linalg.dot(linalg.cross(nx, ny), nz) < 0 {
+		nz = -nz
+		scale.z = -scale.z
+	}
+	basis := matrix[3, 3]f32{
+		nx.x, ny.x, nz.x,
+		nx.y, ny.y, nz.y,
+		nx.z, ny.z, nz.z,
+	}
+	return {translation = {m[0, 3], m[1, 3], m[2, 3]}, rotation = linalg.normalize(linalg.quaternion_from_matrix3_f32(basis)), scale = scale}
+}
+
+transform_to_matrix :: proc(t: Transform) -> matrix[4, 4]f32 {
+	r := linalg.matrix3_from_quaternion_f32(t.rotation)
+	return {
+		r[0, 0] * t.scale.x, r[0, 1] * t.scale.y, r[0, 2] * t.scale.z, t.translation.x,
+		r[1, 0] * t.scale.x, r[1, 1] * t.scale.y, r[1, 2] * t.scale.z, t.translation.y,
+		r[2, 0] * t.scale.x, r[2, 1] * t.scale.y, r[2, 2] * t.scale.z, t.translation.z,
+		0, 0, 0, 1,
+	}
+}
+
+// Writes a clip's pose at a time in seconds into out (one per bone), blending
+// the two frames around it. Times outside the clip hold its ends.
+clip_pose :: proc(clip: Clip, seconds: f32, out: []Transform) {
+	if clip.frames == 0 || clip.bone_count == 0 {
+		return
+	}
+	position := max(seconds * clip.fps, 0)
+	a := min(int(position), clip.frames - 1)
+	b := min(a + 1, clip.frames - 1)
+	t := clamp(position - f32(a), 0, 1)
+	n := min(len(out), clip.bone_count)
+	base_a, base_b := a * clip.bone_count, b * clip.bone_count
+	for i in 0 ..< n {
+		ra, rb := clip.rotations[base_a + i], clip.rotations[base_b + i]
+		// The short way round.
+		if ra.x * rb.x + ra.y * rb.y + ra.z * rb.z + ra.w * rb.w < 0 {
+			rb = -rb
+		}
+		out[i] = {
+			translation = math.lerp(clip.translations[base_a + i], clip.translations[base_b + i], t),
+			rotation = linalg.normalize(ra + (rb - ra) * quaternion128(t)),
+			scale = math.lerp(clip.scales[base_a + i], clip.scales[base_b + i], t),
+		}
+	}
+}
+
+// Bone index by exact name, or -1.
+find_bone :: proc(skeleton: Skeleton, name: string) -> int {
+	for bone, i in skeleton.bones {
+		if bone.name == name {
+			return i
+		}
+	}
+	return -1
+}
+
+@(private)
+normalize_or :: proc(v, fallback: [3]f32) -> [3]f32 {
+	length := linalg.length(v)
+	return length > 1e-12 ? v / length : fallback
+}
+
+@(private)
+safe_inverse :: proc(x: f32) -> f32 {
+	return abs(x) > 1e-12 ? 1 / x : 0
+}

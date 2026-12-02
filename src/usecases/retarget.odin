@@ -4,12 +4,9 @@ package usecases
 
 import "../domain"
 
-// An animation a file holds.
-Clip_Info :: struct {
-	name:   string,
-	frames: int,
-	fps:    f32,
-}
+// An animation a file holds: name, frames (0 until loaded when the file does
+// not say) and fps.
+Clip_Info :: domain.Clip_Info
 
 // A rig or clip file, read for mapping and preview.
 Retarget_Source :: struct {

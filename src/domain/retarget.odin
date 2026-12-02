@@ -3,41 +3,24 @@
 // any body plan, and the textured mesh a preview draws.
 package domain
 
-// The axis a file treats as up. Readers keep a skeleton in its file's frame, so
-// the rules that look for the ground or the trunk need it.
-Up_Axis :: enum u8 {
-	Y,
-	Z,
-	X,
-}
+import "../formats/model"
 
-// A bone's pose relative to its parent.
-Transform :: struct {
-	translation: [3]f32,
-	rotation:    quaternion128,
-	scale:       [3]f32,
-}
+// The plain data the readers give back lives in formats/model so they and these
+// rules share it without copying; see there for what each field means.
+Up_Axis :: model.Up_Axis
+Transform :: model.Transform
+TRANSFORM_IDENTITY :: model.TRANSFORM_IDENTITY
+Bone :: model.Bone
+Skeleton :: model.Skeleton
+Image :: model.Image
+Material :: model.Material
+Mesh_Part :: model.Mesh_Part
+Mesh :: model.Mesh
+Clip :: model.Clip
+Clip_Info :: model.Clip_Info
 
-TRANSFORM_IDENTITY :: Transform {
-	rotation = 1,
-	scale    = {1, 1, 1},
-}
-
-Bone :: struct {
-	name:   string,
-	// The parent's index, always before the bone's own; -1 for a root.
-	parent: int,
-	// The rest (bind) pose, local to the parent. A skinned mesh is in this pose.
-	rest:   Transform,
-}
-
-Skeleton :: struct {
-	bones:       []Bone,
-	up_axis:     Up_Axis,
-	// How long one unit is in metres: 0.01 for centimetres, 0.0254 for s&box's
-	// inches; 0 when the file does not say.
-	unit_meters: f32,
-}
+// Writes a clip's pose at a time in seconds into out, one per bone.
+clip_pose :: model.clip_pose
 
 // The canonical humanoid every rig is mapped to. The core roles come first,
 // the optional fingers after them (segment 1 is the proximal phalanx).
@@ -309,45 +292,6 @@ Compatibility :: struct {
 	reasons:  []string,
 	// The limb slots or roles the motion loses or cannot reach.
 	affected: []string,
-}
-
-// An image decoded to RGBA8, rows top-down.
-Image :: struct {
-	name:   string,
-	width:  int,
-	height: int,
-	pixels: []u8,
-}
-
-Material :: struct {
-	name:       string,
-	// Linear RGBA, 0..1; multiplies the texture.
-	base_color: [4]f32,
-	// Index in the images; -1 for none.
-	texture:    int,
-}
-
-// A run of a mesh's triangles drawn with one material.
-Mesh_Part :: struct {
-	// Into Mesh.indices.
-	first:    int,
-	count:    int,
-	material: int,
-}
-
-// A triangle mesh in the skeleton's rest pose, in its model space and units.
-Mesh :: struct {
-	name:      string,
-	positions: [][3]f32,
-	// Empty when the file has none.
-	normals:   [][3]f32,
-	// Empty when the file has none; v grows downwards, as image rows do.
-	uvs:       [][2]f32,
-	// Bone indices and weights per vertex; empty for a mesh that is not skinned.
-	joints:    [][4]u16,
-	weights:   [][4]f32,
-	indices:   []u32,
-	parts:     []Mesh_Part,
 }
 
 // The files the retargeter reads.
