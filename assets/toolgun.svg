@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>toolgun</title>
+  <!-- Badge: toolgun blue, as the TOOLGUN tab on s&box's loading window. -->
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="#2263d7"/>
+  <!-- The tool gun, side on, pointing right. -->
+  <g transform="translate(0 -16)">
+    <g fill="#ffffff">
+      <!-- Body with its screen cut out. -->
+      <path fill-rule="evenodd" d="M52 84 h96 a14 14 0 0 1 14 14 v44 a14 14 0 0 1 -14 14 h-96 a14 14 0 0 1 -14 -14 v-44 a14 14 0 0 1 14 -14 z M62 100 v32 h52 v-32 z"/>
+      <!-- Barrel and its muzzle ring. -->
+      <rect x="160" y="104" width="44" height="24" rx="6"/>
+      <rect x="200" y="96" width="18" height="40" rx="6"/>
+      <!-- Grip, angled back. -->
+      <path d="M92 152 h40 l-10 64 a10 10 0 0 1 -10 8 h-24 a8 8 0 0 1 -8 -9 z"/>
+    </g>
+    <!-- The screen's readout, in two of the cycl loader's colours. -->
+    <rect x="70" y="108" width="36" height="6" rx="3" fill="#FF3333"/>
+    <rect x="70" y="119" width="24" height="6" rx="3" fill="#00FFFF"/>
+  </g>
+</svg>

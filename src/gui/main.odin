@@ -34,6 +34,7 @@ main :: proc() {
 		os.exit(1)
 	}
 	_ = sdl.SetWindowMinimumSize(ui.window, 720, 480)
+	set_window_icon(ui.window)
 	ui.renderer = sdl.CreateRenderer(ui.window, nil)
 	if ui.renderer == nil {
 		fmt.eprintfln("toolgun: no renderer: %s", sdl.GetError())
