@@ -55,6 +55,7 @@ read :: proc(data: []byte, allocator := context.allocator) -> (scene: model.Scen
 		bones       = bones,
 		up_axis     = .Z,
 		unit_meters = 0.0254,
+		unit_stated = true,
 	}
 	return scene, ""
 }

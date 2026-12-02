@@ -8,6 +8,7 @@ import "core:fmt"
 import "core:mem/virtual"
 import "core:path/filepath"
 import "core:strings"
+import "core:crypto"
 import "core:time"
 
 import "../domain"
@@ -124,9 +125,14 @@ retarget_export :: proc(s: Services, source_path, vmdl_path: string, options: Ex
 	if scaled {
 		skeleton = domain.rigid_skeleton(skeleton)
 	}
-	unit := domain.guess_unit_meters(source.skeleton)
-	if source.skeleton.unit_meters <= 0 {
-		append(&notes, fmt.aprintf("%s does not say its units: taken as %s", filepath.base(source.path), unit == 1 ? "metres" : "centimetres"))
+	// As retarget_open settled it; a file it leaves without one (DMX) is
+	// sized by the same rule here, and the note says so.
+	unit := source.skeleton.unit_meters
+	if unit <= 0 {
+		extent := domain.model_extent(source.skeleton, source.meshes)
+		size := max(extent.x, extent.y, extent.z)
+		unit = domain.body_unit(source.skeleton, size)
+		append(&notes, fmt.aprintf("%s does not say its units: taken as %s, %.2f m across", filepath.base(source.path), domain.unit_name(unit, context.temp_allocator), size * unit))
 	}
 
 	// Clips: the ones asked for, under names ModelDoc takes and no two alike.
@@ -207,7 +213,7 @@ retarget_export :: proc(s: Services, source_path, vmdl_path: string, options: Ex
 	if write_error := write_materials(s, source, materials); write_error != "" {
 		return result, write_error
 	}
-	if !write_bytes(s, mesh_file, dmx.write_model(skeleton, source.meshes, materials.names, stem, context.temp_allocator)) {
+	if !write_bytes(s, mesh_file, dmx.write_model(skeleton, source.meshes, materials.names, stem, allocator = context.temp_allocator)) {
 		return result, fmt.aprintf("cannot write %s", mesh_file)
 	}
 	// Each clip's frames live in a scratch arena, emptied after it is written.
@@ -233,7 +239,7 @@ retarget_export :: proc(s: Services, source_path, vmdl_path: string, options: Ex
 		clips[k].frames, clips[k].fps = trimmed.frames, trimmed.fps
 		clips[k].looping = domain.clip_loops(skeleton, trimmed)
 		entries[k].looping = clips[k].looping
-		if !write_bytes(s, clip_files[k], dmx.write_animation(skeleton, trimmed, clips[k].name, context.temp_allocator)) {
+		if !write_bytes(s, clip_files[k], dmx.write_animation(skeleton, trimmed, clips[k].name, allocator = context.temp_allocator)) {
 			return result, fmt.aprintf("cannot write %s", clip_files[k])
 		}
 	}
@@ -304,7 +310,8 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 		return {}, fmt.aprintf("cannot read %s", path)
 	}
 	text := string(data)
-	target, open_error := retarget_open(s, path, allocator, engine_path)
+	// Only the skeleton and the AnimationList are needed: no texture decoded.
+	target, open_error := retarget_open(s, path, allocator, engine_path, images = false)
 	if open_error != "" {
 		return {}, open_error
 	}
@@ -319,7 +326,7 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 	}
 
 	// The clips' file, which must share bones with the model.
-	source, source_error := retarget_open(s, request.file, allocator, engine_path)
+	source, source_error := retarget_open(s, request.file, allocator, engine_path, images = false)
 	if source_error != "" {
 		return {}, source_error
 	}
@@ -434,6 +441,9 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 	entries := make([]vmdl.Anim_Entry, len(request.clips))
 	dmx_files := make([]string, len(request.clips), context.temp_allocator)
 	anim_files := make([]string, len(request.clips), context.temp_allocator)
+	// Each .anim's GUID, given by a .meta beside it, by which the graph
+	// references it.
+	anim_ids := make([]string, len(request.clips), context.temp_allocator)
 	used_files := make([dynamic]string, context.temp_allocator)
 	file_free :: proc(s: Services, folder, stem: string, used: []string) -> bool {
 		for u in used {
@@ -441,7 +451,13 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 				return false
 			}
 		}
-		return s.files.kind(join({folder, strings.concatenate({stem, ".dmx"}, context.temp_allocator)}, context.temp_allocator)) == .Missing && s.files.kind(join({folder, strings.concatenate({stem, ".anim"}, context.temp_allocator)}, context.temp_allocator)) == .Missing
+		file := join({folder, stem}, context.temp_allocator)
+		for extension in ([?]string{".dmx", ".anim", ".anim.meta"}) {
+			if s.files.kind(strings.concatenate({file, extension}, context.temp_allocator)) != .Missing {
+				return false
+			}
+		}
+		return true
 	}
 	for want, k in request.clips {
 		info := source.clips[indices[k]]
@@ -462,7 +478,11 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 		append(&files, Output_File{path = dmx_files[k], kind = .Clip, note = name})
 		if graph_path != "" {
 			anim_files[k] = join({folder, strings.concatenate({stem, ".anim"}, context.temp_allocator)})
+			random: [16]byte
+			crypto.rand_bytes(random[:])
+			anim_ids[k] = vmdl.guid_text(random)
 			append(&files, Output_File{path = anim_files[k], kind = .Anim, note = graph_skeleton})
+			append(&files, Output_File{path = strings.concatenate({anim_files[k], ".meta"}), kind = .Anim, note = anim_ids[k]})
 		}
 	}
 
@@ -477,7 +497,7 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 		}
 		graph_data, _ := s.files.read_file(graph_path, allocator)
 		anim_path := sbox_path({layout.prefix, folder_name, filepath.base(anim_files[0])})
-		graph_new, result.graph_references = vmdl.repoint_graph(string(graph_data), request.replace, anim_path)
+		graph_new, result.graph_references = vmdl.repoint_graph(string(graph_data), request.replace, anim_path, anim_ids[0])
 		if result.graph_references == 0 {
 			return {}, fmt.aprintf("%s plays no clip named %s", filepath.base(graph_path), request.replace)
 		}
@@ -528,11 +548,17 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 		clips[k].looping = domain.clip_loops(target.skeleton, carried)
 		entries[k].looping = clips[k].looping
 		skeleton, clip := file_units(target.skeleton, carried, doc.scale)
-		if !write_bytes(s, dmx_files[k], dmx.write_animation(skeleton, clip, entries[k].name, context.temp_allocator)) {
+		if !write_bytes(s, dmx_files[k], dmx.write_animation(skeleton, clip, entries[k].name, allocator = context.temp_allocator)) {
 			return result, fmt.aprintf("cannot write %s", dmx_files[k])
 		}
-		if anim_files[k] != "" && !write_bytes(s, anim_files[k], transmute([]byte)vmdl.write_clip_document(entries[k].source, graph_skeleton, doc.scale / skel_scale, context.temp_allocator)) {
-			return result, fmt.aprintf("cannot write %s", anim_files[k])
+		if anim_files[k] != "" {
+			if !write_bytes(s, anim_files[k], transmute([]byte)vmdl.write_clip_document(entries[k].source, graph_skeleton, doc.scale / skel_scale, context.temp_allocator)) {
+				return result, fmt.aprintf("cannot write %s", anim_files[k])
+			}
+			meta := strings.concatenate({anim_files[k], ".meta"}, context.temp_allocator)
+			if !write_bytes(s, meta, transmute([]byte)vmdl.write_resource_meta(anim_ids[k], context.temp_allocator)) {
+				return result, fmt.aprintf("cannot write %s", meta)
+			}
 		}
 	}
 
@@ -584,9 +610,11 @@ Checked_Clip :: struct {
 	error:  string,
 }
 
-retarget_check_output :: proc(s: Services, vmdl_path: string, expect: []string, engine_path := "", allocator := context.allocator) -> (check: Output_Check, error: string) {
+// images false reads the model without decoding its textures (an append, which
+// writes none): then a material counts as textured when it names a texture.
+retarget_check_output :: proc(s: Services, vmdl_path: string, expect: []string, engine_path := "", images := true, allocator := context.allocator) -> (check: Output_Check, error: string) {
 	context.allocator = allocator
-	source, open_error := retarget_open(s, vmdl_path, allocator, engine_path)
+	source, open_error := retarget_open(s, vmdl_path, allocator, engine_path, images)
 	if open_error != "" {
 		return {}, open_error
 	}

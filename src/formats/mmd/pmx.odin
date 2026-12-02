@@ -218,7 +218,7 @@ skeleton_of :: proc(m: Model) -> model.Skeleton {
 			rest = {translation = local, rotation = 1, scale = {1, 1, 1}},
 		}
 	}
-	return {bones = bones, up_axis = .Y, unit_meters = UNIT_METERS}
+	return {bones = bones, up_axis = .Y, unit_meters = UNIT_METERS, unit_stated = true}
 }
 
 @(private)

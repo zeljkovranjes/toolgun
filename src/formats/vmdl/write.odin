@@ -298,15 +298,43 @@ write_clip_document :: proc(source, skeleton: string, scale: f32, allocator := c
 	return strings.to_string(w.b)
 }
 
+// A random (version 4) GUID's text, lower case as s&box writes it, from 16
+// random bytes.
+guid_text :: proc(random: [16]byte, allocator := context.allocator) -> string {
+	hex := "0123456789abcdef"
+	b := random
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	out := make([]byte, 36, allocator)
+	o := 0
+	for v, i in b {
+		if i == 4 || i == 6 || i == 8 || i == 10 {
+			out[o] = '-'
+			o += 1
+		}
+		out[o], out[o + 1] = hex[v >> 4], hex[v & 15]
+		o += 2
+	}
+	return string(out)
+}
+
+// The .meta file beside a resource giving it its GUID, by which AnimGraph2
+// graphs reference it ({"Id": guid, "Path": ...}), as the editor writes it.
+write_resource_meta :: proc(guid: string, allocator := context.allocator) -> string {
+	return strings.concatenate({"{\n  \"guid\": \"", guid, "\"\n}"}, allocator)
+}
+
 // An AnimGraph2 graph (.ag, JSON) with every clip and pose node playing an
 // animation named stem (models/x/walk.anim for "walk") pointed at anim
 // instead; count says how many. A reference is a path or a resource object
-// ({"Id": ..., "Path": ...}), whose id names the old clip: it becomes the
-// plain path. The rest of the text stays as it is.
-repoint_graph :: proc(text, stem, anim: string, allocator := context.allocator) -> (result: string, count: int) {
+// ({"Id": ..., "Path": ...}); each becomes the object the s&box editor writes,
+// {"Id": id, "Path": anim}, id being the GUID anim's .meta gives it (see
+// write_resource_meta), laid out as the graph's own. The rest of the text
+// stays as it is.
+repoint_graph :: proc(text, stem, anim, id: string, allocator := context.allocator) -> (result: string, count: int) {
 	KEY :: `"AnimationName"`
 	edits := make([dynamic]Edit, context.temp_allocator)
-	quoted := strings.concatenate({`"`, anim, `"`}, context.temp_allocator)
+	newline := strings.contains(text, "\r\n") ? "\r\n" : "\n"
 	at := 0
 	for {
 		i := strings.index(text[at:], KEY)
@@ -365,7 +393,16 @@ repoint_graph :: proc(text, stem, anim: string, allocator := context.allocator) 
 			name = name[:dot]
 		}
 		if value != "" && strings.equal_fold(name, stem) {
-			append(&edits, Edit{start, end, quoted})
+			// The key line's indentation, and the object one level (two
+			// spaces, as the editor writes) deeper.
+			line := strings.last_index_byte(text[:start], '\n') + 1
+			indent := line
+			for indent < start && (text[indent] == ' ' || text[indent] == '\t') {
+				indent += 1
+			}
+			pad := text[line:indent]
+			object := strings.concatenate({"{", newline, pad, `  "Id": "`, id, `",`, newline, pad, `  "Path": "`, anim, `"`, newline, pad, "}"}, context.temp_allocator)
+			append(&edits, Edit{start, end, object})
 		}
 	}
 	return apply(text, edits[:], allocator), len(edits)

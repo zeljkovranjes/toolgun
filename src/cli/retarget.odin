@@ -295,13 +295,13 @@ retarget_append_command :: proc(s: usecases.Services, args: []string) -> int {
 	if append_error != "" {
 		return failure(append_error)
 	}
-	return report_output(s, result, engine)
+	return report_output(s, result, engine, images = false)
 }
 
 // The files written (or, for a dry run, to be written), the clips, and what
-// reading the model back finds.
+// reading the model back finds; images false skips decoding its textures.
 @(private = "file")
-report_output :: proc(s: usecases.Services, result: usecases.Export_Result, engine: string) -> int {
+report_output :: proc(s: usecases.Services, result: usecases.Export_Result, engine: string, images := true) -> int {
 	fmt.printfln("%s %s", result.written ? "wrote" : "would write", result.vmdl)
 	fmt.print(presenters.format_table(presenters.output_rows(result), "  "))
 	for c in result.clips {
@@ -320,7 +320,7 @@ report_output :: proc(s: usecases.Services, result: usecases.Export_Result, engi
 	for c, i in result.clips {
 		names[i] = c.name
 	}
-	check, check_error := usecases.retarget_check_output(s, result.vmdl, names, engine)
+	check, check_error := usecases.retarget_check_output(s, result.vmdl, names, engine, images)
 	if check_error != "" {
 		return failure(fmt.tprintf("reading %s back: %s", result.vmdl, check_error))
 	}

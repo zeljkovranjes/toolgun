@@ -67,9 +67,13 @@ rig_kind_name :: proc(kind: domain.Rig_Kind) -> string {
 	return "other"
 }
 
-// A source in a line: format, bones, axis, units, meshes and clips.
+// A source in a line: format, bones, axis, units and the height they give,
+// meshes and clips.
 source_summary :: proc(source: usecases.Retarget_Source) -> string {
-	units := source.skeleton.unit_meters > 0 ? fmt.tprintf("%g m per unit", source.skeleton.unit_meters) : "units unknown"
+	units := "units unknown"
+	if source.skeleton.unit_meters > 0 {
+		units = fmt.tprintf("%s, %.2f m tall", domain.unit_name(source.skeleton.unit_meters, context.temp_allocator), domain.model_height(source.skeleton, source.meshes))
+	}
 	return fmt.tprintf(
 		"%s, %s, %s up, %s, %s, %s",
 		format_name(source.kind),

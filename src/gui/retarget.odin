@@ -268,7 +268,7 @@ retarget_job_run :: proc(job: ^Job, s: usecases.Services) {
 			for c, i in job.written.clips {
 				names[i] = c.name
 			}
-			job.check, job.error = usecases.retarget_check_output(s, job.written.vmdl, names, engine.path)
+			job.check, job.error = usecases.retarget_check_output(s, job.written.vmdl, names, engine.path, images = job.kind == .Retarget_Export)
 			job.ok = job.error == ""
 		}
 	}

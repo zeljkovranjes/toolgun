@@ -4,10 +4,12 @@ import "core:math/linalg"
 import "core:mem/virtual"
 import "core:os"
 import "core:strings"
+import "core:encoding/json"
 import "core:testing"
 
 import "../src/adapters"
 import "../src/domain"
+import "../src/formats/dmx"
 import "../src/formats/model"
 import "../src/formats/vmdl"
 import "../src/usecases"
@@ -77,13 +79,112 @@ splicing_keeps_the_model_byte_for_byte :: proc(t: ^testing.T) {
 }
 
 // An AnimGraph2 graph's references to a clip, plain or as resource objects,
-// point at the replacement; others stay.
+// become the {Id, Path} object the editor writes, laid out as the graph's;
+// others stay.
 @(test)
 graph_references_are_repointed :: proc(t: ^testing.T) {
-	graph := `{"nodes": [{"AnimationName": "models/x/walk.anim"}, {"AnimationName": {"Id": "1", "Path": "models/x/Walk.anim"}}, {"AnimationName": "models/x/run.anim"}]}`
-	result, count := vmdl.repoint_graph(graph, "walk", "new/walk_2.anim", context.temp_allocator)
+	graph := "{\"nodes\": [\n  {\"AnimationName\": \"models/x/walk.anim\"},\n  {\"AnimationName\": {\"Id\": \"1\", \"Path\": \"models/x/Walk.anim\"}}, {\"AnimationName\": \"models/x/run.anim\"}]}"
+	result, count := vmdl.repoint_graph(graph, "walk", "new/walk_2.anim", "0d3c5e4a-0000-4000-8000-000000000001", context.temp_allocator)
 	testing.expect_value(t, count, 2)
-	testing.expect_value(t, result, `{"nodes": [{"AnimationName": "new/walk_2.anim"}, {"AnimationName": "new/walk_2.anim"}, {"AnimationName": "models/x/run.anim"}]}`)
+	object := "{\n    \"Id\": \"0d3c5e4a-0000-4000-8000-000000000001\",\n    \"Path\": \"new/walk_2.anim\"\n  }"
+	testing.expect_value(t, result, strings.concatenate({"{\"nodes\": [\n  {\"AnimationName\": ", object, "},\n  {\"AnimationName\": ", object, "}, {\"AnimationName\": \"models/x/run.anim\"}]}"}, context.temp_allocator))
+	guid := vmdl.guid_text({0 ..< 16 = 0xff}, context.temp_allocator)
+	testing.expect_value(t, guid, "ffffffff-ffff-4fff-bfff-ffffffffffff")
+}
+
+// Units files state are kept; a convention (glTF's metres) or none gives way
+// to the power of ten that makes a body between 0.1 and 4 m.
+@(test)
+body_units_follow_the_body :: proc(t: ^testing.T) {
+	testing.expect_value(t, domain.body_unit({unit_meters = 1}, 6.9), 0.1)
+	testing.expect_value(t, domain.body_unit({unit_meters = 1}, 1.8), 1)
+	testing.expect_value(t, domain.body_unit({unit_meters = 1}, 0.017), 10)
+	testing.expect_value(t, domain.body_unit({}, 170), 0.01)
+	testing.expect_value(t, domain.body_unit({unit_meters = 0.01, unit_stated = true}, 690), 0.01)
+}
+
+// A binary DMX reads back as its text twin does: the same joints, mesh and
+// keys (times to the ten-thousandth of a second binary keeps).
+@(test)
+binary_dmx_reads_as_text :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	context.temp_allocator = context.allocator
+
+	skeleton := model.Skeleton {
+		bones   = {{name = "root", parent = -1, rest = {{0, 1, 0}, 1, 1}}, {name = "tip", parent = 0, rest = {{0, 2, 0.5}, quaternion(x = 0, y = 0.6, z = 0, w = 0.8), 1}}},
+		up_axis = .Z,
+	}
+	mesh := model.Mesh {
+		name      = "body",
+		positions = {{0, 0, 0}, {1, 0, 0}, {0, 1, 2.5}},
+		uvs       = {{0, 0}, {1, 0}, {0, 0.25}},
+		joints    = {{0, 1, 0, 0}, {1, 0, 0, 0}, {0, 0, 0, 0}},
+		weights   = {{0.25, 0.75, 0, 0}, {1, 0, 0, 0}, {1, 0, 0, 0}},
+		indices   = {0, 1, 2},
+		parts     = {{first = 0, count = 3, material = 0}},
+	}
+	clip := model.Clip {
+		frames       = 3,
+		fps          = 24,
+		bone_count   = 2,
+		translations = {{0, 1, 0}, {0, 2, 0.5}, {0.5, 1, 0}, {0, 2, 0.5}, {1, 1, 0}, {0, 2, 0.5}},
+		rotations    = {1, 1, quaternion(x = 0, y = 0, z = 0.6, w = 0.8), 1, quaternion(x = 0, y = 0, z = -0.6, w = -0.8), 1},
+		scales       = {{1, 1, 1}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}},
+	}
+	for kind in 0 ..< 2 {
+		write :: proc(kind: int, skeleton: model.Skeleton, mesh: model.Mesh, clip: model.Clip, encoding: dmx.Encoding) -> []byte {
+			return kind == 0 ? dmx.write_model(skeleton, {mesh}, {"skin"}, "probe", encoding) : dmx.write_animation(skeleton, clip, "probe", encoding)
+		}
+		text_bytes, binary_bytes := write(kind, skeleton, mesh, clip, .Text), write(kind, skeleton, mesh, clip, .Binary)
+		testing.expect(t, strings.has_prefix(string(binary_bytes), "<!-- dmx encoding binary 9 "), "not binary")
+		text, text_error := dmx.read(text_bytes)
+		binary, binary_error := dmx.read(binary_bytes)
+		testing.expect_value(t, text_error, "")
+		testing.expect_value(t, binary_error, "")
+		if !testing.expect_value(t, len(binary.skeleton.bones), len(text.skeleton.bones)) {
+			continue
+		}
+		for b, i in text.skeleton.bones {
+			testing.expect_value(t, binary.skeleton.bones[i], b)
+		}
+		testing.expect_value(t, binary.skeleton.up_axis, text.skeleton.up_axis)
+		testing.expect_value(t, len(binary.meshes), len(text.meshes))
+		for m, i in text.meshes {
+			got := binary.meshes[i]
+			testing.expect(t, slice_equal(got.positions, m.positions) && slice_equal(got.uvs, m.uvs) && slice_equal(got.indices, m.indices) && slice_equal(got.weights, m.weights) && slice_equal(got.joints, m.joints), "the binary mesh differs")
+		}
+		if kind == 1 {
+			text_clip, _, _ := dmx.read_clip(text_bytes, 0)
+			binary_clip, _, binary_clip_error := dmx.read_clip(binary_bytes, 0)
+			testing.expect_value(t, binary_clip_error, "")
+			testing.expect_value(t, binary_clip.frames, 3)
+			worst: f32 = 0
+			for p, i in text_clip.translations {
+				worst = max(worst, linalg.length(p - binary_clip.translations[i]))
+			}
+			for q, i in text_clip.rotations {
+				r := binary_clip.rotations[i]
+				worst = max(worst, 1 - abs(real(q) * real(r) + imag(q) * imag(r) + jmag(q) * jmag(r) + kmag(q) * kmag(r)))
+			}
+			testing.expectf(t, len(binary_clip.translations) == len(text_clip.translations) && worst < 1e-3, "the binary keys differ by %f", worst)
+		}
+	}
+}
+
+@(private = "file")
+slice_equal :: proc(a, b: []$T) -> bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for v, i in a {
+		if v != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // Clip names ModelDoc takes, never one already there, and frames kept or cut.
@@ -248,6 +349,65 @@ appended_clip_reads_back_on_the_human :: proc(t: ^testing.T) {
 
 	_, refused := usecases.retarget_append(s, join(models, "human.vmdl"), {file = clip_file, clips = {{}}}, engine)
 	testing.expect(t, refused != "", "append changed the install's model")
+
+	// A clip the graph plays, replaced: every node's reference is an {Id,
+	// Path} object, as the stock graph's, naming an .anim that exists; the
+	// new one's Id is the GUID its .meta gives it.
+	replaced, replace_error := usecases.retarget_append(s, path, {file = clip_file, clips = {{}}, replace = "airbornelean_n"}, engine)
+	if !testing.expect_value(t, replace_error, "") {
+		return
+	}
+	testing.expect(t, replaced.graph_references > 0, "no graph node plays the replacement")
+	ids := make(map[string]string)
+	for f in replaced.files {
+		if f.kind == .Anim && strings.has_suffix(f.path, ".meta") {
+			meta, _ := json.parse_string(read_text(f.path))
+			ids[strings.to_lower(f.path[len(folder) + 1:len(f.path) - len(".meta")])] = meta.(json.Object)["guid"].(json.String) or_else ""
+		}
+	}
+	graph_text := read_text(join(folder, "animgraphs/human.ag"))
+	graph, graph_error := vmdl.read_graph(graph_text)
+	testing.expect_value(t, graph_error, "")
+	testing.expect(t, len(graph.clips) > 0, "the graph plays no clip")
+	// Each clip the graph plays, resolved as the model's reader resolves it
+	// (case aside, against the model's folders and the install).
+	back_replaced, reopen_error := usecases.retarget_open(s, path, context.allocator, engine, images = false)
+	testing.expect_value(t, reopen_error, "")
+	for clip in graph.clips {
+		stem := clip[strings.last_index_byte(clip, '/') + 1:]
+		stem = stem[:max(strings.last_index_byte(stem, '.'), 0)]
+		for c, i in back_replaced.clip_sources {
+			// Graph clips the model does not also list itself.
+			if c.file == "" && strings.equal_fold(back_replaced.clips[i].name, stem) {
+				testing.expectf(t, strings.has_suffix(c.anim, ".anim") && os.exists(c.anim), "the graph's clip %s resolves to no .anim (%q)", clip, c.anim)
+			}
+		}
+	}
+	references := 0
+	check_references :: proc(t: ^testing.T, v: json.Value, ids: map[string]string, references: ^int) {
+		#partial switch n in v {
+		case json.Object:
+			if name, has := n["AnimationName"]; has {
+				reference, is_object := name.(json.Object)
+				testing.expect(t, is_object, "a clip reference is not an {Id, Path} object")
+				clip := reference["Path"].(json.String) or_else ""
+				if id, ours := ids[strings.to_lower(clip)]; ours {
+					testing.expect_value(t, reference["Id"].(json.String) or_else "", id)
+					references^ += 1
+				}
+			}
+			for _, child in n {
+				check_references(t, child, ids, references)
+			}
+		case json.Array:
+			for child in n {
+				check_references(t, child, ids, references)
+			}
+		}
+	}
+	parsed, _ := json.parse_string(graph_text, .JSON5, true)
+	check_references(t, parsed, ids, &references)
+	testing.expect_value(t, references, replaced.graph_references)
 }
 
 // The widest angle between a shared bone's turn in a and in b over every

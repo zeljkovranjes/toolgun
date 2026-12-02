@@ -160,22 +160,90 @@ inch_scale :: proc(unit_meters: f32) -> f32 {
 	return unit_meters > 0 ? unit_meters / INCH_METERS : 1
 }
 
-// A file's unit when it does not say (BVH): metres for a body under 5 units
-// tall, else centimetres, as motion capture is written.
-guess_unit_meters :: proc(skeleton: Skeleton) -> f32 {
-	if skeleton.unit_meters > 0 {
+// Sizes a body may have, in metres: past them a file's unit is taken to lie.
+MAX_BODY_METERS :: 4
+MIN_BODY_METERS :: 0.1
+
+// A model's extent along each axis in its file's units, as it stands: its
+// meshes', or its bones' at rest when it has none.
+model_extent :: proc(skeleton: Skeleton, meshes: []Mesh) -> [3]f32 {
+	low, high := [3]f32{max(f32), max(f32), max(f32)}, [3]f32{min(f32), min(f32), min(f32)}
+	for m in meshes {
+		for p in m.positions {
+			low = linalg.min(low, p)
+			high = linalg.max(high, p)
+		}
+	}
+	if low.x > high.x {
+		world := make([]Transform, len(skeleton.bones), context.temp_allocator)
+		model.rest_world(skeleton, world)
+		for w in world {
+			low = linalg.min(low, w.translation)
+			high = linalg.max(high, w.translation)
+		}
+	}
+	return low.x > high.x ? 0 : high - low
+}
+
+// A model's height in metres: its extent along its up axis.
+model_height :: proc(skeleton: Skeleton, meshes: []Mesh) -> f32 {
+	extent := model_extent(skeleton, meshes)
+	axis := 1
+	switch skeleton.up_axis {
+	case .Y:
+	case .Z:
+		axis = 2
+	case .X:
+		axis = 0
+	}
+	return extent[axis] * max(skeleton.unit_meters, 0)
+}
+
+// The unit (metres per unit) a body size units across is read in: the file's
+// own when it states one. Otherwise its convention (glTF's metres), or for a
+// file that has none (BVH) metres under 5 units and centimetres over, as
+// motion capture is written; then, when that makes the body wider or taller
+// than MAX_BODY_METERS or smaller than MIN_BODY_METERS, the power of ten
+// that brings it within them (a dog 6.9 "metres" long is read in decimetres).
+body_unit :: proc(skeleton: Skeleton, size: f32) -> f32 {
+	if skeleton.unit_stated && skeleton.unit_meters > 0 {
 		return skeleton.unit_meters
 	}
-	world := make([]Transform, len(skeleton.bones), context.temp_allocator)
-	model.rest_world(skeleton, world)
-	low, high := [3]f32{max(f32), max(f32), max(f32)}, [3]f32{min(f32), min(f32), min(f32)}
-	for w in world {
-		low = linalg.min(low, w.translation)
-		high = linalg.max(high, w.translation)
+	unit := f64(skeleton.unit_meters)
+	if unit <= 0 {
+		unit = size < 5 ? 1 : 0.01
 	}
-	extent := high - low
-	size := max(extent.x, extent.y, extent.z)
-	return size < 5 ? 1 : 0.01
+	if size <= 0 {
+		return f32(unit)
+	}
+	for _ in 0 ..< 8 {
+		meters := f64(size) * unit
+		if meters > MAX_BODY_METERS {
+			unit /= 10
+		} else if meters < MIN_BODY_METERS {
+			unit *= 10
+		} else {
+			break
+		}
+	}
+	return f32(unit)
+}
+
+// A unit's name for notes: metres, centimetres, or so many metres.
+unit_name :: proc(unit_meters: f32, allocator := context.allocator) -> string {
+	switch unit_meters {
+	case 1:
+		return "metres"
+	case 0.1:
+		return "decimetres"
+	case 0.01:
+		return "centimetres"
+	case 0.001:
+		return "millimetres"
+	case 0.0254:
+		return "inches"
+	}
+	return fmt.aprintf("units of %g m", unit_meters, allocator = allocator)
 }
 
 // The name a clip goes by: its take's name, or the file's when the take's is

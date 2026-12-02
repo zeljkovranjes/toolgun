@@ -204,7 +204,10 @@ load :: proc(s: ^Loaded, data: []byte) -> (error: string) {
 	}
 
 	up_axis := model.Up_Axis.Y
-	unit_scale: f64 = 1
+	// Centimetres per unit: UnitScaleFactor, what the file's numbers are in;
+	// OriginalUnitScaleFactor when only the authoring tool's is written; FBX's
+	// default, centimetres, when neither is (then not stated: files break it).
+	unit_scale, original_scale: f64
 	time_mode: i64 = 0
 	custom_fps: f64 = -1
 	if settings, ok := child(root, "GlobalSettings"); ok {
@@ -220,6 +223,8 @@ load :: proc(s: ^Loaded, data: []byte) -> (error: string) {
 					}
 				case "UnitScaleFactor":
 					unit_scale = prop_f64(p, 4)
+				case "OriginalUnitScaleFactor":
+					original_scale = prop_f64(p, 4)
 				case "TimeMode":
 					time_mode = prop_int(p, 4)
 				case "CustomFrameRate":
@@ -244,7 +249,11 @@ load :: proc(s: ^Loaded, data: []byte) -> (error: string) {
 	if len(s.bones) == 0 {
 		return "FBX: the file has no skeleton"
 	}
-	build_skeleton(s, up_axis, f32(unit_scale * 0.01))
+	stated := unit_scale > 0 || original_scale > 0
+	if unit_scale <= 0 {
+		unit_scale = original_scale > 0 ? original_scale : 1
+	}
+	build_skeleton(s, up_axis, f32(unit_scale * 0.01), stated)
 	return ""
 }
 
@@ -508,7 +517,7 @@ nearest_bone :: proc(s: ^Loaded, index: int) -> int {
 }
 
 @(private)
-build_skeleton :: proc(s: ^Loaded, up_axis: model.Up_Axis, unit_meters: f32) {
+build_skeleton :: proc(s: ^Loaded, up_axis: model.Up_Axis, unit_meters: f32, unit_stated: bool) {
 	n := len(s.bones)
 	s.bone_world = make([]matrix[4, 4]f32, n)
 	for m, b in s.bones {
@@ -539,6 +548,7 @@ build_skeleton :: proc(s: ^Loaded, up_axis: model.Up_Axis, unit_meters: f32) {
 		bones       = bones,
 		up_axis     = up_axis,
 		unit_meters = unit_meters,
+		unit_stated = unit_stated,
 	}
 }
 

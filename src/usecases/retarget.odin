@@ -86,8 +86,9 @@ Retarget_Target :: struct {
 // Reads a rig or clip file: FBX, glTF/GLB, BVH, DMX, MDL, MMD, RenderWare,
 // EA ANT or an s&box VMDL with the meshes, prefabs, AnimGraph2 graphs and
 // textures it uses. engine_path adds the install's content (models/citizen/...)
-// for a VMDL outside it.
-retarget_open :: proc(s: Services, path: string, allocator := context.allocator, engine_path := "") -> (source: Retarget_Source, error: string) {
+// for a VMDL outside it. images false leaves the textures undecoded (images
+// nil, material reports empty), for work that needs only the skeleton and clips.
+retarget_open :: proc(s: Services, path: string, allocator := context.allocator, engine_path := "", images := true) -> (source: Retarget_Source, error: string) {
 	context.allocator = allocator
 	data, ok := s.files.read_file(path, allocator)
 	if !ok {
@@ -95,7 +96,6 @@ retarget_open :: proc(s: Services, path: string, allocator := context.allocator,
 	}
 	source.path = path
 	notes := make([dynamic]string)
-	defer source.notes = notes[:]
 	scene: model.Scene
 	switch format_of(path, data) {
 	case ".fbx":
@@ -110,7 +110,10 @@ retarget_open :: proc(s: Services, path: string, allocator := context.allocator,
 		scene, error = bvh.read(string(data))
 	case ".vmdl":
 		source.kind = .VMDL
-		error = open_vmdl(s, &source, string(data), engine_path, &notes)
+		error = open_vmdl(s, &source, string(data), engine_path, images, &notes)
+		// Set before returning: a deferred assignment to a named result is
+		// not what the caller gets.
+		source.notes = notes[:]
 		return
 	case ".mdl":
 		source.kind = .MDL
@@ -137,12 +140,30 @@ retarget_open :: proc(s: Services, path: string, allocator := context.allocator,
 	if error != "" {
 		return {}, error
 	}
+	// A unit the file does not state (BVH), or one its format assumes and
+	// files break (glTF's metres, FBX's centimetres): the body's size decides,
+	// and a note says so. Other files without one (DMX) keep 0, for the
+	// retargeter to match bodies by size.
+	if !scene.skeleton.unit_stated && len(scene.skeleton.bones) > 0 && (scene.skeleton.unit_meters > 0 || source.kind == .BVH) {
+		extent := domain.model_extent(scene.skeleton, scene.meshes)
+		size := max(extent.x, extent.y, extent.z)
+		unit := domain.body_unit(scene.skeleton, size)
+		switch {
+		case scene.skeleton.unit_meters <= 0:
+			append(&notes, fmt.aprintf("%s does not say its units: taken as %s, %.2f m across", filepath.base(path), domain.unit_name(unit, context.temp_allocator), size * unit))
+		case unit != scene.skeleton.unit_meters:
+			append(&notes, fmt.aprintf("%s would be %.2f m across in %s: taken as %s, %.2f m", filepath.base(path), size * scene.skeleton.unit_meters, domain.unit_name(scene.skeleton.unit_meters, context.temp_allocator), domain.unit_name(unit, context.temp_allocator), size * unit))
+		}
+		scene.skeleton.unit_meters = unit
+	}
 	source.skeleton = scene.skeleton
 	source.clips = scene.clips
 	source.meshes = scene.meshes
 	source.materials = scene.materials
 	source.textures = scene.textures
-	source.images, source.material_reports = load_textures(s, scene.textures, source.materials, nil, {filepath.dir(path)}, &notes)
+	if images {
+		source.images, source.material_reports = load_textures(s, scene.textures, source.materials, nil, {filepath.dir(path)}, &notes)
+	}
 	source.clip_sources = make([]Clip_Source, len(scene.clips))
 	for &c, i in source.clip_sources {
 		c = {
@@ -162,6 +183,7 @@ retarget_open :: proc(s: Services, path: string, allocator := context.allocator,
 			}
 		}
 	}
+	source.notes = notes[:]
 	return source, ""
 }
 
@@ -665,7 +687,7 @@ merge_bones :: proc(b: ^Skeleton_Builder, skeleton: model.Skeleton, scale: f32, 
 }
 
 @(private)
-open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: string, notes: ^[dynamic]string) -> (error: string) {
+open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: string, images: bool, notes: ^[dynamic]string) -> (error: string) {
 	source.roots = content_roots(s, source.path, engine_path)
 	content := Content{s, source.roots}
 	doc: vmdl.Model
@@ -789,7 +811,9 @@ open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: stri
 	source.meshes = meshes[:]
 	source.materials = materials[:]
 	source.textures = textures[:]
-	source.images, source.material_reports = load_textures(s, textures[:], source.materials, reports[:], texture_folders[:], notes)
+	if images {
+		source.images, source.material_reports = load_textures(s, textures[:], source.materials, reports[:], texture_folders[:], notes)
+	}
 
 	// Clips: the model's own animations, then those its AnimGraph2 graphs play.
 	clips := make([dynamic]Clip_Info)
@@ -861,7 +885,7 @@ open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: stri
 			fallback = clip_sources[0].file
 		}
 		if fallback != "" {
-			base, base_error := retarget_open(s, fallback, context.allocator, engine_path)
+			base, base_error := retarget_open(s, fallback, context.allocator, engine_path, images)
 			if base_error == "" {
 				merge_bones(&builder, base.skeleton, strings.has_suffix(fallback, ".vmdl") ? 1 : doc.scale, model.TRANSFORM_IDENTITY)
 				up_axis = base.skeleton.up_axis

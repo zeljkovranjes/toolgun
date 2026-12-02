@@ -39,6 +39,10 @@ Skeleton :: struct {
 	// How long one unit is in metres: 0.01 for centimetres, 0.0254 for s&box's
 	// inches; 0 when the file does not say.
 	unit_meters: f32,
+	// The file states unit_meters itself (an FBX's GlobalSettings) or its
+	// format fixes it (MDL inches, MMD); false when it is a convention files
+	// break (glTF's metres) or a guess.
+	unit_stated: bool,
 }
 
 // An image decoded to RGBA8, rows top-down.
