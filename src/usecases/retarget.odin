@@ -41,6 +41,9 @@ Retarget_Source :: struct {
 	roots:        []string,
 	// What could not be read (a prefab, a mesh file, a texture), for review.
 	notes:        []string,
+	// The skeleton posed in its first clip's first frame when its rest does not
+	// stand (bones nil otherwise): what its body profile is read from.
+	standing:     domain.Skeleton,
 }
 
 // Where a clip's keys are: a take of a file, or an AnimGraph2 .anim naming one.
@@ -115,6 +118,16 @@ retarget_open :: proc(s: Services, path: string, allocator := context.allocator,
 			start = -1,
 			end   = -1,
 			scale = 1,
+		}
+	}
+	// A rest that does not stand (LaFAN1's lies along one line) gives no body
+	// to profile; the file's first frame does.
+	if len(source.clips) > 0 {
+		guess, _ := domain.detect_mapping(source.skeleton, nil)
+		if !domain.rest_stands(source.skeleton, guess) {
+			if clip, clip_error := retarget_load_clip(s, source, 0, context.temp_allocator); clip_error == "" {
+				source.standing = domain.posed_skeleton(source.skeleton, clip, 0)
+			}
 		}
 	}
 	return source, ""
@@ -833,7 +846,10 @@ retarget_apply_preset :: proc(skeleton: domain.Skeleton, preset: domain.Preset) 
 	return mapping
 }
 
-retarget_profile :: proc(skeleton: domain.Skeleton, mapping: domain.Bone_Mapping, allocator := context.allocator) -> domain.Body_Profile {
+// The body profile, read off the source's standing pose: its rest, or its
+// first clip's first frame when the rest does not stand.
+retarget_profile :: proc(source: Retarget_Source, mapping: domain.Bone_Mapping, allocator := context.allocator) -> domain.Body_Profile {
+	skeleton := source.standing.bones != nil ? source.standing : source.skeleton
 	return domain.build_profile(skeleton, mapping, allocator)
 }
 

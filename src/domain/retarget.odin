@@ -216,6 +216,8 @@ Rig_Kind :: enum u8 {
 	Other,
 	Humanoid,
 	Quadruped,
+	// More than four legs, in pairs along the trunk (a spider, a centipede).
+	Multiped,
 }
 
 Limb_Role :: enum u8 {
@@ -257,7 +259,8 @@ Chain :: struct {
 Limb :: struct {
 	role:         Limb_Role,
 	// Where the limb sits, the same on every rig with this body plan: left,
-	// right, front-left, back-right, mid-left, tail, ...
+	// right, front-left, back-right, tail; with three or more pairs,
+	// leg-1-left, leg-1-right, ... front to back, and middle for an unpaired one.
 	slot:         string,
 	chain:        Chain,
 	// The bone that touches the ground; -1 for a limb that is not a leg.

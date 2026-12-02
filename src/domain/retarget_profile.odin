@@ -92,6 +92,7 @@ build_profile :: proc(skeleton: Skeleton, mapping: Bone_Mapping, allocator := co
 		}
 	}
 	find_wings(rig, limbs[:], upright)
+	find_folded_legs(rig, limbs[:], upright)
 	name_slots(rig, limbs[:])
 	for &limb in limbs {
 		radius: f32 = 0.02
@@ -134,6 +135,53 @@ standing_up :: proc(skeleton: Skeleton, mapping: Bone_Mapping) -> [3]f32 {
 		}
 	}
 	return v
+}
+
+// Whether a rig's rest pose stands: its feet in the lower part of the body
+// along its up axis (IK targets on the ground may sit lower) and well below
+// its hips. A rest that lies down or folds (LaFAN1's BVH: every bone along
+// one line, feet above the arms) shows no body; a clip's first frame does.
+// True when the mapping has no feet to tell by.
+rest_stands :: proc(skeleton: Skeleton, mapping: Bone_Mapping) -> bool {
+	hips, left, right := mapping.bones[.Hips], mapping.bones[.Foot_L], mapping.bones[.Foot_R]
+	if hips < 0 || (left < 0 && right < 0) || len(skeleton.bones) == 0 {
+		return true
+	}
+	up := standing_up(skeleton, mapping)
+	if up == {} {
+		up = up_vector(skeleton.up_axis)
+	}
+	world := make([]Transform, len(skeleton.bones), context.temp_allocator)
+	model.rest_world(skeleton, world)
+	low, high := max(f32), min(f32)
+	for w in world {
+		h := linalg.dot(w.translation, up)
+		low, high = min(low, h), max(high, h)
+	}
+	feet := max(f32)
+	for foot in ([2]int{left, right}) {
+		if foot >= 0 {
+			feet = min(feet, linalg.dot(world[foot].translation, up))
+		}
+	}
+	height := max(high - low, 1e-6)
+	return feet - low < 0.35 * height && linalg.dot(world[hips].translation, up) - feet > 0.3 * height
+}
+
+// A skeleton whose rest is a clip's frame: what a profile reads when the rest
+// does not stand. The clip is on the skeleton's bones.
+posed_skeleton :: proc(skeleton: Skeleton, clip: Clip, frame: int, allocator := context.allocator) -> Skeleton {
+	if clip.bone_count != len(skeleton.bones) || frame < 0 || frame >= clip.frames {
+		return skeleton
+	}
+	posed := skeleton
+	posed.bones = make([]Bone, len(skeleton.bones), allocator)
+	at := frame * clip.bone_count
+	for b, i in skeleton.bones {
+		posed.bones[i] = b
+		posed.bones[i].rest = {clip.translations[at + i], clip.rotations[at + i], clip.scales[at + i]}
+	}
+	return posed
 }
 
 // The bones from an ancestor down to a bone, both included.
@@ -187,8 +235,8 @@ limb_role :: proc(rig: Rig, from, at, trunk_length: int, chain: []int, upright: 
 		return .Leg
 	}
 	if central {
-		// Behind the hips and hanging back: a tail.
-		if at == 0 && linalg.dot(rig.position[tip] - rig.position[from], rig.forward) < 0 {
+		// Behind the hips and not running forward again: a tail.
+		if at == 0 && linalg.dot(rig.position[tip] - rig.position[from], rig.forward) < 0 && linalg.dot(rig.position[tip] - rig.position[chain[0]], rig.forward) < 0.1 * rig.height {
 			return .Tail
 		}
 		return .Other
@@ -258,6 +306,57 @@ find_wings :: proc(rig: Rig, limbs: []Limb, upright: bool) {
 	}
 }
 
+// Hind legs folded at rest: on a body that does not stand, with one pair of
+// legs, a mirrored pair of side limbs about as long, hanging down from the
+// other end of the trunk, are legs too (a rat on its haunches, its feet left
+// to IK targets on the ground).
+@(private)
+find_folded_legs :: proc(rig: Rig, limbs: []Limb, upright: bool) {
+	if upright {
+		return
+	}
+	legs := make([dynamic]int, context.temp_allocator)
+	others := make([dynamic]int, context.temp_allocator)
+	for limb, i in limbs {
+		#partial switch limb.role {
+		case .Leg:
+			append(&legs, i)
+		case .Arm, .Other:
+			if !is_central(rig, limb.chain.bones[0]) {
+				append(&others, i)
+			}
+		}
+	}
+	if len(legs) != 2 || len(others) != 2 {
+		return
+	}
+	tip :: proc(limb: Limb) -> int {
+		return limb.chain.bones[len(limb.chain.bones) - 1]
+	}
+	a, b := limbs[others[0]], limbs[others[1]]
+	side_a, side_b := side_of(rig, tip(a)), side_of(rig, tip(b))
+	if side_a == .None || side_b == .None || side_a == side_b {
+		return
+	}
+	leg_length := min(chain_length(rig, limbs[legs[0]].chain.bones), chain_length(rig, limbs[legs[1]].chain.bones))
+	for limb in ([2]Limb{a, b}) {
+		length := chain_length(rig, limb.chain.bones)
+		if length < 0.5 * leg_length || length > 2 * leg_length || height_of(rig, tip(limb)) >= height_of(rig, limb.chain.bones[0]) {
+			return
+		}
+	}
+	legs_at := 0.5 * (forward_of(rig, limbs[legs[0]]) + forward_of(rig, limbs[legs[1]]))
+	others_at := 0.5 * (forward_of(rig, a) + forward_of(rig, b))
+	if abs(legs_at - others_at) < 0.2 * rig.height {
+		return
+	}
+	for i in others {
+		limbs[i].role = .Leg
+		limbs[i].contact_bone = lowest_bone(rig, limbs[i].chain.bones)
+		limbs[i].contact = DEFAULT_CONTACT
+	}
+}
+
 @(private)
 chain_length :: proc(rig: Rig, bones: []int) -> (length: f32) {
 	for k in 1 ..< len(bones) {
@@ -287,71 +386,92 @@ lowest_bone :: proc(rig: Rig, chain: []int) -> int {
 	return best
 }
 
-// Slots: left, right or center; where a kind of limb has more than one on a
-// side (four legs), front, mid and back by how far forward each starts.
+// Slots, the same on every rig with the body plan. Each kind of limb is paired
+// across the body by mirror symmetry (each left one with the right one nearest
+// it along the trunk), the pairs ordered front to back: one pair is left and
+// right, two are front-left ... back-right, three or more leg-1-left,
+// leg-1-right, leg-2-left, ... Limbs on the middle line are the tail, center,
+// or for legs middle; numbered front to back when there are several.
 @(private)
 name_slots :: proc(rig: Rig, limbs: []Limb) {
+	Tier :: struct {
+		left, right: int,
+		at:          f32,
+	}
 	for role in Limb_Role {
-		sides: [Side][dynamic]int
+		lefts := make([dynamic]int, context.temp_allocator)
+		rights := make([dynamic]int, context.temp_allocator)
+		middles := make([dynamic]int, context.temp_allocator)
 		for limb, i in limbs {
 			if limb.role != role {
 				continue
 			}
 			bones := limb.chain.bones
 			side := side_of(rig, bones[len(bones) - 1])
-			if side == .None {
+			// A tail starting where the trunk does across it is the tail, wherever its end curls.
+			if parent := rig.skeleton.bones[bones[0]].parent; role == .Tail && parent >= 0 && abs(across(rig, bones[0]) - across(rig, parent)) < 0.06 * rig.height {
+				side = .None
+			} else if side == .None {
 				side = rig.names[bones[0]].side
 			}
-			if sides[side] == nil {
-				sides[side] = make([dynamic]int, context.temp_allocator)
+			switch side {
+			case .Left:
+				append(&lefts, i)
+			case .Right:
+				append(&rights, i)
+			case .None:
+				append(&middles, i)
 			}
-			append(&sides[side], i)
 		}
-		tiers := max(len(sides[.Left]), len(sides[.Right]))
-		for side in Side {
-			list := sides[side][:]
-			// Front first.
-			for a in 0 ..< len(list) {
-				for b in a + 1 ..< len(list) {
-					if forward_of(rig, limbs[list[b]]) > forward_of(rig, limbs[list[a]]) {
-						list[a], list[b] = list[b], list[a]
-					}
+		tiers := make([dynamic]Tier, context.temp_allocator)
+		paired := make([]bool, len(rights), context.temp_allocator)
+		for l in lefts {
+			at := forward_of(rig, limbs[l])
+			best, gap := -1, max(f32)
+			for r, k in rights {
+				if d := abs(forward_of(rig, limbs[r]) - at); !paired[k] && d < gap {
+					best, gap = k, d
 				}
 			}
-			for i, rank in list {
-				side_name := side == .Left ? "left" : side == .Right ? "right" : "center"
-				position := ""
-				if side != .None && tiers > 1 {
-					switch {
-					case rank == 0:
-						position = "front"
-					case rank == tiers - 1:
-						position = "back"
-					case tiers == 3:
-						position = "mid"
-					case:
-						position = fmt.aprintf("mid%d", rank)
-					}
+			if best < 0 {
+				append(&tiers, Tier{l, -1, at})
+				continue
+			}
+			paired[best] = true
+			append(&tiers, Tier{l, rights[best], 0.5 * (at + forward_of(rig, limbs[rights[best]]))})
+		}
+		for r, k in rights {
+			if !paired[k] {
+				append(&tiers, Tier{-1, r, forward_of(rig, limbs[r])})
+			}
+		}
+		slice.sort_by(tiers[:], proc(a, b: Tier) -> bool {return a.at > b.at})
+		for tier, rank in tiers {
+			for i, k in ([2]int{tier.left, tier.right}) {
+				if i < 0 {
+					continue
 				}
-				switch {
-				case side == .None && (role == .Tail || role == .Other):
-					limbs[i].slot = role == .Tail ? "tail" : "center"
-				case position != "":
-					limbs[i].slot = strings.concatenate({position, "-", side_name})
-				case:
+				side_name := k == 0 ? "left" : "right"
+				switch len(tiers) {
+				case 1:
 					limbs[i].slot = side_name
+				case 2:
+					limbs[i].slot = strings.concatenate({rank == 0 ? "front-" : "back-", side_name})
+				case:
+					limbs[i].slot = fmt.aprintf("%s-%d-%s", limb_role_name(role), rank + 1, side_name)
 				}
 			}
 		}
-	}
-	// Two limbs in one slot (two jaws, a split tail) get numbered.
-	for i in 0 ..< len(limbs) {
-		n := 1
-		for j in i + 1 ..< len(limbs) {
-			if limbs[j].role == limbs[i].role && limbs[j].slot == limbs[i].slot {
-				n += 1
-				limbs[j].slot = fmt.aprintf("%s-%d", limbs[j].slot, n)
+		for a in 0 ..< len(middles) {
+			for b in a + 1 ..< len(middles) {
+				if forward_of(rig, limbs[middles[b]]) > forward_of(rig, limbs[middles[a]]) {
+					middles[a], middles[b] = middles[b], middles[a]
+				}
 			}
+		}
+		base := role == .Tail ? "tail" : role == .Leg ? "middle" : "center"
+		for i, rank in middles {
+			limbs[i].slot = len(middles) > 1 ? fmt.aprintf("%s-%d", base, rank + 1) : base
 		}
 	}
 }
@@ -378,6 +498,8 @@ rig_kind :: proc(rig: Rig, profile: Body_Profile) -> Rig_Kind {
 		return .Humanoid
 	case legs == 4 && !upright:
 		return .Quadruped
+	case legs > 4 && !upright:
+		return .Multiped
 	}
 	return .Other
 }
@@ -455,6 +577,18 @@ compatibility :: proc(source, target: Body_Profile, source_mapping, target_mappi
 		result.reasons, result.affected = reasons[:], affected[:]
 		return
 	}
+	// Legs carry the body: a different number of them is a different plan.
+	if source_legs, target_legs := leg_count(source), leg_count(target); source_legs != target_legs {
+		result.verdict = .Incompatible
+		append(&reasons, fmt.aprintf("The source has %d legs and the target %d: their legs do not correspond one to one. Patch matching (step 6) will retarget between different leg layouts.", source_legs, target_legs))
+		for limb in source.limbs {
+			if limb.role == .Leg {
+				append(&affected, limb_name(limb))
+			}
+		}
+		result.reasons, result.affected = reasons[:], affected[:]
+		return
+	}
 	shared := 0
 	for limb in source.limbs {
 		if limb.role == .Other {
@@ -521,10 +655,20 @@ has_slot :: proc(profile: Body_Profile, limb: Limb) -> bool {
 	return false
 }
 
+leg_count :: proc(profile: Body_Profile) -> (legs: int) {
+	for limb in profile.limbs {
+		legs += limb.role == .Leg ? 1 : 0
+	}
+	return
+}
+
 // A limb in words: "left leg", "front-right leg", "tail".
 limb_name :: proc(limb: Limb, allocator := context.allocator) -> string {
 	role := limb_role_name(limb.role)
-	if limb.slot == role || limb.slot == "" {
+	if limb.slot == role || limb.slot == "" || strings.has_prefix(limb.slot, strings.concatenate({role, "-"}, context.temp_allocator)) {
+		if limb.slot != "" && limb.slot != role {
+			return strings.clone(limb.slot, allocator)
+		}
 		return fmt.aprintf("%s", role, allocator = allocator)
 	}
 	return fmt.aprintf("%s %s", limb.slot, role, allocator = allocator)
@@ -553,6 +697,8 @@ kind_name :: proc(kind: Rig_Kind) -> string {
 		return "a humanoid"
 	case .Quadruped:
 		return "a quadruped"
+	case .Multiped:
+		return "a many-legged body"
 	case .Other:
 	}
 	return "another body plan"

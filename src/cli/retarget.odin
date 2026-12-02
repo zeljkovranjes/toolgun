@@ -32,7 +32,7 @@ retarget_map_command :: proc(s: usecases.Services, args: []string) -> int {
 	if map_error != "" {
 		return failure(map_error)
 	}
-	profile := usecases.retarget_profile(source.skeleton, mapping)
+	profile := usecases.retarget_profile(source, mapping)
 	mapped := time.tick_since(started) - opened
 
 	compatibility: Maybe(domain.Compatibility)
@@ -46,7 +46,7 @@ retarget_map_command :: proc(s: usecases.Services, args: []string) -> int {
 		}
 		target_mapping: domain.Bone_Mapping
 		target_mapping, target_preset = usecases.retarget_detect(s, target_source.skeleton, presets)
-		target_profile := usecases.retarget_profile(target_source.skeleton, target_mapping)
+		target_profile := usecases.retarget_profile(target_source, target_mapping)
 		compatibility = usecases.retarget_compatibility(profile, target_profile, mapping, target_mapping)
 	}
 

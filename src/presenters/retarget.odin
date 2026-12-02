@@ -54,6 +54,8 @@ rig_kind_name :: proc(kind: domain.Rig_Kind) -> string {
 		return "humanoid"
 	case .Quadruped:
 		return "quadruped"
+	case .Multiped:
+		return "multiped"
 	case .Other:
 	}
 	return "other"

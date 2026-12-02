@@ -928,7 +928,43 @@ structural_mapping :: proc(rig: Rig) -> (mapping: Bone_Mapping) {
 			}
 		}
 	}
+	settle_standing(&mapping, rig, trunk, len(spine))
 	return
+}
+
+// On a standing body the structure alone settles the core roles: a bone whose
+// name says nothing of its role, or names the part beside it (a torso joint as
+// the hips, the last neck joint as the head), is near sure. Roles the body has
+// no bone for are surely absent (sure, no bone): a spine of two bones has no
+// middle one, an arm hanging straight off the spine no clavicle.
+@(private)
+settle_standing :: proc(mapping: ^Bone_Mapping, rig: Rig, trunk: []int, spine_bones: int) {
+	if len(trunk) < 2 || !is_upright(rig, trunk) {
+		return
+	}
+	for role in Role.Hips ..= LAST_CORE_ROLE {
+		bone := mapping.bones[role]
+		if bone < 0 || mapping.confidence[role] >= 1 {
+			continue
+		}
+		kind := rig.names[bone].kind
+		expected := role_kind(role)
+		switch {
+		case kind == .None:
+			mapping.confidence[role] = 0.9
+		case (expected == .Hips && kind == .Spine) || (expected == .Head && kind == .Neck):
+			mapping.confidence[role] = 0.85
+		}
+	}
+	if spine_bones == 2 && mapping.bones[.Spine_2] < 0 {
+		mapping.confidence[.Spine_2] = 1
+	}
+	for pair in ([2][2]Role{{.Clavicle_L, .Upper_Arm_L}, {.Clavicle_R, .Upper_Arm_R}}) {
+		upper := mapping.bones[pair[1]]
+		if mapping.bones[pair[0]] < 0 && upper >= 0 && on_path(trunk, rig.skeleton.bones[upper].parent) {
+			mapping.confidence[pair[0]] = 1
+		}
+	}
 }
 
 @(private)

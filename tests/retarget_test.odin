@@ -169,7 +169,7 @@ quadrupeds_get_four_leg_slots :: proc(t: ^testing.T) {
 			continue
 		}
 		mapping, _ := usecases.retarget_detect(s, source.skeleton, nil)
-		profile := usecases.retarget_profile(source.skeleton, mapping)
+		profile := usecases.retarget_profile(source, mapping)
 		testing.expectf(t, profile.kind == .Quadruped, "%s is %v", file, profile.kind)
 		slots := make(map[string]bool)
 		for limb in profile.limbs {
@@ -238,5 +238,150 @@ citizen_dmx_clip_has_length_and_lands_on_the_body :: proc(t: ^testing.T) {
 		}
 		gap := linalg.length(world[b].translation - rest[b].translation)
 		testing.expectf(t, gap < 5, "%s is %.1f units from its rest in frame 0", name, gap)
+	}
+}
+
+// Legs of a many-legged body in its profile, by slot.
+@(private = "file")
+leg_slots :: proc(profile: domain.Body_Profile) -> map[string]bool {
+	slots := make(map[string]bool)
+	for limb in profile.limbs {
+		if limb.role == .Leg {
+			slots[limb.slot] = true
+		}
+	}
+	return slots
+}
+
+// A procedural crawler, Y up, head towards +Z: a trunk of n+1 segments, a
+// pair of legs reaching the ground off each of the first n, and one unpaired
+// leg straight down under the second. Bone names say nothing.
+@(private = "file")
+crawler :: proc(pairs: int) -> domain.Skeleton {
+	bones := make([dynamic]domain.Bone)
+	world := make([dynamic][3]f32)
+	add :: proc(bones: ^[dynamic]domain.Bone, world: ^[dynamic][3]f32, parent: int, at: [3]f32) -> int {
+		local := at
+		if parent >= 0 {
+			local -= world[parent]
+		}
+		append(bones, domain.Bone{name = fmt.aprintf("n%d", len(bones)), parent = parent, rest = {translation = local, rotation = 1, scale = {1, 1, 1}}})
+		append(world, at)
+		return len(bones) - 1
+	}
+	segment := -1
+	segments := make([dynamic]int)
+	for k in 0 ..= pairs {
+		segment = add(&bones, &world, segment, {0, 2, f32(k)})
+		append(&segments, segment)
+	}
+	add(&bones, &world, segment, {0, 2.5, f32(pairs) + 0.5})
+	for k in 0 ..< pairs {
+		for side in ([2]f32{1, -1}) {
+			hip := add(&bones, &world, segments[k], {side * 0.5, 2, f32(k)})
+			knee := add(&bones, &world, hip, {side * 1.5, 1.2, f32(k)})
+			add(&bones, &world, knee, {side * 2, 0, f32(k)})
+		}
+	}
+	middle := add(&bones, &world, segments[1], {0, 1.2, 1})
+	add(&bones, &world, middle, {0, 0, 1})
+	return {bones = bones[:], up_axis = .Y}
+}
+
+// Any number of legs: n pairs off a trunk and an odd one under it give n
+// numbered pairs front to back and a middle leg; the body is many-legged.
+@(test)
+any_number_of_legs_gets_numbered_pairs :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+
+	for pairs in 3 ..= 8 {
+		skeleton := crawler(pairs)
+		mapping, _ := domain.detect_mapping(skeleton, nil)
+		profile := domain.build_profile(skeleton, mapping)
+		testing.expectf(t, profile.kind == .Multiped, "%d pairs: %v", pairs, profile.kind)
+		slots := leg_slots(profile)
+		testing.expectf(t, len(slots) == 2 * pairs + 1, "%d pairs: %d leg slots", pairs, len(slots))
+		for k in 1 ..= pairs {
+			for side in ([]string{"left", "right"}) {
+				testing.expectf(t, slots[fmt.aprintf("leg-%d-%s", k, side)], "%d pairs: no leg-%d-%s", pairs, k, side)
+			}
+		}
+		testing.expectf(t, slots["middle"], "%d pairs: no middle leg", pairs)
+		// Front to back: the first pair is the one nearest the head (+Z).
+		for limb in profile.limbs {
+			if limb.slot == "leg-1-left" {
+				testing.expectf(t, skeleton_z(skeleton, limb.chain.bones[0]) == f32(pairs - 1), "%d pairs: leg-1 is not the front pair", pairs)
+			}
+		}
+	}
+}
+
+@(private = "file")
+skeleton_z :: proc(skeleton: domain.Skeleton, bone: int) -> f32 {
+	world := make([]domain.Transform, len(skeleton.bones))
+	model.rest_world(skeleton, world)
+	return world[bone].translation.z
+}
+
+// Quaternius's Spider: eight legs in four numbered pairs.
+@(test)
+spider_gets_eight_legs_in_four_pairs :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+
+	path := "/tmp/toolgun-fixtures/quaternius/Spider.glb"
+	if !os.exists(path) {
+		return
+	}
+	s := adapters.os_services()
+	source, error := usecases.retarget_open(s, path)
+	if !testing.expectf(t, error == "", "%s", error) {
+		return
+	}
+	mapping, _ := usecases.retarget_detect(s, source.skeleton, nil)
+	profile := usecases.retarget_profile(source, mapping)
+	testing.expect_value(t, profile.kind, domain.Rig_Kind.Multiped)
+	slots := leg_slots(profile)
+	testing.expect_value(t, len(slots), 8)
+	for k in 1 ..= 4 {
+		for side in ([]string{"left", "right"}) {
+			testing.expectf(t, slots[fmt.aprintf("leg-%d-%s", k, side)], "no leg-%d-%s", k, side)
+		}
+	}
+}
+
+// Khronos's CesiumMan and RiggedFigure (no names for the hands or head, no
+// clavicles, two spine bones): every core role is mapped surely by structure,
+// or surely absent.
+@(test)
+unnamed_humanoids_settle_every_core_role :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+
+	s := adapters.os_services()
+	for file in ([]string{"khronos/CesiumMan.glb", "khronos/RiggedFigure.glb"}) {
+		path := fmt.aprintf("/tmp/toolgun-fixtures/%s", file)
+		if !os.exists(path) {
+			continue
+		}
+		source, error := usecases.retarget_open(s, path)
+		if !testing.expectf(t, error == "", "%s: %s", file, error) {
+			continue
+		}
+		mapping, _ := usecases.retarget_detect(s, source.skeleton, nil)
+		for role in domain.Role.Hips ..= domain.LAST_CORE_ROLE {
+			testing.expectf(t, mapping.confidence[role] >= 0.8, "%s: %v at %.2f (bone %d)", file, role, mapping.confidence[role], mapping.bones[role])
+		}
+		for role in ([]domain.Role{.Hand_L, .Hand_R, .Head, .Foot_L, .Foot_R}) {
+			testing.expectf(t, mapping.bones[role] >= 0, "%s: no %v", file, role)
+		}
+		testing.expect_value(t, usecases.retarget_profile(source, mapping).kind, domain.Rig_Kind.Humanoid)
 	}
 }

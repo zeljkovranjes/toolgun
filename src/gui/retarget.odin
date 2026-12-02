@@ -337,7 +337,7 @@ rig_derive :: proc(rig: ^Retarget_Rig) {
 	virtual.arena_free_all(&rig.derived)
 	allocator := virtual.arena_allocator(&rig.derived)
 	start := time.tick_now()
-	rig.profile = usecases.retarget_profile(source.skeleton, rig.mapping, allocator)
+	rig.profile = usecases.retarget_profile(source^, rig.mapping, allocator)
 	rig.profile_ms = time.duration_milliseconds(time.tick_since(start))
 	rig.role_of = make([]int, len(source.skeleton.bones), allocator)
 	for &role in rig.role_of {
