@@ -33,7 +33,7 @@ internal static class Speedup
 	{
 		if ( name is null || !name.StartsWith( "Sandbox.", StringComparison.Ordinal ) )
 			return;
-		if ( name is not ("Sandbox.Engine" or "Sandbox.Tools" or "Sandbox.Compiling" or "Sandbox.Reflection" or "Sandbox.Filesystem") )
+		if ( name is not ("Sandbox.Engine" or "Sandbox.Tools" or "Sandbox.Compiling" or "Sandbox.Reflection" or "Sandbox.Filesystem" or "Sandbox.Mounting") )
 			return;
 		if ( !isEditor )
 			return;
@@ -73,6 +73,9 @@ internal static class Speedup
 				Install( "casing", () => Casing.Install( assembly ) );
 				Install( "exists", () => Exists.InstallFilesystem( assembly ) );
 				break;
+			case "Sandbox.Mounting":
+				Install( "mounts", () => Mounts.InstallMounting( assembly ) );
+				break;
 			case "Sandbox.Compiling":
 				Install( "refcache", () => RefCache.Install( assembly ) );
 				Install( "codecache", () => CodeCache.Install( assembly ) );
@@ -82,10 +85,12 @@ internal static class Speedup
 				Install( "stamps", () => Stamps.Install( assembly ) );
 				Install( "inventory", () => Inventory.Install( assembly ) );
 				Install( "exists", () => Exists.InstallEngine( assembly ) );
+				Install( "mounts", () => Mounts.InstallEngine( assembly ) );
 				break;
 			case "Sandbox.Tools":
 				Install( "timing", () => Timing.InstallTools( assembly ) );
 				Install( "trim", () => Trim.Install( assembly ) );
+				Mounts.Watch( assembly );
 				break;
 		}
 	}
