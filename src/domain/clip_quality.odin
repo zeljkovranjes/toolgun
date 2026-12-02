@@ -1,6 +1,7 @@
 package domain
 
 import "core:math/linalg"
+import "core:slice"
 
 import "../formats/model"
 
@@ -127,6 +128,44 @@ measure_quality :: proc(skeleton: Skeleton, profile: Body_Profile, hips: int, cl
 	}
 	found := detect_foot_contacts(skeleton, clip, profile, contact_options, standing, context.temp_allocator)
 	fps := clip.fps > 0 ? clip.fps : 30
+	// The ground under an in-place walk moves at the median speed of the
+	// planted points over their contacts, as step 2 pins them: the
+	// detection's estimate (the commonest speed of low toes, swing frames
+	// among them) is only good enough to find the contacts.
+	ground_velocity := found.ground
+	if ground_velocity != {} {
+		xs := make([dynamic]f32, context.temp_allocator)
+		ys := make([dynamic]f32, context.temp_allocator)
+		zs := make([dynamic]f32, context.temp_allocator)
+		for leg in found.legs {
+			for l in profile.limbs {
+				if l.slot != leg.slot || l.contact_bone < 0 {
+					continue
+				}
+				toe := l.contact_bone
+				bone := len(leg.ball) > 0 ? toe : skeleton.bones[toe].parent
+				if bone < 0 {
+					continue
+				}
+				for run in (len(leg.ball) > 0 ? leg.ball : leg.heel) {
+					for f in run.first ..< run.last {
+						v := positions[(f + 1) * n + bone] - positions[f * n + bone]
+						v = (v - up * linalg.dot(v, up)) * fps
+						append(&xs, v.x)
+						append(&ys, v.y)
+						append(&zs, v.z)
+					}
+				}
+			}
+		}
+		if len(xs) > 0 {
+			slice.sort(xs[:])
+			slice.sort(ys[:])
+			slice.sort(zs[:])
+			m := len(xs) / 2
+			ground_velocity = {xs[m], ys[m], zs[m]}
+		}
+	}
 	total: f32 = 0
 	for leg in found.legs {
 		limb := -1
@@ -159,8 +198,8 @@ measure_quality :: proc(skeleton: Skeleton, profile: Body_Profile, hips: int, cl
 				q.slide_worst = max(q.slide_worst, worst)
 			}
 		}
-		measure(&q, &total, positions, n, toe, leg.ball, found.ground, up, fps)
-		measure(&q, &total, positions, n, len(leg.ball) > 0 ? heel : toe, leg.heel, found.ground, up, fps)
+		measure(&q, &total, positions, n, toe, leg.ball, ground_velocity, up, fps)
+		measure(&q, &total, positions, n, len(leg.ball) > 0 ? heel : toe, leg.heel, ground_velocity, up, fps)
 	}
 	if q.contacts > 0 {
 		q.slide = total / f32(q.contacts)

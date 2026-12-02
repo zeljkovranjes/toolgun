@@ -16,7 +16,8 @@ import "core:math/linalg"
 // length, so neither side crosses to the other, while across it proportions
 // decide; a fixed set of far pairs asks only for the same direction. The target's limb joints move to meet them, bone
 // lengths kept by projection, and the chain bones turn to their new joints;
-// feet stay where step 2 put them. Corrections are smoothed over time.
+// legs stay as step 2 left them. Corrections are smoothed over time and
+// applied whole: what penetration they leave is step 5's to fix.
 
 Proxy_Options :: struct {
 	spheres:       bool,
@@ -40,14 +41,18 @@ Proxy_Options :: struct {
 	adjacent:      f32,
 	// Projection iterations per frame, and rounds over the clip (each starts
 	// from the last's result).
+	// How far along a limb (0..1 from where it joins the body) one sphere
+	// of a pair must be for the pair to count.
+	distal:        f32,
 	iterations:    int,
 	rounds:        int,
 	// Frames of the Gaussian smoothing the corrections get (0 for none).
 	smooth:        int,
 	// How freely each limb's second joint (the shoulder, the hip's child) moves.
 	root_mobility: f32,
-	// Each leg's foot (heel, contact bone, tip) stays: step 2 placed it.
-	pin_feet:      bool,
+	// Each leg stays as step 2 left it, knee and foot: turning a knee for
+	// a sensor or a term, frame by frame, makes it pop.
+	pin_legs:      bool,
 }
 
 DEFAULT_PROXIES :: Proxy_Options {
@@ -61,11 +66,12 @@ DEFAULT_PROXIES :: Proxy_Options {
 	far_angle     = 60,
 	far_pairs     = 2,
 	adjacent      = 0.25,
+	distal        = 0.6,
 	iterations    = 8,
 	rounds        = 1,
 	smooth        = 2,
 	root_mobility = 0.3,
-	pin_feet      = true,
+	pin_legs      = true,
 }
 
 // Gaps in metres (skeleton units when the target does not say).
@@ -98,7 +104,7 @@ Pair_Constraint :: struct {
 }
 
 // Step 3 on clip (local poses on the target, frames matching source_clip).
-retarget_proxies :: proc(setup: ^Contact_Setup, source_clip: Clip, clip: ^Clip, options: Proxy_Options, check: Check_Options) -> (report: Proxy_Report) {
+retarget_proxies :: proc(setup: ^Contact_Setup, source_clip: Clip, clip: ^Clip, options: Proxy_Options) -> (report: Proxy_Report) {
 	target, source := &setup.target, &setup.source
 	s := &setup.solver
 	joints := len(s.positions)
@@ -149,10 +155,10 @@ retarget_proxies :: proc(setup: ^Contact_Setup, source_clip: Clip, clip: ^Clip, 
 			body_pose_frame(source^, source_clip, min(f, source_clip.frames - 1), sp)
 			body_pose_frame(target^, clip^, f, tp)
 			joint_solver_load(s, target^, tp.world, options.root_mobility)
-			if options.pin_feet {
+			if options.pin_legs {
 				for chain, p in target.parts {
-					if k := contact_index(chain); k >= 0 && chain.role == .Leg {
-						joint_solver_pin(s, p, k - 1)
+					if chain.role == .Leg {
+						joint_solver_pin(s, p, 1)
 					}
 				}
 			}
@@ -211,7 +217,7 @@ retarget_proxies :: proc(setup: ^Contact_Setup, source_clip: Clip, clip: ^Clip, 
 			}
 		}
 		smooth_corrections(deltas, clip.frames, joints, options.smooth, scratch)
-		report.max_correction = max(report.max_correction, solver_apply(setup, clip, deltas, options.root_mobility, check) * unit)
+		report.max_correction = max(report.max_correction, solver_apply(setup, clip, deltas, options.root_mobility) * unit)
 	}
 	report.near_pairs = f32(pair_count) / f32(clip.frames)
 	report.gap_error_before = error_count > 0 ? error_sum / error_count * unit : 0
@@ -255,7 +261,10 @@ sphere_constraints :: proc(setup: ^Contact_Setup, options: Proxy_Options, near: 
 		}
 		for tj in ti + 1 ..< len(target.spheres) {
 			b := target.spheres[tj]
-			if a.part == b.part || adjacent(a, b, options.adjacent) {
+			// Only pairs with a hand or forearm (or a foot or shin) in them:
+			// an upper arm brushing the chest pulled to its gap swings the
+			// whole arm, a frame at a time.
+			if a.part == b.part || adjacent(a, b, options.adjacent) || max(a.part > 0 ? a.along : 0, b.part > 0 ? b.along : 0) < options.distal {
 				continue
 			}
 			sj := source_sphere(setup, tj)
@@ -287,15 +296,6 @@ sphere_constraints :: proc(setup: ^Contact_Setup, options: Proxy_Options, near: 
 					// Only a contact pulls together; a pair merely near is
 					// kept from coming nearer than the source's.
 					apart = gap >= contact,
-				})
-			} else if current < radii {
-				append(out, Pair_Constraint {
-					a = solver_point(s^, target^, tw, a.bone, a.local),
-					b = solver_point(s^, target^, tw, b.bone, b.local),
-					distance = radii,
-					weight = options.sphere_weight,
-					sphere = true,
-					apart = true,
 				})
 			}
 		}

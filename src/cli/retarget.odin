@@ -534,6 +534,9 @@ print_converted :: proc(request: usecases.Convert_Request, source: string, resul
 	for c in result.converted {
 		fmt.printfln("retarget %s", presenters.converted_text(c))
 		fmt.printfln("         %s; passes %s", presenters.baseline_text(c.report.baseline), presenters.set_text(c.report.passes_run, presenters.RETARGET_PASS_NAMES))
+		if text := presenters.penetration_text(c.report); text != "" {
+			fmt.printfln("         %s", text)
+		}
 		if .Reach in c.report.passes_run {
 			fmt.printfln("         %s", presenters.reach_text(c.report.reach))
 		}

@@ -55,9 +55,6 @@ Contact_Setup :: struct {
 	saved:       []Transform,
 	positions:   [][3]f32,
 	hits:        [dynamic]Body_Hit,
-	// Each frame's penetration score (penetration_score) once known.
-	scores:      []f32,
-	scored:      []bool,
 }
 
 // Fits both bodies of a job (the target's surface lent to a source without a
@@ -87,8 +84,6 @@ contact_setup :: proc(job: ^Retarget_Job, options: Body_Options, allocator := co
 	setup.saved = make([]Transform, len(job.target.bones))
 	setup.positions = make([][3]f32, len(setup.solver.positions))
 	setup.hits = make([dynamic]Body_Hit, 0, 256)
-	setup.scores = make([]f32, job.source_clip.frames)
-	setup.scored = make([]bool, job.source_clip.frames)
 	return setup, true
 }
 
@@ -276,7 +271,27 @@ solver_rebuild :: proc(body: Contact_Body, positions: [][3]f32, s: Joint_Solver,
 			continue
 		}
 		first := s.first[p]
+		// A leg's foot keeps its turn in the world (it stays planted) and a
+		// limb's last bone its turn on its parent: swung to point at a moved
+		// tip a few centimetres off, a toe or hand would flip.
+		feet: [8]quaternion128
+		for k in 0 ..< min(len(chain.bones), len(feet)) {
+			feet[k] = world[chain.bones[k]].rotation
+		}
+		a := chain.attach_link
+		leg := chain.role == .Leg && len(chain.bones) >= a + 3 && a + 3 <= len(feet)
+		ankle: [3]f32
+		if leg {
+			ankle = world[chain.bones[a + 2]].translation
+		}
 		for b, k in chain.bones {
+			parent := bones[b].parent
+			if leg && k >= a + 2 {
+				break
+			}
+			if k + 1 == len(chain.bones) {
+				continue
+			}
 			current: [3]f32
 			if k + 1 < len(chain.bones) {
 				current = world[chain.bones[k + 1]].translation
@@ -291,11 +306,42 @@ solver_rebuild :: proc(body: Contact_Body, positions: [][3]f32, s: Joint_Solver,
 			}
 			swing := rotation_between(from, to)
 			world[b].rotation = linalg.normalize(swing * world[b].rotation)
-			parent := bones[b].parent
 			local[b].rotation = parent >= 0 ? linalg.normalize(conj(world[parent].rotation) * world[b].rotation) : world[b].rotation
 			// The bones down to the next chain bone follow.
-			for i in s.paths[s.path_start[first + k]:s.path_start[first + k + 1]] {
-				world[i] = model.transform_mul(world[bones[i].parent], local[i])
+			follow(s, bones, first + k, world, local)
+		}
+		if leg {
+			// The ankle back where it was (the knee where the swings left
+			// it), the foot turned as it was: steps 3 and 4 never move a
+			// foot step 2 planted.
+			hip, knee := chain.bones[a], chain.bones[a + 1]
+			h, kp := world[hip].translation, world[knee].translation
+			l1 := linalg.length(kp - h)
+			l2 := linalg.length(world[chain.bones[a + 2]].translation - kp)
+			to := ankle - h
+			reach := linalg.length(to)
+			if l1 > 1e-6 && l2 > 1e-6 && reach > 1e-6 {
+				along := to / reach
+				d := clamp(reach, abs(l1 - l2) + 1e-4 * (l1 + l2), (l1 + l2) * 0.9999)
+				bend := (kp - h) - along * linalg.dot(kp - h, along)
+				if linalg.length2(bend) > 1e-12 * l1 * l1 {
+					bend = linalg.normalize(bend)
+					x := (l1 * l1 - l2 * l2 + d * d) / (2 * d)
+					new_knee := h + along * x + bend * math.sqrt(max(l1 * l1 - x * x, 0))
+					turn_toward(bones, world, local, hip, kp - h, new_knee - h)
+					follow(s, bones, first + a, world, local)
+					follow(s, bones, first + a + 1, world, local)
+					c := world[knee].translation
+					turn_toward(bones, world, local, knee, world[chain.bones[a + 2]].translation - c, h + along * d - c)
+					follow(s, bones, first + a + 1, world, local)
+				}
+			}
+			for k in a + 2 ..< len(chain.bones) {
+				b := chain.bones[k]
+				parent := bones[b].parent
+				world[b].rotation = feet[k]
+				local[b].rotation = parent >= 0 ? linalg.normalize(conj(world[parent].rotation) * feet[k]) : feet[k]
+				follow(s, bones, first + k, world, local)
 			}
 		}
 		base := frame * clip.bone_count
@@ -305,6 +351,25 @@ solver_rebuild :: proc(body: Contact_Body, positions: [][3]f32, s: Joint_Solver,
 			}
 		}
 	}
+}
+
+// The bones from a chain link down to the next chain bone, posed again.
+@(private = "file")
+follow :: proc(s: Joint_Solver, bones: []model.Bone, link: int, world, local: []Transform) {
+	for i in s.paths[s.path_start[link]:s.path_start[link + 1]] {
+		world[i] = model.transform_mul(world[bones[i].parent], local[i])
+	}
+}
+
+// Turns a bone in model space so from points along to.
+@(private = "file")
+turn_toward :: proc(bones: []model.Bone, world, local: []Transform, b: int, from, to: [3]f32) {
+	if linalg.length2(from) < 1e-12 || linalg.length2(to) < 1e-12 {
+		return
+	}
+	world[b].rotation = linalg.normalize(rotation_between(from, to) * world[b].rotation)
+	parent := bones[b].parent
+	local[b].rotation = parent >= 0 ? linalg.normalize(conj(world[parent].rotation) * world[b].rotation) : world[b].rotation
 }
 
 // The shortest turn taking direction from onto direction to.
@@ -395,10 +460,11 @@ contact_index :: proc(chain: Body_Chain) -> int {
 }
 
 // Applies per-frame joint corrections (frame-major, the solver's joints) to
-// clip by turning the chain bones, doing no harm: a frame the full correction
-// leaves deeper in penetration than it was (by check) takes half, then a
-// quarter, then none. The largest correction applied, in skeleton units.
-solver_apply :: proc(setup: ^Contact_Setup, clip: ^Clip, deltas: [][3]f32, root_mobility: f32, check: Check_Options) -> (largest: f32) {
+// clip by turning the chain bones. Penetration they cause is step 5's to
+// fix: a guard that took a half or a quarter of a frame's correction where
+// the whole would add some made the limbs jump between frames. The largest
+// correction applied, in skeleton units.
+solver_apply :: proc(setup: ^Contact_Setup, clip: ^Clip, deltas: [][3]f32, root_mobility: f32) -> (largest: f32) {
 	target := &setup.target
 	s := &setup.solver
 	tp := &setup.target_pose
@@ -408,60 +474,22 @@ solver_apply :: proc(setup: ^Contact_Setup, clip: ^Clip, deltas: [][3]f32, root_
 	}
 	for f in 0 ..< clip.frames {
 		// Frames the solve left alone are not touched.
-		moves := false
+		moved: f32
 		for d in deltas[f * joints:][:joints] {
-			moves ||= linalg.length2(d) > 1e-12
+			moved = max(moved, linalg.length(d))
 		}
-		if !moves {
+		if moved <= 1e-6 {
 			continue
 		}
 		body_pose_frame(target^, clip^, f, tp)
-		before := setup.scored[f] ? setup.scores[f] : penetration_score(target^, tp, check, &setup.hits)
-		frame_local(target.skeleton, clip^, f, setup.saved)
-		for scale in ([3]f32{1, 0.5, 0.25}) {
-			joint_solver_load(s, target^, tp.world, root_mobility)
-			moved: f32
-			for j in 0 ..< joints {
-				d := deltas[f * joints + j] * scale
-				setup.positions[j] = s.start[j] + d
-				moved = max(moved, linalg.length(d))
-			}
-			if moved <= 0 {
-				break
-			}
-			copy(setup.local, setup.saved)
-			solver_rebuild(target^, setup.positions, s^, tp.world, setup.local, clip, f)
-			body_pose_frame(target^, clip^, f, tp)
-			if after := penetration_score(target^, tp, check, &setup.hits); after <= before + 1e-4 * target.height {
-				largest = max(largest, moved)
-				setup.scores[f], setup.scored[f] = after, true
-				break
-			}
-			restore_frame(clip, f, setup.saved)
-			body_pose_frame(target^, clip^, f, tp)
+		frame_local(target.skeleton, clip^, f, setup.local)
+		joint_solver_load(s, target^, tp.world, root_mobility)
+		for j in 0 ..< joints {
+			setup.positions[j] = s.start[j] + deltas[f * joints + j]
 		}
+		solver_rebuild(target^, setup.positions, s^, tp.world, setup.local, clip, f)
+		largest = max(largest, moved)
 	}
 	return
 }
 
-// The summed depth of a posed body's penetrations past the check's tolerance.
-penetration_score :: proc(body: Contact_Body, pose: ^Body_Pose, check: Check_Options, hits: ^[dynamic]Body_Hit) -> f32 {
-	body_penetrations(body, pose, check, hits)
-	return hits_score(body, check, hits[:])
-}
-
-hits_score :: proc(body: Contact_Body, check: Check_Options, hits: []Body_Hit) -> (score: f32) {
-	tolerance := check.tolerance * body.height
-	for h in hits {
-		score += h.inside == PART_GROUND ? h.depth : h.depth - tolerance
-	}
-	return
-}
-
-@(private = "file")
-restore_frame :: proc(clip: ^Clip, frame: int, local: []Transform) {
-	base := frame * clip.bone_count
-	for i in 0 ..< min(len(local), clip.bone_count) {
-		clip.rotations[base + i] = local[i].rotation
-	}
-}

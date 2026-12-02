@@ -58,7 +58,8 @@ Body_Options :: struct {
 	min_part_weight:   f32,
 	// Vertices this close to where a limb joins the body (an arm's shoulder
 	// joint past its clavicle, a leg's hip) are not tested against it: the
-	// shoulder and groin fold there.
+	// shoulder and groin fold there (a leg's 1.3 times as far: a thigh raised
+	// high folds into the belly).
 	attach_margin:     f32,
 	// Vertices sampled per limb, and for the trunk (head and torso), for the
 	// solves and the check.
@@ -100,6 +101,13 @@ Body_Segment :: struct {
 	sample_bound: f32,
 	// The largest radius of any cell.
 	largest:      f32,
+	// A limb's link before the joint where it leaves the body (an arm's
+	// clavicle): its flesh is the trunk's shoulder, so it and the trunk are
+	// never tested against each other.
+	girdle:       bool,
+	// For a leg's thigh, the trunk segment it hangs from (-1 otherwise): the
+	// two fold into each other at the groin, so they are not tested.
+	crease:       i32,
 }
 
 // A point carried by a bone, in its rest-local space.
@@ -130,8 +138,9 @@ Body_Chain :: struct {
 	// The slot (limbs) and role, to pair parts between rigs.
 	slot:     string,
 	role:     Limb_Role,
-	// Where the limb joins the body (rest, model space).
+	// Where the limb joins the body (rest, model space), and the link there.
 	attach:   [3]f32,
+	attach_link: int,
 	// The contact bone of a leg, -1 otherwise.
 	contact:  int,
 	rule:     Contact_Rule,
@@ -233,11 +242,11 @@ contact_body :: proc(skeleton: Skeleton, profile: Body_Profile, meshes: []Mesh, 
 		}
 		limb_root[limb.chain.bones[0]] = i32(len(parts))
 		// An arm with a clavicle joins the body at its shoulder joint.
-		attach := limb.chain.bones[0]
+		attach := 0
 		if limb.role == .Arm && len(limb.chain.bones) >= 4 {
-			attach = limb.chain.bones[1]
+			attach = 1
 		}
-		append(&parts, Body_Chain{bones = slice.clone(limb.chain.bones), slot = limb.slot, role = limb.role, contact = limb.contact_bone, rule = limb.contact, attach = body.rest[attach].translation})
+		append(&parts, Body_Chain{bones = slice.clone(limb.chain.bones), slot = limb.slot, role = limb.role, contact = limb.contact_bone, rule = limb.contact, attach = body.rest[limb.chain.bones[attach]].translation, attach_link = attach})
 	}
 	body.parts = parts[:]
 	for bone, i in skeleton.bones {
@@ -317,7 +326,7 @@ contact_body :: proc(skeleton: Skeleton, profile: Body_Profile, meshes: []Mesh, 
 	for &chain, p in body.parts {
 		chain.first_segment = len(segments)
 		for b, k in chain.bones {
-			seg := Body_Segment{bone = b, part = p, link = k}
+			seg := Body_Segment{bone = b, part = p, link = k, girdle = p > 0 && k < chain.attach_link}
 			if k + 1 < len(chain.bones) {
 				seg.axis = model.transform_point(body.rest_inverse[b], body.rest[chain.bones[k + 1]].translation)
 			}
@@ -330,6 +339,15 @@ contact_body :: proc(skeleton: Skeleton, profile: Body_Profile, meshes: []Mesh, 
 	for bone, i in skeleton.bones {
 		if body.bone_segment[i] < 0 && bone.parent >= 0 && body.bone_part[i] == body.bone_part[bone.parent] {
 			body.bone_segment[i] = body.bone_segment[bone.parent]
+		}
+	}
+	for &chain in body.parts {
+		for s in chain.first_segment ..< chain.first_segment + chain.segment_count {
+			segments[s].crease = -1
+		}
+		parent := skeleton.bones[chain.bones[0]].parent
+		if chain.role == .Leg && parent >= 0 && body.bone_part[parent] == 0 {
+			segments[chain.first_segment + chain.attach_link].crease = body.bone_segment[parent]
 		}
 	}
 	// A chain's last segment reaches as far as its vertices, along the bone.
@@ -801,16 +819,22 @@ body_mark_rest :: proc(body: ^Contact_Body, options: Body_Options) {
 			if depth, _ := part_distance(body^, pose, q, v, 0); depth < 0 {
 				mask |= 1 << u64(q)
 			}
-			// Near where a limb joins the trunk, the two fold into each other.
-			if part > 0 && q == 0 && linalg.length(v - body.parts[part].attach) < margin {
+			// Near where a limb joins the trunk, the two fold into each other;
+			// a thigh raised high folds into the belly further from the hip.
+			if part > 0 && q == 0 && linalg.length(v - body.parts[part].attach) < fold(body^, int(part), margin) {
 				mask |= 1
 			}
-			if part == 0 && q > 0 && linalg.length(v - body.parts[q].attach) < margin {
+			if part == 0 && q > 0 && linalg.length(v - body.parts[q].attach) < fold(body^, q, margin) {
 				mask |= 1 << u64(q)
 			}
 		}
 		body.sample_skip[k] = mask
 	}
+}
+
+@(private = "file")
+fold :: proc(body: Contact_Body, part: int, margin: f32) -> f32 {
+	return body.parts[part].role == .Leg ? margin * 1.3 : margin
 }
 
 // A body's pose at one frame: model-space transforms, their inverses, the
@@ -1032,11 +1056,14 @@ body_contacts :: proc(body: Contact_Body, pose: ^Body_Pose, within, below_ground
 			}
 		}
 		for chain, q in body.parts {
-			if q == part || (!limb_limb && part > 0 && q > 0) {
+			if q == part || (!limb_limb && part > 0 && q > 0) || (a.girdle && q == 0) {
 				continue
 			}
 			count := 0
 			for sb in chain.first_segment ..< chain.first_segment + chain.segment_count {
+				if (part == 0 && (body.segments[sb].girdle || body.segments[sb].crease == i32(sa))) || a.crease == i32(sb) {
+					continue
+				}
 				reach := ra + body.segments[sb].bound * pose.scales[sb] + max(within, 0)
 				if linalg.length2(ca - pose.centers[sb]) <= reach * reach && count < len(near) {
 					near[count] = sb
@@ -1088,9 +1115,7 @@ Penetration_Report :: struct {
 
 // Tests every frame of clip (local poses on body.skeleton) on the skinned
 // samples: limb against body, limb against limb, and the ground.
-// scores, when given (one per frame), gets each frame's summed depth past
-// the tolerance (penetration_score's).
-penetration_check :: proc(body: Contact_Body, clip: Clip, options: Check_Options, scores: []f32 = nil) -> (report: Penetration_Report) {
+penetration_check :: proc(body: Contact_Body, clip: Clip, options: Check_Options) -> (report: Penetration_Report) {
 	pose := body_pose_make(body, context.temp_allocator)
 	hits := make([dynamic]Body_Hit, 0, 256, context.temp_allocator)
 	unit := body.skeleton.unit_meters > 0 ? body.skeleton.unit_meters : 1
@@ -1100,9 +1125,6 @@ penetration_check :: proc(body: Contact_Body, clip: Clip, options: Check_Options
 	for f in 0 ..< clip.frames {
 		body_pose_frame(body, clip, f, &pose)
 		body_penetrations(body, &pose, options, &hits)
-		if f < len(scores) {
-			scores[f] = hits_score(body, options, hits[:])
-		}
 		if len(hits) == 0 {
 			continue
 		}

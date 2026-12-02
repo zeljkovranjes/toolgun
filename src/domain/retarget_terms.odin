@@ -39,7 +39,8 @@ Term_Options :: struct {
 	iterations:     int,
 	smooth:         int,
 	root_mobility:  f32,
-	pin_feet:       bool,
+	// Each leg stays as step 2 left it, knee and foot.
+	pin_legs:       bool,
 }
 
 DEFAULT_TERMS :: Term_Options {
@@ -59,7 +60,7 @@ DEFAULT_TERMS :: Term_Options {
 	iterations     = 10,
 	smooth         = 1,
 	root_mobility  = 0.3,
-	pin_feet       = true,
+	pin_legs       = true,
 }
 
 Term_Report :: struct {
@@ -93,7 +94,7 @@ Term :: struct {
 }
 
 // Step 4 on clip (local poses on the target, frames matching source_clip).
-retarget_terms :: proc(setup: ^Contact_Setup, source_clip: Clip, clip: ^Clip, options: Term_Options, check: Check_Options) -> (report: Term_Report) {
+retarget_terms :: proc(setup: ^Contact_Setup, source_clip: Clip, clip: ^Clip, options: Term_Options) -> (report: Term_Report) {
 	target, source := &setup.target, &setup.source
 	s := &setup.solver
 	joints := len(s.positions)
@@ -121,10 +122,10 @@ retarget_terms :: proc(setup: ^Contact_Setup, source_clip: Clip, clip: ^Clip, op
 		body_pose_frame(source^, source_clip, min(f, source_clip.frames - 1), sp)
 		body_pose_frame(target^, clip^, f, tp)
 		joint_solver_load(s, target^, tp.world, options.root_mobility)
-		if options.pin_feet {
+		if options.pin_legs {
 			for chain, p in target.parts {
-				if k := contact_index(chain); k >= 0 && chain.role == .Leg {
-					joint_solver_pin(s, p, k - 1)
+				if chain.role == .Leg {
+					joint_solver_pin(s, p, 1)
 				}
 			}
 		}
@@ -238,7 +239,7 @@ retarget_terms :: proc(setup: ^Contact_Setup, source_clip: Clip, clip: ^Clip, op
 		}
 	}
 	smooth_corrections(deltas, clip.frames, joints, options.smooth, scratch)
-	report.max_correction = solver_apply(setup, clip, deltas, options.root_mobility, check) * unit
+	report.max_correction = solver_apply(setup, clip, deltas, options.root_mobility) * unit
 	return
 }
 

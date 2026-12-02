@@ -1268,6 +1268,9 @@ output_result :: proc() {
 						label(fmt.tprintf("%s: %s referenced, %s copied.", filepath.base(item.source), presenters.plural(r.referenced, "clip", "clips"), presenters.plural(r.copied, "animation file", "animation files")), t.text_muted, SIZE_SMALL)
 						for c in r.converted {
 							label(fmt_tprint("Retargeted ", presenters.converted_text(c), "; ", presenters.proportion_trick_text(c.report.baseline.proportion_trick, c.report.baseline.natural)), t.text_muted, SIZE_SMALL)
+							if text := presenters.penetration_text(c.report); text != "" {
+								label(text, t.text_muted, SIZE_SMALL)
+							}
 						}
 					}
 				}

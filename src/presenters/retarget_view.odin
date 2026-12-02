@@ -342,6 +342,20 @@ converted_text :: proc(c: usecases.Converted_Clip) -> string {
 	return fmt.tprintf("%s: %d frames in %.2f ms (%.0f frames/s)", c.name, c.frames, c.seconds * 1000, rate)
 }
 
+// The penetration check before steps 3-5 and on the result: "check: 162 of
+// 180 frames penetrated, 0 now (worst 11.6 cm, now 0.0 cm)", or "" when the
+// check did not run.
+penetration_text :: proc(r: domain.Retarget_Report) -> string {
+	if .Final_Check not_in r.passes_run {
+		return ""
+	}
+	b, a := r.check_before, r.check
+	if b.frames == 0 {
+		return fmt.tprintf("check: %d of %d frames penetrate (worst %.1f cm)", a.penetrating, a.frames, a.worst_depth * 100)
+	}
+	return fmt.tprintf("check: %d of %d frames penetrated, %d now (worst %.1f cm, now %.1f cm)", b.penetrating, b.frames, a.penetrating, b.worst_depth * 100, a.worst_depth * 100)
+}
+
 // What patch matching did: "patch matching: 64 of 148 dimensions driven by
 // 10 bone pairs, 11-frame windows over 51 example frames, mean distance
 // 0.067", or why it did not run.

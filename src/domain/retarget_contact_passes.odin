@@ -15,12 +15,9 @@ contacts_pass :: proc(job: ^Retarget_Job, clip: ^Clip, report: ^Retarget_Report)
 		return
 	}
 	context.allocator = context.temp_allocator
-	report.check_before = penetration_check(setup.target, clip^, job.options.check, setup.scores)
-	for &k in setup.scored {
-		k = true
-	}
-	report.proxies = retarget_proxies(&setup, job.source_clip, clip, job.options.proxies, job.options.check)
-	report.terms = retarget_terms(&setup, job.source_clip, clip, job.options.terms, job.options.check)
+	report.check_before = penetration_check(setup.target, clip^, job.options.check)
+	report.proxies = retarget_proxies(&setup, job.source_clip, clip, job.options.proxies)
+	report.terms = retarget_terms(&setup, job.source_clip, clip, job.options.terms)
 }
 
 // Step 5.

@@ -190,8 +190,15 @@ leg_feet :: proc(skeleton: Skeleton, profile: Body_Profile, options: Foot_Contac
 		if limb.role == .Leg && limb.contact_bone >= 0 {
 			b := limb.contact_bone
 			ground = min(ground, linalg.dot(rest[b].translation, up))
+			// The bone carried on past its joint reaches the ground for a
+			// hoof or paw, whose last bone points down the leg; a toe's
+			// joint points forward along the foot, and carried on it would
+			// put the ground under the floor.
 			if tip, ok := tip_of(skeleton, rest, b); ok {
-				ground = min(ground, linalg.dot(model.transform_point(rest[b], tip), up))
+				along := rest[b].translation - rest[skeleton.bones[b].parent].translation
+				if -linalg.dot(along, up) >= math.cos(f32(math.PI / 4)) * linalg.length(along) {
+					ground = min(ground, linalg.dot(model.transform_point(rest[b], tip), up))
+				}
 			}
 		}
 	}
