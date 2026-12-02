@@ -31,14 +31,25 @@ Usage:
   toolgun retarget check FILE... [--engine DIR] [--summary]
   toolgun retarget presets
   toolgun retarget save-preset FILE NAME [--preset NAME]
+  toolgun retarget export FILE --to NEW.vmdl [--clips A,B] [--trim [CLIP:]A-B,...]
+                          [--cut [CLIP:]A-B,...] [--engine DIR] [--dry-run]
+  toolgun retarget append VMDL --clip FILE[:CLIP] [--as NAME] [--replace NAME]
+                          [--trim A-B | --cut A-B] [--engine DIR] [--dry-run]
 
 PATH is a .sbproj file or a folder in a project; the working directory when left out.
 The s&box install is the folder given with --engine, else the one chosen before,
 else FACEPUNCH_ENGINE, Steam's, a running one, or one found by a search.
-FILE is a rig or clip: FBX, glTF, GLB, BVH or an s&box VMDL. retarget map shows
+FILE is a rig or clip: FBX, glTF/GLB (and VRM), BVH, an s&box VMDL (with its .skel
+and .anim AnimGraph2 sources), Valve DMX, Source MDL, MMD (PMX, PMD, VMD, VPD),
+RenderWare (DFF, ANM, AN5) or EA ANT (CBA). retarget map shows
 which bone plays each humanoid role, the preset used and the body profile, and with
 --target whether the motion fits that model. retarget check lists each mesh part's
 material and textures, found or not, and whether skinning deforms it at rest.
+retarget export makes a new s&box model of a file's mesh, materials, textures,
+skeleton and clips (all, or those --clips names); --trim keeps frames A to B of a
+clip, --cut removes them. retarget append adds one clip to a model that exists:
+a taken name gets a numbered suffix, the model is backed up first and nothing in it
+changes unless --replace names the clip to swap. Both read the model back after.
 `
 
 main :: proc() {
@@ -68,7 +79,7 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return update_command(s, args[1:])
 	case "retarget":
 		if len(args) < 2 {
-			return usage_error("retarget needs a command: map, clips, presets or save-preset")
+			return usage_error("retarget needs a command: map, clips, check, export, append, presets or save-preset")
 		}
 		switch args[1] {
 		case "map":
@@ -77,6 +88,10 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 			return retarget_clips_command(s, args[2:])
 		case "check":
 			return retarget_check_command(s, args[2:])
+		case "export":
+			return retarget_export_command(s, args[2:])
+		case "append":
+			return retarget_append_command(s, args[2:])
 		case "presets":
 			return retarget_presets_command(s, args[2:])
 		case "save-preset":

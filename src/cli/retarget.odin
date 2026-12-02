@@ -3,6 +3,7 @@ package main
 import "core:fmt"
 import "core:mem/virtual"
 import "core:slice"
+import "core:strconv"
 import "core:strings"
 import "core:time"
 
@@ -227,4 +228,142 @@ short_path :: proc(path: string) -> string {
 		return path[i + 1:]
 	}
 	return path
+}
+
+// toolgun retarget export SRC --to NEW.vmdl [--clips A,B] [--trim [CLIP:]A-B,...]
+// [--cut [CLIP:]A-B,...] [--engine DIR] [--dry-run]: makes a new s&box model of
+// SRC's mesh, materials, textures, skeleton and clips, then reads it back.
+retarget_export_command :: proc(s: usecases.Services, args: []string) -> int {
+	parsed, error, ok := parse_arguments(args, {"to", "clips", "trim", "cut", "engine"}, 1, {"dry-run"})
+	if !ok {
+		return usage_error(error)
+	}
+	to, has_to := parsed.flags["to"]
+	if len(parsed.positional) == 0 || !has_to {
+		return usage_error("retarget export needs a source FILE and --to NEW.vmdl")
+	}
+	options: usecases.Export_Options
+	if clips, has := parsed.flags["clips"]; has {
+		options.clips = strings.split(clips, ",", context.temp_allocator)
+	}
+	trims, trim_error := parse_trims(parsed)
+	if trim_error != "" {
+		return usage_error(trim_error)
+	}
+	options.trims = trims
+	_, options.dry_run = parsed.flags["dry-run"]
+	engine := engine_for(s, parsed)
+	result, export_error := usecases.retarget_export(s, parsed.positional[0], to, options, engine)
+	if export_error != "" {
+		return failure(export_error)
+	}
+	return report_output(s, result, engine)
+}
+
+// toolgun retarget append VMDL --clip FILE[:CLIP] [--as NAME] [--replace NAME]
+// [--trim A-B | --cut A-B] [--engine DIR] [--dry-run]: adds one clip to a model,
+// backing it up first, then reads it back.
+retarget_append_command :: proc(s: usecases.Services, args: []string) -> int {
+	parsed, error, ok := parse_arguments(args, {"clip", "as", "replace", "trim", "cut", "engine"}, 1, {"dry-run"})
+	if !ok {
+		return usage_error(error)
+	}
+	clip, has_clip := parsed.flags["clip"]
+	if len(parsed.positional) == 0 || !has_clip {
+		return usage_error("retarget append needs a VMDL and --clip FILE[:CLIP]")
+	}
+	file, clip_name := split_clip(clip)
+	trims, trim_error := parse_trims(parsed)
+	if trim_error != "" {
+		return usage_error(trim_error)
+	}
+	ranges := make([]domain.Frame_Range, len(trims), context.temp_allocator)
+	for trim, i in trims {
+		if trim.clip != "" {
+			return usage_error("retarget append takes --trim A-B and --cut A-B for its one clip, without a clip name")
+		}
+		ranges[i] = trim.range
+	}
+	request := usecases.Append_Request {
+		file    = file,
+		clips   = {{clip = clip_name, as_name = parsed.flags["as"], trims = ranges}},
+		replace = parsed.flags["replace"],
+	}
+	_, request.dry_run = parsed.flags["dry-run"]
+	engine := engine_for(s, parsed)
+	result, append_error := usecases.retarget_append(s, parsed.positional[0], request, engine)
+	if append_error != "" {
+		return failure(append_error)
+	}
+	return report_output(s, result, engine)
+}
+
+// The files written (or, for a dry run, to be written), the clips, and what
+// reading the model back finds.
+@(private = "file")
+report_output :: proc(s: usecases.Services, result: usecases.Export_Result, engine: string) -> int {
+	fmt.printfln("%s %s", result.written ? "wrote" : "would write", result.vmdl)
+	fmt.print(presenters.format_table(presenters.output_rows(result), "  "))
+	for c in result.clips {
+		fmt.printfln("clip     %s", presenters.output_clip_text(c))
+	}
+	if result.graph_references > 0 {
+		fmt.printfln("graph    %d AnimGraph2 nodes play the replacement", result.graph_references)
+	}
+	for note in result.notes {
+		fmt.eprintfln("toolgun: %s", note)
+	}
+	if !result.written {
+		return EXIT_OK
+	}
+	names := make([]string, len(result.clips), context.temp_allocator)
+	for c, i in result.clips {
+		names[i] = c.name
+	}
+	check, check_error := usecases.retarget_check_output(s, result.vmdl, names, engine)
+	if check_error != "" {
+		return failure(fmt.tprintf("reading %s back: %s", result.vmdl, check_error))
+	}
+	fmt.printfln("read back: %s", presenters.check_text(check))
+	if !presenters.check_passed(check) {
+		return failure("the written model does not read back with every clip")
+	}
+	return EXIT_OK
+}
+
+// FILE:CLIP, the clip after the last colon unless that colon is a Windows
+// drive's or what follows it is a path.
+@(private = "file")
+split_clip :: proc(value: string) -> (file, clip: string) {
+	colon := strings.last_index_byte(value, ':')
+	if colon <= 1 || strings.contains_any(value[colon + 1:], `/\`) {
+		return value, ""
+	}
+	return value[:colon], value[colon + 1:]
+}
+
+// --trim and --cut lists: [CLIP:]FIRST-LAST, comma-separated.
+@(private = "file")
+parse_trims :: proc(parsed: Arguments) -> (trims: []usecases.Clip_Trim, error: string) {
+	list := make([dynamic]usecases.Clip_Trim, context.temp_allocator)
+	for flag in ([?]string{"trim", "cut"}) {
+		value, has := parsed.flags[flag]
+		if !has {
+			continue
+		}
+		for item in strings.split(value, ",", context.temp_allocator) {
+			clip, range := "", item
+			if colon := strings.last_index_byte(item, ':'); colon >= 0 {
+				clip, range = item[:colon], item[colon + 1:]
+			}
+			first_text, dash, last_text := strings.partition(range, "-")
+			first, first_ok := strconv.parse_int(strings.trim_space(first_text))
+			last, last_ok := strconv.parse_int(strings.trim_space(last_text))
+			if dash == "" || !first_ok || !last_ok || first < 0 || last < first {
+				return nil, fmt.tprintf("--%s takes [CLIP:]FIRST-LAST frames, as 10-40; not %s", flag, item)
+			}
+			append(&list, usecases.Clip_Trim{clip = clip, range = {first = first, last = last, cut = flag == "cut"}})
+		}
+	}
+	return list[:], ""
 }

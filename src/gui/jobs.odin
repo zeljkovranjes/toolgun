@@ -29,12 +29,15 @@ Job_Kind :: enum {
 	// Updates the targets given, one after another.
 	Update,
 	// The retargeter: opens a rig or clip file and detects its mapping; lists
-	// presets and the install's armatures; loads a clip; saves a preset.
+	// presets and the install's armatures; loads a clip; saves a preset;
+	// writes a new model of the source, or adds its clips to a model.
 	Retarget_Open,
 	Retarget_Presets,
 	Retarget_Targets,
 	Retarget_Clip,
 	Retarget_Save_Preset,
+	Retarget_Export,
+	Retarget_Append,
 }
 
 Job :: struct {
@@ -67,6 +70,10 @@ Job :: struct {
 	mapping:   domain.Bone_Mapping,
 	clip_index: int,
 	detect:    bool,
+	// An export's options, or the clips an append adds; the model written to
+	// is folder.
+	export_options: usecases.Export_Options,
+	append_request: usecases.Append_Request,
 
 	// Results.
 	ok:        bool,
@@ -88,6 +95,9 @@ Job :: struct {
 	// How long reading and mapping took, in milliseconds.
 	read_ms:   f64,
 	map_ms:    f64,
+	// What an export or append wrote, and what reading the model back found.
+	written:   usecases.Export_Result,
+	check:     usecases.Output_Check,
 
 	// An update: the target being updated, its progress, how each target ended
 	// (empty error when it went well), and the log, which the job appends to
@@ -260,7 +270,7 @@ job_run :: proc(job: ^Job) {
 		job.targets = usecases.update_targets(s, usecases.every_engine(s))
 	case .Update:
 		update_run(job)
-	case .Retarget_Open, .Retarget_Presets, .Retarget_Targets, .Retarget_Clip, .Retarget_Save_Preset:
+	case .Retarget_Open, .Retarget_Presets, .Retarget_Targets, .Retarget_Clip, .Retarget_Save_Preset, .Retarget_Export, .Retarget_Append:
 		retarget_job_run(job, s)
 	}
 }

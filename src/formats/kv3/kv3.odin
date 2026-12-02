@@ -1,6 +1,7 @@
 // KeyValues3 text, the format of s&box's model documents (.vmdl), their prefabs,
 // skeletons (.skel) and clips (.clip). Read only: files are changed by splicing
-// text into them, never by writing a parsed tree back.
+// text into them at the spans member_span and item_spans give, never by
+// writing a parsed tree back.
 package kv3
 
 import "core:strconv"
@@ -84,6 +85,68 @@ get_array :: proc(v: Value, key: string) -> Array {
 get_bool :: proc(v: Value, key: string) -> bool {
 	b, _ := get(v, key).(bool)
 	return b
+}
+
+// Where a member's value lies in the text it was parsed from: [start, end).
+member_span :: proc(text: string, member: Member) -> (start, end: int, ok: bool) {
+	r := Reader {
+		text = text,
+		at   = member.at,
+	}
+	if r.at < len(text) && text[r.at] == '"' {
+		if _, read := read_string(&r); !read {
+			return
+		}
+	} else {
+		read_word(&r)
+	}
+	skip(&r)
+	if r.at >= len(text) || text[r.at] != '=' {
+		return
+	}
+	r.at += 1
+	skip(&r)
+	start = r.at
+	read_value_in_temp(&r)
+	return start, r.at, r.error == ""
+}
+
+// The items of the array whose '[' is at start, each [start, end), and where
+// the array's ']' is.
+item_spans :: proc(text: string, start: int, allocator := context.allocator) -> (items: [][2]int, close: int, ok: bool) {
+	if start >= len(text) || text[start] != '[' {
+		return
+	}
+	r := Reader {
+		text = text,
+		at   = start + 1,
+	}
+	list := make([dynamic][2]int, allocator)
+	for {
+		skip(&r)
+		if r.at >= len(text) {
+			return
+		}
+		switch text[r.at] {
+		case ']':
+			return list[:], r.at, true
+		case ',':
+			r.at += 1
+			continue
+		}
+		from := r.at
+		read_value_in_temp(&r)
+		if r.error != "" {
+			return
+		}
+		append(&list, [2]int{from, r.at})
+	}
+}
+
+@(private)
+read_value_in_temp :: proc(r: ^Reader) {
+	context.allocator = context.temp_allocator
+	read_value(r)
 }
 
 @(private)

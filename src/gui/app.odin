@@ -279,17 +279,17 @@ dialog_open_folder :: proc(purpose: Dialog, start := "") {
 
 dialog_open_file :: proc(purpose: Dialog) {
 	@(static) project := [1]sdl.DialogFileFilter{{name = "s&box project", pattern = "sbproj"}}
-	// The formats the retargeter reads; MMD comes later.
+	// The formats the retargeter reads, sources and custom targets alike.
 	@(static) animation := [2]sdl.DialogFileFilter {
-		{name = "Rigs and animations", pattern = "fbx;glb;gltf;vrm;bvh;vmdl;skel;mdl;dmx;pmx;pmd;vmd;vpd;dff;anm;an5;cba"},
+		{name = "Rigs and animations (FBX, glTF/GLB/VRM, BVH, VMDL/.skel, DMX, MDL, MMD PMX/PMD/VMD/VPD, RenderWare DFF/ANM/AN5, EA ANT CBA)", pattern = "fbx;glb;gltf;vrm;bvh;vmdl;skel;mdl;dmx;pmx;pmd;vmd;vpd;dff;anm;an5;cba"},
 		{name = "All files", pattern = "*"},
 	}
 	@(static) model := [1]sdl.DialogFileFilter{{name = "s&box model", pattern = "vmdl"}}
 	filters: []sdl.DialogFileFilter
 	#partial switch purpose {
-	case .Retarget_Source:
+	case .Retarget_Source, .Retarget_Target:
 		filters = animation[:]
-	case .Retarget_Target, .Retarget_Output:
+	case .Retarget_Output:
 		filters = model[:]
 	case:
 		filters = project[:]

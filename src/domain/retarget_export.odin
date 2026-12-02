@@ -1,0 +1,221 @@
+package domain
+
+import "core:fmt"
+import "core:math"
+import "core:math/linalg"
+import "core:strings"
+
+import "../formats/model"
+
+// The rules of writing a model and its clips for s&box without retargeting:
+// clip names ModelDoc takes, names that never replace one already there,
+// trimming and cutting frames, bones without scale, and units.
+
+// A clip name as ModelDoc takes it ([A-Za-z0-9_]): runs of anything else
+// become one underscore, the ends lose theirs; "clip" when nothing is left
+// (a take named mixamo.com otherwise fails the compile).
+sanitize_clip_name :: proc(name: string, allocator := context.allocator) -> string {
+	b := strings.builder_make(0, len(name), context.temp_allocator)
+	underscore := false
+	for i in 0 ..< len(name) {
+		c := name[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' {
+			strings.write_byte(&b, c)
+			underscore = c == '_'
+		} else if !underscore {
+			strings.write_byte(&b, '_')
+			underscore = true
+		}
+	}
+	out := strings.trim(strings.to_string(b), "_")
+	return strings.clone(out != "" ? out : "clip", allocator)
+}
+
+// name, or with _2, _3 ... after it, whichever is not taken (ignoring case,
+// as names become file names too); renamed says it had to change.
+unique_name :: proc(name: string, taken: []string, allocator := context.allocator) -> (final: string, renamed: bool) {
+	is_taken :: proc(name: string, taken: []string) -> bool {
+		for t in taken {
+			if strings.equal_fold(t, name) {
+				return true
+			}
+		}
+		return false
+	}
+	if !is_taken(name, taken) {
+		return strings.clone(name, allocator), false
+	}
+	for n := 2; ; n += 1 {
+		candidate := fmt.tprintf("%s_%d", name, n)
+		if !is_taken(candidate, taken) {
+			return strings.clone(candidate, allocator), true
+		}
+	}
+}
+
+// Frames first to last (inclusive, from 0): kept, or cut out with the rest
+// joined.
+Frame_Range :: struct {
+	first, last: int,
+	cut:         bool,
+}
+
+// The clip with a range kept or cut; ok false when no frame would be left
+// or the range lies outside the clip.
+trim_clip :: proc(clip: Clip, range: Frame_Range, allocator := context.allocator) -> (out: Clip, ok: bool) {
+	first, last := max(range.first, 0), min(range.last, clip.frames - 1)
+	if first > last {
+		return {}, false
+	}
+	kept := range.cut ? clip.frames - (last - first + 1) : last - first + 1
+	if kept <= 0 {
+		return {}, false
+	}
+	n := clip.bone_count
+	out = clip
+	out.frames = kept
+	out.translations = make([][3]f32, kept * n, allocator)
+	out.rotations = make([]quaternion128, kept * n, allocator)
+	out.scales = make([][3]f32, kept * n, allocator)
+	at := 0
+	copy_frames :: proc(out: ^Clip, clip: Clip, from, count, at: int) {
+		n := clip.bone_count
+		copy(out.translations[at * n:], clip.translations[from * n:][:count * n])
+		copy(out.rotations[at * n:], clip.rotations[from * n:][:count * n])
+		copy(out.scales[at * n:], clip.scales[from * n:][:count * n])
+	}
+	if range.cut {
+		copy_frames(&out, clip, 0, first, 0)
+		at = first
+		copy_frames(&out, clip, last + 1, clip.frames - last - 1, at)
+	} else {
+		copy_frames(&out, clip, first, kept, 0)
+	}
+	return out, true
+}
+
+// Whether any bone's rest is scaled.
+skeleton_scaled :: proc(skeleton: Skeleton) -> bool {
+	for b in skeleton.bones {
+		if linalg.length(b.rest.scale - 1) > 1e-4 {
+			return true
+		}
+	}
+	return false
+}
+
+// The skeleton with its scales carried into where its bones are: the same
+// joints in model space, each with scale 1, as DMX joints and s&box bones
+// have no scale.
+rigid_skeleton :: proc(skeleton: Skeleton, allocator := context.allocator) -> Skeleton {
+	out := skeleton
+	out.bones = make([]Bone, len(skeleton.bones), allocator)
+	world := make([]Transform, len(skeleton.bones), context.temp_allocator)
+	model.rest_world(skeleton, world)
+	for b, i in skeleton.bones {
+		out.bones[i] = b
+		out.bones[i].rest = rigid_local(world, b.parent, world[i])
+	}
+	return out
+}
+
+// A clip of skeleton carried onto rigid_skeleton(skeleton) frame by frame.
+rigid_clip :: proc(skeleton: Skeleton, clip: Clip, allocator := context.allocator) -> Clip {
+	n := clip.bone_count
+	out := clip
+	out.translations = make([][3]f32, len(clip.translations), allocator)
+	out.rotations = make([]quaternion128, len(clip.rotations), allocator)
+	out.scales = make([][3]f32, len(clip.scales), allocator)
+	world := make([]Transform, n, context.temp_allocator)
+	for f in 0 ..< clip.frames {
+		for b, i in skeleton.bones[:n] {
+			o := f * n + i
+			local := Transform{clip.translations[o], clip.rotations[o], clip.scales[o]}
+			world[i] = b.parent >= 0 ? model.transform_mul(world[b.parent], local) : local
+		}
+		for b, i in skeleton.bones[:n] {
+			o := f * n + i
+			rigid := rigid_local(world, b.parent, world[i])
+			out.translations[o], out.rotations[o], out.scales[o] = rigid.translation, rigid.rotation, 1
+		}
+	}
+	return out
+}
+
+// world as a pose without scale under its parent's world pose without scale.
+@(private = "file")
+rigid_local :: proc(world: []Transform, parent: int, w: Transform) -> Transform {
+	if parent < 0 {
+		return {w.translation, w.rotation, 1}
+	}
+	p := world[parent]
+	inverse := linalg.quaternion_inverse(p.rotation)
+	return {model.rotate(inverse, w.translation - p.translation), linalg.normalize(inverse * w.rotation), 1}
+}
+
+// How many s&box units (inches) one unit of a file is.
+INCH_METERS :: 0.0254
+
+inch_scale :: proc(unit_meters: f32) -> f32 {
+	return unit_meters > 0 ? unit_meters / INCH_METERS : 1
+}
+
+// A file's unit when it does not say (BVH): metres for a body under 5 units
+// tall, else centimetres, as motion capture is written.
+guess_unit_meters :: proc(skeleton: Skeleton) -> f32 {
+	if skeleton.unit_meters > 0 {
+		return skeleton.unit_meters
+	}
+	world := make([]Transform, len(skeleton.bones), context.temp_allocator)
+	model.rest_world(skeleton, world)
+	low, high := [3]f32{max(f32), max(f32), max(f32)}, [3]f32{min(f32), min(f32), min(f32)}
+	for w in world {
+		low = linalg.min(low, w.translation)
+		high = linalg.max(high, w.translation)
+	}
+	extent := high - low
+	size := max(extent.x, extent.y, extent.z)
+	return size < 5 ? 1 : 0.01
+}
+
+// The name a clip goes by: its take's name, or the file's when the take's is
+// an exporter's placeholder (Mixamo's mixamo.com, Unreal Take, Take 001) and
+// the file holds that one clip.
+clip_name_for :: proc(take, file_stem: string, clips_in_file: int) -> string {
+	lower := strings.to_lower(strings.trim_space(take), context.temp_allocator)
+	placeholder := lower == "" || lower == "mixamo.com" || strings.has_prefix(lower, "unreal take") || strings.has_prefix(lower, "unreal_take") || strings.has_prefix(lower, "take 0") || lower == "take_001" || lower == "default take" || lower == "anim"
+	if placeholder && clips_in_file <= 1 && file_stem != "" {
+		return file_stem
+	}
+	return take
+}
+
+// Whether a clip ends in the pose it starts with, so it plays as a loop: every
+// bone's turn within LOOP_DEGREES and the root's place within LOOP_DISTANCE of
+// the body's size. Clips that travel do not loop in place.
+LOOP_DEGREES :: 4
+LOOP_DISTANCE :: 0.02
+
+clip_loops :: proc(skeleton: Skeleton, clip: Clip) -> bool {
+	if clip.frames < 3 {
+		return false
+	}
+	n := clip.bone_count
+	last := (clip.frames - 1) * n
+	size: f32 = 0
+	for b in skeleton.bones {
+		size += linalg.length(b.rest.translation)
+	}
+	limit := math.cos(f32(LOOP_DEGREES) * math.RAD_PER_DEG * 0.5)
+	for b, i in skeleton.bones[:min(n, len(skeleton.bones))] {
+		a, z := clip.rotations[i], clip.rotations[last + i]
+		dot := abs(real(a) * real(z) + imag(a) * imag(z) + jmag(a) * jmag(z) + kmag(a) * kmag(z))
+		if dot < limit {
+			return false
+		}
+		if b.parent < 0 && linalg.length(clip.translations[last + i] - clip.translations[i]) > LOOP_DISTANCE * max(size, 1e-6) {
+			return false
+		}
+	}
+	return true
+}

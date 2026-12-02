@@ -3,6 +3,7 @@ package main
 import "core:fmt"
 import "core:mem/virtual"
 import "core:path/filepath"
+import "core:strconv"
 import "core:strings"
 import "core:time"
 
@@ -78,6 +79,14 @@ Retarget_State :: struct {
 	// An existing VMDL clips are added to, and its clips.
 	output:       ^Job,
 	output_path:  string,
+	// The job writing a model (an export or an append), and the trims and
+	// cuts made to each of the source's clips (undone ones kept for redo),
+	// for the file they were made on, with the frame range being typed.
+	writing:      ^Job,
+	edits:        [dynamic]Clip_Edits,
+	edits_for:    ^Job,
+	trim_first:   Field,
+	trim_last:    Field,
 	compat_arena: virtual.Arena,
 	compat:       Maybe(domain.Compatibility),
 	// The role chosen in the mapping table (its bone shows in the preview,
@@ -96,6 +105,12 @@ Retarget_State :: struct {
 	camera:       Camera,
 	started:      bool,
 	last_tick:    u64,
+}
+
+// A clip's trims and cuts in the order made, and those undone.
+Clip_Edits :: struct {
+	done:   [dynamic]domain.Frame_Range,
+	undone: [dynamic]domain.Frame_Range,
 }
 
 // What the retargeter is opened with: its own window, at its own size.
@@ -139,7 +154,7 @@ retarget_busy :: proc() -> bool {
 		busy ||= rig.loading != nil && !job_done(rig.loading)
 		busy ||= rig.clip_job != nil && !job_done(rig.clip_job)
 	}
-	for job in ([?]^Job{s.presets, s.targets, s.output, s.saving}) {
+	for job in ([?]^Job{s.presets, s.targets, s.output, s.saving, s.writing}) {
 		busy ||= job != nil && !job_done(job)
 	}
 	return busy
@@ -180,15 +195,22 @@ retarget_dialog_answer :: proc(purpose: Dialog, path: string) {
 	case .Retarget_Target:
 		retarget_open_target(path)
 	case .Retarget_Output:
-		job_drop(&s.output)
-		s.output_path = path
-		job := job_new(.Retarget_Open)
-		job.path = job_text(job, path)
-		retarget_job_engine(job)
-		s.output = job_go(job)
+		retarget_output_open(path)
 	case .Retarget_Output_Folder:
 		field_set(&s.output_folder, path)
 	}
+}
+
+// Reads the VMDL clips are added to, for its clips.
+@(private = "file")
+retarget_output_open :: proc(path: string) {
+	s := &app.retarget
+	job_drop(&s.output)
+	s.output_path = strings.clone(path, ui.ctx.allocator)
+	job := job_new(.Retarget_Open)
+	job.path = job_text(job, path)
+	retarget_job_engine(job)
+	s.output = job_go(job)
 }
 
 // A VMDL outside the install still finds the install's content (the Citizen's
@@ -231,6 +253,23 @@ retarget_job_run :: proc(job: ^Job, s: usecases.Services) {
 	case .Retarget_Save_Preset:
 		job.error = usecases.retarget_save_preset(s, job.title, job.skeleton, job.mapping)
 		job.ok = job.error == ""
+	case .Retarget_Export, .Retarget_Append:
+		engine := job.engine.? or_else {}
+		if job.kind == .Retarget_Export {
+			job.written, job.error = usecases.retarget_export(s, job.path, job.folder, job.export_options, engine.path)
+		} else {
+			job.written, job.error = usecases.retarget_append(s, job.folder, job.append_request, engine.path)
+		}
+		job.ok = job.error == ""
+		if job.ok {
+			// What toolgun's own reader finds in the model written.
+			names := make([]string, len(job.written.clips))
+			for c, i in job.written.clips {
+				names[i] = c.name
+			}
+			job.check, job.error = usecases.retarget_check_output(s, job.written.vmdl, names, engine.path)
+			job.ok = job.error == ""
+		}
 	}
 }
 
@@ -282,6 +321,13 @@ retarget_poll :: proc() {
 			s.save_open = false
 			job_drop(&s.presets)
 			s.presets = job_go(job_new(.Retarget_Presets))
+		}
+	}
+	// A model clips were added to is read again for its clip list.
+	if s.writing != nil && job_done(s.writing) && s.writing != s.written_seen {
+		s.written_seen = s.writing
+		if s.writing.ok && s.writing.kind == .Retarget_Append && s.output_path != "" {
+			retarget_output_open(s.output_path)
 		}
 	}
 }
@@ -831,8 +877,10 @@ segmented :: proc(id: string, choices: []string, selected: ^int, enabled := true
 	return
 }
 
-// Where the clips go: a new VMDL, or added to one that exists, never
-// overwriting what is in it.
+// Where the clips go: a new VMDL of the source (its mesh, materials,
+// textures, skeleton and the picked clips), or the picked clips added to one
+// that exists, never overwriting what is in it. Step 0 writes the source as
+// it is; retargeting comes with step 1.
 @(private = "file")
 output_panel :: proc() {
 	s := &app.retarget
@@ -843,16 +891,29 @@ output_panel :: proc() {
 		if segmented("retarget-output-mode", {"New VMDL", "Add to existing VMDL"}, &mode) {
 			s.output_mode = Retarget_Output(mode)
 		}
-		picked := picked_clip_names()
+		rig := &s.rigs[.Source]
+		source := rig_source(rig)
+		picked := picked_clips()
+		busy := s.writing != nil && !job_done(s.writing)
 		switch s.output_mode {
 		case .New_File:
-			label("Folder (in the project's Assets)", t.text_muted, SIZE_SMALL, wrap = .None)
+			label("Folder (absolute, or in the open project's Assets)", t.text_muted, SIZE_SMALL, wrap = .None)
 			_ = field("retarget-output-folder", &s.output_folder, "animations/retargeted")
 			label("Model name", t.text_muted, SIZE_SMALL, wrap = .None)
 			_ = field("retarget-output-name", &s.output_name, "retargeted_animations")
-			label(fmt_tprint(field_text(&s.output_folder), "/", field_text(&s.output_name), ".vmdl"), t.text_muted, SIZE_SMALL, .Mono)
-			if len(picked) > 0 {
-				muted(fmt.tprintf("Writes %s.", presenters.plural(len(picked), "clip", "clips")), SIZE_SMALL)
+			path, problem := output_vmdl_path()
+			label(path != "" ? path : problem, path != "" ? t.text_muted : t.warning, SIZE_SMALL, .Mono)
+			can := source != nil && path != "" && (len(source.meshes) > 0 || len(picked) > 0) && !busy
+			if source != nil {
+				if len(source.meshes) > 0 {
+					muted(fmt.tprintf("Writes the model with %s, %s and their textures, %d bones and %s.", presenters.plural(len(source.meshes), "mesh", "meshes"), presenters.plural(len(source.materials), "material", "materials"), len(source.skeleton.bones), presenters.plural(len(picked), "clip", "clips")), SIZE_SMALL)
+				} else {
+					muted(fmt.tprintf("The file has no mesh: writes its %d bones and %s.", len(source.skeleton.bones), presenters.plural(len(picked), "clip", "clips")), SIZE_SMALL)
+				}
+				planned_list(source, picked, nil)
+			}
+			if button("retarget-export", "Export new VMDL", .Primary, enabled = can) {
+				output_start(.Retarget_Export, path)
 			}
 		case .Existing:
 			if row() {
@@ -875,25 +936,25 @@ output_panel :: proc() {
 				existing = s.output.source.clips
 				label(elide(s.output_path, .Mono, pxu(SIZE_SMALL), px(300), from_start = true), t.text, SIZE_SMALL, .Mono, .None)
 				muted(fmt.tprintf("Has %s; they stay as they are. A backup is written before the model changes.", presenters.plural(len(existing), "animation", "animations")), SIZE_SMALL)
-				if len(picked) > 0 {
+				if source != nil && len(picked) > 0 {
 					label("Will append", t.text, SIZE_SMALL, .Semibold, .None)
-					for name in picked {
-						final, renamed := presenters.appended_name(name, existing)
-						if row(SPACE_2) {
-							label(final, t.text, SIZE_SMALL, .Mono, .None)
-							if renamed {
-								label(fmt_tprint("(", name, " exists)"), t.warning, SIZE_SMALL, wrap = .None)
-							}
-						}
-					}
+					planned_list(source, picked, existing)
 				}
 			}
+			can := source != nil && len(picked) > 0 && existing != nil && !busy
+			if button("retarget-append", "Add to VMDL", .Primary, enabled = can) {
+				output_start(.Retarget_Append, s.output_path)
+			}
 		}
+		if source != nil && len(source.clips) > 0 {
+			trim_panel(rig, source)
+		}
+		output_result()
 		muted(presenters.retarget_step_note(1), SIZE_SMALL)
 	}
 }
 
-// The names of the clips ticked for retargeting.
+// The picked clips by the names they will get, with their trims and cuts.
 @(private = "file")
 picked_clip_names :: proc() -> []string {
 	rig := &app.retarget.rigs[.Source]
@@ -901,13 +962,13 @@ picked_clip_names :: proc() -> []string {
 	if source == nil {
 		return nil
 	}
-	names := make([dynamic]string, 0, len(source.clips), context.temp_allocator)
-	for clip, i in source.clips {
+	out := make([dynamic]int, 0, len(source.clips), context.temp_allocator)
+	for _, i in source.clips {
 		if i < len(rig.picked) && rig.picked[i] {
-			append(&names, clip.name)
+			append(&out, i)
 		}
 	}
-	return names[:]
+	return out[:]
 }
 
 // The right column: mapping review, body profile, options and export.
