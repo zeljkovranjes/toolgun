@@ -25,6 +25,8 @@ output_kind_name :: proc(kind: usecases.Output_File_Kind) -> string {
 		return "graph"
 	case .Backup:
 		return "backup"
+	case .Prefab:
+		return "prefab"
 	}
 	return ""
 }

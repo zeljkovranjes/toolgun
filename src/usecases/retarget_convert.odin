@@ -127,6 +127,13 @@ Convert_Request :: struct {
 	dry_run:       bool,
 	// Leave clips whose root travels with their motion in them.
 	no_motion_extraction: bool,
+	// Mirrored and additive variants written beside every clip.
+	variants:      Clip_Variants,
+	// The proportion trick's Source engine method: the target references
+	// the source model's animations (a VMDL) and plays them with its own
+	// proportions through a reference/proportions delta layer, no clip
+	// copied; falls back to retargeting every clip when the skeletons differ.
+	source_proportions: bool,
 }
 
 // What a user chose for patch matching (the CLI's --examples, --pair and
@@ -162,6 +169,12 @@ Convert_Result :: struct {
 	converted:     []Converted_Clip,
 	// Opening, mapping and profiling both rigs.
 	setup_seconds: f64,
+	// The Source method: the source's sequences referenced through the
+	// proportions layer, and the bytes written; copied counts the clip
+	// files written otherwise.
+	referenced:    int,
+	copied:        int,
+	written_bytes: int,
 }
 
 // What a convert's maker keeps between clips: the rigs, mapped once, and
@@ -194,6 +207,20 @@ retarget_convert :: proc(s: Services, request: Convert_Request, engine_path := "
 	target_path := request.append_to != "" ? request.append_to : request.target
 	if target_path == "" {
 		return {}, "convert needs a --target armature for a new VMDL"
+	}
+	fallback := ""
+	if request.source_proportions {
+		proportions, proportions_error := retarget_source_proportions(s, {target = target_path, source = request.source, to = request.to, dry_run = request.dry_run}, engine_path, allocator)
+		if proportions_error != "" {
+			return {}, proportions_error
+		}
+		if proportions.unfit == "" {
+			result.written = {vmdl = proportions.vmdl, files = proportions.files, notes = proportions.notes, written = proportions.written}
+			result.referenced, result.written_bytes = proportions.referenced, proportions.bytes
+			result.setup_seconds = time.duration_seconds(time.tick_since(started))
+			return
+		}
+		fallback = fmt.aprintf("the Source proportion method does not fit (%s): the proportions are baked into every clip instead", proportions.unfit)
 	}
 	presets := retarget_presets(s, allocator)
 	source, source_error := retarget_open(s, request.source, allocator, engine_path, images = false)
@@ -289,6 +316,18 @@ retarget_convert :: proc(s: Services, request: Convert_Request, engine_path := "
 	written, append_error := retarget_append(s, model_path, {file = source.path, clips = clips, dry_run = request.dry_run, maker = {data = maker, make = convert_make}, no_backup = made, graph_of = made && target.kind == .VMDL ? target.path : "", contacts = options.contacts, no_motion_extraction = request.no_motion_extraction}, engine_path, allocator)
 	result.written = written
 	result.converted = maker.converted[:]
+	for f in written.files {
+		result.copied += f.kind == .Clip && written.written ? 1 : 0
+	}
+	for c in written.clips {
+		result.written_bytes += c.bytes
+	}
+	if fallback != "" {
+		notes := make([dynamic]string)
+		append(&notes, fallback)
+		append(&notes, ..written.notes)
+		result.written.notes = notes[:]
+	}
 	return result, append_error
 }
 

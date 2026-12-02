@@ -818,7 +818,7 @@ number_field :: proc(which: Number_Option, value: ^f32, low, high: f32) {
 
 export_tab :: proc() {
 	t := ui.theme
-	muted("What an export can do besides writing the clips. Each turns on when its step lands.", SIZE_SMALL)
+	muted("What an export, append or convert writes besides the clips. Each turns on when its step lands.", SIZE_SMALL)
 	for step in 1 ..< len(presenters.RETARGET_STEP_NAMES) {
 		has := false
 		for feature in presenters.RETARGET_EXPORT_FEATURES {
@@ -833,12 +833,39 @@ export_tab :: proc() {
 			if feature.step != step {
 				continue
 			}
-			off := false
+			s := &app.retarget
+			on := false
+			switch feature.option {
+			case .None:
+			case .Mirror:
+				on = s.variants.mirror
+			case .Additive:
+				on = s.variants.additive != .None
+			}
+			built := feature.option != .None
 			if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2)}}) {
-				_ = checkbox("retarget-export-feature", &off, enabled = false, index = u32(i))
+				if checkbox("retarget-export-feature", &on, enabled = built, index = u32(i)) {
+					switch feature.option {
+					case .None:
+					case .Mirror:
+						s.variants.mirror = on
+					case .Additive:
+						s.variants.additive = on ? .First_Frame : .None
+					}
+				}
 				if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
-					label(feature.label, t.disabled, wrap = .None)
+					label(feature.label, built ? t.text : t.disabled, wrap = .None)
 					label(feature.help, t.text_muted, SIZE_SMALL)
+				}
+			}
+			// The reference the deltas subtract.
+			if feature.option == .Additive && s.variants.additive != .None {
+				reference := int(s.variants.additive) - int(usecases.Additive_Reference.First_Frame)
+				if segmented("retarget-additive-reference", presenters.ADDITIVE_REFERENCE_NAMES[:], &reference) {
+					s.variants.additive = usecases.Additive_Reference(reference + int(usecases.Additive_Reference.First_Frame))
+				}
+				if s.variants.additive == .Clip_Frame {
+					_ = field("retarget-additive-reference", &s.additive_reference, "CLIP:FRAME (Idle:0)")
 				}
 			}
 		}

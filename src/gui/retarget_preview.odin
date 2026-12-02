@@ -526,52 +526,64 @@ view_skin :: proc(view: ^Rig_View) {
 	}
 }
 
-// The source's previewed clip as the export writes it, with its trims and
-// cuts, rebuilt when they change; trims tells one version from the next (0
-// for the clip as read).
+// A rig's previewed clip as the export writes it, with its trims and cuts
+// and, when the source clip is mirrored, its mirror (the target's preview
+// mirrored on the target), rebuilt when any of that changes; version tells one
+// build from the next (0 for the clip as read).
 @(private = "file")
-Trimmed_Clip :: struct {
+Shown_Clip :: struct {
 	arena:   virtual.Arena,
 	ready:   bool,
 	from:    ^Job,
 	edits:   [dynamic]domain.Frame_Range,
+	mirror:  bool,
+	mapping: int,
 	clip:    domain.Clip,
 	version: int,
 }
 
 @(private = "file")
-trimmed: Trimmed_Clip
+shown: [Retarget_Side]Shown_Clip
 
-shown_clip :: proc(rig: ^Retarget_Rig) -> (clip: ^domain.Clip, trims: int) {
-	// The target plays the source's clip retargeted onto it.
-	if rig == &app.retarget.rigs[.Target] {
-		return preview_clip(), 0
+shown_clip :: proc(rig: ^Retarget_Rig) -> (clip: ^domain.Clip, version: int) {
+	s := &app.retarget
+	target := rig == &s.rigs[.Target]
+	if !target && rig != &s.rigs[.Source] {
+		return rig_clip(rig), 0
 	}
-	clip = rig_clip(rig)
-	if clip == nil || rig != &app.retarget.rigs[.Source] {
+	// The target plays the source's clip retargeted onto it, already trimmed.
+	clip = target ? preview_clip() : rig_clip(rig)
+	edits := clip_edits(s.rigs[.Source].clip)
+	if clip == nil || edits == nil {
 		return clip, 0
 	}
-	edits := clip_edits(rig.clip)
-	if edits == nil || len(edits.done) == 0 {
+	trims := target ? nil : edits.done[:]
+	if len(trims) == 0 && !edits.mirror {
 		return clip, 0
 	}
-	t := &trimmed
-	if t.from != rig.clip_job || !slice.equal(t.edits[:], edits.done[:]) {
+	t := &shown[target ? .Target : .Source]
+	from := target ? s.preview_shown : rig.clip_job
+	if t.from != from || !slice.equal(t.edits[:], trims) || t.mirror != edits.mirror || (edits.mirror && t.mapping != rig.version) {
 		if t.ready {
 			virtual.arena_free_all(&t.arena)
 		} else {
 			_ = virtual.arena_init_growing(&t.arena)
 			t.ready = true
 		}
+		allocator := virtual.arena_allocator(&t.arena)
 		t.clip = clip^
-		for range in edits.done {
-			if out, ok := domain.trim_clip(t.clip, range, virtual.arena_allocator(&t.arena)); ok {
+		for range in trims {
+			if out, ok := domain.trim_clip(t.clip, range, allocator); ok {
 				t.clip = out
 			}
 		}
-		t.from = rig.clip_job
+		if source := rig_source(rig); edits.mirror && source != nil && t.clip.bone_count == len(source.skeleton.bones) {
+			twins, plane := domain.mirror_twins(source.skeleton, rig.mapping, rig.profile, allocator)
+			t.clip = domain.mirror_clip(source.skeleton, t.clip, twins, plane, allocator)
+		}
+		t.from, t.mirror, t.mapping = from, edits.mirror, rig.version
 		clear(&t.edits)
-		append(&t.edits, ..edits.done[:])
+		append(&t.edits, ..trims)
 		t.version += 1
 	}
 	return &t.clip, t.version

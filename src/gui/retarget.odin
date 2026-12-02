@@ -113,6 +113,13 @@ Retarget_State :: struct {
 	// their changes; the text of its number fields.
 	options:      domain.Retarget_Options,
 	options_version: int,
+	// The proportion trick the Source engine way: Convert references the
+	// source model's animations instead of copying them.
+	source_proportions: bool,
+	// The Export tab's variants of every clip written: a mirror, and deltas
+	// against the reference chosen (CLIP:FRAME typed in additive_reference).
+	variants:     usecases.Clip_Variants,
+	additive_reference: Field,
 	option_fields: [Number_Option]Field,
 	// The previewed clip being retargeted onto the target, the last one done
 	// (which the Target view plays), and what the running one was made from.
@@ -162,6 +169,8 @@ Number_Option :: enum {
 Clip_Edits :: struct {
 	done:   [dynamic]domain.Frame_Range,
 	undone: [dynamic]domain.Frame_Range,
+	// Also written mirrored (<clip>_mirror), and previewed so.
+	mirror: bool,
 }
 
 // What the retargeter is opened with: its own window, at its own size.
@@ -508,6 +517,10 @@ rig_show :: proc(rig: ^Retarget_Rig, job: ^Job) {
 			if c.name == shot.clip {
 				rig_preview_clip(rig, i)
 				rig.time = shot.time
+				// And shown mirrored, as Mirror under the preview does.
+				if edits := clip_edits(i); shot.mirror && edits != nil && rig == &app.retarget.rigs[.Source] {
+					edits.mirror = true
+				}
 				break
 			}
 		}
@@ -1120,6 +1133,13 @@ planned_list :: proc(source: ^usecases.Retarget_Source, picked: []int, existing:
 				label(presenters.trims_text(edits.done[:]), t.text_muted, SIZE_SMALL, wrap = .None)
 			}
 		}
+		edits := clip_edits(picked[k])
+		if (edits != nil && edits.mirror) || app.retarget.variants.mirror {
+			label(fmt_tprint(p.name, usecases.MIRROR_SUFFIX), t.text, SIZE_SMALL, .Mono, .None)
+		}
+		if app.retarget.variants.additive != .None {
+			label(fmt_tprint(p.name, usecases.DELTA_SUFFIX), t.text, SIZE_SMALL, .Mono, .None)
+		}
 	}
 }
 
@@ -1172,6 +1192,14 @@ trim_panel :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source) {
 		muted(fmt.tprintf("%s of %d frames: %s", source.clips[index].name, frames, presenters.trims_text(edits.done[:])), SIZE_SMALL)
 	} else if frames > 0 {
 		muted(fmt.tprintf("%d frames, written whole.", frames), SIZE_SMALL)
+	}
+	// The previewed clip's mirror: shown in the preview (on the target too,
+	// as retargeted) and written beside the clip as <clip>_mirror.
+	if row(SPACE_2) {
+		if button("retarget-mirror", edits.mirror ? "Unmirror" : "Mirror") {
+			edits.mirror = !edits.mirror
+		}
+		muted(edits.mirror ? fmt.tprintf("Previewing the mirror; %s%s is written too.", source.clips[index].name, usecases.MIRROR_SUFFIX) : "Left and right swapped, root motion and footsteps too.", SIZE_SMALL)
 	}
 }
 
@@ -1236,21 +1264,43 @@ output_start :: proc(kind: Job_Kind, path: string) {
 				}
 			}
 		}
+		mirrored := make([dynamic]string, allocator)
+		for i, k in picked {
+			if edits := clip_edits(i); edits != nil && edits.mirror {
+				append(&mirrored, names[k])
+			}
+		}
 		// None picked: the mesh alone.
-		job.export_options = {clips = names, trims = trims[:], no_clips = len(names) == 0}
+		job.export_options = {clips = names, trims = trims[:], no_clips = len(names) == 0, mirror_clips = mirrored[:], variants = output_variants(job)}
 	} else {
 		clips := make([]usecases.Append_Clip, len(picked), allocator)
 		for i, k in picked {
 			clips[k].clip = job_text(job, source.clips[i].name)
 			if edits := clip_edits(i); edits != nil {
+				clips[k].mirror = edits.mirror
 				clips[k].trims = make([]domain.Frame_Range, len(edits.done), allocator)
 				copy(clips[k].trims, edits.done[:])
 			}
 		}
 		// Marked up as the Options tab's step 2 says (footstep events on or off).
-		job.append_request = {file = job.path, clips = clips, contacts = s.options.contacts}
+		job.append_request = {file = job.path, clips = clips, contacts = s.options.contacts, variants = output_variants(job)}
 	}
 	s.writing = job_go(job)
+}
+
+// The Export tab's variants as a job keeps them: its CLIP:FRAME reference
+// read from the field, in the job's memory.
+@(private = "file")
+output_variants :: proc(job: ^Job) -> usecases.Clip_Variants {
+	s := &app.retarget
+	v := s.variants
+	if v.additive == .Clip_Frame {
+		if usecases.parse_additive(field_text(&s.additive_reference), &v) != "" {
+			v.additive = .First_Frame
+		}
+		v.reference_clip = job_text(job, v.reference_clip)
+	}
+	return v
 }
 
 // The source's clip edits for clip i, kept per source file; nil without one.
@@ -1442,6 +1492,8 @@ convert_start :: proc() {
 		target_mapping = onto.mapping,
 		options        = s.options,
 		patch          = patch_choice(job),
+		source_proportions = s.source_proportions && s.options.baseline.proportion_trick,
+		variants       = output_variants(job),
 	}
 	switch s.output_mode {
 	case .New_File:

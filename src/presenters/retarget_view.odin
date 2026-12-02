@@ -50,24 +50,35 @@ RETARGET_OPTIONS := [?]Retarget_Option {
 }
 
 // What an export can do, from humanoid-retargeter's feature list, with the
-// step that builds it.
+// step that builds it; the ones built say which option they are.
 Retarget_Feature :: struct {
-	step:  int,
-	label: string,
-	help:  string,
+	step:   int,
+	label:  string,
+	help:   string,
+	option: Export_Feature,
+}
+
+Export_Feature :: enum u8 {
+	// Listed, not built yet.
+	None,
+	Mirror,
+	Additive,
 }
 
 RETARGET_EXPORT_FEATURES := [?]Retarget_Feature {
-	{1, "Root motion", "Keep as authored, strip (in place) or extract"},
-	{1, "Looping", "From the source, or forced on or off"},
-	{1, "Sample rate", "Resample clips to 30 fps on import"},
-	{1, "IK helper bones", "Baked the way the stock Citizen clips drive them, so the default animgraph works"},
-	{1, "Replace existing animations", "Swap chosen clips of the output VMDL for retargeted ones"},
-	{1, "AnimGraph2 Citizen model", "Create a Citizen animation model and replace stock clips on AnimGraph2"},
-	{1, "Mirrored variants (_M)", "Also write a left/right-mirrored twin of every clip"},
-	{1, "Additive variants", "Also write <clip>_delta against a chosen frame"},
-	{1, "Trim", "Cut a frame range out or keep only it, with undo, redo and restore, from Trim… under the preview; travel stays continuous across cuts"},
+	{1, "Root motion", "Keep as authored, strip (in place) or extract", .None},
+	{1, "Looping", "From the source, or forced on or off", .None},
+	{1, "Sample rate", "Resample clips to 30 fps on import", .None},
+	{1, "IK helper bones", "Baked the way the stock Citizen clips drive them, so the default animgraph works", .None},
+	{1, "Replace existing animations", "Swap chosen clips of the output VMDL for retargeted ones", .None},
+	{1, "AnimGraph2 Citizen model", "Create a Citizen animation model and replace stock clips on AnimGraph2", .None},
+	{1, "Mirrored variants (_mirror)", "Also write a left/right-mirrored twin of every clip (Mirror under the preview does one clip)", .Mirror},
+	{1, "Additive variants (_delta)", "Also write <clip>_delta: the clip minus a reference pose, as stock delta clips are", .Additive},
+	{1, "Trim", "Cut a frame range out or keep only it, with undo, redo and restore, from Trim… under the preview; travel stays continuous across cuts", .None},
 }
+
+// The reference an additive variant subtracts, as the Export tab offers it.
+ADDITIVE_REFERENCE_NAMES := [?]string{"First frame", "Rest pose", "Clip frame"}
 
 // A verdict as a heading: "Compatible with losses".
 verdict_word :: proc(verdict: domain.Verdict) -> string {

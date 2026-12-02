@@ -7,6 +7,7 @@ package usecases
 import "core:fmt"
 import "core:mem/virtual"
 import "core:path/filepath"
+import "core:slice"
 import "core:strings"
 import "core:crypto"
 import "core:time"
@@ -28,6 +29,8 @@ Output_File_Kind :: enum u8 {
 	// An AnimGraph2 graph pointed at a replacement.
 	Graph,
 	Backup,
+	// A ModelDoc prefab: another model's animation list, layered.
+	Prefab,
 }
 
 // A file an export or append writes, or would write.
@@ -82,9 +85,13 @@ Export_Options :: struct {
 	// asks for the model alone.
 	clips:    []string,
 	no_clips: bool,
+	// Clips (by name written or taken) mirrored as well, beside variants.mirror.
+	mirror_clips: []string,
 	trims:   []Clip_Trim,
 	// Plan only: what would be written, nothing is.
 	dry_run: bool,
+	// Mirrored and additive variants written beside every clip.
+	variants: Clip_Variants,
 }
 
 // Makes vmdl_path, a model that must not exist yet, from source_path's
@@ -184,6 +191,61 @@ retarget_export :: proc(s: Services, source_path, vmdl_path: string, options: Ex
 		append(&entries, vmdl.Anim_Entry{name = name, source = sbox_path({prefix, "animations", file_name})})
 		append(&files, Output_File{path = clip_files[len(clip_files) - 1], kind = .Clip, note = name})
 	}
+	// Variants: mirrors with files of their own, deltas playing their clip's.
+	variants := make([dynamic]Variant, context.temp_allocator)
+	delta: Delta_Base
+	picked_count := len(entries)
+	mirror_of := make([]bool, picked_count, context.temp_allocator)
+	for c, k in clips {
+		mirror_of[k] = options.variants.mirror
+		for name in options.mirror_clips {
+			mirror_of[k] ||= strings.equal_fold(name, c.name) || strings.equal_fold(name, c.from)
+		}
+	}
+	if want := options.variants; want.additive != .None || slice.contains(mirror_of, true) {
+		froms := make([]string, picked_count, context.temp_allocator)
+		frames := make([]int, picked_count, context.temp_allocator)
+		for c, k in clips {
+			froms[k], frames[k] = c.from, c.frames
+		}
+		if want.additive != .None {
+			delta, error = delta_base(want, {}, entries[:], froms, frames, &taken)
+			if error != "" {
+				return {}, error
+			}
+		}
+		for k in 0 ..< picked_count {
+			mirror_source := ""
+			for mirrored in ([2]bool{false, true}) {
+				for is_delta in ([2]bool{false, true}) {
+					if (mirrored && !mirror_of[k]) || (is_delta && want.additive == .None) || (!mirrored && !is_delta) {
+						continue
+					}
+					suffix := is_delta ? (mirrored ? strings.concatenate({MIRROR_SUFFIX, DELTA_SUFFIX}, context.temp_allocator) : DELTA_SUFFIX) : MIRROR_SUFFIX
+					name, _ := domain.unique_name(domain.sanitize_clip_name(strings.concatenate({clips[k].name, suffix}, context.temp_allocator), context.temp_allocator), taken[:])
+					append(&taken, name)
+					v := Variant{of = k, mirrored = mirrored, delta = is_delta, name = name, source = mirrored ? mirror_source : entries[k].source}
+					if mirrored && !is_delta {
+						file_name := strings.concatenate({strings.to_lower(name, context.temp_allocator), ".dmx"})
+						v.dmx = join({folder, "animations", file_name})
+						v.source = sbox_path({prefix, "animations", file_name})
+						mirror_source = v.source
+						append(&files, Output_File{path = v.dmx, kind = .Clip, note = name})
+					}
+					append(&variants, v)
+					append(&clips, Output_Clip{name = name, from = clips[k].name, frames = clips[k].frames, fps = clips[k].fps})
+				}
+			}
+		}
+	}
+	variant_entries := make([]vmdl.Anim_Entry, len(variants), context.temp_allocator)
+	twins: []int
+	plane: domain.Mirror_Plane
+	if slice.contains(mirror_of, true) {
+		rigid := source
+		rigid.skeleton, rigid.standing = skeleton, {}
+		twins, plane = mirror_setup(s, rigid)
+	}
 	for t in options.trims {
 		if t.clip == "" {
 			continue
@@ -250,6 +312,25 @@ retarget_export :: proc(s: Services, source_path, vmdl_path: string, options: Ex
 		if !write_bytes(s, clip_files[k], dmx.write_animation(skeleton, trimmed, clips[k].name, allocator = context.temp_allocator)) {
 			return result, fmt.aprintf("cannot write %s", clip_files[k])
 		}
+		mirror_entry: vmdl.Anim_Entry
+		for v, at in variants {
+			if v.of != k {
+				continue
+			}
+			if v.mirrored && !v.delta {
+				mirrored := domain.mirror_clip(skeleton, trimmed, twins, plane, context.temp_allocator)
+				if !write_bytes(s, v.dmx, dmx.write_animation(skeleton, mirrored, v.name, allocator = context.temp_allocator)) {
+					return result, fmt.aprintf("cannot write %s", v.dmx)
+				}
+				mirror_entry = entries[k]
+				mirror_entry.name, mirror_entry.source = v.name, v.source
+				variant_entries[at] = mirror_entry
+			} else {
+				variant_entries[at] = delta_entry(v.mirrored ? mirror_entry : entries[k], v.name, delta)
+			}
+			c := &clips[picked_count + at]
+			c.frames, c.fps, c.looping = trimmed.frames, trimmed.fps, entries[k].looping
+		}
 	}
 	root_bone := ""
 	for b in skeleton.bones {
@@ -258,6 +339,10 @@ retarget_export :: proc(s: Services, source_path, vmdl_path: string, options: Ex
 			break
 		}
 	}
+	if delta.add_rest != "" {
+		append(&entries, vmdl.Anim_Entry{name = delta.add_rest, bind_pose = true})
+	}
+	append(&entries, ..variant_entries)
 	text := vmdl.write_model({
 		mesh_file  = sbox_path({prefix, strings.concatenate({stem, ".dmx"}, context.temp_allocator)}),
 		mesh_name  = stem,
@@ -280,6 +365,8 @@ Append_Clip :: struct {
 	clip:    string,
 	as_name: string,
 	trims:   []domain.Frame_Range,
+	// Also written mirrored, as <name>_mirror.
+	mirror:  bool,
 }
 
 // Clips of one file to add to a model.
@@ -304,6 +391,8 @@ Append_Request :: struct {
 	contacts:  Maybe(domain.Foot_Contact_Options),
 	// Leave a clip whose root travels with its motion in it: no ExtractMotion.
 	no_motion_extraction: bool,
+	// Mirrored and additive variants written beside every clip.
+	variants:  Clip_Variants,
 }
 
 // Makes clip index of source on model's skeleton, in model's space; finish,
@@ -500,20 +589,6 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 	// references it.
 	anim_ids := make([]string, len(request.clips), context.temp_allocator)
 	used_files := make([dynamic]string, context.temp_allocator)
-	file_free :: proc(s: Services, folder, stem: string, used: []string) -> bool {
-		for u in used {
-			if u == stem {
-				return false
-			}
-		}
-		file := join({folder, stem}, context.temp_allocator)
-		for extension in ([?]string{".dmx", ".anim", ".anim.meta"}) {
-			if s.files.kind(strings.concatenate({file, extension}, context.temp_allocator)) != .Missing {
-				return false
-			}
-		}
-		return true
-	}
 	for want, k in request.clips {
 		info := source.clips[indices[k]]
 		name, renamed := replaced_name, false
@@ -522,11 +597,7 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 			name, renamed = domain.unique_name(domain.sanitize_clip_name(wanted, context.temp_allocator), taken[:])
 			append(&taken, name)
 		}
-		stem := strings.to_lower(name)
-		for n := 2; !file_free(s, folder, stem, used_files[:]); n += 1 {
-			stem = fmt.aprintf("%s_%d", strings.to_lower(name, context.temp_allocator), n)
-		}
-		append(&used_files, stem)
+		stem := free_stem(s, folder, name, &used_files)
 		dmx_files[k] = join({folder, strings.concatenate({stem, ".dmx"}, context.temp_allocator)})
 		entries[k] = {name = name, source = sbox_path({layout.prefix, folder_name, strings.concatenate({stem, ".dmx"}, context.temp_allocator)})}
 		clips[k] = {name = name, from = info.name, frames = info.frames, fps = info.fps, renamed = renamed, replaced = replacing != .None}
@@ -539,6 +610,67 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 			append(&files, Output_File{path = anim_files[k], kind = .Anim, note = graph_skeleton})
 			append(&files, Output_File{path = strings.concatenate({anim_files[k], ".meta"}), kind = .Anim, note = anim_ids[k]})
 		}
+	}
+
+	// Variants of each clip: its mirror, and deltas of it and of its mirror,
+	// named as stock clips are (<clip>_delta) and renamed on collision.
+	variants := make([dynamic]Variant, context.temp_allocator)
+	all_clips := make([dynamic]Output_Clip)
+	append(&all_clips, ..clips)
+	delta: Delta_Base
+	mirror_of := make([]bool, len(clips), context.temp_allocator)
+	for want, k in request.clips {
+		mirror_of[k] = request.variants.mirror || want.mirror
+	}
+	if want := request.variants; want.additive != .None || slice.contains(mirror_of, true) {
+		froms := make([]string, len(clips), context.temp_allocator)
+		frames := make([]int, len(clips), context.temp_allocator)
+		for c, k in clips {
+			froms[k], frames[k] = c.from, c.frames
+		}
+		if want.additive != .None {
+			delta, error = delta_base(want, doc, entries, froms, frames, &taken)
+			if error != "" {
+				return {}, error
+			}
+		}
+		for k in 0 ..< len(clips) {
+			mirror_source := ""
+			for mirrored in ([2]bool{false, true}) {
+				for is_delta in ([2]bool{false, true}) {
+					if (mirrored && !mirror_of[k]) || (is_delta && want.additive == .None) || (!mirrored && !is_delta) {
+						continue
+					}
+					suffix := is_delta ? (mirrored ? strings.concatenate({MIRROR_SUFFIX, DELTA_SUFFIX}, context.temp_allocator) : DELTA_SUFFIX) : MIRROR_SUFFIX
+					name, _ := domain.unique_name(domain.sanitize_clip_name(strings.concatenate({clips[k].name, suffix}, context.temp_allocator), context.temp_allocator), taken[:])
+					append(&taken, name)
+					v := Variant{of = k, mirrored = mirrored, delta = is_delta, name = name, source = mirrored ? mirror_source : entries[k].source}
+					stem := free_stem(s, folder, name, &used_files)
+					if mirrored && !is_delta {
+						v.dmx = join({folder, strings.concatenate({stem, ".dmx"}, context.temp_allocator)})
+						v.source = sbox_path({layout.prefix, folder_name, strings.concatenate({stem, ".dmx"}, context.temp_allocator)})
+						mirror_source = v.source
+						append(&files, Output_File{path = v.dmx, kind = .Clip, note = name})
+					}
+					if graph_path != "" {
+						v.anim = join({folder, strings.concatenate({stem, ".anim"}, context.temp_allocator)})
+						random: [16]byte
+						crypto.rand_bytes(random[:])
+						v.anim_id = vmdl.guid_text(random)
+						append(&files, Output_File{path = v.anim, kind = .Anim, note = graph_skeleton})
+						append(&files, Output_File{path = strings.concatenate({v.anim, ".meta"}), kind = .Anim, note = v.anim_id})
+					}
+					append(&variants, v)
+					append(&all_clips, Output_Clip{name = name, from = clips[k].name, frames = clips[k].frames, fps = clips[k].fps})
+				}
+			}
+		}
+	}
+	variant_entries := make([]vmdl.Anim_Entry, len(variants), context.temp_allocator)
+	twins: []int
+	plane: domain.Mirror_Plane
+	if slice.contains(mirror_of, true) {
+		twins, plane = mirror_setup(s, target)
 	}
 
 	// A clip the AnimGraph2 graph plays: its nodes play the new .anim.
@@ -570,10 +702,10 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 		append(&files, Output_File{path = graph_backup, kind = .Backup, note = filepath.base(graph_file)})
 		append(&files, Output_File{path = graph_file, kind = .Graph, note = fmt.aprintf("%d nodes play %s", result.graph_references, entries[0].name)})
 	}
-	append(&files, Output_File{path = path, kind = .Model, note = replacing == .Own ? fmt.aprintf("%s replaced", replaced_name) : fmt.aprintf("%d clips added", len(entries))})
+	append(&files, Output_File{path = path, kind = .Model, note = replacing == .Own ? fmt.aprintf("%s replaced", replaced_name) : fmt.aprintf("%d clips added", len(entries) + len(variants))})
 	result.vmdl = path
 	result.files = files[:]
-	result.clips = clips
+	result.clips = all_clips[:]
 	result.notes = notes[:]
 	if request.dry_run {
 		return
@@ -645,7 +777,46 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 				return result, fmt.aprintf("cannot write %s", meta)
 			}
 		}
+		// Its variants: the mirror made and marked up as the clip is, the
+		// deltas playing its file (or the mirror's) against the reference.
+		mirror_entry: vmdl.Anim_Entry
+		for v, i in variants {
+			if v.of != k {
+				continue
+			}
+			e: vmdl.Anim_Entry
+			switch {
+			case v.mirrored && !v.delta:
+				mirrored := domain.mirror_clip(target.skeleton, carried, twins, plane, context.temp_allocator)
+				e = entries[k]
+				e.name, e.source = v.name, v.source
+				e.footsteps, e.foot_phases = clip_events(&markup, mirrored, contact_options)
+				mirror_skeleton, mirror_clip := file_units(target.skeleton, mirrored, doc.scale)
+				if !write_bytes(s, v.dmx, dmx.write_animation(mirror_skeleton, mirror_clip, v.name, allocator = context.temp_allocator)) {
+					return result, fmt.aprintf("cannot write %s", v.dmx)
+				}
+				mirror_entry = e
+			case:
+				e = delta_entry(v.mirrored ? mirror_entry : entries[k], v.name, delta)
+			}
+			variant_entries[i] = e
+			for &c in all_clips {
+				if c.name == v.name {
+					c.frames, c.fps, c.looping, c.footsteps = carried.frames, carried.fps, e.looping, len(e.footsteps)
+				}
+			}
+			if v.anim == "" {
+				continue
+			}
+			document := v.delta ? variant_document(e, delta, graph_skeleton, doc.scale / skel_scale) : vmdl.Clip_Document{source = e.source, skeleton = graph_skeleton, scale = doc.scale / skel_scale, entry = e}
+			meta := strings.concatenate({v.anim, ".meta"}, context.temp_allocator)
+			if !write_bytes(s, v.anim, transmute([]byte)vmdl.write_clip_document(document, context.temp_allocator)) || !write_bytes(s, meta, transmute([]byte)vmdl.write_resource_meta(v.anim_id, context.temp_allocator)) {
+				return result, fmt.aprintf("cannot write %s", v.anim)
+			}
+		}
 	}
+	// The clips as written lead the report, their variants after.
+	copy(all_clips[:len(clips)], clips)
 
 	// The model's text with the clips spliced in, every other byte as it was.
 	root_bone := ""
@@ -655,7 +826,13 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 			break
 		}
 	}
-	spliced, splice_error := vmdl.splice_animations(text, entries, replacing == .Own ? replaced_name : "", root_bone)
+	spliced_entries := make([dynamic]vmdl.Anim_Entry, context.temp_allocator)
+	append(&spliced_entries, ..entries)
+	if delta.add_rest != "" {
+		append(&spliced_entries, vmdl.Anim_Entry{name = delta.add_rest, bind_pose = true})
+	}
+	append(&spliced_entries, ..variant_entries)
+	spliced, splice_error := vmdl.splice_animations(text, spliced_entries[:], replacing == .Own ? replaced_name : "", root_bone)
 	if splice_error != "" {
 		return result, splice_error
 	}

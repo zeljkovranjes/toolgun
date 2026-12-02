@@ -35,6 +35,9 @@ Anim_Entry :: struct {
 	delta:          bool,
 	// The model's rest pose, one frame (AnimBindPose); source is unused.
 	bind_pose:      bool,
+	// A Prefab pulling in this ModelDoc file's nodes instead (name and the
+	// rest unused).
+	prefab:         string,
 }
 
 // Root motion taken out of a clip and given to the graph (ModelDoc's
@@ -884,9 +887,13 @@ close_array :: proc(w: ^Writer) {
 @(private)
 anim_file :: proc(w: ^Writer, a: Anim_Entry, root_bone: string, last_comma := true) {
 	open_object(w, "")
-	str_member(w, "_class", a.bind_pose ? "AnimBindPose" : "AnimFile")
-	str_member(w, "name", a.name)
-	if a.bind_pose {
+	switch {
+	case a.prefab != "":
+		str_member(w, "_class", "Prefab")
+		str_member(w, "target_file", a.prefab)
+	case a.bind_pose:
+		str_member(w, "_class", "AnimBindPose")
+		str_member(w, "name", a.name)
 		// As stock models write it (goatee.vmdl).
 		str_member(w, "activity_name", "")
 		number(w, "activity_weight", 1)
@@ -902,7 +909,9 @@ anim_file :: proc(w: ^Writer, a: Anim_Entry, root_bone: string, last_comma := tr
 		boolean(w, "enable_scale", false)
 		number(w, "frame_count", 1)
 		number(w, "frame_rate", 30)
-	} else {
+	case:
+		str_member(w, "_class", "AnimFile")
+		str_member(w, "name", a.name)
 		anim_file_fields(w, a)
 	}
 	if last_comma {
@@ -994,4 +1003,195 @@ anim_children :: proc(w: ^Writer, a: Anim_Entry) {
 		close_object(w, true)
 	}
 	close_array(w)
+}
+
+// A ModelDoc document (a model or prefab) with every sequence it lists that is
+// not a delta itself given the delta layer named layer (AnimAddLayer, Source's
+// $addlayer: how the Source proportion trick layers proportions onto every
+// animation), and each Prefab's target_file found in prefabs replaced by what
+// it maps to. Every other byte stays. count says how many sequences got it.
+layer_animations :: proc(text, layer: string, prefabs: map[string]string, allocator := context.allocator) -> (result: string, count: int, error: string) {
+	root, parse_error := kv3.parse(text, context.temp_allocator)
+	if parse_error != "" {
+		return "", 0, parse_error
+	}
+	newline := strings.contains(text, "\r\n") ? "\r\n" : "\n"
+	edits := make([dynamic]Edit, context.temp_allocator)
+	node, _, found := member_of(root, "rootNode")
+	if !found {
+		return "", 0, "VMDL: no rootNode"
+	}
+	visit_layered(text, node, layer, prefabs, newline, &edits, &count)
+	return apply(text, edits[:], allocator), count, ""
+}
+
+// The prefabs a document's lists pull in (target_file of each Prefab), in
+// order; not those inside a sequence (its markup), which layer_animations
+// leaves as they are.
+prefab_files :: proc(text: string, allocator := context.allocator) -> (files: []string, error: string) {
+	root, parse_error := kv3.parse(text, context.temp_allocator)
+	if parse_error != "" {
+		return nil, parse_error
+	}
+	out := make([dynamic]string, allocator)
+	collect :: proc(v: kv3.Value, out: ^[dynamic]string) {
+		switch kv3.get_string(v, "_class") {
+		case "AnimFile":
+			return
+		case "Prefab":
+			if f := kv3.get_string(v, "target_file"); f != "" {
+				append(out, f)
+			}
+		}
+		for item in kv3.get_array(v, "children") {
+			collect(item, out)
+		}
+	}
+	collect(kv3.get(root, "rootNode"), &out)
+	return out[:], ""
+}
+
+@(private)
+visit_layered :: proc(text: string, node: kv3.Value, layer: string, prefabs: map[string]string, newline: string, edits: ^[dynamic]Edit, count: ^int) {
+	class := kv3.get_string(node, "_class")
+	if class == "Prefab" {
+		if to, ok := prefabs[kv3.get_string(node, "target_file")]; ok {
+			_, member, _ := member_of(node, "target_file")
+			if start, end, span_ok := kv3.member_span(text, member); span_ok {
+				append(edits, Edit{start, end, strings.concatenate({`"`, to, `"`}, context.temp_allocator)})
+			}
+		}
+		return
+	}
+	children, children_member, has_children := member_of(node, "children")
+	if class == "AnimFile" && !kv3.get_bool(node, "delta") && !kv3.get_bool(node, "worldSpace") {
+		is_delta := false
+		for c in kv3.get_array(node, "children") {
+			child := kv3.get_string(c, "_class")
+			is_delta ||= child == "AnimSubtract" || child == "AnimSubtractModelSpace"
+		}
+		if !is_delta && !kv3.get_bool(node, "disabled") {
+			add_layer_node(text, node, children_member, has_children, layer, newline, edits)
+			count^ += 1
+		}
+		return
+	}
+	if items, ok := children.(kv3.Array); ok {
+		for item in items {
+			visit_layered(text, item, layer, prefabs, newline, edits, count)
+		}
+	}
+}
+
+// An AnimAddLayer at the end of an AnimFile's children, or a children list
+// holding it after its _class line.
+@(private)
+add_layer_node :: proc(text: string, node: kv3.Value, children: kv3.Member, has_children: bool, layer, newline: string, edits: ^[dynamic]Edit) {
+	_, class_member, _ := member_of(node, "_class")
+	indent := line_indent(text, class_member.at)
+	w := Writer {
+		b       = strings.builder_make(context.temp_allocator),
+		newline = newline,
+	}
+	if has_children {
+		start, _, ok := kv3.member_span(text, children)
+		if !ok {
+			return
+		}
+		_, close, items_ok := kv3.item_spans(text, start, context.temp_allocator)
+		if !items_ok {
+			return
+		}
+		// Before the line the ']' is on, one level deeper than it.
+		line := close
+		for line > 0 && text[line - 1] != '\n' {
+			line -= 1
+		}
+		w.indent = strings.concatenate({line_indent(text, close), "\t"}, context.temp_allocator)
+		open_object(&w, "")
+		str_member(&w, "_class", "AnimAddLayer")
+		str_member(&w, "anim_name", layer)
+		close_object(&w, true)
+		append(edits, Edit{line, line, strings.to_string(w.b)})
+		return
+	}
+	// After the _class line.
+	at := class_member.at
+	for at < len(text) && text[at] != '\n' {
+		at += 1
+	}
+	at = min(at + 1, len(text))
+	w.indent = indent
+	open_array(&w, "children")
+	open_object(&w, "")
+	str_member(&w, "_class", "AnimAddLayer")
+	str_member(&w, "anim_name", layer)
+	close_object(&w, true)
+	close_array(&w)
+	append(edits, Edit{at, at, strings.to_string(w.b)})
+}
+
+// The text of a document's own AnimationList node, as it is written; "" when
+// it has none.
+animation_list_text :: proc(text: string) -> (list: string, error: string) {
+	root, parse_error := kv3.parse(text, context.temp_allocator)
+	if parse_error != "" {
+		return "", parse_error
+	}
+	node, _, found := member_of(root, "rootNode")
+	if !found {
+		return "", "VMDL: no rootNode"
+	}
+	_, children_member, has_children := member_of(node, "children")
+	if !has_children {
+		return "", ""
+	}
+	start, _, ok := kv3.member_span(text, children_member)
+	items, _, items_ok := kv3.item_spans(text, start, context.temp_allocator)
+	if !ok || !items_ok {
+		return "", "VMDL: its root's children cannot be located"
+	}
+	for item, i in kv3.get_array(node, "children") {
+		if kv3.get_string(item, "_class") == "AnimationList" && i < len(items) {
+			return text[items[i][0]:items[i][1]], ""
+		}
+	}
+	return "", ""
+}
+
+// A prefab holding nodes (each a node's text, as written in a list) under a
+// root, for a model to pull in with a Prefab node.
+write_prefab :: proc(nodes: []string, allocator := context.allocator) -> string {
+	b := strings.builder_make(allocator)
+	strings.write_string(&b, MODELDOC_HEADER)
+	strings.write_string(&b, "\n{\n\trootNode = \n\t{\n\t\t_class = \"RootNode\"\n\t\tchildren = \n\t\t[\n\t\t\t")
+	for n in nodes {
+		strings.write_string(&b, n)
+		strings.write_string(&b, ",\n\t\t\t")
+	}
+	strings.write_string(&b, "\n\t\t]\n\t\tmodel_archetype = \"\"\n\t\tprimary_associated_entity = \"\"\n\t\tanim_graph_name = \"\"\n\t\tbase_model_name = \"\"\n\t}\n}\n")
+	return strings.to_string(b)
+}
+
+// A model's text with its root's string member key set to value; every other
+// byte stays. The member must be there.
+set_root_string :: proc(text, key, value: string, allocator := context.allocator) -> (result: string, error: string) {
+	root, parse_error := kv3.parse(text, context.temp_allocator)
+	if parse_error != "" {
+		return "", parse_error
+	}
+	node, _, found := member_of(root, "rootNode")
+	if !found {
+		return "", "VMDL: no rootNode"
+	}
+	_, member, has := member_of(node, key)
+	if !has {
+		return "", strings.concatenate({"VMDL: its root has no ", key}, context.temp_allocator)
+	}
+	start, end, ok := kv3.member_span(text, member)
+	if !ok {
+		return "", strings.concatenate({"VMDL: its ", key, " cannot be located"}, context.temp_allocator)
+	}
+	edits := [1]Edit{{start, end, strings.concatenate({`"`, value, `"`}, context.temp_allocator)}}
+	return apply(text, edits[:], allocator), ""
 }

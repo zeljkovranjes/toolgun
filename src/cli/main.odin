@@ -33,13 +33,19 @@ Usage:
   toolgun retarget presets
   toolgun retarget save-preset FILE NAME [--preset NAME]
   toolgun retarget export FILE --to NEW.vmdl [--clips A,B] [--trim [CLIP:]A-B,...]
-                          [--cut [CLIP:]A-B,...] [--engine DIR] [--dry-run]
+                          [--cut [CLIP:]A-B,...] [--additive first|rest|CLIP:FRAME]
+                          [--mirror] [--engine DIR] [--dry-run]
   toolgun retarget append VMDL --clip FILE[:CLIP] [--as NAME] [--replace NAME]
                           [--trim A-B | --cut A-B] [--no-footsteps]
-                          [--no-motion-extraction] [--engine DIR] [--dry-run]
+                          [--no-motion-extraction] [--additive first|rest|CLIP:FRAME]
+                          [--mirror] [--engine DIR] [--dry-run]
+  toolgun retarget mirror VMDL_OR_FILE --clip NAME [--as NAME]
+                          (--to NEW.vmdl | --append VMDL) [--engine DIR] [--dry-run]
   toolgun retarget convert FILE[:CLIP,...] (--target VMDL --to NEW.vmdl | --append VMDL)
                           [--preset NAME] [--target-preset NAME] [--passes LIST]
-                          [--reference auto|t|a|rest] [--natural LIST|none] [--twist MODE]
+                          [--reference auto|t|a|rest] [--proportion-trick on|off|source]
+                          [--proportion-trick-source] [--additive first|rest|CLIP:FRAME] [--mirror]
+                          [--natural LIST|none] [--twist MODE]
                           [--root-scale X] [--in-place] [--no-names] [--engine DIR] [--dry-run]
                           [--no-footsteps] [--no-motion-extraction]
                           [--mode auto|patch] [--examples FILE[:CLIP],...] [--pair SRC=TGT,...]
@@ -78,7 +84,21 @@ retarget convert retargets FILE's clips (all, or those named) onto an s&box
 armature and writes them as a new VMDL of that armature (--to) or adds them to one
 (--append), the same way as append, then times each clip and reads the model back.
 --passes picks the steps to run (baseline,contacts,proxies,patch,penetration,check);
---natural lists the parts that keep the target's own posture (shoulders,neck,head,feet).
+--proportion-trick (on by default) keeps the target's own posture for the parts
+--natural lists (shoulders,neck,head,feet): they move as much as the source's do
+instead of pointing where the source's point. --proportion-trick source (or
+--proportion-trick-source) uses the Source engine method instead of copying clips:
+FILE is an s&box model (Citizen's citizen.vmdl), the new model pulls in its animation
+list, referencing its animation files, and plays every sequence with the target's own
+proportions through a "proportions" delta (the target's bone offsets on the source's
+rest) against a "reference" clip (the source's rest), layered onto each sequence.
+When the skeletons differ (other bone names, a turned rest, other units) every clip
+is retargeted and written instead, and a note says so.
+--additive also writes <clip>_delta beside each clip: the clip minus its first
+frame, the model's rest pose, or frame FRAME of sequence CLIP, as stock _delta clips
+are (an AnimSubtract; for AnimGraph2, an additive .anim). --mirror also writes
+<clip>_mirror: left and right swapped through the mapping and body profile (any
+rig), root motion and footsteps mirrored. retarget mirror writes one clip's mirror.
 When the source's limbs do not match the target's (a humanoid onto a dog), or with
 --mode patch, convert rebuilds the motion from clips on the target by patch matching:
 --examples names them (the target's own clips by default), --pair adds bone pairs to
@@ -132,7 +152,6 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return update_command(s, args[1:])
 	case "retarget":
 		if len(args) < 2 {
-			return usage_error("retarget needs a command: map, clips, check, export, append, convert, presets or save-preset")
 		}
 		switch args[1] {
 		case "map":
@@ -151,6 +170,8 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 			return retarget_presets_command(s, args[2:])
 		case "save-preset":
 			return retarget_save_preset_command(s, args[2:])
+		case "mirror":
+			return retarget_mirror_command(s, args[2:])
 		case "duo":
 			return retarget_duo_command(s, args[2:])
 		}

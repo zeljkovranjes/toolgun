@@ -12,7 +12,7 @@ import "../presenters"
 
 // toolgun-gui --screenshot FILE.bmp|FILE.png [--screen NAME] [--folder DIR]
 // [--project PATH] [--window main|retarget] [--source PATH] [--target PATH]
-// [--output VMDL] [--side source|target] [--clip NAME] [--time SECONDS] [--focus BONE] [--zoom N] [--passes LIST]
+// [--output VMDL] [--side source|target] [--clip NAME] [--mirror on] [--time SECONDS] [--focus BONE] [--zoom N] [--passes LIST]
 // [--input STEPS] [--scale N] [--theme dark|light] [--size WxH] [--setup-os OS] draws a screen,
 // gives it the input, waits for its jobs, saves the frame and exits: how a
 // screen is checked at each scale and theme without anyone at the window.
@@ -38,6 +38,8 @@ Shot :: struct {
 	time:   f32,
 	focus:  string,
 	zoom:   f32,
+	// The clip shown mirrored (Mirror under the preview).
+	mirror: bool,
 	// The retargeting passes the preview runs (the CLI's names), when given.
 	passes: Maybe(bit_set[domain.Retarget_Pass]),
 	scale:  f32,
@@ -95,6 +97,8 @@ shot_parse :: proc(args: []string) {
 			shot.side = value == "source" ? .Source : .Target
 		case "--clip":
 			shot.clip = value
+		case "--mirror":
+			shot.mirror = value == "on"
 		case "--time":
 			shot.time, _ = strconv.parse_f32(value)
 		case "--focus":

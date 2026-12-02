@@ -234,7 +234,7 @@ short_path :: proc(path: string) -> string {
 // [--cut [CLIP:]A-B,...] [--engine DIR] [--dry-run]: makes a new s&box model of
 // SRC's mesh, materials, textures, skeleton and clips, then reads it back.
 retarget_export_command :: proc(s: usecases.Services, args: []string) -> int {
-	parsed, error, ok := parse_arguments(args, {"to", "clips", "trim", "cut", "engine"}, 1, {"dry-run"})
+	parsed, error, ok := parse_arguments(args, {"to", "clips", "trim", "cut", "engine", "additive"}, 1, {"dry-run", "mirror"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -252,6 +252,9 @@ retarget_export_command :: proc(s: usecases.Services, args: []string) -> int {
 	}
 	options.trims = trims
 	_, options.dry_run = parsed.flags["dry-run"]
+	if variant_error := parse_variants(parsed, &options.variants); variant_error != "" {
+		return usage_error(variant_error)
+	}
 	engine := engine_for(s, parsed)
 	result, export_error := usecases.retarget_export(s, parsed.positional[0], to, options, engine)
 	if export_error != "" {
@@ -264,7 +267,7 @@ retarget_export_command :: proc(s: usecases.Services, args: []string) -> int {
 // [--trim A-B | --cut A-B] [--engine DIR] [--dry-run]: adds one clip to a model,
 // backing it up first, then reads it back.
 retarget_append_command :: proc(s: usecases.Services, args: []string) -> int {
-	parsed, error, ok := parse_arguments(args, {"clip", "as", "replace", "trim", "cut", "engine"}, 1, {"dry-run", "no-footsteps", "no-motion-extraction"})
+	parsed, error, ok := parse_arguments(args, {"clip", "as", "replace", "trim", "cut", "engine", "additive"}, 1, {"dry-run", "no-footsteps", "no-motion-extraction", "mirror"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -291,6 +294,9 @@ retarget_append_command :: proc(s: usecases.Services, args: []string) -> int {
 	}
 	_, request.dry_run = parsed.flags["dry-run"]
 	_, request.no_motion_extraction = parsed.flags["no-motion-extraction"]
+	if variant_error := parse_variants(parsed, &request.variants); variant_error != "" {
+		return usage_error(variant_error)
+	}
 	if _, off := parsed.flags["no-footsteps"]; off {
 		contacts := domain.DEFAULT_FOOT_CONTACTS
 		contacts.footsteps = false
@@ -306,7 +312,7 @@ retarget_append_command :: proc(s: usecases.Services, args: []string) -> int {
 
 // The files written (or, for a dry run, to be written), the clips, and what
 // reading the model back finds; images false skips decoding its textures.
-@(private = "file")
+@(private)
 report_output :: proc(s: usecases.Services, result: usecases.Export_Result, engine: string, images := true) -> int {
 	fmt.printfln("%s %s", result.written ? "wrote" : "would write", result.vmdl)
 	fmt.print(presenters.format_table(presenters.output_rows(result), "  "))
@@ -382,7 +388,8 @@ parse_trims :: proc(parsed: Arguments) -> (trims: []usecases.Clip_Trim, error: s
 // clips by default), --pair SRC=TGT,..., --unpair TGT,... and the --patch-*
 // numbers.
 retarget_convert_command :: proc(s: usecases.Services, args: []string) -> int {
-	parsed, error, ok := parse_arguments(args, {"target", "to", "append", "preset", "target-preset", "passes", "reference", "proportion-trick", "natural", "twist", "root-scale", "engine", "mode", "examples", "pair", "unpair", "patch-frames", "patch-stride", "patch-iterations", "patch-weights", "patch-noise", "patch-seed", "patch-velocity", "patch-turn", "patch-reference", "patch-loop", "patch-threads"}, 1, {"in-place", "no-names", "dry-run", "no-footsteps", "no-motion-extraction"})
+	own, reach := take_reach_flags(args)
+	parsed, error, ok := parse_arguments(own, {"target", "to", "append", "preset", "target-preset", "passes", "reference", "proportion-trick", "natural", "twist", "root-scale", "engine", "mode", "examples", "pair", "unpair", "patch-frames", "patch-stride", "patch-iterations", "patch-weights", "patch-noise", "patch-seed", "patch-velocity", "patch-turn", "patch-reference", "patch-loop", "patch-threads", "additive", "trim", "cut", "split", "speed", "fps", "root-motion", "loop", "loop-blend", "ground", "reduce", "names", "report"}, 1 << 20, {"in-place", "no-names", "dry-run", "no-footsteps", "no-motion-extraction", "mirror", "proportion-trick-source", "reverse", "graph"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -418,6 +425,10 @@ retarget_convert_command :: proc(s: usecases.Services, args: []string) -> int {
 		options.contacts.footsteps = false
 	}
 	_, request.no_motion_extraction = parsed.flags["no-motion-extraction"]
+	if variant_error := parse_variants(parsed, &request.variants); variant_error != "" {
+		return usage_error(variant_error)
+	}
+	_, request.source_proportions = parsed.flags["proportion-trick-source"]
 	if value, has := parsed.flags["passes"]; has {
 		passes, bad := presenters.names_to_set(value, presenters.RETARGET_PASS_NAMES)
 		if bad != "" {
@@ -432,6 +443,21 @@ retarget_convert_command :: proc(s: usecases.Services, args: []string) -> int {
 			return usage_error("--reference takes auto, t, a or rest")
 		}
 		options.baseline.reference = reference
+	}
+	if value, has := parsed.flags["proportion-trick"]; has {
+		switch value {
+		case "on":
+			options.baseline.proportion_trick = true
+		case "off":
+			options.baseline.proportion_trick = false
+		case "source":
+			// The Source engine method: the source model's animations
+			// referenced, played with the target's proportions.
+			options.baseline.proportion_trick = true
+			request.source_proportions = true
+		case:
+			return usage_error("--proportion-trick takes on, off or source")
+		}
 	}
 	if value, has := parsed.flags["natural"]; has {
 		natural, bad := presenters.names_to_set(value, presenters.NATURAL_NAMES)
@@ -463,8 +489,31 @@ retarget_convert_command :: proc(s: usecases.Services, args: []string) -> int {
 	}
 
 	engine := engine_for(s, parsed)
-	result, convert_error := usecases.retarget_convert(s, request, engine)
-	fmt.printfln("source   %s (%s)", request.source, result.source_preset != "" ? result.source_preset : "detected")
+	batch, batch_error := usecases.retarget_convert_batch(s, {sources = sources, convert = request, graph = graph}, engine)
+	if report == "json" {
+		print_batch(batch, true)
+		return batch_error != "" ? EXIT_FAILURE : EXIT_OK
+	}
+	for item in batch.items {
+		print_converted(request, item.source, item.result)
+	}
+	print_batch(batch, false)
+	if batch_error != "" {
+		return failure(batch_error)
+	}
+	// Every clip of every source, read back from the one model.
+	code := report_output(s, usecases.retarget_batch_written(batch, context.temp_allocator), engine, images = false)
+	if code == EXIT_OK && batch.failed > 0 {
+		return failure(fmt.tprintf("%s of %d failed", presenters.plural(batch.failed, "source", "sources"), len(batch.items)))
+	}
+	return code
+}
+
+// What retargeting one source did: its rigs and whether they fit, each clip's
+// passes, and the setup.
+@(private = "file")
+print_converted :: proc(request: usecases.Convert_Request, source: string, result: usecases.Convert_Result) {
+	fmt.printfln("source   %s (%s)", source, result.source_preset != "" ? result.source_preset : "detected")
 	fmt.printfln("target   %s (%s)", request.append_to != "" ? request.append_to : request.target, result.target_preset != "" ? result.target_preset : "detected")
 	fmt.print(presenters.compatibility_text(result.compatibility))
 	if convert_error != "" {
@@ -485,6 +534,11 @@ retarget_convert_command :: proc(s: usecases.Services, args: []string) -> int {
 		fmt.printfln("retarget %d clips, %d frames in %.2f ms (%.0f frames/s)", len(result.converted), frames, total * 1000, total > 0 ? f64(frames) / total : 0)
 	}
 	fmt.printfln("setup    %.2f ms (open, map and profile both rigs)", result.setup_seconds * 1000)
+	if request.source_proportions && result.referenced > 0 {
+		fmt.printfln("proportions %d sequences referenced through the proportions layer, no clip copied, %d bytes written", result.referenced, result.written_bytes)
+	} else {
+		fmt.printfln("copied   %d animation files, %d bytes", result.copied, result.written_bytes)
+	}
 	return report_output(s, result.written, engine, images = false)
 }
 
