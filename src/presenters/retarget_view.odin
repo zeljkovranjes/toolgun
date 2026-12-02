@@ -235,3 +235,98 @@ chain_span :: proc(skeleton: domain.Skeleton, chain: domain.Chain) -> string {
 	last := skeleton.bones[chain.bones[len(chain.bones) - 1]].name
 	return fmt.tprintf("%s … %s (%d)", first, last, len(chain.bones))
 }
+
+// ---- retargeting options as words ---------------------------------------------
+
+// The pipeline's passes as the CLI and the Options tab name them.
+RETARGET_PASS_NAMES := [domain.Retarget_Pass]string {
+	.Baseline      = "baseline",
+	.Foot_Contacts = "contacts",
+	.Contacts      = "proxies",
+	.Patch_Match   = "patch",
+	.Penetration   = "penetration",
+	.Final_Check   = "check",
+}
+
+REFERENCE_NAMES := [domain.Reference_Pose]string {
+	.Auto     = "auto",
+	.T        = "t",
+	.A        = "a",
+	.Own_Rest = "rest",
+}
+
+NATURAL_NAMES := [domain.Natural_Part]string {
+	.Shoulders = "shoulders",
+	.Neck      = "neck",
+	.Head      = "head",
+	.Feet      = "feet",
+}
+
+TWIST_NAMES := [domain.Twist_Mode]string {
+	.Regenerate_Missing = "missing",
+	.Regenerate_All     = "all",
+	.Follow             = "follow",
+}
+
+// A comma-separated list of names as a set of the enum they name; "none" for
+// the empty set. bad is the first name not known.
+names_to_set :: proc(text: string, names: [$E]string) -> (set: bit_set[E], bad: string) {
+	if strings.trim_space(text) == "none" {
+		return {}, ""
+	}
+	for item in strings.split(text, ",", context.temp_allocator) {
+		word := strings.trim_space(item)
+		found := false
+		for name, e in names {
+			if strings.equal_fold(name, word) {
+				set += {e}
+				found = true
+			}
+		}
+		if !found {
+			return set, word
+		}
+	}
+	return set, ""
+}
+
+name_to_enum :: proc(text: string, names: [$E]string) -> (value: E, ok: bool) {
+	for name, e in names {
+		if strings.equal_fold(name, strings.trim_space(text)) {
+			return e, true
+		}
+	}
+	return {}, false
+}
+
+// A set as the comma-separated names of its members, "none" when empty.
+set_text :: proc(set: bit_set[$E], names: [E]string) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	for name, e in names {
+		if e in set {
+			if strings.builder_len(b) > 0 {
+				strings.write_string(&b, ",")
+			}
+			strings.write_string(&b, name)
+		}
+	}
+	return strings.builder_len(b) > 0 ? strings.to_string(b) : "none"
+}
+
+// How the baseline posed the target, in one line.
+baseline_text :: proc(r: domain.Baseline_Report) -> string {
+	reference := "own rests"
+	#partial switch r.reference {
+	case .T:
+		reference = "T pose"
+	case .A:
+		reference = "A pose"
+	}
+	return fmt.tprintf("aligned to %s, root x%.3f; bones: %d by role, %d spine (%d from %d), %d by name, %d twist, %d at rest", reference, r.root_scale, r.by_role, r.spine, r.target_spine, r.source_spine, r.by_name, r.twist, r.at_rest)
+}
+
+// A clip retargeted and how fast: "Walk: 32 frames in 1.2 ms (26 667 frames/s)".
+converted_text :: proc(c: usecases.Converted_Clip) -> string {
+	rate := c.seconds > 0 ? f64(c.frames) / c.seconds : 0
+	return fmt.tprintf("%s: %d frames in %.2f ms (%.0f frames/s)", c.name, c.frames, c.seconds * 1000, rate)
+}

@@ -6,10 +6,13 @@ package domain
 //   1. Baseline        rest alignment, world-space rotation deltas, spine
 //                      spread, twist bones, root motion (retarget_baseline.odin)
 //   2. Foot_Contacts   planted feet pinned, legs re-solved (step 2)
-//   3. Contacts        sphere proxies and contact terms (steps 3-4), or
-//      Patch_Match     for rigs with different limb slots (step 6)
+//   3. Contacts        sphere proxies and contact terms (steps 3-4)
 //   4. Penetration     limb-torso penetration post-pass (step 5)
 //   5. Final_Check     per-frame verification, never changes the clip
+//
+// For rigs with different limb slots, Patch_Match (step 6) takes Contacts'
+// place and runs right after the baseline: it rebuilds the whole clip from the
+// target's examples, so the foot contacts are pinned on what it makes.
 //
 // A pass not built yet has no proc in RETARGET_PASSES and is skipped.
 
@@ -92,10 +95,13 @@ Retarget_Report :: struct {
 	baseline:   Baseline_Report,
 }
 
-// The pass order: Contacts or Patch_Match by options.patch.
+// The pass order: with options.patch, Patch_Match in place of Contacts and
+// before the foot contacts.
 retarget_pass_order :: proc(options: Retarget_Options) -> [5]Retarget_Pass {
-	middle := options.patch ? Retarget_Pass.Patch_Match : Retarget_Pass.Contacts
-	return {.Baseline, .Foot_Contacts, middle, .Penetration, .Final_Check}
+	if options.patch {
+		return {.Baseline, .Patch_Match, .Foot_Contacts, .Penetration, .Final_Check}
+	}
+	return {.Baseline, .Foot_Contacts, .Contacts, .Penetration, .Final_Check}
 }
 
 // Carries job.source_clip onto job.target through every enabled pass, in order.

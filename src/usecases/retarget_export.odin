@@ -276,13 +276,27 @@ Append_Clip :: struct {
 
 // Clips of one file to add to a model.
 Append_Request :: struct {
-	file:    string,
-	clips:   []Append_Clip,
+	file:      string,
+	clips:     []Append_Clip,
 	// The model's clip the one clip added takes the place of; "" to add them
 	// beside the rest.
-	replace: string,
+	replace:   string,
 	// Plan only: what would be written, nothing is.
-	dry_run: bool,
+	dry_run:   bool,
+	// Makes each clip on the model's skeleton (a retarget); without one, a
+	// clip is carried there by bone name.
+	maker:     Clip_Maker,
+	// The model was made by this run (a convert's copy): no backup of it.
+	no_backup: bool,
+	// The model whose AnimGraph2 graph the clips get .anim files for, when
+	// not this one (a convert's copy plays in its target's graph).
+	graph_of:  string,
+}
+
+// Makes clip index of source on model's skeleton, in model's space.
+Clip_Maker :: struct {
+	data: rawptr,
+	make: proc(data: rawptr, s: Services, source: Retarget_Source, index: int, model: Retarget_Source, allocator := context.allocator) -> (clip: domain.Clip, error: string),
 }
 
 // Adds clips to vmdl_path, which must exist: a DMX each on the model's
@@ -337,12 +351,14 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 	for b in source.skeleton.bones {
 		shared += model.find_bone(target.skeleton, b.name) >= 0 ? 1 : 0
 	}
-	if shared == 0 {
-		return {}, fmt.aprintf("%s moves none of %s's bones: clips on another skeleton need retargeting (step 1)", filepath.base(source.path), filepath.base(path))
-	}
 	notes := make([dynamic]string)
-	if shared < len(target.skeleton.bones) / 2 {
-		append(&notes, fmt.aprintf("the clips move %d of the model's %d bones; the rest hold their rest pose", shared, len(target.skeleton.bones)))
+	if request.maker.make == nil {
+		if shared == 0 {
+			return {}, fmt.aprintf("%s moves none of %s's bones: clips on another skeleton need retargeting (toolgun retarget convert)", filepath.base(source.path), filepath.base(path))
+		}
+		if shared < len(target.skeleton.bones) / 2 {
+			append(&notes, fmt.aprintf("the clips move %d of the model's %d bones; the rest hold their rest pose", shared, len(target.skeleton.bones)))
+		}
 	}
 	for n in source.notes {
 		append(&notes, n)
@@ -417,7 +433,16 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 	folder := join({filepath.dir(path), folder_name})
 	graph_path, graph_skeleton := "", ""
 	skel_scale: f32 = 1
-	for candidate in animation_graphs(s, &target, doc) {
+	graphs := animation_graphs(s, &target, doc)
+	if request.graph_of != "" {
+		if graph_text, graph_read := s.files.read_file(request.graph_of, context.temp_allocator); graph_read {
+			if graph_doc, graph_doc_error := vmdl.read(string(graph_text), {load_prefab, &content}, context.temp_allocator); graph_doc_error == "" {
+				owner := Retarget_Source{path = request.graph_of, roots = target.roots}
+				graphs = animation_graphs(s, &owner, graph_doc)
+			}
+		}
+	}
+	for candidate in graphs {
 		graph_data, ok := s.files.read_file(candidate, context.temp_allocator)
 		if !ok {
 			continue
@@ -504,8 +529,11 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 		graph_file, graph_text = graph_path, string(graph_data)
 	}
 	stamp := backup_stamp()
-	backup := backup_path(s, path, stamp)
-	append(&files, Output_File{path = backup, kind = .Backup, note = filepath.base(path)})
+	backup := ""
+	if !request.no_backup {
+		backup = backup_path(s, path, stamp)
+		append(&files, Output_File{path = backup, kind = .Backup, note = filepath.base(path)})
+	}
 	graph_backup := ""
 	if graph_file != "" {
 		graph_backup = backup_path(s, graph_file, stamp)
@@ -532,11 +560,20 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 	for want, k in request.clips {
 		context.temp_allocator = virtual.arena_allocator(&scratch)
 		defer free_all(context.temp_allocator)
-		loaded, clip_error := retarget_load_clip(s, source, indices[k], context.temp_allocator)
-		if clip_error != "" {
-			return result, fmt.aprintf("%s: %s", clips[k].from, clip_error)
+		carried: model.Clip
+		if request.maker.make != nil {
+			made, make_error := request.maker.make(request.maker.data, s, source, indices[k], target, context.temp_allocator)
+			if make_error != "" {
+				return result, fmt.aprintf("%s: %s", clips[k].from, make_error)
+			}
+			carried = made
+		} else {
+			loaded, clip_error := retarget_load_clip(s, source, indices[k], context.temp_allocator)
+			if clip_error != "" {
+				return result, fmt.aprintf("%s: %s", clips[k].from, clip_error)
+			}
+			carried, _ = carry_clip(loaded, source.skeleton, target.skeleton)
 		}
-		carried, _ := carry_clip(loaded, source.skeleton, target.skeleton)
 		for range in want.trims {
 			trimmed, ok := domain.trim_clip(carried, range, context.temp_allocator)
 			if !ok {
@@ -574,7 +611,7 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 	if splice_error != "" {
 		return result, splice_error
 	}
-	if !s.files.copy_file(path, backup) {
+	if backup != "" && !s.files.copy_file(path, backup) {
 		return result, fmt.aprintf("cannot back %s up to %s; the model is unchanged", path, backup)
 	}
 	if graph_file != "" {

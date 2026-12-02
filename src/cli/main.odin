@@ -36,6 +36,10 @@ Usage:
                           [--cut [CLIP:]A-B,...] [--engine DIR] [--dry-run]
   toolgun retarget append VMDL --clip FILE[:CLIP] [--as NAME] [--replace NAME]
                           [--trim A-B | --cut A-B] [--engine DIR] [--dry-run]
+  toolgun retarget convert FILE[:CLIP,...] (--target VMDL --to NEW.vmdl | --append VMDL)
+                          [--preset NAME] [--target-preset NAME] [--passes LIST]
+                          [--reference auto|t|a|rest] [--natural LIST|none] [--twist MODE]
+                          [--root-scale X] [--in-place] [--no-names] [--engine DIR] [--dry-run]
   toolgun hook [on|off] [--restart-steam]
   toolgun run -- COMMAND...
 
@@ -53,6 +57,11 @@ skeleton and clips (all, or those --clips names); --trim keeps frames A to B of 
 clip, --cut removes them. retarget append adds one clip to a model that exists:
 a taken name gets a numbered suffix, the model is backed up first and nothing in it
 changes unless --replace names the clip to swap. Both read the model back after.
+retarget convert retargets FILE's clips (all, or those named) onto an s&box
+armature and writes them as a new VMDL of that armature (--to) or adds them to one
+(--append), the same way as append, then times each clip and reads the model back.
+--passes picks the steps to run (baseline,contacts,proxies,patch,penetration,check);
+--natural lists the parts that keep the target's own posture (shoulders,neck,head,feet).
 
 setup sets s&box up when none is found: through Steam (on Linux with Proton),
 or from source with --source (cloned into --folder, ~/sbox-public by default).
@@ -90,7 +99,7 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return update_command(s, args[1:])
 	case "retarget":
 		if len(args) < 2 {
-			return usage_error("retarget needs a command: map, clips, check, export, append, presets or save-preset")
+			return usage_error("retarget needs a command: map, clips, check, export, append, convert, presets or save-preset")
 		}
 		switch args[1] {
 		case "map":
@@ -103,6 +112,8 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 			return retarget_export_command(s, args[2:])
 		case "append":
 			return retarget_append_command(s, args[2:])
+		case "convert":
+			return retarget_convert_command(s, args[2:])
 		case "presets":
 			return retarget_presets_command(s, args[2:])
 		case "save-preset":

@@ -46,6 +46,9 @@ Baseline_Options :: struct {
 	natural:        bit_set[Natural_Part],
 	// Bones no role maps follow the source bone of the same name, if any.
 	carry_by_name:  bool,
+	// Bones keep how far the source's move from their rest offsets (a clip
+	// that stretches a spine), scaled with the root's motion.
+	carry_offsets:  bool,
 	twist:          Twist_Mode,
 	// How much of a limb's twist its twist bones take (1 = spread evenly).
 	twist_amount:   f32,
@@ -63,6 +66,7 @@ DEFAULT_BASELINE :: Baseline_Options {
 	a_pose_angle  = 45,
 	natural       = {.Shoulders, .Neck, .Head, .Feet},
 	carry_by_name = true,
+	carry_offsets = true,
 	twist         = .Regenerate_Missing,
 	twist_amount  = 1,
 	root_scale    = 0,
@@ -123,7 +127,11 @@ Baseline_Plan :: struct {
 	// Role, Hips: world = m * source world * post. Spine: post of the slot.
 	// Name: local = post * source local.
 	post:      []quaternion128,
-	// Name: target rest translation and scale, source rest ones.
+	// The source bone whose offset from its rest a bone takes (-1 for none),
+	// and the turn from that bone's parent frame into this one's.
+	offset_of: []int,
+	offset:    []quaternion128,
+	// Target rest translation and scale, source rest ones.
 	rest_t:    [][3]f32,
 	rest_s:    [][3]f32,
 	scale_t:   [][3]f32,
@@ -199,6 +207,9 @@ retarget_baseline :: proc(job: Retarget_Job, clip: ^Clip) -> (report: Baseline_R
 			case .Rest:
 			case .Role, .Spine:
 				local.rotation = parent >= 0 ? conj(target_world[parent].rotation) * want[t] : want[t]
+				if s := plan.offset_of[t]; s >= 0 {
+					local.translation = plan.rest_t[t] + model.rotate(plan.offset[t], src.translations[source_at + s] - plan.rest_s[t]) * plan.ratio
+				}
 			case .Hips:
 				offset := source_world[plan.from[t]].translation - plan.origin_s
 				moved := model.rotate(plan.m, offset) * plan.ratio
@@ -215,12 +226,8 @@ retarget_baseline :: proc(job: Retarget_Job, clip: ^Clip) -> (report: Baseline_R
 				}
 			case .Name:
 				s := plan.from[t]
-				moved := src.translations[source_at + s] - plan.rest_s[t]
-				if parent < 0 {
-					moved = model.rotate(plan.m, moved)
-				}
 				local = {
-					translation = plan.rest_t[t] + moved * plan.ratio,
+					translation = plan.rest_t[t] + model.rotate(plan.offset[t], src.translations[source_at + s] - plan.rest_s[t]) * plan.ratio,
 					rotation = linalg.normalize(plan.post[t] * src.rotations[source_at + s]),
 					scale = plan.scale_t[t] * src.scales[source_at + s] / plan.scale_s[t],
 				}
@@ -451,8 +458,6 @@ plan_baseline :: proc(job: Retarget_Job, report: ^Baseline_Report, allocator := 
 				plan.rule[t] = .Name
 				plan.from[t] = s
 				plan.post[t] = bone.rest.rotation * conj(job.source.bones[s].rest.rotation)
-				plan.rest_t[t] = bone.rest.translation
-				plan.rest_s[t] = job.source.bones[s].rest.translation
 				plan.scale_t[t] = bone.rest.scale
 				plan.scale_s[t] = safe_scale(job.source.bones[s].rest.scale)
 				continue
@@ -461,6 +466,37 @@ plan_baseline :: proc(job: Retarget_Job, report: ^Baseline_Report, allocator := 
 		if is_twist[t] >= 0 {
 			plan.rule[t], plan.from[t] = .Twist, is_twist[t]
 		}
+	}
+
+	// Offsets: each bone's source bone, its translation's frame turned from the
+	// source parent's rest to the target parent's.
+	plan.offset_of = make([]int, nt)
+	plan.offset = make([]quaternion128, nt)
+	for bone, t in job.target.bones {
+		s := -1
+		#partial switch plan.rule[t] {
+		case .Name:
+			s = plan.from[t]
+		case .Role:
+			s = options.carry_offsets ? plan.from[t] : -1
+		case .Spine:
+			s = options.carry_offsets && len(s_chain) == len(t_chain) ? s_chain[plan.from[t]] : -1
+		}
+		plan.offset_of[t] = s
+		plan.rest_t[t] = bone.rest.translation
+		if s < 0 {
+			continue
+		}
+		plan.rest_s[t] = job.source.bones[s].rest.translation
+		from_parent: quaternion128 = 1
+		onto_parent: quaternion128 = 1
+		if p := job.source.bones[s].parent; p >= 0 {
+			from_parent = source_rest[p].rotation
+		}
+		if bone.parent >= 0 {
+			onto_parent = target_rest[bone.parent].rotation
+		}
+		plan.offset[t] = linalg.normalize(conj(onto_parent) * plan.m * from_parent)
 	}
 
 	for rule in plan.rule {
@@ -553,17 +589,24 @@ spine_chain :: proc(skeleton: Skeleton, mapping: Bone_Mapping) -> []int {
 }
 
 // Where each chain bone ends along the chain from its first joint to end's,
-// as fractions of the chain's length.
+// as fractions of the chain's length. Every bone spans at least a little
+// (a zero-length bone, as BVH's LowerBack, too), so no two end together.
 @(private = "file")
 chain_ends :: proc(world: []Transform, chain: []int, end: int, out: []f32) {
 	total: f32 = 0
 	for b, k in chain {
 		next := k + 1 < len(chain) ? chain[k + 1] : end
-		total += linalg.length(world[next].translation - world[b].translation)
-		out[k] = total
+		out[k] = linalg.length(world[next].translation - world[b].translation)
+		total += out[k]
 	}
-	for &x, k in out {
-		x = total > 1e-9 ? x / total : f32(k + 1) / f32(len(out))
+	least := max(total, 1e-6) * 0.02 / f32(len(chain))
+	sum: f32 = 0
+	for &x in out {
+		sum += max(x, least)
+		x = sum
+	}
+	for &x in out {
+		x /= sum
 	}
 	out[len(out) - 1] = 1
 }

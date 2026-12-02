@@ -367,3 +367,103 @@ parse_trims :: proc(parsed: Arguments) -> (trims: []usecases.Clip_Trim, error: s
 	}
 	return list[:], ""
 }
+
+// toolgun retarget convert FILE[:CLIP,...] (--target VMDL --to NEW.vmdl |
+// --append VMDL) [options]: retargets clips onto an s&box armature and writes
+// them as a VMDL, then times each clip and reads the model back.
+retarget_convert_command :: proc(s: usecases.Services, args: []string) -> int {
+	parsed, error, ok := parse_arguments(args, {"target", "to", "append", "preset", "target-preset", "passes", "reference", "natural", "twist", "root-scale", "engine"}, 1, {"in-place", "no-names", "dry-run"})
+	if !ok {
+		return usage_error(error)
+	}
+	if len(parsed.positional) == 0 {
+		return usage_error("retarget convert needs a source FILE[:CLIP,...]")
+	}
+	request := usecases.Convert_Request {
+		target        = parsed.flags["target"],
+		to            = parsed.flags["to"],
+		append_to     = parsed.flags["append"],
+		source_preset = parsed.flags["preset"],
+		target_preset = parsed.flags["target-preset"],
+		options       = domain.DEFAULT_RETARGET_OPTIONS,
+	}
+	if (request.to == "") == (request.append_to == "") {
+		return usage_error("retarget convert takes --target VMDL --to NEW.vmdl, or --append VMDL")
+	}
+	if request.to != "" && request.target == "" {
+		return usage_error("retarget convert --to needs the --target armature")
+	}
+	file, clip_list := split_clip(parsed.positional[0])
+	request.source = file
+	if clip_list != "" {
+		names := strings.split(clip_list, ",", context.temp_allocator)
+		clips := make([]usecases.Append_Clip, len(names), context.temp_allocator)
+		for name, i in names {
+			clips[i].clip = name
+		}
+		request.clips = clips
+	}
+	options := &request.options
+	if value, has := parsed.flags["passes"]; has {
+		passes, bad := presenters.names_to_set(value, presenters.RETARGET_PASS_NAMES)
+		if bad != "" {
+			return usage_error(fmt.tprintf("--passes: no pass named %s (%s)", bad, presenters.set_text(~bit_set[domain.Retarget_Pass]{}, presenters.RETARGET_PASS_NAMES)))
+		}
+		options.passes = passes
+		options.patch = .Patch_Match in passes
+	}
+	if value, has := parsed.flags["reference"]; has {
+		reference, known := presenters.name_to_enum(value, presenters.REFERENCE_NAMES)
+		if !known {
+			return usage_error("--reference takes auto, t, a or rest")
+		}
+		options.baseline.reference = reference
+	}
+	if value, has := parsed.flags["natural"]; has {
+		natural, bad := presenters.names_to_set(value, presenters.NATURAL_NAMES)
+		if bad != "" {
+			return usage_error(fmt.tprintf("--natural: %s is not shoulders, neck, head or feet", bad))
+		}
+		options.baseline.natural = natural
+	}
+	if value, has := parsed.flags["twist"]; has {
+		twist, known := presenters.name_to_enum(value, presenters.TWIST_NAMES)
+		if !known {
+			return usage_error("--twist takes missing, all or follow")
+		}
+		options.baseline.twist = twist
+	}
+	if value, has := parsed.flags["root-scale"]; has {
+		scale, parsed_ok := strconv.parse_f32(value)
+		if !parsed_ok || scale < 0 {
+			return usage_error("--root-scale takes a number, 0 for the ratio of hip heights")
+		}
+		options.baseline.root_scale = scale
+	}
+	_, options.baseline.in_place = parsed.flags["in-place"]
+	_, no_names := parsed.flags["no-names"]
+	options.baseline.carry_by_name = !no_names
+	_, request.dry_run = parsed.flags["dry-run"]
+
+	engine := engine_for(s, parsed)
+	result, convert_error := usecases.retarget_convert(s, request, engine)
+	fmt.printfln("source   %s (%s)", request.source, result.source_preset != "" ? result.source_preset : "detected")
+	fmt.printfln("target   %s (%s)", request.append_to != "" ? request.append_to : request.target, result.target_preset != "" ? result.target_preset : "detected")
+	fmt.print(presenters.compatibility_text(result.compatibility))
+	if convert_error != "" {
+		return failure(convert_error)
+	}
+	total: f64 = 0
+	frames := 0
+	for c in result.converted {
+		fmt.printfln("retarget %s", presenters.converted_text(c))
+		fmt.printfln("         %s; passes %s", presenters.baseline_text(c.report.baseline), presenters.set_text(c.report.passes_run, presenters.RETARGET_PASS_NAMES))
+		total += c.seconds
+		frames += c.frames
+	}
+	if len(result.converted) > 1 {
+		fmt.printfln("retarget %d clips, %d frames in %.2f ms (%.0f frames/s)", len(result.converted), frames, total * 1000, total > 0 ? f64(frames) / total : 0)
+	}
+	fmt.printfln("setup    %.2f ms (open, map and profile both rigs)", result.setup_seconds * 1000)
+	return report_output(s, result.written, engine, images = false)
+}

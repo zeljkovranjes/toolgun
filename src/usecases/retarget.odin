@@ -1251,28 +1251,12 @@ preset_from_mapping :: proc(name: string, skeleton: domain.Skeleton, mapping: do
 	}
 	preset.bones = bones[:]
 	// Twist bones: named so, under a mapped limb bone, not mapped themselves.
-	twists := make([dynamic]domain.Twist_Bone)
-	for bone, i in skeleton.bones {
-		lower := strings.to_lower(bone.name, context.temp_allocator)
-		if !strings.contains(lower, "twist") && !strings.contains(lower, "roll") {
-			continue
-		}
-		for p := bone.parent; p >= 0; p = skeleton.bones[p].parent {
-			found := false
-			for role in domain.Role {
-				if mapping.bones[role] == p {
-					append(&twists, domain.Twist_Bone{name = bone.name, role = role})
-					found = true
-					break
-				}
-			}
-			if found {
-				break
-			}
-		}
-		_ = i
+	found := domain.twist_targets(skeleton, mapping, {}, context.temp_allocator)
+	twists := make([]domain.Twist_Bone, len(found))
+	for t, i in found {
+		twists[i] = {name = skeleton.bones[t.bone].name, role = t.role}
 	}
-	preset.twist_bones = twists[:]
+	preset.twist_bones = twists
 	if hips := mapping.bones[.Hips]; hips >= 0 && skeleton.bones[hips].parent >= 0 {
 		root := hips
 		for skeleton.bones[root].parent >= 0 {
