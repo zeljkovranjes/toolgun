@@ -34,8 +34,8 @@ internal static class Stamps
 			return;
 		}
 
-		codeHook = new Detour( code, Code );
-		takeHook = new Detour( take, Take );
+		codeHook = Detours.On( code, Code );
+		takeHook = Detours.On( take, Take );
 		Log.Write( $"speed: {Patch} installed" );
 	}
 

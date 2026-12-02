@@ -30,7 +30,7 @@ internal static class RefCache
 			return;
 		}
 
-		hook = new Detour( method, Find );
+		hook = Detours.On( method, Find );
 		Log.Write( $"speed: {Patch} installed" );
 	}
 

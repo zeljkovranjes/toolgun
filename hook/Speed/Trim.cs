@@ -34,7 +34,7 @@ internal static class Trim
 			return;
 		}
 
-		hook = new Detour( startup, AfterStartup );
+		hook = Detours.On( startup, AfterStartup );
 		Log.Write( $"speed: {Patch} installed" );
 	}
 

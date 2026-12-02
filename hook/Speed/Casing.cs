@@ -39,7 +39,7 @@ internal static class Casing
 			return;
 		}
 
-		hook = new Detour( method, Entries );
+		hook = Detours.On( method, Entries );
 		Log.Write( $"speed: {Patch} installed" );
 	}
 

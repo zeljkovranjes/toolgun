@@ -40,9 +40,9 @@ internal static class Timing
 		}
 
 		Log.Write( $"speed: timing installed at {Speedup.SinceStart} ms after process start" );
-		submitHook = new Detour( submit, BeforeSubmit );
+		submitHook = Detours.On( submit, BeforeSubmit );
 		if ( scope is not null && scope.ReturnType == typeof( IDisposable ) )
-			scopeHook = new Detour( scope, AroundScope );
+			scopeHook = Detours.On( scope, AroundScope );
 	}
 
 	internal static void InstallTools( Assembly tools )
@@ -55,11 +55,11 @@ internal static class Timing
 		if ( finish is null || startup is null )
 			Speedup.Skipped( Patch, "EditorSplashScreen.StartupFinish or EditorMainWindow.Startup" );
 		if ( message is not null )
-			messageHook = new Detour( message, AroundMessage );
+			messageHook = Detours.On( message, AroundMessage );
 		if ( finish is not null )
-			splashHook = new Detour( finish, AroundSplashFinish );
+			splashHook = Detours.On( finish, AroundSplashFinish );
 		if ( startup is not null )
-			windowHook = new Detour( startup, AroundWindowStartup );
+			windowHook = Detours.On( startup, AroundWindowStartup );
 	}
 
 	internal static void Mark( string text )

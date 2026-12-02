@@ -27,7 +27,7 @@ internal static class Inventory
 			return;
 		}
 
-		hook = new Detour( method, Wait );
+		hook = Detours.On( method, Wait );
 		Log.Write( $"speed: {Patch} installed" );
 	}
 

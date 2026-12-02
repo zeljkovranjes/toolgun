@@ -38,7 +38,7 @@ internal static class PreJit
 			return;
 		}
 
-		hook = new Detour( method, Skip );
+		hook = Detours.On( method, Skip );
 		Log.Write( $"speed: {Patch} installed" );
 	}
 

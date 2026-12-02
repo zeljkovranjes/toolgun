@@ -119,7 +119,7 @@ internal static class CodeCache
 		if ( string.IsNullOrWhiteSpace( root ) )
 			root = Path.Combine( Environment.GetFolderPath( Environment.SpecialFolder.LocalApplicationData ), "toolgun", "codecache" );
 
-		buildHook = new Detour( build, Build );
+		buildHook = Detours.On( build, Build );
 		Log.Write( $"speed: {Patch} installed, assemblies kept in {root}" );
 	}
 
