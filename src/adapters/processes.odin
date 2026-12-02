@@ -84,29 +84,9 @@ start_process :: proc(command: []string, working_directory: string, env: []strin
 	return ""
 }
 
-// Runs a program with toolgun's own input and output, and waits for it. On
-// Windows the game gets none: toolgun gives up its console window there, so
-// Steam's launch through it shows no extra window.
+// toolgun's environment with env's KEY=VALUE entries set over it, and a bare
+// KEY removed; nil, the environment as it is, when env is empty.
 @(private)
-exec_process :: proc(command: []string, env: []string) -> (exit_code: int, error: string) {
-	desc := os.Process_Desc{command = command, env = with_env(env)}
-	when ODIN_OS != .Windows {
-		desc.stdin, desc.stdout, desc.stderr = os.stdin, os.stdout, os.stderr
-	}
-	process, err := os.process_start(desc)
-	if err != nil {
-		return -1, os.error_string(err)
-	}
-	state, wait_err := os.process_wait(process)
-	if wait_err != nil {
-		return -1, os.error_string(wait_err)
-	}
-	return state.exit_code, ""
-}
-
-// toolgun's environment with env's KEY=VALUE entries set over it; nil, the
-// environment as it is, when env is empty.
-@(private = "file")
 with_env :: proc(env: []string) -> []string {
 	if len(env) == 0 {
 		return nil
@@ -126,7 +106,11 @@ with_env :: proc(env: []string) -> []string {
 		}
 		append(&merged, entry)
 	}
-	append(&merged, ..env)
+	for extra in env {
+		if strings.contains_rune(extra, '=') {
+			append(&merged, extra)
+		}
+	}
 	return merged[:]
 }
 

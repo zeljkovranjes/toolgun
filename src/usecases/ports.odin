@@ -61,8 +61,9 @@ Processes :: struct {
 	// Starts a program that outlives toolgun, with env (KEY=VALUE) added to
 	// toolgun's own environment. error is the system's reason.
 	start:       proc(command: []string, working_directory: string, env: []string) -> (error: string),
-	// Runs a program in toolgun's place: its input and output are toolgun's, env
-	// is added to the environment, and toolgun waits for it to end.
+	// Runs a program in toolgun's place, with env's KEY=VALUE entries set and a
+	// bare KEY removed: on Linux and macOS it replaces toolgun and returns only
+	// when it cannot start; on Windows toolgun waits for it and gives its exit code.
 	exec:        proc(command: []string, env: []string) -> (exit_code: int, error: string),
 	// Runs a program to its end, handing each line it writes (standard output
 	// and error, a carriage return ending a line too) to on_line as it comes.
