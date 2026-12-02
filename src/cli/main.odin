@@ -5,7 +5,6 @@ package main
 import "core:fmt"
 import "core:mem/virtual"
 import "core:os"
-import "core:slice"
 import "core:strings"
 
 import "../adapters"
@@ -19,16 +18,17 @@ USAGE :: `toolgun, a toolkit for s&box developers
 
 Usage:
   toolgun doctor [--engine DIR] [--offline] [--json]
-  toolgun engine [--engine DIR]
+  toolgun engine [--engine DIR] [--choose] [--use DIR]
   toolgun project info [PATH]
   toolgun project check [PATH]
   toolgun project list [DIR]
+  toolgun project open [PATH] [--engine DIR] [--dry-run]
   toolgun project templates [--engine DIR]
   toolgun project new TITLE [--template NAME] [--folder DIR] [--engine DIR]
 
 PATH is a .sbproj file or a folder in a project; the working directory when left out.
-The s&box install is the folder given with --engine, else FACEPUNCH_ENGINE, else
-s&box in a Steam library.
+The s&box install is the folder given with --engine, else the one chosen before,
+else FACEPUNCH_ENGINE, Steam's, a running one, or one found by a search.
 `
 
 main :: proc() {
@@ -56,7 +56,7 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return engine_command(s, args[1:])
 	case "project":
 		if len(args) < 2 {
-			return usage_error("project needs a command: info, check, list, templates or new")
+			return usage_error("project needs a command: info, check, list, open, templates or new")
 		}
 		switch args[1] {
 		case "info":
@@ -65,6 +65,8 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 			return project_check_command(s, args[2:])
 		case "list":
 			return project_list_command(s, args[2:])
+		case "open":
+			return project_open_command(s, args[2:])
 		case "templates":
 			return project_templates_command(s, args[2:])
 		case "new":
@@ -128,39 +130,4 @@ parse_arguments :: proc(args: []string, allowed: []string, max_positional: int, 
 		return parsed, fmt.tprintf("unexpected argument '%s'", parsed.positional[max_positional]), false
 	}
 	return parsed, "", true
-}
-
-// A table row that outlives the call making it.
-row :: proc(cells: ..string) -> []string {
-	return slice.clone(cells, context.temp_allocator)
-}
-
-// Lines of rows with each column but the last padded to its widest cell.
-format_table :: proc(rows: [][]string, indent := "") -> string {
-	widths: [8]int
-	for row in rows {
-		for cell, i in row[:len(row) - 1] {
-			widths[i] = max(widths[i], strings.rune_count(cell))
-		}
-	}
-	out := strings.builder_make(context.temp_allocator)
-	for row in rows {
-		line := strings.builder_make(context.temp_allocator)
-		strings.write_string(&line, indent)
-		for cell, i in row {
-			strings.write_string(&line, cell)
-			if i < len(row) - 1 {
-				for _ in 0 ..< widths[i] - strings.rune_count(cell) + 2 {
-					strings.write_byte(&line, ' ')
-				}
-			}
-		}
-		strings.write_string(&out, strings.trim_right_space(strings.to_string(line)))
-		strings.write_byte(&out, '\n')
-	}
-	return strings.to_string(out)
-}
-
-plural :: proc(count: int, one, many: string) -> string {
-	return fmt.tprintf("%d %s", count, count == 1 ? one : many)
 }
