@@ -61,7 +61,7 @@ internal static class SplashTab
 		progressBarField = splash.GetField( "ProgressBar", Instance );
 		loaderFailed = progressBarField is null;
 
-		pumpHook = new MonoMod.RuntimeDetour.Hook( pump, AroundPump );
+		pumpHook = Detours.On( pump, AroundPump );
 		Log.Write( "loading window tab installed" );
 	}
 

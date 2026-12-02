@@ -1,7 +1,7 @@
 using System.Reflection;
 using Detour = MonoMod.RuntimeDetour.Hook;
 
-namespace Toolgun.Hook.Compile;
+namespace Toolgun.Hook;
 
 /// <summary>
 /// Makes a detour so that one MonoMod cannot apply costs nothing but that patch. A Hook whose

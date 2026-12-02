@@ -70,9 +70,22 @@ namespace Toolgun.Hook
 		[MethodImpl( MethodImplOptions.NoInlining )]
 		static void ApplyEditor( Assembly tools )
 		{
-			SplashTab.Install( tools );
-			EditorBadge.Install( tools );
-			Compile.Compiling.Install( tools );
+			Each( "loading window tab", () => SplashTab.Install( tools ) );
+			Each( "editor badge", () => EditorBadge.Install( tools ) );
+			Each( "compile patches", () => Compile.Compiling.Install( tools ) );
+		}
+
+		// One patch that fails to install leaves the others in.
+		static void Each( string name, Action install )
+		{
+			try
+			{
+				install();
+			}
+			catch ( Exception e )
+			{
+				Log.Write( $"{name} skipped: {e.Message}" );
+			}
 		}
 	}
 

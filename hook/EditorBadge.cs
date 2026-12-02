@@ -26,7 +26,7 @@ internal static class EditorBadge
 			Log.Write( "editor badge skipped: EditorMainWindow.Startup is gone" );
 			return;
 		}
-		startupHook = new MonoMod.RuntimeDetour.Hook( startup, AfterStartup );
+		startupHook = Detours.On( startup, AfterStartup );
 	}
 
 	static void AfterStartup( Action<object> orig, object window )
