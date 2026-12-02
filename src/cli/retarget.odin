@@ -1,6 +1,8 @@
 package main
 
 import "core:fmt"
+import "core:mem/virtual"
+import "core:slice"
 import "core:strings"
 import "core:time"
 
@@ -164,6 +166,59 @@ retarget_clips_command :: proc(s: usecases.Services, args: []string) -> int {
 	}
 	fmt.print(presenters.format_table(rows[:]))
 	return EXIT_OK
+}
+
+// toolgun retarget check FILE... [--engine DIR] [--summary]: for each file,
+// every mesh part's material and textures, found or not, and its bounds
+// skinned at rest against the file's bind pose; then, for several files, how
+// many passed and why the others failed. --summary prints one line a file.
+retarget_check_command :: proc(s: usecases.Services, args: []string) -> int {
+	parsed, error, ok := parse_arguments(args, {"engine"}, max(int), {"summary"})
+	if !ok {
+		return usage_error(error)
+	}
+	if len(parsed.positional) == 0 {
+		return usage_error("retarget check needs a FILE")
+	}
+	_, summary := parsed.flags["summary"]
+	// Each file's reading frees the temporary allocator after it, so what the
+	// loop keeps lives in the command's own.
+	engine_path := strings.clone(engine_for(s, parsed))
+	paths := slice.clone(parsed.positional[:])
+	passed, failed, unreadable := 0, 0, 0
+	failures := make([dynamic]string)
+	for path in paths {
+		arena: virtual.Arena
+		_ = virtual.arena_init_growing(&arena)
+		defer virtual.arena_destroy(&arena)
+		check, check_error := usecases.retarget_check(s, path, virtual.arena_allocator(&arena), engine_path)
+		if check_error != "" {
+			unreadable += 1
+			fmt.printfln("%s: UNREADABLE: %s", path, check_error)
+			append(&failures, fmt.aprintf("%s: unreadable: %s", path, check_error))
+			continue
+		}
+		verdict := check.passed ? "pass" : "FAIL"
+		if check.passed {
+			passed += 1
+		} else {
+			failed += 1
+			append(&failures, fmt.aprintf("%s: %s", path, presenters.check_failures(check)))
+		}
+		meshes := len(check.source.meshes) == 0 ? "no mesh" : fmt.tprintf("%d parts, %d materials", len(check.parts), len(check.source.materials))
+		fmt.printfln("%s: %s (%s)", path, verdict, meshes)
+		if !summary && len(check.parts) > 0 {
+			fmt.print(presenters.format_table(presenters.check_rows(check), "  "))
+		}
+		free_all(context.temp_allocator)
+	}
+	if len(paths) > 1 {
+		fmt.printfln("\n%d files: %d passed, %d failed, %d unreadable", len(paths), passed, failed, unreadable)
+		for f in failures {
+			fmt.printfln("  %s", f)
+		}
+	}
+	return failed + unreadable == 0 ? EXIT_OK : EXIT_FAILURE
 }
 
 @(private = "file")

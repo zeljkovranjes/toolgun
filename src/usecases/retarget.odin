@@ -34,7 +34,13 @@ Retarget_Source :: struct {
 	// Empty when the file has no mesh, as a BVH.
 	meshes:       []domain.Mesh,
 	materials:    []domain.Material,
+	// Decoded for the preview (at most texture.PREVIEW_SIZE across), one per
+	// texture source: the textures as read, with their original bytes or paths.
 	images:       []domain.Image,
+	textures:     []model.Texture_Source,
+	// Where each material came from and what became of its textures (the
+	// files found), one per material.
+	material_reports: []Material_Report,
 	// Where each clip's keys are, for retarget_load_clip.
 	clip_sources: []Clip_Source,
 	// The folders s&box paths (models/...) resolve against, for a VMDL.
@@ -45,6 +51,10 @@ Retarget_Source :: struct {
 	// stand (bones nil otherwise): what its body profile is read from.
 	standing:     domain.Skeleton,
 }
+
+Material_Report :: domain.Material_Report
+Texture_Use :: domain.Texture_Use
+Texture_State :: domain.Texture_State
 
 // Where a clip's keys are: a take of a file, or an AnimGraph2 .anim naming one.
 Clip_Source :: struct {
@@ -110,7 +120,8 @@ retarget_open :: proc(s: Services, path: string, allocator := context.allocator,
 	source.clips = scene.clips
 	source.meshes = scene.meshes
 	source.materials = scene.materials
-	source.images = load_textures(s, scene.textures, source.materials, {filepath.dir(path)}, &notes)
+	source.textures = scene.textures
+	source.images, source.material_reports = load_textures(s, scene.textures, source.materials, nil, {filepath.dir(path)}, &notes)
 	source.clip_sources = make([]Clip_Source, len(scene.clips))
 	for &c, i in source.clip_sources {
 		c = {
@@ -300,13 +311,16 @@ base_name :: proc(path: string) -> string {
 }
 
 // Decodes the textures materials use, looking for each where exporters leave
-// them: as written, beside the file, in a textures or materials folder beside
-// it or one up. A texture that cannot be found or decoded leaves its materials
-// untextured.
+// them (find_texture), and gives each its alpha: from a translucency map's
+// brightness, and for a material whose file does not say how its alpha draws,
+// from the texture's own alpha. A texture that cannot be found or decoded
+// leaves its materials untextured. reports (one per material, or nil for new
+// ones) get what became of each material's textures.
 @(private)
-load_textures :: proc(s: Services, sources: []model.Texture_Source, materials: []model.Material, folders: []string, notes: ^[dynamic]string) -> []model.Image {
+load_textures :: proc(s: Services, sources: []model.Texture_Source, materials: []model.Material, reports: []Material_Report, folders: []string, notes: ^[dynamic]string) -> ([]model.Image, []Material_Report) {
 	images := make([]model.Image, len(sources))
-	decoded := make([]bool, len(sources), context.temp_allocator)
+	color_uses := make([]Texture_Use, len(sources), context.temp_allocator)
+	alpha_uses := make([]Texture_Use, len(sources), context.temp_allocator)
 	used := make([]bool, len(sources), context.temp_allocator)
 	for m in materials {
 		if m.texture >= 0 && m.texture < len(sources) {
@@ -317,51 +331,142 @@ load_textures :: proc(s: Services, sources: []model.Texture_Source, materials: [
 		if !used[i] {
 			continue
 		}
-		data := source.data
+		color := &color_uses[i]
+		decoded := false
+		switch {
+		case len(source.image.pixels) > 0:
+			images[i], decoded = source.image, true
+			color^ = {written = source.image.name, state = .Procedural}
+		case len(source.data) > 0:
+			images[i], decoded = texture.decode(source.data, base_name(source.path))
+			color^ = {written = source.path, state = decoded ? .Embedded : .Undecodable}
+		case source.path != "":
+			data, file := find_texture(s, source.path, folders)
+			color^ = {written = source.path, file = file, state = .Missing}
+			if len(data) > 0 {
+				images[i], decoded = texture.decode(data, base_name(source.path))
+				color.state = decoded ? .Found : .Undecodable
+			}
+		}
+		if color.state == .Missing || color.state == .Undecodable {
+			append(notes, fmt.aprintf("texture %s was %s", base_name(source.path), color.state == .Missing ? "not found" : "not decoded"))
+		}
+		if source.alpha_path == "" {
+			continue
+		}
+		alpha := &alpha_uses[i]
+		data, file := find_texture(s, source.alpha_path, folders)
+		alpha^ = {written = source.alpha_path, file = file, state = .Missing}
 		if len(data) == 0 {
-			data = find_texture(s, source.path, folders)
+			append(notes, fmt.aprintf("texture %s was not found", base_name(source.alpha_path)))
+			continue
 		}
-		if len(data) > 0 {
-			images[i], decoded[i] = texture.decode(data, base_name(source.path))
+		mask, ok := texture.decode(data, base_name(source.alpha_path), allocator = context.temp_allocator)
+		if !ok {
+			alpha.state = .Undecodable
+			append(notes, fmt.aprintf("texture %s was not decoded", base_name(source.alpha_path)))
+			continue
 		}
-		if !decoded[i] {
-			append(notes, fmt.aprintf("texture %s was not found or not decoded", base_name(source.path)))
+		alpha.state = .Found
+		if !decoded && source.path == "" && len(source.data) == 0 {
+			// Only an alpha: white, tinted by the material.
+			images[i], decoded = texture.white(mask.width, mask.height), true
+		}
+		if decoded {
+			texture.apply_alpha(images[i], mask)
 		}
 	}
-	for &m in materials {
-		if m.texture >= 0 && (m.texture >= len(sources) || !decoded[m.texture]) {
+	reports := reports
+	if reports == nil {
+		reports = make([]Material_Report, len(materials))
+	}
+	for &m, i in materials {
+		if m.texture < 0 || m.texture >= len(sources) {
+			if m.alpha == .Auto {
+				m.alpha = m.base_color.a < 1 ? .Blend : .Opaque
+			}
+			continue
+		}
+		reports[i].color, reports[i].alpha = color_uses[m.texture], alpha_uses[m.texture]
+		if len(images[m.texture].pixels) == 0 {
 			m.texture = -1
+			if m.alpha == .Auto {
+				m.alpha = .Opaque
+			}
+			continue
+		}
+		if m.alpha == .Auto {
+			m.alpha = texture.alpha_mode(images[m.texture])
+			// A cut-out or blended texture in a file that cannot say is a
+			// card (hair, lashes, foliage) seen from both sides.
+			m.double_sided = m.alpha != .Opaque
 		}
 	}
-	return images
+	return images, reports
 }
 
+// A texture's bytes and the file they came from, looked for where exporters
+// leave them: as written, beside the model, in a textures or materials folder
+// beside it or one up, by name in any letter case; then as a picture of the
+// same name in a format the reader decodes (a .png beside the .psd the file
+// names); then the file named even if it cannot be decoded.
 @(private)
-find_texture :: proc(s: Services, path: string, folders: []string) -> []byte {
+find_texture :: proc(s: Services, path: string, folders: []string) -> (data: []byte, file: string) {
 	if path == "" {
-		return nil
+		return
 	}
 	name := base_name(path)
-	if data, ok := s.files.read_file(path, context.allocator); ok {
-		return data
-	}
-	for folder in folders {
-		candidates := [?]string {
-			join({folder, path}, context.temp_allocator),
-			join({folder, name}, context.temp_allocator),
-			join({folder, "textures", name}, context.temp_allocator),
-			join({folder, "Textures", name}, context.temp_allocator),
-			join({folder, "materials", name}, context.temp_allocator),
-			join({folder, "..", "textures", name}, context.temp_allocator),
-			join({folder, "..", "Textures", name}, context.temp_allocator),
+	stem := filepath.stem(name)
+	ok: bool
+	for pass in 0 ..< 3 {
+		if pass != 1 && (pass == 2 || is_picture(name)) {
+			if data, ok = s.files.read_file(path, context.allocator); ok {
+				return data, path
+			}
+			for folder in folders {
+				file = join({folder, path})
+				if data, ok = s.files.read_file(file, context.allocator); ok {
+					return
+				}
+			}
 		}
-		for c in candidates {
-			if data, ok := s.files.read_file(c, context.allocator); ok {
-				return data
+		for folder in folders {
+			for sub in ([?]string{"", "textures", "Textures", "materials", "../textures", "../Textures"}) {
+				dir := sub == "" ? folder : join({folder, sub}, context.temp_allocator)
+				entries, listed := s.files.list_directory(dir, context.temp_allocator)
+				if !listed {
+					continue
+				}
+				for e in entries {
+					match: bool
+					switch pass {
+					case 0:
+						match = strings.equal_fold(e.name, name) && is_picture(e.name)
+					case 1:
+						match = strings.equal_fold(filepath.stem(e.name), stem) && is_picture(e.name)
+					case:
+						match = strings.equal_fold(e.name, name)
+					}
+					if match && e.kind == .File {
+						file = join({dir, e.name})
+						if data, ok = s.files.read_file(file, context.allocator); ok {
+							return
+						}
+					}
+				}
 			}
 		}
 	}
-	return nil
+	return nil, ""
+}
+
+@(private)
+is_picture :: proc(name: string) -> bool {
+	switch strings.to_lower(filepath.ext(name), context.temp_allocator) {
+	case ".png", ".jpg", ".jpeg", ".tga", ".bmp":
+		return true
+	}
+	return false
 }
 
 // ---- VMDL ---------------------------------------------------------------------
@@ -533,6 +638,7 @@ open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: stri
 	meshes := make([dynamic]model.Mesh)
 	materials := make([dynamic]model.Material)
 	textures := make([dynamic]model.Texture_Source)
+	reports := make([dynamic]Material_Report)
 	material_of := make(map[string]int, 16, context.temp_allocator)
 	scenes := make(map[string]model.Scene, 8, context.temp_allocator)
 	texture_folders := make([dynamic]string, context.temp_allocator)
@@ -594,6 +700,12 @@ open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: stri
 			for &p in out.positions {
 				p = model.transform_point(align, p * scale)
 			}
+			if len(mesh.bind_positions) > 0 {
+				out.bind_positions = slice.clone(mesh.bind_positions)
+				for &p in out.bind_positions {
+					p = model.transform_point(align, p * scale)
+				}
+			}
 			if len(mesh.normals) > 0 {
 				out.normals = slice.clone(mesh.normals)
 				for &n in out.normals {
@@ -620,7 +732,9 @@ open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: stri
 				if !seen {
 					index = len(materials)
 					material_of[m.name] = index
-					append(&materials, vmdl_material(s, source.roots, doc, mesh_folder, m, scene.textures, &textures))
+					material, report := vmdl_material(s, source.roots, doc, mesh_folder, m, scene.textures, &textures)
+					append(&materials, material)
+					append(&reports, report)
 				}
 				part.material = index
 			}
@@ -629,7 +743,8 @@ open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: stri
 	}
 	source.meshes = meshes[:]
 	source.materials = materials[:]
-	source.images = load_textures(s, textures[:], source.materials, texture_folders[:], notes)
+	source.textures = textures[:]
+	source.images, source.material_reports = load_textures(s, textures[:], source.materials, reports[:], texture_folders[:], notes)
 
 	// Clips: the model's own animations, then those its AnimGraph2 graphs play.
 	clips := make([dynamic]Clip_Info)
@@ -709,7 +824,8 @@ open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: stri
 					unit_meters = strings.has_suffix(fallback, ".vmdl") ? base.skeleton.unit_meters : base.skeleton.unit_meters / doc.scale
 				}
 				if len(source.meshes) == 0 && strings.has_suffix(fallback, ".vmdl") {
-					source.meshes, source.materials, source.images = base.meshes, base.materials, base.images
+					source.meshes, source.materials, source.images, source.material_reports = base.meshes, base.materials, base.images, base.material_reports
+					source.textures = base.textures
 				}
 			}
 		}
@@ -772,15 +888,14 @@ animation_graphs :: proc(s: Services, source: ^Retarget_Source, doc: vmdl.Model)
 }
 
 // A mesh material as s&box shows it: its .vmat (through the model's default
-// remaps, else beside the mesh file) and that material's colour texture; the
-// texture the mesh file names when no .vmat is found.
+// remaps, else beside the mesh file) with its colour texture or tint, its
+// translucency map, how its alpha draws and whether both faces show; an eye
+// shader's iris made from its values; the mesh file's own material when no
+// .vmat is found.
 @(private)
-vmdl_material :: proc(s: Services, roots: []string, doc: vmdl.Model, mesh_folder: string, m: model.Material, scene_textures: []model.Texture_Source, textures: ^[dynamic]model.Texture_Source) -> model.Material {
-	result := model.Material {
-		name       = m.name,
-		base_color = m.base_color,
-		texture    = -1,
-	}
+vmdl_material :: proc(s: Services, roots: []string, doc: vmdl.Model, mesh_folder: string, m: model.Material, scene_textures: []model.Texture_Source, textures: ^[dynamic]model.Texture_Source) -> (result: model.Material, report: Material_Report) {
+	result = m
+	result.texture = -1
 	vmat_name := strings.concatenate({m.name, ".vmat"}, context.temp_allocator)
 	candidates := make([dynamic]string, context.temp_allocator)
 	for remap in doc.material_remaps {
@@ -803,26 +918,54 @@ vmdl_material :: proc(s: Services, roots: []string, doc: vmdl.Model, mesh_folder
 		if !ok {
 			continue
 		}
-		doc_material, material_error := vmdl.read_material(string(data), context.temp_allocator)
+		vmat, material_error := vmdl.read_material(string(data), context.temp_allocator)
 		if material_error != "" {
 			continue
 		}
-		if doc_material.color_texture != "" {
-			if texture_file := resolve(s, roots, doc_material.color_texture); texture_file != "" {
-				result.texture = len(textures)
-				result.base_color = {1, 1, 1, 1}
-				append(textures, model.Texture_Source{path = texture_file})
-				return result
+		report.file, report.shader = file, strings.clone(vmat.shader)
+		result.base_color = vmat.tint
+		result.double_sided = vmat.double_sided
+		result.alpha, result.alpha_cutoff = .Opaque, 0.5
+		switch {
+		case vmat.translucent:
+			result.alpha = .Blend
+			result.base_color.a = vmat.opacity
+		case vmat.alpha_test:
+			result.alpha, result.alpha_cutoff = .Mask, vmat.alpha_reference
+		}
+		source: model.Texture_Source
+		switch {
+		case vmat.procedural_eye:
+			e := vmat.eye
+			source.image = texture.eye_image({iris_color = e.iris_color.rgb, iris_radius = e.iris_radius, iris_center = e.iris_center, pupil = e.pupil, seed = e.seed})
+		case vmat.color_texture != "":
+			// Found or not, the load reports what became of it.
+			source.path = resolve(s, roots, vmat.color_texture)
+			if source.path == "" {
+				source.path = strings.clone(vmat.color_texture)
 			}
 		}
-		result.base_color = doc_material.tint
-		return result
+		if vmat.translucency != "" && result.alpha != .Opaque {
+			source.alpha_path = resolve(s, roots, vmat.translucency)
+			if source.alpha_path == "" {
+				source.alpha_path = strings.clone(vmat.translucency)
+			}
+		}
+		if source.path != "" || source.alpha_path != "" || len(source.image.pixels) > 0 {
+			if source.path != "" || len(source.image.pixels) > 0 {
+				// The texture carries the colour.
+				result.base_color.rgb = 1
+			}
+			result.texture = len(textures)
+			append(textures, source)
+		}
+		return
 	}
 	if m.texture >= 0 && m.texture < len(scene_textures) {
 		result.texture = len(textures)
 		append(textures, scene_textures[m.texture])
 	}
-	return result
+	return
 }
 
 // ---- mapping ------------------------------------------------------------------

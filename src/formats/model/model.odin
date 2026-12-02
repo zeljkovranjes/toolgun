@@ -49,12 +49,28 @@ Image :: struct {
 	pixels: []u8,
 }
 
+// How a material's alpha (its texture's alpha times base_color.a) is used.
+Alpha_Mode :: enum u8 {
+	Opaque,
+	// Cut out where alpha is under alpha_cutoff (leaves, lashes, hair cards).
+	Mask,
+	// Blended over what is behind it (glass, overlays, hair edges).
+	Blend,
+	// The file does not say (FBX): the texture's alpha decides once decoded,
+	// opaque without one, cut out when it is mostly 0 or 1, blended otherwise.
+	Auto,
+}
+
 Material :: struct {
-	name:       string,
+	name:         string,
 	// Linear RGBA, 0..1; multiplies the texture.
-	base_color: [4]f32,
+	base_color:   [4]f32,
 	// Index in the images (a reader's Scene.textures); -1 for none.
-	texture:    int,
+	texture:      int,
+	alpha:        Alpha_Mode,
+	alpha_cutoff: f32,
+	// Both faces are seen; a single-sided material hides its back faces.
+	double_sided: bool,
 }
 
 // A run of a mesh's triangles drawn with one material.
@@ -78,6 +94,11 @@ Mesh :: struct {
 	weights:   [][4]f32,
 	indices:   []u32,
 	parts:     []Mesh_Part,
+	// Where each vertex would be if its strongest bone alone carried it from
+	// the file's bind pose to the rest (positions blend all its bones); empty
+	// when the file's bind pose is the rest. Far from positions means the
+	// blend deforms the mesh at rest.
+	bind_positions: [][3]f32,
 }
 
 // An animation a file holds, before its keys are read.
@@ -101,18 +122,14 @@ Clip :: struct {
 }
 
 // A texture a material uses, before it is decoded: a path as the file wrote it
-// (relative to the file, or absolute), or the bytes the file embeds; or for a
-// material with no colour texture, a constant fill. Its alpha may come from a
-// second image's brightness (an s&box material's translucency), scaled by
-// opacity and cut at half for alpha-tested materials; or the pixels are
-// already made (an eye shader's iris).
+// (relative to the file, or absolute), or the bytes the file embeds, or pixels
+// already made (an eye shader's iris). Its alpha may come from a second
+// image's brightness (an s&box material's translucency); a source with only
+// that is white.
 Texture_Source :: struct {
 	path:       string,
 	data:       []byte,
-	fill:       [4]f32,
 	alpha_path: string,
-	opacity:    f32,
-	alpha_test: bool,
 	image:      Image,
 }
 

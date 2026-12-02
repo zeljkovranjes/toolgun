@@ -434,10 +434,20 @@ read_meshes :: proc(d: ^Document, scene: ^model.Scene) {
 		if t := int(number_of(object_of(pbr, "baseColorTexture"), "index", -1)); t >= 0 && t < len(textures) {
 			texture = int(number_of(textures[t], "source", -1))
 		}
+		alpha := model.Alpha_Mode.Opaque
+		switch string_of(m, "alphaMode") {
+		case "MASK":
+			alpha = .Mask
+		case "BLEND":
+			alpha = .Blend
+		}
 		scene.materials[i] = {
-			name       = string_of(m, "name"),
-			base_color = color,
-			texture    = texture,
+			name         = string_of(m, "name"),
+			base_color   = color,
+			texture      = texture,
+			alpha        = alpha,
+			alpha_cutoff = f32(number_of(m, "alphaCutoff", 0.5)),
+			double_sided = bool_of(m, "doubleSided"),
 		}
 	}
 	images := array_of(d.root, "images")
@@ -489,6 +499,10 @@ read_mesh :: proc(d: ^Document, mesh: json.Value, node: int, skin: json.Value) -
 	node_world := d.world[node]
 
 	positions := make([dynamic][3]f32)
+	// Each vertex carried by its strongest joint alone; kept only when that
+	// differs from the blend somewhere.
+	bind_positions := make([dynamic][3]f32)
+	bind_differs := false
 	normals := make([dynamic][3]f32)
 	uvs := make([dynamic][2]f32)
 	joint_list := make([dynamic][4]u16)
@@ -524,7 +538,7 @@ read_mesh :: proc(d: ^Document, mesh: json.Value, node: int, skin: json.Value) -
 			influence_joints: [4]u16
 			influence_weights: [4]f32
 			if skinned && i < joints.count && i < weights.count {
-				total: f32
+				total, strongest := f32(0), -1
 				for k in 0 ..< 4 {
 					w := read_float(weights, i, k)
 					j := int(read_uint(joints, i, k))
@@ -533,6 +547,9 @@ read_mesh :: proc(d: ^Document, mesh: json.Value, node: int, skin: json.Value) -
 					}
 					world += w * (to_rest[j] * p).xyz
 					world_normal += w * (to_rest[j] * n).xyz
+					if strongest < 0 || w > influence_weights[strongest] {
+						strongest = k
+					}
 					total += w
 					influence_joints[k] = u16(max(joint_bone[j], 0))
 					influence_weights[k] = w
@@ -541,6 +558,12 @@ read_mesh :: proc(d: ^Document, mesh: json.Value, node: int, skin: json.Value) -
 					world /= total
 					influence_weights /= total
 				}
+				rigid := world
+				if strongest >= 0 {
+					rigid = (to_rest[int(read_uint(joints, i, strongest))] * p).xyz
+				}
+				bind_differs ||= linalg.length2(rigid - world) > 1e-10 * max(linalg.length2(world), 1)
+				append(&bind_positions, rigid)
 			} else {
 				world = (node_world * p).xyz
 				world_normal = (node_world * n).xyz
@@ -548,6 +571,7 @@ read_mesh :: proc(d: ^Document, mesh: json.Value, node: int, skin: json.Value) -
 					influence_joints = {u16(rigid_bone), 0, 0, 0}
 					influence_weights = {1, 0, 0, 0}
 				}
+				append(&bind_positions, world)
 			}
 			append(&positions, world)
 			append(&normals, linalg.normalize0(world_normal))
@@ -578,6 +602,7 @@ read_mesh :: proc(d: ^Document, mesh: json.Value, node: int, skin: json.Value) -
 	result.weights = has_bones ? weight_list[:] : nil
 	result.indices = indices[:]
 	result.parts = parts[:]
+	result.bind_positions = bind_differs ? bind_positions[:] : nil
 	return result, true
 }
 

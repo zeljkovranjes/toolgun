@@ -343,27 +343,34 @@ resource_path :: proc(v: json.Value) -> string {
 // What a preview takes from a material: its shader, colour texture and tint,
 // how see-through it is, and for s&box's procedural eye shader its iris.
 Material_Document :: struct {
-	shader:        string,
+	shader:          string,
 	// A file path, or "" when the colour is the constant in tint.
-	color_texture: string,
+	color_texture:   string,
 	// Linear RGB; alpha 1 (a tint's fourth number is no opacity).
-	tint:          [4]f32,
+	tint:            [4]f32,
 	// Alpha: a texture whose brightness is the opacity ("" for none), times opacity.
-	translucency:  string,
-	opacity:       f32,
-	// Cut out (alpha test) or blended (translucent) by that alpha.
-	alpha_test:    bool,
-	translucent:   bool,
-	eye:           Eye_Parameters,
+	translucency:    string,
+	opacity:         f32,
+	// Cut out (alpha test, at alpha_reference) or blended (translucent) by that alpha.
+	alpha_test:      bool,
+	alpha_reference: f32,
+	translucent:     bool,
+	// Back faces drawn too (F_RENDER_BACKFACES).
+	double_sided:    bool,
+	// Whether the shader draws an eye procedurally (eye holds its iris).
+	procedural_eye:  bool,
+	eye:             Eye_Parameters,
 }
 
-// shaders/citizen_eye.shader draws the iris itself: its colour, its radius and
-// centre on the eyeball's UVs, and the pupil as a fraction of the iris.
+// shaders/citizen_eye.shader draws the iris itself: its colour (sRGB), its
+// radius and centre on the eyeball's UVs, the pupil as a fraction of the
+// iris, and the seed of its fibre pattern.
 Eye_Parameters :: struct {
 	iris_color:  [4]f32,
 	iris_radius: f32,
 	iris_center: [2]f32,
 	pupil:       f32,
+	seed:        f32,
 }
 
 // Reads a .vmat, in KeyValues (Layer0 { ... }) or KV3 text.
@@ -379,7 +386,7 @@ read_material :: proc(text: string, allocator := context.allocator) -> (result: 
 		if layer == nil {
 			layer = root
 		}
-		for key in ([]string{"shader", "TextureColor", "g_vColorTint", "TextureTranslucency", "g_flOpacityScale", "F_ALPHA_TEST", "F_TRANSLUCENT", "g_vIrisColor", "g_flIrisRadius", "g_vIrisCenter", "g_flPupilSize"}) {
+		for key in ([]string{"shader", "TextureColor", "g_vColorTint", "TextureTranslucency", "g_flOpacityScale", "F_ALPHA_TEST", "g_flAlphaTestReference", "F_TRANSLUCENT", "F_RENDER_BACKFACES", "g_vIrisColor", "g_flIrisRadius", "g_vIrisCenter", "g_flPupilSize", "g_flDetailSeed"}) {
 			if v := kv3.get_string(layer, key); v != "" {
 				values[key] = v
 			}
@@ -419,13 +426,21 @@ read_material :: proc(text: string, allocator := context.allocator) -> (result: 
 		result.opacity *= parse_vector(scale).r
 	}
 	result.alpha_test = values["F_ALPHA_TEST"] == "1"
+	result.alpha_reference = 0.5
+	if reference, found := values["g_flAlphaTestReference"]; found {
+		result.alpha_reference = parse_vector(reference).r
+	}
 	result.translucent = values["F_TRANSLUCENT"] == "1"
-	if strings.contains(result.shader, "eye") {
+	result.double_sided = values["F_RENDER_BACKFACES"] == "1"
+	// The eye shader's defaults, from its source (citizen_eye.shader).
+	if strings.contains(result.shader, "citizen_eye") {
+		result.procedural_eye = true
 		result.eye = {
-			iris_color  = parse_vector(values["g_vIrisColor"] or_else "[0.3 0.2 0.1 1]"),
-			iris_radius = parse_vector(values["g_flIrisRadius"] or_else "0.17").r,
+			iris_color  = parse_vector(values["g_vIrisColor"] or_else "[0.28 0.19 0.11]"),
+			iris_radius = parse_vector(values["g_flIrisRadius"] or_else "0.20").r,
 			iris_center = parse_vector(values["g_vIrisCenter"] or_else "[0.5 0.5]").xy,
-			pupil       = parse_vector(values["g_flPupilSize"] or_else "0.3").r,
+			pupil       = parse_vector(values["g_flPupilSize"] or_else "0.30").r,
+			seed        = parse_vector(values["g_flDetailSeed"] or_else "1").r,
 		}
 	}
 	return

@@ -28,6 +28,7 @@ Usage:
   toolgun update [--engine DIR] [--all] [--dry-run]
   toolgun retarget map FILE [--preset NAME] [--target FILE] [--engine DIR] [--json]
   toolgun retarget clips FILE [--engine DIR]
+  toolgun retarget check FILE... [--engine DIR] [--summary]
   toolgun retarget presets
   toolgun retarget save-preset FILE NAME [--preset NAME]
 
@@ -36,7 +37,8 @@ The s&box install is the folder given with --engine, else the one chosen before,
 else FACEPUNCH_ENGINE, Steam's, a running one, or one found by a search.
 FILE is a rig or clip: FBX, glTF, GLB, BVH or an s&box VMDL. retarget map shows
 which bone plays each humanoid role, the preset used and the body profile, and with
---target whether the motion fits that model.
+--target whether the motion fits that model. retarget check lists each mesh part's
+material and textures, found or not, and whether skinning deforms it at rest.
 `
 
 main :: proc() {
@@ -73,6 +75,8 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 			return retarget_map_command(s, args[2:])
 		case "clips":
 			return retarget_clips_command(s, args[2:])
+		case "check":
+			return retarget_check_command(s, args[2:])
 		case "presets":
 			return retarget_presets_command(s, args[2:])
 		case "save-preset":

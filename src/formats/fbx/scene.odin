@@ -991,6 +991,10 @@ read_mesh :: proc(s: ^Loaded, mesh_model, geometry: int, model_materials: []int)
 
 	corner_of := make(map[Corner]u32, polygons.count, context.temp_allocator)
 	positions := make([dynamic][3]f32, 0, point_count)
+	// Each vertex carried by its strongest cluster alone; kept only when that
+	// differs from the blend somewhere.
+	bind_positions := make([dynamic][3]f32, 0, skinned ? point_count : 0)
+	bind_differs := false
 	normal_list := make([dynamic][3]f32, 0, normals.present ? point_count : 0)
 	uv_list := make([dynamic][2]f32, 0, uvs.present ? point_count : 0)
 	joints := make([dynamic][4]u16, 0, point_count)
@@ -1029,6 +1033,7 @@ read_mesh :: proc(s: ^Loaded, mesh_model, geometry: int, model_materials: []int)
 			p := [3]f32{f32(element(vertices, point * 3)), f32(element(vertices, point * 3 + 1)), f32(element(vertices, point * 3 + 2))}
 			influence := influences[point]
 			world, normal_world: [3]f32
+			rigid: [3]f32
 			if skinned && influence.weights[0] > 0 {
 				for k in 0 ..< 4 {
 					w := influence.weights[k]
@@ -1039,6 +1044,8 @@ read_mesh :: proc(s: ^Loaded, mesh_model, geometry: int, model_materials: []int)
 					world += w * (m * [4]f32{p.x, p.y, p.z, 1}).xyz
 					normal_world += w * (m * [4]f32{key.normal.x, key.normal.y, key.normal.z, 0}).xyz
 				}
+				rigid = (to_rest[influence.joints[0]] * [4]f32{p.x, p.y, p.z, 1}).xyz
+				bind_differs ||= linalg.length2(rigid - world) > 1e-10 * max(linalg.length2(world), 1)
 				for k in 0 ..< 4 {
 					influence.joints[k] = influence.weights[k] > 0 ? slot_bone[influence.joints[k]] : 0
 				}
@@ -1049,8 +1056,12 @@ read_mesh :: proc(s: ^Loaded, mesh_model, geometry: int, model_materials: []int)
 				if rigid_bone >= 0 {
 					influence = {joints = {u16(rigid_bone), 0, 0, 0}, weights = {1, 0, 0, 0}}
 				}
+				rigid = world
 			}
 			append(&positions, world)
+			if skinned {
+				append(&bind_positions, rigid)
+			}
 			if normals.present {
 				append(&normal_list, linalg.normalize0(normal_world))
 			}
@@ -1097,6 +1108,7 @@ read_mesh :: proc(s: ^Loaded, mesh_model, geometry: int, model_materials: []int)
 			uvs = uv_list[:],
 			joints = has_joints ? joints[:] : nil,
 			weights = has_joints ? weights[:] : nil,
+			bind_positions = bind_differs ? bind_positions[:] : nil,
 			indices = indices,
 			parts = parts[:],
 		},
@@ -1207,22 +1219,31 @@ read_material :: proc(s: ^Loaded, material: int, textures: ^[dynamic]model.Textu
 	} else {
 		color *= f32(property_number(s, o, "DiffuseFactor", 1))
 	}
+	// FBX says nothing reliable about blending (exporters disagree on what
+	// TransparencyFactor means): the texture's own alpha decides.
 	result := model.Material {
-		name       = o.name,
-		base_color = {clamp(color.x, 0, 1), clamp(color.y, 0, 1), clamp(color.z, 0, 1), 1},
-		texture    = -1,
+		name         = o.name,
+		base_color   = {clamp(color.x, 0, 1), clamp(color.y, 0, 1), clamp(color.z, 0, 1), 1},
+		texture      = -1,
+		alpha        = .Auto,
+		alpha_cutoff = 0.5,
 	}
 	// The colour texture: the one on a diffuse or base colour slot, else the
-	// first that is not a normal, bump or roughness map.
-	texture, fallback := -1, -1
+	// first that is not a normal, bump, roughness or opacity map; and an
+	// opacity map on a transparency slot.
+	texture, fallback, opacity := -1, -1, -1
 	for c in s.connections {
 		if c.parent != material || s.objects[c.child].class != "Texture" {
 			continue
 		}
 		slot := strings.to_lower(c.property, context.temp_allocator)
-		if strings.contains(slot, "diffuse") || strings.contains(slot, "basecolor") || strings.contains(slot, "base_color") || strings.contains(slot, "albedo") {
+		if strings.contains(slot, "transparen") || strings.contains(slot, "opacity") {
+			opacity = c.child
+			continue
+		}
+		if texture < 0 && (strings.contains(slot, "diffuse") || strings.contains(slot, "basecolor") || strings.contains(slot, "base_color") || strings.contains(slot, "albedo")) {
 			texture = c.child
-			break
+			continue
 		}
 		if fallback < 0 && !strings.contains(slot, "normal") && !strings.contains(slot, "bump") && !strings.contains(slot, "rough") && !strings.contains(slot, "specular") && !strings.contains(slot, "metal") {
 			fallback = c.child
@@ -1233,9 +1254,12 @@ read_material :: proc(s: ^Loaded, material: int, textures: ^[dynamic]model.Textu
 	}
 	if texture >= 0 {
 		source := texture_source(s, texture)
+		if opacity >= 0 && opacity != texture {
+			source.alpha_path = texture_source(s, opacity).path
+		}
 		if source.path != "" || len(source.data) > 0 {
 			for t, i in textures {
-				if t.path == source.path && len(t.data) == len(source.data) {
+				if t.path == source.path && t.alpha_path == source.alpha_path && len(t.data) == len(source.data) {
 					result.texture = i
 				}
 			}
