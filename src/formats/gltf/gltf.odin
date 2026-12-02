@@ -1,0 +1,811 @@
+// glTF 2.0, as .gltf JSON with its buffers or as one .glb: skeleton, meshes in
+// the skeleton's rest pose, materials, textures and animations. glTF is Y-up
+// and in metres.
+package gltf
+
+import "base:intrinsics"
+import "core:encoding/base64"
+import "core:encoding/json"
+import "core:math"
+import "core:math/linalg"
+import "core:slice"
+import "core:strings"
+
+import "../model"
+
+// glTF stores no frame rate; animations are sampled at this one.
+SAMPLE_FPS :: 30
+
+// Gives the bytes of a buffer or image a .gltf names by a relative URI; the
+// caller resolves it against the file's folder.
+Loader :: struct {
+	procedure: proc(data: rawptr, uri: string) -> (bytes: []byte, ok: bool),
+	data:      rawptr,
+}
+
+read :: proc(data: []byte, loader: Loader, allocator := context.allocator) -> (scene: model.Scene, error: string) {
+	context.allocator = allocator
+	d: Document
+	if error = load(&d, data, loader); error != "" {
+		return
+	}
+	scene.skeleton = d.skeleton
+	read_meshes(&d, &scene)
+	clips := make([]model.Clip_Info, len(d.animations))
+	for a, i in d.animations {
+		length := animation_length(&d, a)
+		clips[i] = {
+			name   = string_of(a, "name"),
+			frames = int(math.round(length * SAMPLE_FPS)) + 1,
+			fps    = SAMPLE_FPS,
+		}
+		if clips[i].name == "" {
+			clips[i].name = "animation"
+		}
+	}
+	scene.clips = clips
+	return scene, ""
+}
+
+read_clip :: proc(data: []byte, loader: Loader, index: int, allocator := context.allocator) -> (clip: model.Clip, skeleton: model.Skeleton, error: string) {
+	context.allocator = allocator
+	d: Document
+	if error = load(&d, data, loader); error != "" {
+		return
+	}
+	if index < 0 || index >= len(d.animations) {
+		return {}, d.skeleton, "glTF: no such animation"
+	}
+	return sample(&d, d.animations[index]), d.skeleton, ""
+}
+
+@(private)
+Document :: struct {
+	root:       json.Object,
+	nodes:      json.Array,
+	accessors:  json.Array,
+	views:      json.Array,
+	animations: json.Array,
+	buffers:    [][]byte,
+	parent:     []int,
+	local:      []model.Transform,
+	world:      []matrix[4, 4]f32,
+	// Nodes that are bones, parents first, and each node's bone (-1).
+	bones:      []int,
+	bone_of:    []int,
+	skeleton:   model.Skeleton,
+}
+
+@(private)
+load :: proc(d: ^Document, data: []byte, loader: Loader) -> (error: string) {
+	text := string(data)
+	binary: []byte
+	if len(data) >= 20 && string(data[:4]) == "glTF" {
+		// GLB: a header, a JSON chunk, then an optional binary chunk.
+		json_length := int(intrinsics.unaligned_load((^u32)(&data[12])))
+		if 20 + json_length > len(data) {
+			return "GLB: the JSON chunk runs past the end of the file"
+		}
+		text = string(data[20:][:json_length])
+		at := 20 + json_length
+		if at + 8 <= len(data) {
+			bin_length := int(intrinsics.unaligned_load((^u32)(&data[at])))
+			if at + 8 + bin_length <= len(data) {
+				binary = data[at + 8:][:bin_length]
+			}
+		}
+	}
+	value, err := json.parse_string(text, .JSON, true)
+	if err != nil {
+		return "glTF: the JSON does not parse"
+	}
+	root, is_object := value.(json.Object)
+	if !is_object {
+		return "glTF: the JSON is not an object"
+	}
+	d.root = root
+	d.nodes = array_of(root, "nodes")
+	d.accessors = array_of(root, "accessors")
+	d.views = array_of(root, "bufferViews")
+	d.animations = array_of(root, "animations")
+
+	buffer_list := array_of(root, "buffers")
+	d.buffers = make([][]byte, len(buffer_list))
+	for b, i in buffer_list {
+		uri := string_of(b, "uri")
+		switch {
+		case uri == "":
+			d.buffers[i] = binary
+		case strings.has_prefix(uri, "data:"):
+			d.buffers[i] = data_uri(uri)
+		case loader.procedure != nil:
+			d.buffers[i], _ = loader.procedure(loader.data, uri)
+		}
+	}
+
+	n := len(d.nodes)
+	d.parent = make([]int, n)
+	slice.fill(d.parent, -1)
+	d.local = make([]model.Transform, n)
+	for node, i in d.nodes {
+		for c in array_of(node, "children") {
+			if k := int(number(c)); k >= 0 && k < n {
+				d.parent[k] = i
+			}
+		}
+		d.local[i] = node_transform(node)
+	}
+	d.world = make([]matrix[4, 4]f32, n)
+	done := make([]bool, n, context.temp_allocator)
+	for i in 0 ..< n {
+		world_of(d, i, done)
+	}
+	select_bones(d)
+	if len(d.bones) == 0 {
+		return "glTF: the file has no skeleton"
+	}
+	bones := make([]model.Bone, len(d.bones))
+	for node, b in d.bones {
+		parent := nearest_bone(d, d.parent[node])
+		local := d.world[node]
+		if parent >= 0 {
+			local = linalg.inverse(d.world[d.bones[parent]]) * local
+		}
+		bones[b] = {
+			name   = string_of(d.nodes[node], "name"),
+			parent = parent,
+			rest   = model.transform_from_matrix(local),
+		}
+		if bones[b].name == "" {
+			bones[b].name = strings.concatenate({"node_", int_text(node)})
+		}
+	}
+	d.skeleton = {
+		bones       = bones,
+		up_axis     = .Y,
+		unit_meters = 1,
+	}
+	return ""
+}
+
+@(private)
+world_of :: proc(d: ^Document, i: int, done: []bool) -> matrix[4, 4]f32 {
+	if done[i] {
+		return d.world[i]
+	}
+	m := model.transform_to_matrix(d.local[i])
+	if p := d.parent[i]; p >= 0 {
+		m = world_of(d, p, done) * m
+	}
+	d.world[i] = m
+	done[i] = true
+	return m
+}
+
+@(private)
+node_transform :: proc(node: json.Value) -> model.Transform {
+	if m := array_of(node, "matrix"); len(m) == 16 {
+		mat: matrix[4, 4]f32
+		for column in 0 ..< 4 {
+			for row in 0 ..< 4 {
+				mat[row, column] = f32(number(m[column * 4 + row]))
+			}
+		}
+		return model.transform_from_matrix(mat)
+	}
+	t := model.TRANSFORM_IDENTITY
+	if v := array_of(node, "translation"); len(v) == 3 {
+		t.translation = {f32(number(v[0])), f32(number(v[1])), f32(number(v[2]))}
+	}
+	if v := array_of(node, "rotation"); len(v) == 4 {
+		t.rotation = quaternion(w = f32(number(v[3])), x = f32(number(v[0])), y = f32(number(v[1])), z = f32(number(v[2])))
+	}
+	if v := array_of(node, "scale"); len(v) == 3 {
+		t.scale = {f32(number(v[0])), f32(number(v[1])), f32(number(v[2]))}
+	}
+	return t
+}
+
+// Every skin's joints and their ancestors; without skins, the animated nodes
+// and their ancestors; without either, every node without a mesh.
+@(private)
+select_bones :: proc(d: ^Document) {
+	n := len(d.nodes)
+	kept := make([]bool, n, context.temp_allocator)
+	any_kept := false
+	keep :: proc(d: ^Document, kept: []bool, node: int) {
+		for k := node; k >= 0 && !kept[k]; k = d.parent[k] {
+			kept[k] = true
+		}
+	}
+	for skin in array_of(d.root, "skins") {
+		for j in array_of(skin, "joints") {
+			if k := int(number(j)); k >= 0 && k < n {
+				keep(d, kept, k)
+				any_kept = true
+			}
+		}
+	}
+	if !any_kept {
+		for a in d.animations {
+			for c in array_of(a, "channels") {
+				target := object_of(c, "target")
+				if k := int(number_of(target, "node", -1)); k >= 0 && k < n {
+					keep(d, kept, k)
+					any_kept = true
+				}
+			}
+		}
+	}
+	if !any_kept {
+		for node, i in d.nodes {
+			if _, has_mesh := object_get(node, "mesh"); !has_mesh {
+				kept[i] = true
+			}
+		}
+	}
+	children := make([][dynamic]int, n, context.temp_allocator)
+	for p, i in d.parent {
+		if p >= 0 {
+			append(&children[p], i)
+		}
+	}
+	bones := make([dynamic]int)
+	visit :: proc(kept: []bool, children: [][dynamic]int, bones: ^[dynamic]int, node: int) {
+		if kept[node] {
+			append(bones, node)
+		}
+		for c in children[node] {
+			visit(kept, children, bones, c)
+		}
+	}
+	for p, i in d.parent {
+		if p < 0 {
+			visit(kept, children, &bones, i)
+		}
+	}
+	d.bones = bones[:]
+	d.bone_of = make([]int, n)
+	slice.fill(d.bone_of, -1)
+	for node, b in d.bones {
+		d.bone_of[node] = b
+	}
+}
+
+@(private)
+nearest_bone :: proc(d: ^Document, node: int) -> int {
+	for k := node; k >= 0; k = d.parent[k] {
+		if d.bone_of[k] >= 0 {
+			return d.bone_of[k]
+		}
+	}
+	return -1
+}
+
+// ---- accessors ----------------------------------------------------------------
+
+@(private)
+Accessor :: struct {
+	data:       []byte,
+	count:      int,
+	components: int,
+	kind:       int,
+	stride:     int,
+	normalized: bool,
+}
+
+@(private)
+accessor :: proc(d: ^Document, index: int) -> (a: Accessor, ok: bool) {
+	if index < 0 || index >= len(d.accessors) {
+		return
+	}
+	acc := d.accessors[index]
+	a.count = int(number_of(acc, "count", 0))
+	a.kind = int(number_of(acc, "componentType", 5126))
+	a.normalized = bool_of(acc, "normalized")
+	switch string_of(acc, "type") {
+	case "SCALAR":
+		a.components = 1
+	case "VEC2":
+		a.components = 2
+	case "VEC3":
+		a.components = 3
+	case "VEC4":
+		a.components = 4
+	case "MAT4":
+		a.components = 16
+	case:
+		return
+	}
+	view_index := int(number_of(acc, "bufferView", -1))
+	if view_index < 0 || view_index >= len(d.views) {
+		// Sparse-only accessors read as zeros, which no rig here needs.
+		return
+	}
+	view := d.views[view_index]
+	buffer := int(number_of(view, "buffer", 0))
+	if buffer >= len(d.buffers) {
+		return
+	}
+	start := int(number_of(view, "byteOffset", 0)) + int(number_of(acc, "byteOffset", 0))
+	length := int(number_of(view, "byteLength", 0))
+	element := component_size(a.kind) * a.components
+	a.stride = int(number_of(view, "byteStride", 0))
+	if a.stride == 0 {
+		a.stride = element
+	}
+	data := d.buffers[buffer]
+	needed := a.count > 0 ? (a.count - 1) * a.stride + element : 0
+	view_end := int(number_of(view, "byteOffset", 0)) + length
+	if start + needed > len(data) || start + needed > view_end {
+		return
+	}
+	a.data = data[start:][:needed]
+	return a, true
+}
+
+@(private)
+component_size :: proc(kind: int) -> int {
+	switch kind {
+	case 5120, 5121:
+		return 1
+	case 5122, 5123:
+		return 2
+	}
+	return 4
+}
+
+// Component c of element i as a float, normalized integers scaled to 0..1.
+@(private)
+read_float :: #force_inline proc(a: Accessor, i, c: int) -> f32 {
+	at := &a.data[i * a.stride + c * component_size(a.kind)]
+	switch a.kind {
+	case 5126:
+		return intrinsics.unaligned_load((^f32)(at))
+	case 5121:
+		v := f32(at^)
+		return a.normalized ? v / 255 : v
+	case 5123:
+		v := f32(intrinsics.unaligned_load((^u16)(at)))
+		return a.normalized ? v / 65535 : v
+	case 5120:
+		v := f32((^i8)(at)^)
+		return a.normalized ? max(v / 127, -1) : v
+	case 5122:
+		v := f32(intrinsics.unaligned_load((^i16)(at)))
+		return a.normalized ? max(v / 32767, -1) : v
+	case 5125:
+		return f32(intrinsics.unaligned_load((^u32)(at)))
+	}
+	return 0
+}
+
+@(private)
+read_uint :: #force_inline proc(a: Accessor, i, c: int) -> u32 {
+	at := &a.data[i * a.stride + c * component_size(a.kind)]
+	switch a.kind {
+	case 5121:
+		return u32(at^)
+	case 5123:
+		return u32(intrinsics.unaligned_load((^u16)(at)))
+	case 5125:
+		return intrinsics.unaligned_load((^u32)(at))
+	}
+	return u32(read_float(a, i, c))
+}
+
+// ---- meshes -------------------------------------------------------------------
+
+@(private)
+read_meshes :: proc(d: ^Document, scene: ^model.Scene) {
+	mesh_list := array_of(d.root, "meshes")
+	skins := array_of(d.root, "skins")
+	meshes := make([dynamic]model.Mesh)
+	for node, i in d.nodes {
+		mesh_index := int(number_of(node, "mesh", -1))
+		if mesh_index < 0 || mesh_index >= len(mesh_list) {
+			continue
+		}
+		skin_index := int(number_of(node, "skin", -1))
+		skin: json.Value
+		if skin_index >= 0 && skin_index < len(skins) {
+			skin = skins[skin_index]
+		}
+		if mesh, ok := read_mesh(d, mesh_list[mesh_index], i, skin); ok {
+			if mesh.name == "" {
+				mesh.name = string_of(node, "name")
+			}
+			append(&meshes, mesh)
+		}
+	}
+	scene.meshes = meshes[:]
+
+	materials := array_of(d.root, "materials")
+	textures := array_of(d.root, "textures")
+	scene.materials = make([]model.Material, len(materials))
+	for m, i in materials {
+		pbr := object_of(m, "pbrMetallicRoughness")
+		color := [4]f32{1, 1, 1, 1}
+		if factor := array_of(pbr, "baseColorFactor"); len(factor) == 4 {
+			color = {f32(number(factor[0])), f32(number(factor[1])), f32(number(factor[2])), f32(number(factor[3]))}
+		}
+		texture := -1
+		if t := int(number_of(object_of(pbr, "baseColorTexture"), "index", -1)); t >= 0 && t < len(textures) {
+			texture = int(number_of(textures[t], "source", -1))
+		}
+		scene.materials[i] = {
+			name       = string_of(m, "name"),
+			base_color = color,
+			texture    = texture,
+		}
+	}
+	images := array_of(d.root, "images")
+	scene.textures = make([]model.Texture_Source, len(images))
+	for image, i in images {
+		uri := string_of(image, "uri")
+		if strings.has_prefix(uri, "data:") {
+			scene.textures[i].data = data_uri(uri)
+		} else if uri != "" {
+			scene.textures[i].path = uri
+		} else if view := int(number_of(image, "bufferView", -1)); view >= 0 && view < len(d.views) {
+			v := d.views[view]
+			buffer := int(number_of(v, "buffer", 0))
+			start := int(number_of(v, "byteOffset", 0))
+			length := int(number_of(v, "byteLength", 0))
+			if buffer < len(d.buffers) && start + length <= len(d.buffers[buffer]) {
+				scene.textures[i].data = d.buffers[buffer][start:][:length]
+			}
+		}
+	}
+}
+
+@(private)
+read_mesh :: proc(d: ^Document, mesh: json.Value, node: int, skin: json.Value) -> (result: model.Mesh, ok: bool) {
+	result.name = string_of(mesh, "name")
+	// Each joint's matrix from the bind pose to the rest: rest world * inverse bind.
+	joint_bone: []int
+	to_rest: []matrix[4, 4]f32
+	if skin != nil {
+		joints := array_of(skin, "joints")
+		joint_bone = make([]int, len(joints), context.temp_allocator)
+		to_rest = make([]matrix[4, 4]f32, len(joints), context.temp_allocator)
+		inverse_binds, has_binds := accessor(d, int(number_of(skin, "inverseBindMatrices", -1)))
+		for j, k in joints {
+			joint := int(number(j))
+			joint_bone[k] = joint >= 0 && joint < len(d.bone_of) ? d.bone_of[joint] : -1
+			inverse_bind: matrix[4, 4]f32 = 1
+			if has_binds && k < inverse_binds.count {
+				for column in 0 ..< 4 {
+					for row in 0 ..< 4 {
+						inverse_bind[row, column] = read_float(inverse_binds, k, column * 4 + row)
+					}
+				}
+			}
+			to_rest[k] = joint >= 0 && joint < len(d.world) ? d.world[joint] * inverse_bind : 1
+		}
+	}
+	rigid_bone := nearest_bone(d, node)
+	node_world := d.world[node]
+
+	positions := make([dynamic][3]f32)
+	normals := make([dynamic][3]f32)
+	uvs := make([dynamic][2]f32)
+	joint_list := make([dynamic][4]u16)
+	weight_list := make([dynamic][4]f32)
+	indices := make([dynamic]u32)
+	parts := make([dynamic]model.Mesh_Part)
+	all_normals, all_uvs := true, true
+	for primitive in array_of(mesh, "primitives") {
+		// Triangles only: points and lines draw nothing in a preview.
+		if mode := int(number_of(primitive, "mode", 4)); mode != 4 {
+			continue
+		}
+		attributes := object_of(primitive, "attributes")
+		position, has_position := accessor(d, int(number_of(attributes, "POSITION", -1)))
+		if !has_position {
+			continue
+		}
+		normal, has_normal := accessor(d, int(number_of(attributes, "NORMAL", -1)))
+		uv, has_uv := accessor(d, int(number_of(attributes, "TEXCOORD_0", -1)))
+		joints, has_joints := accessor(d, int(number_of(attributes, "JOINTS_0", -1)))
+		weights, has_weights := accessor(d, int(number_of(attributes, "WEIGHTS_0", -1)))
+		skinned := skin != nil && has_joints && has_weights
+		all_normals &&= has_normal
+		all_uvs &&= has_uv
+		base := u32(len(positions))
+		for i in 0 ..< position.count {
+			p := [4]f32{read_float(position, i, 0), read_float(position, i, 1), read_float(position, i, 2), 1}
+			n: [4]f32
+			if has_normal && i < normal.count {
+				n = {read_float(normal, i, 0), read_float(normal, i, 1), read_float(normal, i, 2), 0}
+			}
+			world, world_normal: [3]f32
+			influence_joints: [4]u16
+			influence_weights: [4]f32
+			if skinned && i < joints.count && i < weights.count {
+				total: f32
+				for k in 0 ..< 4 {
+					w := read_float(weights, i, k)
+					j := int(read_uint(joints, i, k))
+					if w <= 0 || j >= len(to_rest) {
+						continue
+					}
+					world += w * (to_rest[j] * p).xyz
+					world_normal += w * (to_rest[j] * n).xyz
+					total += w
+					influence_joints[k] = u16(max(joint_bone[j], 0))
+					influence_weights[k] = w
+				}
+				if total > 0 {
+					world /= total
+					influence_weights /= total
+				}
+			} else {
+				world = (node_world * p).xyz
+				world_normal = (node_world * n).xyz
+				if rigid_bone >= 0 {
+					influence_joints = {u16(rigid_bone), 0, 0, 0}
+					influence_weights = {1, 0, 0, 0}
+				}
+			}
+			append(&positions, world)
+			append(&normals, linalg.normalize0(world_normal))
+			append(&uvs, has_uv && i < uv.count ? [2]f32{read_float(uv, i, 0), read_float(uv, i, 1)} : [2]f32{})
+			append(&joint_list, influence_joints)
+			append(&weight_list, influence_weights)
+		}
+		first := len(indices)
+		if index, has_index := accessor(d, int(number_of(primitive, "indices", -1))); has_index {
+			for i in 0 ..< index.count {
+				append(&indices, base + read_uint(index, i, 0))
+			}
+		} else {
+			for i in 0 ..< position.count {
+				append(&indices, base + u32(i))
+			}
+		}
+		append(&parts, model.Mesh_Part{first = first, count = len(indices) - first, material = int(number_of(primitive, "material", -1))})
+	}
+	if len(positions) == 0 {
+		return {}, false
+	}
+	has_bones := skin != nil || rigid_bone >= 0
+	result.positions = positions[:]
+	result.normals = all_normals ? normals[:] : nil
+	result.uvs = all_uvs ? uvs[:] : nil
+	result.joints = has_bones ? joint_list[:] : nil
+	result.weights = has_bones ? weight_list[:] : nil
+	result.indices = indices[:]
+	result.parts = parts[:]
+	return result, true
+}
+
+// ---- animations ---------------------------------------------------------------
+
+@(private)
+animation_length :: proc(d: ^Document, animation: json.Value) -> f32 {
+	length: f32
+	for sampler in array_of(animation, "samplers") {
+		acc := d.accessors
+		input := int(number_of(sampler, "input", -1))
+		if input >= 0 && input < len(acc) {
+			if m := array_of(acc[input], "max"); len(m) > 0 {
+				length = max(length, f32(number(m[0])))
+				continue
+			}
+		}
+		if times, ok := accessor(d, input); ok && times.count > 0 {
+			length = max(length, read_float(times, times.count - 1, 0))
+		}
+	}
+	return length
+}
+
+@(private)
+sample :: proc(d: ^Document, animation: json.Value) -> model.Clip {
+	length := animation_length(d, animation)
+	frames := int(math.round(length * SAMPLE_FPS)) + 1
+	n := len(d.bones)
+	clip := model.Clip {
+		name         = string_of(animation, "name"),
+		fps          = SAMPLE_FPS,
+		frames       = frames,
+		bone_count   = n,
+		translations = make([][3]f32, frames * n),
+		rotations    = make([]quaternion128, frames * n),
+		scales       = make([][3]f32, frames * n),
+	}
+	// The nodes' own channels first, starting from their rest TRS.
+	for f in 0 ..< frames {
+		for node, b in d.bones {
+			rest := d.local[node]
+			clip.translations[f * n + b] = rest.translation
+			clip.rotations[f * n + b] = rest.rotation
+			clip.scales[f * n + b] = rest.scale
+		}
+	}
+	samplers := array_of(animation, "samplers")
+	for channel in array_of(animation, "channels") {
+		target := object_of(channel, "target")
+		node := int(number_of(target, "node", -1))
+		if node < 0 || node >= len(d.bone_of) || d.bone_of[node] < 0 {
+			continue
+		}
+		bone := d.bone_of[node]
+		s := int(number_of(channel, "sampler", -1))
+		if s < 0 || s >= len(samplers) {
+			continue
+		}
+		sampler := samplers[s]
+		input, has_input := accessor(d, int(number_of(sampler, "input", -1)))
+		output, has_output := accessor(d, int(number_of(sampler, "output", -1)))
+		if !has_input || !has_output || input.count == 0 {
+			continue
+		}
+		interpolation := string_of(sampler, "interpolation")
+		cubic := interpolation == "CUBICSPLINE"
+		step := interpolation == "STEP"
+		path := string_of(target, "path")
+		for f in 0 ..< frames {
+			lo, hi, k := keys_around(input, f32(f) / SAMPLE_FPS)
+			if step {
+				hi, k = lo, 0
+			}
+			at := f * n + bone
+			switch path {
+			case "translation":
+				clip.translations[at] = math.lerp(vector3(output, lo, cubic), vector3(output, hi, cubic), k)
+			case "scale":
+				clip.scales[at] = math.lerp(vector3(output, lo, cubic), vector3(output, hi, cubic), k)
+			case "rotation":
+				a, b := quat(output, lo, cubic), quat(output, hi, cubic)
+				if a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w < 0 {
+					b = -b
+				}
+				clip.rotations[at] = linalg.normalize(a + (b - a) * quaternion128(k))
+			}
+		}
+	}
+	// A bone whose parent node is not a bone also carries the rest offset of the
+	// nodes between it and the bone above.
+	for node, b in d.bones {
+		parent := d.parent[node]
+		if parent < 0 || d.bone_of[parent] >= 0 {
+			continue
+		}
+		m := d.world[parent]
+		if above := nearest_bone(d, parent); above >= 0 {
+			m = linalg.inverse(d.world[d.bones[above]]) * m
+		}
+		offset := model.transform_from_matrix(m)
+		for f in 0 ..< frames {
+			at := f * n + b
+			local := model.transform_mul(offset, model.Transform{clip.translations[at], clip.rotations[at], clip.scales[at]})
+			clip.translations[at], clip.rotations[at], clip.scales[at] = local.translation, local.rotation, local.scale
+		}
+	}
+	return clip
+}
+
+@(private)
+keys_around :: proc(times: Accessor, time: f32) -> (lo, hi: int, k: f32) {
+	n := times.count
+	if time <= read_float(times, 0, 0) {
+		return 0, 0, 0
+	}
+	if time >= read_float(times, n - 1, 0) {
+		return n - 1, n - 1, 0
+	}
+	lo, hi = 0, n - 1
+	for hi - lo > 1 {
+		mid := (lo + hi) / 2
+		if read_float(times, mid, 0) <= time {
+			lo = mid
+		} else {
+			hi = mid
+		}
+	}
+	a, b := read_float(times, lo, 0), read_float(times, hi, 0)
+	return lo, hi, b > a ? (time - a) / (b - a) : 0
+}
+
+// A cubic spline key stores in-tangent, value, out-tangent: the value is the middle.
+@(private)
+vector3 :: proc(a: Accessor, key: int, cubic: bool) -> [3]f32 {
+	i := cubic ? key * 3 + 1 : key
+	if i >= a.count {
+		return {}
+	}
+	return {read_float(a, i, 0), read_float(a, i, 1), read_float(a, i, 2)}
+}
+
+@(private)
+quat :: proc(a: Accessor, key: int, cubic: bool) -> quaternion128 {
+	i := cubic ? key * 3 + 1 : key
+	if i >= a.count {
+		return 1
+	}
+	return quaternion(w = read_float(a, i, 3), x = read_float(a, i, 0), y = read_float(a, i, 1), z = read_float(a, i, 2))
+}
+
+// ---- JSON helpers -------------------------------------------------------------
+
+@(private)
+object_get :: proc(v: json.Value, key: string) -> (json.Value, bool) {
+	o, ok := v.(json.Object)
+	if !ok {
+		return nil, false
+	}
+	value, found := o[key]
+	return value, found
+}
+
+@(private)
+array_of :: proc(v: json.Value, key: string) -> json.Array {
+	value, _ := object_get(v, key)
+	a, _ := value.(json.Array)
+	return a
+}
+
+@(private)
+object_of :: proc(v: json.Value, key: string) -> json.Value {
+	value, _ := object_get(v, key)
+	return value
+}
+
+@(private)
+string_of :: proc(v: json.Value, key: string) -> string {
+	value, _ := object_get(v, key)
+	s, _ := value.(json.String)
+	return string(s)
+}
+
+@(private)
+bool_of :: proc(v: json.Value, key: string) -> bool {
+	value, _ := object_get(v, key)
+	b, _ := value.(json.Boolean)
+	return bool(b)
+}
+
+@(private)
+number_of :: proc(v: json.Value, key: string, fallback: f64) -> f64 {
+	value, found := object_get(v, key)
+	return found ? number(value) : fallback
+}
+
+@(private)
+number :: proc(v: json.Value) -> f64 {
+	#partial switch n in v {
+	case json.Float:
+		return f64(n)
+	case json.Integer:
+		return f64(n)
+	}
+	return 0
+}
+
+@(private)
+data_uri :: proc(uri: string) -> []byte {
+	comma := strings.index_byte(uri, ',')
+	if comma < 0 || !strings.contains(uri[:comma], ";base64") {
+		return nil
+	}
+	decoded, err := base64.decode(uri[comma + 1:])
+	return err == nil ? decoded : nil
+}
+
+@(private)
+int_text :: proc(value: int) -> string {
+	buffer := make([]byte, 20)
+	n := value
+	at := len(buffer)
+	for {
+		at -= 1
+		buffer[at] = byte('0' + n % 10)
+		n /= 10
+		if n == 0 {
+			break
+		}
+	}
+	return string(buffer[at:])
+}

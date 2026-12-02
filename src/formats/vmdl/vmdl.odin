@@ -1,0 +1,406 @@
+// s&box ModelDoc files: a model (.vmdl) and the prefabs it pulls in, the
+// AnimGraph2 files around it (.ag graphs, .skel skeletons, .anim clips) and the
+// materials (.vmat) its meshes use. This reads what they reference; the files
+// themselves (meshes, clips, textures) are read by their own readers.
+package vmdl
+
+import "core:encoding/json"
+import "core:strconv"
+import "core:strings"
+
+import "../kv3"
+import "../../keyvalues"
+
+// Gives the text of a file named by an s&box path (models/x/y.vmdl_prefab),
+// relative to the content roots.
+Loader :: struct {
+	procedure: proc(data: rawptr, path: string) -> (text: string, ok: bool),
+	data:      rawptr,
+}
+
+// A mesh file the model renders, and which of its meshes.
+Render_Mesh :: struct {
+	name:     string,
+	filename: string,
+	// The file's mesh nodes it keeps; every one when exclude_by_default is false.
+	exceptions:         []string,
+	exclude_by_default: bool,
+	scale:    f32,
+}
+
+// An animation the model lists: a clip in a source file.
+Animation :: struct {
+	name:       string,
+	source:     string,
+	take:       int,
+	// -1 for the clip's own ends and rate.
+	start:      int,
+	end:        int,
+	fps:        f32,
+}
+
+Material_Remap :: struct {
+	from, to: string,
+}
+
+Model :: struct {
+	// Meshes shown by default: the first level of detail and each body group's
+	// first choice.
+	meshes:          []Render_Mesh,
+	animations:      []Animation,
+	// ScaleAndMirror's scale, 1 when the model has none.
+	scale:           f32,
+	material_remaps: []Material_Remap,
+	// The classic graph (.vanmgrph) and the AnimGraph2 graph (.ag), "" for none.
+	anim_graph:      string,
+	animation_graph: string,
+	base_model:      string,
+	// Prefabs the loader could not give.
+	missing:         []string,
+}
+
+// Reads a model and the prefabs it pulls in, depth first in file order.
+read :: proc(text: string, loader: Loader, allocator := context.allocator) -> (result: Model, error: string) {
+	context.allocator = allocator
+	r := Reading {
+		loader = loader,
+		scale  = 1,
+	}
+	r.meshes = make([dynamic]Render_Mesh)
+	r.animations = make([dynamic]Animation)
+	r.remaps = make([dynamic]Material_Remap)
+	r.missing = make([dynamic]string)
+	r.lod0 = make(map[string]bool)
+	r.lodded = make(map[string]bool)
+	r.hidden = make(map[string]bool)
+	if error = read_document(&r, text, 0); error != "" {
+		return
+	}
+	meshes := make([dynamic]Render_Mesh, 0, len(r.meshes))
+	for m in r.meshes {
+		if r.hidden[m.name] || (r.lodded[m.name] && !r.lod0[m.name]) {
+			continue
+		}
+		append(&meshes, m)
+	}
+	return {
+			meshes = meshes[:],
+			animations = r.animations[:],
+			scale = r.scale,
+			material_remaps = r.remaps[:],
+			anim_graph = r.anim_graph,
+			animation_graph = r.animation_graph,
+			base_model = r.base_model,
+			missing = r.missing[:],
+		},
+		""
+}
+
+@(private)
+Reading :: struct {
+	loader:          Loader,
+	meshes:          [dynamic]Render_Mesh,
+	animations:      [dynamic]Animation,
+	remaps:          [dynamic]Material_Remap,
+	missing:         [dynamic]string,
+	scale:           f32,
+	anim_graph:      string,
+	animation_graph: string,
+	base_model:      string,
+	// Meshes in the nearest level of detail, in any level, and not shown by default.
+	lod0:            map[string]bool,
+	lodded:          map[string]bool,
+	hidden:          map[string]bool,
+	lowest_switch:   f64,
+	has_lod:         bool,
+}
+
+@(private)
+read_document :: proc(r: ^Reading, text: string, depth: int) -> (error: string) {
+	root: kv3.Value
+	if root, error = kv3.parse(text); error != "" {
+		return
+	}
+	node := kv3.get(root, "rootNode")
+	if node == nil {
+		return "VMDL: no rootNode"
+	}
+	if depth == 0 {
+		r.anim_graph = kv3.get_string(node, "anim_graph_name")
+		r.animation_graph = kv3.get_string(node, "animation_graph_name")
+		r.base_model = kv3.get_string(node, "base_model_name")
+	}
+	visit(r, node, depth)
+	return ""
+}
+
+@(private)
+visit :: proc(r: ^Reading, node: kv3.Value, depth: int) {
+	switch kv3.get_string(node, "_class") {
+	case "Prefab":
+		path := kv3.get_string(node, "target_file")
+		// Prefabs nest; a cycle stops here.
+		if path == "" || depth > 16 || r.loader.procedure == nil {
+			return
+		}
+		if text, ok := r.loader.procedure(r.loader.data, path); ok {
+			read_document(r, text, depth + 1)
+		} else {
+			append(&r.missing, path)
+		}
+		return
+	case "RenderMeshFile":
+		m := Render_Mesh {
+			name     = kv3.get_string(node, "name"),
+			filename = kv3.get_string(node, "filename"),
+			scale    = f32(kv3.get_number(node, "import_scale", 1)),
+		}
+		if filter := kv3.get(node, "import_filter"); filter != nil {
+			m.exclude_by_default = kv3.get_bool(filter, "exclude_by_default")
+			list := make([dynamic]string)
+			for e in kv3.get_array(filter, "exception_list") {
+				if s, ok := e.(string); ok {
+					append(&list, s)
+				}
+			}
+			m.exceptions = list[:]
+		}
+		if m.filename != "" {
+			append(&r.meshes, m)
+		}
+	case "AnimFile":
+		append(&r.animations, Animation {
+			name   = kv3.get_string(node, "name"),
+			source = kv3.get_string(node, "source_filename"),
+			take   = int(kv3.get_number(node, "take", 0)),
+			start  = int(kv3.get_number(node, "start_frame", -1)),
+			end    = int(kv3.get_number(node, "end_frame", -1)),
+			fps    = f32(kv3.get_number(node, "framerate", -1)),
+		})
+	case "ModelModifier_ScaleAndMirror":
+		r.scale *= f32(kv3.get_number(node, "scale", 1))
+	case "DefaultMaterialGroup":
+		for remap in kv3.get_array(node, "remaps") {
+			append(&r.remaps, Material_Remap{from = kv3.get_string(remap, "from"), to = kv3.get_string(remap, "to")})
+		}
+	case "LODGroup":
+		threshold := kv3.get_number(node, "switch_threshold", 0)
+		meshes := kv3.get_array(node, "meshes")
+		if !r.has_lod || threshold < r.lowest_switch {
+			r.has_lod = true
+			r.lowest_switch = threshold
+			clear(&r.lod0)
+		}
+		for m in meshes {
+			if s, ok := m.(string); ok {
+				r.lodded[s] = true
+				if threshold == r.lowest_switch {
+					r.lod0[s] = true
+				}
+			}
+		}
+	case "BodyGroup":
+		// Every choice but the first is hidden by default.
+		for choice, i in kv3.get_array(node, "children") {
+			if i == 0 || kv3.get_string(choice, "_class") != "BodyGroupChoice" {
+				continue
+			}
+			for m in kv3.get_array(choice, "meshes") {
+				if s, ok := m.(string); ok {
+					r.hidden[s] = true
+				}
+			}
+		}
+		// Meshes the first choice shows stay shown, even when a later choice repeats them.
+		if choices := kv3.get_array(node, "children"); len(choices) > 0 {
+			for m in kv3.get_array(choices[0], "meshes") {
+				if s, ok := m.(string); ok {
+					r.hidden[s] = false
+				}
+			}
+		}
+		return
+	}
+	for c in kv3.get_array(node, "children") {
+		visit(r, c, depth)
+	}
+}
+
+// An AnimGraph2 skeleton (.skel): the mesh file it takes its bones from, more
+// files whose bones it adds, and its scale.
+Skeleton_Document :: struct {
+	source:     string,
+	additional: []string,
+	scale:      f32,
+}
+
+read_skeleton :: proc(text: string, allocator := context.allocator) -> (result: Skeleton_Document, error: string) {
+	context.allocator = allocator
+	root: kv3.Value
+	if root, error = kv3.parse(text); error != "" {
+		return
+	}
+	result.source = kv3.get_string(root, "m_sourceFilename")
+	result.scale = f32(kv3.get_number(root, "m_flGlobalScale", 1))
+	list := make([dynamic]string)
+	for a in kv3.get_array(root, "m_additionalSourceFilenames") {
+		if s, ok := a.(string); ok {
+			append(&list, s)
+		}
+	}
+	result.additional = list[:]
+	return
+}
+
+// An AnimGraph2 clip (.anim): one take of a source file.
+read_clip :: proc(text: string, name: string, allocator := context.allocator) -> (result: Animation, skeleton: string, error: string) {
+	context.allocator = allocator
+	root: kv3.Value
+	if root, error = kv3.parse(text); error != "" {
+		return
+	}
+	result = {
+		name   = name,
+		source = kv3.get_string(root, "m_sourceFilename"),
+		take   = int(kv3.get_number(root, "m_nTake", 0)),
+		start  = int(kv3.get_number(root, "m_nStartFrame", -1)),
+		end    = int(kv3.get_number(root, "m_nEndFrame", -1)),
+		fps    = f32(kv3.get_number(root, "m_flImportFrameRate", -1)),
+	}
+	return result, kv3.get_string(root, "m_animationSkeletonName"), ""
+}
+
+// What an AnimGraph2 graph (.ag, JSON) uses: its model, its skeleton and every
+// clip a node or variation names, each once, in the order they appear.
+Graph :: struct {
+	model:    string,
+	skeleton: string,
+	clips:    []string,
+}
+
+read_graph :: proc(text: string, allocator := context.allocator) -> (result: Graph, error: string) {
+	context.allocator = allocator
+	value, err := json.parse_string(text, .JSON5, true)
+	if err != nil {
+		return {}, "AnimGraph2: the graph does not parse"
+	}
+	root, ok := value.(json.Object)
+	if !ok {
+		return {}, "AnimGraph2: the graph is not an object"
+	}
+	result.model = resource_path(root["Model"])
+	result.skeleton = resource_path(root["Skeleton"])
+	clips := make([dynamic]string)
+	seen := make(map[string]bool, 64, context.temp_allocator)
+	collect :: proc(v: json.Value, clips: ^[dynamic]string, seen: ^map[string]bool) {
+		#partial switch n in v {
+		case json.Object:
+			if name, has := n["AnimationName"]; has {
+				path := resource_path(name)
+				if path != "" && !seen[path] {
+					seen[path] = true
+					append(clips, path)
+				}
+			}
+			for _, child in n {
+				collect(child, clips, seen)
+			}
+		case json.Array:
+			for child in n {
+				collect(child, clips, seen)
+			}
+		}
+	}
+	// Map order is not file order; walk the nodes array in order instead.
+	if nodes, has := root["nodes"].(json.Array); has {
+		for n in nodes {
+			collect(n, &clips, &seen)
+		}
+	}
+	if variations, has := root["variations"].(json.Array); has {
+		for n in variations {
+			collect(n, &clips, &seen)
+		}
+	}
+	result.clips = clips[:]
+	return result, ""
+}
+
+// A resource reference: a plain path or {"Path": ...}.
+@(private)
+resource_path :: proc(v: json.Value) -> string {
+	#partial switch n in v {
+	case json.String:
+		return string(n)
+	case json.Object:
+		if p, ok := n["Path"].(json.String); ok {
+			return string(p)
+		}
+	}
+	return ""
+}
+
+// What a preview takes from a material: its colour texture and tint.
+Material_Document :: struct {
+	color_texture: string,
+	tint:          [4]f32,
+}
+
+// Reads a .vmat, in KeyValues (Layer0 { ... }) or KV3 text.
+read_material :: proc(text: string, allocator := context.allocator) -> (result: Material_Document, error: string) {
+	context.allocator = allocator
+	result.tint = {1, 1, 1, 1}
+	if strings.has_prefix(strings.trim_left_space(text), "<!--") {
+		root: kv3.Value
+		if root, error = kv3.parse(text); error != "" {
+			return
+		}
+		layer := kv3.get(root, "Layer0")
+		if layer == nil {
+			layer = root
+		}
+		result.color_texture = kv3.get_string(layer, "TextureColor")
+		if tint := kv3.get_string(layer, "g_vColorTint"); tint != "" {
+			result.tint = parse_vector(tint)
+		}
+		return
+	}
+	root, ok := keyvalues.parse(text)
+	if !ok {
+		return result, "VMAT: the material does not parse"
+	}
+	layer := root
+	if l, found := keyvalues.find(root, "Layer0"); found {
+		layer = l
+	}
+	if t, found := keyvalues.find(layer, "TextureColor"); found {
+		result.color_texture = t.value
+	}
+	if t, found := keyvalues.find(layer, "g_vColorTint"); found {
+		result.tint = parse_vector(t.value)
+	}
+	// A texture written as a constant colour, "[r g b a]", is a tint too.
+	if strings.has_prefix(result.color_texture, "[") {
+		result.tint *= parse_vector(result.color_texture)
+		result.color_texture = ""
+	}
+	return
+}
+
+// "[0.8 0.6 0.5 1.0]" as RGBA; missing components stay 1.
+@(private)
+parse_vector :: proc(text: string) -> (v: [4]f32) {
+	v = {1, 1, 1, 1}
+	inner := strings.trim(text, "[] \t")
+	i := 0
+	for part in strings.split_iterator(&inner, " ") {
+		if part == "" || i >= 4 {
+			continue
+		}
+		if f, ok := strconv.parse_f32(part); ok {
+			v[i] = f
+			i += 1
+		}
+	}
+	return
+}
