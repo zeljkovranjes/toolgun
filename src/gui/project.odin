@@ -67,8 +67,8 @@ project_screen :: proc() {
 	s := &app.project
 	t := ui.theme
 
-	if link("project-back", "< Projects") {
-		go(.Projects)
+	if back_link("project-back") {
+		go(app.back)
 	}
 	if s.shown == nil {
 		if job_slow(s.loading, 1000) {

@@ -102,6 +102,13 @@ handle_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
 		append(&ui.keys, Key{key = event.key.key, mod = event.key.mod})
 	case .TEXT_INPUT:
 		strings.write_string(&ui.typed, string(event.text.text))
+	case .DROP_BEGIN, .DROP_POSITION:
+		ui.dragging = true
+	case .DROP_FILE:
+		// Of several files, the last one dropped is opened.
+		ui.dropped = strings.clone_from_cstring(event.drop.data, ui.ctx.allocator)
+	case .DROP_COMPLETE:
+		ui.dragging = false
 	case .WINDOW_RESIZED, .WINDOW_PIXEL_SIZE_CHANGED, .WINDOW_DISPLAY_SCALE_CHANGED:
 		measure_window()
 	case .SYSTEM_THEME_CHANGED:

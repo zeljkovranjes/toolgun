@@ -13,6 +13,8 @@ import "../usecases"
 import clay "../vendor/clay"
 
 Screen :: enum {
+	// The first screen: drop a project, make one or open one.
+	Home,
 	Projects,
 	Project,
 	Doctor,
@@ -23,6 +25,8 @@ Screen :: enum {
 App :: struct {
 	services:   usecases.Services,
 	screen:     Screen,
+	// Where the back link of Project and New project goes.
+	back:       Screen,
 	// The install in use: the lookup's first, or the one chosen. Kept in the
 	// window's own memory, as jobs come and go.
 	engine:     Maybe(domain.Engine),
@@ -67,15 +71,24 @@ app_frame :: proc() {
 	project_poll()
 	new_project_poll()
 	shortcuts()
+	if ui.dropped != "" {
+		project_open(ui.dropped)
+		ui.dropped = ""
+	}
 
 	t := ui.theme
 	if clay.UI(clay.ID("root"))({layout = {sizing = {grow(), grow()}}, backgroundColor = t.background}) {
+		if app.screen == .Home {
+			home_screen()
+			return
+		}
 		sidebar()
 		if clay.UI(clay.ID("content"))({
 			layout = {sizing = {grow(), grow()}, padding = pad(SPACE_6, SPACE_4), childGap = pxu(SPACE_4), layoutDirection = .TopToBottom},
 			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 		}) {
 			switch app.screen {
+			case .Home:
 			case .Projects:
 				projects_screen()
 			case .Project:
@@ -92,17 +105,43 @@ app_frame :: proc() {
 }
 
 go :: proc(screen: Screen) {
-	if app.screen != screen {
-		app.screen = screen
-		ui.again = true
-		switch screen {
-		case .Doctor:
-			doctor_enter()
-		case .New_Project:
-			new_project_enter()
-		case .Projects, .Project, .Install:
-		}
+	if app.screen == screen {
+		return
 	}
+	// Project and New project go back to where they were opened from.
+	if (screen == .Project || screen == .New_Project) && app.screen != .Project && app.screen != .New_Project {
+		app.back = app.screen
+	}
+	app.screen = screen
+	ui.again = true
+	switch screen {
+	case .Doctor:
+		doctor_enter()
+	case .New_Project:
+		new_project_enter()
+	case .Home, .Projects, .Project, .Install:
+	}
+}
+
+// The back link of Project and New project.
+back_link :: proc(id: string) -> bool {
+	return link(id, app.back == .Home ? "< Home" : fmt_tprint("< ", screen_name(app.back)))
+}
+
+screen_name :: proc(screen: Screen) -> string {
+	switch screen {
+	case .Home:
+		return "Home"
+	case .Projects, .Project:
+		return "Projects"
+	case .Doctor:
+		return "Doctor"
+	case .Install:
+		return "Install"
+	case .New_Project:
+		return "New project"
+	}
+	return ""
 }
 
 // The fixed shortcut table (rule KM6): Ctrl+O opens a project, Ctrl+N makes one,
@@ -125,7 +164,7 @@ shortcuts :: proc() {
 			doctor_run()
 		case .Install:
 			install_look_again()
-		case .New_Project:
+		case .Home, .New_Project:
 		}
 	}
 }
@@ -141,7 +180,10 @@ sidebar :: proc() {
 		border = {color = t.border, width = {right = 1}},
 	}) {
 		if clay.UI()({layout = {sizing = {grow(), fit()}, padding = {pxu(SPACE_2), 0, 0, pxu(SPACE_3)}, layoutDirection = .TopToBottom}}) {
-			label("toolgun", t.text, SIZE_TITLE, .Semibold)
+			// The name goes back to the front page.
+			if link("sidebar-home", "toolgun", size = SIZE_TITLE, font = .Semibold, plain = true) {
+				go(.Home)
+			}
 			if engine, ok := app.engine.?; ok {
 				label(fmt_tprint("s&box ", presenters.version_text(engine)), t.text_muted, SIZE_SMALL, .Mono)
 				label(domain.engine_source_name(engine.source), t.text_muted, SIZE_SMALL)

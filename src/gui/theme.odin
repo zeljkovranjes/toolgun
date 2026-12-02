@@ -81,6 +81,7 @@ Font :: enum u16 {
 SIZE_SMALL :: 12
 SIZE_BODY :: 14
 SIZE_TITLE :: 20
+SIZE_DISPLAY :: 32
 
 // Sizes before scaling: the 4 px spacing scale, the 28 px control and row height,
 // corners and the selection bar (rules LN8, KM9, CC5).

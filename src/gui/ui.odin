@@ -39,6 +39,10 @@ Ui :: struct {
 	text_input:  bool,
 	// Set when something changed that the next frame must show.
 	again:       bool,
+	// Whether files are being dragged over the window, and the last one dropped,
+	// until a frame takes it.
+	dragging:    bool,
+	dropped:     string,
 }
 
 Key :: struct {
