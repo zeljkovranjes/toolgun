@@ -1,23 +1,28 @@
 package main
 
 import "core:fmt"
+import "core:os"
+import "core:strconv"
+import "core:strings"
 
 import "../domain"
 import "../usecases"
 
-// toolgun engine: the install toolgun uses, and the places passed over to find it.
+// toolgun engine [--engine DIR] [--choose]: the install toolgun uses. --choose
+// lists every install again and asks which to use.
 engine_command :: proc(s: usecases.Services, args: []string) -> int {
-	parsed, error, ok := parse_arguments(args, {"engine"}, 0)
+	parsed, error, ok := parse_arguments(args, {"engine"}, 0, {"choose"})
 	if !ok {
 		return usage_error(error)
 	}
-	engine, passed_over, found := find_engine_or_report(s, parsed.flags["engine"])
+	_, choose := parsed.flags["choose"]
+	engine, lookup, found := resolve_engine(s, parsed.flags["engine"], choose)
 	if !found {
 		return EXIT_FAILURE
 	}
-	if len(passed_over) > 0 {
+	if len(lookup.looked) > 0 {
 		fmt.eprintln("toolgun: passed over")
-		fmt.eprint(format_table(passed_over, "  "))
+		fmt.eprint(format_table(looked_rows(lookup.looked), "  "))
 	}
 
 	executable := engine.executable
@@ -31,6 +36,7 @@ engine_command :: proc(s: usecases.Services, args: []string) -> int {
 		format_table(
 			{
 				{"found through", domain.engine_source_name(engine.source)},
+				{"version", version_text(engine)},
 				{"executable", executable},
 				{"sbox-cli", domain.engine_cli_path(engine, context.temp_allocator)},
 				{"templates", fmt.tprint(len(templates))},
@@ -41,27 +47,88 @@ engine_command :: proc(s: usecases.Services, args: []string) -> int {
 	return EXIT_OK
 }
 
-// The install the use case finds, and rows for the places it passed over. When
-// there is none, prints every place it looked and returns false.
-find_engine_or_report :: proc(s: usecases.Services, explicit: string) -> (engine: domain.Engine, passed_over: [][]string, found: bool) {
-	looked: []domain.Engine_Candidate
-	engine, looked, found = usecases.find_engine(s, explicit, context.temp_allocator)
+// The install to use. A single install found is the one. With several, a
+// terminal lists them and asks; the answer is saved, so later runs neither
+// look nor ask again. Without a terminal the first is used. A search's only
+// result is saved too, so the disk is searched once. With no install, prints
+// every place looked (unless report_missing is off) and returns false.
+resolve_engine :: proc(s: usecases.Services, explicit: string, choose := false, interactive := true, report_missing := true) -> (engine: domain.Engine, lookup: usecases.Engine_Lookup, found: bool) {
+	lookup = usecases.find_engines(s, explicit, !choose, context.temp_allocator)
+	installs := lookup.installs
+
+	switch len(installs) {
+	case 0:
+		if report_missing {
+			fmt.eprintln("toolgun: no s&box install found")
+			fmt.eprint(format_table(looked_rows(lookup.looked), "  "))
+			fmt.eprintfln("Install s&box from Steam, or name the folder holding sbox or sbox.exe with --engine or %s.", domain.ENGINE_VARIABLE)
+		}
+		return {}, lookup, false
+	case 1:
+		engine = installs[0]
+		if explicit == "" && (lookup.searched || choose) {
+			remember(s, engine)
+		}
+		return engine, lookup, true
+	}
 
 	rows := make([dynamic][]string, context.temp_allocator)
-	for candidate in looked {
-		if candidate.problem != "" {
-			append(&rows, row(domain.engine_source_name(candidate.source), candidate.path, candidate.problem))
-		}
+	for install, i in installs {
+		append(&rows, row(fmt.tprint(i + 1), install.path, domain.engine_source_name(install.source), version_text(install)))
 	}
+	fmt.eprintfln("toolgun: found %d s&box installs", len(installs))
+	fmt.eprint(format_table(rows[:], "  "))
 
-	if !found {
-		fmt.eprintln("toolgun: no s&box install found")
-		if len(rows) == 0 {
-			fmt.eprintfln("  %s is not set and no Steam library has s&box", domain.ENGINE_VARIABLE)
-		}
-		fmt.eprint(format_table(rows[:], "  "))
-		fmt.eprintfln("Install s&box from Steam, or name the folder holding sbox or sbox.exe with --engine or %s.", domain.ENGINE_VARIABLE)
-		return engine, rows[:], false
+	if !interactive || !os.is_tty(os.stdin) || !os.is_tty(os.stderr) {
+		fmt.eprintfln("toolgun: using 1; toolgun engine --choose picks another")
+		return installs[0], lookup, true
 	}
-	return engine, rows[:], true
+	choice, answered := ask_choice(len(installs))
+	if !answered {
+		return {}, lookup, false
+	}
+	engine = installs[choice - 1]
+	remember(s, engine)
+	return engine, lookup, true
+}
+
+// Asks for a number from 1 to count until one is given; Enter takes 1.
+@(private = "file")
+ask_choice :: proc(count: int) -> (choice: int, ok: bool) {
+	buffer: [256]u8
+	for {
+		fmt.eprintf("Use which install? [1-%d, Enter for 1]: ", count)
+		n, err := os.read(os.stdin, buffer[:])
+		if err != nil || n == 0 {
+			fmt.eprintln()
+			return 0, false
+		}
+		answer := strings.trim_space(string(buffer[:n]))
+		if answer == "" {
+			return 1, true
+		}
+		if value, parsed := strconv.parse_int(answer, 10); parsed && value >= 1 && value <= count {
+			return value, true
+		}
+	}
+}
+
+@(private = "file")
+remember :: proc(s: usecases.Services, engine: domain.Engine) {
+	if usecases.save_engine(s, engine.path) {
+		fmt.eprintfln("toolgun: saved %s; toolgun engine --choose picks another", engine.path)
+	}
+}
+
+@(private = "file")
+version_text :: proc(engine: domain.Engine) -> string {
+	return engine.version != "" ? engine.version : "source build"
+}
+
+looked_rows :: proc(looked: []domain.Engine_Candidate) -> [][]string {
+	rows := make([dynamic][]string, context.temp_allocator)
+	for candidate in looked {
+		append(&rows, row(domain.engine_source_name(candidate.source), candidate.path, candidate.problem))
+	}
+	return rows[:]
 }
