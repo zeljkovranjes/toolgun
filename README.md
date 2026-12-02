@@ -1,0 +1,72 @@
+toolgun
+=======
+
+[<img alt="github" src="https://img.shields.io/badge/github-zeljkovranjes/toolgun-8da0cb?style=for-the-badge&labelColor=555555&logo=github" height="20">](https://github.com/zeljkovranjes/toolgun)
+[<img alt="docs" src="https://img.shields.io/badge/docs-wiki-66c2a5?style=for-the-badge&labelColor=555555" height="20">](https://github.com/zeljkovranjes/toolgun/wiki)
+
+toolgun is a command line toolkit for s&box developers, written in [Odin]. It
+works on projects and the s&box install from outside the editor, as s&box
+phases out editor libraries.
+
+[Odin]: https://odin-lang.org
+
+```console
+$ ./build.sh
+$ build/toolgun project check ~/MyGame
+```
+
+`build.sh` needs the Odin compiler on the `PATH` and writes `build/toolgun`.
+
+<br>
+
+## Features
+
+- **Project checks.** `toolgun project check` reads a `.sbproj` the way the
+  engine does and reports settings it refuses or changes on load: a bad ident
+  or type, a reference that is not a package ident, a missing startup scene.
+- **New projects.** `toolgun project new` makes a project from the install's
+  templates exactly as the launcher and `sbox-cli --new` do.
+- **Projects at a glance.** `toolgun project info` and `toolgun project list`
+  show a project, or every project under a folder.
+- **Finds s&box.** `FACEPUNCH_ENGINE`, then every Steam library, including
+  Steam's Windows build under Proton.
+- **Fast.** One arena per run and folders listed with `getdents` on Linux:
+  listing 46 projects in a tree of 50,000 files takes 0.4 s.
+
+The [wiki] covers each one with examples.
+
+[wiki]: https://github.com/zeljkovranjes/toolgun/wiki
+
+<br>
+
+## Example
+
+```console
+$ toolgun project new "My Cool Game" --template game.playercontroller
+/home/me/my_cool_game/my_cool_game.sbproj
+toolgun: created My Cool Game from the game.playercontroller template
+
+$ toolgun project check addons/chomnrs-playground
+/mnt/projects/sbox/addons/chomnrs-playground/chomnrs_playground.sbproj
+  error  ParentPackage "facepunch.sandbox#local" is not a package ident such as facepunch.sandbox, so the addon is not compiled against its parent
+1 error, 0 warnings
+```
+
+`project check` exits with 1 when a project has an error, so it can gate a
+commit or a CI job.
+
+<br>
+
+## Comparison to sbox-cli
+
+`sbox-cli`, which ships with s&box, drives an editor or game that is running.
+toolgun needs neither: it reads and writes project files directly, by the
+rules in the engine's `ProjectConfig` and `Package.TryParseIdentParts`.
+
+<br>
+
+#### License
+
+<sup>
+toolgun has no license file yet.
+</sup>
