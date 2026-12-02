@@ -4,18 +4,20 @@ toolgun
 [<img alt="github" src="https://img.shields.io/badge/github-zeljkovranjes/toolgun-8da0cb?style=for-the-badge&labelColor=555555&logo=github" height="20">](https://github.com/zeljkovranjes/toolgun)
 [<img alt="docs" src="https://img.shields.io/badge/docs-wiki-66c2a5?style=for-the-badge&labelColor=555555" height="20">](https://github.com/zeljkovranjes/toolgun/wiki)
 
-toolgun is a command line toolkit for s&box developers, written in [Odin]. It
-works on projects and the s&box install from outside the editor, as s&box
-phases out editor libraries.
+toolgun is a toolkit for s&box developers, written in [Odin]: a command line
+tool and a desktop app. It works on projects and the s&box install from
+outside the editor, as s&box phases out editor libraries.
 
 [Odin]: https://odin-lang.org
 
 ```console
 $ ./build.sh
 $ build/toolgun project check ~/MyGame
+$ build/toolgun-gui
 ```
 
-`build.sh` needs the Odin compiler on the `PATH` and writes `build/toolgun`.
+`build.sh` needs the Odin compiler on the `PATH` and writes `build/toolgun`
+and `build/toolgun-gui`; `./build.sh cli` builds only the command line tool.
 
 <br>
 
@@ -28,18 +30,24 @@ $ build/toolgun project check ~/MyGame
   templates exactly as the launcher and `sbox-cli --new` do.
 - **Projects at a glance.** `toolgun project info` and `toolgun project list`
   show a project, or every project under a folder.
+- **Opens projects in s&box.** `toolgun project open` starts the editor on a
+  project: the native build, or the Windows build through Steam and Proton.
 - **Finds s&box anywhere.** `FACEPUNCH_ENGINE` (and on Windows the user's
   saved value in the registry), every Steam library (on Windows wherever the
   registry says Steam is), and the folder of a running s&box, Proton included.
   When all of those miss, it searches the drives and home folder. When several
   installs turn up it lists them and asks which to use, then remembers the
-  answer.
+  answer. `toolgun engine --use DIR` picks one by hand.
 - **Doctor.** `toolgun doctor` reports the OS and its version, CPU, RAM and
   GPUs, the installed s&box version and when it was built and updated, and how
   it compares to the latest release and master of `Facepunch/sbox-public`,
   as text or `--json`.
 - **Fast.** One arena per run and folders listed with `getdents` on Linux:
   listing 46 projects in a tree of 50,000 files takes 0.4 s.
+- **A desktop app.** `toolgun-gui` shows the same things in a window: the
+  installs, the Doctor report, a folder's projects with their checks, a form
+  for new projects, and any project opened from disk, with a button that opens
+  it in s&box. Each screen shows the `toolgun` command that does the same.
 
 The [wiki] covers each one with examples.
 

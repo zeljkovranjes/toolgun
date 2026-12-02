@@ -1,5 +1,6 @@
 package tests
 
+import "base:runtime"
 import "core:mem/virtual"
 import "core:os"
 import "core:testing"
@@ -16,6 +17,8 @@ a_new_project_is_made_as_the_launcher_makes_it :: proc(t: ^testing.T) {
 	root := temp_folder(t)
 	defer os.remove_all(root)
 	s := adapters.os_services()
+	// Recent projects would go to the user's own settings.
+	s.env.config_directory = proc(allocator: runtime.Allocator) -> string {return ""}
 
 	engine := join(root, "engine")
 	templates := join(engine, "templates")

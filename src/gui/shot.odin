@@ -1,0 +1,161 @@
+package main
+
+import "core:fmt"
+import "core:strconv"
+import "core:strings"
+
+import sdl "vendor:sdl3"
+
+// toolgun-gui --screenshot FILE.bmp [--screen NAME] [--folder DIR] [--project PATH]
+// [--input STEPS] [--scale N] [--theme dark|light] [--size WxH] draws a screen,
+// gives it the input, waits for its jobs, saves the frame and exits: how a
+// screen is checked at each scale and theme without anyone at the window.
+Shot :: struct {
+	path:   string,
+	screen: Maybe(Screen),
+	// A project to open, a folder to list.
+	project: string,
+	folder: string,
+	scale:  f32,
+	theme:  Maybe(Palette),
+	width:  i32,
+	height: i32,
+	quiet:  int,
+	// Input given before the screenshot, one step a frame once jobs settle:
+	// "click X,Y", "type TEXT" or "key NAME", separated by ";".
+	steps:  [dynamic]string,
+	// Set when the next frame is the one to save; done once it is saved.
+	capture: bool,
+	done:   bool,
+}
+
+shot := Shot {
+	width  = 1100,
+	height = 720,
+}
+
+shot_parse :: proc(args: []string) {
+	for i := 0; i + 1 < len(args); i += 2 {
+		value := args[i + 1]
+		switch args[i] {
+		case "--screenshot":
+			shot.path = value
+		case "--input":
+			for part in strings.split(value, ";", ui.ctx.allocator) {
+				step := strings.trim_space(part)
+				if strings.has_prefix(step, "click ") {
+					// A click is three events, a frame apart.
+					at := step[len("click "):]
+					append(&shot.steps, strings.concatenate({"move ", at}, ui.ctx.allocator), "down", "up")
+				} else if step != "" {
+					append(&shot.steps, step)
+				}
+			}
+		case "--project":
+			shot.project = value
+		case "--folder":
+			shot.folder = value
+		case "--screen":
+			for screen in Screen {
+				if strings.equal_fold(fmt.tprint(screen), value) {
+					shot.screen = screen
+				}
+			}
+		case "--scale":
+			shot.scale, _ = strconv.parse_f32(value)
+		case "--theme":
+			shot.theme = value == "light" ? LIGHT : DARK
+		case "--size":
+			w, _, h := strings.partition(value, "x")
+			width, _ := strconv.parse_int(w)
+			height, _ := strconv.parse_int(h)
+			shot.width, shot.height = i32(width), i32(height)
+		}
+	}
+}
+
+shot_start :: proc() {
+	if shot.folder != "" {
+		projects_list(shot.folder)
+	}
+	if screen, ok := shot.screen.?; ok {
+		go(screen)
+	}
+	if shot.project != "" {
+		project_open(shot.project)
+	}
+}
+
+// Asks for the next frame to be saved once no job has run for a few frames.
+// Reports whether the screenshot is saved.
+shot_taken :: proc(busy: bool) -> bool {
+	if shot.done {
+		return true
+	}
+	if busy {
+		shot.quiet = 0
+	} else {
+		shot.quiet += 1
+	}
+	if len(shot.steps) > 0 && shot.quiet >= 2 {
+		shot_step(pop_front(&shot.steps))
+		shot.quiet = 0
+	}
+	shot.capture = len(shot.steps) == 0 && shot.quiet >= 3
+	ui.again = true
+	return false
+}
+
+// Pushes one input step as the SDL events a person would cause.
+@(private = "file")
+shot_step :: proc(step: string) {
+	verb, _, rest := strings.partition(step, " ")
+	event: sdl.Event
+	switch verb {
+	case "move":
+		x, _, y := strings.partition(rest, ",")
+		event.type = .MOUSE_MOTION
+		event.motion.x, _ = strconv.parse_f32(x)
+		event.motion.y, _ = strconv.parse_f32(y)
+	case "down", "up":
+		event.type = verb == "down" ? .MOUSE_BUTTON_DOWN : .MOUSE_BUTTON_UP
+		event.button.button = 1
+	case "type":
+		event.type = .TEXT_INPUT
+		event.text.text = strings.clone_to_cstring(rest, ui.ctx.allocator)
+	case "key":
+		name, _, mod := strings.partition(rest, "+")
+		if mod != "" {
+			// "key ctrl+O": the modifier first, then the key.
+			name, mod = mod, name
+		}
+		event.type = .KEY_DOWN
+		event.key.key = sdl.GetKeyFromName(strings.clone_to_cstring(name, context.temp_allocator))
+		if strings.equal_fold(mod, "ctrl") {
+			event.key.mod = sdl.KMOD_LCTRL
+		} else if strings.equal_fold(mod, "shift") {
+			event.key.mod = sdl.KMOD_LSHIFT
+		}
+	case:
+		fmt.eprintfln("toolgun: unknown input step %q", step)
+		return
+	}
+	_ = sdl.PushEvent(&event)
+}
+
+// Saves the frame being drawn, before it is presented.
+shot_capture :: proc() {
+	if !shot.capture {
+		return
+	}
+	shot.done = true
+	surface := sdl.RenderReadPixels(ui.renderer, nil)
+	if surface == nil {
+		fmt.eprintfln("toolgun: could not read the frame: %s", sdl.GetError())
+		return
+	}
+	defer sdl.DestroySurface(surface)
+	if !sdl.SaveBMP(surface, strings.clone_to_cstring(shot.path, context.temp_allocator)) {
+		fmt.eprintfln("toolgun: could not save %s: %s", shot.path, sdl.GetError())
+	}
+}

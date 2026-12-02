@@ -11,22 +11,52 @@ SETTINGS_FILE :: "settings.json"
 @(private = "file")
 ENGINE_SETTING :: "engine"
 
+@(private = "file")
+RECENT_SETTING :: "recent_projects"
+
+// How many recent projects are kept.
+RECENT_LIMIT :: 20
+
 // The install the user chose, or "" when none was.
 saved_engine :: proc(s: Services, allocator := context.allocator) -> string {
-	settings := read_settings(s)
-	return strings.clone(string_setting(settings, ENGINE_SETTING), allocator)
+	value, _ := jsondoc.get(read_settings(s), ENGINE_SETTING)
+	text, _ := value.(string)
+	return strings.clone(text, allocator)
 }
 
 // Remembers an install for later runs. Other settings in the file are kept.
 save_engine :: proc(s: Services, path: string) -> bool {
-	folder := s.env.config_directory(context.temp_allocator)
-	if folder == "" || !s.files.make_directory(folder) {
-		return false
-	}
 	settings := read_settings(s)
 	jsondoc.set(&settings, ENGINE_SETTING, path)
-	text := jsondoc.to_string(settings, context.temp_allocator)
-	return s.files.write_file(join({folder, SETTINGS_FILE}, context.temp_allocator), transmute([]byte)text)
+	return write_settings(s, settings)
+}
+
+// The .sbproj files opened or made with toolgun, the latest first.
+recent_projects :: proc(s: Services, allocator := context.allocator) -> []string {
+	value, _ := jsondoc.get(read_settings(s), RECENT_SETTING)
+	array, _ := value.(jsondoc.Array)
+	list := make([dynamic]string, 0, len(array), allocator)
+	for item in array {
+		if path, ok := item.(string); ok {
+			append(&list, strings.clone(path, allocator))
+		}
+	}
+	return list[:]
+}
+
+// Puts a project first in the recent list, keeping RECENT_LIMIT.
+remember_project :: proc(s: Services, sbproj: string) -> bool {
+	context.allocator = context.temp_allocator
+	settings := read_settings(s)
+	recent := make(jsondoc.Array)
+	append(&recent, sbproj)
+	for path in recent_projects(s) {
+		if path != sbproj && len(recent) < RECENT_LIMIT {
+			append(&recent, path)
+		}
+	}
+	jsondoc.set(&settings, RECENT_SETTING, recent)
+	return write_settings(s, settings)
 }
 
 @(private = "file")
@@ -46,8 +76,11 @@ read_settings :: proc(s: Services) -> jsondoc.Object {
 }
 
 @(private = "file")
-string_setting :: proc(settings: jsondoc.Object, key: string) -> string {
-	value, _ := jsondoc.get(settings, key)
-	s, _ := value.(string)
-	return s
+write_settings :: proc(s: Services, settings: jsondoc.Object) -> bool {
+	folder := s.env.config_directory(context.temp_allocator)
+	if folder == "" || !s.files.make_directory(folder) {
+		return false
+	}
+	text := jsondoc.to_string(settings, context.temp_allocator)
+	return s.files.write_file(join({folder, SETTINGS_FILE}, context.temp_allocator), transmute([]byte)text)
 }

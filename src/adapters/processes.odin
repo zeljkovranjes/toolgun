@@ -69,3 +69,14 @@ wine_executable :: proc(pid: int, allocator: runtime.Allocator) -> (path: string
 	rest, _ := strings.replace_all(windows[3:], `\`, "/", context.temp_allocator)
 	return join_path(allocator, target, rest), true
 }
+
+// Starts a program and leaves it running: toolgun does not wait for it, and its
+// output goes nowhere.
+@(private)
+start_process :: proc(command: []string, working_directory: string) -> (error: string) {
+	_, err := os.process_start({command = command, working_dir = working_directory})
+	if err != nil {
+		return os.error_string(err)
+	}
+	return ""
+}

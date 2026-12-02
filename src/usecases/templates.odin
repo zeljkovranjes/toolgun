@@ -1,6 +1,7 @@
 package usecases
 
 import "core:fmt"
+import "core:path/filepath"
 import "core:strings"
 
 import "../domain"
@@ -39,47 +40,97 @@ list_templates :: proc(s: Services, engine_path: string, allocator := context.al
 	return templates[:]
 }
 
-// A new project made the way the launcher and sbox-cli --new make one: in a new
-// folder named after its ident inside folder (the working directory when
-// empty), with the template's files, its .sbproj and the engine's .gitignore.
-// An empty template_name takes the first template.
-create_project :: proc(s: Services, engine_path, title, template_name, folder: string, allocator := context.allocator) -> (sbproj: string, template: domain.Template, error: string, ok: bool) {
+// What create_project would make, and each argument's problem: the GUI shows
+// the path to be made and the problems under their fields before anything is
+// written.
+Project_Plan :: struct {
+	template:       domain.Template,
+	title:          string,
+	ident:          string,
+	folder:         string,
+	sbproj:         string,
+	template_error: string,
+	title_error:    string,
+	folder_error:   string,
+}
+
+plan_ok :: proc(plan: Project_Plan) -> bool {
+	return plan.template_error == "" && plan.title_error == "" && plan.folder_error == ""
+}
+
+// The first problem of a plan, for a single message.
+plan_error :: proc(plan: Project_Plan) -> string {
+	switch {
+	case plan.template_error != "":
+		return plan.template_error
+	case plan.title_error != "":
+		return plan.title_error
+	}
+	return plan.folder_error
+}
+
+// Plans a project in a new folder named after its ident inside folder (the
+// working directory when empty). An empty template_name takes the first
+// template. templates may be passed when already listed.
+plan_project :: proc(s: Services, engine_path, title, template_name, folder: string, templates: []domain.Template = nil, allocator := context.allocator) -> (plan: Project_Plan) {
 	context.allocator = allocator
 
-	templates := list_templates(s, engine_path)
-	if len(templates) == 0 {
-		return "", {}, fmt.aprintf("no project templates in %s", domain.engine_templates_path(engine_path)), false
+	templates := templates
+	if templates == nil {
+		templates = list_templates(s, engine_path)
 	}
-	if template_name == "" {
-		template = templates[0]
-	} else if template, ok = domain.find_template(templates, template_name); !ok {
+	found := false
+	if len(templates) == 0 {
+		plan.template_error = fmt.aprintf("no project templates in %s", domain.engine_templates_path(engine_path))
+	} else if template_name == "" {
+		plan.template, found = templates[0], true
+	} else if plan.template, found = domain.find_template(templates, template_name); !found {
 		names := make([dynamic]string, context.temp_allocator)
 		for t in templates {
 			append(&names, t.name)
 		}
-		return "", {}, fmt.aprintf("no template named '%s'; use one of: %s", template_name, strings.join(names[:], ", ", context.temp_allocator)), false
+		plan.template_error = fmt.aprintf("no template named '%s'; use one of: %s", template_name, strings.join(names[:], ", ", context.temp_allocator))
 	}
 
-	clean_title := strings.trim_space(title)
-	ident := domain.ident_from_title(clean_title)
-	if ident == "" {
-		return "", template, fmt.aprintf("'%s' has no letters or digits to make a project ident from", clean_title), false
+	plan.title = strings.trim_space(title)
+	plan.ident = domain.ident_from_title(plan.title)
+	if plan.ident == "" {
+		plan.title_error = fmt.aprintf("'%s' has no letters or digits to make a project ident from", plan.title)
+	} else {
+		plan.title_error = domain.title_problem(plan.title)
 	}
 
-	parent := s.files.absolute_path(folder == "" ? s.env.working_directory(context.temp_allocator) : folder, context.allocator)
-	path := join({parent, ident})
-	if s.files.kind(path) != .Missing {
-		return "", template, fmt.aprintf("%s already exists", path), false
+	plan.folder = s.files.absolute_path(folder == "" ? s.env.working_directory(context.temp_allocator) : folder, context.allocator)
+	if plan.ident != "" {
+		path := join({plan.folder, plan.ident})
+		plan.sbproj = join({path, strings.concatenate({plan.ident, domain.PROJECT_EXTENSION}, context.temp_allocator)})
+		if s.files.kind(path) != .Missing {
+			plan.folder_error = fmt.aprintf("%s already exists", path)
+		}
 	}
+	return
+}
 
-	if !copy_template(s, template.path, path, ident, clean_title) {
+// A new project made the way the launcher and sbox-cli --new make one, from a
+// plan without problems: the template's files, its .sbproj and the engine's
+// .gitignore. Titles the engine refuses are refused here too, so a new project
+// passes project check.
+create_project :: proc(s: Services, engine_path, title, template_name, folder: string, allocator := context.allocator) -> (sbproj: string, template: domain.Template, error: string, ok: bool) {
+	context.allocator = allocator
+	plan := plan_project(s, engine_path, title, template_name, folder)
+	if !plan_ok(plan) {
+		return "", plan.template, plan_error(plan), false
+	}
+	template = plan.template
+	path := filepath.dir(plan.sbproj)
+
+	if !copy_template(s, template.path, path, plan.ident, plan.title) {
 		return "", template, fmt.aprintf("could not copy the %s template into %s", template.name, path), false
 	}
 
-	config := domain.new_project_config(template, ident, clean_title)
-	sbproj = join({path, strings.concatenate({ident, domain.PROJECT_EXTENSION}, context.temp_allocator)})
-	if !s.files.write_file(sbproj, transmute([]byte)jsondoc.to_string(config, context.temp_allocator)) {
-		return "", template, fmt.aprintf("could not write %s", sbproj), false
+	config := domain.new_project_config(template, plan.ident, plan.title)
+	if !s.files.write_file(plan.sbproj, transmute([]byte)jsondoc.to_string(config, context.temp_allocator)) {
+		return "", template, fmt.aprintf("could not write %s", plan.sbproj), false
 	}
 
 	gitignore := join({domain.engine_templates_path(engine_path, context.temp_allocator), domain.TEMPLATE_GITIGNORE})
@@ -89,8 +140,8 @@ create_project :: proc(s: Services, engine_path, title, template_name, folder: s
 			return "", template, fmt.aprintf("could not write %s", target), false
 		}
 	}
-
-	return sbproj, template, "", true
+	remember_project(s, plan.sbproj)
+	return plan.sbproj, template, "", true
 }
 
 // Copies a template folder, replacing $ident in names and $ident and $title in

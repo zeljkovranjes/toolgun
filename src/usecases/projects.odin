@@ -1,6 +1,7 @@
 package usecases
 
 import "core:fmt"
+import "core:mem/virtual"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
@@ -70,31 +71,46 @@ Listed_Project :: struct {
 }
 
 // Every project under a folder, sorted by path. Hidden folders and links to
-// folders are not entered.
-list_projects :: proc(s: Services, root: string, allocator := context.allocator) -> []Listed_Project {
+// folders are not entered. progress counts the folders listed, and stops the
+// listing when cancelled.
+list_projects :: proc(s: Services, root: string, progress: ^Progress = nil, allocator := context.allocator) -> []Listed_Project {
 	context.allocator = allocator
-	listed: [dynamic]Listed_Project
-
-	walk :: proc(s: Services, folder: string, listed: ^[dynamic]Listed_Project) {
-		entries, ok := s.files.list_directory(folder, context.temp_allocator)
+	Walk :: struct {
+		s:        Services,
+		listed:   [dynamic]Listed_Project,
+		progress: ^Progress,
+		// Folder listings, freed level by level as the walk returns.
+		scratch:  virtual.Arena,
+	}
+	walk :: proc(w: ^Walk, folder: string) {
+		if !progress_step(w.progress) {
+			return
+		}
+		scratch := virtual.arena_allocator(&w.scratch)
+		level := virtual.arena_temp_begin(&w.scratch)
+		defer virtual.arena_temp_end(level)
+		entries, ok := w.s.files.list_directory(folder, scratch)
 		if !ok {
 			return
 		}
 		for entry in entries {
-			path := join({folder, entry.name})
 			switch {
 			case entry.kind == .File && strings.has_suffix(entry.name, domain.PROJECT_EXTENSION):
-				project, error, _ := load_project(s, path)
-				append(listed, Listed_Project{path, project, error})
+				path := join({folder, entry.name})
+				project, error, _ := load_project(w.s, path)
+				append(&w.listed, Listed_Project{path, project, error})
 			case entry.kind == .Directory && !entry.link && !strings.has_prefix(entry.name, "."):
-				walk(s, path, listed)
+				walk(w, join({folder, entry.name}, scratch))
 			}
 		}
 	}
 
-	walk(s, s.files.absolute_path(root, context.allocator), &listed)
-	slice.sort_by(listed[:], proc(a, b: Listed_Project) -> bool {return a.path < b.path})
-	return listed[:]
+	w := Walk{s = s, progress = progress}
+	_ = virtual.arena_init_growing(&w.scratch)
+	defer virtual.arena_destroy(&w.scratch)
+	walk(&w, s.files.absolute_path(root, context.allocator))
+	slice.sort_by(w.listed[:], proc(a, b: Listed_Project) -> bool {return a.path < b.path})
+	return w.listed[:]
 }
 
 // The names of the .sbproj files in a folder, sorted.

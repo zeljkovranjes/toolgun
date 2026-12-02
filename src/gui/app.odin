@@ -1,0 +1,303 @@
+package main
+
+import "base:runtime"
+import "core:strings"
+import "core:sync"
+
+import sdl "vendor:sdl3"
+
+import "../domain"
+import "../jsondoc"
+import "../presenters"
+import "../usecases"
+import clay "../vendor/clay"
+
+Screen :: enum {
+	Projects,
+	Project,
+	Doctor,
+	Install,
+	New_Project,
+}
+
+App :: struct {
+	services:   usecases.Services,
+	screen:     Screen,
+	// The install in use: the lookup's first, or the one chosen. Kept in the
+	// window's own memory, as jobs come and go.
+	engine:     Maybe(domain.Engine),
+	install:    Install_State,
+	doctor:     Doctor_State,
+	projects:   Projects_State,
+	project:    Project_State,
+	new:        New_Project_State,
+	// The window's own settings, apart from the CLI's (rule CL6).
+	gui:        jsondoc.Object,
+}
+
+app: App
+
+app_start :: proc(services: usecases.Services) {
+	app.services = services
+	gui_settings_load()
+	install_start()
+	projects_start()
+}
+
+// Whether any job runs, so the loop wakes for busy text.
+app_busy :: proc() -> bool {
+	return jobs_collect(
+		app.install.lookup,
+		app.install.using_job,
+		app.doctor.local,
+		app.doctor.full,
+		app.projects.listing,
+		app.projects.recent_job,
+		app.project.loading,
+		app.project.opening,
+		app.new.creating,
+	)
+}
+
+app_frame :: proc() {
+	dialog_collect()
+	install_poll()
+	doctor_poll()
+	projects_poll()
+	project_poll()
+	new_project_poll()
+	shortcuts()
+
+	t := ui.theme
+	if clay.UI(clay.ID("root"))({layout = {sizing = {grow(), grow()}}, backgroundColor = t.background}) {
+		sidebar()
+		if clay.UI(clay.ID("content"))({
+			layout = {sizing = {grow(), grow()}, padding = pad(SPACE_6, SPACE_4), childGap = pxu(SPACE_4), layoutDirection = .TopToBottom},
+			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+		}) {
+			switch app.screen {
+			case .Projects:
+				projects_screen()
+			case .Project:
+				project_screen()
+			case .Doctor:
+				doctor_screen()
+			case .Install:
+				install_screen()
+			case .New_Project:
+				new_project_screen()
+			}
+		}
+	}
+}
+
+go :: proc(screen: Screen) {
+	if app.screen != screen {
+		app.screen = screen
+		ui.again = true
+		switch screen {
+		case .Doctor:
+			doctor_enter()
+		case .New_Project:
+			new_project_enter()
+		case .Projects, .Project, .Install:
+		}
+	}
+}
+
+// The fixed shortcut table (rule KM6): Ctrl+O opens a project, Ctrl+N makes one,
+// F5 looks again on the current screen.
+@(private = "file")
+shortcuts :: proc() {
+	if key_pressed(sdl.K_O, CTRL) {
+		dialog_open_file(.Open_Project)
+	}
+	if key_pressed(sdl.K_N, CTRL) {
+		go(.New_Project)
+	}
+	if key_pressed(sdl.K_F5) {
+		switch app.screen {
+		case .Projects:
+			projects_refresh()
+		case .Project:
+			project_load(app.project.path)
+		case .Doctor:
+			doctor_run()
+		case .Install:
+			install_look_again()
+		case .New_Project:
+		}
+	}
+}
+
+// The sidebar: the install in use on every screen, and the screens (rules LN1,
+// LN2).
+@(private = "file")
+sidebar :: proc() {
+	t := ui.theme
+	if clay.UI(clay.ID("sidebar"))({
+		layout = {sizing = {fixed(SIDEBAR_WIDTH), grow()}, padding = pad(SPACE_3, SPACE_4), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
+		backgroundColor = t.surface,
+		border = {color = t.border, width = {right = 1}},
+	}) {
+		if clay.UI()({layout = {sizing = {grow(), fit()}, padding = {pxu(SPACE_2), 0, 0, pxu(SPACE_3)}, layoutDirection = .TopToBottom}}) {
+			label("toolgun", t.text, SIZE_TITLE, .Semibold)
+			if engine, ok := app.engine.?; ok {
+				label(fmt_tprint("s&box ", presenters.version_text(engine)), t.text_muted, SIZE_SMALL, .Mono)
+				label(domain.engine_source_name(engine.source), t.text_muted, SIZE_SMALL)
+			} else if job_done(app.install.lookup) || app.install.lookup == nil {
+				label("No s&box install", t.text_muted, SIZE_SMALL)
+			} else {
+				label("Looking for s&box…", t.text_muted, SIZE_SMALL)
+			}
+		}
+		nav("Projects", .Projects, app.screen == .Projects || app.screen == .Project || app.screen == .New_Project)
+		nav("Doctor", .Doctor, app.screen == .Doctor)
+		nav("Install", .Install, app.screen == .Install)
+	}
+}
+
+@(private = "file")
+nav :: proc(text: string, screen: Screen, current: bool) {
+	id := clay.ID("nav", u32(screen))
+	focused := focusable(id)
+	if clicked(id) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE)) {
+		focus_on(id)
+		go(screen)
+	}
+	decl := list_row(id, current)
+	decl.cornerRadius = clay.CornerRadiusAll(px(CORNER))
+	if focused {
+		decl.border = {color = ui.theme.focus, width = clay.BorderOutside(pxu(FOCUS_RING))}
+	}
+	if clay.UI(id)(decl) {
+		label(text, ui.theme.text, font = current ? .Semibold : .Regular, wrap = .None)
+	}
+}
+
+fmt_tprint :: proc(parts: ..string) -> string {
+	return strings.concatenate(parts, context.temp_allocator)
+}
+
+// An install kept in the window's own memory.
+keep_engine :: proc(engine: domain.Engine) -> domain.Engine {
+	context.allocator = ui.ctx.allocator
+	kept := engine
+	kept.path = strings.clone(engine.path)
+	kept.executable = strings.clone(engine.executable)
+	kept.version = strings.clone(engine.version)
+	return kept
+}
+
+// Native folder and file pickers. They answer on another thread; the answer
+// waits here until the next frame takes it.
+Dialog :: enum {
+	None,
+	Projects_Folder,
+	Open_Project,
+	Install_Folder,
+	New_Project_Folder,
+}
+
+@(private = "file")
+dialog_lock: sync.Mutex
+@(private = "file")
+dialog_answer: struct {
+	purpose: Dialog,
+	path:    string,
+}
+
+dialog_open_folder :: proc(purpose: Dialog, start := "") {
+	location := start != "" ? strings.clone_to_cstring(start, context.temp_allocator) : nil
+	sdl.ShowOpenFolderDialog(dialog_done, rawptr(uintptr(purpose)), ui.window, location, false)
+}
+
+dialog_open_file :: proc(purpose: Dialog) {
+	@(static) filters := [1]sdl.DialogFileFilter{{name = "s&box project", pattern = "sbproj"}}
+	sdl.ShowOpenFileDialog(dialog_done, rawptr(uintptr(purpose)), ui.window, &filters[0], 1, nil, false)
+}
+
+@(private = "file")
+dialog_done :: proc "c" (user_data: rawptr, files: [^]cstring, filter: i32) {
+	context = runtime.default_context()
+	if files == nil || files[0] == nil {
+		return
+	}
+	sync.mutex_lock(&dialog_lock)
+	defer sync.mutex_unlock(&dialog_lock)
+	delete(dialog_answer.path, runtime.heap_allocator())
+	dialog_answer = {Dialog(uintptr(user_data)), strings.clone(string(files[0]), runtime.heap_allocator())}
+	wake()
+}
+
+@(private = "file")
+dialog_collect :: proc() {
+	sync.mutex_lock(&dialog_lock)
+	answer := dialog_answer
+	dialog_answer = {}
+	sync.mutex_unlock(&dialog_lock)
+	if answer.purpose == .None {
+		return
+	}
+	defer delete(answer.path, runtime.heap_allocator())
+	path := strings.clone(answer.path, ui.ctx.allocator)
+	switch answer.purpose {
+	case .None:
+	case .Projects_Folder:
+		projects_list(path)
+	case .Open_Project:
+		project_open(path)
+	case .Install_Folder:
+		install_use_folder(path)
+	case .New_Project_Folder:
+		field_set(&app.new.folder, path)
+		new_project_replan()
+	}
+	ui.again = true
+}
+
+// The window's settings file, beside the CLI's settings.json.
+@(private = "file")
+GUI_SETTINGS :: "gui.json"
+
+@(private = "file")
+gui_settings_path :: proc() -> string {
+	folder := app.services.env.config_directory(context.temp_allocator)
+	if folder == "" {
+		return ""
+	}
+	return fmt_tprint(folder, "/", GUI_SETTINGS)
+}
+
+@(private = "file")
+gui_settings_load :: proc() {
+	path := gui_settings_path()
+	if path == "" {
+		return
+	}
+	data, ok := app.services.files.read_file(path, ui.ctx.allocator)
+	if !ok {
+		return
+	}
+	value, _, _ := jsondoc.parse(string(data), ui.ctx.allocator)
+	app.gui, _ = value.(jsondoc.Object)
+}
+
+gui_setting :: proc(key: string) -> string {
+	value, _ := jsondoc.get(app.gui, key)
+	s, _ := value.(string)
+	return s
+}
+
+gui_set :: proc(key, value: string) {
+	context.allocator = ui.ctx.allocator
+	jsondoc.set(&app.gui, strings.clone(key), strings.clone(value))
+	path := gui_settings_path()
+	if path == "" {
+		return
+	}
+	folder := app.services.env.config_directory(context.temp_allocator)
+	if app.services.files.make_directory(folder) {
+		_ = app.services.files.write_file(path, transmute([]byte)jsondoc.to_string(app.gui, context.temp_allocator))
+	}
+}

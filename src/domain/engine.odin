@@ -111,3 +111,32 @@ engine_templates_path :: proc(engine_path: string, allocator := context.allocato
 	path, _ := filepath.join({engine_path, "templates"}, allocator)
 	return path
 }
+
+// The Steam app of the s&box editor. Under Proton it starts the sbox-dev.exe of
+// Steam's s&box install.
+STEAM_EDITOR_APP_ID :: "2129370"
+
+// The command that opens a project in an install's editor, or why there is none.
+// A native install runs its sbox-dev; the Windows build runs its sbox-dev.exe on
+// Windows and, elsewhere, starts through Steam and Proton, which see the host's
+// files on drive Z:.
+editor_command :: proc(engine: Engine, sbproj: string, host_is_windows: bool, allocator := context.allocator) -> (command: []string, problem: string) {
+	context.allocator = allocator
+	if !is_windows_build(engine) || host_is_windows {
+		name := is_windows_build(engine) ? "sbox-dev.exe" : "sbox-dev"
+		program, _ := filepath.join({engine.path, name})
+		return slice_of(program, "-project", sbproj), ""
+	}
+	if !strings.contains(engine.path, "steamapps") {
+		return nil, "a Windows build outside Steam cannot be started here; start it through Proton yourself"
+	}
+	windows, _ := strings.replace_all(sbproj, "/", `\`)
+	return slice_of("steam", "-applaunch", STEAM_EDITOR_APP_ID, "-project", strings.concatenate({"Z:", windows})), ""
+}
+
+@(private = "file")
+slice_of :: proc(parts: ..string) -> []string {
+	list := make([]string, len(parts))
+	copy(list, parts)
+	return list
+}

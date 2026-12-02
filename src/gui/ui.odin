@@ -1,0 +1,160 @@
+package main
+
+import "base:runtime"
+import "core:strings"
+
+import sdl "vendor:sdl3"
+
+import clay "../vendor/clay"
+
+// The window, its input for the frame being built, and keyboard focus.
+Ui :: struct {
+	ctx:         runtime.Context,
+	window:      ^sdl.Window,
+	renderer:    ^sdl.Renderer,
+	wake_event:  u32,
+	theme:       Palette,
+	// Device pixels per unit of size, and per window coordinate.
+	scale:       f32,
+	density:     f32,
+	width:       f32,
+	height:      f32,
+
+	pointer:     [2]f32,
+	down:        bool,
+	pressed:     bool,
+	released:    bool,
+	wheel:       [2]f32,
+	keys:        [dynamic]Key,
+	typed:       strings.Builder,
+
+	// The focused control, and the focusable controls of this frame and the last,
+	// in order (rules KM2, KM4, KM10).
+	focus:       u32,
+	order:       [dynamic]u32,
+	last_order:  [dynamic]u32,
+	// Whether a text field has the focus this frame, and whether SDL's text input
+	// is on.
+	text_field:  bool,
+	text_input:  bool,
+	// Set when something changed that the next frame must show.
+	again:       bool,
+}
+
+Key :: struct {
+	key:  sdl.Keycode,
+	mod:  sdl.Keymod,
+	used: bool,
+}
+
+ui: Ui
+
+// Takes a key press of this frame, once.
+key_pressed :: proc(key: sdl.Keycode, mod: sdl.Keymod = {}) -> bool {
+	for &k in ui.keys {
+		if !k.used && k.key == key && mods_match(k.mod, mod) {
+			k.used = true
+			ui.again = true
+			return true
+		}
+	}
+	return false
+}
+
+@(private = "file")
+mods_match :: proc(have, want: sdl.Keymod) -> bool {
+	ctrl := have & (sdl.KMOD_CTRL + sdl.KMOD_GUI) != {}
+	shift := have & sdl.KMOD_SHIFT != {}
+	want_ctrl := want & (sdl.KMOD_CTRL + sdl.KMOD_GUI) != {}
+	want_shift := want & sdl.KMOD_SHIFT != {}
+	return ctrl == want_ctrl && shift == want_shift
+}
+
+CTRL :: sdl.KMOD_CTRL
+SHIFT :: sdl.KMOD_SHIFT
+
+// Registers a focusable control in this frame's order and reports whether it
+// has the focus.
+focusable :: proc(id: clay.ElementId) -> bool {
+	append(&ui.order, id.id)
+	return ui.focus == id.id
+}
+
+focus_on :: proc(id: clay.ElementId) {
+	if ui.focus != id.id {
+		ui.focus = id.id
+		ui.again = true
+	}
+}
+
+// Whether a press and release of the pointer landed on an element.
+clicked :: proc(id: clay.ElementId) -> bool {
+	if ui.released && clay.PointerOver(id) {
+		ui.again = true
+		return true
+	}
+	return false
+}
+
+hovered :: proc(id: clay.ElementId) -> bool {
+	return clay.PointerOver(id)
+}
+
+// Moves the focus for Tab and Shift+Tab, through last frame's order.
+@(private)
+focus_frame_begin :: proc() {
+	ui.last_order, ui.order = ui.order, ui.last_order
+	clear(&ui.order)
+	step := 0
+	if key_pressed(sdl.K_TAB) {
+		step = 1
+	} else if key_pressed(sdl.K_TAB, SHIFT) {
+		step = -1
+	}
+	if step == 0 || len(ui.last_order) == 0 {
+		return
+	}
+	at := -1
+	for id, i in ui.last_order {
+		if id == ui.focus {
+			at = i
+		}
+	}
+	n := len(ui.last_order)
+	if at < 0 {
+		at = step > 0 ? -1 : 0
+	}
+	ui.focus = ui.last_order[(at + step + n) % n]
+}
+
+// Keeps the focus on something that is still there (rule KM10).
+@(private)
+focus_frame_end :: proc() {
+	if ui.focus == 0 {
+		return
+	}
+	for id in ui.order {
+		if id == ui.focus {
+			return
+		}
+	}
+	ui.focus = 0
+}
+
+copy_text :: proc(text: string) {
+	_ = sdl.SetClipboardText(strings.clone_to_cstring(text, context.temp_allocator))
+}
+
+paste_text :: proc() -> string {
+	raw := sdl.GetClipboardText()
+	if raw == nil {
+		return ""
+	}
+	defer sdl.free(raw)
+	return strings.clone(string(cstring(raw)), context.temp_allocator)
+}
+
+// Opens a file or folder with the system's handler.
+open_path :: proc(path: string) {
+	_ = sdl.OpenURL(strings.clone_to_cstring(strings.concatenate({"file://", path}, context.temp_allocator), context.temp_allocator))
+}

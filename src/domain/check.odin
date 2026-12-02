@@ -82,9 +82,8 @@ check_config :: proc(config: jsondoc.Object, allocator := context.allocator) -> 
 	if !has_title {
 		add(&findings, .Error, "Title", "Title is missing")
 	} else if s, ok := title.(string); ok {
-		length := utf8.rune_count(strings.trim_space(s))
-		if length < TITLE_MIN || length > TITLE_MAX {
-			add(&findings, .Error, "Title", "Title \"%s\" is not %d to %d characters long", s, TITLE_MIN, TITLE_MAX)
+		if problem := title_problem(s); problem != "" {
+			append(&findings, Finding{.Error, "Title", problem})
 		}
 	}
 
@@ -218,4 +217,14 @@ is_integer :: proc(text: string) -> bool {
 type_list :: proc() -> string {
 	types := PROJECT_TYPES
 	return strings.join(types[:], ", ", context.temp_allocator)
+}
+
+// Why a title cannot be a project's, or "": the engine's ProjectConfig.Title takes
+// 3 to 64 characters.
+title_problem :: proc(title: string, allocator := context.allocator) -> string {
+	length := utf8.rune_count(strings.trim_space(title))
+	if length < TITLE_MIN || length > TITLE_MAX {
+		return fmt.aprintf("Title \"%s\" is not %d to %d characters long", title, TITLE_MIN, TITLE_MAX, allocator = allocator)
+	}
+	return ""
 }
