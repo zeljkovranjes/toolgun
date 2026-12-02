@@ -140,6 +140,7 @@ load :: proc(d: ^Document, data: []byte, loader: Loader) -> (error: string) {
 	for i in 0 ..< n {
 		world_of(d, i, done)
 	}
+	bind_rest(d, done)
 	select_bones(d)
 	if len(d.bones) == 0 {
 		// Every node holds a mesh and none is a joint or animated: a static mesh.
@@ -177,6 +178,96 @@ world_of :: proc(d: ^Document, i: int, done: []bool) -> matrix[4, 4]f32 {
 	m := model.transform_to_matrix(d.local[i])
 	if p := d.parent[i]; p >= 0 {
 		m = world_of(d, p, done) * m
+	}
+	d.world[i] = m
+	done[i] = true
+	return m
+}
+
+// Joints take the pose their skin was bound in as their rest, as the FBX
+// reader takes the bind pose: a mesh then stands at rest as it was modelled,
+// not bent by joints the file leaves posed (Blender writes the pose the
+// armature was saved in). The bind pose is placed so the skin's top joint
+// keeps its node rest; nodes under a joint follow it. done is reused.
+@(private)
+bind_rest :: proc(d: ^Document, done: []bool) {
+	n := len(d.nodes)
+	bound := make([]bool, n, context.temp_allocator)
+	bind := make([]matrix[4, 4]f32, n, context.temp_allocator)
+	any_bound := false
+	for skin in array_of(d.root, "skins") {
+		joints := array_of(skin, "joints")
+		binds, has_binds := accessor(d, int(number_of(skin, "inverseBindMatrices", -1)))
+		if !has_binds || binds.count < len(joints) {
+			continue
+		}
+		inverse_bind := make([]matrix[4, 4]f32, len(joints), context.temp_allocator)
+		top, top_depth := -1, max(int)
+		for j, k in joints {
+			for column in 0 ..< 4 {
+				for row in 0 ..< 4 {
+					inverse_bind[k][row, column] = read_float(binds, k, column * 4 + row)
+				}
+			}
+			node := int(number(j))
+			if node < 0 || node >= n {
+				continue
+			}
+			depth := 0
+			for p := d.parent[node]; p >= 0; p = d.parent[p] {
+				depth += 1
+			}
+			if depth < top_depth && abs(linalg.determinant(inverse_bind[k])) > 1e-12 {
+				top, top_depth = k, depth
+			}
+		}
+		if top < 0 {
+			continue
+		}
+		// Where the skin's mesh stands: the top joint's rest times its bind.
+		mesh_world := d.world[int(number(joints[top]))] * inverse_bind[top]
+		for j, k in joints {
+			node := int(number(j))
+			if node < 0 || node >= n || bound[node] || abs(linalg.determinant(inverse_bind[k])) <= 1e-12 {
+				continue
+			}
+			bind[node], bound[node] = mesh_world * linalg.inverse(inverse_bind[k]), true
+			any_bound = true
+		}
+	}
+	if !any_bound {
+		return
+	}
+	slice.fill(done, false)
+	for i in 0 ..< n {
+		bound_world_of(d, i, done, bound, bind)
+	}
+	// Locals follow the worlds, so samples of bones a clip does not move
+	// hold the bind pose too.
+	for i in 0 ..< n {
+		if bound[i] {
+			local := d.world[i]
+			if p := d.parent[i]; p >= 0 {
+				local = linalg.inverse(d.world[p]) * local
+			}
+			d.local[i] = model.transform_from_matrix(local)
+		}
+	}
+}
+
+@(private)
+bound_world_of :: proc(d: ^Document, i: int, done, bound: []bool, bind: []matrix[4, 4]f32) -> matrix[4, 4]f32 {
+	if done[i] {
+		return d.world[i]
+	}
+	m: matrix[4, 4]f32
+	if bound[i] {
+		m = bind[i]
+	} else {
+		m = model.transform_to_matrix(d.local[i])
+		if p := d.parent[i]; p >= 0 {
+			m = bound_world_of(d, p, done, bound, bind) * m
+		}
 	}
 	d.world[i] = m
 	done[i] = true
@@ -510,6 +601,7 @@ read_mesh :: proc(d: ^Document, mesh: json.Value, node: int, skin: json.Value) -
 	indices := make([dynamic]u32)
 	parts := make([dynamic]model.Mesh_Part)
 	all_normals, all_uvs := true, true
+	unweighted := false
 	for primitive in array_of(mesh, "primitives") {
 		// Triangles only: points and lines draw nothing in a preview.
 		if mode := int(number_of(primitive, "mode", 4)); mode != 4 {
@@ -557,6 +649,13 @@ read_mesh :: proc(d: ^Document, mesh: json.Value, node: int, skin: json.Value) -
 				if total > 0 {
 					world /= total
 					influence_weights /= total
+				} else if len(to_rest) > 0 {
+					// No weight: placed with the skin (whose joints rest as
+					// bound, so any joint's matrix will do); it takes a
+					// neighbour's weights once the triangles are read.
+					world = (to_rest[0] * p).xyz
+					world_normal = (to_rest[0] * n).xyz
+					unweighted = true
 				}
 				rigid := world
 				if strongest >= 0 {
@@ -594,6 +693,9 @@ read_mesh :: proc(d: ^Document, mesh: json.Value, node: int, skin: json.Value) -
 	if len(positions) == 0 {
 		return {}, false
 	}
+	if unweighted {
+		borrow_weights(joint_list[:], weight_list[:], indices[:])
+	}
 	has_bones := skin != nil || rigid_bone >= 0
 	result.positions = positions[:]
 	result.normals = all_normals ? normals[:] : nil
@@ -604,6 +706,32 @@ read_mesh :: proc(d: ^Document, mesh: json.Value, node: int, skin: json.Value) -
 	result.parts = parts[:]
 	result.bind_positions = bind_differs ? bind_positions[:] : nil
 	return result, true
+}
+
+// Gives vertices without weights those of a weighted vertex they share a
+// triangle with, repeating until none is left that can get one, so a stray
+// vertex moves with its surface instead of staying behind.
+@(private)
+borrow_weights :: proc(joints: [][4]u16, weights: [][4]f32, indices: []u32) {
+	for changed := true; changed; {
+		changed = false
+		for t := 0; t + 2 < len(indices); t += 3 {
+			for c in 0 ..< 3 {
+				v := indices[t + c]
+				if int(v) >= len(weights) || weights[v] != {} {
+					continue
+				}
+				for o in 1 ..< 3 {
+					u := indices[t + (c + o) % 3]
+					if int(u) < len(weights) && weights[u] != {} {
+						joints[v], weights[v] = joints[u], weights[u]
+						changed = true
+						break
+					}
+				}
+			}
+		}
+	}
 }
 
 // ---- animations ---------------------------------------------------------------

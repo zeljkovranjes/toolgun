@@ -36,6 +36,9 @@ texture_use_text :: proc(use: domain.Texture_Use) -> string {
 	if i := strings.last_index_any(name, `/\`); i >= 0 {
 		name = name[i + 1:]
 	}
+	if name == "" {
+		name = "image"
+	}
 	return fmt.tprintf("%s (%s)", name, TEXTURE_STATE_NAMES[use.state])
 }
 

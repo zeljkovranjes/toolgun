@@ -508,9 +508,12 @@ build_skeleton :: proc(s: ^Loaded, up_axis: model.Up_Axis, unit_meters: f32) {
 		s.bone_world[b] = rest_world(s, m)
 	}
 	// Some exporters leave every node at the origin and keep the rest only in the
-	// bind pose.
+	// bind pose; others save the armature posed. Either way the skinned bones
+	// rest as their meshes were bound.
 	if n >= 3 && rest_is_degenerate(s.bone_world) {
 		bind_pose(s)
+	} else {
+		cluster_rest(s)
 	}
 	bones := make([]model.Bone, n)
 	for m, b in s.bones {
@@ -572,6 +575,62 @@ bind_pose :: proc(s: ^Loaded) {
 					s.bone_world[b] = read_matrix(node_array(link))
 				}
 			}
+		}
+	}
+}
+
+// Bones that skin a mesh take the pose it was bound in as their rest, so the
+// mesh stands at rest as it was modelled rather than bent by a pose the file
+// was saved in. A cluster's Transform is TransformLink^-1 * the mesh's world
+// at bind time, so bone b's bound world is M * Transform_b^-1 for the mesh's
+// world M; M is placed so the topmost skinning bone keeps its own rest. Bones
+// without clusters keep their local rest under their parents.
+@(private)
+cluster_rest :: proc(s: ^Loaded) {
+	n := len(s.bones)
+	offset := make([]matrix[4, 4]f32, n, context.temp_allocator)
+	clustered := make([]bool, n, context.temp_allocator)
+	any_cluster := false
+	for c in s.connections {
+		if c.parent < 0 || s.objects[c.child].class != "Model" || s.objects[c.parent].sub != "Cluster" {
+			continue
+		}
+		b := s.bone_of[c.child]
+		if b < 0 || clustered[b] {
+			continue
+		}
+		t, ok := child(s.objects[c.parent].node, "Transform")
+		if !ok {
+			continue
+		}
+		m := read_matrix(node_array(t))
+		if abs(linalg.determinant(m)) > 1e-12 {
+			offset[b], clustered[b], any_cluster = m, true, true
+		}
+	}
+	if !any_cluster {
+		return
+	}
+	// Bones come parents first.
+	parents := make([]int, n, context.temp_allocator)
+	depth := make([]int, n, context.temp_allocator)
+	top := -1
+	for m, b in s.bones {
+		parents[b] = s.parent_model[m] >= 0 ? nearest_bone(s, s.parent_model[m]) : -1
+		depth[b] = parents[b] >= 0 ? depth[parents[b]] + 1 : 0
+		if clustered[b] && (top < 0 || depth[b] < depth[top]) {
+			top = b
+		}
+	}
+	mesh_world := s.bone_world[top] * offset[top]
+	original := make([]matrix[4, 4]f32, n, context.temp_allocator)
+	copy(original, s.bone_world)
+	for parent, b in parents {
+		switch {
+		case clustered[b]:
+			s.bone_world[b] = mesh_world * linalg.inverse(offset[b])
+		case parent >= 0:
+			s.bone_world[b] = s.bone_world[parent] * (linalg.inverse(original[parent]) * original[b])
 		}
 	}
 }
