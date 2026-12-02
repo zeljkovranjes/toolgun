@@ -281,7 +281,7 @@ dialog_open_file :: proc(purpose: Dialog) {
 	@(static) project := [1]sdl.DialogFileFilter{{name = "s&box project", pattern = "sbproj"}}
 	// The formats the retargeter reads; MMD comes later.
 	@(static) animation := [2]sdl.DialogFileFilter {
-		{name = "Rigs and animations", pattern = "fbx;glb;gltf;bvh;vmdl;skel"},
+		{name = "Rigs and animations", pattern = "fbx;glb;gltf;bvh;vmdl;skel;mdl"},
 		{name = "All files", pattern = "*"},
 	}
 	@(static) model := [1]sdl.DialogFileFilter{{name = "s&box model", pattern = "vmdl"}}

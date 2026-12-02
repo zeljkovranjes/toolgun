@@ -575,7 +575,7 @@ source_panel :: proc() {
 		}
 		source := rig_source(rig)
 		if source == nil && rig.loading == nil {
-			drop_zone("retarget-drop", "Drop a rig or animation here", "FBX, GLB, glTF, BVH, VMDL or .skel. MMD comes later.")
+			drop_zone("retarget-drop", "Drop a rig or animation here", "FBX, GLB, glTF, BVH, VMDL, .skel or a Source MDL. MMD comes later.")
 		}
 		rig_status(rig)
 		if source == nil {
