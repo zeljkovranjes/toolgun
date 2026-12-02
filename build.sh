@@ -23,7 +23,7 @@ hook() {
 		echo "build.sh: no .NET SDK found, so no toolgun-hook.dll; install the .NET 10 SDK to build it" >&2
 		return 0
 	fi
-	"$dotnet" build hook -c Release -o build/hook --nologo -v quiet
+	"$dotnet" build hook -c Release -o build/hook --nologo -v quiet --disable-build-servers
 	cp build/hook/toolgun-hook.dll build/toolgun-hook.dll
 }
 
