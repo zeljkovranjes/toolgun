@@ -1,0 +1,491 @@
+package domain
+
+import "core:fmt"
+import "core:math/linalg"
+import "core:slice"
+import "core:strings"
+
+// How many collision spheres the trunk and each limb get (step 3's 40 for a
+// humanoid: 8 torso, 8 per limb).
+TRUNK_SPHERES :: 8
+LIMB_SPHERES :: 8
+
+// A limb whose end comes within this fraction of the body's height of the
+// ground (its last bone's tip included) touches it.
+GROUND_TOUCH :: 0.25
+
+// Builds a rig's body profile: the trunk from the hips to the head (the
+// mapping's when it has them, else the longest middle chain), every chain off
+// it as a limb, tagged leg when its end touches the ground at rest, then arm,
+// tail, wing, antenna or other; slots name where each limb sits.
+build_profile :: proc(skeleton: Skeleton, mapping: Bone_Mapping, allocator := context.allocator) -> (profile: Body_Profile) {
+	rig := analyze(skeleton, context.temp_allocator)
+	context.allocator = allocator
+	profile.up = rig.up
+	profile.left = rig.left
+	profile.forward = rig.forward
+	profile.height = rig.height
+	if len(skeleton.bones) == 0 {
+		return
+	}
+
+	hips := mapping.bones[.Hips]
+	if hips < 0 {
+		hips = find_hips(rig)
+	}
+	if hips < 0 {
+		hips = 0
+	}
+	trunk: []int
+	if head := mapping.bones[.Head]; head >= 0 && is_ancestor(skeleton, hips, head) {
+		trunk = path_between(skeleton, hips, head, context.temp_allocator)
+	} else {
+		trunk = trunk_path(rig, hips)
+	}
+
+	// Trunk segments: the body up to the chest, then the neck and head.
+	split := len(trunk)
+	if neck := mapping.bones[.Neck]; neck >= 0 {
+		if k, found := slice.linear_search(trunk, neck); found && k > 0 {
+			split = k
+		}
+	}
+	segments := make([dynamic]Chain)
+	append(&segments, Chain{bones = slice.clone(trunk[:split])})
+	if split < len(trunk) {
+		append(&segments, Chain{bones = slice.clone(trunk[split:])})
+	}
+	profile.trunk = segments[:]
+	place_trunk_spheres(rig, profile.trunk)
+
+	// Limbs: chains leaving the trunk that are more than a twist bone or a marker.
+	upright := is_upright(rig, profile.trunk[0].bones)
+	limbs := make([dynamic]Limb)
+	for b, k in trunk {
+		for c in rig.children[b] {
+			if slice.contains(trunk, c) || rig.names[c].helper {
+				continue
+			}
+			chain := limb_chain(rig, c)
+			// A limb ends at its hand or paw: the fingers or toes are its parts.
+			for j in 1 ..< len(chain) {
+				if fingers_of(rig, chain[j]) >= 3 {
+					chain = chain[:j + 1]
+					break
+				}
+			}
+			if len(chain) < 2 && rig.names[c].kind != .Tail {
+				continue
+			}
+			limb := Limb {
+				chain        = Chain{bones = slice.clone(chain)},
+				contact_bone = -1,
+			}
+			limb.role = limb_role(rig, b, k, len(trunk), chain, upright)
+			if limb.role == .Leg {
+				limb.contact_bone = lowest_bone(rig, chain)
+				limb.contact = DEFAULT_CONTACT
+			}
+			append(&limbs, limb)
+		}
+	}
+	name_slots(rig, limbs[:])
+	for &limb in limbs {
+		radius: f32 = 0.02
+		#partial switch limb.role {
+		case .Leg:
+			radius = 0.045
+		case .Arm:
+			radius = 0.035
+		case .Tail, .Wing:
+			radius = 0.03
+		}
+		limb.chain.spheres = place_spheres(rig, limb.chain.bones, LIMB_SPHERES, radius * rig.height)
+	}
+	profile.limbs = limbs[:]
+	profile.kind = rig_kind(rig, profile)
+	return
+}
+
+// The bones from an ancestor down to a bone, both included.
+path_between :: proc(skeleton: Skeleton, top, bottom: int, allocator := context.allocator) -> []int {
+	path := make([dynamic]int, allocator)
+	for b := bottom; b >= 0; b = skeleton.bones[b].parent {
+		append(&path, b)
+		if b == top {
+			break
+		}
+	}
+	slice.reverse(path[:])
+	return path[:]
+}
+
+// Whether a trunk stands: its body segment points within about 30 degrees of up.
+@(private)
+is_upright :: proc(rig: Rig, body: []int) -> bool {
+	if len(body) < 2 {
+		return false
+	}
+	along := rig.position[body[len(body) - 1]] - rig.position[body[0]]
+	length := linalg.length(along)
+	return length > 0 && linalg.dot(along, rig.up) / length > 0.85
+}
+
+@(private)
+limb_role :: proc(rig: Rig, from, at, trunk_length: int, chain: []int, upright: bool) -> Limb_Role {
+	tip := chain[len(chain) - 1]
+	low := rig.lowest[chain[0]] - rig.ground
+	for b in chain {
+		#partial switch rig.names[b].kind {
+		case .Tail:
+			return .Tail
+		case .Wing:
+			return .Wing
+		case .Antenna:
+			return .Antenna
+		case .Jaw, .Ear:
+			return .Other
+		}
+	}
+	central := is_central(rig, chain[0]) && is_central(rig, tip)
+	// On a standing body, what leaves the trunk above the hips is an arm
+	// however low it hangs.
+	if upright && at > 0 && !central && rig.names[chain[0]].kind != .Thigh {
+		return .Arm
+	}
+	if low < GROUND_TOUCH * rig.height {
+		return .Leg
+	}
+	if central {
+		// Behind the hips and hanging back: a tail.
+		if at == 0 && linalg.dot(rig.position[tip] - rig.position[from], rig.forward) < 0 {
+			return .Tail
+		}
+		return .Other
+	}
+	// Off the upper trunk, below the head, reaching away: an arm.
+	if at > 0 && at < trunk_length - 1 && rig.count[chain[0]] >= 3 {
+		return .Arm
+	}
+	if at == trunk_length - 1 {
+		return .Other
+	}
+	return .Arm
+}
+
+@(private)
+lowest_bone :: proc(rig: Rig, chain: []int) -> int {
+	best, low := chain[len(chain) - 1], max(f32)
+	for b in chain {
+		h := height_of(rig, b)
+		// The farthest of bones equally low.
+		if h <= low + 0.005 * rig.height {
+			best, low = b, min(h, low)
+		}
+	}
+	return best
+}
+
+// Slots: left, right or center; where a kind of limb has more than one on a
+// side (four legs), front, mid and back by how far forward each starts.
+@(private)
+name_slots :: proc(rig: Rig, limbs: []Limb) {
+	for role in Limb_Role {
+		sides: [Side][dynamic]int
+		for limb, i in limbs {
+			if limb.role != role {
+				continue
+			}
+			bones := limb.chain.bones
+			side := side_of(rig, bones[len(bones) - 1])
+			if side == .None {
+				side = rig.names[bones[0]].side
+			}
+			if sides[side] == nil {
+				sides[side] = make([dynamic]int, context.temp_allocator)
+			}
+			append(&sides[side], i)
+		}
+		tiers := max(len(sides[.Left]), len(sides[.Right]))
+		for side in Side {
+			list := sides[side][:]
+			// Front first.
+			for a in 0 ..< len(list) {
+				for b in a + 1 ..< len(list) {
+					if forward_of(rig, limbs[list[b]]) > forward_of(rig, limbs[list[a]]) {
+						list[a], list[b] = list[b], list[a]
+					}
+				}
+			}
+			for i, rank in list {
+				side_name := side == .Left ? "left" : side == .Right ? "right" : "center"
+				position := ""
+				if side != .None && tiers > 1 {
+					switch {
+					case rank == 0:
+						position = "front"
+					case rank == tiers - 1:
+						position = "back"
+					case tiers == 3:
+						position = "mid"
+					case:
+						position = fmt.aprintf("mid%d", rank)
+					}
+				}
+				switch {
+				case side == .None && (role == .Tail || role == .Other):
+					limbs[i].slot = role == .Tail ? "tail" : "center"
+				case position != "":
+					limbs[i].slot = strings.concatenate({position, "-", side_name})
+				case:
+					limbs[i].slot = side_name
+				}
+			}
+		}
+	}
+	// Two limbs in one slot (two jaws, a split tail) get numbered.
+	for i in 0 ..< len(limbs) {
+		n := 1
+		for j in i + 1 ..< len(limbs) {
+			if limbs[j].role == limbs[i].role && limbs[j].slot == limbs[i].slot {
+				n += 1
+				limbs[j].slot = fmt.aprintf("%s-%d", limbs[j].slot, n)
+			}
+		}
+	}
+}
+
+@(private)
+forward_of :: proc(rig: Rig, limb: Limb) -> f32 {
+	return linalg.dot(rig.position[limb.chain.bones[0]], rig.forward)
+}
+
+@(private)
+rig_kind :: proc(rig: Rig, profile: Body_Profile) -> Rig_Kind {
+	legs, arms := 0, 0
+	for limb in profile.limbs {
+		#partial switch limb.role {
+		case .Leg:
+			legs += 1
+		case .Arm:
+			arms += 1
+		}
+	}
+	upright := is_upright(rig, profile.trunk[0].bones)
+	switch {
+	case upright && legs <= 2 && legs + arms >= 1:
+		return .Humanoid
+	case legs == 4 && !upright:
+		return .Quadruped
+	}
+	return .Other
+}
+
+// Spheres spread evenly along a chain by length: sphere k sits at (k+0.5)/count
+// of the way, on the bone that part of the chain belongs to.
+@(private)
+place_spheres :: proc(rig: Rig, bones: []int, count: int, radius: f32) -> []Sphere {
+	spheres := make([]Sphere, count)
+	if len(bones) == 0 {
+		return nil
+	}
+	lengths := make([]f32, len(bones), context.temp_allocator)
+	total: f32
+	for b, k in bones {
+		// The last bone's length: as long as the one before it, or a sphere's width.
+		if k + 1 < len(bones) {
+			lengths[k] = linalg.length(rig.position[bones[k + 1]] - rig.position[b])
+		} else {
+			lengths[k] = k > 0 ? lengths[k - 1] : radius * 2
+		}
+		total += lengths[k]
+	}
+	for &s, i in spheres {
+		at := (f32(i) + 0.5) / f32(count) * total
+		k := 0
+		for k < len(bones) - 1 && at > lengths[k] {
+			at -= lengths[k]
+			k += 1
+		}
+		s = {
+			bone   = bones[k],
+			along  = lengths[k] > 0 ? clamp(at / lengths[k], 0, 1) : 0,
+			radius = radius,
+		}
+	}
+	return spheres
+}
+
+// The trunk's spheres, shared between its segments by their lengths.
+@(private)
+place_trunk_spheres :: proc(rig: Rig, segments: []Chain) {
+	lengths := make([]f32, len(segments), context.temp_allocator)
+	total: f32
+	for seg, i in segments {
+		for k in 1 ..< len(seg.bones) {
+			lengths[i] += linalg.length(rig.position[seg.bones[k]] - rig.position[seg.bones[k - 1]])
+		}
+		total += lengths[i]
+	}
+	left := TRUNK_SPHERES
+	for &seg, i in segments {
+		n := i == len(segments) - 1 ? left : max(1, int(f32(TRUNK_SPHERES) * lengths[i] / max(total, 1e-6) + 0.5))
+		n = min(n, left - (len(segments) - 1 - i))
+		left -= n
+		seg.spheres = place_spheres(rig, seg.bones, n, 0.09 * rig.height)
+	}
+}
+
+// ---- compatibility ------------------------------------------------------------
+
+// Whether a source's motion fits a target: the same body plan with the same
+// limb slots fits; limbs or roles the target lacks are lost; a different body
+// plan does not fit (patch matching, step 6, is meant for it).
+compatibility :: proc(source, target: Body_Profile, source_mapping, target_mapping: Bone_Mapping, allocator := context.allocator) -> (result: Compatibility) {
+	context.allocator = allocator
+	reasons := make([dynamic]string)
+	affected := make([dynamic]string)
+	if source.kind != target.kind {
+		result.verdict = .Incompatible
+		append(&reasons, fmt.aprintf("The source is %s and the target %s: their limbs do not correspond, so the motion has nowhere to go. Patch matching (step 6) will retarget between different body plans.", kind_name(source.kind), kind_name(target.kind)))
+		for limb in source.limbs {
+			append(&affected, limb_name(limb))
+		}
+		result.reasons, result.affected = reasons[:], affected[:]
+		return
+	}
+	shared := 0
+	for limb in source.limbs {
+		if limb.role == .Other {
+			continue
+		}
+		if has_slot(target, limb) {
+			shared += 1
+		} else {
+			append(&affected, limb_name(limb))
+		}
+	}
+	if len(affected) > 0 {
+		append(&reasons, fmt.aprintf("The target has no %s: that motion is dropped.", strings.join(affected[:], ", ")))
+	}
+	missing_on_source := make([dynamic]string, context.temp_allocator)
+	for limb in target.limbs {
+		if limb.role != .Other && !has_slot(source, limb) {
+			append(&missing_on_source, limb_name(limb))
+		}
+	}
+	if len(missing_on_source) > 0 {
+		append(&reasons, fmt.aprintf("The source has no %s: on the target it stays at rest.", strings.join(missing_on_source[:], ", ")))
+	}
+	if source.kind == .Humanoid {
+		fingers, roles := 0, make([dynamic]string, context.temp_allocator)
+		for role in Role {
+			if source_mapping.bones[role] >= 0 && target_mapping.bones[role] < 0 {
+				if role_is_core(role) {
+					append(&roles, ROLE_NAMES[role])
+				} else {
+					fingers += 1
+				}
+			}
+		}
+		if fingers > 0 {
+			append(&reasons, fmt.aprintf("The target has fewer finger bones than the source: %d finger roles are dropped.", fingers))
+			append(&affected, "fingers")
+		}
+		if len(roles) > 0 {
+			append(&reasons, fmt.aprintf("The target lacks %s: their motion goes to the bones around them.", strings.join(roles[:], ", ")))
+			append(&affected, ..roles[:])
+		}
+	}
+	switch {
+	case shared == 0 && len(source.limbs) > 0:
+		result.verdict = .Incompatible
+		append(&reasons, "No limb of the source has a match on the target.")
+	case len(affected) > 0:
+		result.verdict = .Compatible_With_Losses
+	case:
+		result.verdict = .Compatible
+	}
+	result.reasons, result.affected = reasons[:], affected[:]
+	return
+}
+
+@(private)
+has_slot :: proc(profile: Body_Profile, limb: Limb) -> bool {
+	for l in profile.limbs {
+		if l.role == limb.role && l.slot == limb.slot {
+			return true
+		}
+	}
+	return false
+}
+
+// A limb in words: "left leg", "front-right leg", "tail".
+limb_name :: proc(limb: Limb, allocator := context.allocator) -> string {
+	role := limb_role_name(limb.role)
+	if limb.slot == role || limb.slot == "" {
+		return fmt.aprintf("%s", role, allocator = allocator)
+	}
+	return fmt.aprintf("%s %s", limb.slot, role, allocator = allocator)
+}
+
+limb_role_name :: proc(role: Limb_Role) -> string {
+	switch role {
+	case .Leg:
+		return "leg"
+	case .Arm:
+		return "arm"
+	case .Wing:
+		return "wing"
+	case .Tail:
+		return "tail"
+	case .Antenna:
+		return "antenna"
+	case .Other:
+	}
+	return "other"
+}
+
+kind_name :: proc(kind: Rig_Kind) -> string {
+	switch kind {
+	case .Humanoid:
+		return "a humanoid"
+	case .Quadruped:
+		return "a quadruped"
+	case .Other:
+	}
+	return "another body plan"
+}
+
+verdict_name :: proc(verdict: Verdict) -> string {
+	switch verdict {
+	case .Compatible:
+		return "compatible"
+	case .Compatible_With_Losses:
+		return "compatible with losses"
+	case .Incompatible:
+	}
+	return "incompatible"
+}
+
+// Whether a rig stands in a T or an A pose: the upper arms' angle below the
+// horizontal, under 25 degrees for a T.
+rest_pose_of :: proc(skeleton: Skeleton, mapping: Bone_Mapping) -> Rest_Pose {
+	rig := analyze(skeleton, context.temp_allocator)
+	total, count: f32 = 0, 0
+	pairs := [2][2]Role{{.Upper_Arm_L, .Forearm_L}, {.Upper_Arm_R, .Forearm_R}}
+	for pair in pairs {
+		a, b := mapping.bones[pair[0]], mapping.bones[pair[1]]
+		if a < 0 || b < 0 {
+			continue
+		}
+		d := linalg.normalize0(rig.position[b] - rig.position[a])
+		total += -linalg.dot(d, rig.up)
+		count += 1
+	}
+	if count == 0 {
+		return .Unknown
+	}
+	// sin 25 degrees.
+	return total / count < 0.42 ? .T : .A
+}

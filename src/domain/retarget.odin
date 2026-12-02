@@ -300,4 +300,6 @@ Model_Format :: enum u8 {
 	GLTF,
 	BVH,
 	VMDL,
+	// Source 1 models, skeleton only.
+	MDL,
 }
