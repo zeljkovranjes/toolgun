@@ -5,6 +5,7 @@ import "core:path/filepath"
 import "core:strings"
 
 import "../domain"
+import "../presenters"
 import "../usecases"
 
 // toolgun project info [PATH]
@@ -18,7 +19,7 @@ project_info_command :: proc(s: usecases.Services, args: []string) -> int {
 	rows := make([dynamic][]string, context.temp_allocator)
 	add :: proc(rows: ^[dynamic][]string, name, value: string) {
 		if value != "" {
-			append(rows, row(name, value))
+			append(rows, presenters.row(name, value))
 		}
 	}
 	add(&rows, "ident", domain.full_ident(settings, context.temp_allocator))
@@ -30,7 +31,7 @@ project_info_command :: proc(s: usecases.Services, args: []string) -> int {
 	add(&rows, "summary", settings.summary)
 
 	fmt.println(settings.title != "" ? settings.title : "(no title)")
-	fmt.print(format_table(rows[:], "  "))
+	fmt.print(presenters.format_table(rows[:], "  "))
 	return EXIT_OK
 }
 
@@ -51,14 +52,14 @@ project_check_command :: proc(s: usecases.Services, args: []string) -> int {
 	for severity in domain.Severity {
 		for finding in findings {
 			if finding.severity == severity {
-				append(&rows, row(severity == .Error ? "error" : "warning", finding.message))
+				append(&rows, presenters.row(severity == .Error ? "error" : "warning", finding.message))
 				errors += severity == .Error ? 1 : 0
 			}
 		}
 	}
 	fmt.println(project.path)
-	fmt.print(format_table(rows[:], "  "))
-	fmt.printfln("%s, %s", plural(errors, "error", "errors"), plural(len(findings) - errors, "warning", "warnings"))
+	fmt.print(presenters.format_table(rows[:], "  "))
+	fmt.printfln("%s, %s", presenters.plural(errors, "error", "errors"), presenters.plural(len(findings) - errors, "warning", "warnings"))
 	return errors > 0 ? EXIT_FAILURE : EXIT_OK
 }
 
@@ -73,7 +74,7 @@ project_list_command :: proc(s: usecases.Services, args: []string) -> int {
 		return failure(fmt.tprintf("%s is not a folder", root))
 	}
 
-	listed := usecases.list_projects(s, root, context.temp_allocator)
+	listed := usecases.list_projects(s, root, nil, context.temp_allocator)
 	if len(listed) == 0 {
 		fmt.printfln("no projects in %s", root)
 		return EXIT_OK
@@ -86,13 +87,40 @@ project_list_command :: proc(s: usecases.Services, args: []string) -> int {
 			path = entry.path
 		}
 		if entry.error != "" {
-			append(&rows, row("?", "", path, entry.error))
+			append(&rows, presenters.row("?", "", path, entry.error))
 			continue
 		}
 		settings := domain.project_settings(entry.project, context.temp_allocator)
-		append(&rows, row(domain.full_ident(settings, context.temp_allocator), settings.type, path, settings.title))
+		append(&rows, presenters.row(domain.full_ident(settings, context.temp_allocator), settings.type, path, settings.title))
 	}
-	fmt.print(format_table(rows[:]))
+	fmt.print(presenters.format_table(rows[:]))
+	return EXIT_OK
+}
+
+// toolgun project open [PATH] [--engine DIR] [--dry-run]: opens the project in
+// the install's s&box editor and prints the command; --dry-run only prints it.
+project_open_command :: proc(s: usecases.Services, args: []string) -> int {
+	parsed, error, ok := parse_arguments(args, {"engine"}, 1, {"dry-run"})
+	if !ok {
+		return usage_error(error)
+	}
+	path := len(parsed.positional) > 0 ? parsed.positional[0] : ""
+	sbproj, find_error, found := usecases.find_project(s, path, context.temp_allocator)
+	if !found {
+		return failure(find_error)
+	}
+	engine, _, has_engine := resolve_engine(s, parsed.flags["engine"])
+	if !has_engine {
+		return EXIT_FAILURE
+	}
+	_, dry_run := parsed.flags["dry-run"]
+	command, open_error, opened := usecases.open_in_editor(s, engine, sbproj, dry_run, context.temp_allocator)
+	if command != nil {
+		fmt.println(presenters.command_line(command))
+	}
+	if !opened {
+		return failure(open_error)
+	}
 	return EXIT_OK
 }
 
@@ -112,9 +140,9 @@ project_templates_command :: proc(s: usecases.Services, args: []string) -> int {
 	}
 	rows := make([dynamic][]string, context.temp_allocator)
 	for t in templates {
-		append(&rows, row(t.name, t.type, t.title, t.description))
+		append(&rows, presenters.row(t.name, t.type, t.title, t.description))
 	}
-	fmt.print(format_table(rows[:]))
+	fmt.print(presenters.format_table(rows[:]))
 	return EXIT_OK
 }
 
