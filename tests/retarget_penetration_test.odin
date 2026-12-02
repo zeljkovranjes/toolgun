@@ -1,6 +1,7 @@
 package tests
 
 import "core:fmt"
+import "core:math"
 import "core:math/linalg"
 import "core:mem/virtual"
 import "core:os"
@@ -239,6 +240,116 @@ walks_gain_no_pops_from_the_contact_passes :: proc(t: ^testing.T) {
 		after := pops(from, onto, clip, domain.DEFAULT_RETARGET_OPTIONS.passes)
 		for p, i in after {
 			testing.expectf(t, p <= before[i] + 3, "%s: %s pops %.1f degrees (steps 1-2: %.1f)", path, onto.source.skeleton.bones[i].name, p, before[i])
+		}
+	}
+}
+
+// What steps 3-5 add (each bone's local turn off steps 1-2's) changes
+// little from frame to frame: three.js's Soldier idle, run and walk, the
+// Mixamo walk and CMU 02_08 onto the Human, round the seam for the clips
+// that loop (the preview plays them round). Each clip's largest change per
+// frame and its largest acceleration stay within what it reaches now, and
+// across a loop's seam the change is no larger than inside the clip: steps 3
+// and 4 smoothed and step 5 fitted as if the clip ended there, so the
+// corrections jumped 11 degrees between the Soldier run's last frame and its
+// first, and step 5 eased a foot's rise from its last fit's, spreading it a
+// little further each round until a foot one frame put into the floor stood
+// 2 cm up the whole clip and bent its knee back and forth with the stride.
+@(test)
+corrections_change_smoothly :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	s := adapters.os_services()
+	engine := engine_with_citizen(s)
+	if engine == "" {
+		return
+	}
+	onto, onto_ok := rig_of(t, s, join(engine, "addons/citizen/Assets/models/citizen_human/human.vmdl"), engine)
+	if !onto_ok {
+		return
+	}
+	Bound :: struct {
+		path, clip:  string,
+		step, accel: f32,
+	}
+	SOLDIER :: "/tmp/toolgun-fixtures/threejs/gltf/Soldier.glb"
+	bounds := []Bound {
+		{SOLDIER, "Idle", 1, 1},
+		{SOLDIER, "Run", 3, 3},
+		{SOLDIER, "Walk", 10, 12},
+		{"/tmp/toolgun-fixtures/mixamo/mixamo_walk.fbx", "", 9, 13},
+		{"/tmp/toolgun-fixtures/kimodo/ue5-anims/manny_cmu_02_08_walk.glb", "", 14, 15},
+	}
+	n := len(onto.source.skeleton.bones)
+	for bound in bounds {
+		if !os.exists(bound.path) {
+			continue
+		}
+		from, from_ok := rig_of(t, s, bound.path, engine)
+		if !from_ok {
+			continue
+		}
+		index := 0
+		for info, i in from.source.clips {
+			if info.name == bound.clip {
+				index = i
+			}
+		}
+		clip, clip_error := usecases.retarget_load_clip(s, from.source, index)
+		if !testing.expect(t, clip_error == "", clip_error) {
+			continue
+		}
+		options := domain.DEFAULT_RETARGET_OPTIONS
+		options.passes = {.Baseline, .Foot_Contacts}
+		early, _ := usecases.retarget_clip(from, onto, clip, options)
+		late, _ := usecases.retarget_clip(from, onto, clip, domain.DEFAULT_RETARGET_OPTIONS)
+		frames := early.frames
+		if !testing.expect(t, late.frames == frames && frames >= 3) {
+			continue
+		}
+		loop := domain.plays_round(onto.source.skeleton, early)
+		correction := make([][3]f32, frames * n)
+		for f in 0 ..< frames {
+			for b in 0 ..< n {
+				d := late.rotations[f * n + b] * conj(early.rotations[f * n + b])
+				if real(d) < 0 {
+					d = -d
+				}
+				v := [3]f32{imag(d), jmag(d), kmag(d)}
+				if l := linalg.length(v); l > 1e-9 {
+					v *= 2 * math.atan2(l, real(d)) / l * math.DEG_PER_RAD
+				}
+				correction[f * n + b] = v
+			}
+		}
+		step, accel, seam: f32
+		step_bone, accel_bone, step_frame, accel_frame := 0, 0, 0, 0
+		for b in 0 ..< n {
+			for f in 0 ..< frames {
+				if !loop && (f == 0 || f == frames - 1) {
+					continue
+				}
+				before, after := (f + frames - 1) % frames, (f + 1) % frames
+				c := correction[f * n + b]
+				change := linalg.length(c - correction[before * n + b])
+				if f == 0 {
+					seam = max(seam, change)
+				} else if change > step {
+					step, step_bone, step_frame = change, b, f
+				}
+				if a := linalg.length(correction[after * n + b] - 2 * c + correction[before * n + b]); a > accel {
+					accel, accel_bone, accel_frame = a, b, f
+				}
+			}
+		}
+		bones := onto.source.skeleton.bones
+		name := fmt.tprintf("%s %s", bound.path, bound.clip)
+		testing.expectf(t, step <= bound.step, "%s: %s's correction changes %.1f degrees into frame %d", name, bones[step_bone].name, step, step_frame)
+		testing.expectf(t, accel <= bound.accel, "%s: %s's correction accelerates %.1f degrees at frame %d", name, bones[accel_bone].name, accel, accel_frame)
+		if loop {
+			testing.expectf(t, seam <= max(step, 2), "%s: the correction changes %.1f degrees across the seam (inside: %.1f)", name, seam, step)
 		}
 	}
 }

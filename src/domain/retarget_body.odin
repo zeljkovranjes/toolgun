@@ -918,7 +918,42 @@ Body_Pose :: struct {
 	moved:    []bool,
 	// Each cluster's samples skinned at this pose.
 	cluster_skinned: []bool,
+	// Counts the updates; each segment's and each part's count when it
+	// last changed (its bone or a bone its samples are skinned to moved).
+	stamp:       u32,
+	seg_stamp:   []u32,
+	part_stamp:  []u32,
+	// body_contacts' hits per segment and part (or the ground), kept while
+	// neither changes (nil unless body_pose_keep_hits made it).
+	kept:        ^Kept_Hits,
 }
+
+// What body_contacts found per pair: a segment against a part (or, last,
+// the ground), the update it was found at (0 for not yet) and its hits in
+// a fixed pool.
+Kept_Hits :: struct {
+	within, below:  f32,
+	limb_limb:      bool,
+	built:          []u32,
+	first, count:   []i32,
+	pool:           []Body_Hit,
+	used:           int,
+}
+
+// Makes body_contacts on pose keep its hits between calls for the pairs
+// that did not change: for a pose solved again and again, a part at a time.
+body_pose_keep_hits :: proc(body: Contact_Body, pose: ^Body_Pose, allocator := context.allocator) {
+	pairs := len(body.segments) * (len(body.parts) + 1)
+	pose.kept = new(Kept_Hits, allocator)
+	pose.kept.built = make([]u32, pairs, allocator)
+	pose.kept.first = make([]i32, pairs, allocator)
+	pose.kept.count = make([]i32, pairs, allocator)
+	pose.kept.pool = make([]Body_Hit, KEPT_HITS, allocator)
+}
+
+// Hits kept at most; past it every pair is found again.
+@(private = "file")
+KEPT_HITS :: 1 << 12
 
 body_pose_make :: proc(body: Contact_Body, allocator := context.allocator) -> Body_Pose {
 	n := len(body.skeleton.bones)
@@ -936,6 +971,8 @@ body_pose_make :: proc(body: Contact_Body, allocator := context.allocator) -> Bo
 		previous = make([]Transform, n, allocator),
 		moved = make([]bool, n, allocator),
 		cluster_skinned = make([]bool, max(len(body.cluster_first) - 1, 0), allocator),
+		seg_stamp = make([]u32, len(body.segments), allocator),
+		part_stamp = make([]u32, len(body.parts), allocator),
 	}
 }
 
@@ -958,11 +995,34 @@ body_pose_update :: proc(body: Contact_Body, pose: ^Body_Pose) {
 		pose.inverse_m[i] = rows_of(pose.inverse[i])
 		pose.skin[i] = rows_of(model.transform_mul(t, body.rest_inverse[i]))
 	}
+	first := !pose.known
 	pose.known = true
+	pose.stamp += 1
 	for seg, s in body.segments {
 		pose.centers[s] = model.transform_point(pose.world[seg.bone], seg.axis * 0.5)
 		pose.scales[s] = pose.world[seg.bone].scale.x
 		pose.skinned[s] = false
+		changed := first || pose.moved[seg.bone]
+		for c in seg.first_cluster ..< seg.first_cluster + seg.cluster_count {
+			if changed {
+				break
+			}
+			for b in body.cluster_bones[body.cluster_bone_first[c]:body.cluster_bone_first[c + 1]] {
+				if pose.moved[b] {
+					changed = true
+					break
+				}
+			}
+		}
+		if changed {
+			pose.seg_stamp[s] = pose.stamp
+		}
+	}
+	for &stamp in pose.part_stamp {
+		stamp = 0
+	}
+	for seg, s in body.segments {
+		pose.part_stamp[seg.part] = max(pose.part_stamp[seg.part], pose.seg_stamp[s])
 	}
 	for &skinned, c in pose.cluster_skinned {
 		if !skinned {
@@ -1153,6 +1213,14 @@ body_contacts :: proc(body: Contact_Body, pose: ^Body_Pose, within, below_ground
 	// each one's centre its surface (and within) reaches.
 	near: [64]int
 	near_bound: [64]f32
+	kept := pose.kept
+	if kept != nil && (kept.within != within || kept.below != below_ground || kept.limb_limb != limb_limb || kept.used > len(kept.pool) / 2) {
+		// Other thresholds, or the pool half spent: every pair found again.
+		kept.within, kept.below, kept.limb_limb = within, below_ground, limb_limb
+		slice.zero(kept.built)
+		kept.used = 0
+	}
+	parts := len(body.parts)
 	for &a, sa in body.segments {
 		if a.sample_count == 0 {
 			continue
@@ -1160,18 +1228,51 @@ body_contacts :: proc(body: Contact_Body, pose: ^Body_Pose, within, below_ground
 		part := a.part
 		ca := pose.centers[sa]
 		ra := a.sample_bound * pose.scales[sa]
-		if below_ground >= 0 && linalg.dot(ca, body.up) - ra < body.ground - below_ground {
+		// A pair found since neither side changed: its hits as they were.
+		// Else found now, and kept if the pool has room.
+		reuse :: proc(kept: ^Kept_Hits, pose: ^Body_Pose, key: int, other: u32, hits: ^[dynamic]Body_Hit) -> bool {
+			if kept == nil || kept.built[key] == 0 || max(pose.seg_stamp[key / (len(pose.part_stamp) + 1)], other) > kept.built[key] {
+				return false
+			}
+			append(hits, ..kept.pool[kept.first[key]:][:kept.count[key]])
+			return true
+		}
+		keep :: proc(kept: ^Kept_Hits, pose: ^Body_Pose, key, from: int, hits: ^[dynamic]Body_Hit) {
+			if kept == nil {
+				return
+			}
+			found := hits[from:]
+			if kept.used + len(found) > len(kept.pool) {
+				kept.built[key] = 0
+				return
+			}
+			copy(kept.pool[kept.used:], found)
+			kept.first[key], kept.count[key] = i32(kept.used), i32(len(found))
+			kept.used += len(found)
+			kept.built[key] = pose.stamp
+		}
+		if key := sa * (parts + 1) + parts; reuse(kept, pose, key, 0, hits) {
+		} else if from := len(hits); below_ground >= 0 && linalg.dot(ca, body.up) - ra < body.ground - below_ground {
 			body_skin_segment(body, pose, sa)
 			for k in a.first_sample ..< a.first_sample + a.sample_count {
 				if h := linalg.dot(pose.samples[k], body.up); h < body.ground - below_ground {
 					append(hits, Body_Hit{k, i32(part), PART_GROUND, body.ground - h, body.up, -1})
 				}
 			}
+			keep(kept, pose, key, from, hits)
+		} else {
+			keep(kept, pose, key, from, hits)
 		}
 		for chain, q in body.parts {
 			if q == part || (!limb_limb && part > 0 && q > 0) || (a.girdle && q == 0) {
 				continue
 			}
+			key := sa * (parts + 1) + q
+			if reuse(kept, pose, key, pose.part_stamp[q], hits) {
+				continue
+			}
+			from := len(hits)
+			defer keep(kept, pose, key, from, hits)
 			count := 0
 			for sb in chain.first_segment ..< chain.first_segment + chain.segment_count {
 				if (part == 0 && (body.segments[sb].girdle || body.segments[sb].crease == i32(sa))) || a.crease == i32(sb) {

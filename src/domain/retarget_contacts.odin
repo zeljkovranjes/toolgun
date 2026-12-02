@@ -963,24 +963,34 @@ smooth_hips :: proc(drops: []f32, acrosses: [][3]f32, blend: int, allocator := c
 
 // Values eased over time in place: each the largest within blend frames,
 // then averaged over a raised cosine as wide, which is never below what the
-// frame had and never jumps between frames.
+// frame had and never jumps between frames; round the ends with wrap.
 @(private)
-peak_ease :: proc(values: []f32, blend: int, allocator := context.allocator) {
+peak_ease :: proc(values: []f32, blend: int, allocator := context.allocator, wrap := false) {
 	frames := len(values)
 	if blend <= 0 || frames < 2 {
 		return
 	}
+	// The frames around f (round the ends when wrap), and where each is.
+	lo :: proc(f, blend, frames: int, wrap: bool) -> int {
+		return wrap ? f - blend : max(f - blend, 0)
+	}
+	hi :: proc(f, blend, frames: int, wrap: bool) -> int {
+		return wrap ? f + blend : min(f + blend, frames - 1)
+	}
+	at :: proc(g, frames: int) -> int {
+		return (g % frames + frames) % frames
+	}
 	peak := make([]f32, frames, allocator)
 	for f in 0 ..< frames {
-		for g in max(f - blend, 0) ..= min(f + blend, frames - 1) {
-			peak[f] = max(peak[f], values[g])
+		for g in lo(f, blend, frames, wrap) ..= hi(f, blend, frames, wrap) {
+			peak[f] = max(peak[f], values[at(g, frames)])
 		}
 	}
 	for f in 0 ..< frames {
 		sum, total: f32
-		for g in max(f - blend, 0) ..= min(f + blend, frames - 1) {
+		for g in lo(f, blend, frames, wrap) ..= hi(f, blend, frames, wrap) {
 			w := 0.5 * (1 + math.cos(math.PI * f32(g - f) / f32(blend + 1)))
-			sum += peak[g] * w
+			sum += peak[at(g, frames)] * w
 			total += w
 		}
 		values[f] = sum / total

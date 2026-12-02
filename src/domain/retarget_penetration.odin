@@ -322,6 +322,7 @@ fix_scratch_make :: proc(body: ^Contact_Body, allocator := context.allocator) ->
 	context.allocator = allocator
 	n := len(body.skeleton.bones)
 	sc.pose = body_pose_make(body^)
+	body_pose_keep_hits(body^, &sc.pose)
 	sc.hits = make([dynamic]Body_Hit, 0, 512)
 	sc.groups = make([dynamic]Push_Group, 0, 64)
 	sc.pulls = make([dynamic]Push_Group, 0, 16)
@@ -420,6 +421,7 @@ retarget_penetration :: proc(setup: ^Contact_Setup, clip: ^Clip, options: Penetr
 	solved := make([]Transform, clip.frames * n, context.temp_allocator)
 	if options.smooth > 0 && len(work) > 0 {
 		fit := fit_make(&fx, options.smooth * max(clip.fps, 1) / 30, context.temp_allocator)
+		fit_need(&fx, &fit, work[:])
 		for f in work {
 			fit.weight[f] = 1
 		}
@@ -438,14 +440,16 @@ retarget_penetration :: proc(setup: ^Contact_Setup, clip: ^Clip, options: Penetr
 				break
 			}
 			report.resolved += len(work)
+			fit_before(&fx, &fit, work[:])
 			fix_run(&fx, work[:], true)
+			fit_need(&fx, &fit, work[:])
 			keep_clean(&fx, &kept, work[:])
 		}
 		// The last round's solves are sharp: fit once more, and a frame the
-		// fit leaves failing takes back its solve and holds the next fit
+		// fit leaves failing takes the least blend back towards its solve
+		// that is clean (all of it when none is), and holds the next fit
 		// harder. No solving here, only checks.
 		if len(work) > 0 {
-			parts := len(body.parts)
 			saved := make([]quaternion128, len(clip.rotations), context.temp_allocator)
 			saved_offsets := make([][3]f32, len(fx.offsets), context.temp_allocator)
 			for _ in 0 ..< POLISH {
@@ -454,19 +458,17 @@ retarget_penetration :: proc(setup: ^Contact_Setup, clip: ^Clip, options: Penetr
 				fit_round(&fx, &fit)
 				fix_run(&fx, all, false)
 				keep_clean(&fx, &kept, all)
-				reverted := 0
+				clear(&work)
 				for f in 0 ..< clip.frames {
-					if fx.clean[f] {
-						continue
+					if !fx.clean[f] {
+						append(&work, f)
+						fit.weight[f] = fit.weight[f] > 0 ? min(fit.weight[f] * 4, 1024) : 1
 					}
-					copy(clip.rotations[f * n:][:n], saved[f * n:][:n])
-					copy(fx.offsets[f * parts:][:parts], saved_offsets[f * parts:][:parts])
-					fit.weight[f] = fit.weight[f] > 0 ? min(fit.weight[f] * 4, 1024) : 1
-					reverted += 1
 				}
-				if reverted == 0 {
+				if len(work) == 0 {
 					break
 				}
+				blend_back(&fx, &fit, work[:], saved, saved_offsets)
 			}
 		}
 	}
@@ -575,6 +577,108 @@ keep_clean :: proc(fx: ^Fixer, kept: ^Kept, frames: []int) {
 	}
 }
 
+// Notes each foot's rise on frames about to be solved again (the fit's).
+@(private = "file")
+fit_before :: proc(fx: ^Fixer, fit: ^Fit, frames: []int) {
+	parts := len(fx.body.parts)
+	for f in frames {
+		for p in 0 ..< parts {
+			fit.start[f * parts + p] = linalg.dot(fx.offsets[f * parts + p], fx.body.up)
+		}
+	}
+}
+
+// Notes the rise each held foot's solve asked for on frames (just solved):
+// only where the solve raised it, since one solved again from the fit keeps
+// the fit's rise, and that taken as asked for would spread a little further
+// each round.
+@(private = "file")
+fit_need :: proc(fx: ^Fixer, fit: ^Fit, frames: []int) {
+	parts := len(fx.body.parts)
+	for f in frames {
+		for p in 0 ..< parts {
+			if rise := linalg.dot(fx.offsets[f * parts + p], fx.body.up); rise > fit.start[f * parts + p] + 1e-6 * fx.body.height {
+				fit.need[f * parts + p] = max(fit.need[f * parts + p], rise)
+			}
+		}
+	}
+}
+
+// Halvings in blend_back's search for the least blend that is clean.
+@(private = "file")
+BLEND_HALVINGS :: 4
+
+// Each of frames (failing) blended from its pose in the clip (fitted) back
+// towards its pose in saved (clean): the least share of the way, of those
+// BLEND_HALVINGS halvings find, that leaves it clean, else all of it. On
+// threads.
+@(private = "file")
+blend_back :: proc(fx: ^Fixer, fit: ^Fit, frames: []int, saved: []quaternion128, saved_offsets: [][3]f32) {
+	Blend_Work :: struct {
+		fx:            ^Fixer,
+		fit:           ^Fit,
+		frames:        []int,
+		saved:         []quaternion128,
+		saved_offsets: [][3]f32,
+	}
+	work := Blend_Work{fx, fit, frames, saved, saved_offsets}
+	parallel_for(len(frames), min(len(fit.scratch) - 1, len(frames) - 1), &work, proc(data: rawptr, worker, k: int) {
+		w := (^Blend_Work)(data)
+		fx := w.fx
+		clip, body := fx.clip, fx.body
+		n, parts := len(body.skeleton.bones), len(body.parts)
+		sc := &w.fit.scratch[worker]
+		f := w.frames[k]
+		fitted := make([]quaternion128, n, context.temp_allocator)
+		fitted_offsets := make([][3]f32, parts, context.temp_allocator)
+		copy(fitted, clip.rotations[f * n:][:n])
+		copy(fitted_offsets, fx.offsets[f * parts:][:parts])
+		pose :: proc(fx: ^Fixer, sc: ^Fix_Scratch, f: int, fitted, saved: []quaternion128, fitted_offsets, saved_offsets: [][3]f32, t: f32) -> bool {
+			clip, body := fx.clip, fx.body
+			n := len(body.skeleton.bones)
+			for i in 0 ..< n {
+				input := fx.input[f * n + i].rotation
+				a := fitted[i] * conj(input)
+				b := saved[i] * conj(input)
+				clip.rotations[f * n + i] = linalg.normalize(linalg.quaternion_slerp(a, b, t) * input)
+			}
+			for &o, p in sc.offset {
+				o = math.lerp(fitted_offsets[p], saved_offsets[p], t)
+			}
+			sc.input = fx.input[f * n:][:n]
+			frame_local(body.skeleton, clip^, f, sc.local)
+			forward(body.skeleton, sc.local, sc.world)
+			forward(body.skeleton, sc.input, sc.input_world)
+			for leg in fx.kin.legs {
+				leg_solve(body, sc, leg)
+			}
+			write_local(clip, f, sc.local)
+			copy(fx.offsets[f * len(body.parts):][:len(body.parts)], sc.offset)
+			body_pose_frame(body^, clip^, f, &sc.pose)
+			body_penetrations(body^, &sc.pose, fx.check, &sc.hits)
+			return len(sc.hits) == 0 && contacts_kept(fx, sc, f)
+		}
+		saved := w.saved[f * n:][:n]
+		saved_offsets := w.saved_offsets[f * parts:][:parts]
+		lo, hi: f32 = 0, 1
+		for _ in 0 ..< BLEND_HALVINGS {
+			t := (lo + hi) * 0.5
+			if pose(fx, sc, f, fitted, saved, fitted_offsets, saved_offsets, t) {
+				hi = t
+			} else {
+				lo = t
+			}
+		}
+		if hi < 1 {
+			fx.clean[f] = pose(fx, sc, f, fitted, saved, fitted_offsets, saved_offsets, hi)
+		}
+		if hi >= 1 || !fx.clean[f] {
+			copy(clip.rotations[f * n:][:n], saved)
+			copy(fx.offsets[f * parts:][:parts], saved_offsets)
+		}
+	})
+}
+
 // Eases the frames around those solved last, one by one from a neighbour
 // (swept), towards their corrections over blend frames, so they do not jump
 // from the fitted frames beside them; a frame eased keeps it only if it stays
@@ -665,9 +769,10 @@ fix_run :: proc(fx: ^Fixer, frames: []int, solve: bool) {
 	fx.next = 0
 	fx.solve = solve
 	// Solves go by runs of neighbouring frames, each frame starting from the
-	// one before, cut short enough (at most RUN frames) that every thread
-	// gets several.
-	run := clamp(len(frames) / (2 * (max(fx.options.threads, 0) + 1)), 1, RUN)
+	// one before, cut short enough (at most RUN frames) that there are about
+	// RUNS of them: their length depends on the frames to solve alone, so
+	// the result does not change with the threads.
+	run := clamp(len(frames) / RUNS, 1, RUN)
 	runs := make([dynamic][2]int, 0, len(frames), context.temp_allocator)
 	for i := 0; i < len(frames); {
 		j := i + 1
@@ -702,6 +807,44 @@ CHECK_RUN :: 16
 // Frames a worker solves in a row, each from its neighbour's result.
 @(private = "file")
 RUN :: 16
+// About how many runs a solve is cut into: enough for every thread of a
+// large machine to get several.
+@(private = "file")
+RUNS :: 16
+
+// Whether a clip plays round, as the preview plays it: its last pose within
+// ROUND_DEGREES of its first on every bone (travel aside); of a clip, or of
+// its frame-major local poses (frames of them).
+plays_round :: proc {
+	plays_round_poses,
+	plays_round_clip,
+}
+
+plays_round_clip :: proc(skeleton: Skeleton, clip: Clip) -> bool {
+	degrees, _ := loop_seam(skeleton, clip, -1, {}, true)
+	return clip.frames >= 3 && degrees <= ROUND_DEGREES
+}
+
+plays_round_poses :: proc(skeleton: Skeleton, poses: []Transform, frames: int) -> bool {
+	n := len(skeleton.bones)
+	if frames < 3 || len(poses) < frames * n {
+		return false
+	}
+	last := (frames - 1) * n
+	for i in 0 ..< n {
+		if rotation_degrees(poses[i].rotation, poses[last + i].rotation) > ROUND_DEGREES {
+			return false
+		}
+	}
+	return true
+}
+
+// How far a clip's last pose may be from its first, per bone, to play round.
+ROUND_DEGREES :: 20
+
+// The share of a frame's whole push kept past the least that keeps it clean.
+@(private = "file")
+SHRINK_MARGIN :: f32(0.2)
 
 // Fits after the last round that only check, taking back the solve where
 // the fit fails.
@@ -873,13 +1016,16 @@ fix_frame :: proc(fx: ^Fixer, sc: ^Fix_Scratch, f: int, warm := false) -> bool {
 				lo = t
 			}
 		}
-		if hi < 1 {
+		// A share of the whole push past the least that is clean: a frame at
+		// the very edge of clean fails again with the smallest change, and the
+		// fit through its neighbours is one.
+		if t := min(hi + SHRINK_MARGIN, 1); t < 1 {
 			for i in 0 ..< n {
 				sc.local[i] = sc.best[i]
-				sc.local[i].rotation = linalg.normalize(linalg.quaternion_slerp(sc.start[i].rotation, sc.best[i].rotation, hi))
+				sc.local[i].rotation = linalg.normalize(linalg.quaternion_slerp(sc.start[i].rotation, sc.best[i].rotation, t))
 			}
 			for &o, p in sc.offset {
-				o = math.lerp(sc.start_offset[p], sc.best_offset[p], hi)
+				o = math.lerp(sc.start_offset[p], sc.best_offset[p], t)
 			}
 			forward(skeleton, sc.local, sc.world)
 			for leg in fx.kin.legs {
@@ -1345,14 +1491,23 @@ Fit :: struct {
 	weight:  []f32,
 	// The weights for a leg whose foot is held planted on some frames.
 	held:    []f32,
-	// A held foot's rise per frame, and the frames it is eased over.
+	// A held foot's rise per frame, and the frames it is eased over; the
+	// most each frame's solves asked of each foot (frame-major): the rise is
+	// eased from those, not from the last fit's, which would spread it a
+	// little further each round.
 	rise:    []f32,
+	need:    []f32,
+	start:   []f32,
 	blend:   int,
 	turns:   [][3]f32,
 	offsets: [][3]f32,
 	// The acceleration penalty, and the pull to no correction that fades it
 	// out away from the solved frames.
 	lambda, mu: f32,
+	// Frames carried round from the other end on each side when the clip
+	// plays round (0 when it does not): the fit runs over them too, so the
+	// corrections meet across the seam.
+	pad:        int,
 	// LDL^T of the pentadiagonal system: d, and the two subdiagonals of L.
 	d, m1, m2:  []f32,
 	// Right-hand side and solution of one series.
@@ -1370,6 +1525,8 @@ fit_make :: proc(fx: ^Fixer, length: f32, allocator := context.allocator) -> (fi
 	fit.weight = make([]f32, frames)
 	fit.held = make([]f32, frames)
 	fit.rise = make([]f32, frames)
+	fit.need = make([]f32, frames * len(fx.body.parts))
+	fit.start = make([]f32, frames * len(fx.body.parts))
 	fit.blend = max(int(math.round(length)), 1)
 	fit.turns = make([][3]f32, frames * n)
 	fit.offsets = make([][3]f32, frames * parts)
@@ -1378,11 +1535,15 @@ fit_make :: proc(fx: ^Fixer, length: f32, allocator := context.allocator) -> (fi
 	// and the correction fades out over about twice as many.
 	fit.lambda = l2 * l2
 	fit.mu = 1.0 / 16
-	fit.d = make([]f32, frames)
-	fit.m1 = make([]f32, frames)
-	fit.m2 = make([]f32, frames)
-	fit.b = make([]f32, frames)
-	fit.x = make([]f32, frames)
+	if plays_round(fx.body.skeleton, fx.input, frames) {
+		fit.pad = min(frames, max(12, 4 * fit.blend))
+	}
+	size := frames + 2 * fit.pad
+	fit.d = make([]f32, size)
+	fit.m1 = make([]f32, size)
+	fit.m2 = make([]f32, size)
+	fit.b = make([]f32, size)
+	fit.x = make([]f32, size)
 	fit.moved = make([]bool, n)
 	fit.scratch = make([]Fix_Scratch, parallel_workers(frames, fx.options.threads, CHECK_RUN) + 1)
 	for &sc in fit.scratch {
@@ -1420,13 +1581,15 @@ fit_round :: proc(fx: ^Fixer, fit: ^Fit) {
 	fit_factor(fit, fit.weight, frames)
 	// Each series in turn: the fitted values over the solved ones.
 	series :: proc(fit: ^Fit, weight: []f32, values: [][3]f32, stride, index, frames: int) {
+		size := frames + 2 * fit.pad
 		for c in 0 ..< 3 {
-			for f in 0 ..< frames {
-				fit.b[f] = weight[f] > 0 ? weight[f] * values[f * stride + index][c] : 0
+			for i in 0 ..< size {
+				f := ((i - fit.pad) % frames + frames) % frames
+				fit.b[i] = weight[f] > 0 ? weight[f] * values[f * stride + index][c] : 0
 			}
-			fit_solve(fit, frames)
+			fit_solve(fit, size)
 			for f in 0 ..< frames {
-				values[f * stride + index][c] = fit.x[f]
+				values[f * stride + index][c] = fit.x[f + fit.pad]
 			}
 		}
 	}
@@ -1461,7 +1624,7 @@ fit_round :: proc(fx: ^Fixer, fit: ^Fit) {
 		// back and forth); what is left held to none where the foot is held.
 		for f in 0 ..< frames {
 			o := &fit.offsets[f * parts + p]
-			fit.rise[f] = fit.weight[f] > 0 ? max(linalg.dot(o^, up), 0) : 0
+			fit.rise[f] = fit.need[f * parts + p]
 			o^ -= up * linalg.dot(o^, up)
 			fit.held[f] = fit.weight[f]
 			if fx.planted[f * parts + p] > 0 {
@@ -1469,7 +1632,7 @@ fit_round :: proc(fx: ^Fixer, fit: ^Fit) {
 				o^ = {}
 			}
 		}
-		peak_ease(fit.rise, fit.blend, context.temp_allocator)
+		peak_ease(fit.rise, fit.blend, context.temp_allocator, fit.pad > 0)
 		fit_factor(fit, fit.held, frames)
 		series(fit, fit.held, fit.offsets, parts, p, frames)
 		fit_factor(fit, fit.weight, frames)
@@ -1522,12 +1685,14 @@ HELD_FIT :: 1024
 // Factors (W + lambda D^T D + mu I), W the weights per frame and D the second
 // difference over frames, as L D L^T with L unit lower triangular of bandwidth 2.
 @(private = "file")
-fit_factor :: proc(fit: ^Fit, weight: []f32, frames: int) {
+fit_factor :: proc(fit: ^Fit, weight: []f32, source: int) {
 	// The bands of the matrix: a0 the diagonal, a1 and a2 the first and
-	// second off it (in d, m1, m2 until factored).
+	// second off it (in d, m1, m2 until factored), over the frames and those
+	// carried round on either side.
 	a0, a1, a2 := fit.d, fit.m1, fit.m2
-	for f in 0 ..< frames {
-		a0[f], a1[f], a2[f] = weight[f] + fit.mu, 0, 0
+	frames := source + 2 * fit.pad
+	for i in 0 ..< frames {
+		a0[i], a1[i], a2[i] = weight[((i - fit.pad) % source + source) % source] + fit.mu, 0, 0
 	}
 	coefficients := [3]f32{1, -2, 1}
 	for r in 0 ..< frames - 2 {

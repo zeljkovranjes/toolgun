@@ -452,8 +452,9 @@ carry_vector :: #force_inline proc(scale: f32, source, target: Body_Axes, v: [3]
 }
 
 // Smooths per-frame joint corrections over time: a Gaussian of radius
-// frames (none at 0), each joint on its own.
-smooth_corrections :: proc(deltas: [][3]f32, frames, joints, radius: int, scratch: [][3]f32) {
+// frames (none at 0), each joint on its own, round the ends when the clip
+// loops.
+smooth_corrections :: proc(deltas: [][3]f32, frames, joints, radius: int, scratch: [][3]f32, loop := false) {
 	if radius <= 0 || frames < 2 {
 		return
 	}
@@ -464,7 +465,9 @@ smooth_corrections :: proc(deltas: [][3]f32, frames, joints, radius: int, scratc
 			weight: f32
 			for o in -radius ..= radius {
 				g := f + o
-				if g < 0 || g >= frames {
+				if loop {
+					g = (g % frames + frames) % frames
+				} else if g < 0 || g >= frames {
 					continue
 				}
 				w := math.exp(-f32(o * o) / (2 * sigma * sigma))

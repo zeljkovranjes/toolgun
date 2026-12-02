@@ -224,7 +224,7 @@ retarget_proxies :: proc(setup: ^Contact_Setup, source_clip: Clip, clip: ^Clip, 
 				deltas[f * joints + j] = s.positions[j] - s.start[j]
 			}
 		}
-		smooth_corrections(deltas, clip.frames, joints, options.smooth, scratch)
+		smooth_corrections(deltas, clip.frames, joints, options.smooth, scratch, plays_round(setup.target.skeleton, clip^))
 		report.max_correction = max(report.max_correction, solver_apply(setup, clip, deltas, options.root_mobility) * unit)
 	}
 	report.near_pairs = f32(pair_count) / f32(clip.frames)
