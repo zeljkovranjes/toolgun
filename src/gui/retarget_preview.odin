@@ -38,6 +38,8 @@ Camera :: struct {
 	press:      [2]f32,
 	last:       [2]f32,
 	hover:      int,
+	// A bone the camera centres on by name (a close-up of the head); "" for the body.
+	focus:      string,
 }
 
 CAMERA_DEFAULT :: Camera {
@@ -669,7 +671,13 @@ preview_draw :: proc(box: clay.BoundingBox, d: Preview_Draw) {
 	// The camera follows the hips across the ground, so a clip that travels
 	// stays in view while the floor slides under it.
 	view.look = view.center
-	if view.posed {
+	focused := false
+	if camera.focus != "" {
+		if bone := domain.find_bone(view.source.skeleton, camera.focus); bone >= 0 && bone < len(view.joints) {
+			view.look, focused = view.joints[bone], true
+		}
+	}
+	if view.posed && !focused {
 		hips := max(rig.mapping.bones[.Hips], 0)
 		if hips < len(view.joints) {
 			d := view.joints[hips] - view.rest_joints[hips]

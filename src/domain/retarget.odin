@@ -22,6 +22,9 @@ Clip_Info :: model.Clip_Info
 // Writes a clip's pose at a time in seconds into out, one per bone.
 clip_pose :: model.clip_pose
 
+// A bone's index by exact name, or -1.
+find_bone :: model.find_bone
+
 // The canonical humanoid every rig is mapped to. The core roles come first,
 // the optional fingers after them (segment 1 is the proximal phalanx).
 Role :: enum u8 {

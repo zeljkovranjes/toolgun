@@ -8,7 +8,8 @@ import sdl "vendor:sdl3"
 
 // toolgun-gui --screenshot FILE.bmp|FILE.png [--screen NAME] [--folder DIR]
 // [--project PATH] [--window main|retarget] [--source PATH] [--target PATH]
-// [--output VMDL] [--side source|target] [--input STEPS] [--scale N] [--theme dark|light] [--size WxH] draws a screen,
+// [--output VMDL] [--side source|target] [--clip NAME] [--time SECONDS] [--focus BONE] [--zoom N]
+// [--input STEPS] [--scale N] [--theme dark|light] [--size WxH] draws a screen,
 // gives it the input, waits for its jobs, saves the frame and exits: how a
 // screen is checked at each scale and theme without anyone at the window.
 Shot :: struct {
@@ -25,6 +26,11 @@ Shot :: struct {
 	target: string,
 	output: string,
 	side:   Maybe(Retarget_Side),
+	// The clip the preview shows and when, the bone it centres on and its zoom.
+	clip:   string,
+	time:   f32,
+	focus:  string,
+	zoom:   f32,
 	scale:  f32,
 	theme:  Maybe(Palette),
 	width:  i32,
@@ -78,6 +84,14 @@ shot_parse :: proc(args: []string) {
 			shot.output = value
 		case "--side":
 			shot.side = value == "source" ? .Source : .Target
+		case "--clip":
+			shot.clip = value
+		case "--time":
+			shot.time, _ = strconv.parse_f32(value)
+		case "--focus":
+			shot.focus = value
+		case "--zoom":
+			shot.zoom, _ = strconv.parse_f32(value)
 		case "--folder":
 			shot.folder = value
 		case "--screen":
@@ -111,6 +125,10 @@ shot_start :: proc() {
 	}
 	if shot.window == .Retarget {
 		retarget_open_window()
+		app.retarget.camera.focus = shot.focus
+		if shot.zoom > 0 {
+			app.retarget.camera.zoom = shot.zoom
+		}
 	}
 	if shot.source != "" {
 		retarget_open_source(shot.source)

@@ -309,6 +309,16 @@ rig_show :: proc(rig: ^Retarget_Rig, job: ^Job) {
 	if len(job.source.clips) > 0 {
 		rig_preview_clip(rig, 0)
 	}
+	// A shot may ask for one clip at one time.
+	if shot.clip != "" {
+		for c, i in job.source.clips {
+			if c.name == shot.clip {
+				rig_preview_clip(rig, i)
+				rig.time = shot.time
+				break
+			}
+		}
+	}
 	app.retarget.selected_role, app.retarget.picker_role = -1, -1
 	view_build(&rig.view, &job.source)
 	rig_derive(rig)

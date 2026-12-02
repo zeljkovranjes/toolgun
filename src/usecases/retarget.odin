@@ -187,7 +187,11 @@ retarget_load_clip :: proc(s: Services, source: Retarget_Source, index: int, all
 	return fit_clip(clip, own, source.skeleton, from), ""
 }
 
-// A clip on another skeleton carried onto this one by bone name, scaled and trimmed.
+// A clip on another skeleton carried onto this one by bone name, scaled and
+// trimmed. Below the roots a bone keeps this skeleton's rest offset and takes
+// only how far the clip moves it from its own file's rest: a clip made on
+// other proportions (the Human's face clips, authored with the Citizen's eyes)
+// moves this model's eyes and jaw where they are, not where that file had them.
 @(private)
 fit_clip :: proc(clip: model.Clip, from: model.Skeleton, onto: model.Skeleton, source: Clip_Source) -> model.Clip {
 	first := source.start >= 0 ? min(source.start, max(clip.frames - 1, 0)) : 0
@@ -221,7 +225,11 @@ fit_clip :: proc(clip: model.Clip, from: model.Skeleton, onto: model.Skeleton, s
 		for i in 0 ..< n {
 			o := f * n + i
 			if k := index[i]; k >= 0 {
-				out.translations[o] = clip.translations[at + k] * source.scale
+				if onto.bones[i].parent >= 0 {
+					out.translations[o] = onto.bones[i].rest.translation + (clip.translations[at + k] - from.bones[k].rest.translation) * source.scale
+				} else {
+					out.translations[o] = clip.translations[at + k] * source.scale
+				}
 				out.rotations[o] = clip.rotations[at + k]
 				out.scales[o] = clip.scales[at + k]
 			} else {
@@ -1253,11 +1261,15 @@ align_roots :: proc(clip: ^model.Clip, own: model.Skeleton, onto: model.Skeleton
 	align := frame_alignment(onto.bones, first, scale)
 	// A pose is not the rest: keep the clip's own origin, which the model shares.
 	align.translation = 0
-	if align == model.TRANSFORM_IDENTITY {
-		return
-	}
-	for b, i in own.bones {
+	// The file's own rest goes along, as fit_clip measures moves from it: first
+	// into the channels' units (a DMX skeleton may be in inches, its channels
+	// in centimetres), then with them into the model's.
+	units := frame_alignment(first.bones, own, 1).scale.x
+	for &b, i in own.bones {
 		root := b.parent < 0
+		if !root {
+			b.rest.translation *= units * align.scale
+		}
 		for f in 0 ..< clip.frames {
 			o := f * clip.bone_count + i
 			if root {
