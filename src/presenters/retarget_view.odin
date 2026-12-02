@@ -330,3 +330,13 @@ converted_text :: proc(c: usecases.Converted_Clip) -> string {
 	rate := c.seconds > 0 ? f64(c.frames) / c.seconds : 0
 	return fmt.tprintf("%s: %d frames in %.2f ms (%.0f frames/s)", c.name, c.frames, c.seconds * 1000, rate)
 }
+
+// What patch matching did: "patch matching: 64 of 148 dimensions driven by
+// 10 bone pairs, 11-frame windows over 51 example frames, mean distance
+// 0.067", or why it did not run.
+patch_text :: proc(r: domain.Patch_Report) -> string {
+	if r.error != "" {
+		return fmt.tprintf("patch matching did not run: %s", r.error)
+	}
+	return fmt.tprintf("patch matching: %d of %d dimensions driven by %d bone pairs, %d-frame windows over %d example frames, mean distance %.3f", r.mapped, r.dimensions, r.pairs, r.window, r.example_frames, r.distance)
+}

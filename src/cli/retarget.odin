@@ -370,9 +370,12 @@ parse_trims :: proc(parsed: Arguments) -> (trims: []usecases.Clip_Trim, error: s
 
 // toolgun retarget convert FILE[:CLIP,...] (--target VMDL --to NEW.vmdl |
 // --append VMDL) [options]: retargets clips onto an s&box armature and writes
-// them as a VMDL, then times each clip and reads the model back.
+// them as a VMDL, then times each clip and reads the model back. --mode patch
+// (or a target whose limbs differ) rebuilds the motion from the target's own
+// clips by patch matching (step 6): --examples FILE[:CLIP],... (the target's
+// clips by default), --pair SRC=TGT,... and the --patch-* numbers.
 retarget_convert_command :: proc(s: usecases.Services, args: []string) -> int {
-	parsed, error, ok := parse_arguments(args, {"target", "to", "append", "preset", "target-preset", "passes", "reference", "natural", "twist", "root-scale", "engine"}, 1, {"in-place", "no-names", "dry-run"})
+	parsed, error, ok := parse_arguments(args, {"target", "to", "append", "preset", "target-preset", "passes", "reference", "natural", "twist", "root-scale", "engine", "mode", "examples", "pair", "patch-frames", "patch-stride", "patch-iterations", "patch-weights", "patch-noise", "patch-seed", "patch-velocity", "patch-turn", "patch-reference", "patch-loop", "patch-threads"}, 1, {"in-place", "no-names", "dry-run"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -444,6 +447,9 @@ retarget_convert_command :: proc(s: usecases.Services, args: []string) -> int {
 	_, no_names := parsed.flags["no-names"]
 	options.baseline.carry_by_name = !no_names
 	_, request.dry_run = parsed.flags["dry-run"]
+	if patch_error := parse_patch(parsed, &request); patch_error != "" {
+		return usage_error(patch_error)
+	}
 
 	engine := engine_for(s, parsed)
 	result, convert_error := usecases.retarget_convert(s, request, engine)
@@ -458,6 +464,9 @@ retarget_convert_command :: proc(s: usecases.Services, args: []string) -> int {
 	for c in result.converted {
 		fmt.printfln("retarget %s", presenters.converted_text(c))
 		fmt.printfln("         %s; passes %s", presenters.baseline_text(c.report.baseline), presenters.set_text(c.report.passes_run, presenters.RETARGET_PASS_NAMES))
+		if .Patch_Match in c.report.passes_run {
+			fmt.printfln("         %s", presenters.patch_text(c.report.patch_match))
+		}
 		total += c.seconds
 		frames += c.frames
 	}
@@ -466,4 +475,90 @@ retarget_convert_command :: proc(s: usecases.Services, args: []string) -> int {
 	}
 	fmt.printfln("setup    %.2f ms (open, map and profile both rigs)", result.setup_seconds * 1000)
 	return report_output(s, result.written, engine, images = false)
+}
+
+// --mode, --examples, --pair and the --patch-* numbers of patch matching.
+@(private = "file")
+parse_patch :: proc(parsed: Arguments, request: ^usecases.Convert_Request) -> string {
+	options := &request.options
+	patch := &options.patch_match
+	if value, has := parsed.flags["mode"]; has {
+		switch value {
+		case "patch":
+			options.patch = true
+			options.passes += {.Patch_Match}
+		case "auto":
+		case:
+			return "--mode takes auto (patch matching when the limbs differ) or patch"
+		}
+	}
+	if value, has := parsed.flags["examples"]; has {
+		request.examples = strings.split(value, ",", context.temp_allocator)
+	}
+	if value, has := parsed.flags["pair"]; has {
+		items := strings.split(value, ",", context.temp_allocator)
+		pairs := make([]usecases.Bone_Pair_Name, len(items), context.temp_allocator)
+		for item, i in items {
+			source, eq, target := strings.partition(item, "=")
+			if eq == "" || source == "" || target == "" {
+				return fmt.tprintf("--pair takes SOURCE_BONE=TARGET_BONE,...; not %s", item)
+			}
+			pairs[i] = {source, target}
+		}
+		request.pairs = pairs
+	}
+	ints := [?]struct {
+		flag:  string,
+		value: ^int,
+		least: int,
+	}{{"patch-frames", &patch.patch_frames, 1}, {"patch-stride", &patch.stride, 1}, {"patch-iterations", &patch.iterations, 1}, {"patch-threads", &patch.threads, 0}}
+	for f in ints {
+		if value, has := parsed.flags[f.flag]; has {
+			n, n_ok := strconv.parse_int(value)
+			if !n_ok || n < f.least {
+				return fmt.tprintf("--%s takes a whole number of at least %d", f.flag, f.least)
+			}
+			f.value^ = n
+		}
+	}
+	floats := [?]struct {
+		flag:  string,
+		value: ^f32,
+	}{{"patch-noise", &patch.noise_scale}, {"patch-velocity", &patch.velocity_scale}, {"patch-turn", &patch.turn_scale}, {"patch-loop", &patch.loop_tolerance}}
+	for f in floats {
+		if value, has := parsed.flags[f.flag]; has {
+			x, x_ok := strconv.parse_f32(value)
+			if !x_ok || x < 0 {
+				return fmt.tprintf("--%s takes a number, 0 or more", f.flag)
+			}
+			f.value^ = x
+		}
+	}
+	if value, has := parsed.flags["patch-weights"]; has {
+		mapped, _, unmapped := strings.partition(value, ",")
+		m, m_ok := strconv.parse_f32(mapped)
+		u, u_ok := strconv.parse_f32(unmapped)
+		if !m_ok || !u_ok || m < 0 || u < 0 {
+			return "--patch-weights takes MAPPED,UNMAPPED, as 0.85,0.15"
+		}
+		patch.mapped_weight, patch.unmapped_weight = m, u
+	}
+	if value, has := parsed.flags["patch-seed"]; has {
+		seed, seed_ok := strconv.parse_u64(value)
+		if !seed_ok {
+			return "--patch-seed takes a whole number"
+		}
+		patch.seed = seed
+	}
+	if value, has := parsed.flags["patch-reference"]; has {
+		switch value {
+		case "mean":
+			patch.reference = .Mean
+		case "rest":
+			patch.reference = .Rest
+		case:
+			return "--patch-reference takes mean or rest"
+		}
+	}
+	return ""
 }

@@ -40,6 +40,11 @@ Usage:
                           [--preset NAME] [--target-preset NAME] [--passes LIST]
                           [--reference auto|t|a|rest] [--natural LIST|none] [--twist MODE]
                           [--root-scale X] [--in-place] [--no-names] [--engine DIR] [--dry-run]
+                          [--mode auto|patch] [--examples FILE[:CLIP],...] [--pair SRC=TGT,...]
+                          [--patch-frames N] [--patch-stride N] [--patch-iterations N]
+                          [--patch-weights MAPPED,UNMAPPED] [--patch-noise X] [--patch-seed N]
+                          [--patch-velocity X] [--patch-turn X] [--patch-reference mean|rest]
+                          [--patch-loop X] [--patch-threads N]
   toolgun hook [on|off] [--restart-steam]
   toolgun run -- COMMAND...
 
@@ -62,6 +67,13 @@ armature and writes them as a new VMDL of that armature (--to) or adds them to o
 (--append), the same way as append, then times each clip and reads the model back.
 --passes picks the steps to run (baseline,contacts,proxies,patch,penetration,check);
 --natural lists the parts that keep the target's own posture (shoulders,neck,head,feet).
+When the source's limbs do not match the target's (a humanoid onto a dog), or with
+--mode patch, convert rebuilds the motion from clips on the target by patch matching:
+--examples names them (the target's own clips by default), --pair adds bone pairs to
+those found from the mapping and body profiles, and --patch-* set the window length
+(11 frames), stride (1), rounds (3), weights (0.85,0.15), noise (1), seed (1), how much
+the hips' velocity and turn count (1, 1), the reference pose (mean), how close a clip's
+ends must be to loop (2 steps) and the search threads (all cores).
 
 setup sets s&box up when none is found: through Steam (on Linux with Proton),
 or from source with --source (cloned into --folder, ~/sbox-public by default).

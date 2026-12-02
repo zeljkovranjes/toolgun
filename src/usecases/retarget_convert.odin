@@ -12,14 +12,16 @@ import "core:time"
 import "../domain"
 
 // One side of a retarget: a rig, its mapping, its body profile, and (for a
-// target) its twist bones.
+// target) its twist bones and the clips patch matching rebuilds motion from.
 Retarget_Rig :: struct {
-	source:  Retarget_Source,
-	mapping: domain.Bone_Mapping,
+	source:   Retarget_Source,
+	mapping:  domain.Bone_Mapping,
 	// The preset the mapping came from; "" when detected without one.
-	preset:  string,
-	profile: domain.Body_Profile,
-	twists:  []domain.Twist_Target,
+	preset:   string,
+	profile:  domain.Body_Profile,
+	twists:   []domain.Twist_Target,
+	// Clips on this rig's skeleton (retarget_load_examples), for step 6.
+	examples: []domain.Clip,
 }
 
 // Maps a rig (by the named preset, else by detection) and profiles it.
@@ -73,6 +75,7 @@ retarget_job_for :: proc(from, onto: Retarget_Rig, clip: domain.Clip, options: d
 		source_meshes   = from.source.meshes,
 		target_meshes   = onto.source.meshes,
 		target_twists   = onto.twists,
+		examples        = onto.examples,
 		source_clip     = clip,
 		options         = options,
 	}
@@ -114,7 +117,17 @@ Convert_Request :: struct {
 	source_mapping: Maybe(domain.Bone_Mapping),
 	target_mapping: Maybe(domain.Bone_Mapping),
 	options:       domain.Retarget_Options,
+	// Patch matching (step 6): example clips on the target, FILE[:CLIP]
+	// (the target's own clips when empty), and bone pairs a user picked.
+	examples:      []string,
+	pairs:         []Bone_Pair_Name,
 	dry_run:       bool,
+}
+
+// A source bone and the target bone it drives in patch matching, by name.
+Bone_Pair_Name :: struct {
+	source: string,
+	target: string,
 }
 
 // A clip retargeted, with how long the passes took.
@@ -146,6 +159,8 @@ Convert_Maker :: struct {
 	// The target as mapped: the model's mapping when it has the same bones.
 	target:    Retarget_Rig,
 	options:   domain.Retarget_Options,
+	// The options for onto: the user's patch pairs on its bones.
+	onto_options: domain.Retarget_Options,
 	onto:      Retarget_Rig,
 	onto_for:  []domain.Bone,
 	converted: [dynamic]Converted_Clip,
@@ -196,6 +211,12 @@ retarget_convert :: proc(s: Services, request: Convert_Request, engine_path := "
 	options := request.options
 	if plan_error := retarget_plan_passes(result.compatibility, &options); plan_error != "" {
 		return result, plan_error
+	}
+	if options.patch {
+		error = patch_inputs(s, &onto, from.source.skeleton, request, &options)
+		if error != "" {
+			return result, error
+		}
 	}
 
 	clips := request.clips
@@ -273,13 +294,16 @@ convert_make :: proc(data: rawptr, s: Services, source: Retarget_Source, index: 
 		}
 		maker.onto = retarget_rig_mapped(model, mapping, preset, maker.presets, context.allocator)
 		maker.onto_for = model.skeleton.bones
+		maker.onto.examples = fit_examples(maker.target, model.skeleton)
+		maker.onto_options = maker.options
+		maker.onto_options.patch_match.pairs = fit_pairs(maker.options.patch_match.pairs, maker.target.source.skeleton, model.skeleton)
 	}
 	loaded, load_error := retarget_load_clip(s, source, index, context.temp_allocator)
 	if load_error != "" {
 		return {}, load_error
 	}
 	started := time.tick_now()
-	out, report := retarget_clip(maker.from, maker.onto, loaded, maker.options, allocator)
+	out, report := retarget_clip(maker.from, maker.onto, loaded, maker.onto_options, allocator)
 	append(&maker.converted, Converted_Clip{name = strings.clone(source.clips[index].name), frames = out.frames, fps = out.fps, seconds = time.duration_seconds(time.tick_since(started)), report = report})
 	return out, ""
 }
@@ -296,4 +320,59 @@ same_bones :: proc(a, b: domain.Skeleton) -> bool {
 		}
 	}
 	return true
+}
+
+// Patch matching's inputs: the target's example clips, the user's bone pairs
+// by index, and the search's threads (the machine's, unless set).
+@(private = "file")
+patch_inputs :: proc(s: Services, onto: ^Retarget_Rig, source: domain.Skeleton, request: Convert_Request, options: ^domain.Retarget_Options) -> (error: string) {
+	onto.examples, error = retarget_load_examples(s, onto.source, request.examples)
+	if error != "" {
+		return
+	}
+	pairs := make([]domain.Bone_Pair, len(request.pairs))
+	for p, i in request.pairs {
+		pairs[i] = {domain.find_bone(source, p.source), domain.find_bone(onto.source.skeleton, p.target)}
+		if pairs[i].source < 0 {
+			return fmt.aprintf("--pair %s=%s: the source has no bone %s", p.source, p.target, p.source)
+		}
+		if pairs[i].target < 0 {
+			return fmt.aprintf("--pair %s=%s: the target has no bone %s", p.source, p.target, p.target)
+		}
+	}
+	options.patch_match.pairs = pairs
+	options.passes += {.Patch_Match}
+	if options.patch_match.threads <= 0 {
+		options.patch_match.threads = retarget_patch_threads(s)
+	}
+	return ""
+}
+
+// The target's examples on another skeleton (the model appended to), by bone
+// name; the same clips when it has the same bones.
+@(private = "file")
+fit_examples :: proc(target: Retarget_Rig, skeleton: domain.Skeleton) -> []domain.Clip {
+	if same_bones(target.source.skeleton, skeleton) {
+		return target.examples
+	}
+	out := make([]domain.Clip, len(target.examples))
+	for e, i in target.examples {
+		out[i] = fit_clip(e, target.source.skeleton, skeleton, {start = -1, end = -1, scale = 1})
+	}
+	return out
+}
+
+// Bone pairs onto another skeleton's bones by name, dropping those it lacks.
+@(private = "file")
+fit_pairs :: proc(pairs: []domain.Bone_Pair, from, skeleton: domain.Skeleton) -> []domain.Bone_Pair {
+	if same_bones(from, skeleton) {
+		return pairs
+	}
+	out := make([dynamic]domain.Bone_Pair)
+	for p in pairs {
+		if t := domain.find_bone(skeleton, from.bones[p.target].name); t >= 0 {
+			append(&out, domain.Bone_Pair{p.source, t})
+		}
+	}
+	return out[:]
 }
