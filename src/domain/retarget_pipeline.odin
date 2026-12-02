@@ -32,6 +32,7 @@ Retarget_Pass_Proc :: #type proc(job: ^Retarget_Job, clip: ^Clip, report: ^Retar
 // Each pass's proc; a pass not built yet has none.
 RETARGET_PASSES := #partial [Retarget_Pass]Retarget_Pass_Proc {
 	.Baseline      = baseline_pass,
+	.Foot_Contacts = foot_contacts_pass,
 }
 
 // Supplies the target's starting motion instead of the baseline: a pretrained
@@ -51,11 +52,13 @@ Retarget_Options :: struct {
 	patch:    bool,
 	baseline: Baseline_Options,
 	provider: Pose_Provider,
+	contacts: Foot_Contact_Options,
 }
 
 DEFAULT_RETARGET_OPTIONS :: Retarget_Options {
 	passes   = {.Baseline, .Foot_Contacts, .Contacts, .Penetration, .Final_Check},
 	baseline = DEFAULT_BASELINE,
+	contacts = DEFAULT_FOOT_CONTACTS,
 }
 
 // One source clip and the two rigs it goes between, with what the passes share.
@@ -93,6 +96,7 @@ Retarget_Report :: struct {
 	// Set when the pose provider gave the starting motion.
 	provided:   bool,
 	baseline:   Baseline_Report,
+	foot_contacts: Foot_Report,
 }
 
 // The pass order: with options.patch, Patch_Match in place of Contacts and

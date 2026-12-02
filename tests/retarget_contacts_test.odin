@@ -1,0 +1,145 @@
+package tests
+
+import "core:fmt"
+import "core:log"
+import "core:mem/virtual"
+import "core:os"
+import "core:testing"
+
+import "../src/adapters"
+import "../src/domain"
+import "../src/formats/model"
+import "../src/usecases"
+
+// How far short of the stride a retarget whose root motion is off travels.
+@(private = "file")
+STRIDE_ERROR :: 0.92
+
+// A walk put on a copy of its own rig scaled by k: every bone k times longer
+// but the hips' travel scaled by STRIDE_ERROR k, so the feet slide. The scaled
+// rig, its profile, the sliding clip, and the source's contacts.
+@(private = "file")
+Scaled_Walk :: struct {
+	target:   domain.Skeleton,
+	profile:  domain.Body_Profile,
+	clip:     domain.Clip,
+	contacts: domain.Foot_Contacts,
+	frames:   int,
+}
+
+@(private = "file")
+scaled_walk :: proc(t: ^testing.T, file, clip_name: string, k: f32) -> (walk: Scaled_Walk, ok: bool) {
+	path := fmt.aprintf("/tmp/toolgun-fixtures/%s", file)
+	if !os.exists(path) {
+		return
+	}
+	s := adapters.os_services()
+	source, error := usecases.retarget_open(s, path, images = false)
+	if !testing.expectf(t, error == "", "%s: %s", file, error) {
+		return
+	}
+	index := -1
+	for c, i in source.clips {
+		if c.name == clip_name {
+			index = i
+		}
+	}
+	if !testing.expectf(t, index >= 0, "%s: no clip %s", file, clip_name) {
+		return
+	}
+	clip, clip_error := usecases.retarget_load_clip(s, source, index)
+	if !testing.expectf(t, clip_error == "", "%s", clip_error) {
+		return
+	}
+	mapping, _ := usecases.retarget_detect(s, source.skeleton, nil)
+	source_profile := usecases.retarget_profile(source, mapping)
+	walk.contacts = domain.detect_foot_contacts(source.skeleton, clip, source_profile, domain.DEFAULT_FOOT_CONTACTS)
+	walk.frames = clip.frames
+
+	target := source.skeleton
+	target.bones = make([]domain.Bone, len(target.bones))
+	copy(target.bones, source.skeleton.bones)
+	if target.unit_meters == 0 {
+		target.unit_meters = 1
+	}
+	for &b in target.bones {
+		b.rest.translation *= k
+	}
+	walk.target = target
+	walk.profile = domain.build_profile(target, mapping)
+
+	// Bone lengths scaled; the hips travel 8% short.
+	out := clip
+	out.translations = make([][3]f32, len(clip.translations))
+	for v, i in clip.translations {
+		out.translations[i] = v * k
+	}
+	out.rotations = clip.rotations
+	hips := mapping.bones[.Hips]
+	if hips < 0 {
+		hips = walk.profile.trunk[0].bones[0]
+	}
+	world := make([]domain.Transform, len(target.bones))
+	domain.global_pose(target, out, 0, world)
+	start := world[hips].translation
+	up := walk.profile.up
+	for f in 0 ..< out.frames {
+		domain.global_pose(target, out, f, world)
+		travel := world[hips].translation - start
+		travel -= up * (travel.x * up.x + travel.y * up.y + travel.z * up.z)
+		shift := travel * (STRIDE_ERROR - 1)
+		if parent := target.bones[hips].parent; parent >= 0 {
+			inverse := model.transform_inverse(world[parent])
+			shift = model.rotate(inverse.rotation, inverse.scale * shift)
+		}
+		out.translations[f * out.bone_count + hips] += shift
+	}
+	walk.clip = out
+	return walk, true
+}
+
+@(private = "file")
+expect_pinned :: proc(t: ^testing.T, name: string, walk: ^Scaled_Walk, legs: int) {
+	report := domain.foot_contacts(walk.target, walk.profile, walk.contacts, walk.frames, &walk.clip, domain.DEFAULT_FOOT_CONTACTS)
+	log.infof("%s: %d contacts on %d legs, slide %.1f -> %.2f mm per contact, pin error %.2f mm, below ground %.1f -> %.2f mm, hips drop %.4f", name, report.contacts, report.legs_with_contact, report.slide_before, report.slide_after, report.pin_error, report.below_before, report.below_after, report.hips_drop)
+	testing.expectf(t, report.legs_with_contact == legs, "%s: %d of %d legs planted", name, report.legs_with_contact, legs)
+	testing.expectf(t, report.pin_error < 5, "%s: a planted foot is %.2f mm from its pin", name, report.pin_error)
+	testing.expectf(t, report.below_after < 5, "%s: a foot is %.2f mm below the ground", name, report.below_after)
+	testing.expectf(t, report.slide_after < report.slide_before, "%s: slide %.2f mm, was %.2f", name, report.slide_after, report.slide_before)
+}
+
+// A walk on a taller and a shorter copy of its rig keeps planted feet on
+// their pins and above the ground.
+@(test)
+a_walk_on_a_taller_or_shorter_rig_keeps_its_feet_planted :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+
+	for k in ([]f32{1.25, 0.8}) {
+		walk, ok := scaled_walk(t, "quaternius/ual/UAL1_Standard.fbx", "Armature|Walk_Loop", k)
+		if !ok {
+			return
+		}
+		expect_pinned(t, fmt.tprintf("walk x%.2f", k), &walk, 2)
+	}
+}
+
+// An animal walking in place plants all four feet, moving with the ground.
+@(test)
+a_quadruped_walk_pins_four_feet :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+
+	walk, ok := scaled_walk(t, "quaternius/Wolf.glb", "Walking", 1.2)
+	if !ok {
+		return
+	}
+	for leg in walk.contacts.legs {
+		testing.expectf(t, len(leg.heel) + len(leg.ball) > 0, "wolf: no contact on %s", leg.slot)
+	}
+	expect_pinned(t, "wolf x1.20", &walk, 4)
+}
