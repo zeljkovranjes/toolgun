@@ -156,6 +156,7 @@ Number_Option :: enum {
 	Heel_Speed,
 	Toe_Joint,
 	Own_Ground,
+	Clip_Ground,
 	Fill_Gap,
 	Min_Contact,
 	Contact_Blend,
@@ -1549,6 +1550,7 @@ options_fields_reset :: proc() {
 	field_set(&s.option_fields[.Heel_Speed], fmt.tprintf("%g", c.heel_speed))
 	field_set(&s.option_fields[.Toe_Joint], fmt.tprintf("%g", c.toe_joint))
 	field_set(&s.option_fields[.Own_Ground], fmt.tprintf("%g", c.own_ground))
+	field_set(&s.option_fields[.Clip_Ground], fmt.tprintf("%g", c.clip_ground))
 	field_set(&s.option_fields[.Fill_Gap], fmt.tprintf("%g", c.fill_gap))
 	field_set(&s.option_fields[.Min_Contact], fmt.tprintf("%g", c.min_contact))
 	field_set(&s.option_fields[.Contact_Blend], fmt.tprintf("%g", c.blend))

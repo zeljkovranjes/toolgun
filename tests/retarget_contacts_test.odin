@@ -195,3 +195,39 @@ a_mixamo_walk_on_the_sbox_human_keeps_its_feet_planted :: proc(t: ^testing.T) {
 	testing.expectf(t, r.below_after < 5, "a foot is %.2f mm below the ground", r.below_after)
 	testing.expectf(t, r.slide_after < r.slide_before, "slide %.2f mm, was %.2f", r.slide_after, r.slide_before)
 }
+
+// A rig whose rest is off the clip's floor (a CMU BVH: hips at the origin,
+// the clip standing on y = 0) retargeted onto itself keeps its height: the
+// ground is where its planted feet stand, not its rest's feet. Skipped
+// without the fixture.
+@(test)
+a_rest_off_the_floor_keeps_the_clip_on_its_floor :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+
+	path := "/tmp/toolgun-fixtures/two/cmu/21_11.bvh"
+	if !os.exists(path) {
+		return
+	}
+	s := adapters.os_services()
+	source, error := usecases.retarget_open(s, path, images = false)
+	if !testing.expectf(t, error == "", "%s", error) {
+		return
+	}
+	clip, clip_error := usecases.retarget_load_clip(s, source, 0)
+	if !testing.expectf(t, clip_error == "", "%s", clip_error) {
+		return
+	}
+	presets := usecases.retarget_presets(s)
+	rig, _ := usecases.retarget_rig(source, presets)
+	options := domain.DEFAULT_RETARGET_OPTIONS
+	options.passes = {.Baseline, .Foot_Contacts}
+	_, report := usecases.retarget_clip(rig, rig, clip, options)
+	r := report.foot_contacts
+	log.infof("21_11 onto itself: %d contacts on %d legs, hips drop %.3f units, pin error %.2f mm, below ground %.2f -> %.2f mm", r.contacts, r.legs_with_contact, r.hips_drop, r.pin_error, r.below_before, r.below_after)
+	testing.expectf(t, r.legs_with_contact == 2, "%d legs planted", r.legs_with_contact)
+	testing.expectf(t, r.hips_drop < 0.05 * rig.profile.height, "the hips dropped %.2f units of %.1f", r.hips_drop, rig.profile.height)
+	testing.expectf(t, r.pin_error < 5, "a planted foot is %.2f mm from its pin", r.pin_error)
+}

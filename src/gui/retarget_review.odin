@@ -695,6 +695,11 @@ foot_contact_options :: proc() {
 	}
 	option_help("A foot's ground is its own lowest point when that is within this share of the height of the lowest foot's.")
 	if row() {
+		option_label("Clip ground", true)
+		number_field(.Clip_Ground, &c.clip_ground, 0, 1)
+	}
+	option_help("The target's ground is its rest's lowest foot, unless its planted feet stand further than this share of the height from it in the clip (a rest off the floor, as a BVH's): then it is where they stand.")
+	if row() {
 		option_label("Gap window", true)
 		number_field(.Fill_Gap, &c.fill_gap, 0, 2)
 	}

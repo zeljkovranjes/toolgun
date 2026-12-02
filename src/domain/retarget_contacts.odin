@@ -40,6 +40,9 @@ Foot_Contact_Options :: struct {
 	// A contact bone whose joint is this close to the ground at rest is a
 	// toe, planted at its joint; one higher is planted at its tip.
 	toe_joint:        f32,
+	// The target's ground is its rest's lowest foot, unless the planted feet
+	// stand further than this from it in the clip (a rest off the floor).
+	clip_ground:      f32,
 	// A foot's ground is its own lowest point in the clip when that is within
 	// this of the lowest foot's (a rig whose feet end at different heights).
 	own_ground:       f32,
@@ -84,6 +87,7 @@ DEFAULT_FOOT_CONTACTS :: Foot_Contact_Options {
 	heel_speed       = 0.15,
 	toe_joint        = 0.04,
 	own_ground       = 0.25,
+	clip_ground      = 0.1,
 	fill_gap         = 0.1,
 	min_contact      = 0.05,
 	blend            = 0.12,
@@ -492,6 +496,30 @@ foot_contacts :: proc(target: Skeleton, profile: Body_Profile, contacts: Foot_Co
 		global_pose(target, clip^, f, world)
 		for leg, i in legs {
 			before[f * len(legs) + i] = {world[leg.foot.heel].translation, leg.has_ball ? ball_at(world, leg.foot) : {}}
+		}
+	}
+
+	// A rest that does not stand on the clip's floor (a BVH's, hips at the
+	// origin): the ground is where the planted feet stand in the clip, the
+	// median of each planted point less its clearance, when that is more than
+	// clip_ground from the rest's ground.
+	{
+		heights := make([dynamic]f32, temp)
+		for leg, i in legs {
+			for k in 0 ..< (leg.has_ball ? 2 : 1) {
+				track := k == 0 ? leg.heel : leg.ball
+				for f in 0 ..< frames {
+					if track.weight[f] >= 1 {
+						append(&heights, linalg.dot(before[f * len(legs) + i][k], up) - track.clearance)
+					}
+				}
+			}
+		}
+		if len(heights) > 0 {
+			slice.sort(heights[:])
+			if floor := heights[len(heights) / 2]; abs(floor - ground) > options.clip_ground * profile.height {
+				ground = floor
+			}
 		}
 	}
 
