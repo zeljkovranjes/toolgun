@@ -1,17 +1,24 @@
 package main
 
+import "base:runtime"
 import "core:fmt"
 import "core:strconv"
 import "core:strings"
 
 import sdl "vendor:sdl3"
 
+import "../domain"
+
 // toolgun-gui --screenshot FILE.bmp [--screen NAME] [--folder DIR] [--project PATH]
-// [--input STEPS] [--scale N] [--theme dark|light] [--size WxH] draws a screen,
-// gives it the input, waits for its jobs, saves the frame and exits: how a
-// screen is checked at each scale and theme without anyone at the window.
+// [--input STEPS] [--scale N] [--theme dark|light] [--size WxH] [--setup-os OS]
+// draws a screen, gives it the input, waits for its jobs, saves the frame and
+// exits: how a screen is checked at each scale and theme without anyone at the
+// window.
 Shot :: struct {
 	path:   string,
+	// The OS whose setup plan and offer the window shows, for shots of
+	// another OS's flow: its plan is made from a fresh machine's facts.
+	setup_host: Maybe(runtime.Odin_OS_Type),
 	screen: Maybe(Screen),
 	// A project to open, a folder to list.
 	project: string,
@@ -58,6 +65,12 @@ shot_parse :: proc(args: []string) {
 			shot.project = value
 		case "--folder":
 			shot.folder = value
+		case "--setup-os":
+			for host in runtime.Odin_OS_Type {
+				if strings.equal_fold(fmt.tprint(host), value) {
+					shot.setup_host = host
+				}
+			}
 		case "--screen":
 			for screen in Screen {
 				if strings.equal_fold(fmt.tprint(screen), value) {
@@ -175,4 +188,20 @@ shot_capture :: proc() {
 	if !sdl.SaveBMP(surface, strings.clone_to_cstring(shot.path, context.temp_allocator)) {
 		fmt.eprintfln("toolgun: could not save %s: %s", shot.path, sdl.GetError())
 	}
+}
+
+// The OS the setup offer and plan are for: this one, or the one a shot asks for.
+setup_host :: proc() -> runtime.Odin_OS_Type {
+	return shot.setup_host.? or_else ODIN_OS
+}
+
+// The plan a fresh machine of another OS gets, for a shot of it: nothing of
+// s&box's there, Rosetta in place on a Mac with 8 GB.
+shot_plan :: proc(host: runtime.Odin_OS_Type, route: domain.Setup_Route) -> domain.Setup_Plan {
+	facts := domain.Setup_Facts{host = host, rosetta = true, memory = 8 << 30}
+	if host == .Darwin {
+		facts.wine = domain.wine_layout("/Users/you/Library/Application Support/toolgun/wine")
+		facts.steam_root = facts.wine.steam
+	}
+	return domain.setup_plan(facts, route, domain.setup_kinds(route, host, nil), true)
 }

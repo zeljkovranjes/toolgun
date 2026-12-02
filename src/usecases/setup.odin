@@ -372,7 +372,39 @@ setup_act :: proc(r: ^Setup_Runner, facts: domain.Setup_Facts, kind: domain.Setu
 
 	case .Native_Runs:
 		// Nothing to do but check again: the build before it is done.
-	case .Steam_Installed, .Vulkan, .Git, .Mac_Unlocked, .Mac_Memory, .Shader_Notice:
+	case .Steam_Installed:
+		root := facts.steam_root
+		if root == "" && facts.steam_program == "" {
+			// Flathub's Steam, for this user.
+			set_state(progress, .Downloading)
+			if problem := run_step(r, command, ""); problem != "" {
+				return problem
+			}
+			parts := domain.FLATPAK_STEAM_ROOT
+			root = join({facts.home, join(parts[:], context.temp_allocator)}, context.temp_allocator)
+		}
+		if !steam_running(s) {
+			if problem := start_steam(r, root); problem != "" {
+				return problem
+			}
+		}
+		say(log, "     Sign in in Steam's window (tick Remember me); Steam may update itself first")
+		set_state(progress, .Waiting_For_Steam)
+		pass := pass_arena()
+		defer virtual.arena_destroy(&pass)
+		for _ in 0 ..< 600 {
+			virtual.arena_free_all(&pass)
+			context.temp_allocator = virtual.arena_allocator(&pass)
+			if !pause(&progress.base, time.Second) {
+				return "cancelled"
+			}
+			if now := setup_facts(s, {.Steam_Installed}, r.options, context.temp_allocator); now.steam_root != "" && now.steam_logged_in {
+				return ""
+			}
+		}
+		return "Steam did not sign in within 10 minutes; sign in in its window, then run the setup again"
+
+	case .Vulkan, .Git, .Mac_Unlocked, .Mac_Memory, .Shader_Notice:
 		// The user's to do: setup_run stops before.
 	}
 	return ""
@@ -653,7 +685,12 @@ compat_facts :: proc(s: Services, f: ^domain.Setup_Facts) {
 		f.compat_default = strings.clone(name)
 	}
 	tools := make([dynamic]string)
-	for folder in ([]string{join({f.steam_root, "compatibilitytools.d"}, context.temp_allocator), "/usr/share/steam/compatibilitytools.d"}) {
+	// Flathub's Steam sees its own folder only, not the system's tools.
+	system := strings.contains(f.steam_root, "/.var/app/com.valvesoftware.Steam/") ? "" : "/usr/share/steam/compatibilitytools.d"
+	for folder in ([]string{join({f.steam_root, "compatibilitytools.d"}, context.temp_allocator), system}) {
+		if folder == "" {
+			continue
+		}
 		entries, _ := s.files.list_directory(folder, context.temp_allocator)
 		for entry in entries {
 			if data, ok := s.files.read_file(join({folder, entry.name, "compatibilitytool.vdf"}, context.temp_allocator), context.temp_allocator); ok {

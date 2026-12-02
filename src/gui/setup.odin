@@ -231,7 +231,7 @@ setup_plan_view :: proc() {
 			body(fmt.tprintf("%s. Check again when it is done.", step.action))
 		}
 	case:
-		muted("toolgun does the steps marked to do and checks each again; it stops at one you have to do, and never runs anything as root.", SIZE_SMALL)
+		muted("toolgun does the steps marked to do and checks each again; it stops at one you have to do. Nothing runs as root without the system asking you first.", SIZE_SMALL)
 	}
 	if row() {
 		can_start := needed && !yours
@@ -407,7 +407,7 @@ setup_card :: proc(id: string) {
 			glyph(.Warning)
 			heading("s&box isn't set up")
 		}
-		#partial switch ODIN_OS {
+		#partial switch setup_host() {
 		case .Darwin:
 			body("s&box has no macOS build. toolgun can run its Windows build under Wine, with Windows Steam beside it, all set up in toolgun's folder.")
 		case .Windows:
@@ -416,7 +416,7 @@ setup_card :: proc(id: string) {
 			body("toolgun can set it up: through Steam, which runs the Windows build with Proton (it sets Proton, keeps .NET settings meant for Linux away and checks Vulkan), or by building sbox-public from source.")
 		}
 		if row() {
-			#partial switch ODIN_OS {
+			#partial switch setup_host() {
 			case .Darwin:
 				if button(fmt.tprintf("%s-mac", id), "Set up s&box for me", .Primary) {
 					setup_open(.Steam)

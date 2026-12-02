@@ -248,7 +248,11 @@ job_run :: proc(job: ^Job) {
 	case .Hook_Status:
 		job.hook = usecases.hook_status(s)
 	case .Setup_Plan:
-		job.plan = usecases.setup_plan(s, job.options)
+		if host := setup_host(); host != ODIN_OS {
+			job.plan = shot_plan(host, job.options.route)
+		} else {
+			job.plan = usecases.setup_plan(s, job.options)
+		}
 	case .Setup:
 		job.ok, job.error = usecases.setup_run(s, job.plan, job.options, job_log(job), &job.setup)
 	}

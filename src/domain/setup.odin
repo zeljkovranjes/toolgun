@@ -180,10 +180,17 @@ package_command :: proc(family: Linux_Family, packages: ..string) -> []string {
 	return command[:]
 }
 
-FLATPAK_STEAM :: [?]string{"flatpak", "install", "--user", "-y", "flathub", "com.valvesoftware.Steam"}
+// Steam from Flathub for this user, which needs no root: the flathub remote
+// added for the user when missing, then Steam.
+FLATPAK_STEAM :: [?]string{"sh", "-c", "flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo && flatpak install --user --noninteractive flathub com.valvesoftware.Steam"}
 
-// How to install Steam on this machine, for the user to run, and what to know.
-steam_install_command :: proc(host: runtime.Odin_OS_Type, distro: Distro, flatpak: bool) -> (command: []string, note: string) {
+// Where Flathub's Steam keeps its folder, from home.
+FLATPAK_STEAM_ROOT :: [?]string{".var", "app", "com.valvesoftware.Steam", ".local", "share", "Steam"}
+
+// How to install Steam on this machine, for the user to run (root), and what
+// to know. With flatpak Linux takes Flathub's Steam, which toolgun installs
+// itself: see setup_action.
+steam_install_command :: proc(host: runtime.Odin_OS_Type, distro: Distro) -> (command: []string, note: string) {
 	#partial switch host {
 	case .Windows:
 		return slice_of("winget", "install", "Valve.Steam"), "or download it from https://store.steampowered.com/about/"
@@ -203,11 +210,7 @@ steam_install_command :: proc(host: runtime.Odin_OS_Type, distro: Distro, flatpa
 		return package_command(.Suse, "steam"), ""
 	case .Unknown:
 	}
-	if flatpak {
-		flathub := FLATPAK_STEAM
-		return slice_of(..flathub[:]), "Steam from Flathub, for this user; no root needed"
-	}
-	return nil, "install Steam with your distribution's package manager, or from Flathub (com.valvesoftware.Steam)"
+	return nil, "install Steam with your distribution's package manager, or install flatpak and run the setup again"
 }
 
 // Steam's per-app choice of compat tool, in config/config.vdf; app "0" is the
@@ -1075,15 +1078,21 @@ variable_sources_text :: proc(sources: []Variable_Source, allocator := context.a
 // Who puts a failing step right, what they do, and the command.
 setup_action :: proc(facts: Setup_Facts, kind: Setup_Step_Kind, hook: bool, allocator := context.allocator) -> (actor: Setup_Actor, action: string, command: []string) {
 	context.allocator = allocator
-	if facts.steam_root == "" && kind in (Setup_Kinds{.Proton, .Dotnet_Variables, .Install_Game, .Install_Editor}) {
+	// Steam comes first; the steps after it wait for it unless toolgun puts it there.
+	steam_coming := facts.steam_program != "" || facts.host == .Linux && facts.flatpak || facts.host == .Darwin
+	if facts.steam_root == "" && !steam_coming && kind in (Setup_Kinds{.Proton, .Dotnet_Variables, .Install_Game, .Install_Editor}) {
 		return .User, "Steam comes first: install it, start it and log in", nil
 	}
 	switch kind {
 	case .Steam_Installed:
-		if facts.steam_root != "" || facts.steam_program != "" {
-			return .User, "Start Steam and log in", nil
+		switch {
+		case facts.steam_root != "" || facts.steam_program != "":
+			return .Toolgun, "Start Steam and wait for you to sign in in its window", nil
+		case facts.host == .Linux && facts.flatpak:
+			flathub := FLATPAK_STEAM
+			return .Toolgun, "Install Steam from Flathub for you (no root), start it and wait for you to sign in", slice_of(..flathub[:])
 		}
-		install, note := steam_install_command(facts.host, facts.distro, facts.flatpak)
+		install, note := steam_install_command(facts.host, facts.distro)
 		text := "Install Steam, start it and log in"
 		if note != "" {
 			text = fmt.aprintf("%s (%s)", text, note)
