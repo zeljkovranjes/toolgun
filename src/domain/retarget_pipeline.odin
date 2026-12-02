@@ -1,0 +1,144 @@
+package domain
+
+// The retargeting pipeline: one source clip carried onto a target skeleton by
+// an ordered list of passes, each correcting the target clip in place.
+//
+//   1. Baseline        rest alignment, world-space rotation deltas, spine
+//                      spread, twist bones, root motion (retarget_baseline.odin)
+//   2. Foot_Contacts   planted feet pinned, legs re-solved (step 2)
+//   3. Contacts        sphere proxies and contact terms (steps 3-4), or
+//      Patch_Match     for rigs with different limb slots (step 6)
+//   4. Penetration     limb-torso penetration post-pass (step 5)
+//   5. Final_Check     per-frame verification, never changes the clip
+//
+// A pass not built yet has no proc in RETARGET_PASSES and is skipped.
+
+Retarget_Pass :: enum u8 {
+	Baseline,
+	Foot_Contacts,
+	Contacts,
+	Patch_Match,
+	Penetration,
+	Final_Check,
+}
+
+// Corrects clip (local poses on job.target, job.source_clip's frames and fps)
+// in place, adding what it found to report.
+Retarget_Pass_Proc :: #type proc(job: ^Retarget_Job, clip: ^Clip, report: ^Retarget_Report)
+
+// Each pass's proc; a pass not built yet has none.
+RETARGET_PASSES := #partial [Retarget_Pass]Retarget_Pass_Proc {
+	.Baseline      = baseline_pass,
+}
+
+// Supplies the target's starting motion instead of the baseline: a pretrained
+// skeleton-agnostic model (it assumes a T pose and ignores the mesh), so the
+// passes after the baseline still run on what it gives. start writes every
+// frame of clip (target bone count, the source clip's frames) and returns
+// false when it cannot, for the baseline to run instead.
+Pose_Provider :: struct {
+	data:  rawptr,
+	start: proc(data: rawptr, job: ^Retarget_Job, clip: ^Clip) -> bool,
+}
+
+// Every threshold and weight of every pass. Each pass adds its own block.
+Retarget_Options :: struct {
+	passes:   bit_set[Retarget_Pass],
+	// Patch matching (step 6) in place of Contacts, for different limb slots.
+	patch:    bool,
+	baseline: Baseline_Options,
+	provider: Pose_Provider,
+}
+
+DEFAULT_RETARGET_OPTIONS :: Retarget_Options {
+	passes   = {.Baseline, .Foot_Contacts, .Contacts, .Penetration, .Final_Check},
+	baseline = DEFAULT_BASELINE,
+}
+
+// One source clip and the two rigs it goes between, with what the passes share.
+Retarget_Job :: struct {
+	source:          Skeleton,
+	target:          Skeleton,
+	// Each rig posed in a standing frame when its rest does not stand (bones
+	// nil otherwise), as Retarget_Source.standing.
+	source_standing: Skeleton,
+	target_standing: Skeleton,
+	source_mapping:  Bone_Mapping,
+	target_mapping:  Bone_Mapping,
+	source_profile:  Body_Profile,
+	target_profile:  Body_Profile,
+	// Skinned meshes in each skeleton's rest pose and model space; the
+	// source's may be empty (a BVH).
+	source_meshes:   []Mesh,
+	target_meshes:   []Mesh,
+	// The target's twist bones (its preset's, or found by name).
+	target_twists:   []Twist_Target,
+	// Local poses on source.
+	source_clip:     Clip,
+	options:         Retarget_Options,
+}
+
+// A twist bone of the target and the limb role whose twist it shares.
+Twist_Target :: struct {
+	bone: int,
+	role: Role,
+}
+
+// What the passes found. Each pass adds its own fields.
+Retarget_Report :: struct {
+	passes_run: bit_set[Retarget_Pass],
+	// Set when the pose provider gave the starting motion.
+	provided:   bool,
+	baseline:   Baseline_Report,
+}
+
+// The pass order: Contacts or Patch_Match by options.patch.
+retarget_pass_order :: proc(options: Retarget_Options) -> [5]Retarget_Pass {
+	middle := options.patch ? Retarget_Pass.Patch_Match : Retarget_Pass.Contacts
+	return {.Baseline, .Foot_Contacts, middle, .Penetration, .Final_Check}
+}
+
+// Carries job.source_clip onto job.target through every enabled pass, in order.
+// The clip's arrays come from allocator; the passes' scratch from the temp one.
+retarget_run :: proc(job: ^Retarget_Job, allocator := context.allocator) -> (clip: Clip, report: Retarget_Report) {
+	clip = clip_for(job.target, job.source_clip, allocator)
+	for pass in retarget_pass_order(job.options) {
+		if pass not_in job.options.passes {
+			continue
+		}
+		if pass == .Baseline && job.options.provider.start != nil && job.options.provider.start(job.options.provider.data, job, &clip) {
+			report.provided = true
+			report.passes_run += {pass}
+			continue
+		}
+		if run := RETARGET_PASSES[pass]; run != nil {
+			run(job, &clip, &report)
+			report.passes_run += {pass}
+		}
+	}
+	return
+}
+
+// An empty clip on skeleton with another clip's name, frames and fps, every
+// bone at rest.
+clip_for :: proc(skeleton: Skeleton, like: Clip, allocator := context.allocator) -> Clip {
+	n := len(skeleton.bones)
+	total := like.frames * n
+	clip := Clip {
+		name         = like.name,
+		fps          = like.fps,
+		frames       = like.frames,
+		bone_count   = n,
+		translations = make([][3]f32, total, allocator),
+		rotations    = make([]quaternion128, total, allocator),
+		scales       = make([][3]f32, total, allocator),
+	}
+	for f in 0 ..< like.frames {
+		for bone, i in skeleton.bones {
+			clip.translations[f * n + i] = bone.rest.translation
+			clip.rotations[f * n + i] = bone.rest.rotation
+			clip.scales[f * n + i] = bone.rest.scale
+		}
+	}
+	return clip
+}

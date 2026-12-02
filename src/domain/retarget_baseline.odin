@@ -1,0 +1,833 @@
+package domain
+
+// Step 1 of the retargeter, the baseline (after Gleicher 1998): both rests
+// aligned to one reference pose through the mapping, each mapped bone's
+// world-space rotation from that reference copied across, the spine's bend
+// spread over however many bones the target has, twist bones regenerated, and
+// the root's motion scaled by the ratio of hip heights.
+
+import "core:math"
+import "core:math/linalg"
+
+import "../formats/model"
+
+// The pose both rigs are aligned to before rotations are copied.
+Reference_Pose :: enum u8 {
+	// The target's own (T or A), for a humanoid; each rig's rest otherwise.
+	Auto,
+	T,
+	A,
+	// No alignment: each bone moves from its own rest.
+	Own_Rest,
+}
+
+// Bones the "proportion trick" leaves in the target's own posture: they move
+// from their own rest by as much as the source's do, rather than being turned
+// to point where the source's point.
+Natural_Part :: enum u8 {
+	Shoulders,
+	Neck,
+	Head,
+	Feet,
+}
+
+Twist_Mode :: enum u8 {
+	// Regenerated where the source has no bone of the twist bone's name.
+	Regenerate_Missing,
+	Regenerate_All,
+	// Twist bones hold their rest under their parent.
+	Follow,
+}
+
+Baseline_Options :: struct {
+	reference:      Reference_Pose,
+	// Degrees below the horizontal of the arms in the A reference pose.
+	a_pose_angle:   f32,
+	natural:        bit_set[Natural_Part],
+	// Bones no role maps follow the source bone of the same name, if any.
+	carry_by_name:  bool,
+	twist:          Twist_Mode,
+	// How much of a limb's twist its twist bones take (1 = spread evenly).
+	twist_amount:   f32,
+	// Scales the root's motion; 0 for the ratio of hip heights.
+	root_scale:     f32,
+	// Drops the root's motion along the ground (the hips stay over the origin).
+	in_place:       bool,
+	// A bone shorter than this fraction of the body's height has no direction
+	// to align.
+	min_bone:       f32,
+}
+
+DEFAULT_BASELINE :: Baseline_Options {
+	reference     = .Auto,
+	a_pose_angle  = 45,
+	natural       = {.Shoulders, .Neck, .Head, .Feet},
+	carry_by_name = true,
+	twist         = .Regenerate_Missing,
+	twist_amount  = 1,
+	root_scale    = 0,
+	in_place      = false,
+	min_bone      = 0.005,
+}
+
+// How the baseline went.
+Baseline_Report :: struct {
+	// The pose both rigs were aligned to: T, A, or Unknown for their own rests.
+	reference:  Rest_Pose,
+	root_scale: f32,
+	// Target bones by how they were posed.
+	by_role:    int,
+	spine:      int,
+	by_name:    int,
+	twist:      int,
+	at_rest:    int,
+	// Spine bones between the hips and the neck, source and target.
+	source_spine: int,
+	target_spine: int,
+}
+
+@(private = "file")
+Bone_Rule :: enum u8 {
+	Rest,
+	Role,
+	Hips,
+	Spine,
+	Name,
+	Twist,
+}
+
+@(private = "file")
+Twist_Plan :: struct {
+	bone:   int,
+	limb:   int,
+	// The bone after the limb (a forearm's hand), or the limb's parent for an
+	// upper limb, whose twist is undone towards the shoulder or hip.
+	other:  int,
+	upper:  bool,
+	weight: f32,
+	// The limb's axis in its own rest frame.
+	axis:   [3]f32,
+	// The twist bone's rest in the limb's frame.
+	k0:     quaternion128,
+	// The other bone's rest relative to the limb (lower), or the limb's
+	// relative to its parent (upper), inverted.
+	l0_inv: quaternion128,
+}
+
+// Everything the baseline needs per frame, worked out once per clip.
+@(private = "file")
+Baseline_Plan :: struct {
+	rule:      []Bone_Rule,
+	// The source bone (Role, Hips, Name), spine slot (Spine) or twist slot.
+	from:      []int,
+	// Role, Hips: world = m * source world * post. Spine: post of the slot.
+	// Name: local = post * source local.
+	post:      []quaternion128,
+	// Name: target rest translation and scale, source rest ones.
+	rest_t:    [][3]f32,
+	rest_s:    [][3]f32,
+	scale_t:   [][3]f32,
+	scale_s:   [][3]f32,
+	m:         quaternion128,
+	m_inv:     quaternion128,
+	ratio:     f32,
+	origin_s:  [3]f32,
+	origin_t:  [3]f32,
+	up_t:      [3]f32,
+	// Source spine: hips first, then the chain; the inverse reference of each.
+	s_spine:   []int,
+	s_ref_inv: []quaternion128,
+	// Where each source spine bone ends along the chain (0..1).
+	s_at:      []f32,
+	// Where each target spine slot ends along its chain.
+	t_at:      []f32,
+	twists:    []Twist_Plan,
+}
+
+// The baseline as a pipeline pass: overwrites clip with the source's motion.
+baseline_pass :: proc(job: ^Retarget_Job, clip: ^Clip, report: ^Retarget_Report) {
+	report.baseline = retarget_baseline(job^, clip)
+}
+
+// Writes clip (on job.target, job.source_clip's frames) from job.source_clip.
+retarget_baseline :: proc(job: Retarget_Job, clip: ^Clip) -> (report: Baseline_Report) {
+	ns, nt := len(job.source.bones), len(job.target.bones)
+	src := job.source_clip
+	if nt == 0 || clip.bone_count != nt || src.bone_count != ns || ns == 0 {
+		return
+	}
+	plan := plan_baseline(job, &report, context.temp_allocator)
+
+	source_world := make([]Transform, ns, context.temp_allocator)
+	target_world := make([]Transform, nt, context.temp_allocator)
+	want := make([]quaternion128, nt, context.temp_allocator)
+	cumulative := make([]quaternion128, len(plan.s_spine), context.temp_allocator)
+	options := job.options.baseline
+
+	for f in 0 ..< min(src.frames, clip.frames) {
+		global_pose(job.source, src, f, source_world)
+		at := f * nt
+		source_at := f * ns
+
+		// The spine's bend from the hips, cumulative up the chain.
+		hips_delta: quaternion128 = 1
+		if len(plan.s_spine) > 0 {
+			hips_delta = source_world[plan.s_spine[0]].rotation * plan.s_ref_inv[0]
+			hips_inv := conj(hips_delta)
+			cumulative[0] = 1
+			for k in 1 ..< len(plan.s_spine) {
+				cumulative[k] = hips_inv * (source_world[plan.s_spine[k]].rotation * plan.s_ref_inv[k])
+			}
+		}
+
+		// World rotations every mapped and spine bone takes.
+		for rule, t in plan.rule {
+			#partial switch rule {
+			case .Role, .Hips:
+				want[t] = linalg.normalize(plan.m * source_world[plan.from[t]].rotation * plan.post[t])
+			case .Spine:
+				bend := spine_bend(cumulative, plan.s_at, plan.t_at[plan.from[t]])
+				want[t] = linalg.normalize(plan.m * (hips_delta * bend) * plan.post[t])
+			}
+		}
+
+		// Down the target's tree: world poses and the locals written out.
+		for bone, t in job.target.bones {
+			parent := bone.parent
+			local := bone.rest
+			switch plan.rule[t] {
+			case .Rest:
+			case .Role, .Spine:
+				local.rotation = parent >= 0 ? conj(target_world[parent].rotation) * want[t] : want[t]
+			case .Hips:
+				offset := source_world[plan.from[t]].translation - plan.origin_s
+				moved := model.rotate(plan.m, offset) * plan.ratio
+				if options.in_place {
+					moved = plan.up_t * linalg.dot(moved, plan.up_t)
+				}
+				world := Transform{plan.origin_t + moved, want[t], bone.rest.scale}
+				if parent >= 0 {
+					world.scale = target_world[parent].scale * bone.rest.scale
+					local = model.transform_mul(model.transform_inverse(target_world[parent]), world)
+					local.scale = bone.rest.scale
+				} else {
+					local = world
+				}
+			case .Name:
+				s := plan.from[t]
+				moved := src.translations[source_at + s] - plan.rest_s[t]
+				if parent < 0 {
+					moved = model.rotate(plan.m, moved)
+				}
+				local = {
+					translation = plan.rest_t[t] + moved * plan.ratio,
+					rotation = linalg.normalize(plan.post[t] * src.rotations[source_at + s]),
+					scale = plan.scale_t[t] * src.scales[source_at + s] / plan.scale_s[t],
+				}
+			case .Twist:
+				p := plan.twists[plan.from[t]]
+				limb := want[p.limb]
+				twist: quaternion128 = 1
+				if p.upper {
+					if p.other < t {
+						relative := p.l0_inv * (conj(target_world[p.other].rotation) * limb)
+						twist = twist_power(relative, p.axis, -(1 - p.weight) * options.twist_amount)
+					}
+				} else {
+					relative := (conj(limb) * want[p.other]) * p.l0_inv
+					twist = twist_power(relative, p.axis, p.weight * options.twist_amount)
+				}
+				w := limb * twist * p.k0
+				local.rotation = linalg.normalize(parent >= 0 ? conj(target_world[parent].rotation) * w : w)
+			}
+			target_world[t] = parent >= 0 ? model.transform_mul(target_world[parent], local) : local
+			clip.translations[at + t] = local.translation
+			clip.rotations[at + t] = local.rotation
+			clip.scales[at + t] = local.scale
+		}
+	}
+	return
+}
+
+// The cumulative spine rotation at a fraction along the target's chain: the
+// source's, blended inside the source bone that spans it.
+@(private = "file")
+spine_bend :: proc(cumulative: []quaternion128, ends: []f32, at: f32) -> quaternion128 {
+	n := len(cumulative)
+	// cumulative[0] is the hips (no bend), cumulative[k] the k-th bone's end.
+	k := 0
+	for k + 1 < n && ends[k + 1] <= at {
+		k += 1
+	}
+	if k + 1 >= n {
+		return cumulative[n - 1]
+	}
+	span := ends[k + 1] - ends[k]
+	t := span > 0 ? (at - ends[k]) / span : 1
+	if t <= 0 {
+		return cumulative[k]
+	}
+	step := conj(cumulative[k]) * cumulative[k + 1]
+	return cumulative[k] * quaternion_power(step, t)
+}
+
+// q raised to t: the same axis, t times the angle.
+@(private = "file")
+quaternion_power :: proc(q: quaternion128, t: f32) -> quaternion128 {
+	q := q
+	if q.w < 0 {
+		q = -q
+	}
+	v := [3]f32{q.x, q.y, q.z}
+	s := linalg.length(v)
+	if s < 1e-9 {
+		return 1
+	}
+	angle := 2 * math.atan2(s, q.w) * t
+	axis := v / s
+	half := angle * 0.5
+	sh := math.sin(half)
+	return quaternion(w = math.cos(half), x = axis.x * sh, y = axis.y * sh, z = axis.z * sh)
+}
+
+// The part of q turning about axis (a unit vector in q's frame), raised to t.
+@(private = "file")
+twist_power :: proc(q: quaternion128, axis: [3]f32, t: f32) -> quaternion128 {
+	along := linalg.dot([3]f32{q.x, q.y, q.z}, axis)
+	twist := quaternion(w = q.w, x = axis.x * along, y = axis.y * along, z = axis.z * along)
+	length := math.sqrt(twist.w * twist.w + along * along)
+	if length < 1e-9 {
+		return 1
+	}
+	return quaternion_power(twist / quaternion128(length), t)
+}
+
+@(private = "file")
+plan_baseline :: proc(job: Retarget_Job, report: ^Baseline_Report, allocator := context.allocator) -> (plan: Baseline_Plan) {
+	context.allocator = allocator
+	options := job.options.baseline
+	ns, nt := len(job.source.bones), len(job.target.bones)
+	sm, tm := job.source_mapping, job.target_mapping
+
+	// The frame change from the source's body axes to the target's.
+	plan.m = frame_change(job.source_profile, job.target_profile)
+	plan.m_inv = conj(plan.m)
+	plan.up_t = linalg.normalize0(job.target_profile.up)
+
+	// The reference both rigs are aligned to.
+	reference := options.reference
+	humanoids := job.source_profile.kind == .Humanoid && job.target_profile.kind == .Humanoid
+	pose := Rest_Pose.Unknown
+	switch reference {
+	case .Own_Rest:
+	case .T:
+		pose = .T
+	case .A:
+		pose = .A
+	case .Auto:
+		if humanoids {
+			pose = rest_pose_of(standing_of(job.target, job.target_standing), tm)
+			if pose == .Unknown {
+				pose = .T
+			}
+		}
+	}
+	if !humanoids {
+		pose = .Unknown
+	}
+	report.reference = pose
+
+	source_rest := make([]Transform, ns)
+	target_rest := make([]Transform, nt)
+	model.rest_world(job.source, source_rest)
+	model.rest_world(job.target, target_rest)
+
+	// The spines: the bones between the hips and the neck (or head).
+	s_chain := spine_chain(job.source, sm)
+	t_chain := spine_chain(job.target, tm)
+	spread := len(s_chain) > 0 && len(t_chain) > 0 && sm.bones[.Hips] >= 0 && tm.bones[.Hips] >= 0
+	if !spread {
+		s_chain, t_chain = nil, nil
+	}
+
+	source_ref := reference_rotations(job.source, source_rest, sm, job.source_profile, s_chain, pose, options)
+	target_ref := reference_rotations(job.target, target_rest, tm, job.target_profile, t_chain, pose, options)
+
+	// Hip heights and the ground under the hips, from each rig's standing pose.
+	hs, origin_s := hip_height(standing_of(job.source, job.source_standing), sm, job.source_profile)
+	ht, origin_t := hip_height(standing_of(job.target, job.target_standing), tm, job.target_profile)
+	plan.ratio = options.root_scale
+	if plan.ratio <= 0 {
+		switch {
+		case hs > 0 && ht > 0:
+			plan.ratio = ht / hs
+		case job.source_profile.height > 0 && job.target_profile.height > 0:
+			plan.ratio = job.target_profile.height / job.source_profile.height
+		case:
+			plan.ratio = 1
+		}
+	}
+	report.root_scale = plan.ratio
+	plan.origin_s = origin_s
+	plan.origin_t = origin_t
+
+	plan.rule = make([]Bone_Rule, nt)
+	plan.from = make([]int, nt)
+	plan.post = make([]quaternion128, nt)
+	plan.rest_t = make([][3]f32, nt)
+	plan.rest_s = make([][3]f32, nt)
+	plan.scale_t = make([][3]f32, nt)
+	plan.scale_s = make([][3]f32, nt)
+
+	// Spines: the source's bones as cumulative deltas from the hips, the
+	// target's slots by where they end along their own chain.
+	if spread {
+		hips_s := sm.bones[.Hips]
+		end_s := chain_end(sm)
+		end_t := chain_end(tm)
+		plan.s_spine = make([]int, len(s_chain) + 1)
+		plan.s_ref_inv = make([]quaternion128, len(s_chain) + 1)
+		plan.s_spine[0] = hips_s
+		copy(plan.s_spine[1:], s_chain)
+		for b, k in plan.s_spine {
+			plan.s_ref_inv[k] = conj(source_ref[b])
+		}
+		plan.s_at = make([]f32, len(s_chain) + 1)
+		chain_ends(source_rest, s_chain, end_s, plan.s_at[1:])
+		plan.t_at = make([]f32, len(t_chain))
+		chain_ends(target_rest, t_chain, end_t, plan.t_at)
+		for b, k in t_chain {
+			plan.rule[b] = .Spine
+			plan.from[b] = k
+			plan.post[b] = plan.m_inv * target_ref[b]
+		}
+		report.source_spine = len(s_chain)
+		report.target_spine = len(t_chain)
+	}
+
+	// Mapped roles both rigs have.
+	for role in Role {
+		t, s := tm.bones[role], sm.bones[role]
+		if t < 0 || s < 0 || plan.rule[t] != .Rest {
+			continue
+		}
+		if spread && (in_chain(s_chain, s) || in_chain(t_chain, t)) {
+			continue
+		}
+		plan.rule[t] = role == .Hips ? .Hips : .Role
+		plan.from[t] = s
+		plan.post[t] = conj(source_ref[s]) * plan.m_inv * target_ref[t]
+	}
+
+	// Twist bones on limbs the source moves.
+	twists := make([dynamic]Twist_Plan)
+	is_twist := make([]int, nt)
+	for &x in is_twist {
+		x = -1
+	}
+	if options.twist != .Follow {
+		for tw in job.target_twists {
+			if tw.bone < 0 || tw.bone >= nt || plan.rule[tw.bone] != .Rest {
+				continue
+			}
+			if p, ok := twist_plan(job.target, target_rest, tm, plan.rule, tw); ok {
+				is_twist[tw.bone] = len(twists)
+				append(&twists, p)
+			}
+		}
+	}
+	plan.twists = twists[:]
+
+	for bone, t in job.target.bones {
+		if plan.rule[t] != .Rest {
+			continue
+		}
+		if is_twist[t] >= 0 && options.twist == .Regenerate_All {
+			plan.rule[t], plan.from[t] = .Twist, is_twist[t]
+			continue
+		}
+		if options.carry_by_name {
+			if s := model.find_bone(job.source, bone.name); s >= 0 {
+				plan.rule[t] = .Name
+				plan.from[t] = s
+				plan.post[t] = bone.rest.rotation * conj(job.source.bones[s].rest.rotation)
+				plan.rest_t[t] = bone.rest.translation
+				plan.rest_s[t] = job.source.bones[s].rest.translation
+				plan.scale_t[t] = bone.rest.scale
+				plan.scale_s[t] = safe_scale(job.source.bones[s].rest.scale)
+				continue
+			}
+		}
+		if is_twist[t] >= 0 {
+			plan.rule[t], plan.from[t] = .Twist, is_twist[t]
+		}
+	}
+
+	for rule in plan.rule {
+		switch rule {
+		case .Rest:
+			report.at_rest += 1
+		case .Role, .Hips:
+			report.by_role += 1
+		case .Spine:
+			report.spine += 1
+		case .Name:
+			report.by_name += 1
+		case .Twist:
+			report.twist += 1
+		}
+	}
+	return
+}
+
+@(private = "file")
+standing_of :: proc(skeleton, standing: Skeleton) -> Skeleton {
+	return standing.bones != nil ? standing : skeleton
+}
+
+@(private = "file")
+safe_scale :: proc(s: [3]f32) -> [3]f32 {
+	return {abs(s.x) > 1e-12 ? s.x : 1, abs(s.y) > 1e-12 ? s.y : 1, abs(s.z) > 1e-12 ? s.z : 1}
+}
+
+@(private = "file")
+in_chain :: proc(chain: []int, bone: int) -> bool {
+	for b in chain {
+		if b == bone {
+			return true
+		}
+	}
+	return false
+}
+
+// The rotation taking the source's body axes (left, up, and the forward they
+// make) onto the target's.
+@(private = "file")
+frame_change :: proc(source, target: Body_Profile) -> quaternion128 {
+	basis :: proc(p: Body_Profile) -> (matrix[3, 3]f32, bool) {
+		up := linalg.normalize0(p.up)
+		left := p.left - up * linalg.dot(p.left, up)
+		if linalg.length(up) < 0.5 || linalg.length(left) < 1e-6 {
+			return {}, false
+		}
+		left = linalg.normalize(left)
+		forward := linalg.cross(up, left)
+		return matrix[3, 3]f32{
+			left.x, up.x, forward.x,
+			left.y, up.y, forward.y,
+			left.z, up.z, forward.z,
+		}, true
+	}
+	bs, ok_s := basis(source)
+	bt, ok_t := basis(target)
+	if !ok_s || !ok_t {
+		return 1
+	}
+	return linalg.normalize(linalg.quaternion_from_matrix3_f32(bt * linalg.transpose(bs)))
+}
+
+// The bone the spine ends at: the neck, else the head.
+@(private = "file")
+chain_end :: proc(mapping: Bone_Mapping) -> int {
+	return mapping.bones[.Neck] >= 0 ? mapping.bones[.Neck] : mapping.bones[.Head]
+}
+
+// The bones strictly between the hips and the neck (or head), hips side first.
+@(private = "file")
+spine_chain :: proc(skeleton: Skeleton, mapping: Bone_Mapping) -> []int {
+	hips, end := mapping.bones[.Hips], chain_end(mapping)
+	if hips < 0 || end < 0 {
+		return nil
+	}
+	trunk := mapped_trunk(skeleton, mapping, hips, context.temp_allocator)
+	at := -1
+	for b, k in trunk {
+		if b == end {
+			at = k
+		}
+	}
+	if at <= 1 {
+		return nil
+	}
+	return trunk[1:at]
+}
+
+// Where each chain bone ends along the chain from its first joint to end's,
+// as fractions of the chain's length.
+@(private = "file")
+chain_ends :: proc(world: []Transform, chain: []int, end: int, out: []f32) {
+	total: f32 = 0
+	for b, k in chain {
+		next := k + 1 < len(chain) ? chain[k + 1] : end
+		total += linalg.length(world[next].translation - world[b].translation)
+		out[k] = total
+	}
+	for &x, k in out {
+		x = total > 1e-9 ? x / total : f32(k + 1) / f32(len(out))
+	}
+	out[len(out) - 1] = 1
+}
+
+// Each bone's world rotation in the reference pose: its rest turned so the
+// mapped limbs point as the pose has them (pose Unknown: the rest itself).
+@(private = "file")
+reference_rotations :: proc(skeleton: Skeleton, rest: []Transform, mapping: Bone_Mapping, profile: Body_Profile, spine: []int, pose: Rest_Pose, options: Baseline_Options) -> []quaternion128 {
+	n := len(skeleton.bones)
+	ref := make([]quaternion128, n)
+	for r, i in rest {
+		ref[i] = r.rotation
+	}
+	if pose == .Unknown {
+		return ref
+	}
+	up := linalg.normalize0(profile.up)
+	left := linalg.normalize0(profile.left - up * linalg.dot(profile.left, up))
+	forward := linalg.cross(up, left)
+	min_length := max(profile.height, 1e-6) * options.min_bone
+	corrections: [Role]quaternion128
+	for &c in corrections {
+		c = 1
+	}
+
+	angle := pose == .A ? options.a_pose_angle * math.RAD_PER_DEG : 0
+	arm_l := left * math.cos(angle) - up * math.sin(angle)
+	arm_r := -left * math.cos(angle) - up * math.sin(angle)
+
+	align :: proc(rest: []Transform, from, to: int, canonical: [3]f32, min_length: f32) -> quaternion128 {
+		if from < 0 || to < 0 {
+			return 1
+		}
+		d := rest[to].translation - rest[from].translation
+		length := linalg.length(d)
+		if length < min_length {
+			return 1
+		}
+		return linalg.normalize(linalg.quaternion_between_two_vector3_f32(d / length, canonical))
+	}
+	b := mapping.bones
+	next_of :: proc(b: [Role]int, roles: ..Role) -> int {
+		for r in roles {
+			if b[r] >= 0 {
+				return b[r]
+			}
+		}
+		return -1
+	}
+	// The spine chain bone by bone; then the roles.
+	end := chain_end(mapping)
+	spine_first := len(spine) > 0 ? spine[0] : next_of(b, .Spine_1, .Spine_2, .Spine_3, .Neck, .Head)
+	corrections[.Hips] = align(rest, b[.Hips], spine_first, up, min_length)
+	spine_corrections := make([]quaternion128, len(spine), context.temp_allocator)
+	for s, k in spine {
+		next := k + 1 < len(spine) ? spine[k + 1] : end
+		spine_corrections[k] = align(rest, s, next, up, min_length)
+	}
+	for role in ([?]Role{.Spine_1, .Spine_2, .Spine_3}) {
+		next := -1
+		#partial switch role {
+		case .Spine_1:
+			next = next_of(b, .Spine_2, .Spine_3, .Neck, .Head)
+		case .Spine_2:
+			next = next_of(b, .Spine_3, .Neck, .Head)
+		case:
+			next = next_of(b, .Neck, .Head)
+		}
+		corrections[role] = align(rest, b[role], next, up, min_length)
+	}
+	if .Neck not_in options.natural {
+		corrections[.Neck] = align(rest, b[.Neck], b[.Head], up, min_length)
+	}
+	if .Head not_in options.natural {
+		corrections[.Head] = corrections[.Neck]
+	}
+	sides := [2]struct {
+		clavicle, upper, fore, hand, thigh, calf, foot, toe: Role,
+		side:                                                  [3]f32,
+		arm:                                                   [3]f32,
+		first_finger:                                          Role,
+	} {
+		{.Clavicle_L, .Upper_Arm_L, .Forearm_L, .Hand_L, .Thigh_L, .Calf_L, .Foot_L, .Toe_L, left, arm_l, .Thumb_1_L},
+		{.Clavicle_R, .Upper_Arm_R, .Forearm_R, .Hand_R, .Thigh_R, .Calf_R, .Foot_R, .Toe_R, -left, arm_r, .Thumb_1_R},
+	}
+	for s in sides {
+		if .Shoulders not_in options.natural {
+			corrections[s.clavicle] = align(rest, b[s.clavicle], b[s.upper], s.side, min_length)
+		}
+		corrections[s.upper] = align(rest, b[s.upper], b[s.fore], s.arm, min_length)
+		corrections[s.fore] = align(rest, b[s.fore], b[s.hand], s.arm, min_length)
+		corrections[s.hand] = corrections[s.fore]
+		for k in 0 ..< 15 {
+			corrections[Role(int(s.first_finger) + k)] = corrections[s.hand]
+		}
+		corrections[s.thigh] = align(rest, b[s.thigh], b[s.calf], -up, min_length)
+		corrections[s.calf] = align(rest, b[s.calf], b[s.foot], -up, min_length)
+		if .Feet not_in options.natural && b[s.foot] >= 0 && b[s.toe] >= 0 {
+			// Only the foot's heading: its pitch is the rig's own.
+			d := rest[b[s.toe]].translation - rest[b[s.foot]].translation
+			rise := linalg.dot(d, up)
+			flat := linalg.length(d - up * rise)
+			if flat > min_length {
+				corrections[s.foot] = align(rest, b[s.foot], b[s.toe], linalg.normalize(forward * flat + up * rise), min_length)
+			}
+		}
+		corrections[s.toe] = corrections[s.foot]
+	}
+	for role in Role {
+		if bone := b[role]; bone >= 0 {
+			ref[bone] = linalg.normalize(corrections[role] * rest[bone].rotation)
+		}
+	}
+	for s, k in spine {
+		ref[s] = linalg.normalize(spine_corrections[k] * rest[s].rotation)
+	}
+	return ref
+}
+
+// The hips' height above the ground (the lowest foot, toe or contact bone)
+// and the point on the ground under them.
+@(private = "file")
+hip_height :: proc(skeleton: Skeleton, mapping: Bone_Mapping, profile: Body_Profile) -> (height: f32, origin: [3]f32) {
+	hips := mapping.bones[.Hips]
+	up := linalg.normalize0(profile.up)
+	if hips < 0 || linalg.length(up) < 0.5 {
+		return 0, {}
+	}
+	world := make([]Transform, len(skeleton.bones), context.temp_allocator)
+	model.rest_world(skeleton, world)
+	ground := max(f32)
+	for role in ([?]Role{.Foot_L, .Foot_R, .Toe_L, .Toe_R}) {
+		if b := mapping.bones[role]; b >= 0 {
+			ground = min(ground, linalg.dot(world[b].translation, up))
+		}
+	}
+	for limb in profile.limbs {
+		if limb.contact_bone >= 0 && limb.contact_bone < len(world) {
+			ground = min(ground, linalg.dot(world[limb.contact_bone].translation, up))
+		}
+	}
+	if ground == max(f32) {
+		for w in world {
+			ground = min(ground, linalg.dot(w.translation, up))
+		}
+	}
+	at := world[hips].translation
+	height = linalg.dot(at, up) - ground
+	origin = at - up * height
+	return
+}
+
+// A twist bone's plan: the limb it twists with and how much of its twist.
+@(private = "file")
+twist_plan :: proc(skeleton: Skeleton, rest: []Transform, mapping: Bone_Mapping, rules: []Bone_Rule, twist: Twist_Target) -> (plan: Twist_Plan, ok: bool) {
+	upper, child: Role
+	#partial switch twist.role {
+	case .Upper_Arm_L:
+		upper, child = .Upper_Arm_L, .Forearm_L
+	case .Upper_Arm_R:
+		upper, child = .Upper_Arm_R, .Forearm_R
+	case .Thigh_L:
+		upper, child = .Thigh_L, .Calf_L
+	case .Thigh_R:
+		upper, child = .Thigh_R, .Calf_R
+	case .Forearm_L:
+		upper, child = .Forearm_L, .Hand_L
+	case .Forearm_R:
+		upper, child = .Forearm_R, .Hand_R
+	case .Calf_L:
+		upper, child = .Calf_L, .Foot_L
+	case .Calf_R:
+		upper, child = .Calf_R, .Foot_R
+	case:
+		return {}, false
+	}
+	limb, next := mapping.bones[upper], mapping.bones[child]
+	if limb < 0 || next < 0 || (rules[limb] != .Role && rules[limb] != .Hips) {
+		return {}, false
+	}
+	is_upper := twist.role == .Upper_Arm_L || twist.role == .Upper_Arm_R || twist.role == .Thigh_L || twist.role == .Thigh_R
+	if !is_upper && rules[next] != .Role {
+		return {}, false
+	}
+	d := rest[next].translation - rest[limb].translation
+	length := linalg.length(d)
+	if length < 1e-9 {
+		return {}, false
+	}
+	r0 := rest[limb].rotation
+	plan = {
+		bone   = twist.bone,
+		limb   = limb,
+		upper  = is_upper,
+		weight = clamp(linalg.dot(rest[twist.bone].translation - rest[limb].translation, d) / (length * length), 0, 1),
+		axis   = linalg.normalize(model.rotate(conj(r0), d)),
+		k0     = conj(r0) * rest[twist.bone].rotation,
+	}
+	if is_upper {
+		parent := skeleton.bones[limb].parent
+		if parent < 0 {
+			return {}, false
+		}
+		plan.other = parent
+		plan.l0_inv = conj(conj(rest[parent].rotation) * r0)
+	} else {
+		plan.other = next
+		plan.l0_inv = conj(conj(r0) * rest[next].rotation)
+	}
+	return plan, true
+}
+
+// The target's twist bones: its preset's when it lists any, else bones named
+// twist or roll under a mapped limb bone and not mapped themselves.
+twist_targets :: proc(skeleton: Skeleton, mapping: Bone_Mapping, preset: Preset, allocator := context.allocator) -> []Twist_Target {
+	out := make([dynamic]Twist_Target, allocator)
+	mapped := make([]bool, len(skeleton.bones), context.temp_allocator)
+	for b in mapping.bones {
+		if b >= 0 {
+			mapped[b] = true
+		}
+	}
+	if len(preset.twist_bones) > 0 {
+		for twist in preset.twist_bones {
+			for bone, i in skeleton.bones {
+				if !mapped[i] && preset_name_matches(preset, bone.name, twist.name) {
+					append(&out, Twist_Target{i, twist.role})
+					break
+				}
+			}
+		}
+		return out[:]
+	}
+	for bone, i in skeleton.bones {
+		if mapped[i] || !named_twist(bone.name) {
+			continue
+		}
+		role, found := nearest_role(skeleton, mapping, i)
+		if found {
+			append(&out, Twist_Target{i, role})
+		}
+	}
+	return out[:]
+}
+
+// A bone named as a twist or roll bone.
+named_twist :: proc(name: string) -> bool {
+	for i in 0 ..< len(name) {
+		rest := name[i:]
+		if len(rest) >= 5 && equal_fold(rest[:5], "twist") || len(rest) >= 4 && equal_fold(rest[:4], "roll") {
+			return true
+		}
+	}
+	return false
+}
+
+// The role of a bone's nearest mapped ancestor.
+nearest_role :: proc(skeleton: Skeleton, mapping: Bone_Mapping, bone: int) -> (role: Role, found: bool) {
+	for p := skeleton.bones[bone].parent; p >= 0; p = skeleton.bones[p].parent {
+		for r in Role {
+			if mapping.bones[r] == p {
+				return r, true
+			}
+		}
+	}
+	return {}, false
+}
