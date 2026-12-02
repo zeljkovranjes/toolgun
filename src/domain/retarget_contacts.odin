@@ -364,7 +364,7 @@ detect_foot_contacts :: proc(skeleton: Skeleton, clip: Clip, profile: Body_Profi
 }
 
 // The runs of a mask, gaps up to fill frames filled and runs under shortest dropped.
-@(private = "file")
+@(private)
 mask_intervals :: proc(mask: []bool, fill, shortest: int, allocator := context.allocator) -> []Contact_Interval {
 	runs := make([dynamic]Contact_Interval, allocator)
 	for f := 0; f < len(mask); {

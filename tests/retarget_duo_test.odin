@@ -189,3 +189,77 @@ a_file_with_two_skeletons_splits_into_two_characters :: proc(t: ^testing.T) {
 	one := domain.track_skeleton(skeleton, tracks[0])
 	testing.expect_value(t, len(domain.skeleton_tracks(one)), 1)
 }
+
+// Part B: the contacts found on the source.
+@(private = "file")
+duo_contacts_of :: proc(t: ^testing.T, a, b: string) -> (contacts: []domain.Duo_Contact, frames: int, ok: bool) {
+	setup, found := duo_self_setup(t, a, b, domain.DEFAULT_RETARGET_OPTIONS)
+	if !found {
+		return
+	}
+	job := usecases.retarget_duo_job(&setup, domain.DEFAULT_DUO)
+	return domain.detect_duo_contacts(&job, domain.DEFAULT_DUO_CONTACTS), job.slots[.A].job.source_clip.frames, true
+}
+
+// A high-five in passing is one brief touch of the right hands; two people
+// walking hand in hand hold hands nearly all the way.
+@(test)
+contacts_between_two_characters_are_found_on_the_source :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+
+	five, _, ok := duo_contacts_of(t, "20_11", "21_11")
+	if !ok {
+		return
+	}
+	hands := 0
+	for c in five {
+		log.infof("high-five: A %s - B %s, frames %d-%d", domain.DUO_PART_NAMES[c.a], domain.DUO_PART_NAMES[c.b], c.first, c.last)
+		if c.a == .Hand_R && c.b == .Hand_R {
+			hands += 1
+			testing.expectf(t, c.last - c.first + 1 <= 30, "the high-five lasts %d frames", c.last - c.first + 1)
+		}
+	}
+	testing.expect_value(t, hands, 1)
+
+	held, frames, held_ok := duo_contacts_of(t, "22_08", "23_08")
+	if !held_ok {
+		return
+	}
+	longest := 0
+	for c in held {
+		if c.a == .Hand_R && c.b == .Hand_L {
+			longest = max(longest, c.last - c.first + 1)
+		}
+	}
+	log.infof("hand in hand: right hand on left hand for %d of %d frames", longest, frames)
+	testing.expectf(t, longest > frames * 9 / 10, "hands held %d of %d frames", longest, frames)
+}
+
+// Two characters far apart never touch.
+@(test)
+characters_far_apart_have_no_contact :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+
+	setup, ok := duo_self_setup(t, "20_11", "21_11", domain.DEFAULT_RETARGET_OPTIONS)
+	if !ok {
+		return
+	}
+	// B walks 100 heights to the side.
+	b := &setup.slots[.B]
+	hips := domain.duo_hips(b.from.mapping, b.from.profile)
+	moved := b.clip
+	moved.translations = make([][3]f32, len(b.clip.translations))
+	copy(moved.translations, b.clip.translations)
+	for f in 0 ..< moved.frames {
+		moved.translations[f * moved.bone_count + hips] += b.from.profile.left * b.from.profile.height * 100
+	}
+	b.clip = moved
+	job := usecases.retarget_duo_job(&setup, domain.DEFAULT_DUO)
+	testing.expect_value(t, len(domain.detect_duo_contacts(&job, domain.DEFAULT_DUO_CONTACTS)), 0)
+}

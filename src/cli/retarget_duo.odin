@@ -103,6 +103,11 @@ Duo_Number :: struct {
 duo_numbers :: proc() -> []Duo_Number {
 	@(static) numbers := [?]Duo_Number {
 		{"world-scale", proc(o: ^domain.Duo_Options) -> ^f32 {return &o.world.scale}, 0, 100},
+		{"contact-near", proc(o: ^domain.Duo_Options) -> ^f32 {return &o.contacts.near}, 0, 1},
+		{"contact-speed", proc(o: ^domain.Duo_Options) -> ^f32 {return &o.contacts.speed}, 0, 100},
+		{"contact-touch", proc(o: ^domain.Duo_Options) -> ^f32 {return &o.contacts.touch}, -1, 1},
+		{"contact-fill", proc(o: ^domain.Duo_Options) -> ^f32 {return &o.contacts.fill_gap}, 0, 10},
+		{"contact-min", proc(o: ^domain.Duo_Options) -> ^f32 {return &o.contacts.min_contact}, 0, 10},
 	}
 	return numbers[:]
 }

@@ -70,6 +70,8 @@ Usage:
                           (--to DIR | --append) [--a-clip NAME] [--b-clip NAME] [--name NAME]
                           [--a-preset NAME] [--a-target-preset NAME] (and --b-...) [--passes LIST]
                           [--world-scale X] [--own-offsets on|off] [--engine DIR] [--dry-run]
+                          [--contact-near X] [--contact-speed X] [--contact-touch X]
+                          [--contact-fill S] [--contact-min S]
   toolgun hook [on|off] [--restart-steam]
   toolgun run -- COMMAND...
 
@@ -144,6 +146,11 @@ motion). Both roots stay in one shared world: the pair's motion is scaled by
 each character's offset from the pair by its own. Both clips get one name, free in
 both models (--name, else the source clip's), written into a new VMDL of each target
 in DIR (--to) or added to each target (--append).
+Contacts between the two are found on the source, as foot contacts are: two parts
+(hands, forearms, shoulders, head, torso) whose surfaces come within --contact-near
+(0.04 of the height) moving against each other slower than --contact-speed (0.6
+heights a second), or within --contact-touch (0.005) at any speed; gaps of
+--contact-fill seconds (0.1) are filled and contacts under --contact-min (0.05) dropped.
 
 setup sets s&box up when none is found: through Steam (on Linux with Proton),
 or from source with --source (cloned into --folder, ~/sbox-public by default).

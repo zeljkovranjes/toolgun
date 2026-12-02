@@ -36,6 +36,7 @@ duo_text :: proc(request: usecases.Duo_Request, result: usecases.Duo_Result, all
 	}
 	w := result.report.world
 	fmt.sbprintfln(&b, "world    shared scale %.3f; root scales A %.3f, B %.3f; hips moved A %.2f, B %.2f units", w.scale, w.root_scales[.A], w.root_scales[.B], w.moved[.A], w.moved[.B])
+	fmt.sbprint(&b, duo_contacts_text(result.report.contacts, result.fps))
 	for side in domain.Duo_Side {
 		report := result.report.slots[side]
 		name := DUO_SIDE_NAMES[side]
@@ -57,6 +58,17 @@ duo_text :: proc(request: usecases.Duo_Request, result: usecases.Duo_Result, all
 		for c in r.written.clips {
 			fmt.sbprintfln(&b, "         clip %s", c.name)
 		}
+	}
+	return strings.to_string(b)
+}
+
+// The contacts between the two characters, one a line.
+duo_contacts_text :: proc(contacts: []domain.Duo_Contact, fps: f32, allocator := context.temp_allocator) -> string {
+	b := strings.builder_make(allocator)
+	rate := fps > 0 ? fps : 30
+	fmt.sbprintfln(&b, "contacts %d", len(contacts))
+	for c in contacts {
+		fmt.sbprintfln(&b, "         A %s - B %s, frames %d-%d (%.2f-%.2f s), closest %.2f at %d", domain.DUO_PART_NAMES[c.a], domain.DUO_PART_NAMES[c.b], c.first, c.last, f32(c.first) / rate, f32(c.last + 1) / rate, c.closest, c.closest_frame)
 	}
 	return strings.to_string(b)
 }

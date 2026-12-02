@@ -55,11 +55,13 @@ DEFAULT_WORLD :: World_Options {
 
 // Every threshold, weight and blend length of the two-character passes.
 Duo_Options :: struct {
-	world: World_Options,
+	world:    World_Options,
+	contacts: Duo_Contact_Options,
 }
 
 DEFAULT_DUO :: Duo_Options {
-	world = DEFAULT_WORLD,
+	world    = DEFAULT_WORLD,
+	contacts = DEFAULT_DUO_CONTACTS,
 }
 
 Duo_Job :: struct {
@@ -77,8 +79,10 @@ World_Report :: struct {
 }
 
 Duo_Report :: struct {
-	slots: [Duo_Side]Retarget_Report,
-	world: World_Report,
+	slots:    [Duo_Side]Retarget_Report,
+	world:    World_Report,
+	// The contacts between the two characters on the source.
+	contacts: []Duo_Contact,
 }
 
 // Retargets both slots: each up to foot pinning, both placed in one world,
@@ -98,6 +102,7 @@ duo_run :: proc(job: ^Duo_Job, allocator := context.allocator) -> (clips: [Duo_S
 		}
 	}
 	duo_each(job, &clips, &report, duo_pin_feet)
+	report.contacts = detect_duo_contacts(job, job.options.contacts, allocator)
 	duo_each(job, &clips, &report, duo_finish)
 	return
 }
