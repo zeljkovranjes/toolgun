@@ -28,8 +28,12 @@ $ build/toolgun project check ~/MyGame
   templates exactly as the launcher and `sbox-cli --new` do.
 - **Projects at a glance.** `toolgun project info` and `toolgun project list`
   show a project, or every project under a folder.
-- **Finds s&box.** `FACEPUNCH_ENGINE`, then every Steam library, including
-  Steam's Windows build under Proton.
+- **Finds s&box anywhere.** `FACEPUNCH_ENGINE` (and on Windows the user's
+  saved value in the registry), every Steam library (on Windows wherever the
+  registry says Steam is), and the folder of a running s&box, Proton included.
+  When all of those miss, it searches the drives and home folder. When several
+  installs turn up it lists them and asks which to use, then remembers the
+  answer.
 - **Doctor.** `toolgun doctor` reports the OS and its version, CPU, RAM and
   GPUs, the installed s&box version and when it was built and updated, and how
   it compares to the latest release and master of `Facepunch/sbox-public`,
