@@ -92,13 +92,13 @@ update_state :: proc(p: ^Update_Progress) -> (state: Update_State, permille: int
 	return sync.atomic_load(&p.state), sync.atomic_load(&p.permille)
 }
 
-@(private = "file")
+@(private)
 set_state :: proc(p: ^Update_Progress, state: Update_State, permille := -1) {
 	sync.atomic_store(&p.state, state)
 	sync.atomic_store(&p.permille, permille)
 }
 
-@(private = "file")
+@(private)
 say :: proc(log: Line_Handler, format: string, args: ..any) {
 	if log.procedure != nil {
 		log.procedure(log.data, fmt.tprintf(format, ..args))
@@ -162,14 +162,14 @@ wait_for_close :: proc(s: Services, engine_path: string, log: Line_Handler, prog
 }
 
 // Scratch memory for one pass of a loop that runs for long.
-@(private = "file")
+@(private)
 pass_arena :: proc() -> (arena: virtual.Arena) {
 	_ = virtual.arena_init_growing(&arena)
 	return
 }
 
 // Sleeps, waking every 100 ms to see a cancel. Returns false when cancelled.
-@(private = "file")
+@(private)
 pause :: proc(progress: ^Progress, duration: time.Duration) -> bool {
 	for waited: time.Duration; waited < duration; waited += 100 * time.Millisecond {
 		if progress_cancelled(progress) {
@@ -197,12 +197,7 @@ update_steam :: proc(s: Services, target: Update_Target, log: Line_Handler, prog
 	say(log, "Steam has build %s for s&box at %s, which has build %s", wanted, target.engine.path, app.build_id)
 
 	// Steam's own log says what it does; follow it from here on.
-	content_log := ""
-	log_offset: i64 = -1
-	if target.steam_root != "" {
-		content_log, _ = filepath.join({target.steam_root, "logs", "content_log.txt"})
-		_, log_offset, _ = s.files.read_from(content_log, -1, 0, context.temp_allocator)
-	}
+	follower := steam_follower(s, target.steam_root, domain.STEAM_APP_ID, "s&box", false)
 
 	if !wait_for_close(s, target.engine.path, log, progress) {
 		return false, "cancelled; Steam still updates s&box by itself"
@@ -212,8 +207,6 @@ update_steam :: proc(s: Services, target: Update_Target, log: Line_Handler, prog
 
 	free_since := time.now()
 	asked, opened_downloads := false, false
-	last_phase := domain.Steam_Phase.Waiting
-	last_tenth := -1
 	pass := pass_arena()
 	defer virtual.arena_destroy(&pass)
 	for {
@@ -222,24 +215,7 @@ update_steam :: proc(s: Services, target: Update_Target, log: Line_Handler, prog
 		if !pause(progress, time.Second) {
 			return false, "cancelled; Steam still updates s&box by itself"
 		}
-		// What Steam logged about s&box since the last look.
-		if content_log != "" {
-			data, size, has := s.files.read_from(content_log, log_offset, 1 << 20, context.temp_allocator)
-			if has {
-				if size < log_offset {
-					// Steam started a new log.
-					log_offset = 0
-				} else {
-					log_offset += i64(len(data))
-					text := string(data)
-					for line in strings.split_lines_iterator(&text) {
-						if strings.contains(line, "AppID " + domain.STEAM_APP_ID + " ") {
-							say(log, "Steam: %s", line)
-						}
-					}
-				}
-			}
-		}
+		follow_content_log(s, &follower, log)
 
 		// s&box started again: Steam stops the update until it closes.
 		if len(domain.update_blockers(s.processes.executables(context.temp_allocator), target.engine.path, context.temp_allocator)) > 0 {
@@ -255,60 +231,126 @@ update_steam :: proc(s: Services, target: Update_Target, log: Line_Handler, prog
 			continue
 		}
 		phase, fraction := domain.steam_phase(current, wanted)
-		permille := int(fraction * 1000)
-		switch phase {
-		case .Done, .Up_To_Date:
-			set_state(progress, .Done, 1000)
-			say(log, "s&box is up to date: build %s", current.build_id)
-			return true, ""
-		case .Failed:
-			set_state(progress, .Failed)
-			return false, fmt.aprintf("Steam could not update s&box: %s", domain.steam_update_error(current.update_result))
-		case .Paused:
-			set_state(progress, .Paused)
-			if last_phase != .Paused {
-				say(log, "The update is paused in Steam: resume it in Steam's Downloads")
+		if phase != .Waiting {
+			if ended, done, problem := follow_phase(&follower, phase, fraction, current, log, progress); ended {
+				return done, problem
 			}
-		case .Queued:
-			set_state(progress, .Queued)
-			if last_phase != .Queued {
-				say(log, "Steam queued the update; it starts after the downloads ahead of it")
-			}
-		case .Downloading:
-			set_state(progress, .Downloading, permille)
-			if tenth := permille / 100; tenth != last_tenth || last_phase != .Downloading {
-				say(log, "Downloading: %s of %s", format_bytes(current.bytes_downloaded), format_bytes(current.bytes_to_download))
-				last_tenth = tenth
-			}
-		case .Staging:
-			set_state(progress, .Staging, permille)
-			if tenth := permille / 100; tenth != last_tenth || last_phase != .Staging {
-				say(log, "Installing: %s of %s", format_bytes(current.bytes_staged), format_bytes(current.bytes_to_stage))
-				last_tenth = tenth
-			}
-		case .Waiting:
-			waited := time.since(free_since)
-			switch {
-			case !asked && waited >= STEAM_START_WAIT && target.steam_root != "":
-				command := domain.steam_uri_command(target.steam_root, "steam://install/" + domain.STEAM_APP_ID, ODIN_OS, context.temp_allocator)
-				say(log, "Steam has not started; asking it: %s", strings.join(command, " ", context.temp_allocator))
-				if problem := s.processes.start(command, ""); problem != "" {
-					say(log, "Could not ask Steam: %s", problem)
-				}
-				asked = true
-			case !opened_downloads && waited >= STEAM_START_WAIT + STEAM_ASK_WAIT:
-				if target.steam_root == "" {
-					say(log, "Steam has not started, and toolgun cannot tell which Steam owns this library: start the update in Steam; toolgun follows it from here")
-				} else {
-					command := domain.steam_uri_command(target.steam_root, "steam://open/downloads", ODIN_OS, context.temp_allocator)
-					say(log, "Steam still has not started. Its Downloads page is open: press the update button for s&box there; toolgun follows it from here")
-					_ = s.processes.start(command, "")
-				}
-				opened_downloads = true
-			}
+			continue
 		}
-		last_phase = phase
+		follower.last_phase = phase
+		waited := time.since(free_since)
+		switch {
+		case !asked && waited >= STEAM_START_WAIT && target.steam_root != "":
+			command := domain.steam_uri_command(target.steam_root, "steam://install/" + domain.STEAM_APP_ID, ODIN_OS, context.temp_allocator)
+			say(log, "Steam has not started; asking it: %s", strings.join(command, " ", context.temp_allocator))
+			if problem := s.processes.start(command, "", nil); problem != "" {
+				say(log, "Could not ask Steam: %s", problem)
+			}
+			asked = true
+		case !opened_downloads && waited >= STEAM_START_WAIT + STEAM_ASK_WAIT:
+			if target.steam_root == "" {
+				say(log, "Steam has not started, and toolgun cannot tell which Steam owns this library: start the update in Steam; toolgun follows it from here")
+			} else {
+				command := domain.steam_uri_command(target.steam_root, "steam://open/downloads", ODIN_OS, context.temp_allocator)
+				say(log, "Steam still has not started. Its Downloads page is open: press the update button for s&box there; toolgun follows it from here")
+				_ = s.processes.start(command, "", nil)
+			}
+			opened_downloads = true
+		}
 	}
+}
+
+// Follows what Steam does with an app: the lines its content log writes about
+// it, and the phases of its manifest, each phase said once and a download at
+// each tenth. An update and a setup's install share it.
+@(private)
+Steam_Follower :: struct {
+	app_id:      string,
+	name:        string,
+	// An install rather than an update, for what is said.
+	installing:  bool,
+	content_log: string,
+	log_offset:  i64,
+	last_phase:  domain.Steam_Phase,
+	last_tenth:  int,
+}
+
+// A follower whose content log is read from its end now on.
+@(private)
+steam_follower :: proc(s: Services, root: string, app_id: string, name: string, installing: bool) -> (f: Steam_Follower) {
+	f = {app_id = app_id, name = name, installing = installing, log_offset = -1, last_phase = .Waiting, last_tenth = -1}
+	if root != "" {
+		f.content_log = join({root, "logs", "content_log.txt"})
+		_, f.log_offset, _ = s.files.read_from(f.content_log, -1, 0, context.temp_allocator)
+	}
+	return
+}
+
+// Says what Steam logged about the app since the last look.
+@(private)
+follow_content_log :: proc(s: Services, f: ^Steam_Follower, log: Line_Handler) {
+	if f.content_log == "" {
+		return
+	}
+	data, size, has := s.files.read_from(f.content_log, f.log_offset, 1 << 20, context.temp_allocator)
+	if !has {
+		return
+	}
+	if size < f.log_offset {
+		// Steam started a new log.
+		f.log_offset = 0
+		return
+	}
+	f.log_offset += i64(len(data))
+	mark := strings.concatenate({"AppID ", f.app_id, " "}, context.temp_allocator)
+	text := string(data)
+	for line in strings.split_lines_iterator(&text) {
+		if strings.contains(line, mark) {
+			say(log, "Steam: %s", line)
+		}
+	}
+}
+
+// Shows one look at the app's phase, other than Waiting. ended is set when
+// Steam is done with it or failed.
+@(private)
+follow_phase :: proc(f: ^Steam_Follower, phase: domain.Steam_Phase, fraction: f32, current: domain.Steam_App, log: Line_Handler, progress: ^Update_Progress) -> (ended: bool, ok: bool, error: string) {
+	work := f.installing ? "download" : "update"
+	permille := int(fraction * 1000)
+	defer f.last_phase = phase
+	switch phase {
+	case .Done, .Up_To_Date:
+		set_state(progress, .Done, 1000)
+		say(log, f.installing ? "%s is installed: build %s" : "%s is up to date: build %s", f.name, current.build_id)
+		return true, true, ""
+	case .Failed:
+		set_state(progress, .Failed)
+		return true, false, fmt.aprintf("Steam could not %s %s: %s", f.installing ? "install" : "update", f.name, domain.steam_update_error(current.update_result))
+	case .Paused:
+		set_state(progress, .Paused)
+		if f.last_phase != .Paused {
+			say(log, "The %s is paused in Steam: resume it in Steam's Downloads", work)
+		}
+	case .Queued:
+		set_state(progress, .Queued)
+		if f.last_phase != .Queued {
+			say(log, "Steam queued the %s; it starts after the downloads ahead of it", work)
+		}
+	case .Downloading:
+		set_state(progress, .Downloading, permille)
+		if tenth := permille / 100; tenth != f.last_tenth || f.last_phase != .Downloading {
+			say(log, "Downloading: %s of %s", format_bytes(current.bytes_downloaded), format_bytes(current.bytes_to_download))
+			f.last_tenth = tenth
+		}
+	case .Staging:
+		set_state(progress, .Staging, permille)
+		if tenth := permille / 100; tenth != f.last_tenth || f.last_phase != .Staging {
+			say(log, "Installing: %s of %s", format_bytes(current.bytes_staged), format_bytes(current.bytes_to_stage))
+			f.last_tenth = tenth
+		}
+	case .Waiting:
+	}
+	return
 }
 
 @(private = "file")

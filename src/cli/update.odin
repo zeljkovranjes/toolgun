@@ -78,13 +78,7 @@ update_command :: proc(s: usecases.Services, args: []string) -> int {
 		return EXIT_OK
 	}
 
-	region, _ := timezone.region_load("local", context.temp_allocator)
-	log := usecases.Line_Handler {
-		procedure = proc(data: rawptr, line: string) {
-			fmt.printfln("%s  %s", clock(time.now(), (^datetime.TZ_Region)(data)), line)
-		},
-		data = region,
-	}
+	log := console_log()
 	failed := false
 	for target in chosen {
 		progress: usecases.Update_Progress
@@ -94,6 +88,18 @@ update_command :: proc(s: usecases.Services, args: []string) -> int {
 		}
 	}
 	return failed ? EXIT_FAILURE : EXIT_OK
+}
+
+// Prints each line a long command says, stamped with the local time as the
+// GUI's console does.
+console_log :: proc() -> usecases.Line_Handler {
+	region, _ := timezone.region_load("local", context.temp_allocator)
+	return usecases.Line_Handler {
+		procedure = proc(data: rawptr, line: string) {
+			fmt.printfln("%s  %s", clock(time.now(), (^datetime.TZ_Region)(data)), line)
+		},
+		data = region,
+	}
 }
 
 // The local time of day, as the console of the GUI shows it.

@@ -21,6 +21,7 @@ doctor :: proc(s: Services, chosen: Maybe(domain.Engine), looked: []domain.Engin
 		return
 	}
 	report.built, _ = s.files.modified(join({engine.path, "bin", "managed", "Sandbox.Engine.dll"}, context.temp_allocator))
+	report.setup = setup_problems(s, engine)
 
 	if data, ok := s.files.read_file(join({engine.path, domain.ENGINE_VERSION_FILE}, context.temp_allocator), context.temp_allocator); ok {
 		if version, parsed := domain.parse_engine_version(string(data)); parsed {

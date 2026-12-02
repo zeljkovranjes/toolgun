@@ -35,6 +35,42 @@ running_executables :: proc(allocator: runtime.Allocator) -> []string {
 	return list[:]
 }
 
+// The environment of the first of names that runs, by executable file name.
+// Linux reads it from /proc; elsewhere no program's environment is read.
+@(private)
+program_environment :: proc(names: []string, allocator: runtime.Allocator) -> (env: []string, name: string) {
+	when ODIN_OS != .Linux {
+		return nil, ""
+	}
+	pids, err := os.process_list(context.temp_allocator)
+	if err != nil {
+		return nil, ""
+	}
+	best, best_pid := len(names), 0
+	for pid in pids {
+		info, _ := os.process_info_by_pid(pid, {.Executable_Path}, context.temp_allocator)
+		base := os.base(info.executable_path)
+		for candidate, i in names[:best] {
+			if base == candidate {
+				best, best_pid = i, pid
+				break
+			}
+		}
+	}
+	if best == len(names) {
+		return nil, ""
+	}
+	info, info_err := os.process_info_by_pid(best_pid, {.Environment}, context.temp_allocator)
+	if info_err != nil && len(info.environment) == 0 {
+		return nil, ""
+	}
+	list := make([]string, len(info.environment), allocator)
+	for entry, i in info.environment {
+		list[i] = strings.clone(entry, allocator)
+	}
+	return list, strings.clone(names[best], allocator)
+}
+
 // S:\steamapps\common\sbox\sbox-dev.exe as the folder the prefix's s: drive
 // links to, followed by steamapps/common/sbox/sbox-dev.exe.
 @(private = "file")
@@ -76,12 +112,42 @@ wine_executable :: proc(pid: int, allocator: runtime.Allocator) -> (path: string
 // Starts a program and leaves it running: toolgun does not wait for it, and its
 // output goes nowhere.
 @(private)
-start_process :: proc(command: []string, working_directory: string) -> (error: string) {
-	_, err := os.process_start({command = command, working_dir = working_directory})
+start_process :: proc(command: []string, working_directory: string, env: []string) -> (error: string) {
+	_, err := os.process_start({command = command, working_dir = working_directory, env = with_env(env)})
 	if err != nil {
 		return os.error_string(err)
 	}
 	return ""
+}
+
+// toolgun's environment with env's KEY=VALUE entries set over it, and a bare
+// KEY removed; nil, the environment as it is, when env is empty.
+@(private)
+with_env :: proc(env: []string) -> []string {
+	if len(env) == 0 {
+		return nil
+	}
+	inherited, _ := os.environ(context.temp_allocator)
+	merged := make([dynamic]string, 0, len(inherited) + len(env), context.temp_allocator)
+	key_of :: proc(entry: string) -> string {
+		key, _, _ := strings.partition(entry, "=")
+		return key
+	}
+	outer: for entry in inherited {
+		for extra in env {
+			// Windows names its variables without regard to case.
+			if key_of(extra) == key_of(entry) || ODIN_OS == .Windows && strings.equal_fold(key_of(extra), key_of(entry)) {
+				continue outer
+			}
+		}
+		append(&merged, entry)
+	}
+	for extra in env {
+		if strings.contains_rune(extra, '=') {
+			append(&merged, extra)
+		}
+	}
+	return merged[:]
 }
 
 // Runs a program with its output through a pipe, read as it comes. The loop

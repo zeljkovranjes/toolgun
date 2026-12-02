@@ -96,6 +96,7 @@ window_open :: proc(kind: Window, title: cstring, size, minimum: [2]i32) -> bool
 		return false
 	}
 	_ = sdl.SetWindowMinimumSize(w.window, minimum.x, minimum.y)
+	set_window_icon(w.window)
 	w.renderer = sdl.CreateRenderer(w.window, nil)
 	if w.renderer == nil {
 		fmt.eprintfln("toolgun: no renderer: %s", sdl.GetError())

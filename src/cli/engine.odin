@@ -76,6 +76,7 @@ resolve_engine :: proc(s: usecases.Services, explicit: string, choose := false, 
 			fmt.eprintln("toolgun: no s&box install found")
 			fmt.eprint(presenters.format_table(looked_rows(lookup.looked), "  "))
 			fmt.eprintfln("Install s&box from Steam, or name the folder holding sbox or sbox.exe with --engine or %s.", domain.ENGINE_VARIABLE)
+			fmt.eprintln("toolgun setup sets s&box up for you; toolgun setup --dry-run shows how.")
 		}
 		return {}, lookup, false
 	case 1:

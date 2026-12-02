@@ -138,18 +138,42 @@ inside :: proc(path, folder: string) -> bool {
 // starts if it is not running.
 steam_uri_command :: proc(root: string, uri: string, host: runtime.Odin_OS_Type, allocator := context.allocator) -> []string {
 	context.allocator = allocator
+	_, wine := wine_of_steam_root(root, context.temp_allocator)
+	switch {
+	case host == .Windows || wine:
+		// Steam's own handler for steam:// runs it as steam.exe -- URI.
+		return steam_client_command(root, host, "--", uri)
+	case host == .Darwin:
+		return slice_of("open", uri)
+	}
+	return steam_client_command(root, host, uri)
+}
+
+// The Steam client that owns root, run with args: steam.exe on Windows and in
+// toolgun's Wine on macOS, steam_osx in Steam.app on macOS, and on Linux the
+// native, Flatpak or Snap launcher by where root is.
+steam_client_command :: proc(root: string, host: runtime.Odin_OS_Type, args: ..string) -> []string {
+	if wine, ok := wine_of_steam_root(root); ok && host != .Windows {
+		return wine_steam_command(wine, ..args)
+	}
+	program: []string
 	switch {
 	case host == .Windows:
 		steam, _ := filepath.join({root, "steam.exe"})
-		return slice_of(steam, "--", uri)
+		program = slice_of(steam)
 	case host == .Darwin:
-		return slice_of("open", uri)
+		program = slice_of("/Applications/Steam.app/Contents/MacOS/steam_osx")
 	case strings.contains(root, "/.var/app/com.valvesoftware.Steam/"):
-		return slice_of("flatpak", "run", "com.valvesoftware.Steam", uri)
+		program = slice_of("flatpak", "run", "com.valvesoftware.Steam")
 	case strings.contains(root, "/snap/steam/"):
-		return slice_of("snap", "run", "steam", uri)
+		program = slice_of("snap", "run", "steam")
+	case:
+		program = slice_of("steam")
 	}
-	return slice_of("steam", uri)
+	command := make([]string, len(program) + len(args))
+	copy(command, program)
+	copy(command[len(program):], args)
+	return command
 }
 
 // The commands that update a checkout of sbox-public: pull, then the Setup that

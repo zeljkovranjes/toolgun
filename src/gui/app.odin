@@ -39,6 +39,8 @@ App :: struct {
 	new:        New_Project_State,
 	update:     Update_Modal,
 	retarget:   Retarget_State,
+	setup:      Setup_Modal,
+	hook:       Hook_State,
 	// The window's own settings, apart from the CLI's (rule CL6).
 	gui:        jsondoc.Object,
 }
@@ -68,6 +70,9 @@ app_busy :: proc() -> bool {
 		app.new.creating,
 		app.update.targets_job,
 		app.update.running,
+		app.hook.job,
+		app.setup.plan_job,
+		app.setup.running,
 	) || retarget_busy()
 }
 
@@ -79,8 +84,10 @@ app_frame :: proc() {
 	project_poll()
 	new_project_poll()
 	update_poll()
-	// With the update window open, the screen under it takes no input.
-	ui.inert = app.update.open
+	hook_poll()
+	setup_poll()
+	// With the update or setup window open, the screen under it takes no input.
+	ui.inert = app.update.open || app.setup.open
 	shortcuts()
 	if ui.dropped != "" {
 		project_open(ui.dropped)
@@ -116,6 +123,7 @@ app_frame :: proc() {
 		}
 		ui.inert = false
 		update_modal()
+		setup_modal()
 	}
 }
 

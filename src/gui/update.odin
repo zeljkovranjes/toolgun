@@ -3,9 +3,6 @@ package main
 import "core:fmt"
 import "core:strings"
 import "core:sync"
-import "core:time"
-import "core:time/datetime"
-import "core:time/timezone"
 
 import sdl "vendor:sdl3"
 
@@ -95,27 +92,7 @@ update_start :: proc() {
 // The update job's thread: each target in turn, every line it says stamped
 // with the local time and kept for the console.
 update_run :: proc(job: ^Job) {
-	region, _ := timezone.region_load("local", job_allocator(job))
-	Sink :: struct {
-		job:    ^Job,
-		region: ^datetime.TZ_Region,
-	}
-	sink := Sink{job, region}
-	log := usecases.Line_Handler {
-		procedure = proc(data: rawptr, line: string) {
-			sink := (^Sink)(data)
-			moment, _ := time.time_to_datetime(time.now())
-			if sink.region != nil {
-				moment = timezone.datetime_to_tz(moment, sink.region)
-			}
-			job := sink.job
-			sync.mutex_lock(&job.log_lock)
-			append(&job.log, Log_Line{fmt.aprintf("%02d:%02d:%02d", moment.hour, moment.minute, moment.second, allocator = job_allocator(job)), job_text(job, line)})
-			sync.mutex_unlock(&job.log_lock)
-			wake()
-		},
-		data = &sink,
-	}
+	log := job_log(job)
 	for target, i in job.targets {
 		sync.atomic_store(&job.current, i)
 		job.update = {}
@@ -265,11 +242,11 @@ update_progress_view :: proc() {
 			m.console = !m.console
 		}
 		if link("update-copy-log", "Copy log", size = SIZE_SMALL) {
-			copy_text(update_log_text(job))
+			copy_text(log_text(job))
 		}
 	}
 	if m.console {
-		console_view(job)
+		console_view(job, "update-console-box", &m.unpinned)
 	} else {
 		// The latest line, so the update shows it is alive without the console.
 		sync.mutex_lock(&job.log_lock)
@@ -299,21 +276,20 @@ update_progress_view :: proc() {
 	}
 }
 
-// The newest console lines, scrolled to the last unless scrolled up.
-@(private = "file")
-console_view :: proc(job: ^Job) {
-	m := &app.update
+// The newest console lines of a job, scrolled to the last unless scrolled up
+// (unpinned).
+console_view :: proc(job: ^Job, name: string, unpinned: ^bool) {
 	t := ui.theme
-	id := clay.ID("update-console-box")
+	id := clay.ID(name)
 	if data := clay.GetScrollContainerData(id); data.found {
 		bottom := -max(0, data.contentDimensions.height - data.scrollContainerDimensions.height)
 		switch {
 		case ui.wheel.y > 0 && hovered(id):
-			m.unpinned = true
+			unpinned^ = true
 		case data.scrollPosition.y <= bottom + px(2):
-			m.unpinned = false
+			unpinned^ = false
 		}
-		if !m.unpinned {
+		if !unpinned^ {
 			data.scrollPosition.y = bottom
 		}
 	}
@@ -337,8 +313,8 @@ console_view :: proc(job: ^Job) {
 	}
 }
 
-@(private = "file")
-update_log_text :: proc(job: ^Job) -> string {
+// Every line of a job's console, for Copy log.
+log_text :: proc(job: ^Job) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	sync.mutex_lock(&job.log_lock)
 	for line in job.log {
