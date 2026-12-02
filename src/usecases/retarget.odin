@@ -1046,24 +1046,10 @@ retarget_detect :: proc(s: Services, skeleton: domain.Skeleton, presets: []domai
 	return domain.detect_mapping(skeleton, presets)
 }
 
-// The mapping one preset gives, its gaps filled from the structure.
+// The mapping one preset gives, its gaps filled from the structure and
+// settled as auto-detection settles its own.
 retarget_apply_preset :: proc(skeleton: domain.Skeleton, preset: domain.Preset) -> domain.Bone_Mapping {
-	mapping := domain.preset_mapping(preset, skeleton)
-	auto, _ := domain.detect_mapping(skeleton, nil)
-	for role in domain.Role {
-		if mapping.bones[role] >= 0 || auto.bones[role] < 0 {
-			continue
-		}
-		taken := false
-		for b in mapping.bones {
-			taken ||= b == auto.bones[role]
-		}
-		if !taken {
-			mapping.bones[role] = auto.bones[role]
-			mapping.confidence[role] = auto.confidence[role]
-		}
-	}
-	return mapping
+	return domain.apply_preset(skeleton, preset)
 }
 
 // The body profile, read off the source's standing pose: its rest, or its

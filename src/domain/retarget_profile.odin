@@ -20,8 +20,32 @@ GROUND_TOUCH :: 0.25
 // mapping's when it has them, else the longest middle chain), every chain off
 // it as a limb, tagged leg when its end touches the ground at rest, then arm,
 // tail, wing, antenna or other; slots name where each limb sits.
+//
+// A skeleton the mapping names throughout as a humanoid (a preset's) is one,
+// standing in its preset's T or A pose whatever pose its file binds (a clip's
+// dab or fall): its axes come from its named sides, its legs and arms from the
+// mapping. One whose pose and names show no body is read by its tree when it
+// is a humanoid's (topology_mapping).
 build_profile :: proc(skeleton: Skeleton, mapping: Bone_Mapping, allocator := context.allocator) -> (profile: Body_Profile) {
-	rig := analyze(skeleton, context.temp_allocator, standing_up(skeleton, mapping))
+	known := named_humanoid(mapping)
+	profile = profile_of(skeleton, mapping, known, allocator)
+	if known || profile.kind != .Other || leg_count(profile) >= 2 || len(skeleton.bones) == 0 {
+		return
+	}
+	if tree, ok := topology_mapping(analyze(skeleton, context.temp_allocator, standing_up(skeleton, mapping))); ok {
+		return profile_of(skeleton, tree, true, allocator)
+	}
+	return
+}
+
+// The profile, with the mapping taken as a named humanoid's or not.
+@(private)
+profile_of :: proc(skeleton: Skeleton, mapping: Bone_Mapping, known: bool, allocator := context.allocator) -> (profile: Body_Profile) {
+	up, left := standing_up(skeleton, mapping), [3]f32{}
+	if known {
+		up, left = known_frame(skeleton, mapping, up)
+	}
+	rig := analyze(skeleton, context.temp_allocator, up, left)
 	context.allocator = allocator
 	profile.up = rig.up
 	profile.left = rig.left
@@ -50,7 +74,27 @@ build_profile :: proc(skeleton: Skeleton, mapping: Bone_Mapping, allocator := co
 			split = k
 		}
 	}
+	upright := is_upright(rig, trunk[:split])
+	// A body with both arms mapped stands when its trunk rises from the hips
+	// to the head, though its body segment lean (a mech's chest set back from
+	// its hips); a bird's neck rises too, but its wings are no arms.
+	armed := mapping.bones[.Upper_Arm_L] >= 0 && mapping.bones[.Upper_Arm_R] >= 0
+	standing := upright || (armed && is_upright(rig, {trunk[0], trunk[len(trunk) - 1]}))
+	head_at := -1
+	if k, found := slice.linear_search(trunk, mapping.bones[.Head]); found {
+		head_at = k
+	}
+	// Behind the hips, the back half of a body with legs all along it.
+	rear: []int
+	if !known {
+		rear = rear_body(rig, trunk)
+	}
 	segments := make([dynamic]Chain)
+	if rear != nil {
+		back := slice.clone(rear)
+		slice.reverse(back)
+		append(&segments, Chain{bones = back})
+	}
 	append(&segments, Chain{bones = slice.clone(trunk[:split])})
 	if split < len(trunk) {
 		append(&segments, Chain{bones = slice.clone(trunk[split:])})
@@ -58,12 +102,34 @@ build_profile :: proc(skeleton: Skeleton, mapping: Bone_Mapping, allocator := co
 	profile.trunk = segments[:]
 	place_trunk_spheres(rig, profile.trunk)
 
-	// Limbs: chains leaving the trunk that are more than a twist bone or a marker.
-	upright := is_upright(rig, profile.trunk[0].bones)
-	limbs := make([dynamic]Limb)
+	// Limbs: chains leaving the trunk that are more than a twist bone or a
+	// marker; those of the back half and, on a body no mapping names whole, of
+	// the middle bones above the hips (a pelvis over a biped's spine, with the
+	// tail) leave as from the hips, and a middle bone off the trunk that
+	// carries a mirrored pair (a pelvis under the hips, both thighs on it)
+	// passes them on as the trunk bone would.
+	Attach :: struct {
+		bone, at: int,
+	}
+	attachments := make([dynamic]Attach, context.temp_allocator)
+	for b in rear {
+		append(&attachments, Attach{b, 0})
+	}
+	for p := skeleton.bones[trunk[0]].parent; !known && p >= 0 && is_central(rig, p) && !rig.names[p].helper; p = skeleton.bones[p].parent {
+		append(&attachments, Attach{p, 0})
+	}
 	for b, k in trunk {
-		for c in rig.children[b] {
-			if slice.contains(trunk, c) || rig.names[c].helper {
+		append(&attachments, Attach{b, k})
+	}
+	limbs := make([dynamic]Limb)
+	for i := 0; i < len(attachments); i += 1 {
+		attach := attachments[i]
+		for c in rig.children[attach.bone] {
+			if slice.contains(trunk, c) || slice.contains(rear, c) || rig.names[c].helper || is_ancestor(skeleton, c, trunk[0]) {
+				continue
+			}
+			if (head_at < 0 || attach.at < head_at) && carries_pair(rig, c) {
+				append(&attachments, Attach{c, attach.at})
 				continue
 			}
 			chain := limb_chain(rig, c)
@@ -74,34 +140,43 @@ build_profile :: proc(skeleton: Skeleton, mapping: Bone_Mapping, allocator := co
 					break
 				}
 			}
-			if len(chain) < 2 && rig.names[c].kind != .Tail {
+			// A lone bone is a limb when the mapping makes it one, or as a tail
+			// down the middle: tail feathers either side are the tail's.
+			lone := known ? mapped_limb_role(rig, mapping, chain) != .Other : rig.names[c].kind == .Tail && rig.names[c].side == .None
+			if len(chain) < 2 && !lone {
 				continue
 			}
 			limb := Limb {
 				chain        = Chain{bones = slice.clone(chain)},
 				contact_bone = -1,
 			}
-			limb.role = limb_role(rig, b, k, len(trunk), chain, upright)
-			// With both arms mapped, another chain off the chest is no arm but
-			// hair, a skirt or a strap (an MMD model's accessories).
-			if limb.role == .Arm && mapping.bones[.Upper_Arm_L] >= 0 && mapping.bones[.Upper_Arm_R] >= 0 && !slice.contains(chain, mapping.bones[.Upper_Arm_L]) && !slice.contains(chain, mapping.bones[.Upper_Arm_R]) {
-				limb.role = .Other
-			}
-			if limb.role == .Leg {
-				limb.contact_bone = lowest_bone(rig, chain)
-				limb.contact = DEFAULT_CONTACT
+			if known {
+				limb.role = mapped_limb_role(rig, mapping, chain)
+			} else {
+				limb.role = limb_role(rig, attach.bone, attach.at, head_at, len(trunk), len(trunk) + len(rear), chain, upright)
+				// With both arms mapped, another chain off the chest is no arm
+				// but hair, a skirt or a strap.
+				if limb.role == .Arm && armed && !slice.contains(chain, mapping.bones[.Upper_Arm_L]) && !slice.contains(chain, mapping.bones[.Upper_Arm_R]) {
+					limb.role = .Other
+				}
 			}
 			append(&limbs, limb)
 		}
 	}
-	find_wings(rig, limbs[:], upright)
-	find_folded_legs(rig, limbs[:], upright)
+	if !known {
+		find_wings(rig, limbs[:], upright)
+		find_folded_legs(rig, limbs[:], upright)
+		find_raised_legs(rig, limbs[:], upright)
+		find_flight_wings(rig, limbs[:], standing)
+	}
 	name_slots(rig, limbs[:])
 	for &limb in limbs {
 		radius: f32 = 0.02
 		#partial switch limb.role {
 		case .Leg:
 			radius = 0.045
+			limb.contact_bone = lowest_bone(rig, limb.chain.bones)
+			limb.contact = DEFAULT_CONTACT
 		case .Arm:
 			radius = 0.035
 		case .Tail, .Wing:
@@ -110,8 +185,145 @@ build_profile :: proc(skeleton: Skeleton, mapping: Bone_Mapping, allocator := co
 		limb.chain.spheres = place_spheres(rig, limb.chain.bones, LIMB_SPHERES, radius * rig.height)
 	}
 	profile.limbs = limbs[:]
-	profile.kind = rig_kind(rig, profile, mapping)
+	profile.kind = rig_kind(profile.limbs, upright, standing, known)
 	return
+}
+
+// Whether a mapping names a whole humanoid surely, as a preset does: the
+// hips, the head and every bone of both arms and legs down to the feet.
+@(private)
+named_humanoid :: proc(mapping: Bone_Mapping) -> bool {
+	for role in ([?]Role{.Hips, .Head, .Upper_Arm_L, .Forearm_L, .Hand_L, .Upper_Arm_R, .Forearm_R, .Hand_R, .Thigh_L, .Calf_L, .Foot_L, .Thigh_R, .Calf_R, .Foot_R}) {
+		if mapping.bones[role] < 0 || mapping.confidence[role] < 1 {
+			return false
+		}
+	}
+	return true
+}
+
+// The frame a named humanoid stands in, whatever its pose: up from its feet
+// to its hips when they say so (standing), else along its spine to the
+// nearest axis; left from its right thigh to its left, else from its right
+// upper arm to its left (a dab's arms cross the body, its legs do not).
+@(private)
+known_frame :: proc(skeleton: Skeleton, mapping: Bone_Mapping, standing: [3]f32) -> (up, left: [3]f32) {
+	world := make([]Transform, len(skeleton.bones), context.temp_allocator)
+	model.rest_world(skeleton, world)
+	up = standing
+	if up == {} {
+		spine := world[mapping.bones[.Head]].translation - world[mapping.bones[.Hips]].translation
+		axis := 0
+		for c in 1 ..< 3 {
+			if abs(spine[c]) > abs(spine[axis]) {
+				axis = c
+			}
+		}
+		if spine[axis] != 0 {
+			up[axis] = spine[axis] > 0 ? 1 : -1
+		}
+	}
+	for pair in ([2][2]Role{{.Thigh_L, .Thigh_R}, {.Upper_Arm_L, .Upper_Arm_R}}) {
+		d := world[mapping.bones[pair[0]]].translation - world[mapping.bones[pair[1]]].translation
+		d -= up * linalg.dot(d, up)
+		if linalg.length(d) > 1e-6 {
+			return up, d
+		}
+	}
+	return up, {}
+}
+
+// A named humanoid's limb by the mapping: the chain with a leg's bones is a
+// leg, with an arm's an arm; a tail, wing or antenna is one by its name; any
+// other chain is hair, a skirt's hem or a prop's bone.
+@(private)
+mapped_limb_role :: proc(rig: Rig, mapping: Bone_Mapping, chain: []int) -> Limb_Role {
+	for b in chain {
+		for r in ([?]Role{.Thigh_L, .Calf_L, .Foot_L, .Thigh_R, .Calf_R, .Foot_R}) {
+			if mapping.bones[r] == b {
+				return .Leg
+			}
+		}
+		for r in ([?]Role{.Clavicle_L, .Upper_Arm_L, .Forearm_L, .Hand_L, .Clavicle_R, .Upper_Arm_R, .Forearm_R, .Hand_R}) {
+			if mapping.bones[r] == b {
+				return .Arm
+			}
+		}
+	}
+	for b in chain {
+		#partial switch rig.names[b].kind {
+		case .Tail:
+			return .Tail
+		case .Wing:
+			return .Wing
+		case .Antenna:
+			return .Antenna
+		}
+	}
+	return .Other
+}
+
+// The back half of a body with legs all along it (a centipede's): the middle
+// chain leaving the hips that carries pairs of side limbs, followed down the
+// middle; nil when the hips have none, as a tail carries none.
+@(private)
+rear_body :: proc(rig: Rig, trunk: []int) -> []int {
+	best: []int
+	for c in rig.children[trunk[0]] {
+		if slice.contains(trunk, c) || rig.names[c].helper || !is_central(rig, c) {
+			continue
+		}
+		path := make([dynamic]int, context.temp_allocator)
+		pairs := 0
+		for at := c; at >= 0; {
+			append(&path, at)
+			next, most := -1, 0
+			left, right := 0, 0
+			for d in rig.children[at] {
+				if rig.names[d].helper {
+					continue
+				}
+				if is_central(rig, d) {
+					if rig.count[d] > most {
+						next, most = d, rig.count[d]
+					}
+					continue
+				}
+				if rig.count[d] < 2 {
+					continue
+				}
+				side := rig.names[d].side
+				if side == .None {
+					side = linalg.dot(rig.position[d] - rig.lateral * rig.center, rig.left) > 0 ? .Left : .Right
+				}
+				if side == .Left {
+					left += 1
+				} else {
+					right += 1
+				}
+			}
+			pairs += min(left, right)
+			at = next
+		}
+		if pairs >= 1 && len(path) > len(best) {
+			best = path[:]
+		}
+	}
+	return best
+}
+
+// Whether a bone on the middle line carries a mirrored pair of chains.
+@(private)
+carries_pair :: proc(rig: Rig, bone: int) -> bool {
+	if !is_central(rig, bone) {
+		return false
+	}
+	pairs := 0
+	for c in rig.children[bone] {
+		if rig.count[c] >= 2 && !rig.names[c].helper && has_mirror(rig, c) {
+			pairs += 1
+		}
+	}
+	return pairs >= 2
 }
 
 // Which way a body mapped by name stands, from its feet up to its hips, snapped
@@ -144,18 +356,32 @@ standing_up :: proc(skeleton: Skeleton, mapping: Bone_Mapping) -> [3]f32 {
 // along its up axis (IK targets on the ground may sit lower) and well below
 // its hips. A rest that lies down or folds (LaFAN1's BVH: every bone along
 // one line, feet above the arms) shows no body; a clip's first frame does.
-// True when the mapping has no feet to tell by.
+// Without feet to tell by, a body below the hips that lies flat, its height
+// a sliver of its length, shows none either (a BVH whose rest lays every
+// limb along one axis).
 rest_stands :: proc(skeleton: Skeleton, mapping: Bone_Mapping) -> bool {
 	hips, left, right := mapping.bones[.Hips], mapping.bones[.Foot_L], mapping.bones[.Foot_R]
-	if hips < 0 || (left < 0 && right < 0) || len(skeleton.bones) == 0 {
+	if hips < 0 || len(skeleton.bones) == 0 {
 		return true
+	}
+	world := make([]Transform, len(skeleton.bones), context.temp_allocator)
+	model.rest_world(skeleton, world)
+	if left < 0 && right < 0 {
+		up := up_vector(skeleton.up_axis)
+		least, most := world[hips].translation, world[hips].translation
+		for w, b in world {
+			if is_ancestor(skeleton, hips, b) {
+				least, most = linalg.min(least, w.translation), linalg.max(most, w.translation)
+			}
+		}
+		extent := most - least
+		along := linalg.dot(extent, up)
+		return along >= 0.25 * linalg.length(extent - up * along)
 	}
 	up := standing_up(skeleton, mapping)
 	if up == {} {
 		up = up_vector(skeleton.up_axis)
 	}
-	world := make([]Transform, len(skeleton.bones), context.temp_allocator)
-	model.rest_world(skeleton, world)
 	low, high := max(f32), min(f32)
 	for w in world {
 		h := linalg.dot(w.translation, up)
@@ -232,52 +458,91 @@ is_upright :: proc(rig: Rig, body: []int) -> bool {
 }
 
 @(private)
-limb_role :: proc(rig: Rig, from, at, trunk_length: int, chain: []int, upright: bool) -> Limb_Role {
+limb_role :: proc(rig: Rig, from, at, head_at, trunk_length, body_length: int, chain: []int, upright: bool) -> Limb_Role {
 	tip := chain[len(chain) - 1]
 	low := rig.lowest[chain[0]] - rig.ground
+	off_head := at > 0 && at == head_at
 	for b in chain {
 		#partial switch rig.names[b].kind {
 		case .Tail:
 			// No tail hangs from the head: a ponytail does.
-			return at > 0 && at == trunk_length - 1 ? .Other : .Tail
+			return off_head ? .Other : .Tail
 		case .Wing:
 			return .Wing
 		case .Antenna:
 			return .Antenna
-		case .Jaw, .Ear, .Head:
-			// A part of the head, or the head itself off a trunk that missed it.
+		case .Jaw, .Ear, .Head, .Hair:
+			// A part of the head, the head itself off a trunk that missed it,
+			// or hair.
 			return .Other
 		}
 	}
-	// Middle chains may lean a little out of line by their far end (a tail).
-	central := is_central(rig, chain[0]) && abs(across(rig, tip)) < 0.12 * rig.height
+	// Wing bones past the hand, a wyvern's.
+	if kind_below(rig, tip, .Wing) {
+		return .Wing
+	}
+	// Middle chains may lean a little out of line by their far end (a tail);
+	// none is named for a side.
+	central := is_central(rig, chain[0]) && abs(across(rig, tip)) < 0.12 * rig.height && rig.names[chain[0]].side == .None
 	// On a standing body, what leaves the trunk above the hips is an arm
 	// however low it hangs, or down the middle hair or a cape, never a leg.
 	if upright && at > 0 && !central && rig.names[chain[0]].kind != .Thigh {
 		return .Arm
 	}
+	// Nothing off the mapped head is a leg, however low it hangs (an
+	// elephant's trunk).
+	if off_head {
+		return .Other
+	}
 	// Behind the hips and not running forward again: a tail, on a body that
 	// does not stand even where it hangs to the ground (a giraffe's).
 	behind := at == 0 && linalg.dot(rig.position[tip] - rig.position[from], rig.forward) < 0 && linalg.dot(rig.position[tip] - rig.position[chain[0]], rig.forward) < 0.1 * rig.height
-	if low < GROUND_TOUCH * rig.height && !(central && (upright ? at > 0 : behind)) {
+	// A leg reaches down from where it starts (a crab's claw resting on the
+	// ground rises from it), and not far along the ground: a chain many times
+	// longer than the body is tall is a rod's.
+	descends := low < height_of(rig, chain[0]) - 0.02 * rig.height && chain_length(rig, chain) < 3 * rig.height
+	if descends && low < GROUND_TOUCH * rig.height && !(central && (upright ? at > 0 : behind)) {
+		return .Leg
+	}
+	// On a body that does not stand, a side limb hanging from the trunk most
+	// of the way to the ground is a leg whose foot is left to an IK target (a
+	// wolf's forelegs).
+	if !upright && !central && descends && low < 0.5 * height_of(rig, from) && height_of(rig, tip) < height_of(rig, chain[0]) {
 		return .Leg
 	}
 	if central {
 		return behind ? .Tail : .Other
 	}
-	// Off the upper trunk, below the head, reaching away: an arm.
-	if at > 0 && at < trunk_length - 1 && rig.count[chain[0]] >= 3 {
+	// A body of one bone has no arms or tail.
+	if body_length < 2 {
+		return .Other
+	}
+	// Off the trunk above the hips, below its end (the head, unless the trunk
+	// is too short to reach one), reaching away: an arm.
+	if at > 0 && (at < trunk_length - 1 || trunk_length < 3) && rig.count[chain[0]] >= 3 {
 		return .Arm
 	}
-	if at == trunk_length - 1 {
+	if at > 0 && at == trunk_length - 1 {
 		return .Other
 	}
 	// Off the hips, hanging back near the middle: a tail that leans aside,
-	// unless its mirror twin hangs beside it (the two halves of a skirt).
-	if at == 0 && linalg.dot(rig.position[tip] - rig.position[from], rig.forward) < 0 && abs(across(rig, tip)) < 0.2 * rig.height && !has_mirror(rig, chain[0]) {
+	// unless its mirror twin hangs beside it (the two halves of a skirt) or
+	// its name gives it a side.
+	if at == 0 && linalg.dot(rig.position[tip] - rig.position[from], rig.forward) < 0 && abs(across(rig, tip)) < 0.2 * rig.height && !has_mirror(rig, chain[0]) && rig.names[chain[0]].side == .None {
 		return .Tail
 	}
 	return .Arm
+}
+
+// Whether a bone below this one (itself excluded) is named for a kind.
+@(private)
+kind_below :: proc(rig: Rig, bone: int, kind: Role_Kind) -> bool {
+	for c in rig.children[bone] {
+		if rig.names[c].kind == kind || kind_below(rig, c, kind) {
+			return true
+		}
+	}
+	return false
 }
 
 // Wings on a body that does not stand: of a single pair of legs, when the
@@ -321,13 +586,9 @@ find_wings :: proc(rig: Rig, limbs: []Limb, upright: bool) {
 	}
 	for i in legs {
 		limbs[i].role = .Wing
-		limbs[i].contact_bone = -1
-		limbs[i].contact = {}
 	}
 	for i in short {
 		limbs[i].role = .Leg
-		limbs[i].contact_bone = lowest_bone(rig, limbs[i].chain.bones)
-		limbs[i].contact = DEFAULT_CONTACT
 	}
 }
 
@@ -377,8 +638,84 @@ find_folded_legs :: proc(rig: Rig, limbs: []Limb, upright: bool) {
 	}
 	for i in others {
 		limbs[i].role = .Leg
-		limbs[i].contact_bone = lowest_bone(rig, limbs[i].chain.bones)
-		limbs[i].contact = DEFAULT_CONTACT
+	}
+}
+
+// Legs held up: on a body that does not stand with two pairs of legs or more,
+// a side limb named for a leg's parts is a leg, and one named for an arm's
+// that hangs below where it leaves the trunk (a centipede rearing, its front
+// legs off the ground, named as a biped's arms). A crab's claws rise from
+// its body.
+@(private)
+find_raised_legs :: proc(rig: Rig, limbs: []Limb, upright: bool) {
+	if upright {
+		return
+	}
+	legs := 0
+	for limb in limbs {
+		legs += int(limb.role == .Leg)
+	}
+	if legs < 4 {
+		return
+	}
+	for &limb in limbs {
+		bones := limb.chain.bones
+		if (limb.role != .Arm && limb.role != .Other) || (is_central(rig, bones[0]) && rig.names[bones[0]].side == .None) || chain_length(rig, bones) < 0.05 * rig.height {
+			continue
+		}
+		from := rig.skeleton.bones[bones[0]].parent
+		hangs := from >= 0 && rig.lowest[bones[0]] < linalg.dot(rig.position[from], rig.up)
+		for b in bones {
+			#partial switch rig.names[b].kind {
+			case .Thigh, .Calf, .Foot, .Toe:
+				limb.role = .Leg
+			case .Clavicle, .Upper_Arm, .Forearm, .Hand:
+				if hangs {
+					limb.role = .Leg
+				}
+			}
+		}
+	}
+}
+
+// Wings: on a body with two legs that does not stand (a bird, a pterosaur),
+// its pair of arms, unless they hang most of the way to the ground; on one
+// that stands (a bat), arms longer than its legs reach down, held up, the
+// hands above the shoulders (a rest in a T or A pose holds them level or low).
+@(private)
+find_flight_wings :: proc(rig: Rig, limbs: []Limb, standing: bool) {
+	legs := make([dynamic]int, context.temp_allocator)
+	arms := make([dynamic]int, context.temp_allocator)
+	for limb, i in limbs {
+		#partial switch limb.role {
+		case .Leg:
+			append(&legs, i)
+		case .Arm:
+			append(&arms, i)
+		}
+	}
+	if len(legs) != 2 || len(arms) != 2 {
+		return
+	}
+	for i in arms {
+		bones := limbs[i].chain.bones
+		if standing {
+			raised := len(bones) >= 2 && height_of(rig, bones[len(bones) - 1]) > height_of(rig, bones[1]) + 0.04 * rig.height
+			if !raised {
+				return
+			}
+			for l in legs {
+				leg := limbs[l].chain.bones[0]
+				if chain_length(rig, bones) <= 1.1 * (height_of(rig, leg) - (rig.lowest[leg] - rig.ground)) {
+					return
+				}
+			}
+		} else if from := rig.skeleton.bones[bones[0]].parent; from >= 0 && rig.lowest[bones[0]] - rig.ground < 0.5 * height_of(rig, from) {
+			return
+		}
+	}
+	for i in arms {
+		limbs[i].role = .Wing
 	}
 }
 
@@ -510,25 +847,23 @@ forward_of :: proc(rig: Rig, limb: Limb) -> f32 {
 }
 
 @(private)
-rig_kind :: proc(rig: Rig, profile: Body_Profile, mapping: Bone_Mapping) -> Rig_Kind {
-	legs, arms := 0, 0
-	for limb in profile.limbs {
+rig_kind :: proc(limbs: []Limb, upright, standing, known: bool) -> Rig_Kind {
+	if known {
+		return .Humanoid
+	}
+	legs, arms, wings := 0, 0, 0
+	for limb in limbs {
 		#partial switch limb.role {
 		case .Leg:
 			legs += 1
 		case .Arm:
 			arms += 1
+		case .Wing:
+			wings += 1
 		}
 	}
-	upright := is_upright(rig, profile.trunk[0].bones)
-	// A body with both arms mapped stands when its trunk rises from the hips
-	// to the head, though its body segment lean (a mech's chest set back from
-	// its hips); a bird's neck rises too, but its wings are no arms.
-	last := profile.trunk[len(profile.trunk) - 1].bones
-	armed := mapping.bones[.Upper_Arm_L] >= 0 && mapping.bones[.Upper_Arm_R] >= 0
-	standing := upright || (armed && is_upright(rig, {profile.trunk[0].bones[0], last[len(last) - 1]}))
 	switch {
-	case standing && legs <= 2 && legs + arms >= 1:
+	case standing && legs <= 2 && (arms >= 1 || (legs >= 1 && wings == 0)):
 		return .Humanoid
 	case legs == 4 && !upright:
 		return .Quadruped

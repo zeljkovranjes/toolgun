@@ -461,6 +461,40 @@ humanoid_fixtures_settle_every_core_role :: proc(t: ^testing.T) {
 	}
 }
 
+// Picking a preset by name (--preset) settles the mapping as detection does:
+// CMU's LowerBack, which HumanIK's names leave out, still takes a spine role,
+// and the roles the rig has no bone for are still surely absent.
+@(test)
+a_named_preset_settles_as_detection_does :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+
+	s := adapters.os_services()
+	presets := usecases.retarget_presets(s)
+	for file in ([]string{"vm/datasets/cmu/02_01.bvh", "assimp/Boxing_Toes.bvh", "mmd/animasa/miku.pmx"}) {
+		path := fmt.aprintf("/tmp/toolgun-fixtures/%s", file)
+		if !os.exists(path) {
+			continue
+		}
+		source, error := usecases.retarget_open(s, path, images = false)
+		if !testing.expectf(t, error == "", "%s: %s", file, error) {
+			continue
+		}
+		detected, name := usecases.retarget_detect(s, source.skeleton, presets)
+		for p in presets {
+			if p.name != name {
+				continue
+			}
+			applied := usecases.retarget_apply_preset(source.skeleton, p)
+			for role in domain.Role {
+				testing.expectf(t, applied.bones[role] == detected.bones[role] && applied.confidence[role] == detected.confidence[role], "%s with %s: %v is %d at %.2f, detected %d at %.2f", file, name, role, applied.bones[role], applied.confidence[role], detected.bones[role], detected.confidence[role])
+			}
+		}
+	}
+}
+
 // Unity-Chan's HumanIK rig takes the HumanIK preset for all 22 core roles, and
 // its hair tails cost nothing when its motion goes to a body without them.
 @(test)

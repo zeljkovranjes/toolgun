@@ -23,6 +23,9 @@ Rig :: struct {
 	// Each subtree's mean position: across the body near zero for the trunk,
 	// far out for a limb even where it starts near the middle (a clavicle).
 	subtree_center: [][3]f32,
+	// The least and the most each subtree reaches across the body: a chest
+	// with arms of unlike lengths reaches to both sides.
+	subtree_span: [][2]f32,
 	up:       [3]f32,
 	// Unit vector across the body; left decides its sign once it is known.
 	lateral:  [3]f32,
@@ -78,6 +81,8 @@ Role_Kind :: enum u8 {
 	Antenna,
 	Ear,
 	Jaw,
+	// Hair, a mane, a skirt or a cape: no body part, though it hangs like one.
+	Hair,
 }
 
 up_vector :: proc(axis: Up_Axis) -> [3]f32 {
@@ -91,9 +96,10 @@ up_vector :: proc(axis: Up_Axis) -> [3]f32 {
 	return {0, 1, 0}
 }
 
-// Reads a skeleton's shape. up overrides the file's axis when not zero.
+// Reads a skeleton's shape. up overrides the file's axis when not zero, and
+// left the body's left, read otherwise from its pairs of limbs.
 // Allocates in allocator; the result lives as long as it and the skeleton do.
-analyze :: proc(skeleton: Skeleton, allocator := context.allocator, up: [3]f32 = {}) -> (rig: Rig) {
+analyze :: proc(skeleton: Skeleton, allocator := context.allocator, up: [3]f32 = {}, left: [3]f32 = {}) -> (rig: Rig) {
 	context.allocator = allocator
 	n := len(skeleton.bones)
 	rig.skeleton = skeleton
@@ -156,7 +162,24 @@ analyze :: proc(skeleton: Skeleton, allocator := context.allocator, up: [3]f32 =
 	for b, i in skeleton.bones {
 		rig.names[i] = read_name(b.name)
 	}
-	find_frame(&rig)
+	// A Rigify rig deforms with its DEF- bones: the original (ORG-), mechanism
+	// (MCH-) and control bones beside them only drive them, unless deform
+	// bones hang below them.
+	deform := make([]bool, n, context.temp_allocator)
+	for b, i in skeleton.bones {
+		deform[i] = strings.has_prefix(b.name, "DEF-")
+	}
+	if slice.contains(deform, true) {
+		for i := n - 1; i >= 0; i -= 1 {
+			if p := skeleton.bones[i].parent; p >= 0 && deform[i] {
+				deform[p] = true
+			}
+		}
+		for i in 0 ..< n {
+			rig.names[i].helper ||= !deform[i]
+		}
+	}
+	find_frame(&rig, left)
 	rig.subtree_center = make([][3]f32, n)
 	copy(rig.subtree_center, rig.position)
 	for i := n - 1; i >= 0; i -= 1 {
@@ -166,6 +189,16 @@ analyze :: proc(skeleton: Skeleton, allocator := context.allocator, up: [3]f32 =
 	}
 	for i in 0 ..< n {
 		rig.subtree_center[i] /= f32(rig.count[i])
+	}
+	rig.subtree_span = make([][2]f32, n)
+	for i in 0 ..< n {
+		a := across(rig, i)
+		rig.subtree_span[i] = {a, a}
+	}
+	for i := n - 1; i >= 0; i -= 1 {
+		if p := skeleton.bones[i].parent; p >= 0 {
+			rig.subtree_span[p] = {min(rig.subtree_span[p][0], rig.subtree_span[i][0]), max(rig.subtree_span[p][1], rig.subtree_span[i][1])}
+		}
 	}
 	return
 }
@@ -179,15 +212,20 @@ across :: proc(rig: Rig, bone: int) -> f32 {
 	return linalg.dot(rig.position[bone], rig.lateral) - rig.center
 }
 
-// Whether a bone and what hangs from it sit on the body's middle line. A bone
-// with a mirror twin among its siblings is off it however near it starts
-// (slim legs a few centimetres either side of the middle).
+// Whether a bone and what hangs from it sit on the body's middle line: what
+// hangs from it reaches to both sides, or lies about the middle. A bone with
+// a mirror twin among its siblings is off it however near it starts (slim
+// legs a few centimetres either side of the middle).
 is_central :: proc(rig: Rig, bone: int) -> bool {
 	limit := 0.06 * rig.height
 	if abs(across(rig, bone)) >= limit || has_mirror(rig, bone) {
 		return false
 	}
-	return rig.subtree_center == nil || abs(linalg.dot(rig.subtree_center[bone], rig.lateral) - rig.center) < limit
+	if rig.subtree_center == nil {
+		return true
+	}
+	span := rig.subtree_span[bone]
+	return (span[0] < -limit && span[1] > limit) || abs(linalg.dot(rig.subtree_center[bone], rig.lateral) - rig.center) < limit
 }
 
 // Whether a sibling with as many bones below it stands where the bone's
@@ -224,23 +262,31 @@ side_of :: proc(rig: Rig, bone: int) -> Side {
 // The rig's left, forward and middle line: across the body is the direction
 // between the largest mirrored pair of limbs; which way is left comes from
 // names, else from the toes pointing forward, else from the file's convention.
+// A known left (from a mapping's sides) settles both.
 @(private)
-find_frame :: proc(rig: ^Rig) {
-	// Every pair of sibling chains of equal size is a candidate mirror pair. The
-	// axis across the body is the one most of them (by bones, and pairs named
-	// left and right ten times over) line up with; IK targets or one odd pair
-	// cannot outvote the legs and arms.
+find_frame :: proc(rig: ^Rig, known_left: [3]f32 = {}) {
+	// Every pair of sibling chains of equal size that reach about as far is a
+	// candidate mirror pair (a wing beside a leg is none). The axis across the
+	// body is the one most of them (by bones, and pairs named left and right
+	// ten times over) line up with; IK targets or one odd pair cannot outvote
+	// the legs and arms.
 	Pair :: struct {
 		d:      [3]f32,
 		mid:    [3]f32,
 		weight: f32,
+	}
+	reach := make([]f32, len(rig.position), context.temp_allocator)
+	for i in 0 ..< len(rig.position) {
+		for p := rig.skeleton.bones[i].parent; p >= 0; p = rig.skeleton.bones[p].parent {
+			reach[p] = max(reach[p], linalg.length(rig.position[i] - rig.position[p]))
+		}
 	}
 	pairs := make([dynamic]Pair, context.temp_allocator)
 	for list in rig.children {
 		for a in 0 ..< len(list) {
 			for b in a + 1 ..< len(list) {
 				ca, cb := list[a], list[b]
-				if rig.count[ca] != rig.count[cb] {
+				if rig.count[ca] != rig.count[cb] || max(reach[ca], reach[cb]) > 2 * min(reach[ca], reach[cb]) + 0.01 * rig.height {
 					continue
 				}
 				d := rig.position[ca] - rig.position[cb]
@@ -255,32 +301,37 @@ find_frame :: proc(rig: ^Rig) {
 			}
 		}
 	}
-	best_score: f32
+	known := known_left - rig.up * linalg.dot(known_left, rig.up)
 	best: [3]f32
-	for candidate in pairs {
-		score: f32
-		for p in pairs {
-			if abs(linalg.dot(p.d, candidate.d)) > 0.9 {
-				score += p.weight
+	if linalg.length(known) > 1e-6 {
+		best = linalg.normalize(known)
+	} else {
+		best_score: f32
+		for candidate in pairs {
+			score: f32
+			for p in pairs {
+				if abs(linalg.dot(p.d, candidate.d)) > 0.9 {
+					score += p.weight
+				}
+			}
+			if score > best_score {
+				best_score, best = score, candidate.d
 			}
 		}
-		if score > best_score {
-			best_score, best = score, candidate.d
+		if best_score == 0 {
+			// No pair: the file's own sideways axis.
+			best = rig.skeleton.up_axis == .Y ? {1, 0, 0} : {0, 1, 0}
 		}
-	}
-	if best_score == 0 {
-		// No pair: the file's own sideways axis.
-		best = rig.skeleton.up_axis == .Y ? {1, 0, 0} : {0, 1, 0}
-	}
-	// The agreeing pairs' mean direction: one pair alone may lean a little.
-	sum: [3]f32
-	for p in pairs {
-		if c := linalg.dot(p.d, best); abs(c) > 0.9 {
-			sum += p.d * (c > 0 ? p.weight : -p.weight)
+		// The agreeing pairs' mean direction: one pair alone may lean a little.
+		sum: [3]f32
+		for p in pairs {
+			if c := linalg.dot(p.d, best); abs(c) > 0.9 {
+				sum += p.d * (c > 0 ? p.weight : -p.weight)
+			}
 		}
-	}
-	if linalg.length(sum) > 0 {
-		best = sum
+		if linalg.length(sum) > 0 {
+			best = sum
+		}
 	}
 	rig.lateral = linalg.normalize(best)
 	// The middle: where the agreeing pairs' midpoints lie across the body.
@@ -293,11 +344,12 @@ find_frame :: proc(rig: ^Rig) {
 	}
 	rig.center = mid_weight > 0 ? mid_sum / mid_weight : (len(rig.position) > 0 ? linalg.dot(rig.position[0], rig.lateral) : 0)
 
-	// Which way along it is left: names first.
-	votes: f32
+	// Which way along it is left: the known side, else names first.
+	is_known := linalg.length(known) > 1e-6
+	votes: f32 = is_known ? 1 : 0
 	for name, i in rig.names {
 		a := across(rig^, i)
-		if abs(a) < 0.04 * rig.height {
+		if is_known || abs(a) < 0.04 * rig.height {
 			continue
 		}
 		switch name.side {
@@ -455,6 +507,8 @@ read_name :: proc(full: string) -> (name: Name) {
 		}
 	}
 	name.words = strings.clone(string(buffer[:used]))
+	// MMD writes IK in full-width letters (左足ＩＫ).
+	name.helper ||= strings.contains(text, "ＩＫ")
 	// MMD names a side with a leading 左 (left) or 右 (right).
 	if name.side == .None {
 		switch {
@@ -531,9 +585,9 @@ kind_of_words :: proc(w: string, side: Side, number: int) -> Role_Kind {
 			return .Pinky
 		}
 		return .None
-	case has(w, "hair"):
+	case has(w, "hair") || has(w, "mane") || has(w, "braid") || has(w, "ponytail") || has(w, "skirt") || has(w, "cape"):
 		// Hair tails, sides and fringes are no body part.
-		return .None
+		return .Hair
 	case has(w, "tail"):
 		return .Tail
 	case has(w, "wing"):
@@ -846,8 +900,25 @@ detect_mapping :: proc(skeleton: Skeleton, presets: []Preset) -> (mapping: Bone_
 		settle_mapping(&auto, rig)
 		return auto, ""
 	}
-	// Fill what the preset does not name from the structure, unless that bone
-	// already plays another role.
+	complete_mapping(&mapping, auto, rig)
+	return mapping, preset
+}
+
+// The mapping one preset gives a skeleton, completed by its structure and
+// settled as a detected preset's is (the spine spread over unused bones,
+// roles the rig has no bone for marked absent).
+apply_preset :: proc(skeleton: Skeleton, preset: Preset) -> Bone_Mapping {
+	context.allocator = context.temp_allocator
+	rig := analyze(skeleton)
+	mapping := preset_mapping(preset, skeleton)
+	complete_mapping(&mapping, structural_mapping(rig), rig)
+	return mapping
+}
+
+// Fills what a preset does not name from the structure, unless that bone
+// already plays another role, then settles the trunk and the limbs' ends.
+@(private)
+complete_mapping :: proc(mapping: ^Bone_Mapping, auto: Bone_Mapping, rig: Rig) {
 	for role in Role {
 		if mapping.bones[role] >= 0 || auto.bones[role] < 0 {
 			continue
@@ -861,8 +932,7 @@ detect_mapping :: proc(skeleton: Skeleton, presets: []Preset) -> (mapping: Bone_
 			mapping.confidence[role] = auto.confidence[role]
 		}
 	}
-	settle_mapping(&mapping, rig)
-	return mapping, preset
+	settle_mapping(mapping, rig)
 }
 
 // Whether a bone's name, or its part after a namespace, starts with one of the
@@ -1219,7 +1289,9 @@ role_kind :: proc(role: Role) -> Role_Kind {
 }
 
 // The root-most bone with two mirrored children whose subtrees reach the
-// ground, moved up to the bone that also carries the spine.
+// ground, moved up the middle to a pair of hind legs whose feet stop a little
+// higher (a deer's, folded at the hock), then to the bone that also carries
+// the spine.
 find_hips :: proc(rig: Rig) -> int {
 	best, best_depth := -1, max(int)
 	for list, b in rig.children {
@@ -1248,6 +1320,17 @@ find_hips :: proc(rig: Rig) -> int {
 			}
 		}
 		return -1
+	}
+	for p := rig.skeleton.bones[best].parent; p >= 0 && is_central(rig, p); p = rig.skeleton.bones[p].parent {
+		legs := 0
+		for c in rig.children[p] {
+			if !is_central(rig, c) && !rig.names[c].helper && rig.lowest[c] - rig.ground < GROUND_TOUCH * rig.height && rig.count[c] >= 3 && has_mirror(rig, c) {
+				legs += 1
+			}
+		}
+		if legs >= 2 {
+			best = p
+		}
 	}
 	// Hips whose spine leaves from the bone above (a pelvis under the hips).
 	for {
@@ -1303,21 +1386,22 @@ trunk_path :: proc(rig: Rig, hips: int, allocator := context.temp_allocator) -> 
 }
 
 // Follows a limb from its first bone along the child with most bones below it
-// (ties to the one farthest away), passing twist and helper bones.
+// (ties to the one farthest away), passing twist and helper bones where no
+// other child goes on.
 limb_chain :: proc(rig: Rig, first: int, allocator := context.temp_allocator) -> []int {
 	chain := make([dynamic]int, allocator)
 	at := first
 	for {
 		append(&chain, at)
-		next, best := -1, 0
+		next, best, helper := -1, 0, true
 		best_length: f32
 		for c in rig.children[at] {
-			if rig.names[c].helper && len(rig.children[c]) == 0 {
+			if rig.names[c].helper && (len(rig.children[c]) == 0 || !helper) {
 				continue
 			}
 			length := linalg.length(rig.position[c] - rig.position[at])
-			if rig.count[c] > best || (rig.count[c] == best && length > best_length) {
-				next, best, best_length = c, rig.count[c], length
+			if (helper && !rig.names[c].helper) || rig.count[c] > best || (rig.count[c] == best && length > best_length) {
+				next, best, best_length, helper = c, rig.count[c], length, rig.names[c].helper
 			}
 		}
 		if next < 0 {
@@ -1495,6 +1579,90 @@ fingers_of :: proc(rig: Rig, bone: int) -> int {
 		}
 	}
 	return n
+}
+
+// A humanoid by its tree alone, for a rig whose pose and names show none (an
+// auto-rig of a dancer: one knee raised, one arm overhead, bones numbered):
+// the chest is the bone with two chains ending in hands of three fingers or
+// more and another child, the neck; the hips are the bone below it with two
+// more chains, the legs, whatever they reach; the head ends the neck's chain.
+// Sides go by where the limbs lie. ok is false for any other tree.
+topology_mapping :: proc(rig: Rig) -> (mapping: Bone_Mapping, ok: bool) {
+	mapping = mapping_empty()
+	for children, chest in rig.children {
+		arms, hands: [2]int
+		found, neck := 0, -1
+		for c in children {
+			if rig.names[c].helper {
+				continue
+			}
+			hand := -1
+			for b in limb_chain(rig, c) {
+				if fingers_of(rig, b) >= 3 {
+					hand = b
+					break
+				}
+			}
+			switch {
+			case hand >= 0 && found < 2:
+				arms[found], hands[found] = c, hand
+				found += 1
+			case neck < 0 || rig.count[c] > rig.count[neck]:
+				neck = c
+			}
+		}
+		if found != 2 || neck < 0 {
+			continue
+		}
+		// Down from the chest through bones that carry nothing else.
+		above := chest
+		for hips := rig.skeleton.bones[chest].parent; hips >= 0; hips = rig.skeleton.bones[hips].parent {
+			legs := make([dynamic]int, context.temp_allocator)
+			for c in rig.children[hips] {
+				if c != above && !rig.names[c].helper {
+					append(&legs, c)
+				}
+			}
+			if len(legs) == 0 {
+				above = hips
+				continue
+			}
+			if len(legs) != 2 {
+				break
+			}
+			set_sure :: proc(mapping: ^Bone_Mapping, role: Role, bone: int) {
+				mapping.bones[role] = bone
+				mapping.confidence[role] = 1
+			}
+			set_sure(&mapping, .Hips, hips)
+			head := limb_chain(rig, neck)
+			set_sure(&mapping, .Head, head[len(head) - 1])
+			// The left of each pair: the one further along the rig's left.
+			l := linalg.dot(rig.position[hands[0]] - rig.position[hands[1]], rig.left) > 0 ? 0 : 1
+			for side in 0 ..< 2 {
+				hand := hands[side == 0 ? l : 1 - l]
+				roles := side == 0 ? [4]Role{.Clavicle_L, .Upper_Arm_L, .Forearm_L, .Hand_L} : [4]Role{.Clavicle_R, .Upper_Arm_R, .Forearm_R, .Hand_R}
+				forearm := rig.skeleton.bones[hand].parent
+				upper := rig.skeleton.bones[forearm].parent
+				set_sure(&mapping, roles[3], hand)
+				set_sure(&mapping, roles[2], forearm)
+				set_sure(&mapping, roles[1], upper)
+				if root := arms[side == 0 ? l : 1 - l]; root != upper && root != forearm && root != hand {
+					set_sure(&mapping, roles[0], root)
+				}
+			}
+			l = linalg.dot(rig.position[legs[0]] - rig.position[legs[1]], rig.left) > 0 ? 0 : 1
+			for side in 0 ..< 2 {
+				chain := limb_chain(rig, legs[side == 0 ? l : 1 - l])
+				roles := side == 0 ? [3]Role{.Thigh_L, .Calf_L, .Foot_L} : [3]Role{.Thigh_R, .Calf_R, .Foot_R}
+				for b, k in chain[:min(len(chain), 3)] {
+					set_sure(&mapping, roles[k], b)
+				}
+			}
+			return mapping, true
+		}
+	}
+	return mapping_empty(), false
 }
 
 // A chain without bones that only offset the next (shorter than 1% of the
