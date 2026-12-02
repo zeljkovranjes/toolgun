@@ -24,7 +24,7 @@ a_report_names_what_is_out_of_date :: proc(t: ^testing.T) {
 	}
 	problems := domain.report_problems(report)
 	testing.expect_value(t, len(problems), 3)
-	testing.expect_value(t, problems[0], "Steam has build 2 ready to install over 1")
-	testing.expect_value(t, problems[1], "1 release(s) behind: 26.12.01 is out, 26.11.24a is installed")
-	testing.expect_value(t, problems[2], "the checkout is 3 commit(s) behind Facepunch/sbox-public master")
+	testing.expect_value(t, problems[0].message, "Steam has build 2 ready to install over 1")
+	testing.expect_value(t, problems[1].message, "1 release(s) behind: 26.12.01 is out, 26.11.24a is installed")
+	testing.expect_value(t, problems[2].message, "the checkout is 3 commit(s) behind Facepunch/sbox-public master")
 }
