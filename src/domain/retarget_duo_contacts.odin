@@ -3,6 +3,8 @@ package domain
 import "core:math"
 import "core:math/linalg"
 
+import "../formats/model"
+
 // Part B of two-character retargeting: contacts between the two characters,
 // found on the source the way foot contacts are: a pair of body parts (one on
 // each) touches while their surfaces are close and they move together. Each
@@ -87,11 +89,13 @@ Duo_Contact :: struct {
 	closest_frame: int,
 }
 
-// A character's parts on its skeleton: each part's bones (from, to; the
-// capsule runs between them, past to by along when to is -1) and its height.
+// A character's parts on its skeleton: each part's bones (the capsule runs
+// from one to the other; a hand's and the head's past their joint, along tip
+// in the bone's own frame) and its height.
 Duo_Body :: struct {
 	from:   [Duo_Part]int,
 	to:     [Duo_Part]int,
+	tip:    [Duo_Part][3]f32,
 	// A part without its bones (a rig with no arms) is never in contact.
 	has:    [Duo_Part]bool,
 	height: f32,
@@ -106,7 +110,7 @@ Capsule :: struct {
 }
 
 // A character's parts from its mapping and profile.
-duo_body :: proc(mapping: Bone_Mapping, profile: Body_Profile, sizes: Part_Sizes) -> (body: Duo_Body) {
+duo_body :: proc(skeleton: Skeleton, mapping: Bone_Mapping, profile: Body_Profile, sizes: Part_Sizes) -> (body: Duo_Body) {
 	m := mapping.bones
 	body.height = profile.height
 	body.up = linalg.normalize0(profile.up)
@@ -124,9 +128,24 @@ duo_body :: proc(mapping: Bone_Mapping, profile: Body_Profile, sizes: Part_Sizes
 	set(&body, .Head, m[.Head], -1)
 	top := m[.Neck] >= 0 ? m[.Neck] : m[.Spine_3] >= 0 ? m[.Spine_3] : m[.Spine_2]
 	set(&body, .Torso, duo_hips(mapping, profile), top)
-	// A hand points along its forearm, a head along its neck.
-	body.to[.Hand_L], body.to[.Hand_R] = m[.Forearm_L], m[.Forearm_R]
-	body.to[.Head] = m[.Neck] >= 0 ? m[.Neck] : top
+	// A hand points on from its forearm, a head from its neck, as at rest,
+	// turning with the bone.
+	rest := make([]Transform, len(skeleton.bones), context.temp_allocator)
+	model.rest_world(skeleton, rest)
+	from_bones := [?]int{m[.Forearm_L], m[.Forearm_R], m[.Neck] >= 0 ? m[.Neck] : top}
+	for part, i in ([?]Duo_Part{.Hand_L, .Hand_R, .Head}) {
+		at := body.from[part]
+		if at < 0 {
+			continue
+		}
+		direction := body.up
+		if b := from_bones[i]; b >= 0 {
+			if d := linalg.normalize0(rest[at].translation - rest[b].translation); d != {} {
+				direction = d
+			}
+		}
+		body.tip[part] = model.rotate(conj(rest[at].rotation), direction)
+	}
 	return
 }
 
@@ -144,8 +163,7 @@ duo_capsules :: proc(body: Duo_Body, world: []Transform, out: ^[Duo_Part]Capsule
 		case .Hand_L, .Hand_R, .Head:
 			// Past the joint, away from the bone before it.
 			length := part == .Head ? body.sizes.head_length : body.sizes.hand_length
-			direction := body.to[part] >= 0 ? linalg.normalize0(a - world[body.to[part]].translation) : body.up
-			c.b = a + direction * length * h
+			c.b = a + model.rotate(world[body.from[part]].rotation, body.tip[part]) * length * h
 		case .Forearm_L, .Forearm_R, .Shoulder_L, .Shoulder_R, .Torso:
 			c.b = world[body.to[part]].translation
 		}
@@ -216,7 +234,7 @@ detect_duo_contacts :: proc(job: ^Duo_Job, options: Duo_Contact_Options, allocat
 	bodies: [Duo_Side]Duo_Body
 	for side in Duo_Side {
 		j := &job.slots[side].job
-		bodies[side] = duo_body(j.source_mapping, j.source_profile, options.sizes)
+		bodies[side] = duo_body(j.source, j.source_mapping, j.source_profile, options.sizes)
 	}
 	capsules := duo_source_capsules(job, bodies, frames, context.temp_allocator)
 	h := (bodies[.A].height + bodies[.B].height) / 2

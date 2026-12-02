@@ -37,6 +37,12 @@ duo_text :: proc(request: usecases.Duo_Request, result: usecases.Duo_Result, all
 	w := result.report.world
 	fmt.sbprintfln(&b, "world    shared scale %.3f; root scales A %.3f, B %.3f; hips moved A %.2f, B %.2f units", w.scale, w.root_scales[.A], w.root_scales[.B], w.moved[.A], w.moved[.B])
 	fmt.sbprint(&b, duo_contacts_text(result.report.contacts, result.fps))
+	pr := result.report.point
+	if pr.contacts > 0 {
+		fmt.sbprintfln(&b, "point    %d frames solved; contact miss %.3f -> %.3f units (worst %.3f); spine/knees on %d frames (lean %d, crouch %d), hips shifted on %d", pr.goals, pr.miss_before, pr.miss_after, pr.worst_after, max(pr.leaned, pr.crouched), pr.leaned, pr.crouched, pr.shifted)
+	}
+	cb, ca := result.report.check_before, result.report.check
+	fmt.sbprintfln(&b, "between  hands inside the other character on %d -> %d of %d frames (deepest %.3f units)", cb.penetrating, ca.penetrating, ca.frames, ca.worst_depth)
 	for side in domain.Duo_Side {
 		report := result.report.slots[side]
 		name := DUO_SIDE_NAMES[side]

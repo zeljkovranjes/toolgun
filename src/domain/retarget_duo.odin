@@ -57,11 +57,15 @@ DEFAULT_WORLD :: World_Options {
 Duo_Options :: struct {
 	world:    World_Options,
 	contacts: Duo_Contact_Options,
+	point:    Point_Options,
+	check:    Duo_Check_Options,
 }
 
 DEFAULT_DUO :: Duo_Options {
 	world    = DEFAULT_WORLD,
 	contacts = DEFAULT_DUO_CONTACTS,
+	point    = DEFAULT_POINT,
+	check    = DEFAULT_DUO_CHECK,
 }
 
 Duo_Job :: struct {
@@ -83,11 +87,17 @@ Duo_Report :: struct {
 	world:    World_Report,
 	// The contacts between the two characters on the source.
 	contacts: []Duo_Contact,
+	point:    Point_Report,
+	// No hand inside the other character, before and after separating them.
+	check_before: Duo_Check,
+	check:    Duo_Check,
 }
 
 // Retargets both slots: each up to foot pinning, both placed in one world,
-// then each slot's steps 3-5 and the final check. The clips' arrays come from
-// allocator, scratch from the temp allocator.
+// the contacts between them found and met, each slot's steps 3-5 with the
+// contacts held after them, hands pushed out of the other character, and the
+// final checks. The clips' arrays come from allocator, scratch from the temp
+// allocator.
 duo_run :: proc(job: ^Duo_Job, allocator := context.allocator) -> (clips: [Duo_Side]Clip, report: Duo_Report) {
 	for side in Duo_Side {
 		slot := &job.slots[side]
@@ -103,7 +113,22 @@ duo_run :: proc(job: ^Duo_Job, allocator := context.allocator) -> (clips: [Duo_S
 	}
 	duo_each(job, &clips, &report, duo_pin_feet)
 	report.contacts = detect_duo_contacts(job, job.options.contacts, allocator)
-	duo_each(job, &clips, &report, duo_finish)
+
+	options := job.options
+	scene := duo_scene(job, &clips, world, options.contacts.sizes, context.temp_allocator)
+	goals := duo_point_goals(&scene, report.contacts, options.point, options.contacts.sizes, context.temp_allocator)
+	report.point.contacts = len(report.contacts)
+	report.point.miss_before, _ = duo_contact_misses(&scene, report.contacts, options.contacts.sizes)
+	duo_apply_goals(&scene, &goals, options.point, &report.point)
+	duo_each(job, &clips, &report, duo_steps_after)
+	if options.point.hold {
+		duo_apply_goals(&scene, &goals, options.point, &report.point)
+	}
+	report.check_before = duo_check(&scene, options.check)
+	duo_separate(&scene, options.check, options.point, &report.point)
+	report.point.miss_after, report.point.worst_after = duo_contact_misses(&scene, report.contacts, options.contacts.sizes)
+	report.check = duo_check(&scene, options.check)
+	duo_each(job, &clips, &report, duo_check_slot)
 	return
 }
 
@@ -173,9 +198,9 @@ duo_pin_feet :: proc(slot: ^Duo_Slot, clip: ^Clip, report: ^Retarget_Report) {
 }
 
 // The passes after the foot contacts (steps 3-5, and patch matching's foot
-// contacts when it ran first), then the final check.
+// contacts when it ran first), the final check left out.
 @(private = "file")
-duo_finish :: proc(slot: ^Duo_Slot, clip: ^Clip, report: ^Retarget_Report) {
+duo_steps_after :: proc(slot: ^Duo_Slot, clip: ^Clip, report: ^Retarget_Report) {
 	if slot.identity {
 		return
 	}
@@ -195,7 +220,6 @@ duo_finish :: proc(slot: ^Duo_Slot, clip: ^Clip, report: ^Retarget_Report) {
 			report.passes_run += {pass}
 		}
 	}
-	duo_check_slot(slot, clip, report)
 }
 
 // The final check of one slot, as the pipeline's last pass.

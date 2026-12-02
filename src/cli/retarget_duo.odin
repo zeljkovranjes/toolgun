@@ -15,7 +15,7 @@ import "../usecases"
 // under one name.
 retarget_duo_command :: proc(s: usecases.Services, args: []string) -> int {
 	flags := make([dynamic]string, context.temp_allocator)
-	append(&flags, "to", "name", "engine", "passes", "own-offsets")
+	append(&flags, "to", "name", "engine", "passes", "own-offsets", "hold", "ik-iterations", "separate-rounds")
 	for side in ([]string{"a", "b"}) {
 		for suffix in ([]string{"", "-target", "-clip", "-preset", "-target-preset"}) {
 			append(&flags, strings.concatenate({side, suffix}, context.temp_allocator))
@@ -108,6 +108,14 @@ duo_numbers :: proc() -> []Duo_Number {
 		{"contact-touch", proc(o: ^domain.Duo_Options) -> ^f32 {return &o.contacts.touch}, -1, 1},
 		{"contact-fill", proc(o: ^domain.Duo_Options) -> ^f32 {return &o.contacts.fill_gap}, 0, 10},
 		{"contact-min", proc(o: ^domain.Duo_Options) -> ^f32 {return &o.contacts.min_contact}, 0, 10},
+		{"point-blend", proc(o: ^domain.Duo_Options) -> ^f32 {return &o.point.blend}, 0, 10},
+		{"trunk-reach", proc(o: ^domain.Duo_Options) -> ^f32 {return &o.point.trunk_reach}, 0, 1},
+		{"max-reach", proc(o: ^domain.Duo_Options) -> ^f32 {return &o.point.max_reach}, 0.1, 1.5},
+		{"reach-tolerance", proc(o: ^domain.Duo_Options) -> ^f32 {return &o.point.tolerance}, 0, 1},
+		{"max-lean", proc(o: ^domain.Duo_Options) -> ^f32 {return &o.point.max_lean}, 0, 90},
+		{"max-crouch", proc(o: ^domain.Duo_Options) -> ^f32 {return &o.point.max_crouch}, 0, 1},
+		{"max-shift", proc(o: ^domain.Duo_Options) -> ^f32 {return &o.point.max_shift}, 0, 10},
+		{"separate-tolerance", proc(o: ^domain.Duo_Options) -> ^f32 {return &o.check.tolerance}, 0, 1},
 	}
 	return numbers[:]
 }
@@ -134,6 +142,31 @@ parse_duo_options :: proc(parsed: Arguments, options: ^domain.Duo_Options) -> st
 			return fmt.tprintf("--%s takes a number from %g to %g", n.flag, n.low, n.high)
 		}
 		n.value(options)^ = value
+	}
+	counts := [?]struct {
+		flag:  string,
+		value: ^int,
+		low:   int,
+		high:  int,
+	}{{"ik-iterations", &options.point.iterations, 1, 1000}, {"separate-rounds", &options.check.rounds, 0, 100}}
+	for c in counts {
+		if text, has := parsed.flags[c.flag]; has {
+			n, number := strconv.parse_int(text)
+			if !number || n < c.low || n > c.high {
+				return fmt.tprintf("--%s takes a whole number from %d to %d", c.flag, c.low, c.high)
+			}
+			c.value^ = n
+		}
+	}
+	if value, has := parsed.flags["hold"]; has {
+		switch value {
+		case "on":
+			options.point.hold = true
+		case "off":
+			options.point.hold = false
+		case:
+			return "--hold takes on or off"
+		}
 	}
 	if value, has := parsed.flags["own-offsets"]; has {
 		switch value {

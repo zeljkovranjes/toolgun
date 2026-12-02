@@ -72,6 +72,9 @@ Usage:
                           [--world-scale X] [--own-offsets on|off] [--engine DIR] [--dry-run]
                           [--contact-near X] [--contact-speed X] [--contact-touch X]
                           [--contact-fill S] [--contact-min S]
+                          [--point-blend S] [--trunk-reach X] [--max-reach X] [--reach-tolerance X]
+                          [--max-lean DEG] [--max-crouch X] [--max-shift X] [--ik-iterations N]
+                          [--hold on|off] [--separate-rounds N] [--separate-tolerance X]
   toolgun hook [on|off] [--restart-steam]
   toolgun run -- COMMAND...
 
@@ -151,6 +154,16 @@ Contacts between the two are found on the source, as foot contacts are: two part
 (0.04 of the height) moving against each other slower than --contact-speed (0.6
 heights a second), or within --contact-touch (0.005) at any speed; gaps of
 --contact-fill seconds (0.1) are filled and contacts under --contact-min (0.05) dropped.
+Each contact's two parts then meet at one point, shifted towards the character with less
+reach left, so they keep the source's gap surface to surface; the goals blend in and
+out over --point-blend seconds (0.15). Each character reaches with its arm (from the
+chest, --ik-iterations of Unreal's full-body IK, at most --max-reach of its length) and,
+for a goal still missed by --reach-tolerance of the height, leans its spine (up to
+--max-lean degrees) and bends its knees (--max-crouch of its height), then shifts its
+hips along the ground (--max-shift) with its feet held; a head or torso gives
+--trunk-reach of the height. The goals are held again after steps 3-5 (--hold), and a
+hand inside the other character past the source's own overlap (--separate-tolerance of
+the height) is pushed out to its surface, --separate-rounds times (2).
 
 setup sets s&box up when none is found: through Steam (on Linux with Proton),
 or from source with --source (cloned into --folder, ~/sbox-public by default).

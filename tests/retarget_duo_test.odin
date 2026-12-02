@@ -108,6 +108,7 @@ two_characters_onto_themselves_come_back_unchanged :: proc(t: ^testing.T) {
 		testing.expectf(t, gap < 1e-3, "slot %v: a joint moved %.6f units", side, gap)
 	}
 	testing.expect_value(t, report.world.scale, 1)
+	log.infof("onto themselves: %v", report.point)
 }
 
 // Part A: both characters on copies of their rigs 1.25 times bigger stand
@@ -262,4 +263,107 @@ characters_far_apart_have_no_contact :: proc(t: ^testing.T) {
 	b.clip = moved
 	job := usecases.retarget_duo_job(&setup, domain.DEFAULT_DUO)
 	testing.expect_value(t, len(domain.detect_duo_contacts(&job, domain.DEFAULT_DUO_CONTACTS)), 0)
+}
+
+// Test 2: a high-five between two same-size characters still connects when
+// one target is 20% shorter: over the contact the hands keep the source's
+// gap, surface to surface, to within a hundredth of an inch-sized unit.
+@(test)
+a_high_five_connects_when_one_target_is_shorter :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+
+	setup, ok := duo_self_setup(t, "20_11", "21_11", domain.DEFAULT_RETARGET_OPTIONS)
+	if !ok {
+		return
+	}
+	duo_scale_target(&setup, .B, 0.8)
+	job := usecases.retarget_duo_job(&setup, domain.DEFAULT_DUO)
+	_, report := domain.duo_run(&job)
+	p := report.point
+	h := job.slots[.B].job.target_profile.height
+	log.infof("high-five, B 20%% shorter: %d contacts, miss %.4f -> %.4f (worst %.4f) units, height %.2f; lean %d, crouch %d, shift %d frames", p.contacts, p.miss_before, p.miss_after, p.worst_after, h, p.leaned, p.crouched, p.shifted)
+	hands := false
+	for c in report.contacts {
+		hands ||= c.a == .Hand_R && c.b == .Hand_R
+	}
+	testing.expect(t, hands, "the high-five is found")
+	testing.expectf(t, p.miss_before > 0.02 * h, "the shorter B already met A's hand (miss %.4f)", p.miss_before)
+	testing.expectf(t, p.worst_after < 0.005 * h, "the hands miss by %.4f units", p.worst_after)
+}
+
+// Test 3: no hand passes through the other character's body, holding hands
+// as they walk and with both hands on the other's shoulders, one target 20%
+// shorter.
+@(test)
+no_hand_passes_through_the_other_character :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+
+	for pair in ([][2]string{{"22_08", "23_08"}, {"22_06", "23_06"}, {"20_11", "21_11"}}) {
+		setup, ok := duo_self_setup(t, pair[0], pair[1], domain.DEFAULT_RETARGET_OPTIONS)
+		if !ok {
+			return
+		}
+		duo_scale_target(&setup, .B, 0.8)
+		job := usecases.retarget_duo_job(&setup, domain.DEFAULT_DUO)
+		_, report := domain.duo_run(&job)
+		c := report.check
+		log.infof("%s/%s, B 20%% shorter: hands inside the other on %d -> %d of %d frames, deepest %.4f units", pair[0], pair[1], report.check_before.penetrating, c.penetrating, c.frames, c.worst_depth)
+		testing.expectf(t, c.penetrating == 0, "%s/%s: a hand is inside the other character on %d frames (%.4f deep at frame %d)", pair[0], pair[1], c.penetrating, c.worst_depth, c.worst_frame)
+	}
+}
+
+// Part C's reach order: a goal just past the arm's reach is met by leaning
+// the spine; one far past it shifts the hips too; the feet stay put.
+@(test)
+a_far_goal_leans_then_shifts_the_hips :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+
+	setup, ok := duo_self_setup(t, "20_11", "21_11", domain.DEFAULT_RETARGET_OPTIONS)
+	if !ok {
+		return
+	}
+	slot := &setup.slots[.A]
+	skeleton := slot.from.source.skeleton
+	rig := domain.duo_rig(skeleton, slot.from.mapping, slot.from.profile)
+	h := slot.from.profile.height
+	up := slot.from.profile.up
+	for far, i in ([]f32{1.4, 2.2}) {
+		pose := domain.duo_pose_make(&skeleton)
+		domain.duo_pose_load(&pose, slot.clip, 0)
+		feet := [2][3]f32{pose.world[rig.foot[0]].translation, pose.world[rig.foot[1]].translation}
+		shoulder := pose.world[rig.upper[1]].translation
+		hand := pose.world[rig.hand[1]]
+		ahead := slot.from.profile.forward - up * linalg.dot(slot.from.profile.forward, up)
+		goal := shoulder + linalg.normalize(ahead) * rig.arm_length[1] * far
+		track := domain.Goal_Track {
+			bone     = rig.hand[1],
+			kind     = .Hand,
+			arm      = 1,
+			weight   = []f32{1},
+			position = [][3]f32{goal},
+			rotation = []quaternion128{hand.rotation},
+		}
+		report: domain.Point_Report
+		_ = domain.duo_reach(&pose, rig, {track}, 0, h, up, domain.DEFAULT_POINT, &report)
+		miss := linalg.length(pose.world[rig.hand[1]].translation - goal)
+		slid := max(linalg.length(pose.world[rig.foot[0]].translation - feet[0]), linalg.length(pose.world[rig.foot[1]].translation - feet[1]))
+		log.infof("goal at %.2f arm lengths: miss %.4f units (height %.1f), leaned %d, shifted %d, feet moved %.4f", far, miss, h, report.leaned, report.shifted, slid)
+		testing.expectf(t, report.leaned == 1, "%.2f: the spine did not lean", far)
+		testing.expectf(t, slid < 0.01 * h, "%.2f: a foot moved %.4f", far, slid)
+		if i == 0 {
+			testing.expectf(t, report.shifted == 0, "%.2f: the hips moved for a goal the lean reaches", far)
+			testing.expectf(t, miss < 0.005 * h, "%.2f: missed by %.4f", far, miss)
+		} else {
+			testing.expectf(t, report.shifted == 1, "%.2f: the hips did not shift", far)
+		}
+	}
 }
