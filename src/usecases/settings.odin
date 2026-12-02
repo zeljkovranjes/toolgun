@@ -17,6 +17,23 @@ RECENT_SETTING :: "recent_projects"
 // How many recent projects are kept.
 RECENT_LIMIT :: 20
 
+@(private = "file")
+HOOK_SETTING :: "hook"
+
+// Whether toolgun's hook goes into the s&box programs toolgun starts.
+hook_enabled :: proc(s: Services) -> bool {
+	value, _ := jsondoc.get(read_settings(s), HOOK_SETTING)
+	on, _ := value.(bool)
+	return on
+}
+
+@(private)
+save_hook_enabled :: proc(s: Services, on: bool) -> bool {
+	settings := read_settings(s)
+	jsondoc.set(&settings, HOOK_SETTING, on)
+	return write_settings(s, settings)
+}
+
 // The install the user chose, or "" when none was.
 saved_engine :: proc(s: Services, allocator := context.allocator) -> string {
 	value, _ := jsondoc.get(read_settings(s), ENGINE_SETTING)

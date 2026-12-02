@@ -21,7 +21,9 @@ open_in_editor :: proc(s: Services, engine: domain.Engine, sbproj: string, dry_r
 	if dry_run {
 		return command, "", true
 	}
-	if reason := s.processes.start(command, engine.path); reason != "" {
+	// The hook goes into the editor toolgun starts itself; a Steam launch gets it
+	// from Steam's launch options.
+	if reason := s.processes.start(command, engine.path, hook_env(s, context.temp_allocator)); reason != "" {
 		return command, fmt.aprintf("could not start %s: %s", command[0], reason), false
 	}
 	remember_project(s, sbproj)

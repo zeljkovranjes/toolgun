@@ -50,14 +50,20 @@ Environment :: struct {
 	steam_roots:       proc(allocator: runtime.Allocator) -> []string,
 	// Where a search for installs starts: drives, the home folder, mounts.
 	search_roots:      proc(allocator: runtime.Allocator) -> []string,
+	// The path of the running toolgun executable.
+	executable_path:   proc(allocator: runtime.Allocator) -> string,
 }
 
 Processes :: struct {
 	// The executables of running programs, as host paths: a program under Wine
 	// or Proton gives its Windows executable, through its prefix's drives.
 	executables: proc(allocator: runtime.Allocator) -> []string,
-	// Starts a program that outlives toolgun. error is the system's reason.
-	start:       proc(command: []string, working_directory: string) -> (error: string),
+	// Starts a program that outlives toolgun, with env (KEY=VALUE) added to
+	// toolgun's own environment. error is the system's reason.
+	start:       proc(command: []string, working_directory: string, env: []string) -> (error: string),
+	// Runs a program in toolgun's place: its input and output are toolgun's, env
+	// is added to the environment, and toolgun waits for it to end.
+	exec:        proc(command: []string, env: []string) -> (exit_code: int, error: string),
 	// Runs a program to its end, handing each line it writes (standard output
 	// and error, a carriage return ending a line too) to on_line as it comes.
 	// Cancelling progress kills the program. error is set when it could not start.

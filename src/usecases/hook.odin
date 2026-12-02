@@ -1,0 +1,276 @@
+package usecases
+
+import "core:fmt"
+import "core:path/filepath"
+import "core:strings"
+import "core:time"
+
+import "../domain"
+import "../keyvalues"
+
+// Where the hook lives once turned on: toolgun's settings folder, so Steam's
+// launch options keep working when the toolgun build moves.
+hook_path :: proc(s: Services, allocator := context.allocator) -> string {
+	return join({s.env.config_directory(context.temp_allocator), "hook", domain.HOOK_FILE}, allocator)
+}
+
+// The hook built beside the running toolgun.
+@(private = "file")
+built_hook_path :: proc(s: Services, allocator := context.allocator) -> string {
+	return join({filepath.dir(s.env.executable_path(context.temp_allocator)), domain.HOOK_FILE}, allocator)
+}
+
+// One app's launch options in one Steam user's localconfig.vdf.
+Hook_Launch :: struct {
+	config:  string,
+	app_id:  string,
+	options: string,
+	hooked:  bool,
+}
+
+Hook_Status :: struct {
+	// On or off, the hook in toolgun's folder, and whether it is there.
+	enabled:       bool,
+	path:          string,
+	installed:     bool,
+	// The launch options of s&box and its editor for each Steam user of each
+	// Steam client that has s&box.
+	launches:      []Hook_Launch,
+	steam_running: bool,
+	// The hook's log: what it did in the programs it was loaded into.
+	log:           string,
+}
+
+hook_status :: proc(s: Services, allocator := context.allocator) -> (status: Hook_Status) {
+	context.allocator = allocator
+	status.enabled = hook_enabled(s)
+	status.path = hook_path(s)
+	status.installed = s.files.kind(status.path) == .File
+	status.steam_running = steam_running(s)
+	launches: [dynamic]Hook_Launch
+	for config in steam_user_configs(s) {
+		data, ok := s.files.read_file(config, context.temp_allocator)
+		if !ok {
+			continue
+		}
+		for app_id in domain.HOOK_APPS {
+			options, _ := keyvalues.get_value(string(data), domain.launch_options_path(app_id, context.temp_allocator), context.temp_allocator)
+			append(&launches, Hook_Launch{config = config, app_id = app_id, options = strings.clone(options), hooked = domain.launch_options_hooked(options)})
+		}
+	}
+	status.launches = launches[:]
+	// The end of the hook's log, where the latest launches are.
+	log := join({filepath.dir(status.path), "hook.log"}, context.temp_allocator)
+	if _, size, ok := s.files.read_from(log, -1, 0, context.temp_allocator); ok {
+		data, _, _ := s.files.read_from(log, max(0, size - (1 << 16)), 1 << 16, context.temp_allocator)
+		status.log = strings.clone(string(data))
+	}
+	return
+}
+
+// Turns the hook on or off: copies it into toolgun's folder, remembers the
+// choice for the programs toolgun starts, and puts toolgun's run in front of
+// s&box's and the editor's launch options in every Steam user's
+// localconfig.vdf, or takes it out again (the hook file stays, unused). Steam
+// rewrites that file when it exits, so it must not be running while it is
+// changed; restart_steam closes it first and starts it again after.
+hook_set :: proc(s: Services, on: bool, restart_steam: bool, allocator := context.allocator) -> (error: string, ok: bool) {
+	context.allocator = allocator
+	if on {
+		built := built_hook_path(s, context.temp_allocator)
+		data, found := s.files.read_file(built, context.temp_allocator)
+		if !found {
+			return fmt.aprintf("there is no %s beside toolgun (%s): build it with ./build.sh hook", domain.HOOK_FILE, built), false
+		}
+		target := hook_path(s, context.temp_allocator)
+		if !s.files.make_directory(filepath.dir(target)) || !s.files.write_file(target, data) {
+			return fmt.aprintf("could not write %s", target), false
+		}
+	}
+	if !save_hook_enabled(s, on) {
+		return "could not save the choice in toolgun's settings", false
+	}
+
+	// Steam is closed only when a launch option has to change.
+	if len(launch_option_edits(s, on)) == 0 {
+		return "", true
+	}
+	roots := steam_roots_with_users(s)
+	restarted := false
+	if steam_running(s) {
+		if !restart_steam {
+			return "Steam is running and would undo the change when it exits: close Steam first, or let toolgun restart it", false
+		}
+		if sbox_running(s) {
+			return "s&box is running, and restarting Steam would close it: close s&box first", false
+		}
+		for root in roots {
+			_ = s.processes.start(domain.steam_client_command(root, ODIN_OS, "-shutdown"), "", nil)
+		}
+		if !wait_for_steam_exit(s) {
+			return "Steam did not close; close it and try again", false
+		}
+		restarted = true
+	}
+
+	// Read again: Steam wrote its files as it closed.
+	for edit in launch_option_edits(s, on) {
+		if edit.error != "" {
+			return edit.error, false
+		}
+		if !s.files.write_file(edit.config, transmute([]byte)edit.text) {
+			return fmt.aprintf("could not write %s", edit.config), false
+		}
+	}
+	if restarted {
+		for root in roots {
+			_ = s.processes.start(domain.steam_client_command(root, ODIN_OS), "", nil)
+		}
+	}
+	return "", true
+}
+
+// A localconfig.vdf with its launch options changed, or why they cannot be.
+@(private = "file")
+Launch_Edit :: struct {
+	config: string,
+	text:   string,
+	error:  string,
+}
+
+// The localconfig.vdf files whose launch options differ from what on wants.
+@(private = "file")
+launch_option_edits :: proc(s: Services, on: bool) -> []Launch_Edit {
+	toolgun := s.env.executable_path(context.temp_allocator)
+	edits: [dynamic]Launch_Edit
+	for config in steam_user_configs(s) {
+		data, read := s.files.read_file(config, context.temp_allocator)
+		if !read {
+			continue
+		}
+		text := string(data)
+		changed := false
+		for app_id in domain.HOOK_APPS {
+			path := domain.launch_options_path(app_id, context.temp_allocator)
+			options, _ := keyvalues.get_value(text, path, context.temp_allocator)
+			wanted := on ? domain.hooked_launch_options(options, toolgun, context.temp_allocator) : domain.unhooked_launch_options(options, context.temp_allocator)
+			if wanted == options {
+				continue
+			}
+			edited, set := keyvalues.set_value(text, path, wanted, context.temp_allocator)
+			if !set {
+				append(&edits, Launch_Edit{config = config, error = fmt.aprintf("could not set the launch options of app %s in %s", app_id, config)})
+				break
+			}
+			text, changed = edited, true
+		}
+		if changed {
+			append(&edits, Launch_Edit{config = config, text = text})
+		}
+	}
+	return edits[:]
+}
+
+// toolgun run -- COMMAND: what Steam's launch options call. Runs the game's
+// command with the hook, when it is there; without it the command runs as it
+// would have, so a missing hook never stops s&box.
+hook_run :: proc(s: Services, command: []string) -> (exit_code: int, error: string) {
+	path := hook_path(s, context.temp_allocator)
+	env: []string
+	if s.files.kind(path) == .File {
+		existing, _ := s.env.get(domain.HOOK_VARIABLE, context.temp_allocator)
+		env = {domain.hook_variable(path, existing, domain.runs_under_proton(command), ODIN_OS, context.temp_allocator)}
+	}
+	return s.processes.exec(command, env)
+}
+
+// The environment that loads the hook into a program toolgun starts itself
+// (toolgun project open on a native install), or none when it is off.
+hook_env :: proc(s: Services, allocator := context.allocator) -> []string {
+	path := hook_path(s, context.temp_allocator)
+	if s.files.kind(path) != .File || !hook_enabled(s) {
+		return nil
+	}
+	existing, _ := s.env.get(domain.HOOK_VARIABLE, context.temp_allocator)
+	env := make([]string, 1, allocator)
+	env[0] = domain.hook_variable(path, existing, false, ODIN_OS, allocator)
+	return env
+}
+
+// Whether s&box or its editor runs from a Steam install: restarting Steam would
+// end them.
+@(private = "file")
+sbox_running :: proc(s: Services) -> bool {
+	executables := s.processes.executables(context.temp_allocator)
+	for install in steam_installs(s) {
+		if len(domain.update_blockers(executables, install, context.temp_allocator)) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// Each Steam user's localconfig.vdf, of the Steam clients that have s&box.
+@(private = "file")
+steam_user_configs :: proc(s: Services) -> []string {
+	configs: [dynamic]string
+	for root in steam_roots_with_users(s) {
+		userdata := join({root, "userdata"}, context.temp_allocator)
+		entries, ok := s.files.list_directory(userdata, context.temp_allocator)
+		if !ok {
+			continue
+		}
+		for entry in entries {
+			config := join({userdata, entry.name, "config", "localconfig.vdf"})
+			if entry.kind == .Directory && s.files.kind(config) == .File {
+				append(&configs, config)
+			}
+		}
+	}
+	return configs[:]
+}
+
+// The Steam clients with s&box in one of their libraries, each once.
+@(private = "file")
+steam_roots_with_users :: proc(s: Services) -> []string {
+	roots: [dynamic]string
+	for install in steam_installs(s) {
+		library := filepath.dir(filepath.dir(filepath.dir(install)))
+		root, found := steam_root_of(s, library)
+		if !found {
+			continue
+		}
+		known := false
+		for r in roots {
+			known ||= s.files.same(r, root)
+		}
+		if !known {
+			append(&roots, root)
+		}
+	}
+	return roots[:]
+}
+
+// Whether a Steam client runs: steam (Linux), steam.exe (Windows) or steam_osx (macOS).
+steam_running :: proc(s: Services) -> bool {
+	for executable in s.processes.executables(context.temp_allocator) {
+		switch strings.to_lower(filepath.base(executable), context.temp_allocator) {
+		case "steam", "steam.exe", "steam_osx":
+			return true
+		}
+	}
+	return false
+}
+
+// Waits up to 30 s for Steam to exit after -shutdown.
+@(private = "file")
+wait_for_steam_exit :: proc(s: Services) -> bool {
+	progress: Progress
+	for _ in 0 ..< 60 {
+		if !steam_running(s) {
+			return true
+		}
+		_ = pause(&progress, 500 * time.Millisecond)
+	}
+	return !steam_running(s)
+}

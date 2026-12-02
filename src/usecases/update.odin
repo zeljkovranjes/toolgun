@@ -169,7 +169,7 @@ pass_arena :: proc() -> (arena: virtual.Arena) {
 }
 
 // Sleeps, waking every 100 ms to see a cancel. Returns false when cancelled.
-@(private = "file")
+@(private)
 pause :: proc(progress: ^Progress, duration: time.Duration) -> bool {
 	for waited: time.Duration; waited < duration; waited += 100 * time.Millisecond {
 		if progress_cancelled(progress) {
@@ -292,7 +292,7 @@ update_steam :: proc(s: Services, target: Update_Target, log: Line_Handler, prog
 			case !asked && waited >= STEAM_START_WAIT && target.steam_root != "":
 				command := domain.steam_uri_command(target.steam_root, "steam://install/" + domain.STEAM_APP_ID, ODIN_OS, context.temp_allocator)
 				say(log, "Steam has not started; asking it: %s", strings.join(command, " ", context.temp_allocator))
-				if problem := s.processes.start(command, ""); problem != "" {
+				if problem := s.processes.start(command, "", nil); problem != "" {
 					say(log, "Could not ask Steam: %s", problem)
 				}
 				asked = true
@@ -302,7 +302,7 @@ update_steam :: proc(s: Services, target: Update_Target, log: Line_Handler, prog
 				} else {
 					command := domain.steam_uri_command(target.steam_root, "steam://open/downloads", ODIN_OS, context.temp_allocator)
 					say(log, "Steam still has not started. Its Downloads page is open: press the update button for s&box there; toolgun follows it from here")
-					_ = s.processes.start(command, "")
+					_ = s.processes.start(command, "", nil)
 				}
 				opened_downloads = true
 			}
