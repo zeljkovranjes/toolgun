@@ -20,6 +20,8 @@ Screen :: enum {
 	Doctor,
 	Install,
 	New_Project,
+	// The tools users turn on, and where they open.
+	Tools,
 }
 
 App :: struct {
@@ -36,6 +38,7 @@ App :: struct {
 	project:    Project_State,
 	new:        New_Project_State,
 	update:     Update_Modal,
+	retarget:   Retarget_State,
 	// The window's own settings, apart from the CLI's (rule CL6).
 	gui:        jsondoc.Object,
 }
@@ -65,7 +68,7 @@ app_busy :: proc() -> bool {
 		app.new.creating,
 		app.update.targets_job,
 		app.update.running,
-	)
+	) || retarget_busy()
 }
 
 app_frame :: proc() {
@@ -106,6 +109,8 @@ app_frame :: proc() {
 					install_screen()
 				case .New_Project:
 					new_project_screen()
+				case .Tools:
+					tools_screen()
 				}
 			}
 		}
@@ -129,7 +134,7 @@ go :: proc(screen: Screen) {
 		doctor_enter()
 	case .New_Project:
 		new_project_enter()
-	case .Home, .Projects, .Project, .Install:
+	case .Home, .Projects, .Project, .Install, .Tools:
 	}
 }
 
@@ -150,6 +155,8 @@ screen_name :: proc(screen: Screen) -> string {
 		return "Install"
 	case .New_Project:
 		return "New project"
+	case .Tools:
+		return "Tools"
 	}
 	return ""
 }
@@ -174,7 +181,7 @@ shortcuts :: proc() {
 			doctor_run()
 		case .Install:
 			install_look_again()
-		case .Home, .New_Project:
+		case .Home, .New_Project, .Tools:
 		}
 	}
 }
@@ -206,6 +213,8 @@ sidebar :: proc() {
 		nav("Projects", .Projects, app.screen == .Projects || app.screen == .Project || app.screen == .New_Project)
 		nav("Doctor", .Doctor, app.screen == .Doctor)
 		nav("Install", .Install, app.screen == .Install)
+		nav("Tools", .Tools, app.screen == .Tools)
+		tools_sidebar()
 	}
 }
 
@@ -249,6 +258,10 @@ Dialog :: enum {
 	Open_Project,
 	Install_Folder,
 	New_Project_Folder,
+	Retarget_Source,
+	Retarget_Target,
+	Retarget_Output,
+	Retarget_Output_Folder,
 }
 
 @(private = "file")
@@ -265,8 +278,23 @@ dialog_open_folder :: proc(purpose: Dialog, start := "") {
 }
 
 dialog_open_file :: proc(purpose: Dialog) {
-	@(static) filters := [1]sdl.DialogFileFilter{{name = "s&box project", pattern = "sbproj"}}
-	sdl.ShowOpenFileDialog(dialog_done, rawptr(uintptr(purpose)), ui.window, &filters[0], 1, nil, false)
+	@(static) project := [1]sdl.DialogFileFilter{{name = "s&box project", pattern = "sbproj"}}
+	// The formats the retargeter reads; MMD comes later.
+	@(static) animation := [2]sdl.DialogFileFilter {
+		{name = "Rigs and animations", pattern = "fbx;glb;gltf;bvh;vmdl;skel"},
+		{name = "All files", pattern = "*"},
+	}
+	@(static) model := [1]sdl.DialogFileFilter{{name = "s&box model", pattern = "vmdl"}}
+	filters: []sdl.DialogFileFilter
+	#partial switch purpose {
+	case .Retarget_Source:
+		filters = animation[:]
+	case .Retarget_Target, .Retarget_Output:
+		filters = model[:]
+	case:
+		filters = project[:]
+	}
+	sdl.ShowOpenFileDialog(dialog_done, rawptr(uintptr(purpose)), ui.window, raw_data(filters), i32(len(filters)), nil, false)
 }
 
 @(private = "file")
@@ -304,8 +332,13 @@ dialog_collect :: proc() {
 	case .New_Project_Folder:
 		field_set(&app.new.folder, path)
 		new_project_replan()
+	case .Retarget_Source, .Retarget_Target, .Retarget_Output, .Retarget_Output_Folder:
+		retarget_dialog_answer(answer.purpose, path)
 	}
-	ui.again = true
+	// The answer may be for another window than the one drawing this frame.
+	for &w in windows {
+		w.dirty = true
+	}
 }
 
 // The window's settings file, beside the CLI's settings.json.
@@ -344,6 +377,11 @@ gui_setting :: proc(key: string) -> string {
 gui_set :: proc(key, value: string) {
 	context.allocator = ui.ctx.allocator
 	jsondoc.set(&app.gui, strings.clone(key), strings.clone(value))
+	gui_settings_save()
+}
+
+// Writes the GUI settings as they are in app.gui.
+gui_settings_save :: proc() {
 	path := gui_settings_path()
 	if path == "" {
 		return

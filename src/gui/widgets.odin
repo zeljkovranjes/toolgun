@@ -58,14 +58,14 @@ glyph :: proc(g: Glyph, size: f32 = SIZE_BODY) {
 		color = ui.theme.warning
 	case .Success:
 		color = ui.theme.success
-	case .Info, .None, .Check:
+	case .Info, .None, .Check, .Chevron:
 	}
 	glyph_colored(g, color, size)
 }
 
 glyph_colored :: proc(g: Glyph, color: clay.Color, size: f32 = SIZE_BODY) {
-	draw := new(Glyph_Draw, context.temp_allocator)
-	draw^ = {g, color}
+	draw := new(Custom_Draw, context.temp_allocator)
+	draw^ = Glyph_Draw{g, color}
 	if clay.UI()({layout = {sizing = {fixed(size), fixed(size)}}, custom = {customData = draw}}) {}
 }
 
@@ -213,7 +213,7 @@ banner :: proc(g: Glyph) -> bool {
 		fill = t.warning_surface
 	case .Success:
 		fill = t.success_surface
-	case .Info, .None, .Check:
+	case .Info, .None, .Check, .Chevron:
 	}
 	clay._OpenElement()
 	clay.ConfigureOpenElement({

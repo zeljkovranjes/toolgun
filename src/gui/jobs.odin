@@ -28,6 +28,13 @@ Job_Kind :: enum {
 	Update_Targets,
 	// Updates the targets given, one after another.
 	Update,
+	// The retargeter: opens a rig or clip file and detects its mapping; lists
+	// presets and the install's armatures; loads a clip; saves a preset.
+	Retarget_Open,
+	Retarget_Presets,
+	Retarget_Targets,
+	Retarget_Clip,
+	Retarget_Save_Preset,
 }
 
 Job :: struct {
@@ -50,6 +57,16 @@ Job :: struct {
 	remember:  bool,
 	looked:    []domain.Engine_Candidate,
 	targets:   []usecases.Update_Target,
+	// A job whose results this one reads (a file's skeleton, a clip's file): it
+	// is kept until this one ends, however early it is dropped. readers counts
+	// the running jobs that read this one.
+	reads:     ^Job,
+	readers:   int,
+	source:    usecases.Retarget_Source,
+	skeleton:  domain.Skeleton,
+	mapping:   domain.Bone_Mapping,
+	clip_index: int,
+	detect:    bool,
 
 	// Results.
 	ok:        bool,
@@ -62,6 +79,15 @@ Job :: struct {
 	project:   Project_Row,
 	command:   []string,
 	templates: []domain.Template,
+	presets:   []domain.Preset,
+	// The preset detection matched; "" when the mapping was found by name and
+	// structure.
+	preset:    string,
+	clip:      domain.Clip,
+	armatures: []usecases.Retarget_Target,
+	// How long reading and mapping took, in milliseconds.
+	read_ms:   f64,
+	map_ms:    f64,
 
 	// An update: the target being updated, its progress, how each target ended
 	// (empty error when it went well), and the log, which the job appends to
@@ -119,6 +145,14 @@ job_go :: proc(job: ^Job) -> ^Job {
 	return job
 }
 
+// Starts a job that reads another job's results, keeping that job alive until
+// this one ends.
+job_go_reading :: proc(job: ^Job, reads: ^Job) -> ^Job {
+	job.reads = reads
+	sync.atomic_add(&reads.readers, 1)
+	return job_go(job)
+}
+
 job_done :: proc(job: ^Job) -> bool {
 	return job != nil && sync.atomic_load(&job.done)
 }
@@ -145,7 +179,7 @@ job_drop :: proc(job: ^^Job) {
 jobs_collect :: proc(running: ..^Job) -> (busy: bool) {
 	for i := len(retired) - 1; i >= 0; i -= 1 {
 		job := retired[i]
-		if job_done(job) {
+		if job_done(job) && sync.atomic_load(&job.readers) == 0 {
 			thread.join(job.thread)
 			thread.destroy(job.thread)
 			virtual.arena_destroy(&job.arena)
@@ -162,6 +196,9 @@ jobs_collect :: proc(running: ..^Job) -> (busy: bool) {
 @(private = "file")
 job_run :: proc(job: ^Job) {
 	defer {
+		if job.reads != nil {
+			sync.atomic_sub(&job.reads.readers, 1)
+		}
 		sync.atomic_store(&job.done, true)
 		wake()
 	}
@@ -223,6 +260,8 @@ job_run :: proc(job: ^Job) {
 		job.targets = usecases.update_targets(s, usecases.every_engine(s))
 	case .Update:
 		update_run(job)
+	case .Retarget_Open, .Retarget_Presets, .Retarget_Targets, .Retarget_Clip, .Retarget_Save_Preset:
+		retarget_job_run(job, s)
 	}
 }
 
@@ -250,7 +289,7 @@ project_row :: proc(s: usecases.Services, path: string, project: domain.Project,
 // Wakes the window's event loop from another thread.
 wake :: proc "contextless" () {
 	event: sdl.Event
-	event.type = sdl.EventType(ui.wake_event)
+	event.type = sdl.EventType(wake_event)
 	_ = sdl.PushEvent(&event)
 }
 

@@ -16,6 +16,8 @@ Glyph :: enum uintptr {
 	Info,
 	// A bare tick in the colour given, for a ticked box.
 	Check,
+	// A downward caret in the colour given, for a list that drops down.
+	Chevron,
 }
 
 // What a custom element draws: Clay draws a rectangle for any element with a
@@ -23,6 +25,12 @@ Glyph :: enum uintptr {
 Glyph_Draw :: struct {
 	glyph: Glyph,
 	color: clay.Color,
+}
+
+// A custom element's drawing, behind its customData pointer.
+Custom_Draw :: union {
+	Glyph_Draw,
+	Preview_Draw,
 }
 
 @(private = "file")
@@ -62,8 +70,13 @@ render :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
 				_ = sdl.SetRenderClipRect(ui.renderer, nil)
 			}
 		case .Custom:
-			if draw := (^Glyph_Draw)(command.renderData.custom.customData); draw != nil {
-				draw_glyph(box, draw.glyph, draw.color)
+			if draw := (^Custom_Draw)(command.renderData.custom.customData); draw != nil {
+				switch d in draw^ {
+				case Glyph_Draw:
+					draw_glyph(box, d.glyph, d.color)
+				case Preview_Draw:
+					preview_draw(box, d)
+				}
 			}
 		case .None, .Image, .OverlayColorStart, .OverlayColorEnd:
 		}
@@ -196,6 +209,10 @@ draw_glyph :: proc(box: clay.BoundingBox, glyph: Glyph, color: clay.Color) {
 	case .Check:
 		line({c.x - r * 0.6, c.y}, {c.x - r * 0.15, c.y + r * 0.45}, stroke, fill)
 		line({c.x - r * 0.15, c.y + r * 0.45}, {c.x + r * 0.65, c.y - r * 0.45}, stroke, fill)
+	case .Chevron:
+		w := max(1, math.round(r * 0.22))
+		line({c.x - r * 0.7, c.y - r * 0.3}, {c.x, c.y + r * 0.4}, w, fill)
+		line({c.x, c.y + r * 0.4}, {c.x + r * 0.7, c.y - r * 0.3}, w, fill)
 	}
 }
 

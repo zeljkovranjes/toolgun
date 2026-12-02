@@ -6,8 +6,9 @@ import "core:strings"
 
 import sdl "vendor:sdl3"
 
-// toolgun-gui --screenshot FILE.bmp [--screen NAME] [--folder DIR] [--project PATH]
-// [--input STEPS] [--scale N] [--theme dark|light] [--size WxH] draws a screen,
+// toolgun-gui --screenshot FILE.bmp|FILE.png [--screen NAME] [--folder DIR]
+// [--project PATH] [--window main|retarget] [--source PATH] [--target PATH]
+// [--output VMDL] [--input STEPS] [--scale N] [--theme dark|light] [--size WxH] draws a screen,
 // gives it the input, waits for its jobs, saves the frame and exits: how a
 // screen is checked at each scale and theme without anyone at the window.
 Shot :: struct {
@@ -16,16 +17,26 @@ Shot :: struct {
 	// A project to open, a folder to list.
 	project: string,
 	folder: string,
+	// The window shot and given the input; a tool's window opens for it. The
+	// retargeter's source and target files, and a VMDL to add clips to, opened
+	// at start.
+	window: Window,
+	source: string,
+	target: string,
+	output: string,
 	scale:  f32,
 	theme:  Maybe(Palette),
 	width:  i32,
 	height: i32,
+	// Whether --size was given, so a tool's window takes it too.
+	sized:  bool,
 	quiet:  int,
 	// Ticks until which a wait step holds; after it, busy jobs are not waited for.
 	waited_until: u64,
 	// Input given before the screenshot, one step a frame once jobs settle:
-	// "click X,Y", "type TEXT", "key NAME", "drop PATH" or "wait MS", separated
-	// by ";". After a wait, busy jobs no longer hold steps back.
+	// "click X,Y", "move X,Y", "down", "up", "wheel DY", "type TEXT",
+	// "key NAME", "drop PATH" or "wait MS", separated by ";". After a wait,
+	// busy jobs no longer hold steps back.
 	steps:  [dynamic]string,
 	// Set when the next frame is the one to save; done once it is saved.
 	capture: bool,
@@ -56,6 +67,14 @@ shot_parse :: proc(args: []string) {
 			}
 		case "--project":
 			shot.project = value
+		case "--window":
+			shot.window = value == "retarget" ? .Retarget : .Main
+		case "--source":
+			shot.source = value
+		case "--target":
+			shot.target = value
+		case "--output":
+			shot.output = value
 		case "--folder":
 			shot.folder = value
 		case "--screen":
@@ -72,7 +91,7 @@ shot_parse :: proc(args: []string) {
 			w, _, h := strings.partition(value, "x")
 			width, _ := strconv.parse_int(w)
 			height, _ := strconv.parse_int(h)
-			shot.width, shot.height = i32(width), i32(height)
+			shot.width, shot.height, shot.sized = i32(width), i32(height), true
 		}
 	}
 }
@@ -86,6 +105,19 @@ shot_start :: proc() {
 	}
 	if shot.project != "" {
 		project_open(shot.project)
+	}
+	if shot.window == .Retarget {
+		retarget_open_window()
+	}
+	if shot.source != "" {
+		retarget_open_source(shot.source)
+	}
+	if shot.target != "" {
+		retarget_open_target(shot.target)
+	}
+	if shot.output != "" {
+		app.retarget.output_mode = .Existing
+		retarget_dialog_answer(.Retarget_Output, shot.output)
 	}
 }
 
@@ -116,7 +148,7 @@ shot_taken :: proc(busy: bool) -> bool {
 		shot.quiet = 0
 	}
 	shot.capture = len(shot.steps) == 0 && shot.quiet >= 3
-	ui.again = true
+	windows[shot.window].again = true
 	return false
 }
 
@@ -134,6 +166,9 @@ shot_step :: proc(step: string) {
 	case "down", "up":
 		event.type = verb == "down" ? .MOUSE_BUTTON_DOWN : .MOUSE_BUTTON_UP
 		event.button.button = 1
+	case "wheel":
+		event.type = .MOUSE_WHEEL
+		event.wheel.y, _ = strconv.parse_f32(rest)
 	case "type":
 		event.type = .TEXT_INPUT
 		event.text.text = strings.clone_to_cstring(rest, ui.ctx.allocator)
@@ -160,9 +195,9 @@ shot_step :: proc(step: string) {
 	_ = sdl.PushEvent(&event)
 }
 
-// Saves the frame being drawn, before it is presented.
+// Saves the frame being drawn in the window being shot, before it is presented.
 shot_capture :: proc() {
-	if !shot.capture {
+	if !shot.capture || ui.kind != shot.window {
 		return
 	}
 	shot.done = true
@@ -172,7 +207,14 @@ shot_capture :: proc() {
 		return
 	}
 	defer sdl.DestroySurface(surface)
-	if !sdl.SaveBMP(surface, strings.clone_to_cstring(shot.path, context.temp_allocator)) {
+	path := strings.clone_to_cstring(shot.path, context.temp_allocator)
+	saved := false
+	if strings.has_suffix(shot.path, ".png") {
+		saved = sdl.SavePNG_IO(surface, sdl.IOFromFile(path, "wb"), true)
+	} else {
+		saved = sdl.SaveBMP(surface, path)
+	}
+	if !saved {
 		fmt.eprintfln("toolgun: could not save %s: %s", shot.path, sdl.GetError())
 	}
 }

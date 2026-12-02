@@ -1,0 +1,960 @@
+package main
+
+import "core:fmt"
+import "core:mem/virtual"
+import "core:path/filepath"
+import "core:strings"
+import "core:time"
+
+import sdl "vendor:sdl3"
+
+import "../domain"
+import "../presenters"
+import "../usecases"
+import clay "../vendor/clay"
+
+// The retargeter's window: a source rig or clip, the s&box armature it goes
+// onto, the bone mapping of both for review, a preview, and the options of the
+// steps to come. Step 0 (mapping) works; later steps are laid out, turned off,
+// with the step they come in.
+Retarget_Side :: enum {
+	Source,
+	Target,
+}
+
+Retarget_Tab :: enum {
+	Mapping,
+	Body,
+	Options,
+	Export,
+}
+
+Retarget_Output :: enum {
+	New_File,
+	Existing,
+}
+
+// A rig the window shows: the open file, the mapping as the user edits it, and
+// what follows from that mapping.
+Retarget_Rig :: struct {
+	// The file shown, whose arena holds the rig, and one being read.
+	shown:    ^Job,
+	loading:  ^Job,
+	path:     string,
+	error:    string,
+	mapping:  domain.Bone_Mapping,
+	// The preset detection matched (in shown's arena); "" when auto-detected.
+	preset:   string,
+	edited:   bool,
+	// The body profile and each bone's role (-1 for none), rebuilt in derived
+	// whenever the mapping changes.
+	derived:  virtual.Arena,
+	profile:  domain.Body_Profile,
+	role_of:  []int,
+	profile_ms: f64,
+	// Clips picked for retargeting, the filter over a long list, the one
+	// previewed and its frames.
+	picked:   [dynamic]bool,
+	clip_filter: Field,
+	clip:     int,
+	clip_job: ^Job,
+	time:     f32,
+	playing:  bool,
+	view:     Rig_View,
+}
+
+Retarget_State :: struct {
+	rigs:         [Retarget_Side]Retarget_Rig,
+	// The rig the preview and the mapping table show.
+	side:         Retarget_Side,
+	tab:          Retarget_Tab,
+	presets:      ^Job,
+	targets:      ^Job,
+	// The install's armature chosen as target; -1 for a custom VMDL.
+	target_index: int,
+	output_mode:  Retarget_Output,
+	output_folder: Field,
+	output_name:  Field,
+	// An existing VMDL clips are added to, and its clips.
+	output:       ^Job,
+	output_path:  string,
+	compat_arena: virtual.Arena,
+	compat:       Maybe(domain.Compatibility),
+	// The role chosen in the mapping table (its bone shows in the preview,
+	// a click on a bone gives it the role); the role whose bone picker is open.
+	selected_role: int,
+	picker_role:  int,
+	picker_index: int,
+	picker_filter: Field,
+	preset_menu:  bool,
+	show_fingers: bool,
+	save_open:    bool,
+	save_name:    Field,
+	saving:       ^Job,
+	save_message: string,
+	save_failed:  bool,
+	camera:       Camera,
+	started:      bool,
+	last_tick:    u64,
+}
+
+// What the retargeter is opened with: its own window, at its own size.
+retarget_open_window :: proc() {
+	s := &app.retarget
+	size := [2]i32{1360, 860}
+	if shot.sized {
+		size = {shot.width, shot.height}
+	}
+	if !window_open(.Retarget, "toolgun · Retargeter", size, {1040, 640}) {
+		return
+	}
+	if !s.started {
+		s.started = true
+		s.selected_role, s.picker_role, s.target_index = -1, -1, -1
+		s.camera = CAMERA_DEFAULT
+		field_set(&s.output_name, "retargeted_animations")
+		field_set(&s.output_folder, "animations/retargeted")
+		s.presets = job_go(job_new(.Retarget_Presets))
+	}
+	retarget_targets_start()
+}
+
+// The install's armatures, once the install is known.
+@(private = "file")
+retarget_targets_start :: proc() {
+	s := &app.retarget
+	engine, ok := app.engine.?
+	if !ok || s.targets != nil {
+		return
+	}
+	job := job_new(.Retarget_Targets)
+	job.path = job_text(job, engine.path)
+	s.targets = job_go(job)
+}
+
+retarget_busy :: proc() -> bool {
+	s := &app.retarget
+	busy := false
+	for &rig in s.rigs {
+		busy ||= rig.loading != nil && !job_done(rig.loading)
+		busy ||= rig.clip_job != nil && !job_done(rig.clip_job)
+	}
+	for job in ([?]^Job{s.presets, s.targets, s.output, s.saving}) {
+		busy ||= job != nil && !job_done(job)
+	}
+	return busy
+}
+
+retarget_open_source :: proc(path: string) {
+	rig_open(.Source, path)
+}
+
+retarget_open_target :: proc(path: string) {
+	app.retarget.target_index = -1
+	rig_open(.Target, path)
+}
+
+// Reads a rig's file; show turns the preview and mapping to it.
+@(private = "file")
+rig_open :: proc(side: Retarget_Side, path: string, show := true) {
+	rig := &app.retarget.rigs[side]
+	job_drop(&rig.loading)
+	rig.error = ""
+	rig.path = strings.clone(path, ui.ctx.allocator)
+	job := job_new(.Retarget_Open)
+	job.path = job_text(job, path)
+	job.detect = true
+	retarget_job_engine(job)
+	rig.loading = job_go(job)
+	if show {
+		app.retarget.side = side
+	}
+	windows[.Retarget].again = true
+}
+
+retarget_dialog_answer :: proc(purpose: Dialog, path: string) {
+	s := &app.retarget
+	#partial switch purpose {
+	case .Retarget_Source:
+		retarget_open_source(path)
+	case .Retarget_Target:
+		retarget_open_target(path)
+	case .Retarget_Output:
+		job_drop(&s.output)
+		s.output_path = path
+		job := job_new(.Retarget_Open)
+		job.path = job_text(job, path)
+		retarget_job_engine(job)
+		s.output = job_go(job)
+	case .Retarget_Output_Folder:
+		field_set(&s.output_folder, path)
+	}
+}
+
+// A VMDL outside the install still finds the install's content (the Citizen's
+// meshes and materials) through it.
+@(private = "file")
+retarget_job_engine :: proc(job: ^Job) {
+	job.engine = app.engine
+}
+
+// The window closed: what its renderer held goes; the rigs stay for when it
+// opens again.
+retarget_window_closed :: proc() {
+	for &rig in app.retarget.rigs {
+		view_release_textures(&rig.view)
+		rig.playing = false
+	}
+}
+
+retarget_job_run :: proc(job: ^Job, s: usecases.Services) {
+	#partial switch job.kind {
+	case .Retarget_Open:
+		start := time.tick_now()
+		engine := job.engine.? or_else {}
+		job.source, job.error = usecases.retarget_open(s, job.path, context.allocator, engine.path)
+		job.read_ms = time.duration_milliseconds(time.tick_since(start))
+		job.ok = job.error == ""
+		if job.ok && job.detect {
+			job.presets = usecases.retarget_presets(s, context.allocator)
+			start = time.tick_now()
+			job.mapping, job.preset = usecases.retarget_detect(s, job.source.skeleton, job.presets)
+			job.map_ms = time.duration_milliseconds(time.tick_since(start))
+		}
+	case .Retarget_Presets:
+		job.presets = usecases.retarget_presets(s, context.allocator)
+	case .Retarget_Targets:
+		job.armatures = usecases.retarget_sbox_targets(s, job.path, context.allocator)
+	case .Retarget_Clip:
+		job.clip, job.error = usecases.retarget_load_clip(s, job.source, job.clip_index, context.allocator)
+		job.ok = job.error == ""
+	case .Retarget_Save_Preset:
+		job.error = usecases.retarget_save_preset(s, job.title, job.skeleton, job.mapping)
+		job.ok = job.error == ""
+	}
+}
+
+// The rig's file as read, or nil.
+rig_source :: proc(rig: ^Retarget_Rig) -> ^usecases.Retarget_Source {
+	if rig.shown == nil {
+		return nil
+	}
+	return &rig.shown.source
+}
+
+// The previewed clip's frames, once loaded.
+rig_clip :: proc(rig: ^Retarget_Rig) -> ^domain.Clip {
+	if rig.clip_job == nil || !job_done(rig.clip_job) || !rig.clip_job.ok {
+		return nil
+	}
+	return &rig.clip_job.clip
+}
+
+@(private = "file")
+retarget_poll :: proc() {
+	s := &app.retarget
+	retarget_targets_start()
+	for &rig in s.rigs {
+		if rig.loading != nil && job_done(rig.loading) {
+			job := rig.loading
+			rig.loading = nil
+			if !job.ok {
+				rig.error = strings.clone(job.error, ui.ctx.allocator)
+				job_drop(&job)
+				continue
+			}
+			rig_show(&rig, job)
+		}
+		if rig.clip_job != nil && job_done(rig.clip_job) && !rig.clip_job.ok && rig.error == "" {
+			rig.error = strings.clone(rig.clip_job.error, ui.ctx.allocator)
+		}
+	}
+	// The first armature of the install is the target until one is chosen.
+	if s.targets != nil && job_done(s.targets) && s.target_index < 0 && s.rigs[.Target].path == "" && len(s.targets.armatures) > 0 {
+		s.target_index = 0
+		rig_open(.Target, s.targets.armatures[0].path, show = false)
+	}
+	if s.saving != nil && job_done(s.saving) {
+		s.save_failed = !s.saving.ok
+		s.save_message = s.saving.ok ? fmt.aprintf("Saved preset %s.", s.saving.title, allocator = ui.ctx.allocator) : strings.clone(s.saving.error, ui.ctx.allocator)
+		job_drop(&s.saving)
+		if !s.save_failed {
+			s.save_open = false
+			job_drop(&s.presets)
+			s.presets = job_go(job_new(.Retarget_Presets))
+		}
+	}
+}
+
+// Shows a file that was read: the old one goes, with its clip and textures.
+@(private = "file")
+rig_show :: proc(rig: ^Retarget_Rig, job: ^Job) {
+	job_drop(&rig.clip_job)
+	job_drop(&rig.shown)
+	view_release_textures(&rig.view)
+	rig.shown = job
+	rig.mapping = job.mapping
+	rig.preset = job.preset
+	rig.edited = false
+	rig.playing = false
+	rig.time = 0
+	// A file of a few clips is retargeted whole; of a model's hundreds, the
+	// user picks.
+	clear(&rig.picked)
+	for _ in job.source.clips {
+		append(&rig.picked, len(job.source.clips) <= PICK_ALL_UP_TO)
+	}
+	field_set(&rig.clip_filter, "")
+	rig.clip = -1
+	if len(job.source.clips) > 0 {
+		rig_preview_clip(rig, 0)
+	}
+	app.retarget.selected_role, app.retarget.picker_role = -1, -1
+	view_build(&rig.view, &job.source)
+	rig_derive(rig)
+}
+
+rig_preview_clip :: proc(rig: ^Retarget_Rig, clip: int) {
+	if rig.clip == clip || rig.shown == nil {
+		return
+	}
+	rig.clip = clip
+	rig.time = 0
+	job_drop(&rig.clip_job)
+	job := job_new(.Retarget_Clip)
+	job.source = rig.shown.source
+	job.clip_index = clip
+	rig.clip_job = job_go_reading(job, rig.shown)
+}
+
+// Rebuilds what follows from the mapping: the body profile, each bone's role,
+// and whether source and target fit.
+rig_derive :: proc(rig: ^Retarget_Rig) {
+	source := rig_source(rig)
+	if source == nil {
+		return
+	}
+	virtual.arena_free_all(&rig.derived)
+	allocator := virtual.arena_allocator(&rig.derived)
+	start := time.tick_now()
+	rig.profile = usecases.retarget_profile(source.skeleton, rig.mapping, allocator)
+	rig.profile_ms = time.duration_milliseconds(time.tick_since(start))
+	rig.role_of = make([]int, len(source.skeleton.bones), allocator)
+	for &role in rig.role_of {
+		role = -1
+	}
+	for bone, role in rig.mapping.bones {
+		if bone >= 0 && bone < len(rig.role_of) {
+			rig.role_of[bone] = int(role)
+		}
+	}
+	view_frame(&rig.view, source, rig.profile)
+	retarget_compat_update()
+}
+
+@(private = "file")
+retarget_compat_update :: proc() {
+	s := &app.retarget
+	from, onto := &s.rigs[.Source], &s.rigs[.Target]
+	s.compat = nil
+	if from.shown == nil || onto.shown == nil {
+		return
+	}
+	virtual.arena_free_all(&s.compat_arena)
+	s.compat = usecases.retarget_compatibility(from.profile, onto.profile, from.mapping, onto.mapping, virtual.arena_allocator(&s.compat_arena))
+}
+
+// Gives a role a bone (-1 for none). A bone plays one role: the role that had
+// it loses it.
+rig_assign :: proc(rig: ^Retarget_Rig, role: domain.Role, bone: int) {
+	if bone >= 0 {
+		for &b, r in rig.mapping.bones {
+			if b == bone && r != role {
+				b = -1
+				rig.mapping.confidence[r] = 0
+			}
+		}
+	}
+	rig.mapping.bones[role] = bone
+	rig.mapping.confidence[role] = bone >= 0 ? 1 : 0
+	rig.edited = true
+	rig_derive(rig)
+	ui.again = true
+}
+
+// Maps a rig with one preset, its gaps filled from the structure, or detects
+// it again when preset is nil.
+rig_apply_preset :: proc(rig: ^Retarget_Rig, preset: Maybe(domain.Preset)) {
+	source := rig_source(rig)
+	if source == nil {
+		return
+	}
+	if p, ok := preset.?; ok {
+		rig.mapping = usecases.retarget_apply_preset(source.skeleton, p)
+		rig.preset = strings.clone(p.name, ui.ctx.allocator)
+	} else {
+		rig.mapping, rig.preset = usecases.retarget_detect(app.services, source.skeleton, rig.shown.presets)
+		rig.preset = strings.clone(rig.preset, ui.ctx.allocator)
+	}
+	app.retarget.save_message = ""
+	rig.edited = false
+	rig_derive(rig)
+	ui.again = true
+}
+
+// What a preset is called on screen, from its name.
+preset_label :: proc(rig: ^Retarget_Rig, name: string) -> string {
+	if rig.shown != nil {
+		for preset in rig.shown.presets {
+			if preset.name == name && preset.label != "" {
+				return preset.label
+			}
+		}
+	}
+	return name
+}
+
+// The retargeter window's frame.
+retarget_frame :: proc() {
+	s := &app.retarget
+	retarget_poll()
+	now := sdl.GetTicks()
+	delta := f32(now - s.last_tick) / 1000
+	s.last_tick = now
+	for &rig in s.rigs {
+		if rig.playing {
+			rig.time += min(delta, 0.1)
+			ui.again = true
+		}
+	}
+	if ui.dropped != "" {
+		if clay.PointerOver(clay.ID("retarget-target")) {
+			retarget_open_target(ui.dropped)
+		} else {
+			retarget_open_source(ui.dropped)
+		}
+		ui.dropped = ""
+	}
+	if key_pressed(sdl.K_O, CTRL) {
+		dialog_open_file(.Retarget_Source)
+	}
+	if key_pressed(sdl.K_W, CTRL) {
+		window_close(.Retarget)
+		return
+	}
+
+	t := ui.theme
+	if clay.UI(clay.ID("retarget-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.background}) {
+		retarget_header()
+		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
+			retarget_left()
+			retarget_center()
+			retarget_right()
+		}
+		picker_popups()
+	}
+}
+
+@(private = "file")
+retarget_header :: proc() {
+	s := &app.retarget
+	t := ui.theme
+	if clay.UI()({
+		layout = {sizing = {grow(), fit()}, padding = pad(SPACE_4, SPACE_3), childGap = pxu(SPACE_3), childAlignment = {y = .Center}},
+		backgroundColor = t.surface,
+		border = {color = t.border, width = {bottom = 1}},
+	}) {
+		title("Retargeter")
+		step_chip(presenters.RETARGET_STEP)
+		if compat, ok := s.compat.?; ok {
+			verdict_chip(compat.verdict)
+		}
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+		muted(presenters.retarget_step_note(1), SIZE_SMALL)
+		_ = button("retarget-convert", "Convert", .Primary, enabled = false)
+	}
+	if compat, ok := s.compat.?; ok && (compat.verdict != .Compatible || len(compat.reasons) > 0) {
+		if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_4, SPACE_2)}}) {
+			compat_banner(compat)
+		}
+	}
+}
+
+// "Step 0 · Bone mapping" on a tinted pill.
+step_chip :: proc(step: int) {
+	t := ui.theme
+	if clay.UI()({
+		layout = {sizing = {fit(), fit()}, padding = pad(SPACE_2, 2)},
+		backgroundColor = t.selection,
+		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+	}) {
+		label(fmt.tprintf("Step %d · %s", step, presenters.RETARGET_STEP_NAMES[step]), t.text, SIZE_SMALL, .Semibold, .None)
+	}
+}
+
+verdict_glyph :: proc(verdict: domain.Verdict) -> Glyph {
+	switch verdict {
+	case .Compatible:
+		return .Success
+	case .Compatible_With_Losses:
+		return .Warning
+	case .Incompatible:
+		return .Error
+	}
+	return .Info
+}
+
+@(private = "file")
+verdict_chip :: proc(verdict: domain.Verdict) {
+	if clay.UI()({layout = {sizing = {fit(), fit()}, padding = pad(SPACE_2, 0)}}) {
+		severity(verdict_glyph(verdict), presenters.verdict_word(verdict), SIZE_SMALL)
+	}
+}
+
+// Whether the source's motion fits the target, why not all of it does, and
+// the slots or roles it loses.
+compat_banner :: proc(compat: domain.Compatibility) {
+	g := verdict_glyph(compat.verdict)
+	if banner(g) {
+		glyph(g)
+		if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
+			label(presenters.verdict_word(compat.verdict), ui.theme.text, font = .Semibold, wrap = .None)
+			for reason in compat.reasons {
+				body(reason)
+			}
+			if len(compat.affected) > 0 {
+				muted(fmt_tprint("Affected: ", strings.join(compat.affected, ", ", context.temp_allocator)), SIZE_SMALL)
+			}
+		}
+	}
+}
+
+// A panel's heading: a title and controls on its right.
+@(deferred_none = clay._CloseElement)
+panel_heading :: proc(text: string) -> bool {
+	clay._OpenElement()
+	clay.ConfigureOpenElement({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2), childAlignment = {y = .Center}}})
+	label(text, ui.theme.text, SIZE_BODY, .Semibold, .None)
+	if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+	return true
+}
+
+// A thin line between parts of a panel.
+divider :: proc() {
+	if clay.UI()({layout = {sizing = {grow(), fixed(1)}}, backgroundColor = ui.theme.border}) {}
+}
+
+// The left column: source, target and output.
+@(private = "file")
+retarget_left :: proc() {
+	t := ui.theme
+	if clay.UI(clay.ID("retarget-left"))({
+		layout = {sizing = {fixed(340), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_4), layoutDirection = .TopToBottom},
+		backgroundColor = t.surface,
+		border = {color = t.border, width = {right = 1}},
+		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+	}) {
+		source_panel()
+		divider()
+		target_panel()
+		divider()
+		output_panel()
+	}
+}
+
+@(private = "file")
+source_panel :: proc() {
+	s := &app.retarget
+	rig := &s.rigs[.Source]
+	t := ui.theme
+	if clay.UI(clay.ID("retarget-source"))({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
+		if panel_heading("Source") {
+			if button("retarget-open-source", "Open file…") {
+				dialog_open_file(.Retarget_Source)
+			}
+		}
+		source := rig_source(rig)
+		if source == nil && rig.loading == nil {
+			drop_zone("retarget-drop", "Drop a rig or animation here", "FBX, GLB, glTF, BVH, VMDL or .skel. MMD comes later.")
+		}
+		rig_status(rig)
+		if source == nil {
+			return
+		}
+		rig_summary(rig, source)
+
+		if len(source.clips) > 0 {
+			picked := 0
+			for p in rig.picked {
+				picked += p ? 1 : 0
+			}
+			if row() {
+				label(fmt.tprintf("Clips (%d of %d picked)", picked, len(source.clips)), t.text, SIZE_SMALL, .Semibold, .None)
+				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+				if link("retarget-clips-all", "All", size = SIZE_SMALL) {
+					clips_pick(rig, source, true)
+				}
+				if link("retarget-clips-none", "None", size = SIZE_SMALL) {
+					clips_pick(rig, source, false)
+				}
+			}
+			if len(source.clips) > PICK_ALL_UP_TO {
+				_ = field("retarget-clip-filter", &rig.clip_filter, "Filter clips")
+			}
+			clips_list(rig, source)
+		}
+	}
+}
+
+// A file's state while it is read or when it could not be.
+@(private = "file")
+rig_status :: proc(rig: ^Retarget_Rig) {
+	if rig.loading != nil {
+		muted(fmt_tprint("Reading ", filepath.base(rig.path), "…"))
+		progress_bar(-1)
+	}
+	if rig.error != "" {
+		if banner(.Error) {
+			glyph(.Error)
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+				body(rig.error)
+			}
+		}
+	}
+}
+
+// The file, what it holds, the kind of body and how it was mapped.
+@(private = "file")
+rig_summary :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source) {
+	t := ui.theme
+	label(elide(source.path, .Mono, pxu(SIZE_SMALL), px(300), from_start = true), t.text, SIZE_SMALL, .Mono, .None)
+	muted(presenters.retarget_source_text(source^), SIZE_SMALL)
+	core, core_total, fingers, _ := presenters.mapping_counts(rig.mapping)
+	how := rig.preset != "" ? fmt.tprintf("%s preset", preset_label(rig, rig.preset)) : "auto-detected"
+	if rig.edited {
+		how = "edited"
+	}
+	if row(SPACE_2) {
+		label(presenters.rig_kind_word(rig.profile.kind), t.text, SIZE_SMALL, .Semibold, .None)
+		label(fmt.tprintf("%d/%d roles, %d fingers · %s", core, core_total, fingers, how), t.text_muted, SIZE_SMALL, wrap = .None)
+	}
+	if rig.shown != nil {
+		label(fmt.tprintf("Read in %.0f ms · mapped in %.1f ms · profiled in %.1f ms", rig.shown.read_ms, rig.shown.map_ms, rig.profile_ms), t.text_muted, SIZE_SMALL, wrap = .None)
+	}
+}
+
+// A box to drop files on, tinted while files are dragged over the window.
+@(private = "file")
+drop_zone :: proc(id: string, text, hint: string) {
+	t := ui.theme
+	if clay.UI(clay.ID(id))({
+		layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_4), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom, childAlignment = {x = .Center}},
+		backgroundColor = ui.dragging ? t.selection : t.background,
+		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+		border = {color = ui.dragging ? t.focus : t.border_strong, width = clay.BorderOutside(1)},
+	}) {
+		label(text, t.text, wrap = .None)
+		label(hint, t.text_muted, SIZE_SMALL)
+	}
+}
+
+@(private = "file")
+PICK_ALL_UP_TO :: 8
+
+// Whether a clip shows under the clip filter.
+@(private = "file")
+clip_shown :: proc(rig: ^Retarget_Rig, clip: usecases.Clip_Info) -> bool {
+	filter := strings.trim_space(field_text(&rig.clip_filter))
+	return filter == "" || strings.contains(strings.to_lower(clip.name, context.temp_allocator), strings.to_lower(filter, context.temp_allocator))
+}
+
+// Ticks or clears every clip the filter shows.
+@(private = "file")
+clips_pick :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source, on: bool) {
+	for clip, i in source.clips {
+		if clip_shown(rig, clip) {
+			rig.picked[i] = on
+		}
+	}
+}
+
+// The clips of a file: ticked ones are retargeted, the selected one plays in
+// the preview.
+@(private = "file")
+clips_list :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source) {
+	list_id := clay.ID("retarget-clips")
+	selected := max(rig.clip, 0)
+	focused, changed := list_keys(list_id, &selected, len(source.clips))
+	if changed {
+		rig_preview_clip(rig, selected)
+	}
+	loaded := rig_clip(rig)
+	if clay.UI(list_id)({
+		layout = {sizing = {grow(), clay.SizingFit({max = px(260)})}, layoutDirection = .TopToBottom},
+		border = list_frame(focused),
+		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+	}) {
+		for clip, i in source.clips {
+			if !clip_shown(rig, clip) {
+				continue
+			}
+			id := clay.ID("retarget-clip", u32(i))
+			if clicked(id) && !hovered(clay.ID("retarget-clip-pick", u32(i))) {
+				focus_on(list_id)
+				rig_preview_clip(rig, i)
+			}
+			// A clip loaded for the preview knows its length.
+			info := clip
+			if i == rig.clip && loaded != nil {
+				info.frames, info.fps = loaded.frames, loaded.fps
+			}
+			if clay.UI(id)(list_row(id, i == rig.clip)) {
+				_ = checkbox("retarget-clip-pick", &rig.picked[i], index = u32(i))
+				if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
+					label(clip.name, ui.theme.text, SIZE_SMALL, .Mono, .None)
+					label(presenters.clip_text(info), ui.theme.text_muted, SIZE_SMALL, wrap = .None)
+				}
+			}
+		}
+	}
+}
+
+@(private = "file")
+target_panel :: proc() {
+	s := &app.retarget
+	rig := &s.rigs[.Target]
+	t := ui.theme
+	if clay.UI(clay.ID("retarget-target"))({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
+		if panel_heading("Target") {
+			if button("retarget-open-target", "Custom VMDL…") {
+				dialog_open_file(.Retarget_Target)
+			}
+		}
+		muted("Always an s&box armature: one from the install, or a model of yours.", SIZE_SMALL)
+		switch {
+		case s.targets == nil:
+			muted("No s&box install found: choose a custom VMDL.", SIZE_SMALL)
+		case !job_done(s.targets):
+			muted("Looking for armatures in the install…", SIZE_SMALL)
+		case len(s.targets.armatures) == 0:
+			muted("The install has no armatures toolgun knows.", SIZE_SMALL)
+		case:
+			if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}, border = list_frame(false), cornerRadius = clay.CornerRadiusAll(px(CORNER))}) {
+				for armature, i in s.targets.armatures {
+					id := clay.ID("retarget-armature", u32(i))
+					if clicked(id) && s.target_index != i {
+						s.target_index = i
+						rig_open(.Target, armature.path)
+					}
+					if clay.UI(id)(list_row(id, s.target_index == i)) {
+						radio(s.target_index == i)
+						if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
+							label(armature.name, t.text, wrap = .None)
+							label(elide(armature.path, .Mono, pxu(SIZE_SMALL), px(250), from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
+						}
+					}
+				}
+			}
+		}
+		if s.target_index < 0 && rig.path != "" {
+			if row() {
+				radio(true)
+				label("Custom VMDL", t.text, wrap = .None)
+			}
+		}
+		rig_status(rig)
+		if source := rig_source(rig); source != nil {
+			rig_summary(rig, source)
+		}
+	}
+}
+
+// A round mark for one choice among several.
+radio :: proc(on: bool) {
+	t := ui.theme
+	if clay.UI()({
+		layout = {sizing = {fixed(14), fixed(14)}, childAlignment = {x = .Center, y = .Center}},
+		cornerRadius = clay.CornerRadiusAll(px(7)),
+		border = {color = on ? t.accent : t.border_strong, width = clay.BorderOutside(1)},
+		backgroundColor = t.surface,
+	}) {
+		if on {
+			if clay.UI()({layout = {sizing = {fixed(8), fixed(8)}}, backgroundColor = t.accent, cornerRadius = clay.CornerRadiusAll(px(4))}) {}
+		}
+	}
+}
+
+// Buttons for one choice among a few; reports a change.
+segmented :: proc(id: string, choices: []string, selected: ^int, enabled := true) -> (changed: bool) {
+	t := ui.theme
+	if clay.UI()({
+		layout = {sizing = {fit(), fixed(CONTROL_HEIGHT)}, padding = {2, 2, 2, 2}, childGap = 2},
+		backgroundColor = t.background,
+		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+		border = {color = t.border, width = clay.BorderOutside(1)},
+	}) {
+		for choice, i in choices {
+			eid := clay.ID(id, u32(i))
+			focused := enabled && focusable(eid)
+			if enabled && (clicked(eid) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE))) && selected^ != i {
+				focus_on(eid)
+				selected^ = i
+				changed = true
+			}
+			on := selected^ == i
+			fill := on ? t.raised : (enabled && hovered(eid) ? t.hover : clay.Color{})
+			edge := on ? clay.BorderElementConfig{color = t.border, width = clay.BorderOutside(1)} : {}
+			if focused {
+				edge = {color = t.focus, width = clay.BorderOutside(pxu(FOCUS_RING))}
+			}
+			if clay.UI(eid)({
+				layout = {sizing = {fit(), grow()}, padding = pad(SPACE_3, 0), childAlignment = {y = .Center}},
+				backgroundColor = fill,
+				cornerRadius = clay.CornerRadiusAll(px(CORNER - 1)),
+				border = edge,
+			}) {
+				label(choice, !enabled ? t.disabled : (on ? t.text : t.text_muted), SIZE_SMALL, on ? .Semibold : .Regular, .None)
+			}
+		}
+	}
+	return
+}
+
+// Where the clips go: a new VMDL, or added to one that exists, never
+// overwriting what is in it.
+@(private = "file")
+output_panel :: proc() {
+	s := &app.retarget
+	t := ui.theme
+	if column(SPACE_2) {
+		if panel_heading("Output") {}
+		mode := int(s.output_mode)
+		if segmented("retarget-output-mode", {"New VMDL", "Add to existing VMDL"}, &mode) {
+			s.output_mode = Retarget_Output(mode)
+		}
+		picked := picked_clip_names()
+		switch s.output_mode {
+		case .New_File:
+			label("Folder (in the project's Assets)", t.text_muted, SIZE_SMALL, wrap = .None)
+			_ = field("retarget-output-folder", &s.output_folder, "animations/retargeted")
+			label("Model name", t.text_muted, SIZE_SMALL, wrap = .None)
+			_ = field("retarget-output-name", &s.output_name, "retargeted_animations")
+			label(fmt_tprint(field_text(&s.output_folder), "/", field_text(&s.output_name), ".vmdl"), t.text_muted, SIZE_SMALL, .Mono)
+			if len(picked) > 0 {
+				muted(fmt.tprintf("Writes %s.", presenters.plural(len(picked), "clip", "clips")), SIZE_SMALL)
+			}
+		case .Existing:
+			if row() {
+				if button("retarget-output-pick", "Choose VMDL…") {
+					dialog_open_file(.Retarget_Output)
+				}
+			}
+			existing: []usecases.Clip_Info
+			switch {
+			case s.output == nil:
+				muted("Clips are added beside the model's own; nothing in it is overwritten.", SIZE_SMALL)
+			case !job_done(s.output):
+				muted("Reading the model…", SIZE_SMALL)
+			case !s.output.ok:
+				if banner(.Error) {
+					glyph(.Error)
+					body(s.output.error)
+				}
+			case:
+				existing = s.output.source.clips
+				label(elide(s.output_path, .Mono, pxu(SIZE_SMALL), px(300), from_start = true), t.text, SIZE_SMALL, .Mono, .None)
+				muted(fmt.tprintf("Has %s; they stay as they are. A backup is written before the model changes.", presenters.plural(len(existing), "animation", "animations")), SIZE_SMALL)
+				if len(picked) > 0 {
+					label("Will append", t.text, SIZE_SMALL, .Semibold, .None)
+					for name in picked {
+						final, renamed := presenters.appended_name(name, existing)
+						if row(SPACE_2) {
+							label(final, t.text, SIZE_SMALL, .Mono, .None)
+							if renamed {
+								label(fmt_tprint("(", name, " exists)"), t.warning, SIZE_SMALL, wrap = .None)
+							}
+						}
+					}
+				}
+			}
+		}
+		muted(presenters.retarget_step_note(1), SIZE_SMALL)
+	}
+}
+
+// The names of the clips ticked for retargeting.
+@(private = "file")
+picked_clip_names :: proc() -> []string {
+	rig := &app.retarget.rigs[.Source]
+	source := rig_source(rig)
+	if source == nil {
+		return nil
+	}
+	names := make([dynamic]string, 0, len(source.clips), context.temp_allocator)
+	for clip, i in source.clips {
+		if i < len(rig.picked) && rig.picked[i] {
+			append(&names, clip.name)
+		}
+	}
+	return names[:]
+}
+
+// The right column: mapping review, body profile, options and export.
+@(private = "file")
+retarget_right :: proc() {
+	s := &app.retarget
+	t := ui.theme
+	if clay.UI(clay.ID("retarget-right"))({
+		layout = {sizing = {fixed(420), grow()}, layoutDirection = .TopToBottom},
+		backgroundColor = t.surface,
+		border = {color = t.border, width = {left = 1}},
+	}) {
+		if clay.UI()({layout = {sizing = {grow(), fit()}, padding = {pxu(SPACE_4), pxu(SPACE_4), pxu(SPACE_3), 0}, childGap = pxu(SPACE_4)}, border = {color = t.border, width = {bottom = 1}}}) {
+			for tab in Retarget_Tab {
+				tab_button(tab, s.tab == tab)
+			}
+		}
+		if clay.UI(clay.ID("retarget-tab-body"))({
+			layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_3), childGap = pxu(SPACE_3), layoutDirection = .TopToBottom},
+			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+		}) {
+			switch s.tab {
+			case .Mapping:
+				mapping_tab()
+			case .Body:
+				body_tab()
+			case .Options:
+				options_tab()
+			case .Export:
+				export_tab()
+			}
+		}
+	}
+}
+
+@(private = "file")
+TAB_NAMES := [Retarget_Tab]string {
+	.Mapping = "Mapping",
+	.Body    = "Body",
+	.Options = "Options",
+	.Export  = "Export",
+}
+
+@(private = "file")
+tab_button :: proc(tab: Retarget_Tab, current: bool) {
+	t := ui.theme
+	id := clay.ID("retarget-tab", u32(tab))
+	focused := focusable(id)
+	if clicked(id) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE)) {
+		focus_on(id)
+		app.retarget.tab = tab
+	}
+	edge := clay.BorderElementConfig{color = current ? t.accent : clay.Color{}, width = {bottom = pxu(2)}}
+	if focused {
+		edge = {color = t.focus, width = clay.BorderOutside(pxu(FOCUS_RING))}
+	}
+	if clay.UI(id)({layout = {sizing = {fit(), fit()}, padding = {0, 0, 0, pxu(SPACE_2)}}, border = edge}) {
+		label(TAB_NAMES[tab], current ? t.text : t.text_muted, font = current ? .Semibold : .Regular, wrap = .None)
+	}
+}

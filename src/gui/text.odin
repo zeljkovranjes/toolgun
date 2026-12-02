@@ -20,13 +20,15 @@ FONT_DATA := [Font][]u8 {
 @(private = "file")
 ATLAS_SIZE :: 1024
 
+// The glyphs are rasterised once for every window; each window's renderer
+// holds its own copy of the atlas, uploaded when generation moves on.
 Glyphs :: struct {
-	fonts:   fs.FontContext,
-	ids:     [Font]int,
-	texture: ^sdl.Texture,
-	width:   int,
-	height:  int,
-	rgba:    []u8,
+	fonts:      fs.FontContext,
+	ids:        [Font]int,
+	width:      int,
+	height:     int,
+	rgba:       []u8,
+	generation: int,
 }
 
 glyphs: Glyphs
@@ -41,6 +43,10 @@ text_init :: proc() {
 	for data, font in FONT_DATA {
 		glyphs.ids[font] = fs.AddFontMem(&glyphs.fonts, names[font], data, false)
 	}
+}
+
+// Gives the current Clay context the text measure.
+text_measure_attach :: proc() {
 	clay.SetMeasureTextFunction(measure_text, nil)
 }
 
@@ -120,35 +126,44 @@ text_prepare :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
 		for fs.TextIterNext(&glyphs.fonts, &iter, &quad) {}
 	}
 
-	if glyphs.texture == nil || glyphs.width != glyphs.fonts.width || glyphs.height != glyphs.fonts.height {
-		if glyphs.texture != nil {
-			sdl.DestroyTexture(glyphs.texture)
-		}
+	if glyphs.width != glyphs.fonts.width || glyphs.height != glyphs.fonts.height {
 		glyphs.width, glyphs.height = glyphs.fonts.width, glyphs.fonts.height
-		glyphs.texture = sdl.CreateTexture(ui.renderer, .RGBA32, .STATIC, i32(glyphs.width), i32(glyphs.height))
-		_ = sdl.SetTextureBlendMode(glyphs.texture, sdl.BLENDMODE_BLEND)
-		delete(glyphs.rgba)
-		glyphs.rgba = make([]u8, glyphs.width * glyphs.height * 4)
-		upload_atlas()
-		return
+		delete(glyphs.rgba, ui.ctx.allocator)
+		glyphs.rgba = make([]u8, glyphs.width * glyphs.height * 4, ui.ctx.allocator)
+		atlas_to_rgba()
+	} else {
+		dirty: [4]f32
+		if fs.ValidateTexture(&glyphs.fonts, &dirty) {
+			atlas_to_rgba()
+		}
 	}
-	dirty: [4]f32
-	if fs.ValidateTexture(&glyphs.fonts, &dirty) {
-		upload_atlas()
+
+	if ui.atlas == nil || ui.atlas_size != {glyphs.width, glyphs.height} {
+		if ui.atlas != nil {
+			sdl.DestroyTexture(ui.atlas)
+		}
+		ui.atlas = sdl.CreateTexture(ui.renderer, .RGBA32, .STATIC, i32(glyphs.width), i32(glyphs.height))
+		_ = sdl.SetTextureBlendMode(ui.atlas, sdl.BLENDMODE_BLEND)
+		ui.atlas_size = {glyphs.width, glyphs.height}
+		ui.atlas_generation = -1
+	}
+	if ui.atlas_generation != glyphs.generation {
+		_ = sdl.UpdateTexture(ui.atlas, nil, raw_data(glyphs.rgba), i32(glyphs.width * 4))
+		ui.atlas_generation = glyphs.generation
 	}
 }
 
 // The atlas is one alpha channel; the texture is white with that alpha, tinted
 // per vertex with the text's colour.
 @(private = "file")
-upload_atlas :: proc() {
+atlas_to_rgba :: proc() {
 	for alpha, i in glyphs.fonts.textureData {
 		glyphs.rgba[i * 4 + 0] = 255
 		glyphs.rgba[i * 4 + 1] = 255
 		glyphs.rgba[i * 4 + 2] = 255
 		glyphs.rgba[i * 4 + 3] = alpha
 	}
-	_ = sdl.UpdateTexture(glyphs.texture, nil, raw_data(glyphs.rgba), i32(glyphs.width * 4))
+	glyphs.generation += 1
 }
 
 // Draws one line of text centred in its box's line height.
@@ -172,7 +187,7 @@ draw_text :: proc(box: clay.BoundingBox, data: clay.TextRenderData) {
 		append(&indices, base, base + 1, base + 2, base, base + 2, base + 3)
 	}
 	if len(indices) > 0 {
-		_ = sdl.RenderGeometry(ui.renderer, glyphs.texture, raw_data(vertices), i32(len(vertices)), raw_data(indices), i32(len(indices)))
+		_ = sdl.RenderGeometry(ui.renderer, ui.atlas, raw_data(vertices), i32(len(vertices)), raw_data(indices), i32(len(indices)))
 	}
 }
 
