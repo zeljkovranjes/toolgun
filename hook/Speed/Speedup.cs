@@ -38,11 +38,16 @@ internal static class Speedup
 		if ( !isEditor )
 			return;
 
+		bool first;
 		lock ( seen )
 		{
 			if ( !seen.Add( name ) )
 				return;
+			first = seen.Count == 1;
 		}
+
+		if ( first )
+			Trace.StartIfAsked();
 
 		try
 		{
@@ -66,6 +71,7 @@ internal static class Speedup
 				break;
 			case "Sandbox.Filesystem":
 				Install( "casing", () => Casing.Install( assembly ) );
+				Install( "exists", () => Exists.InstallFilesystem( assembly ) );
 				break;
 			case "Sandbox.Compiling":
 				Install( "refcache", () => RefCache.Install( assembly ) );
@@ -75,6 +81,7 @@ internal static class Speedup
 				Install( "timing", () => Timing.InstallEngine( assembly ) );
 				Install( "stamps", () => Stamps.Install( assembly ) );
 				Install( "inventory", () => Inventory.Install( assembly ) );
+				Install( "exists", () => Exists.InstallEngine( assembly ) );
 				break;
 			case "Sandbox.Tools":
 				Install( "timing", () => Timing.InstallTools( assembly ) );
@@ -140,13 +147,28 @@ internal static class Speedup
 		}
 	}
 
+	/// <summary>
+	/// The folder of the hook's log, where the switches for launches whose environment cannot be
+	/// set (Steam under Proton) are read from.
+	/// </summary>
+	internal static string Folder => Path.GetDirectoryName( Environment.GetEnvironmentVariable( "TOOLGUN_HOOK_LOG" )
+		?? Path.Combine( Path.GetDirectoryName( typeof( Speedup ).Assembly.Location ) ?? ".", "hook.log" ) ) ?? ".";
+
+	// TOOLGUN_SPEED_OFF, plus the names in a file speed-off beside the log.
 	static HashSet<string> ReadOff()
 	{
 		var set = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
-		var value = Environment.GetEnvironmentVariable( "TOOLGUN_SPEED_OFF" );
-		if ( string.IsNullOrWhiteSpace( value ) )
-			return set;
-		foreach ( var name in value.Split( [',', ';', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries ) )
+		var value = Environment.GetEnvironmentVariable( "TOOLGUN_SPEED_OFF" ) ?? "";
+		try
+		{
+			var file = Path.Combine( Folder, "speed-off" );
+			if ( File.Exists( file ) )
+				value += "," + File.ReadAllText( file );
+		}
+		catch ( IOException )
+		{
+		}
+		foreach ( var name in value.Split( [',', ';', ' ', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries ) )
 			set.Add( name );
 		return set;
 	}

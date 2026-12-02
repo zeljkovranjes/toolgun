@@ -105,6 +105,8 @@ internal static class Timing
 			Dump( startupTiming?.GetValue( null ), "at editor window" );
 			Verify.Write( window.GetType().Assembly );
 			Memory.SnapshotLater();
+			Trace.StopLater();
+			Exists.Stop( "the editor window" );
 		}
 		catch ( Exception e )
 		{

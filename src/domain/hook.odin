@@ -91,6 +91,46 @@ is_host_path :: proc(value: string) -> bool {
 	return strings.has_prefix(value, "/")
 }
 
+// A file beside the hook with variables for the games toolgun runs, one KEY=VALUE
+// per line (a bare KEY removes one): how .NET and Wine settings reach s&box under
+// Steam, whose launch environment cannot be set from outside.
+RUN_ENVIRONMENT_FILE :: "environment"
+
+// The entries of an environment file, in order. Blank lines and lines starting
+// with # are skipped, as are names with spaces or quotes, which no shell would
+// have made.
+parse_run_environment :: proc(text: string, allocator := context.allocator) -> []string {
+	entries := make([dynamic]string, allocator)
+	rest := text
+	for line in strings.split_lines_iterator(&rest) {
+		entry := strings.trim_space(line)
+		if entry == "" || strings.has_prefix(entry, "#") {
+			continue
+		}
+		name, _, _ := strings.partition(entry, "=")
+		if name == "" || strings.contains_any(name, " \t\"'") {
+			continue
+		}
+		append(&entries, strings.clone(entry, allocator))
+	}
+	return entries[:]
+}
+
+// Sets entry (KEY=VALUE, or a bare KEY that removes it) in env, replacing what env
+// had for that name, so the last word on a variable is the one that counts.
+set_run_variable :: proc(env: ^[dynamic]string, entry: string) {
+	name, _, _ := strings.partition(entry, "=")
+	for i := 0; i < len(env); {
+		other, _, _ := strings.partition(env[i], "=")
+		if other == name {
+			ordered_remove(env, i)
+		} else {
+			i += 1
+		}
+	}
+	append(env, entry)
+}
+
 // DOTNET_STARTUP_HOOKS for a program: the hook's path as the program sees it
 // (Z:\… under Proton, where Wine's Z: drive is /), after any hooks already set.
 hook_variable :: proc(hook_path: string, existing: string, proton: bool, host: runtime.Odin_OS_Type, allocator := context.allocator) -> string {
