@@ -27,6 +27,7 @@ internal static class Wine
 				return;
 			Log.Write( "mac: under Wine on macOS" );
 			GizmoLines.Install( assembly );
+			OfflineSteam.Install( assembly );
 			// Every Vulkan call of the program ends in winevulkan, whatever loader it goes
 			// through; loading it early is harmless, as the program's own Vulkan loads it anyway.
 			if ( !NativeLibrary.TryLoad( "winevulkan.dll", out var vulkan ) )
