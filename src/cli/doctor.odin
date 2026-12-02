@@ -21,7 +21,8 @@ doctor_command :: proc(s: usecases.Services, args: []string) -> int {
 	}
 	_, offline := parsed.flags["offline"]
 	_, as_json := parsed.flags["json"]
-	report := usecases.doctor(s, parsed.flags["engine"], offline, context.temp_allocator)
+	engine, lookup, found := resolve_engine(s, parsed.flags["engine"], interactive = !as_json, report_missing = false)
+	report := usecases.doctor(s, found ? engine : nil, lookup.looked, offline, context.temp_allocator)
 	problems := domain.report_problems(report, context.temp_allocator)
 
 	if as_json {

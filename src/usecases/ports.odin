@@ -37,8 +37,22 @@ File_System :: struct {
 
 Environment :: struct {
 	get:               proc(key: string, allocator: runtime.Allocator) -> (value: string, found: bool),
+	// A variable as the user saved it, where the system keeps it (the registry on
+	// Windows), for a process started before it was set. Elsewhere: not found.
+	get_saved:         proc(key: string, allocator: runtime.Allocator) -> (value: string, found: bool),
 	working_directory: proc(allocator: runtime.Allocator) -> string,
-	home_directory:    proc(allocator: runtime.Allocator) -> string,
+	// toolgun's settings folder.
+	config_directory:  proc(allocator: runtime.Allocator) -> string,
+	// Where Steam is installed: the registry on Windows, its usual folders elsewhere.
+	steam_roots:       proc(allocator: runtime.Allocator) -> []string,
+	// Where a search for installs starts: drives, the home folder, mounts.
+	search_roots:      proc(allocator: runtime.Allocator) -> []string,
+}
+
+Processes :: struct {
+	// The executables of running programs, as host paths: a program under Wine
+	// or Proton gives its Windows executable, through its prefix's drives.
+	executables: proc(allocator: runtime.Allocator) -> []string,
 }
 
 System_Probe :: struct {
@@ -58,8 +72,9 @@ Http :: struct {
 
 // The ports every use case takes.
 Services :: struct {
-	files:  File_System,
-	env:    Environment,
-	system: System_Probe,
-	http:   Http,
+	files:     File_System,
+	env:       Environment,
+	processes: Processes,
+	system:    System_Probe,
+	http:      Http,
 }

@@ -8,17 +8,18 @@ import "../jsondoc"
 import "../keyvalues"
 
 // Gathers a report on the machine, the s&box install and how the install
-// compares to upstream. offline leaves the network alone.
-doctor :: proc(s: Services, explicit_engine: string, offline: bool, allocator := context.allocator) -> (report: domain.Report) {
+// compares to upstream. The caller picks the install, as picking one may mean
+// asking the user; looked are the places the lookup passed over. offline
+// leaves the network alone.
+doctor :: proc(s: Services, chosen: Maybe(domain.Engine), looked: []domain.Engine_Candidate, offline: bool, allocator := context.allocator) -> (report: domain.Report) {
 	context.allocator = allocator
 	report.system = s.system.read(context.allocator)
-
-	engine, looked, found := find_engine(s, explicit_engine)
 	report.looked = looked
+	report.engine = chosen
+	engine, found := chosen.?
 	if !found {
 		return
 	}
-	report.engine = engine
 	report.built, _ = s.files.modified(join({engine.path, "bin", "managed", "Sandbox.Engine.dll"}, context.temp_allocator))
 
 	if data, ok := s.files.read_file(join({engine.path, domain.ENGINE_VERSION_FILE}, context.temp_allocator), context.temp_allocator); ok {

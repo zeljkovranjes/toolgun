@@ -102,7 +102,7 @@ project_templates_command :: proc(s: usecases.Services, args: []string) -> int {
 	if !ok {
 		return usage_error(error)
 	}
-	engine, _, found := find_engine_or_report(s, parsed.flags["engine"])
+	engine, _, found := resolve_engine(s, parsed.flags["engine"])
 	if !found {
 		return EXIT_FAILURE
 	}
@@ -128,7 +128,7 @@ project_new_command :: proc(s: usecases.Services, args: []string) -> int {
 	if len(parsed.positional) == 0 {
 		return usage_error("project new needs a title")
 	}
-	engine, _, found := find_engine_or_report(s, parsed.flags["engine"])
+	engine, _, found := resolve_engine(s, parsed.flags["engine"])
 	if !found {
 		return EXIT_FAILURE
 	}
