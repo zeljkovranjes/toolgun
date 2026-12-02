@@ -435,6 +435,15 @@ read_name :: proc(full: string) -> (name: Name) {
 		}
 	}
 	name.words = strings.clone(string(buffer[:used]))
+	// MMD names a side with a leading 左 (left) or 右 (right).
+	if name.side == .None {
+		switch {
+		case strings.has_prefix(text, "左"):
+			name.side = .Left
+		case strings.has_prefix(text, "右"):
+			name.side = .Right
+		}
+	}
 	name.kind = kind_of_words(name.words, name.side, name.number)
 	return
 }
@@ -740,7 +749,10 @@ mapping_violations :: proc(mapping: Bone_Mapping, skeleton: Skeleton) -> int {
 	bad := 0
 	for pair in CHAINS {
 		a, b := mapping.bones[pair[0]], mapping.bones[pair[1]]
-		if a >= 0 && b >= 0 && !is_ancestor(skeleton, a, b) {
+		// MMD splits the body at its centre: the lower body (hips) and the
+		// upper body (spine) are siblings, not parent and child.
+		siblings := pair == {.Hips, .Spine_1} && a >= 0 && b >= 0 && skeleton.bones[a].parent == skeleton.bones[b].parent
+		if a >= 0 && b >= 0 && !siblings && !is_ancestor(skeleton, a, b) {
 			bad += 1
 		}
 	}

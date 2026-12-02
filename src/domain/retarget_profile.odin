@@ -39,9 +39,18 @@ build_profile :: proc(skeleton: Skeleton, mapping: Bone_Mapping, allocator := co
 		hips = 0
 	}
 	trunk: []int
-	if head := mapping.bones[.Head]; head >= 0 && is_ancestor(skeleton, hips, head) {
+	head, spine := mapping.bones[.Head], mapping.bones[.Spine_1]
+	switch {
+	case head >= 0 && is_ancestor(skeleton, hips, head):
 		trunk = path_between(skeleton, hips, head, context.temp_allocator)
-	} else {
+	case head >= 0 && spine >= 0 && skeleton.bones[spine].parent == skeleton.bones[hips].parent && is_ancestor(skeleton, spine, head):
+		// MMD's split body: the lower body (hips) beside the upper body.
+		upper := path_between(skeleton, spine, head, context.temp_allocator)
+		joined := make([]int, len(upper) + 1, context.temp_allocator)
+		joined[0] = hips
+		copy(joined[1:], upper)
+		trunk = joined
+	case:
 		trunk = trunk_path(rig, hips)
 	}
 
@@ -84,6 +93,11 @@ build_profile :: proc(skeleton: Skeleton, mapping: Bone_Mapping, allocator := co
 				contact_bone = -1,
 			}
 			limb.role = limb_role(rig, b, k, len(trunk), chain, upright)
+			// With both arms mapped, another chain off the chest is no arm but
+			// hair, a skirt or a strap (an MMD model's accessories).
+			if limb.role == .Arm && mapping.bones[.Upper_Arm_L] >= 0 && mapping.bones[.Upper_Arm_R] >= 0 && !slice.contains(chain, mapping.bones[.Upper_Arm_L]) && !slice.contains(chain, mapping.bones[.Upper_Arm_R]) {
+				limb.role = .Other
+			}
 			if limb.role == .Leg {
 				limb.contact_bone = lowest_bone(rig, chain)
 				limb.contact = DEFAULT_CONTACT
