@@ -146,33 +146,37 @@ a_rig_with_meaningless_names_maps_by_structure :: proc(t: ^testing.T) {
 	testing.expect_value(t, profile.kind, domain.Rig_Kind.Humanoid)
 }
 
-// Khronos's Fox sample: a quadruped gets four leg slots, front and back.
+// Animals with names (Fox, Horse, Pug) and without (Quaternius's Dog, Cat and
+// Wolf: Bone, Bone.001, ...): each is a quadruped with four leg slots.
 @(test)
-a_quadruped_gets_four_leg_slots :: proc(t: ^testing.T) {
-	path := "/tmp/toolgun-fixtures/khronos/Fox.glb"
-	if !os.exists(path) {
-		return
-	}
+quadrupeds_get_four_leg_slots :: proc(t: ^testing.T) {
 	arena: virtual.Arena
 	_ = virtual.arena_init_growing(&arena)
 	defer virtual.arena_destroy(&arena)
 	context.allocator = virtual.arena_allocator(&arena)
 
 	s := adapters.os_services()
-	source, error := usecases.retarget_open(s, path)
-	if !testing.expect_value(t, error, "") {
-		return
-	}
-	mapping, _ := usecases.retarget_detect(s, source.skeleton, nil)
-	profile := usecases.retarget_profile(source.skeleton, mapping)
-	testing.expect_value(t, profile.kind, domain.Rig_Kind.Quadruped)
-	slots := make(map[string]bool)
-	for limb in profile.limbs {
-		if limb.role == .Leg {
-			slots[limb.slot] = true
+	files := []string{"khronos/Fox.glb", "quaternius/Dog.glb", "quaternius/Cat.glb", "quaternius/Wolf.glb", "quaternius/Horse.glb", "quaternius/Pug.glb"}
+	for file in files {
+		path := fmt.aprintf("/tmp/toolgun-fixtures/%s", file)
+		if !os.exists(path) {
+			continue
 		}
-	}
-	for slot in ([]string{"front-left", "front-right", "back-left", "back-right"}) {
-		testing.expectf(t, slots[slot], "no %s leg", slot)
+		source, error := usecases.retarget_open(s, path)
+		if !testing.expectf(t, error == "", "%s: %s", file, error) {
+			continue
+		}
+		mapping, _ := usecases.retarget_detect(s, source.skeleton, nil)
+		profile := usecases.retarget_profile(source.skeleton, mapping)
+		testing.expectf(t, profile.kind == .Quadruped, "%s is %v", file, profile.kind)
+		slots := make(map[string]bool)
+		for limb in profile.limbs {
+			if limb.role == .Leg {
+				slots[limb.slot] = true
+			}
+		}
+		for slot in ([]string{"front-left", "front-right", "back-left", "back-right"}) {
+			testing.expectf(t, slots[slot], "%s: no %s leg", file, slot)
+		}
 	}
 }
