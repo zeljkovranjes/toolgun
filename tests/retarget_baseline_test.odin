@@ -5,6 +5,7 @@ import "core:math"
 import "core:math/linalg"
 import "core:mem/virtual"
 import "core:os"
+import "core:slice"
 import "core:testing"
 
 import "../src/adapters"
@@ -472,5 +473,79 @@ fingers_curl_and_spread_as_the_sources :: proc(t: ^testing.T) {
 		testing.expectf(t, measured > 0, "%s on %s: no finger joint mapped on both", c.source, c.target)
 		testing.expectf(t, worst_pose <= 4, "%s %s on %s: %v off the source's by %.1f degrees at frame %d", c.source, c.clip, c.target, worst_role, worst_pose, worst_frame)
 		testing.expectf(t, worst_step <= 1, "%s %s on %s: a finger joint moves %.1f degrees off the source's between frames", c.source, c.clip, c.target, worst_step)
+	}
+}
+
+// A CMU walk onto the Human stands on the floor in every frame: its rest has
+// the hips at the origin and the feet 17 units below, while the clip's feet
+// walk on y = 0. Each frame's lowest foot joint on the target, above its rest
+// ground, is the source's above where the clip's feet stand (the median of
+// the lowest foot over the frames), scaled by the hip-height ratio, within
+// 6 cm (the feet's shapes differ; the rest put it 94 cm up).
+@(test)
+bvh_walk_on_the_human_stands_on_the_floor :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	s := adapters.os_services()
+	engine := citizen_engine(s)
+	walk := "/tmp/toolgun-fixtures/vm/datasets/cmu/02_01.bvh"
+	if engine == "" || !os.exists(walk) {
+		return
+	}
+	from, from_ok := open_rig(t, s, walk, engine)
+	onto, onto_ok := open_rig(t, s, join(engine, "addons/citizen/Assets/models/citizen_human/human.vmdl"), engine)
+	if !from_ok || !onto_ok {
+		return
+	}
+	clip, clip_error := usecases.retarget_load_clip(s, from.source, 0)
+	if !testing.expect(t, clip_error == "", clip_error) {
+		return
+	}
+	lowest :: proc(world: []model.Transform, mapping: domain.Bone_Mapping, up: [3]f32) -> f32 {
+		low := max(f32)
+		for r in ([4]domain.Role{.Foot_L, .Toe_L, .Foot_R, .Toe_R}) {
+			if b := mapping.bones[r]; b >= 0 {
+				low = min(low, linalg.dot(world[b].translation, up))
+			}
+		}
+		return low
+	}
+	up_s, up_t := linalg.normalize(from.profile.up), linalg.normalize(onto.profile.up)
+	rest_t := make([]model.Transform, len(onto.source.skeleton.bones))
+	model.rest_world(onto.source.skeleton, rest_t)
+	ground_t := lowest(rest_t, onto.mapping, up_t)
+	world_s := make([]model.Transform, len(from.source.skeleton.bones))
+	world_t := make([]model.Transform, len(onto.source.skeleton.bones))
+	source_low := make([]f32, clip.frames)
+	for f in 0 ..< clip.frames {
+		domain.global_pose(from.source.skeleton, clip, f, world_s)
+		source_low[f] = lowest(world_s, from.mapping, up_s)
+	}
+	sorted := slice.clone(source_low)
+	slice.sort(sorted)
+	floor_s := sorted[len(sorted) / 2]
+	unit := onto.source.skeleton.unit_meters > 0 ? onto.source.skeleton.unit_meters : 0.0254
+	for passes in ([2]bit_set[domain.Retarget_Pass]{{.Baseline}, domain.DEFAULT_RETARGET_OPTIONS.passes - {.Patch_Match}}) {
+		options := domain.DEFAULT_RETARGET_OPTIONS
+		options.passes = passes
+		out, report := usecases.retarget_clip(from, onto, clip, options)
+		ratio := report.baseline.root_scale
+		worst: f32
+		worst_frame := -1
+		for f in 0 ..< out.frames {
+			domain.global_pose(onto.source.skeleton, out, f, world_t)
+			// Steps 2-5 keep the feet above the ground the source's dip under.
+			want := (source_low[f] - floor_s) * ratio
+			if .Foot_Contacts in passes {
+				want = max(want, 0)
+			}
+			off := abs((lowest(world_t, onto.mapping, up_t) - ground_t) - want)
+			if off > worst {
+				worst, worst_frame = off, f
+			}
+		}
+		testing.expectf(t, worst * unit <= 0.06, "%v: the lowest foot is %.1f cm off the source's at frame %d", passes, worst * unit * 100, worst_frame)
 	}
 }

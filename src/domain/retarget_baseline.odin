@@ -8,6 +8,7 @@ package domain
 
 import "core:math"
 import "core:math/linalg"
+import "core:slice"
 
 import "../formats/model"
 
@@ -62,6 +63,10 @@ Baseline_Options :: struct {
 	// A bone shorter than this fraction of the body's height has no direction
 	// to align.
 	min_bone:       f32,
+	// The source's ground is its rest's lowest foot, unless its feet stand
+	// further than this fraction of its height from it through the clip (a
+	// BVH's rest: hips at the origin, the clip's feet on y = 0).
+	clip_ground:    f32,
 }
 
 DEFAULT_BASELINE :: Baseline_Options {
@@ -76,6 +81,7 @@ DEFAULT_BASELINE :: Baseline_Options {
 	root_scale    = 0,
 	in_place      = false,
 	min_bone      = 0.005,
+	clip_ground   = 0.1,
 }
 
 // How the baseline went.
@@ -441,6 +447,20 @@ plan_baseline :: proc(job: Retarget_Job, report: ^Baseline_Report, allocator := 
 	report.root_scale = plan.ratio
 	plan.origin_s = origin_s
 	plan.origin_t = origin_t
+	// A source rest off its clip's floor: the hips' height is measured from
+	// where the clip's feet stand, or every frame floats (or sinks) by the
+	// gap, scaled. A target of the same skeleton shares the clip's floor.
+	if up_s := linalg.normalize0(job.source_profile.up); hips_s >= 0 && linalg.length(up_s) > 0.5 {
+		if floor, ok := clip_floor(job.source, job.source_clip, sm, job.source_profile); ok {
+			lift := floor - linalg.dot(origin_s, up_s)
+			if abs(lift) > options.clip_ground * job.source_profile.height {
+				plan.origin_s += up_s * lift
+				if same_skeleton(job.source, job.target) {
+					plan.origin_t += linalg.normalize0(job.target_profile.up) * lift
+				}
+			}
+		}
+	}
 
 	plan.rule = make([]Bone_Rule, nt)
 	plan.from = make([]int, nt)
@@ -997,6 +1017,56 @@ hip_height :: proc(skeleton: Skeleton, hips: int, mapping: Bone_Mapping, profile
 	height = linalg.dot(at, up) - ground
 	origin = at - up * height
 	return
+}
+
+// Where a clip's feet stand: the median over its frames of the lowest foot,
+// toe or contact joint (the bones hip_height takes the rest's ground from).
+// In a walk one foot is down in every frame, so the median is a planted one.
+@(private = "file")
+clip_floor :: proc(skeleton: Skeleton, clip: Clip, mapping: Bone_Mapping, profile: Body_Profile) -> (floor: f32, ok: bool) {
+	if clip.frames == 0 || clip.bone_count != len(skeleton.bones) {
+		return
+	}
+	up := linalg.normalize0(profile.up)
+	bones := make([dynamic]int, context.temp_allocator)
+	for role in ([?]Role{.Foot_L, .Foot_R, .Toe_L, .Toe_R}) {
+		if b := mapping.bones[role]; b >= 0 {
+			append(&bones, b)
+		}
+	}
+	for limb in profile.limbs {
+		if limb.contact_bone >= 0 && limb.contact_bone < len(skeleton.bones) {
+			append(&bones, limb.contact_bone)
+		}
+	}
+	if len(bones) == 0 {
+		return
+	}
+	world := make([]Transform, len(skeleton.bones), context.temp_allocator)
+	lowest := make([]f32, clip.frames, context.temp_allocator)
+	for f in 0 ..< clip.frames {
+		global_pose(skeleton, clip, f, world)
+		lowest[f] = max(f32)
+		for b in bones {
+			lowest[f] = min(lowest[f], linalg.dot(world[b].translation, up))
+		}
+	}
+	slice.sort(lowest)
+	return lowest[len(lowest) / 2], true
+}
+
+// Whether two skeletons are one: the same bones, by name, under the same parents.
+@(private = "file")
+same_skeleton :: proc(a, b: Skeleton) -> bool {
+	if len(a.bones) != len(b.bones) {
+		return false
+	}
+	for bone, i in a.bones {
+		if bone.name != b.bones[i].name || bone.parent != b.bones[i].parent {
+			return false
+		}
+	}
+	return true
 }
 
 // A twist bone's plan: the limb it twists with and how much of its twist.
