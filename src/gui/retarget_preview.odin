@@ -72,6 +72,10 @@ Rig_View :: struct {
 	rest_joints:  [][3]f32,
 	joints:       [][3]f32,
 	screen:       [][2]f32,
+	// Whether some vertex follows each bone (every bone for a stand-in body
+	// or meshes without skin): helpers and IK targets do not, and are drawn
+	// only when they play a role or the bone picker points at them.
+	weighted:     []bool,
 	// Every mesh's vertices one after another: at rest, and posed.
 	rest_positions: [][3]f32,
 	rest_normals: [][3]f32,
@@ -150,6 +154,23 @@ view_build :: proc(view: ^Rig_View, source: ^usecases.Retarget_Source) {
 	}
 	if vertex_count == 0 && n > 1 {
 		view.meshes, view.stand_in = stand_in_body(source.skeleton, view.rest_joints), true
+	}
+	view.weighted = make([]bool, n)
+	skinned := false
+	for mesh in view.meshes {
+		if view.stand_in || len(mesh.joints) != len(mesh.positions) || len(mesh.weights) != len(mesh.positions) {
+			continue
+		}
+		for joints, v in mesh.joints {
+			for j, k in joints {
+				if mesh.weights[v][k] > 0 && int(j) < n {
+					view.weighted[j], skinned = true, true
+				}
+			}
+		}
+	}
+	if !skinned {
+		slice.fill(view.weighted, true)
 	}
 	vertex_count = 0
 	triangle_count := 0
@@ -657,28 +678,39 @@ retarget_center :: proc() {
 	camera := &s.camera
 	both := extras_side_by_side()
 	if clay.UI()({layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_3), childGap = pxu(SPACE_3), layoutDirection = .TopToBottom}}) {
-		if row() {
-			extras_layout_switch()
-			if !both {
-				side := int(s.side)
-				if segmented("retarget-preview-side", {"Source", "Target"}, &side) {
-					s.side = Retarget_Side(side)
-					s.selected_role, s.picker_role = -1, -1
+		// The toolbar on one row, or on two when the column is narrower than
+		// it (as last laid out): the view toggles go to the second.
+		toolbar := clay.ID("retarget-toolbar")
+		narrow := false
+		if data := clay.GetElementData(toolbar); data.found && data.boundingBox.width > 0 {
+			narrow = toolbar_width(both) > data.boundingBox.width
+		}
+		if narrow != toolbar_narrow {
+			toolbar_narrow = narrow
+			windows[.Retarget].again = true
+		}
+		if clay.UI(toolbar)({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
+			if row() {
+				extras_layout_switch()
+				if !both {
+					side := int(s.side)
+					if segmented("retarget-preview-side", PREVIEW_SIDES[:], &side) {
+						s.side = Retarget_Side(side)
+						s.selected_role, s.picker_role = -1, -1
+					}
+				}
+				angle := int(camera.angle)
+				if segmented("retarget-angle", PREVIEW_ANGLES[:], &angle) {
+					camera.angle = View_Angle(angle)
+				}
+				if !narrow {
+					view_toggles(camera)
 				}
 			}
-			angle := int(camera.angle)
-			if segmented("retarget-angle", {"Front", "Side", "Orbit"}, &angle) {
-				camera.angle = View_Angle(angle)
-			}
-			_ = checkbox("retarget-show-mesh", &camera.show_mesh)
-			label("Mesh", t.text, SIZE_SMALL, wrap = .None)
-			_ = checkbox("retarget-show-bones", &camera.show_bones)
-			label("Bones", t.text, SIZE_SMALL, wrap = .None)
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			if link("retarget-reset-view", "Reset view", size = SIZE_SMALL) {
-				hide := camera^
-				camera^ = CAMERA_DEFAULT
-				camera.show_mesh, camera.show_bones = hide.show_mesh, hide.show_bones
+			if narrow {
+				if row() {
+					view_toggles(camera)
+				}
 			}
 		}
 
@@ -725,6 +757,46 @@ retarget_center :: proc() {
 	}
 }
 
+@(private = "file")
+PREVIEW_SIDES := [?]string{"Source", "Target"}
+@(private = "file")
+PREVIEW_ANGLES := [?]string{"Front", "Side", "Orbit"}
+
+// Whether the toolbar took two rows when last laid out.
+@(private = "file")
+toolbar_narrow: bool
+
+// The preview toolbar's width on one row.
+@(private = "file")
+toolbar_width :: proc(both: bool) -> f32 {
+	gap := px(SPACE_2)
+	small := pxu(SIZE_SMALL)
+	width := segmented_width(PREVIEW_LAYOUTS[:]) + gap + segmented_width(PREVIEW_ANGLES[:])
+	if !both {
+		width += gap + segmented_width(PREVIEW_SIDES[:])
+	}
+	// Two checkboxes and their labels, the spacer and Reset view.
+	width += 4 * gap + 2 * px(16) + text_width("Mesh", .Regular, small) + text_width("Bones", .Regular, small)
+	width += 2 * gap + text_width("Reset view", .Regular, small)
+	return math.ceil(width)
+}
+
+// Show the mesh and bones, and reset the camera.
+@(private = "file")
+view_toggles :: proc(camera: ^Camera) {
+	t := ui.theme
+	_ = checkbox("retarget-show-mesh", &camera.show_mesh)
+	label("Mesh", t.text, SIZE_SMALL, wrap = .None)
+	_ = checkbox("retarget-show-bones", &camera.show_bones)
+	label("Bones", t.text, SIZE_SMALL, wrap = .None)
+	if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+	if link("retarget-reset-view", "Reset view", size = SIZE_SMALL) {
+		hide := camera^
+		camera^ = CAMERA_DEFAULT
+		camera.show_mesh, camera.show_bones = hide.show_mesh, hide.show_bones
+	}
+}
+
 // Orbit by dragging, zoom with the wheel, and a click on a bone: it takes the
 // role selected in the mapping table, or selects its own role.
 @(private = "file")
@@ -766,7 +838,7 @@ preview_input :: proc(rig: ^Retarget_Rig, canvas: clay.ElementId) {
 		best := px(10) * px(10)
 		for p, i in rig.view.screen {
 			d := linalg.length2(p - ui.pointer)
-			if d < best {
+			if d < best && bone_shown(rig, i) {
 				best, camera.hover = d, i
 			}
 		}
@@ -1235,13 +1307,24 @@ render_mesh :: proc(view: ^Rig_View, rows: [3][3]f32, origin: [2]f32, scale: f32
 	_ = sdl.UpdateTexture(canvas.texture, nil, raw_data(canvas.target.color), i32(width * 4))
 }
 
+// Whether the skeleton shows a bone: one with a role or skin, or the one the
+// bone picker points at.
+@(private = "file")
+bone_shown :: proc(rig: ^Retarget_Rig, bone: int) -> bool {
+	s := &app.retarget
+	if rig.role_of[bone] >= 0 || bone < len(rig.view.weighted) && rig.view.weighted[bone] {
+		return true
+	}
+	return bone == s.picker_bone && rig == &s.rigs[s.side]
+}
+
 @(private = "file")
 draw_skeleton :: proc(rig: ^Retarget_Rig, view: ^Rig_View) {
 	s := &app.retarget
 	t := ui.theme
 	bones := view.source.skeleton.bones
 	width := max(1.5, px(2))
-	// Bones without a role (helpers, IK targets, twist bones) stay faint, so
+	// Bones without a role (twist bones, a hand's attachment) stay faint, so
 	// the mapped skeleton reads first.
 	color_of :: proc(rig: ^Retarget_Rig, bone: int) -> sdl.FColor {
 		if bone >= 0 && bone < len(rig.role_of) && rig.role_of[bone] >= 0 {
@@ -1251,26 +1334,50 @@ draw_skeleton :: proc(rig: ^Retarget_Rig, view: ^Rig_View) {
 		faint.a = 0.45
 		return faint
 	}
-	for bone, i in bones {
-		if bone.parent < 0 {
+	for i in 0 ..< len(bones) {
+		if !bone_shown(rig, i) {
+			continue
+		}
+		// From the nearest shown ancestor: a helper between two bones does
+		// not break the line, and none leads out to a hidden one.
+		parent := bones[i].parent
+		for parent >= 0 && !bone_shown(rig, parent) {
+			parent = bones[parent].parent
+		}
+		if parent < 0 {
 			continue
 		}
 		// A segment is the parent's bone when both ends have roles; one to a
-		// helper (a hand's attachment, an IK target) stays faint.
-		if rig.role_of[bone.parent] >= 0 && rig.role_of[i] >= 0 {
-			stroke(view.screen[bone.parent], view.screen[i], width, color_of(rig, bone.parent))
+		// bone without a role stays faint.
+		if rig.role_of[parent] >= 0 && rig.role_of[i] >= 0 {
+			stroke(view.screen[parent], view.screen[i], width, color_of(rig, parent))
 		} else {
-			stroke(view.screen[bone.parent], view.screen[i], max(1, px(1)), color_of(rig, -1))
+			stroke(view.screen[parent], view.screen[i], max(1, px(1)), color_of(rig, -1))
 		}
 	}
+	// The role selected or hovered in the mapping table shows on both rigs;
+	// the bone under the pointer, and on the other rig the bone of its role.
 	selected := -1
 	if s.selected_role >= 0 {
 		selected = rig.mapping.bones[domain.Role(s.selected_role)]
 	}
+	hover := -1
+	shown_side: Retarget_Side = rig == &s.rigs[.Target] ? .Target : .Source
+	switch {
+	case s.hover_role >= 0:
+		hover = rig.mapping.bones[domain.Role(s.hover_role)]
+	case shown_side == s.side:
+		hover = s.camera.hover
+	case:
+		hover = domain.partner_bone(s.rigs[s.side].mapping, rig.mapping, s.camera.hover)
+	}
 	for p, i in view.screen {
+		if !bone_shown(rig, i) {
+			continue
+		}
 		r := rig.role_of[i] >= 0 ? px(3) : px(2)
 		disc(p, r, color_of(rig, i))
-		if i == selected || i == s.camera.hover {
+		if i == selected || i == hover || i == s.picker_bone && shown_side == s.side {
 			ring(p, px(7), max(1.5, px(2)), to_fcolor(i == selected ? t.focus : t.text))
 		}
 	}

@@ -524,3 +524,22 @@ unity_chan_maps_every_core_role_and_keeps_its_motion :: proc(t: ^testing.T) {
 	result := usecases.retarget_compatibility(usecases.retarget_profile(source, mapping), usecases.retarget_profile(target, target_mapping), mapping, target_mapping)
 	testing.expectf(t, result.verdict == .Compatible, "%v: %v", result.verdict, result.reasons)
 }
+
+// Hovering a bone on one rig picks the bone with its role on the other, both
+// ways; a bone with no role, or a role the other rig lacks, picks none.
+@(test)
+partner_bone_maps_through_the_role :: proc(t: ^testing.T) {
+	source, target := domain.mapping_empty(), domain.mapping_empty()
+	// Bone indices that differ between the rigs, and one that each rig uses
+	// for a different role (5: the source's calf, the target's upper arm).
+	source.bones[.Upper_Arm_L], target.bones[.Upper_Arm_L] = 9, 5
+	source.bones[.Calf_L], target.bones[.Calf_L] = 5, 30
+	source.bones[.Clavicle_L] = 8
+	testing.expect_value(t, domain.partner_bone(target, source, 5), 9)
+	testing.expect_value(t, domain.partner_bone(source, target, 9), 5)
+	testing.expect_value(t, domain.partner_bone(source, target, 5), 30)
+	testing.expect_value(t, domain.partner_bone(target, source, 30), 5)
+	testing.expect_value(t, domain.partner_bone(source, target, 8), -1)
+	testing.expect_value(t, domain.partner_bone(source, target, 7), -1)
+	testing.expect_value(t, domain.partner_bone(source, target, -1), -1)
+}

@@ -7,9 +7,27 @@ import "core:strings"
 import "../domain"
 import "../usecases"
 
-// The step of the retargeter that is built. Everything from a later step is
-// shown, turned off, with the step it comes in.
-RETARGET_STEP :: 1
+// The steps a run of passes went through, for the retargeter's header:
+// "Step 1 · Baseline", or "Steps 1–5 · Penetration pass" up to the last.
+retarget_steps_text :: proc(passes: bit_set[domain.Retarget_Pass]) -> string {
+	step_of := [domain.Retarget_Pass]int {
+		.Baseline      = 1,
+		.Reach         = 1,
+		.Foot_Contacts = 2,
+		.Contacts      = 4,
+		.Penetration   = 5,
+		.Patch_Match   = 6,
+		.Final_Check   = 0,
+	}
+	last := 1
+	for pass in passes {
+		last = max(last, step_of[pass])
+	}
+	if last == 1 {
+		return fmt.tprintf("Step 1 · %s", RETARGET_STEP_NAMES[1])
+	}
+	return fmt.tprintf("Steps 1–%d · %s", last, RETARGET_STEP_NAMES[last])
+}
 
 RETARGET_STEP_NAMES := [7]string {
 	"Bone mapping",

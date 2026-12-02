@@ -389,11 +389,14 @@ extras_play_controls :: proc(clip: ^domain.Clip) {
 	}
 }
 
+// The preview's layouts, as Preview_Layout orders them.
+PREVIEW_LAYOUTS := [?]string{"One", "Side by side"}
+
 // Side by side or one rig, for the preview's toolbar.
 extras_layout_switch :: proc() {
 	e := extras_ready()
 	layout := int(e.layout)
-	if segmented("retarget-layout", {"One", "Side by side"}, &layout) {
+	if segmented("retarget-layout", PREVIEW_LAYOUTS[:], &layout) {
 		e.layout = Preview_Layout(layout)
 		windows[.Retarget].again = true
 	}

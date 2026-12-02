@@ -1,6 +1,7 @@
 package main
 
 import "core:fmt"
+import "core:math"
 import "core:mem/virtual"
 import "core:path/filepath"
 import "core:strconv"
@@ -101,6 +102,11 @@ Retarget_State :: struct {
 	picker_index: int,
 	picker_filter: Field,
 	preset_menu:  bool,
+	// The role whose row the pointer is over in the mapping table, and the
+	// bone the open bone picker points at (under the pointer or chosen by
+	// key); -1 for none. Set as each frame is laid out, drawn with it.
+	hover_role:   int,
+	picker_bone:  int,
 	show_fingers: bool,
 	save_open:    bool,
 	save_name:    Field,
@@ -674,6 +680,7 @@ preset_label :: proc(rig: ^Retarget_Rig, name: string) -> string {
 retarget_frame :: proc() {
 	s := &app.retarget
 	retarget_poll()
+	s.hover_role, s.picker_bone = -1, -1
 	now := sdl.GetTicks()
 	delta := f32(now - s.last_tick) / 1000
 	s.last_tick = now
@@ -715,7 +722,7 @@ retarget_header :: proc() {
 		if s.duo.on {
 			duo_header()
 		} else {
-			step_chip(presenters.RETARGET_STEP)
+			step_chip(presenters.retarget_steps_text(preview_passes()))
 			if compat, ok := s.compat.?; ok {
 				verdict_chip(compat.verdict)
 			}
@@ -737,15 +744,31 @@ retarget_header :: proc() {
 	}
 }
 
-// "Step 0 · Bone mapping" on a tinted pill.
-step_chip :: proc(step: int) {
+// The passes the Target preview went through, or will once it is made.
+@(private = "file")
+preview_passes :: proc() -> bit_set[domain.Retarget_Pass] {
+	s := &app.retarget
+	if p := s.preview_shown; p != nil && p.ok {
+		return p.retarget_report.passes_run
+	}
+	passes: bit_set[domain.Retarget_Pass]
+	for pass in s.options.passes {
+		if domain.RETARGET_PASSES[pass] != nil && (pass != .Patch_Match || s.options.patch) {
+			passes += {pass}
+		}
+	}
+	return passes
+}
+
+// "Steps 1–5 · Penetration pass" on a tinted pill.
+step_chip :: proc(text: string) {
 	t := ui.theme
 	if clay.UI()({
 		layout = {sizing = {fit(), fit()}, padding = pad(SPACE_2, 2)},
 		backgroundColor = t.selection,
 		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
 	}) {
-		label(fmt.tprintf("Step %d · %s", step, presenters.RETARGET_STEP_NAMES[step]), t.text, SIZE_SMALL, .Semibold, .None)
+		label(text, t.text, SIZE_SMALL, .Semibold, .None)
 	}
 }
 
@@ -1043,7 +1066,9 @@ radio :: proc(on: bool) {
 	}
 }
 
-// Buttons for one choice among a few; reports a change.
+// Buttons for one choice among a few; reports a change. Each is never narrower
+// than its label in the selected weight, so a row short of room cannot clip
+// one and choosing one does not shift the rest.
 segmented :: proc(id: string, choices: []string, selected: ^int, enabled := true) -> (changed: bool) {
 	t := ui.theme
 	if clay.UI()({
@@ -1067,7 +1092,7 @@ segmented :: proc(id: string, choices: []string, selected: ^int, enabled := true
 				edge = {color = t.focus, width = clay.BorderOutside(pxu(FOCUS_RING))}
 			}
 			if clay.UI(eid)({
-				layout = {sizing = {fit(), grow()}, padding = pad(SPACE_3, 0), childAlignment = {y = .Center}},
+				layout = {sizing = {clay.SizingFit({min = segment_width(choice)}), grow()}, padding = pad(SPACE_3, 0), childAlignment = {x = .Center, y = .Center}},
 				backgroundColor = fill,
 				cornerRadius = clay.CornerRadiusAll(px(CORNER - 1)),
 				border = edge,
@@ -1077,6 +1102,21 @@ segmented :: proc(id: string, choices: []string, selected: ^int, enabled := true
 		}
 	}
 	return
+}
+
+// One choice's width in a segmented control.
+@(private = "file")
+segment_width :: proc(choice: string) -> f32 {
+	return math.ceil(text_width(choice, .Semibold, pxu(SIZE_SMALL))) + 2 * px(SPACE_3)
+}
+
+// The width a segmented control takes.
+segmented_width :: proc(choices: []string) -> f32 {
+	width := f32(4 + 2 * max(len(choices) - 1, 0))
+	for choice in choices {
+		width += segment_width(choice)
+	}
+	return width
 }
 
 // Where the clips go: a new VMDL (Export writes the source as it is, with its

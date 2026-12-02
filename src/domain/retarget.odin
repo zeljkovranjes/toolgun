@@ -170,6 +170,21 @@ mapping_empty :: proc() -> (mapping: Bone_Mapping) {
 	return
 }
 
+// The bone of onto's rig that plays the role bone plays in from's: the same
+// part of the body on the other rig, or -1 when bone plays no role or onto has
+// no bone for it.
+partner_bone :: proc(from, onto: Bone_Mapping, bone: int) -> int {
+	if bone < 0 {
+		return -1
+	}
+	for b, role in from.bones {
+		if b == bone {
+			return onto.bones[role]
+		}
+	}
+	return -1
+}
+
 Rest_Pose :: enum u8 {
 	Unknown,
 	T,

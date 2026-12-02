@@ -174,6 +174,9 @@ role_row :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source, role: do
 		selected = !selected
 	}
 	bone := rig.mapping.bones[role]
+	if hovered(id) {
+		s.hover_role = int(role)
+	}
 	if clay.UI(id)({
 		layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, 3), childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
 		backgroundColor = selected ? t.selection : (hovered(id) ? t.hover : clay.Color{}),
@@ -311,6 +314,7 @@ bone_picker :: proc(rig: ^Retarget_Rig, skeleton: domain.Skeleton, role: domain.
 		return
 	}
 	s.picker_index = shown[at] + 1
+	s.picker_bone = shown[at]
 
 	if clay.UI(id)(popup_frame(cell, 300)) {
 		label(fmt_tprint("Bone for ", presenters.role_label(role)), t.text, SIZE_SMALL, .Semibold, .None)
@@ -324,6 +328,9 @@ bone_picker :: proc(rig: ^Retarget_Rig, skeleton: domain.Skeleton, role: domain.
 				if clicked(row_id) {
 					rig_assign(rig, role, bone)
 					s.picker_role = -1
+				}
+				if hovered(row_id) && bone >= 0 {
+					s.picker_bone = bone
 				}
 				decl := list_row(row_id, i == at)
 				decl.layout.sizing.height = clay.SizingFit({min = px(24)})
