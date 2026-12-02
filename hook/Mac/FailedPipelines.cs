@@ -4,12 +4,12 @@ using MonoMod.RuntimeDetour;
 namespace Toolgun.Hook.Mac;
 
 /// <summary>
-/// MoltenVK cannot build some of s&amp;box's pipelines (the editor's gizmo lines use a geometry
-/// shader, which Metal lacks) and fails them with VK_ERROR_INITIALIZATION_FAILED. The engine asks
-/// again every frame, ten times, and each ask is a full shader translation in MoltenVK: some
-/// fifteen failed builds a second on an M1. A pipeline that failed so is remembered by its shader
-/// modules, layout and render pass, and later asks for it fail at once without going down to
-/// MoltenVK. Nothing is cut short before it has failed once.
+/// MoltenVK cannot build some of s&amp;box's pipelines (shaders written around a geometry shader,
+/// which Metal lacks; see GizmoLines) and fails them with VK_ERROR_INITIALIZATION_FAILED. The
+/// engine asks again every frame, ten times, and each ask is a full shader translation in
+/// MoltenVK: some fifteen failed builds a second on an M1. A pipeline that failed so is
+/// remembered by its shader modules, layout and render pass, and later asks for it fail at once
+/// without going down to MoltenVK. Nothing is cut short before it has failed once.
 /// </summary>
 internal static class FailedPipelines
 {
