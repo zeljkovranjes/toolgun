@@ -21,11 +21,7 @@ GROUND_TOUCH :: 0.25
 // it as a limb, tagged leg when its end touches the ground at rest, then arm,
 // tail, wing, antenna or other; slots name where each limb sits.
 build_profile :: proc(skeleton: Skeleton, mapping: Bone_Mapping, allocator := context.allocator) -> (profile: Body_Profile) {
-	skeleton := skeleton
-	if axis, ok := standing_axis(skeleton, mapping); ok {
-		skeleton.up_axis = axis
-	}
-	rig := analyze(skeleton, context.temp_allocator)
+	rig := analyze(skeleton, context.temp_allocator, standing_up(skeleton, mapping))
 	context.allocator = allocator
 	profile.up = rig.up
 	profile.left = rig.left
@@ -95,6 +91,7 @@ build_profile :: proc(skeleton: Skeleton, mapping: Bone_Mapping, allocator := co
 			append(&limbs, limb)
 		}
 	}
+	find_wings(rig, limbs[:], upright)
 	name_slots(rig, limbs[:])
 	for &limb in limbs {
 		radius: f32 = 0.02
@@ -113,35 +110,30 @@ build_profile :: proc(skeleton: Skeleton, mapping: Bone_Mapping, allocator := co
 	return
 }
 
-// The axis a mapped humanoid stands along, from its feet to its head, when that
-// is a positive axis: some files rest lying down whatever they declare
-// (LaFAN1's BVH skeleton lies along Z).
-standing_axis :: proc(skeleton: Skeleton, mapping: Bone_Mapping) -> (axis: Up_Axis, ok: bool) {
-	head, left, right := mapping.bones[.Head], mapping.bones[.Foot_L], mapping.bones[.Foot_R]
-	if head < 0 || left < 0 || right < 0 {
-		return
+// Which way a body mapped by name stands, from its feet up to its hips, snapped
+// to the nearest axis when close to one: files rest in any orientation
+// whatever they declare. Zero unless hips and feet are sure (named) and the
+// spine rises the same way, so a rig whose rest is no standing pose (LaFAN1's
+// BVH: legs along +X, spine along -Y) keeps its file's axis.
+standing_up :: proc(skeleton: Skeleton, mapping: Bone_Mapping) -> [3]f32 {
+	hips, left, right, head := mapping.bones[.Hips], mapping.bones[.Foot_L], mapping.bones[.Foot_R], mapping.bones[.Head]
+	if hips < 0 || left < 0 || right < 0 || head < 0 || mapping.confidence[.Hips] < 1 || mapping.confidence[.Foot_L] < 1 || mapping.confidence[.Foot_R] < 1 {
+		return {}
 	}
 	world := make([]Transform, len(skeleton.bones), context.temp_allocator)
 	model.rest_world(skeleton, world)
-	v := world[head].translation - 0.5 * (world[left].translation + world[right].translation)
-	k := 0
-	for c in 1 ..< 3 {
-		if abs(v[c]) > abs(v[k]) {
-			k = c
+	v := linalg.normalize0(world[hips].translation - 0.5 * (world[left].translation + world[right].translation))
+	if linalg.dot(linalg.normalize0(world[head].translation - world[hips].translation), v) < 0.7 {
+		return {}
+	}
+	for c in 0 ..< 3 {
+		if abs(v[c]) > 0.9 {
+			axis: [3]f32
+			axis[c] = v[c] > 0 ? 1 : -1
+			return axis
 		}
 	}
-	// Only when the declared axis is clearly not up for this body, and another is.
-	declared := up_vector(skeleton.up_axis)
-	if v[k] <= 0 || linalg.dot(v, declared) > 0.3 * linalg.length(v) || abs(v[k]) < 0.8 * linalg.length(v) {
-		return
-	}
-	switch k {
-	case 0:
-		return .X, true
-	case 1:
-		return .Y, true
-	}
-	return .Z, true
+	return v
 }
 
 // The bones from an ancestor down to a bone, both included.
@@ -184,7 +176,8 @@ limb_role :: proc(rig: Rig, from, at, trunk_length: int, chain: []int, upright: 
 			return .Other
 		}
 	}
-	central := is_central(rig, chain[0]) && is_central(rig, tip)
+	// Middle chains may lean a little out of line by their far end (a tail).
+	central := is_central(rig, chain[0]) && abs(across(rig, tip)) < 0.12 * rig.height
 	// On a standing body, what leaves the trunk above the hips is an arm
 	// however low it hangs.
 	if upright && at > 0 && !central && rig.names[chain[0]].kind != .Thigh {
@@ -207,7 +200,78 @@ limb_role :: proc(rig: Rig, from, at, trunk_length: int, chain: []int, upright: 
 	if at == trunk_length - 1 {
 		return .Other
 	}
+	// Off the hips, hanging back near the middle: a tail that leans aside.
+	if at == 0 && linalg.dot(rig.position[tip] - rig.position[from], rig.forward) < 0 && abs(across(rig, tip)) < 0.2 * rig.height {
+		return .Tail
+	}
 	return .Arm
+}
+
+// Wings on a body that does not stand: of a single pair of legs, when the
+// body has another, much shorter pair of side limbs hanging lower than its
+// trunk and nearer its middle, the long pair are the wings and the short pair
+// the legs (a bird resting with its wings down).
+@(private)
+find_wings :: proc(rig: Rig, limbs: []Limb, upright: bool) {
+	if upright {
+		return
+	}
+	legs := make([dynamic]int, context.temp_allocator)
+	others := make([dynamic]int, context.temp_allocator)
+	for limb, i in limbs {
+		#partial switch limb.role {
+		case .Leg:
+			append(&legs, i)
+		case .Arm, .Other:
+			if !is_central(rig, limb.chain.bones[0]) {
+				append(&others, i)
+			}
+		}
+	}
+	if len(legs) != 2 || len(others) < 2 {
+		return
+	}
+	long, reach := max(f32), max(f32)
+	for i in legs {
+		long = min(long, chain_length(rig, limbs[i].chain.bones))
+		reach = min(reach, max_across(rig, limbs[i].chain.bones))
+	}
+	short := make([dynamic]int, context.temp_allocator)
+	for i in others {
+		bones := limbs[i].chain.bones
+		if chain_length(rig, bones) * 1.5 <= long && max_across(rig, bones) * 2 <= reach && abs(across(rig, bones[len(bones) - 1])) > 0.04 * rig.height && height_of(rig, bones[len(bones) - 1]) < height_of(rig, bones[0]) {
+			append(&short, i)
+		}
+	}
+	if len(short) < 2 {
+		return
+	}
+	for i in legs {
+		limbs[i].role = .Wing
+		limbs[i].contact_bone = -1
+		limbs[i].contact = {}
+	}
+	for i in short {
+		limbs[i].role = .Leg
+		limbs[i].contact_bone = lowest_bone(rig, limbs[i].chain.bones)
+		limbs[i].contact = DEFAULT_CONTACT
+	}
+}
+
+@(private)
+chain_length :: proc(rig: Rig, bones: []int) -> (length: f32) {
+	for k in 1 ..< len(bones) {
+		length += linalg.length(rig.position[bones[k]] - rig.position[bones[k - 1]])
+	}
+	return
+}
+
+@(private)
+max_across :: proc(rig: Rig, bones: []int) -> (reach: f32) {
+	for b in bones {
+		reach = max(reach, abs(across(rig, b)))
+	}
+	return
 }
 
 @(private)
@@ -508,11 +572,7 @@ verdict_name :: proc(verdict: Verdict) -> string {
 // Whether a rig stands in a T or an A pose: the upper arms' angle below the
 // horizontal, under 25 degrees for a T.
 rest_pose_of :: proc(skeleton: Skeleton, mapping: Bone_Mapping) -> Rest_Pose {
-	skeleton := skeleton
-	if axis, ok := standing_axis(skeleton, mapping); ok {
-		skeleton.up_axis = axis
-	}
-	rig := analyze(skeleton, context.temp_allocator)
+	rig := analyze(skeleton, context.temp_allocator, standing_up(skeleton, mapping))
 	total, count: f32 = 0, 0
 	pairs := [2][2]Role{{.Upper_Arm_L, .Forearm_L}, {.Upper_Arm_R, .Forearm_R}}
 	for pair in pairs {

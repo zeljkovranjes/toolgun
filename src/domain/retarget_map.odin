@@ -91,9 +91,9 @@ up_vector :: proc(axis: Up_Axis) -> [3]f32 {
 	return {0, 1, 0}
 }
 
-// Reads a skeleton's shape. Allocates in allocator; the result lives as long as
-// it and the skeleton do.
-analyze :: proc(skeleton: Skeleton, allocator := context.allocator) -> (rig: Rig) {
+// Reads a skeleton's shape. up overrides the file's axis when not zero.
+// Allocates in allocator; the result lives as long as it and the skeleton do.
+analyze :: proc(skeleton: Skeleton, allocator := context.allocator, up: [3]f32 = {}) -> (rig: Rig) {
 	context.allocator = allocator
 	n := len(skeleton.bones)
 	rig.skeleton = skeleton
@@ -127,7 +127,7 @@ analyze :: proc(skeleton: Skeleton, allocator := context.allocator) -> (rig: Rig
 		rig.children[i] = storage[offsets[i]:offsets[i + 1]]
 	}
 	// Subtree sizes and lowest heights, children first: parents come before them.
-	rig.up = up_vector(skeleton.up_axis)
+	rig.up = linalg.length(up) > 0 ? linalg.normalize(up) : up_vector(skeleton.up_axis)
 	rig.count = make([]int, n)
 	rig.lowest = make([]f32, n)
 	rig.ground = max(f32)
@@ -181,7 +181,7 @@ across :: proc(rig: Rig, bone: int) -> f32 {
 
 // Whether a bone and what hangs from it sit on the body's middle line.
 is_central :: proc(rig: Rig, bone: int) -> bool {
-	limit := 0.04 * rig.height
+	limit := 0.06 * rig.height
 	if abs(across(rig, bone)) >= limit {
 		return false
 	}
@@ -206,12 +206,16 @@ side_of :: proc(rig: Rig, bone: int) -> Side {
 // names, else from the toes pointing forward, else from the file's convention.
 @(private)
 find_frame :: proc(rig: ^Rig) {
-	best_count := 0
-	best: [3]f32
-	pair_mid: f32
-	// Pairs whose names differ only by side beat any other; then bigger pairs,
-	// then wider ones.
-	best_named := false
+	// Every pair of sibling chains of equal size is a candidate mirror pair. The
+	// axis across the body is the one most of them (by bones, and pairs named
+	// left and right ten times over) line up with; IK targets or one odd pair
+	// cannot outvote the legs and arms.
+	Pair :: struct {
+		d:      [3]f32,
+		mid:    [3]f32,
+		weight: f32,
+	}
+	pairs := make([dynamic]Pair, context.temp_allocator)
 	for list in rig.children {
 		for a in 0 ..< len(list) {
 			for b in a + 1 ..< len(list) {
@@ -219,35 +223,55 @@ find_frame :: proc(rig: ^Rig) {
 				if rig.count[ca] != rig.count[cb] {
 					continue
 				}
-				na, nb := rig.names[ca], rig.names[cb]
-				named := na.side != .None && nb.side != .None && na.side != nb.side && na.words == nb.words
-				if (best_named && !named) || (named == best_named && rig.count[ca] < best_count) {
-					continue
-				}
 				d := rig.position[ca] - rig.position[cb]
 				d -= rig.up * linalg.dot(d, rig.up)
 				if linalg.length(d) < 0.02 * rig.height {
 					continue
 				}
-				if named != best_named || rig.count[ca] > best_count || linalg.length(d) > linalg.length(best) {
-					best_named = named
-					best_count = rig.count[ca]
-					best = d
-					pair_mid = 0.5 * linalg.dot(rig.position[ca] + rig.position[cb], linalg.normalize(d))
-				}
+				na, nb := rig.names[ca], rig.names[cb]
+				named := na.side != .None && nb.side != .None && na.side != nb.side && na.words == nb.words
+				weight := f32(rig.count[ca]) * (named ? 10 : 1)
+				append(&pairs, Pair{linalg.normalize(d), 0.5 * (rig.position[ca] + rig.position[cb]), weight})
 			}
 		}
 	}
-	if best_count == 0 {
-		// No pair: the file's own sideways axis.
-		best = rig.skeleton.up_axis == .Y ? {1, 0, 0} : {0, 1, 0}
-		pair_mid = 0
-		if len(rig.position) > 0 {
-			pair_mid = linalg.dot(rig.position[0], best)
+	best_score: f32
+	best: [3]f32
+	for candidate in pairs {
+		score: f32
+		for p in pairs {
+			if abs(linalg.dot(p.d, candidate.d)) > 0.9 {
+				score += p.weight
+			}
+		}
+		if score > best_score {
+			best_score, best = score, candidate.d
 		}
 	}
+	if best_score == 0 {
+		// No pair: the file's own sideways axis.
+		best = rig.skeleton.up_axis == .Y ? {1, 0, 0} : {0, 1, 0}
+	}
+	// The agreeing pairs' mean direction: one pair alone may lean a little.
+	sum: [3]f32
+	for p in pairs {
+		if c := linalg.dot(p.d, best); abs(c) > 0.9 {
+			sum += p.d * (c > 0 ? p.weight : -p.weight)
+		}
+	}
+	if linalg.length(sum) > 0 {
+		best = sum
+	}
 	rig.lateral = linalg.normalize(best)
-	rig.center = best_count > 0 ? pair_mid : linalg.dot(rig.position[0], rig.lateral)
+	// The middle: where the agreeing pairs' midpoints lie across the body.
+	mid_sum, mid_weight: f32
+	for p in pairs {
+		if abs(linalg.dot(p.d, rig.lateral)) > 0.9 {
+			mid_sum += p.weight * linalg.dot(p.mid, rig.lateral)
+			mid_weight += p.weight
+		}
+	}
+	rig.center = mid_weight > 0 ? mid_sum / mid_weight : (len(rig.position) > 0 ? linalg.dot(rig.position[0], rig.lateral) : 0)
 
 	// Which way along it is left: names first.
 	votes: f32
@@ -274,6 +298,9 @@ find_frame :: proc(rig: ^Rig) {
 			}
 		}
 		toward -= rig.up * linalg.dot(toward, rig.up)
+		if linalg.length(toward) < 1e-6 {
+			toward = head_direction(rig^)
+		}
 		if linalg.length(toward) > 1e-6 {
 			votes = linalg.dot(linalg.cross(rig.up, toward), rig.lateral)
 		} else {
@@ -284,6 +311,43 @@ find_frame :: proc(rig: ^Rig) {
 	}
 	rig.left = votes >= 0 ? rig.lateral : -rig.lateral
 	rig.forward = linalg.normalize(linalg.cross(rig.left, rig.up))
+}
+
+// For a body lying along the ground, which way its head is: from a bone with
+// several children, towards the middle chain with the most bones (the spine,
+// with the front legs and head) rather than the tail. Zero for a standing body.
+@(private)
+head_direction :: proc(rig: Rig) -> [3]f32 {
+	n := len(rig.position)
+	sum := make([][3]f32, n, context.temp_allocator)
+	copy(sum, rig.position)
+	for i := n - 1; i >= 0; i -= 1 {
+		if p := rig.skeleton.bones[i].parent; p >= 0 {
+			sum[p] += sum[i]
+		}
+	}
+	for list, b in rig.children {
+		if len(list) < 3 {
+			continue
+		}
+		best, best_count := -1, 0
+		for c in list {
+			centroid := sum[c] / f32(rig.count[c])
+			if abs(linalg.dot(centroid, rig.lateral) - rig.center) < 0.04 * rig.height && rig.count[c] > best_count {
+				best, best_count = c, rig.count[c]
+			}
+		}
+		if best < 0 {
+			continue
+		}
+		d := sum[best] / f32(rig.count[best]) - rig.position[b]
+		d -= rig.up * linalg.dot(d, rig.up)
+		d -= rig.lateral * linalg.dot(d, rig.lateral)
+		if linalg.length(d) > 0.1 * rig.height {
+			return d
+		}
+	}
+	return {}
 }
 
 // ---- names --------------------------------------------------------------------
@@ -713,17 +777,27 @@ detect_mapping :: proc(skeleton: Skeleton, presets: []Preset) -> (mapping: Bone_
 		if core < PRESET_MIN_CORE || mapping_violations(m, skeleton) > 0 {
 			continue
 		}
+		// The most specific preset knows the most of the rig's bones: its
+		// roles, then its twist bones (the s&box Human's over the generic
+		// s&box preset's); among equals, the one whose roles the rig has most
+		// of (the Citizen, without pinkies, over the Human).
 		total := 0
 		for b in m.bones {
 			total += int(b >= 0)
 		}
-		// Between presets that map as much, the one whose roles the rig has
-		// most of fits it best (s&box Citizen over the generic s&box one).
+		for twist in p.twist_bones {
+			for bone in skeleton.bones {
+				if preset_name_matches(p, bone.name, twist.name) {
+					total += 1
+					break
+				}
+			}
+		}
 		named := make(map[Role]bool, len(Role), context.temp_allocator)
 		for b in p.bones {
 			named[b.role] = true
 		}
-		score := core * 100_000 + total * 1000 + total * 999 / max(len(named), 1)
+		score := core * 1_000_000 + total * 1000 + min(total, len(named)) * 999 / max(len(named), 1)
 		if score > best_score {
 			best_score = score
 			mapping = m
