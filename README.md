@@ -42,6 +42,11 @@ and `build/toolgun-gui`; `./build.sh cli` builds only the command line tool.
   GPUs, the installed s&box version and when it was built and updated, and how
   it compares to the latest release and master of `Facepunch/sbox-public`,
   as text or `--json`.
+- **Updates.** `toolgun update` brings s&box up to date: a Steam install is
+  updated by Steam, which toolgun waits for (s&box and its editor closed),
+  nudges when it has not started, and follows step by step through its
+  manifest and log; a checkout of `sbox-public` is pulled and set up again.
+  With several installs it asks which to update.
 - **Fast.** One arena per run and folders listed with `getdents` on Linux:
   listing 46 projects in a tree of 50,000 files takes 0.4 s.
 - **A desktop app.** `toolgun-gui` shows the same things in a window: the
