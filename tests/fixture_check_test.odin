@@ -14,6 +14,12 @@ import "../src/usecases"
 @(private = "file")
 MISSING_TEXTURES :: []string{"char_m_01.fbx", "char_m_02.fbx", "char_f_01.fbx", "picasso_citizen.fbx"}
 
+// Files with no skeleton to read: unrigged meshes (spider.fbx has meshes, a
+// lamp and a camera and no animation), and the KV3 models whose meshes,
+// graph and animations are not beside them.
+@(private = "file")
+NO_SKELETON :: []string{"spider.fbx", "trex_unrigged.glb", "soma-robot.glb", "giraffe.glb", "citizen.vmdl", "citizen_human_male.vmdl"}
+
 @(private = "file")
 CHECKED_EXTENSIONS :: []string{".fbx", ".glb", ".gltf", ".vrm", ".bvh", ".vmdl", ".mdl", ".dmx", ".pmx", ".pmd", ".vmd", ".vpd", ".dff", ".anm", ".an5", ".cba"}
 
@@ -31,7 +37,8 @@ collect :: proc(folder: string, out: ^[dynamic]string) {
 
 // `toolgun retarget check` over every fixture: each file reads and every
 // mesh part finds its textures and rests where it is bound, except the files
-// whose textures were never shipped and the unrigged meshes.
+// whose textures were never shipped, and the files without a skeleton, which
+// every report turns away.
 @(test)
 every_fixture_passes_the_retarget_check :: proc(t: ^testing.T) {
 	arena: virtual.Arena
@@ -50,9 +57,12 @@ every_fixture_passes_the_retarget_check :: proc(t: ^testing.T) {
 		file_arena: virtual.Arena
 		_ = virtual.arena_init_growing(&file_arena)
 		check, error := usecases.retarget_check(s, path, virtual.arena_allocator(&file_arena))
+		unrigged := slice.contains(NO_SKELETON, filepath.base(path))
 		switch {
 		case error != "":
-			testing.expectf(t, strings.contains(error, "no skeleton"), "%s: %s", path, error)
+			testing.expectf(t, unrigged && strings.contains(error, "no skeleton"), "%s: %s", path, error)
+		case unrigged:
+			testing.expectf(t, false, "%s reads, though it has no skeleton", path)
 		case !check.passed:
 			testing.expectf(t, slice.contains(MISSING_TEXTURES, filepath.base(path)), "%s fails the check", path)
 		}

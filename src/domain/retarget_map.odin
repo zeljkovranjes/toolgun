@@ -179,13 +179,33 @@ across :: proc(rig: Rig, bone: int) -> f32 {
 	return linalg.dot(rig.position[bone], rig.lateral) - rig.center
 }
 
-// Whether a bone and what hangs from it sit on the body's middle line.
+// Whether a bone and what hangs from it sit on the body's middle line. A bone
+// with a mirror twin among its siblings is off it however near it starts
+// (slim legs a few centimetres either side of the middle).
 is_central :: proc(rig: Rig, bone: int) -> bool {
 	limit := 0.06 * rig.height
-	if abs(across(rig, bone)) >= limit {
+	if abs(across(rig, bone)) >= limit || has_mirror(rig, bone) {
 		return false
 	}
 	return rig.subtree_center == nil || abs(linalg.dot(rig.subtree_center[bone], rig.lateral) - rig.center) < limit
+}
+
+// Whether a sibling with as many bones below it stands where the bone's
+// reflection across the middle line does.
+@(private)
+has_mirror :: proc(rig: Rig, bone: int) -> bool {
+	parent := rig.skeleton.bones[bone].parent
+	a := across(rig, bone)
+	if parent < 0 || abs(a) < 0.02 * rig.height {
+		return false
+	}
+	reflected := rig.position[bone] - 2 * a * rig.lateral
+	for c in rig.children[parent] {
+		if c != bone && rig.count[c] == rig.count[bone] && linalg.length(rig.position[c] - reflected) < 0.25 * abs(a) {
+			return true
+		}
+	}
+	return false
 }
 
 @(private)
@@ -379,7 +399,7 @@ NOISE :: [?]string {
 }
 
 @(private)
-HELPER :: [?]string{"twist", "roll", "helper", "ik", "target", "pole", "nub", "end", "tip", "top", "attach", "hold", "ikrule", "aim", "matrix", "corrective", "jiggle", "dyn", "prop", "weapon", "ulna", "bicep", "elbow", "knee", "glute"}
+HELPER :: [?]string{"twist", "roll", "helper", "ik", "target", "pole", "nub", "end", "tip", "top", "attach", "hold", "ikrule", "aim", "matrix", "corrective", "jiggle", "dyn", "prop", "weapon", "ulna", "bicep", "elbow", "knee", "glute", "ctrl", "control"}
 
 // Reads what a bone name says, ignoring namespaces (mixamorig:), case,
 // separators, camel case and the usual rig prefixes.
@@ -510,6 +530,9 @@ kind_of_words :: proc(w: string, side: Side, number: int) -> Role_Kind {
 		case 4:
 			return .Pinky
 		}
+		return .None
+	case has(w, "hair"):
+		// Hair tails, sides and fringes are no body part.
 		return .None
 	case has(w, "tail"):
 		return .Tail
@@ -782,7 +805,7 @@ detect_mapping :: proc(skeleton: Skeleton, presets: []Preset) -> (mapping: Bone_
 	rig := analyze(skeleton)
 	auto := structural_mapping(rig)
 
-	best_score := -1
+	best_score, best_prefixed := -1, false
 	for p in presets {
 		m := preset_mapping(p, skeleton)
 		core := core_mapped(m)
@@ -792,7 +815,9 @@ detect_mapping :: proc(skeleton: Skeleton, presets: []Preset) -> (mapping: Bone_
 		// The most specific preset knows the most of the rig's bones: its
 		// roles, then its twist bones (the s&box Human's over the generic
 		// s&box preset's); among equals, the one whose roles the rig has most
-		// of (the Citizen, without pinkies, over the Human).
+		// of (the Citizen, without pinkies, over the Human), then the one
+		// whose prefix the rig's hips carry (Mixamo's mixamorig: over HumanIK's
+		// bare names, HumanIK's Character1_ over Mixamo's).
 		total := 0
 		for b in m.bones {
 			total += int(b >= 0)
@@ -810,13 +835,15 @@ detect_mapping :: proc(skeleton: Skeleton, presets: []Preset) -> (mapping: Bone_
 			named[b.role] = true
 		}
 		score := core * 1_000_000 + total * 1000 + min(total, len(named)) * 999 / max(len(named), 1)
-		if score > best_score {
-			best_score = score
+		prefixed := carries_prefix(p, skeleton, m.bones[.Hips])
+		if score > best_score || (score == best_score && prefixed && !best_prefixed) {
+			best_score, best_prefixed = score, prefixed
 			mapping = m
 			preset = p.name
 		}
 	}
 	if best_score < 0 {
+		settle_mapping(&auto, rig)
 		return auto, ""
 	}
 	// Fill what the preset does not name from the structure, unless that bone
@@ -834,7 +861,31 @@ detect_mapping :: proc(skeleton: Skeleton, presets: []Preset) -> (mapping: Bone_
 			mapping.confidence[role] = auto.confidence[role]
 		}
 	}
+	settle_mapping(&mapping, rig)
 	return mapping, preset
+}
+
+// Whether a bone's name, or its part after a namespace, starts with one of the
+// preset's prefixes.
+@(private)
+carries_prefix :: proc(preset: Preset, skeleton: Skeleton, bone: int) -> bool {
+	if bone < 0 {
+		return false
+	}
+	name := skeleton.bones[bone].name
+	base := name
+	if i := strings.last_index_any(base, ":|"); i >= 0 {
+		base = base[i + 1:]
+	}
+	for prefix in preset.prefixes {
+		if _, ok := strip_prefix(name, prefix); ok {
+			return true
+		}
+		if _, ok := strip_prefix(base, prefix); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // Maps by structure, checked against names: hips are the root-most bone with a
@@ -849,7 +900,8 @@ structural_mapping :: proc(rig: Rig) -> (mapping: Bone_Mapping) {
 	set(&mapping, rig, .Hips, hips)
 
 	trunk := trunk_path(rig, hips)
-	// The chest: the first trunk bone an arm hangs from.
+	// The chest: the first trunk bone an arm hangs from, below one named for
+	// the neck (a mech's shoulders on its neck).
 	chest, head_at := -1, len(trunk) - 1
 	for b, k in trunk[1:] {
 		for c in rig.children[b] {
@@ -861,6 +913,9 @@ structural_mapping :: proc(rig: Rig) -> (mapping: Bone_Mapping) {
 		if chest >= 0 {
 			break
 		}
+	}
+	for chest > 1 && rig.names[trunk[chest]].kind == .Neck {
+		chest -= 1
 	}
 	for k in 1 ..< len(trunk) {
 		if rig.names[trunk[k]].kind == .Head {
@@ -919,12 +974,16 @@ structural_mapping :: proc(rig: Rig) -> (mapping: Bone_Mapping) {
 		set(&mapping, rig, .Head, head)
 	}
 
-	// Legs: the mirrored pair off the hips that reaches the ground.
-	for c in rig.children[hips] {
-		if on_path(trunk, c) || is_central(rig, c) || rig.lowest[c] - rig.ground > 0.15 * rig.height {
-			continue
+	// Legs: the mirrored pair off the hips that reaches the ground; failing
+	// that, the side chains off the hips the profile takes for legs (feet
+	// within its ground touch, on a body whose shins come in short).
+	for reach in ([2]f32{0.15, GROUND_TOUCH}) {
+		for c in rig.children[hips] {
+			if on_path(trunk, c) || is_central(rig, c) || rig.names[c].helper || rig.lowest[c] - rig.ground > reach * rig.height {
+				continue
+			}
+			map_leg(&mapping, rig, c)
 		}
-		map_leg(&mapping, rig, c)
 	}
 	// Arms: off the chest's side, or any trunk bone above the hips.
 	if chest > 0 {
@@ -940,17 +999,16 @@ structural_mapping :: proc(rig: Rig) -> (mapping: Bone_Mapping) {
 			}
 		}
 	}
-	settle_standing(&mapping, rig, trunk, len(spine))
+	settle_standing(&mapping, rig, trunk)
 	return
 }
 
 // On a standing body the structure alone settles the core roles: a bone whose
 // name says nothing of its role, or names the part beside it (a torso joint as
-// the hips, the last neck joint as the head), is near sure. Roles the body has
-// no bone for are surely absent (sure, no bone): a spine of two bones has no
-// middle one, an arm hanging straight off the spine no clavicle.
+// the hips, a pelvis as the first spine bone, the last neck joint as the
+// head), is near sure.
 @(private)
-settle_standing :: proc(mapping: ^Bone_Mapping, rig: Rig, trunk: []int, spine_bones: int) {
+settle_standing :: proc(mapping: ^Bone_Mapping, rig: Rig, trunk: []int) {
 	if len(trunk) < 2 || !is_upright(rig, trunk) {
 		return
 	}
@@ -964,17 +1022,134 @@ settle_standing :: proc(mapping: ^Bone_Mapping, rig: Rig, trunk: []int, spine_bo
 		switch {
 		case kind == .None:
 			mapping.confidence[role] = 0.9
-		case (expected == .Hips && kind == .Spine) || (expected == .Head && kind == .Neck):
+		case (expected == .Hips && kind == .Spine) || (expected == .Spine && kind == .Hips) || (expected == .Head && kind == .Neck):
 			mapping.confidence[role] = 0.85
 		}
 	}
-	if spine_bones == 2 && mapping.bones[.Spine_2] < 0 {
-		mapping.confidence[.Spine_2] = 1
+}
+
+// Completes the trunk and the limbs' ends from the tree, for a preset's
+// mapping as for the structure's. The spine roles spread over the bones from
+// the hips up to the one the arms hang from when the mapping leaves some
+// unused (CMU's LowerBack under Mixamo's Spine and Spine1). Roles the rig has
+// no bone for are surely absent (sure, no bone): a middle spine bone on a
+// spine of two, a neck when the head sits on the bone the arms hang from, a
+// clavicle when the arm hangs straight off the spine, a toe when the foot
+// ends the leg.
+@(private)
+settle_mapping :: proc(mapping: ^Bone_Mapping, rig: Rig) {
+	skeleton := rig.skeleton
+	if path := mapped_trunk(skeleton, mapping^, mapping.bones[.Hips], context.temp_allocator); len(path) >= 2 {
+		between := path[1:len(path) - 1]
+		attach := -1
+		for pair in ([2][2]Role{{.Clavicle_L, .Upper_Arm_L}, {.Clavicle_R, .Upper_Arm_R}}) {
+			arm := mapping.bones[pair[0]] >= 0 ? mapping.bones[pair[0]] : mapping.bones[pair[1]]
+			if arm < 0 {
+				continue
+			}
+			if k, found := slice.linear_search(between, skeleton.bones[arm].parent); found {
+				attach = max(attach, k)
+			}
+		}
+		top := len(between)
+		if k, found := slice.linear_search(between, mapping.bones[.Neck]); found {
+			top = k
+		} else if attach >= 0 {
+			top = attach + 1
+		}
+		spine := make([dynamic]int, context.temp_allocator)
+		for b in between[:top] {
+			if !rig.names[b].helper {
+				append(&spine, b)
+			}
+		}
+		settle_spine(mapping, rig, spine[:])
+		if mapping.bones[.Neck] < 0 && attach >= 0 && attach == len(between) - 1 {
+			mapping.confidence[.Neck] = 1
+		}
+		for pair in ([2][2]Role{{.Clavicle_L, .Upper_Arm_L}, {.Clavicle_R, .Upper_Arm_R}}) {
+			upper := mapping.bones[pair[1]]
+			if mapping.bones[pair[0]] < 0 && upper >= 0 && on_path(path, skeleton.bones[upper].parent) {
+				mapping.confidence[pair[0]] = 1
+			}
+		}
 	}
-	for pair in ([2][2]Role{{.Clavicle_L, .Upper_Arm_L}, {.Clavicle_R, .Upper_Arm_R}}) {
-		upper := mapping.bones[pair[1]]
-		if mapping.bones[pair[0]] < 0 && upper >= 0 && on_path(trunk, rig.skeleton.bones[upper].parent) {
-			mapping.confidence[pair[0]] = 1
+	for pair in ([2][2]Role{{.Foot_L, .Toe_L}, {.Foot_R, .Toe_R}}) {
+		foot := mapping.bones[pair[0]]
+		if foot < 0 || mapping.bones[pair[1]] >= 0 {
+			continue
+		}
+		bare := true
+		for c in rig.children[foot] {
+			bare &&= len(rig.children[c]) == 0 && (is_end(rig, c) || rig.names[c].helper)
+		}
+		if bare {
+			mapping.confidence[pair[1]] = 1
+		}
+	}
+}
+
+// Spreads the spine roles over a spine's bones, hips side first, when the
+// mapping leaves bones of it unused while roles go without, and marks the
+// roles a short spine has no bone for absent. Leaves a spine alone whose roles
+// lie elsewhere (an MMD upper body beside the lower one) or whose bones play
+// other roles.
+@(private)
+settle_spine :: proc(mapping: ^Bone_Mapping, rig: Rig, spine: []int) {
+	ROLES :: [3]Role{.Spine_1, .Spine_2, .Spine_3}
+	n := len(spine)
+	if n == 0 {
+		return
+	}
+	used := 0
+	for role in Role {
+		bone := mapping.bones[role]
+		if bone < 0 {
+			continue
+		}
+		is_spine := role == .Spine_1 || role == .Spine_2 || role == .Spine_3
+		switch {
+		case is_spine && slice.contains(spine, bone):
+			used += 1
+		case is_spine || slice.contains(spine, bone):
+			return
+		}
+	}
+	if used < min(n, 3) {
+		before := mapping^
+		picks := [3]int{spine[0], n >= 3 ? spine[n / 2] : -1, n >= 2 ? spine[n - 1] : -1}
+		for role, k in ROLES {
+			bone := picks[k]
+			mapping.bones[role] = bone
+			mapping.confidence[role] = 0
+			if bone < 0 {
+				continue
+			}
+			// As sure as the bone was in the role it had, else as its name says.
+			sure: f32 = -1
+			for r in ROLES {
+				if before.bones[r] == bone {
+					sure = max(sure, before.confidence[r])
+				}
+			}
+			if sure < 0 {
+				#partial switch rig.names[bone].kind {
+				case .Spine:
+					sure = 1
+				case .None:
+					sure = 0.9
+				case .Hips:
+					sure = 0.85
+				case:
+					sure = 0.5
+				}
+			}
+			mapping.confidence[role] = sure
+		}
+	}
+	for role in ROLES {
+		if mapping.bones[role] < 0 && (n == 1 || (n == 2 && role == .Spine_2)) {
+			mapping.confidence[role] = 1
 		}
 	}
 }
@@ -1050,7 +1225,7 @@ find_hips :: proc(rig: Rig) -> int {
 	for list, b in rig.children {
 		legs := 0
 		for c in list {
-			if !is_central(rig, c) && rig.lowest[c] - rig.ground < 0.15 * rig.height && rig.count[c] >= 2 {
+			if !is_central(rig, c) && !rig.names[c].helper && rig.lowest[c] - rig.ground < 0.15 * rig.height && rig.count[c] >= 2 {
 				legs += 1
 			}
 		}
@@ -1194,6 +1369,15 @@ map_leg :: proc(mapping: ^Bone_Mapping, rig: Rig, first: int) {
 			break
 		}
 	}
+	if foot < 0 && rig.names[chain[len(chain) - 1]].kind == .Calf {
+		// A leg that stops at the shin, its foot a bone hung elsewhere for IK
+		// (Quaternius's characters): the bone named for the foot at the shin's tip.
+		shin := chain[len(chain) - 1]
+		set(mapping, rig, left ? .Thigh_L : .Thigh_R, chain[len(chain) - 2])
+		set(mapping, rig, left ? .Calf_L : .Calf_R, shin)
+		set(mapping, rig, left ? .Foot_L : .Foot_R, detached_foot(rig, shin, left ? .Left : .Right))
+		return
+	}
 	if foot < 0 {
 		for b, k in chain {
 			if k >= 2 && height_of(rig, b) < 0.2 * hips_height {
@@ -1205,14 +1389,55 @@ map_leg :: proc(mapping: ^Bone_Mapping, rig: Rig, first: int) {
 	if foot < 0 {
 		foot = min(2, len(chain) - 1)
 	}
-	set(mapping, rig, left ? .Thigh_L : .Thigh_R, chain[foot >= 3 ? foot - 2 : 0])
-	if foot >= 2 {
-		set(mapping, rig, left ? .Calf_L : .Calf_R, chain[foot - 1])
+	// The shin is the bone before the foot, or one named for it; the thigh
+	// the bone before the shin, or the last one named for it above (a
+	// hip joint before the thigh, a mech's or bird's leg with a third segment).
+	calf := foot - 1
+	for k in 1 ..< foot {
+		if rig.names[chain[k]].kind == .Calf {
+			calf = k
+			break
+		}
+	}
+	thigh := max(calf - 1, 0)
+	for k in 0 ..< calf {
+		if rig.names[chain[k]].kind == .Thigh {
+			thigh = k
+		}
+	}
+	set(mapping, rig, left ? .Thigh_L : .Thigh_R, chain[thigh])
+	if calf > thigh {
+		set(mapping, rig, left ? .Calf_L : .Calf_R, chain[calf])
 	}
 	set(mapping, rig, left ? .Foot_L : .Foot_R, chain[foot])
 	if foot + 1 < len(chain) && !is_end(rig, chain[foot + 1]) {
 		set(mapping, rig, left ? .Toe_L : .Toe_R, chain[foot + 1])
 	}
+}
+
+// The bone named for the foot on a side that lies down a shin's line, less
+// than twice the shin's length past it, though it hangs elsewhere in the
+// tree; -1 when there is none.
+@(private)
+detached_foot :: proc(rig: Rig, shin: int, side: Side) -> int {
+	knee := rig.skeleton.bones[shin].parent
+	length := linalg.length(rig.position[shin] - rig.position[knee])
+	if length <= 0 {
+		return -1
+	}
+	along_shin := (rig.position[shin] - rig.position[knee]) / length
+	best, best_off := -1, 0.6 * length
+	for name, i in rig.names {
+		if name.kind != .Foot || name.helper || (name.side != side && side_of(rig, i) != side) {
+			continue
+		}
+		d := rig.position[i] - rig.position[shin]
+		along := linalg.dot(d, along_shin)
+		if off := linalg.length(d - along * along_shin); along > 0 && along < 2 * length && off < best_off {
+			best, best_off = i, off
+		}
+	}
+	return best
 }
 
 @(private)
@@ -1387,9 +1612,12 @@ map_fingers :: proc(mapping: ^Bone_Mapping, rig: Rig, hand: int, left: bool) {
 }
 
 // Without a skeleton shape to go on (no legs): each role from a bone whose
-// name says it, at half confidence.
+// name says it, at half confidence, near sure where the tree agrees (a hand
+// below the forearm named so, a head below the neck); the spine bones named
+// so, hips side first, the one the arms hang from the chest.
 name_mapping :: proc(rig: Rig) -> (mapping: Bone_Mapping) {
 	mapping = mapping_empty()
+	spine := make([dynamic]int, context.temp_allocator)
 	for name, i in rig.names {
 		if name.helper {
 			continue
@@ -1400,6 +1628,9 @@ name_mapping :: proc(rig: Rig) -> (mapping: Bone_Mapping) {
 		#partial switch name.kind {
 		case .Hips:
 			role = .Hips
+		case .Spine:
+			append(&spine, i)
+			ok = false
 		case .Neck:
 			role = .Neck
 		case .Head:
@@ -1428,5 +1659,61 @@ name_mapping :: proc(rig: Rig) -> (mapping: Bone_Mapping) {
 			mapping.confidence[role] = 0.5
 		}
 	}
+	// Bones come after their parents, so the spine runs hips side first when
+	// it is one chain; otherwise its names say too little.
+	chained := len(spine) > 0
+	for k in 1 ..< len(spine) {
+		chained &&= is_ancestor(rig.skeleton, spine[k - 1], spine[k])
+	}
+	if chained {
+		n := len(spine)
+		arms := false
+		for role in ([]Role{.Clavicle_L, .Clavicle_R, .Upper_Arm_L, .Upper_Arm_R}) {
+			arms ||= mapping.bones[role] >= 0 && is_ancestor(rig.skeleton, spine[n - 1], mapping.bones[role])
+		}
+		picks := [3]int{n > 1 || !arms ? spine[0] : -1, n >= 3 ? spine[n / 2] : -1, n > 1 || arms ? spine[n - 1] : -1}
+		for role, k in ([3]Role{.Spine_1, .Spine_2, .Spine_3}) {
+			if picks[k] >= 0 {
+				mapping.bones[role] = picks[k]
+				mapping.confidence[role] = 0.5
+			}
+		}
+	}
+	before := mapping
+	for link in NAME_LINKS {
+		a, b := before.bones[link[0]], before.bones[link[1]]
+		if a >= 0 && b >= 0 && is_ancestor(rig.skeleton, a, b) {
+			mapping.confidence[link[0]] = 0.9
+			mapping.confidence[link[1]] = 0.9
+		}
+	}
 	return
+}
+
+// Roles whose bones, each found by name, confirm each other when the second
+// hangs below the first.
+@(private)
+NAME_LINKS :: [?][2]Role {
+	{.Hips, .Spine_1},
+	{.Spine_1, .Spine_2},
+	{.Spine_2, .Spine_3},
+	{.Spine_1, .Spine_3},
+	{.Spine_3, .Neck},
+	{.Neck, .Head},
+	{.Spine_3, .Clavicle_L},
+	{.Clavicle_L, .Upper_Arm_L},
+	{.Upper_Arm_L, .Forearm_L},
+	{.Forearm_L, .Hand_L},
+	{.Spine_3, .Clavicle_R},
+	{.Clavicle_R, .Upper_Arm_R},
+	{.Upper_Arm_R, .Forearm_R},
+	{.Forearm_R, .Hand_R},
+	{.Hips, .Thigh_L},
+	{.Thigh_L, .Calf_L},
+	{.Calf_L, .Foot_L},
+	{.Foot_L, .Toe_L},
+	{.Hips, .Thigh_R},
+	{.Thigh_R, .Calf_R},
+	{.Calf_R, .Foot_R},
+	{.Foot_R, .Toe_R},
 }

@@ -148,6 +148,38 @@ a_rig_with_meaningless_names_maps_by_structure :: proc(t: ^testing.T) {
 	testing.expect_value(t, profile.kind, domain.Rig_Kind.Humanoid)
 }
 
+// Legs a few centimetres either side of the middle (Unity-Chan's, 7 cm on a
+// 154 cm body) are a mirrored pair, not part of the trunk: the structure maps
+// them without names.
+@(test)
+slim_legs_map_by_structure :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+
+	template := humanoid_template()
+	for &b in template {
+		#partial switch b.role {
+		case .Thigh_L ..= .Toe_R:
+			b.position.x = b.position.x > 0 ? 5 : -5
+		}
+	}
+	counter := 0
+	name_of :: proc(role: domain.Role, data: rawptr) -> string {
+		n := (^int)(data)
+		n^ += 1
+		return fmt.aprintf("node%02d", n^)
+	}
+	skeleton := template_skeleton(template, name_of, &counter)
+	mapping, _ := domain.detect_mapping(skeleton, nil)
+	for role in domain.Role.Thigh_L ..= domain.Role.Toe_R {
+		bone := mapping.bones[role]
+		testing.expectf(t, bone >= 0 && template[bone].role == role, "%v went to %d", role, bone)
+	}
+	testing.expect_value(t, domain.build_profile(skeleton, mapping).kind, domain.Rig_Kind.Humanoid)
+}
+
 // Animals with names (Fox, Horse, Pug) and without (Quaternius's Dog, Cat and
 // Wolf: Bone, Bone.001, ...), and the Rat whose hind legs fold at rest with
 // their feet on IK targets: each is a quadruped with four leg slots.
@@ -385,4 +417,76 @@ unnamed_humanoids_settle_every_core_role :: proc(t: ^testing.T) {
 		}
 		testing.expect_value(t, usecases.retarget_profile(source, mapping).kind, domain.Rig_Kind.Humanoid)
 	}
+}
+
+// Humanoids whose names or shapes once left core roles open: Unity-Chan's
+// HumanIK names and slim legs, KayKit's and Kenney's IK controls beside the
+// legs, Quaternius's legs that stop at the shin and mech with its shoulders on
+// its neck, CMU's LowerBack, a BVH spine of two and MMD's split body. Every
+// core role is mapped surely or surely absent, and the body is a humanoid.
+@(test)
+humanoid_fixtures_settle_every_core_role :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+
+	s := adapters.os_services()
+	presets := usecases.retarget_presets(s)
+	files := []string {
+		"unitychan/CandyRockStar.fbx",
+		"unitychan/C86unitychan_001_SAK01_Final.fbx",
+		"kaykit/knight.glb",
+		"kenney/astroFemaleA.glb",
+		"quaternius/ultimatedanimatedcharacter/base_character.glb",
+		"quaternius/animatedmech/george.glb",
+		"vm/datasets/cmu/02_01.bvh",
+		"assimp/Boxing_Toes.bvh",
+		"mmd/animasa/miku.pmx",
+	}
+	for file in files {
+		path := fmt.aprintf("/tmp/toolgun-fixtures/%s", file)
+		if !os.exists(path) {
+			continue
+		}
+		source, error := usecases.retarget_open(s, path, images = false)
+		if !testing.expectf(t, error == "", "%s: %s", file, error) {
+			continue
+		}
+		mapping, _ := usecases.retarget_detect(s, source.skeleton, presets)
+		for role in domain.Role.Hips ..= domain.LAST_CORE_ROLE {
+			testing.expectf(t, mapping.confidence[role] >= 0.8, "%s: %v at %.2f (bone %d)", file, role, mapping.confidence[role], mapping.bones[role])
+		}
+		testing.expectf(t, usecases.retarget_profile(source, mapping).kind == .Humanoid, "%s is no humanoid", file)
+	}
+}
+
+// Unity-Chan's HumanIK rig takes the HumanIK preset for all 22 core roles, and
+// its hair tails cost nothing when its motion goes to a body without them.
+@(test)
+unity_chan_maps_every_core_role_and_keeps_its_motion :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+
+	path, target_path := "/tmp/toolgun-fixtures/unitychan/CandyRockStar.fbx", "/tmp/toolgun-fixtures/kimodo/ue5-manny.glb"
+	if !os.exists(path) || !os.exists(target_path) {
+		return
+	}
+	s := adapters.os_services()
+	presets := usecases.retarget_presets(s)
+	source, error := usecases.retarget_open(s, path, images = false)
+	target, target_error := usecases.retarget_open(s, target_path, images = false)
+	if !testing.expectf(t, error == "" && target_error == "", "%s %s", error, target_error) {
+		return
+	}
+	mapping, preset := usecases.retarget_detect(s, source.skeleton, presets)
+	testing.expect_value(t, preset, "humanik")
+	for role in domain.Role.Hips ..= domain.LAST_CORE_ROLE {
+		testing.expectf(t, mapping.bones[role] >= 0, "%v unmapped", role)
+	}
+	target_mapping, _ := usecases.retarget_detect(s, target.skeleton, presets)
+	result := usecases.retarget_compatibility(usecases.retarget_profile(source, mapping), usecases.retarget_profile(target, target_mapping), mapping, target_mapping)
+	testing.expectf(t, result.verdict == .Compatible, "%v: %v", result.verdict, result.reasons)
 }
