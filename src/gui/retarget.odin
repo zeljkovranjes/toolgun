@@ -163,6 +163,27 @@ Number_Option :: enum {
 	Fabrik_Iterations,
 	Fabrik_Tolerance,
 	Footstep_Volume,
+	// Limb reach (gui/retarget_reach.odin).
+	Reach_Strength,
+	Reach_Travel_Multiplier,
+	Reach_Hip_Offset,
+	Reach_Foot_Position,
+	Reach_Foot_Rotation,
+	Reach_Foot_Position_R,
+	Reach_Foot_Rotation_R,
+	Reach_Hand_Position,
+	Reach_Hand_Rotation,
+	Reach_Hand_Position_R,
+	Reach_Hand_Rotation_R,
+	Reach_Knee_Extension,
+	Reach_Knee_Bend,
+	Reach_Foot_Stiffness,
+	Reach_Source_Floor_Offset,
+	Reach_Target_Floor_Offset,
+	Reach_Heel_Up,
+	Reach_Heel_Forward,
+	Reach_Ball_Up,
+	Reach_Ball_Forward,
 }
 
 // A clip's trims and cuts in the order made, and those undone.
@@ -1533,6 +1554,7 @@ options_fields_reset :: proc() {
 	field_set(&s.option_fields[.Fabrik_Iterations], fmt.tprintf("%d", c.iterations))
 	field_set(&s.option_fields[.Fabrik_Tolerance], fmt.tprintf("%g", c.tolerance))
 	field_set(&s.option_fields[.Footstep_Volume], fmt.tprintf("%g", c.footstep_volume))
+	reach_fields_reset()
 }
 
 // The options changed: the preview is made again.

@@ -18,6 +18,9 @@ package domain
 
 Retarget_Pass :: enum u8 {
 	Baseline,
+	// Limb reach (after toyxyz-blender-retargeter), off by default
+	// (retarget_reach.odin).
+	Reach,
 	Foot_Contacts,
 	Contacts,
 	Patch_Match,
@@ -32,6 +35,7 @@ Retarget_Pass_Proc :: #type proc(job: ^Retarget_Job, clip: ^Clip, report: ^Retar
 // Each pass's proc; a pass not built yet has none.
 RETARGET_PASSES := #partial [Retarget_Pass]Retarget_Pass_Proc {
 	.Baseline      = baseline_pass,
+	.Reach         = reach_pass,
 	.Foot_Contacts = foot_contacts_pass,
 	.Patch_Match   = patch_match_pass,
 	.Contacts      = contacts_pass,
@@ -65,6 +69,8 @@ Retarget_Options :: struct {
 	terms:       Term_Options,
 	penetration: Penetration_Options,
 	check:       Check_Options,
+	// Limb reach: travel, ankle and wrist reach, floor markers, strength.
+	reach:       Reach_Options,
 }
 
 DEFAULT_RETARGET_OPTIONS :: Retarget_Options {
@@ -77,6 +83,7 @@ DEFAULT_RETARGET_OPTIONS :: Retarget_Options {
 	terms       = DEFAULT_TERMS,
 	penetration = DEFAULT_PENETRATION,
 	check       = DEFAULT_CHECK,
+	reach       = DEFAULT_REACH,
 }
 
 // One source clip and the two rigs it goes between, with what the passes share.
@@ -128,15 +135,16 @@ Retarget_Report :: struct {
 	// The check on the clip as it came to steps 3-5, and on the result.
 	check_before: Penetration_Report,
 	check:        Penetration_Report,
+	reach:        Reach_Report,
 }
 
 // The pass order: with options.patch, Patch_Match in place of Contacts and
-// before the foot contacts.
-retarget_pass_order :: proc(options: Retarget_Options) -> [5]Retarget_Pass {
+// before the foot contacts. Limb reach follows the baseline.
+retarget_pass_order :: proc(options: Retarget_Options) -> [6]Retarget_Pass {
 	if options.patch {
-		return {.Baseline, .Patch_Match, .Foot_Contacts, .Penetration, .Final_Check}
+		return {.Baseline, .Reach, .Patch_Match, .Foot_Contacts, .Penetration, .Final_Check}
 	}
-	return {.Baseline, .Foot_Contacts, .Contacts, .Penetration, .Final_Check}
+	return {.Baseline, .Reach, .Foot_Contacts, .Contacts, .Penetration, .Final_Check}
 }
 
 // Carries job.source_clip onto job.target through every enabled pass, in order.

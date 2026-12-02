@@ -74,6 +74,7 @@ mapping_tab :: proc() {
 		}
 		muted("A preset keeps these bone names and roles, and the body profile follows from them.", SIZE_SMALL)
 	}
+	toyxyz_mapping_row()
 	if s.save_message != "" {
 		if banner(s.save_failed ? .Warning : .Success) {
 			glyph(s.save_failed ? .Warning : .Success)
@@ -514,6 +515,7 @@ options_tab :: proc() {
 			step_heading(step, step_built(step))
 			if step == 1 {
 				baseline_options()
+				reach_options()
 			}
 			if step == 2 {
 				foot_contact_options()
@@ -778,7 +780,6 @@ foot_contact_options :: proc() {
 	option_help("The events' volume; stock walks use 0.75.")
 }
 
-@(private = "file")
 option_label :: proc(text: string, enabled: bool) {
 	t := ui.theme
 	if clay.UI()({layout = {sizing = {fixed(150), fit()}}}) {
@@ -786,7 +787,6 @@ option_label :: proc(text: string, enabled: bool) {
 	}
 }
 
-@(private = "file")
 option_help :: proc(help: string) {
 	t := ui.theme
 	if help == "" {
@@ -799,7 +799,6 @@ option_help :: proc(help: string) {
 
 // A number field bound to an option: a valid number in [low, high] is taken
 // as it is typed.
-@(private = "file")
 number_field :: proc(which: Number_Option, value: ^f32, low, high: f32) {
 	s := &app.retarget
 	f := &s.option_fields[which]

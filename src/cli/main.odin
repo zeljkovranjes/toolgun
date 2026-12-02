@@ -32,6 +32,9 @@ Usage:
   toolgun retarget check FILE... [--engine DIR] [--summary]
   toolgun retarget presets
   toolgun retarget save-preset FILE NAME [--preset NAME]
+  toolgun retarget mapping-export SOURCE TARGET --to FILE.json [--preset NAME]
+                          [--target-preset NAME] [--engine DIR]
+  toolgun retarget mapping-import FILE.json SOURCE TARGET --save NAME [--engine DIR]
   toolgun retarget export FILE --to NEW.vmdl [--clips A,B] [--trim [CLIP:]A-B,...]
                           [--cut [CLIP:]A-B,...] [--additive first|rest|CLIP:FRAME]
                           [--mirror] [--engine DIR] [--dry-run]
@@ -54,6 +57,15 @@ Usage:
                           [--patch-weights MAPPED,UNMAPPED] [--patch-noise X] [--patch-seed N]
                           [--patch-velocity X] [--patch-turn X] [--patch-reference mean|rest]
                           [--patch-loop X] [--patch-threads N]
+                          [--reach] [--reach-strength X] [--travel proportional|source]
+                          [--travel-multiplier X] [--hip-offset M] [--foot-reach P[,R]]
+                          [--foot-reach-left P[,R]] [--foot-reach-right P[,R]] [--hand-reach P[,R]]
+                          [--hand-reach-left P[,R]] [--hand-reach-right P[,R]]
+                          [--hand-mode chest|calibrated] [--ankle-solver staged|guided]
+                          [--knee-extension X] [--knee-bend X] [--no-floor-contact]
+                          [--foot-stiffness X] [--source-floor soles|origin] [--target-floor soles|origin]
+                          [--source-floor-offset M] [--target-floor-offset M]
+                          [--heel-marker OUT,UP,FWD] [--ball-marker OUT,UP,FWD]
   toolgun retarget duo --a SRC[:TRACK] --a-target VMDL --b SRC[:TRACK] --b-target VMDL
                           (--to DIR | --append) [--a-clip NAME] [--b-clip NAME] [--name NAME]
                           [--a-preset NAME] [--a-target-preset NAME] (and --b-...) [--passes LIST]
@@ -107,6 +119,23 @@ found pairs, and --patch-* set the window length
 (11 frames), stride (1), rounds (3), weights (0.85,0.15), noise (1), seed (1), how much
 the hips' velocity and turn count (1, 1), the reference pose (mean), how close a clip's
 ends must be to loop (2 steps) and the search threads (all cores).
+--reach (or any reach flag) adds limb reach after the baseline, as the Toyxyz Blender
+Retargeter solves it, for two humanoids: the hips travel by the ratio of leg spans
+(--travel proportional) or the source's distance in metres (source), times
+--travel-multiplier, raised --hip-offset metres; each ankle follows the source's path
+scaled to the target (--foot-reach POSITION,ROTATION from 0 to 1; 1,1 by default) by
+damped steps that keep the FK posture (--ankle-solver staged) or the two-bone fit
+(guided), --knee-extension (0.7) easing into a straight leg and --knee-bend (0.6)
+following the source's bend in the air; heel and ball markers stay above each floor
+(--source-floor/--target-floor: under the soles at rest, or the origin plane; raised
+--*-floor-offset metres; markers moved by --heel-marker/--ball-marker metres),
+--foot-stiffness below 1 laying the sole flat; each wrist follows the source's
+(--hand-reach, 0 by default) relative to the chest or along the scaled path
+(--hand-mode calibrated); --reach-strength blends the result with the baseline.
+retarget mapping-export writes the mappings of two rigs (as convert maps them, or by
+--preset and --target-preset) as a Toyxyz Blender Retargeter bone mapping file, for
+its Import; mapping-import reads such a file onto two rigs and saves each side as a
+user preset, "NAME source" and "NAME target" (retarget presets lists their names).
 retarget duo retargets two interacting characters together: each slot is a source
 and its character (TRACK: an index or the bone at its top, for a file holding two
 skeletons; two files play in sync) onto its own target (the source itself keeps its
@@ -170,6 +199,10 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 			return retarget_presets_command(s, args[2:])
 		case "save-preset":
 			return retarget_save_preset_command(s, args[2:])
+		case "mapping-export":
+			return retarget_mapping_export_command(s, args[2:])
+		case "mapping-import":
+			return retarget_mapping_import_command(s, args[2:])
 		case "mirror":
 			return retarget_mirror_command(s, args[2:])
 		case "duo":

@@ -437,6 +437,9 @@ retarget_convert_command :: proc(s: usecases.Services, args: []string) -> int {
 		options.passes = passes
 		options.patch = .Patch_Match in passes
 	}
+	if reach_error := apply_reach_flags(reach, options); reach_error != "" {
+		return usage_error(reach_error)
+	}
 	if value, has := parsed.flags["reference"]; has {
 		reference, known := presenters.name_to_enum(value, presenters.REFERENCE_NAMES)
 		if !known {
@@ -524,6 +527,9 @@ print_converted :: proc(request: usecases.Convert_Request, source: string, resul
 	for c in result.converted {
 		fmt.printfln("retarget %s", presenters.converted_text(c))
 		fmt.printfln("         %s; passes %s", presenters.baseline_text(c.report.baseline), presenters.set_text(c.report.passes_run, presenters.RETARGET_PASS_NAMES))
+		if .Reach in c.report.passes_run {
+			fmt.printfln("         %s", presenters.reach_text(c.report.reach))
+		}
 		if .Patch_Match in c.report.passes_run {
 			fmt.printfln("         %s", presenters.patch_text(c.report.patch_match))
 		}

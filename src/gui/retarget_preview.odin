@@ -1323,4 +1323,7 @@ target_timeline :: proc(rig: ^Retarget_Rig) {
 		step := .Patch_Match in report.passes_run ? presenters.patch_text(report.patch_match) : presenters.baseline_text(report.baseline)
 		muted(fmt.tprintf("retargeted in %.1f ms; %s", p.map_ms, step), SIZE_SMALL)
 	}
+	if report := &s.preview_shown.retarget_report; .Reach in report.passes_run {
+		muted(presenters.reach_text(report.reach), SIZE_SMALL)
+	}
 }

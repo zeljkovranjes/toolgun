@@ -1,0 +1,60 @@
+package tests
+
+import "core:mem/virtual"
+import "core:os"
+import "core:strings"
+import "core:testing"
+
+import "../src/adapters"
+import "../src/domain"
+import "../src/usecases"
+
+// A mapping written as a Toyxyz Blender Retargeter bone mapping file and read
+// back onto the same rigs gives the same bone for every role it can hold, and
+// the file lists every role the add-on's Import demands.
+@(test)
+a_toyxyz_mapping_file_round_trips :: proc(t: ^testing.T) {
+	walk := "/tmp/toolgun-fixtures/mixamo/mixamo_walk.fbx"
+	if !os.exists(walk) {
+		return
+	}
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	s := adapters.os_services()
+	source, error := usecases.retarget_open(s, walk, images = false)
+	if !testing.expectf(t, error == "", "%s", error) {
+		return
+	}
+	rig, rig_error := usecases.retarget_rig(source, usecases.retarget_presets(s))
+	if !testing.expectf(t, rig_error == "", "%s", rig_error) {
+		return
+	}
+	skeleton := source.skeleton
+	text := usecases.retarget_toyxyz_text(skeleton, rig.mapping, skeleton, rig.mapping)
+	names, _, _ := domain.toyxyz_roles()
+	testing.expectf(t, len(names) == 2 + 16 + 40 + 30, "%d Toyxyz roles", len(names))
+	for name in names {
+		testing.expectf(t, strings.contains(text, strings.concatenate({"\"", name, "\""})), "the file has no %s", name)
+	}
+
+	path := "/tmp/toolgun-toyxyz-roundtrip.json"
+	_ = os.remove(path)
+	defer os.remove(path)
+	if write_error := usecases.retarget_write_toyxyz(s, path, skeleton, rig.mapping, skeleton, rig.mapping); !testing.expectf(t, write_error == "", "%s", write_error) {
+		return
+	}
+	testing.expect(t, usecases.retarget_write_toyxyz(s, path, skeleton, rig.mapping, skeleton, rig.mapping) != "", "an existing file was overwritten")
+	file, read_error := usecases.retarget_read_toyxyz(s, path)
+	if !testing.expectf(t, read_error == "", "%s", read_error) {
+		return
+	}
+	for side in ([2]domain.Toyxyz_Side{file.source, file.target}) {
+		back, missing := domain.mapping_from_toyxyz(skeleton, side)
+		testing.expectf(t, len(missing) == 0, "names the rig lacks: %v", missing)
+		for role in domain.Role {
+			testing.expectf(t, back.bones[role] == rig.mapping.bones[role], "%s: %d, was %d", domain.ROLE_NAMES[role], back.bones[role], rig.mapping.bones[role])
+		}
+	}
+}

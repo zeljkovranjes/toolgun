@@ -226,6 +226,7 @@ chain_span :: proc(skeleton: domain.Skeleton, chain: domain.Chain) -> string {
 // The pipeline's passes as the Options tab lists them.
 RETARGET_PASS_LABELS := [domain.Retarget_Pass]string {
 	.Baseline      = "1 · Baseline",
+	.Reach         = "1b · Limb reach (toyxyz)",
 	.Foot_Contacts = "2 · Foot contacts",
 	.Contacts      = "3-4 · Sphere proxies and contact terms",
 	.Patch_Match   = "6 · Patch matching, when the bodies differ",
@@ -236,6 +237,7 @@ RETARGET_PASS_LABELS := [domain.Retarget_Pass]string {
 // The pipeline's passes as the CLI names them.
 RETARGET_PASS_NAMES := [domain.Retarget_Pass]string {
 	.Baseline      = "baseline",
+	.Reach         = "reach",
 	.Foot_Contacts = "contacts",
 	.Contacts      = "proxies",
 	.Patch_Match   = "patch",

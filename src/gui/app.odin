@@ -270,6 +270,10 @@ Dialog :: enum {
 	Retarget_Target,
 	Retarget_Output,
 	Retarget_Output_Folder,
+	// A Toyxyz Blender Retargeter bone mapping file read onto both rigs, or
+	// written from them.
+	Retarget_Toyxyz_Import,
+	Retarget_Toyxyz_Export,
 }
 
 @(private = "file")
@@ -299,10 +303,26 @@ dialog_open_file :: proc(purpose: Dialog) {
 		filters = animation[:]
 	case .Retarget_Output:
 		filters = model[:]
+	case .Retarget_Toyxyz_Import:
+		filters = toyxyz_mapping_filter[:]
 	case:
 		filters = project[:]
 	}
 	sdl.ShowOpenFileDialog(dialog_done, rawptr(uintptr(purpose)), ui.window, raw_data(filters), i32(len(filters)), nil, false)
+}
+
+// The Toyxyz Blender Retargeter's bone mapping files.
+@(private = "file")
+toyxyz_mapping_filter := [1]sdl.DialogFileFilter{{name = "Toyxyz Blender Retargeter bone mapping", pattern = "json"}}
+
+// Asks where to write a new file.
+dialog_save_file :: proc(purpose: Dialog) {
+	filters: []sdl.DialogFileFilter
+	#partial switch purpose {
+	case .Retarget_Toyxyz_Export:
+		filters = toyxyz_mapping_filter[:]
+	}
+	sdl.ShowSaveFileDialog(dialog_done, rawptr(uintptr(purpose)), ui.window, raw_data(filters), i32(len(filters)), nil)
 }
 
 @(private = "file")
@@ -342,6 +362,8 @@ dialog_collect :: proc() {
 		new_project_replan()
 	case .Retarget_Source, .Retarget_Target, .Retarget_Output, .Retarget_Output_Folder:
 		retarget_dialog_answer(answer.purpose, path)
+	case .Retarget_Toyxyz_Import, .Retarget_Toyxyz_Export:
+		toyxyz_dialog_answer(answer.purpose, path)
 	}
 	// The answer may be for another window than the one drawing this frame.
 	for &w in windows {
