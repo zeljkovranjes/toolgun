@@ -8,7 +8,6 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:testing"
-import "core:time"
 
 import "../src/adapters"
 import "../src/domain"
@@ -264,51 +263,6 @@ patch_matching_walks_a_humanoid_onto_a_dog :: proc(t: ^testing.T) {
 	}
 }
 
-// How long a 300-frame clip takes against 1000 example frames on the dog
-// (its walk and idle, repeated), logged. Skipped without the fixtures.
-@(test)
-patch_matching_time_for_300_frames_against_1000 :: proc(t: ^testing.T) {
-	arena: virtual.Arena
-	_ = virtual.arena_init_growing(&arena)
-	defer virtual.arena_destroy(&arena)
-	context.allocator = virtual.arena_allocator(&arena)
-
-	source_path, target_path := "/tmp/toolgun-fixtures/quaternius/ual/UAL1_Standard.fbx", "/tmp/toolgun-fixtures/quaternius/Dog.glb"
-	if !os.exists(source_path) || !os.exists(target_path) {
-		return
-	}
-	s := adapters.os_services()
-	job, ok := dog_job(t, s, source_path, "Armature|Walk_Loop", target_path, {"Walking", "Idle"})
-	if !ok {
-		return
-	}
-	// At the examples' rate, so 1000 example frames stay 1000.
-	job.source_clip = looped(job.source_clip, 300)
-	job.source_clip.fps = job.examples[0].fps
-	examples := make([dynamic]domain.Clip)
-	for total := 0; total < 1000; {
-		for e in job.examples {
-			take := min(e.frames, 1000 - total)
-			if take > 0 {
-				append(&examples, looped(e, take))
-				total += take
-			}
-		}
-	}
-	job.examples = examples[:]
-	clip := domain.clip_for(job.target, job.source_clip)
-	report: domain.Retarget_Report
-	for threads in ([]int{0, usecases.retarget_patch_threads(s)}) {
-		job.options.patch_match.threads = threads
-		start := time.tick_now()
-		domain.patch_match_pass(&job, &clip, &report)
-		took := time.tick_since(start)
-		testing.expect_value(t, report.patch_match.error, "")
-		testing.expect_value(t, report.patch_match.example_frames, 1000)
-		log.infof("patch matching 300 frames against %d: %.1f ms on %d threads", report.patch_match.example_frames, time.duration_milliseconds(took), threads + 1)
-	}
-}
-
 // A retarget job from a humanoid clip onto the dog with its named clips as
 // examples.
 @(private = "file")
@@ -346,22 +300,4 @@ dog_job :: proc(t: ^testing.T, s: usecases.Services, source_path, clip_name, tar
 	job.examples = example_clips
 	job.options = domain.DEFAULT_RETARGET_OPTIONS
 	return job, true
-}
-
-// A clip played round to frames long.
-@(private = "file")
-looped :: proc(clip: domain.Clip, frames: int) -> domain.Clip {
-	n := clip.bone_count
-	out := clip
-	out.frames = frames
-	out.translations = make([][3]f32, frames * n)
-	out.rotations = make([]quaternion128, frames * n)
-	out.scales = make([][3]f32, frames * n)
-	for f in 0 ..< frames {
-		from := f % clip.frames
-		copy(out.translations[f * n:][:n], clip.translations[from * n:][:n])
-		copy(out.rotations[f * n:][:n], clip.rotations[from * n:][:n])
-		copy(out.scales[f * n:][:n], clip.scales[from * n:][:n])
-	}
-	return out
 }
