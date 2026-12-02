@@ -1,5 +1,8 @@
 package domain
 
+import "base:runtime"
+import "core:mem/virtual"
+
 // The retargeting pipeline: one source clip carried onto a target skeleton by
 // an ordered list of passes, each correcting the target clip in place.
 //
@@ -69,6 +72,8 @@ Retarget_Options :: struct {
 	terms:       Term_Options,
 	penetration: Penetration_Options,
 	check:       Check_Options,
+	// The source's own contacts, kept on the target (step 5, the check).
+	source_contacts: Source_Contact_Options,
 	// Limb reach: travel, ankle and wrist reach, floor markers, strength.
 	reach:       Reach_Options,
 }
@@ -83,6 +88,7 @@ DEFAULT_RETARGET_OPTIONS :: Retarget_Options {
 	terms       = DEFAULT_TERMS,
 	penetration = DEFAULT_PENETRATION,
 	check       = DEFAULT_CHECK,
+	source_contacts = DEFAULT_SOURCE_CONTACTS,
 	reach       = DEFAULT_REACH,
 }
 
@@ -113,6 +119,11 @@ Retarget_Job :: struct {
 	// Clips on target to rebuild the motion from (step 6).
 	examples:        []Clip,
 	options:         Retarget_Options,
+	// While retarget_run runs: what the passes share, kept in scratch (the
+	// source's contacts, found by the first pass that needs them). Passes
+	// run on their own find them each time.
+	scratch:         runtime.Allocator,
+	source_contacts: Maybe(Source_Contacts),
 }
 
 // A twist bone of the target and the limb role whose twist it shares.
@@ -135,6 +146,8 @@ Retarget_Report :: struct {
 	// The check on the clip as it came to steps 3-5, and on the result.
 	check_before: Penetration_Report,
 	check:        Penetration_Report,
+	// How the result keeps the source's contacts.
+	contacts:     Source_Contact_Report,
 	reach:        Reach_Report,
 }
 
@@ -151,6 +164,15 @@ retarget_pass_order :: proc(options: Retarget_Options) -> [6]Retarget_Pass {
 // The clip's arrays come from allocator; the passes' scratch from the temp one.
 retarget_run :: proc(job: ^Retarget_Job, allocator := context.allocator) -> (clip: Clip, report: Retarget_Report) {
 	clip = clip_for(job.target, job.source_clip, allocator)
+	shared: virtual.Arena
+	if virtual.arena_init_growing(&shared) == nil {
+		job.scratch = virtual.arena_allocator(&shared)
+	}
+	defer {
+		job.scratch = {}
+		job.source_contacts = nil
+		virtual.arena_destroy(&shared)
+	}
 	for pass in retarget_pass_order(job.options) {
 		if pass not_in job.options.passes {
 			continue

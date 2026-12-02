@@ -12,7 +12,8 @@ import "../formats/model"
 // in by the source's height, fully under one threshold and not at all over
 // another. R2ET (Zhang 2023): sampled limb vertices inside another part of the
 // target are pushed out of it, and sensors that nearly touch another part on
-// the source are pulled to the same distance from it on the target.
+// the source are pulled to the same distance from it on the target. A limb in
+// one of the source's own contacts is left to step 5, which keeps it.
 
 Term_Options :: struct {
 	ground:         bool,
@@ -58,7 +59,7 @@ DEFAULT_TERMS :: Term_Options {
 	attract_near   = 0.05,
 	max_extension  = 0.95,
 	iterations     = 10,
-	smooth         = 1,
+	smooth         = 6,
 	root_mobility  = 0.3,
 	pin_legs       = true,
 }
@@ -118,6 +119,7 @@ retarget_terms :: proc(setup: ^Contact_Setup, source_clip: Clip, clip: ^Clip, op
 	attract_s := options.attract_near * source.height
 	margin := options.repel_margin * target.height
 	still := options.slide_speed * source.height / max(source_clip.fps, 1)
+	held := make([]f32, len(target.parts), context.temp_allocator)
 	for f in 0 ..< clip.frames {
 		body_pose_frame(source^, source_clip, min(f, source_clip.frames - 1), sp)
 		body_pose_frame(target^, clip^, f, tp)
@@ -215,6 +217,11 @@ retarget_terms :: proc(setup: ^Contact_Setup, source_clip: Clip, clip: ^Clip, op
 				append(&terms, Term{point = solver_point(s^, target^, tp.world, bone, local), goal = v + h.out * push, weight = options.repel_weight, axis = h.out})
 				repelled = true
 			}
+		}
+		// A limb in a source contact is step 5's to keep in it.
+		contact_part_weights(target^, setup.contacts, f, held)
+		for &t in terms {
+			t.weight *= contact_release(s^, held, t.point)
 		}
 		if repelled {report.repel_frames += 1}
 		if attracted {report.attract_frames += 1}

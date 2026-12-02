@@ -71,22 +71,16 @@ measure_quality :: proc(skeleton: Skeleton, profile: Body_Profile, hips: int, cl
 		return
 	}
 	up := profile.up
-
-	// Joints: pops and bones that stretch. A pop shrinks with the square of
-	// the frame time, so it is scaled to 30 fps.
-	scale_to_30 := clip.fps > 0 ? (clip.fps / 30) * (clip.fps / 30) : 1
+	// Joints: pops and bones that stretch.
+	pops := make([]f32, n, context.temp_allocator)
+	q.jump_frames = clip_pops(clip, pops, options.jump_degrees)
+	for p, i in pops {
+		if p > q.jump {
+			q.jump, q.jump_bone = p, skeleton.bones[i].name
+		}
+	}
 	for f in 0 ..< clip.frames {
-		jumped := false
 		for bone, i in skeleton.bones {
-			if f > 0 && f + 1 < clip.frames {
-				before := linalg.normalize(clip.rotations[(f - 1) * n + i])
-				after := linalg.normalize(clip.rotations[(f + 1) * n + i])
-				d := rotation_degrees(linalg.quaternion_slerp(before, after, 0.5), clip.rotations[f * n + i]) * scale_to_30
-				if d > q.jump {
-					q.jump, q.jump_bone = d, bone.name
-				}
-				jumped ||= d > options.jump_degrees
-			}
 			rest := linalg.length(bone.rest.translation)
 			if bone.parent < 0 || i == hips || rest < 1e-4 * max(profile.height, 1e-6) {
 				continue
@@ -96,7 +90,6 @@ measure_quality :: proc(skeleton: Skeleton, profile: Body_Profile, hips: int, cl
 				q.length_error, q.length_bone = e, bone.name
 			}
 		}
-		q.jump_frames += jumped ? 1 : 0
 	}
 
 	// Feet: below the ground, and sliding while planted.
@@ -203,6 +196,30 @@ measure_quality :: proc(skeleton: Skeleton, profile: Body_Profile, hips: int, cl
 	}
 	if q.contacts > 0 {
 		q.slide = total / f32(q.contacts)
+	}
+	return
+}
+
+// Each bone's largest pop over a clip (pops[bone]): its turn on a frame off
+// the halfway turn between the frames around it, in degrees scaled to 30 fps
+// (a pop shrinks with the square of the frame time). Returns the frames with
+// a pop over jump.
+clip_pops :: proc(clip: Clip, pops: []f32, jump: f32) -> (frames: int) {
+	n := clip.bone_count
+	for &p in pops {
+		p = 0
+	}
+	scale_to_30 := clip.fps > 0 ? (clip.fps / 30) * (clip.fps / 30) : 1
+	for f in 1 ..< max(clip.frames - 1, 1) {
+		jumped := false
+		for i in 0 ..< min(n, len(pops)) {
+			before := linalg.normalize(clip.rotations[(f - 1) * n + i])
+			after := linalg.normalize(clip.rotations[(f + 1) * n + i])
+			d := rotation_degrees(linalg.quaternion_slerp(before, after, 0.5), clip.rotations[f * n + i]) * scale_to_30
+			pops[i] = max(pops[i], d)
+			jumped ||= d > jump
+		}
+		frames += jumped ? 1 : 0
 	}
 	return
 }

@@ -17,7 +17,9 @@ import "core:math/linalg"
 // decide; a fixed set of far pairs asks only for the same direction. The target's limb joints move to meet them, bone
 // lengths kept by projection, and the chain bones turn to their new joints;
 // legs stay as step 2 left them. Corrections are smoothed over time and
-// applied whole: what penetration they leave is step 5's to fix.
+// applied whole: what penetration they leave is step 5's to fix. A limb in
+// one of the source's own contacts (contact_part_weights) is left to step 5,
+// which keeps the contact.
 
 Proxy_Options :: struct {
 	spheres:       bool,
@@ -69,7 +71,7 @@ DEFAULT_PROXIES :: Proxy_Options {
 	distal        = 0.6,
 	iterations    = 8,
 	rounds        = 1,
-	smooth        = 2,
+	smooth        = 6,
 	root_mobility = 0.3,
 	pin_legs      = true,
 }
@@ -149,6 +151,7 @@ retarget_proxies :: proc(setup: ^Contact_Setup, source_clip: Clip, clip: ^Clip, 
 	error_sum, error_count: f32
 	far_cos := math.cos(options.far_angle * math.RAD_PER_DEG)
 	pair_count: int
+	held := make([]f32, len(target.parts), context.temp_allocator)
 
 	for round in 0 ..< max(options.rounds, 1) {
 		for f in 0 ..< clip.frames {
@@ -176,6 +179,11 @@ retarget_proxies :: proc(setup: ^Contact_Setup, source_clip: Clip, clip: ^Clip, 
 			}
 			if options.sensors && report.sensors > 0 {
 				sensor_constraints(setup, options, &sensor_scratch, source_axes, target_axes, near, contact, far_cos, &constraints)
+			}
+			// A limb in a source contact is step 5's to keep in it.
+			contact_part_weights(target^, setup.contacts, f, held)
+			for &c in constraints {
+				c.weight *= min(contact_release(s^, held, c.a), contact_release(s^, held, c.b))
 			}
 			for _ in 0 ..< (len(constraints) > 0 ? options.iterations : 0) {
 				for c in constraints {

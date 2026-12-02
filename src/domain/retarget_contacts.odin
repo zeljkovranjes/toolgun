@@ -69,8 +69,11 @@ Foot_Contact_Options :: struct {
 	// On moving ground the feet of a hand-keyed in-place walk slide against
 	// it: the speed limits are multiplied by this there.
 	treadmill_speed:  f32,
-	// What re-solves the legs: Unreal's full-body IK, or FABRIK alone.
+	// What re-solves the legs: Unreal's full-body IK, or FABRIK alone; a
+	// leg of two bones (hip, knee, heel) by a soft two-bone solve instead
+	// when soft_reach (a share of its length) is over 0.
 	solver:           Leg_Solver,
+	soft_reach:       f32,
 	pbik_iterations:  int,
 	// FABRIK (PBIK's finish too): iterations and the distance to the pin that is close enough.
 	iterations:       int,
@@ -99,6 +102,7 @@ DEFAULT_FOOT_CONTACTS :: Foot_Contact_Options {
 	treadmill_votes  = 1.5,
 	treadmill_speed  = 3,
 	solver           = .PBIK,
+	soft_reach       = 0,
 	pbik_iterations  = 20,
 	iterations       = 64,
 	tolerance        = 1e-6,
@@ -603,7 +607,6 @@ foot_contacts :: proc(target: Skeleton, profile: Body_Profile, contacts: Foot_Co
 		position: [3]f32,
 		rotation: quaternion128,
 	}
-	goals := make([]Goal, len(legs), temp)
 	longest := 0
 	for leg in legs {
 		longest = max(longest, len(leg.chain))
@@ -634,6 +637,11 @@ foot_contacts :: proc(target: Skeleton, profile: Body_Profile, contacts: Foot_Co
 			}
 		}
 	}
+	// Each frame: where each heel goes and how it turns, and how far the hips
+	// drop (and move across) for legs that cannot reach.
+	all_goals := make([]Goal, frames * len(legs), temp)
+	drops := make([]f32, frames, temp)
+	acrosses := make([][3]f32, frames, temp)
 	for f in 0 ..< frames {
 		global_pose(target, clip^, f, world)
 		drop: f32
@@ -686,7 +694,7 @@ foot_contacts :: proc(target: Skeleton, profile: Body_Profile, contacts: Foot_Co
 				}
 				p += up * lift
 			}
-			goals[i] = {p, rotation}
+			all_goals[f * len(legs) + i] = {p, rotation}
 
 			reach: f32
 			for b, k in leg.chain[1:] {
@@ -710,7 +718,7 @@ foot_contacts :: proc(target: Skeleton, profile: Body_Profile, contacts: Foot_Co
 		across: [3]f32
 		if options.lower_hips && hips >= 0 {
 			for leg, i in legs {
-				d := goals[i].position - (world[leg.chain[0]].translation - up * drop)
+				d := all_goals[f * len(legs) + i].position - (world[leg.chain[0]].translation - up * drop)
 				if excess := linalg.length(d) - leg.reach; excess > 0 {
 					if pull := horizontal(d, up); linalg.length(pull) > 1e-9 {
 						step := pull * (excess / linalg.length(pull))
@@ -721,7 +729,18 @@ foot_contacts :: proc(target: Skeleton, profile: Body_Profile, contacts: Foot_Co
 				}
 			}
 		}
-		if drop > 0 || across != {} {
+		drops[f], acrosses[f] = drop, across
+	}
+	// The hips move smoothly: each frame's drop is the most any frame within
+	// the blend needs, eased over the blend, so it is never less than the
+	// frame needs and never jumps between frames (a per-frame drop snapped
+	// the knees).
+	smooth_hips(drops, acrosses, blend, temp)
+
+	for f in 0 ..< frames {
+		global_pose(target, clip^, f, world)
+		goals := all_goals[f * len(legs):][:len(legs)]
+		if drop, across := drops[f], acrosses[f]; drop > 0 || across != {} {
 			parent := target.bones[hips].parent
 			shift := across - up * drop
 			if parent >= 0 {
@@ -732,14 +751,38 @@ foot_contacts :: proc(target: Skeleton, profile: Body_Profile, contacts: Foot_Co
 			report.hips_drop = max(report.hips_drop, drop)
 			global_pose(target, clip^, f, world)
 		}
-		if options.solver == .PBIK && hips >= 0 {
+		// Two-bone legs (hip, knee, heel) by a soft two-bone solve whose knee
+		// bends the way the baseline's does: continuous, never snapping
+		// straight. Others by PBIK or FABRIK.
+		pbik := false
+		// The way knees bend when a leg is near straight: the body's forward.
+		facing := profile.forward
+		if hips >= 0 {
+			facing = model.rotate(world[hips].rotation * conj(rest[hips].rotation), profile.forward)
+		}
+		for leg, i in legs {
+			if len(leg.chain) == 3 && options.soft_reach > 0 {
+				solve_two_bone_leg(world, leg.chain, goals[i].position, goals[i].rotation, facing, options.soft_reach)
+			} else {
+				pbik = true
+			}
+		}
+		if pbik && options.solver == .PBIK && hips >= 0 {
 			for leg, i in legs {
 				effectors[i] = ik.effector(leg.foot.heel, goals[i].position, goals[i].rotation)
 				effectors[i].chain_depth = len(leg.chain)
+				if len(leg.chain) == 3 && options.soft_reach > 0 {
+					// Already solved: held where it is.
+					effectors[i].position = world[leg.foot.heel].translation
+					effectors[i].rotation = world[leg.foot.heel].rotation
+				}
 			}
 			ik.pbik_solve(&solver_skeleton, world, effectors, settings, &scratch)
-		} else {
+		} else if pbik {
 			for leg, i in legs {
+				if len(leg.chain) == 3 && options.soft_reach > 0 {
+					continue
+				}
 				chain := leg.chain
 				k := len(chain) - 1
 				for b, j in chain {
@@ -802,6 +845,61 @@ foot_contacts :: proc(target: Skeleton, profile: Body_Profile, contacts: Foot_Co
 		report.slide_after = slides_after / f32(report.contacts)
 	}
 	return
+}
+
+// Drops eased over time: each the largest within blend frames, then averaged
+// over a raised cosine as wide, which is never below what the frame needed;
+// the moves across averaged alike.
+@(private = "file")
+smooth_hips :: proc(drops: []f32, acrosses: [][3]f32, blend: int, allocator := context.allocator) {
+	frames := len(drops)
+	if blend <= 0 || frames < 2 {
+		return
+	}
+	peak := make([]f32, frames, allocator)
+	for f in 0 ..< frames {
+		for g in max(f - blend, 0) ..= min(f + blend, frames - 1) {
+			peak[f] = max(peak[f], drops[g])
+		}
+	}
+	across := make([][3]f32, frames, allocator)
+	copy(across, acrosses)
+	for f in 0 ..< frames {
+		sum, total: f32
+		moved: [3]f32
+		for g in max(f - blend, 0) ..= min(f + blend, frames - 1) {
+			w := 0.5 * (1 + math.cos(math.PI * f32(g - f) / f32(blend + 1)))
+			sum += peak[g] * w
+			moved += across[g] * w
+			total += w
+		}
+		drops[f] = sum / total
+		acrosses[f] = moved / total
+	}
+}
+
+// Solves a hip-knee-heel leg in model space for the heel's goal and turn:
+// the knee bends towards where it is (the baseline's bend, carried from the
+// source; the body's facing when the leg is straight), the reach is soft.
+// Only the chain's world poses change.
+@(private = "file")
+solve_two_bone_leg :: proc(world: []Transform, chain: []int, goal: [3]f32, rotation: quaternion128, facing: [3]f32, softness: f32) {
+	hip, knee, heel := chain[0], chain[1], chain[2]
+	h, k, a := world[hip].translation, world[knee].translation, world[heel].translation
+	l1, l2 := linalg.length(k - h), linalg.length(a - k)
+	if l1 < 1e-9 || l2 < 1e-9 {
+		return
+	}
+	// The knee's own bend, eased towards the body's forward as the leg
+	// straightens, so a straight leg does not flip its knee.
+	new_knee, new_heel := two_bone_soft(h, goal, (k - h) + facing * (0.05 * l1), l1, l2, softness)
+	thigh := rotation_between(k - h, new_knee - h)
+	shin := rotation_between(model.rotate(thigh, a - k), new_heel - new_knee)
+	world[hip].rotation = linalg.normalize(thigh * world[hip].rotation)
+	world[knee].rotation = linalg.normalize(shin * thigh * world[knee].rotation)
+	world[knee].translation = new_knee
+	world[heel].rotation = rotation
+	world[heel].translation = new_heel
 }
 
 // pivot + offset, turned about pivot so it is no lower than floor and as far

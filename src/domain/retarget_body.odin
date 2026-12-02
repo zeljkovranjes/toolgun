@@ -24,6 +24,9 @@ import "../formats/model"
 SEGMENT_ALONG :: 4
 SEGMENT_AROUND :: 8
 SEGMENT_CELLS :: SEGMENT_ALONG * SEGMENT_AROUND
+// A segment's samples fall in at most this many clusters: a quarter of the
+// turn in each ring.
+SEGMENT_CLUSTERS :: SEGMENT_ALONG * 4
 #assert(SEGMENT_AROUND == 8, "cell_of splits the turn in eighths")
 
 // MeshRet's fixed grid: rays at this many stations along a carrier, this many
@@ -99,6 +102,10 @@ Body_Segment :: struct {
 	// middle they reach at rest (bone-local units, with room to stretch).
 	first_sample, sample_count: int,
 	sample_bound: f32,
+	// Its samples' clusters (into the body's clusters): neighbouring samples,
+	// a part of the surface each, tested whole against another segment
+	// before any of their samples are.
+	first_cluster, cluster_count: int,
 	// The largest radius of any cell.
 	largest:      f32,
 	// A limb's link before the joint where it leaves the body (an arm's
@@ -182,6 +189,14 @@ Contact_Body :: struct {
 	// Bit p set: the sample is never tested against part p (it lies inside it
 	// at rest, or by where the limb joins). Parts past 63 are always tested.
 	sample_skip:    []u64,
+	// Each cluster's first sample; one more than there are clusters, the
+	// last the sample count.
+	cluster_first:  []i32,
+	// The bones each cluster's samples are skinned to: cluster c's are
+	// cluster_bones[cluster_bone_first[c]:cluster_bone_first[c + 1]]. While
+	// none of them moves, its skinned samples stand.
+	cluster_bone_first: []i32,
+	cluster_bones:      []i32,
 }
 
 // The spheres each limb gets for a profile under options.
@@ -518,15 +533,23 @@ contact_body :: proc(skeleton: Skeleton, profile: Body_Profile, meshes: []Mesh, 
 			append(&chosen, i)
 		}
 	}
-	By_Segment :: struct {
-		segments: []i32,
-		vertices: []Vertex,
+	// By segment, and within it by cluster: a quarter of the turn about the
+	// axis in each of its rings.
+	keys := make([]i32, len(vertices), context.temp_allocator)
+	for i in chosen {
+		v := vertices[i]
+		s := body.bone_segment[v.bone]
+		seg := body.segments[s]
+		local := model.transform_point(body.rest_inverse[seg.bone], v.position)
+		length2 := linalg.dot(seg.axis, seg.axis)
+		t := length2 > 0 ? clamp(linalg.dot(local, seg.axis) / length2, 0, 1) : 0
+		cell := cell_of(seg, t, local - seg.axis * t)
+		keys[i] = s * SEGMENT_CLUSTERS + (cell / SEGMENT_AROUND) * (SEGMENT_AROUND / 2) + (cell % SEGMENT_AROUND) / 2
 	}
-	order := By_Segment{body.bone_segment, vertices[:]}
-	context.user_ptr = &order
+	context.user_ptr = &keys
 	slice.stable_sort_by(chosen[:], proc(a, b: int) -> bool {
-		o := (^By_Segment)(context.user_ptr)
-		return o.segments[o.vertices[a].bone] < o.segments[o.vertices[b].bone]
+		k := (^[]i32)(context.user_ptr)
+		return k[a] < k[b]
 	})
 	total := len(chosen)
 	body.sample_rest = make([][3]f32, total)
@@ -535,7 +558,16 @@ contact_body :: proc(skeleton: Skeleton, profile: Body_Profile, meshes: []Mesh, 
 	body.sample_part = make([]i32, total)
 	body.sample_bone = make([]i32, total)
 	body.sample_skip = make([]u64, total)
+	clusters := make([dynamic]i32, 0, len(body.segments) * SEGMENT_CLUSTERS + 1)
 	for i, k in chosen {
+		if k == 0 || keys[i] != keys[chosen[k - 1]] {
+			s := &body.segments[keys[i] / SEGMENT_CLUSTERS]
+			if s.cluster_count == 0 {
+				s.first_cluster = len(clusters)
+			}
+			s.cluster_count += 1
+			append(&clusters, i32(k))
+		}
 		v := vertices[i]
 		body.sample_rest[k] = v.position
 		body.sample_joints[k] = v.joints
@@ -552,6 +584,29 @@ contact_body :: proc(skeleton: Skeleton, profile: Body_Profile, meshes: []Mesh, 
 		mid := model.transform_point(body.rest[s.bone], s.axis * 0.5)
 		s.sample_bound = max(s.sample_bound, linalg.length(v.position - mid) * 1.15 / max(body.rest[s.bone].scale.x, 1e-6))
 	}
+	append(&clusters, i32(total))
+	body.cluster_first = clusters[:]
+	influences := make([dynamic]i32, 0, len(clusters) * 4)
+	body.cluster_bone_first = make([]i32, len(clusters))
+	seen_bone := make([]i32, n, context.temp_allocator)
+	for &b in seen_bone {
+		b = -1
+	}
+	for c in 0 ..< len(clusters) - 1 {
+		body.cluster_bone_first[c] = i32(len(influences))
+		for k in clusters[c] ..< clusters[c + 1] {
+			for j in 0 ..< 4 {
+				if body.sample_weights[k][j] > 0 {
+					if b := int(body.sample_joints[k][j]); seen_bone[b] != i32(c) {
+						seen_bone[b] = i32(c)
+						append(&influences, i32(b))
+					}
+				}
+			}
+		}
+	}
+	body.cluster_bone_first[len(clusters) - 1] = i32(len(influences))
+	body.cluster_bones = influences[:]
 	body_mark_rest(&body, options)
 	return
 }
@@ -852,6 +907,17 @@ Body_Pose :: struct {
 	scales:  []f32,
 	skinned: []bool,
 	samples: [][3]f32,
+	// Each cluster's skinned samples' centre and how far they reach from it.
+	cluster_center: [][3]f32,
+	cluster_radius: []f32,
+	// The model-space poses the rest was last worked out from, whether they
+	// are set, and which bones moved since: an update leaves the others (and
+	// the clusters skinned only to them) as they are.
+	previous: []Transform,
+	known:    bool,
+	moved:    []bool,
+	// Each cluster's samples skinned at this pose.
+	cluster_skinned: []bool,
 }
 
 body_pose_make :: proc(body: Contact_Body, allocator := context.allocator) -> Body_Pose {
@@ -865,6 +931,11 @@ body_pose_make :: proc(body: Contact_Body, allocator := context.allocator) -> Bo
 		scales = make([]f32, len(body.segments), allocator),
 		skinned = make([]bool, len(body.segments), allocator),
 		samples = make([][3]f32, len(body.sample_rest), allocator),
+		cluster_center = make([][3]f32, max(len(body.cluster_first) - 1, 0), allocator),
+		cluster_radius = make([]f32, max(len(body.cluster_first) - 1, 0), allocator),
+		previous = make([]Transform, n, allocator),
+		moved = make([]bool, n, allocator),
+		cluster_skinned = make([]bool, max(len(body.cluster_first) - 1, 0), allocator),
 	}
 }
 
@@ -874,17 +945,35 @@ body_pose_frame :: proc(body: Contact_Body, clip: Clip, frame: int, pose: ^Body_
 	body_pose_update(body, pose)
 }
 
-// Everything else from pose.world; the samples wait until a test needs them.
+// Everything else from pose.world, for the bones that moved since the last
+// update; the samples wait until a test needs them, and samples skinned only
+// to bones that did not move stay skinned.
 body_pose_update :: proc(body: Contact_Body, pose: ^Body_Pose) {
 	for t, i in pose.world {
+		if pose.moved[i] = !pose.known || t != pose.previous[i]; !pose.moved[i] {
+			continue
+		}
+		pose.previous[i] = t
 		pose.inverse[i] = model.transform_inverse(t)
 		pose.inverse_m[i] = rows_of(pose.inverse[i])
 		pose.skin[i] = rows_of(model.transform_mul(t, body.rest_inverse[i]))
 	}
+	pose.known = true
 	for seg, s in body.segments {
 		pose.centers[s] = model.transform_point(pose.world[seg.bone], seg.axis * 0.5)
 		pose.scales[s] = pose.world[seg.bone].scale.x
 		pose.skinned[s] = false
+	}
+	for &skinned, c in pose.cluster_skinned {
+		if !skinned {
+			continue
+		}
+		for b in body.cluster_bones[body.cluster_bone_first[c]:body.cluster_bone_first[c + 1]] {
+			if pose.moved[b] {
+				skinned = false
+				break
+			}
+		}
 	}
 }
 
@@ -895,20 +984,38 @@ body_skin_segment :: proc(body: Contact_Body, pose: ^Body_Pose, segment: int) {
 	}
 	pose.skinned[segment] = true
 	seg := body.segments[segment]
-	for k in seg.first_sample ..< seg.first_sample + seg.sample_count {
-		r := body.sample_rest[k]
-		j, w := body.sample_joints[k], body.sample_weights[k]
-		m := pose.skin[j[0]] * w[0]
-		for i in 1 ..< 4 {
-			if w[i] > 0 {
-				m += pose.skin[j[i]] * w[i]
+	for c in seg.first_cluster ..< seg.first_cluster + seg.cluster_count {
+		if pose.cluster_skinned[c] {
+			continue
+		}
+		pose.cluster_skinned[c] = true
+		first, last := body.cluster_first[c], body.cluster_first[c + 1]
+		for k in first ..< last {
+			r := body.sample_rest[k]
+			j, w := body.sample_joints[k], body.sample_weights[k]
+			m := pose.skin[j[0]] * w[0]
+			for i in 1 ..< 4 {
+				if w[i] > 0 {
+					m += pose.skin[j[i]] * w[i]
+				}
+			}
+			pose.samples[k] = {
+				m[0] * r.x + m[1] * r.y + m[2] * r.z + m[3],
+				m[4] * r.x + m[5] * r.y + m[6] * r.z + m[7],
+				m[8] * r.x + m[9] * r.y + m[10] * r.z + m[11],
 			}
 		}
-		pose.samples[k] = {
-			m[0] * r.x + m[1] * r.y + m[2] * r.z + m[3],
-			m[4] * r.x + m[5] * r.y + m[6] * r.z + m[7],
-			m[8] * r.x + m[9] * r.y + m[10] * r.z + m[11],
+		center: [3]f32
+		for k in first ..< last {
+			center += pose.samples[k]
 		}
+		center /= f32(last - first)
+		reach: f32
+		for k in first ..< last {
+			reach = max(reach, linalg.length2(pose.samples[k] - center))
+		}
+		pose.cluster_center[c] = center
+		pose.cluster_radius[c] = math.sqrt(reach)
 	}
 }
 
@@ -1017,6 +1124,8 @@ Check_Options :: struct {
 	ground_tolerance: f32,
 	limb_limb:        bool,
 	ground:           bool,
+	// Threads checking frames besides the caller's.
+	threads:          int,
 }
 
 DEFAULT_CHECK :: Check_Options {
@@ -1024,6 +1133,7 @@ DEFAULT_CHECK :: Check_Options {
 	ground_tolerance = 0.006,
 	limb_limb        = true,
 	ground           = true,
+	threads          = 7,
 }
 
 // Appends every penetration of the posed body to hits (cleared first).
@@ -1075,21 +1185,35 @@ body_contacts :: proc(body: Contact_Body, pose: ^Body_Pose, within, below_ground
 			}
 			body_skin_segment(body, pose, sa)
 			bit := q < 64 ? u64(1) << u64(q) : 0
-			for k in a.first_sample ..< a.first_sample + a.sample_count {
-				if body.sample_skip[k] & bit != 0 {
-					continue
-				}
-				v := pose.samples[k]
-				best := max(f32)
-				out: [3]f32
-				seg := -1
+			// Cluster by cluster: only the segments its samples may reach.
+			for c in a.first_cluster ..< a.first_cluster + a.cluster_count {
+				close: [64]int
+				nearby := 0
 				for i in 0 ..< count {
-					if d, o := segment_local(body, pose^, near[i], v, within); d < best {
-						best, out, seg = d, o, near[i]
+					if d, _ := segment_local(body, pose^, near[i], pose.cluster_center[c], within + pose.cluster_radius[c]); d != max(f32) {
+						close[nearby] = near[i]
+						nearby += 1
 					}
 				}
-				if best < within {
-					append(hits, Body_Hit{k, i32(part), i32(q), -best, segment_outward(body, pose^, seg, out), seg})
+				if nearby == 0 {
+					continue
+				}
+				for k in body.cluster_first[c] ..< body.cluster_first[c + 1] {
+					if body.sample_skip[k] & bit != 0 {
+						continue
+					}
+					v := pose.samples[k]
+					best := max(f32)
+					out: [3]f32
+					seg := -1
+					for i in 0 ..< nearby {
+						if d, o := segment_local(body, pose^, close[i], v, within); d < best {
+							best, out, seg = d, o, close[i]
+						}
+					}
+					if best < within {
+						append(hits, Body_Hit{int(k), i32(part), i32(q), -best, segment_outward(body, pose^, seg, out), seg})
+					}
 				}
 			}
 		}
@@ -1114,41 +1238,78 @@ Penetration_Report :: struct {
 }
 
 // Tests every frame of clip (local poses on body.skeleton) on the skinned
-// samples: limb against body, limb against limb, and the ground.
+// samples: limb against body, limb against limb, and the ground. Frames are
+// checked on options.threads threads.
 penetration_check :: proc(body: Contact_Body, clip: Clip, options: Check_Options) -> (report: Penetration_Report) {
-	pose := body_pose_make(body, context.temp_allocator)
-	hits := make([dynamic]Body_Hit, 0, 256, context.temp_allocator)
 	unit := body.skeleton.unit_meters > 0 ? body.skeleton.unit_meters : 1
 	report.frames = clip.frames
 	report.samples = len(body.sample_rest)
 	report.worst_frame = -1
-	for f in 0 ..< clip.frames {
-		body_pose_frame(body, clip, f, &pose)
-		body_penetrations(body, &pose, options, &hits)
-		if len(hits) == 0 {
-			continue
+	// What each frame found, filled in by the workers.
+	Frame_Found :: struct {
+		kinds:        bit_set[0 ..< 3],
+		depth:        f32,
+		part, inside: i32,
+	}
+	Check_Work :: struct {
+		body:    ^Contact_Body,
+		clip:    ^Clip,
+		options: Check_Options,
+		found:   []Frame_Found,
+		poses:   []Body_Pose,
+		hits:    [][dynamic]Body_Hit,
+	}
+	workers := parallel_workers(clip.frames, options.threads, 16)
+	body, clip := body, clip
+	w := Check_Work {
+		body    = &body,
+		clip    = &clip,
+		options = options,
+		found   = make([]Frame_Found, clip.frames, context.temp_allocator),
+		poses   = make([]Body_Pose, workers + 1, context.temp_allocator),
+		hits    = make([][dynamic]Body_Hit, workers + 1, context.temp_allocator),
+	}
+	for i in 0 ..= workers {
+		w.poses[i] = body_pose_make(body, context.temp_allocator)
+	}
+	parallel_for(clip.frames, workers, &w, proc(data: rawptr, worker, f: int) {
+		w := (^Check_Work)(data)
+		pose, hits := &w.poses[worker], &w.hits[worker]
+		// Each worker's own, from its thread's allocator: they grow.
+		if hits.allocator.procedure == nil {
+			hits^ = make([dynamic]Body_Hit, 0, 1024, context.temp_allocator)
 		}
-		report.penetrating += 1
-		kinds: bit_set[0 ..< 3]
+		body_pose_frame(w.body^, w.clip^, f, pose)
+		body_penetrations(w.body^, pose, w.options, hits)
+		found := &w.found[f]
 		for h in hits {
 			switch {
 			case h.inside == PART_GROUND:
-				kinds += {2}
+				found.kinds += {2}
 			case h.part == 0 || h.inside == 0:
-				kinds += {0}
+				found.kinds += {0}
 			case:
-				kinds += {1}
+				found.kinds += {1}
 			}
-			if h.depth * unit > report.worst_depth {
-				report.worst_depth = h.depth * unit
-				report.worst_frame = f
-				report.worst_part = body.parts[h.part].slot
-				report.worst_inside = h.inside == PART_GROUND ? "ground" : body.parts[h.inside].slot
+			if h.depth > found.depth {
+				found.depth, found.part, found.inside = h.depth, h.part, h.inside
 			}
 		}
-		if 0 in kinds {report.limb_body += 1}
-		if 1 in kinds {report.limb_limb += 1}
-		if 2 in kinds {report.ground += 1}
+	})
+	for found, f in w.found {
+		if found.kinds == {} {
+			continue
+		}
+		report.penetrating += 1
+		if 0 in found.kinds {report.limb_body += 1}
+		if 1 in found.kinds {report.limb_limb += 1}
+		if 2 in found.kinds {report.ground += 1}
+		if found.depth * unit > report.worst_depth {
+			report.worst_depth = found.depth * unit
+			report.worst_frame = f
+			report.worst_part = body.parts[found.part].slot
+			report.worst_inside = found.inside == PART_GROUND ? "ground" : body.parts[found.inside].slot
+		}
 	}
 	return
 }

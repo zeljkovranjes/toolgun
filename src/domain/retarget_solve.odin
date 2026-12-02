@@ -55,6 +55,10 @@ Contact_Setup :: struct {
 	saved:       []Transform,
 	positions:   [][3]f32,
 	hits:        [dynamic]Body_Hit,
+	// The source's contacts as goals on the target, frame by frame.
+	contacts:    Source_Contacts,
+	// Threads for the work over frames, besides the caller's.
+	threads:     int,
 }
 
 // Fits both bodies of a job (the target's surface lent to a source without a
@@ -84,6 +88,15 @@ contact_setup :: proc(job: ^Retarget_Job, options: Body_Options, allocator := co
 	setup.saved = make([]Transform, len(job.target.bones))
 	setup.positions = make([][3]f32, len(setup.solver.positions))
 	setup.hits = make([dynamic]Body_Hit, 0, 256)
+	setup.threads = job.options.check.threads
+	if found, cached := job.source_contacts.?; cached {
+		setup.contacts = found
+	} else if job.scratch.procedure != nil {
+		setup.contacts = source_contacts(&setup, job.source_clip, job.source_clip.frames, job.options.source_contacts, job.scratch)
+		job.source_contacts = setup.contacts
+	} else {
+		setup.contacts = source_contacts(&setup, job.source_clip, job.source_clip.frames, job.options.source_contacts)
+	}
 	return setup, true
 }
 
@@ -289,7 +302,9 @@ solver_rebuild :: proc(body: Contact_Body, positions: [][3]f32, s: Joint_Solver,
 			if leg && k >= a + 2 {
 				break
 			}
-			if k + 1 == len(chain.bones) {
+			// A clavicle keeps its turn: swung towards a shoulder joint the
+			// solve moved (a hand pulled to the thigh), it droops.
+			if k + 1 == len(chain.bones) || (chain.role == .Arm && k < a) {
 				continue
 			}
 			current: [3]f32
@@ -493,3 +508,29 @@ solver_apply :: proc(setup: ^Contact_Setup, clip: ^Clip, deltas: [][3]f32, root_
 	return
 }
 
+
+// The knee and the end of a two-bone limb from hip reaching for goal (bones
+// l1 and l2 long), bending towards pole (taken across the hip-to-goal line).
+// The reach is soft: within softness (a share of the limb's length) of
+// straight the limb straightens gradually and its end falls short of goal,
+// so the knee never snaps straight between frames (soft IK).
+two_bone_soft :: proc(hip, goal, pole: [3]f32, l1, l2, softness: f32) -> (knee, end: [3]f32) {
+	to := goal - hip
+	reach := linalg.length(to)
+	total := l1 + l2
+	if reach < 1e-9 || total < 1e-9 {
+		return hip + unit_or(pole, {0, 1, 0}) * l1, goal
+	}
+	along := to / reach
+	d := reach
+	soft := softness * total
+	if hard := total - soft; soft > 0 && d > hard {
+		d = hard + soft * (1 - math.exp(-(d - hard) / soft))
+	}
+	d = clamp(d, abs(l1 - l2) + 1e-4 * total, total * 0.99999)
+	bend := pole - along * linalg.dot(pole, along)
+	bend = unit_or(bend, abs(along.y) < 0.9 ? linalg.normalize(linalg.cross(along, [3]f32{0, 1, 0})) : [3]f32{1, 0, 0})
+	x := (l1 * l1 - l2 * l2 + d * d) / (2 * d)
+	y := math.sqrt(max(l1 * l1 - x * x, 0))
+	return hip + along * x + bend * y, hip + along * d
+}
