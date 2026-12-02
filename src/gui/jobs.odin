@@ -28,6 +28,9 @@ Job_Kind :: enum {
 	Update_Targets,
 	// Updates the targets given, one after another.
 	Update,
+	// How the hook stands; turning it on or off.
+	Hook_Status,
+	Hook_Set,
 }
 
 Job :: struct {
@@ -50,6 +53,10 @@ Job :: struct {
 	remember:  bool,
 	looked:    []domain.Engine_Candidate,
 	targets:   []usecases.Update_Target,
+	// Hook_Set: on or off, and whether Steam may be restarted for it.
+	on:        bool,
+	restart:   bool,
+	hook:      usecases.Hook_Status,
 
 	// Results.
 	ok:        bool,
@@ -223,6 +230,11 @@ job_run :: proc(job: ^Job) {
 		job.targets = usecases.update_targets(s, usecases.every_engine(s))
 	case .Update:
 		update_run(job)
+	case .Hook_Set:
+		job.error, job.ok = usecases.hook_set(s, job.on, job.restart)
+		job.hook = usecases.hook_status(s)
+	case .Hook_Status:
+		job.hook = usecases.hook_status(s)
 	}
 }
 

@@ -36,6 +36,7 @@ App :: struct {
 	project:    Project_State,
 	new:        New_Project_State,
 	update:     Update_Modal,
+	hook:       Hook_State,
 	// The window's own settings, apart from the CLI's (rule CL6).
 	gui:        jsondoc.Object,
 }
@@ -65,6 +66,7 @@ app_busy :: proc() -> bool {
 		app.new.creating,
 		app.update.targets_job,
 		app.update.running,
+		app.hook.job,
 	)
 }
 
@@ -76,6 +78,7 @@ app_frame :: proc() {
 	project_poll()
 	new_project_poll()
 	update_poll()
+	hook_poll()
 	// With the update window open, the screen under it takes no input.
 	ui.inert = app.update.open
 	shortcuts()

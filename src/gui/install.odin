@@ -260,6 +260,7 @@ install_screen :: proc() {
 			{"6", "Only when those find nothing: a search of the drives and home folder"},
 		}, mono_values = false)
 	}
+	hook_section()
 }
 
 column_head :: proc(text: string, width: f32) {
