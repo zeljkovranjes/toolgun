@@ -423,7 +423,7 @@ view_frame :: proc(view: ^Rig_View, source: ^usecases.Retarget_Source, profile: 
 	view.posed, view.pose_clip = true, nil
 }
 
-@(private = "file")
+@(private)
 pose_world :: proc(view: ^Rig_View, bones: []domain.Bone) {
 	for bone, i in bones {
 		t := view.local[i]
@@ -484,7 +484,7 @@ view_pose :: proc(rig: ^Retarget_Rig) {
 }
 
 // Skins the meshes by the posed bones.
-@(private = "file")
+@(private)
 view_skin :: proc(view: ^Rig_View) {
 	for m, i in view.world {
 		view.skin[i] = m * view.rest_inverse[i]
@@ -610,7 +610,7 @@ view_release_textures :: proc(view: ^Rig_View) {
 }
 
 // The camera's axes in the rig's space: right, up and towards the viewer.
-@(private = "file")
+@(private)
 camera_rows :: proc(view: ^Rig_View, camera: Camera) -> (rows: [3][3]f32) {
 	yaw, pitch: f32
 	switch camera.angle {
@@ -628,7 +628,7 @@ camera_rows :: proc(view: ^Rig_View, camera: Camera) -> (rows: [3][3]f32) {
 }
 
 // Where the camera puts the rig's centre on screen, and its pixels per unit.
-@(private = "file")
+@(private)
 camera_fit :: proc(view: ^Rig_View, camera: Camera, box: clay.BoundingBox) -> (origin: [2]f32, scale: f32) {
 	across: f32
 	switch camera.angle {
@@ -643,7 +643,7 @@ camera_fit :: proc(view: ^Rig_View, camera: Camera, box: clay.BoundingBox) -> (o
 	return {box.x + box.width / 2, box.y + box.height / 2}, scale
 }
 
-@(private = "file")
+@(private)
 project :: proc(rows: [3][3]f32, origin: [2]f32, scale: f32, center, p: [3]f32) -> (screen: [2]f32, depth: f32) {
 	d := p - center
 	return {origin.x + linalg.dot(rows[0], d) * scale, origin.y - linalg.dot(rows[1], d) * scale}, linalg.dot(rows[2], d)
@@ -1066,7 +1066,7 @@ preview_draw :: proc(box: clay.BoundingBox, d: Preview_Draw) {
 }
 
 // A grid on the ground, its lines fixed to the ground as the camera follows.
-@(private = "file")
+@(private)
 draw_floor :: proc(view: ^Rig_View, rows: [3][3]f32, origin: [2]f32, scale: f32, color: sdl.FColor) {
 	LINES :: 8
 	reach := max(view.height * 0.6, max(view.half.x, view.half.y) * 1.4)
@@ -1087,7 +1087,7 @@ draw_floor :: proc(view: ^Rig_View, rows: [3][3]f32, origin: [2]f32, scale: f32,
 	}
 }
 
-@(private = "file")
+@(private)
 LIGHT_DIRECTION :: [3]f32{-0.36, 0.56, 0.74}
 
 // The image a rig's mesh is drawn into, and what it shows, so a still frame
@@ -1277,7 +1277,7 @@ draw_skeleton :: proc(rig: ^Retarget_Rig, view: ^Rig_View) {
 }
 
 // A line of a width.
-@(private = "file")
+@(private)
 stroke :: proc(a, b: [2]f32, width: f32, color: sdl.FColor) {
 	d := b - a
 	length := linalg.length(d)
@@ -1293,7 +1293,7 @@ stroke :: proc(a, b: [2]f32, width: f32, color: sdl.FColor) {
 @(private = "file")
 SIDES :: 12
 
-@(private = "file")
+@(private)
 disc :: proc(c: [2]f32, r: f32, color: sdl.FColor) {
 	vertices: [SIDES + 1]sdl.Vertex
 	indices: [SIDES * 3]i32
@@ -1308,7 +1308,7 @@ disc :: proc(c: [2]f32, r: f32, color: sdl.FColor) {
 	_ = sdl.RenderGeometry(ui.renderer, nil, &vertices[0], len(vertices), &indices[0], len(indices))
 }
 
-@(private = "file")
+@(private)
 ring :: proc(c: [2]f32, r, width: f32, color: sdl.FColor) {
 	vertices: [SIDES * 2]sdl.Vertex
 	indices: [SIDES * 6]i32
@@ -1324,7 +1324,7 @@ ring :: proc(c: [2]f32, r, width: f32, color: sdl.FColor) {
 	_ = sdl.RenderGeometry(ui.renderer, nil, &vertices[0], len(vertices), &indices[0], len(indices))
 }
 
-@(private = "file")
+@(private)
 srgb_to_linear :: proc(c: f32) -> f32 {
 	return c <= 0.04045 ? c / 12.92 : math.pow((c + 0.055) / 1.055, 2.4)
 }

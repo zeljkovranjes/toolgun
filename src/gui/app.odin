@@ -272,6 +272,8 @@ Dialog :: enum {
 	Retarget_Output_Folder,
 	// A file or folder added to the retargeter's batch.
 	Retarget_Batch,
+	// A source or target of the retargeter's two-character mode.
+	Retarget_Duo_File,
 	// A Toyxyz Blender Retargeter bone mapping file read onto both rigs, or
 	// written from them.
 	Retarget_Toyxyz_Import,
@@ -363,6 +365,8 @@ dialog_collect :: proc() {
 		field_set(&app.new.folder, path)
 		new_project_replan()
 	case .Retarget_Source, .Retarget_Target, .Retarget_Output, .Retarget_Output_Folder, .Retarget_Batch:
+		retarget_dialog_answer(answer.purpose, path)
+	case .Retarget_Duo_File:
 		retarget_dialog_answer(answer.purpose, path)
 	case .Retarget_Toyxyz_Import, .Retarget_Toyxyz_Export:
 		toyxyz_dialog_answer(answer.purpose, path)

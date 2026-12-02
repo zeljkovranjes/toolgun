@@ -54,10 +54,52 @@ DEFAULT_WORLD :: World_Options {
 }
 
 // How the contacts between the two are met: each at one point with IK
-// (part C), or over the interaction mesh (part D).
+// (part C), or over the interaction mesh (part D); Auto chooses per clip
+// (part E).
 Duo_Mode :: enum u8 {
+	Auto,
 	Point,
 	Mesh,
+}
+
+// When Auto meets the contacts at points: few and short ones (a clap, a
+// high-five, a handshake); many or long ones (a hug, a carry, a grapple) go
+// over the mesh.
+Mode_Options :: struct {
+	// At most this many contacts...
+	max_contacts: int,
+	// ...each at most this many seconds...
+	max_seconds:  f32,
+	// ...together in contact on at most this share of the clip's frames.
+	max_share:    f32,
+}
+
+DEFAULT_MODE :: Mode_Options {
+	max_contacts = 4,
+	max_seconds  = 1.5,
+	max_share    = 0.35,
+}
+
+// The mode for a clip's contacts: Point for few short ones, Mesh otherwise.
+duo_choose_mode :: proc(contacts: []Duo_Contact, frames: int, fps: f32, options: Mode_Options) -> Duo_Mode {
+	if len(contacts) > options.max_contacts {
+		return .Mesh
+	}
+	rate := fps > 0 ? fps : 30
+	touched := make([]bool, max(frames, 0), context.temp_allocator)
+	for c in contacts {
+		if f32(c.last - c.first + 1) / rate > options.max_seconds {
+			return .Mesh
+		}
+		for f in max(c.first, 0) ..= min(c.last, frames - 1) {
+			touched[f] = true
+		}
+	}
+	count := 0
+	for x in touched {
+		count += x ? 1 : 0
+	}
+	return frames > 0 && f32(count) / f32(frames) > options.max_share ? .Mesh : .Point
 }
 
 // Every threshold, weight and blend length of the two-character passes.
@@ -65,6 +107,7 @@ Duo_Options :: struct {
 	world:    World_Options,
 	contacts: Duo_Contact_Options,
 	mode:     Duo_Mode,
+	choose:   Mode_Options,
 	point:    Point_Options,
 	mesh:     Mesh_Options,
 	check:    Duo_Check_Options,
@@ -73,7 +116,8 @@ Duo_Options :: struct {
 DEFAULT_DUO :: Duo_Options {
 	world    = DEFAULT_WORLD,
 	contacts = DEFAULT_DUO_CONTACTS,
-	mode     = .Point,
+	mode     = .Auto,
+	choose   = DEFAULT_MODE,
 	point    = DEFAULT_POINT,
 	mesh     = DEFAULT_MESH,
 	check    = DEFAULT_DUO_CHECK,
@@ -98,8 +142,9 @@ Duo_Report :: struct {
 	world:    World_Report,
 	// The contacts between the two characters on the source.
 	contacts: []Duo_Contact,
-	// The mode the contacts were met in.
+	// The mode the contacts were met in, and whether Auto chose it.
 	mode:     Duo_Mode,
+	chosen:   bool,
 	point:    Point_Report,
 	mesh:     Mesh_Report,
 	// No hand inside the other character, before and after separating them.
@@ -131,10 +176,13 @@ duo_run :: proc(job: ^Duo_Job, allocator := context.allocator) -> (clips: [Duo_S
 	options := job.options
 	scene := duo_scene(job, &clips, world, options.contacts.sizes, context.temp_allocator)
 	report.mode = options.mode
+	if report.mode == .Auto {
+		report.mode, report.chosen = duo_choose_mode(report.contacts, scene.frames, scene.fps, options.choose), true
+	}
 	report.point.contacts = len(report.contacts)
 	report.point.miss_before, _ = duo_contact_misses(&scene, report.contacts, options.contacts.sizes)
 	goals := duo_point_goals(&scene, report.contacts, options.point, options.contacts.sizes, context.temp_allocator)
-	switch report.mode {
+	#partial switch report.mode {
 	case .Point:
 		duo_apply_goals(&scene, &goals, options.point, &report.point)
 	case .Mesh:
@@ -318,6 +366,20 @@ duo_world :: proc(job: ^Duo_Job) -> (world: Duo_World) {
 	}
 	world.origin = origin_s[.A]
 	world.ground = origin_s
+	// A source whose rest is off the floor its clip walks on (a BVH resting
+	// with its hips at the origin) has its ground where its feet come down.
+	for side in Duo_Side {
+		j := &job.slots[side].job
+		if floor, ok := clip_floor(j.source, j.source_clip, j.source_mapping, world.source_up[side]); ok {
+			up := world.source_up[side]
+			if abs(floor - linalg.dot(origin_s[side], up)) > 0.1 * j.source_profile.height {
+				world.ground[side] = origin_s[side] - up * (linalg.dot(origin_s[side], up) - floor)
+				if job.slots[side].identity {
+					origin_t[side] = world.ground[side]
+				}
+			}
+		}
+	}
 	for side in Duo_Side {
 		world.own[side] = options.own_offsets ? world.roots[side] : world.scale
 		// The point the source's origin lands on: slot A's target origin, or
@@ -325,6 +387,23 @@ duo_world :: proc(job: ^Duo_Job) -> (world: Duo_World) {
 		at := identity ? model.rotate(world.turn[side], world.origin) : origin_t[.A]
 		up := world.target_up[side]
 		world.base[side] = at - up * linalg.dot(at, up) + up * linalg.dot(origin_t[side], up)
+	}
+	return
+}
+
+// The lowest a clip's feet and toes come along up; false without feet.
+clip_floor :: proc(skeleton: Skeleton, clip: Clip, mapping: Bone_Mapping, up: [3]f32) -> (floor: f32, ok: bool) {
+	feet := [4]int{mapping.bones[.Foot_L], mapping.bones[.Foot_R], mapping.bones[.Toe_L], mapping.bones[.Toe_R]}
+	world := make([]Transform, len(skeleton.bones), context.temp_allocator)
+	floor = max(f32)
+	for f in 0 ..< clip.frames {
+		global_pose(skeleton, clip, f, world)
+		for b in feet {
+			if b >= 0 {
+				floor = min(floor, linalg.dot(world[b].translation, up))
+				ok = true
+			}
+		}
 	}
 	return
 }

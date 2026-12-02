@@ -46,6 +46,8 @@ Job_Kind :: enum {
 	// retargeted and written.
 	Retarget_Preview,
 	Retarget_Convert,
+	// Two characters retargeted together, previewed or written.
+	Retarget_Duo,
 	// How the hook stands; turning it on or off.
 	Hook_Status,
 	Hook_Set,
@@ -104,6 +106,10 @@ Job :: struct {
 	retarget_report: domain.Retarget_Report,
 	// The trims and cuts made to a previewed clip, in order.
 	edits:     []domain.Frame_Range,
+	// Two characters: what to retarget, both rigs as set up, what came out.
+	duo_request: usecases.Duo_Request,
+	duo_setup:   usecases.Duo_Setup,
+	duo_result:  usecases.Duo_Result,
 	// Hook_Set: on or off, and whether Steam may be restarted for it.
 	on:        bool,
 	restart:   bool,
@@ -315,6 +321,8 @@ job_run :: proc(job: ^Job) {
 		update_run(job)
 	case .Retarget_Open, .Retarget_Presets, .Retarget_Targets, .Retarget_Clip, .Retarget_Save_Preset, .Retarget_Export, .Retarget_Append, .Retarget_Preview, .Retarget_Convert:
 		retarget_job_run(job, s)
+	case .Retarget_Duo:
+		duo_job_run(job, s)
 	case .Hook_Set:
 		job.error, job.ok = usecases.hook_set(s, job.on, job.restart)
 		job.hook = usecases.hook_status(s)

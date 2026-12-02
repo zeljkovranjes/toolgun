@@ -38,6 +38,7 @@ duo_text :: proc(request: usecases.Duo_Request, result: usecases.Duo_Result, all
 	fmt.sbprintfln(&b, "world    shared scale %.3f; root scales A %.3f, B %.3f; hips moved A %.2f, B %.2f units", w.scale, w.root_scales[.A], w.root_scales[.B], w.moved[.A], w.moved[.B])
 	fmt.sbprint(&b, duo_contacts_text(result.report.contacts, result.fps))
 	pr := result.report.point
+	fmt.sbprintfln(&b, "mode     %s%s", result.report.mode == .Mesh ? "interaction mesh" : "point contacts", result.report.chosen ? " (chosen from the contacts)" : " (as asked)")
 	if result.report.mode == .Mesh {
 		m := result.report.mesh
 		fmt.sbprintfln(&b, "mesh     %d joints, %.1f tetrahedra a frame; %d keyframes, %d windows; Laplacian error %.3f -> %.3f, bone length error %.4f, feet off their pins %.4f units", m.joints, m.tetrahedra, m.keyframes, m.windows, m.laplacian_before, m.laplacian_after, m.length_after, m.feet_after)

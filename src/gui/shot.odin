@@ -109,6 +109,8 @@ shot_parse :: proc(args: []string) {
 			if passes, bad := presenters.names_to_set(value, presenters.RETARGET_PASS_NAMES); bad == "" {
 				shot.passes = passes
 			}
+		case "--duo-a", "--duo-a-target", "--duo-b", "--duo-b-target", "--duo-mode":
+			duo_shot_flag(args[i], value)
 		case "--layout", "--tab", "--batch", "--markers", "--out", "--speed", "--finish":
 			extras_shot_flag(args[i], value)
 		case "--folder":
@@ -171,6 +173,7 @@ shot_start :: proc() {
 		app.retarget.output_mode = .Existing
 		retarget_dialog_answer(.Retarget_Output, shot.output)
 	}
+	duo_shot_start()
 	extras_shot_start()
 }
 

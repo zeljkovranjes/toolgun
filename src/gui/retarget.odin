@@ -130,6 +130,8 @@ Retarget_State :: struct {
 	// The batch, the clips' finish and split markers, and how the preview
 	// plays (retarget_extras.odin).
 	extras:       Retarget_Extras,
+	// Two characters retargeted together (retarget_duo.odin).
+	duo:          Duo_Ui,
 }
 
 // What a retargeted preview is made from: when any of it changes, it is
@@ -244,10 +246,10 @@ retarget_busy :: proc() -> bool {
 		busy ||= rig.loading != nil && !job_done(rig.loading)
 		busy ||= rig.clip_job != nil && !job_done(rig.clip_job)
 	}
-	for job in ([?]^Job{s.presets, s.targets, s.output, s.saving, s.writing, s.preview}) {
+	for job in ([?]^Job{s.presets, s.targets, s.output, s.saving, s.writing, s.preview, s.duo.run, s.duo.writing, s.duo.opening[.A], s.duo.opening[.B]}) {
 		busy ||= job != nil && !job_done(job)
 	}
-	return busy
+	return busy || s.duo.pending
 }
 
 retarget_open_source :: proc(path: string) {
@@ -290,6 +292,8 @@ retarget_dialog_answer :: proc(purpose: Dialog, path: string) {
 		field_set(&s.output_folder, path)
 	case .Retarget_Batch:
 		extras_batch_add(path)
+	case .Retarget_Duo_File:
+		duo_dialog_answer(path)
 	}
 }
 
@@ -686,7 +690,9 @@ retarget_frame :: proc() {
 	t := ui.theme
 	if clay.UI(clay.ID("retarget-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.background}) {
 		retarget_header()
-		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
+		if s.duo.on {
+			duo_body()
+		} else if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
 			retarget_left()
 			retarget_center()
 			retarget_right()
@@ -705,21 +711,26 @@ retarget_header :: proc() {
 		border = {color = t.border, width = {bottom = 1}},
 	}) {
 		title("Retargeter")
-		step_chip(presenters.RETARGET_STEP)
-		if compat, ok := s.compat.?; ok {
-			verdict_chip(compat.verdict)
-		}
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		problem := convert_problem()
-		if problem != "" {
-			muted(problem, SIZE_SMALL)
-		}
-		// Ctrl+Enter converts too.
-		if button("retarget-convert", "Convert", .Primary, enabled = problem == "") || problem == "" && key_pressed(sdl.K_RETURN, CTRL) {
-			convert_start()
+		duo_mode_switch()
+		if s.duo.on {
+			duo_header()
+		} else {
+			step_chip(presenters.RETARGET_STEP)
+			if compat, ok := s.compat.?; ok {
+				verdict_chip(compat.verdict)
+			}
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+			problem := convert_problem()
+			if problem != "" {
+				muted(problem, SIZE_SMALL)
+			}
+			// Ctrl+Enter converts too.
+			if button("retarget-convert", "Convert", .Primary, enabled = problem == "") || problem == "" && key_pressed(sdl.K_RETURN, CTRL) {
+				convert_start()
+			}
 		}
 	}
-	if compat, ok := s.compat.?; ok && (compat.verdict != .Compatible || len(compat.reasons) > 0) {
+	if compat, ok := s.compat.?; ok && !s.duo.on && (compat.verdict != .Compatible || len(compat.reasons) > 0) {
 		if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_4, SPACE_2)}}) {
 			compat_banner(compat)
 		}

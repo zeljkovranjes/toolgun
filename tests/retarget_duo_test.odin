@@ -10,6 +10,7 @@ import "core:time"
 
 import "../src/adapters"
 import "../src/domain"
+import "../src/formats/model"
 import "../src/usecases"
 
 // Two-person mocap from CMU (subjects 20 and 21 high-five while walking past
@@ -47,7 +48,7 @@ duo_self_setup :: proc(t: ^testing.T, a, b: string, options: domain.Retarget_Opt
 }
 
 // Slot side's target replaced by a copy of its source rig, every bone k
-// times longer.
+// times longer (arms times arms more), standing on the floor.
 @(private = "file")
 duo_scale_target :: proc(setup: ^usecases.Duo_Setup, side: domain.Duo_Side, k: f32, arms: f32 = 1) {
 	slot := &setup.slots[side]
@@ -62,6 +63,16 @@ duo_scale_target :: proc(setup: ^usecases.Duo_Setup, side: domain.Duo_Side, k: f
 			scaled.skeleton.bones[b].rest.translation *= arms
 		}
 	}
+	// Standing on the floor at rest, as an s&box armature does (a BVH rests
+	// with its hips at the origin).
+	rest := make([]domain.Transform, len(scaled.skeleton.bones))
+	model.rest_world(scaled.skeleton, rest)
+	up := slot.from.profile.up
+	floor := max(f32)
+	for w in rest {
+		floor = min(floor, linalg.dot(w.translation, up))
+	}
+	scaled.skeleton.bones[0].rest.translation -= up * floor
 	scaled.standing = {}
 	slot.onto = usecases.retarget_rig_mapped(scaled, slot.from.mapping, slot.from.preset, setup.presets)
 	slot.identity = false
@@ -127,7 +138,7 @@ identity_unchanged :: proc(t: ^testing.T, job: ^domain.Duo_Job, clips: [domain.D
 }
 
 // Part A: both characters on copies of their rigs 1.25 times bigger stand
-// 1.25 times as far apart, every frame, and walk 1.25 times as far.
+// 1.25 times as far apart along the ground, every frame.
 @(test)
 two_bigger_characters_keep_the_shared_world :: proc(t: ^testing.T) {
 	arena: virtual.Arena
@@ -163,6 +174,10 @@ two_bigger_characters_keep_the_shared_world :: proc(t: ^testing.T) {
 		ns, nt := len(job.slots[.A].job.source.bones), len(job.slots[.A].job.target.bones)
 		apart_s := sources[.B][f * len(job.slots[.B].job.source.bones) + hips[.B][0]] - sources[.A][f * ns + hips[.A][0]]
 		apart_t := targets[.B][f * len(job.slots[.B].job.target.bones) + hips[.B][1]] - targets[.A][f * nt + hips[.A][1]]
+		// Along the ground: each character stands on its own feet.
+		up := job.slots[.A].job.source_profile.up
+		apart_s -= up * linalg.dot(apart_s, up)
+		apart_t -= up * linalg.dot(apart_t, up)
 		worst = max(worst, linalg.length(apart_t - apart_s * k) / max(linalg.length(apart_s * k), 1e-6))
 	}
 	log.infof("bigger pair: worst error of the hips' offset %.4f%%", worst * 100)
@@ -442,4 +457,38 @@ the_interaction_mesh_keeps_a_sustained_contact :: proc(t: ^testing.T) {
 	_ = domain.duo_mesh_solve(&scene, &goals, options.mesh)
 	took := time.duration_milliseconds(time.tick_since(started))
 	log.infof("mesh solve: %.1f ms for %d frames, %.3f ms a frame (%d threads)", took, scene.frames, took / f64(scene.frames), options.mesh.threads)
+}
+
+// Part E: Auto meets a high-five at points and holding hands or comforting
+// over the mesh; a mode asked for is the one used.
+@(test)
+auto_mode_chooses_points_or_the_mesh_from_the_contacts :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+
+	Case :: struct {
+		a, b: string,
+		want: domain.Duo_Mode,
+	}
+	for c in ([]Case{{"20_11", "21_11", .Point}, {"18_01", "19_01", .Point}, {"22_08", "23_08", .Mesh}, {"22_06", "23_06", .Mesh}}) {
+		contacts, frames, ok := duo_contacts_of(t, c.a, c.b)
+		if !ok {
+			return
+		}
+		got := domain.duo_choose_mode(contacts, frames, 120, domain.DEFAULT_MODE)
+		log.infof("%s/%s: %d contacts over %d frames -> %v", c.a, c.b, len(contacts), frames, got)
+		testing.expectf(t, got == c.want, "%s/%s: %v, want %v", c.a, c.b, got, c.want)
+	}
+	setup, ok := duo_self_setup(t, "20_11", "21_11", domain.DEFAULT_RETARGET_OPTIONS)
+	if !ok {
+		return
+	}
+	options := domain.DEFAULT_DUO
+	options.mode = .Mesh
+	job := usecases.retarget_duo_job(&setup, options)
+	_, report := domain.duo_run(&job)
+	testing.expect_value(t, report.mode, domain.Duo_Mode.Mesh)
+	testing.expect(t, !report.chosen, "a mode asked for was chosen")
 }

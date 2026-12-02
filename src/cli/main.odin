@@ -75,7 +75,9 @@ Usage:
                           [--point-blend S] [--trunk-reach X] [--max-reach X] [--reach-tolerance X]
                           [--max-lean DEG] [--max-crouch X] [--max-shift X] [--ik-iterations N]
                           [--hold on|off] [--separate-rounds N] [--separate-tolerance X]
-                          [--mode point|mesh] [--mesh-laplacian X] [--mesh-bones X]
+                          [--mode auto|point|mesh] [--point-max-contacts N]
+                          [--point-max-seconds S] [--point-max-share X]
+                          [--mesh-laplacian X] [--mesh-bones X]
                           [--mesh-acceleration X] [--mesh-goals X] [--mesh-collision X]
                           [--mesh-balance X] [--key-spacing N] [--mesh-iterations N]
                           [--mesh-sweeps N] [--window-iterations N] [--mesh-threads N]
@@ -176,6 +178,9 @@ meeting points (--mesh-goals), limbs out of the other (--mesh-collision), the tr
 the feet (--mesh-balance) and the acceleration of the change (--mesh-acceleration, 0.2),
 the feet pinned; keyframes every --key-spacing frames (8) first, then each window
 between them, on --mesh-threads (all cores); rotations are rebuilt from the positions.
+--mode auto (the default) meets a clip's contacts at points when they are few and short
+(at most --point-max-contacts, 4, each at most --point-max-seconds, 1.5, together on at
+most --point-max-share, 0.35, of the frames) and over the mesh otherwise.
 
 setup sets s&box up when none is found: through Steam (on Linux with Proton),
 or from source with --source (cloned into --folder, ~/sbox-public by default).

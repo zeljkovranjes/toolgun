@@ -15,7 +15,7 @@ import "../usecases"
 // under one name.
 retarget_duo_command :: proc(s: usecases.Services, args: []string) -> int {
 	flags := make([dynamic]string, context.temp_allocator)
-	append(&flags, "to", "name", "engine", "passes", "own-offsets", "hold", "ik-iterations", "separate-rounds", "mode", "key-spacing", "mesh-iterations", "mesh-sweeps", "window-iterations", "mesh-threads")
+	append(&flags, "to", "name", "engine", "passes", "own-offsets", "hold", "ik-iterations", "separate-rounds", "mode", "key-spacing", "mesh-iterations", "mesh-sweeps", "window-iterations", "mesh-threads", "point-max-contacts")
 	for side in ([]string{"a", "b"}) {
 		for suffix in ([]string{"", "-target", "-clip", "-preset", "-target-preset"}) {
 			append(&flags, strings.concatenate({side, suffix}, context.temp_allocator))
@@ -122,6 +122,8 @@ duo_numbers :: proc() -> []Duo_Number {
 		{"mesh-goals", proc(o: ^domain.Duo_Options) -> ^f32 {return &o.mesh.goals}, 0, 1000},
 		{"mesh-collision", proc(o: ^domain.Duo_Options) -> ^f32 {return &o.mesh.collision}, 0, 1000},
 		{"mesh-balance", proc(o: ^domain.Duo_Options) -> ^f32 {return &o.mesh.balance}, 0, 1000},
+		{"point-max-seconds", proc(o: ^domain.Duo_Options) -> ^f32 {return &o.choose.max_seconds}, 0, 1000},
+		{"point-max-share", proc(o: ^domain.Duo_Options) -> ^f32 {return &o.choose.max_share}, 0, 1},
 	}
 	return numbers[:]
 }
@@ -162,6 +164,7 @@ parse_duo_options :: proc(parsed: Arguments, options: ^domain.Duo_Options) -> st
 		{"mesh-sweeps", &options.mesh.sweeps, 1, 100},
 		{"window-iterations", &options.mesh.window_iterations, 1, 100},
 		{"mesh-threads", &options.mesh.threads, 0, 256},
+		{"point-max-contacts", &options.choose.max_contacts, 0, 1000},
 	}
 	for c in counts {
 		if text, has := parsed.flags[c.flag]; has {
@@ -174,12 +177,14 @@ parse_duo_options :: proc(parsed: Arguments, options: ^domain.Duo_Options) -> st
 	}
 	if value, has := parsed.flags["mode"]; has {
 		switch value {
+		case "auto":
+			options.mode = .Auto
 		case "point":
 			options.mode = .Point
 		case "mesh":
 			options.mode = .Mesh
 		case:
-			return "--mode takes point or mesh"
+			return "--mode takes auto, point or mesh"
 		}
 	}
 	if value, has := parsed.flags["hold"]; has {
