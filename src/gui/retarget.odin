@@ -201,7 +201,9 @@ retarget_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Retarget, "toolgun · Retargeter", size, {1040, 640}) {
+	// No narrower than its three columns: 340 and 420 at the sides, and the
+	// preview's toolbar between them.
+	if !window_open(.Retarget, "toolgun · Retargeter", size, {1360, 640}) {
 		return
 	}
 	if !s.started {

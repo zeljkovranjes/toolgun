@@ -566,13 +566,23 @@ baseline_options :: proc() {
 	}
 	option_help("Degrees the arms hang below the horizontal in the A reference.")
 
-	// Two to a row, so the column keeps its width.
+	// The proportion trick: a switch, then the parts it keeps natural, two to
+	// a row so the column keeps its width.
+	if row() {
+		option_label("Proportion trick", true)
+		trick := b.proportion_trick ? 0 : 1
+		if segmented("retarget-proportion-trick", {"On", "Off"}, &trick) {
+			b.proportion_trick = trick == 0
+			options_changed()
+		}
+	}
+	option_help("Keeps the target's own posture for the parts ticked below (its shoulder slope, neck, head and foot angles): they move as much as the source's do instead of pointing where the source's point.")
 	for first in ([2]domain.Natural_Part{.Shoulders, .Head}) {
 		if row() {
 			option_label(first == .Shoulders ? "Natural parts" : "", true)
 			for part in ([2]domain.Natural_Part{first, domain.Natural_Part(int(first) + 1)}) {
 				on := part in b.natural
-				if checkbox("retarget-natural", &on, index = u32(part)) {
+				if checkbox("retarget-natural", &on, enabled = b.proportion_trick, index = u32(part)) {
 					if on {
 						b.natural += {part}
 					} else {
@@ -581,12 +591,18 @@ baseline_options :: proc() {
 					options_changed()
 				}
 				if clay.UI()({layout = {sizing = {fixed(80), fit()}}}) {
-					label(presenters.sentence(presenters.NATURAL_NAMES[part]), t.text, SIZE_SMALL, wrap = .None)
+					label(presenters.sentence(presenters.NATURAL_NAMES[part]), b.proportion_trick ? t.text : t.disabled, SIZE_SMALL, wrap = .None)
 				}
 			}
 		}
 	}
-	option_help("The proportion trick: ticked parts keep the target's own posture and move as much as the source's do; unticked ones point where the source's point.")
+	if row() {
+		option_label("", true)
+		if checkbox("retarget-source-proportions", &s.source_proportions, enabled = b.proportion_trick) {
+			options_changed()
+		}
+		label("Use the Source engine method: reference the source model's animations instead of copying them", b.proportion_trick ? t.text : t.disabled, SIZE_SMALL)
+	}
 
 	if row() {
 		option_label("Spine spread", true)

@@ -123,7 +123,8 @@ patch_options :: proc() {
 							patch_drop(c.name, !on)
 							options_changed()
 						}
-						label(c.name, t.text, SIZE_SMALL, .Mono)
+						// Clip names have no spaces to wrap at: cut to the column.
+						label(elide(c.name, .Mono, pxu(SIZE_SMALL), px(180)), t.text, SIZE_SMALL, .Mono, .None)
 					}
 				}
 			}
@@ -255,7 +256,7 @@ pairs_section :: proc() {
 		for r, i in rows {
 			if row() {
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-					label(r.text, r.picked ? t.text : t.text_muted, SIZE_SMALL, .Mono)
+					label(elide(r.text, .Mono, pxu(SIZE_SMALL), px(160)), r.picked ? t.text : t.text_muted, SIZE_SMALL, .Mono, .None)
 				}
 				if link("retarget-patch-unpair", "Remove", index = u32(i), size = SIZE_SMALL) {
 					if r.picked {
@@ -329,7 +330,7 @@ pair_picker :: proc(skeleton: domain.Skeleton) {
 			decl := list_row(id, false)
 			decl.layout.padding = pad(SPACE_2, 2)
 			if clay.UI(id)(decl) {
-				label(bone.name, t.text, SIZE_SMALL, .Mono, .None)
+				label(elide(bone.name, .Mono, pxu(SIZE_SMALL), px(300)), t.text, SIZE_SMALL, .Mono, .None)
 			}
 		}
 	}

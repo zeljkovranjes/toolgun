@@ -21,9 +21,10 @@ Reference_Pose :: enum u8 {
 	Own_Rest,
 }
 
-// Bones the "proportion trick" leaves in the target's own posture: they move
-// from their own rest by as much as the source's do, rather than being turned
-// to point where the source's point.
+// The parts the proportion trick (humanoid-retargeter's "natural shoulders,
+// neck, head, feet") leaves in the target's own posture: they move from their
+// own rest by as much as the source's do, rather than being turned to point
+// where the source's point.
 Natural_Part :: enum u8 {
 	Shoulders,
 	Neck,
@@ -43,6 +44,8 @@ Baseline_Options :: struct {
 	reference:      Reference_Pose,
 	// Degrees below the horizontal of the arms in the A reference pose.
 	a_pose_angle:   f32,
+	// The proportion trick, and the parts it keeps natural when on.
+	proportion_trick: bool,
 	natural:        bit_set[Natural_Part],
 	// Bones no role maps follow the source bone of the same name, if any.
 	carry_by_name:  bool,
@@ -64,6 +67,7 @@ Baseline_Options :: struct {
 DEFAULT_BASELINE :: Baseline_Options {
 	reference     = .Auto,
 	a_pose_angle  = 45,
+	proportion_trick = true,
 	natural       = {.Shoulders, .Neck, .Head, .Feet},
 	carry_by_name = true,
 	carry_offsets = true,
@@ -79,6 +83,9 @@ Baseline_Report :: struct {
 	// The pose both rigs were aligned to: T, A, or Unknown for their own rests.
 	reference:  Rest_Pose,
 	root_scale: f32,
+	// The proportion trick and the parts it kept in the target's posture.
+	proportion_trick: bool,
+	natural:    bit_set[Natural_Part],
 	// Target bones by how they were posed.
 	by_role:    int,
 	spine:      int,
@@ -363,6 +370,8 @@ plan_baseline :: proc(job: Retarget_Job, report: ^Baseline_Report, allocator := 
 		pose = .Unknown
 	}
 	report.reference = pose
+	report.proportion_trick = options.proportion_trick
+	report.natural = options.proportion_trick ? options.natural : {}
 
 	// Each rig's reference: its rest, or the standing frame a rest that does
 	// not stand (a horse's folded legs, LaFAN1's line) gives.
@@ -747,6 +756,7 @@ reference_rotations :: proc(skeleton: Skeleton, rest: []Transform, mapping: Bone
 		c = 1
 	}
 
+	natural := options.proportion_trick ? options.natural : {}
 	angle := pose == .A ? options.a_pose_angle * math.RAD_PER_DEG : 0
 	arm_l := left * math.cos(angle) - up * math.sin(angle)
 	arm_r := -left * math.cos(angle) - up * math.sin(angle)
@@ -792,10 +802,10 @@ reference_rotations :: proc(skeleton: Skeleton, rest: []Transform, mapping: Bone
 		}
 		corrections[role] = align(rest, b[role], next, up, min_length)
 	}
-	if .Neck not_in options.natural {
+	if .Neck not_in natural {
 		corrections[.Neck] = align(rest, b[.Neck], b[.Head], up, min_length)
 	}
-	if .Head not_in options.natural {
+	if .Head not_in natural {
 		corrections[.Head] = corrections[.Neck]
 	}
 	sides := [2]struct {
@@ -808,7 +818,7 @@ reference_rotations :: proc(skeleton: Skeleton, rest: []Transform, mapping: Bone
 		{.Clavicle_R, .Upper_Arm_R, .Forearm_R, .Hand_R, .Thigh_R, .Calf_R, .Foot_R, .Toe_R, -left, arm_r, .Thumb_1_R},
 	}
 	for s in sides {
-		if .Shoulders not_in options.natural {
+		if .Shoulders not_in natural {
 			corrections[s.clavicle] = align(rest, b[s.clavicle], b[s.upper], s.side, min_length)
 		}
 		corrections[s.upper] = align(rest, b[s.upper], b[s.fore], s.arm, min_length)
@@ -819,7 +829,7 @@ reference_rotations :: proc(skeleton: Skeleton, rest: []Transform, mapping: Bone
 		}
 		corrections[s.thigh] = align(rest, b[s.thigh], b[s.calf], -up, min_length)
 		corrections[s.calf] = align(rest, b[s.calf], b[s.foot], -up, min_length)
-		if .Feet not_in options.natural && b[s.foot] >= 0 && b[s.toe] >= 0 {
+		if .Feet not_in natural && b[s.foot] >= 0 && b[s.toe] >= 0 {
 			// Only the foot's heading: its pitch is the rig's own.
 			d := rest[b[s.toe]].translation - rest[b[s.foot]].translation
 			rise := linalg.dot(d, up)

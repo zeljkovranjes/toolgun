@@ -319,7 +319,21 @@ baseline_text :: proc(r: domain.Baseline_Report) -> string {
 	case .A:
 		reference = "A pose"
 	}
-	return fmt.tprintf("aligned to %s, root x%.3f; bones: %d by role, %d spine (%d from %d), %d by name, %d twist, %d at rest", reference, r.root_scale, r.by_role, r.spine, r.target_spine, r.source_spine, r.by_name, r.twist, r.at_rest)
+	return fmt.tprintf("aligned to %s, %s, root x%.3f; bones: %d by role, %d spine (%d from %d), %d by name, %d twist, %d at rest", reference, proportion_trick_text(r.proportion_trick, r.natural), r.root_scale, r.by_role, r.spine, r.target_spine, r.source_spine, r.by_name, r.twist, r.at_rest)
+}
+
+// "proportion trick: on (shoulders, neck, head, feet)", or "proportion trick: off".
+proportion_trick_text :: proc(on: bool, parts: bit_set[domain.Natural_Part]) -> string {
+	if !on {
+		return "proportion trick: off"
+	}
+	names := make([dynamic]string, context.temp_allocator)
+	for name, part in NATURAL_NAMES {
+		if part in parts {
+			append(&names, name)
+		}
+	}
+	return fmt.tprintf("proportion trick: on (%s)", len(names) > 0 ? strings.join(names[:], ", ", context.temp_allocator) : "no parts")
 }
 
 // A clip retargeted and how fast: "Walk: 32 frames in 1.2 ms (26 667 frames/s)".
