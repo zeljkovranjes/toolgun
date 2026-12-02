@@ -476,12 +476,82 @@ fingers_curl_and_spread_as_the_sources :: proc(t: ^testing.T) {
 	}
 }
 
+// Each frame's sole height on a skinned rig over its rest's: the lowest
+// vertex bound mostly to a foot or toe bone, carried rigidly by that bone.
+foot_sole_heights :: proc(skeleton: model.Skeleton, meshes: []domain.Mesh, mapping: domain.Bone_Mapping, up: [3]f32, clip: domain.Clip) -> []f32 {
+	n := len(skeleton.bones)
+	is_foot := make([]bool, n)
+	for r in ([4]domain.Role{.Foot_L, .Toe_L, .Foot_R, .Toe_R}) {
+		if b := mapping.bones[r]; b >= 0 {
+			is_foot[b] = true
+		}
+	}
+	rest := make([]model.Transform, n)
+	model.rest_world(skeleton, rest)
+	// The foot vertices in their bone's rest frame.
+	Bound :: struct {
+		bone:  int,
+		local: [3]f32,
+	}
+	bound := make([dynamic]Bound)
+	rest_sole := max(f32)
+	for m in meshes {
+		if len(m.joints) != len(m.positions) || len(m.weights) != len(m.positions) {
+			continue
+		}
+		for p, v in m.positions {
+			k := 0
+			for w, j in m.weights[v] {
+				if w > m.weights[v][k] {
+					k = j
+				}
+			}
+			if b := int(m.joints[v][k]); b < n && is_foot[b] {
+				append(&bound, Bound{b, model.transform_point(model.transform_inverse(rest[b]), p)})
+				rest_sole = min(rest_sole, linalg.dot(p, up))
+			}
+		}
+	}
+	world := make([]model.Transform, n)
+	soles := make([]f32, clip.frames)
+	for f in 0 ..< clip.frames {
+		domain.global_pose(skeleton, clip, f, world)
+		low := max(f32)
+		for b in bound {
+			low = min(low, linalg.dot(model.transform_point(world[b.bone], b.local), up))
+		}
+		soles[f] = low - rest_sole
+	}
+	return soles
+}
+
+// Whether a character stands on the floor: in every window of a step's
+// length its sole comes within near of the floor, and it never goes further
+// than that under it. The worst window's lowest and the lowest of all.
+stands_on_the_floor :: proc(soles: []f32, fps: f32) -> (worst_window, lowest: f32) {
+	window := max(int(fps * 0.6), 1)
+	lowest = max(f32)
+	for v in soles {
+		lowest = min(lowest, v)
+	}
+	for a := 0; a + window <= len(soles); a += 1 {
+		m := max(f32)
+		for v in soles[a:][:window] {
+			m = min(m, v)
+		}
+		worst_window = max(worst_window, m)
+	}
+	return
+}
+
 // A CMU walk onto the Human stands on the floor in every frame: its rest has
 // the hips at the origin and the feet 17 units below, while the clip's feet
 // walk on y = 0. Each frame's lowest foot joint on the target, above its rest
 // ground, is the source's above where the clip's feet stand (the median of
 // the lowest foot over the frames), scaled by the hip-height ratio, within
-// 6 cm (the feet's shapes differ; the rest put it 94 cm up).
+// 6 cm (the rest put it 94 cm up): the source's floor is not level, rising
+// 1.7 units over the clip, and the feet differ in shape. Through every step
+// the Human's soles meet the floor within 1.5 cm.
 @(test)
 bvh_walk_on_the_human_stands_on_the_floor :: proc(t: ^testing.T) {
 	arena: virtual.Arena
@@ -547,5 +617,11 @@ bvh_walk_on_the_human_stands_on_the_floor :: proc(t: ^testing.T) {
 			}
 		}
 		testing.expectf(t, worst * unit <= 0.06, "%v: the lowest foot is %.1f cm off the source's at frame %d", passes, worst * unit * 100, worst_frame)
+		// Through every step, the soles: on the floor within 1.5 cm in every
+		// step's length, never more than that under it.
+		if .Foot_Contacts in passes {
+			window, low := stands_on_the_floor(foot_sole_heights(onto.source.skeleton, onto.source.meshes, onto.mapping, up_t, out), out.fps)
+			testing.expectf(t, window * unit <= 0.015 && -low * unit <= 0.015, "the soles stay %.1f cm off the floor for a step, and sink %.1f cm", window * unit * 100, -low * unit * 100)
+		}
 	}
 }

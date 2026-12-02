@@ -492,3 +492,48 @@ auto_mode_chooses_points_or_the_mesh_from_the_contacts :: proc(t: ^testing.T) {
 	testing.expect_value(t, report.mode, domain.Duo_Mode.Mesh)
 	testing.expect(t, !report.chosen, "a mode asked for was chosen")
 }
+
+// A CMU pair onto the Human, every step: both BVHs rest with their hips at the
+// origin while their clips walk on y = 0. Each character's soles come within
+// 1.5 cm of the floor in every step's length and never sink further.
+@(test)
+a_cmu_pair_on_the_human_stands_on_the_floor :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	s := adapters.os_services()
+	engine := ""
+	for e in usecases.every_engine(s) {
+		if os.exists(join(e.path, "addons/citizen/Assets/models/citizen_human/human.vmdl")) {
+			engine = e.path
+		}
+	}
+	pa, pb, found := duo_paths("20_11", "21_11")
+	if engine == "" || !found {
+		return
+	}
+	human := join(engine, "addons/citizen/Assets/models/citizen_human/human.vmdl")
+	options := domain.DEFAULT_RETARGET_OPTIONS
+	options.passes -= {.Patch_Match}
+	request := usecases.Duo_Request {
+		options = options,
+		duo     = domain.DEFAULT_DUO,
+	}
+	request.slots[.A] = {source = pa, target = human}
+	request.slots[.B] = {source = pb, target = human}
+	setup, error := usecases.retarget_duo_setup(s, request, engine)
+	if !testing.expectf(t, error == "", "%s", error) {
+		return
+	}
+	job := usecases.retarget_duo_job(&setup, domain.DEFAULT_DUO)
+	clips, _ := domain.duo_run(&job)
+	for side in domain.Duo_Side {
+		slot := &setup.slots[side]
+		up := linalg.normalize(slot.onto.profile.up)
+		unit := slot.onto.source.skeleton.unit_meters > 0 ? slot.onto.source.skeleton.unit_meters : 0.0254
+		soles := foot_sole_heights(slot.onto.source.skeleton, slot.onto.source.meshes, slot.onto.mapping, up, clips[side])
+		window, low := stands_on_the_floor(soles, clips[side].fps)
+		testing.expectf(t, window * unit <= 0.015 && -low * unit <= 0.015, "%v: the soles stay %.1f cm off the floor for a step, and sink %.1f cm", side, window * unit * 100, -low * unit * 100)
+	}
+}

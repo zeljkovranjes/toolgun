@@ -1021,8 +1021,9 @@ hip_height :: proc(skeleton: Skeleton, hips: int, mapping: Bone_Mapping, profile
 
 // Where a clip's feet stand: the median over its frames of the lowest foot,
 // toe or contact joint (the bones hip_height takes the rest's ground from).
-// In a walk one foot is down in every frame, so the median is a planted one.
-@(private = "file")
+// In a walk one foot is down in every frame, so the median is a planted one;
+// false without feet. Step 1 and the two-character world stand on it.
+@(private)
 clip_floor :: proc(skeleton: Skeleton, clip: Clip, mapping: Bone_Mapping, profile: Body_Profile) -> (floor: f32, ok: bool) {
 	if clip.frames == 0 || clip.bone_count != len(skeleton.bones) {
 		return

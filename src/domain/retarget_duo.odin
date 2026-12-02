@@ -367,12 +367,13 @@ duo_world :: proc(job: ^Duo_Job) -> (world: Duo_World) {
 	world.origin = origin_s[.A]
 	world.ground = origin_s
 	// A source whose rest is off the floor its clip walks on (a BVH resting
-	// with its hips at the origin) has its ground where its feet come down.
+	// with its hips at the origin) has its ground where its feet stand in the
+	// clip, as step 1 takes it.
 	for side in Duo_Side {
 		j := &job.slots[side].job
-		if floor, ok := clip_floor(j.source, j.source_clip, j.source_mapping, world.source_up[side]); ok {
+		if floor, ok := clip_floor(j.source, j.source_clip, j.source_mapping, j.source_profile); ok {
 			up := world.source_up[side]
-			if abs(floor - linalg.dot(origin_s[side], up)) > 0.1 * j.source_profile.height {
+			if abs(floor - linalg.dot(origin_s[side], up)) > j.options.baseline.clip_ground * j.source_profile.height {
 				world.ground[side] = origin_s[side] - up * (linalg.dot(origin_s[side], up) - floor)
 				if job.slots[side].identity {
 					origin_t[side] = world.ground[side]
@@ -387,23 +388,6 @@ duo_world :: proc(job: ^Duo_Job) -> (world: Duo_World) {
 		at := identity ? model.rotate(world.turn[side], world.origin) : origin_t[.A]
 		up := world.target_up[side]
 		world.base[side] = at - up * linalg.dot(at, up) + up * linalg.dot(origin_t[side], up)
-	}
-	return
-}
-
-// The lowest a clip's feet and toes come along up; false without feet.
-clip_floor :: proc(skeleton: Skeleton, clip: Clip, mapping: Bone_Mapping, up: [3]f32) -> (floor: f32, ok: bool) {
-	feet := [4]int{mapping.bones[.Foot_L], mapping.bones[.Foot_R], mapping.bones[.Toe_L], mapping.bones[.Toe_R]}
-	world := make([]Transform, len(skeleton.bones), context.temp_allocator)
-	floor = max(f32)
-	for f in 0 ..< clip.frames {
-		global_pose(skeleton, clip, f, world)
-		for b in feet {
-			if b >= 0 {
-				floor = min(floor, linalg.dot(world[b].translation, up))
-				ok = true
-			}
-		}
 	}
 	return
 }
