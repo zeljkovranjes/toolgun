@@ -1099,7 +1099,6 @@ output_start :: proc(kind: Job_Kind, path: string) {
 }
 
 // The source's clip edits for clip i, kept per source file; nil without one.
-@(private = "file")
 clip_edits :: proc(i: int) -> ^Clip_Edits {
 	s := &app.retarget
 	rig := &s.rigs[.Source]

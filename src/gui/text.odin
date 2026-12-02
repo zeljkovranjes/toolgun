@@ -1,6 +1,7 @@
 package main
 
 import "core:math"
+import "core:os"
 import "core:strings"
 
 import fs "vendor:fontstash"
@@ -43,6 +44,33 @@ text_init :: proc() {
 	for data, font in FONT_DATA {
 		glyphs.ids[font] = fs.AddFontMem(&glyphs.fonts, names[font], data, false)
 	}
+	// Japanese and Chinese names (MMD bones) from the system's CJK font,
+	// when it has one: too big to compile in.
+	for path in CJK_FONTS {
+		data, err := os.read_entire_file(path, context.allocator)
+		if err != nil {
+			continue
+		}
+		cjk := fs.AddFontMem(&glyphs.fonts, "CJK", data, true)
+		for id in glyphs.ids {
+			fs.AddFallbackFont(&glyphs.fonts, id, cjk)
+		}
+		break
+	}
+}
+
+@(private = "file")
+CJK_FONTS :: [?]string {
+	"/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+	"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+	"/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+	"/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+	"C:/Windows/Fonts/YuGothR.ttc",
+	"C:/Windows/Fonts/meiryo.ttc",
+	"C:/Windows/Fonts/msgothic.ttc",
+	"/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
+	"/System/Library/Fonts/Hiragino Sans GB.ttc",
+	"/Library/Fonts/Arial Unicode.ttf",
 }
 
 // Gives the current Clay context the text measure.

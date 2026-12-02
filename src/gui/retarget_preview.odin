@@ -4,6 +4,9 @@ import "core:fmt"
 import "core:math"
 import "core:math/linalg"
 import "core:mem/virtual"
+import "core:slice"
+import "core:strconv"
+import "core:strings"
 
 import sdl "vendor:sdl3"
 
@@ -91,6 +94,7 @@ Rig_View :: struct {
 	// Whether positions hold a pose other than rest, and which.
 	posed:        bool,
 	pose_clip:    ^Job,
+	pose_trims:   int,
 	pose_time:    f32,
 	// Bumped whenever positions change, so a still frame is drawn once.
 	pose_version: int,
@@ -443,7 +447,7 @@ view_pose :: proc(rig: ^Retarget_Rig) {
 		return
 	}
 	bones := source.skeleton.bones
-	clip := rig_clip(rig)
+	clip, trims := shown_clip(rig)
 	if clip == nil || clip.bone_count != len(bones) || clip.frames == 0 {
 		if !view.posed && view.pose_clip == nil {
 			return
@@ -468,10 +472,10 @@ view_pose :: proc(rig: ^Retarget_Rig) {
 	}
 	duration := clip_duration(clip)
 	rig.time = duration > 0 ? math.mod(rig.time, duration) : 0
-	if view.posed && view.pose_clip == rig.clip_job && view.pose_time == rig.time {
+	if view.posed && view.pose_clip == rig.clip_job && view.pose_trims == trims && view.pose_time == rig.time {
 		return
 	}
-	view.posed, view.pose_clip, view.pose_time = true, rig.clip_job, rig.time
+	view.posed, view.pose_clip, view.pose_trims, view.pose_time = true, rig.clip_job, trims, rig.time
 	view.pose_version += 1
 	domain.clip_pose(clip^, rig.time, view.local)
 	pose_world(view, bones)
@@ -519,6 +523,53 @@ view_skin :: proc(view: ^Rig_View) {
 		}
 		base += count
 	}
+}
+
+// The source's previewed clip as the export writes it, with its trims and
+// cuts, rebuilt when they change; trims tells one version from the next (0
+// for the clip as read).
+@(private = "file")
+Trimmed_Clip :: struct {
+	arena:   virtual.Arena,
+	ready:   bool,
+	from:    ^Job,
+	edits:   [dynamic]domain.Frame_Range,
+	clip:    domain.Clip,
+	version: int,
+}
+
+@(private = "file")
+trimmed: Trimmed_Clip
+
+shown_clip :: proc(rig: ^Retarget_Rig) -> (clip: ^domain.Clip, trims: int) {
+	clip = rig_clip(rig)
+	if clip == nil || rig != &app.retarget.rigs[.Source] {
+		return clip, 0
+	}
+	edits := clip_edits(rig.clip)
+	if edits == nil || len(edits.done) == 0 {
+		return clip, 0
+	}
+	t := &trimmed
+	if t.from != rig.clip_job || !slice.equal(t.edits[:], edits.done[:]) {
+		if t.ready {
+			virtual.arena_free_all(&t.arena)
+		} else {
+			_ = virtual.arena_init_growing(&t.arena)
+			t.ready = true
+		}
+		t.clip = clip^
+		for range in edits.done {
+			if out, ok := domain.trim_clip(t.clip, range, virtual.arena_allocator(&t.arena)); ok {
+				t.clip = out
+			}
+		}
+		t.from = rig.clip_job
+		clear(&t.edits)
+		append(&t.edits, ..edits.done[:])
+		t.version += 1
+	}
+	return &t.clip, t.version
 }
 
 clip_duration :: proc(clip: ^domain.Clip) -> f32 {
@@ -770,7 +821,8 @@ timeline :: proc(rig: ^Retarget_Rig) {
 		}
 		return
 	}
-	clip := rig_clip(rig)
+	clip, _ := shown_clip(rig)
+	edits := clip_edits(rig.clip)
 	if row() {
 		if button("retarget-play", rig.playing ? "Pause" : "Play", enabled = clip != nil) {
 			rig.playing = !rig.playing
@@ -781,35 +833,96 @@ timeline :: proc(rig: ^Retarget_Rig) {
 		} else {
 			duration := clip_duration(clip)
 			fraction := duration > 0 ? clamp(rig.time / duration, 0, 1) : 0
-			if f, scrubbed := scrubber("retarget-scrub", fraction); scrubbed {
+			frames := max(clip.frames, 1)
+			first, last, selected := trim_selection(frames)
+			band := selected ? [2]f32{f32(first) / f32(frames), f32(last + 1) / f32(frames)} : {1, 0}
+			if f, scrubbed, started := scrubber("retarget-scrub", fraction, band); scrubbed {
 				rig.time = f * duration
 				rig.playing = false
+				// In trim mode, or with Shift held, a drag selects frames.
+				if trim_selecting || sdl.GetModState() & sdl.KMOD_SHIFT != {} {
+					at := min(int(f * f32(frames)), frames - 1)
+					if started {
+						trim_anchor = at
+					}
+					field_set(&s.trim_first, fmt.tprint(min(trim_anchor, at)))
+					field_set(&s.trim_last, fmt.tprint(max(trim_anchor, at)))
+				}
 			}
 			frame := clip.fps > 0 ? min(int(rig.time * clip.fps), clip.frames - 1) : 0
 			label(fmt.tprintf("%d / %d", frame + 1, clip.frames), t.text_muted, SIZE_SMALL, .Mono, .None)
+			// Delete cuts the selected frames, K keeps them, as the Output
+			// panel's buttons do: the frames after are numbered anew.
+			if selected && edits != nil && !ui.text_field {
+				cut := key_pressed(sdl.K_DELETE) || key_pressed(sdl.K_BACKSPACE)
+				if cut || key_pressed(sdl.K_K) {
+					append(&edits.done, domain.Frame_Range{first = first, last = last, cut = cut})
+					clear(&edits.undone)
+					field_set(&s.trim_first, "")
+					field_set(&s.trim_last, "")
+				}
+			}
 		}
-		_ = button("retarget-trim", "Trim…", enabled = false)
+		if button("retarget-trim", trim_selecting ? "Done" : "Trim…", trim_selecting ? .Primary : .Normal, enabled = clip != nil) {
+			trim_selecting = !trim_selecting
+		}
 	}
 	if row() {
 		label(source.clips[max(rig.clip, 0)].name, t.text, SIZE_SMALL, .Mono, .None)
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		muted(fmt_tprint("Trim: ", presenters.retarget_step_note(1)), SIZE_SMALL)
+		switch {
+		case trim_selecting:
+			muted("Drag over frames to select them: Delete cuts them, K keeps them.", SIZE_SMALL)
+		case edits != nil && len(edits.done) > 0:
+			muted(presenters.trims_text(edits.done[:]), SIZE_SMALL)
+		case:
+			muted("Shift-drag or Trim… to select frames.", SIZE_SMALL)
+		}
 	}
 }
 
-// A bar that sets a fraction by clicking or dragging on it.
+// Whether a drag on the timeline selects frames rather than scrubbing, and
+// the frame the selection started at.
 @(private = "file")
-scrubber :: proc(id: string, fraction: f32) -> (value: f32, changed: bool) {
+trim_selecting: bool
+
+@(private = "file")
+trim_anchor: int
+
+// The frames selected for a trim (the Output panel's first and last fields),
+// within a clip of frames frames.
+@(private = "file")
+trim_selection :: proc(frames: int) -> (first, last: int, ok: bool) {
+	s := &app.retarget
+	a, a_ok := strconv.parse_int(strings.trim_space(field_text(&s.trim_first)))
+	b, b_ok := strconv.parse_int(strings.trim_space(field_text(&s.trim_last)))
+	if !a_ok || !b_ok || a < 0 || b < a || a >= frames {
+		return
+	}
+	return a, min(b, frames - 1), true
+}
+
+// A bar that sets a fraction by clicking or dragging on it; band, from and
+// to as fractions, shows a selection under it; started says a drag began
+// this frame.
+@(private = "file")
+scrubber :: proc(id: string, fraction: f32, band := [2]f32{1, 0}) -> (value: f32, changed, started: bool) {
 	t := ui.theme
 	eid := clay.ID(id)
 	@(static) dragging: bool
 	if ui.pressed && hovered(eid) {
 		dragging = true
+		started = true
 	}
 	if !ui.down {
 		dragging = false
 	}
 	value = fraction
+	// The bar's width in the last frame, for the selection under it.
+	width: f32
+	if data := clay.GetElementData(eid); data.found {
+		width = data.boundingBox.width
+	}
 	if dragging {
 		if data := clay.GetElementData(eid); data.found && data.boundingBox.width > 0 {
 			value = clamp((ui.pointer.x - data.boundingBox.x) / data.boundingBox.width, 0, 1)
@@ -818,6 +931,14 @@ scrubber :: proc(id: string, fraction: f32) -> (value: f32, changed: bool) {
 	}
 	if clay.UI(eid)({layout = {sizing = {grow(), fixed(CONTROL_HEIGHT)}, childAlignment = {y = .Center}}}) {
 		if clay.UI()({layout = {sizing = {grow(), fixed(4)}}, backgroundColor = t.border, cornerRadius = clay.CornerRadiusAll(px(2))}) {
+			if band.y > band.x {
+				if clay.UI()({
+					layout = {sizing = {clay.SizingFixed((band.y - band.x) * width), fixed(12)}},
+					floating = {attachTo = .Parent, offset = {band.x * width, 0}, attachment = {element = .LeftCenter, parent = .LeftCenter}},
+					backgroundColor = {t.selection.r, t.selection.g, t.selection.b, 170},
+					border = {color = t.focus, width = clay.BorderOutside(1)},
+				}) {}
+			}
 			if clay.UI()({layout = {sizing = {clay.SizingPercent(value), grow()}}, backgroundColor = t.accent, cornerRadius = clay.CornerRadiusAll(px(2))}) {
 				if clay.UI()({
 					layout = {sizing = {fixed(12), fixed(12)}},

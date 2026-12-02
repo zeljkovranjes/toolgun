@@ -55,8 +55,13 @@ render :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
 		case .ScissorStart:
 			rect := sdl.Rect{i32(box.x), i32(box.y), i32(math.ceil(box.width)), i32(math.ceil(box.height))}
 			if len(clips) > 0 {
+				// A region scrolled wholly out of its parent clips to nothing:
+				// SDL turns clipping off for the negative size an empty
+				// intersection leaves, and the region would draw over the window.
 				outer := clips[len(clips) - 1]
-				_ = sdl.GetRectIntersection(rect, outer, &rect)
+				if !sdl.GetRectIntersection(rect, outer, &rect) {
+					rect = {}
+				}
 			}
 			append(&clips, rect)
 			_ = sdl.SetRenderClipRect(ui.renderer, &rect)
