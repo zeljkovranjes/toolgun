@@ -5,6 +5,7 @@ package usecases
 
 import "base:runtime"
 import "core:fmt"
+import "core:math"
 import "core:math/linalg"
 import "core:path/filepath"
 import "core:slice"
@@ -254,8 +255,26 @@ fit_clip :: proc(clip: model.Clip, from: model.Skeleton, onto: model.Skeleton, s
 		scales       = make([][3]f32, frames * n),
 	}
 	index := make([]int, n, context.temp_allocator)
+	// A leaf bone whose rest frame is turned more than a quarter turn from
+	// the clip file's is the same bone authored with other axes (the Human's
+	// eyes face the other way from the Citizen's its face clips were made on):
+	// the clip's rotation is carried into this frame, rotation * from^-1 *
+	// onto. Bones with children keep the clip's rotation (a Z-up DMX turns
+	// whole chains, which align_roots answers for).
+	turn := make([]quaternion128, n, context.temp_allocator)
+	turned := make([]bool, n, context.temp_allocator)
+	has_child := make([]bool, n, context.temp_allocator)
+	for b in onto.bones {
+		if b.parent >= 0 {
+			has_child[b.parent] = true
+		}
+	}
 	for b, i in onto.bones {
 		index[i] = model.find_bone(from, b.name)
+		if k := index[i]; k >= 0 && !has_child[i] {
+			turn[i] = linalg.quaternion_inverse(from.bones[k].rest.rotation) * b.rest.rotation
+			turned[i] = abs(real(turn[i])) < math.SQRT_TWO / 2
+		}
 	}
 	for f in 0 ..< frames {
 		at := (first + f) * clip.bone_count
@@ -267,7 +286,7 @@ fit_clip :: proc(clip: model.Clip, from: model.Skeleton, onto: model.Skeleton, s
 				} else {
 					out.translations[o] = clip.translations[at + k] * source.scale
 				}
-				out.rotations[o] = clip.rotations[at + k]
+				out.rotations[o] = turned[i] ? clip.rotations[at + k] * turn[i] : clip.rotations[at + k]
 				out.scales[o] = clip.scales[at + k]
 			} else {
 				rest := onto.bones[i].rest

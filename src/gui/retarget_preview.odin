@@ -4,7 +4,6 @@ import "core:fmt"
 import "core:math"
 import "core:math/linalg"
 import "core:mem/virtual"
-import "core:slice"
 
 import sdl "vendor:sdl3"
 
@@ -12,11 +11,14 @@ import "../domain"
 import "../presenters"
 import "../usecases"
 import clay "../vendor/clay"
+import "raster"
 
 // The retargeter's preview: a rig's textured mesh and skeleton, posed at rest
 // or at a clip's frame, drawn with an orthographic camera. The mesh is skinned
-// on the CPU once per pose, and its triangles are drawn far to near (painter's
-// order), as SDL's renderer has no depth buffer.
+// on the CPU once per pose and drawn by a software rasterizer (raster) with a
+// depth buffer, into an image the window's renderer shows; the skeleton is
+// drawn over it. A still frame is drawn once, supersampled; while the pose or
+// the camera moves, at the screen's resolution.
 
 View_Angle :: enum {
 	Front,
@@ -56,6 +58,9 @@ CAMERA_DEFAULT :: Camera {
 Rig_View :: struct {
 	arena:        virtual.Arena,
 	source:       ^usecases.Retarget_Source,
+	// The source's meshes, or a stand-in body for a file without any.
+	meshes:       []domain.Mesh,
+	stand_in:     bool,
 	rest_inverse: []matrix[4, 4]f32,
 	local:        []domain.Transform,
 	world:        []matrix[4, 4]f32,
@@ -70,24 +75,33 @@ Rig_View :: struct {
 	positions:    [][3]f32,
 	normals:      [][3]f32,
 	uvs:          [][2]f32,
-	// Each vertex's colour from its material, before light.
+	// Each vertex's colour from its material, before light; whether its
+	// material shows both faces (its normal then turns to the viewer).
 	tints:        [][4]f32,
+	two_sided:    []bool,
 	triangles:    [][3]i32,
-	// The image each triangle samples; -1 for none.
-	triangle_image: []i32,
-	vertices:     []sdl.Vertex,
-	keys:         []Depth_Key,
-	indices:      []i32,
-	textures:     []^sdl.Texture,
+	// Each triangle's material in materials; the last is the plain one for
+	// parts without a material.
+	triangle_material: []u16,
+	materials:    []raster.Material,
+	textures:     []raster.Texture,
+	// Each vertex on screen with its depth, and lit, for the rasterizer.
+	projected:    [][3]f32,
+	lit:          [][4]f32,
 	// Whether positions hold a pose other than rest, and which.
 	posed:        bool,
 	pose_clip:    ^Job,
 	pose_time:    f32,
-	// The frame the rig stands in and its size at rest, in skeleton units.
+	// Bumped whenever positions change, so a still frame is drawn once.
+	pose_version: int,
+	// The frame the rig stands in and its size, in skeleton units: at rest,
+	// or in its first clip's first frame when its rest does not stand.
 	up:           [3]f32,
 	forward:      [3]f32,
 	left:         [3]f32,
 	center:       [3]f32,
+	// Each joint where that frame was measured, to follow the hips from.
+	frame_joints: [][3]f32,
 	// Where the camera looks: the centre, carried along with the hips.
 	look:         [3]f32,
 	ground:       f32,
@@ -95,21 +109,17 @@ Rig_View :: struct {
 	half:         [2]f32,
 }
 
-Depth_Key :: struct {
-	depth:    f32,
-	triangle: i32,
-}
-
 Preview_Draw :: struct {
 	rig: ^Retarget_Rig,
 }
 
-// Sizes a rig's buffers and computes its rest pose.
+// Sizes a rig's buffers, computes its rest pose and makes its textures.
 view_build :: proc(view: ^Rig_View, source: ^usecases.Retarget_Source) {
 	virtual.arena_free_all(&view.arena)
 	context.allocator = virtual.arena_allocator(&view.arena)
 	view.source = source
 	view.pose_clip, view.posed = nil, false
+	view.pose_version += 1
 	bones := source.skeleton.bones
 	n := len(bones)
 	view.local = make([]domain.Transform, n)
@@ -127,9 +137,19 @@ view_build :: proc(view: ^Rig_View, source: ^usecases.Retarget_Source) {
 		view.rest_inverse[i] = linalg.matrix4_inverse_f32(m)
 	}
 	copy(view.rest_joints, view.joints)
+	view.frame_joints = view.rest_joints
 
-	vertex_count, triangle_count := 0, 0
+	view.meshes, view.stand_in = source.meshes, false
+	vertex_count := 0
 	for mesh in source.meshes {
+		vertex_count += len(mesh.positions)
+	}
+	if vertex_count == 0 && n > 1 {
+		view.meshes, view.stand_in = stand_in_body(source.skeleton, view.rest_joints), true
+	}
+	vertex_count = 0
+	triangle_count := 0
+	for mesh in view.meshes {
 		vertex_count += len(mesh.positions)
 		triangle_count += len(mesh.indices) / 3
 	}
@@ -139,64 +159,180 @@ view_build :: proc(view: ^Rig_View, source: ^usecases.Retarget_Source) {
 	view.normals = make([][3]f32, vertex_count)
 	view.uvs = make([][2]f32, vertex_count)
 	view.tints = make([][4]f32, vertex_count)
-	view.vertices = make([]sdl.Vertex, vertex_count)
+	view.two_sided = make([]bool, vertex_count)
+	view.projected = make([][3]f32, vertex_count)
+	view.lit = make([][4]f32, vertex_count)
 	view.triangles = make([][3]i32, triangle_count)
-	view.triangle_image = make([]i32, triangle_count)
-	view.keys = make([]Depth_Key, triangle_count)
-	view.indices = make([]i32, triangle_count * 3)
-	view.textures = make([]^sdl.Texture, len(source.images))
+	view.triangle_material = make([]u16, triangle_count)
+
+	// The materials as the rasterizer draws them, and a plain one last.
+	view.textures = make([]raster.Texture, len(source.images))
+	for image, i in source.images {
+		view.textures[i] = raster.texture_make(image.pixels, image.width, image.height)
+	}
+	plain := len(source.materials)
+	view.materials = make([]raster.Material, plain + 1)
+	for m, i in source.materials {
+		out := &view.materials[i]
+		if m.texture >= 0 && m.texture < len(view.textures) && len(view.textures[m.texture].levels) > 0 {
+			out.texture = &view.textures[m.texture]
+		}
+		#partial switch m.alpha {
+		case .Mask:
+			out.blend, out.cutoff = .Mask, m.alpha_cutoff
+		case .Blend:
+			out.blend = .Blend
+		}
+		out.two_sided = m.double_sided
+	}
 
 	base, tri := 0, 0
-	for mesh in source.meshes {
+	for mesh in view.meshes {
+		count := len(mesh.positions)
 		copy(view.rest_positions[base:], mesh.positions)
-		if len(mesh.uvs) == len(mesh.positions) {
+		if len(mesh.uvs) == count {
 			copy(view.uvs[base:], mesh.uvs)
 		}
-		for &tint in view.tints[base:][:len(mesh.positions)] {
+		for &tint in view.tints[base:][:count] {
 			tint = {-1, -1, -1, 1}
 		}
-		for part in mesh.parts {
-			image: i32 = -1
+		if len(mesh.normals) == count {
+			copy(view.rest_normals[base:], mesh.normals)
+		} else {
+			smooth_normals(view.rest_positions[base:][:count], mesh.indices, view.rest_normals[base:][:count])
+		}
+		// Faces wound against their normals (a mirrored export) turn round,
+		// so culling keeps the outside.
+		flip := len(mesh.normals) == count && wound_inside_out(mesh)
+		parts := mesh.parts
+		whole := [1]domain.Mesh_Part{{first = 0, count = len(mesh.indices), material = -1}}
+		if len(parts) == 0 {
+			parts = whole[:]
+		}
+		for part in parts {
+			material := plain
 			tint := [4]f32{-1, -1, -1, 1}
-			if part.material >= 0 && part.material < len(source.materials) {
-				material := source.materials[part.material]
-				tint = material.base_color
-				if material.texture >= 0 && material.texture < len(source.images) {
-					image = i32(material.texture)
-				}
+			two_sided := false
+			if part.material >= 0 && part.material < plain {
+				material = part.material
+				tint = source.materials[material].base_color
+				two_sided = source.materials[material].double_sided
 			}
 			last := min(part.first + part.count, len(mesh.indices))
 			for i := part.first; i + 2 < last; i += 3 {
 				corners := [3]i32{i32(base) + i32(mesh.indices[i]), i32(base) + i32(mesh.indices[i + 1]), i32(base) + i32(mesh.indices[i + 2])}
+				if int(max(corners[0], corners[1], corners[2])) >= base + count {
+					continue
+				}
+				if flip {
+					corners[1], corners[2] = corners[2], corners[1]
+				}
 				view.triangles[tri] = corners
-				view.triangle_image[tri] = image
+				view.triangle_material[tri] = u16(material)
 				for c in corners {
 					view.tints[c] = tint
+					view.two_sided[c] = two_sided
 				}
 				tri += 1
 			}
 		}
-		// A mesh without parts draws all its triangles without a material.
-		if len(mesh.parts) == 0 {
-			for i := 0; i + 2 < len(mesh.indices); i += 3 {
-				view.triangles[tri] = {i32(base) + i32(mesh.indices[i]), i32(base) + i32(mesh.indices[i + 1]), i32(base) + i32(mesh.indices[i + 2])}
-				view.triangle_image[tri] = -1
-				tri += 1
-			}
-		}
-		if len(mesh.normals) == len(mesh.positions) {
-			copy(view.rest_normals[base:], mesh.normals)
-		} else {
-			smooth_normals(view.rest_positions[base:][:len(mesh.positions)], mesh.indices, view.rest_normals[base:][:len(mesh.positions)])
-		}
-		base += len(mesh.positions)
+		base += count
 	}
 	view.triangles = view.triangles[:tri]
-	view.triangle_image = view.triangle_image[:tri]
-	view.keys = view.keys[:tri]
-	view.indices = view.indices[:tri * 3]
+	view.triangle_material = view.triangle_material[:tri]
 	copy(view.positions, view.rest_positions)
 	copy(view.normals, view.rest_normals)
+}
+
+// Whether most of a mesh's faces are wound clockwise against the normals its
+// file gives, by area.
+@(private = "file")
+wound_inside_out :: proc(mesh: domain.Mesh) -> bool {
+	agree: f32
+	for i := 0; i + 2 < len(mesh.indices); i += 3 {
+		a, b, c := mesh.indices[i], mesh.indices[i + 1], mesh.indices[i + 2]
+		if int(max(a, b, c)) >= len(mesh.positions) {
+			continue
+		}
+		face := linalg.cross(mesh.positions[b] - mesh.positions[a], mesh.positions[c] - mesh.positions[a])
+		agree += linalg.dot(face, mesh.normals[a] + mesh.normals[b] + mesh.normals[c])
+	}
+	return agree < 0
+}
+
+// A body for a file with a skeleton and no mesh (a BVH, a clip exported
+// without its skin): a capsule along each bone, moving rigidly with it, as
+// thick as the bone is long within limits set by the skeleton's size.
+@(private = "file")
+stand_in_body :: proc(skeleton: domain.Skeleton, joints: [][3]f32) -> []domain.Mesh {
+	SIDES :: 8
+	lo, hi := joints[0], joints[0]
+	for p in joints {
+		lo, hi = linalg.min(lo, p), linalg.max(hi, p)
+	}
+	size := max(linalg.length(hi - lo), 1e-3)
+	segments := 0
+	for bone, i in skeleton.bones {
+		if bone.parent >= 0 && linalg.length(joints[i] - joints[bone.parent]) > size * 0.004 {
+			segments += 1
+		}
+	}
+	mesh := domain.Mesh {
+		name      = "stand-in body",
+		positions = make([][3]f32, segments * (SIDES * 2 + 2)),
+		normals   = make([][3]f32, segments * (SIDES * 2 + 2)),
+		joints    = make([][4]u16, segments * (SIDES * 2 + 2)),
+		weights   = make([][4]f32, segments * (SIDES * 2 + 2)),
+		indices   = make([]u32, segments * SIDES * 4 * 3),
+	}
+	v, k := 0, 0
+	for bone, i in skeleton.bones {
+		if bone.parent < 0 {
+			continue
+		}
+		a, b := joints[bone.parent], joints[i]
+		axis := b - a
+		length := linalg.length(axis)
+		if length <= size * 0.004 {
+			continue
+		}
+		axis /= length
+		radius := clamp(length * 0.16, size * 0.008, size * 0.035)
+		side := linalg.normalize(linalg.cross(axis, abs(axis.y) < 0.9 ? [3]f32{0, 1, 0} : [3]f32{1, 0, 0}))
+		other := linalg.cross(axis, side)
+		first := v
+		for end in 0 ..< 2 {
+			at := end == 0 ? a : b
+			for s in 0 ..< SIDES {
+				angle := f32(s) / SIDES * math.TAU
+				out := side * math.cos(angle) + other * math.sin(angle)
+				mesh.positions[v] = at + out * radius
+				mesh.normals[v] = out
+				v += 1
+			}
+		}
+		// Rounded ends: a point a radius beyond each joint.
+		mesh.positions[v], mesh.normals[v] = a - axis * radius, -axis
+		mesh.positions[v + 1], mesh.normals[v + 1] = b + axis * radius, axis
+		tip_a, tip_b := u32(v), u32(v + 1)
+		v += 2
+		for j in first ..< v {
+			mesh.joints[j], mesh.weights[j] = {u16(bone.parent), 0, 0, 0}, {1, 0, 0, 0}
+		}
+		for s in 0 ..< SIDES {
+			p0, p1 := u32(first + s), u32(first + (s + 1) % SIDES)
+			q0, q1 := p0 + SIDES, p1 + SIDES
+			// Counter-clockwise seen from outside.
+			faces := [4][3]u32{{p0, p1, q1}, {p0, q1, q0}, {tip_a, p1, p0}, {tip_b, q0, q1}}
+			for f in faces {
+				mesh.indices[k], mesh.indices[k + 1], mesh.indices[k + 2] = f[0], f[1], f[2]
+				k += 3
+			}
+		}
+	}
+	meshes := make([]domain.Mesh, 1)
+	meshes[0] = mesh
+	return meshes
 }
 
 // Normals for a mesh whose file has none: each vertex the sum of its
@@ -219,7 +355,9 @@ smooth_normals :: proc(positions: [][3]f32, indices: []u32, normals: [][3]f32) {
 }
 
 // The frame a rig stands in, from its body profile (or its up axis when the
-// profile has none), and its size at rest in that frame.
+// profile has none), and its size in that frame: at rest, or for a rig whose
+// rest does not stand (LaFAN1's lies along a line), in its first clip's first
+// frame, the pose the profile was read from.
 view_frame :: proc(view: ^Rig_View, source: ^usecases.Retarget_Source, profile: domain.Body_Profile) {
 	view.up, view.forward, view.left = profile.up, profile.forward, profile.left
 	if linalg.length2(view.up) < 0.5 || linalg.length2(view.forward) < 0.5 {
@@ -232,8 +370,22 @@ view_frame :: proc(view: ^Rig_View, source: ^usecases.Retarget_Source, profile: 
 			view.up, view.forward, view.left = {1, 0, 0}, {0, 0, 1}, {0, 1, 0}
 		}
 	}
-	if linalg.length2(view.left) < 0.5 {
-		view.left = linalg.cross(view.up, view.forward)
+	// The camera's frame turns, never mirrors: its left is up × forward even
+	// when the profile's left is the other way (a mirrored rig).
+	view.left = linalg.normalize0(linalg.cross(view.up, view.forward))
+	view.frame_joints = view.rest_joints
+	standing := len(source.standing.bones) == len(source.skeleton.bones) && len(view.rest_joints) > 0
+	if standing {
+		worlds := make([]matrix[4, 4]f32, len(source.standing.bones), context.temp_allocator)
+		view.frame_joints = make([][3]f32, len(worlds), virtual.arena_allocator(&view.arena))
+		for bone, i in source.standing.bones {
+			t := bone.rest
+			worlds[i] = linalg.matrix4_from_trs_f32(t.translation, t.rotation, t.scale)
+			if bone.parent >= 0 {
+				worlds[i] = worlds[bone.parent] * worlds[i]
+			}
+			view.frame_joints[i] = worlds[i][3].xyz
+		}
 	}
 	lo := [3]f32{max(f32), max(f32), max(f32)}
 	hi := -lo
@@ -242,11 +394,18 @@ view_frame :: proc(view: ^Rig_View, source: ^usecases.Retarget_Source, profile: 
 		lo^ = linalg.min(lo^, q)
 		hi^ = linalg.max(hi^, q)
 	}
-	for p in view.rest_joints {
+	for p in view.frame_joints {
 		extend(view, p, &lo, &hi)
 	}
-	for p in view.rest_positions {
-		extend(view, p, &lo, &hi)
+	if standing {
+		// Joints only: leave room for the flesh around them.
+		pad := (hi.y - lo.y) * 0.06
+		lo -= pad
+		hi += pad
+	} else {
+		for p in view.rest_positions {
+			extend(view, p, &lo, &hi)
+		}
 	}
 	if lo.x > hi.x {
 		lo, hi = {-1, -1, -1}, {1, 1, 1}
@@ -256,6 +415,8 @@ view_frame :: proc(view: ^Rig_View, source: ^usecases.Retarget_Source, profile: 
 	view.ground = lo.y - mid.y
 	view.height = max(hi.y - lo.y, 1e-3)
 	view.half = {max((hi.x - lo.x) / 2, 1e-3), max((hi.z - lo.z) / 2, 1e-3)}
+	// The pose shown without a clip may be that frame.
+	view.posed, view.pose_clip = true, nil
 }
 
 @(private = "file")
@@ -271,8 +432,9 @@ pose_world :: proc(view: ^Rig_View, bones: []domain.Bone) {
 	}
 }
 
-// Poses a rig at a clip's time, or at rest, and skins its mesh when the pose
-// changed.
+// Poses a rig at a clip's time, or without one at rest (or, when its rest
+// does not stand, in the pose its frame was measured in), and skins its mesh
+// when the pose changed.
 @(private = "file")
 view_pose :: proc(rig: ^Retarget_Rig) {
 	view := &rig.view
@@ -283,15 +445,25 @@ view_pose :: proc(rig: ^Retarget_Rig) {
 	bones := source.skeleton.bones
 	clip := rig_clip(rig)
 	if clip == nil || clip.bone_count != len(bones) || clip.frames == 0 {
-		if view.posed || view.pose_clip != nil {
-			for bone, i in bones {
+		if !view.posed && view.pose_clip == nil {
+			return
+		}
+		view.posed, view.pose_clip = false, nil
+		view.pose_version += 1
+		if len(source.standing.bones) == len(bones) {
+			for bone, i in source.standing.bones {
 				view.local[i] = bone.rest
 			}
 			pose_world(view, bones)
-			copy(view.positions, view.rest_positions)
-			copy(view.normals, view.rest_normals)
-			view.posed, view.pose_clip = false, nil
+			view_skin(view)
+			return
 		}
+		for bone, i in bones {
+			view.local[i] = bone.rest
+		}
+		pose_world(view, bones)
+		copy(view.positions, view.rest_positions)
+		copy(view.normals, view.rest_normals)
 		return
 	}
 	duration := clip_duration(clip)
@@ -300,13 +472,20 @@ view_pose :: proc(rig: ^Retarget_Rig) {
 		return
 	}
 	view.posed, view.pose_clip, view.pose_time = true, rig.clip_job, rig.time
+	view.pose_version += 1
 	domain.clip_pose(clip^, rig.time, view.local)
 	pose_world(view, bones)
+	view_skin(view)
+}
+
+// Skins the meshes by the posed bones.
+@(private = "file")
+view_skin :: proc(view: ^Rig_View) {
 	for m, i in view.world {
 		view.skin[i] = m * view.rest_inverse[i]
 	}
 	base := 0
-	for mesh in source.meshes {
+	for mesh in view.meshes {
 		count := len(mesh.positions)
 		if len(mesh.joints) != count || len(mesh.weights) != count {
 			copy(view.positions[base:], view.rest_positions[base:][:count])
@@ -346,14 +525,13 @@ clip_duration :: proc(clip: ^domain.Clip) -> f32 {
 	return clip.fps > 0 ? f32(clip.frames) / clip.fps : 0
 }
 
-// Frees what the window's renderer holds for a rig.
+// Frees what the window's renderer holds for the preview.
 view_release_textures :: proc(view: ^Rig_View) {
-	for &texture in view.textures {
-		if texture != nil {
-			sdl.DestroyTexture(texture)
-			texture = nil
-		}
+	if canvas.texture != nil {
+		sdl.DestroyTexture(canvas.texture)
+		canvas.texture = nil
 	}
+	canvas.version = -1
 }
 
 // The camera's axes in the rig's space: right, up and towards the viewer.
@@ -654,8 +832,8 @@ scrubber :: proc(id: string, fraction: f32) -> (value: f32, changed: bool) {
 	return
 }
 
-// Draws a rig into the preview's box: the floor, the mesh far to near, then
-// the skeleton over it.
+// Draws a rig into the preview's box: the floor, the mesh, then the skeleton
+// over it.
 preview_draw :: proc(box: clay.BoundingBox, d: Preview_Draw) {
 	rig := d.rig
 	view := &rig.view
@@ -677,17 +855,17 @@ preview_draw :: proc(box: clay.BoundingBox, d: Preview_Draw) {
 			view.look, focused = view.joints[bone], true
 		}
 	}
-	if view.posed && !focused {
+	if !focused {
 		hips := max(rig.mapping.bones[.Hips], 0)
-		if hips < len(view.joints) {
-			d := view.joints[hips] - view.rest_joints[hips]
+		if hips < len(view.joints) && hips < len(view.frame_joints) {
+			d := view.joints[hips] - view.frame_joints[hips]
 			view.look += d - view.up * linalg.dot(d, view.up)
 		}
 	}
 
 	draw_floor(view, rows, origin, scale, to_fcolor(t.floor))
 	if camera.show_mesh && len(view.triangles) > 0 {
-		draw_mesh(view, rows, origin, scale, t.mesh)
+		draw_mesh(view, rows, origin, scale, box, t.mesh)
 	}
 	for p, i in view.joints {
 		view.screen[i], _ = project(rows, origin, scale, view.look, p)
@@ -722,80 +900,140 @@ draw_floor :: proc(view: ^Rig_View, rows: [3][3]f32, origin: [2]f32, scale: f32,
 @(private = "file")
 LIGHT_DIRECTION :: [3]f32{-0.36, 0.56, 0.74}
 
+// The image the mesh is drawn into, the threads that draw it, and what it
+// shows, so a still frame is drawn once more supersampled and then kept.
 @(private = "file")
-draw_mesh :: proc(view: ^Rig_View, rows: [3][3]f32, origin: [2]f32, scale: f32, plain: clay.Color) {
+Canvas :: struct {
+	pool:        raster.Pool,
+	started:     bool,
+	target:      raster.Target,
+	texture:     ^sdl.Texture,
+	// The texture's size, and pixels per screen pixel along each side.
+	width:       int,
+	height:      int,
+	supersample: int,
+	shown:       Canvas_Key,
+	// pose_version of the view shown; -1 when the image must be drawn again.
+	version:     int,
+}
+
+@(private = "file")
+Canvas_Key :: struct {
+	view:   ^Rig_View,
+	rows:   [3][3]f32,
+	origin: [2]f32,
+	scale:  f32,
+	look:   [3]f32,
+	box:    [4]f32,
+	plain:  clay.Color,
+}
+
+@(private = "file")
+canvas := Canvas {
+	version = -1,
+}
+
+// Pixels a still frame may take when supersampled; larger frames draw at
+// the screen's resolution.
+@(private = "file")
+SUPERSAMPLE_LIMIT :: 8_000_000
+
+@(private = "file")
+draw_mesh :: proc(view: ^Rig_View, rows: [3][3]f32, origin: [2]f32, scale: f32, box: clay.BoundingBox, plain: clay.Color) {
+	key := Canvas_Key{view, rows, origin, scale, view.look, {box.x, box.y, box.width, box.height}, plain}
+	width, height := int(math.ceil(box.width)), int(math.ceil(box.height))
+	same := key == canvas.shown && view.pose_version == canvas.version && canvas.texture != nil
+	supersample := 1
+	if same {
+		if canvas.supersample == 1 && width * height * 4 <= SUPERSAMPLE_LIMIT {
+			// Still since the last frame: draw it once more, smoother.
+			supersample = 2
+		} else {
+			show_canvas(box)
+			return
+		}
+	} else {
+		// Moving: come back next frame to draw the still one.
+		windows[.Retarget].again = true
+	}
+	render_mesh(view, rows, origin, scale, box, plain, supersample)
+	canvas.shown, canvas.version, canvas.supersample = key, view.pose_version, supersample
+	show_canvas(box)
+}
+
+@(private = "file")
+show_canvas :: proc(box: clay.BoundingBox) {
+	if canvas.texture == nil {
+		return
+	}
+	ss := f32(canvas.supersample)
+	destination := sdl.FRect{box.x, box.y, f32(canvas.width) / ss, f32(canvas.height) / ss}
+	_ = sdl.RenderTexture(ui.renderer, canvas.texture, nil, &destination)
+}
+
+// Lights and projects the posed mesh, rasterizes it at a supersampling and
+// hands the image to the window's renderer.
+@(private = "file")
+render_mesh :: proc(view: ^Rig_View, rows: [3][3]f32, origin: [2]f32, scale: f32, box: clay.BoundingBox, plain: clay.Color, supersample: int) {
+	if !canvas.started {
+		raster.pool_init(&canvas.pool)
+		canvas.started = true
+	}
+	ss := f32(supersample)
+	width, height := int(math.ceil(box.width)) * supersample, int(math.ceil(box.height)) * supersample
+	if width != canvas.width || height != canvas.height || canvas.texture == nil {
+		if canvas.texture != nil {
+			sdl.DestroyTexture(canvas.texture)
+		}
+		canvas.texture = sdl.CreateTexture(ui.renderer, .RGBA32, .STREAMING, i32(width), i32(height))
+		if canvas.texture == nil {
+			return
+		}
+		_ = sdl.SetTextureBlendMode(canvas.texture, sdl.BLENDMODE_BLEND_PREMULTIPLIED)
+		_ = sdl.SetTextureScaleMode(canvas.texture, .LINEAR)
+		delete(canvas.target.color)
+		delete(canvas.target.depth)
+		canvas.width, canvas.height = width, height
+		canvas.target = {
+			width  = width,
+			height = height,
+			color  = make([]u32, width * height),
+			depth  = make([]f32, width * height),
+		}
+	}
+
 	default_tint := [4]f32{srgb_to_linear(plain.r / 255), srgb_to_linear(plain.g / 255), srgb_to_linear(plain.b / 255), 1}
 	light := linalg.normalize(LIGHT_DIRECTION)
-	depths := make([]f32, len(view.positions), context.temp_allocator)
+	// Positions in the image's pixels: the screen's, less the box's corner,
+	// times the supersampling.
+	corner := [2]f32{box.x, box.y}
 	for p, i in view.positions {
 		screen, depth := project(rows, origin, scale, view.look, p)
-		depths[i] = depth
+		screen = (screen - corner) * ss
+		view.projected[i] = {screen.x, screen.y, depth}
 		n := view.normals[i]
 		facing := [3]f32{linalg.dot(rows[0], n), linalg.dot(rows[1], n), linalg.dot(rows[2], n)}
+		if view.two_sided[i] && facing.z < 0 {
+			// The back of a two-sided surface is lit as its front.
+			facing = -facing
+		}
 		shade := 0.38 + 0.62 * max(0, linalg.dot(facing, light))
 		tint := view.tints[i]
 		if tint.r < 0 {
 			tint = default_tint
 		}
-		view.vertices[i] = {
-			position  = {screen.x, screen.y},
-			color     = {linear_to_srgb(tint.r * shade), linear_to_srgb(tint.g * shade), linear_to_srgb(tint.b * shade), tint.a},
-			tex_coord = {view.uvs[i].x, view.uvs[i].y},
-		}
+		view.lit[i] = {tint.r * shade, tint.g * shade, tint.b * shade, tint.a}
 	}
-	for corners, i in view.triangles {
-		view.keys[i] = {depths[corners[0]] + depths[corners[1]] + depths[corners[2]], i32(i)}
+	mesh := raster.Mesh {
+		screen    = view.projected,
+		uv        = view.uvs,
+		color     = view.lit,
+		triangles = view.triangles,
+		material  = view.triangle_material,
+		materials = view.materials,
 	}
-	slice.sort_by(view.keys, proc(a, b: Depth_Key) -> bool {return a.depth < b.depth})
-
-	// Runs of triangles that sample the same image go to SDL as one call.
-	run_start, run_image := 0, i32(-2)
-	for key, i in view.keys {
-		image := view.triangle_image[key.triangle]
-		if image != run_image {
-			draw_run(view, run_start, i, run_image)
-			run_start, run_image = i, image
-		}
-		corners := view.triangles[key.triangle]
-		view.indices[i * 3 + 0] = corners[0]
-		view.indices[i * 3 + 1] = corners[1]
-		view.indices[i * 3 + 2] = corners[2]
-	}
-	draw_run(view, run_start, len(view.keys), run_image)
-}
-
-@(private = "file")
-draw_run :: proc(view: ^Rig_View, first, last: int, image: i32) {
-	if last <= first {
-		return
-	}
-	texture: ^sdl.Texture
-	if image >= 0 {
-		texture = view_texture(view, int(image))
-	}
-	indices := view.indices[first * 3:last * 3]
-	_ = sdl.RenderGeometry(ui.renderer, texture, raw_data(view.vertices), i32(len(view.vertices)), raw_data(indices), i32(len(indices)))
-}
-
-// An image's texture in this window's renderer, made the first time it is
-// drawn.
-@(private = "file")
-view_texture :: proc(view: ^Rig_View, image: int) -> ^sdl.Texture {
-	if view.textures[image] != nil {
-		return view.textures[image]
-	}
-	picture := view.source.images[image]
-	if picture.width <= 0 || picture.height <= 0 || len(picture.pixels) < picture.width * picture.height * 4 {
-		return nil
-	}
-	texture := sdl.CreateTexture(ui.renderer, .RGBA32, .STATIC, i32(picture.width), i32(picture.height))
-	if texture == nil {
-		return nil
-	}
-	_ = sdl.UpdateTexture(texture, nil, raw_data(picture.pixels), i32(picture.width * 4))
-	_ = sdl.SetTextureBlendMode(texture, sdl.BLENDMODE_BLEND)
-	view.textures[image] = texture
-	return texture
+	raster.draw(&canvas.pool, canvas.target, mesh)
+	_ = sdl.UpdateTexture(canvas.texture, nil, raw_data(canvas.target.color), i32(width * 4))
 }
 
 @(private = "file")
