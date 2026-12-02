@@ -5,6 +5,8 @@ import "core:math/linalg"
 import "core:slice"
 import "core:strings"
 
+import "../formats/model"
+
 // How many collision spheres the trunk and each limb get (step 3's 40 for a
 // humanoid: 8 torso, 8 per limb).
 TRUNK_SPHERES :: 8
@@ -19,6 +21,10 @@ GROUND_TOUCH :: 0.25
 // it as a limb, tagged leg when its end touches the ground at rest, then arm,
 // tail, wing, antenna or other; slots name where each limb sits.
 build_profile :: proc(skeleton: Skeleton, mapping: Bone_Mapping, allocator := context.allocator) -> (profile: Body_Profile) {
+	skeleton := skeleton
+	if axis, ok := standing_axis(skeleton, mapping); ok {
+		skeleton.up_axis = axis
+	}
 	rig := analyze(skeleton, context.temp_allocator)
 	context.allocator = allocator
 	profile.up = rig.up
@@ -105,6 +111,37 @@ build_profile :: proc(skeleton: Skeleton, mapping: Bone_Mapping, allocator := co
 	profile.limbs = limbs[:]
 	profile.kind = rig_kind(rig, profile)
 	return
+}
+
+// The axis a mapped humanoid stands along, from its feet to its head, when that
+// is a positive axis: some files rest lying down whatever they declare
+// (LaFAN1's BVH skeleton lies along Z).
+standing_axis :: proc(skeleton: Skeleton, mapping: Bone_Mapping) -> (axis: Up_Axis, ok: bool) {
+	head, left, right := mapping.bones[.Head], mapping.bones[.Foot_L], mapping.bones[.Foot_R]
+	if head < 0 || left < 0 || right < 0 {
+		return
+	}
+	world := make([]Transform, len(skeleton.bones), context.temp_allocator)
+	model.rest_world(skeleton, world)
+	v := world[head].translation - 0.5 * (world[left].translation + world[right].translation)
+	k := 0
+	for c in 1 ..< 3 {
+		if abs(v[c]) > abs(v[k]) {
+			k = c
+		}
+	}
+	// Only when the declared axis is clearly not up for this body, and another is.
+	declared := up_vector(skeleton.up_axis)
+	if v[k] <= 0 || linalg.dot(v, declared) > 0.3 * linalg.length(v) || abs(v[k]) < 0.8 * linalg.length(v) {
+		return
+	}
+	switch k {
+	case 0:
+		return .X, true
+	case 1:
+		return .Y, true
+	}
+	return .Z, true
 }
 
 // The bones from an ancestor down to a bone, both included.
@@ -471,6 +508,10 @@ verdict_name :: proc(verdict: Verdict) -> string {
 // Whether a rig stands in a T or an A pose: the upper arms' angle below the
 // horizontal, under 25 degrees for a T.
 rest_pose_of :: proc(skeleton: Skeleton, mapping: Bone_Mapping) -> Rest_Pose {
+	skeleton := skeleton
+	if axis, ok := standing_axis(skeleton, mapping); ok {
+		skeleton.up_axis = axis
+	}
 	rig := analyze(skeleton, context.temp_allocator)
 	total, count: f32 = 0, 0
 	pairs := [2][2]Role{{.Upper_Arm_L, .Forearm_L}, {.Upper_Arm_R, .Forearm_R}}

@@ -817,8 +817,9 @@ structural_mapping :: proc(rig: Rig) -> (mapping: Bone_Mapping) {
 			}
 		}
 		if head < 0 {
+			// The last bone up the middle, short of a marker for the head's top.
 			for b in above {
-				if len(rig.children[b]) > 0 && !rig.names[b].helper {
+				if !is_end(rig, b) {
 					head = b
 				}
 			}
@@ -1035,6 +1036,11 @@ side_roles :: proc(rig: Rig, bone: int, left, right: Role) -> (Role, bool) {
 	side := rig.names[bone].side
 	if side == .None {
 		side = side_of(rig, bone)
+	}
+	if side == .None {
+		// A clavicle starting at the middle: the side its limb reaches to.
+		a := linalg.dot(rig.subtree_center[bone] - rig.lateral * rig.center, rig.left)
+		side = a > 0 ? .Left : .Right
 	}
 	switch side {
 	case .Left:
