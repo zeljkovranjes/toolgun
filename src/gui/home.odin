@@ -10,7 +10,8 @@ import clay "../vendor/clay"
 home_screen :: proc() {
 	t := ui.theme
 	if clay.UI(clay.ID("home"))({layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_4)}}) {
-		edge := clay.BorderElementConfig{color = t.border, width = clay.BorderOutside(1)}
+		// No outline at rest; while files are dragged over the window, the accent.
+		edge: clay.BorderElementConfig
 		if ui.dragging {
 			edge = {color = t.accent, width = clay.BorderOutside(pxu(FOCUS_RING))}
 		}
