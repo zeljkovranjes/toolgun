@@ -187,33 +187,48 @@ short_commit :: proc(commit: string) -> string {
 	return commit[:min(len(commit), 7)]
 }
 
-// The newest upstream version, as "latest 26.12.01" or "master e8449df".
-latest_text :: proc(status: domain.Update_Status) -> string {
-	if status.latest == "" {
-		return ""
-	}
-	if status.commits {
-		return fmt.tprintf("master %s", short_commit(status.latest))
-	}
-	return fmt.tprintf("latest %s", status.latest)
-}
-
-// Whether the install is up to date, in words; empty when that is not known.
+// Whether the install is up to date, in a few words; empty when that is not
+// known. update_rows has the details.
 update_text :: proc(status: domain.Update_Status) -> string {
-	text: string
+	if status.steam_pending {
+		return "Update ready in Steam"
+	}
 	switch status.state {
 	case .Unknown:
 	case .Up_To_Date:
-		text = "up to date"
+		return "Up to date"
 	case .Behind:
-		text = status.commits ? plural(status.behind, "commit behind", "commits behind") : plural(status.behind, "release behind", "releases behind")
+		return status.commits ? "Behind master" : "Update available"
 	case .Not_Released:
-		text = "not a public release"
+		return "Not a public release"
 	}
-	if status.steam_pending {
-		text = text == "" ? "update ready in Steam" : fmt.tprintf("%s, update ready in Steam", text)
+	return ""
+}
+
+// The install against upstream in full: label and value rows.
+update_rows :: proc(report: domain.Report, status: domain.Update_Status) -> [][]string {
+	rows := make([dynamic][]string, context.temp_allocator)
+	if engine, ok := report.engine.?; ok {
+		append(&rows, row("installed", fmt.tprintf("%s, %s", version_text(engine), domain.engine_source_name(engine.source))))
 	}
-	return text
+	if status.latest != "" {
+		if status.commits {
+			append(&rows, row("master", short_commit(status.latest)))
+		} else {
+			append(&rows, row("latest", status.latest))
+		}
+	}
+	switch status.state {
+	case .Unknown, .Up_To_Date:
+	case .Behind:
+		append(&rows, row("behind", status.commits ? plural(status.behind, "commit", "commits") : plural(status.behind, "release", "releases")))
+	case .Not_Released:
+		append(&rows, row("release", fmt.tprintf("not one of %s's", domain.UPSTREAM_REPOSITORY)))
+	}
+	if app, ok := report.steam.?; ok && status.steam_pending {
+		append(&rows, row("steam", fmt.tprintf("build %s ready to install over %s", app.target_build_id, app.build_id)))
+	}
+	return rows[:]
 }
 
 format_unix :: proc(seconds: i64) -> string {
