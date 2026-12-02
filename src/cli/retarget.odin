@@ -345,7 +345,7 @@ report_output :: proc(s: usecases.Services, result: usecases.Export_Result, engi
 
 // FILE:CLIP, the clip after the last colon unless that colon is a Windows
 // drive's or what follows it is a path.
-@(private = "file")
+@(private)
 split_clip :: proc(value: string) -> (file, clip: string) {
 	colon := strings.last_index_byte(value, ':')
 	if colon <= 1 || strings.contains_any(value[colon + 1:], `/\`) {
@@ -377,16 +377,18 @@ parse_trims :: proc(parsed: Arguments) -> (trims: []usecases.Clip_Trim, error: s
 			append(&list, usecases.Clip_Trim{clip = clip, range = {first = first, last = last, cut = flag == "cut"}})
 		}
 	}
-	return list[:], ""
+	return order_cuts(list[:]), ""
 }
 
-// toolgun retarget convert FILE[:CLIP,...] (--target VMDL --to NEW.vmdl |
-// --append VMDL) [options]: retargets clips onto an s&box armature and writes
-// them as a VMDL, then times each clip and reads the model back. --mode patch
-// (or a target whose limbs differ) rebuilds the motion from the target's own
-// clips by patch matching (step 6): --examples FILE[:CLIP],... (the target's
-// clips by default), --pair SRC=TGT,..., --unpair TGT,... and the --patch-*
-// numbers.
+// toolgun retarget convert SOURCE... (--target VMDL --to NEW.vmdl | --append
+// VMDL) [options]: retargets clips onto an s&box armature and writes them as
+// a VMDL, then times each clip and reads the model back. A SOURCE is
+// FILE[:CLIP,...], a folder or a glob: every source goes into the one model
+// (retarget_batch.odin adds the finish, the split and the report). --mode
+// patch (or a target whose limbs differ) rebuilds the motion from the
+// target's own clips by patch matching (step 6): --examples FILE[:CLIP],...
+// (the target's clips by default), --pair SRC=TGT,..., --unpair TGT,... and
+// the --patch-* numbers.
 retarget_convert_command :: proc(s: usecases.Services, args: []string) -> int {
 	own, reach := take_reach_flags(args)
 	parsed, error, ok := parse_arguments(own, {"target", "to", "append", "preset", "target-preset", "passes", "reference", "proportion-trick", "natural", "twist", "root-scale", "engine", "mode", "examples", "pair", "unpair", "patch-frames", "patch-stride", "patch-iterations", "patch-weights", "patch-noise", "patch-seed", "patch-velocity", "patch-turn", "patch-reference", "patch-loop", "patch-threads", "additive", "trim", "cut", "split", "speed", "fps", "root-motion", "loop", "loop-blend", "ground", "reduce", "names", "report"}, 1 << 20, {"in-place", "no-names", "dry-run", "no-footsteps", "no-motion-extraction", "mirror", "proportion-trick-source", "reverse", "graph"})
@@ -410,16 +412,24 @@ retarget_convert_command :: proc(s: usecases.Services, args: []string) -> int {
 	if request.to != "" && request.target == "" {
 		return usage_error("retarget convert --to needs the --target armature")
 	}
-	file, clip_list := split_clip(parsed.positional[0])
-	request.source = file
-	if clip_list != "" {
-		names := strings.split(clip_list, ",", context.temp_allocator)
-		clips := make([]usecases.Append_Clip, len(names), context.temp_allocator)
-		for name, i in names {
-			clips[i].clip = name
-		}
-		request.clips = clips
+	trims, trim_error := parse_trims(parsed)
+	if trim_error != "" {
+		return usage_error(trim_error)
 	}
+	sources, source_error := parse_sources(s, parsed, trims)
+	if source_error != "" {
+		return usage_error(source_error)
+	}
+	finish, naming, finish_error := parse_finish(parsed)
+	if finish_error != "" {
+		return usage_error(finish_error)
+	}
+	request.finish, request.naming = finish, naming
+	report := parsed.flags["report"] or_else "text"
+	if report != "text" && report != "json" {
+		return usage_error("--report takes text or json")
+	}
+	_, graph := parsed.flags["graph"]
 	options := &request.options
 	if _, off := parsed.flags["no-footsteps"]; off {
 		options.contacts.footsteps = false
@@ -519,9 +529,6 @@ print_converted :: proc(request: usecases.Convert_Request, source: string, resul
 	fmt.printfln("source   %s (%s)", source, result.source_preset != "" ? result.source_preset : "detected")
 	fmt.printfln("target   %s (%s)", request.append_to != "" ? request.append_to : request.target, result.target_preset != "" ? result.target_preset : "detected")
 	fmt.print(presenters.compatibility_text(result.compatibility))
-	if convert_error != "" {
-		return failure(convert_error)
-	}
 	total: f64 = 0
 	frames := 0
 	for c in result.converted {
@@ -545,7 +552,6 @@ print_converted :: proc(request: usecases.Convert_Request, source: string, resul
 	} else {
 		fmt.printfln("copied   %d animation files, %d bytes", result.copied, result.written_bytes)
 	}
-	return report_output(s, result.written, engine, images = false)
 }
 
 // --mode, --examples, --pair, --unpair and the --patch-* numbers of patch

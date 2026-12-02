@@ -234,10 +234,15 @@ handle_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
 	case .TEXT_INPUT:
 		strings.write_string(&w.typed, string(event.text.text))
 	case .DROP_BEGIN, .DROP_POSITION:
+		if event.type == .DROP_BEGIN {
+			clear(&w.drops)
+		}
 		w.dragging = true
 	case .DROP_FILE:
-		// Of several files, the last one dropped is opened.
+		// Of several files, the last one dropped is opened; a window taking
+		// several (the retargeter's batch) reads drops.
 		w.dropped = strings.clone_from_cstring(event.drop.data, w.ctx.allocator)
+		append(&w.drops, w.dropped)
 	case .DROP_COMPLETE:
 		w.dragging = false
 	case .WINDOW_RESIZED, .WINDOW_PIXEL_SIZE_CHANGED, .WINDOW_DISPLAY_SCALE_CHANGED:

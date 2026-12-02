@@ -32,8 +32,10 @@ MOTION_NAMES := [Motion_Kind]string {
 	.Turn   = "turn",
 }
 
-// The speeds (body heights per second, so a rig of any size or unit is read
-// alike) and shares of the height that tell motions apart.
+// The speeds (hip heights per second: the retarget scales root motion by the
+// ratio of hip heights, so a clip reads the same on source and target, and a
+// rig of any size or unit alike) and shares of the height that tell motions
+// apart.
 Motion_Options :: struct {
 	idle_speed:   f32,
 	run_speed:    f32,
@@ -44,18 +46,18 @@ Motion_Options :: struct {
 	turn_degrees: f32,
 }
 
-// For a person 1.8 m tall: 0.3, 2.3 and 5 m/s.
+// For a person whose hips stand 0.95 m up: 0.3, 2.3 and 5 m/s.
 DEFAULT_MOTION :: Motion_Options {
-	idle_speed   = 0.17,
-	run_speed    = 1.28,
-	sprint_speed = 2.8,
+	idle_speed   = 0.31,
+	run_speed    = 2.41,
+	sprint_speed = 5.24,
 	jump_rise    = 0.12,
 	turn_degrees = 45,
 }
 
-// The height speeds in metres per second are given for when a rig's units
-// are unknown.
-PERSON_HEIGHT :: 1.8
+// The hip height speeds in metres per second are given for when a rig's
+// units are unknown.
+PERSON_HIPS :: 0.954
 
 Motion_Summary :: struct {
 	kind:      Motion_Kind,
@@ -113,16 +115,27 @@ classify_motion :: proc(skeleton: Skeleton, profile: Body_Profile, hips: int, cl
 		right += linalg.dot(d, linalg.cross(facings[f], up))
 	}
 	seconds := f32(clip.frames - 1) / clip.fps
-	// In heights per second.
-	speed := covered / seconds / profile.height
+	// The hips' height at rest above the lowest foot, else half the height.
+	hip_height := profile.height * 0.53
+	if feet := foot_bones(skeleton, profile, context.temp_allocator); len(feet) > 0 {
+		lowest := max(f32)
+		for b in feet {
+			lowest = min(lowest, linalg.dot(rest[b].translation, up))
+		}
+		if h := linalg.dot(rest[hips].translation, up) - lowest; h > 0.1 * profile.height {
+			hip_height = h
+		}
+	}
+	// In hip heights per second.
+	speed := covered / seconds / hip_height
 	// A clip that walks in place: the ground the planted feet push along.
 	contacts := detect_foot_contacts(skeleton, clip, profile, contact_options, standing, context.temp_allocator)
 	ground := contacts.ground - up * linalg.dot(contacts.ground, up)
-	if treadmill := linalg.length(ground) / profile.height; treadmill > speed {
+	if treadmill := linalg.length(ground) / hip_height; treadmill > speed {
 		speed = treadmill
 		ahead, right = -linalg.dot(ground, facings[0]), -linalg.dot(ground, linalg.cross(facings[0], up))
 	}
-	m.speed = speed * (skeleton.unit_meters > 0 ? profile.height * skeleton.unit_meters : PERSON_HEIGHT)
+	m.speed = speed * (skeleton.unit_meters > 0 ? hip_height * skeleton.unit_meters : PERSON_HIPS)
 	m.turn = heading_turn(first.rotation, last.rotation, profile)
 	if speed >= options.idle_speed {
 		m.direction = compass(ahead, right)

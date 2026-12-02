@@ -55,9 +55,10 @@ Ui :: struct {
 	// Set when something changed that the next frame must show.
 	again:       bool,
 	// Whether files are being dragged over the window, and the last one dropped,
-	// until a frame takes it.
+	// until a frame takes it; drops holds every file of the last drop.
 	dragging:    bool,
 	dropped:     string,
+	drops:       [dynamic]string,
 	// Set while the screen under a window is drawn: it shows, but takes no
 	// keys, clicks or focus, which go to the window (rule KM9).
 	inert:       bool,

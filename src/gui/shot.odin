@@ -109,6 +109,8 @@ shot_parse :: proc(args: []string) {
 			if passes, bad := presenters.names_to_set(value, presenters.RETARGET_PASS_NAMES); bad == "" {
 				shot.passes = passes
 			}
+		case "--layout", "--tab", "--batch", "--markers", "--out", "--speed", "--finish":
+			extras_shot_flag(args[i], value)
 		case "--folder":
 			shot.folder = value
 		case "--setup-os":
@@ -169,6 +171,7 @@ shot_start :: proc() {
 		app.retarget.output_mode = .Existing
 		retarget_dialog_answer(.Retarget_Output, shot.output)
 	}
+	extras_shot_start()
 }
 
 // Asks for the next frame to be saved once no job has run for a few frames.

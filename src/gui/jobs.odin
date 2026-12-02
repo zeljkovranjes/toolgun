@@ -89,14 +89,18 @@ Job :: struct {
 	export_options: usecases.Export_Options,
 	append_request: usecases.Append_Request,
 	// A retarget: both rigs as mapped, the clip, the options, and where the
-	// clips go (convert_request; the rigs replace its files' own mapping).
+	// clips go (batch_request: the shown source and the batch's files; the
+	// rigs replace the shown file's own mapping).
 	from_rig:  usecases.Retarget_Rig,
 	onto_rig:  usecases.Retarget_Rig,
 	retarget_options: domain.Retarget_Options,
 	// What the user chose for patch matching (example clips, bone pairs).
 	patch_choice: usecases.Patch_Choice,
-	convert_request: usecases.Convert_Request,
-	converted: usecases.Convert_Result,
+	// A previewed clip's finish (the Clips tab), when it shows one.
+	finish:    Maybe(domain.Finish_Options),
+	finish_report: domain.Finish_Report,
+	batch_request: usecases.Batch_Request,
+	batch:     usecases.Batch_Result,
 	retarget_report: domain.Retarget_Report,
 	// The trims and cuts made to a previewed clip, in order.
 	edits:     []domain.Frame_Range,

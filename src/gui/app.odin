@@ -270,6 +270,8 @@ Dialog :: enum {
 	Retarget_Target,
 	Retarget_Output,
 	Retarget_Output_Folder,
+	// A file or folder added to the retargeter's batch.
+	Retarget_Batch,
 	// A Toyxyz Blender Retargeter bone mapping file read onto both rigs, or
 	// written from them.
 	Retarget_Toyxyz_Import,
@@ -299,7 +301,7 @@ dialog_open_file :: proc(purpose: Dialog) {
 	@(static) model := [1]sdl.DialogFileFilter{{name = "s&box model", pattern = "vmdl"}}
 	filters: []sdl.DialogFileFilter
 	#partial switch purpose {
-	case .Retarget_Source, .Retarget_Target:
+	case .Retarget_Source, .Retarget_Target, .Retarget_Batch:
 		filters = animation[:]
 	case .Retarget_Output:
 		filters = model[:]
@@ -360,7 +362,6 @@ dialog_collect :: proc() {
 	case .New_Project_Folder:
 		field_set(&app.new.folder, path)
 		new_project_replan()
-	case .Retarget_Source, .Retarget_Target, .Retarget_Output, .Retarget_Output_Folder:
 		retarget_dialog_answer(answer.purpose, path)
 	case .Retarget_Toyxyz_Import, .Retarget_Toyxyz_Export:
 		toyxyz_dialog_answer(answer.purpose, path)

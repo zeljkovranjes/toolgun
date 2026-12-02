@@ -5,6 +5,7 @@
 package usecases
 
 import "core:fmt"
+import "core:mem/virtual"
 import "core:path/filepath"
 import "core:strings"
 import "core:time"
@@ -127,6 +128,17 @@ Convert_Request :: struct {
 	dry_run:       bool,
 	// Leave clips whose root travels with their motion in them.
 	no_motion_extraction: bool,
+	// What becomes of each clip after its trims (speed, frame rate, root
+	// motion, loop, ground, keys); nil writes it as the passes leave it.
+	finish:        Maybe(domain.Finish_Options),
+	// What the clips are called when no name is given.
+	naming:        Clip_Naming,
+	// A batch's later sources: the model was made or backed up by an earlier
+	// one, and the AnimGraph2 graph whose clips get .anim files is the
+	// target's (graph_of); the target as the first one opened and mapped it.
+	no_backup:     bool,
+	graph_of:      string,
+	cache:         ^Convert_Cache,
 	// Mirrored and additive variants written beside every clip.
 	variants:      Clip_Variants,
 	// The proportion trick's Source engine method: the target references
@@ -134,6 +146,23 @@ Convert_Request :: struct {
 	// proportions through a reference/proportions delta layer, no clip
 	// copied; falls back to retargeting every clip when the skeletons differ.
 	source_proportions: bool,
+}
+
+Clip_Naming :: enum u8 {
+	// The source's take or file name, tidied (Walking (2) is Walking).
+	Source,
+	// What the motion is, as stock clips are named (Walk_N, Run_E, Idle),
+	// the source's name when it is none of those.
+	Motion,
+}
+
+// The target of a batch, opened and mapped by its first convert and kept for
+// the rest.
+Convert_Cache :: struct {
+	ready:   bool,
+	presets: []domain.Preset,
+	target:  Retarget_Source,
+	onto:    Retarget_Rig,
 }
 
 // What a user chose for patch matching (the CLI's --examples, --pair and
@@ -152,13 +181,23 @@ Bone_Pair_Name :: struct {
 	target: string,
 }
 
-// A clip retargeted, with how long the passes took.
+// A clip retargeted, with how long the passes took and, when it was
+// finished, what the finish did, what the motion is and how good it is.
 Converted_Clip :: struct {
-	name:    string,
-	frames:  int,
-	fps:     f32,
-	seconds: f64,
-	report:  domain.Retarget_Report,
+	name:     string,
+	frames:   int,
+	fps:      f32,
+	seconds:  f64,
+	report:   domain.Retarget_Report,
+	// Retargeted once for several pieces of the same clip (a split).
+	shared:   bool,
+	finished: bool,
+	finish:   domain.Finish_Report,
+	motion:   domain.Motion_Summary,
+	quality:  domain.Clip_Quality,
+	// Keys kept of every frame's, when reduced (0 of 0 otherwise).
+	keys_kept:  int,
+	keys_total: int,
 }
 
 Convert_Result :: struct {
@@ -177,8 +216,8 @@ Convert_Result :: struct {
 	written_bytes: int,
 }
 
-// What a convert's maker keeps between clips: the rigs, mapped once, and
-// each clip's report.
+// What a convert's maker keeps between clips: the rigs, mapped once, each
+// clip's report, and the last clip retargeted (pieces of one clip share it).
 @(private = "file")
 Convert_Maker :: struct {
 	from:      Retarget_Rig,
@@ -192,6 +231,11 @@ Convert_Maker :: struct {
 	onto:      Retarget_Rig,
 	onto_for:  []domain.Bone,
 	converted: [dynamic]Converted_Clip,
+	finish:    domain.Finish_Options,
+	made:      virtual.Arena,
+	made_index: int,
+	made_clip: domain.Clip,
+	made_report: domain.Retarget_Report,
 }
 
 // Retargets request.source's clips onto request.target and writes them: into
@@ -222,7 +266,9 @@ retarget_convert :: proc(s: Services, request: Convert_Request, engine_path := "
 		}
 		fallback = fmt.aprintf("the Source proportion method does not fit (%s): the proportions are baked into every clip instead", proportions.unfit)
 	}
-	presets := retarget_presets(s, allocator)
+	cache := request.cache
+	cached := cache != nil && cache.ready
+	presets := cached ? cache.presets : retarget_presets(s, allocator)
 	source, source_error := retarget_open(s, request.source, allocator, engine_path, images = false)
 	if source_error != "" {
 		return {}, source_error
@@ -230,9 +276,25 @@ retarget_convert :: proc(s: Services, request: Convert_Request, engine_path := "
 	if len(source.clips) == 0 {
 		return {}, fmt.aprintf("%s holds no animation", filepath.base(source.path))
 	}
-	target, target_error := retarget_open(s, target_path, allocator, engine_path, images = false)
-	if target_error != "" {
-		return {}, target_error
+	target: Retarget_Source
+	onto: Retarget_Rig
+	if cached {
+		target, onto = cache.target, cache.onto
+	} else {
+		target_error: string
+		if target, target_error = retarget_open(s, target_path, allocator, engine_path, images = false); target_error != "" {
+			return {}, target_error
+		}
+		onto_error: string
+		if onto, onto_error = retarget_rig(target, presets, request.target_preset); onto_error != "" {
+			return {}, onto_error
+		}
+		if mapping, given := request.target_mapping.?; given {
+			onto = retarget_rig_mapped(target, mapping, onto.preset, presets)
+		}
+		if cache != nil {
+			cache^ = {ready = true, presets = presets, target = target, onto = onto}
+		}
 	}
 	from, from_error := retarget_rig(source, presets, request.source_preset)
 	if from_error != "" {
@@ -240,13 +302,6 @@ retarget_convert :: proc(s: Services, request: Convert_Request, engine_path := "
 	}
 	if mapping, given := request.source_mapping.?; given {
 		from = retarget_rig_mapped(source, mapping, from.preset, presets)
-	}
-	onto, onto_error := retarget_rig(target, presets, request.target_preset)
-	if onto_error != "" {
-		return {}, onto_error
-	}
-	if mapping, given := request.target_mapping.?; given {
-		onto = retarget_rig_mapped(target, mapping, onto.preset, presets)
 	}
 	result.source_preset, result.target_preset = from.preset, onto.preset
 	result.compatibility = retarget_compatibility(from.profile, onto.profile, from.mapping, onto.mapping)
@@ -261,13 +316,15 @@ retarget_convert :: proc(s: Services, request: Convert_Request, engine_path := "
 		}
 	}
 
-	clips := request.clips
-	if len(clips) == 0 {
-		all := make([]Append_Clip, len(source.clips))
+	clips := make([]Append_Clip, max(len(request.clips), len(request.clips) == 0 ? len(source.clips) : 0))
+	copy(clips, request.clips)
+	if len(request.clips) == 0 {
 		for c, i in source.clips {
-			all[i].clip = c.name
+			clips[i].clip = c.name
 		}
-		clips = all
+	}
+	if naming_error := name_clips(s, from, source, clips, request.naming, options.contacts); naming_error != "" {
+		return result, naming_error
 	}
 
 	// The model the clips go into: the one named, or a new one made from the
@@ -303,7 +360,12 @@ retarget_convert :: proc(s: Services, request: Convert_Request, engine_path := "
 	result.setup_seconds = time.duration_seconds(time.tick_since(started))
 
 	maker := new(Convert_Maker, context.temp_allocator)
-	maker^ = {from = from, presets = presets, preset = onto.preset, target = onto, options = options, converted = make([dynamic]Converted_Clip)}
+	maker^ = {from = from, presets = presets, preset = onto.preset, target = onto, options = options, converted = make([dynamic]Converted_Clip), made_index = -1}
+	defer virtual.arena_destroy(&maker.made)
+	finish: proc(data: rawptr, k: int, clip: domain.Clip, model: Retarget_Source, allocator := context.allocator) -> Finished_Clip
+	if f, given := request.finish.?; given {
+		maker.finish, finish = f, convert_finish
+	}
 	if request.dry_run && made {
 		// Nothing to append to yet: the plan is the target's own.
 		planned := make([]Output_Clip, len(clips))
@@ -353,6 +415,12 @@ convert_make :: proc(data: rawptr, s: Services, source: Retarget_Source, index: 
 		maker.onto_options.patch_match.pairs = fit_pairs(maker.options.patch_match.pairs, maker.target.source.skeleton, model.skeleton)
 		maker.onto_options.patch_match.unpaired = fit_bones(maker.options.patch_match.unpaired, maker.target.source.skeleton, model.skeleton)
 	}
+	// The pieces of one clip (a split) come one after another: retargeted
+	// once, kept until another clip comes.
+	if index == maker.made_index {
+		append(&maker.converted, Converted_Clip{name = strings.clone(source.clips[index].name), frames = maker.made_clip.frames, fps = maker.made_clip.fps, report = maker.made_report, shared = true})
+		return domain.clone_clip(maker.made_clip, allocator), ""
+	}
 	loaded, load_error := retarget_load_clip(s, source, index, context.temp_allocator)
 	if load_error != "" {
 		return {}, load_error
@@ -360,7 +428,76 @@ convert_make :: proc(data: rawptr, s: Services, source: Retarget_Source, index: 
 	started := time.tick_now()
 	out, report := retarget_clip(maker.from, maker.onto, loaded, maker.onto_options, allocator)
 	append(&maker.converted, Converted_Clip{name = strings.clone(source.clips[index].name), frames = out.frames, fps = out.fps, seconds = time.duration_seconds(time.tick_since(started)), report = report})
+	virtual.arena_free_all(&maker.made)
+	maker.made_index, maker.made_report = index, report
+	maker.made_clip = domain.clone_clip(out, virtual.arena_allocator(&maker.made))
 	return out, ""
+}
+
+// The convert's finish of clip k after its trims: the finish options on the
+// model's skeleton, what the motion is, how good the result is, and its keys
+// reduced when asked.
+@(private = "file")
+convert_finish :: proc(data: rawptr, k: int, clip: domain.Clip, model: Retarget_Source, allocator := context.allocator) -> (finished: Finished_Clip) {
+	maker := (^Convert_Maker)(data)
+	rig := &maker.onto
+	hips := rig.mapping.bones[.Hips]
+	c := &maker.converted[k]
+	c.finished = true
+	c.motion = domain.classify_motion(model.skeleton, rig.profile, hips, clip, maker.options.contacts, standing = model.standing)
+	out, report := domain.finish_clip(model.skeleton, rig.profile, hips, clip, maker.finish, model.standing, allocator)
+	c.finish = report
+	c.quality = domain.measure_quality(model.skeleton, rig.profile, hips, out, report, c.report.check, maker.options.contacts, domain.DEFAULT_QUALITY, model.standing)
+	finished = {clip = out, looping = report.looping}
+	if report.root_motion == .Extract && hips >= 0 {
+		finished.extract = {bone = model.skeleton.bones[hips].name, tx = true, ty = true, rz = report.extract_turn}
+	}
+	if maker.finish.reduce {
+		finished.keys, c.keys_kept, c.keys_total = domain.reduce_keys(out, maker.finish.reduce_degrees, maker.finish.reduce_distance * rig.profile.height, allocator)
+	}
+	return
+}
+
+// Gives each clip without a name the one naming picks: its source's, tidied,
+// or its motion's (read from the source clip, trims and cuts made).
+@(private = "file")
+name_clips :: proc(s: Services, from: Retarget_Rig, source: Retarget_Source, clips: []Append_Clip, naming: Clip_Naming, contacts: domain.Foot_Contact_Options) -> (error: string) {
+	stem := filepath.stem(source.path)
+	for &c in clips {
+		if c.as_name != "" {
+			continue
+		}
+		// "" is the file's one clip.
+		index := c.clip == "" && len(source.clips) == 1 ? 0 : -1
+		for info, i in source.clips {
+			if strings.equal_fold(info.name, c.clip) || strings.equal_fold(domain.sanitize_clip_name(info.name, context.temp_allocator), c.clip) {
+				index = i
+				break
+			}
+		}
+		if index < 0 {
+			// retarget_append says which clips the file has.
+			continue
+		}
+		c.as_name = domain.source_clip_name(source.clips[index].name, stem, len(source.clips))
+		if naming != .Motion {
+			continue
+		}
+		loaded, load_error := retarget_load_clip(s, source, index, context.temp_allocator)
+		if load_error != "" {
+			return fmt.aprintf("%s: %s", source.clips[index].name, load_error)
+		}
+		for range in c.trims {
+			if trimmed, ok := domain.trim_clip(loaded, range, context.temp_allocator); ok {
+				loaded = trimmed
+			}
+		}
+		motion := domain.classify_motion(source.skeleton, from.profile, from.mapping.bones[.Hips], loaded, contacts, standing = source.standing)
+		if name := domain.motion_name(motion); name != "" {
+			c.as_name = name
+		}
+	}
+	return
 }
 
 // Two skeletons with the same bones, by name, in the same order.
