@@ -7,6 +7,8 @@
 // "Reference:arm_upper_L_twist0").
 package domain
 
+import "../formats/model"
+
 // The rest pose a character was modelled in (CharacterPose).
 Rig_Character_Pose :: enum u8 {
 	Auto,
@@ -17,13 +19,18 @@ Rig_Character_Pose :: enum u8 {
 	Unknown,
 }
 
-Rig_Mesh_Kind :: enum u8 {
-	Body,
-	Clothing,
-	Hair,
-	Shoe,
-	Accessory,
-}
+// The imported character and its parts are formats/model's (the readers make
+// them); see there for each field.
+Rig_Mesh_Kind :: model.Mesh_Kind
+Rig_Mesh_Part :: model.Corner_Mesh
+Rig_Source_Bone :: model.Source_Bone
+Rig_Spec_Gloss_Material :: model.Spec_Gloss_Material
+RIG_SPEC_GLOSS_DEFAULT :: model.SPEC_GLOSS_DEFAULT
+Rig_Source_Material :: model.Source_Material
+RIG_SOURCE_MATERIAL_DEFAULT :: model.SOURCE_MATERIAL_DEFAULT
+Rig_Embedded_Texture :: model.Embedded_Texture
+// An imported character in canonical space (ImportedCharacter).
+Rig_Character :: model.Imported_Character
 
 // The body side a landmark or hand belongs to: L is +X.
 Rig_Side :: enum u8 {
@@ -36,109 +43,6 @@ RIG_SIDE_NAMES := [Rig_Side]string {
 	.R = "R",
 }
 
-// One mesh of the character (MeshPart). Triangle-corner channels keep seams
-// and hard edges without changing the control points or connectivity the
-// solvers use; each is empty or has one entry per triangle corner.
-Rig_Mesh_Part :: struct {
-	name:               string,
-	vertices:           [][3]f32,
-	triangles:          []i32,
-	kind:               Rig_Mesh_Kind,
-	corner_normals:     [][3]f32,
-	// Lower-left origin (v up); native rendering and DMX invert v.
-	corner_uvs:         [][2]f32,
-	corner_colors:      [][4]f32,
-	// Index into Rig_Character.materials per triangle, -1 for none; empty
-	// when the mesh has no materials.
-	triangle_materials: []i32,
-}
-
-// A bone the source file already had (SourceBone), canonical space.
-Rig_Source_Bone :: struct {
-	name:     string,
-	parent:   int,
-	position: [3]f32,
-}
-
-// Authored glTF specular/glossiness inputs (SpecularGlossinessMaterial).
-Rig_Spec_Gloss_Material :: struct {
-	diffuse_factor:              [4]f32,
-	specular_factor:             [3]f32,
-	glossiness_factor:           f32,
-	diffuse_texture:             string,
-	specular_glossiness_texture: string,
-}
-
-RIG_SPEC_GLOSS_DEFAULT :: Rig_Spec_Gloss_Material {
-	diffuse_factor    = {1, 1, 1, 1},
-	specular_factor   = {1, 1, 1},
-	glossiness_factor = 1,
-}
-
-// A source material (SourceMaterial). Empty texture strings mean none;
-// textures are paths relative to the source file, or keys of
-// Rig_Character.embedded_textures.
-Rig_Source_Material :: struct {
-	name:                       string,
-	color_texture:              string,
-	color_factor:               Maybe([3]f32),
-	vertex_colors:              bool,
-	authored_pbr:               bool,
-	specular_glossiness:        Maybe(Rig_Spec_Gloss_Material),
-	unlit:                      bool,
-	metallic_roughness_texture: string,
-	metallic_factor:            f32,
-	roughness_factor:           f32,
-	opacity_factor:             f32,
-	emissive_factor:            [3]f32,
-	authored_emission:          bool,
-	emissive_strength:          f32,
-	normal_texture:             string,
-	normal_scale:               f32,
-	roughness_texture:          string,
-	metalness_texture:          string,
-	occlusion_texture:          string,
-	occlusion_strength:         f32,
-	emissive_texture:           string,
-	opacity_texture:            string,
-	alpha_test:                 bool,
-	translucent:                bool,
-	double_sided:               bool,
-	alpha_cutoff:               f32,
-}
-
-RIG_SOURCE_MATERIAL_DEFAULT :: Rig_Source_Material {
-	metallic_factor    = 1,
-	roughness_factor   = 1,
-	opacity_factor     = 1,
-	emissive_factor    = {1, 1, 1},
-	emissive_strength  = 1,
-	normal_scale       = 1,
-	occlusion_strength = 1,
-	alpha_cutoff       = 0.5,
-}
-
-// A texture the file embeds, by the name materials use for it (compared
-// without case).
-Rig_Embedded_Texture :: struct {
-	name: string,
-	data: []byte,
-}
-
-// An imported character in canonical space (ImportedCharacter).
-Rig_Character :: struct {
-	name:              string,
-	meshes:            []Rig_Mesh_Part,
-	existing_bones:    []Rig_Source_Bone,
-	has_existing_skin: bool,
-	source_path:       string,
-	import_warnings:   []string,
-	materials:         []Rig_Source_Material,
-	embedded_textures: []Rig_Embedded_Texture,
-	// 0 X, 1 Y, 2 Z: the source file's up axis.
-	source_up_axis:    int,
-	source_unit_cm:    f32,
-}
 
 // A measured point (Landmark).
 Rig_Landmark :: struct {
