@@ -349,7 +349,7 @@ rig_role_side :: proc(role: string) -> (side: Rig_Side, ok: bool) {
 	return .L, false
 }
 
-@(private = "file")
+// a + b in one allocation.
 concat_strings :: proc(a, b: string, allocator: runtime.Allocator) -> string {
 	out := make([]byte, len(a) + len(b), allocator)
 	copy(out, a)
@@ -581,4 +581,69 @@ rig_parallel_for :: proc(count, workers: int, data: rawptr, work: proc(data: raw
 		thread.join(t)
 		thread.destroy(t)
 	}
+}
+
+// A binary min-heap of (node, key) pairs for the surface distance searches.
+Rig_Heap :: struct {
+	nodes: [dynamic]i32,
+	keys:  [dynamic]f32,
+	count: int,
+}
+
+rig_heap_make :: proc(capacity: int, allocator := context.allocator) -> Rig_Heap {
+	return {make([dynamic]i32, 0, capacity, allocator), make([dynamic]f32, 0, capacity, allocator), 0}
+}
+
+rig_heap_clear :: proc(h: ^Rig_Heap) {
+	clear(&h.nodes)
+	clear(&h.keys)
+	h.count = 0
+}
+
+rig_heap_push :: proc(h: ^Rig_Heap, node: i32, key: f32) {
+	append(&h.nodes, node)
+	append(&h.keys, key)
+	i := h.count
+	h.count += 1
+	for i > 0 {
+		parent := (i - 1) / 2
+		if h.keys[parent] <= key {
+			break
+		}
+		h.nodes[i] = h.nodes[parent]
+		h.keys[i] = h.keys[parent]
+		i = parent
+	}
+	h.nodes[i] = node
+	h.keys[i] = key
+}
+
+rig_heap_pop :: proc(h: ^Rig_Heap) -> (node: i32, key: f32) {
+	node, key = h.nodes[0], h.keys[0]
+	h.count -= 1
+	last_node, last_key := h.nodes[h.count], h.keys[h.count]
+	pop(&h.nodes)
+	pop(&h.keys)
+	if h.count == 0 {
+		return
+	}
+	i := 0
+	for {
+		child := 2 * i + 1
+		if child >= h.count {
+			break
+		}
+		if child + 1 < h.count && h.keys[child + 1] < h.keys[child] {
+			child += 1
+		}
+		if h.keys[child] >= last_key {
+			break
+		}
+		h.nodes[i] = h.nodes[child]
+		h.keys[i] = h.keys[child]
+		i = child
+	}
+	h.nodes[i] = last_node
+	h.keys[i] = last_key
+	return
 }

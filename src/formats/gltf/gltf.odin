@@ -79,6 +79,23 @@ Document :: struct {
 
 @(private)
 load :: proc(d: ^Document, data: []byte, loader: Loader) -> (error: string) {
+	if error = load_document(d, data, loader); error != "" {
+		return
+	}
+	done := make([]bool, len(d.nodes), context.temp_allocator)
+	slice.fill(done, true)
+	bind_rest(d, done)
+	select_bones(d)
+	if len(d.bones) == 0 {
+		// Every node holds a mesh and none is a joint or animated: a static mesh.
+		return "glTF: the file has no skeleton (an unrigged mesh: no skins, joints or animated nodes)"
+	}
+	return load_skeleton(d)
+}
+
+// The JSON, its buffers and every node's parent, local transform and world.
+@(private)
+load_document :: proc(d: ^Document, data: []byte, loader: Loader) -> (error: string) {
 	text := string(data)
 	binary: []byte
 	if len(data) >= 20 && string(data[:4]) == "glTF" {
@@ -141,12 +158,11 @@ load :: proc(d: ^Document, data: []byte, loader: Loader) -> (error: string) {
 	for i in 0 ..< n {
 		world_of(d, i, done)
 	}
-	bind_rest(d, done)
-	select_bones(d)
-	if len(d.bones) == 0 {
-		// Every node holds a mesh and none is a joint or animated: a static mesh.
-		return "glTF: the file has no skeleton (an unrigged mesh: no skins, joints or animated nodes)"
-	}
+	return ""
+}
+
+@(private)
+load_skeleton :: proc(d: ^Document) -> (error: string) {
 	bones := make([]model.Bone, len(d.bones))
 	for node, b in d.bones {
 		parent := nearest_bone(d, d.parent[node])

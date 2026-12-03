@@ -145,6 +145,16 @@ load :: proc(s: ^Loaded, data: []byte) -> (error: string) {
 	if root, error = parse(data); error != "" {
 		return
 	}
+	if error = load_objects(s, root); error != "" {
+		return
+	}
+	return load_skeleton(s, root)
+}
+
+// The objects, their connections, the model hierarchy and the model
+// template: everything a reader needs before choosing what to take.
+@(private)
+load_objects :: proc(s: ^Loaded, root: Node) -> (error: string) {
 	objects_node, has_objects := child(root, "Objects")
 	if !has_objects {
 		return "FBX: the file has no objects"
@@ -202,7 +212,13 @@ load :: proc(s: ^Loaded, data: []byte) -> (error: string) {
 			}
 		}
 	}
+	s.world = make([]matrix[4, 4]f32, len(s.objects))
+	s.world_done = make([]bool, len(s.objects))
+	return ""
+}
 
+@(private)
+load_skeleton :: proc(s: ^Loaded, root: Node) -> (error: string) {
 	up_axis := model.Up_Axis.Y
 	// Centimetres per unit: UnitScaleFactor, what the file's numbers are in;
 	// OriginalUnitScaleFactor when only the authoring tool's is written; FBX's
@@ -243,8 +259,6 @@ load :: proc(s: ^Loaded, data: []byte) -> (error: string) {
 	}
 	s.stacks = stacks[:]
 
-	s.world = make([]matrix[4, 4]f32, len(s.objects))
-	s.world_done = make([]bool, len(s.objects))
 	select_bones(s)
 	if len(s.bones) == 0 {
 		return "FBX: the file has no skeleton"
