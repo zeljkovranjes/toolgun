@@ -50,9 +50,6 @@ Rig_Result :: struct {
 	timings: Rig_Timings,
 }
 
-// The stages rig_run reports through Progress.count.
-RIG_STAGES :: 6
-
 // Reads a character file into canonical space, turned upright and forward,
 // and indexes it for the detectors (release with rig_close_character).
 rig_open_character :: proc(s: Services, path: string, allocator := context.allocator) -> (character: ^domain.Rig_Character, error: string) {
@@ -210,18 +207,22 @@ is_hand_role :: proc(role: string, side: domain.Rig_Side) -> bool {
 
 // Runs the whole wizard: import, detection, the reviewed corrections, both
 // hands, and the rig with its validation. The rig is in result.wizard.rig;
-// its report says whether it may be saved.
-rig_run :: proc(s: Services, request: Rig_Request, progress: ^Progress = nil, allocator := context.allocator) -> (result: Rig_Result, error: string) {
+// its report says whether it may be saved. progress (may be nil) shows the
+// stage and stops the run with domain.RIG_CANCELLED.
+rig_run :: proc(s: Services, request: Rig_Request, progress: ^domain.Rig_Progress = nil, allocator := context.allocator) -> (result: Rig_Result, error: string) {
 	context.allocator = allocator
+	previous := domain.rig_progress_enter(progress)
+	defer domain.rig_progress_leave(previous)
 	start := time.tick_now()
 	stage := time.tick_now()
+	domain.rig_progress_stage(.Import)
 	character: ^domain.Rig_Character
 	if character, error = rig_open_character(s, request.path); error != "" {
 		return
 	}
 	result.timings.import_seconds = seconds_since(stage)
-	if !progress_step(progress) {
-		return result, "cancelled"
+	if domain.rig_cancelled() {
+		return result, domain.RIG_CANCELLED
 	}
 	stage = time.tick_now()
 	profile: ^domain.Rig_Profile
@@ -229,11 +230,12 @@ rig_run :: proc(s: Services, request: Rig_Request, progress: ^Progress = nil, al
 		return
 	}
 	result.timings.profile_seconds = seconds_since(stage)
-	if !progress_step(progress) {
-		return result, "cancelled"
+	if domain.rig_cancelled() {
+		return result, domain.RIG_CANCELLED
 	}
 	stage = time.tick_now()
 	w := domain.rig_wizard_make(profile)
+	w.progress = progress
 	result.wizard = w
 	prior: ^Rig_Hand_Prior
 	if request.hand_prior {
@@ -271,9 +273,6 @@ rig_run :: proc(s: Services, request: Rig_Request, progress: ^Progress = nil, al
 		return
 	}
 	result.timings.body_seconds = seconds_since(stage)
-	if !progress_step(progress) {
-		return result, "cancelled"
-	}
 	stage = time.tick_now()
 	for side in domain.Rig_Side {
 		if error = domain.rig_wizard_continue(w); error != "" {
@@ -287,9 +286,6 @@ rig_run :: proc(s: Services, request: Rig_Request, progress: ^Progress = nil, al
 				return result, strings.concatenate({p.role, ": ", error})
 			}
 		}
-		if !progress_step(progress) {
-			return result, "cancelled"
-		}
 	}
 	result.timings.hands_seconds = seconds_since(stage)
 	stage = time.tick_now()
@@ -298,6 +294,5 @@ rig_run :: proc(s: Services, request: Rig_Request, progress: ^Progress = nil, al
 	}
 	result.timings.rig_seconds = seconds_since(stage)
 	result.timings.total_seconds = seconds_since(start)
-	progress_step(progress)
 	return result, ""
 }

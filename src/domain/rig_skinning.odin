@@ -10,6 +10,7 @@
 // iteration count; elsewhere its field is exactly zero, as in the library.
 package domain
 
+import "core:c/libc"
 import "base:runtime"
 import "core:math"
 import "core:slice"
@@ -90,7 +91,7 @@ rig_skinning_cleanup_dense :: proc(source: []f32, maximum: int, allocator := con
 }
 
 // cleanup_dense into out (at least maximum long); returns the count.
-@(private = "file")
+@(private)
 cleanup_dense_into :: proc(source: []f32, maximum: int, out: []Rig_Influence) -> int {
 	if maximum <= 0 {
 		return 0
@@ -374,7 +375,7 @@ rig_skinning_normals :: proc(points: [][3]f32, triangles: []i32, allocator := co
 			v, nn, o := triangles[t + corner], triangles[t + (corner + 1) % 3], triangles[t + (corner + 2) % 3]
 			x := points[nn] - points[v]
 			y := points[o] - points[v]
-			normals[v] += normal * math.atan2(rig_length(rig_cross(x, y)), rig_dot(x, y))
+			normals[v] += normal * libc.atan2(rig_length(rig_cross(x, y)), rig_dot(x, y))
 			key := u64(u32(min(v, nn))) << 32 | u64(u32(max(v, nn)))
 			e := edges[key]
 			edges[key] = {e.count + 1, e.direction + (v < nn ? 1 : -1)}
@@ -388,7 +389,7 @@ rig_skinning_normals :: proc(points: [][3]f32, triangles: []i32, allocator := co
 	for v in 0 ..< n {
 		component := components[v]
 		length := rig_length(normals[v])
-		if closed[component] && abs(volumes[component]) > 0.02 * math.pow(areas[component], 1.5) && length > 1e-6 {
+		if closed[component] && abs(volumes[component]) > 0.02 * libc.pow(areas[component], 1.5) && length > 1e-6 {
 			sign: f32 = volumes[component] > 0 ? 1 : volumes[component] < 0 ? -1 : 0
 			normals[v] = normals[v] * (sign / length)
 		} else {
@@ -801,6 +802,7 @@ Worker_Scratch :: struct {
 
 @(private = "file")
 solve_surface :: proc(cache: ^Rig_Skinning_Cache, rig: ^Rig_Generated, height: f32, use_locality_prior, use_region_seeds: bool, allocator := context.allocator) -> (result: []Rig_Influence_Row, error: string) {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = allocator == context.temp_allocator || cache.allocator == context.temp_allocator)
 	mesh := &cache.merged
 	bones := rig.bones
 	count := len(mesh.vertices)
@@ -836,9 +838,19 @@ solve_surface :: proc(cache: ^Rig_Skinning_Cache, rig: ^Rig_Generated, height: f
 		delete(w.heap.nodes)
 		delete(w.heap.keys)
 	}
+	deforming := 0
+	for b in bones {
+		if b.deform {
+			deforming += 1
+		}
+	}
 	field := cache.fields[use_region_seeds ? 1 : 0]
 	if field == nil {
+		rig_progress_stage(.Skinning, deforming)
 		field = build_graph_field(&s, cache, height, use_region_seeds, workers)
+		if rig_cancelled() {
+			return nil, RIG_CANCELLED
+		}
 		cache.fields[use_region_seeds ? 1 : 0] = field
 	}
 	s.field = field
@@ -854,6 +866,9 @@ solve_surface :: proc(cache: ^Rig_Skinning_Cache, rig: ^Rig_Generated, height: f
 		s := (^Solve_Shared)(data)
 		scratch := &s.worker_scratch[worker]
 		bones := s.rig.bones
+		if rig_cancelled() {
+			return
+		}
 		first, last := item * CHUNK, min((item + 1) * CHUNK, len(s.mesh.vertices))
 		for v in first ..< last {
 			p := s.mesh.vertices[v]
@@ -874,7 +889,7 @@ solve_surface :: proc(cache: ^Rig_Skinning_Cache, rig: ^Rig_Generated, height: f
 				if s.use_locality && reached {
 					distance = 0.5 * distance + 0.5 * rig_distance(p, rig_closest_on_segment(p, bones[b].position, s.ends[b]))
 				}
-				weights[b] = math.exp(-max(0, distance - s.field.nearest[v]) / max(s.height * 0.03, 0.001))
+				weights[b] = libc.exp(-max(0, distance - s.field.nearest[v]) / max(s.height * 0.03, 0.001))
 			}
 			rig_trunk_region_constrain(s.cache.trunk, p, s.cache.trunk_vertices[v], scratch.claim)
 			for b in 0 ..< len(bones) {
@@ -915,6 +930,9 @@ solve_surface :: proc(cache: ^Rig_Skinning_Cache, rig: ^Rig_Generated, height: f
 	if s.error != "" {
 		return nil, s.error
 	}
+	if rig_cancelled() {
+		return nil, RIG_CANCELLED
+	}
 	// Diffusion: each pass keeps a share of the seed.
 	edge_total: f64 = 0
 	for l in field.lengths {
@@ -925,12 +943,17 @@ solve_surface :: proc(cache: ^Rig_Skinning_Cache, rig: ^Rig_Generated, height: f
 	s.neighbor_share = max(0.55, 1 - 1 / max(hops, 1))
 	s.seed_share = 1 - s.neighbor_share
 	s.iterations = max(12, int(math.ceil(hops * 4)))
+	rig_progress_stage(.Skinning, deforming)
 	rig_parallel_for(bone_count, workers, &s, proc(data: rawptr, worker, b: int) {
 		s := (^Solve_Shared)(data)
-		if s.seeds[b] != nil {
+		if s.seeds[b] != nil && !rig_cancelled() {
 			diffuse_bone(s, &s.worker_scratch[worker], b)
+			rig_progress_advance()
 		}
 	})
+	if rig_cancelled() {
+		return nil, RIG_CANCELLED
+	}
 	// Rows: limited and cleaned.
 	s.results = make([]Rig_Influence_Row, count, allocator)
 	s.buffer = make([]Rig_Influence, count * rig.profile.maximum_influences, allocator)
@@ -1004,6 +1027,9 @@ build_graph_field :: proc(s: ^Solve_Shared, cache: ^Rig_Skinning_Cache, height: 
 		s := (^Solve_Shared)(data)
 		bones := s.rig.bones
 		f := s.field
+		if rig_cancelled() {
+			return
+		}
 		first, last := item * CHUNK, min((item + 1) * CHUNK, len(s.mesh.vertices))
 		for v in first ..< last {
 			p := s.mesh.vertices[v]
@@ -1040,11 +1066,12 @@ build_graph_field :: proc(s: ^Solve_Shared, cache: ^Rig_Skinning_Cache, height: 
 	})
 	rig_parallel_for(len(bones), workers, s, proc(data: rawptr, worker, b: int) {
 		s := (^Solve_Shared)(data)
-		if s.rig.bones[b].deform {
+		if s.rig.bones[b].deform && !rig_cancelled() {
 			trace_bone(s, &s.worker_scratch[worker], b)
+			rig_progress_advance()
 		}
 	})
-	if !use_region_seeds {
+	if !use_region_seeds && !rig_cancelled() {
 		reached := make([]bool, s.region_count, context.temp_allocator)
 		for v in 0 ..< count {
 			if reached[s.regions[v]] {
@@ -1070,7 +1097,7 @@ build_graph_field :: proc(s: ^Solve_Shared, cache: ^Rig_Skinning_Cache, height: 
 			}
 			rig_parallel_for(len(bones), workers, s, proc(data: rawptr, worker, b: int) {
 				s := (^Solve_Shared)(data)
-				if s.rig.bones[b].deform {
+				if s.rig.bones[b].deform && !rig_cancelled() {
 					trace_bone(s, &s.worker_scratch[worker], b)
 				}
 			})

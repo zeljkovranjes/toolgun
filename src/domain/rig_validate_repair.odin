@@ -80,9 +80,10 @@ weight_repair_score :: proc(report: Rig_Validation_Report, expected: []string) -
 // WeightRepair.Improve: smooth the vertices of failing faces toward their
 // neighbours while the stress score falls, up to 64 passes.
 rig_weight_repair_improve :: proc(character: ^Rig_Character, rig: ^Rig_Generated, initial: Rig_Validation_Report, validation: ^Rig_Validation_Geometry = nil) -> Rig_Validation_Report {
-	if rig_report_passed(initial) || has_error_except(initial, "deformation") {
+	if rig_report_passed(initial) || has_error_except(initial, "deformation") || rig_cancelled() {
 		return initial
 	}
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	geometry := validation != nil ? validation : rig_validation_geometry_make(character)
 	roles := rig_roles(rig)
 	expected := rig_expected_poses(geometry.poses, roles)
@@ -113,6 +114,9 @@ rig_weight_repair_improve :: proc(character: ^Rig_Character, rig: ^Rig_Generated
 		after:        []Rig_Influence,
 	}
 	for _ in 0 ..< 64 {
+		if rig_cancelled() {
+			break
+		}
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 		for a in affected {
 			slice.zero(a)
@@ -267,6 +271,9 @@ Surface :: struct {
 	trials:       int,
 	accepted:     int,
 	scratch:      runtime.Allocator,
+	// Set while trials run in parallel: they read pose.measurements and
+	// leave it alone (rig_surface_measure gives a missing entry again).
+	frozen:       bool,
 }
 
 // SurfaceRepair.Improve.
@@ -287,7 +294,7 @@ stress_safe :: proc(t: Rig_Stress_Result) -> bool {
 
 @(private = "file")
 surface_improve :: proc(character: ^Rig_Character, rig: ^Rig_Generated, initial: Rig_Validation_Report, proposed: Rig_Weights, validation: ^Rig_Validation_Geometry) -> Rig_Validation_Report {
-	if has_error_except(initial, "deformation") {
+	if has_error_except(initial, "deformation") || rig_cancelled() {
 		return initial
 	}
 	all_safe := true
@@ -429,7 +436,7 @@ surface_improve :: proc(character: ^Rig_Character, rig: ^Rig_Generated, initial:
 	// Smoothing can become useful again after a local transfer removes its
 	// blocking fold: both passes revisit the cached poses, up to four cycles.
 	cycle_start := s.accepted
-	for phase := 0; proposed == nil && phase < 8; phase += 1 {
+	for phase := 0; proposed == nil && phase < 8 && !rig_cancelled(); phase += 1 {
 		transfer := phase & 1 == 1
 		if !transfer {
 			cycle_start = s.accepted
@@ -450,11 +457,22 @@ surface_improve :: proc(character: ^Rig_Character, rig: ^Rig_Generated, initial:
 						pending[f.c] = true
 					}
 				}
-				for len(pending) > 0 && s.trials < part_budget {
-					start := max(i32)
+				// The smallest pending vertex each time: pending only shrinks.
+				order := make([]i32, len(pending), scratch)
+				{
+					k := 0
 					for v in pending {
-						start = min(start, v)
+						order[k] = v
+						k += 1
 					}
+				}
+				slice.sort(order)
+				next_start := 0
+				for len(pending) > 0 && s.trials < part_budget && !rig_cancelled() {
+					for !(order[next_start] in pending) {
+						next_start += 1
+					}
+					start := order[next_start]
 					delete_key(&pending, start)
 					core := make(map[i32]bool, 16, scratch)
 					core_order := make([dynamic]i32, scratch)
@@ -714,7 +732,8 @@ transfer_neighborhood :: proc(s: ^Surface, part: int, core: map[i32]bool, core_o
 	best_vertex: i32 = -1
 	local_trials := 0
 	best_gain: f64
-	try_one :: proc(s: ^Surface, part: int, t: Transfer, values: []f32, local_trials: ^int, part_budget: int, best_weights: ^[]Rig_Influence, best_vertex: ^i32, best_gain: ^f64) -> (stop: bool) {
+	trials := make([dynamic]Trial, 0, 64, s.scratch)
+	try_one :: proc(s: ^Surface, part: int, t: Transfer, values: []f32, local_trials: ^int, part_budget: int, trials: ^[dynamic]Trial) -> (stop: bool) {
 		if s.trials >= part_budget || local_trials^ >= TRANSFERS_PER_NEIGHBORHOOD / 2 {
 			return true
 		}
@@ -724,15 +743,7 @@ transfer_neighborhood :: proc(s: ^Surface, part: int, core: map[i32]bool, core_o
 		if !surface_local(s, weights, s.character.meshes[part].vertices[t.vertex]) {
 			return false
 		}
-		candidate := Candidate{base = s.rig.weights[part], overrides = make(map[i32][]Rig_Influence, 1, context.temp_allocator)}
-		candidate.overrides[t.vertex] = weights
-		region := [1]i32{t.vertex}
-		valid, gain := try_candidate(s, part, rig_touching_of(s.touching[part], int(t.vertex)), region[:], &candidate, false)
-		if valid && gain > best_gain^ {
-			best_weights^ = weights
-			best_vertex^ = t.vertex
-			best_gain^ = gain
-		}
+		append(trials, Trial{region = {t.vertex, -1}, count = 1, rows = {weights, nil}, triangles = rig_touching_of(s.touching[part], int(t.vertex))})
 		return false
 	}
 	{
@@ -756,7 +767,7 @@ transfer_neighborhood :: proc(s: ^Surface, part: int, core: map[i32]bool, core_o
 					break outer
 				}
 				taken += 1
-				if try_one(s, part, t, values, &local_trials, part_budget, &best_weights, &best_vertex, &best_gain) {
+				if try_one(s, part, t, values, &local_trials, part_budget, &trials) {
 					stop = true
 					break outer
 				}
@@ -776,7 +787,7 @@ transfer_neighborhood :: proc(s: ^Surface, part: int, core: map[i32]bool, core_o
 				for stream in streams {
 					if k < len(stream) {
 						remaining = true
-						if try_one(s, part, stream[k], values, &local_trials, part_budget, &best_weights, &best_vertex, &best_gain) {
+						if try_one(s, part, stream[k], values, &local_trials, part_budget, &trials) {
 							break round
 						}
 					}
@@ -784,6 +795,14 @@ transfer_neighborhood :: proc(s: ^Surface, part: int, core: map[i32]bool, core_o
 				if !remaining {
 					break
 				}
+			}
+		}
+		evaluate_trials(s, part, trials[:])
+		for t in trials {
+			if t.valid && t.gain > best_gain {
+				best_weights = t.rows[0]
+				best_vertex = t.region[0]
+				best_gain = t.gain
 			}
 		}
 	}
@@ -821,6 +840,7 @@ transfer_neighborhood :: proc(s: ^Surface, part: int, core: map[i32]bool, core_o
 	best_first, best_second: []Rig_Influence
 	_ = best_pair
 	found := false
+	clear(&trials)
 	pairs: for a in PORTIONS {
 		for b in PORTIONS {
 			for e in edges {
@@ -834,17 +854,16 @@ transfer_neighborhood :: proc(s: ^Surface, part: int, core: map[i32]bool, core_o
 				if !surface_local(s, first, s.character.meshes[part].vertices[e[0]]) || !surface_local(s, second, s.character.meshes[part].vertices[e[1]]) {
 					continue
 				}
-				candidate := Candidate{base = rig.weights[part], overrides = make(map[i32][]Rig_Influence, 2, context.temp_allocator)}
-				candidate.overrides[e[0]] = first
-				candidate.overrides[e[1]] = second
 				region := [2]i32{e[0], e[1]}
-				pair_faces := region_triangles(s, part, region[:])
-				valid, gain := try_candidate(s, part, pair_faces, region[:], &candidate, false)
-				if valid && gain > best_gain {
-					found = true
-					best_a, best_b, best_first, best_second, best_gain = e[0], e[1], first, second, gain
-				}
+				append(&trials, Trial{region = region, count = 2, rows = {first, second}, triangles = region_triangles(s, part, region[:])})
 			}
+		}
+	}
+	evaluate_trials(s, part, trials[:])
+	for t in trials {
+		if t.valid && t.gain > best_gain {
+			found = true
+			best_a, best_b, best_first, best_second, best_gain = t.region[0], t.region[1], t.rows[0], t.rows[1], t.gain
 		}
 	}
 	if found {
@@ -858,6 +877,86 @@ transfer_neighborhood :: proc(s: ^Surface, part: int, core: map[i32]bool, core_o
 			s.edited[{i32(part), best_b}] = true
 		}
 	}
+}
+
+// A scored trial of one vertex's or one edge's weights (try_candidate
+// without commit).
+@(private = "file")
+Trial :: struct {
+	region:    [2]i32,
+	count:     int,
+	rows:      [2][]Rig_Influence,
+	triangles: []i32,
+	valid:     bool,
+	gain:      f64,
+}
+
+// Scores trials on every core: each is independent of the others, and the
+// measurements they share are filled first, pose by pose.
+@(private = "file")
+evaluate_trials :: proc(s: ^Surface, part: int, trials: []Trial) {
+	Job :: struct {
+		s:         ^Surface,
+		part:      int,
+		trials:    []Trial,
+		triangles: []i32,
+		values:    [][][2]f32,
+		computed:  [][]bool,
+	}
+	job := Job{s = s, part = part, trials = trials}
+	workers := min(rig_work_workers(len(s.character.meshes[part].vertices)), len(trials) / 4)
+	if workers > 1 {
+		all := make([dynamic]i32, 0, len(trials) * 8, context.temp_allocator)
+		for t in trials {
+			append(&all, ..t.triangles)
+		}
+		slice.sort(all[:])
+		job.triangles = slice.unique(all[:])
+		job.values = make([][][2]f32, len(s.poses), context.temp_allocator)
+		job.computed = make([][]bool, len(s.poses), context.temp_allocator)
+		for i in 0 ..< len(s.poses) {
+			job.values[i] = make([][2]f32, len(job.triangles), context.temp_allocator)
+			job.computed[i] = make([]bool, len(job.triangles), context.temp_allocator)
+		}
+		rig_parallel_for(len(s.poses), workers, &job, proc(data: rawptr, worker, item: int) {
+			job := (^Job)(data)
+			s := job.s
+			pose := &s.poses[item]
+			faces := s.faces[job.part]
+			current := s.rig.weights[job.part]
+			old_points := pose.points[job.part]
+			for t, k in job.triangles {
+				f := faces[t]
+				key := [2]i32{i32(job.part), t}
+				if f.area <= s.minimum_area || key in pose.measurements {
+					continue
+				}
+				old_normal := rig_cross(old_points[f.b] - old_points[f.a], old_points[f.c] - old_points[f.a])
+				pa, pv := rig_surface_measure(f.normal, old_normal, current[f.a], current[f.b], current[f.c], pose.rotations)
+				job.values[item][k] = {pa, pv}
+				job.computed[item][k] = true
+			}
+		})
+		// The maps grow in the scratch arena all poses share: one thread.
+		for &pose, i in s.poses {
+			for t, k in job.triangles {
+				if job.computed[i][k] {
+					pose.measurements[{i32(part), t}] = job.values[i][k]
+				}
+			}
+		}
+	}
+	s.frozen = true
+	defer s.frozen = false
+	rig_parallel_for(len(trials), max(workers, 1), &job, proc(data: rawptr, worker, item: int) {
+		job := (^Job)(data)
+		t := &job.trials[item]
+		candidate := Candidate{base = job.s.rig.weights[job.part], overrides = make(map[i32][]Rig_Influence, 2, context.temp_allocator)}
+		for k in 0 ..< t.count {
+			candidate.overrides[t.region[k]] = t.rows[k]
+		}
+		t.valid, t.gain = try_candidate(job.s, job.part, t.triangles, t.region[:t.count], &candidate, false)
+	})
 }
 
 // SurfaceRepair.PairTransfers' Blend: first's weights moved amount toward second's.
@@ -1069,6 +1168,7 @@ heap_pop :: proc(h: ^[dynamic]Queued) -> Queued {
 // stretch; commit writes them into the rig and the cached poses.
 @(private = "file")
 try_candidate :: proc(s: ^Surface, part: int, triangles: []i32, region: []i32, candidate: ^Candidate, commit: bool) -> (ok: bool, gain: f64) {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	rig := s.rig
 	src := s.character.meshes[part].vertices
 	current := rig.weights[part]
@@ -1078,13 +1178,15 @@ try_candidate :: proc(s: ^Surface, part: int, triangles: []i32, region: []i32, c
 			return false, 0
 		}
 	}
-	index_of :: #force_inline proc(region: []i32, v: i32) -> int {
-		for r, i in region {
-			if r == v {
-				return i
-			}
+	// A large region (a whole proposed candidate) finds its points through
+	// an index; a small one by scanning.
+	slot: []i32
+	if len(region) > 64 {
+		slot = make([]i32, len(src), context.temp_allocator)
+		slice.fill(slot, -1)
+		for v, k in region {
+			slot[v] = i32(k)
 		}
-		return -1
 	}
 	// Bones the trial touches: a pose turning none of them leaves its faces
 	// at their bind shape and scores nothing. A commit visits every pose.
@@ -1134,7 +1236,10 @@ try_candidate :: proc(s: ^Surface, part: int, triangles: []i32, region: []i32, c
 			points[k] = value
 		}
 		old_points := pose.points[part]
-		point :: #force_inline proc(region: []i32, points, old: [][3]f32, v: i32) -> [3]f32 {
+		point :: #force_inline proc(region, slot: []i32, points, old: [][3]f32, v: i32) -> [3]f32 {
+			if slot != nil {
+				return slot[v] >= 0 ? points[slot[v]] : old[v]
+			}
 			for r, k in region {
 				if r == v {
 					return points[k]
@@ -1149,9 +1254,9 @@ try_candidate :: proc(s: ^Surface, part: int, triangles: []i32, region: []i32, c
 		}
 		for t in triangles {
 			f := faces[t]
-			a := point(region, points, old_points, f.a)
-			b := point(region, points, old_points, f.b)
-			c := point(region, points, old_points, f.c)
+			a := point(region, slot, points, old_points, f.a)
+			b := point(region, slot, points, old_points, f.b)
+			c := point(region, slot, points, old_points, f.c)
 			normal := rig_cross(b - a, c - a)
 			if f.area > s.minimum_area {
 				ratio := rig_length(normal) / f.area
@@ -1170,7 +1275,9 @@ try_candidate :: proc(s: ^Surface, part: int, triangles: []i32, region: []i32, c
 				if !known {
 					pa, pv := rig_surface_measure(f.normal, old_normal, current[f.a], current[f.b], current[f.c], pose.rotations)
 					previous = {pa, pv}
-					pose.measurements[key] = previous
+					if !s.frozen {
+						pose.measurements[key] = previous
+					}
 				}
 				na, nv := rig_surface_measure(f.normal, normal, candidate_get(candidate, f.a), candidate_get(candidate, f.b), candidate_get(candidate, f.c), pose.rotations)
 				if !rig_finite_f(previous[0]) || !rig_finite_f(na) || !rig_finite_f(previous[1]) || !rig_finite_f(nv) {
@@ -1195,7 +1302,7 @@ try_candidate :: proc(s: ^Surface, part: int, triangles: []i32, region: []i32, c
 				if length <= s.height * 1e-6 {
 					continue
 				}
-				stretch := rig_distance(point(region, points, old_points, v), point(region, points, old_points, n)) / length
+				stretch := rig_distance(point(region, slot, points, old_points, v), point(region, slot, points, old_points, n)) / length
 				old_stretch := rig_distance(old_points[v], old_points[n]) / length
 				limit := pose.stress.maximum_stretch <= 4 ? min(4, pose.stress.maximum_stretch * 1.01) : max(4, old_stretch)
 				if !rig_finite_f(stretch) || stretch > limit + .00001 {

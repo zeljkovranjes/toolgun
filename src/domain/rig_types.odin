@@ -302,6 +302,9 @@ Rig_Wizard :: struct {
 	finger_counts_confirmed: bool,
 	prepared_from_revision:  i64,
 	prepared_from_step:      Rig_Wizard_Step,
+	// Where load, reset and continue report their stage and look for a
+	// cancel (nil: nobody watches). Copies share it.
+	progress:                ^Rig_Progress,
 }
 
 // The fingers in profile order (Profiles.Fingers).

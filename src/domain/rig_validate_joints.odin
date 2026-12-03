@@ -25,6 +25,8 @@ Coverage_Job :: struct {
 // Z, each measured on the faces that joint's skin reaches. Only those faces'
 // vertices are skinned; the rest of a buffer keeps the bind pose.
 rig_joint_coverage_measure :: proc(character: ^Rig_Character, rig: ^Rig_Generated, geometry: ^Rig_Validation_Geometry, allocator := context.allocator) -> []Rig_Joint_Check {
+	// The per-worker pose buffers are scratch.
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = allocator == context.temp_allocator)
 	joints := make([dynamic]int, 0, len(rig.bones), context.temp_allocator)
 	for _, j in rig.bones {
 		if rig_geometry_can_pose(rig, j) {
@@ -165,6 +167,9 @@ rig_copy_weights :: proc(w: Rig_Weights, allocator := context.allocator) -> Rig_
 // failing probes added as constraints, up to four passes, while the probe
 // score falls and the standard poses do not fold more.
 rig_joint_coverage_improve :: proc(character: ^Rig_Character, rig_in: ^Rig_Generated, validation: ^Rig_Validation_Geometry = nil) -> ^Rig_Generated {
+	if rig_cancelled() {
+		return rig_in
+	}
 	rig := rig_in
 	if !rig_report_passed(rig.report) {
 		return rig
@@ -191,7 +196,7 @@ rig_joint_coverage_improve :: proc(character: ^Rig_Character, rig_in: ^Rig_Gener
 	plain_heat := Lazy_Weights{character = character, rig = rig}
 	constraints := make([dynamic]Rig_Stress_Pose, 0, 32)
 	constraint_names := make(map[string]bool, 32)
-	for pass := 0; pass < 4 && any_bad(checks); pass += 1 {
+	for pass := 0; pass < 4 && any_bad(checks) && !rig_cancelled(); pass += 1 {
 		failed := make([dynamic]Rig_Joint_Check, 0, len(checks), context.temp_allocator)
 		for c in checks {
 			if rig_joint_coverage_bad(c.result) {
@@ -431,6 +436,9 @@ Joint_Trial :: struct {
 // weight into its parent's over a width of the measured joint radius; the
 // three best trials are cleaned up and repaired, the first better one kept.
 rig_joint_weight_repair_improve :: proc(character: ^Rig_Character, rig_in: ^Rig_Generated, validation: ^Rig_Validation_Geometry = nil) -> ^Rig_Generated {
+	if rig_cancelled() {
+		return rig_in
+	}
 	rig := rig_in
 	geometry := validation != nil ? validation : rig_validation_geometry_make(character)
 	roles := rig_roles(rig)
@@ -829,6 +837,9 @@ rig_surface_seams_couple :: proc(s: Rig_Surface_Seams, rig: ^Rig_Generated, allo
 // their neighbourhoods against every pose, and keep it only when every pose
 // and probe stays clean; otherwise report the open seams.
 rig_seam_weight_repair_improve :: proc(character: ^Rig_Character, rig: ^Rig_Generated, validation: ^Rig_Validation_Geometry = nil) -> ^Rig_Generated {
+	if rig_cancelled() {
+		return rig
+	}
 	if !rig_report_passed(rig.report) {
 		return rig
 	}

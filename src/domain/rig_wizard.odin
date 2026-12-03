@@ -60,7 +60,13 @@ rig_wizard_accept_continuation :: proc(w, prepared: ^Rig_Wizard) -> string {
 
 // Wizard.Load: a detected character replaces the session.
 rig_wizard_load :: proc(w: ^Rig_Wizard, character: ^Rig_Character, allocator := context.allocator) -> string {
+	previous := rig_progress_enter(w.progress)
+	defer rig_progress_leave(previous)
+	rig_progress_stage(.Body)
 	anatomy, error := rig_body_detector_detect(character, .Auto, nil, allocator)
+	if rig_cancelled() {
+		return RIG_CANCELLED
+	}
 	if error != "" {
 		return error
 	}
@@ -90,7 +96,13 @@ rig_wizard_reset :: proc(w: ^Rig_Wizard, pose: Rig_Character_Pose = .Auto, alloc
 	if w.character == nil {
 		return "No character loaded."
 	}
+	previous := rig_progress_enter(w.progress)
+	defer rig_progress_leave(previous)
+	rig_progress_stage(.Body)
 	anatomy, error := rig_body_detector_detect(w.character, pose, nil, allocator)
+	if rig_cancelled() {
+		return RIG_CANCELLED
+	}
 	if error != "" {
 		return error
 	}
@@ -141,15 +153,26 @@ wizard_invalidate :: proc(w: ^Rig_Wizard) {
 	w.revision += 1
 }
 
-// Wizard.Continue: the next step's work.
+// Wizard.Continue: the next step's work. A cancelled step leaves the step
+// where it was and returns RIG_CANCELLED; its partial work is undefined, so
+// background work runs it on a copy (rig_wizard_copy_for_continuation).
 rig_wizard_continue :: proc(w: ^Rig_Wizard, allocator := context.allocator) -> string {
 	if w.character == nil || w.anatomy == nil {
 		return "Import a character first."
 	}
+	previous := rig_progress_enter(w.progress)
+	defer rig_progress_leave(previous)
+	if rig_cancelled() {
+		return RIG_CANCELLED
+	}
 	switch w.step {
 	case .Centerline:
 		if w.centerline_changed {
+			rig_progress_stage(.Body)
 			fitted, error := rig_body_detector_detect(w.character, w.requested_pose, w.anatomy.symmetry_plane_x, allocator)
+			if rig_cancelled() {
+				return RIG_CANCELLED
+			}
 			if error != "" {
 				return error
 			}
@@ -165,13 +188,23 @@ rig_wizard_continue :: proc(w: ^Rig_Wizard, allocator := context.allocator) -> s
 		w.step = .Body
 	case .Body:
 		rig_wizard_detect_hand(w, .L)
+		if rig_cancelled() {
+			return RIG_CANCELLED
+		}
 		w.step = .Left_Hand
 	case .Left_Hand:
 		rig_wizard_detect_hand(w, .R)
+		if rig_cancelled() {
+			return RIG_CANCELLED
+		}
 		w.step = .Right_Hand
 	case .Right_Hand:
 		w.step = .Generating
 		rig, error := rig_skeleton_solver_fit(w.character, w.anatomy, w.profile, allocator)
+		if rig_cancelled() {
+			w.step = .Right_Hand
+			return RIG_CANCELLED
+		}
 		if error != "" {
 			w.step = .Right_Hand
 			return error
@@ -198,8 +231,9 @@ rig_wizard_detect_hand :: proc(w: ^Rig_Wizard, side: Rig_Side) {
 			ordered_remove(&a.geometric_hand_points, i)
 		}
 	}
+	rig_progress_stage(.Hands)
 	rig_hand_detector_detect(w.character, a, side, w.finger_counts[side])
-	if w.hand_refiner.refine == nil {
+	if w.hand_refiner.refine == nil || rig_cancelled() {
 		return
 	}
 	geometry := make([dynamic]Rig_Landmark, 0, 16, context.temp_allocator)

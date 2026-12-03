@@ -202,7 +202,8 @@ rig_reference_armature_create :: proc(id, name, model_path: string, bones: []Rig
 		role := ""
 		for d in canonical {
 			if strings.equal_fold(d.name, b.name) {
-				role = d.role
+				// canonical is scratch memory; the profile outlives it.
+				role = strings.clone(d.role)
 				break
 			}
 		}

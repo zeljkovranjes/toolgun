@@ -1120,6 +1120,9 @@ rows_changed :: proc(a, b: Rig_Weights) -> int {
 // PoseWeightRepair.Improve: the fit against the stress poses plus the joint
 // probes, kept only when the whole candidate validates without a fold.
 rig_pose_weight_repair_improve :: proc(character: ^Rig_Character, rig: ^Rig_Generated, geometry: ^Rig_Validation_Geometry, joints: []Rig_Joint_Check) -> ^Rig_Generated {
+	if rig_cancelled() {
+		return rig
+	}
 	poses := make([dynamic]Rig_Stress_Pose, 0, len(geometry.poses) + len(joints))
 	append(&poses, ..geometry.poses)
 	for j in joints {
@@ -1212,6 +1215,9 @@ rig_pose_weight_repair_improve :: proc(character: ^Rig_Character, rig: ^Rig_Gene
 		attempt_weights := candidate.weights
 		attempt_report := candidate.report
 		for stage in ([5]Stage{{false, false, 240}, {true, false, 240}, {false, false, 600}, {false, true, 600}, {false, true, 600}}) {
+			if rig_cancelled() {
+				break
+			}
 			if stage.expand {
 				candidate.weights = attempt_weights
 				candidate.report = attempt_report

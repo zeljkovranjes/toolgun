@@ -2,6 +2,8 @@
 // sections, and each limb's share of a point (TrunkRegion).
 package domain
 
+import "core:c/libc"
+import "base:runtime"
 import "core:math"
 import "core:slice"
 
@@ -80,6 +82,7 @@ Limb :: struct {
 
 // TrunkRegion's constructor.
 rig_trunk_region_make :: proc(character: ^Rig_Character, rig: ^Rig_Generated, allocator := context.allocator) -> ^Rig_Trunk_Region {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = allocator == context.temp_allocator)
 	context.allocator = allocator
 	t := new(Rig_Trunk_Region)
 	t.height = rig_character_anatomical_height(character)
@@ -504,7 +507,7 @@ rig_trunk_region_cap :: proc(t: ^Rig_Trunk_Region, point: [3]f32, trunk: bool, w
 		total: f32 = 0
 		for b in 0 ..< len(weights) {
 			if receives(t, &limit, bones, b, trunk) {
-				gain[b] = trunk ? math.exp(-(gain[b] - best) / (t.height * 0.03)) : weights[b]
+				gain[b] = trunk ? libc.exp(-(gain[b] - best) / (t.height * 0.03)) : weights[b]
 				total += gain[b]
 			}
 		}

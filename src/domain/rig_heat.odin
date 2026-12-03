@@ -9,6 +9,7 @@ import "core:fmt"
 import "core:math"
 import "core:slice"
 import "core:strings"
+import "core:sync"
 
 @(private = "file")
 Heat_Edge :: struct {
@@ -47,11 +48,13 @@ Heat_Shared :: struct {
 	distances:    []f32,
 	// CSR of the positive conductances.
 	offsets:      []i32,
-	edges:        []Heat_Edge,
+	edge_nodes:   []i32,
+	edge_weights: []f64,
 	diagonal:     []f64,
 	factor:       Heat_Factor,
 	solutions:    [][]f64,
 	residuals:    []f64,
+	solved:       []i32,
 }
 
 // The incomplete Cholesky factor (Factor): per row, the strictly lower
@@ -87,6 +90,8 @@ rig_heat_skinning_normal_candidate :: proc(character: ^Rig_Character, rig: ^Rig_
 // limb boundaries or not, distant tails pruned before or after limiting);
 // error is the library's exception message.
 rig_heat_skinning_candidates :: proc(character: ^Rig_Character, rig: ^Rig_Generated, normal_prior := false, trunk: ^Rig_Trunk_Region = nil, limit := 4, allocator := context.allocator) -> (candidates: []Rig_Weights, error: string) {
+	// Everything but the candidates is scratch, gone on return.
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = allocator == context.temp_allocator)
 	height := rig_character_anatomical_height(character)
 	tolerance := height * 1e-5
 	mesh := rig_merge(character.meshes, context.temp_allocator)
@@ -239,13 +244,15 @@ rig_heat_skinning_candidates :: proc(character: ^Rig_Character, rig: ^Rig_Genera
 			}
 		}
 	}
-	s.edges = make([]Heat_Edge, total_edges, context.temp_allocator)
+	s.edge_nodes = make([]i32, total_edges, context.temp_allocator)
+	s.edge_weights = make([]f64, total_edges, context.temp_allocator)
 	k := 0
 	for l, v in lists {
 		s.offsets[v] = i32(k)
 		for e in l {
 			if e.weight > 0 {
-				s.edges[k] = e
+				s.edge_nodes[k] = e.node
+				s.edge_weights[k] = e.weight
 				k += 1
 			}
 		}
@@ -273,12 +280,18 @@ rig_heat_skinning_candidates :: proc(character: ^Rig_Character, rig: ^Rig_Genera
 	}
 	s.heat = make([]f64, count, context.temp_allocator)
 	s.sources = make([][]i32, count, context.temp_allocator)
+	defer for sources in s.sources {
+		delete(sources, runtime.heap_allocator())
+	}
 	s.distances = make([]f32, count, context.temp_allocator)
 	workers := rig_work_workers(count)
 	CHUNK :: 512
 	rig_parallel_for((count + CHUNK - 1) / CHUNK, workers, &s, proc(data: rawptr, worker, item: int) {
 		s := (^Heat_Shared)(data)
 		context.allocator = runtime.heap_allocator()
+		if rig_cancelled() {
+			return
+		}
 		first, last := item * CHUNK, min((item + 1) * CHUNK, len(s.points))
 		eligible := make([dynamic]Heat_Source, 0, 64)
 		candidates := make([dynamic]Heat_Source, 0, 16)
@@ -288,18 +301,16 @@ rig_heat_skinning_candidates :: proc(character: ^Rig_Character, rig: ^Rig_Genera
 			find_sources(s, v, &eligible, &candidates)
 		}
 	})
+	if rig_cancelled() {
+		return nil, RIG_CANCELLED
+	}
 	for sources in s.sources {
 		if sources == nil {
 			return nil, "No anatomically compatible skinning source exists for a mesh region."
 		}
 	}
 	// Components without a visible source take their nearest sources' heat.
-	positive := Rig_Adjacency{make([]i32, count + 1, context.temp_allocator), make([]i32, total_edges, context.temp_allocator)}
-	copy(positive.offsets, s.offsets)
-	for e, i in s.edges {
-		positive.items[i] = e.node
-	}
-	components := rig_components(positive, context.temp_allocator)
+	components := rig_components(Rig_Adjacency{s.offsets, s.edge_nodes}, context.temp_allocator)
 	component_count := 0
 	for c in components {
 		component_count = max(component_count, int(c) + 1)
@@ -318,60 +329,72 @@ rig_heat_skinning_candidates :: proc(character: ^Rig_Character, rig: ^Rig_Genera
 	s.diagonal = make([]f64, count, context.temp_allocator)
 	for v in 0 ..< count {
 		sum: f64 = 0
-		for e in s.edges[s.offsets[v]:s.offsets[v + 1]] {
-			sum += e.weight
+		for weight in s.edge_weights[s.offsets[v]:s.offsets[v + 1]] {
+			sum += weight
 		}
 		s.diagonal[v] = s.heat[v] + sum
 	}
 	s.factor = heat_factor(&s)
 	bone_count := len(rig.bones)
+	deforming := 0
+	for b in rig.bones {
+		if b.deform {
+			deforming += 1
+		}
+	}
+	rig_progress_stage(.Heat, deforming)
 	s.solutions = make([][]f64, bone_count, context.temp_allocator)
 	s.residuals = make([]f64, bone_count, context.temp_allocator)
-	rig_parallel_for(bone_count, workers, &s, proc(data: rawptr, worker, b: int) {
+	// The deforming bones some node takes heat from, solved HEAT_LANES at a
+	// time: one pass over the matrix and the factor serves them all.
+	sourced := make([]bool, bone_count, context.temp_allocator)
+	for sources in s.sources {
+		for b in sources {
+			sourced[b] = true
+		}
+	}
+	solved := make([dynamic]i32, 0, bone_count, context.temp_allocator)
+	for b in 0 ..< bone_count {
+		if sourced[b] && rig.bones[b].deform {
+			append(&solved, i32(b))
+		} else if rig.bones[b].deform {
+			rig_progress_advance()
+		}
+	}
+	s.solved = solved[:]
+	rig_parallel_for((len(solved) + HEAT_LANES - 1) / HEAT_LANES, workers, &s, proc(data: rawptr, worker, group: int) {
 		s := (^Heat_Shared)(data)
-		if !s.rig.bones[b].deform {
+		if rig_cancelled() {
 			return
 		}
-		count := len(s.points)
-		rhs := make([]f64, count, runtime.heap_allocator())
-		any := false
-		for v in 0 ..< count {
-			for source in s.sources[v] {
-				if int(source) == b {
-					rhs[v] = s.heat[v] / f64(len(s.sources[v]))
-					any = true
-					break
-				}
-			}
+		bones := s.solved[group * HEAT_LANES:min((group + 1) * HEAT_LANES, len(s.solved))]
+		heat_solve(s, bones)
+		for _ in bones {
+			rig_progress_advance()
 		}
-		if !any {
-			delete(rhs, runtime.heap_allocator())
-			return
-		}
-		s.solutions[b], s.residuals[b] = heat_solve(s, rhs)
-		delete(rhs, runtime.heap_allocator())
 	})
 	defer for solution in s.solutions {
 		delete(solution, runtime.heap_allocator())
 	}
-	field := make([][]f64, bone_count, context.temp_allocator)
+	if rig_cancelled() {
+		return nil, RIG_CANCELLED
+	}
+	// The solutions become the clamped fields in place.
+	field := s.solutions
 	for b in 0 ..< bone_count {
-		values := s.solutions[b]
+		values := field[b]
 		if values == nil {
 			continue
 		}
 		bad := s.residuals[b] > 1e-5
-		for x in values {
+		for &x in values {
 			if !(x - x == 0) || x < -1e-5 {
 				bad = true
 			}
+			x = max(0, x)
 		}
 		if bad {
 			return nil, fmt.aprintf("Heat solve failed for %s: residual %.4g.", rig.bones[b].role, s.residuals[b], allocator = allocator)
-		}
-		field[b] = make([]f64, count, context.temp_allocator)
-		for x, v in values {
-			field[b][v] = max(0, x)
 		}
 	}
 	attached := make([]bool, count, context.temp_allocator)
@@ -387,50 +410,43 @@ rig_heat_skinning_candidates :: proc(character: ^Rig_Character, rig: ^Rig_Genera
 	hugging: Maybe(Rig_Surface_Hugging)
 	maximum := rig.profile.maximum_influences
 	results := make([dynamic]Rig_Weights, 0, limit, allocator)
-	claim := make([]f32, bone_count, context.temp_allocator)
-	w := make([]f64, bone_count, context.temp_allocator)
-	sorted := make([]f64, bone_count, context.temp_allocator)
-	dense := make([]f32, bone_count, context.temp_allocator)
+	rows := Heat_Rows {
+		s           = &s,
+		field       = field,
+		locality    = &locality,
+		attached    = attached,
+		maximum     = maximum,
+		buffer      = make([]Rig_Influence, count * maximum, context.temp_allocator),
+		node_weights = make([][]Rig_Influence, count, context.temp_allocator),
+		scratch     = make([]Heat_Row_Scratch, max(workers, 1), context.temp_allocator),
+	}
+	for &scratch in rows.scratch {
+		scratch.w = make([]f64, bone_count, context.temp_allocator)
+		scratch.claim = make([]f32, bone_count, context.temp_allocator)
+		scratch.dense = make([]f32, bone_count, context.temp_allocator)
+	}
 	bounds := trunk == nil ? []bool{false} : []bool{true, false}
 	outer: for bounded in bounds {
 		for prune_first in ([2]bool{false, true}) {
 			if len(results) >= limit {
 				break outer
 			}
-			node_weights := make([][]Rig_Influence, count, context.temp_allocator)
-			empty := false
-			for v in 0 ..< count {
-				for b in 0 ..< bone_count {
-					w[b] = field[b] != nil ? field[b][v] : 0
-				}
-				if bounded && attached[v] {
-					rig_trunk_region_constrain(trunk, points[v], s.trunk_nodes[v], claim)
-					for b in 0 ..< bone_count {
-						w[b] *= f64(claim[b])
+			rows.bounded, rows.prune_first, rows.empty = bounded, prune_first, false
+			ROW_CHUNK :: 1024
+			rig_parallel_for((count + ROW_CHUNK - 1) / ROW_CHUNK, workers, &rows, proc(data: rawptr, worker, item: int) {
+				rows := (^Heat_Rows)(data)
+				first, last := item * ROW_CHUNK, min((item + 1) * ROW_CHUNK, len(rows.node_weights))
+				for v in first ..< last {
+					if !heat_row(rows, &rows.scratch[worker], v) {
+						sync.atomic_store(&rows.empty, true)
+						return
 					}
 				}
-				if prune_first && attached[v] {
-					for b in 0 ..< bone_count {
-						distance := rig_distance(points[v], rig_closest_on_segment(points[v], rig.bones[b].position, s.ends[b]))
-						t := rig_clamp((distance / rig_skinning_locality_limit(&locality, b, points[v]) - 0.72) / 0.24, 0, 1)
-						w[b] *= f64(1 - t * t * (3 - 2 * t))
-					}
-				}
-				copy(sorted, w)
-				slice.sort(sorted)
-				threshold: f64 = bone_count > maximum ? sorted[bone_count - 1 - maximum] : 0
-				for b in 0 ..< bone_count {
-					dense[b] = f32(max(0, w[b] - threshold))
-				}
-				node_weights[v] = rig_skinning_cleanup_dense(dense, maximum, context.temp_allocator)
-				if len(node_weights[v]) == 0 {
-					empty = true
-					break
-				}
-			}
-			if empty {
+			})
+			if rows.empty {
 				continue
 			}
+			node_weights := rows.node_weights
 			result := make(Rig_Weights, len(character.meshes), allocator)
 			offset = 0
 			valid := true
@@ -485,6 +501,86 @@ rig_heat_skinning_candidates :: proc(character: ^Rig_Character, rig: ^Rig_Genera
 		return nil, "Heat solve found a mesh region without a local bone influence. Check its landmarks."
 	}
 	return results[:], ""
+}
+
+// One node's row of a candidate: the clamped fields, bounded by the trunk
+// and pruned by locality as the candidate asks, past the strongest maximum
+// cut to the next one's level, cleaned up. False for an empty row.
+@(private = "file")
+Heat_Rows :: struct {
+	s:            ^Heat_Shared,
+	field:        [][]f64,
+	locality:     ^Rig_Skinning_Locality,
+	attached:     []bool,
+	maximum:      int,
+	bounded:      bool,
+	prune_first:  bool,
+	empty:        bool,
+	buffer:       []Rig_Influence,
+	node_weights: [][]Rig_Influence,
+	scratch:      []Heat_Row_Scratch,
+}
+
+@(private = "file")
+Heat_Row_Scratch :: struct {
+	w:     []f64,
+	claim: []f32,
+	dense: []f32,
+}
+
+@(private = "file")
+heat_row :: proc(rows: ^Heat_Rows, scratch: ^Heat_Row_Scratch, v: int) -> bool {
+	s := rows.s
+	bones := s.rig.bones
+	bone_count := len(bones)
+	maximum := rows.maximum
+	point := s.points[v]
+	w := scratch.w
+	for b in 0 ..< bone_count {
+		w[b] = rows.field[b] != nil ? rows.field[b][v] : 0
+	}
+	if rows.bounded && rows.attached[v] {
+		rig_trunk_region_constrain(s.trunk, point, s.trunk_nodes[v], scratch.claim)
+		for b in 0 ..< bone_count {
+			w[b] *= f64(scratch.claim[b])
+		}
+	}
+	if rows.prune_first && rows.attached[v] {
+		for b in 0 ..< bone_count {
+			distance := rig_distance(point, rig_closest_on_segment(point, bones[b].position, s.ends[b]))
+			t := rig_clamp((distance / rig_skinning_locality_limit(rows.locality, b, point) - 0.72) / 0.24, 0, 1)
+			w[b] *= f64(1 - t * t * (3 - 2 * t))
+		}
+	}
+	// The (maximum + 1)th largest value: the library sorts the row for it.
+	threshold: f64 = 0
+	if bone_count > maximum {
+		top: [17]f64
+		assert(maximum < len(top))
+		count := 0
+		for x in w {
+			at := count
+			for at > 0 && x > top[at - 1] {
+				at -= 1
+			}
+			if at > maximum {
+				continue
+			}
+			for i := min(count, maximum); i > at; i -= 1 {
+				top[i] = top[i - 1]
+			}
+			top[at] = x
+			count = min(count + 1, maximum + 1)
+		}
+		threshold = top[maximum]
+	}
+	for b in 0 ..< bone_count {
+		scratch.dense[b] = f32(max(0, w[b] - threshold))
+	}
+	out := rows.buffer[v * maximum:(v + 1) * maximum]
+	n := cleanup_dense_into(scratch.dense, maximum, out)
+	rows.node_weights[v] = out[:n]
+	return n > 0
 }
 
 // HeatSkinning's FindSources: the nearest anatomically allowed bones a
@@ -582,8 +678,8 @@ heat_factor :: proc(s: ^Heat_Shared) -> Heat_Factor {
 	}
 	lower_count := 0
 	for v in 0 ..< count {
-		for e in s.edges[s.offsets[v]:s.offsets[v + 1]] {
-			if int(e.node) < v {
+		for node in s.edge_nodes[s.offsets[v]:s.offsets[v + 1]] {
+			if int(node) < v {
 				lower_count += 1
 			}
 		}
@@ -595,9 +691,9 @@ heat_factor :: proc(s: ^Heat_Shared) -> Heat_Factor {
 	for i in 0 ..< count {
 		f.offsets[i] = i32(at)
 		clear(&row)
-		for e in s.edges[s.offsets[i]:s.offsets[i + 1]] {
-			if int(e.node) < i {
-				append(&row, e)
+		for k in s.offsets[i] ..< s.offsets[i + 1] {
+			if int(s.edge_nodes[k]) < i {
+				append(&row, Heat_Edge{s.edge_nodes[k], s.edge_weights[k]})
 			}
 		}
 		slice.stable_sort_by(row[:], proc(a, b: Heat_Edge) -> bool {return a.node < b.node})
@@ -631,69 +727,135 @@ heat_factor :: proc(s: ^Heat_Shared) -> Heat_Factor {
 	return f
 }
 
+// Bones solved together: their vectors interleaved per node, so the
+// matrix and the factor are read once for all of them. Each lane does the
+// arithmetic of its own solve, in the same order.
 @(private = "file")
-heat_factor_apply :: proc(f: ^Heat_Factor, rhs, result: []f64) {
-	n := len(rhs)
-	for i in 0 ..< n {
-		value := rhs[i]
-		for k in f.offsets[i] ..< f.offsets[i + 1] {
-			value -= f.values[k] * result[f.nodes[k]]
-		}
-		result[i] = value / f.diagonal[i]
+HEAT_LANES :: 4
+
+@(private = "file")
+Heat_Lanes :: [HEAT_LANES]f64
+
+// The preconditioner's forward substitution for row i (rows before it done).
+@(private = "file")
+heat_factor_forward :: #force_inline proc(f: ^Heat_Factor, i: int, value: Heat_Lanes, result: []Heat_Lanes) {
+	value := value
+	for k in f.offsets[i] ..< f.offsets[i + 1] {
+		value -= f.values[k] * result[f.nodes[k]]
 	}
-	for i := n - 1; i >= 0; i -= 1 {
+	result[i] = value / f.diagonal[i]
+}
+
+// The backward substitution over all rows.
+@(private = "file")
+heat_factor_backward :: proc(f: ^Heat_Factor, result: []Heat_Lanes) {
+	for i := len(result) - 1; i >= 0; i -= 1 {
 		result[i] /= f.diagonal[i]
+		value := result[i]
 		for k in f.offsets[i] ..< f.offsets[i + 1] {
-			result[f.nodes[k]] -= f.values[k] * result[i]
+			result[f.nodes[k]] -= f.values[k] * value
 		}
 	}
 }
 
-// HeatSkinning.SolveSystem: preconditioned conjugate gradients.
+// HeatSkinning.SolveSystem for up to HEAT_LANES bones: preconditioned
+// conjugate gradients, each lane stopping where its own solve does; into
+// s.solutions and s.residuals.
 @(private = "file")
-heat_solve :: proc(s: ^Heat_Shared, rhs: []f64) -> (x: []f64, residual: f64) {
-	count := len(rhs)
+heat_solve :: proc(s: ^Heat_Shared, bones: []i32) {
+	count := len(s.points)
 	heap := runtime.heap_allocator()
-	x = make([]f64, count, heap)
-	r := slice.clone(rhs, heap)
-	z := make([]f64, count, heap)
-	p := make([]f64, count, heap)
-	ap := make([]f64, count, heap)
-	defer delete(r, heap)
-	defer delete(z, heap)
-	defer delete(p, heap)
-	defer delete(ap, heap)
-	dot :: proc(a, b: []f64) -> f64 {
-		sum: f64 = 0
+	block := make([]Heat_Lanes, count * 6, heap)
+	defer delete(block, heap)
+	x := block[0:count]
+	r := block[count:2 * count]
+	z := block[2 * count:3 * count]
+	p := block[3 * count:4 * count]
+	ap := block[4 * count:5 * count]
+	rhs := block[5 * count:6 * count]
+	for b, l in bones {
+		for v in 0 ..< count {
+			for source in s.sources[v] {
+				if source == b {
+					rhs[v][l] = s.heat[v] / f64(len(s.sources[v]))
+					break
+				}
+			}
+		}
+	}
+	dot :: proc(a, b: []Heat_Lanes) -> Heat_Lanes {
+		sum: Heat_Lanes
 		for i in 0 ..< len(a) {
 			sum += a[i] * b[i]
 		}
 		return sum
 	}
 	norm := dot(rhs, rhs)
-	heat_factor_apply(&s.factor, r, z)
+	copy(r, rhs)
+	for v in 0 ..< count {
+		heat_factor_forward(&s.factor, v, r[v], z)
+	}
+	heat_factor_backward(&s.factor, z)
 	copy(p, z)
 	rz := dot(r, z)
-	for iteration := 0; iteration < 4096 && dot(r, r) > norm * 1e-18; iteration += 1 {
+	rr := dot(r, r)
+	active: [HEAT_LANES]bool
+	for l in 0 ..< len(bones) {
+		active[l] = true
+	}
+	for iteration := 0; ; iteration += 1 {
+		any := false
+		for l in 0 ..< len(bones) {
+			active[l] &&= iteration < 4096 && rr[l] > norm[l] * 1e-18
+			any ||= active[l]
+		}
+		if !any || rig_cancelled() {
+			break
+		}
+		pap: Heat_Lanes
 		for v in 0 ..< count {
 			value := s.diagonal[v] * p[v]
-			for e in s.edges[s.offsets[v]:s.offsets[v + 1]] {
-				value -= e.weight * p[e.node]
+			for k in s.offsets[v] ..< s.offsets[v + 1] {
+				value -= s.edge_weights[k] * p[s.edge_nodes[k]]
 			}
 			ap[v] = value
+			pap += p[v] * value
 		}
-		alpha := rz / dot(p, ap)
+		// A lane that stopped keeps its x and r: its step is zero.
+		alpha: Heat_Lanes
+		for l in 0 ..< HEAT_LANES {
+			if active[l] {
+				alpha[l] = rz[l] / pap[l]
+			}
+		}
+		// The step, the residual's norm and the forward substitution in
+		// one pass over the nodes.
+		rr = {}
 		for v in 0 ..< count {
 			x[v] += alpha * p[v]
 			r[v] -= alpha * ap[v]
+			rr += r[v] * r[v]
+			heat_factor_forward(&s.factor, v, r[v], z)
 		}
-		heat_factor_apply(&s.factor, r, z)
+		heat_factor_backward(&s.factor, z)
 		next := dot(r, z)
-		beta := next / rz
+		beta: Heat_Lanes
+		for l in 0 ..< HEAT_LANES {
+			if active[l] {
+				beta[l] = next[l] / rz[l]
+				rz[l] = next[l]
+			}
+		}
 		for v in 0 ..< count {
 			p[v] = z[v] + beta * p[v]
 		}
-		rz = next
 	}
-	return x, math.sqrt(dot(r, r) / norm)
+	for b, l in bones {
+		values := make([]f64, count, heap)
+		for v in 0 ..< count {
+			values[v] = x[v][l]
+		}
+		s.solutions[b] = values
+		s.residuals[b] = math.sqrt(rr[l] / norm[l])
+	}
 }

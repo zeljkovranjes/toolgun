@@ -1,13 +1,11 @@
 // Shared helpers of the rigger: the library's Geometry, the character's
 // bounds and checks (ImportedCharacter), Anatomy's landmark book-keeping,
-// JointProfile.At, quantiles and the worker pool (RigWork).
+// JointProfile.At and quantiles.
 package domain
 
 import "base:runtime"
 import "core:math"
 import "core:slice"
-import "core:sync"
-import "core:thread"
 
 // Vertex adjacency in one block: the neighbours of v are
 // items[offsets[v]:offsets[v+1]], in the order the library's hash sets keep
@@ -68,73 +66,133 @@ rig_neighbors :: proc(m: Rig_Mesh_Part, weld_tolerance: f32 = 0, allocator := co
 
 rig_neighbors_raw :: proc(vertices: [][3]f32, triangles: []i32, weld_tolerance: f32 = 0, allocator := context.allocator) -> Rig_Adjacency {
 	n := len(vertices)
-	// Directed pairs in the order the library adds them to its sets.
-	pairs := make([dynamic][2]i32, 0, len(triangles) * 2, context.temp_allocator)
-	for i := 0; i + 2 < len(triangles); i += 3 {
-		for j in 0 ..< 3 {
-			a, b := triangles[i + j], triangles[i + (j + 1) % 3]
-			append(&pairs, [2]i32{a, b}, [2]i32{b, a})
+	// Scratch in an arena of its own: callers often want the result in the
+	// temp allocator, and dense meshes make the scratch large.
+	arena: runtime.Arena
+	defer runtime.arena_destroy(&arena)
+	scratch := runtime.arena_allocator(&arena)
+	// The welding grid: vertices sorted by cell (then index), each cell a
+	// range. A vertex welds to the earlier vertices of the 27 cells around
+	// it, in the order the library's per-cell lists hold them.
+	Weld :: struct {
+		vertices:  [][3]f32,
+		tolerance: f32,
+		keys:      [][3]i64,
+		sorted:    []i32,
+		cells:     map[[3]i64][2]i32,
+	}
+	weld: Weld
+	if weld_tolerance > 0 {
+		weld = {vertices = vertices, tolerance = weld_tolerance, keys = make([][3]i64, n, scratch), sorted = make([]i32, n, scratch)}
+		for p, i in vertices {
+			weld.keys[i] = {i64(math.floor(p.x / weld_tolerance)), i64(math.floor(p.y / weld_tolerance)), i64(math.floor(p.z / weld_tolerance))}
+			weld.sorted[i] = i32(i)
+		}
+		context.user_ptr = &weld
+		slice.sort_by(weld.sorted, proc(a, b: i32) -> bool {
+			w := (^Weld)(context.user_ptr)
+			ka, kb := w.keys[a], w.keys[b]
+			if ka.x != kb.x {
+				return ka.x < kb.x
+			}
+			if ka.y != kb.y {
+				return ka.y < kb.y
+			}
+			if ka.z != kb.z {
+				return ka.z < kb.z
+			}
+			return a < b
+		})
+		weld.cells = make(map[[3]i64][2]i32, n / 2 + 16, scratch)
+		for k := 0; k < n; {
+			key := weld.keys[weld.sorted[k]]
+			first := k
+			for k < n && weld.keys[weld.sorted[k]] == key {
+				k += 1
+			}
+			weld.cells[key] = {i32(first), i32(k)}
 		}
 	}
-	if weld_tolerance > 0 {
-		groups := make(map[[3]i64][dynamic]i32, 16, context.temp_allocator)
-		t2 := weld_tolerance * weld_tolerance
+	// Directed pairs in the order the library adds them to its sets:
+	// triangle edges, then welds. Counted first, then bucketed by source.
+	Emit :: proc(data: rawptr, a, b: i32)
+	pairs :: proc(vertices: [][3]f32, triangles: []i32, weld: ^Weld, data: rawptr, emit: Emit) {
+		for i := 0; i + 2 < len(triangles); i += 3 {
+			for j in 0 ..< 3 {
+				a, b := triangles[i + j], triangles[i + (j + 1) % 3]
+				emit(data, a, b)
+				emit(data, b, a)
+			}
+		}
+		if weld.sorted == nil {
+			return
+		}
+		t2 := weld.tolerance * weld.tolerance
 		for p, i in vertices {
-			key := [3]i64{i64(math.floor(p.x / weld_tolerance)), i64(math.floor(p.y / weld_tolerance)), i64(math.floor(p.z / weld_tolerance))}
+			key := weld.keys[i]
 			for x in i64(-1) ..= 1 {
 				for y in i64(-1) ..= 1 {
 					for z in i64(-1) ..= 1 {
-						nearby, ok := groups[key + {x, y, z}]
+						cell, ok := weld.cells[key + {x, y, z}]
 						if !ok {
 							continue
 						}
-						for other in nearby {
+						for other in weld.sorted[cell[0]:cell[1]] {
+							if int(other) >= i {
+								break
+							}
 							if rig_distance_sq(p, vertices[other]) <= t2 {
-								append(&pairs, [2]i32{i32(i), other}, [2]i32{other, i32(i)})
+								emit(data, i32(i), other)
+								emit(data, other, i32(i))
 							}
 						}
 					}
 				}
 			}
-			group, found := &groups[key]
-			if !found {
-				groups[key] = make([dynamic]i32, 0, 2, context.temp_allocator)
-				group = &groups[key]
-			}
-			append(group, i32(i))
 		}
 	}
-	// Bucket by source vertex keeping the order, then drop repeats.
-	counts := make([]i32, n + 1, context.temp_allocator)
-	for p in pairs {
-		counts[p[0] + 1] += 1
+	Fill :: struct {
+		counts: []i32,
+		cursor: []i32,
+		bucket: []i32,
 	}
+	fill := Fill{counts = make([]i32, n + 1, scratch)}
+	pairs(vertices, triangles, &weld, &fill, proc(data: rawptr, a, b: i32) {
+		(^Fill)(data).counts[a + 1] += 1
+	})
+	counts := fill.counts
 	for v in 0 ..< n {
 		counts[v + 1] += counts[v]
 	}
-	bucket := make([]i32, len(pairs), context.temp_allocator)
-	cursor := make([]i32, n, context.temp_allocator)
-	copy(cursor, counts[:n])
-	for p in pairs {
-		bucket[cursor[p[0]]] = p[1]
-		cursor[p[0]] += 1
-	}
+	fill.bucket = make([]i32, counts[n], scratch)
+	fill.cursor = make([]i32, n, scratch)
+	copy(fill.cursor, counts[:n])
+	pairs(vertices, triangles, &weld, &fill, proc(data: rawptr, a, b: i32) {
+		f := (^Fill)(data)
+		f.bucket[f.cursor[a]] = b
+		f.cursor[a] += 1
+	})
+	bucket := fill.bucket
+	// Repeats dropped, first seen kept.
 	offsets := make([]i32, n + 1, allocator)
-	items := make([dynamic]i32, 0, len(pairs) / 2 + n, allocator)
+	kept := 0
 	for v in 0 ..< n {
-		offsets[v] = i32(len(items))
-		start := len(items)
-		outer: for b in bucket[counts[v]:counts[v + 1]] {
-			for existing in items[start:] {
+		start := kept
+		outer: for k in counts[v] ..< counts[v + 1] {
+			b := bucket[k]
+			for existing in bucket[start:kept] {
 				if existing == b {
 					continue outer
 				}
 			}
-			append(&items, b)
+			bucket[kept] = b
+			kept += 1
 		}
+		offsets[v + 1] = i32(kept)
 	}
-	offsets[n] = i32(len(items))
-	return {offsets, items[:]}
+	items := make([]i32, kept, allocator)
+	copy(items, bucket[:kept])
+	return {offsets, items}
 }
 
 // Geometry.Components: a connected-component label per vertex, numbered in
@@ -518,69 +576,6 @@ rig_joint_profile_at :: proc(p: Rig_Joint_Profile, u: f32, allocator := context.
 		out[b] = s + (p.shares[i + 1][b] - s) * t
 	}
 	return out
-}
-
-// RigWork.WorkerCount: the threads the library's passes use for a mesh of
-// this many vertices, the caller's included. The port leaves two cores free
-// instead of using a quarter of them.
-rig_work_workers :: proc(vertex_count: int) -> int {
-	if vertex_count < 8192 {
-		return 1
-	}
-	return clamp(rig_cpu_count - 2, 1, 32)
-}
-
-// The machine's logical processors; the use case sets it once (domain does
-// not ask the OS).
-rig_cpu_count := 4
-
-// Runs work over 0..<count on workers threads in all (the caller's one of
-// them), the extra ones at low priority. work gets the worker's index
-// (0..<workers) so it can keep scratch apart; each item runs once.
-rig_parallel_for :: proc(count, workers: int, data: rawptr, work: proc(data: rawptr, worker, item: int)) {
-	if count <= 0 {
-		return
-	}
-	n := clamp(min(workers, count) - 1, 0, 63)
-	if n == 0 {
-		for i in 0 ..< count {
-			work(data, 0, i)
-		}
-		return
-	}
-	Shared :: struct {
-		next:  int,
-		count: int,
-		data:  rawptr,
-		work:  proc(data: rawptr, worker, item: int),
-	}
-	Start :: struct {
-		shared: ^Shared,
-		worker: int,
-	}
-	run :: proc(s: ^Shared, worker: int) {
-		for {
-			item := sync.atomic_add(&s.next, 1)
-			if item >= s.count {
-				break
-			}
-			s.work(s.data, worker, item)
-		}
-	}
-	shared := Shared{count = count, data = data, work = work}
-	pool: [63]^thread.Thread
-	starts: [63]Start
-	for i in 0 ..< n {
-		starts[i] = {&shared, i + 1}
-		pool[i] = thread.create_and_start_with_poly_data(&starts[i], proc(s: ^Start) {
-			run(s.shared, s.worker)
-		}, priority = .Low)
-	}
-	run(&shared, 0)
-	for t in pool[:n] {
-		thread.join(t)
-		thread.destroy(t)
-	}
 }
 
 // A binary min-heap of (node, key) pairs for the surface distance searches.

@@ -469,8 +469,10 @@ rig_validator_validate_and_repair :: proc(character: ^Rig_Character, rig: ^Rig_G
 			}
 		}
 	}
+	rig_progress_stage(.Validation, len(geometry.poses))
 	report := rig_validator_validate(character, rig, nil, geometry)
 	report.repairs = repairs
+	rig_progress_stage(.Repair)
 	return rig_surface_repair_improve(character, rig, rig_weight_repair_improve(character, rig, report, geometry), geometry)
 }
 
@@ -493,6 +495,10 @@ Measure_Job :: struct {
 // triangles; nil measures them all.
 rig_validator_validate :: proc(character: ^Rig_Character, rig: ^Rig_Generated, faces: [][]Rig_Bind_Triangle = nil, validation: ^Rig_Validation_Geometry = nil) -> (r: Rig_Validation_Report) {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	if rig_cancelled() {
+		add_issue(&r, "cancelled", RIG_CANCELLED, true)
+		return
+	}
 	geometry := validation != nil ? validation : rig_validation_geometry_make(character)
 	height := geometry.height
 	if message := rig_profile_validate(rig.profile); message != "" {
@@ -650,7 +656,8 @@ rig_validator_validate :: proc(character: ^Rig_Character, rig: ^Rig_Generated, f
 	rig_parallel_for(len(specifications), workers, &job, proc(raw: rawptr, worker, item: int) {
 		job := (^Measure_Job)(raw)
 		pose := job.poses[item]
-		if !rig_deformation_is_applicable(pose, job.roles) {
+		defer rig_progress_advance()
+		if !rig_deformation_is_applicable(pose, job.roles) || rig_cancelled() {
 			return
 		}
 		arena: runtime.Arena
@@ -664,6 +671,10 @@ rig_validator_validate :: proc(character: ^Rig_Character, rig: ^Rig_Generated, f
 		result.role = pose.role
 		job.tests[item] = result
 	})
+	if rig_cancelled() {
+		add_issue(&r, "cancelled", RIG_CANCELLED, true)
+		return
+	}
 	for pose, i in specifications {
 		test, ok := tests[i].?
 		if !ok {

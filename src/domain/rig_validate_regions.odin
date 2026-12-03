@@ -16,6 +16,9 @@ import "core:strings"
 // TorsoWeightRepair.Improve: keep the lumbar correction only when every
 // stress pose stays as safe as before.
 rig_torso_weight_repair_improve :: proc(character: ^Rig_Character, rig: ^Rig_Generated, initial: Rig_Validation_Report) -> Rig_Validation_Report {
+	if rig_cancelled() {
+		return initial
+	}
 	roles := rig_roles(rig)
 	expected := rig_expected_poses(rig_deformation_poses(), roles)
 	if !rig_weight_repair_has_complete_evidence(initial, expected) {
@@ -219,6 +222,9 @@ trunk_apply :: proc(character: ^Rig_Character, rig: ^Rig_Generated, region: ^Rig
 // the trunk toward normal-aware heat with the attachments cut back, at full,
 // half and no strength, and keep the first that validates no worse.
 rig_trunk_skinning_improve :: proc(character: ^Rig_Character, rig: ^Rig_Generated, initial_in: Rig_Validation_Report) -> Rig_Validation_Report {
+	if rig_cancelled() {
+		return initial_in
+	}
 	initial := initial_in
 	roles := rig_roles(rig)
 	expected := rig_expected_poses(rig_deformation_poses(), roles)
@@ -443,6 +449,9 @@ neck_section :: proc(character: ^Rig_Character, origin: [3]f32, height: f32) -> 
 // the head, across a transition; repair the result and keep it when it
 // validates (or fails only probes the rig fails too).
 rig_head_weight_repair_improve :: proc(character: ^Rig_Character, rig: ^Rig_Generated) -> ^Rig_Generated {
+	if rig_cancelled() {
+		return rig
+	}
 	if !rig_report_passed(rig.report) {
 		return rig
 	}
@@ -724,6 +733,9 @@ Rig_Heat_Source :: proc(data: rawptr) -> (weights: Rig_Weights, ok: bool)
 // FingerWeightRepair.Improve: hands whose finger curls still fold get the
 // visibility-constrained heat candidate blended in, kept on measured gain.
 rig_finger_weight_repair_improve :: proc(character: ^Rig_Character, rig: ^Rig_Generated, initial: Rig_Validation_Report, heat: Rig_Heat_Source, heat_data: rawptr) -> Rig_Validation_Report {
+	if rig_cancelled() {
+		return initial
+	}
 	if rig.anatomy == nil {
 		return initial
 	}
