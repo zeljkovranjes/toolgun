@@ -86,11 +86,13 @@ internal static class Speedup
 				Install( "inventory", () => Inventory.Install( assembly ) );
 				Install( "exists", () => Exists.InstallEngine( assembly ) );
 				Install( "mounts", () => Mounts.InstallEngine( assembly ) );
+				Install( "probes", () => Probes.InstallEngine( assembly ) );
 				break;
 			case "Sandbox.Tools":
 				Install( "timing", () => Timing.InstallTools( assembly ) );
 				Install( "trim", () => Trim.Install( assembly ) );
 				Mounts.Watch( assembly );
+				Install( "probes", () => Probes.InstallTools( assembly ) );
 				break;
 		}
 	}
