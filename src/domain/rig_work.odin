@@ -112,8 +112,13 @@ work_helper_loop :: proc() {
 		work_run(job, worker)
 		rig_progress_active = nil
 		// What the items left in this thread's temp allocator dies with
-		// the loop, as it did with the loop's own threads.
+		// the loop, as it did with the loop's own threads; a block grown
+		// past the default size goes too, or every helper would keep the
+		// largest one it ever needed.
 		free_all(context.temp_allocator)
+		if runtime.global_default_temp_allocator_data.arena.total_capacity > uint(2 * runtime.DEFAULT_TEMP_ALLOCATOR_BACKING_SIZE) {
+			runtime.default_temp_allocator_destroy(&runtime.global_default_temp_allocator_data)
+		}
 		sync.wait_group_done(&job.done)
 	}
 }

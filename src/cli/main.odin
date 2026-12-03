@@ -200,6 +200,7 @@ main :: proc() {
 	if virtual.arena_init_growing(&arena) == nil {
 		context.allocator = virtual.arena_allocator(&arena)
 	}
+	adapters.memory_return_freed()
 	os.exit(run(adapters.os_services(), os.args[1:]))
 }
 

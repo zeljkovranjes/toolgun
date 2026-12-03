@@ -682,7 +682,10 @@ Rig_Skinning_Cache :: struct {
 	merged:         Rig_Mesh_Part,
 	volume:         ^Rig_Volume_Evidence,
 	volume_ok:      bool,
-	fields:         [2]^Rig_Graph_Field,
+	// The last solve's field, for the seeding mode in field_regions: the
+	// candidates solve both modes in turn, so one is kept, not both.
+	field:          ^Rig_Graph_Field,
+	field_regions:  bool,
 	trunk:          ^Rig_Trunk_Region,
 	trunk_vertices: []bool,
 	locality:       Rig_Skinning_Locality,
@@ -691,16 +694,45 @@ Rig_Skinning_Cache :: struct {
 }
 
 // The geometry of one envelope solve (GraphField): edges with lengths and
-// conductances, each bone's straight and geodesic distance per vertex.
+// conductances, each bone's geodesic distance per vertex. The straight
+// distances it starts from are measured again where needed, not kept; only
+// those of vertices no geodesic reaches are (usually none).
 Rig_Graph_Field :: struct {
 	adjacency:    Rig_Adjacency,
 	lengths:      []f32,
 	conductances: []f32,
 	denominators: []f32,
-	// Per bone (bone-major), nil for bones that do not deform.
-	distances:    [][]f32,
 	nearest:      []f32,
+	// Per bone (bone-major), nil for bones that do not deform.
 	geodesic:     [][]f32,
+	// Vertices without a finite geodesic, ascending, and their straight
+	// distances (bone_count per vertex).
+	unreached:    []i32,
+	unreached_distances: []f32,
+}
+
+@(private = "file")
+graph_field_free :: proc(f: ^Rig_Graph_Field) {
+	context.allocator = runtime.heap_allocator()
+	delete(f.lengths)
+	delete(f.conductances)
+	delete(f.denominators)
+	delete(f.nearest)
+	for g in f.geodesic {
+		delete(g)
+	}
+	delete(f.geodesic)
+	delete(f.unreached)
+	delete(f.unreached_distances)
+	free(f)
+}
+
+// Frees the field the cache keeps (the rest is on the cache's allocator).
+rig_skinning_cache_release :: proc(cache: ^Rig_Skinning_Cache) {
+	if cache.field != nil {
+		graph_field_free(cache.field)
+		cache.field = nil
+	}
 }
 
 rig_skinning_cache_make :: proc(character: ^Rig_Character, allocator := context.allocator) -> ^Rig_Skinning_Cache {
@@ -772,7 +804,6 @@ Solve_Shared :: struct {
 	volume:           ^Rig_Volume_Evidence,
 	height:           f32,
 	pelvis:           [3]f32,
-	facing:           [][]f32,
 	regions:          []i32,
 	region_count:     int,
 	components:       []i32,
@@ -800,6 +831,9 @@ Worker_Scratch :: struct {
 	row:      []f32,
 	claim:    []f32,
 	fade:     []f32,
+	// One bone's straight distances and facing factors (trace_bone).
+	distance: []f32,
+	facing:   []f32,
 }
 
 @(private = "file")
@@ -846,14 +880,19 @@ solve_surface :: proc(cache: ^Rig_Skinning_Cache, rig: ^Rig_Generated, height: f
 			deforming += 1
 		}
 	}
-	field := cache.fields[use_region_seeds ? 1 : 0]
-	if field == nil {
+	field := cache.field
+	if field == nil || cache.field_regions != use_region_seeds {
+		if field != nil {
+			graph_field_free(field)
+			cache.field = nil
+		}
 		rig_progress_stage(.Skinning, deforming)
 		field = build_graph_field(&s, cache, height, use_region_seeds, workers)
+		cache.field = field
+		cache.field_regions = use_region_seeds
 		if rig_cancelled() {
 			return nil, RIG_CANCELLED
 		}
-		cache.fields[use_region_seeds ? 1 : 0] = field
 	}
 	s.field = field
 	// Seeds per vertex, normalized across bones, written bone-major.
@@ -883,11 +922,15 @@ solve_surface :: proc(cache: ^Rig_Skinning_Cache, rig: ^Rig_Generated, height: f
 					break
 				}
 			}
+			unreached := -1
+			if !reached {
+				unreached, _ = slice.binary_search(s.field.unreached, i32(v))
+			}
 			for b in 0 ..< len(bones) {
 				if !bones[b].deform {
 					continue
 				}
-				distance := reached ? s.field.geodesic[b][v] : s.field.distances[b][v]
+				distance := reached ? s.field.geodesic[b][v] : s.field.unreached_distances[unreached * len(bones) + b]
 				if s.use_locality && reached {
 					distance = 0.5 * distance + 0.5 * rig_distance(p, rig_closest_on_segment(p, bones[b].position, s.ends[b]))
 				}
@@ -978,7 +1021,8 @@ solve_surface :: proc(cache: ^Rig_Skinning_Cache, rig: ^Rig_Generated, height: f
 // Edges, distances and geodesics of the merged surface for one seeding mode.
 @(private = "file")
 build_graph_field :: proc(s: ^Solve_Shared, cache: ^Rig_Skinning_Cache, height: f32, use_region_seeds: bool, workers: int) -> ^Rig_Graph_Field {
-	context.allocator = cache.allocator
+	// The field is freed when the next solve needs the other mode.
+	context.allocator = runtime.heap_allocator()
 	mesh := s.mesh
 	count := len(mesh.vertices)
 	bones := s.rig.bones
@@ -1013,57 +1057,33 @@ build_graph_field :: proc(s: ^Solve_Shared, cache: ^Rig_Skinning_Cache, height: 
 	}
 	s.digits = rig_skin_regions_detached_digits(mesh, f.adjacency, s.rig.anatomy, context.temp_allocator)
 	s.normals = rig_skinning_normals(mesh.vertices, mesh.triangles, context.temp_allocator)
-	f.distances = make([][]f32, len(bones))
 	f.geodesic = make([][]f32, len(bones))
-	s.facing = make([][]f32, len(bones), context.temp_allocator)
 	for b in 0 ..< len(bones) {
 		if bones[b].deform {
-			f.distances[b] = make([]f32, count)
 			f.geodesic[b] = make([]f32, count)
-			s.facing[b] = make([]f32, count, context.temp_allocator)
 		}
+	}
+	for &w in s.worker_scratch {
+		w.distance = make([]f32, count, context.temp_allocator)
+		w.facing = make([]f32, count, context.temp_allocator)
 	}
 	f.nearest = make([]f32, count)
 	CHUNK :: 1024
 	rig_parallel_for((count + CHUNK - 1) / CHUNK, workers, s, proc(data: rawptr, worker, item: int) {
 		s := (^Solve_Shared)(data)
-		bones := s.rig.bones
-		f := s.field
 		if rig_cancelled() {
 			return
 		}
 		first, last := item * CHUNK, min((item + 1) * CHUNK, len(s.mesh.vertices))
 		for v in first ..< last {
-			p := s.mesh.vertices[v]
 			nearest := math.INF_F32
-			for b in 0 ..< len(bones) {
-				if !bones[b].deform {
-					continue
+			for b in 0 ..< len(s.rig.bones) {
+				if s.rig.bones[b].deform {
+					distance, _ := straight_distance(s, v, b)
+					nearest = min(nearest, distance)
 				}
-				role := s.owners[b]
-				distance := math.INF_F32
-				anchor := rig_closest_on_segment(p, bones[b].position, s.ends[b])
-				left_side := strings.has_suffix(role, ".L")
-				right_side := strings.has_suffix(role, ".R")
-				if rig_skin_regions_allows(s.digits[v], role) && !(left_side && p.x < s.pelvis.x - s.height * 0.025) && !(right_side && p.x > s.pelvis.x + s.height * 0.025) {
-					distance = rig_distance(p, anchor)
-				}
-				if rig_finite_f(distance) && s.volume.interior_cells > 0 {
-					distance += 6 * rig_volume_exterior_length(s.volume, anchor, p)
-				}
-				facing: f32 = 1
-				if rig_finite_f(distance) && distance > s.height * 1e-5 && s.normals[v] != {} {
-					alignment := rig_dot(s.normals[v], (p - anchor) / distance)
-					if rig_finite_f(alignment) {
-						facing = 1 / max(0.05, (1 + alignment) * 0.5)
-						distance *= facing
-					}
-				}
-				s.facing[b][v] = facing
-				f.distances[b][v] = distance
-				nearest = min(nearest, distance)
 			}
-			f.nearest[v] = nearest
+			s.field.nearest[v] = nearest
 		}
 	})
 	rig_parallel_for(len(bones), workers, s, proc(data: rawptr, worker, b: int) {
@@ -1105,7 +1125,63 @@ build_graph_field :: proc(s: ^Solve_Shared, cache: ^Rig_Skinning_Cache, height: 
 			})
 		}
 	}
+	if rig_cancelled() {
+		return f
+	}
+	unreached := make([dynamic]i32, context.temp_allocator)
+	for v in 0 ..< count {
+		reached := false
+		for g in f.geodesic {
+			if g != nil && rig_finite_f(g[v]) {
+				reached = true
+				break
+			}
+		}
+		if !reached {
+			append(&unreached, i32(v))
+		}
+	}
+	if len(unreached) > 0 {
+		f.unreached = slice.clone(unreached[:])
+		f.unreached_distances = make([]f32, len(unreached) * len(bones))
+		for v, i in unreached {
+			for b in 0 ..< len(bones) {
+				if bones[b].deform {
+					f.unreached_distances[i * len(bones) + b], _ = straight_distance(s, int(v), b)
+				}
+			}
+		}
+	}
 	return f
+}
+
+// A bone's straight distance to a vertex, kept off digits and the far side
+// it may not reach, lengthened outside the body and on surface facing away
+// from the bone; facing is the factor applied.
+@(private = "file")
+straight_distance :: proc(s: ^Solve_Shared, v, b: int) -> (distance, facing: f32) {
+	p := s.mesh.vertices[v]
+	bone := s.rig.bones[b]
+	role := s.owners[b]
+	distance = math.INF_F32
+	anchor := rig_closest_on_segment(p, bone.position, s.ends[b])
+	left_side := strings.has_suffix(role, ".L")
+	right_side := strings.has_suffix(role, ".R")
+	if rig_skin_regions_allows(s.digits[v], role) && !(left_side && p.x < s.pelvis.x - s.height * 0.025) && !(right_side && p.x > s.pelvis.x + s.height * 0.025) {
+		distance = rig_distance(p, anchor)
+	}
+	if rig_finite_f(distance) && s.volume.interior_cells > 0 {
+		distance += 6 * rig_volume_exterior_length(s.volume, anchor, p)
+	}
+	facing = 1
+	if rig_finite_f(distance) && distance > s.height * 1e-5 && s.normals[v] != {} {
+		alignment := rig_dot(s.normals[v], (p - anchor) / distance)
+		if rig_finite_f(alignment) {
+			facing = 1 / max(0.05, (1 + alignment) * 0.5)
+			distance *= facing
+		}
+	}
+	return
 }
 
 // Skinning's TraceBone: geodesic distance from the bone's seeds over the
@@ -1124,7 +1200,12 @@ trace_bone :: proc(s: ^Solve_Shared, scratch: ^Worker_Scratch, b: int) {
 	stretch :: #force_inline proc(p, start, segment: [3]f32, segment_length: f32) -> int {
 		return segment_length <= 0 ? 0 : clamp(int(rig_dot(p - start, segment) / segment_length * STRETCHES), 0, STRETCHES - 1)
 	}
-	distances := f.distances[b]
+	// This bone's straight distances and facing, measured again here.
+	distances := scratch.distance
+	facing := scratch.facing
+	for v in 0 ..< count {
+		distances[v], facing[v] = straight_distance(s, v, b)
+	}
 	surface_distance := make([]f32, s.component_count * STRETCHES, context.temp_allocator)
 	slice.fill(surface_distance, math.INF_F32)
 	own: []f32
@@ -1154,7 +1235,6 @@ trace_bone :: proc(s: ^Solve_Shared, scratch: ^Worker_Scratch, b: int) {
 			rig_heap_push(heap, i32(v), values[v])
 		}
 	}
-	facing := s.facing[b]
 	for heap.count > 0 {
 		v, distance := rig_heap_pop(heap)
 		if distance > values[v] {

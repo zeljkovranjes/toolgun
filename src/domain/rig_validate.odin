@@ -461,7 +461,10 @@ rig_validator_validate_and_repair :: proc(character: ^Rig_Character, rig: ^Rig_G
 	repairs := 0
 	maximum := rig.profile.maximum_influences
 	for part in rig.weights {
-		for &row in part {
+		for &row, v in part {
+			if v & 4095 == 0 && rig_cancelled() {
+				break
+			}
 			cleaned := rig_skinning_cleanup(row, len(rig.bones), maximum)
 			if !slices_equal(cleaned, row) {
 				row = cleaned

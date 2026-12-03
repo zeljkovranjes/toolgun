@@ -15,3 +15,7 @@ gpus :: proc() -> []string {
 	}
 	return list[:]
 }
+
+// Lets freed large blocks go back to the system: the allocators elsewhere
+// already do.
+memory_return_freed :: proc() {}

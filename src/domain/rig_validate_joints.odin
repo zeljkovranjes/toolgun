@@ -565,6 +565,9 @@ rig_joint_weight_repair_improve :: proc(character: ^Rig_Character, rig_in: ^Rig_
 				for mesh, part in p.character.meshes {
 					out[part] = make([][]Rig_Influence, len(mesh.vertices), allocator)
 					for v in 0 ..< len(mesh.vertices) {
+						if v & 4095 == 0 && rig_cancelled() {
+							return out
+						}
 						out[part][v] = joint_blend(p.rig.weights[part][v], p.rig.profile.maximum_influences, len(p.rig.bones), p.moving, p.parent, p.totals[part][v], p.axial[part][v] / (2 * width * p.radius), blend, allocator)
 					}
 				}
@@ -580,6 +583,9 @@ rig_joint_weight_repair_improve :: proc(character: ^Rig_Character, rig_in: ^Rig_
 					}
 				}
 				for blend in blends {
+					if rig_cancelled() {
+						break widths
+					}
 					arena: runtime.Arena
 					trial_allocator := runtime.arena_allocator(&arena)
 					candidate := Rig_Generated {
@@ -601,20 +607,49 @@ rig_joint_weight_repair_improve :: proc(character: ^Rig_Character, rig_in: ^Rig_
 				}
 			}
 			// A broad correction can expose a local seam: clean up and repair
-			// before judging it.
+			// before judging it. The best three are repaired at once, each on
+			// a scratch heap; the first of them (in order) that is better is
+			// kept, as if they had been tried in turn.
 			slice.stable_sort_by(trials[:], trial_less)
-			for t in trials[:min(3, len(trials))] {
-				candidate := new(Rig_Generated)
-				candidate^ = {profile = rig.profile, bones = rig.bones, anatomy = rig.anatomy, weights = materialize(&params, t.width, t.blend, context.allocator)}
-				report := rig_validator_validate_and_repair(character, candidate, geometry)
-				if !rig_skeleton_solver_better_skinning(report, rig.report, expected) {
+			Repair_Run :: struct {
+				scratch: Rig_Scratch,
+				rig:     Rig_Generated,
+				report:  Rig_Validation_Report,
+			}
+			Repair_Runs :: struct {
+				character: ^Rig_Character,
+				geometry:  ^Rig_Validation_Geometry,
+				params:    ^Params,
+				trials:    []Joint_Trial,
+				runs:      []Repair_Run,
+			}
+			if rig_cancelled() {
+				return rig
+			}
+			picked := trials[:min(3, len(trials))]
+			repairs := Repair_Runs{character, geometry, &params, picked, make([]Repair_Run, len(picked), context.temp_allocator)}
+			rig_concurrently(len(picked), &repairs, proc(data: rawptr, i: int) {
+				r := (^Repair_Runs)(data)
+				run := &r.runs[i]
+				context.allocator = rig_scratch_open(&run.scratch)
+				t := r.trials[i]
+				p := r.params
+				run.rig = {profile = p.rig.profile, bones = p.rig.bones, anatomy = p.rig.anatomy, weights = materialize(p, t.width, t.blend, context.allocator)}
+				run.report = rig_validator_validate_and_repair(r.character, &run.rig, r.geometry)
+			})
+			for &run in repairs.runs {
+				if !rig_skeleton_solver_better_skinning(run.report, rig.report, expected) {
 					continue
 				}
-				report.repairs += rig.report.repairs
-				report.repair_passes += rig.report.repair_passes + 1
-				candidate.report = report
+				candidate := new(Rig_Generated)
+				candidate^ = {profile = rig.profile, bones = rig.bones, anatomy = rig.anatomy, weights = rig_weights_clone(run.rig.weights), report = rig_report_clone(run.report)}
+				candidate.report.repairs += rig.report.repairs
+				candidate.report.repair_passes += rig.report.repair_passes + 1
 				rig = candidate
 				break
+			}
+			for &run in repairs.runs {
+				rig_scratch_close(&run.scratch)
 			}
 		}
 		after := 0

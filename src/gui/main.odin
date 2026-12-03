@@ -39,6 +39,7 @@ main :: proc() {
 		os.exit(1)
 	}
 
+	adapters.memory_return_freed()
 	app_start(adapters.os_services())
 	shot_start()
 

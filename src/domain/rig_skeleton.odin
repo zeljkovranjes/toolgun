@@ -4,6 +4,7 @@
 // and ownership (RigGeometry, ReferenceFitting.Owner).
 package domain
 
+import "base:runtime"
 import "core:math"
 import "core:slice"
 import "core:strings"
@@ -628,13 +629,15 @@ Heat_Candidates :: struct {
 	solved:     bool,
 	candidates: []Rig_Weights,
 	error:      string,
+	// Where the candidates live: the fit's scratch heap.
+	allocator:  runtime.Allocator,
 }
 
 @(private = "file")
 heat_candidates :: proc(h: ^Heat_Candidates) -> ([]Rig_Weights, string) {
 	if !h.solved {
 		h.solved = true
-		h.candidates, h.error = rig_heat_skinning_candidates(h.character, h.rig, false, h.trunk)
+		h.candidates, h.error = rig_heat_skinning_candidates(h.character, h.rig, false, h.trunk, allocator = h.allocator)
 	}
 	return h.candidates, h.error
 }
@@ -654,12 +657,18 @@ fit_geometry :: proc(character: ^Rig_Character, anatomy: ^Rig_Anatomy, profile: 
 	if rig, error = rig_skeleton_solver_create(anatomy, profile); error != "" {
 		return
 	}
-	skinning := rig_skinning_cache_make(character)
+	// The envelope fields and heat candidates are only needed until the
+	// skinning is chosen.
+	fit_scratch: Rig_Scratch
+	scratch := rig_scratch_open(&fit_scratch)
+	skinning := rig_skinning_cache_make(character, scratch)
 	validation := rig_validation_geometry_make(character)
 	if rig.weights, error = rig_skinning_solve(character, rig, skinning); error != "" {
+		rig_skinning_cache_release(skinning)
+		rig_scratch_close(&fit_scratch)
 		return
 	}
-	heat := Heat_Candidates{character = character, rig = rig}
+	heat := Heat_Candidates{character = character, rig = rig, allocator = scratch}
 	rig.report = rig_validator_validate_and_repair(character, rig, validation)
 	heat.trunk = skinning.trunk
 	rig.report = rig_finger_weight_repair_improve(character, rig, rig.report, heat_first, &heat)
@@ -668,6 +677,8 @@ fit_geometry :: proc(character: ^Rig_Character, anatomy: ^Rig_Anatomy, profile: 
 	if raw_data(rig.weights) != raw_data(repaired) {
 		rig.report = rig_finger_weight_repair_improve(character, rig, rig.report, heat_first, &heat)
 	}
+	rig_skinning_cache_release(skinning)
+	rig_scratch_close(&fit_scratch)
 	source := rig_report_passed(rig.report) || failed == nil ? rig : failed
 	refined := rig_joint_weight_repair_improve(character, source, validation)
 	return rig_report_passed(refined.report) ? refined : rig, ""
@@ -690,6 +701,7 @@ try_skinning_candidates :: proc(character: ^Rig_Character, rig: ^Rig_Generated, 
 		}
 	}
 	best_weights := rig.weights
+	best_cloned := false
 	best_report := rig.report
 	initially_passed := rig_report_passed(best_report)
 	expected := expected_poses(rig)
@@ -711,57 +723,128 @@ try_skinning_candidates :: proc(character: ^Rig_Character, rig: ^Rig_Generated, 
 	if !initially_passed {
 		append(&steps, Step{kind = .Heat})
 	}
-	try_one :: proc(character: ^Rig_Character, rig: ^Rig_Generated, weights: Rig_Weights, validation: ^Rig_Validation_Geometry, expected: []string, best_weights: ^Rig_Weights, best_report: ^Rig_Validation_Report, failed: ^^Rig_Generated, failure_score: ^f64) -> (stop: bool) {
-		rig.weights = weights
-		candidate := rig_validator_validate_and_repair(character, rig, validation)
-		if !rig_report_passed(candidate) && rig_weight_repair_has_complete_evidence(candidate, expected) {
-			score: f64 = 0
-			for t in candidate.stress_tests {
-				score += f64(max(0, t.maximum_stretch / 4 - 1) + max(0, 1 - t.minimum_area_ratio / 0.025))
-			}
-			if score < failure_score^ {
-				failure_score^ = score
-				f := new(Rig_Generated)
-				f^ = {profile = rig.profile, bones = slice.clone(rig.bones), weights = rig.weights, report = candidate}
-				if rig.anatomy != nil {
-					f.anatomy = rig_anatomy_copy(rig.anatomy)
-				}
-				failed^ = f
-			}
-		}
-		if !rig_skeleton_solver_better_skinning(candidate, best_report^, expected) {
-			return false
-		}
-		candidate.repair_passes += 1
-		best_weights^ = rig.weights
-		best_report^ = candidate
-		for t in candidate.stress_tests {
-			if t.reversed_triangles != 0 {
-				return false
-			}
-		}
-		return true
+	// The candidates are validated and repaired up to three at once, each
+	// on a scratch heap, then judged in the library's order: the outcome is
+	// that of trying them in turn, and what stops the library stops here
+	// (the rest of that wave is dropped).
+	TRIALS_AT_ONCE :: 3
+	Trial :: struct {
+		scratch: Rig_Scratch,
+		rig:     Rig_Generated,
+		report:  Rig_Validation_Report,
+		// Not a trial: the heat step's error, added to the best report at
+		// this point of the order.
+		error:   string,
 	}
-	run: for step in steps {
-		switch step.kind {
-		case .Heat:
-			candidates, error := heat_candidates(heat)
-			if error != "" {
-				append(&best_report.issues, Rig_Validation_Issue{code = "skinning-candidate", message = error})
-			}
-			for weights in candidates {
-				if try_one(character, rig, copy_weights(weights), validation, expected, &best_weights, &best_report, &failed, &failure_score) {
-					break run
-				}
-			}
-		case .Envelope:
-			weights, error := rig_skinning_solve(character, rig, skinning, step.locality, step.regions)
-			if error != "" {
+	Wave :: struct {
+		character:  ^Rig_Character,
+		validation: ^Rig_Validation_Geometry,
+		trials:     [dynamic]Trial,
+	}
+	wave := Wave{character, validation, make([dynamic]Trial, 0, TRIALS_AT_ONCE + 1, context.temp_allocator)}
+	next_step := 0
+	heat_list: []Rig_Weights
+	next_heat := 0
+	add_trial :: proc(trials: ^[dynamic]Trial, rig: ^Rig_Generated) -> ^Trial {
+		append(trials, Trial{rig = rig^})
+		t := &trials[len(trials) - 1]
+		rig_scratch_open(&t.scratch)
+		return t
+	}
+	run: for {
+		clear(&wave.trials)
+		trial_count := 0
+		for trial_count < TRIALS_AT_ONCE {
+			if next_heat < len(heat_list) {
+				t := add_trial(&wave.trials, rig)
+				t.rig.weights = copy_weights(heat_list[next_heat], rig_scratch_allocator(&t.scratch))
+				next_heat += 1
+				trial_count += 1
 				continue
 			}
-			if try_one(character, rig, weights, validation, expected, &best_weights, &best_report, &failed, &failure_score) {
-				break run
+			if next_step == len(steps) {
+				break
 			}
+			step := steps[next_step]
+			next_step += 1
+			switch step.kind {
+			case .Heat:
+				candidates, error := heat_candidates(heat)
+				if error != "" {
+					append(&wave.trials, Trial{error = error})
+				}
+				heat_list = candidates
+				next_heat = 0
+			case .Envelope:
+				t := add_trial(&wave.trials, rig)
+				error: string
+				t.rig.weights, error = rig_skinning_solve(character, rig, skinning, step.locality, step.regions, rig_scratch_allocator(&t.scratch))
+				if error != "" {
+					rig_scratch_close(&t.scratch)
+					pop(&wave.trials)
+					continue
+				}
+				trial_count += 1
+			}
+		}
+		if len(wave.trials) == 0 {
+			break
+		}
+		rig_concurrently(len(wave.trials), &wave, proc(data: rawptr, i: int) {
+			w := (^Wave)(data)
+			t := &w.trials[i]
+			if t.error == "" {
+				context.allocator = rig_scratch_allocator(&t.scratch)
+				t.report = rig_validator_validate_and_repair(w.character, &t.rig, w.validation)
+			}
+		})
+		stop := false
+		for &t in wave.trials {
+			if stop {
+				break
+			}
+			if t.error != "" {
+				append(&best_report.issues, Rig_Validation_Issue{code = "skinning-candidate", message = strings.clone(t.error)})
+				continue
+			}
+			candidate := t.report
+			if !rig_report_passed(candidate) && rig_weight_repair_has_complete_evidence(candidate, expected) {
+				score: f64 = 0
+				for s in candidate.stress_tests {
+					score += f64(max(0, s.maximum_stretch / 4 - 1) + max(0, 1 - s.minimum_area_ratio / 0.025))
+				}
+				if score < failure_score {
+					failure_score = score
+					f := new(Rig_Generated)
+					f^ = {profile = rig.profile, bones = slice.clone(rig.bones), weights = rig_weights_clone(t.rig.weights), report = rig_report_clone(candidate)}
+					if rig.anatomy != nil {
+						f.anatomy = rig_anatomy_copy(rig.anatomy)
+					}
+					failed = f
+				}
+			}
+			if !rig_skeleton_solver_better_skinning(candidate, best_report, expected) {
+				continue
+			}
+			if best_cloned {
+				rig_weights_free(best_weights)
+			}
+			best_weights = rig_weights_clone(t.rig.weights)
+			best_cloned = true
+			best_report = rig_report_clone(candidate)
+			best_report.repair_passes += 1
+			stop = true
+			for s in candidate.stress_tests {
+				if s.reversed_triangles != 0 {
+					stop = false
+				}
+			}
+		}
+		for &t in wave.trials {
+			rig_scratch_close(&t.scratch)
+		}
+		if stop {
+			break run
 		}
 	}
 	rig.weights = best_weights
