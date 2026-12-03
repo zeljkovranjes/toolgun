@@ -34,6 +34,7 @@ os_services :: proc() -> usecases.Services {
 		processes = {executables = running_executables, start = start_process, exec = exec_process, run = run_process, environment = program_environment},
 		system = {read = read_system},
 		http = {get_all = http_get_all},
+		inference = {load_hand_model = load_hand_model, release_hand_model = release_hand_model},
 	}
 }
 

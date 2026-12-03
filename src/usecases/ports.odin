@@ -96,6 +96,14 @@ Http :: struct {
 	get_all: proc(urls: []string, allocator: runtime.Allocator) -> []Http_Response,
 }
 
+// The optional hand model (MediaPipe on ONNX Runtime). load downloads its
+// pinned files into folder on first use, checks their SHA-256 and opens the
+// model; error says why there is none.
+Inference :: struct {
+	load_hand_model:    proc(folder: string) -> (model: domain.Hand_Landmark_Model, error: string),
+	release_hand_model: proc(model: domain.Hand_Landmark_Model),
+}
+
 // The ports every use case takes.
 Services :: struct {
 	files:     File_System,
@@ -103,4 +111,5 @@ Services :: struct {
 	processes: Processes,
 	system:    System_Probe,
 	http:      Http,
+	inference: Inference,
 }
