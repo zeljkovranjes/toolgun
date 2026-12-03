@@ -39,6 +39,7 @@ App :: struct {
 	new:        New_Project_State,
 	update:     Update_Modal,
 	retarget:   Retarget_State,
+	rigger:     Rigger_State,
 	setup:      Setup_Modal,
 	hook:       Hook_State,
 	// The window's own settings, apart from the CLI's (rule CL6).
@@ -73,7 +74,7 @@ app_busy :: proc() -> bool {
 		app.hook.job,
 		app.setup.plan_job,
 		app.setup.running,
-	) || retarget_busy()
+	) || retarget_busy() || rigger_busy()
 }
 
 app_frame :: proc() {
@@ -278,6 +279,9 @@ Dialog :: enum {
 	// written from them.
 	Retarget_Toyxyz_Import,
 	Retarget_Toyxyz_Export,
+	// The rigger's character file, and the folder it saves to.
+	Rigger_File,
+	Rigger_Folder,
 }
 
 @(private = "file")
@@ -301,6 +305,10 @@ dialog_open_file :: proc(purpose: Dialog) {
 		{name = "All files", pattern = "*"},
 	}
 	@(static) model := [1]sdl.DialogFileFilter{{name = "s&box model", pattern = "vmdl"}}
+	@(static) character := [2]sdl.DialogFileFilter {
+		{name = "Characters (FBX, OBJ, glTF, GLB)", pattern = "fbx;obj;gltf;glb"},
+		{name = "All files", pattern = "*"},
+	}
 	filters: []sdl.DialogFileFilter
 	#partial switch purpose {
 	case .Retarget_Source, .Retarget_Target, .Retarget_Batch:
@@ -309,6 +317,8 @@ dialog_open_file :: proc(purpose: Dialog) {
 		filters = model[:]
 	case .Retarget_Toyxyz_Import:
 		filters = toyxyz_mapping_filter[:]
+	case .Rigger_File:
+		filters = character[:]
 	case:
 		filters = project[:]
 	}
@@ -370,6 +380,8 @@ dialog_collect :: proc() {
 		retarget_dialog_answer(answer.purpose, path)
 	case .Retarget_Toyxyz_Import, .Retarget_Toyxyz_Export:
 		toyxyz_dialog_answer(answer.purpose, path)
+	case .Rigger_File, .Rigger_Folder:
+		rigger_dialog_answer(answer.purpose, path)
 	}
 	// The answer may be for another window than the one drawing this frame.
 	for &w in windows {

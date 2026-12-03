@@ -54,6 +54,14 @@ Job_Kind :: enum {
 	// The setup plan for the options given; carrying one out.
 	Setup_Plan,
 	Setup,
+	// The rigger: reads a file and detects its body points; runs the session
+	// a step on (or detects again); reads a profile from the install; checks
+	// where a save would write; saves.
+	Rig_Load,
+	Rig_Continue,
+	Rig_Profile,
+	Rig_Check,
+	Rig_Save,
 }
 
 Job :: struct {
@@ -115,6 +123,8 @@ Job :: struct {
 	restart:   bool,
 	hook:      usecases.Hook_Status,
 	options:   usecases.Setup_Options,
+	// A rigger job's inputs and results (gui/rigger.odin).
+	rigger:    Rigger_Job,
 
 	// Results.
 	ok:        bool,
@@ -323,6 +333,8 @@ job_run :: proc(job: ^Job) {
 		retarget_job_run(job, s)
 	case .Retarget_Duo:
 		duo_job_run(job, s)
+	case .Rig_Load, .Rig_Continue, .Rig_Profile, .Rig_Check, .Rig_Save:
+		rigger_job_run(job, s)
 	case .Hook_Set:
 		job.error, job.ok = usecases.hook_set(s, job.on, job.restart)
 		job.hook = usecases.hook_status(s)

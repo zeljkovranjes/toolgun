@@ -75,6 +75,7 @@ Key :: struct {
 Window :: enum {
 	Main,
 	Retarget,
+	Rigger,
 }
 
 windows: [Window]Ui

@@ -11,7 +11,7 @@ import "../domain"
 import "../presenters"
 
 // toolgun-gui --screenshot FILE.bmp|FILE.png [--screen NAME] [--folder DIR]
-// [--project PATH] [--window main|retarget] [--source PATH] [--target PATH]
+// [--project PATH] [--window main|retarget|rigger] [--file PATH] [--rig-… see rigger_shot.odin] [--source PATH] [--target PATH]
 // [--output VMDL] [--side source|target] [--clip NAME] [--mirror on] [--time SECONDS] [--focus BONE] [--zoom N] [--passes LIST]
 // [--input STEPS] [--scale N] [--theme dark|light] [--size WxH] [--setup-os OS] draws a screen,
 // gives it the input, waits for its jobs, saves the frame and exits: how a
@@ -86,7 +86,14 @@ shot_parse :: proc(args: []string) {
 		case "--project":
 			shot.project = value
 		case "--window":
-			shot.window = value == "retarget" ? .Retarget : .Main
+			switch value {
+			case "retarget":
+				shot.window = .Retarget
+			case "rigger":
+				shot.window = .Rigger
+			case:
+				shot.window = .Main
+			}
 		case "--source":
 			shot.source = value
 		case "--target":
@@ -113,6 +120,8 @@ shot_parse :: proc(args: []string) {
 			duo_shot_flag(args[i], value)
 		case "--layout", "--tab", "--batch", "--markers", "--out", "--speed", "--finish":
 			extras_shot_flag(args[i], value)
+		case "--file", "--rig-move", "--rig-centerline", "--rig-fingers", "--rig-profile", "--rig-until", "--rig-snap-after", "--rig-step", "--rig-pose", "--rig-look", "--rig-name", "--rig-folder", "--rig-formats":
+			rigger_shot_flag(args[i], value)
 		case "--folder":
 			shot.folder = value
 		case "--setup-os":
@@ -175,6 +184,7 @@ shot_start :: proc() {
 	}
 	duo_shot_start()
 	extras_shot_start()
+	rigger_shot_start()
 }
 
 // Asks for the next frame to be saved once no job has run for a few frames.

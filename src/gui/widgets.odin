@@ -318,7 +318,10 @@ field_set :: proc(f: ^Field, s: string) {
 	f.cursor, f.anchor = len(f.text), len(f.text)
 }
 
-field :: proc(id: string, f: ^Field, placeholder := "", invalid := false) -> (changed: bool) {
+// A field of a fixed width (0: it grows) keeps a long value inside it: the
+// value cut at the start while the field has no focus, scrolled to the
+// caret while it has (rule LN9).
+field :: proc(id: string, f: ^Field, placeholder := "", invalid := false, width: f32 = 0) -> (changed: bool) {
 	eid := clay.ID(id)
 	focused := focusable(eid)
 	if clicked(eid) {
@@ -337,19 +340,34 @@ field :: proc(id: string, f: ^Field, placeholder := "", invalid := false) -> (ch
 	if focused {
 		edge = {color = t.focus, width = clay.BorderOutside(pxu(FOCUS_RING))}
 	}
+	s := field_text(f)
+	sizing := grow()
+	offset: f32
+	if width > 0 {
+		sizing = fixed(width)
+		inside := px(width) - 2 * px(SPACE_2)
+		if focused {
+			offset = min(0, inside - text_width(s[:f.cursor], .Regular, pxu(SIZE_BODY)) - 1)
+		} else if s != "" {
+			s = elide(s, .Regular, pxu(SIZE_BODY), inside, from_start = true)
+		}
+	}
 	if clay.UI(eid)({
-		layout = {sizing = {grow(), fixed(CONTROL_HEIGHT)}, padding = pad(SPACE_2, 0), childAlignment = {y = .Center}},
+		layout = {sizing = {sizing, fixed(CONTROL_HEIGHT)}, padding = pad(SPACE_2, 0), childAlignment = {y = .Center}},
 		backgroundColor = t.surface,
 		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
 		border = edge,
-		clip = {horizontal = true},
+		clip = {horizontal = true, childOffset = {offset, 0}},
 	}) {
-		s := field_text(f)
 		if s == "" && !focused {
 			label(placeholder, t.text_muted, wrap = .None)
 			return
 		}
-		lo, hi := min(f.cursor, f.anchor), max(f.cursor, f.anchor)
+		// A field without the focus shows no selection.
+		lo, hi := len(s), len(s)
+		if focused {
+			lo, hi = min(f.cursor, f.anchor), max(f.cursor, f.anchor)
+		}
 		label(s[:lo], t.text, wrap = .None)
 		if focused && f.cursor == lo {
 			field_cursor()

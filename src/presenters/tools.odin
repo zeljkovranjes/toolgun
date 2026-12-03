@@ -6,6 +6,7 @@ import "../jsondoc"
 // use; a tool that is on shows where it is useful, such as the sidebar.
 Tool :: enum {
 	Retargeter,
+	Rigger,
 }
 
 Tool_Info :: struct {
@@ -20,6 +21,11 @@ TOOLS := [Tool]Tool_Info {
 		name = "Retargeter",
 		summary = "Moves animations from FBX, glTF, BVH or VMDL rigs onto an s&box armature, humans and animals alike.",
 		key = "retargeter",
+	},
+	.Rigger = {
+		name = "Rigger",
+		summary = "Turns an unrigged humanoid mesh (FBX, OBJ, glTF or GLB) into a rigged, skinned s&box character.",
+		key = "rigger",
 	},
 }
 

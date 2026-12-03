@@ -210,6 +210,36 @@ rig_role_group :: proc(role: string) -> Role_Group {
 	return .Right_Arm
 }
 
+// What the rigger is doing, as the window's busy line and the CLI say it:
+// "Skinning: 14 of 58 bones"; "" while it says nothing.
+rig_stage_text :: proc(stage: domain.Rig_Stage, done, total: int) -> string {
+	counted :: proc(what: string, done, total: int, unit: string) -> string {
+		if total <= 0 {
+			return fmt.tprintf("%s…", what)
+		}
+		return fmt.tprintf("%s: %d of %s", what, min(done, total), plural(total, unit, strings.concatenate({unit, "s"}, context.temp_allocator)))
+	}
+	switch stage {
+	case .Idle:
+		return ""
+	case .Import:
+		return "Reading the file…"
+	case .Body:
+		return "Detecting the body points…"
+	case .Hands:
+		return counted("Detecting the hands", done, total, "hand")
+	case .Skinning:
+		return counted("Skinning", done, total, "bone")
+	case .Heat:
+		return counted("Weighting by heat diffusion", done, total, "bone")
+	case .Validation:
+		return counted("Bending the joints through stress poses", done, total, "pose")
+	case .Repair:
+		return "Repairing the weights…"
+	}
+	return ""
+}
+
 // "1 error, 2 warnings", as `toolgun rig` sums a validation up; "No problems
 // found" when there are none.
 rig_report_summary :: proc(report: domain.Rig_Validation_Report) -> (text: string, errors, warnings: int) {
@@ -286,6 +316,13 @@ Rig_Command :: struct {
 	centerline: Maybe(f32),
 	points:     []domain.Rig_Landmark,
 	outputs:    []string,
+	hand_prior: bool,
+}
+
+// Centimetres to two places, never "-0.00".
+@(private = "file")
+cm :: proc(x: f32) -> string {
+	return fmt.tprintf("%.2f", abs(x) < 0.005 ? 0 : x)
 }
 
 // The `toolgun rig` command that does what the window does (rule CL5).
@@ -299,12 +336,15 @@ rig_command :: proc(c: Rig_Command) -> string {
 		append(&args, "--fingers", fmt.tprintf("%s,%s", count(c.fingers[.L]), count(c.fingers[.R])))
 	}
 	if x, ok := c.centerline.?; ok {
-		append(&args, "--centerline", fmt.tprintf("%.2f", x))
+		append(&args, "--centerline", cm(x))
 	}
 	for p in c.points {
 		if p.corrected {
-			append(&args, "--point", fmt.tprintf("%s=%.2f,%.2f,%.2f", p.role, p.position.x, p.position.y, p.position.z))
+			append(&args, "--point", fmt.tprintf("%s=%s,%s,%s", p.role, cm(p.position.x), cm(p.position.y), cm(p.position.z)))
 		}
+	}
+	if c.hand_prior {
+		append(&args, "--hand-prior")
 	}
 	for path in c.outputs {
 		append(&args, "--to", path)
