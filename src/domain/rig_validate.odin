@@ -609,17 +609,21 @@ rig_validator_validate :: proc(character: ^Rig_Character, rig: ^Rig_Generated, f
 		if mesh.kind == .Accessory {
 			continue
 		}
-		vertices: for point, v in mesh.vertices {
-			for w in rig.weights[p][v] {
-				bone := rig.bones[w.bone]
-				if !bone.deform {
-					add_issue(&r, "nondeforming-influence", "Skinning references a non-deforming bone.", true, bone.role)
-					break vertices
-				}
-				if w.weight > .05 && rig_distance(point, rig_closest_on_segment(point, bone.position, ends[w.bone])) > rig_skinning_locality_limit(&locality, int(w.bone), point) {
-					add_issue(&r, "weight-region", fmt.aprintf("Mesh '%s' is influenced by a distant anatomical region (%s).", mesh.name, bone.role), true, bone.role)
-					break vertices
-				}
+		// The first vertex with a bad influence, found on every core.
+		v := first_far_vertex(mesh.vertices, rig.weights[p], rig, ends, &locality)
+		if v < 0 {
+			continue
+		}
+		point := mesh.vertices[v]
+		for w in rig.weights[p][v] {
+			bone := rig.bones[w.bone]
+			if !bone.deform {
+				add_issue(&r, "nondeforming-influence", "Skinning references a non-deforming bone.", true, bone.role)
+				break
+			}
+			if w.weight > .05 && rig_distance(point, rig_closest_on_segment(point, bone.position, ends[w.bone])) > rig_skinning_locality_limit(&locality, int(w.bone), point) {
+				add_issue(&r, "weight-region", fmt.aprintf("Mesh '%s' is influenced by a distant anatomical region (%s).", mesh.name, bone.role), true, bone.role)
+				break
 			}
 		}
 	}
@@ -665,8 +669,8 @@ rig_validator_validate :: proc(character: ^Rig_Character, rig: ^Rig_Generated, f
 		defer runtime.arena_destroy(&arena)
 		transforms := rig_validation_transforms(job.geometry, job.rig, pose)
 		buffer := job.buffers[worker]
-		rig_deformation_apply_transforms(job.character, job.rig, transforms.positions, transforms.rotations, buffer)
 		still := still_bones(job.rig, transforms, job.height)
+		skin_measured(job.character, job.rig, transforms.positions, transforms.rotations, still, job.faces, buffer)
 		result := rig_validator_measure_deformed(job.character, job.rig, pose.name, job.faces, buffer, transforms.rotations, job.height, still)
 		result.role = pose.role
 		job.tests[item] = result
@@ -710,6 +714,74 @@ still_bones :: proc(rig: ^Rig_Generated, transforms: Rig_Bone_Transforms, height
 		still[i] = transforms.rotations[i] == 1 && rig_distance(transforms.positions[i], b.position) <= height * 1e-6
 	}
 	return still
+}
+
+// The first vertex an influence of a non-deforming bone, or a strong one of
+// a bone past its locality limit, reaches; -1 for none.
+@(private = "file")
+first_far_vertex :: proc(vertices: [][3]f32, weights: [][]Rig_Influence, rig: ^Rig_Generated, ends: [][3]f32, locality: ^Rig_Skinning_Locality) -> int {
+	Job :: struct {
+		vertices: [][3]f32,
+		weights:  [][]Rig_Influence,
+		rig:      ^Rig_Generated,
+		ends:     [][3]f32,
+		locality: ^Rig_Skinning_Locality,
+		first:    int,
+	}
+	job := Job{vertices, weights, rig, ends, locality, len(vertices)}
+	CHUNK :: 4096
+	rig_parallel_for((len(vertices) + CHUNK - 1) / CHUNK, rig_work_workers(len(vertices)), &job, proc(data: rawptr, worker, item: int) {
+		job := (^Job)(data)
+		for v in item * CHUNK ..< min((item + 1) * CHUNK, len(job.vertices)) {
+			if v >= sync.atomic_load(&job.first) {
+				return
+			}
+			point := job.vertices[v]
+			for w in job.weights[v] {
+				bone := job.rig.bones[w.bone]
+				if !bone.deform || w.weight > .05 && rig_distance(point, rig_closest_on_segment(point, bone.position, job.ends[w.bone])) > rig_skinning_locality_limit(job.locality, int(w.bone), point) {
+					for {
+						seen := sync.atomic_load(&job.first)
+						if v >= seen {
+							return
+						}
+						if _, swapped := sync.atomic_compare_exchange_strong(&job.first, seen, v); swapped {
+							return
+						}
+					}
+				}
+			}
+		}
+	})
+	return job.first < len(vertices) ? job.first : -1
+}
+
+// Skins what a measurement with still bones reads: the vertices some moving
+// bone carries and those of faces with one. The rest, which a still pose
+// leaves in place, keep their bind position, finite where the full skin is.
+@(private = "file")
+skin_measured :: proc(character: ^Rig_Character, rig: ^Rig_Generated, positions: [][3]f32, rotations: []quaternion128, still: []bool, faces: [][]Rig_Bind_Triangle, destination: [][][3]f32) {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	motions := rig_bone_motions(rig, positions, rotations)
+	for mesh, p in character.meshes {
+		weights := rig.weights[p]
+		dst := destination[p]
+		// 1: a moving bone carries it; 2: a face with such a vertex has it.
+		marks := make([]u8, len(mesh.vertices), context.temp_allocator)
+		for row, v in weights {
+			marks[v] = moves(row, still) ? 1 : 0
+		}
+		for f in faces[p] {
+			if (marks[f.a] | marks[f.b] | marks[f.c]) & 1 != 0 {
+				marks[f.a] |= 2
+				marks[f.b] |= 2
+				marks[f.c] |= 2
+			}
+		}
+		for point, v in mesh.vertices {
+			dst[v] = marks[v] != 0 ? rig_skin_point(motions, point, weights[v]) : point
+		}
+	}
 }
 
 // RigValidator.MeasurePose: one pose into deformed, then measured.

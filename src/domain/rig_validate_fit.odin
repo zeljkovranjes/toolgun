@@ -3,8 +3,9 @@
 // bounded repair that drives it (PoseWeightRepair.cs), coincident seam
 // vertices kept together (WeightSeams.cs) and the compact spine candidate
 // (SpineWeightSupport.cs). The fit's loss and gradient run over the poses on
-// several threads, each thread summing a fixed set of poses, so the result
-// does not depend on scheduling.
+// several threads: by default each pose's on its own, summed in pose order;
+// on the library-exact path (rig_exact_active) each thread sums a fixed set
+// of poses. Neither depends on scheduling.
 package domain
 
 import "base:runtime"
@@ -215,6 +216,9 @@ Fit_Sample :: struct {
 	// Per face corner slot: the face normal its bone carries; nil when too
 	// many to keep.
 	carried:   [][3]f32,
+	// Without them, on the port's faster path: each bone's rotation as a
+	// matrix, cheaper to apply than the quaternion.
+	matrices:  []matrix[3, 3]f32,
 }
 
 @(private = "file")
@@ -233,6 +237,13 @@ Fit :: struct {
 	gradients:         [][]f64,
 	losses:            []f64,
 	workers:           int,
+	// The port's faster path (not rig_exact_active): a loss and gradient
+	// per pose, the poses shared out to whichever thread is free, heaviest
+	// first, and summed in pose order.
+	per_sample:        bool,
+	sample_order:      []i32,
+	sample_gradients:  [][]f64,
+	sample_losses:     []f64,
 }
 
 @(private = "file")
@@ -290,19 +301,11 @@ rig_pose_weight_fit_solve :: proc(character: ^Rig_Character, rig: ^Rig_Generated
 		for p in 0 ..< len(meshes) {
 			dst := buffer[p]
 			weights := rig.weights[p]
-			for f in faces_all[p] {
-				if f.area <= height * height * 1e-10 {
-					continue
-				}
-				normal := rig_cross(dst[f.b] - dst[f.a], dst[f.c] - dst[f.a])
-				bad := rig_surface_alignment(f.normal, normal, weights[f.a], weights[f.b], weights[f.c], t.rotations) < RIG_REVERSAL_LIMIT || rig_length(normal) / f.area < .025
-				for e in 0 ..< 3 {
-					a, b, length := rig_bind_triangle_edge(f, e)
-					if length > height * 1e-6 && rig_distance(dst[a], dst[b]) / length > 4 {
-						bad = true
-					}
-				}
-				if !bad {
+			// Which faces fold, tear or collapse: on every core, then the
+			// seeds in face order.
+			bad := faces_failing(faces_all[p], dst, weights, t.rotations, height, total_vertices, scratch)
+			for f, face in faces_all[p] {
+				if !bad[face] {
 					continue
 				}
 				for v in ([3]i32{f.a, f.b, f.c}) {
@@ -751,16 +754,44 @@ rig_pose_weight_fit_solve :: proc(character: ^Rig_Character, rig: ^Rig_Generated
 					}
 				}
 			}
+		} else if !rig_exact_active {
+			sample.matrices = make([]matrix[3, 3]f32, len(sample.rotations), scratch)
+			for q, b in sample.rotations {
+				x, y, z, w := q.x, q.y, q.z, q.w
+				sample.matrices[b] = {
+					1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y),
+					2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x),
+					2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y),
+				}
+			}
 		}
 	}
 	fit.samples = samples[:]
 	fit.workers = clamp(rig_work_workers(slots * len(samples) * 8), 1, max(1, len(samples)))
 	fit.points = make([][][3]f32, fit.workers, scratch)
-	fit.gradients = make([][]f64, fit.workers, scratch)
-	fit.losses = make([]f64, fit.workers, scratch)
 	for w in 0 ..< fit.workers {
 		fit.points[w] = make([][3]f32, nv, scratch)
-		fit.gradients[w] = make([]f64, slots, scratch)
+	}
+	fit.per_sample = !rig_exact_active
+	if fit.per_sample {
+		fit.sample_order = make([]i32, len(samples), scratch)
+		fit.sample_gradients = make([][]f64, len(samples), scratch)
+		fit.sample_losses = make([]f64, len(samples), scratch)
+		for s in 0 ..< len(samples) {
+			fit.sample_order[s] = i32(s)
+			fit.sample_gradients[s] = make([]f64, slots, scratch)
+		}
+		context.user_ptr = &fit
+		slice.sort_by(fit.sample_order, proc(a, b: i32) -> bool {
+			fit := (^Fit)(context.user_ptr)
+			return len(fit.samples[a].faces) > len(fit.samples[b].faces) || len(fit.samples[a].faces) == len(fit.samples[b].faces) && a < b
+		})
+	} else {
+		fit.gradients = make([][]f64, fit.workers, scratch)
+		fit.losses = make([]f64, fit.workers, scratch)
+		for w in 0 ..< fit.workers {
+			fit.gradients[w] = make([]f64, slots, scratch)
+		}
 	}
 
 	weights_now := make([]f64, slots, scratch)
@@ -881,6 +912,43 @@ rig_pose_weight_fit_solve :: proc(character: ^Rig_Character, rig: ^Rig_Generated
 	return result
 }
 
+// Per face of a posed part: whether it folds, collapses or stretches past
+// the stress limits (the faces the fit seeds from).
+@(private = "file")
+faces_failing :: proc(faces: []Rig_Bind_Triangle, posed: [][3]f32, weights: [][]Rig_Influence, rotations: []quaternion128, height: f32, vertex_count: int, allocator: runtime.Allocator) -> []bool {
+	Job :: struct {
+		faces:     []Rig_Bind_Triangle,
+		posed:     [][3]f32,
+		weights:   [][]Rig_Influence,
+		rotations: []quaternion128,
+		height:    f32,
+		bad:       []bool,
+	}
+	job := Job{faces, posed, weights, rotations, height, make([]bool, len(faces), allocator)}
+	CHUNK :: 2048
+	rig_parallel_for((len(faces) + CHUNK - 1) / CHUNK, rig_work_workers(vertex_count), &job, proc(data: rawptr, worker, item: int) {
+		job := (^Job)(data)
+		height := job.height
+		dst := job.posed
+		for face in item * CHUNK ..< min((item + 1) * CHUNK, len(job.faces)) {
+			f := job.faces[face]
+			if f.area <= height * height * 1e-10 {
+				continue
+			}
+			normal := rig_cross(dst[f.b] - dst[f.a], dst[f.c] - dst[f.a])
+			bad := rig_surface_alignment(f.normal, normal, job.weights[f.a], job.weights[f.b], job.weights[f.c], job.rotations) < RIG_REVERSAL_LIMIT || rig_length(normal) / f.area < .025
+			for e in 0 ..< 3 {
+				a, b, length := rig_bind_triangle_edge(f, e)
+				if length > height * 1e-6 && rig_distance(dst[a], dst[b]) / length > 4 {
+					bad = true
+				}
+			}
+			job.bad[face] = bad
+		}
+	})
+	return job.bad
+}
+
 @(private = "file")
 dot64 :: proc(a, b: []f64) -> (r: f64) {
 	for x, i in a {
@@ -933,20 +1001,54 @@ Evaluate_Job :: struct {
 @(private = "file")
 fit_evaluate :: proc(fit: ^Fit, values: []f64, gradient: []f64) -> f64 {
 	job := Evaluate_Job{fit, values, gradient != nil}
-	rig_parallel_for(fit.workers, fit.workers, &job, proc(raw: rawptr, _, worker: int) {
-		job := (^Evaluate_Job)(raw)
-		fit := job.fit
-		g := job.gradient ? fit.gradients[worker] : nil
-		if g != nil {
-			slice.zero(g)
-		}
-		loss: f64
-		for s := worker; s < len(fit.samples); s += fit.workers {
-			loss += sample_loss(fit, &fit.samples[s], job.values, g, fit.points[worker])
-		}
-		fit.losses[worker] = loss
-	})
+	if fit.per_sample {
+		rig_parallel_for(len(fit.samples), fit.workers, &job, proc(raw: rawptr, worker, item: int) {
+			job := (^Evaluate_Job)(raw)
+			fit := job.fit
+			s := fit.sample_order[item]
+			sample := &fit.samples[s]
+			g: []f64
+			if job.gradient {
+				g = fit.sample_gradients[s]
+				for v in sample.vertices {
+					slice.zero(g[fit.slot_start[v]:fit.slot_start[v + 1]])
+				}
+			}
+			fit.sample_losses[s] = sample_loss(fit, sample, job.values, g, fit.points[worker])
+		})
+	} else {
+		rig_parallel_for(fit.workers, fit.workers, &job, proc(raw: rawptr, _, worker: int) {
+			job := (^Evaluate_Job)(raw)
+			fit := job.fit
+			g := job.gradient ? fit.gradients[worker] : nil
+			if g != nil {
+				slice.zero(g)
+			}
+			loss: f64
+			for s := worker; s < len(fit.samples); s += fit.workers {
+				loss += sample_loss(fit, &fit.samples[s], job.values, g, fit.points[worker])
+			}
+			fit.losses[worker] = loss
+		})
+	}
 	loss: f64
+	if fit.per_sample {
+		for s in fit.sample_losses {
+			loss += s
+		}
+		if gradient != nil {
+			slice.zero(gradient)
+			for &sample, s in fit.samples {
+				g := fit.sample_gradients[s]
+				for v in sample.vertices {
+					for k in fit.slot_start[v] ..< fit.slot_start[v + 1] {
+						gradient[k] += g[k]
+					}
+				}
+			}
+		}
+		return loss
+	}
 	for w in 0 ..< fit.workers {
 		loss += fit.losses[w]
 	}
@@ -983,7 +1085,11 @@ sample_loss :: proc(fit: ^Fit, sample: ^Fit_Sample, values: []f64, g: []f64, poi
 		corner_vertices := [3]i32{f.a, f.b, f.c}
 		carried :: #force_inline proc(fit: ^Fit, sample: ^Fit_Sample, face_index: i32, corner: int, v: i32, i: int, normal: [3]f32) -> [3]f32 {
 			if sample.carried == nil {
-				return rig_rotate(sample.rotations[fit.slot_bone[fit.slot_start[v] + i]], normal)
+				bone := fit.slot_bone[fit.slot_start[v] + i]
+				if sample.matrices != nil {
+					return sample.matrices[bone] * normal
+				}
+				return rig_rotate(sample.rotations[bone], normal)
 			}
 			return sample.carried[fit.corner_start[int(face_index) * 3 + corner] + i]
 		}

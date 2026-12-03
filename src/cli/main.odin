@@ -30,7 +30,7 @@ Usage:
   toolgun rig FILE --profile citizen|human-male|human-female [--fingers L,R]
                           [--centerline X] [--point ROLE=X,Y,Z ...] [--pose auto|t|a1|a2|relaxed]
                           [--hand-prior] [--to FILE.vmdl|.fbx|.gltf|.glb|.obj ...] [--engine DIR]
-                          [--json] [--timing]
+                          [--json] [--timing] [--exact]
   toolgun retarget map FILE [--preset NAME] [--target FILE] [--engine DIR] [--json]
   toolgun retarget clips FILE [--engine DIR]
   toolgun retarget check FILE... [--engine DIR] [--summary]

@@ -31,6 +31,8 @@ Rig_Request :: struct {
 	pose:        domain.Rig_Character_Pose,
 	// Refines hands with the MediaPipe prior (downloads it on first use).
 	hand_prior:  bool,
+	// The library's own solvers, bit for bit (slower): for parity checks.
+	exact:       bool,
 	// The s&box install the reference rigs are read from.
 	engine_path: string,
 }
@@ -135,6 +137,8 @@ list_folder :: proc(s: Services, folder: string, recursive: bool, out: ^[dynamic
 rig_close_character :: proc(character: ^domain.Rig_Character) {
 	domain.rig_sections_release(character)
 	domain.rig_validation_release(character)
+	domain.rig_geometry_release(character)
+	domain.rig_trunk_release(character)
 }
 
 // Reads one of the three reference rigs from the s&box install: its
@@ -236,6 +240,7 @@ rig_run :: proc(s: Services, request: Rig_Request, progress: ^domain.Rig_Progres
 	stage = time.tick_now()
 	w := domain.rig_wizard_make(profile)
 	w.progress = progress
+	w.exact = request.exact
 	result.wizard = w
 	prior: ^Rig_Hand_Prior
 	if request.hand_prior {

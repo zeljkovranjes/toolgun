@@ -6,6 +6,8 @@ import "core:c/libc"
 import "base:runtime"
 import "core:math"
 import "core:slice"
+import "core:strings"
+import "core:sync"
 
 // A limb attachment (TrunkRegion.Attachment).
 Rig_Trunk_Attachment :: struct {
@@ -80,9 +82,106 @@ Limb :: struct {
 	direction:        f32,
 }
 
-// TrunkRegion's constructor.
-rig_trunk_region_make :: proc(character: ^Rig_Character, rig: ^Rig_Generated, allocator := context.allocator) -> ^Rig_Trunk_Region {
-	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = allocator == context.temp_allocator)
+// TrunkRegion's constructor. The repairs ask for the region of the same
+// skeleton many times, so each is measured once per character and skeleton
+// (the bones' roles, parents, positions and deform flags) and shared,
+// read-only, until rig_trunk_release.
+rig_trunk_region_make :: proc(character: ^Rig_Character, rig: ^Rig_Generated) -> ^Rig_Trunk_Region {
+	sync.mutex_lock(&trunk_mutex)
+	defer sync.mutex_unlock(&trunk_mutex)
+	context.allocator = runtime.heap_allocator()
+	for entry, i in trunk_entries {
+		if entry.character == character && entry.fingerprint == rig_character_fingerprint(character) && same_skeleton(entry.bones, rig.bones) {
+			// Most recently used last.
+			ordered_remove(&trunk_entries, i)
+			append(&trunk_entries, entry)
+			return entry.region
+		}
+	}
+	entry := new(Trunk_Entry)
+	entry.character = character
+	entry.fingerprint = rig_character_fingerprint(character)
+	arena := runtime.arena_allocator(&entry.arena)
+	entry.bones = slice.clone(rig.bones, arena)
+	for &b in entry.bones {
+		b.role = strings.clone(b.role, arena)
+		b.name = ""
+	}
+	entry.region = trunk_region_build(character, rig, arena)
+	kept := 0
+	for e in trunk_entries {
+		if e.character == character {
+			kept += 1
+		}
+	}
+	// The oldest of a character's regions go beyond a few skeletons.
+	for i := 0; kept >= TRUNK_REGIONS_KEPT && i < len(trunk_entries); {
+		if e := trunk_entries[i]; e.character == character {
+			trunk_entry_destroy(e)
+			ordered_remove(&trunk_entries, i)
+			kept -= 1
+		} else {
+			i += 1
+		}
+	}
+	append(&trunk_entries, entry)
+	return entry.region
+}
+
+// Frees the regions rig_trunk_region_make kept for a character; call before
+// the character is freed or changed.
+rig_trunk_release :: proc(character: ^Rig_Character) {
+	sync.mutex_lock(&trunk_mutex)
+	defer sync.mutex_unlock(&trunk_mutex)
+	context.allocator = runtime.heap_allocator()
+	for i := len(trunk_entries) - 1; i >= 0; i -= 1 {
+		if e := trunk_entries[i]; e.character == character {
+			trunk_entry_destroy(e)
+			ordered_remove(&trunk_entries, i)
+		}
+	}
+}
+
+@(private = "file")
+TRUNK_REGIONS_KEPT :: 8
+
+@(private = "file")
+Trunk_Entry :: struct {
+	character:   ^Rig_Character,
+	fingerprint: u64,
+	bones:       []Rig_Bone,
+	arena:       runtime.Arena,
+	region:      ^Rig_Trunk_Region,
+}
+
+@(private = "file")
+trunk_mutex: sync.Mutex
+@(private = "file")
+trunk_entries: [dynamic]^Trunk_Entry
+
+@(private = "file")
+trunk_entry_destroy :: proc(e: ^Trunk_Entry) {
+	runtime.arena_destroy(&e.arena)
+	free(e, runtime.heap_allocator())
+}
+
+@(private = "file")
+same_skeleton :: proc(a, b: []Rig_Bone) -> bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for x, i in a {
+		y := b[i]
+		if x.position != y.position || x.parent != y.parent || x.deform != y.deform || x.role != y.role {
+			return false
+		}
+	}
+	return true
+}
+
+@(private = "file")
+trunk_region_build :: proc(character: ^Rig_Character, rig: ^Rig_Generated, allocator: runtime.Allocator) -> ^Rig_Trunk_Region {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	context.allocator = allocator
 	t := new(Rig_Trunk_Region)
 	t.height = rig_character_anatomical_height(character)
@@ -120,7 +219,7 @@ rig_trunk_region_make :: proc(character: ^Rig_Character, rig: ^Rig_Generated, al
 		return t
 	}
 	mesh := rig_merge(character.meshes, context.temp_allocator)
-	graph := rig_neighbors(mesh, height * 1e-5, context.temp_allocator)
+	graph := rig_merged_neighbors(character, height * 1e-5)
 	removed := make([]bool, len(graph.items), context.temp_allocator)
 	anchors := new(map[[3]f32]bool)
 	anchors^ = make(map[[3]f32]bool, 64)

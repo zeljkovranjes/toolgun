@@ -6,6 +6,7 @@ package domain
 import "base:runtime"
 import "core:math"
 import "core:slice"
+import "core:sync"
 
 // Vertex adjacency in one block: the neighbours of v are
 // items[offsets[v]:offsets[v+1]], in the order the library's hash sets keep
@@ -113,20 +114,10 @@ rig_neighbors_raw :: proc(vertices: [][3]f32, triangles: []i32, weld_tolerance: 
 			weld.cells[key] = {i32(first), i32(k)}
 		}
 	}
-	// Directed pairs in the order the library adds them to its sets:
-	// triangle edges, then welds. Counted first, then bucketed by source.
-	Emit :: proc(data: rawptr, a, b: i32)
-	pairs :: proc(vertices: [][3]f32, triangles: []i32, weld: ^Weld, data: rawptr, emit: Emit) {
-		for i := 0; i + 2 < len(triangles); i += 3 {
-			for j in 0 ..< 3 {
-				a, b := triangles[i + j], triangles[i + (j + 1) % 3]
-				emit(data, a, b)
-				emit(data, b, a)
-			}
-		}
-		if weld.sorted == nil {
-			return
-		}
+	// Weld pairs (vertex, earlier vertex) in the order the library adds
+	// them, found once for both passes below.
+	welds := make([dynamic][2]i32, 0, 64, scratch)
+	if weld.sorted != nil {
 		t2 := weld.tolerance * weld.tolerance
 		for p, i in vertices {
 			key := weld.keys[i]
@@ -142,13 +133,28 @@ rig_neighbors_raw :: proc(vertices: [][3]f32, triangles: []i32, weld_tolerance: 
 								break
 							}
 							if rig_distance_sq(p, vertices[other]) <= t2 {
-								emit(data, i32(i), other)
-								emit(data, other, i32(i))
+								append(&welds, [2]i32{i32(i), other})
 							}
 						}
 					}
 				}
 			}
+		}
+	}
+	// Directed pairs in the order the library adds them to its sets:
+	// triangle edges, then welds. Counted first, then bucketed by source.
+	Emit :: proc(data: rawptr, a, b: i32)
+	pairs :: proc(triangles: []i32, welds: [][2]i32, data: rawptr, emit: Emit) {
+		for i := 0; i + 2 < len(triangles); i += 3 {
+			for j in 0 ..< 3 {
+				a, b := triangles[i + j], triangles[i + (j + 1) % 3]
+				emit(data, a, b)
+				emit(data, b, a)
+			}
+		}
+		for w in welds {
+			emit(data, w[0], w[1])
+			emit(data, w[1], w[0])
 		}
 	}
 	Fill :: struct {
@@ -157,7 +163,7 @@ rig_neighbors_raw :: proc(vertices: [][3]f32, triangles: []i32, weld_tolerance: 
 		bucket: []i32,
 	}
 	fill := Fill{counts = make([]i32, n + 1, scratch)}
-	pairs(vertices, triangles, &weld, &fill, proc(data: rawptr, a, b: i32) {
+	pairs(triangles, welds[:], &fill, proc(data: rawptr, a, b: i32) {
 		(^Fill)(data).counts[a + 1] += 1
 	})
 	counts := fill.counts
@@ -167,7 +173,7 @@ rig_neighbors_raw :: proc(vertices: [][3]f32, triangles: []i32, weld_tolerance: 
 	fill.bucket = make([]i32, counts[n], scratch)
 	fill.cursor = make([]i32, n, scratch)
 	copy(fill.cursor, counts[:n])
-	pairs(vertices, triangles, &weld, &fill, proc(data: rawptr, a, b: i32) {
+	pairs(triangles, welds[:], &fill, proc(data: rawptr, a, b: i32) {
 		f := (^Fill)(data)
 		f.bucket[f.cursor[a]] = b
 		f.cursor[a] += 1
@@ -194,6 +200,65 @@ rig_neighbors_raw :: proc(vertices: [][3]f32, triangles: []i32, weld_tolerance: 
 	copy(items, bucket[:kept])
 	return {offsets, items}
 }
+
+// Geometry.Neighbors of the character's merged meshes (Geometry.Merge) at a
+// weld tolerance. The rig asks for the same few graphs many times, so each
+// is measured once per character and tolerance and kept on the heap until
+// rig_geometry_release; callers must not free it.
+rig_merged_neighbors :: proc(character: ^Rig_Character, weld_tolerance: f32) -> Rig_Adjacency {
+	sync.mutex_lock(&welded_mutex)
+	defer sync.mutex_unlock(&welded_mutex)
+	for g in welded_graphs {
+		if g.character == character && g.fingerprint == rig_character_fingerprint(character) && g.tolerance == weld_tolerance {
+			return g.graph
+		}
+	}
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	context.allocator = runtime.heap_allocator()
+	mesh := rig_merge(character.meshes, context.temp_allocator)
+	graph := rig_neighbors(mesh, weld_tolerance)
+	append(&welded_graphs, Welded_Graph{character, rig_character_fingerprint(character), weld_tolerance, graph})
+	return graph
+}
+
+// Frees the graphs rig_merged_neighbors kept for a character; call before
+// the character is freed or changed.
+rig_geometry_release :: proc(character: ^Rig_Character) {
+	sync.mutex_lock(&welded_mutex)
+	defer sync.mutex_unlock(&welded_mutex)
+	heap := runtime.heap_allocator()
+	for i := len(welded_graphs) - 1; i >= 0; i -= 1 {
+		if g := welded_graphs[i]; g.character == character {
+			delete(g.graph.offsets, heap)
+			delete(g.graph.items, heap)
+			unordered_remove(&welded_graphs, i)
+		}
+	}
+}
+
+@(private = "file")
+Welded_Graph :: struct {
+	character:   ^Rig_Character,
+	fingerprint: u64,
+	tolerance:   f32,
+	graph:       Rig_Adjacency,
+}
+
+// What tells a character's meshes apart from those of one freed before it
+// at the same address: the caches above key on both.
+@(private)
+rig_character_fingerprint :: proc "contextless" (character: ^Rig_Character) -> u64 {
+	h := u64(uintptr(raw_data(character.meshes))) ~ u64(len(character.meshes))
+	for m in character.meshes {
+		h = h * 1099511628211 ~ u64(uintptr(raw_data(m.vertices))) ~ u64(len(m.vertices)) << 40
+	}
+	return h
+}
+
+@(private = "file")
+welded_mutex: sync.Mutex
+@(private = "file")
+welded_graphs: [dynamic]Welded_Graph
 
 // Geometry.Components: a connected-component label per vertex, numbered in
 // order of each component's first vertex.

@@ -22,6 +22,24 @@ rig_work_workers :: proc(vertex_count: int) -> int {
 // not ask the OS).
 rig_cpu_count := 4
 
+// The library's own solvers, bit for bit, instead of the port's faster ones
+// whose results differ from them in rounding (Rig_Wizard.exact): set on the
+// calling thread for a wizard step, handed on to rig_parallel_for's workers.
+@(thread_local)
+rig_exact_active: bool
+
+// Makes exact the calling thread's choice until the returned one is
+// restored (rig_exact_leave).
+rig_exact_enter :: proc "contextless" (exact: bool) -> (previous: bool) {
+	previous = rig_exact_active
+	rig_exact_active = exact
+	return
+}
+
+rig_exact_leave :: proc "contextless" (previous: bool) {
+	rig_exact_active = previous
+}
+
 @(private = "file")
 Work_Job :: struct {
 	next:     int,
@@ -29,6 +47,7 @@ Work_Job :: struct {
 	data:     rawptr,
 	work:     proc(data: rawptr, worker, item: int),
 	progress: ^Rig_Progress,
+	exact:    bool,
 	// Helpers that joined, and how many may.
 	joined:   int,
 	limit:    int,
@@ -89,6 +108,7 @@ work_helper_loop :: proc() {
 			continue
 		}
 		rig_progress_active = job.progress
+		rig_exact_active = job.exact
 		work_run(job, worker)
 		rig_progress_active = nil
 		// What the items left in this thread's temp allocator dies with
@@ -118,6 +138,7 @@ rig_parallel_for :: proc(count, workers: int, data: rawptr, work: proc(data: raw
 		data     = data,
 		work     = work,
 		progress = rig_progress_active,
+		exact    = rig_exact_active,
 		limit    = helpers,
 	}
 	if work_helper || !sync.mutex_try_lock(&work_pool.busy) {
@@ -161,6 +182,7 @@ spawn_for :: proc(job: ^Work_Job, helpers: int) {
 		starts[i] = {job, i + 1}
 		pool[i] = thread.create_and_start_with_poly_data(&starts[i], proc(s: ^Start) {
 			rig_progress_active = s.job.progress
+			rig_exact_active = s.job.exact
 			work_run(s.job, s.worker)
 		}, priority = .Low)
 	}

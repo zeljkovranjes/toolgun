@@ -62,6 +62,8 @@ rig_wizard_accept_continuation :: proc(w, prepared: ^Rig_Wizard) -> string {
 rig_wizard_load :: proc(w: ^Rig_Wizard, character: ^Rig_Character, allocator := context.allocator) -> string {
 	previous := rig_progress_enter(w.progress)
 	defer rig_progress_leave(previous)
+	exact := rig_exact_enter(w.exact)
+	defer rig_exact_leave(exact)
 	rig_progress_stage(.Body)
 	anatomy, error := rig_body_detector_detect(character, .Auto, nil, allocator)
 	if rig_cancelled() {
@@ -98,6 +100,8 @@ rig_wizard_reset :: proc(w: ^Rig_Wizard, pose: Rig_Character_Pose = .Auto, alloc
 	}
 	previous := rig_progress_enter(w.progress)
 	defer rig_progress_leave(previous)
+	exact := rig_exact_enter(w.exact)
+	defer rig_exact_leave(exact)
 	rig_progress_stage(.Body)
 	anatomy, error := rig_body_detector_detect(w.character, pose, nil, allocator)
 	if rig_cancelled() {
@@ -162,6 +166,8 @@ rig_wizard_continue :: proc(w: ^Rig_Wizard, allocator := context.allocator) -> s
 	}
 	previous := rig_progress_enter(w.progress)
 	defer rig_progress_leave(previous)
+	exact := rig_exact_enter(w.exact)
+	defer rig_exact_leave(exact)
 	if rig_cancelled() {
 		return RIG_CANCELLED
 	}

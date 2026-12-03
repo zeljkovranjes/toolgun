@@ -677,6 +677,7 @@ rig_surface_hugging_apply :: proc(h: ^Rig_Surface_Hugging, weights: Rig_Weights,
 
 // Skinning.SolveCache: what the envelope solves of one fitted skeleton share.
 Rig_Skinning_Cache :: struct {
+	character:      ^Rig_Character,
 	surface:        Rig_Character,
 	merged:         Rig_Mesh_Part,
 	volume:         ^Rig_Volume_Evidence,
@@ -705,6 +706,7 @@ Rig_Graph_Field :: struct {
 rig_skinning_cache_make :: proc(character: ^Rig_Character, allocator := context.allocator) -> ^Rig_Skinning_Cache {
 	c := new(Rig_Skinning_Cache, allocator)
 	c.allocator = allocator
+	c.character = character
 	c.merged = rig_merge(character.meshes, allocator)
 	c.surface = {
 		meshes = slice.clone([]Rig_Mesh_Part{c.merged}, allocator),
@@ -726,7 +728,7 @@ rig_skinning_solve :: proc(character: ^Rig_Character, rig: ^Rig_Generated, cache
 		return nil, "The mesh proportions exceed the humanoid volume limit."
 	}
 	if !cache.has_trunk {
-		cache.trunk = rig_trunk_region_make(character, rig, cache.allocator)
+		cache.trunk = rig_trunk_region_make(character, rig)
 		total := 0
 		for part in cache.trunk.vertices {
 			total += len(part)
@@ -981,7 +983,7 @@ build_graph_field :: proc(s: ^Solve_Shared, cache: ^Rig_Skinning_Cache, height: 
 	count := len(mesh.vertices)
 	bones := s.rig.bones
 	f := new(Rig_Graph_Field)
-	f.adjacency = rig_neighbors(mesh^, height * (use_region_seeds ? 1e-5 : 1e-6))
+	f.adjacency = rig_merged_neighbors(cache.character, height * (use_region_seeds ? 1e-5 : 1e-6))
 	edges := len(f.adjacency.items)
 	f.lengths = make([]f32, edges)
 	f.conductances = make([]f32, edges)

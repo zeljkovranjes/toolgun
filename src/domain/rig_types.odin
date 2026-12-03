@@ -305,6 +305,10 @@ Rig_Wizard :: struct {
 	// Where load, reset and continue report their stage and look for a
 	// cancel (nil: nobody watches). Copies share it.
 	progress:                ^Rig_Progress,
+	// The library's own solvers, bit for bit (slower): for parity with it.
+	// Off, the rig takes the port's faster solvers, whose results differ
+	// from the library's in rounding.
+	exact:                   bool,
 }
 
 // The fingers in profile order (Profiles.Fingers).

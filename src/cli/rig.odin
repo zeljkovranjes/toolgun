@@ -14,8 +14,9 @@ import "../usecases"
 // toolgun rig FILE --profile citizen|human-male|human-female [--fingers L,R]
 // [--centerline X] [--point ROLE=X,Y,Z ...] [--pose auto|t|a1|a2|relaxed]
 // [--hand-prior] [--to FILE.vmdl|.fbx|.gltf|.glb|.obj ...] [--engine DIR]
-// [--json] [--timing]: rigs an unrigged humanoid as the Rigger window does,
-// prints its landmarks, bones and validation, and saves it.
+// [--json] [--timing] [--exact]: rigs an unrigged humanoid as the Rigger
+// window does, prints its landmarks, bones and validation, and saves it.
+// --exact takes the library's own solvers, bit for bit (slower).
 rig_command :: proc(s: usecases.Services, args: []string) -> int {
 	// --point and --to repeat; the parser keeps one value per flag.
 	points := make([dynamic]usecases.Rig_Point, context.temp_allocator)
@@ -58,7 +59,7 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 		}
 		append(&points, p)
 	}
-	parsed, error, ok := parse_arguments(rest[:], {"profile", "fingers", "centerline", "pose", "engine"}, 1, {"json", "timing", "hand-prior"})
+	parsed, error, ok := parse_arguments(rest[:], {"profile", "fingers", "centerline", "pose", "engine"}, 1, {"json", "timing", "hand-prior", "exact"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -72,6 +73,7 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 		engine_path = engine_for(s, parsed),
 	}
 	_, request.hand_prior = parsed.flags["hand-prior"]
+	_, request.exact = parsed.flags["exact"]
 	profile_word, has_profile := parsed.flags["profile"]
 	if !has_profile {
 		return usage_error("rig needs --profile citizen, human-male or human-female")
