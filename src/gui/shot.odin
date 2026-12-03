@@ -13,6 +13,7 @@ import "../presenters"
 // toolgun-gui --screenshot FILE.bmp|FILE.png [--screen NAME] [--folder DIR]
 // [--project PATH] [--window main|retarget] [--source PATH] [--target PATH]
 // [--output VMDL] [--side source|target] [--clip NAME] [--mirror on] [--time SECONDS] [--focus BONE] [--zoom N] [--passes LIST]
+// [--editor on] [--editor-side source|target] (the clip editor open on the clip)
 // [--input STEPS] [--scale N] [--theme dark|light] [--size WxH] [--setup-os OS] draws a screen,
 // gives it the input, waits for its jobs, saves the frame and exits: how a
 // screen is checked at each scale and theme without anyone at the window.
@@ -113,6 +114,8 @@ shot_parse :: proc(args: []string) {
 			duo_shot_flag(args[i], value)
 		case "--layout", "--tab", "--batch", "--markers", "--out", "--speed", "--finish":
 			extras_shot_flag(args[i], value)
+		case "--editor", "--editor-side":
+			clip_editor_shot_flag(args[i], value)
 		case "--folder":
 			shot.folder = value
 		case "--setup-os":

@@ -38,6 +38,8 @@ Ui :: struct {
 	pointer:     [2]f32,
 	down:        bool,
 	pressed:     bool,
+	// Whether the last press was the second of a double-click.
+	double:      bool,
 	released:    bool,
 	wheel:       [2]f32,
 	keys:        [dynamic]Key,

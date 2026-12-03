@@ -5,8 +5,6 @@ import "core:math"
 import "core:math/linalg"
 import "core:mem/virtual"
 import "core:slice"
-import "core:strconv"
-import "core:strings"
 
 import sdl "vendor:sdl3"
 
@@ -465,7 +463,7 @@ pose_world :: proc(view: ^Rig_View, bones: []domain.Bone) {
 // Poses a rig at a clip's time, or without one at rest (or, when its rest
 // does not stand, in the pose its frame was measured in), and skins its mesh
 // when the pose changed.
-@(private = "file")
+@(private)
 view_pose :: proc(rig: ^Retarget_Rig) {
 	view := &rig.view
 	source := view.source
@@ -636,18 +634,19 @@ shown_clip :: proc(rig: ^Retarget_Rig) -> (clip: ^domain.Clip, version: int) {
 	if !target && rig != &s.rigs[.Source] {
 		return rig_clip(rig), 0
 	}
-	// The target plays the source's clip retargeted onto it, already trimmed.
-	clip = target ? preview_clip() : rig_clip(rig)
+	// The target plays the source's clip retargeted onto it, already trimmed;
+	// the clip editor shows both untrimmed.
+	clip = target ? target_clip() : rig_clip(rig)
 	edits := clip_edits(s.rigs[.Source].clip)
 	if clip == nil || edits == nil {
 		return clip, 0
 	}
-	trims := target ? nil : edits.done[:]
+	trims := target || clip_editor_shown() ? nil : edits.done[:]
 	if len(trims) == 0 && !edits.mirror {
 		return clip, 0
 	}
 	t := &shown[target ? .Target : .Source]
-	from := target ? s.preview_shown : rig.clip_job
+	from := target ? target_job() : rig.clip_job
 	if t.from != from || !slice.equal(t.edits[:], trims) || t.mirror != edits.mirror || (edits.mirror && t.mapping != rig.version) {
 		if t.ready {
 			virtual.arena_free_all(&t.arena)
@@ -674,10 +673,23 @@ shown_clip :: proc(rig: ^Retarget_Rig) -> (clip: ^domain.Clip, version: int) {
 	return &t.clip, t.version
 }
 
-// The job whose clip a rig shows: the retargeted preview's for the target.
+// The job whose clip a rig shows: the retargeted preview's for the target
+// (the clip editor's own while it is open).
 @(private = "file")
 clip_job_of :: proc(rig: ^Retarget_Rig) -> ^Job {
-	return rig == &app.retarget.rigs[.Target] ? app.retarget.preview_shown : rig.clip_job
+	return rig == &app.retarget.rigs[.Target] ? target_job() : rig.clip_job
+}
+
+@(private = "file")
+target_job :: proc() -> ^Job {
+	return clip_editor_shown() ? clip_editor_target() : app.retarget.preview_shown
+}
+
+// The retargeted clip the target plays, or nil.
+@(private = "file")
+target_clip :: proc() -> ^domain.Clip {
+	job := target_job()
+	return job_done(job) && job.ok ? &job.clip : nil
 }
 
 clip_duration :: proc(clip: ^domain.Clip) -> f32 {
@@ -786,16 +798,21 @@ retarget_center :: proc() {
 		} else if both && !camera.dragging && hovered(clay.ID("retarget-canvas", u32(Retarget_Side.Source))) {
 			s.side = .Source
 		}
+		// The clip editor draws the preview while it is open.
+		editing := clip_editor_shown()
 		if clay.UI()({layout = {sizing = {grow(), grow()}, childGap = pxu(SPACE_2)}}) {
 			for side in sides {
 				rig := &s.rigs[side]
 				canvas := clay.ID("retarget-canvas", u32(side))
-				if side == s.side {
-					preview_input(rig, canvas)
+				draw: ^Custom_Draw
+				if !editing {
+					if side == s.side {
+						preview_input(rig, canvas)
+					}
+					view_pose(rig)
+					draw = new(Custom_Draw, context.temp_allocator)
+					draw^ = Preview_Draw{rig}
 				}
-				view_pose(rig)
-				draw := new(Custom_Draw, context.temp_allocator)
-				draw^ = Preview_Draw{rig}
 				if clay.UI(clay.ID("retarget-viewport", u32(side)))({
 					layout = {sizing = {grow(), grow()}, childAlignment = {x = .Center, y = .Center}},
 					backgroundColor = t.viewport,
@@ -821,9 +838,9 @@ retarget_center :: proc() {
 	}
 }
 
-@(private = "file")
+@(private)
 PREVIEW_SIDES := [?]string{"Source", "Target"}
-@(private = "file")
+@(private)
 PREVIEW_ANGLES := [?]string{"Front", "Side", "Orbit"}
 
 // Whether the toolbar took two rows when last laid out.
@@ -868,6 +885,36 @@ preview_input :: proc(rig: ^Retarget_Rig, canvas: clay.ElementId) {
 	s := &app.retarget
 	camera := &s.camera
 	over := hovered(canvas)
+	camera_input(camera, over)
+	// The bone under the pointer, from where the last frame drew the joints.
+	camera.hover = -1
+	if over && camera.show_bones && rig.view.source != nil && !camera.moved {
+		best := px(10) * px(10)
+		for p, i in rig.view.screen {
+			d := linalg.length2(p - ui.pointer)
+			if d < best && bone_shown(rig, i) {
+				best, camera.hover = d, i
+			}
+		}
+	}
+	if ui.released && camera.dragging {
+		// A bone clicked: one of a patch-matching pair being added, the role
+		// selected in the mapping table, or a selection of its own role.
+		if !camera.moved && camera.hover >= 0 && !patch_preview_click(s.side, camera.hover) {
+			if s.selected_role >= 0 {
+				rig_assign(rig, domain.Role(s.selected_role), camera.hover)
+			} else if role := rig.role_of[camera.hover]; role >= 0 {
+				s.selected_role = role
+				s.tab = .Mapping
+			}
+		}
+		camera.dragging, camera.moved = false, false
+	}
+}
+
+// Orbit by dragging and zoom with the wheel over a preview; the release is
+// the caller's, which may take it as a click.
+camera_input :: proc(camera: ^Camera, over: bool) {
 	if over && ui.wheel.y != 0 {
 		camera.zoom = clamp(camera.zoom * math.pow(1.15, ui.wheel.y), 0.2, 8)
 		ui.wheel = {}
@@ -895,30 +942,6 @@ preview_input :: proc(rig: ^Retarget_Rig, canvas: clay.ElementId) {
 			camera.pitch = clamp(camera.pitch + d.y * 0.01, -1.45, 1.45)
 		}
 		camera.last = ui.pointer
-	}
-	// The bone under the pointer, from where the last frame drew the joints.
-	camera.hover = -1
-	if over && camera.show_bones && rig.view.source != nil && !camera.moved {
-		best := px(10) * px(10)
-		for p, i in rig.view.screen {
-			d := linalg.length2(p - ui.pointer)
-			if d < best && bone_shown(rig, i) {
-				best, camera.hover = d, i
-			}
-		}
-	}
-	if ui.released && camera.dragging {
-		// A bone clicked: one of a patch-matching pair being added, the role
-		// selected in the mapping table, or a selection of its own role.
-		if !camera.moved && camera.hover >= 0 && !patch_preview_click(s.side, camera.hover) {
-			if s.selected_role >= 0 {
-				rig_assign(rig, domain.Role(s.selected_role), camera.hover)
-			} else if role := rig.role_of[camera.hover]; role >= 0 {
-				s.selected_role = role
-				s.tab = .Mapping
-			}
-		}
-		camera.dragging, camera.moved = false, false
 	}
 }
 
@@ -990,9 +1013,9 @@ preview_legend :: proc() {
 	}
 }
 
-// Play, scrub, trim and split the clip shown: the source's clip, or the
-// target's rest pose until retargeted motion comes; at a speed, a frame at a
-// time if asked.
+// Play and scrub the clip shown: the source's clip, or the target's rest pose
+// until retargeted motion comes; at a speed, a frame at a time if asked. The
+// clip editor trims, cuts and splits it.
 @(private = "file")
 timeline :: proc(rig: ^Retarget_Rig) {
 	s := &app.retarget
@@ -1022,42 +1045,17 @@ timeline :: proc(rig: ^Retarget_Rig) {
 		} else {
 			duration := clip_duration(clip)
 			fraction := duration > 0 ? clamp(rig.time / duration, 0, 1) : 0
-			frames := max(clip.frames, 1)
-			first, last, selected := trim_selection(frames)
-			band := selected ? [2]f32{f32(first) / f32(frames), f32(last + 1) / f32(frames)} : {1, 0}
-			if f, scrubbed, started := scrubber("retarget-scrub", fraction, band, extras_marker_fractions(frames)); scrubbed {
+			if f, scrubbed := scrubber("retarget-scrub", fraction, extras_marker_fractions(clip.frames)); scrubbed {
 				rig.time = f * duration
 				rig.playing = false
-				// In trim mode, or with Shift held, a drag selects frames.
-				if trim_selecting || sdl.GetModState() & sdl.KMOD_SHIFT != {} {
-					at := min(int(f * f32(frames)), frames - 1)
-					if started {
-						trim_anchor = at
-					}
-					field_set(&s.trim_first, fmt.tprint(min(trim_anchor, at)))
-					field_set(&s.trim_last, fmt.tprint(max(trim_anchor, at)))
-				}
 			}
 			frame := clip.fps > 0 ? min(int(rig.time * clip.fps), clip.frames - 1) : 0
 			label(fmt.tprintf("%d / %d", frame + 1, clip.frames), t.text_muted, SIZE_SMALL, .Mono, .None)
-			// M places or takes away a split marker at the frame shown.
-			if !ui.text_field && key_pressed(sdl.K_M) {
-				extras_toggle_marker(clip.fps > 0 ? min(int(rig.time * clip.fps + 0.5), clip.frames - 1) : 0, clip.frames)
-			}
-			// Delete cuts the selected frames, K keeps them, as the Output
-			// panel's buttons do: the frames after are numbered anew.
-			if selected && edits != nil && !ui.text_field {
-				cut := key_pressed(sdl.K_DELETE) || key_pressed(sdl.K_BACKSPACE)
-				if cut || key_pressed(sdl.K_K) {
-					append(&edits.done, domain.Frame_Range{first = first, last = last, cut = cut})
-					clear(&edits.undone)
-					field_set(&s.trim_first, "")
-					field_set(&s.trim_last, "")
-				}
-			}
 		}
-		if button("retarget-trim", trim_selecting ? "Done" : "Trim…", trim_selecting ? .Primary : .Normal, enabled = clip != nil) {
-			trim_selecting = !trim_selecting
+		// E opens the clip editor too, unless a field (here or in a column
+		// laid out after this one) is being typed in.
+		if button("retarget-edit-clip", "Edit clip…", enabled = clip != nil) || clip != nil && !ui.text_field && !ui.text_input && key_pressed(sdl.K_E) {
+			clip_editor_start(rig.clip)
 		}
 	}
 	if row() {
@@ -1066,36 +1064,12 @@ timeline :: proc(rig: ^Retarget_Rig) {
 	if row() {
 		label(source.clips[max(rig.clip, 0)].name, t.text, SIZE_SMALL, .Mono, .None)
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		switch {
-		case trim_selecting:
-			muted("Drag over frames to select them: Delete cuts them, K keeps them.", SIZE_SMALL)
-		case edits != nil && len(edits.done) > 0:
+		if edits != nil && len(edits.done) > 0 {
 			muted(presenters.trims_text(edits.done[:]), SIZE_SMALL)
-		case:
-			muted("Shift-drag or Trim… to select frames.", SIZE_SMALL)
+		} else {
+			muted("Edit clip… (E) trims, cuts and splits it.", SIZE_SMALL)
 		}
 	}
-}
-
-// Whether a drag on the timeline selects frames rather than scrubbing, and
-// the frame the selection started at.
-@(private = "file")
-trim_selecting: bool
-
-@(private = "file")
-trim_anchor: int
-
-// The frames selected for a trim (the Output panel's first and last fields),
-// within a clip of frames frames.
-@(private = "file")
-trim_selection :: proc(frames: int) -> (first, last: int, ok: bool) {
-	s := &app.retarget
-	a, a_ok := strconv.parse_int(strings.trim_space(field_text(&s.trim_first)))
-	b, b_ok := strconv.parse_int(strings.trim_space(field_text(&s.trim_last)))
-	if !a_ok || !b_ok || a < 0 || b < a || a >= frames {
-		return
-	}
-	return a, min(b, frames - 1), true
 }
 
 // Each run of set flags as a bar over its frames' share of a bar width wide.
@@ -1121,25 +1095,22 @@ hit_runs :: proc(hit: []bool, width: f32, color: clay.Color, height: f32) {
 	}
 }
 
-// A bar that sets a fraction by clicking or dragging on it; band, from and
-// to as fractions, shows a selection under it, and marks (fractions) ticks
-// on it; hit_before and hit_after (a flag per frame) light the frames that
-// penetrate before steps 3-5 (faint) and after them (strong); started says a
-// drag began this frame.
+// A bar that sets a fraction by clicking or dragging on it; marks (fractions)
+// tick it; hit_before and hit_after (a flag per frame) light the frames that
+// penetrate before steps 3-5 (faint) and after them (strong).
 @(private = "file")
-scrubber :: proc(id: string, fraction: f32, band := [2]f32{1, 0}, marks: []f32 = nil, hit_before: []bool = nil, hit_after: []bool = nil) -> (value: f32, changed, started: bool) {
+scrubber :: proc(id: string, fraction: f32, marks: []f32 = nil, hit_before: []bool = nil, hit_after: []bool = nil) -> (value: f32, changed: bool) {
 	t := ui.theme
 	eid := clay.ID(id)
 	@(static) dragging: bool
 	if ui.pressed && hovered(eid) {
 		dragging = true
-		started = true
 	}
 	if !ui.down {
 		dragging = false
 	}
 	value = fraction
-	// The bar's width in the last frame, for the selection under it.
+	// The bar's width in the last frame, for the marks on it.
 	width: f32
 	if data := clay.GetElementData(eid); data.found {
 		width = data.boundingBox.width
@@ -1152,14 +1123,6 @@ scrubber :: proc(id: string, fraction: f32, band := [2]f32{1, 0}, marks: []f32 =
 	}
 	if clay.UI(eid)({layout = {sizing = {grow(), fixed(CONTROL_HEIGHT)}, childAlignment = {y = .Center}}}) {
 		if clay.UI()({layout = {sizing = {grow(), fixed(4)}}, backgroundColor = t.border, cornerRadius = clay.CornerRadiusAll(px(2))}) {
-			if band.y > band.x {
-				if clay.UI()({
-					layout = {sizing = {clay.SizingFixed((band.y - band.x) * width), fixed(12)}},
-					floating = {attachTo = .Parent, offset = {band.x * width, 0}, attachment = {element = .LeftCenter, parent = .LeftCenter}},
-					backgroundColor = {t.selection.r, t.selection.g, t.selection.b, 170},
-					border = {color = t.focus, width = clay.BorderOutside(1)},
-				}) {}
-			}
 			hit_runs(hit_before, width, {t.error.r, t.error.g, t.error.b, 70}, 10)
 			hit_runs(hit_after, width, t.error, 14)
 			for m in marks {
@@ -1560,7 +1523,7 @@ target_timeline :: proc(rig: ^Retarget_Rig) {
 		duration := clip_duration(clip)
 		fraction := duration > 0 ? clamp(rig.time / duration, 0, 1) : 0
 		report := &s.preview_shown.retarget_report
-		if f, scrubbed, _ := scrubber("retarget-target-scrub", fraction, {1, 0}, hit_before = report.check_before.hit, hit_after = report.check.hit); scrubbed {
+		if f, scrubbed := scrubber("retarget-target-scrub", fraction, hit_before = report.check_before.hit, hit_after = report.check.hit); scrubbed {
 			rig.time = f * duration
 			rig.playing = false
 		}

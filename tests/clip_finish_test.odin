@@ -151,6 +151,61 @@ several_cuts_remove_the_frames_they_name :: proc(t: ^testing.T) {
 	testing.expect(t, pieces[0] == {0, 29, "Walk_N"} && pieces[1] == {30, 59, "take_2"} && pieces[2] == {60, 99, "Run_N"})
 }
 
+// Trims and cuts made one after another (as the clip editor's undo history
+// held them) become one trim and its cuts, as --trim and --cut give them,
+// which leave the same frames and come back unchanged through ordered_cuts;
+// split markers follow the frames kept.
+@(test)
+kept_frames_round_trip_through_trim_and_cuts :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+
+	// Keep 10-89, then cut 5-9 of that (15-19), then 50-59 of what is left (65-74).
+	sequence := []domain.Frame_Range{{first = 10, last = 89}, {first = 5, last = 9, cut = true}, {first = 50, last = 59, cut = true}}
+	kept := domain.kept_frames(100, sequence)
+	for k, f in kept {
+		testing.expectf(t, k == (f >= 10 && f <= 89 && (f < 15 || f > 19) && (f < 65 || f > 74)), "frame %d kept %v", f, k)
+	}
+	edits := domain.edits_for_kept(kept)
+	testing.expect_value(t, len(edits), 3)
+	testing.expect(t, edits[0] == {first = 10, last = 89})
+	testing.expect(t, edits[1] == {first = 55, last = 64, cut = true} && edits[2] == {first = 5, last = 9, cut = true})
+	// The CLI orders the cuts the same way.
+	reordered := domain.ordered_cuts(edits[1:])
+	testing.expect(t, len(reordered) == 2 && reordered[0] == edits[1] && reordered[1] == edits[2])
+
+	_, _, clip := walker(100, 1)
+	for f in 0 ..< clip.frames {
+		clip.translations[f * 3].y = f32(f)
+	}
+	for range in edits {
+		ok: bool
+		clip, ok = domain.trim_clip(clip, range)
+		testing.expect(t, ok)
+	}
+	at := 0
+	for k, f in kept {
+		if k {
+			testing.expect_value(t, int(clip.translations[at * 3].y), f)
+			at += 1
+		}
+	}
+	testing.expect_value(t, clip.frames, at)
+
+	// The whole clip needs no edit; a refused cut changes nothing.
+	testing.expect_value(t, len(domain.edits_for_kept(domain.kept_frames(40, {{first = 0, last = 39, cut = true}}))), 0)
+	testing.expect_value(t, domain.kept_frame(kept, 0), 10)
+	testing.expect_value(t, domain.kept_frame(kept, 5), 20)
+	testing.expect_value(t, domain.kept_frame(kept, 70), -1)
+
+	// Markers at 5 (before the first kept frame), 17 (cut: the next kept is
+	// 20), 20 (where 17 went), 40 and 95 (past the last kept).
+	markers := domain.markers_on_kept(kept, {5, 17, 20, 40, 95})
+	testing.expect(t, markers[0] == -1 && markers[1] == 5 && markers[2] == -1 && markers[3] == 25 && markers[4] == -1)
+}
+
 // Twice as fast is half as many frames; reversed starts where it ended.
 @(test)
 retimed_and_reversed_clips_keep_their_ends :: proc(t: ^testing.T) {

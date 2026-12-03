@@ -221,7 +221,7 @@ handle_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
 		w.pointer = {event.motion.x * w.density, event.motion.y * w.density}
 	case .MOUSE_BUTTON_DOWN:
 		if event.button.button == 1 {
-			w.down, w.pressed = true, true
+			w.down, w.pressed, w.double = true, true, event.button.clicks >= 2
 		}
 	case .MOUSE_BUTTON_UP:
 		if event.button.button == 1 {

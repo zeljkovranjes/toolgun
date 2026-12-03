@@ -4,7 +4,6 @@ import "core:fmt"
 import "core:math"
 import "core:mem/virtual"
 import "core:path/filepath"
-import "core:strconv"
 import "core:strings"
 import "core:time"
 
@@ -85,14 +84,12 @@ Retarget_State :: struct {
 	output:       ^Job,
 	output_path:  string,
 	// The job writing a model (an export or an append), and the trims and
-	// cuts made to each of the source's clips (undone ones kept for redo),
-	// for the file they were made on, with the frame range being typed.
+	// cuts made to each of the source's clips (in the clip editor), for the
+	// file they were made on.
 	writing:      ^Job,
 	written_seen: ^Job,
 	edits:        [dynamic]Clip_Edits,
 	edits_for:    ^Job,
-	trim_first:   Field,
-	trim_last:    Field,
 	compat_arena: virtual.Arena,
 	compat:       Maybe(domain.Compatibility),
 	// The role chosen in the mapping table (its bone shows in the preview,
@@ -199,10 +196,9 @@ Number_Option :: enum {
 	Reach_Ball_Forward,
 }
 
-// A clip's trims and cuts in the order made, and those undone.
+// A clip's trims and cuts in the order they are made.
 Clip_Edits :: struct {
 	done:   [dynamic]domain.Frame_Range,
-	undone: [dynamic]domain.Frame_Range,
 	// Also written mirrored (<clip>_mirror), and previewed so.
 	mirror: bool,
 }
@@ -252,7 +248,7 @@ retarget_busy :: proc() -> bool {
 		busy ||= rig.loading != nil && !job_done(rig.loading)
 		busy ||= rig.clip_job != nil && !job_done(rig.clip_job)
 	}
-	for job in ([?]^Job{s.presets, s.targets, s.output, s.saving, s.writing, s.preview, s.duo.run, s.duo.writing, s.duo.opening[.A], s.duo.opening[.B]}) {
+	for job in ([?]^Job{s.presets, s.targets, s.output, s.saving, s.writing, s.preview, s.duo.run, s.duo.writing, s.duo.opening[.A], s.duo.opening[.B], clip_editor_target()}) {
 		busy ||= job != nil && !job_done(job)
 	}
 	return busy || s.duo.pending
@@ -481,36 +477,57 @@ preview_update :: proc() {
 			onto.time, onto.playing = s.rigs[.Source].time, s.rigs[.Source].playing
 		}
 	}
+	if !preview_ready() {
+		return
+	}
 	from, onto := &s.rigs[.Source], &s.rigs[.Target]
-	clip := from.clip_job
-	compat, judged := s.compat.?
-	if from.shown == nil || onto.shown == nil || clip == nil || !job_done(clip) || !clip.ok || s.presets == nil || !job_done(s.presets) || !judged {
-		return
-	}
-	if compat.verdict == .Incompatible && domain.RETARGET_PASSES[.Patch_Match] == nil {
-		return
-	}
 	edits := clip_edits(from.clip)
-	key := Preview_Key{clip, from.shown, onto.shown, s.presets, from.version, onto.version, s.options_version, edits_hash(edits)}
+	key := Preview_Key{from.clip_job, from.shown, onto.shown, s.presets, from.version, onto.version, s.options_version, edits_hash(edits)}
 	if key == s.preview_key {
 		return
 	}
 	s.preview_key = key
 	job_drop(&s.preview)
+	s.preview = retarget_preview_job(edits != nil ? edits.done[:] : nil, extras_preview_finish())
+}
+
+// Whether the previewed clip can be retargeted: both rigs, the clip and the
+// presets read, and bodies that fit (or patch matching to bridge them).
+@(private = "file")
+preview_ready :: proc() -> bool {
+	s := &app.retarget
+	from, onto := &s.rigs[.Source], &s.rigs[.Target]
+	clip := from.clip_job
+	compat, judged := s.compat.?
+	if from.shown == nil || onto.shown == nil || clip == nil || !job_done(clip) || !clip.ok || s.presets == nil || !job_done(s.presets) || !judged {
+		return false
+	}
+	return compat.verdict != .Incompatible || domain.RETARGET_PASSES[.Patch_Match] != nil
+}
+
+// Starts retargeting the previewed clip onto the target, with its trims and
+// cuts and a finish; nil until preview_ready.
+retarget_preview_job :: proc(edits: []domain.Frame_Range, finish: Maybe(domain.Finish_Options)) -> ^Job {
+	s := &app.retarget
+	if !preview_ready() {
+		return nil
+	}
+	from, onto := &s.rigs[.Source], &s.rigs[.Target]
+	clip := from.clip_job
 	job := job_new(.Retarget_Preview)
 	job.from_rig = {source = from.shown.source, mapping = from.mapping, preset = job_text(job, from.preset)}
 	job.onto_rig = {source = onto.shown.source, mapping = onto.mapping, preset = job_text(job, onto.preset)}
 	job.presets = s.presets.presets
 	job.clip = clip.clip
 	job.title = job_text(job, from.shown.source.clips[from.clip].name)
-	if edits != nil && len(edits.done) > 0 {
-		job.edits = make([]domain.Frame_Range, len(edits.done), job_allocator(job))
-		copy(job.edits, edits.done[:])
+	if len(edits) > 0 {
+		job.edits = make([]domain.Frame_Range, len(edits), job_allocator(job))
+		copy(job.edits, edits)
 	}
 	job.retarget_options = s.options
 	job.patch_choice = patch_choice(job)
-	job.finish = extras_preview_finish()
-	s.preview = job_go_reading(job, from.shown, onto.shown, clip, s.presets)
+	job.finish = finish
+	return job_go_reading(job, from.shown, onto.shown, clip, s.presets)
 }
 
 @(private = "file")
@@ -676,7 +693,8 @@ preset_label :: proc(rig: ^Retarget_Rig, name: string) -> string {
 	return name
 }
 
-// The retargeter window's frame.
+// The retargeter window's frame. While the clip editor is open, the window
+// under it shows but takes no input.
 retarget_frame :: proc() {
 	s := &app.retarget
 	retarget_poll()
@@ -685,7 +703,11 @@ retarget_frame :: proc() {
 	delta := f32(now - s.last_tick) / 1000
 	s.last_tick = now
 	extras_play(delta)
-	extras_take_drops()
+	clip_editor_poll()
+	ui.inert = clip_editor_shown()
+	if !ui.inert {
+		extras_take_drops()
+	}
 	if key_pressed(sdl.K_O, CTRL) {
 		dialog_open_file(.Retarget_Source)
 	}
@@ -705,6 +727,8 @@ retarget_frame :: proc() {
 			retarget_right()
 		}
 		picker_popups()
+		ui.inert = false
+		clip_editor(delta)
 	}
 }
 
@@ -960,9 +984,12 @@ clips_pick :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source, on: bo
 }
 
 // The clips of a file: ticked ones are retargeted, the selected one plays in
-// the preview.
+// the preview; Edit… (or a double-click) opens one in the clip editor. Each
+// row shows what the editor made of it: its length kept and the clips a split
+// makes.
 @(private = "file")
 clips_list :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source) {
+	t := ui.theme
 	list_id := clay.ID("retarget-clips")
 	selected := max(rig.clip, 0)
 	focused, changed := list_keys(list_id, &selected, len(source.clips))
@@ -981,9 +1008,13 @@ clips_list :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source) {
 				continue
 			}
 			id := clay.ID("retarget-clip", u32(i))
-			if clicked(id) && !hovered(clay.ID("retarget-clip-pick", u32(i))) {
+			on_control := hovered(clay.ID("retarget-clip-pick", u32(i))) || hovered(clay.ID("retarget-clip-edit", u32(i)))
+			if clicked(id) && !on_control {
 				focus_on(list_id)
 				rig_preview_clip(rig, i)
+				if ui.double {
+					clip_editor_start(i)
+				}
 			}
 			// A clip loaded for the preview knows its length.
 			info := clip
@@ -993,12 +1024,39 @@ clips_list :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source) {
 			if clay.UI(id)(list_row(id, i == rig.clip)) {
 				_ = checkbox("retarget-clip-pick", &rig.picked[i], index = u32(i))
 				if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
-					label(clip.name, ui.theme.text, SIZE_SMALL, .Mono, .None)
-					label(presenters.clip_text(info), ui.theme.text_muted, SIZE_SMALL, wrap = .None)
+					label(clip.name, t.text, SIZE_SMALL, .Mono, .None)
+					label(edited_clip_text(i, info), t.text_muted, SIZE_SMALL)
+					if pieces := split_pieces(i, source); len(pieces) > 0 {
+						names := make([]string, len(pieces), context.temp_allocator)
+						for p, k in pieces {
+							names[k] = p.name
+						}
+						label(fmt_tprint("Split into ", strings.join(names, ", ", context.temp_allocator)), t.text_muted, SIZE_SMALL, .Mono)
+					}
+				}
+				if button("retarget-clip-edit", "Edit…", index = u32(i)) {
+					clip_editor_start(i)
 				}
 			}
 		}
 	}
+}
+
+// A clip's length as written: the frames its trims and cuts keep, of all.
+@(private = "file")
+edited_clip_text :: proc(i: int, info: usecases.Clip_Info) -> string {
+	edits := clip_edits(i)
+	if edits == nil || len(edits.done) == 0 || info.frames <= 0 {
+		return presenters.clip_text(info)
+	}
+	kept := 0
+	for k in domain.kept_frames(info.frames, edits.done[:], context.temp_allocator) {
+		kept += k ? 1 : 0
+	}
+	if info.fps <= 0 {
+		return fmt.tprintf("%d of %d frames kept", kept, info.frames)
+	}
+	return fmt.tprintf("%d of %d frames kept · %.1f s", kept, info.frames, f32(kept) / info.fps)
 }
 
 @(private = "file")
@@ -1219,64 +1277,37 @@ planned_list :: proc(source: ^usecases.Retarget_Source, picked: []int, existing:
 	}
 }
 
-// Keeps or cuts a frame range of the previewed clip, as the export writes
-// it; each step can be undone, redone, or all of them dropped.
+// The previewed clip's edits in a line, the clip editor that makes them, and
+// its mirror.
 @(private = "file")
 trim_panel :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source) {
-	s := &app.retarget
 	t := ui.theme
 	index := max(rig.clip, 0)
 	edits := clip_edits(index)
 	if edits == nil {
 		return
 	}
-	label(fmt_tprint("Trim ", source.clips[index].name), t.text, SIZE_SMALL, .Semibold, .None)
+	label(fmt_tprint("Clip ", source.clips[index].name), t.text, SIZE_SMALL, .Semibold, .None)
 	frames := source.clips[index].frames
 	if loaded := rig_clip(rig); loaded != nil {
 		frames = loaded.frames
-	}
-	if row(SPACE_2) {
-		_ = field("retarget-trim-first", &s.trim_first, "first")
-		_ = field("retarget-trim-last", &s.trim_last, "last")
-	}
-	first, first_ok := strconv.parse_int(strings.trim_space(field_text(&s.trim_first)))
-	last, last_ok := strconv.parse_int(strings.trim_space(field_text(&s.trim_last)))
-	valid := first_ok && last_ok && first >= 0 && last >= first
-	if row(SPACE_2) {
-		if button("retarget-trim-keep", "Keep frames", enabled = valid) {
-			append(&edits.done, domain.Frame_Range{first = first, last = last})
-			clear(&edits.undone)
-		}
-		if button("retarget-trim-cut", "Cut frames", enabled = valid) {
-			append(&edits.done, domain.Frame_Range{first = first, last = last, cut = true})
-			clear(&edits.undone)
-		}
-	}
-	if row(SPACE_2) {
-		if button("retarget-trim-undo", "Undo", enabled = len(edits.done) > 0) {
-			append(&edits.undone, pop(&edits.done))
-		}
-		if button("retarget-trim-redo", "Redo", enabled = len(edits.undone) > 0) {
-			append(&edits.done, pop(&edits.undone))
-		}
-		if button("retarget-trim-restore", "Restore", enabled = len(edits.done) > 0) {
-			clear(&edits.done)
-			clear(&edits.undone)
-		}
 	}
 	if len(edits.done) > 0 {
 		muted(fmt.tprintf("%s of %d frames: %s", source.clips[index].name, frames, presenters.trims_text(edits.done[:])), SIZE_SMALL)
 	} else if frames > 0 {
 		muted(fmt.tprintf("%d frames, written whole.", frames), SIZE_SMALL)
 	}
-	// The previewed clip's mirror: shown in the preview (on the target too,
-	// as retargeted) and written beside the clip as <clip>_mirror.
 	if row(SPACE_2) {
+		if button("retarget-trim-edit", "Edit clip…", enabled = rig_clip(rig) != nil) {
+			clip_editor_start(index)
+		}
+		// The previewed clip's mirror: shown in the preview (on the target
+		// too, as retargeted) and written beside the clip as <clip>_mirror.
 		if button("retarget-mirror", edits.mirror ? "Unmirror" : "Mirror") {
 			edits.mirror = !edits.mirror
 		}
-		muted(edits.mirror ? fmt.tprintf("Previewing the mirror; %s%s is written too.", source.clips[index].name, usecases.MIRROR_SUFFIX) : "Left and right swapped, root motion and footsteps too.", SIZE_SMALL)
 	}
+	muted(edits.mirror ? fmt.tprintf("Previewing the mirror; %s%s is written too.", source.clips[index].name, usecases.MIRROR_SUFFIX) : "Mirror swaps left and right, root motion and footsteps too.", SIZE_SMALL)
 }
 
 // What the last export or append wrote and read back, or why it failed.
@@ -1399,7 +1430,6 @@ clip_edits :: proc(i: int) -> ^Clip_Edits {
 	if s.edits_for != rig.shown {
 		for &e in s.edits {
 			delete(e.done)
-			delete(e.undone)
 		}
 		clear(&s.edits)
 		s.edits_for = rig.shown
@@ -1430,6 +1460,24 @@ output_vmdl_path :: proc() -> (path, problem: string) {
 	}
 	joined, _ := filepath.join({app.project.shown.project.project.directory, "Assets", folder, file}, context.temp_allocator)
 	return joined, ""
+}
+
+// Where Convert writes, as retarget convert's flags: --to the new model or
+// --append the one chosen; none until that is known.
+retarget_output_args :: proc() -> []string {
+	s := &app.retarget
+	out := make([dynamic]string, 0, 2, context.temp_allocator)
+	switch s.output_mode {
+	case .New_File:
+		if path, problem := output_vmdl_path(); problem == "" {
+			append(&out, "--to", path)
+		}
+	case .Existing:
+		if s.output_path != "" {
+			append(&out, "--append", s.output_path)
+		}
+	}
+	return out[:]
 }
 
 // The indices of the clips ticked for writing.
