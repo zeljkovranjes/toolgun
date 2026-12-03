@@ -94,7 +94,8 @@ file_has_sha256 :: proc(path, expected: string) -> bool {
 }
 
 // Downloads url to path through curl unless path already has the hash; the
-// file only takes path's place once its hash matches.
+// file only takes path's place once its hash matches. A download that moves
+// under 1 kB/s for 30 s stops; a slow one that keeps moving does not.
 @(private = "file")
 download_checked :: proc(url, path, sha256: string) -> (error: string) {
 	if file_has_sha256(path, sha256) {
@@ -106,7 +107,7 @@ download_checked :: proc(url, path, sha256: string) -> (error: string) {
 	if pipe_err != nil {
 		return fmt.aprintf("could not start curl: %s", os.error_string(pipe_err))
 	}
-	command := []string{"curl", "--silent", "--show-error", "--fail", "--location", "--max-time", "90", "--header", "User-Agent: toolgun", "--output", temporary, url}
+	command := []string{"curl", "--silent", "--show-error", "--fail", "--location", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "30", "--max-time", "1800", "--header", "User-Agent: toolgun", "--output", temporary, url}
 	process, start_err := os.process_start({command = command, stderr = stderr_w})
 	os.close(stderr_w)
 	if start_err != nil {
