@@ -183,7 +183,8 @@ read :: proc(data: []byte, name, source_path: string, files: Files) -> (c: model
 				}
 				library := read_materials(string(bytes), path) or_return
 				for m in library {
-					materials[material_index(&materials, &material_ids, m.name)] = m
+					at := material_index(&materials, &material_ids, m.name)
+					materials[at] = m
 				}
 			}
 		case "f":
