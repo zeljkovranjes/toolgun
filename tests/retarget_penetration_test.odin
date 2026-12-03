@@ -351,6 +351,56 @@ corrections_change_smoothly :: proc(t: ^testing.T) {
 	}
 }
 
+// What steps 3 and 4 add turns a bone between two frames by at most its own
+// turn there plus 3 degrees (or 3 where it turns less), round the seam: on
+// Quaternius's goblin, casual and base characters' run onto the Citizen,
+// whose big-bellied stylised bodies had the frames' solves push a forearm
+// out of the belly on either side, or swing it nearly half a turn so its
+// twist round the new direction flipped, 115-170 degrees in one frame.
+@(test)
+contact_steps_turn_no_faster_than_the_motion :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	s := adapters.os_services()
+	engine := engine_with_citizen(s)
+	if engine == "" {
+		return
+	}
+	onto, onto_ok := rig_of(t, s, join(engine, "addons/citizen/Assets/models/citizen/citizen.vmdl"), engine)
+	if !onto_ok {
+		return
+	}
+	QUATERNIUS :: "/tmp/toolgun-fixtures/quaternius/ultimatedanimatedcharacter/"
+	for name in ([]string{"goblin_male.glb", "casual_female.glb", "base_character.glb"}) {
+		path := join(QUATERNIUS, name)
+		if !os.exists(path) {
+			continue
+		}
+		from, from_ok := rig_of(t, s, path, engine)
+		if !from_ok {
+			continue
+		}
+		for info, index in from.source.clips {
+			if info.name != "Run" {
+				continue
+			}
+			clip, clip_error := usecases.retarget_load_clip(s, from.source, index)
+			if !testing.expect(t, clip_error == "", clip_error) {
+				continue
+			}
+			options := domain.DEFAULT_RETARGET_OPTIONS
+			options.passes = {.Baseline, .Foot_Contacts}
+			early, _ := usecases.retarget_clip(from, onto, clip, options)
+			options.passes += {.Contacts}
+			late, _ := usecases.retarget_clip(from, onto, clip, options)
+			row := correction_steps(onto.source.skeleton, early, late, 3, 3)
+			testing.expectf(t, row.step <= row.step_allow, "%s Run: %s's correction changes %.1f degrees into frame %d (allowed %.1f)", name, row.step_bone, row.step, row.step_frame, row.step_allow)
+		}
+	}
+}
+
 // Walks and runs onto the Human through every pass (UE5's ThirdPersonWalk
 // and ThirdPersonRun, three.js's Soldier walk and run): the planted feet
 // hold (slide under 5 mm per contact), and no leg bone pops or steps much

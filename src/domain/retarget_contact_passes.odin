@@ -17,7 +17,8 @@ frame_flags :: proc(job: ^Retarget_Job, frames: int) -> []bool {
 	return make([]bool, frames, job.allocator)
 }
 
-// Steps 3 (sphere proxies and sensors) then 4 (contact terms).
+// Steps 3 (sphere proxies and sensors) then 4 (contact terms), the turns
+// they add made continuous over frames together.
 contacts_pass :: proc(job: ^Retarget_Job, clip: ^Clip, report: ^Retarget_Report) {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	setup, ok := contact_setup(job, job.options.body, context.temp_allocator)
@@ -26,8 +27,11 @@ contacts_pass :: proc(job: ^Retarget_Job, clip: ^Clip, report: ^Retarget_Report)
 	}
 	context.allocator = context.temp_allocator
 	report.check_before = penetration_check(setup.target, clip^, job.options.check, frame_flags(job, clip.frames))
+	loop := plays_round(setup.target.skeleton, clip^)
+	bones, before := limb_turns(setup.target, clip^)
 	report.proxies = retarget_proxies(&setup, job.source_clip, clip, job.options.proxies)
 	report.terms = retarget_terms(&setup, job.source_clip, clip, job.options.terms)
+	correction_continuity(clip, bones, before, job.options.proxies.smooth * max(clip.fps, 1) / 30, loop)
 }
 
 // Step 5.

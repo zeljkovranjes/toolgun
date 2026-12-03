@@ -57,7 +57,15 @@ corpus_corrections_change_smoothly :: proc(t: ^testing.T) {
 	corpus_files(CORPUS, &files)
 	slice.sort(files[:])
 	rows := make([dynamic]Corpus_Row)
+	keep := context.allocator
 	for path in files {
+		// Each file's rig and clips in an arena of their own, freed after
+		// it: the corpus holds hundreds of clips, all of them at once
+		// passed 6 GB.
+		file_arena: virtual.Arena
+		_ = virtual.arena_init_growing(&file_arena)
+		defer virtual.arena_destroy(&file_arena)
+		context.allocator = virtual.arena_allocator(&file_arena)
 		source, error := usecases.retarget_open(s, path, context.allocator, engine, images = false)
 		if error != "" {
 			continue
@@ -76,11 +84,15 @@ corpus_corrections_change_smoothly :: proc(t: ^testing.T) {
 					continue
 				}
 				row := corpus_row(from, onto, clip)
-				row.path, row.clip, row.target = path, info.name, filepath.stem(targets[k])
+				row.path, row.clip, row.target = path, strings.clone(info.name, keep), filepath.stem(targets[k])
+				row.step_bone = strings.clone(row.step_bone, keep)
+				row.accel_bone = strings.clone(row.accel_bone, keep)
 				append(&rows, row)
+				free_all(context.temp_allocator)
 			}
 		}
 	}
+	context.allocator = keep
 	slice.sort_by(rows[:], proc(a, b: Corpus_Row) -> bool {
 		return a.excess > b.excess
 	})
@@ -113,9 +125,9 @@ CORPUS_ACCEL :: 3
 // How many clips and targets still miss the bounds, and penetrate, of the
 // 930 the corpus held on 2026-12-02.
 @(private = "file")
-CORPUS_OVER :: 569
+CORPUS_OVER :: 526
 @(private = "file")
-CORPUS_PENETRATING :: 170
+CORPUS_PENETRATING :: 169
 
 // Clips whose own motion pops (a broken source), by corpus_name.
 @(private = "file")
@@ -125,13 +137,23 @@ CORPUS_BROKEN := []string{}
 Corpus_Row :: struct {
 	path, clip, target:       string,
 	frames:                   int,
+	using steps:              Correction_Steps,
+	penetrating, lost:        int,
+	contacts:                 int,
+}
+
+// How what later steps add to a clip changes over frames: each bone's local
+// turn off the early clip's (a correction), its largest change into a frame
+// and acceleration at one past what they are allowed there (step_bound and
+// accel_bound degrees, or the motion's own turn plus that where the motion
+// turns faster), round the seam when the clip plays round.
+Correction_Steps :: struct {
 	step, accel:              f32,
 	step_allow, accel_allow:  f32,
 	step_frame, accel_frame:  int,
 	step_bone, accel_bone:    string,
+	// The larger of the two excesses (negative when both are within).
 	excess:                   f32,
-	penetrating, lost:        int,
-	contacts:                 int,
 }
 
 @(private = "file")
@@ -148,7 +170,9 @@ corpus_files :: proc(dir: string, files: ^[dynamic]string) {
 	defer os.close(handle)
 	entries, _ := os.read_dir(handle, -1, context.allocator)
 	for entry in entries {
-		if entry.type == .Directory {
+		// The rigger's fixtures: meshes it rigs and copies of other
+		// fixtures it is tried on.
+		if entry.type == .Directory && entry.name != "rigger" {
 			corpus_files(entry.fullpath, files)
 			continue
 		}
@@ -168,11 +192,15 @@ corpus_row :: proc(from, onto: usecases.Retarget_Rig, clip: domain.Clip) -> (row
 	row.frames = late.frames
 	row.penetrating = report.check.penetrating
 	row.lost, row.contacts = report.contacts.lost, report.contacts.contacts
+	row.steps = correction_steps(onto.source.skeleton, early, late, CORPUS_STEP, CORPUS_ACCEL)
+	return
+}
+
+correction_steps :: proc(skeleton: domain.Skeleton, early, late: domain.Clip, step_bound, accel_bound: f32) -> (row: Correction_Steps) {
 	frames := late.frames
 	if early.frames != frames || frames < 3 {
 		return
 	}
-	skeleton := onto.source.skeleton
 	n := len(skeleton.bones)
 	loop := domain.plays_round(skeleton, early)
 	turn :: proc(a, b: quaternion128) -> [3]f32 {
@@ -193,7 +221,7 @@ corpus_row :: proc(from, onto: usecases.Retarget_Rig, clip: domain.Clip) -> (row
 	for i in 0 ..< frames * n {
 		c[i] = late.rotations[i] * conj(early.rotations[i])
 	}
-	worst_step, worst_accel: f32 = -1, -1
+	worst_step, worst_accel := -max(f32), -max(f32)
 	for b in 0 ..< n {
 		for f in 0 ..< frames {
 			before, after := (f + frames - 1) % frames, (f + 1) % frames
@@ -203,7 +231,7 @@ corpus_row :: proc(from, onto: usecases.Retarget_Rig, clip: domain.Clip) -> (row
 			into := turn(c[f * n + b], c[before * n + b])
 			if loop || f > 0 {
 				step := linalg.length(into)
-				step_allow := own_in > CORPUS_STEP ? own_in + CORPUS_STEP : CORPUS_STEP
+				step_allow := own_in > step_bound ? own_in + step_bound : step_bound
 				if step - step_allow > worst_step {
 					worst_step = step - step_allow
 					row.step, row.step_allow, row.step_frame, row.step_bone = step, step_allow, f, skeleton.bones[b].name
@@ -212,7 +240,7 @@ corpus_row :: proc(from, onto: usecases.Retarget_Rig, clip: domain.Clip) -> (row
 			if loop || (f > 0 && f < frames - 1) {
 				accel := linalg.length(turn(c[after * n + b], c[f * n + b]) - into)
 				own := max(own_in, own_out)
-				accel_allow := own > CORPUS_ACCEL ? own + CORPUS_ACCEL : CORPUS_ACCEL
+				accel_allow := own > accel_bound ? own + accel_bound : accel_bound
 				if accel - accel_allow > worst_accel {
 					worst_accel = accel - accel_allow
 					row.accel, row.accel_allow, row.accel_frame, row.accel_bone = accel, accel_allow, f, skeleton.bones[b].name
