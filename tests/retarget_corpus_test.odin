@@ -125,9 +125,9 @@ CORPUS_ACCEL :: 3
 // How many clips and targets still miss the bounds, and penetrate, of the
 // 930 the corpus held on 2026-12-02.
 @(private = "file")
-CORPUS_OVER :: 526
+CORPUS_OVER :: 523
 @(private = "file")
-CORPUS_PENETRATING :: 169
+CORPUS_PENETRATING :: 120
 
 // Clips whose own motion pops (a broken source), by corpus_name.
 @(private = "file")
