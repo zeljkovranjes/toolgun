@@ -346,23 +346,29 @@ select_by_axis :: proc(points: [][3]f32, ids: []i32, k: int, axis: int) {
 }
 
 // Counts or factors every row, a level of the dissection at a time from
-// the deepest: its tasks in parallel, each one's rows in order.
+// the deepest: its tasks in parallel, each one's rows in order, except long
+// separators, which factor_separator spreads over the cores.
 @(private = "file")
 factor_all :: proc(f: ^Factor_State, workers: int) {
 	Level :: struct {
-		f:     ^Factor_State,
-		tasks: []Factor_Task,
+		f:       ^Factor_State,
+		tasks:   []Factor_Task,
+		workers: int,
 	}
 	for start := 0; start < len(f.tasks); {
 		end := start
 		for end < len(f.tasks) && f.tasks[end].level == f.tasks[start].level {
 			end += 1
 		}
-		level := Level{f, f.tasks[start:end]}
+		level := Level{f, f.tasks[start:end], max(2, workers / (end - start))}
 		rig_parallel_for(end - start, workers, &level, proc(data: rawptr, worker, item: int) {
 			level := (^Level)(data)
 			f := level.f
 			task := level.tasks[item]
+			if !f.counting && !task.split && task.last - task.first >= DENSE_SEPARATOR {
+				factor_separator(f, task, level.workers)
+				return
+			}
 			for k in task.first ..< task.last {
 				if f.failed || (k & 255 == 0 && rig_cancelled()) {
 					return
@@ -374,6 +380,229 @@ factor_all :: proc(f: ^Factor_State, workers: int) {
 			return
 		}
 		start = end
+	}
+}
+
+// Separators at least this long are factored by factor_separator.
+@(private = "file")
+DENSE_SEPARATOR :: 128
+
+// The rows of a separator S (task.first..<task.last, its subtree's columns
+// from task.base) in phases, most of the work on every core: (1) each row's
+// solve against the subtree's columns below S, independent per row once
+// those are final; (2) each row's update from the other S rows' entries in
+// those columns, again per row; (3) S's own block, a dense up-looking
+// factorization, in row order. The entries are the up-looking ones; only
+// the order of the sums differs.
+@(private = "file")
+factor_separator :: proc(f: ^Factor_State, task: Factor_Task, workers: int) {
+	Separator :: struct {
+		f:       ^Factor_State,
+		base:    int,
+		first:   int,
+		size:    int,
+		// Per row: the columns below S and their entries, in the order
+		// solved; the S columns of its pattern, ascending; the diagonal
+		// less the squares of the entries below S.
+		lower:   [][]i32,
+		values:  [][]f64,
+		inside:  [][]i32,
+		rest:    []f64,
+		// Row r's S part (size per row): the right-hand side, then L's
+		// entries; S's columns of L, transposed (column i's rows at i*size).
+		dense:   []f64,
+		columns: []f64,
+		// Where each column below S had its first S entry.
+		start:   []int,
+		scratch: []Separator_Scratch,
+	}
+	Separator_Scratch :: struct {
+		flag:  []i32,
+		stack: []i32,
+		x:     []f64,
+	}
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	span := task.last - task.base
+	size := task.last - task.first
+	s := Separator {
+		f       = f,
+		base    = task.base,
+		first   = task.first,
+		size    = size,
+		lower   = make([][]i32, size, context.temp_allocator),
+		values  = make([][]f64, size, context.temp_allocator),
+		inside  = make([][]i32, size, context.temp_allocator),
+		rest    = make([]f64, size, context.temp_allocator),
+		dense   = make([]f64, size * size, context.temp_allocator),
+		columns = make([]f64, size * size, context.temp_allocator),
+		start   = make([]int, task.first - task.base, context.temp_allocator),
+		scratch = make([]Separator_Scratch, workers, context.temp_allocator),
+	}
+	for &w in s.scratch {
+		w.flag = make([]i32, span, context.temp_allocator)
+		slice.fill(w.flag, -1)
+		w.stack = make([]i32, span, context.temp_allocator)
+		w.x = make([]f64, span, context.temp_allocator)
+	}
+	// (1) Each row against the columns below S, which are final.
+	rig_parallel_for(size, workers, &s, proc(data: rawptr, worker, r: int) {
+		s := (^Separator)(data)
+		f := s.f
+		if f.failed || rig_cancelled() {
+			return
+		}
+		w := &s.scratch[worker]
+		c := f.factor
+		b := s.base
+		k := s.first + r
+		node := f.order[k]
+		// The pattern, as factor_row finds it, relative to base.
+		top := k - b
+		w.flag[k - b] = i32(k)
+		for e in f.offsets[node] ..< f.offsets[node + 1] {
+			i := int(f.position[f.nodes[e]])
+			if i >= k {
+				continue
+			}
+			length := 0
+			for w.flag[i - b] != i32(k) {
+				w.stack[length] = i32(i)
+				length += 1
+				w.flag[i - b] = i32(k)
+				i = int(f.parent[i])
+			}
+			for length > 0 {
+				length -= 1
+				top -= 1
+				w.stack[top] = w.stack[length]
+			}
+		}
+		pattern := w.stack[top:k - b]
+		below := 0
+		for j in pattern {
+			if int(j) < s.first {
+				below += 1
+			}
+		}
+		// Workers allocate on the heap; the rows are freed at the end.
+		lower := make([]i32, below, runtime.heap_allocator())
+		values := make([]f64, below, runtime.heap_allocator())
+		inside := make([]i32, len(pattern) - below, runtime.heap_allocator())
+		x := w.x
+		for e in f.offsets[node] ..< f.offsets[node + 1] {
+			i := int(f.position[f.nodes[e]])
+			if i < k {
+				x[i - b] = -f.weights[e]
+			}
+		}
+		d := f.diagonal[node]
+		at, in_at := 0, 0
+		for j in pattern {
+			if int(j) >= s.first {
+				inside[in_at] = j
+				in_at += 1
+				continue
+			}
+			start := c.offsets[j]
+			l := x[int(j) - b] / c.values[start]
+			x[int(j) - b] = 0
+			for q in start + 1 ..< f.next[j] {
+				x[int(c.rows[q]) - b] -= c.values[q] * l
+			}
+			d -= l * l
+			lower[at] = j
+			values[at] = l
+			at += 1
+		}
+		slice.sort(inside)
+		row := s.dense[r * s.size:]
+		for i in inside {
+			row[int(i) - s.first] = x[int(i) - b]
+			x[int(i) - b] = 0
+		}
+		s.lower[r], s.values[r], s.inside[r], s.rest[r] = lower, values, inside, d
+	})
+	defer for r in 0 ..< size {
+		delete(s.lower[r], runtime.heap_allocator())
+		delete(s.values[r], runtime.heap_allocator())
+		delete(s.inside[r], runtime.heap_allocator())
+	}
+	if f.failed || rig_cancelled() {
+		return
+	}
+	// The S rows' entries into the columns below S, in row order.
+	c := f.factor
+	for &x in s.start {
+		x = -1
+	}
+	for r in 0 ..< size {
+		k := i32(s.first + r)
+		for j, at in s.lower[r] {
+			if s.start[int(j) - s.base] < 0 {
+				s.start[int(j) - s.base] = f.next[j]
+			}
+			c.rows[f.next[j]] = k
+			c.values[f.next[j]] = s.values[r][at]
+			f.next[j] += 1
+		}
+	}
+	// (2) Each row's update from the earlier S rows' entries there.
+	rig_parallel_for(size, workers, &s, proc(data: rawptr, worker, r: int) {
+		s := (^Separator)(data)
+		f := s.f
+		if rig_cancelled() {
+			return
+		}
+		c := f.factor
+		k := i32(s.first + r)
+		row := s.dense[r * s.size:]
+		for j, at in s.lower[r] {
+			l := s.values[r][at]
+			for q in s.start[int(j) - s.base] ..< f.next[j] {
+				i := c.rows[q]
+				if i >= k {
+					break
+				}
+				row[int(i) - s.first] -= c.values[q] * l
+			}
+		}
+	})
+	if rig_cancelled() {
+		return
+	}
+	// (3) S's block, row by row.
+	for r in 0 ..< size {
+		if r & 63 == 0 && rig_cancelled() {
+			return
+		}
+		row := s.dense[r * size:(r + 1) * size]
+		d := s.rest[r]
+		for i in s.inside[r] {
+			col := int(i) - s.first
+			l := row[col] / s.columns[col * size + col]
+			row[col] = l
+			d -= l * l
+			column := s.columns[col * size:]
+			for m in col + 1 ..< r {
+				row[m] -= column[m] * l
+			}
+		}
+		if !(d > 0) {
+			f.failed = true
+			return
+		}
+		k := s.first + r
+		diagonal := math.sqrt(d)
+		s.columns[r * size + r] = diagonal
+		c.rows[c.offsets[k]] = i32(k)
+		c.values[c.offsets[k]] = diagonal
+		for i in s.inside[r] {
+			col := int(i) - s.first
+			s.columns[col * size + r] = row[col]
+			c.rows[f.next[i]] = i32(k)
+			c.values[f.next[i]] = row[col]
+			f.next[i] += 1
+		}
 	}
 }
 
