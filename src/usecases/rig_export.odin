@@ -1,0 +1,868 @@
+package usecases
+
+import "core:fmt"
+import "core:path/filepath"
+import "core:slice"
+import "core:strings"
+
+import "../domain"
+import "../formats/model"
+import "../formats/texture"
+
+// Saving a rig (Engine/Export/AssetOutput.cs, Core/Export/TextureFiles.cs,
+// Engine/Materials/MaterialAssets*.cs): every requested format beside a
+// per-name _materials folder holding the copied textures, the maps each
+// format needs and, for Vmdl, a .vmat per material. Everything is made in
+// memory first and written last, so a failure while making leaves no file.
+// s&box itself compiles the model when its project next opens: the editor's
+// compile-and-correct pass for bind-pose rounding and the native constraint
+// samples of the library's editor tool have no counterpart here.
+
+// The Assets folder of the s&box project a folder is in ("" for none): the
+// nearest existing folder at or above it, then its project.
+rig_export_assets_root :: proc(s: Services, folder: string, allocator := context.allocator) -> string {
+	at := s.files.absolute_path(folder, context.temp_allocator)
+	for s.files.kind(at) == .Missing {
+		parent := filepath.dir(at)
+		if parent == at || parent == "" || parent == "." {
+			return ""
+		}
+		at = parent
+	}
+	sbproj, _, ok := find_project(s, at, context.temp_allocator)
+	if !ok {
+		return ""
+	}
+	root, _ := filepath.join({filepath.dir(sbproj), "Assets"}, allocator)
+	return root
+}
+
+// ExportRequest.Plan plus EnsureAvailable: what an export would write, or why
+// it cannot. Cheap enough to call on every keystroke.
+rig_export_check :: proc(s: Services, request: domain.Rig_Export_Request, character: ^domain.Rig_Character, allocator := context.allocator) -> (plan: domain.Rig_Export_Plan, error: string) {
+	folder := request.directory
+	if folder != "" && !filepath.is_abs(folder) {
+		folder = s.files.absolute_path(folder, context.temp_allocator)
+	}
+	assets := folder == "" ? "" : rig_export_assets_root(s, folder, context.temp_allocator)
+	absolute := request
+	absolute.directory = folder
+	plan, error = domain.rig_export_plan(absolute, assets, len(character.materials) > 0, allocator)
+	if error != "" {
+		return
+	}
+	return plan, plan_available(s, plan)
+}
+
+// ExportPlan.EnsureAvailable: the destination is a folder and no file the
+// export writes exists already (nor its compiled _c).
+@(private = "file")
+plan_available :: proc(s: Services, plan: domain.Rig_Export_Plan) -> string {
+	kind := s.files.kind(plan.directory)
+	if kind == .File || kind == .Other {
+		return "The destination is a file. Choose a folder."
+	}
+	paths := make([dynamic]string, 0, len(plan.files) + 1, context.temp_allocator)
+	append(&paths, ..plan.files)
+	if plan.material_directory != "" {
+		append(&paths, plan.material_directory)
+	}
+	for p in paths {
+		if s.files.kind(p) != .Missing || s.files.kind(strings.concatenate({p, "_c"}, context.temp_allocator)) != .Missing {
+			return fmt.aprintf("'%s' already exists. Choose another filename or folder.", filepath.base(p))
+		}
+	}
+	return ""
+}
+
+// ExportRequest.Default: the character's name made safe, in
+// <Assets>/humanoid_rigger, numbered until nothing it writes exists.
+rig_export_default :: proc(s: Services, character: ^domain.Rig_Character, assets_root: string, allocator := context.allocator) -> domain.Rig_Export_Request {
+	name := domain.rig_export_default_name(character.name, allocator)
+	folder, _ := filepath.join({assets_root, domain.RIG_EXPORT_FOLDER}, allocator)
+	if s.files.kind(folder) == .File {
+		return {name, folder, domain.RIG_EXPORT_DEFAULT_FORMATS}
+	}
+	for i := 0;; i += 1 {
+		candidate := name
+		if i > 0 {
+			candidate = fmt.aprintf("%s_%d", name, i, allocator = allocator)
+		}
+		request := domain.Rig_Export_Request{candidate, folder, domain.RIG_EXPORT_DEFAULT_FORMATS}
+		plan, error := domain.rig_export_plan(request, assets_root, len(character.materials) > 0, context.temp_allocator)
+		if error != "" {
+			if name == "character" {
+				return request
+			}
+			name = "character"
+			i = -1
+			continue
+		}
+		if plan_available(s, plan) == "" {
+			return request
+		}
+	}
+}
+
+// Files made in memory, written together at the end.
+@(private = "file")
+Staged :: struct {
+	paths: [dynamic]string,
+	data:  map[string][]byte,
+}
+
+@(private = "file")
+stage :: proc(st: ^Staged, path: string, data: []byte) {
+	if !(path in st.data) {
+		append(&st.paths, path)
+	}
+	st.data[path] = data
+}
+
+@(private = "file")
+read_staged :: proc(s: Services, st: ^Staged, path: string) -> (data: []byte, ok: bool) {
+	if d, found := st.data[path]; found {
+		return d, true
+	}
+	return s.files.read_file(path, context.temp_allocator)
+}
+
+@(private = "file")
+join2 :: proc(a, b: string) -> string {
+	out, _ := filepath.join({a, b}, context.temp_allocator)
+	return out
+}
+
+@(private = "file")
+slashes :: proc(path: string) -> string {
+	out, _ := strings.replace_all(path, "\\", "/", context.temp_allocator)
+	return out
+}
+
+@(private = "file")
+relative_to :: proc(root, path: string) -> string {
+	r, err := filepath.rel(root, path, context.temp_allocator)
+	return err == nil ? slashes(r) : slashes(path)
+}
+
+// rig_export: the rig saved as the request asks. The rig must have passed
+// validation. files are the primary files written (one per format).
+rig_export :: proc(s: Services, character: ^domain.Rig_Character, rig: ^domain.Rig_Generated, request: domain.Rig_Export_Request, progress: ^Progress = nil, allocator := context.allocator) -> (files: []string, error: string) {
+	if !domain.rig_report_passed(rig.report) {
+		return nil, "The rig must pass validation before saving."
+	}
+	if .Vmdl in request.formats {
+		if message := domain.rig_vmdl_bone_names_validate(rig.bones); message != "" {
+			return nil, message
+		}
+	}
+	plan, plan_error := rig_export_check(s, request, character)
+	if plan_error != "" {
+		return nil, plan_error
+	}
+	folder := plan.directory
+	assets := rig_export_assets_root(s, folder, context.temp_allocator)
+	st := Staged {
+		data = make(map[string][]byte, 64, context.temp_allocator),
+	}
+	step :: proc(p: ^Progress) -> bool {
+		if p == nil {
+			return true
+		}
+		p.count += 1
+		return !p.cancelled
+	}
+	source_materials := character.materials
+	vmats := make(map[int]string, len(character.materials), context.temp_allocator)
+	if plan.material_directory != "" {
+		copied, copy_error := copy_textures(s, &st, character, plan.material_directory)
+		if copy_error != "" {
+			return nil, copy_error
+		}
+		prepared, prepare_error := prepare_formats(s, &st, copied, plan.material_directory, plan.formats)
+		if prepare_error != "" {
+			return nil, prepare_error
+		}
+		source_materials = prepared
+		if .Vmdl in plan.formats {
+			needs_sidecars := false
+			for m in source_materials {
+				needs_sidecars ||= m.color_texture == "" && m.color_factor == nil
+			}
+			if needs_sidecars && character.source_path != "" {
+				copy_sidecars(s, &st, filepath.dir(character.source_path), plan.material_directory)
+			}
+			generate_vmats(s, &st, source_materials, plan.material_directory, assets, &vmats)
+		}
+	}
+	if !step(progress) {
+		return nil, "Cancelled."
+	}
+	// Portable formats link the textures through the materials folder.
+	portable := make([]domain.Rig_Source_Material, len(source_materials), context.temp_allocator)
+	prefix := plan.material_directory == "" ? "" : filepath.base(plan.material_directory)
+	for m, i in source_materials {
+		portable[i] = m
+		if prefix == "" {
+			continue
+		}
+		p := &portable[i]
+		for field in ([]^string{&p.color_texture, &p.normal_texture, &p.roughness_texture, &p.metallic_roughness_texture, &p.metalness_texture, &p.occlusion_texture, &p.emissive_texture, &p.opacity_texture}) {
+			if field^ != "" {
+				field^ = strings.concatenate({prefix, "/", field^}, context.temp_allocator)
+			}
+		}
+		if sg, ok := &p.specular_glossiness.?; ok {
+			if sg.diffuse_texture != "" {
+				sg.diffuse_texture = strings.concatenate({prefix, "/", sg.diffuse_texture}, context.temp_allocator)
+			}
+			if sg.specular_glossiness_texture != "" {
+				sg.specular_glossiness_texture = strings.concatenate({prefix, "/", sg.specular_glossiness_texture}, context.temp_allocator)
+			}
+		}
+	}
+	if .Fbx in plan.formats {
+		data, fbx_error := domain.rig_export_fbx(character, rig, portable, context.temp_allocator)
+		if fbx_error != "" {
+			return nil, fbx_error
+		}
+		stage(&st, domain.rig_export_path_for(plan, ".fbx", context.temp_allocator), data)
+		if !step(progress) {
+			return nil, "Cancelled."
+		}
+	}
+	Reader :: struct {
+		s:      Services,
+		st:     ^Staged,
+		folder: string,
+	}
+	reader := Reader{s, &st, folder}
+	textures := domain.Rig_Texture_Reader {
+		read = proc(data: rawptr, path: string) -> ([]byte, bool) {
+			r := (^Reader)(data)
+			return read_staged(r.s, r.st, join2(r.folder, path))
+		},
+		data = &reader,
+	}
+	if .Gltf in plan.formats {
+		document, buffer, gltf_error := domain.rig_export_gltf(character, rig, strings.concatenate({plan.file_name, ".bin"}, context.temp_allocator), portable, false, textures, context.temp_allocator)
+		if gltf_error != "" {
+			return nil, gltf_error
+		}
+		stage(&st, domain.rig_export_path_for(plan, ".bin", context.temp_allocator), buffer)
+		stage(&st, domain.rig_export_path_for(plan, ".gltf", context.temp_allocator), document)
+		if !step(progress) {
+			return nil, "Cancelled."
+		}
+	}
+	if .Glb in plan.formats {
+		document, _, glb_error := domain.rig_export_gltf(character, rig, "", portable, true, textures, context.temp_allocator)
+		if glb_error != "" {
+			return nil, glb_error
+		}
+		stage(&st, domain.rig_export_path_for(plan, ".glb", context.temp_allocator), document)
+		if !step(progress) {
+			return nil, "Cancelled."
+		}
+	}
+	if .Obj in plan.formats {
+		mesh, mtl, obj_error := domain.rig_export_obj(character, strings.concatenate({plan.file_name, ".mtl"}, context.temp_allocator), portable, context.temp_allocator)
+		if obj_error != "" {
+			return nil, obj_error
+		}
+		stage(&st, domain.rig_export_path_for(plan, ".mtl", context.temp_allocator), transmute([]byte)mtl)
+		stage(&st, domain.rig_export_path_for(plan, ".obj", context.temp_allocator), transmute([]byte)mesh)
+		if !step(progress) {
+			return nil, "Cancelled."
+		}
+	}
+	if .Vmdl in plan.formats {
+		dmx_path := domain.rig_export_path_for(plan, ".dmx", context.temp_allocator)
+		dmx, dmx_error := domain.rig_export_dmx(character, rig, vmats, context.temp_allocator)
+		if dmx_error != "" {
+			return nil, dmx_error
+		}
+		stage(&st, dmx_path, dmx)
+		doc, doc_error := domain.rig_export_model_doc(relative_to(assets, dmx_path), rig, character, len(vmats) > 0, context.temp_allocator)
+		if doc_error != "" {
+			return nil, doc_error
+		}
+		stage(&st, domain.rig_export_path_for(plan, ".vmdl", context.temp_allocator), transmute([]byte)doc)
+		if !step(progress) {
+			return nil, "Cancelled."
+		}
+	}
+	for path in st.paths {
+		if !s.files.make_directory(filepath.dir(path)) || !s.files.write_file(path, st.data[path]) {
+			return nil, fmt.aprintf("Could not write %s.", path)
+		}
+	}
+	return domain.rig_export_primary_files(plan, allocator), ""
+}
+
+// ---- textures (TextureFiles.Copy) ------------------------------------------------------------
+
+@(private = "file")
+IMAGE_EXTENSIONS := [?]string{".png", ".jpg", ".jpeg", ".tga", ".dds", ".webp"}
+
+@(private = "file")
+unescape :: proc(text: string) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	for i := 0; i < len(text); i += 1 {
+		if text[i] == '%' && i + 2 < len(text) {
+			hex :: proc(c: byte) -> int {
+				switch c {
+				case '0' ..= '9':
+					return int(c - '0')
+				case 'a' ..= 'f':
+					return int(c - 'a' + 10)
+				case 'A' ..= 'F':
+					return int(c - 'A' + 10)
+				}
+				return -1
+			}
+			hi, lo := hex(text[i + 1]), hex(text[i + 2])
+			if hi >= 0 && lo >= 0 {
+				strings.write_byte(&b, byte(hi * 16 + lo))
+				i += 2
+				continue
+			}
+		}
+		strings.write_byte(&b, text[i])
+	}
+	return strings.to_string(b)
+}
+
+// Every file under folder, recursively when deep, as full paths, sorted.
+@(private = "file")
+list_files :: proc(s: Services, folder: string, deep: bool, out: ^[dynamic]string) {
+	entries, ok := s.files.list_directory(folder, context.temp_allocator)
+	if !ok {
+		return
+	}
+	names := make([]string, len(entries), context.temp_allocator)
+	for e, i in entries {
+		names[i] = e.name
+	}
+	slice.sort(names)
+	for name in names {
+		path := join2(folder, name)
+		#partial switch s.files.kind(path) {
+		case .File:
+			append(out, path)
+		case .Directory:
+			if deep {
+				list_files(s, path, true, out)
+			}
+		}
+	}
+}
+
+// TextureFiles.Copy: each texture a material links copied (or, embedded,
+// written) into destination/textures as "<n>_<name>", short enough for the
+// native compiler's path limit; the materials returned link the copies.
+@(private = "file")
+copy_textures :: proc(s: Services, st: ^Staged, character: ^domain.Rig_Character, destination: string) -> (materials: []domain.Rig_Source_Material, error: string) {
+	references := make(map[string]string, 16, context.temp_allocator)
+	order := 0
+	source_folder := character.source_path == "" ? "" : filepath.dir(character.source_path)
+	resolve :: proc(s: Services, st: ^Staged, character: ^domain.Rig_Character, destination, source_folder: string, references: ^map[string]string, order: ^int, reference: string) -> (relative: string, error: string) {
+		if strings.trim_space(reference) == "" {
+			return "", ""
+		}
+		key := strings.to_lower(reference, context.temp_allocator)
+		if prior, ok := references[key]; ok {
+			return prior, ""
+		}
+		decoded := slashes(unescape(reference))
+		name := filepath.base(decoded)
+		safe := strings.builder_make(context.temp_allocator)
+		for r in name {
+			ok := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-' || r >= 0x80
+			strings.write_rune(&safe, ok ? r : '_')
+		}
+		safe_name := strings.to_string(safe)
+		embedded: []byte
+		for e in character.embedded_textures {
+			if strings.equal_fold(slashes(e.name), decoded) {
+				embedded = e.data
+				break
+			}
+		}
+		source := ""
+		if embedded == nil {
+			direct := ""
+			if filepath.is_abs(decoded) {
+				direct = decoded
+			} else if source_folder != "" {
+				direct = join2(source_folder, decoded)
+			}
+			if direct != "" && s.files.kind(direct) == .File {
+				source = direct
+			}
+			if source == "" && source_folder != "" {
+				parent := filepath.dir(source_folder)
+				fbm := strings.concatenate({filepath.stem(character.source_path), ".fbm"}, context.temp_allocator)
+				candidates := [5]string{source_folder, join2(source_folder, fbm), join2(parent, fbm), join2(source_folder, "textures"), join2(parent, "textures")}
+				seen := make(map[string]bool, 5, context.temp_allocator)
+				for c in candidates {
+					if strings.to_lower(c, context.temp_allocator) in seen || s.files.kind(c) != .Directory {
+						continue
+					}
+					seen[strings.to_lower(c, context.temp_allocator)] = true
+					found := make([dynamic]string, context.temp_allocator)
+					list_files(s, c, c != source_folder, &found)
+					matches := make([dynamic]string, context.temp_allocator)
+					for f in found {
+						if strings.equal_fold(filepath.base(f), name) {
+							append(&matches, f)
+						}
+					}
+					if len(matches) > 1 {
+						return "", fmt.aprintf("More than one texture matches '%s'. Restore its authored relative path.", name)
+					}
+					if len(matches) == 1 {
+						source = matches[0]
+						break
+					}
+				}
+			}
+			if source == "" {
+				return "", fmt.aprintf("Cannot find texture '%s' beside the imported model.", reference)
+			}
+		}
+		data := embedded
+		if data == nil {
+			ok: bool
+			if data, ok = s.files.read_file(source, context.temp_allocator); !ok {
+				return "", fmt.aprintf("Cannot read texture '%s'.", source)
+			}
+		}
+		if filepath.ext(safe_name) == "" {
+			extension := image_extension(data)
+			if extension == "" {
+				return "", fmt.aprintf("Texture '%s' has no extension and its image format could not be identified.", name)
+			}
+			safe_name = strings.concatenate({safe_name, extension}, context.temp_allocator)
+		}
+		// The native compiler keeps to MAX_PATH: leave room for a converted
+		// alpha image and its hash suffix; the number keeps short names apart.
+		buffer: [24]byte
+		prefix := strings.concatenate({fmt.bprint(buffer[:], len(references)), "_"}, context.temp_allocator)
+		extension := filepath.ext(safe_name)
+		stem := safe_name[:len(safe_name) - len(extension)]
+		available := 259 - 40 - len(join2(join2(destination, "textures"), strings.concatenate({prefix, extension}, context.temp_allocator)))
+		if available < 1 {
+			return "", "The texture destination is too long for s&box. Choose a shorter output folder or filename."
+		}
+		if len(stem) > available {
+			stem = stem[:available]
+		}
+		relative = strings.concatenate({"textures/", prefix, stem, extension})
+		stage(st, join2(destination, relative), data)
+		references[key] = relative
+		order^ += 1
+		return relative, ""
+	}
+	materials = make([]domain.Rig_Source_Material, len(character.materials), context.temp_allocator)
+	for m, i in character.materials {
+		materials[i] = m
+		p := &materials[i]
+		for field in ([]^string{&p.color_texture, &p.normal_texture, &p.roughness_texture, &p.metallic_roughness_texture, &p.metalness_texture, &p.occlusion_texture, &p.emissive_texture, &p.opacity_texture}) {
+			field^, error = resolve(s, st, character, destination, source_folder, &references, &order, field^)
+			if error != "" {
+				return
+			}
+		}
+		if sg, ok := &p.specular_glossiness.?; ok {
+			if sg.diffuse_texture, error = resolve(s, st, character, destination, source_folder, &references, &order, sg.diffuse_texture); error != "" {
+				return
+			}
+			if sg.specular_glossiness_texture, error = resolve(s, st, character, destination, source_folder, &references, &order, sg.specular_glossiness_texture); error != "" {
+				return
+			}
+		}
+	}
+	return materials, ""
+}
+
+@(private = "file")
+image_extension :: proc(header: []byte) -> string {
+	if len(header) >= 8 && string(header[:8]) == "\x89PNG\r\n\x1a\n" {
+		return ".png"
+	}
+	if len(header) >= 3 && header[0] == 255 && header[1] == 216 && header[2] == 255 {
+		return ".jpg"
+	}
+	if len(header) >= 12 && string(header[:4]) == "RIFF" && string(header[8:12]) == "WEBP" {
+		return ".webp"
+	}
+	return ""
+}
+
+// ---- format preparation (MaterialAssets.PrepareFormats) --------------------------------------
+
+@(private = "file")
+decode_full :: proc(s: Services, st: ^Staged, directory, path: string) -> (img: model.Image, ok: bool) {
+	if path == "" {
+		return {}, false
+	}
+	data := read_staged(s, st, join2(directory, path)) or_return
+	return texture.decode(data, path, max(int), context.temp_allocator)
+}
+
+// Each material's maps as each format needs them: spec-gloss baked to
+// metal-rough, packed glTF maps split for Source 2 and MTL (or the grey maps
+// packed for glTF), normal strength and occlusion baked, emission given a
+// mask, and for glTF opacity folded into the colour and other images as PNG.
+@(private = "file")
+prepare_formats :: proc(s: Services, st: ^Staged, source: []domain.Rig_Source_Material, directory: string, formats: domain.Rig_Export_Formats) -> (out: []domain.Rig_Source_Material, error: string) {
+	portable := .Gltf in formats || .Glb in formats
+	converted := make(map[string]string, 8, context.temp_allocator)
+	save :: proc(st: ^Staged, directory, relative: string, img: model.Image) -> string {
+		stage(st, join2(directory, relative), texture.encode_png(img, allocator = context.temp_allocator))
+		return relative
+	}
+	png :: proc(s: Services, st: ^Staged, converted: ^map[string]string, directory, path: string) -> (string, string) {
+		if path == "" {
+			return "", ""
+		}
+		switch strings.to_lower(filepath.ext(path), context.temp_allocator) {
+		case ".png", ".jpg", ".jpeg":
+			return path, ""
+		}
+		key := strings.to_lower(path, context.temp_allocator)
+		if r, ok := converted[key]; ok {
+			return r, ""
+		}
+		img, ok := decode_full(s, st, directory, path)
+		if !ok {
+			return "", fmt.aprintf("Cannot decode texture '%s'.", path)
+		}
+		r := save(st, directory, fmt.aprintf("textures/portable_%d.png", len(converted), allocator = context.temp_allocator), img)
+		converted[key] = r
+		return r, ""
+	}
+	decode :: proc(s: Services, st: ^Staged, directory, path: string, error: ^string) -> model.Image {
+		img, ok := decode_full(s, st, directory, path)
+		if !ok && path != "" && error^ == "" {
+			error^ = fmt.aprintf("Cannot decode texture '%s'.", path)
+		}
+		return img
+	}
+	out = make([]domain.Rig_Source_Material, len(source), context.temp_allocator)
+	for original, index in source {
+		m := original
+		if sg, ok := m.specular_glossiness.?; ok {
+			m.specular_glossiness = nil
+			m.authored_pbr = true
+			rgb, opacity, metallic, roughness := model.spec_gloss_evaluate(sg, 1, 1)
+			m.color_factor, m.opacity_factor, m.metallic_factor, m.roughness_factor = rgb, opacity, metallic, roughness
+			if sg.diffuse_texture != "" || sg.specular_glossiness_texture != "" {
+				diffuse := decode(s, st, directory, sg.diffuse_texture, &error)
+				specular := decode(s, st, directory, sg.specular_glossiness_texture, &error)
+				if error != "" {
+					return
+				}
+				color, packed := domain.rig_spec_gloss_bake(sg, diffuse, specular, context.temp_allocator)
+				m.color_texture = save(st, directory, fmt.aprintf("textures/pbr_%d_sg_base.png", index, allocator = context.temp_allocator), color)
+				m.metallic_roughness_texture = save(st, directory, fmt.aprintf("textures/pbr_%d_sg_metal_rough.png", index, allocator = context.temp_allocator), packed)
+				m.color_factor = [3]f32{1, 1, 1}
+				m.opacity_factor, m.metallic_factor, m.roughness_factor = 1, 1, 1
+			}
+		}
+		if m.authored_pbr || m.authored_emission {
+			peak := max(1, max(m.emissive_factor.x, max(m.emissive_factor.y, m.emissive_factor.z)))
+			m.emissive_factor /= peak
+			m.emissive_strength *= peak
+		}
+		map_name :: proc(index: int, suffix: string) -> string {
+			return fmt.aprintf("textures/pbr_%d_%s.png", index, suffix, allocator = context.temp_allocator)
+		}
+		if m.authored_pbr {
+			packed := decode(s, st, directory, m.metallic_roughness_texture, &error)
+			if error != "" {
+				return
+			}
+			rough, metal := domain.rig_split_metal_rough(packed, m.roughness_factor, m.metallic_factor, context.temp_allocator)
+			m.roughness_texture = save(st, directory, map_name(index, "roughness"), rough)
+			m.metalness_texture = save(st, directory, map_name(index, "metalness"), metal)
+		} else if portable && (m.roughness_texture != "" || m.metalness_texture != "") {
+			rough := decode(s, st, directory, m.roughness_texture, &error)
+			metal := decode(s, st, directory, m.metalness_texture, &error)
+			if error != "" {
+				return
+			}
+			m.metallic_roughness_texture = save(st, directory, map_name(index, "metallic_roughness"), domain.rig_pack_metal_rough(rough, metal, context.temp_allocator))
+		}
+		if m.normal_texture != "" && m.normal_scale != 1 {
+			normal := decode(s, st, directory, m.normal_texture, &error)
+			if error != "" {
+				return
+			}
+			m.normal_texture = save(st, directory, map_name(index, "normal"), domain.rig_scale_normal_map(normal, m.normal_scale, context.temp_allocator))
+			m.normal_scale = 1
+		}
+		if m.authored_pbr && m.occlusion_texture != "" {
+			occlusion := decode(s, st, directory, m.occlusion_texture, &error)
+			if error != "" {
+				return
+			}
+			m.occlusion_texture = save(st, directory, map_name(index, "occlusion"), domain.rig_occlusion_map(occlusion, m.occlusion_strength, context.temp_allocator))
+			m.occlusion_strength = 1
+		}
+		e := m.emissive_factor
+		if (m.authored_pbr || m.authored_emission) && m.emissive_texture == "" && e.x * e.x + e.y * e.y + e.z * e.z > 0 && m.emissive_strength > 0 {
+			m.emissive_texture = save(st, directory, map_name(index, "emission"), domain.rig_white_pixel(context.temp_allocator))
+		}
+		if portable {
+			if m.opacity_texture != "" {
+				color := decode(s, st, directory, m.color_texture, &error)
+				opacity := decode(s, st, directory, m.opacity_texture, &error)
+				if error != "" {
+					return
+				}
+				packed_alpha := strings.equal_fold(m.opacity_texture, m.color_texture)
+				m.color_texture = save(st, directory, map_name(index, "rgba"), domain.rig_color_with_opacity(color, opacity, packed_alpha, context.temp_allocator))
+			}
+			for field in ([]^string{&m.color_texture, &m.normal_texture, &m.metallic_roughness_texture, &m.occlusion_texture, &m.emissive_texture}) {
+				if field^, error = png(s, st, &converted, directory, field^); error != "" {
+					return
+				}
+			}
+		}
+		out[index] = m
+	}
+	return out, ""
+}
+
+// MaterialAssets.CopySidecarTextures: loose images beside the source model
+// and the first textures folder beside it or its parent, best effort.
+@(private = "file")
+copy_sidecars :: proc(s: Services, st: ^Staged, source_folder, destination: string) {
+	EXTENSIONS :: [?]string{".png", ".jpg", ".jpeg", ".tga", ".dds", ".webp", ".vmat", ".vtex"}
+	loose := make([dynamic]string, context.temp_allocator)
+	list_files(s, source_folder, false, &loose)
+	for f in loose {
+		extension := strings.to_lower(filepath.ext(f), context.temp_allocator)
+		for e in EXTENSIONS {
+			if extension == e {
+				if data, ok := s.files.read_file(f, context.temp_allocator); ok {
+					stage(st, join2(destination, filepath.base(f)), data)
+				}
+			}
+		}
+	}
+	for candidate in ([2]string{join2(source_folder, "textures"), join2(filepath.dir(source_folder), "textures")}) {
+		if s.files.kind(candidate) != .Directory {
+			continue
+		}
+		found := make([dynamic]string, context.temp_allocator)
+		list_files(s, candidate, true, &found)
+		for f in found {
+			if data, ok := s.files.read_file(f, context.temp_allocator); ok {
+				stage(st, join2(join2(destination, "textures"), relative_to(candidate, f)), data)
+			}
+		}
+		break
+	}
+}
+
+// ---- .vmat files (MaterialAssets.GenerateVmats) ------------------------------------------------
+
+@(private = "file")
+Vmat_Context :: struct {
+	s:         Services,
+	st:        ^Staged,
+	directory: string,
+	assets:    string,
+}
+
+// MaterialAssets.GenerateVmats: a .vmat per material in the materials folder,
+// its textures matched by the authored links, then by name; remaps maps each
+// material index to its .vmat (relative to Assets, lower case).
+@(private = "file")
+generate_vmats :: proc(s: Services, st: ^Staged, materials: []domain.Rig_Source_Material, directory, assets: string, remaps: ^map[int]string) {
+	// The images in the folder: on disk (none yet) and staged.
+	textures := make([dynamic]string, context.temp_allocator)
+	top := make([dynamic]string, context.temp_allocator)
+	deep := make([dynamic]string, context.temp_allocator)
+	texture_folder := join2(directory, "textures")
+	for p in st.paths {
+		if filepath.dir(p) == directory {
+			append(&top, p)
+		} else if strings.has_prefix(p, texture_folder) {
+			append(&deep, p)
+		}
+	}
+	slice.sort(top[:])
+	slice.sort(deep[:])
+	for pattern in IMAGE_EXTENSIONS {
+		for list in ([2][]string{top[:], deep[:]}) {
+			for p in list {
+				name := strings.to_lower(filepath.base(p), context.temp_allocator)
+				if strings.has_suffix(name, pattern) && !strings.has_suffix(name, "_hr.png") && !strings.has_suffix(name, "_hr_alpha.png") {
+					append(&textures, p)
+				}
+			}
+		}
+	}
+	ubiquitous := domain.rig_texture_ubiquitous(textures[:])
+	ctx := Vmat_Context{s, st, directory, assets}
+	brightness :: proc(data: rawptr, path: string) -> f32 {
+		c := (^Vmat_Context)(data)
+		bytes, ok := read_staged(c.s, c.st, path)
+		if !ok {
+			return -1
+		}
+		img, decoded := texture.decode(bytes, path, max(int), context.temp_allocator)
+		return decoded ? domain.rig_center_brightness(img) : -1
+	}
+	to_assets :: proc(c: ^Vmat_Context, path: string) -> string {
+		return path == "" ? "" : relative_to(c.assets, path)
+	}
+	authored :: proc(c: ^Vmat_Context, reference: string, candidates: []string) -> string {
+		if reference == "" {
+			return ""
+		}
+		cut := reference
+		if i := strings.index_any(cut, "?#"); i >= 0 {
+			cut = cut[:i]
+		}
+		decoded := unescape(cut)
+		if !filepath.is_abs(decoded) {
+			direct := join2(c.directory, decoded)
+			if domain.rig_export_is_inside(direct, c.directory) {
+				if _, ok := c.st.data[direct]; ok || c.s.files.kind(direct) == .File {
+					return to_assets(c, direct)
+				}
+			}
+		}
+		name := filepath.base(slashes(decoded))
+		stem := filepath.stem(name)
+		for candidate in candidates {
+			if strings.equal_fold(filepath.base(candidate), name) {
+				return to_assets(c, candidate)
+			}
+		}
+		for candidate in candidates {
+			if strings.equal_fold(filepath.stem(filepath.base(candidate)), stem) {
+				return to_assets(c, candidate)
+			}
+		}
+		return ""
+	}
+	for m, index in materials {
+		vmat_path := join2(directory, domain.rig_vmat_name(index, m.name, context.temp_allocator))
+		remaps[index] = strings.to_lower(relative_to(assets, vmat_path))
+		best :: proc(c: ^Vmat_Context, name: string, candidates: []string, suffixes: []string, ubiquitous: map[string]bool, brightness: domain.Rig_Center_Brightness) -> string {
+			return to_assets(c, domain.rig_texture_best_match(name, candidates, suffixes, ubiquitous, brightness, c))
+		}
+		v: domain.Rig_Vmat
+		v.color = authored(&ctx, m.color_texture, textures[:])
+		if v.color == "" {
+			v.color = best(&ctx, m.name, textures[:], domain.RIG_COLOR_SUFFIXES[:], ubiquitous, brightness)
+		}
+		if v.color == "" {
+			v.color = best(&ctx, m.name, textures[:], domain.RIG_STAND_IN_SUFFIXES[:], ubiquitous, brightness)
+		}
+		if v.color == "" {
+			plain := make([dynamic]string, context.temp_allocator)
+			for t in textures {
+				if !strings.has_suffix(strings.to_lower(filepath.stem(filepath.base(t)), context.temp_allocator), "_n") {
+					append(&plain, t)
+				}
+			}
+			v.color = best(&ctx, m.name, plain[:], {""}, ubiquitous, brightness)
+		}
+		if v.color == "" {
+			v.color = to_assets(&ctx, domain.rig_texture_single_color(textures[:]))
+		}
+		pick :: proc(c: ^Vmat_Context, reference, name: string, textures: []string, suffixes: []string, ubiquitous: map[string]bool, brightness: domain.Rig_Center_Brightness) -> string {
+			if found := authored(c, reference, textures); found != "" {
+				return found
+			}
+			return to_assets(c, domain.rig_texture_best_match(name, textures, suffixes, ubiquitous, brightness, c))
+		}
+		v.normal = pick(&ctx, m.normal_texture, m.name, textures[:], domain.RIG_NORMAL_SUFFIXES[:], ubiquitous, brightness)
+		v.rough = pick(&ctx, m.roughness_texture, m.name, textures[:], domain.RIG_ROUGH_SUFFIXES[:], ubiquitous, brightness)
+		v.metal = pick(&ctx, m.metalness_texture, m.name, textures[:], domain.RIG_METAL_SUFFIXES[:], ubiquitous, brightness)
+		v.occlusion = pick(&ctx, m.occlusion_texture, m.name, textures[:], domain.RIG_OCCLUSION_SUFFIXES[:], ubiquitous, brightness)
+		v.emissive = pick(&ctx, m.emissive_texture, m.name, textures[:], domain.RIG_EMISSIVE_SUFFIXES[:], ubiquitous, brightness)
+		v.opacity = pick(&ctx, m.opacity_texture, m.name, textures[:], domain.RIG_OPACITY_SUFFIXES[:], ubiquitous, brightness)
+		if m.authored_pbr {
+			v.color = authored(&ctx, m.color_texture, textures[:])
+			v.normal = authored(&ctx, m.normal_texture, textures[:])
+			v.rough = authored(&ctx, m.roughness_texture, textures[:])
+			v.metal = authored(&ctx, m.metalness_texture, textures[:])
+			v.occlusion = authored(&ctx, m.occlusion_texture, textures[:])
+			v.emissive = authored(&ctx, m.emissive_texture, textures[:])
+			v.opacity = authored(&ctx, m.opacity_texture, textures[:])
+		}
+		// Cards and strands are authored for alpha testing.
+		v.alpha_test = m.alpha_test || (!m.authored_pbr && !m.translucent && domain.rig_material_wants_alpha_test(m.name))
+		v.translucent = m.translucent || v.opacity != ""
+		if (v.alpha_test || v.translucent) && v.opacity == "" {
+			v.opacity = v.color
+		}
+		if v.opacity != "" && strings.equal_fold(v.opacity, v.color) {
+			// A packed RGBA image: complex.shader reads translucency as grey.
+			v.opacity = extract_alpha(&ctx, v.opacity)
+			if v.opacity == "" {
+				v.alpha_test, v.translucent = false, false
+			}
+		}
+		for field in ([]^string{&v.color, &v.normal, &v.rough, &v.metal, &v.occlusion, &v.emissive, &v.opacity}) {
+			field^ = prepare_texture(&ctx, field^)
+		}
+		stage(st, vmat_path, transmute([]byte)domain.rig_vmat_text(m, v, context.temp_allocator))
+	}
+}
+
+// The texture compiler rejects .jpeg and WebP: such an image becomes
+// "<file>_hr.png" beside it.
+@(private = "file")
+prepare_texture :: proc(c: ^Vmat_Context, relative: string) -> string {
+	if relative == "" {
+		return ""
+	}
+	switch strings.to_lower(filepath.ext(relative), context.temp_allocator) {
+	case ".jpeg", ".webp":
+	case:
+		return relative
+	}
+	source := join2(c.assets, relative)
+	bytes, ok := read_staged(c.s, c.st, source)
+	if !ok {
+		return relative
+	}
+	img, decoded := texture.decode(bytes, relative, max(int), context.temp_allocator)
+	if !decoded {
+		return relative
+	}
+	output := strings.concatenate({source, "_hr.png"}, context.temp_allocator)
+	stage(c.st, output, texture.encode_png(img, allocator = context.temp_allocator))
+	return relative_to(c.assets, output)
+}
+
+// A packed RGBA image's alpha as "<stem>_hr_alpha.png"; "" when it is opaque
+// or unreadable.
+@(private = "file")
+extract_alpha :: proc(c: ^Vmat_Context, relative: string) -> string {
+	source := join2(c.assets, relative)
+	bytes, ok := read_staged(c.s, c.st, source)
+	if !ok {
+		return ""
+	}
+	img, decoded := texture.decode(bytes, relative, max(int), context.temp_allocator)
+	if !decoded {
+		return ""
+	}
+	mask, has_alpha := domain.rig_alpha_mask(img, context.temp_allocator)
+	if !has_alpha {
+		return ""
+	}
+	output := join2(filepath.dir(source), strings.concatenate({filepath.stem(source), "_hr_alpha.png"}, context.temp_allocator))
+	stage(c.st, output, texture.encode_png(mask, true, context.temp_allocator))
+	return relative_to(c.assets, output)
+}

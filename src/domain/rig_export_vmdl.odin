@@ -1,0 +1,635 @@
+// The s&box model a rig saves as: a model DMX in inches (Export/DmxExporter.cs)
+// and its ModelDoc, carrying the reference rig's constraints, IK, attachments
+// and settings (ModelDocExporter.cs, ReferenceModelDoc.cs).
+package domain
+
+import "core:strconv"
+import "core:strings"
+
+import "../formats/dmx"
+import "../formats/kv3"
+import "../formats/model"
+
+RIG_MODELDOC_HEADER :: "<!-- kv3 encoding:text:version{e21c7f3c-8a33-41c5-9977-a76d3a32aa0d} format:modeldoc30:version{8c2d7a91-9c42-4bf0-883a-5a3b1762d4f1} -->"
+RIG_DEFAULT_MATERIAL :: "materials/dev/gray_grid_8.vmat"
+
+// DmxExporter.PartName.
+rig_dmx_part_name :: proc(index: int, allocator := context.allocator) -> string {
+	buffer: [24]byte
+	return strings.concatenate({"rigged_part_", strconv.write_int(buffer[:], i64(index), 10)}, allocator)
+}
+
+// A bone's bind transform relative to its parent (DmxExporter.Local).
+rig_bone_local :: proc(rig: ^Rig_Generated, index: int) -> (position: [3]f32, rotation: quaternion128) {
+	bone := rig.bones[index]
+	if bone.parent < 0 {
+		return bone.position, bone.rotation
+	}
+	parent := rig.bones[bone.parent]
+	inverse := rig_q_inverse(parent.rotation)
+	return rig_rotate(inverse, bone.position - parent.position), rig_q_normalize_raw(inverse * bone.rotation)
+}
+
+// DmxExporter.Write: the skeleton as joints and each mesh part as a skinned
+// mesh, in inches, split at authored seams (each render corner keeps its
+// control point's weights), one face set per material in first-use order.
+// materials maps a material index to its .vmat; the rest get the default.
+// Text, or binary DMX for a large model (s&box reads both).
+rig_export_dmx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials: map[int]string, allocator := context.allocator) -> (data: []byte, error: string) {
+	if message := rig_character_validate(character); message != "" {
+		return nil, message
+	}
+	if message := rig_vmdl_bone_names_validate(rig.bones); message != "" {
+		return nil, message
+	}
+	if rig.profile.maximum_influences > 4 {
+		return nil, "DMX export currently supports at most four influences per vertex."
+	}
+	INCH :: f32(2.54)
+	skeleton := model.Skeleton {
+		bones   = make([]model.Bone, len(rig.bones), context.temp_allocator),
+		up_axis = .Y,
+	}
+	for b, i in rig.bones {
+		position, rotation := rig_bone_local(rig, i)
+		skeleton.bones[i] = {
+			name   = rig_vmdl_bone_name(b.name, context.temp_allocator),
+			parent = b.parent,
+			rest   = {translation = position / INCH, rotation = rotation, scale = {1, 1, 1}},
+		}
+	}
+	meshes := make([]model.Mesh, len(character.meshes), context.temp_allocator)
+	names := make([dynamic]string, 0, 8, context.temp_allocator)
+	for &m, index in character.meshes {
+		smooth := make([][3]f32, len(m.vertices), context.temp_allocator)
+		for t := 0; t + 2 < len(m.triangles); t += 3 {
+			a, b, c := m.triangles[t], m.triangles[t + 1], m.triangles[t + 2]
+			n := rig_cross(m.vertices[b] - m.vertices[a], m.vertices[c] - m.vertices[a])
+			smooth[a] += n
+			smooth[b] += n
+			smooth[c] += n
+		}
+		for &n in smooth {
+			n = rig_length_sq(n) > 1e-12 ? rig_normalize(n) : {0, 1, 0}
+		}
+		corners := len(m.corner_normals) > 0 || len(m.corner_uvs) > 0 || len(m.corner_colors) > 0
+		count := corners ? len(m.triangles) : len(m.vertices)
+		out := model.Mesh {
+			name      = rig_dmx_part_name(index, context.temp_allocator),
+			positions = make([][3]f32, count, context.temp_allocator),
+			normals   = make([][3]f32, count, context.temp_allocator),
+			uvs       = make([][2]f32, count, context.temp_allocator),
+			joints    = make([][4]u16, count, context.temp_allocator),
+			weights   = make([][4]f32, count, context.temp_allocator),
+		}
+		if len(m.corner_colors) > 0 {
+			out.colors = m.corner_colors
+		}
+		for k in 0 ..< count {
+			v := corners ? int(m.triangles[k]) : k
+			out.positions[k] = m.vertices[v] / INCH
+			normal := smooth[v]
+			if len(m.corner_normals) > 0 && rig_length_sq(m.corner_normals[k]) > 1e-12 {
+				normal = rig_normalize(m.corner_normals[k])
+			}
+			out.normals[k] = normal
+			// The writer flips v: canonical v is up, a DMX's v is down. No
+			// coordinates are written as (0, 0), as the library does.
+			out.uvs[k] = len(m.corner_uvs) > 0 ? m.corner_uvs[k] : {0, 1}
+			for w, j in rig.weights[index][v] {
+				out.joints[k][j] = u16(w.bone)
+				out.weights[k][j] = w.weight
+			}
+		}
+		// Face sets by material, in the order materials first appear.
+		triangle_count := len(m.triangles) / 3
+		groups := make([dynamic]i32, 0, 4, context.temp_allocator)
+		for t in 0 ..< triangle_count {
+			key: i32 = len(m.triangle_materials) > 0 ? m.triangle_materials[t] : -1
+			found := false
+			for g in groups {
+				found ||= g == key
+			}
+			if !found {
+				append(&groups, key)
+			}
+		}
+		indices := make([]u32, len(m.triangles), context.temp_allocator)
+		parts := make([]model.Mesh_Part, len(groups), context.temp_allocator)
+		at := 0
+		for g, gi in groups {
+			first := at
+			for t in 0 ..< triangle_count {
+				key: i32 = len(m.triangle_materials) > 0 ? m.triangle_materials[t] : -1
+				if key != g {
+					continue
+				}
+				for c in 0 ..< 3 {
+					indices[at] = corners ? u32(t * 3 + c) : u32(m.triangles[t * 3 + c])
+					at += 1
+				}
+			}
+			name := RIG_DEFAULT_MATERIAL
+			if vmat, ok := materials[int(g)]; ok {
+				name = vmat
+			}
+			parts[gi] = {first = first, count = at - first, material = len(names)}
+			append(&names, name)
+		}
+		out.indices = indices
+		out.parts = parts
+		meshes[index] = out
+	}
+	return dmx.write_model(skeleton, meshes, names[:], character.name, allocator = allocator), ""
+}
+
+// ---- ModelDoc ---------------------------------------------------------------------------
+
+@(private = "file")
+str :: proc(s: string) -> kv3.Value {
+	return s
+}
+
+@(private = "file")
+object :: proc(members: ..kv3.Member, allocator := context.allocator) -> kv3.Value {
+	out := make([]kv3.Member, len(members), allocator)
+	copy(out, members)
+	for &m in out {
+		m.at = -1
+	}
+	return kv3.Object(out)
+}
+
+@(private = "file")
+member :: proc(key: string, value: kv3.Value) -> kv3.Member {
+	return {key = key, value = value, at = -1}
+}
+
+@(private = "file")
+array :: proc(items: ..kv3.Value, allocator := context.allocator) -> kv3.Value {
+	out := make([]kv3.Value, len(items), allocator)
+	copy(out, items)
+	return kv3.Array(out)
+}
+
+// A number as the library's text gives it: .NET's "R" digits, an integer
+// when they have no point or exponent.
+@(private = "file")
+number_value :: proc(v: f64) -> kv3.Value {
+	buffer: [64]byte
+	text := kv3.double_text(buffer[:], v)
+	if strings.has_suffix(text, ".0") && !strings.contains_any(text, "Ee") {
+		n, _ := strconv.parse_i64(text[:len(text) - 2])
+		return n
+	}
+	return v
+}
+
+// ModelDocExporter.Write: the ModelDoc for the DMX at mesh_path (relative to
+// Assets), then the reference's rig settings (ReferenceModelDoc.Apply).
+rig_export_model_doc :: proc(mesh_path: string, rig: ^Rig_Generated, character: ^Rig_Character, has_materials: bool, allocator := context.allocator) -> (text: string, error: string) {
+	if message := rig_vmdl_bone_names_validate(rig.bones); message != "" {
+		return "", message
+	}
+	path, _ := strings.replace_all(mesh_path, "\\", "/", allocator)
+	scale: f64 = 1
+	if rig.profile.reference != nil {
+		scale = 1 / f64(rig.profile.reference.model_scale)
+	}
+	imports := make([]kv3.Value, len(character.meshes), allocator)
+	for _, i in character.meshes {
+		name := rig_dmx_part_name(i, allocator)
+		imports[i] = object(member("_class", "RenderMeshFile"), member("name", name), member("filename", path), member("import_scale", number_value(scale)), member("import_filter", object(member("exclude_by_default", true), member("exception_list", array(name)))))
+	}
+	markup := make([]kv3.Value, len(rig.bones), allocator)
+	for b, i in rig.bones {
+		markup[i] = object(member("_class", "BoneMarkup"), member("target_bone", rig_vmdl_bone_name(b.name, allocator)), member("do_not_discard", true), member("ignore_Translation", false), member("ignore_rotation", false))
+	}
+	groups := object(member("_class", "DefaultMaterialGroup"), member("use_global_default", !has_materials), member("global_default_material", RIG_DEFAULT_MATERIAL), member("remaps", kv3.Array{}))
+	children := array(object(member("_class", "RenderMeshList"), member("children", kv3.Array(imports))), object(member("_class", "BoneMarkupList"), member("bone_cull_type", "None"), member("children", kv3.Array(markup))), object(member("_class", "MaterialGroupList"), member("children", array(groups))))
+	root := object(member("rootNode", object(member("_class", "RootNode"), member("children", children))))
+	root, error = reference_model_doc_apply(root, rig)
+	if error != "" {
+		return "", error
+	}
+	return kv3.serialize(RIG_MODELDOC_HEADER, root, allocator)
+}
+
+// ---- the reference's settings (ReferenceModelDoc) ------------------------------------------
+
+@(private = "file")
+CATEGORIES := [?]string{"AnimConstraintList", "AttachmentList", "BoneMarkupList", "IKData", "PoseParamList", "WeightListList", "GameDataList", "AnimationList", "ModelModifierList"}
+
+@(private = "file")
+class_of :: proc(v: kv3.Value) -> string {
+	return kv3.get_string(v, "_class")
+}
+
+// The document's rootNode, by reference.
+@(private = "file")
+root_node :: proc(doc: ^kv3.Value) -> ^kv3.Value {
+	o, ok := &doc.(kv3.Object)
+	if !ok {
+		return nil
+	}
+	ref := kv3.member_ref(o^, "rootNode")
+	if ref == nil {
+		return nil
+	}
+	if _, is_object := ref.(kv3.Object); !is_object {
+		return nil
+	}
+	return ref
+}
+
+// A node's children array, by reference; nil when it has none (the library
+// then hands back a detached empty array).
+@(private = "file")
+children_of :: proc(node: ^kv3.Value) -> ^kv3.Array {
+	o, ok := &node.(kv3.Object)
+	if !ok {
+		return nil
+	}
+	ref := kv3.member_ref(o^, "children")
+	if ref == nil {
+		return nil
+	}
+	a, is_array := &ref.(kv3.Array)
+	return is_array ? a : nil
+}
+
+// ReferenceModelDoc.Nodes: the node and every object below it, depth first.
+@(private = "file")
+nodes_of :: proc(node: ^kv3.Value, out: ^[dynamic]^kv3.Value) {
+	append(out, node)
+	if children := children_of(node); children != nil {
+		for &child in children^ {
+			if _, ok := child.(kv3.Object); ok {
+				nodes_of(&child, out)
+			}
+		}
+	}
+}
+
+@(private = "file")
+set_member :: proc(node: ^kv3.Value, key: string, value: kv3.Value) {
+	o, ok := &node.(kv3.Object)
+	if ok {
+		kv3.set(o, key, value)
+	}
+}
+
+// ReferenceModelDoc.Read: the reference's rig categories only (constraints,
+// attachments, bone markup, IK, pose parameters, weight lists, game data,
+// animations, modifiers), with prefabs expanded into folders that keep their
+// disabled state. load_prefab reads a prefab by its target_file.
+rig_reference_model_doc_read :: proc(source: string, load_prefab: proc(data: rawptr, path: string) -> (text: string, ok: bool), data: rawptr, allocator := context.allocator) -> (settings: string, error: string) {
+	context.allocator = allocator
+	doc, parse_error := kv3.parse(source)
+	if parse_error != "" {
+		return "", parse_error
+	}
+	root := root_node(&doc)
+	if root == nil {
+		return "", "Missing ModelDoc root."
+	}
+	if list := children_of(root); list != nil {
+		kept := make([dynamic]kv3.Value, 0, len(list^))
+		for item in list^ {
+			if _, ok := item.(kv3.Object); !ok {
+				continue
+			}
+			class := class_of(item)
+			for c in CATEGORIES {
+				if class == c {
+					append(&kept, item)
+					break
+				}
+			}
+		}
+		list^ = kept[:]
+	}
+	Expander :: struct {
+		load:  proc(data: rawptr, path: string) -> (text: string, ok: bool),
+		data:  rawptr,
+		stack: [dynamic]string,
+		error: string,
+	}
+	expand :: proc(e: ^Expander, node: ^kv3.Value) {
+		items := children_of(node)
+		if items == nil {
+			return
+		}
+		for i in 0 ..< len(items^) {
+			child := &items[i]
+			if _, ok := child.(kv3.Object); !ok {
+				continue
+			}
+			if class_of(child^) != "Prefab" {
+				expand(e, child)
+				continue
+			}
+			path := kv3.get_string(child^, "target_file")
+			if path == "" {
+				e.error = "Missing prefab path."
+				return
+			}
+			for open in e.stack {
+				if strings.equal_fold(open, path) {
+					e.error = strings.concatenate({"Cyclic rig prefab: ", path})
+					return
+				}
+			}
+			text, read := e.load(e.data, path)
+			if !read {
+				e.error = strings.concatenate({"Cannot read rig prefab: ", path})
+				return
+			}
+			prefab, parse_error := kv3.parse(text)
+			if parse_error != "" {
+				e.error = parse_error
+				return
+			}
+			imported := root_node(&prefab)
+			if imported == nil {
+				e.error = "Missing ModelDoc root."
+				return
+			}
+			append(&e.stack, path)
+			expand(e, imported)
+			pop(&e.stack)
+			if e.error != "" {
+				return
+			}
+			// The category of the same class as this node, if the prefab has one.
+			category: ^kv3.Value
+			matches := 0
+			if list := children_of(imported); list != nil {
+				for &c in list^ {
+					if _, ok := c.(kv3.Object); ok && class_of(c) == class_of(node^) {
+						category = &c
+						matches += 1
+					}
+				}
+			}
+			if matches > 1 {
+				e.error = "A rig prefab repeats a category."
+				return
+			}
+			if category != nil {
+				for m in category.(kv3.Object) {
+					if m.key == "_class" || m.key == "children" {
+						continue
+					}
+					if kv3.get(node^, m.key) == nil {
+						set_member(node, m.key, m.value)
+						// The node may have moved its members; refetch items.
+						items = children_of(node)
+					}
+				}
+			}
+			// A folder keeps a disabled prefab's state without flattening it.
+			source_children: kv3.Array
+			if category != nil {
+				if c := children_of(category); c != nil {
+					source_children = c^
+				}
+			} else if c := children_of(imported); c != nil {
+				source_children = c^
+			}
+			folder := object(member("_class", "Folder"), member("children", kv3.Array(source_children)))
+			if disabled := kv3.get(items[i], "disabled"); disabled != nil {
+				set_member(&folder, "disabled", disabled)
+			}
+			items[i] = folder
+		}
+	}
+	e := Expander{load = load_prefab, data = data}
+	expand(&e, root)
+	if e.error != "" {
+		return "", e.error
+	}
+	return kv3.serialize(kv3.header_of(source), doc)
+}
+
+// ReferenceModelDoc.Scale: the reference's single uniform scale modifier.
+rig_reference_model_doc_scale :: proc(settings: string) -> (scale: f32, error: string) {
+	doc, parse_error := kv3.parse(settings, context.temp_allocator)
+	if parse_error != "" {
+		return 0, parse_error
+	}
+	root := root_node(&doc)
+	if root == nil {
+		return 0, "Missing ModelDoc root."
+	}
+	all := make([dynamic]^kv3.Value, context.temp_allocator)
+	nodes_of(root, &all)
+	modifiers := make([dynamic]^kv3.Value, context.temp_allocator)
+	for n in all {
+		if strings.has_prefix(class_of(n^), "ModelModifier_") {
+			append(&modifiers, n)
+		}
+	}
+	if len(modifiers) != 1 || class_of(modifiers[0]^) != "ModelModifier_ScaleAndMirror" {
+		return 0, "Reference needs a single uniform scale modifier."
+	}
+	m := modifiers[0]^
+	for key in ([5]string{"mirror_x", "mirror_y", "mirror_z", "flip_bone_forward", "swap_left_and_right_bones"}) {
+		if b, ok := kv3.get(m, key).(bool); ok && b {
+			return 0, "Mirrored reference modifiers are unsupported."
+		}
+	}
+	n, ok := kv3.number(kv3.get(m, "scale"))
+	if !ok {
+		return 0, "Missing reference scale."
+	}
+	return f32(n), ""
+}
+
+// ReferenceArmature.MatchesBind: the rig is the reference's own skeleton.
+rig_reference_matches_bind :: proc(reference: ^Rig_Reference_Armature, rig: ^Rig_Generated) -> bool {
+	if len(rig.bones) != len(reference.bones) {
+		return false
+	}
+	for a, i in reference.bones {
+		b := rig.bones[i]
+		if a.name != b.name || a.parent != b.parent || rig_distance(a.position, b.position) > .01 || abs(rig_q_dot(a.rotation, b.rotation)) < .999999 {
+			return false
+		}
+	}
+	return true
+}
+
+// ReferenceArmature.Compatibility.
+rig_reference_compatibility :: proc(reference: ^Rig_Reference_Armature, rig: ^Rig_Generated) -> string {
+	if rig != nil && rig_reference_matches_bind(reference, rig) {
+		return "Complete reference skeleton; stock bind transforms match. Review stock animations on your mesh."
+	}
+	return "Complete Citizen-style skeleton. Fitted proportions and bind transforms require animation retargeting."
+}
+
+// ReferenceModelDoc.Apply: the reference's rig categories replace the
+// generated ones; stock clips stay only on the stock bind; the generated
+// bone markup is added to the reference's; CopyPinky is disabled on a fitted
+// rig so retargeted pinkies have one driver.
+@(private = "file")
+reference_model_doc_apply :: proc(generated: kv3.Value, rig: ^Rig_Generated) -> (result: kv3.Value, error: string) {
+	reference := rig.profile.reference
+	if reference == nil {
+		return generated, ""
+	}
+	target := generated
+	target_root := root_node(&target)
+	source_doc, parse_error := kv3.parse(reference.model_doc)
+	if parse_error != "" {
+		return nil, parse_error
+	}
+	source := root_node(&source_doc)
+	if source == nil {
+		return nil, "Missing ModelDoc root."
+	}
+	stock := rig_reference_matches_bind(reference, rig)
+	if !stock {
+		if error = fit_attachments(source, rig); error != "" {
+			return nil, error
+		}
+	}
+	if categories := children_of(source); categories != nil {
+		for i in 0 ..< len(categories^) {
+			category := &categories[i]
+			if _, ok := category.(kv3.Object); !ok {
+				continue
+			}
+			kind := class_of(category^)
+			// Stock clips move bones as well as turning them: never bind them to
+			// a skeleton of other proportions.
+			if kind == "AnimationList" && !stock {
+				set_member(category, "children", kv3.Array{})
+			}
+			if kind == "BoneMarkupList" {
+				set_member(category, "bone_cull_type", "None")
+				marked := make([dynamic]^kv3.Value, context.temp_allocator)
+				nodes_of(category, &marked)
+				existing := make(map[string]bool, 64, context.temp_allocator)
+				for n in marked {
+					if class_of(n^) == "BoneMarkup" {
+						set_member(n, "do_not_discard", true)
+						existing[kv3.get_string(n^, "target_bone")] = true
+					}
+				}
+				generated_markup: ^kv3.Value
+				count := 0
+				if list := children_of(target_root); list != nil {
+					for &n in list^ {
+						if class_of(n) == kind {
+							generated_markup = &n
+							count += 1
+						}
+					}
+				}
+				if count != 1 {
+					return nil, "The generated model has no single bone markup list."
+				}
+				if marks := children_of(category); marks != nil {
+					if generated_marks := children_of(generated_markup); generated_marks != nil {
+						for mark in generated_marks^ {
+							if _, is_object := mark.(kv3.Object); is_object && !(kv3.get_string(mark, "target_bone") in existing) {
+								marks^ = kv3.appended(marks^, mark)
+							}
+						}
+					}
+				}
+			}
+			if !stock {
+				all := make([dynamic]^kv3.Value, context.temp_allocator)
+				nodes_of(category, &all)
+				for n in all {
+					if kv3.get_string(n^, "name") == "CopyPinky" {
+						set_member(n, "disabled", true)
+					}
+				}
+			}
+			if list := children_of(target_root); list != nil {
+				kept := make([dynamic]kv3.Value, 0, len(list^) + 1)
+				for item in list^ {
+					if _, is_object := item.(kv3.Object); is_object && class_of(item) == kind {
+						continue
+					}
+					append(&kept, item)
+				}
+				append(&kept, category^)
+				list^ = kept[:]
+			}
+		}
+	}
+	if stock {
+		for key in ([3]string{"anim_graph_name", "default_anim", "base_model_name"}) {
+			if value := kv3.get(source^, key); value != nil {
+				set_member(target_root, key, value)
+			}
+		}
+	}
+	set_member(target_root, "note", rig_reference_compatibility(reference, rig))
+	return target, ""
+}
+
+// ReferenceModelDoc.FitAttachments: each attachment offset carried from the
+// reference's proportions onto the fitted skeleton.
+@(private = "file")
+fit_attachments :: proc(root: ^kv3.Value, rig: ^Rig_Generated) -> string {
+	reference := rig.profile.reference
+	bones := reference.bones
+	target := make(map[string][3]f32, len(rig.bones), context.temp_allocator)
+	for b in rig.bones {
+		target[b.role] = b.position
+	}
+	warp, warp_error := rig_reference_warp_make(bones, target, context.temp_allocator)
+	if warp_error != "" {
+		return warp_error
+	}
+	unit := reference.model_scale * 2.54
+	all := make([dynamic]^kv3.Value, context.temp_allocator)
+	nodes_of(root, &all)
+	for node in all {
+		name := kv3.get_string(node^, "parent_bone")
+		if name == "" {
+			continue
+		}
+		index := -1
+		for b, i in bones {
+			if b.name == name {
+				index = i
+				break
+			}
+		}
+		if index < 0 {
+			continue
+		}
+		o := &node.(kv3.Object)
+		ref := kv3.member_ref(o^, "relative_origin")
+		if ref == nil {
+			continue
+		}
+		values, is_array := ref.(kv3.Array)
+		if !is_array || len(values) != 3 {
+			continue
+		}
+		local: [3]f32
+		for v, k in values {
+			n, ok := kv3.number(v)
+			if !ok {
+				return "Invalid attachment position."
+			}
+			local[k] = f32(n)
+		}
+		if rig_length_sq(local) == 0 {
+			continue
+		}
+		bone := bones[index]
+		point := bone.position + rig_rotate(bone.rotation, local * unit)
+		offset := rig_reference_warp_map(&warp, point, index) - rig_reference_warp_map(&warp, bone.position, index)
+		fitted := rig_rotate(rig_q_inverse(rig.bones[index].rotation), offset) / unit
+		ref^ = array(f64(fitted.x), f64(fitted.y), f64(fitted.z))
+	}
+	return ""
+}
