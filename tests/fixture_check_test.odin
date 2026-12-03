@@ -28,6 +28,11 @@ collect :: proc(folder: string, out: ^[dynamic]string) {
 	w := os.walker_create(folder)
 	defer os.walker_destroy(&w)
 	for info in os.walker_walk(&w) {
+		// rigger/ holds the Rigger's unrigged inputs and its outputs, not retarget sources.
+		if info.type == .Directory && info.name == "rigger" {
+			os.walker_skip_dir(&w)
+			continue
+		}
 		extension := strings.to_lower(filepath.ext(info.name), context.temp_allocator)
 		if info.type == .Regular && slice.contains(CHECKED_EXTENSIONS, extension) {
 			append(out, strings.clone(info.fullpath))
