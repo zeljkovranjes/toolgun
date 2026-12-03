@@ -51,16 +51,17 @@ rig_export_check :: proc(s: Services, request: domain.Rig_Export_Request, charac
 	if error != "" {
 		return
 	}
-	return plan, plan_available(s, plan)
+	error, plan.problem = plan_available(s, plan)
+	return
 }
 
 // ExportPlan.EnsureAvailable: the destination is a folder and no file the
 // export writes exists already (nor its compiled _c).
 @(private = "file")
-plan_available :: proc(s: Services, plan: domain.Rig_Export_Plan) -> string {
+plan_available :: proc(s: Services, plan: domain.Rig_Export_Plan) -> (error: string, problem: domain.Rig_Export_Problem) {
 	kind := s.files.kind(plan.directory)
 	if kind == .File || kind == .Other {
-		return "The destination is a file. Choose a folder."
+		return "The destination is a file. Choose a folder.", .Directory
 	}
 	paths := make([dynamic]string, 0, len(plan.files) + 1, context.temp_allocator)
 	append(&paths, ..plan.files)
@@ -69,10 +70,10 @@ plan_available :: proc(s: Services, plan: domain.Rig_Export_Plan) -> string {
 	}
 	for p in paths {
 		if s.files.kind(p) != .Missing || s.files.kind(strings.concatenate({p, "_c"}, context.temp_allocator)) != .Missing {
-			return fmt.aprintf("'%s' already exists. Choose another filename or folder.", filepath.base(p))
+			return fmt.aprintf("'%s' already exists. Choose another filename or folder.", filepath.base(p)), .File_Name
 		}
 	}
-	return ""
+	return "", .None
 }
 
 // ExportRequest.Default: the character's name made safe, in
@@ -98,7 +99,7 @@ rig_export_default :: proc(s: Services, character: ^domain.Rig_Character, assets
 			i = -1
 			continue
 		}
-		if plan_available(s, plan) == "" {
+		if problem, _ := plan_available(s, plan); problem == "" {
 			return request
 		}
 	}

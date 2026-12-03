@@ -36,6 +36,15 @@ Rig_Export_Request :: struct {
 	formats:   Rig_Export_Formats,
 }
 
+// The request input an export problem concerns.
+Rig_Export_Problem :: enum u8 {
+	None,
+	Formats,
+	File_Name,
+	// The folder: empty, a file, or (for Vmdl) outside a project's Assets.
+	Directory,
+}
+
 Rig_Export_Plan :: struct {
 	// The name without an extension.
 	file_name:          string,
@@ -45,6 +54,8 @@ Rig_Export_Plan :: struct {
 	files:              []string,
 	// "<name>_materials" beside them, or "" when the character has no materials.
 	material_directory: string,
+	// With an error: the input at fault, for showing it beside that field.
+	problem:            Rig_Export_Problem,
 }
 
 // The files a user opens: not the .bin, .mtl or .dmx beside them.
@@ -84,7 +95,7 @@ INVALID_NAME_CHARACTERS :: `<>:"/\|?*`
 // the folder is in no project); Vmdl output must be inside it.
 rig_export_plan :: proc(request: Rig_Export_Request, assets_root: string, has_materials: bool, allocator := context.allocator) -> (plan: Rig_Export_Plan, error: string) {
 	if request.formats == {} {
-		return {}, "Select at least one export format."
+		return {problem = .Formats}, "Select at least one export format."
 	}
 	name := strings.trim_space(request.file_name)
 	switch strings.to_lower(filepath.ext(name), context.temp_allocator) {
@@ -96,15 +107,15 @@ rig_export_plan :: proc(request: Rig_Export_Request, assets_root: string, has_ma
 		bad ||= c < 32
 	}
 	if bad {
-		return {}, "Enter a valid filename without a folder path."
+		return {problem = .File_Name}, "Enter a valid filename without a folder path."
 	}
 	device := strings.to_upper(strings.split_n(name, ".", 2, context.temp_allocator)[0], context.temp_allocator)
 	switch device {
 	case "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
-		return {}, "That filename is reserved by Windows."
+		return {problem = .File_Name}, "That filename is reserved by Windows."
 	}
 	if strings.trim_space(request.directory) == "" {
-		return {}, "Choose a destination folder."
+		return {problem = .Directory}, "Choose a destination folder."
 	}
 	folder := request.directory
 	if !filepath.is_abs(folder) && assets_root != "" {
@@ -112,7 +123,7 @@ rig_export_plan :: proc(request: Rig_Export_Request, assets_root: string, has_ma
 	}
 	folder, _ = filepath.clean(folder, allocator)
 	if .Vmdl in request.formats && !rig_export_is_inside(folder, assets_root) {
-		return {}, "Choose a folder inside an s&box project's Assets folder to save Vmdl files."
+		return {problem = .Directory}, "Choose a folder inside an s&box project's Assets folder to save Vmdl files."
 	}
 	plan.file_name = strings.clone(name, allocator)
 	plan.directory = folder

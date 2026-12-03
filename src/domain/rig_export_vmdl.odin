@@ -72,8 +72,41 @@ rig_export_dmx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials
 		for &n in smooth {
 			n = rig_length_sq(n) > 1e-12 ? rig_normalize(n) : {0, 1, 0}
 		}
+		// Render vertices: one per distinct (control point, normal, uv, colour)
+		// among the triangle corners, so seams and hard edges still split. The
+		// library wrote one per corner, about six times as many on a smooth mesh.
 		corners := len(m.corner_normals) > 0 || len(m.corner_uvs) > 0 || len(m.corner_colors) > 0
-		count := corners ? len(m.triangles) : len(m.vertices)
+		Corner_Key :: struct {
+			vertex: i32,
+			normal: [3]f32,
+			uv:     [2]f32,
+			color:  [4]f32,
+		}
+		corner_of := make([]u32, corners ? len(m.triangles) : 0, context.temp_allocator)
+		sources := make([dynamic]i32, 0, len(m.vertices), context.temp_allocator)
+		if corners {
+			unique := make(map[Corner_Key]u32, len(m.vertices), context.temp_allocator)
+			for v, k in m.triangles {
+				key := Corner_Key{vertex = i32(v), color = 1}
+				if len(m.corner_normals) > 0 {
+					key.normal = m.corner_normals[k]
+				}
+				if len(m.corner_uvs) > 0 {
+					key.uv = m.corner_uvs[k]
+				}
+				if len(m.corner_colors) > 0 {
+					key.color = m.corner_colors[k]
+				}
+				at, found := unique[key]
+				if !found {
+					at = u32(len(sources))
+					unique[key] = at
+					append(&sources, i32(k))
+				}
+				corner_of[k] = at
+			}
+		}
+		count := corners ? len(sources) : len(m.vertices)
 		out := model.Mesh {
 			name      = rig_dmx_part_name(index, context.temp_allocator),
 			positions = make([][3]f32, count, context.temp_allocator),
@@ -83,22 +116,27 @@ rig_export_dmx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials
 			weights   = make([][4]f32, count, context.temp_allocator),
 		}
 		if len(m.corner_colors) > 0 {
-			out.colors = m.corner_colors
+			out.colors = make([][4]f32, count, context.temp_allocator)
 		}
-		for k in 0 ..< count {
-			v := corners ? int(m.triangles[k]) : k
-			out.positions[k] = m.vertices[v] / INCH
+		for i in 0 ..< count {
+			// k: the first triangle corner of this render vertex, or -1.
+			k := corners ? int(sources[i]) : -1
+			v := corners ? int(m.triangles[k]) : i
+			out.positions[i] = m.vertices[v] / INCH
 			normal := smooth[v]
 			if len(m.corner_normals) > 0 && rig_length_sq(m.corner_normals[k]) > 1e-12 {
 				normal = rig_normalize(m.corner_normals[k])
 			}
-			out.normals[k] = normal
+			out.normals[i] = normal
 			// The writer flips v: canonical v is up, a DMX's v is down. No
 			// coordinates are written as (0, 0), as the library does.
-			out.uvs[k] = len(m.corner_uvs) > 0 ? m.corner_uvs[k] : {0, 1}
+			out.uvs[i] = len(m.corner_uvs) > 0 ? m.corner_uvs[k] : {0, 1}
+			if len(m.corner_colors) > 0 {
+				out.colors[i] = m.corner_colors[k]
+			}
 			for w, j in rig.weights[index][v] {
-				out.joints[k][j] = u16(w.bone)
-				out.weights[k][j] = w.weight
+				out.joints[i][j] = u16(w.bone)
+				out.weights[i][j] = w.weight
 			}
 		}
 		// Face sets by material, in the order materials first appear.
@@ -125,7 +163,7 @@ rig_export_dmx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials
 					continue
 				}
 				for c in 0 ..< 3 {
-					indices[at] = corners ? u32(t * 3 + c) : u32(m.triangles[t * 3 + c])
+					indices[at] = corners ? corner_of[t * 3 + c] : u32(m.triangles[t * 3 + c])
 					at += 1
 				}
 			}
