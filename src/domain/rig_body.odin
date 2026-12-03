@@ -548,7 +548,7 @@ rig_leg_fitting_refine :: proc(character: ^Rig_Character, anatomy: ^Rig_Anatomy,
 	bottom := rig_anatomy_get(anatomy, "Root").y
 	h := body_height
 	center := anatomy.symmetry_plane_x
-	volume := rig_surface_visibility_make(rig_body_meshes(character, context.temp_allocator), 0, context.temp_allocator)
+	volume := rig_body_visibility(character, 0)
 	preserve_symmetric_hip_height(character, anatomy, h, volume)
 	sections := make([dynamic]Rig_Section, 0, 512, context.temp_allocator)
 	for i in 0 ..= 126 {

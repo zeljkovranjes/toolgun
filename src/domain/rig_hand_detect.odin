@@ -166,7 +166,7 @@ preserves_extrema :: proc(character: ^Rig_Character, original, candidate: ^Rig_A
 	if len(sparse) == 0 {
 		return true
 	}
-	triangles := rig_surface_visibility_make(rig_body_meshes(character, context.temp_allocator), 0, context.temp_allocator)
+	triangles := rig_body_visibility(character, 0)
 	for t in sparse {
 		if !rig_surface_visibility_near_surface(triangles, t, original.height * 0.008) {
 			return false
@@ -239,7 +239,7 @@ detect_geometry :: proc(character: ^Rig_Character, anatomy: ^Rig_Anatomy, side: 
 		slice.fill(region, true)
 	}
 	crop_radius := height * 0.18
-	if detached := rig_hand_regions_detached(surface, neighbors, reviewed_wrist, axis, height, side); detached != nil {
+	if detached := rig_hand_regions_detached(character, surface, neighbors, reviewed_wrist, axis, height, side); detached != nil {
 		palm := make([dynamic]i32, 0, 256, context.temp_allocator)
 		radius: f32 = 0
 		for i in 0 ..< n {
@@ -270,7 +270,7 @@ detect_geometry :: proc(character: ^Rig_Character, anatomy: ^Rig_Anatomy, side: 
 		}
 	}
 	if _, has_end := anatomy.hand_ends[side].?; !has_end && n > 0 {
-		components := rig_components(neighbors, context.temp_allocator)
+		components := rig_welded_components(character, neighbors)
 		nearest :: proc(surface: ^Rig_Mesh_Part, point: [3]f32) -> int {
 			best, distance := 0, math.INF_F32
 			for p, v in surface.vertices {
@@ -355,6 +355,7 @@ detect_geometry :: proc(character: ^Rig_Character, anatomy: ^Rig_Anatomy, side: 
 	best := make([dynamic][]i32, 0, 5, context.temp_allocator)
 	best_score := math.NEG_INF_F32
 	pooled := make([dynamic][]i32, 0, 8, context.temp_allocator)
+	pooled_tips := make([dynamic][3]f32, 0, 8, context.temp_allocator)
 	sparse_volume: ^Rig_Surface_Visibility
 	fractions := make([dynamic]f32, 0, 33, context.temp_allocator)
 	if isolate {
@@ -443,7 +444,7 @@ detect_geometry :: proc(character: ^Rig_Character, anatomy: ^Rig_Anatomy, side: 
 				thickness := hi_n - lo_n
 				if thickness > height * 0.002 && thickness < width * 2 {
 					if sparse_volume == nil {
-						sparse_volume = rig_surface_visibility_make(rig_body_meshes(character, context.temp_allocator), 0, context.temp_allocator)
+						sparse_volume = rig_body_visibility(character, 0)
 					}
 					tip_center := branch_center
 					sparse_cap = true
@@ -483,7 +484,7 @@ detect_geometry :: proc(character: ^Rig_Character, anatomy: ^Rig_Anatomy, side: 
 						}
 					}
 				} else {
-					other := branch_tip(surface, b, wrist, axis)
+					other := pooled_tips[k]
 					lateral := rig_dot(other - wrist, across)
 					matches = lateral >= low - height * 0.002 && lateral <= high + height * 0.002 && abs(rig_dot(other - tip, axis)) < height * 0.02
 				}
@@ -499,9 +500,12 @@ detect_geometry :: proc(character: ^Rig_Character, anatomy: ^Rig_Anatomy, side: 
 			}
 			if existing < 0 {
 				append(&pooled, branch)
+				append(&pooled_tips, tip)
 			} else if len(branch) > len(pooled[existing]) {
 				ordered_remove(&pooled, existing)
+				ordered_remove(&pooled_tips, existing)
 				append(&pooled, branch)
+				append(&pooled_tips, tip)
 			}
 		}
 		if len(branches) < 1 || len(branches) > 5 {
@@ -753,8 +757,8 @@ place_chain :: proc(name: string, side: Rig_Side, start, tip: [3]f32, vertices: 
 
 // HandRegions.Detached: shells of their own around the wrist that look like
 // a palm; nil when there are none.
-rig_hand_regions_detached :: proc(mesh: ^Rig_Mesh_Part, neighbors: Rig_Adjacency, wrist, axis: [3]f32, height: f32, side: Rig_Side) -> []bool {
-	components := rig_components(neighbors, context.temp_allocator)
+rig_hand_regions_detached :: proc(character: ^Rig_Character, mesh: ^Rig_Mesh_Part, neighbors: Rig_Adjacency, wrist, axis: [3]f32, height: f32, side: Rig_Side) -> []bool {
+	components := rig_welded_components(character, neighbors)
 	n := len(mesh.vertices)
 	group_count: i32 = 0
 	for c in components {
@@ -941,9 +945,8 @@ rig_thumb_fitting_refine :: proc(character: ^Rig_Character, anatomy: ^Rig_Anatom
 	if length < anatomy.height * 0.025 {
 		return false
 	}
-	body := rig_body_meshes(character, context.temp_allocator)
 	if rig_distance(wrist, landmarks[0].position) < length * 0.55 {
-		volume := rig_surface_visibility_make(body, anatomy.height * 0.00001, context.temp_allocator)
+		volume := rig_body_visibility(character, anatomy.height * 0.00001)
 		chain := [4][3]f32{landmarks[0].position, landmarks[1].position, landmarks[2].position, landmarks[3].position}
 		if rig_thumb_fitting_contained(volume, chain, anatomy.height, true) {
 			return thumb_topology_refine(character, anatomy, side)
@@ -1019,7 +1022,7 @@ thumb_solve :: proc(character: ^Rig_Character, anatomy: ^Rig_Anatomy, side: Rig_
 	if !has_middle || rig_distance(m.center, midpoint) > h * 0.012 {
 		return nil
 	}
-	volume := rig_surface_visibility_make(rig_body_meshes(character, context.temp_allocator), h * 0.00001, context.temp_allocator)
+	volume := rig_body_visibility(character, h * 0.00001)
 	for t in ([4]f32{0.35, 0.45, 0.55, 0.25}) {
 		root := rig_lerp(wrist, knuckle, t)
 		result := [4][3]f32{root, knuckle, m.center, tip}
@@ -1087,7 +1090,7 @@ thumb_topology_refine :: proc(character: ^Rig_Character, anatomy: ^Rig_Anatomy, 
 		return false
 	}
 	chain := [4][3]f32{rig_anatomy_get(anatomy, strings.concatenate({"Thumb1", suffix}, context.temp_allocator)), start, choices[0], tip}
-	volume := rig_surface_visibility_make(rig_body_meshes(character, context.temp_allocator), height * 0.00001, context.temp_allocator)
+	volume := rig_body_visibility(character, height * 0.00001)
 	if !rig_thumb_fitting_contained(volume, chain, height) {
 		return false
 	}
@@ -1273,7 +1276,7 @@ rig_finger_alignment_refine :: proc(character: ^Rig_Character, anatomy: ^Rig_Ana
 	}
 	reach += h * 0.035
 	local := hand_surface(character, wrist, reach)
-	volume := rig_surface_visibility_make(rig_body_meshes(character, context.temp_allocator), h * 0.00001, context.temp_allocator)
+	volume := rig_body_visibility(character, h * 0.00001)
 	changed := 0
 	for roles in chains {
 		previous: [4][3]f32
@@ -1515,7 +1518,7 @@ rig_sparse_finger_fitting_refine :: proc(character: ^Rig_Character, anatomy: ^Ri
 	}
 	longest := chain_length(anatomy, reference)
 	knuckle := rig_dot(rig_anatomy_get(anatomy, reference[0]), axis)
-	volume := rig_surface_visibility_make(rig_body_meshes(character, context.temp_allocator), h * 1e-5, context.temp_allocator)
+	volume := rig_body_visibility(character, h * 1e-5)
 	surface := rig_body_vertices(character, context.temp_allocator)
 	for roles in chains {
 		if chain_length(anatomy, roles) > longest * 0.65 {

@@ -42,14 +42,26 @@ Section_Index :: struct {
 	// Welded surfaces of every mesh (rig_welded_surface), built on demand.
 	allocator: runtime.Allocator,
 	welded:    [dynamic]Welded_Surface,
+	visible:   [dynamic]Visibility_Cache,
 	lock:      sync.Mutex,
+	// The meshes as registered: a character whose meshes changed (or a new
+	// one at the same address) is not this one.
+	meshes:    rawptr,
+	count:     int,
+}
+
+@(private = "file")
+Visibility_Cache :: struct {
+	tolerance:  f32,
+	visibility: ^Rig_Surface_Visibility,
 }
 
 @(private = "file")
 Welded_Surface :: struct {
 	tolerance: f32,
-	surface:   ^Rig_Mesh_Part,
-	adjacency: Rig_Adjacency,
+	surface:    ^Rig_Mesh_Part,
+	adjacency:  Rig_Adjacency,
+	components: []i32,
 }
 
 @(private = "file")
@@ -61,8 +73,11 @@ section_indexes: [dynamic]^Section_Index
 // fast. The character must not change until rig_sections_release.
 rig_sections_register :: proc(c: ^Rig_Character) {
 	index := new(Section_Index)
+	rig_sections_release(c)
 	index.character = c
 	index.allocator = context.allocator
+	index.meshes = raw_data(c.meshes)
+	index.count = len(c.meshes)
 	total := 0
 	for m in c.meshes {
 		if m.kind == .Body {
@@ -148,7 +163,7 @@ find_section_index :: proc(c: ^Rig_Character) -> ^Section_Index {
 	sync.rw_mutex_shared_lock(&section_lock)
 	defer sync.rw_mutex_shared_unlock(&section_lock)
 	for index in section_indexes {
-		if index.character == c {
+		if index.character == c && index.meshes == raw_data(c.meshes) && index.count == len(c.meshes) {
 			return index
 		}
 	}
@@ -552,6 +567,44 @@ rig_welded_surface :: proc(c: ^Rig_Character, tolerance: f32, body_only := true)
 	surface = new(Rig_Mesh_Part)
 	surface^ = rig_merge(rig_body_meshes(c, context.temp_allocator))
 	adjacency = rig_neighbors(surface^, tolerance)
-	append(&index.welded, Welded_Surface{tolerance, surface, adjacency})
+	append(&index.welded, Welded_Surface{tolerance, surface, adjacency, nil})
 	return
+}
+
+// SurfaceVisibility of a character's body meshes at a tolerance, cached for
+// a registered character, else built in the temp allocator.
+rig_body_visibility :: proc(c: ^Rig_Character, tolerance: f32 = 0) -> ^Rig_Surface_Visibility {
+	index := find_section_index(c)
+	if index == nil {
+		return rig_surface_visibility_make(rig_body_meshes(c, context.temp_allocator), tolerance, context.temp_allocator)
+	}
+	sync.mutex_lock(&index.lock)
+	defer sync.mutex_unlock(&index.lock)
+	for v in index.visible {
+		if v.tolerance == tolerance {
+			return v.visibility
+		}
+	}
+	visibility := rig_surface_visibility_make(rig_body_meshes(c, context.temp_allocator), tolerance, index.allocator)
+	append(&index.visible, Visibility_Cache{tolerance, visibility})
+	return visibility
+}
+
+// Components of a welded surface's adjacency (rig_welded_surface), cached
+// with it for a registered character.
+rig_welded_components :: proc(c: ^Rig_Character, adjacency: Rig_Adjacency) -> []i32 {
+	index := find_section_index(c)
+	if index != nil {
+		sync.mutex_lock(&index.lock)
+		defer sync.mutex_unlock(&index.lock)
+		for &w in index.welded {
+			if raw_data(w.adjacency.items) == raw_data(adjacency.items) {
+				if w.components == nil {
+					w.components = rig_components(adjacency, index.allocator)
+				}
+				return w.components
+			}
+		}
+	}
+	return rig_components(adjacency, context.temp_allocator)
 }
