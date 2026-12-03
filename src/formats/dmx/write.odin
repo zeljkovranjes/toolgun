@@ -129,7 +129,12 @@ write_model :: proc(skeleton: model.Skeleton, meshes: []model.Mesh, material_nam
 		}
 		place(&d, vertex_data)
 		set_string(vertex_data, "name", "bind")
-		set_strings(vertex_data, "vertexFormat", {"position$0", "normal$0", "texcoord$0", "blendweights$0", "blendindices$0"})
+		colored := len(m.colors) == vertices
+		if colored {
+			set_strings(vertex_data, "vertexFormat", {"position$0", "normal$0", "texcoord$0", "blendweights$0", "blendindices$0", "color$0"})
+		} else {
+			set_strings(vertex_data, "vertexFormat", {"position$0", "normal$0", "texcoord$0", "blendweights$0", "blendindices$0"})
+		}
 		set_int(vertex_data, "jointCount", 4)
 		set_bool(vertex_data, "flipVCoordinates", false)
 		set_floats(vertex_data, "position$0", .Vector3_Array, flat(m.positions))
@@ -153,6 +158,10 @@ write_model :: proc(skeleton: model.Skeleton, meshes: []model.Mesh, material_nam
 		}
 		set_floats(vertex_data, "texcoord$0", .Vector2_Array, flat(uvs))
 		set_ints(vertex_data, "texcoord$0Indices", identity)
+		if colored {
+			set_floats(vertex_data, "color$0", .Vector4_Array, flat(m.colors))
+			set_ints(vertex_data, "color$0Indices", identity)
+		}
 		// A mesh that is not skinned rides on the first bone.
 		skinned := len(m.joints) == vertices && len(m.weights) == vertices
 		weights := make([][4]f32, vertices, context.temp_allocator)
@@ -463,6 +472,7 @@ Type :: enum u8 {
 	Color,
 	Vector2,
 	Vector3,
+	Vector4,
 	Quaternion,
 	Element_Array,
 	Int_Array,
@@ -471,6 +481,7 @@ Type :: enum u8 {
 	Time_Array,
 	Vector2_Array,
 	Vector3_Array,
+	Vector4_Array,
 	Quaternion_Array,
 }
 
@@ -486,6 +497,7 @@ TYPE_NAMES := [Type]string {
 	.Color            = "color",
 	.Vector2          = "vector2",
 	.Vector3          = "vector3",
+	.Vector4          = "vector4",
 	.Quaternion       = "quaternion",
 	.Element_Array    = "element_array",
 	.Int_Array        = "int_array",
@@ -494,6 +506,7 @@ TYPE_NAMES := [Type]string {
 	.Time_Array       = "time_array",
 	.Vector2_Array    = "vector2_array",
 	.Vector3_Array    = "vector3_array",
+	.Vector4_Array    = "vector4_array",
 	.Quaternion_Array = "quaternion_array",
 }
 
@@ -510,6 +523,7 @@ TYPE_CODES := [Type]u8 {
 	.Color            = 8,
 	.Vector2          = 9,
 	.Vector3          = 10,
+	.Vector4          = 11,
 	.Quaternion       = 13,
 	.Element_Array    = 33,
 	.Int_Array        = 34,
@@ -518,6 +532,7 @@ TYPE_CODES := [Type]u8 {
 	.Time_Array       = 39,
 	.Vector2_Array    = 41,
 	.Vector3_Array    = 42,
+	.Vector4_Array    = 43,
 	.Quaternion_Array = 45,
 }
 
@@ -529,11 +544,13 @@ TYPE_WIDTHS := [Type]int {
 	.Color            = 4,
 	.Vector2          = 2,
 	.Vector3          = 3,
+	.Vector4          = 4,
 	.Quaternion       = 4,
 	.Float_Array      = 1,
 	.Time_Array       = 1,
 	.Vector2_Array    = 2,
 	.Vector3_Array    = 3,
+	.Vector4_Array    = 4,
 	.Quaternion_Array = 4,
 	.Element          = 0,
 	.Int              = 0,

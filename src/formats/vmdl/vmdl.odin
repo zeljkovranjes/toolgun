@@ -348,6 +348,8 @@ footstep_of :: proc(keys: kv3.Value, frame: f32) -> (f: Footstep) {
 			#partial switch v in m.value {
 			case f64:
 				f.foot = int(v)
+			case i64:
+				f.foot = int(v)
 			case string:
 				f.foot, _ = strconv.parse_int(v)
 			}
@@ -356,6 +358,8 @@ footstep_of :: proc(keys: kv3.Value, frame: f32) -> (f: Footstep) {
 		case "volume":
 			#partial switch v in m.value {
 			case f64:
+				f.volume = f32(v)
+			case i64:
 				f.volume = f32(v)
 			case string:
 				f.volume, _ = strconv.parse_f32(v)

@@ -1,16 +1,18 @@
 // KeyValues3 text, the format of s&box's model documents (.vmdl), their prefabs,
-// skeletons (.skel) and clips (.clip). Read only: files are changed by splicing
-// text into them at the spans member_span and item_spans give, never by
-// writing a parsed tree back.
+// skeletons (.skel) and clips (.clip). Edits to a file the user owns splice
+// text into it at the spans member_span and item_spans give; write.odin
+// writes a whole tree, for documents made anew (the rigger's models).
 package kv3
 
 import "core:strconv"
 import "core:strings"
 
 // A KV3 value. nil is null; flagged values (resource:"x") keep their string.
+// Numbers written without a point or exponent are i64, the others f64.
 Value :: union {
 	bool,
 	f64,
+	i64,
 	string,
 	Array,
 	Object,
@@ -73,8 +75,19 @@ get_string :: proc(v: Value, key: string) -> string {
 }
 
 get_number :: proc(v: Value, key: string, fallback: f64) -> f64 {
-	n, ok := get(v, key).(f64)
+	n, ok := number(get(v, key))
 	return ok ? n : fallback
+}
+
+// A number of either kind as f64.
+number :: proc(v: Value) -> (n: f64, ok: bool) {
+	#partial switch x in v {
+	case f64:
+		return x, true
+	case i64:
+		return f64(x), true
+	}
+	return 0, false
 }
 
 get_array :: proc(v: Value, key: string) -> Array {
@@ -216,8 +229,16 @@ read_value :: proc(r: ^Reader) -> Value {
 	}
 	if c == '-' || c == '+' || c == '.' || (c >= '0' && c <= '9') {
 		start := r.at
+		integer := true
 		for r.at < len(r.text) && is_number_char(r.text[r.at]) {
+			d := r.text[r.at]
+			integer &&= d != '.' && d != 'e' && d != 'E'
 			r.at += 1
+		}
+		if integer {
+			if value, ok := strconv.parse_i64(r.text[start:r.at]); ok {
+				return value
+			}
 		}
 		value, ok := strconv.parse_f64(r.text[start:r.at])
 		if !ok {
@@ -387,6 +408,10 @@ read_string :: proc(r: ^Reader) -> (s: string, ok: bool) {
 				c = '\n'
 			case 't':
 				c = '\t'
+			case 'r':
+				c = '\r'
+			case '0':
+				c = 0
 			case:
 				c = raw[k]
 			}
