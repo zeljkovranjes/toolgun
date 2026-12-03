@@ -372,6 +372,9 @@ retarget_penetration :: proc(setup: ^Contact_Setup, clip: ^Clip, options: Penetr
 		return
 	}
 	kin := kinematics_make(body^, context.temp_allocator)
+	if check.ground && options.ground {
+		ground_lift(setup, clip, &kin, options, check)
+	}
 	input := make([]Transform, clip.frames * n, context.temp_allocator)
 	for f in 0 ..< clip.frames {
 		frame_local(body.skeleton, clip^, f, input[f * n:][:n])
@@ -443,6 +446,96 @@ retarget_penetration :: proc(setup: ^Contact_Setup, clip: ^Clip, options: Penetr
 	}
 	return
 }
+
+// A body lying or sitting on the floor whose trunk is thicker than the
+// source's (a round belly where the source has a flat one) sinks into the
+// floor, and no turn of a joint lifts it: the hips are raised over the
+// frames it would, smoothly (each frame by the most a frame within the
+// time scale needs, eased), and each leg whose foot step 2 holds planted,
+// or that rests on the floor, reaches back down to where its foot was.
+@(private = "file")
+ground_lift :: proc(setup: ^Contact_Setup, clip: ^Clip, kin: ^Kinematics, options: Penetration_Options, check: Check_Options) {
+	body := &setup.target
+	skeleton := body.skeleton
+	frames, parts := clip.frames, len(body.parts)
+	h, up := body.height, body.up
+	// The lowest a trunk or knee sample may be: inside the check's ground
+	// tolerance by the clearance. A body on hands and knees has its knees
+	// on the floor too, and a thicker knee sinks as a thicker belly does.
+	floor := body.ground - max(check.ground_tolerance - options.clearance, 0) * h
+	// Per bone (parents first): on the trunk or a leg above its ankle; a
+	// bone with no segment (a knee helper) as its parent.
+	lifts := make([]bool, len(skeleton.bones), context.temp_allocator)
+	foot := make([]bool, len(skeleton.bones), context.temp_allocator)
+	for leg in kin.legs {
+		foot[leg.ankle] = true
+	}
+	for bone, b in skeleton.bones {
+		foot[b] ||= bone.parent >= 0 && foot[bone.parent]
+		if seg := body.bone_segment[b]; seg >= 0 {
+			part := body.segments[seg].part
+			lifts[b] = part == 0 || body.parts[part].role == .Leg
+		} else {
+			lifts[b] = bone.parent >= 0 && lifts[bone.parent]
+		}
+		lifts[b] &&= !foot[b]
+	}
+	need := make([]f32, frames, context.temp_allocator)
+	pose := &setup.target_pose
+	sinks := false
+	for f in 0 ..< frames {
+		body_pose_frame(body^, clip^, f, pose)
+		low := floor
+		for seg, s in body.segments {
+			if !lifts[seg.bone] || linalg.dot(pose.centers[s], up) - seg.sample_bound * pose.scales[s] >= low {
+				continue
+			}
+			body_skin_segment(body^, pose, s)
+			for c in seg.first_cluster ..< seg.first_cluster + seg.cluster_count {
+				for k in body.cluster_first[c] ..< body.cluster_first[c + 1] {
+					if lifts[body.sample_bone[k]] {
+						low = min(low, linalg.dot(pose.samples[k], up))
+					}
+				}
+			}
+		}
+		need[f] = floor - low
+		sinks ||= need[f] > 0
+	}
+	if !sinks {
+		return
+	}
+	peak_ease(need, max(int(math.round(options.smooth * max(clip.fps, 1) / 30)), 1), context.temp_allocator, plays_round(skeleton, clip^))
+	sc := fix_scratch_make(body, context.temp_allocator)
+	hips := body.root
+	for f in 0 ..< frames {
+		if need[f] <= 0 {
+			continue
+		}
+		frame_local(skeleton, clip^, f, sc.local)
+		forward(skeleton, sc.local, sc.input_world)
+		shift := up * need[f]
+		if parent := skeleton.bones[hips].parent; parent >= 0 {
+			inverse := model.transform_inverse(sc.input_world[parent])
+			shift = model.rotate(inverse.rotation, inverse.scale * shift)
+		}
+		sc.local[hips].translation += shift
+		forward(skeleton, sc.local, sc.world)
+		slice.zero(sc.offset)
+		for leg in kin.legs {
+			planted := (f + 1) * parts <= len(setup.planted) && setup.planted[f * parts + leg.part] > 0
+			if planted || linalg.dot(sc.input_world[leg.ankle].translation, up) - body.ground < LIFT_RESTING * h {
+				leg_solve(body, &sc, leg)
+			}
+		}
+		write_local(clip, f, sc.local)
+	}
+}
+
+// How near the floor (a fraction of the height) an ankle rests for its leg
+// to reach back down when the hips are raised.
+@(private = "file")
+LIFT_RESTING :: 0.08
 
 // The side each pair of segments keeps of the other while they are near:
 // per pair (a before b) and frame, the way a leaves b (zero where they are
