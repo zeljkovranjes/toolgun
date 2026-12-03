@@ -27,6 +27,10 @@ Usage:
   toolgun project templates [--engine DIR]
   toolgun project new TITLE [--template NAME] [--folder DIR] [--engine DIR]
   toolgun update [--engine DIR] [--all] [--dry-run]
+  toolgun rig FILE --profile citizen|human-male|human-female [--fingers L,R]
+                          [--centerline X] [--point ROLE=X,Y,Z ...] [--pose auto|t|a1|a2|relaxed]
+                          [--hand-prior] [--to FILE.vmdl|.fbx|.gltf|.glb|.obj ...] [--engine DIR]
+                          [--json] [--timing]
   toolgun retarget map FILE [--preset NAME] [--target FILE] [--engine DIR] [--json]
   toolgun retarget clips FILE [--engine DIR]
   toolgun retarget check FILE... [--engine DIR] [--summary]
@@ -246,6 +250,8 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 			return retarget_duo_command(s, args[2:])
 		}
 		return usage_error(fmt.tprintf("unknown retarget command '%s'", args[1]))
+	case "rig":
+		return rig_command(s, args[1:])
 	case "hook":
 		return hook_command(s, args[1:])
 	case "run":
