@@ -21,7 +21,11 @@ import "../formats/texture"
 // The Assets folder of the s&box project a folder is in ("" for none): the
 // nearest existing folder at or above it, then its project.
 rig_export_assets_root :: proc(s: Services, folder: string, allocator := context.allocator) -> string {
-	at := s.files.absolute_path(folder, context.temp_allocator)
+	// Walked up in the path's own spelling: the project is found from the
+	// resolved path (links followed), and the root is given back under the
+	// typed prefix, so a folder reached through a link stays inside it.
+	context.allocator = context.temp_allocator
+	at, _ := filepath.clean(filepath.is_abs(folder) ? folder : s.files.absolute_path(folder, context.allocator))
 	for s.files.kind(at) == .Missing {
 		parent := filepath.dir(at)
 		if parent == at || parent == "" || parent == "." {
@@ -33,7 +37,22 @@ rig_export_assets_root :: proc(s: Services, folder: string, allocator := context
 	if !ok {
 		return ""
 	}
-	root, _ := filepath.join({filepath.dir(sbproj), "Assets"}, allocator)
+	project := filepath.dir(sbproj)
+	real := s.files.absolute_path(at, context.allocator)
+	typed := at
+	for real != project {
+		parent := filepath.dir(real)
+		if parent == real {
+			break
+		}
+		real = parent
+		typed = filepath.dir(typed)
+	}
+	// A link among the levels walked up: the typed ancestor is elsewhere.
+	if s.files.absolute_path(typed, context.allocator) != project {
+		typed = project
+	}
+	root, _ := filepath.join({typed, "Assets"}, allocator)
 	return root
 }
 
