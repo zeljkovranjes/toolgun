@@ -151,6 +151,12 @@ rig_export :: proc(s: Services, character: ^domain.Rig_Character, rig: ^domain.R
 	if !domain.rig_report_passed(rig.report) {
 		return nil, "The rig must pass validation before saving."
 	}
+	// The library also ran a reference rig through s&box's own constraint
+	// evaluator before saving (NativeReferenceRig: the stress poses sampled in
+	// the editor, then ConstraintWeightRepair). Without the editor there are no
+	// native samples, so reference rigs are saved on the standard poses and the
+	// joint probes alone; domain.rig_constraint_weight_repair_improve stays ready
+	// for samples should a host ever supply them.
 	if .Vmdl in request.formats {
 		if message := domain.rig_vmdl_bone_names_validate(rig.bones); message != "" {
 			return nil, message

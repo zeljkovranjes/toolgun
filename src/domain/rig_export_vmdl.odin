@@ -569,8 +569,37 @@ reference_model_doc_apply :: proc(generated: kv3.Value, rig: ^Rig_Generated) -> 
 			}
 		}
 	}
+	// The reference's settings may name bones its skeleton file lacks (the
+	// human references' eye attachments ride bones of the head meshes); s&box
+	// warns about each. Not in the library, whose references had them.
+	known := make(map[string]bool, len(rig.bones), context.temp_allocator)
+	for b in rig.bones {
+		known[rig_vmdl_bone_name(b.name, context.temp_allocator)] = true
+	}
+	prune_unknown_bones(target_root, known)
 	set_member(target_root, "note", rig_reference_compatibility(reference, rig))
 	return target, ""
+}
+
+// Removes, everywhere below node, the nodes whose parent_bone is not a bone
+// of the skeleton.
+@(private = "file")
+prune_unknown_bones :: proc(node: ^kv3.Value, known: map[string]bool) {
+	children := children_of(node)
+	if children == nil {
+		return
+	}
+	kept := make([dynamic]kv3.Value, 0, len(children^))
+	for &child in children^ {
+		if _, is_object := child.(kv3.Object); is_object {
+			if bone := kv3.get_string(child, "parent_bone"); bone != "" && !(bone in known) {
+				continue
+			}
+			prune_unknown_bones(&child, known)
+		}
+		append(&kept, child)
+	}
+	children^ = kept[:]
 }
 
 // ReferenceModelDoc.FitAttachments: each attachment offset carried from the
