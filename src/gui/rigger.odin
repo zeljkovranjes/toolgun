@@ -99,6 +99,8 @@ Rigger_State :: struct {
 	// cannot stop midway); the characters of ended sessions are closed once
 	// no job uses them.
 	working:     ^Job,
+	// The goal last run, for Try again.
+	last_goal:   Rigger_Goal,
 	abandoned:   [dynamic]^Job,
 	closing:     [dynamic]^domain.Rig_Character,
 	goal:        Rigger_Goal,
@@ -479,6 +481,7 @@ rigger_run :: proc(goal: Rigger_Goal) {
 	}
 	s.work_error = ""
 	s.goal = goal
+	s.last_goal = goal
 	// Hands detected again: back to the body step first.
 	if goal == .Hands {
 		for s.wizard.step != .Body && s.wizard.step != .Centerline {
@@ -488,6 +491,16 @@ rigger_run :: proc(goal: Rigger_Goal) {
 	rigger_advance()
 }
 
+// Runs the failed work again: the goal last run, or detection.
+@(private = "file")
+rigger_retry :: proc() {
+	if app.rigger.last_goal == .None {
+		rigger_reset()
+	} else {
+		rigger_run(app.rigger.last_goal)
+	}
+}
+
 // Detects every point again from the file.
 @(private = "file")
 rigger_reset :: proc() {
@@ -495,6 +508,7 @@ rigger_reset :: proc() {
 	if s.wizard == nil || s.working != nil {
 		return
 	}
+	s.last_goal = .None
 	s.work_error = ""
 	job := job_new(.Rig_Continue)
 	job.rigger.wizard = rigger_copy(job, s.wizard)
@@ -1076,6 +1090,20 @@ busy_line :: proc(job: ^Job, text: string) {
 	progress_bar(total > 0 ? done * 1000 / total : -1)
 }
 
+// A step that failed: the use case's message where it failed, with Try
+// again and Copy details (rules ER1, ER2, ER7). Reports Try again.
+@(private = "file")
+failure_banner :: proc(id, message: string) -> (again: bool) {
+	error_banner(message)
+	if row() {
+		again = button(id, "Try again", enabled = !rigger_busy())
+		if button(id, "Copy details", index = 1) {
+			copy_text(message)
+		}
+	}
+	return
+}
+
 // A message from a use case at the step it concerns (rules ER1, ER2).
 @(private = "file")
 error_banner :: proc(message: string, g := Glyph.Error) {
@@ -1111,7 +1139,9 @@ file_step :: proc() {
 	}
 	busy_line(s.loading, fmt.tprintf("Reading %s and detecting its body points", filepath.base(s.path)))
 	if s.load_error != "" {
-		error_banner(fmt.tprintf("%s: %s", filepath.base(s.path), s.load_error))
+		if failure_banner("rigger-load", fmt.tprintf("%s: %s", filepath.base(s.path), s.load_error)) {
+			rigger_open_file(s.path)
+		}
 	}
 	if row() {
 		if button("rigger-choose-file", s.wizard == nil ? "Choose file…" : "Choose another file…", enabled = s.loading == nil) {
@@ -1159,7 +1189,9 @@ body_step :: proc() {
 	points_list("rigger-body-points", false)
 	edit_row()
 	if s.work_error != "" && s.work_step == .Body {
-		error_banner(s.work_error)
+		if failure_banner("rigger-work", s.work_error) {
+			rigger_retry()
+		}
 	}
 	busy_line(s.working, "Detecting points")
 }
@@ -1322,7 +1354,9 @@ hands_step :: proc() {
 		edit_row()
 	}
 	if s.work_error != "" && s.work_step == .Hands {
-		error_banner(s.work_error)
+		if failure_banner("rigger-work", s.work_error) {
+			rigger_retry()
+		}
 	}
 	busy_line(s.working, w.step == .Left_Hand ? "Detecting the right hand" : "Detecting the left hand")
 }
@@ -1404,7 +1438,9 @@ rig_step :: proc() {
 		}
 	}
 	if s.work_error != "" && s.work_step == .Rig {
-		error_banner(s.work_error)
+		if failure_banner("rigger-work", s.work_error) {
+			rigger_retry()
+		}
 	}
 	if busy && s.goal == .Rig {
 		busy_line(s.working, s.working.kind == .Rig_Profile ? "Reading the profile" : "Generating the rig")
@@ -1585,10 +1621,14 @@ test_step :: proc() {
 			}
 			if clay.UI(rid)(decl) {
 				swatch(t.bones[presenters.rig_role_group(b.role)], 8)
+				words := presenters.rig_role_label(b.role)
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-					label(presenters.rig_role_label(b.role), t.text, SIZE_SMALL, wrap = .None)
+					label(words, t.text, SIZE_SMALL, wrap = .None)
 				}
-				label(b.name, t.text_muted, SIZE_SMALL, .Mono, .None)
+				// A helper's words are its name already.
+				if words != b.name {
+					label(b.name, t.text_muted, SIZE_SMALL, .Mono, .None)
+				}
 			}
 		}
 	}
@@ -1667,7 +1707,9 @@ save_step :: proc() {
 	}
 	busy_line(s.saving, "Writing the files")
 	if s.save_error != "" {
-		error_banner(s.save_error)
+		if failure_banner("rigger-save", s.save_error) {
+			rigger_save()
+		}
 	}
 	if job := s.saved; job != nil {
 		folder := job.rigger.request.directory

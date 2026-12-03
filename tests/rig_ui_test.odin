@@ -50,6 +50,9 @@ rig_roles_read_as_words :: proc(t: ^testing.T) {
 	testing.expect_value(t, presenters.rig_role_label("ThumbTip.L"), "Left thumb tip")
 	testing.expect_value(t, presenters.rig_role_label("SpineLower"), "Lower spine")
 	testing.expect_value(t, presenters.rig_role_label("Reference:arm_upper_L_twist0"), "arm_upper_L_twist0")
+	testing.expect_value(t, presenters.rig_role_group("Reference:arm_upper_L_twist0"), presenters.Role_Group.Left_Arm)
+	testing.expect_value(t, presenters.rig_role_group("Reference:leg_knee_helper_R"), presenters.Role_Group.Right_Leg)
+	testing.expect_value(t, presenters.rig_role_group("Reference:neck_1"), presenters.Role_Group.Trunk)
 	testing.expect(t, presenters.rig_role_is_hand_point("Pinky3.R"))
 	testing.expect(t, !presenters.rig_role_is_hand_point("Hand.R"))
 }

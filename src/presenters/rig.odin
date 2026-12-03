@@ -194,6 +194,9 @@ rig_role_label :: proc(role: string) -> string {
 
 // The part of the body a role moves, for its colour in the preview.
 rig_role_group :: proc(role: string) -> Role_Group {
+	if strings.has_prefix(role, "Reference:") {
+		return reference_group(role[len("Reference:"):])
+	}
 	base, side := rig_role_side(role)
 	if side == "" {
 		return .Trunk
@@ -238,6 +241,32 @@ rig_stage_text :: proc(stage: domain.Rig_Stage, done, total: int) -> string {
 		return "Repairing the weights…"
 	}
 	return ""
+}
+
+// A reference rig's helper (arm_upper_L_twist0, leg_knee_helper_R) by the
+// s&box names: its side from _L or _R, a leg's from leg, ankle or ball.
+@(private = "file")
+reference_group :: proc(name: string) -> Role_Group {
+	lower := strings.to_lower(name, context.temp_allocator)
+	side := ""
+	for part in strings.split(lower, "_", context.temp_allocator) {
+		if part == "l" || part == "r" {
+			side = part
+		}
+	}
+	if side == "" {
+		return .Trunk
+	}
+	leg := strings.has_prefix(lower, "leg") || strings.has_prefix(lower, "ankle") || strings.has_prefix(lower, "ball") || strings.has_prefix(lower, "knee") || strings.has_prefix(lower, "foot")
+	switch {
+	case side == "l" && leg:
+		return .Left_Leg
+	case side == "l":
+		return .Left_Arm
+	case leg:
+		return .Right_Leg
+	}
+	return .Right_Arm
 }
 
 // "1 error, 2 warnings", as `toolgun rig` sums a validation up; "No problems
