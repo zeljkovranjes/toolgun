@@ -189,3 +189,30 @@ spec_gloss_evaluate :: proc(m: Spec_Gloss_Material, diffuse_sample, specular_sam
 	color = {clamp(mixed.x, 0, 1), clamp(mixed.y, 0, 1), clamp(mixed.z, 0, 1)}
 	return color, d.w, metallic, 1 - m.glossiness_factor * specular_sample.w
 }
+
+// The skin of a reference model as its file stores it: every geometry's
+// points and polygon corners, and every cluster with the bone it moves, the
+// points it weights and the bone's bind position. Read by fbx.read_skin_clusters.
+Skin_Data :: struct {
+	geometries: []Skin_Geometry,
+	clusters:   []Skin_Cluster,
+}
+
+Skin_Geometry :: struct {
+	points:   [][3]f32,
+	// FBX PolygonVertexIndex: the last corner of each polygon is ~index.
+	polygons: []i32,
+}
+
+Skin_Cluster :: struct {
+	// The model the cluster moves, "" for none.
+	bone:      string,
+	// The bone is a Model object connected object-to-object.
+	is_model:  bool,
+	// Into geometries, -1 when the cluster's skin has none.
+	geometry:  int,
+	indexes:   []i32,
+	weights:   []f64,
+	link:      [3]f32,
+	has_link:  bool,
+}

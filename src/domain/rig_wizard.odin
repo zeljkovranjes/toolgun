@@ -1,0 +1,248 @@
+// The rigging session (Wizard): import, centerline, body, each hand, generate,
+// validation. Every step leaves the session consistent; revision counts
+// changes so background work can tell whether its copy is still current.
+package domain
+
+import "core:strings"
+
+rig_wizard_make :: proc(profile: ^Rig_Profile, allocator := context.allocator) -> ^Rig_Wizard {
+	w := new(Rig_Wizard, allocator)
+	w.profile = profile
+	w.finger_counts = {.L = -1, .R = -1}
+	w.prepared_from_revision = -1
+	return w
+}
+
+// Wizard.SetFingerCounts: -1 detects; 0 to 5 is a confirmed count.
+rig_wizard_set_finger_counts :: proc(w: ^Rig_Wizard, left, right: int) -> string {
+	if left < -1 || left > 5 || right < -1 || right > 5 {
+		return "Finger counts must be between zero and five."
+	}
+	if left == w.finger_counts[.L] && right == w.finger_counts[.R] {
+		w.finger_counts_confirmed = true
+		return ""
+	}
+	w.finger_counts = {.L = left, .R = right}
+	w.finger_counts_confirmed = true
+	wizard_invalidate(w)
+	return ""
+}
+
+// Wizard.CopyForContinuation: a copy background work may change; the
+// landmarks are copied, the character shared.
+rig_wizard_copy_for_continuation :: proc(w: ^Rig_Wizard, allocator := context.allocator) -> ^Rig_Wizard {
+	c := new(Rig_Wizard, allocator)
+	c^ = w^
+	if w.anatomy != nil {
+		c.anatomy = rig_anatomy_copy(w.anatomy, allocator)
+	}
+	c.prepared_from_revision = w.revision
+	c.prepared_from_step = w.step
+	return c
+}
+
+rig_wizard_can_accept :: proc(w, prepared: ^Rig_Wizard) -> bool {
+	return prepared.prepared_from_revision == w.revision && prepared.prepared_from_step == w.step && prepared.character == w.character && prepared.profile == w.profile
+}
+
+// Wizard.AcceptContinuation: takes a prepared copy's results.
+rig_wizard_accept_continuation :: proc(w, prepared: ^Rig_Wizard) -> string {
+	if !rig_wizard_can_accept(w, prepared) || prepared.revision != prepared.prepared_from_revision + 1 {
+		return "Prepared rigging results are out of date."
+	}
+	w.anatomy = prepared.anatomy
+	w.rig = prepared.rig
+	w.step = prepared.step
+	w.centerline_changed = prepared.centerline_changed
+	w.revision += 1
+	return ""
+}
+
+// Wizard.Load: a detected character replaces the session.
+rig_wizard_load :: proc(w: ^Rig_Wizard, character: ^Rig_Character, allocator := context.allocator) -> string {
+	anatomy, error := rig_body_detector_detect(character, .Auto, nil, allocator)
+	if error != "" {
+		return error
+	}
+	w.character = character
+	w.anatomy = anatomy
+	w.requested_pose = .Auto
+	w.rig = nil
+	w.centerline_changed = false
+	w.step = .Centerline
+	w.finger_counts = {.L = -1, .R = -1}
+	w.finger_counts_confirmed = false
+	w.revision += 1
+	return ""
+}
+
+rig_wizard_set_profile :: proc(w: ^Rig_Wizard, profile: ^Rig_Profile) -> string {
+	if e := rig_profile_validate(profile); e != "" {
+		return e
+	}
+	w.profile = profile
+	wizard_invalidate(w)
+	return ""
+}
+
+// Wizard.Reset: detection again with a requested rest pose.
+rig_wizard_reset :: proc(w: ^Rig_Wizard, pose: Rig_Character_Pose = .Auto, allocator := context.allocator) -> string {
+	if w.character == nil {
+		return "No character loaded."
+	}
+	anatomy, error := rig_body_detector_detect(w.character, pose, nil, allocator)
+	if error != "" {
+		return error
+	}
+	w.anatomy = anatomy
+	w.requested_pose = pose
+	w.rig = nil
+	w.centerline_changed = false
+	w.step = .Centerline
+	w.revision += 1
+	return ""
+}
+
+rig_wizard_correct :: proc(w: ^Rig_Wizard, role: string, position: [3]f32) -> string {
+	if w.anatomy == nil {
+		return "Import a character first."
+	}
+	if !rig_finite(position) {
+		return "Invalid landmark position."
+	}
+	if !rig_anatomy_correct(w.anatomy, role, position) {
+		return "Unknown landmark."
+	}
+	wizard_invalidate(w)
+	return ""
+}
+
+rig_wizard_correct_centerline :: proc(w: ^Rig_Wizard, x: f32) -> string {
+	if w.step != .Centerline || w.anatomy == nil {
+		return "Open the centerline step first."
+	}
+	if !rig_finite_f(x) {
+		return "Invalid centerline position."
+	}
+	w.anatomy.symmetry_plane_x = x
+	w.anatomy.centerline_corrected = true
+	w.centerline_changed = true
+	w.rig = nil
+	w.revision += 1
+	return ""
+}
+
+@(private = "file")
+wizard_invalidate :: proc(w: ^Rig_Wizard) {
+	w.rig = nil
+	if w.step == .Generating || w.step == .Validation || w.step == .Finish {
+		w.step = .Body
+	}
+	w.revision += 1
+}
+
+// Wizard.Continue: the next step's work.
+rig_wizard_continue :: proc(w: ^Rig_Wizard, allocator := context.allocator) -> string {
+	if w.character == nil || w.anatomy == nil {
+		return "Import a character first."
+	}
+	switch w.step {
+	case .Centerline:
+		if w.centerline_changed {
+			fitted, error := rig_body_detector_detect(w.character, w.requested_pose, w.anatomy.symmetry_plane_x, allocator)
+			if error != "" {
+				return error
+			}
+			fitted.centerline_corrected = true
+			for p in w.anatomy.points {
+				if p.corrected {
+					rig_anatomy_put(fitted, p)
+				}
+			}
+			w.anatomy = fitted
+			w.centerline_changed = false
+		}
+		w.step = .Body
+	case .Body:
+		rig_wizard_detect_hand(w, .L)
+		w.step = .Left_Hand
+	case .Left_Hand:
+		rig_wizard_detect_hand(w, .R)
+		w.step = .Right_Hand
+	case .Right_Hand:
+		w.step = .Generating
+		rig, error := rig_skeleton_solver_fit(w.character, w.anatomy, w.profile, allocator)
+		if error != "" {
+			w.step = .Right_Hand
+			return error
+		}
+		w.rig = rig
+		if rig.anatomy != nil {
+			w.anatomy = rig.anatomy
+		}
+		w.step = rig_report_passed(rig.report) ? .Finish : .Validation
+	case .Import, .Generating, .Validation, .Finish:
+		return "Cannot continue from this step."
+	}
+	w.revision += 1
+	return ""
+}
+
+// Wizard.DetectHand: geometric detection, then the optional prior; the
+// geometric points the prior moved are kept for the final comparison.
+rig_wizard_detect_hand :: proc(w: ^Rig_Wizard, side: Rig_Side) {
+	a := w.anatomy
+	suffix := side == .L ? ".L" : ".R"
+	for i := len(a.geometric_hand_points) - 1; i >= 0; i -= 1 {
+		if strings.has_suffix(a.geometric_hand_points[i].role, suffix) {
+			ordered_remove(&a.geometric_hand_points, i)
+		}
+	}
+	rig_hand_detector_detect(w.character, a, side, w.finger_counts[side])
+	if w.hand_refiner.refine == nil {
+		return
+	}
+	geometry := make([dynamic]Rig_Landmark, 0, 16, context.temp_allocator)
+	for p in a.points {
+		if rig_is_finger_role(p.role, side) {
+			append(&geometry, p)
+		}
+	}
+	a.hand_refinements[side] = w.hand_refiner.refine(w.hand_refiner.data, w.character, a, side)
+	for point in geometry {
+		refined, ok := rig_anatomy_find(a, point.role)
+		if !point.corrected && ok && !refined.corrected && refined.position != point.position {
+			rig_geometric_hand_point_put(a, point)
+		}
+	}
+}
+
+rig_wizard_back :: proc(w: ^Rig_Wizard) -> string {
+	#partial switch w.step {
+	case .Body:
+		w.step = .Centerline
+	case .Left_Hand:
+		w.step = .Body
+	case .Right_Hand:
+		w.step = .Left_Hand
+	case .Validation, .Finish:
+		w.step = .Right_Hand
+	case:
+		return "Cannot go back."
+	}
+	w.rig = nil
+	w.revision += 1
+	return ""
+}
+
+rig_wizard_restart :: proc(w: ^Rig_Wizard) {
+	w.character = nil
+	w.anatomy = nil
+	w.rig = nil
+	w.centerline_changed = false
+	w.requested_pose = .Auto
+	w.step = .Import
+	w.finger_counts = {.L = -1, .R = -1}
+	w.finger_counts_confirmed = false
+	w.revision += 1
+}
