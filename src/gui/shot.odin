@@ -143,6 +143,19 @@ shot_parse :: proc(args: []string) {
 	}
 }
 
+// A shot draws offscreen, before SDL starts: no window is mapped and none
+// takes the user's keys, pointer or focus. SDL_VIDEO_DRIVER in the
+// environment, when the caller sets it, still wins over this hint; windows
+// it maps are not focusable and are never activated.
+shot_hints :: proc() {
+	if shot.path == "" {
+		return
+	}
+	_ = sdl.SetHint(sdl.HINT_VIDEO_DRIVER, "offscreen")
+	_ = sdl.SetHint(sdl.HINT_WINDOW_ACTIVATE_WHEN_SHOWN, "0")
+	_ = sdl.SetHint(sdl.HINT_WINDOW_ACTIVATE_WHEN_RAISED, "0")
+}
+
 shot_start :: proc() {
 	if shot.folder != "" {
 		projects_list(shot.folder)
