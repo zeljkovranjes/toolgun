@@ -51,6 +51,11 @@ Usage:
                           [--natural LIST|none] [--twist MODE]
                           [--root-scale X] [--in-place] [--no-names] [--engine DIR] [--dry-run]
                           [--no-footsteps] [--no-motion-extraction]
+                          [--trim [CLIP:]A-B,...] [--cut [CLIP:]A-B,...] [--split FIRST-LAST:NAME,...]
+                          [--speed X] [--fps N] [--reverse] [--root-motion auto|keep|in-place|extract]
+                          [--loop auto|on|off] [--loop-blend S] [--ground on|off]
+                          [--reduce on|DEGREES,SHARE] [--names source|motion] [--graph]
+                          [--report text|json]
                           [--mode auto|patch] [--examples FILE[:CLIP],...] [--pair SRC=TGT,...]
                           [--unpair TGT,...]
                           [--patch-frames N] [--patch-stride N] [--patch-iterations N]
@@ -106,6 +111,20 @@ clip travels (--no-motion-extraction leaves the motion in the clip).
 retarget convert retargets FILE's clips (all, or those named) onto an s&box
 armature and writes them as a new VMDL of that armature (--to) or adds them to one
 (--append), the same way as append, then times each clip and reads the model back.
+FILE may also be a folder or a glob, and several may be given: all go into one model.
+After the retarget, --trim keeps frames A to B of a clip, --cut removes them and
+--split cuts it into pieces named NAME. --speed plays each clip X times faster,
+--reverse backwards, and --fps writes N frames a second (the clip's own by default).
+--root-motion keeps the hips' travel in the clip (keep), takes it out and keeps the
+stride's sway (in-place), keeps it for s&box to extract from the hips (extract), or
+extracts it when the clip travels (auto). --loop on loops every clip, its end blended
+into its start over --loop-blend seconds (0.25); auto loops a clip whose ends match.
+--ground off leaves a clip that floats or sinks as it is. --reduce drops the keys a
+blend of their neighbours gives within 0.1 degrees and 0.0002 of the height, or
+DEGREES,SHARE. --names motion names each clip without a name by its motion, as stock
+clips are named (Walk_N, Run_E, Idle), instead of by its source. --graph writes a
+starter AnimGraph2 graph beside the model (idle, walk and run blended by ground
+speed); --report json prints the report as JSON.
 --passes picks the steps to run (baseline,contacts,proxies,patch,penetration,check);
 --proportion-trick (on by default) keeps the target's own posture for the parts
 --natural lists (shoulders,neck,head,feet): they move as much as the source's do
@@ -218,6 +237,7 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return update_command(s, args[1:])
 	case "retarget":
 		if len(args) < 2 {
+			return usage_error("retarget needs a command: map, clips, check, export, append, convert, duo, mirror, presets, save-preset, mapping-export or mapping-import")
 		}
 		switch args[1] {
 		case "map":
