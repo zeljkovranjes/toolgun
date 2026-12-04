@@ -415,6 +415,11 @@ support_candidates :: proc(a: ^Weapon_Analysis) {
 			}
 		}
 	} else if hg, ok := handguard(a); ok {
+		if analysis_part(a, .Foregrip) == nil {
+			if fg, found := vertical_foregrip(a); found {
+				append(&list, fg)
+			}
+		}
 		append(&list, hg)
 	}
 	if mag := analysis_part(a, .Magazine); mag != nil && t != .Pistol && t != .Revolver {
@@ -435,21 +440,22 @@ support_candidates :: proc(a: ^Weapon_Analysis) {
 	append(&a.support_areas, ..list[:])
 }
 
+// Where along the weapon the support hand can go: ahead of the magazine
+// and trigger, short of the muzzle, near ideal.
 @(private = "file")
-handguard :: proc(a: ^Weapon_Analysis) -> (Grip_Candidate, bool) {
-	p := a.profile
+handguard_span :: proc(a: ^Weapon_Analysis) -> (min_x, max_x, ideal: f32, ok: bool) {
 	length := analysis_length(a)
 	grip_x := a.weapon_bounds.min.x + length * 0.35
-	if primary, ok := a.primary.?; ok {
+	if primary, has := a.primary.?; has {
 		grip_x = primary.surface.center.x
 	}
 	muzzle_x := a.weapon_bounds.max.x
-	if m, ok := a.muzzle.?; ok {
+	if m, has := a.muzzle.?; has {
 		muzzle_x = m.model.pos.x
 	}
 	reach := muzzle_x - grip_x
 	if reach < 4 {
-		return {}, false
+		return
 	}
 	mag_x := grip_x
 	if m := analysis_part(a, .Magazine); m != nil {
@@ -460,12 +466,79 @@ handguard :: proc(a: ^Weapon_Analysis) -> (Grip_Candidate, bool) {
 		trig_x = tr.center.x
 	}
 	ahead := max(mag_x, trig_x)
-	ideal := grip_x + clamp(reach * 0.45, 5, 16)
-	min_x := max(ahead + 2.2, grip_x + 4)
-	max_x := muzzle_x - 1.5
+	ideal = grip_x + clamp(reach * 0.45, 5, 16)
+	min_x = max(ahead + 2.2, grip_x + 4)
+	max_x = muzzle_x - 1.5
 	if min_x > max_x {
 		min_x = clamp(ideal, grip_x + 2, muzzle_x - 0.5)
 		max_x = min_x
+	}
+	return min_x, max_x, ideal, true
+}
+
+// A vertical foregrip found by its shape: a short post hanging at least 2 in
+// below the handguard's underside, ahead of the magazine, held wrapped like a
+// pistol grip. toolgun's extension: the library finds one only by its part's
+// name, and cradles the handguard otherwise, which bends the wrist round the
+// post (veresk: 125°).
+@(private = "file")
+vertical_foregrip :: proc(a: ^Weapon_Analysis) -> (Grip_Candidate, bool) {
+	min_x, max_x, _, ok := handguard_span(a)
+	if !ok {
+		return {}, false
+	}
+	p := a.profile
+	bore_z := a.bore_start.z
+	lo, hi := p_bin(p, min_x), p_bin(p, max_x)
+	// The handguard's own underside: the median of the bins a little below the bore.
+	guard := make([dynamic]f32, context.temp_allocator)
+	for i in lo ..= hi {
+		if under := bore_z - p.bottom[i]; p_has(p, i) && under >= 0.15 && under <= 4.5 {
+			append(&guard, p.bottom[i])
+		}
+	}
+	if len(guard) < 3 {
+		return {}, false
+	}
+	slice.sort(guard[:])
+	floor := guard[len(guard) / 2]
+	best_start, best_end, best_depth := -1, -1, f32(0)
+	start := -1
+	for i in lo ..= hi + 1 {
+		deep := i <= hi && p_has(p, i) && floor - p.bottom[i] >= 2
+		if deep && start < 0 {
+			start = i
+		}
+		if !deep && start >= 0 {
+			width := f32(i - start) * p.bin_width
+			depth: f32
+			for k in start ..< i {
+				depth = max(depth, floor - p.bottom[k])
+			}
+			if width >= 0.6 && width <= 3 && depth > best_depth {
+				best_start, best_end, best_depth = start, i - 1, depth
+			}
+			start = -1
+		}
+	}
+	if best_start < 0 {
+		return {}, false
+	}
+	mid := (best_start + best_end) / 2
+	inside := Vec3{p_x(p, mid), (p.left[mid] + p.right[mid]) / 2, floor - best_depth * 0.5}
+	s, found := probe_from_inside(weapon_bvh(a), inside, normalize(Vec3{-0.6, 0.6, 0}), UNIT_Z)
+	if !found {
+		return {}, false
+	}
+	return {surface = s, style = .Wrap, confidence = 0.7, reason = "vertical foregrip under the handguard"}, true
+}
+
+@(private = "file")
+handguard :: proc(a: ^Weapon_Analysis) -> (Grip_Candidate, bool) {
+	p := a.profile
+	min_x, max_x, ideal, ok := handguard_span(a)
+	if !ok {
+		return {}, false
 	}
 	x := clamp(ideal, min_x, max_x)
 	bore_z := a.bore_start.z
@@ -493,8 +566,8 @@ handguard :: proc(a: ^Weapon_Analysis) -> (Grip_Candidate, bool) {
 	z_mid := p_has(p, bin) ? (min(bore_z, p.top[bin]) + p.bottom[bin]) * 0.5 : bore_z
 	inside := Vec3{x, a.bore_start.y, z_mid}
 	bvh := weapon_bvh(a)
-	s, ok := probe_from_inside(bvh, inside, normalize(Vec3{0, 0.5, -1}), UNIT_X)
-	if !ok {
+	s, probed := probe_from_inside(bvh, inside, normalize(Vec3{0, 0.5, -1}), UNIT_X)
+	if !probed {
 		below, ok2 := bvh_raycast(bvh, {x, a.bore_start.y, a.weapon_bounds.min.z - 2}, UNIT_Z, 20)
 		if !ok2 {
 			return {}, false

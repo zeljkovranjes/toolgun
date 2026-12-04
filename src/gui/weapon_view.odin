@@ -390,7 +390,8 @@ weapon_camera :: proc(box: clay.BoundingBox) -> (c: Camera3, ok: bool) {
 		return c, true
 	}
 	look, has_look := weapon_world(session)
-	target := look.pos + {0, 0, -12}
+	// The hands at the weapon, more of the body the further out.
+	target := look.pos + {0, 0, -12 / wv.zoom}
 	if !has_look {
 		target = {0, 0, 40}
 	}
