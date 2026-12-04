@@ -662,6 +662,7 @@ rig_validator_validate :: proc(character: ^Rig_Character, rig: ^Rig_Generated, f
 	if has_error(r) {
 		return
 	}
+	rig_validate_helper_placement(character, rig, height, &r)
 	if geometry.allowed != nil {
 		for part, p in rig.weights {
 			for row, v in part {

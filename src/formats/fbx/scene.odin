@@ -614,13 +614,18 @@ bind_pose :: proc(s: ^Loaded) {
 // mesh stands at rest as it was modelled rather than bent by a pose the file
 // was saved in. A cluster's Transform is TransformLink^-1 * the mesh's world
 // at bind time, so bone b's bound world is M * Transform_b^-1 for the mesh's
-// world M; M is placed so the topmost skinning bone keeps its own rest. Bones
-// without clusters keep their local rest under their parents.
+// world M; M is placed so the topmost skinning bone keeps its own rest. A
+// bone bound to a mesh that stood elsewhere at bind time (the female Human
+// reference's parts do) is carried by the difference of the two meshes'
+// worlds (TransformLink * Transform), which keeps it on its TransformLink.
+// Bones without clusters keep their local rest under their parents.
 @(private)
 cluster_rest :: proc(s: ^Loaded) {
 	n := len(s.bones)
 	offset := make([]matrix[4, 4]f32, n, context.temp_allocator)
+	bound := make([]matrix[4, 4]f32, n, context.temp_allocator)
 	clustered := make([]bool, n, context.temp_allocator)
+	has_bound := make([]bool, n, context.temp_allocator)
 	any_cluster := false
 	for c in s.connections {
 		if c.parent < 0 || s.objects[c.child].class != "Model" || s.objects[c.parent].sub != "Cluster" {
@@ -630,13 +635,17 @@ cluster_rest :: proc(s: ^Loaded) {
 		if b < 0 || clustered[b] {
 			continue
 		}
-		t, ok := child(s.objects[c.parent].node, "Transform")
+		node := s.objects[c.parent].node
+		t, ok := child(node, "Transform")
 		if !ok {
 			continue
 		}
 		m := read_matrix(node_array(t))
 		if abs(linalg.determinant(m)) > 1e-12 {
 			offset[b], clustered[b], any_cluster = m, true, true
+			if link, has_link := child(node, "TransformLink"); has_link {
+				bound[b], has_bound[b] = read_matrix(node_array(link)) * m, true
+			}
 		}
 	}
 	if !any_cluster {
@@ -659,11 +668,27 @@ cluster_rest :: proc(s: ^Loaded) {
 	for parent, b in parents {
 		switch {
 		case clustered[b]:
-			s.bone_world[b] = mesh_world * linalg.inverse(offset[b])
+			world := mesh_world
+			if has_bound[b] && has_bound[top] && !same_matrix(bound[b], bound[top]) {
+				world = mesh_world * (linalg.inverse(bound[top]) * bound[b])
+			}
+			s.bone_world[b] = world * linalg.inverse(offset[b])
 		case parent >= 0:
 			s.bone_world[b] = s.bone_world[parent] * (linalg.inverse(original[parent]) * original[b])
 		}
 	}
+}
+
+@(private)
+same_matrix :: proc(a, b: matrix[4, 4]f32) -> bool {
+	for column in 0 ..< 4 {
+		for row in 0 ..< 4 {
+			if abs(a[row, column] - b[row, column]) > 1e-4 * (1 + abs(a[row, column])) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // FBX writes matrices column by column.

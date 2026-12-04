@@ -249,6 +249,17 @@ rig_reference_bones :: proc(skeleton: model.Skeleton, skin: model.Skin_Data, sca
 	factor := unit * scale * 2.54
 	worlds := make([]model.Transform, len(skeleton.bones), context.temp_allocator)
 	model.rest_world(skeleton, worlds)
+	// The bones must rest where the stock skin was bound to them (each
+	// cluster's TransformLink): fitting moves helpers by their offsets in the
+	// reference, and an offset read in another pose puts them outside the body.
+	for c in skin.clusters {
+		if !c.is_model || !c.has_link {
+			continue
+		}
+		if i := model.find_bone(skeleton, c.bone); i >= 0 && rig_distance(worlds[i].translation, c.link) * unit > .1 {
+			return nil, strings.concatenate({"The reference's rest pose differs from its bind pose at ", c.bone, "."})
+		}
+	}
 	list := make([dynamic]Rig_Bone, 0, len(skeleton.bones) + 16)
 	// Companion bones first, as the compiled model lists the male skeleton's.
 	if other, ok := companion.?; ok {
