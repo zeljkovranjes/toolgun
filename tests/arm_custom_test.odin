@@ -24,6 +24,66 @@ PISTOL :: "/tmp/toolgun-fixtures/armret/custom/bitkiln_pistol/pistol.fbx"
 PSX_ARMS :: "/tmp/toolgun-fixtures/armret/custom/drillimpact_arms/arms_rig.fbx"
 @(private = "file")
 MP5 :: "/tmp/toolgun-fixtures/armret/mp5_bind/Assets/weapons/mp5/v_mp5.vmdl"
+@(private = "file")
+WRAD_ARMS :: "/tmp/toolgun-fixtures/armret/custom/wrad_arms/arms.fbx"
+@(private = "file")
+PARA_ARMS :: "/tmp/toolgun-fixtures/armret/custom/para_arms/fps_arms_rig.fbx"
+@(private = "file")
+FANIX_ARMS :: "/tmp/toolgun-fixtures/armret/custom/fanix_arms/PSX_FPS_Unarmed.fbx"
+
+// A clip of a source baked onto a target with the default options.
+@(private = "file")
+custom_bake :: proc(t: ^testing.T, source_path, target_path, clip_name: string) -> (source: usecases.Arm_Source, target: usecases.Arm_Target, baked: usecases.Arm_Baked, ok: bool) {
+	s := adapters.os_services()
+	e, target_error: string
+	source, e = usecases.arm_open_source(s, source_path)
+	target, target_error = usecases.arm_open_target(s, target_path)
+	if !testing.expect_value(t, e, "") || !testing.expect_value(t, target_error, "") {
+		return
+	}
+	clip := -1
+	for c, i in source.clips {
+		if c.name == clip_name {
+			clip = i
+		}
+	}
+	profile, calibrate_error := usecases.arm_calibrate(source, target)
+	if !testing.expectf(t, clip >= 0, "no clip %s", clip_name) || !testing.expect_value(t, calibrate_error, "") {
+		return
+	}
+	bake_error: string
+	baked, bake_error = usecases.arm_bake(s, source, clip, target, &profile, usecases.arm_default_request().motion)
+	ok = testing.expect_value(t, bake_error, "")
+	return
+}
+
+// The elbow's inner angle in degrees, the wrist given as a position.
+@(private = "file")
+elbow_fold :: proc(world: []domain.Arm_XForm, h: domain.Hand_Rig, wrist: [3]f32) -> f32 {
+	elbow := world[h.forearm].pos
+	return domain.arm_angle_between(world[h.upper_arm].pos - elbow, wrist - elbow) * 180 / math.PI
+}
+
+// A rotation's twist about an axis, in degrees.
+@(private = "file")
+twist_about :: proc(q: quaternion128, axis: [3]f32) -> f32 {
+	_, t := domain.arm_swing_twist(q, axis)
+	angle := 2 * math.atan2(domain.arm_dot({t.x, t.y, t.z}, axis), t.w)
+	if angle > math.PI {
+		angle -= 2 * math.PI
+	} else if angle < -math.PI {
+		angle += 2 * math.PI
+	}
+	return angle * 180 / math.PI
+}
+
+// A child bone's twist about the forearm against where the forearm's rest
+// relation carries it.
+@(private = "file")
+twist_on_forearm :: proc(rig: domain.Arm_Skeleton, world: []domain.Arm_XForm, forearm, bone: int, axis: [3]f32) -> f32 {
+	relaxed := domain.arm_normalize_q(world[forearm].rot * domain.arm_conj(rig.rest_world[forearm].rot) * rig.rest_world[bone].rot)
+	return twist_about(domain.arm_normalize_q(world[bone].rot * domain.arm_conj(relaxed)), axis)
+}
 
 // A viewmodel made to hang under the camera has its eye at its origin, its
 // shoulders below: the weapon space goes there, not above the shoulders,
@@ -113,9 +173,9 @@ arm_custom_gun_becomes_a_weapon_on_custom_arms :: proc(t: ^testing.T) {
 
 // The MP5 onto the PSX arms. Its holster brings the right grip within 8 cm
 // of the shoulder, nearer than the PSX arm can fold (its upper arm 32 cm, its
-// forearm 24): the shoulder end backs off rather than the bake failing or
-// either segment stretching (it also follows the grip down as the gun leaves
-// the view).
+// forearm 24): the shoulder goes where the MP5's own is against the grip,
+// neither segment stretching (it also follows the grip down as the gun
+// leaves the view).
 @(test)
 arm_custom_arms_reach_a_grip_at_the_shoulder :: proc(t: ^testing.T) {
 	arena: virtual.Arena
@@ -153,15 +213,180 @@ arm_custom_arms_reach_a_grip_at_the_shoulder :: proc(t: ^testing.T) {
 		}
 	}
 	n := len(rig.bones)
-	moved: f32 = 0
 	for f in 0 ..< baked.baked.frames {
 		locals := baked.baked.locals[f * n:(f + 1) * n]
 		for h in target.mapping.hands {
 			for bone in ([]int{h.forearm, h.wrist}) {
 				testing.expectf(t, math.abs(domain.arm_length(locals[bone].pos) - domain.arm_length(rig.bones[bone].rest.pos)) < 0.01, "frame %d: %s stretched", f, rig.bones[bone].name)
 			}
-			moved = max(moved, domain.arm_distance(locals[h.upper_arm].pos, rig.bones[h.upper_arm].rest.pos))
 		}
 	}
-	testing.expectf(t, moved > 0.1 && moved < 15, "the shoulder end moved %v cm at most", moved)
+}
+
+// The elbow folds as the source's does. The pistol pack's shoulders sit
+// 27 cm under its eye, the PSX arms' 13 cm: kept where they were, the grip
+// came 12 cm nearer the shoulder and folded the elbow to 39 degrees against
+// the pack's 61, pinching its skin. s&box's own weapon clips move the
+// clavicles back the same way (the USP's right one 24 cm).
+@(test)
+arm_custom_elbow_folds_as_the_source_does :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	source, target, baked, ok := custom_bake(t, PISTOL, PSX_ARMS, "Idle")
+	if !ok {
+		return
+	}
+	nt, ns := len(target.rig.bones), len(source.rig.bones)
+	tw := make([]domain.Arm_XForm, nt)
+	sw := make([]domain.Arm_XForm, ns)
+	for f in 0 ..< baked.baked.frames {
+		domain.arm_to_world(target.rig, baked.baked.locals[f * nt:(f + 1) * nt], tw)
+		domain.arm_to_world(source.rig, baked.original.locals[f * ns:(f + 1) * ns], sw)
+		for h in target.mapping.hands {
+			sh, _ := domain.hand_of(source.mapping, h.side)
+			folded, wanted := elbow_fold(tw, h, tw[h.wrist].pos), elbow_fold(sw, sh, sw[sh.wrist].pos)
+			if !testing.expectf(t, math.abs(folded - wanted) < 4, "frame %d %v: the elbow folds to %.0f degrees, the source's to %.0f", f, h.side, folded, wanted) {
+				return
+			}
+		}
+	}
+}
+
+// WRAD's arms (wriks, CC0): shoulder > bicep > forearm > wrist, two forearm
+// twist bones nothing drives once imported, an IK target and pole beside the
+// arm. The bicep is the upper arm; the elbow stays a hinge however far the
+// pistol pack rolls its forearm (125 degrees); the hand carries that twist
+// and the twist bones take their share of it along the forearm.
+@(test)
+arm_custom_wrad_arms_keep_the_elbow_a_hinge :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	_, target, baked, ok := custom_bake(t, PISTOL, WRAD_ARMS, "Idle")
+	if !ok {
+		return
+	}
+	rig := target.rig
+	right, found := domain.hand_of(target.mapping, .Right)
+	if !testing.expect(t, found) || !testing.expect(t, !target.mapping.needs_review) {
+		return
+	}
+	name :: proc(rig: domain.Arm_Skeleton, b: int) -> string {return b >= 0 ? rig.bones[b].name : "-"}
+	testing.expect_value(t, name(rig, right.clavicle), "shoulder.r")
+	testing.expect_value(t, name(rig, right.upper_arm), "bicep.r")
+	testing.expect_value(t, name(rig, right.forearm), "forearm.r")
+	testing.expect_value(t, name(rig, right.wrist), "wrist.r")
+	twist0, twist1 := -1, -1
+	for b, i in rig.bones {
+		if b.name == "forearm.Twist0.r" {twist0 = i}
+		if b.name == "forearm.Twist1.r" {twist1 = i}
+	}
+	if !testing.expect(t, twist0 >= 0 && twist1 >= 0) {
+		return
+	}
+	n := len(rig.bones)
+	world := make([]domain.Arm_XForm, n)
+	turned: f32 = 0
+	for f in 0 ..< baked.baked.frames {
+		domain.arm_to_world(rig, baked.baked.locals[f * n:(f + 1) * n], world)
+		axis := domain.arm_normalize(world[right.wrist].pos - world[right.forearm].pos)
+		// The forearm against the hinge: the upper arm's rest relation, swung
+		// onto the forearm's direction.
+		hinge := domain.arm_normalize_q(world[right.upper_arm].rot * domain.arm_conj(rig.rest_world[right.upper_arm].rot) * rig.rest_world[right.forearm].rot)
+		along := domain.arm_rotate(domain.arm_conj(rig.rest_world[right.forearm].rot), rig.rest_world[right.wrist].pos - rig.rest_world[right.forearm].pos)
+		hinge = domain.arm_normalize_q(domain.arm_from_to(domain.arm_rotate(hinge, along), axis) * hinge)
+		roll := twist_about(domain.arm_normalize_q(world[right.forearm].rot * domain.arm_conj(hinge)), axis)
+		hand := twist_on_forearm(rig, world, right.forearm, right.wrist, axis)
+		if !testing.expectf(t, math.abs(roll) < 0.5, "frame %d: the forearm rolls %.1f degrees at the elbow", f, roll) {
+			return
+		}
+		// Twist0 spans the forearm's first half, Twist1 its second.
+		for share in ([][2]f32{{f32(twist0), 0.25}, {f32(twist1), 0.75}}) {
+			got := twist_on_forearm(rig, world, right.forearm, int(share[0]), axis)
+			if !testing.expectf(t, math.abs(got - hand * share[1]) < 2, "frame %d: %s twists %.1f degrees of the hand's %.1f", f, rig.bones[int(share[0])].name, got, hand) {
+				return
+			}
+		}
+		turned = max(turned, math.abs(hand))
+	}
+	testing.expectf(t, turned > 30, "the hand twists %.0f degrees at most", turned)
+}
+
+// para's FPS arms (OpenGameArt, CC0): each hand hangs under an IK control
+// (hand.R.control), not under its forearm, which ends the arm chain; the
+// model faces backwards. The hand moves under its forearm (so a weapon
+// graph's IK bends the arm to it), stays at the end of its forearm, and the
+// elbow folds as the source's.
+@(test)
+arm_custom_para_hands_under_ik_controls_stay_on_their_forearms :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	source, target, baked, ok := custom_bake(t, PISTOL, PARA_ARMS, "Reload")
+	if !ok {
+		return
+	}
+	rig := target.rig
+	testing.expect(t, !target.mapping.needs_review)
+	nt, ns := len(rig.bones), len(source.rig.bones)
+	tw := make([]domain.Arm_XForm, nt)
+	sw := make([]domain.Arm_XForm, ns)
+	for h in target.mapping.hands {
+		if !testing.expectf(t, h.upper_arm >= 0 && h.forearm >= 0 && h.clavicle >= 0, "%v arm unmapped: %v", h.side, h) {
+			return
+		}
+		testing.expect(t, domain.arm_descends(rig, h.wrist, h.forearm))
+	}
+	for f in 0 ..< baked.baked.frames {
+		domain.arm_to_world(rig, baked.baked.locals[f * nt:(f + 1) * nt], tw)
+		domain.arm_to_world(source.rig, baked.original.locals[f * ns:(f + 1) * ns], sw)
+		for h in target.mapping.hands {
+			sh, _ := domain.hand_of(source.mapping, h.side)
+			local := domain.arm_rotate(domain.arm_conj(rig.rest_world[h.forearm].rot), rig.rest_world[h.wrist].pos - rig.rest_world[h.forearm].pos)
+			end := tw[h.forearm].pos + domain.arm_rotate(tw[h.forearm].rot, local)
+			if !testing.expectf(t, domain.arm_distance(end, tw[h.wrist].pos) < 0.05, "frame %d %v: the hand is %.2f cm off its forearm", f, h.side, domain.arm_distance(end, tw[h.wrist].pos)) {
+				return
+			}
+			folded, wanted := elbow_fold(tw, h, end), elbow_fold(sw, sh, sw[sh.wrist].pos)
+			if !testing.expectf(t, math.abs(folded - wanted) < 4, "frame %d %v: the elbow folds to %.0f degrees, the source's to %.0f", f, h.side, folded, wanted) {
+				return
+			}
+		}
+	}
+}
+
+// Fanix's PSX arms (free sample): the camera is the root, the four fingers
+// one mitten (fingers > tips), and item_L, a bone holding a magazine in the
+// left hand, sits beside the fingers. The mitten is the middle finger, the
+// item no digit, and the MP5 bakes onto the arms with nothing to review.
+@(test)
+arm_custom_fanix_arms_map_the_mitten_and_skip_the_item :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	_, target, _, ok := custom_bake(t, MP5, FANIX_ARMS, "Holster_Slide")
+	if !ok {
+		return
+	}
+	rig := target.rig
+	testing.expect(t, !target.mapping.needs_review)
+	for h in target.mapping.hands {
+		roles := make([dynamic]string)
+		for d in h.digits {
+			testing.expect(t, d.role != .Extra)
+			for b in d.segments {
+				testing.expectf(t, rig.bones[b].name != "item_L", "item_L is a segment of the %v", d.role)
+			}
+			if d.role == .Middle {
+				testing.expect_value(t, rig.bones[d.segments[0]].name, h.side == .Left ? "fingers_L" : "fingers_R")
+			}
+			append(&roles, domain.DIGIT_ROLE_NAMES[d.role])
+		}
+		testing.expectf(t, slice.contains(roles[:], "Middle") && slice.contains(roles[:], "Index") && slice.contains(roles[:], "Thumb"), "%v digits %v", h.side, roles[:])
+	}
 }
