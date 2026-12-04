@@ -177,13 +177,16 @@ weapon_json :: proc(session: ^usecases.Weapon_Session, bake: ^usecases.Weapon_Ba
 	}
 	if fp, ok := weapon.first_person_build(a, nil, context.temp_allocator); ok {
 		fo := make(jsondoc.Object)
-		jsondoc.set(&fo, "eye", vec(fp.eye.pos))
-		jsondoc.set(&fo, "eye_rot", vec4({fp.eye.rot.x, fp.eye.rot.y, fp.eye.rot.z, fp.eye.rot.w}))
-		jsondoc.set(&fo, "source", fp.eye_source)
+		// The eye the bake places the viewmodel for; fp.eye is the camera
+		// or pick before it was moved to frame the weapon.
+		eye, eye_source, _ := weapon.first_person_eye(a)
+		jsondoc.set(&fo, "eye", vec(eye.pos))
+		jsondoc.set(&fo, "eye_rot", vec4({eye.rot.x, eye.rot.y, eye.rot.z, eye.rot.w}))
+		jsondoc.set(&fo, "source", eye_source)
 		jsondoc.set(&fo, "camera", fp.camera_bone)
 		jsondoc.set(&fo, "origin", vec(a.source_origin))
-		jsondoc.set(&fo, "eye_angles", vec(weapon.eye_angles(fp.eye.rot)))
-		eye_score, eye_problems := weapon.score_eye(a, fp.eye, context.temp_allocator)
+		jsondoc.set(&fo, "eye_angles", vec(weapon.eye_angles(eye.rot)))
+		eye_score, eye_problems := weapon.score_eye(a, eye, context.temp_allocator)
 		jsondoc.set(&fo, "eye_score", num(eye_score))
 		jsondoc.set(&fo, "eye_problems", eye_problems)
 		candidates := make(jsondoc.Array)

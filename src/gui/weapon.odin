@@ -975,14 +975,21 @@ weapon_offset_fields :: proc(setup: ^weapon.Weapon_Setup) {
 		}
 	}
 	if changed && valid {
-		setup.ik.weapon_offset = {{read[0], read[1], read[2]}, weapon.eye_rotation({read[3], read[4], read[5]})}
+		offset := weapon.XForm{{read[0], read[1], read[2]}, weapon.eye_rotation({read[3], read[4], read[5]})}
+		if session := weapon_session(); session != nil {
+			usecases.weapon_reseat(session, offset)
+		}
+		setup.ik.weapon_offset = offset
 		weapon_setup_changed()
 	}
-	moved := setup.ik.weapon_offset.pos != {} || weapon.eye_angles(setup.ik.weapon_offset.rot) != {}
+	moved := usecases.weapon_offset_moved(setup.ik.weapon_offset)
 	if button("weapon-offset-reset", "Reset weapon to automatic", enabled = moved) {
+		if session := weapon_session(); session != nil {
+			usecases.weapon_reseat(session, weapon.XFORM_IDENTITY)
+		}
 		setup.ik.weapon_offset = weapon.XFORM_IDENTITY
 		s.offset_for = nil
 		weapon_setup_changed()
 	}
-	muted("Moves the weapon in the firing hand; the support hand follows it. Bake writes it into the world model's place in the hand.", SIZE_SMALL)
+	muted("Moves the weapon in the firing hand (or drag its arrows and rings in the third-person preview); both hands follow it. Bake writes it into the world model's place in the hand and the firing hand's reach in game.", SIZE_SMALL)
 }

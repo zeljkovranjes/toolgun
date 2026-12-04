@@ -22,10 +22,14 @@ import weapon "../domain/weapon"
 //   --weapon-project DIR      the project Bake writes into
 //   --weapon-grip SIDE:AXIS:N a hand moved N inches (primary or support,
 //                             x, y or z) before the shot
+//   --weapon-offset X,Y,Z     the weapon moved in the hand (inches)
+//   --weapon-offset-angles P,Y,R  and turned (degrees)
+//   --weapon-drag MODE        what a drag on the Grip page moves: hand,
+//                             move or turn (the gizmo shown)
 //   --weapon-bake on          Bake, shot once it is done
 @(private = "file")
 weapon_shot: struct {
-	file, character, type, hold, page, view, yaw, pitch, clip, time, eye, angles, fov, project, grip, bake: string,
+	file, character, type, hold, page, view, yaw, pitch, clip, time, eye, angles, fov, project, grip, offset, offset_angles, drag, bake: string,
 	// 0 waiting for the read, 1 a grip moved or a bake started, 2 done.
 	phase: int,
 }
@@ -62,6 +66,12 @@ weapon_shot_flag :: proc(flag, value: string) {
 		weapon_shot.project = value
 	case "--weapon-grip":
 		weapon_shot.grip = value
+	case "--weapon-offset":
+		weapon_shot.offset = value
+	case "--weapon-offset-angles":
+		weapon_shot.offset_angles = value
+	case "--weapon-drag":
+		weapon_shot.drag = value
 	case "--weapon-bake":
 		weapon_shot.bake = value
 	}
@@ -94,6 +104,12 @@ weapon_shot_start :: proc() {
 	pitch, _ := strconv.parse_f32(weapon_shot.pitch)
 	time, _ := strconv.parse_f32(weapon_shot.time)
 	weapon_view_shot(weapon_shot.view == "third", yaw, pitch, shot.zoom, weapon_shot.clip, time)
+	switch weapon_shot.drag {
+	case "move":
+		weapon_view_grip_mode(1)
+	case "turn":
+		weapon_view_grip_mode(2)
+	}
 	if weapon_shot.file != "" {
 		weapon_choose_file(weapon_shot.file)
 	}
@@ -149,6 +165,20 @@ weapon_shot_drive :: proc() {
 				delta: weapon.Vec3
 				delta[max(axis, 0)] = amount
 				weapon_grip_move(parts[0] == "support", delta)
+			}
+		}
+		if weapon_shot.offset != "" || weapon_shot.offset_angles != "" {
+			if session := weapon_session(); session != nil {
+				offset := session.setup.ik.weapon_offset
+				if v, ok := three(weapon_shot.offset); ok {
+					offset.pos = v
+				}
+				if v, ok := three(weapon_shot.offset_angles); ok {
+					offset.rot = weapon.eye_rotation(v)
+				}
+				session.setup.ik.weapon_offset = offset
+				s.offset_for = nil
+				weapon_setup_changed()
 			}
 		}
 		if weapon_shot.bake == "on" {

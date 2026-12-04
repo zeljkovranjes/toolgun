@@ -68,9 +68,12 @@ Bone_Motion :: struct {
 }
 
 Analyze_Options :: struct {
-	rotation:       Maybe(Quat),
-	scale:          Maybe(f32),
-	reference_clip: string,
+	rotation:        Maybe(Quat),
+	scale:           Maybe(f32),
+	reference_clip:  string,
+	// The frame of reference_clip; -1 picks it as the automatic read would
+	// (its frame when it is the automatic clip, else 0).
+	reference_frame: int,
 }
 
 // The analyzer's findings, in canonical space (muzzle +X, up +Z, inches).
@@ -929,12 +932,21 @@ drop_spare_magazines :: proc(asset: ^Weapon_Asset, tris: []int, dropped: ^[dynam
 
 // The clip frame showing the weapon assembled: idle frame 0 preferred, else
 // where named magazines sit closest to the rest of the weapon.
-reference_pose :: proc(asset: ^Weapon_Asset, preferred := "") -> (clip: ^Clip, f: int) {
+reference_pose :: proc(asset: ^Weapon_Asset, preferred := "", preferred_frame := -1) -> (clip: ^Clip, f: int) {
 	if len(asset.clips) == 0 {
 		return nil, 0
 	}
 	if preferred != "" {
 		if c := find_clip(asset, preferred); c != nil {
+			if preferred_frame >= 0 {
+				return c, clamp(preferred_frame, 0, max(frame_count(c^) - 1, 0))
+			}
+			// A setup that names only the clip (the library's): the frame the
+			// automatic read picks in it, so the weapon is read in the same
+			// pose as when the setup was made.
+			if auto, auto_frame := reference_pose(asset); auto == c {
+				return c, auto_frame
+			}
 			return c, 0
 		}
 	}
@@ -1096,7 +1108,7 @@ analyze :: proc(source_in: ^Weapon_Asset, options: Analyze_Options = {}, allocat
 	context.allocator = allocator
 	loaded := source_in
 	source := source_in^
-	reference, reference_frame := reference_pose(source_in, options.reference_clip)
+	reference, reference_frame := reference_pose(source_in, options.reference_clip, options.reference_frame)
 	origin: Vec3
 	if reference != nil {
 		bind_arms, _ := find_arm_bones(&loaded.skeleton, context.temp_allocator)

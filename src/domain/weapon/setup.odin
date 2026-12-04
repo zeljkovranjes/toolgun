@@ -29,6 +29,9 @@ Weapon_Setup :: struct {
 	scale:                     f32,
 	orientation_manual:        bool,
 	reference_clip:            string,
+	// The frame of reference_clip the weapon was read in (toolgun's addition
+	// to the library's format; -1 when a setup does not say).
+	reference_frame:           int,
 	root_bone:                 string,
 	attach_textures:           bool,
 	texture_choices:           map[string]string,
@@ -457,6 +460,7 @@ auto_setup :: proc(a: ^Weapon_Analysis, previous: Maybe(Weapon_Setup), stock: []
 		s.scale = a.scale
 	}
 	s.reference_clip = a.reference_clip
+	s.reference_frame = a.reference_frame
 	s.root_bone = a.asset.skeleton.bones[a.root_bone].name
 	parts := make([dynamic]Part_Setup)
 	for p in s.parts {

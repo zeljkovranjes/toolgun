@@ -60,6 +60,36 @@ the_swb_weapons_import_as_the_library_does :: proc(t: ^testing.T) {
 	}
 }
 
+// A weapon read again from its own setup (a second character's bake, a
+// grip moved in the window) is read in the same pose: remington's automatic
+// pose is its reload's last frame, and reading frame 0 instead moved the
+// shared model under the first character's prefab.
+@(test)
+a_reread_keeps_the_reference_pose :: proc(t: ^testing.T) {
+	file := SWB + "remington/models/remington.fbx"
+	if !os.exists(file) {
+		return
+	}
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	allocator := virtual.arena_allocator(&arena)
+	s := adapters.os_services()
+	first, error := usecases.weapon_open(s, {path = file}, allocator)
+	if !testing.expect(t, error == "", error) {
+		return
+	}
+	text := weapon.setup_to_json(&first.setup, allocator)
+	again, again_error := usecases.weapon_open(s, {path = file, character = .Human, setup_text = text}, allocator)
+	if !testing.expect(t, again_error == "", again_error) {
+		return
+	}
+	testing.expectf(t, again.analysis.reference_frame == first.analysis.reference_frame, "frame %d, first read %d", again.analysis.reference_frame, first.analysis.reference_frame)
+	a, b := first.analysis.weapon_bounds, again.analysis.weapon_bounds
+	testing.expectf(t, weapon.length(a.min - b.min) < 1e-3 && weapon.length(a.max - b.max) < 1e-3, "bounds %v, first read %v", b, a)
+	free_all(context.temp_allocator)
+}
+
 // remington's shell: the gun's set is taken through its mesh name, and its
 // .vmat lists the same images again; the shell material must get the one
 // set left (the shell's), not the gun's again by the file's name.

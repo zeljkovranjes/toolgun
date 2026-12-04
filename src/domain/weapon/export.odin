@@ -646,17 +646,25 @@ view_point :: proc "contextless" (eye: XForm, fov: f32, p: Vec3) -> (screen: [2]
 	return {-d.y / (d.x * tan_h), d.z / (d.x * tan_v)}, d.x
 }
 
+// What an eye is judged against at a pose: the hands (wrists and finger
+// joints), points along the arms, the weapon's triangle corners (sampled,
+// moved from the reference pose where the mesh is to this pose with the
+// weapon's root bone), the bore's start, the file's up and the barrel.
 @(private = "file")
-eye_score :: proc(a: ^Weapon_Analysis, world: []XForm, eye: XForm, allocator := context.allocator) -> (score: f32, problems: string) {
-	notes := make([dynamic]string, context.temp_allocator)
-	inside :: proc(eye: XForm, p: Vec3) -> bool {
-		sp, ahead := view_point(eye, EYE_FRAMING_FOV, p)
-		return ahead > 1 && abs(sp.x) <= 1 && abs(sp.y) <= 1
-	}
-	// The hands: wrists and finger joints.
+Eye_Scene :: struct {
+	hands:    []Vec3,
+	arm_line: []Vec3,
+	weapon:   []Vec3,
+	bore:     Vec3,
+	up:       Vec3,
+	forward:  Vec3,
+}
+
+@(private = "file")
+eye_scene :: proc(a: ^Weapon_Analysis, world: []XForm, allocator := context.temp_allocator) -> Eye_Scene {
 	r, l, has_r, has_l := arm_hands(a)
-	hands := make([dynamic]Vec3, context.temp_allocator)
-	arm_line := make([dynamic]Vec3, context.temp_allocator)
+	hands := make([dynamic]Vec3, allocator)
+	arm_line := make([dynamic]Vec3, allocator)
 	for rig, k in ([2]Hand_Rig{r, l}) {
 		if !(k == 0 ? has_r : has_l) {
 			continue
@@ -673,96 +681,172 @@ eye_score :: proc(a: ^Weapon_Analysis, world: []XForm, eye: XForm, allocator := 
 			}
 		}
 	}
-	hands_out := 0
-	for p in hands {
-		hands_out += inside(eye, p) ? 0 : 1
-	}
-	// The weapon: its triangles' corners, sampled, moved from the reference
-	// pose (where the mesh is) to this pose with the weapon's root bone.
 	mesh := a.asset.mesh
 	tris := a.weapon_triangles
 	step := max(1, len(tris) / 300)
-	weapon_n, weapon_out := 0, 0
-	centre: [2]f32
-	lo_x, hi_x := f32(F32_MAX), f32(-F32_MAX)
 	reference := reference_world(a)
 	move := compose(world[a.root_bone], inverse(reference[a.root_bone]))
-	world_up := file_up(a)
+	weapon_points := make([dynamic]Vec3, 0, 3 * (len(tris) / step + 1), allocator)
 	for i := 0; i < len(tris); i += step {
 		p, q, w := triangle(mesh, tris[i])
 		for v0 in ([3]Vec3{p, q, w}) {
-			v := transform_point(move, v0)
-			weapon_n += 1
-			sp, ahead := view_point(eye, EYE_FRAMING_FOV, v)
-			if !(ahead > 1 && abs(sp.x) <= 1 && abs(sp.y) <= 1) {
-				weapon_out += 1
-			}
-			if ahead > 1 {
-				centre += {clamp(sp.x, -2, 2), clamp(sp.y, -2, 2)}
-				lo_x, hi_x = min(lo_x, sp.x), max(hi_x, sp.x)
-			}
+			append(&weapon_points, transform_point(move, v0))
 		}
 	}
-	// Fingers cut at the screen's edge are normal; most of the hands are not.
-	if len(hands) > 0 && hands_out > 0 {
-		frac := f32(hands_out) / f32(len(hands))
-		score += 8 * max(0, frac - 0.5)
-		append(&notes, fmt.tprintf("%.0f%% of the hands out of view", frac * 100))
+	return {hands[:], arm_line[:], weapon_points[:], transform_point(move, a.bore_start), file_up(a), rest_forward(a, world)}
+}
+
+// Where the weapon's middle sits on the standard viewmodel framing (x
+// right, y up, -1..1 across the screen): the lower right, its top and the
+// firing hand in view, as s&box's own viewmodels sit.
+EYE_WEAPON_CENTRE :: [2]f32{0.3, -0.35}
+
+// An eye's score on a scene (lower is better); notes, when given, gets
+// what holds it back.
+@(private = "file")
+eye_scene_score :: proc(scene: ^Eye_Scene, eye: XForm, notes: ^[dynamic]string) -> (score: f32) {
+	note :: proc(notes: ^[dynamic]string, text: string) {
+		if notes != nil {
+			append(notes, text)
+		}
 	}
-	if weapon_n > 0 {
-		frac := f32(weapon_out) / f32(weapon_n)
+	inside :: proc(eye: XForm, p: Vec3) -> bool {
+		sp, ahead := view_point(eye, EYE_FRAMING_FOV, p)
+		return ahead > 1 && abs(sp.x) <= 1 && abs(sp.y) <= 1
+	}
+	hands_out := 0
+	for p in scene.hands {
+		hands_out += inside(eye, p) ? 0 : 1
+	}
+	weapon_out := 0
+	centre: [2]f32
+	lo_x, hi_x := f32(F32_MAX), f32(-F32_MAX)
+	for v in scene.weapon {
+		sp, ahead := view_point(eye, EYE_FRAMING_FOV, v)
+		if !(ahead > 1 && abs(sp.x) <= 1 && abs(sp.y) <= 1) {
+			weapon_out += 1
+		}
+		if ahead > 1 {
+			centre += {clamp(sp.x, -2, 2), clamp(sp.y, -2, 2)}
+			lo_x, hi_x = min(lo_x, sp.x), max(hi_x, sp.x)
+		}
+	}
+	// Fingers cut at the screen's edge are normal; most of the hands are
+	// not, and every hand out of view costs a little.
+	if len(scene.hands) > 0 && hands_out > 0 {
+		frac := f32(hands_out) / f32(len(scene.hands))
+		score += frac + 8 * max(0, frac - 0.5)
+		note(notes, fmt.tprintf("%.0f%% of the hands out of view", frac * 100))
+	}
+	if n := len(scene.weapon); n > 0 {
+		frac := f32(weapon_out) / f32(n)
 		if frac > 0 {
 			score += 3 * frac
-			append(&notes, fmt.tprintf("%.0f%% of the weapon out of view", frac * 100))
+			note(notes, fmt.tprintf("%.0f%% of the weapon out of view", frac * 100))
 		}
-		centre /= f32(weapon_n)
+		centre /= f32(n)
 		quadrant := max(0, -centre.x) + max(0, centre.y)
 		if quadrant > 0 {
 			score += 2 * quadrant
-			append(&notes, "the weapon is not in the lower right")
+			note(notes, "the weapon is not in the lower right")
 		}
-		off := centre - [2]f32{0.3, -0.35}
-		score += 0.5 * math.sqrt(off.x * off.x + off.y * off.y)
+		// Off its place on screen; low (only its top seen at the bottom
+		// edge) is the usual fault of an eye right above the bore.
+		off := centre - EYE_WEAPON_CENTRE
+		score += 0.5 * math.sqrt(off.x * off.x + off.y * off.y) + 2 * max(0, -off.y - 0.15)
+		if off.y < -0.15 {
+			note(notes, "the weapon sits low on screen")
+		}
 		if hi_x > lo_x && hi_x - lo_x < 0.35 {
 			score += 4 * (0.35 - (hi_x - lo_x))
-			append(&notes, "the weapon is small on screen")
+			note(notes, "the weapon is small on screen")
 		}
 	}
 	// The eye above the bore, so the weapon's top is seen.
-	if low := 1 - (dot(eye.pos, world_up) - dot(transform_point(move, a.bore_start), world_up)); low > 0 {
+	if low := 1 - (dot(eye.pos, scene.up) - dot(scene.bore, scene.up)); low > 0 {
 		score += 0.5 * min(low, 8)
-		append(&notes, "the eye is not above the bore")
+		note(notes, "the eye is not above the bore")
 	}
 	// The arms right in front of the eye fill the frame.
 	near := 0
-	for p in arm_line {
+	for p in scene.arm_line {
 		sp, ahead := view_point(eye, EYE_FRAMING_FOV, p)
 		if (ahead > 0 && ahead < 6 && abs(sp.x) < 1.2 && abs(sp.y) < 1.2) || distance(p, eye.pos) < 2.5 {
 			near += 1
 		}
 	}
-	if len(arm_line) > 0 && near > 0 {
-		frac := f32(near) / f32(len(arm_line))
-		score += 3 * frac
-		append(&notes, "the arms are right in front of the eye")
+	if len(scene.arm_line) > 0 && near > 0 {
+		score += 3 * f32(near) / f32(len(scene.arm_line))
+		note(notes, "the arms are right in front of the eye")
 	}
 	// Roll, upside down, and looking away from the weapon.
 	look := rotate(eye.rot, UNIT_X)
 	left := rotate(eye.rot, UNIT_Y)
 	up := rotate(eye.rot, UNIT_Z)
-	roll := math.asin(clamp(dot(left, world_up), -1, 1)) * 180 / math.PI
-	if dot(up, world_up) < 0 {
+	roll := math.asin(clamp(dot(left, scene.up), -1, 1)) * 180 / math.PI
+	if dot(up, scene.up) < 0 {
 		score += 5
-		append(&notes, "the view is upside down")
+		note(notes, "the view is upside down")
 	} else if abs(roll) > 2 {
 		score += abs(roll) / 20
-		append(&notes, fmt.tprintf("the view is rolled %.0f degrees", roll))
+		note(notes, fmt.tprintf("the view is rolled %.0f degrees", roll))
 	}
-	if off := v_angle_between(look, rest_forward(a, world)) * 180 / math.PI; off > 30 {
+	if off := v_angle_between(look, scene.forward) * 180 / math.PI; off > 30 {
 		score += (off - 30) / 30
-		append(&notes, fmt.tprintf("the view looks %.0f degrees off the barrel", off))
+		note(notes, fmt.tprintf("the view looks %.0f degrees off the barrel", off))
 	}
+	return score
+}
+
+@(private = "file")
+eye_score :: proc(a: ^Weapon_Analysis, world: []XForm, eye: XForm, allocator := context.allocator) -> (score: f32, problems: string) {
+	scene := eye_scene(a, world)
+	notes := make([dynamic]string, context.temp_allocator)
+	score = eye_scene_score(&scene, eye, &notes)
 	return score, strings.join(notes[:], ", ", allocator)
+}
+
+// How far the refinement moves an eye in its own frame (inches: back and
+// forward, to each side, down and up) and the cost per inch it moves, so
+// an eye that already frames well stays where it is.
+EYE_REFINE_BACK :: f32(6)
+EYE_REFINE_FORWARD :: f32(3)
+EYE_REFINE_SIDE :: f32(5)
+EYE_REFINE_DOWN :: f32(5)
+EYE_REFINE_UP :: f32(2)
+EYE_REFINE_COST :: f32(0.03)
+
+// The eye moved, keeping its look, to where it frames the weapon best at
+// the rest pose: an authored camera or a pick right above the bore shows
+// only the weapon's top at the screen's bottom edge. Returns the eye
+// unmoved when no place frames better.
+eye_refine :: proc(a: ^Weapon_Analysis, eye: XForm) -> (refined: XForm, moved: bool) {
+	world := rest_world(a)
+	scene := eye_scene(a, world)
+	refined = eye
+	best := eye_scene_score(&scene, eye, nil)
+	// Coarse, then fine around the coarse best.
+	centre := Vec3{}
+	for pass in 0 ..< 2 {
+		step := pass == 0 ? f32(1) : f32(0.25)
+		lo := pass == 0 ? Vec3{-EYE_REFINE_BACK, -EYE_REFINE_SIDE, -EYE_REFINE_DOWN} : centre - 1
+		hi := pass == 0 ? Vec3{EYE_REFINE_FORWARD, EYE_REFINE_SIDE, EYE_REFINE_UP} : centre + 1
+		found := centre
+		for x := lo.x; x <= hi.x + 1e-4; x += step {
+			for y := lo.y; y <= hi.y + 1e-4; y += step {
+				for z := lo.z; z <= hi.z + 1e-4; z += step {
+					offset := Vec3{x, y, z}
+					candidate := XForm{eye.pos + rotate(eye.rot, offset), eye.rot}
+					s := eye_scene_score(&scene, candidate, nil) + EYE_REFINE_COST * length(offset)
+					if s < best - 1e-4 {
+						best, refined, found, moved = s, candidate, offset, true
+					}
+				}
+			}
+		}
+		centre = found
+	}
+	return
 }
 
 // The pose a viewmodel rests in, where its eye is judged: the first frame of
@@ -903,10 +987,16 @@ eye_angles :: proc "contextless" (q: Quat) -> Vec3 {
 }
 
 // The eye a viewmodel is placed for: the file's camera when it sees the
-// hands, else the automatic pick; camera is "" without one.
+// hands, else the automatic pick, moved to frame the weapon when it frames
+// it badly; camera is "" without one.
 first_person_eye :: proc(a: ^Weapon_Analysis) -> (eye: XForm, source: string, camera: string) {
 	c := find_camera(a)
 	_, eye, source = eye_of(a, c)
+	if refined, moved := eye_refine(a, eye); moved {
+		offset := rotate(conj(eye.rot), refined.pos - eye.pos)
+		source = fmt.aprintf("%s, moved %.1f in back, %.1f in left and %.1f in up to frame the weapon", source, -offset.x, offset.y, offset.z)
+		eye = refined
+	}
 	return eye, source, c >= 0 ? a.asset.skeleton.bones[c].name : ""
 }
 

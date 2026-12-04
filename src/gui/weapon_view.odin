@@ -17,8 +17,11 @@ import "raster"
 // The Weapon Importer's preview, textured: first person from the player's
 // eye at the baked field of view (the 16:9 screen the viewmodel is framed
 // for), where dragging places the eye; third person, the Citizen or the
-// Human holding the weapon as the grip was fitted, where dragging the
-// arrows on the Grip page moves a hand along the weapon.
+// Human holding the weapon as the grip was fitted, where on the Grip page
+// dragging the arrows moves a hand along the weapon, or the weapon's own
+// arrows and rings move and turn it in the hand (the firing hand follows).
+// Both play the file's clips: in third person the weapon's parts move in
+// the hands as the world model plays them in game.
 
 Weapon_View_Draw :: struct {}
 
@@ -28,6 +31,8 @@ Weapon_Drag :: enum {
 	Orbit,
 	Eye,
 	Grip,
+	Weapon_Move,
+	Weapon_Turn,
 }
 
 @(private = "file")
@@ -54,6 +59,13 @@ wv: struct {
 	grip_support: bool,
 	grip_axis:    int,
 	grip_amount:  f32,
+	// What a drag on the Grip page moves: 0 a hand, 1 the weapon along its
+	// arrows, 2 the weapon turned on its rings.
+	grip_mode:    int,
+	// The weapon's offset when its drag started, and the ring point
+	// grabbed (weapon space, from the pivot).
+	drag_offset:  weapon.XForm,
+	ring_point:   weapon.Vec3,
 	// What the preview keeps for the shown read: textures, materials and
 	// the character's mesh, made again for another read.
 	arena:        virtual.Arena,
@@ -69,6 +81,11 @@ wv: struct {
 
 @(private = "file")
 GRIP_ARROW :: f32(4)
+// The weapon gizmo's ring radius (inches) and its segments.
+@(private = "file")
+WEAPON_RING :: f32(3)
+@(private = "file")
+RING_STEPS :: 40
 @(private = "file")
 NEAR :: f32(0.5)
 
@@ -88,11 +105,17 @@ weapon_view_reset :: proc() {
 	wv.yaw, wv.pitch, wv.zoom = math.to_radians(f32(-40)), math.to_radians(f32(12)), 1
 }
 
-// Plays a clip of the file in first person.
+// Plays a clip of the file in the view shown: first person with the file's
+// arms, third person with the weapon's parts moving in the hands.
 weapon_view_play :: proc(name: string) {
 	wv.clip = strings.clone(name, ui.ctx.allocator)
-	wv.first, wv.playing, wv.time = 0, true, 0
+	wv.playing, wv.time = true, 0
 	windows[.Weapon].again = true
+}
+
+// What a drag on the Grip page moves: 0 a hand, 1 the weapon, 2 its turn.
+weapon_view_grip_mode :: proc(mode: int) {
+	wv.grip_mode = clamp(mode, 0, 2)
 }
 
 // The preview as a shot sets it.
@@ -128,6 +151,11 @@ weapon_view_panel :: proc(delta: f32) {
 		}
 		if wv.first == 0 {
 			weapon_eye_toolbar()
+		} else if Weapon_Page(app.weapon.page) == .Grip {
+			if row(SPACE_2) {
+				label("Drag", ui.theme.text, SIZE_SMALL, .Semibold, .None)
+				_ = segmented("weapon-grip-mode", {"Moves a hand", "Moves the weapon", "Turns the weapon"}, &wv.grip_mode)
+			}
 		}
 		weapon_canvas()
 		weapon_view_legend()
@@ -213,17 +241,40 @@ weapon_canvas :: proc() {
 		if wv.first == 0 {
 			wv.drag = .Eye
 		} else if Weapon_Page(s.page) == .Grip && has_camera {
-			if support, axis, hit := weapon_grip_hit(camera, ui.pointer); hit {
-				wv.drag, wv.grip_support, wv.grip_axis, wv.grip_amount = .Grip, support, axis, 0
+			if wv.grip_mode == 0 {
+				if support, axis, hit := weapon_grip_hit(camera, ui.pointer); hit {
+					wv.drag, wv.grip_support, wv.grip_axis, wv.grip_amount = .Grip, support, axis, 0
+				}
+			} else if session := weapon_session(); session != nil {
+				if axis, point, hit := weapon_gizmo_hit(camera, ui.pointer, wv.grip_mode == 2); hit {
+					wv.drag = wv.grip_mode == 2 ? .Weapon_Turn : .Weapon_Move
+					wv.grip_axis, wv.grip_amount, wv.ring_point = axis, 0, point
+					wv.drag_offset = session.setup.ik.weapon_offset
+				}
 			}
 		}
 	}
 	if wv.drag != .None {
 		if !ui.down {
-			if wv.drag == .Grip && abs(wv.grip_amount) > 0.05 {
-				axis: weapon.Vec3
-				axis[wv.grip_axis] = wv.grip_amount
-				weapon_grip_move(wv.grip_support, axis)
+			switch wv.drag {
+			case .Grip:
+				if abs(wv.grip_amount) > 0.05 {
+					axis: weapon.Vec3
+					axis[wv.grip_axis] = wv.grip_amount
+					weapon_grip_move(wv.grip_support, axis)
+				}
+			case .Weapon_Move, .Weapon_Turn:
+				// Kept: read again so the support hand's plan and the
+				// fields follow; a click without a move leaves it.
+				if session := weapon_session(); session != nil {
+					if abs(wv.grip_amount) > 1e-3 {
+						s.offset_for = nil
+						weapon_setup_changed()
+					} else {
+						usecases.weapon_reseat(session, wv.drag_offset)
+					}
+				}
+			case .None, .Orbit, .Eye:
 			}
 			wv.drag = .None
 		} else {
@@ -253,6 +304,38 @@ weapon_canvas :: proc() {
 						if l2 := linalg.dot(d, d); l2 > 1 {
 							wv.grip_amount += linalg.dot(move, d) / l2 * GRIP_ARROW
 						}
+					}
+				}
+			case .Weapon_Move:
+				session := weapon_session()
+				if from, to, ok := weapon_move_arrow(camera, wv.grip_axis); ok && session != nil && has_camera {
+					d := to - from
+					if l2 := linalg.dot(d, d); l2 > 1 {
+						wv.grip_amount += linalg.dot(move, d) / l2 * GRIP_ARROW
+					}
+					unit: weapon.Vec3
+					unit[wv.grip_axis] = wv.grip_amount
+					offset := wv.drag_offset
+					offset.pos += weapon.rotate(offset.rot, unit)
+					usecases.weapon_reseat(session, offset)
+				}
+			case .Weapon_Turn:
+				session := weapon_session()
+				if session != nil && has_camera {
+					if held, ok := weapon_world(session); ok {
+						// The grabbed point turns with the weapon: its
+						// tangent on screen, per half inch, gives the turn.
+						pivot := session.setup.primary.contact
+						unit: weapon.Vec3
+						unit[wv.grip_axis] = 1
+						point := pivot + wv.ring_point * WEAPON_RING
+						a, _, ok_a := project3(camera, weapon.transform_point(held, point))
+						b, _, ok_b := project3(camera, weapon.transform_point(held, point + weapon.cross(unit, wv.ring_point) * 0.5))
+						if d := b - a; ok_a && ok_b && linalg.dot(d, d) > 1e-3 {
+							wv.grip_amount += linalg.dot(move, d) / linalg.dot(d, d) * 0.5 / WEAPON_RING
+						}
+						turn := weapon.axis_angle(unit, wv.grip_amount)
+						usecases.weapon_reseat(session, weapon.compose(wv.drag_offset, {pivot - weapon.rotate(turn, pivot), turn}))
 					}
 				}
 			}
@@ -292,7 +375,8 @@ weapon_canvas :: proc() {
 			case wv.first == 0:
 				hint = wv.eye_mode == 0 ? "Drag turns the eye · Shift+drag moves it · wheel moves forward" : "Drag moves the eye · wheel moves forward"
 			case Weapon_Page(s.page) == .Grip:
-				hint = "Drag an arrow to move a hand · drag elsewhere to orbit"
+				hints := [3]string{"Drag an arrow to move a hand · drag elsewhere to orbit", "Drag an arrow to move the weapon in the hand · drag elsewhere to orbit", "Drag a ring to turn the weapon in the hand · drag elsewhere to orbit"}
+				hint = hints[clamp(wv.grip_mode, 0, 2)]
 			}
 			if clay.UI()({layout = {sizing = {fit(), fit()}, padding = pad(SPACE_2, SPACE_1)}, floating = {attachTo = .Parent, attachment = {element = .RightBottom, parent = .RightBottom}, offset = {-px(SPACE_2), -px(SPACE_2)}}, backgroundColor = t.raised, cornerRadius = clay.CornerRadiusAll(px(CORNER))}) {
 				label(hint, t.text_muted, SIZE_SMALL, wrap = .None)
@@ -322,9 +406,31 @@ weapon_view_legend :: proc() {
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 			label("The frame is the 16:9 screen the viewmodel is baked for.", t.text_muted, SIZE_SMALL, wrap = .None)
 		} else {
+			// The weapon's clips play in the hands while the grip is
+			// adjusted: its parts move as the world model's do in game.
+			if session := weapon_session(); session != nil && session.has_grip {
+				clips := session.analysis.asset.clips
+				name := weapon_view_clip_name(session)
+				if button("weapon-view-play-third", wv.playing ? "Pause" : "Play", enabled = len(clips) > 0) {
+					wv.playing = !wv.playing
+				}
+				if link("weapon-view-next-clip", "Next clip", size = SIZE_SMALL) && len(clips) > 0 {
+					next := 0
+					for c, i in clips {
+						if c.name == name {
+							next = (i + 1) % len(clips)
+						}
+					}
+					wv.clip = strings.clone(clips[next].name, ui.ctx.allocator)
+					wv.time = 0
+				}
+				label(name != "" ? name : "rest pose", t.text_muted, SIZE_SMALL, .Mono, .None)
+			}
 			if Weapon_Page(app.weapon.page) == .Grip {
 				swatch(t.accent_text, "Firing hand")
-				swatch(t.warning, "Support hand")
+				if wv.grip_mode == 0 {
+					swatch(t.warning, "Support hand")
+				}
 				swatch(t.error, "Forward")
 				swatch(t.success, "Side")
 				swatch(t.info, "Up")
@@ -340,14 +446,17 @@ weapon_view_legend :: proc() {
 	}
 }
 
-// The clip first person plays: the one chosen, else the idle's.
+// The clip the preview plays: the one chosen, else the idle's, else the
+// fire's (a graph without idle rests on it, and the eye is framed on it).
 @(private = "file")
 weapon_view_clip_name :: proc(session: ^usecases.Weapon_Session) -> string {
 	if wv.clip != "" {
 		return wv.clip
 	}
-	if b, ok := session.setup.weapon_animations[.Idle]; ok {
-		return b.clip
+	for role in ([2]weapon.Animation_Role{.Idle, .Fire}) {
+		if b, ok := session.setup.weapon_animations[role]; ok && b.clip != "" {
+			return b.clip
+		}
 	}
 	return ""
 }
@@ -463,6 +572,145 @@ weapon_grip_hit :: proc(c: Camera3, p: [2]f32) -> (support: bool, axis: int, hit
 		}
 	}
 	return
+}
+
+// The weapon gizmo's arrow along a weapon axis, from the pivot (the firing
+// hand's contact, where the weapon moves and turns about) to its tip.
+@(private = "file")
+weapon_move_arrow :: proc(c: Camera3, axis: int) -> (from, to: [2]f32, ok: bool) {
+	session := weapon_session()
+	if session == nil {
+		return
+	}
+	held := weapon_world(session) or_return
+	unit: weapon.Vec3
+	unit[axis] = 1
+	at := weapon.transform_point(held, session.setup.primary.contact)
+	a, _, ok_a := project3(c, at)
+	b, _, ok_b := project3(c, at + weapon.rotate(held.rot, unit) * GRIP_ARROW)
+	return a, b, ok_a && ok_b
+}
+
+// A unit point of the ring about a weapon axis, at angle phi: the turn's
+// positive way runs along cross(axis, point).
+@(private = "file")
+ring_unit :: proc(axis: int, phi: f32) -> weapon.Vec3 {
+	a, b: weapon.Vec3
+	a[(axis + 1) % 3] = 1
+	b[(axis + 2) % 3] = 1
+	return a * math.cos(phi) + b * math.sin(phi)
+}
+
+// A ring's segments on screen, each with the unit point it starts at.
+@(private = "file")
+weapon_ring :: proc(c: Camera3, held: weapon.XForm, pivot: weapon.Vec3, axis: int) -> (points: [RING_STEPS + 1][2]f32, units: [RING_STEPS + 1]weapon.Vec3, visible: [RING_STEPS + 1]bool) {
+	for i in 0 ..= RING_STEPS {
+		units[i] = ring_unit(axis, f32(i) / RING_STEPS * 2 * math.PI)
+		points[i], _, visible[i] = project3(c, weapon.transform_point(held, pivot + units[i] * WEAPON_RING))
+	}
+	return
+}
+
+// The weapon gizmo's arrow (turn false) or ring (turn true) under the
+// pointer, and for a ring the unit point grabbed.
+@(private = "file")
+weapon_gizmo_hit :: proc(c: Camera3, p: [2]f32, turn: bool) -> (axis: int, point: weapon.Vec3, hit: bool) {
+	best := px(9)
+	near :: proc(p, from, to: [2]f32, lo: f32) -> f32 {
+		d := to - from
+		l2 := linalg.dot(d, d)
+		u := l2 > 0 ? clamp(linalg.dot(p - from, d) / l2, lo, 1) : 0
+		return linalg.length(p - (from + d * u))
+	}
+	if !turn {
+		for k in 0 ..< 3 {
+			if from, to, ok := weapon_move_arrow(c, k); ok {
+				if dist := near(p, from, to, 0.15); dist < best {
+					best, axis, hit = dist, k, true
+				}
+			}
+		}
+		return
+	}
+	session := weapon_session()
+	if session == nil {
+		return
+	}
+	held := weapon_world(session) or_return
+	for k in 0 ..< 3 {
+		points, units, visible := weapon_ring(c, held, session.setup.primary.contact, k)
+		for i in 0 ..< RING_STEPS {
+			if visible[i] && visible[i + 1] {
+				if dist := near(p, points[i], points[i + 1], 0); dist < best {
+					best, axis, point, hit = dist, k, units[i], true
+				}
+			}
+		}
+	}
+	return
+}
+
+// The weapon gizmo: arrows to move the weapon in the hand or rings to turn
+// it, forward (red), side (green) and up (blue), at the firing hand.
+@(private = "file")
+weapon_draw_gizmo :: proc(c: Camera3, session: ^usecases.Weapon_Session) {
+	t := ui.theme
+	held, ok := weapon_world(session)
+	if !ok {
+		return
+	}
+	colors := [3]clay.Color{t.error, t.success, t.info}
+	pivot := session.setup.primary.contact
+	for k in 0 ..< 3 {
+		width := max(2, px(2.5))
+		if (wv.drag == .Weapon_Move || wv.drag == .Weapon_Turn) && wv.grip_axis == k {
+			width *= 1.6
+		}
+		if wv.grip_mode == 1 {
+			if from, to, shown := weapon_move_arrow(c, k); shown {
+				stroke(from, to, width, to_fcolor(colors[k]))
+				disc(to, width * 1.8, to_fcolor(colors[k]))
+			}
+		} else {
+			points, _, visible := weapon_ring(c, held, pivot, k)
+			for i in 0 ..< RING_STEPS {
+				if visible[i] && visible[i + 1] {
+					stroke(points[i], points[i + 1], width, to_fcolor(colors[k]))
+				}
+			}
+		}
+	}
+	if center, _, visible := project3(c, weapon.transform_point(held, pivot)); visible {
+		disc(center, max(3, px(5)), to_fcolor(t.accent_text))
+	}
+}
+
+// The weapon's parts where the clip playing puts them, from the reference
+// pose the mesh is in, with the body's own motion taken out as the world
+// model's rig takes it out; nil while nothing plays.
+@(private = "file")
+weapon_parts_posed :: proc(session: ^usecases.Weapon_Session) -> []weapon.XForm {
+	if !wv.playing && wv.time == 0 {
+		return nil
+	}
+	a := session.analysis
+	s := &a.asset.skeleton
+	clip := weapon.find_clip(&a.asset, weapon_view_clip_name(session))
+	if clip == nil || clip.bones != len(s.bones) {
+		return nil
+	}
+	frames := weapon.frame_count(clip^)
+	if frames == 0 {
+		return nil
+	}
+	fps := clip.fps > 0 ? clip.fps : 30
+	world := weapon.pose_world_alloc(s^, weapon.frame(clip^, int(wv.time * fps) % frames))
+	reference := weapon.reference_world(a)
+	body := weapon.compose(reference[a.root_bone], weapon.inverse(world[a.root_bone]))
+	for &x, i in world {
+		x = weapon.compose(body, weapon.compose(x, weapon.inverse(reference[i])))
+	}
+	return world
 }
 
 // ---- drawing ----------------------------------------------------------------------------------
@@ -624,16 +872,27 @@ weapon_view_draw :: proc(box: clay.BoundingBox, _: Weapon_View_Draw) {
 		}
 		if held, has := weapon_world(session); has {
 			mesh := &session.analysis.asset.mesh
+			parts := weapon_parts_posed(session)
 			positions := make([][3]f32, len(mesh.positions), context.temp_allocator)
 			for p0, v in mesh.positions {
-				positions[v] = held.pos + weapon.rotate(held.rot, p0)
+				p := p0
+				if parts != nil && v < len(mesh.vertex_bone) {
+					if bone := int(mesh.vertex_bone[v]); bone >= 0 && bone < len(parts) {
+						p = weapon.transform_point(parts[bone], p0)
+					}
+				}
+				positions[v] = weapon.transform_point(held, p)
 			}
 			add_tri_mesh(&b, c, mesh, session.analysis.weapon_triangles, positions, plain, t)
 		}
 	}
 	weapon_rasterize(c.frame, &b, materials[:])
 	if wv.first == 1 && Weapon_Page(s.page) == .Grip {
-		weapon_draw_grips(c, session)
+		if wv.grip_mode == 0 {
+			weapon_draw_grips(c, session)
+		} else {
+			weapon_draw_gizmo(c, session)
+		}
 	}
 	if wv.first == 0 {
 		// The screen's edge.

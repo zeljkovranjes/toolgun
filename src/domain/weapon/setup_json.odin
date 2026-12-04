@@ -186,6 +186,7 @@ setup_to_json :: proc(s: ^Weapon_Setup, allocator := context.allocator) -> strin
 	put(&o, "Scale", num(s.scale))
 	put(&o, "OrientationManual", s.orientation_manual)
 	put(&o, "ReferenceClip", s.reference_clip)
+	put(&o, "ReferenceFrame", int_v(s.reference_frame))
 	put(&o, "RootBone", s.root_bone)
 	put(&o, "AttachTextures", s.attach_textures)
 	tc := make(jsondoc.Object)
@@ -590,6 +591,7 @@ setup_from_json :: proc(text: string, allocator := context.allocator) -> (s: Wea
 	s.scale = r_f32(o, "Scale", 1)
 	s.orientation_manual = r_bool(o, "OrientationManual", false)
 	s.reference_clip = r_str(o, "ReferenceClip")
+	s.reference_frame = r_int(o, "ReferenceFrame", -1)
 	s.root_bone = r_str(o, "RootBone")
 	s.attach_textures = r_bool(o, "AttachTextures", true)
 	if tc, has := r_obj(o, "TextureChoices"); has {

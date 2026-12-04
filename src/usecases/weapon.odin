@@ -46,6 +46,10 @@ Weapon_Session :: struct {
 	reference:  weapon.Character_Pose,
 	grip:       weapon.Grip_Solution,
 	has_grip:   bool,
+	// The solve's weapon in the hold bone, solved without the user's
+	// offset (so moving the weapon never picks another grip): the seat in
+	// the hand (and a drag of the weapon in the window) starts from it.
+	solved_in_hold: weapon.XForm,
 	// The grips the solve chooses from besides the procedural fit: the
 	// file's own arms' (ImportSession.OwnGrips), ranked above the rest.
 	grips:      weapon.Grip_Backend,
@@ -258,7 +262,11 @@ weapon_open :: proc(s: Services, request: Weapon_Open_Request, allocator := cont
 			options.rotation = p.model_rotation
 			options.scale = p.scale
 		}
-		options.reference_clip = p.reference_clip
+		// Read in the pose the setup was made in: every placement it and the
+		// earlier bake hold (the weapon in the hand, the hands, the eye) is
+		// in that pose's space, and a second character's bake rewrites the
+		// shared model in it.
+		options.reference_clip, options.reference_frame = p.reference_clip, p.reference_frame
 		previous = p
 	}
 	session.analysis = weapon.analyze(&session.asset, options)
@@ -381,7 +389,6 @@ grip_options :: proc(session: ^Weapon_Session, fast: bool) -> weapon.Grip_Option
 	o.use_support_hand = session.setup.use_support_hand
 	o.index_on_trigger = session.setup.index_on_trigger
 	o.wrist_preference = session.setup.ik.wrist_preference
-	o.weapon_offset = session.setup.ik.weapon_offset
 	o.fast = fast
 	session.grips.right = session.setup.primary.preset
 	session.grips.left = ""
@@ -453,35 +460,77 @@ weapon_solve :: proc(session: ^Weapon_Session, fast := false) {
 	}
 	options := grip_options(session, fast)
 	session.grip = weapon.grip_solve(session.analysis, primary, support, &session.rig, &session.reference, options)
+	session.solved_in_hold = session.grip.weapon_in_hold
 	session.has_grip = true
-	weapon_seat_in_hand(session, options)
+	weapon_seat_in_hand(session)
 	plan := weapon.plan_action_contacts(session.analysis, &session.setup, &session.rig, &session.grip, nil, options)
 	weapon.apply_action_contacts(&session.setup, &plan)
 	session.setup.baked = weapon_baked_grip(session)
 }
 
-// The game moves the firing hand by its animation only (the bake drives no
-// right-hand IK, which would chase the weapon on the hand's own bone): the
-// solve's weapon, placed for a hand its IK turns, floats beside the
-// animated hand (remington: 6.6 in). So the weapon keeps the solve's aim
-// (with the user's turn) and is moved until its grip sits in the animated
-// wrist, then by the user's offset; the firing hand keeps its animated turn
-// and only closes its fingers, and the support hand reaches the weapon as
-// CitizenAnimationHelper's IK does in game.
-weapon_seat_in_hand :: proc(session: ^Weapon_Session, options: weapon.Grip_Options) {
+// Whether the user moved or turned the weapon in the hand (Grip page,
+// --offset, --offset-angles).
+weapon_offset_moved :: proc(offset: weapon.XForm) -> bool {
+	return weapon.length(offset.pos) > 0.01 || weapon.q_angle_between(weapon.QUAT_IDENTITY, offset.rot) > math.to_radians(f32(0.1))
+}
+
+// The game moves the firing hand by its animation (the weapon rides its
+// hold bone, so a right-hand IK to a target on the weapon would chase
+// itself): the solve's weapon, placed for a hand its IK turns, floats
+// beside the animated hand (remington: 6.6 in). So the weapon keeps the
+// solve's aim and is moved until its grip sits in the animated wrist; the
+// firing hand keeps its animated turn and only closes its fingers, and the
+// support hand reaches the weapon as CitizenAnimationHelper's IK does in
+// game. The user's offset then moves and turns the weapon from there and
+// the firing hand follows it by IK, which the bake drives in game with a
+// right-hand target on the chest (character_prefab). Cheap: a drag of the
+// weapon in the window calls it every frame.
+weapon_seat_in_hand :: proc(session: ^Weapon_Session) {
 	g := &session.grip
 	c := &session.rig
+	offset := session.setup.ik.weapon_offset
 	world := weapon.pose_world_of(&session.reference)
-	held := weapon.compose(world[c.hold_bone], g.weapon_in_hold)
-	held.pos = world[c.right.hand].pos - weapon.rotate(held.rot, g.right.wrist.pos) + weapon.rotate(held.rot, options.weapon_offset.pos)
-	g.weapon_in_hold = weapon.to_local(world[c.hold_bone], held)
-	g.posed = weapon.pose_clone(&session.reference)
-	g.right_reach, g.left_reach, g.right_correction, g.left_correction = weapon.grip_apply_pose(&g.posed, c, g.weapon_in_hold, &g.right, g.left, 0, 1)
+	aim := weapon.compose(world[c.hold_bone], session.solved_in_hold).rot
+	seated := weapon.XForm{world[c.right.hand].pos - weapon.rotate(aim, g.right.wrist.pos), aim}
+	held := weapon.compose(seated, offset)
+	if len(g.posed.locals) == len(session.reference.locals) {
+		copy(g.posed.locals, session.reference.locals)
+		g.posed.skeleton, g.posed.dirty = session.reference.skeleton, true
+	} else {
+		g.posed = weapon.pose_clone(&session.reference)
+	}
+	follow: f32 = weapon_offset_moved(offset) ? 1 : 0
+	g.right_reach, g.left_reach, g.right_correction, g.left_correction = weapon.grip_apply_pose(&g.posed, c, weapon.to_local(world[c.hold_bone], held), &g.right, g.left, follow, 1)
 	weapon.arm_ik_apply_fingers(&g.posed, &c.right, &g.right, 1)
+	// The weapon in the hold bone as the hand now holds it.
+	g.weapon_in_hold = weapon.to_local(weapon.pose_world_of(&g.posed)[c.hold_bone], held)
 	g.right_bend = weapon.wrist_bend(&g.posed, &c.right)
 	if _, ok := g.left.?; ok && c.has_left {
 		g.left_bend = weapon.wrist_bend(&g.posed, &c.left)
 	}
+}
+
+// The weapon moved or turned in the hand by a drag in the window: seated
+// again at once, without a new solve; the read that follows the drag
+// solves and plans the support hand again.
+weapon_reseat :: proc(session: ^Weapon_Session, offset: weapon.XForm) {
+	if !session.has_grip {
+		return
+	}
+	session.setup.ik.weapon_offset = offset
+	weapon_seat_in_hand(session)
+}
+
+// Where the bake puts the firing hand's IK target when the user moved the
+// weapon: a bone above the arm that the arm's IK leaves where it is (the
+// chest, above the clavicle), so the target never chases the hand.
+weapon_right_anchor :: proc(session: ^Weapon_Session) -> int {
+	s := session.rig.right.skeleton
+	b := s.bones[session.rig.right.upper_arm].parent
+	if b >= 0 && s.bones[b].parent >= 0 {
+		b = s.bones[b].parent
+	}
+	return b
 }
 
 // The solved grip as the bake consumes it (ImportSession.Bake).
@@ -1215,7 +1264,9 @@ weapon_prefab :: proc(session: ^Weapon_Session, prefab, name, model_path, sequen
 
 // The character holding the weapon: its renderer with bone objects down to
 // the hold bone, the weapon there, the holdtype set and the support hand
-// on the weapon through CitizenAnimationHelper.
+// on the weapon through CitizenAnimationHelper. With the weapon moved in
+// the hand by the user, the firing hand reaches it through the helper too,
+// to a target on the chest where the preview's hand holds it.
 @(private = "file")
 character_prefab :: proc(session: ^Weapon_Session, prefab, name, model_path, sequence: string) -> string {
 	c := session.character
@@ -1224,12 +1275,19 @@ character_prefab :: proc(session: ^Weapon_Session, prefab, name, model_path, seq
 	for x := hold; x >= 0; x = c.skeleton.bones[x].parent {
 		inject_at(&chain, 0, x)
 	}
+	follow := weapon_offset_moved(session.setup.ik.weapon_offset)
+	anchor := follow ? weapon_right_anchor(session) : -1
 	holder := weapon_holder(session, prefab, name, model_path, sequence, make(jsondoc.Array))
 	node := holder
 	for k := len(chain) - 1; k >= 0; k -= 1 {
 		bone := chain[k]
 		children := make(jsondoc.Array)
 		append(&children, node)
+		if bone == anchor {
+			posed := weapon.pose_world_of(&session.grip.posed)
+			wrist := weapon.compose(weapon.compose(posed[hold], session.grip.weapon_in_hold), session.grip.right.wrist)
+			append(&children, game_object(guid(prefab, "ik right target"), "ik_target_hand_R", weapon.to_local(posed[anchor], wrist), make(jsondoc.Array), make(jsondoc.Array)))
+		}
 		node = game_object(guid(prefab, c.skeleton.bones[bone].name), c.skeleton.bones[bone].name, c.skeleton.bones[bone].rest, make(jsondoc.Array), children)
 	}
 	params := make(jsondoc.Object)
@@ -1257,7 +1315,11 @@ character_prefab :: proc(session: ^Weapon_Session, prefab, name, model_path, seq
 		jsondoc.set(&helper, "IkLeftHand", nil)
 	}
 	jsondoc.set(&helper, "IkRightFoot", nil)
-	jsondoc.set(&helper, "IkRightHand", nil)
+	if anchor >= 0 {
+		jsondoc.set(&helper, "IkRightHand", reference("gameobject", guid(prefab, "ik right target")))
+	} else {
+		jsondoc.set(&helper, "IkRightHand", nil)
+	}
 	jsondoc.set(&helper, "LookAt", nil)
 	jsondoc.set(&helper, "LookAtEnabled", false)
 	target := make(jsondoc.Object)
