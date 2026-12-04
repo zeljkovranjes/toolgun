@@ -64,6 +64,9 @@ Model :: struct {
 	attachments:     []string,
 	// Prefabs the loader could not give.
 	missing:         []string,
+	// The mask a renderer shows by default (each body group's first choice; a
+	// bit per choice in file order), 0 for a model without body groups.
+	body_groups:     u64,
 }
 
 // Reads a model and the prefabs it pulls in, depth first in file order.
@@ -103,6 +106,7 @@ read :: proc(text: string, loader: Loader, allocator := context.allocator) -> (r
 			base_model = r.base_model,
 			attachments = r.attachments[:],
 			missing = r.missing[:],
+			body_groups = r.body_groups,
 		},
 		""
 }
@@ -126,6 +130,9 @@ Reading :: struct {
 	hidden:          map[string]bool,
 	lowest_switch:   f64,
 	has_lod:         bool,
+	// Body group choices so far, and the first choice of each group's bit.
+	choices:         int,
+	body_groups:     u64,
 }
 
 @(private)
@@ -244,6 +251,17 @@ visit :: proc(r: ^Reading, node: kv3.Value, depth: int) {
 			}
 		}
 	case "BodyGroup":
+		first := true
+		for choice in kv3.get_array(node, "children") {
+			if kv3.get_string(choice, "_class") != "BodyGroupChoice" {
+				continue
+			}
+			if first && r.choices < 64 {
+				r.body_groups |= 1 << u64(r.choices)
+			}
+			first = false
+			r.choices += 1
+		}
 		// Every choice but the first is hidden by default.
 		for choice, i in kv3.get_array(node, "children") {
 			if i == 0 || kv3.get_string(choice, "_class") != "BodyGroupChoice" {

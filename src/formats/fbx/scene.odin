@@ -1104,7 +1104,14 @@ read_mesh :: proc(s: ^Loaded, mesh_model, geometry: int, model_materials: []int)
 	slot_bone: []u16
 	influences := make([]Influence, point_count, context.temp_allocator)
 	skinned := read_skin(s, geometry, influences, &to_rest, &slot_bone)
-	mesh_world := rest_world(s, mesh_model) * geometric(s, s.objects[mesh_model])
+	geometry_offset := geometric(s, s.objects[mesh_model])
+	mesh_world := rest_world(s, mesh_model) * geometry_offset
+	// A cluster binds the mesh as its node placed it, before the node's
+	// geometric transform moves the control points (the FBX SDK's skinning:
+	// Transform * Geometry); Maya's Citizen FPS arms hold a 40 cm one.
+	for &m in to_rest {
+		m = m * geometry_offset
+	}
 	rigid_bone := nearest_bone(s, mesh_model)
 
 	corner_of := make(map[Corner]u32, polygons.count, context.temp_allocator)

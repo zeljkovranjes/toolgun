@@ -10,6 +10,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:log"
 import "core:math"
+import "core:math/linalg"
 import "core:mem/virtual"
 import "core:os"
 import "core:path/filepath"
@@ -190,6 +191,10 @@ run_case :: proc(t: ^testing.T, name: string, input, want: json.Object) -> (resu
 		options.wrist_travel_basis = arm_quat(q)
 	}
 	options, _ = domain.bake_options({source, source_map, {axes[0], axes[1], axes[2], axes[3]}, source_node["isModel"].(json.Boolean)}, target, target_map, options)
+	// The library keeps a full-body source's weapon space at its rest eye;
+	// toolgun carries it with the head (arm_body_weapon_space_follows_the_eye).
+	// The library's solve is compared with the eye held at rest.
+	options.carried_eye = nil
 	want_options := want["bakeOptions"].(json.Object)
 	offset, has_offset := options.weapon_space_offset.?
 	_, want_offset := want_options["weaponSpaceOffset"].(json.Array)
@@ -278,4 +283,71 @@ arm_eyes_match_the_library :: proc(t: ^testing.T) {
 		rig := parity_skeleton(input["bones"].(json.Array))
 		testing.expectf(t, arm_close_v(domain.eye_position(rig, domain.detect_hands(rig)), arm_vec(want["eye"]), 1e-3), "%s: eye differs", e.name)
 	}
+}
+
+// A full-body source kneels through Mixamo's Reload (its eye 160 cm up at
+// rest, 90-97 cm in the clip): the weapon space follows the eye, so the
+// wrists hold the source's place before its eye and the Human arms bend,
+// where the library's rest-eye space pulls them 80-120 cm under the camera
+// and holds both at full reach (157 degrees) on every frame. The left hand
+// still reaches to the belt beyond the FPS arm, whose shoulder sits 8 cm
+// under the camera where the body's sits 16 cm under its eye.
+@(test)
+arm_body_weapon_space_follows_the_eye :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	input, ok := arm_read_json(PARITY + "cases/mixamo_reload__human_arms.case.json")
+	if !ok {
+		log.infof("skipped: no Mixamo Reload case")
+		return
+	}
+	source_node := input["source"].(json.Object)
+	source := parity_skeleton(source_node["bones"].(json.Array))
+	target := parity_skeleton(input["target"].(json.Object)["bones"].(json.Array))
+	source_map, target_map := domain.detect_hands(source), domain.detect_hands(target)
+	profile, issues := domain.calibrate_hands(source, source_map, target, target_map, {}, {})
+	if !testing.expectf(t, len(issues) == 0, "calibration refused: %v", issues) {
+		return
+	}
+	axes := arm_ints(source_node["axes"])
+	options, _ := domain.bake_options({source, source_map, {axes[0], axes[1], axes[2], axes[3]}, false}, target, target_map, domain.HAND_MOTION_DEFAULTS)
+	eye, carried := options.carried_eye.?
+	if !testing.expect(t, carried, "a full-body source carries its eye") {
+		return
+	}
+	testing.expect(t, source.bones[eye.bone].name == "mixamorig:Head")
+	frames := source_node["clip"].(json.Object)["frames"].(json.Array)
+	clip := domain.Arm_Clip{fps = 30, frames = len(frames), locals = parity_frames(frames, len(source.bones))}
+	baked, bake_error := domain.bake_clip(&profile, clip, options)
+	if !testing.expectf(t, bake_error == "", "bake: %s", bake_error) {
+		return
+	}
+	target_eye := domain.eye_position(target, target_map)
+	offsets := domain.weapon_offsets(source, clip, options)
+	sw := make([]domain.Arm_XForm, len(source.bones))
+	tw := make([]domain.Arm_XForm, len(target.bones))
+	straight: [domain.Hand_Side]int
+	worst_drop: f32
+	for f in 0 ..< clip.frames {
+		domain.arm_to_world(source, domain.arm_clip_frame(clip, len(source.bones), f), sw)
+		domain.arm_to_world(target, domain.arm_clip_frame(baked, len(target.bones), f), tw)
+		for h in target_map.hands {
+			a, b, c := tw[h.upper_arm].pos, tw[h.forearm].pos, tw[h.wrist].pos
+			u, v := linalg.normalize(a - b), linalg.normalize(c - b)
+			if math.acos(clamp(linalg.dot(u, v), -1, 1)) * 180 / math.PI > 150 {
+				straight[h.side] += 1
+			}
+			worst_drop = max(worst_drop, target_eye.z - c.z)
+			// The source's wrist, carried into the weapon space, is where
+			// the grip holds the target's within a palm's width.
+			if sh, found := domain.hand_of(source_map, h.side); found {
+				testing.expectf(t, linalg.length(sw[sh.wrist].pos + offsets[f] - c) < 12, "frame %d: %v wrist %v cm from the source's", f, h.side, linalg.length(sw[sh.wrist].pos + offsets[f] - c))
+			}
+		}
+	}
+	log.infof("Mixamo Reload on the carried eye: %v of %d frames with an elbow past 150 degrees, wrists at most %.1f cm under the eye", straight, clip.frames, worst_drop)
+	testing.expectf(t, straight[.Right] == 0 && straight[.Left] * 2 < clip.frames, "elbows past 150 degrees on %v of %d frames", straight, clip.frames)
+	testing.expectf(t, worst_drop < 62, "a wrist falls %.1f cm under the eye", worst_drop)
 }

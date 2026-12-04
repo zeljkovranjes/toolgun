@@ -20,6 +20,17 @@ Hand_Motion_Options :: struct {
 	// The source weapon's offset onto the target eye, in centimetres; the grip
 	// is locked to it and never scaled per arm.
 	weapon_space_offset:     Maybe([3]f32),
+	// A full-body source's eye as its head carries it: the weapon space
+	// follows it frame by frame, weapon_space_offset holding at its rest.
+	carried_eye:             Maybe(Carried_Eye),
+}
+
+// An eye carried by a bone: where it sits in the bone's rest frame, and where
+// it is at rest.
+Carried_Eye :: struct {
+	bone:  int,
+	local: [3]f32,
+	rest:  [3]f32,
 }
 
 HAND_MOTION_DEFAULTS :: Hand_Motion_Options {
@@ -405,6 +416,7 @@ align_frames :: proc(locals: []Arm_XForm, bones: int) {
 }
 
 // A clip on the target: every frame through one stream, signs made continuous.
+// A carried eye moves the weapon space with the source's eye, frame by frame.
 bake_clip :: proc(profile: ^Hand_Profile, clip: Arm_Clip, options: Hand_Motion_Options, allocator := context.allocator) -> (out: Arm_Clip, error: string) {
 	if clip.frames == 0 {
 		return {}, "Source animation has no frames."
@@ -412,6 +424,7 @@ bake_clip :: proc(profile: ^Hand_Profile, clip: Arm_Clip, options: Hand_Motion_O
 	ns := len(profile.source.bones)
 	nt := len(profile.target.bones)
 	stream := pose_stream_make(profile, options, context.temp_allocator)
+	offsets := weapon_offsets(profile.source, clip, options, context.temp_allocator)
 	out = {
 		name    = clip.name,
 		fps     = clip.fps,
@@ -420,6 +433,9 @@ bake_clip :: proc(profile: ^Hand_Profile, clip: Arm_Clip, options: Hand_Motion_O
 		locals  = make([]Arm_XForm, clip.frames * nt, allocator),
 	}
 	for f in 0 ..< clip.frames {
+		if offsets != nil {
+			stream.options.weapon_space_offset = offsets[f]
+		}
 		frame_error := pose_stream_step(&stream, clip.locals[f * ns:(f + 1) * ns], out.locals[f * nt:(f + 1) * nt])
 		if frame_error != "" {
 			delete(out.locals, allocator)
@@ -430,9 +446,75 @@ bake_clip :: proc(profile: ^Hand_Profile, clip: Arm_Clip, options: Hand_Motion_O
 	return out, ""
 }
 
+// The weapon space offset of each frame of a clip on the source when a
+// carried eye moves it (nil when it is fixed): the rest offset less the eye's
+// travel from its rest, the eye's path averaged over the frames within a
+// tenth of a second either side (around the loop for a looping clip) so the
+// head's frame-to-frame jitter does not shake the hands.
+weapon_offsets :: proc(rig: Arm_Skeleton, clip: Arm_Clip, options: Hand_Motion_Options, allocator := context.allocator) -> [][3]f32 {
+	offset, has_offset := options.weapon_space_offset.?
+	eye, carried := options.carried_eye.?
+	if !has_offset || !carried || clip.frames == 0 || eye.bone < 0 || eye.bone >= len(rig.bones) {
+		return nil
+	}
+	n := len(rig.bones)
+	world := make([]Arm_XForm, n, context.temp_allocator)
+	path := make([][3]f32, clip.frames, context.temp_allocator)
+	for f in 0 ..< clip.frames {
+		arm_to_world(rig, arm_clip_frame(clip, n, f), world)
+		x := world[eye.bone]
+		path[f] = x.pos + arm_rotate(x.rot, eye.local)
+	}
+	half := max(int(math.round((clip.fps > 0 ? clip.fps : 30) * 0.1)), 0)
+	out := make([][3]f32, clip.frames, allocator)
+	for f in 0 ..< clip.frames {
+		sum: [3]f32
+		for k in -half ..= half {
+			i := f + k
+			i = clip.looping ? (i % clip.frames + clip.frames) % clip.frames : clamp(i, 0, clip.frames - 1)
+			sum += path[i]
+		}
+		out[f] = offset - (sum / f32(2 * half + 1) - eye.rest)
+	}
+	return out
+}
+
+// The bone carrying a full-body source's eye: its head, the one nearest the
+// root among bones with "head" in their names (mixamorig:Head, Bip01 Head,
+// DEF-head), on a rig that also has legs; -1 for a view-space FPS rig (one
+// with a camera or weapon_root bone) or a rig without a head or legs.
+body_head :: proc(rig: Arm_Skeleton) -> int {
+	head, depth, legs := -1, max(int), false
+	for b, i in rig.bones {
+		for name in ([?]string{"camera", "view_camera", "camera_root", "weapon_root"}) {
+			if strings.equal_fold(b.name, name) {
+				return -1
+			}
+		}
+		for word in arm_tokenize(b.name) {
+			switch word {
+			case "head":
+				d := 0
+				for p := b.parent; p >= 0; p = rig.bones[p].parent {
+					d += 1
+				}
+				if d < depth {
+					head, depth = i, d
+				}
+			case "foot", "toe", "thigh", "calf", "shin", "knee", "leg", "upleg":
+				legs = true
+			}
+		}
+	}
+	return legs ? head : -1
+}
+
 // The options a bake runs with: a weapon source (a model, a file in view
 // space, or a rig with weapon_root) keeps both palms on its grip, offset by
 // the difference of the two eyes; wrist travel in view space keeps its axes.
+// The library fixes that offset at the source's rest eye; a full-body source
+// (body_head) kneels, crouches and walks away from it, so its weapon space
+// follows the eye as the head carries it (an offset given stays fixed).
 Bake_Source :: struct {
 	rig:        Arm_Skeleton,
 	mapping:    Hand_Mapping,
@@ -450,13 +532,20 @@ bake_options :: proc(source: Bake_Source, target: Arm_Skeleton, target_map: Hand
 	}
 	if options.preserve_weapon_grip && options.transfer_wrist_position && ((!source.is_model && view_space) || weapon) {
 		if _, given := options.weapon_space_offset.?; !given {
-			out.weapon_space_offset = eye_position(target, target_map) - eye_position(source.rig, source.mapping)
+			eye := eye_position(source.rig, source.mapping)
+			out.weapon_space_offset = eye_position(target, target_map) - eye
+			if head := body_head(source.rig); head >= 0 && !source.is_model {
+				r := source.rig.rest_world[head]
+				out.carried_eye = Carried_Eye{head, arm_rotate(arm_conj(r.rot), eye - r.pos), eye}
+			}
 		}
 	}
 	if _, given := options.wrist_travel_basis.?; !given && view_space {
 		out.wrist_travel_basis = quaternion128(1)
 	}
-	if _, has := out.weapon_space_offset.?; has {
+	if _, carried := out.carried_eye.?; carried {
+		note = "Preserved both palm grip anchors in a weapon space that follows the source's eye as its head carries it through the clip; weapon motion is not scaled per arm."
+	} else if _, has := out.weapon_space_offset.?; has {
 		note = "Preserved both palm grip anchors in one fixed weapon space; weapon motion is not scaled per arm."
 	}
 	return

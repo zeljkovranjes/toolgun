@@ -36,8 +36,10 @@ Arm_Preview_Data :: struct {
 	source_map:  domain.Hand_Mapping,
 	baked:       domain.Arm_Clip,
 	original:    domain.Arm_Clip,
-	// The source weapon moved onto the target's eye, when the bake locked the grip.
+	// The source weapon moved onto the target's eye, when the bake locked the
+	// grip; per frame (offsets) when the weapon space follows a body's eye.
 	offset:      Maybe([3]f32),
+	offsets:     [][3]f32,
 	eye:         [3]f32,
 	// The mean of the target's wrists at rest: where first person looks.
 	look:        [3]f32,
@@ -255,6 +257,7 @@ arm_preview_run :: proc(job: ^Job, s: usecases.Services) {
 	p.target_map, p.source_map = target.mapping, source.mapping
 	p.baked, p.original = baked.baked, baked.original
 	p.offset = baked.options.weapon_space_offset
+	p.offsets = domain.weapon_offsets(source.rig, baked.original, baked.options)
 	p.notes = baked.notes
 	p.eye = domain.eye_position(target.rig, target.mapping)
 	p.camera_bone = -1
@@ -727,6 +730,9 @@ arm_preview_draw :: proc(box: clay.BoundingBox, _: Arm_Preview_Draw) {
 	}
 	// The source moved where the weapon is held on the target.
 	offset, fixed := d.offset.?
+	if sframe < len(d.offsets) {
+		offset = d.offsets[sframe]
+	}
 	if !fixed {
 		count := 0
 		for h in d.target_map.hands {

@@ -171,7 +171,7 @@ retarget_open :: proc(s: Services, path: string, allocator := context.allocator,
 	source.materials = scene.materials
 	source.textures = scene.textures
 	if images {
-		source.images, source.material_reports = load_textures(s, scene.textures, source.materials, nil, {filepath.dir(path)}, &notes)
+		source.images, source.material_reports = load_textures(s, scene.textures, source.materials, nil, {filepath.dir(path)}, &notes, content_roots(s, path, engine_path))
 	}
 	source.clip_sources = make([]Clip_Source, len(scene.clips))
 	for &c, i in source.clip_sources {
@@ -398,9 +398,10 @@ base_name :: proc(path: string) -> string {
 // brightness, and for a material whose file does not say how its alpha draws,
 // from the texture's own alpha. A texture that cannot be found or decoded
 // leaves its materials untextured. reports (one per material, or nil for new
-// ones) get what became of each material's textures.
+// ones) get what became of each material's textures. asset_roots are the
+// content folders an s&box asset path in a texture's name resolves against.
 @(private)
-load_textures :: proc(s: Services, sources: []model.Texture_Source, materials: []model.Material, reports: []Material_Report, folders: []string, notes: ^[dynamic]string) -> ([]model.Image, []Material_Report) {
+load_textures :: proc(s: Services, sources: []model.Texture_Source, materials: []model.Material, reports: []Material_Report, folders: []string, notes: ^[dynamic]string, asset_roots: []string = nil) -> ([]model.Image, []Material_Report) {
 	images := make([]model.Image, len(sources))
 	color_uses := make([]Texture_Use, len(sources), context.temp_allocator)
 	alpha_uses := make([]Texture_Use, len(sources), context.temp_allocator)
@@ -424,7 +425,7 @@ load_textures :: proc(s: Services, sources: []model.Texture_Source, materials: [
 			images[i], decoded = texture.decode(source.data, base_name(source.path))
 			color^ = {written = source.path, state = decoded ? .Embedded : .Undecodable}
 		case source.path != "":
-			data, file := find_texture(s, source.path, folders)
+			data, file := find_texture(s, source.path, folders, asset_roots)
 			color^ = {written = source.path, file = file, state = .Missing}
 			if len(data) > 0 {
 				images[i], decoded = texture.decode(data, base_name(source.path))
@@ -438,7 +439,7 @@ load_textures :: proc(s: Services, sources: []model.Texture_Source, materials: [
 			continue
 		}
 		alpha := &alpha_uses[i]
-		data, file := find_texture(s, source.alpha_path, folders)
+		data, file := find_texture(s, source.alpha_path, folders, asset_roots)
 		alpha^ = {written = source.alpha_path, file = file, state = .Missing}
 		if len(data) == 0 {
 			append(notes, fmt.aprintf("texture %s was not found", base_name(source.alpha_path)))
@@ -492,9 +493,11 @@ load_textures :: proc(s: Services, sources: []model.Texture_Source, materials: [
 // leave them: as written, beside the model, in a textures or materials folder
 // beside it or one up, by name in any letter case; then as a picture of the
 // same name in a format the reader decodes (a .png beside the .psd the file
-// names); then the file named even if it cannot be decoded.
+// names); then the file named even if it cannot be decoded; then, for a path
+// through an Assets folder (an s&box artist's C:\...\addons\citizen\Assets\
+// models\...), that asset under asset_roots.
 @(private)
-find_texture :: proc(s: Services, path: string, folders: []string) -> (data: []byte, file: string) {
+find_texture :: proc(s: Services, path: string, folders: []string, asset_roots: []string = nil) -> (data: []byte, file: string) {
 	if path == "" {
 		return
 	}
@@ -537,6 +540,16 @@ find_texture :: proc(s: Services, path: string, folders: []string) -> (data: []b
 						}
 					}
 				}
+			}
+		}
+	}
+	clean, _ := strings.replace_all(path, `\`, "/", context.temp_allocator)
+	if i := strings.last_index(strings.to_lower(clean, context.temp_allocator), "/assets/"); i >= 0 {
+		asset := clean[i + len("/assets/"):]
+		for root in asset_roots {
+			file = join({root, asset})
+			if data, ok = s.files.read_file(file, context.allocator); ok {
+				return
 			}
 		}
 	}
@@ -829,7 +842,7 @@ open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: stri
 	source.materials = materials[:]
 	source.textures = textures[:]
 	if images {
-		source.images, source.material_reports = load_textures(s, textures[:], source.materials, reports[:], texture_folders[:], notes)
+		source.images, source.material_reports = load_textures(s, textures[:], source.materials, reports[:], texture_folders[:], notes, source.roots)
 	}
 
 	// Clips: the model's own animations, then those its AnimGraph2 graphs play.

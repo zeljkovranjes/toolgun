@@ -28,7 +28,9 @@ BINARY_ABOVE :: 8 << 20
 // DmeMesh, one face set per part named by material_names[part.material]. The
 // meshes are in the skeleton's rest pose and model space; the file declares the
 // skeleton's up axis and keeps its units. Bones must carry no scale.
-write_model :: proc(skeleton: model.Skeleton, meshes: []model.Mesh, material_names: []string, name: string, encoding := Encoding.Auto, allocator := context.allocator) -> []byte {
+// forward_parity is the axis system's: 2 is fbx2dmx's; files of one model
+// that differ in it compile a quarter turn apart about the up axis.
+write_model :: proc(skeleton: model.Skeleton, meshes: []model.Mesh, material_names: []string, name: string, encoding := Encoding.Auto, allocator := context.allocator, forward_parity: i32 = 2) -> []byte {
 	text_size := 4096 + len(skeleton.bones) * 400
 	for m in meshes {
 		text_size += len(m.positions) * 160 + len(m.indices) * 8
@@ -68,7 +70,7 @@ write_model :: proc(skeleton: model.Skeleton, meshes: []model.Mesh, material_nam
 	append(&children, ..dags)
 	set_elements(model_node, "children", children[:])
 	set_elements(model_node, "jointList", joints)
-	axis_system(&d, model_node, skeleton.up_axis)
+	axis_system(&d, model_node, skeleton.up_axis, forward_parity)
 
 	for b, i in skeleton.bones {
 		joint := joints[i]

@@ -885,7 +885,9 @@ arm_import_target :: proc(s: Services, target: ^Arm_Target, assets: string, file
 	absolute_folder := join({assets, folder}, context.temp_allocator)
 	planned := plan_materials(s, reading, absolute_folder, folder)
 	mesh_file := strings.concatenate({folder, "/hands.dmx"})
-	arm_put(files, join({assets, mesh_file}), dmx.write_model(skeleton, meshes, planned.names, "hands"))
+	// In the arm DMX files' axes (forward parity 1), as its bind pose, its
+	// takes and the owner skeletons the hands bonemerge to.
+	arm_put(files, join({assets, mesh_file}), dmx.write_model(skeleton, meshes, planned.names, "hands", forward_parity = 1))
 	if e := write_materials(s, reading, planned); e != "" {
 		return e
 	}
@@ -994,10 +996,29 @@ arm_weapon_bundles :: proc(s: Services, request: Arm_Convert_Request, target: ^A
 		}
 		eye := domain.eye_position(source.rig, source.mapping)
 		bundle.view_origin = eye / 2.54
-		arm_put_text(files, join({assets, bundle.prefab}), arm_prefab(bundle, target.asset))
+		hands_groups: u64
+		if target.kind == .Model {
+			hands_groups = arm_default_body_groups(s, target.path, content_roots(s, target.path, request.engine_path))
+		}
+		arm_put_text(files, join({assets, bundle.prefab}), arm_prefab(bundle, target.asset, arm_default_body_groups(s, source.path, source.reading.roots), hands_groups))
 		append(&out, bundle)
 	}
 	return out[:], ""
+}
+
+// The body groups a model's renderer shows by default (each group's first
+// choice), 0 for none: a prefab's renderer without its mask shows every
+// choice at once (the MP5's rail mount and both magazines, the arms' shadow
+// blocker and debug meshes).
+@(private)
+arm_default_body_groups :: proc(s: Services, path: string, roots: []string) -> u64 {
+	text, ok := s.files.read_file(path, context.temp_allocator)
+	if !ok {
+		return 0
+	}
+	content := Content{s, roots}
+	doc, error := vmdl.read(string(text), {load_prefab, &content}, context.temp_allocator)
+	return error == "" ? doc.body_groups : 0
 }
 
 // A take of a weapon's source file on the weapon's rig, in centimetres and
@@ -1891,7 +1912,7 @@ arm_generated_bundle :: proc(job: ^Weapon_Job, baked: []Arm_Baked, source_index:
 // renderer playing the graph at -view origin, and the hands bonemerged onto it,
 // casting no shadow. Parent it under the first-person camera.
 @(private)
-arm_prefab :: proc(b: Arm_Bundle, hands_model: string) -> string {
+arm_prefab :: proc(b: Arm_Bundle, hands_model: string, owner_groups, hands_groups: u64) -> string {
 	guid :: proc(b: Arm_Bundle, suffix: string) -> string {
 		return arm_guid(strings.concatenate({b.prefab, suffix}, context.temp_allocator), context.temp_allocator)
 	}
@@ -1918,12 +1939,15 @@ arm_prefab :: proc(b: Arm_Bundle, hands_model: string) -> string {
 		jsondoc.set(&o, "Children", children)
 		return o
 	}
-	renderer :: proc(id, model: string, graph: bool, merge: jsondoc.Value, graph2: string, bone_objects: bool) -> jsondoc.Object {
+	renderer :: proc(id, model: string, graph: bool, merge: jsondoc.Value, graph2: string, bone_objects: bool, groups: u64) -> jsondoc.Object {
 		c := make(jsondoc.Object)
 		jsondoc.set(&c, "__type", string("Sandbox.SkinnedModelRenderer"))
 		jsondoc.set(&c, "__guid", id)
 		jsondoc.set(&c, "__enabled", true)
 		jsondoc.set(&c, "Flags", jsondoc.Number("0"))
+		if groups != 0 {
+			jsondoc.set(&c, "BodyGroups", jsondoc.Number(fmt.tprintf("%d", groups)))
+		}
 		jsondoc.set(&c, "BoneMergeTarget", merge)
 		jsondoc.set(&c, "CreateAttachments", bone_objects)
 		jsondoc.set(&c, "CreateBoneObjects", bone_objects)
@@ -1962,10 +1986,10 @@ arm_prefab :: proc(b: Arm_Bundle, hands_model: string) -> string {
 	jsondoc.set(&merge, "go", owner_go)
 	jsondoc.set(&merge, "component_type", string("SkinnedModelRenderer"))
 	hands_components := make(jsondoc.Array)
-	append(&hands_components, renderer(guid(b, "hands component"), hands_model, false, merge, "", false))
+	append(&hands_components, renderer(guid(b, "hands component"), hands_model, false, merge, "", false, hands_groups))
 	hands := game_object(guid(b, "hands object"), "Hands", "0,0,0", hands_components, make(jsondoc.Array))
 	owner_components := make(jsondoc.Array)
-	append(&owner_components, renderer(owner_component, b.model, true, nil, b.graph2 ? b.graph : "", true))
+	append(&owner_components, renderer(owner_component, b.model, true, nil, b.graph2 ? b.graph : "", true, owner_groups))
 	owner_children := make(jsondoc.Array)
 	append(&owner_children, hands)
 	owner := game_object(owner_go, "Weapon", vec(-b.view_origin), owner_components, owner_children)
