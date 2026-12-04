@@ -399,6 +399,9 @@ arm_convert_command :: proc(s: usecases.Services, args: []string) -> int {
 	for b in result.bundles {
 		fmt.printfln("weapon: %s", b.prefab)
 		fmt.printfln("  owner %s, graph %s (%s), %d clips baked", b.model, b.graph, b.graph2 ? "AnimGraph2" : "AnimGraph1", b.sequences)
+		for w in b.warnings {
+			fmt.printfln("  warning: %s", w)
+		}
 		for n in b.notes {
 			fmt.printfln("  note: %s", n)
 		}

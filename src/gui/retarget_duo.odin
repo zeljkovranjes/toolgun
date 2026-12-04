@@ -294,15 +294,20 @@ duo_body :: proc() {
 		d.time += 1.0 / 60
 		windows[.Retarget].again = true
 	}
+	// In a narrow window the right column's settings stack under the left
+	// column's, which scrolls.
+	narrow := retarget_narrow()
 	if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
-		duo_left()
+		duo_left(narrow)
 		duo_center()
-		duo_right()
+		if !narrow {
+			duo_right()
+		}
 	}
 }
 
 @(private = "file")
-duo_left :: proc() {
+duo_left :: proc(narrow: bool) {
 	t := ui.theme
 	if clay.UI(clay.ID("duo-left"))({
 		layout = {sizing = {fixed(340), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_4), layoutDirection = .TopToBottom},
@@ -315,6 +320,12 @@ duo_left :: proc() {
 		duo_slot_panel(.B)
 		divider()
 		duo_output_panel()
+		if narrow {
+			divider()
+			if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_3), layoutDirection = .TopToBottom}}) {
+				duo_settings()
+			}
+		}
 	}
 }
 
@@ -415,7 +426,6 @@ duo_output_panel :: proc() {
 
 @(private = "file")
 duo_right :: proc() {
-	d := &app.retarget.duo
 	t := ui.theme
 	if clay.UI(clay.ID("duo-right"))({
 		layout = {sizing = {fixed(360), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_3), layoutDirection = .TopToBottom},
@@ -423,23 +433,31 @@ duo_right :: proc() {
 		border = {color = t.border, width = {left = 1}},
 		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 	}) {
-		label("Shared world", t.text, SIZE_BODY, .Semibold, .None)
-		if row() {
-			_ = checkbox("duo-own-offsets", &d.options.world.own_offsets)
-			label("Each character's offset by its own scale", t.text, SIZE_SMALL, wrap = .None)
-		}
-		duo_numbers({.World_Scale})
-		divider()
-		label("Contacts and mode", t.text, SIZE_BODY, .Semibold, .None)
-		mode := int(d.options.mode)
-		if segmented("duo-mode-choice", {"Auto", "Points", "Mesh"}, &mode) {
-			d.options.mode = domain.Duo_Mode(mode)
-		}
-		muted("Auto meets few short contacts at points (IK), many or long ones over the interaction mesh.", SIZE_SMALL)
-		duo_numbers({.Contact_Near, .Contact_Speed, .Point_Max_Seconds, .Point_Blend, .Max_Lean, .Max_Shift, .Mesh_Acceleration, .Mesh_Bones})
-		divider()
-		duo_report()
+		duo_settings()
 	}
+}
+
+// The shared world, the contacts and mode, and the report.
+@(private = "file")
+duo_settings :: proc() {
+	d := &app.retarget.duo
+	t := ui.theme
+	label("Shared world", t.text, SIZE_BODY, .Semibold, .None)
+	if row() {
+		_ = checkbox("duo-own-offsets", &d.options.world.own_offsets)
+		label("Each character's offset by its own scale", t.text, SIZE_SMALL, wrap = .None)
+	}
+	duo_numbers({.World_Scale})
+	divider()
+	label("Contacts and mode", t.text, SIZE_BODY, .Semibold, .None)
+	mode := int(d.options.mode)
+	if segmented("duo-mode-choice", {"Auto", "Points", "Mesh"}, &mode) {
+		d.options.mode = domain.Duo_Mode(mode)
+	}
+	muted("Auto meets few short contacts at points (IK), many or long ones over the interaction mesh.", SIZE_SMALL)
+	duo_numbers({.Contact_Near, .Contact_Speed, .Point_Max_Seconds, .Point_Blend, .Max_Lean, .Max_Shift, .Mesh_Acceleration, .Mesh_Bones})
+	divider()
+	duo_report()
 }
 
 // Number fields for some of the options.

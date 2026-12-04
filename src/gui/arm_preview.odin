@@ -17,8 +17,8 @@ import "raster"
 // The preview popup: one clip baked onto the target as Convert would bake it,
 // seen in first person (from the target's eye, with its field of view and the
 // source's authored camera) or in third person (orbiting the arms), with the
-// weapon model, a ghost of the source and the skeleton alone. "Looks good —
-// Convert" converts that clip.
+// weapon model, a ghost of the source and the skeleton alone. "Convert"
+// converts that clip.
 
 // A mesh posed by a rig's bones: its rest in the rig's space (centimetres)
 // and each vertex's bones in the rig (-1 for none).
@@ -492,7 +492,7 @@ arm_preview_popup :: proc(delta: f32) {
 			}
 			blocked := arm_blocked(preview.row)
 			if row() {
-				if button("arm-preview-convert", "Looks good — Convert", .Primary, enabled = blocked == "" && s.converting == nil) {
+				if button("arm-preview-convert", "Convert", .Primary, enabled = blocked == "" && s.converting == nil) {
 					preview.open, preview.playing = false, false
 					arm_convert_start(preview.row)
 				}

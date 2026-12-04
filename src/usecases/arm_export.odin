@@ -261,6 +261,9 @@ Arm_Bundle :: struct {
 	view_origin: [3]f32,
 	// What could not be baked exactly (blends of non-linear parts).
 	notes:      []string,
+	// What keeps the weapon from playing: each asset its copied graph names
+	// that neither the output, the project nor the install holds.
+	warnings:   []string,
 }
 
 Arm_Convert_Result :: struct {
@@ -1198,18 +1201,28 @@ arm_copied_graph_bundle :: proc(job: ^Weapon_Job, output_model: string) -> (bund
 	skeleton := owner_skeleton(job, space)
 	graph_path := strings.concatenate({job.folder, graph2 ? "/weapon.ag" : "/weapon.vanmgrph"})
 	vmdl.owner_setup(&doc, skeleton, graph_path, graph2)
+	references := make([dynamic]string, context.temp_allocator)
 	if graph2 {
 		// AnimGraph2 plays .anim clips, not the model's sequences.
 		drop_anim_files(&doc)
-		count, graph_error := copy_graph2(job, &space, owner_path, graph_path, skeleton)
+		count, graph_error := copy_graph2(job, &space, owner_path, graph_path, skeleton, &references)
 		if graph_error != "" {
 			return {}, graph_error
 		}
 		sequences = count
 	} else {
-		if e := copy_graph1(job, &doc, owner_path, graph_path, names); e != "" {
+		if e := copy_graph1(job, &doc, owner_path, graph_path, names, &references); e != "" {
 			return {}, e
 		}
+	}
+	warnings := make([dynamic]string)
+	written := make([dynamic]string, context.temp_allocator)
+	for o in job.files.outputs {
+		append(&written, o.path)
+	}
+	append(&written, join({job.assets, owner_path}, context.temp_allocator))
+	for m in arm_missing_assets(s, job.assets, job.request.engine_path, references[:], written[:], context.temp_allocator) {
+		append(&warnings, fmt.aprintf("The copied graph names %s, which is in neither the project nor the install's content: the editor compiles the graph to a stub without an error, and the weapon stays in bind pose until that file exists", m))
 	}
 	arm_put_text(job.files, join({job.assets, owner_path}), kv3.write_document(doc))
 	append(&notes, "Finger curl redistribution, shoulder relocation and forearm pronation are baked per clip; under graph blends they are interpolated, not solved again.")
@@ -1223,6 +1236,7 @@ arm_copied_graph_bundle :: proc(job: ^Weapon_Job, output_model: string) -> (bund
 			prefab = strings.concatenate({job.folder, "/weapon.prefab"}),
 			sequences = sequences,
 			notes = notes[:],
+			warnings = warnings[:],
 		},
 		""
 }
@@ -1252,7 +1266,7 @@ drop_anim_files :: proc(doc: ^kv3.Document) {
 // An AnimGraph1 graph copied with the arms' bone names, its subgraphs copied
 // where they change, its IK aimed at the grip bones (added where it has none).
 @(private)
-copy_graph1 :: proc(job: ^Weapon_Job, owner: ^kv3.Document, owner_path, graph_path: string, names: map[string]string) -> (error: string) {
+copy_graph1 :: proc(job: ^Weapon_Job, owner: ^kv3.Document, owner_path, graph_path: string, names: map[string]string, references: ^[dynamic]string) -> (error: string) {
 	s := job.s
 	text, ok := s.files.read_file(job.source.graph_file, context.temp_allocator)
 	if !ok {
@@ -1314,8 +1328,10 @@ copy_graph1 :: proc(job: ^Weapon_Job, owner: ^kv3.Document, owner_path, graph_pa
 		}
 	}
 	vmdl.graph1_preview(&copy.graph, owner_path)
+	graph1_asset_paths(&copy.graph.root, references)
 	arm_put_text(job.files, join({job.assets, graph_path}), kv3.write_document(copy.graph))
-	for path, sub in copy.subgraphs {
+	for path, &sub in copy.subgraphs {
+		graph1_asset_paths(&sub.root, references)
 		arm_put_text(job.files, join({job.assets, path}), kv3.write_document(sub))
 	}
 	return ""
@@ -1326,7 +1342,7 @@ copy_graph1 :: proc(job: ^Weapon_Job, owner: ^kv3.Document, owner_path, graph_pa
 // carried, its IK aimed at the grip bones (added where it has none), and its
 // referenced graphs copied the same way.
 @(private)
-copy_graph2 :: proc(job: ^Weapon_Job, space: ^Export_Space, owner_path, graph_path, skeleton_dmx: string) -> (clips: int, error: string) {
+copy_graph2 :: proc(job: ^Weapon_Job, space: ^Export_Space, owner_path, graph_path, skeleton_dmx: string, references: ^[dynamic]string) -> (clips: int, error: string) {
 	s := job.s
 	skel := strings.concatenate({skeleton_dmx[:len(skeleton_dmx) - 4], ".skel"})
 	skel_id := arm_meta(job.files, job.assets, skel)
@@ -1408,9 +1424,80 @@ copy_graph2 :: proc(job: ^Weapon_Job, space: ^Export_Space, owner_path, graph_pa
 				}
 			}
 		}
+		collect_paths(value, references)
 		arm_put_text(job.files, join({job.assets, out_path}), jsondoc.to_string(value))
 	}
 	return
+}
+
+// The asset paths an AnimGraph1 graph names (subgraphs, models, masks): its
+// strings with a folder and an extension.
+graph1_asset_paths :: proc(n: ^kv3.Node, out: ^[dynamic]string) {
+	#partial switch n.kind {
+	case .Object:
+		for &f in n.members {
+			graph1_asset_paths(&f.value, out)
+		}
+	case .Array:
+		for &item in n.items {
+			graph1_asset_paths(&item, out)
+		}
+	case .String:
+		if looks_like_asset(n.text) {
+			append(out, n.text)
+		}
+	}
+}
+
+@(private = "file")
+looks_like_asset :: proc(text: string) -> bool {
+	slash := max(strings.last_index_byte(text, '/'), strings.last_index_byte(text, '\\'))
+	dot := strings.last_index_byte(text, '.')
+	if slash <= 0 || dot < slash + 2 || len(text) - dot < 2 || len(text) - dot > 12 {
+		return false
+	}
+	for c in text {
+		if c == ' ' || c == '\t' || c == ':' {
+			return false
+		}
+	}
+	for c in text[dot + 1:] {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+// The references (s&box asset paths) that resolve in neither written (the
+// files the conversion writes), the project's Assets nor the install's
+// content, each once, in order.
+arm_missing_assets :: proc(s: Services, assets, engine_path: string, references, written: []string, allocator := context.allocator) -> []string {
+	roots := make([dynamic]string, context.temp_allocator)
+	append(&roots, assets)
+	if engine_path != "" {
+		addon_roots(s, engine_path, &roots)
+	}
+	missing := make([dynamic]string, allocator)
+	seen := make(map[string]bool, 16, context.temp_allocator)
+	outer: for ref in references {
+		path, _ := strings.replace_all(ref, `\`, "/", context.temp_allocator)
+		key := strings.to_lower(path, context.temp_allocator)
+		if key in seen {
+			continue
+		}
+		seen[key] = true
+		at := join({assets, path}, context.temp_allocator)
+		for w in written {
+			if strings.equal_fold(w, at) {
+				continue outer
+			}
+		}
+		if resolve(s, roots[:], path) == "" {
+			append(&missing, strings.clone(path, allocator))
+		}
+	}
+	return missing[:]
 }
 
 @(private)

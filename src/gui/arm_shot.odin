@@ -25,7 +25,7 @@ import "../presenters"
 //   --arm-preview N          the preview on row N; with --arm-view first|third,
 //                            --arm-time S, --arm-ghost on, --arm-skeleton on,
 //                            --arm-weapon off
-//   --arm-convert all|N      Convert all, or row N's Looks good — Convert
+//   --arm-convert all|N      Convert all, or row N's Convert
 //   --arm-snap-after MS      shoot MS after the conversion starts, while it runs
 @(private = "file")
 arm_shot: struct {

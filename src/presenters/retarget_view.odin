@@ -176,7 +176,7 @@ role_label :: proc(role: domain.Role) -> string {
 confidence_text :: proc(mapping: domain.Bone_Mapping, role: domain.Role) -> string {
 	if mapping.bones[role] < 0 {
 		// Surely absent: the rig has no such bone.
-		return mapping.confidence[role] >= 1 ? "none" : "—"
+		return mapping.confidence[role] >= 1 ? "none" : ""
 	}
 	return fmt.tprintf("%d%%", int(mapping.confidence[role] * 100 + 0.5))
 }
@@ -230,7 +230,7 @@ clip_text :: proc(clip: usecases.Clip_Info) -> string {
 // Chain bones as "first … last (n)", short enough for a table cell.
 chain_span :: proc(skeleton: domain.Skeleton, chain: domain.Chain) -> string {
 	if len(chain.bones) == 0 {
-		return "—"
+		return "none"
 	}
 	first := skeleton.bones[chain.bones[0]].name
 	if len(chain.bones) == 1 {

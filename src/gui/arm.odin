@@ -1238,8 +1238,12 @@ arm_conversion :: proc() {
 	}
 	report := presenters.arm_report(a.result, context.temp_allocator)
 	if column(SPACE_3) {
-		if banner(.Success) {
-			glyph(.Success)
+		warned := false
+		for w in report.weapons {
+			warned ||= len(w.warnings) > 0
+		}
+		if banner(warned ? .Warning : .Success) {
+			glyph(warned ? .Warning : .Success)
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
 				body(report.summary)
 			}
@@ -1269,6 +1273,14 @@ arm_conversion :: proc() {
 				for w in report.weapons {
 					label(w.prefab, t.text, SIZE_SMALL, .Mono)
 					label(w.detail, t.text_muted, SIZE_SMALL)
+					for warning in w.warnings {
+						if row(SPACE_2) {
+							severity(.Warning, "warning", SIZE_SMALL)
+							if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+								label(warning, t.text, SIZE_SMALL)
+							}
+						}
+					}
 					for n in w.notes {
 						if row(SPACE_2) {
 							glyph(.Info, SIZE_SMALL)
@@ -1321,6 +1333,9 @@ arm_report_text :: proc(r: presenters.Arm_Report) -> string {
 	for w in r.weapons {
 		fmt.sbprintfln(&b, "weapon: %s", w.prefab)
 		fmt.sbprintfln(&b, "  %s", w.detail)
+		for warning in w.warnings {
+			fmt.sbprintfln(&b, "  warning: %s", warning)
+		}
 		for n in w.notes {
 			fmt.sbprintfln(&b, "  note: %s", n)
 		}

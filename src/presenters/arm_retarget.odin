@@ -208,6 +208,7 @@ arm_convert_json :: proc(r: usecases.Arm_Convert_Result) -> jsondoc.Object {
 		jsondoc.set(&bo, "bakedClips", int_value(b.sequences))
 		jsondoc.set(&bo, "viewOrigin", vector(b.view_origin))
 		jsondoc.set(&bo, "notes", names(b.notes))
+		jsondoc.set(&bo, "warnings", names(b.warnings))
 		append(&bundles, bo)
 	}
 	jsondoc.set(&output, "weaponPrefabs", prefabs)
