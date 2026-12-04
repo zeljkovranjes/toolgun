@@ -105,6 +105,9 @@ Usage:
                           [--dry-run] [--json] [--engine DIR]
   toolgun arm api describe | submit REQUEST.json [--project DIR] [--engine DIR]
   toolgun arm mano REQUEST.json [--engine DIR]
+  toolgun weapon FILE [--project DIR] [--character citizen|human] [--type TYPE] [--hold N]
+                          [--name NAME] [--setup FILE.weapon.json] [--folder DIR] [--dry-run]
+                          [--json] [--timing]
   toolgun hook [on|off] [--restart-steam]
   toolgun run -- COMMAND...
 
@@ -341,6 +344,8 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return rig_command(s, args[1:])
 	case "arm":
 		return arm_command(s, args[1:])
+	case "weapon":
+		return weapon_command(s, args[1:])
 	case "hook":
 		return hook_command(s, args[1:])
 	case "run":

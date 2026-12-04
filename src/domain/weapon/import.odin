@@ -32,9 +32,10 @@ space_of :: proc(up, up_sign, front, front_sign, coord, coord_sign: int, scale: 
 	return s
 }
 
-// glTF: metres, Y up, facing +Z.
+// glTF: Y up, facing +Z; its metres reach centimetres through the
+// skeleton's unit, as every reader's scene states it.
 space_gltf :: proc() -> Space {
-	return space_of(1, 1, 2, 1, 0, 1, 100 * CM_TO_INCH)
+	return space_of(1, 1, 2, 1, 0, 1, CM_TO_INCH)
 }
 
 space_point :: proc "contextless" (s: Space, v: Vec3) -> Vec3 {
@@ -136,8 +137,15 @@ asset_from_scene :: proc(input: Scene_Input, allocator := context.allocator) -> 
 	file := input.scene.skeleton
 	unit := file.unit_meters > 0 ? file.unit_meters * 100 : 1
 	defs := make([dynamic]Bone_Def, 0, max(1, len(file.bones)), context.temp_allocator)
-	for b in file.bones {
-		rest := XForm{b.rest.translation * unit, quat(imag(b.rest.rotation), jmag(b.rest.rotation), kmag(b.rest.rotation), real(b.rest.rotation))}
+	// Scale-free bones: each ancestor's scale baked into the translations.
+	acc := make([]Vec3, len(file.bones), context.temp_allocator)
+	parents := make([]int, len(file.bones), context.temp_allocator)
+	for b, i in file.bones {
+		parents[i] = b.parent
+		parent_scale := b.parent >= 0 ? acc[b.parent] : Vec3{1, 1, 1}
+		own := b.rest.scale == {} ? Vec3{1, 1, 1} : b.rest.scale
+		acc[i] = parent_scale * own
+		rest := XForm{b.rest.translation * parent_scale * unit, quat(imag(b.rest.rotation), jmag(b.rest.rotation), kmag(b.rest.rotation), real(b.rest.rotation))}
 		rest.rot = q_normalize(rest.rot)
 		append(&defs, Bone_Def{b.name, b.parent >= 0 ? file.bones[b.parent].name : "", space_xform(sp, rest)})
 	}
@@ -169,7 +177,7 @@ asset_from_scene :: proc(input: Scene_Input, allocator := context.allocator) -> 
 	}
 	asset.clips = make([]Clip, len(input.clips))
 	for c, k in input.clips {
-		asset.clips[k] = clip_resampled(c, map_bone, len(asset.skeleton.bones), unit, sp)
+		asset.clips[k] = clip_resampled(c, map_bone, len(asset.skeleton.bones), unit, sp, parents)
 	}
 	// Geometry.
 	positions := make([dynamic]Vec3)
@@ -295,17 +303,42 @@ has_nan :: proc "contextless" (list: []Vec3) -> bool {
 }
 
 // A reader's clip on the converted skeleton, resampled at 30 fps as the
-// library's importers sample (bones the clip lacks hold their rest).
-clip_resampled :: proc(c: model.Clip, map_bone: []int, bones: int, unit: f32, sp: Space, allocator := context.allocator) -> Clip {
+// library's importers sample (bones the clip lacks hold their rest). Bones
+// carry no scale: an ancestor's scale (an armature exported at 100) is
+// baked into its children's translations. parents are the file's bones'.
+clip_resampled :: proc(c: model.Clip, map_bone: []int, bones: int, unit: f32, sp: Space, parents: []int = nil, allocator := context.allocator) -> Clip {
 	context.allocator = allocator
 	src_frames := max(c.frames, 1)
 	fps := c.fps > 0 ? c.fps : SAMPLE_FPS
 	seconds := f32(src_frames - 1) / fps
 	n := max(1, int(math.round(seconds * SAMPLE_FPS)) + 1)
 	out := Clip{name = strings.clone(c.name == "" ? "clip" : c.name), fps = SAMPLE_FPS, native_fps = fps, bones = bones, frames = make([]XForm, n * bones)}
-	local :: proc(c: model.Clip, f, b: int, unit: f32) -> XForm {
+	// Each source frame's accumulated scale per bone.
+	scaled := len(c.scales) == len(c.translations) && len(parents) >= c.bone_count
+	acc: []Vec3
+	if scaled {
+		acc = make([]Vec3, src_frames * c.bone_count, context.temp_allocator)
+		any := false
+		for f in 0 ..< c.frames {
+			for b in 0 ..< c.bone_count {
+				s := c.scales[f * c.bone_count + b]
+				if s == {} {
+					s = {1, 1, 1}
+				}
+				p := parents[b]
+				acc[f * c.bone_count + b] = (p >= 0 && p < c.bone_count ? acc[f * c.bone_count + p] : Vec3{1, 1, 1}) * s
+				any ||= abs(s.x - 1) > 1e-4 || abs(s.y - 1) > 1e-4 || abs(s.z - 1) > 1e-4
+			}
+		}
+		scaled = any
+	}
+	local :: proc(c: model.Clip, f, b: int, unit: f32, acc: []Vec3, parents: []int) -> XForm {
 		r := c.rotations[f * c.bone_count + b]
-		return {c.translations[f * c.bone_count + b] * unit, q_normalize(quat(imag(r), jmag(r), kmag(r), real(r)))}
+		t := c.translations[f * c.bone_count + b]
+		if acc != nil && parents[b] >= 0 && parents[b] < c.bone_count {
+			t *= acc[f * c.bone_count + parents[b]]
+		}
+		return {t * unit, q_normalize(quat(imag(r), jmag(r), kmag(r), real(r)))}
 	}
 	for f in 0 ..< n {
 		t := n > 1 ? f32(f) / SAMPLE_FPS * fps : 0
@@ -317,10 +350,10 @@ clip_resampled :: proc(c: model.Clip, map_bone: []int, bones: int, unit: f32, sp
 			if target < 0 {
 				continue
 			}
-			a := local(c, f0, b, unit)
+			a := local(c, f0, b, unit, scaled ? acc : nil, parents)
 			x := a
 			if f1 != f0 && u > 1e-5 {
-				z := local(c, f1, b, unit)
+				z := local(c, f1, b, unit, scaled ? acc : nil, parents)
 				x = {lerp3(a.pos, z.pos, u), slerp(a.rot, z.rot, u)}
 			}
 			out.frames[f * bones + target] = space_xform(sp, x)

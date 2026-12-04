@@ -275,7 +275,7 @@ Group_Key :: struct {
 }
 
 // The weapon's triangles: arms, scenery and parts far from the weapon left out.
-@(private = "file")
+@(private)
 weapon_triangles :: proc(asset: ^Weapon_Asset, arms: []bool, dropped: ^[dynamic]string, allocator := context.allocator) -> []int {
 	mesh := asset.mesh
 	excluded := make([]bool, len(mesh.part_names), context.temp_allocator)
@@ -373,7 +373,7 @@ weapon_triangles :: proc(asset: ^Weapon_Asset, arms: []bool, dropped: ^[dynamic]
 	return out[:]
 }
 
-@(private = "file")
+@(private)
 weapon_root :: proc(asset: ^Weapon_Asset, arms: []bool, tris: []int) -> int {
 	s := asset.skeleton
 	counts := make(map[int]int, 32, context.temp_allocator)

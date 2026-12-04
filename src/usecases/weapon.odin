@@ -1,0 +1,1068 @@
+// The Weapon Importer (the weapon-importer library's ImportSession and
+// WeaponBaker): a weapon file read, analysed, set up and fitted to a
+// character's hands, then baked into stock s&box assets. What the library's
+// WeaponHold and WeaponViewmodel did at game time is baked where stock
+// components can carry it: the weapon follows the character's hold bone as a
+// child of its bone object at the solved offset, the support hand reaches
+// the weapon through CitizenAnimationHelper's hand IK, and the weapon's own
+// arms play an action graph at the camera.
+package usecases
+
+import "core:fmt"
+import "core:math"
+import "core:path/filepath"
+import "core:slice"
+import "core:strings"
+import "core:time"
+
+import weapon "../domain/weapon"
+import "../formats/dmx"
+import "../formats/fbx"
+import "../formats/gltf"
+import "../formats/model"
+import "../formats/vmdl"
+import "../jsondoc"
+
+Weapon_Timing :: struct {
+	stage: string,
+	ms:    f64,
+}
+
+// One weapon file, read and analysed, with its setup and grip.
+Weapon_Session :: struct {
+	path:       string,
+	asset:      weapon.Weapon_Asset,
+	// The file's own materials, as the Rigger exports them.
+	materials:  model.Imported_Character,
+	// Scene material index (as the mesh's triangles name it) to its entry in
+	// materials.materials, -1 for none.
+	source_of:  []int,
+	analysis:   ^weapon.Weapon_Analysis,
+	setup:      weapon.Weapon_Setup,
+	// On the heap: the rig and poses point at its skeleton.
+	character:  ^weapon.Character_Data,
+	rig:        weapon.Character_Rig,
+	has_rig:    bool,
+	reference:  weapon.Character_Pose,
+	grip:       weapon.Grip_Solution,
+	has_grip:   bool,
+	holds:      [dynamic]Weapon_Hold_Score,
+	checks:     []weapon.Check_Result,
+	timings:    [dynamic]Weapon_Timing,
+}
+
+Weapon_Hold_Score :: struct {
+	hold:  int,
+	score: f32,
+}
+
+Weapon_Open_Request :: struct {
+	path:      string,
+	character: weapon.Character_Kind,
+	// A setup to start from (<name>.weapon.json); "" for none.
+	setup:     string,
+	// Overrides; nil keeps what the analysis finds.
+	type:      Maybe(weapon.Weapon_Type),
+	hold_type: Maybe(int),
+	name:      string,
+	// The quick grip only (the window's first preview).
+	fast:      bool,
+}
+
+@(private = "file")
+lap :: proc(session: ^Weapon_Session, stage: string, start: ^time.Tick) {
+	now := time.tick_now()
+	append(&session.timings, Weapon_Timing{stage, time.duration_milliseconds(time.tick_diff(start^, now))})
+	start^ = now
+}
+
+// Reads a weapon file (FBX, GLB or glTF) into s&box model space.
+weapon_read :: proc(s: Services, path: string, allocator := context.allocator) -> (session: Weapon_Session, error: string) {
+	context.allocator = allocator
+	session.path = strings.clone(path)
+	session.timings = make([dynamic]Weapon_Timing)
+	data, ok := s.files.read_file(path, context.allocator)
+	if !ok {
+		return session, fmt.aprintf("Cannot read %s.", path)
+	}
+	input := weapon.Scene_Input {
+		name = weapon.safe_name(path),
+		path = path,
+	}
+	source: []model.Source_Material
+	embedded: []model.Embedded_Texture
+	switch strings.to_lower(filepath.ext(path), context.temp_allocator) {
+	case ".fbx":
+		r, e := fbx.read_weapon(data)
+		if e != "" {
+			return session, e
+		}
+		input.kind = .Fbx
+		input.scene, input.clips = r.scene, r.clips
+		a := r.axes
+		input.space = weapon.space_of(a.up, a.up_sign, a.front, a.front_sign, a.coord, a.coord_sign, weapon.CM_TO_INCH)
+		cameras := make([]weapon.Scene_Camera, len(r.cameras))
+		for c, i in r.cameras {
+			cameras[i] = {c.name, c.look, c.up, c.fov}
+		}
+		input.cameras = cameras
+		source, embedded = r.materials, r.embedded
+		session.source_of = r.material_source
+	case ".glb", ".gltf":
+		folder := Folder_Loader{s, filepath.dir(path)}
+		r, e := gltf.read_weapon(data, path, {load_relative, &folder})
+		if e != "" {
+			return session, e
+		}
+		input.kind = .Gltf
+		input.scene, input.clips = r.scene, r.clips
+		input.space = weapon.space_gltf()
+		source, embedded = r.materials, r.embedded
+		session.source_of = make([]int, len(r.scene.materials))
+		for &m, i in session.source_of {
+			m = i < len(source) ? i : -1
+		}
+	case:
+		return session, fmt.aprintf("%s is not a weapon file toolgun reads (FBX, GLB or glTF).", filepath.base(path))
+	}
+	infos := make([]weapon.Material_Info, len(input.scene.materials))
+	for m, k in input.scene.materials {
+		info := weapon.MATERIAL_DEFAULT
+		info.name = m.name
+		info.base_color = m.base_color
+		if k < len(session.source_of) && session.source_of[k] >= 0 {
+			sm := source[session.source_of[k]]
+			info.name = sm.name != "" ? sm.name : m.name
+			info.roughness = sm.roughness_factor
+			info.metalness = sm.metallic_factor
+			info.translucent = sm.translucent
+			info.double_sided = sm.double_sided
+			if sm.color_texture != "" {
+				info.base_color_texture = weapon.texture_from_file(sm.color_texture)
+			}
+			if sm.normal_texture != "" {
+				info.normal_texture = weapon.texture_from_file(sm.normal_texture)
+			}
+		}
+		infos[k] = info
+	}
+	input.materials = infos
+	asset, asset_error := weapon.asset_from_scene(input)
+	if asset_error != "" {
+		return session, asset_error
+	}
+	session.asset = asset
+	session.materials = {
+		name              = input.name,
+		source_path       = strings.clone(path),
+		materials         = source,
+		embedded_textures = embedded,
+	}
+	return session, ""
+}
+
+// Reads, analyses, sets up and fits a weapon to the character's hands
+// (ImportSession.Load, PrepareCharacter and ResolveGrip). The session is on
+// the heap: its analysis and rig point into it.
+weapon_open :: proc(s: Services, request: Weapon_Open_Request, allocator := context.allocator) -> (session: ^Weapon_Session, error: string) {
+	context.allocator = allocator
+	start := time.tick_now()
+	session = new(Weapon_Session)
+	session^, error = weapon_read(s, request.path)
+	if error != "" {
+		return
+	}
+	lap(session, "read", &start)
+	previous: Maybe(weapon.Weapon_Setup)
+	options: weapon.Analyze_Options
+	if request.setup != "" {
+		text, ok := s.files.read_file(request.setup, context.temp_allocator)
+		if !ok {
+			return session, fmt.aprintf("Cannot read %s.", request.setup)
+		}
+		p, e, parsed := weapon.setup_from_json(string(text))
+		if !parsed {
+			return session, fmt.aprintf("%s: %s", request.setup, e)
+		}
+		if p.orientation_manual {
+			options.rotation = p.model_rotation
+			options.scale = p.scale
+		}
+		options.reference_clip = p.reference_clip
+		previous = p
+	}
+	session.analysis = weapon.analyze(&session.asset, options)
+	lap(session, "analyse", &start)
+	if t, ok := request.type.?; ok {
+		p := previous.? or_else weapon.setup_default()
+		p.type, p.type_manual = t, true
+		previous = p
+	}
+	if h, ok := request.hold_type.?; ok {
+		p := previous.? or_else weapon.setup_default()
+		p.hold_type, p.hold_type_manual = h, true
+		previous = p
+	}
+	if request.name != "" {
+		p := previous.? or_else weapon.setup_default()
+		p.name = request.name
+		previous = p
+	}
+	session.setup = weapon.auto_setup(session.analysis, previous)
+	session.setup.character = weapon.CHARACTER_NAMES[request.character]
+	lap(session, "set up", &start)
+	session.character = new(weapon.Character_Data)
+	session.character^, error = weapon.character_load(request.character)
+	if error != "" {
+		return
+	}
+	session.rig, session.has_rig = weapon.character_rig_from(&session.character.skeleton, request.character == .Citizen)
+	if session.has_rig {
+		weapon_choose_hold(session)
+		session.reference = weapon.character_hold_pose(session.character, weapon.effective_hold_type(&session.setup))
+		weapon_solve(session, request.fast)
+	}
+	lap(session, "grip", &start)
+	session.checks = weapon.validate({setup = &session.setup, analysis = session.analysis, grip = session.has_grip ? &session.grip : nil})
+	return session, ""
+}
+
+@(private = "file")
+grip_options :: proc(session: ^Weapon_Session, fast: bool) -> weapon.Grip_Options {
+	o := weapon.GRIP_OPTIONS_DEFAULT
+	o.use_support_hand = session.setup.use_support_hand
+	o.index_on_trigger = session.setup.index_on_trigger
+	o.wrist_preference = session.setup.ik.wrist_preference
+	o.weapon_offset = session.setup.ik.weapon_offset
+	o.fast = fast
+	if p, ok := session.setup.primary.pose.?; ok && session.setup.primary.manual {
+		o.right_override = weapon.hand_pose_setup_to_pose(p)
+	}
+	if sup, has := session.setup.support.?; has && sup.manual {
+		if p, ok := sup.pose.?; ok {
+			o.left_override = weapon.hand_pose_setup_to_pose(p)
+		}
+	}
+	return o
+}
+
+@(private = "file")
+grip_inputs :: proc(session: ^Weapon_Session) -> (primary: weapon.Grip_Candidate, support: Maybe(weapon.Grip_Candidate), ok: bool) {
+	a := session.analysis
+	primary, ok = weapon.grip_candidate_of(a, session.setup.primary)
+	if !ok {
+		primary, ok = a.primary.?
+	}
+	if !ok {
+		return
+	}
+	if sup, has := session.setup.support.?; has && session.setup.use_support_hand {
+		if c, found := weapon.grip_candidate_of(a, sup); found {
+			support = c
+		}
+	}
+	return primary, support, true
+}
+
+// The hold animations that suit the weapon tried with a quick grip each,
+// judged by how well the hands fit; the best wins unless the user chose
+// (ImportSession.ChooseHoldAsync).
+weapon_choose_hold :: proc(session: ^Weapon_Session) {
+	clear(&session.holds)
+	candidates := weapon.candidate_holds(session.setup.type)
+	if session.setup.hold_type_manual || len(candidates) < 2 {
+		return
+	}
+	primary, support, ok := grip_inputs(session)
+	if !ok {
+		return
+	}
+	options := grip_options(session, true)
+	for hold in candidates {
+		pose := weapon.character_hold_pose(session.character, hold, context.temp_allocator)
+		solution := weapon.grip_solve(session.analysis, primary, support, &session.rig, &pose, options, context.temp_allocator)
+		score := weapon.grip_fit_score(&solution) + (hold == candidates[0] ? 0.5 : 0)
+		append(&session.holds, Weapon_Hold_Score{hold, score})
+	}
+	slice.sort_by(session.holds[:], proc(a, b: Weapon_Hold_Score) -> bool {return a.score > b.score})
+	best := session.holds[0].hold
+	session.setup.hold_type = best == weapon.type_hold_type(session.setup.type) ? -1 : best
+}
+
+// Fits the hands to the weapon on the reference pose and plans the support
+// hand over the reloads (ImportSession.ResolveGripAsync).
+weapon_solve :: proc(session: ^Weapon_Session, fast := false) {
+	session.has_grip = false
+	primary, support, ok := grip_inputs(session)
+	if !ok || !session.has_rig {
+		return
+	}
+	options := grip_options(session, fast)
+	session.grip = weapon.grip_solve(session.analysis, primary, support, &session.rig, &session.reference, options)
+	session.has_grip = true
+	plan := weapon.plan_action_contacts(session.analysis, &session.setup, &session.rig, &session.grip, nil, options)
+	weapon.apply_action_contacts(&session.setup, &plan)
+	session.setup.baked = weapon_baked_grip(session)
+}
+
+// The solved grip as the bake consumes it (ImportSession.Bake).
+weapon_baked_grip :: proc(session: ^Weapon_Session) -> weapon.Baked_Grip {
+	g := &session.grip
+	c := &session.rig
+	s := c.right.skeleton
+	baked := weapon.Baked_Grip {
+		character      = strings.clone(session.character.model),
+		hold_bone      = strings.clone(s.bones[c.hold_bone].name),
+		weapon_in_hold = g.weapon_in_hold,
+		right_hand     = g.right.wrist,
+		quality        = fmt.aprintf("%v", weapon.quality_score(g.right_quality)),
+		right_fingers  = make([dynamic]weapon.Finger_Rotation),
+		left_fingers   = make([dynamic]weapon.Finger_Rotation),
+	}
+	world := weapon.pose_world_of(&g.posed)
+	weapon_world := weapon.compose(world[c.hold_bone], g.weapon_in_hold)
+	baked.right_elbow = weapon.to_local(weapon_world, world[c.right.lower_arm]).pos
+	if l, ok := g.left.?; ok {
+		baked.left_hand = l.wrist
+		if c.has_left {
+			baked.left_elbow = weapon.to_local(weapon_world, world[c.left.lower_arm]).pos
+		}
+	}
+	fingers :: proc(rig: ^weapon.Hand_Rig, pose: ^weapon.Hand_Pose, into: ^[dynamic]weapon.Finger_Rotation) {
+		for &f in rig.fingers {
+			for j in 0 ..< len(f.joints) {
+				append(into, weapon.Finger_Rotation{strings.clone(rig.skeleton.bones[f.joints[j]].name), weapon.pose_local_rotation(pose, rig, &f, j)})
+			}
+		}
+	}
+	fingers(&c.right, &g.right, &baked.right_fingers)
+	if l, ok := &g.left.?; ok && c.has_left {
+		fingers(&c.left, l, &baked.left_fingers)
+	}
+	weapon.baked_settled_on(&baked, session.setup.baked)
+	return baked
+}
+
+// ---- the bake ----------------------------------------------------------------------------------
+
+Weapon_Bake_Request :: struct {
+	// The project folder (holding Assets) or its .sbproj.
+	project: string,
+	// Under Assets; "" for weapons/<name>.
+	folder:  string,
+	dry_run: bool,
+}
+
+Weapon_Bake_Result :: struct {
+	folder:         string,
+	model:          string,
+	graph:          string,
+	prefab:         string,
+	character_prefab: string,
+	fp_model:       string,
+	fp_graph:       string,
+	fp_prefab:      string,
+	setup:          string,
+	sequences:      []string,
+	fp_sequences:   []string,
+	files:          []string,
+	notes:          [dynamic]string,
+	timings:        [dynamic]Weapon_Timing,
+}
+
+// The roles the action graph plays, as its slots.
+weapon_role_slot :: proc(role: weapon.Animation_Role) -> (slot: vmdl.Weapon_Slot, ok: bool) {
+	#partial switch role {
+	case .Idle: return .Idle, true
+	case .Fire: return .Fire, true
+	case .Fire_Empty: return .Fire_Last, true
+	case .Reload, .Tactical_Reload: return .Reload, true
+	case .Empty_Reload: return .Reload_Empty, true
+	case .Draw: return .Deploy, true
+	case .Holster: return .Holster, true
+	case .Inspect: return .Inspect, true
+	case .Sprint: return .Sprint, true
+	case .Walk: return .Walk, true
+	case .Ads: return .Ads_In, true
+	case .Ads_Out: return .Ads_Out, true
+	case .Ads_Idle: return .Ads_Idle, true
+	case .Reload_Start: return .Reload_Start, true
+	case .Reload_Insert: return .Reload_Insert, true
+	case .Reload_End: return .Reload_End, true
+	case .Ads_Fire: return .Fire_Ads, true
+	case .Melee: return .Melee, true
+	case .Bolt: return .Bolt, true
+	case .Attack2: return .Attack2, true
+	case .Block_Start: return .Block_Start, true
+	case .Block: return .Block, true
+	case .Block_End: return .Block_End, true
+	case .Use: return .Use, true
+	case .Use_Start: return .Use_Start, true
+	case .Use_Loop: return .Use_Loop, true
+	case .Use_End: return .Use_End, true
+	case .Throw: return .Throw, true
+	}
+	return .Idle, false
+}
+
+@(private = "file")
+Bake :: struct {
+	s:        Services,
+	session:  ^Weapon_Session,
+	assets:   string,
+	folder:   string,
+	name:     string,
+	files:    Arm_Files,
+	result:   ^Weapon_Bake_Result,
+	vmats:    map[int]string,
+}
+
+@(private = "file")
+put_text :: proc(b: ^Bake, relative, text: string) {
+	arm_put_text(&b.files, join({b.assets, relative}), text)
+}
+
+@(private = "file")
+put_bytes :: proc(b: ^Bake, relative: string, data: []byte) {
+	arm_put(&b.files, join({b.assets, relative}), data)
+}
+
+@(private = "file")
+to_model_xform :: proc(x: weapon.XForm) -> model.Transform {
+	return {x.pos, quaternion(w = x.rot.w, x = x.rot.x, y = x.rot.y, z = x.rot.z), {1, 1, 1}}
+}
+
+@(private = "file")
+export_skeleton_of :: proc(s: ^weapon.Skeleton) -> model.Skeleton {
+	bones := make([]model.Bone, len(s.bones), context.temp_allocator)
+	for b, i in s.bones {
+		bones[i] = {weapon.engine_bone(b.name, context.temp_allocator), b.parent, to_model_xform(b.rest)}
+	}
+	return {bones = bones, up_axis = .Z, unit_meters = 0.0254, unit_stated = true}
+}
+
+@(private = "file")
+export_clip_of :: proc(c: weapon.Clip, name: string) -> model.Clip {
+	frames := weapon.frame_count(c)
+	n := c.bones
+	out := model.Clip {
+		name         = name,
+		fps          = c.fps > 0 ? c.fps : 30,
+		frames       = frames,
+		bone_count   = n,
+		translations = make([][3]f32, frames * n, context.temp_allocator),
+		rotations    = make([]quaternion128, frames * n, context.temp_allocator),
+		scales       = make([][3]f32, frames * n, context.temp_allocator),
+	}
+	for x, i in c.frames {
+		out.translations[i] = x.pos
+		out.rotations[i] = quaternion(w = x.rot.w, x = x.rot.x, y = x.rot.y, z = x.rot.z)
+		out.scales[i] = {1, 1, 1}
+	}
+	return out
+}
+
+// The asset's triangles as one DMX mesh: a vertex per distinct corner
+// (position, normal, UV), one face set per material, faces named by .vmat.
+@(private = "file")
+mesh_dmx :: proc(b: ^Bake, asset: ^weapon.Weapon_Asset, triangles: []int, name: string) -> []byte {
+	m := asset.mesh
+	Key :: struct {
+		vertex: i32,
+		normal: [3]f32,
+		uv:     [2]f32,
+	}
+	index := make(map[Key]u32, len(triangles) * 2, context.temp_allocator)
+	positions := make([dynamic][3]f32, context.temp_allocator)
+	normals := make([dynamic][3]f32, context.temp_allocator)
+	uvs := make([dynamic][2]f32, context.temp_allocator)
+	joints := make([dynamic][4]u16, context.temp_allocator)
+	weights := make([dynamic][4]f32, context.temp_allocator)
+	// Triangles by material, in first-use order.
+	order := make([dynamic]int, context.temp_allocator)
+	by_material := make(map[int][dynamic]int, 8, context.temp_allocator)
+	for t in triangles {
+		mat := int(m.triangle_material[t])
+		if !(mat in by_material) {
+			append(&order, mat)
+			by_material[mat] = make([dynamic]int, context.temp_allocator)
+		}
+		append(&by_material[mat], t)
+	}
+	indices := make([dynamic]u32, 0, len(triangles) * 3, context.temp_allocator)
+	parts := make([dynamic]model.Mesh_Part, context.temp_allocator)
+	names := make([dynamic]string, context.temp_allocator)
+	for mat in order {
+		first := len(indices)
+		for t in by_material[mat] {
+			for k in 0 ..< 3 {
+				c := t * 3 + k
+				v := m.indices[c]
+				key := Key{vertex = v}
+				if m.corner_normals != nil {
+					key.normal = m.corner_normals[c]
+				}
+				if m.corner_uvs != nil {
+					key.uv = m.corner_uvs[c]
+				}
+				at, found := index[key]
+				if !found {
+					at = u32(len(positions))
+					index[key] = at
+					append(&positions, m.positions[v])
+					append(&normals, key.normal)
+					append(&uvs, key.uv)
+					j: [4]u16
+					w: [4]f32 = {1, 0, 0, 0}
+					if m.joints != nil && m.weights != nil {
+						for x in 0 ..< 4 {
+							j[x] = u16(max(0, m.joints[v][x]))
+						}
+						w = m.weights[v]
+					} else {
+						j[0] = u16(max(0, m.vertex_bone[v]))
+					}
+					append(&joints, j)
+					append(&weights, w)
+				}
+				append(&indices, at)
+			}
+		}
+		append(&parts, model.Mesh_Part{first, len(indices) - first, len(names)})
+		source := mat < len(b.session.source_of) ? b.session.source_of[mat] : -1
+		vmat, has := b.vmats[source]
+		append(&names, has ? vmat : "materials/default.vmat")
+	}
+	mesh := model.Mesh {
+		name      = name,
+		positions = positions[:],
+		normals   = m.corner_normals != nil ? normals[:] : nil,
+		uvs       = m.corner_uvs != nil ? uvs[:] : nil,
+		joints    = joints[:],
+		weights   = weights[:],
+		indices   = indices[:],
+		parts     = parts[:],
+	}
+	return dmx.write_model(export_skeleton_of(&asset.skeleton), {mesh}, names[:], name, .Auto, context.temp_allocator, 1)
+}
+
+// The clips the setup uses, each once, as animation DMX files and model
+// entries with the setup's events (a variant carries its role's events).
+@(private = "file")
+clip_entries :: proc(b: ^Bake, asset: ^weapon.Weapon_Asset, prefix: string, sequences: ^[dynamic]string) -> []vmdl.Weapon_Model_Anim {
+	setup := &b.session.setup
+	used := make([dynamic]string, context.temp_allocator)
+	for role in weapon.ROLES_ALL {
+		binding, ok := setup.weapon_animations[role]
+		if !ok {
+			continue
+		}
+		for c in ([]string{binding.clip}) {
+			if c != "" && !slice.contains(used[:], c) {
+				append(&used, c)
+			}
+		}
+		for v in binding.variants {
+			if v != "" && !slice.contains(used[:], v) {
+				append(&used, v)
+			}
+		}
+	}
+	skeleton := export_skeleton_of(&asset.skeleton)
+	out := make([dynamic]vmdl.Weapon_Model_Anim, context.temp_allocator)
+	for clip_name in used {
+		clip := weapon.find_clip(asset, clip_name)
+		if clip == nil || weapon.frame_count(clip^) == 0 {
+			append(&b.result.notes, fmt.aprintf("Clip '%s' is missing and was skipped.", clip_name))
+			continue
+		}
+		sequence := weapon.engine_sequence(clip_name)
+		file := strings.concatenate({b.folder, "/generated/", prefix, "anim_", sequence, ".dmx"})
+		data := dmx.write_animation(skeleton, export_clip_of(clip^, sequence), sequence, .Auto, nil, {forward_parity = 1}, context.temp_allocator)
+		put_bytes(b, file, data)
+		roles := make([dynamic]weapon.Animation_Role, context.temp_allocator)
+		looping := false
+		for role, binding in setup.weapon_animations {
+			if binding.clip == clip_name {
+				append(&roles, role)
+				looping ||= weapon.role_loops(role)
+			} else if slice.contains(binding.variants[:], clip_name) {
+				append(&roles, role)
+			}
+		}
+		events := make([dynamic]vmdl.Weapon_Model_Event, context.temp_allocator)
+		for e in setup.events {
+			if slice.contains(roles[:], e.role) {
+				append(&events, vmdl.Weapon_Model_Event{weapon.event_engine_name(e.kind), e.time})
+			}
+		}
+		append(&out, vmdl.Weapon_Model_Anim{sequence, file, looping, weapon.frame_count(clip^), clip.fps, events[:]})
+		append(sequences, sequence)
+	}
+	return out[:]
+}
+
+@(private = "file")
+graph_clips :: proc(setup: ^weapon.Weapon_Setup, sequences: []string) -> []vmdl.Action_Graph_Clip {
+	out := make([dynamic]vmdl.Action_Graph_Clip, context.temp_allocator)
+	for role in weapon.ROLES_ALL {
+		binding, ok := setup.weapon_animations[role]
+		slot, has_slot := weapon_role_slot(role)
+		if !ok || !has_slot || binding.clip == "" {
+			continue
+		}
+		sequence := weapon.engine_sequence(binding.clip, context.temp_allocator)
+		if !slice.contains(sequences, sequence) {
+			continue
+		}
+		variants := make([dynamic]string, context.temp_allocator)
+		for v in binding.variants {
+			vs := weapon.engine_sequence(v, context.temp_allocator)
+			if v != "" && v != binding.clip && slice.contains(sequences, vs) && !slice.contains(variants[:], vs) {
+				append(&variants, vs)
+			}
+		}
+		append(&out, vmdl.Action_Graph_Clip{slot, sequence, weapon.role_loops(role), variants[:], role == .Tactical_Reload})
+	}
+	return out[:]
+}
+
+// Bakes a session into Assets/weapons/<name>/ (WeaponBaker.BakeAsync): the
+// textured weapon model with its clips, attachments and action graph, the
+// first-person viewmodel when the file has arms, the prefabs and the setup.
+weapon_bake :: proc(s: Services, session: ^Weapon_Session, request: Weapon_Bake_Request, allocator := context.allocator) -> (result: Weapon_Bake_Result, error: string) {
+	context.allocator = allocator
+	start := time.tick_now()
+	result.notes = make([dynamic]string)
+	result.timings = make([dynamic]Weapon_Timing)
+	tick :: proc(r: ^Weapon_Bake_Result, stage: string, start: ^time.Tick) {
+		now := time.tick_now()
+		append(&r.timings, Weapon_Timing{stage, time.duration_milliseconds(time.tick_diff(start^, now))})
+		start^ = now
+	}
+	project := s.files.absolute_path(request.project, context.temp_allocator)
+	if strings.has_suffix(strings.to_lower(project, context.temp_allocator), ".sbproj") {
+		project = filepath.dir(project)
+	}
+	assets := join({project, "Assets"})
+	if s.files.kind(assets) != .Directory {
+		return result, fmt.aprintf("%s has no Assets folder; give the project folder.", project)
+	}
+	setup := &session.setup
+	a := session.analysis
+	name := weapon.engine_sequence(setup.name)
+	folder := request.folder != "" ? strings.trim(request.folder, "/") : strings.concatenate({"weapons/", name})
+	setup.output_folder = folder
+	b := Bake{s, session, assets, folder, name, {}, &result, nil}
+	result.folder = folder
+	// Materials.
+	materials, material_error := export_materials(s, &session.materials, join({assets, folder, "materials"}), assets)
+	if material_error != "" {
+		append(&result.notes, fmt.aprintf("Materials: %s", material_error))
+	} else {
+		b.vmats = materials.vmats
+		for m in materials.missing {
+			append(&result.notes, fmt.aprintf("%s Matched by name instead.", m))
+		}
+		generated := make([dynamic]string, context.temp_allocator)
+		for _, v in materials.vmats {
+			append(&generated, v)
+		}
+		for o in materials.outputs {
+			// A source's own .vmat files copied with its textures name paths
+			// that are not this project's: only the generated ones are kept.
+			if strings.has_suffix(strings.to_lower(o.path, context.temp_allocator), ".vmat") && !slice.contains(generated[:], strings.to_lower(relative_to_assets(assets, o.path), context.temp_allocator)) {
+				continue
+			}
+			arm_put(&b.files, o.path, o.data)
+		}
+	}
+	tick(&result, "materials", &start)
+	// The world model: the weapon body as the fixed root, parts under it.
+	keep := make([dynamic]string, context.temp_allocator)
+	if m, ok := setup.muzzle.?; ok {
+		append(&keep, m.bone)
+	}
+	if e, ok := setup.eject.?; ok {
+		append(&keep, e.bone)
+	}
+	for p in setup.parts {
+		append(&keep, p.bone)
+	}
+	for _, track in setup.contacts {
+		for k in track.keys {
+			append(&keep, k.follow)
+		}
+	}
+	rig := weapon.export_rig_build(a, keep[:], context.temp_allocator)
+	mesh_file := strings.concatenate({folder, "/generated/", name, ".dmx"})
+	put_bytes(&b, mesh_file, mesh_dmx(&b, &rig.asset, rig.triangles, name))
+	sequences := make([dynamic]string)
+	anims := clip_entries(&b, &rig.asset, "", &sequences)
+	result.sequences = sequences[:]
+	tick(&result, "model data", &start)
+	model_path := strings.concatenate({folder, "/", name, ".vmdl"})
+	graph_path := ""
+	clips := graph_clips(setup, sequences[:])
+	has_idle := false
+	for c in clips {
+		has_idle ||= c.slot == .Idle
+	}
+	if has_idle {
+		graph_path = strings.concatenate({folder, "/", name, ".vanmgrph"})
+		text, _, graph_error := vmdl.write_weapon_action_graph(name, clips, "", model_path, context.temp_allocator)
+		if graph_error != "" {
+			append(&result.notes, graph_error)
+			graph_path = ""
+		} else {
+			put_text(&b, graph_path, text)
+		}
+	}
+	root := weapon.index_of(rig.asset.skeleton, rig.root_name)
+	root_world := rig.asset.skeleton.rest_world[root]
+	attachments := make([dynamic]vmdl.Weapon_Model_Attachment, context.temp_allocator)
+	place :: proc(list: ^[dynamic]vmdl.Weapon_Model_Attachment, a: ^weapon.Weapon_Analysis, rig: ^weapon.Export_Rig, root_world: weapon.XForm, name, bone: string, local: weapon.XForm) {
+		if weapon.index_of(rig.asset.skeleton, bone) >= 0 {
+			append(list, vmdl.Weapon_Model_Attachment{name, weapon.engine_bone(bone), local.pos, quat_of(local.rot)})
+			return
+		}
+		si := weapon.index_of(a.asset.skeleton, bone)
+		world := si >= 0 ? weapon.compose(a.asset.skeleton.rest_world[si], local) : local
+		on_root := weapon.to_local(root_world, world)
+		append(list, vmdl.Weapon_Model_Attachment{name, weapon.engine_bone(rig.root_name), on_root.pos, quat_of(on_root.rot)})
+	}
+	if m, ok := setup.muzzle.?; ok {
+		place(&attachments, a, &rig, root_world, "muzzle", m.bone, {m.position * setup.scale, m.rotation})
+	}
+	if e, ok := setup.eject.?; ok {
+		place(&attachments, a, &rig, root_world, "eject", e.bone, {e.position * setup.scale, e.rotation})
+	}
+	if session.has_grip {
+		r := weapon.to_local(root_world, session.grip.right.wrist)
+		append(&attachments, vmdl.Weapon_Model_Attachment{"hand_r", weapon.engine_bone(rig.root_name), r.pos, quat_of(r.rot)})
+		if l, ok := session.grip.left.?; ok {
+			lx := weapon.to_local(root_world, l.wrist)
+			append(&attachments, vmdl.Weapon_Model_Attachment{"hand_l", weapon.engine_bone(rig.root_name), lx.pos, quat_of(lx.rot)})
+		}
+	}
+	keep_bones := make([dynamic]string, context.temp_allocator)
+	for p in setup.parts {
+		if p.bone != "" && weapon.index_of(rig.asset.skeleton, p.bone) >= 0 {
+			append(&keep_bones, weapon.engine_bone(p.bone))
+		}
+	}
+	put_text(&b, model_path, vmdl.write_weapon_model({mesh_file = mesh_file, animations = anims, attachments = attachments[:], keep_bones = keep_bones[:], anim_graph = graph_path}))
+	result.model = model_path
+	result.graph = graph_path
+	// The first-person viewmodel: the file's own arms, weapon and camera.
+	fp, has_fp := weapon.First_Person_Rig{}, false
+	if setup.export_first_person {
+		fp, has_fp = weapon.first_person_build(a, keep[:], context.temp_allocator)
+	}
+	if has_fp {
+		fp_name := strings.concatenate({name, "_fp"})
+		fp_mesh := strings.concatenate({folder, "/generated/", fp_name, ".dmx"})
+		put_bytes(&b, fp_mesh, mesh_dmx(&b, &fp.asset, fp.triangles, fp_name))
+		fp_sequences := make([dynamic]string)
+		fp_anims := clip_entries(&b, &fp.asset, "fp_", &fp_sequences)
+		result.fp_sequences = fp_sequences[:]
+		fp_model := strings.concatenate({folder, "/", fp_name, ".vmdl"})
+		fp_attachments := make([dynamic]vmdl.Weapon_Model_Attachment, context.temp_allocator)
+		for point in ([2]struct {
+				name: string,
+				p:    Maybe(weapon.Point_Setup),
+			}{{"muzzle", setup.muzzle}, {"eject", setup.eject}}) {
+			if p, ok := point.p.?; ok && weapon.index_of(fp.asset.skeleton, p.bone) >= 0 {
+				append(&fp_attachments, vmdl.Weapon_Model_Attachment{point.name, weapon.engine_bone(p.bone), p.position * setup.scale, quat_of(p.rotation)})
+			}
+		}
+		fp_graph := ""
+		fp_clips := graph_clips(setup, fp_sequences[:])
+		fp_idle := false
+		for c in fp_clips {
+			fp_idle ||= c.slot == .Idle
+		}
+		if fp_idle {
+			fp_graph = strings.concatenate({folder, "/", fp_name, ".vanmgrph"})
+			camera := fp.camera_bone != "" ? weapon.engine_bone(fp.camera_bone) : ""
+			text, _, e := vmdl.write_weapon_action_graph(fp_name, fp_clips, camera, fp_model, context.temp_allocator)
+			if e == "" {
+				put_text(&b, fp_graph, text)
+			} else {
+				fp_graph = ""
+			}
+		}
+		put_text(&b, fp_model, vmdl.write_weapon_model({mesh_file = fp_mesh, animations = fp_anims, attachments = fp_attachments[:], anim_graph = fp_graph}))
+		result.fp_model = fp_model
+		result.fp_graph = fp_graph
+		result.fp_prefab = strings.concatenate({folder, "/", fp_name, ".prefab"})
+		put_text(&b, result.fp_prefab, viewmodel_prefab(result.fp_prefab, fp_name, fp_model, fp.eye))
+		append(&result.notes, fmt.aprintf("First-person viewmodel: %s, seen from %s. Parent %s under the camera.", fp_name, fp.eye_source, filepath.base(result.fp_prefab)))
+	}
+	tick(&result, "viewmodel", &start)
+	// The prefabs.
+	result.prefab = strings.concatenate({folder, "/", name, ".prefab"})
+	put_text(&b, result.prefab, weapon_prefab(session, result.prefab, name, model_path))
+	if session.has_grip {
+		result.character_prefab = strings.concatenate({folder, "/", name, "_", weapon.CHARACTER_NAMES[session.character.kind], ".prefab"})
+		put_text(&b, result.character_prefab, character_prefab(session, result.character_prefab, name, model_path))
+	}
+	// The setup, so a rebake keeps every choice.
+	result.setup = strings.concatenate({folder, "/", name, ".weapon.json"})
+	put_text(&b, result.setup, weapon.setup_to_json(setup, context.temp_allocator))
+	tick(&result, "prefabs", &start)
+	files := make([dynamic]string)
+	for o in b.files.outputs {
+		append(&files, strings.clone(o.path))
+	}
+	result.files = files[:]
+	if request.dry_run {
+		return result, ""
+	}
+	for o in b.files.outputs {
+		if !s.files.make_directory(filepath.dir(o.path)) || !s.files.write_file(o.path, o.data) {
+			return result, fmt.aprintf("Could not write %s.", o.path)
+		}
+	}
+	tick(&result, "write", &start)
+	return result, ""
+}
+
+@(private = "file")
+relative_to_assets :: proc(assets, path: string) -> string {
+	r, err := filepath.rel(assets, path, context.temp_allocator)
+	if err != nil {
+		return path
+	}
+	out, _ := strings.replace_all(r, "\\", "/", context.temp_allocator)
+	return out
+}
+
+@(private = "file")
+quat_of :: proc(q: weapon.Quat) -> quaternion128 {
+	return quaternion(w = q.w, x = q.x, y = q.y, z = q.z)
+}
+
+// ---- prefabs ------------------------------------------------------------------------------------------
+
+@(private = "file")
+num :: proc(v: f32) -> string {
+	if math.is_nan(v) || math.is_inf(v) {
+		return "0"
+	}
+	return fmt.tprintf("%.6g", abs(v) < 1e-7 ? 0 : v)
+}
+
+@(private = "file")
+vec_text :: proc(v: weapon.Vec3) -> string {
+	return strings.concatenate({num(v.x), ",", num(v.y), ",", num(v.z)}, context.temp_allocator)
+}
+
+@(private = "file")
+rot_text :: proc(q: weapon.Quat) -> string {
+	return strings.concatenate({num(q.x), ",", num(q.y), ",", num(q.z), ",", num(q.w)}, context.temp_allocator)
+}
+
+@(private = "file")
+game_object :: proc(id, name: string, x: weapon.XForm, components, children: jsondoc.Array, tags := "") -> jsondoc.Object {
+	o := make(jsondoc.Object)
+	jsondoc.set(&o, "__guid", id)
+	jsondoc.set(&o, "__version", jsondoc.Number("2"))
+	jsondoc.set(&o, "Flags", jsondoc.Number("0"))
+	jsondoc.set(&o, "Name", name)
+	jsondoc.set(&o, "Position", vec_text(x.pos))
+	jsondoc.set(&o, "Rotation", rot_text(x.rot))
+	jsondoc.set(&o, "Scale", string("1,1,1"))
+	jsondoc.set(&o, "Tags", tags)
+	jsondoc.set(&o, "Enabled", true)
+	jsondoc.set(&o, "NetworkMode", jsondoc.Number("2"))
+	jsondoc.set(&o, "NetworkFlags", jsondoc.Number("0"))
+	jsondoc.set(&o, "NetworkOrphaned", jsondoc.Number("0"))
+	jsondoc.set(&o, "NetworkTransmit", true)
+	jsondoc.set(&o, "OwnerTransfer", jsondoc.Number("1"))
+	jsondoc.set(&o, "Components", components)
+	jsondoc.set(&o, "Children", children)
+	return o
+}
+
+@(private = "file")
+Renderer_Options :: struct {
+	graph:        bool,
+	bone_objects: bool,
+	overlay:      bool,
+	parameters:   jsondoc.Object,
+	shadows_only: bool,
+}
+
+@(private = "file")
+renderer :: proc(id, model_path: string, options: Renderer_Options) -> jsondoc.Object {
+	c := make(jsondoc.Object)
+	jsondoc.set(&c, "__type", string("Sandbox.SkinnedModelRenderer"))
+	jsondoc.set(&c, "__guid", id)
+	jsondoc.set(&c, "__enabled", true)
+	jsondoc.set(&c, "Flags", jsondoc.Number("0"))
+	jsondoc.set(&c, "BodyGroups", jsondoc.Number("18446744073709551615"))
+	jsondoc.set(&c, "BoneMergeTarget", nil)
+	jsondoc.set(&c, "CreateAttachments", options.bone_objects)
+	jsondoc.set(&c, "CreateBoneObjects", options.bone_objects)
+	jsondoc.set(&c, "LodOverride", nil)
+	jsondoc.set(&c, "MaterialGroup", nil)
+	jsondoc.set(&c, "MaterialOverride", nil)
+	jsondoc.set(&c, "Materials", nil)
+	jsondoc.set(&c, "Model", model_path)
+	jsondoc.set(&c, "Morphs", make(jsondoc.Object))
+	jsondoc.set(&c, "Parameters", options.parameters != nil ? options.parameters : make(jsondoc.Object))
+	jsondoc.set(&c, "PlaybackRate", jsondoc.Number("1"))
+	render := make(jsondoc.Object)
+	jsondoc.set(&render, "GameLayer", !options.overlay)
+	jsondoc.set(&render, "OverlayLayer", options.overlay)
+	jsondoc.set(&render, "BloomLayer", false)
+	jsondoc.set(&render, "AfterUILayer", false)
+	jsondoc.set(&c, "RenderOptions", render)
+	jsondoc.set(&c, "RenderType", string(options.overlay ? "Off" : "On"))
+	sequence := make(jsondoc.Object)
+	jsondoc.set(&sequence, "Name", nil)
+	jsondoc.set(&sequence, "Looping", true)
+	jsondoc.set(&sequence, "Blending", false)
+	jsondoc.set(&c, "Sequence", sequence)
+	jsondoc.set(&c, "Tint", string("1,1,1,1"))
+	jsondoc.set(&c, "UseAnimGraph", options.graph)
+	return c
+}
+
+@(private = "file")
+prefab_document :: proc(root: jsondoc.Object) -> string {
+	r := root
+	jsondoc.set(&r, "__variables", make(jsondoc.Array))
+	doc := make(jsondoc.Object)
+	jsondoc.set(&doc, "RootObject", r)
+	jsondoc.set(&doc, "ResourceVersion", jsondoc.Number("2"))
+	jsondoc.set(&doc, "ShowInMenu", false)
+	jsondoc.set(&doc, "MenuPath", nil)
+	jsondoc.set(&doc, "MenuIcon", nil)
+	jsondoc.set(&doc, "DontBreakAsTemplate", false)
+	jsondoc.set(&doc, "__references", make(jsondoc.Array))
+	jsondoc.set(&doc, "__version", jsondoc.Number("2"))
+	return jsondoc.to_string(doc)
+}
+
+@(private = "file")
+guid :: proc(prefab, part: string) -> string {
+	return arm_guid(strings.concatenate({prefab, "/", part}, context.temp_allocator), context.temp_allocator)
+}
+
+@(private = "file")
+reference :: proc(kind, id: string) -> jsondoc.Object {
+	o := make(jsondoc.Object)
+	jsondoc.set(&o, "_type", string("gameobject"))
+	jsondoc.set(&o, "go", id)
+	return o
+}
+
+// The weapon as the character holds it: a holder to put under the
+// character's hold bone object, the weapon at the solved offset in it, and
+// the hand targets on the weapon for CitizenAnimationHelper's IK.
+@(private = "file")
+weapon_holder :: proc(session: ^Weapon_Session, prefab, name, model_path: string, components: jsondoc.Array) -> jsondoc.Object {
+	weapon_children := make(jsondoc.Array)
+	if session.has_grip {
+		append(&weapon_children, game_object(guid(prefab, "ik right"), "ik_hand_R", session.grip.right.wrist, make(jsondoc.Array), make(jsondoc.Array)))
+		if l, ok := session.grip.left.?; ok {
+			append(&weapon_children, game_object(guid(prefab, "ik left"), "ik_hand_L", l.wrist, make(jsondoc.Array), make(jsondoc.Array)))
+		}
+	}
+	model_components := make(jsondoc.Array)
+	visible := session.analysis == nil || !session.analysis.hands_only
+	r := renderer(guid(prefab, "weapon renderer"), model_path, {graph = true, bone_objects = true})
+	if !visible {
+		jsondoc.set(&r, "__enabled", false)
+	}
+	append(&model_components, r)
+	offset := session.has_grip ? session.grip.weapon_in_hold : weapon.XFORM_IDENTITY
+	model_object := game_object(guid(prefab, "weapon"), "model", offset, model_components, weapon_children)
+	children := make(jsondoc.Array)
+	append(&children, model_object)
+	return game_object(guid(prefab, "holder"), name, weapon.XFORM_IDENTITY, components, children, "weapon")
+}
+
+@(private = "file")
+weapon_prefab :: proc(session: ^Weapon_Session, prefab, name, model_path: string) -> string {
+	return prefab_document(weapon_holder(session, prefab, name, model_path, make(jsondoc.Array)))
+}
+
+// The character holding the weapon: its renderer with bone objects down to
+// the hold bone, the weapon there, the holdtype set and the support hand
+// on the weapon through CitizenAnimationHelper.
+@(private = "file")
+character_prefab :: proc(session: ^Weapon_Session, prefab, name, model_path: string) -> string {
+	c := session.character
+	hold := session.rig.hold_bone
+	chain := make([dynamic]int, context.temp_allocator)
+	for x := hold; x >= 0; x = c.skeleton.bones[x].parent {
+		inject_at(&chain, 0, x)
+	}
+	holder := weapon_holder(session, prefab, name, model_path, make(jsondoc.Array))
+	node := holder
+	for k := len(chain) - 1; k >= 0; k -= 1 {
+		bone := chain[k]
+		children := make(jsondoc.Array)
+		append(&children, node)
+		node = game_object(guid(prefab, c.skeleton.bones[bone].name), c.skeleton.bones[bone].name, c.skeleton.bones[bone].rest, make(jsondoc.Array), children)
+	}
+	params := make(jsondoc.Object)
+	ints := make(jsondoc.Object)
+	jsondoc.set(&ints, "holdtype", jsondoc.Number(fmt.tprintf("%d", weapon.effective_hold_type(&session.setup))))
+	jsondoc.set(&params, "ints", ints)
+	body_id := guid(prefab, "character renderer")
+	body_go := guid(prefab, "character")
+	components := make(jsondoc.Array)
+	append(&components, renderer(body_id, c.model, {graph = true, bone_objects = true, parameters = params}))
+	helper := make(jsondoc.Object)
+	jsondoc.set(&helper, "__type", string("Sandbox.CitizenAnimationHelper"))
+	jsondoc.set(&helper, "__guid", guid(prefab, "helper"))
+	jsondoc.set(&helper, "__enabled", true)
+	jsondoc.set(&helper, "Flags", jsondoc.Number("0"))
+	jsondoc.set(&helper, "BodyWeight", jsondoc.Number("1"))
+	jsondoc.set(&helper, "EyeSource", nil)
+	jsondoc.set(&helper, "EyesWeight", jsondoc.Number("1"))
+	jsondoc.set(&helper, "HeadWeight", jsondoc.Number("1"))
+	jsondoc.set(&helper, "Height", nil)
+	jsondoc.set(&helper, "IkLeftFoot", nil)
+	if _, ok := session.grip.left.?; ok && session.setup.use_support_hand {
+		jsondoc.set(&helper, "IkLeftHand", reference("gameobject", guid(prefab, "ik left")))
+	} else {
+		jsondoc.set(&helper, "IkLeftHand", nil)
+	}
+	jsondoc.set(&helper, "IkRightFoot", nil)
+	jsondoc.set(&helper, "IkRightHand", nil)
+	jsondoc.set(&helper, "LookAt", nil)
+	jsondoc.set(&helper, "LookAtEnabled", false)
+	target := make(jsondoc.Object)
+	jsondoc.set(&target, "_type", string("component"))
+	jsondoc.set(&target, "component_id", body_id)
+	jsondoc.set(&target, "go", body_go)
+	jsondoc.set(&target, "component_type", string("SkinnedModelRenderer"))
+	jsondoc.set(&helper, "Target", target)
+	append(&components, helper)
+	children := make(jsondoc.Array)
+	append(&children, node)
+	root := game_object(body_go, strings.concatenate({name, " (", weapon.CHARACTER_NAMES[c.kind], ")"}, context.temp_allocator), weapon.XFORM_IDENTITY, components, children)
+	return prefab_document(root)
+}
+
+// The viewmodel: the model placed so the player's eye is the prefab's
+// origin looking down +X; parent it under the first-person camera.
+@(private = "file")
+viewmodel_prefab :: proc(prefab, name, model_path: string, eye: weapon.XForm) -> string {
+	components := make(jsondoc.Array)
+	append(&components, renderer(guid(prefab, "viewmodel renderer"), model_path, {graph = true, overlay = true}))
+	view := game_object(guid(prefab, "viewmodel"), "viewmodel", weapon.inverse(eye), components, make(jsondoc.Array), "viewmodel")
+	children := make(jsondoc.Array)
+	append(&children, view)
+	return prefab_document(game_object(guid(prefab, "root"), name, weapon.XFORM_IDENTITY, make(jsondoc.Array), children))
+}
+
+// The setup check's lines with their severity, for the CLI and window.
+weapon_check_text :: proc(c: weapon.Check_Result) -> string {
+	return fmt.tprintf("%v %s: %s", c.severity, c.name, c.message)
+}
