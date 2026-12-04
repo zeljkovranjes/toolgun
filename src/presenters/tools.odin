@@ -8,6 +8,7 @@ Tool :: enum {
 	Retargeter,
 	Rigger,
 	Arm_Retargeter,
+	Ragdoll,
 }
 
 Tool_Info :: struct {
@@ -32,6 +33,11 @@ TOOLS := [Tool]Tool_Info {
 		name = "Arm Retargeter",
 		summary = "Retargets first-person hand and arm animations onto your FPS arms, weapons and their graphs included.",
 		key = "arm_retargeter",
+	},
+	.Ragdoll = {
+		name = "Ragdoll and hitboxes",
+		summary = "Fits physics bodies, joints with limits and hitboxes to any rigged character, so it can ragdoll and take damage.",
+		key = "ragdoll",
 	},
 }
 

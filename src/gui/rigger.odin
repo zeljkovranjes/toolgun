@@ -90,6 +90,9 @@ Rigger_Job :: struct {
 	request: domain.Rig_Export_Request,
 	plan:    domain.Rig_Export_Plan,
 	files:   []string,
+	// A save: fit and write the ragdoll into its .vmdl, and what it wrote.
+	ragdoll:      bool,
+	ragdoll_text: string,
 	// Where the session's step reports its stage, and is cancelled.
 	progress: domain.Rig_Progress,
 }
@@ -144,6 +147,8 @@ Rigger_State :: struct {
 	// The save step: the request as edited, its check (the job running and
 	// the one shown, for the request it checked), the save and its result.
 	formats:     domain.Rig_Export_Formats,
+	// Ragdoll and hitboxes into the saved .vmdl (a GUI setting, on by default).
+	ragdoll_on:  bool,
 	name:        Field,
 	folder:      Field,
 	checking:    ^Job,
@@ -177,6 +182,7 @@ rigger_open_window :: proc() {
 		domain.rig_cpu_count = os.get_processor_core_count()
 		s.prior = usecases.rig_hand_prior_create(app.services)
 		s.prior_on = gui_setting(RIGGER_PRIOR_SETTING) != "off"
+		s.ragdoll_on = gui_setting(RIGGER_RAGDOLL_SETTING) != "off"
 		if kind, ok := presenters.rig_profile_from_cli(gui_setting(RIGGER_PROFILE_SETTING)); ok {
 			s.profile = kind
 		}
@@ -188,10 +194,11 @@ rigger_open_window :: proc() {
 	}
 }
 
-// The window's own settings (rule CL6): the hand model on or off, and the
-// profile last chosen.
+// The window's own settings (rule CL6): the hand model on or off, the
+// profile last chosen, and the Save step's ragdoll on or off.
 RIGGER_PRIOR_SETTING :: "rigger_hand_model"
 RIGGER_PROFILE_SETTING :: "rigger_profile"
+RIGGER_RAGDOLL_SETTING :: "rigger_ragdoll"
 
 rigger_window_closed :: proc() {
 	rigger_view_release()
@@ -250,6 +257,19 @@ rigger_job_run :: proc(job: ^Job, s: usecases.Services) {
 		job.ok = job.error == ""
 	case .Rig_Save:
 		r.files, job.error = usecases.rig_export(s, r.wizard.character, r.wizard.rig, r.request, &job.progress)
+		if job.error == "" && r.ragdoll {
+			for f in r.files {
+				if !strings.has_suffix(strings.to_lower(f, context.temp_allocator), ".vmdl") {
+					continue
+				}
+				fitted, ragdoll_error := usecases.ragdoll_into_saved(s, f, engine.path)
+				if ragdoll_error != "" {
+					job.error = fmt.aprintf("%s: the ragdoll: %s", filepath.base(f), ragdoll_error)
+					break
+				}
+				r.ragdoll_text = strings.clone(presenters.rig_ragdoll_text(fitted, filepath.base(f)))
+			}
+		}
 		job.ok = job.error == ""
 	}
 }
@@ -760,6 +780,8 @@ rigger_save :: proc() {
 	request := rigger_request()
 	job.rigger.wizard = s.wizard
 	job.rigger.request = {job_text(job, request.file_name), job_text(job, request.directory), request.formats}
+	job.rigger.ragdoll = s.ragdoll_on && .Vmdl in request.formats
+	job.engine = app.engine
 	s.save_error = ""
 	if s.saved != nil {
 		job_drop(&s.saved)
@@ -788,6 +810,7 @@ rigger_command :: proc() -> string {
 	}
 	files, _, _, _ := rigger_save_plan()
 	c.hand_prior = s.prior_on
+	c.no_ragdoll = !s.ragdoll_on && .Vmdl in s.formats
 	outputs := make([dynamic]string, 0, len(files), context.temp_allocator)
 	for f in files {
 		ext := filepath.ext(f)
@@ -1700,6 +1723,18 @@ save_step :: proc() {
 		}
 	}
 	if column(SPACE_1) {
+		if row() {
+			if checkbox("rigger-ragdoll", &s.ragdoll_on, enabled = !busy && .Vmdl in s.formats) {
+				gui_set(RIGGER_RAGDOLL_SETTING, s.ragdoll_on ? "on" : "off")
+				if s.saved != nil {
+					job_drop(&s.saved)
+				}
+			}
+			label("Ragdoll and hitboxes", t.text, SIZE_SMALL, wrap = .None)
+		}
+		muted("Physics bodies, joints with the Human's limits, and hitboxes, fitted to the skin and written into the .vmdl, as the Ragdoll and hitboxes tool makes them.", SIZE_SMALL)
+	}
+	if column(SPACE_1) {
 		label("Filename", t.text, SIZE_SMALL, .Semibold, .None)
 		changed ||= field("rigger-name", &s.name, "character_rigged", invalid = at == .File_Name, width = rigger_field_width())
 		if at == .File_Name {
@@ -1752,6 +1787,9 @@ save_step :: proc() {
 				label(elide(folder, .Mono, pxu(SIZE_SMALL), px(260), from_start = true), t.text, SIZE_SMALL, .Mono, .None)
 				for f in job.rigger.files {
 					label(filepath.base(f), t.text, SIZE_SMALL, .Mono, .None)
+				}
+				if job.rigger.ragdoll_text != "" {
+					label(job.rigger.ragdoll_text, t.text, SIZE_SMALL)
 				}
 			}
 		}
