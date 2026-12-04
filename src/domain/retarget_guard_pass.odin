@@ -493,9 +493,10 @@ guard_contact_pulls :: proc(setup: Contact_Setup, pack: ^Guard_Pack, frames: int
 	}
 	parts := joint_parts(pack, context.temp_allocator)
 	body := setup.target
+	sustained := contacts_sustained(contacts, frames, DEFAULT_SOURCE_CONTACTS.sustain)
 	for f in 0 ..< frames {
-		for c in contacts.contacts[contacts.start[f]:contacts.start[f + 1]] {
-			if c.weight < 1 {
+		for c, ci in contacts.contacts[contacts.start[f]:contacts.start[f + 1]] {
+			if c.weight < 1 || !sustained[int(contacts.start[f]) + ci] {
 				continue
 			}
 			bone := body.segments[c.a].bone
@@ -555,14 +556,15 @@ guard_frames_open :: proc(setup: Contact_Setup, clip: Clip, options: Source_Cont
 	}
 	unit := body.skeleton.unit_meters > 0 ? body.skeleton.unit_meters : 1
 	pose := body_pose_make(body, context.temp_allocator)
+	sustained := contacts_sustained(contacts, frames, options.sustain)
 	for f in 0 ..< frames {
 		first, last := contacts.start[f], contacts.start[f + 1]
 		if first == last {
 			continue
 		}
 		body_pose_frame(body, clip, f, &pose)
-		for c in contacts.contacts[first:last] {
-			if c.weight < 1 {
+		for c, ci in contacts.contacts[first:last] {
+			if c.weight < 1 || !sustained[int(first) + ci] {
 				continue
 			}
 			gap, _, _, _, _ := contact_nearest(body, &pose, c, 0.1 * body.height)

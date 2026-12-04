@@ -1,11 +1,14 @@
 package tests
 
+import "base:runtime"
+
 import "core:fmt"
 import "core:math/linalg"
 import "core:mem/virtual"
 import "core:os"
 import "core:testing"
 import "core:strings"
+import "core:sync"
 import "core:time"
 
 import "../src/adapters"
@@ -155,6 +158,68 @@ contact_clips_do_not_penetrate :: proc(t: ^testing.T) {
 			}
 		}
 	}
+}
+
+// Step 5 hands each worker thread a scratch whose hits and pushes grow as it
+// solves: never from the caller's temp allocator, which is its thread's alone
+// (two workers growing it at once crashed one, now and then, on the KayKit
+// skeleton minion's Spawn_Ground_Skeletons onto the Citizen). The clip runs
+// with a temp allocator that counts the calls made on other threads. Skipped
+// without the fixture or an s&box install.
+@(test)
+step_5_workers_keep_off_the_callers_temp_allocator :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	s := adapters.os_services()
+	engine := engine_with_citizen(s)
+	path :: "/tmp/toolgun-fixtures/kaykit/skeleton_minion.glb"
+	if engine == "" || !os.exists(path) {
+		return
+	}
+	onto, onto_ok := rig_of(t, s, join(engine, "addons/citizen/Assets/models/citizen/citizen.vmdl"), engine)
+	from, from_ok := rig_of(t, s, path, engine)
+	if !onto_ok || !from_ok {
+		return
+	}
+	for info, index in from.source.clips {
+		if info.name != "Spawn_Ground_Skeletons" {
+			continue
+		}
+		clip, clip_error := usecases.retarget_load_clip(s, from.source, index)
+		if !testing.expectf(t, clip_error == "", "%s: %s", path, clip_error) {
+			return
+		}
+		temp := Thread_Counted {
+			owner = sync.current_thread_id(),
+		}
+		_ = virtual.arena_init_growing(&temp.arena)
+		defer virtual.arena_destroy(&temp.arena)
+		context.temp_allocator = {thread_counted_proc, &temp}
+		_, report := usecases.retarget_clip(from, onto, clip, domain.DEFAULT_RETARGET_OPTIONS)
+		testing.expect(t, report.penetration.before > 0, "Spawn_Ground_Skeletons onto the Citizen: step 5 had no frame to solve")
+		testing.expectf(t, temp.elsewhere == 0, "Spawn_Ground_Skeletons onto the Citizen: %d calls to the caller's temp allocator from other threads", temp.elsewhere)
+		return
+	}
+	testing.expectf(t, false, "%s: no Spawn_Ground_Skeletons clip", path)
+}
+
+// A thread-safe arena that counts the calls made on threads other than owner.
+@(private = "file")
+Thread_Counted :: struct {
+	arena:     virtual.Arena,
+	owner:     int,
+	elsewhere: int,
+}
+
+@(private = "file")
+thread_counted_proc :: proc(data: rawptr, mode: runtime.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int, loc := #caller_location) -> ([]byte, runtime.Allocator_Error) {
+	counted := (^Thread_Counted)(data)
+	if sync.current_thread_id() != counted.owner {
+		sync.atomic_add(&counted.elsewhere, 1)
+	}
+	return virtual.arena_allocator_proc(&counted.arena, mode, size, alignment, old_memory, old_size, loc)
 }
 
 // UE5's ThirdPersonWalk onto the s&box Human through every pass: the feet
