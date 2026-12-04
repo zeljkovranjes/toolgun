@@ -1,6 +1,8 @@
 package tests
 
 import "core:encoding/json"
+import "core:math"
+import "core:mem"
 import "core:mem/virtual"
 import "core:os"
 import "core:strings"
@@ -265,6 +267,43 @@ rig_matches_the_library_on_cesium_man :: proc(t: ^testing.T) {
 	defer usecases.rig_close_character(fast.wizard.character)
 	expect_bones(t, p, fast.wizard.rig.bones)
 	expect_quality(t, p, fast.wizard.rig)
+}
+
+// The list of cut indexes outlives the allocator each character registers
+// with: a test's arena is gone before the next test registers (appending to
+// the list grown in a destroyed arena segfaulted the serial run in
+// rig_matches_the_library_on_cesium_man). Each round registers a hexagonal
+// tube from an arena of its own, cuts it through its index and releases it;
+// the arena's pages then allow no access, as a freed arena's may not.
+@(test)
+section_indexes_outlive_the_registering_arena :: proc(t: ^testing.T) {
+	gone: [3][]byte
+	defer for pages in gone {
+		virtual.release(raw_data(pages), uint(len(pages)))
+	}
+	for &pages, round in gone {
+		pages, _ = virtual.reserve_and_commit(mem.Megabyte)
+		arena: mem.Arena
+		mem.arena_init(&arena, pages)
+		context.allocator = mem.arena_allocator(&arena)
+		character := new(domain.Rig_Character)
+		vertices := make([][3]f32, 12)
+		triangles := make([dynamic]i32, 0, 36)
+		for i in 0 ..< 6 {
+			angle := f32(i) * math.TAU / 6
+			vertices[i] = {math.cos(angle), math.sin(angle), 0}
+			vertices[6 + i] = {math.cos(angle), math.sin(angle), 1}
+			j := (i + 1) % 6
+			append(&triangles, i32(i), i32(j), i32(6 + i), i32(j), i32(6 + j), i32(6 + i))
+		}
+		character.meshes = make([]domain.Rig_Mesh_Part, 1)
+		character.meshes[0] = {name = "body", vertices = vertices, triangles = triangles[:], kind = .Body}
+		domain.rig_sections_register(character)
+		sections := domain.rig_mesh_sections_cut(character, {0, 0, 0.5}, {0, 0, 1}, 10, 1e-3)
+		testing.expectf(t, len(sections) == 1, "round %d: %d sections across the tube, not 1", round, len(sections))
+		domain.rig_sections_release(character)
+		virtual.protect(raw_data(pages), uint(len(pages)), virtual.Protect_No_Access)
+	}
 }
 
 // A dense character (xbot subdivided, 155k vertices) with Human Male: the
