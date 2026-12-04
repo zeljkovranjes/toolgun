@@ -70,7 +70,9 @@ Ragdoll_State :: struct {
 	engine_for:  string,
 }
 
-RAGDOLL_DENSITY_HELP :: "Kilograms per cubic metre; 1000 is water, as a body is."
+RAGDOLL_DENSITY_HELP :: "Kilograms per cubic metre; 900 is s&box's flesh, the Human's own."
+// The density field's default: domain.RAGDOLL_DENSITY as text.
+RAGDOLL_DENSITY_TEXT :: "900"
 
 ragdoll_open_window :: proc() {
 	s := &app.ragdoll
@@ -92,7 +94,7 @@ ragdoll_open_window :: proc() {
 	s.selected = -1
 	s.camera = CAMERA_DEFAULT
 	s.show = {.Mesh, .Shapes, .Joints}
-	field_set(&s.density, "1000")
+	field_set(&s.density, RAGDOLL_DENSITY_TEXT)
 	field_set(&s.percentile, "70")
 }
 
@@ -364,7 +366,7 @@ ragdoll_command :: proc() -> string {
 		to = strings.trim_space(field_text(&s.output))
 	}
 	density := strings.trim_space(field_text(&s.density))
-	if density == "1000" {
+	if density == RAGDOLL_DENSITY_TEXT {
 		density = ""
 	}
 	percentile := strings.trim_space(field_text(&s.percentile))
@@ -744,7 +746,7 @@ ragdoll_fit_panel :: proc() {
 		if panel_heading("Fit") {
 			if link("ragdoll-defaults", "Defaults", size = SIZE_SMALL) {
 				s.mode, s.capsules, s.hitboxes = .Auto, false, true
-				field_set(&s.density, "1000")
+				field_set(&s.density, RAGDOLL_DENSITY_TEXT)
 				field_set(&s.mass, "")
 				field_set(&s.percentile, "70")
 				s.stale = true
@@ -781,7 +783,7 @@ ragdoll_fit_panel :: proc() {
 				label(help, t.text_muted, SIZE_SMALL)
 			}
 		}
-		number_row("ragdoll-density", "Density", RAGDOLL_DENSITY_HELP, &s.density, "1000")
+		number_row("ragdoll-density", "Density", RAGDOLL_DENSITY_HELP, &s.density, RAGDOLL_DENSITY_TEXT)
 		number_row("ragdoll-mass", "Total mass", "Kilograms, shared by volume; empty: by density.", &s.mass, "by density")
 		number_row("ragdoll-percentile", "Skin taken in", "Percent of each bone's skin its shape's radius takes in.", &s.percentile, "70")
 		if _, problem := ragdoll_options(); problem != "" {

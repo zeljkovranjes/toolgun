@@ -303,14 +303,15 @@ RAGDOLL_LIMBS :: [?]struct {
 	{{.Foot_L, .Foot_R}, .Foot},
 }
 
-RAGDOLL_DENSITY :: 1000
+// s&box's flesh surface: the Human's bodies weigh their shapes' volume at it.
+RAGDOLL_DENSITY :: 900
 // How far a hinge's axis may tip, in degrees.
 RAGDOLL_HINGE_PLAY :: 5
 RAGDOLL_PERCENTILE :: 0.7
 
 Ragdoll_Options :: struct {
 	mode:          Ragdoll_Mode,
-	// Kilograms per cubic metre; RAGDOLL_DENSITY (water, as a body is) when 0.
+	// Kilograms per cubic metre; RAGDOLL_DENSITY (s&box's flesh) when 0.
 	density:       f32,
 	// The whole body's mass in kilograms, shared by volume; by density when 0.
 	total_mass:    f32,
