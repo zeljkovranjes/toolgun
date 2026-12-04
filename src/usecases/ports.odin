@@ -27,6 +27,9 @@ File_System :: struct {
 	copy_file:      proc(from, to: string) -> bool,
 	// Makes a folder and any missing parents.
 	make_directory: proc(path: string) -> bool,
+	// Removes a file or a folder with all it holds (what a failed Smart
+	// Port wrote in its own new folder).
+	remove_tree:    proc(path: string) -> bool,
 	list_directory: proc(path: string, allocator: runtime.Allocator) -> (entries: []Entry, ok: bool),
 	absolute_path:  proc(path: string, allocator: runtime.Allocator) -> string,
 	// Whether two paths are the same file or folder, through links.

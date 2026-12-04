@@ -54,6 +54,8 @@ Job_Kind :: enum {
 	// The setup plan for the options given; carrying one out.
 	Setup_Plan,
 	Setup,
+	// Smart Port: a model's animation setup brought to another character.
+	Smart_Port,
 }
 
 Job :: struct {
@@ -115,6 +117,10 @@ Job :: struct {
 	restart:   bool,
 	hook:      usecases.Hook_Status,
 	options:   usecases.Setup_Options,
+	// Smart Port: what to port, how far it is, what it made.
+	smartport_request: usecases.Smartport_Request,
+	smartport:         usecases.Smartport_Progress,
+	smartport_result:  usecases.Smartport_Result,
 
 	// Results.
 	ok:        bool,
@@ -228,6 +234,7 @@ job_drop :: proc(job: ^^Job) {
 	usecases.progress_cancel(&job^.progress)
 	usecases.progress_cancel(&job^.update.base)
 	usecases.progress_cancel(&job^.setup.base)
+	sync.atomic_store(&job^.smartport.cancelled, true)
 	append(&retired, job^)
 	job^ = nil
 }
@@ -336,6 +343,9 @@ job_run :: proc(job: ^Job) {
 		}
 	case .Setup:
 		job.ok, job.error = usecases.setup_run(s, job.plan, job.options, job_log(job), &job.setup)
+	case .Smart_Port:
+		job.smartport_result, job.error = usecases.smartport_port(s, job.smartport_request, &job.smartport)
+		job.ok = job.error == ""
 	}
 }
 

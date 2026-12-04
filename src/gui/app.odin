@@ -278,6 +278,9 @@ Dialog :: enum {
 	// written from them.
 	Retarget_Toyxyz_Import,
 	Retarget_Toyxyz_Export,
+	// Smart Port's source model and target character.
+	Smartport_Source,
+	Smartport_Target,
 }
 
 @(private = "file")
@@ -301,12 +304,15 @@ dialog_open_file :: proc(purpose: Dialog) {
 		{name = "All files", pattern = "*"},
 	}
 	@(static) model := [1]sdl.DialogFileFilter{{name = "s&box model", pattern = "vmdl"}}
+	@(static) any_model := [2]sdl.DialogFileFilter{{name = "s&box model, editable or compiled", pattern = "vmdl;vmdl_c"}, {name = "All files", pattern = "*"}}
 	filters: []sdl.DialogFileFilter
 	#partial switch purpose {
 	case .Retarget_Source, .Retarget_Target, .Retarget_Batch:
 		filters = animation[:]
-	case .Retarget_Output:
+	case .Retarget_Output, .Smartport_Target:
 		filters = model[:]
+	case .Smartport_Source:
+		filters = any_model[:]
 	case .Retarget_Toyxyz_Import:
 		filters = toyxyz_mapping_filter[:]
 	case:
@@ -370,6 +376,8 @@ dialog_collect :: proc() {
 		retarget_dialog_answer(answer.purpose, path)
 	case .Retarget_Toyxyz_Import, .Retarget_Toyxyz_Export:
 		toyxyz_dialog_answer(answer.purpose, path)
+	case .Smartport_Source, .Smartport_Target:
+		smartport_dialog_answer(answer.purpose, path)
 	}
 	// The answer may be for another window than the one drawing this frame.
 	for &w in windows {

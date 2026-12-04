@@ -704,7 +704,7 @@ retarget_frame :: proc() {
 	s.last_tick = now
 	extras_play(delta)
 	clip_editor_poll()
-	ui.inert = clip_editor_shown()
+	ui.inert = clip_editor_shown() || smartport_shown()
 	if !ui.inert {
 		extras_take_drops()
 	}
@@ -729,6 +729,7 @@ retarget_frame :: proc() {
 		picker_popups()
 		ui.inert = false
 		clip_editor(delta)
+		smartport_frame()
 	}
 }
 
@@ -751,6 +752,9 @@ retarget_header :: proc() {
 				verdict_chip(compat.verdict)
 			}
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+			if button("retarget-smart-port", "Smart Port…") {
+				smartport_start()
+			}
 			problem := convert_problem()
 			if problem != "" {
 				muted(problem, SIZE_SMALL)
