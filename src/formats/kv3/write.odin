@@ -322,7 +322,7 @@ member_ref :: proc(o: Object, key: string) -> ^Value {
 
 // Sets key to value: in place when the object has the key, else appended
 // (which may move the object, hence the pointer).
-set :: proc(o: ^Object, key: string, value: Value, allocator := context.allocator) {
+object_set :: proc(o: ^Object, key: string, value: Value, allocator := context.allocator) {
 	if ref := member_ref(o^, key); ref != nil {
 		ref^ = value
 		return

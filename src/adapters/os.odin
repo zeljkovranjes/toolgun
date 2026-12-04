@@ -16,6 +16,7 @@ os_services :: proc() -> usecases.Services {
 			write_file = write_file,
 			copy_file = copy_file,
 			make_directory = make_directory,
+			remove_tree = remove_tree,
 			list_directory = list_directory,
 			absolute_path = absolute_path,
 			same = same,
@@ -105,6 +106,11 @@ copy_file :: proc(from, to: string) -> bool {
 make_directory :: proc(path: string) -> bool {
 	err := os.make_directory_all(path)
 	return err == nil || err == os.General_Error.Exist
+}
+
+@(private = "file")
+remove_tree :: proc(path: string) -> bool {
+	return os.remove_all(path) == nil
 }
 
 @(private = "file")

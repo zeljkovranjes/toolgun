@@ -1,0 +1,756 @@
+// Smart Port: bring a model's animation setup to another character, without
+// changing either (humanoid-retargeter's SmartPortHeadless, with its dialog's
+// second mode). The source is recovered from its compiled files; its clips
+// are retargeted onto the target's skeleton on the way. Two modes:
+//
+//   Setup  the source's animations, events, rig settings, graph, attachments,
+//          IK targets and constraints, with the target's mesh, materials and
+//          collision;
+//   Add    the target's own animations and graph stay the default; the
+//          source's clips are added and chosen through a graph selector.
+//
+// Everything goes to a new model and folder in the target's project; nothing
+// existing is overwritten.
+package usecases
+
+import "core:fmt"
+import "core:mem/virtual"
+import "core:path/filepath"
+import "core:slice"
+import "core:strings"
+import "core:sync"
+
+import "../domain"
+import "../formats/dmx"
+import "../formats/kv3"
+import "../formats/model"
+import "../formats/resource"
+
+Smartport_Mode :: enum u8 {
+	Setup,
+	Add,
+}
+
+Smartport_Request :: struct {
+	// The model whose animations are brought over: an asset path
+	// (models/citizen/citizen.vmdl), or a .vmdl or .vmdl_c file with its
+	// compiled file beside it.
+	source:  string,
+	// The character: an editable .vmdl in a project's Assets folder.
+	target:  string,
+	mode:    Smartport_Mode,
+	// An asset folder in the target's project, and the new model's name.
+	folder:  string,
+	name:    string,
+	// The source's graph (asset path); "" for the one its model names.
+	graph:   string,
+	// Folders holding assets by asset path, searched before the source's and
+	// target's own (their projects, the install's addons).
+	roots:   []string,
+	// Target lists kept beside the source's (Setup), e.g. GameDataList.
+	keep:    []string,
+	// Target bones for roles the mapping misses.
+	roles:   map[domain.Role]string,
+	engine:  string,
+}
+
+Smartport_Stage :: enum u8 {
+	Reading,
+	Fitting,
+	Clips,
+	Graph,
+	Writing,
+	Done,
+}
+
+SMARTPORT_STAGE_TEXT := [Smartport_Stage]string {
+	.Reading = "Reading the source and target",
+	.Fitting = "Fitting the source's rig to the target",
+	.Clips   = "Retargeting the source's clips",
+	.Graph   = "Porting the animation graph",
+	.Writing = "Writing the new model",
+	.Done    = "Done",
+}
+
+// Where a port is, for a progress bar; cancelled stops it between clips.
+Smartport_Progress :: struct {
+	stage:     Smartport_Stage,
+	done:      int,
+	total:     int,
+	cancelled: bool,
+}
+
+smartport_progress_read :: proc(p: ^Smartport_Progress) -> (stage: Smartport_Stage, done, total: int) {
+	return sync.atomic_load(&p.stage), sync.atomic_load(&p.done), sync.atomic_load(&p.total)
+}
+
+Smartport_Pair :: struct {
+	source, target: string,
+}
+
+Smartport_Result :: struct {
+	// The new model's file and asset path, its graph's asset path.
+	model_file:   string,
+	model_path:   string,
+	graph_path:   string,
+	// Asset paths of every file written.
+	files:        []string,
+	sequences:    []string,
+	// Source bone to the target bone that took its place.
+	bone_map:     []Smartport_Pair,
+	motion_scale: f32,
+	// False when the skeletons matched and the clips were copied as they are.
+	retargeted:   bool,
+	// Add: the clips the selector offers and its parameter.
+	clips:        []domain.Smartport_Clip,
+	parameter:    string,
+	warnings:     []string,
+}
+
+@(private = "file")
+Smartport_Files :: struct {
+	s:     Services,
+	roots: []string,
+}
+
+// An asset's editable source, by asset path.
+@(private = "file")
+source_text :: proc(f: ^Smartport_Files, path: string) -> (text: string, ok: bool) {
+	file := resolve(f.s, f.roots, path)
+	if file == "" {
+		return "", false
+	}
+	data, read := f.s.files.read_file(file, context.allocator)
+	return string(data), read
+}
+
+// An asset's compiled file, by asset path (with or without _c).
+@(private = "file")
+compiled_file :: proc(f: ^Smartport_Files, path: string) -> string {
+	p := path
+	if strings.has_suffix(strings.to_lower(p, context.temp_allocator), "_c") {
+		p = p[:len(p) - 2]
+	}
+	return resolve(f.s, f.roots, strings.concatenate({p, "_c"}, context.temp_allocator))
+}
+
+@(private = "file")
+read_document :: proc(text, what: string) -> (doc: kv3.Document, error: string) {
+	doc, error = kv3.parse_document(text)
+	if error != "" {
+		error = fmt.aprintf("%s: %s", what, error)
+	}
+	return
+}
+
+// The project Assets folder a file lies in, and its asset path there.
+smartport_asset_path :: proc(file: string, allocator := context.allocator) -> (assets, path: string, ok: bool) {
+	clean, _ := strings.replace_all(file, `\`, "/", allocator)
+	folder := filepath.dir(clean)
+	for _ in 0 ..< 32 {
+		if strings.equal_fold(filepath.base(folder), "Assets") {
+			relative := strings.trim_left(clean[len(folder):], "/")
+			return folder, relative, true
+		}
+		parent := filepath.dir(folder)
+		if parent == folder {
+			break
+		}
+		folder = parent
+	}
+	return "", "", false
+}
+
+// The skeleton of a compiled model, as domain bones (engine space).
+smartport_compiled_skeleton :: proc(m: resource.Model, allocator := context.allocator) -> domain.Skeleton {
+	bones := make([]model.Bone, len(m.bones), allocator)
+	for b, i in m.bones {
+		bones[i] = {b.name, b.parent, {b.position, b.rotation, {1, 1, 1}}}
+	}
+	return {bones = bones, up_axis = .Z, unit_meters = 0.0254, unit_stated = true}
+}
+
+// A model's skeleton in s&box's engine space as it compiles: its compiled
+// file's when there is one beside it, else read from its meshes and turned
+// from their up axis onto Z.
+smartport_target_skeleton :: proc(s: Services, file, engine: string, allocator := context.allocator) -> (skeleton: domain.Skeleton, error: string) {
+	compiled := strings.concatenate({file, "_c"}, context.temp_allocator)
+	if s.files.kind(compiled) == .File {
+		data, ok := s.files.read_file(compiled, allocator)
+		if !ok {
+			return {}, fmt.aprintf("cannot read %s", compiled)
+		}
+		m, model_error := resource.read_model(data, allocator)
+		if model_error != "" {
+			return {}, fmt.aprintf("%s: %s", compiled, model_error)
+		}
+		return smartport_compiled_skeleton(m, allocator), ""
+	}
+	return smartport_mesh_skeleton(s, file, engine, allocator)
+}
+
+// A model's skeleton read from its meshes as it compiles: in engine units
+// (its modifiers' and imports' scales applied), turned from their up axis
+// onto Z, its bones named as the compiler names them.
+smartport_mesh_skeleton :: proc(s: Services, file, engine: string, allocator := context.allocator) -> (skeleton: domain.Skeleton, error: string) {
+	source, open_error := retarget_open(s, file, allocator, engine, images = false)
+	if open_error != "" {
+		return {}, open_error
+	}
+	skeleton = domain.engine_space(source.skeleton, allocator)
+	bones := make([]model.Bone, len(skeleton.bones), allocator)
+	for b, i in skeleton.bones {
+		bones[i] = b
+		bones[i].name = compiled_bone_name(b.name, allocator)
+	}
+	skeleton.bones = bones
+	return skeleton, ""
+}
+
+// A bone's name in a compiled model: the compiler turns every byte but ASCII
+// letters, digits and underscores into an underscore (mixamorig:Hips becomes
+// mixamorig_Hips), and ModelDoc nodes must name bones that way.
+compiled_bone_name :: proc(name: string, allocator := context.allocator) -> string {
+	out := transmute([]byte)strings.clone(name, allocator)
+	for &c in out {
+		switch c {
+		case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9', '_':
+		case:
+			c = '_'
+		}
+	}
+	return string(out)
+}
+
+// Where a port's new model goes, checked: a plain name, a folder inside the
+// target project's Assets, nothing there yet.
+@(private = "file")
+Smartport_Output :: struct {
+	assets, target_file, target_asset: string,
+	folder, name:                       string,
+	model_path, data_folder, graph_path: string,
+	model_file:                         string,
+}
+
+@(private = "file")
+smartport_output :: proc(s: Services, request: Smartport_Request, allocator := context.allocator) -> (o: Smartport_Output, error: string) {
+	context.allocator = allocator
+	o.name = strings.trim_space(request.name)
+	if strings.has_suffix(strings.to_lower(o.name, context.temp_allocator), ".vmdl") {
+		o.name = o.name[:len(o.name) - 5]
+	}
+	if o.name == "" || o.name == "." || o.name == ".." || strings.contains_any(o.name, `/\:*?"<>|`) {
+		return {}, "Use a plain file name for the new model."
+	}
+	o.folder, _ = strings.replace_all(strings.trim_space(request.folder), `\`, "/")
+	o.folder = strings.trim(o.folder, "/")
+	if o.folder == "" {
+		return {}, "Specify an output folder inside Assets."
+	}
+	for part in strings.split(o.folder, "/", context.temp_allocator) {
+		if part == ".." || part == "." || part == "" {
+			return {}, "The output folder must stay inside Assets."
+		}
+	}
+	o.target_file = s.files.absolute_path(request.target, allocator)
+	in_project: bool
+	o.assets, o.target_asset, in_project = smartport_asset_path(o.target_file)
+	if !in_project {
+		return {}, fmt.aprintf("%s is not in a project's Assets folder", request.target)
+	}
+	o.model_path = fmt.aprintf("%s/%s.vmdl", o.folder, o.name)
+	o.data_folder = fmt.aprintf("%s/%s_smart_port", o.folder, o.name)
+	o.graph_path = fmt.aprintf("%s/graphs/%s.vanmgrph", o.data_folder, o.name)
+	o.model_file = join({o.assets, o.model_path})
+	data_root := join({o.assets, o.data_folder}, context.temp_allocator)
+	if s.files.kind(o.model_file) != .Missing || s.files.kind(strings.concatenate({o.model_file, "_c"}, context.temp_allocator)) != .Missing || s.files.kind(data_root) != .Missing {
+		return {}, "That Smart Port output already exists. Choose another name; existing files are never overwritten."
+	}
+	return o, ""
+}
+
+// Why a port cannot start, in the words it would fail with; "" when it can.
+// Only the inputs and the disk are looked at, not the models' contents.
+smartport_problem :: proc(s: Services, request: Smartport_Request) -> string {
+	context.allocator = context.temp_allocator
+	if strings.trim_space(request.source) == "" {
+		return "Choose the model with the animations."
+	}
+	target := strings.trim_space(request.target)
+	if target == "" {
+		return "Choose your character's .vmdl."
+	}
+	if !strings.has_suffix(strings.to_lower(target), ".vmdl") || s.files.kind(target) != .File {
+		return fmt.tprintf("%s is not an .vmdl file", target)
+	}
+	_, error := smartport_output(s, request)
+	return error
+}
+
+// Ports request.source onto request.target. progress may be nil.
+smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smartport_Progress = nil, allocator := context.allocator) -> (result: Smartport_Result, error: string) {
+	context.allocator = allocator
+	set_stage :: proc(p: ^Smartport_Progress, stage: Smartport_Stage, total := 0) {
+		if p != nil {
+			sync.atomic_store(&p.stage, stage)
+			sync.atomic_store(&p.done, 0)
+			sync.atomic_store(&p.total, total)
+		}
+	}
+	cancelled :: proc(p: ^Smartport_Progress) -> bool {
+		return p != nil && sync.atomic_load(&p.cancelled)
+	}
+	set_stage(progress, .Reading)
+	warnings := make([dynamic]string)
+
+	o, output_error := smartport_output(s, request)
+	if output_error != "" {
+		return {}, output_error
+	}
+	assets, target_file, target_asset := o.assets, o.target_file, o.target_asset
+	model_path, data_folder, graph_path, model_file := o.model_path, o.data_folder, o.graph_path, o.model_file
+	// A port that fails or is cancelled takes back what it wrote: its new
+	// folder (nothing else is in it) and the model, if it got that far.
+	started := false
+	defer if error != "" && started {
+		s.files.remove_tree(join({assets, data_folder}, context.temp_allocator))
+		s.files.remove_tree(model_file)
+	}
+
+	// The source, compiled, and the folders assets resolve against.
+	roots := make([dynamic]string)
+	append(&roots, ..request.roots)
+	append(&roots, ..content_roots(s, target_file, request.engine))
+	source_file := request.source
+	if s.files.kind(source_file) == .File {
+		source_file = s.files.absolute_path(source_file, allocator)
+		if !strings.has_suffix(strings.to_lower(source_file, context.temp_allocator), "_c") {
+			source_file = strings.concatenate({source_file, "_c"})
+		}
+		append(&roots, ..content_roots(s, source_file, request.engine))
+	}
+	files := Smartport_Files{s, roots[:]}
+	if s.files.kind(source_file) != .File {
+		source_file = compiled_file(&files, request.source)
+	}
+	if source_file == "" {
+		return {}, fmt.aprintf("The compiled source model %s is not in the content roots.", request.source)
+	}
+	source_data, read_ok := s.files.read_file(source_file, allocator)
+	if !read_ok {
+		return {}, fmt.aprintf("cannot read %s", source_file)
+	}
+	m, model_error := resource.read_model(source_data)
+	if model_error != "" {
+		return {}, fmt.aprintf("%s: %s", source_file, model_error)
+	}
+	if len(m.animations) == 0 {
+		return {}, "The source has no animations."
+	}
+	source := smartport_compiled_skeleton(m)
+
+	target_bytes, target_ok := s.files.read_file(target_file, allocator)
+	if !target_ok {
+		return {}, fmt.aprintf("cannot read %s", target_file)
+	}
+	target_doc, target_error := read_document(string(target_bytes), target_asset)
+	if target_error != "" {
+		return {}, target_error
+	}
+	target, skeleton_error := smartport_target_skeleton(s, target_file, request.engine)
+	if skeleton_error != "" {
+		return {}, skeleton_error
+	}
+	// The target's modifiers scale everything its model holds into engine
+	// units: what the port writes for it is divided by that scale first.
+	units, units_error := domain.smartport_source_scale(target_doc)
+	if units_error != "" {
+		return {}, units_error
+	}
+
+	// The graph that drives the port: the source's (Setup) or the target's (Add).
+	graph_owner := request.mode == .Setup ? "source" : "target"
+	graph_asset := request.graph
+	if request.mode == .Add {
+		graph_asset = kv3.text_of(domain.vmdl_root(&target_doc), "anim_graph_name")
+		if graph_asset == "" {
+			return {}, "The target needs a working animation graph to extend; use the source's setup instead."
+		}
+	} else if graph_asset == "" {
+		for r in m.resource.references {
+			if strings.has_suffix(strings.to_lower(r, context.temp_allocator), ".vanmgrph") {
+				graph_asset = r
+				break
+			}
+		}
+		if graph_asset == "" {
+			return {}, "The source has no animation graph (AnimGraph1 .vanmgrph); its AnimGraph2 graphs are not ported."
+		}
+	}
+	graph_asset, _ = strings.replace_all(graph_asset, `\`, "/")
+	graph_text, graph_found := source_text(&files, graph_asset)
+	if !graph_found {
+		compiled := compiled_file(&files, graph_asset)
+		if compiled == "" {
+			return {}, fmt.aprintf("The %s's animation graph is not in the content roots: %s", graph_owner, graph_asset)
+		}
+		data, ok := s.files.read_file(compiled, allocator)
+		if !ok {
+			return {}, fmt.aprintf("cannot read %s", compiled)
+		}
+		r, read_error := resource.read(data)
+		if read_error != "" {
+			return {}, fmt.aprintf("%s: %s", compiled, read_error)
+		}
+		text, text_error := resource.data_text(r)
+		if text_error != "" {
+			return {}, fmt.aprintf("%s: %s", compiled, text_error)
+		}
+		graph_text = text
+	}
+	graph, graph_error := read_document(graph_text, graph_asset)
+	if graph_error != "" {
+		return {}, graph_error
+	}
+
+	// Subgraphs the graph reaches, for IK goals.
+	subgraphs := make([dynamic]kv3.Document)
+	if request.mode == .Setup {
+		seen := make(map[string]bool, context.temp_allocator)
+		queue := make([dynamic]string, context.temp_allocator)
+		append(&queue, ..domain.smartport_subgraph_references(&graph.root))
+		for len(queue) > 0 {
+			path := pop_front(&queue)
+			key := strings.to_lower(path, context.temp_allocator)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			text, ok := source_text(&files, path)
+			if !ok {
+				append(&warnings, fmt.aprintf("Subgraph %s has no editable source in the content roots; its IK goals are not fitted.", path))
+				continue
+			}
+			doc, doc_error := read_document(text, path)
+			if doc_error != "" {
+				return {}, doc_error
+			}
+			append(&subgraphs, doc)
+			append(&queue, ..domain.smartport_subgraph_references(&doc.root))
+		}
+	}
+
+	// The rig, when the skeletons differ.
+	set_stage(progress, .Fitting)
+	presets := retarget_presets(s)
+	rig: ^domain.Smartport_Rig
+	if domain.smartport_compatibility_error(target, source) != "" {
+		goals := make(map[string]string)
+		bone_names := make([]string, len(m.bones), context.temp_allocator)
+		for b, i in m.bones {
+			bone_names[i] = b.name
+		}
+		attachment_bones: [dynamic]string
+		if request.mode == .Setup {
+			if e := domain.smartport_ik_targets(&m.keyvalues, bone_names, &graph.root, &goals); e != "" {
+				return {}, e
+			}
+			for &sub in subgraphs {
+				if e := domain.smartport_ik_targets(&m.keyvalues, bone_names, &sub.root, &goals); e != "" {
+					return {}, e
+				}
+			}
+			attachment_bones = smartport_attachment_bones(m)
+		}
+		// Role bones as the target compiles them (mixamorig:Hips is mixamorig_Hips).
+		roles := make(map[domain.Role]string, len(request.roles))
+		for role, bone in request.roles {
+			roles[role] = compiled_bone_name(bone)
+		}
+		made, rig_error := domain.smartport_rig_make({
+			source           = source,
+			target           = target,
+			presets          = presets,
+			goals            = goals,
+			attachment_bones = attachment_bones[:],
+			use_attachments  = request.mode == .Setup,
+			target_roles     = roles,
+		})
+		if rig_error != "" {
+			return {}, rig_error
+		}
+		rig = new_clone(made)
+	}
+	if cancelled(progress) {
+		return {}, "Cancelled."
+	}
+
+	// The source's ModelDoc and its clips, retargeted, in the new folder.
+	set_stage(progress, .Clips, len(m.animations))
+	started = true
+	recovered := resource.recover_model(&m)
+	rebase := make(map[string]string)
+	written := make([dynamic]string)
+	clips := make([dynamic]domain.Smartport_Clip)
+	for a, i in m.animations {
+		if cancelled(progress) {
+			return {}, "Cancelled."
+		}
+		relative := recovered.files[i]
+		if strings.to_lower(relative, context.temp_allocator) in rebase {
+			return {}, fmt.aprintf("Recovery produced duplicate files: %s", relative)
+		}
+		asset := fmt.aprintf("%s/source/%s", data_folder, relative)
+		rebase[strings.to_lower(relative)] = asset
+		additive := write_clip(s, &m, a, rig, units, join({assets, asset}))
+		if additive.error != "" {
+			return {}, additive.error
+		}
+		append(&written, asset)
+		append(&clips, domain.Smartport_Clip{a.name, a.looping, additive.additive, a.hidden || a.worldspace})
+		if progress != nil {
+			sync.atomic_add(&progress.done, 1)
+		}
+	}
+	// The recovered text as the library reads it back: six decimals.
+	source_doc, source_doc_error := kv3.parse_document(kv3.write_document(recovered.vmdl, .Six_Decimals))
+	if source_doc_error != "" {
+		return {}, source_doc_error
+	}
+	domain.smartport_rebase(&source_doc.root, rebase, true)
+	domain.smartport_to_source_units(&source_doc.root, units)
+
+	set_stage(progress, .Graph)
+	with_skeleton, with_error := domain.smartport_with_skeleton(target_doc, target, units)
+	if with_error != "" {
+		return {}, with_error
+	}
+	vmdl: kv3.Document
+	apply_error: string
+	if rig == nil {
+		vmdl, apply_error = domain.smartport_apply(with_skeleton, source_doc, graph_path)
+	} else {
+		vmdl, apply_error = domain.smartport_apply_retargeted(with_skeleton, source_doc, graph_path, rig, units)
+	}
+	if apply_error != "" {
+		return {}, apply_error
+	}
+	outputs := make(map[string]kv3.Document)
+	parameter := ""
+	playable := make([dynamic]domain.Smartport_Clip)
+	if request.mode == .Setup {
+		if rig != nil {
+			vmdl = domain.smartport_align_attachments(rig, vmdl, source_doc)
+			vmdl = domain.smartport_align_influences(rig, vmdl, source_doc)
+		}
+		vmdl = domain.smartport_keep_target_entries(vmdl, target_doc, request.keep, &warnings)
+		if rig != nil {
+			reader := domain.Subgraph_Reader{&files, proc(data: rawptr, path: string) -> (doc: kv3.Document, ok: bool) {
+				text, found := source_text((^Smartport_Files)(data), path)
+				if !found {
+					return {}, false
+				}
+				parse_error: string
+				doc, parse_error = kv3.parse_document(text)
+				return doc, parse_error == ""
+			}}
+			copy := domain.smartport_rebase_graph(graph, rig.bone_names, reader, fmt.tprintf("%s/graphs/subgraphs", data_folder))
+			graph = copy.graph
+			for path, doc in copy.subgraphs {
+				outputs[path] = doc
+			}
+			for path in copy.unread {
+				append(&warnings, fmt.aprintf("Subgraph %s has no editable source in the content roots; it still names the source's bones.", path))
+			}
+		}
+		copied, copy_error := domain.stock_graph_copy_for_model(graph, model_path)
+		if copy_error != "" {
+			return {}, copy_error
+		}
+		outputs[graph_path] = copied
+	} else {
+		names: map[string]string
+		merge_error: string
+		vmdl, names, merge_error = domain.smartport_merge_model(with_skeleton, vmdl, graph_path)
+		if merge_error != "" {
+			return {}, merge_error
+		}
+		for c in clips {
+			if !c.hidden {
+				renamed := c
+				renamed.name = names[c.name]
+				append(&playable, renamed)
+			}
+		}
+		extend_error: string
+		ext: kv3.Document
+		ext, parameter, extend_error = domain.smartport_extend_graph(graph, model_path, playable[:])
+		if extend_error != "" {
+			return {}, extend_error
+		}
+		outputs[graph_path] = ext
+	}
+
+	set_stage(progress, .Writing)
+	for path, doc in outputs {
+		if !write_text_file(s, join({assets, path}), kv3.write_document(doc)) {
+			return {}, fmt.aprintf("cannot write %s", path)
+		}
+		append(&written, path)
+	}
+	if request.mode == .Add {
+		guide := fmt.aprintf("%s/clips.txt", data_folder)
+		if !write_text_file(s, join({assets, guide}), domain.smartport_clip_guide(parameter, playable[:])) {
+			return {}, fmt.aprintf("cannot write %s", guide)
+		}
+		append(&written, guide)
+	}
+	if !write_text_file(s, model_file, kv3.write_document(vmdl)) {
+		return {}, fmt.aprintf("cannot write %s", model_file)
+	}
+	append(&written, model_path)
+	slice.sort(written[:])
+
+	result = {
+		model_file   = model_file,
+		model_path   = model_path,
+		graph_path   = graph_path,
+		files        = written[:],
+		sequences    = domain.smartport_sequences(vmdl),
+		retargeted   = rig != nil,
+		motion_scale = rig != nil ? rig.motion_scale : 1,
+		clips        = playable[:],
+		parameter    = parameter,
+		warnings     = warnings[:],
+	}
+	pairs := make([dynamic]Smartport_Pair)
+	for b in m.bones {
+		target_name := b.name
+		if rig != nil {
+			target_name = rig.bone_names[b.name]
+		}
+		append(&pairs, Smartport_Pair{b.name, target_name})
+	}
+	result.bone_map = pairs[:]
+	set_stage(progress, .Done)
+	return result, ""
+}
+
+@(private = "file")
+write_text_file :: proc(s: Services, path, text: string) -> bool {
+	if !s.files.make_directory(filepath.dir(path)) {
+		return false
+	}
+	return s.files.write_file(path, transmute([]byte)text)
+}
+
+// The source's attachment bones: every influence's bone the skeleton has
+// (SmartPortAttachments.BoneNames).
+smartport_attachment_bones :: proc(m: resource.Model, allocator := context.allocator) -> [dynamic]string {
+	out := make([dynamic]string, allocator)
+	for a in m.attachments {
+		for inf in a.influences {
+			i := resource.find_bone(m.bones, inf.bone)
+			if i < 0 {
+				continue
+			}
+			name := m.bones[i].name
+			if !slice.contains(out[:], name) {
+				append(&out, name)
+			}
+		}
+	}
+	return out
+}
+
+@(private = "file")
+Written_Clip :: struct {
+	additive: bool,
+	error:    string,
+}
+
+// Decodes one of the source's clips, retargets it with the rig (when there is
+// one) and writes its DMX in the target's source units (engine units divided
+// by units, which the target's modifiers scale back).
+@(private = "file")
+write_clip :: proc(s: Services, m: ^resource.Model, a: resource.Animation, rig: ^domain.Smartport_Rig, units: f32, file: string) -> (out: Written_Clip) {
+	caller := context.allocator
+	arena, temp: virtual.Arena
+	if virtual.arena_init_growing(&arena) != nil || virtual.arena_init_growing(&temp) != nil {
+		return {error = "out of memory"}
+	}
+	defer virtual.arena_destroy(&arena)
+	defer virtual.arena_destroy(&temp)
+	scratch := virtual.arena_allocator(&arena)
+	// The retargeter's scratch, gone with the clip.
+	context.temp_allocator = virtual.arena_allocator(&temp)
+	ns := len(m.bones)
+	nf := len(m.flex)
+	frames := max(a.frames, 0)
+	clip := model.Clip {
+		name         = a.name,
+		fps          = a.fps,
+		frames       = frames,
+		bone_count   = ns,
+		translations = make([][3]f32, frames * ns, scratch),
+		rotations    = make([]quaternion128, frames * ns, scratch),
+		scales       = make([][3]f32, frames * ns, scratch),
+	}
+	weights := make([]f32, frames * nf, scratch)
+	frame := resource.frame_make(m.bones, nf, scratch)
+	for f in 0 ..< frames {
+		resource.frame_clear(&frame, m.bones)
+		resource.decode_frame(a, f, &frame)
+		for b in 0 ..< ns {
+			clip.translations[f * ns + b] = frame.positions[b]
+			clip.rotations[f * ns + b] = frame.rotations[b]
+			clip.scales[f * ns + b] = {1, 1, 1}
+		}
+		copy(weights[f * nf:], frame.datas)
+	}
+	skeleton := smartport_compiled_skeleton(m^, scratch)
+	scale: f32 = 1
+	if rig != nil {
+		out.additive = a.delta || (frames > 0 && domain.smartport_is_delta_pose(rig, clip.translations[:ns]))
+		context.allocator = scratch
+		clip = domain.smartport_transfer(rig, clip, out.additive, scratch)
+		skeleton = rig.target
+		scale = rig.motion_scale
+	} else {
+		out.additive = a.delta
+	}
+	for &t in clip.translations {
+		t /= units
+	}
+	if units != 1 {
+		bones := make([]model.Bone, len(skeleton.bones), scratch)
+		copy(bones, skeleton.bones)
+		for &b in bones {
+			b.rest.translation /= units
+		}
+		skeleton.bones = bones
+	}
+	motion: [][4]f32
+	if len(a.movements) > 0 {
+		motion = make([][4]f32, frames, scratch)
+		for f in 0 ..< frames {
+			position, angle := resource.movement_at(a, f32(f) / max(a.fps, 1))
+			position *= scale / units
+			motion[f] = {position.x, position.y, position.z, angle}
+		}
+	}
+	data := dmx.write_recovered_animation({
+		skeleton  = skeleton,
+		fps       = a.fps,
+		frames    = frames,
+		positions = clip.translations,
+		rotations = clip.rotations,
+		flex      = m.flex,
+		weights   = weights,
+		motion    = motion,
+	}, filepath.stem(file), scratch)
+	if !s.files.make_directory(filepath.dir(file)) || !s.files.write_file(file, data) {
+		return {error = fmt.aprintf("cannot write %s", file, allocator = caller)}
+	}
+	return out
+}

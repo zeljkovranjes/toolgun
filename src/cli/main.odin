@@ -75,6 +75,9 @@ Usage:
                           [--foot-stiffness X] [--source-floor soles|origin] [--target-floor soles|origin]
                           [--source-floor-offset M] [--target-floor-offset M]
                           [--heel-marker OUT,UP,FWD] [--ball-marker OUT,UP,FWD]
+  toolgun retarget smart-port --source MODEL --target VMDL --to DIR --name NAME
+                          [--mode setup|add] [--graph PATH] [--keep LIST] [--role ROLE=BONE,...]
+                          [--root DIR,...] [--engine DIR]
   toolgun retarget duo --a SRC[:TRACK] --a-target VMDL --b SRC[:TRACK] --b-target VMDL
                           (--to DIR | --append) [--a-clip NAME] [--b-clip NAME] [--name NAME]
                           [--a-preset NAME] [--a-target-preset NAME] (and --b-...) [--passes LIST]
@@ -173,6 +176,19 @@ retarget mapping-export writes the mappings of two rigs (as convert maps them, o
 --preset and --target-preset) as a Toyxyz Blender Retargeter bone mapping file, for
 its Import; mapping-import reads such a file onto two rigs and saves each side as a
 user preset, "NAME source" and "NAME target" (retarget presets lists their names).
+retarget smart-port brings a model's animation setup to another character as a new
+model, DIR/NAME.vmdl in the target's project, with its data in DIR/NAME_smart_port;
+neither model is changed and nothing is overwritten. The source (an asset path such
+as models/citizen/citizen.vmdl, or a model file) is read from its compiled files; its
+clips are retargeted onto the target's skeleton when the two differ. --mode setup
+(the default) gives the target the source's animations, events, rig settings, graph
+(its subgraphs copied where they name renamed bones), attachments, IK targets and
+constraints, keeping the target's mesh, materials and collision; --keep keeps the
+target's own entries of those lists (GameDataList, BoneMarkupList, ...). --mode add
+keeps the target's animations and graph as the default and adds the source's clips,
+chosen through the graph parameter hr_smartport_clip (DIR/NAME_smart_port/clips.txt
+lists them). --role names target bones for humanoid roles the mapping misses; --root
+adds folders assets are looked up in.
 retarget duo retargets two interacting characters together: each slot is a source
 and its character (TRACK: an index or the bone at its top, for a file holding two
 skeletons; two files play in sync) onto its own target (the source itself keeps its
@@ -272,6 +288,8 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 			return retarget_mirror_command(s, args[2:])
 		case "duo":
 			return retarget_duo_command(s, args[2:])
+		case "smart-port":
+			return retarget_smartport_command(s, args[2:])
 		}
 		return usage_error(fmt.tprintf("unknown retarget command '%s'", args[1]))
 	case "rig":

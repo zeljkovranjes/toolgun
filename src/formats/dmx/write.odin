@@ -293,6 +293,232 @@ write_animation :: proc(skeleton: model.Skeleton, clip: model.Clip, name: string
 	return write_doc(&d, pick(encoding, text_size), text_size, allocator)
 }
 
+// An animation recovered from a compiled model, as humanoid-retargeter's
+// ValveResourceFormat writes it (ModelExtract.ToDmxAnim): a channel pair per
+// bone (positions that never move get two extra keys before 0, without which
+// ModelDoc drops the channel), the root motion as the model's own transform
+// (_p, _o), and a weight channel per flex controller. Each frame's poses are
+// at frame * bone count + bone; flex values at frame * controller count + k;
+// motion is position and yaw in degrees per frame, or nil.
+Recovered_Animation :: struct {
+	skeleton:  model.Skeleton,
+	fps:       f32,
+	frames:    int,
+	positions: [][3]f32,
+	rotations: []quaternion128,
+	flex:      []string,
+	weights:   []f32,
+	motion:    [][4]f32,
+	// Also names the skeleton the file's model, which skeleton importers
+	// (.skel) look for.
+	is_model:  bool,
+}
+
+write_recovered_animation :: proc(a: Recovered_Animation, name: string, allocator := context.allocator) -> []byte {
+	n := len(a.skeleton.bones)
+	d := Doc {
+		name = name,
+	}
+	rate := max(a.fps, 1)
+	root := element(&d, "DmElement")
+	place(&d, root)
+	set_string(root, "name", "root")
+	skeleton := element(&d, "DmeModel", element_id(name, "skeleton"))
+	set_string(skeleton, "name", "")
+	transform := element(&d, "DmeTransform", element_id(name, "skeleton transform"))
+	set_string(transform, "name", "")
+	set_floats(transform, "position", .Vector3, {0, 0, 0})
+	set_floats(transform, "orientation", .Quaternion, {0, 0, 0, 1})
+	set_element(skeleton, "transform", transform)
+	set_element(skeleton, "shape", nil)
+	set_bool(skeleton, "visible", true)
+	joints := make([]^Node, n, context.temp_allocator)
+	transforms := make([]^Node, n, context.temp_allocator)
+	for &b, i in a.skeleton.bones {
+		joints[i] = element(&d, "DmeJoint", element_id(name, "joint:", b.name))
+		transforms[i] = element(&d, "DmeTransform", element_id(name, "transform:", b.name))
+		set_string(transforms[i], "name", b.name)
+		set_floats(transforms[i], "position", .Vector3, b.rest.translation[:])
+		set_floats(transforms[i], "orientation", .Quaternion, xyzw(b.rest.rotation))
+	}
+	roots := make([dynamic]^Node, 0, 4, context.temp_allocator)
+	for b, i in a.skeleton.bones {
+		if b.parent < 0 {
+			append(&roots, joints[i])
+		}
+	}
+	set_elements(skeleton, "children", roots[:])
+	joint_list := make([]^Node, n + 1, context.temp_allocator)
+	joint_list[0] = skeleton
+	copy(joint_list[1:], joints)
+	set_elements(skeleton, "jointList", joint_list)
+	set_elements(skeleton, "baseStates", nil)
+	axes := element(&d, "DmeAxisSystem")
+	set_string(axes, "name", "")
+	set_int(axes, "upAxis", 3)
+	set_int(axes, "forwardParity", 1)
+	set_int(axes, "coordSys", 0)
+	set_element(skeleton, "axisSystem", axes)
+	for b, i in a.skeleton.bones {
+		joint := joints[i]
+		set_string(joint, "name", b.name)
+		set_element(joint, "transform", transforms[i])
+		set_element(joint, "shape", nil)
+		set_bool(joint, "visible", true)
+		kids := make([dynamic]^Node, 0, 4, context.temp_allocator)
+		for c, k in a.skeleton.bones {
+			if c.parent == i {
+				append(&kids, joints[k])
+			}
+		}
+		set_elements(joint, "children", kids[:])
+	}
+
+	list := element(&d, "DmeAnimationList", element_id(name, "animationList"))
+	set_string(list, "name", "")
+	clip := element(&d, "DmeChannelsClip", element_id(name, "clip"))
+	set_string(clip, "name", "")
+	time_frame := element(&d, "DmeTimeFrame")
+	set_string(time_frame, "name", "")
+	duration: f32 = a.frames > 0 ? f32(a.frames - 1) / rate : 0
+	set_floats(time_frame, "start", .Time, {0})
+	set_floats(time_frame, "duration", .Time, {duration})
+	set_floats(time_frame, "offset", .Time, {0})
+	set_floats(time_frame, "scale", .Float, {1})
+	set_element(clip, "timeFrame", time_frame)
+	set_floats(clip, "color", .Color, {0, 0, 0, 0})
+	set_string(clip, "text", "")
+	set_bool(clip, "mute", false)
+	set_elements(clip, "trackGroups", nil)
+	set_floats(clip, "displayScale", .Float, {1})
+	channels := make([dynamic]^Node, 0, 2 * n + 2 + len(a.flex), context.temp_allocator)
+	times := make([]f32, a.frames, context.temp_allocator)
+	for &t, f in times {
+		t = f32(f) / rate
+	}
+	if a.frames > 0 {
+		if a.motion != nil {
+			positions := make([][3]f32, a.frames, context.temp_allocator)
+			rotations := make([][4]f32, a.frames, context.temp_allocator)
+			for f in 0 ..< a.frames {
+				m := a.motion[f]
+				positions[f] = m.xyz
+				half := m[3] * 0.0174532925 / 2
+				rotations[f] = {0, 0, math.sin(half), math.cos(half)}
+			}
+			append(&channels, recovered_channel(&d, "_p", transform, "position", .Vector3_Array, flat(positions), times, true))
+			append(&channels, recovered_channel(&d, "_o", transform, "orientation", .Quaternion_Array, flat(rotations), times, false))
+		}
+		for b, i in a.skeleton.bones {
+			positions := make([][3]f32, a.frames, context.temp_allocator)
+			rotations := make([][4]f32, a.frames, context.temp_allocator)
+			for f in 0 ..< a.frames {
+				positions[f] = a.positions[f * n + i]
+				q := a.rotations[f * n + i]
+				rotations[f] = {imag(q), jmag(q), kmag(q), real(q)}
+			}
+			append(&channels, recovered_channel(&d, concat(b.name, "_p"), transforms[i], "position", .Vector3_Array, flat(positions), times, true))
+			append(&channels, recovered_channel(&d, concat(b.name, "_o"), transforms[i], "orientation", .Quaternion_Array, flat(rotations), times, false))
+		}
+		nf := len(a.flex)
+		for flex, k in a.flex {
+			target := element(&d, "DmElement")
+			set_string(target, "name", flex)
+			set_floats(target, "flexWeight", .Float, {0})
+			values := make([]f32, a.frames, context.temp_allocator)
+			for f in 0 ..< a.frames {
+				values[f] = a.weights[f * nf + k]
+			}
+			append(&channels, recovered_channel(&d, concat(flex, "_flex_channel"), target, "flexWeight", .Float_Array, values, times, false))
+		}
+	}
+	set_elements(clip, "channels", channels[:])
+	set_floats(clip, "frameRate", .Float, {a.fps})
+	set_elements(list, "animations", {clip})
+
+	tags := element(&d, "DmeExportTags")
+	set_string(tags, "name", "exportTags")
+	// ModelDoc imports DMX animations only from this application.
+	set_string(tags, "app", "sfm")
+	set_string(tags, "source", "Generated with toolgun")
+	set_element(root, "skeleton", skeleton)
+	set_element(root, "animationList", list)
+	set_element(root, "exportTags", tags)
+	if a.is_model {
+		set_element(root, "model", skeleton)
+	}
+	return write_binary(&d, allocator)
+}
+
+// One channel of a recovered animation, a key per time. A position channel
+// that never moves gets two keys before 0 (ModelDoc's no-motion workaround).
+@(private = "file")
+recovered_channel :: proc(d: ^Doc, name: string, target: ^Node, attribute: string, type: Type, values: []f32, times: []f32, position: bool) -> ^Node {
+	keys_times := times
+	keys := values
+	if position && len(times) > 0 && !moves(values) {
+		keys_times = make([]f32, len(times) + 2, context.temp_allocator)
+		keys = make([]f32, len(values) + 6, context.temp_allocator)
+		keys_times[0], keys_times[1] = -0.1, -0.05
+		copy(keys_times[2:], times)
+		keys[0], keys[1], keys[2] = values[0], values[1], values[2] + 0.0001
+		keys[3], keys[4], keys[5] = values[0], values[1], values[2]
+		copy(keys[6:], values)
+	}
+	c := element(d, "DmeChannel")
+	set_string(c, "name", name)
+	set_element(c, "fromElement", nil)
+	set_string(c, "fromAttribute", "")
+	set_int(c, "fromIndex", 0)
+	set_element(c, "toElement", target)
+	set_string(c, "toAttribute", attribute)
+	set_int(c, "toIndex", 0)
+	set_int(c, "mode", 3)
+	kind := type == .Vector3_Array ? "Vector3" : type == .Quaternion_Array ? "Quaternion" : "Float"
+	log_name := type == .Vector3_Array ? "vector3 log" : type == .Quaternion_Array ? "quaternion log" : "float log"
+	log := element(d, concat(concat("Dme", kind), "Log"))
+	set_string(log, "name", log_name)
+	layer := element(d, concat(concat("Dme", kind), "LogLayer"))
+	set_string(layer, "name", log_name)
+	set_floats(layer, "times", .Time_Array, keys_times)
+	set_ints(layer, "curvetypes", nil)
+	set_floats(layer, "values", type, keys)
+	set_elements(log, "layers", {layer})
+	set_element(log, "curveinfo", nil)
+	set_bool(log, "usedefaultvalue", false)
+	#partial switch type {
+	case .Vector3_Array:
+		set_floats(log, "defaultvalue", .Vector3, {0, 0, 0})
+	case .Quaternion_Array:
+		set_floats(log, "defaultvalue", .Quaternion, {0, 0, 0, 0})
+	case:
+		set_floats(log, "defaultvalue", .Float, {0})
+	}
+	for axis in ([?]string{"bookmarksX", "bookmarksY", "bookmarksZ"}) {
+		set_floats(log, axis, .Time_Array, nil)
+	}
+	set_element(c, "log", log)
+	return c
+}
+
+// Whether consecutive positions ever differ by 0.01 or more.
+@(private = "file")
+moves :: proc(values: []f32) -> bool {
+	count := len(values) / 3
+	if count <= 1 {
+		return false
+	}
+	for i in 1 ..< count {
+		dx := values[3 * i] - values[3 * i - 3]
+		dy := values[3 * i + 1] - values[3 * i - 2]
+		dz := values[3 * i + 2] - values[3 * i - 1]
+		if math.sqrt(dx * dx + dy * dy + dz * dz) >= 0.01 {
+			return true
+		}
+	}
+	return false
+}
+
 @(private = "file")
 pick :: proc(encoding: Encoding, text_size: int) -> Encoding {
 	if encoding == .Auto {

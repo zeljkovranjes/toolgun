@@ -75,12 +75,12 @@ get_string :: proc(v: Value, key: string) -> string {
 }
 
 get_number :: proc(v: Value, key: string, fallback: f64) -> f64 {
-	n, ok := number(get(v, key))
+	n, ok := value_number(get(v, key))
 	return ok ? n : fallback
 }
 
 // A number of either kind as f64.
-number :: proc(v: Value) -> (n: f64, ok: bool) {
+value_number :: proc(v: Value) -> (n: f64, ok: bool) {
 	#partial switch x in v {
 	case f64:
 		return x, true

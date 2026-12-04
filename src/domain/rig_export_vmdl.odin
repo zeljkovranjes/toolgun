@@ -313,7 +313,7 @@ nodes_of :: proc(node: ^kv3.Value, out: ^[dynamic]^kv3.Value) {
 set_member :: proc(node: ^kv3.Value, key: string, value: kv3.Value) {
 	o, ok := &node.(kv3.Object)
 	if ok {
-		kv3.set(o, key, value)
+		kv3.object_set(o, key, value)
 	}
 }
 
@@ -477,7 +477,7 @@ rig_reference_model_doc_scale :: proc(settings: string) -> (scale: f32, error: s
 			return 0, "Mirrored reference modifiers are unsupported."
 		}
 	}
-	n, ok := kv3.number(kv3.get(m, "scale"))
+	n, ok := kv3.value_number(kv3.get(m, "scale"))
 	if !ok {
 		return 0, "Missing reference scale."
 	}
@@ -683,7 +683,7 @@ fit_attachments :: proc(root: ^kv3.Value, rig: ^Rig_Generated) -> string {
 		}
 		local: [3]f32
 		for v, k in values {
-			n, ok := kv3.number(v)
+			n, ok := kv3.value_number(v)
 			if !ok {
 				return "Invalid attachment position."
 			}
