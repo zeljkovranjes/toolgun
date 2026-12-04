@@ -48,6 +48,14 @@ Weapon_Setup :: struct {
 	action_seconds:            map[Animation_Role]f32,
 	action_seconds_key:        string,
 	export_first_person:       bool,
+	// toolgun's extension: the player's eye the viewmodel is placed for, in
+	// the weapon's canonical space (inches; angles pitch, yaw, roll in
+	// degrees) and the field of view it is framed for. Without eye_manual
+	// the automatic pick (or the file's camera) is used and written here.
+	eye_manual:                bool,
+	eye_position:              Vec3,
+	eye_angles:                Vec3,
+	eye_fov:                   f32,
 	arms_source:               string,
 	take_splits:               map[string][dynamic]int,
 	max_texture_size:          int,
@@ -85,6 +93,7 @@ setup_default :: proc(allocator := context.allocator) -> Weapon_Setup {
 		use_support_hand = true,
 		index_on_trigger = true,
 		weapon_animations = make(map[Animation_Role]Animation_Binding),
+		eye_fov = EYE_DEFAULT_FOV,
 		third_person = make(map[Animation_Role]Character_Animation),
 		action_seconds = make(map[Animation_Role]f32),
 		export_first_person = true,

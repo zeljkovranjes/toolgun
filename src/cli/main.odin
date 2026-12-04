@@ -106,8 +106,9 @@ Usage:
   toolgun arm api describe | submit REQUEST.json [--project DIR] [--engine DIR]
   toolgun arm mano REQUEST.json [--engine DIR]
   toolgun weapon FILE [--project DIR] [--character citizen|human] [--type TYPE] [--hold N]
-                          [--name NAME] [--setup FILE.weapon.json] [--folder DIR] [--dry-run]
-                          [--json] [--timing]
+                          [--name NAME] [--setup FILE.weapon.json] [--folder DIR]
+                          [--eye X,Y,Z] [--eye-angles P,Y,R] [--fov DEG] [--eye-auto]
+                          [--dry-run] [--json] [--timing]
   toolgun hook [on|off] [--restart-steam]
   toolgun run -- COMMAND...
 

@@ -262,6 +262,12 @@ setup_to_json :: proc(s: ^Weapon_Setup, allocator := context.allocator) -> strin
 	put(&o, "ActionSeconds", secs)
 	put(&o, "ActionSecondsKey", s.action_seconds_key)
 	put(&o, "ExportFirstPerson", s.export_first_person)
+	eye := make(jsondoc.Object)
+	put(&eye, "Manual", s.eye_manual)
+	put(&eye, "Position", v3(s.eye_position))
+	put(&eye, "Angles", v3(s.eye_angles))
+	put(&eye, "FieldOfView", num(s.eye_fov))
+	put(&o, "ToolgunFirstPersonEye", eye)
 	put(&o, "ArmsSource", s.arms_source)
 	splits := make(jsondoc.Object)
 	for k, v in s.take_splits {
@@ -645,6 +651,12 @@ setup_from_json :: proc(text: string, allocator := context.allocator) -> (s: Wea
 	}
 	s.action_seconds_key = r_str(o, "ActionSecondsKey")
 	s.export_first_person = r_bool(o, "ExportFirstPerson", true)
+	if eye, has := r_obj(o, "ToolgunFirstPersonEye"); has {
+		s.eye_manual = r_bool(eye, "Manual", false)
+		s.eye_position = r_v3(eye, "Position", {})
+		s.eye_angles = r_v3(eye, "Angles", {})
+		s.eye_fov = r_f32(eye, "FieldOfView", EYE_DEFAULT_FOV)
+	}
 	s.arms_source = r_str(o, "ArmsSource")
 	if splits, has := r_obj(o, "TakeSplits"); has {
 		for m in splits {

@@ -52,6 +52,11 @@ Weapon_Session :: struct {
 	holds:      [dynamic]Weapon_Hold_Score,
 	checks:     []weapon.Check_Result,
 	timings:    [dynamic]Weapon_Timing,
+	// The eye the analysis picks for the viewmodel (the file's camera or
+	// the automatic pick), kept beside the setup's placement.
+	eye_auto:        weapon.XForm,
+	eye_auto_source: string,
+	has_eye:         bool,
 }
 
 Weapon_Hold_Score :: struct {
@@ -68,6 +73,17 @@ Weapon_Open_Request :: struct {
 	type:      Maybe(weapon.Weapon_Type),
 	hold_type: Maybe(int),
 	name:      string,
+	// The first-person eye placed by hand (canonical inches, angles in
+	// degrees) and its field of view; nil keeps the setup's or the pick.
+	eye_position: Maybe(weapon.Vec3),
+	eye_angles:   Maybe(weapon.Vec3),
+	eye_fov:      Maybe(f32),
+	// Drop a hand placement and use the automatic pick again.
+	eye_reset:    bool,
+	// A project (and folder under Assets) whose earlier bake's setup is
+	// read when setup is "", so a re-import keeps its choices.
+	project:      string,
+	folder:       string,
 	// The quick grip only (the window's first preview).
 	fast:      bool,
 }
@@ -161,6 +177,7 @@ weapon_read :: proc(s: Services, path: string, allocator := context.allocator) -
 		materials         = source,
 		embedded_textures = embedded,
 	}
+	weapon_match_texture_sets(s, &session)
 	return session, ""
 }
 
@@ -200,14 +217,27 @@ weapon_open :: proc(s: Services, request: Weapon_Open_Request, allocator := cont
 	lap(session, "read", &start)
 	previous: Maybe(weapon.Weapon_Setup)
 	options: weapon.Analyze_Options
-	if request.setup != "" {
-		text, ok := s.files.read_file(request.setup, context.temp_allocator)
+	setup_path := request.setup
+	if setup_path == "" && request.project != "" {
+		name := weapon.engine_sequence(request.name != "" ? request.name : weapon.safe_name(request.path, context.temp_allocator))
+		folder := request.folder != "" ? strings.trim(request.folder, "/") : strings.concatenate({"weapons/", name}, context.temp_allocator)
+		project := s.files.absolute_path(request.project, context.temp_allocator)
+		if strings.has_suffix(strings.to_lower(project, context.temp_allocator), ".sbproj") {
+			project = filepath.dir(project)
+		}
+		earlier := join({project, "Assets", folder, strings.concatenate({name, ".weapon.json"}, context.temp_allocator)}, context.temp_allocator)
+		if s.files.kind(earlier) == .File {
+			setup_path = earlier
+		}
+	}
+	if setup_path != "" {
+		text, ok := s.files.read_file(setup_path, context.temp_allocator)
 		if !ok {
-			return session, fmt.aprintf("Cannot read %s.", request.setup)
+			return session, fmt.aprintf("Cannot read %s.", setup_path)
 		}
 		p, e, parsed := weapon.setup_from_json(string(text))
 		if !parsed {
-			return session, fmt.aprintf("%s: %s", request.setup, e)
+			return session, fmt.aprintf("%s: %s", setup_path, e)
 		}
 		if p.orientation_manual {
 			options.rotation = p.model_rotation
@@ -236,6 +266,32 @@ weapon_open :: proc(s: Services, request: Weapon_Open_Request, allocator := cont
 	}
 	session.setup = weapon.auto_setup(session.analysis, previous)
 	session.setup.character = weapon.CHARACTER_NAMES[request.character]
+	if session.analysis.arm_count > 0 {
+		session.eye_auto, session.eye_auto_source, _ = weapon.first_person_eye(session.analysis)
+		session.has_eye = true
+	}
+	if request.eye_reset {
+		session.setup.eye_manual = false
+	}
+	if p, ok := request.eye_position.?; ok {
+		if !session.setup.eye_manual {
+			session.setup.eye_angles = weapon.eye_angles(session.eye_auto.rot)
+		}
+		session.setup.eye_position, session.setup.eye_manual = p, true
+	}
+	if p, ok := request.eye_angles.?; ok {
+		if !session.setup.eye_manual {
+			session.setup.eye_position = session.eye_auto.pos
+		}
+		session.setup.eye_angles, session.setup.eye_manual = p, true
+	}
+	if f, ok := request.eye_fov.?; ok {
+		session.setup.eye_fov = f
+	}
+	if !session.setup.eye_manual && session.has_eye {
+		session.setup.eye_position = session.eye_auto.pos
+		session.setup.eye_angles = weapon.eye_angles(session.eye_auto.rot)
+	}
 	lap(session, "set up", &start)
 	session.character = new(weapon.Character_Data)
 	session.character^, error = weapon.character_load(request.character)
@@ -251,6 +307,17 @@ weapon_open :: proc(s: Services, request: Weapon_Open_Request, allocator := cont
 	lap(session, "grip", &start)
 	session.checks = weapon.validate({setup = &session.setup, analysis = session.analysis, grip = session.has_grip ? &session.grip : nil})
 	return session, ""
+}
+
+// The eye the viewmodel is baked for: the setup's hand placement, else the
+// analysis's pick; with its field of view and where it comes from.
+weapon_eye :: proc(session: ^Weapon_Session) -> (eye: weapon.XForm, fov: f32, source: string) {
+	s := &session.setup
+	fov = s.eye_fov > 1 ? s.eye_fov : weapon.EYE_DEFAULT_FOV
+	if s.eye_manual {
+		return {s.eye_position, weapon.eye_rotation(s.eye_angles)}, fov, "the placement set by hand"
+	}
+	return session.eye_auto, fov, session.eye_auto_source
 }
 
 @(private = "file")
@@ -866,8 +933,9 @@ weapon_bake :: proc(s: Services, session: ^Weapon_Session, request: Weapon_Bake_
 		result.fp_graph = fp_graph
 		result.fp_prefab = strings.concatenate({folder, "/", fp_name, ".prefab"})
 		fp_loop := fp_graph == "" && len(fp_sequences) > 0 ? fp_sequences[0] : ""
-		put_text(&b, result.fp_prefab, viewmodel_prefab(result.fp_prefab, fp_name, fp_model, fp_loop, fp.eye))
-		append(&result.notes, fmt.aprintf("First-person viewmodel: %s, seen from %s. Parent %s under the camera.", fp_name, fp.eye_source, filepath.base(result.fp_prefab)))
+		eye, fov, eye_source := weapon_eye(session)
+		put_text(&b, result.fp_prefab, viewmodel_prefab(result.fp_prefab, fp_name, fp_model, fp_loop, eye))
+		append(&result.notes, fmt.aprintf("First-person viewmodel: %s, seen from %s, framed for a %.0f degree field of view. Parent %s under the camera.", fp_name, eye_source, fov, filepath.base(result.fp_prefab)))
 	}
 	tick(&result, "viewmodel", &start)
 	// The prefabs.

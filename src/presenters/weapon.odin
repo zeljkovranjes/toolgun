@@ -91,6 +91,9 @@ weapon_summary :: proc(session: ^usecases.Weapon_Session, allocator := context.a
 	for n in a.notes {
 		fmt.sbprintfln(&b, "note     %s", n)
 	}
+	for n in session.asset.notes {
+		fmt.sbprintfln(&b, "note     %s", n)
+	}
 	for c in session.checks {
 		if c.severity != .Ok {
 			fmt.sbprintfln(&b, "check    %v %s: %s", c.severity, c.name, c.message)
@@ -179,6 +182,84 @@ weapon_json :: proc(session: ^usecases.Weapon_Session, bake: ^usecases.Weapon_Ba
 		jsondoc.set(&fo, "source", fp.eye_source)
 		jsondoc.set(&fo, "camera", fp.camera_bone)
 		jsondoc.set(&fo, "origin", vec(a.source_origin))
+		jsondoc.set(&fo, "eye_angles", vec(weapon.eye_angles(fp.eye.rot)))
+		eye_score, eye_problems := weapon.score_eye(a, fp.eye, context.temp_allocator)
+		jsondoc.set(&fo, "eye_score", num(eye_score))
+		jsondoc.set(&fo, "eye_problems", eye_problems)
+		candidates := make(jsondoc.Array)
+		if fp.camera_bone != "" {
+			// The automatic rule run as if the camera were not usable, and
+			// with no camera bones at all, against the authored camera.
+			auto, auto_source := weapon.auto_eye(a)
+			jsondoc.set(&fo, "auto", auto_source)
+			jsondoc.set(&fo, "auto_from_camera", num(weapon.distance(auto.pos, fp.eye.pos)))
+			jsondoc.set(&fo, "auto_angle_from_camera", num(weapon.q_angle_between(auto.rot, fp.eye.rot) * 180 / 3.14159265))
+			plain := weapon.eye_candidates(a, false, context.temp_allocator)[0]
+			jsondoc.set(&fo, "without_cameras", plain.name)
+			jsondoc.set(&fo, "without_cameras_eye", vec(plain.eye.pos))
+			jsondoc.set(&fo, "without_cameras_from_camera", num(weapon.distance(plain.eye.pos, fp.eye.pos)))
+		}
+		for c in weapon.eye_candidates(a, allocator = context.temp_allocator) {
+			co := make(jsondoc.Object)
+			jsondoc.set(&co, "name", c.name)
+			jsondoc.set(&co, "eye", vec(c.eye.pos))
+			jsondoc.set(&co, "angles", vec(weapon.eye_angles(c.eye.rot)))
+			jsondoc.set(&co, "score", num(c.score))
+			jsondoc.set(&co, "problems", c.problems)
+			if fp.camera_bone != "" {
+				jsondoc.set(&co, "from_camera", num(weapon.distance(c.eye.pos, fp.eye.pos)))
+			}
+			append(&candidates, co)
+		}
+		jsondoc.set(&fo, "candidates", candidates)
+		jsondoc.set(&fo, "reference", fmt.tprintf("%s frame %d", a.reference_clip, a.reference_frame))
+		mats := make(jsondoc.Array)
+		for m in session.materials.materials {
+			mo := make(jsondoc.Object)
+			jsondoc.set(&mo, "name", m.name)
+			jsondoc.set(&mo, "color", m.color_texture)
+			jsondoc.set(&mo, "normal", m.normal_texture)
+			append(&mats, mo)
+		}
+		jsondoc.set(&o, "source_materials", mats)
+		world := weapon.rest_world(a)
+		jsondoc.set(&fo, "bore", vec(a.bore_start))
+		jsondoc.set(&fo, "bounds_min", vec(a.weapon_bounds.min))
+		jsondoc.set(&fo, "bounds_max", vec(a.weapon_bounds.max))
+		if origin, _, has := weapon.shoulder_frame(a, world); has {
+			frame := weapon.eye_frame(a, world)
+			jsondoc.set(&fo, "shoulders", vec(origin))
+			jsondoc.set(&fo, "up", vec(weapon.file_up(a)))
+			jsondoc.set(&fo, "forward", vec(weapon.rest_forward(a, world)))
+			ref := weapon.reference_world(a)
+			move := weapon.compose(world[a.root_bone], weapon.inverse(ref[a.root_bone]))
+			jsondoc.set(&fo, "bore_rest", vec(weapon.transform_point(move, a.bore_start)))
+			jsondoc.set(&fo, "muzzle_rest", vec(weapon.transform_point(move, a.bore_end)))
+			c := weapon.b_center(a.weapon_bounds)
+			jsondoc.set(&fo, "top_rest", vec(weapon.transform_point(move, {c.x, c.y, a.weapon_bounds.max.z})))
+			jsondoc.set(&fo, "rear_rest", vec(weapon.transform_point(move, {a.weapon_bounds.min.x, c.y, c.z})))
+			for side in weapon.Side {
+				if hand, built := weapon.hand_rig_build(&a.asset.skeleton, side, context.temp_allocator); built {
+					jsondoc.set(&fo, side == .Right ? "hand_r" : "hand_l", vec(world[hand.hand].pos))
+				}
+			}
+			cams := make(jsondoc.Array)
+			for b, i in a.asset.skeleton.bones {
+				if weapon.is_camera_name(b.name) {
+					co := make(jsondoc.Object)
+					jsondoc.set(&co, "bone", b.name)
+					jsondoc.set(&co, "position", vec(world[i].pos))
+					jsondoc.set(&co, "from_shoulders", vec(weapon.rotate(weapon.conj(frame), world[i].pos - origin)))
+					if view, has_view := a.asset.camera_views[b.name]; has_view {
+						jsondoc.set(&co, "look", vec(weapon.rotate(world[i].rot, view.forward)))
+						jsondoc.set(&co, "up", vec(weapon.rotate(world[i].rot, view.up)))
+						jsondoc.set(&co, "fov", num(view.fov))
+					}
+					append(&cams, co)
+				}
+			}
+			jsondoc.set(&fo, "camera_bones", cams)
+		}
 		jsondoc.set(&o, "fp", fo)
 	}
 	jsondoc.set(&o, "file", session.path)

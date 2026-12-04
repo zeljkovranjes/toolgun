@@ -11,11 +11,12 @@ import "../usecases"
 
 // toolgun weapon FILE [--project DIR] [--character citizen|human] [--type TYPE]
 // [--hold N] [--name NAME] [--setup FILE.weapon.json] [--folder DIR]
+// [--eye X,Y,Z] [--eye-angles P,Y,R] [--fov DEG] [--eye-auto]
 // [--dry-run] [--json] [--timing]: the Weapon Importer. Reads a weapon,
 // finds its type, parts, grips and clips, fits the character's hands and,
 // with --project, bakes it into the project's Assets/weapons/<name>/.
 weapon_command :: proc(s: usecases.Services, args: []string) -> int {
-	parsed, error, ok := parse_arguments(args, {"project", "character", "type", "hold", "name", "setup", "folder"}, 1, {"dry-run", "json", "timing"})
+	parsed, error, ok := parse_arguments(args, {"project", "character", "type", "hold", "name", "setup", "folder", "eye", "eye-angles", "fov"}, 1, {"dry-run", "json", "timing", "eye-auto"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -26,7 +27,41 @@ weapon_command :: proc(s: usecases.Services, args: []string) -> int {
 		path  = parsed.positional[0],
 		setup = parsed.flags["setup"] or_else "",
 		name  = parsed.flags["name"] or_else "",
+		project = parsed.flags["project"] or_else "",
+		folder = parsed.flags["folder"] or_else "",
 	}
+	three :: proc(text: string) -> (v: weapon.Vec3, ok: bool) {
+		parts := strings.split(text, ",", context.temp_allocator)
+		if len(parts) != 3 {
+			return
+		}
+		for p, i in parts {
+			v[i] = strconv.parse_f32(strings.trim_space(p)) or_return
+		}
+		return v, true
+	}
+	if e, has := parsed.flags["eye"]; has {
+		v, valid := three(e)
+		if !valid {
+			return usage_error("--eye is X,Y,Z in inches in the weapon's space (X forward, Y left, Z up)")
+		}
+		request.eye_position = v
+	}
+	if e, has := parsed.flags["eye-angles"]; has {
+		v, valid := three(e)
+		if !valid {
+			return usage_error("--eye-angles is PITCH,YAW,ROLL in degrees")
+		}
+		request.eye_angles = v
+	}
+	if f, has := parsed.flags["fov"]; has {
+		v, valid := strconv.parse_f32(f)
+		if !valid || v < 30 || v > 130 {
+			return usage_error("--fov is a horizontal field of view from 30 to 130 degrees")
+		}
+		request.eye_fov = v
+	}
+	_, request.eye_reset = parsed.flags["eye-auto"]
 	if c, has := parsed.flags["character"]; has {
 		kind, known := weapon.character_kind_from(c)
 		if !known {

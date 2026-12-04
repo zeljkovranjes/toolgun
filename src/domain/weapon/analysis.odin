@@ -1040,6 +1040,55 @@ reference_pose :: proc(asset: ^Weapon_Asset, preferred := "") -> (clip: ^Clip, f
 	return best.clip, best.frame
 }
 
+// toolgun's extension of the library: a file with its own first-person
+// arms says which way the weapon points (away from the shoulders, towards
+// the hands) and which way is up (across the reach from the right shoulder
+// to the left). The shape's guess alone holds some files upside down,
+// rolled 90 degrees or facing back; such a guess is turned to agree, only
+// about and along the weapon's long axis.
+arms_orientation :: proc(s: ^Skeleton, arms: []bool, rotation: Quat) -> (fixed: Quat, changed: bool) {
+	r, has_r := hand_rig_build(s, .Right, context.temp_allocator)
+	l, has_l := hand_rig_build(s, .Left, context.temp_allocator)
+	if !has_r || !has_l || r.upper_arm < 0 || l.upper_arm < 0 || r.hand >= len(arms) || l.hand >= len(arms) || !arms[r.hand] || !arms[l.hand] {
+		return rotation, false
+	}
+	w := s.rest_world
+	left := w[l.upper_arm].pos - w[r.upper_arm].pos
+	reach := (w[r.hand].pos + w[l.hand].pos) * 0.5 - (w[r.upper_arm].pos + w[l.upper_arm].pos) * 0.5
+	if length(left) < 1e-4 || length(reach) < 1e-4 {
+		return rotation, false
+	}
+	left = normalize(left)
+	forward := reach - left * dot(reach, left)
+	if length(forward) < 1e-4 {
+		return rotation, false
+	}
+	forward = normalize(forward)
+	up := cross(forward, left)
+	back := conj(rotation)
+	f := rotate(back, UNIT_X)
+	u := rotate(back, UNIT_Z)
+	if dot(f, forward) < -0.3 {
+		f = -f
+		changed = true
+	}
+	side := cross(u, f)
+	best, best_dot := u, dot(u, up)
+	for c in ([3]Vec3{-u, side, -side}) {
+		if d := dot(c, up); d > best_dot {
+			best, best_dot = c, d
+		}
+	}
+	if best != u && dot(u, up) < 0.4 && best_dot > 0.6 {
+		u = best
+		changed = true
+	}
+	if !changed {
+		return rotation, false
+	}
+	return q_normalize(conj(from_axes(f, cross(u, f)))), true
+}
+
 // Inspects a weapon: separates it from any arms, brings it into canonical
 // space, measures parts and motion, classifies it and its clips and finds
 // its grips (WeaponAnalyzer.Analyze).
@@ -1091,6 +1140,10 @@ analyze :: proc(source_in: ^Weapon_Asset, options: Analyze_Options = {}, allocat
 	rotation, has_rotation := options.rotation.?
 	if !has_rotation {
 		rotation = orientation.confidence >= 0.45 ? orientation.to_canonical : QUAT_IDENTITY
+	}
+	turned_by_arms := false
+	if !has_rotation && source_arm_count > 0 {
+		rotation, turned_by_arms = arms_orientation(&source.skeleton, source_arms, rotation)
 	}
 	rot_length := rotated_length(source.mesh, source_tris, rotation)
 	scale: f32
@@ -1161,6 +1214,9 @@ analyze :: proc(source_in: ^Weapon_Asset, options: Analyze_Options = {}, allocat
 	}
 	if _, forced := options.rotation.?; orientation_needs_fix(orientation) && !forced && orientation.confidence >= 0.45 {
 		append(&a.notes, fmt.aprintf("Weapon was turned to face forward (%s).", orientation.reason))
+	}
+	if turned_by_arms {
+		append(&a.notes, "Weapon was turned to agree with its first-person arms: it points away from the shoulders, with its top on the arms' up side.")
 	}
 	if abs(scale - 1) > 1e-3 {
 		append(&a.notes, fmt.aprintf("Weapon scaled by %s (%s).", num4(scale), scale_reason))
