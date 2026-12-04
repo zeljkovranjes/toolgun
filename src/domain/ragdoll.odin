@@ -370,9 +370,11 @@ ragdoll_build :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping,
 
 	// Every skinned vertex: where it is, its strongest bone, and the skin
 	// area it stands for (a third of its triangles'), so dense insides (teeth,
-	// eyes, a tongue) count for little and the surface for much.
+	// eyes, a tongue) count for little and the surface for much. rigid is the
+	// one bone a whole mesh hangs from (a held sword, a shield), -1 otherwise.
 	points := make([dynamic][3]f32, context.temp_allocator)
 	strongest := make([dynamic]i32, context.temp_allocator)
+	rigid := make([dynamic]i32, context.temp_allocator)
 	influences := make([dynamic][4]u16, context.temp_allocator)
 	weights := make([dynamic][4]f32, context.temp_allocator)
 	areas := make([dynamic]f32, context.temp_allocator)
@@ -380,6 +382,8 @@ ragdoll_build :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping,
 		if len(m.joints) != len(m.positions) || len(m.weights) != len(m.positions) {
 			continue
 		}
+		first := len(points)
+		mesh_bone := i32(-2)
 		area := make([]f32, len(m.positions), context.temp_allocator)
 		for t := 0; t + 2 < len(m.indices); t += 3 {
 			a, b, c := m.indices[t], m.indices[t + 1], m.indices[t + 2]
@@ -405,11 +409,20 @@ ragdoll_build :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping,
 			if best < 0 {
 				continue
 			}
+			switch {
+			case mesh_bone == -2:
+				mesh_bone = best_w >= 0.99 ? i32(best) : -1
+			case mesh_bone != i32(best) || best_w < 0.99:
+				mesh_bone = -1
+			}
 			append(&points, p)
 			append(&strongest, i32(best))
 			append(&influences, m.joints[v])
 			append(&weights, m.weights[v])
 			append(&areas, area[v])
+		}
+		for _ in first ..< len(points) {
+			append(&rigid, max(mesh_bone, -1))
 		}
 	}
 	if len(points) == 0 {
@@ -498,6 +511,34 @@ ragdoll_build :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping,
 	for bone in 0 ..< n {
 		if owner[bone] < 0 {
 			owner[bone] = 0
+		}
+	}
+
+	// A humanoid's props: a mesh that hangs whole from a bone below a hand or
+	// a foot that is no body of its own (a weapon slot) is held, not worn, and
+	// left out of the fit, the masses and the hitboxes.
+	if humanoid {
+		kept, dropped := 0, 0
+		prop_bones := make([dynamic]string, context.temp_allocator)
+		for v in 0 ..< len(points) {
+			bone := int(rigid[v])
+			if bone >= 0 && is_body[bone] < 0 && (body_part[owner[bone]] == .Hand || body_part[owner[bone]] == .Foot) {
+				dropped += 1
+				if !slice.contains(prop_bones[:], skeleton.bones[bone].name) {
+					append(&prop_bones, skeleton.bones[bone].name)
+				}
+				continue
+			}
+			points[kept], strongest[kept], influences[kept], weights[kept], areas[kept] = points[v], strongest[v], influences[v], weights[v], areas[v]
+			kept += 1
+		}
+		if dropped > 0 {
+			resize(&points, kept)
+			resize(&strongest, kept)
+			resize(&influences, kept)
+			resize(&weights, kept)
+			resize(&areas, kept)
+			append(&notes, fmt.aprintf("the meshes held by %s (%d vertices) are props: left out of the shapes, masses and hitboxes", strings.join(prop_bones[:], ", ", context.temp_allocator), dropped))
 		}
 	}
 
@@ -627,11 +668,13 @@ ragdoll_build :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping,
 
 	separate(bodies, world, height, &notes)
 
-	// Volumes and masses.
+	// Volumes and masses: room two shapes share counts once.
 	density := options.density > 0 ? options.density : RAGDOLL_DENSITY
+	shared := make([]f32, count, context.temp_allocator)
+	shared_volumes(bodies, world, height, shared)
 	total := f32(0)
-	for &b in bodies {
-		b.volume = shape_volume(b) * unit_meters * unit_meters * unit_meters
+	for &b, i in bodies {
+		b.volume = shared[i] * unit_meters * unit_meters * unit_meters
 		b.mass = b.volume * density
 		total += b.mass
 	}
@@ -1026,8 +1069,89 @@ shape_volume :: proc(b: Ragdoll_Body) -> f32 {
 	return 0
 }
 
+// A shape's bounds in model space, the bone posed at frame.
+@(private)
+shape_bounds :: proc(b: Ragdoll_Body, frame: Transform) -> (low, high: [3]f32) {
+	low, high = max(f32), min(f32)
+	switch b.shape {
+	case .Box:
+		for corner in 0 ..< 8 {
+			s := [3]f32{corner & 1 != 0 ? 1 : -1, corner & 2 != 0 ? 1 : -1, corner & 4 != 0 ? 1 : -1}
+			p := bone_world(frame, b.center + model.rotate(b.rotation, s * b.half))
+			low, high = linalg.min(low, p), linalg.max(high, p)
+		}
+	case .Capsule, .Sphere:
+		wa, wb := bone_world(frame, b.a), bone_world(frame, b.b)
+		r := [3]f32{b.radius, b.radius, b.radius}
+		low, high = linalg.min(wa, wb) - r, linalg.max(wa, wb) + r
+	}
+	return
+}
+
+// Each body's share of the room the shapes fill together, in cubed model
+// units: where shapes overlap (a torso's capsules, a shoulder in the chest)
+// the room counts once, split evenly between them. Each shape is sampled on
+// a grid fine for its size; its exact volume is scaled by the share of its
+// samples it keeps.
+@(private)
+shared_volumes :: proc(bodies: []Ragdoll_Body, world: []Transform, height: f32, out: []f32) {
+	count := len(bodies)
+	lows := make([][3]f32, count, context.temp_allocator)
+	highs := make([][3]f32, count, context.temp_allocator)
+	for b, i in bodies {
+		lows[i], highs[i] = shape_bounds(b, world[b.bone])
+	}
+	near := make([dynamic]int, 0, count, context.temp_allocator)
+	for b, i in bodies {
+		out[i] = shape_volume(b)
+		clear(&near)
+		for k in 0 ..< count {
+			if k != i && lows[k].x <= highs[i].x && lows[k].y <= highs[i].y && lows[k].z <= highs[i].z && lows[i].x <= highs[k].x && lows[i].y <= highs[k].y && lows[i].z <= highs[k].z {
+				append(&near, k)
+			}
+		}
+		if len(near) == 0 {
+			continue
+		}
+		// Fine enough for the body's thickness, at most about 20 000 samples.
+		thinnest := b.shape == .Box ? min(b.half.x, b.half.y, b.half.z) : b.radius
+		size := highs[i] - lows[i]
+		step := max(min(height / 150, thinnest / 3), math.pow(size.x * size.y * size.z / 20000, 1.0 / 3))
+		if step <= 0 {
+			continue
+		}
+		frame := world[b.bone]
+		cells: [3]int
+		for k in 0 ..< 3 {
+			cells[k] = max(int(math.ceil((highs[i][k] - lows[i][k]) / step)), 1)
+		}
+		inside, kept: f64
+		for z in 0 ..< cells.z {
+			for y in 0 ..< cells.y {
+				for x in 0 ..< cells.x {
+					p := lows[i] + ([3]f32{f32(x), f32(y), f32(z)} + 0.5) * step
+					if !shape_holds(b, bone_local(frame, p), 0) {
+						continue
+					}
+					sharing := 1
+					for k in near {
+						if p.x >= lows[k].x && p.y >= lows[k].y && p.z >= lows[k].z && p.x <= highs[k].x && p.y <= highs[k].y && p.z <= highs[k].z && shape_holds(bodies[k], bone_local(world[bodies[k].bone], p), 0) {
+							sharing += 1
+						}
+					}
+					inside += 1
+					kept += 1 / f64(sharing)
+				}
+			}
+		}
+		if inside > 0 {
+			out[i] *= f32(kept / inside)
+		}
+	}
+}
+
 // Whether p (in the body's bone frame) lies in its shape, give or take a
-// thousandth of the height.
+// thousandth of `height` (none at 0).
 @(private)
 shape_holds :: proc(b: Ragdoll_Body, p: [3]f32, height: f32) -> bool {
 	slack := height * 0.001
@@ -1410,6 +1534,9 @@ ragdoll_edit :: proc(r: ^Ragdoll, body: int, e: Ragdoll_Edit) {
 	}
 	b := &r.bodies[body]
 	density := b.volume > 0 ? b.mass / b.volume : RAGDOLL_DENSITY
+	// The share of its shape's room the body keeps from its neighbours.
+	whole := shape_volume(b^) * r.unit_meters * r.unit_meters * r.unit_meters
+	kept := whole > 0 && b.volume > 0 ? b.volume / whole : 1
 	if e.radius_scale > 0 {
 		switch b.shape {
 		case .Box:
@@ -1445,7 +1572,7 @@ ragdoll_edit :: proc(r: ^Ragdoll, body: int, e: Ragdoll_Edit) {
 		}
 	}
 	if e.radius_scale > 0 || e.length_scale > 0 {
-		b.volume = shape_volume(b^) * r.unit_meters * r.unit_meters * r.unit_meters
+		b.volume = shape_volume(b^) * r.unit_meters * r.unit_meters * r.unit_meters * kept
 		b.mass = b.volume * density
 	}
 	if e.mass > 0 {

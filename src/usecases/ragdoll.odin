@@ -73,7 +73,9 @@ ragdoll_open :: proc(s: Services, path: string, engine_path: string, reference :
 	session.preset = strings.clone(preset)
 	session.map_seconds = time.duration_seconds(time.tick_since(mapped))
 	session.source = source
-	unit := source.skeleton.unit_meters
+	// A VMDL's model space is s&box's: inches, whatever its mesh files state
+	// (a DMX states none).
+	unit := source.kind == .VMDL ? domain.INCH_METERS : source.skeleton.unit_meters
 	if unit <= 0 {
 		extent := domain.model_extent(source.skeleton, source.meshes)
 		unit = domain.body_unit(source.skeleton, max(extent.x, extent.y, extent.z))

@@ -2,6 +2,7 @@ package main
 
 import "core:fmt"
 import "core:path/filepath"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:time"
@@ -169,7 +170,10 @@ ragdoll_command :: proc(s: usecases.Services, args: []string) -> int {
 			fmt.printfln("note: %s", n)
 		}
 		for n in written.notes {
-			fmt.printfln("note: %s", n)
+			// The export repeats the open's notes on the mesh's units.
+			if !slice.contains(session.notes, n) {
+				fmt.printfln("note: %s", n)
+			}
 		}
 		if len(written.files) > 0 {
 			fmt.println()
