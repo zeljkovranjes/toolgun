@@ -82,6 +82,15 @@ Weapon_Open_Request :: struct {
 	eye_fov:      Maybe(f32),
 	// Drop a hand placement and use the automatic pick again.
 	eye_reset:    bool,
+	// The weapon moved and turned in the hand (inches; pitch, yaw, roll in
+	// degrees; in the weapon's space), and each hand's contact on the weapon
+	// placed by hand (inches, weapon space); nil keeps the setup's.
+	offset:        Maybe(weapon.Vec3),
+	offset_angles: Maybe(weapon.Vec3),
+	hand_right:    Maybe(weapon.Vec3),
+	hand_left:     Maybe(weapon.Vec3),
+	// Drop the offset and the hands placed by hand.
+	grip_reset:    bool,
 	// A project (and folder under Assets) whose earlier bake's setup is
 	// read when setup is "", so a re-import keeps its choices.
 	project:      string,
@@ -298,7 +307,47 @@ weapon_open :: proc(s: Services, request: Weapon_Open_Request, allocator := cont
 		session.setup.eye_position = session.eye_auto.pos
 		session.setup.eye_angles = weapon.eye_angles(session.eye_auto.rot)
 	}
+	weapon_apply_grip_request(session, request)
 	lap(session, "set up", &start)
+	return session, weapon_finish_open(session, request, &start)
+}
+
+// The weapon's offset in the hand and the hands placed by hand, from the
+// request (the CLI's --offset, --offset-angles, --hand-r, --hand-l and
+// --grip-auto); they stay in the setup until reset.
+weapon_apply_grip_request :: proc(session: ^Weapon_Session, request: Weapon_Open_Request) {
+	s := &session.setup
+	if request.grip_reset {
+		s.ik.weapon_offset = weapon.XFORM_IDENTITY
+		s.primary.manual, s.primary.pose = false, nil
+		if a, ok := session.analysis.primary.?; ok {
+			s.primary.contact, s.primary.normal, s.primary.axis = a.surface.contact, a.surface.normal, a.surface.axis
+		}
+		if sup, has := &s.support.?; has {
+			sup.manual, sup.pose = false, nil
+			if a, ok := session.analysis.support.?; ok {
+				sup.contact, sup.normal, sup.axis = a.surface.contact, a.surface.normal, a.surface.axis
+			}
+		}
+	}
+	if p, ok := request.offset.?; ok {
+		s.ik.weapon_offset.pos = p
+	}
+	if a, ok := request.offset_angles.?; ok {
+		s.ik.weapon_offset.rot = weapon.eye_rotation(a)
+	}
+	if p, ok := request.hand_right.?; ok {
+		s.primary.contact, s.primary.manual, s.primary.pose = p, true, nil
+	}
+	if p, ok := request.hand_left.?; ok {
+		if sup, has := &s.support.?; has {
+			sup.contact, sup.manual, sup.pose = p, true, nil
+		}
+	}
+}
+
+@(private = "file")
+weapon_finish_open :: proc(session: ^Weapon_Session, request: Weapon_Open_Request, start: ^time.Tick) -> (error: string) {
 	session.character = new(weapon.Character_Data)
 	session.character^, error = weapon.character_load(request.character)
 	if error != "" {
@@ -310,9 +359,9 @@ weapon_open :: proc(s: Services, request: Weapon_Open_Request, allocator := cont
 		session.reference = weapon.character_hold_pose(session.character, weapon.effective_hold_type(&session.setup))
 		weapon_solve(session, request.fast)
 	}
-	lap(session, "grip", &start)
+	lap(session, "grip", start)
 	session.checks = weapon.validate({setup = &session.setup, analysis = session.analysis, grip = session.has_grip ? &session.grip : nil})
-	return session, ""
+	return ""
 }
 
 // The eye the viewmodel is baked for: the setup's hand placement, else the
@@ -405,9 +454,31 @@ weapon_solve :: proc(session: ^Weapon_Session, fast := false) {
 	options := grip_options(session, fast)
 	session.grip = weapon.grip_solve(session.analysis, primary, support, &session.rig, &session.reference, options)
 	session.has_grip = true
+	weapon_seat_in_hand(session, options)
 	plan := weapon.plan_action_contacts(session.analysis, &session.setup, &session.rig, &session.grip, nil, options)
 	weapon.apply_action_contacts(&session.setup, &plan)
 	session.setup.baked = weapon_baked_grip(session)
+}
+
+// The game moves the firing hand by its animation only (the bake drives no
+// right-hand IK): the weapon on the hold bone has to sit where the animated
+// hand grips it, or it floats beside the hand by the turn the solve's IK
+// would have given the hand (remington: 6.6 in). So the weapon is placed
+// from the reference pose's hand and the grip's wrist (then the user's
+// offset), and the pose is fitted again with that placement: the support
+// hand reaches it as CitizenAnimationHelper's IK does in game.
+weapon_seat_in_hand :: proc(session: ^Weapon_Session, options: weapon.Grip_Options) {
+	g := &session.grip
+	c := &session.rig
+	world := weapon.pose_world_of(&session.reference)
+	held := weapon.compose(weapon.compose(world[c.right.hand], weapon.inverse(g.right.wrist)), options.weapon_offset)
+	g.weapon_in_hold = weapon.to_local(world[c.hold_bone], held)
+	g.posed = weapon.pose_clone(&session.reference)
+	g.right_reach, g.left_reach, g.right_correction, g.left_correction = weapon.grip_apply_pose(&g.posed, c, g.weapon_in_hold, &g.right, g.left, 1, 1)
+	g.right_bend = weapon.wrist_bend(&g.posed, &c.right)
+	if _, ok := g.left.?; ok && c.has_left {
+		g.left_bend = weapon.wrist_bend(&g.posed, &c.left)
+	}
 }
 
 // The solved grip as the bake consumes it (ImportSession.Bake).

@@ -334,6 +334,11 @@ Weapon_Command :: struct {
 	eye_angles: Maybe(weapon.Vec3),
 	fov:        Maybe(f32),
 	eye_auto:   bool,
+	// The weapon's offset in the hand and the hands placed by hand.
+	offset:        Maybe(weapon.Vec3),
+	offset_angles: Maybe(weapon.Vec3),
+	hand_right:    Maybe(weapon.Vec3),
+	hand_left:     Maybe(weapon.Vec3),
 	dry_run:    bool,
 }
 
@@ -372,6 +377,13 @@ weapon_command :: proc(c: Weapon_Command) -> string {
 	}
 	if f, ok := c.fov.?; ok {
 		append(&args, "--fov", short_number(f))
+	}
+	grip_flags := [4]string{"--offset", "--offset-angles", "--hand-r", "--hand-l"}
+	grip_values := [4]Maybe(weapon.Vec3){c.offset, c.offset_angles, c.hand_right, c.hand_left}
+	for flag, k in grip_flags {
+		if v, ok := grip_values[k].?; ok {
+			append(&args, flag, three(v))
+		}
 	}
 	if c.dry_run {
 		append(&args, "--dry-run")

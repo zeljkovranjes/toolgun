@@ -92,6 +92,9 @@ Weapon_State :: struct {
 	fov_manual: bool,
 	// The session the automatic eye was last filled from.
 	eye_for:    ^Job,
+	// The weapon's offset fields, and the read they were filled from.
+	offset:     [6]Field,
+	offset_for: ^Job,
 	last_tick:  u64,
 }
 
@@ -431,6 +434,21 @@ weapon_command :: proc() -> string {
 	if s.hold > 0 {
 		c.hold = s.hold
 	}
+	if session := weapon_session(); session != nil {
+		setup := &session.setup
+		if setup.ik.weapon_offset.pos != {} {
+			c.offset = setup.ik.weapon_offset.pos
+		}
+		if angles := weapon.eye_angles(setup.ik.weapon_offset.rot); angles != {} {
+			c.offset_angles = angles
+		}
+		if setup.primary.manual {
+			c.hand_right = setup.primary.contact
+		}
+		if sup, has := setup.support.?; has && sup.manual {
+			c.hand_left = sup.contact
+		}
+	}
 	if eye, angles, fov, ok := weapon_eye_values(); ok {
 		if s.eye_manual {
 			c.eye, c.eye_angles = eye, angles
@@ -511,9 +529,6 @@ weapon_header :: proc() {
 			if button("weapon-copy-command", "Copy") {
 				copy_text(command)
 			}
-		}
-		if s.setup_edits > 0 {
-			muted("Grips moved here have no flag: Bake writes them into the weapon's .weapon.json in the project, and the command reads them from there.", SIZE_SMALL)
 		}
 	}
 }
@@ -755,6 +770,9 @@ weapon_page_grip :: proc() {
 		}
 		label("Index finger on the trigger", t.text, SIZE_SMALL, wrap = .None)
 	}
+	divider()
+	weapon_offset_fields(setup)
+	divider()
 	manual := setup.primary.manual
 	if sup, has := setup.support.?; has {
 		manual ||= sup.manual
@@ -921,4 +939,50 @@ weapon_page_export :: proc() {
 			}
 		}
 	}
+}
+
+// The weapon moved and turned in the hand: X, Y, Z in inches and pitch,
+// yaw, roll in degrees, in the weapon's space (--offset, --offset-angles).
+@(private = "file")
+weapon_offset_fields :: proc(setup: ^weapon.Weapon_Setup) {
+	s := &app.weapon
+	t := ui.theme
+	if s.offset_for != s.shown {
+		s.offset_for = s.shown
+		angles := weapon.eye_angles(setup.ik.weapon_offset.rot)
+		values := [6]f32{setup.ik.weapon_offset.pos.x, setup.ik.weapon_offset.pos.y, setup.ik.weapon_offset.pos.z, angles.x, angles.y, angles.z}
+		for v, i in values {
+			field_set(&s.offset[i], presenters.short_number(v))
+		}
+	}
+	names := [6]string{"X", "Y", "Z", "Pitch", "Yaw", "Roll"}
+	label("Weapon in the hand", t.text, SIZE_BODY, .Semibold, .None)
+	changed := false
+	read: [6]f32
+	valid := true
+	for half in 0 ..< 2 {
+		if row(SPACE_2) {
+			for k in half * 3 ..< half * 3 + 3 {
+				label(names[k], t.text_muted, SIZE_SMALL, wrap = .None)
+				v, ok := strconv.parse_f32(strings.trim_space(field_text(&s.offset[k])))
+				read[k] = v
+				valid &&= ok
+				if clay.UI()({layout = {sizing = {fixed(56), fit()}}}) {
+					changed ||= field(fmt.tprintf("weapon-offset-%d", k), &s.offset[k], "0", invalid = !ok)
+				}
+			}
+			label(half == 0 ? "in" : "°", t.text_muted, SIZE_SMALL, wrap = .None)
+		}
+	}
+	if changed && valid {
+		setup.ik.weapon_offset = {{read[0], read[1], read[2]}, weapon.eye_rotation({read[3], read[4], read[5]})}
+		weapon_setup_changed()
+	}
+	moved := setup.ik.weapon_offset.pos != {} || weapon.eye_angles(setup.ik.weapon_offset.rot) != {}
+	if button("weapon-offset-reset", "Reset weapon to automatic", enabled = moved) {
+		setup.ik.weapon_offset = weapon.XFORM_IDENTITY
+		s.offset_for = nil
+		weapon_setup_changed()
+	}
+	muted("Moves the weapon in the firing hand; the support hand follows it. Bake writes it into the world model's place in the hand.", SIZE_SMALL)
 }

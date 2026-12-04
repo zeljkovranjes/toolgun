@@ -12,11 +12,12 @@ import "../usecases"
 // toolgun weapon FILE [--project DIR] [--character citizen|human] [--type TYPE]
 // [--hold N] [--name NAME] [--setup FILE.weapon.json] [--folder DIR]
 // [--eye X,Y,Z] [--eye-angles P,Y,R] [--fov DEG] [--eye-auto]
+// [--offset X,Y,Z] [--offset-angles P,Y,R] [--hand-r X,Y,Z] [--hand-l X,Y,Z] [--grip-auto]
 // [--dry-run] [--json] [--timing]: the Weapon Importer. Reads a weapon,
 // finds its type, parts, grips and clips, fits the character's hands and,
 // with --project, bakes it into the project's Assets/weapons/<name>/.
 weapon_command :: proc(s: usecases.Services, args: []string) -> int {
-	parsed, error, ok := parse_arguments(args, {"project", "character", "type", "hold", "name", "setup", "folder", "eye", "eye-angles", "fov"}, 1, {"dry-run", "json", "timing", "eye-auto"})
+	parsed, error, ok := parse_arguments(args, {"project", "character", "type", "hold", "name", "setup", "folder", "eye", "eye-angles", "fov", "offset", "offset-angles", "hand-r", "hand-l"}, 1, {"dry-run", "json", "timing", "eye-auto", "grip-auto"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -62,6 +63,20 @@ weapon_command :: proc(s: usecases.Services, args: []string) -> int {
 		request.eye_fov = v
 	}
 	_, request.eye_reset = parsed.flags["eye-auto"]
+	// The weapon's offset in the hand and each hand's contact, in the
+	// weapon's space (inches, X forward, Y left, Z up; angles in degrees).
+	grip_flags := [4]string{"offset", "offset-angles", "hand-r", "hand-l"}
+	grip_values := [4]^Maybe(weapon.Vec3){&request.offset, &request.offset_angles, &request.hand_right, &request.hand_left}
+	for flag, k in grip_flags {
+		if e, has := parsed.flags[flag]; has {
+			v, valid := three(e)
+			if !valid {
+				return usage_error(fmt.tprintf("--%s is three numbers, X,Y,Z (inches) or P,Y,R (degrees), in the weapon's space", flag))
+			}
+			grip_values[k]^ = v
+		}
+	}
+	_, request.grip_reset = parsed.flags["grip-auto"]
 	if c, has := parsed.flags["character"]; has {
 		kind, known := weapon.character_kind_from(c)
 		if !known {
