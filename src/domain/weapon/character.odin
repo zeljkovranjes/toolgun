@@ -18,6 +18,15 @@ CHARACTER_NAMES := [Character_Kind]string {
 	.Human   = "human",
 }
 
+// The models s&box ships for them. The pose dump names the Human as
+// citizen_human_male.vmdl (the library's CharacterLibrary.Human), which
+// s&box now ships only as a reference FBX: the playable model, with the
+// same skeleton, is human.vmdl.
+CHARACTER_MODELS := [Character_Kind]string {
+	.Citizen = "models/citizen/citizen.vmdl",
+	.Human   = "models/citizen_human/human.vmdl",
+}
+
 @(private = "file")
 POSE_DATA := [Character_Kind]string {
 	.Citizen = #load("data/pose_citizen.json", string),
@@ -63,9 +72,7 @@ character_load :: proc(kind: Character_Kind, allocator := context.allocator) -> 
 		return {{n[0], n[1], n[2]}, q_normalize(quat(n[3], n[4], n[5], n[6]))}
 	}
 	c.kind = kind
-	if m, has := jsondoc.get(root, "model"); has {
-		c.model = strings.clone(m.(string) or_else "")
-	}
+	c.model = CHARACTER_MODELS[kind]
 	bones_value, _ := jsondoc.get(root, "bones")
 	bones, _ := bones_value.(jsondoc.Array)
 	defs := make([]Bone_Def, len(bones), context.temp_allocator)

@@ -518,6 +518,26 @@ grip_preset_read :: proc(o: jsondoc.Object) -> Grip_Preset {
 }
 
 @(private = "file")
+BUILT_IN_GRIPS := #load("data/builtin_grips.json", string)
+
+// The grips the library ships (BuiltInGrips: captured from CC-BY first-person
+// packs, AK-74 and Uzi), which every weapon's solve may choose from.
+builtin_grips :: proc(allocator := context.allocator) -> []Grip_Preset {
+	context.allocator = allocator
+	value, _, ok := jsondoc.parse(BUILT_IN_GRIPS)
+	out := make([dynamic]Grip_Preset)
+	if !ok {
+		return out[:]
+	}
+	for item in value.(jsondoc.Array) or_else nil {
+		if o, is_obj := item.(jsondoc.Object); is_obj {
+			append(&out, grip_preset_read(o))
+		}
+	}
+	return out[:]
+}
+
+@(private = "file")
 fingers_read :: proc(o: jsondoc.Object, key: string) -> [dynamic]Finger_Rotation {
 	out := make([dynamic]Finger_Rotation)
 	f, ok := r_obj(o, key)

@@ -133,6 +133,13 @@ weapon_json :: proc(session: ^usecases.Weapon_Session, bake: ^usecases.Weapon_Ba
 		}
 		return arr
 	}
+	vec4 :: proc(v: [4]f32) -> jsondoc.Value {
+		arr := make(jsondoc.Array)
+		for x in v {
+			append(&arr, jsondoc.Number(fmt.tprintf("%.4f", x)))
+		}
+		return arr
+	}
 	grip :: proc(g: weapon.Grip_Candidate) -> jsondoc.Value {
 		go := make(jsondoc.Object)
 		jsondoc.set(&go, "style", fmt.tprintf("%v", g.style))
@@ -160,6 +167,19 @@ weapon_json :: proc(session: ^usecases.Weapon_Session, bake: ^usecases.Weapon_Ba
 		if l, ok := session.grip.left.?; ok {
 			jsondoc.set(&o, "left_wrist", vec(l.wrist.pos))
 		}
+		jsondoc.set(&o, "right_bend", num(session.grip.right_bend))
+		jsondoc.set(&o, "left_bend", num(session.grip.left_bend))
+		r := session.grip.weapon_in_hold.rot
+		jsondoc.set(&o, "weapon_in_hold_rot", vec4({r.x, r.y, r.z, r.w}))
+	}
+	if fp, ok := weapon.first_person_build(a, nil, context.temp_allocator); ok {
+		fo := make(jsondoc.Object)
+		jsondoc.set(&fo, "eye", vec(fp.eye.pos))
+		jsondoc.set(&fo, "eye_rot", vec4({fp.eye.rot.x, fp.eye.rot.y, fp.eye.rot.z, fp.eye.rot.w}))
+		jsondoc.set(&fo, "source", fp.eye_source)
+		jsondoc.set(&fo, "camera", fp.camera_bone)
+		jsondoc.set(&fo, "origin", vec(a.source_origin))
+		jsondoc.set(&o, "fp", fo)
 	}
 	jsondoc.set(&o, "file", session.path)
 	jsondoc.set(&o, "name", setup.name)

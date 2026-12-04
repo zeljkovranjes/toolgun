@@ -46,6 +46,9 @@ Weapon_Session :: struct {
 	reference:  weapon.Character_Pose,
 	grip:       weapon.Grip_Solution,
 	has_grip:   bool,
+	// The grips the solve chooses from besides the procedural fit: the
+	// file's own arms' (ImportSession.OwnGrips), ranked above the rest.
+	grips:      weapon.Grip_Backend,
 	holds:      [dynamic]Weapon_Hold_Score,
 	checks:     []weapon.Check_Result,
 	timings:    [dynamic]Weapon_Timing,
@@ -161,6 +164,28 @@ weapon_read :: proc(s: Services, path: string, allocator := context.allocator) -
 	return session, ""
 }
 
+// Where the file's own grips say they come from (ImportSession.OwnGripSource).
+OWN_GRIP_SOURCE :: "This weapon's first-person animation"
+
+// The grips a solve chooses from (GripLibraryStore.All): the file's own,
+// then the built-in ones, the first of each name kept. toolgun keeps no
+// project grip library, so the library's project grips have no place here.
+weapon_grip_library :: proc(a: ^weapon.Weapon_Analysis, allocator := context.allocator) -> []weapon.Grip_Preset {
+	out := make([dynamic]weapon.Grip_Preset, allocator)
+	all := [2][]weapon.Grip_Preset{weapon.grips_extract(a, OWN_GRIP_SOURCE, true, allocator), weapon.builtin_grips(allocator)}
+	for list in all {
+		next: for p in list {
+			for q in out {
+				if q.name == p.name {
+					continue next
+				}
+			}
+			append(&out, p)
+		}
+	}
+	return out[:]
+}
+
 // Reads, analyses, sets up and fits a weapon to the character's hands
 // (ImportSession.Load, PrepareCharacter and ResolveGrip). The session is on
 // the heap: its analysis and rig point into it.
@@ -192,6 +217,7 @@ weapon_open :: proc(s: Services, request: Weapon_Open_Request, allocator := cont
 		previous = p
 	}
 	session.analysis = weapon.analyze(&session.asset, options)
+	session.grips.presets = weapon_grip_library(session.analysis)
 	lap(session, "analyse", &start)
 	if t, ok := request.type.?; ok {
 		p := previous.? or_else weapon.setup_default()
@@ -235,6 +261,12 @@ grip_options :: proc(session: ^Weapon_Session, fast: bool) -> weapon.Grip_Option
 	o.wrist_preference = session.setup.ik.wrist_preference
 	o.weapon_offset = session.setup.ik.weapon_offset
 	o.fast = fast
+	session.grips.right = session.setup.primary.preset
+	session.grips.left = ""
+	if sup, has := session.setup.support.?; has {
+		session.grips.left = sup.preset
+	}
+	o.backend = &session.grips
 	if p, ok := session.setup.primary.pose.?; ok && session.setup.primary.manual {
 		o.right_override = weapon.hand_pose_setup_to_pose(p)
 	}
@@ -548,8 +580,11 @@ mesh_dmx :: proc(b: ^Bake, asset: ^weapon.Weapon_Asset, triangles: []int, name: 
 
 // The clips the setup uses, each once, as animation DMX files and model
 // entries with the setup's events (a variant carries its role's events).
+// A setup without an idle clip also gets a looping rest clip: the last
+// frame of its fire clip (else deploy, else the reload's end), held, for
+// the action graph to rest on; its sequence comes back as `rest`.
 @(private = "file")
-clip_entries :: proc(b: ^Bake, asset: ^weapon.Weapon_Asset, prefix: string, sequences: ^[dynamic]string) -> []vmdl.Weapon_Model_Anim {
+clip_entries :: proc(b: ^Bake, asset: ^weapon.Weapon_Asset, prefix: string, sequences: ^[dynamic]string) -> (entries: []vmdl.Weapon_Model_Anim, rest: string) {
 	setup := &b.session.setup
 	used := make([dynamic]string, context.temp_allocator)
 	for role in weapon.ROLES_ALL {
@@ -599,7 +634,30 @@ clip_entries :: proc(b: ^Bake, asset: ^weapon.Weapon_Asset, prefix: string, sequ
 		append(&out, vmdl.Weapon_Model_Anim{sequence, file, looping, weapon.frame_count(clip^), clip.fps, events[:]})
 		append(sequences, sequence)
 	}
-	return out[:]
+	if idle, has := setup.weapon_animations[.Idle]; has && idle.clip != "" {
+		return out[:], ""
+	}
+	for role in ([3]weapon.Animation_Role{.Fire, .Draw, .Reload_End}) {
+		binding, has := setup.weapon_animations[role]
+		clip := has && binding.clip != "" ? weapon.find_clip(asset, binding.clip) : nil
+		if clip == nil || weapon.frame_count(clip^) == 0 {
+			continue
+		}
+		last := weapon.frame(clip^, weapon.frame_count(clip^) - 1)
+		held := weapon.Clip{name = "rest", fps = clip.fps > 0 ? clip.fps : 30, looping = true, bones = clip.bones, frames = make([]weapon.XForm, 2 * clip.bones, context.temp_allocator)}
+		copy(held.frames[:clip.bones], last)
+		copy(held.frames[clip.bones:], last)
+		rest = strings.concatenate({weapon.engine_sequence(binding.clip, context.temp_allocator), "_rest"})
+		file := strings.concatenate({b.folder, "/generated/", prefix, "anim_", rest, ".dmx"})
+		put_bytes(b, file, dmx.write_animation(skeleton, export_clip_of(held, rest), rest, .Auto, nil, {forward_parity = 1}, context.temp_allocator))
+		append(&out, vmdl.Weapon_Model_Anim{rest, file, true, 2, held.fps, nil})
+		append(sequences, rest)
+		if prefix == "" {
+			append(&b.result.notes, fmt.aprintf("No idle clip: the graph rests on the last frame of %s.", binding.clip))
+		}
+		break
+	}
+	return out[:], rest
 }
 
 @(private = "file")
@@ -625,6 +683,25 @@ graph_clips :: proc(setup: ^weapon.Weapon_Setup, sequences: []string) -> []vmdl.
 		append(&out, vmdl.Action_Graph_Clip{slot, sequence, weapon.role_loops(role), variants[:], role == .Tactical_Reload})
 	}
 	return out[:]
+}
+
+// The graph's clips, and whether it has an idle to rest on: the setup's
+// idle, else the rest clip clip_entries held (see there).
+@(private = "file")
+graph_clips_with_rest :: proc(setup: ^weapon.Weapon_Setup, sequences: []string, rest: string) -> (clips: []vmdl.Action_Graph_Clip, has_idle: bool) {
+	clips = graph_clips(setup, sequences)
+	for c in clips {
+		if c.slot == .Idle {
+			return clips, true
+		}
+	}
+	if rest == "" {
+		return clips, false
+	}
+	with_idle := make([dynamic]vmdl.Action_Graph_Clip, 0, len(clips) + 1, context.temp_allocator)
+	append(&with_idle, vmdl.Action_Graph_Clip{.Idle, rest, true, nil, false})
+	append(&with_idle, ..clips)
+	return with_idle[:], true
 }
 
 // Bakes a session into Assets/weapons/<name>/ (WeaponBaker.BakeAsync): the
@@ -698,34 +775,12 @@ weapon_bake :: proc(s: Services, session: ^Weapon_Session, request: Weapon_Bake_
 	mesh_file := strings.concatenate({folder, "/generated/", name, ".dmx"})
 	put_bytes(&b, mesh_file, mesh_dmx(&b, &rig.asset, rig.triangles, name))
 	sequences := make([dynamic]string)
-	anims := clip_entries(&b, &rig.asset, "", &sequences)
+	anims, rest := clip_entries(&b, &rig.asset, "", &sequences)
 	result.sequences = sequences[:]
 	tick(&result, "model data", &start)
 	model_path := strings.concatenate({folder, "/", name, ".vmdl"})
 	graph_path := ""
-	clips := graph_clips(setup, sequences[:])
-	has_idle := false
-	for c in clips {
-		has_idle ||= c.slot == .Idle
-	}
-	// A weapon without an idle clip (remington: Shoot, Take, Reload...) rests
-	// on the last frame of a clip that ends at rest: fire, then deploy.
-	if !has_idle {
-		fallback: for want in ([]vmdl.Weapon_Slot{.Fire, .Deploy, .Reload_End}) {
-			for c in clips {
-				if c.slot == want {
-					rest := vmdl.Action_Graph_Clip{.Idle, c.sequence, false, nil, false}
-					with_idle := make([dynamic]vmdl.Action_Graph_Clip, 0, len(clips) + 1, context.temp_allocator)
-					append(&with_idle, rest)
-					append(&with_idle, ..clips)
-					clips = with_idle[:]
-					has_idle = true
-					append(&result.notes, fmt.aprintf("No idle clip: the graph rests on the last frame of %s.", c.sequence))
-					break fallback
-				}
-			}
-		}
-	}
+	clips, has_idle := graph_clips_with_rest(setup, sequences[:], rest)
 	if has_idle {
 		graph_path = strings.concatenate({folder, "/", name, ".vanmgrph"})
 		text, _, graph_error := vmdl.write_weapon_action_graph(name, clips, "", model_path, context.temp_allocator)
@@ -782,7 +837,7 @@ weapon_bake :: proc(s: Services, session: ^Weapon_Session, request: Weapon_Bake_
 		fp_mesh := strings.concatenate({folder, "/generated/", fp_name, ".dmx"})
 		put_bytes(&b, fp_mesh, mesh_dmx(&b, &fp.asset, fp.triangles, fp_name))
 		fp_sequences := make([dynamic]string)
-		fp_anims := clip_entries(&b, &fp.asset, "fp_", &fp_sequences)
+		fp_anims, fp_rest := clip_entries(&b, &fp.asset, "fp_", &fp_sequences)
 		result.fp_sequences = fp_sequences[:]
 		fp_model := strings.concatenate({folder, "/", fp_name, ".vmdl"})
 		fp_attachments := make([dynamic]vmdl.Weapon_Model_Attachment, context.temp_allocator)
@@ -795,11 +850,7 @@ weapon_bake :: proc(s: Services, session: ^Weapon_Session, request: Weapon_Bake_
 			}
 		}
 		fp_graph := ""
-		fp_clips := graph_clips(setup, fp_sequences[:])
-		fp_idle := false
-		for c in fp_clips {
-			fp_idle ||= c.slot == .Idle
-		}
+		fp_clips, fp_idle := graph_clips_with_rest(setup, fp_sequences[:], fp_rest)
 		if fp_idle {
 			fp_graph = strings.concatenate({folder, "/", fp_name, ".vanmgrph"})
 			camera := fp.camera_bone != "" ? weapon.engine_bone(fp.camera_bone) : ""
