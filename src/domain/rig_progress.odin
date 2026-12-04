@@ -18,6 +18,10 @@ Rig_Stage :: enum u8 {
 	Heat,
 	Validation,
 	Repair,
+	// A dense character simplified to its proxy (rig_proxy.odin).
+	Proxy,
+	// The proxy's weights carried to the dense mesh.
+	Transfer,
 }
 
 // Shared between the working thread and the window: read it with

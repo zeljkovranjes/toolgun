@@ -239,6 +239,10 @@ rig_stage_text :: proc(stage: domain.Rig_Stage, done, total: int) -> string {
 		return counted("Bending the joints through stress poses", done, total, "pose")
 	case .Repair:
 		return "Repairing the weights…"
+	case .Proxy:
+		return "Simplifying the dense mesh…"
+	case .Transfer:
+		return "Carrying the weights to the full mesh…"
 	}
 	return ""
 }
