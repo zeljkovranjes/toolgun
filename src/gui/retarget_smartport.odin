@@ -114,12 +114,14 @@ smartport_dialog_answer :: proc(purpose: Dialog, path: string) {
 @(private = "file")
 smartport_request :: proc() -> usecases.Smartport_Request {
 	p := &smart_port
+	engine := app.engine.? or_else {}
 	return {
 		source = strings.trim_space(field_text(&p.fields[.Source])),
 		target = strings.trim_space(field_text(&p.fields[.Target])),
 		mode   = usecases.Smartport_Mode(p.mode),
 		folder = strings.trim_space(field_text(&p.fields[.Folder])),
 		name   = strings.trim_space(field_text(&p.fields[.Name])),
+		engine = engine.path,
 	}
 }
 
@@ -128,7 +130,7 @@ smartport_request :: proc() -> usecases.Smartport_Request {
 smartport_problem :: proc() -> string {
 	p := &smart_port
 	r := smartport_request()
-	key := fmt.tprintf("%s|%s|%d|%s|%s", r.source, r.target, r.mode, r.folder, r.name)
+	key := fmt.tprintf("%s|%s|%d|%s|%s|%s", r.source, r.target, r.mode, r.folder, r.name, r.engine)
 	if key != p.checked {
 		delete(p.checked)
 		delete(p.problem)
@@ -144,13 +146,13 @@ smartport_go :: proc() {
 	job_drop(&p.job)
 	r := smartport_request()
 	job := job_new(.Smart_Port)
-	job.engine = app.engine
 	job.smartport_request = {
 		source = job_text(job, r.source),
 		target = job_text(job, r.target),
 		mode   = r.mode,
 		folder = job_text(job, r.folder),
 		name   = job_text(job, r.name),
+		engine = job_text(job, r.engine),
 	}
 	p.job = job_go(job)
 }
