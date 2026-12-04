@@ -27,22 +27,12 @@ editor hook, `build/toolgun-hook.dll`.
 
 ## Features
 
-- **A faster, lighter editor.** `toolgun hook on` makes s&box's editor open
-  faster and use less memory, without touching s&box's files: through Proton,
-  bullshido opens in 79 s instead of 99 and a fresh clone in 48 s instead of
-  106, with 4.3 GB instead of 6.0.
-- **Sets s&box up.** `toolgun setup` installs s&box in one go on Linux, macOS
-  and Windows, and `toolgun doctor --fix` repairs an install that won't run.
-- **The editor on a Mac.** s&box's Windows build under Wine, at 60 fps on an M1.
-- **Project checks.** `toolgun project check` reports the settings the engine
-  refuses or changes when it loads a `.sbproj`.
-- **Projects.** `toolgun project new` makes a project from the install's
-  templates; `info`, `list` and `open` show projects and open them in s&box.
-- **Finds s&box anywhere**: Steam libraries, `FACEPUNCH_ENGINE`, a running
-  s&box, or a search of your drives.
-- **Doctor and updates.** `toolgun doctor` reports your machine and install and
-  what is out of date; `toolgun update` brings s&box up to date.
-- **A desktop app.** `toolgun-gui` does all of the above in a window.
+- **Retargeter:** retargets humanoid animations from FBX, glTF, BVH or DMX onto the s&box Citizen, Human or your own armature, with planted feet and a quality report per clip.
+- **Smart Port:** gives your character another model's whole animation setup (clips, graph, attachments and IK), read straight from its compiled files.
+- **Rigger:** rigs and skins an unrigged humanoid mesh as a Citizen, Human Citizen Male or Human Citizen Female, checked in stress poses.
+- **Arm Retargeter:** retargets first-person hand, arm and weapon animations onto your FPS arms, with the hands held on the weapon's grip.
+- **Setup and repair:** `toolgun setup` installs s&box on Linux, macOS and Windows, and `toolgun doctor --fix` repairs an install that won't run.
+- **The editor on a Mac:** runs s&box's editor on a Mac through Wine, at 60 fps on an M1.
 
 The [wiki] covers each one with examples.
 
