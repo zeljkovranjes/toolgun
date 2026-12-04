@@ -31,8 +31,8 @@ namespace Toolgun.Hook.Speed;
 ///
 /// Under Wine it is on wherever the engine runs: with the project on NTFS behind FUSE the
 /// editor opens a quarter sooner, on a fast drive a second or two. Natively it is for an engine
-/// or a project on a block device behind FUSE (NTFS through ntfs-3g), where a missing file is
-/// dear; on the kernel's own filesystems it stays out unless TOOLGUN_PROBES_ALWAYS=1 asks.
+/// on a block device behind FUSE (NTFS through ntfs-3g), where a missing file is dear; on the
+/// kernel's own filesystems it stays out unless TOOLGUN_PROBES_ALWAYS=1 asks.
 /// TOOLGUN_PROBES_CHECK=1 asks the system as well for every answer given, times both and logs
 /// any that the system would have answered differently. TOOLGUN_PROBES_TRACE=1 writes, beside
 /// the log, the folders of the missing files it left to the system and why.

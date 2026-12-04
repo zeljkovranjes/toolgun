@@ -82,23 +82,17 @@ internal static unsafe class ProbesLinux
 			return null;
 		}
 
-		// On the kernel's own filesystems a missing file costs under two microseconds, less than
-		// an answer from here (4 µs measured): the patch is for an engine or a project on a
-		// block device behind FUSE (NTFS through ntfs-3g), where it costs 23 µs and far more
-		// when thirty threads ask the one ntfs-3g process at once.
+		// On the kernel's own filesystems a missing file costs under three microseconds, less
+		// than an answer from here (4 to 12 µs measured): the patch is for an engine on a block
+		// device behind FUSE (NTFS through ntfs-3g), where a missing file costs 23 µs and far
+		// more when thirty threads ask the one ntfs-3g process at once. Most of the checks go to
+		// the engine's own folders: with the engine there the editor opened 8 to 11 s sooner,
+		// with only the project there no sooner (61.5 against 62.3 s).
 		if ( !string.IsNullOrEmpty( Environment.GetEnvironmentVariable( "TOOLGUN_PROBES_ALWAYS" ) ) )
 			return new Linux();
-		var folders = new List<string> { AppContext.BaseDirectory };
-		var arguments = Environment.GetCommandLineArgs();
-		var project = Array.FindIndex( arguments, x => x.Equals( "-project", StringComparison.OrdinalIgnoreCase ) );
-		if ( project >= 0 && project + 1 < arguments.Length )
-			folders.Add( Path.GetDirectoryName( Path.GetFullPath( arguments[project + 1] ) ) );
-		foreach ( var folder in folders )
-		{
-			if ( folder is not null && Real( folder ) is { } real && Probes.Filesystem( real.TrimEnd( '/' ), MountTable ) == "fuseblk" )
-				return new Linux();
-		}
-		why = "neither the engine nor the project is on a filesystem behind FUSE, and elsewhere a missing file is cheap";
+		if ( Real( AppContext.BaseDirectory ) is { } real && Probes.Filesystem( real.TrimEnd( '/' ), MountTable ) == "fuseblk" )
+			return new Linux();
+		why = "the engine is not on a filesystem behind FUSE, and elsewhere a missing file is cheap";
 		return null;
 	}
 
