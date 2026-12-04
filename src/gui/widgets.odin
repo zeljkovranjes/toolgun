@@ -205,7 +205,9 @@ path_line :: proc(id: string, path: string, color: clay.Color, size: f32 = SIZE_
 banner_body :: proc(id: string, text: string) {
 	eid := clay.ID(id)
 	room := element_width(eid)
-	if clay.UI(eid)({layout = {sizing = {grow(), fit()}}}) {
+	// Clipped, so the unbroken first frame does not widen the banner and
+	// make that width the room.
+	if clay.UI(eid)({layout = {sizing = {grow(), fit()}}, clip = {horizontal = true}}) {
 		body(break_long_words(text, .Regular, pxu(SIZE_BODY), room))
 	}
 }

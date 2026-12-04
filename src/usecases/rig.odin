@@ -13,6 +13,7 @@ import "../formats/fbx"
 import "../formats/gltf"
 import "../formats/model"
 import "../formats/obj"
+import "../formats/resource"
 
 // A reviewed landmark position (the GUI's drag, the CLI's --point).
 Rig_Point :: struct {
@@ -149,7 +150,8 @@ rig_close_character :: proc(character: ^domain.Rig_Character) {
 }
 
 // Reads one of the three reference rigs from the s&box install: its
-// _REF.fbx skeleton and stock skin, and the model's ModelDoc settings.
+// compiled model's bones, its _REF.fbx stock skin, and the model's ModelDoc
+// settings.
 rig_load_profile :: proc(s: Services, kind: domain.Rig_Profile_Kind, engine_path: string, allocator := context.allocator) -> (profile: ^domain.Rig_Profile, error: string) {
 	context.allocator = allocator
 	if engine_path == "" {
@@ -174,36 +176,38 @@ rig_load_profile :: proc(s: Services, kind: domain.Rig_Profile_Kind, engine_path
 	if scale_error != "" {
 		return nil, scale_error
 	}
-	read_reference :: proc(s: Services, roots: []string, path: string) -> (skeleton: model.Skeleton, skin: model.Skin_Data, error: string) {
-		file := resolve(s, roots, path)
-		if file == "" {
-			return {}, {}, strings.concatenate({"The reference skin ", path, " is missing."})
-		}
-		data, ok := s.files.read_file(file, context.allocator)
-		if !ok {
-			return {}, {}, strings.concatenate({"cannot read ", file})
-		}
-		scene: model.Scene
-		if scene, error = fbx.read(data); error != "" {
-			return
-		}
-		if skin, error = fbx.read_skin_clusters(data); error != "" {
-			return
-		}
-		return scene.skeleton, skin, ""
+	// The bones come from the compiled model, as the library reads them
+	// through Model; the _REF.fbx supplies only the weights.
+	compiled_file := resolve(s, roots, strings.concatenate({source.model, "_c"}, context.temp_allocator))
+	if compiled_file == "" {
+		return nil, strings.concatenate({"Install the Citizen content to use this reference: ", source.model, "_c is missing."})
 	}
-	skeleton, skin, read_error := read_reference(s, roots, source.skin)
-	if read_error != "" {
-		return nil, read_error
+	compiled_data, compiled_ok := s.files.read_file(compiled_file, context.allocator)
+	if !compiled_ok {
+		return nil, strings.concatenate({"cannot read ", compiled_file})
 	}
-	companion: Maybe(model.Skeleton)
-	if kind == .Human_Female {
-		male, _, male_error := read_reference(s, roots, domain.RIG_REFERENCE_SOURCES[.Human_Male].skin)
-		if male_error == "" {
-			companion = male
-		}
+	compiled, compiled_error := resource.read_model(compiled_data)
+	if compiled_error != "" {
+		return nil, strings.concatenate({source.model, "_c: ", compiled_error})
 	}
-	return domain.rig_reference_profile(kind, skeleton, skin, settings, scale, companion)
+	skin_file := resolve(s, roots, source.skin)
+	if skin_file == "" {
+		return nil, strings.concatenate({"The reference skin ", source.skin, " is missing."})
+	}
+	data, data_ok := s.files.read_file(skin_file, context.allocator)
+	if !data_ok {
+		return nil, strings.concatenate({"cannot read ", skin_file})
+	}
+	scene, scene_error := fbx.read(data)
+	if scene_error != "" {
+		return nil, scene_error
+	}
+	skin, skin_error := fbx.read_skin_clusters(data)
+	if skin_error != "" {
+		return nil, skin_error
+	}
+	unit := scene.skeleton.unit_meters > 0 ? scene.skeleton.unit_meters * 100 : 1
+	return domain.rig_reference_profile(kind, compiled.bones, skin, unit * scale * 2.54, settings, scale)
 }
 
 @(private = "file")

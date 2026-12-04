@@ -9,6 +9,7 @@ import "core:slice"
 import "core:strings"
 
 import "../formats/model"
+import "../formats/resource"
 
 // The profile name and its reference model, per kind (CitizenProfiles).
 // Human Citizen Male and Female now share human.vmdl; each takes its own
@@ -233,69 +234,85 @@ rig_reference_armature_create :: proc(id, name, model_path: string, bones: []Rig
 	return profile, ""
 }
 
-// The reference's bones from its skeleton: model-space bind transforms in
-// canonical centimetres (the file's Y-up frame, scaled by the model's
-// ScaleAndMirror and inches to centimetres, as the compiled model gives
-// them), deforming where the stock skin weights them. Bones the skin's file
-// lacks but a companion skeleton has (the female reference's IK controls)
-// come from it, moved with the bone they sit on.
-rig_reference_bones :: proc(skeleton: model.Skeleton, skin: model.Skin_Data, scale: f32, companion: Maybe(model.Skeleton) = nil, allocator := context.allocator) -> (bones: []Rig_Bone, error: string) {
+// The reference's bones from its compiled model, as CitizenProfiles reads
+// them through Model: each bone's model-space bind transform (the source's
+// Z-up inches, ScaleAndMirror applied by the compiler) turned into canonical
+// Y-up centimetres, parents before children, deforming where the stock skin
+// weights them. The skin's bind (each cluster's TransformLink, in the FBX's
+// frame, link_factor to canonical centimetres) must sit where the model's
+// bones rest: fitting moves helpers by their offsets in the reference, and
+// an offset read in another pose puts them outside the body.
+rig_reference_bones :: proc(compiled: []resource.Bone, skin: model.Skin_Data, link_factor, scale: f32, allocator := context.allocator) -> (bones: []Rig_Bone, error: string) {
 	context.allocator = allocator
 	weighted := rig_reference_skin_weighted_bones(skin)
 	if len(weighted) == 0 {
 		return nil, "The reference contains no skin clusters."
 	}
-	unit := skeleton.unit_meters > 0 ? skeleton.unit_meters * 100 : 1
-	factor := unit * scale * 2.54
-	worlds := make([]model.Transform, len(skeleton.bones), context.temp_allocator)
-	model.rest_world(skeleton, worlds)
-	// The bones must rest where the stock skin was bound to them (each
-	// cluster's TransformLink): fitting moves helpers by their offsets in the
-	// reference, and an offset read in another pose puts them outside the body.
+	// Model.GetBoneTransform: the parent-relative bind composed down the chain.
+	positions := make([][3]f32, len(compiled), context.temp_allocator)
+	rotations := make([]quaternion128, len(compiled), context.temp_allocator)
+	done := make([]bool, len(compiled), context.temp_allocator)
+	world :: proc(compiled: []resource.Bone, i: int, positions: [][3]f32, rotations: []quaternion128, done: []bool) {
+		if done[i] {
+			return
+		}
+		b := compiled[i]
+		positions[i], rotations[i] = b.position, b.rotation
+		if p := b.parent; p >= 0 && p < len(compiled) && p != i {
+			world(compiled, p, positions, rotations, done)
+			positions[i] = positions[p] + rig_rotate(rotations[p], b.position)
+			rotations[i] = rig_q_mul(rotations[p], b.rotation)
+		}
+		done[i] = true
+	}
+	// Parents before children (CitizenProfiles' Visit).
+	order := make([dynamic]int, 0, len(compiled), context.temp_allocator)
+	slot := make([]int, len(compiled), context.temp_allocator)
+	slice.fill(slot, -1)
+	visit :: proc(compiled: []resource.Bone, i: int, order: ^[dynamic]int, slot: []int) {
+		if slot[i] >= 0 {
+			return
+		}
+		if p := compiled[i].parent; p >= 0 && p < len(compiled) && p != i {
+			visit(compiled, p, order, slot)
+		}
+		slot[i] = len(order)
+		append(order, i)
+	}
+	for i in 0 ..< len(compiled) {
+		world(compiled, i, positions, rotations, done)
+		visit(compiled, i, &order, slot)
+	}
+	inverse_basis := rig_quat(-.5, -.5, -.5, .5)
+	list := make([]Rig_Bone, len(order))
+	for i, k in order {
+		b := compiled[i]
+		p := positions[i]
+		parent := b.parent >= 0 && b.parent < len(compiled) ? slot[b.parent] : -1
+		list[k] = {name = b.name, parent = parent, position = [3]f32{p.y, p.z, p.x} * 2.54, rotation = rig_q_normalize_raw(rig_q_mul(inverse_basis, rotations[i])), deform = weighted[b.name] or_else false}
+	}
 	for c in skin.clusters {
 		if !c.is_model || !c.has_link {
 			continue
 		}
-		if i := model.find_bone(skeleton, c.bone); i >= 0 && rig_distance(worlds[i].translation, c.link) * unit > .1 {
-			return nil, strings.concatenate({"The reference's rest pose differs from its bind pose at ", c.bone, "."})
+		k := -1
+		for b, j in list {
+			if strings.equal_fold(b.name, c.bone) {
+				k = j
+				break
+			}
+		}
+		if k < 0 {
+			if weighted[c.bone] or_else false {
+				return nil, strings.concatenate({"The reference skin weights ", c.bone, ", which its model lacks."})
+			}
+			continue
+		}
+		if rig_distance(list[k].position, c.link * link_factor) > .1 * 2.54 * scale {
+			return nil, strings.concatenate({"The reference's model rests away from its skin's bind pose at ", c.bone, "."})
 		}
 	}
-	list := make([dynamic]Rig_Bone, 0, len(skeleton.bones) + 16)
-	// Companion bones first, as the compiled model lists the male skeleton's.
-	if other, ok := companion.?; ok {
-		other_worlds := make([]model.Transform, len(other.bones), context.temp_allocator)
-		model.rest_world(other, other_worlds)
-		other_unit := other.unit_meters > 0 ? other.unit_meters * 100 : 1
-		index_of := make(map[int]int, 16, context.temp_allocator)
-		for b, i in other.bones {
-			if model.find_bone(skeleton, b.name) >= 0 {
-				continue
-			}
-			position := other_worlds[i].translation * other_unit
-			// An IK target or attachment on a bone both skeletons share follows it.
-			for shared, k in other.bones {
-				if k != i && model.find_bone(skeleton, shared.name) >= 0 && rig_distance(other_worlds[k].translation * other_unit, position) < 0.01 {
-					position = worlds[model.find_bone(skeleton, shared.name)].translation * unit
-					break
-				}
-			}
-			parent := -1
-			if b.parent >= 0 {
-				parent = index_of[b.parent] or_else -1
-			}
-			index_of[i] = len(list)
-			append(&list, Rig_Bone{name = b.name, parent = parent, position = position * scale * 2.54, rotation = rig_q_normalize_raw(other_worlds[i].rotation), deform = weighted[b.name] or_else false})
-		}
-	}
-	offset := len(list)
-	for b, i in skeleton.bones {
-		world := worlds[i]
-		if abs(world.scale.x - 1) > 0.001 || abs(world.scale.y - 1) > 0.001 || abs(world.scale.z - 1) > 0.001 {
-			return nil, strings.concatenate({"Reference bone scale is unsupported: ", b.name})
-		}
-		append(&list, Rig_Bone{name = b.name, parent = b.parent < 0 ? -1 : b.parent + offset, position = world.translation * factor, rotation = rig_q_normalize_raw(world.rotation), deform = weighted[b.name] or_else false})
-	}
-	return list[:], ""
+	return list, ""
 }
 
 // ReferenceSkin.WeightedBones: the bones a cluster with positive weight
@@ -598,15 +615,15 @@ rig_reference_skin_surface :: proc(skin: model.Skin_Data, bones: []Rig_Bone, all
 	return surface, ""
 }
 
-// Builds one of the three reference profiles from its sources: the
-// reference's skeleton and skin (its _REF.fbx), the ModelDoc settings and
-// scale of the model it belongs to, and for the female reference the male
-// skeleton as companion for the controls her file lacks.
-rig_reference_profile :: proc(kind: Rig_Profile_Kind, skeleton: model.Skeleton, skin: model.Skin_Data, model_doc: string, scale: f32, companion: Maybe(model.Skeleton) = nil, allocator := context.allocator) -> (profile: ^Rig_Profile, error: string) {
+// Builds one of the three reference profiles from its sources
+// (CitizenProfiles.Load): the bones of its compiled model, the weights of its
+// _REF.fbx (link_factor: the FBX's units to canonical centimetres), and the
+// ModelDoc settings and scale of the model.
+rig_reference_profile :: proc(kind: Rig_Profile_Kind, compiled: []resource.Bone, skin: model.Skin_Data, link_factor: f32, model_doc: string, scale: f32, allocator := context.allocator) -> (profile: ^Rig_Profile, error: string) {
 	context.allocator = allocator
 	source := RIG_REFERENCE_SOURCES[kind]
 	bones: []Rig_Bone
-	if bones, error = rig_reference_bones(skeleton, skin, scale, companion); error != "" {
+	if bones, error = rig_reference_bones(compiled, skin, link_factor, scale); error != "" {
 		return
 	}
 	surface: ^Rig_Reference_Surface
