@@ -157,3 +157,29 @@ trims_text :: proc(edits: []domain.Frame_Range) -> string {
 	}
 	return strings.to_string(b)
 }
+
+// A clip's trims, cuts and split as retarget convert's flags: --trim and
+// --cut as FIRST-LAST lists, --split as FIRST-LAST:NAME pieces of the clip
+// as trimmed (left out for one piece).
+clip_edit_flags :: proc(edits: []domain.Frame_Range, pieces: []domain.Split_Piece) -> []string {
+	out := make([dynamic]string, 0, 6, context.temp_allocator)
+	for cut in ([?]bool{false, true}) {
+		b := strings.builder_make(context.temp_allocator)
+		for e in edits {
+			if e.cut == cut {
+				fmt.sbprintf(&b, "%s%d-%d", strings.builder_len(b) > 0 ? "," : "", e.first, e.last)
+			}
+		}
+		if strings.builder_len(b) > 0 {
+			append(&out, cut ? "--cut" : "--trim", strings.to_string(b))
+		}
+	}
+	if len(pieces) > 1 {
+		b := strings.builder_make(context.temp_allocator)
+		for p, i in pieces {
+			fmt.sbprintf(&b, "%s%d-%d:%s", i > 0 ? "," : "", p.first, p.last, p.name)
+		}
+		append(&out, "--split", strings.to_string(b))
+	}
+	return out[:]
+}

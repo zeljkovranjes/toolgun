@@ -24,6 +24,7 @@ main :: proc() {
 	}
 	ui = &windows[.Main]
 	shot_parse(os.args[1:])
+	shot_hints()
 
 	if !sdl.Init({.VIDEO, .EVENTS}) {
 		fmt.eprintfln("toolgun: SDL could not start: %s", sdl.GetError())
@@ -88,10 +89,17 @@ main :: proc() {
 window_open :: proc(kind: Window, title: cstring, size, minimum: [2]i32) -> bool {
 	w := &windows[kind]
 	if w.window != nil {
-		_ = sdl.RaiseWindow(w.window)
+		// A shot never brings a window to the front.
+		if shot.path == "" {
+			_ = sdl.RaiseWindow(w.window)
+		}
 		return true
 	}
-	w.window = sdl.CreateWindow(title, size.x, size.y, sdl.WINDOW_RESIZABLE + sdl.WINDOW_HIGH_PIXEL_DENSITY)
+	flags := sdl.WINDOW_RESIZABLE + sdl.WINDOW_HIGH_PIXEL_DENSITY
+	if shot.path != "" {
+		flags += sdl.WINDOW_NOT_FOCUSABLE
+	}
+	w.window = sdl.CreateWindow(title, size.x, size.y, flags)
 	if w.window == nil {
 		fmt.eprintfln("toolgun: no window: %s", sdl.GetError())
 		return false
@@ -224,7 +232,7 @@ handle_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
 		w.pointer = {event.motion.x * w.density, event.motion.y * w.density}
 	case .MOUSE_BUTTON_DOWN:
 		if event.button.button == 1 {
-			w.down, w.pressed = true, true
+			w.down, w.pressed, w.double = true, true, event.button.clicks >= 2
 		}
 	case .MOUSE_BUTTON_UP:
 		if event.button.button == 1 {

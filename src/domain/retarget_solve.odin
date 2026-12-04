@@ -660,6 +660,158 @@ solver_apply :: proc(setup: ^Contact_Setup, clip: ^Clip, deltas: [][3]f32, root_
 	return
 }
 
+// The bones of a body's limb chains that a clip poses, and their local
+// turns on it (frame-major), for correction_continuity.
+limb_turns :: proc(body: Contact_Body, clip: Clip) -> (bones: []int, turns: []quaternion128) {
+	found := make([dynamic]int)
+	for chain, p in body.parts {
+		if p == 0 {
+			continue
+		}
+		for b in chain.bones {
+			if b < clip.bone_count && !slice.contains(found[:], b) {
+				append(&found, b)
+			}
+		}
+	}
+	bones = found[:]
+	turns = make([]quaternion128, clip.frames * len(bones))
+	for f in 0 ..< clip.frames {
+		for b, k in bones {
+			turns[f * len(bones) + k] = clip.rotations[f * clip.bone_count + b]
+		}
+	}
+	return
+}
+
+// Makes each bone's correction (its local turn now off early, frame-major
+// per bone of bones) continuous over frames: where two frames' rebuilds
+// differ a long way (a bone swung nearly half a turn off its motion can take
+// either twist round its new direction; two frames' solves found different
+// ways out), the change is limited to the bone's own turn between them (or
+// CORRECTION_STEP, when it turns less), then the corrections are fitted
+// over time (a time scale of length frames, none at 0), round the seam when
+// loop, and limited again (the fit is over rotation vectors, which bend
+// turns near half a turn). A bone whose correction never changes faster
+// than that is left as it is.
+correction_continuity :: proc(clip: ^Clip, bones: []int, early: []quaternion128, length: f32, loop: bool) {
+	frames, m, n := clip.frames, len(bones), clip.bone_count
+	if frames < 2 || m == 0 {
+		return
+	}
+	c := make([]quaternion128, frames, context.temp_allocator)
+	v := make([][3]f32, frames * m, context.temp_allocator)
+	moved := make([]bool, m, context.temp_allocator)
+	Limit :: struct {
+		c, early: []quaternion128,
+		m, k:     int,
+	}
+	// Limits each frame's change from its neighbour's, forwards then
+	// backwards, round the seam when loop, until no pair is past its limit;
+	// whether any was.
+	limit :: proc(l: Limit, loop: bool) -> (limited: bool) {
+		frames := len(l.c)
+		step :: proc(l: Limit, f, prev: int) -> bool {
+			c := l.c
+			own := rotation_degrees(l.early[f * l.m + l.k], l.early[prev * l.m + l.k])
+			allowed := max(own, CORRECTION_STEP) * math.RAD_PER_DEG
+			if linalg.dot(c[f], c[prev]) < 0 {
+				c[f] = -c[f]
+			}
+			angle := 2 * math.acos(clamp(linalg.dot(c[f], c[prev]), -1, 1))
+			if angle <= allowed * 1.0001 {
+				return false
+			}
+			c[f] = linalg.normalize(linalg.quaternion_slerp(c[prev], c[f], allowed / angle))
+			return true
+		}
+		for _ in 0 ..< LIMIT_SWEEPS {
+			changed := false
+			for i in 1 ..< frames {
+				changed |= step(l, i, i - 1)
+			}
+			if loop {
+				changed |= step(l, 0, frames - 1)
+			}
+			for i := frames - 2; i >= 0; i -= 1 {
+				changed |= step(l, i, i + 1)
+			}
+			if loop {
+				changed |= step(l, frames - 1, 0)
+			}
+			if !changed {
+				break
+			}
+			limited = true
+		}
+		return
+	}
+	for b, k in bones {
+		for f in 0 ..< frames {
+			c[f] = clip.rotations[f * n + b] * conj(early[f * m + k])
+			moved[k] ||= abs(real(c[f])) < 1 - 1e-7
+		}
+		if !moved[k] || !limit({c, early, m, k}, loop) {
+			moved[k] = false
+			continue
+		}
+		// As rotation vectors, each the one of its two (round either way)
+		// nearest the last frame's, so a turn through half a turn stays whole.
+		last: [3]f32
+		for f in 0 ..< frames {
+			q := c[f]
+			if real(q) < 0 {
+				q = -q
+			}
+			x := [3]f32{imag(q), jmag(q), kmag(q)}
+			s := linalg.length(x)
+			r := x * 2
+			if s > 1e-9 {
+				angle := 2 * math.atan2(s, real(q))
+				r = x * (angle / s)
+				if other := x * ((angle - 2 * math.PI) / s); f > 0 && linalg.length2(other - last) < linalg.length2(r - last) {
+					r = other
+				}
+			}
+			v[f * m + k] = r
+			last = r
+		}
+	}
+	if length > 0 && frames >= 3 {
+		t := time_fit_make(frames, length, loop, context.temp_allocator)
+		weight := make([]f32, frames, context.temp_allocator)
+		slice.fill(weight, CORRECTION_WEIGHT)
+		time_fit_factor(&t, weight)
+		for k in 0 ..< m {
+			if moved[k] {
+				time_fit_series(&t, weight, v, m, k)
+			}
+		}
+	}
+	for b, k in bones {
+		if !moved[k] {
+			continue
+		}
+		for f in 0 ..< frames {
+			r := v[f * m + k]
+			c[f] = 1
+			if angle := linalg.length(r); angle > 1e-9 {
+				c[f] = linalg.quaternion_angle_axis_f32(angle, r / angle)
+			}
+		}
+		limit({c, early, m, k}, loop)
+		for f in 0 ..< frames {
+			clip.rotations[f * n + b] = linalg.normalize(c[f] * early[f * m + k])
+		}
+	}
+}
+
+// How far a correction may turn between two frames where its bone turns less
+// (degrees): under the 3 a frame a correction may change by.
+CORRECTION_STEP :: 2.5
+// Sweeps of the limit at most.
+@(private = "file")
+LIMIT_SWEEPS :: 16
 
 // The knee and the end of a two-bone limb from hip reaching for goal (bones
 // l1 and l2 long), bending towards pole (taken across the hip-to-goal line).

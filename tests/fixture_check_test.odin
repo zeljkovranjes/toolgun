@@ -23,13 +23,17 @@ NO_SKELETON :: []string{"spider.fbx", "trex_unrigged.glb", "soma-robot.glb", "gi
 @(private = "file")
 CHECKED_EXTENSIONS :: []string{".fbx", ".glb", ".gltf", ".vrm", ".bvh", ".vmdl", ".mdl", ".dmx", ".pmx", ".pmd", ".vmd", ".vpd", ".dff", ".anm", ".an5", ".cba"}
 
+// The rigger's fixtures (rigger/): meshes it rigs, so without skeletons on
+// purpose, and candidates it is tried on, not files the retargeter reads.
+@(private = "file")
+UNCHECKED_FOLDERS :: []string{"rigger"}
+
 @(private = "file")
 collect :: proc(folder: string, out: ^[dynamic]string) {
 	w := os.walker_create(folder)
 	defer os.walker_destroy(&w)
 	for info in os.walker_walk(&w) {
-		// rigger/ holds the Rigger's unrigged inputs and its outputs, not retarget sources.
-		if info.type == .Directory && info.name == "rigger" {
+		if info.type == .Directory && slice.contains(UNCHECKED_FOLDERS, info.name) {
 			os.walker_skip_dir(&w)
 			continue
 		}

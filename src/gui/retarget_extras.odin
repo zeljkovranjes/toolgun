@@ -271,7 +271,6 @@ extras_append_clips :: proc(job: ^Job, source: ^usecases.Retarget_Source, picked
 }
 
 // The split of clip i of the shown source; nil without one.
-@(private = "file")
 clip_split :: proc(i: int) -> ^Clip_Split {
 	s := &app.retarget
 	e := extras_ready()
@@ -298,7 +297,6 @@ clip_split :: proc(i: int) -> ^Clip_Split {
 }
 
 // The pieces clip i is cut into; none without markers.
-@(private = "file")
 split_pieces :: proc(i: int, source: ^usecases.Retarget_Source) -> []domain.Split_Piece {
 	split := clip_split(i)
 	if split == nil || len(split.markers) == 0 {
@@ -521,17 +519,16 @@ split_section :: proc() {
 		extras_help("Open a source clip to cut it into named clips at markers.")
 		return
 	}
-	frame := clip.fps > 0 ? min(int(rig.time * clip.fps + 0.5), clip.frames - 1) : 0
 	if row() {
-		if button("retarget-split-mark", fmt.tprintf("Marker at frame %d", frame), enabled = frame > 0) {
-			extras_toggle_marker(frame, clip.frames)
+		if button("retarget-split-edit", "Edit clip…") {
+			clip_editor_start(rig.clip)
 		}
 		split := clip_split(rig.clip)
 		if split != nil && len(split.markers) > 0 && link("retarget-split-clear", "Clear markers", size = SIZE_SMALL) {
 			clear(&split.markers)
 		}
 	}
-	extras_help("M on the timeline places or takes away a marker at the frame shown; each piece becomes a clip of its own.")
+	extras_help("The clip editor places markers (M at the frame shown); each piece becomes a clip of its own, named below or in the editor.")
 	split := clip_split(rig.clip)
 	if split == nil || len(split.markers) == 0 {
 		return
@@ -605,7 +602,8 @@ quality_section :: proc() {
 		}
 	}
 	if r.graph.path != "" {
-		label(fmt_tprint("Starter graph: ", r.graph.path), t.text, SIZE_SMALL)
+		label("Starter graph", t.text, SIZE_SMALL, wrap = .None)
+		path_line("retarget-graph-path", r.graph.path, t.text)
 	} else if r.graph_error != "" {
 		label(fmt_tprint("No starter graph: ", r.graph_error), t.warning, SIZE_SMALL)
 	}

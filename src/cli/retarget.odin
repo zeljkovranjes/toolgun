@@ -91,12 +91,19 @@ map_source :: proc(source: usecases.Retarget_Source, presets: []domain.Preset, n
 	return {}, "", fmt.tprintf("no preset named %s; toolgun retarget presets lists them", name)
 }
 
+// The install the retarget commands read s&box's own files from (the citizen
+// models a target names): --engine's folder, else the one every command uses
+// (resolve_engine: the saved choice, FACEPUNCH_ENGINE, Steam's, a running one
+// or a search). "" without one: a rig file of the user's own needs none.
 @(private)
 engine_for :: proc(s: usecases.Services, parsed: Arguments) -> string {
 	if engine, has := parsed.flags["engine"]; has {
 		return engine
 	}
-	return usecases.saved_engine(s, context.temp_allocator)
+	_, json := parsed.flags["json"]
+	json ||= parsed.flags["report"] == "json"
+	engine, _, found := resolve_engine(s, "", interactive = !json, report_missing = false)
+	return found ? engine.path : ""
 }
 
 // toolgun retarget presets: the shipped presets and the user's.
@@ -391,7 +398,7 @@ parse_trims :: proc(parsed: Arguments) -> (trims: []usecases.Clip_Trim, error: s
 // the --patch-* numbers.
 retarget_convert_command :: proc(s: usecases.Services, args: []string) -> int {
 	own, reach := take_reach_flags(args)
-	parsed, error, ok := parse_arguments(own, {"target", "to", "append", "preset", "target-preset", "passes", "reference", "proportion-trick", "natural", "twist", "root-scale", "engine", "mode", "examples", "pair", "unpair", "patch-frames", "patch-stride", "patch-iterations", "patch-weights", "patch-noise", "patch-seed", "patch-velocity", "patch-turn", "patch-reference", "patch-loop", "patch-threads", "additive", "trim", "cut", "split", "speed", "fps", "root-motion", "loop", "loop-blend", "ground", "reduce", "names", "report"}, 1 << 20, {"in-place", "no-names", "dry-run", "no-footsteps", "no-motion-extraction", "mirror", "proportion-trick-source", "reverse", "graph"})
+	parsed, error, ok := parse_arguments(own, {"target", "to", "append", "preset", "target-preset", "passes", "penetration", "reference", "proportion-trick", "natural", "twist", "root-scale", "engine", "mode", "examples", "pair", "unpair", "patch-frames", "patch-stride", "patch-iterations", "patch-weights", "patch-noise", "patch-seed", "patch-velocity", "patch-turn", "patch-reference", "patch-loop", "patch-threads", "additive", "trim", "cut", "split", "speed", "fps", "root-motion", "loop", "loop-blend", "ground", "reduce", "names", "report"}, 1 << 20, {"in-place", "no-names", "dry-run", "no-footsteps", "no-motion-extraction", "mirror", "proportion-trick-source", "reverse", "graph"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -446,6 +453,16 @@ retarget_convert_command :: proc(s: usecases.Services, args: []string) -> int {
 		}
 		options.passes = passes
 		options.patch = .Patch_Match in passes
+	}
+	if value, has := parsed.flags["penetration"]; has {
+		switch value {
+		case "guard":
+			options.penetration_method = .Guard
+		case "legacy":
+			options.penetration_method = .Legacy
+		case:
+			return usage_error("--penetration takes guard or legacy")
+		}
 	}
 	if reach_error := apply_reach_flags(reach, options); reach_error != "" {
 		return usage_error(reach_error)

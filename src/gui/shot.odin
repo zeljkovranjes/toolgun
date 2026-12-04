@@ -13,6 +13,7 @@ import "../presenters"
 // toolgun-gui --screenshot FILE.bmp|FILE.png [--screen NAME] [--folder DIR]
 // [--project PATH] [--window main|retarget|rigger] [--file PATH] [--rig-… see rigger_shot.odin] [--source PATH] [--target PATH]
 // [--output VMDL] [--side source|target] [--clip NAME] [--mirror on] [--time SECONDS] [--focus BONE] [--zoom N] [--passes LIST]
+// [--editor on] [--editor-side source|target] (the clip editor open on the clip)
 // [--input STEPS] [--scale N] [--theme dark|light] [--size WxH] [--setup-os OS] draws a screen,
 // gives it the input, waits for its jobs, saves the frame and exits: how a
 // screen is checked at each scale and theme without anyone at the window.
@@ -42,6 +43,17 @@ Shot :: struct {
 	mirror: bool,
 	// The retargeting passes the preview runs (the CLI's names), when given.
 	passes: Maybe(bit_set[domain.Retarget_Pass]),
+	// Step 5's method (--penetration guard|legacy), the preview's angle
+	// (--angle front|side) and its skin contact deformer (--skin-contact on).
+	penetration:  Maybe(domain.Penetration_Method),
+	angle:        Maybe(View_Angle),
+	skin_contact: bool,
+	// --bones off hides the preview's bones.
+	hide_bones:   bool,
+	// --plain on draws meshes untextured in a light skin tone.
+	plain:        bool,
+	// --residual off runs Retarget Guard without the old step 5 after it.
+	no_residual:  bool,
 	scale:  f32,
 	theme:  Maybe(Palette),
 	width:  i32,
@@ -116,12 +128,26 @@ shot_parse :: proc(args: []string) {
 			if passes, bad := presenters.names_to_set(value, presenters.RETARGET_PASS_NAMES); bad == "" {
 				shot.passes = passes
 			}
+		case "--penetration":
+			shot.penetration = value == "legacy" ? domain.Penetration_Method.Legacy : domain.Penetration_Method.Guard
+		case "--angle":
+			shot.angle = value == "side" ? View_Angle.Side : value == "free" ? View_Angle.Free : View_Angle.Front
+		case "--skin-contact":
+			shot.skin_contact = value == "on"
+		case "--bones":
+			shot.hide_bones = value == "off"
+		case "--plain":
+			shot.plain = value == "on"
+		case "--residual":
+			shot.no_residual = value == "off"
 		case "--duo-a", "--duo-a-target", "--duo-b", "--duo-b-target", "--duo-mode":
 			duo_shot_flag(args[i], value)
 		case "--layout", "--tab", "--batch", "--markers", "--out", "--speed", "--finish":
 			extras_shot_flag(args[i], value)
 		case "--file", "--rig-move", "--rig-centerline", "--rig-fingers", "--rig-profile", "--rig-until", "--rig-snap-after", "--rig-step", "--rig-pose", "--rig-look", "--rig-name", "--rig-folder", "--rig-formats":
 			rigger_shot_flag(args[i], value)
+		case "--editor", "--editor-side":
+			clip_editor_shot_flag(args[i], value)
 		case "--folder":
 			shot.folder = value
 		case "--setup-os":
@@ -149,6 +175,19 @@ shot_parse :: proc(args: []string) {
 	}
 }
 
+// A shot draws offscreen, before SDL starts: no window is mapped and none
+// takes the user's keys, pointer or focus. SDL_VIDEO_DRIVER in the
+// environment, when the caller sets it, still wins over this hint; windows
+// it maps are not focusable and are never activated.
+shot_hints :: proc() {
+	if shot.path == "" {
+		return
+	}
+	_ = sdl.SetHint(sdl.HINT_VIDEO_DRIVER, "offscreen")
+	_ = sdl.SetHint(sdl.HINT_WINDOW_ACTIVATE_WHEN_SHOWN, "0")
+	_ = sdl.SetHint(sdl.HINT_WINDOW_ACTIVATE_WHEN_RAISED, "0")
+}
+
 shot_start :: proc() {
 	if shot.folder != "" {
 		projects_list(shot.folder)
@@ -167,6 +206,19 @@ shot_start :: proc() {
 		}
 		if passes, ok := shot.passes.?; ok {
 			app.retarget.options.passes = passes
+		}
+		if method, ok := shot.penetration.?; ok {
+			app.retarget.options.penetration_method = method
+		}
+		if shot.no_residual {
+			app.retarget.options.guard.residual = false
+		}
+		if angle, ok := shot.angle.?; ok {
+			app.retarget.camera.angle = angle
+		}
+		app.retarget.camera.skin_contact = shot.skin_contact
+		if shot.hide_bones {
+			app.retarget.camera.show_bones = false
 		}
 	}
 	if shot.source != "" {

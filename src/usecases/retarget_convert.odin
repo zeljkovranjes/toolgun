@@ -375,7 +375,11 @@ retarget_convert :: proc(s: Services, request: Convert_Request, engine_path := "
 		result.written = {vmdl = model_path, clips = planned, notes = source.notes}
 		return
 	}
-	written, append_error := retarget_append(s, model_path, {file = source.path, clips = clips, dry_run = request.dry_run, maker = {data = maker, make = convert_make}, no_backup = made, graph_of = made && target.kind == .VMDL ? target.path : "", contacts = options.contacts, no_motion_extraction = request.no_motion_extraction}, engine_path, allocator)
+	graph_of := request.graph_of
+	if graph_of == "" && made && target.kind == .VMDL {
+		graph_of = target.path
+	}
+	written, append_error := retarget_append(s, model_path, {file = source.path, clips = clips, dry_run = request.dry_run, maker = {data = maker, make = convert_make, finish = finish}, no_backup = made || request.no_backup, graph_of = graph_of, contacts = options.contacts, no_motion_extraction = request.no_motion_extraction, variants = request.variants}, engine_path, allocator)
 	result.written = written
 	result.converted = maker.converted[:]
 	for f in written.files {
