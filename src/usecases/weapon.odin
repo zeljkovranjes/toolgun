@@ -865,16 +865,20 @@ weapon_bake :: proc(s: Services, session: ^Weapon_Session, request: Weapon_Bake_
 		result.fp_model = fp_model
 		result.fp_graph = fp_graph
 		result.fp_prefab = strings.concatenate({folder, "/", fp_name, ".prefab"})
-		put_text(&b, result.fp_prefab, viewmodel_prefab(result.fp_prefab, fp_name, fp_model, fp.eye))
+		fp_loop := fp_graph == "" && len(fp_sequences) > 0 ? fp_sequences[0] : ""
+		put_text(&b, result.fp_prefab, viewmodel_prefab(result.fp_prefab, fp_name, fp_model, fp_loop, fp.eye))
 		append(&result.notes, fmt.aprintf("First-person viewmodel: %s, seen from %s. Parent %s under the camera.", fp_name, fp.eye_source, filepath.base(result.fp_prefab)))
 	}
 	tick(&result, "viewmodel", &start)
 	// The prefabs.
 	result.prefab = strings.concatenate({folder, "/", name, ".prefab"})
-	put_text(&b, result.prefab, weapon_prefab(session, result.prefab, name, model_path))
+	// Without a graph (a file with one clip that plays no role the graph
+	// needs) the models loop their first clip instead of the bind pose.
+	rest_sequence := graph_path == "" && len(sequences) > 0 ? sequences[0] : ""
+	put_text(&b, result.prefab, weapon_prefab(session, result.prefab, name, model_path, rest_sequence))
 	if session.has_grip {
 		result.character_prefab = strings.concatenate({folder, "/", name, "_", weapon.CHARACTER_NAMES[session.character.kind], ".prefab"})
-		put_text(&b, result.character_prefab, character_prefab(session, result.character_prefab, name, model_path))
+		put_text(&b, result.character_prefab, character_prefab(session, result.character_prefab, name, model_path, rest_sequence))
 	}
 	// The setup, so a rebake keeps every choice.
 	result.setup = strings.concatenate({folder, "/", name, ".weapon.json"})
@@ -961,6 +965,8 @@ Renderer_Options :: struct {
 	overlay:      bool,
 	parameters:   jsondoc.Object,
 	shadows_only: bool,
+	// The clip to loop when the renderer plays no graph.
+	sequence:     string,
 }
 
 @(private = "file")
@@ -990,7 +996,7 @@ renderer :: proc(id, model_path: string, options: Renderer_Options) -> jsondoc.O
 	jsondoc.set(&c, "RenderOptions", render)
 	jsondoc.set(&c, "RenderType", string(options.overlay ? "Off" : "On"))
 	sequence := make(jsondoc.Object)
-	jsondoc.set(&sequence, "Name", nil)
+	jsondoc.set(&sequence, "Name", options.sequence != "" ? jsondoc.Value(options.sequence) : nil)
 	jsondoc.set(&sequence, "Looping", true)
 	jsondoc.set(&sequence, "Blending", false)
 	jsondoc.set(&c, "Sequence", sequence)
@@ -1032,7 +1038,7 @@ reference :: proc(kind, id: string) -> jsondoc.Object {
 // character's hold bone object, the weapon at the solved offset in it, and
 // the hand targets on the weapon for CitizenAnimationHelper's IK.
 @(private = "file")
-weapon_holder :: proc(session: ^Weapon_Session, prefab, name, model_path: string, components: jsondoc.Array) -> jsondoc.Object {
+weapon_holder :: proc(session: ^Weapon_Session, prefab, name, model_path, sequence: string, components: jsondoc.Array) -> jsondoc.Object {
 	weapon_children := make(jsondoc.Array)
 	if session.has_grip {
 		append(&weapon_children, game_object(guid(prefab, "ik right"), "ik_hand_R", session.grip.right.wrist, make(jsondoc.Array), make(jsondoc.Array)))
@@ -1042,7 +1048,7 @@ weapon_holder :: proc(session: ^Weapon_Session, prefab, name, model_path: string
 	}
 	model_components := make(jsondoc.Array)
 	visible := session.analysis == nil || !session.analysis.hands_only
-	r := renderer(guid(prefab, "weapon renderer"), model_path, {graph = true, bone_objects = true})
+	r := renderer(guid(prefab, "weapon renderer"), model_path, {graph = sequence == "", bone_objects = true, sequence = sequence})
 	if !visible {
 		jsondoc.set(&r, "__enabled", false)
 	}
@@ -1055,22 +1061,22 @@ weapon_holder :: proc(session: ^Weapon_Session, prefab, name, model_path: string
 }
 
 @(private = "file")
-weapon_prefab :: proc(session: ^Weapon_Session, prefab, name, model_path: string) -> string {
-	return prefab_document(weapon_holder(session, prefab, name, model_path, make(jsondoc.Array)))
+weapon_prefab :: proc(session: ^Weapon_Session, prefab, name, model_path, sequence: string) -> string {
+	return prefab_document(weapon_holder(session, prefab, name, model_path, sequence, make(jsondoc.Array)))
 }
 
 // The character holding the weapon: its renderer with bone objects down to
 // the hold bone, the weapon there, the holdtype set and the support hand
 // on the weapon through CitizenAnimationHelper.
 @(private = "file")
-character_prefab :: proc(session: ^Weapon_Session, prefab, name, model_path: string) -> string {
+character_prefab :: proc(session: ^Weapon_Session, prefab, name, model_path, sequence: string) -> string {
 	c := session.character
 	hold := session.rig.hold_bone
 	chain := make([dynamic]int, context.temp_allocator)
 	for x := hold; x >= 0; x = c.skeleton.bones[x].parent {
 		inject_at(&chain, 0, x)
 	}
-	holder := weapon_holder(session, prefab, name, model_path, make(jsondoc.Array))
+	holder := weapon_holder(session, prefab, name, model_path, sequence, make(jsondoc.Array))
 	node := holder
 	for k := len(chain) - 1; k >= 0; k -= 1 {
 		bone := chain[k]
@@ -1122,9 +1128,9 @@ character_prefab :: proc(session: ^Weapon_Session, prefab, name, model_path: str
 // The viewmodel: the model placed so the player's eye is the prefab's
 // origin looking down +X; parent it under the first-person camera.
 @(private = "file")
-viewmodel_prefab :: proc(prefab, name, model_path: string, eye: weapon.XForm) -> string {
+viewmodel_prefab :: proc(prefab, name, model_path, sequence: string, eye: weapon.XForm) -> string {
 	components := make(jsondoc.Array)
-	append(&components, renderer(guid(prefab, "viewmodel renderer"), model_path, {graph = true, overlay = true}))
+	append(&components, renderer(guid(prefab, "viewmodel renderer"), model_path, {graph = sequence == "", overlay = true, sequence = sequence}))
 	view := game_object(guid(prefab, "viewmodel"), "viewmodel", weapon.inverse(eye), components, make(jsondoc.Array), "viewmodel")
 	children := make(jsondoc.Array)
 	append(&children, view)
