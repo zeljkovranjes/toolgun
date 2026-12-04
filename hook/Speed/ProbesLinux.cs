@@ -48,7 +48,7 @@ internal static unsafe class ProbesLinux
 	[StructLayout( LayoutKind.Sequential )]
 	struct Sym { internal uint Name; internal byte Info, Other; internal ushort Section; internal ulong Value, Size; }
 
-	sealed class Watched( HashSet<string> names, int watch ) : Probes.Listing( names )
+	sealed class Watched( HashSet<string> names, HashSet<string> twice, int watch ) : Probes.Listing( names, twice )
 	{
 		internal readonly int Watch = watch;
 	}
@@ -86,6 +86,8 @@ internal static unsafe class ProbesLinux
 		// an answer from here (4 µs measured): the patch is for an engine or a project on a
 		// block device behind FUSE (NTFS through ntfs-3g), where it costs 23 µs and far more
 		// when thirty threads ask the one ntfs-3g process at once.
+		if ( !string.IsNullOrEmpty( Environment.GetEnvironmentVariable( "TOOLGUN_PROBES_ALWAYS" ) ) )
+			return new Linux();
 		var folders = new List<string> { AppContext.BaseDirectory };
 		var arguments = Environment.GetCommandLineArgs();
 		var project = Array.FindIndex( arguments, x => x.Equals( "-project", StringComparison.OrdinalIgnoreCase ) );
@@ -207,7 +209,7 @@ internal static unsafe class ProbesLinux
 				generation = node.Generation;
 			}
 
-			var names = Probes.Names( path, MaxEntries, out outcome );
+			var names = Probes.Names( path, MaxEntries, out var twice, out outcome );
 			lock ( gate )
 			{
 				Drain();
@@ -219,7 +221,7 @@ internal static unsafe class ProbesLinux
 						outcome = Probes.Outcome.Later;
 					return null;
 				}
-				var listing = new Watched( names, watch );
+				var listing = new Watched( names, twice, watch );
 				Volatile.Write( ref node.Listing, listing );
 				return listing;
 			}
@@ -529,9 +531,12 @@ internal static unsafe class ProbesLinux
 				if ( found || error != ENOENT )
 					Probes.Mismatch( Marshal.PtrToStringUTF8( (nint)path ), answer );
 			}
-			else if ( pending is not null && !found && error == ENOENT )
+			else if ( !found && error == ENOENT )
 			{
-				Probes.Missed( pending );
+				if ( Probes.Trace )
+					Probes.Unanswered( Marshal.PtrToStringUTF8( (nint)path ), 0 );
+				if ( pending is not null )
+					Probes.Missed( pending );
 			}
 		}
 		catch ( Exception e )
@@ -552,7 +557,7 @@ internal static unsafe class ProbesLinux
 		}
 		Marshal.SetLastSystemError( before );
 		var result = realStat( path, buffer );
-		if ( pending is not null || checking != Probes.Answer.Ask )
+		if ( pending is not null || checking != Probes.Answer.Ask || Probes.Trace )
 			After( path, result == 0, Marshal.GetLastSystemError(), pending );
 		return result;
 	}
@@ -568,7 +573,7 @@ internal static unsafe class ProbesLinux
 		}
 		Marshal.SetLastSystemError( before );
 		var result = realLstat( path, buffer );
-		if ( pending is not null || checking != Probes.Answer.Ask )
+		if ( pending is not null || checking != Probes.Answer.Ask || Probes.Trace )
 			After( path, result == 0, Marshal.GetLastSystemError(), pending );
 		return result;
 	}
@@ -587,7 +592,7 @@ internal static unsafe class ProbesLinux
 		}
 		Marshal.SetLastSystemError( before );
 		var result = realFopen( path, mode );
-		if ( pending is not null || checking != Probes.Answer.Ask )
+		if ( pending is not null || checking != Probes.Answer.Ask || Probes.Trace )
 			After( path, result != 0, Marshal.GetLastSystemError(), pending );
 		return result;
 	}
@@ -605,7 +610,7 @@ internal static unsafe class ProbesLinux
 		}
 		Marshal.SetLastSystemError( before );
 		var result = realOpen( path, flags, mode );
-		if ( pending is not null || checking != Probes.Answer.Ask )
+		if ( pending is not null || checking != Probes.Answer.Ask || Probes.Trace )
 			After( path, result >= 0, Marshal.GetLastSystemError(), pending );
 		return result;
 	}
@@ -621,7 +626,7 @@ internal static unsafe class ProbesLinux
 		}
 		Marshal.SetLastSystemError( before );
 		var result = realOpendir( path );
-		if ( pending is not null || checking != Probes.Answer.Ask )
+		if ( pending is not null || checking != Probes.Answer.Ask || Probes.Trace )
 			After( path, result != 0, Marshal.GetLastSystemError(), pending );
 		return result;
 	}

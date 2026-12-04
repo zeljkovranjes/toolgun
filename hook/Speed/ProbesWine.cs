@@ -55,7 +55,7 @@ internal static unsafe class ProbesWine
 		internal uint FileAttributes;
 	}
 
-	sealed class Stamped( HashSet<string> names, char[] path, long written, long changed ) : Probes.Listing( names )
+	sealed class Stamped( HashSet<string> names, HashSet<string> twice, char[] path, long written, long changed ) : Probes.Listing( names, twice )
 	{
 		/// <summary>The folder as the kernel is asked for it (\??\Z:\folder), pinned.</summary>
 		internal readonly char[] Path = path;
@@ -109,6 +109,10 @@ internal static unsafe class ProbesWine
 			why = "there is no /proc/self/mountinfo to tell the filesystems apart (not Linux)";
 			return null;
 		}
+
+		// Measured through Proton, off and on in turn: with the project on NTFS behind FUSE the
+		// editor opens a quarter sooner (121 to 90 s), on ext4 a second sooner (45.7 to 45.1 s,
+		// the project's load 21.8 to 19.6 s). A missing file costs Wine 22 µs there, an answer 8.
 		return new Wine();
 	}
 
@@ -219,7 +223,7 @@ internal static unsafe class ProbesWine
 				return null;
 			}
 
-			var names = Probes.Names( folder, MaxEntries, out outcome );
+			var names = Probes.Names( folder, MaxEntries, out var twice, out outcome );
 			if ( names is null )
 				return null;
 
@@ -230,7 +234,7 @@ internal static unsafe class ProbesWine
 				return null;
 			}
 
-			var listing = new Stamped( names, path, written, changed );
+			var listing = new Stamped( names, twice, path, written, changed );
 			Volatile.Write( ref node.Listing, listing );
 			return listing;
 		}
@@ -241,6 +245,11 @@ internal static unsafe class ProbesWine
 			return Query( stamped.Path, out var written, out var changed, out var attributes ) >= 0
 				&& (attributes & Directory) != 0 && written == stamped.Written && changed == stamped.Changed;
 		}
+
+		// For the trace. The engine's other libraries were hooked the same way once, through
+		// Proton: not one more check came through them, they all ask tier0.
+		internal override string Describe() =>
+			$"through GetFileAttributesExW {Calls[0]}, GetFileAttributesW {Calls[1]}, CreateFileW {Calls[2]}, CreateFileA {Calls[3]}, FindFirstFileExW {Calls[4]}";
 	}
 
 	static int Query( char[] path, out long written, out long changed, out uint attributes )
@@ -327,6 +336,8 @@ internal static unsafe class ProbesWine
 		VirtualProtect( address, 8, old, &old );
 	}
 
+	[ThreadStatic] static long askedAt, lookTicks;
+
 	/// <summary>
 	/// What the patch knows about a path kernel32 was asked for.
 	/// </summary>
@@ -338,10 +349,23 @@ internal static unsafe class ProbesWine
 		try
 		{
 			Interlocked.Increment( ref Calls[import] );
+			var started = Probes.Check ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
 			var answer = Probes.Find( path, out pending );
 			Interlocked.Increment( ref answer == Probes.Answer.Ask ? ref Probes.Asked : ref Probes.Answered );
 			if ( answer != Probes.Answer.Ask )
+			{
 				pending = null;
+				if ( Probes.Check )
+				{
+					// The system is asked next, for the same answer: both are timed.
+					askedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+					lookTicks = askedAt - started;
+				}
+			}
+			else if ( Probes.Trace )
+			{
+				askedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+			}
 			return answer;
 		}
 		catch ( Exception e )
@@ -367,6 +391,8 @@ internal static unsafe class ProbesWine
 	static void After( ReadOnlySpan<char> path, bool found, Probes.Answer answer, Probes.Node pending )
 	{
 		var error = Marshal.GetLastSystemError();
+		if ( answer != Probes.Answer.Ask && Probes.Check )
+			Probes.Timed( lookTicks, System.Diagnostics.Stopwatch.GetTimestamp() - askedAt );
 		try
 		{
 			if ( answer != Probes.Answer.Ask )
@@ -374,9 +400,12 @@ internal static unsafe class ProbesWine
 				if ( found || error != (answer == Probes.Answer.NoFile ? FileNotFound : PathNotFound) )
 					Probes.Mismatch( $"{path} (the system: {(found ? "found" : $"error {error}")})", answer );
 			}
-			else if ( pending is not null && !found && error is FileNotFound or PathNotFound )
+			else if ( !found && error is FileNotFound or PathNotFound )
 			{
-				Probes.Missed( pending );
+				if ( Probes.Trace )
+					Probes.Unanswered( path, System.Diagnostics.Stopwatch.GetTimestamp() - askedAt );
+				if ( pending is not null )
+					Probes.Missed( pending );
 			}
 		}
 		catch ( Exception e )
@@ -401,7 +430,7 @@ internal static unsafe class ProbesWine
 		}
 		Marshal.SetLastSystemError( before );
 		var result = realAttributesEx( path, level, data );
-		if ( pending is not null || answer != Probes.Answer.Ask )
+		if ( pending is not null || answer != Probes.Answer.Ask || Probes.Trace )
 			After( text, result != 0, answer, pending );
 		return result;
 	}
@@ -419,7 +448,7 @@ internal static unsafe class ProbesWine
 		}
 		Marshal.SetLastSystemError( before );
 		var result = realAttributes( path );
-		if ( pending is not null || answer != Probes.Answer.Ask )
+		if ( pending is not null || answer != Probes.Answer.Ask || Probes.Trace )
 			After( text, result != uint.MaxValue, answer, pending );
 		return result;
 	}
@@ -440,7 +469,7 @@ internal static unsafe class ProbesWine
 		}
 		Marshal.SetLastSystemError( before );
 		var result = realCreateW( path, access, share, security, disposition, flags, template );
-		if ( pending is not null || answer != Probes.Answer.Ask )
+		if ( pending is not null || answer != Probes.Answer.Ask || Probes.Trace )
 			After( text, result != -1, answer, pending );
 		return result;
 	}
@@ -470,7 +499,7 @@ internal static unsafe class ProbesWine
 		}
 		Marshal.SetLastSystemError( before );
 		var result = realCreateA( path, access, share, security, disposition, flags, template );
-		if ( pending is not null || answer != Probes.Answer.Ask )
+		if ( pending is not null || answer != Probes.Answer.Ask || Probes.Trace )
 			After( text, result != -1, answer, pending );
 		return result;
 	}
@@ -502,7 +531,7 @@ internal static unsafe class ProbesWine
 		}
 		Marshal.SetLastSystemError( before );
 		var result = realFindFirst( path, level, data, search, filter, flags );
-		if ( pending is not null || answer != Probes.Answer.Ask )
+		if ( pending is not null || answer != Probes.Answer.Ask || Probes.Trace )
 			After( text, result != -1, answer, pending );
 		return result;
 	}

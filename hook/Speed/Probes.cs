@@ -29,8 +29,13 @@ namespace Toolgun.Hook.Speed;
 /// before each answer. Only folders on filesystems that stamp a folder for every name added
 /// are listed, and only names of plain ASCII are answered, compared without case.
 ///
-/// TOOLGUN_PROBES_CHECK=1 asks the system as well for every answer given and logs any that the
-/// system would have answered differently.
+/// Under Wine it is on wherever the engine runs: with the project on NTFS behind FUSE the
+/// editor opens a quarter sooner, on a fast drive a second or two. Natively it is for an engine
+/// or a project on a block device behind FUSE (NTFS through ntfs-3g), where a missing file is
+/// dear; on the kernel's own filesystems it stays out unless TOOLGUN_PROBES_ALWAYS=1 asks.
+/// TOOLGUN_PROBES_CHECK=1 asks the system as well for every answer given, times both and logs
+/// any that the system would have answered differently. TOOLGUN_PROBES_TRACE=1 writes, beside
+/// the log, the folders of the missing files it left to the system and why.
 /// </summary>
 internal static unsafe class Probes
 {
@@ -87,12 +92,21 @@ internal static unsafe class Probes
 		internal abstract bool Current( Listing listing );
 
 		internal virtual void Dropped( Node node, Listing listing ) { }
+
+		/// <summary>For the trace: what the backend counted.</summary>
+		internal virtual string Describe() => "";
 	}
 
-	internal class Listing( HashSet<string> names )
+	internal class Listing( HashSet<string> names, HashSet<string> twice )
 	{
 		internal readonly HashSet<string>.AlternateLookup<ReadOnlySpan<char>> Names = names.GetAlternateLookup<ReadOnlySpan<char>>();
 		internal int Count => names.Count;
+
+		/// <summary>
+		/// Whether the folder holds this name in more than one spelling (LegacyPhong.shader_c and
+		/// legacyphong.shader_c): which of them a path means is the system's to say.
+		/// </summary>
+		internal bool Twice( ReadOnlySpan<char> name ) => twice is not null && twice.GetAlternateLookup<ReadOnlySpan<char>>().Contains( name );
 	}
 
 	/// <summary>
@@ -147,7 +161,10 @@ internal static unsafe class Probes
 	static Timer limit;
 
 	internal static readonly bool Check = !string.IsNullOrEmpty( Environment.GetEnvironmentVariable( "TOOLGUN_PROBES_CHECK" ) );
+	internal static readonly bool Trace = !string.IsNullOrEmpty( Environment.GetEnvironmentVariable( "TOOLGUN_PROBES_TRACE" ) );
 	internal static long Answered, Asked, Listed, Relisted, Wrong;
+	static long systemTicks, patchTicks;
+	static readonly ConcurrentDictionary<string, (int Count, long Ticks)> unanswered = new();
 
 	internal static bool Active => active;
 
@@ -275,12 +292,27 @@ internal static unsafe class Probes
 			{
 				Log.Write( $"speed: {Patch}: tier0's imports could not be put back, they keep passing every call on: {e.Message}" );
 			}
+			if ( Trace )
+				WriteTrace();
 			Array.Clear( drives );
 			root = new Node( "", null );
 			limit?.Dispose();
+			var timed = Check ? $", {Wrong} answers the system would not have given; the system took {Ms( systemTicks )} ms for the answered ones and the patch {Ms( patchTicks )} ms" : "";
 			Log.Write( $"speed: {Patch} answered {Answered} of the native engine's {Answered + Asked} file checks from {Listed} folder listings "
-				+ $"({Relisted} dropped after a change{(Check ? $", {Wrong} answers the system would not have given" : "")}), off at {why}" );
+				+ $"({Relisted} dropped after a change{timed}), off at {why}" );
 		}
+	}
+
+	static long Ms( long ticks ) => ticks * 1000 / System.Diagnostics.Stopwatch.Frequency;
+
+	/// <summary>
+	/// With TOOLGUN_PROBES_CHECK: how long the patch took to find an answer, and how long the
+	/// system then took to give the same one.
+	/// </summary>
+	internal static void Timed( long patch, long system )
+	{
+		Interlocked.Add( ref patchTicks, patch );
+		Interlocked.Add( ref systemTicks, system );
 	}
 
 	/// <summary>
@@ -304,7 +336,91 @@ internal static unsafe class Probes
 			Log.Write( $"speed: {Patch}: WRONG ANSWER {answer} for {path.ToString()}" );
 	}
 
+	/// <summary>
+	/// With TOOLGUN_PROBES_TRACE: the system found nothing at a path the patch had left to it,
+	/// and took this long to say so.
+	/// </summary>
+	internal static void Unanswered( ReadOnlySpan<char> path, long ticks )
+	{
+		var slash = path.LastIndexOfAny( '/', '\\' );
+		unanswered.AddOrUpdate( slash > 0 ? path[..slash].ToString() : path.ToString(), ( _, took ) => (1, took), static ( _, seen, took ) => (seen.Count + 1, seen.Ticks + took), ticks );
+	}
+
+	// The folders of the missing files left to the system, most asked first, each with what the
+	// tree knows of the first folder on its path that could not answer.
+	static void WriteTrace()
+	{
+		try
+		{
+			var lines = new List<string>
+			{
+				$"answered {Answered}, left to the system {Asked}, of those not found {unanswered.Values.Sum( x => x.Count )} in {unanswered.Count} folders, "
+					+ $"which took the system {Ms( unanswered.Values.Sum( x => x.Ticks ) )} ms; {backend.Describe()}",
+			};
+			foreach ( var (folder, (count, ticks)) in unanswered.OrderByDescending( x => x.Value.Count ).Take( 400 ) )
+				lines.Add( $"{count}\t{Ms( ticks )} ms\t{folder}\t{Explain( folder )}" );
+			var stem = Environment.GetEnvironmentVariable( "TOOLGUN_HOOK_LOG" ) ?? Path.Combine( Path.GetTempPath(), "toolgun-hook" );
+			File.WriteAllLines( stem + ".probes.txt", lines );
+		}
+		catch ( Exception e )
+		{
+			Log.Write( $"speed: {Patch}: the trace was not written: {e.Message}" );
+		}
+	}
+
+	static string Explain( string folder )
+	{
+		ReadOnlySpan<char> path = folder;
+		if ( path.StartsWith( @"\\?\" ) )
+			path = path[4..];
+		Node node;
+		int i;
+		if ( backend.Windows )
+		{
+			if ( path.Length < 2 || path[1] != ':' || !char.IsAsciiLetter( path[0] ) )
+				return "not a drive path";
+			node = drives[(path[0] | 0x20) - 'a'];
+			i = 3;
+		}
+		else
+		{
+			if ( path.Length < 1 || path[0] != '/' )
+				return "not an absolute path";
+			node = root;
+			i = 1;
+		}
+
+		while ( node is not null )
+		{
+			var listing = Volatile.Read( ref node.Listing );
+			var state = listing is not null ? $"listed ({listing.Count} names)"
+				: node.State switch { Missing => "not a folder", Opaque => "not listable", _ => $"not listed yet ({node.Misses} of {node.Threshold} misses)" };
+			if ( i >= path.Length )
+				return $"{node.Path}: {state}, and the name was in it or could not be answered";
+			var j = i;
+			while ( j < path.Length && !Separator( path[j] ) )
+				j++;
+			var name = path[i..j];
+			if ( !Plain( name ) )
+				return $"{node.Path}: {state}; '{name.ToString()}' is not a plain name";
+			if ( listing is not null && !listing.Names.TryGetValue( name, out _ ) )
+				return $"{node.Path}: {state}, has no '{name.ToString()}' (listed after the checks)";
+			if ( listing is null && !(node.State == Opaque && backend.WalksUnlisted) )
+				return $"{node.Path}: {state}";
+			var children = node.Children;
+			Node next = null;
+			if ( children is null || !children.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue( name, out next ) )
+				return $"{node.Path}: {state}; nothing known below '{name.ToString()}'";
+			node = next;
+			i = j + 1;
+		}
+		return "nothing known";
+	}
+
 	static bool Separator( char c ) => c == '/' || (c == '\\' && backend.Windows);
+
+	// A path that starts with \\?\ goes to the kernel as written: only a backslash separates names.
+	static bool Separator( char c, bool verbatim ) => verbatim ? c == '\\' : Separator( c );
 
 	/// <summary>
 	/// Whether a name can be answered from a listing the way the system would answer: plain ASCII,
@@ -352,9 +468,16 @@ internal static unsafe class Probes
 
 		Node node;
 		int i;
+		var verbatim = false;
 		if ( backend.Windows )
 		{
-			if ( path.Length < 4 || path[1] != ':' || !Separator( path[2] ) || !char.IsAsciiLetter( path[0] ) )
+			// \\?\X:\folder\file is X:\folder\file, as the engine's file system writes its paths.
+			if ( path.Length > 4 && path[0] == '\\' && path[1] == '\\' && path[2] == '?' && path[3] == '\\' )
+			{
+				path = path[4..];
+				verbatim = true;
+			}
+			if ( path.Length < 4 || path[1] != ':' || !Separator( path[2], verbatim ) || !char.IsAsciiLetter( path[0] ) )
 				return Answer.Ask;
 			var drive = (path[0] | 0x20) - 'a';
 			node = drives[drive];
@@ -378,7 +501,7 @@ internal static unsafe class Probes
 		for ( var from = i; ; )
 		{
 			var to = from;
-			while ( to < path.Length && !Separator( path[to] ) )
+			while ( to < path.Length && !Separator( path[to], verbatim ) )
 				to++;
 			if ( !Plain( path[from..to] ) )
 				return Answer.Ask;
@@ -391,7 +514,7 @@ internal static unsafe class Probes
 		while ( true )
 		{
 			var j = i;
-			while ( j < path.Length && !Separator( path[j] ) )
+			while ( j < path.Length && !Separator( path[j], verbatim ) )
 				j++;
 			var name = path[i..j];
 			var last = j == path.Length;
@@ -418,7 +541,7 @@ internal static unsafe class Probes
 					Drop( node, listing );
 					return Answer.Ask;
 				}
-				if ( last )
+				if ( last || listing.Twice( name ) )
 					return Answer.Ask;
 				// Natively a name in another case is another file: the folder below is the one asked for.
 				if ( !backend.Windows )
@@ -494,12 +617,14 @@ internal static unsafe class Probes
 	}
 
 	/// <summary>
-	/// The names in a folder, or why it is not listed: too many of them, one that is not ASCII
-	/// (filesystems fold those in ways of their own), or two that differ only in case.
+	/// The names in a folder, or why it is not listed: too many of them, or one that is not ASCII
+	/// (filesystems fold those in ways of their own). Names that differ only in case are one
+	/// name here, and come back in <paramref name="twice"/>.
 	/// </summary>
-	internal static HashSet<string> Names( string directory, int most, out Outcome outcome )
+	internal static HashSet<string> Names( string directory, int most, out HashSet<string> twice, out Outcome outcome )
 	{
 		outcome = Outcome.Opaque;
+		twice = null;
 		try
 		{
 			var names = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
@@ -507,8 +632,10 @@ internal static unsafe class Probes
 				new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false, RecurseSubdirectories = false, ReturnSpecialDirectories = false } );
 			foreach ( var name in entries )
 			{
-				if ( names.Count >= most || !System.Text.Ascii.IsValid( name ) || !names.Add( name ) )
+				if ( names.Count >= most || !System.Text.Ascii.IsValid( name ) )
 					return null;
+				if ( !names.Add( name ) )
+					(twice ??= new HashSet<string>( StringComparer.OrdinalIgnoreCase )).Add( name );
 			}
 			outcome = Outcome.Listed;
 			return names;
