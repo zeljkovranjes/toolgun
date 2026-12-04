@@ -64,6 +64,16 @@ arm_content_key :: proc(data: []byte, allocator := context.allocator) -> string 
 	return string(out)
 }
 
+// A content-keyed DMX file name: <name>_<key>.dmx, and an x after a key that
+// ends in a digit. s&box's resource compiler reads the number that ends a
+// DMX's name and crashes compiling a clip from some (…_4133930924.dmx,
+// …_2147483647.dmx), so no keyed name ends in one.
+arm_keyed_dmx :: proc(name: string, content: []byte, allocator := context.allocator) -> string {
+	key := arm_content_key(content, context.temp_allocator)
+	last := key[len(key) - 1]
+	return strings.concatenate({name, "_", key, last >= '0' && last <= '9' ? "x" : "", ".dmx"}, allocator)
+}
+
 // Letters, digits, _ and - kept, the rest _, trimmed of _ (SafeName).
 arm_safe_name :: proc(name: string, allocator := context.allocator) -> string {
 	b := strings.builder_make(allocator)
@@ -628,7 +638,7 @@ arm_export :: proc(s: Services, request: Arm_Convert_Request, target: ^Arm_Targe
 		}
 		append(&taken, name)
 		content := write_arm_dmx(target.rig, b.baked, space, name, excluded)
-		file := strings.concatenate({folder, "/", name, "_", arm_content_key(content, context.temp_allocator), ".dmx"})
+		file := strings.concatenate({folder, "/", arm_keyed_dmx(name, content, context.temp_allocator)})
 		arm_put(&files, join({assets, file}), content)
 		append(&entries, vmdl.Hand_Anim_Entry{name, file, b.baked.looping})
 		if request.preserve_source_tracks {
@@ -639,7 +649,7 @@ arm_export :: proc(s: Services, request: Arm_Convert_Request, target: ^Arm_Targe
 			}
 			clip := export_clip(source.rig, b.original, {factor = 1}, strings.concatenate({name, "_source_tracks"}, context.temp_allocator), context.temp_allocator)
 			tracks := dmx.write_animation(skeleton, clip, clip.name, .Text, options = {forward_parity = parity})
-			arm_put(&files, join({assets, folder, "source_tracks", strings.concatenate({name, "_", arm_content_key(tracks, context.temp_allocator), ".dmx"}, context.temp_allocator)}), tracks)
+			arm_put(&files, join({assets, folder, "source_tracks", arm_keyed_dmx(name, tracks, context.temp_allocator)}), tracks)
 		}
 		result.clips[i].sequence = name
 	}

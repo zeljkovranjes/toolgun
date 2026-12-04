@@ -3,13 +3,16 @@ package tests
 // The Arm Retargeter's writers: the AnimGraph1 hands and weapon graphs read
 // back, converted to AnimGraph2 and read back, bone renames and the grip IK in
 // both systems; the hands model's AnimationList rules (VmdlSetupService);
-// the weapon and arm skeletons combined into one owner skeleton; and the JSON
-// API's refusals.
+// the weapon and arm skeletons combined into one owner skeleton, a model
+// source rested at its compiled bind; keyed clip names s&box compiles; and the
+// JSON API's refusals.
 
+import "core:mem/virtual"
 import "core:slice"
 import "core:strings"
 import "core:testing"
 
+import "../src/adapters"
 import "../src/domain"
 import "../src/formats/kv3"
 import "../src/formats/vmdl"
@@ -930,4 +933,59 @@ arm_inlined_prefab_lists_merge :: proc(t: ^testing.T) {
 		append(&names, strings.concatenate({kv3.text_of(&c, "_class"), ":", kv3.text_of(&c, "name")}))
 	}
 	testing.expectf(t, strings.join(names[:], ",") == "IKChain:weapon_IK,IKChain:right_arm_IK,IKChain:right_arm_IK", "%v", names[:])
+}
+
+// v_mp5.fbx was saved with its bolt, stock and magazine 10-11 cm from the
+// pose their meshes are bound in. s&box binds the model at its compiled
+// skeleton, so the source rig, whose rest is the owner model's skeleton,
+// takes that bind; otherwise the folding stock, bolt and sight float off the
+// gun. The arms' bones are the same in both.
+@(test)
+arm_model_source_rests_at_compiled_bind :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	source, e := usecases.arm_open_source(adapters.os_services(), "/tmp/toolgun-fixtures/armret/mp5_bind/Assets/weapons/mp5/v_mp5.vmdl")
+	if !testing.expect_value(t, e, "") || !testing.expect(t, source.has_compiled) {
+		return
+	}
+	file := domain.engine_space(source.reading.skeleton)
+	compiled :: proc(source: usecases.Arm_Source, name: string) -> domain.Arm_XForm {
+		for c in source.compiled.bones {
+			if c.name == name {
+				return {c.position * 2.54, domain.arm_normalize_q(c.rotation)}
+			}
+		}
+		return {}
+	}
+	for name in ([]string{"bolt", "stock", "magazine"}) {
+		i := domain.arm_bone_index(source.rig, name)
+		if !testing.expectf(t, i >= 0, "no %s", name) {
+			continue
+		}
+		bind := compiled(source, name)
+		rest := source.rig.bones[i].rest
+		testing.expectf(t, domain.arm_distance(rest.pos, bind.pos) < 1e-3 && domain.arm_angle_between_q(rest.rot, bind.rot) < 1e-4, "%s rests at %v, the compiled bind %v", name, rest, bind)
+		testing.expectf(t, domain.arm_distance(file.bones[i].rest.translation * source.to_cm, bind.pos) > 5, "%s: the file's own pose is the bind", name)
+	}
+	for name in ([]string{"arm_upper_R", "hand_R", "hand_L"}) {
+		i := domain.arm_bone_index(source.rig, name)
+		if !testing.expectf(t, i >= 0, "no %s", name) {
+			continue
+		}
+		testing.expectf(t, domain.arm_distance(source.rig.bones[i].rest.pos, file.bones[i].rest.translation * source.to_cm) < 1e-3, "%s moved", name)
+	}
+}
+
+// s&box's resource compiler crashed on a baked clip named
+// …_Fire_06_delta_30bd5d4133930924.dmx: it reads the number ending a DMX's
+// name. A content key ending in a digit takes an x; one ending in a letter
+// keeps the library's <name>_<key>.
+@(test)
+arm_keyed_dmx_never_ends_in_a_digit :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	// SHA-256 of nothing starts e3b0c44298fc1c14, of "a" ca978112ca1bbdca.
+	testing.expect_value(t, usecases.arm_keyed_dmx("Fire_06_delta", nil), "Fire_06_delta_e3b0c44298fc1c14x.dmx")
+	testing.expect_value(t, usecases.arm_keyed_dmx("Fire_06_delta", transmute([]byte)string("a")), "Fire_06_delta_ca978112ca1bbdca.dmx")
 }

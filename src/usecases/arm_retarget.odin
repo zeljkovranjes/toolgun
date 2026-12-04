@@ -116,6 +116,30 @@ arm_rig_of :: proc(skeleton: model.Skeleton, to_cm: f32, allocator := context.al
 	return domain.arm_skeleton_from(bones, allocator)
 }
 
+// A model's rig rested at its compiled bind, bone by bone where the compiled
+// skeleton has the bone under the same parent. s&box binds a skeleton at its
+// FBX nodes where the reading takes the skinned bones' cluster pose; in a
+// file saved mid-pose (the MP5's bolt, stock and magazine, 10-11 cm apart)
+// the owner model, whose skeleton is this rest, would carry those parts off
+// their bones.
+arm_rest_at_compiled_bind :: proc(rig: domain.Arm_Skeleton, compiled: resource.Model, allocator := context.allocator) -> domain.Arm_Skeleton {
+	bones := slice.clone(rig.bones, allocator)
+	for &b in bones {
+		for c in compiled.bones {
+			if c.name != b.name {
+				continue
+			}
+			parent := c.parent >= 0 ? compiled.bones[c.parent].name : ""
+			own := b.parent >= 0 ? bones[b.parent].name : ""
+			if parent == own {
+				b.rest = {c.position * 2.54, domain.arm_normalize_q(c.rotation)}
+			}
+			break
+		}
+	}
+	return domain.arm_skeleton_from(bones, allocator)
+}
+
 // A rig as a model skeleton in centimetres, Z up (for the DMX writers).
 arm_model_skeleton :: proc(rig: domain.Arm_Skeleton, allocator := context.allocator) -> model.Skeleton {
 	bones := make([]model.Bone, len(rig.bones), allocator)
@@ -614,6 +638,9 @@ open_arm_model_source :: proc(s: Services, source: ^Arm_Source, engine_path, gra
 		// The model's bones as it compiles: its meshes' turned onto Z up.
 		source.to_cm = units_to_cm(reading.skeleton)
 		source.rig = arm_rig_of(domain.engine_space(reading.skeleton, context.allocator), source.to_cm)
+		if source.has_compiled {
+			source.rig = arm_rest_at_compiled_bind(source.rig, source.compiled)
+		}
 		clips := make([dynamic]Arm_Clip_Info)
 		doc_animations := arm_vmdl_animations(s, reading, path)
 		for c, i in reading.clips {
