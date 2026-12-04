@@ -41,6 +41,7 @@ App :: struct {
 	retarget:   Retarget_State,
 	rigger:     Rigger_State,
 	arm:        Arm_State,
+	weapon:     Weapon_State,
 	setup:      Setup_Modal,
 	hook:       Hook_State,
 	// The window's own settings, apart from the CLI's (rule CL6).
@@ -77,7 +78,7 @@ app_busy :: proc() -> bool {
 		app.setup.running,
 		app.doctor.move_plan,
 		app.doctor.moving,
-	) || retarget_busy() || rigger_busy() || arm_busy()
+	) || retarget_busy() || rigger_busy() || arm_busy() || weapon_busy()
 }
 
 app_frame :: proc() {
@@ -296,6 +297,9 @@ Dialog :: enum {
 	Arm_Output,
 	Arm_Project,
 	Arm_Weapon,
+	// The Weapon Importer's weapon file and project.
+	Weapon_File,
+	Weapon_Project,
 }
 
 @(private = "file")
@@ -329,6 +333,7 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 	@(static) arm_sources := [2]sdl.DialogFileFilter{{name = "First-person animation (FBX) or weapon model (VMDL)", pattern = "fbx;vmdl;vmdl_c"}, {name = "All files", pattern = "*"}}
 	@(static) fbx := [1]sdl.DialogFileFilter{{name = "FBX", pattern = "fbx"}}
 	@(static) weapon := [1]sdl.DialogFileFilter{{name = "Weapon model (VMDL or FBX)", pattern = "vmdl;vmdl_c;fbx"}}
+	@(static) weapon_file := [2]sdl.DialogFileFilter{{name = "Weapon (FBX, GLB or glTF)", pattern = "fbx;glb;gltf"}, {name = "All files", pattern = "*"}}
 	filters: []sdl.DialogFileFilter
 	#partial switch purpose {
 	case .Arm_Sources:
@@ -341,6 +346,8 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		filters = model[:]
 	case .Arm_Weapon:
 		filters = weapon[:]
+	case .Weapon_File:
+		filters = weapon_file[:]
 	case .Retarget_Source, .Retarget_Target, .Retarget_Batch:
 		filters = animation[:]
 	case .Retarget_Output, .Smartport_Target:
@@ -436,6 +443,8 @@ dialog_collect :: proc() {
 		smartport_dialog_answer(answer.purpose, path)
 	case .Arm_Sources, .Arm_Target_Model, .Arm_Target_Hands, .Arm_Output, .Arm_Project, .Arm_Weapon:
 		arm_dialog_answer(answer.purpose, answer.paths)
+	case .Weapon_File, .Weapon_Project:
+		weapon_dialog_answer(answer.purpose, answer.paths)
 	}
 	// The answer may be for another window than the one drawing this frame.
 	for &w in windows {

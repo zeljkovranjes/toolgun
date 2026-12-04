@@ -28,6 +28,9 @@ Weapon_Preview :: struct {
 weapon_preview_load :: proc(s: Services, session: ^Weapon_Session, engine_path: string, allocator := context.allocator) -> (p: Weapon_Preview) {
 	context.allocator = allocator
 	if session.analysis.arm_count > 0 {
+		// The rig keeps slices of what it builds in the temporary
+		// allocator (the bind pose's mesh), so both are the preview's.
+		context.temp_allocator = allocator
 		p.fp, p.has_fp = weapon.first_person_build(session.analysis)
 	}
 	p.images = make([]model.Image, len(session.source_of))

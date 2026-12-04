@@ -67,8 +67,10 @@ Weapon_Hold_Score :: struct {
 Weapon_Open_Request :: struct {
 	path:      string,
 	character: weapon.Character_Kind,
-	// A setup to start from (<name>.weapon.json); "" for none.
+	// A setup to start from (<name>.weapon.json); "" for none. setup_text
+	// is one already read (the window's edits), taken over setup.
 	setup:     string,
+	setup_text: string,
 	// Overrides; nil keeps what the analysis finds.
 	type:      Maybe(weapon.Weapon_Type),
 	hold_type: Maybe(int),
@@ -230,14 +232,18 @@ weapon_open :: proc(s: Services, request: Weapon_Open_Request, allocator := cont
 			setup_path = earlier
 		}
 	}
-	if setup_path != "" {
+	setup_text := request.setup_text
+	if setup_text == "" && setup_path != "" {
 		text, ok := s.files.read_file(setup_path, context.temp_allocator)
 		if !ok {
 			return session, fmt.aprintf("Cannot read %s.", setup_path)
 		}
-		p, e, parsed := weapon.setup_from_json(string(text))
+		setup_text = string(text)
+	}
+	if setup_text != "" {
+		p, e, parsed := weapon.setup_from_json(setup_text)
 		if !parsed {
-			return session, fmt.aprintf("%s: %s", setup_path, e)
+			return session, fmt.aprintf("%s: %s", setup_path != "" ? setup_path : "the setup", e)
 		}
 		if p.orientation_manual {
 			options.rotation = p.model_rotation

@@ -8,6 +8,7 @@ Tool :: enum {
 	Retargeter,
 	Rigger,
 	Arm_Retargeter,
+	Weapon_Importer,
 }
 
 Tool_Info :: struct {
@@ -32,6 +33,11 @@ TOOLS := [Tool]Tool_Info {
 		name = "Arm Retargeter",
 		summary = "Retargets first-person hand and arm animations onto your FPS arms, weapons and their graphs included.",
 		key = "arm_retargeter",
+	},
+	.Weapon_Importer = {
+		name = "Weapon Importer",
+		summary = "Turns a weapon model (FBX, GLB or glTF) into an s&box weapon: model, action graph, first-person viewmodel and prefabs held by the Citizen or the Human.",
+		key = "weapon_importer",
 	},
 }
 

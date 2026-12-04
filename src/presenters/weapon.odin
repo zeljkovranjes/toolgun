@@ -319,3 +319,72 @@ weapon_json :: proc(session: ^usecases.Weapon_Session, bake: ^usecases.Weapon_Ba
 	jsondoc.set(&o, "timings_ms", timings)
 	return o
 }
+
+// What the Weapon Importer's window would run, as `toolgun weapon` flags.
+// A type, holdtype or eye left nil is the analysis's own pick.
+Weapon_Command :: struct {
+	path:       string,
+	project:    string,
+	folder:     string,
+	name:       string,
+	character:  weapon.Character_Kind,
+	type:       Maybe(weapon.Weapon_Type),
+	hold:       Maybe(int),
+	eye:        Maybe(weapon.Vec3),
+	eye_angles: Maybe(weapon.Vec3),
+	fov:        Maybe(f32),
+	eye_auto:   bool,
+	dry_run:    bool,
+}
+
+weapon_command :: proc(c: Weapon_Command) -> string {
+	args := make([dynamic]string, context.temp_allocator)
+	append(&args, "weapon", c.path != "" ? c.path : "FILE.fbx")
+	if c.project != "" {
+		append(&args, "--project", c.project)
+	}
+	if c.folder != "" {
+		append(&args, "--folder", c.folder)
+	}
+	if c.name != "" {
+		append(&args, "--name", c.name)
+	}
+	if c.character != .Citizen {
+		append(&args, "--character", weapon.CHARACTER_NAMES[c.character])
+	}
+	if t, ok := c.type.?; ok {
+		append(&args, "--type", strings.to_lower(weapon.weapon_type_name(t), context.temp_allocator))
+	}
+	if h, ok := c.hold.?; ok {
+		append(&args, "--hold", fmt.tprint(h))
+	}
+	three :: proc(v: weapon.Vec3) -> string {
+		return fmt.tprintf("%s,%s,%s", short_number(v.x), short_number(v.y), short_number(v.z))
+	}
+	if c.eye_auto {
+		append(&args, "--eye-auto")
+	}
+	if e, ok := c.eye.?; ok {
+		append(&args, "--eye", three(e))
+	}
+	if e, ok := c.eye_angles.?; ok {
+		append(&args, "--eye-angles", three(e))
+	}
+	if f, ok := c.fov.?; ok {
+		append(&args, "--fov", short_number(f))
+	}
+	if c.dry_run {
+		append(&args, "--dry-run")
+	}
+	return toolgun_command(..args[:])
+}
+
+// A number with at most two decimals and no trailing zeros: 12, 3.5, -0.25.
+short_number :: proc(v: f32) -> string {
+	text := fmt.tprintf("%.2f", v)
+	if strings.contains_rune(text, '.') {
+		text = strings.trim_right(text, "0")
+		text = strings.trim_right(text, ".")
+	}
+	return text == "-0" ? "0" : text
+}

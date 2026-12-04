@@ -90,6 +90,8 @@ tool_is_open :: proc(tool: presenters.Tool) -> bool {
 		return windows[.Rigger].window != nil
 	case .Arm_Retargeter:
 		return windows[.Arm].window != nil
+	case .Weapon_Importer:
+		return windows[.Weapon].window != nil
 	}
 	return false
 }
@@ -103,6 +105,8 @@ tool_open :: proc(tool: presenters.Tool) {
 		rigger_open_window()
 	case .Arm_Retargeter:
 		arm_open_window()
+	case .Weapon_Importer:
+		weapon_open_window()
 	}
 	ui.again = true
 }
