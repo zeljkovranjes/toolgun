@@ -186,6 +186,9 @@ weapon_read :: proc(s: Services, path: string, allocator := context.allocator) -
 		return session, asset_error
 	}
 	session.asset = asset
+	if input.kind == .Fbx {
+		weapon_merge_animation_files(s, &session.asset, path)
+	}
 	session.materials = {
 		name              = input.name,
 		source_path       = strings.clone(path),
@@ -194,6 +197,104 @@ weapon_read :: proc(s: Services, path: string, allocator := context.allocator) -
 	}
 	weapon_match_texture_sets(s, &session)
 	return session, ""
+}
+
+// The clips of animation-only FBX files beside an FBX weapon, in its folder
+// and two levels below, added to it (AnimationFiles.Merge): files with
+// geometry, files of another skeleton and clips named like one it has are
+// left out.
+weapon_merge_animation_files :: proc(s: Services, asset: ^weapon.Weapon_Asset, path: string) {
+	if len(asset.skeleton.bones) < 2 {
+		return
+	}
+	dir := filepath.dir(path)
+	stem := filepath.stem(path)
+	candidates := make([dynamic]string, context.temp_allocator)
+	collect :: proc(s: Services, folder: string, depth: int, out: ^[dynamic]string) {
+		entries, ok := s.files.list_directory(folder, context.temp_allocator)
+		if !ok {
+			return
+		}
+		slice.sort_by(entries, proc(a, b: Entry) -> bool {return strings.to_lower(a.name, context.temp_allocator) < strings.to_lower(b.name, context.temp_allocator)})
+		for e in entries {
+			if e.kind == .File && strings.to_lower(filepath.ext(e.name), context.temp_allocator) == ".fbx" {
+				joined, _ := filepath.join({folder, e.name}, context.temp_allocator)
+				append(out, joined)
+			}
+		}
+		if depth == 0 {
+			return
+		}
+		for e in entries {
+			if e.kind == .Directory {
+				joined, _ := filepath.join({folder, e.name}, context.temp_allocator)
+				collect(s, joined, depth - 1, out)
+			}
+		}
+	}
+	collect(s, dir, 2, &candidates)
+	clips := make([dynamic]weapon.Clip, 0, len(asset.clips))
+	append(&clips, ..asset.clips)
+	names := make(map[string]bool, 16, context.temp_allocator)
+	for c in asset.clips {
+		names[strings.to_lower(c.name, context.temp_allocator)] = true
+	}
+	used := make([dynamic]string, context.temp_allocator)
+	read := 0
+	for file in candidates {
+		if read >= weapon.ANIMATION_FILES_MAX {
+			break
+		}
+		if s.files.same(file, path) || !weapon.looks_like_animation_of(stem, dir, file) {
+			continue
+		}
+		data, ok := s.files.read_file(file, context.temp_allocator)
+		if !ok || len(data) > weapon.ANIMATION_FILE_MAX_BYTES {
+			continue
+		}
+		r, e := fbx.read_weapon(data, context.temp_allocator)
+		if e != "" {
+			continue
+		}
+		a := r.axes
+		input := weapon.Scene_Input {
+			scene = r.scene,
+			clips = r.clips,
+			space = weapon.space_of(a.up, a.up_sign, a.front, a.front_sign, a.coord, a.coord_sign, weapon.CM_TO_INCH),
+		}
+		added, belongs := weapon.clips_from_animation_file(asset.skeleton, input, weapon.animation_clip_name(stem, filepath.stem(file)))
+		if !belongs {
+			continue
+		}
+		read += 1
+		any := false
+		for c in added {
+			key := strings.to_lower(c.name, context.temp_allocator)
+			if names[key] {
+				continue
+			}
+			names[key] = true
+			append(&clips, c)
+			any = true
+		}
+		if any {
+			rel, _ := filepath.rel(dir, file, context.temp_allocator)
+			append(&used, rel)
+		}
+	}
+	if len(used) == 0 {
+		return
+	}
+	folder := filepath.dir(used[0])
+	for u in used {
+		if filepath.dir(u) != folder {
+			folder = "."
+		}
+	}
+	added := len(clips) - len(asset.clips)
+	where_ := folder != "." ? fmt.tprintf(" in %s%c", folder, filepath.SEPARATOR) : ""
+	append(&asset.notes, fmt.aprintf("%d animations loaded from %d separate file%s%s.", added, len(used), len(used) == 1 ? "" : "s", where_))
+	asset.clips = clips[:]
 }
 
 // Where the file's own grips say they come from (ImportSession.OwnGripSource).

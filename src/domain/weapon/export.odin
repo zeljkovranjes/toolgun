@@ -2,6 +2,7 @@ package weapon
 
 import "core:fmt"
 import "core:math"
+import "core:math/linalg"
 import "core:slice"
 import "core:strings"
 
@@ -691,7 +692,7 @@ EYE_BEHIND_HAND :: f32(-4.74)
 EYE_ABOVE_LINE :: [2]f32{2.45, 5.19}
 // How much worse an aimed camera bone may frame than the best candidate
 // and still be kept.
-EYE_CAMERA_MARGIN :: f32(2)
+EYE_CAMERA_MARGIN :: f32(0.5)
 
 Eye_Candidate :: struct {
 	name:     string,
@@ -745,22 +746,40 @@ view_point :: proc "contextless" (eye: XForm, fov: f32, p: Vec3) -> (screen: [2]
 // What an eye is judged against at a pose: the hands (wrists and finger
 // joints), points along the arms, the weapon's triangle corners (sampled,
 // moved from the reference pose where the mesh is to this pose with the
-// weapon's root bone), the bore's start, the file's up and the barrel.
+// weapon's root bone), the file's own arm triangles by part (upper arm,
+// forearm, hand; sampled and moved with their bones), the bore's start,
+// the file's up and the barrel.
 @(private = "file")
 Eye_Scene :: struct {
 	hands:    []Vec3,
 	arm_line: []Vec3,
 	weapon:   []Vec3,
-	bore:     Vec3,
-	up:       Vec3,
-	forward:  Vec3,
+	// Corners of the coverage triangles, three a triangle, and each one's
+	// part.
+	cover:      []Vec3,
+	cover_part: []Cover_Part,
+	bore:       Vec3,
+	up:         Vec3,
+	forward:    Vec3,
+}
+
+@(private = "file")
+Cover_Part :: enum u8 {
+	Upper,
+	Fore,
+	Hand,
+	Weapon,
 }
 
 @(private = "file")
 eye_scene :: proc(a: ^Weapon_Analysis, world: []XForm, allocator := context.temp_allocator) -> Eye_Scene {
 	r, l, has_r, has_l := arm_hands(a)
+	s := &a.asset.skeleton
 	hands := make([dynamic]Vec3, allocator)
 	arm_line := make([dynamic]Vec3, allocator)
+	// Each arm bone's part: the hand and below it, the forearm down to the
+	// hand, the rest (upper arm, shoulder, clavicle) upper.
+	part := make([]Cover_Part, len(s.bones), context.temp_allocator)
 	for rig, k in ([2]Hand_Rig{r, l}) {
 		if !(k == 0 ? has_r : has_l) {
 			continue
@@ -776,6 +795,13 @@ eye_scene :: proc(a: ^Weapon_Analysis, world: []XForm, allocator := context.temp
 				append(&arm_line, world[rig.upper_arm].pos + (world[rig.lower_arm].pos - world[rig.upper_arm].pos) * (f32(t) / 4))
 			}
 		}
+		for b in 0 ..< len(s.bones) {
+			if b == rig.hand || is_descendant(s, b, rig.hand) {
+				part[b] = .Hand
+			} else if rig.lower_arm >= 0 && (b == rig.lower_arm || is_descendant(s, b, rig.lower_arm)) {
+				part[b] = .Fore
+			}
+		}
 	}
 	mesh := a.asset.mesh
 	tris := a.weapon_triangles
@@ -789,13 +815,203 @@ eye_scene :: proc(a: ^Weapon_Analysis, world: []XForm, allocator := context.temp
 			append(&weapon_points, transform_point(move, v0))
 		}
 	}
-	return {hands[:], arm_line[:], weapon_points[:], transform_point(move, a.bore_start), file_up(a), rest_forward(a, world)}
+	// The coverage triangles: the largest of the weapon's and the arms'
+	// (small ones hardly change a coarse coverage), each corner moved with
+	// its own bone.
+	moves := make([]XForm, len(s.bones), context.temp_allocator)
+	for b in 0 ..< len(s.bones) {
+		moves[b] = compose(world[b], inverse(reference[b]))
+	}
+	cover := make([dynamic]Vec3, allocator)
+	cover_part := make([dynamic]Cover_Part, allocator)
+	add :: proc(mesh: Tri_Mesh, t: int, moves: []XForm, rigid: Maybe(XForm), part: Cover_Part, cover: ^[dynamic]Vec3, cover_part: ^[dynamic]Cover_Part) {
+		b := triangle_bone(mesh, t)
+		p, q, w := triangle(mesh, t)
+		for v0, c in ([3]Vec3{p, q, w}) {
+			x, is_rigid := rigid.?
+			if !is_rigid {
+				vb := int(mesh.vertex_bone[mesh.indices[t * 3 + c]])
+				x = moves[vb >= 0 && vb < len(moves) ? vb : max(b, 0)]
+			}
+			append(cover, transform_point(x, v0))
+		}
+		append(cover_part, part)
+	}
+	for t in cover_triangles(mesh, tris) {
+		add(mesh, t, moves, move, .Weapon, &cover, &cover_part)
+	}
+	if has_r && len(mesh.vertex_bone) > 0 {
+		arm := make([dynamic]int, context.temp_allocator)
+		for t in 0 ..< triangle_count(mesh) {
+			if b := triangle_bone(mesh, t); b >= 0 && b < len(a.arm_bones) && a.arm_bones[b] {
+				append(&arm, t)
+			}
+		}
+		for t in cover_triangles(mesh, arm[:]) {
+			add(mesh, t, moves, nil, part[triangle_bone(mesh, t)], &cover, &cover_part)
+		}
+	}
+	return {hands[:], arm_line[:], weapon_points[:], cover[:], cover_part[:], transform_point(move, a.bore_start), file_up(a), rest_forward(a, world)}
+}
+
+// How many of the weapon's and of the arms' triangles the coverage keeps:
+// the largest, then an even spread of the rest up to the total.
+@(private = "file")
+EYE_COVER_LARGEST :: 500
+@(private = "file")
+EYE_COVER_TRIANGLES :: 4000
+
+// The triangles the coverage rasterises: all when few, else the largest
+// (by area) and an even spread of the others.
+@(private = "file")
+cover_triangles :: proc(mesh: Tri_Mesh, tris: []int) -> []int {
+	if len(tris) <= EYE_COVER_TRIANGLES {
+		return tris
+	}
+	Keyed :: struct {
+		t:    int,
+		area: f32,
+	}
+	keyed := make([]Keyed, len(tris), context.temp_allocator)
+	for t, i in tris {
+		p, q, w := triangle(mesh, t)
+		keyed[i] = {t, length_sq(cross(q - p, w - p))}
+	}
+	slice.sort_by(keyed, proc(x, y: Keyed) -> bool {return x.area > y.area})
+	out := make([dynamic]int, 0, EYE_COVER_TRIANGLES, context.temp_allocator)
+	for k in keyed[:EYE_COVER_LARGEST] {
+		append(&out, k.t)
+	}
+	rest := keyed[EYE_COVER_LARGEST:]
+	step := f32(len(rest)) / f32(EYE_COVER_TRIANGLES - EYE_COVER_LARGEST)
+	for i := f32(0); int(i) < len(rest) && len(out) < EYE_COVER_TRIANGLES; i += step {
+		append(&out, rest[int(i)].t)
+	}
+	return out[:]
+}
+
+// The share of a view the arms and the weapon cover, rasterised coarsely
+// without occlusion: the upper arms, the arms (upper and forearms) and the
+// subject (the hands and the weapon) as fractions of the screen, and the
+// share of their corners closer to the eye than EYE_NEAR_MARGIN.
+@(private = "file")
+Eye_Coverage :: struct {
+	upper, arms, subject, near: f32,
+}
+
+// How close geometry may come to the eye before the near plane cuts it or
+// it fills the lens, in inches.
+EYE_NEAR_MARGIN :: f32(3)
+// The screen shares a viewmodel's framing allows: the upper arms at most,
+// the arms (upper and forearms) at most, and the hands and the weapon
+// between the two (lower, upper).
+EYE_UPPER_ARM_SHARE :: f32(0.015)
+EYE_ARMS_SHARE :: f32(0.12)
+EYE_SUBJECT_SHARE :: [2]f32{0.2, 0.6}
+
+@(private = "file")
+EYE_GRID :: [2]int{32, 18}
+
+@(private = "file")
+eye_coverage :: proc(scene: ^Eye_Scene, eye: XForm) -> Eye_Coverage {
+	// Each cell's parts, a bit each: 1 upper arm, 2 forearm, 4 hand or weapon.
+	grid: [EYE_GRID.x * EYE_GRID.y]u8
+	raster :: proc(grid: ^[EYE_GRID.x * EYE_GRID.y]u8, eye: XForm, tri: [3]Vec3, mark: u8) -> (near: int) {
+		W :: f32(EYE_GRID.x)
+		H :: f32(EYE_GRID.y)
+		// Clipped against the near plane (0.5 in ahead) in the eye's frame,
+		// so an arm reaching back past the eye still covers what it covers.
+		CLIP :: f32(0.5)
+		to_eye := conj(eye.rot)
+		tan_h := math.tan(EYE_FRAMING_FOV * math.PI / 360)
+		tan_v := tan_h * 9 / 16
+		d: [3]Vec3
+		for v, k in tri {
+			d[k] = rotate(to_eye, v - eye.pos)
+			in_frame := d[k].x > 0 && abs(d[k].y) <= d[k].x * tan_h && abs(d[k].z) <= d[k].x * tan_v
+			if length(d[k]) < EYE_NEAR_MARGIN || (in_frame && d[k].x < EYE_NEAR_MARGIN + 1) {
+				near += 1
+			}
+		}
+		poly: [4][2]f32
+		n := 0
+		for k in 0 ..< 3 {
+			a, b := d[k], d[(k + 1) % 3]
+			if a.x >= CLIP {
+				poly[n] = {-a.y / (a.x * tan_h), a.z / (a.x * tan_v)}
+				n += 1
+			}
+			if (a.x >= CLIP) != (b.x >= CLIP) {
+				c := a + (b - a) * ((CLIP - a.x) / (b.x - a.x))
+				poly[n] = {-c.y / (CLIP * tan_h), c.z / (CLIP * tan_v)}
+				n += 1
+			}
+		}
+		edge :: proc "contextless" (a, b, p: [2]f32) -> f32 {return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)}
+		for f in 1 ..< n - 1 {
+			sp := [3][2]f32{poly[0], poly[f], poly[f + 1]}
+			area := edge(sp[0], sp[1], sp[2])
+			if abs(area) < 1e-9 {
+				continue
+			}
+			lo := [2]f32{clamp(min(sp[0].x, sp[1].x, sp[2].x), -2, 2), clamp(min(sp[0].y, sp[1].y, sp[2].y), -2, 2)}
+			hi := [2]f32{clamp(max(sp[0].x, sp[1].x, sp[2].x), -2, 2), clamp(max(sp[0].y, sp[1].y, sp[2].y), -2, 2)}
+			x0 := max(0, int(math.floor((lo.x + 1) * W / 2)))
+			x1 := min(EYE_GRID.x - 1, int(math.floor((hi.x + 1) * W / 2)))
+			y0 := max(0, int(math.floor((lo.y + 1) * H / 2)))
+			y1 := min(EYE_GRID.y - 1, int(math.floor((hi.y + 1) * H / 2)))
+			// A triangle within a cell or two holds no cell centre: its
+			// corners' cells are what it covers.
+			if x1 - x0 <= 1 && y1 - y0 <= 1 {
+				for c in sp {
+					cx, cy := int(math.floor((c.x + 1) * W / 2)), int(math.floor((c.y + 1) * H / 2))
+					if cx >= 0 && cx < EYE_GRID.x && cy >= 0 && cy < EYE_GRID.y {
+						grid[cy * EYE_GRID.x + cx] |= mark
+					}
+				}
+				continue
+			}
+			for y in y0 ..= y1 {
+				for x in x0 ..= x1 {
+					p := [2]f32{(f32(x) + 0.5) * 2 / W - 1, (f32(y) + 0.5) * 2 / H - 1}
+					if edge(sp[1], sp[2], p) / area >= 0 && edge(sp[2], sp[0], p) / area >= 0 && edge(sp[0], sp[1], p) / area >= 0 {
+						grid[y * EYE_GRID.x + x] |= mark
+					}
+				}
+			}
+		}
+		return
+	}
+	near, corners := 0, 0
+	for p, k in scene.cover_part {
+		i := k * 3
+		mark := u8(p == .Upper ? 1 : (p == .Fore ? 2 : 4))
+		near += raster(&grid, eye, {scene.cover[i], scene.cover[i + 1], scene.cover[i + 2]}, mark)
+		corners += 3
+	}
+	upper, arms, subject := 0, 0, 0
+	for cell in grid {
+		upper += cell & 1 != 0 ? 1 : 0
+		arms += cell & 3 != 0 ? 1 : 0
+		subject += cell & 4 != 0 ? 1 : 0
+	}
+	n := f32(len(grid))
+	return {f32(upper) / n, f32(arms) / n, f32(subject) / n, corners > 0 ? f32(near) / f32(corners) : 0}
+}
+
+// How much of an eye's view the upper arms, the arms and the hands with the
+// weapon fill at the rest pose (fractions of the screen), and the share of
+// their corners within EYE_NEAR_MARGIN of the eye.
+eye_shares :: proc(a: ^Weapon_Analysis, eye: XForm) -> (upper, arms, subject, near: f32) {
+	scene := eye_scene(a, rest_world(a))
+	c := eye_coverage(&scene, eye)
+	return c.upper, c.arms, c.subject, c.near
 }
 
 // Where the weapon's middle sits on the standard viewmodel framing (x
 // right, y up, -1..1 across the screen): the lower right, its top and the
 // firing hand in view, as s&box's own viewmodels sit.
-EYE_WEAPON_CENTRE :: [2]f32{0.3, -0.35}
+EYE_WEAPON_CENTRE :: [2]f32{0.3, -0.3}
 
 // An eye's score on a scene (lower is better); notes, when given, gets
 // what holds it back.
@@ -875,6 +1091,29 @@ eye_scene_score :: proc(scene: ^Eye_Scene, eye: XForm, notes: ^[dynamic]string) 
 		score += 3 * f32(near) / f32(len(scene.arm_line))
 		note(notes, "the arms are right in front of the eye")
 	}
+	// A viewmodel shows the forearms and hands, never the upper arm against
+	// the lens; the hands and the weapon fill a fair share of the screen,
+	// and nothing comes close enough for the near plane to cut it.
+	cover := eye_coverage(scene, eye)
+	if cover.upper > EYE_UPPER_ARM_SHARE {
+		score += 20 * (cover.upper - EYE_UPPER_ARM_SHARE)
+		note(notes, fmt.tprintf("the upper arms fill %.0f%% of the view", cover.upper * 100))
+	}
+	if cover.arms > EYE_ARMS_SHARE {
+		score += 8 * (cover.arms - EYE_ARMS_SHARE)
+		note(notes, fmt.tprintf("the arms fill %.0f%% of the view", cover.arms * 100))
+	}
+	if cover.subject < EYE_SUBJECT_SHARE.x {
+		score += 10 * (EYE_SUBJECT_SHARE.x - cover.subject)
+		note(notes, fmt.tprintf("the hands and the weapon fill only %.0f%% of the view", cover.subject * 100))
+	} else if cover.subject > EYE_SUBJECT_SHARE.y {
+		score += 5 * (cover.subject - EYE_SUBJECT_SHARE.y)
+		note(notes, fmt.tprintf("the hands and the weapon fill %.0f%% of the view", cover.subject * 100))
+	}
+	if cover.near > 0 {
+		score += 1.5 + 10 * cover.near
+		note(notes, fmt.tprintf("geometry within %.0f in of the eye", EYE_NEAR_MARGIN))
+	}
 	// Roll, upside down, and looking away from the weapon.
 	look := rotate(eye.rot, UNIT_X)
 	left := rotate(eye.rot, UNIT_Y)
@@ -905,11 +1144,11 @@ eye_score :: proc(a: ^Weapon_Analysis, world: []XForm, eye: XForm, allocator := 
 // How far the refinement moves an eye in its own frame (inches: back and
 // forward, to each side, down and up) and the cost per inch it moves, so
 // an eye that already frames well stays where it is.
-EYE_REFINE_BACK :: f32(6)
-EYE_REFINE_FORWARD :: f32(3)
-EYE_REFINE_SIDE :: f32(5)
-EYE_REFINE_DOWN :: f32(5)
-EYE_REFINE_UP :: f32(2)
+EYE_REFINE_BACK :: f32(8)
+EYE_REFINE_FORWARD :: f32(4)
+EYE_REFINE_SIDE :: f32(6)
+EYE_REFINE_DOWN :: f32(6)
+EYE_REFINE_UP :: f32(4)
 EYE_REFINE_COST :: f32(0.03)
 
 // The eye moved, keeping its look, to where it frames the weapon best at
@@ -924,9 +1163,9 @@ eye_refine :: proc(a: ^Weapon_Analysis, eye: XForm) -> (refined: XForm, moved: b
 	// Coarse, then fine around the coarse best.
 	centre := Vec3{}
 	for pass in 0 ..< 2 {
-		step := pass == 0 ? f32(1) : f32(0.25)
-		lo := pass == 0 ? Vec3{-EYE_REFINE_BACK, -EYE_REFINE_SIDE, -EYE_REFINE_DOWN} : centre - 1
-		hi := pass == 0 ? Vec3{EYE_REFINE_FORWARD, EYE_REFINE_SIDE, EYE_REFINE_UP} : centre + 1
+		step := pass == 0 ? f32(2) : f32(0.5)
+		lo := pass == 0 ? Vec3{-EYE_REFINE_BACK, -EYE_REFINE_SIDE, -EYE_REFINE_DOWN} : centre - 1.5
+		hi := pass == 0 ? Vec3{EYE_REFINE_FORWARD, EYE_REFINE_SIDE, EYE_REFINE_UP} : centre + 1.5
 		found := centre
 		for x := lo.x; x <= hi.x + 1e-4; x += step {
 			for y := lo.y; y <= hi.y + 1e-4; y += step {
@@ -968,6 +1207,49 @@ rest_world :: proc(a: ^Weapon_Analysis, allocator := context.temp_allocator) -> 
 // the rest pose (lower is better) and what holds it back.
 score_eye :: proc(a: ^Weapon_Analysis, eye: XForm, allocator := context.allocator) -> (score: f32, problems: string) {
 	return eye_score(a, rest_world(a), eye, allocator)
+}
+
+// Where a viewmodel's firing hand and muzzle sit on the 16:9 screen (x
+// right, y up, -1..1): the hand low on the right, the muzzle just below and
+// right of the centre, as s&box's own viewmodels frame them.
+EYE_FRAME_HAND :: [2]f32{0.34, -0.5}
+EYE_FRAME_MUZZLE :: [2]f32{0.1, -0.05}
+// The least distance ahead of the eye the firing hand is framed at, inches.
+EYE_FRAME_MIN_AHEAD :: f32(9)
+
+// The eye, looking along view, that puts hand and muzzle at their places on
+// the screen (least squares on the two projections), moved back along the
+// look when the hand would come closer than EYE_FRAME_MIN_AHEAD.
+eye_framing :: proc(view: Quat, hand, muzzle: Vec3) -> (eye: Vec3, ok: bool) {
+	tan_h := math.tan(EYE_FRAMING_FOV * math.PI / 360)
+	tan_v := tan_h * 9 / 16
+	to_view := conj(view)
+	// Rows a.e = b for the eye e in the view's frame (x ahead, y left, z up).
+	ata: matrix[3, 3]f32
+	atb: [3]f32
+	add :: proc(ata: ^matrix[3, 3]f32, atb: ^[3]f32, row: [3]f32, b: f32) {
+		for i in 0 ..< 3 {
+			for j in 0 ..< 3 {
+				ata[i, j] += row[i] * row[j]
+			}
+			atb[i] += row[i] * b
+		}
+	}
+	for p in ([2]struct {
+			q: Vec3,
+			s: [2]f32,
+		}{{rotate(to_view, hand), EYE_FRAME_HAND}, {rotate(to_view, muzzle), EYE_FRAME_MUZZLE}}) {
+		add(&ata, &atb, {p.s.x * tan_h, 1, 0}, p.q.y + p.s.x * tan_h * p.q.x)
+		add(&ata, &atb, {p.s.y * tan_v, 0, -1}, -p.q.z + p.s.y * tan_v * p.q.x)
+	}
+	if abs(linalg.determinant(ata)) < 1e-6 {
+		return
+	}
+	e := linalg.inverse(ata) * atb
+	if ahead := rotate(to_view, hand).x - e.x; ahead < EYE_FRAME_MIN_AHEAD {
+		e.x -= EYE_FRAME_MIN_AHEAD - ahead
+	}
+	return rotate(view, Vec3(e)), true
 }
 
 // The middle of the shoulders and the arms' frame there: X along the
@@ -1016,6 +1298,10 @@ eye_candidates :: proc(a: ^Weapon_Analysis, with_cameras := true, allocator := c
 		local_hand := rotate(conj(view), world[r.hand].pos - line)
 		at := line + rotate(view, Vec3{local_hand.x + EYE_BEHIND_HAND, EYE_ABOVE_LINE.x, EYE_ABOVE_LINE.y})
 		append(&out, Eye_Candidate{name = "behind the trigger hand, above the weapon", eye = {at, view}})
+		muzzle := transform_point(move, a.bore_end)
+		if framed, ok := eye_framing(view, world[r.hand].pos, muzzle); ok {
+			append(&out, Eye_Candidate{name = "framed like a viewmodel (the firing hand low right, the muzzle below the centre)", eye = {framed, view}})
+		}
 	}
 	if with_cameras {
 		s := &a.asset.skeleton

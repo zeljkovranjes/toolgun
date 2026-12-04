@@ -821,7 +821,7 @@ weapon_page_animations :: proc() {
 			if row() {
 				frames := weapon.frame_count(c)
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-					label(fmt.tprintf("%s · %d frames, %.0f fps", c.name, frames, c.fps), t.text, SIZE_SMALL, .Mono)
+					label(fmt.tprintf("%s · %d frames, %.0f fps", weapon.clip_label(c.name), frames, c.fps), t.text, SIZE_SMALL, .Mono)
 				}
 				if link("weapon-clip-play", "Play", u32(i), size = SIZE_SMALL) {
 					weapon_view_play(c.name)

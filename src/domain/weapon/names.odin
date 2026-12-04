@@ -9,6 +9,16 @@ import "core:unicode/utf8"
 @(private = "file")
 TOKEN_PREFIXES := [?]string{"mixamorig", "armature", "rootnode", "scene", "valvebiped"}
 
+// A clip's name as people read it: an FBX take's "Armature|Armature|Idle"
+// shows as "Idle".
+clip_label :: proc(name: string) -> string {
+	sep := strings.last_index_byte(name, '|')
+	if sep >= 0 && sep < len(name) - 1 {
+		return strings.trim_space(name[sep + 1:])
+	}
+	return name
+}
+
 // Lower-case tokens of a bone, mesh or clip name: "tag_MagazineLeft01" is
 // tag, magazine, left, 01. What follows the last | or : is kept, and rig
 // prefixes (mixamorig, armature...) are dropped.

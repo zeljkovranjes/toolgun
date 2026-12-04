@@ -23,7 +23,7 @@ weapon_role_rows :: proc(setup: ^weapon.Weapon_Setup, allocator := context.alloc
 		if !ok || binding.clip == "" {
 			continue
 		}
-		clip := binding.clip
+		clip := weapon.clip_label(binding.clip)
 		if len(binding.variants) > 0 {
 			clip = fmt.aprintf("%s (+%d variants)", clip, len(binding.variants), allocator = allocator)
 		}
@@ -189,6 +189,13 @@ weapon_json :: proc(session: ^usecases.Weapon_Session, bake: ^usecases.Weapon_Ba
 		eye_score, eye_problems := weapon.score_eye(a, eye, context.temp_allocator)
 		jsondoc.set(&fo, "eye_score", num(eye_score))
 		jsondoc.set(&fo, "eye_problems", eye_problems)
+		upper, arms, subject, near := weapon.eye_shares(a, eye)
+		shares := make(jsondoc.Object)
+		jsondoc.set(&shares, "upper_arms", num(upper))
+		jsondoc.set(&shares, "arms", num(arms))
+		jsondoc.set(&shares, "hands_and_weapon", num(subject))
+		jsondoc.set(&shares, "near", num(near))
+		jsondoc.set(&fo, "eye_shares", shares)
 		candidates := make(jsondoc.Array)
 		if fp.camera_bone != "" {
 			// The automatic rule run as if the camera were not usable, and

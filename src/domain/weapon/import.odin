@@ -137,17 +137,11 @@ asset_from_scene :: proc(input: Scene_Input, allocator := context.allocator) -> 
 	file := input.scene.skeleton
 	unit := file.unit_meters > 0 ? file.unit_meters * 100 : 1
 	defs := make([dynamic]Bone_Def, 0, max(1, len(file.bones)), context.temp_allocator)
-	// Scale-free bones: each ancestor's scale baked into the translations.
-	acc := make([]Vec3, len(file.bones), context.temp_allocator)
 	parents := make([]int, len(file.bones), context.temp_allocator)
-	for b, i in file.bones {
+	for rest, i in scene_rest_locals(file, sp, unit, context.temp_allocator) {
+		b := file.bones[i]
 		parents[i] = b.parent
-		parent_scale := b.parent >= 0 ? acc[b.parent] : Vec3{1, 1, 1}
-		own := b.rest.scale == {} ? Vec3{1, 1, 1} : b.rest.scale
-		acc[i] = parent_scale * own
-		rest := XForm{b.rest.translation * parent_scale * unit, quat(imag(b.rest.rotation), jmag(b.rest.rotation), kmag(b.rest.rotation), real(b.rest.rotation))}
-		rest.rot = q_normalize(rest.rot)
-		append(&defs, Bone_Def{b.name, b.parent >= 0 ? file.bones[b.parent].name : "", space_xform(sp, rest)})
+		append(&defs, Bone_Def{b.name, b.parent >= 0 ? file.bones[b.parent].name : "", rest})
 	}
 	static := len(defs) == 0
 	if static {
@@ -284,6 +278,22 @@ asset_from_scene :: proc(input: Scene_Input, allocator := context.allocator) -> 
 	}
 	asset.mesh = mesh
 	return asset, ""
+}
+
+// A reader's skeleton's rest locals carried into s&box model space, scale
+// free: each ancestor's scale baked into the translations.
+scene_rest_locals :: proc(file: model.Skeleton, sp: Space, unit: f32, allocator := context.allocator) -> []XForm {
+	out := make([]XForm, len(file.bones), allocator)
+	acc := make([]Vec3, len(file.bones), context.temp_allocator)
+	for b, i in file.bones {
+		parent_scale := b.parent >= 0 ? acc[b.parent] : Vec3{1, 1, 1}
+		own := b.rest.scale == {} ? Vec3{1, 1, 1} : b.rest.scale
+		acc[i] = parent_scale * own
+		rest := XForm{b.rest.translation * parent_scale * unit, quat(imag(b.rest.rotation), jmag(b.rest.rotation), kmag(b.rest.rotation), real(b.rest.rotation))}
+		rest.rot = q_normalize(rest.rot)
+		out[i] = space_xform(sp, rest)
+	}
+	return out
 }
 
 @(private = "file")

@@ -197,14 +197,15 @@ weapon_eye_toolbar :: proc() {
 		eye_field("weapon-eye", &s.eye[.Fov], names[.Fov], u32(Weapon_Eye_Field.Fov))
 		label("° across", t.text_muted, SIZE_SMALL, wrap = .None)
 		_ = segmented("weapon-eye-mode", {"Drag turns", "Drag moves"}, &wv.eye_mode)
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-			session := weapon_session()
-			source := s.eye_manual ? "placed by hand" : (session != nil && session.has_eye ? session.eye_auto_source : "")
-			label(source, t.text_muted, SIZE_SMALL)
-		}
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 		if button("weapon-eye-reset", "Reset to automatic", enabled = s.eye_manual || s.fov_manual) {
 			weapon_eye_reset()
 		}
+	}
+	session := weapon_session()
+	source := s.eye_manual ? "placed by hand" : (session != nil && session.has_eye ? session.eye_auto_source : "")
+	if source != "" {
+		label(source, t.text_muted, SIZE_SMALL)
 	}
 }
 
@@ -401,7 +402,7 @@ weapon_view_legend :: proc() {
 				if button("weapon-view-play", wv.playing ? "Pause" : "Play", enabled = len(clips) > 0) {
 					wv.playing = !wv.playing
 				}
-				label(name != "" ? name : "rest pose", t.text_muted, SIZE_SMALL, .Mono, .None)
+				label(name != "" ? weapon.clip_label(name) : "rest pose", t.text_muted, SIZE_SMALL, .Mono, .None)
 			}
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 			label("The frame is the 16:9 screen the viewmodel is baked for.", t.text_muted, SIZE_SMALL, wrap = .None)
@@ -424,7 +425,7 @@ weapon_view_legend :: proc() {
 					wv.clip = strings.clone(clips[next].name, ui.ctx.allocator)
 					wv.time = 0
 				}
-				label(name != "" ? name : "rest pose", t.text_muted, SIZE_SMALL, .Mono, .None)
+				label(name != "" ? weapon.clip_label(name) : "rest pose", t.text_muted, SIZE_SMALL, .Mono, .None)
 			}
 			if Weapon_Page(app.weapon.page) == .Grip {
 				swatch(t.accent_text, "Firing hand")
