@@ -331,6 +331,24 @@ key_match :: proc(key_tokens, set_tokens: []string) -> int {
 	return len(set_tokens) * 10 + (len(set_tokens) == len(key_tokens) ? 5 : 0)
 }
 
+// Listed sets name the same images as the sets grouped by name: a set is
+// taken too when a taken set shares its colour map.
+@(private = "file")
+set_taken :: proc(sets: []Texture_Set, taken: []bool, i: int) -> bool {
+	if taken[i] {
+		return true
+	}
+	if sets[i].maps[.Color] == "" {
+		return false
+	}
+	for t, j in sets {
+		if taken[j] && t.maps[.Color] == sets[i].maps[.Color] {
+			return true
+		}
+	}
+	return false
+}
+
 // The set a key names best: a listed set (.vmat and the like) over images
 // grouped by name; -1 when none or two tie.
 @(private = "file")
@@ -338,7 +356,7 @@ best_set :: proc(sets: []Texture_Set, key: string, taken: []bool, skip_taken: bo
 	tokens := set_tokens(key)
 	best, best_score, tie := -1, 0, false
 	for s, i in sets {
-		if skip_taken && taken[i] {
+		if skip_taken && set_taken(sets, taken, i) {
 			continue
 		}
 		score := key_match(tokens, s.tokens)
@@ -412,18 +430,11 @@ match_texture_sets :: proc(needs: []Texture_Set_Need, sets: []Texture_Set, file_
 			left_needs += 1
 		}
 	}
-	// Listed sets name the same images as the sets grouped by name: a set
-	// is free only when no taken set shares its colour map.
+	// A set is free only when no taken set shares its colour map, and each
+	// colour map counts once.
 	left_set, left_sets := -1, 0
 	for s, i in sets {
-		if taken[i] || !usable(s) {
-			continue
-		}
-		shared := false
-		for t, j in sets {
-			shared ||= taken[j] && t.maps[.Color] == s.maps[.Color]
-		}
-		if shared {
+		if !usable(s) || set_taken(sets, taken, i) {
 			continue
 		}
 		already := false

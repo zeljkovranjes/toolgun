@@ -59,3 +59,33 @@ the_swb_weapons_import_as_the_library_does :: proc(t: ^testing.T) {
 		free_all(context.temp_allocator)
 	}
 }
+
+// remington's shell: the gun's set is taken through its mesh name, and its
+// .vmat lists the same images again; the shell material must get the one
+// set left (the shell's), not the gun's again by the file's name.
+@(test)
+a_set_listed_twice_is_taken_once :: proc(t: ^testing.T) {
+	set :: proc(name, color: string, listed: bool) -> weapon.Texture_Set {
+		s := weapon.Texture_Set{name = name, tokens = weapon.set_tokens(name), listed = listed}
+		s.maps[.Color] = color
+		return s
+	}
+	sets := []weapon.Texture_Set {
+		set("remington", "remington_col.png", false),
+		set("shell", "shell_col.png", false),
+		set("gloves", "gloves_col.png", false),
+		set("remington", "remington_col.png", true),
+		set("shell", "shell_col.png", true),
+	}
+	needs := []weapon.Texture_Set_Need {
+		{keys = {"glove_hardknuckle"}, triangles = 900},
+		{keys = {"Material.001"}, meshes = {"Remington870"}, triangles = 5000},
+		{keys = {"Material.005"}, meshes = {"Remington870"}, triangles = 300},
+		{keys = {"v_l_skin"}},
+	}
+	matched := weapon.match_texture_sets(needs, sets, "remington", context.temp_allocator)
+	testing.expect_value(t, matched[0].set, 2)
+	testing.expect(t, matched[1].set == 0 || matched[1].set == 3, "the gun takes its own set")
+	testing.expect(t, matched[2].set == 1 || matched[2].set == 4, "the shell takes the shell's set")
+	testing.expect_value(t, matched[3].set, -1)
+}
