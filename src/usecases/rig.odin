@@ -113,10 +113,9 @@ rig_open_character :: proc(s: Services, path: string, exact := false, allocator 
 	domain.rig_humanoid_normalize(character)
 	if !exact {
 		domain.rig_humanoid_center(character)
+		domain.rig_proxy_prepare(character)
 	}
-	if exact || !domain.rig_proxy_prepare(character) {
-		domain.rig_sections_register(character)
-	}
+	domain.rig_sections_register(character)
 	return character, ""
 }
 

@@ -59,12 +59,6 @@ rig_wizard_accept_continuation :: proc(w, prepared: ^Rig_Wizard) -> string {
 	return ""
 }
 
-// What detection and skinning run on: a dense character's proxy
-// (rig_proxy.odin), except on the library's exact path.
-rig_wizard_subject :: proc(w: ^Rig_Wizard) -> ^Rig_Character {
-	return subject_of(w.character, w.exact)
-}
-
 @(private = "file")
 head_bleeds_in :: proc(r: Rig_Validation_Report) -> bool {
 	for issue in r.issues {
@@ -75,17 +69,6 @@ head_bleeds_in :: proc(r: Rig_Validation_Report) -> bool {
 	return false
 }
 
-@(private = "file")
-subject_of :: proc(character: ^Rig_Character, exact: bool) -> ^Rig_Character {
-	if exact {
-		return character
-	}
-	if proxy := rig_proxy_of(character); proxy != nil {
-		return proxy.character
-	}
-	return character
-}
-
 // Wizard.Load: a detected character replaces the session.
 rig_wizard_load :: proc(w: ^Rig_Wizard, character: ^Rig_Character, allocator := context.allocator) -> string {
 	previous := rig_progress_enter(w.progress)
@@ -93,7 +76,7 @@ rig_wizard_load :: proc(w: ^Rig_Wizard, character: ^Rig_Character, allocator := 
 	exact := rig_exact_enter(w.exact)
 	defer rig_exact_leave(exact)
 	rig_progress_stage(.Body)
-	anatomy, error := rig_body_detector_detect(subject_of(character, w.exact), .Auto, nil, allocator)
+	anatomy, error := rig_body_detector_detect(character, .Auto, nil, allocator)
 	if rig_cancelled() {
 		return RIG_CANCELLED
 	}
@@ -131,7 +114,7 @@ rig_wizard_reset :: proc(w: ^Rig_Wizard, pose: Rig_Character_Pose = .Auto, alloc
 	exact := rig_exact_enter(w.exact)
 	defer rig_exact_leave(exact)
 	rig_progress_stage(.Body)
-	anatomy, error := rig_body_detector_detect(rig_wizard_subject(w), pose, nil, allocator)
+	anatomy, error := rig_body_detector_detect(w.character, pose, nil, allocator)
 	if rig_cancelled() {
 		return RIG_CANCELLED
 	}
@@ -203,7 +186,7 @@ rig_wizard_continue :: proc(w: ^Rig_Wizard, allocator := context.allocator) -> s
 	case .Centerline:
 		if w.centerline_changed {
 			rig_progress_stage(.Body)
-			fitted, error := rig_body_detector_detect(rig_wizard_subject(w), w.requested_pose, w.anatomy.symmetry_plane_x, allocator)
+			fitted, error := rig_body_detector_detect(w.character, w.requested_pose, w.anatomy.symmetry_plane_x, allocator)
 			if rig_cancelled() {
 				return RIG_CANCELLED
 			}
@@ -234,8 +217,11 @@ rig_wizard_continue :: proc(w: ^Rig_Wizard, allocator := context.allocator) -> s
 		w.step = .Right_Hand
 	case .Right_Hand:
 		w.step = .Generating
-		subject := rig_wizard_subject(w)
+		// A dense character is detected on its own mesh, whose vertices the
+		// detectors' statistics expect evenly spread, and rigged on its
+		// proxy (rig_proxy.odin), except on the library's exact path.
 		proxy := w.exact ? nil : rig_proxy_of(w.character)
+		subject := proxy != nil ? proxy.character : w.character
 		// A proxy's rig is only needed until its weights reach the dense
 		// mesh: it is fitted on a heap of its own, freed after the transfer.
 		scratch: Rig_Scratch
@@ -247,7 +233,7 @@ rig_wizard_continue :: proc(w: ^Rig_Wizard, allocator := context.allocator) -> s
 		// Off the library's path: a face left on the torso is tried once
 		// more with Neck at the narrowest part of the neck (rig_neck.odin).
 		if error == "" && !w.exact && !rig_cancelled() && head_bleeds_in(rig.report) {
-			if raised, rise, moved := rig_neck_raised(subject, w.anatomy, allocator); moved {
+			if raised, rise, moved := rig_neck_raised(w.character, w.anatomy, allocator); moved {
 				retry, retry_error := rig_skeleton_solver_fit(subject, raised, w.profile, fit_allocator)
 				if retry_error == "" && !rig_cancelled() && rig_report_passed(retry.report) {
 					context.allocator = fit_allocator
@@ -295,7 +281,7 @@ rig_wizard_detect_hand :: proc(w: ^Rig_Wizard, side: Rig_Side) {
 		}
 	}
 	rig_progress_stage(.Hands)
-	rig_hand_detector_detect(rig_wizard_subject(w), a, side, w.finger_counts[side])
+	rig_hand_detector_detect(w.character, a, side, w.finger_counts[side])
 	if w.hand_refiner.refine == nil || rig_cancelled() {
 		return
 	}
@@ -305,7 +291,7 @@ rig_wizard_detect_hand :: proc(w: ^Rig_Wizard, side: Rig_Side) {
 			append(&geometry, p)
 		}
 	}
-	a.hand_refinements[side] = w.hand_refiner.refine(w.hand_refiner.data, rig_wizard_subject(w), a, side)
+	a.hand_refinements[side] = w.hand_refiner.refine(w.hand_refiner.data, w.character, a, side)
 	for point in geometry {
 		refined, ok := rig_anatomy_find(a, point.role)
 		if !point.corrected && ok && !refined.corrected && refined.position != point.position {

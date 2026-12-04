@@ -5,9 +5,12 @@
 // stray specks dropped, then quadric edge collapse (Garland and Heckbert, in
 // the threshold form of Forstmann's Fast Quadric Mesh Simplification) down
 // to about RIG_PROXY_TARGET vertices in all, boundaries held by boundary
-// planes. Detection, skinning, validation and repair run on the proxy; the
-// weights are then carried to every vertex of the full mesh and validated
-// there (rig_proxy_finish, rig_proxy_transfer.odin).
+// planes. Detection reads the full mesh: its statistics (centerline,
+// quantiles of the vertices about each landmark) expect vertices spread
+// evenly, and the simplification crowds them where the surface curves.
+// Skinning, validation and repair run on the proxy; the weights are then
+// carried to every vertex of the full mesh and validated there
+// (rig_proxy_finish, rig_proxy_transfer.odin).
 package domain
 
 import "base:runtime"
@@ -72,8 +75,9 @@ rig_proxy_needed :: proc(character: ^Rig_Character) -> bool {
 }
 
 // Builds and keeps the proxy of a dense character (until rig_proxy_release)
-// and indexes it for the detectors; false when the character is rigged as
-// it is (not dense, or nothing to simplify).
+// and indexes it for the plane cuts of the fit; false when the character is
+// rigged as it is (not dense, or nothing to simplify). A statue's base is
+// split off the character first, so index the character after this.
 rig_proxy_prepare :: proc(character: ^Rig_Character) -> bool {
 	if !rig_proxy_needed(character) {
 		return false
