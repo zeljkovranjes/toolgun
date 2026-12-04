@@ -7,6 +7,7 @@ import "../jsondoc"
 Tool :: enum {
 	Retargeter,
 	Rigger,
+	Arm_Retargeter,
 }
 
 Tool_Info :: struct {
@@ -26,6 +27,11 @@ TOOLS := [Tool]Tool_Info {
 		name = "Rigger",
 		summary = "Turns an unrigged humanoid mesh (FBX, OBJ, glTF or GLB) into a rigged, skinned s&box character.",
 		key = "rigger",
+	},
+	.Arm_Retargeter = {
+		name = "Arm Retargeter",
+		summary = "Retargets first-person hand and arm animations onto your FPS arms, weapons and their graphs included.",
+		key = "arm_retargeter",
 	},
 }
 

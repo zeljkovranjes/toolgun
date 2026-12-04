@@ -40,6 +40,7 @@ App :: struct {
 	update:     Update_Modal,
 	retarget:   Retarget_State,
 	rigger:     Rigger_State,
+	arm:        Arm_State,
 	setup:      Setup_Modal,
 	hook:       Hook_State,
 	// The window's own settings, apart from the CLI's (rule CL6).
@@ -74,7 +75,7 @@ app_busy :: proc() -> bool {
 		app.hook.job,
 		app.setup.plan_job,
 		app.setup.running,
-	) || retarget_busy() || rigger_busy()
+	) || retarget_busy() || rigger_busy() || arm_busy()
 }
 
 app_frame :: proc() {
@@ -285,6 +286,14 @@ Dialog :: enum {
 	// Smart Port's source model and target character.
 	Smartport_Source,
 	Smartport_Target,
+	// The Arm Retargeter: source files (several at once), a custom target
+	// model or FBX of hands, a model to add to, the project, a weapon model.
+	Arm_Sources,
+	Arm_Target_Model,
+	Arm_Target_Hands,
+	Arm_Output,
+	Arm_Project,
+	Arm_Weapon,
 }
 
 @(private = "file")
@@ -293,6 +302,8 @@ dialog_lock: sync.Mutex
 dialog_answer: struct {
 	purpose: Dialog,
 	path:    string,
+	// Every file chosen, for a dialog that takes several.
+	paths:   []string,
 }
 
 dialog_open_folder :: proc(purpose: Dialog, start := "") {
@@ -300,7 +311,7 @@ dialog_open_folder :: proc(purpose: Dialog, start := "") {
 	sdl.ShowOpenFolderDialog(dialog_done, rawptr(uintptr(purpose)), ui.window, location, false)
 }
 
-dialog_open_file :: proc(purpose: Dialog) {
+dialog_open_file :: proc(purpose: Dialog, many := false) {
 	@(static) project := [1]sdl.DialogFileFilter{{name = "s&box project", pattern = "sbproj"}}
 	// The formats the retargeter reads, sources and custom targets alike.
 	@(static) animation := [2]sdl.DialogFileFilter {
@@ -313,8 +324,21 @@ dialog_open_file :: proc(purpose: Dialog) {
 		{name = "All files", pattern = "*"},
 	}
 	@(static) any_model := [2]sdl.DialogFileFilter{{name = "s&box model, editable or compiled", pattern = "vmdl;vmdl_c"}, {name = "All files", pattern = "*"}}
+	@(static) arm_sources := [2]sdl.DialogFileFilter{{name = "First-person animation (FBX) or weapon model (VMDL)", pattern = "fbx;vmdl;vmdl_c"}, {name = "All files", pattern = "*"}}
+	@(static) fbx := [1]sdl.DialogFileFilter{{name = "FBX", pattern = "fbx"}}
+	@(static) weapon := [1]sdl.DialogFileFilter{{name = "Weapon model (VMDL or FBX)", pattern = "vmdl;vmdl_c;fbx"}}
 	filters: []sdl.DialogFileFilter
 	#partial switch purpose {
+	case .Arm_Sources:
+		filters = arm_sources[:]
+	case .Arm_Target_Model:
+		filters = any_model[:]
+	case .Arm_Target_Hands:
+		filters = fbx[:]
+	case .Arm_Output:
+		filters = model[:]
+	case .Arm_Weapon:
+		filters = weapon[:]
 	case .Retarget_Source, .Retarget_Target, .Retarget_Batch:
 		filters = animation[:]
 	case .Retarget_Output, .Smartport_Target:
@@ -328,7 +352,7 @@ dialog_open_file :: proc(purpose: Dialog) {
 	case:
 		filters = project[:]
 	}
-	sdl.ShowOpenFileDialog(dialog_done, rawptr(uintptr(purpose)), ui.window, raw_data(filters), i32(len(filters)), nil, false)
+	sdl.ShowOpenFileDialog(dialog_done, rawptr(uintptr(purpose)), ui.window, raw_data(filters), i32(len(filters)), nil, many)
 }
 
 // The Toyxyz Blender Retargeter's bone mapping files.
@@ -354,7 +378,19 @@ dialog_done :: proc "c" (user_data: rawptr, files: [^]cstring, filter: i32) {
 	sync.mutex_lock(&dialog_lock)
 	defer sync.mutex_unlock(&dialog_lock)
 	delete(dialog_answer.path, runtime.heap_allocator())
-	dialog_answer = {Dialog(uintptr(user_data)), strings.clone(string(files[0]), runtime.heap_allocator())}
+	for p in dialog_answer.paths {
+		delete(p, runtime.heap_allocator())
+	}
+	delete(dialog_answer.paths, runtime.heap_allocator())
+	count := 0
+	for files[count] != nil {
+		count += 1
+	}
+	paths := make([]string, count, runtime.heap_allocator())
+	for i in 0 ..< count {
+		paths[i] = strings.clone(string(files[i]), runtime.heap_allocator())
+	}
+	dialog_answer = {Dialog(uintptr(user_data)), strings.clone(string(files[0]), runtime.heap_allocator()), paths}
 	wake()
 }
 
@@ -367,7 +403,13 @@ dialog_collect :: proc() {
 	if answer.purpose == .None {
 		return
 	}
-	defer delete(answer.path, runtime.heap_allocator())
+	defer {
+		delete(answer.path, runtime.heap_allocator())
+		for p in answer.paths {
+			delete(p, runtime.heap_allocator())
+		}
+		delete(answer.paths, runtime.heap_allocator())
+	}
 	path := strings.clone(answer.path, ui.ctx.allocator)
 	switch answer.purpose {
 	case .None:
@@ -390,6 +432,8 @@ dialog_collect :: proc() {
 		rigger_dialog_answer(answer.purpose, path)
 	case .Smartport_Source, .Smartport_Target:
 		smartport_dialog_answer(answer.purpose, path)
+	case .Arm_Sources, .Arm_Target_Model, .Arm_Target_Hands, .Arm_Output, .Arm_Project, .Arm_Weapon:
+		arm_dialog_answer(answer.purpose, answer.paths)
 	}
 	// The answer may be for another window than the one drawing this frame.
 	for &w in windows {

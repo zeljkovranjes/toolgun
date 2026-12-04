@@ -64,6 +64,14 @@ Job_Kind :: enum {
 	Rig_Save,
 	// Smart Port: a model's animation setup brought to another character.
 	Smart_Port,
+	// The Arm Retargeter: the install's FPS arms; a source or target read; a
+	// mapping saved; a clip baked for the preview; a conversion.
+	Arm_Stock,
+	Arm_Source,
+	Arm_Target,
+	Arm_Save_Mapping,
+	Arm_Preview,
+	Arm_Convert,
 }
 
 Job :: struct {
@@ -131,6 +139,8 @@ Job :: struct {
 	smartport_request: usecases.Smartport_Request,
 	smartport:         usecases.Smartport_Progress,
 	smartport_result:  usecases.Smartport_Result,
+	// The Arm Retargeter's inputs and results.
+	arm:               Arm_Job,
 
 	// Results.
 	ok:        bool,
@@ -245,6 +255,7 @@ job_drop :: proc(job: ^^Job) {
 	usecases.progress_cancel(&job^.update.base)
 	usecases.progress_cancel(&job^.setup.base)
 	sync.atomic_store(&job^.smartport.cancelled, true)
+	usecases.arm_progress_cancel(&job^.arm.progress)
 	append(&retired, job^)
 	job^ = nil
 }
@@ -355,6 +366,8 @@ job_run :: proc(job: ^Job) {
 		}
 	case .Setup:
 		job.ok, job.error = usecases.setup_run(s, job.plan, job.options, job_log(job), &job.setup)
+	case .Arm_Stock, .Arm_Source, .Arm_Target, .Arm_Save_Mapping, .Arm_Preview, .Arm_Convert:
+		arm_job_run(job, s)
 	case .Smart_Port:
 		job.smartport_result, job.error = usecases.smartport_port(s, job.smartport_request, &job.smartport)
 		job.ok = job.error == ""

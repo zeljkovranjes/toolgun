@@ -78,6 +78,7 @@ Window :: enum {
 	Main,
 	Retarget,
 	Rigger,
+	Arm,
 }
 
 windows: [Window]Ui

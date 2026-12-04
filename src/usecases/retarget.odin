@@ -80,6 +80,9 @@ Clip_Source :: struct {
 	// and the bone it extracts motion from ("" for none).
 	footsteps: []vmdl.Footstep,
 	extracted: string,
+	// Below the roots the clip's own local translations, as ModelDoc compiles
+	// a model's AnimFiles, instead of moves from its file's rest.
+	absolute:  bool,
 }
 
 // An s&box armature to retarget onto: a model in the install, opened with
@@ -168,7 +171,7 @@ retarget_open :: proc(s: Services, path: string, allocator := context.allocator,
 	source.materials = scene.materials
 	source.textures = scene.textures
 	if images {
-		source.images, source.material_reports = load_textures(s, scene.textures, source.materials, nil, {filepath.dir(path)}, &notes)
+		source.images, source.material_reports = load_textures(s, scene.textures, source.materials, nil, {filepath.dir(path)}, &notes, content_roots(s, path, engine_path))
 	}
 	source.clip_sources = make([]Clip_Source, len(scene.clips))
 	for &c, i in source.clip_sources {
@@ -225,6 +228,10 @@ retarget_load_clip :: proc(s: Services, source: Retarget_Source, index: int, all
 	switch format_of(file, data) {
 	case ".fbx":
 		clip, own, error = fbx.read_clip(data, from.take)
+		if error == "" && own.up_axis != source.skeleton.up_axis {
+			axes, _ := fbx.read_axes(data)
+			turn_fbx_clip(&clip, &own, source.skeleton, axes)
+		}
 	case ".glb", ".gltf", ".vrm":
 		folder := Folder_Loader{s, filepath.dir(file)}
 		clip, own, error = gltf.read_clip(data, {load_relative, &folder}, from.take)
@@ -260,6 +267,7 @@ retarget_load_clip :: proc(s: Services, source: Retarget_Source, index: int, all
 // only how far the clip moves it from its own file's rest: a clip made on
 // other proportions (the Human's face clips, authored with the Citizen's eyes)
 // moves this model's eyes and jaw where they are, not where that file had them.
+// An absolute source keeps the clip's own translations below the roots too.
 @(private)
 fit_clip :: proc(clip: model.Clip, from: model.Skeleton, onto: model.Skeleton, source: Clip_Source) -> model.Clip {
 	first := source.start >= 0 ? min(source.start, max(clip.frames - 1, 0)) : 0
@@ -311,7 +319,7 @@ fit_clip :: proc(clip: model.Clip, from: model.Skeleton, onto: model.Skeleton, s
 		for i in 0 ..< n {
 			o := f * n + i
 			if k := index[i]; k >= 0 {
-				if onto.bones[i].parent >= 0 {
+				if onto.bones[i].parent >= 0 && !source.absolute {
 					out.translations[o] = onto.bones[i].rest.translation + (clip.translations[at + k] - from.bones[k].rest.translation) * source.scale
 				} else {
 					out.translations[o] = clip.translations[at + k] * source.scale
@@ -390,9 +398,10 @@ base_name :: proc(path: string) -> string {
 // brightness, and for a material whose file does not say how its alpha draws,
 // from the texture's own alpha. A texture that cannot be found or decoded
 // leaves its materials untextured. reports (one per material, or nil for new
-// ones) get what became of each material's textures.
+// ones) get what became of each material's textures. asset_roots are the
+// content folders an s&box asset path in a texture's name resolves against.
 @(private)
-load_textures :: proc(s: Services, sources: []model.Texture_Source, materials: []model.Material, reports: []Material_Report, folders: []string, notes: ^[dynamic]string) -> ([]model.Image, []Material_Report) {
+load_textures :: proc(s: Services, sources: []model.Texture_Source, materials: []model.Material, reports: []Material_Report, folders: []string, notes: ^[dynamic]string, asset_roots: []string = nil) -> ([]model.Image, []Material_Report) {
 	images := make([]model.Image, len(sources))
 	color_uses := make([]Texture_Use, len(sources), context.temp_allocator)
 	alpha_uses := make([]Texture_Use, len(sources), context.temp_allocator)
@@ -416,7 +425,7 @@ load_textures :: proc(s: Services, sources: []model.Texture_Source, materials: [
 			images[i], decoded = texture.decode(source.data, base_name(source.path))
 			color^ = {written = source.path, state = decoded ? .Embedded : .Undecodable}
 		case source.path != "":
-			data, file := find_texture(s, source.path, folders)
+			data, file := find_texture(s, source.path, folders, asset_roots)
 			color^ = {written = source.path, file = file, state = .Missing}
 			if len(data) > 0 {
 				images[i], decoded = texture.decode(data, base_name(source.path))
@@ -430,7 +439,7 @@ load_textures :: proc(s: Services, sources: []model.Texture_Source, materials: [
 			continue
 		}
 		alpha := &alpha_uses[i]
-		data, file := find_texture(s, source.alpha_path, folders)
+		data, file := find_texture(s, source.alpha_path, folders, asset_roots)
 		alpha^ = {written = source.alpha_path, file = file, state = .Missing}
 		if len(data) == 0 {
 			append(notes, fmt.aprintf("texture %s was not found", base_name(source.alpha_path)))
@@ -484,9 +493,11 @@ load_textures :: proc(s: Services, sources: []model.Texture_Source, materials: [
 // leave them: as written, beside the model, in a textures or materials folder
 // beside it or one up, by name in any letter case; then as a picture of the
 // same name in a format the reader decodes (a .png beside the .psd the file
-// names); then the file named even if it cannot be decoded.
+// names); then the file named even if it cannot be decoded; then, for a path
+// through an Assets folder (an s&box artist's C:\...\addons\citizen\Assets\
+// models\...), that asset under asset_roots.
 @(private)
-find_texture :: proc(s: Services, path: string, folders: []string) -> (data: []byte, file: string) {
+find_texture :: proc(s: Services, path: string, folders: []string, asset_roots: []string = nil) -> (data: []byte, file: string) {
 	if path == "" {
 		return
 	}
@@ -529,6 +540,16 @@ find_texture :: proc(s: Services, path: string, folders: []string) -> (data: []b
 						}
 					}
 				}
+			}
+		}
+	}
+	clean, _ := strings.replace_all(path, `\`, "/", context.temp_allocator)
+	if i := strings.last_index(strings.to_lower(clean, context.temp_allocator), "/assets/"); i >= 0 {
+		asset := clean[i + len("/assets/"):]
+		for root in asset_roots {
+			file = join({root, asset})
+			if data, ok = s.files.read_file(file, context.allocator); ok {
+				return
 			}
 		}
 	}
@@ -821,7 +842,7 @@ open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: stri
 	source.materials = materials[:]
 	source.textures = textures[:]
 	if images {
-		source.images, source.material_reports = load_textures(s, textures[:], source.materials, reports[:], texture_folders[:], notes)
+		source.images, source.material_reports = load_textures(s, textures[:], source.materials, reports[:], texture_folders[:], notes, source.roots)
 	}
 
 	// Clips: the model's own animations, then those its AnimGraph2 graphs play.
@@ -1471,6 +1492,60 @@ align_roots :: proc(clip: ^model.Clip, own: model.Skeleton, onto: model.Skeleton
 			}
 		}
 	}
+}
+
+// Carries an FBX clip exported with another up axis than the model's mesh
+// (the M700's Z-up, front -Y animations beside its Y-up, front +Z mesh) into
+// the mesh file's frame. The importer lays each file's up axis on Z and its
+// front on X (a Y-up, front +Z file by ENGINE_TURN): the clip's roots take
+// that turn from the clip's own axes, then back by the mesh's (its up axis
+// with FBX's front for it, as the model's skeleton was read).
+@(private)
+turn_fbx_clip :: proc(clip: ^model.Clip, own: ^model.Skeleton, onto: model.Skeleton, axes: fbx.Axes) {
+	unit :: proc(axis, sign: int) -> [3]f32 {
+		v: [3]f32
+		v[clamp(axis, 0, 2)] = sign < 0 ? -1 : 1
+		return v
+	}
+	// Rows front, up x front, up: front onto X, up onto Z.
+	from_file :: proc(front, up: [3]f32) -> quaternion128 {
+		side := linalg.cross(up, front)
+		return linalg.quaternion_from_matrix3_f32(matrix[3, 3]f32{
+			front.x, front.y, front.z,
+			side.x, side.y, side.z,
+			up.x, up.y, up.z,
+		})
+	}
+	to_engine :: proc(up: model.Up_Axis) -> quaternion128 {
+		switch up {
+		case .Y:
+			return ENGINE_TURN
+		case .X:
+			// X up onto Z up, a quarter turn about Y.
+			return quaternion128(quaternion(x = 0, y = -math.SQRT_TWO / 2, z = 0, w = math.SQRT_TWO / 2))
+		case .Z:
+		}
+		return 1
+	}
+	if axes.up == axes.front {
+		return
+	}
+	turn := linalg.quaternion_inverse(to_engine(onto.up_axis)) * from_file(unit(axes.front, axes.front_sign), unit(axes.up, axes.up_sign))
+	bones := slice.clone(own.bones, context.temp_allocator)
+	for &b, i in bones {
+		if b.parent >= 0 {
+			continue
+		}
+		b.rest.translation = linalg.quaternion_mul_vector3(turn, b.rest.translation)
+		b.rest.rotation = turn * b.rest.rotation
+		for f in 0 ..< clip.frames {
+			o := f * clip.bone_count + i
+			clip.translations[o] = linalg.quaternion_mul_vector3(turn, clip.translations[o])
+			clip.rotations[o] = turn * clip.rotations[o]
+		}
+	}
+	own.bones = bones
+	own.up_axis = onto.up_axis
 }
 
 // The turn of the 24 that map one axis-aligned frame onto another, the size

@@ -33,6 +33,7 @@ Custom_Draw :: union {
 	Preview_Draw,
 	Duo_Draw,
 	Rigger_Draw,
+	Arm_Preview_Draw,
 }
 
 @(private = "file")
@@ -87,6 +88,8 @@ render :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
 					duo_draw(box, d)
 				case Rigger_Draw:
 					rigger_draw(box)
+				case Arm_Preview_Draw:
+					arm_preview_draw(box, d)
 				}
 			}
 		case .None, .Image, .OverlayColorStart, .OverlayColorEnd:

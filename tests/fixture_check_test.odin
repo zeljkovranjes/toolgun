@@ -11,8 +11,9 @@ import "../src/adapters"
 import "../src/usecases"
 
 // Files whose textures were never shipped with them: they fail the check.
+// (armret/mp5_bind holds only the MP5's model, mesh and compiled model.)
 @(private = "file")
-MISSING_TEXTURES :: []string{"char_m_01.fbx", "char_m_02.fbx", "char_f_01.fbx", "picasso_citizen.fbx"}
+MISSING_TEXTURES :: []string{"char_m_01.fbx", "char_m_02.fbx", "char_f_01.fbx", "picasso_citizen.fbx", "v_mp5.vmdl", "v_mp5.fbx"}
 
 // Files with no skeleton to read: unrigged meshes (spider.fbx has meshes, a
 // lamp and a camera and no animation), and the KV3 models whose meshes,
