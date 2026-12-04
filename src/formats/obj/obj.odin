@@ -4,7 +4,9 @@
 // exporter's comment or guessed from the height, Z-up files turned Y-up.
 package obj
 
+import "base:runtime"
 import "core:math"
+import "core:mem/virtual"
 import "core:path/filepath"
 import "core:slice"
 import "core:strconv"
@@ -25,7 +27,7 @@ Files :: struct {
 
 @(private)
 Corner :: struct {
-	position, uv, normal: int,
+	position, uv, normal: i32,
 }
 
 @(private)
@@ -55,16 +57,26 @@ Error :: union {
 
 @(private)
 read :: proc(data: []byte, name, source_path: string, files: Files) -> (c: model.Imported_Character, error: Error) {
-	positions := make([dynamic][3]f32, 0, 1024, context.temp_allocator)
-	normals := make([dynamic][3]f32, 0, 1024, context.temp_allocator)
-	uvs := make([dynamic][2]f32, 0, 1024, context.temp_allocator)
-	colors := make([dynamic][4]f32, 0, 1024, context.temp_allocator)
+	// The file's points and corners are only needed until the meshes are
+	// built: a heap of their own, freed at once. Each line's words go in the
+	// temp allocator, freed line by line, so a dense scan reads in about
+	// the memory its meshes take.
+	arena: virtual.Arena
+	scratch := context.allocator
+	if virtual.arena_init_growing(&arena) == nil {
+		scratch = virtual.arena_allocator(&arena)
+	}
+	defer virtual.arena_destroy(&arena)
+	positions := make([dynamic][3]f32, 0, 1024, scratch)
+	normals := make([dynamic][3]f32, 0, 1024, scratch)
+	uvs := make([dynamic][2]f32, 0, 1024, scratch)
+	colors := make([dynamic][4]f32, 0, 1024, scratch)
 	has_colors := false
-	parts := make([dynamic]Part, 0, 8, context.temp_allocator)
-	part := Part{name = name}
+	parts := make([dynamic]Part, 0, 8, scratch)
+	part := Part{name = name, corners = make([dynamic]Corner, scratch), materials = make([dynamic]i32, scratch)}
 	materials := make([dynamic]model.Source_Material)
 	warnings := make([dynamic]string)
-	material_ids := make(map[string]int, 16, context.temp_allocator)
+	material_ids := make(map[string]int, 16, scratch)
 	material: i32 = -1
 	authored_unit: Maybe(f32)
 	material_index :: proc(materials: ^[dynamic]model.Source_Material, ids: ^map[string]int, value: string) -> int {
@@ -83,6 +95,7 @@ read :: proc(data: []byte, name, source_path: string, files: Files) -> (c: model
 	text = strings.trim_prefix(text, "\uFEFF")
 	lines := text
 	for {
+		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 		line, more := next_line(&lines)
 		if !more {
 			break
@@ -154,7 +167,7 @@ read :: proc(data: []byte, name, source_path: string, files: Files) -> (c: model
 		case "o", "g":
 			if len(part.corners) > 0 {
 				append(&parts, part)
-				part = Part{name = name}
+				part = Part{name = name, corners = make([dynamic]Corner, scratch), materials = make([dynamic]i32, scratch)}
 			}
 			part.name = len(words) > 1 ? strings.join(words[1:], " ") : name
 		case "usemtl":
@@ -195,12 +208,12 @@ read :: proc(data: []byte, name, source_path: string, files: Files) -> (c: model
 					return {}, "Invalid OBJ face corner."
 				}
 				corner := Corner{-1, -1, -1}
-				corner.position = index(fields[0], len(positions)) or_return
+				corner.position = i32(index(fields[0], len(positions)) or_return)
 				if len(fields) > 1 && len(fields[1]) > 0 {
-					corner.uv = index(fields[1], len(uvs)) or_return
+					corner.uv = i32(index(fields[1], len(uvs)) or_return)
 				}
 				if len(fields) > 2 && len(fields[2]) > 0 {
-					corner.normal = index(fields[2], len(normals)) or_return
+					corner.normal = i32(index(fields[2], len(normals)) or_return)
 				}
 				face[k] = corner
 			}
@@ -251,13 +264,14 @@ read :: proc(data: []byte, name, source_path: string, files: Files) -> (c: model
 		return z_up ? [3]f32{v.x, v.z, -v.y} : v
 	}
 	meshes := make([]model.Corner_Mesh, len(parts))
+	mapped_of := make([]i32, len(positions), scratch)
 	for item, m in parts {
-		mapped_of := make(map[int]i32, len(item.corners), context.temp_allocator)
+		slice.fill(mapped_of, -1)
 		vertices := make([dynamic][3]f32, 0, len(item.corners) / 2)
 		triangles := make([]i32, len(item.corners))
 		for corner, i in item.corners {
-			mapped, found := mapped_of[corner.position]
-			if !found {
+			mapped := mapped_of[corner.position]
+			if mapped < 0 {
 				mapped = i32(len(vertices))
 				mapped_of[corner.position] = mapped
 				append(&vertices, direction(positions[corner.position], z_up) * unit)
@@ -618,7 +632,7 @@ is_auxiliary_map :: proc(name: string) -> bool {
 }
 
 // PolygonTriangles.Triangulate: ear clipping in the polygon's dominant plane,
-// keeping concave faces; corner indices into points.
+// keeping concave faces; corner indices into points, in the temp allocator.
 @(private)
 triangulate :: proc(points: [][3]f32) -> (result: []int, error: string) {
 	n := len(points)
@@ -626,7 +640,7 @@ triangulate :: proc(points: [][3]f32) -> (result: []int, error: string) {
 		return nil, "Invalid or excessively large OBJ polygon."
 	}
 	if n == 3 {
-		return slice.clone([]int{0, 1, 2}), ""
+		return slice.clone([]int{0, 1, 2}, context.temp_allocator), ""
 	}
 	nx, ny, nz: f64
 	for i in 1 ..< n - 1 {
@@ -657,7 +671,7 @@ triangulate :: proc(points: [][3]f32) -> (result: []int, error: string) {
 	for i in 0 ..< n {
 		pending[i] = i
 	}
-	out := make([dynamic]int, 0, (n - 2) * 3)
+	out := make([dynamic]int, 0, (n - 2) * 3, context.temp_allocator)
 	for len(pending) > 3 {
 		clipped := false
 		for i in 0 ..< len(pending) {
