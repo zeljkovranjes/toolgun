@@ -1,30 +1,45 @@
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.Loader;
 using System.Text;
 using Detour = MonoMod.RuntimeDetour.Hook;
 
 namespace Toolgun.Hook.Compile;
 
 /// <summary>
-/// Two changes to shader compiling (Sandbox.Engine.Shaders.ShaderCompile).
+/// Two changes to shader compiling.
 ///
-/// shader-cache keeps every compiled shader under a hash of all that it was compiled from: the
-/// .shader with its own includes expanded (by the engine's preprocessor), the engine's shader
-/// sources, the path it is known by, and the engine build. A shader that has to compile and
-/// was compiled from the same before (a save without a change, an undo, a branch switched
-/// back, a clone without compiled files) gets its .shader_c from there.
+/// shader-cache keeps every compiled shader under a hash of what it was compiled from, and a
+/// shader that has to compile and was compiled from the same before (a save without a change,
+/// an undo, a branch switched back, a clone without compiled files) gets its .shader_c from
+/// there. Two shapes are known:
+/// - VFX (s&amp;box 26.12, sbox-public before December 2026): Sandbox.Engine.Shaders.ShaderCompile
+///   compiles a .shader's programs combo by combo. The key is the .shader with its own includes
+///   expanded (by the engine's preprocessor), the engine's shader sources, the path it is known
+///   by, and the engine build; the engine's own up-to-date test (ShaderSource) runs first.
+/// - Slang (sbox-public from December 2026): every compile of a project's shader, the editor's
+///   and the project load's batch alike, goes through Borealis.Backend.OfflineShaders.
+///   CompileGameShaderAsync into an SLGC .shader_c that names every file it read with its hash.
+///   The key is the shader's file name and bytes and the engine build. A kept .shader_c is put
+///   beside the source when the one there is missing or older than the source, and the engine
+///   then decides as always: it takes it when it is current (what it read is unchanged), and
+///   compiles over it otherwise, so a kept file is never used that the engine would not have
+///   accepted from its own compile.
 ///
 /// shader-combos lets a compile the editor forces (every save of a .shader does) still use the
 /// engine's own cache of compiled combos, as an unforced compile does. Forcing was meant to
 /// skip the "is the .shader_c up to date" test, but it also turns that cache off, so one
-/// changed line compiles every combo of every program again.
+/// changed line compiles every combo of every program again. Only VFX compiles combo by combo:
+/// with Slang a compile reads the engine's cache of compiled stages whether forced or not.
 /// </summary>
 internal static class ShaderCache
 {
 	internal const string Patch = "shader-cache";
 	internal const string Combos = "shader-combos";
 	const string Format = "toolgun compiled shader 1";
+	const string SlangFormat = "toolgun slang shader 1";
 
 	// Kept so the detours live as long as the program.
 	static Detour compileHook, comboHook;
@@ -38,12 +53,40 @@ internal static class ShaderCache
 	static bool storing = true;
 	static int combosSaid;
 
+	// The Slang shape: OfflineResult's values, SlangOutput.PathOf, and a lock for each source.
+	static object upToDate, compiled;
+	static MethodInfo compileTarget;
+	static Func<string, string> outputOf;
+	static readonly ConcurrentDictionary<string, SemaphoreSlim> sources = new( StringComparer.OrdinalIgnoreCase );
+
 	internal static void Install( Assembly engine )
 	{
+		if ( CacheStore.Root is null )
+			return;
+
+		var managed = Path.GetDirectoryName( engine.Location );
+		if ( string.IsNullOrEmpty( managed ) )
+		{
+			Patches.Skipped( Patch, "Sandbox.Engine's folder" );
+			return;
+		}
+
+		var root = Path.GetFullPath( Path.Combine( managed, "..", ".." ) );
+		if ( FindSlang( engine ) is { } slang )
+		{
+			engineId = EngineIdentity.Of( root );
+			folder = Path.Combine( CacheStore.Root, "shaders" );
+			Directory.CreateDirectory( folder );
+			compileHook = Detours.On( slang, typeof( ShaderCache ).GetMethod( nameof( AroundSlang ), Patches.Statics ).MakeGenericMethod( upToDate.GetType() ) );
+			CacheStore.PruneLater();
+			Log.Write( $"compile: {Patch} installed (Slang): compiled shaders are kept in {CacheStore.Root}" );
+			return;
+		}
+
 		shader = ShaderTypes.Find( engine );
 		if ( shader is null )
 		{
-			Patches.Skipped( Patch, "ShaderCompile.Compile(string, string, ShaderCompileOptions, CancellationToken)" );
+			Patches.Skipped( Patch, "OfflineShaders.CompileGameShaderAsync(string, string, Action<string>), and ShaderCompile.Compile(string, string, ShaderCompileOptions, CancellationToken)" );
 			return;
 		}
 
@@ -59,17 +102,14 @@ internal static class ShaderCache
 		ignoreCore = preprocessorOptions?.GetProperty( "IgnoreCoreIncludes" );
 		preprocess = preprocessorType?.GetMethod( "Preprocess", Patches.Instance, [typeof( string ), typeof( string ), typeof( string ), typeof( bool )] );
 
-		var managed = Path.GetDirectoryName( engine.Location );
-		if ( CacheStore.Root is null || string.IsNullOrEmpty( managed )
-			|| sourcePath?.SetMethod is null || sourceRelative?.SetMethod is null || sourceOutOfDate?.PropertyType != typeof( bool ) || sourceRead is null
+		if ( sourcePath?.SetMethod is null || sourceRelative?.SetMethod is null || sourceOutOfDate?.PropertyType != typeof( bool ) || sourceRead is null
 			|| expandIncludes?.PropertyType != typeof( bool ) || ignoreCore?.PropertyType != typeof( bool ) || preprocess?.ReturnType != typeof( string )
 			|| preprocessorType.GetConstructor( Patches.Instance, [preprocessorOptions] ) is null )
 		{
-			Patches.Skipped( Patch, "ShaderSource.Read/IsOutOfDate or ShaderPreprocessor.Preprocess" );
+			Patches.Skipped( Patch, "OfflineShaders.CompileGameShaderAsync (Slang), and ShaderSource.Read/IsOutOfDate or ShaderPreprocessor.Preprocess (VFX)" );
 			return;
 		}
 
-		var root = Path.GetFullPath( Path.Combine( managed, "..", ".." ) );
 		engineId = EngineIdentity.Of( root );
 		coreShaders = Path.Combine( root, "core", "shaders" );
 		folder = Path.Combine( CacheStore.Root, "shaders" );
@@ -89,12 +129,59 @@ internal static class ShaderCache
 			|| parameters[5].ParameterType != typeof( bool ) || parameters[5].Name != "useShaderCache"
 			|| parameters[0].ParameterType.IsValueType || parameters[1].ParameterType.IsValueType || parameters[4].ParameterType.IsValueType || combo.ReturnType.IsValueType )
 		{
-			Patches.Skipped( Combos, "ShaderCompile.CompileSingleCombo(Shader, ProgramSource, ulong, ulong, ShaderCompileContext, bool useShaderCache)" );
+			if ( combo is null && FindSlang( engine ) is not null )
+				Log.Write( $"compile: {Combos} not needed: shaders compile with Slang here, which has no combo compile, and a forced compile reads the engine's cache of compiled stages as any other does" );
+			else
+				Patches.Skipped( Combos, "ShaderCompile.CompileSingleCombo(Shader, ProgramSource, ulong, ulong, ShaderCompileContext, bool useShaderCache)" );
 			return;
 		}
 
 		comboHook = Detours.On( combo, WithComboCache );
 		Log.Write( $"compile: {Combos} installed: forced shader compiles use the engine's combo cache too" );
+	}
+
+	/// <summary>
+	/// OfflineShaders.CompileGameShaderAsync(string game, string source, Action&lt;string&gt; log) returning
+	/// Task&lt;OfflineResult&gt;, with SlangOutput.PathOf(string): where every compile of a project's
+	/// shader goes, in the shape the Slang patch relies on; or null.
+	/// </summary>
+	static MethodInfo FindSlang( Assembly engine )
+	{
+		if ( outputOf is not null )
+			return compileTarget;
+
+		var reference = engine.GetReferencedAssemblies().FirstOrDefault( static x => x.Name == "Borealis.Backend" );
+		if ( reference is null )
+			return null;
+
+		Assembly backend;
+		try
+		{
+			backend = (AssemblyLoadContext.GetLoadContext( engine ) ?? AssemblyLoadContext.Default).LoadFromAssemblyName( reference );
+		}
+		catch ( Exception e ) when ( e is FileNotFoundException or FileLoadException or BadImageFormatException )
+		{
+			return null;
+		}
+
+		var compile = backend.GetType( "Borealis.Backend.OfflineShaders" )?.GetMethod( "CompileGameShaderAsync", Patches.Statics, [typeof( string ), typeof( string ), typeof( Action<string> )] );
+		var returns = compile?.ReturnType;
+		if ( returns is not { IsConstructedGenericType: true } || returns.GetGenericTypeDefinition() != typeof( Task<> ) )
+			return null;
+
+		var result = returns.GetGenericArguments()[0];
+		if ( !result.IsEnum || result.FullName != "Borealis.Slang.OfflineResult" || !result.GetEnumNames().Order( StringComparer.Ordinal ).SequenceEqual( ["Compiled", "Failed", "Skipped", "UpToDate"] ) )
+			return null;
+
+		var pathOf = result.Assembly.GetType( "Borealis.Slang.SlangOutput" )?.GetMethod( "PathOf", Patches.Statics, [typeof( string )] );
+		if ( pathOf?.ReturnType != typeof( string ) )
+			return null;
+
+		upToDate = Enum.Parse( result, "UpToDate" );
+		compiled = Enum.Parse( result, "Compiled" );
+		compileTarget = compile;
+		outputOf = pathOf.CreateDelegate<Func<string, string>>();
+		return compile;
 	}
 
 	// Called for every combo, from many threads at once: one argument changed, nothing else.
@@ -172,6 +259,180 @@ internal static class ShaderCache
 			Disable( e );
 		}
 		return result;
+	}
+
+	// ---------------------------------------------------------------- Slang
+
+	static Task<TResult> AroundSlang<TResult>( Func<string, string, Action<string>, Task<TResult>> orig, string game, string source, Action<string> log ) where TResult : struct, Enum
+	{
+		if ( off || string.IsNullOrEmpty( source ) )
+			return orig( game, source, log );
+		return Slang( orig, game, source, log );
+	}
+
+	sealed record Kept( string Hash, long Size, string Seconds, string[] Lines );
+
+	static async Task<TResult> Slang<TResult>( Func<string, string, Action<string>, Task<TResult>> orig, string game, string source, Action<string> log ) where TResult : struct, Enum
+	{
+		// One compile of a source at a time, so that what is put beside it and taken back is this compile's.
+		var gate = sources.GetOrAdd( Path.GetFullPath( source ), static _ => new SemaphoreSlim( 1, 1 ) );
+		await gate.WaitAsync().ConfigureAwait( false );
+		try
+		{
+			string output = null, key = null, entry = null, previous = null;
+			Kept kept = null;
+			try
+			{
+				output = outputOf( source );
+				key = SlangKey( source );
+				entry = Path.Combine( folder, key[..2], $"{key}.txt" );
+				if ( File.Exists( entry ) && Older( output, source ) && ReadKept( entry ) is { } found && !Holds( output, found ) )
+				{
+					// The file that was there is kept too, to be put back if the engine does not take this one.
+					previous = File.Exists( output ) ? CacheStore.PutFile( output ).Hash : null;
+					Place( found.Hash, output );
+					kept = found;
+				}
+			}
+			catch ( Exception e ) when ( e is IOException or UnauthorizedAccessException )
+			{
+				// A source that cannot be read: the engine says so in its own words.
+				key = null;
+			}
+			catch ( Exception e )
+			{
+				Disable( e );
+				key = null;
+			}
+
+			var said = key is null ? null : new ConcurrentQueue<string>();
+			var watch = Stopwatch.StartNew();
+			var result = await orig( game, source, said is null ? log : line =>
+			{
+				said.Enqueue( line );
+				log?.Invoke( line );
+			} ).ConfigureAwait( false );
+
+			var isCompiled = EqualityComparer<TResult>.Default.Equals( result, (TResult)compiled );
+			var isCurrent = EqualityComparer<TResult>.Default.Equals( result, (TResult)upToDate );
+			if ( kept is not null )
+			{
+				// The engine found what was put there current: it is what the engine would have compiled.
+				if ( isCurrent )
+				{
+					foreach ( var line in kept.Lines )
+						log?.Invoke( line );
+					CacheStore.Touch( entry );
+					Log.Write( $"compile: {Patch}: {source} taken from the cache{(kept.Seconds == "-" ? "" : $" (it took {kept.Seconds} s to compile)")}" );
+					return (TResult)compiled;
+				}
+
+				// It compiled over it (something the shader reads changed since), or wrote nothing: then the file that was
+				// there is put back.
+				try
+				{
+					if ( !isCompiled && Holds( output, kept ) )
+					{
+						if ( previous is null )
+							File.Delete( output );
+						else
+							Place( previous, output );
+					}
+				}
+				catch ( Exception e ) when ( e is IOException or UnauthorizedAccessException )
+				{
+					Log.Write( $"compile: {Patch}: {output} could not be put back as it was: {e.Message}" );
+				}
+			}
+
+			if ( key is null || off || !storing )
+				return result;
+
+			try
+			{
+				// A compile is kept, and a current file nothing is kept for yet; only when the source is still what it was
+				// compiled from.
+				if ( (isCompiled || isCurrent && !File.Exists( entry )) && File.Exists( output ) && SlangKey( source ) == key )
+					KeepSlang( entry, output, isCompiled ? [.. said] : [], isCompiled ? watch.Elapsed.TotalSeconds.ToString( "0.###", System.Globalization.CultureInfo.InvariantCulture ) : "-" );
+			}
+			catch ( Exception e ) when ( e is IOException or UnauthorizedAccessException )
+			{
+				storing = false;
+				Log.Write( $"compile: {Patch} keeps no more shaders, the cache folder cannot be written: {e.Message}" );
+			}
+			catch ( Exception e )
+			{
+				Disable( e );
+			}
+			return result;
+		}
+		finally
+		{
+			gate.Release();
+		}
+	}
+
+	/// <summary>
+	/// A hash of what an SLGC compile is kept under: the shader's file name and bytes, and the engine build.
+	/// What else it read the engine checks itself, by the hashes the compiled file names.
+	/// </summary>
+	static string SlangKey( string source ) =>
+		CacheStore.Sha( $"{SlangFormat}\n{engineId}\n{Path.GetFileName( source ).ToLowerInvariant()}\n{CacheStore.Hex( System.Security.Cryptography.SHA256.HashData( File.ReadAllBytes( source ) ) )}" );
+
+	/// <summary>
+	/// Whether the compiled file is missing or older than its source: the only times one is put there.
+	/// </summary>
+	static bool Older( string output, string source ) =>
+		!File.Exists( output ) || File.GetLastWriteTimeUtc( output ) < File.GetLastWriteTimeUtc( source );
+
+	/// <summary>
+	/// Whether the file at <paramref name="output"/> is the kept one.
+	/// </summary>
+	static bool Holds( string output, Kept kept )
+	{
+		var file = new FileInfo( output );
+		return file.Exists && file.Length == kept.Size && CacheStore.ShaFile( output ) == kept.Hash;
+	}
+
+	/// <summary>
+	/// Writes a kept file where the engine reads it, as a compile writes it: a new file, newer than its source.
+	/// </summary>
+	static void Place( string hash, string output )
+	{
+		var blob = CacheStore.BlobPath( hash );
+		File.Copy( blob, output, true );
+		File.SetLastWriteTimeUtc( output, DateTime.UtcNow );
+		CacheStore.Touch( blob );
+	}
+
+	static Kept ReadKept( string entry )
+	{
+		var lines = File.ReadAllLines( entry );
+		if ( lines.Length != 4 || lines[0] != SlangFormat || lines[^1] != "end" )
+			return null;
+		if ( lines[1].Split( '\t' ) is not ["compiled", var hash, var length, var seconds] || !long.TryParse( length, out var size ) )
+			return null;
+		if ( lines[2].Split( '\t' ) is not ["log", var said] )
+			return null;
+
+		var blob = new FileInfo( CacheStore.BlobPath( hash ) );
+		if ( !blob.Exists )
+		{
+			File.Delete( entry );
+			return null;
+		}
+		if ( blob.Length != size )
+			return null;
+
+		string[] text = said == "-" ? [] : Array.ConvertAll( said.Split( ' ' ), static x => Encoding.UTF8.GetString( Convert.FromBase64String( x ) ) );
+		return new Kept( hash, size, seconds, text );
+	}
+
+	static void KeepSlang( string entry, string output, string[] said, string seconds )
+	{
+		var log = said.Length == 0 ? "-" : string.Join( ' ', Array.ConvertAll( said, static x => Convert.ToBase64String( Encoding.UTF8.GetBytes( x ) ) ) );
+		var (hash, size) = CacheStore.PutFile( output );
+		CacheStore.PutText( entry, $"{SlangFormat}\ncompiled\t{hash}\t{size}\t{seconds}\nlog\t{log}\nend\n" );
 	}
 
 	static void Disable( Exception e )

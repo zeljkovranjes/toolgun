@@ -9,7 +9,8 @@ namespace Toolgun.Hook.Speed;
 /// finds what it changes by name and signature when that assembly loads, and leaves s&amp;box as
 /// shipped when the target is gone or has another shape. A patch that throws while running is
 /// switched off and the original runs from then on. TOOLGUN_SPEED_OFF=name1,name2 (or all)
-/// keeps patches from being installed at all.
+/// keeps patches from being installed at all. all leaves timing on, which changes nothing and
+/// writes the TOTAL a run with the patches off is compared by; naming timing turns it off too.
 /// </summary>
 internal static class Speedup
 {
@@ -86,19 +87,22 @@ internal static class Speedup
 				Install( "inventory", () => Inventory.Install( assembly ) );
 				Install( "exists", () => Exists.InstallEngine( assembly ) );
 				Install( "mounts", () => Mounts.InstallEngine( assembly ) );
+				Install( "probes", () => Probes.InstallEngine( assembly ) );
 				break;
 			case "Sandbox.Tools":
 				Install( "timing", () => Timing.InstallTools( assembly ) );
 				Install( "trim", () => Trim.Install( assembly ) );
 				Mounts.Watch( assembly );
+				Install( "probes", () => Probes.InstallTools( assembly ) );
 				break;
 		}
 	}
 
 	/// <summary>
-	/// Whether a patch may be installed: not named in TOOLGUN_SPEED_OFF.
+	/// Whether a patch may be installed: not named in TOOLGUN_SPEED_OFF, nor covered by all
+	/// (every patch but timing).
 	/// </summary>
-	internal static bool Enabled( string patch ) => !off.Contains( "all" ) && !off.Contains( patch );
+	internal static bool Enabled( string patch ) => !off.Contains( patch ) && (patch == "timing" || !off.Contains( "all" ));
 
 	static void Install( string patch, Action install )
 	{

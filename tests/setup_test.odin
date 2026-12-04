@@ -171,3 +171,50 @@ setup_edits_steam_files_once_and_only_while_steam_is_closed :: proc(t: ^testing.
 		}
 	}
 }
+
+@(private = "file")
+source_fake: struct {
+	home:    string,
+	steam:   string,
+	running: []string,
+}
+
+// setup --source sets up the checkout of a source build toolgun finds (running,
+// or given with --engine) rather than cloning a second copy; Steam's Windows
+// build has no checkout.
+@(test)
+setup_from_source_uses_the_checkout_of_a_source_build_found :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	source_fake.home = temp_folder(t)
+	defer os.remove_all(source_fake.home)
+	source_fake.steam = join(source_fake.home, ".local", "share", "Steam")
+	windows := join(source_fake.steam, "steamapps", "common", "sbox")
+	put_file(t, join(windows, "sbox.exe"), "")
+	_ = os.make_directory_all(join(windows, "bin"))
+	checkout := join(source_fake.home, "src", "sbox-public")
+	put_file(t, join(checkout, "Setup.sh"), "")
+	put_file(t, join(checkout, ".git", "HEAD"), "ref: refs/heads/master\n")
+	put_file(t, join(checkout, "game", "sbox"), "")
+	_ = os.make_directory_all(join(checkout, "game", "bin"))
+
+	s := adapters.os_services()
+	s.env.get = proc(key: string, allocator: runtime.Allocator) -> (string, bool) {
+		if key == "HOME" {
+			return strings.clone(source_fake.home, allocator), true
+		}
+		return "", false
+	}
+	s.env.get_saved = proc(key: string, allocator: runtime.Allocator) -> (string, bool) {return "", false}
+	s.env.config_directory = proc(allocator: runtime.Allocator) -> string {return join(source_fake.home, "config")}
+	s.env.steam_roots = proc(allocator: runtime.Allocator) -> []string {return slice.clone([]string{source_fake.steam}, allocator)}
+	s.processes.executables = proc(allocator: runtime.Allocator) -> []string {return slice.clone(source_fake.running, allocator)}
+
+	testing.expect_value(t, usecases.known_checkout(s, ""), "")
+	testing.expect_value(t, usecases.known_checkout(s, windows), "")
+	testing.expect_value(t, usecases.known_checkout(s, join(checkout, "game")), checkout)
+	source_fake.running = slice.clone([]string{join(checkout, "game", "sbox-dev")})
+	testing.expect_value(t, usecases.known_checkout(s, ""), checkout)
+}
