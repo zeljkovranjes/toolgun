@@ -278,44 +278,106 @@ rig_pose_weight_fit_solve :: proc(character: ^Rig_Character, rig: ^Rig_Generated
 	neighbors := rig_validation_neighbors(geometry)
 	seeds := make([][]bool, len(meshes), scratch)
 	editable := make([][]bool, len(meshes), scratch)
-	Support :: map[i32]map[i32]f32
-	support := make([]Support, len(meshes), scratch)
+	// The bones each seed's supports want, per vertex a list through
+	// support_entries (support_head[p][v], -1 for none).
+	Support_Entry :: struct {
+		bone:  i32,
+		value: f32,
+		next:  i32,
+	}
+	support_head := make([][]i32, len(meshes), scratch)
+	support_entries := make([dynamic]Support_Entry, 0, 64, scratch)
 	for m, p in meshes {
 		seeds[p] = make([]bool, len(m.vertices), scratch)
 		editable[p] = make([]bool, len(m.vertices), scratch)
-		support[p] = make(Support, 16, scratch)
 	}
-	buffer := make_pose_buffers(character, scratch)
-	any_seed := false
+	// Per bone: a sum and the stamp of the vertex it belongs to.
+	bone_sum := make([]f32, len(rig.bones), scratch)
+	bone_mark := make([]u32, len(rig.bones), scratch)
+	bone_touched := make([dynamic]i32, 0, len(rig.bones), scratch)
+	stamp: u32
 	total_vertices := 0
 	for m in meshes {
 		total_vertices += len(m.vertices)
 	}
+	// Each failing pose finds its seeds on a thread of its own: the corners
+	// of the faces that fold, tear or collapse, in face order, each with the
+	// strongest neighbouring bone that would move it apart (bone -1 for
+	// none). They are merged in pose order, as one pose after another would.
+	Seed_Mark :: struct {
+		part, vertex, bone: i32,
+		sum:                f32,
+	}
+	Seed_Work :: struct {
+		character:  ^Rig_Character,
+		rig:        ^Rig_Generated,
+		transforms: []Rig_Bone_Transforms,
+		faces:      [][]Rig_Bind_Triangle,
+		neighbors:  []Rig_Adjacency,
+		height:     f32,
+		failing:    []int,
+		marks:      [][dynamic]Seed_Mark,
+		buffers:    [][][][3]f32,
+		sums:       [][]f32,
+		stamps:     [][]u32,
+		counters:   []u32,
+		touched:    [][dynamic]i32,
+	}
+	failing := make([dynamic]int, 0, len(specs), scratch)
 	for sample in 0 ..< len(specs) {
 		report := initial.stress_tests[sample]
-		if report.reversed_triangles == 0 && report.maximum_stretch <= 4 && report.minimum_area_ratio >= .025 {
-			continue
+		if !(report.reversed_triangles == 0 && report.maximum_stretch <= 4 && report.minimum_area_ratio >= .025) {
+			append(&failing, sample)
 		}
-		t := transforms[sample]
-		rig_deformation_apply_transforms(character, rig, t.positions, t.rotations, buffer, rig_work_workers(total_vertices))
-		for p in 0 ..< len(meshes) {
+	}
+	seed_workers := clamp(rig_work_workers(total_vertices), 1, max(1, len(failing)))
+	work := Seed_Work {
+		character  = character,
+		rig        = rig,
+		transforms = transforms,
+		faces      = faces_all,
+		neighbors  = neighbors,
+		height     = height,
+		failing    = failing[:],
+		marks      = make([][dynamic]Seed_Mark, len(failing), scratch),
+		buffers    = make([][][][3]f32, seed_workers, scratch),
+		sums       = make([][]f32, seed_workers, scratch),
+		stamps     = make([][]u32, seed_workers, scratch),
+		counters   = make([]u32, seed_workers, scratch),
+		touched    = make([][dynamic]i32, seed_workers, scratch),
+	}
+	for w in 0 ..< seed_workers {
+		work.buffers[w] = make_pose_buffers(character, scratch)
+		work.sums[w] = make([]f32, len(rig.bones), scratch)
+		work.stamps[w] = make([]u32, len(rig.bones), scratch)
+		work.touched[w] = make([dynamic]i32, 0, len(rig.bones), scratch)
+	}
+	rig_parallel_for(len(failing), seed_workers, &work, proc(data: rawptr, worker, item: int) {
+		work := (^Seed_Work)(data)
+		rig := work.rig
+		height := work.height
+		t := work.transforms[work.failing[item]]
+		buffer := work.buffers[worker]
+		bone_sum, bone_mark := work.sums[worker], work.stamps[worker]
+		bone_touched := &work.touched[worker]
+		stamp := &work.counters[worker]
+		marks := make([dynamic]Seed_Mark, 0, 64, runtime.heap_allocator())
+		rig_deformation_apply_transforms(work.character, rig, t.positions, t.rotations, buffer, 1)
+		posed :: proc(t: Rig_Bone_Transforms, rig: ^Rig_Generated, point: [3]f32, b: i32) -> [3]f32 {
+			return t.positions[b] + rig_rotate(t.rotations[b], point - rig.bones[b].position)
+		}
+		for p in 0 ..< len(work.character.meshes) {
 			dst := buffer[p]
 			weights := rig.weights[p]
-			// Which faces fold, tear or collapse: on every core, then the
-			// seeds in face order.
-			bad := faces_failing(faces_all[p], dst, weights, t.rotations, height, total_vertices, scratch)
-			for f, face in faces_all[p] {
-				if !bad[face] {
+			for f in work.faces[p] {
+				if !face_failing(f, dst, weights, t.rotations, height) {
 					continue
 				}
 				for v in ([3]i32{f.a, f.b, f.c}) {
-					seeds[p][v] = true
-					any_seed = true
-					point := meshes[p].vertices[v]
+					mark := Seed_Mark{i32(p), v, -1, 0}
+					defer append(&marks, mark)
+					point := work.character.meshes[p].vertices[v]
 					row := weights[v]
-					posed :: proc(t: Rig_Bone_Transforms, rig: ^Rig_Generated, point: [3]f32, b: i32) -> [3]f32 {
-						return t.positions[b] + rig_rotate(t.rotations[b], point - rig.bones[b].position)
-					}
 					first := posed(t, rig, point, row[0].bone)
 					rigid := true
 					for w in row {
@@ -328,8 +390,9 @@ rig_pose_weight_fit_solve :: proc(character: ^Rig_Character, rig: ^Rig_Generated
 						continue
 					}
 					// The strongest neighbouring bone that would move this vertex apart.
-					sums := make(map[i32]f32, 8, scratch)
-					for n in rig_neighbors_of(neighbors[p], int(v)) {
+					stamp^ += 1
+					clear(bone_touched)
+					for n in rig_neighbors_of(work.neighbors[p], int(v)) {
 						for w in weights[n] {
 							in_row := false
 							for old in row {
@@ -338,29 +401,53 @@ rig_pose_weight_fit_solve :: proc(character: ^Rig_Character, rig: ^Rig_Generated
 								}
 							}
 							if !in_row && rig_distance(posed(t, rig, point, w.bone), first) > height * 1e-5 {
-								sums[w.bone] = (sums[w.bone] or_else 0) + w.weight
+								if bone_mark[w.bone] != stamp^ {
+									bone_mark[w.bone] = stamp^
+									bone_sum[w.bone] = 0
+									append(bone_touched, w.bone)
+								}
+								bone_sum[w.bone] += w.weight
 							}
 						}
 					}
-					best_bone: i32 = -1
-					best_sum: f32
-					for bone, sum in sums {
-						if best_bone < 0 || sum > best_sum || sum == best_sum && bone < best_bone {
-							best_bone, best_sum = bone, sum
+					for bone in bone_touched {
+						sum := bone_sum[bone]
+						if mark.bone < 0 || sum > mark.sum || sum == mark.sum && bone < mark.bone {
+							mark.bone, mark.sum = bone, sum
 						}
 					}
-					if best_bone < 0 {
-						continue
-					}
-					desired, ok := &support[p][v]
-					if !ok {
-						support[p][v] = make(map[i32]f32, 4, scratch)
-						desired = &support[p][v]
-					}
-					desired[best_bone] = (desired[best_bone] or_else 0) + best_sum
 				}
 			}
 		}
+		work.marks[item] = marks
+	})
+	any_seed := false
+	for &marks in work.marks {
+		for m in marks {
+			p, v := int(m.part), m.vertex
+			seeds[p][v] = true
+			any_seed = true
+			if m.bone < 0 {
+				continue
+			}
+			if support_head[p] == nil {
+				support_head[p] = make([]i32, len(meshes[p].vertices), scratch)
+				slice.fill(support_head[p], -1)
+			}
+			found := false
+			for e := support_head[p][v]; e >= 0; e = support_entries[e].next {
+				if support_entries[e].bone == m.bone {
+					support_entries[e].value += m.sum
+					found = true
+					break
+				}
+			}
+			if !found {
+				append(&support_entries, Support_Entry{m.bone, m.sum, support_head[p][v]})
+				support_head[p][v] = i32(len(support_entries) - 1)
+			}
+		}
+		delete(marks)
 	}
 	if !any_seed {
 		return rig.weights
@@ -369,17 +456,19 @@ rig_pose_weight_fit_solve :: proc(character: ^Rig_Character, rig: ^Rig_Generated
 		copy(editable[p], seeds[p])
 	}
 	close_seams :: proc(editable: [][]bool, seams: Rig_Weight_Seams, scratch: runtime.Allocator) {
-		groups := make(map[i32]bool, 64, scratch)
+		closed := make([]bool, len(seams.vertices), scratch)
 		for e, p in editable {
 			for on, v in e {
 				if on {
-					groups[seams.groups[p][v]] = true
+					closed[seams.groups[p][v]] = true
 				}
 			}
 		}
-		for g in groups {
-			for v in seams.vertices[g] {
-				editable[v.part][v.index] = true
+		for on, g in closed {
+			if on {
+				for v in seams.vertices[g] {
+					editable[v.part][v.index] = true
+				}
 			}
 		}
 	}
@@ -526,17 +615,26 @@ rig_pose_weight_fit_solve :: proc(character: ^Rig_Character, rig: ^Rig_Generated
 			point := meshes[p].vertices[v]
 			if repair_support {
 				// The bone the aliases' supports want most.
-				sums := make(map[i32]f32, 4, scratch)
+				stamp += 1
+				clear(&bone_touched)
 				for a in aliases {
-					if d, ok := support[a.part][a.index]; ok {
-						for bone, value in d {
-							sums[bone] = (sums[bone] or_else 0) + value
+					if support_head[a.part] == nil {
+						continue
+					}
+					for e := support_head[a.part][a.index]; e >= 0; e = support_entries[e].next {
+						entry := support_entries[e]
+						if bone_mark[entry.bone] != stamp {
+							bone_mark[entry.bone] = stamp
+							bone_sum[entry.bone] = 0
+							append(&bone_touched, entry.bone)
 						}
+						bone_sum[entry.bone] += entry.value
 					}
 				}
 				extra: i32 = -1
 				best: f32
-				for bone, value in sums {
+				for bone in bone_touched {
+					value := bone_sum[bone]
 					if extra < 0 || value > best || value == best && bone < extra {
 						extra, best = bone, value
 					}
@@ -559,17 +657,26 @@ rig_pose_weight_fit_solve :: proc(character: ^Rig_Character, rig: ^Rig_Generated
 				}
 			}
 			if expand_support && editable[p][v] {
-				retained := make(map[i32]bool, 8, scratch)
+				// Retained bones get the stamp before the sums take theirs.
+				stamp += 1
+				retained := stamp
 				for w in weights {
-					retained[w.bone] = true
+					bone_mark[w.bone] = retained
 				}
-				sums := make(map[i32]f32, 8, scratch)
+				stamp += 1
+				clear(&bone_touched)
 				for a in aliases {
 					for n in rig_neighbors_of(neighbors[a.part], int(a.index)) {
 						for w in rig.weights[a.part][n] {
-							if !(w.bone in retained) {
-								sums[w.bone] = (sums[w.bone] or_else 0) + w.weight
+							if bone_mark[w.bone] == retained {
+								continue
 							}
+							if bone_mark[w.bone] != stamp {
+								bone_mark[w.bone] = stamp
+								bone_sum[w.bone] = 0
+								append(&bone_touched, w.bone)
+							}
+							bone_sum[w.bone] += w.weight
 						}
 					}
 				}
@@ -577,9 +684,9 @@ rig_pose_weight_fit_solve :: proc(character: ^Rig_Character, rig: ^Rig_Generated
 					bone: i32,
 					sum:  f32,
 				}
-				ranked := make([dynamic]Ranked, 0, len(sums), scratch)
-				for bone, sum in sums {
-					append(&ranked, Ranked{bone, sum})
+				ranked := make([dynamic]Ranked, 0, len(bone_touched), scratch)
+				for bone in bone_touched {
+					append(&ranked, Ranked{bone, bone_sum[bone]})
 				}
 				slice.sort_by(ranked[:], proc(a, b: Ranked) -> bool {return a.sum != b.sum ? a.sum > b.sum : a.bone < b.bone})
 				grown := make([dynamic]Rig_Influence, 0, len(weights) + 4, scratch)
@@ -695,18 +802,7 @@ rig_pose_weight_fit_solve :: proc(character: ^Rig_Character, rig: ^Rig_Generated
 		if duplicate {
 			continue
 		}
-		sample := Fit_Sample {
-			positions = t.positions,
-			rotations = t.rotations,
-			delta     = make([][3]f32, slots, scratch),
-		}
-		for i in 0 ..< nv {
-			for k in fit.slot_start[i] ..< fit.slot_start[i + 1] {
-				b := fit.slot_bone[k]
-				sample.delta[k] = t.positions[b] + rig_rotate(t.rotations[b], fit.point[i] - rig.bones[b].position) - fit.point[i]
-			}
-		}
-		append(&samples, sample)
+		append(&samples, Fit_Sample{positions = t.positions, rotations = t.rotations})
 	}
 	fit.corner_start = make([]int, len(faces) * 3 + 1, scratch)
 	for f, i in faces {
@@ -716,36 +812,75 @@ rig_pose_weight_fit_solve :: proc(character: ^Rig_Character, rig: ^Rig_Generated
 	}
 	corners := fit.corner_start[len(faces) * 3]
 	keep_carried := i64(corners) * i64(len(samples)) <= 8_000_000
+	// Each sample's slots, faces and carried normals on a thread of its
+	// own; the arrays are made here, the arena being the caller's.
+	Sample_Build :: struct {
+		fit:     ^Fit,
+		rig:     ^Rig_Generated,
+		samples: []Fit_Sample,
+		height:  f32,
+		moved:   [][]bool,
+		used:    [][]bool,
+	}
+	sample_workers := clamp(rig_work_workers(slots * len(samples) * 8), 1, max(1, len(samples)))
+	build := Sample_Build{&fit, rig, samples[:], height, make([][]bool, sample_workers, scratch), make([][]bool, sample_workers, scratch)}
+	for w in 0 ..< sample_workers {
+		build.moved[w] = make([]bool, nv, scratch)
+		build.used[w] = make([]bool, nv, scratch)
+	}
 	for &sample in samples {
-		moved := make([]bool, nv, scratch)
+		sample.delta = make([][3]f32, slots, scratch)
+		sample.faces = make([]i32, len(faces), scratch)
+		sample.vertices = make([]i32, nv, scratch)
+		if keep_carried {
+			sample.carried = make([][3]f32, corners, scratch)
+		} else if !rig_exact_active {
+			sample.matrices = make([]matrix[3, 3]f32, len(sample.rotations), scratch)
+		}
+	}
+	rig_parallel_for(len(samples), sample_workers, &build, proc(data: rawptr, worker, item: int) {
+		build := (^Sample_Build)(data)
+		fit := build.fit
+		rig := build.rig
+		sample := &build.samples[item]
+		nv := len(fit.point)
 		for i in 0 ..< nv {
 			for k in fit.slot_start[i] ..< fit.slot_start[i + 1] {
 				b := fit.slot_bone[k]
-				if sample.rotations[b] != 1 || rig_distance(sample.positions[b], rig.bones[b].position) > height * 1e-6 {
+				sample.delta[k] = sample.positions[b] + rig_rotate(sample.rotations[b], fit.point[i] - rig.bones[b].position) - fit.point[i]
+			}
+		}
+		moved, used := build.moved[worker], build.used[worker]
+		slice.zero(used)
+		for i in 0 ..< nv {
+			moved[i] = false
+			for k in fit.slot_start[i] ..< fit.slot_start[i + 1] {
+				b := fit.slot_bone[k]
+				if sample.rotations[b] != 1 || rig_distance(sample.positions[b], rig.bones[b].position) > build.height * 1e-6 {
 					moved[i] = true
 					break
 				}
 			}
 		}
-		used := make([]bool, nv, scratch)
-		active_faces := make([dynamic]i32, 0, len(faces), scratch)
-		for f, i in faces {
+		count := 0
+		for f, i in fit.faces {
 			if moved[f.a] || moved[f.b] || moved[f.c] {
-				append(&active_faces, i32(i))
+				sample.faces[count] = i32(i)
+				count += 1
 				used[f.a], used[f.b], used[f.c] = true, true, true
 			}
 		}
-		sample.faces = active_faces[:]
-		list := make([dynamic]i32, 0, nv, scratch)
+		sample.faces = sample.faces[:count]
+		count = 0
 		for on, i in used {
 			if on {
-				append(&list, i32(i))
+				sample.vertices[count] = i32(i)
+				count += 1
 			}
 		}
-		sample.vertices = list[:]
-		if keep_carried {
-			sample.carried = make([][3]f32, corners, scratch)
-			for f, i in faces {
+		sample.vertices = sample.vertices[:count]
+		if sample.carried != nil {
+			for f, i in fit.faces {
 				at := fit.corner_start[i * 3]
 				for v in ([3]i32{f.a, f.b, f.c}) {
 					for k in fit.slot_start[v] ..< fit.slot_start[v + 1] {
@@ -754,8 +889,7 @@ rig_pose_weight_fit_solve :: proc(character: ^Rig_Character, rig: ^Rig_Generated
 					}
 				}
 			}
-		} else if !rig_exact_active {
-			sample.matrices = make([]matrix[3, 3]f32, len(sample.rotations), scratch)
+		} else if sample.matrices != nil {
 			for q, b in sample.rotations {
 				x, y, z, w := q.x, q.y, q.z, q.w
 				sample.matrices[b] = {
@@ -765,7 +899,7 @@ rig_pose_weight_fit_solve :: proc(character: ^Rig_Character, rig: ^Rig_Generated
 				}
 			}
 		}
-	}
+	})
 	fit.samples = samples[:]
 	fit.workers = clamp(rig_work_workers(slots * len(samples) * 8), 1, max(1, len(samples)))
 	fit.points = make([][][3]f32, fit.workers, scratch)
@@ -912,41 +1046,24 @@ rig_pose_weight_fit_solve :: proc(character: ^Rig_Character, rig: ^Rig_Generated
 	return result
 }
 
-// Per face of a posed part: whether it folds, collapses or stretches past
-// the stress limits (the faces the fit seeds from).
+// Whether a posed face folds, collapses or stretches past the stress
+// limits (the faces the fit seeds from); the cheap measures first.
 @(private = "file")
-faces_failing :: proc(faces: []Rig_Bind_Triangle, posed: [][3]f32, weights: [][]Rig_Influence, rotations: []quaternion128, height: f32, vertex_count: int, allocator: runtime.Allocator) -> []bool {
-	Job :: struct {
-		faces:     []Rig_Bind_Triangle,
-		posed:     [][3]f32,
-		weights:   [][]Rig_Influence,
-		rotations: []quaternion128,
-		height:    f32,
-		bad:       []bool,
+face_failing :: #force_inline proc(f: Rig_Bind_Triangle, dst: [][3]f32, weights: [][]Rig_Influence, rotations: []quaternion128, height: f32) -> bool {
+	if f.area <= height * height * 1e-10 {
+		return false
 	}
-	job := Job{faces, posed, weights, rotations, height, make([]bool, len(faces), allocator)}
-	CHUNK :: 2048
-	rig_parallel_for((len(faces) + CHUNK - 1) / CHUNK, rig_work_workers(vertex_count), &job, proc(data: rawptr, worker, item: int) {
-		job := (^Job)(data)
-		height := job.height
-		dst := job.posed
-		for face in item * CHUNK ..< min((item + 1) * CHUNK, len(job.faces)) {
-			f := job.faces[face]
-			if f.area <= height * height * 1e-10 {
-				continue
-			}
-			normal := rig_cross(dst[f.b] - dst[f.a], dst[f.c] - dst[f.a])
-			bad := rig_surface_alignment(f.normal, normal, job.weights[f.a], job.weights[f.b], job.weights[f.c], job.rotations) < RIG_REVERSAL_LIMIT || rig_length(normal) / f.area < .025
-			for e in 0 ..< 3 {
-				a, b, length := rig_bind_triangle_edge(f, e)
-				if length > height * 1e-6 && rig_distance(dst[a], dst[b]) / length > 4 {
-					bad = true
-				}
-			}
-			job.bad[face] = bad
+	normal := rig_cross(dst[f.b] - dst[f.a], dst[f.c] - dst[f.a])
+	if rig_length(normal) / f.area < .025 {
+		return true
+	}
+	for e in 0 ..< 3 {
+		a, b, length := rig_bind_triangle_edge(f, e)
+		if length > height * 1e-6 && rig_distance(dst[a], dst[b]) / length > 4 {
+			return true
 		}
-	})
-	return job.bad
+	}
+	return rig_surface_alignment(f.normal, normal, weights[f.a], weights[f.b], weights[f.c], rotations) < RIG_REVERSAL_LIMIT
 }
 
 @(private = "file")

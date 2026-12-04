@@ -723,11 +723,11 @@ try_skinning_candidates :: proc(character: ^Rig_Character, rig: ^Rig_Generated, 
 	if !initially_passed {
 		append(&steps, Step{kind = .Heat})
 	}
-	// The candidates are validated and repaired up to three at once, each
-	// on a scratch heap, then judged in the library's order: the outcome is
-	// that of trying them in turn, and what stops the library stops here
-	// (the rest of that wave is dropped).
-	TRIALS_AT_ONCE :: 3
+	// The candidates are validated and repaired up to three at once (one on
+	// a dense mesh), each on a scratch heap, then judged in the library's
+	// order: the outcome is that of trying them in turn, and what stops the
+	// library stops here (the rest of that wave is dropped).
+	trials_at_once := rig_trials_at_once(character)
 	Trial :: struct {
 		scratch: Rig_Scratch,
 		rig:     Rig_Generated,
@@ -741,7 +741,7 @@ try_skinning_candidates :: proc(character: ^Rig_Character, rig: ^Rig_Generated, 
 		validation: ^Rig_Validation_Geometry,
 		trials:     [dynamic]Trial,
 	}
-	wave := Wave{character, validation, make([dynamic]Trial, 0, TRIALS_AT_ONCE + 1, context.temp_allocator)}
+	wave := Wave{character, validation, make([dynamic]Trial, 0, trials_at_once + 1, context.temp_allocator)}
 	next_step := 0
 	heat_list: []Rig_Weights
 	next_heat := 0
@@ -754,7 +754,7 @@ try_skinning_candidates :: proc(character: ^Rig_Character, rig: ^Rig_Generated, 
 	run: for {
 		clear(&wave.trials)
 		trial_count := 0
-		for trial_count < TRIALS_AT_ONCE {
+		for trial_count < trials_at_once {
 			if next_heat < len(heat_list) {
 				t := add_trial(&wave.trials, rig)
 				t.rig.weights = copy_weights(heat_list[next_heat], rig_scratch_allocator(&t.scratch))

@@ -30,6 +30,19 @@ rig_scratch_close :: proc(s: ^Rig_Scratch) {
 	}
 }
 
+// Candidates measured at once: three, or one on a mesh dense enough that
+// their validation and repair would hold too much memory side by side.
+rig_trials_at_once :: proc(character: ^Rig_Character) -> int {
+	total := 0
+	for m in character.meshes {
+		total += len(m.vertices)
+	}
+	return total > RIG_TRIALS_ONE_AT_A_TIME ? 1 : 3
+}
+
+// Above this many vertices candidates are measured one at a time.
+RIG_TRIALS_ONE_AT_A_TIME :: 250_000
+
 // Runs task(data, i) for every i in 0..<count at once, each on a thread of
 // its own (the caller's runs the first), with the caller's progress and
 // exact switch. Loops inside the tasks share the worker pool.

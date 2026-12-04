@@ -56,9 +56,33 @@ Heat_Shared :: struct {
 	factor:       Heat_Factor,
 	cholesky:     Rig_Cholesky,
 	direct:       bool,
+	// The conjugate-gradient solves (exact path, or no direct factor):
+	// every bone's whole field.
 	solutions:    [][]f64,
 	residuals:    []f64,
 	solved:       []i32,
+	// The direct solves: per node the HEAT_TOP strongest clamped fields
+	// (top[node * HEAT_TOP:], strongest first, a zero value past the
+	// last), each group's vectors in buffers until merged; bad marks a
+	// bone whose solve went negative or non-finite.
+	top:          []Heat_Top,
+	position:     []i32,
+	bad:          []bool,
+	buffers:      [][]Rig_Cholesky_Lanes,
+	batch_first:  int,
+	batch_count:  int,
+}
+
+// The strongest fields a node keeps: a row needs the maximum + 1 largest
+// after the trunk and locality scale them, and heat_row allows a maximum of
+// up to 16.
+@(private = "file")
+HEAT_TOP :: 17
+
+@(private = "file")
+Heat_Top :: struct {
+	value: f32,
+	bone:  i32,
 }
 
 // The incomplete Cholesky factor (Factor): per row, the strictly lower
@@ -229,7 +253,7 @@ rig_heat_skinning_candidates :: proc(character: ^Rig_Character, rig: ^Rig_Genera
 		ac := points[c] - points[a]
 		bc := points[c] - points[b]
 		area := f64(rig_length(rig_cross(ab, ac)))
-		if area <= f64(height) * f64(height) * 1e-12 {
+		if area <= f64(height * height) * 1e-12 {
 			continue
 		}
 		s.mass[a] += area / 6
@@ -327,7 +351,7 @@ rig_heat_skinning_candidates :: proc(character: ^Rig_Character, rig: ^Rig_Genera
 	}
 	for v in 0 ..< count {
 		if !heated[components[v]] {
-			s.heat[v] = max(s.mass[v], f64(height) * f64(height) * 1e-12) * f64(len(s.sources[v])) / (f64(s.distances[v]) * f64(s.distances[v]))
+			s.heat[v] = max(s.mass[v], f64(height * height) * 1e-12) * f64(len(s.sources[v])) / f64(s.distances[v] * s.distances[v])
 		}
 	}
 	s.diagonal = make([]f64, count, context.temp_allocator)
@@ -346,16 +370,18 @@ rig_heat_skinning_candidates :: proc(character: ^Rig_Character, rig: ^Rig_Genera
 		}
 	}
 	rig_progress_stage(.Heat, deforming)
+	// The factor lives on the heap, freed as soon as the solves are done.
+	heap := runtime.heap_allocator()
 	if !rig_exact_active {
-		s.cholesky, s.direct = rig_cholesky_make(points, s.offsets, s.edge_nodes, s.edge_weights, s.diagonal, workers, context.temp_allocator)
+		s.cholesky, s.direct = rig_cholesky_make(points, s.offsets, s.edge_nodes, s.edge_weights, s.diagonal, workers, heap)
 		if rig_cancelled() {
 			return nil, RIG_CANCELLED
 		}
 	}
 	if !s.direct {
 		s.factor = heat_factor(&s)
+		s.solutions = make([][]f64, bone_count, context.temp_allocator)
 	}
-	s.solutions = make([][]f64, bone_count, context.temp_allocator)
 	s.residuals = make([]f64, bone_count, context.temp_allocator)
 	// The deforming bones some node takes heat from, solved a few at a
 	// time: one pass over the matrix and the factor serves them all.
@@ -375,19 +401,63 @@ rig_heat_skinning_candidates :: proc(character: ^Rig_Character, rig: ^Rig_Genera
 	}
 	s.solved = solved[:]
 	if s.direct {
-		// Each group's vectors take 64 bytes a node: a few groups at once.
+		// Groups solved a batch at a time, each group's vectors 64 bytes a
+		// node; after each batch every node keeps its strongest fields.
+		s.position = make([]i32, count, context.temp_allocator)
+		for node, at in s.cholesky.order {
+			s.position[node] = i32(at)
+		}
+		s.top = make([]Heat_Top, count * HEAT_TOP, context.temp_allocator)
+		s.bad = make([]bool, bone_count, context.temp_allocator)
+		groups := (len(solved) + RIG_CHOLESKY_LANES - 1) / RIG_CHOLESKY_LANES
 		concurrent := clamp(HEAT_DIRECT_SCRATCH / max(count * size_of(Rig_Cholesky_Lanes), 1), 1, max(workers, 1))
-		rig_parallel_for((len(solved) + RIG_CHOLESKY_LANES - 1) / RIG_CHOLESKY_LANES, concurrent, &s, proc(data: rawptr, worker, group: int) {
-			s := (^Heat_Shared)(data)
-			if rig_cancelled() {
-				return
+		concurrent = min(concurrent, groups)
+		s.buffers = make([][]Rig_Cholesky_Lanes, concurrent, context.temp_allocator)
+		for &b in s.buffers {
+			b = make([]Rig_Cholesky_Lanes, count, heap)
+		}
+		for first := 0; first < groups && !rig_cancelled(); first += concurrent {
+			s.batch_first, s.batch_count = first, min(concurrent, groups - first)
+			rig_parallel_for(s.batch_count, s.batch_count, &s, proc(data: rawptr, worker, item: int) {
+				s := (^Heat_Shared)(data)
+				if rig_cancelled() {
+					return
+				}
+				group := s.batch_first + item
+				bones := s.solved[group * RIG_CHOLESKY_LANES:min((group + 1) * RIG_CHOLESKY_LANES, len(s.solved))]
+				heat_solve_direct(s, bones, s.buffers[item])
+				for _ in bones {
+					rig_progress_advance()
+				}
+			})
+			MERGE_CHUNK :: 4096
+			rig_parallel_for((count + MERGE_CHUNK - 1) / MERGE_CHUNK, workers, &s, proc(data: rawptr, worker, item: int) {
+				s := (^Heat_Shared)(data)
+				for node in item * MERGE_CHUNK ..< min((item + 1) * MERGE_CHUNK, len(s.position)) {
+					top := s.top[node * HEAT_TOP:][:HEAT_TOP]
+					k := s.position[node]
+					for g in 0 ..< s.batch_count {
+						group := s.batch_first + g
+						bones := s.solved[group * RIG_CHOLESKY_LANES:min((group + 1) * RIG_CHOLESKY_LANES, len(s.solved))]
+						for b, l in bones {
+							heat_top_insert(top, {f32(max(0, s.buffers[g][k][l])), b})
+						}
+					}
+				}
+			})
+		}
+		for b in s.buffers {
+			delete(b, heap)
+		}
+		rig_cholesky_destroy(&s.cholesky, heap)
+		if rig_cancelled() {
+			return nil, RIG_CANCELLED
+		}
+		for b in 0 ..< bone_count {
+			if s.bad[b] || s.residuals[b] > 1e-5 {
+				return nil, fmt.aprintf("Heat solve failed for %s: residual %.4g.", rig.bones[b].role, s.residuals[b], allocator = allocator)
 			}
-			bones := s.solved[group * RIG_CHOLESKY_LANES:min((group + 1) * RIG_CHOLESKY_LANES, len(s.solved))]
-			heat_solve_direct(s, bones)
-			for _ in bones {
-				rig_progress_advance()
-			}
-		})
+		}
 	} else {
 		rig_parallel_for((len(solved) + HEAT_LANES - 1) / HEAT_LANES, workers, &s, proc(data: rawptr, worker, group: int) {
 			s := (^Heat_Shared)(data)
@@ -402,14 +472,14 @@ rig_heat_skinning_candidates :: proc(character: ^Rig_Character, rig: ^Rig_Genera
 		})
 	}
 	defer for solution in s.solutions {
-		delete(solution, runtime.heap_allocator())
+		delete(solution, heap)
 	}
 	if rig_cancelled() {
 		return nil, RIG_CANCELLED
 	}
 	// The solutions become the clamped fields in place.
 	field := s.solutions
-	for b in 0 ..< bone_count {
+	for b in 0 ..< len(field) {
 		values := field[b]
 		if values == nil {
 			continue
@@ -564,8 +634,18 @@ heat_row :: proc(rows: ^Heat_Rows, scratch: ^Heat_Row_Scratch, v: int) -> bool {
 	maximum := rows.maximum
 	point := s.points[v]
 	w := scratch.w
-	for b in 0 ..< bone_count {
-		w[b] = rows.field[b] != nil ? rows.field[b][v] : 0
+	if s.top != nil {
+		slice.zero(w)
+		for t in s.top[v * HEAT_TOP:][:HEAT_TOP] {
+			if t.value <= 0 {
+				break
+			}
+			w[t.bone] = f64(t.value)
+		}
+	} else {
+		for b in 0 ..< bone_count {
+			w[b] = rows.field[b] != nil ? rows.field[b][v] : 0
+		}
 	}
 	if rows.bounded && rows.attached[v] {
 		rig_trunk_region_constrain(s.trunk, point, s.trunk_nodes[v], scratch.claim)
@@ -682,7 +762,8 @@ find_sources :: proc(s: ^Heat_Shared, v: int, eligible, candidates: ^[dynamic]He
 	s.sources[v] = sources
 	s.distances[v] = max(s.height * 0.002, nearest)
 	if min_air == 0 {
-		s.heat[v] = max(s.mass[v], f64(s.height) * f64(s.height) * 1e-12) * f64(len(sources)) / (f64(s.distances[v]) * f64(s.distances[v]))
+		// The library squares in float, then divides in double.
+		s.heat[v] = max(s.mass[v], f64(s.height * s.height) * 1e-12) * f64(len(sources)) / f64(s.distances[v] * s.distances[v])
 	}
 }
 
@@ -893,13 +974,12 @@ heat_solve :: proc(s: ^Heat_Shared, bones: []i32) {
 HEAT_DIRECT_SCRATCH :: 192 << 20
 
 // The same systems by the shared Cholesky factor: two triangular solves per
-// group, then each bone's relative residual as its solve would report it.
+// group into y (factor order), then each bone's relative residual as its
+// solve would report it and whether its field went negative or non-finite.
 @(private = "file")
-heat_solve_direct :: proc(s: ^Heat_Shared, bones: []i32) {
+heat_solve_direct :: proc(s: ^Heat_Shared, bones: []i32, y: []Rig_Cholesky_Lanes) {
 	count := len(s.points)
-	heap := runtime.heap_allocator()
-	y := make([]Rig_Cholesky_Lanes, count, heap)
-	defer delete(y, heap)
+	slice.zero(y)
 	order := s.cholesky.order
 	norm: Rig_Cholesky_Lanes
 	for node, k in order {
@@ -916,26 +996,46 @@ heat_solve_direct :: proc(s: ^Heat_Shared, bones: []i32) {
 		}
 	}
 	rig_cholesky_solve(&s.cholesky, y)
-	for b, l in bones {
-		x := make([]f64, count, heap)
-		for node, k in order {
-			x[node] = y[k][l]
+	rr: Rig_Cholesky_Lanes
+	bad: [RIG_CHOLESKY_LANES]bool
+	for v in 0 ..< count {
+		x := y[s.position[v]]
+		value := s.diagonal[v] * x
+		for k in s.offsets[v] ..< s.offsets[v + 1] {
+			value -= s.edge_weights[k] * y[s.position[s.edge_nodes[k]]]
 		}
-		s.solutions[b] = x
-		rr: f64 = 0
-		for v in 0 ..< count {
-			value := s.diagonal[v] * x[v]
-			for k in s.offsets[v] ..< s.offsets[v + 1] {
-				value -= s.edge_weights[k] * x[s.edge_nodes[k]]
-			}
+		for b, l in bones {
 			for source in s.sources[v] {
 				if source == b {
-					value -= s.heat[v] / f64(len(s.sources[v]))
+					value[l] -= s.heat[v] / f64(len(s.sources[v]))
 					break
 				}
 			}
-			rr += value * value
+			bad[l] ||= !(x[l] - x[l] == 0) || x[l] < -1e-5
 		}
-		s.residuals[b] = math.sqrt(rr / norm[l])
+		rr += value * value
 	}
+	for b, l in bones {
+		s.residuals[b] = math.sqrt(rr[l] / norm[l])
+		s.bad[b] = bad[l]
+	}
+}
+
+// Into a node's strongest fields: by value, then bone, so the kept set does
+// not depend on the order they come in.
+@(private = "file")
+heat_top_insert :: #force_inline proc(top: []Heat_Top, t: Heat_Top) {
+	if t.value <= 0 {
+		return
+	}
+	last := len(top) - 1
+	if top[last].value > t.value || top[last].value == t.value && top[last].bone < t.bone {
+		return
+	}
+	at := last
+	for at > 0 && (top[at - 1].value < t.value || top[at - 1].value == t.value && top[at - 1].bone > t.bone) {
+		top[at] = top[at - 1]
+		at -= 1
+	}
+	top[at] = t
 }

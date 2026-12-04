@@ -94,12 +94,29 @@ rig_weight_repair_improve :: proc(character: ^Rig_Character, rig: ^Rig_Generated
 	adjacency := rig_validation_neighbors(geometry)
 	height := geometry.height
 	faces := rig_validation_faces(geometry)
-	posed := make_pose_buffers(character, context.temp_allocator)
 	total := 0
 	for m in character.meshes {
 		total += len(m.vertices)
 	}
 	workers := rig_work_workers(total)
+	// Each failing pose is posed and measured on a thread of its own; a
+	// vertex any of them marks is affected (every mark writes true).
+	Mark :: struct {
+		character: ^Rig_Character,
+		rig:       ^Rig_Generated,
+		faces:     [][]Rig_Bind_Triangle,
+		height:    f32,
+		poses:     []Rig_Stress_Pose,
+		posed:     [][][][3]f32,
+		affected:  [][]bool,
+	}
+	posed := make([][][][3]f32, workers, context.temp_allocator)
+	defer for buffer in posed {
+		for part in buffer {
+			delete(part, runtime.heap_allocator())
+		}
+		delete(buffer, runtime.heap_allocator())
+	}
 	best := initial
 	edit := weights_edit_begin(rig)
 	accepted := false
@@ -121,6 +138,7 @@ rig_weight_repair_improve :: proc(character: ^Rig_Character, rig: ^Rig_Generated
 		for a in affected {
 			slice.zero(a)
 		}
+		failing := make([dynamic]Rig_Stress_Pose, 0, len(geometry.poses), context.temp_allocator)
 		for pose in geometry.poses {
 			test: ^Rig_Stress_Result
 			for &t in best.stress_tests {
@@ -132,11 +150,21 @@ rig_weight_repair_improve :: proc(character: ^Rig_Character, rig: ^Rig_Generated
 			if test == nil || test.maximum_stretch <= 3.8 && test.minimum_area_ratio >= .03 {
 				continue
 			}
-			transforms := rig_deformation_pose_transforms(rig, pose, context.temp_allocator)
-			rig_deformation_apply_transforms(character, rig, transforms.positions, transforms.rotations, posed, workers)
-			for p in 0 ..< len(character.meshes) {
-				dst := posed[p]
-				for face in faces[p] {
+			append(&failing, pose)
+		}
+		mark := Mark{character, rig, faces, height, failing[:], posed, affected}
+		rig_parallel_for(len(failing), min(workers, len(failing)), &mark, proc(data: rawptr, worker, item: int) {
+			m := (^Mark)(data)
+			if m.posed[worker] == nil {
+				m.posed[worker] = make_pose_buffers(m.character, runtime.heap_allocator())
+			}
+			dst_parts := m.posed[worker]
+			transforms := rig_deformation_pose_transforms(m.rig, m.poses[item], context.temp_allocator)
+			rig_deformation_apply_transforms(m.character, m.rig, transforms.positions, transforms.rotations, dst_parts, 1)
+			height := m.height
+			for p in 0 ..< len(m.character.meshes) {
+				dst := dst_parts[p]
+				for face in m.faces[p] {
 					a, b, c := face.a, face.b, face.c
 					bad := face.area > height * height * 1e-10 && rig_length(rig_cross(dst[b] - dst[a], dst[c] - dst[a])) / face.area < .03
 					for e in 0 ..< 3 {
@@ -146,13 +174,13 @@ rig_weight_repair_improve :: proc(character: ^Rig_Character, rig: ^Rig_Generated
 						}
 					}
 					if bad {
-						affected[p][a] = true
-						affected[p][b] = true
-						affected[p][c] = true
+						m.affected[p][a] = true
+						m.affected[p][b] = true
+						m.affected[p][c] = true
 					}
 				}
 			}
-		}
+		})
 		// New rows from the rows before this pass, then written together.
 		changes := make([dynamic]Change, context.temp_allocator)
 		region := make([]bool, 0, context.temp_allocator)
@@ -224,56 +252,193 @@ TRANSFER_ROUNDS :: 8
 @(private = "file")
 TRANSFERS_PER_NEIGHBORHOOD :: 1536
 
+// Per part: the faces that fold, collapse or stretch too far. flags[face]
+// has bit 0 while the face is in the set and bit 1 while list holds it, so
+// a face leaves and comes back without a second entry.
 @(private = "file")
-Surface_Pose :: struct {
-	stress:       Rig_Stress_Result,
-	points:       [][][3]f32,
-	bones:        [][3]f32,
-	rotations:    []quaternion128,
-	motions:      []Rig_Bone_Motion,
-	// Per part: the faces that fold, collapse or stretch too far.
-	reversed:     []map[i32]bool,
-	still:        []bool,
-	// The accepted rig's alignment and volume ratio per face, measured once.
-	measurements: map[[2]i32][2]f32,
+Face_Set :: struct {
+	flags: []u8,
+	list:  [dynamic]i32,
 }
 
-// A trial's weights for one part: the rig's, with some rows replaced.
+@(private = "file")
+face_set_add :: #force_inline proc(s: ^Face_Set, t: i32) {
+	if s.flags[t] & 2 == 0 {
+		append(&s.list, t)
+	}
+	s.flags[t] = 3
+}
+
+@(private = "file")
+face_set_remove :: #force_inline proc(s: ^Face_Set, t: i32) {
+	s.flags[t] &= 2
+}
+
+// The faces in the set, each once, in no promised order; the list drops
+// the ones that left.
+@(private = "file")
+face_set_items :: proc(s: ^Face_Set) -> []i32 {
+	k := 0
+	for t in s.list {
+		if s.flags[t] & 1 != 0 {
+			s.list[k] = t
+			k += 1
+		} else {
+			s.flags[t] = 0
+		}
+	}
+	resize(&s.list, k)
+	return s.list[:]
+}
+
+@(private = "file")
+Surface_Pose :: struct {
+	stress:    Rig_Stress_Result,
+	points:    [][][3]f32,
+	bones:     [][3]f32,
+	rotations: []quaternion128,
+	motions:   []Rig_Bone_Motion,
+	reversed:  []Face_Set,
+	still:     []bool,
+}
+
+// One replaced row of a trial.
+@(private = "file")
+Override :: struct {
+	vertex: i32,
+	row:    []Rig_Influence,
+}
+
+// A trial's weights for one part: the rig's, with some rows replaced
+// (overrides by ascending vertex once there are more than eight).
 @(private = "file")
 Candidate :: struct {
 	base:      [][]Rig_Influence,
-	overrides: map[i32][]Rig_Influence,
+	overrides: []Override,
 }
 
 @(private = "file")
 candidate_get :: #force_inline proc(c: ^Candidate, v: i32) -> []Rig_Influence {
-	if row, ok := c.overrides[v]; ok {
-		return row
+	if len(c.overrides) <= 8 {
+		for o in c.overrides {
+			if o.vertex == v {
+				return o.row
+			}
+		}
+		return c.base[v]
+	}
+	lo, hi := 0, len(c.overrides)
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if c.overrides[mid].vertex < v {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	if lo < len(c.overrides) && c.overrides[lo].vertex == v {
+		return c.overrides[lo].row
 	}
 	return c.base[v]
 }
 
 @(private = "file")
+sort_overrides :: proc(o: []Override) {
+	slice.sort_by(o, proc(a, b: Override) -> bool {return a.vertex < b.vertex})
+}
+
+@(private = "file")
 Surface :: struct {
-	character:    ^Rig_Character,
-	rig:          ^Rig_Generated,
-	geometry:     ^Rig_Validation_Geometry,
-	poses:        []Surface_Pose,
-	faces:        [][]Rig_Bind_Triangle,
-	neighbors:    []Rig_Adjacency,
-	touching:     []Rig_Touching,
-	minimum_area: f32,
-	height:       f32,
-	ends:         [][3]f32,
-	locality:     Rig_Skinning_Locality,
-	edit:         Weights_Edit,
-	edited:       map[[2]i32]bool,
-	trials:       int,
-	accepted:     int,
-	scratch:      runtime.Allocator,
-	// Set while trials run in parallel: they read pose.measurements and
-	// leave it alone (rig_surface_measure gives a missing entry again).
-	frozen:       bool,
+	character:     ^Rig_Character,
+	rig:           ^Rig_Generated,
+	geometry:      ^Rig_Validation_Geometry,
+	poses:         []Surface_Pose,
+	faces:         [][]Rig_Bind_Triangle,
+	neighbors:     []Rig_Adjacency,
+	touching:      []Rig_Touching,
+	minimum_area:  f32,
+	height:        f32,
+	ends:          [][3]f32,
+	locality:      Rig_Skinning_Locality,
+	edit:          Weights_Edit,
+	// The vertices edited so far, per part, and how many.
+	edited:        [][]bool,
+	edited_count:  int,
+	trials:        int,
+	accepted:      int,
+	scratch:       runtime.Allocator,
+	// The accepted rig's alignment and volume ratio per face and pose,
+	// measured once: measure_slot[part][face] is the face's slot (-1 before
+	// its first), measured[slot * poses + pose] the value while known.
+	measure_slot:  [][]i32,
+	measured:      [dynamic][2]f32,
+	known:         [dynamic]bool,
+	// Set while trials run in parallel: they read the measurements and
+	// leave them alone (rig_surface_measure gives a missing one again).
+	frozen:        bool,
+	// Per vertex of the largest part, stamped sets: the vertices pending a
+	// neighbourhood, its core, a region, and the core's critical severity.
+	stamp:         u32,
+	pending:       []u32,
+	core:          []u32,
+	region:        []u32,
+	critical_mark: []u32,
+	critical:      []f32,
+}
+
+@(private = "file")
+next_stamp :: #force_inline proc(s: ^Surface) -> u32 {
+	s.stamp += 1
+	return s.stamp
+}
+
+@(private = "file")
+measure_get :: #force_inline proc(s: ^Surface, pose, part: int, t: i32) -> (value: [2]f32, ok: bool) {
+	slot := s.measure_slot[part][t]
+	if slot < 0 {
+		return
+	}
+	i := int(slot) * len(s.poses) + pose
+	if !s.known[i] {
+		return
+	}
+	return s.measured[i], true
+}
+
+@(private = "file")
+measure_set :: proc(s: ^Surface, pose, part: int, t: i32, value: [2]f32) {
+	slot := s.measure_slot[part][t]
+	if slot < 0 {
+		slot = i32(len(s.measured) / len(s.poses))
+		s.measure_slot[part][t] = slot
+		// Appended one by one: the arrays grow geometrically, zeroed.
+		for _ in 0 ..< len(s.poses) {
+			append(&s.measured, [2]f32{})
+			append(&s.known, false)
+		}
+	}
+	i := int(slot) * len(s.poses) + pose
+	s.measured[i] = value
+	s.known[i] = true
+}
+
+@(private = "file")
+measure_forget :: proc(s: ^Surface, part: int, t: i32) {
+	slot := s.measure_slot[part][t]
+	if slot >= 0 {
+		slice.zero(s.known[int(slot) * len(s.poses):][:len(s.poses)])
+	}
+}
+
+@(private = "file")
+mark_edited :: proc(s: ^Surface, part: int, v: i32) {
+	if s.edited[part] == nil {
+		s.edited[part] = make([]bool, len(s.character.meshes[part].vertices), s.scratch)
+	}
+	if !s.edited[part][v] {
+		s.edited[part][v] = true
+		s.edited_count += 1
+	}
 }
 
 // SurfaceRepair.Improve.
@@ -348,31 +513,43 @@ surface_improve :: proc(character: ^Rig_Character, rig: ^Rig_Generated, initial:
 		pose.motions = rig_bone_motions(rig, transforms.positions, transforms.rotations, scratch)
 		pose.points = make_pose_buffers(character, scratch)
 		pose.still = still_bones(rig, transforms, s.height, scratch)
-		pose.reversed = make([]map[i32]bool, len(s.faces), scratch)
-		pose.measurements = make(map[[2]i32][2]f32, 64, scratch)
+		pose.reversed = make([]Face_Set, len(s.faces), scratch)
+		for f, p in s.faces {
+			pose.reversed[p] = {flags = make([]u8, len(f), scratch), list = make([dynamic]i32, 0, 16, scratch)}
+		}
 	}
+	largest := 0
+	s.measure_slot = make([][]i32, len(s.faces), scratch)
+	for f, p in s.faces {
+		s.measure_slot[p] = make([]i32, len(f), scratch)
+		slice.fill(s.measure_slot[p], -1)
+		largest = max(largest, len(character.meshes[p].vertices))
+	}
+	s.measured = make([dynamic][2]f32, 0, 64 * len(s.poses), scratch)
+	s.known = make([dynamic]bool, 0, 64 * len(s.poses), scratch)
+	s.edited = make([][]bool, len(s.faces), scratch)
+	s.pending = make([]u32, largest, scratch)
+	s.core = make([]u32, largest, scratch)
+	s.region = make([]u32, largest, scratch)
+	s.critical_mark = make([]u32, largest, scratch)
+	s.critical = make([]f32, largest, scratch)
 	// Posing and finding each pose's bad faces is independent per pose.
 	total := 0
 	for m in character.meshes {
 		total += len(m.vertices)
 	}
-	flags := make([][][]bool, len(s.poses), scratch)
-	for i in 0 ..< len(s.poses) {
-		flags[i] = make([][]bool, len(s.faces), scratch)
-		for f, p in s.faces {
-			flags[i][p] = make([]bool, len(f), scratch)
-		}
-	}
-	Build :: struct {
-		s:     ^Surface,
-		flags: [][][]bool,
-	}
-	build := Build{&s, flags}
-	rig_parallel_for(len(s.poses), min(rig_work_workers(total), len(s.poses)), &build, proc(raw: rawptr, worker, item: int) {
-		b := (^Build)(raw)
-		s := b.s
+	rig_parallel_for(len(s.poses), min(rig_work_workers(total), len(s.poses)), &s, proc(raw: rawptr, worker, item: int) {
+		s := (^Surface)(raw)
 		pose := &s.poses[item]
 		rig_skin_into(s.character, s.rig.weights, pose.motions, pose.points)
+		// A face all of whose bones keep their bind transform exactly keeps
+		// its bind normal's direction (its corners scaled by their weight
+		// sums, one within rounding): it cannot reverse, so only its area
+		// and edges are measured.
+		unmoved := make([]bool, len(pose.rotations), context.temp_allocator)
+		for b in 0 ..< len(unmoved) {
+			unmoved[b] = pose.rotations[b] == 1 && pose.bones[b] == s.rig.bones[b].position
+		}
 		for faces, p in s.faces {
 			pts := pose.points[p]
 			weights := s.rig.weights[p]
@@ -381,19 +558,27 @@ surface_improve :: proc(character: ^Rig_Character, rig: ^Rig_Generated, initial:
 					continue
 				}
 				normal := rig_cross(pts[f.b] - pts[f.a], pts[f.c] - pts[f.a])
-				alignment := rig_surface_alignment(f.normal, normal, weights[f.a], weights[f.b], weights[f.c], pose.rotations)
-				if alignment < RIG_REVERSAL_LIMIT || rig_length(normal) / f.area < .025 || stretched_edge(f, pts, s.height) {
-					b.flags[item][p][t] = true
+				bad := rig_length(normal) / f.area < .025 || stretched_edge(f, pts, s.height)
+				if !bad {
+					still := true
+					for v in ([3]i32{f.a, f.b, f.c}) {
+						for w in weights[v] {
+							still &&= unmoved[w.bone]
+						}
+					}
+					bad = !still && rig_surface_alignment(f.normal, normal, weights[f.a], weights[f.b], weights[f.c], pose.rotations) < RIG_REVERSAL_LIMIT
+				}
+				if bad {
+					pose.reversed[p].flags[t] = 1
 				}
 			}
 		}
 	})
-	for &pose, i in s.poses {
-		for p in 0 ..< len(s.faces) {
-			pose.reversed[p] = make(map[i32]bool, 16, scratch)
-			for flagged, t in flags[i][p] {
-				if flagged {
-					pose.reversed[p][i32(t)] = true
+	for &pose in s.poses {
+		for &set in pose.reversed {
+			for flag, t in set.flags {
+				if flag != 0 {
+					face_set_add(&set, i32(t))
 				}
 			}
 		}
@@ -402,15 +587,16 @@ surface_improve :: proc(character: ^Rig_Character, rig: ^Rig_Generated, initial:
 	s.ends = rig_geometry_segment_ends(rig, scratch)
 	s.locality = rig_skinning_locality_make(character, rig, s.ends)
 	s.edit = weights_edit_begin(rig, scratch)
-	s.edited = make(map[[2]i32]bool, 64, scratch)
 
 	if proposed != nil {
 		for part in 0 ..< len(s.faces) {
 			region := make([dynamic]i32, scratch)
+			overrides := make([dynamic]Override, scratch)
 			local := true
 			for v in 0 ..< len(rig.weights[part]) {
 				if !slices_equal(rig.weights[part][v], proposed[part][v]) {
 					append(&region, i32(v))
+					append(&overrides, Override{i32(v), proposed[part][v]})
 					if !surface_local(&s, proposed[part][v], character.meshes[part].vertices[v]) {
 						local = false
 					}
@@ -419,17 +605,14 @@ surface_improve :: proc(character: ^Rig_Character, rig: ^Rig_Generated, initial:
 			if len(region) == 0 || !local {
 				continue
 			}
-			candidate := Candidate{base = rig.weights[part], overrides = make(map[i32][]Rig_Influence, len(region), scratch)}
-			for v in region {
-				candidate.overrides[v] = proposed[part][v]
-			}
+			candidate := Candidate{base = rig.weights[part], overrides = overrides[:]}
 			triangles := region_triangles(&s, part, region[:])
 			if ok, _ := try_candidate(&s, part, triangles, region[:], &candidate, true); !ok {
 				continue
 			}
 			s.accepted += 1
 			for v in region {
-				s.edited[{i32(part), v}] = true
+				mark_edited(&s, part, v)
 			}
 		}
 	}
@@ -448,41 +631,40 @@ surface_improve :: proc(character: ^Rig_Character, rig: ^Rig_Generated, initial:
 				// Reserve trials for later parts: a detailed torso must not
 				// exhaust every round before an elbow or a hand.
 				part_budget := s.trials + max(1, (budget - s.trials) / (len(s.faces) - part))
-				pending := make(map[i32]bool, 64, scratch)
+				pending := next_stamp(&s)
+				order := make([dynamic]i32, 0, 64, scratch)
 				for &pose in s.poses {
-					for t in pose.reversed[part] {
+					for t in face_set_items(&pose.reversed[part]) {
 						f := s.faces[part][t]
-						pending[f.a] = true
-						pending[f.b] = true
-						pending[f.c] = true
+						for v in ([3]i32{f.a, f.b, f.c}) {
+							if s.pending[v] != pending {
+								s.pending[v] = pending
+								append(&order, v)
+							}
+						}
 					}
 				}
 				// The smallest pending vertex each time: pending only shrinks.
-				order := make([]i32, len(pending), scratch)
-				{
-					k := 0
-					for v in pending {
-						order[k] = v
-						k += 1
-					}
-				}
-				slice.sort(order)
+				slice.sort(order[:])
+				pending_count := len(order)
 				next_start := 0
-				for len(pending) > 0 && s.trials < part_budget && !rig_cancelled() {
-					for !(order[next_start] in pending) {
+				for pending_count > 0 && s.trials < part_budget && !rig_cancelled() {
+					for s.pending[order[next_start]] != pending {
 						next_start += 1
 					}
 					start := order[next_start]
-					delete_key(&pending, start)
-					core := make(map[i32]bool, 16, scratch)
+					s.pending[start] = 0
+					pending_count -= 1
+					core := next_stamp(&s)
 					core_order := make([dynamic]i32, scratch)
-					core[start] = true
+					s.core[start] = core
 					append(&core_order, start)
 					for q := 0; q < len(core_order); q += 1 {
 						for n in rig_neighbors_of(s.neighbors[part], int(core_order[q])) {
-							if n in pending {
-								delete_key(&pending, n)
-								core[n] = true
+							if s.pending[n] == pending {
+								s.pending[n] = 0
+								pending_count -= 1
+								s.core[n] = core
 								append(&core_order, n)
 							}
 						}
@@ -526,7 +708,7 @@ surface_improve :: proc(character: ^Rig_Character, rig: ^Rig_Generated, initial:
 		rig.weights = s.edit.original
 		return initial
 	}
-	result.repairs = initial.repairs + len(s.edited)
+	result.repairs = initial.repairs + s.edited_count
 	result.repair_passes = initial.repair_passes + s.accepted
 	return result
 }
@@ -569,18 +751,18 @@ region_triangles :: proc(s: ^Surface, part: int, region: []i32) -> []i32 {
 }
 
 @(private = "file")
-blend_neighborhood :: proc(s: ^Surface, part: int, core: map[i32]bool, core_order: []i32, part_budget: int) {
+blend_neighborhood :: proc(s: ^Surface, part: int, core: u32, core_order: []i32, part_budget: int) {
 	rig := s.rig
 	region := make([dynamic]i32, 0, len(core_order) * 6, s.scratch)
-	in_region := make(map[i32]bool, len(core_order) * 6, s.scratch)
+	in_region := next_stamp(s)
 	for v in core_order {
-		in_region[v] = true
+		s.region[v] = in_region
 		append(&region, v)
 	}
 	for v in core_order {
 		for n in rig_neighbors_of(s.neighbors[part], int(v)) {
-			if !(n in in_region) {
-				in_region[n] = true
+			if s.region[n] != in_region {
+				s.region[n] = in_region
 				append(&region, n)
 			}
 		}
@@ -593,14 +775,14 @@ blend_neighborhood :: proc(s: ^Surface, part: int, core: map[i32]bool, core_orde
 		}
 		s.trials += 1
 		current := rig.weights[part]
-		candidate := Candidate{base = current, overrides = make(map[i32][]Rig_Influence, len(region), s.scratch)}
+		overrides := make([dynamic]Override, 0, len(region), s.scratch)
 		valid := true
 		for v in region {
 			neighbors := rig_neighbors_of(s.neighbors[part], int(v))
 			if len(neighbors) == 0 {
 				continue
 			}
-			amount := v in core ? blend : blend * .35
+			amount := s.core[v] == core ? blend : blend * .35
 			slice.zero(values)
 			for w in current[v] {
 				values[w.bone] += w.weight * (1 - amount)
@@ -611,7 +793,7 @@ blend_neighborhood :: proc(s: ^Surface, part: int, core: map[i32]bool, core_orde
 				}
 			}
 			row := rig_skinning_cleanup_dense(values, rig.profile.maximum_influences)
-			candidate.overrides[v] = row
+			append(&overrides, Override{v, row})
 			if !surface_local(s, row, s.character.meshes[part].vertices[v]) {
 				valid = false
 			}
@@ -619,12 +801,14 @@ blend_neighborhood :: proc(s: ^Surface, part: int, core: map[i32]bool, core_orde
 		if !valid {
 			continue
 		}
+		sort_overrides(overrides[:])
+		candidate := Candidate{base = current, overrides = overrides[:]}
 		if ok, _ := try_candidate(s, part, triangles, region[:], &candidate, true); !ok {
 			continue
 		}
 		s.accepted += 1
 		for v in region {
-			s.edited[{i32(part), v}] = true
+			mark_edited(s, part, v)
 		}
 		break
 	}
@@ -691,14 +875,14 @@ transfer_weights :: proc(s: ^Surface, part: int, t: Transfer, values: []f32) -> 
 }
 
 @(private = "file")
-transfer_neighborhood :: proc(s: ^Surface, part: int, core: map[i32]bool, core_order: []i32, part_budget: int) {
+transfer_neighborhood :: proc(s: ^Surface, part: int, core: u32, core_order: []i32, part_budget: int) {
 	rig := s.rig
 	faces := s.faces[part]
-	critical := make(map[i32]f32, 16, s.scratch)
+	critical := next_stamp(s)
 	for &pose in s.poses {
-		for t in pose.reversed[part] {
+		for t in face_set_items(&pose.reversed[part]) {
 			f := faces[t]
-			if !(f.a in core) && !(f.b in core) && !(f.c in core) {
+			if s.core[f.a] != core && s.core[f.b] != core && s.core[f.c] != core {
 				continue
 			}
 			pts := pose.points[part]
@@ -719,8 +903,12 @@ transfer_neighborhood :: proc(s: ^Surface, part: int, core: map[i32]bool, core_o
 				continue
 			}
 			for v in ([3]i32{f.a, f.b, f.c}) {
-				if v in core {
-					critical[v] = max(critical[v] or_else 0, severity)
+				if s.core[v] == core {
+					if s.critical_mark[v] != critical {
+						s.critical_mark[v] = critical
+						s.critical[v] = 0
+					}
+					s.critical[v] = max(s.critical[v], severity)
 				}
 			}
 		}
@@ -748,16 +936,16 @@ transfer_neighborhood :: proc(s: ^Surface, part: int, core: map[i32]bool, core_o
 	}
 	{
 		// Unsafe faces first, from a quarter of the budget.
-		ranked := make([dynamic][2]f32, 0, len(critical), context.temp_allocator)
 		Ranked :: struct {
 			v: i32,
 			s: f32,
 		}
-		order := make([dynamic]Ranked, 0, len(critical), context.temp_allocator)
-		for v, severity in critical {
-			append(&order, Ranked{v, severity})
+		order := make([dynamic]Ranked, 0, len(core_order), context.temp_allocator)
+		for v in core_order {
+			if s.critical_mark[v] == critical {
+				append(&order, Ranked{v, s.critical[v]})
+			}
 		}
-		_ = ranked
 		slice.sort_by(order[:], proc(a, b: Ranked) -> bool {return a.s != b.s ? a.s > b.s : a.v < b.v})
 		taken := 0
 		stop := false
@@ -807,19 +995,20 @@ transfer_neighborhood :: proc(s: ^Surface, part: int, core: map[i32]bool, core_o
 		}
 	}
 	if best_weights != nil {
-		candidate := Candidate{base = rig.weights[part], overrides = make(map[i32][]Rig_Influence, 1, s.scratch)}
-		candidate.overrides[best_vertex] = best_weights
+		overrides := [1]Override{{best_vertex, best_weights}}
+		candidate := Candidate{base = rig.weights[part], overrides = overrides[:]}
 		region := [1]i32{best_vertex}
 		if ok, _ := try_candidate(s, part, rig_touching_of(s.touching[part], int(best_vertex)), region[:], &candidate, true); ok {
 			s.accepted += 1
-			s.edited[{i32(part), best_vertex}] = true
+			mark_edited(s, part, best_vertex)
 		}
 		return
 	}
 	// Adjacent vertices can block each other's safe motion: move an edge
 	// together, with only the weights already on it.
+	// Each edge once, in order of its first end: an edge between two core
+	// vertices comes up first at the smaller one.
 	edges := make([dynamic][2]i32, s.scratch)
-	seen := make(map[[2]i32]bool, 64, s.scratch)
 	sorted := make([]i32, len(core_order), s.scratch)
 	copy(sorted, core_order)
 	slice.sort(sorted)
@@ -827,12 +1016,11 @@ transfer_neighborhood :: proc(s: ^Surface, part: int, core: map[i32]bool, core_o
 		ns := make([]i32, len(rig_neighbors_of(s.neighbors[part], int(v))), context.temp_allocator)
 		copy(ns, rig_neighbors_of(s.neighbors[part], int(v)))
 		slice.sort(ns)
-		for n in ns {
-			e := [2]i32{min(v, n), max(v, n)}
-			if !(e in seen) {
-				seen[e] = true
-				append(&edges, e)
+		for n, i in ns {
+			if i > 0 && n == ns[i - 1] || n < v && s.core[n] == core {
+				continue
 			}
+			append(&edges, [2]i32{min(v, n), max(v, n)})
 		}
 	}
 	best_pair: Maybe([4]rawptr)
@@ -867,14 +1055,13 @@ transfer_neighborhood :: proc(s: ^Surface, part: int, core: map[i32]bool, core_o
 		}
 	}
 	if found {
-		candidate := Candidate{base = rig.weights[part], overrides = make(map[i32][]Rig_Influence, 2, s.scratch)}
-		candidate.overrides[best_a] = best_first
-		candidate.overrides[best_b] = best_second
+		overrides := [2]Override{{best_a, best_first}, {best_b, best_second}}
+		candidate := Candidate{base = rig.weights[part], overrides = overrides[:]}
 		region := [2]i32{best_a, best_b}
 		if ok, _ := try_candidate(s, part, region_triangles(s, part, region[:]), region[:], &candidate, true); ok {
 			s.accepted += 1
-			s.edited[{i32(part), best_a}] = true
-			s.edited[{i32(part), best_b}] = true
+			mark_edited(s, part, best_a)
+			mark_edited(s, part, best_b)
 		}
 	}
 }
@@ -927,8 +1114,10 @@ evaluate_trials :: proc(s: ^Surface, part: int, trials: []Trial) {
 			old_points := pose.points[job.part]
 			for t, k in job.triangles {
 				f := faces[t]
-				key := [2]i32{i32(job.part), t}
-				if f.area <= s.minimum_area || key in pose.measurements {
+				if f.area <= s.minimum_area {
+					continue
+				}
+				if _, known := measure_get(s, item, job.part, t); known {
 					continue
 				}
 				old_normal := rig_cross(old_points[f.b] - old_points[f.a], old_points[f.c] - old_points[f.a])
@@ -937,11 +1126,11 @@ evaluate_trials :: proc(s: ^Surface, part: int, trials: []Trial) {
 				job.computed[item][k] = true
 			}
 		})
-		// The maps grow in the scratch arena all poses share: one thread.
-		for &pose, i in s.poses {
+		// New slots grow the shared arrays: one thread.
+		for i in 0 ..< len(s.poses) {
 			for t, k in job.triangles {
 				if job.computed[i][k] {
-					pose.measurements[{i32(part), t}] = job.values[i][k]
+					measure_set(s, i, part, t, job.values[i][k])
 				}
 			}
 		}
@@ -951,10 +1140,11 @@ evaluate_trials :: proc(s: ^Surface, part: int, trials: []Trial) {
 	rig_parallel_for(len(trials), max(workers, 1), &job, proc(data: rawptr, worker, item: int) {
 		job := (^Job)(data)
 		t := &job.trials[item]
-		candidate := Candidate{base = job.s.rig.weights[job.part], overrides = make(map[i32][]Rig_Influence, 2, context.temp_allocator)}
+		overrides: [2]Override
 		for k in 0 ..< t.count {
-			candidate.overrides[t.region[k]] = t.rows[k]
+			overrides[k] = {t.region[k], t.rows[k]}
 		}
+		candidate := Candidate{base = job.s.rig.weights[job.part], overrides = overrides[:t.count]}
 		t.valid, t.gain = try_candidate(job.s, job.part, t.triangles, t.region[:t.count], &candidate, false)
 	})
 }
@@ -976,51 +1166,79 @@ edge_blend :: proc(s: ^Surface, part: int, first, second: i32, amount: f32) -> [
 @(private = "file")
 repair_junctions :: proc(s: ^Surface) {
 	for part in 0 ..< len(s.faces) {
-		seeds := make(map[i32]bool, 64, s.scratch)
+		in_seeds := next_stamp(s)
+		seeds := make([dynamic]i32, 0, 64, s.scratch)
 		for &pose in s.poses {
-			for t in pose.reversed[part] {
+			for t in face_set_items(&pose.reversed[part]) {
 				f := s.faces[part][t]
-				seeds[f.a] = true
-				seeds[f.b] = true
-				seeds[f.c] = true
+				for v in ([3]i32{f.a, f.b, f.c}) {
+					if s.region[v] != in_seeds {
+						s.region[v] = in_seeds
+						append(&seeds, v)
+					}
+				}
 			}
 		}
 		if len(seeds) == 0 {
 			continue
 		}
-		candidates := junction_candidates(s.character.meshes[part], s.rig, part, seeds, s.neighbors[part], s.height, s.scratch)
-		best: ^Candidate
-		best_region: []i32
-		best_faces: []i32
-		best_gain: f64
-		for &candidate in candidates {
-			region := make([dynamic]i32, s.scratch)
+		slice.sort(seeds[:])
+		candidates := junction_candidates(s.character.meshes[part], s.rig, part, seeds[:], s.neighbors[part], s.height, s.scratch)
+		// Each candidate scored on its own thread (no measurement kept),
+		// the best taken in candidate order.
+		Job :: struct {
+			s:          ^Surface,
+			part:       int,
+			candidates: []Candidate,
+			regions:    [][]i32,
+			faces:      [][]i32,
+			valid:      []bool,
+			gains:      []f64,
+		}
+		job := Job {
+			s          = s,
+			part       = part,
+			candidates = candidates,
+			regions    = make([][]i32, len(candidates), s.scratch),
+			faces      = make([][]i32, len(candidates), s.scratch),
+			valid      = make([]bool, len(candidates), s.scratch),
+			gains      = make([]f64, len(candidates), s.scratch),
+		}
+		for &candidate, i in candidates {
+			region := make([]i32, len(candidate.overrides), s.scratch)
 			local := true
-			for v, row in candidate.overrides {
-				_ = row
-				append(&region, v)
-			}
-			slice.sort(region[:])
-			for v in region {
-				if !surface_local(s, candidate.overrides[v], s.character.meshes[part].vertices[v]) {
+			for o, k in candidate.overrides {
+				region[k] = o.vertex
+				if !surface_local(s, o.row, s.character.meshes[part].vertices[o.vertex]) {
 					local = false
 				}
 			}
 			if len(region) == 0 || !local {
 				continue
 			}
-			triangles := region_triangles(s, part, region[:])
-			valid, gain := try_candidate(s, part, triangles, region[:], &candidate, false)
-			if !valid || gain <= best_gain {
-				continue
-			}
-			best, best_region, best_faces, best_gain = &candidate, region[:], triangles, gain
+			job.regions[i] = region
+			job.faces[i] = region_triangles(s, part, region)
 		}
-		if best != nil {
-			if ok, _ := try_candidate(s, part, best_faces, best_region, best, true); ok {
+		s.frozen = true
+		rig_parallel_for(len(candidates), rig_work_workers(len(s.character.meshes[part].vertices)), &job, proc(data: rawptr, worker, item: int) {
+			job := (^Job)(data)
+			if job.regions[item] != nil {
+				job.valid[item], job.gains[item] = try_candidate(job.s, job.part, job.faces[item], job.regions[item], &job.candidates[item], false)
+			}
+		})
+		s.frozen = false
+		best := -1
+		best_gain: f64
+		for i in 0 ..< len(candidates) {
+			if job.valid[i] && job.gains[i] > best_gain {
+				best, best_gain = i, job.gains[i]
+			}
+		}
+		if best >= 0 {
+			if ok, _ := try_candidate(s, part, job.faces[best], job.regions[best], &candidates[best], true); ok {
 				s.accepted += 1
-				for v in best_region {
-					s.edited[{i32(part), v}] = true
+				for v in job.regions[best] {
+					mark_edited(s, part, v)
 				}
 			}
 		}
@@ -1031,7 +1249,7 @@ repair_junctions :: proc(s: ^Surface) {
 // evened out over a geodesic radius, at three radii and four strengths.
 // Only rows that change are overrides.
 @(private = "file")
-junction_candidates :: proc(mesh: Rig_Mesh_Part, rig: ^Rig_Generated, part: int, seeds: map[i32]bool, neighbors: Rig_Adjacency, height: f32, allocator: runtime.Allocator) -> []Candidate {
+junction_candidates :: proc(mesh: Rig_Mesh_Part, rig: ^Rig_Generated, part: int, seeds: []i32, neighbors: Rig_Adjacency, height: f32, allocator: runtime.Allocator) -> []Candidate {
 	left := rig_bone_of_role(rig, "UpperLeg.L")
 	right := rig_bone_of_role(rig, "UpperLeg.R")
 	if left < 0 || right < 0 || rig.bones[left].parent != rig.bones[right].parent {
@@ -1052,12 +1270,7 @@ junction_candidates :: proc(mesh: Rig_Mesh_Part, rig: ^Rig_Generated, part: int,
 		d = math.INF_F32
 	}
 	queue := make([dynamic]Queued, 0, 64, context.temp_allocator)
-	seed_list := make([dynamic]i32, 0, len(seeds), context.temp_allocator)
 	for v in seeds {
-		append(&seed_list, v)
-	}
-	slice.sort(seed_list[:])
-	for v in seed_list {
 		l, r := weight_of(original[v], left), weight_of(original[v], right)
 		if l + r < .5 || min(l, r) < (l + r) * .2 {
 			continue
@@ -1086,7 +1299,7 @@ junction_candidates :: proc(mesh: Rig_Mesh_Part, rig: ^Rig_Generated, part: int,
 	out := make([dynamic]Candidate, 0, 12, allocator)
 	for radius in ([3]f32{.05, .08, .12}) {
 		for amount in ([4]f32{.25, .5, .75, 1}) {
-			c := Candidate{base = original, overrides = make(map[i32][]Rig_Influence, 64, allocator)}
+			overrides := make([dynamic]Override, 0, 64, allocator)
 			for v in 0 ..< len(original) {
 				if distance[v] >= radius * height {
 					continue
@@ -1109,10 +1322,10 @@ junction_candidates :: proc(mesh: Rig_Mesh_Part, rig: ^Rig_Generated, part: int,
 					}
 				}
 				if changed {
-					c.overrides[i32(v)] = row
+					append(&overrides, Override{i32(v), row})
 				}
 			}
-			append(&out, c)
+			append(&out, Candidate{base = original, overrides = overrides[:]})
 		}
 	}
 	return out[:]
@@ -1270,13 +1483,12 @@ try_candidate :: proc(s: ^Surface, part: int, triangles: []i32, region: []i32, c
 				if commit && ratio < .025 {
 					append(&reversed, t)
 				}
-				key := [2]i32{i32(part), t}
-				previous, known := pose.measurements[key]
+				previous, known := measure_get(s, pose_index, part, t)
 				if !known {
 					pa, pv := rig_surface_measure(f.normal, old_normal, current[f.a], current[f.b], current[f.c], pose.rotations)
 					previous = {pa, pv}
 					if !s.frozen {
-						pose.measurements[key] = previous
+						measure_set(s, pose_index, part, t, previous)
 					}
 				}
 				na, nv := rig_surface_measure(f.normal, normal, candidate_get(candidate, f.a), candidate_get(candidate, f.b), candidate_get(candidate, f.c), pose.rotations)
@@ -1291,6 +1503,7 @@ try_candidate :: proc(s: ^Surface, part: int, triangles: []i32, region: []i32, c
 						append(&reversed, t)
 					}
 				}
+				// The library scales in float, then sums in double.
 				share := f64(f.area) / hh
 				old_deficit += share * f64(max(0, -previous[0]))
 				new_deficit += share * f64(max(0, -na))
@@ -1338,17 +1551,20 @@ try_candidate :: proc(s: ^Surface, part: int, triangles: []i32, region: []i32, c
 	for v in region {
 		rows[v] = candidate_get(candidate, v)
 	}
+	for t in triangles {
+		measure_forget(s, part, t)
+	}
 	for &pose, i in s.poses {
 		for v, k in region {
 			pose.points[part][v] = updates[i][k]
 		}
 		for t in triangles {
-			delete_key(&pose.reversed[part], t)
-			delete_key(&pose.measurements, [2]i32{i32(part), t})
+			face_set_remove(&pose.reversed[part], t)
 		}
 		for t in reversals[i] {
-			pose.reversed[part][t] = true
+			face_set_add(&pose.reversed[part], t)
 		}
 	}
 	return true, gain
 }
+
