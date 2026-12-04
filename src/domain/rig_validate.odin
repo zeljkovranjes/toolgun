@@ -62,6 +62,9 @@ Character_Cache :: struct {
 	// rig_validation_release and a new one at its address are told apart.
 	fingerprint:     u64,
 	height:          f32,
+	// The face area a joint probe's largest fold is counted in
+	// (rig_validation_fold_unit), 0 until measured.
+	fold_unit:       f32,
 	body:            [][3]f32,
 	faces:           [][]Rig_Bind_Triangle,
 	neighbors:       []Rig_Adjacency,
@@ -207,6 +210,42 @@ cache_body :: proc(character: ^Rig_Character, c: ^Character_Cache) -> [][3]f32 {
 		c.body = rig_body_vertices(character, runtime.heap_allocator())
 	}
 	return c.body
+}
+
+// The bind face area a joint probe's largest fold is counted in
+// (Rig_Stress_Result.largest_fold): the character's median face, or what
+// rig_validation_fold_unit_set gave it.
+rig_validation_fold_unit :: proc(character: ^Rig_Character) -> f32 {
+	c := character_cache(character)
+	faces := cache_faces(character, c)
+	sync.mutex_lock(&c.mutex)
+	defer sync.mutex_unlock(&c.mutex)
+	if c.fold_unit == 0 {
+		total := 0
+		for part in faces {
+			total += len(part)
+		}
+		areas := make([dynamic]f32, 0, total, context.temp_allocator)
+		for part in faces {
+			for f in part {
+				if rig_finite_f(f.area) && f.area > 0 {
+					append(&areas, f.area)
+				}
+			}
+		}
+		c.fold_unit = len(areas) > 0 ? rig_quantile_sorted(areas[:], .5) : 1
+	}
+	return c.fold_unit
+}
+
+// Counts a character's probe folds in another mesh's faces: a dense
+// character rigged through a proxy in the proxy's, so that its fine faces
+// do not shrink the limit to nothing.
+rig_validation_fold_unit_set :: proc(character: ^Rig_Character, unit: f32) {
+	c := character_cache(character)
+	sync.mutex_lock(&c.mutex)
+	defer sync.mutex_unlock(&c.mutex)
+	c.fold_unit = unit
 }
 
 // RigValidator.Fine: whether the character's mean edge is finer than the
@@ -848,7 +887,8 @@ rig_validator_measure_deformed :: proc(character: ^Rig_Character, rig: ^Rig_Gene
 	stretch, min_area: f32 = 1, 1
 	source_edge, deformed_edge: f32
 	non_finite, invalid, reversed := 0, 0, 0
-	surface_area, reversed_area: f64
+	surface_area, reversed_area, folded_area: f64
+	largest_fold: f32
 	tiny_area := height * height * 1e-10
 	tiny_edge := height * 1e-6
 	for p in 0 ..< len(character.meshes) {
@@ -892,6 +932,10 @@ rig_validator_measure_deformed :: proc(character: ^Rig_Character, rig: ^Rig_Gene
 					reversed += 1
 					reversed_area += f64(area)
 				}
+				if alignment < RIG_REVERSAL_LIMIT || ratio < .025 {
+					folded_area += f64(area)
+					largest_fold = max(largest_fold, area)
+				}
 			}
 			for e in 0 ..< 3 {
 				a, b, length := rig_bind_triangle_edge(face, e)
@@ -924,6 +968,8 @@ rig_validator_measure_deformed :: proc(character: ^Rig_Character, rig: ^Rig_Gene
 		non_finite_measurements = invalid,
 		reversed_triangles = reversed,
 		reversed_area_fraction = surface_area > 0 ? f32(reversed_area / surface_area) : 0,
+		folded_area_fraction = surface_area > 0 ? f32(folded_area / surface_area) : 0,
+		largest_fold = fold_size(character, largest_fold),
 	}
 }
 
@@ -994,13 +1040,16 @@ measure_patches :: proc(character: ^Rig_Character, rig: ^Rig_Generated, name: st
 	stretch, min_area: f32 = 1, 1
 	source_edge, deformed_edge: f32
 	reversed := 0
-	reversed_area: f64
+	reversed_area, folded_area: f64
+	largest_fold: f32
 	for patch in patches {
 		if patch.bind_area <= 0 && patch.bind_edges <= 0 {
 			continue
 		}
+		area_ratio: f32 = 1
 		if patch.bind_area > 0 {
 			ratio := f32(patch.posed_area / patch.bind_area)
+			area_ratio = ratio
 			if rig_finite_f(ratio) {
 				min_area = min(min_area, ratio)
 			} else {
@@ -1014,6 +1063,10 @@ measure_patches :: proc(character: ^Rig_Character, rig: ^Rig_Generated, name: st
 		} else if alignment < RIG_REVERSAL_LIMIT {
 			reversed += 1
 			reversed_area += patch.bind_area
+		}
+		if alignment < RIG_REVERSAL_LIMIT || area_ratio < .025 {
+			folded_area += patch.bind_area
+			largest_fold = max(largest_fold, f32(patch.bind_area))
 		}
 		if patch.bind_edges > 0 {
 			ratio := f32(math.sqrt(patch.posed_edges / patch.bind_edges))
@@ -1036,7 +1089,15 @@ measure_patches :: proc(character: ^Rig_Character, rig: ^Rig_Generated, name: st
 		non_finite_measurements = invalid,
 		reversed_triangles = reversed,
 		reversed_area_fraction = surface_area > 0 ? f32(reversed_area / surface_area) : 0,
+		folded_area_fraction = surface_area > 0 ? f32(folded_area / surface_area) : 0,
+		largest_fold = fold_size(character, largest_fold),
 	}
+}
+
+// A fold's bind area in the character's fold unit (rig_validation_fold_unit).
+@(private)
+fold_size :: proc(character: ^Rig_Character, area: f32) -> f32 {
+	return area > 0 ? area / rig_validation_fold_unit(character) : 0
 }
 
 // The applicable poses' names, sorted ordinally (the library's .Order()).

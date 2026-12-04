@@ -164,6 +164,11 @@ Rig_Stress_Result :: struct {
 	reversed_area_fraction:  f32,
 	// The joint the pose bends (StressPose.Role). Not in the library's record.
 	role:                    string,
+	// Not in the library's record either: the folded or crushed (area ratio
+	// under .025) bind area over the surface measured, and the largest
+	// single fold, face or patch, in rig_validation_fold_unit faces.
+	folded_area_fraction:    f32,
+	largest_fold:            f32,
 }
 
 Rig_Validation_Report :: struct {

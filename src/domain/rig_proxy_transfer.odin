@@ -19,7 +19,7 @@ import "core:strings"
 @(private = "file")
 dense_measured :: proc(code: string) -> bool {
 	switch code {
-	case "profile", "duplicate", "hierarchy", "frame", "joint-placement", "mapping", "required", "weights", "influences", "normalization", "weight-ownership", "nondeforming-influence", "weight-region", "optional-pose", "surface-reversal", "deformation", "joint-deformation":
+	case "profile", "duplicate", "hierarchy", "frame", "joint-placement", "mapping", "required", "weights", "influences", "normalization", "weight-ownership", "nondeforming-influence", "weight-region", "optional-pose", "surface-reversal", "deformation", "joint-deformation", "helper-placement":
 		return true
 	}
 	return false
@@ -74,6 +74,7 @@ rig_proxy_finish :: proc(proxy: ^Rig_Proxy, rig: ^Rig_Generated) -> ^Rig_Generat
 	}
 	rig_progress_stage(.Validation)
 	geometry := rig_validation_geometry_make(dense)
+	rig_validation_fold_unit_set(dense, rig_validation_fold_unit(proxy.character))
 	report, checks := dense_measure(dense, out, geometry)
 	if dense_score(report, checks) > 0 && !has_error_except(report, "deformation") {
 		rig_progress_stage(.Repair)
@@ -404,13 +405,16 @@ coverage_probe :: proc(job: ^Coverage_Job, s: ^Coverage_Scratch, motions: []Rig_
 	stretch, min_area: f32 = 1, 1
 	source_edge, deformed_edge: f32
 	reversed := 0
-	reversed_area: f64
+	reversed_area, folded_area: f64
+	largest_fold: f32
 	for patch in s.sums {
 		if patch.bind_area <= 0 && patch.bind_edges <= 0 {
 			continue
 		}
+		area_ratio: f32 = 1
 		if patch.bind_area > 0 {
 			ratio := f32(patch.posed_area / patch.bind_area)
+			area_ratio = ratio
 			if rig_finite_f(ratio) {
 				min_area = min(min_area, ratio)
 			} else {
@@ -424,6 +428,10 @@ coverage_probe :: proc(job: ^Coverage_Job, s: ^Coverage_Scratch, motions: []Rig_
 		} else if alignment < RIG_REVERSAL_LIMIT {
 			reversed += 1
 			reversed_area += patch.bind_area
+		}
+		if alignment < RIG_REVERSAL_LIMIT || area_ratio < .025 {
+			folded_area += patch.bind_area
+			largest_fold = max(largest_fold, f32(patch.bind_area))
 		}
 		if patch.bind_edges > 0 {
 			ratio := f32(math.sqrt(patch.posed_edges / patch.bind_edges))
@@ -445,6 +453,8 @@ coverage_probe :: proc(job: ^Coverage_Job, s: ^Coverage_Scratch, motions: []Rig_
 		non_finite_measurements = invalid,
 		reversed_triangles = reversed,
 		reversed_area_fraction = surface_area > 0 ? f32(reversed_area / surface_area) : 0,
+		folded_area_fraction = surface_area > 0 ? f32(folded_area / surface_area) : 0,
+		largest_fold = fold_size(job.dense, largest_fold),
 	}
 }
 

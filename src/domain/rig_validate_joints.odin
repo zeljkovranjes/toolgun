@@ -139,10 +139,26 @@ rig_joint_coverage_measure :: proc(character: ^Rig_Character, rig: ^Rig_Generate
 	return result
 }
 
-// JointCoverage.Bad.
+// JointCoverage.Bad. Off the library's exact path a probe that only folds
+// or crushes a little passes: a dense surface folds a patch or two in
+// creases nobody sees, which the library fails as it would a broken joint.
 rig_joint_coverage_bad :: proc(r: Rig_Stress_Result) -> bool {
-	return r.reversed_triangles > 0 || r.non_finite_vertices > 0 || r.non_finite_measurements > 0 || r.maximum_stretch > 4 || r.minimum_area_ratio < .025
+	if r.non_finite_vertices > 0 || r.non_finite_measurements > 0 || r.maximum_stretch > 4 {
+		return true
+	}
+	folds := r.reversed_triangles > 0 || r.minimum_area_ratio < .025
+	if !folds || rig_exact_active {
+		return folds
+	}
+	return r.folded_area_fraction >= RIG_PROBE_FOLDED_SHARE || r.largest_fold > RIG_PROBE_FOLD_FACES
 }
+
+// Off the exact path a joint probe fails once this share of the surface it
+// moves folds or crushes,
+RIG_PROBE_FOLDED_SHARE :: f32(.001)
+// or once a single fold is larger than this many median faces (of the
+// proxy, for a character rigged through one).
+RIG_PROBE_FOLD_FACES :: f32(2)
 
 @(private = "file")
 coverage_score :: proc(checks: []Rig_Joint_Check) -> (sum: f64) {
