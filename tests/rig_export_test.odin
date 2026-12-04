@@ -1,0 +1,358 @@
+package tests
+
+import "core:math"
+import "core:mem/virtual"
+import "core:slice"
+import "core:strings"
+import "core:testing"
+
+import "../src/domain"
+import "../src/formats/dmx"
+import "../src/formats/fbx"
+import "../src/formats/gltf"
+import "../src/formats/kv3"
+import "../src/formats/model"
+import "../src/formats/obj"
+
+// A tube along +Y around three bones (root at the feet, then up), with
+// corner normals, uvs, colours and two materials; each vertex shares its
+// weight between the two bones it lies between.
+@(private = "file")
+tube :: proc() -> (character: ^domain.Rig_Character, rig: ^domain.Rig_Generated) {
+	SEGMENTS :: 12
+	RINGS :: 9
+	vertices := make([dynamic][3]f32)
+	for r in 0 ..< RINGS {
+		y := f32(r) * 20
+		for s in 0 ..< SEGMENTS {
+			a := f32(s) / SEGMENTS * 2 * math.PI
+			append(&vertices, [3]f32{10 * math.cos(a), y, 10 * math.sin(a)})
+		}
+	}
+	triangles := make([dynamic]i32)
+	materials := make([dynamic]i32)
+	for r in 0 ..< RINGS - 1 {
+		for s in 0 ..< SEGMENTS {
+			a := i32(r * SEGMENTS + s)
+			b := i32(r * SEGMENTS + (s + 1) % SEGMENTS)
+			c := a + SEGMENTS
+			d := b + SEGMENTS
+			append(&triangles, a, c, b, b, c, d)
+			append(&materials, i32(r < 4 ? 0 : 1), i32(r < 4 ? 0 : 1))
+		}
+	}
+	normals := make([][3]f32, len(triangles))
+	uvs := make([][2]f32, len(triangles))
+	colors := make([][4]f32, len(triangles))
+	for v, i in triangles {
+		p := vertices[v]
+		normals[i] = domain.rig_normalize({p.x, 0, p.z})
+		uvs[i] = {f32(v % SEGMENTS) / SEGMENTS, p.y / 160}
+		colors[i] = {1, p.y / 160, .5, 1}
+	}
+	character = new(domain.Rig_Character)
+	character^ = {
+		name = "tube",
+		meshes = make([]domain.Rig_Mesh_Part, 1),
+		materials = make([]domain.Rig_Source_Material, 2),
+	}
+	character.meshes[0] = {
+		name               = "body",
+		vertices           = vertices[:],
+		triangles          = triangles[:],
+		corner_normals     = normals,
+		corner_uvs         = uvs,
+		corner_colors      = colors,
+		triangle_materials = materials[:],
+	}
+	character.materials[0] = domain.RIG_SOURCE_MATERIAL_DEFAULT
+	character.materials[0].name = "skin"
+	character.materials[0].color_factor = [3]f32{.8, .6, .5}
+	character.materials[1] = domain.RIG_SOURCE_MATERIAL_DEFAULT
+	character.materials[1].name = "shirt cloth"
+	character.materials[1].double_sided = true
+
+	profile := new(domain.Rig_Profile)
+	profile^ = {version = 1, id = "test", name = "Test", maximum_influences = 4}
+	definitions := []domain.Rig_Bone_Definition{{role = "Root", name = "root", required = true, deform = true}, {role = "Pelvis", name = "pelvis", parent = "Root", required = true, deform = true}, {role = "Head", name = "ns:head", parent = "Pelvis", required = true, deform = true}}
+	profile.bones = slice.clone(definitions)
+	quarter := domain.rig_q_axis_angle({0, 0, 1}, math.PI / 2)
+	rig = new(domain.Rig_Generated)
+	rig^ = {
+		profile = profile,
+		bones   = slice.clone([]domain.Rig_Bone{{role = "Root", name = "root", parent = -1, position = {0, 0, 0}, rotation = 1, deform = true}, {role = "Pelvis", name = "pelvis", parent = 0, position = {0, 60, 0}, rotation = quarter, deform = true}, {role = "Head", name = "ns:head", parent = 1, position = {0, 130, 2}, rotation = domain.rig_q_axis_angle({0, 1, 0}, .3) * quarter, deform = true}}),
+	}
+	rig.weights = make(domain.Rig_Weights, 1)
+	rig.weights[0] = make([][]domain.Rig_Influence, len(vertices))
+	for p, v in vertices {
+		row := make([]domain.Rig_Influence, 2)
+		switch {
+		case p.y <= 60:
+			t := p.y / 60
+			row[0], row[1] = {1, t}, {0, 1 - t}
+		case:
+			t := min(1, (p.y - 60) / 70)
+			row[0], row[1] = {2, t}, {1, 1 - t}
+		}
+		if row[0].weight < row[1].weight {
+			row[0], row[1] = row[1], row[0]
+		}
+		if row[1].weight <= 0 {
+			row = row[:1]
+			row[0].weight = 1
+		}
+		rig.weights[0][v] = row
+	}
+	append(&rig.report.stress_tests, domain.Rig_Stress_Result{pose = "Neutral", maximum_stretch = 1, minimum_area_ratio = 1})
+	return
+}
+
+// A reader's mesh vertex at position (in the file's units times scale)
+// carries the weights of the character vertex there, by bone name.
+@(private = "file")
+expect_weights :: proc(t: ^testing.T, scene: model.Scene, character: ^domain.Rig_Character, rig: ^domain.Rig_Generated, scale: f32, name_of: proc(name: string) -> string, label: string) {
+	at := make(map[[3]i32]int)
+	for p, v in character.meshes[0].vertices {
+		at[{i32(math.round(p.x * 100)), i32(math.round(p.y * 100)), i32(math.round(p.z * 100))}] = v
+	}
+	checked := 0
+	for m in scene.meshes {
+		testing.expectf(t, len(m.weights) == len(m.positions), "%s: the mesh is skinned", label)
+		for p, i in m.positions {
+			q := p * scale
+			v, found := at[{i32(math.round(q.x * 100)), i32(math.round(q.y * 100)), i32(math.round(q.z * 100))}]
+			if !testing.expectf(t, found, "%s: vertex %v is a character vertex", label, q) {
+				return
+			}
+			for want in rig.weights[0][v] {
+				got: f32
+				for k in 0 ..< 4 {
+					if m.weights[i][k] > 0 && scene.skeleton.bones[m.joints[i][k]].name == name_of(rig.bones[want.bone].name) {
+						got += m.weights[i][k]
+					}
+				}
+				if !testing.expectf(t, abs(got - want.weight) < 1e-4, "%s: vertex %d bone %d weight %v, want %v", label, v, want.bone, got, want.weight) {
+					return
+				}
+			}
+			checked += 1
+		}
+	}
+	testing.expectf(t, checked >= len(character.meshes[0].vertices), "%s: every vertex read back (%d)", label, checked)
+}
+
+// The reader's bone of each rig bone sits where the rig put it.
+@(private = "file")
+expect_bones :: proc(t: ^testing.T, skeleton: model.Skeleton, rig: ^domain.Rig_Generated, scale: f32, name_of: proc(name: string) -> string, label: string) {
+	worlds := make([]model.Transform, len(skeleton.bones))
+	model.rest_world(skeleton, worlds)
+	for b in rig.bones {
+		index := model.find_bone(skeleton, name_of(b.name))
+		if !testing.expectf(t, index >= 0, "%s: bone %s read back", label, b.name) {
+			continue
+		}
+		p := worlds[index].translation * scale
+		testing.expectf(t, domain.rig_distance(p, b.position) < 1e-3, "%s: %s at %v, want %v", label, b.name, p, b.position)
+		q := worlds[index].rotation
+		testing.expectf(t, abs(domain.rig_q_dot(q, b.rotation)) > 0.99999, "%s: %s rotation %v, want %v", label, b.name, q, b.rotation)
+	}
+}
+
+@(private = "file")
+same_name :: proc(name: string) -> string {
+	return name
+}
+
+@(private = "file")
+vmdl_name :: proc(name: string) -> string {
+	return domain.rig_vmdl_bone_name(name, context.temp_allocator)
+}
+
+@(test)
+rig_fbx_reads_back_bones_weights_and_mesh :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	character, rig := tube()
+	data, error := domain.rig_export_fbx(character, rig, character.materials)
+	testing.expect_value(t, error, "")
+	scene, read_error := fbx.read(data)
+	testing.expect_value(t, read_error, "")
+	expect_bones(t, scene.skeleton, rig, 1, same_name, "fbx")
+	expect_weights(t, scene, character, rig, 1, same_name, "fbx")
+	back, character_error := fbx.read_character(data, "tube", "")
+	testing.expect_value(t, character_error, "")
+	testing.expect_value(t, len(back.meshes), 1)
+	testing.expect_value(t, len(back.meshes[0].triangles), len(character.meshes[0].triangles))
+	testing.expect_value(t, len(back.materials), 2)
+	testing.expect_value(t, len(back.meshes[0].corner_uvs), len(character.meshes[0].corner_uvs))
+}
+
+@(test)
+rig_gltf_and_glb_read_back_bones_weights_and_mesh :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	character, rig := tube()
+	document, buffer, error := domain.rig_export_gltf(character, rig, "tube.bin", character.materials, false, {})
+	testing.expect_value(t, error, "")
+	loader := gltf.Loader {
+		procedure = proc(data: rawptr, uri: string) -> ([]byte, bool) {
+			return (^[]byte)(data)^, uri == "tube.bin"
+		},
+		data = &buffer,
+	}
+	scene, read_error := gltf.read(document, loader)
+	testing.expect_value(t, read_error, "")
+	expect_bones(t, scene.skeleton, rig, 100, same_name, "gltf")
+	expect_weights(t, scene, character, rig, 100, same_name, "gltf")
+	testing.expect_value(t, len(scene.materials), 2)
+
+	glb, _, glb_error := domain.rig_export_gltf(character, rig, "", character.materials, true, {})
+	testing.expect_value(t, glb_error, "")
+	glb_scene, glb_read_error := gltf.read(glb, {})
+	testing.expect_value(t, glb_read_error, "")
+	expect_bones(t, glb_scene.skeleton, rig, 100, same_name, "glb")
+	expect_weights(t, glb_scene, character, rig, 100, same_name, "glb")
+}
+
+@(test)
+rig_dmx_reads_back_in_inches :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	character, rig := tube()
+	vmats := make(map[int]string)
+	vmats[1] = "humanoid_rigger/tube_materials/material_1_shirt_cloth.vmat"
+	data, error := domain.rig_export_dmx(character, rig, vmats)
+	testing.expect_value(t, error, "")
+	scene, read_error := dmx.read(data)
+	testing.expect_value(t, read_error, "")
+	expect_bones(t, scene.skeleton, rig, 2.54, vmdl_name, "dmx")
+	expect_weights(t, scene, character, rig, 2.54, vmdl_name, "dmx")
+	text := string(data)
+	testing.expect(t, strings.contains(text, "materials/dev/gray_grid_8.vmat"), "the unmapped material gets the default")
+	testing.expect(t, strings.contains(text, "material_1_shirt_cloth.vmat"), "the mapped material keeps its vmat")
+	testing.expect(t, strings.contains(text, `"color$0"`), "vertex colours are written")
+}
+
+@(test)
+rig_obj_reads_back_mesh_and_materials :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	character, _ := tube()
+	mesh, mtl, error := domain.rig_export_obj(character, "tube.mtl", character.materials)
+	testing.expect_value(t, error, "")
+	Files_Data :: struct {
+		mtl: string,
+	}
+	files_data := Files_Data{mtl}
+	files := obj.Files {
+		read = proc(data: rawptr, path: string) -> ([]byte, bool) {
+			return transmute([]byte)(^Files_Data)(data).mtl, strings.has_suffix(path, "tube.mtl")
+		},
+		exists = proc(data: rawptr, path: string) -> bool {
+			return strings.has_suffix(path, "tube.mtl")
+		},
+		data = &files_data,
+	}
+	back, read_error := obj.read_character(transmute([]byte)mesh, "tube", "/x/tube.obj", files)
+	testing.expect_value(t, read_error, "")
+	testing.expect_value(t, len(back.materials), 2)
+	total := 0
+	for m in back.meshes {
+		total += len(m.triangles)
+	}
+	testing.expect_value(t, total, len(character.meshes[0].triangles))
+	testing.expect(t, strings.contains(mtl, "newmtl material_1_shirt_cloth"), "materials are named by slot")
+}
+
+@(test)
+rig_model_doc_writes_markup_and_parts :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	character, rig := tube()
+	text, error := domain.rig_export_model_doc("humanoid_rigger\\tube.dmx", rig, character, true)
+	testing.expect_value(t, error, "")
+	root, parse_error := kv3.parse(text)
+	testing.expect_value(t, parse_error, "")
+	children := kv3.get_array(kv3.get(root, "rootNode"), "children")
+	testing.expect_value(t, len(children), 3)
+	mesh := kv3.get_array(children[0], "children")[0]
+	testing.expect_value(t, kv3.get_string(mesh, "filename"), "humanoid_rigger/tube.dmx")
+	testing.expect_value(t, kv3.get(mesh, "import_scale").(i64), 1)
+	marks := kv3.get_array(children[1], "children")
+	testing.expect_value(t, kv3.get_string(marks[2], "target_bone"), "ns_head")
+	groups := kv3.get_array(children[2], "children")
+	testing.expect_value(t, kv3.get_bool(groups[0], "use_global_default"), false)
+}
+
+// The reference's rig categories replace the generated ones; a fitted rig
+// keeps no stock clips and has CopyPinky disabled; prefabs become folders.
+@(test)
+rig_reference_settings_apply_to_the_model_doc :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	source := `<!-- kv3 encoding:text:version{e21c7f3c-8a33-41c5-9977-a76d3a32aa0d} format:modeldoc30:version{8c2d7a91-9c42-4bf0-883a-5a3b1762d4f1} -->
+{ rootNode = { _class = "RootNode" anim_graph_name = "x.vanmgrph" children = [
+	{ _class = "RenderMeshList" children = [] },
+	{ _class = "AnimationList" children = [ { _class = "AnimFile" name = "idle" } ] },
+	{ _class = "AnimConstraintList" children = [ { _class = "Prefab" target_file = "p.vmdl_prefab" disabled = true }, { _class = "AnimConstraintOrient" name = "CopyPinky" } ] },
+	{ _class = "BoneMarkupList" children = [ { _class = "BoneMarkup" target_bone = "root" } ] },
+	{ _class = "ModelModifierList" children = [ { _class = "ModelModifier_ScaleAndMirror" scale = 0.3937 } ] }
+] } }`
+	prefab := `<!-- kv3 encoding:text:version{e21c7f3c-8a33-41c5-9977-a76d3a32aa0d} format:modeldoc30:version{8c2d7a91-9c42-4bf0-883a-5a3b1762d4f1} -->
+{ rootNode = { _class = "RootNode" children = [ { _class = "AnimConstraintList" note = "from prefab" children = [ { _class = "AnimConstraintAim" name = "Aim" } ] } ] } }`
+	settings, read_error := domain.rig_reference_model_doc_read(source, proc(data: rawptr, path: string) -> (string, bool) {
+			return (^string)(data)^, path == "p.vmdl_prefab"
+		}, &prefab)
+	testing.expect_value(t, read_error, "")
+	testing.expect(t, !strings.contains(settings, "RenderMeshList"), "render meshes are not copied")
+	testing.expect(t, strings.contains(settings, `_class = "Folder"`), "a prefab becomes a folder")
+	testing.expect(t, strings.contains(settings, `note = "from prefab"`), "the prefab category's keys are kept")
+	scale, scale_error := domain.rig_reference_model_doc_scale(settings)
+	testing.expect_value(t, scale_error, "")
+	testing.expect(t, abs(scale - 0.3937) < 1e-6, "the scale modifier is read")
+
+	character, rig := tube()
+	rig.profile.reference = new(domain.Rig_Reference_Armature)
+	rig.profile.reference^ = {model_doc = settings, model_scale = scale, bones = rig.bones}
+	stock, error := domain.rig_export_model_doc("t.dmx", rig, character, false)
+	testing.expect_value(t, error, "")
+	testing.expect(t, strings.contains(stock, `anim_graph_name = "x.vanmgrph"`), "the stock bind keeps the graph")
+	testing.expect(t, strings.contains(stock, `name = "idle"`), "the stock bind keeps the clips")
+	testing.expect(t, strings.contains(stock, `target_bone = "ns_head"`), "generated markup joins the reference's")
+	testing.expect(t, strings.contains(stock, "import_scale = 2.540005"), "the import compensates the reference scale")
+	root, parse_error := kv3.parse(stock)
+	testing.expect_value(t, parse_error, "")
+	_ = root
+}
+
+@(test)
+rig_export_plan_names_every_file :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	assets := "/p/Assets"
+	plan, error := domain.rig_export_plan({"hero.fbx", "humanoid_rigger", {.Fbx, .Vmdl, .Gltf, .Obj}}, assets, true)
+	testing.expect_value(t, error, "")
+	testing.expect_value(t, plan.file_name, "hero")
+	testing.expect_value(t, len(plan.files), 7)
+	testing.expect_value(t, plan.material_directory, "/p/Assets/humanoid_rigger/hero_materials")
+	_, outside := domain.rig_export_plan({"hero", "/elsewhere", {.Vmdl}}, assets, false)
+	testing.expect(t, outside != "", "Vmdl outside Assets is refused")
+	_, reserved := domain.rig_export_plan({"con", "/elsewhere", {.Fbx}}, "", false)
+	testing.expect_value(t, reserved, "That filename is reserved by Windows.")
+	_, none := domain.rig_export_plan({"hero", "/elsewhere", {}}, "", false)
+	testing.expect_value(t, none, "Select at least one export format.")
+}

@@ -8,12 +8,15 @@ import "core:strings"
 import sdl "vendor:sdl3"
 
 import "../domain"
+import "../presenters"
 
-// toolgun-gui --screenshot FILE.bmp [--screen NAME] [--folder DIR] [--project PATH]
-// [--input STEPS] [--scale N] [--theme dark|light] [--size WxH] [--setup-os OS]
-// draws a screen, gives it the input, waits for its jobs, saves the frame and
-// exits: how a screen is checked at each scale and theme without anyone at the
-// window.
+// toolgun-gui --screenshot FILE.bmp|FILE.png [--screen NAME] [--folder DIR]
+// [--project PATH] [--window main|retarget|rigger|arm] [--file PATH] [--rig-… see rigger_shot.odin] [--source PATH] [--target PATH]
+// [--output VMDL] [--side source|target] [--clip NAME] [--mirror on] [--time SECONDS] [--focus BONE] [--zoom N] [--passes LIST]
+// [--editor on] [--editor-side source|target] (the clip editor open on the clip)
+// [--arm-… (arm_shot.odin)] [--input STEPS] [--scale N] [--theme dark|light] [--size WxH] [--setup-os OS] draws a screen,
+// gives it the input, waits for its jobs, saves the frame and exits: how a
+// screen is checked at each scale and theme without anyone at the window.
 Shot :: struct {
 	path:   string,
 	// The OS whose setup plan and offer the window shows, for shots of
@@ -23,16 +26,47 @@ Shot :: struct {
 	// A project to open, a folder to list.
 	project: string,
 	folder: string,
+	// The window shot and given the input; a tool's window opens for it. The
+	// retargeter's source and target files, and a VMDL to add clips to, opened
+	// at start, and the side the preview and mapping show (the last opened by default).
+	window: Window,
+	source: string,
+	target: string,
+	output: string,
+	side:   Maybe(Retarget_Side),
+	// The clip the preview shows and when, the bone it centres on and its zoom.
+	clip:   string,
+	time:   f32,
+	focus:  string,
+	zoom:   f32,
+	// The clip shown mirrored (Mirror under the preview).
+	mirror: bool,
+	// The retargeting passes the preview runs (the CLI's names), when given.
+	passes: Maybe(bit_set[domain.Retarget_Pass]),
+	// Step 5's method (--penetration guard|legacy), the preview's angle
+	// (--angle front|side) and its skin contact deformer (--skin-contact on).
+	penetration:  Maybe(domain.Penetration_Method),
+	angle:        Maybe(View_Angle),
+	skin_contact: bool,
+	// --bones off hides the preview's bones.
+	hide_bones:   bool,
+	// --plain on draws meshes untextured in a light skin tone.
+	plain:        bool,
+	// --residual off runs Retarget Guard without the old step 5 after it.
+	no_residual:  bool,
 	scale:  f32,
 	theme:  Maybe(Palette),
 	width:  i32,
 	height: i32,
+	// Whether --size was given, so a tool's window takes it too.
+	sized:  bool,
 	quiet:  int,
 	// Ticks until which a wait step holds; after it, busy jobs are not waited for.
 	waited_until: u64,
 	// Input given before the screenshot, one step a frame once jobs settle:
-	// "click X,Y", "type TEXT", "key NAME", "drop PATH" or "wait MS", separated
-	// by ";". After a wait, busy jobs no longer hold steps back.
+	// "click X,Y", "move X,Y", "down", "up", "wheel DY", "type TEXT",
+	// "key NAME", "drop PATH" or "wait MS", separated by ";". After a wait,
+	// busy jobs no longer hold steps back.
 	steps:  [dynamic]string,
 	// Set when the next frame is the one to save; done once it is saved.
 	capture: bool,
@@ -63,6 +97,61 @@ shot_parse :: proc(args: []string) {
 			}
 		case "--project":
 			shot.project = value
+		case "--window":
+			switch value {
+			case "retarget":
+				shot.window = .Retarget
+			case "rigger":
+				shot.window = .Rigger
+			case "arm":
+				shot.window = .Arm
+			case:
+				shot.window = .Main
+			}
+		case "--source":
+			shot.source = value
+		case "--target":
+			shot.target = value
+		case "--output":
+			shot.output = value
+		case "--side":
+			shot.side = value == "source" ? .Source : .Target
+		case "--clip":
+			shot.clip = value
+		case "--mirror":
+			shot.mirror = value == "on"
+		case "--time":
+			shot.time, _ = strconv.parse_f32(value)
+		case "--focus":
+			shot.focus = value
+		case "--zoom":
+			shot.zoom, _ = strconv.parse_f32(value)
+		case "--passes":
+			if passes, bad := presenters.names_to_set(value, presenters.RETARGET_PASS_NAMES); bad == "" {
+				shot.passes = passes
+			}
+		case "--penetration":
+			shot.penetration = value == "legacy" ? domain.Penetration_Method.Legacy : domain.Penetration_Method.Guard
+		case "--angle":
+			shot.angle = value == "side" ? View_Angle.Side : value == "free" ? View_Angle.Free : View_Angle.Front
+		case "--skin-contact":
+			shot.skin_contact = value == "on"
+		case "--bones":
+			shot.hide_bones = value == "off"
+		case "--plain":
+			shot.plain = value == "on"
+		case "--residual":
+			shot.no_residual = value == "off"
+		case "--duo-a", "--duo-a-target", "--duo-b", "--duo-b-target", "--duo-mode":
+			duo_shot_flag(args[i], value)
+		case "--layout", "--tab", "--batch", "--markers", "--out", "--speed", "--finish":
+			extras_shot_flag(args[i], value)
+		case "--file", "--rig-move", "--rig-centerline", "--rig-fingers", "--rig-profile", "--rig-until", "--rig-snap-after", "--rig-step", "--rig-pose", "--rig-look", "--rig-name", "--rig-folder", "--rig-formats":
+			rigger_shot_flag(args[i], value)
+		case "--arm-sources", "--arm-target", "--arm-project", "--arm-model", "--arm-existing", "--arm-fps", "--arm-off", "--arm-untick", "--arm-mapping", "--arm-preview", "--arm-view", "--arm-time", "--arm-ghost", "--arm-skeleton", "--arm-weapon", "--arm-convert", "--arm-snap-after":
+			arm_shot_flag(args[i], value)
+		case "--editor", "--editor-side":
+			clip_editor_shot_flag(args[i], value)
 		case "--folder":
 			shot.folder = value
 		case "--setup-os":
@@ -85,9 +174,22 @@ shot_parse :: proc(args: []string) {
 			w, _, h := strings.partition(value, "x")
 			width, _ := strconv.parse_int(w)
 			height, _ := strconv.parse_int(h)
-			shot.width, shot.height = i32(width), i32(height)
+			shot.width, shot.height, shot.sized = i32(width), i32(height), true
 		}
 	}
+}
+
+// A shot draws offscreen, before SDL starts: no window is mapped and none
+// takes the user's keys, pointer or focus. SDL_VIDEO_DRIVER in the
+// environment, when the caller sets it, still wins over this hint; windows
+// it maps are not focusable and are never activated.
+shot_hints :: proc() {
+	if shot.path == "" {
+		return
+	}
+	_ = sdl.SetHint(sdl.HINT_VIDEO_DRIVER, "offscreen")
+	_ = sdl.SetHint(sdl.HINT_WINDOW_ACTIVATE_WHEN_SHOWN, "0")
+	_ = sdl.SetHint(sdl.HINT_WINDOW_ACTIVATE_WHEN_RAISED, "0")
 }
 
 shot_start :: proc() {
@@ -100,6 +202,46 @@ shot_start :: proc() {
 	if shot.project != "" {
 		project_open(shot.project)
 	}
+	if shot.window == .Retarget {
+		retarget_open_window()
+		app.retarget.camera.focus = shot.focus
+		if shot.zoom > 0 {
+			app.retarget.camera.zoom = shot.zoom
+		}
+		if passes, ok := shot.passes.?; ok {
+			app.retarget.options.passes = passes
+		}
+		if method, ok := shot.penetration.?; ok {
+			app.retarget.options.penetration_method = method
+		}
+		if shot.no_residual {
+			app.retarget.options.guard.residual = false
+		}
+		if angle, ok := shot.angle.?; ok {
+			app.retarget.camera.angle = angle
+		}
+		app.retarget.camera.skin_contact = shot.skin_contact
+		if shot.hide_bones {
+			app.retarget.camera.show_bones = false
+		}
+	}
+	if shot.source != "" {
+		retarget_open_source(shot.source)
+	}
+	if shot.target != "" {
+		retarget_open_target(shot.target)
+	}
+	if side, ok := shot.side.?; ok {
+		app.retarget.side = side
+	}
+	if shot.output != "" {
+		app.retarget.output_mode = .Existing
+		retarget_dialog_answer(.Retarget_Output, shot.output)
+	}
+	duo_shot_start()
+	extras_shot_start()
+	rigger_shot_start()
+	arm_shot_start()
 }
 
 // Asks for the next frame to be saved once no job has run for a few frames.
@@ -129,7 +271,7 @@ shot_taken :: proc(busy: bool) -> bool {
 		shot.quiet = 0
 	}
 	shot.capture = len(shot.steps) == 0 && shot.quiet >= 3
-	ui.again = true
+	windows[shot.window].again = true
 	return false
 }
 
@@ -147,6 +289,9 @@ shot_step :: proc(step: string) {
 	case "down", "up":
 		event.type = verb == "down" ? .MOUSE_BUTTON_DOWN : .MOUSE_BUTTON_UP
 		event.button.button = 1
+	case "wheel":
+		event.type = .MOUSE_WHEEL
+		event.wheel.y, _ = strconv.parse_f32(rest)
 	case "type":
 		event.type = .TEXT_INPUT
 		event.text.text = strings.clone_to_cstring(rest, ui.ctx.allocator)
@@ -173,9 +318,9 @@ shot_step :: proc(step: string) {
 	_ = sdl.PushEvent(&event)
 }
 
-// Saves the frame being drawn, before it is presented.
+// Saves the frame being drawn in the window being shot, before it is presented.
 shot_capture :: proc() {
-	if !shot.capture {
+	if !shot.capture || ui.kind != shot.window {
 		return
 	}
 	shot.done = true
@@ -185,7 +330,14 @@ shot_capture :: proc() {
 		return
 	}
 	defer sdl.DestroySurface(surface)
-	if !sdl.SaveBMP(surface, strings.clone_to_cstring(shot.path, context.temp_allocator)) {
+	path := strings.clone_to_cstring(shot.path, context.temp_allocator)
+	saved := false
+	if strings.has_suffix(shot.path, ".png") {
+		saved = sdl.SavePNG_IO(surface, sdl.IOFromFile(path, "wb"), true)
+	} else {
+		saved = sdl.SaveBMP(surface, path)
+	}
+	if !saved {
 		fmt.eprintfln("toolgun: could not save %s: %s", shot.path, sdl.GetError())
 	}
 }

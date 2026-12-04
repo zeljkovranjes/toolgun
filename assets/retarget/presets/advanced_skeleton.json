@@ -1,0 +1,170 @@
+{
+	"name": "advanced_skeleton",
+	"label": "Advanced Skeleton",
+	"prefixes": [],
+	"rest_pose": "T",
+	"up_axis": "Y",
+	"units": "cm",
+	"root": "hips",
+	"root_bone": "",
+	"bones": {
+		"hips": [
+			"Root_M"
+		],
+		"spine_1": [
+			"Spine1_M"
+		],
+		"spine_2": [
+			"Spine2_M"
+		],
+		"spine_3": [
+			"Chest_M",
+			"Spine2_M"
+		],
+		"neck": [
+			"Neck_M"
+		],
+		"head": [
+			"Head_M"
+		],
+		"clavicle_l": [
+			"Scapula_L"
+		],
+		"upper_arm_l": [
+			"Shoulder_L"
+		],
+		"forearm_l": [
+			"Elbow_L"
+		],
+		"hand_l": [
+			"Wrist_L"
+		],
+		"clavicle_r": [
+			"Scapula_R"
+		],
+		"upper_arm_r": [
+			"Shoulder_R"
+		],
+		"forearm_r": [
+			"Elbow_R"
+		],
+		"hand_r": [
+			"Wrist_R"
+		],
+		"thigh_l": [
+			"Hip_L"
+		],
+		"calf_l": [
+			"Knee_L"
+		],
+		"foot_l": [
+			"Ankle_L"
+		],
+		"toe_l": [
+			"Toes_L"
+		],
+		"thigh_r": [
+			"Hip_R"
+		],
+		"calf_r": [
+			"Knee_R"
+		],
+		"foot_r": [
+			"Ankle_R"
+		],
+		"toe_r": [
+			"Toes_R"
+		],
+		"thumb_1_l": [
+			"ThumbFinger1_L"
+		],
+		"thumb_2_l": [
+			"ThumbFinger2_L"
+		],
+		"thumb_3_l": [
+			"ThumbFinger3_L"
+		],
+		"index_1_l": [
+			"IndexFinger1_L"
+		],
+		"index_2_l": [
+			"IndexFinger2_L"
+		],
+		"index_3_l": [
+			"IndexFinger3_L"
+		],
+		"middle_1_l": [
+			"MiddleFinger1_L"
+		],
+		"middle_2_l": [
+			"MiddleFinger2_L"
+		],
+		"middle_3_l": [
+			"MiddleFinger3_L"
+		],
+		"ring_1_l": [
+			"RingFinger1_L"
+		],
+		"ring_2_l": [
+			"RingFinger2_L"
+		],
+		"ring_3_l": [
+			"RingFinger3_L"
+		],
+		"pinky_1_l": [
+			"PinkyFinger1_L"
+		],
+		"pinky_2_l": [
+			"PinkyFinger2_L"
+		],
+		"pinky_3_l": [
+			"PinkyFinger3_L"
+		],
+		"thumb_1_r": [
+			"ThumbFinger1_R"
+		],
+		"thumb_2_r": [
+			"ThumbFinger2_R"
+		],
+		"thumb_3_r": [
+			"ThumbFinger3_R"
+		],
+		"index_1_r": [
+			"IndexFinger1_R"
+		],
+		"index_2_r": [
+			"IndexFinger2_R"
+		],
+		"index_3_r": [
+			"IndexFinger3_R"
+		],
+		"middle_1_r": [
+			"MiddleFinger1_R"
+		],
+		"middle_2_r": [
+			"MiddleFinger2_R"
+		],
+		"middle_3_r": [
+			"MiddleFinger3_R"
+		],
+		"ring_1_r": [
+			"RingFinger1_R"
+		],
+		"ring_2_r": [
+			"RingFinger2_R"
+		],
+		"ring_3_r": [
+			"RingFinger3_R"
+		],
+		"pinky_1_r": [
+			"PinkyFinger1_R"
+		],
+		"pinky_2_r": [
+			"PinkyFinger2_R"
+		],
+		"pinky_3_r": [
+			"PinkyFinger3_R"
+		]
+	},
+	"twist_bones": []
+}

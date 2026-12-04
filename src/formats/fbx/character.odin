@@ -1,0 +1,694 @@
+package fbx
+
+import "core:math/linalg"
+import "core:strings"
+
+import "../model"
+
+// Reads an unrigged (or rigged) character the way the humanoid-rigger
+// library's FbxModelImporter does: every Geometry once per model instancing
+// it, its control points carried by that model's world and geometric
+// transforms into the canonical space (X left, Y up, Z forward, centimetres,
+// by the file's GlobalSettings axes and UnitScaleFactor), polygons fanned into
+// triangles, normals, UVs and colours per corner, materials per triangle.
+// HumanoidFacing then turns it upright and forward (the rigger's domain).
+read_character :: proc(data: []byte, name, source_path: string, allocator := context.allocator) -> (c: model.Imported_Character, error: string) {
+	context.allocator = allocator
+	root: Node
+	if root, error = parse(data); error != "" {
+		return
+	}
+	s: Loaded
+	if error = load_objects(&s, root); error != "" {
+		return
+	}
+	unit: f64 = 1
+	up_axis, up_sign, front_axis, front_sign, coord_axis, coord_sign := 1, 1, 2, 1, 0, 1
+	if settings, ok := child(root, "GlobalSettings"); ok {
+		if properties, has := child(settings, "Properties70"); has {
+			for p in properties.children {
+				switch prop_string(p, 0) {
+				case "UnitScaleFactor":
+					unit = prop_f64(p, 4)
+				case "UpAxis":
+					up_axis = int(prop_int(p, 4))
+				case "UpAxisSign":
+					up_sign = int(prop_int(p, 4))
+				case "FrontAxis":
+					front_axis = int(prop_int(p, 4))
+				case "FrontAxisSign":
+					front_sign = int(prop_int(p, 4))
+				case "CoordAxis":
+					coord_axis = int(prop_int(p, 4))
+				case "CoordAxisSign":
+					coord_sign = int(prop_int(p, 4))
+				}
+			}
+		}
+	}
+	unit_cm := f32(unit)
+	if !(unit_cm > 0) || unit_cm - unit_cm != 0 {
+		return {}, "Invalid FBX units."
+	}
+	for axis in ([3]int{up_axis, front_axis, coord_axis}) {
+		if axis < 0 || axis > 2 {
+			return {}, "Invalid FBX axis."
+		}
+	}
+	Axes :: struct {
+		coord, up, front:                int,
+		coord_sign, up_sign, front_sign: f32,
+	}
+	axes := Axes{coord_axis, up_axis, front_axis, f32(coord_sign), f32(up_sign), f32(front_sign)}
+	direction :: proc(a: Axes, v: [3]f32) -> [3]f32 {
+		return {v[a.coord] * a.coord_sign, v[a.up] * a.up_sign, v[a.front] * a.front_sign}
+	}
+	axis_determinant := linalg.dot(linalg.cross(direction(axes, {1, 0, 0}), direction(axes, {0, 1, 0})), direction(axes, {0, 0, 1}))
+	if abs(axis_determinant) != 1 {
+		return {}, "Invalid FBX coordinate system."
+	}
+
+	material_of: map[int]int
+	c.materials, material_of = read_source_materials(&s, root)
+
+	parts := make([dynamic]model.Corner_Mesh)
+	for geo, g in s.objects {
+		if geo.class != "Geometry" || geo.sub != "Mesh" {
+			continue
+		}
+		vertices_node, has_vertices := child(geo.node, "Vertices")
+		if !has_vertices {
+			continue
+		}
+		xyz := node_array(vertices_node)
+		if xyz.count == 0 {
+			continue
+		}
+		if xyz.count % 3 != 0 {
+			return {}, "Invalid FBX vertex array."
+		}
+		point_count := xyz.count / 3
+		polygon: Prop
+		if p, ok := child(geo.node, "PolygonVertexIndex"); ok {
+			polygon = node_array(p)
+		}
+		indices := make([dynamic]i32, 0, polygon.count * 2, context.temp_allocator)
+		corners := make([dynamic]i32, 0, polygon.count * 2, context.temp_allocator)
+		polygons := make([dynamic]i32, 0, polygon.count * 2, context.temp_allocator)
+		face_start, polygon_id := 0, 0
+		for corner in 0 ..< polygon.count {
+			encoded := element_int(polygon, corner)
+			point := encoded < 0 ? ~encoded : encoded
+			if point < 0 || int(point) >= point_count {
+				return {}, "Invalid FBX polygon vertex."
+			}
+			if encoded >= 0 {
+				continue
+			}
+			size := corner + 1 - face_start
+			if size < 3 {
+				return {}, "FBX contains a face with fewer than three vertices."
+			}
+			for j in 1 ..< size - 1 {
+				for k in ([3]int{face_start, face_start + j, face_start + j + 1}) {
+					raw := element_int(polygon, k)
+					append(&indices, i32(raw < 0 ? ~raw : raw))
+					append(&corners, i32(k))
+					append(&polygons, i32(polygon_id))
+				}
+			}
+			face_start = corner + 1
+			polygon_id += 1
+		}
+		if face_start != polygon.count {
+			return {}, "Unterminated FBX polygon."
+		}
+		normal_channel, normal_error := read_channel(geo.node, "LayerElementNormal", "Normals", "NormalsIndex", 3)
+		uv_channel, uv_error := read_channel(geo.node, "LayerElementUV", "UV", "UVIndex", 2)
+		color_channel, color_error := read_channel(geo.node, "LayerElementColor", "Colors", "ColorIndex", 4)
+		for e in ([3]string{normal_error, uv_error, color_error}) {
+			if e != "" {
+				return {}, e
+			}
+		}
+		n := len(indices)
+		source_normals := normal_channel.present ? make([][3]f32, n, context.temp_allocator) : nil
+		source_uvs: [][2]f32 = uv_channel.present ? make([][2]f32, n) : nil
+		source_colors: [][4]f32 = color_channel.present ? make([][4]f32, n) : nil
+		for k in 0 ..< n {
+			components: [4]f32
+			if normal_channel.present {
+				if error = channel_copy(normal_channel, int(indices[k]), int(corners[k]), int(polygons[k]), &components); error != "" {
+					return
+				}
+				source_normals[k] = components.xyz
+			}
+			if uv_channel.present {
+				if error = channel_copy(uv_channel, int(indices[k]), int(corners[k]), int(polygons[k]), &components); error != "" {
+					return
+				}
+				source_uvs[k] = components.xy
+			}
+			if color_channel.present {
+				if error = channel_copy(color_channel, int(indices[k]), int(corners[k]), int(polygons[k]), &components); error != "" {
+					return
+				}
+				source_colors[k] = components
+			}
+		}
+		// The models instancing this geometry, or none.
+		instances := make([dynamic]int, 0, 1, context.temp_allocator)
+		for connection in s.connections {
+			if connection.child == g && connection.parent >= 0 && connection.property == "" && s.objects[connection.parent].class == "Model" {
+				append(&instances, connection.parent)
+			}
+		}
+		if len(instances) == 0 {
+			append(&instances, -1)
+		}
+		triangle_polygons := make([]i32, n / 3, context.temp_allocator)
+		for t in 0 ..< n / 3 {
+			triangle_polygons[t] = polygons[t * 3]
+		}
+		for instance in instances {
+			matrix_ := linalg.MATRIX4F32_IDENTITY
+			if instance >= 0 {
+				matrix_ = rest_world(&s, instance) * geometric(&s, s.objects[instance])
+			}
+			vertices := make([][3]f32, point_count)
+			for i in 0 ..< point_count {
+				p := [4]f32{f32(element(xyz, i * 3)), f32(element(xyz, i * 3 + 1)), f32(element(xyz, i * 3 + 2)), 1}
+				vertices[i] = direction(axes, (matrix_ * p).xyz) * unit_cm
+			}
+			determinant := linalg.determinant(matrix_)
+			if determinant == 0 {
+				return {}, "FBX mesh has a singular transform."
+			}
+			normal_matrix := linalg.transpose(linalg.inverse(matrix_))
+			normals: [][3]f32 = normal_channel.present ? make([][3]f32, n) : nil
+			for &normal, k in normals {
+				m := direction(axes, (normal_matrix * [4]f32{source_normals[k].x, source_normals[k].y, source_normals[k].z, 0}).xyz)
+				length_sq := linalg.dot(m, m)
+				normal = length_sq > 1e-12 ? m / linalg.sqrt(length_sq) : {}
+			}
+			triangles := make([]i32, n)
+			copy(triangles, indices[:])
+			uvs, colors := source_uvs, source_colors
+			if instance >= 0 && len(instances) > 1 {
+				if uvs != nil {
+					uvs = make([][2]f32, n)
+					copy(uvs, source_uvs)
+				}
+				if colors != nil {
+					colors = make([][4]f32, n)
+					copy(colors, source_colors)
+				}
+			}
+			if determinant * axis_determinant < 0 {
+				for t := 0; t < n; t += 3 {
+					triangles[t + 1], triangles[t + 2] = triangles[t + 2], triangles[t + 1]
+					if normals != nil {
+						normals[t + 1], normals[t + 2] = normals[t + 2], normals[t + 1]
+					}
+					if uvs != nil {
+						uvs[t + 1], uvs[t + 2] = uvs[t + 2], uvs[t + 1]
+					}
+					if colors != nil {
+						colors[t + 1], colors[t + 2] = colors[t + 2], colors[t + 1]
+					}
+				}
+			}
+			part_name := instance >= 0 ? s.objects[instance].name : geo.name
+			slots := make([dynamic]int, 0, 4, context.temp_allocator)
+			if instance >= 0 {
+				for connection in s.connections {
+					if connection.parent == instance && connection.property == "" {
+						if index, is_material := material_of[connection.child]; is_material {
+							append(&slots, index)
+						}
+					}
+				}
+			}
+			face_materials: []i32
+			face_materials, error = assign_materials(geo.node, triangle_polygons, slots[:])
+			if error != "" {
+				return
+			}
+			append(&parts, model.Corner_Mesh {
+				name = part_name,
+				vertices = vertices,
+				triangles = triangles,
+				kind = model.classify_mesh(part_name),
+				corner_normals = normals,
+				corner_uvs = uvs,
+				corner_colors = colors,
+				triangle_materials = face_materials,
+			})
+		}
+	}
+
+	// Existing bones: LimbNode and Root models, positions from their rest worlds.
+	bone_models := make([dynamic]int, 0, 16, context.temp_allocator)
+	bone_index := make(map[int]int, 16, context.temp_allocator)
+	for o, i in s.objects {
+		if o.class == "Model" && (o.sub == "LimbNode" || o.sub == "Root") {
+			bone_index[i] = len(bone_models)
+			append(&bone_models, i)
+		}
+	}
+	bones := make([]model.Source_Bone, len(bone_models))
+	for m, b in bone_models {
+		parent := -1
+		if p := s.parent_model[m]; p >= 0 {
+			parent = bone_index[p] or_else -1
+		}
+		world := rest_world(&s, m)
+		bones[b] = {name = s.objects[m].name, parent = parent, position = direction(axes, {world[0, 3], world[1, 3], world[2, 3]}) * unit_cm}
+	}
+	has_skin := false
+	for o in s.objects {
+		if o.sub == "Cluster" {
+			has_skin = true
+		}
+	}
+	c.name = name
+	c.source_path = source_path
+	c.meshes = parts[:]
+	c.existing_bones = bones
+	c.has_existing_skin = has_skin
+	c.embedded_textures = read_embedded(root)
+	c.source_up_axis = up_axis
+	c.source_unit_cm = unit_cm
+	return c, ""
+}
+
+// A per-corner layer of a geometry (FbxMeshChannel).
+@(private)
+Mesh_Channel :: struct {
+	present:  bool,
+	label:    string,
+	mapping:  string,
+	direct:   bool,
+	values:   Prop,
+	indices:  Prop,
+	width:    int,
+}
+
+// The layer the geometry's Layer 0 links (by TypedIndex), else its first.
+@(private)
+read_channel :: proc(geometry: Node, type, values_name, index_name: string, width: int) -> (c: Mesh_Channel, error: string) {
+	linked := -1
+	for layer in geometry.children {
+		if layer.name != "Layer" {
+			continue
+		}
+		for element in layer.children {
+			if element.name != "LayerElement" {
+				continue
+			}
+			if t, ok := child(element, "Type"); ok && prop_string(t, 0) == type {
+				if index, has := child(element, "TypedIndex"); has {
+					linked = int(prop_int(index, 0))
+				}
+				break
+			}
+		}
+		if linked >= 0 {
+			break
+		}
+	}
+	layer: Node
+	found := false
+	for node in geometry.children {
+		if node.name != type {
+			continue
+		}
+		if linked < 0 || int(prop_int(node, 0)) == linked {
+			layer = node
+			found = true
+			break
+		}
+	}
+	if !found {
+		if linked >= 0 {
+			return {}, strings.concatenate({"Missing FBX ", type, " layer."})
+		}
+		return {}, ""
+	}
+	c = {present = true, label = type, width = width}
+	if m, ok := child(layer, "MappingInformationType"); ok {
+		c.mapping = prop_string(m, 0)
+	}
+	reference := ""
+	if r, ok := child(layer, "ReferenceInformationType"); ok {
+		reference = prop_string(r, 0)
+	}
+	if v, ok := child(layer, values_name); ok {
+		c.values = node_array(v)
+	}
+	if i, ok := child(layer, index_name); ok {
+		c.indices = node_array(i)
+	} else if i2, ok2 := child(layer, strings.concatenate({values_name, "Index"}, context.temp_allocator)); ok2 {
+		c.indices = node_array(i2)
+	}
+	if c.values.count % width != 0 {
+		return {}, strings.concatenate({"Invalid FBX ", type, " values."})
+	}
+	for k in 0 ..< c.values.count {
+		x := f32(element(c.values, k))
+		if x - x != 0 {
+			return {}, strings.concatenate({"Invalid FBX ", type, " values."})
+		}
+	}
+	switch c.mapping {
+	case "ByVertice", "ByVertex", "ByControlPoint", "ByPolygonVertex", "ByPolygon", "AllSame":
+	case:
+		return {}, strings.concatenate({"Unsupported FBX ", type, " mapping: ", c.mapping, "."})
+	}
+	switch reference {
+	case "Direct":
+		c.direct = true
+	case "IndexToDirect", "Index":
+	case:
+		return {}, strings.concatenate({"Unsupported FBX ", type, " indexing: ", reference, "."})
+	}
+	return c, ""
+}
+
+@(private)
+channel_copy :: proc(c: Mesh_Channel, control_point, corner, polygon: int, out: ^[4]f32) -> (error: string) {
+	index: int
+	switch c.mapping {
+	case "ByPolygonVertex":
+		index = corner
+	case "ByPolygon":
+		index = polygon
+	case "AllSame":
+		index = 0
+	case:
+		index = control_point
+	}
+	if !c.direct {
+		if index < 0 || index >= c.indices.count {
+			return strings.concatenate({"Invalid FBX ", c.label, " index array."})
+		}
+		index = int(element_int(c.indices, index))
+	}
+	if index < 0 || index >= c.values.count / c.width {
+		return strings.concatenate({"FBX ", c.label, " refers to a missing value."})
+	}
+	for k in 0 ..< c.width {
+		out[k] = f32(element(c.values, index * c.width + k))
+	}
+	return ""
+}
+
+// FbxMaterials.Assign: each triangle's material from the geometry's material
+// layer and the model's material slots.
+@(private)
+assign_materials :: proc(geometry: Node, triangle_polygons: []i32, slots: []int) -> (result: []i32, error: string) {
+	layer, has_layer := child(geometry, "LayerElementMaterial")
+	if !has_layer {
+		if len(slots) > 1 {
+			return nil, "FBX mesh has multiple materials without polygon assignments."
+		}
+		if len(slots) == 0 {
+			return nil, ""
+		}
+		result = make([]i32, len(triangle_polygons))
+		for &r in result {
+			r = i32(slots[0])
+		}
+		return result, ""
+	}
+	mapping := ""
+	if m, ok := child(layer, "MappingInformationType"); ok {
+		mapping = prop_string(m, 0)
+	}
+	if mapping != "AllSame" && mapping != "ByPolygon" {
+		return nil, strings.concatenate({"Unsupported FBX material mapping: ", mapping})
+	}
+	indices: Prop
+	if i, ok := child(layer, "Materials"); ok {
+		indices = node_array(i)
+	}
+	result = make([]i32, len(triangle_polygons))
+	for p, t in triangle_polygons {
+		index := mapping == "AllSame" ? 0 : int(p)
+		if index >= indices.count {
+			return nil, "Missing FBX polygon material index."
+		}
+		slot := int(element_int(indices, index))
+		if slot == -1 || len(slots) == 0 {
+			result[t] = -1
+			continue
+		}
+		if slot < 0 || slot >= len(slots) {
+			return nil, "Invalid FBX material slot."
+		}
+		result[t] = i32(slots[slot])
+	}
+	return result, ""
+}
+
+// The first child whose name matches without case.
+@(private)
+child_fold :: proc(node: Node, name: string) -> (found: Node, ok: bool) {
+	for c in node.children {
+		if strings.equal_fold(c.name, name) {
+			return c, true
+		}
+	}
+	return {}, false
+}
+
+// FbxMaterials.ReadEmbedded: Video and Texture contents by their file name.
+@(private)
+read_embedded :: proc(root: Node) -> []model.Embedded_Texture {
+	objects, ok := child(root, "Objects")
+	if !ok {
+		return nil
+	}
+	list := make([dynamic]model.Embedded_Texture)
+	for node in objects.children {
+		if node.name != "Video" && node.name != "Texture" {
+			continue
+		}
+		content, has_content := child(node, "Content")
+		if !has_content || len(content.props) == 0 || content.props[0].kind != 'R' || len(content.props[0].data) == 0 {
+			continue
+		}
+		file, has_file := child_fold(node, "RelativeFilename")
+		if !has_file {
+			file, has_file = child_fold(node, "Filename")
+		}
+		path := has_file ? prop_string(file, 0) : ""
+		if strings.trim_space(path) == "" {
+			continue
+		}
+		path, _ = strings.replace_all(path, "\\", "/")
+		replaced := false
+		for &e in list {
+			if strings.equal_fold(e.name, path) {
+				e.data = content.props[0].data
+				replaced = true
+			}
+		}
+		if !replaced {
+			append(&list, model.Embedded_Texture{name = path, data = content.props[0].data})
+		}
+	}
+	return list[:]
+}
+
+// FbxMaterials.Read: every Material object (in file order) with its colour,
+// emission, sidedness, vertex colours and the textures linked to its slots.
+// material_of maps a material's object index to its place in the list.
+@(private)
+read_source_materials :: proc(s: ^Loaded, root: Node) -> (materials: []model.Source_Material, material_of: map[int]int) {
+	list := make([dynamic]model.Source_Material)
+	material_of = make(map[int]int, 16)
+	textures := make(map[int]string, 16, context.temp_allocator)
+	videos := make(map[int]string, 16, context.temp_allocator)
+	double_sided_models := make(map[int]bool, 16, context.temp_allocator)
+	for o, i in s.objects {
+		switch o.class {
+		case "Model":
+			if culling, ok := child(o.node, "Culling"); ok && strings.equal_fold(prop_string(culling, 0), "CullingOff") {
+				double_sided_models[i] = true
+			}
+		case "Material":
+			m := model.SOURCE_MATERIAL_DEFAULT
+			m.name = o.name
+			m.color_factor = material_color(o.node)
+			if properties, ok := child(o.node, "Properties70"); ok {
+				emission, factor: Node
+				has_emission, has_factor := false, false
+				for p in properties.children {
+					name := prop_string(p, 0)
+					if !has_emission && name == "EmissiveColor" {
+						emission, has_emission = p, true
+					}
+					if !has_factor && name == "EmissiveFactor" {
+						factor, has_factor = p, true
+					}
+				}
+				if has_emission && len(emission.props) >= 7 {
+					m.authored_emission = true
+					m.emissive_factor = {f32(prop_f64(emission, 4)), f32(prop_f64(emission, 5)), f32(prop_f64(emission, 6))}
+					m.emissive_strength = has_factor && len(factor.props) >= 5 ? f32(prop_f64(factor, 4)) : 1
+				}
+			}
+			material_of[i] = len(list)
+			append(&list, m)
+		case "Texture", "Video":
+			file, has_file := child_fold(o.node, "RelativeFilename")
+			if !has_file {
+				file, has_file = child_fold(o.node, "FileName")
+			}
+			if has_file && len(file.props) > 0 && file.props[0].kind == 'S' {
+				if o.class == "Texture" {
+					textures[i] = prop_string(file, 0)
+				} else {
+					videos[i] = prop_string(file, 0)
+				}
+			}
+		}
+	}
+	// Video objects commonly carry the only usable file name and parent a Texture.
+	for c in s.connections {
+		if c.parent < 0 || c.property != "" {
+			continue
+		}
+		if file, ok := videos[c.child]; ok {
+			if _, has := textures[c.parent]; !has {
+				textures[c.parent] = file
+			}
+		}
+	}
+	colored_models := make(map[int]bool, 16, context.temp_allocator)
+	for c in s.connections {
+		if c.parent >= 0 && c.property == "" && s.objects[c.child].class == "Geometry" && has_vertex_colors(s.objects[c.child].node) {
+			colored_models[c.parent] = true
+		}
+	}
+	for c in s.connections {
+		if c.parent < 0 {
+			continue
+		}
+		material_index, is_material := material_of[c.child]
+		if c.property == "" && is_material {
+			if colored_models[c.parent] {
+				list[material_index].vertex_colors = true
+			}
+			if double_sided_models[c.parent] {
+				list[material_index].double_sided = true
+			}
+		}
+		file, is_texture := textures[c.child]
+		target, has_target := material_of[c.parent]
+		if !is_texture || !has_target {
+			continue
+		}
+		m := &list[target]
+		channel := c.property != "" ? c.property : "DiffuseColor"
+		has :: proc(s, word: string) -> bool {
+			return model.contains_fold(s, word)
+		}
+		switch {
+		case has(channel, "transparent") || has(channel, "transparency") || has(channel, "opacity") || has(channel, "alpha"):
+			if m.opacity_texture == "" {
+				m.opacity_texture = file
+			}
+			m.translucent = true
+		case has(channel, "normal") || has(channel, "bump"):
+			if m.normal_texture == "" {
+				m.normal_texture = file
+			}
+		case has(channel, "rough") || has(channel, "gloss"):
+			if m.roughness_texture == "" {
+				m.roughness_texture = file
+			}
+		case has(channel, "metal"):
+			if m.metalness_texture == "" {
+				m.metalness_texture = file
+			}
+		case has(channel, "occlusion") || has(channel, "ambient"):
+			if m.occlusion_texture == "" {
+				m.occlusion_texture = file
+			}
+		case has(channel, "emissive") || has(channel, "emission"):
+			if m.emissive_texture == "" {
+				m.emissive_texture = file
+			}
+		case has(channel, "diffuse") || has(channel, "color"):
+			if m.color_texture == "" {
+				m.color_texture = file
+			}
+		}
+	}
+	return list[:], material_of
+}
+
+// FbxMaterialColor.Read: DiffuseColor times DiffuseFactor, else the legacy
+// Diffuse, clamped to 0..1; none when absent or not finite.
+@(private)
+material_color :: proc(material: Node) -> Maybe([3]f32) {
+	properties, ok := child(material, "Properties70")
+	if !ok {
+		return nil
+	}
+	color, legacy, factor: Node
+	has_color, has_legacy, has_factor := false, false, false
+	for p in properties.children {
+		switch prop_string(p, 0) {
+		case "DiffuseColor":
+			if !has_color {
+				color, has_color = p, true
+			}
+		case "Diffuse":
+			if !has_legacy {
+				legacy, has_legacy = p, true
+			}
+		case "DiffuseFactor":
+			if !has_factor {
+				factor, has_factor = p, true
+			}
+		}
+	}
+	if !has_color {
+		color, has_color = legacy, has_legacy
+	}
+	if !has_color || len(color.props) < 7 {
+		return nil
+	}
+	value := [3]f32{f32(prop_f64(color, 4)), f32(prop_f64(color, 5)), f32(prop_f64(color, 6))}
+	if prop_string(color, 0) == "DiffuseColor" && has_factor && len(factor.props) >= 5 {
+		value *= f32(prop_f64(factor, 4))
+	}
+	if value.x - value.x != 0 || value.y - value.y != 0 || value.z - value.z != 0 {
+		return nil
+	}
+	return [3]f32{clamp(value.x, 0, 1), clamp(value.y, 0, 1), clamp(value.z, 0, 1)}
+}
+
+// FbxMaterialColor.HasVertexColors: a colour layer that is not all white.
+@(private)
+has_vertex_colors :: proc(geometry: Node) -> bool {
+	for layer in geometry.children {
+		if layer.name != "LayerElementColor" {
+			continue
+		}
+		colors, ok := child(layer, "Colors")
+		if !ok {
+			continue
+		}
+		values := node_array(colors)
+		for i in 0 ..< values.count {
+			if i % 4 != 3 && abs(f32(element(values, i)) - 1) > 1e-6 {
+				return true
+			}
+		}
+	}
+	return false
+}

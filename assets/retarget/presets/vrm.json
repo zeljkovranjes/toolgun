@@ -1,0 +1,170 @@
+{
+	"name": "vrm",
+	"label": "VRM / VRoid",
+	"prefixes": [],
+	"rest_pose": "T",
+	"up_axis": "Y",
+	"units": "m",
+	"root": "root_bone",
+	"root_bone": "Root",
+	"bones": {
+		"hips": [
+			"J_Bip_C_Hips"
+		],
+		"spine_1": [
+			"J_Bip_C_Spine"
+		],
+		"spine_2": [
+			"J_Bip_C_Chest"
+		],
+		"spine_3": [
+			"J_Bip_C_UpperChest",
+			"J_Bip_C_Chest"
+		],
+		"neck": [
+			"J_Bip_C_Neck"
+		],
+		"head": [
+			"J_Bip_C_Head"
+		],
+		"clavicle_l": [
+			"J_Bip_L_Shoulder"
+		],
+		"upper_arm_l": [
+			"J_Bip_L_UpperArm"
+		],
+		"forearm_l": [
+			"J_Bip_L_LowerArm"
+		],
+		"hand_l": [
+			"J_Bip_L_Hand"
+		],
+		"clavicle_r": [
+			"J_Bip_R_Shoulder"
+		],
+		"upper_arm_r": [
+			"J_Bip_R_UpperArm"
+		],
+		"forearm_r": [
+			"J_Bip_R_LowerArm"
+		],
+		"hand_r": [
+			"J_Bip_R_Hand"
+		],
+		"thigh_l": [
+			"J_Bip_L_UpperLeg"
+		],
+		"calf_l": [
+			"J_Bip_L_LowerLeg"
+		],
+		"foot_l": [
+			"J_Bip_L_Foot"
+		],
+		"toe_l": [
+			"J_Bip_L_ToeBase"
+		],
+		"thigh_r": [
+			"J_Bip_R_UpperLeg"
+		],
+		"calf_r": [
+			"J_Bip_R_LowerLeg"
+		],
+		"foot_r": [
+			"J_Bip_R_Foot"
+		],
+		"toe_r": [
+			"J_Bip_R_ToeBase"
+		],
+		"thumb_1_l": [
+			"J_Bip_L_Thumb1"
+		],
+		"thumb_2_l": [
+			"J_Bip_L_Thumb2"
+		],
+		"thumb_3_l": [
+			"J_Bip_L_Thumb3"
+		],
+		"index_1_l": [
+			"J_Bip_L_Index1"
+		],
+		"index_2_l": [
+			"J_Bip_L_Index2"
+		],
+		"index_3_l": [
+			"J_Bip_L_Index3"
+		],
+		"middle_1_l": [
+			"J_Bip_L_Middle1"
+		],
+		"middle_2_l": [
+			"J_Bip_L_Middle2"
+		],
+		"middle_3_l": [
+			"J_Bip_L_Middle3"
+		],
+		"ring_1_l": [
+			"J_Bip_L_Ring1"
+		],
+		"ring_2_l": [
+			"J_Bip_L_Ring2"
+		],
+		"ring_3_l": [
+			"J_Bip_L_Ring3"
+		],
+		"pinky_1_l": [
+			"J_Bip_L_Little1"
+		],
+		"pinky_2_l": [
+			"J_Bip_L_Little2"
+		],
+		"pinky_3_l": [
+			"J_Bip_L_Little3"
+		],
+		"thumb_1_r": [
+			"J_Bip_R_Thumb1"
+		],
+		"thumb_2_r": [
+			"J_Bip_R_Thumb2"
+		],
+		"thumb_3_r": [
+			"J_Bip_R_Thumb3"
+		],
+		"index_1_r": [
+			"J_Bip_R_Index1"
+		],
+		"index_2_r": [
+			"J_Bip_R_Index2"
+		],
+		"index_3_r": [
+			"J_Bip_R_Index3"
+		],
+		"middle_1_r": [
+			"J_Bip_R_Middle1"
+		],
+		"middle_2_r": [
+			"J_Bip_R_Middle2"
+		],
+		"middle_3_r": [
+			"J_Bip_R_Middle3"
+		],
+		"ring_1_r": [
+			"J_Bip_R_Ring1"
+		],
+		"ring_2_r": [
+			"J_Bip_R_Ring2"
+		],
+		"ring_3_r": [
+			"J_Bip_R_Ring3"
+		],
+		"pinky_1_r": [
+			"J_Bip_R_Little1"
+		],
+		"pinky_2_r": [
+			"J_Bip_R_Little2"
+		],
+		"pinky_3_r": [
+			"J_Bip_R_Little3"
+		]
+	},
+	"twist_bones": []
+}

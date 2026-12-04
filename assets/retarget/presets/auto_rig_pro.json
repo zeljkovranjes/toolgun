@@ -1,0 +1,170 @@
+{
+	"name": "auto_rig_pro",
+	"label": "Auto-Rig Pro",
+	"prefixes": [],
+	"rest_pose": "unknown",
+	"up_axis": "Z",
+	"units": "m",
+	"root": "hips",
+	"root_bone": "",
+	"bones": {
+		"hips": [
+			"root.x"
+		],
+		"spine_1": [
+			"spine_01.x"
+		],
+		"spine_2": [
+			"spine_02.x"
+		],
+		"spine_3": [
+			"spine_03.x",
+			"spine_02.x"
+		],
+		"neck": [
+			"neck.x"
+		],
+		"head": [
+			"head.x"
+		],
+		"clavicle_l": [
+			"shoulder.l"
+		],
+		"upper_arm_l": [
+			"arm_stretch.l"
+		],
+		"forearm_l": [
+			"forearm_stretch.l"
+		],
+		"hand_l": [
+			"hand.l"
+		],
+		"clavicle_r": [
+			"shoulder.r"
+		],
+		"upper_arm_r": [
+			"arm_stretch.r"
+		],
+		"forearm_r": [
+			"forearm_stretch.r"
+		],
+		"hand_r": [
+			"hand.r"
+		],
+		"thigh_l": [
+			"thigh_stretch.l"
+		],
+		"calf_l": [
+			"leg_stretch.l"
+		],
+		"foot_l": [
+			"foot.l"
+		],
+		"toe_l": [
+			"toes_01.l"
+		],
+		"thigh_r": [
+			"thigh_stretch.r"
+		],
+		"calf_r": [
+			"leg_stretch.r"
+		],
+		"foot_r": [
+			"foot.r"
+		],
+		"toe_r": [
+			"toes_01.r"
+		],
+		"thumb_1_l": [
+			"c_thumb1.l"
+		],
+		"thumb_2_l": [
+			"c_thumb2.l"
+		],
+		"thumb_3_l": [
+			"c_thumb3.l"
+		],
+		"index_1_l": [
+			"c_index1.l"
+		],
+		"index_2_l": [
+			"c_index2.l"
+		],
+		"index_3_l": [
+			"c_index3.l"
+		],
+		"middle_1_l": [
+			"c_middle1.l"
+		],
+		"middle_2_l": [
+			"c_middle2.l"
+		],
+		"middle_3_l": [
+			"c_middle3.l"
+		],
+		"ring_1_l": [
+			"c_ring1.l"
+		],
+		"ring_2_l": [
+			"c_ring2.l"
+		],
+		"ring_3_l": [
+			"c_ring3.l"
+		],
+		"pinky_1_l": [
+			"c_pinky1.l"
+		],
+		"pinky_2_l": [
+			"c_pinky2.l"
+		],
+		"pinky_3_l": [
+			"c_pinky3.l"
+		],
+		"thumb_1_r": [
+			"c_thumb1.r"
+		],
+		"thumb_2_r": [
+			"c_thumb2.r"
+		],
+		"thumb_3_r": [
+			"c_thumb3.r"
+		],
+		"index_1_r": [
+			"c_index1.r"
+		],
+		"index_2_r": [
+			"c_index2.r"
+		],
+		"index_3_r": [
+			"c_index3.r"
+		],
+		"middle_1_r": [
+			"c_middle1.r"
+		],
+		"middle_2_r": [
+			"c_middle2.r"
+		],
+		"middle_3_r": [
+			"c_middle3.r"
+		],
+		"ring_1_r": [
+			"c_ring1.r"
+		],
+		"ring_2_r": [
+			"c_ring2.r"
+		],
+		"ring_3_r": [
+			"c_ring3.r"
+		],
+		"pinky_1_r": [
+			"c_pinky1.r"
+		],
+		"pinky_2_r": [
+			"c_pinky2.r"
+		],
+		"pinky_3_r": [
+			"c_pinky3.r"
+		]
+	},
+	"twist_bones": []
+}

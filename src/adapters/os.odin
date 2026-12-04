@@ -18,6 +18,7 @@ os_services :: proc() -> usecases.Services {
 			write_file = write_file,
 			copy_file = copy_file,
 			make_directory = make_directory,
+			remove_tree = remove_tree,
 			list_directory = list_directory,
 			absolute_path = absolute_path,
 			same = same,
@@ -41,6 +42,7 @@ os_services :: proc() -> usecases.Services {
 		processes = {executables = running_executables, start = start_process, exec = exec_process, run = run_process, environment = program_environment, holders = holders},
 		system = {read = read_system, threads = system_threads},
 		http = {get_all = http_get_all},
+		inference = {load_hand_model = load_hand_model, release_hand_model = release_hand_model},
 	}
 }
 
@@ -188,6 +190,11 @@ copy_file :: proc(from, to: string) -> bool {
 make_directory :: proc(path: string) -> bool {
 	err := os.make_directory_all(path)
 	return err == nil || err == os.General_Error.Exist
+}
+
+@(private = "file")
+remove_tree :: proc(path: string) -> bool {
+	return os.remove_all(path) == nil
 }
 
 @(private = "file")

@@ -1,0 +1,603 @@
+// Retargeting: a source's clips carried onto an s&box armature through the
+// pipeline's passes (domain.retarget_run) and written as a VMDL, either a new
+// one made from the target or clips added to one that exists, never
+// overwriting what is in it.
+package usecases
+
+import "core:fmt"
+import "core:mem/virtual"
+import "core:path/filepath"
+import "core:strings"
+import "core:time"
+
+import "../domain"
+
+// One side of a retarget: a rig, its mapping, its body profile, and (for a
+// target) its twist bones and the clips patch matching rebuilds motion from.
+Retarget_Rig :: struct {
+	source:   Retarget_Source,
+	mapping:  domain.Bone_Mapping,
+	// The preset the mapping came from; "" when detected without one.
+	preset:   string,
+	profile:  domain.Body_Profile,
+	twists:   []domain.Twist_Target,
+	// Clips on this rig's skeleton (retarget_load_examples), for step 6.
+	examples: []domain.Clip,
+	// The rig's fitted collision bodies (steps 3-5), kept for every clip.
+	bodies:   ^domain.Body_Cache,
+}
+
+// Maps a rig (by the named preset, else by detection) and profiles it.
+retarget_rig :: proc(source: Retarget_Source, presets: []domain.Preset, preset_name := "", allocator := context.allocator) -> (rig: Retarget_Rig, error: string) {
+	context.allocator = allocator
+	rig.source = source
+	if preset_name != "" {
+		found := false
+		for p in presets {
+			if p.name == preset_name {
+				rig.mapping, rig.preset, found = domain.apply_preset(source.skeleton, p), p.name, true
+				break
+			}
+		}
+		if !found {
+			return {}, fmt.aprintf("no preset named %s; toolgun retarget presets lists them", preset_name)
+		}
+	} else {
+		rig.mapping, rig.preset = domain.detect_mapping(source.skeleton, presets)
+	}
+	return retarget_rig_mapped(source, rig.mapping, rig.preset, presets, allocator), ""
+}
+
+// A rig with a mapping already made (the GUI's, as the user edited it).
+retarget_rig_mapped :: proc(source: Retarget_Source, mapping: domain.Bone_Mapping, preset: string, presets: []domain.Preset, allocator := context.allocator) -> (rig: Retarget_Rig) {
+	rig.source = source
+	rig.mapping = mapping
+	rig.preset = preset
+	rig.profile = retarget_profile(source, mapping, allocator)
+	twist_preset: domain.Preset
+	for p in presets {
+		if p.name == preset {
+			twist_preset = p
+		}
+	}
+	rig.twists = domain.twist_targets(source.skeleton, mapping, twist_preset, allocator)
+	rig.bodies = domain.body_cache_make(allocator)
+	return
+}
+
+// The pipeline's job for one clip of from (on its skeleton) onto onto.
+retarget_job_for :: proc(from, onto: Retarget_Rig, clip: domain.Clip, options: domain.Retarget_Options) -> domain.Retarget_Job {
+	return {
+		source          = from.source.skeleton,
+		target          = onto.source.skeleton,
+		source_standing = from.source.standing,
+		target_standing = onto.source.standing,
+		source_mapping  = from.mapping,
+		target_mapping  = onto.mapping,
+		source_profile  = from.profile,
+		target_profile  = onto.profile,
+		source_meshes   = from.source.meshes,
+		target_meshes   = onto.source.meshes,
+		target_twists   = onto.twists,
+		examples        = onto.examples,
+		source_clip     = clip,
+		source_bodies   = from.bodies,
+		target_bodies   = onto.bodies,
+		options         = options,
+	}
+}
+
+// Carries one clip of from onto onto through the enabled passes. The clip's
+// arrays come from allocator, the passes' scratch from the temp allocator.
+retarget_clip :: proc(from, onto: Retarget_Rig, clip: domain.Clip, options: domain.Retarget_Options, allocator := context.allocator) -> (out: domain.Clip, report: domain.Retarget_Report) {
+	job := retarget_job_for(from, onto, clip, options)
+	return domain.retarget_run(&job, allocator)
+}
+
+// Whether passes run and which middle pass: patch matching (step 6) when asked
+// or when the limb slots differ, and an error when that pass is not built.
+retarget_plan_passes :: proc(compat: domain.Compatibility, options: ^domain.Retarget_Options) -> (error: string) {
+	if compat.verdict == .Incompatible {
+		options.patch = true
+	}
+	if options.patch && domain.RETARGET_PASSES[.Patch_Match] == nil {
+		return fmt.aprintf("the bodies differ (%s): they need patch matching (step 6), which is not built yet", strings.join(compat.reasons, "; ", context.temp_allocator))
+	}
+	return ""
+}
+
+Convert_Request :: struct {
+	// The source file and its clips (names, new names, trims); every clip
+	// when empty.
+	source:        string,
+	clips:         []Append_Clip,
+	// The s&box armature: with to, the model a new VMDL is made from (a copy
+	// of a VMDL, or an export of another rig file); without, append_to is it.
+	target:        string,
+	to:            string,
+	append_to:     string,
+	source_preset: string,
+	target_preset: string,
+	// Mappings made by hand (the GUI's), in place of the presets' or the
+	// detected ones.
+	source_mapping: Maybe(domain.Bone_Mapping),
+	target_mapping: Maybe(domain.Bone_Mapping),
+	options:       domain.Retarget_Options,
+	// Patch matching (step 6): what the user chose for it.
+	patch:         Patch_Choice,
+	dry_run:       bool,
+	// Leave clips whose root travels with their motion in them.
+	no_motion_extraction: bool,
+	// What becomes of each clip after its trims (speed, frame rate, root
+	// motion, loop, ground, keys); nil writes it as the passes leave it.
+	finish:        Maybe(domain.Finish_Options),
+	// What the clips are called when no name is given.
+	naming:        Clip_Naming,
+	// A batch's later sources: the model was made or backed up by an earlier
+	// one, and the AnimGraph2 graph whose clips get .anim files is the
+	// target's (graph_of); the target as the first one opened and mapped it.
+	no_backup:     bool,
+	graph_of:      string,
+	cache:         ^Convert_Cache,
+	// Mirrored and additive variants written beside every clip.
+	variants:      Clip_Variants,
+	// The proportion trick's Source engine method: the target references
+	// the source model's animations (a VMDL) and plays them with its own
+	// proportions through a reference/proportions delta layer, no clip
+	// copied; falls back to retargeting every clip when the skeletons differ.
+	source_proportions: bool,
+}
+
+Clip_Naming :: enum u8 {
+	// The source's take or file name, tidied (Walking (2) is Walking).
+	Source,
+	// What the motion is, as stock clips are named (Walk_N, Run_E, Idle),
+	// the source's name when it is none of those.
+	Motion,
+}
+
+// The target of a batch, opened and mapped by its first convert and kept for
+// the rest.
+Convert_Cache :: struct {
+	ready:   bool,
+	presets: []domain.Preset,
+	target:  Retarget_Source,
+	onto:    Retarget_Rig,
+}
+
+// What a user chose for patch matching (the CLI's --examples, --pair and
+// --unpair, the GUI's step-6 options): example clips on the target as
+// FILE[:CLIP] (its own clips when none), bone pairs, and target bones no
+// found pair may drive.
+Patch_Choice :: struct {
+	examples: []string,
+	pairs:    []Bone_Pair_Name,
+	unpaired: []string,
+}
+
+// A source bone and the target bone it drives in patch matching, by name.
+Bone_Pair_Name :: struct {
+	source: string,
+	target: string,
+}
+
+// A clip retargeted, with how long the passes took and, when it was
+// finished, what the finish did, what the motion is and how good it is.
+Converted_Clip :: struct {
+	name:     string,
+	frames:   int,
+	fps:      f32,
+	seconds:  f64,
+	report:   domain.Retarget_Report,
+	// Retargeted once for several pieces of the same clip (a split).
+	shared:   bool,
+	finished: bool,
+	finish:   domain.Finish_Report,
+	motion:   domain.Motion_Summary,
+	quality:  domain.Clip_Quality,
+	// Keys kept of every frame's, when reduced (0 of 0 otherwise).
+	keys_kept:  int,
+	keys_total: int,
+}
+
+Convert_Result :: struct {
+	written:       Export_Result,
+	compatibility: domain.Compatibility,
+	source_preset: string,
+	target_preset: string,
+	converted:     []Converted_Clip,
+	// Opening, mapping and profiling both rigs.
+	setup_seconds: f64,
+	// The Source method: the source's sequences referenced through the
+	// proportions layer, and the bytes written; copied counts the clip
+	// files written otherwise.
+	referenced:    int,
+	copied:        int,
+	written_bytes: int,
+}
+
+// What a convert's maker keeps between clips: the rigs, mapped once, each
+// clip's report, and the last clip retargeted (pieces of one clip share it).
+@(private = "file")
+Convert_Maker :: struct {
+	from:      Retarget_Rig,
+	presets:   []domain.Preset,
+	preset:    string,
+	// The target as mapped: the model's mapping when it has the same bones.
+	target:    Retarget_Rig,
+	options:   domain.Retarget_Options,
+	// The options for onto: the user's patch pairs on its bones.
+	onto_options: domain.Retarget_Options,
+	onto:      Retarget_Rig,
+	onto_for:  []domain.Bone,
+	converted: [dynamic]Converted_Clip,
+	finish:    domain.Finish_Options,
+	made:      virtual.Arena,
+	made_index: int,
+	made_clip: domain.Clip,
+	made_report: domain.Retarget_Report,
+}
+
+// Retargets request.source's clips onto request.target and writes them: into
+// a new VMDL at request.to (the target's model with the clips added), or added
+// to request.append_to (which is then the target). Nothing existing is
+// overwritten; an append backs the model up first.
+retarget_convert :: proc(s: Services, request: Convert_Request, engine_path := "", allocator := context.allocator) -> (result: Convert_Result, error: string) {
+	context.allocator = allocator
+	started := time.tick_now()
+	if (request.to == "") == (request.append_to == "") {
+		return {}, "convert writes either a new VMDL (--to) or adds to one (--append)"
+	}
+	target_path := request.append_to != "" ? request.append_to : request.target
+	if target_path == "" {
+		return {}, "convert needs a --target armature for a new VMDL"
+	}
+	// A target given as an asset path (models/citizen_human/human.vmdl) is
+	// found in the install's addons, as Smart Port finds its source.
+	if request.append_to == "" && s.files.kind(target_path) != .File && engine_path != "" {
+		if found := resolve(s, content_roots(s, target_path, engine_path), target_path); found != "" {
+			target_path = found
+		}
+	}
+	fallback := ""
+	if request.source_proportions {
+		proportions, proportions_error := retarget_source_proportions(s, {target = target_path, source = request.source, to = request.to, dry_run = request.dry_run}, engine_path, allocator)
+		if proportions_error != "" {
+			return {}, proportions_error
+		}
+		if proportions.unfit == "" {
+			result.written = {vmdl = proportions.vmdl, files = proportions.files, notes = proportions.notes, written = proportions.written}
+			result.referenced, result.written_bytes = proportions.referenced, proportions.bytes
+			result.setup_seconds = time.duration_seconds(time.tick_since(started))
+			return
+		}
+		fallback = fmt.aprintf("the Source proportion method does not fit (%s): the proportions are baked into every clip instead", proportions.unfit)
+	}
+	cache := request.cache
+	cached := cache != nil && cache.ready
+	presets := cached ? cache.presets : retarget_presets(s, allocator)
+	source, source_error := retarget_open(s, request.source, allocator, engine_path, images = false)
+	if source_error != "" {
+		return {}, source_error
+	}
+	if len(source.clips) == 0 {
+		return {}, fmt.aprintf("%s holds no animation", filepath.base(source.path))
+	}
+	target: Retarget_Source
+	onto: Retarget_Rig
+	if cached {
+		target, onto = cache.target, cache.onto
+	} else {
+		target_error: string
+		if target, target_error = retarget_open(s, target_path, allocator, engine_path, images = false); target_error != "" {
+			return {}, target_error
+		}
+		onto_error: string
+		if onto, onto_error = retarget_rig(target, presets, request.target_preset); onto_error != "" {
+			return {}, onto_error
+		}
+		if mapping, given := request.target_mapping.?; given {
+			onto = retarget_rig_mapped(target, mapping, onto.preset, presets)
+		}
+		if cache != nil {
+			cache^ = {ready = true, presets = presets, target = target, onto = onto}
+		}
+	}
+	from, from_error := retarget_rig(source, presets, request.source_preset)
+	if from_error != "" {
+		return {}, from_error
+	}
+	if mapping, given := request.source_mapping.?; given {
+		from = retarget_rig_mapped(source, mapping, from.preset, presets)
+	}
+	result.source_preset, result.target_preset = from.preset, onto.preset
+	result.compatibility = retarget_compatibility(from.profile, onto.profile, from.mapping, onto.mapping)
+	options := request.options
+	if plan_error := retarget_plan_passes(result.compatibility, &options); plan_error != "" {
+		return result, plan_error
+	}
+	if options.patch {
+		error = retarget_patch_prepare(s, &onto, from.source.skeleton, request.patch, &options)
+		if error != "" {
+			return result, error
+		}
+	}
+
+	clips := make([]Append_Clip, max(len(request.clips), len(request.clips) == 0 ? len(source.clips) : 0))
+	copy(clips, request.clips)
+	if len(request.clips) == 0 {
+		for c, i in source.clips {
+			clips[i].clip = c.name
+		}
+	}
+	if naming_error := name_clips(s, from, source, clips, request.naming, options.contacts); naming_error != "" {
+		return result, naming_error
+	}
+
+	// The model the clips go into: the one named, or a new one made from the
+	// target (its VMDL copied, or another rig file exported without clips).
+	model_path := request.append_to
+	made := false
+	if request.to != "" {
+		out := s.files.absolute_path(request.to, allocator)
+		if !strings.has_suffix(strings.to_lower(out, context.temp_allocator), ".vmdl") {
+			return result, fmt.aprintf("%s: the model to write must be a .vmdl", filepath.base(out))
+		}
+		if reason := protected(s, out, engine_path); reason != "" {
+			return result, reason
+		}
+		if s.files.kind(out) != .Missing {
+			return result, fmt.aprintf("%s exists; convert never overwrites a file: choose a new name, or add to it with --append", out)
+		}
+		model_path, made = out, true
+		if !request.dry_run {
+			if target.kind == .VMDL {
+				text, ok := s.files.read_file(target.path, context.temp_allocator)
+				if !ok || !write_bytes(s, out, text) {
+					return result, fmt.aprintf("cannot copy %s to %s", target.path, out)
+				}
+			} else {
+				_, export_error := retarget_export(s, target.path, out, {no_clips = true}, engine_path, allocator)
+				if export_error != "" {
+					return result, export_error
+				}
+			}
+		}
+	}
+	result.setup_seconds = time.duration_seconds(time.tick_since(started))
+
+	maker := new(Convert_Maker, context.temp_allocator)
+	maker^ = {from = from, presets = presets, preset = onto.preset, target = onto, options = options, converted = make([dynamic]Converted_Clip), made_index = -1}
+	defer virtual.arena_destroy(&maker.made)
+	finish: proc(data: rawptr, k: int, clip: domain.Clip, model: Retarget_Source, allocator := context.allocator) -> Finished_Clip
+	if f, given := request.finish.?; given {
+		maker.finish, finish = f, convert_finish
+	}
+	if request.dry_run && made {
+		// Nothing to append to yet: the plan is the target's own.
+		planned := make([]Output_Clip, len(clips))
+		for c, k in clips {
+			planned[k] = {name = c.as_name != "" ? c.as_name : c.clip, from = c.clip}
+		}
+		result.written = {vmdl = model_path, clips = planned, notes = source.notes}
+		return
+	}
+	graph_of := request.graph_of
+	if graph_of == "" && made && target.kind == .VMDL {
+		graph_of = target.path
+	}
+	written, append_error := retarget_append(s, model_path, {file = source.path, clips = clips, dry_run = request.dry_run, maker = {data = maker, make = convert_make, finish = finish}, no_backup = made || request.no_backup, graph_of = graph_of, contacts = options.contacts, no_motion_extraction = request.no_motion_extraction, variants = request.variants}, engine_path, allocator)
+	result.written = written
+	result.converted = maker.converted[:]
+	for f in written.files {
+		result.copied += f.kind == .Clip && written.written ? 1 : 0
+	}
+	for c in written.clips {
+		result.written_bytes += c.bytes
+	}
+	if fallback != "" {
+		notes := make([dynamic]string)
+		append(&notes, fallback)
+		append(&notes, ..written.notes)
+		result.written.notes = notes[:]
+	}
+	return result, append_error
+}
+
+// The convert's Clip_Maker: the clip read, then retargeted onto the model's
+// skeleton (mapped once, the same way the target was).
+@(private = "file")
+convert_make :: proc(data: rawptr, s: Services, source: Retarget_Source, index: int, model: Retarget_Source, allocator := context.allocator) -> (clip: domain.Clip, error: string) {
+	maker := (^Convert_Maker)(data)
+	if raw_data(maker.onto_for) != raw_data(model.skeleton.bones) {
+		mapping, preset := maker.target.mapping, maker.target.preset
+		if !same_bones(model.skeleton, maker.target.source.skeleton) {
+			mapping, preset = domain.detect_mapping(model.skeleton, maker.presets)
+			for p in maker.presets {
+				if p.name == maker.preset && maker.preset != preset {
+					mapping, preset = domain.apply_preset(model.skeleton, p), p.name
+				}
+			}
+		}
+		maker.onto = retarget_rig_mapped(model, mapping, preset, maker.presets, context.allocator)
+		maker.onto_for = model.skeleton.bones
+		maker.onto.examples = fit_examples(maker.target, model.skeleton)
+		maker.onto_options = maker.options
+		maker.onto_options.patch_match.pairs = fit_pairs(maker.options.patch_match.pairs, maker.target.source.skeleton, model.skeleton)
+		maker.onto_options.patch_match.unpaired = fit_bones(maker.options.patch_match.unpaired, maker.target.source.skeleton, model.skeleton)
+	}
+	// The pieces of one clip (a split) come one after another: retargeted
+	// once, kept until another clip comes.
+	if index == maker.made_index {
+		append(&maker.converted, Converted_Clip{name = strings.clone(source.clips[index].name), frames = maker.made_clip.frames, fps = maker.made_clip.fps, report = maker.made_report, shared = true})
+		return domain.clone_clip(maker.made_clip, allocator), ""
+	}
+	loaded, load_error := retarget_load_clip(s, source, index, context.temp_allocator)
+	if load_error != "" {
+		return {}, load_error
+	}
+	started := time.tick_now()
+	out, report := retarget_clip(maker.from, maker.onto, loaded, maker.onto_options, allocator)
+	append(&maker.converted, Converted_Clip{name = strings.clone(source.clips[index].name), frames = out.frames, fps = out.fps, seconds = time.duration_seconds(time.tick_since(started)), report = report})
+	virtual.arena_free_all(&maker.made)
+	maker.made_index, maker.made_report = index, report
+	maker.made_clip = domain.clone_clip(out, virtual.arena_allocator(&maker.made))
+	return out, ""
+}
+
+// The convert's finish of clip k after its trims: the finish options on the
+// model's skeleton, what the motion is, how good the result is, and its keys
+// reduced when asked.
+@(private = "file")
+convert_finish :: proc(data: rawptr, k: int, clip: domain.Clip, model: Retarget_Source, allocator := context.allocator) -> (finished: Finished_Clip) {
+	maker := (^Convert_Maker)(data)
+	rig := &maker.onto
+	hips := rig.mapping.bones[.Hips]
+	c := &maker.converted[k]
+	c.finished = true
+	c.motion = domain.classify_motion(model.skeleton, rig.profile, hips, clip, maker.options.contacts, standing = model.standing)
+	out, report := domain.finish_clip(model.skeleton, rig.profile, hips, clip, maker.finish, model.standing, allocator)
+	c.finish = report
+	c.quality = domain.measure_quality(model.skeleton, rig.profile, hips, out, report, c.report.check, maker.options.contacts, domain.DEFAULT_QUALITY, model.standing)
+	finished = {clip = out, looping = report.looping}
+	if report.root_motion == .Extract && hips >= 0 {
+		finished.extract = {bone = model.skeleton.bones[hips].name, tx = true, ty = true, rz = report.extract_turn}
+	}
+	if maker.finish.reduce {
+		finished.keys, c.keys_kept, c.keys_total = domain.reduce_keys(out, maker.finish.reduce_degrees, maker.finish.reduce_distance * rig.profile.height, allocator)
+	}
+	return
+}
+
+// Gives each clip without a name the one naming picks: its source's, tidied,
+// or its motion's (read from the source clip, trims and cuts made).
+@(private = "file")
+name_clips :: proc(s: Services, from: Retarget_Rig, source: Retarget_Source, clips: []Append_Clip, naming: Clip_Naming, contacts: domain.Foot_Contact_Options) -> (error: string) {
+	stem := filepath.stem(source.path)
+	for &c in clips {
+		if c.as_name != "" {
+			continue
+		}
+		// "" is the file's one clip.
+		index := c.clip == "" && len(source.clips) == 1 ? 0 : -1
+		for info, i in source.clips {
+			if strings.equal_fold(info.name, c.clip) || strings.equal_fold(domain.sanitize_clip_name(info.name, context.temp_allocator), c.clip) {
+				index = i
+				break
+			}
+		}
+		if index < 0 {
+			// retarget_append says which clips the file has.
+			continue
+		}
+		c.as_name = domain.source_clip_name(source.clips[index].name, stem, len(source.clips))
+		if naming != .Motion {
+			continue
+		}
+		loaded, load_error := retarget_load_clip(s, source, index, context.temp_allocator)
+		if load_error != "" {
+			return fmt.aprintf("%s: %s", source.clips[index].name, load_error)
+		}
+		for range in c.trims {
+			if trimmed, ok := domain.trim_clip(loaded, range, context.temp_allocator); ok {
+				loaded = trimmed
+			}
+		}
+		motion := domain.classify_motion(source.skeleton, from.profile, from.mapping.bones[.Hips], loaded, contacts, standing = source.standing)
+		if name := domain.motion_name(motion); name != "" {
+			c.as_name = name
+		}
+	}
+	return
+}
+
+// Two skeletons with the same bones, by name, in the same order.
+@(private = "file")
+same_bones :: proc(a, b: domain.Skeleton) -> bool {
+	if len(a.bones) != len(b.bones) {
+		return false
+	}
+	for bone, i in a.bones {
+		if bone.name != b.bones[i].name {
+			return false
+		}
+	}
+	return true
+}
+
+// Patch matching's inputs, once options.patch is set: the target's example
+// clips, the user's bone pairs and unpaired bones by index (source bones on
+// source), and the search's threads (the machine's, unless set).
+retarget_patch_prepare :: proc(s: Services, onto: ^Retarget_Rig, source: domain.Skeleton, choice: Patch_Choice, options: ^domain.Retarget_Options) -> (error: string) {
+	onto.examples, error = retarget_load_examples(s, onto.source, choice.examples)
+	if error != "" {
+		return
+	}
+	pairs := make([]domain.Bone_Pair, len(choice.pairs))
+	for p, i in choice.pairs {
+		pairs[i] = {domain.find_bone(source, p.source), domain.find_bone(onto.source.skeleton, p.target)}
+		if pairs[i].source < 0 {
+			return fmt.aprintf("bone pair %s=%s: the source has no bone %s", p.source, p.target, p.source)
+		}
+		if pairs[i].target < 0 {
+			return fmt.aprintf("bone pair %s=%s: the target has no bone %s", p.source, p.target, p.target)
+		}
+	}
+	unpaired := make([]int, len(choice.unpaired))
+	for name, i in choice.unpaired {
+		unpaired[i] = domain.find_bone(onto.source.skeleton, name)
+		if unpaired[i] < 0 {
+			return fmt.aprintf("unpaired bone %s: the target has no such bone", name)
+		}
+	}
+	options.patch_match.pairs, options.patch_match.unpaired = pairs, unpaired
+	options.passes += {.Patch_Match}
+	if options.patch_match.threads <= 0 {
+		options.patch_match.threads = retarget_patch_threads(s)
+	}
+	return ""
+}
+
+// The target's examples on another skeleton (the model appended to), by bone
+// name; the same clips when it has the same bones.
+@(private = "file")
+fit_examples :: proc(target: Retarget_Rig, skeleton: domain.Skeleton) -> []domain.Clip {
+	if same_bones(target.source.skeleton, skeleton) {
+		return target.examples
+	}
+	out := make([]domain.Clip, len(target.examples))
+	for e, i in target.examples {
+		out[i] = fit_clip(e, target.source.skeleton, skeleton, {start = -1, end = -1, scale = 1})
+	}
+	return out
+}
+
+// Bone pairs onto another skeleton's bones by name, dropping those it lacks.
+@(private = "file")
+fit_pairs :: proc(pairs: []domain.Bone_Pair, from, skeleton: domain.Skeleton) -> []domain.Bone_Pair {
+	if same_bones(from, skeleton) {
+		return pairs
+	}
+	out := make([dynamic]domain.Bone_Pair)
+	for p in pairs {
+		if t := domain.find_bone(skeleton, from.bones[p.target].name); t >= 0 {
+			append(&out, domain.Bone_Pair{p.source, t})
+		}
+	}
+	return out[:]
+}
+
+// Bones onto another skeleton's bones by name, dropping those it lacks.
+@(private = "file")
+fit_bones :: proc(bones: []int, from, skeleton: domain.Skeleton) -> []int {
+	if same_bones(from, skeleton) {
+		return bones
+	}
+	out := make([dynamic]int)
+	for b in bones {
+		if t := domain.find_bone(skeleton, from.bones[b].name); t >= 0 {
+			append(&out, t)
+		}
+	}
+	return out[:]
+}

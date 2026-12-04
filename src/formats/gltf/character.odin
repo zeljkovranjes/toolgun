@@ -1,0 +1,898 @@
+package gltf
+
+import "base:intrinsics"
+import "core:encoding/json"
+import "core:math"
+import "core:math/linalg"
+import "core:path/filepath"
+import "core:slice"
+import "core:strings"
+
+import "../model"
+
+// Says whether a file a .gltf names (a texture), resolved as Loader resolves
+// buffers, exists; data is the loader's.
+Exists :: proc(data: rawptr, uri: string) -> bool
+
+// Reads a character the way the humanoid-rigger library's GltfMeshImporter
+// does: every mesh node of the active scene in node order, each primitive a
+// part with its vertices in the node's world (skinned ones baked by their
+// joints' bind), morph targets at their default weights, metres to
+// centimetres (glTF is already Y up, +Z forward), normals, UVs (through the
+// material's texture transform) and colours per triangle corner. Draco
+// primitives are decoded too.
+read_character :: proc(data: []byte, name, source_path: string, loader: Loader, exists: Exists = nil, allocator := context.allocator) -> (c: model.Imported_Character, error: string) {
+	context.allocator = allocator
+	d: Document
+	if error = load_document(&d, data, loader); error != "" {
+		return
+	}
+	nodes := d.nodes
+	count := len(nodes)
+	parents := make([]int, count, context.temp_allocator)
+	slice.fill(parents, -1)
+	for node, i in nodes {
+		for ch in array_of(node, "children") {
+			k := int(number(ch))
+			if k < 0 || k >= count || parents[k] != -1 {
+				return {}, "glTF node has an invalid child or multiple parents."
+			}
+			parents[k] = i
+		}
+	}
+	worlds := make([]matrix[4, 4]f32, count, context.temp_allocator)
+	states := make([]u8, count, context.temp_allocator)
+	for i in 0 ..< count {
+		if error = node_world(nodes, parents, worlds, states, i, 0); error != "" {
+			return
+		}
+	}
+	active := make([]bool, count, context.temp_allocator)
+	include :: proc(nodes: json.Array, active: []bool, i: int) -> bool {
+		if i < 0 || i >= len(nodes) {
+			return false
+		}
+		if active[i] {
+			return true
+		}
+		active[i] = true
+		for ch in array_of(nodes[i], "children") {
+			if !include(nodes, active, int(number(ch))) {
+				return false
+			}
+		}
+		return true
+	}
+	if scenes := array_of(d.root, "scenes"); len(scenes) > 0 {
+		selected := int(number_of(d.root, "scene", 0))
+		if selected < 0 || selected >= len(scenes) {
+			return {}, "Invalid glTF scene root."
+		}
+		for root in array_of(scenes[selected], "nodes") {
+			if !include(nodes, active, int(number(root))) {
+				return {}, "Invalid glTF scene root."
+			}
+		}
+	} else {
+		for i in 0 ..< count {
+			if parents[i] < 0 {
+				include(nodes, active, i)
+			}
+		}
+	}
+	warnings := make([dynamic]string)
+	embedded := make([dynamic]model.Embedded_Texture)
+	files := Character_Files{&d, source_path, loader, exists, &embedded, &warnings, ""}
+	materials := make([dynamic]model.Source_Material)
+	if !read_source_materials(&files, &materials) {
+		return {}, files.error
+	}
+	material_list := array_of(d.root, "materials")
+	mesh_list := array_of(d.root, "meshes")
+	skin_list := array_of(d.root, "skins")
+	parts := make([dynamic]model.Corner_Mesh)
+	bone_nodes := make([]bool, count, context.temp_allocator)
+	has_skin := false
+	for node_index in 0 ..< count {
+		if !active[node_index] {
+			continue
+		}
+		node := nodes[node_index]
+		mesh_value, has_mesh := object_get(node, "mesh")
+		if !has_mesh {
+			continue
+		}
+		mesh_id := int(number(mesh_value))
+		if mesh_id < 0 || mesh_id >= len(mesh_list) {
+			return {}, "Invalid glTF mesh index."
+		}
+		mesh := mesh_list[mesh_id]
+		primitive_index := 0
+		skin: []matrix[4, 4]f32
+		if skin_value, has := object_get(node, "skin"); has {
+			has_skin = true
+			skin_id := int(number(skin_value))
+			if skin_id < 0 || skin_id >= len(skin_list) {
+				return {}, "Invalid glTF skin index."
+			}
+			definition := skin_list[skin_id]
+			joints := array_of(definition, "joints")
+			inverse, has_inverse := accessor(&d, int(number_of(definition, "inverseBindMatrices", -1)))
+			if _, declared := object_get(definition, "inverseBindMatrices"); declared && (!has_inverse || inverse.components != 16) {
+				return {}, "Invalid glTF inverse bind matrices."
+			}
+			if has_inverse && inverse.count != len(joints) {
+				return {}, "glTF inverse bind count differs from its joints."
+			}
+			skin = make([]matrix[4, 4]f32, len(joints), context.temp_allocator)
+			for joint, j in joints {
+				id := int(number(joint))
+				if id < 0 || id >= count {
+					return {}, "Invalid or duplicate glTF skin joint."
+				}
+				repeats := 0
+				for other in joints {
+					if int(number(other)) == id {
+						repeats += 1
+					}
+				}
+				if bone_nodes[id] && repeats > 1 {
+					return {}, "Invalid or duplicate glTF skin joint."
+				}
+				bone_nodes[id] = true
+				// Matrices here are System.Numerics' row-vector Matrix4x4,
+				// m[row, column] = M(row+1)(column+1).
+				bind: matrix[4, 4]f32 = 1
+				if has_inverse {
+					for row in 0 ..< 4 {
+						for column in 0 ..< 4 {
+							bind[row, column] = read_float(inverse, j, row * 4 + column)
+						}
+					}
+				}
+				skin[j] = net_mul(bind, worlds[id])
+			}
+		}
+		for primitive in array_of(mesh, "primitives") {
+			attributes := object_of(primitive, "attributes")
+			compressed := object_of(object_of(primitive, "extensions"), "KHR_draco_mesh_compression")
+			draco_data: Primitive
+			if compressed != nil {
+				draco_data = draco_primitive(&d, compressed, attributes)
+				if !draco_data.has_position {
+					return {}, "glTF Draco primitive does not decode."
+				}
+			}
+			attribute :: proc(d: ^Document, attributes: json.Value, semantic: string, components, length: int) -> (a: Accessor, present: bool, error: string) {
+				value, has := object_get(attributes, semantic)
+				if !has {
+					return {}, false, ""
+				}
+				ok: bool
+				a, ok = accessor(d, int(number(value)))
+				if !ok || a.components != components {
+					return {}, false, strings.concatenate({"Invalid glTF accessor: ", semantic})
+				}
+				if a.count != length {
+					return {}, false, strings.concatenate({"glTF vertex attribute counts disagree: ", semantic})
+				}
+				return a, true, ""
+			}
+			positions: Accessor
+			if compressed != nil {
+				positions = draco_data.position
+			} else {
+				ok: bool
+				positions, ok = accessor(&d, int(number_of(attributes, "POSITION", -1)))
+				if !ok || positions.components != 3 {
+					return {}, "Invalid glTF POSITION accessor."
+				}
+			}
+			length := positions.count
+			mat := int(number_of(primitive, "material", -1))
+			if mat >= len(materials) || mat < -1 {
+				return {}, "Invalid glTF material index."
+			}
+			transform := UV_Transform{scale = {1, 1}}
+			if mat >= 0 && mat < len(material_list) {
+				if transform, error = uv_transform(material_list[mat]); error != "" {
+					return
+				}
+			}
+			normals, uv, colors: Accessor
+			has_normals, has_uv, has_colors: bool
+			if compressed != nil {
+				normals, has_normals = draco_data.normal, draco_data.has_normal
+				if transform.set == 0 {
+					uv, has_uv = draco_data.uv, draco_data.has_uv
+				}
+			} else {
+				if normals, has_normals, error = attribute(&d, attributes, "NORMAL", 3, length); error != "" {
+					return
+				}
+				set_name := strings.concatenate({"TEXCOORD_", int_text(transform.set)}, context.temp_allocator)
+				if uv, has_uv, error = attribute(&d, attributes, set_name, 2, length); error != "" {
+					return
+				}
+				if color_id, has := object_get(attributes, "COLOR_0"); has {
+					accessors := array_of(d.root, "accessors")
+					k := int(number(color_id))
+					width := k >= 0 && k < len(accessors) && string_of(accessors[k], "type") == "VEC3" ? 3 : 4
+					if colors, has_colors, error = attribute(&d, attributes, "COLOR_0", width, length); error != "" {
+						return
+					}
+				}
+			}
+			Joint_Set :: struct {
+				joints, weights: Accessor,
+			}
+			joint_sets := make([dynamic]Joint_Set, 0, 2, context.temp_allocator)
+			if skin != nil {
+				for set := 0;; set += 1 {
+					joints_name := strings.concatenate({"JOINTS_", int_text(set)}, context.temp_allocator)
+					if _, has := object_get(attributes, joints_name); !has {
+						break
+					}
+					joints, _, joints_error := attribute(&d, attributes, joints_name, 4, length)
+					if joints_error != "" {
+						return {}, joints_error
+					}
+					weights, has_weights, weights_error := attribute(&d, attributes, strings.concatenate({"WEIGHTS_", int_text(set)}, context.temp_allocator), 4, length)
+					if weights_error != "" {
+						return {}, weights_error
+					}
+					if !has_weights {
+						return {}, "glTF joints have no matching weights."
+					}
+					append(&joint_sets, Joint_Set{joints, weights})
+				}
+				if len(joint_sets) == 0 {
+					return {}, "A skinned glTF mesh has no joint/weight attributes."
+				}
+			}
+			Morph :: struct {
+				position, normal:         Accessor,
+				has_position, has_normal: bool,
+			}
+			targets := array_of(primitive, "targets")
+			morphs := make([]Morph, len(targets), context.temp_allocator)
+			for t, k in targets {
+				if p, has := object_get(t, "POSITION"); has {
+					morphs[k].position, morphs[k].has_position = accessor(&d, int(number(p)))
+				}
+				if n, has := object_get(t, "NORMAL"); has {
+					morphs[k].normal, morphs[k].has_normal = accessor(&d, int(number(n)))
+				}
+				if morphs[k].has_position && morphs[k].position.count != length || morphs[k].has_normal && morphs[k].normal.count != length {
+					return {}, "Invalid glTF morph target count."
+				}
+			}
+			default_weights := array_of(node, "weights")
+			if _, has := object_get(node, "weights"); !has {
+				default_weights = array_of(mesh, "weights")
+			}
+			vertices := make([][3]f32, length)
+			vertex_normals: [][3]f32 = has_normals ? make([][3]f32, length, context.temp_allocator) : nil
+			for v in 0 ..< length {
+				p := [3]f32{read_float(positions, v, 0), read_float(positions, v, 1), read_float(positions, v, 2)}
+				n: [3]f32
+				if has_normals {
+					n = {read_float(normals, v, 0), read_float(normals, v, 1), read_float(normals, v, 2)}
+				}
+				for morph, target in morphs {
+					weight := target < len(default_weights) ? f32(number(default_weights[target])) : 0
+					if weight == 0 {
+						continue
+					}
+					if morph.has_position {
+						p += [3]f32{read_float(morph.position, v, 0), read_float(morph.position, v, 1), read_float(morph.position, v, 2)} * weight
+					}
+					if morph.has_normal {
+						n += [3]f32{read_float(morph.normal, v, 0), read_float(morph.normal, v, 1), read_float(morph.normal, v, 2)} * weight
+					}
+				}
+				transform_matrix := worlds[node_index]
+				if skin != nil {
+					transform_matrix = {}
+					total: f32 = 0
+					for set in joint_sets {
+						for k in 0 ..< 4 {
+							joint := int(read_uint(set.joints, v, k))
+							weight := read_float(set.weights, v, k)
+							if joint < 0 || joint >= len(skin) || weight - weight != 0 || weight < 0 {
+								return {}, "Invalid glTF skin influence."
+							}
+							transform_matrix += scaled(skin[joint], weight)
+							total += weight
+						}
+					}
+					if total <= 1e-8 {
+						return {}, "glTF skin has an unweighted vertex."
+					}
+					transform_matrix = scaled(transform_matrix, 1 / total)
+				}
+				vertices[v] = net_transform(p, transform_matrix) * 100
+				if has_normals {
+					if linalg.determinant(transform_matrix) == 0 {
+						return {}, "Singular glTF mesh/skin transform."
+					}
+					// TransformNormal(n, Transpose(Invert(m))) with row vectors is Invert(m) times the column n.
+					normal := (linalg.inverse(transform_matrix) * [4]f32{n.x, n.y, n.z, 0}).xyz
+					length_sq := linalg.dot(normal, normal)
+					vertex_normals[v] = length_sq > 1e-12 ? normal / math.sqrt(length_sq) : {}
+				}
+			}
+			indices: []i32
+			if compressed != nil {
+				indices = make([]i32, draco_data.index.count, context.temp_allocator)
+				for &index, k in indices {
+					index = i32(read_uint(draco_data.index, k, 0))
+				}
+			} else if index_value, has := object_get(primitive, "indices"); has {
+				index_accessor, ok := accessor(&d, int(number(index_value)))
+				if !ok || index_accessor.components != 1 {
+					return {}, "Invalid glTF index accessor."
+				}
+				indices = make([]i32, index_accessor.count, context.temp_allocator)
+				for &index, k in indices {
+					index = i32(read_uint(index_accessor, k, 0))
+				}
+			} else {
+				indices = make([]i32, length, context.temp_allocator)
+				for &index, k in indices {
+					index = i32(k)
+				}
+			}
+			for index in indices {
+				if index < 0 || int(index) >= length {
+					return {}, "glTF index exceeds vertex count."
+				}
+			}
+			triangles: []i32
+			if triangles, error = triangulate(indices, int(number_of(primitive, "mode", 4))); error != "" {
+				return
+			}
+			if skin == nil && linalg.determinant(worlds[node_index]) < 0 {
+				for t := 0; t + 2 < len(triangles); t += 3 {
+					triangles[t + 1], triangles[t + 2] = triangles[t + 2], triangles[t + 1]
+				}
+			}
+			if has_colors && mat < 0 {
+				mat = len(materials)
+				m := model.SOURCE_MATERIAL_DEFAULT
+				m.name = "Vertex colors"
+				m.color_factor = [3]f32{1, 1, 1}
+				m.authored_pbr = true
+				m.metallic_factor = 0
+				append(&materials, m)
+			}
+			if has_colors {
+				materials[mat].vertex_colors = true
+			}
+			base_name := string_of(node, "name")
+			if _, has := object_get(node, "name"); !has {
+				base_name = string_of(mesh, "name")
+				if _, has_mesh_name := object_get(mesh, "name"); !has_mesh_name {
+					base_name = strings.concatenate({"mesh_", int_text(node_index)})
+				}
+			}
+			part_name := strings.concatenate({base_name, "_", int_text(primitive_index)})
+			primitive_index += 1
+			corners := len(triangles)
+			part := model.Corner_Mesh {
+				name      = part_name,
+				vertices  = vertices,
+				triangles = triangles,
+				kind      = model.classify_mesh(part_name),
+			}
+			if has_normals {
+				part.corner_normals = make([][3]f32, corners)
+				for t, k in triangles {
+					part.corner_normals[k] = vertex_normals[t]
+				}
+			}
+			if has_uv {
+				part.corner_uvs = make([][2]f32, corners)
+				c := math.cos(transform.rotation)
+				s := math.sin(transform.rotation)
+				for t, k in triangles {
+					p := [2]f32{read_float(uv, int(t), 0), read_float(uv, int(t), 1)} * transform.scale
+					p = [2]f32{c * p.x - s * p.y, s * p.x + c * p.y} + transform.offset
+					part.corner_uvs[k] = {p.x, 1 - p.y}
+				}
+			}
+			if has_colors {
+				part.corner_colors = make([][4]f32, corners)
+				for t, k in triangles {
+					a := colors.components == 4 ? read_float(colors, int(t), 3) : 1
+					part.corner_colors[k] = {read_float(colors, int(t), 0), read_float(colors, int(t), 1), read_float(colors, int(t), 2), a}
+				}
+			}
+			part.triangle_materials = make([]i32, corners / 3)
+			slice.fill(part.triangle_materials, i32(mat))
+			append(&parts, part)
+		}
+	}
+	// Existing bones: skin joints by depth, then index.
+	ordered := make([dynamic]int, 0, 16, context.temp_allocator)
+	for i in 0 ..< count {
+		if bone_nodes[i] {
+			append(&ordered, i)
+		}
+	}
+	depth :: proc(parents: []int, i: int) -> int {
+		n, k := 0, i
+		for parents[k] >= 0 {
+			n += 1
+			k = parents[k]
+		}
+		return n
+	}
+	context.user_ptr = &parents
+	slice.stable_sort_by(ordered[:], proc(a, b: int) -> bool {
+		parents := (^[]int)(context.user_ptr)^
+		return depth(parents, a) < depth(parents, b)
+	})
+	bone_id := make(map[int]int, len(ordered), context.temp_allocator)
+	for n, i in ordered {
+		bone_id[n] = i
+	}
+	bones := make([]model.Source_Bone, len(ordered))
+	for n, i in ordered {
+		parent := parents[n]
+		for parent >= 0 && !(parent in bone_id) {
+			parent = parents[parent]
+		}
+		bone_name := string_of(nodes[n], "name")
+		if _, has := object_get(nodes[n], "name"); !has {
+			bone_name = strings.concatenate({"node_", int_text(n)})
+		}
+		bones[i] = {name = bone_name, parent = parent < 0 ? -1 : bone_id[parent], position = {worlds[n][3, 0], worlds[n][3, 1], worlds[n][3, 2]} * 100}
+	}
+	// Warnings once each.
+	unique := make([dynamic]string, 0, len(warnings))
+	outer: for w in warnings {
+		for seen in unique {
+			if seen == w {
+				continue outer
+			}
+		}
+		append(&unique, w)
+	}
+	c.name = name
+	c.source_path = source_path
+	c.source_unit_cm = 100
+	c.source_up_axis = 1
+	c.meshes = parts[:]
+	c.materials = materials[:]
+	c.embedded_textures = embedded[:]
+	c.existing_bones = bones
+	c.has_existing_skin = has_skin
+	c.import_warnings = unique[:]
+	return c, ""
+}
+
+// A node's world matrix from its matrix or TRS, parents first, as
+// GltfMeshImporter builds it with .NET 10's Matrix4x4 (row vectors:
+// local = Scale * Rotation * Translation, world = local * parent).
+@(private = "file")
+node_world :: proc(nodes: json.Array, parents: []int, worlds: []matrix[4, 4]f32, states: []u8, i, depth: int) -> (error: string) {
+	if states[i] == 2 {
+		return ""
+	}
+	if states[i] == 1 || depth > 256 {
+		return "glTF node hierarchy is cyclic or too deep."
+	}
+	states[i] = 1
+	node := nodes[i]
+	local: matrix[4, 4]f32
+	if m, has_matrix := object_get(node, "matrix"); has_matrix {
+		values, _ := m.(json.Array)
+		_, has_r := object_get(node, "rotation")
+		_, has_t := object_get(node, "translation")
+		_, has_s := object_get(node, "scale")
+		if len(values) != 16 || has_r || has_t || has_s {
+			return "Invalid glTF node matrix/TRS combination."
+		}
+		for row in 0 ..< 4 {
+			for column in 0 ..< 4 {
+				local[row, column] = f32(number(values[row * 4 + column]))
+			}
+		}
+	} else {
+		vector :: proc(node: json.Value, key: string, fallback: [3]f32) -> [3]f32 {
+			v := array_of(node, key)
+			return len(v) == 3 ? [3]f32{f32(number(v[0])), f32(number(v[1])), f32(number(v[2]))} : fallback
+		}
+		q: quaternion128 = 1
+		if r := array_of(node, "rotation"); len(r) == 4 {
+			q = quaternion(x = f32(number(r[0])), y = f32(number(r[1])), z = f32(number(r[2])), w = f32(number(r[3])))
+		} else if _, has := object_get(node, "rotation"); has {
+			return "Invalid glTF node rotation."
+		}
+		length_sq := (q.x * q.x + q.y * q.y) + (q.z * q.z + q.w * q.w)
+		if length_sq - length_sq != 0 || length_sq < 1e-10 {
+			return "Invalid glTF node rotation."
+		}
+		// Quaternion.Normalize: each part divided by the length.
+		l := math.sqrt(length_sq)
+		q = quaternion(x = q.x / l, y = q.y / l, z = q.z / l, w = q.w / l)
+		s := vector(node, "scale", {1, 1, 1})
+		t := vector(node, "translation", {})
+		scale := matrix[4, 4]f32{s.x, 0, 0, 0, 0, s.y, 0, 0, 0, 0, s.z, 0, 0, 0, 0, 1}
+		translation := matrix[4, 4]f32{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, t.x, t.y, t.z, 1}
+		local = net_mul(net_mul(scale, net_from_quaternion(q)), translation)
+	}
+	if parents[i] >= 0 {
+		if error = node_world(nodes, parents, worlds, states, parents[i], depth + 1); error != "" {
+			return
+		}
+		local = net_mul(local, worlds[parents[i]])
+	}
+	worlds[i] = local
+	states[i] = 2
+	return ""
+}
+
+// Matrix4x4 operator * as .NET 10 computes it: each row is Vector4.Transform,
+// the first term multiplied, the rest added with fused multiply-adds.
+@(private = "file")
+net_mul :: proc "contextless" (a, b: matrix[4, 4]f32) -> (out: matrix[4, 4]f32) {
+	for r in 0 ..< 4 {
+		for c in 0 ..< 4 {
+			x := b[0, c] * a[r, 0]
+			x = intrinsics.fused_mul_add(b[1, c], a[r, 1], x)
+			x = intrinsics.fused_mul_add(b[2, c], a[r, 2], x)
+			out[r, c] = intrinsics.fused_mul_add(b[3, c], a[r, 3], x)
+		}
+	}
+	return
+}
+
+// Vector3.Transform(p, m) as .NET 10 computes it: X * p.x, fused
+// multiply-adds for Y and Z, then + W.
+@(private = "file")
+net_transform :: proc "contextless" (p: [3]f32, m: matrix[4, 4]f32) -> (out: [3]f32) {
+	for c in 0 ..< 3 {
+		x := m[0, c] * p.x
+		x = intrinsics.fused_mul_add(m[1, c], p.y, x)
+		x = intrinsics.fused_mul_add(m[2, c], p.z, x)
+		out[c] = x + m[3, c]
+	}
+	return
+}
+
+// Matrix4x4.CreateFromQuaternion.
+@(private = "file")
+net_from_quaternion :: proc "contextless" (q: quaternion128) -> matrix[4, 4]f32 {
+	xx, yy, zz := q.x * q.x, q.y * q.y, q.z * q.z
+	xy, wz, xz, wy, yz, wx := q.x * q.y, q.z * q.w, q.z * q.x, q.y * q.w, q.y * q.z, q.x * q.w
+	return matrix[4, 4]f32 {
+		1 - 2 * (yy + zz), 2 * (xy + wz), 2 * (xz - wy), 0,
+		2 * (xy - wz), 1 - 2 * (zz + xx), 2 * (yz + wx), 0,
+		2 * (xz + wy), 2 * (yz - wx), 1 - 2 * (yy + xx), 0,
+		0, 0, 0, 1,
+	}
+}
+
+// GltfMeshImporter.Triangulate: lists, strips and fans to triangle lists,
+// strips and fans dropping degenerate triangles.
+@(private = "file")
+triangulate :: proc(indices: []i32, mode: int) -> (result: []i32, error: string) {
+	if mode == 4 {
+		if len(indices) % 3 != 0 {
+			return nil, "Invalid glTF triangle count."
+		}
+		return slice.clone(indices), ""
+	}
+	if mode != 5 && mode != 6 {
+		return nil, "glTF lines/points must be converted to triangle meshes before importing."
+	}
+	out := make([dynamic]i32, 0, len(indices) * 3)
+	for i in 2 ..< len(indices) {
+		a := mode == 6 ? indices[0] : indices[i - 2]
+		b, c := indices[i - 1], indices[i]
+		if mode == 5 && i & 1 != 0 {
+			a, b = b, a
+		}
+		if a != b && b != c && a != c {
+			append(&out, a, b, c)
+		}
+	}
+	return out[:], ""
+}
+
+@(private = "file")
+UV_Transform :: struct {
+	set:      int,
+	offset:   [2]f32,
+	scale:    [2]f32,
+	rotation: f32,
+}
+
+// GltfMaterials.UvTransform: the one UV set and KHR_texture_transform every
+// texture of a material shares.
+@(private = "file")
+uv_transform :: proc(material: json.Value) -> (result: UV_Transform, error: string) {
+	infos := make([dynamic]json.Value, 0, 5, context.temp_allocator)
+	sg := object_of(object_of(material, "extensions"), "KHR_materials_pbrSpecularGlossiness")
+	_, is_sg := sg.(json.Object)
+	workflow := is_sg ? sg : object_of(material, "pbrMetallicRoughness")
+	names := is_sg ? []string{"diffuseTexture", "specularGlossinessTexture"} : []string{"baseColorTexture", "metallicRoughnessTexture"}
+	for name in names {
+		if v := object_of(workflow, name); is_object(v) {
+			append(&infos, v)
+		}
+	}
+	for name in ([]string{"normalTexture", "occlusionTexture", "emissiveTexture"}) {
+		if v := object_of(material, name); is_object(v) {
+			append(&infos, v)
+		}
+	}
+	found := false
+	for info in infos {
+		transform := object_of(object_of(info, "extensions"), "KHR_texture_transform")
+		t := UV_Transform{scale = {1, 1}}
+		t.set = int(number_of(info, "texCoord", 0))
+		if v, has := object_get(transform, "texCoord"); has {
+			t.set = int(number(v))
+		}
+		pair :: proc(transform: json.Value, name: string, fallback: [2]f32) -> [2]f32 {
+			v := array_of(transform, name)
+			return len(v) >= 2 ? [2]f32{f32(number(v[0])), f32(number(v[1]))} : fallback
+		}
+		t.offset = pair(transform, "offset", {})
+		t.scale = pair(transform, "scale", {1, 1})
+		t.rotation = f32(number_of(transform, "rotation", 0))
+		if found && t != result {
+			return {}, "This material uses different UV sets or transforms per texture. Bake them to one UV set before importing."
+		}
+		result = t
+		found = true
+	}
+	if !found {
+		result = {scale = {1, 1}}
+	}
+	return result, ""
+}
+
+@(private = "file")
+is_object :: proc(v: json.Value) -> bool {
+	_, ok := v.(json.Object)
+	return ok
+}
+
+@(private = "file")
+Character_Files :: struct {
+	d:           ^Document,
+	source_path: string,
+	loader:      Loader,
+	exists:      Exists,
+	embedded:    ^[dynamic]model.Embedded_Texture,
+	warnings:    ^[dynamic]string,
+	error:       string,
+}
+
+// ModelImporter.DependencyPath: a relative URI against the model's folder.
+@(private = "file")
+dependency_path :: proc(model_path, uri: string) -> (path: string, ok: bool) {
+	relative := unescape(uri)
+	if model_path == "" || filepath.is_abs(relative) || strings.contains_rune(relative, ':') {
+		return "", false
+	}
+	joined, _ := filepath.join({filepath.dir(model_path), relative})
+	return joined, true
+}
+
+@(private = "file")
+unescape :: proc(s: string) -> string {
+	if !strings.contains_rune(s, '%') {
+		return s
+	}
+	out := make([dynamic]byte, 0, len(s))
+	hex :: proc(c: byte) -> int {
+		switch c {
+		case '0' ..= '9':
+			return int(c - '0')
+		case 'a' ..= 'f':
+			return int(c - 'a' + 10)
+		case 'A' ..= 'F':
+			return int(c - 'A' + 10)
+		}
+		return -1
+	}
+	for i := 0; i < len(s); i += 1 {
+		if s[i] == '%' && i + 2 < len(s) && hex(s[i + 1]) >= 0 && hex(s[i + 2]) >= 0 {
+			append(&out, byte(hex(s[i + 1]) * 16 + hex(s[i + 2])))
+			i += 2
+		} else {
+			append(&out, s[i])
+		}
+	}
+	return string(out[:])
+}
+
+// A texture reference: a path beside the model (warning when missing), or
+// the name of an embedded image ("gltf_image_N.png").
+@(private = "file")
+texture_of :: proc(f: ^Character_Files, info: json.Value) -> (name: string, ok: bool) {
+	if !is_object(info) {
+		return "", true
+	}
+	textures := array_of(f.d.root, "textures")
+	images := array_of(f.d.root, "images")
+	t := int(number_of(info, "index", -1))
+	if t < 0 || t >= len(textures) {
+		f.error = "Invalid glTF texture index."
+		return "", false
+	}
+	texture := textures[t]
+	webp := object_of(object_of(texture, "extensions"), "EXT_texture_webp")
+	source := is_object(webp) ? webp : texture
+	index := int(number_of(source, "source", -1))
+	if index < 0 || index >= len(images) {
+		f.error = "Invalid glTF image index."
+		return "", false
+	}
+	image := images[index]
+	uri := string_of(image, "uri")
+	if uri != "" && !strings.has_prefix(strings.to_lower(uri, context.temp_allocator), "data:") {
+		requested, relative := dependency_path(f.source_path, uri)
+		if !relative {
+			f.error = "Model dependencies must use local relative paths."
+		return "", false
+		}
+		exists := f.exists == nil || f.exists(f.loader.data, uri)
+		label := string_of(image, "name")
+		if !exists && label != "" && filepath.base(label) == label {
+			if f.exists != nil && f.exists(f.loader.data, label) {
+				alternate, _ := dependency_path(f.source_path, label)
+				append(f.warnings, strings.concatenate({"Texture '", uri, "' was recovered from '", label, "'."}))
+				return alternate, true
+			}
+		}
+		if !exists {
+			append(f.warnings, strings.concatenate({"Texture '", uri, "' is missing."}))
+		}
+		return requested, true
+	}
+	mime := string_of(image, "mimeType")
+	if mime == "" && uri != "" {
+		end := strings.index_byte(uri, ';')
+		mime = end > 5 ? uri[5:end] : ""
+	}
+	extension := ""
+	switch mime {
+	case "image/png":
+		extension = ".png"
+	case "image/jpeg":
+		extension = ".jpg"
+	case "image/webp":
+		extension = ".webp"
+	case:
+		f.error = strings.concatenate({"Unsupported glTF image format: ", mime})
+		return "", false
+	}
+	name = strings.concatenate({"gltf_image_", int_text(index), extension})
+	for e in f.embedded {
+		if strings.equal_fold(e.name, name) {
+			return name, true
+		}
+	}
+	bytes: []byte
+	if view, has := object_get(image, "bufferView"); has {
+		v := int(number(view))
+		if v < 0 || v >= len(f.d.views) {
+			f.error = "Invalid glTF image buffer view."
+		return "", false
+		}
+		bv := f.d.views[v]
+		buffer := int(number_of(bv, "buffer", 0))
+		start := int(number_of(bv, "byteOffset", 0))
+		length := int(number_of(bv, "byteLength", 0))
+		if buffer >= len(f.d.buffers) || start + length > len(f.d.buffers[buffer]) {
+			f.error = "Invalid glTF image buffer view."
+		return "", false
+		}
+		bytes = f.d.buffers[buffer][start:][:length]
+	} else {
+		bytes = data_uri(uri)
+	}
+	append(f.embedded, model.Embedded_Texture{name = name, data = bytes})
+	return name, true
+}
+
+// GltfMaterials.Read: every material with its PBR factors and textures;
+// specular/glossiness converted, its inputs kept.
+@(private = "file")
+read_source_materials :: proc(f: ^Character_Files, out: ^[dynamic]model.Source_Material) -> bool {
+	materials := array_of(f.d.root, "materials")
+	number_f :: proc(v: json.Value, key: string, fallback: f32) -> f32 {
+		value, found := object_get(v, key)
+		if !found {
+			return fallback
+		}
+		#partial switch _ in value {
+		case json.Float, json.Integer:
+			return f32(number(value))
+		}
+		return fallback
+	}
+	for m, i in materials {
+		pbr := object_of(m, "pbrMetallicRoughness")
+		extensions := object_of(m, "extensions")
+		sg := object_of(extensions, "KHR_materials_pbrSpecularGlossiness")
+		if is_object(sg) {
+			pbr = nil
+		}
+		factor := array_of(pbr, "baseColorFactor")
+		emissive := array_of(m, "emissiveFactor")
+		alpha := string_of(m, "alphaMode")
+		if alpha == "" {
+			alpha = "OPAQUE"
+		}
+		r := model.SOURCE_MATERIAL_DEFAULT
+		r.name = string_of(m, "name")
+		if _, has := object_get(m, "name"); !has {
+			r.name = strings.concatenate({"material_", int_text(i)})
+		}
+		r.authored_pbr = true
+		r.unlit = is_object(object_of(extensions, "KHR_materials_unlit"))
+		r.color_factor = len(factor) >= 3 ? [3]f32{f32(number(factor[0])), f32(number(factor[1])), f32(number(factor[2]))} : [3]f32{1, 1, 1}
+		r.opacity_factor = len(factor) >= 4 ? f32(number(factor[3])) : 1
+		r.color_texture = texture_of(f, object_of(pbr, "baseColorTexture")) or_return
+		r.metallic_roughness_texture = texture_of(f, object_of(pbr, "metallicRoughnessTexture")) or_return
+		r.metallic_factor = number_f(pbr, "metallicFactor", 1)
+		r.roughness_factor = number_f(pbr, "roughnessFactor", 1)
+		r.normal_texture = texture_of(f, object_of(m, "normalTexture")) or_return
+		r.occlusion_texture = texture_of(f, object_of(m, "occlusionTexture")) or_return
+		r.emissive_texture = texture_of(f, object_of(m, "emissiveTexture")) or_return
+		r.normal_scale = number_f(object_of(m, "normalTexture"), "scale", 1)
+		r.occlusion_strength = number_f(object_of(m, "occlusionTexture"), "strength", 1)
+		r.emissive_factor = len(emissive) >= 3 ? [3]f32{f32(number(emissive[0])), f32(number(emissive[1])), f32(number(emissive[2]))} : {}
+		r.emissive_strength = number_f(object_of(extensions, "KHR_materials_emissive_strength"), "emissiveStrength", 1)
+		r.double_sided = bool_of(m, "doubleSided")
+		r.alpha_test = alpha == "MASK"
+		r.translucent = alpha == "BLEND"
+		r.alpha_cutoff = number_f(m, "alphaCutoff", 0.5)
+		finite :: proc(x: f32) -> bool {return x - x == 0}
+		if !finite(r.emissive_strength) || r.emissive_strength < 0 || !finite(r.normal_scale) || !finite(r.occlusion_strength) || r.occlusion_strength < 0 || r.occlusion_strength > 1 {
+			f.error = strings.concatenate({"Material '", r.name, "' has an invalid emission, normal or occlusion strength."})
+			return false
+		}
+		if is_object(sg) {
+			diffuse := array_of(sg, "diffuseFactor")
+			specular := array_of(sg, "specularFactor")
+			source := model.SPEC_GLOSS_DEFAULT
+			if len(diffuse) >= 4 {
+				source.diffuse_factor = {f32(number(diffuse[0])), f32(number(diffuse[1])), f32(number(diffuse[2])), f32(number(diffuse[3]))}
+			}
+			if len(specular) >= 3 {
+				source.specular_factor = {f32(number(specular[0])), f32(number(specular[1])), f32(number(specular[2]))}
+			}
+			source.glossiness_factor = number_f(sg, "glossinessFactor", 1)
+			source.diffuse_texture = texture_of(f, object_of(sg, "diffuseTexture")) or_return
+			source.specular_glossiness_texture = texture_of(f, object_of(sg, "specularGlossinessTexture")) or_return
+			color, opacity, metallic, roughness := model.spec_gloss_evaluate(source, {1, 1, 1, 1}, {1, 1, 1, 1})
+			r.specular_glossiness = source
+			r.color_texture = source.diffuse_texture
+			r.color_factor = color
+			r.opacity_factor = opacity
+			r.metallic_roughness_texture = ""
+			r.metallic_factor = metallic
+			r.roughness_factor = roughness
+		}
+		append(out, r)
+	}
+	return true
+}
+
+@(private = "file")
+scaled :: proc(m: matrix[4, 4]f32, s: f32) -> (out: matrix[4, 4]f32) {
+	for column in 0 ..< 4 {
+		for row in 0 ..< 4 {
+			out[row, column] = m[row, column] * s
+		}
+	}
+	return
+}

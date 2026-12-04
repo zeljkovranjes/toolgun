@@ -1,0 +1,189 @@
+{
+	"name": "smpl_x",
+	"label": "SMPL-X",
+	"prefixes": [
+		"m_avg_",
+		"f_avg_"
+	],
+	"rest_pose": "T",
+	"up_axis": "Y",
+	"units": "m",
+	"root": "hips",
+	"root_bone": "",
+	"bones": {
+		"hips": [
+			"Pelvis"
+		],
+		"spine_1": [
+			"Spine1"
+		],
+		"spine_2": [
+			"Spine2"
+		],
+		"spine_3": [
+			"Spine3",
+			"Spine2"
+		],
+		"neck": [
+			"Neck"
+		],
+		"head": [
+			"Head"
+		],
+		"clavicle_l": [
+			"L_Collar",
+			"left_collar"
+		],
+		"upper_arm_l": [
+			"L_Shoulder",
+			"left_shoulder"
+		],
+		"forearm_l": [
+			"L_Elbow",
+			"left_elbow"
+		],
+		"hand_l": [
+			"L_Wrist",
+			"left_wrist"
+		],
+		"clavicle_r": [
+			"R_Collar",
+			"right_collar"
+		],
+		"upper_arm_r": [
+			"R_Shoulder",
+			"right_shoulder"
+		],
+		"forearm_r": [
+			"R_Elbow",
+			"right_elbow"
+		],
+		"hand_r": [
+			"R_Wrist",
+			"right_wrist"
+		],
+		"thigh_l": [
+			"L_Hip",
+			"left_hip"
+		],
+		"calf_l": [
+			"L_Knee",
+			"left_knee"
+		],
+		"foot_l": [
+			"L_Ankle",
+			"left_ankle"
+		],
+		"toe_l": [
+			"L_Foot",
+			"left_foot"
+		],
+		"thigh_r": [
+			"R_Hip",
+			"right_hip"
+		],
+		"calf_r": [
+			"R_Knee",
+			"right_knee"
+		],
+		"foot_r": [
+			"R_Ankle",
+			"right_ankle"
+		],
+		"toe_r": [
+			"R_Foot",
+			"right_foot"
+		],
+		"thumb_1_l": [
+			"left_thumb1"
+		],
+		"thumb_2_l": [
+			"left_thumb2"
+		],
+		"thumb_3_l": [
+			"left_thumb3"
+		],
+		"index_1_l": [
+			"left_index1"
+		],
+		"index_2_l": [
+			"left_index2"
+		],
+		"index_3_l": [
+			"left_index3"
+		],
+		"middle_1_l": [
+			"left_middle1"
+		],
+		"middle_2_l": [
+			"left_middle2"
+		],
+		"middle_3_l": [
+			"left_middle3"
+		],
+		"ring_1_l": [
+			"left_ring1"
+		],
+		"ring_2_l": [
+			"left_ring2"
+		],
+		"ring_3_l": [
+			"left_ring3"
+		],
+		"pinky_1_l": [
+			"left_pinky1"
+		],
+		"pinky_2_l": [
+			"left_pinky2"
+		],
+		"pinky_3_l": [
+			"left_pinky3"
+		],
+		"thumb_1_r": [
+			"right_thumb1"
+		],
+		"thumb_2_r": [
+			"right_thumb2"
+		],
+		"thumb_3_r": [
+			"right_thumb3"
+		],
+		"index_1_r": [
+			"right_index1"
+		],
+		"index_2_r": [
+			"right_index2"
+		],
+		"index_3_r": [
+			"right_index3"
+		],
+		"middle_1_r": [
+			"right_middle1"
+		],
+		"middle_2_r": [
+			"right_middle2"
+		],
+		"middle_3_r": [
+			"right_middle3"
+		],
+		"ring_1_r": [
+			"right_ring1"
+		],
+		"ring_2_r": [
+			"right_ring2"
+		],
+		"ring_3_r": [
+			"right_ring3"
+		],
+		"pinky_1_r": [
+			"right_pinky1"
+		],
+		"pinky_2_r": [
+			"right_pinky2"
+		],
+		"pinky_3_r": [
+			"right_pinky3"
+		]
+	},
+	"twist_bones": []
+}

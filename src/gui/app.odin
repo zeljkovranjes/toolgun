@@ -20,6 +20,8 @@ Screen :: enum {
 	Doctor,
 	Install,
 	New_Project,
+	// The tools users turn on, and where they open.
+	Tools,
 }
 
 App :: struct {
@@ -36,6 +38,9 @@ App :: struct {
 	project:    Project_State,
 	new:        New_Project_State,
 	update:     Update_Modal,
+	retarget:   Retarget_State,
+	rigger:     Rigger_State,
+	arm:        Arm_State,
 	setup:      Setup_Modal,
 	hook:       Hook_State,
 	// The window's own settings, apart from the CLI's (rule CL6).
@@ -72,7 +77,7 @@ app_busy :: proc() -> bool {
 		app.setup.running,
 		app.doctor.move_plan,
 		app.doctor.moving,
-	)
+	) || retarget_busy() || rigger_busy() || arm_busy()
 }
 
 app_frame :: proc() {
@@ -115,6 +120,8 @@ app_frame :: proc() {
 					install_screen()
 				case .New_Project:
 					new_project_screen()
+				case .Tools:
+					tools_screen()
 				}
 			}
 		}
@@ -139,7 +146,7 @@ go :: proc(screen: Screen) {
 		doctor_enter()
 	case .New_Project:
 		new_project_enter()
-	case .Home, .Projects, .Project, .Install:
+	case .Home, .Projects, .Project, .Install, .Tools:
 	}
 }
 
@@ -160,6 +167,8 @@ screen_name :: proc(screen: Screen) -> string {
 		return "Install"
 	case .New_Project:
 		return "New project"
+	case .Tools:
+		return "Tools"
 	}
 	return ""
 }
@@ -184,7 +193,7 @@ shortcuts :: proc() {
 			doctor_run()
 		case .Install:
 			install_look_again()
-		case .Home, .New_Project:
+		case .Home, .New_Project, .Tools:
 		}
 	}
 }
@@ -216,6 +225,8 @@ sidebar :: proc() {
 		nav("Projects", .Projects, app.screen == .Projects || app.screen == .Project || app.screen == .New_Project)
 		nav("Doctor", .Doctor, app.screen == .Doctor)
 		nav("Install", .Install, app.screen == .Install)
+		nav("Tools", .Tools, app.screen == .Tools)
+		tools_sidebar()
 	}
 }
 
@@ -259,6 +270,32 @@ Dialog :: enum {
 	Open_Project,
 	Install_Folder,
 	New_Project_Folder,
+	Retarget_Source,
+	Retarget_Target,
+	Retarget_Output,
+	Retarget_Output_Folder,
+	// A file or folder added to the retargeter's batch.
+	Retarget_Batch,
+	// A source or target of the retargeter's two-character mode.
+	Retarget_Duo_File,
+	// A Toyxyz Blender Retargeter bone mapping file read onto both rigs, or
+	// written from them.
+	Retarget_Toyxyz_Import,
+	Retarget_Toyxyz_Export,
+	// The rigger's character file, and the folder it saves to.
+	Rigger_File,
+	Rigger_Folder,
+	// Smart Port's source model and target character.
+	Smartport_Source,
+	Smartport_Target,
+	// The Arm Retargeter: source files (several at once), a custom target
+	// model or FBX of hands, a model to add to, the project, a weapon model.
+	Arm_Sources,
+	Arm_Target_Model,
+	Arm_Target_Hands,
+	Arm_Output,
+	Arm_Project,
+	Arm_Weapon,
 }
 
 @(private = "file")
@@ -267,6 +304,8 @@ dialog_lock: sync.Mutex
 dialog_answer: struct {
 	purpose: Dialog,
 	path:    string,
+	// Every file chosen, for a dialog that takes several.
+	paths:   []string,
 }
 
 dialog_open_folder :: proc(purpose: Dialog, start := "") {
@@ -274,9 +313,62 @@ dialog_open_folder :: proc(purpose: Dialog, start := "") {
 	sdl.ShowOpenFolderDialog(dialog_done, rawptr(uintptr(purpose)), ui.window, location, false)
 }
 
-dialog_open_file :: proc(purpose: Dialog) {
-	@(static) filters := [1]sdl.DialogFileFilter{{name = "s&box project", pattern = "sbproj"}}
-	sdl.ShowOpenFileDialog(dialog_done, rawptr(uintptr(purpose)), ui.window, &filters[0], 1, nil, false)
+dialog_open_file :: proc(purpose: Dialog, many := false) {
+	@(static) project := [1]sdl.DialogFileFilter{{name = "s&box project", pattern = "sbproj"}}
+	// The formats the retargeter reads, sources and custom targets alike.
+	@(static) animation := [2]sdl.DialogFileFilter {
+		{name = "Rigs and animations (FBX, glTF/GLB/VRM, BVH, VMDL/.skel, DMX, MDL, MMD PMX/PMD/VMD/VPD, RenderWare DFF/ANM/AN5, EA ANT CBA)", pattern = "fbx;glb;gltf;vrm;bvh;vmdl;skel;mdl;dmx;pmx;pmd;vmd;vpd;dff;anm;an5;cba"},
+		{name = "All files", pattern = "*"},
+	}
+	@(static) model := [1]sdl.DialogFileFilter{{name = "s&box model", pattern = "vmdl"}}
+	@(static) character := [2]sdl.DialogFileFilter {
+		{name = "Characters (FBX, OBJ, glTF, GLB)", pattern = "fbx;obj;gltf;glb"},
+		{name = "All files", pattern = "*"},
+	}
+	@(static) any_model := [2]sdl.DialogFileFilter{{name = "s&box model, editable or compiled", pattern = "vmdl;vmdl_c"}, {name = "All files", pattern = "*"}}
+	@(static) arm_sources := [2]sdl.DialogFileFilter{{name = "First-person animation (FBX) or weapon model (VMDL)", pattern = "fbx;vmdl;vmdl_c"}, {name = "All files", pattern = "*"}}
+	@(static) fbx := [1]sdl.DialogFileFilter{{name = "FBX", pattern = "fbx"}}
+	@(static) weapon := [1]sdl.DialogFileFilter{{name = "Weapon model (VMDL or FBX)", pattern = "vmdl;vmdl_c;fbx"}}
+	filters: []sdl.DialogFileFilter
+	#partial switch purpose {
+	case .Arm_Sources:
+		filters = arm_sources[:]
+	case .Arm_Target_Model:
+		filters = any_model[:]
+	case .Arm_Target_Hands:
+		filters = fbx[:]
+	case .Arm_Output:
+		filters = model[:]
+	case .Arm_Weapon:
+		filters = weapon[:]
+	case .Retarget_Source, .Retarget_Target, .Retarget_Batch:
+		filters = animation[:]
+	case .Retarget_Output, .Smartport_Target:
+		filters = model[:]
+	case .Smartport_Source:
+		filters = any_model[:]
+	case .Retarget_Toyxyz_Import:
+		filters = toyxyz_mapping_filter[:]
+	case .Rigger_File:
+		filters = character[:]
+	case:
+		filters = project[:]
+	}
+	sdl.ShowOpenFileDialog(dialog_done, rawptr(uintptr(purpose)), ui.window, raw_data(filters), i32(len(filters)), nil, many)
+}
+
+// The Toyxyz Blender Retargeter's bone mapping files.
+@(private = "file")
+toyxyz_mapping_filter := [1]sdl.DialogFileFilter{{name = "Toyxyz Blender Retargeter bone mapping", pattern = "json"}}
+
+// Asks where to write a new file.
+dialog_save_file :: proc(purpose: Dialog) {
+	filters: []sdl.DialogFileFilter
+	#partial switch purpose {
+	case .Retarget_Toyxyz_Export:
+		filters = toyxyz_mapping_filter[:]
+	}
+	sdl.ShowSaveFileDialog(dialog_done, rawptr(uintptr(purpose)), ui.window, raw_data(filters), i32(len(filters)), nil)
 }
 
 @(private = "file")
@@ -288,7 +380,19 @@ dialog_done :: proc "c" (user_data: rawptr, files: [^]cstring, filter: i32) {
 	sync.mutex_lock(&dialog_lock)
 	defer sync.mutex_unlock(&dialog_lock)
 	delete(dialog_answer.path, runtime.heap_allocator())
-	dialog_answer = {Dialog(uintptr(user_data)), strings.clone(string(files[0]), runtime.heap_allocator())}
+	for p in dialog_answer.paths {
+		delete(p, runtime.heap_allocator())
+	}
+	delete(dialog_answer.paths, runtime.heap_allocator())
+	count := 0
+	for files[count] != nil {
+		count += 1
+	}
+	paths := make([]string, count, runtime.heap_allocator())
+	for i in 0 ..< count {
+		paths[i] = strings.clone(string(files[i]), runtime.heap_allocator())
+	}
+	dialog_answer = {Dialog(uintptr(user_data)), strings.clone(string(files[0]), runtime.heap_allocator()), paths}
 	wake()
 }
 
@@ -301,7 +405,13 @@ dialog_collect :: proc() {
 	if answer.purpose == .None {
 		return
 	}
-	defer delete(answer.path, runtime.heap_allocator())
+	defer {
+		delete(answer.path, runtime.heap_allocator())
+		for p in answer.paths {
+			delete(p, runtime.heap_allocator())
+		}
+		delete(answer.paths, runtime.heap_allocator())
+	}
 	path := strings.clone(answer.path, ui.ctx.allocator)
 	switch answer.purpose {
 	case .None:
@@ -314,8 +424,23 @@ dialog_collect :: proc() {
 	case .New_Project_Folder:
 		field_set(&app.new.folder, path)
 		new_project_replan()
+	case .Retarget_Source, .Retarget_Target, .Retarget_Output, .Retarget_Output_Folder, .Retarget_Batch:
+		retarget_dialog_answer(answer.purpose, path)
+	case .Retarget_Duo_File:
+		retarget_dialog_answer(answer.purpose, path)
+	case .Retarget_Toyxyz_Import, .Retarget_Toyxyz_Export:
+		toyxyz_dialog_answer(answer.purpose, path)
+	case .Rigger_File, .Rigger_Folder:
+		rigger_dialog_answer(answer.purpose, path)
+	case .Smartport_Source, .Smartport_Target:
+		smartport_dialog_answer(answer.purpose, path)
+	case .Arm_Sources, .Arm_Target_Model, .Arm_Target_Hands, .Arm_Output, .Arm_Project, .Arm_Weapon:
+		arm_dialog_answer(answer.purpose, answer.paths)
 	}
-	ui.again = true
+	// The answer may be for another window than the one drawing this frame.
+	for &w in windows {
+		w.dirty = true
+	}
 }
 
 // The window's settings file, beside the CLI's settings.json.
@@ -354,6 +479,11 @@ gui_setting :: proc(key: string) -> string {
 gui_set :: proc(key, value: string) {
 	context.allocator = ui.ctx.allocator
 	jsondoc.set(&app.gui, strings.clone(key), strings.clone(value))
+	gui_settings_save()
+}
+
+// Writes the GUI settings as they are in app.gui.
+gui_settings_save :: proc() {
 	path := gui_settings_path()
 	if path == "" {
 		return

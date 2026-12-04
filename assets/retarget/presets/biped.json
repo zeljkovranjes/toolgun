@@ -1,0 +1,174 @@
+{
+	"name": "biped",
+	"label": "3ds Max Biped",
+	"prefixes": [
+		"Bip* ",
+		"Bip*_"
+	],
+	"rest_pose": "T",
+	"up_axis": "Z",
+	"units": "cm",
+	"root": "root_bone",
+	"root_bone": "Bip01",
+	"bones": {
+		"hips": [
+			"Pelvis"
+		],
+		"spine_1": [
+			"Spine"
+		],
+		"spine_2": [
+			"Spine1"
+		],
+		"spine_3": [
+			"Spine3",
+			"Spine2",
+			"Spine1"
+		],
+		"neck": [
+			"Neck"
+		],
+		"head": [
+			"Head"
+		],
+		"clavicle_l": [
+			"L Clavicle"
+		],
+		"upper_arm_l": [
+			"L UpperArm"
+		],
+		"forearm_l": [
+			"L Forearm"
+		],
+		"hand_l": [
+			"L Hand"
+		],
+		"clavicle_r": [
+			"R Clavicle"
+		],
+		"upper_arm_r": [
+			"R UpperArm"
+		],
+		"forearm_r": [
+			"R Forearm"
+		],
+		"hand_r": [
+			"R Hand"
+		],
+		"thigh_l": [
+			"L Thigh"
+		],
+		"calf_l": [
+			"L Calf"
+		],
+		"foot_l": [
+			"L Foot"
+		],
+		"toe_l": [
+			"L Toe0"
+		],
+		"thigh_r": [
+			"R Thigh"
+		],
+		"calf_r": [
+			"R Calf"
+		],
+		"foot_r": [
+			"R Foot"
+		],
+		"toe_r": [
+			"R Toe0"
+		],
+		"thumb_1_l": [
+			"L Finger0"
+		],
+		"thumb_2_l": [
+			"L Finger01"
+		],
+		"thumb_3_l": [
+			"L Finger02"
+		],
+		"index_1_l": [
+			"L Finger1"
+		],
+		"index_2_l": [
+			"L Finger11"
+		],
+		"index_3_l": [
+			"L Finger12"
+		],
+		"middle_1_l": [
+			"L Finger2"
+		],
+		"middle_2_l": [
+			"L Finger21"
+		],
+		"middle_3_l": [
+			"L Finger22"
+		],
+		"ring_1_l": [
+			"L Finger3"
+		],
+		"ring_2_l": [
+			"L Finger31"
+		],
+		"ring_3_l": [
+			"L Finger32"
+		],
+		"pinky_1_l": [
+			"L Finger4"
+		],
+		"pinky_2_l": [
+			"L Finger41"
+		],
+		"pinky_3_l": [
+			"L Finger42"
+		],
+		"thumb_1_r": [
+			"R Finger0"
+		],
+		"thumb_2_r": [
+			"R Finger01"
+		],
+		"thumb_3_r": [
+			"R Finger02"
+		],
+		"index_1_r": [
+			"R Finger1"
+		],
+		"index_2_r": [
+			"R Finger11"
+		],
+		"index_3_r": [
+			"R Finger12"
+		],
+		"middle_1_r": [
+			"R Finger2"
+		],
+		"middle_2_r": [
+			"R Finger21"
+		],
+		"middle_3_r": [
+			"R Finger22"
+		],
+		"ring_1_r": [
+			"R Finger3"
+		],
+		"ring_2_r": [
+			"R Finger31"
+		],
+		"ring_3_r": [
+			"R Finger32"
+		],
+		"pinky_1_r": [
+			"R Finger4"
+		],
+		"pinky_2_r": [
+			"R Finger41"
+		],
+		"pinky_3_r": [
+			"R Finger42"
+		]
+	},
+	"twist_bones": []
+}

@@ -1,0 +1,81 @@
+{
+	"name": "classic_bvh",
+	"label": "Classic BVH",
+	"prefixes": [],
+	"rest_pose": "T",
+	"up_axis": "Y",
+	"units": "cm",
+	"root": "hips",
+	"root_bone": "",
+	"bones": {
+		"hips": [
+			"Hips"
+		],
+		"spine_1": [
+			"Chest"
+		],
+		"spine_2": [
+			"Chest2"
+		],
+		"spine_3": [
+			"Chest4",
+			"Chest3",
+			"Chest2"
+		],
+		"neck": [
+			"Neck"
+		],
+		"head": [
+			"Head"
+		],
+		"clavicle_l": [
+			"LeftCollar"
+		],
+		"upper_arm_l": [
+			"LeftShoulder"
+		],
+		"forearm_l": [
+			"LeftElbow"
+		],
+		"hand_l": [
+			"LeftWrist"
+		],
+		"clavicle_r": [
+			"RightCollar"
+		],
+		"upper_arm_r": [
+			"RightShoulder"
+		],
+		"forearm_r": [
+			"RightElbow"
+		],
+		"hand_r": [
+			"RightWrist"
+		],
+		"thigh_l": [
+			"LeftHip"
+		],
+		"calf_l": [
+			"LeftKnee"
+		],
+		"foot_l": [
+			"LeftAnkle"
+		],
+		"toe_l": [
+			"LeftToe"
+		],
+		"thigh_r": [
+			"RightHip"
+		],
+		"calf_r": [
+			"RightKnee"
+		],
+		"foot_r": [
+			"RightAnkle"
+		],
+		"toe_r": [
+			"RightToe"
+		]
+	},
+	"twist_bones": []
+}

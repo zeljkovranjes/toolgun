@@ -7,6 +7,7 @@ import "core:slice"
 import "core:testing"
 
 import "../src/adapters"
+import "../src/domain"
 import "../src/usecases"
 
 @(private = "file")
@@ -46,4 +47,44 @@ a_search_finds_every_install_when_nothing_else_does :: proc(t: ^testing.T) {
 	slice.sort(versions[:])
 	testing.expect_value(t, versions[0], "")
 	testing.expect_value(t, versions[1], "26.11.24a")
+}
+
+@(private = "file")
+variable_install: string
+
+// With no saved choice, FACEPUNCH_ENGINE names the install every command
+// uses (retarget's too), without a search of the disk.
+@(test)
+facepunch_engine_names_the_install_without_a_saved_choice :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	root := temp_folder(t)
+	defer os.remove_all(root)
+	variable_install = join(root, "sbox-public", "game")
+	put_file(t, join(variable_install, "sbox"), "")
+	put_file(t, join(variable_install, "bin", "managed", "Sandbox.Engine.dll"), "")
+
+	s := adapters.os_services()
+	s.env.get = proc(key: string, allocator: runtime.Allocator) -> (string, bool) {
+		if key == domain.ENGINE_VARIABLE {
+			return variable_install, true
+		}
+		return "", false
+	}
+	s.env.get_saved = proc(key: string, allocator: runtime.Allocator) -> (string, bool) {return "", false}
+	s.env.config_directory = proc(allocator: runtime.Allocator) -> string {return ""}
+	s.env.steam_roots = proc(allocator: runtime.Allocator) -> []string {return nil}
+	s.env.search_roots = proc(allocator: runtime.Allocator) -> []string {return nil}
+	s.processes.executables = proc(allocator: runtime.Allocator) -> []string {return nil}
+
+	testing.expect_value(t, usecases.saved_engine(s), "")
+	lookup := usecases.find_engines(s, "")
+	testing.expect(t, !lookup.searched, "the disk was searched")
+	if !testing.expect_value(t, len(lookup.installs), 1) {
+		return
+	}
+	testing.expect_value(t, lookup.installs[0].source, domain.Engine_Source.Environment)
+	testing.expect_value(t, lookup.installs[0].path, variable_install)
 }

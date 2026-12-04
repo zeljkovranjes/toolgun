@@ -32,12 +32,46 @@ Job_Kind :: enum {
 	Update_Targets,
 	// Updates the targets given, one after another.
 	Update,
+	// The retargeter: opens a rig or clip file and detects its mapping; lists
+	// presets and the install's armatures; loads a clip; saves a preset;
+	// writes a new model of the source, or adds its clips to a model.
+	Retarget_Open,
+	Retarget_Presets,
+	Retarget_Targets,
+	Retarget_Clip,
+	Retarget_Save_Preset,
+	Retarget_Export,
+	Retarget_Append,
+	// The previewed clip retargeted onto the target; the picked clips
+	// retargeted and written.
+	Retarget_Preview,
+	Retarget_Convert,
+	// Two characters retargeted together, previewed or written.
+	Retarget_Duo,
 	// How the hook stands; turning it on or off.
 	Hook_Status,
 	Hook_Set,
 	// The setup plan for the options given; carrying one out.
 	Setup_Plan,
 	Setup,
+	// The rigger: reads a file and detects its body points; runs the session
+	// a step on (or detects again); reads a profile from the install; checks
+	// where a save would write; saves.
+	Rig_Load,
+	Rig_Continue,
+	Rig_Profile,
+	Rig_Check,
+	Rig_Save,
+	// Smart Port: a model's animation setup brought to another character.
+	Smart_Port,
+	// The Arm Retargeter: the install's FPS arms; a source or target read; a
+	// mapping saved; a clip baked for the preview; a conversion.
+	Arm_Stock,
+	Arm_Source,
+	Arm_Target,
+	Arm_Save_Mapping,
+	Arm_Preview,
+	Arm_Convert,
 	// What moving a project would do; moving it.
 	Move_Plan,
 	Move,
@@ -63,11 +97,53 @@ Job :: struct {
 	remember:  bool,
 	looked:    []domain.Engine_Candidate,
 	targets:   []usecases.Update_Target,
+	// Jobs whose results this one reads (a file's skeleton, a clip's file):
+	// each is kept until this one ends, however early it is dropped. readers
+	// counts the running jobs that read this one.
+	reads:     [4]^Job,
+	readers:   int,
+	source:    usecases.Retarget_Source,
+	skeleton:  domain.Skeleton,
+	mapping:   domain.Bone_Mapping,
+	clip_index: int,
+	detect:    bool,
+	// An export's options, or the clips an append adds; the model written to
+	// is folder.
+	export_options: usecases.Export_Options,
+	append_request: usecases.Append_Request,
+	// A retarget: both rigs as mapped, the clip, the options, and where the
+	// clips go (batch_request: the shown source and the batch's files; the
+	// rigs replace the shown file's own mapping).
+	from_rig:  usecases.Retarget_Rig,
+	onto_rig:  usecases.Retarget_Rig,
+	retarget_options: domain.Retarget_Options,
+	// What the user chose for patch matching (example clips, bone pairs).
+	patch_choice: usecases.Patch_Choice,
+	// A previewed clip's finish (the Clips tab), when it shows one.
+	finish:    Maybe(domain.Finish_Options),
+	finish_report: domain.Finish_Report,
+	batch_request: usecases.Batch_Request,
+	batch:     usecases.Batch_Result,
+	retarget_report: domain.Retarget_Report,
+	// The trims and cuts made to a previewed clip, in order.
+	edits:     []domain.Frame_Range,
+	// Two characters: what to retarget, both rigs as set up, what came out.
+	duo_request: usecases.Duo_Request,
+	duo_setup:   usecases.Duo_Setup,
+	duo_result:  usecases.Duo_Result,
 	// Hook_Set: on or off, and whether Steam may be restarted for it.
 	on:        bool,
 	restart:   bool,
 	hook:      usecases.Hook_Status,
 	options:   usecases.Setup_Options,
+	// A rigger job's inputs and results (gui/rigger.odin).
+	rigger:    Rigger_Job,
+	// Smart Port: what to port, how far it is, what it made.
+	smartport_request: usecases.Smartport_Request,
+	smartport:         usecases.Smartport_Progress,
+	smartport_result:  usecases.Smartport_Result,
+	// The Arm Retargeter's inputs and results.
+	arm:               Arm_Job,
 	move:      usecases.Move_Options,
 	move_plan: usecases.Move_Plan,
 
@@ -82,6 +158,18 @@ Job :: struct {
 	project:   Project_Row,
 	command:   []string,
 	templates: []domain.Template,
+	presets:   []domain.Preset,
+	// The preset detection matched; "" when the mapping was found by name and
+	// structure.
+	preset:    string,
+	clip:      domain.Clip,
+	armatures: []usecases.Retarget_Target,
+	// How long reading and mapping took, in milliseconds.
+	read_ms:   f64,
+	map_ms:    f64,
+	// What an export or append wrote, and what reading the model back found.
+	written:   usecases.Export_Result,
+	check:     usecases.Output_Check,
 	plan:      domain.Setup_Plan,
 
 	// An update: the target being updated, its progress, how each target ended
@@ -142,6 +230,16 @@ job_go :: proc(job: ^Job) -> ^Job {
 	return job
 }
 
+// Starts a job that reads other jobs' results (up to four), keeping them
+// alive until this one ends.
+job_go_reading :: proc(job: ^Job, reads: ..^Job) -> ^Job {
+	for r, i in reads {
+		job.reads[i] = r
+		sync.atomic_add(&r.readers, 1)
+	}
+	return job_go(job)
+}
+
 job_done :: proc(job: ^Job) -> bool {
 	return job != nil && sync.atomic_load(&job.done)
 }
@@ -161,6 +259,8 @@ job_drop :: proc(job: ^^Job) {
 	usecases.progress_cancel(&job^.progress)
 	usecases.progress_cancel(&job^.update.base)
 	usecases.progress_cancel(&job^.setup.base)
+	sync.atomic_store(&job^.smartport.cancelled, true)
+	usecases.arm_progress_cancel(&job^.arm.progress)
 	append(&retired, job^)
 	job^ = nil
 }
@@ -169,7 +269,7 @@ job_drop :: proc(job: ^^Job) {
 jobs_collect :: proc(running: ..^Job) -> (busy: bool) {
 	for i := len(retired) - 1; i >= 0; i -= 1 {
 		job := retired[i]
-		if job_done(job) {
+		if job_done(job) && sync.atomic_load(&job.readers) == 0 {
 			thread.join(job.thread)
 			thread.destroy(job.thread)
 			virtual.arena_destroy(&job.arena)
@@ -186,6 +286,11 @@ jobs_collect :: proc(running: ..^Job) -> (busy: bool) {
 @(private = "file")
 job_run :: proc(job: ^Job) {
 	defer {
+		for r in job.reads {
+			if r != nil {
+				sync.atomic_sub(&r.readers, 1)
+			}
+		}
 		sync.atomic_store(&job.done, true)
 		wake()
 	}
@@ -247,6 +352,12 @@ job_run :: proc(job: ^Job) {
 		job.targets = usecases.update_targets(s, usecases.every_engine(s))
 	case .Update:
 		update_run(job)
+	case .Retarget_Open, .Retarget_Presets, .Retarget_Targets, .Retarget_Clip, .Retarget_Save_Preset, .Retarget_Export, .Retarget_Append, .Retarget_Preview, .Retarget_Convert:
+		retarget_job_run(job, s)
+	case .Retarget_Duo:
+		duo_job_run(job, s)
+	case .Rig_Load, .Rig_Continue, .Rig_Profile, .Rig_Check, .Rig_Save:
+		rigger_job_run(job, s)
 	case .Hook_Set:
 		job.error, job.ok = usecases.hook_set(s, job.on, job.restart)
 		job.hook = usecases.hook_status(s)
@@ -260,6 +371,11 @@ job_run :: proc(job: ^Job) {
 		}
 	case .Setup:
 		job.ok, job.error = usecases.setup_run(s, job.plan, job.options, job_log(job), &job.setup)
+	case .Arm_Stock, .Arm_Source, .Arm_Target, .Arm_Save_Mapping, .Arm_Preview, .Arm_Convert:
+		arm_job_run(job, s)
+	case .Smart_Port:
+		job.smartport_result, job.error = usecases.smartport_port(s, job.smartport_request, &job.smartport)
+		job.ok = job.error == ""
 	case .Move_Plan:
 		job.move_plan = usecases.move_plan(s, job.move)
 	case .Move:
@@ -318,7 +434,7 @@ project_row :: proc(s: usecases.Services, path: string, project: domain.Project,
 // Wakes the window's event loop from another thread.
 wake :: proc "contextless" () {
 	event: sdl.Event
-	event.type = sdl.EventType(ui.wake_event)
+	event.type = sdl.EventType(wake_event)
 	_ = sdl.PushEvent(&event)
 }
 

@@ -18,8 +18,13 @@ main :: proc() {
 	if virtual.arena_init_growing(&arena) == nil {
 		context.allocator = virtual.arena_allocator(&arena)
 	}
-	ui.ctx = context
+	for &w, kind in windows {
+		w.kind = kind
+		w.ctx = context
+	}
+	ui = &windows[.Main]
 	shot_parse(os.args[1:])
+	shot_hints()
 
 	if !sdl.Init({.VIDEO, .EVENTS}) {
 		fmt.eprintfln("toolgun: SDL could not start: %s", sdl.GetError())
@@ -27,61 +32,175 @@ main :: proc() {
 	}
 	defer sdl.Quit()
 
-	width, height := shot.width, shot.height
-	ui.window = sdl.CreateWindow("toolgun", width, height, sdl.WINDOW_RESIZABLE + sdl.WINDOW_HIGH_PIXEL_DENSITY)
-	if ui.window == nil {
-		fmt.eprintfln("toolgun: no window: %s", sdl.GetError())
-		os.exit(1)
-	}
-	_ = sdl.SetWindowMinimumSize(ui.window, 720, 480)
-	set_window_icon(ui.window)
-	ui.renderer = sdl.CreateRenderer(ui.window, nil)
-	if ui.renderer == nil {
-		fmt.eprintfln("toolgun: no renderer: %s", sdl.GetError())
-		os.exit(1)
-	}
-	_ = sdl.SetRenderVSync(ui.renderer, 1)
-	// Translucent fills (the dimmed screen under a window) blend with what is under them.
-	_ = sdl.SetRenderDrawBlendMode(ui.renderer, sdl.BLENDMODE_BLEND)
-	ui.wake_event = sdl.RegisterEvents(1)
-	ui.typed = strings.builder_make()
+	wake_event = sdl.RegisterEvents(1)
 	follow_theme()
-	measure_window()
-
 	clay.SetMaxElementCount(32768)
-	memory := make([]u8, clay.MinMemorySize())
-	clay.Initialize(clay.CreateArenaWithCapacityAndMemory(uint(len(memory)), raw_data(memory)), {ui.width, ui.height}, {handler = clay_error})
 	text_init()
+	if !window_open(.Main, "toolgun", {shot.width, shot.height}, {720, 480}) {
+		os.exit(1)
+	}
 
+	adapters.memory_return_freed()
 	app_start(adapters.os_services())
 	shot_start()
 
-	last := sdl.GetTicks()
 	for running := true; running; {
 		// Idle: wait for input. A running job wakes the loop 10 times a second for
 		// its busy text, and wakes it when it ends (rules PB5, SW3).
 		event: sdl.Event
 		busy := app_busy()
+		again := false
+		for &w in windows {
+			again ||= w.window != nil && w.again
+		}
 		got := false
-		if ui.again {
+		if again {
 			got = sdl.PollEvent(&event)
 		} else if busy {
 			got = sdl.WaitEventTimeout(&event, 100)
 		} else {
 			got = sdl.WaitEvent(&event)
 		}
-		ui.again = false
+		for &w in windows {
+			w.dirty ||= w.again || busy
+			w.again = false
+		}
 		for ok := got; ok; ok = sdl.PollEvent(&event) {
 			running &&= handle_event(&event)
 		}
 
-		now := sdl.GetTicks()
-		frame(f32(now - last) / 1000)
-		last = now
+		// Only a window with something new draws: with vsync on, every window
+		// that presents waits for the display.
+		for &w in windows {
+			if w.window != nil && w.dirty {
+				window_frame(&w)
+			}
+		}
+		ui = &windows[.Main]
+		free_all(context.temp_allocator)
 		if shot.path != "" && shot_taken(busy) {
 			running = false
 		}
 	}
+}
+
+// Opens a window, or brings it to the front when it is open (opening again
+// focuses it).
+window_open :: proc(kind: Window, title: cstring, size, minimum: [2]i32) -> bool {
+	w := &windows[kind]
+	if w.window != nil {
+		// A shot never brings a window to the front.
+		if shot.path == "" {
+			_ = sdl.RaiseWindow(w.window)
+		}
+		return true
+	}
+	flags := sdl.WINDOW_RESIZABLE + sdl.WINDOW_HIGH_PIXEL_DENSITY
+	if shot.path != "" {
+		flags += sdl.WINDOW_NOT_FOCUSABLE
+	}
+	w.window = sdl.CreateWindow(title, size.x, size.y, flags)
+	if w.window == nil {
+		fmt.eprintfln("toolgun: no window: %s", sdl.GetError())
+		return false
+	}
+	_ = sdl.SetWindowMinimumSize(w.window, minimum.x, minimum.y)
+	set_window_icon(w.window)
+	w.renderer = sdl.CreateRenderer(w.window, nil)
+	if w.renderer == nil {
+		fmt.eprintfln("toolgun: no renderer: %s", sdl.GetError())
+		sdl.DestroyWindow(w.window)
+		w.window = nil
+		return false
+	}
+	_ = sdl.SetRenderVSync(w.renderer, 1)
+	// Translucent fills (the dimmed screen under a window) blend with what is under them.
+	_ = sdl.SetRenderDrawBlendMode(w.renderer, sdl.BLENDMODE_BLEND)
+	w.id = sdl.GetWindowID(w.window)
+	w.theme = windows[.Main].theme
+	measure_window(w)
+	if w.clay == nil {
+		context.allocator = w.ctx.allocator
+		w.typed = strings.builder_make()
+		// Initialize makes the new context current; the window whose frame is
+		// being built keeps its own.
+		current := clay.GetCurrentContext()
+		memory := make([]u8, clay.MinMemorySize())
+		w.clay = clay.Initialize(clay.CreateArenaWithCapacityAndMemory(uint(len(memory)), raw_data(memory)), {w.width, w.height}, {handler = clay_error})
+		text_measure_attach()
+		if current != nil {
+			clay.SetCurrentContext(current)
+		}
+	}
+	w.last_frame = sdl.GetTicks()
+	w.dirty = true
+	return true
+}
+
+// Closes a tool's window; the toolgun window keeps running. What the tool
+// holds stays for when it opens again, but not what lives in the renderer.
+window_close :: proc(kind: Window) {
+	w := &windows[kind]
+	if w.window == nil {
+		return
+	}
+	switch kind {
+	case .Main:
+	case .Retarget:
+		retarget_window_closed()
+	case .Rigger:
+		rigger_window_closed()
+	case .Arm:
+		arm_window_closed()
+	}
+	if w.text_input {
+		_ = sdl.StopTextInput(w.window)
+		w.text_input = false
+	}
+	if w.atlas != nil {
+		sdl.DestroyTexture(w.atlas)
+		w.atlas = nil
+	}
+	sdl.DestroyRenderer(w.renderer)
+	sdl.DestroyWindow(w.window)
+	w.window, w.renderer, w.id = nil, nil, 0
+	w.down, w.pressed, w.released, w.dragging, w.focus = false, false, false, false, 0
+	clear(&w.keys)
+}
+
+// The window an event is for. Shot input carries no window: it goes to the
+// window being shot.
+@(private = "file")
+event_window :: proc(event: ^sdl.Event) -> ^Ui {
+	id: sdl.WindowID
+	#partial switch event.type {
+	case .MOUSE_MOTION:
+		id = event.motion.windowID
+	case .MOUSE_BUTTON_DOWN, .MOUSE_BUTTON_UP:
+		id = event.button.windowID
+	case .MOUSE_WHEEL:
+		id = event.wheel.windowID
+	case .KEY_DOWN, .KEY_UP:
+		id = event.key.windowID
+	case .TEXT_INPUT:
+		id = event.text.windowID
+	case .DROP_BEGIN, .DROP_POSITION, .DROP_FILE, .DROP_TEXT, .DROP_COMPLETE:
+		id = event.drop.windowID
+	case:
+		if event.type < .WINDOW_FIRST || event.type > .WINDOW_LAST {
+			return nil
+		}
+		id = event.window.windowID
+	}
+	if id == 0 {
+		return &windows[shot.window]
+	}
+	for &w in windows {
+		if w.window != nil && w.id == id {
+			return &w
+		}
+	}
+	return nil
 }
 
 @(private = "file")
@@ -89,33 +208,58 @@ handle_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
 	#partial switch event.type {
 	case .QUIT:
 		return false
+	case .SYSTEM_THEME_CHANGED:
+		follow_theme()
+		return true
+	}
+	if event.type == sdl.EventType(wake_event) {
+		for &w in windows {
+			w.dirty = true
+		}
+		return true
+	}
+	w := event_window(event)
+	if w == nil || w.window == nil {
+		return true
+	}
+	w.dirty = true
+	#partial switch event.type {
+	case .WINDOW_CLOSE_REQUESTED:
+		// The toolgun window is the program; a tool's window closes alone.
+		if w.kind == .Main {
+			return false
+		}
+		window_close(w.kind)
 	case .MOUSE_MOTION:
-		ui.pointer = {event.motion.x * ui.density, event.motion.y * ui.density}
+		w.pointer = {event.motion.x * w.density, event.motion.y * w.density}
 	case .MOUSE_BUTTON_DOWN:
 		if event.button.button == 1 {
-			ui.down, ui.pressed = true, true
+			w.down, w.pressed, w.double = true, true, event.button.clicks >= 2
 		}
 	case .MOUSE_BUTTON_UP:
 		if event.button.button == 1 {
-			ui.down, ui.released = false, true
+			w.down, w.released = false, true
 		}
 	case .MOUSE_WHEEL:
-		ui.wheel += {event.wheel.x, event.wheel.y}
+		w.wheel += {event.wheel.x, event.wheel.y}
 	case .KEY_DOWN:
-		append(&ui.keys, Key{key = event.key.key, mod = event.key.mod})
+		append(&w.keys, Key{key = event.key.key, mod = event.key.mod})
 	case .TEXT_INPUT:
-		strings.write_string(&ui.typed, string(event.text.text))
+		strings.write_string(&w.typed, string(event.text.text))
 	case .DROP_BEGIN, .DROP_POSITION:
-		ui.dragging = true
+		if event.type == .DROP_BEGIN {
+			clear(&w.drops)
+		}
+		w.dragging = true
 	case .DROP_FILE:
-		// Of several files, the last one dropped is opened.
-		ui.dropped = strings.clone_from_cstring(event.drop.data, ui.ctx.allocator)
+		// Of several files, the last one dropped is opened; a window taking
+		// several (the retargeter's batch) reads drops.
+		w.dropped = strings.clone_from_cstring(event.drop.data, w.ctx.allocator)
+		append(&w.drops, w.dropped)
 	case .DROP_COMPLETE:
-		ui.dragging = false
+		w.dragging = false
 	case .WINDOW_RESIZED, .WINDOW_PIXEL_SIZE_CHANGED, .WINDOW_DISPLAY_SCALE_CHANGED:
-		measure_window()
-	case .SYSTEM_THEME_CHANGED:
-		follow_theme()
+		measure_window(w)
 	}
 	return true
 }
@@ -123,72 +267,96 @@ handle_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
 // The theme follows the OS; unknown means dark (rule CC6).
 @(private = "file")
 follow_theme :: proc() {
-	ui.theme = sdl.GetSystemTheme() == .LIGHT ? LIGHT : DARK
+	theme := sdl.GetSystemTheme() == .LIGHT ? LIGHT : DARK
 	if shot.theme != nil {
-		ui.theme = shot.theme.?
+		theme = shot.theme.?
+	}
+	for &w in windows {
+		w.theme = theme
+		w.dirty = true
 	}
 }
 
 @(private = "file")
-measure_window :: proc() {
-	new_scale := sdl.GetWindowDisplayScale(ui.window)
+measure_window :: proc(w: ^Ui) {
+	new_scale := sdl.GetWindowDisplayScale(w.window)
 	if new_scale <= 0 {
 		new_scale = 1
 	}
 	if shot.scale > 0 {
 		new_scale = shot.scale
 	}
-	if new_scale != ui.scale && ui.scale != 0 {
+	if new_scale != w.scale && w.scale != 0 && w.clay != nil {
+		clay.SetCurrentContext(w.clay)
 		clay.ResetMeasureTextCache()
 	}
-	ui.scale = new_scale
-	ui.density = sdl.GetWindowPixelDensity(ui.window)
-	if ui.density <= 0 {
-		ui.density = 1
+	w.scale = new_scale
+	w.density = sdl.GetWindowPixelDensity(w.window)
+	if w.density <= 0 {
+		w.density = 1
 	}
-	w, h: i32
-	_ = sdl.GetRenderOutputSize(ui.renderer, &w, &h)
-	ui.width, ui.height = f32(w), f32(h)
+	width, height: i32
+	_ = sdl.GetRenderOutputSize(w.renderer, &width, &height)
+	w.width, w.height = f32(width), f32(height)
 }
 
 @(private = "file")
-frame :: proc(delta: f32) {
-	clay.SetLayoutDimensions({ui.width, ui.height})
-	clay.SetPointerState(ui.pointer, ui.down)
-	clay.UpdateScrollContainers(false, {ui.wheel.x, ui.wheel.y} * px(48), delta)
+window_frame :: proc(w: ^Ui) {
+	ui = w
+	now := sdl.GetTicks()
+	delta := f32(now - w.last_frame) / 1000
+	w.last_frame = now
+	w.dirty = false
+
+	clay.SetCurrentContext(w.clay)
+	clay.SetLayoutDimensions({w.width, w.height})
+	clay.SetPointerState(w.pointer, w.down)
+	clay.UpdateScrollContainers(false, {w.wheel.x, w.wheel.y} * px(48), delta)
 
 	focus_frame_begin()
-	ui.text_field = false
+	w.text_field = false
 	clay.BeginLayout()
-	app_frame()
+	switch w.kind {
+	case .Main:
+		app_frame()
+	case .Retarget:
+		retarget_frame()
+	case .Rigger:
+		rigger_frame()
+	case .Arm:
+		arm_frame()
+	}
 	commands := clay.EndLayout(delta)
 	focus_frame_end()
+	// A frame can close its own window.
+	if w.window == nil {
+		return
+	}
 
 	// A text field takes text input only while it has the focus.
-	if ui.text_field != ui.text_input {
-		ui.text_input = ui.text_field
-		if ui.text_input {
-			_ = sdl.StartTextInput(ui.window)
+	if w.text_field != w.text_input {
+		w.text_input = w.text_field
+		if w.text_input {
+			_ = sdl.StartTextInput(w.window)
 		} else {
-			_ = sdl.StopTextInput(ui.window)
+			_ = sdl.StopTextInput(w.window)
 		}
 	}
 
-	bg := ui.theme.background
-	_ = sdl.SetRenderDrawColorFloat(ui.renderer, bg.r / 255, bg.g / 255, bg.b / 255, 1)
-	_ = sdl.RenderClear(ui.renderer)
+	bg := w.theme.background
+	_ = sdl.SetRenderDrawColorFloat(w.renderer, bg.r / 255, bg.g / 255, bg.b / 255, 1)
+	_ = sdl.RenderClear(w.renderer)
 	render(&commands)
 	shot_capture()
-	_ = sdl.RenderPresent(ui.renderer)
+	_ = sdl.RenderPresent(w.renderer)
 
 	// Input of this frame is spent; a click handled late shows next frame.
-	if ui.pressed || ui.released || ui.wheel != {} || len(ui.keys) > 0 {
-		ui.again = true
+	if w.pressed || w.released || w.wheel != {} || len(w.keys) > 0 {
+		w.again = true
 	}
-	ui.pressed, ui.released, ui.wheel = false, false, {}
-	clear(&ui.keys)
-	strings.builder_reset(&ui.typed)
-	free_all(context.temp_allocator)
+	w.pressed, w.released, w.wheel = false, false, {}
+	clear(&w.keys)
+	strings.builder_reset(&w.typed)
 }
 
 @(private = "file")

@@ -2,6 +2,8 @@ package main
 
 import "core:math"
 
+import "../presenters"
+
 import clay "../vendor/clay"
 
 // The colour tokens of the rulebook's colour system (section 7.1). Screens name
@@ -13,6 +15,11 @@ Palette :: struct {
 	focus, selection:                                                       clay.Color,
 	error, warning, success, info:                                          clay.Color,
 	error_surface, warning_surface, success_surface, info_surface:          clay.Color,
+	// The retargeter's preview: its backdrop and floor, a mesh without a
+	// material, an unmapped bone, and mapped bones by the part of the body
+	// they move (left cool, right warm).
+	viewport, floor, mesh, bone:                                            clay.Color,
+	bones:                                                                  [presenters.Role_Group]clay.Color,
 }
 
 // sRGB, 0 to 255, as Clay takes colours.
@@ -41,6 +48,17 @@ DARK :: Palette {
 	warning_surface = {0x31, 0x28, 0x0C, 255},
 	success_surface = {0x0C, 0x30, 0x26, 255},
 	info_surface    = {0x14, 0x2B, 0x3E, 255},
+	viewport        = {0x1B, 0x1C, 0x1F, 255},
+	floor           = {0x2E, 0x30, 0x34, 255},
+	mesh            = {0xA8, 0xAB, 0xB0, 255},
+	bone            = {0xC8, 0xCB, 0xD0, 255},
+	bones           = {
+		.Trunk = {0xF7, 0xCC, 0x4B, 255},
+		.Left_Arm = {0x66, 0xAB, 0xE5, 255},
+		.Left_Leg = {0x5F, 0xE6, 0xC1, 255},
+		.Right_Arm = {0xFF, 0x80, 0x6D, 255},
+		.Right_Leg = {0xE0, 0x8B, 0xF0, 255},
+	},
 }
 
 LIGHT :: Palette {
@@ -68,6 +86,17 @@ LIGHT :: Palette {
 	warning_surface = {0xFE, 0xEB, 0xDB, 255},
 	success_surface = {0xDB, 0xF5, 0xEC, 255},
 	info_surface    = {0xDF, 0xF2, 0xFE, 255},
+	viewport        = {0xE9, 0xEB, 0xEE, 255},
+	floor           = {0xD6, 0xD9, 0xDE, 255},
+	mesh            = {0xB8, 0xBB, 0xC0, 255},
+	bone            = {0x4A, 0x4E, 0x55, 255},
+	bones           = {
+		.Trunk = {0x90, 0x52, 0x03, 255},
+		.Left_Arm = {0x00, 0x5F, 0x8A, 255},
+		.Left_Leg = {0x04, 0x70, 0x55, 255},
+		.Right_Arm = {0xC2, 0x41, 0x0C, 255},
+		.Right_Leg = {0x7E, 0x22, 0xCE, 255},
+	},
 }
 
 // The fonts, by Clay font id.

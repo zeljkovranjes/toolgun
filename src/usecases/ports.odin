@@ -27,6 +27,9 @@ File_System :: struct {
 	copy_file:      proc(from, to: string) -> bool,
 	// Makes a folder and any missing parents.
 	make_directory: proc(path: string) -> bool,
+	// Removes a file or a folder with all it holds (what a failed Smart
+	// Port wrote in its own new folder).
+	remove_tree:    proc(path: string) -> bool,
 	list_directory: proc(path: string, allocator: runtime.Allocator) -> (entries: []Entry, ok: bool),
 	absolute_path:  proc(path: string, allocator: runtime.Allocator) -> string,
 	// Whether two paths are the same file or folder, through links.
@@ -114,6 +117,14 @@ Http :: struct {
 	get_all: proc(urls: []string, allocator: runtime.Allocator) -> []Http_Response,
 }
 
+// The optional hand model (MediaPipe on ONNX Runtime). load downloads its
+// pinned files into folder on first use, checks their SHA-256 and opens the
+// model; error says why there is none.
+Inference :: struct {
+	load_hand_model:    proc(folder: string) -> (model: domain.Hand_Landmark_Model, error: string),
+	release_hand_model: proc(model: domain.Hand_Landmark_Model),
+}
+
 // The ports every use case takes.
 Services :: struct {
 	files:     File_System,
@@ -121,4 +132,5 @@ Services :: struct {
 	processes: Processes,
 	system:    System_Probe,
 	http:      Http,
+	inference: Inference,
 }

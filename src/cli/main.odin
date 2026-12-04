@@ -28,12 +28,239 @@ Usage:
   toolgun project new TITLE [--template NAME] [--folder DIR] [--engine DIR]
   toolgun project move PATH [--to DIR] [--dry-run] [--remove-old] [--yes]
   toolgun update [--engine DIR] [--all] [--dry-run]
+  toolgun rig FILE --profile citizen|human-male|human-female [--fingers L,R]
+                          [--centerline X] [--point ROLE=X,Y,Z ...] [--pose auto|t|a1|a2|relaxed]
+                          [--hand-prior] [--to FILE.vmdl|.fbx|.gltf|.glb|.obj ...] [--engine DIR]
+                          [--json] [--timing] [--exact]
+  toolgun retarget map FILE [--preset NAME] [--target FILE] [--engine DIR] [--json]
+  toolgun retarget clips FILE [--engine DIR]
+  toolgun retarget check FILE... [--engine DIR] [--summary]
+  toolgun retarget presets
+  toolgun retarget save-preset FILE NAME [--preset NAME]
+  toolgun retarget mapping-export SOURCE TARGET --to FILE.json [--preset NAME]
+                          [--target-preset NAME] [--engine DIR]
+  toolgun retarget mapping-import FILE.json SOURCE TARGET --save NAME [--engine DIR]
+  toolgun retarget export FILE --to NEW.vmdl [--clips A,B] [--trim [CLIP:]A-B,...]
+                          [--cut [CLIP:]A-B,...] [--additive first|rest|CLIP:FRAME]
+                          [--mirror] [--engine DIR] [--dry-run]
+  toolgun retarget append VMDL --clip FILE[:CLIP] [--as NAME] [--replace NAME]
+                          [--trim A-B | --cut A-B] [--no-footsteps]
+                          [--no-motion-extraction] [--additive first|rest|CLIP:FRAME]
+                          [--mirror] [--engine DIR] [--dry-run]
+  toolgun retarget mirror VMDL_OR_FILE --clip NAME [--as NAME]
+                          (--to NEW.vmdl | --append VMDL) [--engine DIR] [--dry-run]
+  toolgun retarget convert FILE[:CLIP,...] (--target VMDL --to NEW.vmdl | --append VMDL)
+                          [--preset NAME] [--target-preset NAME] [--passes LIST]
+                          [--reference auto|t|a|rest] [--proportion-trick on|off|source]
+                          [--proportion-trick-source] [--additive first|rest|CLIP:FRAME] [--mirror]
+                          [--natural LIST|none] [--twist MODE]
+                          [--root-scale X] [--in-place] [--no-names] [--engine DIR] [--dry-run]
+                          [--no-footsteps] [--no-motion-extraction]
+                          [--trim [CLIP:]A-B,...] [--cut [CLIP:]A-B,...] [--split FIRST-LAST:NAME,...]
+                          [--speed X] [--fps N] [--reverse] [--root-motion auto|keep|in-place|extract]
+                          [--loop auto|on|off] [--loop-blend S] [--ground on|off]
+                          [--reduce on|DEGREES,SHARE] [--names source|motion] [--graph]
+                          [--report text|json]
+                          [--mode auto|patch] [--examples FILE[:CLIP],...] [--pair SRC=TGT,...]
+                          [--unpair TGT,...]
+                          [--patch-frames N] [--patch-stride N] [--patch-iterations N]
+                          [--patch-weights MAPPED,UNMAPPED] [--patch-noise X] [--patch-seed N]
+                          [--patch-velocity X] [--patch-turn X] [--patch-reference mean|rest]
+                          [--patch-loop X] [--patch-threads N]
+                          [--reach] [--reach-strength X] [--travel proportional|source]
+                          [--travel-multiplier X] [--hip-offset M] [--foot-reach P[,R]]
+                          [--foot-reach-left P[,R]] [--foot-reach-right P[,R]] [--hand-reach P[,R]]
+                          [--hand-reach-left P[,R]] [--hand-reach-right P[,R]]
+                          [--hand-mode chest|calibrated] [--ankle-solver staged|guided]
+                          [--knee-extension X] [--knee-bend X] [--no-floor-contact]
+                          [--foot-stiffness X] [--source-floor soles|origin] [--target-floor soles|origin]
+                          [--source-floor-offset M] [--target-floor-offset M]
+                          [--heel-marker OUT,UP,FWD] [--ball-marker OUT,UP,FWD]
+  toolgun retarget smart-port --source MODEL --target VMDL --to DIR --name NAME
+                          [--mode setup|add] [--graph PATH] [--keep LIST] [--role ROLE=BONE,...]
+                          [--root DIR,...] [--engine DIR]
+  toolgun retarget duo --a SRC[:TRACK] --a-target VMDL --b SRC[:TRACK] --b-target VMDL
+                          (--to DIR | --append) [--a-clip NAME] [--b-clip NAME] [--name NAME]
+                          [--a-preset NAME] [--a-target-preset NAME] (and --b-...) [--passes LIST]
+                          [--world-scale X] [--own-offsets on|off] [--engine DIR] [--dry-run]
+                          [--contact-near X] [--contact-speed X] [--contact-touch X]
+                          [--contact-fill S] [--contact-min S]
+                          [--point-blend S] [--trunk-reach X] [--max-reach X] [--reach-tolerance X]
+                          [--max-lean DEG] [--max-crouch X] [--max-shift X] [--ik-iterations N]
+                          [--hold on|off] [--separate-rounds N] [--separate-tolerance X]
+                          [--mode auto|point|mesh] [--point-max-contacts N]
+                          [--point-max-seconds S] [--point-max-share X]
+                          [--mesh-laplacian X] [--mesh-bones X]
+                          [--mesh-acceleration X] [--mesh-goals X] [--mesh-collision X]
+                          [--mesh-balance X] [--key-spacing N] [--mesh-iterations N]
+                          [--mesh-sweeps N] [--window-iterations N] [--mesh-threads N]
+  toolgun arm inspect FILE [--target] [--graph PATH] [--fps N] [--project DIR]
+                          [--engine DIR] [--json]
+  toolgun arm map FILE [--target] [--mapping FILE.json] [--palm SIDE=FX,FY,FZ:DX,DY,DZ]
+                          [--save] [--graph PATH] [--project DIR] [--engine DIR] [--json]
+  toolgun arm convert SOURCE[:CLIP,...]... --target FILE|human|citizen --project DIR
+                          [--to MODEL.vmdl] [--fps N] [--graph PATH] [--graph-system auto|ag1|ag2]
+                          [--no-graph] [--no-backup] [--weapon-compatible] [--no-source-tracks]
+                          [--no-ik] [--no-travel] [--no-travel-scale] [--no-grip] [--offset X,Y,Z]
+                          [--dry-run] [--json] [--engine DIR]
+  toolgun arm api describe | submit REQUEST.json [--project DIR] [--engine DIR]
+  toolgun arm mano REQUEST.json [--engine DIR]
   toolgun hook [on|off] [--restart-steam]
   toolgun run -- COMMAND...
 
 PATH is a .sbproj file or a folder in a project; the working directory when left out.
 The s&box install is the folder given with --engine, else the one chosen before,
 else FACEPUNCH_ENGINE, Steam's, a running one, or one found by a search.
+FILE is a rig or clip: FBX, glTF/GLB (and VRM), BVH, an s&box VMDL (with its .skel
+and .anim AnimGraph2 sources), Valve DMX, Source MDL, MMD (PMX, PMD, VMD, VPD),
+RenderWare (DFF, ANM, AN5) or EA ANT (CBA). retarget map shows
+which bone plays each humanoid role, the preset used and the body profile, and with
+--target whether the motion fits that model. retarget check lists each mesh part's
+material and textures, found or not, and whether skinning deforms it at rest.
+retarget export makes a new s&box model of a file's mesh, materials, textures,
+skeleton and clips (all, or those --clips names); --trim keeps frames A to B of a
+clip, --cut removes them. retarget append adds one clip to a model that exists:
+a taken name gets a numbered suffix, the model is backed up first and nothing in it
+changes unless --replace names the clip to swap. Both read the model back after.
+Append and convert mark each clip as s&box's stock clips are marked: an AE_FOOTSTEP
+event where each foot comes down (found on the clip as written; --no-footsteps
+leaves them out), the AnimGraph2 clip's foot-down markers, looping when the first
+and last poses match, and motion extracted from the hips along the ground when the
+clip travels (--no-motion-extraction leaves the motion in the clip).
+retarget convert retargets FILE's clips (all, or those named) onto an s&box
+armature and writes them as a new VMDL of that armature (--to) or adds them to one
+(--append), the same way as append, then times each clip and reads the model back.
+--target is a VMDL file or an install asset path (models/citizen_human/human.vmdl).
+FILE may also be a folder or a glob, and several may be given: all go into one model.
+After the retarget, --trim keeps frames A to B of a clip, --cut removes them and
+--split cuts it into pieces named NAME. --speed plays each clip X times faster,
+--reverse backwards, and --fps writes N frames a second (the clip's own by default).
+--root-motion keeps the hips' travel in the clip (keep), takes it out and keeps the
+stride's sway (in-place), keeps it for s&box to extract from the hips (extract), or
+extracts it when the clip travels (auto). --loop on loops every clip, its end blended
+into its start over --loop-blend seconds (0.25); auto loops a clip whose ends match.
+--ground off leaves a clip that floats or sinks as it is. --reduce drops the keys a
+blend of their neighbours gives within 0.1 degrees and 0.0002 of the height, or
+DEGREES,SHARE. --names motion names each clip without a name by its motion, as stock
+clips are named (Walk_N, Run_E, Idle), instead of by its source. --graph writes a
+starter AnimGraph2 graph beside the model (idle, walk and run blended by ground
+speed); --report json prints the report as JSON.
+--passes picks the steps to run (baseline,contacts,proxies,patch,penetration,check);
+--penetration picks step 5: legacy (the sphere-proxy post-pass, the default) or guard
+(Retarget Guard's smooth vertex-level solve on the target's skin, which leaves deep
+conflicts partly in);
+--proportion-trick (on by default) keeps the target's own posture for the parts
+--natural lists (shoulders,neck,head,feet): they move as much as the source's do
+instead of pointing where the source's point. --proportion-trick source (or
+--proportion-trick-source) uses the Source engine method instead of copying clips:
+FILE is an s&box model (Citizen's citizen.vmdl), the new model pulls in its animation
+list, referencing its animation files, and plays every sequence with the target's own
+proportions through a "proportions" delta (the target's bone offsets on the source's
+rest) against a "reference" clip (the source's rest), layered onto each sequence.
+When the skeletons differ (other bone names, a turned rest, other units) every clip
+is retargeted and written instead, and a note says so.
+--additive also writes <clip>_delta beside each clip: the clip minus its first
+frame, the model's rest pose, or frame FRAME of sequence CLIP, as stock _delta clips
+are (an AnimSubtract; for AnimGraph2, an additive .anim). --mirror also writes
+<clip>_mirror: left and right swapped through the mapping and body profile (any
+rig), root motion and footsteps mirrored. retarget mirror writes one clip's mirror.
+When the source's limbs do not match the target's (a humanoid onto a dog), or with
+--mode patch, convert rebuilds the motion from clips on the target by patch matching:
+--examples names them (the target's own clips by default), --pair adds bone pairs to
+those found from the mapping and body profiles, --unpair leaves target bones out of the
+found pairs, and --patch-* set the window length
+(11 frames), stride (1), rounds (3), weights (0.85,0.15), noise (1), seed (1), how much
+the hips' velocity and turn count (1, 1), the reference pose (mean), how close a clip's
+ends must be to loop (2 steps) and the search threads (all cores).
+--reach (or any reach flag) adds limb reach after the baseline, as the Toyxyz Blender
+Retargeter solves it, for two humanoids: the hips travel by the ratio of leg spans
+(--travel proportional) or the source's distance in metres (source), times
+--travel-multiplier, raised --hip-offset metres; each ankle follows the source's path
+scaled to the target (--foot-reach POSITION,ROTATION from 0 to 1; 1,1 by default) by
+damped steps that keep the FK posture (--ankle-solver staged) or the two-bone fit
+(guided), --knee-extension (0.7) easing into a straight leg and --knee-bend (0.6)
+following the source's bend in the air; heel and ball markers stay above each floor
+(--source-floor/--target-floor: under the soles at rest, or the origin plane; raised
+--*-floor-offset metres; markers moved by --heel-marker/--ball-marker metres),
+--foot-stiffness below 1 laying the sole flat; each wrist follows the source's
+(--hand-reach, 0 by default) relative to the chest or along the scaled path
+(--hand-mode calibrated); --reach-strength blends the result with the baseline.
+retarget mapping-export writes the mappings of two rigs (as convert maps them, or by
+--preset and --target-preset) as a Toyxyz Blender Retargeter bone mapping file, for
+its Import; mapping-import reads such a file onto two rigs and saves each side as a
+user preset, "NAME source" and "NAME target" (retarget presets lists their names).
+retarget smart-port brings a model's animation setup to another character as a new
+model, DIR/NAME.vmdl in the target's project, with its data in DIR/NAME_smart_port;
+neither model is changed and nothing is overwritten. The source (an asset path such
+as models/citizen/citizen.vmdl, or a model file) is read from its compiled files; its
+clips are retargeted onto the target's skeleton when the two differ. --mode setup
+(the default) gives the target the source's animations, events, rig settings, graph
+(its subgraphs copied where they name renamed bones), attachments, IK targets and
+constraints, keeping the target's mesh, materials and collision; --keep keeps the
+target's own entries of those lists (GameDataList, BoneMarkupList, ...). --mode add
+keeps the target's animations and graph as the default and adds the source's clips,
+chosen through the graph parameter hr_smartport_clip (DIR/NAME_smart_port/clips.txt
+lists them). --role names target bones for humanoid roles the mapping misses; --root
+adds folders assets are looked up in.
+retarget duo retargets two interacting characters together: each slot is a source
+and its character (TRACK: an index or the bone at its top, for a file holding two
+skeletons; two files play in sync) onto its own target (the source itself keeps its
+motion). Both roots stay in one shared world: the pair's motion is scaled by
+--world-scale (the mean of both root scales by default) and, with --own-offsets on,
+each character's offset from the pair by its own. Both clips get one name, free in
+both models (--name, else the source clip's), written into a new VMDL of each target
+in DIR (--to) or added to each target (--append).
+Contacts between the two are found on the source, as foot contacts are: two parts
+(hands, forearms, shoulders, head, torso) whose surfaces come within --contact-near
+(0.04 of the height) moving against each other slower than --contact-speed (0.6
+heights a second), or within --contact-touch (0.005) at any speed; gaps of
+--contact-fill seconds (0.1) are filled and contacts under --contact-min (0.05) dropped.
+Each contact's two parts then meet at one point, shifted towards the character with less
+reach left, so they keep the source's gap surface to surface; the goals blend in and
+out over --point-blend seconds (0.15). Each character reaches with its arm (from the
+chest, --ik-iterations of Unreal's full-body IK, at most --max-reach of its length) and,
+for a goal still missed by --reach-tolerance of the height, leans its spine (up to
+--max-lean degrees) and bends its knees (--max-crouch of its height), then shifts its
+hips along the ground (--max-shift) with its feet held; a head or torso gives
+--trunk-reach of the height. The goals are held again after steps 3-5 (--hold), and a
+hand inside the other character past the source's own overlap (--separate-tolerance of
+the height) is pushed out to its surface, --separate-rounds times (2).
+--mode mesh meets sustained contact (a hug, a carry) over an interaction mesh instead:
+each frame both characters' joints are tetrahedralised (Delaunay) on the source and new
+positions minimise the change of each joint's offset from its neighbours (--mesh-laplacian),
+the bones' lengths, grown from the source's to the target's (--mesh-bones), the arms'
+meeting points (--mesh-goals), limbs out of the other (--mesh-collision), the trunk over
+the feet (--mesh-balance) and the acceleration of the change (--mesh-acceleration, 0.2),
+the feet pinned; keyframes every --key-spacing frames (8) first, then each window
+between them, on --mesh-threads (all cores); rotations are rebuilt from the positions.
+--mode auto (the default) meets a clip's contacts at points when they are few and short
+(at most --point-max-contacts, 4, each at most --point-max-seconds, 1.5, together on at
+most --point-max-share, 0.35, of the frames) and over the mesh otherwise.
+
+arm retargets first-person hand and arm animation (the Arm Retargeter, a port of
+sbox-humanoid-hand-retargeter) from an FBX's takes or a weapon model's sequences onto
+the s&box Human or Citizen FPS arms, a model or custom hands from an FBX. inspect lists
+a source's clips, its graph system and the hands found (wrists, arm joints, every
+digit's joints, metacarpal and tip; what needs review and why); --target reads a
+target as its import compiles it. map does the same for one rig and, with --mapping
+(the hands named by bones, as inspect --json gives them) and --palm (forward and
+dorsal directions for a palm the geometry cannot place), corrects it; --save keeps it
+for every rig with the same bones. convert bakes the clips onto the target and writes,
+in the project's Assets, a hands model (--to, models/hand_retargeter/retargeted_hands.vmdl
+by default, or an existing one, backed up first) with the clips, a bind pose and a hands
+graph, and for each weapon model among the sources an owner model, graph and prefab
+under <model>_weapons/: a weapon with a graph (its model's, or --graph when a prefab
+assigns it) gets its graph copied onto an owner whose clips carry the weapon and the
+retargeted arms, with IK holding each hand on its grip through blends; one without gets
+a generated Idle/Fire/Reload/Deploy/Holster graph (AnimGraph2 when a weapon or the
+target uses it, or --graph-system). The prefab bonemerges the target hands onto the
+owner with stock components: parent it under the camera and set b_attack, b_reload,
+b_empty, b_deploy and b_holster from game code (AnimGraph2 does not clear them).
+Gameplay (ammo, fire, damage, field of view, third-person hold type) is not made.
+--no-ik, --no-travel, --no-travel-scale and --no-grip turn off the arm IK, wrist
+travel, its scaling and the weapon grip; --dry-run bakes without writing. api runs
+the library's JSON requests (inspectSource, inspectTarget, convert); mano retargets
+a MANO hand pose onto a rig's hand.
 
 setup sets s&box up when none is found: through Steam (on Linux with Proton),
 or from source with --source (cloned into --folder; by default the checkout
@@ -56,6 +283,7 @@ main :: proc() {
 	if virtual.arena_init_growing(&arena) == nil {
 		context.allocator = virtual.arena_allocator(&arena)
 	}
+	adapters.memory_return_freed()
 	os.exit(run(adapters.os_services(), os.args[1:]))
 }
 
@@ -76,6 +304,43 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return engine_command(s, args[1:])
 	case "update":
 		return update_command(s, args[1:])
+	case "retarget":
+		if len(args) < 2 {
+			return usage_error("retarget needs a command: map, clips, check, export, append, convert, duo, mirror, presets, save-preset, mapping-export or mapping-import")
+		}
+		switch args[1] {
+		case "map":
+			return retarget_map_command(s, args[2:])
+		case "clips":
+			return retarget_clips_command(s, args[2:])
+		case "check":
+			return retarget_check_command(s, args[2:])
+		case "export":
+			return retarget_export_command(s, args[2:])
+		case "append":
+			return retarget_append_command(s, args[2:])
+		case "convert":
+			return retarget_convert_command(s, args[2:])
+		case "presets":
+			return retarget_presets_command(s, args[2:])
+		case "save-preset":
+			return retarget_save_preset_command(s, args[2:])
+		case "mapping-export":
+			return retarget_mapping_export_command(s, args[2:])
+		case "mapping-import":
+			return retarget_mapping_import_command(s, args[2:])
+		case "mirror":
+			return retarget_mirror_command(s, args[2:])
+		case "duo":
+			return retarget_duo_command(s, args[2:])
+		case "smart-port":
+			return retarget_smartport_command(s, args[2:])
+		}
+		return usage_error(fmt.tprintf("unknown retarget command '%s'", args[1]))
+	case "rig":
+		return rig_command(s, args[1:])
+	case "arm":
+		return arm_command(s, args[1:])
 	case "hook":
 		return hook_command(s, args[1:])
 	case "run":

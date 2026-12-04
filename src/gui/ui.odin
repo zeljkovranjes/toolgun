@@ -7,22 +7,39 @@ import sdl "vendor:sdl3"
 
 import clay "../vendor/clay"
 
-// The window, its input for the frame being built, and keyboard focus.
+// A window, its input for the frame being built, and keyboard focus. Each OS
+// window has one; ui is the one whose events or frame are being handled.
 Ui :: struct {
-	ctx:         runtime.Context,
-	window:      ^sdl.Window,
-	renderer:    ^sdl.Renderer,
-	wake_event:  u32,
-	theme:       Palette,
+	kind:             Window,
+	ctx:              runtime.Context,
+	window:           ^sdl.Window,
+	renderer:         ^sdl.Renderer,
+	id:               sdl.WindowID,
+	theme:            Palette,
 	// Device pixels per unit of size, and per window coordinate.
-	scale:       f32,
-	density:     f32,
-	width:       f32,
-	height:      f32,
+	scale:            f32,
+	density:          f32,
+	width:            f32,
+	height:           f32,
+	// The window's own layout: Clay keeps element state, scroll offsets and its
+	// text measure cache per context, so each window has one, made once and kept
+	// while the window closes and opens again.
+	clay:             ^clay.Context,
+	// The glyph atlas as this window's renderer holds it: a texture belongs to
+	// one renderer, so each window uploads the shared atlas when it changed.
+	atlas:            ^sdl.Texture,
+	atlas_size:       [2]int,
+	atlas_generation: int,
+	// Whether the window draws a frame on this turn of the loop, and when it
+	// last drew one.
+	dirty:            bool,
+	last_frame:       u64,
 
 	pointer:     [2]f32,
 	down:        bool,
 	pressed:     bool,
+	// Whether the last press was the second of a double-click.
+	double:      bool,
 	released:    bool,
 	wheel:       [2]f32,
 	keys:        [dynamic]Key,
@@ -40,9 +57,10 @@ Ui :: struct {
 	// Set when something changed that the next frame must show.
 	again:       bool,
 	// Whether files are being dragged over the window, and the last one dropped,
-	// until a frame takes it.
+	// until a frame takes it; drops holds every file of the last drop.
 	dragging:    bool,
 	dropped:     string,
+	drops:       [dynamic]string,
 	// Set while the screen under a window is drawn: it shows, but takes no
 	// keys, clicks or focus, which go to the window (rule KM9).
 	inert:       bool,
@@ -54,7 +72,20 @@ Key :: struct {
 	used: bool,
 }
 
-ui: Ui
+// What can be open: the toolgun window, and the tools that open in windows of
+// their own.
+Window :: enum {
+	Main,
+	Retarget,
+	Rigger,
+	Arm,
+}
+
+windows: [Window]Ui
+ui: ^Ui
+
+// The event a job sends to wake the event loop.
+wake_event: u32
 
 // Takes a key press of this frame, once.
 key_pressed :: proc(key: sdl.Keycode, mod: sdl.Keymod = {}) -> bool {

@@ -1,0 +1,172 @@
+{
+	"name": "rigify",
+	"label": "Rigify",
+	"prefixes": [
+		"DEF-"
+	],
+	"rest_pose": "unknown",
+	"up_axis": "Z",
+	"units": "m",
+	"root": "root_bone",
+	"root_bone": "root",
+	"bones": {
+		"hips": [
+			"spine"
+		],
+		"spine_1": [
+			"spine.001"
+		],
+		"spine_2": [
+			"spine.002"
+		],
+		"spine_3": [
+			"spine.003",
+			"spine.002"
+		],
+		"neck": [
+			"spine.004"
+		],
+		"head": [
+			"spine.006"
+		],
+		"clavicle_l": [
+			"shoulder.L"
+		],
+		"upper_arm_l": [
+			"upper_arm.L"
+		],
+		"forearm_l": [
+			"forearm.L"
+		],
+		"hand_l": [
+			"hand.L"
+		],
+		"clavicle_r": [
+			"shoulder.R"
+		],
+		"upper_arm_r": [
+			"upper_arm.R"
+		],
+		"forearm_r": [
+			"forearm.R"
+		],
+		"hand_r": [
+			"hand.R"
+		],
+		"thigh_l": [
+			"thigh.L"
+		],
+		"calf_l": [
+			"shin.L"
+		],
+		"foot_l": [
+			"foot.L"
+		],
+		"toe_l": [
+			"toe.L"
+		],
+		"thigh_r": [
+			"thigh.R"
+		],
+		"calf_r": [
+			"shin.R"
+		],
+		"foot_r": [
+			"foot.R"
+		],
+		"toe_r": [
+			"toe.R"
+		],
+		"thumb_1_l": [
+			"thumb.01.L"
+		],
+		"thumb_2_l": [
+			"thumb.02.L"
+		],
+		"thumb_3_l": [
+			"thumb.03.L"
+		],
+		"index_1_l": [
+			"f_index.01.L"
+		],
+		"index_2_l": [
+			"f_index.02.L"
+		],
+		"index_3_l": [
+			"f_index.03.L"
+		],
+		"middle_1_l": [
+			"f_middle.01.L"
+		],
+		"middle_2_l": [
+			"f_middle.02.L"
+		],
+		"middle_3_l": [
+			"f_middle.03.L"
+		],
+		"ring_1_l": [
+			"f_ring.01.L"
+		],
+		"ring_2_l": [
+			"f_ring.02.L"
+		],
+		"ring_3_l": [
+			"f_ring.03.L"
+		],
+		"pinky_1_l": [
+			"f_pinky.01.L"
+		],
+		"pinky_2_l": [
+			"f_pinky.02.L"
+		],
+		"pinky_3_l": [
+			"f_pinky.03.L"
+		],
+		"thumb_1_r": [
+			"thumb.01.R"
+		],
+		"thumb_2_r": [
+			"thumb.02.R"
+		],
+		"thumb_3_r": [
+			"thumb.03.R"
+		],
+		"index_1_r": [
+			"f_index.01.R"
+		],
+		"index_2_r": [
+			"f_index.02.R"
+		],
+		"index_3_r": [
+			"f_index.03.R"
+		],
+		"middle_1_r": [
+			"f_middle.01.R"
+		],
+		"middle_2_r": [
+			"f_middle.02.R"
+		],
+		"middle_3_r": [
+			"f_middle.03.R"
+		],
+		"ring_1_r": [
+			"f_ring.01.R"
+		],
+		"ring_2_r": [
+			"f_ring.02.R"
+		],
+		"ring_3_r": [
+			"f_ring.03.R"
+		],
+		"pinky_1_r": [
+			"f_pinky.01.R"
+		],
+		"pinky_2_r": [
+			"f_pinky.02.R"
+		],
+		"pinky_3_r": [
+			"f_pinky.03.R"
+		]
+	},
+	"twist_bones": []
+}

@@ -1,0 +1,317 @@
+package main
+
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:path/filepath"
+import "core:strconv"
+import "core:strings"
+
+import "../domain"
+import "../presenters"
+import "../usecases"
+
+// toolgun rig FILE --profile citizen|human-male|human-female [--fingers L,R]
+// [--centerline X] [--point ROLE=X,Y,Z ...] [--pose auto|t|a1|a2|relaxed]
+// [--hand-prior] [--to FILE.vmdl|.fbx|.gltf|.glb|.obj ...] [--engine DIR]
+// [--json] [--timing] [--exact]: rigs an unrigged humanoid as the Rigger
+// window does, prints its landmarks, bones and validation, and saves it.
+// --exact takes the library's own solvers, bit for bit (slower).
+rig_command :: proc(s: usecases.Services, args: []string) -> int {
+	// --point and --to repeat; the parser keeps one value per flag.
+	points := make([dynamic]usecases.Rig_Point, context.temp_allocator)
+	outputs := make([dynamic]string, context.temp_allocator)
+	rest := make([dynamic]string, context.temp_allocator)
+	for i := 0; i < len(args); i += 1 {
+		arg := args[i]
+		name, separator, value := strings.partition(arg, "=")
+		if name != "--point" && name != "--to" {
+			append(&rest, arg)
+			continue
+		}
+		if separator == "" {
+			if i + 1 >= len(args) {
+				return usage_error(fmt.tprintf("%s needs a value", name))
+			}
+			i += 1
+			value = args[i]
+		}
+		if name == "--to" {
+			append(&outputs, value)
+			continue
+		}
+		role, has_equals, coordinates := strings.partition(value, "=")
+		parts := strings.split(coordinates, ",", context.temp_allocator)
+		p := usecases.Rig_Point {
+			role = role,
+		}
+		valid := has_equals != "" && len(parts) == 3
+		for part, k in parts {
+			if k >= 3 {
+				break
+			}
+			number, ok := strconv.parse_f32(strings.trim_space(part))
+			valid &&= ok
+			p.position[k] = number
+		}
+		if !valid {
+			return usage_error(fmt.tprintf("--point needs ROLE=X,Y,Z, not '%s'", value))
+		}
+		append(&points, p)
+	}
+	parsed, error, ok := parse_arguments(rest[:], {"profile", "fingers", "centerline", "pose", "engine"}, 1, {"json", "timing", "hand-prior", "exact"})
+	if !ok {
+		return usage_error(error)
+	}
+	if len(parsed.positional) == 0 {
+		return usage_error("rig needs a FILE")
+	}
+	request := usecases.Rig_Request {
+		path        = parsed.positional[0],
+		fingers     = {.L = -1, .R = -1},
+		points      = points[:],
+		engine_path = engine_for(s, parsed),
+	}
+	_, request.hand_prior = parsed.flags["hand-prior"]
+	_, request.exact = parsed.flags["exact"]
+	profile_word, has_profile := parsed.flags["profile"]
+	if !has_profile {
+		return usage_error("rig needs --profile citizen, human-male or human-female")
+	}
+	kind, known := presenters.rig_profile_from_cli(profile_word)
+	if !known {
+		return usage_error(fmt.tprintf("unknown profile '%s': choose citizen, human-male or human-female", profile_word))
+	}
+	request.profile = kind
+	if fingers, has := parsed.flags["fingers"]; has {
+		parts := strings.split(fingers, ",", context.temp_allocator)
+		if len(parts) != 2 {
+			return usage_error("--fingers needs L,R: a count from 0 to 5 or auto for each hand")
+		}
+		for part, k in parts {
+			side := k == 0 ? domain.Rig_Side.L : domain.Rig_Side.R
+			word := strings.trim_space(part)
+			if word == "auto" {
+				request.fingers[side] = -1
+				continue
+			}
+			n, number := strconv.parse_int(word)
+			if !number || n < 0 || n > 5 {
+				return usage_error("--fingers needs L,R: a count from 0 to 5 or auto for each hand")
+			}
+			request.fingers[side] = n
+		}
+	}
+	if x, has := parsed.flags["centerline"]; has {
+		value, number := strconv.parse_f32(x)
+		if !number {
+			return usage_error("--centerline needs a number (centimetres, X)")
+		}
+		request.centerline = value
+	}
+	if pose, has := parsed.flags["pose"]; has {
+		switch pose {
+		case "auto":
+			request.pose = .Auto
+		case "t":
+			request.pose = .T_Pose
+		case "a1":
+			request.pose = .A_Pose_1
+		case "a2":
+			request.pose = .A_Pose_2
+		case "relaxed":
+			request.pose = .Relaxed
+		case:
+			return usage_error("--pose is auto, t, a1, a2 or relaxed")
+		}
+	}
+	// Exports: one request per file name and folder, with every format it asks.
+	exports := make([dynamic]domain.Rig_Export_Request, context.temp_allocator)
+	for path in outputs {
+		extension := strings.to_lower(filepath.ext(path), context.temp_allocator)
+		format: domain.Rig_Export_Format
+		switch extension {
+		case ".fbx":
+			format = .Fbx
+		case ".vmdl":
+			format = .Vmdl
+		case ".gltf":
+			format = .Gltf
+		case ".glb":
+			format = .Glb
+		case ".obj":
+			format = .Obj
+		case:
+			return usage_error(fmt.tprintf("--to %s: the rigger writes .vmdl, .fbx, .gltf, .glb and .obj", path))
+		}
+		directory := filepath.dir(path)
+		stem := filepath.stem(path)
+		merged := false
+		for &e in exports {
+			if e.directory == directory && e.file_name == stem {
+				e.formats += {format}
+				merged = true
+			}
+		}
+		if !merged {
+			append(&exports, domain.Rig_Export_Request{stem, directory, {format}})
+		}
+	}
+	domain.rig_cpu_count = os.get_processor_core_count()
+
+	result, run_error := usecases.rig_run(s, request)
+	if run_error != "" {
+		return failure(run_error)
+	}
+	w := result.wizard
+	defer usecases.rig_close_character(w.character)
+	rig := w.rig
+	saved := make([dynamic]string, context.temp_allocator)
+	export_error := ""
+	if len(exports) > 0 {
+		if !domain.rig_report_passed(rig.report) {
+			export_error = presenters.rig_save_blocked(rig.report)
+		} else {
+			for e in exports {
+				files, e_error := usecases.rig_export(s, w.character, rig, e)
+				if e_error != "" {
+					export_error = e_error
+					break
+				}
+				append(&saved, ..files)
+			}
+		}
+	}
+	_, timing := parsed.flags["timing"]
+	if _, as_json := parsed.flags["json"]; as_json {
+		fmt.println(rig_json(w, result.timings, saved[:], export_error))
+	} else {
+		print_rig(w, result.timings, timing)
+		if len(saved) > 0 {
+			fmt.println(presenters.rig_saved_text(saved[:], filepath.dir(saved[0])))
+			for f in saved {
+				fmt.printfln("  %s", f)
+			}
+		}
+	}
+	if export_error != "" {
+		return failure(export_error)
+	}
+	return domain.rig_report_passed(rig.report) ? EXIT_OK : EXIT_FAILURE
+}
+
+@(private = "file")
+print_rig :: proc(w: ^domain.Rig_Wizard, t: usecases.Rig_Timings, timing: bool) {
+	c := w.character
+	vertices := 0
+	for m in c.meshes {
+		vertices += len(m.vertices)
+	}
+	summary, _, _ := presenters.rig_report_summary(w.rig.report)
+	fmt.println(c.source_path)
+	fmt.printfln("  %s, %s vertices, %s", w.profile.name, presenters.thousands(vertices), summary)
+	for warning in w.anatomy.warnings {
+		fmt.printfln("  note  %s", warning)
+	}
+	for issue in w.rig.report.issues {
+		fmt.printfln("  %s  %s", issue.error ? "error" : "warning", issue.message)
+	}
+	for side in domain.Rig_Side {
+		fingers := 0
+		for f in domain.RIG_FINGERS {
+			if domain.rig_anatomy_has(w.anatomy, strings.concatenate({f, side == .L ? "Tip.L" : "Tip.R"}, context.temp_allocator)) {
+				fingers += 1
+			}
+		}
+		fmt.printfln("  %s hand: %d fingers", side == .L ? "left" : "right", fingers)
+	}
+	deforming := 0
+	for b in w.rig.bones {
+		if b.deform {
+			deforming += 1
+		}
+	}
+	fmt.printfln("  %d bones, %d deforming", len(w.rig.bones), deforming)
+	if timing {
+		fmt.printfln("  import %.2f s, profile %.2f s, body %.2f s, hands %.2f s, rig %.2f s, total %.2f s", t.import_seconds, t.profile_seconds, t.body_seconds, t.hands_seconds, t.rig_seconds, t.total_seconds)
+	}
+}
+
+// The landmarks, bones, weights summary and validation as JSON.
+@(private = "file")
+rig_json :: proc(w: ^domain.Rig_Wizard, t: usecases.Rig_Timings, saved: []string, export_error: string) -> string {
+	root := make(json.Object)
+	root["file"] = json.String(w.character.source_path)
+	root["profile"] = json.String(w.profile.name)
+	root["passed"] = json.Boolean(domain.rig_report_passed(w.rig.report))
+	root["pose"] = json.String(fmt.tprint(w.anatomy.pose))
+	root["centerline"] = json.Float(w.anatomy.symmetry_plane_x)
+	points := make(json.Array)
+	for p in w.anatomy.points {
+		o := make(json.Object)
+		o["role"] = json.String(p.role)
+		o["position"] = json_array(json.Float(p.position.x), json.Float(p.position.y), json.Float(p.position.z))
+		o["confidence"] = json.Float(p.confidence)
+		o["corrected"] = json.Boolean(p.corrected)
+		append(&points, o)
+	}
+	root["landmarks"] = points
+	bones := make(json.Array)
+	for b in w.rig.bones {
+		o := make(json.Object)
+		o["name"] = json.String(b.name)
+		o["role"] = json.String(b.role)
+		o["parent"] = json.Integer(b.parent)
+		o["position"] = json_array(json.Float(b.position.x), json.Float(b.position.y), json.Float(b.position.z))
+		o["rotation"] = json_array(json.Float(b.rotation.x), json.Float(b.rotation.y), json.Float(b.rotation.z), json.Float(b.rotation.w))
+		o["deform"] = json.Boolean(b.deform)
+		append(&bones, o)
+	}
+	root["bones"] = bones
+	issues := make(json.Array)
+	for i in w.rig.report.issues {
+		o := make(json.Object)
+		o["code"] = json.String(i.code)
+		o["message"] = json.String(i.message)
+		o["error"] = json.Boolean(i.error)
+		o["role"] = json.String(i.role)
+		append(&issues, o)
+	}
+	root["issues"] = issues
+	stress := make(json.Array)
+	for r in w.rig.report.stress_tests {
+		o := make(json.Object)
+		o["pose"] = json.String(r.pose)
+		o["role"] = json.String(r.role)
+		o["maximum_stretch"] = json.Float(r.maximum_stretch)
+		o["minimum_area_ratio"] = json.Float(r.minimum_area_ratio)
+		o["reversed_triangles"] = json.Integer(r.reversed_triangles)
+		append(&stress, o)
+	}
+	root["stress_tests"] = stress
+	timings := make(json.Object)
+	timings["import"] = json.Float(t.import_seconds)
+	timings["profile"] = json.Float(t.profile_seconds)
+	timings["body"] = json.Float(t.body_seconds)
+	timings["hands"] = json.Float(t.hands_seconds)
+	timings["rig"] = json.Float(t.rig_seconds)
+	timings["total"] = json.Float(t.total_seconds)
+	root["seconds"] = timings
+	files := make(json.Array)
+	for f in saved {
+		append(&files, json.String(f))
+	}
+	root["saved"] = files
+	if export_error != "" {
+		root["save_error"] = json.String(export_error)
+	}
+	data, _ := json.marshal(json.Value(root), {pretty = true, use_spaces = true, spaces = 2}, context.temp_allocator)
+	return string(data)
+}
+
+@(private = "file")
+json_array :: proc(values: ..json.Value) -> json.Array {
+	out := make(json.Array, 0, len(values))
+	append(&out, ..values)
+	return out
+}

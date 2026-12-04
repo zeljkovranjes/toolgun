@@ -1,0 +1,81 @@
+{
+	"name": "xsens_mvn",
+	"label": "Xsens MVN",
+	"prefixes": [],
+	"rest_pose": "T",
+	"up_axis": "Y",
+	"units": "cm",
+	"root": "hips",
+	"root_bone": "",
+	"bones": {
+		"hips": [
+			"Pelvis"
+		],
+		"spine_1": [
+			"L5"
+		],
+		"spine_2": [
+			"L3"
+		],
+		"spine_3": [
+			"T8",
+			"T12",
+			"L3"
+		],
+		"neck": [
+			"Neck"
+		],
+		"head": [
+			"Head"
+		],
+		"clavicle_l": [
+			"LeftShoulder"
+		],
+		"upper_arm_l": [
+			"LeftUpperArm"
+		],
+		"forearm_l": [
+			"LeftForeArm"
+		],
+		"hand_l": [
+			"LeftHand"
+		],
+		"clavicle_r": [
+			"RightShoulder"
+		],
+		"upper_arm_r": [
+			"RightUpperArm"
+		],
+		"forearm_r": [
+			"RightForeArm"
+		],
+		"hand_r": [
+			"RightHand"
+		],
+		"thigh_l": [
+			"LeftUpperLeg"
+		],
+		"calf_l": [
+			"LeftLowerLeg"
+		],
+		"foot_l": [
+			"LeftFoot"
+		],
+		"toe_l": [
+			"LeftToe"
+		],
+		"thigh_r": [
+			"RightUpperLeg"
+		],
+		"calf_r": [
+			"RightLowerLeg"
+		],
+		"foot_r": [
+			"RightFoot"
+		],
+		"toe_r": [
+			"RightToe"
+		]
+	},
+	"twist_bones": []
+}

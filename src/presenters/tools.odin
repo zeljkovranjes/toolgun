@@ -1,0 +1,62 @@
+package presenters
+
+import "../jsondoc"
+
+// The tools toolgun offers besides its screens. Users turn on the ones they
+// use; a tool that is on shows where it is useful, such as the sidebar.
+Tool :: enum {
+	Retargeter,
+	Rigger,
+	Arm_Retargeter,
+}
+
+Tool_Info :: struct {
+	name:    string,
+	summary: string,
+	// Its key in the GUI settings' "tools" object.
+	key:     string,
+}
+
+TOOLS := [Tool]Tool_Info {
+	.Retargeter = {
+		name = "Retargeter",
+		summary = "Moves animations from FBX, glTF, BVH or VMDL rigs onto an s&box armature, humans and animals alike.",
+		key = "retargeter",
+	},
+	.Rigger = {
+		name = "Rigger",
+		summary = "Turns an unrigged humanoid mesh (FBX, OBJ, glTF or GLB) into a rigged, skinned s&box character.",
+		key = "rigger",
+	},
+	.Arm_Retargeter = {
+		name = "Arm Retargeter",
+		summary = "Retargets first-person hand and arm animations onto your FPS arms, weapons and their graphs included.",
+		key = "arm_retargeter",
+	},
+}
+
+@(private = "file")
+TOOLS_SETTING :: "tools"
+
+// The tools that are on in GUI settings. A tool never turned on or off is on,
+// so a new tool is found where it is useful.
+tools_enabled :: proc(settings: jsondoc.Object) -> (enabled: bit_set[Tool]) {
+	value, _ := jsondoc.get(settings, TOOLS_SETTING)
+	saved, _ := value.(jsondoc.Object)
+	for info, tool in TOOLS {
+		on, found := jsondoc.get(saved, info.key)
+		if b, is_bool := on.(bool); !found || !is_bool || b {
+			enabled += {tool}
+		}
+	}
+	return
+}
+
+// Turns a tool on or off in GUI settings, keeping the others as they are.
+tools_set_enabled :: proc(settings: ^jsondoc.Object, tool: Tool, on: bool, allocator := context.allocator) {
+	context.allocator = allocator
+	value, _ := jsondoc.get(settings^, TOOLS_SETTING)
+	saved, _ := value.(jsondoc.Object)
+	jsondoc.set(&saved, TOOLS[tool].key, on)
+	jsondoc.set(settings, TOOLS_SETTING, saved)
+}

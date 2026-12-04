@@ -1,0 +1,191 @@
+{
+	"name": "valvebiped",
+	"label": "Valve Biped",
+	"prefixes": [
+		"ValveBiped.Bip01_"
+	],
+	"rest_pose": "T",
+	"up_axis": "Z",
+	"units": "inch",
+	"root": "hips",
+	"root_bone": "",
+	"bones": {
+		"hips": [
+			"Pelvis"
+		],
+		"spine_1": [
+			"Spine"
+		],
+		"spine_2": [
+			"Spine1"
+		],
+		"spine_3": [
+			"Spine4",
+			"Spine3",
+			"Spine2",
+			"Spine1"
+		],
+		"neck": [
+			"Neck1"
+		],
+		"head": [
+			"Head1"
+		],
+		"clavicle_l": [
+			"L_Clavicle"
+		],
+		"upper_arm_l": [
+			"L_UpperArm"
+		],
+		"forearm_l": [
+			"L_Forearm"
+		],
+		"hand_l": [
+			"L_Hand"
+		],
+		"clavicle_r": [
+			"R_Clavicle"
+		],
+		"upper_arm_r": [
+			"R_UpperArm"
+		],
+		"forearm_r": [
+			"R_Forearm"
+		],
+		"hand_r": [
+			"R_Hand"
+		],
+		"thigh_l": [
+			"L_Thigh"
+		],
+		"calf_l": [
+			"L_Calf"
+		],
+		"foot_l": [
+			"L_Foot"
+		],
+		"toe_l": [
+			"L_Toe0"
+		],
+		"thigh_r": [
+			"R_Thigh"
+		],
+		"calf_r": [
+			"R_Calf"
+		],
+		"foot_r": [
+			"R_Foot"
+		],
+		"toe_r": [
+			"R_Toe0"
+		],
+		"thumb_1_l": [
+			"L_Finger0"
+		],
+		"thumb_2_l": [
+			"L_Finger01"
+		],
+		"thumb_3_l": [
+			"L_Finger02"
+		],
+		"index_1_l": [
+			"L_Finger1"
+		],
+		"index_2_l": [
+			"L_Finger11"
+		],
+		"index_3_l": [
+			"L_Finger12"
+		],
+		"middle_1_l": [
+			"L_Finger2"
+		],
+		"middle_2_l": [
+			"L_Finger21"
+		],
+		"middle_3_l": [
+			"L_Finger22"
+		],
+		"ring_1_l": [
+			"L_Finger3"
+		],
+		"ring_2_l": [
+			"L_Finger31"
+		],
+		"ring_3_l": [
+			"L_Finger32"
+		],
+		"pinky_1_l": [
+			"L_Finger4"
+		],
+		"pinky_2_l": [
+			"L_Finger41"
+		],
+		"pinky_3_l": [
+			"L_Finger42"
+		],
+		"thumb_1_r": [
+			"R_Finger0"
+		],
+		"thumb_2_r": [
+			"R_Finger01"
+		],
+		"thumb_3_r": [
+			"R_Finger02"
+		],
+		"index_1_r": [
+			"R_Finger1"
+		],
+		"index_2_r": [
+			"R_Finger11"
+		],
+		"index_3_r": [
+			"R_Finger12"
+		],
+		"middle_1_r": [
+			"R_Finger2"
+		],
+		"middle_2_r": [
+			"R_Finger21"
+		],
+		"middle_3_r": [
+			"R_Finger22"
+		],
+		"ring_1_r": [
+			"R_Finger3"
+		],
+		"ring_2_r": [
+			"R_Finger31"
+		],
+		"ring_3_r": [
+			"R_Finger32"
+		],
+		"pinky_1_r": [
+			"R_Finger4"
+		],
+		"pinky_2_r": [
+			"R_Finger41"
+		],
+		"pinky_3_r": [
+			"R_Finger42"
+		]
+	},
+	"twist_bones": [
+		{
+			"name": "L_Ulna",
+			"role": "forearm_l"
+		},
+		{
+			"name": "R_Ulna",
+			"role": "forearm_r"
+		},
+		{
+			"name": "L_Bicep",
+			"role": "upper_arm_l"
+		},
+		{
+			"name": "R_Bicep",
+			"role": "upper_arm_r"
+		}
+	]
+}

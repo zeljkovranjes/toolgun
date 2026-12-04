@@ -1,0 +1,58 @@
+package tests
+
+import "core:testing"
+
+import "../src/gui/raster"
+
+// Two squares, the far one drawn last: the near one still covers it, and a
+// square facing away is not drawn unless its material is two-sided.
+@(test)
+raster_keeps_the_nearest_and_culls_back_faces :: proc(t: ^testing.T) {
+	pool: raster.Pool
+	raster.pool_init(&pool)
+	defer raster.pool_destroy(&pool)
+	target := raster.Target{width = 64, height = 64}
+	target.color = make([]u32, 64 * 64)
+	target.depth = make([]f32, 64 * 64)
+	defer delete(target.color)
+	defer delete(target.depth)
+
+	// Corners counter-clockwise as seen (screen y down: clockwise in numbers).
+	square :: proc(x0, y0, x1, y1, z: f32) -> [4][3]f32 {
+		return {{x0, y1, z}, {x1, y1, z}, {x1, y0, z}, {x0, y0, z}}
+	}
+	near := square(8, 8, 40, 40, 2)
+	far := square(20, 20, 56, 56, 1)
+	screen := [dynamic][3]f32{}
+	defer delete(screen)
+	append(&screen, ..near[:])
+	append(&screen, ..far[:])
+	color := make([][4]f32, len(screen))
+	defer delete(color)
+	for &c, i in color {
+		c = i < 4 ? {1, 0, 0, 1} : {0, 0, 1, 1}
+	}
+	uv := make([][2]f32, len(screen))
+	defer delete(uv)
+	triangles := [][3]i32{{0, 1, 2}, {0, 2, 3}, {4, 5, 6}, {4, 6, 7}}
+	materials := []raster.Material{{}}
+	material := []u16{0, 0, 0, 0}
+	mesh := raster.Mesh{screen[:], uv, color, triangles, material, materials}
+	raster.draw(&pool, target, mesh)
+	at :: proc(target: raster.Target, x, y: int) -> u32 {
+		return target.color[y * target.width + x]
+	}
+	testing.expect_value(t, at(target, 30, 30) & 0xffffff, 0x0000ff) // red, near
+	testing.expect_value(t, at(target, 50, 50) & 0xffffff, 0xff0000) // blue, far
+	testing.expect_value(t, at(target, 4, 4), 0) // empty
+
+	// The near square turned away: culled, so the far one shows through.
+	flipped := [][3]i32{{0, 2, 1}, {0, 3, 2}, {4, 5, 6}, {4, 6, 7}}
+	mesh.triangles = flipped
+	raster.draw(&pool, target, mesh)
+	testing.expect_value(t, at(target, 30, 30) & 0xffffff, 0xff0000)
+	testing.expect_value(t, at(target, 12, 12), 0)
+	materials[0].two_sided = true
+	raster.draw(&pool, target, mesh)
+	testing.expect_value(t, at(target, 30, 30) & 0xffffff, 0x0000ff)
+}

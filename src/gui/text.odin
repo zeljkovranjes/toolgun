@@ -1,7 +1,9 @@
 package main
 
 import "core:math"
+import "core:os"
 import "core:strings"
+import "core:unicode/utf8"
 
 import fs "vendor:fontstash"
 import sdl "vendor:sdl3"
@@ -20,13 +22,15 @@ FONT_DATA := [Font][]u8 {
 @(private = "file")
 ATLAS_SIZE :: 1024
 
+// The glyphs are rasterised once for every window; each window's renderer
+// holds its own copy of the atlas, uploaded when generation moves on.
 Glyphs :: struct {
-	fonts:   fs.FontContext,
-	ids:     [Font]int,
-	texture: ^sdl.Texture,
-	width:   int,
-	height:  int,
-	rgba:    []u8,
+	fonts:      fs.FontContext,
+	ids:        [Font]int,
+	width:      int,
+	height:     int,
+	rgba:       []u8,
+	generation: int,
 }
 
 glyphs: Glyphs
@@ -41,6 +45,37 @@ text_init :: proc() {
 	for data, font in FONT_DATA {
 		glyphs.ids[font] = fs.AddFontMem(&glyphs.fonts, names[font], data, false)
 	}
+	// Japanese and Chinese names (MMD bones) from the system's CJK font,
+	// when it has one: too big to compile in.
+	for path in CJK_FONTS {
+		data, err := os.read_entire_file(path, context.allocator)
+		if err != nil {
+			continue
+		}
+		cjk := fs.AddFontMem(&glyphs.fonts, "CJK", data, true)
+		for id in glyphs.ids {
+			fs.AddFallbackFont(&glyphs.fonts, id, cjk)
+		}
+		break
+	}
+}
+
+@(private = "file")
+CJK_FONTS :: [?]string {
+	"/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+	"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+	"/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+	"/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+	"C:/Windows/Fonts/YuGothR.ttc",
+	"C:/Windows/Fonts/meiryo.ttc",
+	"C:/Windows/Fonts/msgothic.ttc",
+	"/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
+	"/System/Library/Fonts/Hiragino Sans GB.ttc",
+	"/Library/Fonts/Arial Unicode.ttf",
+}
+
+// Gives the current Clay context the text measure.
+text_measure_attach :: proc() {
 	clay.SetMeasureTextFunction(measure_text, nil)
 }
 
@@ -96,6 +131,45 @@ elide :: proc(text: string, font: Font, size: u16, width: f32, from_start := fal
 	return strings.concatenate({part, "…"}, context.temp_allocator)
 }
 
+// Text with every word wider than width broken onto lines of its own, after
+// a / or \ where it has one (a path), so text wrapped at its words never runs
+// past width. Text that fits is returned as it is.
+break_long_words :: proc(text: string, font: Font, size: u16, width: f32) -> string {
+	if width <= 0 || text_width(text, font, size) <= width {
+		return text
+	}
+	b := strings.builder_make(context.temp_allocator)
+	for word, w in strings.split(text, " ", context.temp_allocator) {
+		if w > 0 {
+			strings.write_byte(&b, ' ')
+		}
+		rest := word
+		for text_width(rest, font, size) > width {
+			// The longest start that fits, cut after its last separator.
+			fits, cut := 0, 0
+			for r, i in rest {
+				end := i + utf8.rune_size(r)
+				if text_width(rest[:end], font, size) > width {
+					break
+				}
+				fits = end
+				if r == '/' || r == '\\' {
+					cut = end
+				}
+			}
+			if cut == 0 {
+				_, first := utf8.decode_rune_in_string(rest)
+				cut = max(fits, first)
+			}
+			strings.write_string(&b, rest[:cut])
+			strings.write_byte(&b, '\n')
+			rest = rest[cut:]
+		}
+		strings.write_string(&b, rest)
+	}
+	return strings.to_string(b)
+}
+
 @(private = "file")
 measure_text :: proc "c" (text: clay.StringSlice, config: ^clay.TextElementConfig, user_data: rawptr) -> clay.Dimensions {
 	context = ui.ctx
@@ -120,35 +194,44 @@ text_prepare :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
 		for fs.TextIterNext(&glyphs.fonts, &iter, &quad) {}
 	}
 
-	if glyphs.texture == nil || glyphs.width != glyphs.fonts.width || glyphs.height != glyphs.fonts.height {
-		if glyphs.texture != nil {
-			sdl.DestroyTexture(glyphs.texture)
-		}
+	if glyphs.width != glyphs.fonts.width || glyphs.height != glyphs.fonts.height {
 		glyphs.width, glyphs.height = glyphs.fonts.width, glyphs.fonts.height
-		glyphs.texture = sdl.CreateTexture(ui.renderer, .RGBA32, .STATIC, i32(glyphs.width), i32(glyphs.height))
-		_ = sdl.SetTextureBlendMode(glyphs.texture, sdl.BLENDMODE_BLEND)
-		delete(glyphs.rgba)
-		glyphs.rgba = make([]u8, glyphs.width * glyphs.height * 4)
-		upload_atlas()
-		return
+		delete(glyphs.rgba, ui.ctx.allocator)
+		glyphs.rgba = make([]u8, glyphs.width * glyphs.height * 4, ui.ctx.allocator)
+		atlas_to_rgba()
+	} else {
+		dirty: [4]f32
+		if fs.ValidateTexture(&glyphs.fonts, &dirty) {
+			atlas_to_rgba()
+		}
 	}
-	dirty: [4]f32
-	if fs.ValidateTexture(&glyphs.fonts, &dirty) {
-		upload_atlas()
+
+	if ui.atlas == nil || ui.atlas_size != {glyphs.width, glyphs.height} {
+		if ui.atlas != nil {
+			sdl.DestroyTexture(ui.atlas)
+		}
+		ui.atlas = sdl.CreateTexture(ui.renderer, .RGBA32, .STATIC, i32(glyphs.width), i32(glyphs.height))
+		_ = sdl.SetTextureBlendMode(ui.atlas, sdl.BLENDMODE_BLEND)
+		ui.atlas_size = {glyphs.width, glyphs.height}
+		ui.atlas_generation = -1
+	}
+	if ui.atlas_generation != glyphs.generation {
+		_ = sdl.UpdateTexture(ui.atlas, nil, raw_data(glyphs.rgba), i32(glyphs.width * 4))
+		ui.atlas_generation = glyphs.generation
 	}
 }
 
 // The atlas is one alpha channel; the texture is white with that alpha, tinted
 // per vertex with the text's colour.
 @(private = "file")
-upload_atlas :: proc() {
+atlas_to_rgba :: proc() {
 	for alpha, i in glyphs.fonts.textureData {
 		glyphs.rgba[i * 4 + 0] = 255
 		glyphs.rgba[i * 4 + 1] = 255
 		glyphs.rgba[i * 4 + 2] = 255
 		glyphs.rgba[i * 4 + 3] = alpha
 	}
-	_ = sdl.UpdateTexture(glyphs.texture, nil, raw_data(glyphs.rgba), i32(glyphs.width * 4))
+	glyphs.generation += 1
 }
 
 // Draws one line of text centred in its box's line height.
@@ -172,7 +255,7 @@ draw_text :: proc(box: clay.BoundingBox, data: clay.TextRenderData) {
 		append(&indices, base, base + 1, base + 2, base, base + 2, base + 3)
 	}
 	if len(indices) > 0 {
-		_ = sdl.RenderGeometry(ui.renderer, glyphs.texture, raw_data(vertices), i32(len(vertices)), raw_data(indices), i32(len(indices)))
+		_ = sdl.RenderGeometry(ui.renderer, ui.atlas, raw_data(vertices), i32(len(vertices)), raw_data(indices), i32(len(indices)))
 	}
 }
 

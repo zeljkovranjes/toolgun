@@ -1,0 +1,342 @@
+package main
+
+import "core:fmt"
+import "core:path/filepath"
+import "core:strings"
+
+import sdl "vendor:sdl3"
+
+import "../presenters"
+import "../usecases"
+import clay "../vendor/clay"
+
+// Smart Port, over the retargeter's window as the clip editor is: a model
+// with animations (the source) and a character (the target), how the two
+// combine (the source's setup, or the target's with the source's clips
+// added), where the new model goes, then Port with its progress, a Cancel and
+// the outcome. The CLI's retarget smart-port does the same.
+
+Smart_Port :: struct {
+	open:   bool,
+	mode:   int,
+	fields: [Smartport_Field]Field,
+	job:    ^Job,
+	// The inputs the shown problem was found for, and that problem.
+	checked: string,
+	problem: string,
+}
+
+Smartport_Field :: enum {
+	Source,
+	Target,
+	Folder,
+	Name,
+}
+
+@(private = "file")
+SMARTPORT_FIELD_IDS := [Smartport_Field]string {
+	.Source = "smart-port-source",
+	.Target = "smart-port-target",
+	.Folder = "smart-port-folder",
+	.Name   = "smart-port-name",
+}
+
+@(private = "file")
+SMARTPORT_MODES := [?]string{"Use the source's setup", "Keep the target's setup, add the source's clips"}
+
+@(private = "file")
+SMARTPORT_MODE_TEXT := [?]string {
+	"The source supplies its animations, events, rig settings and animgraph; the target its mesh, materials and collision. Matching armatures copy the clips as they are; other humanoids are retargeted.",
+	"The target keeps its animations, graph and setup as the default. The source's clips are retargeted and added, chosen through a new graph selector (hr_smartport_clip); the source graph's logic is not merged.",
+}
+
+smart_port: Smart_Port
+
+smartport_shown :: proc() -> bool {
+	return smart_port.open
+}
+
+smartport_running :: proc() -> ^Job {
+	return smart_port.job
+}
+
+// Opens Smart Port: the stock Citizen as the source, the retargeter's target
+// when it is a model, an output beside it.
+smartport_start :: proc() {
+	p := &smart_port
+	p.open = true
+	if field_text(&p.fields[.Source]) == "" {
+		field_set(&p.fields[.Source], "models/citizen/citizen.vmdl")
+	}
+	if field_text(&p.fields[.Target]) == "" {
+		target := app.retarget.rigs[.Target].path
+		if strings.has_suffix(strings.to_lower(target, context.temp_allocator), ".vmdl") {
+			field_set(&p.fields[.Target], target)
+		}
+	}
+	if field_text(&p.fields[.Folder]) == "" {
+		field_set(&p.fields[.Folder], "models/smart_port")
+	}
+	if field_text(&p.fields[.Name]) == "" {
+		stem := filepath.stem(field_text(&p.fields[.Target]))
+		field_set(&p.fields[.Name], stem != "" ? fmt.tprintf("%s_ported", stem) : "ported_character")
+	}
+	p.checked = ""
+	focus_on(clay.ID(SMARTPORT_FIELD_IDS[.Target]))
+}
+
+@(private = "file")
+smartport_close :: proc() {
+	p := &smart_port
+	if p.job != nil && !job_done(p.job) {
+		return
+	}
+	job_drop(&p.job)
+	p.open = false
+	ui.again = true
+}
+
+// A file picked for the source or the target.
+smartport_dialog_answer :: proc(purpose: Dialog, path: string) {
+	p := &smart_port
+	#partial switch purpose {
+	case .Smartport_Source:
+		field_set(&p.fields[.Source], path)
+	case .Smartport_Target:
+		field_set(&p.fields[.Target], path)
+		if field_text(&p.fields[.Name]) == "" || strings.has_suffix(field_text(&p.fields[.Name]), "_ported") {
+			field_set(&p.fields[.Name], fmt.tprintf("%s_ported", filepath.stem(path)))
+		}
+	}
+	p.checked = ""
+}
+
+@(private = "file")
+smartport_request :: proc() -> usecases.Smartport_Request {
+	p := &smart_port
+	engine := app.engine.? or_else {}
+	return {
+		source = strings.trim_space(field_text(&p.fields[.Source])),
+		target = strings.trim_space(field_text(&p.fields[.Target])),
+		mode   = usecases.Smartport_Mode(p.mode),
+		folder = strings.trim_space(field_text(&p.fields[.Folder])),
+		name   = strings.trim_space(field_text(&p.fields[.Name])),
+		engine = engine.path,
+	}
+}
+
+// Why Port cannot run yet, found again only when an input changes.
+@(private = "file")
+smartport_problem :: proc() -> string {
+	p := &smart_port
+	r := smartport_request()
+	key := fmt.tprintf("%s|%s|%d|%s|%s|%s", r.source, r.target, r.mode, r.folder, r.name, r.engine)
+	if key != p.checked {
+		delete(p.checked)
+		delete(p.problem)
+		p.checked = strings.clone(key)
+		p.problem = strings.clone(usecases.smartport_problem(app.services, r))
+	}
+	return p.problem
+}
+
+@(private = "file")
+smartport_go :: proc() {
+	p := &smart_port
+	job_drop(&p.job)
+	r := smartport_request()
+	job := job_new(.Smart_Port)
+	job.smartport_request = {
+		source = job_text(job, r.source),
+		target = job_text(job, r.target),
+		mode   = r.mode,
+		folder = job_text(job, r.folder),
+		name   = job_text(job, r.name),
+		engine = job_text(job, r.engine),
+	}
+	p.job = job_go(job)
+}
+
+// What the window shows of Smart Port, drawn over the retargeter.
+smartport_frame :: proc() {
+	p := &smart_port
+	if !p.open {
+		return
+	}
+	t := ui.theme
+	running := p.job != nil && !job_done(p.job)
+	if clay.UI(clay.ID("smart-port-overlay"))({
+		layout = {sizing = {grow(), grow()}, padding = pad(SPACE_6, SPACE_6), childAlignment = {x = .Center, y = .Center}},
+		floating = {attachTo = .Root, zIndex = 50},
+		backgroundColor = {0, 0, 0, 110},
+	}) {
+		if clay.UI(clay.ID("smart-port"))({
+			layout = {sizing = {clay.SizingGrow({max = px(760)}), fit()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_3), layoutDirection = .TopToBottom},
+			backgroundColor = t.surface,
+			cornerRadius = clay.CornerRadiusAll(px(CORNER * 2)),
+			border = {color = t.border, width = clay.BorderOutside(1)},
+		}) {
+			if row(SPACE_3) {
+				title("Smart Port")
+				muted("Bring an animation setup to another character", SIZE_SMALL)
+			}
+			smartport_outcome()
+			smartport_models(running)
+			heading("Mode")
+			mode := p.mode
+			if segmented("smart-port-mode", SMARTPORT_MODES[:], &mode, enabled = !running) {
+				p.mode = mode
+			}
+			muted(SMARTPORT_MODE_TEXT[p.mode], SIZE_SMALL)
+			heading("Output")
+			smartport_output(running)
+			smartport_actions(running)
+		}
+	}
+	if !running && key_pressed(sdl.K_ESCAPE) {
+		smartport_close()
+	}
+}
+
+// The outcome first: the progress of a port, what it made, or why it failed.
+@(private = "file")
+smartport_outcome :: proc() {
+	p := &smart_port
+	job := p.job
+	if job == nil {
+		return
+	}
+	if !job_done(job) {
+		stage, done, total := usecases.smartport_progress_read(&job.smartport)
+		if column(SPACE_1) {
+			if stage == .Clips && total > 0 {
+				body(fmt.tprintf("%s: %d of %d", usecases.SMARTPORT_STAGE_TEXT[stage], done, total))
+				progress_bar(done * 1000 / total)
+			} else {
+				body(fmt.tprintf("%s…", usecases.SMARTPORT_STAGE_TEXT[stage]))
+				progress_bar(-1)
+			}
+		}
+		return
+	}
+	if job.error != "" {
+		if banner(.Error) {
+			glyph(.Error)
+			body(fmt.tprintf("Smart Port did not finish: %s", job.error))
+		}
+		return
+	}
+	r := &job.smartport_result
+	if banner(.Success) {
+		glyph(.Success)
+		body(fmt.tprintf("Created %s", r.model_path))
+	}
+	rows := make([dynamic][]string, context.temp_allocator)
+	append(&rows, []string{"Model", r.model_file})
+	append(&rows, []string{"Graph", r.graph_path})
+	append(&rows, []string{"Clips", r.retargeted ? fmt.tprintf("retargeted, motion scaled by %.3f", r.motion_scale) : "copied (the skeletons match)"})
+	append(&rows, []string{"Sequences", fmt.tprintf("%d", len(r.sequences))})
+	append(&rows, []string{"Files", fmt.tprintf("%d", len(r.files))})
+	if job.smartport_request.mode == .Add {
+		append(&rows, []string{"Added clips", fmt.tprintf("%s, chosen with %s (0 plays the target's own)", presenters.plural(len(r.clips), "clip", "clips"), r.parameter)})
+	}
+	key_values(rows[:], mono_values = false)
+	for w in r.warnings {
+		if banner(.Warning) {
+			glyph(.Warning)
+			body(w)
+		}
+	}
+	if row() {
+		if button("smart-port-show", "Show in file manager") {
+			open_path(filepath.dir(r.model_file))
+		}
+		if button("smart-port-copy", "Copy path") {
+			copy_text(r.model_file)
+		}
+	}
+}
+
+// The two models: a field each, with a picker.
+@(private = "file")
+smartport_models :: proc(running: bool) {
+	p := &smart_port
+	t := ui.theme
+	tile :: proc(p: ^Smart_Port, which: Smartport_Field, role, hint: string, dialog: Dialog, running: bool) {
+		t := ui.theme
+		if clay.UI()({
+			layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_3), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
+			backgroundColor = t.background,
+			cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+			border = {color = t.border, width = clay.BorderOutside(1)},
+		}) {
+			label(fmt.tprintf("%s · %s", role, hint), t.text_muted, SIZE_SMALL, .Semibold, .None)
+			if row() {
+				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+					if field(SMARTPORT_FIELD_IDS[which], &p.fields[which], which == .Source ? "models/citizen/citizen.vmdl" : "a .vmdl in a project's Assets") && !running {
+						p.checked = ""
+					}
+				}
+				if button(fmt.tprintf("%s-choose", SMARTPORT_FIELD_IDS[which]), "Choose…", enabled = !running) {
+					dialog_open_file(dialog)
+				}
+			}
+		}
+	}
+	if row(SPACE_3) {
+		tile(p, .Source, "SOURCE", "Model with the animations", .Smartport_Source, running)
+		label("→", t.text_muted, SIZE_BODY, .Semibold, .None)
+		tile(p, .Target, "TARGET", "Your character", .Smartport_Target, running)
+	}
+}
+
+@(private = "file")
+smartport_output :: proc(running: bool) {
+	context.allocator = context.temp_allocator
+	p := &smart_port
+	if row(SPACE_3) {
+		if clay.UI()({layout = {sizing = {fixed(96), fit()}}}) {
+			muted("Folder")
+		}
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+			_ = field(SMARTPORT_FIELD_IDS[.Folder], &p.fields[.Folder], "a folder inside Assets")
+		}
+	}
+	if row(SPACE_3) {
+		if clay.UI()({layout = {sizing = {fixed(96), fit()}}}) {
+			muted("Model name")
+		}
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+			_ = field(SMARTPORT_FIELD_IDS[.Name], &p.fields[.Name], "ported_character")
+		}
+	}
+	r := smartport_request()
+	if assets, _, ok := usecases.smartport_asset_path(r.target); ok && r.folder != "" && r.name != "" {
+		muted(fmt.tprintf("Creates %s/%s/%s.vmdl and its data in %s_smart_port beside it. Nothing existing is changed.", assets, r.folder, r.name, r.name), SIZE_SMALL)
+	} else {
+		muted("Compiled models are read in-process; the target needs its editable .vmdl. Originals are never overwritten.", SIZE_SMALL)
+	}
+	command_line("smart-port-command", presenters.toolgun_command("retarget", "smart-port", "--source", r.source, "--target", r.target, "--mode", r.mode == .Add ? "add" : "setup", "--to", r.folder, "--name", r.name))
+}
+
+@(private = "file")
+smartport_actions :: proc(running: bool) {
+	p := &smart_port
+	problem := running ? "" : smartport_problem()
+	if row() {
+		enabled := !running && problem == ""
+		if button("smart-port-go", "Smart Port", .Primary, enabled = enabled) || enabled && key_pressed(sdl.K_RETURN, CTRL) {
+			smartport_go()
+		}
+		if running {
+			if button("smart-port-cancel", "Cancel") {
+				job_drop(&p.job)
+			}
+		} else if button("smart-port-close", "Close") {
+			smartport_close()
+		}
+		if problem != "" {
+			muted(problem, SIZE_SMALL)
+		}
+	}
+}
