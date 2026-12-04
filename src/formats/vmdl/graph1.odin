@@ -593,6 +593,12 @@ state_machine :: proc(c: ^Converter, machine: ^kv3.Node) -> (node: jsondoc.Objec
 			if !ok {
 				return {}, fmt.tprintf("A transition from '%s' leads to a state the graph doesn't have.", name)
 			}
+			// AnimGraph2 refuses a transition from a state to itself ("A
+			// transition must connect different states"): a refire waits
+			// for the state to finish.
+			if target == name {
+				continue
+			}
 			at := -1
 			for k, i in conduits {
 				if k.from == name && k.to == target {

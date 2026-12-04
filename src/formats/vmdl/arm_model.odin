@@ -468,15 +468,20 @@ Prefab_Reader :: struct {
 }
 
 // Replaces every Prefab node by the children of its file's root, recursively,
-// so the copy owns what it pulls in; the prefabs it could not read.
+// so the copy owns what it pulls in; the prefabs it could not read. A prefab
+// placed in a list (an IKData, an AnimationList) holds a list of that class
+// itself: its children join the list, as ModelDoc merges them, rather than
+// nesting a second list the compiler cannot read (it crashes on a nested
+// IKData and leaves a nested AnimationList's clips unresolved).
 inline_prefabs :: proc(doc: ^kv3.Document, reader: Prefab_Reader, allocator := context.allocator) -> (missing: []string) {
 	context.allocator = allocator
 	out := make([dynamic]string)
-	expand :: proc(n: ^kv3.Node, reader: Prefab_Reader, depth: int, out: ^[dynamic]string) {
+	expand :: proc(n: ^kv3.Node, reader: Prefab_Reader, depth: int, out: ^[dynamic]string, list_class: string) {
 		#partial switch n.kind {
 		case .Object:
+			class := kv3.text_of(n, "_class")
 			for &f in n.members {
-				expand(&f.value, reader, depth, out)
+				expand(&f.value, reader, depth, out, f.key == "children" ? class : "")
 			}
 		case .Array:
 			items := make([dynamic]kv3.Node)
@@ -491,8 +496,12 @@ inline_prefabs :: proc(doc: ^kv3.Document, reader: Prefab_Reader, allocator := c
 							if root := kv3.member(&prefab.root, "rootNode"); root != nil {
 								kids := children_array(root)
 								for &k in kids.items {
-									expand(&k, reader, depth + 1, out)
-									append(&items, k)
+									expand(&k, reader, depth + 1, out, "")
+									if list_class != "" && kv3.text_of(&k, "_class") == list_class {
+										append(&items, ..children_array(&k).items[:])
+									} else {
+										append(&items, k)
+									}
 								}
 								changed = true
 								continue
@@ -501,16 +510,45 @@ inline_prefabs :: proc(doc: ^kv3.Document, reader: Prefab_Reader, allocator := c
 					}
 					append(out, path)
 				}
-				expand(&item, reader, depth, out)
+				expand(&item, reader, depth, out, "")
 				append(&items, item)
 			}
 			if changed {
-				n.items = items
+				n.items = merge_lists(items)
 			}
 		}
 	}
-	expand(&doc.root, reader, 0, &out)
+	expand(&doc.root, reader, 0, &out, "")
 	return out[:]
+}
+
+// A list's items with every unnamed container (an IKData, a WeightListList)
+// of a class seen before merged into the first of its class, as ModelDoc
+// merges the lists prefabs bring.
+@(private = "file")
+merge_lists :: proc(items: [dynamic]kv3.Node) -> [dynamic]kv3.Node {
+	out := make([dynamic]kv3.Node, 0, len(items))
+	container :: proc(n: ^kv3.Node) -> bool {
+		return n.kind == .Object && kv3.member(n, "children") != nil && kv3.member(n, "name") == nil && kv3.text_of(n, "_class") != "Folder"
+	}
+	for &item in items {
+		if container(&item) {
+			class := kv3.text_of(&item, "_class")
+			first: ^kv3.Node
+			for &o in out {
+				if container(&o) && kv3.text_of(&o, "_class") == class {
+					first = &o
+					break
+				}
+			}
+			if first != nil {
+				append(&children_array(first).items, ..children_array(&item).items[:])
+				continue
+			}
+		}
+		append(&out, item)
+	}
+	return out
 }
 
 // An AnimFile of a model: its name, the source it plays and its markup.

@@ -225,6 +225,10 @@ retarget_load_clip :: proc(s: Services, source: Retarget_Source, index: int, all
 	switch format_of(file, data) {
 	case ".fbx":
 		clip, own, error = fbx.read_clip(data, from.take)
+		if error == "" && own.up_axis != source.skeleton.up_axis {
+			axes, _ := fbx.read_axes(data)
+			turn_fbx_clip(&clip, &own, source.skeleton, axes)
+		}
 	case ".glb", ".gltf", ".vrm":
 		folder := Folder_Loader{s, filepath.dir(file)}
 		clip, own, error = gltf.read_clip(data, {load_relative, &folder}, from.take)
@@ -1471,6 +1475,60 @@ align_roots :: proc(clip: ^model.Clip, own: model.Skeleton, onto: model.Skeleton
 			}
 		}
 	}
+}
+
+// Carries an FBX clip exported with another up axis than the model's mesh
+// (the M700's Z-up, front -Y animations beside its Y-up, front +Z mesh) into
+// the mesh file's frame. The importer lays each file's up axis on Z and its
+// front on X (a Y-up, front +Z file by ENGINE_TURN): the clip's roots take
+// that turn from the clip's own axes, then back by the mesh's (its up axis
+// with FBX's front for it, as the model's skeleton was read).
+@(private)
+turn_fbx_clip :: proc(clip: ^model.Clip, own: ^model.Skeleton, onto: model.Skeleton, axes: fbx.Axes) {
+	unit :: proc(axis, sign: int) -> [3]f32 {
+		v: [3]f32
+		v[clamp(axis, 0, 2)] = sign < 0 ? -1 : 1
+		return v
+	}
+	// Rows front, up x front, up: front onto X, up onto Z.
+	from_file :: proc(front, up: [3]f32) -> quaternion128 {
+		side := linalg.cross(up, front)
+		return linalg.quaternion_from_matrix3_f32(matrix[3, 3]f32{
+			front.x, front.y, front.z,
+			side.x, side.y, side.z,
+			up.x, up.y, up.z,
+		})
+	}
+	to_engine :: proc(up: model.Up_Axis) -> quaternion128 {
+		switch up {
+		case .Y:
+			return ENGINE_TURN
+		case .X:
+			// X up onto Z up, a quarter turn about Y.
+			return quaternion128(quaternion(x = 0, y = -math.SQRT_TWO / 2, z = 0, w = math.SQRT_TWO / 2))
+		case .Z:
+		}
+		return 1
+	}
+	if axes.up == axes.front {
+		return
+	}
+	turn := linalg.quaternion_inverse(to_engine(onto.up_axis)) * from_file(unit(axes.front, axes.front_sign), unit(axes.up, axes.up_sign))
+	bones := slice.clone(own.bones, context.temp_allocator)
+	for &b, i in bones {
+		if b.parent >= 0 {
+			continue
+		}
+		b.rest.translation = linalg.quaternion_mul_vector3(turn, b.rest.translation)
+		b.rest.rotation = turn * b.rest.rotation
+		for f in 0 ..< clip.frames {
+			o := f * clip.bone_count + i
+			clip.translations[o] = linalg.quaternion_mul_vector3(turn, clip.translations[o])
+			clip.rotations[o] = turn * clip.rotations[o]
+		}
+	}
+	own.bones = bones
+	own.up_axis = onto.up_axis
 }
 
 // The turn of the 24 that map one axis-aligned frame onto another, the size
