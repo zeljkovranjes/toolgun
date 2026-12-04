@@ -18,10 +18,8 @@ CHARACTER_NAMES := [Character_Kind]string {
 	.Human   = "human",
 }
 
-// The models s&box ships for them. The pose dump names the Human as
-// citizen_human_male.vmdl (the library's CharacterLibrary.Human), which
-// s&box now ships only as a reference FBX: the playable model, with the
-// same skeleton, is human.vmdl.
+// The models s&box ships for them. Both pose dumps are taken from these
+// models in game: each holdtype's idle, sampled at the same time for both.
 CHARACTER_MODELS := [Character_Kind]string {
 	.Citizen = "models/citizen/citizen.vmdl",
 	.Human   = "models/citizen_human/human.vmdl",

@@ -967,7 +967,14 @@ weapon_bake :: proc(s: Services, session: ^Weapon_Session, request: Weapon_Bake_
 			append(&keep, k.follow)
 		}
 	}
-	rig := weapon.export_rig_build(a, keep[:], context.temp_allocator)
+	reloads := make([dynamic]string, context.temp_allocator)
+	for role in ([]weapon.Animation_Role{.Reload, .Tactical_Reload, .Empty_Reload, .Reload_Start, .Reload_Insert, .Reload_End}) {
+		if binding, ok := setup.weapon_animations[role]; ok {
+			append(&reloads, binding.clip)
+			append(&reloads, ..binding.variants[:])
+		}
+	}
+	rig := weapon.export_rig_build(a, keep[:], reloads[:], context.temp_allocator)
 	mesh_file := strings.concatenate({folder, "/generated/", name, ".dmx"})
 	put_bytes(&b, mesh_file, mesh_dmx(&b, &rig.asset, rig.triangles, name))
 	sequences := make([dynamic]string)
@@ -1006,11 +1013,13 @@ weapon_bake :: proc(s: Services, session: ^Weapon_Session, request: Weapon_Bake_
 	if e, ok := setup.eject.?; ok {
 		place(&attachments, a, &rig, root_world, "eject", e.bone, {e.position * setup.scale, e.rotation})
 	}
-	if session.has_grip {
-		r := weapon.to_local(root_world, session.grip.right.wrist)
+	// Where each hand grips the weapon (the grip surface's frame), the same
+	// for every character: the prefab, not the shared model, holds the wrists.
+	if session.has_grip && setup.primary.enabled {
+		r := weapon.to_local(root_world, weapon.surface_frame_xf({contact = setup.primary.contact, normal = setup.primary.normal, axis = setup.primary.axis}))
 		append(&attachments, vmdl.Weapon_Model_Attachment{"hand_r", weapon.engine_bone(rig.root_name), r.pos, quat_of(r.rot)})
-		if l, ok := session.grip.left.?; ok {
-			lx := weapon.to_local(root_world, l.wrist)
+		if sup, has := setup.support.?; has && sup.enabled && setup.use_support_hand {
+			lx := weapon.to_local(root_world, weapon.surface_frame_xf({contact = sup.contact, normal = sup.normal, axis = sup.axis}))
 			append(&attachments, vmdl.Weapon_Model_Attachment{"hand_l", weapon.engine_bone(rig.root_name), lx.pos, quat_of(lx.rot)})
 		}
 	}

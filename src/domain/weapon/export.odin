@@ -30,7 +30,7 @@ is_descendant :: proc(s: ^Skeleton, bone, ancestor: int) -> bool {
 	return false
 }
 
-export_rig_build :: proc(a: ^Weapon_Analysis, keep_names: []string = nil, allocator := context.allocator) -> Export_Rig {
+export_rig_build :: proc(a: ^Weapon_Analysis, keep_names: []string = nil, hold_clips: []string = nil, allocator := context.allocator) -> Export_Rig {
 	context.allocator = allocator
 	source := &a.asset
 	skeleton := &source.skeleton
@@ -177,8 +177,46 @@ export_rig_build :: proc(a: ^Weapon_Analysis, keep_names: []string = nil, alloca
 		export_mesh.joints[v] = {b, 0, 0, 0}
 		export_mesh.weights[v] = {1, 0, 0, 0}
 	}
-	// Clips: every kept bone relative to its new parent, frame by frame,
-	// the body held at its rest placement.
+	// Loose pieces (a shell, no part of the action) that the file's own hand
+	// carries away from the weapon in a hold clip (a reload) would float
+	// beside the character's hand: held at their nearest frame inside the
+	// body's bounds instead.
+	loose := make([dynamic]int, context.temp_allocator)
+	centre := make([]Vec3, n, context.temp_allocator)
+	lo, hi := Vec3{max(f32), max(f32), max(f32)}, Vec3{min(f32), min(f32), min(f32)}
+	if len(hold_clips) > 0 {
+		corners := make([]int, n, context.temp_allocator)
+		for t in a.weapon_triangles {
+			b := triangle_bone(mesh, t)
+			if b < 0 || b >= n {
+				continue
+			}
+			for c in 0 ..< 3 {
+				p := mesh.positions[mesh.indices[t * 3 + c]]
+				if b == body {
+					lo, hi = {min(lo.x, p.x), min(lo.y, p.y), min(lo.z, p.z)}, {max(hi.x, p.x), max(hi.y, p.y), max(hi.z, p.z)}
+				} else {
+					centre[b] += p
+					corners[b] += 1
+				}
+			}
+		}
+		is_part :: proc(a: ^Weapon_Analysis, name: string) -> bool {
+			for p in a.parts {
+				if p.bone == name {
+					return true
+				}
+			}
+			return false
+		}
+		for c, b in corners {
+			if c > 0 && bone_map[b] >= 0 && !is_part(a, skeleton.bones[b].name) {
+				centre[b] /= f32(c)
+				append(&loose, b)
+			}
+		}
+	}
+	margin :: 1.0
 	ne := len(export_skeleton.bones)
 	clips := make([]Clip, len(source.clips))
 	world := make([]XForm, n, context.temp_allocator)
@@ -187,6 +225,8 @@ export_rig_build :: proc(a: ^Weapon_Analysis, keep_names: []string = nil, alloca
 		out := c
 		out.bones = ne
 		out.frames = make([]XForm, frames * ne)
+		hold := len(loose) > 0 && slice.contains(hold_clips, c.name)
+		inside := hold ? make([]bool, frames * len(loose), context.temp_allocator) : nil
 		for f in 0 ..< frames {
 			locals := frame(c, f)
 			pose_world(skeleton^, locals, world)
@@ -201,6 +241,34 @@ export_rig_build :: proc(a: ^Weapon_Analysis, keep_names: []string = nil, alloca
 					out.frames[f * ne + nb] = rest[body]
 				} else {
 					out.frames[f * ne + nb] = to_local(compose(to_rest, world[parent]), compose(to_rest, world[b]))
+				}
+			}
+			for b, li in loose {
+				if !hold {
+					break
+				}
+				p := transform_point(compose(compose(to_rest, world[b]), inverse(rest[b])), centre[b])
+				inside[f * len(loose) + li] = p.x >= lo.x - margin && p.y >= lo.y - margin && p.z >= lo.z - margin && p.x <= hi.x + margin && p.y <= hi.y + margin && p.z <= hi.z + margin
+			}
+		}
+		for b, li in loose {
+			if !hold {
+				break
+			}
+			nb := int(bone_map[b])
+			for f in 0 ..< frames {
+				if inside[f * len(loose) + li] {
+					continue
+				}
+				for d in 1 ..< frames {
+					if g := f - d; g >= 0 && inside[g * len(loose) + li] {
+						out.frames[f * ne + nb] = out.frames[g * ne + nb]
+						break
+					}
+					if g := f + d; g < frames && inside[g * len(loose) + li] {
+						out.frames[f * ne + nb] = out.frames[g * ne + nb]
+						break
+					}
 				}
 			}
 		}
