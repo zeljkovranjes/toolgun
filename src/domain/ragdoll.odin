@@ -463,7 +463,7 @@ ragdoll_build :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping,
 		// Parents first, so a body's parent is found before it.
 		sorted_by_bone(&body_bone, &body_part, &body_side)
 	} else {
-		chain_bodies(skeleton, rig, strongest[:], &body_bone, &body_part, &body_side, mapping)
+		chain_bodies(skeleton, rig, points[:], strongest[:], &body_bone, &body_part, &body_side)
 	}
 	if len(body_bone) == 0 {
 		return {}, "no bone carries enough of the skin for a body"
@@ -584,11 +584,35 @@ ragdoll_build :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping,
 				append(&local_area, areas[v])
 			}
 		}
+		// A humanoid's hand or foot keeps the skin within its forearm's or
+		// calf's length of its joint: a sword or a shield weighted to the
+		// hand is no part of the body.
+		if humanoid && (body.part == .Hand || body.part == .Foot) && body.parent >= 0 {
+			reach := linalg.length(frame.translation - world[bodies[body.parent].bone].translation)
+			kept := 0
+			for p, k in local {
+				if linalg.length(p) <= reach {
+					local[kept], local_area[kept] = p, local_area[k]
+					kept += 1
+				}
+			}
+			if kept >= 4 && f32(kept) < f32(len(local)) * 0.95 {
+				append(&notes, fmt.aprintf("%s: skin beyond its %s's length (a prop or weapon) is left out of its shape", body.name, body.part == .Hand ? "forearm" : "calf"))
+			}
+			if kept >= 4 {
+				resize(&local, kept)
+				resize(&local_area, kept)
+			}
+		}
 		body.vertices = len(local)
 		axis: [3]f32
 		limb := body.part == .Upper_Arm || body.part == .Forearm || body.part == .Thigh || body.part == .Calf || (!humanoid && child_count[i] == 1 && body.parent >= 0)
 		if limb && child_body[i] >= 0 {
 			axis = bone_local(frame, world[bodies[child_body[i]].bone].translation)
+		}
+		// A head stands up, whatever its hair or ears make its widest way.
+		if humanoid && body.part == .Head {
+			axis = model.rotate(linalg.quaternion_inverse(frame.rotation), rig.up)
 		}
 		if len(local) < 4 {
 			fallback_shape(&body, frame, world, bodies[:], child_body[i], height)
@@ -707,24 +731,35 @@ sorted_by_bone :: proc(bones: ^[dynamic]int, parts: ^[dynamic]Ragdoll_Part, side
 // A rig that is no humanoid: a body for each bone carrying enough skin (its
 // own and its small children's), not fingers, toes, a jaw or helpers.
 @(private)
-chain_bodies :: proc(skeleton: Skeleton, rig: Rig, strongest: []i32, bones: ^[dynamic]int, parts: ^[dynamic]Ragdoll_Part, sides: ^[dynamic]Side, mapping: Bone_Mapping) {
+chain_bodies :: proc(skeleton: Skeleton, rig: Rig, points: [][3]f32, strongest: []i32, bones: ^[dynamic]int, parts: ^[dynamic]Ragdoll_Part, sides: ^[dynamic]Side) {
 	n := len(skeleton.bones)
 	own := make([]int, n, context.temp_allocator)
-	for s in strongest {
-		own[s] += 1
+	low := make([][3]f32, n, context.temp_allocator)
+	high := make([][3]f32, n, context.temp_allocator)
+	for i in 0 ..< n {
+		low[i], high[i] = max(f32), min(f32)
+	}
+	for v, k in strongest {
+		own[v] += 1
+		low[v] = linalg.min(low[v], points[k])
+		high[v] = linalg.max(high[v], points[k])
 	}
 	total := len(strongest)
 	least := max(12, total / 150)
 	body := make([]bool, n, context.temp_allocator)
-	// Children first: a bone too small for a body gives its skin to its parent.
+	// Children first: a bone whose skin is too little or too small for a
+	// body (a toe, a finger, a helper) gives it to its parent.
 	for i := n - 1; i >= 0; i -= 1 {
 		name := rig.names[i]
 		minor := name.helper || name.kind == .Thumb || name.kind == .Index || name.kind == .Middle || name.kind == .Ring || name.kind == .Pinky || name.kind == .Toe || name.kind == .Jaw || name.kind == .Ear || name.kind == .Antenna
+		extent := own[i] > 0 ? linalg.length(high[i] - low[i]) : 0
 		parent := skeleton.bones[i].parent
-		if !minor && own[i] >= least && (parent < 0 || reach(rig, i) >= rig.height * 0.04) {
+		if !minor && own[i] >= least && extent >= rig.height * 0.06 {
 			body[i] = true
-		} else if parent >= 0 {
+		} else if parent >= 0 && own[i] > 0 {
 			own[parent] += own[i]
+			low[parent] = linalg.min(low[parent], low[i])
+			high[parent] = linalg.max(high[parent], high[i])
 		}
 	}
 	// No skin at all: the root carries the ragdoll alone.
@@ -734,13 +769,6 @@ chain_bodies :: proc(skeleton: Skeleton, rig: Rig, strongest: []i32, bones: ^[dy
 				body[i] = true
 				break
 			}
-		}
-	}
-	role_of := make([]Role, n, context.temp_allocator)
-	mapped := make([]bool, n, context.temp_allocator)
-	for bone, role in mapping.bones {
-		if bone >= 0 {
-			role_of[bone], mapped[bone] = role, true
 		}
 	}
 	for i in 0 ..< n {
@@ -759,22 +787,6 @@ chain_bodies :: proc(skeleton: Skeleton, rig: Rig, strongest: []i32, bones: ^[dy
 		append(parts, part)
 		append(sides, side_of(rig, i))
 	}
-}
-
-// How far a bone's subtree reaches from it at rest.
-@(private)
-reach :: proc(rig: Rig, bone: int) -> f32 {
-	far := f32(0)
-	stack := make([dynamic]int, context.temp_allocator)
-	append(&stack, bone)
-	for len(stack) > 0 {
-		b := pop(&stack)
-		far = max(far, linalg.length(rig.position[b] - rig.position[bone]))
-		for c in rig.children[b] {
-			append(&stack, c)
-		}
-	}
-	return far
 }
 
 // Of two children of a body, the one its limb runs on to: a limb part, or the
@@ -1092,16 +1104,22 @@ world_capsule :: proc(b: Ragdoll_Body, frame: Transform) -> (a, c: [3]f32, radiu
 }
 
 // Bodies that are not joined collide with each other: where two overlap at
-// rest, both radii shrink (to no less than 60 percent) until they touch, so
-// the ragdoll does not push itself apart when it spawns.
+// rest, the ragdoll would push itself apart when it spawns. Each overlap is
+// taken out where it costs the least skin: a capsule's end near the other
+// body is pulled back along it (to no less than half its length), then both
+// radii shrink (to no less than three quarters).
 @(private)
 separate :: proc(bodies: []Ragdoll_Body, world: []Transform, height: f32, notes: ^[dynamic]string) {
 	count := len(bodies)
-	original := make([]f32, count, context.temp_allocator)
-	for b, i in bodies {
-		original[i] = b.shape == .Box ? 0 : b.radius
+	Fitted :: struct {
+		length, radius: f32,
 	}
-	for _ in 0 ..< 4 {
+	fitted := make([]Fitted, count, context.temp_allocator)
+	for b, i in bodies {
+		fitted[i] = {linalg.length(b.b - b.a), b.radius}
+	}
+	margin := height * 0.002
+	for _ in 0 ..< 8 {
 		changed := false
 		for i in 0 ..< count {
 			for j in i + 1 ..< count {
@@ -1110,26 +1128,48 @@ separate :: proc(bodies: []Ragdoll_Body, world: []Transform, height: f32, notes:
 				}
 				a1, b1, r1 := world_capsule(bodies[i], world[bodies[i].bone])
 				a2, b2, r2 := world_capsule(bodies[j], world[bodies[j].bone])
-				d := segments_distance(a1, b1, a2, b2)
-				if d >= r1 + r2 - height * 0.001 {
+				overlap := r1 + r2 + margin - segments_distance(a1, b1, a2, b2)
+				if overlap <= 0 {
 					continue
-				}
-				// Only capsules shrink; a box keeps its size.
-				ci, cj := bodies[i].shape != .Box, bodies[j].shape != .Box
-				if !ci && !cj {
-					continue
-				}
-				want := max(d - height * 0.002, 0)
-				fixed := (ci ? 0 : r1) + (cj ? 0 : r2)
-				movable := (ci ? r1 : 0) + (cj ? r2 : 0)
-				k := movable > 0 ? max(want - fixed, 0) / movable : 1
-				if ci {
-					shrink(&bodies[i], max(r1 * k, original[i] * 0.6))
-				}
-				if cj {
-					shrink(&bodies[j], max(r2 * k, original[j] * 0.6))
 				}
 				changed = true
+				// Pull back the ends that reach towards the other body.
+				for k in ([2]int{i, j}) {
+					b := &bodies[k]
+					if b.shape != .Capsule {
+						continue
+					}
+					other := k == i ? j : i
+					oa, ob, _ := world_capsule(bodies[other], world[bodies[other].bone])
+					wa, wb, _ := world_capsule(b^, world[b.bone])
+					near_a := segments_distance(wa, wa, oa, ob) < segments_distance(wb, wb, oa, ob)
+					length := linalg.length(b.b - b.a)
+					room := length - fitted[k].length * 0.5
+					step := min(overlap * 0.5, room)
+					if step <= 0 {
+						continue
+					}
+					d := (b.b - b.a) / max(length, 1e-9)
+					if near_a {
+						b.a += d * step
+					} else {
+						b.b -= d * step
+					}
+				}
+				a1, b1, r1 = world_capsule(bodies[i], world[bodies[i].bone])
+				a2, b2, r2 = world_capsule(bodies[j], world[bodies[j].bone])
+				overlap = r1 + r2 + margin - segments_distance(a1, b1, a2, b2)
+				if overlap <= 0 {
+					continue
+				}
+				// Then the radii, each by its share.
+				ci, cj := bodies[i].shape != .Box, bodies[j].shape != .Box
+				if ci {
+					shrink(&bodies[i], max(r1 - overlap * (cj ? r1 / (r1 + r2) : 1), fitted[i].radius * 0.75))
+				}
+				if cj {
+					shrink(&bodies[j], max(r2 - overlap * (ci ? r2 / (r1 + r2) : 1), fitted[j].radius * 0.75))
+				}
 			}
 		}
 		if !changed {
@@ -1150,19 +1190,10 @@ separate :: proc(bodies: []Ragdoll_Body, world: []Transform, height: f32, notes:
 	}
 }
 
-// A capsule's radius set to r, its ends moved so its length stays.
+// A capsule's radius set to r, no larger than it was.
 @(private)
 shrink :: proc(b: ^Ragdoll_Body, r: f32) {
-	if r >= b.radius {
-		return
-	}
-	if b.shape == .Capsule {
-		d := linalg.normalize0(b.b - b.a)
-		grow := b.radius - r
-		b.a -= d * grow
-		b.b += d * grow
-	}
-	b.radius = r
+	b.radius = min(b.radius, r)
 }
 
 // The joint between body `child` and its parent body.
