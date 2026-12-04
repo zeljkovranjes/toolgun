@@ -230,3 +230,49 @@ ragdoll_edit_keeps_a_colon_in_the_bone :: proc(t: ^testing.T) {
 	_, problem = presenters.parse_ragdoll_edit("mixamorig:LeftUpLeg")
 	testing.expect(t, problem != "")
 }
+
+// Chains on rigs that broke the ragdoll apart in s&box: the Quaternius horse's
+// hooves hang from its root bone beside the trunk (each must hang from its
+// lower leg, the trunk the one root), and the Mammoth has bodies on thin
+// strips of skin far lighter than the bodies jointed to them.
+@(test)
+ragdoll_chains_have_one_root_and_near_masses :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	HORSE :: "/tmp/toolgun-fixtures/quaternius/Horse.glb"
+	MAMMOTH :: "/tmp/toolgun-fixtures/gears-iceage/Mammoth.glb"
+	if !os.exists(HORSE) || !os.exists(MAMMOTH) {
+		return
+	}
+	s := adapters.os_services()
+	for path in ([2]string{HORSE, MAMMOTH}) {
+		session, error := usecases.ragdoll_open(s, path, "")
+		if !testing.expect_value(t, error, "") {
+			continue
+		}
+		ragdoll, _, fit_error := usecases.ragdoll_fit(session, {})
+		if !testing.expect_value(t, fit_error, "") {
+			continue
+		}
+		roots := 0
+		for b, i in ragdoll.bodies {
+			if b.parent < 0 {
+				roots += 1
+				continue
+			}
+			p := ragdoll.bodies[b.parent]
+			testing.expectf(t, b.parent < i, "%s: %s comes after its child %s", path, p.name, b.name)
+			testing.expectf(t, max(b.mass, p.mass) <= min(b.mass, p.mass) * (domain.RAGDOLL_MASS_RATIO + 0.01), "%s: %s weighs %.3f kg, its parent %s %.3f kg", path, b.name, b.mass, p.name, p.mass)
+			if path == HORSE && strings.contains(b.name, "Foot") {
+				leg, _ := strings.replace(b.name, "Foot", "LowLeg", 1)
+				testing.expectf(t, p.name == leg, "%s hangs from %s, not %s", b.name, p.name, leg)
+			}
+		}
+		testing.expect_value(t, roots, 1)
+		if path == HORSE {
+			testing.expect_value(t, ragdoll.bodies[0].name, "Body")
+		}
+	}
+}

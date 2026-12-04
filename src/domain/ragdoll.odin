@@ -315,6 +315,13 @@ RAGDOLL_PERSON_MASS :: 70
 RAGDOLL_PERSON_HEIGHT :: 1.75
 RAGDOLL_BUILD_MIN :: 0.75
 RAGDOLL_BUILD_MAX :: 1.2
+// The most a body may outweigh one jointed to it: a far lighter body (a thin
+// strip of skin, a light head under a heavy trunk) makes the solver shake the
+// ragdoll apart.
+RAGDOLL_MASS_RATIO :: 10
+// A shape's least thickness for its length: a capsule's radius, or a box's
+// shorter sides, at least this share of its length.
+RAGDOLL_MIN_THICKNESS :: 0.1
 
 Ragdoll_Options :: struct {
 	mode:          Ragdoll_Mode,
@@ -496,6 +503,7 @@ ragdoll_build :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping,
 	for bone, i in body_bone {
 		is_body[bone] = i
 	}
+	body_parent := body_tree(skeleton, rig, world, &body_bone, &body_part, &body_side, is_body)
 
 	// Which body each bone's skin goes to: its own, else its nearest body
 	// ancestor's; a humanoid's neck goes to the head, bones above the
@@ -551,26 +559,14 @@ ragdoll_build :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping,
 		}
 	}
 
-	// Body tree: each body hangs from the body of its nearest ancestor that
-	// has one; bodies with none hang from the first (one root).
 	bodies := make([]Ragdoll_Body, count, allocator)
 	for bone, i in body_bone {
-		parent_body := -1
-		for at := skeleton.bones[bone].parent; at >= 0; at = skeleton.bones[at].parent {
-			if is_body[at] >= 0 {
-				parent_body = is_body[at]
-				break
-			}
-		}
-		if parent_body < 0 && i > 0 {
-			parent_body = 0
-		}
 		bodies[i] = {
 			bone     = bone,
 			name     = skeleton.bones[bone].name,
 			part     = body_part[i],
 			side     = body_side[i],
-			parent   = parent_body,
+			parent   = body_parent[i],
 			rotation = 1,
 		}
 	}
@@ -685,6 +681,29 @@ ragdoll_build :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping,
 	for &b, i in bodies {
 		b.volume = shared[i] * unit_meters * unit_meters * unit_meters
 		b.mass = b.volume * density
+		total += b.mass
+	}
+	// Jointed bodies within RAGDOLL_MASS_RATIO of each other: the lighter one
+	// gains (a total mass scales them all, which keeps the ratios).
+	for _ in 0 ..< count {
+		changed := false
+		for &b in bodies {
+			if b.parent < 0 {
+				continue
+			}
+			p := &bodies[b.parent]
+			if b.mass * RAGDOLL_MASS_RATIO < p.mass {
+				b.mass, changed = p.mass / RAGDOLL_MASS_RATIO, true
+			} else if p.mass * RAGDOLL_MASS_RATIO < b.mass {
+				p.mass, changed = b.mass / RAGDOLL_MASS_RATIO, true
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+	total = 0
+	for b in bodies {
 		total += b.mass
 	}
 	if options.total_mass > 0 && total > 0 {
@@ -866,6 +885,104 @@ chain_bodies :: proc(skeleton: Skeleton, rig: Rig, points: [][3]f32, strongest: 
 	}
 }
 
+// Each body's parent body: the body of its bone's nearest ancestor that has
+// one. Of the bodies with none, the one over the most bodies is the root;
+// each other hangs from the root's tree where its bone is nearest (a horse's
+// hooves hang from its root bone beside the trunk: each from its lower leg).
+// When that happens the bodies are put in order again, the root first and
+// every parent before its children, and is_body follows.
+@(private)
+body_tree :: proc(skeleton: Skeleton, rig: Rig, world: []Transform, bones: ^[dynamic]int, parts: ^[dynamic]Ragdoll_Part, sides: ^[dynamic]Side, is_body: []int) -> []int {
+	count := len(bones^)
+	parents := make([]int, count, context.temp_allocator)
+	for bone, i in bones^ {
+		parents[i] = -1
+		for at := skeleton.bones[bone].parent; at >= 0; at = skeleton.bones[at].parent {
+			if is_body[at] >= 0 {
+				parents[i] = is_body[at]
+				break
+			}
+		}
+	}
+	under := make([]int, count, context.temp_allocator)
+	for i in 0 ..< count {
+		for at := i; at >= 0; at = parents[at] {
+			under[at] += 1
+		}
+	}
+	root, orphans := 0, 0
+	for i in 0 ..< count {
+		if parents[i] < 0 {
+			orphans += 1
+			if under[i] > under[root] {
+				root = i
+			}
+		}
+	}
+	if orphans == 1 {
+		return parents
+	}
+	rooted := make([]bool, count, context.temp_allocator)
+	for i in 0 ..< count {
+		at := i
+		for parents[at] >= 0 {
+			at = parents[at]
+		}
+		rooted[i] = at == root
+	}
+	for i in 0 ..< count {
+		if parents[i] >= 0 || i == root {
+			continue
+		}
+		p := world[bones[i]].translation
+		best, best_distance := root, max(f32)
+		for j in 0 ..< count {
+			if !rooted[j] {
+				continue
+			}
+			bone := bones[j]
+			a := world[bone].translation
+			d := linalg.length(p - a)
+			for c in rig.children[bone] {
+				d = min(d, ragdoll_segment_distance(p, a, world[c].translation))
+			}
+			// An end bone (a lower leg whose tip is no bone) reaches on as
+			// far again as its parent bone does.
+			if parent := skeleton.bones[bone].parent; len(rig.children[bone]) == 0 && parent >= 0 {
+				d = min(d, ragdoll_segment_distance(p, a, 2 * a - world[parent].translation))
+			}
+			if d < best_distance {
+				best, best_distance = j, d
+			}
+		}
+		parents[i] = best
+	}
+	// Parents first, children in their old order.
+	order := make([dynamic]int, 0, count, context.temp_allocator)
+	append(&order, root)
+	for k := 0; k < len(order); k += 1 {
+		for i in 0 ..< count {
+			if parents[i] == order[k] {
+				append(&order, i)
+			}
+		}
+	}
+	moved_to := make([]int, count, context.temp_allocator)
+	for i, k in order {
+		moved_to[i] = k
+	}
+	old_bones := slice.clone(bones^[:], context.temp_allocator)
+	old_parts := slice.clone(parts^[:], context.temp_allocator)
+	old_sides := slice.clone(sides^[:], context.temp_allocator)
+	out := make([]int, count, context.temp_allocator)
+	for i, k in order {
+		bones^[k], parts^[k], sides^[k] = old_bones[i], old_parts[i], old_sides[i]
+		out[k] = parents[i] >= 0 ? moved_to[parents[i]] : -1
+		is_body[old_bones[i]] = k
+	}
+	return out
+}
+
 // Of two children of a body, the one its limb runs on to: a limb part, or the
 // one farther from it.
 @(private)
@@ -968,7 +1085,7 @@ fit_shape :: proc(body: ^Ragdoll_Body, points: [][3]f32, areas: []f32, axis: [3]
 	}
 	lo := percentile_of(ts, areas, 0.02)
 	hi := percentile_of(ts, areas, 0.98)
-	radius := max(percentile_of(rs, areas, percentile), height * 0.004)
+	radius := max(percentile_of(rs, areas, percentile), height * 0.004, (hi - lo) * RAGDOLL_MIN_THICKNESS)
 	// The caps reach half a radius past the skin's ends, as the Human's do:
 	// the skin along the limb stays inside the cylinder.
 	mid := (lo + hi) * 0.5
@@ -995,6 +1112,8 @@ fit_shape :: proc(body: ^Ragdoll_Body, points: [][3]f32, areas: []f32, axis: [3]
 			high[k] = percentile_of(values3, areas, 0.98)
 		}
 		box.half = linalg.max((high - low) * 0.5, [3]f32{height * 0.004, height * 0.004, height * 0.004})
+		thin := max(box.half.x, box.half.y, box.half.z) * RAGDOLL_MIN_THICKNESS
+		box.half = linalg.max(box.half, [3]f32{thin, thin, thin})
 		box.center = c + axes[0] * (low[0] + high[0]) * 0.5 + axes[1] * (low[1] + high[1]) * 0.5 + axes[2] * (low[2] + high[2]) * 0.5
 		box.rotation = basis_rotation(axes[0], axes[1])
 		if shape_volume(box) < shape_volume(capsule) * 0.8 {
@@ -1838,11 +1957,24 @@ ragdoll_pose :: proc(r: Ragdoll, skeleton: Skeleton, amount: f32, out: []Transfo
 	for j, i in r.joints {
 		joint_of[r.bodies[j.child].bone] = i
 	}
+	// The rest pose, for a joint whose parent body's bone comes later in the
+	// skeleton (a hoof that hangs from the root bone, jointed to its leg).
+	rest: []Transform
 	for b, i in skeleton.bones {
 		pose := b.parent >= 0 ? model.transform_mul(out[b.parent], b.rest) : b.rest
 		if k := joint_of[i]; k >= 0 {
 			j := r.joints[k]
-			parent_world := out[r.bodies[j.parent].bone]
+			above := r.bodies[j.parent].bone
+			parent_world: Transform
+			if above < i {
+				parent_world = out[above]
+			} else {
+				if rest == nil {
+					rest = make([]Transform, n, context.temp_allocator)
+					model.rest_world(skeleton, rest)
+				}
+				parent_world = rest[above]
+			}
 			frame := linalg.normalize(parent_world.rotation * j.rotation)
 			delta: quaternion128
 			switch j.kind {
