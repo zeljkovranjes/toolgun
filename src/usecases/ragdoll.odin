@@ -311,6 +311,23 @@ ragdoll_write :: proc(s: Services, session: Ragdoll_Session, ragdoll: domain.Rag
 	return
 }
 
+// The Rigger's Save step: fits the ragdoll (the Human's limits, default
+// settings) to a model it has just written and splices the physics shapes,
+// joints, masses and hitboxes into that same VMDL, with no backup: the file
+// is new.
+ragdoll_into_saved :: proc(s: Services, vmdl_path, engine_path: string, allocator := context.allocator) -> (ragdoll: domain.Ragdoll, error: string) {
+	session, open_error := ragdoll_open(s, vmdl_path, engine_path, .Human, false, allocator)
+	if open_error != "" {
+		return {}, open_error
+	}
+	fitted, _, fit_error := ragdoll_fit(session, {}, nil, allocator)
+	if fit_error != "" {
+		return {}, fit_error
+	}
+	_, write_error := ragdoll_write(s, session, fitted, {no_backup = true}, engine_path, allocator)
+	return fitted, write_error
+}
+
 // A file's s&box path (models/x/y.vmdl): relative to the Assets folder it is
 // in, "" outside one.
 @(private)

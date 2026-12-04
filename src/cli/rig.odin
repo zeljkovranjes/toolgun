@@ -13,9 +13,11 @@ import "../usecases"
 
 // toolgun rig FILE --profile citizen|human-male|human-female [--fingers L,R]
 // [--centerline X] [--point ROLE=X,Y,Z ...] [--pose auto|t|a1|a2|relaxed]
-// [--hand-prior] [--to FILE.vmdl|.fbx|.gltf|.glb|.obj ...] [--engine DIR]
-// [--json] [--timing] [--exact]: rigs an unrigged humanoid as the Rigger
-// window does, prints its landmarks, bones and validation, and saves it.
+// [--hand-prior] [--to FILE.vmdl|.fbx|.gltf|.glb|.obj ...] [--no-ragdoll]
+// [--engine DIR] [--json] [--timing] [--exact]: rigs an unrigged humanoid as
+// the Rigger window does, prints its landmarks, bones and validation, and
+// saves it. A saved .vmdl gets a ragdoll and hitboxes (as toolgun ragdoll
+// fits them) unless --no-ragdoll; --ragdoll says so explicitly.
 // --exact takes the library's own solvers, bit for bit (slower).
 rig_command :: proc(s: usecases.Services, args: []string) -> int {
 	// --point and --to repeat; the parser keeps one value per flag.
@@ -59,9 +61,13 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 		}
 		append(&points, p)
 	}
-	parsed, error, ok := parse_arguments(rest[:], {"profile", "fingers", "centerline", "pose", "engine"}, 1, {"json", "timing", "hand-prior", "exact"})
+	parsed, error, ok := parse_arguments(rest[:], {"profile", "fingers", "centerline", "pose", "engine"}, 1, {"json", "timing", "hand-prior", "exact", "ragdoll", "no-ragdoll"})
 	if !ok {
 		return usage_error(error)
+	}
+	_, no_ragdoll := parsed.flags["no-ragdoll"]
+	if _, ragdoll_on := parsed.flags["ragdoll"]; ragdoll_on && no_ragdoll {
+		return usage_error("choose --ragdoll or --no-ragdoll, not both")
 	}
 	if len(parsed.positional) == 0 {
 		return usage_error("rig needs a FILE")
@@ -167,18 +173,33 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 	defer usecases.rig_close_character(w.character)
 	rig := w.rig
 	saved := make([dynamic]string, context.temp_allocator)
+	ragdolls := make([dynamic]string, context.temp_allocator)
 	export_error := ""
 	if len(exports) > 0 {
 		if !domain.rig_report_passed(rig.report) {
 			export_error = presenters.rig_save_blocked(rig.report)
 		} else {
-			for e in exports {
+			export: for e in exports {
 				files, e_error := usecases.rig_export(s, w.character, rig, e)
 				if e_error != "" {
 					export_error = e_error
 					break
 				}
 				append(&saved, ..files)
+				if no_ragdoll {
+					continue
+				}
+				for f in files {
+					if !strings.has_suffix(strings.to_lower(f, context.temp_allocator), ".vmdl") {
+						continue
+					}
+					fitted, ragdoll_error := usecases.ragdoll_into_saved(s, f, engine_for(s, parsed))
+					if ragdoll_error != "" {
+						export_error = fmt.tprintf("%s: the ragdoll: %s", filepath.base(f), ragdoll_error)
+						break export
+					}
+					append(&ragdolls, presenters.rig_ragdoll_text(fitted, filepath.base(f)))
+				}
 			}
 		}
 	}
@@ -192,6 +213,9 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 			for f in saved {
 				fmt.printfln("  %s", f)
 			}
+		}
+		for line in ragdolls {
+			fmt.println(line)
 		}
 	}
 	if export_error != "" {

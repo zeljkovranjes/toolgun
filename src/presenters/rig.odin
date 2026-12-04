@@ -350,6 +350,8 @@ Rig_Command :: struct {
 	points:     []domain.Rig_Landmark,
 	outputs:    []string,
 	hand_prior: bool,
+	// The Save step's Ragdoll and hitboxes switched off.
+	no_ragdoll: bool,
 }
 
 // Centimetres to two places, never "-0.00".
@@ -382,10 +384,19 @@ rig_command :: proc(c: Rig_Command) -> string {
 	for path in c.outputs {
 		append(&args, "--to", path)
 	}
+	if c.no_ragdoll {
+		append(&args, "--no-ragdoll")
+	}
 	return toolgun_command(..args[:])
 }
 
 // "Saved 4 files in /m": what a save wrote.
 rig_saved_text :: proc(files: []string, folder: string) -> string {
 	return fmt.tprintf("Saved %s in %s", plural(len(files), "file", "files"), folder)
+}
+
+// "Ragdoll in michelle.vmdl: 16 bodies, 15 joints, 18 hitboxes, 83.3 kg":
+// what the Save step's ragdoll wrote.
+rig_ragdoll_text :: proc(r: domain.Ragdoll, file: string) -> string {
+	return fmt.tprintf("Ragdoll in %s: %s, %s, %s, %.1f kg", file, plural(len(r.bodies), "body", "bodies"), plural(len(r.joints), "joint", "joints"), plural(len(r.hitboxes), "hitbox", "hitboxes"), r.total_mass)
 }
