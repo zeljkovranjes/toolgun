@@ -13,6 +13,23 @@ import "../kv3"
 // spliced into a model's own text, or written into a new model that pulls the
 // original in as a prefab.
 
+// A bone's name as s&box compiles it from a mesh file: every byte but a
+// letter, a digit, "_" and "@" becomes "_" ("mixamorig:Hips" is
+// mixamorig_Hips, "upperarm.l" upperarm_l, an "Ä" two). Nodes that name a
+// bone must use it, or the compiler drops them.
+bone_name :: proc(name: string, allocator := context.allocator) -> string {
+	out := strings.clone(name, allocator)
+	bytes := transmute([]u8)out
+	for c, i in bytes {
+		switch c {
+		case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9', '_', '@':
+		case:
+			bytes[i] = '_'
+		}
+	}
+	return out
+}
+
 Physics_Shape_Class :: enum u8 {
 	Capsule,
 	Cylinder,

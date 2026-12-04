@@ -1641,6 +1641,7 @@ ragdoll_edit :: proc(r: ^Ragdoll, body: int, e: Ragdoll_Edit) {
 // The ragdoll as ModelDoc nodes, in the mesh file's units: model units
 // divided by scale (the model's ScaleAndMirror). Shapes and joints are kept
 // in folders by region, as the Human's are; masses go into body markups.
+// Bones go by the names s&box compiles them to (vmdl.bone_name).
 ragdoll_modeldoc :: proc(r: Ragdoll, skeleton: Skeleton, scale: f32, allocator := context.allocator) -> vmdl.Physics {
 	context.allocator = allocator
 	k := scale > 0 ? 1 / scale : 1
@@ -1665,7 +1666,7 @@ ragdoll_modeldoc :: proc(r: Ragdoll, skeleton: Skeleton, scale: f32, allocator :
 				continue
 			}
 			s := vmdl.Physics_Shape {
-				bone   = b.name,
+				bone   = vmdl.bone_name(b.name),
 				folder = folder,
 			}
 			switch b.shape {
@@ -1685,7 +1686,7 @@ ragdoll_modeldoc :: proc(r: Ragdoll, skeleton: Skeleton, scale: f32, allocator :
 		}
 	}
 	for b in r.bodies {
-		append(&markups, vmdl.Body_Markup{body = b.name, mass = b.mass})
+		append(&markups, vmdl.Body_Markup{body = vmdl.bone_name(b.name), mass = b.mass})
 	}
 	joints := make([dynamic]vmdl.Physics_Joint, 0, len(r.joints))
 	for folder in FOLDERS {
@@ -1695,8 +1696,8 @@ ragdoll_modeldoc :: proc(r: Ragdoll, skeleton: Skeleton, scale: f32, allocator :
 				continue
 			}
 			out := vmdl.Physics_Joint {
-				parent   = r.bodies[j.parent].name,
-				child    = c.name,
+				parent   = vmdl.bone_name(r.bodies[j.parent].name),
+				child    = vmdl.bone_name(c.name),
 				origin   = j.origin * k,
 				angles   = qangle(j.rotation),
 				friction = j.friction,
@@ -1708,10 +1709,10 @@ ragdoll_modeldoc :: proc(r: Ragdoll, skeleton: Skeleton, scale: f32, allocator :
 				out.swing_limited, out.swing = true, j.swing
 				out.twist_limited, out.twist_min, out.twist_max = true, j.twist_min, j.twist_max
 			case .Hinge:
-				// ModelDoc compiles a revolute joint to a ball joint free to swing
-				// sideways (the Human's elbows and knees are); a cone with a
-				// little play whose twist runs about the hinge axis keeps the
-				// limb in its plane, and its twist range is the flexion range.
+				// A cone with a little play whose twist runs about the hinge
+				// axis keeps the limb in its plane, its twist range the flexion
+				// range: in s&box elbows fold to the front and knees to the
+				// back from it, as on the Human with its revolute joints.
 				out.class = .Conical
 				out.swing_limited, out.swing = true, RAGDOLL_HINGE_PLAY
 				out.twist_limited, out.twist_min, out.twist_max = true, j.min_angle, j.max_angle
@@ -1721,7 +1722,7 @@ ragdoll_modeldoc :: proc(r: Ragdoll, skeleton: Skeleton, scale: f32, allocator :
 	}
 	hitboxes := make([dynamic]vmdl.Hitbox, 0, len(r.hitboxes))
 	for h in r.hitboxes {
-		append(&hitboxes, vmdl.Hitbox{name = h.name, bone = skeleton.bones[h.bone].name, tags = h.tags, radius = h.radius * k, point0 = h.a * k, point1 = h.b * k})
+		append(&hitboxes, vmdl.Hitbox{name = vmdl.bone_name(h.name), bone = vmdl.bone_name(skeleton.bones[h.bone].name), tags = h.tags, radius = h.radius * k, point0 = h.a * k, point1 = h.b * k})
 	}
 	return {shapes = shapes[:], joints = joints[:], hitboxes = hitboxes[:], markups = markups[:]}
 }
@@ -1771,7 +1772,7 @@ ragdoll_compare :: proc(r: Ragdoll, own: vmdl.Physics, scale: f32, allocator := 
 	s := scale > 0 ? scale : 1
 	for b in r.bodies {
 		for shape in own.shapes {
-			if shape.bone != b.name {
+			if shape.bone != b.name && shape.bone != vmdl.bone_name(b.name, context.temp_allocator) {
 				continue
 			}
 			c := Ragdoll_Compare {
@@ -1806,7 +1807,7 @@ ragdoll_compare :: proc(r: Ragdoll, own: vmdl.Physics, scale: f32, allocator := 
 				}
 			}
 			for j in own.joints {
-				if j.child == b.name {
+				if j.child == b.name || j.child == vmdl.bone_name(b.name, context.temp_allocator) {
 					c.own_limit = limit_text(j.class == .Conical, j.swing, j.twist_min, j.twist_max, j.min_angle, j.max_angle)
 				}
 			}
