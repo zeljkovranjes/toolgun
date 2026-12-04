@@ -627,6 +627,12 @@ envelope_corrections :: proc(fx: ^Fixer, loop: bool) -> (kept, opposed: int) {
 		}
 	}
 	failing := make([dynamic]int, 0, frames, context.temp_allocator)
+	// Whether a correction counts as needed: past ENVELOPE_LEAST, and never
+	// one that is not a number (it would match neither test of the
+	// intervals and stall them).
+	needed :: proc(v: [3]f32) -> bool {
+		return linalg.length(v) > ENVELOPE_LEAST * math.RAD_PER_DEG
+	}
 	for round in 0 ..< ENVELOPE_ROUNDS {
 		slice.zero(out)
 		slice.zero(first_axis)
@@ -641,7 +647,7 @@ envelope_corrections :: proc(fx: ^Fixer, loop: bool) -> (kept, opposed: int) {
 			start := 0
 			if loop {
 				for f in 0 ..< frames {
-					if linalg.length(need[f * n + i]) <= ENVELOPE_LEAST * math.RAD_PER_DEG {
+					if !needed(need[f * n + i]) {
 						start = f
 						break
 					}
@@ -649,13 +655,13 @@ envelope_corrections :: proc(fx: ^Fixer, loop: bool) -> (kept, opposed: int) {
 			}
 			for k := 0; k < frames; {
 				f0 := (start + k) % frames
-				if linalg.length(need[f0 * n + i]) <= ENVELOPE_LEAST * math.RAD_PER_DEG {
+				if !needed(need[f0 * n + i]) {
 					k += 1
 					continue
 				}
 				first := k
 				sum: [3]f32
-				for k < frames && linalg.length(need[((start + k) % frames) * n + i]) > ENVELOPE_LEAST * math.RAD_PER_DEG && (loop || start + k < frames) {
+				for k < frames && needed(need[((start + k) % frames) * n + i]) && (loop || start + k < frames) {
 					sum += need[((start + k) % frames) * n + i]
 					k += 1
 				}
