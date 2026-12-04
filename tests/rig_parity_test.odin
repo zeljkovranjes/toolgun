@@ -160,6 +160,10 @@ weights_difference :: proc(weights: domain.Rig_Weights, expected: [][]f32, bone_
 			}
 			pairs := expected[v]
 			for k := 0; k + 1 < len(pairs); k += 2 {
+				// A bone the rig lacks: another skeleton than the library's.
+				if int(pairs[k]) >= bone_count {
+					return math.INF_F32, v, false
+				}
 				values[int(pairs[k])] -= pairs[k + 1]
 			}
 			for x in values {
@@ -267,6 +271,58 @@ rig_matches_the_library_on_cesium_man :: proc(t: ^testing.T) {
 	defer usecases.rig_close_character(fast.wizard.character)
 	expect_bones(t, p, fast.wizard.rig.bones)
 	expect_quality(t, p, fast.wizard.rig)
+}
+
+// The glTF reader lands on the library's vertices bit for bit: the first
+// three of each mesh, as RigDump's GltfMeshImporter gives them (float bits),
+// on Soldier (rotated and scaled nodes over a skin) and CesiumMan. Node
+// matrices composed in another order or without .NET 10's fused
+// multiply-adds move them by about 3e-5 cm, enough to fail a head repair.
+@(test)
+rig_import_matches_the_library_vertices :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+
+	data, read_error := os.read_entire_file(fixture(FIXTURES + "parity/", "import_first_vertices.json"), context.allocator)
+	if read_error != nil {
+		return
+	}
+	Expected :: []struct {
+		model:  string,
+		meshes: []struct {
+			name:  string,
+			first: []u32,
+		},
+	}
+	expected: Expected
+	if !testing.expect(t, json.unmarshal(data, &expected) == nil, "import_first_vertices.json does not parse") {
+		return
+	}
+	s := adapters.os_services()
+	for model in expected {
+		path := fixture(FIXTURES, model.model)
+		if !os.exists(path) {
+			continue
+		}
+		character, error := usecases.rig_open_character(s, path)
+		if !testing.expectf(t, error == "", "%s: %s", model.model, error) {
+			continue
+		}
+		defer usecases.rig_close_character(character)
+		if !testing.expect_value(t, len(character.meshes), len(model.meshes)) {
+			continue
+		}
+		for want, m in model.meshes {
+			mesh := character.meshes[m]
+			testing.expect_value(t, mesh.name, want.name)
+			for bits, k in want.first {
+				got := mesh.vertices[k / 3][k % 3]
+				testing.expectf(t, transmute(u32)got == bits, "%s %s vertex %d axis %d: %v, the library has %v", model.model, want.name, k / 3, k % 3, got, transmute(f32)bits)
+			}
+		}
+	}
 }
 
 // The list of cut indexes outlives the allocator each character registers

@@ -45,8 +45,16 @@ rig_validate_helper_placement :: proc(character: ^Rig_Character, rig: ^Rig_Gener
 	// The helpers a vertex weighted to a bone counts for: the bone's own,
 	// and those of its children.
 	of_bone := make([][dynamic]int, len(rig.bones), context.temp_allocator)
+	// The skull's helpers (eyes, ears, lids, jaw) are not on a limb: they sit
+	// beside or in front of the head by design, and the library rigs them
+	// wherever the reference puts them (the Citizen's ears on a low-poly
+	// head lie outside it, and the library passes that rig).
+	skull := make([]bool, len(rig.bones), context.temp_allocator)
 	for b, i in rig.bones {
-		if !b.deform || b.parent < 0 || !strings.has_prefix(b.role, "Reference:") {
+		skull[i] = b.role == "Head" || b.parent >= 0 && skull[b.parent]
+	}
+	for b, i in rig.bones {
+		if !b.deform || b.parent < 0 || skull[b.parent] || !strings.has_prefix(b.role, "Reference:") {
 			continue
 		}
 		start := rig.bones[b.parent].position
