@@ -708,6 +708,24 @@ weapon_bake :: proc(s: Services, session: ^Weapon_Session, request: Weapon_Bake_
 	for c in clips {
 		has_idle ||= c.slot == .Idle
 	}
+	// A weapon without an idle clip (remington: Shoot, Take, Reload...) rests
+	// on the last frame of a clip that ends at rest: fire, then deploy.
+	if !has_idle {
+		fallback: for want in ([]vmdl.Weapon_Slot{.Fire, .Deploy, .Reload_End}) {
+			for c in clips {
+				if c.slot == want {
+					rest := vmdl.Action_Graph_Clip{.Idle, c.sequence, false, nil, false}
+					with_idle := make([dynamic]vmdl.Action_Graph_Clip, 0, len(clips) + 1, context.temp_allocator)
+					append(&with_idle, rest)
+					append(&with_idle, ..clips)
+					clips = with_idle[:]
+					has_idle = true
+					append(&result.notes, fmt.aprintf("No idle clip: the graph rests on the last frame of %s.", c.sequence))
+					break fallback
+				}
+			}
+		}
+	}
 	if has_idle {
 		graph_path = strings.concatenate({folder, "/", name, ".vanmgrph"})
 		text, _, graph_error := vmdl.write_weapon_action_graph(name, clips, "", model_path, context.temp_allocator)
