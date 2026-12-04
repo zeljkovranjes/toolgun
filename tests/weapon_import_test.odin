@@ -90,6 +90,63 @@ a_reread_keeps_the_reference_pose :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
+// remington's shell: the file's own left hand carries it in the reload,
+// which the character's hand does not follow; the baked reload keeps it
+// with the gun.
+@(test)
+a_carried_shell_stays_with_the_gun :: proc(t: ^testing.T) {
+	file := SWB + "remington/models/remington.fbx"
+	if !os.exists(file) {
+		return
+	}
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	allocator := virtual.arena_allocator(&arena)
+	session, error := usecases.weapon_open(adapters.os_services(), {path = file}, allocator)
+	if !testing.expect(t, error == "", error) {
+		return
+	}
+	a := session.analysis
+	reloads := make([dynamic]string, allocator)
+	for role, binding in session.setup.weapon_animations {
+		if role == .Reload || role == .Reload_Start || role == .Reload_Insert || role == .Reload_End {
+			append(&reloads, binding.clip)
+		}
+	}
+	if !testing.expectf(t, len(reloads) > 0 && weapon.index_of(a.asset.skeleton, "Shell") >= 0, "reloads %v", reloads) {
+		return
+	}
+	rig := weapon.export_rig_build(a, {"Shell"}, reloads[:], allocator)
+	s := rig.asset.skeleton
+	shell := weapon.index_of(s, "Shell")
+	world := make([]weapon.XForm, len(s.bones), allocator)
+	lo, hi := a.weapon_bounds.min - 2, a.weapon_bounds.max + 2
+	for c in rig.asset.clips {
+		if !slice_has(reloads[:], c.name) {
+			continue
+		}
+		for f in 0 ..< weapon.frame_count(c) {
+			weapon.pose_world(s, weapon.frame(c, f), world)
+			p := world[shell].pos
+			if !testing.expectf(t, p.x >= lo.x && p.y >= lo.y && p.z >= lo.z && p.x <= hi.x && p.y <= hi.y && p.z <= hi.z, "%s frame %d: the shell is at %v, the gun within %v..%v", c.name, f, p, a.weapon_bounds.min, a.weapon_bounds.max) {
+				break
+			}
+		}
+	}
+	free_all(context.temp_allocator)
+}
+
+@(private = "file")
+slice_has :: proc(list: []string, s: string) -> bool {
+	for x in list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
 // remington's shell: the gun's set is taken through its mesh name, and its
 // .vmat lists the same images again; the shell material must get the one
 // set left (the shell's), not the gun's again by the file's name.

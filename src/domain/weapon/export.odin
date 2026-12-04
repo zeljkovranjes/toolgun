@@ -220,13 +220,17 @@ export_rig_build :: proc(a: ^Weapon_Analysis, keep_names: []string = nil, hold_c
 	ne := len(export_skeleton.bones)
 	clips := make([]Clip, len(source.clips))
 	world := make([]XForm, n, context.temp_allocator)
+	insides := make([][]bool, len(source.clips), context.temp_allocator)
+	fallback := make([]Maybe(XForm), len(loose), context.temp_allocator)
 	for c, k in source.clips {
 		frames := frame_count(c)
 		out := c
 		out.bones = ne
 		out.frames = make([]XForm, frames * ne)
-		hold := len(loose) > 0 && slice.contains(hold_clips, c.name)
-		inside := hold ? make([]bool, frames * len(loose), context.temp_allocator) : nil
+		if len(loose) > 0 && slice.contains(hold_clips, c.name) {
+			insides[k] = make([]bool, frames * len(loose), context.temp_allocator)
+		}
+		inside := insides[k]
 		for f in 0 ..< frames {
 			locals := frame(c, f)
 			pose_world(skeleton^, locals, world)
@@ -244,35 +248,51 @@ export_rig_build :: proc(a: ^Weapon_Analysis, keep_names: []string = nil, hold_c
 				}
 			}
 			for b, li in loose {
-				if !hold {
+				if inside == nil {
 					break
 				}
 				p := transform_point(compose(compose(to_rest, world[b]), inverse(rest[b])), centre[b])
-				inside[f * len(loose) + li] = p.x >= lo.x - margin && p.y >= lo.y - margin && p.z >= lo.z - margin && p.x <= hi.x + margin && p.y <= hi.y + margin && p.z <= hi.z + margin
+				in_body := p.x >= lo.x - margin && p.y >= lo.y - margin && p.z >= lo.z - margin && p.x <= hi.x + margin && p.y <= hi.y + margin && p.z <= hi.z + margin
+				inside[f * len(loose) + li] = in_body
+				if _, has := fallback[li].?; in_body && !has {
+					fallback[li] = out.frames[f * ne + bone_map[b]]
+				}
 			}
 		}
+		clips[k] = out
+	}
+	// Each frame outside takes the clip's nearest frame inside, or, in a clip
+	// never inside, the first frame inside of any of them.
+	for c, k in clips {
+		inside := insides[k]
+		if inside == nil {
+			continue
+		}
+		frames := frame_count(c)
 		for b, li in loose {
-			if !hold {
-				break
-			}
 			nb := int(bone_map[b])
 			for f in 0 ..< frames {
 				if inside[f * len(loose) + li] {
 					continue
 				}
+				found := false
 				for d in 1 ..< frames {
 					if g := f - d; g >= 0 && inside[g * len(loose) + li] {
-						out.frames[f * ne + nb] = out.frames[g * ne + nb]
+						c.frames[f * ne + nb] = c.frames[g * ne + nb]
+						found = true
 						break
 					}
 					if g := f + d; g < frames && inside[g * len(loose) + li] {
-						out.frames[f * ne + nb] = out.frames[g * ne + nb]
+						c.frames[f * ne + nb] = c.frames[g * ne + nb]
+						found = true
 						break
 					}
 				}
+				if x, has := fallback[li].?; has && !found {
+					c.frames[f * ne + nb] = x
+				}
 			}
 		}
-		clips[k] = out
 	}
 	triangles := make([dynamic]int, 0, len(a.weapon_triangles) + len(a.second_weapon_triangles))
 	append(&triangles, ..a.weapon_triangles)
