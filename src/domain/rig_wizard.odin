@@ -3,6 +3,7 @@
 // changes so background work can tell whether its copy is still current.
 package domain
 
+import "core:fmt"
 import "core:strings"
 
 rig_wizard_make :: proc(profile: ^Rig_Profile, allocator := context.allocator) -> ^Rig_Wizard {
@@ -62,6 +63,16 @@ rig_wizard_accept_continuation :: proc(w, prepared: ^Rig_Wizard) -> string {
 // (rig_proxy.odin), except on the library's exact path.
 rig_wizard_subject :: proc(w: ^Rig_Wizard) -> ^Rig_Character {
 	return subject_of(w.character, w.exact)
+}
+
+@(private = "file")
+head_bleeds_in :: proc(r: Rig_Validation_Report) -> bool {
+	for issue in r.issues {
+		if issue.error && issue.code == "head-weight-bleeding" {
+			return true
+		}
+	}
+	return false
 }
 
 @(private = "file")
@@ -233,6 +244,18 @@ rig_wizard_continue :: proc(w: ^Rig_Wizard, allocator := context.allocator) -> s
 			fit_allocator = rig_scratch_open(&scratch)
 		}
 		rig, error := rig_skeleton_solver_fit(subject, w.anatomy, w.profile, fit_allocator)
+		// Off the library's path: a face left on the torso is tried once
+		// more with Neck at the narrowest part of the neck (rig_neck.odin).
+		if error == "" && !w.exact && !rig_cancelled() && head_bleeds_in(rig.report) {
+			if raised, rise, moved := rig_neck_raised(subject, w.anatomy, allocator); moved {
+				retry, retry_error := rig_skeleton_solver_fit(subject, raised, w.profile, fit_allocator)
+				if retry_error == "" && !rig_cancelled() && rig_report_passed(retry.report) {
+					context.allocator = fit_allocator
+					add_issue(&retry.report, "neck-raised", fmt.aprintf("Neck was moved up %.1f cm to the narrowest part of the neck, so the face follows the head.", rise), false, "Neck")
+					rig = retry
+				}
+			}
+		}
 		if proxy != nil {
 			context.allocator = allocator
 			if error == "" && !rig_cancelled() {
