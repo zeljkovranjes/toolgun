@@ -2,6 +2,7 @@
 // (LegSocket), measured from the frontal silhouette and level cuts.
 package domain
 
+import "core:c/libc"
 import "core:math"
 
 // A measured arm socket: the armpit (apex of the open space under the arm),
@@ -399,7 +400,7 @@ leg_support :: proc(s: ^Rig_Leg_Socket, point: [3]f32) -> (support, depth: f32) 
 	if outward.x * s.side < 0 {
 		outward = -outward
 	}
-	below := outward * math.cos(LEG_RISE) + down * math.sin(LEG_RISE)
+	below := outward * libc.cos(LEG_RISE) + down * libc.sin(LEG_RISE)
 	depth = v2_dot({point.x - s.crotch.x, point.y - s.crotch.y}, below)
 	crest := 1 - rig_smooth(((point.y - s.crotch.y) / s.radius - 1.2) / 0.6)
 	return rig_smooth(depth / s.radius + 0.5) * crest * rig_leg_socket_inner(s, point), depth

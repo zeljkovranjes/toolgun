@@ -3,6 +3,7 @@
 // Y up, centimetres (Export/FbxExporter.cs, FbxMaterialWriter.cs).
 package domain
 
+import "core:c/libc"
 import "base:runtime"
 import "core:math"
 import "core:strings"
@@ -142,13 +143,13 @@ doubles :: proc(m: Rig_Matrix) -> []f64 {
 // FbxExporter.Euler: XYZ degrees of a matrix's rotation.
 @(private = "file")
 euler :: proc(m: Rig_Matrix) -> [3]f32 {
-	y := math.asin(rig_clamp(-m[2], -1, 1))
+	y := libc.asin(rig_clamp(-m[2], -1, 1))
 	x, z: f32
-	if abs(math.cos(y)) > 1e-6 {
-		x = math.atan2(m[6], m[10])
-		z = math.atan2(m[1], m[0])
+	if abs(libc.cos(y)) > 1e-6 {
+		x = libc.atan2(m[6], m[10])
+		z = libc.atan2(m[1], m[0])
 	} else {
-		x = math.atan2(-m[9], m[5])
+		x = libc.atan2(-m[9], m[5])
 		z = 0
 	}
 	return [3]f32{x, y, z} * (180 / math.PI)

@@ -65,6 +65,8 @@ Character_Cache :: struct {
 	touching:        []Rig_Touching,
 	fine_known:      bool,
 	fine:            bool,
+	// Most faces finer than the patch, whatever the mean edge says.
+	fine_dense:      bool,
 	patches:         [][]i32,
 	patch_count:     int,
 	joint_distances: map[[3]f32]f32,
@@ -193,29 +195,44 @@ cache_body :: proc(character: ^Rig_Character, c: ^Character_Cache) -> [][3]f32 {
 	return c.body
 }
 
-// RigValidator.Fine: whether the character's mean edge is finer than the patch.
+// RigValidator.Fine: whether the character's mean edge is finer than the
+// patch. Off the library-exact path, a character most of whose faces are
+// finer than the patch is fine too: subdividing a model leaves its mean edge
+// above the library's bar while its creases fold face by face, which the
+// library then fails as unsafe stretch nobody could see (Xbot subdivided to
+// 155k vertices fails its finger curls while the 28k original passes).
 rig_validator_fine :: proc(character: ^Rig_Character, height: f32) -> bool {
 	c := character_cache(character)
 	sync.mutex_lock(&c.mutex)
 	defer sync.mutex_unlock(&c.mutex)
-	if c.fine_known {
-		return c.fine
-	}
-	total: f64
-	count: i64
-	for mesh in character.meshes {
-		for t := 0; t + 2 < len(mesh.triangles); t += 3 {
-			length := rig_distance(mesh.vertices[mesh.triangles[t]], mesh.vertices[mesh.triangles[t + 1]])
-			if rig_finite_f(length) {
-				total += f64(length)
-				count += 1
+	if !c.fine_known {
+		total: f64
+		count, small: i64
+		cell := height * RIG_PATCH_SCALE
+		for mesh in character.meshes {
+			for t := 0; t + 2 < len(mesh.triangles); t += 3 {
+				a, b, d := mesh.vertices[mesh.triangles[t]], mesh.vertices[mesh.triangles[t + 1]], mesh.vertices[mesh.triangles[t + 2]]
+				length := rig_distance(a, b)
+				if rig_finite_f(length) {
+					total += f64(length)
+					count += 1
+					if max(length, rig_distance(b, d), rig_distance(d, a)) < cell {
+						small += 1
+					}
+				}
 			}
 		}
+		c.fine = count > 0 && total / f64(count) < f64(height * RIG_PATCH_SCALE * .4)
+		c.fine_dense = c.fine || count > 0 && f64(small) >= f64(count) * RIG_FINE_FACE_SHARE
+		c.fine_known = true
 	}
-	c.fine = count > 0 && total / f64(count) < f64(height * RIG_PATCH_SCALE * .4)
-	c.fine_known = true
-	return c.fine
+	return rig_exact_active ? c.fine : c.fine_dense
 }
+
+// The share of faces under the patch cell from which a character is judged
+// patch by patch off the exact path. Subdivided and scanned characters reach
+// 83 to 100%; the coarse fixtures stay near or below half.
+RIG_FINE_FACE_SHARE :: .75
 
 // The scale a deformation is judged at, in heights (RigValidator.PatchScale).
 RIG_PATCH_SCALE :: f32(.006)
@@ -569,14 +586,16 @@ rig_validator_validate :: proc(character: ^Rig_Character, rig: ^Rig_Generated, f
 				add_issue(&r, "influences", "Invalid influence count.", true)
 				seen += {0}
 			}
-			sum: f32
+			// LINQ's Sum of floats accumulates in double.
+			sum_64: f64
 			bad := false
 			for w in row {
 				if w.bone < 0 || int(w.bone) >= len(rig.bones) || !rig_finite_f(w.weight) || w.weight <= 0 {
 					bad = true
 				}
-				sum += w.weight
+				sum_64 += f64(w.weight)
 			}
+			sum := f32(sum_64)
 			if bad && !(1 in seen) {
 				add_issue(&r, "influences", "Invalid weight or bone index.", true)
 				seen += {1}

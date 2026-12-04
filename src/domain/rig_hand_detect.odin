@@ -5,6 +5,7 @@
 // runs after these through Rig_Hand_Refiner (rig_wizard_detect_hand).
 package domain
 
+import "core:c/libc"
 import "core:math"
 import "core:slice"
 import "core:strings"
@@ -344,8 +345,8 @@ detect_geometry :: proc(character: ^Rig_Character, anatomy: ^Rig_Anatomy, side: 
 		bb += y * y
 		ab += x * y
 	}
-	angle := 0.5 * math.atan2(2 * ab, aa - bb)
-	across = rig_normalize(across * math.cos(angle) + perpendicular * math.sin(angle))
+	angle := 0.5 * libc.atan2(2 * ab, aa - bb)
+	across = rig_normalize(across * libc.cos(angle) + perpendicular * libc.sin(angle))
 	anatomy.hands[side] = Rig_Hand_Frame{axis, rig_normalize(rig_cross(axis, across)), 0.4}
 	projections := make([]f32, len(vertices), context.temp_allocator)
 	for p, i in vertices {
@@ -527,7 +528,8 @@ detect_geometry :: proc(character: ^Rig_Character, anatomy: ^Rig_Anatomy, side: 
 			continue
 		}
 		score := f32(len(branches))
-		total: f32 = 0
+		// LINQ's Sum of floats accumulates in double.
+		total_sum: f64 = 0
 		for b in branches {
 			lo, hi := math.INF_F32, math.NEG_INF_F32
 			for v in b {
@@ -535,9 +537,9 @@ detect_geometry :: proc(character: ^Rig_Character, anatomy: ^Rig_Anatomy, side: 
 				lo = min(lo, y)
 				hi = max(hi, y)
 			}
-			total += hi - lo
+			total_sum += f64(hi - lo)
 		}
-		score += total / height
+		score += f32(total_sum) / height
 		if score > best_score {
 			best_score = score
 			clear(&best)
@@ -1230,7 +1232,7 @@ find_loops :: proc(mesh: Rig_Mesh_Part, start, tip: [3]f32, height: f32) -> []Lo
 		v := rig_cross(axis, u)
 		angles := make([]f32, count, context.temp_allocator)
 		for k, i in group {
-			angles[i] = math.atan2(rig_dot(positions[k] - center, v), rig_dot(positions[k] - center, u))
+			angles[i] = libc.atan2(rig_dot(positions[k] - center, v), rig_dot(positions[k] - center, u))
 		}
 		slice.sort(angles)
 		gap: f32 = math.NEG_INF_F32

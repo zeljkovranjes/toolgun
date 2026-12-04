@@ -201,7 +201,7 @@ rig_skeleton_frame :: proc(direction: [3]f32, aim_axis: Rig_Axis, roll: f32, pla
 		y = perpendicular
 		z = rig_cross(x, y)
 	}
-	return rig_q_normalize_raw(rig_q_axis_angle(aim, roll * math.PI / 180) * rig_q_from_rows(x, y, z))
+	return rig_q_normalize_raw(rig_q_mul(rig_q_axis_angle(aim, roll * math.PI / 180), rig_q_from_rows(x, y, z)))
 }
 
 // ReferenceFitting.Warp: carries reference points onto the fitted anatomy
@@ -304,7 +304,7 @@ rig_reference_warp_map :: proc(w: ^Rig_Reference_Warp, point: [3]f32, bone: int)
 	dot := rig_dot(from, to)
 	rotation: quaternion128
 	if dot < -0.9999 {
-		rotation = rig_skeleton_frame(to, .X, 0) * rig_q_inverse(rig_skeleton_frame(from, .X, 0))
+		rotation = rig_q_mul(rig_skeleton_frame(to, .X, 0), rig_q_inverse(rig_skeleton_frame(from, .X, 0)))
 	} else {
 		cross := rig_cross(from, to)
 		rotation = rig_q_normalize_raw(rig_quat(cross.x, cross.y, cross.z, 1 + dot))
@@ -416,7 +416,7 @@ rig_reference_fitting_create :: proc(anatomy: ^Rig_Anatomy, profile: ^Rig_Profil
 		if child := reference_aim(source, i); child >= 0 {
 			swing[i] = reference_swing(source[child].position - source[i].position, bones[child].position - bones[i].position)
 		}
-		bones[i].rotation = rig_q_normalize_raw(swing[i] * source[i].rotation)
+		bones[i].rotation = rig_q_normalize_raw(rig_q_mul(swing[i], source[i].rotation))
 	}
 	rig = new(Rig_Generated)
 	rig^ = {profile = profile, bones = bones, anatomy = anatomy}

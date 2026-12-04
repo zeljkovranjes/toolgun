@@ -4,6 +4,8 @@
 // (Hamilton product: a*b applies b first, as in Numerics).
 package domain
 
+import "base:intrinsics"
+import "core:c/libc"
 import "core:math"
 
 // A rigid transform: rotation, then translation (XForm).
@@ -47,8 +49,15 @@ rig_normalize :: #force_inline proc "contextless" (v: [3]f32) -> [3]f32 {
 	return v / rig_length(v)
 }
 
+// Vector3.Lerp as .NET 10 computes it: MultiplyAddEstimate(a, 1 - t, b * t),
+// one fused multiply-add per component where the CPU has FMA.
 rig_lerp :: #force_inline proc "contextless" (a, b: [3]f32, t: f32) -> [3]f32 {
-	return a + (b - a) * t
+	s := 1 - t
+	return {
+		intrinsics.fused_mul_add(a.x, s, b.x * t),
+		intrinsics.fused_mul_add(a.y, s, b.y * t),
+		intrinsics.fused_mul_add(a.z, s, b.z * t),
+	}
 }
 
 rig_vmin :: #force_inline proc "contextless" (a, b: [3]f32) -> [3]f32 {
@@ -80,28 +89,41 @@ rig_quat :: #force_inline proc "contextless" (x, y, z, w: f32) -> quaternion128 
 	return quaternion(x = x, y = y, z = z, w = w)
 }
 
+// Quaternion.LengthSquared and Dot: .NET 10's 4-wide dot sums in pairs.
 rig_q_length_sq :: #force_inline proc "contextless" (q: quaternion128) -> f32 {
-	return q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w
+	return (q.x * q.x + q.y * q.y) + (q.z * q.z + q.w * q.w)
 }
 
 rig_q_dot :: #force_inline proc "contextless" (a, b: quaternion128) -> f32 {
-	return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
+	return (a.x * b.x + a.y * b.y) + (a.z * b.z + a.w * b.w)
 }
 
 rig_q_conjugate :: #force_inline proc "contextless" (q: quaternion128) -> quaternion128 {
 	return rig_quat(-q.x, -q.y, -q.z, q.w)
 }
 
-// Quaternion.Inverse.
-rig_q_inverse :: proc "contextless" (q: quaternion128) -> quaternion128 {
-	inv := 1 / rig_q_length_sq(q)
-	return rig_quat(-q.x * inv, -q.y * inv, -q.z * inv, q.w * inv)
+// Quaternion operator *: a * b applies b first. .NET 10's sums run in this
+// order; Odin's built-in product adds the same terms in another, which
+// rounds differently.
+rig_q_mul :: #force_inline proc "contextless" (a, b: quaternion128) -> quaternion128 {
+	return rig_quat(
+		b.x * a.w + b.w * a.x + b.z * a.y - b.y * a.z,
+		b.y * a.w - b.z * a.x + b.w * a.y + b.x * a.z,
+		b.z * a.w + b.y * a.x - b.x * a.y + b.w * a.z,
+		b.w * a.w - b.x * a.x - b.y * a.y - b.z * a.z,
+	)
 }
 
-// Quaternion.Normalize (no guard).
+// Quaternion.Inverse: the conjugate divided by the squared length.
+rig_q_inverse :: proc "contextless" (q: quaternion128) -> quaternion128 {
+	l := rig_q_length_sq(q)
+	return rig_quat(-q.x / l, -q.y / l, -q.z / l, q.w / l)
+}
+
+// Quaternion.Normalize (no guard): each part divided by the length.
 rig_q_normalize_raw :: proc "contextless" (q: quaternion128) -> quaternion128 {
-	inv := 1 / math.sqrt(rig_q_length_sq(q))
-	return rig_quat(q.x * inv, q.y * inv, q.z * inv, q.w * inv)
+	l := math.sqrt(rig_q_length_sq(q))
+	return rig_quat(q.x / l, q.y / l, q.z / l, q.w / l)
 }
 
 // MathQ.Normalize: identity for a near-zero or non-finite quaternion.
@@ -114,32 +136,18 @@ rig_q_normalize :: proc "contextless" (q: quaternion128) -> quaternion128 {
 	return rig_quat(q.x * s, q.y * s, q.z * s, q.w * s)
 }
 
-// Vector3.Transform(v, q).
-rig_rotate :: proc "contextless" (q: quaternion128, v: [3]f32) -> [3]f32 {
-	x2 := q.x + q.x
-	y2 := q.y + q.y
-	z2 := q.z + q.z
-	wx2 := q.w * x2
-	wy2 := q.w * y2
-	wz2 := q.w * z2
-	xx2 := q.x * x2
-	xy2 := q.x * y2
-	xz2 := q.x * z2
-	yy2 := q.y * y2
-	yz2 := q.y * z2
-	zz2 := q.z * z2
-	return {
-		v.x * (1 - yy2 - zz2) + v.y * (xy2 - wz2) + v.z * (xz2 + wy2),
-		v.x * (xy2 + wz2) + v.y * (1 - xx2 - zz2) + v.z * (yz2 - wx2),
-		v.x * (xz2 - wy2) + v.y * (yz2 + wx2) + v.z * (1 - xx2 - yy2),
-	}
+// Vector3.Transform(v, q) as .NET 10 computes it: q * (v, 1) * conjugate(q),
+// two quaternion products (not the rotation-matrix form older .NET used).
+rig_rotate :: #force_inline proc "contextless" (q: quaternion128, v: [3]f32) -> [3]f32 {
+	r := rig_q_mul(q, rig_q_mul(rig_quat(v.x, v.y, v.z, 1), rig_q_conjugate(q)))
+	return {r.x, r.y, r.z}
 }
 
 // Quaternion.CreateFromAxisAngle (axis as given, not normalized).
 rig_q_axis_angle :: proc "contextless" (axis: [3]f32, angle: f32) -> quaternion128 {
 	half := angle * 0.5
-	s := math.sin(half)
-	return rig_quat(axis.x * s, axis.y * s, axis.z * s, math.cos(half))
+	s := libc.sin(half)
+	return rig_quat(axis.x * s, axis.y * s, axis.z * s, libc.cos(half))
 }
 
 // Quaternion.CreateFromRotationMatrix of the Numerics matrix whose rows are
@@ -184,10 +192,10 @@ rig_q_slerp :: proc "contextless" (a, b: quaternion128, t: f32) -> quaternion128
 		s1 = 1 - t
 		s2 = flip ? -t : t
 	} else {
-		omega := math.acos(cos_omega)
-		inv_sin := 1 / math.sin(omega)
-		s1 = math.sin((1 - t) * omega) * inv_sin
-		s2 = flip ? -math.sin(t * omega) * inv_sin : math.sin(t * omega) * inv_sin
+		omega := libc.acos(cos_omega)
+		inv_sin := 1 / libc.sin(omega)
+		s1 = libc.sin((1 - t) * omega) * inv_sin
+		s2 = flip ? -libc.sin(t * omega) * inv_sin : libc.sin(t * omega) * inv_sin
 	}
 	return rig_quat(s1 * a.x + s2 * b.x, s1 * a.y + s2 * b.y, s1 * a.z + s2 * b.z, s1 * a.w + s2 * b.w)
 }
@@ -225,15 +233,15 @@ rig_q_swing_twist :: proc "contextless" (q: quaternion128, twist_axis: [3]f32) -
 	n := rig_q_normalize(q)
 	projection := n.x * axis.x + n.y * axis.y + n.z * axis.z
 	twist = rig_q_normalize(rig_quat(axis.x * projection, axis.y * projection, axis.z * projection, n.w))
-	swing = rig_q_normalize(n * rig_q_conjugate(twist))
+	swing = rig_q_normalize(rig_q_mul(n, rig_q_conjugate(twist)))
 	return
 }
 
 // MathQ.AngleBetween for rotations, in [0, pi].
 rig_q_angle_between :: proc "contextless" (a, b: quaternion128) -> f32 {
-	delta := rig_q_conjugate(rig_q_normalize(a)) * rig_q_normalize(b)
+	delta := rig_q_mul(rig_q_conjugate(rig_q_normalize(a)), rig_q_normalize(b))
 	sin_half := math.sqrt(delta.x * delta.x + delta.y * delta.y + delta.z * delta.z)
-	return 2 * math.atan2(sin_half, abs(delta.w))
+	return 2 * libc.atan2(sin_half, abs(delta.w))
 }
 
 // MathQ.AngleBetween for directions, in [0, pi].
@@ -241,7 +249,7 @@ rig_angle_between :: proc "contextless" (a, b: [3]f32) -> f32 {
 	if rig_length_sq(a) < RIG_NEAR_ZERO_LENGTH_SQ || rig_length_sq(b) < RIG_NEAR_ZERO_LENGTH_SQ {
 		return 0
 	}
-	return math.atan2(rig_length(rig_cross(a, b)), rig_dot(a, b))
+	return libc.atan2(rig_length(rig_cross(a, b)), rig_dot(a, b))
 }
 
 // MathQ.BasisFromForwardUp: +Y onto forward, +Z onto up made orthogonal.

@@ -3,6 +3,7 @@
 // +X left, +Y up and +Z toward the toes.
 package domain
 
+import "core:c/libc"
 import "base:runtime"
 import "core:math"
 import "core:strings"
@@ -209,7 +210,7 @@ rig_deformation_joint_rotations :: proc(rig: ^Rig_Generated, pose: Rig_Stress_Po
 		}
 		rotation := rig_q_axis_angle(axis, s.degrees * math.PI / 180)
 		if r.set[joint] {
-			r.rotation[joint] = rig_q_normalize_raw(r.rotation[joint] * rotation)
+			r.rotation[joint] = rig_q_normalize_raw(rig_q_mul(r.rotation[joint], rotation))
 		} else {
 			r.rotation[joint] = rotation
 			r.set[joint] = true
@@ -255,7 +256,7 @@ rig_deformation_bone_transforms :: proc(rig: ^Rig_Generated, joints: Rig_Joint_R
 		inherited: quaternion128 = b.parent < 0 ? 1 : t.rotations[b.parent]
 		t.positions[i] = b.parent < 0 ? b.position : t.positions[b.parent] + rig_rotate(inherited, b.position - rig.bones[b.parent].position)
 		if joints.set != nil && joints.set[i] {
-			t.rotations[i] = rig_q_normalize_raw(inherited * joints.rotation[i])
+			t.rotations[i] = rig_q_normalize_raw(rig_q_mul(inherited, joints.rotation[i]))
 		} else {
 			t.rotations[i] = inherited
 		}
@@ -273,25 +274,20 @@ rig_deformation_pose_transforms :: proc(rig: ^Rig_Generated, pose: Rig_Stress_Po
 	return rig_deformation_bone_transforms(rig, joints, allocator)
 }
 
-// A bone's motion as a matrix and offset: posed = m * bind + t.
+// A bone's motion: posed = position + rotation applied to (bind_point - bind),
+// in the library's order of operations (Vector3.Transform of the offset from
+// the bone, then the posed position). A matrix form rounds differently, and
+// repair trials compare gains and limits that one rounding step flips.
 Rig_Bone_Motion :: struct {
-	m: matrix[3, 3]f32,
-	t: [3]f32,
+	rotation: quaternion128,
+	bind:     [3]f32,
+	position: [3]f32,
 }
 
 rig_bone_motions :: proc(rig: ^Rig_Generated, positions: [][3]f32, rotations: []quaternion128, allocator := context.temp_allocator) -> []Rig_Bone_Motion {
 	out := make([]Rig_Bone_Motion, len(rig.bones), allocator)
 	for b, i in rig.bones {
-		q := rotations[i]
-		x := rig_rotate(q, UNIT_X)
-		y := rig_rotate(q, UNIT_Y)
-		z := rig_rotate(q, UNIT_Z)
-		out[i].m = matrix[3, 3]f32{
-			x.x, y.x, z.x,
-			x.y, y.y, z.y,
-			x.z, y.z, z.z,
-		}
-		out[i].t = positions[i] - out[i].m * b.position
+		out[i] = {rotations[i], b.position, positions[i]}
 	}
 	return out
 }
@@ -300,8 +296,8 @@ rig_bone_motions :: proc(rig: ^Rig_Generated, positions: [][3]f32, rotations: []
 rig_skin_point :: #force_inline proc "contextless" (motions: []Rig_Bone_Motion, point: [3]f32, weights: []Rig_Influence) -> [3]f32 {
 	p: [3]f32
 	for w in weights {
-		m := motions[w.bone]
-		p += (m.m * point + m.t) * w.weight
+		m := &motions[w.bone]
+		p += (m.position + rig_rotate(m.rotation, point - m.bind)) * w.weight
 	}
 	return p
 }
@@ -416,7 +412,7 @@ rig_pose_preview_rotations :: proc(rig: ^Rig_Generated, pose: Rig_Character_Pose
 		}
 		direction = rig_normalize(direction)
 		radians := degrees * math.PI / 180
-		target := [3]f32{side.sign * math.cos(radians), -math.sin(radians), 0}
+		target := [3]f32{side.sign * libc.cos(radians), -libc.sin(radians), 0}
 		axis := rig_cross(direction, target)
 		dot := rig_clamp(rig_dot(direction, target), -1, 1)
 		rotation := dot < -.99999 ? rig_q_axis_angle(UNIT_Z, math.PI) : rig_q_normalize_raw(rig_quat(axis.x, axis.y, axis.z, 1 + dot))
@@ -461,6 +457,6 @@ rig_pose_editing_rotate :: proc(rig: ^Rig_Generated, joints: ^Rig_Joint_Rotation
 	parent := rig.bones[index].parent
 	inherited: quaternion128 = parent < 0 ? 1 : t.rotations[parent]
 	current: quaternion128 = joints.set[index] ? joints.rotation[index] : 1
-	joints.rotation[index] = rig_q_normalize_raw(rig_q_inverse(inherited) * delta * inherited * current)
+	joints.rotation[index] = rig_q_normalize_raw(rig_q_mul(rig_q_mul(rig_q_mul(rig_q_inverse(inherited), delta), inherited), current))
 	joints.set[index] = true
 }

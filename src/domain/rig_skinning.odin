@@ -953,10 +953,12 @@ solve_surface :: proc(cache: ^Rig_Skinning_Cache, rig: ^Rig_Generated, height: f
 			if faded >= 1e-30 {
 				copy(weights, scratch.fade)
 			}
-			total: f32 = 0
+			// The library's float[].Sum() accumulates in double.
+			sum: f64 = 0
 			for w in weights {
-				total += w
+				sum += f64(w)
 			}
+			total := f32(sum)
 			if total < 1e-30 {
 				s.error = strings.concatenate({"Mesh '", s.mesh.name, "' is too far from the body to skin safely."})
 				return

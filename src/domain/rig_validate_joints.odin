@@ -355,18 +355,19 @@ refine_sources :: proc(character: ^Rig_Character, rig: ^Rig_Generated, geometry:
 			proposed := rig_copy_weights(rig.weights)
 			for part, p in proposed {
 				for &row, v in part {
-					total: f32
+					// Two LINQ sums, each accumulated in double.
+					current, refined: f64
 					for w in rig.weights[p][v] {
 						if moving[w.bone] {
-							total += w.weight
+							current += f64(w.weight)
 						}
 					}
 					for w in source[p][v] {
 						if moving[w.bone] {
-							total += w.weight
+							refined += f64(w.weight)
 						}
 					}
-					support := min(1, total) * amount
+					support := min(1, f32(current) + f32(refined)) * amount
 					if support < .001 {
 						continue
 					}

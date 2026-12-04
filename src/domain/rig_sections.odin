@@ -5,6 +5,7 @@
 // order, so the sections come out identical, only faster.
 package domain
 
+import "base:intrinsics"
 import "base:runtime"
 import "core:math"
 import "core:slice"
@@ -500,7 +501,8 @@ rig_silhouette_open_length :: proc(s: Rig_Silhouette, from, to: [2]f32) -> f32 {
 	open := 0
 	for i in 1 ..< samples {
 		t := f32(i) / f32(samples)
-		p := from + (to - from) * t
+		// Vector2.Lerp: a fused multiply-add per component, as .NET 10 does.
+		p := [2]f32{intrinsics.fused_mul_add(from.x, 1 - t, to.x * t), intrinsics.fused_mul_add(from.y, 1 - t, to.y * t)}
 		x, y := rig_silhouette_column(s, p.x), rig_silhouette_row(s, p.y)
 		if x >= 0 && y >= 0 && x < s.columns && y < s.rows && !s.filled[x + s.columns * y] {
 			open += 1

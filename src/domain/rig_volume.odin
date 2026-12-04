@@ -2,6 +2,7 @@
 // SurfaceVisibility).
 package domain
 
+import "core:c/libc"
 import "core:math"
 import "core:slice"
 
@@ -183,7 +184,7 @@ rig_views_make :: proc(vertices: [][3]f32, height: f32, allocator := context.all
 	ANGLES :: [6]f32{0, 180, 90, -90, 45, -45}
 	e.views = make([]Rig_View, 6, allocator)
 	for angle, k in ANGLES {
-		lateral := [3]f32{math.cos(angle * math.PI / 180), 0, math.sin(angle * math.PI / 180)}
+		lateral := [3]f32{libc.cos(angle * math.PI / 180), 0, libc.sin(angle * math.PI / 180)}
 		depth := rig_cross(lateral, {0, 1, 0})
 		pixels := make(map[[2]i32]Rig_View_Range, 1024, allocator)
 		for p in vertices {

@@ -186,12 +186,14 @@ trunk_apply :: proc(character: ^Rig_Character, rig: ^Rig_Generated, region: ^Rig
 					}
 				}
 			}
-			axial: f32
+			// LINQ's Sum of floats accumulates in double.
+			axial_sum: f64
 			for w in heat[p][v] {
 				if region.axial[w.bone] {
-					axial += w.weight
+					axial_sum += f64(w.weight)
 				}
 			}
+			axial := f32(axial_sum)
 			if axial > 1e-6 {
 				for w in heat[p][v] {
 					if region.axial[w.bone] {
@@ -678,20 +680,22 @@ rig_finger_weight_repair_blend :: proc(rig: ^Rig_Generated, original, candidate:
 	for part, p in original {
 		result[p] = make([][]Rig_Influence, len(part))
 		for weights, v in part {
-			total, replacement: f32
+			// LINQ's Sum of floats accumulates in double.
+			total_sum, replacement_sum: f64
 			fixed := 0
 			for w in weights {
 				if movable[w.bone] {
-					total += w.weight
+					total_sum += f64(w.weight)
 				} else {
 					fixed += 1
 				}
 			}
 			for w in candidate[p][v] {
 				if movable[w.bone] {
-					replacement += w.weight
+					replacement_sum += f64(w.weight)
 				}
 			}
+			total, replacement := f32(total_sum), f32(replacement_sum)
 			if total < .01 || replacement < .01 {
 				result[p][v] = weights
 				continue
@@ -985,4 +989,3 @@ rig_pose_transition_reset :: proc(t: ^Rig_Pose_Transition) {
 	}
 	t.active = false
 }
-

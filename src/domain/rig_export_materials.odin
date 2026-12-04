@@ -4,6 +4,7 @@
 // MaterialAssets.SpecularGlossiness.cs). File work is the use case's.
 package domain
 
+import "core:c/libc"
 import "base:runtime"
 import "core:math"
 import "core:path/filepath"
@@ -357,10 +358,10 @@ rig_spec_gloss_bake :: proc(source: Rig_Spec_Gloss_Material, diffuse, specular: 
 	packed = new_image(width, height, allocator)
 	linear :: proc(c: u8) -> f32 {
 		v := f32(c) / 255
-		return v <= .04045 ? v / 12.92 : math.pow((v + .055) / 1.055, 2.4)
+		return v <= .04045 ? v / 12.92 : libc.pow((v + .055) / 1.055, 2.4)
 	}
 	srgb :: proc(v: f32) -> u8 {
-		return channel((v <= .0031308 ? v * 12.92 : 1.055 * math.pow(v, 1 / 2.4) - .055) * 255)
+		return channel((v <= .0031308 ? v * 12.92 : 1.055 * libc.pow(v, 1 / 2.4) - .055) * 255)
 	}
 	sample_linear :: proc(img: model.Image, x, y, width, height: int) -> [4]f32 {
 		if img.pixels == nil {

@@ -562,10 +562,12 @@ rig_reference_skin_surface :: proc(skin: model.Skin_Data, bones: []Rig_Bone, all
 	weights := make([][]Rig_Influence, vertex_count)
 	any := false
 	for row, v in influences {
-		total: f32 = 0
+		// LINQ's Sum of floats accumulates in double.
+		total_sum: f64 = 0
 		for e in row {
-			total += e.weight
+			total_sum += f64(e.weight)
 		}
+		total := f32(total_sum)
 		if total <= 0 {
 			continue
 		}

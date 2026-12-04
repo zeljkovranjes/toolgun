@@ -4,6 +4,7 @@
 // at least as well as before.
 package domain
 
+import "core:c/libc"
 import "core:math"
 import "core:slice"
 import "core:strings"
@@ -41,7 +42,7 @@ limb_coordinates :: proc(x: [3]f32, bones: []Rig_Bone, limb: Limb) -> (u, angle,
 	perpendicular := local - axis * rig_dot(local, axis)
 	e1 := rig_normalize(rig_cross(axis, abs(axis.x) < 0.9 ? [3]f32{1, 0, 0} : [3]f32{0, 1, 0}))
 	e2 := rig_cross(axis, e1)
-	return u, math.atan2(rig_dot(perpendicular, e2), rig_dot(perpendicular, e1)), rig_length(perpendicular) / length
+	return u, libc.atan2(rig_dot(perpendicular, e2), rig_dot(perpendicular, e1)), rig_length(perpendicular) / length
 }
 
 @(private = "file")
@@ -403,12 +404,14 @@ blend :: proc(character: ^Rig_Character, rig: ^Rig_Generated, profiles: []Rig_Jo
 					continue
 				}
 				row := part[v]
-				total: f32 = 0
+				// LINQ's Sum of floats accumulates in double.
+				total_sum: f64 = 0
 				for w in row {
 					if member[w.bone] >= 0 {
-						total += w.weight
+						total_sum += f64(w.weight)
 					}
 				}
+				total := f32(total_sum)
 				if total < 0.5 {
 					continue
 				}

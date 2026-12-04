@@ -2,6 +2,7 @@
 // centerline, body proportions, import pose, legs, hips, feet and wrists.
 package domain
 
+import "core:c/libc"
 import "core:math"
 import "core:slice"
 
@@ -230,7 +231,7 @@ rig_import_pose_recommended :: proc(a: ^Rig_Anatomy) -> bool {
 		if outward <= a.height * 0.035 {
 			return false
 		}
-		angle := math.atan2(-arm.y, outward) * 180 / math.PI
+		angle := libc.atan2(-arm.y, outward) * 180 / math.PI
 		if angle < -15 || angle > 57 {
 			return false
 		}
@@ -385,7 +386,7 @@ rig_body_detector_detect :: proc(character: ^Rig_Character, pose: Rig_Character_
 		}
 		hand := rig_mean(far[:])
 		shoulder := center_at(&cc, 0.80, center + sign * min(h * 0.105, furthest * 0.6), 0.055)
-		downward := math.atan2(shoulder.y - hand.y, abs(hand.x - shoulder.x)) * 180 / math.PI
+		downward := libc.atan2(shoulder.y - hand.y, abs(hand.x - shoulder.x)) * 180 / math.PI
 		if downward > 50 {
 			band := side_threshold < h * 0.14 ? min(h * 0.08, furthest * 0.28) : h * 0.08
 			outer := make([dynamic][3]f32, 0, len(side_body), context.temp_allocator)
@@ -403,7 +404,7 @@ rig_body_detector_detect :: proc(character: ^Rig_Character, pose: Rig_Character_
 			slice.stable_sort_by(sorted, proc(a, b: [3]f32) -> bool {return a.y < b.y})
 			hand = rig_mean(sorted[:max(8, len(outer_arm) / 30)])
 			shoulder = center_at(&cc, 0.80, center + sign * min(h * 0.15, furthest * 0.75), 0.045)
-			downward = math.atan2(shoulder.y - hand.y, abs(hand.x - shoulder.x)) * 180 / math.PI
+			downward = libc.atan2(shoulder.y - hand.y, abs(hand.x - shoulder.x)) * 180 / math.PI
 		}
 		if side == .L {
 			a.pose = downward < 15 ? .T_Pose : downward < 38 ? .A_Pose_1 : downward < 58 ? .A_Pose_2 : .Relaxed
@@ -603,7 +604,7 @@ rig_leg_fitting_refine :: proc(character: ^Rig_Character, anatomy: ^Rig_Anatomy,
 			if !has_below || !has_above || !(s.area < below.area * 0.92 && s.area < above.area * 0.92) {
 				continue
 			}
-			v := s.area / knee_section.area + math.pow((s.center.y - knee.y) / (h * 0.065), 2)
+			v := s.area / knee_section.area + libc.pow((s.center.y - knee.y) / (h * 0.065), 2)
 			if v < narrow_score {
 				narrow_score = v
 				narrow = s
@@ -629,7 +630,7 @@ rig_leg_fitting_refine :: proc(character: ^Rig_Character, anatomy: ^Rig_Anatomy,
 				if rig_surface_visibility_blocked(volume, below.center, s.center, h * 0.00001) || rig_surface_visibility_blocked(volume, s.center, above.center, h * 0.00001) {
 					continue
 				}
-				v := s.area / fit.area + math.pow((s.center.y - fit.center.y) / (h * 0.13), 2)
+				v := s.area / fit.area + libc.pow((s.center.y - fit.center.y) / (h * 0.13), 2)
 				if v < missed_score {
 					missed_score = v
 					missed = s
@@ -836,10 +837,12 @@ shaft_fit :: proc(shaft: []Rig_Section, height: f32) -> (mean, slope: [3]f32, ok
 		mean += s.center
 	}
 	mean /= f32(len(shaft))
-	variance: f32 = 0
+	// LINQ's Sum of floats accumulates in double.
+	variance_sum: f64 = 0
 	for s in shaft {
-		variance += (s.center.y - mean.y) * (s.center.y - mean.y)
+		variance_sum += f64((s.center.y - mean.y) * (s.center.y - mean.y))
 	}
+	variance := f32(variance_sum)
 	if variance < height * height * 1e-8 {
 		return {}, {}, false
 	}
@@ -1040,8 +1043,8 @@ rig_foot_fitting_toe :: proc(character: ^Rig_Character, anatomy: ^Rig_Anatomy, s
 		xz += d.x * d.z
 		zz += d.z * d.z
 	}
-	angle := 0.5 * math.atan2(2 * xz, xx - zz)
-	axis := [3]f32{math.cos(angle), 0, math.sin(angle)}
+	angle := 0.5 * libc.atan2(2 * xz, xx - zz)
+	axis := [3]f32{libc.cos(angle), 0, libc.sin(angle)}
 	if axis.z < 0 {
 		axis = -axis
 	}
@@ -1120,12 +1123,13 @@ rig_wrist_fitting_detect :: proc(character: ^Rig_Character, anatomy: ^Rig_Anatom
 				continue outer
 			}
 		}
-		proximal_sum: f32 = 0
+		// LINQ's Average of floats accumulates in double.
+		proximal_sum: f64 = 0
 		proximal, distal := 0, 0
 		distal_max := math.NEG_INF_F32
 		for s in sections {
 			if s.offset < offset - h * 0.02 && s.offset > offset - h * 0.045 {
-				proximal_sum += s.section.area
+				proximal_sum += f64(s.section.area)
 				proximal += 1
 			}
 			if s.offset > offset + h * 0.02 && s.offset < offset + h * 0.055 {
@@ -1136,12 +1140,12 @@ rig_wrist_fitting_detect :: proc(character: ^Rig_Character, anatomy: ^Rig_Anatom
 		if proximal < 4 || distal < 4 {
 			continue
 		}
-		before := proximal_sum / f32(proximal) / section.area
+		before := f32(proximal_sum / f64(proximal)) / section.area
 		after := distal_max / section.radius
 		if before < 1.15 || after < 1.12 {
 			continue
 		}
-		score := math.ln(before) * 0.5 + math.ln(after) - abs(offset) / h * 0.5
+		score := libc.log(before) * 0.5 + libc.log(after) - abs(offset) / h * 0.5
 		if score > best_score {
 			best_score = score
 			best = section.center

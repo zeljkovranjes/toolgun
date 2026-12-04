@@ -33,10 +33,12 @@ up_supports :: proc(character: ^Rig_Character, points: [][3]f32, up: [3]f32, cen
 	if len(heads) == 0 {
 		return false
 	}
-	total: f32 = 0
+	// LINQ's Sum of floats accumulates in double.
+	total_sum: f64 = 0
 	for s in heads {
-		total += s.area
+		total_sum += f64(s.area)
 	}
+	total := f32(total_sum)
 	if heads[0].area < total * 0.7 || heads[0].radius > height * 0.3 {
 		return false
 	}
@@ -259,6 +261,9 @@ rig_humanoid_normalize :: proc(character: ^Rig_Character) {
 	reorient(character, forward < 0 ? .Face_Left : .Face_Right, "The character was turned to face forward.")
 }
 
+// The smallest radius ratio of two sections taken for a pair of calves.
+RIG_CALF_PAIR_RATIO :: f32(.6)
+
 @(private = "file")
 separated_feet_forward :: proc(character: ^Rig_Character, bottom, height, middle: f32) -> Maybe(f32) {
 	lo, hi := rig_character_minimum(character), rig_character_maximum(character)
@@ -284,6 +289,13 @@ separated_feet_forward :: proc(character: ^Rig_Character, bottom, height, middle
 	l, has_left := left.?
 	r, has_right := right.?
 	if !has_left || !has_right {
+		return nil
+	}
+	// The two calves are a pair. A tail, a cape or a staff behind one leg
+	// is far thinner, and pairing a leg with it turns a character that
+	// already faces forward a quarter turn (the library does: catgirl's
+	// tail makes its legs look separated front to back).
+	if min(l.radius, r.radius) < max(l.radius, r.radius) * RIG_CALF_PAIR_RATIO {
 		return nil
 	}
 	mesh := rig_merge(rig_body_meshes(character, context.temp_allocator), context.temp_allocator)

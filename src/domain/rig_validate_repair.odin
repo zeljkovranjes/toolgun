@@ -5,6 +5,7 @@
 package domain
 
 import "base:runtime"
+import "core:c/libc"
 import "core:math"
 import "core:slice"
 
@@ -72,7 +73,7 @@ weight_repair_score :: proc(report: Rig_Validation_Report, expected: []string) -
 	}
 	sum: f64
 	for t in report.stress_tests {
-		sum += max(0, math.ln(max(1, f64(t.maximum_stretch) / 3.8))) + max(0, math.ln(.03 / max(f64(t.minimum_area_ratio), .00001)))
+		sum += max(0, libc.log(max(1, f64(t.maximum_stretch) / 3.8))) + max(0, libc.log(.03 / max(f64(t.minimum_area_ratio), .00001)))
 	}
 	return sum
 }
@@ -1426,7 +1427,7 @@ try_candidate :: proc(s: ^Surface, part: int, triangles: []i32, region: []i32, c
 	}
 	scratch := make([][3]f32, len(region), context.temp_allocator)
 	total_improvement: f64
-	hh := f64(s.height * s.height)
+	hh := s.height * s.height
 	for &pose, pose_index in s.poses {
 		if !commit {
 			all_still := true
@@ -1504,11 +1505,11 @@ try_candidate :: proc(s: ^Surface, part: int, triangles: []i32, region: []i32, c
 					}
 				}
 				// The library scales in float, then sums in double.
-				share := f64(f.area) / hh
-				old_deficit += share * f64(max(0, -previous[0]))
-				new_deficit += share * f64(max(0, -na))
-				old_volume += share * f64(max(0, -previous[1]))
-				new_volume += share * f64(max(0, -nv))
+				share := f.area / hh
+				old_deficit += f64(share * max(0, -previous[0]))
+				new_deficit += f64(share * max(0, -na))
+				old_volume += f64(share * max(0, -previous[1]))
+				new_volume += f64(share * max(0, -nv))
 			}
 			for e in 0 ..< 3 {
 				v, n, length := rig_bind_triangle_edge(f, e)
@@ -1567,4 +1568,3 @@ try_candidate :: proc(s: ^Surface, part: int, triangles: []i32, region: []i32, c
 	}
 	return true, gain
 }
-

@@ -144,11 +144,13 @@ rig_spine_weight_support_compact :: proc(rig: ^Rig_Generated, allocator := conte
 			if len(trunk) < 2 || len(trunk) == 2 && abs(index[trunk[0].bone] - index[trunk[1].bone]) == 1 {
 				continue
 			}
-			total: f32
+			// LINQ's Sum of floats accumulates in double.
+			total_sum: f64
 			center: [3]f32
 			for w in trunk {
-				total += w.weight
+				total_sum += f64(w.weight)
 			}
+			total := f32(total_sum)
 			if total <= 0 {
 				continue
 			}
@@ -505,7 +507,9 @@ rig_pose_weight_fit_solve :: proc(character: ^Rig_Character, rig: ^Rig_Generated
 			cost: f32,
 		}
 		queue := make([dynamic]Item, 0, 256, scratch)
-		push :: proc(q: ^[dynamic]Item, it: Item) {
+		// Not named push and pop: inside, pop would call itself instead of
+		// the builtin and recurse until the stack runs out.
+		queue_push :: proc(q: ^[dynamic]Item, it: Item) {
 			append(q, it)
 			i := len(q) - 1
 			for i > 0 {
@@ -517,7 +521,7 @@ rig_pose_weight_fit_solve :: proc(character: ^Rig_Character, rig: ^Rig_Generated
 				i = parent
 			}
 		}
-		pop :: proc(q: ^[dynamic]Item) -> Item {
+		queue_pop :: proc(q: ^[dynamic]Item) -> Item {
 			top := q[0]
 			last := pop(q)
 			if len(q) > 0 {
@@ -546,7 +550,7 @@ rig_pose_weight_fit_solve :: proc(character: ^Rig_Character, rig: ^Rig_Generated
 				return
 			}
 			distance[p][v] = value
-			push(q, {{p, v}, value})
+			queue_push(q, {{p, v}, value})
 		}
 		for s, p in seeds {
 			for on, v in s {
@@ -556,7 +560,7 @@ rig_pose_weight_fit_solve :: proc(character: ^Rig_Character, rig: ^Rig_Generated
 			}
 		}
 		for len(queue) > 0 {
-			it := pop(&queue)
+			it := queue_pop(&queue)
 			if it.cost > distance[it.v.part][it.v.index] {
 				continue
 			}

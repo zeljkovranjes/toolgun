@@ -27,7 +27,7 @@ rig_bone_local :: proc(rig: ^Rig_Generated, index: int) -> (position: [3]f32, ro
 	}
 	parent := rig.bones[bone.parent]
 	inverse := rig_q_inverse(parent.rotation)
-	return rig_rotate(inverse, bone.position - parent.position), rig_q_normalize_raw(inverse * bone.rotation)
+	return rig_rotate(inverse, bone.position - parent.position), rig_q_normalize_raw(rig_q_mul(inverse, bone.rotation))
 }
 
 // DmxExporter.Write: the skeleton as joints and each mesh part as a skinned
