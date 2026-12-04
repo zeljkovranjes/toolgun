@@ -3,6 +3,7 @@ package main
 import "core:math"
 import "core:os"
 import "core:strings"
+import "core:unicode/utf8"
 
 import fs "vendor:fontstash"
 import sdl "vendor:sdl3"
@@ -128,6 +129,45 @@ elide :: proc(text: string, font: Font, size: u16, width: f32, from_start := fal
 		return strings.concatenate({"…", part}, context.temp_allocator)
 	}
 	return strings.concatenate({part, "…"}, context.temp_allocator)
+}
+
+// Text with every word wider than width broken onto lines of its own, after
+// a / or \ where it has one (a path), so text wrapped at its words never runs
+// past width. Text that fits is returned as it is.
+break_long_words :: proc(text: string, font: Font, size: u16, width: f32) -> string {
+	if width <= 0 || text_width(text, font, size) <= width {
+		return text
+	}
+	b := strings.builder_make(context.temp_allocator)
+	for word, w in strings.split(text, " ", context.temp_allocator) {
+		if w > 0 {
+			strings.write_byte(&b, ' ')
+		}
+		rest := word
+		for text_width(rest, font, size) > width {
+			// The longest start that fits, cut after its last separator.
+			fits, cut := 0, 0
+			for r, i in rest {
+				end := i + utf8.rune_size(r)
+				if text_width(rest[:end], font, size) > width {
+					break
+				}
+				fits = end
+				if r == '/' || r == '\\' {
+					cut = end
+				}
+			}
+			if cut == 0 {
+				_, first := utf8.decode_rune_in_string(rest)
+				cut = max(fits, first)
+			}
+			strings.write_string(&b, rest[:cut])
+			strings.write_byte(&b, '\n')
+			rest = rest[cut:]
+		}
+		strings.write_string(&b, rest)
+	}
+	return strings.to_string(b)
 }
 
 @(private = "file")

@@ -602,7 +602,8 @@ quality_section :: proc() {
 		}
 	}
 	if r.graph.path != "" {
-		label(fmt_tprint("Starter graph: ", r.graph.path), t.text, SIZE_SMALL)
+		label("Starter graph", t.text, SIZE_SMALL, wrap = .None)
+		path_line("retarget-graph-path", r.graph.path, t.text)
 	} else if r.graph_error != "" {
 		label(fmt_tprint("No starter graph: ", r.graph_error), t.warning, SIZE_SMALL)
 	}

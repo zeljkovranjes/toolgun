@@ -1198,11 +1198,15 @@ output_panel :: proc() {
 		switch s.output_mode {
 		case .New_File:
 			label("Folder (absolute, or in the open project's Assets)", t.text_muted, SIZE_SMALL, wrap = .None)
-			_ = field("retarget-output-folder", &s.output_folder, "animations/retargeted")
+			_ = field("retarget-output-folder", &s.output_folder, "animations/retargeted", path = true)
 			label("Model name", t.text_muted, SIZE_SMALL, wrap = .None)
 			_ = field("retarget-output-name", &s.output_name, "retargeted_animations")
 			path, problem := output_vmdl_path()
-			label(path != "" ? path : problem, path != "" ? t.text_muted : t.warning, SIZE_SMALL, .Mono)
+			if path != "" {
+				path_line("retarget-output-path", path, t.text_muted)
+			} else {
+				label(problem, t.warning, SIZE_SMALL)
+			}
 			can := source != nil && path != "" && (len(source.meshes) > 0 || len(picked) > 0) && !busy
 			if source != nil {
 				if len(source.meshes) > 0 {
@@ -1230,11 +1234,11 @@ output_panel :: proc() {
 			case !s.output.ok:
 				if banner(.Error) {
 					glyph(.Error)
-					body(s.output.error)
+					banner_body("retarget-output-error", s.output.error)
 				}
 			case:
 				existing = s.output.source.clips
-				label(elide(s.output_path, .Mono, pxu(SIZE_SMALL), px(300), from_start = true), t.text, SIZE_SMALL, .Mono, .None)
+				path_line("retarget-output-existing", s.output_path, t.text)
 				muted(fmt.tprintf("Has %s; they stay as they are. A backup is written before the model changes.", presenters.plural(len(existing), "animation", "animations")), SIZE_SMALL)
 				if source != nil && len(picked) > 0 {
 					label("Will append", t.text, SIZE_SMALL, .Semibold, .None)
@@ -1323,30 +1327,38 @@ output_result :: proc() {
 	case !s.writing.ok:
 		if banner(.Error) {
 			glyph(.Error)
-			body(s.writing.error)
+			banner_body("retarget-result-error", s.writing.error)
 		}
 	case:
 		w := s.writing.written
 		passed := presenters.check_passed(s.writing.check)
 		if banner(passed ? .Success : .Warning) {
 			glyph(passed ? .Success : .Warning)
-			if column(SPACE_1) {
-				body(fmt.tprintf("Wrote %s (%s).", w.vmdl, presenters.plural(len(w.files), "file", "files")))
-				label(fmt_tprint("Read back: ", presenters.check_text(s.writing.check)), t.text_muted, SIZE_SMALL)
+			// Each line wraps in the column; a path or other long word is
+			// broken to its width (rule LN9).
+			id := clay.ID("retarget-result")
+			room := element_width(id)
+			line :: proc(text: string, room: f32) {
+				label(break_long_words(text, .Regular, pxu(SIZE_SMALL), room), ui.theme.text_muted, SIZE_SMALL)
+			}
+			if clay.UI(id)({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
+				body(break_long_words(fmt.tprintf("Wrote %s (%s).", filepath.base(w.vmdl), presenters.plural(len(w.files), "file", "files")), .Regular, pxu(SIZE_BODY), room))
+				path_line("retarget-result-path", w.vmdl, t.text_muted)
+				line(fmt_tprint("Read back: ", presenters.check_text(s.writing.check)), room)
 				if s.writing.kind == .Retarget_Convert {
 					for item in s.writing.batch.items {
 						r := item.result
-						label(fmt.tprintf("%s: %s referenced, %s copied.", filepath.base(item.source), presenters.plural(r.referenced, "clip", "clips"), presenters.plural(r.copied, "animation file", "animation files")), t.text_muted, SIZE_SMALL)
+						line(fmt.tprintf("%s: %s referenced, %s copied.", filepath.base(item.source), presenters.plural(r.referenced, "clip", "clips"), presenters.plural(r.copied, "animation file", "animation files")), room)
 						for c in r.converted {
-							label(fmt_tprint("Retargeted ", presenters.converted_text(c), "; ", presenters.proportion_trick_text(c.report.baseline.proportion_trick, c.report.baseline.natural)), t.text_muted, SIZE_SMALL)
+							line(fmt_tprint("Retargeted ", presenters.converted_text(c), "; ", presenters.proportion_trick_text(c.report.baseline.proportion_trick, c.report.baseline.natural)), room)
 							if text := presenters.penetration_text(c.report); text != "" {
-								label(text, t.text_muted, SIZE_SMALL)
+								line(text, room)
 							}
 						}
 					}
 				}
 				for note in w.notes {
-					label(note, t.text_muted, SIZE_SMALL)
+					line(note, room)
 				}
 			}
 		}

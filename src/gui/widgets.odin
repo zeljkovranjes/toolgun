@@ -153,6 +153,63 @@ link :: proc(id: string, text: string, index: u32 = 0, size: f32 = SIZE_BODY, fo
 	return
 }
 
+// The width an element was laid out at last frame; 0 before it was, when
+// another frame is asked for so what depends on it settles.
+element_width :: proc(id: clay.ElementId) -> f32 {
+	data := clay.GetElementData(id)
+	if !data.found {
+		ui.again = true
+		return 0
+	}
+	return data.boundingBox.width
+}
+
+// A value cut short, whole, beside the pointer (rule LN9): a path is broken
+// after its separators to fit.
+tooltip :: proc(text: string, font := Font.Mono) {
+	t := ui.theme
+	if clay.UI()({
+		layout = {sizing = {fit(), fit()}, padding = pad(SPACE_2, SPACE_1)},
+		floating = {attachTo = .Root, offset = ui.pointer + {px(14), px(10)}, zIndex = 40, pointerCaptureMode = .Passthrough},
+		backgroundColor = t.raised,
+		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+		border = {color = t.border_strong, width = clay.BorderOutside(1)},
+	}) {
+		label(break_long_words(text, font, pxu(SIZE_SMALL), px(440)), t.text, SIZE_SMALL, font)
+	}
+}
+
+// A path on one line, cut at the start so its last part stays when it does
+// not fit (rule LN9): whole in a tooltip, and Copy beside it copies all of it.
+path_line :: proc(id: string, path: string, color: clay.Color, size: f32 = SIZE_SMALL) {
+	eid := clay.ID(id)
+	shown := path
+	if row(SPACE_2) {
+		if room := element_width(eid); room > 0 {
+			shown = elide(path, .Mono, pxu(size), room, from_start = true)
+		}
+		if clay.UI(eid)({layout = {sizing = {grow(), fit()}}, clip = {horizontal = true}}) {
+			label(shown, color, size, .Mono, .None)
+		}
+		if link(id, "Copy", 1, size = size) {
+			copy_text(path)
+		}
+	}
+	if shown != path && (hovered(eid) || hovered(clay.ID(id, 1))) {
+		tooltip(path)
+	}
+}
+
+// A banner's message in the room the banner leaves it, a path or other
+// word too long for it broken to fit (rule LN9).
+banner_body :: proc(id: string, text: string) {
+	eid := clay.ID(id)
+	room := element_width(eid)
+	if clay.UI(eid)({layout = {sizing = {grow(), fit()}}}) {
+		body(break_long_words(text, .Regular, pxu(SIZE_BODY), room))
+	}
+}
+
 // A row of buttons and other controls.
 @(deferred_none = clay._CloseElement)
 row :: proc(gap: f32 = SPACE_2) -> bool {
@@ -318,7 +375,9 @@ field_set :: proc(f: ^Field, s: string) {
 	f.cursor, f.anchor = len(f.text), len(f.text)
 }
 
-field :: proc(id: string, f: ^Field, placeholder := "", invalid := false) -> (changed: bool) {
+// A one-line text field. path: shown cut at the start while it is not being
+// edited, so the last folder stays in view, and whole in a tooltip (rule LN9).
+field :: proc(id: string, f: ^Field, placeholder := "", invalid := false, path := false) -> (changed: bool) {
 	eid := clay.ID(id)
 	focused := focusable(eid)
 	if clicked(eid) {
@@ -347,6 +406,17 @@ field :: proc(id: string, f: ^Field, placeholder := "", invalid := false) -> (ch
 		s := field_text(f)
 		if s == "" && !focused {
 			label(placeholder, t.text_muted, wrap = .None)
+			return
+		}
+		if path && !focused {
+			shown := s
+			if room := element_width(eid) - 2 * px(SPACE_2); room > 0 {
+				shown = elide(s, .Regular, pxu(SIZE_BODY), room, from_start = true)
+			}
+			label(shown, t.text, wrap = .None)
+			if shown != s && hovered(eid) {
+				tooltip(s, .Regular)
+			}
 			return
 		}
 		lo, hi := min(f.cursor, f.anchor), max(f.cursor, f.anchor)
