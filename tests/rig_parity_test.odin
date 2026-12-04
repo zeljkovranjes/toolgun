@@ -78,6 +78,9 @@ parity_anatomy :: proc(t: ^testing.T, s: usecases.Services, p: Parity, engine: s
 	if !testing.expectf(t, error == "", "%s", error) {
 		return
 	}
+	defer if !ok {
+		usecases.rig_close_character(character)
+	}
 	profile, profile_error := usecases.rig_load_profile(s, parity_profile(p.profile), engine)
 	if !testing.expectf(t, profile_error == "", "%s", profile_error) {
 		return
@@ -238,6 +241,7 @@ rig_matches_the_library_on_cesium_man :: proc(t: ^testing.T) {
 			return
 		}
 		cache := domain.rig_skinning_cache_make(w.character)
+		defer domain.rig_skinning_cache_release(cache)
 		raw.weights, error = domain.rig_skinning_solve(w.character, raw, cache)
 		testing.expectf(t, error == "", "%s", error)
 		worst, at, complete := weights_difference(raw.weights, p.raw, len(raw.bones))

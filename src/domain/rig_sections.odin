@@ -41,14 +41,17 @@ Section_Index :: struct {
 	order:     []i32,
 	nodes:     [dynamic]Section_Node,
 	// Welded surfaces of every mesh (rig_welded_surface), built on demand.
-	allocator: runtime.Allocator,
-	welded:    [dynamic]Welded_Surface,
-	visible:   [dynamic]Visibility_Cache,
-	lock:      sync.Mutex,
-	// The meshes as registered: a character whose meshes changed (or a new
-	// one at the same address) is not this one.
-	meshes:    rawptr,
-	count:     int,
+	// The index and everything it holds live on its own arena, on the heap,
+	// whatever the registering caller's allocator: a caller's arena may be
+	// gone before the index is released.
+	arena:       runtime.Arena,
+	allocator:   runtime.Allocator,
+	welded:      [dynamic]Welded_Surface,
+	visible:     [dynamic]Visibility_Cache,
+	lock:        sync.Mutex,
+	// The meshes as registered (rig_character_fingerprint): a character
+	// whose meshes changed, or a new one at the same address, is not this one.
+	fingerprint: u64,
 }
 
 @(private = "file")
@@ -71,14 +74,15 @@ section_lock: sync.RW_Mutex
 section_indexes: [dynamic]^Section_Index
 
 // Builds the cut index of a character's body meshes; cuts on it are then
-// fast. The character must not change until rig_sections_release.
+// fast. The character must not change until rig_sections_release, which
+// frees the index.
 rig_sections_register :: proc(c: ^Rig_Character) {
-	index := new(Section_Index)
 	rig_sections_release(c)
+	index := new(Section_Index, runtime.heap_allocator())
+	index.allocator = runtime.arena_allocator(&index.arena)
+	context.allocator = index.allocator
 	index.character = c
-	index.allocator = context.allocator
-	index.meshes = raw_data(c.meshes)
-	index.count = len(c.meshes)
+	index.fingerprint = rig_character_fingerprint(c)
 	total := 0
 	for m in c.meshes {
 		if m.kind == .Body {
@@ -110,18 +114,21 @@ rig_sections_register :: proc(c: ^Rig_Character) {
 		append(&index.nodes, Section_Node{})
 		build_section_node(index, 0, 0, total)
 	}
+	context.allocator = runtime.heap_allocator()
 	sync.rw_mutex_lock(&section_lock)
 	append(&section_indexes, index)
 	sync.rw_mutex_unlock(&section_lock)
 }
 
-// Drops a character's cut index (rig_sections_register).
+// Drops and frees a character's cut index (rig_sections_register).
 rig_sections_release :: proc(c: ^Rig_Character) {
 	sync.rw_mutex_lock(&section_lock)
 	defer sync.rw_mutex_unlock(&section_lock)
 	for index, i in section_indexes {
 		if index.character == c {
 			unordered_remove(&section_indexes, i)
+			runtime.arena_destroy(&index.arena)
+			free(index, runtime.heap_allocator())
 			return
 		}
 	}
@@ -164,7 +171,7 @@ find_section_index :: proc(c: ^Rig_Character) -> ^Section_Index {
 	sync.rw_mutex_shared_lock(&section_lock)
 	defer sync.rw_mutex_shared_unlock(&section_lock)
 	for index in section_indexes {
-		if index.character == c && index.meshes == raw_data(c.meshes) && index.count == len(c.meshes) {
+		if index.character == c && index.fingerprint == rig_character_fingerprint(c) {
 			return index
 		}
 	}

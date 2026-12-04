@@ -146,7 +146,7 @@ rig_hand_prior_moves_finger_joints_onto_the_fingers :: proc(t: ^testing.T) {
 	character, read_error := fbx.read_character(data, "SambaDancing", path)
 	testing.expect_value(t, read_error, "")
 	domain.rig_sections_register(&character)
-	defer domain.rig_sections_release(&character)
+	defer usecases.rig_close_character(&character)
 	anatomy, detect_error := domain.rig_body_detector_detect(&character)
 	testing.expect_value(t, detect_error, "")
 	for side in domain.Rig_Side {

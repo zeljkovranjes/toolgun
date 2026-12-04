@@ -211,8 +211,10 @@ is_hand_role :: proc(role: string, side: domain.Rig_Side) -> bool {
 
 // Runs the whole wizard: import, detection, the reviewed corrections, both
 // hands, and the rig with its validation. The rig is in result.wizard.rig;
-// its report says whether it may be saved. progress (may be nil) shows the
-// stage and stops the run with domain.RIG_CANCELLED.
+// its report says whether it may be saved, and the caller closes its
+// character (rig_close_character). On an error the character is closed
+// already. progress (may be nil) shows the stage and stops the run with
+// domain.RIG_CANCELLED.
 rig_run :: proc(s: Services, request: Rig_Request, progress: ^domain.Rig_Progress = nil, allocator := context.allocator) -> (result: Rig_Result, error: string) {
 	context.allocator = allocator
 	previous := domain.rig_progress_enter(progress)
@@ -223,6 +225,9 @@ rig_run :: proc(s: Services, request: Rig_Request, progress: ^domain.Rig_Progres
 	character: ^domain.Rig_Character
 	if character, error = rig_open_character(s, request.path); error != "" {
 		return
+	}
+	defer if error != "" {
+		rig_close_character(character)
 	}
 	result.timings.import_seconds = seconds_since(stage)
 	if domain.rig_cancelled() {

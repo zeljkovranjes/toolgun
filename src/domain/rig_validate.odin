@@ -58,6 +58,9 @@ rig_touching_of :: #force_inline proc "contextless" (t: Rig_Touching, v: int) ->
 @(private)
 Character_Cache :: struct {
 	mutex:           sync.Mutex,
+	// rig_character_fingerprint when measured: a character freed without
+	// rig_validation_release and a new one at its address are told apart.
+	fingerprint:     u64,
 	height:          f32,
 	body:            [][3]f32,
 	faces:           [][]Rig_Bind_Triangle,
@@ -82,10 +85,16 @@ character_cache :: proc(character: ^Rig_Character) -> ^Character_Cache {
 	sync.mutex_lock(&caches_mutex)
 	defer sync.mutex_unlock(&caches_mutex)
 	context.allocator = runtime.heap_allocator()
+	fingerprint := rig_character_fingerprint(character)
 	if c, ok := caches[character]; ok {
-		return c
+		if c.fingerprint == fingerprint {
+			return c
+		}
+		delete_key(&caches, character)
+		character_cache_free(c)
 	}
 	c := new(Character_Cache)
+	c.fingerprint = fingerprint
 	c.height = rig_character_anatomical_height(character)
 	caches[character] = c
 	return c
@@ -101,6 +110,11 @@ rig_validation_release :: proc(character: ^Rig_Character) {
 		return
 	}
 	delete_key(&caches, character)
+	character_cache_free(c)
+}
+
+@(private = "file")
+character_cache_free :: proc(c: ^Character_Cache) {
 	context.allocator = runtime.heap_allocator()
 	for f in c.faces {
 		delete(f)
