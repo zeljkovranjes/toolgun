@@ -214,7 +214,9 @@ Arm_Report_Weapon :: struct {
 	prefab: string,
 	detail: string,
 	// What could not be baked exactly for this weapon.
-	notes:  []string,
+	notes:    []string,
+	// What keeps it from playing (assets its graph names that are missing).
+	warnings: []string,
 }
 
 arm_report :: proc(r: usecases.Arm_Convert_Result, allocator := context.allocator) -> (report: Arm_Report) {
@@ -232,6 +234,7 @@ arm_report :: proc(r: usecases.Arm_Convert_Result, allocator := context.allocato
 			prefab = b.prefab,
 			detail = fmt.aprintf("Owner %s, graph %s (%s), %s baked", b.model, b.graph, b.graph2 ? "AnimGraph2" : "AnimGraph1", plural(b.sequences, "clip", "clips")),
 			notes  = b.notes,
+			warnings = b.warnings,
 		}
 	}
 	report.weapons = weapons

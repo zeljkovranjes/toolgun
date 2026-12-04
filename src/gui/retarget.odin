@@ -30,6 +30,8 @@ Retarget_Tab :: enum {
 	Options,
 	Clips,
 	Export,
+	// The source, target and output, a tab of their own in a narrow window.
+	Files,
 }
 
 Retarget_Output :: enum {
@@ -210,9 +212,9 @@ retarget_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	// No narrower than its three columns: 340 and 420 at the sides, and the
-	// preview's toolbar between them.
-	if !window_open(.Retarget, "toolgun · Retargeter", size, {1360, 640}) {
+	// No narrower than two columns: the preview's toolbar and the right
+	// column, which takes the left one's files as a tab (retarget_narrow).
+	if !window_open(.Retarget, "toolgun · Retargeter", size, {1024, 640}) {
 		return
 	}
 	if !s.started {
@@ -722,7 +724,9 @@ retarget_frame :: proc() {
 		if s.duo.on {
 			duo_body()
 		} else if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
-			retarget_left()
+			if !retarget_narrow() {
+				retarget_left()
+			}
 			retarget_center()
 			retarget_right()
 		}
@@ -757,7 +761,9 @@ retarget_header :: proc() {
 			}
 			problem := convert_problem()
 			if problem != "" {
-				muted(problem, SIZE_SMALL)
+				if clay.UI()({layout = {sizing = {clay.SizingFit({max = px(300)}), fit()}}}) {
+					muted(problem, SIZE_SMALL)
+				}
 			}
 			// Ctrl+Enter converts too.
 			if button("retarget-convert", "Convert", .Primary, enabled = problem == "") || problem == "" && key_pressed(sdl.K_RETURN, CTRL) {
@@ -852,7 +858,8 @@ divider :: proc() {
 	if clay.UI()({layout = {sizing = {grow(), fixed(1)}}, backgroundColor = ui.theme.border}) {}
 }
 
-// The left column: source, target and output.
+// The left column: source, target and output; in a narrow window the right
+// column's Files tab holds them instead.
 @(private = "file")
 retarget_left :: proc() {
 	t := ui.theme
@@ -862,13 +869,26 @@ retarget_left :: proc() {
 		border = {color = t.border, width = {right = 1}},
 		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 	}) {
-		source_panel()
-		batch_panel()
-		divider()
-		target_panel()
-		divider()
-		output_panel()
+		retarget_files()
 	}
+}
+
+@(private = "file")
+retarget_files :: proc() {
+	source_panel()
+	batch_panel()
+	divider()
+	target_panel()
+	divider()
+	output_panel()
+}
+
+// The window's width below which the left column folds into the right
+// column's Files tab: the three columns need 1360 logical pixels.
+RETARGET_WIDE :: 1360
+
+retarget_narrow :: proc() -> bool {
+	return ui.width / ui.scale < RETARGET_WIDE
 }
 
 @(private = "file")
@@ -1028,7 +1048,19 @@ clips_list :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source) {
 			if clay.UI(id)(list_row(id, i == rig.clip)) {
 				_ = checkbox("retarget-clip-pick", &rig.picked[i], index = u32(i))
 				if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
-					label(clip.name, t.text, SIZE_SMALL, .Mono, .None)
+					// A long name is cut to the row, whole in its tooltip
+					// (rule LN9), so it never widens the column.
+					name_id := clay.ID("retarget-clip-name", u32(i))
+					name := clip.name
+					if room := element_width(name_id); room > 0 {
+						name = elide(clip.name, .Mono, pxu(SIZE_SMALL), room)
+					}
+					if clay.UI(name_id)({layout = {sizing = {grow(), fit()}}, clip = {horizontal = true}}) {
+						label(name, t.text, SIZE_SMALL, .Mono, .None)
+					}
+					if name != clip.name && hovered(name_id) {
+						tooltip(clip.name)
+					}
 					label(edited_clip_text(i, info), t.text_muted, SIZE_SMALL)
 					if pieces := split_pieces(i, source); len(pieces) > 0 {
 						names := make([]string, len(pieces), context.temp_allocator)
@@ -1513,19 +1545,29 @@ picked_clips :: proc() -> []int {
 	return out[:]
 }
 
-// The right column: mapping review, body profile, options and export.
+// The right column: mapping review, body profile, options and export; in a
+// narrow window also the left column's files, as the first tab.
 @(private = "file")
 retarget_right :: proc() {
 	s := &app.retarget
 	t := ui.theme
+	narrow := retarget_narrow()
+	if !narrow && s.tab == .Files {
+		s.tab = .Mapping
+	}
 	if clay.UI(clay.ID("retarget-right"))({
-		layout = {sizing = {fixed(420), grow()}, layoutDirection = .TopToBottom},
+		layout = {sizing = {fixed(narrow ? 380 : 420), grow()}, layoutDirection = .TopToBottom},
 		backgroundColor = t.surface,
 		border = {color = t.border, width = {left = 1}},
 	}) {
 		if clay.UI()({layout = {sizing = {grow(), fit()}, padding = {pxu(SPACE_4), pxu(SPACE_4), pxu(SPACE_3), 0}, childGap = pxu(SPACE_4)}, border = {color = t.border, width = {bottom = 1}}}) {
+			if narrow {
+				tab_button(.Files, s.tab == .Files)
+			}
 			for tab in Retarget_Tab {
-				tab_button(tab, s.tab == tab)
+				if tab != .Files {
+					tab_button(tab, s.tab == tab)
+				}
 			}
 		}
 		if clay.UI(clay.ID("retarget-tab-body"))({
@@ -1533,6 +1575,8 @@ retarget_right :: proc() {
 			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 		}) {
 			switch s.tab {
+			case .Files:
+				retarget_files()
 			case .Mapping:
 				mapping_tab()
 			case .Body:
@@ -1555,6 +1599,7 @@ TAB_NAMES := [Retarget_Tab]string {
 	.Options = "Options",
 	.Clips   = "Clips",
 	.Export  = "Export",
+	.Files   = "Files",
 }
 
 @(private = "file")

@@ -8,6 +8,7 @@ package tests
 // JSON API's refusals.
 
 import "core:mem/virtual"
+import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:testing"
@@ -991,4 +992,44 @@ arm_keyed_dmx_never_ends_in_a_digit :: proc(t: ^testing.T) {
 	// SHA-256 of nothing starts e3b0c44298fc1c14, of "a" ca978112ca1bbdca.
 	testing.expect_value(t, usecases.arm_keyed_dmx("Fire_06_delta", nil), "Fire_06_delta_e3b0c44298fc1c14x.dmx")
 	testing.expect_value(t, usecases.arm_keyed_dmx("Fire_06_delta", transmute([]byte)string("a")), "Fire_06_delta_ca978112ca1bbdca.dmx")
+}
+
+// A copied weapon graph names stock subgraphs (v_weapon_shared_*.vsubgrph)
+// that a Steam install has and a source checkout lacks; the editor then
+// compiles it to a stub without a word. Each one that is in neither the
+// written files, the project nor the install is named, once.
+@(test)
+arm_copied_graph_names_missing_assets :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	root := temp_folder(t)
+	defer os.remove_all(root)
+	assets := join(root, "game", "Assets")
+	engine := join(root, "sbox")
+	put_file(t, join(assets, "weapons", "mp5", "v_mp5_reload.vsubgrph"), "")
+	put_file(t, join(engine, "addons", "content", "Assets", "weapons", "shared", "first_person", "prefabs", "v_weapon_shared_ik.vsubgrph"), "")
+	graph, parse_error := kv3.parse_document(`<!-- kv3 encoding:text:version{e21c7f3c-8a33-41c5-9977-a76d3a32aa0d} format:animgraph1:version{ed501b4a-4c4b-4832-917c-534fe2787259} -->
+{
+	m_nodeManager = { m_nodes = [
+		{ value = { _class = "CSubGraphAnimNode" m_sName = "IK" m_subGraphFilename = "weapons/shared/first_person/prefabs/v_weapon_shared_ik.vsubgrph" } },
+		{ value = { _class = "CSubGraphAnimNode" m_sName = "Grab" m_subGraphFilename = "weapons/shared/first_person/prefabs/v_weapon_shared_grab.vsubgrph" } },
+		{ value = { _class = "CSubGraphAnimNode" m_sName = "Grab again" m_subGraphFilename = "weapons\\shared\\first_person\\prefabs\\V_Weapon_Shared_Grab.vsubgrph" } },
+		{ value = { _class = "CSubGraphAnimNode" m_sName = "Reload" m_subGraphFilename = "weapons/mp5/v_mp5_reload.vsubgrph" } },
+		{ value = { _class = "CSubGraphAnimNode" m_sName = "Adjust" m_subGraphFilename = "weapons/shared/first_person/v_first_person_arms_adjustments.vsubgrph" } },
+		{ value = { _class = "CSubGraphAnimNode" m_sName = "Copied" m_subGraphFilename = "models/hands_weapons/mp5/subgraphs/core.vsubgrph" } },
+		{ value = { _class = "CSequenceAnimNode" m_sName = "fire" m_sequenceName = "fire" m_boneName = "hand_R" } },
+	] }
+	m_previewModels = [ "models/hands_weapons/mp5/animation.vmdl" ]
+}`)
+	testing.expect_value(t, parse_error, "")
+	references := make([dynamic]string)
+	usecases.graph1_asset_paths(&graph.root, &references)
+	written := []string{join(assets, "models", "hands_weapons", "mp5", "subgraphs", "core.vsubgrph"), join(assets, "models", "hands_weapons", "mp5", "animation.vmdl")}
+	missing := usecases.arm_missing_assets(adapters.os_services(), assets, engine, references[:], written)
+	testing.expect_value(t, len(missing), 2)
+	if len(missing) == 2 {
+		testing.expect_value(t, missing[0], "weapons/shared/first_person/prefabs/v_weapon_shared_grab.vsubgrph")
+		testing.expect_value(t, missing[1], "weapons/shared/first_person/v_first_person_arms_adjustments.vsubgrph")
+	}
+	// Without the install, its subgraph is missing too.
+	testing.expect_value(t, len(usecases.arm_missing_assets(adapters.os_services(), assets, "", references[:], written)), 3)
 }

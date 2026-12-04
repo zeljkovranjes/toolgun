@@ -596,18 +596,24 @@ content_roots :: proc(s: Services, path, engine_path: string) -> []string {
 		append(&engines, path[:i])
 	}
 	for engine in engines {
-		addons := join({engine, "addons"}, context.temp_allocator)
-		entries, ok := s.files.list_directory(addons, context.temp_allocator)
-		if !ok {
-			continue
-		}
-		for e in entries {
-			if e.kind == .Directory {
-				append(&roots, join({addons, e.name, "Assets"}))
-			}
-		}
+		addon_roots(s, engine, &roots)
 	}
 	return roots[:]
+}
+
+// Every addon's Assets folder in the install at engine.
+@(private)
+addon_roots :: proc(s: Services, engine: string, roots: ^[dynamic]string) {
+	addons := join({engine, "addons"}, context.temp_allocator)
+	entries, ok := s.files.list_directory(addons, context.temp_allocator)
+	if !ok {
+		return
+	}
+	for e in entries {
+		if e.kind == .Directory {
+			append(roots, join({addons, e.name, "Assets"}))
+		}
+	}
 }
 
 // An s&box path (models/x.fbx) as a file, trying each root and, where the
