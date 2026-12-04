@@ -179,11 +179,11 @@ export_rig_build :: proc(a: ^Weapon_Analysis, keep_names: []string = nil, hold_c
 	}
 	// Loose pieces (a shell, no part of the action) that the file's own hand
 	// carries away from the weapon in a hold clip (a reload) would float
-	// beside the character's hand: held at their nearest frame inside the
-	// body's bounds instead.
+	// beside the character's hand: held at their nearest frame on the body
+	// (their centre within `reach` of its mesh) instead.
 	loose := make([dynamic]int, context.temp_allocator)
 	centre := make([]Vec3, n, context.temp_allocator)
-	lo, hi := Vec3{max(f32), max(f32), max(f32)}, Vec3{min(f32), min(f32), min(f32)}
+	body_points := make([dynamic]Vec3, context.temp_allocator)
 	if len(hold_clips) > 0 {
 		corners := make([]int, n, context.temp_allocator)
 		for t in a.weapon_triangles {
@@ -194,7 +194,7 @@ export_rig_build :: proc(a: ^Weapon_Analysis, keep_names: []string = nil, hold_c
 			for c in 0 ..< 3 {
 				p := mesh.positions[mesh.indices[t * 3 + c]]
 				if b == body {
-					lo, hi = {min(lo.x, p.x), min(lo.y, p.y), min(lo.z, p.z)}, {max(hi.x, p.x), max(hi.y, p.y), max(hi.z, p.z)}
+					append(&body_points, p)
 				} else {
 					centre[b] += p
 					corners[b] += 1
@@ -216,7 +216,15 @@ export_rig_build :: proc(a: ^Weapon_Analysis, keep_names: []string = nil, hold_c
 			}
 		}
 	}
-	margin :: 1.0
+	reach :: 1.5
+	on_body :: proc(points: []Vec3, p: Vec3) -> bool {
+		for q in points {
+			if length_sq(q - p) < reach * reach {
+				return true
+			}
+		}
+		return false
+	}
 	ne := len(export_skeleton.bones)
 	clips := make([]Clip, len(source.clips))
 	world := make([]XForm, n, context.temp_allocator)
@@ -252,7 +260,7 @@ export_rig_build :: proc(a: ^Weapon_Analysis, keep_names: []string = nil, hold_c
 					break
 				}
 				p := transform_point(compose(compose(to_rest, world[b]), inverse(rest[b])), centre[b])
-				in_body := p.x >= lo.x - margin && p.y >= lo.y - margin && p.z >= lo.z - margin && p.x <= hi.x + margin && p.y <= hi.y + margin && p.z <= hi.z + margin
+				in_body := on_body(body_points[:], p)
 				inside[f * len(loose) + li] = in_body
 				if _, has := fallback[li].?; in_body && !has {
 					fallback[li] = out.frames[f * ne + bone_map[b]]

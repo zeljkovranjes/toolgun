@@ -114,22 +114,48 @@ a_carried_shell_stays_with_the_gun :: proc(t: ^testing.T) {
 			append(&reloads, binding.clip)
 		}
 	}
-	if !testing.expectf(t, len(reloads) > 0 && weapon.index_of(a.asset.skeleton, "Shell") >= 0, "reloads %v", reloads) {
+	if !testing.expectf(t, len(reloads) > 0, "reloads %v", reloads) {
 		return
 	}
 	rig := weapon.export_rig_build(a, {"Shell"}, reloads[:], allocator)
 	s := rig.asset.skeleton
+	m := rig.asset.mesh
+	root := weapon.index_of(s, rig.root_name)
 	shell := weapon.index_of(s, "Shell")
+	// The shell's centre and the body's points, at rest.
+	centre: weapon.Vec3
+	corners: int
+	body := make([dynamic]weapon.Vec3, allocator)
+	for tri in rig.triangles {
+		for k in 0 ..< 3 {
+			v := m.indices[tri * 3 + k]
+			switch int(m.joints[v][0]) {
+			case shell:
+				centre += m.positions[v]
+				corners += 1
+			case root:
+				append(&body, m.positions[v])
+			}
+		}
+	}
+	if !testing.expectf(t, corners > 0 && len(body) > 0, "shell bone %d with %d corners, %d body points", shell, corners, len(body)) {
+		return
+	}
+	centre /= f32(corners)
 	world := make([]weapon.XForm, len(s.bones), allocator)
-	lo, hi := a.weapon_bounds.min - 2, a.weapon_bounds.max + 2
 	for c in rig.asset.clips {
 		if !slice_has(reloads[:], c.name) {
 			continue
 		}
 		for f in 0 ..< weapon.frame_count(c) {
 			weapon.pose_world(s, weapon.frame(c, f), world)
-			p := world[shell].pos
-			if !testing.expectf(t, p.x >= lo.x && p.y >= lo.y && p.z >= lo.z && p.x <= hi.x && p.y <= hi.y && p.z <= hi.z, "%s frame %d: the shell is at %v, the gun within %v..%v", c.name, f, p, a.weapon_bounds.min, a.weapon_bounds.max) {
+			on_root := weapon.compose(weapon.inverse(world[root]), weapon.compose(world[shell], weapon.inverse(s.rest_world[shell])))
+			p := weapon.transform_point(weapon.compose(s.rest_world[root], on_root), centre)
+			nearest := max(f32)
+			for q in body {
+				nearest = min(nearest, weapon.length(q - p))
+			}
+			if !testing.expectf(t, nearest < 2, "%s frame %d: the shell is %.1f in from the gun", c.name, f, nearest) {
 				break
 			}
 		}
