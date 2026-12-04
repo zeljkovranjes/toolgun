@@ -1,6 +1,7 @@
 package tests
 
 import "core:log"
+import "core:math"
 import "core:mem/virtual"
 import "core:os"
 import "core:strings"
@@ -200,6 +201,73 @@ a_converted_walk_carries_its_footsteps :: proc(t: ^testing.T) {
 		testing.expect_value(t, len(anim.footsteps), len(read_steps))
 		testing.expect_value(t, anim.extract_motion.bone, check.checked[0].extracted)
 		testing.expect(t, strings.contains(text, "CFootEvent"), "no foot phases in the .anim")
+	}
+}
+
+// The finish a convert is given is what it writes: Soldier's Walk at twice
+// the speed, 15 frames a second, not looping and its motion extracted reads
+// back that way from the model, and the convert reports the clip's quality.
+// Skipped without the fixture or an s&box install.
+@(test)
+a_converts_finish_is_written :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+
+	soldier := "/tmp/toolgun-fixtures/threejs/gltf/Soldier.glb"
+	s := adapters.os_services()
+	engine := ""
+	for e in usecases.every_engine(s) {
+		if os.exists(join(e.path, "addons/citizen/Assets/models/citizen_human/human.vmdl")) {
+			engine = e.path
+			break
+		}
+	}
+	if engine == "" || !os.exists(soldier) {
+		return
+	}
+	models := join(engine, "addons/citizen/Assets/models/citizen_human")
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	path := join(folder, "human.vmdl")
+	put_file(t, path, read_text(join(models, "human.vmdl")))
+	put_file(t, join(folder, "animgraphs/human.ag"), read_text(join(models, "animgraphs/human.ag")))
+
+	finish := domain.DEFAULT_FINISH
+	finish.speed, finish.fps, finish.loop, finish.root_motion = 2, 15, .Off, .Extract
+	result, error := usecases.retarget_convert(s, {source = soldier, clips = {{clip = "Walk"}}, append_to = path, options = domain.DEFAULT_RETARGET_OPTIONS, finish = finish}, engine)
+	if !testing.expect_value(t, error, "") || !testing.expect_value(t, len(result.written.clips), 1) || !testing.expect_value(t, len(result.converted), 1) {
+		return
+	}
+	c := result.converted[0]
+	testing.expect(t, c.finished, "the clip's finish and quality are not reported")
+	written := result.written.clips[0]
+	testing.expect_value(t, written.fps, 15)
+	testing.expect(t, !written.looping, "a clip asked not to loop loops")
+	testing.expect_value(t, written.extracted, "pelvis")
+	want := int(math.round(f32(c.frames - 1) / c.fps / 2 * 15)) + 1
+	testing.expectf(t, abs(written.frames - want) <= 1, "%d frames written, %d at twice the speed and 15 fps", written.frames, want)
+
+	back, _ := usecases.retarget_open(s, path, context.allocator, engine, images = false)
+	k := -1
+	for clip, i in back.clips {
+		if clip.name == written.name {
+			k = i
+		}
+	}
+	if !testing.expectf(t, k >= 0, "%s is not in the model", written.name) {
+		return
+	}
+	clip, load_error := usecases.retarget_load_clip(s, back, k)
+	testing.expect_value(t, load_error, "")
+	testing.expect_value(t, clip.fps, 15)
+	testing.expect_value(t, clip.frames, written.frames)
+	for a in read_animations(t, read_text(path)) {
+		if a.name == written.name {
+			testing.expect(t, !a.looping, "the model loops the clip")
+			testing.expect_value(t, a.extract_motion.bone, "pelvis")
+		}
 	}
 }
 
