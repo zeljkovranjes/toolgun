@@ -1,5 +1,6 @@
 package gltf
 
+import "base:intrinsics"
 import "core:encoding/json"
 import "core:math"
 import "core:math/linalg"
@@ -139,15 +140,17 @@ read_character :: proc(data: []byte, name, source_path: string, loader: Loader, 
 					return {}, "Invalid or duplicate glTF skin joint."
 				}
 				bone_nodes[id] = true
+				// Matrices here are System.Numerics' row-vector Matrix4x4,
+				// m[row, column] = M(row+1)(column+1).
 				bind: matrix[4, 4]f32 = 1
 				if has_inverse {
-					for column in 0 ..< 4 {
-						for row in 0 ..< 4 {
-							bind[row, column] = read_float(inverse, j, column * 4 + row)
+					for row in 0 ..< 4 {
+						for column in 0 ..< 4 {
+							bind[row, column] = read_float(inverse, j, row * 4 + column)
 						}
 					}
 				}
-				skin[j] = worlds[id] * bind
+				skin[j] = net_mul(bind, worlds[id])
 			}
 		}
 		for primitive in array_of(mesh, "primitives") {
@@ -308,12 +311,13 @@ read_character :: proc(data: []byte, name, source_path: string, loader: Loader, 
 					}
 					transform_matrix = scaled(transform_matrix, 1 / total)
 				}
-				vertices[v] = (transform_matrix * [4]f32{p.x, p.y, p.z, 1}).xyz * 100
+				vertices[v] = net_transform(p, transform_matrix) * 100
 				if has_normals {
 					if linalg.determinant(transform_matrix) == 0 {
 						return {}, "Singular glTF mesh/skin transform."
 					}
-					normal := (linalg.transpose(linalg.inverse(transform_matrix)) * [4]f32{n.x, n.y, n.z, 0}).xyz
+					// TransformNormal(n, Transpose(Invert(m))) with row vectors is Invert(m) times the column n.
+					normal := (linalg.inverse(transform_matrix) * [4]f32{n.x, n.y, n.z, 0}).xyz
 					length_sq := linalg.dot(normal, normal)
 					vertex_normals[v] = length_sq > 1e-12 ? normal / math.sqrt(length_sq) : {}
 				}
@@ -443,7 +447,7 @@ read_character :: proc(data: []byte, name, source_path: string, loader: Loader, 
 		if _, has := object_get(nodes[n], "name"); !has {
 			bone_name = strings.concatenate({"node_", int_text(n)})
 		}
-		bones[i] = {name = bone_name, parent = parent < 0 ? -1 : bone_id[parent], position = {worlds[n][0, 3], worlds[n][1, 3], worlds[n][2, 3]} * 100}
+		bones[i] = {name = bone_name, parent = parent < 0 ? -1 : bone_id[parent], position = {worlds[n][3, 0], worlds[n][3, 1], worlds[n][3, 2]} * 100}
 	}
 	// Warnings once each.
 	unique := make([dynamic]string, 0, len(warnings))
@@ -468,7 +472,9 @@ read_character :: proc(data: []byte, name, source_path: string, loader: Loader, 
 	return c, ""
 }
 
-// A node's world matrix from its matrix or TRS, parents first.
+// A node's world matrix from its matrix or TRS, parents first, as
+// GltfMeshImporter builds it with .NET 10's Matrix4x4 (row vectors:
+// local = Scale * Rotation * Translation, world = local * parent).
 @(private = "file")
 node_world :: proc(nodes: json.Array, parents: []int, worlds: []matrix[4, 4]f32, states: []u8, i, depth: int) -> (error: string) {
 	if states[i] == 2 {
@@ -488,9 +494,9 @@ node_world :: proc(nodes: json.Array, parents: []int, worlds: []matrix[4, 4]f32,
 		if len(values) != 16 || has_r || has_t || has_s {
 			return "Invalid glTF node matrix/TRS combination."
 		}
-		for column in 0 ..< 4 {
-			for row in 0 ..< 4 {
-				local[row, column] = f32(number(values[column * 4 + row]))
+		for row in 0 ..< 4 {
+			for column in 0 ..< 4 {
+				local[row, column] = f32(number(values[row * 4 + column]))
 			}
 		}
 	} else {
@@ -504,22 +510,69 @@ node_world :: proc(nodes: json.Array, parents: []int, worlds: []matrix[4, 4]f32,
 		} else if _, has := object_get(node, "rotation"); has {
 			return "Invalid glTF node rotation."
 		}
-		length_sq := q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w
+		length_sq := (q.x * q.x + q.y * q.y) + (q.z * q.z + q.w * q.w)
 		if length_sq - length_sq != 0 || length_sq < 1e-10 {
 			return "Invalid glTF node rotation."
 		}
-		q = linalg.normalize(q)
-		local = linalg.matrix4_translate_f32(vector(node, "translation", {})) * linalg.matrix4_from_quaternion_f32(q) * linalg.matrix4_scale_f32(vector(node, "scale", {1, 1, 1}))
+		// Quaternion.Normalize: each part divided by the length.
+		l := math.sqrt(length_sq)
+		q = quaternion(x = q.x / l, y = q.y / l, z = q.z / l, w = q.w / l)
+		s := vector(node, "scale", {1, 1, 1})
+		t := vector(node, "translation", {})
+		scale := matrix[4, 4]f32{s.x, 0, 0, 0, 0, s.y, 0, 0, 0, 0, s.z, 0, 0, 0, 0, 1}
+		translation := matrix[4, 4]f32{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, t.x, t.y, t.z, 1}
+		local = net_mul(net_mul(scale, net_from_quaternion(q)), translation)
 	}
 	if parents[i] >= 0 {
 		if error = node_world(nodes, parents, worlds, states, parents[i], depth + 1); error != "" {
 			return
 		}
-		local = worlds[parents[i]] * local
+		local = net_mul(local, worlds[parents[i]])
 	}
 	worlds[i] = local
 	states[i] = 2
 	return ""
+}
+
+// Matrix4x4 operator * as .NET 10 computes it: each row is Vector4.Transform,
+// the first term multiplied, the rest added with fused multiply-adds.
+@(private = "file")
+net_mul :: proc "contextless" (a, b: matrix[4, 4]f32) -> (out: matrix[4, 4]f32) {
+	for r in 0 ..< 4 {
+		for c in 0 ..< 4 {
+			x := b[0, c] * a[r, 0]
+			x = intrinsics.fused_mul_add(b[1, c], a[r, 1], x)
+			x = intrinsics.fused_mul_add(b[2, c], a[r, 2], x)
+			out[r, c] = intrinsics.fused_mul_add(b[3, c], a[r, 3], x)
+		}
+	}
+	return
+}
+
+// Vector3.Transform(p, m) as .NET 10 computes it: X * p.x, fused
+// multiply-adds for Y and Z, then + W.
+@(private = "file")
+net_transform :: proc "contextless" (p: [3]f32, m: matrix[4, 4]f32) -> (out: [3]f32) {
+	for c in 0 ..< 3 {
+		x := m[0, c] * p.x
+		x = intrinsics.fused_mul_add(m[1, c], p.y, x)
+		x = intrinsics.fused_mul_add(m[2, c], p.z, x)
+		out[c] = x + m[3, c]
+	}
+	return
+}
+
+// Matrix4x4.CreateFromQuaternion.
+@(private = "file")
+net_from_quaternion :: proc "contextless" (q: quaternion128) -> matrix[4, 4]f32 {
+	xx, yy, zz := q.x * q.x, q.y * q.y, q.z * q.z
+	xy, wz, xz, wy, yz, wx := q.x * q.y, q.z * q.w, q.z * q.x, q.y * q.w, q.y * q.z, q.x * q.w
+	return matrix[4, 4]f32 {
+		1 - 2 * (yy + zz), 2 * (xy + wz), 2 * (xz - wy), 0,
+		2 * (xy - wz), 1 - 2 * (zz + xx), 2 * (yz + wx), 0,
+		2 * (xz + wy), 2 * (yz - wx), 1 - 2 * (yy + xx), 0,
+		0, 0, 0, 1,
+	}
 }
 
 // GltfMeshImporter.Triangulate: lists, strips and fans to triangle lists,
