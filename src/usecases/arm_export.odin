@@ -12,6 +12,7 @@ import "core:math"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
+import "core:sync"
 
 import "../domain"
 import "../formats/dmx"
@@ -419,6 +420,7 @@ arm_convert :: proc(s: Services, request: Arm_Convert_Request, progress: ^Arm_Pr
 	if total > 256 {
 		return {}, fail("invalid_request", "Select at most 256 clips per job.")
 	}
+	arm_progress_total(progress, total)
 	baked := make([dynamic]Arm_Baked)
 	profiles := make([]domain.Hand_Profile, len(sources))
 	for &source, k in sources {
@@ -438,6 +440,7 @@ arm_convert :: proc(s: Services, request: Arm_Convert_Request, progress: ^Arm_Pr
 			}
 			b.source_index = k
 			append(&baked, b)
+			arm_progress_step(progress)
 		}
 	}
 	clips := make([]Arm_Result_Clip, len(baked))
@@ -458,22 +461,63 @@ arm_convert :: proc(s: Services, request: Arm_Convert_Request, progress: ^Arm_Pr
 
 // ---- progress --------------------------------------------------------------------------------------
 
-// Where a running conversion is, for a window; cancelled stops it between clips.
+// Where a running conversion is, for a window reading it from another thread
+// while arm_convert runs: its stage, clips baked of those selected, and a
+// cancel that stops it between clips.
 Arm_Progress :: struct {
-	stage:     string,
-	cancelled: bool,
+	lock:         sync.Mutex,
+	stage_buffer: [256]byte,
+	stage_length: int,
+	done, total:  int,
+	cancelled:    bool,
+}
+
+// The stage (copied with allocator) and clips baked of those selected.
+arm_progress_read :: proc(p: ^Arm_Progress, allocator := context.allocator) -> (stage: string, done, total: int) {
+	sync.mutex_lock(&p.lock)
+	stage = strings.clone(string(p.stage_buffer[:p.stage_length]), allocator)
+	sync.mutex_unlock(&p.lock)
+	return stage, sync.atomic_load(&p.done), sync.atomic_load(&p.total)
+}
+
+arm_progress_cancel :: proc(p: ^Arm_Progress) {
+	sync.atomic_store(&p.cancelled, true)
 }
 
 @(private)
 arm_stage :: proc(p: ^Arm_Progress, stage: string) {
+	if p == nil {
+		return
+	}
+	sync.mutex_lock(&p.lock)
+	n := min(len(stage), len(p.stage_buffer))
+	// Cut at a whole UTF-8 character.
+	for n < len(stage) && n > 0 && stage[n] & 0xC0 == 0x80 {
+		n -= 1
+	}
+	copy(p.stage_buffer[:], stage[:n])
+	p.stage_length = n
+	sync.mutex_unlock(&p.lock)
+}
+
+@(private)
+arm_progress_total :: proc(p: ^Arm_Progress, total: int) {
 	if p != nil {
-		p.stage = strings.clone(stage, context.allocator)
+		sync.atomic_store(&p.total, total)
+		sync.atomic_store(&p.done, 0)
+	}
+}
+
+@(private)
+arm_progress_step :: proc(p: ^Arm_Progress) {
+	if p != nil {
+		sync.atomic_add(&p.done, 1)
 	}
 }
 
 @(private)
 arm_cancelled :: proc(p: ^Arm_Progress) -> bool {
-	return p != nil && p.cancelled
+	return p != nil && sync.atomic_load(&p.cancelled)
 }
 
 // ---- the hands model ------------------------------------------------------------------------------

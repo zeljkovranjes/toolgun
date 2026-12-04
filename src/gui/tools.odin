@@ -86,6 +86,8 @@ tool_is_open :: proc(tool: presenters.Tool) -> bool {
 	switch tool {
 	case .Retargeter:
 		return windows[.Retarget].window != nil
+	case .Arm_Retargeter:
+		return windows[.Arm].window != nil
 	}
 	return false
 }
@@ -95,6 +97,8 @@ tool_open :: proc(tool: presenters.Tool) {
 	switch tool {
 	case .Retargeter:
 		retarget_open_window()
+	case .Arm_Retargeter:
+		arm_open_window()
 	}
 	ui.again = true
 }

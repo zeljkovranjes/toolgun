@@ -491,6 +491,9 @@ arm_api_run :: proc(s: Services, request: Arm_Api_Request, progress: ^Arm_Progre
 	return
 }
 
+// What no stock component does, so a conversion cannot bake it.
+ARM_NOT_BAKED :: "Not baked, as no stock component does it: RetargetedWeaponController's gameplay (ammo, fire rate, traces, damage, field of view, camera, third-person hold type) and AnimGraph2's auto-reset of triggers; game code sets and clears b_attack, b_reload and b_deploy."
+
 // The notes Describe gives, toolgun's own beside the library's.
 ARM_API_NOTES := [?]string {
 	"Runs without an s&box editor: toolgun reads sources and compiled models from disk and writes assets for the editor to compile.",
@@ -499,7 +502,7 @@ ARM_API_NOTES := [?]string {
 	"An ambiguous mapping returns mapping_required. Supply explicit bone-name mappings after inspection; no auto-confirmation.",
 	"autoConfigureAnimGraph copies a source weapon's own graph onto an owner model whose clips carry the retargeted arms (the live solve baked), with IK holding the grip through blends; weapons without a graph get a generated action graph. Both come with a stock prefab bonemerging the hands onto the owner.",
 	"Generated graphs are AnimGraph2 (.ag with .skel and .anim sources) when a source weapon or the target uses AnimGraph2, or graphSystem says so.",
-	"Not baked, as no stock component does it: RetargetedWeaponController's gameplay (ammo, fire rate, traces, damage, field of view, camera, third-person hold type) and AnimGraph2's auto-reset of triggers; game code sets and clears b_attack, b_reload and b_deploy.",
+	ARM_NOT_BAKED,
 	"sourceGraph (and a source's graph) names the graph a weapon plays when a prefab assigns it rather than its model.",
 }
 

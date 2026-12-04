@@ -11,10 +11,10 @@ import "../domain"
 import "../presenters"
 
 // toolgun-gui --screenshot FILE.bmp|FILE.png [--screen NAME] [--folder DIR]
-// [--project PATH] [--window main|retarget] [--source PATH] [--target PATH]
+// [--project PATH] [--window main|retarget|arm] [--source PATH] [--target PATH]
 // [--output VMDL] [--side source|target] [--clip NAME] [--mirror on] [--time SECONDS] [--focus BONE] [--zoom N] [--passes LIST]
 // [--editor on] [--editor-side source|target] (the clip editor open on the clip)
-// [--input STEPS] [--scale N] [--theme dark|light] [--size WxH] [--setup-os OS] draws a screen,
+// [--arm-… (arm_shot.odin)] [--input STEPS] [--scale N] [--theme dark|light] [--size WxH] [--setup-os OS] draws a screen,
 // gives it the input, waits for its jobs, saves the frame and exits: how a
 // screen is checked at each scale and theme without anyone at the window.
 Shot :: struct {
@@ -87,7 +87,14 @@ shot_parse :: proc(args: []string) {
 		case "--project":
 			shot.project = value
 		case "--window":
-			shot.window = value == "retarget" ? .Retarget : .Main
+			switch value {
+			case "retarget":
+				shot.window = .Retarget
+			case "arm":
+				shot.window = .Arm
+			case:
+				shot.window = .Main
+			}
 		case "--source":
 			shot.source = value
 		case "--target":
@@ -114,6 +121,8 @@ shot_parse :: proc(args: []string) {
 			duo_shot_flag(args[i], value)
 		case "--layout", "--tab", "--batch", "--markers", "--out", "--speed", "--finish":
 			extras_shot_flag(args[i], value)
+		case "--arm-sources", "--arm-target", "--arm-project", "--arm-model", "--arm-existing", "--arm-fps", "--arm-off", "--arm-untick", "--arm-mapping", "--arm-preview", "--arm-view", "--arm-time", "--arm-ghost", "--arm-skeleton", "--arm-weapon", "--arm-convert", "--arm-snap-after":
+			arm_shot_flag(args[i], value)
 		case "--editor", "--editor-side":
 			clip_editor_shot_flag(args[i], value)
 		case "--folder":
@@ -191,6 +200,7 @@ shot_start :: proc() {
 	}
 	duo_shot_start()
 	extras_shot_start()
+	arm_shot_start()
 }
 
 // Asks for the next frame to be saved once no job has run for a few frames.

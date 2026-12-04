@@ -54,8 +54,13 @@ nullable :: proc(s: string) -> jsondoc.Value {
 
 // A mapping as the API's reusable array of hands named by bones.
 arm_mapping_json :: proc(rig: domain.Arm_Skeleton, mapping: domain.Hand_Mapping) -> jsondoc.Array {
+	return named_mapping_json(usecases.arm_mapping_names(rig, mapping))
+}
+
+// Hands named by bones as the API's mapping array.
+named_mapping_json :: proc(hands: []usecases.Arm_Named_Hand) -> jsondoc.Array {
 	out := make(jsondoc.Array)
-	for h in usecases.arm_mapping_names(rig, mapping) {
+	for h in hands {
 		o := make(jsondoc.Object)
 		jsondoc.set(&o, "side", domain.HAND_SIDE_NAMES[h.side])
 		jsondoc.set(&o, "wrist", h.wrist)

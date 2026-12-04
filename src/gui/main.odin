@@ -147,6 +147,8 @@ window_close :: proc(kind: Window) {
 	case .Main:
 	case .Retarget:
 		retarget_window_closed()
+	case .Arm:
+		arm_window_closed()
 	}
 	if w.text_input {
 		_ = sdl.StopTextInput(w.window)
@@ -316,6 +318,8 @@ window_frame :: proc(w: ^Ui) {
 		app_frame()
 	case .Retarget:
 		retarget_frame()
+	case .Arm:
+		arm_frame()
 	}
 	commands := clay.EndLayout(delta)
 	focus_frame_end()

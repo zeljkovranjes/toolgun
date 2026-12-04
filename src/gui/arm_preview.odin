@@ -1,0 +1,845 @@
+package main
+
+import "core:fmt"
+import "core:math"
+import "core:math/linalg"
+import "core:path/filepath"
+import "core:slice"
+import "core:strconv"
+import "core:strings"
+
+import sdl "vendor:sdl3"
+
+import "../domain"
+import "../usecases"
+import clay "../vendor/clay"
+
+// The preview popup: one clip baked onto the target as Convert would bake it,
+// seen in first person (from the target's eye, with its field of view and the
+// source's authored camera) or in third person (orbiting the arms), with the
+// weapon model, a ghost of the source and the skeleton alone. "Looks good —
+// Convert" converts that clip.
+
+// A mesh posed by a rig's bones: its rest in the rig's space (centimetres)
+// and each vertex's bones in the rig (-1 for none).
+Arm_Mesh :: struct {
+	rest:      [][3]f32,
+	joints:    [][4]i32,
+	weights:   [][4]f32,
+	triangles: [][3]u32,
+}
+
+Arm_Preview_Data :: struct {
+	target_rig:  domain.Arm_Skeleton,
+	source_rig:  domain.Arm_Skeleton,
+	target_map:  domain.Hand_Mapping,
+	source_map:  domain.Hand_Mapping,
+	baked:       domain.Arm_Clip,
+	original:    domain.Arm_Clip,
+	// The source weapon moved onto the target's eye, when the bake locked the grip.
+	offset:      Maybe([3]f32),
+	eye:         [3]f32,
+	// The mean of the target's wrists at rest: where first person looks.
+	look:        [3]f32,
+	radius:      f32,
+	camera_bone: int,
+	arms:        Arm_Mesh,
+	weapon:      Arm_Mesh,
+	notes:       []string,
+}
+
+Arm_Preview_Draw :: struct {}
+
+@(private = "file")
+Preview_Key :: struct {
+	motion:  domain.Hand_Motion_Options,
+	fps:     f32,
+	source:  rawptr,
+	target:  rawptr,
+	weapon:  string,
+}
+
+@(private = "file")
+Preview_State :: struct {
+	open:        bool,
+	file:        int,
+	row:         int,
+	clip:        int,
+	making:      ^Job,
+	shown:       ^Job,
+	key:         Preview_Key,
+	first:       int,
+	fov:         Field,
+	authored:    bool,
+	weapon:      bool,
+	weapon_path: string,
+	ghost:       bool,
+	skeleton:    bool,
+	playing:     bool,
+	time:        f32,
+	yaw, pitch:  f32,
+	zoom:        f32,
+	look_yaw:    f32,
+	look_pitch:  f32,
+	push:        f32,
+	dragging:    bool,
+	last:        [2]f32,
+	scrubbing:   bool,
+}
+
+@(private = "file")
+preview: Preview_State
+
+arm_preview_shown :: proc() -> bool {
+	return preview.open
+}
+
+arm_preview_busy :: proc() -> bool {
+	return jobs_collect(preview.making) || preview.open && preview.playing
+}
+
+arm_preview_release :: proc() {
+	preview.open, preview.playing = false, false
+}
+
+@(private = "file")
+preview_reset_view :: proc() {
+	// In front of the arms, to their right and above.
+	preview.yaw, preview.pitch, preview.zoom = math.to_radians(f32(-35)), math.to_radians(f32(20)), 1
+	preview.look_yaw, preview.look_pitch, preview.push = 0, 0, 0
+}
+
+// Opens the preview on a row of the Sources list.
+arm_preview_open :: proc(r: int) {
+	s := &app.arm
+	if r < 0 || r >= len(s.rows) {
+		return
+	}
+	if preview.fov.text == nil {
+		field_set(&preview.fov, "75")
+		preview.weapon, preview.authored, preview.ghost = true, true, false
+	}
+	preview.row, preview.file, preview.clip = r, s.rows[r].file, s.rows[r].clip
+	preview.open, preview.playing, preview.time = true, false, 0
+	preview_reset_view()
+	job_drop(&preview.shown)
+	preview_start()
+	windows[.Arm].again = true
+}
+
+// The preview as a shot sets it.
+arm_preview_shot :: proc(first, ghost, skeleton, weapon: bool, time: string) {
+	preview.first = first ? 0 : 1
+	preview.ghost, preview.skeleton, preview.weapon = ghost, skeleton, weapon
+	if t, ok := strconv.parse_f32(time); ok {
+		preview.time = t
+	}
+}
+
+arm_preview_weapon :: proc(path: string) {
+	preview.weapon_path = strings.clone(path, ui.ctx.allocator)
+	preview.weapon = true
+	preview_start()
+}
+
+@(private = "file")
+preview_fps :: proc() -> f32 {
+	fps, ok := strconv.parse_f32(strings.trim_space(field_text(&app.arm.fps)))
+	return ok && fps >= 1 && fps <= 240 ? fps : 30
+}
+
+@(private = "file")
+preview_key :: proc() -> Preview_Key {
+	s := &app.arm
+	return {
+		motion = s.options.motion,
+		fps = preview_fps(),
+		source = raw_data(s.files[preview.file].edit.hands),
+		target = raw_data(s.target_edit.hands),
+		weapon = preview.weapon_path,
+	}
+}
+
+// Bakes the clip again with the window's mapping, options and weapon.
+@(private = "file")
+preview_start :: proc() {
+	s := &app.arm
+	f := &s.files[preview.file]
+	if f.job == nil || !job_done(f.job) || !f.job.ok || arm_target_of() == nil {
+		return
+	}
+	job_drop(&preview.making)
+	job := job_new(.Arm_Preview)
+	allocator := job_allocator(job)
+	job.engine = app.engine
+	job.arm.clip = preview.clip
+	job.arm.request.motion = s.options.motion
+	job.arm.request.fps = preview_fps()
+	job.arm.hands = arm_clone_hands(f.edit.hands, allocator)
+	job.arm.palms = f.edit.palms
+	job.arm.request.target_mapping = arm_clone_hands(s.target_edit.hands, allocator)
+	job.arm.request.target_palms = s.target_edit.palms
+	job.arm.weapon = job_text(job, preview.weapon_path)
+	preview.key = preview_key()
+	preview.key.weapon = preview.weapon_path
+	preview.making = job_go_reading(job, f.job, s.target)
+}
+
+arm_preview_poll :: proc() {
+	if preview.making != nil && job_done(preview.making) {
+		job_drop(&preview.shown)
+		preview.shown, preview.making = preview.making, nil
+	}
+	if !preview.open {
+		return
+	}
+	s := &app.arm
+	if preview.file >= len(s.files) || s.files[preview.file].removed {
+		preview.open = false
+		return
+	}
+	key := preview_key()
+	if preview.making == nil && (preview.shown == nil || key != preview.key) {
+		preview_start()
+	}
+}
+
+// ---- the job ----------------------------------------------------------------------------------
+
+arm_preview_run :: proc(job: ^Job, s: usecases.Services) {
+	a := &job.arm
+	engine := job.engine.? or_else {}
+	source := job.reads[0].arm.source
+	target := job.reads[1].arm.target
+	if a.hands != nil {
+		m, e := usecases.arm_mapping_from_names(source.rig, a.hands)
+		if e != "" {
+			job.error = e
+			return
+		}
+		source.mapping = m
+	}
+	if a.request.target_mapping != nil {
+		m, e := usecases.arm_mapping_from_names(target.rig, a.request.target_mapping)
+		if e != "" {
+			job.error = e
+			return
+		}
+		target.mapping = m
+	}
+	for side in domain.Hand_Side {
+		if q, given := a.palms[side].?; given {
+			source.palms[side] = q
+		}
+		if q, given := a.request.target_palms[side].?; given {
+			target.palms[side] = q
+		}
+	}
+	profile, error := usecases.arm_calibrate(source, target)
+	if error != "" {
+		job.error = error
+		return
+	}
+	baked: usecases.Arm_Baked
+	if baked, error = usecases.arm_bake(s, source, a.clip, target, &profile, a.request.motion, a.request.fps); error != "" {
+		job.error = error
+		return
+	}
+	p := &a.preview
+	p.target_rig, p.source_rig = target.rig, source.rig
+	p.target_map, p.source_map = target.mapping, source.mapping
+	p.baked, p.original = baked.baked, baked.original
+	p.offset = baked.options.weapon_space_offset
+	p.notes = baked.notes
+	p.eye = domain.eye_position(target.rig, target.mapping)
+	// Where the hands are on the clip's first frame: what first person looks
+	// at and third person orbits.
+	first := make([]domain.Arm_XForm, len(target.rig.bones), context.temp_allocator)
+	domain.arm_to_world(target.rig, domain.arm_clip_frame(p.baked, len(target.rig.bones), 0), first)
+	count := 0
+	for h in target.mapping.hands {
+		p.look += first[h.wrist].pos
+		count += 1
+	}
+	p.look = count > 0 ? p.look / f32(count) : p.eye + {30, 0, -10}
+	p.radius = 10
+	for h in target.mapping.hands {
+		for bone in ([4]int{h.wrist, h.forearm, h.upper_arm, h.clavicle}) {
+			if bone >= 0 {
+				p.radius = max(p.radius, linalg.length(first[bone].pos - p.look))
+			}
+		}
+	}
+	p.camera_bone = -1
+	for name in ([?]string{"camera", "view_camera", "camera_root"}) {
+		for b, i in source.rig.bones {
+			if p.camera_bone < 0 && strings.equal_fold(b.name, name) {
+				p.camera_bone = i
+			}
+		}
+	}
+	// The arms' mesh: an FBX target's own, a model's read from its file.
+	notes := make([dynamic]string)
+	append(&notes, ..p.notes)
+	arms := target.reading
+	if target.kind == .Model {
+		reading, e := usecases.retarget_open(s, target.path, context.allocator, engine.path, images = false)
+		if e != "" {
+			append(&notes, fmt.aprintf("The arms' mesh is not shown: %s", e))
+		}
+		arms = reading
+	}
+	p.arms = arm_mesh_build(arms, target.rig)
+	// The weapon: the model chosen, else a weapon source's own meshes.
+	weapon := source.reading
+	if a.weapon != "" {
+		reading, e := usecases.retarget_open(s, a.weapon, context.allocator, engine.path, images = false)
+		if e != "" {
+			append(&notes, fmt.aprintf("The weapon model is not shown: %s", e))
+		}
+		weapon = reading
+	} else if !source.is_model {
+		weapon = {}
+	}
+	p.weapon = arm_mesh_build(weapon, source.rig)
+	p.notes = notes[:]
+	job.ok = true
+}
+
+// A file's meshes in a rig's space: each vertex carried from the file's
+// bind onto the rig's rest by its strongest bone of the same name.
+@(private = "file")
+arm_mesh_build :: proc(reading: usecases.Retarget_Source, rig: domain.Arm_Skeleton) -> (m: Arm_Mesh) {
+	bones := reading.skeleton.bones
+	n := len(bones)
+	if n == 0 || len(reading.meshes) == 0 {
+		return
+	}
+	world := make([]matrix[4, 4]f32, n)
+	inverse := make([]matrix[4, 4]f32, n)
+	to_rig := make([]int, n)
+	fallback := -1
+	for b, i in bones {
+		t := b.rest
+		w := linalg.matrix4_from_trs_f32(t.translation, t.rotation, t.scale)
+		if b.parent >= 0 {
+			w = world[b.parent] * w
+		}
+		world[i] = w
+		inverse[i] = linalg.matrix4_inverse_f32(w)
+		to_rig[i] = domain.arm_bone_index(rig, b.name)
+		if fallback < 0 && to_rig[i] >= 0 {
+			fallback = i
+		}
+	}
+	if fallback < 0 {
+		return
+	}
+	// File units to centimetres, from the lengths of bones both have.
+	along, across: f32
+	for b, i in bones {
+		if b.parent < 0 || to_rig[i] < 0 || to_rig[b.parent] < 0 {
+			continue
+		}
+		along += linalg.length(rig.rest_world[to_rig[i]].pos - rig.rest_world[to_rig[b.parent]].pos)
+		across += linalg.length(world[i][3].xyz - world[b.parent][3].xyz)
+	}
+	scale: f32 = across > 1e-6 ? along / across : 1
+	vertices, triangles := 0, 0
+	for mesh in reading.meshes {
+		vertices += len(mesh.positions)
+		triangles += len(mesh.indices) / 3
+	}
+	m.rest = make([][3]f32, vertices)
+	m.joints = make([][4]i32, vertices)
+	m.weights = make([][4]f32, vertices)
+	m.triangles = make([][3]u32, triangles)
+	base, tri := 0, 0
+	for mesh in reading.meshes {
+		skinned := len(mesh.joints) == len(mesh.positions) && len(mesh.weights) == len(mesh.positions)
+		for p, v in mesh.positions {
+			strongest, best: int = fallback, -1
+			weight: f32 = -1
+			joints := [4]i32{-1, -1, -1, -1}
+			weights: [4]f32
+			if skinned {
+				for k in 0 ..< 4 {
+					j := int(mesh.joints[v][k])
+					w := mesh.weights[v][k]
+					if w <= 0 || j >= n || to_rig[j] < 0 {
+						continue
+					}
+					joints[k], weights[k] = i32(to_rig[j]), w
+					if w > weight {
+						weight, best = w, j
+					}
+				}
+			}
+			if best >= 0 {
+				strongest = best
+			} else {
+				joints[0], weights[0] = i32(to_rig[fallback]), 1
+			}
+			local := (inverse[strongest] * [4]f32{p.x, p.y, p.z, 1}).xyz * scale
+			r := rig.rest_world[to_rig[strongest]]
+			m.rest[base + v] = r.pos + domain.arm_rotate(r.rot, local)
+			m.joints[base + v], m.weights[base + v] = joints, weights
+		}
+		for i := 0; i + 2 < len(mesh.indices); i += 3 {
+			a, b, c := mesh.indices[i], mesh.indices[i + 1], mesh.indices[i + 2]
+			if int(max(a, b, c)) >= len(mesh.positions) {
+				continue
+			}
+			m.triangles[tri] = {u32(base) + a, u32(base) + b, u32(base) + c}
+			tri += 1
+		}
+		base += len(mesh.positions)
+	}
+	m.triangles = m.triangles[:tri]
+	return
+}
+
+// ---- the popup --------------------------------------------------------------------------------
+
+@(private = "file")
+preview_data :: proc() -> ^Arm_Preview_Data {
+	if preview.shown == nil || !preview.shown.ok {
+		return nil
+	}
+	return &preview.shown.arm.preview
+}
+
+@(private = "file")
+preview_frames :: proc() -> (frames: int, fps: f32) {
+	d := preview_data()
+	if d == nil {
+		return 0, 30
+	}
+	return d.baked.frames, d.baked.fps > 0 ? d.baked.fps : 30
+}
+
+arm_preview_popup :: proc(delta: f32) {
+	if !preview.open {
+		return
+	}
+	s := &app.arm
+	t := ui.theme
+	frames, fps := preview_frames()
+	duration := f32(max(frames - 1, 0)) / fps
+	if preview.playing && frames > 1 {
+		preview.time += delta
+		if preview.time > duration {
+			preview.time = math.mod(preview.time, duration)
+		}
+		windows[.Arm].again = true
+	}
+	switch {
+	case key_pressed(sdl.K_ESCAPE):
+		preview.open, preview.playing = false, false
+		return
+	case key_pressed(sdl.K_SPACE):
+		preview.playing = !preview.playing
+	case key_pressed(sdl.K_RIGHT):
+		preview.playing = false
+		preview.time = min(preview.time + 1 / fps, duration)
+	case key_pressed(sdl.K_LEFT):
+		preview.playing = false
+		preview.time = max(preview.time - 1 / fps, 0)
+	case key_pressed(sdl.K_HOME):
+		preview_reset_view()
+	}
+	source := arm_source_of(preview.file)
+	title_text := source != nil && preview.clip < len(source.clips) ? fmt.tprintf("%s · %s", filepath.base(source.path), source.clips[preview.clip].name) : ""
+	if clay.UI(clay.ID("arm-preview-overlay"))({
+		layout = {sizing = {grow(), grow()}, padding = pad(SPACE_6, SPACE_6)},
+		floating = {attachTo = .Root, zIndex = 50},
+		backgroundColor = {0, 0, 0, 128},
+	}) {
+		if clay.UI(clay.ID("arm-preview"))({
+			layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_3), layoutDirection = .TopToBottom},
+			backgroundColor = t.surface,
+			cornerRadius = clay.CornerRadiusAll(px(CORNER * 2)),
+			border = {color = t.border, width = clay.BorderOutside(1)},
+		}) {
+			if row(SPACE_3) {
+				title("Preview")
+				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+					label(title_text, t.text_muted, SIZE_SMALL, .Mono)
+				}
+				_ = segmented("arm-preview-view", {"First person", "Third person"}, &preview.first)
+			}
+			preview_toolbar()
+			preview_canvas()
+			preview_legend()
+			preview_transport(frames, fps, duration)
+			if d := preview_data(); d != nil {
+				for note in d.notes {
+					label(note, t.text_muted, SIZE_SMALL)
+				}
+			}
+			blocked := arm_blocked(preview.row)
+			if row() {
+				if button("arm-preview-convert", "Looks good — Convert", .Primary, enabled = blocked == "" && s.converting == nil) {
+					preview.open, preview.playing = false, false
+					arm_convert_start(preview.row)
+				}
+				if button("arm-preview-close", "Close") {
+					preview.open, preview.playing = false, false
+				}
+				label("Esc", t.text_muted, SIZE_SMALL, wrap = .None)
+				if blocked != "" {
+					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+						muted(blocked, SIZE_SMALL)
+					}
+				}
+			}
+		}
+	}
+}
+
+@(private = "file")
+preview_toolbar :: proc() {
+	t := ui.theme
+	d := preview_data()
+	if row(SPACE_3) {
+		if preview.first == 0 {
+			label("FOV", t.text, SIZE_SMALL, wrap = .None)
+			if clay.UI()({layout = {sizing = {fixed(56), fit()}}}) {
+				fov, ok := strconv.parse_f32(strings.trim_space(field_text(&preview.fov)))
+				_ = field("arm-preview-fov", &preview.fov, "75", invalid = !ok || fov < 35 || fov > 120)
+			}
+			has_camera := d != nil && d.camera_bone >= 0
+			_ = checkbox("arm-preview-authored", &preview.authored, enabled = has_camera)
+			label("Authored camera", has_camera ? t.text : t.disabled, SIZE_SMALL, wrap = .None)
+			if d != nil && !has_camera {
+				label("(the source has no camera bone)", t.text_muted, SIZE_SMALL, wrap = .None)
+			}
+		}
+		_ = checkbox("arm-preview-weapon", &preview.weapon)
+		label("Weapon", t.text, SIZE_SMALL, wrap = .None)
+		if d != nil && len(d.weapon.rest) == 0 {
+			label("(none: the source is not a weapon model; choose one)", t.text_muted, SIZE_SMALL, wrap = .None)
+		}
+		if button("arm-preview-weapon-model", "Weapon model…") {
+			dialog_open_file(.Arm_Weapon)
+		}
+		_ = checkbox("arm-preview-ghost", &preview.ghost)
+		label("Show source", t.text, SIZE_SMALL, wrap = .None)
+		_ = checkbox("arm-preview-skeleton", &preview.skeleton)
+		label("Skeleton only", t.text, SIZE_SMALL, wrap = .None)
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+		if link("arm-preview-reset", "Reset view", size = SIZE_SMALL) {
+			preview_reset_view()
+		}
+	}
+}
+
+@(private = "file")
+preview_canvas :: proc() {
+	t := ui.theme
+	canvas := clay.ID("arm-preview-canvas")
+	over := hovered(canvas)
+	if over && ui.wheel.y != 0 {
+		if preview.first == 0 {
+			preview.push += ui.wheel.y * 2
+		} else {
+			preview.zoom = clamp(preview.zoom * math.pow(1.15, ui.wheel.y), 0.2, 8)
+		}
+		ui.wheel = {}
+	}
+	if ui.pressed && over {
+		preview.dragging, preview.last = true, ui.pointer
+	}
+	if preview.dragging {
+		if !ui.down {
+			preview.dragging = false
+		} else {
+			move := ui.pointer - preview.last
+			preview.last = ui.pointer
+			if preview.first == 0 {
+				preview.look_yaw -= move.x * 0.004
+				preview.look_pitch = clamp(preview.look_pitch + move.y * 0.004, -1.2, 1.2)
+			} else {
+				preview.yaw -= move.x * 0.01
+				preview.pitch = clamp(preview.pitch + move.y * 0.01, -1.45, 1.45)
+			}
+		}
+	}
+	draw := new(Custom_Draw, context.temp_allocator)
+	draw^ = Arm_Preview_Draw{}
+	if clay.UI(clay.ID("arm-preview-viewport"))({
+		layout = {sizing = {grow(), grow()}},
+		backgroundColor = t.viewport,
+		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+		border = {color = t.border, width = clay.BorderOutside(1)},
+		clip = {horizontal = true, vertical = true},
+	}) {
+		if clay.UI(canvas)({layout = {sizing = {grow(), grow()}}, custom = {customData = draw}}) {
+			text := ""
+			switch {
+			case preview.making != nil && preview.shown == nil:
+				text = "Baking the clip onto the target…"
+			case arm_target_of() == nil:
+				text = "Choose a target to preview the clip on it."
+			case preview.shown != nil && !preview.shown.ok:
+				text = preview.shown.error
+			}
+			if text != "" {
+				if clay.UI()({layout = {sizing = {clay.SizingFit({max = px(520)}), fit()}, padding = pad(SPACE_3, SPACE_2)}, floating = {attachTo = .Parent, attachment = {element = .CenterCenter, parent = .CenterCenter}}, backgroundColor = t.raised, cornerRadius = clay.CornerRadiusAll(px(CORNER))}) {
+					label(text, t.text, SIZE_BODY)
+				}
+			}
+			if preview.making != nil && preview.shown != nil {
+				if clay.UI()({layout = {sizing = {fit(), fit()}, padding = pad(SPACE_2, SPACE_1)}, floating = {attachTo = .Parent, attachment = {element = .LeftTop, parent = .LeftTop}, offset = {px(SPACE_2), px(SPACE_2)}}, backgroundColor = t.raised, cornerRadius = clay.CornerRadiusAll(px(CORNER))}) {
+					label("Baking again…", t.text_muted, SIZE_SMALL, wrap = .None)
+				}
+			}
+			hint := preview.first == 0 ? "Drag to look around · wheel to move forward · Home resets" : "Drag to orbit · wheel to zoom · Home resets"
+			if clay.UI()({layout = {sizing = {fit(), fit()}, padding = pad(SPACE_2, SPACE_1)}, floating = {attachTo = .Parent, attachment = {element = .RightBottom, parent = .RightBottom}, offset = {-px(SPACE_2), -px(SPACE_2)}}}) {
+				label(hint, t.text_muted, SIZE_SMALL, wrap = .None)
+			}
+		}
+	}
+}
+
+@(private = "file")
+preview_legend :: proc() {
+	t := ui.theme
+	swatch :: proc(color: clay.Color, text: string) {
+		if clay.UI()({layout = {sizing = {fixed(12), fixed(12)}}, backgroundColor = color, cornerRadius = clay.CornerRadiusAll(px(2))}) {}
+		label(text, ui.theme.text_muted, SIZE_SMALL, wrap = .None)
+	}
+	if row(SPACE_2) {
+		if !preview.skeleton {
+			swatch(t.mesh, "Your arms")
+		}
+		swatch(t.info, "Arm bones")
+		if d := preview_data(); preview.weapon && d != nil && len(d.weapon.rest) > 0 {
+			swatch(t.border_strong, "Weapon")
+		}
+		if preview.ghost {
+			swatch(t.warning, "Source (ghost)")
+		}
+	}
+}
+
+@(private = "file")
+preview_transport :: proc(frames: int, fps, duration: f32) {
+	t := ui.theme
+	if row(SPACE_3) {
+		if button("arm-preview-play", preview.playing ? "Pause" : "Play", enabled = frames > 1) {
+			preview.playing = !preview.playing
+		}
+		label("Space", t.text_muted, SIZE_SMALL, wrap = .None)
+		bar := clay.ID("arm-preview-scrub")
+		if ui.pressed && hovered(bar) {
+			preview.scrubbing = true
+		}
+		if !ui.down {
+			preview.scrubbing = false
+		}
+		if preview.scrubbing && duration > 0 {
+			if data := clay.GetElementData(bar); data.found && data.boundingBox.width > 0 {
+				preview.time = clamp((ui.pointer.x - data.boundingBox.x) / data.boundingBox.width, 0, 1) * duration
+				preview.playing = false
+			}
+		}
+		fraction := duration > 0 ? preview.time / duration : 0
+		if clay.UI(bar)({layout = {sizing = {grow(), fixed(CONTROL_HEIGHT)}, childAlignment = {y = .Center}}}) {
+			if clay.UI()({layout = {sizing = {grow(), fixed(4)}}, backgroundColor = t.border, cornerRadius = clay.CornerRadiusAll(px(2))}) {
+				if clay.UI()({layout = {sizing = {clay.SizingPercent(fraction), grow()}}, backgroundColor = t.accent_text, cornerRadius = clay.CornerRadiusAll(px(2))}) {
+					if clay.UI()({
+						layout = {sizing = {fixed(12), fixed(12)}},
+						floating = {attachTo = .Parent, attachment = {element = .CenterCenter, parent = .RightCenter}},
+						backgroundColor = t.accent_text,
+						cornerRadius = clay.CornerRadiusAll(px(6)),
+					}) {}
+				}
+			}
+		}
+		frame := frames > 0 ? min(int(preview.time * fps + 0.5), frames - 1) : 0
+		label(fmt.tprintf("Frame %d of %d · %.2f s", frame + 1, max(frames, 0), preview.time), t.text, SIZE_SMALL, .Mono, .None)
+	}
+}
+
+// ---- drawing ----------------------------------------------------------------------------------
+
+@(private = "file")
+View :: struct {
+	pos:          [3]f32,
+	fwd, left, up: [3]f32,
+	focal:        f32,
+	center:       [2]f32,
+}
+
+@(private = "file")
+view_project :: proc(v: View, p: [3]f32) -> (screen: [2]f32, depth: f32, ok: bool) {
+	d := p - v.pos
+	z := linalg.dot(d, v.fwd)
+	if z < 1 {
+		return {}, z, false
+	}
+	return {v.center.x - linalg.dot(d, v.left) / z * v.focal, v.center.y - linalg.dot(d, v.up) / z * v.focal}, z, true
+}
+
+@(private = "file")
+basis_of :: proc(fwd: [3]f32) -> quaternion128 {
+	f := linalg.normalize0(fwd)
+	left := linalg.cross([3]f32{0, 0, 1}, f)
+	if linalg.length2(left) < 1e-6 {
+		left = {0, 1, 0}
+	}
+	left = linalg.normalize(left)
+	return domain.arm_from_rows(f, left, linalg.cross(f, left))
+}
+
+arm_preview_draw :: proc(box: clay.BoundingBox, _: Arm_Preview_Draw) {
+	d := preview_data()
+	if d == nil || box.width <= 0 || box.height <= 0 || d.baked.frames == 0 {
+		return
+	}
+	t := ui.theme
+	nt, ns := len(d.target_rig.bones), len(d.source_rig.bones)
+	fps := d.baked.fps > 0 ? d.baked.fps : 30
+	frame := clamp(int(preview.time * fps + 0.5), 0, d.baked.frames - 1)
+	target := make([]domain.Arm_XForm, nt, context.temp_allocator)
+	domain.arm_to_world(d.target_rig, domain.arm_clip_frame(d.baked, nt, frame), target)
+	source := make([]domain.Arm_XForm, ns, context.temp_allocator)
+	sframe := clamp(frame, 0, max(d.original.frames - 1, 0))
+	if d.original.frames > 0 {
+		domain.arm_to_world(d.source_rig, domain.arm_clip_frame(d.original, ns, sframe), source)
+	} else {
+		copy(source, d.source_rig.rest_world)
+	}
+	// The source moved where the weapon is held on the target.
+	offset, fixed := d.offset.?
+	if !fixed {
+		count := 0
+		for h in d.target_map.hands {
+			if sh, ok := domain.hand_of(d.source_map, h.side); ok {
+				offset += target[h.wrist].pos - source[sh.wrist].pos
+				count += 1
+			}
+		}
+		offset = count > 0 ? offset / f32(count) : {}
+	}
+	moved := make([]domain.Arm_XForm, ns, context.temp_allocator)
+	for x, i in source {
+		moved[i] = {x.pos + offset, x.rot}
+	}
+
+	v := View{center = {box.x + box.width / 2, box.y + box.height / 2}}
+	fov := f32(50)
+	if preview.first == 0 {
+		fov = 75
+		if f, ok := strconv.parse_f32(strings.trim_space(field_text(&preview.fov))); ok {
+			fov = clamp(f, 35, 120)
+		}
+		q := basis_of(d.look - d.eye)
+		v.pos = d.eye
+		if preview.authored && d.camera_bone >= 0 && d.camera_bone < ns {
+			motion := domain.arm_to_local(d.source_rig.rest_world[d.camera_bone], source[d.camera_bone])
+			v.pos = d.eye + domain.arm_rotate(q, motion.pos)
+			q = domain.arm_normalize_q(q * motion.rot)
+		}
+		q = domain.arm_normalize_q(q * domain.arm_axis_angle({0, 0, 1}, preview.look_yaw) * domain.arm_axis_angle({0, 1, 0}, preview.look_pitch))
+		v.fwd, v.left, v.up = domain.arm_rotate(q, {1, 0, 0}), domain.arm_rotate(q, {0, 1, 0}), domain.arm_rotate(q, {0, 0, 1})
+		v.pos += v.fwd * preview.push
+	} else {
+		dir := [3]f32{math.cos(preview.pitch) * math.cos(preview.yaw), math.cos(preview.pitch) * math.sin(preview.yaw), math.sin(preview.pitch)}
+		v.pos = d.look + dir * d.radius * 3.2 / preview.zoom
+		q := basis_of(-dir)
+		v.fwd, v.left, v.up = domain.arm_rotate(q, {1, 0, 0}), domain.arm_rotate(q, {0, 1, 0}), domain.arm_rotate(q, {0, 0, 1})
+	}
+	v.focal = box.width / 2 / math.tan(math.to_radians(fov) / 2)
+
+	Tri :: struct {
+		depth:  f32,
+		points: [3][2]f32,
+		color:  sdl.FColor,
+	}
+	tris := make([dynamic]Tri, 0, 4096, context.temp_allocator)
+	add_mesh :: proc(tris: ^[dynamic]Tri, v: View, mesh: Arm_Mesh, rest: []domain.Arm_XForm, posed: []domain.Arm_XForm, color: clay.Color) {
+		if len(mesh.rest) == 0 {
+			return
+		}
+		skin := make([]domain.Arm_XForm, len(rest), context.temp_allocator)
+		for r, i in rest {
+			skin[i] = domain.arm_compose(posed[i], domain.arm_inverse(r))
+		}
+		world := make([][3]f32, len(mesh.rest), context.temp_allocator)
+		screen := make([][2]f32, len(mesh.rest), context.temp_allocator)
+		depth := make([]f32, len(mesh.rest), context.temp_allocator)
+		ok := make([]bool, len(mesh.rest), context.temp_allocator)
+		for p, i in mesh.rest {
+			sum: [3]f32
+			total: f32
+			for k in 0 ..< 4 {
+				j, w := mesh.joints[i][k], mesh.weights[i][k]
+				if j < 0 || w <= 0 || int(j) >= len(skin) {
+					continue
+				}
+				x := skin[j]
+				sum += w * (x.pos + domain.arm_rotate(x.rot, p))
+				total += w
+			}
+			world[i] = total > 0 ? sum / total : p
+			screen[i], depth[i], ok[i] = view_project(v, world[i])
+		}
+		for tri in mesh.triangles {
+			if !ok[tri[0]] || !ok[tri[1]] || !ok[tri[2]] {
+				continue
+			}
+			a, b, c := world[tri[0]], world[tri[1]], world[tri[2]]
+			n := linalg.normalize0(linalg.cross(b - a, c - a))
+			shade := 0.35 + 0.65 * abs(linalg.dot(n, v.fwd))
+			fc := to_fcolor(color)
+			fc.r, fc.g, fc.b = fc.r * shade, fc.g * shade, fc.b * shade
+			append(tris, Tri{(depth[tri[0]] + depth[tri[1]] + depth[tri[2]]) / 3, {screen[tri[0]], screen[tri[1]], screen[tri[2]]}, fc})
+		}
+	}
+	if !preview.skeleton {
+		add_mesh(&tris, v, d.arms, d.target_rig.rest_world, target, t.mesh)
+	}
+	if preview.weapon {
+		add_mesh(&tris, v, d.weapon, d.source_rig.rest_world, moved, t.border_strong)
+	}
+	if len(tris) > 0 {
+		slice.sort_by(tris[:], proc(a, b: Tri) -> bool {return a.depth > b.depth})
+		vertices := make([]sdl.Vertex, len(tris) * 3, context.temp_allocator)
+		for tri, i in tris {
+			for k in 0 ..< 3 {
+				vertices[i * 3 + k] = {sdl.FPoint(tri.points[k]), tri.color, {}}
+			}
+		}
+		_ = sdl.RenderGeometry(ui.renderer, nil, &vertices[0], i32(len(vertices)), nil, 0)
+	}
+	bones :: proc(v: View, rig: domain.Arm_Skeleton, world: []domain.Arm_XForm, keep: []bool, color: sdl.FColor, width: f32) {
+		for b, i in rig.bones {
+			if keep != nil && !keep[i] || b.parent < 0 || keep != nil && !keep[b.parent] {
+				continue
+			}
+			a, _, ok_a := view_project(v, world[b.parent].pos)
+			c, _, ok_c := view_project(v, world[i].pos)
+			if ok_a && ok_c {
+				stroke(a, c, width, color)
+			}
+		}
+		for x, i in world {
+			if keep != nil && !keep[i] {
+				continue
+			}
+			if p, _, ok := view_project(v, x.pos); ok {
+				disc(p, width * 1.4, color)
+			}
+		}
+	}
+	// The target's arm bones (those detection mapped and what lies between).
+	keep := domain.arm_owned_bones(d.target_rig, d.target_map)
+	if preview.ghost {
+		ghost := to_fcolor(t.warning)
+		ghost.a = 0.75
+		bones(v, d.source_rig, moved, domain.arm_owned_bones(d.source_rig, d.source_map), ghost, max(1, px(1.5)))
+	}
+	bones(v, d.target_rig, target, keep, to_fcolor(t.info), max(1.5, px(2)))
+}
