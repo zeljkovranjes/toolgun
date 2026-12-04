@@ -1406,36 +1406,52 @@ collect_paths :: proc(v: jsondoc.Value, out: ^[dynamic]string) {
 
 // One AnimGraph2 clip baked: its source take (from its .anim, or the input
 // its compiled .anim_c records) with the arms, as a DMX the owner's .skel
-// compiles, and its .anim with the same additive settings.
+// compiles, and its .anim with the same additive settings (a RelativeToClip
+// base baked beside it).
 @(private)
 bake_graph2_clip :: proc(job: ^Weapon_Job, space: ^Export_Space, ref, skel: string) -> (anim_path: string, error: string) {
 	s := job.s
-	source_file, take, additive, base_frame := "", 0, "", 0
+	clip: Clip_Settings
 	if file := resolve(s, job.source.reading.roots, ref); file != "" {
 		text, _ := s.files.read_file(file, context.temp_allocator)
 		root, _ := kv3.parse(string(text), context.temp_allocator)
-		source_file = kv3.get_string(root, "m_sourceFilename")
-		take = int(kv3.get_number(root, "m_nTake", 0))
-		additive = kv3.get_string(root, "m_additiveType")
-		base_frame = int(kv3.get_number(root, "m_nAdditiveBaseFrameIdx", 0))
+		clip = {
+			source      = kv3.get_string(root, "m_sourceFilename"),
+			take        = int(kv3.get_number(root, "m_nTake", 0)),
+			additive    = kv3.get_string(root, "m_additiveType"),
+			base_frame  = int(kv3.get_number(root, "m_nAdditiveBaseFrameIdx", 0)),
+			base_source = kv3.get_string(root, "m_additiveBaseFilename"),
+			base_take   = int(kv3.get_number(root, "m_nAdditiveBaseTake", 0)),
+		}
 	} else if compiled := resolve(s, job.source.reading.roots, strings.concatenate({ref, "_c"}, context.temp_allocator)); compiled != "" {
 		data, _ := s.files.read_file(compiled, context.temp_allocator)
-		info := compiled_clip_info(data)
-		source_file, take, additive, base_frame = info.source, info.take, info.additive, info.base_frame
-		if info.is_additive && additive == "" {
-			// The compiled clip keeps only that it is additive: take the type
-			// from the weapon model's AnimFile of the same source (an
-			// AnimSubtract of a frame), else its first frame.
-			additive, base_frame = "RelativeToFrame", 0
-			if frame, found := subtract_frame_of(job, source_file); found {
-				base_frame = frame
-			}
-		}
+		clip = compiled_clip_info(job, data, filepath.stem(filepath.base(ref)))
 	}
-	if source_file == "" {
+	if clip.source == "" {
 		return "", fmt.aprintf("cannot find the source of %s", ref)
 	}
-	file := resolve(s, job.source.reading.roots, source_file)
+	name := arm_safe_name(filepath.stem(filepath.base(ref)), context.temp_allocator)
+	dmx_path: string
+	if dmx_path, error = bake_take_dmx(job, space, ref, clip.source, clip.take, name); error != "" {
+		return
+	}
+	additive := clip.additive == "None" ? "" : clip.additive
+	base_dmx := ""
+	if additive == "RelativeToClip" {
+		// The delta is taken between the two baked takes, as between the sources.
+		if base_dmx, error = bake_take_dmx(job, space, ref, clip.base_source, clip.base_take, strings.concatenate({name, "_base"}, context.temp_allocator)); error != "" {
+			return
+		}
+	}
+	anim_path = strings.concatenate({job.folder, "/clips/", name, ".anim"})
+	arm_put_text(job.files, join({job.assets, anim_path}), vmdl.write_clip_document({source = dmx_path, skeleton = skel, scale = 1, additive = additive, base_source = base_dmx, base_frame = clip.base_frame}))
+	return anim_path, ""
+}
+
+// A take of a weapon file with the arms, written as the DMX clip name.
+@(private)
+bake_take_dmx :: proc(job: ^Weapon_Job, space: ^Export_Space, ref, source_file: string, take: int, name: string) -> (dmx_path: string, error: string) {
+	file := resolve(job.s, job.source.reading.roots, source_file)
 	if file == "" {
 		return "", fmt.aprintf("%s: cannot find %s", ref, source_file)
 	}
@@ -1447,68 +1463,219 @@ bake_graph2_clip :: proc(job: ^Weapon_Job, space: ^Export_Space, ref, skel: stri
 	if combine_error != "" {
 		return "", fmt.aprintf("%s: %s", ref, combine_error)
 	}
-	name := arm_safe_name(filepath.stem(filepath.base(ref)), context.temp_allocator)
-	dmx_path := strings.concatenate({job.folder, "/clips/", name, ".dmx"})
+	dmx_path = strings.concatenate({job.folder, "/clips/", name, ".dmx"})
 	// In the skeleton's units: the .skel scales its clips as it scales its bones.
 	arm_put(job.files, join({job.assets, dmx_path}), write_arm_dmx(job.combined.skeleton, combined, space^, name))
-	anim_path = strings.concatenate({job.folder, "/clips/", name, ".anim"})
-	if additive == "None" {
-		additive = ""
+	return dmx_path, ""
+}
+
+// An AnimGraph2 clip's input and additive settings (a .anim's members).
+@(private)
+Clip_Settings :: struct {
+	source:      string,
+	take:        int,
+	// m_additiveType, "" or "None" for a full pose.
+	additive:    string,
+	base_frame:  int,
+	// A RelativeToClip base's input and take.
+	base_source: string,
+	base_take:   int,
+}
+
+// A compiled AnimGraph2 clip (.anim_c) without its .anim: the settings its
+// data still shows. Its input dependencies (REDI) are plain text in the file:
+// its skeleton, the skeleton's own source (a mesh), the clip's take and a
+// RelativeToClip base. The data keeps only m_bIsAdditive; at a RelativeToFrame
+// base frame every animated track holds the identity, which decides the base
+// (checked against sbox-public's .anim sources of the sandbox weapons).
+@(private)
+compiled_clip_info :: proc(job: ^Weapon_Job, data: []byte, name: string) -> (info: Clip_Settings) {
+	s := job.s
+	roots := job.source.reading.roots
+	inputs := embedded_paths(data, {".fbx", ".dmx"})
+	not_takes := make([dynamic]string, context.temp_allocator)
+	for skeleton in embedded_paths(data, {".skel"}) {
+		if file := resolve(s, roots, skeleton); file != "" {
+			text, _ := s.files.read_file(file, context.temp_allocator)
+			root, _ := kv3.parse(string(text), context.temp_allocator)
+			append(&not_takes, kv3.get_string(root, "m_sourceFilename"))
+		} else if compiled := resolve(s, roots, strings.concatenate({skeleton, "_c"}, context.temp_allocator)); compiled != "" {
+			skeleton_data, _ := s.files.read_file(compiled, context.temp_allocator)
+			append(&not_takes, ..embedded_paths(skeleton_data, {".fbx", ".dmx"}))
+		}
 	}
-	arm_put_text(job.files, join({job.assets, anim_path}), vmdl.write_clip_document({source = dmx_path, skeleton = skel, scale = 1, additive = additive, base_frame = base_frame}))
-	return anim_path, ""
+	takes := make([dynamic]string, context.temp_allocator)
+	outer: for input in inputs {
+		for other in not_takes {
+			if strings.equal_fold(input, other) {
+				continue outer
+			}
+		}
+		append(&takes, input)
+	}
+	if len(takes) == 0 {
+		return
+	}
+	r, read_error := resource.read(data, context.temp_allocator)
+	if read_error != "" {
+		return
+	}
+	i := resource.block_index(r, "DATA")
+	if i < 0 {
+		return
+	}
+	doc, decode_error := resource.decode_block(r, i, context.temp_allocator)
+	if decode_error != "" {
+		return
+	}
+	// With a RelativeToClip base there are two takes: the clip's own has its
+	// frame count; between takes as long, the one its name is in.
+	pick := 0
+	if len(takes) > 1 {
+		frames := int(kv3.integer_of(&doc.root, "m_nNumFrames"))
+		best := max(int)
+		for t, k in takes {
+			file := resolve(s, roots, t)
+			if file == "" {
+				continue
+			}
+			clip, clip_error := weapon_take(job, file, 0)
+			if clip_error != "" {
+				continue
+			}
+			d := abs(clip.frames - frames)
+			if d < best || d == best && name != "" && strings.contains(strings.to_lower(filepath.base(t), context.temp_allocator), strings.to_lower(name, context.temp_allocator)) {
+				best, pick = d, k
+			}
+		}
+	}
+	info.source = takes[pick]
+	if !kv3.bool_of(&doc.root, "m_bIsAdditive") {
+		return
+	}
+	frame, identity := identity_frame(&doc.root)
+	switch {
+	case identity || len(takes) == 1:
+		info.additive, info.base_frame = "RelativeToFrame", frame
+	case:
+		info.additive = "RelativeToClip"
+		info.base_source = takes[pick == 0 ? 1 : 0]
+	}
+	return
 }
 
-// What a compiled AnimGraph2 clip (.anim_c) was made from: its input file's
-// path and take, and its additive settings when its data records them.
+// The paths with these extensions written as plain text in binary data, in
+// order and once each (case aside).
 @(private)
-Compiled_Clip :: struct {
-	source:     string,
-	take:       int,
-	additive:   string,
-	base_frame: int,
-	// m_bIsAdditive: the type and base are not recorded.
-	is_additive: bool,
-}
-
-@(private)
-compiled_clip_info :: proc(data: []byte) -> (info: Compiled_Clip) {
-	// The input dependencies are plain text in the file (REDI): the first FBX
-	// or DMX path it names is the clip's source. Bytes are compared as ASCII,
-	// the rest of the file being binary.
+embedded_paths :: proc(data: []byte, extensions: []string) -> []string {
 	lower :: proc(c: byte) -> byte {
 		return c >= 'A' && c <= 'Z' ? c + 32 : c
 	}
-	for extension in ([2]string{".fbx", ".dmx"}) {
-		scan: for end := len(extension); end <= len(data); end += 1 {
+	out := make([dynamic]string, context.temp_allocator)
+	scan: for end in 1 ..= len(data) {
+		for extension in extensions {
+			if end < len(extension) {
+				continue
+			}
+			matched := true
 			for k in 0 ..< len(extension) {
 				if lower(data[end - len(extension) + k]) != extension[k] {
-					continue scan
+					matched = false
+					break
 				}
+			}
+			if !matched || (end < len(data) && data[end] >= 0x20 && data[end] < 0x7f && data[end] != '"') {
+				continue
 			}
 			start := end
 			for start > 0 && data[start - 1] >= 0x20 && data[start - 1] < 0x7f && data[start - 1] != '"' {
 				start -= 1
 			}
 			candidate := string(data[start:end])
-			if strings.contains(candidate, "/") && !strings.contains(candidate, ":") {
-				info.source = candidate
-				break
+			if !strings.contains(candidate, "/") || strings.contains(candidate, ":") {
+				continue
 			}
-		}
-		if info.source != "" {
-			break
+			for seen in out {
+				if strings.equal_fold(seen, candidate) {
+					continue scan
+				}
+			}
+			append(&out, candidate)
+			continue scan
 		}
 	}
-	// Whether it is additive, from its data block.
-	if r, e := resource.read(data, context.temp_allocator); e == "" {
-		if i := resource.block_index(r, "DATA"); i >= 0 {
-			if doc, de := resource.decode_block(r, i, context.temp_allocator); de == "" {
-				info.is_additive = kv3.bool_of(&doc.root, "m_bIsAdditive")
+	return out[:]
+}
+
+// The first frame of a compiled AnimGraph2 clip at the identity (every track
+// unrotated and unmoved to within rounding), else the one nearest it. Each
+// frame's tracks start at m_compressedPoseOffsets; an animated rotation is
+// three u16 (the largest component's index in the first two's top bits, three
+// 15-bit components in -1/sqrt2..1/sqrt2), then an animated translation three
+// u16 in the track's ranges, then an animated scale one. A still frame near
+// the base differs from it by a step or two, so steps are what is counted.
+@(private)
+identity_frame :: proc(root: ^kv3.Node) -> (frame: int, identity: bool) {
+	ROTATION_STEP :: math.SQRT_TWO / 32767
+	CONSTANT_STEP :: 1e-5
+	values := kv3.items_of(root, "m_compressedPoseData")
+	offsets := kv3.items_of(root, "m_compressedPoseOffsets")
+	tracks := kv3.items_of(root, "m_trackCompressionSettings")
+	best := max(f32)
+	for f in 0 ..< len(offsets) {
+		start := int(kv3.integer(&offsets[f]))
+		// The largest distance from the identity, in quantization steps.
+		steps: f32
+		for &track in tracks {
+			at := start + int(kv3.integer_of(&track, "m_nTrackReadOffset"))
+			if kv3.bool_of(&track, "m_bIsRotationStatic") {
+				// A constant rotation holds in every frame: unless it is the identity, no frame is.
+				q := kv3.items_of(&track, "m_constantRotation")
+				if len(q) == 4 {
+					for k in 0 ..< 3 {
+						steps = max(steps, abs(f32(kv3.number(&q[k]))) / ROTATION_STEP)
+					}
+				}
+			} else {
+				if at + 3 > len(values) {
+					return 0, false
+				}
+				d0, d1, d2 := u16(kv3.integer(&values[at])), u16(kv3.integer(&values[at + 1])), u16(kv3.integer(&values[at + 2]))
+				if ((d0 >> 15) << 1) | (d1 >> 15) != 3 {
+					steps = max(f32)
+				}
+				for d in ([3]u16{d0, d1, d2}) {
+					steps = max(steps, abs(f32(d & 0x7fff) - 16383.5))
+				}
+				at += 3
+			}
+			static := kv3.bool_of(&track, "m_bIsTranslationStatic")
+			if !static && at + 3 > len(values) {
+				return 0, false
+			}
+			// A constant translation is its ranges' start.
+			for axis, k in ([3]string{"m_translationRangeX", "m_translationRangeY", "m_translationRangeZ"}) {
+				r := kv3.member(&track, axis)
+				v := f32(kv3.number_of(r, "m_flRangeStart"))
+				step := f32(CONSTANT_STEP)
+				if !static {
+					length := f32(kv3.number_of(r, "m_flRangeLength"))
+					v += f32(kv3.integer(&values[at + k])) / 65535 * length
+					step = max(length / 65535, CONSTANT_STEP)
+				}
+				steps = max(steps, abs(v) / step)
 			}
 		}
+		// Within rounding (half a step each way, and a step of slack). The
+		// first such frame is the base; later ones hold the same pose.
+		if steps <= 1.5 {
+			return f, true
+		}
+		if steps < best {
+			best, frame = steps, f
+		}
 	}
-	return
+	return frame, false
 }
 
 // A generated owner for a weapon without a graph (HandWeaponExport.Prepare):
@@ -1816,33 +1983,6 @@ arm_prefab :: proc(b: Arm_Bundle, hands_model: string) -> string {
 	jsondoc.set(&doc, "__references", make(jsondoc.Array))
 	jsondoc.set(&doc, "__version", jsondoc.Number("2"))
 	return jsondoc.to_string(doc)
-}
-
-// The frame a weapon model's AnimFile of this source subtracts (AnimSubtract).
-@(private)
-subtract_frame_of :: proc(job: ^Weapon_Job, source_file: string) -> (frame: int, found: bool) {
-	text, ok := job.s.files.read_file(job.source.path, context.temp_allocator)
-	if !ok {
-		return
-	}
-	doc, e := kv3.parse_document(string(text), context.temp_allocator)
-	if e != "" {
-		return
-	}
-	prefabs := Prefab_Source{job.s, job.source.reading.roots}
-	vmdl.inline_prefabs(&doc, prefab_reader(&prefabs), context.temp_allocator)
-	want, _ := strings.replace_all(source_file, `\`, "/", context.temp_allocator)
-	for a in vmdl.owner_anim_files(&doc, context.temp_allocator) {
-		if !strings.equal_fold(a.source, want) {
-			continue
-		}
-		for &c in kv3.items_of(a.node, "children") {
-			if kv3.text_of(&c, "_class") == "AnimSubtract" {
-				return int(kv3.number_of(&c, "frame", 0)), true
-			}
-		}
-	}
-	return
 }
 
 // Reads a model's prefabs by asset path from a source's roots.

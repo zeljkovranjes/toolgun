@@ -724,7 +724,16 @@ arm_load_clip :: proc(s: Services, source: Arm_Source, index: int, fps: f32 = 0,
 			}
 		}
 	} else {
-		loaded, load_error := retarget_load_clip(s, source.reading, info.index, context.temp_allocator)
+		reading := source.reading
+		if source.is_model && info.index < len(reading.clip_sources) {
+			// A model plays its AnimFiles' own local translations (the MP5's
+			// clips carry its shoulders away from the mesh's bind), as the
+			// library samples it through the engine.
+			sources := slice.clone(reading.clip_sources, context.temp_allocator)
+			sources[info.index].absolute = true
+			reading.clip_sources = sources
+		}
+		loaded, load_error := retarget_load_clip(s, reading, info.index, context.temp_allocator)
 		if load_error != "" {
 			return {}, load_error
 		}

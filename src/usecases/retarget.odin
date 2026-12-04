@@ -80,6 +80,9 @@ Clip_Source :: struct {
 	// and the bone it extracts motion from ("" for none).
 	footsteps: []vmdl.Footstep,
 	extracted: string,
+	// Below the roots the clip's own local translations, as ModelDoc compiles
+	// a model's AnimFiles, instead of moves from its file's rest.
+	absolute:  bool,
 }
 
 // An s&box armature to retarget onto: a model in the install, opened with
@@ -264,6 +267,7 @@ retarget_load_clip :: proc(s: Services, source: Retarget_Source, index: int, all
 // only how far the clip moves it from its own file's rest: a clip made on
 // other proportions (the Human's face clips, authored with the Citizen's eyes)
 // moves this model's eyes and jaw where they are, not where that file had them.
+// An absolute source keeps the clip's own translations below the roots too.
 @(private)
 fit_clip :: proc(clip: model.Clip, from: model.Skeleton, onto: model.Skeleton, source: Clip_Source) -> model.Clip {
 	first := source.start >= 0 ? min(source.start, max(clip.frames - 1, 0)) : 0
@@ -315,7 +319,7 @@ fit_clip :: proc(clip: model.Clip, from: model.Skeleton, onto: model.Skeleton, s
 		for i in 0 ..< n {
 			o := f * n + i
 			if k := index[i]; k >= 0 {
-				if onto.bones[i].parent >= 0 {
+				if onto.bones[i].parent >= 0 && !source.absolute {
 					out.translations[o] = onto.bones[i].rest.translation + (clip.translations[at + k] - from.bones[k].rest.translation) * source.scale
 				} else {
 					out.translations[o] = clip.translations[at + k] * source.scale
