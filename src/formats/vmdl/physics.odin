@@ -1,0 +1,568 @@
+package vmdl
+
+import "core:fmt"
+import "core:strings"
+
+import "../kv3"
+
+// A model's ragdoll as ModelDoc keeps it: collision shapes on bones
+// (PhysicsShapeList), joints between the bodies they make (PhysicsJointList),
+// each body's mass (PhysicsBodyMarkupList) and the hitboxes damage is read
+// from (HitboxSetList). Read with the model (read fills Model.physics, prefabs
+// and folders included, disabled nodes left out as ModelDoc compiles them),
+// spliced into a model's own text, or written into a new model that pulls the
+// original in as a prefab.
+
+Physics_Shape_Class :: enum u8 {
+	Capsule,
+	Cylinder,
+	Sphere,
+	Box,
+}
+
+// A shape on a bone, in the bone's frame and the mesh file's units (before
+// the model's ScaleAndMirror). A capsule or cylinder runs from point0 to
+// point1; a sphere sits at point0; a box is centred at origin, turned by
+// angles (pitch, yaw, roll in degrees) and dimensions across.
+Physics_Shape :: struct {
+	class:      Physics_Shape_Class,
+	bone:       string,
+	surface:    string,
+	tags:       string,
+	radius:     f32,
+	point0:     [3]f32,
+	point1:     [3]f32,
+	origin:     [3]f32,
+	angles:     [3]f32,
+	dimensions: [3]f32,
+	// The Folder it is written in ("" for none).
+	folder:     string,
+}
+
+Physics_Joint_Class :: enum u8 {
+	// A ball joint: a swing cone around the frame's Z axis and a twist about it.
+	Conical,
+	// A hinge about the frame's Z axis.
+	Revolute,
+	Weld,
+	Other,
+}
+
+// A joint between the bodies of two bones. Its frame is in the parent bone's
+// frame: anchor_origin and anchor_angles (pitch, yaw, roll in degrees).
+Physics_Joint :: struct {
+	class:         Physics_Joint_Class,
+	parent:        string,
+	child:         string,
+	origin:        [3]f32,
+	angles:        [3]f32,
+	collision:     bool,
+	friction:      f32,
+	swing_limited: bool,
+	swing:         f32,
+	twist_limited: bool,
+	twist_min:     f32,
+	twist_max:     f32,
+	// A revolute joint's range.
+	limited:       bool,
+	min_angle:     f32,
+	max_angle:     f32,
+	folder:        string,
+}
+
+// A HitboxCapsule: what a trace with hitboxes reports, with the tags game
+// code reads (head, chest, arm left upper, ...).
+Hitbox :: struct {
+	name:    string,
+	bone:    string,
+	surface: string,
+	tags:    string,
+	radius:  f32,
+	point0:  [3]f32,
+	point1:  [3]f32,
+	// The HitboxSet it belongs to.
+	set:     string,
+}
+
+// A body's mass in kilograms (PhysicsBodyMarkup's mass_override; 0 leaves
+// it to the shapes' volume and surface).
+Body_Markup :: struct {
+	body: string,
+	mass: f32,
+}
+
+Physics :: struct {
+	shapes:   []Physics_Shape,
+	joints:   []Physics_Joint,
+	hitboxes: []Hitbox,
+	markups:  []Body_Markup,
+}
+
+// The four ModelDoc lists a ragdoll lives in.
+Physics_List :: enum u8 {
+	Shapes,
+	Joints,
+	Markups,
+	Hitboxes,
+}
+
+Physics_Lists :: bit_set[Physics_List]
+
+PHYSICS_LIST_CLASS := [Physics_List]string {
+	.Shapes   = "PhysicsShapeList",
+	.Joints   = "PhysicsJointList",
+	.Markups  = "PhysicsBodyMarkupList",
+	.Hitboxes = "HitboxSetList",
+}
+
+// The lists a model's own text has at its root (not those its prefabs bring).
+own_physics_lists :: proc(text: string) -> (lists: Physics_Lists, error: string) {
+	root, parse_error := kv3.parse(text, context.temp_allocator)
+	if parse_error != "" {
+		return {}, parse_error
+	}
+	for child in kv3.get_array(kv3.get(root, "rootNode"), "children") {
+		class := kv3.get_string(child, "_class")
+		for name, list in PHYSICS_LIST_CLASS {
+			if class == name {
+				lists += {list}
+			}
+		}
+	}
+	return lists, ""
+}
+
+// ---- reading -------------------------------------------------------------------
+
+@(private)
+Physics_Reading :: struct {
+	shapes:   [dynamic]Physics_Shape,
+	joints:   [dynamic]Physics_Joint,
+	hitboxes: [dynamic]Hitbox,
+	markups:  [dynamic]Body_Markup,
+	folder:   string,
+	set:      string,
+}
+
+@(private)
+vec3_of :: proc(node: kv3.Value, key: string) -> (v: [3]f32) {
+	for item, i in kv3.get_array(node, key) {
+		if i < 3 {
+			n, _ := kv3.value_number(item)
+			v[i] = f32(n)
+		}
+	}
+	return
+}
+
+// Reads one physics or hitbox node into r; false when node is none of them.
+@(private)
+read_physics_node :: proc(r: ^Physics_Reading, node: kv3.Value, class: string) -> bool {
+	number :: proc(node: kv3.Value, key: string) -> f32 {
+		return f32(kv3.get_number(node, key, 0))
+	}
+	switch class {
+	case "PhysicsShapeCapsule", "PhysicsShapeCylinder", "PhysicsShapeSphere", "PhysicsShapeBox":
+		s := Physics_Shape {
+			bone    = kv3.get_string(node, "parent_bone"),
+			surface = kv3.get_string(node, "surface_prop"),
+			tags    = kv3.get_string(node, "collision_tags"),
+			radius  = number(node, "radius"),
+			folder  = r.folder,
+		}
+		switch class {
+		case "PhysicsShapeCapsule", "PhysicsShapeCylinder":
+			s.class = class == "PhysicsShapeCapsule" ? .Capsule : .Cylinder
+			s.point0, s.point1 = vec3_of(node, "point0"), vec3_of(node, "point1")
+		case "PhysicsShapeSphere":
+			s.class = .Sphere
+			s.point0 = vec3_of(node, "center")
+			s.point1 = s.point0
+		case:
+			s.class = .Box
+			s.origin, s.angles, s.dimensions = vec3_of(node, "origin"), vec3_of(node, "angles"), vec3_of(node, "dimensions")
+		}
+		append(&r.shapes, s)
+	case "PhysicsJointConical", "PhysicsJointRevolute", "PhysicsJointWeld", "PhysicsJointFixed":
+		j := Physics_Joint {
+			class         = class == "PhysicsJointConical" ? .Conical : class == "PhysicsJointRevolute" ? .Revolute : .Weld,
+			parent        = kv3.get_string(node, "parent_body"),
+			child         = kv3.get_string(node, "child_body"),
+			origin        = vec3_of(node, "anchor_origin"),
+			angles        = vec3_of(node, "anchor_angles"),
+			collision     = kv3.get_bool(node, "collision_enabled"),
+			friction      = number(node, "friction"),
+			swing_limited = kv3.get_bool(node, "enable_swing_limit"),
+			swing         = number(node, "swing_limit"),
+			twist_limited = kv3.get_bool(node, "enable_twist_limit"),
+			twist_min     = number(node, "min_twist_angle"),
+			twist_max     = number(node, "max_twist_angle"),
+			limited       = kv3.get_bool(node, "enable_limit"),
+			min_angle     = number(node, "min_angle"),
+			max_angle     = number(node, "max_angle"),
+			folder        = r.folder,
+		}
+		append(&r.joints, j)
+	case "HitboxCapsule":
+		append(&r.hitboxes, Hitbox {
+			name    = kv3.get_string(node, "name"),
+			bone    = kv3.get_string(node, "parent_bone"),
+			surface = kv3.get_string(node, "surface_property"),
+			tags    = kv3.get_string(node, "tags"),
+			radius  = number(node, "radius"),
+			point0  = vec3_of(node, "point0"),
+			point1  = vec3_of(node, "point1"),
+			set     = r.set,
+		})
+	case "PhysicsBodyMarkup":
+		append(&r.markups, Body_Markup{body = kv3.get_string(node, "target_body"), mass = number(node, "mass_override")})
+	case:
+		return false
+	}
+	return true
+}
+
+// ---- writing -------------------------------------------------------------------
+
+// A ragdoll's nodes grouped as ModelDoc's outliner shows them: shapes and
+// joints in folders (Body, Arms, Legs, ...) in the order given.
+PHYSICS_SURFACE :: "flesh"
+PHYSICS_COLLISION_TAGS :: "solid"
+HITBOX_SET_NAME :: "Hitboxes"
+
+// text with the lists in `lists` written from physics: each list the root
+// already has is replaced where it stands, the others are added at the end of
+// the root's children. Every other byte stays. error says what stood in the
+// way; nothing is changed then.
+splice_physics :: proc(text: string, physics: Physics, lists: Physics_Lists, allocator := context.allocator) -> (result: string, error: string) {
+	context.allocator = allocator
+	root, parse_error := kv3.parse(text, context.temp_allocator)
+	if parse_error != "" {
+		return "", parse_error
+	}
+	node, _, found := member_of(root, "rootNode")
+	if !found {
+		return "", "VMDL: no rootNode"
+	}
+	children, children_member, has_children := member_of(node, "children")
+	if !has_children {
+		return "", "VMDL: its root has no children list"
+	}
+	newline := strings.contains(text, "\r\n") ? "\r\n" : "\n"
+	children_start, _, span_ok := kv3.member_span(text, children_member)
+	if !span_ok {
+		return "", "VMDL: its root's children cannot be located"
+	}
+	items, children_close, items_ok := kv3.item_spans(text, children_start, context.temp_allocator)
+	list_items, _ := children.(kv3.Array)
+	if !items_ok || len(items) != len(list_items) {
+		return "", "VMDL: its root's children cannot be located"
+	}
+	edits := make([dynamic]Edit, context.temp_allocator)
+	missing: Physics_Lists
+	for list in lists {
+		at := -1
+		for item, i in list_items {
+			if kv3.get_string(item, "_class") == PHYSICS_LIST_CLASS[list] {
+				at = i
+				break
+			}
+		}
+		if at < 0 {
+			missing += {list}
+			continue
+		}
+		w := Writer {
+			b       = strings.builder_make(context.temp_allocator),
+			newline = newline,
+			indent  = line_indent(text, items[at][0]),
+			inline  = true,
+		}
+		physics_list(&w, physics, list, last_comma = false)
+		append(&edits, Edit{items[at][0], items[at][1], strings.to_string(w.b)})
+	}
+	if missing != {} {
+		added := Added_Lists{physics, missing}
+		append(&edits, insertion(text, children_start, children_close, items, newline, proc(w: ^Writer, data: rawptr) {
+			a := (^Added_Lists)(data)
+			for list in a.lists {
+				physics_list(w, a.physics, list)
+			}
+		}, &added))
+	}
+	return apply(text, edits[:]), ""
+}
+
+@(private)
+Added_Lists :: struct {
+	physics: Physics,
+	lists:   Physics_Lists,
+}
+
+// A new model that pulls `include` (an s&box path, models/x/y.vmdl) in as a
+// prefab and adds the lists in `lists`; root holds the included model's root
+// settings (graph, archetype), which a prefab does not bring.
+Root_Settings :: struct {
+	model_archetype:           string,
+	primary_associated_entity: string,
+	anim_graph_name:           string,
+	base_model_name:           string,
+}
+
+write_physics_model :: proc(include: string, root: Root_Settings, physics: Physics, lists: Physics_Lists, allocator := context.allocator) -> string {
+	w := Writer {
+		b       = strings.builder_make(0, 4096 + 600 * (len(physics.shapes) + len(physics.joints) + len(physics.hitboxes)), allocator),
+		newline = "\n",
+	}
+	strings.write_string(&w.b, MODELDOC_HEADER)
+	strings.write_string(&w.b, w.newline)
+	open_object(&w, "")
+	open_object(&w, "rootNode")
+	str_member(&w, "_class", "RootNode")
+	open_array(&w, "children")
+	open_object(&w, "")
+	str_member(&w, "_class", "Prefab")
+	str_member(&w, "target_file", include)
+	close_object(&w, true)
+	for list in lists {
+		physics_list(&w, physics, list)
+	}
+	close_array(&w)
+	str_member(&w, "model_archetype", root.model_archetype)
+	str_member(&w, "primary_associated_entity", root.primary_associated_entity)
+	str_member(&w, "anim_graph_name", root.anim_graph_name)
+	str_member(&w, "base_model_name", root.base_model_name)
+	close_object(&w, false)
+	close_object(&w, false)
+	return strings.to_string(w.b)
+}
+
+// The root settings of a model's own text.
+root_settings :: proc(text: string) -> (settings: Root_Settings, error: string) {
+	root, parse_error := kv3.parse(text, context.temp_allocator)
+	if parse_error != "" {
+		return {}, parse_error
+	}
+	node := kv3.get(root, "rootNode")
+	if node == nil {
+		return {}, "VMDL: no rootNode"
+	}
+	return {
+			model_archetype = strings.clone(kv3.get_string(node, "model_archetype")),
+			primary_associated_entity = strings.clone(kv3.get_string(node, "primary_associated_entity")),
+			anim_graph_name = strings.clone(kv3.get_string(node, "anim_graph_name")),
+			base_model_name = strings.clone(kv3.get_string(node, "base_model_name")),
+		},
+		""
+}
+
+// One list node; last_comma false leaves the comma after it to the text around.
+@(private)
+physics_list :: proc(w: ^Writer, p: Physics, list: Physics_List, last_comma := true) {
+	open_object(w, "")
+	str_member(w, "_class", PHYSICS_LIST_CLASS[list])
+	open_array(w, "children")
+	switch list {
+	case .Shapes:
+		folder := ""
+		open := false
+		for s in p.shapes {
+			if s.folder != folder || !open && s.folder != "" {
+				if open {
+					close_array(w)
+					close_object(w, true)
+					open = false
+				}
+				folder = s.folder
+				if folder != "" {
+					open_folder(w, folder)
+					open = true
+				}
+			}
+			physics_shape(w, s)
+		}
+		if open {
+			close_array(w)
+			close_object(w, true)
+		}
+	case .Joints:
+		folder := ""
+		open := false
+		for j in p.joints {
+			if j.folder != folder || !open && j.folder != "" {
+				if open {
+					close_array(w)
+					close_object(w, true)
+					open = false
+				}
+				folder = j.folder
+				if folder != "" {
+					open_folder(w, folder)
+					open = true
+				}
+			}
+			physics_joint(w, j)
+		}
+		if open {
+			close_array(w)
+			close_object(w, true)
+		}
+	case .Markups:
+		for m in p.markups {
+			open_object(w, "")
+			str_member(w, "_class", "PhysicsBodyMarkup")
+			str_member(w, "target_body", m.body)
+			float_member(w, "mass_override", m.mass)
+			float_member(w, "inertia_scale", 1)
+			float_member(w, "linear_damping", 0)
+			float_member(w, "angular_damping", 0)
+			boolean(w, "use_mass_center_override", false)
+			vector_member(w, "mass_center_override", {})
+			close_object(w, true)
+		}
+	case .Hitboxes:
+		set := ""
+		open := false
+		for h in p.hitboxes {
+			name := h.set != "" ? h.set : HITBOX_SET_NAME
+			if !open || name != set {
+				if open {
+					close_array(w)
+					close_object(w, true)
+				}
+				set = name
+				open = true
+				open_object(w, "")
+				str_member(w, "_class", "HitboxSet")
+				str_member(w, "name", set)
+				open_array(w, "children")
+			}
+			open_object(w, "")
+			str_member(w, "_class", "HitboxCapsule")
+			str_member(w, "name", h.name)
+			str_member(w, "parent_bone", h.bone)
+			str_member(w, "surface_property", h.surface != "" ? h.surface : PHYSICS_SURFACE)
+			boolean(w, "translation_only", false)
+			str_member(w, "tags", h.tags)
+			float_member(w, "radius", h.radius)
+			vector_member(w, "point0", h.point0)
+			vector_member(w, "point1", h.point1)
+			close_object(w, true)
+		}
+		if open {
+			close_array(w)
+			close_object(w, true)
+		}
+	}
+	close_array(w)
+	if last_comma {
+		close_object(w, true)
+		return
+	}
+	w.depth -= 1
+	start_line(w)
+	strings.write_byte(&w.b, '}')
+}
+
+@(private)
+open_folder :: proc(w: ^Writer, name: string) {
+	open_object(w, "")
+	str_member(w, "_class", "Folder")
+	str_member(w, "name", name)
+	open_array(w, "children")
+}
+
+@(private)
+physics_shape :: proc(w: ^Writer, s: Physics_Shape) {
+	open_object(w, "")
+	switch s.class {
+	case .Capsule:
+		str_member(w, "_class", "PhysicsShapeCapsule")
+	case .Cylinder:
+		str_member(w, "_class", "PhysicsShapeCylinder")
+	case .Sphere:
+		str_member(w, "_class", "PhysicsShapeSphere")
+	case .Box:
+		str_member(w, "_class", "PhysicsShapeBox")
+	}
+	str_member(w, "parent_bone", s.bone)
+	str_member(w, "surface_prop", s.surface != "" ? s.surface : PHYSICS_SURFACE)
+	str_member(w, "collision_tags", s.tags != "" ? s.tags : PHYSICS_COLLISION_TAGS)
+	switch s.class {
+	case .Capsule, .Cylinder:
+		float_member(w, "radius", s.radius)
+		vector_member(w, "point0", s.point0)
+		vector_member(w, "point1", s.point1)
+	case .Sphere:
+		float_member(w, "radius", s.radius)
+		vector_member(w, "center", s.point0)
+	case .Box:
+		vector_member(w, "origin", s.origin)
+		vector_member(w, "angles", s.angles)
+		vector_member(w, "dimensions", s.dimensions)
+	}
+	close_object(w, true)
+}
+
+@(private)
+physics_joint :: proc(w: ^Writer, j: Physics_Joint) {
+	open_object(w, "")
+	switch j.class {
+	case .Conical:
+		str_member(w, "_class", "PhysicsJointConical")
+	case .Revolute:
+		str_member(w, "_class", "PhysicsJointRevolute")
+	case .Weld, .Other:
+		str_member(w, "_class", "PhysicsJointWeld")
+	}
+	str_member(w, "parent_body", j.parent)
+	str_member(w, "child_body", j.child)
+	vector_member(w, "anchor_origin", j.origin)
+	vector_member(w, "anchor_angles", j.angles)
+	boolean(w, "collision_enabled", j.collision)
+	float_member(w, "linear_strength", 0)
+	float_member(w, "angular_strength", 0)
+	float_member(w, "friction", j.friction)
+	switch j.class {
+	case .Conical:
+		boolean(w, "enable_swing_limit", j.swing_limited)
+		float_member(w, "swing_limit", j.swing)
+		vector_member(w, "swing_offset_angle", {})
+		boolean(w, "enable_twist_limit", j.twist_limited)
+		float_member(w, "min_twist_angle", j.twist_min)
+		float_member(w, "max_twist_angle", j.twist_max)
+	case .Revolute:
+		boolean(w, "enable_limit", j.limited)
+		float_member(w, "min_angle", j.min_angle)
+		float_member(w, "max_angle", j.max_angle)
+	case .Weld, .Other:
+	}
+	close_object(w, true)
+}
+
+// A float as ModelDoc writes one: always with a point (10.0), at most six
+// decimals, no trailing zeros past the first.
+physics_number :: proc(buffer: []byte, value: f32) -> string {
+	v := f64(value)
+	if abs(v) < 5e-7 {
+		v = 0
+	}
+	text := fmt.bprintf(buffer, "%.6f", v)
+	end := len(text)
+	for end > 0 && text[end - 1] == '0' && end >= 2 && text[end - 2] != '.' {
+		end -= 1
+	}
+	return text[:end]
+}
+
+@(private)
+float_member :: proc(w: ^Writer, key: string, value: f32) {
+	buffer: [64]byte
+	raw_member(w, key, physics_number(buffer[:], value))
+}
+
+@(private)
+vector_member :: proc(w: ^Writer, key: string, v: [3]f32) {
+	buffers: [3][64]byte
+	raw_member(w, key, fmt.tprintf("[ %s, %s, %s ]", physics_number(buffers[0][:], v.x), physics_number(buffers[1][:], v.y), physics_number(buffers[2][:], v.z)))
+}

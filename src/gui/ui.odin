@@ -79,6 +79,7 @@ Window :: enum {
 	Retarget,
 	Rigger,
 	Arm,
+	Ragdoll,
 }
 
 windows: [Window]Ui

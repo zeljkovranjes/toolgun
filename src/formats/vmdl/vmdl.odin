@@ -67,6 +67,8 @@ Model :: struct {
 	// The mask a renderer shows by default (each body group's first choice; a
 	// bit per choice in file order), 0 for a model without body groups.
 	body_groups:     u64,
+	// The ragdoll: shapes, joints, masses and hitboxes, prefabs included.
+	physics:         Physics,
 }
 
 // Reads a model and the prefabs it pulls in, depth first in file order.
@@ -107,6 +109,12 @@ read :: proc(text: string, loader: Loader, allocator := context.allocator) -> (r
 			attachments = r.attachments[:],
 			missing = r.missing[:],
 			body_groups = r.body_groups,
+			physics = {
+				shapes = r.physics.shapes[:],
+				joints = r.physics.joints[:],
+				hitboxes = r.physics.hitboxes[:],
+				markups = r.physics.markups[:],
+			},
 		},
 		""
 }
@@ -133,6 +141,7 @@ Reading :: struct {
 	// Body group choices so far, and the first choice of each group's bit.
 	choices:         int,
 	body_groups:     u64,
+	physics:         Physics_Reading,
 }
 
 @(private)
@@ -160,7 +169,24 @@ visit :: proc(r: ^Reading, node: kv3.Value, depth: int) {
 	if kv3.get_bool(node, "disabled") {
 		return
 	}
-	switch kv3.get_string(node, "_class") {
+	class := kv3.get_string(node, "_class")
+	if read_physics_node(&r.physics, node, class) {
+		return
+	}
+	switch class {
+	case "Folder", "HitboxSet":
+		// Folders name the shapes and joints in them; a set names its hitboxes.
+		saved_folder, saved_set := r.physics.folder, r.physics.set
+		if class == "Folder" {
+			r.physics.folder = kv3.get_string(node, "name")
+		} else {
+			r.physics.set = kv3.get_string(node, "name")
+		}
+		for c in kv3.get_array(node, "children") {
+			visit(r, c, depth)
+		}
+		r.physics.folder, r.physics.set = saved_folder, saved_set
+		return
 	case "Prefab":
 		path := kv3.get_string(node, "target_file")
 		// Prefabs nest; a cycle stops here.

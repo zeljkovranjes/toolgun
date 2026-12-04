@@ -59,6 +59,10 @@ Retarget_Source :: struct {
 	standing:     domain.Skeleton,
 	// A VMDL's attachments, by name (foot_L): where its footsteps sound.
 	attachments:  []string,
+	// A VMDL's ragdoll and hitboxes (prefabs included), in its mesh files'
+	// units, and its ScaleAndMirror scale (1 for other files).
+	physics:      vmdl.Physics,
+	model_scale:  f32,
 }
 
 Material_Report :: domain.Material_Report
@@ -104,6 +108,7 @@ retarget_open :: proc(s: Services, path: string, allocator := context.allocator,
 		return {}, fmt.aprintf("cannot read %s", path)
 	}
 	source.path = path
+	source.model_scale = 1
 	notes := make([dynamic]string)
 	scene: model.Scene
 	switch format_of(path, data) {
@@ -733,6 +738,8 @@ open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: stri
 		append(notes, fmt.aprintf("prefab %s was not found", m))
 	}
 	source.attachments = doc.attachments
+	source.physics = doc.physics
+	source.model_scale = doc.scale
 	builder := Skeleton_Builder {
 		bones = make([dynamic]model.Bone),
 	}
