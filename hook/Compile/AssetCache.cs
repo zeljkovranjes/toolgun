@@ -421,6 +421,12 @@ internal static class AssetCache
 					return $"{read.File} is not what was read";
 			}
 
+			foreach ( var covered in manifest.Covered )
+			{
+				if ( roots.Resolve( covered ) is null )
+					return $"{covered} is in a mount this build does not have";
+			}
+
 			return SameFingerprints( manifest, compiler ) ? null : "a compiler's version changed";
 		}
 
@@ -608,6 +614,19 @@ internal static class AssetCache
 					manifest.Sources.Add( new( roots.Token( (string)api.SourcePath.GetValue( source ) ), (uint)api.SourceFingerprint.GetValue( source ), (byte[])api.SourceBytes.GetValue( source ) ) );
 			}
 
+			// The files its special dependencies stand for: the build checks them by those, but counts a change to one made
+			// while the job ran, and so does this.
+			if ( api.Covered?.GetValue( result ) is IEnumerable<string> covered )
+			{
+				foreach ( var path in covered )
+				{
+					var token = roots.Token( path );
+					if ( !Roots.InStaging( token ) && File.Exists( path ) && File.GetLastWriteTimeUtc( path ) >= started )
+						return false;
+					manifest.Covered.Add( token );
+				}
+			}
+
 			var text = manifest.ToString();
 			var kept = new DirectoryInfo( Folder );
 			if ( kept.Exists )
@@ -757,6 +776,7 @@ internal static class AssetCache
 		internal readonly List<string> Arguments = [];
 		internal readonly List<Read> Reads = [];
 		internal readonly List<Source> Sources = [];
+		internal readonly List<string> Covered = [];
 
 		public override string ToString()
 		{
@@ -770,6 +790,7 @@ internal static class AssetCache
 			foreach ( var x in Arguments ) text.Append( $"arg\t{x}\n" );
 			foreach ( var x in Reads ) text.Append( $"read\t{x.Source}\t{x.Compiled}\t{(x.OrderOnly ? 1 : 0)}\t{x.File}\t{x.Hash}\n" );
 			foreach ( var x in Sources ) text.Append( $"source\t{x.Path}\t{x.Fingerprint:x8}\t{Convert.ToBase64String( x.Bytes )}\n" );
+			foreach ( var x in Covered ) text.Append( $"covered\t{x}\n" );
 			text.Append( "end\n" );
 			return text.ToString();
 		}
@@ -796,6 +817,7 @@ internal static class AssetCache
 					case ("arg", 2 ): manifest.Arguments.Add( f[1] ); break;
 					case ("read", 6 ): manifest.Reads.Add( new( f[1], f[2], f[3] == "1", f[4], f[5] ) ); break;
 					case ("source", 4 ): manifest.Sources.Add( new( f[1], uint.Parse( f[2], NumberStyles.HexNumber ), Convert.FromBase64String( f[3] ) ) ); break;
+					case ("covered", 2 ): manifest.Covered.Add( f[1] ); break;
 					default: return null;
 				}
 			}
@@ -830,7 +852,13 @@ internal static class AssetCache
 			var sources = (IList)Activator.CreateInstance( api.ListOfSource );
 			foreach ( var x in Sources )
 				sources.Add( api.NewSource.Invoke( [Path.GetFullPath( roots.Resolve( x.Path ) ), x.Fingerprint, x.Bytes] ) );
-			return api.NewResult.Invoke( [.. parts, sources] );
+			if ( api.Covered is null )
+				return api.NewResult.Invoke( [.. parts, sources] );
+
+			var covered = new List<string>( Covered.Count );
+			foreach ( var x in Covered )
+				covered.Add( Path.GetFullPath( roots.Resolve( x ) ) );
+			return api.NewResult.Invoke( [.. parts, sources, covered] );
 		}
 	}
 

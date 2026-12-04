@@ -4,10 +4,12 @@ namespace Toolgun.Hook.Compile;
 
 /// <summary>
 /// Sandbox.ContentBuild as the compile-cache uses it: the compiler, a job, its result and their
-/// parts, found by name and checked for shape. Two shapes are known: sbox-public's, and the one
-/// s&amp;box 26.12 ships, where a compile may declare child sources (assets that exist only as
-/// bytes the compile reports: CompileResult.Sources) and a job may compile one of them
-/// (CompileJob.Input: those bytes in a file beside the job's staging folder, and their fingerprint).
+/// parts, found by name and checked for shape. Three shapes are known: sbox-public's of
+/// November 2026; the one s&amp;box 26.12 ships, where a compile may declare child sources (assets
+/// that exist only as bytes the compile reports: CompileResult.Sources) and a job may compile one
+/// of them (CompileJob.Input: those bytes in a file beside the job's staging folder, and their
+/// fingerprint); and sbox-public's of December 2026, whose result also names the files a special
+/// dependency stands for (CompileResult.Covered: a material's shader, read through its fingerprint).
 /// Every type the cache keys on or makes must have exactly the properties it knows, so that a new
 /// part of a job or a result leaves s&amp;box as shipped instead of being left out of the cache.
 /// </summary>
@@ -33,6 +35,9 @@ internal sealed class AssetTypes
 	internal PropertyInfo Sources, SourcePath, SourceFingerprint, SourceBytes;
 	internal ConstructorInfo NewSource;
 	internal Type ListOfSource;
+
+	// Files special dependencies stand for; null in the shapes without them.
+	internal PropertyInfo Covered;
 
 	/// <summary>
 	/// The content build's types, or null with what is gone or has another shape.
@@ -70,7 +75,8 @@ internal sealed class AssetTypes
 		// Either part of child sources makes this the shape that has them, all of it.
 		var jobInput = job.GetProperty( "Input" );
 		var sources = result.GetProperty( "Sources" );
-		var children = jobInput is not null || sources is not null;
+		var covered = result.GetProperty( "Covered" );
+		var children = jobInput is not null || sources is not null || covered is not null;
 		var childInput = children ? Get( "JobInput" ) : null;
 		var child = children ? Get( "ChildSource" ) : null;
 		if ( missing is not null )
@@ -136,7 +142,7 @@ internal sealed class AssetTypes
 			ReadSource = read.GetProperty( "Source" ),
 			ReadCompiled = read.GetProperty( "Compiled" ),
 			ReadOrderOnly = read.GetProperty( "OrderOnly" ),
-			NewResult = result.GetConstructor( children ? [.. made, ListOf( child )] : made ),
+			NewResult = result.GetConstructor( [.. made, .. children ? [ListOf( child )] : Type.EmptyTypes, .. covered is not null ? [strings] : Type.EmptyTypes] ),
 			NewInput = input.GetConstructor( [text, flag, number, flag] ),
 			NewSpecial = special.GetConstructor( [text, number, text, number] ),
 			NewRead = read.GetConstructor( [text, text, flag] ),
@@ -169,9 +175,7 @@ internal sealed class AssetTypes
 		Need( Is( found.Success, flag ) && Is( found.ResultLog, text ) && Is( found.Outputs, strings )
 			&& Is( found.Inputs, ListOf( input ) ) && Is( found.Specials, ListOf( special ) ) && Is( found.Arguments, strings ) && Is( found.Prerequisites, ListOf( read ) )
 			&& found.NewResult is not null
-			&& (children
-				? Exactly( result, "Success", "Log", "Outputs", "Inputs", "Special", "Arguments", "Prerequisites", "Sources" )
-				: Exactly( result, "Success", "Log", "Outputs", "Inputs", "Special", "Arguments", "Prerequisites" )), "CompileResult" );
+			&& Exactly( result, ["Success", "Log", "Outputs", "Inputs", "Special", "Arguments", "Prerequisites", .. children ? ["Sources"] : Array.Empty<string>(), .. covered is not null ? ["Covered"] : Array.Empty<string>()] ), "CompileResult" );
 		Need( Is( found.InputPath, text ) && Is( found.InputExists, flag ) && Is( found.InputChecksum, number ) && Is( found.InputGame, flag )
 			&& found.NewInput is not null && Exactly( input, "Path", "Exists", "Checksum", "Game" ), "InputFact" );
 		Need( Is( found.SpecialCompiler, text ) && Is( found.SpecialData, number ) && Is( found.SpecialName, text ) && Is( found.SpecialFingerprint, number )
@@ -196,6 +200,12 @@ internal sealed class AssetTypes
 				&& Exactly( childInput, "File", "Fingerprint" ), "CompileJob.Input (JobInput)" );
 			Need( Is( sources, ListOf( child ) ) && Is( found.SourcePath, text ) && Is( found.SourceFingerprint, number ) && Is( found.SourceBytes, T( typeof( byte[] ) ) )
 				&& found.NewSource is not null && Exactly( child, "Source", "Fingerprint", "Bytes" ), "CompileResult.Sources (ChildSource)" );
+
+			if ( covered is not null )
+			{
+				found.Covered = covered;
+				Need( Is( covered, strings ), "CompileResult.Covered" );
+			}
 		}
 
 		wrong = missing;
