@@ -814,7 +814,6 @@ envelope_corrections :: proc(fx: ^Fixer, loop: bool) -> (kept, opposed: int) {
 
 // The least curve at or over m whose change between frames f - 1 and f is at
 // most rates[f] (round the seam, rates[0], when loop): two sweeps each way.
-@(private = "file")
 envelope_cone :: proc(m, rates: []f32, loop: bool) {
 	frames := len(m)
 	for _ in 0 ..< (loop ? 2 : 1) {
@@ -2416,7 +2415,6 @@ peak_hold :: proc(values: []f32, blend: int, wrap: bool) {
 HELD_FIT :: 1024
 
 // A unit quaternion (w >= 0) as its turn's axis times its angle.
-@(private = "file")
 rotation_vector :: proc(q: quaternion128) -> [3]f32 {
 	v := [3]f32{imag(q), jmag(q), kmag(q)}
 	s := linalg.length(v)
