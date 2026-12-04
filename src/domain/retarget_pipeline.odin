@@ -27,6 +27,9 @@ Retarget_Pass :: enum u8 {
 	// Limb reach (after toyxyz-blender-retargeter), off by default
 	// (retarget_reach.odin).
 	Reach,
+	// Egocentric mapping of the arms' surface relations (step 1c, after
+	// Molla et al. 2018; retarget_egocentric.odin), off by default.
+	Egocentric,
 	Foot_Contacts,
 	Contacts,
 	Patch_Match,
@@ -42,6 +45,7 @@ Retarget_Pass_Proc :: #type proc(job: ^Retarget_Job, clip: ^Clip, report: ^Retar
 RETARGET_PASSES := #partial [Retarget_Pass]Retarget_Pass_Proc {
 	.Baseline      = baseline_pass,
 	.Reach         = reach_pass,
+	.Egocentric    = egocentric_pass,
 	.Foot_Contacts = foot_contacts_pass,
 	.Patch_Match   = patch_match_pass,
 	.Contacts      = contacts_pass,
@@ -82,6 +86,7 @@ Retarget_Options :: struct {
 	source_contacts: Source_Contact_Options,
 	// Limb reach: travel, ankle and wrist reach, floor markers, strength.
 	reach:       Reach_Options,
+	egocentric:  Egocentric_Options,
 }
 
 DEFAULT_RETARGET_OPTIONS :: Retarget_Options {
@@ -98,6 +103,7 @@ DEFAULT_RETARGET_OPTIONS :: Retarget_Options {
 	check       = DEFAULT_CHECK,
 	source_contacts = DEFAULT_SOURCE_CONTACTS,
 	reach       = DEFAULT_REACH,
+	egocentric  = DEFAULT_EGOCENTRIC,
 }
 
 // One source clip and the two rigs it goes between, with what the passes share.
@@ -164,15 +170,16 @@ Retarget_Report :: struct {
 	// How the result keeps the source's contacts.
 	contacts:     Source_Contact_Report,
 	reach:        Reach_Report,
+	egocentric:   Egocentric_Report,
 }
 
 // The pass order: with options.patch, Patch_Match in place of Contacts and
 // before the foot contacts. Limb reach follows the baseline.
-retarget_pass_order :: proc(options: Retarget_Options) -> [6]Retarget_Pass {
+retarget_pass_order :: proc(options: Retarget_Options) -> [7]Retarget_Pass {
 	if options.patch {
-		return {.Baseline, .Reach, .Patch_Match, .Foot_Contacts, .Penetration, .Final_Check}
+		return {.Baseline, .Reach, .Egocentric, .Patch_Match, .Foot_Contacts, .Penetration, .Final_Check}
 	}
-	return {.Baseline, .Reach, .Foot_Contacts, .Contacts, .Penetration, .Final_Check}
+	return {.Baseline, .Reach, .Egocentric, .Foot_Contacts, .Contacts, .Penetration, .Final_Check}
 }
 
 // Carries job.source_clip onto job.target through every enabled pass, in order.

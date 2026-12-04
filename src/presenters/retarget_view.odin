@@ -13,6 +13,7 @@ retarget_steps_text :: proc(passes: bit_set[domain.Retarget_Pass]) -> string {
 	step_of := [domain.Retarget_Pass]int {
 		.Baseline      = 1,
 		.Reach         = 1,
+		.Egocentric    = 1,
 		.Foot_Contacts = 2,
 		.Contacts      = 4,
 		.Penetration   = 5,
@@ -245,6 +246,7 @@ chain_span :: proc(skeleton: domain.Skeleton, chain: domain.Chain) -> string {
 RETARGET_PASS_LABELS := [domain.Retarget_Pass]string {
 	.Baseline      = "1 · Baseline",
 	.Reach         = "1b · Limb reach (toyxyz)",
+	.Egocentric    = "1c · Egocentric arm mapping (Molla et al.)",
 	.Foot_Contacts = "2 · Foot contacts",
 	.Contacts      = "3-4 · Sphere proxies and contact terms",
 	.Patch_Match   = "6 · Patch matching, when the bodies differ",
@@ -256,6 +258,7 @@ RETARGET_PASS_LABELS := [domain.Retarget_Pass]string {
 RETARGET_PASS_NAMES := [domain.Retarget_Pass]string {
 	.Baseline      = "baseline",
 	.Reach         = "reach",
+	.Egocentric    = "egocentric",
 	.Foot_Contacts = "contacts",
 	.Contacts      = "proxies",
 	.Patch_Match   = "patch",

@@ -21,6 +21,10 @@ Source_Contact_Options :: struct {
 	// A fraction of the source's height: a contact this near where a thigh
 	// joins the hips is on the hips.
 	crease:  f32,
+	// Frames in a row a pair must touch at full weight for the final check
+	// to count it as an intended contact; shorter touches (a swinging hand
+	// brushing a thigh) are brushes, reported apart and never lost.
+	sustain: int,
 }
 
 DEFAULT_SOURCE_CONTACTS :: Source_Contact_Options {
@@ -28,6 +32,7 @@ DEFAULT_SOURCE_CONTACTS :: Source_Contact_Options {
 	release = 0.03,
 	keep    = 0.01,
 	crease  = 0.15,
+	sustain = 12,
 }
 
 // On frame, the target's segment a (a forearm or hand) is to touch its part
@@ -49,11 +54,15 @@ Source_Contacts :: struct {
 }
 
 Source_Contact_Report :: struct {
-	// Frame and pair goals at full weight, the frames with any, and those
-	// whose surfaces end farther apart than keep.
+	// Frame and pair goals at full weight held for options.sustain frames,
+	// the frames with any goal, and those whose surfaces end farther apart
+	// than keep.
 	contacts:    int,
 	frames:      int,
 	lost:        int,
+	// Shorter touches at full weight, and those ending apart.
+	brushes:      int,
+	brushes_open: int,
 	// The widest gap at full weight (metres; negative when every pair is
 	// pressed in), its frame and the slots of the two parts.
 	worst_gap:   f32,
@@ -302,6 +311,7 @@ source_contact_check :: proc(body: Contact_Body, clip: Clip, contacts: Source_Co
 		}
 	})
 	reach := 0.1 * body.height
+	sustained := contacts_sustained(contacts, frames, options.sustain)
 	for f in 0 ..< frames {
 		first, last := contacts.start[f], contacts.start[f + 1]
 		if first == last {
@@ -312,9 +322,14 @@ source_contact_check :: proc(body: Contact_Body, clip: Clip, contacts: Source_Co
 			if c.weight < 1 {
 				continue
 			}
-			report.contacts += 1
 			gap := min(w.gaps[int(first) + i], reach)
 			metres := gap * unit
+			if !sustained[int(first) + i] {
+				report.brushes += 1
+				report.brushes_open += int(metres > options.keep)
+				continue
+			}
+			report.contacts += 1
 			if metres > options.keep {
 				report.lost += 1
 			}
@@ -329,6 +344,51 @@ source_contact_check :: proc(body: Contact_Body, clip: Clip, contacts: Source_Co
 		report.worst_gap = 0
 	}
 	return
+}
+
+// Which full-weight contacts belong to a run of at least sustain frames in a
+// row on which the same pair touches at full weight.
+contacts_sustained :: proc(contacts: Source_Contacts, frames, sustain: int, allocator := context.temp_allocator) -> []bool {
+	out := make([]bool, len(contacts.contacts), allocator)
+	Key :: [3]i32
+	// Each pair's current run: its last frame and the contacts in it.
+	Run :: struct {
+		last:  int,
+		items: [dynamic]int,
+	}
+	runs := make(map[Key]Run, 16, context.temp_allocator)
+	close_run :: proc(run: ^Run, sustain: int, out: []bool) {
+		if len(run.items) >= sustain {
+			for i in run.items {
+				out[i] = true
+			}
+		}
+		clear(&run.items)
+	}
+	for f in 0 ..< frames {
+		for c, i in contacts.contacts[contacts.start[f]:contacts.start[f + 1]] {
+			if c.weight < 1 {
+				continue
+			}
+			key := Key{c.a, c.b, c.also}
+			if key not_in runs {
+				runs[key] = Run{last = -2, items = make([dynamic]int, 0, 32, context.temp_allocator)}
+			}
+			run := &runs[key]
+			if run.last == f {
+				continue
+			}
+			if run.last != f - 1 {
+				close_run(run, sustain, out)
+			}
+			run.last = f
+			append(&run.items, int(contacts.start[f]) + i)
+		}
+	}
+	for _, &run in runs {
+		close_run(&run, sustain, out)
+	}
+	return out
 }
 
 // The pairs of parts in contact on frame f: bit a * 8 + b and b * 8 + a for
