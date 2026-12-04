@@ -3,6 +3,7 @@
 // changes so background work can tell whether its copy is still current.
 package domain
 
+import "base:runtime"
 import "core:fmt"
 import "core:strings"
 
@@ -76,6 +77,9 @@ rig_wizard_load :: proc(w: ^Rig_Wizard, character: ^Rig_Character, allocator := 
 	exact := rig_exact_enter(w.exact)
 	defer rig_exact_leave(exact)
 	rig_progress_stage(.Body)
+	// What detection measures in passing goes with it (on a dense mesh,
+	// hundreds of megabytes).
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	anatomy, error := rig_body_detector_detect(character, .Auto, nil, allocator)
 	if rig_cancelled() {
 		return RIG_CANCELLED
@@ -114,6 +118,7 @@ rig_wizard_reset :: proc(w: ^Rig_Wizard, pose: Rig_Character_Pose = .Auto, alloc
 	exact := rig_exact_enter(w.exact)
 	defer rig_exact_leave(exact)
 	rig_progress_stage(.Body)
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	anatomy, error := rig_body_detector_detect(w.character, pose, nil, allocator)
 	if rig_cancelled() {
 		return RIG_CANCELLED
@@ -186,6 +191,7 @@ rig_wizard_continue :: proc(w: ^Rig_Wizard, allocator := context.allocator) -> s
 	case .Centerline:
 		if w.centerline_changed {
 			rig_progress_stage(.Body)
+			runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 			fitted, error := rig_body_detector_detect(w.character, w.requested_pose, w.anatomy.symmetry_plane_x, allocator)
 			if rig_cancelled() {
 				return RIG_CANCELLED
@@ -222,6 +228,12 @@ rig_wizard_continue :: proc(w: ^Rig_Wizard, allocator := context.allocator) -> s
 		// proxy (rig_proxy.odin), except on the library's exact path.
 		proxy := w.exact ? nil : rig_proxy_of(w.character)
 		subject := proxy != nil ? proxy.character : w.character
+		if proxy != nil {
+			// The full mesh's detection caches (its welded surfaces and
+			// visibility) are rebuilt if detection runs again: the index
+			// starts over bare before the proxy is rigged.
+			rig_sections_register(w.character)
+		}
 		// A proxy's rig is only needed until its weights reach the dense
 		// mesh: it is fitted on a heap of its own, freed after the transfer.
 		scratch: Rig_Scratch
@@ -281,7 +293,10 @@ rig_wizard_detect_hand :: proc(w: ^Rig_Wizard, side: Rig_Side) {
 		}
 	}
 	rig_progress_stage(.Hands)
-	rig_hand_detector_detect(w.character, a, side, w.finger_counts[side])
+	{
+		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+		rig_hand_detector_detect(w.character, a, side, w.finger_counts[side])
+	}
 	if w.hand_refiner.refine == nil || rig_cancelled() {
 		return
 	}
