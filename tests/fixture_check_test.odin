@@ -26,8 +26,10 @@ CHECKED_EXTENSIONS :: []string{".fbx", ".glb", ".gltf", ".vrm", ".bvh", ".vmdl",
 
 // The rigger's fixtures (rigger/): meshes it rigs, so without skeletons on
 // purpose, and candidates it is tried on, not files the retargeter reads.
+// The weapon importer's (weapons/): guns with their textures in a folder
+// beside models/, as the packs ship them.
 @(private = "file")
-UNCHECKED_FOLDERS :: []string{"rigger"}
+UNCHECKED_FOLDERS :: []string{"rigger", "weapons"}
 
 @(private = "file")
 collect :: proc(folder: string, out: ^[dynamic]string) {

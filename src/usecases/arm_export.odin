@@ -623,10 +623,14 @@ arm_export :: proc(s: Services, request: Arm_Convert_Request, target: ^Arm_Targe
 	folder := strings.concatenate({output_model[:len(output_model) - 5], "_animations"})
 	bind_path := strings.concatenate({folder, "/bind.dmx"})
 	arm_put(&files, join({assets, bind_path}), write_arm_dmx(target.rig, rest_clip(target.rig), space, "bindPose"))
+	// A model's helpers are its constraints' to drive; an FBX's arms have none,
+	// so their bake (twist bones posed from the hand) is written.
 	excluded := make([]bool, len(target.rig.bones))
-	for h in target.mapping.hands {
-		for b in h.helpers {
-			excluded[b] = true
+	if target.kind != .Fbx {
+		for h in target.mapping.hands {
+			for b in h.helpers {
+				excluded[b] = true
+			}
 		}
 	}
 	entries := make([dynamic]vmdl.Hand_Anim_Entry)
@@ -865,7 +869,9 @@ arm_import_target :: proc(s: Services, target: ^Arm_Target, assets: string, file
 	if !ok {
 		return fmt.aprintf("cannot read %s", target.path)
 	}
-	stem := arm_safe_name(filepath.stem(filepath.base(target.path)), context.temp_allocator)
+	// Lower case: s&box looks resource paths up lower-cased, which misses a
+	// folder named PSX_FPS_Unarmed_… on a case-sensitive disk (Linux).
+	stem := strings.to_lower(arm_safe_name(filepath.stem(filepath.base(target.path)), context.temp_allocator), context.temp_allocator)
 	folder := strings.concatenate({"models/hand_retargeter/targets/", stem, "_", arm_content_key(data, context.temp_allocator), "_rig9"})
 	model_asset := strings.concatenate({folder, "/hands.vmdl"})
 	to_cm := units_to_cm(reading.skeleton)
@@ -933,6 +939,23 @@ arm_import_target :: proc(s: Services, target: ^Arm_Target, assets: string, file
 					x = {domain.arm_rotate(ENGINE_TURN, x.pos), domain.arm_normalize_q(ENGINE_TURN * x.rot)}
 				}
 				arm.locals[f * n + k] = x
+			}
+			if len(target.ik_hands) > 0 {
+				// A hand moved under its forearm: its take is under the IK
+				// control the file hangs it from.
+				frame := arm.locals[f * n:(f + 1) * n]
+				world := make([]domain.Arm_XForm, n, context.temp_allocator)
+				domain.arm_to_world(rig, frame, world)
+				for moved in target.ik_hands {
+					hand, file_parent := moved[0], moved[1]
+					x := frame[hand]
+					if file_parent >= 0 {
+						x = domain.arm_compose(world[file_parent], x)
+					} else if y_up {
+						x = {domain.arm_rotate(ENGINE_TURN, x.pos), domain.arm_normalize_q(ENGINE_TURN * x.rot)}
+					}
+					frame[hand] = domain.arm_to_local(world[rig.bones[hand].parent], x)
+				}
 			}
 			if len(target.turns) > 0 {
 				domain.arm_turn_locals(rig, target.turns, arm.locals[f * n:(f + 1) * n])

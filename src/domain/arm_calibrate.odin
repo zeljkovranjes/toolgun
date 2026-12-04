@@ -22,6 +22,8 @@ Rotation_Pair :: struct {
 Wrist_Motion :: struct {
 	source, target:       int,
 	upper_arm, forearm:   int,
+	// The target's clavicle (-1 unmapped), which carries the shoulder.
+	clavicle:             int,
 	basis:                quaternion128,
 	scale:                f32,
 	bend_axis:            [3]f32,
@@ -29,6 +31,9 @@ Wrist_Motion :: struct {
 	source_grip_local:    [3]f32,
 	target_grip_local:    [3]f32,
 	has_twist_helpers:    bool,
+	// The forearm's twist bones (parents first) and the share of the hand's
+	// twist each takes, for a model with nothing to drive them.
+	twist:                []Twist_Share,
 	source_forearm:       int,
 	source_upper_arm:     int,
 }
@@ -47,6 +52,11 @@ Digit_Distribution :: struct {
 Shoulder_Position :: struct {
 	bone: int,
 	pos:  [3]f32,
+}
+
+Twist_Share :: struct {
+	bone:     int,
+	fraction: f32,
 }
 
 // A calibration shared by every pose and clip of these two rigs.
@@ -293,14 +303,37 @@ calibrate_hands :: proc(source: Arm_Skeleton, source_map: Hand_Mapping, target: 
 		source_dorsal := arm_rotate(source_palm, {0, 0, 1})
 		target_dorsal := arm_rotate(target_palm, {0, 0, 1})
 		twist_helpers := false
+		twist := make([dynamic]Twist_Share)
 		for h in target_hand.helpers {
-			twist_helpers ||= strings.contains(strings.to_lower(target.bones[h].name, context.temp_allocator), "twist")
+			if !strings.contains(strings.to_lower(target.bones[h].name, context.temp_allocator), "twist") {
+				continue
+			}
+			twist_helpers = true
+			// A forearm twist bone takes the hand's twist by how far along the
+			// forearm the middle of its span lies (WRAD's Twist0 a quarter,
+			// Twist1 three quarters).
+			lower, wrist := target_hand.forearm, target_hand.wrist
+			if lower < 0 || !arm_descends(target, h, lower) || arm_descends(target, h, wrist) {
+				continue
+			}
+			elbow := target.rest_world[lower].pos
+			along := target.rest_world[wrist].pos - elbow
+			if arm_length2(along) < 1e-8 {
+				continue
+			}
+			tail := target.rest_world[wrist].pos
+			if len(target.children[h]) > 0 {
+				tail = target.rest_world[target.children[h][0]].pos
+			}
+			middle := (target.rest_world[h].pos + tail) * 0.5
+			append(&twist, Twist_Share{h, clamp(arm_dot(middle - elbow, along) / arm_length2(along), 0, 1)})
 		}
 		append(&wrist_motion, Wrist_Motion{
 			source               = source_hand.wrist,
 			target               = target_hand.wrist,
 			upper_arm            = target_hand.upper_arm,
 			forearm              = target_hand.forearm,
+			clavicle             = target_hand.clavicle,
 			basis                = arm_normalize_q(target_palm * arm_conj(source_palm)),
 			scale                = arm_reach_length(target, target_hand) / max(arm_reach_length(source, source_hand), 1e-5),
 			bend_axis            = target_dorsal,
@@ -308,6 +341,7 @@ calibrate_hands :: proc(source: Arm_Skeleton, source_map: Hand_Mapping, target: 
 			source_grip_local    = grip_local(source, source_hand),
 			target_grip_local    = grip_local(target, target_hand),
 			has_twist_helpers    = twist_helpers,
+			twist                = twist[:],
 			source_forearm       = source_hand.forearm,
 			source_upper_arm     = source_hand.upper_arm,
 		})
@@ -701,7 +735,7 @@ fit_target :: proc(rig: Arm_Skeleton, mapping: Hand_Mapping) -> Target_Fit {
 			}
 		}
 		if same == 1 && h.upper_arm >= 0 && h.forearm >= 0 && valid(rig, h.upper_arm) && valid(rig, h.forearm) && valid(rig, h.wrist) &&
-		   h.upper_arm != h.forearm && h.forearm != h.wrist && arm_descends(rig, h.forearm, h.upper_arm) && arm_descends(rig, h.wrist, h.forearm) {
+		   h.upper_arm != h.forearm && h.forearm != h.wrist && arm_descends(rig, h.forearm, h.upper_arm) {
 			append(&arms, h)
 		}
 	}

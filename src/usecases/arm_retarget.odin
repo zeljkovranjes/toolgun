@@ -107,6 +107,10 @@ Arm_Target :: struct {
 	// in those frames, file_skeleton as the file has it (its takes' frames).
 	turns:     []quaternion128,
 	file_skeleton: model.Skeleton,
+	// Hands an FBX target hung under IK controls, moved under their
+	// forearms: the hand and the parent the file gives it (its takes'
+	// frame for that hand).
+	ik_hands:  [][2]int,
 	notes:     []string,
 }
 
@@ -133,6 +137,35 @@ parent_scales :: proc(skeleton: model.Skeleton) -> [][3]f32 {
 		out[i] = b.parent >= 0 ? out[b.parent] * skeleton.bones[b.parent].rest.scale : 1
 	}
 	return out
+}
+
+// Hangs each hand that hangs under an IK control (para's FPS arms:
+// hand.R under hand.R.control, the arm chain ending at forearm.R) under its
+// forearm, where it rests: the hand and the parent the file gave it. A
+// forearm listed after its hand stays as it is (parents come first).
+@(private)
+arm_attach_ik_hands :: proc(skeleton: ^model.Skeleton) -> [][2]int {
+	rig := arm_rig_of(domain.engine_space(skeleton^, context.temp_allocator), 1, context.temp_allocator)
+	mapping := domain.detect_hands(rig, nil, context.temp_allocator)
+	moved := make([dynamic][2]int)
+	bones: []model.Bone
+	worlds := make([]model.Transform, len(skeleton.bones), context.temp_allocator)
+	model.rest_world(skeleton^, worlds)
+	for h in mapping.hands {
+		if h.forearm < 0 || h.forearm > h.wrist || domain.arm_descends(rig, h.wrist, h.forearm) {
+			continue
+		}
+		if bones == nil {
+			bones = slice.clone(skeleton.bones)
+		}
+		append(&moved, [2]int{h.wrist, bones[h.wrist].parent})
+		bones[h.wrist].parent = h.forearm
+		bones[h.wrist].rest = model.transform_mul(model.transform_inverse(worlds[h.forearm]), worlds[h.wrist])
+	}
+	if bones != nil {
+		skeleton.bones = bones
+	}
+	return moved[:]
 }
 
 // A model's rig rested at its compiled bind, bone by bone where the compiled
@@ -879,6 +912,11 @@ arm_open_target :: proc(s: Services, path: string, engine_path := "", project :=
 		}
 		target.reading = reading
 		append(&notes, ..reading.notes)
+		target.ik_hands = arm_attach_ik_hands(&target.reading.skeleton)
+		if len(target.ik_hands) > 0 {
+			append(&notes, "Moved the hands from their IK controls under their forearms, as the arms deform, so a weapon graph's IK bends the arm to the hand.")
+		}
+		reading = target.reading
 		engine := domain.engine_space(reading.skeleton)
 		rig := arm_rig_of(engine, units_to_cm(reading.skeleton))
 		fit := domain.fit_target(rig, domain.detect_hands(rig, nil, context.temp_allocator))
@@ -1062,6 +1100,8 @@ arm_bake :: proc(s: Services, source: Arm_Source, clip_index: int, target: Arm_T
 		return
 	}
 	effective, note := domain.bake_options({source.rig, source.mapping, source.axes, source.is_model}, target.rig, target.mapping, options)
+	// An FBX's arms come with no constraint to drive their twist bones.
+	effective.bake_twist_bones = target.kind == .Fbx
 	result: domain.Arm_Clip
 	if result, error = domain.bake_clip(profile, original, effective); error != "" {
 		return
