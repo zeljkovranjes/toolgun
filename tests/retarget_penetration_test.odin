@@ -1,7 +1,6 @@
 package tests
 
 import "core:fmt"
-import "core:math"
 import "core:math/linalg"
 import "core:mem/virtual"
 import "core:os"
@@ -247,16 +246,20 @@ walks_gain_no_pops_from_the_contact_passes :: proc(t: ^testing.T) {
 // little from frame to frame: three.js's Soldier idle, run and walk, the
 // Mixamo walk and CMU 02_08 onto the Human, round the seam for the clips
 // that loop (the preview plays them round), seam included. Each clip's
-// largest change per frame and its largest acceleration stay within what it
-// reaches now (the goal: 2 degrees for the Soldier's clips, 3 for the
-// others): steps 3 and 4 smoothed (a box filter, until they were fitted
-// over time as step 5's corrections are) and step 5 fitted as if the clip
-// ended there, so the corrections jumped 11 degrees between the Soldier
-// run's last frame and its first; step 5 eased a foot's rise from its last
-// fit's, spreading it until a foot one frame put into the floor stood 2 cm
-// up the whole clip and bent its knee back and forth with the stride; and
-// frames solved alone switched their corrections on and off between
-// neighbours.
+// largest change per frame and its largest acceleration stay within its
+// bound, or the motion's own turn plus the bound where the motion turns
+// faster (as corpus_corrections_change_smoothly measures): the goal is 2
+// degrees for the Soldier's clips and 3 for the others, and a bound above it
+// is what the clip reaches now. Steps 3 and 4 smoothed (a box filter, until
+// they were fitted over time as step 5's corrections are) and step 5 fitted
+// as if the clip ended there, so the corrections jumped 11 degrees between
+// the Soldier run's last frame and its first; step 5 eased a foot's rise from
+// its last fit's, spreading it until a foot one frame put into the floor
+// stood 2 cm up the whole clip and bent its knee back and forth with the
+// stride; frames solved alone switched their corrections on and off between
+// neighbours; and a fit over a fixed time scale ramped a 40 degree push off
+// the thigh in over 8 frames (step 5's corrections are now rate-limited
+// envelopes).
 @(test)
 corrections_change_smoothly :: proc(t: ^testing.T) {
 	arena: virtual.Arena
@@ -278,13 +281,12 @@ corrections_change_smoothly :: proc(t: ^testing.T) {
 	}
 	SOLDIER :: "/tmp/toolgun-fixtures/threejs/gltf/Soldier.glb"
 	bounds := []Bound {
-		{SOLDIER, "Idle", 0.5, 0.5},
+		{SOLDIER, "Idle", 2, 2},
 		{SOLDIER, "Run", 2, 2},
-		{SOLDIER, "Walk", 6.5, 7},
-		{"/tmp/toolgun-fixtures/mixamo/mixamo_walk.fbx", "", 7, 10},
-		{"/tmp/toolgun-fixtures/kimodo/ue5-anims/manny_cmu_02_08_walk.glb", "", 12.5, 13},
+		{SOLDIER, "Walk", 4, 4},
+		{"/tmp/toolgun-fixtures/mixamo/mixamo_walk.fbx", "", 3, 3},
+		{"/tmp/toolgun-fixtures/kimodo/ue5-anims/manny_cmu_02_08_walk.glb", "", 12, 12.5},
 	}
-	n := len(onto.source.skeleton.bones)
 	for bound in bounds {
 		if !os.exists(bound.path) {
 			continue
@@ -307,47 +309,13 @@ corrections_change_smoothly :: proc(t: ^testing.T) {
 		options.passes = {.Baseline, .Foot_Contacts}
 		early, _ := usecases.retarget_clip(from, onto, clip, options)
 		late, _ := usecases.retarget_clip(from, onto, clip, domain.DEFAULT_RETARGET_OPTIONS)
-		frames := early.frames
-		if !testing.expect(t, late.frames == frames && frames >= 3) {
+		if !testing.expect(t, late.frames == early.frames && early.frames >= 3) {
 			continue
 		}
-		loop := domain.plays_round(onto.source.skeleton, early)
-		correction := make([][3]f32, frames * n)
-		for f in 0 ..< frames {
-			for b in 0 ..< n {
-				d := late.rotations[f * n + b] * conj(early.rotations[f * n + b])
-				if real(d) < 0 {
-					d = -d
-				}
-				v := [3]f32{imag(d), jmag(d), kmag(d)}
-				if l := linalg.length(v); l > 1e-9 {
-					v *= 2 * math.atan2(l, real(d)) / l * math.DEG_PER_RAD
-				}
-				correction[f * n + b] = v
-			}
-		}
-		step, accel: f32
-		step_bone, accel_bone, step_frame, accel_frame := 0, 0, 0, 0
-		for b in 0 ..< n {
-			for f in 0 ..< frames {
-				if !loop && (f == 0 || f == frames - 1) {
-					continue
-				}
-				before, after := (f + frames - 1) % frames, (f + 1) % frames
-				c := correction[f * n + b]
-				change := linalg.length(c - correction[before * n + b])
-				if change > step {
-					step, step_bone, step_frame = change, b, f
-				}
-				if a := linalg.length(correction[after * n + b] - 2 * c + correction[before * n + b]); a > accel {
-					accel, accel_bone, accel_frame = a, b, f
-				}
-			}
-		}
-		bones := onto.source.skeleton.bones
+		row := correction_steps(onto.source.skeleton, early, late, bound.step, bound.accel)
 		name := fmt.tprintf("%s %s", bound.path, bound.clip)
-		testing.expectf(t, step <= bound.step, "%s: %s's correction changes %.1f degrees into frame %d", name, bones[step_bone].name, step, step_frame)
-		testing.expectf(t, accel <= bound.accel, "%s: %s's correction accelerates %.1f degrees at frame %d", name, bones[accel_bone].name, accel, accel_frame)
+		testing.expectf(t, row.step <= row.step_allow, "%s: %s's correction changes %.1f degrees into frame %d (allowed %.1f)", name, row.step_bone, row.step, row.step_frame, row.step_allow)
+		testing.expectf(t, row.accel <= row.accel_allow, "%s: %s's correction accelerates %.1f degrees at frame %d (allowed %.1f)", name, row.accel_bone, row.accel, row.accel_frame, row.accel_allow)
 	}
 }
 

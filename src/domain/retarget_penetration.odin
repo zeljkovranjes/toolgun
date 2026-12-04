@@ -93,6 +93,9 @@ Penetration_Pass_Report :: struct {
 	max_turn: f32,
 	// Frames the solve over time left failing, solved alone after it.
 	resolved: int,
+	// Frames the envelopes left failing, which keep the solve's pose, and
+	// bone-frames where two intervals' envelopes turn a bone opposite ways.
+	kept, opposed: int,
 }
 
 // What a bone is to the solver.
@@ -421,6 +424,7 @@ retarget_penetration :: proc(setup: ^Contact_Setup, clip: ^Clip, options: Penetr
 		fx.sides = &sides
 		if options.smooth > 0 {
 			report.resolved = space_time(&fx, work[:], loop)
+			report.kept, report.opposed = envelope_corrections(&fx, loop)
 		}
 	}
 
@@ -536,6 +540,369 @@ ground_lift :: proc(setup: ^Contact_Setup, clip: ^Clip, kin: ^Kinematics, option
 // to reach back down when the hips are raised.
 @(private = "file")
 LIFT_RESTING :: 0.08
+
+// Step 5's corrections as rate-limited envelopes. Each bone's correction
+// (its turn off the input, a rotation vector in its parent's frame) over each
+// interval it is needed in is a magnitude about one axis (the interval's mean
+// way) and what is left across it. The magnitude becomes the least curve that
+// is at least what each frame needs and changes no faster than the bone may
+// (its own turn, or ENVELOPE_RATE where it turns less, less ENVELOPE_SLACK): a
+// cone from each frame's need, so a correction ramps in before the frames
+// that need it instead of jumping there, however large it is. Smoothed a
+// little and put back under the cone for its acceleration. The legs are put
+// back on their feet after. A frame the envelope leaves failing (a turn
+// begun early that runs into another part) is pushed out from there and its
+// push becomes its need, the envelopes again; one still failing after
+// ENVELOPE_ROUNDS keeps the solve's pose. Returns the frames that keep it and
+// the bone-frames where two intervals' envelopes turn a bone opposite ways.
+@(private = "file")
+envelope_corrections :: proc(fx: ^Fixer, loop: bool) -> (kept, opposed: int) {
+	clip, body := fx.clip, fx.body
+	frames, n, parts := clip.frames, clip.bone_count, len(body.parts)
+	if frames < 3 {
+		return
+	}
+	every := make([]int, frames, context.temp_allocator)
+	for &f, i in every {
+		f = i
+	}
+	fix_run(fx, every, false)
+	was_clean := slice.clone(fx.clean, context.temp_allocator)
+	solved := slice.clone(clip.rotations[:frames * n], context.temp_allocator)
+	solved_offsets := slice.clone(fx.offsets[:frames * parts], context.temp_allocator)
+	enveloped := make([]bool, n, context.temp_allocator)
+	for i in 0 ..< n {
+		#partial switch fx.kin.kind[i] {
+		case .Trunk, .Girdle, .Limb, .Hinge, .End:
+			enveloped[i] = true
+		}
+	}
+	for leg in fx.kin.legs {
+		enveloped[leg.ankle] = false
+	}
+	need := make([][3]f32, frames * n, context.temp_allocator)
+	for f in 0 ..< frames {
+		for i in 0 ..< n {
+			need[f * n + i] = correction(fx, f, i)
+		}
+	}
+	// Per bone, each pair of frames' allowed change (into f, from the frame
+	// before; round the seam into frame 0 when loop), radians.
+	rate := make([]f32, frames * n, context.temp_allocator)
+	for f in 0 ..< frames {
+		prev := f > 0 ? f - 1 : frames - 1
+		for i in 0 ..< n {
+			own := rotation_degrees(fx.input[f * n + i].rotation, fx.input[prev * n + i].rotation)
+			rate[i * frames + f] = (max(own, ENVELOPE_RATE) - ENVELOPE_SLACK) * math.RAD_PER_DEG
+		}
+	}
+	out := make([][3]f32, frames * n, context.temp_allocator)
+	req := make([]f32, frames, context.temp_allocator)
+	m := make([]f32, frames, context.temp_allocator)
+	tmp := make([]f32, frames, context.temp_allocator)
+	cap_m := make([]f32, frames, context.temp_allocator)
+	first_axis := make([][3]f32, frames * n, context.temp_allocator)
+	Work :: struct {
+		fx:      ^Fixer,
+		frames:  []int,
+		scratch: []Fix_Scratch,
+		solved:  []quaternion128,
+	}
+	work := Work{fx = fx, scratch = make([]Fix_Scratch, parallel_workers(frames, fx.options.threads, SPACE_TIME_RUN) + 1, context.temp_allocator)}
+	for &sc in work.scratch {
+		sc = fix_scratch_make(body, context.temp_allocator)
+	}
+	// Frames that failed with more turn than they need: held to their need.
+	// So are the frames the solve left penetrating, which keep its pose; one
+	// it left open on a source contact may open, never penetrate.
+	capped := make([]bool, frames, context.temp_allocator)
+	written := make([dynamic]int, 0, frames, context.temp_allocator)
+	was_pen := make([]bool, frames, context.temp_allocator)
+	pen := make([]bool, frames, context.temp_allocator)
+	envelope_penetrating(fx, work.scratch, was_pen)
+	for f in 0 ..< frames {
+		capped[f] = was_pen[f]
+		if !was_pen[f] {
+			append(&written, f)
+		}
+	}
+	failing := make([dynamic]int, 0, frames, context.temp_allocator)
+	for round in 0 ..< ENVELOPE_ROUNDS {
+		slice.zero(out)
+		slice.zero(first_axis)
+		opposed = 0
+		for i in 0 ..< n {
+			if !enveloped[i] {
+				continue
+			}
+			rates := rate[i * frames:][:frames]
+			// The intervals the bone is corrected in: runs of frames, from one
+			// it is not (round the seam when loop).
+			start := 0
+			if loop {
+				for f in 0 ..< frames {
+					if linalg.length(need[f * n + i]) <= ENVELOPE_LEAST * math.RAD_PER_DEG {
+						start = f
+						break
+					}
+				}
+			}
+			for k := 0; k < frames; {
+				f0 := (start + k) % frames
+				if linalg.length(need[f0 * n + i]) <= ENVELOPE_LEAST * math.RAD_PER_DEG {
+					k += 1
+					continue
+				}
+				first := k
+				sum: [3]f32
+				for k < frames && linalg.length(need[((start + k) % frames) * n + i]) > ENVELOPE_LEAST * math.RAD_PER_DEG && (loop || start + k < frames) {
+					sum += need[((start + k) % frames) * n + i]
+					k += 1
+				}
+				if linalg.length2(sum) < 1e-12 {
+					continue
+				}
+				axis := linalg.normalize(sum)
+				slice.zero(req)
+				for j in first ..< k {
+					f := (start + j) % frames
+					c := need[f * n + i]
+					along := linalg.dot(c, axis)
+					req[f] = max(along, 0)
+					// What is across the axis (all of it, turned against
+					// it) stays where it is needed.
+					out[f * n + i] += along < 0 ? c : c - axis * along
+				}
+				copy(m, req)
+				envelope_cone(m, rates, loop)
+				// No more than a capped frame needs, and no faster than the
+				// cone down to it.
+				capped_any := false
+				for f in 0 ..< frames {
+					cap_m[f] = capped[f] ? req[f] : max(f32)
+					capped_any ||= capped[f]
+				}
+				if capped_any {
+					envelope_cap(cap_m, rates, loop)
+					for f in 0 ..< frames {
+						m[f] = max(min(m[f], cap_m[f]), req[f])
+					}
+				}
+				for _ in 0 ..< ENVELOPE_SMOOTHINGS {
+					for f in 0 ..< frames {
+						a, b := f - 1, f + 1
+						if loop {
+							a, b = (a + frames) % frames, b % frames
+						} else {
+							a, b = max(a, 0), min(b, frames - 1)
+						}
+						tmp[f] = max((m[a] + 2 * m[f] + m[b]) * 0.25, req[f])
+					}
+					copy(m, tmp)
+					envelope_cone(m, rates, loop)
+					if capped_any {
+						for f in 0 ..< frames {
+							m[f] = max(min(m[f], cap_m[f]), req[f])
+						}
+					}
+				}
+				for f in 0 ..< frames {
+					if m[f] <= 0 {
+						continue
+					}
+					if seen := &first_axis[f * n + i]; seen^ == {} {
+						seen^ = axis
+					} else if linalg.dot(seen^, axis) < 0 {
+						opposed += 1
+					}
+					out[f * n + i] += axis * m[f]
+				}
+			}
+		}
+		// The clip posed from the envelopes, legs back on their feet.
+		copy(fx.offsets[:frames * parts], solved_offsets)
+		envelope_write(fx, written[:], work.scratch, out, enveloped)
+		fix_run(fx, every, false)
+		envelope_penetrating(fx, work.scratch, pen)
+		clear(&failing)
+		for f in 0 ..< frames {
+			if (!fx.clean[f] && was_clean[f]) || (pen[f] && !was_pen[f]) {
+				append(&failing, f)
+			}
+		}
+		if len(failing) == 0 {
+			return
+		}
+		if round + 1 == ENVELOPE_ROUNDS {
+			break
+		}
+		// Pushed out from there, or else the least share of the way back to
+		// the solve's pose that is clean: the frame's need.
+		work.frames = failing[:]
+		work.solved = solved
+		parallel_for(len(failing), min(len(work.scratch) - 1, parallel_workers(len(failing), fx.options.threads, SPACE_TIME_RUN)), &work, proc(data: rawptr, worker, k: int) {
+			w := (^Work)(data)
+			fx := w.fx
+			sc := &w.scratch[worker]
+			f := w.frames[k]
+			n := fx.clip.bone_count
+			rotations := fx.clip.rotations[f * n:][:n]
+			copy(sc.saved, rotations)
+			if fix_frame(fx, sc, f) {
+				return
+			}
+			lo, hi: f32 = 0, 1
+			for _ in 0 ..< ENVELOPE_HALVINGS {
+				t := (lo + hi) * 0.5
+				for &r, i in rotations {
+					r = linalg.normalize(linalg.quaternion_slerp(sc.saved[i], w.solved[f * n + i], t))
+				}
+				body_pose_frame(fx.body^, fx.clip^, f, &sc.pose)
+				body_penetrations(fx.body^, &sc.pose, fx.check, &sc.hits)
+				if len(sc.hits) == 0 && contacts_kept(fx, sc, f) {
+					hi = t
+				} else {
+					lo = t
+				}
+			}
+			for &r, i in rotations {
+				r = linalg.normalize(linalg.quaternion_slerp(sc.saved[i], w.solved[f * n + i], hi))
+			}
+		})
+		for f in failing {
+			capped[f] = true
+			for i in 0 ..< n {
+				need[f * n + i] = correction(fx, f, i)
+			}
+		}
+	}
+	// What still fails keeps the solve's pose.
+	for f in failing {
+		copy(clip.rotations[f * n:][:n], solved[f * n:][:n])
+		copy(fx.offsets[f * parts:][:parts], solved_offsets[f * parts:][:parts])
+	}
+	return len(failing), opposed
+}
+
+// The least curve at or over m whose change between frames f - 1 and f is at
+// most rates[f] (round the seam, rates[0], when loop): two sweeps each way.
+@(private = "file")
+envelope_cone :: proc(m, rates: []f32, loop: bool) {
+	frames := len(m)
+	for _ in 0 ..< (loop ? 2 : 1) {
+		if loop {
+			m[0] = max(m[0], m[frames - 1] - rates[0])
+		}
+		for f in 1 ..< frames {
+			m[f] = max(m[f], m[f - 1] - rates[f])
+		}
+		if loop {
+			m[frames - 1] = max(m[frames - 1], m[0] - rates[0])
+		}
+		for f := frames - 2; f >= 0; f -= 1 {
+			m[f] = max(m[f], m[f + 1] - rates[f + 1])
+		}
+	}
+}
+
+// Whether each frame as the clip has it penetrates (source contacts aside).
+@(private = "file")
+envelope_penetrating :: proc(fx: ^Fixer, scratch: []Fix_Scratch, pen: []bool) {
+	Work :: struct {
+		fx:      ^Fixer,
+		scratch: []Fix_Scratch,
+		pen:     []bool,
+	}
+	w := Work{fx, scratch, pen}
+	parallel_for(len(pen), min(len(scratch) - 1, parallel_workers(len(pen), fx.options.threads, CHECK_RUN)), &w, proc(data: rawptr, worker, f: int) {
+		w := (^Work)(data)
+		sc := &w.scratch[worker]
+		body_pose_frame(w.fx.body^, w.fx.clip^, f, &sc.pose)
+		body_penetrations(w.fx.body^, &sc.pose, w.fx.check, &sc.hits)
+		w.pen[f] = len(sc.hits) > 0
+	})
+}
+
+// The greatest curve at or under m whose change between frames f - 1 and f
+// is at most rates[f]: envelope_cone upside down.
+@(private = "file")
+envelope_cap :: proc(m, rates: []f32, loop: bool) {
+	frames := len(m)
+	for _ in 0 ..< (loop ? 2 : 1) {
+		if loop {
+			m[0] = min(m[0], m[frames - 1] + rates[0])
+		}
+		for f in 1 ..< frames {
+			m[f] = min(m[f], m[f - 1] + rates[f])
+		}
+		if loop {
+			m[frames - 1] = min(m[frames - 1], m[0] + rates[0])
+		}
+		for f := frames - 2; f >= 0; f -= 1 {
+			m[f] = min(m[f], m[f + 1] + rates[f + 1])
+		}
+	}
+}
+
+// Each of frames posed from its corrections (out, rotation vectors on
+// the input) for the enveloped bones, the legs placed on the feet.
+@(private = "file")
+envelope_write :: proc(fx: ^Fixer, frames: []int, scratch: []Fix_Scratch, out: [][3]f32, enveloped: []bool) {
+	Write :: struct {
+		fx:        ^Fixer,
+		frames:    []int,
+		scratch:   []Fix_Scratch,
+		out:       [][3]f32,
+		enveloped: []bool,
+	}
+	wr := Write{fx, frames, scratch, out, enveloped}
+	parallel_for(len(frames), min(len(scratch) - 1, parallel_workers(len(frames), fx.options.threads, CHECK_RUN)), &wr, proc(data: rawptr, worker, k: int) {
+		wr := (^Write)(data)
+		fx := wr.fx
+		sc := &wr.scratch[worker]
+		f := wr.frames[k]
+		body := fx.body
+		skeleton := body.skeleton
+		n, parts := fx.clip.bone_count, len(body.parts)
+		sc.input = fx.input[f * n:][:n]
+		frame_local(skeleton, fx.clip^, f, sc.local)
+		for i in 0 ..< n {
+			if !wr.enveloped[i] {
+				continue
+			}
+			v := wr.out[f * n + i]
+			turn: quaternion128 = 1
+			if angle := linalg.length(v); angle > 1e-9 {
+				turn = linalg.quaternion_angle_axis_f32(angle, v / angle)
+			}
+			sc.local[i].rotation = linalg.normalize(turn * sc.input[i].rotation)
+		}
+		forward(skeleton, sc.local, sc.world)
+		forward(skeleton, sc.input, sc.input_world)
+		copy(sc.offset, fx.offsets[f * parts:][:parts])
+		for leg in fx.kin.legs {
+			leg_solve(body, sc, leg)
+		}
+		write_local(fx.clip, f, sc.local)
+	})
+}
+
+// The least turn a frame's correction counts as needed (degrees); the most a
+// correction may change between frames where its bone turns less, and the
+// share of it kept back; smoothings for its acceleration; rounds of pushing
+// the frames the envelopes leave failing.
+@(private = "file")
+ENVELOPE_LEAST :: 0.25
+@(private = "file")
+ENVELOPE_RATE :: f32(3)
+@(private = "file")
+ENVELOPE_SLACK :: f32(0.5)
+@(private = "file")
+ENVELOPE_SMOOTHINGS :: 2
+@(private = "file")
+ENVELOPE_ROUNDS :: 8
+@(private = "file")
+ENVELOPE_HALVINGS :: 6
 
 // The side each pair of segments keeps of the other while they are near:
 // per pair (a before b) and frame, the way a leaves b (zero where they are

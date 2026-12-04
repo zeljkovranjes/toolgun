@@ -7,8 +7,10 @@ import "core:mem/virtual"
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
+import "core:strconv"
 import "core:strings"
 import "core:testing"
+import "core:time"
 
 import "../src/adapters"
 import "../src/domain"
@@ -25,7 +27,9 @@ import "../src/usecases"
 // bounds and CORPUS_PENETRATING may penetrate: the gap left to close, lowered
 // as it closes, never raised. It takes minutes, so it runs only with
 // -define:RETARGET_CORPUS=true (and -define:RETARGET_SWEEP=true prints the
-// table, worst first). Skipped without the fixtures or an s&box install.
+// table, worst first; RETARGET_SHARD=i/n in the environment runs every n-th
+// file from the i-th, for n processes to share it, and RETARGET_FILE one
+// file, both leaving the bounds to the merged table). Skipped without the fixtures or an s&box install.
 @(test)
 corpus_corrections_change_smoothly :: proc(t: ^testing.T) {
 	when !#config(RETARGET_CORPUS, false) {
@@ -56,6 +60,27 @@ corpus_corrections_change_smoothly :: proc(t: ^testing.T) {
 	files := make([dynamic]string)
 	corpus_files(CORPUS, &files)
 	slice.sort(files[:])
+	// A shard of the files ("i/n" in RETARGET_SHARD: every n-th from the
+	// i-th), for several processes to share the sweep; the bounds are then
+	// the merged table's to check (as for one file).
+	shard, shards := 0, 1
+	if spec := os.get_env("RETARGET_SHARD", context.allocator); spec != "" {
+		if slash := strings.index_byte(spec, '/'); slash > 0 {
+			shard, _ = strconv.parse_int(spec[:slash])
+			shards, _ = strconv.parse_int(spec[slash + 1:])
+			shards = max(shards, 1)
+		}
+	}
+	// Or one file (RETARGET_FILE, its path or its path in the corpus), for a
+	// driver that runs each in a process of its own under a time limit.
+	only := os.get_env("RETARGET_FILE", context.allocator)
+	kept := make([dynamic]string, 0, len(files) / shards + 1)
+	for path, k in files {
+		if only != "" ? strings.has_suffix(path, only) && strings.has_suffix(path, strings.concatenate({"/", strings.trim_prefix(only, "/")}, context.temp_allocator)) : k % shards == shard {
+			append(&kept, path)
+		}
+	}
+	files = kept
 	rows := make([dynamic]Corpus_Row)
 	keep := context.allocator
 	for path in files {
@@ -66,6 +91,9 @@ corpus_corrections_change_smoothly :: proc(t: ^testing.T) {
 		_ = virtual.arena_init_growing(&file_arena)
 		defer virtual.arena_destroy(&file_arena)
 		context.allocator = virtual.arena_allocator(&file_arena)
+		when #config(RETARGET_SWEEP, false) {
+			fmt.eprintfln("%s", path)
+		}
 		source, error := usecases.retarget_open(s, path, context.allocator, engine, images = false)
 		if error != "" {
 			continue
@@ -83,8 +111,13 @@ corpus_corrections_change_smoothly :: proc(t: ^testing.T) {
 				if usecases.retarget_compatibility(from.profile, onto.profile, from.mapping, onto.mapping).verdict == .Incompatible {
 					continue
 				}
+				start := time.now()
 				row := corpus_row(from, onto, clip)
 				row.path, row.clip, row.target = path, strings.clone(info.name, keep), filepath.stem(targets[k])
+				row.ms = time.duration_milliseconds(time.since(start))
+				when #config(RETARGET_SWEEP, false) {
+					fmt.eprintfln("%s %s: %d frames, %.0f ms", corpus_name(row), row.target, row.frames, row.ms)
+				}
 				row.step_bone = strings.clone(row.step_bone, keep)
 				row.accel_bone = strings.clone(row.accel_bone, keep)
 				append(&rows, row)
@@ -108,6 +141,9 @@ corpus_corrections_change_smoothly :: proc(t: ^testing.T) {
 		if !slice.contains(CORPUS_BROKEN, corpus_name(r)) {
 			over += int(r.step > r.step_allow || r.accel > r.accel_allow)
 		}
+	}
+	if shards > 1 || only != "" {
+		return
 	}
 	testing.expectf(t, over <= CORPUS_OVER, "%d of %d clips and targets miss the bounds (at most %d)", over, len(rows), CORPUS_OVER)
 	testing.expectf(t, penetrating <= CORPUS_PENETRATING, "%d of %d clips and targets penetrate (at most %d)", penetrating, len(rows), CORPUS_PENETRATING)
@@ -140,13 +176,16 @@ Corpus_Row :: struct {
 	using steps:              Correction_Steps,
 	penetrating, lost:        int,
 	contacts:                 int,
+	// How long it took.
+	ms:                       f64,
 }
 
 // How what later steps add to a clip changes over frames: each bone's local
 // turn off the early clip's (a correction), its largest change into a frame
-// and acceleration at one past what they are allowed there (step_bound and
-// accel_bound degrees, or the motion's own turn plus that where the motion
-// turns faster), round the seam when the clip plays round.
+// and acceleration at one past what they are allowed there (CORPUS_STEP and
+// CORPUS_ACCEL degrees, or the motion's own turn plus that where the motion
+// turns faster; at least step_bound and accel_bound), round the seam when the
+// clip plays round.
 Correction_Steps :: struct {
 	step, accel:              f32,
 	step_allow, accel_allow:  f32,
@@ -231,7 +270,7 @@ correction_steps :: proc(skeleton: domain.Skeleton, early, late: domain.Clip, st
 			into := turn(c[f * n + b], c[before * n + b])
 			if loop || f > 0 {
 				step := linalg.length(into)
-				step_allow := own_in > step_bound ? own_in + step_bound : step_bound
+				step_allow := max(own_in > CORPUS_STEP ? own_in + CORPUS_STEP : CORPUS_STEP, step_bound)
 				if step - step_allow > worst_step {
 					worst_step = step - step_allow
 					row.step, row.step_allow, row.step_frame, row.step_bone = step, step_allow, f, skeleton.bones[b].name
@@ -240,7 +279,7 @@ correction_steps :: proc(skeleton: domain.Skeleton, early, late: domain.Clip, st
 			if loop || (f > 0 && f < frames - 1) {
 				accel := linalg.length(turn(c[after * n + b], c[f * n + b]) - into)
 				own := max(own_in, own_out)
-				accel_allow := own > accel_bound ? own + accel_bound : accel_bound
+				accel_allow := max(own > CORPUS_ACCEL ? own + CORPUS_ACCEL : CORPUS_ACCEL, accel_bound)
 				if accel - accel_allow > worst_accel {
 					worst_accel = accel - accel_allow
 					row.accel, row.accel_allow, row.accel_frame, row.accel_bone = accel, accel_allow, f, skeleton.bones[b].name
