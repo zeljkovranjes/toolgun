@@ -50,12 +50,25 @@ Rigger_Goal :: enum {
 	Rig,
 }
 
-// A move of a point or of the centerline, for undo and redo.
+// A move of a point or of the centerline, for undo and redo: the step's
+// state on each side of it, so an undo leaves the point (or centerline) as
+// it was, Adjusted or not, and the command and summaries with it.
 Rigger_Edit :: struct {
 	role:       string,
 	centerline: bool,
-	before:     [3]f32,
-	after:      [3]f32,
+	before:     Rigger_Edit_State,
+	after:      Rigger_Edit_State,
+	// The geometric hand point the move replaced, put back by its undo.
+	geometric:  Maybe(domain.Rig_Landmark),
+}
+
+// A point's landmark as it was (place, confidence, adjusted), or the
+// centerline's place in point.position.x with whether it was set by hand
+// (corrected) and differs from the detected one (changed).
+Rigger_Edit_State :: struct {
+	point:     domain.Rig_Landmark,
+	corrected: bool,
+	changed:   bool,
 }
 
 // What a rigger job is given and gives back.
@@ -579,9 +592,16 @@ rigger_move_point :: proc(role: string, to: [3]f32) {
 	if !ok || point.position == to {
 		return
 	}
+	geometric: Maybe(domain.Rig_Landmark)
+	for g in w.anatomy.geometric_hand_points {
+		if g.role == role {
+			geometric = g
+		}
+	}
 	context.allocator = virtual.arena_allocator(&s.arena)
 	if rw_correct(w, role, to) {
-		append(&s.undo, Rigger_Edit{role = role, before = point.position, after = to})
+		after, _ := domain.rig_anatomy_find(w.anatomy, role)
+		append(&s.undo, Rigger_Edit{role = role, before = {point = point}, after = {point = after}, geometric = geometric})
 		clear(&s.redo)
 		s.typing_centerline = false
 		rigger_view_changed()
@@ -593,15 +613,24 @@ rigger_move_point :: proc(role: string, to: [3]f32) {
 rigger_move_centerline :: proc(x: f32, typed := false) {
 	s := &app.rigger
 	w := s.wizard
-	before := w.anatomy.symmetry_plane_x
-	if x == before || w.step != .Centerline {
+	before := Rigger_Edit_State {
+		point     = {position = {w.anatomy.symmetry_plane_x, 0, 0}},
+		corrected = w.anatomy.centerline_corrected,
+		changed   = w.centerline_changed,
+	}
+	if x == before.point.position.x || w.step != .Centerline {
 		return
 	}
 	rw_correct_centerline(w, x)
+	after := Rigger_Edit_State {
+		point     = {position = {x, 0, 0}},
+		corrected = true,
+		changed   = true,
+	}
 	if typed && s.typing_centerline && len(s.undo) > 0 && s.undo[len(s.undo) - 1].centerline {
-		s.undo[len(s.undo) - 1].after.x = x
+		s.undo[len(s.undo) - 1].after = after
 	} else {
-		append(&s.undo, Rigger_Edit{centerline = true, before = {before, 0, 0}, after = {x, 0, 0}})
+		append(&s.undo, Rigger_Edit{centerline = true, before = before, after = after})
 	}
 	clear(&s.redo)
 	s.typing_centerline = typed
@@ -623,16 +652,19 @@ rigger_undo :: proc(redo: bool) {
 	}
 	edit := pop(from)
 	at := redo ? edit.after : edit.before
+	w := s.wizard
 	context.allocator = virtual.arena_allocator(&s.arena)
 	if edit.centerline {
-		if s.wizard.step != .Centerline {
+		if w.step != .Centerline {
 			append(from, edit)
 			return
 		}
-		rw_correct_centerline(s.wizard, at.x)
-		field_set(&s.centerline_field, centerline_text(at.x))
+		x := at.point.position.x
+		rw_correct_centerline(w, x)
+		w.anatomy.centerline_corrected, w.centerline_changed = at.corrected, at.changed
+		field_set(&s.centerline_field, centerline_text(x))
 	} else {
-		_ = rw_correct(s.wizard, edit.role, at)
+		rw_restore_point(w, at.point, redo ? nil : edit.geometric)
 		s.selected_point = edit.role
 	}
 	append(to, edit)

@@ -76,6 +76,25 @@ rw_correct :: proc(w: ^domain.Rig_Wizard, role: string, p: [3]f32) -> bool {
 	return domain.rig_wizard_correct(w, role, p) == ""
 }
 
+// A point as an undo or redo leaves it: moved there with what a move changes
+// around it (the spine, the hand's frame), then its landmark as it was (its
+// confidence, and whether it was adjusted) and, for an undo, the geometric
+// hand point the move replaced.
+rw_restore_point :: proc(w: ^domain.Rig_Wizard, point: domain.Rig_Landmark, geometric: Maybe(domain.Rig_Landmark)) {
+	if !rw_correct(w, point.role, point.position) {
+		return
+	}
+	for &p in w.anatomy.points {
+		if p.role == point.role {
+			p = point
+			break
+		}
+	}
+	if g, ok := geometric.?; ok {
+		domain.rig_geometric_hand_point_put(w.anatomy, g)
+	}
+}
+
 rw_correct_centerline :: proc(w: ^domain.Rig_Wizard, x: f32) {
 	_ = domain.rig_wizard_correct_centerline(w, x)
 }
