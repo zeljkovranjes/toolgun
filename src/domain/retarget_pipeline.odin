@@ -10,7 +10,10 @@ import "core:mem/virtual"
 //                      spread, twist bones, root motion (retarget_baseline.odin)
 //   2. Foot_Contacts   planted feet pinned, legs re-solved (step 2)
 //   3. Contacts        sphere proxies and contact terms (steps 3-4)
-//   4. Penetration     limb-torso penetration post-pass (step 5)
+//   4. Penetration     limb-torso penetration post-pass (step 5): the sphere
+//                      proxies' (retarget_penetration.odin) or Retarget
+//                      Guard's (retarget_guard_pass.odin), as
+//                      Retarget_Options.penetration_method picks
 //   5. Final_Check     per-frame verification, never changes the clip
 //
 // For rigs with different limb slots, Patch_Match (step 6) takes Contacts'
@@ -42,7 +45,7 @@ RETARGET_PASSES := #partial [Retarget_Pass]Retarget_Pass_Proc {
 	.Foot_Contacts = foot_contacts_pass,
 	.Patch_Match   = patch_match_pass,
 	.Contacts      = contacts_pass,
-	.Penetration   = penetration_pass,
+	.Penetration   = penetration_step,
 	.Final_Check   = final_check_pass,
 }
 
@@ -71,6 +74,9 @@ Retarget_Options :: struct {
 	proxies:     Proxy_Options,
 	terms:       Term_Options,
 	penetration: Penetration_Options,
+	// Which step 5 runs, and Retarget Guard's options for it.
+	penetration_method: Penetration_Method,
+	guard:       Guard_Options,
 	check:       Check_Options,
 	// The source's own contacts, kept on the target (step 5, the check).
 	source_contacts: Source_Contact_Options,
@@ -87,6 +93,8 @@ DEFAULT_RETARGET_OPTIONS :: Retarget_Options {
 	proxies     = DEFAULT_PROXIES,
 	terms       = DEFAULT_TERMS,
 	penetration = DEFAULT_PENETRATION,
+	penetration_method = .Legacy,
+	guard       = DEFAULT_GUARD,
 	check       = DEFAULT_CHECK,
 	source_contacts = DEFAULT_SOURCE_CONTACTS,
 	reach       = DEFAULT_REACH,
@@ -149,6 +157,7 @@ Retarget_Report :: struct {
 	proxies:     Proxy_Report,
 	terms:       Term_Report,
 	penetration: Penetration_Pass_Report,
+	guard:       Guard_Report,
 	// The check on the clip as it came to steps 3-5, and on the result.
 	check_before: Penetration_Report,
 	check:        Penetration_Report,

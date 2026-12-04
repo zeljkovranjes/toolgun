@@ -35,6 +35,8 @@ Camera :: struct {
 	zoom:       f32,
 	show_mesh:  bool,
 	show_bones: bool,
+	// Retarget Guard's skin contact deformer on the target (preview only).
+	skin_contact: bool,
 	// A press on the preview: an orbit once it moves, a click on a bone if not.
 	dragging:   bool,
 	moved:      bool,
@@ -117,6 +119,9 @@ Rig_View :: struct {
 	// while it is the rest's or the standing frame's.
 	framed_clip:  ^Job,
 	framed_trims: int,
+	// The skin contact deformer, and whether positions hold its result.
+	contact:      Skin_Contact,
+	pose_contact: bool,
 }
 
 Preview_Draw :: struct {
@@ -129,6 +134,7 @@ view_build :: proc(view: ^Rig_View, source: ^usecases.Retarget_Source) {
 	context.allocator = virtual.arena_allocator(&view.arena)
 	view.source = source
 	view.pose_clip, view.posed = nil, false
+	view.contact = {}
 	view.pose_version += 1
 	bones := source.skeleton.bones
 	n := len(bones)
@@ -504,14 +510,18 @@ view_pose :: proc(rig: ^Retarget_Rig) {
 		frame_clip(view, bones, clip^, rig.mapping.bones[.Hips])
 		view.framed_clip, view.framed_trims = made_by, trims
 	}
-	if view.posed && view.pose_clip == made_by && view.pose_trims == trims && view.pose_time == rig.time {
+	contact := app.retarget.camera.skin_contact && rig == &app.retarget.rigs[.Target]
+	if view.posed && view.pose_clip == made_by && view.pose_trims == trims && view.pose_time == rig.time && view.pose_contact == contact {
 		return
 	}
-	view.posed, view.pose_clip, view.pose_trims, view.pose_time = true, made_by, trims, rig.time
+	view.posed, view.pose_clip, view.pose_trims, view.pose_time, view.pose_contact = true, made_by, trims, rig.time, contact
 	view.pose_version += 1
 	domain.clip_pose(clip^, rig.time, view.local)
 	pose_world(view, bones)
 	view_skin(view)
+	if contact {
+		skin_contact_apply(rig)
+	}
 }
 
 // Sizes the view to the joints over a clip, the hips' travel across the
@@ -856,13 +866,14 @@ toolbar_width :: proc(both: bool) -> f32 {
 	if !both {
 		width += gap + segmented_width(PREVIEW_SIDES[:])
 	}
-	// Two checkboxes and their labels, the spacer and Reset view.
-	width += 4 * gap + 2 * px(16) + text_width("Mesh", .Regular, small) + text_width("Bones", .Regular, small)
+	// Three checkboxes and their labels, the spacer and Reset view.
+	width += 6 * gap + 3 * px(16) + text_width("Mesh", .Regular, small) + text_width("Bones", .Regular, small) + text_width("Skin contact", .Regular, small)
 	width += 2 * gap + text_width("Reset view", .Regular, small)
 	return math.ceil(width)
 }
 
-// Show the mesh and bones, and reset the camera.
+// Show the mesh and bones, the target's skin pressed in where it touches
+// itself (Retarget Guard's Layer 2, preview only), and reset the camera.
 @(private = "file")
 view_toggles :: proc(camera: ^Camera) {
 	t := ui.theme
@@ -870,11 +881,13 @@ view_toggles :: proc(camera: ^Camera) {
 	label("Mesh", t.text, SIZE_SMALL, wrap = .None)
 	_ = checkbox("retarget-show-bones", &camera.show_bones)
 	label("Bones", t.text, SIZE_SMALL, wrap = .None)
+	_ = checkbox("retarget-skin-contact", &camera.skin_contact)
+	label("Skin contact", t.text, SIZE_SMALL, wrap = .None)
 	if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 	if link("retarget-reset-view", "Reset view", size = SIZE_SMALL) {
 		hide := camera^
 		camera^ = CAMERA_DEFAULT
-		camera.show_mesh, camera.show_bones = hide.show_mesh, hide.show_bones
+		camera.show_mesh, camera.show_bones, camera.skin_contact = hide.show_mesh, hide.show_bones, hide.skin_contact
 	}
 }
 

@@ -398,7 +398,7 @@ parse_trims :: proc(parsed: Arguments) -> (trims: []usecases.Clip_Trim, error: s
 // the --patch-* numbers.
 retarget_convert_command :: proc(s: usecases.Services, args: []string) -> int {
 	own, reach := take_reach_flags(args)
-	parsed, error, ok := parse_arguments(own, {"target", "to", "append", "preset", "target-preset", "passes", "reference", "proportion-trick", "natural", "twist", "root-scale", "engine", "mode", "examples", "pair", "unpair", "patch-frames", "patch-stride", "patch-iterations", "patch-weights", "patch-noise", "patch-seed", "patch-velocity", "patch-turn", "patch-reference", "patch-loop", "patch-threads", "additive", "trim", "cut", "split", "speed", "fps", "root-motion", "loop", "loop-blend", "ground", "reduce", "names", "report"}, 1 << 20, {"in-place", "no-names", "dry-run", "no-footsteps", "no-motion-extraction", "mirror", "proportion-trick-source", "reverse", "graph"})
+	parsed, error, ok := parse_arguments(own, {"target", "to", "append", "preset", "target-preset", "passes", "penetration", "reference", "proportion-trick", "natural", "twist", "root-scale", "engine", "mode", "examples", "pair", "unpair", "patch-frames", "patch-stride", "patch-iterations", "patch-weights", "patch-noise", "patch-seed", "patch-velocity", "patch-turn", "patch-reference", "patch-loop", "patch-threads", "additive", "trim", "cut", "split", "speed", "fps", "root-motion", "loop", "loop-blend", "ground", "reduce", "names", "report"}, 1 << 20, {"in-place", "no-names", "dry-run", "no-footsteps", "no-motion-extraction", "mirror", "proportion-trick-source", "reverse", "graph"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -453,6 +453,16 @@ retarget_convert_command :: proc(s: usecases.Services, args: []string) -> int {
 		}
 		options.passes = passes
 		options.patch = .Patch_Match in passes
+	}
+	if value, has := parsed.flags["penetration"]; has {
+		switch value {
+		case "guard":
+			options.penetration_method = .Guard
+		case "legacy":
+			options.penetration_method = .Legacy
+		case:
+			return usage_error("--penetration takes guard or legacy")
+		}
 	}
 	if reach_error := apply_reach_flags(reach, options); reach_error != "" {
 		return usage_error(reach_error)

@@ -11,6 +11,8 @@ Body_Cache :: struct {
 	mutex:     sync.Mutex,
 	allocator: mem.Allocator,
 	entries:   [dynamic]Body_Cache_Entry,
+	// Retarget Guard's characters of the rig (retarget_guard_pass.odin).
+	guards:    [dynamic]Guard_Cache_Entry,
 }
 
 @(private = "file")

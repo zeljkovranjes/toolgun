@@ -43,6 +43,13 @@ Shot :: struct {
 	mirror: bool,
 	// The retargeting passes the preview runs (the CLI's names), when given.
 	passes: Maybe(bit_set[domain.Retarget_Pass]),
+	// Step 5's method (--penetration guard|legacy), the preview's angle
+	// (--angle front|side) and its skin contact deformer (--skin-contact on).
+	penetration:  Maybe(domain.Penetration_Method),
+	angle:        Maybe(View_Angle),
+	skin_contact: bool,
+	// --bones off hides the preview's bones.
+	hide_bones:   bool,
 	scale:  f32,
 	theme:  Maybe(Palette),
 	width:  i32,
@@ -110,6 +117,14 @@ shot_parse :: proc(args: []string) {
 			if passes, bad := presenters.names_to_set(value, presenters.RETARGET_PASS_NAMES); bad == "" {
 				shot.passes = passes
 			}
+		case "--penetration":
+			shot.penetration = value == "legacy" ? domain.Penetration_Method.Legacy : domain.Penetration_Method.Guard
+		case "--angle":
+			shot.angle = value == "side" ? View_Angle.Side : value == "free" ? View_Angle.Free : View_Angle.Front
+		case "--skin-contact":
+			shot.skin_contact = value == "on"
+		case "--bones":
+			shot.hide_bones = value == "off"
 		case "--duo-a", "--duo-a-target", "--duo-b", "--duo-b-target", "--duo-mode":
 			duo_shot_flag(args[i], value)
 		case "--layout", "--tab", "--batch", "--markers", "--out", "--speed", "--finish":
@@ -174,6 +189,16 @@ shot_start :: proc() {
 		}
 		if passes, ok := shot.passes.?; ok {
 			app.retarget.options.passes = passes
+		}
+		if method, ok := shot.penetration.?; ok {
+			app.retarget.options.penetration_method = method
+		}
+		if angle, ok := shot.angle.?; ok {
+			app.retarget.camera.angle = angle
+		}
+		app.retarget.camera.skin_contact = shot.skin_contact
+		if shot.hide_bones {
+			app.retarget.camera.show_bones = false
 		}
 	}
 	if shot.source != "" {

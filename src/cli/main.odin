@@ -126,6 +126,9 @@ clips are named (Walk_N, Run_E, Idle), instead of by its source. --graph writes 
 starter AnimGraph2 graph beside the model (idle, walk and run blended by ground
 speed); --report json prints the report as JSON.
 --passes picks the steps to run (baseline,contacts,proxies,patch,penetration,check);
+--penetration picks step 5: legacy (the sphere-proxy post-pass, the default) or guard
+(Retarget Guard's smooth vertex-level solve on the target's skin, which leaves deep
+conflicts partly in);
 --proportion-trick (on by default) keeps the target's own posture for the parts
 --natural lists (shoulders,neck,head,feet): they move as much as the source's do
 instead of pointing where the source's point. --proportion-trick source (or
