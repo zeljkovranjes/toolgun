@@ -74,7 +74,7 @@ parity_profile :: proc(word: string) -> domain.Rig_Profile_Kind {
 // stopping before the rig itself.
 @(private = "file")
 parity_anatomy :: proc(t: ^testing.T, s: usecases.Services, p: Parity, engine: string, exact: bool) -> (w: ^domain.Rig_Wizard, ok: bool) {
-	character, error := usecases.rig_open_character(s, fixture(FIXTURES, p.model))
+	character, error := usecases.rig_open_character(s, fixture(FIXTURES, p.model), exact)
 	if !testing.expectf(t, error == "", "%s", error) {
 		return
 	}

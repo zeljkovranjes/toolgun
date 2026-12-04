@@ -174,6 +174,49 @@ reorient :: proc(character: ^Rig_Character, turn: Turn, warning: string) {
 	character.import_warnings = warnings
 }
 
+// Not in the library: a character standing far from the origin moved over
+// it, its height kept. Camera-space bodies (SAM 3D Body puts one metres
+// down the view axis) come in like that, and the detectors place the root,
+// the feet and an arm's landmarks on the origin's X and Z, which leaves
+// them out of the body. Returns whether it moved.
+rig_humanoid_center :: proc(character: ^Rig_Character) -> bool {
+	low, high := [3]f32{math.INF_F32, math.INF_F32, math.INF_F32}, [3]f32{math.NEG_INF_F32, math.NEG_INF_F32, math.NEG_INF_F32}
+	for m in character.meshes {
+		if m.kind != .Body {
+			continue
+		}
+		for p in m.vertices {
+			low = rig_vmin(low, p)
+			high = rig_vmax(high, p)
+		}
+	}
+	if low.y > high.y {
+		return false
+	}
+	center := (low + high) * .5
+	offset := [3]f32{center.x, 0, center.z}
+	if rig_length(offset) <= (high.y - low.y) * RIG_CENTER_TOLERANCE {
+		return false
+	}
+	for &b in character.existing_bones {
+		b.position -= offset
+	}
+	for m in character.meshes {
+		for &p in m.vertices {
+			p -= offset
+		}
+	}
+	warnings := make([]string, len(character.import_warnings) + 1)
+	copy(warnings, character.import_warnings)
+	warnings[len(warnings) - 1] = "The character stood far from the origin and was moved over it."
+	character.import_warnings = warnings
+	return true
+}
+
+// How far (in heights) a character may stand from the origin before it is
+// moved over it.
+RIG_CENTER_TOLERANCE :: f32(.25)
+
 // HumanoidFacing.Normalize: up from the body geometry, then an unambiguous
 // quarter turn so the feet point at +Z.
 rig_humanoid_normalize :: proc(character: ^Rig_Character) {

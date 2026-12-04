@@ -53,8 +53,10 @@ Rig_Result :: struct {
 }
 
 // Reads a character file into canonical space, turned upright and forward,
-// and indexes it for the detectors (release with rig_close_character).
-rig_open_character :: proc(s: Services, path: string, allocator := context.allocator) -> (character: ^domain.Rig_Character, error: string) {
+// and indexes it for the detectors (release with rig_close_character). Off
+// the library's exact path, one standing far from the origin is moved over
+// it.
+rig_open_character :: proc(s: Services, path: string, exact := false, allocator := context.allocator) -> (character: ^domain.Rig_Character, error: string) {
 	context.allocator = allocator
 	services := s
 	if !domain.rig_can_import(path) {
@@ -109,6 +111,9 @@ rig_open_character :: proc(s: Services, path: string, allocator := context.alloc
 		return nil, e
 	}
 	domain.rig_humanoid_normalize(character)
+	if !exact {
+		domain.rig_humanoid_center(character)
+	}
 	domain.rig_sections_register(character)
 	return character, ""
 }
@@ -223,7 +228,7 @@ rig_run :: proc(s: Services, request: Rig_Request, progress: ^domain.Rig_Progres
 	stage := time.tick_now()
 	domain.rig_progress_stage(.Import)
 	character: ^domain.Rig_Character
-	if character, error = rig_open_character(s, request.path); error != "" {
+	if character, error = rig_open_character(s, request.path, request.exact); error != "" {
 		return
 	}
 	defer if error != "" {
