@@ -592,7 +592,7 @@ arm_name_info :: proc(name: string, hint: Arm_Hint) -> (info: Arm_Name) {
 	info.core = strings.to_string(core_b)
 	info.is_helper = has_word(tokens, "twist", "twistctrl", "roll", "share", "sharebone", "helper", "hlp", "corrective", "control", "ctrl")
 	info.is_non_hand =
-		has_word(tokens, "weapon", "camera", "ik", "ikrule", "hold", "socket", "attachment", "magazine", "bolt", "slide", "trigger") ||
+		has_word(tokens, "weapon", "camera", "ik", "ikrule", "hold", "socket", "attachment", "magazine", "bolt", "slide", "trigger", "item", "prop") ||
 		strings.has_prefix(compact, "weapon") ||
 		strings.has_prefix(compact, "camera")
 	info.is_meta = has_word(tokens, "meta", "metacarpal", "carpal", "palm") || (hint.ok && strings.has_suffix(hint.role, "Meta"))
@@ -613,7 +613,8 @@ arm_name_info :: proc(name: string, hint: Arm_Hint) -> (info: Arm_Name) {
 		info.digit = .Thumb
 	case digit_name(tokens, info.core, "index", "forefinger", "point", "pointer", "pointing"):
 		info.digit = .Index
-	case digit_name(tokens, info.core, "middle", "mid"):
+	case digit_name(tokens, info.core, "middle", "mid"), has_word(tokens, "fingers"):
+		// Fanix's PSX arms: one mitten for the four fingers ("fingers" > "tips").
 		info.digit = .Middle
 	case digit_name(tokens, info.core, "ring"):
 		info.digit = .Ring
@@ -1493,9 +1494,38 @@ detect_hands :: proc(rig: Arm_Skeleton, manual: []Hand_Rig = nil, allocator := c
 		if forearm < 0 {
 			forearm = find(&d, ancestors[:], "forearm", "lowerarm", "armlower", "elbow")
 		}
+		if forearm < 0 {
+			// A hand under an IK control instead of its forearm (para's FPS
+			// arms: hand.R under hand.R.control, the arm chain ending at
+			// forearm.R): that side's forearm with no wrist below it.
+			for b in 0 ..< n {
+				if names[b].is_helper || blocked(&d, b) || names[b].is_wrist {
+					continue
+				}
+				if s, ok := side_of_bone(&d, b).?; !ok || s != side {
+					continue
+				}
+				named := false
+				for a in ([?]string{"forearm", "lowerarm", "armlower"}) {
+					named ||= strings.has_suffix(names[b].core, a)
+				}
+				holds_wrist := false
+				for w in 0 ..< n {
+					holds_wrist ||= names[w].is_wrist && arm_descends(rig, w, b)
+				}
+				if named && !holds_wrist {
+					forearm = b
+					clear(&ancestors)
+					for p := b; p >= 0; p = rig.bones[p].parent {
+						append(&ancestors, p)
+					}
+					break
+				}
+			}
+		}
 		upper_arm := profile_joint(&d, ancestors[:], "UpperArm")
 		if upper_arm < 0 {
-			upper_arm = find(&d, ancestors[:], "upperarm", "armupper", "uparm")
+			upper_arm = find(&d, ancestors[:], "upperarm", "armupper", "uparm", "bicep", "biceps", "bisep")
 		}
 		clavicle := find(&d, ancestors[:], "clavicle", "collar")
 		if clavicle < 0 {
@@ -1515,6 +1545,26 @@ detect_hands :: proc(rig: Arm_Skeleton, manual: []Hand_Rig = nil, allocator := c
 		}
 		if clavicle < 0 {
 			clavicle = find(&d, ancestors[:], "shoulder")
+		}
+		if forearm >= 0 && upper_arm >= 0 {
+			// WRAD's arms: shoulder > bicep > forearm, the profile taking the
+			// shoulder for the upper arm. The bicep above the forearm is the
+			// upper arm, the shoulder its clavicle.
+			above := rig.bones[forearm].parent
+			for above >= 0 && names[above].is_helper {
+				above = rig.bones[above].parent
+			}
+			if above >= 0 && above != upper_arm && arm_descends(rig, above, upper_arm) {
+				for a in ([?]string{"bicep", "biceps", "bisep", "upperarm"}) {
+					if strings.has_suffix(names[above].core, a) {
+						if clavicle < 0 || clavicle == upper_arm {
+							clavicle = upper_arm
+						}
+						upper_arm = above
+						break
+					}
+				}
+			}
 		}
 		if clavicle == upper_arm {
 			clavicle = -1
@@ -1624,7 +1674,9 @@ validate_hands :: proc(rig: Arm_Skeleton, hands: []Hand_Rig, allocator := contex
 			if i == 0 || !valid(n, bones[i - 1]) || !valid(n, b) {
 				continue
 			}
-			if !arm_descends(rig, b, bones[i - 1]) {
+			// An arm's hand may hang under an IK control rather than its
+			// forearm (para's FPS arms); the solve places it on the chain.
+			if !arm_descends(rig, b, bones[i - 1]) && !(role == "arm" && i == len(bones) - 1) {
 				append(issues, Rig_Issue{"chain-order", strings.concatenate({HAND_SIDE_NAMES[side], " ", role, " joints must follow their hierarchy."}), side, b})
 			}
 			if !allow_zero && b != tip && arm_length2(rig.rest_world[bones[i - 1]].pos - rig.rest_world[b].pos) < 1e-12 {

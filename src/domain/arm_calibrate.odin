@@ -22,6 +22,8 @@ Rotation_Pair :: struct {
 Wrist_Motion :: struct {
 	source, target:       int,
 	upper_arm, forearm:   int,
+	// The target's clavicle (-1 unmapped), which carries the shoulder.
+	clavicle:             int,
 	basis:                quaternion128,
 	scale:                f32,
 	bend_axis:            [3]f32,
@@ -29,6 +31,9 @@ Wrist_Motion :: struct {
 	source_grip_local:    [3]f32,
 	target_grip_local:    [3]f32,
 	has_twist_helpers:    bool,
+	// The forearm's twist bones (parents first) and the share of the hand's
+	// twist each takes, for a model with nothing to drive them.
+	twist:                []Twist_Share,
 	source_forearm:       int,
 	source_upper_arm:     int,
 }
@@ -47,6 +52,11 @@ Digit_Distribution :: struct {
 Shoulder_Position :: struct {
 	bone: int,
 	pos:  [3]f32,
+}
+
+Twist_Share :: struct {
+	bone:     int,
+	fraction: f32,
 }
 
 // A calibration shared by every pose and clip of these two rigs.
@@ -293,14 +303,37 @@ calibrate_hands :: proc(source: Arm_Skeleton, source_map: Hand_Mapping, target: 
 		source_dorsal := arm_rotate(source_palm, {0, 0, 1})
 		target_dorsal := arm_rotate(target_palm, {0, 0, 1})
 		twist_helpers := false
+		twist := make([dynamic]Twist_Share)
 		for h in target_hand.helpers {
-			twist_helpers ||= strings.contains(strings.to_lower(target.bones[h].name, context.temp_allocator), "twist")
+			if !strings.contains(strings.to_lower(target.bones[h].name, context.temp_allocator), "twist") {
+				continue
+			}
+			twist_helpers = true
+			// A forearm twist bone takes the hand's twist by how far along the
+			// forearm the middle of its span lies (WRAD's Twist0 a quarter,
+			// Twist1 three quarters).
+			lower, wrist := target_hand.forearm, target_hand.wrist
+			if lower < 0 || !arm_descends(target, h, lower) || arm_descends(target, h, wrist) {
+				continue
+			}
+			elbow := target.rest_world[lower].pos
+			along := target.rest_world[wrist].pos - elbow
+			if arm_length2(along) < 1e-8 {
+				continue
+			}
+			tail := target.rest_world[wrist].pos
+			if len(target.children[h]) > 0 {
+				tail = target.rest_world[target.children[h][0]].pos
+			}
+			middle := (target.rest_world[h].pos + tail) * 0.5
+			append(&twist, Twist_Share{h, clamp(arm_dot(middle - elbow, along) / arm_length2(along), 0, 1)})
 		}
 		append(&wrist_motion, Wrist_Motion{
 			source               = source_hand.wrist,
 			target               = target_hand.wrist,
 			upper_arm            = target_hand.upper_arm,
 			forearm              = target_hand.forearm,
+			clavicle             = target_hand.clavicle,
 			basis                = arm_normalize_q(target_palm * arm_conj(source_palm)),
 			scale                = arm_reach_length(target, target_hand) / max(arm_reach_length(source, source_hand), 1e-5),
 			bend_axis            = target_dorsal,
@@ -308,6 +341,7 @@ calibrate_hands :: proc(source: Arm_Skeleton, source_map: Hand_Mapping, target: 
 			source_grip_local    = grip_local(source, source_hand),
 			target_grip_local    = grip_local(target, target_hand),
 			has_twist_helpers    = twist_helpers,
+			twist                = twist[:],
 			source_forearm       = source_hand.forearm,
 			source_upper_arm     = source_hand.upper_arm,
 		})
@@ -602,41 +636,16 @@ arm_find_fold :: proc(rig: Arm_Skeleton, name: string) -> int {
 	return -1
 }
 
-// The eye in a rig's view space: a camera bone, the eyeballs, above the head,
-// above the shoulders, or behind and above the wrists.
+// The eye in a rig's view space (the library's HandViewSpace.EyePosition): a
+// camera bone, the eyeballs, above the head, above the shoulders, or behind
+// and above the wrists.
 eye_position :: proc(rig: Arm_Skeleton, mapping: Hand_Mapping) -> [3]f32 {
-	for name in ([?]string{"camera", "view_camera", "camera_root"}) {
-		if c := arm_find_fold(rig, name); c >= 0 {
-			return rig.rest_world[c].pos
-		}
+	if eye, named := named_eye(rig); named {
+		return eye
 	}
-	for prefix in ([?]string{"ORG-", "DEF-"}) {
-		l := arm_find_fold(rig, strings.concatenate({prefix, "eye.L"}, context.temp_allocator))
-		r := arm_find_fold(rig, strings.concatenate({prefix, "eye.R"}, context.temp_allocator))
-		if l >= 0 && r >= 0 {
-			return (rig.rest_world[l].pos + rig.rest_world[r].pos) * 0.5
-		}
-	}
-	if eyes := arm_find_fold(rig, "eyes"); eyes >= 0 && arm_find_fold(rig, "MCH-eyes_parent") < 0 {
-		return rig.rest_world[eyes].pos
-	}
-	if head := arm_find_fold(rig, "head"); head >= 0 {
-		return rig.rest_world[head].pos + {0, 0, 7.62}
-	}
-	center: [3]f32
-	length: f64 = 0
-	count := 0
-	for h in mapping.hands {
-		if h.upper_arm >= 0 {
-			center += rig.rest_world[h.upper_arm].pos
-			length += f64(arm_distance(rig.rest_world[h.upper_arm].pos, rig.rest_world[h.wrist].pos))
-			count += 1
-		}
-	}
+	center, reach, count := shoulders_of(rig, mapping)
 	if count > 0 {
-		center /= f32(count)
-		average := f32(length / f64(count))
-		return center + {0, 0, 1} * (average * 0.3) - {1, 0, 0} * (average * 0.05)
+		return center + {0, 0, 1} * (reach * 0.3) - {1, 0, 0} * (reach * 0.05)
 	}
 	wrists: [3]f32
 	for h in mapping.hands {
@@ -646,6 +655,64 @@ eye_position :: proc(rig: Arm_Skeleton, mapping: Hand_Mapping) -> [3]f32 {
 		wrists /= f32(len(mapping.hands))
 	}
 	return wrists - {1, 0, 0} * 30.48 + {0, 0, 1} * 10.16
+}
+
+// The eye a rig's bones name: a camera, the eyeballs, above the head.
+@(private)
+named_eye :: proc(rig: Arm_Skeleton) -> (eye: [3]f32, ok: bool) {
+	for name in ([?]string{"camera", "view_camera", "camera_root"}) {
+		if c := arm_find_fold(rig, name); c >= 0 {
+			return rig.rest_world[c].pos, true
+		}
+	}
+	for prefix in ([?]string{"ORG-", "DEF-"}) {
+		l := arm_find_fold(rig, strings.concatenate({prefix, "eye.L"}, context.temp_allocator))
+		r := arm_find_fold(rig, strings.concatenate({prefix, "eye.R"}, context.temp_allocator))
+		if l >= 0 && r >= 0 {
+			return (rig.rest_world[l].pos + rig.rest_world[r].pos) * 0.5, true
+		}
+	}
+	if eyes := arm_find_fold(rig, "eyes"); eyes >= 0 && arm_find_fold(rig, "MCH-eyes_parent") < 0 {
+		return rig.rest_world[eyes].pos, true
+	}
+	if head := arm_find_fold(rig, "head"); head >= 0 {
+		return rig.rest_world[head].pos + {0, 0, 7.62}, true
+	}
+	return
+}
+
+// The middle of the mapped shoulders and the average shoulder-to-wrist reach.
+@(private)
+shoulders_of :: proc(rig: Arm_Skeleton, mapping: Hand_Mapping) -> (center: [3]f32, reach: f32, count: int) {
+	length: f64 = 0
+	for h in mapping.hands {
+		if h.upper_arm >= 0 {
+			center += rig.rest_world[h.upper_arm].pos
+			length += f64(arm_distance(rig.rest_world[h.upper_arm].pos, rig.rest_world[h.wrist].pos))
+			count += 1
+		}
+	}
+	if count > 0 {
+		center /= f32(count)
+		reach = f32(length / f64(count))
+	}
+	return
+}
+
+// A source's eye: eye_position's, except where a file's arms hang under a
+// camera at its origin (FPS packs made for Unity, Godot and Unreal: no camera
+// bone, the shoulders below the origin within an arm's reach of it, as
+// bitkiln's PSX pistol has them 27 cm down), where the origin is the eye. A
+// body's origin sits below its shoulders; a model keeps the library's eye.
+source_eye :: proc(source: Bake_Source) -> [3]f32 {
+	if !source.is_model {
+		if _, named := named_eye(source.rig); !named {
+			if center, reach, count := shoulders_of(source.rig, source.mapping); count > 0 && center.z < 0 && arm_length(center) < reach {
+				return {}
+			}
+		}
+	}
+	return eye_position(source.rig, source.mapping)
 }
 
 // ---- fitting a custom FPS target -------------------------------------------------------
@@ -668,7 +735,7 @@ fit_target :: proc(rig: Arm_Skeleton, mapping: Hand_Mapping) -> Target_Fit {
 			}
 		}
 		if same == 1 && h.upper_arm >= 0 && h.forearm >= 0 && valid(rig, h.upper_arm) && valid(rig, h.forearm) && valid(rig, h.wrist) &&
-		   h.upper_arm != h.forearm && h.forearm != h.wrist && arm_descends(rig, h.forearm, h.upper_arm) && arm_descends(rig, h.wrist, h.forearm) {
+		   h.upper_arm != h.forearm && h.forearm != h.wrist && arm_descends(rig, h.forearm, h.upper_arm) {
 			append(&arms, h)
 		}
 	}
@@ -712,4 +779,50 @@ fit_target :: proc(rig: Arm_Skeleton, mapping: Hand_Mapping) -> Target_Fit {
 		fit.turn_around = arm_length2(lateral) > 1e-8 && lateral.y / arm_length(lateral) < -0.9
 	}
 	return fit
+}
+
+// Turns that bring each mapped upper arm and forearm to point along its +X,
+// as s&box's FPS arms do (one per bone, identity elsewhere; any is false when
+// they all do). A weapon graph's two-bone IK sets each joint's X at the next
+// joint: arms made in Blender, pointing along +Y, came out twisted through
+// their sleeves.
+arm_x_turns :: proc(rig: Arm_Skeleton, mapping: Hand_Mapping, allocator := context.allocator) -> (turns: []quaternion128, any: bool) {
+	turns = make([]quaternion128, len(rig.bones), allocator)
+	for &t in turns {
+		t = 1
+	}
+	for h in mapping.hands {
+		for pair in ([2][2]int{{h.upper_arm, h.forearm}, {h.forearm, h.wrist}}) {
+			bone, child := pair[0], pair[1]
+			if bone < 0 || child < 0 || rig.bones[child].parent != bone || arm_length2(rig.bones[child].rest.pos) < 1e-8 {
+				continue
+			}
+			if along := arm_normalize(rig.bones[child].rest.pos); along.x < 0.999 {
+				turns[bone] = arm_from_to({1, 0, 0}, along)
+				any = true
+			}
+		}
+	}
+	return
+}
+
+// A pose (locals laid out like the rig's bones) in the bone frames turns
+// gives: each bone's frame turned by its own, its local carried into its
+// parent's turned frame. Every bone stays where it was in the world.
+arm_turn_locals :: proc(rig: Arm_Skeleton, turns: []quaternion128, locals: []Arm_XForm) {
+	for b, i in rig.bones {
+		into: quaternion128 = b.parent >= 0 ? arm_conj(turns[b.parent]) : 1
+		locals[i] = {arm_rotate(into, locals[i].pos), arm_normalize_q(into * locals[i].rot * turns[i])}
+	}
+}
+
+// The rig with its bones' frames turned (arm_turn_locals on its rest).
+arm_turned_rig :: proc(rig: Arm_Skeleton, turns: []quaternion128, allocator := context.allocator) -> Arm_Skeleton {
+	locals := arm_rest_locals(rig, context.temp_allocator)
+	arm_turn_locals(rig, turns, locals)
+	bones := make([]Arm_Bone, len(rig.bones), context.temp_allocator)
+	for b, i in rig.bones {
+		bones[i] = {b.name, b.parent, locals[i]}
+	}
+	return arm_skeleton_from(bones, allocator)
 }

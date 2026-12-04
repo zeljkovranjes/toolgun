@@ -23,6 +23,17 @@ Hand_Motion_Options :: struct {
 	// A full-body source's eye as its head carries it: the weapon space
 	// follows it frame by frame, weapon_space_offset holding at its rest.
 	carried_eye:             Maybe(Carried_Eye),
+	// Puts each shoulder where the source holds its own against the grip,
+	// scaled by arm length, so the elbow folds as the source's does (s&box's
+	// weapon clips move the clavicles back; off: the library keeps the rest).
+	place_shoulders:         bool,
+	// A target with forearm twist bones keeps its forearm a hinge under the
+	// upper arm; the hand carries the pronation and the model's twist
+	// constraints spread it along the forearm (off: the library's roll).
+	hinge_forearm:           bool,
+	// Poses the forearm twist bones (Wrist_Motion.twist) from the hand's
+	// twist, for a model with no constraint driving them (an FBX's arms).
+	bake_twist_bones:        bool,
 }
 
 // An eye carried by a bone: where it sits in the bone's rest frame, and where
@@ -38,6 +49,8 @@ HAND_MOTION_DEFAULTS :: Hand_Motion_Options {
 	scale_wrist_travel      = true,
 	solve_arm_ik            = true,
 	preserve_weapon_grip    = true,
+	place_shoulders         = true,
+	hinge_forearm           = true,
 }
 
 // A sampled clip: the locals of frame f's bone b at f * bones + b.
@@ -266,6 +279,18 @@ set_world_rotation :: proc(rig: Arm_Skeleton, locals, world: []Arm_XForm, bone: 
 	arm_to_world(rig, locals, world)
 }
 
+// The end of an arm chain: the wrist, or for a hand that hangs under an IK
+// control instead of its forearm (para's FPS arms), where the forearm's rest
+// relation to the hand puts it.
+@(private)
+chain_end :: proc(rig: Arm_Skeleton, world: []Arm_XForm, lower, wrist: int) -> [3]f32 {
+	if arm_descends(rig, wrist, lower) {
+		return world[wrist].pos
+	}
+	local := arm_rotate(arm_conj(rig.rest_world[lower].rot), rig.rest_world[wrist].pos - rig.rest_world[lower].pos)
+	return world[lower].pos + arm_rotate(world[lower].rot, local)
+}
+
 // The wrist where the source's travel or grip puts it, the arm reaching it.
 apply_wrist_motion :: proc(profile: ^Hand_Profile, source_locals, target: []Arm_XForm, options: Hand_Motion_Options) -> (error: string) {
 	p := profile
@@ -293,28 +318,48 @@ apply_wrist_motion :: proc(profile: ^Hand_Profile, source_locals, target: []Arm_
 		}
 		upper, lower := pair.upper_arm, pair.forearm
 		if options.solve_arm_ik && upper >= 0 && lower >= 0 {
+			if has_offset && options.place_shoulders && pair.source_upper_arm >= 0 {
+				shoulder := desired + (source_world[pair.source_upper_arm].pos - source_world[pair.source].pos) * pair.scale
+				moved := pair.clavicle >= 0 ? pair.clavicle : upper
+				at := world[moved].pos + shoulder - world[upper].pos
+				parent := p.target.bones[moved].parent
+				target[moved].pos = parent < 0 ? at : arm_rotate(arm_conj(world[parent].rot), at - world[parent].pos)
+				arm_to_world(p.target, target, world)
+			}
 			if has_offset {
 				if p.target.bones[upper].parent < 0 {
-					target[upper].pos = clear_elbow_fold(world[upper].pos, world[lower].pos, world[pair.target].pos, desired)
+					target[upper].pos = clear_elbow_fold(world[upper].pos, world[lower].pos, chain_end(p.target, world, lower, pair.target), desired)
 					arm_to_world(p.target, target, world)
 				}
-				reach := arm_distance(world[upper].pos, world[lower].pos) + arm_distance(world[lower].pos, world[pair.target].pos)
+				upper_length, lower_length := arm_distance(world[upper].pos, world[lower].pos), arm_distance(world[lower].pos, chain_end(p.target, world, lower, pair.target))
+				reach := upper_length + lower_length
+				// The span the arm has folded tight: unequal segments (the
+				// Drillimpact PSX arms' upper arm is 8 cm the longer) cannot
+				// bring the wrist nearer the shoulder than their difference.
+				nearest := abs(upper_length - lower_length) * 1.02
 				to_grip := desired - world[upper].pos
 				distance := arm_length(to_grip)
+				shoulder, moved := world[upper].pos, false
 				if distance > reach * 0.98 && distance > 1e-5 {
-					shoulder := world[upper].pos + to_grip / distance * (distance - reach * 0.98)
+					shoulder, moved = world[upper].pos + to_grip / distance * (distance - reach * 0.98), true
+				} else if distance < nearest && distance > 1e-5 {
+					// A grip at the shoulder (a holster): the shoulder end backs
+					// off rather than the arm stretching through itself.
+					shoulder, moved = world[upper].pos - to_grip / distance * (nearest - distance), true
+				}
+				if moved {
 					parent := p.target.bones[upper].parent
 					target[upper].pos = parent < 0 ? shoulder : arm_rotate(arm_conj(world[parent].rot), shoulder - world[parent].pos)
 					arm_to_world(p.target, target, world)
 				}
 			}
-			upper_delta, lower_delta := two_bone_ik(world[upper].pos, world[lower].pos, world[pair.target].pos, desired, 0, pair.bend_axis)
+			upper_delta, lower_delta := two_bone_ik(world[upper].pos, world[lower].pos, chain_end(p.target, world, lower, pair.target), desired, 0, pair.bend_axis)
 			old_lower := world[lower].rot
 			set_world_rotation(p.target, target, world, upper, upper_delta * world[upper].rot)
 			set_world_rotation(p.target, target, world, lower, lower_delta * old_lower)
 			if has_offset && pair.source_forearm >= 0 && pair.source_upper_arm >= 0 {
 				// The source's bend plane, carried between the shoulder-to-wrist axes.
-				axis := world[pair.target].pos - world[upper].pos
+				axis := chain_end(p.target, world, lower, pair.target) - world[upper].pos
 				source_axis := source_world[pair.source].pos - source_world[pair.source_upper_arm].pos
 				if arm_length2(axis) > 1e-8 && arm_length2(source_axis) > 1e-8 {
 					axis = arm_normalize(axis)
@@ -337,7 +382,7 @@ apply_wrist_motion :: proc(profile: ^Hand_Profile, source_locals, target: []Arm_
 			}
 			if has_offset && !pair.has_twist_helpers {
 				// Pronation in the forearm, about elbow to wrist, so the grip stays.
-				axis := world[pair.target].pos - world[lower].pos
+				axis := chain_end(p.target, world, lower, pair.target) - world[lower].pos
 				if arm_length2(axis) > 1e-8 {
 					rest_relative := arm_normalize_q(arm_conj(p.target.rest_world[lower].rot) * p.target.rest_world[pair.target].rot)
 					relaxed_lower := arm_normalize_q(wrist_rotation * arm_conj(rest_relative))
@@ -346,7 +391,43 @@ apply_wrist_motion :: proc(profile: ^Hand_Profile, source_locals, target: []Arm_
 					set_world_rotation(p.target, target, world, lower, roll * world[lower].rot)
 				}
 			}
+			if options.hinge_forearm && pair.has_twist_helpers {
+				// No roll at the elbow beyond the hinge: the forearm where the
+				// upper arm's rest relation carries it, swung onto its direction.
+				// The wrist's rotation set below puts the pronation in the hand.
+				end := chain_end(p.target, world, lower, pair.target)
+				local := arm_rotate(arm_conj(world[lower].rot), end - world[lower].pos)
+				if arm_length2(local) > 1e-8 {
+					hinge := arm_normalize_q(world[upper].rot * arm_conj(p.target.rest_world[upper].rot) * p.target.rest_world[lower].rot)
+					swing := arm_from_to(arm_rotate(hinge, local), end - world[lower].pos)
+					set_world_rotation(p.target, target, world, lower, arm_normalize_q(swing * hinge))
+				}
+			}
+			if !arm_descends(p.target, pair.target, lower) {
+				at := chain_end(p.target, world, lower, pair.target)
+				parent := p.target.bones[pair.target].parent
+				target[pair.target].pos = parent < 0 ? at : arm_rotate(arm_conj(world[parent].rot), at - world[parent].pos)
+				arm_to_world(p.target, target, world)
+			}
 			set_world_rotation(p.target, target, world, pair.target, wrist_rotation)
+			if options.bake_twist_bones && len(pair.twist) > 0 {
+				// The hand's twist against the forearm, about the forearm, spread
+				// over its twist bones by their share.
+				axis := chain_end(p.target, world, lower, pair.target) - world[lower].pos
+				if arm_length2(axis) > 1e-8 {
+					axis = arm_normalize(axis)
+					carried := arm_normalize_q(world[lower].rot * arm_conj(p.target.rest_world[lower].rot))
+					relaxed := arm_normalize_q(carried * p.target.rest_world[pair.target].rot)
+					_, hand_twist := arm_swing_twist(arm_normalize_q(world[pair.target].rot * arm_conj(relaxed)), axis)
+					angle := signed_angle(hand_twist, axis)
+					for share in pair.twist {
+						if arm_descends(p.target, pair.target, share.bone) {
+							continue
+						}
+						set_world_rotation(p.target, target, world, share.bone, arm_normalize_q(arm_axis_angle(axis, angle * share.fraction) * carried * p.target.rest_world[share.bone].rot))
+					}
+				}
+			}
 			if has_offset && arm_distance(world[pair.target].pos, desired) > 0.1 {
 				return "The target arm cannot reach the weapon grip without stretching. Adjust the rig's shoulder placement or disable Preserve weapon grip."
 			}
@@ -532,7 +613,7 @@ bake_options :: proc(source: Bake_Source, target: Arm_Skeleton, target_map: Hand
 	}
 	if options.preserve_weapon_grip && options.transfer_wrist_position && ((!source.is_model && view_space) || weapon) {
 		if _, given := options.weapon_space_offset.?; !given {
-			eye := eye_position(source.rig, source.mapping)
+			eye := source_eye(source)
 			out.weapon_space_offset = eye_position(target, target_map) - eye
 			if head := body_head(source.rig); head >= 0 && !source.is_model {
 				r := source.rig.rest_world[head]
