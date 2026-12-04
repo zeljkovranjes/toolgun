@@ -170,11 +170,24 @@ write_model :: proc(skeleton: model.Skeleton, meshes: []model.Mesh, material_nam
 	return write_doc(&d, pick(encoding, text_size), text_size, allocator)
 }
 
+// How an animation DMX is laid out beyond its clip.
+Animation_Options :: struct {
+	// The axis system's forward parity: 1 for s&box's Z-up X-forward data, 2
+	// (0 here) for the FBX convention fbx2dmx inherits.
+	forward_parity: i32,
+	// Bones that keep their joint and bind but get no channels, so the model's
+	// constraints drive them (twist helpers); nil for none.
+	excluded:       []bool,
+	// Names the DmeModel the file's model rather than its skeleton, so ModelDoc
+	// (a SkeletonFile, an AnimGraph2 .skel) reads it as a model source.
+	model_skeleton: bool,
+}
+
 // An animation DMX of one clip on its skeleton: a position and an orientation
 // channel per bone, a key per frame, or with keys (per channel, 2 * bone for
 // its position and 2 * bone + 1 for its orientation) only on the frames
 // listed, ascending. Bones must carry no scale.
-write_animation :: proc(skeleton: model.Skeleton, clip: model.Clip, name: string, encoding := Encoding.Auto, keys: [][]i32 = nil, allocator := context.allocator) -> []byte {
+write_animation :: proc(skeleton: model.Skeleton, clip: model.Clip, name: string, encoding := Encoding.Auto, keys: [][]i32 = nil, options := Animation_Options{}, allocator := context.allocator) -> []byte {
 	n := len(skeleton.bones)
 	frames := max(clip.frames, 1)
 	text_size := 8192 + n * (2000 + frames * 70)
@@ -221,9 +234,9 @@ write_animation :: proc(skeleton: model.Skeleton, clip: model.Clip, name: string
 	}
 	set_elements(bind, "transforms", bind_transforms)
 	set_elements(skeleton_node, "baseStates", {bind})
-	axis_system(&d, skeleton_node, skeleton.up_axis)
+	axis_system(&d, skeleton_node, skeleton.up_axis, options.forward_parity)
 	set_element(skeleton_node, "animationList", list)
-	set_element(root, "skeleton", skeleton_node)
+	set_element(root, options.model_skeleton ? "model" : "skeleton", skeleton_node)
 	set_element(root, "animationList", list)
 
 	place(&d, list)
@@ -246,16 +259,19 @@ write_animation :: proc(skeleton: model.Skeleton, clip: model.Clip, name: string
 	for &t, f in times {
 		t = f32(f) / fps
 	}
-	channels := make([]^Node, 2 * n, context.temp_allocator)
+	channels := make([dynamic]^Node, 0, 2 * n, context.temp_allocator)
 	for b, i in skeleton.bones {
+		if options.excluded != nil && options.excluded[i] {
+			continue
+		}
 		position_keys, orientation_keys: []i32
 		if len(keys) == 2 * n {
 			position_keys, orientation_keys = keys[2 * i], keys[2 * i + 1]
 		}
-		channels[2 * i] = channel(&d, b.name, transforms[i], clip, i, times, position_keys, true)
-		channels[2 * i + 1] = channel(&d, b.name, transforms[i], clip, i, times, orientation_keys, false)
+		append(&channels, channel(&d, b.name, transforms[i], clip, i, times, position_keys, true))
+		append(&channels, channel(&d, b.name, transforms[i], clip, i, times, orientation_keys, false))
 	}
-	set_elements(channels_clip, "channels", channels)
+	set_elements(channels_clip, "channels", channels[:])
 	set_int(channels_clip, "frameRate", i32(math.round(fps)))
 	set_elements(list, "animations", {channels_clip})
 
@@ -629,7 +645,7 @@ joint_transform :: proc(d: ^Doc, owner: ^Node, transform: model.Transform) {
 }
 
 @(private = "file")
-axis_system :: proc(d: ^Doc, owner: ^Node, up: model.Up_Axis) {
+axis_system :: proc(d: ^Doc, owner: ^Node, up: model.Up_Axis, forward_parity: i32 = 2) {
 	letter := "Z"
 	number: i32 = 3
 	switch up {
@@ -642,7 +658,7 @@ axis_system :: proc(d: ^Doc, owner: ^Node, up: model.Up_Axis) {
 	set_string(owner, "upAxis", letter)
 	axes := element(d, "DmeAxisSystem")
 	set_int(axes, "upAxis", number)
-	set_int(axes, "forwardParity", 2)
+	set_int(axes, "forwardParity", forward_parity > 0 ? forward_parity : 2)
 	set_int(axes, "coordSys", 0)
 	set_element(owner, "axisSystem", axes)
 }

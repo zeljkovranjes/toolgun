@@ -84,6 +84,9 @@ Combined_Rig :: struct {
 	// Per combined bone: its source bone, its target bone (-1 for none).
 	from_source: []int,
 	from_target: []int,
+	// Per combined bone: a target bone under a weapon bone of a target bone's
+	// name, its local found from the target's world pose each frame.
+	rebased:     []bool,
 	// Per side: the grip bone and the target wrist it holds (-1 for none).
 	grip:        [Hand_Side]int,
 	grip_wrist:  [Hand_Side]int,
@@ -102,10 +105,18 @@ combine_rigs :: proc(source: Arm_Skeleton, source_map: Hand_Mapping, target: Arm
 	for b, i in target.bones {
 		target_names[b.name] = i
 	}
+	// A weapon bone that is not an arm's keeps the weapon's motion, also when
+	// the target has a bone of its name (stock FPS arms carry the weapon
+	// skeleton's camera, weapon_root and IK rule bones): the hands follow it
+	// by bonemerge. Only a mapped target bone of a weapon bone's name cannot.
+	shared := make([]bool, len(target.bones), context.temp_allocator)
 	clashes := make([dynamic]string, context.temp_allocator)
 	for b, i in source.bones {
-		if _, clash := target_names[b.name]; clash && !owned[i] {
-			append(&clashes, b.name)
+		if t, clash := target_names[b.name]; clash && !owned[i] {
+			if mapped_bone(target_map, t) {
+				append(&clashes, b.name)
+			}
+			shared[t] = true
 		}
 		for side in Hand_Side {
 			if grips && b.name == GRIP_BONE_NAMES[side] {
@@ -114,26 +125,35 @@ combine_rigs :: proc(source: Arm_Skeleton, source_map: Hand_Mapping, target: Arm
 		}
 	}
 	if len(clashes) > 0 {
-		return {}, strings.concatenate({"These weapon bones have the names of target bones but are not arm bones, so the hands cannot bonemerge by name: ", strings.join(clashes[:], ", ", context.temp_allocator)})
+		return {}, strings.concatenate({"These weapon bones have the names of target arm bones but are not arm bones, so the hands cannot bonemerge by name: ", strings.join(clashes[:], ", ", context.temp_allocator)})
 	}
 	names := make([dynamic]string, context.temp_allocator)
 	parents := make([dynamic]string, context.temp_allocator)
 	rests := make([dynamic]Arm_XForm, context.temp_allocator)
 	sources := make([dynamic]int, context.temp_allocator)
 	targets := make([dynamic]int, context.temp_allocator)
-	put_target :: proc(target: Arm_Skeleton, t: int, offset: [3]f32, names, parents: ^[dynamic]string, rests: ^[dynamic]Arm_XForm) {
+	rebased := make([dynamic]bool, context.temp_allocator)
+	// A target bone under a shared bone is placed where the target has it,
+	// in the weapon bone's frame.
+	put_target :: proc(source, target: Arm_Skeleton, shared: []bool, t: int, offset: [3]f32, names, parents: ^[dynamic]string, rests: ^[dynamic]Arm_XForm, rebased: ^[dynamic]bool) {
 		b := target.bones[t]
 		rest := b.rest
+		under_shared := b.parent >= 0 && shared[b.parent]
 		if b.parent < 0 {
 			rest.pos -= offset
+		} else if under_shared {
+			world := target.rest_world[t]
+			world.pos -= offset
+			rest = arm_to_local(source.rest_world[arm_bone_index(source, target.bones[b.parent].name)], world)
 		}
 		append(names, b.name)
 		append(parents, b.parent < 0 ? "" : target.bones[b.parent].name)
 		append(rests, rest)
+		append(rebased, under_shared)
 	}
 	for b, i in source.bones {
-		if t, replaced := target_names[b.name]; replaced {
-			put_target(target, t, offset, &names, &parents, &rests)
+		if t, replaced := target_names[b.name]; replaced && !shared[t] {
+			put_target(source, target, shared, t, offset, &names, &parents, &rests, &rebased)
 			append(&sources, i)
 			append(&targets, t)
 			continue
@@ -143,12 +163,13 @@ combine_rigs :: proc(source: Arm_Skeleton, source_map: Hand_Mapping, target: Arm
 		append(&rests, b.rest)
 		append(&sources, i)
 		append(&targets, -1)
+		append(&rebased, false)
 	}
 	for b, t in target.bones {
 		if arm_bone_index(source, b.name) >= 0 {
 			continue
 		}
-		put_target(target, t, offset, &names, &parents, &rests)
+		put_target(source, target, shared, t, offset, &names, &parents, &rests, &rebased)
 		append(&sources, -1)
 		append(&targets, t)
 	}
@@ -169,6 +190,7 @@ combine_rigs :: proc(source: Arm_Skeleton, source_map: Hand_Mapping, target: Arm
 			append(&rests, wrist)
 			append(&sources, -1)
 			append(&targets, -1)
+			append(&rebased, false)
 		}
 	}
 	skeleton: Arm_Skeleton
@@ -179,6 +201,7 @@ combine_rigs :: proc(source: Arm_Skeleton, source_map: Hand_Mapping, target: Arm
 	c.offset = offset
 	c.from_source = make([]int, len(skeleton.bones))
 	c.from_target = make([]int, len(skeleton.bones))
+	c.rebased = make([]bool, len(skeleton.bones))
 	for b, i in skeleton.bones {
 		k := -1
 		for name, j in names {
@@ -189,6 +212,7 @@ combine_rigs :: proc(source: Arm_Skeleton, source_map: Hand_Mapping, target: Arm
 		}
 		c.from_source[i] = sources[k]
 		c.from_target[i] = targets[k]
+		c.rebased[i] = rebased[k]
 	}
 	if grips {
 		for hand in target_map.hands {
@@ -214,6 +238,24 @@ combine_frame :: proc(c: Combined_Rig, source: Arm_Skeleton, source_locals: []Ar
 			out[i] = b.rest
 		}
 	}
+	world := make([]Arm_XForm, len(c.skeleton.bones), context.temp_allocator)
+	any_rebased := false
+	for r in c.rebased {
+		any_rebased ||= r
+	}
+	if any_rebased {
+		target_world := make([]Arm_XForm, len(target.bones), context.temp_allocator)
+		arm_to_world(target, target_locals, target_world)
+		// Parents first: a rebased bone's parent is a weapon bone, set above.
+		for b, i in c.skeleton.bones {
+			if c.rebased[i] {
+				w := target_world[c.from_target[i]]
+				w.pos -= c.offset
+				out[i] = arm_to_local(world[b.parent], w)
+			}
+			world[i] = b.parent < 0 ? out[i] : arm_compose(world[b.parent], out[i])
+		}
+	}
 	has_grip := false
 	for side in Hand_Side {
 		has_grip ||= c.grip[side] >= 0
@@ -221,7 +263,6 @@ combine_frame :: proc(c: Combined_Rig, source: Arm_Skeleton, source_locals: []Ar
 	if !has_grip {
 		return
 	}
-	world := make([]Arm_XForm, len(c.skeleton.bones), context.temp_allocator)
 	arm_to_world(c.skeleton, out, world)
 	for side in Hand_Side {
 		g := c.grip[side]
@@ -232,4 +273,27 @@ combine_frame :: proc(c: Combined_Rig, source: Arm_Skeleton, source_locals: []Ar
 		wrist := world[c.grip_wrist[side]]
 		out[g] = parent < 0 ? wrist : arm_to_local(world[parent], wrist)
 	}
+}
+
+// Whether a bone is one a hand maps (not an ancestor of one).
+@(private = "file")
+mapped_bone :: proc(m: Hand_Mapping, bone: int) -> bool {
+	for h in m.hands {
+		if h.wrist == bone || h.clavicle == bone || h.upper_arm == bone || h.forearm == bone {
+			return true
+		}
+		for d in h.digits {
+			for b in digit_bones(d) {
+				if b == bone {
+					return true
+				}
+			}
+		}
+		for b in h.helpers {
+			if b == bone {
+				return true
+			}
+		}
+	}
+	return false
 }

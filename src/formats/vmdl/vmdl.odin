@@ -149,6 +149,10 @@ read_document :: proc(r: ^Reading, text: string, depth: int) -> (error: string) 
 
 @(private)
 visit :: proc(r: ^Reading, node: kv3.Value, depth: int) {
+	// ModelDoc compiles nothing of a disabled node.
+	if kv3.get_bool(node, "disabled") {
+		return
+	}
 	switch kv3.get_string(node, "_class") {
 	case "Prefab":
 		path := kv3.get_string(node, "target_file")

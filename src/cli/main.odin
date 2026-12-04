@@ -84,6 +84,17 @@ Usage:
                           [--mesh-acceleration X] [--mesh-goals X] [--mesh-collision X]
                           [--mesh-balance X] [--key-spacing N] [--mesh-iterations N]
                           [--mesh-sweeps N] [--window-iterations N] [--mesh-threads N]
+  toolgun arm inspect FILE [--target] [--graph PATH] [--fps N] [--project DIR]
+                          [--engine DIR] [--json]
+  toolgun arm map FILE [--target] [--mapping FILE.json] [--palm SIDE=FX,FY,FZ:DX,DY,DZ]
+                          [--save] [--graph PATH] [--project DIR] [--engine DIR] [--json]
+  toolgun arm convert SOURCE[:CLIP,...]... --target FILE|human|citizen --project DIR
+                          [--to MODEL.vmdl] [--fps N] [--graph PATH] [--graph-system auto|ag1|ag2]
+                          [--no-graph] [--no-backup] [--weapon-compatible] [--no-source-tracks]
+                          [--no-ik] [--no-travel] [--no-travel-scale] [--no-grip] [--offset X,Y,Z]
+                          [--dry-run] [--json] [--engine DIR]
+  toolgun arm api describe | submit REQUEST.json [--project DIR] [--engine DIR]
+  toolgun arm mano REQUEST.json [--engine DIR]
   toolgun hook [on|off] [--restart-steam]
   toolgun run -- COMMAND...
 
@@ -198,6 +209,31 @@ between them, on --mesh-threads (all cores); rotations are rebuilt from the posi
 (at most --point-max-contacts, 4, each at most --point-max-seconds, 1.5, together on at
 most --point-max-share, 0.35, of the frames) and over the mesh otherwise.
 
+arm retargets first-person hand and arm animation (the Arm Retargeter, a port of
+sbox-humanoid-hand-retargeter) from an FBX's takes or a weapon model's sequences onto
+the s&box Human or Citizen FPS arms, a model or custom hands from an FBX. inspect lists
+a source's clips, its graph system and the hands found (wrists, arm joints, every
+digit's joints, metacarpal and tip; what needs review and why); --target reads a
+target as its import compiles it. map does the same for one rig and, with --mapping
+(the hands named by bones, as inspect --json gives them) and --palm (forward and
+dorsal directions for a palm the geometry cannot place), corrects it; --save keeps it
+for every rig with the same bones. convert bakes the clips onto the target and writes,
+in the project's Assets, a hands model (--to, models/hand_retargeter/retargeted_hands.vmdl
+by default, or an existing one, backed up first) with the clips, a bind pose and a hands
+graph, and for each weapon model among the sources an owner model, graph and prefab
+under <model>_weapons/: a weapon with a graph (its model's, or --graph when a prefab
+assigns it) gets its graph copied onto an owner whose clips carry the weapon and the
+retargeted arms, with IK holding each hand on its grip through blends; one without gets
+a generated Idle/Fire/Reload/Deploy/Holster graph (AnimGraph2 when a weapon or the
+target uses it, or --graph-system). The prefab bonemerges the target hands onto the
+owner with stock components: parent it under the camera and set b_attack, b_reload,
+b_empty, b_deploy and b_holster from game code (AnimGraph2 does not clear them).
+Gameplay (ammo, fire, damage, field of view, third-person hold type) is not made.
+--no-ik, --no-travel, --no-travel-scale and --no-grip turn off the arm IK, wrist
+travel, its scaling and the weapon grip; --dry-run bakes without writing. api runs
+the library's JSON requests (inspectSource, inspectTarget, convert); mano retargets
+a MANO hand pose onto a rig's hand.
+
 setup sets s&box up when none is found: through Steam (on Linux with Proton),
 or from source with --source (cloned into --folder, ~/sbox-public by default).
 With an install it puts right what keeps it from running, as doctor --fix
@@ -264,6 +300,8 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 			return retarget_smartport_command(s, args[2:])
 		}
 		return usage_error(fmt.tprintf("unknown retarget command '%s'", args[1]))
+	case "arm":
+		return arm_command(s, args[1:])
 	case "hook":
 		return hook_command(s, args[1:])
 	case "run":

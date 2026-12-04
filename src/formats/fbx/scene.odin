@@ -55,6 +55,48 @@ mesh_names :: proc(data: []byte, allocator := context.allocator) -> (names: []st
 	return list[:], ""
 }
 
+// A file's axes from its GlobalSettings: up, front and coordinate axis (0 X,
+// 1 Y, 2 Z) with their signs; FBX's defaults (Y up, Z front, X coordinate,
+// all positive) for what it does not state.
+Axes :: struct {
+	up, up_sign:       int,
+	front, front_sign: int,
+	coord, coord_sign: int,
+}
+
+read_axes :: proc(data: []byte) -> (axes: Axes, error: string) {
+	axes = {1, 1, 2, 1, 0, 1}
+	root: Node
+	if root, error = parse(data, context.temp_allocator); error != "" {
+		return
+	}
+	settings, ok := child(root, "GlobalSettings")
+	if !ok {
+		return
+	}
+	properties, has := child(settings, "Properties70")
+	if !has {
+		return
+	}
+	for p in properties.children {
+		switch prop_string(p, 0) {
+		case "UpAxis":
+			axes.up = int(prop_int(p, 4))
+		case "UpAxisSign":
+			axes.up_sign = int(prop_int(p, 4))
+		case "FrontAxis":
+			axes.front = int(prop_int(p, 4))
+		case "FrontAxisSign":
+			axes.front_sign = int(prop_int(p, 4))
+		case "CoordAxis":
+			axes.coord = int(prop_int(p, 4))
+		case "CoordAxisSign":
+			axes.coord_sign = int(prop_int(p, 4))
+		}
+	}
+	return
+}
+
 // A binary file's takes from its Takes and GlobalSettings records only, for
 // listing clips without reading their keys. ok is false when the file has to
 // be read whole (ASCII, or no Takes record).
