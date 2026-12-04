@@ -48,6 +48,7 @@ Setup_Step_Kind :: enum {
 	Mac_Hook,
 	Use_Install,
 	Shader_Notice,
+	Slow_Mount,
 }
 
 Setup_Kinds :: bit_set[Setup_Step_Kind]
@@ -86,6 +87,9 @@ Setup_Step :: struct {
 	actor:   Setup_Actor,
 	action:  string,
 	command: []string,
+	// What the step is about, for a front end's own buttons: for Slow_Mount
+	// the project folders on slow mounts, which toolgun project move takes.
+	paths:   []string,
 }
 
 Setup_Plan :: struct {
@@ -674,6 +678,15 @@ Setup_Facts :: struct {
 	// The install found for the route, and the one saved as in use.
 	engine:           Maybe(Engine),
 	saved:            string,
+	// Linux: the ntfs-3g mounts that hold the install or a project toolgun
+	// knows, whether the kernel has ntfs3 (and windows_names, from 6.2), the
+	// program that asks for root in a dialog (pkexec, with a desktop session),
+	// and the time stamp of the fstab backup a fix makes.
+	slow_mounts:      []Slow_Mount,
+	ntfs3:            bool,
+	windows_names:    bool,
+	root_program:     string,
+	stamp:            string,
 }
 
 // The steps of a route on a host. Fix takes the steps for the install's kind.
@@ -682,8 +695,8 @@ setup_kinds :: proc(route: Setup_Route, host: runtime.Odin_OS_Type, engine: Mayb
 	@(static) steam_windows := [?]Setup_Step_Kind{.Steam_Installed, .Install_Game, .Install_Editor, .Use_Install}
 	@(static) mac := [?]Setup_Step_Kind{.Mac_Memory, .Mac_Unlocked, .Rosetta, .Wine, .Wine_Prefix, .Wine_Steam, .Wine_Bootstrap, .Web_Helper, .Wine_Sign_In, .Install_Game, .Wine_Dotnet, .Mac_Hook, .Use_Install, .Shader_Notice}
 	@(static) source := [?]Setup_Step_Kind{.Git, .Clone, .Dotnet_Sdk, .Dotnet_Root, .Build, .Native_Runs, .Vulkan, .Use_Install}
-	@(static) fix_proton := [?]Setup_Step_Kind{.Proton, .Dotnet_Variables, .Steam_Session, .Vulkan, .Install_Editor, .Shader_Notice}
-	@(static) fix_native := [?]Setup_Step_Kind{.Dotnet_Sdk, .Dotnet_Root, .Native_Runs, .Vulkan}
+	@(static) fix_proton := [?]Setup_Step_Kind{.Proton, .Dotnet_Variables, .Steam_Session, .Vulkan, .Install_Editor, .Slow_Mount, .Shader_Notice}
+	@(static) fix_native := [?]Setup_Step_Kind{.Dotnet_Sdk, .Dotnet_Root, .Native_Runs, .Vulkan, .Slow_Mount}
 	@(static) fix_windows := [?]Setup_Step_Kind{.Install_Editor}
 
 	if host == .Darwin {
@@ -752,6 +765,13 @@ setup_step :: proc(facts: Setup_Facts, kind: Setup_Step_Kind, hook: bool, alloca
 	step.title, step.detail, step.checks = setup_step_text(kind)
 	step.check, step.finding = setup_check(facts, kind)
 	step.actor, step.action, step.command = setup_action(facts, kind, hook)
+	if kind == .Slow_Mount {
+		projects := make([dynamic]string)
+		for m in facts.slow_mounts {
+			append(&projects, ..m.projects)
+		}
+		step.paths = projects[:]
+	}
 	return
 }
 
@@ -810,6 +830,8 @@ setup_step_text :: proc(kind: Setup_Step_Kind) -> (title, detail, checks: string
 		return "Use the install", "toolgun and the GUI use the install from now on.", "the install is found and saved in toolgun's settings"
 	case .Shader_Notice:
 		return "Before the first start: \"Processing Vulkan shaders\"", "Steam compiles s&box's shaders for your GPU before the first start, and after a driver or game update. Let it finish; skipped, s&box compiles them while it runs and stutters.", "nothing: this is to know"
+	case .Slow_Mount:
+		return "s&box and its projects on a fast file system", "An NTFS drive mounted with ntfs-3g is a FUSE file system served by one program: Wine's many small file operations there are 10–30 times slower than with the kernel's ntfs3 driver, which costs the editor tens of seconds a start. ntfs3 mounts a volume Windows left hibernated or dirty read-only: turn Fast Startup off in Windows.", "the mounts of the install and of toolgun's recent projects (/proc/self/mountinfo), their /etc/fstab lines, ntfs3 in the kernel, and who holds them"
 	}
 	return
 }
@@ -1039,8 +1061,44 @@ setup_check :: proc(facts: Setup_Facts, kind: Setup_Step_Kind, allocator := cont
 
 	case .Shader_Notice:
 		return .Info, ""
+
+	case .Slow_Mount:
+		if len(facts.slow_mounts) == 0 {
+			return .Pass, "no s&box install or project toolgun knows is on an ntfs-3g (FUSE) mount"
+		}
+		fix := ntfs3_fix(facts.slow_mounts, facts.ntfs3, facts.windows_names, fstab_backup_path(facts.stamp, context.temp_allocator), context.temp_allocator)
+		parts := make([dynamic]string, context.temp_allocator)
+		for m in facts.slow_mounts {
+			place := m.in_fstab ? fmt.tprintf("/etc/fstab line %d", m.fstab.line) : "not in /etc/fstab"
+			append(&parts, fmt.tprintf("project on a slow mount: %s is mounted with ntfs-3g (%s on %s, %s) and holds %s", m.mount.mountpoint, m.mount.fstype, m.mount.source, place, strings.join(m.holds, ", ", context.temp_allocator)))
+			if m.hiberfile {
+				append(&parts, fmt.tprintf("%s has Windows' hiberfil.sys: turn Fast Startup off in Windows, or ntfs3 may mount it read-only", m.mount.mountpoint))
+			}
+		}
+		append(&parts, ..fix.waiting)
+		append(&parts, ..fix.unfixable)
+		text := strings.join(parts[:], "; ")
+		if len(fix.edits) + len(fix.remounts) + len(fix.unfixable) > 0 {
+			return .Fail, text
+		}
+		return .Unknown, text
 	}
 	return
+}
+
+// toolgun project move for each project on a slow mount, the fix without root.
+@(private = "file")
+move_text :: proc(mounts: []Slow_Mount) -> string {
+	commands := make([dynamic]string, context.temp_allocator)
+	for m in mounts {
+		for project in m.projects {
+			append(&commands, fmt.tprintf("toolgun project move %s", project))
+		}
+	}
+	if len(commands) == 0 {
+		return ""
+	}
+	return fmt.aprintf("Or, without root, move the project to your home folder's disk and leave a link at the old path: %s", strings.join(commands[:], "; ", context.temp_allocator))
 }
 
 // The newest installed SDK of the wanted channel.
@@ -1183,6 +1241,23 @@ setup_action :: proc(facts: Setup_Facts, kind: Setup_Step_Kind, hook: bool, allo
 		return .Toolgun, "Save it as the install toolgun uses", nil
 	case .Shader_Notice:
 		return .Nobody, "", nil
+	case .Slow_Mount:
+		backup := fstab_backup_path(facts.stamp)
+		fix := ntfs3_fix(facts.slow_mounts, facts.ntfs3, facts.windows_names, backup)
+		move := move_text(facts.slow_mounts)
+		with_move :: proc(text, move: string) -> string {
+			return move == "" ? text : fmt.aprintf("%s. %s", text, move)
+		}
+		switch {
+		case len(fix.edits) + len(fix.remounts) > 0 && facts.root_program != "":
+			text := fmt.aprintf("%s; %s asks for your password", strings.join(fix.text, "; ", context.temp_allocator), filepath.base(facts.root_program))
+			return .Toolgun, with_move(text, move), ntfs3_fix_command(fix, backup, facts.root_program)
+		case len(fix.edits) + len(fix.remounts) > 0:
+			return .User, with_move(fmt.aprintf("%s, as root", strings.join(fix.text, "; ", context.temp_allocator)), move), ntfs3_fix_command(fix, backup, "sudo")
+		case len(fix.unfixable) > 0:
+			return .User, with_move("Mount it with ntfs3 yourself", move), nil
+		}
+		return .User, with_move("Close those programs, then toolgun doctor --fix mounts it again with ntfs3; or restart the computer", move), nil
 	}
 	return
 }

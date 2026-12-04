@@ -2,10 +2,12 @@
 package adapters
 
 import "base:runtime"
+import "core:hash/xxhash"
 import "core:os"
 import "core:strings"
 import "core:time"
 
+import "../domain"
 import "../usecases"
 
 os_services :: proc() -> usecases.Services {
@@ -22,6 +24,11 @@ os_services :: proc() -> usecases.Services {
 			same = same,
 			modified = modified,
 			read_from = read_from,
+			stat = stat_entry,
+			hash_file = hash_file,
+			rename = rename,
+			make_link = make_link,
+			remove_all = remove_all,
 		},
 		env = {
 			get = get_env,
@@ -32,8 +39,8 @@ os_services :: proc() -> usecases.Services {
 			search_roots = search_roots,
 			executable_path = executable_path,
 		},
-		processes = {executables = running_executables, start = start_process, exec = exec_process, run = run_process, environment = program_environment},
-		system = {read = read_system},
+		processes = {executables = running_executables, start = start_process, exec = exec_process, run = run_process, environment = program_environment, holders = holders},
+		system = {read = read_system, threads = system_threads},
 		http = {get_all = http_get_all},
 		inference = {load_hand_model = load_hand_model, release_hand_model = release_hand_model},
 	}
@@ -68,6 +75,83 @@ read_from :: proc(path: string, offset: i64, limit: int, allocator: runtime.Allo
 	data = make([]byte, min(size - offset, i64(limit)), allocator)
 	n, _ := os.read_at(file, data, offset)
 	return data[:max(n, 0)], size, true
+}
+
+@(private = "file")
+stat_entry :: proc(path: string, allocator: runtime.Allocator) -> (entry: domain.Tree_Entry, ok: bool) {
+	info, err := os.lstat(path, context.temp_allocator)
+	if err != nil {
+		return
+	}
+	#partial switch info.type {
+	case .Regular:
+		entry.kind = .File
+	case .Directory:
+		entry.kind = .Directory
+	case .Symlink:
+		entry.kind = .Link
+		target, link_err := os.read_link(path, allocator)
+		if link_err != nil {
+			return
+		}
+		entry.target = target
+	case:
+		entry.kind = .Other
+	}
+	entry.size = info.size
+	entry.mode = transmute(u32)info.mode
+	entry.modified = time.to_unix_nanoseconds(info.modification_time)
+	return entry, true
+}
+
+@(private = "file")
+hash_file :: proc(path: string) -> (digest: u128, ok: bool) {
+	file, err := os.open(path)
+	if err != nil {
+		return
+	}
+	defer os.close(file)
+	state: xxhash.XXH3_state
+	xxhash.XXH3_init_state(&state)
+	if xxhash.XXH3_128_reset(&state) != nil {
+		return
+	}
+	buffer := make([]byte, 1 << 20, context.temp_allocator)
+	for {
+		n, read_err := os.read(file, buffer)
+		if n > 0 {
+			_ = xxhash.XXH3_128_update(&state, buffer[:n])
+		}
+		if read_err == .EOF || n == 0 && read_err == nil {
+			break
+		}
+		if read_err != nil {
+			return
+		}
+	}
+	return u128(xxhash.XXH3_128_digest(&state)), true
+}
+
+@(private = "file")
+rename :: proc(from, to: string) -> bool {
+	return os.rename(from, to) == nil
+}
+
+@(private = "file")
+make_link :: proc(target, link: string) -> bool {
+	return os.symlink(target, link) == nil
+}
+
+@(private = "file")
+remove_all :: proc(path: string) -> bool {
+	info, err := os.lstat(path, context.temp_allocator)
+	if err != nil {
+		return false
+	}
+	if info.type == .Symlink {
+		return os.remove(path) == nil
+	}
+	return os.remove_all(path) == nil
 }
 
 @(private)

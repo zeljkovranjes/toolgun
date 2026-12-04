@@ -17,7 +17,7 @@ EXIT_USAGE :: 2
 USAGE :: `toolgun, a toolkit for s&box developers
 
 Usage:
-  toolgun doctor [--engine DIR] [--offline] [--json] [--fix [--no-hook] [--yes]]
+  toolgun doctor [--engine DIR] [--offline] [--json] [--fix [--no-hook] [--dry-run] [--yes]]
   toolgun engine [--engine DIR] [--choose] [--use DIR]
   toolgun setup [--source] [--folder DIR] [--no-hook] [--dry-run] [--yes]
   toolgun project info [PATH]
@@ -26,6 +26,7 @@ Usage:
   toolgun project open [PATH] [--engine DIR] [--dry-run]
   toolgun project templates [--engine DIR]
   toolgun project new TITLE [--template NAME] [--folder DIR] [--engine DIR]
+  toolgun project move PATH [--to DIR] [--dry-run] [--remove-old] [--yes]
   toolgun update [--engine DIR] [--all] [--dry-run]
   toolgun rig FILE --profile citizen|human-male|human-female [--fingers L,R]
                           [--centerline X] [--point ROLE=X,Y,Z ...] [--pose auto|t|a1|a2|relaxed]
@@ -261,10 +262,17 @@ the library's JSON requests (inspectSource, inspectTarget, convert); mano retarg
 a MANO hand pose onto a rig's hand.
 
 setup sets s&box up when none is found: through Steam (on Linux with Proton),
-or from source with --source (cloned into --folder, ~/sbox-public by default).
+or from source with --source (cloned into --folder; by default the checkout
+of a source build toolgun finds, else ~/sbox-public).
 With an install it puts right what keeps it from running, as doctor --fix
 does. --dry-run prints the plan; --no-hook clears .NET variables from Steam's
 launch options with env -u rather than toolgun's run.
+
+project move copies a project to a fast local disk (into --to, ~/sbox-projects
+by default), checks the copy file by file, and leaves a link at the old path,
+which every tool keeps using. The old copy stays beside the link until
+--remove-old; the move prints how to undo it. It needs no root, unlike doctor
+--fix's ntfs3 fix for a project on an ntfs-3g mount.
 `
 
 main :: proc() {
@@ -338,7 +346,7 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return run_command(s, args[1:])
 	case "project":
 		if len(args) < 2 {
-			return usage_error("project needs a command: info, check, list, open, templates or new")
+			return usage_error("project needs a command: info, check, list, open, templates, new or move")
 		}
 		switch args[1] {
 		case "info":
@@ -353,6 +361,8 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 			return project_templates_command(s, args[2:])
 		case "new":
 			return project_new_command(s, args[2:])
+		case "move":
+			return project_move_command(s, args[2:])
 		}
 		return usage_error(fmt.tprintf("unknown project command '%s'", args[1]))
 	}

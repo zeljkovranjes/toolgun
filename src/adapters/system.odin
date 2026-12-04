@@ -24,3 +24,9 @@ read_system :: proc(allocator: runtime.Allocator) -> (system: domain.System) {
 	system.gpus = gpus()
 	return
 }
+
+@(private)
+system_threads :: proc() -> int {
+	_, threads, ok := si.cpu_core_count()
+	return ok ? threads : 1
+}

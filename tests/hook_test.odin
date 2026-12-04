@@ -65,3 +65,44 @@ launch_options_are_hooked_in_place_and_given_back :: proc(t: ^testing.T) {
 	testing.expect_value(t, domain.unhooked_launch_options(read), "")
 	testing.expect_value(t, domain.hooked_launch_options("-dev", toolgun), `"C:\tools\toolgun.exe" run -- %command% -dev`)
 }
+
+// The environment file beside the hook is how settings reach s&box under Steam:
+// its last word on a variable wins over what toolgun set, and a bare name unsets.
+@(test)
+run_environment_file_overrides_in_order :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+
+	text := "# s&box under Proton\r\nDOTNET_GCgen0size=0x4000000\n\n  WINEDEBUG=-all  \nbad name=1\n=x\nDOTNET_TieredPGO=1\nDOTNET_ROOT\nDOTNET_TieredPGO=0\n"
+	entries := domain.parse_run_environment(text)
+	testing.expect_value(t, len(entries), 5)
+	testing.expect_value(t, entries[1], "WINEDEBUG=-all")
+
+	env := make([dynamic]string)
+	append(&env, `DOTNET_STARTUP_HOOKS=Z:\hook.dll`, "DOTNET_ROOT")
+	for entry in entries {
+		domain.set_run_variable(&env, entry)
+	}
+	testing.expect_value(t, len(env), 5)
+	testing.expect_value(t, env[0], `DOTNET_STARTUP_HOOKS=Z:\hook.dll`)
+	testing.expect_value(t, env[1], "DOTNET_GCgen0size=0x4000000")
+	testing.expect_value(t, env[3], "DOTNET_ROOT")
+	testing.expect_value(t, env[4], "DOTNET_TieredPGO=0")
+}
+
+// Server GC gets half the logical processors as heaps, written in hexadecimal
+// as .NET reads it, and at least one heap.
+@(test)
+run_gc_variables_count_heaps_in_hex :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+
+	testing.expect_value(t, domain.run_gc_variables(16)[0], "DOTNET_gcServer=1")
+	testing.expect_value(t, domain.run_gc_variables(16)[1], "DOTNET_GCHeapCount=8")
+	testing.expect_value(t, domain.run_gc_variables(24)[1], "DOTNET_GCHeapCount=c")
+	testing.expect_value(t, domain.run_gc_variables(1)[1], "DOTNET_GCHeapCount=1")
+}

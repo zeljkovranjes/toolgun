@@ -242,7 +242,26 @@ hook_run :: proc(s: Services, command: []string) -> (exit_code: int, error: stri
 			}
 		}
 	}
+	if s.files.kind(path) == .File {
+		for entry in domain.run_gc_variables(s.system.threads(), context.temp_allocator) {
+			domain.set_run_variable(&env, entry)
+		}
+	}
+	for entry in run_environment(s) {
+		domain.set_run_variable(&env, entry)
+	}
 	return s.processes.exec(command, env[:])
+}
+
+// The variables of the environment file beside the hook, if there is one.
+@(private = "file")
+run_environment :: proc(s: Services) -> []string {
+	path := join({s.env.config_directory(context.temp_allocator), "hook", domain.RUN_ENVIRONMENT_FILE}, context.temp_allocator)
+	data, ok := s.files.read_file(path, context.temp_allocator)
+	if !ok {
+		return nil
+	}
+	return domain.parse_run_environment(string(data), context.temp_allocator)
 }
 
 // The environment that loads the hook into a program toolgun starts itself
@@ -266,6 +285,16 @@ hook_env :: proc(s: Services, wine := false, allocator := context.allocator) -> 
 				append(&env, name)
 			}
 		}
+	}
+	// Not on a Mac under Wine: unmeasured there, and an 8 GB Mac is already short
+	// of the memory server GC adds.
+	if !wine {
+		for entry in domain.run_gc_variables(s.system.threads(), allocator) {
+			domain.set_run_variable(&env, entry)
+		}
+	}
+	for entry in run_environment(s) {
+		domain.set_run_variable(&env, strings.clone(entry, allocator))
 	}
 	return env[:]
 }

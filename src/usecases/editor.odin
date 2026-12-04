@@ -31,7 +31,18 @@ open_in_editor :: proc(s: Services, engine: domain.Engine, sbproj: string, dry_r
 	}
 	// The hook goes into the editor toolgun starts itself; a Steam launch gets it
 	// from Steam's launch options.
-	if reason := s.processes.start(command, engine.path, hook_env(s, under_wine, context.temp_allocator)); reason != "" {
+	env := hook_env(s, under_wine, context.temp_allocator)
+	if command[0] == "steam" {
+		// A Steam that is not running yet starts from this command, and would
+		// keep toolgun's environment for every game after: the terminal's
+		// variables (CI, XDG_CONFIG_HOME, DOTNET_ROOT) rather than the desktop's.
+		desktop := domain.DESKTOP_PROGRAMS
+		if session, name := s.processes.environment(desktop[:], context.temp_allocator); name != "" {
+			command = domain.with_environment(session, command)
+		}
+		env = nil
+	}
+	if reason := s.processes.start(command, engine.path, env); reason != "" {
 		return command, fmt.aprintf("could not start %s: %s", command[0], reason), false
 	}
 	remember_project(s, sbproj)

@@ -1,6 +1,7 @@
 package main
 
 import "core:fmt"
+import "core:os"
 import "core:path/filepath"
 import "core:strings"
 
@@ -120,6 +121,46 @@ project_open_command :: proc(s: usecases.Services, args: []string) -> int {
 	}
 	if !opened {
 		return failure(open_error)
+	}
+	return EXIT_OK
+}
+
+// toolgun project move PATH [--to DIR] [--dry-run] [--remove-old] [--yes]:
+// moves a project to a fast local disk (DIR, ~/sbox-projects by default) and
+// leaves a link at its old path; --remove-old removes the old copy, kept until
+// then. Asks first, as it renames the project's folder.
+project_move_command :: proc(s: usecases.Services, args: []string) -> int {
+	parsed, error, ok := parse_arguments(args, {"to"}, 1, {"dry-run", "remove-old", "yes"})
+	if !ok {
+		return usage_error(error)
+	}
+	_, dry_run := parsed.flags["dry-run"]
+	_, remove_old := parsed.flags["remove-old"]
+	_, yes := parsed.flags["yes"]
+	options := usecases.Move_Options {
+		path       = len(parsed.positional) > 0 ? parsed.positional[0] : "",
+		to         = parsed.flags["to"] or_else "",
+		remove_old = remove_old,
+	}
+	plan := usecases.move_plan(s, options, context.temp_allocator)
+	if plan.moved ? plan.problem == "" : plan.destination != "" && plan.bytes > 0 {
+		for line in usecases.move_plan_lines(plan, options, context.temp_allocator) {
+			fmt.println(line)
+		}
+	}
+	if plan.problem != "" {
+		return failure(plan.problem)
+	}
+	switch {
+	case dry_run:
+		return EXIT_OK
+	case !yes && !(os.is_tty(os.stdin) && os.is_tty(os.stderr)):
+		return failure("not a terminal to ask in: run with --yes to go ahead")
+	case !yes && !confirm("Go ahead?"):
+		return EXIT_FAILURE
+	}
+	if moved, problem := usecases.move_run(s, plan, options, console_log(), nil); !moved {
+		return failure(problem)
 	}
 	return EXIT_OK
 }

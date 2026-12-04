@@ -72,6 +72,9 @@ Job_Kind :: enum {
 	Arm_Save_Mapping,
 	Arm_Preview,
 	Arm_Convert,
+	// What moving a project would do; moving it.
+	Move_Plan,
+	Move,
 }
 
 Job :: struct {
@@ -141,6 +144,8 @@ Job :: struct {
 	smartport_result:  usecases.Smartport_Result,
 	// The Arm Retargeter's inputs and results.
 	arm:               Arm_Job,
+	move:      usecases.Move_Options,
+	move_plan: usecases.Move_Plan,
 
 	// Results.
 	ok:        bool,
@@ -371,6 +376,10 @@ job_run :: proc(job: ^Job) {
 	case .Smart_Port:
 		job.smartport_result, job.error = usecases.smartport_port(s, job.smartport_request, &job.smartport)
 		job.ok = job.error == ""
+	case .Move_Plan:
+		job.move_plan = usecases.move_plan(s, job.move)
+	case .Move:
+		job.ok, job.error = usecases.move_run(s, job.move_plan, job.move, job_log(job), &job.progress)
 	}
 }
 

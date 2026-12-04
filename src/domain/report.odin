@@ -59,6 +59,9 @@ Problem :: struct {
 	severity: Severity,
 	message:  string,
 	hint:     string,
+	// The setup step a Setup problem is, and what it is about (Setup_Step.paths).
+	step:     Setup_Step_Kind,
+	paths:    []string,
 }
 
 // What in a report needs the user's attention.
@@ -66,7 +69,7 @@ report_problems :: proc(report: Report, allocator := context.allocator) -> []Pro
 	context.allocator = allocator
 	problems: [dynamic]Problem
 	add :: proc(problems: ^[dynamic]Problem, kind: Problem_Kind, severity: Severity, hint: string, format: string, args: ..any) {
-		append(problems, Problem{kind, severity, fmt.aprintf(format, ..args), hint})
+		append(problems, Problem{kind = kind, severity = severity, message = fmt.aprintf(format, ..args), hint = hint})
 	}
 
 	for candidate in report.looked {
@@ -91,12 +94,17 @@ report_problems :: proc(report: Report, allocator := context.allocator) -> []Pro
 		case .Toolgun:
 			hint = fmt.aprintf("toolgun doctor --fix: %s", step.action)
 		case .User:
-			if len(step.command) > 0 {
+			// The ntfs3 fix's command is a script: --dry-run prints it to copy.
+			if step.kind == .Slow_Mount && len(step.command) > 0 {
+				hint = fmt.aprintf("%s; toolgun doctor --fix --dry-run prints the command", step.action)
+			} else if len(step.command) > 0 {
 				hint = fmt.aprintf("%s: %s", step.action, strings.join(step.command, " ", context.temp_allocator))
 			}
 		case .Nobody:
 		}
 		add(&problems, .Setup, step.check == .Fail ? .Error : .Warning, hint, "%s: %s", step.title, step.finding)
+		problems[len(problems) - 1].step = step.kind
+		problems[len(problems) - 1].paths = step.paths
 	}
 	if app, ok := report.steam.?; ok && steam_update_pending(app) {
 		add(&problems, .Steam_Update, .Warning, "Let Steam update s&box: restart Steam, or start s&box once", "Steam has build %s ready to install over %s", app.target_build_id, app.build_id)

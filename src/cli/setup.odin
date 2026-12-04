@@ -27,6 +27,9 @@ setup_command :: proc(s: usecases.Services, args: []string) -> int {
 	}
 	if source {
 		options.route = .Source
+		if options.folder == "" {
+			options.folder = usecases.known_checkout(s, parsed.flags["engine"] or_else "", context.temp_allocator)
+		}
 	} else {
 		// An install found is fixed rather than set up again. No disk search: a
 		// first run should not wait on one.
@@ -62,7 +65,7 @@ run_setup :: proc(s: usecases.Services, options: usecases.Setup_Options, dry_run
 }
 
 // Asks a yes-or-no question; Enter is yes.
-@(private = "file")
+@(private)
 confirm :: proc(question: string) -> bool {
 	buffer: [64]u8
 	for {

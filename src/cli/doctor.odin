@@ -7,11 +7,12 @@ import "../jsondoc"
 import "../presenters"
 import "../usecases"
 
-// toolgun doctor [--engine DIR] [--offline] [--json] [--fix [--no-hook] [--yes]]:
+// toolgun doctor [--engine DIR] [--offline] [--json] [--fix [--no-hook] [--dry-run] [--yes]]:
 // the machine, the s&box install, how it compares to upstream, and what needs
-// attention. --fix puts right what the setup checks found, as toolgun setup does.
+// attention. --fix puts right what the setup checks found, as toolgun setup
+// does; with --dry-run it prints how.
 doctor_command :: proc(s: usecases.Services, args: []string) -> int {
-	parsed, error, ok := parse_arguments(args, {"engine"}, 0, {"offline", "json", "fix", "no-hook", "yes"})
+	parsed, error, ok := parse_arguments(args, {"engine"}, 0, {"offline", "json", "fix", "no-hook", "dry-run", "yes"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -19,11 +20,15 @@ doctor_command :: proc(s: usecases.Services, args: []string) -> int {
 	_, as_json := parsed.flags["json"]
 	_, fix := parsed.flags["fix"]
 	_, no_hook := parsed.flags["no-hook"]
+	_, dry_run := parsed.flags["dry-run"]
 	_, yes := parsed.flags["yes"]
+	if dry_run && !fix {
+		return usage_error("--dry-run goes with --fix")
+	}
 	engine, lookup, found := resolve_engine(s, parsed.flags["engine"], interactive = !as_json, report_missing = false)
 	if fix {
 		options := usecases.Setup_Options{route = found ? .Fix : .Steam, hook = !no_hook, engine = found ? engine : nil}
-		return run_setup(s, options, false, yes)
+		return run_setup(s, options, dry_run, yes)
 	}
 	report := usecases.doctor(s, found ? engine : nil, lookup.looked, offline, context.temp_allocator)
 	problems := domain.report_problems(report, context.temp_allocator)
