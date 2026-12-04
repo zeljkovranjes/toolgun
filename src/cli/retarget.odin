@@ -91,12 +91,19 @@ map_source :: proc(source: usecases.Retarget_Source, presets: []domain.Preset, n
 	return {}, "", fmt.tprintf("no preset named %s; toolgun retarget presets lists them", name)
 }
 
+// The install the retarget commands read s&box's own files from (the citizen
+// models a target names): --engine's folder, else the one every command uses
+// (resolve_engine: the saved choice, FACEPUNCH_ENGINE, Steam's, a running one
+// or a search). "" without one: a rig file of the user's own needs none.
 @(private)
 engine_for :: proc(s: usecases.Services, parsed: Arguments) -> string {
 	if engine, has := parsed.flags["engine"]; has {
 		return engine
 	}
-	return usecases.saved_engine(s, context.temp_allocator)
+	_, json := parsed.flags["json"]
+	json ||= parsed.flags["report"] == "json"
+	engine, _, found := resolve_engine(s, "", interactive = !json, report_missing = false)
+	return found ? engine.path : ""
 }
 
 // toolgun retarget presets: the shipped presets and the user's.
