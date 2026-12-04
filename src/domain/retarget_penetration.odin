@@ -1,5 +1,7 @@
 package domain
 
+import "base:runtime"
+
 import "core:math"
 import "core:math/linalg"
 import "core:slice"
@@ -330,15 +332,20 @@ Fix_Scratch :: struct {
 	saved:       []quaternion128,
 }
 
+// A scratch for one thread at a time. Its hits and pushes grow as it solves,
+// on whichever thread has it: they live on the heap until fix_scratch_free,
+// since allocator may be a temp allocator, its own thread's alone, and the
+// solves hand their scratch to worker threads (two workers growing a
+// caller's temp allocator at once corrupt each other's arrays).
 @(private = "file")
 fix_scratch_make :: proc(body: ^Contact_Body, allocator := context.allocator) -> (sc: Fix_Scratch) {
 	context.allocator = allocator
 	n := len(body.skeleton.bones)
 	sc.pose = body_pose_make(body^)
 	body_pose_keep_hits(body^, &sc.pose)
-	sc.hits = make([dynamic]Body_Hit, 0, 512)
-	sc.groups = make([dynamic]Push_Group, 0, 64)
-	sc.pulls = make([dynamic]Push_Group, 0, 16)
+	sc.hits = make([dynamic]Body_Hit, 0, 512, runtime.heap_allocator())
+	sc.groups = make([dynamic]Push_Group, 0, 64, runtime.heap_allocator())
+	sc.pulls = make([dynamic]Push_Group, 0, 16, runtime.heap_allocator())
 	sc.local = make([]Transform, n)
 	sc.world = make([]Transform, n)
 	sc.best = make([]Transform, n)
@@ -356,6 +363,14 @@ fix_scratch_make :: proc(body: ^Contact_Body, allocator := context.allocator) ->
 	sc.was_held = make([]bool, len(body.parts))
 	sc.saved = make([]quaternion128, n)
 	return
+}
+
+// Frees what fix_scratch_make put on the heap.
+@(private = "file")
+fix_scratch_free :: proc(sc: ^Fix_Scratch) {
+	delete(sc.hits)
+	delete(sc.groups)
+	delete(sc.pulls)
 }
 
 // Loads which feet step 2 holds on frame f into the scratch.
@@ -514,6 +529,7 @@ ground_lift :: proc(setup: ^Contact_Setup, clip: ^Clip, kin: ^Kinematics, option
 	}
 	peak_ease(need, max(int(math.round(options.smooth * max(clip.fps, 1) / 30)), 1), context.temp_allocator, plays_round(skeleton, clip^))
 	sc := fix_scratch_make(body, context.temp_allocator)
+	defer fix_scratch_free(&sc)
 	hips := body.root
 	for f in 0 ..< frames {
 		if need[f] <= 0 {
@@ -614,6 +630,9 @@ envelope_corrections :: proc(fx: ^Fixer, loop: bool) -> (kept, opposed: int) {
 	work := Work{fx = fx, scratch = make([]Fix_Scratch, parallel_workers(frames, fx.options.threads, SPACE_TIME_RUN) + 1, context.temp_allocator)}
 	for &sc in work.scratch {
 		sc = fix_scratch_make(body, context.temp_allocator)
+	}
+	defer for &sc in work.scratch {
+		fix_scratch_free(&sc)
 	}
 	// Frames that failed with more turn than they need: held to their need.
 	// So are the frames the solve left penetrating, which keep its pose; one
@@ -1087,6 +1106,9 @@ space_time :: proc(fx: ^Fixer, solved: []int, loop: bool) -> int {
 	frames, n, parts := clip.frames, len(body.skeleton.bones), len(body.parts)
 	options := fx.options
 	fit := fit_make(fx, options.smooth * max(clip.fps, 1) / 30, loop, context.temp_allocator)
+	defer for &sc in fit.scratch {
+		fix_scratch_free(&sc)
+	}
 	// Frames fail only on the source's contacts at full weight: those
 	// fading in or out are goals of the pushes alone.
 	fx.loose = true
@@ -1439,8 +1461,10 @@ SHRINK_MARGIN :: f32(0.2)
 
 @(private = "file")
 fix_worker :: proc(fx: ^Fixer) {
-	// Scratch from this thread's own temp allocator.
+	// Scratch from this thread's own temp allocator, its hits and pushes on
+	// the heap.
 	sc := fix_scratch_make(fx.body, context.temp_allocator)
+	defer fix_scratch_free(&sc)
 	n := len(fx.body.skeleton.bones)
 	for {
 		r := sync.atomic_add(&fx.next, 1)
