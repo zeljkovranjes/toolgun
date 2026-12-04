@@ -36,7 +36,8 @@ The s&box install is the folder given with --engine, else the one chosen before,
 else FACEPUNCH_ENGINE, Steam's, a running one, or one found by a search.
 
 setup sets s&box up when none is found: through Steam (on Linux with Proton),
-or from source with --source (cloned into --folder, ~/sbox-public by default).
+or from source with --source (cloned into --folder; by default the checkout
+of a source build toolgun finds, else ~/sbox-public).
 With an install it puts right what keeps it from running, as doctor --fix
 does. --dry-run prints the plan; --no-hook clears .NET variables from Steam's
 launch options with env -u rather than toolgun's run.

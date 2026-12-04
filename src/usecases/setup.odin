@@ -806,6 +806,23 @@ vulkan_facts :: proc(s: Services, f: ^domain.Setup_Facts) {
 	}
 }
 
+// The checkout of a source build toolgun knows of (the one given with --engine,
+// else the saved, Steam's and running installs): where setup --source sets
+// s&box up again rather than cloning a second copy. "" when there is none.
+known_checkout :: proc(s: Services, explicit: string, allocator := context.allocator) -> string {
+	installs := explicit != "" ? find_engines(s, explicit, false, false, nil, context.temp_allocator).installs : every_engine(s, context.temp_allocator)
+	for install in installs {
+		if domain.is_windows_build(install) {
+			continue
+		}
+		folder := filepath.dir(install.path)
+		if s.files.kind(join({folder, "Setup.sh"}, context.temp_allocator)) == .File && s.files.kind(join({folder, ".git"}, context.temp_allocator)) != .Missing {
+			return strings.clone(folder, allocator)
+		}
+	}
+	return ""
+}
+
 // Where the checkout goes or is, and whether it is cloned and built.
 @(private = "file")
 checkout_facts :: proc(s: Services, f: ^domain.Setup_Facts, options: Setup_Options) {
