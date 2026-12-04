@@ -298,11 +298,23 @@ apply_wrist_motion :: proc(profile: ^Hand_Profile, source_locals, target: []Arm_
 					target[upper].pos = clear_elbow_fold(world[upper].pos, world[lower].pos, world[pair.target].pos, desired)
 					arm_to_world(p.target, target, world)
 				}
-				reach := arm_distance(world[upper].pos, world[lower].pos) + arm_distance(world[lower].pos, world[pair.target].pos)
+				upper_length, lower_length := arm_distance(world[upper].pos, world[lower].pos), arm_distance(world[lower].pos, world[pair.target].pos)
+				reach := upper_length + lower_length
+				// The span the arm has folded tight: unequal segments (the
+				// Drillimpact PSX arms' upper arm is 8 cm the longer) cannot
+				// bring the wrist nearer the shoulder than their difference.
+				nearest := abs(upper_length - lower_length) * 1.02
 				to_grip := desired - world[upper].pos
 				distance := arm_length(to_grip)
+				shoulder, moved := world[upper].pos, false
 				if distance > reach * 0.98 && distance > 1e-5 {
-					shoulder := world[upper].pos + to_grip / distance * (distance - reach * 0.98)
+					shoulder, moved = world[upper].pos + to_grip / distance * (distance - reach * 0.98), true
+				} else if distance < nearest && distance > 1e-5 {
+					// A grip at the shoulder (a holster): the shoulder end backs
+					// off rather than the arm stretching through itself.
+					shoulder, moved = world[upper].pos - to_grip / distance * (nearest - distance), true
+				}
+				if moved {
 					parent := p.target.bones[upper].parent
 					target[upper].pos = parent < 0 ? shoulder : arm_rotate(arm_conj(world[parent].rot), shoulder - world[parent].pos)
 					arm_to_world(p.target, target, world)
@@ -532,7 +544,7 @@ bake_options :: proc(source: Bake_Source, target: Arm_Skeleton, target_map: Hand
 	}
 	if options.preserve_weapon_grip && options.transfer_wrist_position && ((!source.is_model && view_space) || weapon) {
 		if _, given := options.weapon_space_offset.?; !given {
-			eye := eye_position(source.rig, source.mapping)
+			eye := source_eye(source)
 			out.weapon_space_offset = eye_position(target, target_map) - eye
 			if head := body_head(source.rig); head >= 0 && !source.is_model {
 				r := source.rig.rest_world[head]

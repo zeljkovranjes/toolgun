@@ -303,7 +303,8 @@ arm_preview_run :: proc(job: ^Job, s: usecases.Services) {
 		arms = reading
 	}
 	p.arms = arm_mesh_build(arms, target.rig)
-	// The weapon: the model chosen, else a weapon source's own meshes.
+	// The weapon: the model chosen, else a weapon source's own meshes (a
+	// file's: the gun beside its arms, not the arms).
 	weapon := source.reading
 	if a.weapon != "" {
 		reading, e := usecases.retarget_open(s, a.weapon, context.allocator, engine.path, images = false)
@@ -312,7 +313,7 @@ arm_preview_run :: proc(job: ^Job, s: usecases.Services) {
 		}
 		weapon = reading
 	} else if !source.is_model {
-		weapon = {}
+		weapon = usecases.arm_weapon_reading(&source)
 	}
 	p.weapon = arm_mesh_build(weapon, source.rig)
 	p.notes = notes[:]

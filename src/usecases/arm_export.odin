@@ -9,6 +9,7 @@ package usecases
 import "core:crypto/sha2"
 import "core:fmt"
 import "core:math"
+import "core:math/linalg"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
@@ -870,11 +871,12 @@ arm_import_target :: proc(s: Services, target: ^Arm_Target, assets: string, file
 	to_cm := units_to_cm(reading.skeleton)
 	y_up := reading.skeleton.up_axis == .Y
 	skeleton := domain.engine_space(reading.skeleton, context.temp_allocator)
+	scales := parent_scales(reading.skeleton)
 	bones := make([]model.Bone, len(skeleton.bones), context.temp_allocator)
 	for b, i in skeleton.bones {
 		bones[i] = b
 		bones[i].name = compiled_bone_name(b.name, context.temp_allocator)
-		bones[i].rest.translation *= to_cm
+		bones[i].rest.translation *= scales[i] * to_cm
 		bones[i].rest.scale = {1, 1, 1}
 	}
 	skeleton.bones = bones
@@ -911,8 +913,14 @@ arm_import_target :: proc(s: Services, target: ^Arm_Target, assets: string, file
 	entries := make([dynamic]vmdl.Hand_Anim_Entry, context.temp_allocator)
 	names := make([dynamic]string, context.temp_allocator)
 	append(&names, "bindPose")
+	// The takes are in the file's bone frames: read on its own skeleton, then
+	// turned as the rig is.
+	takes := reading
+	if len(target.turns) > 0 {
+		takes.skeleton = target.file_skeleton
+	}
 	for c, i in reading.clips {
-		clip, clip_error := retarget_load_clip(s, reading, i, context.temp_allocator)
+		clip, clip_error := retarget_load_clip(s, takes, i, context.temp_allocator)
 		if clip_error != "" {
 			continue
 		}
@@ -920,11 +928,14 @@ arm_import_target :: proc(s: Services, target: ^Arm_Target, assets: string, file
 		arm := domain.Arm_Clip{name = c.name, fps = clip.fps, frames = clip.frames, locals = make([]domain.Arm_XForm, clip.frames * n, context.temp_allocator)}
 		for f in 0 ..< clip.frames {
 			for b, k in reading.skeleton.bones {
-				x := domain.Arm_XForm{clip.translations[f * n + k] * to_cm, domain.arm_normalize_q(clip.rotations[f * n + k])}
+				x := domain.Arm_XForm{clip.translations[f * n + k] * scales[k] * to_cm, domain.arm_normalize_q(clip.rotations[f * n + k])}
 				if b.parent < 0 && y_up {
 					x = {domain.arm_rotate(ENGINE_TURN, x.pos), domain.arm_normalize_q(ENGINE_TURN * x.rot)}
 				}
 				arm.locals[f * n + k] = x
+			}
+			if len(target.turns) > 0 {
+				domain.arm_turn_locals(rig, target.turns, arm.locals[f * n:(f + 1) * n])
 			}
 		}
 		name, _ := domain.unique_name(strings.trim(arm_safe_name(c.name, context.temp_allocator), "-"), names[:], context.temp_allocator)
@@ -968,14 +979,15 @@ Weapon_Job :: struct {
 	files:    ^Arm_Files,
 }
 
-// The weapon models among the sources: those with a graph get it copied onto
-// an owner of baked clips; those without get a generated action graph when
-// the grip was kept.
+// The weapons among the sources: weapon models, and files holding a weapon's
+// mesh beside the arms (an FPS pack's gun on its own arms). Those with a graph
+// get it copied onto an owner of baked clips; those without get a generated
+// action graph when the grip was kept.
 @(private)
 arm_weapon_bundles :: proc(s: Services, request: Arm_Convert_Request, target: ^Arm_Target, sources: []Arm_Source, profiles: []domain.Hand_Profile, baked: []Arm_Baked, output_model: string, graph2: bool, assets: string, files: ^Arm_Files) -> (bundles: []Arm_Bundle, error: string) {
 	out := make([dynamic]Arm_Bundle)
 	for &source, k in sources {
-		if !source.is_model || source.reading.path == "" {
+		if source.reading.path == "" || (!source.is_model && len(arm_weapon_meshes(&source)) == 0) {
 			continue
 		}
 		first := -1
@@ -1007,13 +1019,20 @@ arm_weapon_bundles :: proc(s: Services, request: Arm_Convert_Request, target: ^A
 		if error != "" {
 			return nil, error
 		}
-		eye := domain.eye_position(source.rig, source.mapping)
+		if bundle.prefab == "" {
+			// No clip plays an action: no graph to generate.
+			continue
+		}
+		eye := domain.source_eye({source.rig, source.mapping, source.axes, source.is_model})
 		bundle.view_origin = eye / 2.54
-		hands_groups: u64
+		hands_groups, owner_groups: u64
 		if target.kind == .Model {
 			hands_groups = arm_default_body_groups(s, target.path, content_roots(s, target.path, request.engine_path))
 		}
-		arm_put_text(files, join({assets, bundle.prefab}), arm_prefab(bundle, target.asset, arm_default_body_groups(s, source.path, source.reading.roots), hands_groups))
+		if source.is_model {
+			owner_groups = arm_default_body_groups(s, source.path, source.reading.roots)
+		}
+		arm_put_text(files, join({assets, bundle.prefab}), arm_prefab(bundle, target.asset, owner_groups, hands_groups))
 		append(&out, bundle)
 	}
 	return out[:], ""
@@ -1058,6 +1077,127 @@ vmdl_scale :: proc(source: ^Arm_Source) -> f32 {
 		}
 	}
 	return 1
+}
+
+// The meshes of a file source skinned to a bone that is not an arm's: the
+// weapon's, held beside the arms.
+@(private)
+arm_weapon_meshes :: proc(source: ^Arm_Source) -> []int {
+	owned := domain.arm_owned_bones(source.rig, source.mapping)
+	out := make([dynamic]int, context.temp_allocator)
+	meshes: for m, i in source.reading.meshes {
+		for joints, v in m.joints {
+			for j, k in joints {
+				if m.weights[v][k] > 0 && int(j) < len(owned) && !owned[j] {
+					append(&out, i)
+					continue meshes
+				}
+			}
+		}
+	}
+	return out[:]
+}
+
+// A file source's reading with only its weapon's meshes (none for a file
+// without a weapon): what the preview draws as the weapon.
+arm_weapon_reading :: proc(source: ^Arm_Source, allocator := context.allocator) -> Retarget_Source {
+	out := source.reading
+	picked := arm_weapon_meshes(source)
+	out.meshes = make([]domain.Mesh, len(picked), allocator)
+	for index, i in picked {
+		out.meshes[i] = source.reading.meshes[index]
+	}
+	return out
+}
+
+// A file source's weapon as the owner's model: its weapon meshes as a model
+// DMX on the owner's skeleton (each vertex carried from the file's bind onto
+// the owner's rest by its strongest bone), the materials those meshes use,
+// and a model of them in centimetres.
+@(private)
+arm_weapon_owner :: proc(job: ^Weapon_Job, space: Export_Space) -> (owner: kv3.Document, error: string) {
+	source := job.source
+	reading: Retarget_Source
+	if reading, error = retarget_open(job.s, source.path, context.temp_allocator, job.request.engine_path); error != "" {
+		return
+	}
+	// The bones as the rig has them (scales folded into translations), so
+	// a vertex's offset from its bone stays in the file's units.
+	bones := reading.skeleton.bones
+	scales := parent_scales(reading.skeleton)
+	world := make([]matrix[4, 4]f32, len(bones), context.temp_allocator)
+	inverse := make([]matrix[4, 4]f32, len(bones), context.temp_allocator)
+	for b, i in bones {
+		w := linalg.matrix4_from_trs_f32(b.rest.translation * scales[i], b.rest.rotation, 1)
+		world[i] = b.parent >= 0 ? world[b.parent] * w : w
+		inverse[i] = linalg.matrix4_inverse_f32(world[i])
+	}
+	// Every source bone is in the owner's skeleton, itself or as the target
+	// bone of its name.
+	to_owner := make([]int, len(bones), context.temp_allocator)
+	for from, i in job.combined.from_source {
+		if from >= 0 {
+			to_owner[from] = i
+		}
+	}
+	rest := job.combined.skeleton.rest_world
+	material_index := make([]int, len(reading.materials), context.temp_allocator)
+	slice.fill(material_index, -1)
+	materials := make([dynamic]domain.Material, context.temp_allocator)
+	reports := make([dynamic]Material_Report, context.temp_allocator)
+	picked := arm_weapon_meshes(source)
+	meshes := make([]model.Mesh, len(picked), context.temp_allocator)
+	for index, i in picked {
+		m := reading.meshes[index]
+		out := m
+		out.positions = make([][3]f32, len(m.positions), context.temp_allocator)
+		out.normals = make([][3]f32, len(m.normals), context.temp_allocator)
+		out.joints = make([][4]u16, len(m.joints), context.temp_allocator)
+		out.bind_positions = nil
+		for p, v in m.positions {
+			strongest := 0
+			for k in 1 ..< 4 {
+				if m.weights[v][k] > m.weights[v][strongest] {
+					strongest = k
+				}
+			}
+			bone := int(m.joints[v][strongest])
+			r := rest[to_owner[bone]]
+			local := (inverse[bone] * [4]f32{p.x, p.y, p.z, 1}).xyz * source.to_cm
+			out.positions[v] = (r.pos + domain.arm_rotate(r.rot, local)) * space.factor
+			if v < len(m.normals) {
+				n := m.normals[v]
+				out.normals[v] = domain.arm_rotate(r.rot, linalg.normalize0((inverse[bone] * [4]f32{n.x, n.y, n.z, 0}).xyz))
+			}
+			for k in 0 ..< 4 {
+				out.joints[v][k] = u16(to_owner[m.joints[v][k]])
+			}
+		}
+		out.parts = make([]model.Mesh_Part, len(m.parts), context.temp_allocator)
+		for part, k in m.parts {
+			out.parts[k] = part
+			if part.material < 0 || part.material >= len(reading.materials) {
+				continue
+			}
+			if material_index[part.material] < 0 {
+				material_index[part.material] = len(materials)
+				append(&materials, reading.materials[part.material])
+				append(&reports, reading.material_reports[part.material])
+			}
+			out.parts[k].material = material_index[part.material]
+		}
+		meshes[i] = out
+	}
+	reading.materials = materials[:]
+	reading.material_reports = reports[:]
+	planned := plan_materials(job.s, reading, join({job.assets, job.folder}, context.temp_allocator), job.folder)
+	mesh_file := strings.concatenate({job.folder, "/weapon_mesh.dmx"})
+	skeleton := export_skeleton(job.combined.skeleton, space, context.temp_allocator)
+	arm_put(job.files, join({job.assets, mesh_file}), dmx.write_model(skeleton, meshes, planned.names, "weapon", allocator = context.temp_allocator, forward_parity = 1))
+	if error = write_materials(job.s, reading, planned); error != "" {
+		return
+	}
+	return vmdl.hand_model_document({mesh = mesh_file, remaps = planned.remaps, scale = 1 / 2.54}), ""
 }
 
 // The weapon's clip with the target's arms baked in (a fresh stream: angle
@@ -1887,32 +2027,37 @@ arm_generated_bundle :: proc(job: ^Weapon_Job, baked: []Arm_Baked, source_index:
 	n := len(job.combined.skeleton.bones)
 	ns := len(source.rig.bones)
 	nt := len(job.target.rig.bones)
-	// The owner renders the weapon: its mesh, material, body group and scale
-	// lists, so it compiles in the weapon's units.
-	weapon_text, _ := s.files.read_file(source.path, context.temp_allocator)
-	weapon_doc, weapon_error := kv3.parse_document(string(weapon_text))
-	if weapon_error != "" {
-		return {}, weapon_error
-	}
-	owner := kv3.Document{vmdl.MODELDOC30_HEADER, kv3.make_object()}
-	owner_root := kv3.make_object()
-	kv3.set(&owner_root, "_class", kv3.make_string("RootNode"))
-	owner_children := kv3.make_array()
-	if weapon_children := kv3.member(kv3.member(&weapon_doc.root, "rootNode"), "children"); weapon_children != nil {
-		for &n in weapon_children.items {
-			switch kv3.text_of(&n, "_class") {
-			case "RenderMeshList", "MaterialGroupList", "BodyGroupList", "AttachmentList", "LODGroupList", "ModelModifierList":
-				append(&owner_children.items, kv3.clone(n))
+	// The owner renders the weapon: a weapon model's mesh, material, body
+	// group and scale lists, so it compiles in the weapon's units; a file's
+	// weapon meshes are written onto the owner's skeleton in centimetres.
+	owner: kv3.Document
+	space := Export_Space{factor = 1}
+	if source.is_model {
+		weapon_text, _ := s.files.read_file(source.path, context.temp_allocator)
+		weapon_doc, weapon_error := kv3.parse_document(string(weapon_text))
+		if weapon_error != "" {
+			return {}, weapon_error
+		}
+		owner = kv3.Document{vmdl.MODELDOC30_HEADER, kv3.make_object()}
+		owner_root := kv3.make_object()
+		kv3.set(&owner_root, "_class", kv3.make_string("RootNode"))
+		owner_children := kv3.make_array()
+		if weapon_children := kv3.member(kv3.member(&weapon_doc.root, "rootNode"), "children"); weapon_children != nil {
+			for &n in weapon_children.items {
+				switch kv3.text_of(&n, "_class") {
+				case "RenderMeshList", "MaterialGroupList", "BodyGroupList", "AttachmentList", "LODGroupList", "ModelModifierList":
+					append(&owner_children.items, kv3.clone(n))
+				}
 			}
 		}
-	}
-	kv3.set(&owner_root, "children", owner_children)
-	kv3.set(&owner_root, "model_archetype", kv3.make_string(""))
-	kv3.set(&owner_root, "primary_associated_entity", kv3.make_string(""))
-	kv3.set(&owner.root, "rootNode", owner_root)
-	space, space_error := export_space_of(&owner)
-	if space_error != "" {
-		return {}, space_error
+		kv3.set(&owner_root, "children", owner_children)
+		kv3.set(&owner_root, "model_archetype", kv3.make_string(""))
+		kv3.set(&owner_root, "primary_associated_entity", kv3.make_string(""))
+		kv3.set(&owner.root, "rootNode", owner_root)
+		space_error: string
+		if space, space_error = export_space_of(&owner); space_error != "" {
+			return {}, space_error
+		}
 	}
 	graph_clips := make([dynamic]vmdl.Weapon_Graph_Clip, context.temp_allocator)
 	contents := make([dynamic]string, context.temp_allocator)
@@ -1948,6 +2093,12 @@ arm_generated_bundle :: proc(job: ^Weapon_Job, baked: []Arm_Baked, source_index:
 	skeleton := owner_skeleton(job, space)
 	for name, i in names {
 		arm_put(job.files, join({job.assets, folder, strings.concatenate({name, ".dmx"}, context.temp_allocator)}), clip_data[i])
+	}
+	if !source.is_model {
+		mesh_error: string
+		if owner, mesh_error = arm_weapon_owner(job, space); mesh_error != "" {
+			return {}, mesh_error
+		}
 	}
 	entries := make([dynamic]vmdl.Hand_Anim_Entry, context.temp_allocator)
 	for c in graph_clips {

@@ -102,6 +102,11 @@ Arm_Target :: struct {
 	fit:       domain.Target_Fit,
 	// An FBX target's reading (meshes, materials) for its import.
 	reading:   Retarget_Source,
+	// Per bone, the turn that brings an FBX target's arm bones to point
+	// along X (empty when they do); the rig and the reading's skeleton are
+	// in those frames, file_skeleton as the file has it (its takes' frames).
+	turns:     []quaternion128,
+	file_skeleton: model.Skeleton,
 	notes:     []string,
 }
 
@@ -109,11 +114,25 @@ Arm_Target :: struct {
 
 @(private)
 arm_rig_of :: proc(skeleton: model.Skeleton, to_cm: f32, allocator := context.allocator) -> domain.Arm_Skeleton {
+	scales := parent_scales(skeleton)
 	bones := make([]domain.Arm_Bone, len(skeleton.bones), allocator)
 	for b, i in skeleton.bones {
-		bones[i] = {b.name, b.parent, {b.rest.translation * to_cm, domain.arm_normalize_q(b.rest.rotation)}}
+		bones[i] = {b.name, b.parent, {b.rest.translation * scales[i] * to_cm, domain.arm_normalize_q(b.rest.rotation)}}
 	}
 	return domain.arm_skeleton_from(bones, allocator)
+}
+
+// What each bone's translations are scaled by in a rig that carries no
+// scale: its ancestors' scales multiplied. A Blender armature exported at
+// 100 (Drillimpact's PSX arms) holds its bones in metres under it while its
+// meshes are in centimetres.
+@(private)
+parent_scales :: proc(skeleton: model.Skeleton) -> [][3]f32 {
+	out := make([][3]f32, len(skeleton.bones), context.temp_allocator)
+	for b, i in skeleton.bones {
+		out[i] = b.parent >= 0 ? out[b.parent] * skeleton.bones[b.parent].rest.scale : 1
+	}
+	return out
 }
 
 // A model's rig rested at its compiled bind, bone by bone where the compiled
@@ -765,8 +784,9 @@ arm_load_clip :: proc(s: Services, source: Arm_Source, index: int, fps: f32 = 0,
 			return {}, load_error
 		}
 		raw = loaded
-		for &t in raw.translations {
-			t *= source.to_cm
+		scales := parent_scales(reading.skeleton)
+		for &t, k in raw.translations {
+			t *= scales[k % raw.bone_count] * source.to_cm
 		}
 		if source.is_model && source.reading.skeleton.up_axis == .Y {
 			turn_clip_roots(&raw, source.rig, ENGINE_TURN)
@@ -884,6 +904,24 @@ arm_open_target :: proc(s: Services, path: string, engine_path := "", project :=
 		target.rig = rig
 	}
 	target.mapping, target.palms, _ = arm_mapping_for(s, target.rig, project)
+	if target.kind == .Fbx {
+		if turns, any := domain.arm_x_turns(target.rig, target.mapping); any {
+			target.turns = turns
+			target.rig = domain.arm_turned_rig(target.rig, turns)
+			target.file_skeleton = target.reading.skeleton
+			target.reading.skeleton.bones = slice.clone(target.reading.skeleton.bones)
+			for &b, i in target.reading.skeleton.bones {
+				into: quaternion128 = b.parent >= 0 ? domain.arm_conj(turns[b.parent]) : 1
+				b.rest.translation = domain.arm_rotate(into, b.rest.translation)
+				b.rest.rotation = domain.arm_normalize_q(into * b.rest.rotation * turns[i])
+			}
+			// A mapping saved for the turned rig.
+			if m, palms, found := arm_preset_load(s, target.rig, project); found {
+				target.mapping, target.palms = m, palms
+			}
+			append(&notes, "Turned the upper arms and forearms to point along X, as s&box's FPS arms do, so a weapon graph's IK bends them without twisting.")
+		}
+	}
 	target.notes = notes[:]
 	return
 }
