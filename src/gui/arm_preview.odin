@@ -4,7 +4,6 @@ import "core:fmt"
 import "core:math"
 import "core:math/linalg"
 import "core:path/filepath"
-import "core:slice"
 import "core:strconv"
 import "core:strings"
 
@@ -13,6 +12,7 @@ import sdl "vendor:sdl3"
 import "../domain"
 import "../usecases"
 import clay "../vendor/clay"
+import "raster"
 
 // The preview popup: one clip baked onto the target as Convert would bake it,
 // seen in first person (from the target's eye, with its field of view and the
@@ -100,6 +100,11 @@ arm_preview_busy :: proc() -> bool {
 
 arm_preview_release :: proc() {
 	preview.open, preview.playing = false, false
+	// The texture belongs to the window's renderer, which closes.
+	if arm_canvas.texture != nil {
+		sdl.DestroyTexture(arm_canvas.texture)
+		arm_canvas.texture = nil
+	}
 }
 
 @(private = "file")
@@ -252,29 +257,34 @@ arm_preview_run :: proc(job: ^Job, s: usecases.Services) {
 	p.offset = baked.options.weapon_space_offset
 	p.notes = baked.notes
 	p.eye = domain.eye_position(target.rig, target.mapping)
-	// Where the hands are on the clip's first frame: what first person looks
-	// at and third person orbits.
-	first := make([]domain.Arm_XForm, len(target.rig.bones), context.temp_allocator)
-	domain.arm_to_world(target.rig, domain.arm_clip_frame(p.baked, len(target.rig.bones), 0), first)
-	count := 0
-	for h in target.mapping.hands {
-		p.look += first[h.wrist].pos
-		count += 1
-	}
-	p.look = count > 0 ? p.look / f32(count) : p.eye + {30, 0, -10}
-	p.radius = 10
-	for h in target.mapping.hands {
-		for bone in ([4]int{h.wrist, h.forearm, h.upper_arm, h.clavicle}) {
-			if bone >= 0 {
-				p.radius = max(p.radius, linalg.length(first[bone].pos - p.look))
-			}
-		}
-	}
 	p.camera_bone = -1
 	for name in ([?]string{"camera", "view_camera", "camera_root"}) {
 		for b, i in source.rig.bones {
 			if p.camera_bone < 0 && strings.equal_fold(b.name, name) {
 				p.camera_bone = i
+			}
+		}
+	}
+	// Where the hands are through the clip (every frame of up to 60): what
+	// first person looks at when the source has no camera of its own, and
+	// what third person orbits.
+	nt := len(target.rig.bones)
+	world := make([]domain.Arm_XForm, nt, context.temp_allocator)
+	count := 0
+	for f := 0; f < p.baked.frames; f += max(1, p.baked.frames / 60) {
+		domain.arm_to_world(target.rig, domain.arm_clip_frame(p.baked, nt, f), world)
+		for h in target.mapping.hands {
+			p.look += world[h.wrist].pos
+			count += 1
+		}
+	}
+	p.look = count > 0 ? p.look / f32(count) : p.eye + {30, 0, -10}
+	domain.arm_to_world(target.rig, domain.arm_clip_frame(p.baked, nt, 0), world)
+	p.radius = 10
+	for h in target.mapping.hands {
+		for bone in ([4]int{h.wrist, h.forearm, h.upper_arm, h.clavicle}) {
+			if bone >= 0 {
+				p.radius = max(p.radius, linalg.length(world[bone].pos - p.look))
 			}
 		}
 	}
@@ -497,28 +507,32 @@ arm_preview_popup :: proc(delta: f32) {
 	}
 }
 
+// The camera's settings on one row (first person), what is drawn on the next.
 @(private = "file")
 preview_toolbar :: proc() {
 	t := ui.theme
 	d := preview_data()
-	if row(SPACE_3) {
-		if preview.first == 0 {
+	if preview.first == 0 {
+		if row(SPACE_3) {
 			label("FOV", t.text, SIZE_SMALL, wrap = .None)
 			if clay.UI()({layout = {sizing = {fixed(56), fit()}}}) {
 				fov, ok := strconv.parse_f32(strings.trim_space(field_text(&preview.fov)))
 				_ = field("arm-preview-fov", &preview.fov, "75", invalid = !ok || fov < 35 || fov > 120)
 			}
+			label("degrees across, from the target's eye", t.text_muted, SIZE_SMALL, wrap = .None)
 			has_camera := d != nil && d.camera_bone >= 0
 			_ = checkbox("arm-preview-authored", &preview.authored, enabled = has_camera)
 			label("Authored camera", has_camera ? t.text : t.disabled, SIZE_SMALL, wrap = .None)
 			if d != nil && !has_camera {
-				label("(the source has no camera bone)", t.text_muted, SIZE_SMALL, wrap = .None)
+				label("(the source has no camera bone; the eye looks at the hands)", t.text_muted, SIZE_SMALL, wrap = .None)
 			}
 		}
+	}
+	if row(SPACE_3) {
 		_ = checkbox("arm-preview-weapon", &preview.weapon)
 		label("Weapon", t.text, SIZE_SMALL, wrap = .None)
 		if d != nil && len(d.weapon.rest) == 0 {
-			label("(none: the source is not a weapon model; choose one)", t.text_muted, SIZE_SMALL, wrap = .None)
+			label("(none: the source is not a weapon model)", t.text_muted, SIZE_SMALL, wrap = .None)
 		}
 		if button("arm-preview-weapon-model", "Weapon model…") {
 			dialog_open_file(.Arm_Weapon)
@@ -735,7 +749,9 @@ arm_preview_draw :: proc(box: clay.BoundingBox, _: Arm_Preview_Draw) {
 		if f, ok := strconv.parse_f32(strings.trim_space(field_text(&preview.fov))); ok {
 			fov = clamp(f, 35, 120)
 		}
-		q := basis_of(d.look - d.eye)
+		// The library's framing: a source with a camera looks along its view
+		// (forward), else the eye looks at the hands' average through the clip.
+		q := d.camera_bone >= 0 ? quaternion128(1) : basis_of(d.look - d.eye)
 		v.pos = d.eye
 		if preview.authored && d.camera_bone >= 0 && d.camera_bone < ns {
 			motion := domain.arm_to_local(d.source_rig.rest_world[d.camera_bone], source[d.camera_bone])
@@ -753,66 +769,8 @@ arm_preview_draw :: proc(box: clay.BoundingBox, _: Arm_Preview_Draw) {
 	}
 	v.focal = box.width / 2 / math.tan(math.to_radians(fov) / 2)
 
-	Tri :: struct {
-		depth:  f32,
-		points: [3][2]f32,
-		color:  sdl.FColor,
-	}
-	tris := make([dynamic]Tri, 0, 4096, context.temp_allocator)
-	add_mesh :: proc(tris: ^[dynamic]Tri, v: View, mesh: Arm_Mesh, rest: []domain.Arm_XForm, posed: []domain.Arm_XForm, color: clay.Color) {
-		if len(mesh.rest) == 0 {
-			return
-		}
-		skin := make([]domain.Arm_XForm, len(rest), context.temp_allocator)
-		for r, i in rest {
-			skin[i] = domain.arm_compose(posed[i], domain.arm_inverse(r))
-		}
-		world := make([][3]f32, len(mesh.rest), context.temp_allocator)
-		screen := make([][2]f32, len(mesh.rest), context.temp_allocator)
-		depth := make([]f32, len(mesh.rest), context.temp_allocator)
-		ok := make([]bool, len(mesh.rest), context.temp_allocator)
-		for p, i in mesh.rest {
-			sum: [3]f32
-			total: f32
-			for k in 0 ..< 4 {
-				j, w := mesh.joints[i][k], mesh.weights[i][k]
-				if j < 0 || w <= 0 || int(j) >= len(skin) {
-					continue
-				}
-				x := skin[j]
-				sum += w * (x.pos + domain.arm_rotate(x.rot, p))
-				total += w
-			}
-			world[i] = total > 0 ? sum / total : p
-			screen[i], depth[i], ok[i] = view_project(v, world[i])
-		}
-		for tri in mesh.triangles {
-			if !ok[tri[0]] || !ok[tri[1]] || !ok[tri[2]] {
-				continue
-			}
-			a, b, c := world[tri[0]], world[tri[1]], world[tri[2]]
-			n := linalg.normalize0(linalg.cross(b - a, c - a))
-			shade := 0.35 + 0.65 * abs(linalg.dot(n, v.fwd))
-			fc := to_fcolor(color)
-			fc.r, fc.g, fc.b = fc.r * shade, fc.g * shade, fc.b * shade
-			append(tris, Tri{(depth[tri[0]] + depth[tri[1]] + depth[tri[2]]) / 3, {screen[tri[0]], screen[tri[1]], screen[tri[2]]}, fc})
-		}
-	}
-	if !preview.skeleton {
-		add_mesh(&tris, v, d.arms, d.target_rig.rest_world, target, t.mesh)
-	}
-	if preview.weapon {
-		add_mesh(&tris, v, d.weapon, d.source_rig.rest_world, moved, t.border_strong)
-	}
-	if len(tris) > 0 {
-		slice.sort_by(tris[:], proc(a, b: Tri) -> bool {return a.depth > b.depth})
-		vertices := make([]sdl.Vertex, len(tris) * 3, context.temp_allocator)
-		for tri, i in tris {
-			for k in 0 ..< 3 {
-				vertices[i * 3 + k] = {sdl.FPoint(tri.points[k]), tri.color, {}}
-			}
-		}
-		_ = sdl.RenderGeometry(ui.renderer, nil, &vertices[0], i32(len(vertices)), nil, 0)
+	if !preview.skeleton || preview.weapon {
+		draw_meshes(box, v, d, target, moved, t)
 	}
 	bones :: proc(v: View, rig: domain.Arm_Skeleton, world: []domain.Arm_XForm, keep: []bool, color: sdl.FColor, width: f32) {
 		for b, i in rig.bones {
@@ -842,4 +800,118 @@ arm_preview_draw :: proc(box: clay.BoundingBox, _: Arm_Preview_Draw) {
 		bones(v, d.source_rig, moved, domain.arm_owned_bones(d.source_rig, d.source_map), ghost, max(1, px(1.5)))
 	}
 	bones(v, d.target_rig, target, keep, to_fcolor(t.info), max(1.5, px(2)))
+}
+
+// The arms and the weapon through the rasterizer, with a depth buffer: a
+// hand on a grip shows in front of it however the triangles are ordered.
+@(private = "file")
+arm_canvas: struct {
+	texture: ^sdl.Texture,
+	target:  raster.Target,
+}
+
+@(private = "file")
+draw_meshes :: proc(box: clay.BoundingBox, v: View, d: ^Arm_Preview_Data, target, moved: []domain.Arm_XForm, t: Palette) {
+	meshes: [2]^Arm_Mesh
+	rests: [2][]domain.Arm_XForm
+	poses: [2][]domain.Arm_XForm
+	tints: [2]clay.Color
+	count := 0
+	if !preview.skeleton && len(d.arms.rest) > 0 {
+		meshes[count], rests[count], poses[count], tints[count] = &d.arms, d.target_rig.rest_world, target, t.mesh
+		count += 1
+	}
+	if preview.weapon && len(d.weapon.rest) > 0 {
+		meshes[count], rests[count], poses[count], tints[count] = &d.weapon, d.source_rig.rest_world, moved, t.border_strong
+		count += 1
+	}
+	if count == 0 {
+		return
+	}
+	vertices, triangles := 0, 0
+	for m in meshes[:count] {
+		vertices += len(m.rest)
+		triangles += len(m.triangles)
+	}
+	screen := make([][3]f32, vertices, context.temp_allocator)
+	uv := make([][2]f32, vertices, context.temp_allocator)
+	color := make([][4]f32, vertices, context.temp_allocator)
+	normal := make([][3]f32, vertices, context.temp_allocator)
+	world := make([][3]f32, vertices, context.temp_allocator)
+	visible := make([]bool, vertices, context.temp_allocator)
+	tris := make([dynamic][3]i32, 0, triangles, context.temp_allocator)
+	base := 0
+	for m, k in meshes[:count] {
+		skin := make([]domain.Arm_XForm, len(rests[k]), context.temp_allocator)
+		for r, i in rests[k] {
+			skin[i] = domain.arm_compose(poses[k][i], domain.arm_inverse(r))
+		}
+		for p, i in m.rest {
+			sum: [3]f32
+			total: f32
+			for j in 0 ..< 4 {
+				b, w := m.joints[i][j], m.weights[i][j]
+				if b < 0 || w <= 0 || int(b) >= len(skin) {
+					continue
+				}
+				x := skin[b]
+				sum += w * (x.pos + domain.arm_rotate(x.rot, p))
+				total += w
+			}
+			at := base + i
+			world[at] = total > 0 ? sum / total : p
+			s, z, ok := view_project(v, world[at])
+			// Depth as 1/z: it interpolates linearly across the screen, and
+			// is larger nearer, as the rasterizer wants.
+			screen[at], visible[at] = {s.x - box.x, s.y - box.y, ok ? 1 / z : 0}, ok
+		}
+		for tri in m.triangles {
+			a, b, c := i32(base) + i32(tri[0]), i32(base) + i32(tri[1]), i32(base) + i32(tri[2])
+			n := linalg.cross(world[b] - world[a], world[c] - world[a])
+			normal[a] += n
+			normal[b] += n
+			normal[c] += n
+			// A triangle reaching behind the eye is left out, not clipped.
+			if visible[a] && visible[b] && visible[c] {
+				append(&tris, [3]i32{a, b, c})
+			}
+		}
+		tint := [3]f32{srgb_to_linear(tints[k].r / 255), srgb_to_linear(tints[k].g / 255), srgb_to_linear(tints[k].b / 255)}
+		for i in 0 ..< len(m.rest) {
+			at := base + i
+			n := linalg.normalize0(normal[at])
+			// A headlight a little above the eye.
+			shade := 0.3 + 0.7 * abs(linalg.dot(n, linalg.normalize(v.fwd - v.up * 0.3)))
+			color[at] = {tint.x * shade, tint.y * shade, tint.z * shade, 1}
+		}
+		base += len(m.rest)
+	}
+	width, height := int(math.ceil(box.width)), int(math.ceil(box.height))
+	if width <= 0 || height <= 0 {
+		return
+	}
+	c := &arm_canvas
+	if c.texture == nil || c.target.width != width || c.target.height != height {
+		if c.texture != nil {
+			sdl.DestroyTexture(c.texture)
+		}
+		c.texture = sdl.CreateTexture(ui.renderer, .RGBA32, .STREAMING, i32(width), i32(height))
+		if c.texture == nil {
+			return
+		}
+		_ = sdl.SetTextureBlendMode(c.texture, sdl.BLENDMODE_BLEND_PREMULTIPLIED)
+		delete(c.target.color, ui.ctx.allocator)
+		delete(c.target.depth, ui.ctx.allocator)
+		c.target = {width = width, height = height, color = make([]u32, width * height, ui.ctx.allocator), depth = make([]f32, width * height, ui.ctx.allocator)}
+	}
+	if !raster_pool.started {
+		raster.pool_init(&raster_pool.pool)
+		raster_pool.started = true
+	}
+	materials := [1]raster.Material{{two_sided = true}}
+	material := make([]u16, len(tris), context.temp_allocator)
+	raster.draw(&raster_pool.pool, c.target, {screen = screen, uv = uv, color = color, triangles = tris[:], material = material, materials = materials[:]})
+	_ = sdl.UpdateTexture(c.texture, nil, raw_data(c.target.color), i32(width * 4))
+	destination := sdl.FRect{box.x, box.y, f32(width), f32(height)}
+	_ = sdl.RenderTexture(ui.renderer, c.texture, nil, &destination)
 }

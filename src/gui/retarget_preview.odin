@@ -1252,7 +1252,8 @@ canvases := [Retarget_Side]Canvas {
 @(private = "file")
 canvas: ^Canvas = &canvases[.Source]
 
-@(private = "file")
+// The rasterizer's threads, shared with the Arm Retargeter's preview.
+@(private)
 raster_pool: struct {
 	pool:    raster.Pool,
 	started: bool,
