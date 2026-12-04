@@ -272,9 +272,12 @@ glTF/GLB or DMX) so it can ragdoll and take damage. Each body is a capsule (a bo
 where that holds the skin in less room) on a bone, fitted to the vertices that bone
 carries most: along the limb, or the skin's main axis, wide enough for --percentile
 of them (0.7). Its mass is the room it fills (shared room counted once) times
---density (900 kg/m3, s&box's flesh) or a share of --mass; a mesh held whole by a
-bone below a hand or foot (a weapon slot) is a prop and left out. A humanoid (found
-by the retargeter's mapping; --mode) gets the s&box Human's
+--density (900 kg/m3, s&box's flesh) or a share of --mass. At the default density a
+humanoid weighs what a person of its height does (70 kg at 1.75 m scaled by the cube
+of the height, 0.75 to 1.2 times that), as armour, gear and loose clothes take room
+but weigh less than flesh. A mesh held whole by a bone below a hand or foot (a
+weapon slot) is a prop and left out. A humanoid (found by the retargeter's mapping;
+--mode) gets the s&box Human's
 bodies, joints and limits by role (--reference citizen takes the Citizen's), read
 from the install: cones for the spine, neck, shoulders, hips, wrists and ankles,
 hinges for elbows and knees; and hitboxes tagged as the Human's are (head, chest,

@@ -784,7 +784,7 @@ ragdoll_fit_panel :: proc() {
 			}
 		}
 		number_row("ragdoll-density", "Density", RAGDOLL_DENSITY_HELP, &s.density, RAGDOLL_DENSITY_TEXT)
-		number_row("ragdoll-mass", "Total mass", "Kilograms, shared by volume; empty: by density.", &s.mass, "by density")
+		number_row("ragdoll-mass", "Total mass", "Kilograms, shared by volume; empty: by density, a humanoid's kept to a person's of its height.", &s.mass, "by density")
 		number_row("ragdoll-percentile", "Skin taken in", "Percent of each bone's skin its shape's radius takes in.", &s.percentile, "70")
 		if _, problem := ragdoll_options(); problem != "" {
 			if row(SPACE_2) {

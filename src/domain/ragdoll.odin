@@ -308,12 +308,20 @@ RAGDOLL_DENSITY :: 900
 // How far a hinge's axis may tip, in degrees.
 RAGDOLL_HINGE_PLAY :: 5
 RAGDOLL_PERCENTILE :: 0.7
+// A humanoid's mass at the default density: a person of RAGDOLL_PERSON_MASS
+// kilograms at RAGDOLL_PERSON_HEIGHT metres, scaled by the cube of the height,
+// times RAGDOLL_BUILD_MIN to RAGDOLL_BUILD_MAX (BMI 17 to 27 at 1.75 m).
+RAGDOLL_PERSON_MASS :: 70
+RAGDOLL_PERSON_HEIGHT :: 1.75
+RAGDOLL_BUILD_MIN :: 0.75
+RAGDOLL_BUILD_MAX :: 1.2
 
 Ragdoll_Options :: struct {
 	mode:          Ragdoll_Mode,
 	// Kilograms per cubic metre; RAGDOLL_DENSITY (s&box's flesh) when 0.
 	density:       f32,
-	// The whole body's mass in kilograms, shared by volume; by density when 0.
+	// The whole body's mass in kilograms, shared by volume; by density when 0
+	// (a humanoid's, at the default density, kept to a person's of its height).
 	total_mass:    f32,
 	// The share of a body's skin its radius takes in (RAGDOLL_PERCENTILE when 0).
 	percentile:    f32,
@@ -685,6 +693,31 @@ ragdoll_build :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping,
 			b.mass *= k
 		}
 		total = options.total_mass
+	} else if humanoid && total > 0 && (options.density <= 0 || options.density == RAGDOLL_DENSITY) {
+		// A humanoid weighs what a person of its height and build does: a
+		// 70 kg, 1.75 m adult scaled by the cube of the height, between
+		// RAGDOLL_BUILD_MIN and RAGDOLL_BUILD_MAX of that. Shapes heavier
+		// than that hold armour, gear, hair or loose clothes, which take
+		// room but weigh less than flesh.
+		low, high := max(f32), min(f32)
+		for p in points {
+			h := linalg.dot(p, rig.up)
+			low, high = min(low, h), max(high, h)
+		}
+		meters := (len(points) > 0 ? high - low : height) * unit_meters
+		typical := RAGDOLL_PERSON_MASS * math.pow(meters / RAGDOLL_PERSON_HEIGHT, 3)
+		want := clamp(total, typical * RAGDOLL_BUILD_MIN, typical * RAGDOLL_BUILD_MAX)
+		if want != total {
+			k := want / total
+			for &b in bodies {
+				b.mass *= k
+			}
+			append(&notes, fmt.aprintf("its shapes weigh %.0f kg as flesh, %s a person %.2f m tall (%.0f to %.0f kg): it weighs %.0f kg", total, want < total ? "more than" : "less than", meters, typical * RAGDOLL_BUILD_MIN, typical * RAGDOLL_BUILD_MAX, want))
+			total = want
+		}
+		if meters < 1.4 || meters > 2.1 {
+			append(&notes, fmt.aprintf("it stands %.2f m tall: masses grow with the cube of the size (%.0f kg at 1.75 m)", meters, total * math.pow(RAGDOLL_PERSON_HEIGHT / meters, 3)))
+		}
 	}
 
 	// Coverage: the skin area inside its own body's shape, and inside any.
