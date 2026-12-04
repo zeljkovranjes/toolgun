@@ -34,7 +34,8 @@ classify_weapon_clip :: proc(name: string) -> (action: Weapon_Action, ok: bool) 
 	switch {
 	case strings.has_prefix(value, "reload"):
 		return strings.contains(value, "empty") ? .Reload_Empty : .Reload, true
-	case strings.has_prefix(value, "deploy"):
+	case strings.has_prefix(value, "deploy") || strings.has_prefix(value, "draw"):
+		// Draw: the name Unity, Godot and Unreal FPS packs give the deploy.
 		return .Deploy, true
 	case strings.has_prefix(value, "holster"):
 		return .Holster, true
