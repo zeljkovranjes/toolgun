@@ -461,20 +461,23 @@ weapon_solve :: proc(session: ^Weapon_Session, fast := false) {
 }
 
 // The game moves the firing hand by its animation only (the bake drives no
-// right-hand IK): the weapon on the hold bone has to sit where the animated
-// hand grips it, or it floats beside the hand by the turn the solve's IK
-// would have given the hand (remington: 6.6 in). So the weapon is placed
-// from the reference pose's hand and the grip's wrist (then the user's
-// offset), and the pose is fitted again with that placement: the support
-// hand reaches it as CitizenAnimationHelper's IK does in game.
+// right-hand IK, which would chase the weapon on the hand's own bone): the
+// solve's weapon, placed for a hand its IK turns, floats beside the
+// animated hand (remington: 6.6 in). So the weapon keeps the solve's aim
+// (with the user's turn) and is moved until its grip sits in the animated
+// wrist, then by the user's offset; the firing hand keeps its animated turn
+// and only closes its fingers, and the support hand reaches the weapon as
+// CitizenAnimationHelper's IK does in game.
 weapon_seat_in_hand :: proc(session: ^Weapon_Session, options: weapon.Grip_Options) {
 	g := &session.grip
 	c := &session.rig
 	world := weapon.pose_world_of(&session.reference)
-	held := weapon.compose(weapon.compose(world[c.right.hand], weapon.inverse(g.right.wrist)), options.weapon_offset)
+	held := weapon.compose(world[c.hold_bone], g.weapon_in_hold)
+	held.pos = world[c.right.hand].pos - weapon.rotate(held.rot, g.right.wrist.pos) + weapon.rotate(held.rot, options.weapon_offset.pos)
 	g.weapon_in_hold = weapon.to_local(world[c.hold_bone], held)
 	g.posed = weapon.pose_clone(&session.reference)
-	g.right_reach, g.left_reach, g.right_correction, g.left_correction = weapon.grip_apply_pose(&g.posed, c, g.weapon_in_hold, &g.right, g.left, 1, 1)
+	g.right_reach, g.left_reach, g.right_correction, g.left_correction = weapon.grip_apply_pose(&g.posed, c, g.weapon_in_hold, &g.right, g.left, 0, 1)
+	weapon.arm_ik_apply_fingers(&g.posed, &c.right, &g.right, 1)
 	g.right_bend = weapon.wrist_bend(&g.posed, &c.right)
 	if _, ok := g.left.?; ok && c.has_left {
 		g.left_bend = weapon.wrist_bend(&g.posed, &c.left)
