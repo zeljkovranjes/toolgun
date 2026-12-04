@@ -10,6 +10,7 @@ import "core:testing"
 import "../src/adapters"
 import "../src/domain"
 import "../src/formats/vmdl"
+import "../src/presenters"
 import "../src/usecases"
 
 // A model with a mesh, an old ragdoll shape and animations around it.
@@ -216,4 +217,16 @@ ragdoll_fit_on_the_human_matches_its_own :: proc(t: ^testing.T) {
 		testing.expectf(t, c.ours_limit == c.own_limit || (strings.has_prefix(c.ours_limit, "hinge") && c.bone[4:9] == "lower"), "%s: limits %s, the Human's %s", c.bone, c.ours_limit, c.own_limit)
 	}
 	testing.expect_value(t, found, len(LIMBS))
+}
+
+// A Mixamo bone's own ":" stays in the bone an --edit names.
+@(test)
+ragdoll_edit_keeps_a_colon_in_the_bone :: proc(t: ^testing.T) {
+	e, problem := presenters.parse_ragdoll_edit("mixamorig:LeftUpLeg:radius=0.8,mass=7")
+	testing.expect_value(t, problem, "")
+	testing.expect_value(t, e.bone, "mixamorig:LeftUpLeg")
+	testing.expect_value(t, e.edit.radius_scale, 0.8)
+	testing.expect_value(t, e.edit.mass, 7)
+	_, problem = presenters.parse_ragdoll_edit("mixamorig:LeftUpLeg")
+	testing.expect(t, problem != "")
 }

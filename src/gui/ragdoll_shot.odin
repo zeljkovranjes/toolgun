@@ -73,14 +73,17 @@ ragdoll_shot_start :: proc() {
 			}
 		}
 	}
+	// A yaw turns the orbit; a named angle wins over it.
+	if yaw, ok := strconv.parse_f32(ragdoll_shot.yaw); ok {
+		s.camera.angle, s.camera.yaw = .Free, yaw * math.RAD_PER_DEG
+	}
 	switch ragdoll_shot.angle {
+	case "front":
+		s.camera.angle = .Front
 	case "side":
 		s.camera.angle = .Side
 	case "orbit":
 		s.camera.angle = .Free
-	}
-	if yaw, ok := strconv.parse_f32(ragdoll_shot.yaw); ok {
-		s.camera.angle, s.camera.yaw = .Free, yaw * math.RAD_PER_DEG
 	}
 	if shot.zoom > 0 {
 		s.camera.zoom = shot.zoom

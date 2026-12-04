@@ -111,9 +111,13 @@ ragdoll_compare_rows :: proc(c: []domain.Ragdoll_Compare, allocator := context.t
 	return rows[:]
 }
 
-// One "--edit BONE:radius=1.2,length=0.9,mass=8,swing=40,twist=20,flex=120".
+// One "--edit BONE:radius=1.2,length=0.9,mass=8,swing=40,twist=20,flex=120";
+// the bone ends at the last ":" before the first "=", so a Mixamo bone
+// ("mixamorig:LeftUpLeg:radius=0.8") keeps its own.
 parse_ragdoll_edit :: proc(text: string) -> (edit: usecases.Ragdoll_Body_Edit, error: string) {
-	bone, _, values := strings.partition(text, ":")
+	eq := strings.index_byte(text, '=')
+	colon := strings.last_index_byte(text[:max(eq, 0)], ':')
+	bone, values := text[:max(colon, 0)], colon >= 0 ? text[colon + 1:] : ""
 	if bone == "" || values == "" {
 		return {}, fmt.tprintf("--edit %s: write BONE:KEY=VALUE,... (keys radius, length, mass, swing, twist, flex)", text)
 	}
