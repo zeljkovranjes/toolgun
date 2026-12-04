@@ -252,6 +252,13 @@ retarget_convert :: proc(s: Services, request: Convert_Request, engine_path := "
 	if target_path == "" {
 		return {}, "convert needs a --target armature for a new VMDL"
 	}
+	// A target given as an asset path (models/citizen_human/human.vmdl) is
+	// found in the install's addons, as Smart Port finds its source.
+	if request.append_to == "" && s.files.kind(target_path) != .File && engine_path != "" {
+		if found := resolve(s, content_roots(s, target_path, engine_path), target_path); found != "" {
+			target_path = found
+		}
+	}
 	fallback := ""
 	if request.source_proportions {
 		proportions, proportions_error := retarget_source_proportions(s, {target = target_path, source = request.source, to = request.to, dry_run = request.dry_run}, engine_path, allocator)

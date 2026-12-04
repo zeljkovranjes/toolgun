@@ -130,6 +130,7 @@ clip travels (--no-motion-extraction leaves the motion in the clip).
 retarget convert retargets FILE's clips (all, or those named) onto an s&box
 armature and writes them as a new VMDL of that armature (--to) or adds them to one
 (--append), the same way as append, then times each clip and reads the model back.
+--target is a VMDL file or an install asset path (models/citizen_human/human.vmdl).
 FILE may also be a folder or a glob, and several may be given: all go into one model.
 After the retarget, --trim keeps frames A to B of a clip, --cut removes them and
 --split cuts it into pieces named NAME. --speed plays each clip X times faster,
