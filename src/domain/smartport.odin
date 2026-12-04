@@ -148,8 +148,10 @@ quaternion_angle :: proc(a, b: quaternion128) -> f32 {
 }
 
 // The source's ModelDoc with the target's geometry lists in place of its own,
-// previewing the graph at graph_path. Both in the same space (compiled
-// recoveries use engine units). The inputs are left as they were.
+// previewing the graph at graph_path. Both in the target's source units: the
+// recovered source (engine units, no modifiers) is brought there first with
+// smartport_to_source_units, and the target's ModelModifierList comes along
+// with its other lists. The inputs are left as they were.
 smartport_apply :: proc(target_doc, source_doc: kv3.Document, graph_path: string, allocator := context.allocator) -> (out: kv3.Document, error: string) {
 	context.allocator = allocator
 	out = {source_doc.header, kv3.clone(source_doc.root)}
@@ -171,10 +173,8 @@ smartport_apply :: proc(target_doc, source_doc: kv3.Document, graph_path: string
 	if vmdl_list(&target, "RenderMeshList") == nil {
 		return {}, "The target has no render mesh."
 	}
-	source_modifiers := vmdl_list(&out, "ModelModifierList")
-	target_modifiers := vmdl_list(&target, "ModelModifierList")
-	if !kv3.deep_equal(source_modifiers, target_modifiers) {
-		return {}, "Model source spaces differ. Recover both compiled models before porting."
+	if source_modifiers := vmdl_list(&out, "ModelModifierList"); source_modifiers != nil && len(kv3.items_of(source_modifiers, "children")) > 0 {
+		return {}, "The recovered source has model modifiers; Smart Port expects it in engine units."
 	}
 	#reverse for &n, i in source_nodes.items {
 		if n.kind == .Object && is_target_list(kv3.text_of(&n, "_class")) {
@@ -188,6 +188,72 @@ smartport_apply :: proc(target_doc, source_doc: kv3.Document, graph_path: string
 	}
 	kv3.set(source_root, "anim_graph_name", kv3.make_string(graph_path))
 	return out, ""
+}
+
+// How much the target's ModelModifierList scales what its model holds (its
+// meshes, clips, bone origins, attachment and constraint offsets) on the way
+// to engine units: the product of its ScaleAndMirror scales. Mirroring,
+// swapping sides and other modifiers would have to be undone on every ported
+// clip and offset, and are refused.
+smartport_source_scale :: proc(target_doc: kv3.Document) -> (scale: f32, error: string) {
+	doc := target_doc
+	scale = 1
+	list := vmdl_list(&doc, "ModelModifierList")
+	if list == nil {
+		return
+	}
+	modifiers := make([dynamic]^kv3.Node, context.temp_allocator)
+	smartport_objects(list, &modifiers)
+	for m in modifiers {
+		switch class := kv3.text_of(m, "_class"); class {
+		case "ModelModifier_ScaleAndMirror":
+			for flag in ([?]string{"mirror_x", "mirror_y", "mirror_z", "flip_bone_forward", "swap_left_and_right_bones"}) {
+				if kv3.bool_of(m, flag) {
+					return 0, fmt.tprintf("The target's ScaleAndMirror modifier sets %s; Smart Port can only port onto a model it scales.", flag)
+				}
+			}
+			s := f32(kv3.number_of(m, "scale", 1))
+			if !(s > 0) || math.is_inf(s) {
+				return 0, "The target's ScaleAndMirror modifier has no usable scale."
+			}
+			scale *= s
+		case "Folder", "ModelModifierList":
+		case:
+			return 0, fmt.tprintf("The target's model modifier %s is not supported by Smart Port.", class)
+		}
+	}
+	return
+}
+
+// Brings a recovered ModelDoc's lengths (engine units) into the source units
+// of a model whose ScaleAndMirror scales them by scale: bone origins and every
+// relative_origin (attachments and their influences, constraint inputs and
+// slaves) are divided by it, as the compiler multiplies them back. Game data
+// and constraint translation offsets are left alone: the compiler takes them
+// as they are.
+smartport_to_source_units :: proc(n: ^kv3.Node, scale: f32) {
+	if scale == 1 {
+		return
+	}
+	#partial switch n.kind {
+	case .Object:
+		bone := kv3.text_of(n, "_class") == "Bone"
+		for &f in n.members {
+			if f.value.kind == .Array && (f.key == "relative_origin" || (bone && f.key == "origin")) {
+				for &v in f.value.items {
+					if v.kind == .Double || v.kind == .Int || v.kind == .UInt {
+						v = kv3.make_double(kv3.number(&v) / f64(scale))
+					}
+				}
+			} else {
+				smartport_to_source_units(&f.value, scale)
+			}
+		}
+	case .Array:
+		for &item in n.items {
+			smartport_to_source_units(&item, scale)
+		}
+	}
 }
 
 // Renames string values in place: any string (but object keys) equal to a
@@ -237,10 +303,11 @@ smartport_rebase :: proc(n: ^kv3.Node, names: map[string]string, fold := false) 
 
 // Combines recovered engine-space documents after the source's clips were
 // retargeted: the source with its bones renamed, the source's helper bones
-// added under the target's Skeleton node (at the rig's binds), the target's
-// own constraints and attachments kept (fitted ones replace the source's of
-// the same name), then smartport_apply.
-smartport_apply_retargeted :: proc(target_doc, source_doc: kv3.Document, graph_path: string, rig: ^Smartport_Rig, allocator := context.allocator) -> (out: kv3.Document, error: string) {
+// added under the target's Skeleton node (at the rig's binds, divided by the
+// target's scale: smartport_source_scale), the target's own constraints and
+// attachments kept (fitted ones replace the source's of the same name), then
+// smartport_apply.
+smartport_apply_retargeted :: proc(target_doc, source_doc: kv3.Document, graph_path: string, rig: ^Smartport_Rig, scale: f32 = 1, allocator := context.allocator) -> (out: kv3.Document, error: string) {
 	context.allocator = allocator
 	target := kv3.Document{target_doc.header, kv3.clone(target_doc.root)}
 	source := kv3.Document{source_doc.header, kv3.clone(source_doc.root)}
@@ -277,7 +344,7 @@ smartport_apply_retargeted :: proc(target_doc, source_doc: kv3.Document, graph_p
 		}
 		node := kv3.clone(from^)
 		kv3.set(&node, "children", kv3.make_array())
-		p := bone.rest.translation
+		p := bone.rest.translation / scale
 		kv3.set(&node, "origin", kv3.make_numbers({f64(p.x), f64(p.y), f64(p.z)}))
 		parent := bone.parent < 0 ? skeleton : bones[rig.target.bones[bone.parent].name]
 		list := children_of(parent)
@@ -515,9 +582,10 @@ stock_graph_copy_for_model :: proc(graph: kv3.Document, model_path: string, allo
 // ---- headless steps ------------------------------------------------------------------
 
 // A ModelDoc whose skeleton lives only in its meshes gets a Skeleton node
-// describing it (the same bones and binds), for Smart Port to merge helper
-// bones into. One that has a Skeleton node is returned as it is.
-smartport_with_skeleton :: proc(vmdl: kv3.Document, skeleton: Skeleton, allocator := context.allocator) -> (out: kv3.Document, error: string) {
+// describing it (the same bones and binds, its origins divided by the model's
+// scale: smartport_source_scale), for Smart Port to merge helper bones into.
+// One that has a Skeleton node is returned as it is.
+smartport_with_skeleton :: proc(vmdl: kv3.Document, skeleton: Skeleton, scale: f32 = 1, allocator := context.allocator) -> (out: kv3.Document, error: string) {
 	context.allocator = allocator
 	out = {vmdl.header, kv3.clone(vmdl.root)}
 	nodes := vmdl_nodes(&out)
@@ -530,10 +598,10 @@ smartport_with_skeleton :: proc(vmdl: kv3.Document, skeleton: Skeleton, allocato
 	round :: proc(v: f32) -> f64 {
 		return math.round(f64(v) * 1e6) / 1e6
 	}
-	make_bone :: proc(skeleton: Skeleton, index: int) -> kv3.Node {
+	make_bone :: proc(skeleton: Skeleton, index: int, scale: f32) -> kv3.Node {
 		b := skeleton.bones[index]
 		angles := resource.euler_angles(b.rest.rotation)
-		p := b.rest.translation
+		p := b.rest.translation / scale
 		node := kv3.make_object()
 		kv3.set(&node, "_class", kv3.make_string("Bone"))
 		kv3.set(&node, "name", kv3.make_string(b.name))
@@ -543,7 +611,7 @@ smartport_with_skeleton :: proc(vmdl: kv3.Document, skeleton: Skeleton, allocato
 		kids := kv3.make_array()
 		for c, k in skeleton.bones {
 			if c.parent == index {
-				append(&kids.items, make_bone(skeleton, k))
+				append(&kids.items, make_bone(skeleton, k, scale))
 			}
 		}
 		kv3.set(&node, "children", kids)
@@ -552,7 +620,7 @@ smartport_with_skeleton :: proc(vmdl: kv3.Document, skeleton: Skeleton, allocato
 	top := kv3.make_array()
 	for b, i in skeleton.bones {
 		if b.parent < 0 {
-			append(&top.items, make_bone(skeleton, i))
+			append(&top.items, make_bone(skeleton, i, scale))
 		}
 	}
 	node := kv3.make_object()
@@ -810,6 +878,17 @@ smartport_merge_model :: proc(target_doc, ported_doc: kv3.Document, graph_path: 
 			}
 		}
 	}
+	// A folder named as one of the target's (its prefabs' too, which this
+	// document does not show) takes that folder's place when the model
+	// compiles, dropping the target's clips in it: the ported folders get
+	// names of their own.
+	for clip in clips {
+		if kv3.text_of(clip, "_class") == "Folder" {
+			if name, ok := kv3.has_text(clip, "name"); ok {
+				kv3.set(clip, "name", kv3.make_string(allocate(&used, name)))
+			}
+		}
+	}
 	// Weight lists have references of their own and must not clash with the
 	// target's masks.
 	if masks := vmdl_list(&ported, "WeightListList"); masks != nil {
@@ -817,12 +896,16 @@ smartport_merge_model :: proc(target_doc, ported_doc: kv3.Document, graph_path: 
 		found := make([dynamic]^kv3.Node, context.temp_allocator)
 		smartport_objects(masks, &found)
 		for mask in found {
-			if kv3.text_of(mask, "_class") != "WeightList" {
-				continue
+			switch kv3.text_of(mask, "_class") {
+			case "WeightList":
+				name := kv3.text_of(mask, "name")
+				mask_names[name] = allocate(&used, name)
+				kv3.set(mask, "name", kv3.make_string(mask_names[name]))
+			case "Folder":
+				if name, ok := kv3.has_text(mask, "name"); ok {
+					kv3.set(mask, "name", kv3.make_string(allocate(&used, name)))
+				}
 			}
-			name := kv3.text_of(mask, "name")
-			mask_names[name] = allocate(&used, name)
-			kv3.set(mask, "name", kv3.make_string(mask_names[name]))
 		}
 		for clip in clips {
 			if list, ok := kv3.has_text(clip, "weight_list_name"); ok {

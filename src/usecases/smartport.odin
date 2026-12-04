@@ -186,11 +186,40 @@ smartport_target_skeleton :: proc(s: Services, file, engine: string, allocator :
 		}
 		return smartport_compiled_skeleton(m, allocator), ""
 	}
+	return smartport_mesh_skeleton(s, file, engine, allocator)
+}
+
+// A model's skeleton read from its meshes as it compiles: in engine units
+// (its modifiers' and imports' scales applied), turned from their up axis
+// onto Z, its bones named as the compiler names them.
+smartport_mesh_skeleton :: proc(s: Services, file, engine: string, allocator := context.allocator) -> (skeleton: domain.Skeleton, error: string) {
 	source, open_error := retarget_open(s, file, allocator, engine, images = false)
 	if open_error != "" {
 		return {}, open_error
 	}
-	return domain.engine_space(source.skeleton, allocator), ""
+	skeleton = domain.engine_space(source.skeleton, allocator)
+	bones := make([]model.Bone, len(skeleton.bones), allocator)
+	for b, i in skeleton.bones {
+		bones[i] = b
+		bones[i].name = compiled_bone_name(b.name, allocator)
+	}
+	skeleton.bones = bones
+	return skeleton, ""
+}
+
+// A bone's name in a compiled model: the compiler turns every byte but ASCII
+// letters, digits and underscores into an underscore (mixamorig:Hips becomes
+// mixamorig_Hips), and ModelDoc nodes must name bones that way.
+compiled_bone_name :: proc(name: string, allocator := context.allocator) -> string {
+	out := transmute([]byte)strings.clone(name, allocator)
+	for &c in out {
+		switch c {
+		case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9', '_':
+		case:
+			c = '_'
+		}
+	}
+	return string(out)
 }
 
 // Where a port's new model goes, checked: a plain name, a folder inside the
@@ -332,6 +361,12 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 	if skeleton_error != "" {
 		return {}, skeleton_error
 	}
+	// The target's modifiers scale everything its model holds into engine
+	// units: what the port writes for it is divided by that scale first.
+	units, units_error := domain.smartport_source_scale(target_doc)
+	if units_error != "" {
+		return {}, units_error
+	}
 
 	// The graph that drives the port: the source's (Setup) or the target's (Add).
 	graph_owner := request.mode == .Setup ? "source" : "target"
@@ -427,6 +462,11 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 			}
 			attachment_bones = smartport_attachment_bones(m)
 		}
+		// Role bones as the target compiles them (mixamorig:Hips is mixamorig_Hips).
+		roles := make(map[domain.Role]string, len(request.roles))
+		for role, bone in request.roles {
+			roles[role] = compiled_bone_name(bone)
+		}
 		made, rig_error := domain.smartport_rig_make({
 			source           = source,
 			target           = target,
@@ -434,7 +474,7 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 			goals            = goals,
 			attachment_bones = attachment_bones[:],
 			use_attachments  = request.mode == .Setup,
-			target_roles     = request.roles,
+			target_roles     = roles,
 		})
 		if rig_error != "" {
 			return {}, rig_error
@@ -462,7 +502,7 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 		}
 		asset := fmt.aprintf("%s/source/%s", data_folder, relative)
 		rebase[strings.to_lower(relative)] = asset
-		additive := write_clip(s, &m, a, rig, join({assets, asset}))
+		additive := write_clip(s, &m, a, rig, units, join({assets, asset}))
 		if additive.error != "" {
 			return {}, additive.error
 		}
@@ -478,9 +518,10 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 		return {}, source_doc_error
 	}
 	domain.smartport_rebase(&source_doc.root, rebase, true)
+	domain.smartport_to_source_units(&source_doc.root, units)
 
 	set_stage(progress, .Graph)
-	with_skeleton, with_error := domain.smartport_with_skeleton(target_doc, target)
+	with_skeleton, with_error := domain.smartport_with_skeleton(target_doc, target, units)
 	if with_error != "" {
 		return {}, with_error
 	}
@@ -489,7 +530,7 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 	if rig == nil {
 		vmdl, apply_error = domain.smartport_apply(with_skeleton, source_doc, graph_path)
 	} else {
-		vmdl, apply_error = domain.smartport_apply_retargeted(with_skeleton, source_doc, graph_path, rig)
+		vmdl, apply_error = domain.smartport_apply_retargeted(with_skeleton, source_doc, graph_path, rig, units)
 	}
 	if apply_error != "" {
 		return {}, apply_error
@@ -629,9 +670,10 @@ Written_Clip :: struct {
 }
 
 // Decodes one of the source's clips, retargets it with the rig (when there is
-// one) and writes its DMX.
+// one) and writes its DMX in the target's source units (engine units divided
+// by units, which the target's modifiers scale back).
 @(private = "file")
-write_clip :: proc(s: Services, m: ^resource.Model, a: resource.Animation, rig: ^domain.Smartport_Rig, file: string) -> (out: Written_Clip) {
+write_clip :: proc(s: Services, m: ^resource.Model, a: resource.Animation, rig: ^domain.Smartport_Rig, units: f32, file: string) -> (out: Written_Clip) {
 	caller := context.allocator
 	arena, temp: virtual.Arena
 	if virtual.arena_init_growing(&arena) != nil || virtual.arena_init_growing(&temp) != nil {
@@ -677,12 +719,24 @@ write_clip :: proc(s: Services, m: ^resource.Model, a: resource.Animation, rig: 
 	} else {
 		out.additive = a.delta
 	}
+	for &t in clip.translations {
+		t /= units
+	}
+	if units != 1 {
+		bones := make([]model.Bone, len(skeleton.bones), scratch)
+		copy(bones, skeleton.bones)
+		for &b in bones {
+			b.rest.translation /= units
+		}
+		skeleton.bones = bones
+	}
 	motion: [][4]f32
 	if len(a.movements) > 0 {
 		motion = make([][4]f32, frames, scratch)
 		for f in 0 ..< frames {
 			position, angle := resource.movement_at(a, f32(f) / max(a.fps, 1))
-			motion[f] = {position.x * scale, position.y * scale, position.z * scale, angle}
+			position *= scale / units
+			motion[f] = {position.x, position.y, position.z, angle}
 		}
 	}
 	data := dmx.write_recovered_animation({
