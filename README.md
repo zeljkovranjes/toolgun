@@ -6,9 +6,10 @@ toolgun
 [<img alt="github" src="https://img.shields.io/badge/github-zeljkovranjes/toolgun-8da0cb?style=for-the-badge&labelColor=555555&logo=github" height="20">](https://github.com/zeljkovranjes/toolgun)
 [<img alt="docs" src="https://img.shields.io/badge/docs-wiki-66c2a5?style=for-the-badge&labelColor=555555" height="20">](https://github.com/zeljkovranjes/toolgun/wiki)
 
-toolgun is a toolkit for s&box developers, written in [Odin]: a command line
-tool and a desktop app. It works on projects and the s&box install from
-outside the editor, as s&box phases out editor libraries.
+toolgun is an s&box toolkit, written in [Odin], that retargets animations onto
+s&box characters, rigs unrigged humanoid meshes, retargets first-person arm and
+weapon animations, and installs and repairs s&box, from the command line or a
+window.
 
 [Odin]: https://odin-lang.org
 
