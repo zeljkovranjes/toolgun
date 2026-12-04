@@ -24,9 +24,18 @@ Penetration_Method :: enum u8 {
 
 Guard_Options :: struct {
 	// Frames of lookahead, 0..5 (the reference's window).
-	lookahead: int,
+	lookahead:       int,
 	// The reference's settings; fps is taken from the clip.
-	settings:  Guard_Settings,
+	settings:        Guard_Settings,
+	// The source's contacts as toolgun finds them pulled too (besides the
+	// method's own rule: a hand resting on a surface for 12 frames).
+	source_contacts: bool,
+	// The old step 5 on the frames the guard leaves beyond its soft budget
+	// by more than residual_depth (metres) or with a source contact open.
+	residual:        bool,
+	residual_depth:  f64,
+	// Frames with a source contact open go to the residual too.
+	residual_open:   bool,
 }
 
 // What the guard did with a clip.
@@ -41,11 +50,19 @@ Guard_Report :: struct {
 	// Frames corrected, and the largest correction, in degrees.
 	solved:         int,
 	max_turn:       f32,
+	// Frames it left beyond the budget, and with a source contact open,
+	// for the residual.
+	residual_frames:   int,
+	residual_contacts: int,
 }
 
 DEFAULT_GUARD :: Guard_Options {
-	lookahead = GUARD_WINDOW - 1,
-	settings  = GUARD_SETTINGS,
+	lookahead       = GUARD_WINDOW - 1,
+	settings        = GUARD_SETTINGS,
+	source_contacts = true,
+	residual        = true,
+	residual_depth  = 0.003,
+	residual_open   = true,
 }
 
 // Step 5 as the pipeline runs it: the method job.options.penetration_method
@@ -278,7 +295,8 @@ guard_result_free :: proc(r: ^Guard_Result, allocator := context.allocator) {
 // gives them). A looping clip's window wraps round, and the clip runs twice
 // so its first frame follows its last: the first lap only warms the stream.
 // target and source are frames*nj local poses on each pack.
-guard_run_clip :: proc(target, source: ^Guard_Pack, target_poses, source_poses: [][9]f64, frames, lookahead: int, loop: bool, settings: Guard_Settings, allocator := context.allocator) -> (result: Guard_Result) {
+// pull, when given, is the host's source contacts per frame and pair.
+guard_run_clip :: proc(target, source: ^Guard_Pack, target_poses, source_poses: [][9]f64, frames, lookahead: int, loop: bool, settings: Guard_Settings, pull: [][GUARD_PMAX]bool = nil, allocator := context.allocator) -> (result: Guard_Result) {
 	result.deltas = make([][GUARD_N]f64, frames, allocator)
 	result.poses = make([][9]f64, frames * target.nj, allocator)
 	if frames == 0 {
@@ -291,6 +309,7 @@ guard_run_clip :: proc(target, source: ^Guard_Pack, target_poses, source_poses: 
 		return
 	}
 	defer guard_free(g)
+	g.pull_input = pull
 	L := clamp(lookahead, 0, GUARD_WINDOW - 1)
 	tw := make([][9]f64, (L + 1) * target.nj, context.temp_allocator)
 	sw := make([][9]f64, (L + 1) * source.nj, context.temp_allocator)
@@ -383,20 +402,22 @@ guard_rig_cached :: proc(cache: ^Body_Cache, skeleton: Skeleton, meshes: []Mesh,
 	return rig, reason
 }
 
-// Step 5 by the guard.
+// Step 5 by the guard: Layer 1 with the source's contacts as pulls, then
+// the old step 5 on the frames it leaves beyond its budget or with a source
+// contact open (Guard_Options.residual).
 guard_pass :: proc(job: ^Retarget_Job, clip: ^Clip, report: ^Retarget_Report) {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	context.allocator = context.temp_allocator
-	if .Contacts not_in report.passes_run {
-		if setup, ok := contact_setup(job, job.options.body, context.temp_allocator); ok {
-			report.check_before = penetration_check(setup.target, clip^, job.options.check, job.allocator.procedure != nil ? make([]bool, clip.frames, job.allocator) : nil)
-		}
+	setup, have_setup := contact_setup(job, job.options.body, context.temp_allocator)
+	if have_setup && .Contacts not_in report.passes_run {
+		report.check_before = penetration_check(setup.target, clip^, job.options.check, job.allocator.procedure != nil ? make([]bool, clip.frames, job.allocator) : nil)
 	}
 	target, why := guard_rig_cached(job.target_bodies, job.target, job.target_meshes, job.target_mapping, guard_unit(job.target, job.target_profile.height))
 	if !target.ok {
 		report.guard.failed = why
 		return
 	}
+	pack := target.character.pack
 	// The source's own surface when it has one; else the target's, posed by
 	// the target's own clip (the reference's shared-skeleton case).
 	source: Guard_Rig
@@ -404,22 +425,153 @@ guard_pass :: proc(job: ^Retarget_Job, clip: ^Clip, report: ^Retarget_Report) {
 		source, report.guard.source_failed = guard_rig_cached(job.source_bodies, job.source, job.source_meshes, job.source_mapping, guard_unit(job.source, job.source_profile.height))
 	}
 	target_poses := guard_rig_poses(target, clip^)
-	source_pack := target.character.pack
+	source_pack := pack
 	source_poses := target_poses
 	if source.ok && job.source_clip.frames == clip.frames {
 		source_pack = source.character.pack
 		source_poses = guard_rig_poses(source, job.source_clip)
 	}
+	pull: [][GUARD_PMAX]bool
+	if have_setup && job.options.guard.source_contacts {
+		pull = guard_contact_pulls(setup, pack, clip.frames)
+	}
 	settings := job.options.guard.settings
 	settings.fps = f64(clip.fps > 0 ? clip.fps : 30)
 	loop := plays_round(job.target, clip^)
-	result := guard_run_clip(target.character.pack, source_pack, target_poses, source_poses, clip.frames, job.options.guard.lookahead, loop, settings)
+	result := guard_run_clip(pack, source_pack, target_poses, source_poses, clip.frames, job.options.guard.lookahead, loop, settings, pull)
 	if !result.ok {
 		report.guard.failed = "the guard's solve failed"
 		return
 	}
 	report.guard.max_turn, report.guard.solved = guard_apply(target, clip, result)
-	report.guard.source_surface = source_pack != target.character.pack
+	report.guard.source_surface = source_pack != pack
 	report.penetration.solved = report.guard.solved
 	report.penetration.max_turn = report.guard.max_turn
+	if !have_setup || !job.options.guard.residual {
+		return
+	}
+	// The residual: frames still beyond the soft budget, or with a source
+	// contact open, to the old step 5 (eased in by its envelopes).
+	only := make([]bool, clip.frames)
+	beyond := guard_frames_beyond(pack, guard_rig_poses(target, clip^), clip.frames, settings, job.options.guard.residual_depth, only)
+	open := job.options.guard.residual_open ? guard_frames_open(setup, clip^, job.options.source_contacts, only) : 0
+	report.guard.residual_frames = beyond
+	report.guard.residual_contacts = open
+	for o in only {
+		if o {
+			report.penetration = retarget_penetration(&setup, clip, job.options.penetration, job.options.check, job.options.source_contacts, only)
+			break
+		}
+	}
+}
+
+// Each joint's body part, as the pack builder gives it: its semantic's, else
+// its closest mapped ancestor's.
+@(private = "file")
+joint_parts :: proc(p: ^Guard_Pack, allocator := context.allocator) -> []int {
+	BODY := [22]int{0, 8, 9, 0, 10, 11, 0, 12, 13, 0, 12, 13, 1, 0, 0, 1, 2, 3, 4, 5, 6, 7}
+	out := make([]int, p.nj, allocator)
+	for j in 0 ..< p.nj {
+		out[j] = p.par[j] >= 0 ? out[p.par[j]] : 0
+		for k in 0 ..< 22 {
+			if p.sem[k] == j {
+				out[j] = BODY[k]
+			}
+		}
+	}
+	return out
+}
+
+// The source's contacts (toolgun's, at full weight) as the guard's pulls:
+// on each frame, every pair from the touching forearm or hand's part to a
+// part of what it touches.
+guard_contact_pulls :: proc(setup: Contact_Setup, pack: ^Guard_Pack, frames: int, allocator := context.allocator) -> [][GUARD_PMAX]bool {
+	pull := make([][GUARD_PMAX]bool, frames, allocator)
+	contacts := setup.contacts
+	if len(contacts.start) < frames + 1 {
+		return pull
+	}
+	parts := joint_parts(pack, context.temp_allocator)
+	body := setup.target
+	for f in 0 ..< frames {
+		for c in contacts.contacts[contacts.start[f]:contacts.start[f + 1]] {
+			if c.weight < 1 {
+				continue
+			}
+			bone := body.segments[c.a].bone
+			if bone < 0 || bone >= pack.nj {
+				continue
+			}
+			a := parts[bone]
+			touched: bit_set[0 ..< 14]
+			for b in ([2]i32{c.b, c.also}) {
+				if b < 0 {
+					continue
+				}
+				for j in body.parts[b].bones {
+					if j >= 0 && j < pack.nj {
+						touched += {parts[j]}
+					}
+				}
+			}
+			for k in 0 ..< pack.np {
+				if pack.pairs[k][0] == a && pack.pairs[k][1] in touched {
+					pull[f][k] = true
+				}
+			}
+		}
+	}
+	return pull
+}
+
+// Marks the frames where some pair is beyond its soft budget (and the
+// method's allowance) by more than depth metres; how many.
+guard_frames_beyond :: proc(pack: ^Guard_Pack, poses: [][9]f64, frames: int, settings: Guard_Settings, depth: f64, marked: []bool) -> (count: int) {
+	probe := guard_probe_make(pack, context.temp_allocator)
+	gap := make([]f64, pack.np, context.temp_allocator)
+	clear := make([]f64, pack.np, context.temp_allocator)
+	for f in 0 ..< frames {
+		guard_probe(probe, pack, poses[f * pack.nj:][:pack.nj], {settings.rho, settings.rho_hand, settings.rho_forearm}, gap, clear)
+		for k in 0 ..< pack.np {
+			allow := pack.pairs[k][2] == 6 ? 0.04 : 0.0
+			if clear[k] + allow < -depth {
+				count += 1
+				marked[f] = true
+				break
+			}
+		}
+	}
+	return
+}
+
+// Marks the frames where a source contact at full weight ends farther apart
+// than the final check keeps; how many.
+guard_frames_open :: proc(setup: Contact_Setup, clip: Clip, options: Source_Contact_Options, marked: []bool) -> (count: int) {
+	contacts := setup.contacts
+	body := setup.target
+	frames := min(clip.frames, len(contacts.start) - 1)
+	if frames <= 0 {
+		return
+	}
+	unit := body.skeleton.unit_meters > 0 ? body.skeleton.unit_meters : 1
+	pose := body_pose_make(body, context.temp_allocator)
+	for f in 0 ..< frames {
+		first, last := contacts.start[f], contacts.start[f + 1]
+		if first == last {
+			continue
+		}
+		body_pose_frame(body, clip, f, &pose)
+		for c in contacts.contacts[first:last] {
+			if c.weight < 1 {
+				continue
+			}
+			gap, _, _, _, _ := contact_nearest(body, &pose, c, 0.1 * body.height)
+			if min(gap, 0.1 * body.height) * unit > options.keep {
+				count += 1
+				marked[f] = true
+				break
+			}
+		}
+	}
+	return
 }

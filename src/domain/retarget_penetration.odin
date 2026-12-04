@@ -367,8 +367,11 @@ frame_held :: proc(fx: ^Fixer, sc: ^Fix_Scratch, f: int) {
 	}
 }
 
-// Step 5 on clip (local poses on setup's target), checked with check.
-retarget_penetration :: proc(setup: ^Contact_Setup, clip: ^Clip, options: Penetration_Options, check: Check_Options, contact: Source_Contact_Options) -> (report: Penetration_Pass_Report) {
+// Step 5 on clip (local poses on setup's target), checked with check. only,
+// when given (one per frame), limits the frames solved to those it marks
+// (Retarget Guard's residual); the envelopes still ramp each correction in
+// over the frames beside them.
+retarget_penetration :: proc(setup: ^Contact_Setup, clip: ^Clip, options: Penetration_Options, check: Check_Options, contact: Source_Contact_Options, only: []bool = nil) -> (report: Penetration_Pass_Report) {
 	body := &setup.target
 	n := len(body.skeleton.bones)
 	if n == 0 || clip.frames == 0 || len(body.sample_rest) == 0 || clip.bone_count != n {
@@ -412,7 +415,7 @@ retarget_penetration :: proc(setup: ^Contact_Setup, clip: ^Clip, options: Penetr
 	// pushed apart to the side it keeps; from there, the solve over time.
 	fix_run(&fx, all, false)
 	for f in 0 ..< clip.frames {
-		if !fx.clean[f] {
+		if !fx.clean[f] && (only == nil || only[f]) {
 			append(&work, f)
 		}
 	}

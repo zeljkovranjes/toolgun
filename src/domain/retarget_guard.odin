@@ -247,6 +247,11 @@ Guard :: struct {
 	x:           [GUARD_N]f64,
 	rows:        int,
 	box:         Guard_Box_Scratch,
+	// The host's own source contacts, per clip frame and pair (empty: the
+	// method's rule alone). A pair the host marks on a frame is pulled as
+	// the method pulls a hand resting 12 frames on a surface. Frames index
+	// the stream modulo len, so a looping clip's laps share them.
+	pull_input:  [][GUARD_PMAX]bool,
 	allocator:   mem.Allocator,
 }
 
@@ -1426,7 +1431,7 @@ step_once :: proc(g: ^Guard, target, source: [][9]f64, horizon: int, out: ^[GUAR
 			g.contact[slot][k] = g.history[k] != 0
 			hand := s.pairs[k][0] == 6 || s.pairs[k][0] == 7
 			g.runs[k] = hand && gap < .008 ? g.runs[k] + 1 : 0
-			g.pull[slot][k] = g.runs[k] >= 12
+			g.pull[slot][k] = g.runs[k] >= 12 || (len(g.pull_input) > 0 && g.pull_input[i % len(g.pull_input)][k])
 		}
 		stats.queries += f64(g.source.queries)
 		stats.dense_pairs += f64(g.source.dense_pairs)

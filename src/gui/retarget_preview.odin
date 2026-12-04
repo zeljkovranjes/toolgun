@@ -275,6 +275,16 @@ view_build :: proc(view: ^Rig_View, source: ^usecases.Retarget_Source) {
 	view.triangle_material = view.triangle_material[:tri]
 	copy(view.positions, view.rest_positions)
 	copy(view.normals, view.rest_normals)
+	// A screenshot's --plain on: light untextured skin, so contacts and
+	// penetrations show.
+	if shot.plain {
+		for &m in view.materials {
+			m.texture = nil
+		}
+		for &t in view.tints {
+			t = {0.85, 0.78, 0.7, 1}
+		}
+	}
 }
 
 // Whether most of a mesh's faces are wound clockwise against the normals its

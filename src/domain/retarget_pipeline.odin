@@ -195,6 +195,11 @@ retarget_run :: proc(job: ^Retarget_Job, allocator := context.allocator) -> (cli
 		if pass not_in job.options.passes {
 			continue
 		}
+		// Under Retarget Guard steps 3-4 add nothing it keeps (they put
+		// limbs into the body it then cannot take out): they are skipped.
+		if pass == .Contacts && job.options.penetration_method == .Guard && .Penetration in job.options.passes {
+			continue
+		}
 		if pass == .Baseline && job.options.provider.start != nil && job.options.provider.start(job.options.provider.data, job, &clip) {
 			report.provided = true
 			report.passes_run += {pass}

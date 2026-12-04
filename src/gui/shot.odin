@@ -50,6 +50,10 @@ Shot :: struct {
 	skin_contact: bool,
 	// --bones off hides the preview's bones.
 	hide_bones:   bool,
+	// --plain on draws meshes untextured in a light skin tone.
+	plain:        bool,
+	// --residual off runs Retarget Guard without the old step 5 after it.
+	no_residual:  bool,
 	scale:  f32,
 	theme:  Maybe(Palette),
 	width:  i32,
@@ -125,6 +129,10 @@ shot_parse :: proc(args: []string) {
 			shot.skin_contact = value == "on"
 		case "--bones":
 			shot.hide_bones = value == "off"
+		case "--plain":
+			shot.plain = value == "on"
+		case "--residual":
+			shot.no_residual = value == "off"
 		case "--duo-a", "--duo-a-target", "--duo-b", "--duo-b-target", "--duo-mode":
 			duo_shot_flag(args[i], value)
 		case "--layout", "--tab", "--batch", "--markers", "--out", "--speed", "--finish":
@@ -192,6 +200,9 @@ shot_start :: proc() {
 		}
 		if method, ok := shot.penetration.?; ok {
 			app.retarget.options.penetration_method = method
+		}
+		if shot.no_residual {
+			app.retarget.options.guard.residual = false
 		}
 		if angle, ok := shot.angle.?; ok {
 			app.retarget.camera.angle = angle
