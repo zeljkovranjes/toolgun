@@ -242,7 +242,7 @@ add_material :: proc(batch: ^Batch, m: Material, options: Options, o: Override, 
 		if t == .Terrain {
 			j.factor = {m.color_factor.r, m.color_factor.g, m.color_factor.b, 1}
 			j.bake_tint = m.color_factor.rgb != {1, 1, 1}
-			j.flatten = true
+			j.flatten = !m.world_aligned
 		}
 		if t == .Decal && b != .Opaque {
 			j.keep_alpha = true
@@ -330,7 +330,7 @@ material_text :: proc(p: Plan, allocator := context.allocator) -> string {
 	case .Terrain:
 		return tmat_text(p.material, p.resolved, allocator)
 	case .Decal:
-		return decal_text(p.material, p.resolved, 64, 64, allocator)
+		return decal_text(p.material, p.resolved, DECAL_SIZE, DECAL_SIZE, allocator)
 	}
 	return vmat_text(p.material, p.resolved, allocator)
 }

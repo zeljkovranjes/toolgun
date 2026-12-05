@@ -304,7 +304,8 @@ tmat_text :: proc(m: Material, r: Resolved, allocator := context.allocator) -> s
 	// and moves each repeat at random. The repeats then meet at seams, and a
 	// normal map that leans one way lights each turned repeat differently:
 	// the colour map's patches and the normal map's lean and broad slopes
-	// are evened out (flatten_patches, flatten_slopes), so neither shows.
+	// are evened out (flatten_patches, flatten_slopes), so neither shows. A
+	// world-aligned bake (a grid) spans one tile and repeats as it is.
 	tiling := m.uv_scale.x > 0 ? m.uv_scale.x : 1
 	scale := TERRAIN_TILE_UNITS / 32 / tiling
 	return fmt.aprintf(
@@ -319,7 +320,7 @@ tmat_text :: proc(m: Material, r: Resolved, allocator := context.allocator) -> s
   "NormalStrength": 1,
   "HeightBlendStrength": 1,
   "DisplacementScale": 0,
-  "NoTiling": true,
+  "NoTiling": %s,
   "Surface": null,
   "__references": [],
   "__version": 0
@@ -332,9 +333,14 @@ tmat_text :: proc(m: Material, r: Resolved, allocator := context.allocator) -> s
 		json_string(or_default(s[.Occlusion], "materials/default/default_ao.tga")),
 		fmt.tprintf("%g", scale),
 		fmt.tprintf("%g", clamp(has(m.metalness) ? 0 : m.metalness_factor, 0, 1)),
+		m.world_aligned ? "false" : "true",
 		allocator = allocator,
 	)
 }
+
+// The Width and Height of every converted .decal. s&box multiplies a Decal
+// component's Size by them, so a scene gives Size in world units over this.
+DECAL_SIZE :: f32(64)
 
 // A Decal Definition (.decal) as s&box's own decals are written: each
 // texture an image-file texture made on compile.
