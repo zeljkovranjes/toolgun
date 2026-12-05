@@ -819,7 +819,7 @@ read_mesh_file :: proc(s: Services, file: string) -> (scene: model.Scene, error:
 	case ".dmx":
 		return dmx.read(data, context.temp_allocator)
 	case ".obj":
-		return open_obj(s, file, data)
+		return open_obj(s, file, data, guess_up = false)
 	case ".glb", ".gltf":
 		folder := Folder_Loader{s, filepath.dir(file)}
 		return gltf.read(data, {load_relative, &folder}, context.temp_allocator, allow_static = true)

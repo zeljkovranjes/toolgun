@@ -12,6 +12,7 @@ import "core:testing"
 import "../src/adapters"
 import "../src/domain"
 import "../src/formats/dmx"
+import "../src/formats/model"
 import "../src/formats/vmdl"
 import "../src/usecases"
 
@@ -426,4 +427,122 @@ lod_model_round_trips_through_its_vmdl :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(after.files), len(rebuilt.levels) + 1)
 	after_doc, _ := vmdl.read(read_text(model_path), {})
 	testing.expect_value(t, len(after_doc.physics.shapes), len(rebuilt.shapes))
+}
+
+// A box 1.5 m wide, 1.6 m tall and 3.5 m long, Y up, as Kenney's vehicles
+// are: longer along Z than tall, so the rigger's Z-up guess for standing
+// figures would stand it on its end.
+@(private = "file")
+lod_long_obj :: proc() -> string {
+	b := strings.builder_make()
+	for x in ([2]f32{-0.75, 0.75}) {
+		for y in ([2]f32{0, 1.6}) {
+			for z in ([2]f32{-1.75, 1.75}) {
+				fmt.sbprintf(&b, "v %f %f %f\n", x, y, z)
+			}
+		}
+	}
+	strings.write_string(&b, "f 1 2 4 3\nf 5 7 8 6\nf 1 5 6 2\nf 3 4 8 7\nf 1 3 7 5\nf 2 6 8 4\n")
+	return strings.to_string(b)
+}
+
+// A long Y-up OBJ prop stays on its wheels, and its hull, named after a file
+// with a hyphen, is named without one (ModelDoc leaves a hyphenated shape
+// out of the model's scale) in the units of the mesh file it is written with.
+@(test)
+lod_long_obj_prop_stays_upright_and_its_hull_takes_the_model_scale :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	root := temp_folder(t)
+	defer os.remove_all(root)
+	s := adapters.os_services()
+	obj := join(root, "Assets", "sources", "long-car.obj")
+	put_file(t, obj, lod_long_obj())
+	session, open_error := usecases.lod_open(s, obj, "")
+	if !testing.expect_value(t, open_error, "") {
+		return
+	}
+	extent_of :: proc(points: [][3]f32) -> [3]f32 {
+		lo, hi := [3]f32{math.F32_MAX, math.F32_MAX, math.F32_MAX}, [3]f32{-math.F32_MAX, -math.F32_MAX, -math.F32_MAX}
+		for p in points {
+			lo = {min(lo.x, p.x), min(lo.y, p.y), min(lo.z, p.z)}
+			hi = {max(hi.x, p.x), max(hi.y, p.y), max(hi.z, p.z)}
+		}
+		return hi - lo
+	}
+	// s&box's axes: X forward (the length), Z up (the height).
+	engine := extent_of(session.engine[0].positions)
+	testing.expectf(t, abs(engine.z / engine.x - 1.6 / 3.5) < 0.01 && abs(engine.y / engine.x - 1.5 / 3.5) < 0.01, "the prop's extent in s&box's axes is %v, not 3.5 long, 1.5 wide and 1.6 tall", engine)
+
+	result := usecases.lod_build(session, {no_lods = true, collision = {mode = .Hull}})
+	if !testing.expect_value(t, len(result.shapes), 1) {
+		return
+	}
+	model_path := join(root, "Assets", "props", "long_car.vmdl")
+	_, write_error := usecases.lod_write(s, session, result, {to = model_path}, "")
+	if !testing.expect_value(t, write_error, "") {
+		return
+	}
+	doc, doc_error := vmdl.read(read_text(model_path), {})
+	testing.expect_value(t, doc_error, "")
+	if !testing.expect_value(t, len(doc.physics.shapes), 1) {
+		return
+	}
+	hull := doc.physics.shapes[0]
+	testing.expect_value(t, hull.name, "long_car_hull")
+	// The hull spans the mesh file's model: both scale by the model's
+	// ScaleAndMirror alone.
+	data, read_err := os.read_entire_file(join(root, "Assets", "props", "long_car", "long_car.dmx"), context.allocator)
+	if !testing.expect_value(t, read_err, nil) {
+		return
+	}
+	scene, dmx_error := dmx.read(data)
+	testing.expect_value(t, dmx_error, "")
+	mesh_size := linalg.length(extent_of(scene.meshes[0].positions))
+	hull_size := linalg.length(extent_of(hull.points))
+	testing.expectf(t, abs(hull_size / mesh_size - 1) < 0.01, "the hull's diagonal is %g, the mesh file's %g", hull_size, mesh_size)
+}
+
+// A model's v grows downwards, as image rows do. A DMX that says
+// flipVCoordinates 0 holds it as it is, which is how ModelDoc reads it; one
+// that says 1 (Valve's own files) holds it turned over. The wrong way round,
+// a Kenney colour atlas is sampled from the wrong rows (black for the castle).
+@(test)
+lod_dmx_keeps_v_growing_downwards :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	uvs := [][2]f32{{0.1, 0.8}, {0.9, 0.8}, {0.1, 0.55}}
+	mesh := model.Mesh {
+		name      = "quad",
+		positions = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}},
+		uvs       = uvs,
+		indices   = {0, 1, 2},
+		parts     = {{first = 0, count = 3, material = 0}},
+	}
+	text := string(dmx.write_model({up_axis = .Z}, {mesh}, {"colormap"}, "quad", .Text))
+	testing.expect(t, strings.contains(text, `"flipVCoordinates" "bool" "0"`), "the DMX does not say flipVCoordinates 0")
+	turned, _ := strings.replace_all(text, `"flipVCoordinates" "bool" "0"`, `"flipVCoordinates" "bool" "1"`)
+	holds :: proc(got: [][2]f32, want: [2]f32) -> bool {
+		for uv in got {
+			if linalg.length(uv - want) < 1e-5 {
+				return true
+			}
+		}
+		return false
+	}
+	for flip in ([2]bool{false, true}) {
+		scene, error := dmx.read(transmute([]byte)(flip ? turned : text))
+		testing.expect_value(t, error, "")
+		if !testing.expect_value(t, len(scene.meshes), 1) {
+			continue
+		}
+		for uv in uvs {
+			want := flip ? [2]f32{uv.x, 1 - uv.y} : uv
+			testing.expectf(t, holds(scene.meshes[0].uvs, want), "flipVCoordinates %v: no corner has v %v, read %v", flip, want, scene.meshes[0].uvs)
+		}
+	}
 }

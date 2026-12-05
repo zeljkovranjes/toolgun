@@ -162,7 +162,7 @@ retarget_open :: proc(s: Services, path: string, allocator := context.allocator,
 		scene, error = ant.read(data, read_companion(s, source.companion))
 	case ".obj":
 		source.kind = .OBJ
-		scene, error = open_obj(s, path, data)
+		scene, error = open_obj(s, path, data, guess_up = !static_meshes)
 	case:
 		return {}, fmt.aprintf("%s: not a file the retargeter reads (FBX, glTF, GLB, OBJ, BVH, VMDL, DMX, MDL, MMD, RenderWare or EA ANT)", filepath.base(path))
 	}
@@ -801,7 +801,7 @@ open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: stri
 			case ".dmx":
 				scene, scene_error = dmx.read(data)
 			case ".obj":
-				scene, scene_error = open_obj(s, file, data)
+				scene, scene_error = open_obj(s, file, data, guess_up = !static_meshes)
 			case ".glb", ".gltf":
 				folder := Folder_Loader{s, filepath.dir(file)}
 				scene, scene_error = gltf.read(data, {load_relative, &folder}, context.allocator, static_meshes)
@@ -1810,9 +1810,11 @@ note_companion :: proc(source: ^Retarget_Source, notes: ^[dynamic]string) {
 	}
 }
 
-// An OBJ (with its MTL and the images it names) as a scene.
+// An OBJ (with its MTL and the images it names) as a scene. guess_up turns
+// a model taller along Z than along Y upright, as a standing figure is; a
+// prop keeps the format's Y up (a long vehicle is not a tall one).
 @(private)
-open_obj :: proc(s: Services, path: string, data: []byte) -> (scene: model.Scene, error: string) {
+open_obj :: proc(s: Services, path: string, data: []byte, guess_up := true) -> (scene: model.Scene, error: string) {
 	services := s
 	files := obj.Files {
 		read = proc(data: rawptr, path: string) -> (bytes: []byte, ok: bool) {
@@ -1832,7 +1834,7 @@ open_obj :: proc(s: Services, path: string, data: []byte) -> (scene: model.Scene
 		data = &services,
 	}
 	absolute := s.files.absolute_path(path, context.temp_allocator)
-	c, read_error := obj.read_character(data, filepath.stem(path), absolute, files)
+	c, read_error := obj.read_character(data, filepath.stem(path), absolute, files, guess_up = guess_up)
 	if read_error != "" {
 		return {}, read_error
 	}

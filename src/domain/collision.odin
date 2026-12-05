@@ -572,10 +572,14 @@ surface_guess :: proc(material: string) -> string {
 COLLISION_SURFACES := [?]string{"default", "cardboard", "ceramic", "concrete", "dirt", "fabric", "flesh", "glass", "grass", "metal", "metal.sheet", "plastic", "plastic.sheet", "rubber", "water", "wood", "wood.sheet"}
 
 // The shapes as ModelDoc nodes, in the mesh files' units (model units over
-// node_scale, ModelDoc's ScaleAndMirror), on no bone.
+// node_scale, ModelDoc's ScaleAndMirror), on no bone. Hulls are named after
+// name in [A-Za-z0-9_]: ModelDoc leaves a shape whose name has a hyphen
+// ("siege-tower_hull0") out of the ScaleAndMirror, so it compiles at the
+// mesh files' size.
 collision_modeldoc :: proc(shapes: []Collision_Shape, node_scale: f32, name: string, allocator := context.allocator) -> vmdl.Physics {
 	context.allocator = allocator
 	k := node_scale > 0 ? 1 / node_scale : 1
+	stem := sanitize_clip_name(name, context.temp_allocator)
 	out := make([]vmdl.Physics_Shape, len(shapes))
 	for s, i in shapes {
 		o := vmdl.Physics_Shape {
@@ -584,7 +588,7 @@ collision_modeldoc :: proc(shapes: []Collision_Shape, node_scale: f32, name: str
 		switch s.kind {
 		case .Hull:
 			o.class = .Hull
-			o.name = len(shapes) > 1 ? strings.concatenate({name, "_hull", itoa(i)}) : strings.concatenate({name, "_hull"})
+			o.name = len(shapes) > 1 ? strings.concatenate({stem, "_hull", itoa(i)}) : strings.concatenate({stem, "_hull"})
 			o.points = make([][3]f32, len(s.points))
 			for p, j in s.points {
 				o.points[j] = p * k
