@@ -192,7 +192,7 @@ weapon_third_person_retarget :: proc(s: Services, session: ^Weapon_Session, proj
 			continue
 		}
 		for clip in item.result.converted {
-			if note, ok := support_note(clip, support); ok {
+			if note, ok := support_note(clip, filepath.stem(item.source), support); ok {
 				append(&out_notes, note)
 			}
 		}
@@ -606,12 +606,12 @@ weapon_body_retarget :: proc(b: ^Bake, engine: string, roots: []string, characte
 	if batch_error != "" {
 		return fmt.aprintf("Retargeting the third-person clips onto %s: %s", filepath.base(character), batch_error)
 	}
-	for item in batch.items {
+	for item, i in batch.items {
 		if item.error != "" {
 			return fmt.aprintf("Retargeting %s onto %s: %s", filepath.base(item.source), filepath.base(character), item.error)
 		}
 		for clip in item.result.converted {
-			if note, ok := support_note(clip, support); ok {
+			if note, ok := support_note(clip, clips[i].sequence, support); ok {
 				append(&b.result.notes, note)
 			}
 		}
@@ -621,10 +621,14 @@ weapon_body_retarget :: proc(b: ^Bake, engine: string, roots: []string, characte
 
 // How a swing kept the support hand on the handle, for the bake's notes.
 @(private)
-support_note :: proc(clip: Converted_Clip, support: domain.Support_Hand_Options) -> (note: string, ok: bool) {
+support_note :: proc(clip: Converted_Clip, name: string, support: domain.Support_Hand_Options) -> (note: string, ok: bool) {
 	r := clip.report.support
 	if r.frames == 0 {
 		return "", false
 	}
-	return fmt.aprintf("Third person %s: the support hand stays on the handle in %d of %d frames (worst gap %.2f in) and lets go in %d, where the left arm cannot reach the handle without stretching or folding.", clip.name, r.held, r.frames, r.worst_held_gap * support.arm_length, r.let_go), true
+	note = fmt.aprintf("Third person %s: the support hand stays on the handle in %d of %d frames (worst gap %.2f in), the weapon brought in by up to %.1f in to keep it there", clip.name != "" ? clip.name : name, r.held, r.frames, r.worst_held_gap * support.arm_length, r.most_brought_in * support.arm_length)
+	if r.let_go > 0 {
+		return fmt.aprintf("%s; it lets go in %d where the left arm cannot reach the handle without stretching or folding.", note, r.let_go), true
+	}
+	return fmt.aprintf("%s.", note), true
 }
