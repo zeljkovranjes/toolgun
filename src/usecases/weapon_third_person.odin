@@ -14,6 +14,7 @@ package usecases
 
 import "core:archive/zip"
 import "core:fmt"
+import "core:mem/virtual"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
@@ -742,9 +743,16 @@ weapon_clip_frames :: proc(b: ^Bake, engine: string, baked: bool) -> (frames: []
 }
 
 // The hold frames of a model's clips that are among clips, every third
-// frame (weapon_clip_frames).
+// frame (weapon_clip_frames). The model (the character's mesh with it) is
+// read into a scratch arena of its own, freed before the next is read.
 @(private = "file")
 weapon_frames_of :: proc(b: ^Bake, engine, path: string, clips: []Body_Clip, idle: string) -> (frames: []weapon.Hold_Frame, error: string) {
+	scratch: virtual.Arena
+	if virtual.arena_init_growing(&scratch) != nil {
+		return nil, "Out of memory reading the clips back."
+	}
+	defer virtual.arena_destroy(&scratch)
+	context.temp_allocator = virtual.arena_allocator(&scratch)
 	session := b.session
 	c := session.character
 	rig := &session.rig

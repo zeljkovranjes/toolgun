@@ -39,6 +39,8 @@ weapons_are_held_clear_of_the_head_and_body :: proc(t: ^testing.T) {
 		return
 	}
 	project :: "/tmp/toolgun-weapon-clear-test"
+	// A run stopped halfway leaves an earlier bake's setups, which a re-import reads.
+	os.remove_all(project)
 	_ = os.make_directory_all(project + "/Assets")
 	defer os.remove_all(project)
 	s := adapters.os_services()
