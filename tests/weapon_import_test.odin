@@ -209,7 +209,8 @@ CC0 :: "/tmp/toolgun-fixtures/weapons/cc0/"
 // The CC0 set reads with the right type, size, hold and hands: a gun whose
 // receiver mesh is named 'Body' (Grease Gun), a sword standing up in its
 // file (Katana), a long-handled hammer lying head first (Sledgehammer), a
-// launcher laid at a slant (RPG7) and a short bullpup (P90).
+// launcher laid at a slant and drawn 2.54 times too big (RPG7, 92 in: its
+// tube is 37 in) and a short bullpup (P90).
 @(test)
 the_cc0_weapons_read_with_their_holds :: proc(t: ^testing.T) {
 	if !os.exists(CC0) {
@@ -226,7 +227,7 @@ the_cc0_weapons_read_with_their_holds :: proc(t: ^testing.T) {
 		{"GreaseGun/Grease_Gun.fbx", .Smg, 20, 30, 2, true},
 		{"Katana/Katana.fbx", .Melee, 38, 46, 6, true},
 		{"Sledgehammer/SledgeHammer.fbx", .Melee, 25, 31, 6, true},
-		{"RPG7/RPG7.fbx", .Launcher, 40, 100, 7, true},
+		{"RPG7/RPG7.fbx", .Launcher, 33, 40, 7, true},
 		{"quaternius_fps/P90.fbx", .Smg, 15, 20, 2, true},
 		{"Machete/Machete.fbx", .Melee, 18, 23, 6, false},
 	}
