@@ -104,11 +104,15 @@ convert_level :: proc(m: ^unreal.Map_File, assets: Level_Assets, allocator := co
 				append(&out.left_out, fmt.aprintf("%s: its mesh %s was not imported", c.actor, c.mesh))
 				continue
 			}
-			o := add(t, parent, c.name, c.transform)
 			// A sky dome (EngineSky's SM_SkySphere, SkySphere_*) encloses the
-			// level: casting a shadow it would put everything in the dark, so
-			// it casts none, as UE's own BP_Sky_Sphere.
-			shadows := c.shadows && !strings.contains(strings.to_lower(c.mesh, context.temp_allocator), "skysphere")
+			// level; in s&box its unlit inside draws over everything in it. The
+			// scene's sky is the SkyBox2D written for the level instead.
+			if strings.contains(strings.to_lower(c.mesh, context.temp_allocator), "skysphere") {
+				append(&out.left_out, fmt.aprintf("%s: the sky dome %s, left out: the scene has an s&box sky", c.actor, c.mesh))
+				continue
+			}
+			o := add(t, parent, c.name, c.transform)
+			shadows := c.shadows
 			if len(c.instances) == 0 {
 				level_renderer(t, o, model, c.materials, assets, shadows)
 				out.renderers += 1
