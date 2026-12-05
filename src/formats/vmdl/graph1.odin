@@ -371,9 +371,12 @@ write_weapon_graph1 :: proc(model: string, clips: []Weapon_Graph_Clip, allocator
 // bool parameters (b_attack, b_reload, b_deploy: what CitizenAnimationHelper
 // sets) turns on: the first sequence, or one of them at random.
 Overlay_Action :: struct {
-	name:      string,
-	parameter: string,
-	sequences: []string,
+	name:         string,
+	parameter:    string,
+	sequences:    []string,
+	// The support hand stays on the weapon (Character_Overlay.left_attachment)
+	// while it plays: a firearm's fire, not a swing or a reload that lets go.
+	support_hand: bool,
 }
 
 // The weapon's third-person clips over the character's own graph, for the
@@ -555,6 +558,54 @@ overlay_character_graph1 :: proc(graph: string, overlay: Character_Overlay, allo
 			{"m_bAlwaysEvaluate", kv3.make_bool(false)},
 		)
 	}
+	selector :: proc(name: string, id: i64, children: []kv3.Node, source: string, bool_param, enum_param: i64, x: f64) -> kv3.Node {
+		s := header("CSelectorAnimNode", name, id, x, 0)
+		list := kv3.make_array()
+		tags := kv3.make_array()
+		for c in children {
+			append(&list.items, kv3.clone(c))
+			append(&tags.items, kv_id(4294967295))
+		}
+		kv3.set(&s, "m_children", list)
+		kv3.set(&s, "m_tags", tags)
+		kv3.set(&s, "m_selectionSource", kv3.make_string(source))
+		kv3.set(&s, "m_boolParamID", kv_id(bool_param))
+		kv3.set(&s, "m_enumParamID", kv_id(enum_param))
+		kv3.set(&s, "m_intParamID", kv_id(4294967295))
+		kv3.set(&s, "m_intParamMinValue", kv3.make_int(0))
+		kv3.set(&s, "m_intParamMaxValue", kv3.make_int(2))
+		kv3.set(&s, "m_blendDuration", kv3.make_double(0.2))
+		kv3.set(&s, "m_tagBehavior", kv3.make_string("SelectorTagBehavior_OnWhileCurrent"))
+		kv3.set(&s, "m_bResetOnChange", kv3.make_bool(true))
+		kv3.set(&s, "m_bSyncCyclesOnChange", kv3.make_bool(false))
+		kv3.set(&s, "m_blendCurve", kv_obj({"m_vControlPoint1", kv_point(0.5, 0)}, {"m_vControlPoint2", kv_point(0.5, 1)}))
+		kv3.set(&s, "m_intParamNames", kv3.make_array())
+		return s
+	}
+	// The support hand on its attachment while the helper enables its IK, over
+	// one state's clip: only where that clip holds the weapon in both hands.
+	_, left_enabled := parameter(&doc, "ik.hand_left.enabled")
+	_, left_position := parameter(&doc, "ik.hand_left.position")
+	_, left_rotation := parameter(&doc, "ik.hand_left.rotation")
+	in_state_support := overlay.left_attachment != "" && left_enabled >= 0 && left_position >= 0 && left_rotation >= 0
+	support_ik :: proc(nodes: ^kv3.Node, next: ^i64, used: ^map[i64]bool, input: kv3.Node, attachment: string, enabled, position, rotation: i64, y: f64) -> kv3.Node {
+		ik := fresh(next, used)
+		n := header("CTwoBoneIKAnimNode", "IK left hand on the weapon", ik, -650, y)
+		kv3.set(&n, "m_inputConnection", kv3.clone(input))
+		kv3.set(&n, "m_ikChainName", kv3.make_string("left_arm_IK"))
+		kv3.set(&n, "m_endEffectorType", kv3.make_string("IkEndEffector_Bone"))
+		kv3.set(&n, "m_endEffectorAttachmentName", kv3.make_string(""))
+		kv3.set(&n, "m_targetType", kv3.make_string("IkTarget_Attachment"))
+		kv3.set(&n, "m_attachmentName", kv3.make_string(attachment))
+		kv3.set(&n, "m_targetBoneName", kv3.make_string("hand_L_IK_target"))
+		kv3.set(&n, "m_targetParam", kv_id(position))
+		kv3.set(&n, "m_bMatchTargetOrientation", kv3.make_bool(true))
+		kv3.set(&n, "m_rotationParam", kv_id(rotation))
+		add_node(nodes, ik, n)
+		pick := fresh(next, used)
+		add_node(nodes, pick, selector("IK left hand on", pick, {input, connection(ik)}, "SelectionSource_Bool", enabled, 4294967295, -500))
+		return connection(pick)
+	}
 	// Every other holdtype plays the graph's pose as it was.
 	base_pose := pose
 	if overlay.attack_delta != "" {
@@ -650,6 +701,13 @@ overlay_character_graph1 :: proc(graph: string, overlay: Character_Overlay, allo
 	if overlay.idle != "" {
 		idle_input = connection(sequence_node(nodes, &next_id, &used, overlay.idle, true, 0))
 	}
+	machine_built := overlay.idle != ""
+	for action in overlay.actions {
+		machine_built ||= len(action.sequences) > 0
+	}
+	if in_state_support && machine_built {
+		idle_input = support_ik(nodes, &next_id, &used, idle_input, overlay.left_attachment, left_enabled, left_position, left_rotation, -60)
+	}
 	Planned :: struct {
 		state:     i64,
 		input:     kv3.Node,
@@ -693,6 +751,9 @@ overlay_character_graph1 :: proc(graph: string, overlay: Character_Overlay, allo
 			kv3.set(&choice, "m_bDontResetSameSelection", kv3.make_bool(false))
 			add_node(nodes, id, choice)
 			input = connection(id)
+		}
+		if in_state_support && action.support_hand {
+			input = support_ik(nodes, &next_id, &used, input, overlay.left_attachment, left_enabled, left_position, left_rotation, y - 60)
 		}
 		append(&planned, Planned{fresh(&next_id, &used), input, param_id, action.name})
 	}
@@ -770,36 +831,17 @@ overlay_character_graph1 :: proc(graph: string, overlay: Character_Overlay, allo
 		add_node(nodes, mask, bm)
 		held = connection(mask)
 	}
-	selector :: proc(name: string, id: i64, children: []kv3.Node, source: string, bool_param, enum_param: i64, x: f64) -> kv3.Node {
-		s := header("CSelectorAnimNode", name, id, x, 0)
-		list := kv3.make_array()
-		tags := kv3.make_array()
-		for c in children {
-			append(&list.items, kv3.clone(c))
-			append(&tags.items, kv_id(4294967295))
-		}
-		kv3.set(&s, "m_children", list)
-		kv3.set(&s, "m_tags", tags)
-		kv3.set(&s, "m_selectionSource", kv3.make_string(source))
-		kv3.set(&s, "m_boolParamID", kv_id(bool_param))
-		kv3.set(&s, "m_enumParamID", kv_id(enum_param))
-		kv3.set(&s, "m_intParamID", kv_id(4294967295))
-		kv3.set(&s, "m_intParamMinValue", kv3.make_int(0))
-		kv3.set(&s, "m_intParamMaxValue", kv3.make_int(2))
-		kv3.set(&s, "m_blendDuration", kv3.make_double(0.2))
-		kv3.set(&s, "m_tagBehavior", kv3.make_string("SelectorTagBehavior_OnWhileCurrent"))
-		kv3.set(&s, "m_bResetOnChange", kv3.make_bool(true))
-		kv3.set(&s, "m_bSyncCyclesOnChange", kv3.make_bool(false))
-		kv3.set(&s, "m_blendCurve", kv_obj({"m_vControlPoint1", kv_point(0.5, 0)}, {"m_vControlPoint2", kv_point(0.5, 1)}))
-		kv3.set(&s, "m_intParamNames", kv3.make_array())
-		return s
-	}
 	// The hands back on their targets, each while the helper enables its IK:
 	// the firing hand first, then the support hand, whose attachment target
-	// rides the firing hand.
+	// rides the firing hand. With the weapon's clips the support hand is
+	// solved in the states that hold the weapon in both hands instead: forced
+	// on in a one-handed swing, it folded the arm into the back.
 	for hand in ([2]struct {
 			side, chain, bone: string,
 		}{{"right", "right_arm_IK", "hand_R_IK_target"}, {"left", "left_arm_IK", "hand_L_IK_target"}}) {
+		if hand.side == "left" && in_state_support && machine_built {
+			continue
+		}
 		_, enabled := parameter(&doc, strings.concatenate({"ik.hand_", hand.side, ".enabled"}, context.temp_allocator))
 		_, position := parameter(&doc, strings.concatenate({"ik.hand_", hand.side, ".position"}, context.temp_allocator))
 		_, rotation := parameter(&doc, strings.concatenate({"ik.hand_", hand.side, ".rotation"}, context.temp_allocator))

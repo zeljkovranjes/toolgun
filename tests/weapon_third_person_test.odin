@@ -47,7 +47,7 @@ the_character_graph_plays_the_layer_only_for_the_weapons_holdtype :: proc(t: ^te
 	}
 	defer free_all(context.temp_allocator)
 	original, _ := kv3.parse_document(string(data), context.temp_allocator)
-	text, error := vmdl.overlay_character_graph1(string(data), {hold_type = 6, idle = "wi_melee_2h_idle", actions = {{"Attack", "b_attack", {"wi_melee_2h_attack1", "wi_melee_2h_attack2"}}}}, context.temp_allocator)
+	text, error := vmdl.overlay_character_graph1(string(data), {hold_type = 6, idle = "wi_melee_2h_idle", actions = {{"Attack", "b_attack", {"wi_melee_2h_attack1", "wi_melee_2h_attack2"}, false}}}, context.temp_allocator)
 	testing.expect_value(t, error, "")
 	doc, parse_error := kv3.parse_document(text, context.temp_allocator)
 	testing.expect_value(t, parse_error, "")
@@ -83,6 +83,42 @@ the_character_graph_plays_the_layer_only_for_the_weapons_holdtype :: proc(t: ^te
 	}
 	testing.expect(t, strings.contains(text, `m_sequenceName = "wi_melee_2h_attack2"`))
 	testing.expect(t, strings.contains(text, "CChoiceAnimNode"))
+}
+
+// With a melee weapon's clips the support hand is put on the handle in the
+// hold only: the stock two-handed swings let go of it, and forced on there
+// it folded the Citizen's left arm into its back.
+@(test)
+a_melee_swing_lets_go_of_the_support_hand :: proc(t: ^testing.T) {
+	path := SBOX + "/addons/citizen/Assets/models/citizen/citizen.vanmgrph"
+	data, read_error := os.read_entire_file(path, context.temp_allocator)
+	if read_error != nil {
+		return
+	}
+	defer free_all(context.temp_allocator)
+	actions := []vmdl.Overlay_Action{{"Attack", "b_attack", []string{"wi_melee_2h_attack1"}, false}, {"Fire", "b_reload", []string{"wi_fire"}, true}}
+	text, error := vmdl.overlay_character_graph1(string(data), {hold_type = 6, idle = "wi_melee_2h_idle", actions = actions, left_attachment = "wi_hand_L"}, context.temp_allocator)
+	testing.expect_value(t, error, "")
+	doc, _ := kv3.parse_document(text, context.temp_allocator)
+	// Each left-hand IK on the attachment and the sequence it is solved over.
+	solved_over := make(map[string]bool, 4, context.temp_allocator)
+	count := 0
+	for &n in kv3.member(kv3.member(&doc.root, "m_nodeManager"), "m_nodes").items {
+		v := kv3.member(&n, "value")
+		if kv3.text_of(v, "_class") != "CTwoBoneIKAnimNode" || kv3.text_of(v, "m_ikChainName") != "left_arm_IK" {
+			continue
+		}
+		count += 1
+		testing.expect_value(t, kv3.text_of(v, "m_attachmentName"), "wi_hand_L")
+		input := graph_node(&doc, input_id(v, "m_inputConnection"))
+		if input != nil {
+			solved_over[strings.clone(kv3.text_of(input, "m_sequenceName"), context.temp_allocator)] = true
+		}
+	}
+	testing.expect_value(t, count, 2)
+	testing.expect(t, solved_over["wi_melee_2h_idle"], "the hold has no support hand")
+	testing.expect(t, solved_over["wi_fire"], "the two-handed action has no support hand")
+	testing.expect(t, !solved_over["wi_melee_2h_attack1"], "the swing forces the support hand on")
 }
 
 // A launcher's b_attack (what the helper sets) starts the layer's damped

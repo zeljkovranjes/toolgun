@@ -302,8 +302,14 @@ melee_weapons_are_held_from_the_butt_of_the_handle :: proc(t: ^testing.T) {
 			testing.expectf(t, left < right && left < 3, "%s: the left hand is %.1f in from the butt, the right %.1f", c.file, left, right)
 		}
 		testing.expectf(t, session.has_grip, "%s: no grip solved", c.file)
-		offset := weapon.grip_axis_offset(&session.rig.right, session.grip.right.wrist, session.grip.right_request.surface)
-		testing.expectf(t, offset < 0.5, "%s: the fist is %.2f in off the handle's axis", c.file, offset)
+		offset := weapon.fist_axis_offset(&session.rig.right, &session.grip.right, session.grip.right_request.surface)
+		testing.expectf(t, offset < 0.5, "%s: the fist's hole is %.2f in off the handle's axis", c.file, offset)
+		if left, has_left := session.grip.left.?; has_left && c.two_handed {
+			l := left
+			req, _ := session.grip.left_request.?
+			left_offset := weapon.fist_axis_offset(&session.rig.left, &l, req.surface)
+			testing.expectf(t, left_offset < 0.5, "%s: the left fist's hole is %.2f in off the handle's axis", c.file, left_offset)
+		}
 		free_all(context.temp_allocator)
 	}
 }

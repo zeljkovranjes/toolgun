@@ -251,15 +251,17 @@ weapon_character_overlay :: proc(setup: ^weapon.Weapon_Setup, lock_hands: bool) 
 		overlay.idle = idle[0]
 	}
 	// What the helper's parameters start: an attack (or the throw, or the
-	// use of an item), the reload and the draw.
+	// use of an item), the reload and the draw. A firearm's fire keeps the
+	// support hand on the weapon; a swing, a throw, a reload and a draw let go
+	// of it (the stock two-handed swings end one-handed).
 	if seq := pick(setup, &used, .Fire, .Throw, .Use, .Melee); len(seq) > 0 {
-		append(&actions, vmdl.Overlay_Action{"Attack", "b_attack", seq})
+		append(&actions, vmdl.Overlay_Action{"Attack", "b_attack", seq, weapon.is_firearm(setup.type)})
 	}
 	if seq := pick(setup, &used, .Reload, .Tactical_Reload, .Empty_Reload); len(seq) > 0 {
-		append(&actions, vmdl.Overlay_Action{"Reload", "b_reload", seq})
+		append(&actions, vmdl.Overlay_Action{"Reload", "b_reload", seq, false})
 	}
 	if seq := pick(setup, &used, .Draw); len(seq) > 0 {
-		append(&actions, vmdl.Overlay_Action{"Draw", "b_deploy", seq})
+		append(&actions, vmdl.Overlay_Action{"Draw", "b_deploy", seq, false})
 	}
 	if overlay.idle == "" && len(actions) == 0 && !lock_hands {
 		return {}, nil, false
@@ -388,19 +390,28 @@ weapon_character_body :: proc(b: ^Bake, engine: string, dry_run: bool) -> (body:
 	}
 	if grip {
 		// The solved pose (both hands closed on the weapon) as one still
-		// frame, laid over the clips' fingers.
+		// frame, laid over the clips' fingers, metacarpals included: the
+		// stock clips' cupped metacarpals left the closed fingers 0.5 in off
+		// the solve, the handle at the fingertips.
 		fingers := make([dynamic]string, context.temp_allocator)
-		for &f in rig.right.fingers {
-			for j in f.joints {
-				append(&fingers, bones[j].name)
-			}
-		}
-		if lock && rig.has_left {
-			for &f in rig.left.fingers {
+		add_hand :: proc(fingers: ^[dynamic]string, hand: ^weapon.Hand_Rig, bones: []weapon.Bone) {
+			for &f in hand.fingers {
+				if len(f.joints) == 0 {
+					continue
+				}
+				for b := bones[f.joints[0]].parent; b >= 0 && b != hand.hand; b = bones[b].parent {
+					if !slice.contains(fingers[:], bones[b].name) {
+						append(fingers, bones[b].name)
+					}
+				}
 				for j in f.joints {
-					append(&fingers, bones[j].name)
+					append(fingers, bones[j].name)
 				}
 			}
+		}
+		add_hand(&fingers, &rig.right, bones)
+		if lock && rig.has_left {
+			add_hand(&fingers, &rig.left, bones)
 		}
 		append(&model_list(root, "WeightListList").items, vmdl.weight_list_node(WEAPON_GRIP_WEIGHTS, fingers[:]))
 		file := strings.concatenate({stem, "_animations/", WEAPON_GRIP_POSE, ".dmx"}, context.temp_allocator)
