@@ -37,6 +37,8 @@ Element :: struct {
 	// KeyValues2 only: the id references name it by.
 	id:         string,
 	attributes: []Attribute,
+	// Binary, root only: the prefix element's attributes.
+	prefix:     []Attribute,
 }
 
 // The skeleton, meshes and clip list of a DMX model or animation file.
@@ -77,6 +79,49 @@ read :: proc(data: []byte, allocator := context.allocator) -> (scene: model.Scen
 		}
 	}
 	return
+}
+
+// Every string value in a DMX (a map's materials, models and prefabs among
+// them), cloned with allocator; each element is visited once.
+string_values :: proc(data: []byte, allocator := context.allocator) -> (values: []string, error: string) {
+	root: ^Element
+	root, error = parse(data)
+	if error != "" {
+		return
+	}
+	seen := make(map[^Element]bool, 1024, context.temp_allocator)
+	stack := make([dynamic]^Element, 0, 1024, context.temp_allocator)
+	out := make([dynamic]string, allocator)
+	append(&stack, root)
+	for len(stack) > 0 {
+		e := pop(&stack)
+		if e == nil || seen[e] {
+			continue
+		}
+		seen[e] = true
+		for list in ([2][]Attribute{e.prefix, e.attributes}) {
+			for a in list {
+				switch v in a.value {
+				case string:
+					if v != "" {
+						append(&out, strings.clone(v, allocator))
+					}
+				case []string:
+					for s in v {
+						if s != "" {
+							append(&out, strings.clone(s, allocator))
+						}
+					}
+				case ^Element:
+					append(&stack, v)
+				case []^Element:
+					append(&stack, ..v)
+				case []f32, []i32:
+				}
+			}
+		}
+	}
+	return out[:], ""
 }
 
 // The clips of a DMX file without its meshes: names, frames and rates.
@@ -279,9 +324,12 @@ parse_binary :: proc(data: []byte, at: int, version: int) -> (root: ^Element, er
 		version    = version,
 		wide_index = version >= 5,
 	}
+	// The prefix element's attributes (a map's thumbnail and asset list).
+	prefix: [dynamic]Attribute
 	if version >= 6 {
-		for _ in 0 ..< read_count(&b) {
-			read_attributes(&b, true)
+		prefixes := read_count(&b)
+		for _ in 0 ..< prefixes {
+			append(&prefix, ..read_attributes(&b, true))
 		}
 	}
 	if version >= 2 {
@@ -313,6 +361,7 @@ parse_binary :: proc(data: []byte, at: int, version: int) -> (root: ^Element, er
 	if !b.ok || len(b.elements) == 0 {
 		return nil, "DMX: truncated or unreadable binary"
 	}
+	b.elements[0].prefix = prefix[:]
 	return &b.elements[0], ""
 }
 

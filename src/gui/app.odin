@@ -48,6 +48,7 @@ App :: struct {
 	unity:      Unity_State,
 	unreal:     Unreal_State,
 	godot:      Godot_State,
+	asset_check: Asset_Check_State,
 	face:       Face_State,
 	setup:      Setup_Modal,
 	hook:       Hook_State,
@@ -85,7 +86,7 @@ app_busy :: proc() -> bool {
 		app.setup.running,
 		app.doctor.move_plan,
 		app.doctor.moving,
-	) || retarget_busy() || rigger_busy() || arm_busy() || weapon_busy() || ragdoll_busy() || lod_busy() || material_busy() || unity_busy() || unreal_busy() || godot_busy() || face_busy()
+	) || retarget_busy() || rigger_busy() || arm_busy() || weapon_busy() || ragdoll_busy() || lod_busy() || material_busy() || unity_busy() || unreal_busy() || godot_busy() || asset_check_busy() || face_busy()
 }
 
 app_frame :: proc() {
@@ -334,6 +335,8 @@ Dialog :: enum {
 	Godot_File,
 	Godot_Folder,
 	Godot_Output,
+	// Asset check: the project to check.
+	Asset_Check_Project,
 	// Face shapes: the head with shapes, the head to give them to, the new
 	// model to write.
 	Face_Source,
@@ -525,6 +528,8 @@ dialog_collect :: proc() {
 		unreal_dialog_answer(answer.purpose, answer.paths)
 	case .Godot_File, .Godot_Folder, .Godot_Output:
 		godot_dialog_answer(answer.purpose, answer.paths)
+	case .Asset_Check_Project:
+		asset_check_dialog_answer(answer.purpose, path)
 	case .Face_Source, .Face_Target, .Face_Output:
 		face_dialog_answer(answer.purpose, path)
 	}

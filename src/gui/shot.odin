@@ -119,6 +119,8 @@ shot_parse :: proc(args: []string) {
 				shot.window = .Unreal
 			case "godot":
 				shot.window = .Godot
+			case "check":
+				shot.window = .Asset_Check
 			case "face":
 				shot.window = .Face
 			case:
@@ -180,6 +182,8 @@ shot_parse :: proc(args: []string) {
 			unreal_shot_flag(args[i], value)
 		case "--godot-source", "--godot-key", "--godot-kind", "--godot-search", "--godot-folder", "--godot-sort", "--godot-select", "--godot-cursor", "--godot-to", "--godot-import":
 			godot_shot_flag(args[i], value)
+		case "--check-project", "--check-hide", "--check-fix", "--check-apply", "--check-undo":
+			asset_check_shot_flag(args[i], value)
 		case "--face-source", "--face-target", "--face-shape", "--face-weight", "--face-hide", "--face-marker", "--face-angle", "--face-to", "--face-write":
 			face_shot_flag(args[i], value)
 		case "--editor", "--editor-side":
@@ -284,6 +288,7 @@ shot_start :: proc() {
 	unity_shot_start()
 	unreal_shot_start()
 	godot_shot_start()
+	asset_check_shot_start()
 	face_shot_start()
 }
 

@@ -92,6 +92,15 @@ Processes :: struct {
 	// mapped under one of folders (paths with links resolved). Other users'
 	// programs cannot be seen. ok is false where toolgun cannot tell (Windows).
 	holders:     proc(folders: []string, allocator: runtime.Allocator) -> (holders: []domain.Holder, ok: bool),
+	// The running programs of this user with their command lines (empty where
+	// the system does not give them).
+	list:        proc(allocator: runtime.Allocator) -> []Running_Program,
+}
+
+Running_Program :: struct {
+	pid:          int,
+	executable:   string,
+	command_line: string,
 }
 
 // Takes the lines of a running program; data is the caller's own.

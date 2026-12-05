@@ -104,6 +104,8 @@ tool_is_open :: proc(tool: presenters.Tool) -> bool {
 		return windows[.Unreal].window != nil
 	case .Godot_Importer:
 		return windows[.Godot].window != nil
+	case .Asset_Check:
+		return windows[.Asset_Check].window != nil
 	case .Face_Shapes:
 		return windows[.Face].window != nil
 	}
@@ -133,6 +135,8 @@ tool_open :: proc(tool: presenters.Tool) {
 		unreal_open_window()
 	case .Godot_Importer:
 		godot_open_window()
+	case .Asset_Check:
+		asset_check_open_window()
 	case .Face_Shapes:
 		face_open_window()
 	}
