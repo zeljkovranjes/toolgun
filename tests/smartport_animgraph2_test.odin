@@ -439,7 +439,11 @@ smartport_ports_animgraph2_graphs :: proc(t: ^testing.T) {
 	testing.expect(t, os.exists(join(project, skeleton)), "the skeleton is written")
 	source_graph := ag_parse(t, read_text(join(assets, "models/citizen_human/animgraphs/human.ag")))
 	played := domain.animgraph2_animations(graph)
-	testing.expect_value(t, len(played), len(domain.animgraph2_animations(source_graph)))
+	// Every clip the source graph plays but its variation overrides (each
+	// drives another model, the copy drives one).
+	copied := jsondoc.clone(source_graph)
+	domain.animgraph2_copy_for_model(&copied, setup.model_path)
+	testing.expect_value(t, len(played), len(domain.animgraph2_animations(copied)))
 	for clip in played {
 		testing.expectf(t, strings.has_prefix(clip, "models/ported/citizen_ag2_smart_port/animgraph2/clips/"), "%s is ported", clip)
 		testing.expectf(t, os.exists(join(project, clip)), "%s is written", clip)

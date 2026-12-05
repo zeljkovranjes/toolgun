@@ -15,6 +15,8 @@ package main
 @(private = "file")
 smartport_shot: struct {
 	source, graph, target, mode, folder, name, go: string,
+	// Smart Port is pressed once the install lookup is done.
+	pending:                                       bool,
 }
 
 smartport_shot_flag :: proc(flag, value: string) {
@@ -59,7 +61,15 @@ smartport_shot_start :: proc() {
 	}
 	p.mode = s.mode == "add" ? 1 : 0
 	smartport_start()
-	if s.go == "on" {
+	smartport_shot.pending = s.go == "on"
+}
+
+// Presses Smart Port for the shot once the install is known (the port reads
+// assets through it); true while the press or the port is still to come.
+smartport_shot_busy :: proc() -> bool {
+	if smartport_shot.pending && (app.install.lookup == nil || job_done(app.install.lookup)) {
+		smartport_shot.pending = false
 		smartport_go()
 	}
+	return smartport_shot.pending || smart_port.job != nil && !job_done(smart_port.job)
 }

@@ -382,10 +382,18 @@ Ag2_Take_Ref :: struct {
 @(private = "file")
 ag2_anim_takes :: proc(anim: ^kv3.Node, out: ^[dynamic]Ag2_Take_Ref) {
 	append(out, Ag2_Take_Ref{kv3.text_of(anim, "m_sourceFilename"), int(kv3.integer_of(anim, "m_nTake"))})
-	if kv3.text_of(anim, "m_additiveType") == "RelativeToClip" {
+	if ag2_base_clip(anim) {
 		append(out, Ag2_Take_Ref{kv3.text_of(anim, "m_additiveBaseFilename"), int(kv3.integer_of(anim, "m_nAdditiveBaseTake"))})
 	}
 	append(out, Ag2_Take_Ref{kv3.text_of(anim, "m_alignToClipFilename"), 0})
+}
+
+// Whether an .anim's additive base is a clip of a file of its own: relative
+// to that clip, or to one of its frames.
+@(private = "file")
+ag2_base_clip :: proc(anim: ^kv3.Node) -> bool {
+	type := kv3.text_of(anim, "m_additiveType")
+	return (type == "RelativeToClip" || type == "RelativeToFrame") && kv3.text_of(anim, "m_additiveBaseFilename") != ""
 }
 
 // A take of a clip's source file (an asset path), turned into engine space,
@@ -483,7 +491,7 @@ ag2_port_source_clip :: proc(r: ^Ag2_Reader, anim: kv3.Document, assets, folder,
 	kv3.set(root, "m_animationSkeletonName", kv3.make_string(skeleton))
 	kv3.set(root, "m_nTake", kv3.make_int(0))
 	kv3.set(root, "m_flImportScale", kv3.make_double(1))
-	if kv3.text_of(root, "m_additiveType") == "RelativeToClip" {
+	if ag2_base_clip(root) {
 		if base := kv3.text_of(root, "m_additiveBaseFilename"); base != "" {
 			path, base_error := port(r, base, int(kv3.integer_of(root, "m_nAdditiveBaseTake")), scale, assets, folder, strings.concatenate({file, "_base"}, context.temp_allocator), rig, source, target, written)
 			if base_error != "" {
@@ -790,19 +798,55 @@ smartport_port_graph2 :: proc(r: ^Ag2_Reader, m: ^resource.Model, graph: jsondoc
 	sequences := domain.animgraph2_animation_files(&vmdl.root)
 	animations := make(map[string]string)
 	used := make(map[string]bool, 64, context.temp_allocator)
-	list := domain.animgraph2_animations(graph)
+	// The clips the copy plays: variation overrides drive other models and are
+	// dropped. Asset paths are case-insensitive: a clip the graph names in two
+	// spellings is one clip.
+	played := jsondoc.clone(graph, context.temp_allocator)
+	domain.animgraph2_copy_for_model(&played, model_path)
+	list := make([dynamic]string, context.temp_allocator)
+	seen := make(map[string]bool, 64, context.temp_allocator)
+	for animation in domain.animgraph2_animations(played, context.temp_allocator) {
+		key := strings.to_lower(animation, context.temp_allocator)
+		if !(key in seen) {
+			seen[key] = true
+			append(&list, animation)
+		}
+	}
 	items := make([]Ag2_Port_Item, len(list))
-	refs := make([dynamic]Ag2_Take_Ref, context.temp_allocator)
 	for animation, i in list {
 		it := &items[i]
 		it.animation = animation
 		it.stem = domain.animgraph2_animation_stem(animation)
 		it.file = ag2_file_name(it.stem, &used)
 		it.anim = fmt.aprintf("%s/clips/%s.anim", folder, it.file)
-		// A clip whose .anim and take are at hand is ported from them.
-		if it.source, it.has_source = ag2_clip_source(r, animation); it.has_source {
-			ag2_anim_takes(&it.source.root, &refs)
+	}
+	// A clip whose .anim and take are at hand is ported from them: which
+	// clips have them, and the takes they read, a clip per thread (looking
+	// for a file that isn't there lists folders).
+	Lookup :: struct {
+		r:     ^Ag2_Reader,
+		items: []Ag2_Port_Item,
+	}
+	lookup := Lookup{r, items}
+	smartport_parallel(s, len(items), &lookup, proc(data: rawptr, i: int) {
+		l := (^Lookup)(data)
+		it := &l.items[i]
+		doc, has := ag2_clip_source(l.r, it.animation)
+		if !has {
+			return
 		}
+		found := make([dynamic]Ag2_Take_Ref)
+		ag2_anim_takes(&doc.root, &found)
+		sync.guard(&l.r.keep.lock)
+		it.has_source = true
+		it.takes = make([]Ag2_Take_Ref, len(found), l.r.keep.allocator)
+		for ref, k in found {
+			it.takes[k] = {strings.clone(ref.asset, l.r.keep.allocator), ref.take}
+		}
+	})
+	refs := make([dynamic]Ag2_Take_Ref, context.temp_allocator)
+	for it in items {
+		append(&refs, ..it.takes)
 	}
 	lap(timings, &phase, "AnimGraph2 skeleton and clip list")
 	ag2_open_takes(r, refs[:])
@@ -826,12 +870,18 @@ smartport_port_graph2 :: proc(r: ^Ag2_Reader, m: ^resource.Model, graph: jsondoc
 		}
 		sync_add_done(j.progress)
 	})
+	by_key := make(map[string]string, len(items), context.temp_allocator)
 	for &it in items {
 		if it.error != "" {
 			return it.error
 		}
 		append(written, ..it.written)
-		animations[it.animation] = it.anim
+		by_key[strings.to_lower(it.animation, context.temp_allocator)] = it.anim
+	}
+	for animation in domain.animgraph2_animations(graph) {
+		if anim, ok := by_key[strings.to_lower(animation, context.temp_allocator)]; ok {
+			animations[animation] = anim
+		}
 	}
 	lap(timings, &phase, "AnimGraph2 clips")
 	rebased, rebase_error := domain.smartport_rebase_graph2(graph, model_path, skeleton, animations, bone_names)
@@ -845,7 +895,7 @@ smartport_port_graph2 :: proc(r: ^Ag2_Reader, m: ^resource.Model, graph: jsondoc
 @(private = "file")
 Ag2_Port_Item :: struct {
 	animation, stem, file, anim: string,
-	source:                      kv3.Document,
+	takes:                       []Ag2_Take_Ref,
 	has_source:                  bool,
 	written:                     []string,
 	error:                       string,
@@ -875,7 +925,8 @@ ag2_port_item :: proc(j: ^Ag2_Port_Job, it: ^Ag2_Port_Item, written: ^[dynamic]s
 		return "Cancelled."
 	}
 	if it.has_source {
-		doc, doc_error := ag2_port_source_clip(r, it.source, j.assets, j.folder, it.file, j.skeleton, j.rig, j.bone_names, j.source, j.target, written)
+		source, _ := ag2_clip_source(r, it.animation)
+		doc, doc_error := ag2_port_source_clip(r, source, j.assets, j.folder, it.file, j.skeleton, j.rig, j.bone_names, j.source, j.target, written)
 		if doc_error != "" {
 			return doc_error
 		}

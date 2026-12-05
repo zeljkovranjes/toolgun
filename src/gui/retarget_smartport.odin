@@ -307,7 +307,19 @@ smartport_models :: proc(running: bool) {
 				picker(p, .Graph, "the graph its model names", .Smartport_Graph, running)
 			}
 			if system != "" {
-				muted(fmt.tprintf("Driven by %s", system), SIZE_SMALL)
+				// A graph picked as a file shows as its asset path, so the
+				// tile keeps its share of the row.
+				shown := system
+				if at := strings.index(system, " · "); at >= 0 {
+					path := system[at + len(" · "):]
+					if assets := strings.last_index(path, "/Assets/"); assets >= 0 {
+						path = path[assets + len("/Assets/"):]
+					} else if filepath.is_abs(path) {
+						path = filepath.base(path)
+					}
+					shown = fmt.tprintf("%s · %s", system[:at], path)
+				}
+				muted(fmt.tprintf("Driven by %s", shown), SIZE_SMALL)
 			}
 		}
 	}

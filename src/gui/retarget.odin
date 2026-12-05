@@ -253,7 +253,7 @@ retarget_busy :: proc() -> bool {
 	for job in ([?]^Job{s.presets, s.targets, s.output, s.saving, s.writing, s.preview, s.duo.run, s.duo.writing, s.duo.opening[.A], s.duo.opening[.B], clip_editor_target()}) {
 		busy ||= job != nil && !job_done(job)
 	}
-	return busy || s.duo.pending
+	return busy || s.duo.pending || smartport_shot_busy()
 }
 
 retarget_open_source :: proc(path: string) {
