@@ -483,12 +483,21 @@ write_outputs :: proc(s: Services, q: ^Shader_Quality, request: Shader_Quality_R
 	switch q.analysis.kind {
 	case .Post_Process, .Ui, .Compute:
 		effect = patch_post_process(s, q)
-		if effect == "" {
-			class := strings.trim_suffix(names.attribute, "Quality")
-			effect = fmt.aprintf("%sEffect", class)
-			if e := write(s, q, path_join({code, fmt.tprintf("%s.cs", effect)}, context.temp_allocator), sq.glue_effect(q.plan, asset_path(q, q.output))); e != "" {
-				return e
-			}
+		if effect != "" {
+			break
+		}
+		// A post process the project doesn't draw yet gets a component, as the
+		// tutorial's; it blits with the frame, so only a shader reading the
+		// frame (ColorBuffer) can be drawn that way. Another (a UI pass such as
+		// hud_glow, fed its own texture) is drawn by code of its own.
+		if !reads_frame(&q.program) {
+			append(&q.notes, fmt.aprintf("%s doesn't read the frame (ColorBuffer), so no post process was written for it: where your code draws it, load %s and call %s.Apply( attributes ) on the attributes it draws with (a CommandList's Attributes).", filepath.base(q.shader), asset_path(q, q.output), names.attribute))
+			break
+		}
+		class := strings.trim_suffix(names.attribute, "Quality")
+		effect = fmt.aprintf("%sEffect", class)
+		if e := write(s, q, path_join({code, fmt.tprintf("%s.cs", effect)}, context.temp_allocator), sq.glue_effect(q.plan, asset_path(q, q.output))); e != "" {
+			return e
 		}
 	case .Material, .Sky, .Water:
 		if e := write(s, q, path_join({code, fmt.tprintf("%sSystem.cs", names.attribute)}, context.temp_allocator), sq.glue_system(q.plan)); e != "" {
@@ -520,6 +529,20 @@ write_outputs :: proc(s: Services, q: ^Shader_Quality, request: Shader_Quality_R
 		}
 	}
 	return ""
+}
+
+// Whether the shader reads the frame as a post process does: a texture with
+// the attribute ColorBuffer, which BlitMode.WithBackbuffer fills.
+@(private = "file")
+reads_frame :: proc(program: ^sq.Program) -> bool {
+	for u in program.units {
+		for a in u.attributes {
+			if a.key == "ColorBuffer" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // The C# in the project's Code that draws the shader as a post process: its
