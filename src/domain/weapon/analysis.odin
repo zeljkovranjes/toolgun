@@ -506,6 +506,18 @@ orientation_hints :: proc(asset: ^Weapon_Asset, tris: []int, allocator := contex
 	for p in part_order {
 		consider(mesh, mesh.part_names[p], by_part[p][:], &hints)
 	}
+	// A trigger bone the mesh isn't skinned to (the P90 is skinned whole to
+	// one bone, its trigger bone only animates) still marks the underside by
+	// where it rests; its _end tip is the same trigger.
+	for b, i in asset.skeleton.bones {
+		if i in by_bone {
+			continue
+		}
+		tokens := split_tokens(b.name)
+		if has_token(tokens, "trigger", "trig") && !has_token(tokens, "end") {
+			append(&hints, Orientation_Hint{asset.skeleton.rest_world[i].pos, -1, 2})
+		}
+	}
 	return hints[:]
 }
 

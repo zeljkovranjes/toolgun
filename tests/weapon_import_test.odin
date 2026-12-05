@@ -252,6 +252,14 @@ the_cc0_weapons_read_with_their_holds :: proc(t: ^testing.T) {
 				testing.expectf(t, muzzle.model.pos.x - sup.contact.x > 2, "%s: the left hand is %.1f in from the muzzle", c.file, muzzle.model.pos.x - sup.contact.x)
 			}
 		}
+		// Upright: a gun's trigger hangs below its bore. The P90, skinned whole to one
+		// bone with its magazine on top, read upside down, held by its sight.
+		if trigger := weapon.analysis_part(session.analysis, .Trigger); trigger != nil {
+			testing.expectf(t, trigger.center.z < session.analysis.bore_start.z, "%s: the trigger is %.1f in above the bore", c.file, trigger.center.z - session.analysis.bore_start.z)
+			if p, has := session.analysis.primary.?; has {
+				testing.expectf(t, p.surface.center.x < trigger.center.x + 0.5, "%s: the grip is %.1f in ahead of the trigger", c.file, p.surface.center.x - trigger.center.x)
+			}
+		}
 		free_all(context.temp_allocator)
 	}
 }
