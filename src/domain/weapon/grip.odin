@@ -883,7 +883,15 @@ HOLDS := [Weapon_Type][]int {
 	.Custom   = {2, 1, 3, 4},
 }
 
-candidate_holds :: proc(t: Weapon_Type) -> []int {
+// A launcher 40 in or longer is a shoulder-fired tube and keeps the Launcher
+// hold: the RPG7 (92 in in its file, near twice an RPG-7's size) fitted the
+// Rifle hold better only because its oversized grips sit too far apart for
+// the shoulder pose, and was carried like a rifle. Shorter launchers (an M79)
+// may still take the Rifle hold.
+candidate_holds :: proc(t: Weapon_Type, length_in: f32) -> []int {
+	if t == .Launcher && length_in >= 40 {
+		return HOLDS[t][:1]
+	}
 	return HOLDS[t]
 }
 
@@ -1221,7 +1229,7 @@ forbidden_regions :: proc(a: ^Weapon_Analysis, out: ^[dynamic]Grip_Region) {
 		if m, ok := a.muzzle.?; ok {
 			muzzle = m.model.pos
 		}
-		l := min(3, analysis_length(a) * 0.12)
+		l := muzzle_clear_length(a)
 		r := max(0.6, a.bore_diameter)
 		append(out, Grip_Region{kind = .Forbidden, center = muzzle - UNIT_X * l * 0.5, half_extents = {l * 0.5, r, r}, confidence = 0.8, reason = "muzzle"})
 	} else if handle, ok := a.primary.?; t == .Melee && ok {
@@ -1231,4 +1239,9 @@ forbidden_regions :: proc(a: ^Weapon_Analysis, out: ^[dynamic]Grip_Region) {
 		start := handle.surface.center + axis * (handle.surface.extent_forward + 1)
 		append(out, Grip_Region{kind = .Forbidden, center = (start + far) * 0.5, half_extents = vabs(far - start) * 0.5 + {0.5, 0.5, 0.5}, confidence = 0.5, reason = "blade / head"})
 	}
+}
+
+// How far back from the muzzle the hands stay off a firearm.
+muzzle_clear_length :: proc(a: ^Weapon_Analysis) -> f32 {
+	return min(3, analysis_length(a) * 0.12)
 }

@@ -659,12 +659,28 @@ profile_build :: proc(mesh: Tri_Mesh, triangles: []int = nil, bin_width_in: f32 
 	p := profile_make(bounds.min.x, bin_width, count, allocator)
 	for i in 0 ..< n {
 		a, b, c := triangle(mesh, tri_at(triangles, i))
-		span := max(max(distance(a, b), distance(b, c)), distance(c, a))
-		steps := clamp(int(math.ceil(span / (bin_width * 0.75))), 1, 64)
-		for u_i in 0 ..= steps {
-			for v_i in 0 ..= steps - u_i {
-				u := f32(u_i) / f32(steps)
-				v := f32(v_i) / f32(steps)
+		// Stepped from the corner between the longest and the shortest
+		// edge, at most 3/4 of a bin along each of its two edges: a long
+		// thin triangle fills every bin it crosses at a cost that grows with
+		// its length, not its square. (One step count for both edges,
+		// capped at 64, left every third bin of the Sledgehammer's 24 in
+		// handle empty and cut it into 1 in "handles".)
+		ab, bc, ca := distance(a, b), distance(b, c), distance(c, a)
+		if (ab >= bc) == (ab <= ca) {
+			a, b, c = c, a, b
+		} else if (ca >= ab) == (ca <= bc) {
+			a, b, c = b, c, a
+		}
+		step := bin_width * 0.75
+		su := clamp(int(math.ceil(distance(a, b) / step)), 1, 1024)
+		sv := clamp(int(math.ceil(distance(a, c) / step)), 1, 1024)
+		for u_i in 0 ..= su {
+			u := f32(u_i) / f32(su)
+			for v_i in 0 ..= sv {
+				v := f32(v_i) / f32(sv)
+				if u + v > 1 + 1e-5 {
+					break
+				}
 				q := a + (b - a) * u + (c - a) * v
 				bin := p_bin(p, q.x)
 				p.samples[bin] += 1

@@ -74,6 +74,9 @@ Analyze_Options :: struct {
 	// The frame of reference_clip; -1 picks it as the automatic read would
 	// (its frame when it is the automatic clip, else 0).
 	reference_frame: int,
+	// Set by analyze itself when it reads a melee weapon again turned end
+	// for end (its rotation then holds the guess and the turn).
+	head_turned:     bool,
 }
 
 // The analyzer's findings, in canonical space (muzzle +X, up +Z, inches).
@@ -249,7 +252,7 @@ find_arm_bones :: proc(s: ^Skeleton, allocator := context.allocator) -> (arms: [
 }
 
 @(private = "file")
-NON_WEAPON_PARTS := []string{"arm", "arms", "hand", "hands", "glove", "gloves", "sleeve", "watch", "body", "skin", "cloth", "cloths", "character", "fpsarms", "face", "head", "eye", "eyes", "hair", "teeth", "tongue", "background", "backdrop", "floor", "ground", "shadow", "camera", "light", "lamp", "sky", "skybox", "aim", "aimbottom", "crosshair", "collision", "collider", "ucx", "ubx"}
+NON_WEAPON_PARTS := []string{"arm", "arms", "hand", "hands", "glove", "gloves", "sleeve", "watch", "skin", "cloth", "cloths", "character", "fpsarms", "face", "head", "eye", "eyes", "hair", "teeth", "tongue", "background", "backdrop", "floor", "ground", "shadow", "camera", "light", "lamp", "sky", "skybox", "aim", "aimbottom", "crosshair", "collision", "collider", "ucx", "ubx"}
 
 triangle_bounds :: proc(mesh: Tri_Mesh, tris: []int) -> Bounds {
 	b := BOUNDS_EMPTY
@@ -282,8 +285,13 @@ Group_Key :: struct {
 weapon_triangles :: proc(asset: ^Weapon_Asset, arms: []bool, dropped: ^[dynamic]string, allocator := context.allocator) -> []int {
 	mesh := asset.mesh
 	excluded := make([]bool, len(mesh.part_names), context.temp_allocator)
+	// "Body" is a character's body beside first-person arms, but a gun's
+	// receiver in a file without them (the Grease Gun's 'Body' holds the
+	// magazine, bolt and stock): it is left out only when arms are there.
+	has_arms := slice.contains(arms, true)
 	for name, p in mesh.part_names {
-		if has_token(split_tokens(name), ..NON_WEAPON_PARTS) {
+		tokens := split_tokens(name)
+		if has_token(tokens, ..NON_WEAPON_PARTS) || (has_arms && has_token(tokens, "body")) {
 			excluded[p] = true
 		}
 	}
@@ -575,7 +583,7 @@ describe_axis :: proc(v: Vec3) -> string {
 	return fmt.tprintf("(%.2f, %.2f, %.2f)", v.x, v.y, v.z)
 }
 
-guess_orientation :: proc(mesh: Tri_Mesh, tris: []int, bounds: Bounds, hints: []Orientation_Hint, allocator := context.allocator) -> Orientation_Guess {
+guess_orientation :: proc(mesh: Tri_Mesh, tris: []int, bounds: Bounds, hints: []Orientation_Hint, keep_slant := false, allocator := context.allocator) -> Orientation_Guess {
 	points := make([dynamic]Vec3, 0, len(tris) * 4, context.temp_allocator)
 	for t in tris {
 		a, b, c := triangle(mesh, t)
@@ -597,7 +605,30 @@ guess_orientation :: proc(mesh: Tri_Mesh, tris: []int, bounds: Bounds, hints: []
 		}
 		return dot(axis, v) > math.cos(rad(35)) ? axis : v
 	}
+	// How thick the shape is across an axis: its extent along two
+	// directions square to it.
+	thickness :: proc(points: []Vec3, f, hint: Vec3) -> f32 {
+		u := normalize(hint - f * dot(hint, f))
+		s := cross(f, u)
+		u_lo, u_hi, s_lo, s_hi := F32_MAX, -F32_MAX, F32_MAX, -F32_MAX
+		for p in points {
+			u_lo, u_hi = min(u_lo, dot(p, u)), max(u_hi, dot(p, u))
+			s_lo, s_hi = min(s_lo, dot(p, s)), max(s_hi, dot(p, s))
+		}
+		return (u_hi - u_lo) + (s_hi - s_lo)
+	}
+	// A grip, a stock drop or a scope skews a gun's main axis off its
+	// barrel (the Sniper's by 14°), so it snaps to the file's nearest axis
+	// within 35°. A weapon alone in its file (keep_slant: no arms to turn it
+	// by) laid at a slant keeps its own axis when it is more than twice as
+	// thick across the snapped axis as across its own: the RPG7, 22° up
+	// from X, had its muzzle 17 in above the grip and the left hand 10 in
+	// short. (A viewmodel's pose may slant its weapon too, remington's by
+	// 13°, but its arms turn it.)
 	forward := snap(axes[0])
+	if keep_slant && forward != axes[0] && thickness(points[:], axes[0], axes[1]) * 2 < thickness(points[:], forward, axes[1]) {
+		forward = axes[0]
+	}
 	up_axis := snap(normalize(axes[1] - forward * dot(axes[1], forward)))
 	up_axis = normalize(up_axis - forward * dot(up_axis, forward))
 	along :: #force_inline proc(p, f: Vec3) -> f32 {return dot(p, f)}
@@ -674,6 +705,13 @@ guess_orientation :: proc(mesh: Tri_Mesh, tris: []int, bounds: Bounds, hints: []
 	from := from_axes(f, cross(u2, f))
 	to_canonical := q_normalize(conj(from))
 	confidence := clamp(0.35 + end_confidence * 0.4 + up_conf * 0.6, 0, 1)
+	// A shape three times longer than it is wide leaves no doubt about its
+	// long axis, only about the ends and the top: below the trust line the
+	// weapon stays as the file has it, so a sword standing up (the Katana)
+	// measured 3.4 in across its blade. Turn it lying along X.
+	if len_f >= width_extent * 3 {
+		confidence = max(confidence, 0.5)
+	}
 	return {to_canonical, confidence, fmt.aprintf("forward %s, up %s", describe_axis(f), describe_axis(u2), allocator = allocator)}
 }
 
@@ -1148,7 +1186,7 @@ analyze :: proc(source_in: ^Weapon_Asset, options: Analyze_Options = {}, allocat
 		source_tris = kept[:]
 	}
 	source_bounds := triangle_bounds(source.mesh, source_tris)
-	orientation := guess_orientation(source.mesh, source_tris, source_bounds, orientation_hints(&source, source_tris))
+	orientation := guess_orientation(source.mesh, source_tris, source_bounds, orientation_hints(&source, source_tris), keep_slant = source_arm_count == 0)
 	rotation, has_rotation := options.rotation.?
 	if !has_rotation {
 		rotation = orientation.confidence >= 0.45 ? orientation.to_canonical : QUAT_IDENTITY
@@ -1224,8 +1262,11 @@ analyze :: proc(source_in: ^Weapon_Asset, options: Analyze_Options = {}, allocat
 	for d in dropped {
 		append(&a.notes, fmt.aprintf("Ignored '%s' (not part of the weapon).", d))
 	}
-	if _, forced := options.rotation.?; orientation_needs_fix(orientation) && !forced && orientation.confidence >= 0.45 {
+	if _, forced := options.rotation.?; orientation_needs_fix(orientation) && (!forced || options.head_turned) && orientation.confidence >= 0.45 {
 		append(&a.notes, fmt.aprintf("Weapon was turned to face forward (%s).", orientation.reason))
+	}
+	if options.head_turned {
+		append(&a.notes, "Weapon was turned end for end so its head or blade points forward, as a gun's muzzle does.")
 	}
 	if turned_by_arms {
 		append(&a.notes, "Weapon was turned to agree with its first-person arms: it points away from the shoulders, with its top on the arms' up side.")
@@ -1239,6 +1280,18 @@ analyze :: proc(source_in: ^Weapon_Asset, options: Analyze_Options = {}, allocat
 	a.eject = detect_eject(a)
 	classify_animations(a)
 	find_grips(a)
+	// A melee weapon faces its head or blade, as a gun faces its muzzle: the
+	// orientation guess points the thinner end forward, which is a hammer's
+	// or a machete's handle, and the hold then bent the Sledgehammer's left
+	// wrist 115° round its handle (the Katana, blade forward: 34°).
+	if a.type.type == .Melee && !has_rotation && !options.head_turned {
+		if p, ok := a.primary.?; ok && p.surface.axis.x < -0.5 {
+			again := options
+			again.rotation = q_normalize(q_mul(axis_angle(UNIT_Z, math.PI), rotation))
+			again.head_turned = true
+			return analyze(source_in, again, allocator)
+		}
+	}
 	return a
 }
 

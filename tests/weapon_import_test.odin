@@ -202,3 +202,55 @@ a_set_listed_twice_is_taken_once :: proc(t: ^testing.T) {
 	testing.expect(t, matched[2].set == 1 || matched[2].set == 4, "the shell takes the shell's set")
 	testing.expect_value(t, matched[3].set, -1)
 }
+
+@(private = "file")
+CC0 :: "/tmp/toolgun-fixtures/weapons/cc0/"
+
+// The CC0 set reads with the right type, size, hold and hands: a gun whose
+// receiver mesh is named 'Body' (Grease Gun), a sword standing up in its
+// file (Katana), a long-handled hammer lying head first (Sledgehammer), a
+// launcher laid at a slant (RPG7) and a short bullpup (P90).
+@(test)
+the_cc0_weapons_read_with_their_holds :: proc(t: ^testing.T) {
+	if !os.exists(CC0) {
+		return
+	}
+	Case :: struct {
+		file:        string,
+		type:        weapon.Weapon_Type,
+		lo, hi:      f32,
+		hold:        int,
+		two_handed:  bool,
+	}
+	cases := []Case{
+		{"GreaseGun/Grease_Gun.fbx", .Smg, 20, 30, 2, true},
+		{"Katana/Katana.fbx", .Melee, 38, 46, 6, true},
+		{"Sledgehammer/SledgeHammer.fbx", .Melee, 25, 31, 6, true},
+		{"RPG7/RPG7.fbx", .Launcher, 40, 100, 7, true},
+		{"quaternius_fps/P90.fbx", .Smg, 15, 20, 2, true},
+		{"Machete/Machete.fbx", .Melee, 18, 23, 6, false},
+	}
+	s := adapters.os_services()
+	for c in cases {
+		arena: virtual.Arena
+		_ = virtual.arena_init_growing(&arena)
+		defer virtual.arena_destroy(&arena)
+		allocator := virtual.arena_allocator(&arena)
+		session, error := usecases.weapon_open(s, {path = fmt.tprint(CC0, c.file, sep = "")}, allocator)
+		if !testing.expectf(t, error == "", "%s: %s", c.file, error) {
+			continue
+		}
+		testing.expectf(t, session.setup.type == c.type, "%s: type %v, want %v", c.file, session.setup.type, c.type)
+		length := weapon.analysis_length(session.analysis)
+		testing.expectf(t, length >= c.lo && length <= c.hi, "%s: %.1f in, want %.0f to %.0f", c.file, length, c.lo, c.hi)
+		hold := weapon.effective_hold_type(&session.setup)
+		testing.expectf(t, hold == c.hold, "%s: hold %d, want %d", c.file, hold, c.hold)
+		testing.expectf(t, session.has_grip && (session.grip.left != nil) == c.two_handed, "%s: left hand %v, want %v", c.file, session.grip.left != nil, c.two_handed)
+		if muzzle, has := session.analysis.muzzle.?; has && c.type != .Melee {
+			if sup, ok := session.setup.support.?; ok {
+				testing.expectf(t, muzzle.model.pos.x - sup.contact.x > 2, "%s: the left hand is %.1f in from the muzzle", c.file, muzzle.model.pos.x - sup.contact.x)
+			}
+		}
+		free_all(context.temp_allocator)
+	}
+}

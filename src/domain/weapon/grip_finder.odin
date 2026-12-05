@@ -470,7 +470,11 @@ handguard_span :: proc(a: ^Weapon_Analysis) -> (min_x, max_x, ideal: f32, ok: bo
 	min_x = max(ahead + 2.2, grip_x + 4)
 	max_x = muzzle_x - 1.5
 	if min_x > max_x {
-		min_x = clamp(ideal, grip_x + 2, muzzle_x - 0.5)
+		// No room ahead of the magazine: the hand goes as far forward as the
+		// muzzle's keep-clear zone (forbidden_regions) allows, not 0.5 in
+		// from the muzzle, where a short bullpup (the P90, 5.3 in from grip
+		// to muzzle) had the left hand squeezed onto it.
+		min_x = clamp(ideal, grip_x + 2, max(grip_x + 2, muzzle_x - muzzle_clear_length(a) - 0.5))
 		max_x = min_x
 	}
 	return min_x, max_x, ideal, true
@@ -640,15 +644,20 @@ find_melee_grips :: proc(a: ^Weapon_Analysis) {
 		return {x, p_has(p, bin) ? (p.left[bin] + p.right[bin]) * 0.5 : a.bore_start.y, p_has(p, bin) ? (p.top[bin] + p.bottom[bin]) * 0.5 : a.bore_start.z}
 	}
 	bvh := weapon_bvh(a)
+	// The palms face each side of the handle as seen looking at the head:
+	// the right palm on its right. Fixed -Y/+Y sides put a head lying at -X
+	// (the Sledgehammer) in the other hand's palm, and the left wrist bent
+	// 115° round it (the Katana, its blade at +X: 34°).
+	right_side := -cross(UNIT_Z, toward)
 	cx := guard_end - toward.x * min(1.8, handle_length * 0.45)
-	s, ok := probe_from_inside(bvh, center_at(p, a, cx), -UNIT_Y, toward)
+	s, ok := probe_from_inside(bvh, center_at(p, a, cx), right_side, toward)
 	if !ok {
 		return
 	}
 	a.primary = Grip_Candidate{surface = s, style = .Handle, confidence = len(runs) > 0 && handle_length > 2.5 ? 0.75 : 0.4, reason = fmt.aprintf("handle (%s in)", num1(handle_length))}
 	if handle_length > 7 {
 		cx2 := guard_end - toward.x * min(handle_length - 1.5, 5.4)
-		if s2, ok2 := probe_from_inside(bvh, center_at(p, a, cx2), UNIT_Y, toward); ok2 {
+		if s2, ok2 := probe_from_inside(bvh, center_at(p, a, cx2), -right_side, toward); ok2 {
 			support := Grip_Candidate{surface = s2, style = .Handle, confidence = 0.55, reason = "long handle, two-handed"}
 			append(&a.support_areas, support)
 			a.support = support

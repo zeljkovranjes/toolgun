@@ -531,7 +531,7 @@ grip_inputs :: proc(session: ^Weapon_Session) -> (primary: weapon.Grip_Candidate
 // (ImportSession.ChooseHoldAsync).
 weapon_choose_hold :: proc(session: ^Weapon_Session) {
 	clear(&session.holds)
-	candidates := weapon.candidate_holds(session.setup.type)
+	candidates := weapon.candidate_holds(session.setup.type, weapon.analysis_length(session.analysis))
 	if session.setup.hold_type_manual || len(candidates) < 2 {
 		return
 	}
