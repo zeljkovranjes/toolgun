@@ -87,6 +87,9 @@ Retarget_Options :: struct {
 	// Limb reach: travel, ankle and wrist reach, floor markers, strength.
 	reach:       Reach_Options,
 	egocentric:  Egocentric_Options,
+	// A support hand held on its place (a two-handed weapon's), before the
+	// final check; off unless enabled.
+	support:     Support_Hand_Options,
 }
 
 DEFAULT_RETARGET_OPTIONS :: Retarget_Options {
@@ -171,6 +174,7 @@ Retarget_Report :: struct {
 	contacts:     Source_Contact_Report,
 	reach:        Reach_Report,
 	egocentric:   Egocentric_Report,
+	support:      Support_Hand_Report,
 }
 
 // The pass order: with options.patch, Patch_Match in place of Contacts and
@@ -198,6 +202,7 @@ retarget_run :: proc(job: ^Retarget_Job, allocator := context.allocator) -> (cli
 		job.planted_feet = {}
 		virtual.arena_destroy(&shared)
 	}
+	held := false
 	for pass in retarget_pass_order(job.options) {
 		if pass not_in job.options.passes {
 			continue
@@ -212,10 +217,17 @@ retarget_run :: proc(job: ^Retarget_Job, allocator := context.allocator) -> (cli
 			report.passes_run += {pass}
 			continue
 		}
+		if pass == .Final_Check && job.options.support.enabled {
+			report.support = hold_support_hand(job.target, job.target_mapping, job.target_profile, &clip, job.options.support)
+			held = true
+		}
 		if run := RETARGET_PASSES[pass]; run != nil {
 			run(job, &clip, &report)
 			report.passes_run += {pass}
 		}
+	}
+	if !held && job.options.support.enabled {
+		report.support = hold_support_hand(job.target, job.target_mapping, job.target_profile, &clip, job.options.support)
 	}
 	return
 }
