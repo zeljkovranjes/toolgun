@@ -96,6 +96,11 @@ Job_Kind :: enum {
 	Unity_Open,
 	Unity_Thumbs,
 	Unity_Import,
+	// The Unreal importer: a source opened; thumbnails of the rows in view;
+	// an import.
+	Unreal_Open,
+	Unreal_Thumbs,
+	Unreal_Import,
 	// What moving a project would do; moving it.
 	Move_Plan,
 	Move,
@@ -174,6 +179,7 @@ Job :: struct {
 	lod:               Lod_Job,
 	material:          Material_Job,
 	unity:             Unity_Job,
+	unreal:            Unreal_Job,
 	move:      usecases.Move_Options,
 	move_plan: usecases.Move_Plan,
 
@@ -413,6 +419,8 @@ job_run :: proc(job: ^Job) {
 		material_job_run(job, s)
 	case .Unity_Open, .Unity_Thumbs, .Unity_Import:
 		unity_job_run(job, s)
+	case .Unreal_Open, .Unreal_Thumbs, .Unreal_Import:
+		unreal_job_run(job, s)
 	case .Smart_Port:
 		job.smartport_result, job.error = usecases.smartport_port(s, job.smartport_request, &job.smartport)
 		job.ok = job.error == ""

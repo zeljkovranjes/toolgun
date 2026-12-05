@@ -1,9 +1,11 @@
-// Textures as PNG: an uncooked texture's source image (stored as PNG, JPEG
-// or raw pixels in its bulk data), a cooked texture's top mip decoded from
-// its platform format.
+// Textures as PNG: an uncooked texture's source image (stored as PNG, JPEG,
+// UE Delta or raw pixels in its bulk data), a cooked texture's top mip
+// decoded from its platform format.
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using CUE4Parse.UE4.Assets.Exports.Texture;
 using CUE4Parse.UE4.Assets.Objects;
+using CUE4Parse.UE4.Objects.UObject;
 using CUE4Parse_Conversion.Options;
 using CUE4Parse_Conversion.Textures;
 using SixLabors.ImageSharp;
@@ -58,16 +60,14 @@ public static class Textures
             w.WriteNumber("height", height);
             w.WriteString("origin", origin);
             w.WriteBoolean("srgb", t.GetOrDefault("SRGB", true));
-            w.WriteString("compression", Trim(t.GetOrDefault("CompressionSettings", "TC_Default")));
-            w.WriteString("lod_group", Trim(t.GetOrDefault("LODGroup", "TEXTUREGROUP_World")));
+            w.WriteString("compression", Props.Enum(t, "CompressionSettings", "TC_Default"));
+            w.WriteString("lod_group", Props.Enum(t, "LODGroup", "TEXTUREGROUP_World"));
             w.WriteBoolean("flip_green", t.GetOrDefault("bFlipGreenChannel", false));
             w.WriteEndObject();
         }
         r.Files.Add(Path.GetRelativePath(s.Options.Out, png).Replace('\\', '/'));
         r.Files.Add(Path.GetRelativePath(s.Options.Out, json).Replace('\\', '/'));
     }
-
-    static string Trim(string enumValue) => enumValue.Contains("::") ? enumValue[(enumValue.LastIndexOf(':') + 1)..] : enumValue;
 
     static readonly byte[] PngSignature = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 
@@ -86,17 +86,41 @@ public static class Textures
         var data = CompressedBuffer.Decompress(bulk.Payload);
         var width = source.GetOrDefault<int>("SizeX");
         var height = source.GetOrDefault<int>("SizeY");
-        var compression = Trim(source.GetOrDefault("CompressionFormat", source.GetOrDefault<bool>("bPNGCompressed") ? "TSCF_PNG" : "TSCF_None"));
-        var format = Trim(source.GetOrDefault("Format", "TSF_BGRA8"));
-        // Older packages keep CompressionFormat as a byte enum the property
-        // reader gives no name for: the data's own signature decides.
-        var pngOrJpeg = data.Length > 8 && (data.AsSpan(0, 8).SequenceEqual(PngSignature) || data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF);
-        if (compression is "TSCF_PNG" or "TSCF_JPEG" || pngOrJpeg)
-            return Image.Load<Rgba32>(data);
-        if (compression != "TSCF_None")
+        var format = Props.Enum(source, "Format", "");
+        if (format == "" && source.TryGetValue(out FName[] layers, "LayerFormat") && layers.Length > 0)
+            format = layers[0].Text[(layers[0].Text.LastIndexOf(':') + 1)..];
+        if (format == "")
+            format = "TSF_BGRA8";
+        // Older packages keep CompressionFormat as a byte enum without a
+        // name, or only bPNGCompressed: the data's own signature decides.
+        var compression = Props.Enum(source, "CompressionFormat", "");
+        var png = data.Length > 8 && data.AsSpan(0, 8).SequenceEqual(PngSignature);
+        var jpeg = data.Length > 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF;
+        if (compression is "" or "TSCF_PNG" or "TSCF_JPEG")
+            compression = png ? "TSCF_PNG" : jpeg ? "TSCF_JPEG" : "TSCF_None";
+        if (compression is "TSCF_PNG" or "TSCF_JPEG")
+        {
+            var image = Image.Load<Rgba32>(data);
+            // Unreal writes a BGRA source into its PNG as if it were RGBA
+            // (FTextureSource's "legacy bug", undone the same way there).
+            if (compression == "TSCF_PNG" && format == "TSF_BGRA8")
+                image.ProcessPixelRows(rows =>
+                {
+                    for (var y = 0; y < rows.Height; y++)
+                        foreach (ref var p in rows.GetRowSpan(y))
+                            (p.R, p.B) = (p.B, p.R);
+                });
+            return image;
+        }
+        var bytes = BytesPerPixel(format);
+        if (compression == "TSCF_UEDELTA")
+            UnDelta(data.AsSpan(0, (int) Math.Min(data.Length, (long) width * height * bytes)), width, height, bytes, SampleBytes(format));
+        else if (compression != "TSCF_None")
             throw new InvalidDataException($"texture source compression {compression} is not read");
-        var image = new Image<Rgba32>(width, height);
-        image.ProcessPixelRows(rows =>
+        if (data.Length < (long) width * height * bytes)
+            throw new InvalidDataException($"the texture's source holds {data.Length} bytes, a {width}x{height} {format} image needs {(long) width * height * bytes}");
+        var raw = new Image<Rgba32>(width, height);
+        raw.ProcessPixelRows(rows =>
         {
             for (var y = 0; y < height; y++)
             {
@@ -105,7 +129,94 @@ public static class Textures
                     row[x] = Pixel(data, format, y * width + x);
             }
         });
-        return image;
+        return raw;
+    }
+
+    static int BytesPerPixel(string format) => format switch
+    {
+        "TSF_G8" => 1,
+        "TSF_G16" or "TSF_R16F" => 2,
+        "TSF_R32F" => 4,
+        "TSF_RGBA16" or "TSF_RGBA16F" => 8,
+        "TSF_RGBA32F" => 16,
+        _ => 4,
+    };
+
+    // The width of what UE Delta adds up: bytes, or 16- and 32-bit samples.
+    static int SampleBytes(string format) => format switch
+    {
+        "TSF_G16" or "TSF_R16F" or "TSF_RGBA16" or "TSF_RGBA16F" => 2,
+        "TSF_R32F" or "TSF_RGBA32F" => 4,
+        _ => 1,
+    };
+
+    // Undoes TSCF_UEDELTA on the first slice of the top mip, in place: the
+    // image is cut into tiles (ImageCoreDelta's AddSplitStridedViewsForDelta,
+    // whose cutting is part of the format); each tile's first row is kept as
+    // it is and every later row holds its difference from the row above.
+    static void UnDelta(Span<byte> image, int width, int height, int bpp, int sample)
+    {
+        const long minPixelsPerCut = 32768, minPixelsForAnyCut = 136 * 136, cutStrideBytes = 4096, maxCuts = 512;
+        static long Cuts(long items)
+        {
+            if (items <= minPixelsPerCut)
+                return 1;
+            var cuts = items / minPixelsPerCut;
+            while (cuts > maxCuts)
+                cuts >>= 1;
+            return cuts;
+        }
+        long stride = (long) width * bpp;
+        void Column(Span<byte> img, long x0, long columnWidth)
+        {
+            var first = Cuts(columnWidth * height);
+            var rowsPerCut = (height + first - 1) / first;
+            for (long y0 = 0; y0 < height; y0 += rowsPerCut)
+                Tile(img, x0 * bpp, columnWidth * bpp, y0, Math.Min(rowsPerCut, height - y0));
+        }
+        void Tile(Span<byte> img, long offset, long rowBytes, long y0, long rows)
+        {
+            for (var y = y0 + 1; y < y0 + rows; y++)
+            {
+                var row = img.Slice((int) (y * stride + offset), (int) rowBytes);
+                var up = img.Slice((int) ((y - 1) * stride + offset), (int) rowBytes);
+                switch (sample)
+                {
+                    case 1:
+                        for (var i = 0; i < row.Length; i++)
+                            row[i] += up[i];
+                        break;
+                    case 2:
+                    {
+                        var r = MemoryMarshal.Cast<byte, ushort>(row);
+                        var u = MemoryMarshal.Cast<byte, ushort>(up);
+                        for (var i = 0; i < r.Length; i++)
+                            r[i] = (ushort) (r[i] + u[i] - 0x8080);
+                        break;
+                    }
+                    default:
+                    {
+                        var r = MemoryMarshal.Cast<byte, uint>(row);
+                        var u = MemoryMarshal.Cast<byte, uint>(up);
+                        for (var i = 0; i < r.Length; i++)
+                            r[i] = unchecked(r[i] + u[i] - 0x80808080u);
+                        break;
+                    }
+                }
+            }
+        }
+        if ((long) width * height <= minPixelsForAnyCut)
+            Tile(image, 0, stride, 0, height);
+        else if (stride <= cutStrideBytes)
+            Column(image, 0, width);
+        else
+        {
+            var parts = (stride + cutStrideBytes - 1) / cutStrideBytes;
+            var partBytes = ((stride + parts / 2) / parts + 63) & ~63L;
+            var partPixels = partBytes / bpp;
+            for (long x0 = 0; x0 < width; x0 += partPixels)
+                Column(image, x0, Math.Min(partPixels, width - x0));
+        }
     }
 
     static Rgba32 Pixel(byte[] d, string format, int i)

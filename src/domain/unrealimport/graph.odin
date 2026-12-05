@@ -1,6 +1,8 @@
 package unrealimport
 
+import "base:runtime"
 import "core:fmt"
+import "core:mem/virtual"
 import "core:math"
 import "core:slice"
 import "core:strings"
@@ -65,6 +67,10 @@ Bake_Result :: struct {
 // The longest side a bake is made at.
 BAKE_LIMIT :: 2048
 
+// Pixels a band of rows holds: the graph is evaluated a band at a time, so a
+// node's per-pixel value takes 2 MB however large the bake.
+BAKE_BAND_PIXELS :: 1 << 17
+
 // A value flowing along a wire: count components (1 to 4), the same
 // everywhere (pixels nil) or one per pixel.
 @(private)
@@ -91,6 +97,11 @@ Baker :: struct {
 	functions: Function_Loader,
 	width:     int,
 	height:    int,
+	// The band of rows being evaluated.
+	y0:        int,
+	rows:      int,
+	// What outlives a band: textures read, notes.
+	allocator: runtime.Allocator,
 	cache:     map[string]Bake_Texture,
 	missing:   map[string]bool,
 	notes:     ^[dynamic]string,
@@ -99,7 +110,8 @@ Baker :: struct {
 }
 
 // Bakes a material: chain is the instance and its parents, child first, the
-// last being the material whose graph this is.
+// last being the material whose graph this is. The graph is evaluated a band
+// of rows at a time, each band's values freed before the next.
 bake_material :: proc(graph: ^unreal.Graph, chain: []^unreal.Material, textures: Texture_Loader, functions: Function_Loader, allocator := context.allocator) -> (result: Bake_Result) {
 	context.allocator = allocator
 	result.notes = make([dynamic]string)
@@ -107,6 +119,7 @@ bake_material :: proc(graph: ^unreal.Graph, chain: []^unreal.Material, textures:
 		chain     = chain,
 		textures  = textures,
 		functions = functions,
+		allocator = allocator,
 		cache     = make(map[string]Bake_Texture, 8, context.temp_allocator),
 		missing   = make(map[string]bool, 8, context.temp_allocator),
 		notes     = &result.notes,
@@ -122,31 +135,22 @@ bake_material :: proc(graph: ^unreal.Graph, chain: []^unreal.Material, textures:
 	if b.width == 0 {
 		b.width, b.height = 1, 1
 	}
-	frame := Function_Frame{graph = graph, memo = make(map[string]Value, 64, context.temp_allocator)}
-	take :: proc(b: ^Baker, frame: ^Function_Frame, key: string, kind: Output_Kind) -> Baked {
-		input, ok := frame.graph.inputs[key]
-		if !ok {
-			return {}
-		}
-		v := evaluate_input(b, frame, input)
-		out := Baked {
-			wired = true,
-		}
-		if v.pixels == nil {
-			out.constant = widen(v)
-			return out
-		}
-		out.image = encode(b, v, kind)
-		return out
+	Output :: struct {
+		key:  string,
+		kind: Output_Kind,
+		to:   ^Baked,
 	}
-	result.base_color = take(&b, &frame, "BaseColor", .Color)
-	result.metallic = take(&b, &frame, "Metallic", .Grey)
-	result.specular = take(&b, &frame, "Specular", .Grey)
-	result.roughness = take(&b, &frame, "Roughness", .Grey)
-	result.emissive = take(&b, &frame, "EmissiveColor", .Color)
-	result.opacity = take(&b, &frame, "Opacity", .Grey)
-	result.mask = take(&b, &frame, "OpacityMask", .Grey)
-	result.occlusion = take(&b, &frame, "AmbientOcclusion", .Grey)
+	outputs := [?]Output {
+		{"BaseColor", .Color, &result.base_color},
+		{"Metallic", .Grey, &result.metallic},
+		{"Specular", .Grey, &result.specular},
+		{"Roughness", .Grey, &result.roughness},
+		{"EmissiveColor", .Color, &result.emissive},
+		{"Opacity", .Grey, &result.opacity},
+		{"OpacityMask", .Grey, &result.mask},
+		{"AmbientOcclusion", .Grey, &result.occlusion},
+		{"Normal", .Normal, &result.normal},
+	}
 	// A normal map wired straight in stays the file it is.
 	if input, ok := graph.inputs["Normal"]; ok {
 		node, has := graph.nodes[input.node]
@@ -155,9 +159,40 @@ bake_material :: proc(graph: ^unreal.Graph, chain: []^unreal.Material, textures:
 				result.normal = {wired = true, file = path}
 			}
 		}
-		if !result.normal.wired {
-			result.normal = take(&b, &frame, "Normal", .Normal)
+	}
+	band: virtual.Arena
+	if virtual.arena_init_growing(&band) != nil {
+		return
+	}
+	defer virtual.arena_destroy(&band)
+	b.rows = max(1, BAKE_BAND_PIXELS / b.width)
+	for b.y0 = 0; b.y0 < b.height; b.y0 += b.rows {
+		b.rows = min(b.rows, b.height - b.y0)
+		context.allocator = virtual.arena_allocator(&band)
+		frame := Function_Frame{graph = graph, memo = make(map[string]Value, 64)}
+		for o in outputs {
+			input, ok := graph.inputs[o.key]
+			if !ok || o.to.file != "" {
+				continue
+			}
+			// The first band says whether it is the same everywhere: a value
+			// is per pixel by what it is made of, not by its numbers.
+			if b.y0 > 0 && o.to.image.pixels == nil {
+				continue
+			}
+			v := evaluate_input(&b, &frame, input)
+			o.to.wired = true
+			if v.pixels == nil {
+				o.to.constant = widen(v)
+				continue
+			}
+			if o.to.image.pixels == nil {
+				o.to.image = {width = b.width, height = b.height, pixels = make([]u8, b.width * b.height * 4, allocator)}
+			}
+			encode(&b, v, o.kind, &o.to.image)
 		}
+		context.allocator = allocator
+		virtual.arena_free_all(&band)
 	}
 	return
 }
@@ -600,7 +635,11 @@ load_texture :: proc(b: ^Baker, path: string) -> (Bake_Texture, bool) {
 	if b.missing[path] {
 		return {}, false
 	}
+	// Textures outlive the band that reads them first.
+	keep := context.allocator
+	context.allocator = b.allocator
 	t, ok := b.textures.procedure(b.textures.data, path)
+	context.allocator = keep
 	if !ok {
 		b.missing[path] = true
 		note(b, fmt.tprintf("%s could not be read (taken as black)", path))
@@ -626,7 +665,7 @@ sample :: proc(b: ^Baker, frame: ^Function_Frame, n: unreal.Graph_Node, output: 
 	w, h := b.width, b.height
 	out := Value {
 		count  = 4,
-		pixels = make([][4]f32, w * h),
+		pixels = make([][4]f32, w * b.rows),
 	}
 	img := t.image
 	// Same size and the mesh's own UVs: each pixel is its texel.
@@ -635,12 +674,12 @@ sample :: proc(b: ^Baker, frame: ^Function_Frame, n: unreal.Graph_Node, output: 
 	for k in 0 ..< 256 {
 		linear[k] = mat.srgb_to_linear(f32(k) / 255)
 	}
-	for y in 0 ..< h {
+	for y in 0 ..< b.rows {
 		for x in 0 ..< w {
 			i := y * w + x
 			s: [4]f32
 			if direct {
-				p := img.pixels[i * 4:]
+				p := img.pixels[((b.y0 + y) * w + x) * 4:]
 				if t.srgb && !normal {
 					out.pixels[i] = {linear[p[0]], linear[p[1]], linear[p[2]], f32(p[3]) / 255}
 					continue
@@ -652,7 +691,7 @@ sample :: proc(b: ^Baker, frame: ^Function_Frame, n: unreal.Graph_Node, output: 
 					c := uv.pixels != nil ? uv.pixels[i] : uv.constant
 					u, v = c.x, c.y
 				} else {
-					u, v = (f32(x) + 0.5) / f32(w), (f32(y) + 0.5) / f32(h)
+					u, v = (f32(x) + 0.5) / f32(w), (f32(b.y0 + y) + 0.5) / f32(h)
 				}
 				s = bilinear(img, u, v)
 			}
@@ -707,11 +746,11 @@ texcoord :: proc(b: ^Baker, n: unreal.Graph_Node) -> Value {
 	w, h := b.width, b.height
 	out := Value {
 		count  = 2,
-		pixels = make([][4]f32, w * h),
+		pixels = make([][4]f32, w * b.rows),
 	}
-	for y in 0 ..< h {
+	for y in 0 ..< b.rows {
 		for x in 0 ..< w {
-			out.pixels[y * w + x] = {(f32(x) + 0.5) / f32(w) * ut, (f32(y) + 0.5) / f32(h) * vt, 0, 0}
+			out.pixels[y * w + x] = {(f32(x) + 0.5) / f32(w) * ut, (f32(b.y0 + y) + 0.5) / f32(h) * vt, 0, 0}
 		}
 	}
 	return out
@@ -943,7 +982,7 @@ binary :: proc(b: ^Baker, x, y: Value, op: Op) -> Value {
 	if x.pixels == nil && y.pixels == nil {
 		return {count = count, constant = apply(op, spread(x.constant, x.count), spread(y.constant, y.count))}
 	}
-	n := b.width * b.height
+	n := b.width * b.rows
 	out := Value {
 		count  = count,
 		pixels = make([][4]f32, n),
@@ -976,7 +1015,7 @@ lerp_values :: proc(b: ^Baker, x, y, t: Value) -> Value {
 		tt := spread(t.constant, t.count)
 		return {count = count, constant = spread(x.constant, x.count) * (1 - tt) + spread(y.constant, y.count) * tt}
 	}
-	n := b.width * b.height
+	n := b.width * b.rows
 	out := Value {
 		count  = count,
 		pixels = make([][4]f32, n),
@@ -1001,7 +1040,7 @@ dot_values :: proc(b: ^Baker, x, y: Value) -> Value {
 	if x.pixels == nil && y.pixels == nil {
 		return scalar(d(spread(x.constant, x.count), spread(y.constant, y.count), max(count, 1)))
 	}
-	n := b.width * b.height
+	n := b.width * b.rows
 	out := Value {
 		count  = 1,
 		pixels = make([][4]f32, n),
@@ -1030,7 +1069,7 @@ append_values :: proc(b: ^Baker, x, y: Value) -> Value {
 	if x.pixels == nil && y.pixels == nil {
 		return {count = count, constant = join(x.constant, y.constant, x.count)}
 	}
-	n := b.width * b.height
+	n := b.width * b.rows
 	out := Value {
 		count  = count,
 		pixels = make([][4]f32, n),
@@ -1053,7 +1092,7 @@ if_values :: proc(b: ^Baker, a, c, greater, equal, less: Value, threshold: f32) 
 	if a.pixels == nil && c.pixels == nil && greater.pixels == nil && equal.pixels == nil && less.pixels == nil {
 		return {count = count, constant = pick(a.constant.r, c.constant.r, spread(greater.constant, greater.count), spread(equal.constant, equal.count), spread(less.constant, less.count), threshold)}
 	}
-	n := b.width * b.height
+	n := b.width * b.rows
 	out := Value {
 		count  = count,
 		pixels = make([][4]f32, n),
@@ -1064,21 +1103,17 @@ if_values :: proc(b: ^Baker, a, c, greater, equal, less: Value, threshold: f32) 
 	return out
 }
 
-// A per-pixel value as RGBA8: colour back to sRGB, grey and normals linear.
+// A band's per-pixel value into img as RGBA8: colour back to sRGB, grey and
+// normals linear.
 @(private)
-encode :: proc(b: ^Baker, v: Value, kind: Output_Kind) -> model.Image {
-	n := b.width * b.height
-	img := model.Image {
-		width  = b.width,
-		height = b.height,
-		pixels = make([]u8, n * 4),
-	}
+encode :: proc(b: ^Baker, v: Value, kind: Output_Kind, img: ^model.Image) {
+	n := b.width * b.rows
 	to_byte :: #force_inline proc(x: f32) -> u8 {
 		return u8(clamp(x, 0, 1) * 255 + 0.5)
 	}
 	for i in 0 ..< n {
 		s := spread(at(v, i), v.count)
-		p := img.pixels[i * 4:]
+		p := img.pixels[(b.y0 * b.width + i) * 4:]
 		switch kind {
 		case .Color:
 			p[0], p[1], p[2] = to_byte(mat.linear_to_srgb(s.r)), to_byte(mat.linear_to_srgb(s.g)), to_byte(mat.linear_to_srgb(s.b))
@@ -1096,7 +1131,6 @@ encode :: proc(b: ^Baker, v: Value, kind: Output_Kind) -> model.Image {
 		}
 		p[3] = 255
 	}
-	return img
 }
 
 @(private)
@@ -1105,5 +1139,5 @@ note :: proc(b: ^Baker, text: string) {
 		return
 	}
 	b.noted[strings.clone(text, context.temp_allocator)] = true
-	append(b.notes, strings.clone(text))
+	append(b.notes, strings.clone(text, b.allocator))
 }

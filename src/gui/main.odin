@@ -162,6 +162,8 @@ window_close :: proc(kind: Window) {
 		material_window_closed()
 	case .Unity:
 		unity_window_closed()
+	case .Unreal:
+		unreal_window_closed()
 	}
 	if w.text_input {
 		_ = sdl.StopTextInput(w.window)
@@ -345,6 +347,8 @@ window_frame :: proc(w: ^Ui) {
 		material_frame()
 	case .Unity:
 		unity_frame()
+	case .Unreal:
+		unreal_frame()
 	}
 	commands := clay.EndLayout(delta)
 	focus_frame_end()

@@ -425,8 +425,10 @@ unreal_convert_materials :: proc(im: ^Unreal_Import, progress: ^Progress) {
 	built := make([]int, n, context.temp_allocator)
 	stage := time.tick_now()
 	// Built in parallel, each in an arena of its own kept until the
-	// converter has written it; a bake holds a few full-size layers, so
-	// at most four run at once.
+	// converter has written it (the material and its baked images, PNG
+	// encoded); what a build reads and decodes goes into a scratch arena
+	// dropped as soon as it is done. A bake holds a few full-size layers,
+	// so at most four run at once.
 	Built :: struct {
 		m:        mat.Material,
 		ok:       bool,
@@ -452,15 +454,17 @@ unreal_convert_materials :: proc(im: ^Unreal_Import, progress: ^Progress) {
 			return
 		}
 		b.ready = true
+		scratch: virtual.Arena
+		if virtual.arena_init_growing(&scratch) != nil {
+			return
+		}
+		defer virtual.arena_destroy(&scratch)
 		context.allocator = virtual.arena_allocator(&b.arena)
+		context.temp_allocator = virtual.arena_allocator(&scratch)
 		b.embedded = make(map[string][]byte)
 		b.m, b.ok = unreal_build_material(w.im, w.im.material_keys[item], &b.embedded)
 		if w.im.terrain[w.im.material_keys[item]] {
 			b.m.hint = .Terrain
-		}
-		// Worker 0 is the caller, whose scratch holds the import's lists.
-		if worker != 0 {
-			free_all(context.temp_allocator)
 		}
 	})
 	for &b, i in work.builds {
@@ -510,18 +514,19 @@ unreal_convert_materials :: proc(im: ^Unreal_Import, progress: ^Progress) {
 	}
 }
 
-// A material's .mat.json read, with its parents up to the base material.
+// A material's .mat.json read, with its parents up to the base material, in
+// context.allocator: what is built from it may keep its strings.
 @(private)
 unreal_material_chain :: proc(im: ^Unreal_Import, path: string) -> (chain: [dynamic]^unreal.Material_Export) {
-	chain = make([dynamic]^unreal.Material_Export, context.temp_allocator)
+	chain = make([dynamic]^unreal.Material_Export)
 	at := path
 	for _ in 0 ..< 16 {
-		data, ok := im.s.files.read_file(unreal_export_file(im, at, ".mat.json"), context.temp_allocator)
+		data, ok := im.s.files.read_file(unreal_export_file(im, at, ".mat.json"), context.allocator)
 		if !ok {
 			break
 		}
-		e := new(unreal.Material_Export, context.temp_allocator)
-		read, error := unreal.read_material_export(data, context.temp_allocator)
+		e := new(unreal.Material_Export)
+		read, error := unreal.read_material_export(data)
 		if error != "" {
 			break
 		}
@@ -578,6 +583,9 @@ unreal_build_material :: proc(im: ^Unreal_Import, key: string, embedded: ^map[st
 			return
 		}
 		defer virtual.arena_destroy(&arena)
+		// The textures it reads and decodes live as long as the bake.
+		keep := context.allocator
+		context.allocator = virtual.arena_allocator(&arena)
 		baked := ue.bake_material(&base.graph, materials, {
 			data = &loader,
 			procedure = proc(data: rawptr, path: string) -> (t: ue.Bake_Texture, ok: bool) {
@@ -619,6 +627,7 @@ unreal_build_material :: proc(im: ^Unreal_Import, key: string, embedded: ^map[st
 				return g
 			},
 		}, virtual.arena_allocator(&arena))
+		context.allocator = keep
 		Files :: struct {
 			im:        ^Unreal_Import,
 			allocator: runtime.Allocator,

@@ -142,16 +142,51 @@ public static class Maps
 
     static bool Visible(UObject c)
     {
-        if (c.GetOrDefault("bHiddenInGame", false) || !c.GetOrDefault("bVisible", true))
+        if (Get(c, "bHiddenInGame", false) || !Get(c, "bVisible", true))
             return false;
         var actor = c.Outer?.Load();
         return actor == null || !actor.GetOrDefault("bHidden", false) && !actor.GetOrDefault("bIsEditorOnlyActor", false);
     }
 
+    // A component's property as it has it, else as its archetype has it: a
+    // component a blueprint adds keeps only what differs from the
+    // blueprint's template, which keeps only what differs from its parent's.
+    static T Get<T>(UObject c, string name, T fallback)
+    {
+        UObject? o = c;
+        for (var depth = 0; o != null && depth < 16; depth++)
+        {
+            if (o.TryGetValue(out T v, name))
+                return v;
+            o = Archetype(o);
+        }
+        return fallback;
+    }
+
+    // A component's template. One a blueprint's construction script adds
+    // names none; its class (or a parent class) keeps it as <name>_GEN_VARIABLE.
+    static UObject? Archetype(UObject o)
+    {
+        if (o.Template?.Load() is { } template)
+            return template;
+        if (o.Name.EndsWith("_GEN_VARIABLE"))
+            return null;
+        var cls = o.Outer?.Load()?.Class?.Load() as UStruct;
+        for (var depth = 0; cls != null && depth < 16; depth++)
+        {
+            if (cls.Owner?.GetExportOrNull(o.Name + "_GEN_VARIABLE", StringComparison.OrdinalIgnoreCase) is { } found)
+                return found;
+            cls = cls.SuperStruct is { IsNull: false } super ? super.ResolvedObject?.Load() as UStruct : null;
+        }
+        return null;
+    }
+
+    static string Enum(UObject c, string name, string fallback) => Props.Enum(Get(c, name, default(FName)), fallback);
+
     static FTransform LocalOf(UObject c) => new(
-        c.GetOrDefault("RelativeRotation", FRotator.ZeroRotator).Quaternion(),
-        c.GetOrDefault("RelativeLocation", FVector.ZeroVector),
-        c.GetOrDefault("RelativeScale3D", FVector.OneVector));
+        Get(c, "RelativeRotation", FRotator.ZeroRotator).Quaternion(),
+        Get(c, "RelativeLocation", FVector.ZeroVector),
+        Get(c, "RelativeScale3D", FVector.OneVector));
 
     static FTransform WorldOf(UObject c, Dictionary<string, UObject> components, Dictionary<string, FTransform> cache, int depth)
     {
@@ -194,12 +229,12 @@ public static class Maps
         {
             case "StaticMeshComponent" or "InstancedStaticMeshComponent" or "HierarchicalInstancedStaticMeshComponent" or "FoliageInstancedStaticMeshComponent":
             {
-                w.WriteString("mesh", Asset(s, r, c.GetOrDefault<FPackageIndex?>("StaticMesh")));
+                w.WriteString("mesh", Asset(s, r, Get<FPackageIndex?>(c, "StaticMesh", null)));
                 w.WriteStartArray("materials");
-                foreach (var m in c.GetOrDefault<FPackageIndex[]>("OverrideMaterials", []))
+                foreach (var m in Get(c, "OverrideMaterials", Array.Empty<FPackageIndex>()))
                     w.WriteStringValue(Asset(s, r, m));
                 w.WriteEndArray();
-                w.WriteBoolean("shadows", c.GetOrDefault("CastShadow", true));
+                w.WriteBoolean("shadows", Get(c, "CastShadow", true));
                 if (c is UInstancedStaticMeshComponent ism)
                 {
                     w.WriteStartArray("instances");
@@ -217,43 +252,43 @@ public static class Maps
             {
                 var directional = c.ExportType == "DirectionalLightComponent";
                 var local = !directional && c.ExportType != "SkyLightComponent";
-                var intensity = c.GetOrDefault("Intensity", directional ? 10f : local ? 5000f : 1f);
+                var intensity = Get(c, "Intensity", directional ? 10f : local ? 5000f : 1f);
                 var units = Enum(c, "IntensityUnits", "Unitless");
                 w.WriteNumber("intensity", intensity);
                 w.WriteString("units", units);
-                var color = c.GetOrDefault("LightColor", new FColor(255, 255, 255, 255));
+                var color = Get(c, "LightColor", new FColor(255, 255, 255, 255));
                 w.Floats("color", color.R, color.G, color.B);
-                w.WriteBoolean("use_temperature", c.GetOrDefault("bUseTemperature", false));
-                w.WriteNumber("temperature", c.GetOrDefault("Temperature", 6500f));
-                w.WriteBoolean("shadows", c.GetOrDefault("CastShadows", true));
-                w.WriteNumber("radius", c.GetOrDefault("AttenuationRadius", 1000f));
-                w.WriteBoolean("inverse_squared", c.GetOrDefault("bUseInverseSquaredFalloff", true));
-                w.WriteNumber("inner_cone", c.GetOrDefault("InnerConeAngle", 0f));
-                w.WriteNumber("outer_cone", c.GetOrDefault("OuterConeAngle", c.ExportType == "SpotLightComponent" ? 44f : 0f));
-                w.WriteNumber("width", c.GetOrDefault("SourceWidth", 64f));
-                w.WriteNumber("height", c.GetOrDefault("SourceHeight", 64f));
-                w.WriteNumber("barn_angle", c.GetOrDefault("BarnDoorAngle", 88f));
+                w.WriteBoolean("use_temperature", Get(c, "bUseTemperature", false));
+                w.WriteNumber("temperature", Get(c, "Temperature", 6500f));
+                w.WriteBoolean("shadows", Get(c, "CastShadows", true));
+                w.WriteNumber("radius", Get(c, "AttenuationRadius", 1000f));
+                w.WriteBoolean("inverse_squared", Get(c, "bUseInverseSquaredFalloff", true));
+                w.WriteNumber("inner_cone", Get(c, "InnerConeAngle", 0f));
+                w.WriteNumber("outer_cone", Get(c, "OuterConeAngle", c.ExportType == "SpotLightComponent" ? 44f : 0f));
+                w.WriteNumber("width", Get(c, "SourceWidth", 64f));
+                w.WriteNumber("height", Get(c, "SourceHeight", 64f));
+                w.WriteNumber("barn_angle", Get(c, "BarnDoorAngle", 88f));
                 break;
             }
             case "CameraComponent" or "CineCameraComponent":
-                w.WriteNumber("fov", c.GetOrDefault("FieldOfView", 90f));
-                w.WriteNumber("aspect", c.GetOrDefault("AspectRatio", 1.777778f));
+                w.WriteNumber("fov", Get(c, "FieldOfView", 90f));
+                w.WriteNumber("aspect", Get(c, "AspectRatio", 1.777778f));
                 w.WriteBoolean("orthographic", Enum(c, "ProjectionMode", "Perspective") == "Orthographic");
-                w.WriteNumber("ortho_width", c.GetOrDefault("OrthoWidth", 512f));
+                w.WriteNumber("ortho_width", Get(c, "OrthoWidth", 512f));
                 break;
             case "DecalComponent":
             {
-                w.WriteString("material", Asset(s, r, c.GetOrDefault<FPackageIndex?>("DecalMaterial")));
-                var size = c.GetOrDefault("DecalSize", new FVector(128, 256, 256));
+                w.WriteString("material", Asset(s, r, Get<FPackageIndex?>(c, "DecalMaterial", null)));
+                var size = Get(c, "DecalSize", new FVector(128, 256, 256));
                 w.Floats("size", size.X, size.Y, size.Z);
                 break;
             }
             case "ExponentialHeightFogComponent":
             {
-                w.WriteNumber("density", c.GetOrDefault("FogDensity", 0.02f));
-                w.WriteNumber("falloff", c.GetOrDefault("FogHeightFalloff", 0.2f));
-                w.WriteNumber("start", c.GetOrDefault("StartDistance", 0f));
-                var color = c.GetOrDefault("FogInscatteringLuminance", c.GetOrDefault("FogInscatteringColor", new FLinearColor(0.447f, 0.638f, 1f, 1f)));
+                w.WriteNumber("density", Get(c, "FogDensity", 0.02f));
+                w.WriteNumber("falloff", Get(c, "FogHeightFalloff", 0.2f));
+                w.WriteNumber("start", Get(c, "StartDistance", 0f));
+                var color = Get(c, "FogInscatteringLuminance", Get(c, "FogInscatteringColor", new FLinearColor(0.447f, 0.638f, 1f, 1f)));
                 w.Floats("color", color.R, color.G, color.B);
                 break;
             }
@@ -355,16 +390,6 @@ public static class Maps
         }
         w.WriteEndArray();
         w.WriteEndObject();
-    }
-
-    // An enum property's value without its type ("ELightUnits::Candelas" is Candelas).
-    static string Enum(UObject c, string name, string fallback)
-    {
-        var v = c.GetOrDefault<FName>(name);
-        if (v.IsNone || v.Text == "")
-            return fallback;
-        var text = v.Text;
-        return text[(text.LastIndexOf(':') + 1)..];
     }
 
     // A component vertex's texel: each subsection keeps its edge vertices twice.

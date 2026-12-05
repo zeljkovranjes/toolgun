@@ -39,6 +39,7 @@ Custom_Draw :: union {
 	Lod_Draw,
 	Material_Draw,
 	Unity_Draw,
+	Unreal_Draw,
 }
 
 @(private = "file")
@@ -105,6 +106,8 @@ render :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
 					material_draw(box, d)
 				case Unity_Draw:
 					unity_draw(box, d)
+				case Unreal_Draw:
+					unreal_draw(box, d)
 				}
 			}
 		case .None, .Image, .OverlayColorStart, .OverlayColorEnd:

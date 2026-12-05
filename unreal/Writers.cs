@@ -1,6 +1,7 @@
 // Which writer takes an asset, by its class.
 using CUE4Parse.UE4.Assets;
 using CUE4Parse.UE4.Assets.Exports;
+using CUE4Parse.UE4.Objects.UObject;
 using CUE4Parse.UE4.Assets.Exports.SkeletalMesh;
 using CUE4Parse.UE4.Assets.Exports.StaticMesh;
 using CUE4Parse.UE4.Assets.Exports.Texture;
@@ -35,5 +36,22 @@ public static class Writers
                 r.Error = $"{main.ExportType} is not imported";
                 break;
         }
+    }
+}
+
+public static class Props
+{
+    // An enum property's value without its type ("ELightUnits::Candelas" is
+    // Candelas), fallback when it is unset or kept as a bare number. Asking
+    // GetOrDefault for a string gives the fallback for every enum.
+    public static string Enum(IPropertyHolder h, string name, string fallback) =>
+        h.TryGetValue(out FName v, name) ? Enum(v, fallback) : fallback;
+
+    public static string Enum(FName v, string fallback)
+    {
+        if (v.IsNone || v.Text == "")
+            return fallback;
+        var text = v.Text;
+        return text[(text.LastIndexOf(':') + 1)..];
     }
 }

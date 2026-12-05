@@ -116,6 +116,8 @@ shot_parse :: proc(args: []string) {
 				shot.window = .Material
 			case "unity":
 				shot.window = .Unity
+			case "unreal":
+				shot.window = .Unreal
 			case:
 				shot.window = .Main
 			}
@@ -171,6 +173,8 @@ shot_parse :: proc(args: []string) {
 			material_shot_flag(args[i], value)
 		case "--unity-source", "--unity-kind", "--unity-search", "--unity-folder", "--unity-sort", "--unity-select", "--unity-cursor", "--unity-to", "--unity-import":
 			unity_shot_flag(args[i], value)
+		case "--unreal-source", "--unreal-engine", "--unreal-mappings", "--unreal-kind", "--unreal-search", "--unreal-folder", "--unreal-sort", "--unreal-select", "--unreal-cursor", "--unreal-to", "--unreal-import":
+			unreal_shot_flag(args[i], value)
 		case "--editor", "--editor-side":
 			clip_editor_shot_flag(args[i], value)
 		case "--folder":
@@ -271,6 +275,7 @@ shot_start :: proc() {
 	lod_shot_start()
 	material_shot_start()
 	unity_shot_start()
+	unreal_shot_start()
 }
 
 // Asks for the next frame to be saved once no job has run for a few frames.

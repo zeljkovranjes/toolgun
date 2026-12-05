@@ -80,7 +80,7 @@ public static class Animations
             w.WriteString("skeleton", Paths.Package(skeleton.GetPathName()));
             w.WriteNumber("fps", fps);
             w.WriteNumber("frames", frames);
-            w.WriteBoolean("additive", seq.GetOrDefault("AdditiveAnimType", "AAT_None") is not ("AAT_None" or "EAdditiveAnimationType::AAT_None"));
+            w.WriteBoolean("additive", Props.Enum(seq, "AdditiveAnimType", "AAT_None") != "AAT_None");
             w.WriteString("root_motion", seq.GetOrDefault<bool>("bEnableRootMotion") ? "enabled" : "none");
             w.WriteStartArray("bones");
             for (var b = 0; b < n; b++)
