@@ -55,7 +55,7 @@ u16_ :: proc(b: ^Bin) -> u16 {
 	if s == nil {
 		return 0
 	}
-	v, _ := b.big ? endian.get_u16(s, .Big) : endian.get_u16(s, .Little)
+	v, _ := endian.get_u16(s, b.big ? .Big : .Little)
 	return v
 }
 
@@ -65,7 +65,7 @@ u32_ :: proc(b: ^Bin) -> u32 {
 	if s == nil {
 		return 0
 	}
-	v, _ := b.big ? endian.get_u32(s, .Big) : endian.get_u32(s, .Little)
+	v, _ := endian.get_u32(s, b.big ? .Big : .Little)
 	return v
 }
 
@@ -75,7 +75,7 @@ u64_ :: proc(b: ^Bin) -> u64 {
 	if s == nil {
 		return 0
 	}
-	v, _ := b.big ? endian.get_u64(s, .Big) : endian.get_u64(s, .Little)
+	v, _ := endian.get_u64(s, b.big ? .Big : .Little)
 	return v
 }
 
