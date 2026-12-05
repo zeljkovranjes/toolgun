@@ -72,6 +72,9 @@ Face_Transfer :: struct {
 	factor_seconds:           f64,
 	solve_seconds:            f64,
 	free_points:              int,
+	// Target points round the eyes and the mouth held to the source's rims:
+	// (target point, source point) pairs.
+	rim_pairs:                [][2]i32,
 	notes:                    []string,
 }
 
@@ -295,6 +298,12 @@ face_transfer :: proc(
 	turn := matrix_f64(similarity.rotation)
 	point_delta := make([][3]f32, len(source.points), context.temp_allocator)
 	gradients := make([][]matrix[3, 3]f64, len(shapes), context.temp_allocator)
+	rims := face_rims(&result, skin_index, similarity)
+	result.rim_pairs = make([][2]i32, len(rims))
+	for r, k in rims {
+		result.rim_pairs[k] = {r.point, r.source}
+	}
+	rim_moves := make([][][3]f32, len(shapes), context.temp_allocator)
 	for shape, si in shapes {
 		source_point_deltas(source, source_meshes, shape, point_delta)
 		g := make([]matrix[3, 3]f64, len(target.triangles), context.temp_allocator)
@@ -317,6 +326,11 @@ face_transfer :: proc(
 			g[i] = (1 / f64(to - from)) * sum
 		}
 		gradients[si] = g
+		moves := make([][3]f32, len(rims), context.temp_allocator)
+		for r, k in rims {
+			moves[k] = r.scale * (similarity.scale * (similarity.rotation * point_delta[r.source]))
+		}
+		rim_moves[si] = moves
 	}
 
 	// The points free to move: those of triangles some shape changes, and
@@ -349,20 +363,24 @@ face_transfer :: proc(
 		}
 		free = grown
 	}
+	// The rims are free whatever moves them.
+	for r in rims {
+		free[r.point] = true
+	}
 
 	displacement := make([][][3]f32, len(shapes), context.temp_allocator)
 	for &d in displacement {
 		d = make([][3]f32, len(target.points), context.temp_allocator)
 	}
 	factor_start := time.tick_now()
-	system, system_ok := build_system(target, free, workers)
+	system, system_ok := build_system(target, free, rims, workers)
 	result.free_points = system.points
 	result.factor_seconds = time.duration_seconds(time.tick_since(factor_start))
 	if !system_ok {
 		return result, "the transfer's system could not be factored"
 	}
 	solve_start := time.tick_now()
-	solve_shapes(&system, target, gradients, displacement)
+	solve_shapes(&system, target, gradients, rims, rim_moves, displacement)
 	destroy_system(&system)
 	result.solve_seconds = time.duration_seconds(time.tick_since(solve_start))
 
@@ -557,8 +575,104 @@ face_unmatched :: proc(target: ^Face_Head, markers: Face_Markers, matched, keep:
 	return total > 0 ? f32(missing) / f32(total) : 0
 }
 
+// A target point on the rim of an eye or the mouth (an open edge of its
+// skin), the fitted source rim point over it, and how much the source's
+// move is stretched per axis to the target's opening.
+@(private = "file")
+Rim :: struct {
+	point:  i32,
+	source: i32,
+	scale:  [3]f32,
+}
+
+// Rims: the target's open edges round each eye and the mouth, paired with
+// the nearest open edge of the fitted source's same opening. A blink moves
+// the source's lid edge across its eye; the target's lid edge has to cross
+// the target's eye, whatever the lids' shapes, so it follows the source's
+// edge scaled by the openings' widths and heights. Openings only one head
+// has (a mouth closed by a mouth bag) have no rims.
+@(private = "file")
+face_rims :: proc(result: ^Face_Transfer, skin_index: []i32, similarity: Face_Similarity) -> []Rim {
+	Opening :: struct {
+		plus, minus, top, bottom: Face_Landmark,
+	}
+	openings := [3]Opening {
+		{.Eye_Outer_Left, .Eye_Inner_Left, .Lid_Upper_Left, .Lid_Lower_Left},
+		{.Eye_Inner_Right, .Eye_Outer_Right, .Lid_Upper_Right, .Lid_Lower_Right},
+		{.Mouth_Left, .Mouth_Right, .Lip_Upper, .Lip_Lower},
+	}
+	source, target := &result.source, &result.target
+	sm, tm := result.source_markers, result.target_markers
+	rims := make([dynamic]Rim, context.temp_allocator)
+	for o in openings {
+		if !(sm[o.plus].found && sm[o.minus].found && sm[o.top].found && sm[o.bottom].found && tm[o.plus].found && tm[o.minus].found && tm[o.top].found && tm[o.bottom].found) {
+			continue
+		}
+		source_width := abs(sm[o.plus].position.x - sm[o.minus].position.x) * similarity.scale
+		source_height := abs(sm[o.top].position.y - sm[o.bottom].position.y) * similarity.scale
+		width := abs(tm[o.plus].position.x - tm[o.minus].position.x)
+		height := abs(tm[o.top].position.y - tm[o.bottom].position.y)
+		if source_width <= 0 || source_height <= 0 || width <= 0 || height <= 0 {
+			continue
+		}
+		scale := [3]f32{clamp(width / source_width, 0.25, 4), clamp(height / source_height, 0.25, 4), 1}
+		// Near the opening's outline: an ellipse through its corners and the
+		// middle of its lids (a lid's far edge, such as a lash shelf's, is
+		// not its rim).
+		center := [3]f32{(tm[o.plus].position.x + tm[o.minus].position.x) * 0.5, (tm[o.top].position.y + tm[o.bottom].position.y) * 0.5, (tm[o.plus].position.z + tm[o.minus].position.z + tm[o.top].position.z + tm[o.bottom].position.z) * 0.25}
+		half := [2]f32{width * 0.5, height * 0.5}
+		inside :: proc(p, center: [3]f32, half: [2]f32) -> bool {
+			e := (p.xy - center.xy) / half
+			r := linalg.length(e)
+			return r > 0.6 && r < 1.35 && p.z > center.z - half.x * 1.4
+		}
+		// The fitted source's rim points of this opening.
+		near := make([dynamic]i32, context.temp_allocator)
+		for p, i in source.points {
+			_ = p
+			if k := skin_index[i]; k >= 0 && source.boundary[i] && inside(result.fitted[k], center, half) {
+				append(&near, i32(i))
+			}
+		}
+		if len(near) == 0 {
+			continue
+		}
+		// Each target rim point, with the nearest fitted source rim point;
+		// an opening counts only when both its lids (or lips) have rims, so
+		// a lid's far edge alone (a lash shelf over an eye in a closed
+		// socket) does not drag the face.
+		reach := width * 0.25
+		found := make([dynamic]Rim, context.temp_allocator)
+		above, below := 0, 0
+		for p, i in target.points {
+			if !target.boundary[i] || target.part[i] != .Skin || !target.in_head[i] || !inside(p, center, half) {
+				continue
+			}
+			best, best_d := i32(-1), reach * reach
+			for s in near {
+				if d := linalg.length2(result.fitted[skin_index[s]] - p); d < best_d {
+					best, best_d = s, d
+				}
+			}
+			if best >= 0 {
+				append(&found, Rim{point = i32(i), source = best, scale = scale})
+				if p.y > center.y + half.y * 0.4 {
+					above += 1
+				} else if p.y < center.y - half.y * 0.4 {
+					below += 1
+				}
+			}
+		}
+		if above >= 3 && below >= 3 {
+			append(&rims, ..found[:])
+		}
+	}
+	return rims[:]
+}
+
 // The transfer's normal matrix: Sumner's A^T A over the free points and a
-// fourth vertex per triangle that touches one, factored.
+// fourth vertex per triangle that touches one, plus the rims' holds,
+// factored.
 @(private = "file")
 Transfer_System :: struct {
 	// Node of each target point (-1: held still), and of each triangle's
@@ -571,12 +685,14 @@ Transfer_System :: struct {
 	// column of the gradient, on its four nodes.
 	weight:           []f64,
 	coefficients:     [][3][4]f64,
+	// How hard each rim point is held to its move.
+	rim_weight:       f64,
 	factor:           Rig_Cholesky,
 	position:         []i32,
 }
 
 @(private = "file")
-build_system :: proc(target: ^Face_Head, free: []bool, workers: int) -> (s: Transfer_System, ok: bool) {
+build_system :: proc(target: ^Face_Head, free: []bool, rims: []Rim, workers: int) -> (s: Transfer_System, ok: bool) {
 	s.node_of_point = make([]i32, len(target.points), context.temp_allocator)
 	slice.fill(s.node_of_point, -1)
 	positions := make([dynamic][3]f32, context.temp_allocator)
@@ -658,6 +774,20 @@ build_system :: proc(target: ^Face_Head, free: []bool, workers: int) -> (s: Tran
 	for &d in diagonal {
 		d += 1e-9 * d + 1e-12
 	}
+	// The rims are held to their moves several times as hard as a point's
+	// triangles hold it on average.
+	if len(rims) > 0 && s.points > 0 {
+		mean: f64 = 0
+		for d in diagonal[:s.points] {
+			mean += d
+		}
+		s.rim_weight = 4 * mean / f64(s.points)
+		for r in rims {
+			if node := s.node_of_point[r.point]; node >= 0 {
+				diagonal[node] += s.rim_weight
+			}
+		}
+	}
 	counts := make([]i32, s.nodes + 1, context.temp_allocator)
 	for key in entries {
 		a, b := i32(key >> 32), i32(key & 0xffffffff)
@@ -696,9 +826,10 @@ destroy_system :: proc(s: ^Transfer_System) {
 }
 
 // Each shape's displacements of the free points: A^T (Q - I) per shape and
-// axis, back-substituted RIG_CHOLESKY_LANES columns at a time.
+// axis, plus the rims' held moves, back-substituted RIG_CHOLESKY_LANES
+// columns at a time.
 @(private = "file")
-solve_shapes :: proc(s: ^Transfer_System, target: ^Face_Head, gradients: [][]matrix[3, 3]f64, out: [][][3]f32) {
+solve_shapes :: proc(s: ^Transfer_System, target: ^Face_Head, gradients: [][]matrix[3, 3]f64, rims: []Rim, rim_moves: [][][3]f32, out: [][][3]f32) {
 	if s.nodes == 0 {
 		return
 	}
@@ -728,6 +859,15 @@ solve_shapes :: proc(s: ^Transfer_System, target: ^Face_Head, gradients: [][]mat
 						}
 					}
 				}
+			}
+		}
+		for r, k in rims {
+			node := s.node_of_point[r.point]
+			if node < 0 {
+				continue
+			}
+			for column in first ..< last {
+				lanes[s.position[node]][column - first] += s.rim_weight * f64(rim_moves[column / 3][k][column % 3])
 			}
 		}
 		rig_cholesky_solve(&s.factor, lanes)

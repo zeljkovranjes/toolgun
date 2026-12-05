@@ -141,6 +141,7 @@ face_transfer_command :: proc(s: usecases.Services, args: []string) -> int {
 	}
 	fmt.printfln("markers    source from %s and %s; target from %s and %s", t.source_notes.eyes, t.source_notes.mouth, t.target_notes.eyes, t.target_notes.mouth)
 	fmt.printfln("matched    %.0f%% of the target's face (%.0f%% has no source triangle over it)", 100 * (1 - t.unmatched), 100 * t.unmatched)
+	fmt.printfln("rims       %d points round the eyes and mouth follow the source's", len(t.rim_pairs))
 	fmt.println()
 	for line in presenters.face_part_lines(t.target) {
 		fmt.printfln("  target %s", line)

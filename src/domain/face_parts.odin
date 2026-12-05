@@ -17,8 +17,8 @@ carry_parts :: proc(result: ^Face_Transfer, source_meshes: []Mesh, shapes: []Fac
 	turn := similarity.rotation
 	turn_back := linalg.transpose(turn)
 
-	// Eyes: a shared centre per side (the side's largest part), the
-	// source's eye of that side.
+	// Eyes: the side's centre of turning (the sphere through its largest
+	// part), the source's eye of that side.
 	Eye :: struct {
 		center:        [3]f32,
 		source_points: [dynamic]i32,
@@ -27,15 +27,7 @@ carry_parts :: proc(result: ^Face_Transfer, source_meshes: []Mesh, shapes: []Fac
 	eyes: [2]Eye
 	for side in 0 ..< 2 {
 		part := side == 0 ? Face_Part.Eye_Left : Face_Part.Eye_Right
-		largest := -1
-		for c, i in target.components {
-			if c.part == part && (largest < 0 || c.points > target.components[largest].points) {
-				largest = i
-			}
-		}
-		if largest >= 0 {
-			eyes[side].center = target.components[largest].center
-		}
+		eyes[side].center = target.eye_centers[side]
 		eyes[side].source_points = make([dynamic]i32, context.temp_allocator)
 		eyes[side].target_points = make([dynamic]i32, context.temp_allocator)
 		for p, i in source.part {
@@ -65,6 +57,9 @@ carry_parts :: proc(result: ^Face_Transfer, source_meshes: []Mesh, shapes: []Fac
 	}
 
 	// Attached points: the skin under each, and how much they follow it.
+	// Parts lying on the skin (brows, lashes, beards) bend with it point by
+	// point; parts standing off it (glasses, headphones, hair buns) move
+	// whole, as the skin under their near points moves on average.
 	Ride :: struct {
 		point:    i32,
 		triangle: i32,
@@ -78,6 +73,7 @@ carry_parts :: proc(result: ^Face_Transfer, source_meshes: []Mesh, shapes: []Fac
 	}
 	skin_tree := face_bvh_make(target.points, target.triangles, skin_keep, context.temp_allocator)
 	near, far := target.height * 0.01, target.height * 0.08
+	on_skin := make([]int, len(target.components), context.temp_allocator)
 	for part, i in target.part {
 		if part != .Attached {
 			continue
@@ -87,9 +83,33 @@ carry_parts :: proc(result: ^Face_Transfer, source_meshes: []Mesh, shapes: []Fac
 			continue
 		}
 		distance := linalg.length(q - target.points[i])
+		if distance <= near * 2 {
+			on_skin[target.component[i]] += 1
+		}
 		weight := clamp(1 - (distance - near) / (far - near), 0, 1)
 		if weight > 0 {
 			append(&rides, Ride{point = i32(i), triangle = i32(t), bary = bary, weight = weight})
+		}
+	}
+	// Per rigid part, its riders (indices into rides) and its points.
+	Rigid :: struct {
+		rides:  [dynamic]int,
+		points: [dynamic]i32,
+	}
+	rigid := make(map[i32]Rigid, 8, context.temp_allocator)
+	for c, k in target.components {
+		if c.part == .Attached && on_skin[k] * 2 < c.points {
+			rigid[i32(k)] = {rides = make([dynamic]int, context.temp_allocator), points = make([dynamic]i32, context.temp_allocator)}
+		}
+	}
+	for r, k in rides {
+		if g, ok := &rigid[target.component[r.point]]; ok {
+			append(&g.rides, k)
+		}
+	}
+	for _, i in target.points {
+		if g, ok := &rigid[target.component[i]]; ok {
+			append(&g.points, i32(i))
 		}
 	}
 
@@ -154,6 +174,26 @@ carry_parts :: proc(result: ^Face_Transfer, source_meshes: []Mesh, shapes: []Fac
 			t := target.triangles[r.triangle]
 			under := d[t[0]] * r.bary[0] + d[t[1]] * r.bary[1] + d[t[2]] * r.bary[2]
 			d[r.point] = under * r.weight
+		}
+		for _, g in rigid {
+			if len(g.rides) < 3 {
+				continue
+			}
+			from := make([][3]f32, len(g.rides), context.temp_allocator)
+			to := make([][3]f32, len(g.rides), context.temp_allocator)
+			weights := make([]f32, len(g.rides), context.temp_allocator)
+			for k, j in g.rides {
+				r := rides[k]
+				t := target.triangles[r.triangle]
+				from[j] = target.points[r.point]
+				to[j] = from[j] + d[t[0]] * r.bary[0] + d[t[1]] * r.bary[1] + d[t[2]] * r.bary[2]
+				weights[j] = r.weight
+			}
+			rotation, _, a, b := face_fit_rotation(from, to, weights)
+			for i in g.points {
+				p := target.points[i]
+				d[i] = rotation * (p - a) + b - p
+			}
 		}
 	}
 }
@@ -228,32 +268,19 @@ face_quality :: proc(target: ^Face_Head, deformed: [][3]f32, d: [][3]f32, normal
 			}
 		}
 	}
-	// Eyelids inside the eyes.
-	for part in ([2]Face_Part{.Eye_Left, .Eye_Right}) {
-		largest := -1
-		for c, i in target.components {
-			if c.part == part && (largest < 0 || c.points > target.components[largest].points) {
-				largest = i
-			}
-		}
-		if largest < 0 {
+	// Eyelids inside the eyes: skin outside an eyeball's sphere at rest that
+	// sinks into it by more than a margin.
+	margin := h * 0.002
+	for side in 0 ..< 2 {
+		center, radius := target.eye_centers[side], target.eye_radii[side]
+		if radius <= 0 {
 			continue
 		}
-		center := target.components[largest].center
-		radius: f32 = 0
-		count := 0
-		for p, i in target.points {
-			if target.component[i] == i32(largest) {
-				radius += linalg.length(p - center)
-				count += 1
-			}
-		}
-		radius /= f32(max(count, 1))
 		for p, i in target.points {
 			if target.part[i] != .Skin || d[i] == {} || linalg.length(p - center) > radius * 1.6 {
 				continue
 			}
-			if linalg.length(deformed[i] - center) < radius * 0.95 && linalg.length(p - center) >= radius * 0.95 {
+			if linalg.length(deformed[i] - center) < radius * 0.95 - margin && linalg.length(p - center) >= radius * 0.95 {
 				q.lids_in_eyes += 1
 			}
 		}

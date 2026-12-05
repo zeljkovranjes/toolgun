@@ -355,11 +355,24 @@ face_markers_write :: proc(s: Services, path: string, transfer: domain.Face_Tran
 }
 
 // Writes the heads as OBJ files to look at, in folder: source.obj and
-// target.obj (canonical frames, the parts as groups), fitted.obj (the
-// source's skin fitted onto the target) and markers.txt.
+// target.obj (canonical frames, a group per connected part named after its
+// kind and number, each part described in a comment), fitted.obj (the
+// source's skin fitted onto the target), markers.txt, and per shape
+// shape-NN-NAME.obj with only the target's points as the shape moves them
+// (in target.obj's order, for its faces).
 face_write_obj :: proc(s: Services, folder: string, result: Face_Result) -> (error: string) {
 	head_obj :: proc(head: domain.Face_Head, points: [][3]f32, skin_only: bool) -> string {
 		b := strings.builder_make(context.temp_allocator)
+		fmt.sbprintf(&b, "# head low %.4f %.4f %.4f high %.4f %.4f %.4f\n", head.low.x, head.low.y, head.low.z, head.high.x, head.high.y, head.high.z)
+		in_head := make([]int, len(head.components), context.temp_allocator)
+		for inside, i in head.in_head {
+			if inside {
+				in_head[head.component[i]] += 1
+			}
+		}
+		for c, k in head.components {
+			fmt.sbprintf(&b, "# part %d %s points %d in-head %d triangles %d centre %.4f %.4f %.4f size %.4f %.4f %.4f mesh '%s' material '%s'\n", k, domain.FACE_PART_KEYS[c.part], c.points, in_head[k], c.triangles, c.center.x, c.center.y, c.center.z, c.high.x - c.low.x, c.high.y - c.low.y, c.high.z - c.low.z, c.name, c.material)
+		}
 		index := make([]int, len(head.points), context.temp_allocator)
 		count := 0
 		for p, i in head.points {
@@ -372,12 +385,19 @@ face_write_obj :: proc(s: Services, folder: string, result: Face_Result) -> (err
 			q := points == nil ? p : points[count - 1]
 			fmt.sbprintf(&b, "v %.5f %.5f %.5f\n", q.x, q.y, q.z)
 		}
-		for part in domain.Face_Part {
-			fmt.sbprintf(&b, "g %s\n", domain.FACE_PART_KEYS[part])
-			for t in head.triangles {
-				if head.part[t[0]] != part || index[t[0]] < 0 || index[t[1]] < 0 || index[t[2]] < 0 {
-					continue
-				}
+		by_component := make([][dynamic]int, len(head.components), context.temp_allocator)
+		for t, i in head.triangles {
+			if index[t[0]] >= 0 && index[t[1]] >= 0 && index[t[2]] >= 0 {
+				append(&by_component[head.component[t[0]]], i)
+			}
+		}
+		for list, k in by_component {
+			if len(list) == 0 {
+				continue
+			}
+			fmt.sbprintf(&b, "g %s %d\n", domain.FACE_PART_KEYS[head.components[k].part], k)
+			for i in list {
+				t := head.triangles[i]
 				fmt.sbprintf(&b, "f %d %d %d\n", index[t[0]], index[t[1]], index[t[2]])
 			}
 		}
@@ -397,6 +417,33 @@ face_write_obj :: proc(s: Services, folder: string, result: Face_Result) -> (err
 	text := face_markers_text(t.source.front, t.target.front, t.source_markers, t.target_markers, context.temp_allocator)
 	if !write_bytes(s, join({folder, "markers.txt"}, context.temp_allocator), transmute([]byte)text) {
 		return "cannot write markers.txt"
+	}
+	rims := strings.builder_make(context.temp_allocator)
+	for pair in t.rim_pairs {
+		p, q := t.target.points[pair[0]], t.source.points[pair[1]]
+		fmt.sbprintf(&rims, "%d %.5f %.5f %.5f %d %.5f %.5f %.5f\n", pair[0], p.x, p.y, p.z, pair[1], q.x, q.y, q.z)
+	}
+	if !write_bytes(s, join({folder, "rims.txt"}, context.temp_allocator), transmute([]byte)strings.to_string(rims)) {
+		return "cannot write rims.txt"
+	}
+	moved := make([][3]f32, len(t.target.points), context.temp_allocator)
+	for shape, si in t.shapes {
+		copy(moved, t.target.points)
+		for deltas, m in shape.deltas {
+			for delta, v in deltas {
+				if p := t.target.point_of[m][v]; p >= 0 {
+					moved[p] = t.target.points[p] + t.target.rotation * delta
+				}
+			}
+		}
+		b := strings.builder_make(context.temp_allocator)
+		for p in moved {
+			fmt.sbprintf(&b, "v %.5f %.5f %.5f\n", p.x, p.y, p.z)
+		}
+		name := join({folder, fmt.tprintf("shape-%02d-%s.obj", si, shape.name)}, context.temp_allocator)
+		if !write_bytes(s, name, transmute([]byte)strings.to_string(b)) {
+			return fmt.aprintf("cannot write %s", name)
+		}
 	}
 	return ""
 }

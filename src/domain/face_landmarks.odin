@@ -13,6 +13,10 @@ Face_Landmark :: enum u8 {
 	Eye_Inner_Left,
 	Eye_Inner_Right,
 	Eye_Outer_Right,
+	Lid_Upper_Left,
+	Lid_Lower_Left,
+	Lid_Upper_Right,
+	Lid_Lower_Right,
 	Brow_Mid,
 	Nose_Tip,
 	Lip_Upper,
@@ -30,6 +34,10 @@ FACE_LANDMARK_NAMES := [Face_Landmark]string {
 	.Eye_Inner_Left  = "eye_inner_l",
 	.Eye_Inner_Right = "eye_inner_r",
 	.Eye_Outer_Right = "eye_outer_r",
+	.Lid_Upper_Left  = "lid_upper_l",
+	.Lid_Lower_Left  = "lid_lower_l",
+	.Lid_Upper_Right = "lid_upper_r",
+	.Lid_Lower_Right = "lid_lower_r",
 	.Brow_Mid        = "brow_mid",
 	.Nose_Tip        = "nose_tip",
 	.Lip_Upper       = "lip_upper",
@@ -47,6 +55,10 @@ FACE_LANDMARK_LABELS := [Face_Landmark]string {
 	.Eye_Inner_Left  = "Left eye, inner corner",
 	.Eye_Inner_Right = "Right eye, inner corner",
 	.Eye_Outer_Right = "Right eye, outer corner",
+	.Lid_Upper_Left  = "Left upper eyelid",
+	.Lid_Lower_Left  = "Left lower eyelid",
+	.Lid_Upper_Right = "Right upper eyelid",
+	.Lid_Lower_Right = "Right lower eyelid",
 	.Brow_Mid        = "Between the brows",
 	.Nose_Tip        = "Nose tip",
 	.Lip_Upper       = "Upper lip",
@@ -106,30 +118,26 @@ face_landmarks_detect :: proc(head: ^Face_Head) -> (markers: Face_Markers, notes
 	w, h := head.width, head.height
 	x0 := head.center.x
 	loops := skin_loops(head)
+	front := skin_front_grid(head)
 
-	// Eyes: eyeballs, else a symmetric pair of holes in the skin.
+	// Eyes: eyeballs, else a symmetric pair of holes in the skin. Each eye's
+	// outline: its corners and the middle of its lids.
 	eye_l, eye_r: [3]f32
 	eye_radius: f32
-	eyes_found := false
-	left_eye, right_eye := -1, -1
-	for c, i in head.components {
-		if c.part == .Eye_Left && (left_eye < 0 || c.points > head.components[left_eye].points) {
-			left_eye = i
+	eyes_found, lids_found := false, false
+	outline_l, outline_r: Eye_Outline
+	if head.eye_radii[0] > 0 && head.eye_radii[1] > 0 {
+		eye_l, eye_r = head.eye_centers[0], head.eye_centers[1]
+		eye_radius = (head.eye_radii[0] + head.eye_radii[1]) * 0.5
+		ok_l, ok_r: bool
+		outline_l, ok_l = eyeball_outline(head, front, skin[:], .Eye_Left, eye_radius)
+		outline_r, ok_r = eyeball_outline(head, front, skin[:], .Eye_Right, eye_radius)
+		lids_found = ok_l && ok_r
+		if !lids_found {
+			// The skin's front at the eyeballs' sides.
+			outline_l = {plus = surface_front(head, skin[:], eye_l + {eye_radius * 0.95, 0, 0}, eye_radius * 0.15), minus = surface_front(head, skin[:], eye_l - {eye_radius * 0.95, 0, 0}, eye_radius * 0.15)}
+			outline_r = {plus = surface_front(head, skin[:], eye_r + {eye_radius * 0.95, 0, 0}, eye_radius * 0.15), minus = surface_front(head, skin[:], eye_r - {eye_radius * 0.95, 0, 0}, eye_radius * 0.15)}
 		}
-		if c.part == .Eye_Right && (right_eye < 0 || c.points > head.components[right_eye].points) {
-			right_eye = i
-		}
-	}
-	outer_l, inner_l, inner_r, outer_r: [3]f32
-	if left_eye >= 0 && right_eye >= 0 {
-		el, er := head.components[left_eye], head.components[right_eye]
-		eye_l, eye_r = el.center, er.center
-		eye_radius = (el.high.x - el.low.x + er.high.x - er.low.x) * 0.25
-		// The corners: where the skin closest to the eyeball's sides is.
-		outer_l = skin_near(head, skin[:], eye_l + {eye_radius * 1.05, 0, 0})
-		inner_l = skin_near(head, skin[:], eye_l - {eye_radius * 1.05, 0, 0})
-		inner_r = skin_near(head, skin[:], eye_r + {eye_radius * 1.05, 0, 0})
-		outer_r = skin_near(head, skin[:], eye_r - {eye_radius * 1.05, 0, 0})
 		eyes_found = true
 		notes.eyes = "eyeballs"
 	} else {
@@ -157,13 +165,17 @@ face_landmarks_detect :: proc(head: ^Face_Head) -> (markers: Face_Markers, notes
 			la, lb := loops[best_a], loops[best_b]
 			eye_l, eye_r = la.center, lb.center
 			eye_radius = (la.high.x - la.low.x + lb.high.x - lb.low.x) * 0.25
-			outer_l = extreme(head, la.points[:], {1, 0, 0})
-			inner_l = extreme(head, la.points[:], {-1, 0, 0})
-			inner_r = extreme(head, lb.points[:], {1, 0, 0})
-			outer_r = extreme(head, lb.points[:], {-1, 0, 0})
-			eyes_found = true
+			outline_l = points_outline(head, la.points[:])
+			outline_r = points_outline(head, lb.points[:])
+			eyes_found, lids_found = true, true
 			notes.eyes = "eye holes"
 		}
+	}
+	// Left eye: its outer corner is on +x; right eye: its inner corner is.
+	outer_l, inner_l, inner_r, outer_r := outline_l.plus, outline_l.minus, outline_r.plus, outline_r.minus
+	if eyes_found {
+		// The plane of symmetry: between the eyes.
+		x0 = (eye_l.x + eye_r.x) * 0.5
 	}
 
 	// The midline: skin near the plane of symmetry.
@@ -243,13 +255,18 @@ face_landmarks_detect :: proc(head: ^Face_Head) -> (markers: Face_Markers, notes
 		set(&markers, .Eye_Inner_Left, inner_l)
 		set(&markers, .Eye_Inner_Right, inner_r)
 		set(&markers, .Eye_Outer_Right, outer_r)
+		if lids_found {
+			set(&markers, .Lid_Upper_Left, outline_l.top)
+			set(&markers, .Lid_Lower_Left, outline_l.bottom)
+			set(&markers, .Lid_Upper_Right, outline_r.top)
+			set(&markers, .Lid_Lower_Right, outline_r.bottom)
+		}
 		if brow, ok := front_at(head, midline[:], eye_y + d * 0.3, d * 0.08); ok {
 			set(&markers, .Brow_Mid, brow)
 		}
 	}
 
-	// The mouth: a hole on the midline below the nose, else the lips'
-	// profile (the slit is the deepest point between the two lips).
+	// The mouth: a hole on the midline below the nose, else the lips' crease.
 	mouth_found := false
 	for l in loops {
 		e := l.high - l.low
@@ -271,45 +288,47 @@ face_landmarks_detect :: proc(head: ^Face_Head) -> (markers: Face_Markers, notes
 	}
 	mouth_y := nose.y - d * 0.5
 	if !mouth_found {
-		// Profile from below the nose to well under it, in steps.
-		steps :: 48
-		profile: [steps]f32
-		ys: [steps]f32
-		points: [steps][3]f32
-		valid: [steps]bool
-		top, bottom := nose.y - d * 0.15, nose.y - d * 1.6
-		for k in 0 ..< steps {
-			y := top + (bottom - top) * f32(k) / (steps - 1)
-			ys[k] = y
-			p, ok := front_at(head, midline[:], y, abs(bottom - top) / steps)
-			profile[k], points[k], valid[k] = p.z, p, ok
+		// The slit: the deepest narrow crease in the skin's front below the
+		// nose (both lips stand ahead of it) that runs out to both sides,
+		// followed sideways to the mouth's corners.
+		step := d * 0.004
+		window := d * 0.07
+		depths := make([dynamic]f32, context.temp_allocator)
+		ys := make([dynamic]f32, context.temp_allocator)
+		for y := nose.y - d * 0.22; y > nose.y - d * 1.2; y -= step {
+			depth, _, ok := crease_at(front, x0, y, window, step)
+			append(&depths, ok ? depth : 0)
+			append(&ys, y)
 		}
-		// The lips: the first two forward bumps; the slit: the deepest
-		// point between them.
-		bumps := make([dynamic]int, 0, 4, context.temp_allocator)
-		for k in 1 ..< steps - 1 {
-			if valid[k] && valid[k - 1] && valid[k + 1] && profile[k] >= profile[k - 1] && profile[k] > profile[k + 1] {
-				append(&bumps, k)
+		best_score: f32 = 0
+		best_y: f32
+		best_ends: [2][3]f32
+		for k in 1 ..< len(depths) - 1 {
+			if depths[k] <= 0 || depths[k] < depths[k - 1] || depths[k] < depths[k + 1] {
+				continue
+			}
+			ends, extent := crease_trace(front, x0, ys[k], depths[k], window, step, d)
+			if score := depths[k] * extent; score > best_score {
+				best_score, best_y, best_ends = score, ys[k], ends
 			}
 		}
-		if len(bumps) >= 2 {
-			upper, lower := bumps[0], bumps[1]
-			slit := upper
-			for k in upper ..= lower {
-				if valid[k] && profile[k] < profile[slit] {
-					slit = k
-				}
+		if best_score > 0 {
+			mouth_y = best_y
+			if upper, ok := lip_at(front, x0, best_y, best_y + d * 0.12, step); ok {
+				set(&markers, .Lip_Upper, upper)
 			}
-			mouth_y = ys[slit]
-			set(&markers, .Lip_Upper, points[upper])
-			set(&markers, .Lip_Lower, points[lower])
-			notes.mouth = "lip profile"
+			if lower, ok := lip_at(front, x0, best_y - d * 0.12, best_y, step); ok {
+				set(&markers, .Lip_Lower, lower)
+			}
+			set(&markers, .Mouth_Left, best_ends[0])
+			set(&markers, .Mouth_Right, best_ends[1])
+			notes.mouth = "lip crease"
 		} else {
+			half := d * 0.42
+			set(&markers, .Mouth_Left, surface_front(head, skin[:], {x0 + half, mouth_y, 0}, w * 0.04))
+			set(&markers, .Mouth_Right, surface_front(head, skin[:], {x0 - half, mouth_y, 0}, w * 0.04))
 			notes.mouth = "head proportions"
 		}
-		half := d * 0.42
-		set(&markers, .Mouth_Left, surface_front(head, skin[:], {x0 + half, mouth_y, 0}, w * 0.04))
-		set(&markers, .Mouth_Right, surface_front(head, skin[:], {x0 - half, mouth_y, 0}, w * 0.04))
 		mouth_found = true
 	} else {
 		mouth_y = (markers[.Mouth_Left].position.y + markers[.Mouth_Right].position.y) * 0.5
@@ -467,4 +486,129 @@ surface_front :: proc(head: ^Face_Head, skin: []i32, p: [3]f32, radius: f32) -> 
 		}
 	}
 	return out
+}
+
+// How deep the skin's front at (x, y) lies behind the lower of the highest
+// fronts just above and just below it, within window: a crease between two
+// bulges (the lips) is deep, a slope is not.
+@(private = "file")
+crease_at :: proc(front: ^Front_Grid, x, y, window, step: f32) -> (depth, z: f32, ok: bool) {
+	z, ok = skin_front_at(front, {x, y, 0})
+	if !ok {
+		return
+	}
+	above, below := f32(-math.F32_MAX), f32(-math.F32_MAX)
+	for s := step; s <= window; s += step {
+		if za, oka := skin_front_at(front, {x, y + s, 0}); oka {
+			above = max(above, za)
+		}
+		if zb, okb := skin_front_at(front, {x, y - s, 0}); okb {
+			below = max(below, zb)
+		}
+	}
+	if above == -math.F32_MAX || below == -math.F32_MAX {
+		return 0, z, false
+	}
+	return min(above, below) - z, z, true
+}
+
+// Follows a crease from (x, y) out to each side while it stays at least a
+// sixth as deep: its ends on the skin (left, right) and how far it runs.
+@(private = "file")
+crease_trace :: proc(front: ^Front_Grid, x, y, depth, window, step, d: f32) -> (ends: [2][3]f32, extent: f32) {
+	stride := d * 0.015
+	for side in 0 ..< 2 {
+		sign: f32 = side == 0 ? 1 : -1
+		cy := y
+		_, z, _ := crease_at(front, x, y, window, step)
+		end := [3]f32{x, y, z}
+		for cx := x + sign * stride; abs(cx - x) < d * 1.2; cx += sign * stride {
+			best, best_y, best_z := f32(0), cy, f32(0)
+			for dy := -window * 0.5; dy <= window * 0.5; dy += step {
+				if k, kz, ok := crease_at(front, cx, cy + dy, window, step); ok && k > best {
+					best, best_y, best_z = k, cy + dy, kz
+				}
+			}
+			if best < depth / 6 {
+				break
+			}
+			cy = best_y
+			end = {cx, cy, best_z}
+			extent += stride
+		}
+		ends[side] = end
+	}
+	return
+}
+
+// The most forward point of the skin's front at x between two heights.
+@(private = "file")
+lip_at :: proc(front: ^Front_Grid, x, low, high, step: f32) -> (p: [3]f32, ok: bool) {
+	best := f32(-math.F32_MAX)
+	for y := low; y <= high; y += step {
+		if z, found := skin_front_at(front, {x, y, 0}); found && z > best {
+			best, p, ok = z, {x, y, z}, true
+		}
+	}
+	return
+}
+
+// An eye's outline: its corners (plus on +x, minus on -x) and the middle of
+// its upper and lower lids.
+@(private = "file")
+Eye_Outline :: struct {
+	plus, minus, top, bottom: [3]f32,
+}
+
+// The outline of points (an eye hole's rim): their ends sideways, and their
+// highest and lowest near the middle.
+@(private = "file")
+points_outline :: proc(head: ^Face_Head, points: []i32) -> (o: Eye_Outline) {
+	o.plus = extreme(head, points, {1, 0, 0})
+	o.minus = extreme(head, points, {-1, 0, 0})
+	mid, band := (o.plus.x + o.minus.x) * 0.5, (o.plus.x - o.minus.x) * 0.15
+	o.top.y, o.bottom.y = -math.F32_MAX, math.F32_MAX
+	for i in points {
+		p := head.points[i]
+		if abs(p.x - mid) > band {
+			continue
+		}
+		if p.y > o.top.y {
+			o.top = p
+		}
+		if p.y < o.bottom.y {
+			o.bottom = p
+		}
+	}
+	if o.top.y == -math.F32_MAX {
+		o.top, o.bottom = o.plus, o.minus
+	}
+	return
+}
+
+// The outline of an eyeball's visible part (seen from the front, not behind
+// the skin), on the skin around it: the lids' edges.
+@(private = "file")
+eyeball_outline :: proc(head: ^Face_Head, front: ^Front_Grid, skin: []i32, part: Face_Part, radius: f32) -> (o: Eye_Outline, ok: bool) {
+	tolerance := radius * 0.05
+	visible := make([dynamic]i32, context.temp_allocator)
+	for p, i in head.points {
+		if head.part[i] != part {
+			continue
+		}
+		if z, found := skin_front_at(front, p); found && z > p.z + tolerance {
+			continue
+		}
+		append(&visible, i32(i))
+	}
+	if len(visible) < 3 {
+		return
+	}
+	o = points_outline(head, visible[:])
+	if o.plus.x - o.minus.x < radius * 0.3 {
+		return
+	}
+	o.plus, o.minus = skin_near(head, skin, o.plus), skin_near(head, skin, o.minus)
+	o.top, o.bottom = skin_near(head, skin, o.top), skin_near(head, skin, o.bottom)
+	return o, true
 }

@@ -118,6 +118,10 @@ Face_Head :: struct {
 	center:     [3]f32,
 	// The head's bounds in the canonical frame.
 	low, high:  [3]f32,
+	// Per side (left, right), the eye's centre of turning and radius in the
+	// canonical frame (zero without an eye).
+	eye_centers: [2][3]f32,
+	eye_radii:   [2]f32,
 }
 
 // The canonical frame of a file whose up axis is up and whose face looks
@@ -500,11 +504,14 @@ part_by_name :: proc(c: Face_Component) -> (part: Face_Part, ok: bool) {
 	return .Skin, false
 }
 
-// Parts by name first; then the skin: the component with the most points
-// where a face is (the front of the head, mid-height, near the middle),
-// with those named as skin; then, measured on the skin, small closed blobs
-// in the eye sockets are eyes. The rest of the head rides the skin (hair,
-// helmets, lashes), and what lies outside the head is not moved.
+// Parts by name first (eyes, teeth, tongue, lashes and hair); then the skin:
+// the component with the most points in the head, three times over when it
+// carries on below the head (a body's skin through the neck) and when its
+// mesh or material is named as skin; then, measured on the skin, the eyes:
+// the largest mirrored pair of round parts sunk into the face's upper half
+// (glasses float in front of it), with the small parts inside each (irises,
+// highlights). The rest of the head rides the skin (hair, helmets, lashes),
+// and what lies outside the head is not moved.
 @(private = "file")
 classify_parts :: proc(head: ^Face_Head, overrides: []Face_Part_Override) -> bool {
 	head_bounds(head, false)
@@ -512,15 +519,12 @@ classify_parts :: proc(head: ^Face_Head, overrides: []Face_Part_Override) -> boo
 		return false
 	}
 	in_head := make([]int, len(head.components), context.temp_allocator)
-	in_face := make([]int, len(head.components), context.temp_allocator)
-	for p, i in head.points {
-		if !head.in_head[i] {
-			continue
-		}
-		k := head.component[i]
-		in_head[k] += 1
-		if p.z > head.center.z && abs(p.x - head.center.x) < head.width * 0.3 && p.y > head.low.y + head.height * 0.25 && p.y < head.low.y + head.height * 0.8 {
-			in_face[k] += 1
+	out_of_head := make([]int, len(head.components), context.temp_allocator)
+	for _, i in head.points {
+		if head.in_head[i] {
+			in_head[head.component[i]] += 1
+		} else {
+			out_of_head[head.component[i]] += 1
 		}
 	}
 	decided := make([]bool, len(head.components), context.temp_allocator)
@@ -530,77 +534,292 @@ classify_parts :: proc(head: ^Face_Head, overrides: []Face_Part_Override) -> boo
 				c.part, c.by_name, decided[i] = o.part, true, true
 			}
 		}
-		if decided[i] {
+		if !decided[i] {
+			if part, ok := part_by_name(c); ok {
+				c.part, c.by_name, decided[i] = part, true, true
+			}
+		}
+	}
+	skin_named :: proc(c: Face_Component) -> bool {
+		return named(c, "head", "face", "skin", "body")
+	}
+	score :: proc(c: Face_Component, in_head, out_of_head: int) -> int {
+		s := in_head
+		if out_of_head > in_head / 8 {
+			s *= 3
+		}
+		if skin_named(c) {
+			s *= 3
+		}
+		return s
+	}
+	skin := -1
+	for c, i in head.components {
+		if decided[i] && c.part != .Skin || in_head[i] == 0 {
 			continue
 		}
-		if part, ok := part_by_name(c); ok {
-			c.part, c.by_name, decided[i] = part, true, true
-		} else if named(c, "head", "face", "skin") && in_head[i] > 0 {
+		if skin < 0 || score(c, in_head[i], out_of_head[i]) > score(head.components[skin], in_head[skin], out_of_head[skin]) {
+			skin = i
+		}
+	}
+	if skin < 0 {
+		return false
+	}
+	head.components[skin].part = .Skin
+	decided[skin] = true
+	// Other large parts named as skin (a face mesh beside a body's), when
+	// their mesh or material is not the skin's own.
+	main := head.components[skin]
+	for &c, i in head.components {
+		if !decided[i] && skin_named(c) && (c.name != main.name || c.material != main.material) && in_head[i] * 5 >= in_head[skin] {
 			c.part, c.by_name, decided[i] = .Skin, true, true
 		}
 	}
-	face := -1
-	for _, i in head.components {
-		if !decided[i] && in_face[i] > 0 && (face < 0 || in_face[i] > in_face[face]) {
-			face = i
+	// The rest rides the skin, or is not moved outside the head, unless it
+	// turns out to be an eye below.
+	for &c, i in head.components {
+		if !decided[i] {
+			c.part = in_head[i] == 0 ? .Other : .Attached
 		}
-	}
-	if face >= 0 {
-		head.components[face].part = .Skin
-		decided[face] = true
 	}
 	// Measured on the skin from here on.
 	head_bounds(head, true)
 	if head.height <= 0 {
 		head_bounds(head, false)
 	}
-	for &c, i in head.components {
+	front := skin_front_grid(head)
+
+	// Eyes: named ones go by side; else the best mirrored pair.
+	named_eyes := false
+	for &c in head.components {
 		if c.by_name && (c.part == .Eye_Left || c.part == .Eye_Right) {
 			c.part = c.center.x >= head.center.x ? .Eye_Left : .Eye_Right
+			named_eyes = true
 		}
-		if decided[i] {
-			continue
+	}
+	if !named_eyes {
+		is_eye := make([]bool, len(head.components), context.temp_allocator)
+		for _, i in head.components {
+			is_eye[i] = !decided[i] && in_head[i] > 0 && eye_like(head, front, i)
 		}
-		size := linalg.length(c.high - c.low)
-		switch {
-		case in_head[i] == 0:
-			c.part = .Other
-		case size < head.height * 0.25 && c.center.y > head.low.y + head.height * 0.4 && c.center.z > head.center.z && abs(c.center.x - head.center.x) > head.width * 0.05 && abs(c.center.x - head.center.x) < head.width * 0.4 && is_closed_blob(head, i):
-			c.part = c.center.x > head.center.x ? .Eye_Left : .Eye_Right
-		case:
-			c.part = .Attached
+		best, best_a, best_b := f32(-1), -1, -1
+		for a in 0 ..< len(head.components) {
+			ca := head.components[a]
+			if !is_eye[a] || ca.center.x <= head.center.x {
+				continue
+			}
+			for b in 0 ..< len(head.components) {
+				cb := head.components[b]
+				if !is_eye[b] || cb.center.x >= head.center.x {
+					continue
+				}
+				ea, eb := ca.high - ca.low, cb.high - cb.low
+				mirror := abs((ca.center.x - head.center.x) + (cb.center.x - head.center.x)) + abs(ca.center.y - cb.center.y) + abs(ca.center.z - cb.center.z) + abs(ea.x - eb.x) + abs(ea.y - eb.y)
+				size := ea.x + eb.x
+				if mirror < head.width * 0.08 && size > best {
+					best, best_a, best_b = size, a, b
+				}
+			}
+		}
+		if best_a >= 0 {
+			head.components[best_a].part = .Eye_Left
+			head.components[best_b].part = .Eye_Right
+			decided[best_a], decided[best_b] = true, true
+			// Small parts inside an eye (irises, pupils, highlights) are of it.
+			for &c, i in head.components {
+				if decided[i] {
+					continue
+				}
+				for e in ([2]int{best_a, best_b}) {
+					eye := head.components[e]
+					margin := (eye.high - eye.low) * 0.15
+					if c.points < eye.points * 2 && linalg.all(linalg.greater_than_equal(c.low, eye.low - margin)) && linalg.all(linalg.less_than_equal(c.high, eye.high + margin)) {
+						c.part, decided[i] = eye.part, true
+					}
+				}
+			}
 		}
 	}
 	head.part = make([]Face_Part, len(head.points))
 	for &p, i in head.part {
 		p = head.components[head.component[i]].part
 	}
+	for side in 0 ..< 2 {
+		head.eye_centers[side], head.eye_radii[side] = eye_center(head, side == 0 ? .Eye_Left : .Eye_Right)
+	}
 	return head.height > 0
 }
 
-// A component without open edges whose extent is about the same each way.
-@(private = "file")
-is_closed_blob :: proc(head: ^Face_Head, component: int) -> bool {
-	c := head.components[component]
-	e := c.high - c.low
-	longest, shortest := max(e.x, e.y, e.z), min(e.x, e.y, e.z)
-	if shortest < longest * 0.5 {
-		return false
+// The front of the skin seen from ahead: the head's skin triangles in
+// buckets over its width and height, to find the most forward skin over a
+// place exactly.
+FRONT_CELLS :: 128
+
+@(private)
+Front_Grid :: struct {
+	head:      ^Face_Head,
+	low, size: [2]f32,
+	// The triangles over bucket k: list[offsets[k]:offsets[k + 1]].
+	offsets:   []i32,
+	list:      []i32,
+}
+
+@(private)
+skin_front_grid :: proc(head: ^Face_Head) -> (g: ^Front_Grid) {
+	g = new(Front_Grid, context.temp_allocator)
+	g.head = head
+	g.low = head.low.xy
+	g.size = linalg.max(head.high.xy - head.low.xy, [2]f32{1e-6, 1e-6}) / FRONT_CELLS
+	g.offsets = make([]i32, FRONT_CELLS * FRONT_CELLS + 1, context.temp_allocator)
+	span :: proc(g: ^Front_Grid, t: [3]i32) -> (x0, x1, y0, y1: int, ok: bool) {
+		h := g.head
+		if h.components[h.component[t[0]]].part != .Skin || !h.in_head[t[0]] {
+			return
+		}
+		a, b, c := h.points[t[0]], h.points[t[1]], h.points[t[2]]
+		low, high := linalg.min(a.xy, b.xy, c.xy), linalg.max(a.xy, b.xy, c.xy)
+		x0, x1 = max(int((low.x - g.low.x) / g.size.x), 0), min(int((high.x - g.low.x) / g.size.x), FRONT_CELLS - 1)
+		y0, y1 = max(int((low.y - g.low.y) / g.size.y), 0), min(int((high.y - g.low.y) / g.size.y), FRONT_CELLS - 1)
+		return x0, x1, y0, y1, x0 <= x1 && y0 <= y1
 	}
-	open := 0
-	for b, i in head.boundary {
-		if b && head.component[i] == i32(component) {
-			open += 1
+	for t in head.triangles {
+		if x0, x1, y0, y1, ok := span(g, t); ok {
+			for y in y0 ..= y1 {
+				for x in x0 ..= x1 {
+					g.offsets[y * FRONT_CELLS + x + 1] += 1
+				}
+			}
 		}
 	}
-	return open < c.points / 4
+	for k in 0 ..< FRONT_CELLS * FRONT_CELLS {
+		g.offsets[k + 1] += g.offsets[k]
+	}
+	g.list = make([]i32, g.offsets[FRONT_CELLS * FRONT_CELLS], context.temp_allocator)
+	fill := make([]i32, FRONT_CELLS * FRONT_CELLS, context.temp_allocator)
+	for t, i in head.triangles {
+		if x0, x1, y0, y1, ok := span(g, t); ok {
+			for y in y0 ..= y1 {
+				for x in x0 ..= x1 {
+					k := y * FRONT_CELLS + x
+					g.list[g.offsets[k] + fill[k]] = i32(i)
+					fill[k] += 1
+				}
+			}
+		}
+	}
+	return
+}
+
+// The depth of the most forward skin over (p.x, p.y) (ok false where there
+// is no skin).
+@(private)
+skin_front_at :: proc(g: ^Front_Grid, p: [3]f32) -> (z: f32, ok: bool) {
+	x, y := int((p.x - g.low.x) / g.size.x), int((p.y - g.low.y) / g.size.y)
+	if p.x < g.low.x || p.y < g.low.y || x >= FRONT_CELLS || y >= FRONT_CELLS {
+		return
+	}
+	k := y * FRONT_CELLS + x
+	z = -math.F32_MAX
+	for t in g.list[g.offsets[k]:g.offsets[k + 1]] {
+		tri := g.head.triangles[t]
+		a, b, c := g.head.points[tri[0]], g.head.points[tri[1]], g.head.points[tri[2]]
+		area := (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)
+		if abs(area) < 1e-24 {
+			continue
+		}
+		u := ((b.x - p.x) * (c.y - p.y) - (c.x - p.x) * (b.y - p.y)) / area
+		v := ((c.x - p.x) * (a.y - p.y) - (a.x - p.x) * (c.y - p.y)) / area
+		w := 1 - u - v
+		if u >= -1e-5 && v >= -1e-5 && w >= -1e-5 {
+			z = max(z, u * a.z + v * b.z + w * c.z)
+		}
+	}
+	return z, z > -math.F32_MAX
+}
+
+// Could be an eye: small, round seen from the front, off the midline in the
+// upper front of the head, and sunk into the face: most of its points that
+// have skin in front of them are not ahead of that skin (glasses and decals
+// float in front of the face).
+@(private = "file")
+eye_like :: proc(head: ^Face_Head, front: ^Front_Grid, component: int) -> bool {
+	c := head.components[component]
+	e := c.high - c.low
+	if e.x > head.width * 0.35 || e.x < head.width * 0.03 || e.y < e.x * 0.5 || e.y > e.x * 2 {
+		return false
+	}
+	off := abs(c.center.x - head.center.x)
+	if off < head.width * 0.05 || off > head.width * 0.45 || c.center.y < head.low.y + head.height * 0.35 || c.center.z < head.center.z {
+		return false
+	}
+	tolerance := head.height * 0.01
+	over, ahead := 0, 0
+	for p, i in head.points {
+		if head.component[i] != i32(component) {
+			continue
+		}
+		if z, ok := skin_front_at(front, p); ok {
+			over += 1
+			if p.z > z + tolerance {
+				ahead += 1
+			}
+		}
+	}
+	return ahead * 2 <= over
+}
+
+// An eye's centre of turning and radius: the sphere through its largest
+// part's points; a flat part (a painted disc) turns about a point behind
+// it by its half width.
+@(private = "file")
+eye_center :: proc(head: ^Face_Head, part: Face_Part) -> (center: [3]f32, radius: f32) {
+	largest := -1
+	for c, i in head.components {
+		if c.part == part && (largest < 0 || c.points > head.components[largest].points) {
+			largest = i
+		}
+	}
+	if largest < 0 {
+		return
+	}
+	c := head.components[largest]
+	e := c.high - c.low
+	half := max(e.x, e.y) * 0.5
+	fallback := [3]f32{c.center.x, c.center.y, c.high.z - half}
+	// Least squares: |p|^2 = 2 p.c + k, around the part's centre.
+	ata: matrix[4, 4]f64
+	atb: [4]f64
+	for p, i in head.points {
+		if head.component[i] != i32(largest) {
+			continue
+		}
+		q := linalg.to_f64(p - c.center)
+		row := [4]f64{2 * q.x, 2 * q.y, 2 * q.z, 1}
+		r := linalg.dot(q, q)
+		for a in 0 ..< 4 {
+			for b in 0 ..< 4 {
+				ata[a, b] += row[a] * row[b]
+			}
+			atb[a] += row[a] * r
+		}
+	}
+	if abs(linalg.determinant(ata)) < 1e-30 {
+		return fallback, half
+	}
+	s := linalg.inverse(ata) * atb
+	r2 := s[3] + s[0] * s[0] + s[1] * s[1] + s[2] * s[2]
+	if r2 <= 0 || math.sqrt(r2) > f64(half) * 1.6 {
+		return fallback, half
+	}
+	return c.center + {f32(s[0]), f32(s[1]), f32(s[2])}, f32(math.sqrt(r2))
 }
 
 // Splits named teeth into upper and lower by height once the mouth line is
 // known, and takes unnamed small parts inside the mouth as teeth.
 face_assign_mouth_parts :: proc(head: ^Face_Head, mouth: [3]f32, mouth_width: f32) {
 	for &c in head.components {
-		inside := abs(c.center.x - mouth.x) < mouth_width * 0.9 && abs(c.center.y - mouth.y) < mouth_width * 0.8 && c.center.z < mouth.z + mouth_width * 0.1
+		// Behind the lips, about the mouth's height and no wider than it.
+		inside := abs(c.center.x - mouth.x) < mouth_width * 0.6 && abs(c.center.y - mouth.y) < mouth_width * 0.5 && c.center.z < mouth.z && c.high.x - c.low.x < mouth_width * 1.6
 		switch {
 		case c.part == .Teeth_Upper && c.by_name && !named(c, "upper", "_up", "top"):
 			c.part = c.center.y < mouth.y ? .Teeth_Lower : .Teeth_Upper
