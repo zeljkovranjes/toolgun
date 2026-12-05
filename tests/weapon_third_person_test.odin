@@ -198,7 +198,7 @@ a_melee_weapon_bakes_a_character_playing_the_stock_animations :: proc(t: ^testin
 	if zip_error != nil || !os.exists(SBOX + "/addons/citizen/Assets/models/citizen/citizen.vanmgrph") {
 		return
 	}
-	project :: "/tmp/toolgun-weapon-stock-test"
+	project := temp_folder(t)
 	_ = os.make_directory_all(project + "/Assets")
 	defer os.remove_all(project)
 	arena: virtual.Arena
