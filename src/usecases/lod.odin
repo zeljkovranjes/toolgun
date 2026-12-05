@@ -1,0 +1,702 @@
+// LODs and collision: opens a model (a VMDL, FBX, glTF/GLB, OBJ or DMX),
+// simplifies its meshes into levels of detail (skinned ones keep their bones
+// and weights) and fits convex collision to it, then writes both into the
+// model's VMDL (backed up first; only its RenderMeshList, LODGroupList and
+// PhysicsShapeList change), into a new VMDL that pulls the model in, or, for
+// a mesh file, into a new model made of it.
+package usecases
+
+import "core:fmt"
+import "core:math"
+import "core:path/filepath"
+import "core:slice"
+import "core:strings"
+import "core:time"
+
+import "../domain"
+import "../formats/dmx"
+import "../formats/fbx"
+import "../formats/gltf"
+import "../formats/model"
+import "../formats/vmdl"
+
+// One level asked for: its share of the triangles, and its switch threshold
+// (0 picks one from its error).
+Lod_Level_Choice :: struct {
+	ratio:     f32,
+	threshold: f32,
+}
+
+LOD_DEFAULT_LEVELS :: [3]Lod_Level_Choice{{ratio = .5}, {ratio = .25}, {ratio = .12}}
+
+Lod_Options :: struct {
+	// Empty for LOD_DEFAULT_LEVELS.
+	levels:      []Lod_Level_Choice,
+	// No collapse moves the surface further than this share of the model's
+	// size (its bounds' diagonal); 0 for no limit.
+	max_error:   f32,
+	// A threshold picked from a level's error puts its switch where that
+	// error covers this many pixels on screen.
+	pixel_error: f32,
+	collision:   domain.Collision_Options,
+	// Collision only: no levels are made or written.
+	no_lods:     bool,
+}
+
+LOD_PIXEL_ERROR :: f32(1)
+
+// A model opened for its levels and collision.
+Lod_Session :: struct {
+	source:       Retarget_Source,
+	// A VMDL's own RenderMeshFiles and levels.
+	lods:         vmdl.Lod_Model,
+	// Mesh-file units per model unit (ModelDoc's ScaleAndMirror) that
+	// physics nodes are divided by, and inches per model unit.
+	node_scale:   f32,
+	inches:       f32,
+	unit_meters:  f32,
+	skinned:      bool,
+	triangles:    int,
+	vertices:     int,
+	// The bounds' diagonal, model units.
+	size:         f32,
+	// The meshes as the compiled model has them (s&box's axes, Z up, each
+	// mesh's import turn applied), model units: what collision is fitted to.
+	engine:       []domain.Mesh,
+	// Surfaces the install has; nil when there is no install to ask.
+	surfaces:     []string,
+	notes:        []string,
+	open_seconds: f64,
+}
+
+// Opens a model with its meshes. images false leaves textures undecoded (the CLI).
+lod_open :: proc(s: Services, path: string, engine_path: string, images := false, allocator := context.allocator) -> (session: Lod_Session, error: string) {
+	context.allocator = allocator
+	start := time.tick_now()
+	switch strings.to_lower(filepath.ext(path), context.temp_allocator) {
+	case ".vmdl", ".fbx", ".glb", ".gltf", ".obj", ".dmx":
+	case:
+		return {}, fmt.aprintf("%s: choose a model, a .vmdl, .fbx, .glb, .gltf, .obj or .dmx", filepath.base(path))
+	}
+	source, open_error := retarget_open(s, path, allocator, engine_path, images)
+	if open_error != "" {
+		return {}, open_error
+	}
+	if len(source.meshes) == 0 {
+		return {}, fmt.aprintf("%s has no mesh to make levels or collision of", filepath.base(path))
+	}
+	session.source = source
+	notes := make([dynamic]string)
+	for n in source.notes {
+		append(&notes, n)
+	}
+	for m in source.meshes {
+		session.skinned ||= len(m.joints) > 0
+		session.triangles += len(m.indices) / 3
+		session.vertices += len(m.positions)
+	}
+	if source.kind == .VMDL {
+		data, ok := s.files.read_file(source.path, context.temp_allocator)
+		if !ok {
+			return {}, fmt.aprintf("cannot read %s", source.path)
+		}
+		lods, read_error := vmdl.lod_read(string(data))
+		if read_error != "" {
+			return {}, read_error
+		}
+		session.lods = lods
+		session.node_scale = source.model_scale > 0 ? source.model_scale : 1
+		session.inches = 1
+		session.unit_meters = domain.INCH_METERS
+	} else {
+		unit := source.skeleton.unit_meters
+		if unit <= 0 {
+			extent := domain.model_extent(source.skeleton, source.meshes)
+			unit = domain.body_unit(source.skeleton, max(extent.x, extent.y, extent.z))
+		}
+		session.node_scale = 1
+		session.unit_meters = unit
+		session.inches = domain.inch_scale(unit)
+	}
+	lo, hi := [3]f32{math.F32_MAX, math.F32_MAX, math.F32_MAX}, [3]f32{-math.F32_MAX, -math.F32_MAX, -math.F32_MAX}
+	for m in source.meshes {
+		for p in m.positions {
+			lo = {min(lo.x, p.x), min(lo.y, p.y), min(lo.z, p.z)}
+			hi = {max(hi.x, p.x), max(hi.y, p.y), max(hi.z, p.z)}
+		}
+	}
+	d := hi - lo
+	session.size = math.sqrt(d.x * d.x + d.y * d.y + d.z * d.z)
+	session.engine = engine_meshes(source)
+	session.surfaces = install_surfaces(s, engine_path)
+	session.notes = notes[:]
+	session.open_seconds = time.duration_seconds(time.tick_since(start))
+	return session, ""
+}
+
+// The meshes in s&box's axes: a Y-up file's (x, y, z) are (z, x, y) once
+// compiled; a VMDL's mesh turned and moved as its RenderMeshFile says.
+@(private = "file")
+engine_meshes :: proc(source: Retarget_Source) -> []domain.Mesh {
+	out := make([]domain.Mesh, len(source.meshes))
+	y_up := source.skeleton.up_axis == .Y
+	for m, i in source.meshes {
+		out[i] = m
+		turn := quaternion128(1)
+		move: [3]f32
+		if i < len(source.mesh_origins) {
+			r := source.mesh_origins[i].render
+			if r.rotation != {} {
+				turn = domain.qangle_rotation(r.rotation)
+			}
+			move = r.translation * (source.model_scale > 0 ? source.model_scale : 1)
+		}
+		if !y_up && turn == 1 && move == {} {
+			continue
+		}
+		positions := make([][3]f32, len(m.positions))
+		for p, k in m.positions {
+			q := y_up ? [3]f32{p.z, p.x, p.y} : p
+			positions[k] = model.rotate(turn, q) + move
+		}
+		out[i].positions = positions
+	}
+	return out
+}
+
+// The surfaces the install defines (core and addons), by name.
+@(private = "file")
+install_surfaces :: proc(s: Services, engine_path: string) -> []string {
+	if engine_path == "" {
+		return nil
+	}
+	names := make([dynamic]string)
+	folders := [?]string{"core/surfaces", "addons/base/Assets/surface", "addons/citizen/Assets/surface", "addons/sandbox/Assets/surface"}
+	for f in folders {
+		entries, ok := s.files.list_directory(join({engine_path, f}, context.temp_allocator), context.temp_allocator)
+		if !ok {
+			continue
+		}
+		for e in entries {
+			name := e.name
+			for suffix in ([2]string{".surface_c", ".surface"}) {
+				if strings.has_suffix(name, suffix) {
+					stem := name[:len(name) - len(suffix)]
+					if !slice.contains(names[:], stem) {
+						append(&names, strings.clone(stem))
+					}
+				}
+			}
+		}
+	}
+	return names[:]
+}
+
+// A level made: its share asked for and what it has, its error and threshold,
+// and per source mesh its simplification (vertices into that mesh).
+Lod_Result_Level :: struct {
+	ratio:     f32,
+	triangles: int,
+	vertices:  int,
+	// The furthest the level is from the model's surface, model units.
+	error:     f32,
+	threshold: f32,
+	// No collapse within the error limit was left before its share.
+	limited:   bool,
+	levels:    []domain.Lod_Level,
+	// The level's meshes, model units (the preview's).
+	meshes:    []domain.Mesh,
+}
+
+Lod_Result :: struct {
+	levels:            []Lod_Result_Level,
+	shapes:            []domain.Collision_Shape,
+	lod_seconds:       f64,
+	collision_seconds: f64,
+	notes:             []string,
+}
+
+// Makes the levels and the collision.
+lod_build :: proc(session: Lod_Session, options: Lod_Options, allocator := context.allocator) -> (result: Lod_Result) {
+	context.allocator = allocator
+	notes := make([dynamic]string)
+	choices := options.levels
+	if len(choices) == 0 {
+		defaults := LOD_DEFAULT_LEVELS
+		choices = slice.clone(defaults[:], context.temp_allocator)
+	}
+	pixel := options.pixel_error > 0 ? options.pixel_error : LOD_PIXEL_ERROR
+	start := time.tick_now()
+	if !options.no_lods {
+		ratios := make([]f32, len(choices), context.temp_allocator)
+		for c, i in choices {
+			ratios[i] = clamp(c.ratio, 0.001, 1)
+		}
+		max_error := options.max_error > 0 ? options.max_error * session.size : 0
+		levels := make([]Lod_Result_Level, len(choices))
+		for &l, i in levels {
+			l.ratio = ratios[i]
+			l.levels = make([]domain.Lod_Level, len(session.source.meshes))
+			l.meshes = make([]domain.Mesh, len(session.source.meshes))
+		}
+		for m, mi in session.source.meshes {
+			made := domain.lod_simplify(m, {ratios = ratios, max_error = max_error})
+			for level, li in made {
+				l := &levels[li]
+				l.levels[mi] = level
+				l.meshes[mi] = domain.lod_level_mesh(m, level)
+				l.triangles += len(level.indices) / 3
+				l.vertices += len(l.meshes[mi].positions)
+				l.error = max(l.error, level.error)
+				l.limited ||= level.limited
+			}
+		}
+		// Thresholds: ModelDoc switches a level in once one pixel covers
+		// threshold/50 inches, so a level whose surface is e inches off
+		// switches at 50·e/pixel to stay within that many pixels.
+		previous: f32 = 0
+		for &l, i in levels {
+			l.threshold = choices[i].threshold
+			if l.threshold <= 0 {
+				l.threshold = max(50 * l.error * session.inches / pixel, previous * 1.25, 0.5)
+				l.threshold = f32(math.round(f64(l.threshold) * 10) / 10)
+			}
+			previous = l.threshold
+		}
+		result.levels = levels
+		for l, i in levels {
+			if l.limited {
+				append(&notes, fmt.aprintf("LOD%d stopped at %d triangles: going further would move the surface more than the error limit", i + 1, l.triangles))
+			}
+		}
+	}
+	result.lod_seconds = time.duration_seconds(time.tick_since(start))
+	start = time.tick_now()
+	if options.collision.mode != .None {
+		materials := session.source.materials
+		result.shapes = domain.collision_build(session.engine, materials, options.collision)
+		if session.surfaces != nil {
+			for &shape in result.shapes {
+				if !slice.contains(session.surfaces, shape.surface) {
+					append(&notes, fmt.aprintf("the install has no %s surface: a shape guessed as %s is written as default", shape.surface, shape.surface))
+					shape.surface = "default"
+				}
+			}
+		}
+	}
+	result.collision_seconds = time.duration_seconds(time.tick_since(start))
+	result.notes = notes[:]
+	return
+}
+
+Lod_Write_Request :: struct {
+	// A new .vmdl to write; "" writes into the model's own VMDL.
+	to:        string,
+	dry_run:   bool,
+	no_backup: bool,
+}
+
+Lod_Write_Result :: struct {
+	model_file: string,
+	files:      []Output_File,
+	notes:      []string,
+	// The model's own levels that were replaced, and whether its own
+	// PhysicsShapeList was.
+	replaced_levels:  int,
+	replaced_shapes:  bool,
+	written:    bool,
+	seconds:    f64,
+}
+
+// The levels of one RenderMeshFile: its node, and the session's meshes it holds.
+@(private = "file")
+Lod_Node :: struct {
+	file:    vmdl.Lod_Render_File,
+	// Its index in the model's own files, -1 when a prefab brings it.
+	own:     int,
+	meshes:  [dynamic]int,
+	source:  string,
+}
+
+// Writes the levels and the collision.
+lod_write :: proc(s: Services, session: Lod_Session, result: Lod_Result, request: Lod_Write_Request, engine_path: string, allocator := context.allocator) -> (written: Lod_Write_Result, error: string) {
+	context.allocator = allocator
+	start := time.tick_now()
+	if len(result.levels) == 0 && len(result.shapes) == 0 {
+		return {}, "nothing to write: no levels and no collision"
+	}
+	if session.source.kind != .VMDL {
+		written, error = lod_write_new(s, session, result, request, engine_path)
+	} else {
+		written, error = lod_write_vmdl(s, session, result, request, engine_path)
+	}
+	written.seconds = time.duration_seconds(time.tick_since(start))
+	return
+}
+
+// A mesh file: a new model of it (retarget export's), then its levels and
+// collision spliced in.
+@(private = "file")
+lod_write_new :: proc(s: Services, session: Lod_Session, result: Lod_Result, request: Lod_Write_Request, engine_path: string) -> (written: Lod_Write_Result, error: string) {
+	source := session.source
+	if request.to == "" {
+		return {}, fmt.aprintf("%s is no s&box model: name the .vmdl to make of it", filepath.base(source.path))
+	}
+	export, export_error := retarget_export(s, source.path, request.to, {dry_run = request.dry_run}, engine_path)
+	if export_error != "" {
+		return {}, export_error
+	}
+	files := make([dynamic]Output_File)
+	notes := make([dynamic]string)
+	for f in export.files {
+		append(&files, f)
+	}
+	for n in export.notes {
+		if !slice.contains(session.notes, n) {
+			append(&notes, n)
+		}
+	}
+	out := export.vmdl
+	layout := output_layout(out)
+	stem := strings.to_lower(filepath.stem(out))
+	folder := join({filepath.dir(out), stem})
+	prefix := sbox_path({layout.prefix, stem})
+	materials := plan_materials(s, source, folder, prefix)
+	skeleton := source.skeleton
+	if domain.skeleton_scaled(skeleton) {
+		skeleton = domain.rigid_skeleton(skeleton)
+	}
+	add := make([dynamic]vmdl.Lod_New_File)
+	level_files := make([dynamic]string, context.temp_allocator)
+	for l, i in result.levels {
+		name := fmt.aprintf("%s_lod%d", stem, i + 1)
+		file := join({folder, strings.concatenate({name, ".dmx"}, context.temp_allocator)})
+		append(&level_files, file)
+		append(&files, Output_File{path = file, kind = .Mesh, note = fmt.aprintf("LOD%d, %d triangles", i + 1, l.triangles)})
+		append(&add, vmdl.Lod_New_File{name = name, filename = sbox_path({prefix, strings.concatenate({name, ".dmx"}, context.temp_allocator)}), from = {scale = 1}})
+	}
+	written = {model_file = out, files = files[:], notes = notes[:]}
+	if request.dry_run {
+		return
+	}
+	for l, i in result.levels {
+		data := dmx.write_model(skeleton, l.meshes, materials.names, filepath.stem(level_files[i]), allocator = context.temp_allocator)
+		if !write_bytes(s, level_files[i], data) {
+			return written, fmt.aprintf("cannot write %s", level_files[i])
+		}
+	}
+	text, ok := s.files.read_file(out, context.temp_allocator)
+	if !ok {
+		return written, fmt.aprintf("cannot read %s", out)
+	}
+	lods, read_error := vmdl.lod_read(string(text))
+	if read_error != "" {
+		return written, read_error
+	}
+	lod0 := make([dynamic]string, context.temp_allocator)
+	for f in lods.files {
+		append(&lod0, f.name)
+	}
+	spliced, splice_error := splice_levels(string(text), lods, {}, nil, add[:], lod0[:], result, session)
+	if splice_error != "" {
+		return written, splice_error
+	}
+	if !write_bytes(s, out, transmute([]byte)spliced) {
+		return written, fmt.aprintf("cannot write %s", out)
+	}
+	written.written = true
+	return
+}
+
+// The levels and shapes spliced into text: names for unnamed files, the
+// model's own levels dropped, the new files added, the groups and the shape
+// list replaced.
+@(private = "file")
+splice_levels :: proc(text: string, lods: vmdl.Lod_Model, names: map[int]string, remove: []int, add: []vmdl.Lod_New_File, lod0: []string, result: Lod_Result, session: Lod_Session) -> (out: string, error: string) {
+	out = text
+	if len(result.levels) > 0 {
+		groups := make([dynamic]vmdl.Lod_Group, context.temp_allocator)
+		append(&groups, vmdl.Lod_Group{name = "LOD0", threshold = 0, meshes = lod0})
+		per_level := len(result.levels) > 0 ? len(add) / len(result.levels) : 0
+		for l, i in result.levels {
+			meshes := make([dynamic]string, context.temp_allocator)
+			for f in add[i * per_level:(i + 1) * per_level] {
+				append(&meshes, f.name)
+			}
+			append(&groups, vmdl.Lod_Group{name = fmt.tprintf("LOD%d", i + 1), threshold = l.threshold, meshes = meshes[:]})
+		}
+		out, error = vmdl.splice_lods(out, lods, {names = names, remove = remove, add = add, groups = groups[:]})
+		if error != "" {
+			return
+		}
+	}
+	if len(result.shapes) > 0 {
+		stem := strings.to_lower(filepath.stem(session.source.path), context.temp_allocator)
+		physics := domain.collision_modeldoc(result.shapes, session.node_scale, stem, context.temp_allocator)
+		out, error = vmdl.splice_physics(out, physics, {.Shapes})
+	}
+	return
+}
+
+// A VMDL: the levels written as DMX files in a folder beside it (each
+// RenderMeshFile's meshes in their file's own space, so its import settings
+// hold), then spliced into it or into a new model pulling it in.
+@(private = "file")
+lod_write_vmdl :: proc(s: Services, session: Lod_Session, result: Lod_Result, request: Lod_Write_Request, engine_path: string) -> (written: Lod_Write_Result, error: string) {
+	source := session.source
+	data, ok := s.files.read_file(source.path, context.temp_allocator)
+	if !ok {
+		return {}, fmt.aprintf("cannot read %s", source.path)
+	}
+	text := string(data)
+	path := s.files.absolute_path(source.path, context.allocator)
+	files := make([dynamic]Output_File)
+	notes := make([dynamic]string)
+	into := request.to == ""
+	out := into ? path : s.files.absolute_path(request.to, context.allocator)
+	if !strings.has_suffix(strings.to_lower(out, context.temp_allocator), ".vmdl") {
+		return {}, fmt.aprintf("%s: the model to write must be a .vmdl", filepath.base(out))
+	}
+	if reason := protected(s, out, engine_path); reason != "" {
+		return {}, reason
+	}
+	if !into && s.files.kind(out) != .Missing {
+		return {}, fmt.aprintf("%s exists; a new model never overwrites a file: choose a new name, or write into it", out)
+	}
+	lods := session.lods
+
+	// The RenderMeshFiles the levels are made of, in the order the meshes come.
+	nodes := make([dynamic]Lod_Node, context.temp_allocator)
+	for origin, i in source.mesh_origins {
+		at := -1
+		for n, k in nodes {
+			if n.file.filename == origin.render.filename && n.file.name == origin.render.name {
+				at = k
+			}
+		}
+		if at < 0 {
+			own := -1
+			for f, k in lods.files {
+				if f.filename == origin.render.filename && f.name == origin.render.name {
+					own = k
+				}
+			}
+			node := Lod_Node {
+				own    = own,
+				source = origin.file,
+				meshes = make([dynamic]int, context.temp_allocator),
+			}
+			if own >= 0 {
+				node.file = lods.files[own]
+			} else {
+				node.file = {name = origin.render.name, filename = origin.render.filename, scale = origin.render.scale, rotation = origin.render.rotation, translation = origin.render.translation}
+			}
+			append(&nodes, node)
+			at = len(nodes) - 1
+		}
+		append(&nodes[at].meshes, i)
+	}
+
+	// Unnamed files of the model's own get names; files of a prefab must
+	// have one.
+	names := make(map[int]string, 4, context.temp_allocator)
+	taken := make([dynamic]string, context.temp_allocator)
+	for f in lods.files {
+		if f.name != "" {
+			append(&taken, f.name)
+		}
+	}
+	lod0 := make([dynamic]string, context.temp_allocator)
+	for &n in nodes {
+		if n.file.name == "" {
+			if n.own < 0 {
+				return {}, fmt.aprintf("%s comes from a prefab and has no name to list in a level: name it in its model, or write into that model", n.file.filename)
+			}
+			if !into {
+				return {}, fmt.aprintf("%s has no name for a level to list: write into the model (it is named there), or name it in ModelDoc", n.file.filename)
+			}
+			name, _ := domain.unique_name(strings.to_lower(domain.sanitize_clip_name(filepath.stem(n.file.filename), context.temp_allocator)), taken[:])
+			append(&taken, name)
+			names[n.own] = name
+			n.file.name = name
+		}
+		append(&lod0, n.file.name)
+	}
+
+	// The model's own levels past the first are replaced.
+	remove := make([dynamic]int, context.temp_allocator)
+	if len(result.levels) > 0 {
+		lowest := f32(math.F32_MAX)
+		for g in lods.groups {
+			lowest = min(lowest, g.threshold)
+		}
+		for f, k in lods.files {
+			in_first, in_later := false, false
+			for g in lods.groups {
+				if !slice.contains(g.meshes, f.name) || f.name == "" {
+					continue
+				}
+				if g.threshold == lowest {
+					in_first = true
+				} else {
+					in_later = true
+				}
+			}
+			if in_later && !in_first {
+				append(&remove, k)
+			}
+		}
+		if len(remove) > 0 {
+			written.replaced_levels = len(lods.groups) - 1
+			if !into {
+				return {}, fmt.aprintf("%s has levels of its own, which a model pulling it in would list twice: write into it instead (it is backed up first)", filepath.base(path))
+			}
+		}
+	}
+	if len(result.shapes) > 0 && lods.has_shape_list {
+		written.replaced_shapes = true
+		if !into {
+			return {}, fmt.aprintf("%s has its own PhysicsShapeList, which a model pulling it in would list twice: write into it instead (it is backed up first)", filepath.base(path))
+		}
+	}
+
+	// Each level's files: one DMX per RenderMeshFile, in a folder beside the model.
+	out_layout := output_layout(out)
+	model_stem := strings.to_lower(filepath.stem(out))
+	folder := join({filepath.dir(out), strings.concatenate({model_stem, "_lods"}, context.temp_allocator)})
+	prefix := sbox_path({out_layout.prefix, strings.concatenate({model_stem, "_lods"}, context.temp_allocator)})
+	Planned :: struct {
+		node, level: int,
+		path:        string,
+		name:        string,
+	}
+	planned := make([dynamic]Planned, context.temp_allocator)
+	add := make([dynamic]vmdl.Lod_New_File)
+	for l, i in result.levels {
+		for n, k in nodes {
+			stem := strings.to_lower(domain.sanitize_clip_name(n.file.name, context.temp_allocator))
+			name := fmt.aprintf("%s_lod%d", n.file.name, i + 1)
+			file := join({folder, fmt.tprintf("%s_lod%d.dmx", stem, i + 1)})
+			append(&planned, Planned{k, i, file, name})
+			append(&add, vmdl.Lod_New_File{name = name, filename = sbox_path({prefix, filepath.base(file)}), from = n.file})
+			triangles := 0
+			for m in n.meshes {
+				triangles += len(l.levels[m].indices) / 3
+			}
+			append(&files, Output_File{path = file, kind = .Mesh, note = fmt.aprintf("LOD%d of %s, %d triangles", i + 1, n.file.name, triangles)})
+		}
+	}
+	backup := ""
+	if into {
+		if !request.no_backup {
+			backup = backup_path(s, path, backup_stamp())
+			append(&files, Output_File{path = backup, kind = .Backup, note = filepath.base(path)})
+		}
+		append(&files, Output_File{path = path, kind = .Model, note = "levels of detail and collision"})
+	} else {
+		include := asset_path_of(s, source.path)
+		if include == "" {
+			return {}, fmt.aprintf("%s is not in a project's Assets folder, so another model cannot pull it in", source.path)
+		}
+		if out_layout.root != output_layout(path).root {
+			return {}, fmt.aprintf("%s and %s are in different projects: write the new model in the model's own project", filepath.base(out), filepath.base(path))
+		}
+		append(&files, Output_File{path = out, kind = .Model, note = fmt.aprintf("pulls in %s", include)})
+	}
+	written.model_file = out
+	written.files = files[:]
+	written.notes = notes[:]
+	if request.dry_run {
+		return
+	}
+
+	// The levels in each file's own space: the source vertices each kept,
+	// read again from the file (the session's meshes are in model space).
+	scenes := make(map[string]model.Scene, 4, context.temp_allocator)
+	for p in planned {
+		n := nodes[p.node]
+		scene, cached := scenes[n.source]
+		if !cached {
+			scene_error: string
+			scene, scene_error = read_mesh_file(s, n.source)
+			if scene_error != "" {
+				return written, scene_error
+			}
+			scenes[n.source] = scene
+		}
+		meshes := make([dynamic]domain.Mesh, context.temp_allocator)
+		for m in n.meshes {
+			index := source.mesh_origins[m].mesh
+			append(&meshes, domain.lod_level_mesh(scene.meshes[index], result.levels[p.level].levels[m], context.temp_allocator))
+		}
+		names := make([]string, len(scene.materials), context.temp_allocator)
+		for mat, k in scene.materials {
+			names[k] = mat.name
+		}
+		bytes := dmx.write_model(scene.skeleton, meshes[:], names, filepath.stem(p.path), allocator = context.temp_allocator)
+		if !write_bytes(s, p.path, bytes) {
+			return written, fmt.aprintf("cannot write %s", p.path)
+		}
+	}
+	if into {
+		spliced, splice_error := splice_levels(text, lods, names, remove[:], add[:], lod0[:], result, session)
+		if splice_error != "" {
+			return written, splice_error
+		}
+		if backup != "" && !s.files.copy_file(path, backup) {
+			return written, fmt.aprintf("cannot back %s up to %s; the model is unchanged", path, backup)
+		}
+		if !write_bytes(s, path, transmute([]byte)spliced) {
+			return written, fmt.aprintf("cannot write %s; its backup is %s", path, backup)
+		}
+	} else {
+		settings, settings_error := vmdl.root_settings(text)
+		if settings_error != "" {
+			return written, settings_error
+		}
+		groups := make([dynamic]vmdl.Lod_Group, context.temp_allocator)
+		if len(result.levels) > 0 {
+			append(&groups, vmdl.Lod_Group{name = "LOD0", meshes = lod0[:]})
+			per_level := len(add) / len(result.levels)
+			for l, i in result.levels {
+				meshes := make([dynamic]string, context.temp_allocator)
+				for f in add[i * per_level:(i + 1) * per_level] {
+					append(&meshes, f.name)
+				}
+				append(&groups, vmdl.Lod_Group{name = fmt.tprintf("LOD%d", i + 1), threshold = l.threshold, meshes = meshes[:]})
+			}
+		}
+		physics: vmdl.Physics
+		lists: vmdl.Physics_Lists
+		if len(result.shapes) > 0 {
+			physics = domain.collision_modeldoc(result.shapes, session.node_scale, strings.to_lower(filepath.stem(source.path), context.temp_allocator), context.temp_allocator)
+			lists = {.Shapes}
+		}
+		include := asset_path_of(s, source.path)
+		text_out := vmdl.write_lod_model(include, settings, add[:], groups[:], physics, lists)
+		if !write_bytes(s, out, transmute([]byte)text_out) {
+			return written, fmt.aprintf("cannot write %s", out)
+		}
+	}
+	written.written = true
+	return
+}
+
+// A mesh file a VMDL renders, read in its own space.
+@(private = "file")
+read_mesh_file :: proc(s: Services, file: string) -> (scene: model.Scene, error: string) {
+	data, ok := s.files.read_file(file, context.temp_allocator)
+	if !ok {
+		return {}, fmt.aprintf("cannot read %s", file)
+	}
+	switch strings.to_lower(filepath.ext(file), context.temp_allocator) {
+	case ".dmx":
+		return dmx.read(data, context.temp_allocator)
+	case ".obj":
+		return open_obj(s, file, data)
+	case ".glb", ".gltf":
+		folder := Folder_Loader{s, filepath.dir(file)}
+		return gltf.read(data, {load_relative, &folder}, context.temp_allocator)
+	}
+	return fbx.read(data, context.temp_allocator)
+}
