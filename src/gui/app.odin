@@ -47,6 +47,7 @@ App :: struct {
 	material:   Material_State,
 	unity:      Unity_State,
 	unreal:     Unreal_State,
+	godot:      Godot_State,
 	face:       Face_State,
 	setup:      Setup_Modal,
 	hook:       Hook_State,
@@ -84,7 +85,7 @@ app_busy :: proc() -> bool {
 		app.setup.running,
 		app.doctor.move_plan,
 		app.doctor.moving,
-	) || retarget_busy() || rigger_busy() || arm_busy() || weapon_busy() || ragdoll_busy() || lod_busy() || material_busy() || unity_busy() || unreal_busy() || face_busy()
+	) || retarget_busy() || rigger_busy() || arm_busy() || weapon_busy() || ragdoll_busy() || lod_busy() || material_busy() || unity_busy() || unreal_busy() || godot_busy() || face_busy()
 }
 
 app_frame :: proc() {
@@ -328,6 +329,11 @@ Dialog :: enum {
 	Unreal_Output,
 	Unreal_Mappings,
 	Unreal_Engine,
+	// The Godot importer: a project.godot, .pck or game executable; a
+	// project or game folder; the project to write into.
+	Godot_File,
+	Godot_Folder,
+	Godot_Output,
 	// Face shapes: the head with shapes, the head to give them to, the new
 	// model to write.
 	Face_Source,
@@ -372,6 +378,7 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 	@(static) unity := [2]sdl.DialogFileFilter{{name = "Unity package (.unitypackage, split parts .001)", pattern = "unitypackage;001"}, {name = "All files", pattern = "*"}}
 	@(static) unreal := [2]sdl.DialogFileFilter{{name = "Unreal project or cooked game (.uproject, .pak, .utoc)", pattern = "uproject;pak;utoc"}, {name = "All files", pattern = "*"}}
 	@(static) usmap := [2]sdl.DialogFileFilter{{name = "Unreal mappings (.usmap)", pattern = "usmap"}, {name = "All files", pattern = "*"}}
+	@(static) godot := [2]sdl.DialogFileFilter{{name = "Godot project or exported game (project.godot, .pck, executable)", pattern = "godot;pck;exe;x86_64;arm64"}, {name = "All files", pattern = "*"}}
 	filters: []sdl.DialogFileFilter
 	#partial switch purpose {
 	case .Arm_Sources:
@@ -398,6 +405,8 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		filters = unreal[:]
 	case .Unreal_Mappings:
 		filters = usmap[:]
+	case .Godot_File:
+		filters = godot[:]
 	case .Face_Source, .Face_Target:
 		filters = face_heads[:]
 	case .Retarget_Source, .Retarget_Target, .Retarget_Batch:
@@ -514,6 +523,8 @@ dialog_collect :: proc() {
 		unity_dialog_answer(answer.purpose, answer.paths)
 	case .Unreal_File, .Unreal_Folder, .Unreal_Output, .Unreal_Mappings, .Unreal_Engine:
 		unreal_dialog_answer(answer.purpose, answer.paths)
+	case .Godot_File, .Godot_Folder, .Godot_Output:
+		godot_dialog_answer(answer.purpose, answer.paths)
 	case .Face_Source, .Face_Target, .Face_Output:
 		face_dialog_answer(answer.purpose, path)
 	}

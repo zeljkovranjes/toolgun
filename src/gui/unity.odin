@@ -131,7 +131,7 @@ unity_job_run :: proc(job: ^Job, s: usecases.Services) {
 			u.triangles[k] = -1
 			if a.kind == .Model {
 				if p, ok := usecases.unity_preview_model(s, src, a, 256); ok {
-					u.thumbs[k] = unity_render_model(p, BROWSER_THUMB_PIXELS)
+					u.thumbs[k] = preview_render_model(p, BROWSER_THUMB_PIXELS)
 					u.triangles[k] = 0
 					for m in p.meshes {
 						u.triangles[k] += len(m.indices) / 3
@@ -141,7 +141,7 @@ unity_job_run :: proc(job: ^Job, s: usecases.Services) {
 				// The model it draws with.
 				if m, found := usecases.unity_prefab_model(s, src, a); found {
 					if p, ok := usecases.unity_preview_model(s, src, m, 256); ok {
-						u.thumbs[k] = unity_render_model(p, BROWSER_THUMB_PIXELS)
+						u.thumbs[k] = preview_render_model(p, BROWSER_THUMB_PIXELS)
 					}
 				}
 			}
@@ -164,10 +164,10 @@ unity_job_run :: proc(job: ^Job, s: usecases.Services) {
 	}
 }
 
-// A model's thumbnail: drawn from above its front-left, lit from the
-// camera, its textures on, on a clear background.
-@(private = "file")
-unity_render_model :: proc(p: usecases.Unity_Preview_Model, size: int) -> (img: model.Image) {
+// A model's thumbnail (the Unity and Godot importers'): drawn from above
+// its front-left, lit from the camera, its textures on, on a clear
+// background.
+preview_render_model :: proc(p: usecases.Preview_Model, size: int) -> (img: model.Image) {
 	lo, hi := [3]f32{max(f32), max(f32), max(f32)}, [3]f32{min(f32), min(f32), min(f32)}
 	for m in p.meshes {
 		for v in m.positions {

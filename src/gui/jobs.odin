@@ -101,6 +101,11 @@ Job_Kind :: enum {
 	Unreal_Open,
 	Unreal_Thumbs,
 	Unreal_Import,
+	// The Godot importer: a source opened; thumbnails of the rows in view;
+	// an import.
+	Godot_Open,
+	Godot_Thumbs,
+	Godot_Import,
 	// Face shapes: a head read; the source fitted onto the target and its
 	// shapes carried over; the model written.
 	Face_Open,
@@ -185,6 +190,7 @@ Job :: struct {
 	material:          Material_Job,
 	unity:             Unity_Job,
 	unreal:            Unreal_Job,
+	godot:             Godot_Job,
 	face:              Face_Job,
 	move:      usecases.Move_Options,
 	move_plan: usecases.Move_Plan,
@@ -314,6 +320,10 @@ jobs_collect :: proc(running: ..^Job) -> (busy: bool) {
 		if job_done(job) && sync.atomic_load(&job.readers) == 0 {
 			thread.join(job.thread)
 			thread.destroy(job.thread)
+			if job.kind == .Godot_Open {
+				// A Godot source keeps its tables in its own arena.
+				usecases.godot_close(&job.godot.src)
+			}
 			virtual.arena_destroy(&job.arena)
 			free(job)
 			unordered_remove(&retired, i)
@@ -427,6 +437,8 @@ job_run :: proc(job: ^Job) {
 		unity_job_run(job, s)
 	case .Unreal_Open, .Unreal_Thumbs, .Unreal_Import:
 		unreal_job_run(job, s)
+	case .Godot_Open, .Godot_Thumbs, .Godot_Import:
+		godot_job_run(job, s)
 	case .Face_Open, .Face_Run, .Face_Write:
 		face_job_run(job, s)
 	case .Smart_Port:

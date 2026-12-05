@@ -164,6 +164,8 @@ window_close :: proc(kind: Window) {
 		unity_window_closed()
 	case .Unreal:
 		unreal_window_closed()
+	case .Godot:
+		godot_window_closed()
 	case .Face:
 		face_window_closed()
 	}
@@ -351,6 +353,8 @@ window_frame :: proc(w: ^Ui) {
 		unity_frame()
 	case .Unreal:
 		unreal_frame()
+	case .Godot:
+		godot_frame()
 	case .Face:
 		face_frame()
 	}
