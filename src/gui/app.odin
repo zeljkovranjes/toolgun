@@ -42,6 +42,7 @@ App :: struct {
 	rigger:     Rigger_State,
 	arm:        Arm_State,
 	weapon:     Weapon_State,
+	ragdoll:    Ragdoll_State,
 	setup:      Setup_Modal,
 	hook:       Hook_State,
 	// The window's own settings, apart from the CLI's (rule CL6).
@@ -78,7 +79,7 @@ app_busy :: proc() -> bool {
 		app.setup.running,
 		app.doctor.move_plan,
 		app.doctor.moving,
-	) || retarget_busy() || rigger_busy() || arm_busy() || weapon_busy()
+	) || retarget_busy() || rigger_busy() || arm_busy() || weapon_busy() || ragdoll_busy()
 }
 
 app_frame :: proc() {
@@ -300,6 +301,9 @@ Dialog :: enum {
 	// The Weapon Importer's weapon file and project.
 	Weapon_File,
 	Weapon_Project,
+	// Ragdoll and hitboxes: the model, and a new model to write.
+	Ragdoll_Model,
+	Ragdoll_Output,
 }
 
 @(private = "file")
@@ -334,6 +338,7 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 	@(static) fbx := [1]sdl.DialogFileFilter{{name = "FBX", pattern = "fbx"}}
 	@(static) weapon := [1]sdl.DialogFileFilter{{name = "Weapon model (VMDL or FBX)", pattern = "vmdl;vmdl_c;fbx"}}
 	@(static) weapon_file := [2]sdl.DialogFileFilter{{name = "Weapon (FBX, GLB or glTF)", pattern = "fbx;glb;gltf"}, {name = "All files", pattern = "*"}}
+	@(static) rigged := [2]sdl.DialogFileFilter{{name = "Rigged models (VMDL, FBX, glTF, GLB, DMX)", pattern = "vmdl;fbx;gltf;glb;vrm;dmx"}, {name = "All files", pattern = "*"}}
 	filters: []sdl.DialogFileFilter
 	#partial switch purpose {
 	case .Arm_Sources:
@@ -348,6 +353,8 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		filters = weapon[:]
 	case .Weapon_File:
 		filters = weapon_file[:]
+	case .Ragdoll_Model:
+		filters = rigged[:]
 	case .Retarget_Source, .Retarget_Target, .Retarget_Batch:
 		filters = animation[:]
 	case .Retarget_Output, .Smartport_Target:
@@ -368,12 +375,17 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 @(private = "file")
 toyxyz_mapping_filter := [1]sdl.DialogFileFilter{{name = "Toyxyz Blender Retargeter bone mapping", pattern = "json"}}
 
+@(private = "file")
+vmdl_filter := [1]sdl.DialogFileFilter{{name = "s&box model", pattern = "vmdl"}}
+
 // Asks where to write a new file.
 dialog_save_file :: proc(purpose: Dialog) {
 	filters: []sdl.DialogFileFilter
 	#partial switch purpose {
 	case .Retarget_Toyxyz_Export:
 		filters = toyxyz_mapping_filter[:]
+	case .Ragdoll_Output:
+		filters = vmdl_filter[:]
 	}
 	sdl.ShowSaveFileDialog(dialog_done, rawptr(uintptr(purpose)), ui.window, raw_data(filters), i32(len(filters)), nil)
 }
@@ -445,6 +457,8 @@ dialog_collect :: proc() {
 		arm_dialog_answer(answer.purpose, answer.paths)
 	case .Weapon_File, .Weapon_Project:
 		weapon_dialog_answer(answer.purpose, answer.paths)
+	case .Ragdoll_Model, .Ragdoll_Output:
+		ragdoll_dialog_answer(answer.purpose, path)
 	}
 	// The answer may be for another window than the one drawing this frame.
 	for &w in windows {

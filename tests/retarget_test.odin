@@ -227,14 +227,11 @@ citizen_dmx_clip_has_length_and_lands_on_the_body :: proc(t: ^testing.T) {
 	context.allocator = virtual.arena_allocator(&arena)
 
 	s := adapters.os_services()
-	engines := usecases.every_engine(s)
-	if len(engines) == 0 {
+	engine := engine_with_citizen(s)
+	if engine == "" {
 		return
 	}
-	path := fmt.aprintf("%s/addons/citizen/Assets/models/citizen/citizen.vmdl", engines[0].path)
-	if !os.exists(path) {
-		return
-	}
+	path := fmt.aprintf("%s/addons/citizen/Assets/models/citizen/citizen.vmdl", engine)
 	source, error := usecases.retarget_open(s, path)
 	if !testing.expectf(t, error == "", "%s", error) {
 		return

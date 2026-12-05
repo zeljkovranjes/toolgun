@@ -78,6 +78,9 @@ Job_Kind :: enum {
 	Weapon_Bake,
 	// The stock third-person animations downloaded into a project.
 	Weapon_Stock,
+	// Ragdoll and hitboxes: a model read and mapped; a ragdoll written.
+	Ragdoll_Open,
+	Ragdoll_Write,
 	// What moving a project would do; moving it.
 	Move_Plan,
 	Move,
@@ -152,6 +155,7 @@ Job :: struct {
 	arm:               Arm_Job,
 	// The Weapon Importer's inputs and results.
 	weapon:            Weapon_Job,
+	ragdoll:           Ragdoll_Job,
 	move:      usecases.Move_Options,
 	move_plan: usecases.Move_Plan,
 
@@ -383,6 +387,8 @@ job_run :: proc(job: ^Job) {
 		arm_job_run(job, s)
 	case .Weapon_Open, .Weapon_Bake, .Weapon_Stock:
 		weapon_job_run(job, s)
+	case .Ragdoll_Open, .Ragdoll_Write:
+		ragdoll_job_run(job, s)
 	case .Smart_Port:
 		job.smartport_result, job.error = usecases.smartport_port(s, job.smartport_request, &job.smartport)
 		job.ok = job.error == ""

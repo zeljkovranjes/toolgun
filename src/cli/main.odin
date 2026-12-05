@@ -31,7 +31,7 @@ Usage:
   toolgun rig FILE --profile citizen|human-male|human-female [--fingers L,R]
                           [--centerline X] [--point ROLE=X,Y,Z ...] [--pose auto|t|a1|a2|relaxed]
                           [--hand-prior] [--to FILE.vmdl|.fbx|.gltf|.glb|.obj ...] [--engine DIR]
-                          [--json] [--timing] [--exact]
+                          [--json] [--timing] [--exact] [--ragdoll|--no-ragdoll]
   toolgun retarget map FILE [--preset NAME] [--target FILE] [--engine DIR] [--json]
   toolgun retarget clips FILE [--engine DIR]
   toolgun retarget check FILE... [--engine DIR] [--summary]
@@ -110,6 +110,11 @@ Usage:
                           [--eye X,Y,Z] [--eye-angles P,Y,R] [--fov DEG] [--eye-auto]
                           [--offset X,Y,Z] [--offset-angles P,Y,R] [--hand-r X,Y,Z] [--hand-l X,Y,Z] [--grip-auto]
                           [--dry-run] [--json] [--timing]
+  toolgun ragdoll MODEL [--to NEW.vmdl] [--mode auto|humanoid|chain] [--reference human|citizen]
+                          [--density KG_M3] [--mass KG] [--percentile P] [--capsules]
+                          [--no-hitboxes] [--lists shapes,joints,masses,hitboxes]
+                          [--edit BONE:KEY=VALUE,...] [--compare] [--no-backup] [--dry-run]
+                          [--json] [--timing] [--engine DIR]
   toolgun hook [on|off] [--restart-steam]
   toolgun run -- COMMAND...
 
@@ -267,6 +272,29 @@ travel, its scaling and the weapon grip; --dry-run bakes without writing. api ru
 the library's JSON requests (inspectSource, inspectTarget, convert); mano retargets
 a MANO hand pose onto a rig's hand.
 
+ragdoll fits physics bodies, joints and hitboxes to a rigged model (a VMDL, FBX,
+glTF/GLB or DMX) so it can ragdoll and take damage. Each body is a capsule (a box
+where that holds the skin in less room) on a bone, fitted to the vertices that bone
+carries most: along the limb, or the skin's main axis, wide enough for --percentile
+of them (0.7). Its mass is the room it fills (shared room counted once) times
+--density (900 kg/m3, s&box's flesh) or a share of --mass. At the default density a
+humanoid weighs what a person of its height does (70 kg at 1.75 m scaled by the cube
+of the height, 0.75 to 1.2 times that), as armour, gear and loose clothes take room
+but weigh less than flesh. A mesh held whole by a bone below a hand or foot (a
+weapon slot) is a prop and left out. A humanoid (found by the retargeter's mapping;
+--mode) gets the s&box Human's
+bodies, joints and limits by role (--reference citizen takes the Citizen's), read
+from the install: cones for the spine, neck, shoulders, hips, wrists and ankles,
+hinges for elbows and knees; and hitboxes tagged as the Human's are (head, chest,
+stomach, arm left upper, ...). Other rigs get a body per bone carrying enough skin,
+joined in chains. The nodes go into the model's own VMDL as ModelDoc writes them
+(PhysicsShapeList, PhysicsJointList, PhysicsBodyMarkupList, HitboxSetList; --lists
+picks them), the model backed up first and nothing else in it changed, or with --to
+into a new VMDL that pulls the model in as a prefab. A mesh file needs --to: a new
+model is made of it with its materials and textures. --edit scales a body (radius,
+length), sets its mass in kg or its joint's limits in degrees (swing, twist, flex);
+--compare sets the result beside the model's own ragdoll without writing.
+
 setup sets s&box up when none is found: through Steam (on Linux with Proton),
 or from source with --source (cloned into --folder; by default the checkout
 of a source build toolgun finds, else ~/sbox-public).
@@ -348,6 +376,8 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return arm_command(s, args[1:])
 	case "weapon":
 		return weapon_command(s, args[1:])
+	case "ragdoll":
+		return ragdoll_command(s, args[1:])
 	case "hook":
 		return hook_command(s, args[1:])
 	case "run":

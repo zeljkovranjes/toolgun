@@ -35,6 +35,7 @@ Custom_Draw :: union {
 	Rigger_Draw,
 	Arm_Preview_Draw,
 	Weapon_View_Draw,
+	Ragdoll_Draw,
 }
 
 @(private = "file")
@@ -93,6 +94,8 @@ render :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
 					arm_preview_draw(box, d)
 				case Weapon_View_Draw:
 					weapon_view_draw(box, d)
+				case Ragdoll_Draw:
+					ragdoll_draw(box)
 				}
 			}
 		case .None, .Image, .OverlayColorStart, .OverlayColorEnd:

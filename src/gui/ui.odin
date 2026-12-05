@@ -80,6 +80,7 @@ Window :: enum {
 	Rigger,
 	Arm,
 	Weapon,
+	Ragdoll,
 }
 
 windows: [Window]Ui

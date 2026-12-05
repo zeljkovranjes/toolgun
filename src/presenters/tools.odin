@@ -9,6 +9,7 @@ Tool :: enum {
 	Rigger,
 	Arm_Retargeter,
 	Weapon_Importer,
+	Ragdoll,
 }
 
 Tool_Info :: struct {
@@ -38,6 +39,11 @@ TOOLS := [Tool]Tool_Info {
 		name = "Weapon Importer",
 		summary = "Turns a weapon model (FBX, GLB or glTF) into an s&box weapon: model, action graph, first-person viewmodel and prefabs held by the Citizen or the Human.",
 		key = "weapon_importer",
+	},
+	.Ragdoll = {
+		name = "Ragdoll and hitboxes",
+		summary = "Fits physics bodies, joints with limits and hitboxes to any rigged character, so it can ragdoll and take damage.",
+		key = "ragdoll",
 	},
 }
 

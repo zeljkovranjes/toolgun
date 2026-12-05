@@ -197,15 +197,6 @@ expect_quality :: proc(t: ^testing.T, p: Parity, rig: ^domain.Rig_Generated) {
 	}
 }
 
-@(private = "file")
-first_engine :: proc(s: usecases.Services) -> (string, bool) {
-	engines := usecases.every_engine(s)
-	if len(engines) == 0 {
-		return "", false
-	}
-	return engines[0].path, true
-}
-
 // CesiumMan with Human Male, against the library on its exact path: the
 // same landmarks and bones, the same envelope skinning and heat candidates
 // (the solves every repair starts from), and a rig that deforms no worse
@@ -222,8 +213,8 @@ rig_matches_the_library_on_cesium_man :: proc(t: ^testing.T) {
 
 	s := adapters.os_services()
 	p, found := parity_read("cesium_man_human-male.json")
-	engine, has_engine := first_engine(s)
-	if !found || !has_engine || !os.exists(fixture(FIXTURES, p.model)) {
+	engine := engine_with_citizen(s)
+	if !found || engine == "" || !os.exists(fixture(FIXTURES, p.model)) {
 		return
 	}
 	domain.rig_cpu_count = os.get_processor_core_count()
@@ -373,8 +364,8 @@ rig_matches_the_library_landmarks_on_a_dense_mesh :: proc(t: ^testing.T) {
 
 	s := adapters.os_services()
 	p, found := parity_read("xbot_subd1_155k_human-male.json")
-	engine, has_engine := first_engine(s)
-	if !found || !has_engine || !os.exists(fixture(FIXTURES, p.model)) {
+	engine := engine_with_citizen(s)
+	if !found || engine == "" || !os.exists(fixture(FIXTURES, p.model)) {
 		return
 	}
 	domain.rig_cpu_count = os.get_processor_core_count()
