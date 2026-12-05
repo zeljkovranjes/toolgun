@@ -86,6 +86,9 @@ Analyze_Options :: struct {
 	// Set by analyze itself when it reads a melee weapon again turned end
 	// for end (its rotation then holds the guess and the turn).
 	head_turned:     bool,
+	// Set by analyze itself for its read at the real-world size, whose type
+	// a weapon sized by hand or to the character keeps.
+	type_probe:      bool,
 }
 
 // The analyzer's findings, in canonical space (muzzle +X, up +Z, inches).
@@ -1226,6 +1229,7 @@ analyze :: proc(source_in: ^Weapon_Asset, options: Analyze_Options = {}, allocat
 		auto_scale = HUMAN_FOREARM / forearm
 		auto_reason = fmt.aprintf("sized by its first-person arms (forearm %s units)", num2(forearm))
 	}
+	real_scale := auto_scale
 	if options.fit > 0 && abs(options.fit - 1) > 1e-3 {
 		auto_scale *= options.fit
 		auto_reason = fmt.aprintf("%s, times %s to fit %s", auto_reason, num2(options.fit), options.fit_reason)
@@ -1305,6 +1309,14 @@ analyze :: proc(source_in: ^Weapon_Asset, options: Analyze_Options = {}, allocat
 	}
 	detect_parts(a)
 	a.type = classify_weapon(a)
+	// The type is the shape's at its real size: the Grease Gun made 1.3 times
+	// bigger by hand (32 in) stays an SMG rather than becoming a rifle.
+	if abs(scale / real_scale - 1) > 1e-3 && !options.type_probe {
+		probe := options
+		probe.scale, probe.scale_reason, probe.length, probe.fit, probe.type_probe = real_scale, "", nil, 0, true
+		a.type = analyze(source_in, probe, context.temp_allocator).type
+		a.type.reason = strings.clone(a.type.reason)
+	}
 	a.muzzle = detect_muzzle(a)
 	a.eject = detect_eject(a)
 	classify_animations(a)

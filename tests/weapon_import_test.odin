@@ -455,4 +455,10 @@ a_weapon_fitted_to_the_citizen_grows_with_its_hands :: proc(t: ^testing.T) {
 	}
 	offset := weapon.fist_axis_offset(&big.rig.right, &big.grip.right, big.grip.right_request.surface)
 	testing.expectf(t, offset < 0.5, "at 1.3 the fist's hole is %.2f in off the handle's axis", offset)
+	// The type is the shape's at its real size: the Grease Gun made 1.3
+	// times bigger (32 in) stays an SMG.
+	grease := CC0 + "GreaseGun/Grease_Gun.fbx"
+	if gun, gun_error := usecases.weapon_open(s, {path = grease, scale = 1.3}, allocator); testing.expect(t, gun_error == "", gun_error) {
+		testing.expectf(t, gun.setup.type == .Smg, "the Grease Gun at 1.3 reads as %v, %.1f in", gun.setup.type, weapon.analysis_length(gun.analysis))
+	}
 }
