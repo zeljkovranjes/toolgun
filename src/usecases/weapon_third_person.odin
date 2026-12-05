@@ -3,10 +3,13 @@
 // clips of other rigs retargeted onto the character (RetargeterBridge, here
 // toolgun's own retargeter) and the character that plays them. The library
 // played them at game time over the character with its WeaponHold component;
-// here the character gets a model of its own, the stock one with the clips
-// added and its graph copied with a state machine over the upper body, keyed
-// by the weapon's holdtype and driven by the parameters CitizenAnimationHelper
-// already sets (b_attack, b_reload, b_deploy).
+// here the character gets a model of its own, a copy of the character's
+// ModelDoc with the clips added (s&box has no node that includes another
+// model's sequences, so the stock ones are recovered from their compiled
+// model and retargeted onto the character) and its graph copied with a state
+// machine over the upper body, keyed by the weapon's holdtype and driven by
+// the parameters CitizenAnimationHelper already sets (b_attack, b_reload,
+// b_deploy).
 package usecases
 
 import "core:archive/zip"
@@ -190,31 +193,45 @@ weapon_third_person_retarget :: proc(s: Services, session: ^Weapon_Session, proj
 	return model, out_notes[:], ""
 }
 
-// The weapon's third-person actions played over the character, or false when
-// every action stays the character's graph and no hand needs locking: a
-// support hand on a firearm is held on its target after the character's own
-// gestures (its attack moves the arms after its IK, the left hand left the
-// Remington's pump by up to 6.3 in on each shot).
+// A third-person clip the character plays: a sequence of a model.
 @(private)
-weapon_character_overlay :: proc(setup: ^weapon.Weapon_Setup, lock_hands: bool) -> (overlay: vmdl.Character_Overlay, models: []string, ok: bool) {
-	used := make([dynamic]string, context.temp_allocator)
-	pick :: proc(setup: ^weapon.Weapon_Setup, used: ^[dynamic]string, roles: ..weapon.Animation_Role) -> []string {
-		for role in roles {
-			tp, has := setup.third_person[role]
-			if !has || tp.source != .Sequence || tp.sequence == "" {
-				continue
-			}
-			if !slice.contains(used[:], tp.model) {
-				append(used, tp.model)
-			}
-			out := make([dynamic]string, context.temp_allocator)
-			append(&out, tp.sequence)
-			for v in tp.variants {
-				if v != tp.sequence {
-					append(&out, v)
+Body_Clip :: struct {
+	model:    string,
+	sequence: string,
+}
+
+// The weapon's third-person actions played over the character and the clips
+// they play, or false when every action stays the character's graph and no
+// hand needs locking: a support hand on a firearm is held on its target after
+// the character's own gestures (its attack moves the arms after its IK, the
+// left hand left the Remington's pump by up to 6.3 in on each shot).
+@(private)
+weapon_character_overlay :: proc(setup: ^weapon.Weapon_Setup, lock_hands: bool) -> (overlay: vmdl.Character_Overlay, clips: []Body_Clip, ok: bool) {
+	used := make([dynamic]Body_Clip, context.temp_allocator)
+	// The first of roles with a clip, one the user set (a retargeted clip)
+	// before a guessed one.
+	pick :: proc(setup: ^weapon.Weapon_Setup, used: ^[dynamic]Body_Clip, roles: ..weapon.Animation_Role) -> []string {
+		for manual in ([2]bool{true, false}) {
+			for role in roles {
+				tp, has := setup.third_person[role]
+				if !has || tp.source != .Sequence || tp.sequence == "" || (manual && !tp.manual) {
+					continue
 				}
+				out := make([dynamic]string, context.temp_allocator)
+				append(&out, tp.sequence)
+				for v in tp.variants {
+					if v != tp.sequence {
+						append(&out, v)
+					}
+				}
+				for seq in out {
+					clip := Body_Clip{tp.model, seq}
+					if !slice.contains(used[:], clip) {
+						append(used, clip)
+					}
+				}
+				return out[:]
 			}
-			return out[:]
 		}
 		return nil
 	}
@@ -243,22 +260,29 @@ weapon_character_overlay :: proc(setup: ^weapon.Weapon_Setup, lock_hands: bool) 
 
 // The character model and graph playing the weapon's third-person clips,
 // written beside the weapon (<folder>/<name>_<character>_body.vmdl and
-// .vanmgrph): "" when every action stays the character's own.
+// .vanmgrph): "" when every action stays the character's own. The model is
+// the character's own ModelDoc with the graph swapped, the retargeted clips'
+// AnimFiles added and the sequences of other models (the stock animations)
+// retargeted onto it from their compiled clips.
 @(private)
-weapon_character_body :: proc(b: ^Bake, engine: string) -> (body: string, error: string) {
+weapon_character_body :: proc(b: ^Bake, engine: string, dry_run: bool) -> (body: string, error: string) {
 	session := b.session
 	_, support := session.grip.left.?
 	lock := session.has_grip && support && session.setup.use_support_hand && weapon.is_firearm(session.setup.type)
-	overlay, models, ok := weapon_character_overlay(&session.setup, lock)
+	overlay, clips, ok := weapon_character_overlay(&session.setup, lock)
 	if !ok {
 		return "", ""
 	}
 	if engine == "" {
-		return "", "The third-person animations need the s&box install (the character's graph to copy); none was found, so the character plays its own."
+		return "", "The third-person animations need the s&box install (the character's model and graph to copy); none was found, so the character plays its own."
 	}
 	c := session.character
 	roots := make([dynamic]string, context.temp_allocator)
 	addon_roots(b.s, engine, &roots)
+	character := resolve(b.s, roots[:], c.model)
+	if character == "" {
+		return "", fmt.aprintf("%s is not in the s&box install at %s; the character plays its own animations.", c.model, engine)
+	}
 	graph_file := resolve(b.s, roots[:], WEAPON_CHARACTER_GRAPHS[c.kind])
 	if graph_file == "" {
 		return "", fmt.aprintf("%s is not in the s&box install at %s; the character plays its own animations.", WEAPON_CHARACTER_GRAPHS[c.kind], engine)
@@ -274,19 +298,166 @@ weapon_character_body :: proc(b: ^Bake, engine: string) -> (body: string, error:
 	stem := strings.concatenate({b.folder, "/", b.name, "_", weapon.CHARACTER_NAMES[c.kind], "_body"}, context.temp_allocator)
 	graph := strings.concatenate({stem, ".vanmgrph"}, context.temp_allocator)
 	put_text(b, graph, text)
-	// The retargeted clips' model is the character with the clips added: the
-	// base. Other models (the stock animations) add their sequences.
-	base := c.model
-	includes := make([dynamic]string, context.temp_allocator)
+
+	// The retargeted clips' model is the character with the clips added: its
+	// AnimFiles come along. The character's own sequences need nothing;
+	// other models' are recovered and retargeted onto it.
 	clips_model := strings.concatenate({b.folder, "/", b.name, "_", weapon.CHARACTER_NAMES[c.kind], "_clips.vmdl"}, context.temp_allocator)
-	for m in models {
-		if m == clips_model {
-			base = m
-		} else {
-			append(&includes, m)
+	use_clips := false
+	recovered := make([dynamic]Body_Clip, context.temp_allocator)
+	for clip in clips {
+		switch clip.model {
+		case clips_model:
+			use_clips = true
+		case "", c.model:
+		case:
+			append(&recovered, clip)
 		}
 	}
 	body = strings.concatenate({stem, ".vmdl"})
-	put_text(b, body, kv3.write_document(vmdl.character_body_document(base, graph, includes[:], context.temp_allocator), allocator = context.temp_allocator))
+	out := join({b.assets, body}, context.temp_allocator)
+	model_text: []byte
+	if !dry_run {
+		// A rebake writes them again: the model and its clips.
+		_ = b.s.files.remove_all(out)
+		_ = b.s.files.remove_all(join({b.assets, stem}, context.temp_allocator))
+		_ = b.s.files.remove_all(join({b.assets, strings.concatenate({stem, "_animations"}, context.temp_allocator)}, context.temp_allocator))
+	}
+	if len(recovered) > 0 && !dry_run {
+		if e := weapon_body_retarget(b, engine, roots[:], character, out, recovered[:]); e != "" {
+			return "", e
+		}
+		model_text, read_ok = b.s.files.read_file(out, context.temp_allocator)
+	} else {
+		model_text, read_ok = b.s.files.read_file(character, context.temp_allocator)
+	}
+	if !read_ok {
+		return "", fmt.aprintf("Cannot read %s.", len(recovered) > 0 && !dry_run ? out : character)
+	}
+	doc, parse_error := kv3.parse_document(string(model_text), context.temp_allocator)
+	root := kv3.member(&doc.root, "rootNode")
+	if parse_error != "" || root == nil {
+		return "", fmt.aprintf("%s: %s", c.model, parse_error != "" ? parse_error : "no rootNode")
+	}
+	if use_clips {
+		clips_text, clips_ok := b.s.files.read_file(join({b.assets, clips_model}, context.temp_allocator), context.temp_allocator)
+		if !clips_ok {
+			return "", fmt.aprintf("Cannot read %s; retarget the third-person clips again.", clips_model)
+		}
+		clips_doc, clips_error := kv3.parse_document(string(clips_text), context.temp_allocator)
+		if clips_error != "" {
+			return "", fmt.aprintf("%s: %s", clips_model, clips_error)
+		}
+		add_anim_files(root, kv3.member(&clips_doc.root, "rootNode"))
+	}
+	kv3.set(root, "anim_graph_name", kv3.make_string(graph))
+	put_text(b, body, kv3.write_document(doc, allocator = context.temp_allocator))
 	return body, ""
+}
+
+// The AnimationList children of a ModelDoc root.
+@(private = "file")
+animation_list :: proc(root: ^kv3.Node) -> ^kv3.Node {
+	children := kv3.member(root, "children")
+	if children == nil {
+		return nil
+	}
+	for &n in children.items {
+		if kv3.text_of(&n, "_class") == "AnimationList" {
+			if list := kv3.member(&n, "children"); list != nil {
+				return list
+			}
+			kv3.set(&n, "children", kv3.make_array())
+			return kv3.member(&n, "children")
+		}
+	}
+	list := kv3.make_object()
+	kv3.set(&list, "_class", kv3.make_string("AnimationList"))
+	kv3.set(&list, "children", kv3.make_array())
+	append(&children.items, list)
+	return kv3.member(&children.items[len(children.items) - 1], "children")
+}
+
+// The AnimFiles of from's animation list that into lacks (by name), added to
+// into's.
+@(private = "file")
+add_anim_files :: proc(into, from: ^kv3.Node) {
+	source := from != nil ? animation_list(from) : nil
+	if source == nil {
+		return
+	}
+	target := animation_list(into)
+	outer: for &n in source.items {
+		if kv3.text_of(&n, "_class") != "AnimFile" {
+			continue
+		}
+		name := kv3.text_of(&n, "name")
+		for &m in target.items {
+			if kv3.text_of(&m, "_class") == "AnimFile" && kv3.text_of(&m, "name") == name {
+				continue outer
+			}
+		}
+		append(&target.items, n)
+	}
+}
+
+// Recovers each clip from its model's compiled file (the project's, else the
+// install's) as a DMX and retargets them onto the character into out (a copy
+// of the character's model with the clips added).
+@(private = "file")
+weapon_body_retarget :: proc(b: ^Bake, engine: string, roots: []string, character, out: string, clips: []Body_Clip) -> string {
+	sources_dir := strings.concatenate({strings.trim_suffix(out, ".vmdl"), "_sources"}, context.temp_allocator)
+	defer _ = b.s.files.remove_all(sources_dir)
+	models := make(map[string]resource.Model, 4, context.temp_allocator)
+	sources := make([dynamic]Batch_Source, context.temp_allocator)
+	for clip in clips {
+		m, have := models[clip.model]
+		if !have {
+			compiled := strings.concatenate({clip.model, "_c"}, context.temp_allocator)
+			path := join({b.assets, compiled}, context.temp_allocator)
+			if b.s.files.kind(path) != .File {
+				path = resolve(b.s, roots, compiled)
+			}
+			data: []byte
+			ok := false
+			if path != "" {
+				data, ok = b.s.files.read_file(path, context.temp_allocator)
+			}
+			if !ok {
+				return fmt.aprintf("%s is not compiled in the project or the install; install the stock animations again, or pick another clip.", clip.model)
+			}
+			read_error: string
+			if m, read_error = resource.read_model(data, context.temp_allocator); read_error != "" {
+				return fmt.aprintf("%s: %s", compiled, read_error)
+			}
+			models[clip.model] = m
+		}
+		index := -1
+		for a, i in m.animations {
+			if strings.equal_fold(a.name, clip.sequence) {
+				index = i
+				break
+			}
+		}
+		if index < 0 {
+			return fmt.aprintf("%s has no sequence %s.", clip.model, clip.sequence)
+		}
+		file := join({sources_dir, strings.concatenate({clip.sequence, ".dmx"}, context.temp_allocator)}, context.temp_allocator)
+		if written := write_clip(b.s, &m, m.animations[index], nil, 1, file); written.error != "" {
+			return fmt.aprintf("%s: %s", clip.sequence, written.error)
+		}
+		names := make([]Append_Clip, 1, context.temp_allocator)
+		names[0] = {as_name = clip.sequence}
+		append(&sources, Batch_Source{path = file, clips = names})
+	}
+	batch, batch_error := retarget_convert_batch(b.s, {sources = sources[:], convert = {target = character, to = out, options = domain.DEFAULT_RETARGET_OPTIONS}}, engine, context.temp_allocator)
+	if batch_error != "" {
+		return fmt.aprintf("Retargeting the third-person clips onto %s: %s", filepath.base(character), batch_error)
+	}
+	for item in batch.items {
+		if item.error != "" {
+			return fmt.aprintf("Retargeting %s onto %s: %s", filepath.base(item.source), filepath.base(character), item.error)
+		}
+	}
+	return ""
 }

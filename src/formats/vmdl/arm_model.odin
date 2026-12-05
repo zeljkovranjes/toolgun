@@ -57,30 +57,6 @@ Hand_Model :: struct {
 	mirror:      bool,
 }
 
-// A character playing a weapon's third-person clips: the stock character
-// (base_model) as it is, its graph swapped for graph and the sequences of
-// includes (models holding the clips) added by name.
-character_body_document :: proc(base_model, graph: string, includes: []string, allocator := context.allocator) -> kv3.Document {
-	context.allocator = allocator
-	children := kv3.make_array()
-	if len(includes) > 0 {
-		list := kv3.make_array()
-		for m in includes {
-			append(&list.items, obj({"_class", str("AnimIncludeModel")}, {"model", str(m)}))
-		}
-		append(&children.items, obj({"_class", str("AnimationList")}, {"children", list}))
-	}
-	root := obj(
-		{"_class", str("RootNode")},
-		{"children", children},
-		{"base_model_name", str(base_model)},
-		{"anim_graph_name", str(graph)},
-		{"model_archetype", str("")},
-		{"primary_associated_entity", str("")},
-	)
-	return {MODELDOC30_HEADER, obj({"rootNode", root})}
-}
-
 hand_model_document :: proc(m: Hand_Model, allocator := context.allocator) -> kv3.Document {
 	context.allocator = allocator
 	children := kv3.make_array()

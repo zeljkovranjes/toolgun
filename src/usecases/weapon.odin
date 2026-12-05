@@ -1319,7 +1319,7 @@ weapon_bake :: proc(s: Services, session: ^Weapon_Session, request: Weapon_Bake_
 		}
 	}
 	if session.has_grip {
-		body, body_error := weapon_character_body(&b, request.engine)
+		body, body_error := weapon_character_body(&b, request.engine, request.dry_run)
 		if body_error != "" {
 			append(&result.notes, body_error)
 		} else if body != "" {

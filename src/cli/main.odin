@@ -109,6 +109,7 @@ Usage:
                           [--name NAME] [--setup FILE.weapon.json] [--folder DIR]
                           [--eye X,Y,Z] [--eye-angles P,Y,R] [--fov DEG] [--eye-auto]
                           [--offset X,Y,Z] [--offset-angles P,Y,R] [--hand-r X,Y,Z] [--hand-l X,Y,Z] [--grip-auto]
+                          [--stock-download] [--stock-style STYLE] [--third-person FILES] [--engine DIR]
                           [--dry-run] [--json] [--timing]
   toolgun ragdoll MODEL [--to NEW.vmdl] [--mode auto|humanoid|chain] [--reference human|citizen]
                           [--density KG_M3] [--mass KG] [--percentile P] [--capsules]
