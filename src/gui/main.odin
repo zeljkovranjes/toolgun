@@ -168,6 +168,8 @@ window_close :: proc(kind: Window) {
 		godot_window_closed()
 	case .Asset_Check:
 		asset_check_window_closed()
+	case .Shader:
+		shader_window_closed()
 	case .Face:
 		face_window_closed()
 	}
@@ -359,6 +361,8 @@ window_frame :: proc(w: ^Ui) {
 		godot_frame()
 	case .Asset_Check:
 		asset_check_frame()
+	case .Shader:
+		shader_frame()
 	case .Face:
 		face_frame()
 	}

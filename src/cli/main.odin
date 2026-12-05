@@ -132,6 +132,10 @@ Usage:
                           [--format png|tga] [--models] [--set NAME:KEY=VALUE,...] [--no-alpha]
                           [--reencode] [--threads N] [--dry-run] [--timing]
   toolgun material normals IMAGE...
+  toolgun shader quality FILE [--name NAME] [--mode combo|attribute]
+                          [--follow postprocess|ao|texture|shadows|fog|water|project]
+                          [--to NAME.shader] [--set ID=LOWEST,LOW,MEDIUM,HIGH;...] [--project DIR]
+                          [--bench] [--tune] [--materials] [--dry-run] [--engine DIR]
   toolgun import unity SOURCE [--to PROJECT|DIR] [--kind KINDS] [--search TEXT]
                           [--folder PATH] [--sort name|type|tris|size|path] [--only ID,...]
                           [--size original|4k|2k|1k|512] [--normal auto|opengl|directx|keep|flip]
@@ -437,6 +441,35 @@ model found, beside a copy of it, its materials remapped to the new ones. --set
 overrides one material's target, size, normal mode or blend. normals measures
 which way the green of normal maps points.
 
+shader quality makes a shader cheaper on low video settings, as the sbox.game
+tutorial "Writing shaders that respond to Quality Settings" does it by hand.
+FILE is a .shader (HLSL in the VFX wrapper) or a Shader Graph (.shdrgrph, whose
+saved .shader is tiered). It reads the shader and its includes and lists what
+costs: sample loops and their counts, raymarch steps, blur kernels, noise
+octaves, parallax steps, texture reads, optional features (static combos whose
+code reads textures) and noise helpers with a cheaper twin. It writes
+NAME_quality.shader (--to) with DynamicCombo( D_NAME_QUALITY, 0..3 ), which
+counts down from High so a draw nothing sets it on stays as written, and the
+int attribute NameQuality, each part's count picked by tier (High as written),
+or with --mode attribute one variant reading the attribute at run time. The
+values per tier are in FILE's .quality sidecar, which keeps your edits when
+toolgun runs again; --set changes them. The project's Code/ShaderQuality gets
+NameQuality.cs: a [ConVar] name_quality with [Change] (-1 follows the video
+setting, 0 to 3 forces a tier) and Apply( RenderAttributes ), which reads the
+--follow setting's convars (post processing r_dof_quality, ao, texture
+r_max_anisotropy, shadows, fog, water) with ConsoleSystem.GetValue; a convar
+this s&box doesn't have keeps the shader at High (sbox-public has none for
+fog). A post process's Render calls it (an existing component is patched, else
+NameEffect.cs is written); a material shader gets a scene system. --bench
+writes Editor/ShaderQuality NameQualityBench.cs: in play mode, Editor > toolgun
+> Measure ... tiers reads s&box's GPU profiler pass by pass over 300 frames at
+each tier, without the shader and at High again, at 1920x1080, and saves each
+tier's picture. toolgun finds the passes the shader changes and shows each
+tier's GPU time in them with its spread, what it saves against High (or that
+it saves nothing beyond the noise) and its SSIM and PSNR against High; --tune
+moves the values one step by what each tier saves and how far it looks from
+High. --materials points the project's .vmat files at the tiered shader.
+
 setup sets s&box up when none is found: through Steam (on Linux with Proton),
 or from source with --source (cloned into --folder; by default the checkout
 of a source build toolgun finds, else ~/sbox-public).
@@ -550,6 +583,8 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return arm_command(s, args[1:])
 	case "weapon":
 		return weapon_command(s, args[1:])
+	case "shader":
+		return shader_command(s, args[1:])
 	case "material":
 		return material_command(s, args[1:])
 	case "ragdoll":

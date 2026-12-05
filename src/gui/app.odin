@@ -49,6 +49,7 @@ App :: struct {
 	unreal:     Unreal_State,
 	godot:      Godot_State,
 	asset_check: Asset_Check_State,
+	shader:     Shader_State,
 	face:       Face_State,
 	setup:      Setup_Modal,
 	hook:       Hook_State,
@@ -86,7 +87,7 @@ app_busy :: proc() -> bool {
 		app.setup.running,
 		app.doctor.move_plan,
 		app.doctor.moving,
-	) || retarget_busy() || rigger_busy() || arm_busy() || weapon_busy() || ragdoll_busy() || lod_busy() || material_busy() || unity_busy() || unreal_busy() || godot_busy() || asset_check_busy() || face_busy()
+	) || retarget_busy() || rigger_busy() || arm_busy() || weapon_busy() || ragdoll_busy() || lod_busy() || material_busy() || unity_busy() || unreal_busy() || godot_busy() || asset_check_busy() || shader_busy() || face_busy()
 }
 
 app_frame :: proc() {
@@ -337,6 +338,9 @@ Dialog :: enum {
 	Godot_Output,
 	// Asset check: the project to check.
 	Asset_Check_Project,
+	// Shader quality: the shader, and the project its C# goes into.
+	Shader_File,
+	Shader_Project,
 	// Face shapes: the head with shapes, the head to give them to, the new
 	// model to write.
 	Face_Source,
@@ -382,6 +386,7 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 	@(static) unreal := [2]sdl.DialogFileFilter{{name = "Unreal project or cooked game (.uproject, .pak, .utoc)", pattern = "uproject;pak;utoc"}, {name = "All files", pattern = "*"}}
 	@(static) usmap := [2]sdl.DialogFileFilter{{name = "Unreal mappings (.usmap)", pattern = "usmap"}, {name = "All files", pattern = "*"}}
 	@(static) godot := [2]sdl.DialogFileFilter{{name = "Godot project or exported game (project.godot, .pck, executable)", pattern = "godot;pck;exe;x86_64;arm64"}, {name = "All files", pattern = "*"}}
+	@(static) shaders := [2]sdl.DialogFileFilter{{name = "Shaders (.shader, .hlsl) and Shader Graphs (.shdrgrph)", pattern = "shader;hlsl;shdrgrph;shdrfunc"}, {name = "All files", pattern = "*"}}
 	filters: []sdl.DialogFileFilter
 	#partial switch purpose {
 	case .Arm_Sources:
@@ -410,6 +415,8 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		filters = usmap[:]
 	case .Godot_File:
 		filters = godot[:]
+	case .Shader_File:
+		filters = shaders[:]
 	case .Face_Source, .Face_Target:
 		filters = face_heads[:]
 	case .Retarget_Source, .Retarget_Target, .Retarget_Batch:
@@ -530,6 +537,8 @@ dialog_collect :: proc() {
 		godot_dialog_answer(answer.purpose, answer.paths)
 	case .Asset_Check_Project:
 		asset_check_dialog_answer(answer.purpose, path)
+	case .Shader_File, .Shader_Project:
+		shader_dialog_answer(answer.purpose, answer.paths)
 	case .Face_Source, .Face_Target, .Face_Output:
 		face_dialog_answer(answer.purpose, path)
 	}
