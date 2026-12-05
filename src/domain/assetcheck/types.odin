@@ -297,7 +297,7 @@ File_Facts :: struct {
 	texture:     Texture_Header,
 	model:       Model_Facts,
 	compiled_error: string,
-	// CRC-32 of the contents (0 until needed) and XXH3-128 (0 until needed).
+	// s&box's CRC of the contents (XXH3-64's low half; 0 until needed) and XXH3-128 (0 until needed).
 	crc:         u32,
 	hash:        u128,
 }

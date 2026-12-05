@@ -126,7 +126,8 @@ read_references :: proc(r: Resource, b: Block) -> []string {
 	return names[:]
 }
 
-// A file a resource was compiled from, and its CRC-32 then.
+// A file a resource was compiled from, and its CRC then (s&box's: the low 32
+// bits of the contents' XXH3-64).
 Input :: struct {
 	path: string,
 	crc:  u32,

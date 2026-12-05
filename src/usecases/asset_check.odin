@@ -3,6 +3,7 @@ package usecases
 import "base:runtime"
 import "core:fmt"
 import "core:hash"
+import "core:hash/xxhash"
 import "core:mem/virtual"
 import "core:slice"
 import "core:strings"
@@ -998,6 +999,8 @@ index_names :: proc(l: ^Asset_Lookup, root: ac.Root, folder, prefix: string) {
 	}
 }
 
+// What s&box records as a file's CRC where a compiled file lists its
+// inputs: the low 32 bits of the contents' XXH3-64 (seed 0), not CRC-32.
 @(private = "file")
 lookup_crc :: proc(data: rawptr, asset: int) -> u32 {
 	l := (^Asset_Lookup)(data)
@@ -1007,7 +1010,7 @@ lookup_crc :: proc(data: rawptr, asset: int) -> u32 {
 	}
 	if a.facts.crc == 0 {
 		if bytes, ok := l.s.files.read_file(a.file, context.temp_allocator); ok {
-			a.facts.crc = hash.crc32(bytes)
+			a.facts.crc = u32(xxhash.XXH3_64_with_seed(bytes, 0))
 		}
 	}
 	return a.facts.crc
@@ -1068,7 +1071,7 @@ Fact_Cache :: struct {
 	entries: map[string]ac.File_Facts,
 }
 
-CACHE_VERSION :: 8
+CACHE_VERSION :: 9
 
 @(private = "file")
 asset_check_cache_path :: proc(s: Services, project_dir: string) -> string {

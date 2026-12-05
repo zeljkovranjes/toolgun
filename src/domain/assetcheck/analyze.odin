@@ -71,7 +71,8 @@ Lookup :: struct {
 	find:        proc(data: rawptr, path: string) -> External_Hit,
 	// Every mounted file with this lower-case name (for a moved file).
 	named:       proc(data: rawptr, name: string) -> []External_Hit,
-	// A project file's CRC-32 and XXH3, read when first asked.
+	// A project file's CRC as s&box records it (XXH3-64's low half) and its
+	// XXH3-128, read when first asked.
 	crc_of:      proc(data: rawptr, asset: int) -> u32,
 	hash_of:     proc(data: rawptr, asset: int) -> u128,
 	// Whether an image's pixels are a tangent-space normal map.
@@ -585,7 +586,7 @@ candidates_named :: proc(index: ^Index, name: string, wanted: string, allocator 
 	return out
 }
 
-// A project file whose CRC-32 is the one the referrer's compiled file
+// A project file whose CRC is the one the referrer's compiled file
 // recorded for the missing path: the same file under another name.
 @(private = "file")
 candidate_by_crc :: proc(a: ^Analysis, from: int, key: string) -> string {
@@ -957,7 +958,7 @@ check_duplicates :: proc(a: ^Analysis) {
 					} else if resource_glob(index, dup) {
 						why = "the project ships it as a file (Resources), for code that loads it by path"
 					}
-					f.reason = fmt.aprintf("%s; %s, so it stays where it is", f.reason, why)
+					f.reason = len(a.incoming[i]) == 0 ? fmt.aprintf("the same bytes as %s (%s); no file names its path, but %s, so it stays where it is", kept.path, size_text(dup.size), why) : fmt.aprintf("%s; %s, so it stays where it is", f.reason, why)
 					add(a, f)
 					continue
 				}
@@ -1126,7 +1127,7 @@ check_compiles :: proc(a: ^Analysis) {
 }
 
 // The first project file a compiled file was made from that changed since:
-// newer than the compiled file, and its CRC-32 not the one recorded.
+// newer than the compiled file, and its CRC not the one recorded.
 @(private = "file")
 changed_input :: proc(a: ^Analysis, i: int) -> string {
 	index := a.index
