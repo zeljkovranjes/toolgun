@@ -1,11 +1,13 @@
 package tests
 
+import "core:hash"
 import "core:math"
 import "core:math/linalg"
 import "core:mem/virtual"
 import "core:testing"
 
 import "../src/domain"
+import "../src/domain/importer"
 import ue "../src/domain/unrealimport"
 import "../src/formats/model"
 import "../src/formats/unreal"
@@ -310,4 +312,55 @@ unreal_landscape_to_terrain :: proc(t: ^testing.T) {
 	testing.expect(t, near3(o.position, {0, -200, 0}, 1e-3))
 	// 2 quads of 100 in over 3 cells: 4 texels cover 4/3 x 200 in.
 	testing.expect(t, math.abs(terrain.size - 4 * 200.0 / 3) < 1e-2)
+}
+
+// A 5 x 4 landscape painted with three layers: ties, a zero texel, a layer
+// alone, and shares of every size.
+painted_landscape :: proc() -> unreal.Map_Landscape {
+	heights := make([]u16, 20)
+	for &h, i in heights {
+		h = u16(32768 + (i * 977) % 4000)
+	}
+	weights := [3][20]u8 {
+		{255, 128, 0, 0, 90, 200, 17, 64, 64, 0, 255, 3, 100, 50, 0, 128, 7, 255, 1, 0},
+		{0, 127, 255, 0, 90, 55, 17, 64, 0, 0, 0, 252, 100, 200, 30, 64, 7, 255, 2, 0},
+		{0, 0, 0, 0, 75, 0, 221, 127, 191, 255, 0, 0, 55, 5, 225, 63, 241, 0, 3, 0},
+	}
+	layers := make([]unreal.Map_Layer, 3)
+	for k in 0 ..< 3 {
+		layers[k] = {name = "layer", weights = make([]u8, 20)}
+		copy(layers[k].weights, weights[k][:])
+	}
+	return {
+		name = "Painted",
+		transform = {position = {10, 20, 30}, rotation = {0, 0, 0, 1}, scale = {100, 100, 100}},
+		width = 5,
+		height = 4,
+		heights = heights,
+		layers = layers,
+	}
+}
+
+// Unreal's landscapes go through the shared terrain writer (splat_texel,
+// terrain_storage_text) and write the very bytes Unreal's own writer wrote
+// before the switch: its length and FNV-1a hash, and the packed texels.
+@(test)
+unreal_landscape_storage_unchanged :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	l := painted_landscape()
+	tree: ue.Level_Result
+	terrain, ok := ue.convert_landscape(&l, &tree.tree)
+	testing.expect(t, ok)
+	testing.expect_value(t, terrain.splat[0], 87072)
+	testing.expect_value(t, terrain.splat[5], 104482)
+	testing.expect_value(t, terrain.splat[29], 65538)
+	testing.expect_value(t, terrain.splat[41], 130080)
+	testing.expect_value(t, terrain.splat[63], 0)
+	terrain.materials = {"a.tmat", "b.tmat", "c.tmat"}
+	text := importer.terrain_storage_text(terrain.storage)
+	testing.expect_value(t, len(text), 597)
+	testing.expect_value(t, hash.fnv64a(transmute([]byte)text), 0xe411ac4baefdd8d8)
 }
