@@ -55,6 +55,7 @@ HAND_MOTION_DEFAULTS :: Hand_Motion_Options {
 	scale_wrist_travel      = true,
 	solve_arm_ik            = true,
 	preserve_weapon_grip    = true,
+	place_shoulders         = true,
 	hinge_forearm           = true,
 	match_finger_bend       = true,
 }

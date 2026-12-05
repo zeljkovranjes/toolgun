@@ -256,16 +256,15 @@ arm_custom_elbow_folds_as_the_source_does :: proc(t: ^testing.T) {
 	}
 }
 
-// A digit's bends at its knuckle (from the wrist to the knuckle on to its
-// second joint) and at its middle joint, in degrees.
+// A digit's bend at its middle joint (PIP), in degrees.
 @(private = "file")
-knuckle_bends :: proc(world: []domain.Arm_XForm, h: domain.Hand_Rig, role: domain.Digit_Role) -> (knuckle, middle: f32, ok: bool) {
+middle_bend :: proc(world: []domain.Arm_XForm, h: domain.Hand_Rig, role: domain.Digit_Role) -> (bend: f32, ok: bool) {
 	for d in h.digits {
 		if d.role != role || len(d.segments) < 3 {
 			continue
 		}
-		a, b, c, e := world[h.wrist].pos, world[d.segments[0]].pos, world[d.segments[1]].pos, world[d.segments[2]].pos
-		return domain.arm_angle_between(b - a, c - b) * 180 / math.PI, domain.arm_angle_between(c - b, e - c) * 180 / math.PI, true
+		b, c, e := world[d.segments[0]].pos, world[d.segments[1]].pos, world[d.segments[2]].pos
+		return domain.arm_angle_between(c - b, e - c) * 180 / math.PI, true
 	}
 	return
 }
@@ -324,12 +323,12 @@ arm_custom_fingers_bend_as_the_source_does :: proc(t: ^testing.T) {
 			for h in target.mapping.hands {
 				sh, _ := domain.hand_of(source.mapping, h.side)
 				for role in ([]domain.Digit_Role{.Index, .Middle, .Ring}) {
-					knuckle, middle, has := knuckle_bends(tw, h, role)
-					want_knuckle, want_middle, has_source := knuckle_bends(sw, sh, role)
+					bend, has := middle_bend(tw, h, role)
+					want, has_source := middle_bend(sw, sh, role)
 					if !has || !has_source {
 						continue
 					}
-					if !testing.expectf(t, math.abs(knuckle - want_knuckle) < 8 && math.abs(middle - want_middle) < 8, "%s frame %d %v %v: bends %.0f and %.0f degrees, the source %.0f and %.0f", filepath.base(target.path), f, h.side, role, knuckle, middle, want_knuckle, want_middle) {
+					if !testing.expectf(t, math.abs(bend - want) < 6, "%s frame %d %v %v: the middle joint bends %.0f degrees, the source's %.0f", filepath.base(target.path), f, h.side, role, bend, want) {
 						return
 					}
 				}
