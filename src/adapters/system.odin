@@ -21,6 +21,7 @@ read_system :: proc(allocator: runtime.Allocator) -> (system: domain.System) {
 	system.cpu = strings.clone(strings.trim_space(si.cpu_name()))
 	system.cores, system.threads, _ = si.cpu_core_count()
 	system.ram, _, _, _, _ = si.ram_stats()
+	system.ram_free = i64(available_memory())
 	system.gpus = gpus()
 	return
 }

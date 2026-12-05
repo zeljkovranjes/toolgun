@@ -164,8 +164,14 @@ public static class Maps
     }
 
     // A component's template. One a blueprint's construction script adds
-    // names none; its class (or a parent class) keeps it as <name>_GEN_VARIABLE.
-    static UObject? Archetype(UObject o)
+    // names none; its class (or a parent class) keeps it as <name>_GEN_VARIABLE,
+    // or (blueprints saved by older engines) as the template of the
+    // SimpleConstructionScript node whose variable has its name.
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, UObject?> Archetypes = new();
+
+    static UObject? Archetype(UObject o) => Archetypes.GetOrAdd(o.GetPathName(), _ => FindArchetype(o));
+
+    static UObject? FindArchetype(UObject o)
     {
         if (o.Template?.Load() is { } template)
             return template;
@@ -176,6 +182,15 @@ public static class Maps
         {
             if (cls.Owner?.GetExportOrNull(o.Name + "_GEN_VARIABLE", StringComparison.OrdinalIgnoreCase) is { } found)
                 return found;
+            if (cls.Owner is { } owner)
+            {
+                foreach (var e in owner.GetExports())
+                {
+                    if (e.ExportType == "SCS_Node" && e.TryGetValue(out FName variable, "VariableName") && variable.Text.Equals(o.Name, StringComparison.OrdinalIgnoreCase)
+                        && e.TryGetValue(out FPackageIndex node, "ComponentTemplate") && node.ResolvedObject?.Load() is { } scs)
+                        return scs;
+                }
+            }
             cls = cls.SuperStruct is { IsNull: false } super ? super.ResolvedObject?.Load() as UStruct : null;
         }
         return null;

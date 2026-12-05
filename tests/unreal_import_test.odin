@@ -124,7 +124,8 @@ unreal_physics_asset_converts :: proc(t: ^testing.T) {
 
 // A material graph baked over UV space: a texture times an instance's colour
 // parameter (overriding the parent's default) into the base colour, a
-// constant into roughness.
+// constant into roughness, and an emissive glow over 1 kept unclipped (stored
+// divided by its peak).
 @(test)
 unreal_graph_bakes :: proc(t: ^testing.T) {
 	arena: virtual.Arena
@@ -132,11 +133,13 @@ unreal_graph_bakes :: proc(t: ^testing.T) {
 	defer virtual.arena_destroy(&arena)
 	context.allocator = virtual.arena_allocator(&arena)
 	text := `{"Type": "Material", "Name": "M_Test", "Properties": {}, "Graph": {
-	"inputs": {"BaseColor": {"ExpressionName": "Mul", "OutputIndex": 0}, "Roughness": {"ExpressionName": "Rough", "OutputIndex": 0}},
+	"inputs": {"BaseColor": {"ExpressionName": "Mul", "OutputIndex": 0}, "Roughness": {"ExpressionName": "Rough", "OutputIndex": 0}, "EmissiveColor": {"ExpressionName": "Glow", "OutputIndex": 0}},
 	"nodes": {
 		"Mul": {"class": "Multiply", "properties": {"A": {"ExpressionName": "Tex", "OutputIndex": 0}, "B": {"ExpressionName": "Tint", "OutputIndex": 0}}},
+		"Glow": {"class": "Multiply", "properties": {"A": {"ExpressionName": "Tex", "OutputIndex": 0}, "B": {"ExpressionName": "Four", "OutputIndex": 0}}},
 		"Tex": {"class": "TextureSample", "properties": {"Texture": {"ObjectPath": "/Game/T_Test.T_Test"}}},
 		"Tint": {"class": "VectorParameter", "properties": {"ParameterName": "Tint", "DefaultValue": {"R": 1, "G": 0, "B": 0, "A": 1}}},
+		"Four": {"class": "Constant", "properties": {"R": 4}},
 		"Rough": {"class": "Constant", "properties": {"R": 0.3}}}}}`
 	e, error := unreal.read_material_export(transmute([]byte)text)
 	testing.expect_value(t, error, "")
@@ -166,6 +169,9 @@ unreal_graph_bakes :: proc(t: ^testing.T) {
 	testing.expect_value(t, [3]u8{px[8], px[9], px[10]}, [3]u8{0, 0, 0})
 	testing.expect(t, r.roughness.wired && r.roughness.image.pixels == nil)
 	testing.expect(t, math.abs(r.roughness.constant.r - 0.3) < 1e-5)
+	testing.expect(t, math.abs(r.emissive.peak - 4) < 1e-3)
+	ex := r.emissive.image.pixels
+	testing.expect_value(t, [2]u8{ex[0], ex[4]}, [2]u8{255, 128})
 }
 
 // Lights: Unreal's units to candelas, defaults landing on s&box's 1, and a

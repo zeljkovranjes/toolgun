@@ -178,9 +178,8 @@ unreal_import :: proc(s: Services, src: ^Unreal_Source, request: Unreal_Import_R
 	}
 	command := unreal_command(h, "export", src.path, src.options, im.out, unreal_tool_folder(s))
 	append(&command, "--assets", list)
-	if request.threads > 0 {
-		append(&command, "--threads", fmt.tprint(request.threads))
-	}
+	// The reader's threads each hold a package and what it decodes.
+	append(&command, "--threads", fmt.tprint(unreal_threads(&im, UNREAL_READER_BYTES)))
 	Lines :: struct {
 		im:      ^Unreal_Import,
 		forward: Line_Handler,
@@ -428,7 +427,7 @@ unreal_convert_materials :: proc(im: ^Unreal_Import, progress: ^Progress) {
 	// converter has written it (the material and its baked images, PNG
 	// encoded); what a build reads and decodes goes into a scratch arena
 	// dropped as soon as it is done. A bake holds a few full-size layers,
-	// so at most four run at once.
+	// so at most four run at once, fewer when memory is short.
 	Built :: struct {
 		m:        mat.Material,
 		ok:       bool,
@@ -446,8 +445,8 @@ unreal_convert_materials :: proc(im: ^Unreal_Import, progress: ^Progress) {
 			virtual.arena_destroy(&b.arena)
 		}
 	}
-	threads := im.request.threads > 0 ? im.request.threads : (im.s.system.threads != nil ? im.s.system.threads() : 4)
-	domain.parallel_for(n, clamp(min(threads, n, 4) - 1, 0, 3), &work, proc(data: rawptr, worker, item: int) {
+	threads := min(unreal_threads(im, UNREAL_BAKE_BYTES), 4)
+	domain.parallel_for(n, clamp(min(threads, n) - 1, 0, 3), &work, proc(data: rawptr, worker, item: int) {
 		w := (^Work)(data)
 		b := &w.builds[item]
 		if virtual.arena_init_growing(&b.arena) != nil {
@@ -729,11 +728,7 @@ unreal_texture_info :: proc(im: ^Unreal_Import, path: string) -> unreal.Texture_
 
 @(private)
 unreal_write_models :: proc(im: ^Unreal_Import) {
-	threads := im.request.threads
-	if threads <= 0 {
-		threads = im.s.system.threads != nil ? im.s.system.threads() : 4
-	}
-	workers := clamp(min(threads, len(im.jobs)) - 1, 0, 15)
+	workers := clamp(min(unreal_threads(im, UNREAL_MODEL_BYTES), len(im.jobs)) - 1, 0, 15)
 	domain.parallel_for(len(im.jobs), workers, im, proc(data: rawptr, worker, item: int) {
 		im := (^Unreal_Import)(data)
 		job := &im.jobs[item]
@@ -749,6 +744,26 @@ unreal_write_models :: proc(im: ^Unreal_Import) {
 			free_all(context.temp_allocator)
 		}
 	})
+}
+
+// What one item of a stage holds at most: a package the reader decodes, a
+// material bake (its baked layers, the textures it reads), a model written
+// (its mesh, LODs and collision).
+UNREAL_READER_BYTES :: 256 << 20
+UNREAL_BAKE_BYTES :: 384 << 20
+UNREAL_MODEL_BYTES :: 512 << 20
+
+// The threads a stage runs on: the request's, else the machine's, as many as
+// the memory free now (under a container's or scope's limit too) holds at
+// per bytes each.
+@(private)
+unreal_threads :: proc(im: ^Unreal_Import, per: u64) -> int {
+	if im.request.threads > 0 {
+		return im.request.threads
+	}
+	threads := im.s.system.threads != nil ? im.s.system.threads() : 4
+	available := im.s.system.available_memory != nil ? im.s.system.available_memory() : 0
+	return domain.memory_threads(threads, available, per)
 }
 
 // The levels a mesh with one level gets: Unreal's reduction settings when it

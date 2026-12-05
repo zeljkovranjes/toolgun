@@ -46,6 +46,9 @@ Bake_Texture :: struct {
 Baked :: struct {
 	constant: [4]f32,
 	image:    model.Image,
+	// An image's largest linear value: an emissive brighter than 1 is stored
+	// divided by it, and it becomes the material's emissive strength.
+	peak:     f32,
 	// It is a texture file as it is (a normal map wired straight in).
 	file:     string,
 	wired:    bool,
@@ -135,12 +138,7 @@ bake_material :: proc(graph: ^unreal.Graph, chain: []^unreal.Material, textures:
 	if b.width == 0 {
 		b.width, b.height = 1, 1
 	}
-	Output :: struct {
-		key:  string,
-		kind: Output_Kind,
-		to:   ^Baked,
-	}
-	outputs := [?]Output {
+	outputs := [?]Bake_Output {
 		{"BaseColor", .Color, &result.base_color},
 		{"Metallic", .Grey, &result.metallic},
 		{"Specular", .Grey, &result.specular},
@@ -160,6 +158,27 @@ bake_material :: proc(graph: ^unreal.Graph, chain: []^unreal.Material, textures:
 			}
 		}
 	}
+	bake_bands(&b, graph, outputs[:], 1)
+	// An emissive brighter than 1 (UE's HDR glow) would clip to white: it is
+	// baked again divided by its peak, which becomes the strength.
+	if e := &result.emissive; e.image.pixels != nil && e.peak > 1 {
+		bake_bands(&b, graph, outputs[4:5], 1 / e.peak)
+	}
+	return
+}
+
+@(private)
+Bake_Output :: struct {
+	key:  string,
+	kind: Output_Kind,
+	to:   ^Baked,
+}
+
+// Evaluates outputs over the image a band of rows at a time; colour images
+// are multiplied by scale before they are stored.
+@(private)
+bake_bands :: proc(b: ^Baker, graph: ^unreal.Graph, outputs: []Bake_Output, scale: f32) {
+	allocator := b.allocator
 	band: virtual.Arena
 	if virtual.arena_init_growing(&band) != nil {
 		return
@@ -180,7 +199,7 @@ bake_material :: proc(graph: ^unreal.Graph, chain: []^unreal.Material, textures:
 			if b.y0 > 0 && o.to.image.pixels == nil {
 				continue
 			}
-			v := evaluate_input(&b, &frame, input)
+			v := evaluate_input(b, &frame, input)
 			o.to.wired = true
 			if v.pixels == nil {
 				o.to.constant = widen(v)
@@ -189,12 +208,11 @@ bake_material :: proc(graph: ^unreal.Graph, chain: []^unreal.Material, textures:
 			if o.to.image.pixels == nil {
 				o.to.image = {width = b.width, height = b.height, pixels = make([]u8, b.width * b.height * 4, allocator)}
 			}
-			encode(&b, v, o.kind, &o.to.image)
+			o.to.peak = max(o.to.peak, encode(b, v, o.kind, scale, &o.to.image))
 		}
 		context.allocator = allocator
 		virtual.arena_free_all(&band)
 	}
-	return
 }
 
 @(private)
@@ -249,9 +267,10 @@ material_from_bake :: proc(name, source: string, m: ^unreal.Material, r: ^Bake_R
 	} else if r.normal.image.pixels != nil {
 		out.normal = mat.map_of(put(key_prefix, "normal", r.normal.image, false, embedded))
 	}
-	if r.emissive.image.pixels != nil {
+	if r.emissive.image.pixels != nil && r.emissive.peak > 0 {
 		out.emissive = mat.map_of(put(key_prefix, "emissive", r.emissive.image, false, embedded))
 		out.emissive_color = {1, 1, 1}
+		out.emissive_strength = max(1, r.emissive.peak)
 	} else if c := r.emissive.constant; r.emissive.wired && (c.r > 0.001 || c.g > 0.001 || c.b > 0.001) {
 		out.emissive_color = c.rgb
 	}
@@ -1103,10 +1122,10 @@ if_values :: proc(b: ^Baker, a, c, greater, equal, less: Value, threshold: f32) 
 	return out
 }
 
-// A band's per-pixel value into img as RGBA8: colour back to sRGB, grey and
-// normals linear.
+// A band's per-pixel value into img as RGBA8: colour (times scale) back to
+// sRGB, grey and normals linear. Returns the band's largest linear value.
 @(private)
-encode :: proc(b: ^Baker, v: Value, kind: Output_Kind, img: ^model.Image) {
+encode :: proc(b: ^Baker, v: Value, kind: Output_Kind, scale: f32, img: ^model.Image) -> (peak: f32) {
 	n := b.width * b.rows
 	to_byte :: #force_inline proc(x: f32) -> u8 {
 		return u8(clamp(x, 0, 1) * 255 + 0.5)
@@ -1116,8 +1135,11 @@ encode :: proc(b: ^Baker, v: Value, kind: Output_Kind, img: ^model.Image) {
 		p := img.pixels[(b.y0 * b.width + i) * 4:]
 		switch kind {
 		case .Color:
-			p[0], p[1], p[2] = to_byte(mat.linear_to_srgb(s.r)), to_byte(mat.linear_to_srgb(s.g)), to_byte(mat.linear_to_srgb(s.b))
+			peak = max(peak, s.r, s.g, s.b)
+			c := s.rgb * scale
+			p[0], p[1], p[2] = to_byte(mat.linear_to_srgb(c.r)), to_byte(mat.linear_to_srgb(c.g)), to_byte(mat.linear_to_srgb(c.b))
 		case .Grey:
+			peak = max(peak, s.r)
 			p[0] = to_byte(s.r)
 			p[1], p[2] = p[0], p[0]
 		case .Normal:
@@ -1131,6 +1153,7 @@ encode :: proc(b: ^Baker, v: Value, kind: Output_Kind, img: ^model.Image) {
 		}
 		p[3] = 255
 	}
+	return
 }
 
 @(private)

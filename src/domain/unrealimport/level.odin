@@ -96,6 +96,10 @@ convert_level :: proc(m: ^unreal.Map_File, assets: Level_Assets, allocator := co
 		switch c.class {
 		case "StaticMeshComponent", "InstancedStaticMeshComponent", "HierarchicalInstancedStaticMeshComponent", "FoliageInstancedStaticMeshComponent":
 			model, has := assets.models[c.mesh]
+			if c.mesh == "" {
+				append(&out.left_out, fmt.aprintf("%s: %s has no mesh in the level or its blueprint (a construction script sets it, which is not run)", c.actor, c.name))
+				continue
+			}
 			if !has || model == "" {
 				append(&out.left_out, fmt.aprintf("%s: its mesh %s was not imported", c.actor, c.mesh))
 				continue
