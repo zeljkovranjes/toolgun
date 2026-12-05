@@ -127,6 +127,10 @@ Usage:
                           [--format png|tga] [--models] [--set NAME:KEY=VALUE,...] [--no-alpha]
                           [--reencode] [--threads N] [--dry-run] [--timing]
   toolgun material normals IMAGE...
+  toolgun import unity SOURCE [--to PROJECT|DIR] [--kind KINDS] [--search TEXT]
+                          [--folder PATH] [--sort name|type|tris|size|path] [--only ID,...]
+                          [--size original|4k|2k|1k|512] [--normal auto|opengl|directx|keep|flip]
+                          [--tris] [--no-presets] [--threads N] [--dry-run] [--json] [--timing]
   toolgun hook [on|off] [--restart-steam]
   toolgun run -- COMMAND...
 
@@ -324,6 +328,25 @@ all). The levels are written as DMX files beside the model and listed in its
 LODGroupList, the shapes in its PhysicsShapeList, the model backed up first and
 nothing else in it changed, or with --to into a new VMDL that pulls the model
 in. A mesh file needs --to.
+
+import unity brings Unity content into an s&box project. SOURCE is a
+.unitypackage (split parts .001, .002, ... are joined), a Unity project or a
+folder in its Assets, or a built game's _Data folder or asset bundles (read
+through AssetRipper, downloaded on first use). Without --to it lists the
+assets: type, name, triangles (with --tris), size and path, filtered by
+--kind (model, prefab, scene, material, texture, animation, audio, other),
+--search (name or path) and --folder. With --to (a project, or a folder in
+its Assets; by default Assets/unity/<source>) it imports what the filter
+shows, or the --only ids, or every model, prefab, scene and material:
+models as DMX and VMDL in s&box's space with their materials converted
+(the Material converter's rules; --size, --normal), skinning, clips cut as
+the model's import settings cut them, LOD groups and mesh colliders;
+prefabs and scenes as s&box prefabs and scenes with transforms, renderers,
+lights (brightness in s&box's units), cameras, colliders and rigidbodies.
+Components with no s&box counterpart are listed in
+unity_import_report.txt. A humanoid avatar is saved as a Retargeter preset
+(unity_<model>) unless --no-presets.
+
 material converts materials from other engines and formats into s&box materials
 with their textures. SOURCE is a folder or pack (read recursively), a model (glTF,
 GLB, FBX, OBJ with its MTL), a Unity .mat (textures found through the pack's .meta
@@ -434,6 +457,8 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return ragdoll_command(s, args[1:])
 	case "lod":
 		return lod_command(s, args[1:])
+	case "import":
+		return import_command(s, args[1:])
 	case "hook":
 		return hook_command(s, args[1:])
 	case "run":
