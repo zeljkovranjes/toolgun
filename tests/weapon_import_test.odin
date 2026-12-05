@@ -260,8 +260,8 @@ the_cc0_weapons_read_with_their_holds :: proc(t: ^testing.T) {
 				testing.expectf(t, p.surface.center.x < trigger.center.x + 0.5, "%s: the grip is %.1f in ahead of the trigger", c.file, p.surface.center.x - trigger.center.x)
 			}
 		}
-		// A shouldered gun's stock reaches the shoulder: the P90 was held at the
-		// belly, its stock 6 in in front of it.
+		// A shouldered gun's stock reaches the shoulder (the P90, a short
+		// bullpup, stopped short of it).
 		if session.has_grip && (c.type == .Smg || c.type == .Rifle) {
 			a := session.analysis
 			world := weapon.pose_world_of(&session.grip.posed)

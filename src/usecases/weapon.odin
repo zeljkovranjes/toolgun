@@ -751,8 +751,8 @@ SHOULDER_POCKET :: f32(2.5)
 
 // A shouldered weapon whose stock stops short of the shoulder in the
 // holdtype's pose is moved back along its bore until the stock meets it,
-// the hands following: the P90 (a 17 in bullpup) was held at the belly,
-// its stock 6 in in front of the shoulder. Pistols, launchers and others
+// the hands following: the P90 (a 17 in bullpup) stopped 1.2 in short.
+// Pistols, launchers and others
 // stay where the hand holds them, as does a stock already at the shoulder.
 @(private = "file")
 weapon_shoulder_offset :: proc(session: ^Weapon_Session, world: []weapon.XForm, seated: weapon.XForm) -> weapon.XForm {
