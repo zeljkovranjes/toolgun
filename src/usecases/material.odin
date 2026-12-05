@@ -272,7 +272,7 @@ material_scan :: proc(s: Services, paths: []string, allocator := context.allocat
 		if taken_sets[i] {
 			continue
 		}
-		if any_materials && len(set.files) < 2 {
+		if any_materials && len(set.files) < 2 || sc.around[set.files[0].path] {
 			continue
 		}
 		append(&session.materials, mat.from_set(set, set.folder))
