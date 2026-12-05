@@ -84,7 +84,7 @@ asset_check_text :: proc(report: ^usecases.Asset_Check_Report, limit := 20, allo
 	context.allocator = allocator
 	b := strings.builder_make()
 	fmt.sbprintfln(&b, "project  %s", report.sbproj)
-	fmt.sbprintfln(&b, "files    %d (%s), %d read, %d from the cache, in %.2f s", report.files, format_bytes(report.bytes), report.read, report.cached, report.seconds)
+	fmt.sbprintfln(&b, "files    %d (%s), %d read, %d from the cache, in %.2f s", report.files, ac.size_text(report.bytes), report.read, report.cached, report.seconds)
 	if report.compiler != "" {
 		fmt.sbprintfln(&b, "compiled %d with %s in %.1f s", report.compiled, report.compiler, report.compile_seconds)
 	}

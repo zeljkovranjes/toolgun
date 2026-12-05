@@ -18,10 +18,18 @@ JSON_NAME_KEYS := [?]string{"name", "title", "subtitle", "description", "summary
 @(rodata)
 KV3_NAME_KEYS := [?]string{"from", "name", "exception_list", "_class"}
 
+// Whether a key's strings are names and labels: one in list, or a JSON key
+// ending in name, title, label or description ("TestName").
 @(private = "file")
 in_list :: proc(list: []string, key: string) -> bool {
 	for k in list {
 		if strings.equal_fold(k, key) {
+			return true
+		}
+	}
+	lower := strings.to_lower(key, context.temp_allocator)
+	for suffix in ([?]string{"name", "title", "label", "description", "tooltip"}) {
+		if len(lower) > len(suffix) && strings.has_suffix(lower, suffix) {
 			return true
 		}
 	}
@@ -73,7 +81,17 @@ looks_like_json :: proc(t: string) -> bool {
 
 @(private = "file")
 add_ref :: proc(refs: ^[dynamic]Raw_Ref, text: string, offset, length, line: int, key: string, key_offset: int, allocator: runtime.Allocator) {
-	append(refs, Raw_Ref{text = strings.clone(text, allocator), offset = offset, length = length, line = line, key = strings.clone(key, allocator), key_offset = key_offset})
+	t, at, n := text, offset, length
+	// A typed reference ("prop:models/x.vmdl" in a spawn list): its path.
+	if colon := strings.index_byte(t, ':'); colon >= 2 && colon < 24 && !strings.contains_any(t[:colon], "/\\. ") {
+		t = t[colon + 1:]
+		if at >= 0 && n == len(text) {
+			at, n = at + colon + 1, n - colon - 1
+		} else {
+			at = -1
+		}
+	}
+	append(refs, Raw_Ref{text = strings.clone(t, allocator), offset = at, length = n, line = line, key = strings.clone(key, allocator), key_offset = key_offset})
 }
 
 // A reference worth keeping: an asset path, or an absolute path to a file
@@ -714,6 +732,13 @@ read_code :: proc(text: string, ext: string, extensions: map[string]bool, facts:
 code_string :: proc(r: ^Code_Reader) {
 	text := r.text
 	interpolated, verbatim := false, false
+	// A string added to another ("mount://" + ident + "/models/x.vmdl") is
+	// a piece of a path: it keeps names in use but is no path itself.
+	before := r.at - 1
+	for before >= 0 && (text[before] == ' ' || text[before] == '\t' || text[before] == '\n' || text[before] == '\r') {
+		before -= 1
+	}
+	fragment := before >= 0 && text[before] == '+'
 	for r.at < len(text) && (text[r.at] == '$' || text[r.at] == '@') {
 		interpolated ||= text[r.at] == '$'
 		verbatim ||= text[r.at] == '@'
@@ -838,6 +863,17 @@ code_string :: proc(r: ^Code_Reader) {
 		}
 		return
 	}
+	after := r.at
+	for after < len(text) && (text[after] == ' ' || text[after] == '\t' || text[after] == '\n' || text[after] == '\r') {
+		after += 1
+	}
+	if fragment || after < len(text) && text[after] == '+' && (after + 1 >= len(text) || text[after + 1] != '+') {
+		if is_name_literal(value) {
+			_, key := normalize_reference(value)
+			append(&r.literals, strings.clone(key, r.allocator))
+		}
+		return
+	}
 	code_literal(r, value, start, end - start, line, !plain)
 }
 
@@ -851,9 +887,13 @@ code_literal :: proc(r: ^Code_Reader, value: string, offset, length, line: int, 
 		}
 		return
 	}
-	if is_reference(value, r.extensions) {
+	// A path with a folder is one code loads; a bare file name is joined
+	// with one somewhere else, so it only keeps what it names in use.
+	if _, normalized := normalize_reference(value); is_reference(value, r.extensions) && strings.contains_rune(normalized, '/') {
 		// An escaped literal is kept, but not offered for an edit.
 		add_ref(&r.refs, value, escaped ? -1 : offset, length, line, "", -1, r.allocator)
+		_, key := normalize_reference(value)
+		append(&r.literals, strings.clone(key, r.allocator))
 		return
 	}
 	if is_name_literal(value) {

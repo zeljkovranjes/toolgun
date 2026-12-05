@@ -56,6 +56,9 @@ EXTENSIONS := [?]Extension_Info {
 	{"surface", .Surface, .Json, true},
 	{"clothing", .Clothing, .Json, true},
 	{"vpcf", .Particle, .Kv3, true},
+	{"vmdl_prefab", .Include, .Kv3, false},
+	{"vsubgrph", .Include, .Kv3, false},
+	{"vmap", .Map, .None, false},
 	{"shader", .Shader, .None, true},
 	{"shdrgrph", .Shader, .Json, true},
 	{"hlsl", .Shader, .None, false},
@@ -71,7 +74,7 @@ EXTENSIONS := [?]Extension_Info {
 
 // Extensions never taken for a game's own resource: data and notes.
 @(rodata)
-PLAIN_EXTENSIONS := [?]string{"json", "txt", "md", "meta", "cache", "db", "py", "pyc", "bat", "sh", "ps1", "tsv", "csv", "xml", "yaml", "yml", "ini", "cfg", "config", "log", "editorconfig", "gitignore", "gitattributes", "zip", "7z", "blend", "blend1", "max", "ma", "mb", "spp", "sbsar", "vpk", "dll", "pdb", "exe", "so", "los", "navdata", "lock"}
+PLAIN_EXTENSIONS := [?]string{"json", "txt", "md", "meta", "cache", "db", "py", "pyc", "bat", "sh", "ps1", "tsv", "csv", "xml", "yaml", "yml", "ini", "cfg", "config", "log", "editorconfig", "gitignore", "gitattributes", "zip", "7z", "blend", "blend1", "max", "ma", "mb", "spp", "sbsar", "vpk", "dll", "pdb", "exe", "so", "los", "navdata", "lock", "bak", "old", "tmp", "mtl", "mp4", "webm", "mov", "avi", "slang", "fib", "fxc", "rect", "input", "html", "htm", "js", "pdf", "rtf", "lang"}
 
 // The lower-case extension of a path without its dot, "" for none. A
 // compiled file's (.vmdl_c) is its source's.
@@ -109,17 +112,17 @@ is_plain_extension :: proc(ext: string) -> bool {
 	return false
 }
 
-// A compiled file (.vmdl_c, .generated.vtex_c) or streamed data (.scene_d).
+// A compiled file (.vmdl_c, .generated.vtex_c).
 is_compiled_name :: proc(name: string) -> bool {
-	lower := strings.to_lower(name, context.temp_allocator)
-	return strings.has_suffix(lower, "_c") || strings.has_suffix(lower, "_d")
+	return strings.has_suffix(name, "_c") || strings.has_suffix(name, "_C")
 }
 
-// The editor's own files beside an asset: its .meta (guid) and the
-// thumbnail it renders of a compiled file (x.vmdl_c.png).
+// The editor's own files beside an asset: its .meta (guid), the thumbnail
+// it renders of a compiled file (x.vmdl_c.png) and a scene's streamed data
+// (x.scene_d).
 is_sidecar_name :: proc(name: string) -> bool {
 	lower := strings.to_lower(name, context.temp_allocator)
-	return strings.has_suffix(lower, ".meta") || strings.has_suffix(lower, "_c.png") || strings.has_suffix(lower, ".generated.vtex")
+	return strings.has_suffix(lower, ".meta") || strings.has_suffix(lower, "_c.png") || strings.has_suffix(lower, "_d") || strings.has_suffix(lower, ".generated.vtex")
 }
 
 // A reference as s&box resolves it: forward slashes, no leading slash, no
@@ -155,8 +158,9 @@ is_absolute_reference :: proc(text: string) -> bool {
 }
 
 // Whether a string in a file names an asset: a path or file name ending in
-// an extension s&box loads (or a game's own resource's), without URL or
-// format syntax. extensions holds the game's own resource extensions.
+// an extension s&box loads (or a game's own resource's), with a name before
+// it, without URL, format or sentence syntax. extensions holds the game's
+// own resource extensions.
 looks_like_asset :: proc(text: string, extensions: map[string]bool) -> bool {
 	t := strings.trim_space(text)
 	if len(t) < 3 || len(t) > 400 || strings.contains(t, "://") || strings.contains_any(t, "\n\r\t{}<>|*?\"") {
@@ -166,9 +170,17 @@ looks_like_asset :: proc(text: string, extensions: map[string]bool) -> bool {
 	if ext == "" {
 		return false
 	}
-	if _, known := extension_info(ext); known {
+	// A name before the extension: ".vmdl" alone is a word about files.
+	base := base_of(t)
+	if strings.has_prefix(base, ".") || len(base) <= len(ext) + 1 {
+		return false
+	}
+	// Words with spaces around are a sentence ("Paste a BVH or a .gltf").
+	if strings.contains(t, ". ") || strings.contains(base, " .") || strings.has_prefix(t, " ") || strings.count(t, " ") > 3 {
+		return false
+	}
+	if info, known := extension_info(ext); known {
 		// "x.cs" in code is a file name in a message, not an asset.
-		info, _ := extension_info(ext)
 		return info.type != .Code && info.type != .Project
 	}
 	return extensions[ext]

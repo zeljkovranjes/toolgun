@@ -113,6 +113,8 @@ asset_check :: proc(s: Services, request: Asset_Check_Request, progress: ^Progre
 	index.by_key = make(map[string]int, 4096)
 	index.by_name = make(map[string][dynamic]int, 4096)
 	index.compiled_only = make(map[string]string, 256)
+	index.compiled_extensions = make(map[string]bool, 16)
+	index.project_type = strings.to_lower(settings.type)
 	index.extensions = make(map[string]bool, 16)
 	index.compile_results = make(map[string]ac.Compile_Result, 16)
 	index.assets = make([dynamic]ac.Asset, 0, 4096)
@@ -209,7 +211,7 @@ asset_check :: proc(s: Services, request: Asset_Check_Request, progress: ^Progre
 		if request.compile == .All {
 			clear(&files)
 			for a in index.assets {
-				if info, known := ac.extension_info(a.ext); index.roots[a.root].kind == .Project && (known && info.compiles && info.type != .Audio || !known && a.type == .Game_Resource) {
+				if ac.compiles(index, a) {
 					append(&files, a.file)
 				}
 			}
@@ -265,7 +267,9 @@ asset_check_roots :: proc(s: Services, project: domain.Project, settings: domain
 			}
 		}
 	}
-	for name in ([?]string{"cloud", "transient"}) {
+	// Cloud packages the editor downloaded: the editor's and a content
+	// build's folders.
+	for name in ([?]string{"cloud", "transient", "build/cloud"}) {
 		folder := forward(join({dir, ".sbox", name}))
 		if s.files.kind(folder) == .Directory {
 			append(&roots, ac.Root{.Cloud, strings.clone(name), folder})
@@ -286,12 +290,21 @@ asset_check_roots :: proc(s: Services, project: domain.Project, settings: domain
 				append(&roots, ac.Root{.Parent, strings.clone(parent), assets})
 			}
 		}
+		add_engine :: proc(roots: ^[dynamic]ac.Root, name, folder: string) {
+			// The install's own addon checked as a project is not mounted twice.
+			for r in roots {
+				if r.folder == folder {
+					return
+				}
+			}
+			append(roots, ac.Root{.Engine, name, folder})
+		}
 		if core := forward(join({game, "core"})); s.files.kind(core) == .Directory {
-			append(&roots, ac.Root{.Engine, "core", core})
+			add_engine(&roots, "core", core)
 		}
 		for name in ([?]string{"base", "citizen", "content", "menu"}) {
 			if assets := child_folder(s, forward(join({game, "addons", name})), "Assets"); assets != "" {
-				append(&roots, ac.Root{.Engine, name, assets})
+				add_engine(&roots, name, assets)
 			}
 		}
 	}
@@ -533,6 +546,12 @@ attach_compiled :: proc(scan: ^Scan_State) {
 		if !ok {
 			continue
 		}
+		// A shader's compiled file is a shader container, not a resource.
+		if a.ext == "shader" || a.ext == "shdrgrph" {
+			a.compiled = new(ac.File_Facts)
+			a.compiled_file = c.file
+			continue
+		}
 		facts := new(ac.File_Facts)
 		a.compiled = facts
 		a.compiled_file = c.file
@@ -545,6 +564,7 @@ attach_compiled :: proc(scan: ^Scan_State) {
 		append(&scan.files, Scanned_File{file = c.file, size = c.size, modified = c.modified, facts = facts, ext = a.ext, role = .Compiled})
 	}
 	for key, c in scan.compiled {
+		index.compiled_extensions[ac.extension_of(key)] = true
 		if _, has := index.by_key[key]; has {
 			continue
 		}
@@ -653,7 +673,11 @@ read_one :: proc(s: Services, f: ^Scanned_File, extensions: map[string]bool, all
 			facts.parse_error = strings.clone("cannot be read", allocator)
 			return
 		}
-		info, _ := ac.extension_info(f.ext)
+		info, known := ac.extension_info(f.ext)
+		if !known && !looks_like_text(data) {
+			// A game's own binary resource (.bclip): nothing to read in it.
+			return
+		}
 		format := ac.text_format_of(string(data), f.format != .None ? f.format : info.format)
 		ac.read_text_facts(string(data), format, f.ext, extensions, facts, allocator)
 	case .Image:
@@ -675,6 +699,20 @@ read_one :: proc(s: Services, f: ^Scanned_File, extensions: map[string]bool, all
 		ac.read_compiled(data, f.ext, facts, allocator)
 	case .None:
 	}
+}
+
+// Text JSON or KV3: its start is a brace, a bracket or a KV3 header, and
+// it holds no NUL byte.
+@(private = "file")
+looks_like_text :: proc(data: []byte) -> bool {
+	head := data[:min(len(data), 4096)]
+	for b in head {
+		if b == 0 {
+			return false
+		}
+	}
+	t := strings.trim_left_space(strings.trim_prefix(string(head), "\uFEFF"))
+	return strings.has_prefix(t, "{") || strings.has_prefix(t, "[") || strings.has_prefix(t, "<!--")
 }
 
 // The material names a mesh file gives its parts: ModelDoc finds a .vmat
@@ -971,7 +1009,7 @@ Fact_Cache :: struct {
 	entries: map[string]ac.File_Facts,
 }
 
-CACHE_VERSION :: 3
+CACHE_VERSION :: 6
 
 @(private = "file")
 asset_check_cache_path :: proc(s: Services, project_dir: string) -> string {

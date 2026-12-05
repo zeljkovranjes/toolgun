@@ -106,6 +106,10 @@ Asset_Type :: enum u8 {
 	Particle,
 	Shader,
 	Font,
+	// A ModelDoc prefab or an animgraph's subgraph: part of another asset.
+	Include,
+	// A Hammer map: loaded by name.
+	Map,
 	// A game's own resource type (.weapon, .fighter): loaded by type, so
 	// always in use.
 	Game_Resource,
@@ -135,6 +139,8 @@ ASSET_TYPE_NAMES := [Asset_Type]string {
 	.Particle         = "particle",
 	.Shader           = "shader",
 	.Font             = "font",
+	.Include          = "include",
+	.Map              = "map",
 	.Game_Resource    = "game resource",
 	.Code             = "code",
 	.Project          = "project",

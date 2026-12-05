@@ -99,6 +99,11 @@ Index :: struct {
 	// Compiled files with no source in the project (cloud, generated), by
 	// the lower-case path of what they stand for.
 	compiled_only:   map[string]string,
+	// Extensions any file of in the project has a compiled file of: a game's
+	// own resource of one of them compiles.
+	compiled_extensions: map[string]bool,
+	// The project's type (game, addon, content, library...).
+	project_type:    string,
 	code:            [dynamic]Code_File,
 	// The .sbproj's own facts (its startup scene) and its Resources globs.
 	sbproj:          ^File_Facts,
@@ -303,7 +308,8 @@ analyze :: proc(index: ^Index, options: Options, allocator := context.allocator)
 		reached  = make([]bool, len(index.assets)),
 	}
 	check_references(&a)
-	if wants(&a, .Unused) {
+	// A content or library project's assets are there for others to use.
+	if wants(&a, .Unused) && index.project_type != "content" && index.project_type != "library" {
 		check_unused(&a)
 	}
 	if wants(&a, .Duplicate) {
@@ -412,13 +418,24 @@ check_reference :: proc(a: ^Analysis, from: int, shown, file: string, facts: ^Fi
 			append(&a.incoming[r.asset], Incoming{from, ref, file})
 		}
 		if !r.exact_case && r.actual != "" {
+			// Resources load through the resource system, which ignores
+			// case; a raw file (an image, a font, a style's url()) that code
+			// reads goes through the file system, which on Linux does not.
+			target_info, target_known := extension_info(extension_of(key))
+			raw := !target_known || !target_info.compiles && target_info.type != .Mesh
+			breaks := code && raw
 			f := Finding {
 				kind     = .Case_Mismatch,
+				severity = breaks ? .Warning : .Info,
 				file     = shown,
 				absolute = file,
 				line     = ref.line,
 				ref      = ref.text,
-				reason   = fmt.aprintf("%s names %s with other capitals: s&box's resource system ignores case, but a file read from code or a style (FileSystem, Texture.Load, url()) on Linux does not", ref.text, r.actual),
+			}
+			if breaks {
+				f.reason = fmt.aprintf("%s names %s with other capitals: code reads it through the file system, which on Linux finds no such file", ref.text, r.actual)
+			} else {
+				f.reason = fmt.aprintf("%s names %s with other capitals: it loads (s&box's compiler and resource system ignore case), but the path breaks anything that reads the file itself on Linux", ref.text, r.actual)
 			}
 			fixed := case_fixed(path, r.actual)
 			f.fix = repoint_fix(file, ref, fixed)
@@ -441,7 +458,7 @@ check_reference :: proc(a: ^Analysis, from: int, shown, file: string, facts: ^Fi
 	}
 	// A file moved: the same name elsewhere, or the same contents (the
 	// CRC its compiled file recorded of it).
-	name := strings.to_lower(base_of(path), context.temp_allocator)
+	name := strings.trim_suffix(strings.to_lower(base_of(path), context.temp_allocator), "_c")
 	candidates := candidates_named(index, name, path)
 	if by_crc := candidate_by_crc(a, from, key); by_crc != "" {
 		ordered := make([dynamic]string)
@@ -596,7 +613,7 @@ repoint_fix :: proc(file: string, ref: Raw_Ref, to: string) -> Fix {
 // unreferenced copy of is unused. Scenes, a game's own resources, surfaces
 // and clothing are loaded by type or by name; shaders and fonts by code.
 @(rodata)
-UNUSED_TYPES := bit_set[Asset_Type]{.Model, .Mesh, .Material, .Terrain_Material, .Decal, .Texture, .Image, .Sound, .Audio, .Prefab, .Animgraph, .Animation, .Skeleton, .Particle, .Terrain}
+UNUSED_TYPES := bit_set[Asset_Type]{.Model, .Mesh, .Material, .Terrain_Material, .Decal, .Texture, .Image, .Sound, .Audio, .Prefab, .Animgraph, .Animation, .Skeleton, .Particle, .Terrain, .Include}
 
 // The types ResourceLibrary.GetAll<T>() loads every one of.
 @(private = "file")
@@ -634,6 +651,9 @@ check_unused :: proc(a: ^Analysis) {
 	}
 	// Code: every path, name, folder and pattern its strings make.
 	literals := make(map[string]bool, 1024, context.temp_allocator)
+	// The start of a name code adds to ("materials/fx/picasso_fx_" + name),
+	// by its folder.
+	prefixes := make(map[string][dynamic]string, 64, context.temp_allocator)
 	globs := make([dynamic]string, context.temp_allocator)
 	types: bit_set[Asset_Type]
 	for c in index.code {
@@ -642,6 +662,16 @@ check_unused :: proc(a: ^Analysis) {
 		}
 		for l in c.facts.literals {
 			literals[l] = true
+			slash := strings.last_index_byte(l, '/')
+			if slash > 0 && len(l) - slash - 1 >= 2 && extension_of(l) == "" {
+				folder := l[:slash]
+				list, has := &prefixes[folder]
+				if !has {
+					prefixes[folder] = make([dynamic]string, context.temp_allocator)
+					list = &prefixes[folder]
+				}
+				append(list, l[slash + 1:])
+			}
 		}
 		for g in c.facts.globs {
 			if strings.has_prefix(g, "type:") {
@@ -664,7 +694,7 @@ check_unused :: proc(a: ^Analysis) {
 			reach(a, &queue, i)
 			continue
 		}
-		if code_names(asset, literals, globs[:]) || resource_glob(index, asset) {
+		if code_names(asset, literals, prefixes, globs[:]) || resource_glob(index, asset) {
 			reach(a, &queue, i)
 		}
 	}
@@ -741,21 +771,29 @@ check_unused :: proc(a: ^Analysis) {
 }
 
 // Whether code names an asset: its path, its path without the extension,
-// its file name or stem, its folder, or a pattern that matches it.
+// its file name or stem, its folder, the start of its name, or a pattern
+// that matches it.
 @(private = "file")
-code_names :: proc(asset: Asset, literals: map[string]bool, globs: []string) -> bool {
+code_names :: proc(asset: Asset, literals: map[string]bool, prefixes: map[string][dynamic]string, globs: []string) -> bool {
 	key := asset.key
 	no_ext := strings.trim_suffix(key, strings.concatenate({".", asset.ext}, context.temp_allocator))
 	name := strings.to_lower(base_of(key), context.temp_allocator)
 	stem := stem_of(key)
 	folder := folder_of(key)
-	if literals[key] || literals[no_ext] || literals[name] || literals[stem] || folder != "" && (literals[folder] || literals[strings.concatenate({folder, "/"}, context.temp_allocator)]) {
+	if literals[key] || literals[no_ext] || literals[name] || literals[stem] || folder != "" && literals[folder] {
 		return true
 	}
 	// A folder named with its trailing slash names what is under it.
 	for f := folder; f != ""; f = folder_of(f) {
 		if literals[strings.concatenate({f, "/"}, context.temp_allocator)] {
 			return true
+		}
+	}
+	if starts, ok := prefixes[folder]; ok {
+		for p in starts {
+			if strings.has_prefix(name, p) {
+				return true
+			}
 		}
 	}
 	for g in globs {
@@ -861,7 +899,8 @@ check_duplicates :: proc(a: ^Analysis) {
 				}
 				f.candidates = slice.clone([]string{kept.path})
 				if editable {
-					f.fix = {kind = .Quarantine, edits = edits[:], files = files[:], description = fmt.aprintf("Repoint %s to %s and move %s to the quarantine", references_text(len(edits)), kept.path, dup.path)}
+					description := len(edits) == 0 ? fmt.aprintf("Move %s to the quarantine (the same bytes as %s)", dup.path, kept.path) : fmt.aprintf("Repoint %s to %s and move %s to the quarantine", references_text(len(edits)), kept.path, dup.path)
+					f.fix = {kind = .Quarantine, edits = edits[:], files = files[:], description = description}
 				}
 				add(a, f)
 			}
@@ -917,16 +956,23 @@ size_text :: proc(bytes: i64) -> string {
 
 // ---- compiles -----------------------------------------------------------------------------
 
+// Whether the editor compiles a project asset into a _c file beside it:
+// what s&box compiles, and a game's own resource where the project has
+// compiled files of its extension. Audio compiles from the .sound naming it.
+compiles :: proc(index: ^Index, asset: Asset) -> bool {
+	if index.roots[asset.root].kind != .Project || asset.facts == nil {
+		return false
+	}
+	info, known := extension_info(asset.ext)
+	if known {
+		return info.compiles && info.type != .Audio
+	}
+	return asset.type == .Game_Resource && index.compiled_extensions[asset.ext]
+}
+
 @(private = "file")
 check_compiles :: proc(a: ^Analysis) {
 	index := a.index
-	compiles :: proc(index: ^Index, asset: Asset) -> bool {
-		if index.roots[asset.root].kind != .Project {
-			return false
-		}
-		info, known := extension_info(asset.ext)
-		return known ? info.compiles && info.type != .Audio : asset.type == .Game_Resource
-	}
 	// A project never opened in the editor (a fresh clone) has nothing
 	// compiled: one finding for all of it.
 	compilable, compiled := 0, 0
@@ -1041,10 +1087,12 @@ Image_Use :: struct {
 	materials:  [dynamic]int,
 	ui:         bool,
 	generators: [dynamic]Generator_Use,
-	// The largest bounds of a model it is drawn on (inches), and whether a
-	// first-person model is among them.
+	// The largest bounds of a model it is drawn on (inches), whether a
+	// first-person or skinned model is among them, and whether its material
+	// is shared (by three models or more, or a scene's meshes): tiled.
 	model_size: f32,
 	first_person: bool,
+	shared:     bool,
 	header:     Texture_Header,
 	has_header: bool,
 }
@@ -1124,29 +1172,46 @@ check_textures :: proc(a: ^Analysis) {
 			}
 		}
 	}
-	// The models each material is drawn on.
+	// The models each material is drawn on, and the materials scenes and
+	// prefabs draw meshes with directly (tiled over them).
+	Material_Use :: struct {
+		size:         f32,
+		models:       int,
+		first_person: bool,
+		shared:       bool,
+	}
+	material_use := make(map[int]Material_Use, 64, context.temp_allocator)
 	for list, target in a.incoming {
 		if index.assets[target].type != .Material {
 			continue
 		}
+		mu := Material_Use{}
 		for inc in list {
-			if inc.from < 0 || index.assets[inc.from].type != .Model {
+			if inc.from < 0 {
 				continue
 			}
-			model := index.assets[inc.from]
-			if model.compiled == nil || !model.compiled.model.read {
+			from := index.assets[inc.from]
+			if from.type == .Scene || from.type == .Prefab || from.type == .Map {
+				mu.shared = true
 				continue
 			}
-			size := model.compiled.model.size
-			for _, u in uses {
-				for m in u.materials {
-					if m == target {
-						u.model_size = max(u.model_size, linear_size(size))
-						lower := model.key
-						u.first_person ||= strings.contains(lower, "weapon") || strings.contains(lower, "viewmodel") || strings.contains(lower, "first_person") || strings.has_prefix(base_of(lower), "v_")
-					}
-				}
+			if from.type != .Model || from.compiled == nil || !from.compiled.model.read {
+				continue
 			}
+			mu.models += 1
+			mu.size = max(mu.size, linear_size(from.compiled.model.size))
+			lower := from.key
+			mu.first_person ||= from.compiled.model.skinned || strings.contains(lower, "weapon") || strings.contains(lower, "viewmodel") || strings.contains(lower, "first_person") || strings.has_prefix(base_of(lower), "v_")
+		}
+		mu.shared ||= mu.models >= 3 || strings.contains(index.assets[target].key, "trim") || strings.contains(index.assets[target].key, "tile")
+		material_use[target] = mu
+	}
+	for _, u in uses {
+		for m in u.materials {
+			mu := material_use[m]
+			u.model_size = max(u.model_size, mu.size)
+			u.first_person ||= mu.first_person
+			u.shared ||= mu.shared
 		}
 	}
 	keys := make([dynamic]int, 0, len(uses), context.temp_allocator)
@@ -1196,7 +1261,7 @@ texture_findings :: proc(a: ^Analysis, i: int, u: ^Image_Use) {
 	// Larger than its use needs.
 	want := 0
 	why := ""
-	if on_models && u.model_size > 0 {
+	if on_models && u.model_size > 0 && !u.shared {
 		target := a.options.texel_density > 0 ? a.options.texel_density : OVERSIZE_TARGET
 		if u.first_person {
 			target *= 2
@@ -1216,7 +1281,9 @@ texture_findings :: proc(a: ^Analysis, i: int, u: ^Image_Use) {
 		want = icon ? 512 : 2048
 		why = fmt.aprintf("%d x %d used by the UI; %s", facts.width, facts.height, icon ? "an icon is drawn at most a few hundred pixels across" : "no screen shows more than 2048 of it")
 	}
-	if want > 0 && long >= 1024 && long >= want * 2 {
+	// A model's 1K texture is never worth a finding; a UI image's is.
+	smallest := on_models ? 2048 : 1024
+	if want > 0 && long >= smallest && long >= want * 2 {
 		f := Finding {
 			kind     = .Oversized_Texture,
 			file     = shown,
@@ -1233,13 +1300,20 @@ texture_findings :: proc(a: ^Analysis, i: int, u: ^Image_Use) {
 	if !u.ui || on_models {
 		for g in u.generators {
 			gen_asset := index.assets[g.asset]
-			if (g.generator.lossless || is_uncompressed_name(g.generator.format)) && long >= 512 {
+			if (g.generator.lossless || is_uncompressed_name(g.generator.format)) && long >= 1024 {
+				w, h := facts.width, facts.height
+				if limit := g.generator.max_size; limit > 0 && long > limit {
+					w, h = w * limit / long, h * limit / long
+				}
+				// RGBA8 with its mips: four bytes a pixel, a third more.
+				bytes := i64(w) * i64(h) * 4 * 4 / 3
 				f := Finding {
 					kind     = .Uncompressed_Texture,
 					file     = display_path(index, gen_asset),
 					absolute = gen_asset.file,
 					preview  = asset.file,
-					reason   = fmt.aprintf("makes %s (%d x %d) %s: %s of video memory where BC7 takes a quarter", asset.path, facts.width, facts.height, g.generator.lossless ? "lossless" : g.generator.format, size_text(i64(min(long, g.generator.max_size)) * i64(min(long, g.generator.max_size)) * 4 * 4 / 3)),
+					bytes    = bytes,
+					reason   = fmt.aprintf("makes %s (%d x %d) %s: %s of video memory where BC7 takes a quarter", asset.path, w, h, g.generator.lossless ? "lossless" : g.generator.format, size_text(bytes)),
 				}
 				f.fix = generator_fix(gen_asset.file, g.generator, false)
 				add(a, f)
