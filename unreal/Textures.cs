@@ -56,6 +56,8 @@ public static class Textures
 
     static string Trim(string enumValue) => enumValue.Contains("::") ? enumValue[(enumValue.LastIndexOf(':') + 1)..] : enumValue;
 
+    static readonly byte[] PngSignature = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+
     // The source's first slice of its top mip, as PNG.
     static (int, int) WriteSource(UTexture2D t, FStructFallback source, CUE4Parse.UE4.Assets.Objects.FEditorBulkData bulk, string png)
     {
@@ -66,7 +68,10 @@ public static class Textures
         var height = source.GetOrDefault<int>("SizeY");
         var compression = Trim(source.GetOrDefault("CompressionFormat", source.GetOrDefault<bool>("bPNGCompressed") ? "TSCF_PNG" : "TSCF_None"));
         var format = Trim(source.GetOrDefault("Format", "TSF_BGRA8"));
-        if (compression is "TSCF_PNG" or "TSCF_JPEG")
+        // Older packages keep CompressionFormat as a byte enum the property
+        // reader gives no name for: the data's own signature decides.
+        var pngOrJpeg = data.Length > 8 && (data.AsSpan(0, 8).SequenceEqual(PngSignature) || data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF);
+        if (compression is "TSCF_PNG" or "TSCF_JPEG" || pngOrJpeg)
         {
             using var decoded = Image.Load<Rgba32>(data);
             decoded.SaveAsPng(png);
