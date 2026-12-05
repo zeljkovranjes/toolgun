@@ -54,7 +54,8 @@ glue_bench :: proc(plan: Plan, folder: string, effect: string, allocator := cont
 	strings.write_string(&b, "\t\tvar camera = scene.Camera;\n")
 	strings.write_string(&b, "\t\tif ( camera is null ) return \"The scene has no main camera.\";\n")
 	strings.write_string(&b, "\t\tDirectory.CreateDirectory( Folder );\n")
-	fmt.sbprintf(&b, "\t\tvar before = ConsoleSystem.GetValue( \"%s\" );\n", n.convar)
+	// The editor has a ConsoleSystem of its own: the game's is named in full.
+	fmt.sbprintf(&b, "\t\tvar before = Sandbox.ConsoleSystem.GetValue( \"%s\" );\n", n.convar)
 	if effect != "" {
 		fmt.sbprintf(&b, "\t\tvar effects = scene.GetAllComponents<%s>().ToList();\n", effect)
 	}
@@ -69,7 +70,7 @@ glue_bench :: proc(plan: Plan, folder: string, effect: string, allocator := cont
 	strings.write_string(&b, "\t\tvar summary = new StringBuilder();\n")
 	strings.write_string(&b, "\t\tfor ( int k = 0; k < cases.Count; k++ )\n\t\t{\n")
 	strings.write_string(&b, "\t\t\tvar c = cases[k];\n")
-	fmt.sbprintf(&b, "\t\t\tConsoleSystem.SetValue( \"%s\", c.Tier < 0 ? 3 : c.Tier );\n", n.convar)
+	fmt.sbprintf(&b, "\t\t\tSandbox.ConsoleSystem.SetValue( \"%s\", c.Tier < 0 ? 3 : c.Tier );\n", n.convar)
 	if effect != "" {
 		strings.write_string(&b, "\t\t\tforeach ( var e in effects ) e.Enabled = c.Tier >= 0;\n")
 	}
@@ -94,7 +95,7 @@ glue_bench :: proc(plan: Plan, folder: string, effect: string, allocator := cont
 	if effect != "" {
 		strings.write_string(&b, "\t\tforeach ( var e in effects ) e.Enabled = true;\n")
 	}
-	fmt.sbprintf(&b, "\t\tConsoleSystem.SetValue( \"%s\", before ?? \"-1\" );\n", n.convar)
+	fmt.sbprintf(&b, "\t\tSandbox.ConsoleSystem.SetValue( \"%s\", before ?? \"-1\" );\n", n.convar)
 	strings.write_string(&b, "\t\tjson.Append( \"]}\" );\n")
 	fmt.sbprintf(&b, "\t\tFile.WriteAllText( Path.Combine( Folder, \"%s\" ), json.ToString() );\n", BENCH_FILE)
 	strings.write_string(&b, "\t\tLog.Info( summary.ToString() );\n")
