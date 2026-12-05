@@ -381,12 +381,22 @@ weapon_character_body :: proc(b: ^Bake, engine: string, dry_run: bool) -> (body:
 	}
 	rig := &session.rig
 	bones := c.skeleton.bones
+	// Lengths go into the model in its source units: its ScaleAndMirror
+	// scales attachment offsets and clips on the way to inches (the
+	// Citizen's and the Human's sources are in centimetres, 0.3937). In
+	// inches, the support hand's target landed at 1/2.54 of its place (13.4
+	// in short of the remington's pump) and the closed fingers shrank, the
+	// handle 2.8 in off the fist's hole.
+	units, units_error := domain.smartport_source_scale(doc)
+	if units_error != "" {
+		return "", fmt.aprintf("%s: %s", c.model, units_error)
+	}
 	if lock {
 		// Where the prefab hangs the weapon (the hold bone as solved, in its
 		// parent) and the support hand on it.
 		hand := bones[rig.hold_bone].parent
 		target := weapon.compose(weapon.compose(weapon_hold_local(session), session.grip.weapon_in_hold), left.wrist)
-		append(&model_list(root, "AttachmentList").items, vmdl.attachment_node({WEAPON_LEFT_ATTACHMENT, bones[hand].name, target.pos, target.rot}))
+		append(&model_list(root, "AttachmentList").items, vmdl.attachment_node({WEAPON_LEFT_ATTACHMENT, bones[hand].name, target.pos / units, target.rot}))
 	}
 	if grip {
 		// The solved pose (both hands closed on the weapon) as one still
@@ -422,10 +432,15 @@ weapon_character_body :: proc(b: ^Bake, engine: string, dry_run: bool) -> (body:
 		rotations := make([]quaternion128, 2 * n, context.temp_allocator)
 		for x, k in locals {
 			m := to_model_xform(x)
-			positions[k], positions[n + k] = m.translation, m.translation
+			positions[k], positions[n + k] = m.translation / units, m.translation / units
 			rotations[k], rotations[n + k] = m.rotation, m.rotation
 		}
-		put_bytes(b, file, dmx.write_recovered_animation({skeleton = export_skeleton_of(&c.skeleton), fps = 30, frames = 2, positions = positions, rotations = rotations}, WEAPON_GRIP_POSE, context.temp_allocator))
+		skeleton := export_skeleton_of(&c.skeleton)
+		for &bone in skeleton.bones {
+			bone.rest.translation /= units
+		}
+		skeleton.unit_meters *= units
+		put_bytes(b, file, dmx.write_recovered_animation({skeleton = skeleton, fps = 30, frames = 2, positions = positions, rotations = rotations}, WEAPON_GRIP_POSE, context.temp_allocator))
 	}
 	kv3.set(root, "anim_graph_name", kv3.make_string(graph))
 	put_text(b, body, kv3.write_document(doc, allocator = context.temp_allocator))
