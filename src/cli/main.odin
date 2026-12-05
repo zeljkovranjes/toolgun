@@ -429,15 +429,19 @@ values per tier are in FILE's .quality sidecar, which keeps your edits when
 toolgun runs again; --set changes them. The project's Code/ShaderQuality gets
 NameQuality.cs: a [ConVar] name_quality with [Change] (-1 follows the video
 setting, 0 to 3 forces a tier) and Apply( RenderAttributes ), which reads the
---follow setting's convars (post processing r_dof_quality, ao, texture,
-shadows, fog, water) with ConsoleSystem.GetValue. A post process's Render calls
-it (an existing component is patched, else NameEffect.cs is written); a
-material shader gets a scene system. --bench writes Editor/ShaderQuality
-NameQualityBench.cs: in play mode, Editor > toolgun > Measure ... tiers times
-each tier on the GPU (PerformanceStats.GpuFrametime) and saves its picture;
-toolgun then shows each tier's GPU time with its SSIM and PSNR against High,
-and --tune moves the values one step toward the cheapest that stay close.
---materials points the project's .vmat files at the tiered shader.
+--follow setting's convars (post processing r_dof_quality, ao, texture
+r_max_anisotropy, shadows, fog, water) with ConsoleSystem.GetValue; a convar
+this s&box doesn't have keeps the shader at High (sbox-public has none for
+fog). A post process's Render calls it (an existing component is patched, else
+NameEffect.cs is written); a material shader gets a scene system. --bench
+writes Editor/ShaderQuality NameQualityBench.cs: in play mode, Editor > toolgun
+> Measure ... tiers reads s&box's GPU profiler pass by pass over 300 frames at
+each tier, without the shader and at High again, at 1920x1080, and saves each
+tier's picture. toolgun finds the passes the shader changes and shows each
+tier's GPU time in them with its spread, what it saves against High (or that
+it saves nothing beyond the noise) and its SSIM and PSNR against High; --tune
+moves the values one step by what each tier saves and how far it looks from
+High. --materials points the project's .vmat files at the tiered shader.
 
 setup sets s&box up when none is found: through Steam (on Linux with Proton),
 or from source with --source (cloned into --folder; by default the checkout

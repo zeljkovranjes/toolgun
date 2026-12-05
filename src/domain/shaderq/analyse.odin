@@ -340,27 +340,14 @@ tier_costs :: proc(program: ^Program, analysis: ^Analysis, plan: Plan) -> (costs
 	for t in Tier {
 		ctx := Context{program = program, cost = make(map[string]Cost, context.temp_allocator), visiting = make(map[string]bool, context.temp_allocator), override = make(map[[2]int]int, context.temp_allocator)}
 		off_taps := 0
+		// The tier's counts first: a feature's or helper's reads are what they
+		// cost with the loops in them already at this tier.
 		for pp in plan.parts {
 			for p in analysis.parts {
 				if p.id != pp.id {
 					continue
 				}
-				switch p.kind {
-				case .Feature:
-					if pp.values[t] == 0 {
-						off_taps += p.taps
-					}
-				case .Helper:
-					// A tier on the twin reads the twin's, not the helper's, per call.
-					if pp.values[t] == 0 {
-						for h in HELPER_TWINS {
-							if h.name == p.id {
-								helper := function_cost(&ctx, h.name).taps
-								twin := h.code != "" ? h.reads : function_cost(&ctx, h.twin).taps
-								off_taps += len(p.calls) * max(0, helper - twin)
-							}
-						}
-					}
+				#partial switch p.kind {
 				case .Samples, .Steps, .Octaves, .Blur_Kernel, .Parallax, .Iterations:
 					for l in p.loops {
 						// Literal parts count passes; the others scale the loop's passes
@@ -370,6 +357,29 @@ tier_costs :: proc(program: ^Program, analysis: ^Analysis, plan: Plan) -> (costs
 							v = max(1, l.count * min(v, p.source == .Attribute ? p.original : v) / p.original)
 						}
 						ctx.override[{l.unit, l.loop}] = v
+					}
+				}
+			}
+		}
+		for pp in plan.parts {
+			if pp.values[t] != 0 {
+				continue
+			}
+			for p in analysis.parts {
+				if p.id != pp.id {
+					continue
+				}
+				#partial switch p.kind {
+				case .Feature:
+					off_taps += feature_cost(&ctx, p.combo).taps
+				case .Helper:
+					// A tier on the twin reads the twin's, not the helper's, per call.
+					for h in HELPER_TWINS {
+						if h.name == p.id {
+							helper := function_cost(&ctx, h.name).taps
+							twin := h.code != "" ? h.reads : function_cost(&ctx, h.twin).taps
+							off_taps += len(p.calls) * max(0, helper - twin)
+						}
 					}
 				}
 			}
@@ -1071,21 +1081,32 @@ features :: proc(ctx: ^Context, a: ^Analysis) {
 				if r.directive != "if" && r.directive != "elif" {
 					continue
 				}
-				at := word_in(r.condition, c.name)
-				if at < 0 {
-					continue
+				if at := word_in(r.condition, c.name); at >= 0 {
+					append(&p.conditions, Site{ui, r.cond_start + at, r.cond_start + at + len(c.name)})
 				}
-				cost := region_cost(ctx, ui, r)
-				p.taps += cost.taps
-				append(&p.conditions, Site{ui, r.cond_start + at, r.cond_start + at + len(c.name)})
 			}
 		}
+		p.taps = feature_cost(ctx, c.name).taps
 		if len(p.conditions) == 0 || p.taps == 0 {
 			continue
 		}
 		append(&p.notes, fmt.aprintf("A material turns it on with %s; the tiers below its first can turn it off.", p.id))
 		append(&a.parts, p)
 	}
+}
+
+// What a feature's #if branches read, with the loops in them at the counts
+// ctx holds.
+@(private)
+feature_cost :: proc(ctx: ^Context, combo: string) -> (c: Cost) {
+	for &u, ui in ctx.program.units {
+		for r in u.regions {
+			if (r.directive == "if" || r.directive == "elif") && word_in(r.condition, combo) >= 0 {
+				c.taps += region_cost(ctx, ui, r).taps
+			}
+		}
+	}
+	return
 }
 
 // Combos that pick how a material draws (translucent, alpha tested, additive,

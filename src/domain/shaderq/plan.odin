@@ -19,8 +19,9 @@ MODE_NAMES := [Mode]string {
 }
 
 // The video setting a shader's tier follows. Each reads the convars s&box's
-// video settings write (core/cfg/quality_profiles.json); Project only the
-// generated convar.
+// video settings write (core/cfg/quality_profiles.json) where this s&box has
+// them; a convar it doesn't have reads back empty and the tier stays High.
+// Project only the generated convar.
 Follow :: enum u8 {
 	Post_Process,
 	Ambient_Occlusion,
@@ -37,29 +38,33 @@ Follow_Info :: struct {
 	// The convars it reads, and which value of the setting each tier is.
 	convars: string,
 	tiers:   [4]string,
+	// What a user should know before choosing it, or "".
+	note:    string,
 }
 
 // The settings, and which of their values each tier is, lowest first.
+// sbox-public registers the texture setting's r_max_anisotropy itself, but
+// not r_texture_stream_max_resolution, and none of the fog setting's convars
+// (r_enable_volume_fog, volume_fog_*: native's, its fog quality is internal).
 FOLLOWS := [Follow]Follow_Info {
-	.Post_Process = {"postprocess", "Post processing", "r_dof_quality", {"Off (0)", "Low (1)", "Medium (2)", "High (3)"}},
-	.Ambient_Occlusion = {"ao", "Ambient occlusion", "r_ao_quality, r_ao_resolution", {"Off (r_ao_quality 0)", "Low (r_ao_resolution 4)", "Medium (r_ao_resolution 3)", "High (r_ao_resolution 2)"}},
-	.Texture = {"texture", "Texture quality", "r_texture_stream_max_resolution", {"Low (1024)", "Medium (2048)", "High (4096)", "Ultra (-1)"}},
-	.Shadows = {"shadows", "Shadow quality", "r.shadows.csm.maxcascades", {"Low (1)", "Medium (2)", "High (3)", "Ultra (4)"}},
-	.Fog = {"fog", "Volumetric fog", "r_enable_volume_fog, volume_fog_width", {"Off (r_enable_volume_fog 0)", "Low (60)", "Medium (120)", "High (192)"}},
-	.Water = {"water", "Water quality", "r.water.detail", {"(the convar only)", "Low (0)", "Medium (1)", "High and Ultra (2)"}},
-	.Project = {"project", "The project's convar only", "", {"", "", "", ""}},
+	.Post_Process = {"postprocess", "Post processing", "r_dof_quality", {"Off (0)", "Low (1)", "Medium (2)", "High (3)"}, ""},
+	.Ambient_Occlusion = {"ao", "Ambient occlusion", "r_ao_quality, r_ao_resolution", {"Off (r_ao_quality 0)", "Low (r_ao_resolution 4)", "Medium (r_ao_resolution 3)", "High (r_ao_resolution 2)"}, ""},
+	.Texture = {"texture", "Texture quality", "r_max_anisotropy", {"(the convar only)", "Low (4)", "Medium (8)", "High and Ultra (16)"}, ""},
+	.Shadows = {"shadows", "Shadow quality", "r.shadows.csm.maxcascades", {"Low (1)", "Medium (2)", "High (3)", "Ultra (4)"}, ""},
+	.Fog = {"fog", "Volumetric fog", "r_enable_volume_fog, volume_fog_width", {"Off (r_enable_volume_fog 0)", "Low (60)", "Medium (120)", "High (192)"}, "sbox-public has no convar for the fog setting, so there the tier stays High unless the convar forces one."},
+	.Water = {"water", "Water quality", "r.water.detail", {"(the convar only)", "Low (0)", "Medium (1)", "High and Ultra (2)"}, ""},
+	.Project = {"project", "The project's convar only", "", {"", "", "", ""}, ""},
 }
 
-// The setting a kind of shader follows unless told otherwise.
+// The setting a kind of shader follows unless told otherwise. Skies follow
+// texture quality: the fog setting has no convar in sbox-public.
 default_follow :: proc(kind: Shader_Kind) -> Follow {
 	switch kind {
 	case .Post_Process, .Ui, .Compute:
 		return .Post_Process
-	case .Sky:
-		return .Fog
 	case .Water:
 		return .Water
-	case .Material:
+	case .Sky, .Material:
 		return .Texture
 	}
 	return .Texture

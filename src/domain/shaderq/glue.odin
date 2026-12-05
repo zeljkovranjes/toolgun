@@ -31,6 +31,10 @@ glue_class :: proc(plan: Plan, allocator := context.allocator) -> string {
 	strings.write_string(&b, "\t/// <summary>The tier now: the convar's when it forces one, else the video setting's.</summary>\n")
 	strings.write_string(&b, "\tpublic static int Tier => Quality >= 0 ? Math.Clamp( Quality, 0, 3 ) : FromVideoSettings();\n\n")
 	if plan.follow != .Project {
+		strings.write_string(&b, "\t/// <summary>A convar's value, or null when this s&box has no such convar (it reads back empty).</summary>\n")
+		strings.write_string(&b, "\tstatic string Read( string name )\n\t{\n")
+		strings.write_string(&b, "\t\tstring value = ConsoleSystem.GetValue( name );\n")
+		strings.write_string(&b, "\t\treturn string.IsNullOrWhiteSpace( value ) ? null : value;\n\t}\n\n")
 		strings.write_string(&b, "\t/// <summary>\n")
 		fmt.sbprintf(&b, "\t/// The tier of the %s video setting, from the convars it sets:\n", follow.label)
 		for label, t in follow.tiers {
@@ -38,28 +42,34 @@ glue_class :: proc(plan: Plan, allocator := context.allocator) -> string {
 				fmt.sbprintf(&b, "\t/// %d: %s.\n", int(t), label)
 			}
 		}
+		strings.write_string(&b, "\t/// High (3, the shader as written) when this s&box has no such convar.\n")
 		strings.write_string(&b, "\t/// </summary>\n")
 	}
 	strings.write_string(&b, "\tpublic static int FromVideoSettings()\n\t{\n")
 	switch plan.follow {
 	case .Post_Process:
-		strings.write_string(&b, "\t\treturn Math.Clamp( ConsoleSystem.GetValue( \"r_dof_quality\" ).ToInt(), 0, 3 );\n")
+		strings.write_string(&b, "\t\tif ( Read( \"r_dof_quality\" ) is not string dof ) return 3;\n")
+		strings.write_string(&b, "\t\treturn Math.Clamp( dof.ToInt(), 0, 3 );\n")
 	case .Ambient_Occlusion:
-		strings.write_string(&b, "\t\tif ( ConsoleSystem.GetValue( \"r_ao_quality\" ).ToInt() <= 0 ) return 0;\n")
-		strings.write_string(&b, "\t\tint resolution = ConsoleSystem.GetValue( \"r_ao_resolution\" ).ToInt();\n")
-		strings.write_string(&b, "\t\treturn resolution >= 4 ? 1 : resolution == 3 ? 2 : 3;\n")
+		strings.write_string(&b, "\t\tif ( Read( \"r_ao_quality\" ) is not string quality || Read( \"r_ao_resolution\" ) is not string resolution ) return 3;\n")
+		strings.write_string(&b, "\t\tif ( quality.ToInt() <= 0 ) return 0;\n")
+		strings.write_string(&b, "\t\tint divisor = resolution.ToInt();\n")
+		strings.write_string(&b, "\t\treturn divisor >= 4 ? 1 : divisor == 3 ? 2 : 3;\n")
 	case .Texture:
-		strings.write_string(&b, "\t\tfloat resolution = ConsoleSystem.GetValue( \"r_texture_stream_max_resolution\" ).ToFloat();\n")
-		strings.write_string(&b, "\t\tif ( resolution < 0 ) return 3;\n")
-		strings.write_string(&b, "\t\treturn resolution <= 1024 ? 0 : resolution <= 2048 ? 1 : resolution <= 4096 ? 2 : 3;\n")
+		strings.write_string(&b, "\t\tif ( Read( \"r_max_anisotropy\" ) is not string anisotropy ) return 3;\n")
+		strings.write_string(&b, "\t\tint samples = anisotropy.ToInt();\n")
+		strings.write_string(&b, "\t\treturn samples <= 4 ? 1 : samples <= 8 ? 2 : 3;\n")
 	case .Shadows:
-		strings.write_string(&b, "\t\treturn Math.Clamp( ConsoleSystem.GetValue( \"r.shadows.csm.maxcascades\" ).ToInt() - 1, 0, 3 );\n")
+		strings.write_string(&b, "\t\tif ( Read( \"r.shadows.csm.maxcascades\" ) is not string cascades ) return 3;\n")
+		strings.write_string(&b, "\t\treturn Math.Clamp( cascades.ToInt() - 1, 0, 3 );\n")
 	case .Fog:
-		strings.write_string(&b, "\t\tif ( ConsoleSystem.GetValue( \"r_enable_volume_fog\" ).ToInt() == 0 ) return 0;\n")
-		strings.write_string(&b, "\t\tint width = ConsoleSystem.GetValue( \"volume_fog_width\" ).ToInt();\n")
-		strings.write_string(&b, "\t\treturn width <= 60 ? 1 : width <= 120 ? 2 : 3;\n")
+		strings.write_string(&b, "\t\tif ( Read( \"r_enable_volume_fog\" ) is not string fog || Read( \"volume_fog_width\" ) is not string width ) return 3;\n")
+		strings.write_string(&b, "\t\tif ( fog.ToInt() == 0 ) return 0;\n")
+		strings.write_string(&b, "\t\tint froxels = width.ToInt();\n")
+		strings.write_string(&b, "\t\treturn froxels <= 60 ? 1 : froxels <= 120 ? 2 : 3;\n")
 	case .Water:
-		strings.write_string(&b, "\t\treturn Math.Clamp( ConsoleSystem.GetValue( \"r.water.detail\" ).ToInt() + 1, 1, 3 );\n")
+		strings.write_string(&b, "\t\tif ( Read( \"r.water.detail\" ) is not string detail ) return 3;\n")
+		strings.write_string(&b, "\t\treturn Math.Clamp( detail.ToInt() + 1, 1, 3 );\n")
 	case .Project:
 		strings.write_string(&b, "\t\treturn 3;\n")
 	}

@@ -89,6 +89,10 @@ shader_quality :: proc(s: Services, request: Shader_Quality_Request, allocator :
 		q.shader = strings.concatenate({path[:len(path) - len(filepath.ext(path))], ".shader"})
 		if s.files.kind(q.shader) != .File {
 			append(&q.notes, fmt.aprintf("%s is not there yet: open the graph in s&box's Shader Graph and save it once (it writes its code beside itself), then run toolgun again to tier it.", filepath.base(q.shader)))
+			// The names and settings it will get, as a Slang surface's: an attribute, never a combo.
+			surface := sq.Analysis{kind = .Material}
+			q.plan = sq.make_plan(&surface, q.shader, nil)
+			q.plan.mode = .Attribute
 			return q, ""
 		}
 	case ".shader", ".hlsl", ".fxc", ".slang":

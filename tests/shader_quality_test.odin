@@ -1,5 +1,6 @@
 package tests
 
+import "core:fmt"
 import "core:math"
 import "core:os"
 import "core:strings"
@@ -376,14 +377,15 @@ shader_quality_writes_a_project :: proc(t: ^testing.T) {
 	out := read_text(join(root, "Assets", "shaders", "test_blur_quality.shader"))
 	testing.expect(t, strings.contains(out, "D_TEST_BLUR_QUALITY"), "the tiered shader was written")
 	glue := read_text(join(root, "Code", "ShaderQuality", "TestBlurQuality.cs"))
-	testing.expect(t, strings.contains(glue, "[ConVar( \"test_blur_quality\"") && strings.contains(glue, "[Change]") && strings.contains(glue, "ConsoleSystem.GetValue( \"r_dof_quality\" )"), "the convar follows post processing")
+	testing.expect(t, strings.contains(glue, "[ConVar( \"test_blur_quality\"") && strings.contains(glue, "[Change]") && strings.contains(glue, "Read( \"r_dof_quality\" )"), "the convar follows post processing")
 	patched := read_text(component)
 	testing.expect(t, strings.contains(patched, "\"shaders/test_blur_quality.shader\"") && strings.contains(patched, "TestBlurQuality.Apply( Attributes );"), "the component draws the tiered shader at the tier")
 	bench := read_text(join(root, "Editor", "ShaderQuality", "TestBlurQualityBench.cs"))
 	testing.expect(t, strings.contains(bench, "GetAllComponents<Blur>()"), "the bench turns the project's component off for its baseline")
+	testing.expect(t, strings.contains(bench, "GpuProfilerStats.Enabled = true;") && strings.contains(bench, "\"high_again\""), "the bench reads the GPU profiler's passes and measures High again")
 	// The C# is written as C#: braces and interpolation holes, no formatting leftovers.
 	testing.expect(t, strings.contains(glue, "public static class TestBlurQuality\n{\n") && strings.contains(glue, "public static int Quality { get; set; } = -1;") && strings.contains(glue, "quality: {oldValue} -> {newValue}\" );\n\t}\n"), "the glue class is valid C#")
-	testing.expect(t, strings.contains(bench, "json.Append( $\"{{\\\"shader\\\":\\\"test_blur_quality.shader\\\",\\\"width\\\":{width},\\\"height\\\":{height},\\\"when\\\":\\\"{DateTime.UtcNow:yyyy-MM-dd HH:mm:ss} UTC\\\""), "the bench's JSON header is an interpolated string")
+	testing.expect(t, !strings.contains(bench, "$"), "every placeholder of the bench was filled")
 	testing.expect(t, !strings.contains(glue, "%!") && !strings.contains(bench, "%!"), "nothing left over from formatting")
 
 	sidecar := join(root, "Assets", "shaders", "test_blur.quality")
@@ -400,4 +402,74 @@ shader_quality_writes_a_project :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, strings.contains(read_text(join(root, "Assets", "shaders", "test_blur_quality.shader")), "TEST_BLUR_PICK( 1, 2, 4, 6 )"), "the edit reaches the shader")
 	testing.expect_value(t, strings.count(read_text(component), "TestBlurQuality.Apply"), 1)
+}
+
+// Every video setting falls back to High when this s&box has no such convar
+// (it reads back empty), and texture quality reads the convar sbox-public has.
+@(test)
+shader_quality_convars_fall_back_to_high :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	for info, follow in sq.FOLLOWS {
+		glue := sq.glue_class(sq.Plan{name = "SKY", shader = "sky.shader", output = "sky_quality.shader", follow = follow})
+		if follow == .Project {
+			testing.expect(t, !strings.contains(glue, "GetValue"), "the project's convar only reads no video setting")
+			continue
+		}
+		testing.expect(t, strings.contains(glue, "return string.IsNullOrWhiteSpace( value ) ? null : value;"), "an empty convar reads as missing")
+		for convar in strings.split(info.convars, ", ") {
+			// Each convar it reads leaves the tier at High when missing.
+			read := fmt.tprintf("Read( \"%s\" ) is not string", convar)
+			at := strings.index(glue, read)
+			if !testing.expectf(t, at >= 0, "%s doesn't read %s", info.key, convar) {
+				continue
+			}
+			line_end := strings.index_byte(glue[at:], '\n')
+			testing.expectf(t, strings.has_suffix(glue[at:at + line_end], ") return 3;"), "%s: a missing %s isn't High", info.key, convar)
+		}
+		testing.expectf(t, !strings.contains(glue, "r_texture_stream_max_resolution"), "%s reads a convar sbox-public doesn't have", info.key)
+	}
+	texture := sq.glue_class(sq.Plan{name = "ROCK", shader = "rock.shader", output = "rock_quality.shader", follow = .Texture})
+	testing.expect(t, strings.contains(texture, "return samples <= 4 ? 1 : samples <= 8 ? 2 : 3;"), "texture quality Low, Medium and High from r_max_anisotropy 4, 8 and 16")
+	testing.expect_value(t, sq.default_follow(.Sky), sq.Follow.Texture)
+}
+
+// A bench where Low draws the same as High and Lowest saves: the shader's pass
+// is found against the frame without it, Low is reported as saving nothing
+// measurable, Lowest as saving, and tuning puts Low back toward High.
+@(test)
+shader_quality_bench_savings :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	series :: proc(mean, wobble: f64) -> string {
+		b := strings.builder_make()
+		for f in 0 ..< 200 {
+			fmt.sbprintf(&b, "%s%.4f", f > 0 ? "," : "", mean + wobble * f64(f % 7 - 3) / 3)
+		}
+		return strings.to_string(b)
+	}
+	one :: proc(name: string, tier: int, effect: f64, series: proc(f64, f64) -> string) -> string {
+		other := series(2.0, 0.05)
+		pass := effect > 0 ? fmt.tprintf(",\"Frame/Forward/Shader\":[%s]", series(effect, 0.02)) : ""
+		return fmt.tprintf("{{\"name\":\"%s\",\"tier\":%d,\"frames\":200,\"image\":\"\",\"busy\":[%s],\"passes\":{{\"Frame/Shadows\":[%s]%s}}}}", name, tier, series(2.0 + effect, 0.05), other, pass)
+	}
+	text := fmt.tprintf("{{\"shader\":\"x_quality.shader\",\"width\":1920,\"height\":1080,\"when\":\"now\",\"cases\":[%s,%s,%s,%s,%s,%s]}}", one("high", 3, 1.0, series), one("medium", 2, 0.8, series), one("low", 1, 1.0, series), one("lowest", 0, 0.5, series), one("off", -1, 0, series), one("high_again", 3, 1.001, series))
+	bench, e := sq.read_bench(text)
+	testing.expect_value(t, e, "")
+	testing.expect_value(t, len(bench.passes), 1)
+	if len(bench.passes) == 1 {
+		testing.expect_value(t, bench.passes[0], "Frame/Forward/Shader")
+	}
+	high, low, lowest := sq.bench_case(&bench, 3), sq.bench_case(&bench, 1), sq.bench_case(&bench, 0)
+	testing.expect(t, abs(sq.case_cost(&bench, high) - 1.0) < 0.01, "High costs its pass's time")
+	testing.expect(t, !sq.saving(&bench, high, low).measurable, "Low saves nothing")
+	s := sq.saving(&bench, high, lowest)
+	testing.expect(t, s.measurable && abs(s.ms - 0.5) < 0.01, "Lowest saves half")
+	plan := sq.Plan{parts = make([dynamic]sq.Plan_Part)}
+	append(&plan.parts, sq.Plan_Part{id = "STEPS", kind = .Steps, original = 16, values = {.Lowest = 2, .Low = 4, .Medium = 8, .High = 16}, suggested = {.Lowest = 2, .Low = 4, .Medium = 8, .High = 16}})
+	// Low looks different from High though it saves nothing; Medium and Lowest look fine.
+	for &c in bench.cases {
+		c.diff = {comparable = true, ssim = c.tier == 1 ? 0.97 : 0.999}
+	}
+	changes, settled := sq.tune(&plan, &bench)
+	testing.expect(t, !settled && len(changes) > 0, "tuning moves a tier")
+	testing.expectf(t, plan.parts[0].values[.Low] > 4, "Low went up toward High, it is %d", plan.parts[0].values[.Low])
 }

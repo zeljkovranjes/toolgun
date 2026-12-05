@@ -92,6 +92,9 @@ shader_quality_text :: proc(q: ^usecases.Shader_Quality, allocator := context.te
 		fmt.sbprintf(&b, ", tier set by the convar %s\n", sq.names_of(plan.name).convar)
 	} else {
 		fmt.sbprintf(&b, ", follows %s (%s)\n", follow.label, follow.convars)
+		if follow.note != "" {
+			fmt.sbprintf(&b, "%s\n", follow.note)
+		}
 	}
 	if q.is_graph {
 		fmt.sbprintf(&b, "Shader Graph: %s\n", q.graph_taps == 1 ? "1 texture read" : fmt.tprintf("%d texture reads", q.graph_taps))
@@ -144,16 +147,19 @@ shader_quality_text :: proc(q: ^usecases.Shader_Quality, allocator := context.te
 		}
 	}
 	if q.has_bench {
-		fmt.sbprintf(&b, "\nMeasured in s&box (%s, %dx%d):\n", q.bench.when_, q.bench.width, q.bench.height)
-		fmt.sbprintf(&b, "  %-8s %10s %10s %8s %9s %8s\n", "Tier", "GPU ms", "median", "SSIM", "PSNR dB", "changed")
-		for c in q.bench.cases {
-			fmt.sbprintf(&b, "  %-8s %10.3f %10.3f %8s %9s %8s\n", c.name, c.gpu_ms, c.gpu_p50, ssim_text(c), psnr_text(c), changed_text(c))
+		bench := &q.bench
+		frames := 0
+		for c in bench.cases {
+			frames = max(frames, c.effect.n)
 		}
-		if off := sq.bench_case(&q.bench, -1); off != nil {
-			high := sq.bench_case(&q.bench, 3)
-			if high != nil {
-				fmt.sbprintf(&b, "  The shader itself: %.3f ms at high (frame %.3f ms without it).\n", high.gpu_ms - off.gpu_ms, off.gpu_ms)
-			}
+		fmt.sbprintf(&b, "\nMeasured in s&box (%s, %dx%d, %d GPU frames a case):\n", bench.when_, bench.width, bench.height, frames)
+		fmt.sbprintf(&b, "%s\n", bench_passes_text(bench))
+		fmt.sbprintf(&b, "  %-10s %10s %8s %10s  %-34s %8s %9s %8s\n", "Tier", "shader ms", "sd", "frame ms", "saves against High", "SSIM", "PSNR dB", "changed")
+		for &c in bench.cases {
+			fmt.sbprintf(&b, "  %-10s %10.3f %8.3f %10.3f  %-34s %8s %9s %8s\n", c.name, sq.case_cost(bench, &c), c.effect.sd, c.frame.mean, saving_text(bench, &c), ssim_text(c), psnr_text(c), changed_text(c))
+		}
+		for line in bench_verdicts(bench) {
+			fmt.sbprintf(&b, "%s\n", line)
 		}
 	} else if q.bench_folder != "" {
 		fmt.sbprintf(&b, "\nNot measured yet: write the bench with --bench, then in s&box press Play and run Editor → toolgun → Measure %s tiers.\n", plan.shader)
@@ -165,7 +171,7 @@ shader_quality_text :: proc(q: ^usecases.Shader_Quality, allocator := context.te
 		}
 		strings.write_string(&b, "Run the bench again to measure the new values.\n")
 	} else if q.has_bench && q.settled {
-		strings.write_string(&b, "\nTuned: every tier stays within its SSIM floor (medium 0.98, low 0.95, lowest 0.90) at its lowest cost.\n")
+		strings.write_string(&b, "\nTuned: no tier moves. Each stays within its SSIM floor (medium 0.98, low 0.95, lowest 0.90), and a tier that saves nothing measurable stays as close to the one above as it can.\n")
 	}
 	if len(q.materials) > 0 {
 		fmt.sbprintf(&b, "\n%s use %s:\n", plural(len(q.materials), "material", "materials"), filepath.base(q.shader))
@@ -197,6 +203,50 @@ value_word :: proc(kind: sq.Part_Kind, v: int) -> string {
 	case .Samples, .Steps, .Octaves, .Blur_Kernel, .Parallax, .Iterations:
 	}
 	return fmt.tprintf("%d", v)
+}
+
+// Which passes the shader's cost is read from.
+bench_passes_text :: proc(bench: ^sq.Bench) -> string {
+	if bench.whole_frame {
+		return "No pass's GPU time changed beyond the noise between High and the frame without the shader, so the times below are the whole frame's."
+	}
+	base := sq.bench_case(bench, -1) != nil ? "the frame without it" : "Lowest"
+	return fmt.tprintf("The shader's passes (their GPU time changes between High and %s): %s.", base, strings.join(bench.passes[:], ", ", context.temp_allocator))
+}
+
+// What a tier saves against High, or that it saves nothing measurable.
+saving_text :: proc(bench: ^sq.Bench, c: ^sq.Bench_Case) -> string {
+	high := sq.bench_case(bench, 3)
+	if c.tier < 0 || c.tier >= 3 || high == nil {
+		return "-"
+	}
+	s := sq.saving(bench, high, c)
+	if s.measurable {
+		return fmt.tprintf("%.3f ms (%.0f%%, noise %.3f)", s.ms, 100 * s.ms / max(sq.case_cost(bench, high), 1e-9), s.noise)
+	}
+	return fmt.tprintf("none measurable (%+.3f, noise %.3f)", s.ms, s.noise)
+}
+
+// A line for each tier that is not measurably faster than High, and how far
+// High drifted while measuring.
+bench_verdicts :: proc(bench: ^sq.Bench, allocator := context.temp_allocator) -> []string {
+	context.allocator = allocator
+	lines := make([dynamic]string)
+	high := sq.bench_case(bench, 3)
+	if high == nil {
+		return lines[:]
+	}
+	slow := make([dynamic]string)
+	for &c in bench.cases {
+		if c.tier >= 0 && c.tier < 3 && !sq.saving(bench, high, &c).measurable {
+			append(&slow, c.name)
+		}
+	}
+	if len(slow) > 0 {
+		append(&lines, fmt.aprintf("Not measurably faster than High: %s. Their savings are within the noise, so they only cost picture quality here.", strings.join(slow[:], ", ")))
+	}
+	append(&lines, fmt.aprintf("High measured again at the end moved %.3f ms; a saving must beat that and the 95%% interval of the difference.", bench.drift))
+	return lines[:]
 }
 
 ssim_text :: proc(c: sq.Bench_Case) -> string {

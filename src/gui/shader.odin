@@ -746,9 +746,9 @@ shader_measured :: proc(q: ^usecases.Shader_Quality) {
 			muted(fmt.tprintf("Not measured yet. Write the tiers with Bench ticked, then in the s&box editor press Play and run Editor → toolgun → Measure %s tiers. Its results land in %s.", q.plan.shader, q.bench_folder), SIZE_SMALL)
 			return
 		}
-		muted(fmt.tprintf("%s, %dx%d. GPU time is PerformanceStats.GpuFrametime averaged over the frames measured; SSIM and PSNR compare each tier's picture with High's.", q.bench.when_, q.bench.width, q.bench.height), SIZE_SMALL)
-		headers := [?]string{"Tier", "GPU ms", "Median", "SSIM", "PSNR dB", "Changed"}
-		widths := [?]f32{96, 80, 80, 72, 72, 72}
+		muted(fmt.tprintf("%s, %dx%d. %s Shader ms is the GPU time of those passes against the frame without the shader, sd its spread frame to frame; SSIM and PSNR compare each tier's picture with High's.", q.bench.when_, q.bench.width, q.bench.height, presenters.bench_passes_text(&q.bench)), SIZE_SMALL)
+		headers := [?]string{"Tier", "Shader ms", "sd", "Frame ms", "Saves against High", "SSIM", "PSNR dB", "Changed"}
+		widths := [?]f32{88, 76, 60, 72, 236, 64, 64, 64}
 		if row(SPACE_2) {
 			for h, k in headers {
 				if clay.UI()({layout = {sizing = {fixed(widths[k]), fit()}}}) {
@@ -759,13 +759,13 @@ shader_measured :: proc(q: ^usecases.Shader_Quality) {
 		list := clay.ID("shader-cases")
 		_, _ = list_keys(list, &s.shown, len(q.bench.cases))
 		if clay.UI(list)({layout = {sizing = {fit(), fit()}, layoutDirection = .TopToBottom}, border = list_frame(false), cornerRadius = clay.CornerRadiusAll(px(CORNER))}) {
-			for c, i in q.bench.cases {
+			for &c, i in q.bench.cases {
 				id := clay.ID("shader-case", u32(i))
 				if clicked(id) {
 					s.shown = i
 				}
 				if clay.UI(id)(list_row(id, s.shown == i)) {
-					cells := [?]string{c.name, fmt.tprintf("%.3f", c.gpu_ms), fmt.tprintf("%.3f", c.gpu_p50), presenters.ssim_text(c), presenters.psnr_text(c), presenters.changed_text(c)}
+					cells := [?]string{c.name, fmt.tprintf("%.3f", sq.case_cost(&q.bench, &c)), fmt.tprintf("%.3f", c.effect.sd), fmt.tprintf("%.3f", c.frame.mean), presenters.saving_text(&q.bench, &c), presenters.ssim_text(c), presenters.psnr_text(c), presenters.changed_text(c)}
 					for cell, k in cells {
 						if clay.UI()({layout = {sizing = {fixed(widths[k]), fit()}}}) {
 							label(cell, t.text, SIZE_SMALL, k == 0 ? .Regular : .Mono, .None)
@@ -773,6 +773,9 @@ shader_measured :: proc(q: ^usecases.Shader_Quality) {
 					}
 				}
 			}
+		}
+		for line in presenters.bench_verdicts(&q.bench) {
+			muted(line, SIZE_SMALL)
 		}
 		if s.shown >= 0 && s.shown < len(q.bench.cases) {
 			c := q.bench.cases[s.shown]
@@ -867,12 +870,24 @@ shader_side :: proc() {
 			s.chosen = true
 		}
 		n := sq.names_of(strings.to_upper(strings.trim_space(field_text(&s.name)), context.temp_allocator), context.temp_allocator)
-		label(fmt.tprintf("%s, attribute %s, convar %s", n.combo, n.attribute, n.convar), t.text_muted, SIZE_SMALL, .Mono)
-		label("How the shader gets the tier", t.text, SIZE_SMALL, .Semibold, .None)
-		if segmented("shader-mode", {"Combo", "Attribute"}, &s.mode) {
-			s.chosen = true
+		// A Slang surface (Shader Graph's code) has no dynamic combos: only the attribute.
+		surface := false
+		if q := shader_result(); q != nil {
+			surface = len(q.program.units) > 0 ? sq.is_surface(&q.program.units[0]) : q.is_graph
 		}
-		muted(s.mode == 0 ? "DynamicCombo: one variant per tier, counts fixed when it compiles (loops unroll). Features can turn off." : "An int attribute read at run time: one variant, loops do not unroll, features stay as the material sets them.", SIZE_SMALL)
+		if surface {
+			label(fmt.tprintf("Attribute %s, convar %s", n.attribute, n.convar), t.text_muted, SIZE_SMALL, .Mono)
+			label("How the shader gets the tier", t.text, SIZE_SMALL, .Semibold, .None)
+			s.mode = int(sq.Mode.Attribute)
+			muted("A Slang surface has no dynamic combos: its tier is an int attribute that is a specialization constant, so each tier still compiles to its own variant.", SIZE_SMALL)
+		} else {
+			label(fmt.tprintf("%s, attribute %s, convar %s", n.combo, n.attribute, n.convar), t.text_muted, SIZE_SMALL, .Mono)
+			label("How the shader gets the tier", t.text, SIZE_SMALL, .Semibold, .None)
+			if segmented("shader-mode", {"Combo", "Attribute"}, &s.mode) {
+				s.chosen = true
+			}
+			muted(s.mode == 0 ? "DynamicCombo: one variant per tier, counts fixed when it compiles (loops unroll). Features can turn off." : "An int attribute read at run time: one variant, loops do not unroll, features stay as the material sets them.", SIZE_SMALL)
+		}
 		label("Follows the video setting", t.text, SIZE_SMALL, .Semibold, .None)
 		if column(SPACE_1) {
 			for start := 0; start < len(FOLLOW_CHOICES); start += 2 {
@@ -887,6 +902,9 @@ shader_side :: proc() {
 		info := sq.FOLLOWS[sq.Follow(clamp(s.follow, 0, len(sq.Follow) - 1))]
 		if info.convars != "" {
 			muted(fmt.tprintf("Reads %s: %s.", info.convars, strings.join(info.tiers[:], ", ", context.temp_allocator)), SIZE_SMALL)
+		}
+		if info.note != "" {
+			muted(info.note, SIZE_SMALL)
 		}
 		muted(fmt.tprintf("The convar %s forces a tier (0 to 3); -1 follows the setting.", n.convar), SIZE_SMALL)
 		divider()
