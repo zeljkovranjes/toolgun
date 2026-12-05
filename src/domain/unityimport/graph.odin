@@ -64,15 +64,16 @@ Resolve :: struct {
 
 FILE_ID_MASK :: i64(0x7FFF_FFFF_FFFF_FFFF)
 
-// Resolves a scene or prefab file; roots are its top objects in order.
+// Resolves a scene or prefab file; roots are its top objects in order, and
+// every object's children are listed in sibling order.
 resolve :: proc(file: ^uf.Yaml_File, loader: Loader, allocator := context.allocator) -> (g: Graph, roots: []int) {
 	context.allocator = allocator
 	g.objects = make([dynamic]Game_Object, 0, len(file.docs) / 2 + 8)
 	g.notes = make([dynamic]string)
 	r := Resolve{&g, loader, 0}
-	targets, top := instantiate(&r, file, "")
-	_ = targets
-	return g, top
+	_, roots = instantiate(&r, file, "")
+	link_children(&g)
+	return g, roots
 }
 
 // The instantiated objects of a file by file id, and its root objects.
@@ -270,6 +271,7 @@ source_of :: proc(body: ^uf.Node) -> uf.Ref {
 }
 
 // Children lists in sibling order, made once every parent is known.
+@(private = "file")
 link_children :: proc(g: ^Graph) {
 	for &o in g.objects {
 		clear(&o.children)

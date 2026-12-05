@@ -103,6 +103,10 @@ Unity_Import :: struct {
 	job_of:       map[string]int,
 	// The asset being converted, for the report.
 	current:      string,
+	// The clip files (.anim) chosen: their humanoid clips also go onto every
+	// chosen prefab with a human avatar, as Unity plays any humanoid clip on
+	// any humanoid.
+	chosen_clips: [dynamic]string,
 }
 
 // The destination folder for a source: <Assets>/unity/<source>, or the
@@ -176,6 +180,12 @@ unity_import :: proc(s: Services, src: ^Unity_Source, request: Unity_Import_Requ
 	if len(chosen) == 0 {
 		return result, "Nothing to import: no model, prefab, scene, material, texture or animation was chosen"
 	}
+	for i in chosen {
+		a := src.catalog.assets[i]
+		if a.kind == .Animation && strings.has_suffix(strings.to_lower(a.path, context.temp_allocator), ".anim") {
+			append(&im.chosen_clips, a.id)
+		}
+	}
 	order :: proc(k: importer.Asset_Kind) -> int {
 		#partial switch k {
 		case .Scene:
@@ -216,7 +226,9 @@ unity_import :: proc(s: Services, src: ^Unity_Source, request: Unity_Import_Requ
 		case .Texture:
 			texture_material(&im, a)
 		case .Animation:
-			append(&result.notes, fmt.aprintf("%s: clips come in with the model that plays them (its prefab's Animator, or the FBX they are in)", a.path))
+			if !slice.contains(im.chosen_clips[:], a.id) {
+				append(&result.notes, fmt.aprintf("%s: clips come in with the model that plays them (its prefab's Animator, or the FBX they are in)", a.path))
+			}
 		case .Audio, .Other:
 		}
 		progress_step(progress)

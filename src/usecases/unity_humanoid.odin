@@ -1,6 +1,7 @@
 package usecases
 
 import "core:math"
+import "core:math/linalg"
 import "core:strings"
 import "core:path/filepath"
 
@@ -8,6 +9,7 @@ import "../domain"
 import ui "../domain/unityimport"
 import "../formats/model"
 import uf "../formats/unity"
+import "../formats/vmdl"
 
 // Humanoid clips a model's Animator plays from other models' files (Unity
 // plays them through muscle space on any humanoid): retargeted onto the
@@ -126,12 +128,7 @@ link_humanoid_clips :: proc(im: ^Unity_Import, g: ^ui.Graph, root: int, m: ^Unit
 // (the source avatar's mapping when the model copies one).
 @(private)
 avatar_preset :: proc(im: ^Unity_Import, m: ^Unity_Fbx) -> (preset: domain.Preset, ok: bool) {
-	human := m.meta.model.human
-	if len(human) == 0 && m.meta.model.source_avatar.guid != "" {
-		if from := fbx_of(im, m.meta.model.source_avatar.guid); from != nil {
-			human = from.meta.model.human
-		}
-	}
+	human := avatar_of(im, m).human
 	if len(human) == 0 || len(m.h.scene.skeleton.bones) == 0 {
 		return
 	}
@@ -141,6 +138,78 @@ avatar_preset :: proc(im: ^Unity_Import, m: ^Unity_Fbx) -> (preset: domain.Prese
 	}
 	name := strings.concatenate({"unity_", ui.safe_name(m.name, context.temp_allocator)}, im.src.allocator)
 	return preset_from_mapping(name, m.h.scene.skeleton, mapping, im.src.allocator), true
+}
+
+// The model settings holding m's avatar: its own, or the source avatar's
+// when it copies one.
+@(private = "file")
+avatar_of :: proc(im: ^Unity_Import, m: ^Unity_Fbx) -> ^uf.Model_Meta {
+	if len(m.meta.model.human) == 0 && m.meta.model.source_avatar.guid != "" {
+		if from := fbx_of(im, m.meta.model.source_avatar.guid); from != nil {
+			return &from.meta.model
+		}
+	}
+	return &m.meta.model
+}
+
+// The pose the avatar was made in (HumanDescription.skeleton), on m's bones
+// by name and in the file's space: the T-pose Unity measures every humanoid
+// clip from, where an animation file's rest is often one of its frames (a
+// crouch). Unity's import mirrors X (positions negate x, rotations y and z)
+// and turns the file's unit into metres; both are undone here, the unit by
+// the bones' lengths.
+@(private = "file")
+avatar_pose :: proc(im: ^Unity_Import, m: ^Unity_Fbx) -> []Bone_Pose {
+	skeleton := avatar_of(im, m).human_skeleton
+	if len(skeleton) == 0 {
+		return nil
+	}
+	by_name := make(map[string]int, len(skeleton), context.temp_allocator)
+	for b, i in skeleton {
+		by_name[b.name] = i
+	}
+	file_length, unity_length: f32
+	for b in m.h.scene.skeleton.bones {
+		if i, found := by_name[b.name]; found && b.parent >= 0 {
+			file_length += linalg.length(b.rest.translation)
+			unity_length += linalg.length(skeleton[i].position)
+		}
+	}
+	if unity_length <= 0 || file_length <= 0 {
+		return nil
+	}
+	unit := file_length / unity_length
+	pose := make([dynamic]Bone_Pose, 0, len(skeleton), im.src.allocator)
+	for b in m.h.scene.skeleton.bones {
+		i, found := by_name[b.name]
+		if !found {
+			continue
+		}
+		u := skeleton[i]
+		append(&pose, Bone_Pose{b.name, {
+			translation = [3]f32{-u.position.x, u.position.y, u.position.z} * unit,
+			rotation    = quaternion(w = u.rotation[3], x = u.rotation[0], y = -u.rotation[1], z = -u.rotation[2]),
+			scale       = u.scale,
+		}})
+	}
+	return pose[:]
+}
+
+// The avatar's pose on the s&box skeleton written from m (as
+// write_fbx_whole converts it), by the written bones' names.
+@(private = "file")
+avatar_sbox_pose :: proc(im: ^Unity_Import, m: ^Unity_Fbx) -> []Bone_Pose {
+	pose := avatar_pose(im, m)
+	if pose == nil {
+		return nil
+	}
+	posed := posed_by_name(m.h.scene.skeleton, pose, context.temp_allocator)
+	sbox := ui.skeleton_to_sbox(posed, m.prefab.scale, ui.axis_turn(m.h.scene.skeleton.up_axis), context.temp_allocator)
+	out := make([]Bone_Pose, len(sbox.bones), im.src.allocator)
+	for b, i in sbox.bones {
+		out[i] = {vmdl.bone_name(b.name, im.src.allocator), b.rest}
+	}
+	return out
 }
 
 // Retargets every linked clip onto its model (the VMDL written), adding it
@@ -170,7 +239,8 @@ retarget_links :: proc(im: ^Unity_Import) {
 			first := clamp(int(math.round(cut.first_frame - take.start)), 0, last)
 			trims := make([]domain.Frame_Range, 1, context.temp_allocator)
 			trims[0] = {first = first, last = clamp(int(math.round(cut.last_frame - take.start)), first, last)}
-			append(&clips, Append_Clip{clip = take.name, as_name = ui.safe_name(cut.name, context.temp_allocator), trims = trims, mirrored = cut.mirror})
+			root := Root_Placement{facing = cut.orientation_offset, original_turn = cut.original_rotation, original_place = cut.original_place, free_turn = !cut.bake_rotation}
+			append(&clips, Append_Clip{clip = take.name, as_name = ui.safe_name(cut.name, context.temp_allocator), trims = trims, mirrored = cut.mirror, root = root})
 		}
 		if len(clips) == 0 {
 			continue
@@ -187,15 +257,25 @@ retarget_links :: proc(im: ^Unity_Import) {
 			c.trims[0].last -= span.first
 		}
 		presets := []domain.Preset{from_preset, onto_preset}
+		// Unity plays a humanoid clip as joint angles carried between the
+		// two avatars' poses and nothing more (no contacts or collision
+		// passes): the baseline pass alone, each rig moving from its
+		// avatar's pose, no part kept in the target's own posture.
+		options := domain.DEFAULT_RETARGET_OPTIONS
+		options.passes = {.Baseline}
+		options.baseline.reference = .Own_Rest
+		options.baseline.proportion_trick = false
 		result, error := retarget_convert(im.s, {
 			source = source.path,
 			clips = clips[:],
 			append_to = asset_file(im, link.model),
+			source_standing = avatar_pose(im, source),
+			target_standing = avatar_sbox_pose(im, target),
 			source_preset = from_preset.name,
 			target_preset = onto_preset.name,
 			presets = presets,
 			source_range = span,
-			options = domain.DEFAULT_RETARGET_OPTIONS,
+			options = options,
 			no_backup = true,
 		}, allocator = context.temp_allocator)
 		if error != "" {

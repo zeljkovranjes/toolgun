@@ -123,6 +123,11 @@ Convert_Request :: struct {
 	// Only these frames of each source clip are retargeted (an importer's
 	// cuts of a long take); the clips' trims then count from its first.
 	source_range:  Maybe(domain.Frame_Range),
+	// Each rig's standing reference by bone name (an importer's avatar
+	// T-pose), in place of its rest (for a source, often one of its clips'
+	// frames); bones it does not name keep their rest.
+	source_standing: []Bone_Pose,
+	target_standing: []Bone_Pose,
 	// Mappings made by hand (the GUI's), in place of the presets' or the
 	// detected ones.
 	source_mapping: Maybe(domain.Bone_Mapping),
@@ -151,6 +156,29 @@ Convert_Request :: struct {
 	// proportions through a reference/proportions delta layer, no clip
 	// copied; falls back to retargeting every clip when the skeletons differ.
 	source_proportions: bool,
+}
+
+// A bone's local transform, by name.
+Bone_Pose :: struct {
+	name:  string,
+	local: domain.Transform,
+}
+
+// The skeleton with the named bones' rests replaced by the pose's.
+posed_by_name :: proc(skeleton: domain.Skeleton, pose: []Bone_Pose, allocator := context.allocator) -> domain.Skeleton {
+	by_name := make(map[string]domain.Transform, len(pose), context.temp_allocator)
+	for p in pose {
+		by_name[p.name] = p.local
+	}
+	posed := skeleton
+	posed.bones = make([]domain.Bone, len(skeleton.bones), allocator)
+	for b, i in skeleton.bones {
+		posed.bones[i] = b
+		if local, found := by_name[b.name]; found {
+			posed.bones[i].rest = local
+		}
+	}
+	return posed
 }
 
 Clip_Naming :: enum u8 {
@@ -294,6 +322,9 @@ retarget_convert :: proc(s: Services, request: Convert_Request, engine_path := "
 	}
 	if len(source.clips) == 0 {
 		return {}, fmt.aprintf("%s holds no animation", filepath.base(source.path))
+	}
+	if len(request.source_standing) > 0 {
+		source.standing = posed_by_name(source.skeleton, request.source_standing, allocator)
 	}
 	target: Retarget_Source
 	onto: Retarget_Rig

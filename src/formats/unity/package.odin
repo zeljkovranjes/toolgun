@@ -33,9 +33,11 @@ read_package_tar :: proc(tar: []byte, allocator := context.allocator) -> (entrie
 	out := make([dynamic]Package_Entry, 0, 256)
 	at := 0
 	long_name := ""
+	ended := false
 	for at + 512 <= len(tar) {
 		header := tar[at:at + 512]
 		if header[0] == 0 {
+			ended = true
 			break
 		}
 		name := c_string(header[0:100])
@@ -97,6 +99,11 @@ read_package_tar :: proc(tar: []byte, allocator := context.allocator) -> (entrie
 		case "preview.png":
 			e.preview = body
 		}
+	}
+	// Without the end-of-archive block, the last entry must fill its
+	// padded blocks and nothing may trail it.
+	if !ended && at != len(tar) {
+		return out[:], "the package's tar is cut short"
 	}
 	return out[:], ""
 }

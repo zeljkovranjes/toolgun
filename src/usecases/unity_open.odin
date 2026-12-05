@@ -112,7 +112,7 @@ unity_source_kind :: proc(s: Services, path: string) -> (kind: Unity_Source_Kind
 	entries, _ := s.files.list_directory(path, context.temp_allocator)
 	for e in entries {
 		name := strings.to_lower(e.name, context.temp_allocator)
-		if strings.has_suffix(name, "_data") && e.kind == .Directory || name == "globalgamemanagers" || name == "data.unity3d" || strings.has_suffix(name, ".assets") || strings.has_suffix(name, ".bundle") || strings.has_suffix(name, ".ab") {
+		if strings.has_suffix(name, "_data") && e.kind == .Directory || name == "globalgamemanagers" || strings.has_suffix(name, ".unity3d") || strings.has_suffix(name, ".assets") || strings.has_suffix(name, ".bundle") || strings.has_suffix(name, ".ab") {
 			return .Game, "", true
 		}
 	}

@@ -257,3 +257,28 @@ unity_package_reads_entries :: proc(t: ^testing.T) {
 	_, cut := uf.read_package_tar(tar[:700])
 	testing.expect(t, cut != "")
 }
+
+// Muscle curves by Unity's names (fingers as the clip binds them) and by
+// AssetRipper's binding index; a single axis turns by exactly its angle,
+// each side of a limit scaled on its own.
+@(test)
+unity_muscles_map_to_angles :: proc(t: ^testing.T) {
+	testing.expect_value(t, ui.muscle_index("Spine Front-Back"), 0)
+	testing.expect_value(t, ui.muscle_index("Right Hand In-Out"), 54)
+	testing.expect_value(t, ui.muscle_index("LeftHand.Index.1 Stretched"), 59)
+	testing.expect_value(t, ui.muscle_index("LeftHand.Index.Spread"), 60)
+	testing.expect_value(t, ui.muscle_index("RightHand.Little.3 Stretched"), 94)
+	testing.expect_value(t, ui.muscle_index("42"), 0)
+	testing.expect_value(t, ui.muscle_index("136"), 94)
+	testing.expect_value(t, ui.muscle_index("RootQ.w"), -1)
+	testing.expect_value(t, ui.muscle_index("10"), -1)
+	testing.expect_value(t, ui.muscle_angle(0.5, -1, 2), 1)
+	testing.expect_value(t, ui.muscle_angle(-0.5, -1, 2), -0.5)
+	for axis in 0 ..< 3 {
+		angles: [3]f32
+		angles[axis] = 0.7
+		q := ui.swing_twist(angles.x, angles.y, angles.z)
+		turned := math.acos(clamp(q.w, -1, 1)) * 2
+		testing.expectf(t, abs(turned - 0.7) < 1e-5, "axis %d turns %f", axis, turned)
+	}
+}

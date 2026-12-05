@@ -3,6 +3,7 @@ package usecases
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
+import "core:slice"
 import "core:strings"
 
 import ui "../domain/unityimport"
@@ -76,7 +77,6 @@ skinned_from_prefab :: proc(im: ^Unity_Import, g: ^ui.Graph, root: int, renderer
 			}
 		}
 	}
-	ui.link_children(g)
 	visit(g, root, in_skeleton, &order, &index_of)
 	if len(order) == 0 {
 		// A mesh skinned to nothing (all on the root): one bone.
@@ -197,7 +197,18 @@ skinned_from_prefab :: proc(im: ^Unity_Import, g: ^ui.Graph, root: int, renderer
 	for o, i in order {
 		paths[i] = object_path(g, root, o)
 	}
-	for ref in animator_clips(im, g, root) {
+	avatar, has_avatar := animator_avatar(im, g, root)
+	refs := make([dynamic]uf.Ref, context.temp_allocator)
+	append(&refs, ..animator_clips(im, g, root))
+	if has_avatar {
+		for guid in im.chosen_clips {
+			if !slice.contains(refs[:], uf.Ref{file_id = 7400000, guid = guid, type = 2}) {
+				append(&refs, uf.Ref{file_id = 7400000, guid = guid, type = 2})
+			}
+		}
+	}
+	played := len(refs) - len(im.chosen_clips)
+	for ref, r in refs {
 		file := yaml_of(im, ref.guid)
 		if file == nil {
 			continue
@@ -208,7 +219,17 @@ skinned_from_prefab :: proc(im: ^Unity_Import, g: ^ui.Graph, root: int, renderer
 			}
 			ac := uf.read_anim_clip(d.body, im.src.allocator)
 			if ac.humanoid {
-				note(im, "%s: %s is a humanoid (muscle) clip; it needs the avatar's muscle space and is left out", im.current, ac.name)
+				if !has_avatar {
+					note(im, "%s: %s is a humanoid (muscle) clip, and the Animator has no human avatar (an Avatar asset) to turn its muscles into bones; it is left out", im.current, ac.name)
+					continue
+				}
+				if clip, ok := sample_humanoid(ac, avatar, g, order[:], paths, parents, unity_worlds); ok {
+					append(&clips, clip)
+				}
+				continue
+			}
+			if r >= played {
+				// A chosen clip only goes on as a humanoid one.
 				continue
 			}
 			if clip, ok := sample_clip(ac, g, order[:], paths, parents, unity_worlds, root); ok {
@@ -389,26 +410,34 @@ sample_clip :: proc(ac: uf.Anim_Clip, g: ^ui.Graph, order: []int, paths: []strin
 					l.scale[k] = uf.evaluate(c.scale.parts[k], t, l.scale[k])
 				}
 			}
-			local := ui.unity_matrix(l.position, l.rotation, l.scale)
-			if parents[i] >= 0 {
-				unity_world[i] = unity_world[parents[i]] * local
-			} else {
-				// A top bone: under the objects between it and root, at rest.
-				parent_rest := rest_worlds[i] * linalg.inverse(ui.unity_matrix(rest[i].position, rest[i].rotation, rest[i].scale))
-				unity_world[i] = parent_rest * local
-			}
-			sbox_world[i] = sbox_frame(unity_world[i])
-			pose := sbox_world[i]
-			if parents[i] >= 0 {
-				pose = linalg.inverse(sbox_world[parents[i]]) * pose
-			}
-			tr := model.transform_from_matrix(pose)
-			clip.translations[f * n + i] = tr.translation
-			clip.rotations[f * n + i] = tr.rotation
-			clip.scales[f * n + i] = {1, 1, 1}
+			store_local(&clip, f, i, l, rest, parents, rest_worlds, unity_world, sbox_world)
 		}
 	}
 	return clip, true
+}
+
+// Bone i's Unity local transform on frame f, into the clip in s&box's space
+// (parents first: their worlds this frame are already in unity_world).
+@(private)
+store_local :: proc(clip: ^model.Clip, f, i: int, l: ui.Local, rest: []ui.Local, parents: []int, rest_worlds, unity_world, sbox_world: []matrix[4, 4]f32) {
+	local := ui.unity_matrix(l.position, l.rotation, l.scale)
+	if parents[i] >= 0 {
+		unity_world[i] = unity_world[parents[i]] * local
+	} else {
+		// A top bone: under the objects between it and root, at rest.
+		parent_rest := rest_worlds[i] * linalg.inverse(ui.unity_matrix(rest[i].position, rest[i].rotation, rest[i].scale))
+		unity_world[i] = parent_rest * local
+	}
+	sbox_world[i] = sbox_frame(unity_world[i])
+	pose := sbox_world[i]
+	if parents[i] >= 0 {
+		pose = linalg.inverse(sbox_world[parents[i]]) * pose
+	}
+	tr := model.transform_from_matrix(pose)
+	n := clip.bone_count
+	clip.translations[f * n + i] = tr.translation
+	clip.rotations[f * n + i] = tr.rotation
+	clip.scales[f * n + i] = {1, 1, 1}
 }
 
 @(private)

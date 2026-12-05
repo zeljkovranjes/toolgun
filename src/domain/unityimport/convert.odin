@@ -60,7 +60,6 @@ Converted :: struct {
 
 convert :: proc(g: ^Graph, roots: []int, models: Models, options: Convert_Options, allocator := context.allocator) -> (out: Converted) {
 	context.allocator = allocator
-	link_children(g)
 	out.unsupported = make([dynamic]Unsupported)
 	n := len(g.objects)
 	// Objects whose renderer a LOD group draws, and objects a skinned model
