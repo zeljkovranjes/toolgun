@@ -84,14 +84,56 @@ unity_thumbnail_image :: proc(s: Services, src: ^Unity_Source, a: importer.Asset
 		return material_preview_image(s, &session, a.file, limit, allocator)
 	}
 	if a.kind == .Material {
-		if file := unity_material_texture(s, src, a.file); file != "" {
-			return material_preview_image(s, &session, file, limit, allocator)
+		if ball, made := unity_material_ball(s, src, a.file, limit, allocator); made {
+			return ball, true
 		}
 	}
 	if a.preview != "" {
 		return material_preview_image(s, &session, a.preview, limit, allocator)
 	}
 	return {}, false
+}
+
+// A .mat on a lit ball, as s&box will draw it once converted: its colour,
+// normal, roughness, metalness, occlusion and emission maps (the Material
+// converter's preview_ball), so a flat colour still shows its texture.
+unity_material_ball :: proc(s: Services, src: ^Unity_Source, file: string, size: int, allocator := context.allocator) -> (img: model.Image, ok: bool) {
+	data, read := s.files.read_file(file, context.temp_allocator)
+	if !read {
+		return
+	}
+	u, error := uf.read_material(string(data), context.temp_allocator)
+	if error != "" {
+		return
+	}
+	shader := uf.builtin_shader_name(u.shader_guid, u.shader_file_id)
+	m := mat.from_unity(u, shader, file, proc(data: rawptr, guid: string) -> mat.Unity_Texture {
+		src := (^Unity_Source)(data)
+		asset, found := src.guids[guid]
+		if !found || !mat.is_image_file(asset) {
+			return {}
+		}
+		return {path = asset, srgb = true}
+	}, src, src.gamma)
+	session: Material_Session
+	decode :: proc(s: Services, session: ^Material_Session, m: mat.Map, limit: int) -> model.Image {
+		if !mat.has(m) {
+			return {}
+		}
+		img, _ := material_preview_image(s, session, m.file, limit, context.temp_allocator)
+		return img
+	}
+	maps := mat.Preview_Maps {
+		color     = decode(s, &session, m.color, 256),
+		normal    = decode(s, &session, m.normal, 256),
+		roughness = decode(s, &session, m.roughness, 256),
+		metalness = decode(s, &session, m.metalness, 256),
+		occlusion = decode(s, &session, m.occlusion, 256),
+		emissive  = decode(s, &session, m.emissive, 256),
+		specular  = decode(s, &session, m.specular, 256),
+	}
+	mat.init_tables()
+	return mat.preview_ball(m, maps, false, size, {-0.5, 0.6, 0.8}, allocator), true
 }
 
 // The model a prefab draws with, for its thumbnail: the mesh asset its

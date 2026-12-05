@@ -100,6 +100,21 @@ emission_of :: proc(color: [3]f32, strength: f32) -> (tint: [3]f32, brightness: 
 	return {linear_to_srgb(linear.r), linear_to_srgb(linear.g), linear_to_srgb(linear.b)}, f32(math.log2(f64(peak * strength)))
 }
 
+// A material's self-illumination tint and brightness, textured: whether its
+// emissive texture was written. Unity's gamma-space emission is baked against
+// the colour, scaled down by its most (gamma_emission_scale), or is one
+// colour without a texture.
+material_emission :: proc(m: Material, textured: bool) -> (tint: [3]f32, brightness: f32) {
+	if !m.emissive_gamma {
+		return emission_of(m.emissive_color, m.emissive_strength)
+	}
+	if textured {
+		scale := gamma_emission_scale(m)
+		return emission_of({scale, scale, scale}, 1)
+	}
+	return emission_of(gamma_emission({linear_to_srgb(m.color_factor.r), linear_to_srgb(m.color_factor.g), linear_to_srgb(m.color_factor.b)}, m.emissive_color * m.emissive_strength), 1)
+}
+
 // The .vmat for a complex, simple, glass or unlit material, grouped and
 // formatted as the s&box material editor saves one.
 vmat_text :: proc(m: Material, r: Resolved, allocator := context.allocator) -> string {
@@ -225,7 +240,7 @@ vmat_text :: proc(m: Material, r: Resolved, allocator := context.allocator) -> s
 	line(&b, "TextureRoughness", rough)
 	if emits {
 		group(&b, "Self Illum")
-		etint, brightness := emission_of(m.emissive_color, m.emissive_strength)
+		etint, brightness := material_emission(m, s[.Emissive] != "")
 		line(&b, "g_flSelfIllumAlbedoFactor", "0.000")
 		line(&b, "g_flSelfIllumBrightness", f3(brightness))
 		line(&b, "g_flSelfIllumScale", "1.000")
@@ -379,7 +394,7 @@ decal_text :: proc(m: Material, r: Resolved, width, height: f32, allocator := co
 		)
 	}
 	c := m.color_factor
-	_, brightness := emission_of(m.emissive_color, m.emissive_strength)
+	_, brightness := material_emission(m, s[.Emissive] != "")
 	return fmt.aprintf(
 		`{{
   "ColorTexture": %s,

@@ -37,18 +37,15 @@ Level_Assets :: struct {
 	clear:     map[string]bool,
 }
 
-// A landscape on its way to a .terrain: a square heightmap (0..65535 over
-// height inches), the splat map of its layers, and its object in the tree.
+// A landscape on its way to a .terrain: the shared terrain (heights, splat
+// map, size; its materials filled in by the use case), the landscape's layer
+// names and material, and its object in the tree.
 Level_Terrain :: struct {
-	name:       string,
-	object:     int,
-	resolution: int,
-	size:       f32,
-	height:     f32,
-	heights:    []u16,
-	splat:      []u32,
-	layers:     []string,
-	material:   string,
+	using storage: importer.Terrain,
+	name:          string,
+	object:        int,
+	layers:        []string,
+	material:      string,
 }
 
 Level_Result :: struct {
@@ -315,10 +312,7 @@ convert_landscape :: proc(l: ^unreal.Map_Landscape, t: ^importer.Scene_Tree) -> 
 		high = low + 1
 	}
 	quads := max(l.width, l.height) - 1
-	resolution := 1
-	for resolution < quads + 1 {
-		resolution *= 2
-	}
+	resolution := importer.terrain_resolution(quads + 1)
 	// Unreal: a vertex a unit apart before scale; height units 1/128 before scale.
 	cell := l.scale.x * INCHES_PER_CENTIMETRE * f32(quads) / f32(resolution - 1)
 	out.resolution = resolution
@@ -357,6 +351,7 @@ convert_landscape :: proc(l: ^unreal.Map_Landscape, t: ^importer.Scene_Tree) -> 
 	}
 	out.splat = make([]u32, resolution * resolution)
 	if len(out.layers) > 0 {
+		weights := make([]f32, len(out.layers), context.temp_allocator)
 		for r in 0 ..< resolution {
 			uy := int(math.round(top - f32(r) * step))
 			for x in 0 ..< resolution {
@@ -364,24 +359,10 @@ convert_landscape :: proc(l: ^unreal.Map_Landscape, t: ^importer.Scene_Tree) -> 
 				if ux >= l.width || uy < 0 || uy >= l.height {
 					continue
 				}
-				first, second := -1, -1
 				for layer, k in l.layers[:len(out.layers)] {
-					w := layer.weights[uy * l.width + ux]
-					if first < 0 || w > l.layers[first].weights[uy * l.width + ux] {
-						second = first
-						first = k
-					} else if second < 0 || w > l.layers[second].weights[uy * l.width + ux] {
-						second = k
-					}
+					weights[k] = f32(layer.weights[uy * l.width + ux])
 				}
-				packed := u32(first)
-				if second >= 0 {
-					a := f32(l.layers[first].weights[uy * l.width + ux])
-					b := f32(l.layers[second].weights[uy * l.width + ux])
-					blend := a + b > 0 ? b / (a + b) : 0
-					packed |= u32(second) << 5 | u32(math.round(blend * 255)) << 10
-				}
-				out.splat[r * resolution + x] = packed
+				out.splat[r * resolution + x] = importer.splat_texel(weights)
 			}
 		}
 	}

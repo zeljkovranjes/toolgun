@@ -69,6 +69,7 @@ unity_result_rows :: proc(r: ^usecases.Unity_Import_Result) -> [][]string {
 	append(&rows, row("LOD groups", fmt.tprint(r.lod_groups)))
 	append(&rows, row("Colliders", fmt.tprint(r.colliders)))
 	append(&rows, row("Lights", fmt.tprint(r.lights)))
+	append(&rows, row("Terrains", fmt.tprint(r.terrains)))
 	if len(r.presets) > 0 {
 		append(&rows, row("Presets", strings.join(r.presets[:], ", ", context.temp_allocator)))
 	}

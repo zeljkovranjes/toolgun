@@ -399,10 +399,12 @@ Unity_Texture :: struct {
 // them: the built-in Standard shaders (_MainTex, _MetallicGlossMap,
 // _BumpMap, ...), URP Lit (_BaseMap, _BaseColor, _Smoothness, _WorkflowMode,
 // _Surface) and HDRP Lit (_BaseColorMap, _MaskMap, _NormalMap,
-// _EmissiveColorMap, _SurfaceType). Colours are stored in gamma space,
-// emission (HDR) linear. Unity's UV origin is the bottom left, s&box's the
-// top left: offsets turn over.
-from_unity :: proc(mat: unity.Material, shader: string, source: string, resolve: proc(data: rawptr, guid: string) -> Unity_Texture, data: rawptr) -> Material {
+// _EmissiveColorMap, _SurfaceType). Colours are stored in gamma space (HDR
+// emission too, past 1; HDRP's emission is linear). Unity's UV origin is the
+// bottom left, s&box's the top left: offsets turn over. gamma: the project
+// renders in gamma space (ProjectSettings' m_ActiveColorSpace 0), which
+// changes what the emission is worth (gamma_emission).
+from_unity :: proc(mat: unity.Material, shader: string, source: string, resolve: proc(data: rawptr, guid: string) -> Unity_Texture, data: rawptr, gamma := false) -> Material {
 	m := MATERIAL_DEFAULT
 	m.notes = make([dynamic]string)
 	m.name = mat.name
@@ -580,10 +582,19 @@ from_unity :: proc(mat: unity.Material, shader: string, source: string, resolve:
 		}
 	}
 	if c, ok := color(mat, "_EmissiveColor", "_EmissionColor"); ok && emission_on {
-		m.emissive_color = c.rgb
+		switch {
+		case hdrp:
+			m.emissive_color = c.rgb
+		case gamma && !strings.contains(lower_shader, "universal"):
+			m.emissive_color = c.rgb
+			m.emissive_gamma = true
+		case:
+			m.emissive_color = {srgb_to_linear(c.r), srgb_to_linear(c.g), srgb_to_linear(c.b)}
+		}
 		if has(m.emissive) && c.rgb == {} {
 			m.emissive = {}
 		}
+		m.emissive_gamma &&= max(c.r, c.g, c.b) > 0
 	}
 	// Surface: Standard's _Mode (1 cutout, 2 fade, 3 transparent), URP's
 	// _Surface and _AlphaClip, HDRP's _SurfaceType and _AlphaCutoffEnable.
@@ -643,6 +654,29 @@ srgb_to_linear :: proc(c: f32) -> f32 {
 linear_to_srgb :: proc(c: f32) -> f32 {
 	v := clamp(c, 0, 1)
 	return v <= 0.0031308 ? v * 12.92 : 1.055 * math.pow(v, 1 / 2.4) - 0.055
+}
+
+// The linear emission that makes, on a surface of albedo (gamma encoded) lit
+// at full strength, the pixel Unity's gamma colour space makes by adding the
+// gamma-encoded emission: lin(albedo + emission) - lin(albedo). A dim
+// emission over a dark colour is worth several times its own linear value
+// (NavyGrid's grid: 0.086 x 1.33 over navy, 0.045 against 0.011).
+gamma_emission :: proc(albedo, emission: [3]f32) -> (e: [3]f32) {
+	for i in 0 ..< 3 {
+		a := clamp(albedo[i], 0, 1)
+		e[i] = srgb_to_linear(a + max(emission[i], 0)) - srgb_to_linear(a)
+	}
+	return
+}
+
+// The most a gamma_emission bake of m can hold: its emission over the
+// brightest albedo its colour factor allows (the difference grows with the
+// albedo). The baked map holds the emission over this, the vmat's brightness
+// brings it back.
+gamma_emission_scale :: proc(m: Material) -> f32 {
+	top := [3]f32{linear_to_srgb(m.color_factor.r), linear_to_srgb(m.color_factor.g), linear_to_srgb(m.color_factor.b)}
+	e := gamma_emission(top, m.emissive_color * m.emissive_strength)
+	return max(e.r, e.g, e.b, 1e-6)
 }
 
 // ---- Unreal -------------------------------------------------------------------------------------

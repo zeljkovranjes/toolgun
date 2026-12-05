@@ -62,6 +62,7 @@ Unity_Import_Result :: struct {
 	lod_groups:   int,
 	colliders:    int,
 	lights:       int,
+	terrains:     int,
 	presets:      [dynamic]string,
 	unsupported:  [dynamic]Unity_Unsupported,
 	notes:        [dynamic]string,
@@ -114,6 +115,12 @@ Unity_Import :: struct {
 	// Animators that play them: every clip on every humanoid prefab of a
 	// game is clips times prefabs (one emote mod's went past 8 GB).
 	chosen_clips: [dynamic]string,
+	// Terrains by their TerrainData (guid and file id): the s&box terrain,
+	// its storage, and its layers' materials, written once the materials are.
+	terrains:     [dynamic]Unity_Terrain_Job,
+	terrain_of:   map[string]int,
+	// Terrain layers to convert, by material key ("layer:<guid>:<index>").
+	terrain_layers: map[string]uf.Terrain_Layer,
 }
 
 // The destination folder for a source: <Assets>/unity/<source>, or the
@@ -172,6 +179,9 @@ unity_import :: proc(s: Services, src: ^Unity_Source, request: Unity_Import_Requ
 		material_of  = make(map[string]int, 64),
 		jobs         = make([dynamic]Model_Job),
 		job_of       = make(map[string]int, 64),
+		terrains     = make([dynamic]Unity_Terrain_Job),
+		terrain_of   = make(map[string]int, 4),
+		terrain_layers = make(map[string]uf.Terrain_Layer, 8),
 	}
 	// The assets asked for, prefabs and scenes first (they ask for models).
 	chosen := make([dynamic]int, context.temp_allocator)
@@ -255,6 +265,9 @@ unity_import :: proc(s: Services, src: ^Unity_Source, request: Unity_Import_Requ
 	stage = time.tick_now()
 	convert_materials(&im, progress)
 	append(&result.timings, Unity_Timing{"materials", time.duration_seconds(time.tick_since(stage))})
+	stage = time.tick_now()
+	write_terrains(&im)
+	append(&result.timings, Unity_Timing{"terrains", time.duration_seconds(time.tick_since(stage))})
 	if progress_cancelled(progress) {
 		return result, "Cancelled"
 	}
@@ -351,7 +364,13 @@ yaml_of :: proc(im: ^Unity_Import, guid: string) -> ^uf.Yaml_File {
 	}
 	f := new(uf.Yaml_File, im.src.allocator)
 	error: string
-	f^, error = uf.read_yaml(string(data), im.src.allocator)
+	// Binary assets (a TerrainData, a project without Force Text) are read
+	// by their type trees into the same documents.
+	if uf.is_serialized_file(data) {
+		f^, error = uf.read_serialized(data, im.src.allocator)
+	} else {
+		f^, error = uf.read_yaml(string(data), im.src.allocator)
+	}
 	if error != "" {
 		note(im, "%s: %s", path, error)
 		im.yaml[guid] = nil
@@ -641,6 +660,8 @@ build_material :: proc(im: ^Unity_Import, key: string, session: ^Material_Sessio
 		m = mat.from_set(set, path)
 		m.name = filepath.stem(path)
 		return m, true
+	case strings.has_prefix(key, "layer:"):
+		return terrain_layer_material(im, key)
 	case strings.has_prefix(key, "fbx:"):
 		rest := key[4:]
 		colon := strings.index_byte(rest, ':')
@@ -717,7 +738,7 @@ build_material :: proc(im: ^Unity_Import, key: string, session: ^Material_Sessio
 		meta_text, _ := r.im.s.files.read_file(strings.concatenate({asset, ".meta"}, context.temp_allocator), context.temp_allocator)
 		t := uf.read_texture_meta(string(meta_text))
 		return {path = asset, normal = t.normal_map, flip = t.flip_green, srgb = t.srgb}
-	}, &r)
+	}, &r, im.src.gamma)
 	if m.name == "" {
 		m.name = filepath.stem(path)
 	}
@@ -793,6 +814,7 @@ import_tree :: proc(im: ^Unity_Import, a: importer.Asset) {
 		skinned_model   = tree_skinned_model,
 		collision_model = tree_collision_model,
 		lod_model       = tree_lod_model,
+		terrain         = tree_terrain,
 		script_name     = proc(data: rawptr, guid: string) -> string {
 			im := (^Unity_Import)(data)
 			if path, ok := im.src.guids[guid]; ok {
@@ -809,10 +831,12 @@ import_tree :: proc(im: ^Unity_Import, a: importer.Asset) {
 	im.result.lights += converted.lights
 	im.result.colliders += converted.colliders
 	im.result.lod_groups += converted.lod_groups
+	im.result.terrains += converted.terrains
 	base := mirror_path(im, a.file)
 	seed := strings.concatenate({im.src.name, ":", a.id}, context.temp_allocator)
 	tree := &converted.tree
 	if scene {
+		scene_environment(im, file, tree, a.path)
 		text := importer.write_scene(tree, seed, a.name, context.temp_allocator)
 		if write_out(im, asset_file(im, strings.concatenate({base, ".scene"}, context.temp_allocator)), transmute([]byte)text) {
 			im.result.scenes += 1
@@ -852,7 +876,7 @@ write_report :: proc(im: ^Unity_Import) {
 	fmt.sbprintfln(&b, "into %s", im.folder)
 	fmt.sbprintfln(&b, "")
 	fmt.sbprintfln(&b, "%d models, %d prefabs, %d scenes, %d materials, %d textures, %d animations", r.models, r.prefabs, r.scenes, r.materials, r.textures, r.animations)
-	fmt.sbprintfln(&b, "%d LOD groups, %d colliders, %d lights", r.lod_groups, r.colliders, r.lights)
+	fmt.sbprintfln(&b, "%d LOD groups, %d colliders, %d lights, %d terrains", r.lod_groups, r.colliders, r.lights, r.terrains)
 	if len(r.presets) > 0 {
 		fmt.sbprintfln(&b, "")
 		fmt.sbprintfln(&b, "Retargeter presets saved from humanoid avatars:")
