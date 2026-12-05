@@ -270,6 +270,19 @@ the_cc0_weapons_read_with_their_holds :: proc(t: ^testing.T) {
 			ahead := weapon.dot(butt - world[session.rig.right.upper_arm].pos, weapon.rotate(held.rot, weapon.UNIT_X))
 			testing.expectf(t, ahead < 4, "%s: the stock ends %.1f in in front of the shoulder", c.file, ahead)
 		}
+		// A launcher's tube rests on the right shoulder (the RPG7 was held out
+		// in front of the chest).
+		if session.has_grip && c.type == .Launcher {
+			a := session.analysis
+			world := weapon.pose_world_of(&session.grip.posed)
+			held := weapon.compose(world[session.rig.hold_bone], session.grip.weapon_in_hold)
+			bore := weapon.transform_point(held, a.bore_start)
+			forward := weapon.rotate(held.rot, weapon.UNIT_X)
+			shoulder := world[session.rig.right.upper_arm].pos
+			v := shoulder - bore
+			across := v - forward * weapon.dot(v, forward)
+			testing.expectf(t, weapon.length(across) < 6 && -across.z > 1, "%s: the tube passes %.1f in from the shoulder, %.1f in above it", c.file, weapon.length(across), -across.z)
+		}
 		free_all(context.temp_allocator)
 	}
 }

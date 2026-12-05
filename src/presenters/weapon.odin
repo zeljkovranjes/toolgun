@@ -55,7 +55,7 @@ weapon_grip_text :: proc(session: ^usecases.Weapon_Session) -> string {
 		}
 	}
 	if !usecases.weapon_offset_moved(session.setup.ik.weapon_offset) && usecases.weapon_offset_moved(session.held_offset) {
-		text = fmt.tprintf("%s; moved %.1f in back to put the stock to the shoulder", text, -session.held_offset.pos.x)
+		text = fmt.tprintf("%s; moved %.1f in to rest on the shoulder", text, weapon.length(session.held_offset.pos))
 	}
 	return text
 }

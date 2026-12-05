@@ -752,24 +752,39 @@ SHOULDER_POCKET :: f32(2.5)
 // A shouldered weapon whose stock stops short of the shoulder in the
 // holdtype's pose is moved back along its bore until the stock meets it,
 // the hands following: the P90 (a 17 in bullpup) stopped 1.2 in short.
-// Pistols, launchers and others
-// stay where the hand holds them, as does a stock already at the shoulder.
+// A launcher's tube is laid over the right shoulder instead: the RPG7 was
+// held out in front of the chest like a dart. Pistols and others stay
+// where the hand holds them, as does a stock already at the shoulder.
 @(private = "file")
 weapon_shoulder_offset :: proc(session: ^Weapon_Session, world: []weapon.XForm, seated: weapon.XForm) -> weapon.XForm {
+	a := session.analysis
+	shoulder := world[session.rig.right.upper_arm].pos
+	forward := weapon.rotate(seated.rot, weapon.UNIT_X)
 	#partial switch session.setup.type {
 	case .Rifle, .Smg, .Shotgun, .Sniper:
-	case:
-		return weapon.XFORM_IDENTITY
+		butt := weapon.transform_point(seated, weapon.Vec3{a.weapon_bounds.min.x, a.bore_start.y, a.bore_start.z})
+		ahead := weapon.dot(butt - shoulder, forward) - SHOULDER_POCKET
+		if ahead <= 1 {
+			return weapon.XFORM_IDENTITY
+		}
+		return {weapon.Vec3{-ahead, 0, 0}, weapon.QUAT_IDENTITY}
+	case .Launcher:
+		// The bore's point beside the shoulder, moved to rest on top of it.
+		bore := weapon.transform_point(seated, a.bore_start)
+		beside := bore + forward * weapon.dot(shoulder - bore, forward)
+		radius := max(a.bore_diameter * 0.5, 1)
+		move := shoulder + weapon.UNIT_Z * (SHOULDER_TOP + radius) - beside
+		if weapon.length(move) <= 1 {
+			return weapon.XFORM_IDENTITY
+		}
+		return {weapon.rotate(weapon.conj(seated.rot), move), weapon.QUAT_IDENTITY}
 	}
-	a := session.analysis
-	butt := weapon.transform_point(seated, weapon.Vec3{a.weapon_bounds.min.x, a.bore_start.y, a.bore_start.z})
-	forward := weapon.rotate(seated.rot, weapon.UNIT_X)
-	ahead := weapon.dot(butt - world[session.rig.right.upper_arm].pos, forward) - SHOULDER_POCKET
-	if ahead <= 1 {
-		return weapon.XFORM_IDENTITY
-	}
-	return {weapon.Vec3{-ahead, 0, 0}, weapon.QUAT_IDENTITY}
+	return weapon.XFORM_IDENTITY
 }
+
+// The top of the shoulder above its joint, in: where a launcher's tube rests.
+@(private = "file")
+SHOULDER_TOP :: f32(2.5)
 
 // The weapon moved or turned in the hand by a drag in the window: seated
 // again at once, without a new solve; the read that follows the drag
