@@ -246,8 +246,28 @@ material_scan :: proc(s: Services, paths: []string, allocator := context.allocat
 		for f in set.files {
 			mat.assign(m, f.role, f.path, f.convention)
 		}
+		// The constants beside dead links are the exporter's unused socket
+		// values, not the look (Blender wrote the SCAR-H's 0.44 grey tint,
+		// mirror roughness and a faint glow over the whole gun): the set's
+		// maps stand alone, and a roughness that was a texture is unknown.
+		if mat.has(m.color) {
+			m.color_factor = {1, 1, 1, m.color_factor.a}
+		}
 		if mat.has(m.metalness) {
 			m.metalness_factor = 1
+		}
+		if mat.has(m.roughness) {
+			m.roughness_factor = 1
+		} else {
+			for link in m.missing_links {
+				lower := strings.to_lower(link, context.temp_allocator)
+				if strings.contains(lower, "rough") || strings.contains(lower, "smooth") || strings.contains(lower, "gloss") {
+					m.roughness_factor = 0.5
+				}
+			}
+		}
+		if !mat.has(m.emissive) {
+			m.emissive_strength = 0
 		}
 		append(&m.notes, fmt.aprintf("its texture links lead nowhere: took the texture set %s", set.name))
 	}

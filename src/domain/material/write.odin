@@ -270,6 +270,9 @@ json_string :: proc(s: string) -> string {
 	return strings.to_string(b)
 }
 
+// What one repeat of a terrain texture covers: 2 m, in inches.
+TERRAIN_TILE_UNITS :: 2 / 0.0254
+
 // A Terrain Material (.tmat) as the editor saves one: source images by
 // asset path, the defaults for what the material does not have.
 tmat_text :: proc(m: Material, r: Resolved, allocator := context.allocator) -> string {
@@ -277,7 +280,12 @@ tmat_text :: proc(m: Material, r: Resolved, allocator := context.allocator) -> s
 	or_default :: proc(v, fallback: string) -> string {
 		return v != "" ? v : fallback
 	}
-	scale := m.uv_scale.x > 0 ? m.uv_scale.x : 1
+	// The terrain shader tiles a layer every 32 units times UVScale (it
+	// divides by it): 1 repeats a pack's texture every 0.8 m, a pattern seen
+	// from afar. A scan or photo texture covers about 2 m (s&box's own
+	// terrain materials sit at 3 to 20), and the source's tiling divides it.
+	tiling := m.uv_scale.x > 0 ? m.uv_scale.x : 1
+	scale := TERRAIN_TILE_UNITS / 32 / tiling
 	return fmt.aprintf(
 		`{{
   "AlbedoImage": %s,
