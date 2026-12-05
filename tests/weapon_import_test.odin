@@ -31,7 +31,7 @@ the_swb_weapons_import_as_the_library_does :: proc(t: ^testing.T) {
 		return
 	}
 	project := temp_folder(t)
-	_ = os.make_directory_all(project + "/Assets")
+	_ = os.make_directory_all(fmt.tprintf("%s/Assets", project))
 	defer os.remove_all(project)
 	cases := []Expected{
 		{"colt/models/colt.fbx", .Revolver, 13.1, 4},
