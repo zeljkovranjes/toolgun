@@ -522,7 +522,7 @@ ragdoll_main :: proc() {
 			if v, changed := slider("ragdoll-pose", value); changed {
 				s.pose = math.round((v * 2 - 1) * 20) / 20
 			}
-			if clay.UI()({layout = {sizing = {fixed(px(150)), fit()}}}) {
+			if clay.UI()({layout = {sizing = {fixed(150), fit()}}}) {
 				label(ragdoll_pose_text(s.pose), t.text_muted, SIZE_SMALL, wrap = .None)
 			}
 			if link("ragdoll-pose-rest", "Rest", size = SIZE_SMALL) {
@@ -775,7 +775,7 @@ ragdoll_fit_panel :: proc() {
 			t := ui.theme
 			if column(SPACE_1) {
 				label(name, t.text, SIZE_SMALL, .Semibold, .None)
-				if clay.UI()({layout = {sizing = {fixed(px(120)), fit()}}}) {
+				if clay.UI()({layout = {sizing = {fixed(120), fit()}}}) {
 					if field(id, f, placeholder) {
 						app.ragdoll.stale = true
 					}
@@ -833,7 +833,7 @@ ragdoll_bodies_panel :: proc() {
 						label(elide(b.name, .Mono, pxu(SIZE_SMALL), px(150)), t.text, SIZE_SMALL, .Mono, .None)
 					}
 					label(presenters.ragdoll_shape_name(b.shape), t.text_muted, SIZE_SMALL, wrap = .None)
-					if clay.UI()({layout = {sizing = {fixed(px(64)), fit()}, childAlignment = {x = .Right}}}) {
+					if clay.UI()({layout = {sizing = {fixed(64), fit()}, childAlignment = {x = .Right}}}) {
 						label(fmt.tprintf("%.1f kg", b.mass), t.text_muted, SIZE_SMALL, wrap = .None)
 					}
 				}
@@ -865,14 +865,14 @@ ragdoll_body_editor :: proc(i: int) {
 			t := ui.theme
 			current := value^ > 0 ? value^ : 1
 			if row(SPACE_2) {
-				if clay.UI()({layout = {sizing = {fixed(px(80)), fit()}}}) {
+				if clay.UI()({layout = {sizing = {fixed(80), fit()}}}) {
 					label(name, t.text, SIZE_SMALL, wrap = .None)
 				}
 				if v, moved := slider(id, (current - low) / (high - low)); moved {
 					value^ = math.round((low + v * (high - low)) * 100) / 100
 					changed = true
 				}
-				if clay.UI()({layout = {sizing = {fixed(px(56)), fit()}}}) {
+				if clay.UI()({layout = {sizing = {fixed(56), fit()}}}) {
 					label(fmt.tprintf("%.2f×", current), t.text_muted, SIZE_SMALL, wrap = .None)
 				}
 			}
@@ -884,14 +884,14 @@ ragdoll_body_editor :: proc(i: int) {
 			t := ui.theme
 			shown := value^ > 0 ? value^ : current
 			if row(SPACE_2) {
-				if clay.UI()({layout = {sizing = {fixed(px(80)), fit()}}}) {
+				if clay.UI()({layout = {sizing = {fixed(80), fit()}}}) {
 					label(name, t.text, SIZE_SMALL, wrap = .None)
 				}
 				if v, moved := slider(id, shown / high); moved {
 					value^ = max(math.round(v * high), 1)
 					changed = true
 				}
-				if clay.UI()({layout = {sizing = {fixed(px(56)), fit()}}}) {
+				if clay.UI()({layout = {sizing = {fixed(56), fit()}}}) {
 					label(fmt.tprintf("%.0f°", shown), t.text_muted, SIZE_SMALL, wrap = .None)
 				}
 			}
@@ -916,10 +916,10 @@ ragdoll_body_editor :: proc(i: int) {
 			field_set(&mass_field, edit.mass > 0 ? fmt.tprintf("%g", edit.mass) : "")
 		}
 		if row(SPACE_2) {
-			if clay.UI()({layout = {sizing = {fixed(px(80)), fit()}}}) {
+			if clay.UI()({layout = {sizing = {fixed(80), fit()}}}) {
 				label("Mass", t.text, SIZE_SMALL, wrap = .None)
 			}
-			if clay.UI()({layout = {sizing = {fixed(px(96)), fit()}}}) {
+			if clay.UI()({layout = {sizing = {fixed(96), fit()}}}) {
 				if field("ragdoll-body-mass", &mass_field, fmt.tprintf("%.1f", b.mass)) {
 					v, ok := strconv.parse_f32(strings.trim_space(field_text(&mass_field)))
 					edit.mass = ok && v > 0 ? v : 0
