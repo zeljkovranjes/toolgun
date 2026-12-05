@@ -696,6 +696,7 @@ grip_options :: proc(session: ^Weapon_Session, fast: bool) -> weapon.Grip_Option
 	o.wrist_preference = session.setup.ik.wrist_preference
 	o.fast = fast
 	o.keep_support = session.setup.stock_style == .Melee2H || session.setup.stock_style == .Polearm || session.setup.stock_style == .CarryTwoHanded
+	o.shoulder = weapon_shoulder_fit(session)
 	session.grips.right = session.setup.primary.preset
 	session.grips.left = ""
 	if sup, has := session.setup.support.?; has {
@@ -823,47 +824,53 @@ weapon_seat_in_hand :: proc(session: ^Weapon_Session) {
 	}
 }
 
-// How far a stock rests ahead of its shoulder pocket, in: the pocket lies
-// this far in front of the shoulder joint, on the outside of the arm.
+// How the weapon comes to the shoulder as it is held, unless the user
+// moved it in the hand: a launcher on top of it, a compact SMG into its
+// pocket.
 @(private = "file")
-SHOULDER_POCKET :: f32(2.5)
+weapon_shoulder_fit :: proc(session: ^Weapon_Session) -> weapon.Shoulder_Fit {
+	if weapon_offset_moved(session.setup.ik.weapon_offset) {
+		return .None
+	}
+	#partial switch session.setup.type {
+	case .Launcher:
+		return .Launcher
+	case .Smg:
+		if weapon.analysis_length(session.analysis) < weapon.COMPACT_SMG {
+			return .Pocket
+		}
+	}
+	return .None
+}
 
-// A shouldered weapon whose stock stops short of the shoulder in the
-// holdtype's pose is moved back along its bore until the stock meets it,
-// the hands following: the P90 (a 17 in bullpup) stopped 1.2 in short.
-// A launcher's tube is laid over the right shoulder instead: the RPG7 was
-// held out in front of the chest like a dart. Pistols and others stay
-// where the hand holds them, as does a stock already at the shoulder.
+// The weapon's move in the hand that brings it to the shoulder, the hands
+// following: a launcher onto it and a compact SMG into its pocket
+// (weapon.shoulder_move); a shouldered weapon whose stock stops short of
+// the shoulder in the holdtype's pose moved back along its bore until the
+// stock meets it. Pistols and others stay where the hand holds them, as
+// does a stock already at the shoulder.
 @(private = "file")
 weapon_shoulder_offset :: proc(session: ^Weapon_Session, world: []weapon.XForm, seated: weapon.XForm) -> weapon.XForm {
 	a := session.analysis
-	shoulder := world[session.rig.right.upper_arm].pos
-	forward := weapon.rotate(seated.rot, weapon.UNIT_X)
-	#partial switch session.setup.type {
-	case .Rifle, .Smg, .Shotgun, .Sniper:
-		butt := weapon.transform_point(seated, weapon.Vec3{a.weapon_bounds.min.x, a.bore_start.y, a.bore_start.z})
-		ahead := weapon.dot(butt - shoulder, forward) - SHOULDER_POCKET
-		if ahead <= 1 {
-			return weapon.XFORM_IDENTITY
-		}
-		return {weapon.Vec3{-ahead, 0, 0}, weapon.QUAT_IDENTITY}
-	case .Launcher:
-		// The bore's point beside the shoulder, moved to rest on top of it.
-		bore := weapon.transform_point(seated, a.bore_start)
-		beside := bore + forward * weapon.dot(shoulder - bore, forward)
-		radius := max(a.bore_diameter * 0.5, 1)
-		move := shoulder + weapon.UNIT_Z * (SHOULDER_TOP + radius) - beside
+	if fit := weapon_shoulder_fit(session); fit != .None {
+		move := weapon.shoulder_move(a, &session.rig, world, seated, fit)
 		if weapon.length(move) <= 1 {
 			return weapon.XFORM_IDENTITY
 		}
 		return {weapon.rotate(weapon.conj(seated.rot), move), weapon.QUAT_IDENTITY}
 	}
+	#partial switch session.setup.type {
+	case .Rifle, .Smg, .Shotgun, .Sniper:
+		shoulder := world[session.rig.right.upper_arm].pos
+		butt := weapon.transform_point(seated, weapon.Vec3{a.weapon_bounds.min.x, a.bore_start.y, a.bore_start.z})
+		ahead := weapon.dot(butt - shoulder, weapon.rotate(seated.rot, weapon.UNIT_X)) - weapon.SHOULDER_POCKET
+		if ahead <= 1 {
+			return weapon.XFORM_IDENTITY
+		}
+		return {weapon.Vec3{-ahead, 0, 0}, weapon.QUAT_IDENTITY}
+	}
 	return weapon.XFORM_IDENTITY
 }
-
-// The top of the shoulder above its joint, in: where a launcher's tube rests.
-@(private = "file")
-SHOULDER_TOP :: f32(2.5)
 
 // The weapon moved or turned in the hand by a drag in the window: seated
 // again at once, without a new solve; the read that follows the drag

@@ -279,6 +279,63 @@ Grip_Options :: struct {
 	// leaves it short: two-handed clips hold the weapon with both hands, and
 	// the character's graph puts the hand on it while they play.
 	keep_support:     bool,
+	// How the weapon is brought to the shoulder as it is held (shoulder_move):
+	// the hands are judged and placed with it there, so the firing hand takes
+	// the grip its raised wrist can hold.
+	shoulder:         Shoulder_Fit,
+}
+
+// How a weapon is brought to the right shoulder as it is held, the hands
+// following it.
+Shoulder_Fit :: enum u8 {
+	None,
+	// A launcher's tube laid on top of the shoulder: the RPG7 was held out in
+	// front of the chest like a dart.
+	Launcher,
+	// A compact SMG raised until its rear end sits in the shoulder pocket: the
+	// P90 (a 17 in bullpup) has no stock reaching back under the arm and was
+	// held at the belly.
+	Pocket,
+}
+
+// A compact SMG is shorter than this, in (the P90, 17 in; the Grease Gun is 25).
+COMPACT_SMG :: f32(20)
+
+// The top of the shoulder above its joint, in: where a launcher's tube rests.
+SHOULDER_TOP :: f32(2.5)
+
+// The shoulder pocket a stock rests in: this far in front of the shoulder
+// joint, and this far below it.
+SHOULDER_POCKET :: f32(2.5)
+POCKET_DROP :: f32(1.5)
+
+// How far a weapon held at weapon_world moves (world space) to come to the
+// shoulder. A launcher's tube rests on top of the right shoulder: its
+// underside beside the shoulder (the mesh's, from the profile) on the
+// shoulder's top, above the joint. A compact SMG's rear end, on its bore,
+// goes into the shoulder pocket.
+shoulder_move :: proc(weapon: ^Weapon_Analysis, character: ^Character_Rig, world: []XForm, weapon_world: XForm, fit: Shoulder_Fit) -> Vec3 {
+	shoulder := world[character.right.upper_arm].pos
+	forward := rotate(weapon_world.rot, UNIT_X)
+	switch fit {
+	case .None:
+	case .Launcher:
+		bore := transform_point(weapon_world, weapon.bore_start)
+		along := dot(shoulder - bore, forward)
+		beside := bore + forward * along
+		below := max(weapon.bore_diameter * 0.5, 1)
+		if p := &weapon.profile; p.count > 0 && p.bin_width > 0 {
+			k := clamp(int((weapon.bore_start.x + along - p.min_x) / p.bin_width), 0, p.count - 1)
+			if p.samples[k] > 0 {
+				below = max(weapon.bore_start.z - p.bottom[k], 0.5)
+			}
+		}
+		return shoulder + UNIT_Z * (SHOULDER_TOP + below) - beside
+	case .Pocket:
+		butt := transform_point(weapon_world, Vec3{weapon.weapon_bounds.min.x, weapon.bore_start.y, weapon.bore_start.z})
+		return shoulder + forward * SHOULDER_POCKET - UNIT_Z * POCKET_DROP - butt
+	}
+	return {}
 }
 
 GRIP_OPTIONS_DEFAULT :: Grip_Options {
@@ -530,6 +587,9 @@ place_weapon :: proc(weapon: ^Weapon_Analysis, character: ^Character_Rig, world:
 	}
 	pos := hand_anim.pos - rotate(rot, right.wrist.pos)
 	weapon_world = compose({pos, rot}, options.weapon_offset)
+	if options.shoulder != .None {
+		weapon_world.pos += shoulder_move(weapon, character, world, weapon_world, options.shoulder)
+	}
 	return weapon_world, to_local(world[character.hold_bone], weapon_world)
 }
 

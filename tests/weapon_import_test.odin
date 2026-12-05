@@ -261,14 +261,19 @@ the_cc0_weapons_read_with_their_holds :: proc(t: ^testing.T) {
 			}
 		}
 		// A shouldered gun's stock reaches the shoulder (the P90, a short
-		// bullpup, stopped short of it).
+		// bullpup, stopped short of it), and a compact SMG is raised to it:
+		// the P90 was held at the belly.
 		if session.has_grip && (c.type == .Smg || c.type == .Rifle) {
 			a := session.analysis
 			world := weapon.pose_world_of(&session.grip.posed)
 			held := weapon.compose(world[session.rig.hold_bone], session.grip.weapon_in_hold)
 			butt := weapon.transform_point(held, weapon.Vec3{a.weapon_bounds.min.x, a.bore_start.y, a.bore_start.z})
-			ahead := weapon.dot(butt - world[session.rig.right.upper_arm].pos, weapon.rotate(held.rot, weapon.UNIT_X))
+			shoulder := world[session.rig.right.upper_arm].pos
+			ahead := weapon.dot(butt - shoulder, weapon.rotate(held.rot, weapon.UNIT_X))
 			testing.expectf(t, ahead < 4, "%s: the stock ends %.1f in in front of the shoulder", c.file, ahead)
+			if c.type == .Smg && weapon.analysis_length(a) < weapon.COMPACT_SMG {
+				testing.expectf(t, butt.z > shoulder.z - 3, "%s: the rear end is %.1f in below the shoulder", c.file, shoulder.z - butt.z)
+			}
 		}
 		// A launcher's tube rests on the right shoulder (the RPG7 was held out
 		// in front of the chest).
@@ -282,6 +287,7 @@ the_cc0_weapons_read_with_their_holds :: proc(t: ^testing.T) {
 			v := shoulder - bore
 			across := v - forward * weapon.dot(v, forward)
 			testing.expectf(t, weapon.length(across) < 6 && -across.z > 1, "%s: the tube passes %.1f in from the shoulder, %.1f in above it", c.file, weapon.length(across), -across.z)
+			testing.expectf(t, session.grip.right_bend < weapon.MAX_WRIST_BEND, "%s: the firing wrist bends %.0f°", c.file, session.grip.right_bend)
 		}
 		free_all(context.temp_allocator)
 	}
