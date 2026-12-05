@@ -21,6 +21,9 @@ Support_Hand_Options :: struct {
 	anchor:     string,
 	offset:     Transform,
 	arm_length: f32,
+	// The weapon on the anchor kept out of the head and body (keep_held_clear),
+	// whether or not a support hand is held: none without points.
+	clear:      Held_Clear,
 }
 
 // What the hold did: frames held whole, frames let go (the clip's own left
@@ -32,6 +35,12 @@ Support_Hand_Report :: struct {
 	mean_hold:            f32,
 	worst_held_gap:       f32,
 	most_brought_in:      f32,
+	// The weapon kept clear (keep_held_clear): the frames judged, those whose
+	// right hand was moved out, the furthest move, and the worst gap left
+	// beyond the margin (negative: inside it), as shares of the arm's length.
+	clear_frames, pushed_out: int,
+	most_pushed:              f32,
+	worst_clear:              f32,
 }
 
 // The distance from the left shoulder to the place, as a share of the arm's
@@ -72,7 +81,14 @@ hold_support_hand :: proc(target: Skeleton, mapping: Bone_Mapping, profile: Body
 	}
 	anchor := model.find_bone(target, options.anchor)
 	n := len(target.bones)
-	if !options.enabled || anchor < 0 || min(left[0], left[1], left[2]) < 0 || clip.frames <= 0 || clip.bone_count < n {
+	if anchor < 0 || clip.frames <= 0 || clip.bone_count < n {
+		return
+	}
+	clears := len(options.clear.points) > 0 && min(right[0], right[1], right[2]) >= 0
+	if !options.enabled || min(left[0], left[1], left[2]) < 0 {
+		if clears {
+			keep_held_clear(target, clip, anchor, right, options, &report)
+		}
 		return
 	}
 	temp := context.temp_allocator
@@ -103,30 +119,6 @@ hold_support_hand :: proc(target: Skeleton, mapping: Bone_Mapping, profile: Body
 		}
 		facing := linalg.normalize(model.rotate(world[chest].rotation * conj(rest[chest].rotation), profile.forward))
 		return ease(linalg.dot(goal - shoulder, facing) / arm, -SUPPORT_BEHIND_NONE, -SUPPORT_BEHIND_FULL)
-	}
-	// The arm's end onto goal by turning its upper arm and forearm (bones
-	// between them follow), the end keeping its turn in the world unless
-	// turn is given. Writes the clip's frame f; world is its pose after.
-	reach_to :: proc(target: Skeleton, clip: ^Clip, world: []Transform, f: int, chain: [3]int, goal: [3]f32, turn: Maybe(quaternion128)) {
-		local :: proc(target: Skeleton, world: []Transform, clip: ^Clip, f, bone: int) {
-			parent := target.bones[bone].parent
-			l := parent < 0 ? world[bone] : model.transform_mul(model.transform_inverse(world[parent]), world[bone])
-			clip.rotations[f * clip.bone_count + bone] = linalg.normalize(l.rotation)
-		}
-		upper, fore, end := chain[0], chain[1], chain[2]
-		s, e, h := world[upper].translation, world[fore].translation, world[end].translation
-		kept := turn.? or_else world[end].rotation
-		elbow, at := two_bone_soft(s, goal, e - s, linalg.length(e - s), linalg.length(h - e), 0.02)
-		world[upper].rotation = linalg.normalize(rotation_between(e - s, elbow - s) * world[upper].rotation)
-		local(target, world, clip, f, upper)
-		global_pose(target, clip^, f, world)
-		e, h = world[fore].translation, world[end].translation
-		world[fore].rotation = linalg.normalize(rotation_between(h - e, at - e) * world[fore].rotation)
-		local(target, world, clip, f, fore)
-		global_pose(target, clip^, f, world)
-		world[end].rotation = kept
-		local(target, world, clip, f, end)
-		global_pose(target, clip^, f, world)
 	}
 	frames := clip.frames
 	report.frames = frames
@@ -163,6 +155,12 @@ hold_support_hand :: proc(target: Skeleton, mapping: Bone_Mapping, profile: Body
 			reach_to(target, clip, world, f, right, world[right[2]].translation + dir * (bring[f] * arm), nil)
 		}
 	}
+	// The weapon out of the head after the right hand is brought in (which
+	// takes it toward the left shoulder, the head between), before the
+	// left hand takes its place on it.
+	if clears {
+		keep_held_clear(target, clip, anchor, right, options, &report)
+	}
 
 	// How much of the hold each frame can take.
 	fade := make([]f32, frames, temp)
@@ -198,4 +196,140 @@ hold_support_hand :: proc(target: Skeleton, mapping: Bone_Mapping, profile: Body
 		}
 	}
 	return
+}
+
+// The arm's end onto goal by turning its upper arm and forearm (bones
+// between them follow), the end keeping its turn in the world unless turn
+// is given. Writes the clip's frame f; world is its pose after.
+@(private = "file")
+reach_to :: proc(target: Skeleton, clip: ^Clip, world: []Transform, f: int, chain: [3]int, goal: [3]f32, turn: Maybe(quaternion128)) {
+	local :: proc(target: Skeleton, world: []Transform, clip: ^Clip, f, bone: int) {
+		parent := target.bones[bone].parent
+		l := parent < 0 ? world[bone] : model.transform_mul(model.transform_inverse(world[parent]), world[bone])
+		clip.rotations[f * clip.bone_count + bone] = linalg.normalize(l.rotation)
+	}
+	upper, fore, end := chain[0], chain[1], chain[2]
+	s, e, h := world[upper].translation, world[fore].translation, world[end].translation
+	kept := turn.? or_else world[end].rotation
+	elbow, at := two_bone_soft(s, goal, e - s, linalg.length(e - s), linalg.length(h - e), 0.02)
+	world[upper].rotation = linalg.normalize(rotation_between(e - s, elbow - s) * world[upper].rotation)
+	local(target, world, clip, f, upper)
+	global_pose(target, clip^, f, world)
+	e, h = world[fore].translation, world[end].translation
+	world[fore].rotation = linalg.normalize(rotation_between(h - e, at - e) * world[fore].rotation)
+	local(target, world, clip, f, fore)
+	global_pose(target, clip^, f, world)
+	world[end].rotation = kept
+	local(target, world, clip, f, end)
+	global_pose(target, clip^, f, world)
+}
+
+// A weapon in the right hand kept out of the head and neck (or any part)
+// through a clip: its surface's points on the anchor, and capsules on
+// bones with the margin each keeps, all measured on a rig whose arm is
+// Support_Hand_Options.arm_length long. A swing made for another body
+// brought the hands to the Citizen's face, which is far bigger, and the
+// sledgehammer's head into it.
+Held_Clear :: struct {
+	points:   [][3]f32,
+	capsules: []Held_Capsule,
+}
+
+Held_Capsule :: struct {
+	bone:           string,
+	a, b:           [3]f32,
+	radius, margin: f32,
+}
+
+// The right hand (and the weapon on it) moved out of every capsule's
+// margin, frame by frame, the move eased over the frames around it; the
+// hand keeps its turn. The worst gap left goes into the report.
+@(private = "file")
+keep_held_clear :: proc(target: Skeleton, clip: ^Clip, anchor: int, right: [3]int, options: Support_Hand_Options, report: ^Support_Hand_Report) {
+	temp := context.temp_allocator
+	n := len(target.bones)
+	world := make([]Transform, n, temp)
+	rest := make([]Transform, n, temp)
+	global_pose(target, {}, 0, rest)
+	arm := linalg.length(rest[right[1]].translation - rest[right[0]].translation) + linalg.length(rest[right[2]].translation - rest[right[1]].translation)
+	if arm < 1e-6 {
+		return
+	}
+	unit := options.arm_length > 0 ? arm / options.arm_length : 1
+	Part :: struct {
+		bone:           int,
+		a, b:           [3]f32,
+		radius, margin: f32,
+	}
+	parts := make([dynamic]Part, temp)
+	for c in options.clear.capsules {
+		if bone := model.find_bone(target, c.bone); bone >= 0 {
+			append(&parts, Part{bone, c.a * unit, c.b * unit, c.radius * unit, c.margin * unit})
+		}
+	}
+	if len(parts) == 0 {
+		return
+	}
+	// The worst shortfall of the margin with the weapon moved by move, and
+	// which way out of its part it is.
+	worst :: proc(world: []Transform, parts: []Part, points: [][3]f32, anchor: int, unit: f32, move: [3]f32) -> (short: f32, out: [3]f32) {
+		a := world[anchor]
+		short = -max(f32)
+		for p in parts {
+			bone := world[p.bone]
+			s := bone.translation + model.rotate(bone.rotation, p.a)
+			e := bone.translation + model.rotate(bone.rotation, p.b)
+			se := e - s
+			for q in points {
+				w := a.translation + model.rotate(a.rotation, q * unit) + move
+				t := clamp(linalg.dot(w - s, se) / max(linalg.dot(se, se), 1e-12), 0, 1)
+				away := w - (s + se * t)
+				d := linalg.length(away)
+				if k := p.radius + p.margin - d; k > short {
+					short = k
+					out = d > 1e-6 ? away / d : {}
+				}
+			}
+		}
+		return
+	}
+	frames := clip.frames
+	push := make([][3]f32, frames, temp)
+	size := make([]f32, frames, temp)
+	for f in 0 ..< frames {
+		global_pose(target, clip^, f, world)
+		move: [3]f32
+		for _ in 0 ..< 6 {
+			short, out := worst(world, parts[:], options.clear.points, anchor, unit, move)
+			if short <= 0 || out == {} {
+				break
+			}
+			move += out * (short + 0.02 * arm)
+		}
+		push[f], size[f] = move, linalg.length(move)
+	}
+	eased := make([]f32, frames, temp)
+	copy(eased, size)
+	peak_ease(eased, SUPPORT_BLEND, temp)
+	report.worst_clear = max(f32)
+	for f in 0 ..< frames {
+		global_pose(target, clip^, f, world)
+		if eased[f] > 1e-4 * arm {
+			// The frame's own way out, else the nearest frame's.
+			dir: [3]f32
+			for k := 0; dir == {} && k < frames; k += 1 {
+				for g in ([2]int{f - k, f + k}) {
+					if g >= 0 && g < frames && size[g] > 0 && dir == {} {
+						dir = push[g] / size[g]
+					}
+				}
+			}
+			reach_to(target, clip, world, f, right, world[right[2]].translation + dir * eased[f], nil)
+			report.pushed_out += 1
+			report.most_pushed = max(report.most_pushed, eased[f] / arm)
+		}
+		short, _ := worst(world, parts[:], options.clear.points, anchor, unit, {})
+		report.worst_clear = min(report.worst_clear, -short / arm)
+	}
+	report.clear_frames = frames
 }

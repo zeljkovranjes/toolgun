@@ -53,6 +53,13 @@ Weapon_Session :: struct {
 	// The weapon's move in the hand the seat used: the user's offset, else
 	// the stock brought back to the shoulder (weapon_shoulder_offset).
 	held_offset:    weapon.XForm,
+	// The weapon kept clear of the head and body: its surface's samples, the
+	// poses of the character's clips it is judged in besides the hold (the
+	// bake's, in the space of the bone it hangs from), and its worst gap.
+	body_points:  []weapon.Vec3,
+	frames:       []weapon.Hold_Frame,
+	body_gap:     weapon.Body_Gap,
+	has_body_gap: bool,
 	// The grips the solve chooses from besides the procedural fit: the
 	// file's own arms' (ImportSession.OwnGrips), ranked above the rest.
 	grips:      weapon.Grip_Backend,
@@ -697,6 +704,8 @@ grip_options :: proc(session: ^Weapon_Session, fast: bool) -> weapon.Grip_Option
 	o.fast = fast
 	o.keep_support = session.setup.stock_style == .Melee2H || session.setup.stock_style == .Polearm || session.setup.stock_style == .CarryTwoHanded
 	o.shoulder = weapon_shoulder_fit(session)
+	o.body = session.character.kind
+	o.frames = session.frames
 	session.grips.right = session.setup.primary.preset
 	session.grips.left = ""
 	if sup, has := session.setup.support.?; has {
@@ -770,6 +779,7 @@ weapon_solve :: proc(session: ^Weapon_Session, fast := false) {
 	}
 	options := grip_options(session, fast)
 	session.grip = weapon.grip_solve(session.analysis, primary, support, &session.rig, &session.reference, options)
+	session.body_points = weapon.weapon_samples(session.analysis)
 	session.solved_in_hold = session.grip.weapon_in_hold
 	session.has_grip = true
 	weapon_seat_in_hand(session)
@@ -804,6 +814,18 @@ weapon_seat_in_hand :: proc(session: ^Weapon_Session) {
 	seated := weapon.XForm{world[c.right.hand].pos - weapon.rotate(aim, g.right.wrist.pos), aim}
 	if !weapon_offset_moved(offset) {
 		offset = weapon_shoulder_offset(session, world, seated)
+		// Out of the head and body: a firearm moved the shortest way (to
+		// the right, forward or down) until it clears them, the hands
+		// following. The RPG7's tube ran through the Citizen's jaw and the
+		// P90's stock sat inside its shoulder.
+		if weapon.is_firearm(session.setup.type) && len(session.body_points) > 0 {
+			if body, ok := weapon.body_capsules(session.character.kind, &session.character.skeleton, world); ok {
+				at := weapon.compose(seated, offset)
+				if move, _ := weapon.clear_move(session.body_points, at, body, c.forward, c.up); weapon.length(move) > 0 {
+					offset = weapon.to_local(seated, {at.pos + move, at.rot})
+				}
+			}
+		}
 	}
 	session.held_offset = offset
 	held := weapon.compose(seated, offset)
@@ -821,6 +843,16 @@ weapon_seat_in_hand :: proc(session: ^Weapon_Session) {
 	g.right_bend = weapon.wrist_bend(&g.posed, &c.right)
 	if _, ok := g.left.?; ok && c.has_left {
 		g.left_bend = weapon.wrist_bend(&g.posed, &c.left)
+	}
+	// How far the weapon stays from the head and body, in the hold and in
+	// the clips' frames.
+	session.has_body_gap = false
+	if len(session.body_points) > 0 {
+		posed := weapon.pose_world_of(&g.posed)
+		if frames := weapon.judged_frames(session.character.kind, c, posed, session.frames); len(frames) > 0 {
+			session.body_gap = weapon.frames_gap(session.body_points, weapon.to_local(posed[weapon.hang_bone(c)], held), frames)
+			session.has_body_gap = true
+		}
 	}
 }
 
@@ -1456,21 +1488,44 @@ weapon_bake :: proc(s: Services, session: ^Weapon_Session, request: Weapon_Bake_
 		append(&result.notes, fmt.aprintf("First-person viewmodel: %s, seen from %s, framed for a %.0f degree field of view. Parent %s under the camera.", fp_name, eye_source, fov, filepath.base(result.fp_prefab)))
 	}
 	tick(&result, "viewmodel", &start)
+	third_person_notes := make([dynamic]string)
+	third_person :: proc(s: Services, session: ^Weapon_Session, project, folder: string, request: Weapon_Bake_Request, result: ^Weapon_Bake_Result, notes: ^[dynamic]string, clear_head: bool) {
+		clear(notes)
+		clips, clip_notes, clips_error := weapon_third_person_retarget(s, session, project, folder, request.engine, request.third_person, request.dry_run, clear_head)
+		if clips_error != "" {
+			append(notes, fmt.aprintf("Third-person clips: %s", clips_error))
+			return
+		}
+		result.clips_model = clips
+		append(notes, ..clip_notes)
+	}
+	// The grip is solved again in every frame of the clips the character
+	// plays, the weapon kept clear of the head and body (weapon_clip_frames):
+	// clips of other rigs are retargeted first as they come, then again
+	// once the grip is solved, their swings moved out of the head where
+	// the hand alone can't keep the weapon clear.
+	solve := session.has_grip && !request.dry_run
+	if len(request.third_person) > 0 {
+		third_person(s, session, project, folder, request, &result, &third_person_notes, !solve)
+	}
+	if solve {
+		if frames, frames_error := weapon_clip_frames(&b, request.engine, false); frames_error != "" {
+			append(&result.notes, fmt.aprintf("Third-person clips' poses: %s", frames_error))
+		} else if len(frames) > 0 {
+			session.frames = frames
+			weapon_solve(session)
+		}
+		if len(request.third_person) > 0 {
+			third_person(s, session, project, folder, request, &result, &third_person_notes, true)
+		}
+	}
+	append(&result.notes, ..third_person_notes[:])
 	// The prefabs.
 	result.prefab = strings.concatenate({folder, "/", name, ".prefab"})
 	// Without a graph (a file with one clip that plays no role the graph
 	// needs) the models loop their first clip instead of the bind pose.
 	rest_sequence := graph_path == "" && len(sequences) > 0 ? sequences[0] : ""
 	put_text(&b, result.prefab, weapon_prefab(session, result.prefab, name, model_path, rest_sequence))
-	if len(request.third_person) > 0 {
-		clips, clip_notes, clips_error := weapon_third_person_retarget(s, session, project, folder, request.engine, request.third_person, request.dry_run)
-		if clips_error != "" {
-			append(&result.notes, fmt.aprintf("Third-person clips: %s", clips_error))
-		} else {
-			result.clips_model = clips
-			append(&result.notes, ..clip_notes)
-		}
-	}
 	if session.has_grip {
 		body, body_error := weapon_character_body(&b, request.engine, request.dry_run)
 		if body_error != "" {
@@ -1482,6 +1537,21 @@ weapon_bake :: proc(s: Services, session: ^Weapon_Session, request: Weapon_Bake_
 		}
 		result.character_prefab = strings.concatenate({folder, "/", name, "_", weapon.CHARACTER_NAMES[session.character.kind], ".prefab"})
 		put_text(&b, result.character_prefab, character_prefab(session, result.character_prefab, name, model_path, rest_sequence, result.body))
+	}
+	// How far the weapon stays from the head and body in the clips as baked.
+	if solve && len(session.frames) > 0 {
+		if baked, baked_error := weapon_clip_frames(&b, request.engine, true); baked_error == "" && len(baked) > 0 {
+			posed := weapon.pose_world_of(&session.grip.posed)
+			in_hand := weapon.to_local(posed[weapon.hang_bone(&session.rig)], weapon.compose(posed[session.rig.hold_bone], session.grip.weapon_in_hold))
+			session.frames = baked
+			session.body_gap = weapon.frames_gap(session.body_points, in_hand, baked)
+			gap := session.body_gap
+			note := fmt.aprintf("Third person: the weapon stays clear of the head and body in all %d frames of its clips judged (a frame in three); it comes %.1f in from the %s at the closest.", len(baked), gap.gap, weapon.body_part_label(gap.part))
+			if gap.over < 0 {
+				note = fmt.aprintf("Third person: in %d frames of its clips judged (a frame in three), the weapon comes %.1f in from the %s at the closest, %.1f in inside the margin it keeps.", len(baked), gap.gap, weapon.body_part_label(gap.part), -gap.over)
+			}
+			append(&result.notes, note)
+		}
 	}
 	// The setup, so a rebake keeps every choice.
 	result.setup = strings.concatenate({folder, "/", name, ".weapon.json"})
