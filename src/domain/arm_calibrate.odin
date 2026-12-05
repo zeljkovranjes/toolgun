@@ -195,11 +195,13 @@ digit_direction :: proc(rig: Arm_Skeleton, hand: Hand_Rig, d: Digit_Chain, joint
 // A digit joint's bend at rest about its frame's curl hinge (Y, positive
 // towards the palm): from the direction before it (from the wrist to the
 // knuckle, for the first segment) to its own, in the plane the hinge turns
-// it in. Metacarpals and the thumb's first segment shape the hand rather
-// than bend with a grip: they count as straight.
+// it in. Metacarpals shape the hand rather than bend with a grip: they count
+// as straight. The thumb's first segment counts like any other: a thumb
+// resting further across the palm than the source's would otherwise lie
+// over the slide (the Human arms' rest 15 degrees past the pistol pack's).
 rest_bend :: proc(rig: Arm_Skeleton, hand: Hand_Rig, d: Digit_Chain, joints: []int, i: int, frame: quaternion128) -> f32 {
 	first := d.metacarpal >= 0 ? 1 : 0
-	if i < first || (d.role == .Thumb && i == first) {
+	if i < first {
 		return 0
 	}
 	before := i > first ? digit_direction(rig, hand, d, joints, i - 1) : rig.rest_world[joints[i]].pos - rig.rest_world[hand.wrist].pos
