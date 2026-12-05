@@ -464,7 +464,22 @@ asset_check_fix :: proc(s: Services, report: ^Asset_Check_Report, request: Asset
 	if len(compile_files) > 0 && !request.dry_run {
 		project, _, _ := load_project(s, report.sbproj, context.temp_allocator)
 		settings := domain.project_settings(project, context.temp_allocator)
+		// Undo puts the compiled files back as they were: each one the
+		// compiler will replace backed up, each one it makes (textures
+		// generated from images, anywhere in the project) removed.
+		compiled_before := compiled_files(s, report.project_dir)
+		for file in compile_files {
+			out := strings.concatenate({file, "_c"}, context.temp_allocator)
+			if compiled_before[out] {
+				_ = journal_backup(&j, out)
+			}
+		}
 		compiler, outcomes, compile_error := asset_compile(s, request.engine, report.project_dir, settings, report.index.roots, compile_files[:], request.threads, progress)
+		for file in compiled_files(s, report.project_dir) {
+			if !compiled_before[file] {
+				journal_create(&j, file)
+			}
+		}
 		if compile_error != "" {
 			append(&result.errors, compile_error)
 		}
@@ -486,6 +501,27 @@ asset_check_fix :: proc(s: Services, report: ^Asset_Check_Report, request: Asset
 	}
 	result.seconds = time.duration_seconds(time.tick_since(start))
 	return result, ""
+}
+
+// Every compiled file (name ending _c) under a project, but toolgun's own
+// folder and the editor's caches.
+@(private = "file")
+compiled_files :: proc(s: Services, project_dir: string) -> map[string]bool {
+	found := make(map[string]bool, 1024, context.temp_allocator)
+	walk :: proc(s: Services, folder: string, found: ^map[string]bool) {
+		entries, _ := s.files.list_directory(folder, context.temp_allocator)
+		for e in entries {
+			path := join({folder, e.name}, context.temp_allocator)
+			switch {
+			case e.kind == .Directory && !e.link && e.name != ".toolgun" && e.name != ".git" && e.name != ".vs" && e.name != "obj" && e.name != "bin":
+				walk(s, path, found)
+			case e.kind == .File && strings.has_suffix(e.name, "_c"):
+				found[path] = true
+			}
+		}
+	}
+	walk(s, project_dir, &found)
+	return found
 }
 
 // The changes of one fix run, written as it goes: edit FILE BACKUP, move

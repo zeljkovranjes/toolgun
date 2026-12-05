@@ -32,6 +32,12 @@ read_compiled :: proc(data: []byte, ext: string, facts: ^File_Facts, allocator: 
 			}
 			facts.inputs = inputs[:]
 		}
+	} else {
+		inputs := make([dynamic]Compiled_Input, allocator)
+		for input in resource.redi_inputs(r) {
+			append(&inputs, Compiled_Input{path = strings.clone(input.path, allocator), crc = input.crc})
+		}
+		facts.inputs = inputs[:]
 	}
 	switch ext {
 	case "vtex":

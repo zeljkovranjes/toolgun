@@ -1025,7 +1025,7 @@ Fact_Cache :: struct {
 	entries: map[string]ac.File_Facts,
 }
 
-CACHE_VERSION :: 7
+CACHE_VERSION :: 8
 
 @(private = "file")
 asset_check_cache_path :: proc(s: Services, project_dir: string) -> string {
