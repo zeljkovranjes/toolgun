@@ -38,17 +38,18 @@ weapons_are_held_clear_of_the_head_and_body :: proc(t: ^testing.T) {
 	if zip_error != nil || !os.exists(SBOX_INSTALL + "/addons/citizen/Assets/models/citizen/citizen.vmdl") {
 		return
 	}
-	project :: "/tmp/toolgun-weapon-clear-test"
-	// A run stopped halfway leaves an earlier bake's setups, which a re-import reads.
-	os.remove_all(project)
-	_ = os.make_directory_all(project + "/Assets")
+	// A folder of its own: test runs side by side (other worktrees on the
+	// same machine) would otherwise delete each other's bakes halfway.
+	project := temp_folder(t)
+	assets := fmt.tprintf("%s/Assets", project)
+	_ = os.make_directory_all(assets)
 	defer os.remove_all(project)
 	s := adapters.os_services()
 	{
 		arena: virtual.Arena
 		_ = virtual.arena_init_growing(&arena)
 		defer virtual.arena_destroy(&arena)
-		_, unpack_error := usecases.weapon_stock_unpack(s, project + "/Assets", archive, virtual.arena_allocator(&arena))
+		_, unpack_error := usecases.weapon_stock_unpack(s, assets, archive, virtual.arena_allocator(&arena))
 		if !testing.expect_value(t, unpack_error, "") {
 			return
 		}
