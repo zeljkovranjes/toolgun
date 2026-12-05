@@ -101,9 +101,13 @@ Line_Handler :: struct {
 }
 
 System_Probe :: struct {
-	read:    proc(allocator: runtime.Allocator) -> domain.System,
+	read:             proc(allocator: runtime.Allocator) -> domain.System,
 	// Logical processors, cheaply: what a launch can ask without reading the rest.
-	threads: proc() -> int,
+	threads:          proc() -> int,
+	// Bytes this process can still take: the system's available memory, or
+	// less under a cgroup (container, systemd scope) memory limit; 0 when
+	// unknown.
+	available_memory: proc() -> u64,
 }
 
 // The body of an HTTP GET, or why there is none.

@@ -46,6 +46,7 @@ App :: struct {
 	lod:        Lod_State,
 	material:   Material_State,
 	unity:      Unity_State,
+	unreal:     Unreal_State,
 	setup:      Setup_Modal,
 	hook:       Hook_State,
 	// The window's own settings, apart from the CLI's (rule CL6).
@@ -82,7 +83,7 @@ app_busy :: proc() -> bool {
 		app.setup.running,
 		app.doctor.move_plan,
 		app.doctor.moving,
-	) || retarget_busy() || rigger_busy() || arm_busy() || weapon_busy() || ragdoll_busy() || lod_busy() || material_busy() || unity_busy()
+	) || retarget_busy() || rigger_busy() || arm_busy() || weapon_busy() || ragdoll_busy() || lod_busy() || material_busy() || unity_busy() || unreal_busy()
 }
 
 app_frame :: proc() {
@@ -318,6 +319,14 @@ Dialog :: enum {
 	Unity_Package,
 	Unity_Folder,
 	Unity_Output,
+	// The Unreal importer: a project file, .pak or .utoc; a project or game
+	// folder; the project to write into; a game's mappings (.usmap); a
+	// project's engine folder.
+	Unreal_File,
+	Unreal_Folder,
+	Unreal_Output,
+	Unreal_Mappings,
+	Unreal_Engine,
 }
 
 @(private = "file")
@@ -355,6 +364,8 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 	@(static) rigged := [2]sdl.DialogFileFilter{{name = "Rigged models (VMDL, FBX, glTF, GLB, DMX)", pattern = "vmdl;fbx;gltf;glb;vrm;dmx"}, {name = "All files", pattern = "*"}}
 	@(static) materials := [2]sdl.DialogFileFilter{{name = "Models, materials and textures (glTF, GLB, FBX, OBJ, Unity .mat, Unreal JSON, images)", pattern = "gltf;glb;fbx;obj;mtl;mat;json;png;jpg;jpeg;tga;psd;tif;tiff;dds;bmp;webp"}, {name = "All files", pattern = "*"}}
 	@(static) unity := [2]sdl.DialogFileFilter{{name = "Unity package (.unitypackage, split parts .001)", pattern = "unitypackage;001"}, {name = "All files", pattern = "*"}}
+	@(static) unreal := [2]sdl.DialogFileFilter{{name = "Unreal project or cooked game (.uproject, .pak, .utoc)", pattern = "uproject;pak;utoc"}, {name = "All files", pattern = "*"}}
+	@(static) usmap := [2]sdl.DialogFileFilter{{name = "Unreal mappings (.usmap)", pattern = "usmap"}, {name = "All files", pattern = "*"}}
 	filters: []sdl.DialogFileFilter
 	#partial switch purpose {
 	case .Arm_Sources:
@@ -377,6 +388,10 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		filters = materials[:]
 	case .Unity_Package:
 		filters = unity[:]
+	case .Unreal_File:
+		filters = unreal[:]
+	case .Unreal_Mappings:
+		filters = usmap[:]
 	case .Retarget_Source, .Retarget_Target, .Retarget_Batch:
 		filters = animation[:]
 	case .Retarget_Output, .Smartport_Target:
@@ -489,6 +504,8 @@ dialog_collect :: proc() {
 		material_dialog_answer(answer.purpose, answer.paths)
 	case .Unity_Package, .Unity_Folder, .Unity_Output:
 		unity_dialog_answer(answer.purpose, answer.paths)
+	case .Unreal_File, .Unreal_Folder, .Unreal_Output, .Unreal_Mappings, .Unreal_Engine:
+		unreal_dialog_answer(answer.purpose, answer.paths)
 	}
 	// The answer may be for another window than the one drawing this frame.
 	for &w in windows {

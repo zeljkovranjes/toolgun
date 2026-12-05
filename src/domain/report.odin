@@ -13,6 +13,9 @@ System :: struct {
 	cores:      int,
 	threads:    int,
 	ram:        i64,
+	// What toolgun can still take: free memory, or less under a container's
+	// or scope's memory limit (0: unknown).
+	ram_free:   i64,
 	gpus:       []string,
 }
 

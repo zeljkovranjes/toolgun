@@ -100,6 +100,8 @@ tool_is_open :: proc(tool: presenters.Tool) -> bool {
 		return windows[.Material].window != nil
 	case .Unity_Importer:
 		return windows[.Unity].window != nil
+	case .Unreal_Importer:
+		return windows[.Unreal].window != nil
 	}
 	return false
 }
@@ -123,6 +125,8 @@ tool_open :: proc(tool: presenters.Tool) {
 		material_open_window()
 	case .Unity_Importer:
 		unity_open_window()
+	case .Unreal_Importer:
+		unreal_open_window()
 	}
 	ui.again = true
 }

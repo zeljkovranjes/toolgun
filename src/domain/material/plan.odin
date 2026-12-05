@@ -237,7 +237,7 @@ add_material :: proc(batch: ^Batch, m: Material, options: Options, o: Override, 
 		if t == .Terrain {
 			j.factor = {m.color_factor.r, m.color_factor.g, m.color_factor.b, 1}
 			j.bake_tint = m.color_factor.rgb != {1, 1, 1}
-			j.flatten = true
+			j.flatten = !m.world_aligned
 		}
 		if t == .Decal && b != .Opaque {
 			j.keep_alpha = true
@@ -248,6 +248,10 @@ add_material :: proc(batch: ^Batch, m: Material, options: Options, o: Override, 
 			}
 		}
 		add(batch, &p, j, folder, asset_folder, options, info, info_data)
+	} else if t == .Decal && b != .Opaque && has(m.opacity) {
+		// A plain colour with an opacity map: a white colour map carrying the
+		// opacity, the colour its tint.
+		add(batch, &p, {slot = .Color, inputs = {"", m.opacity.file, ""}, maps = {{}, m.opacity, {}}, factor = {1, 1, 1, m.color_factor.a}, strength = 1, size = size, keep_alpha = true}, folder, asset_folder, options, info, info_data)
 	}
 	// Opacity, as s&box's separate translucency map.
 	if b != .Opaque && t != .Decal && t != .Terrain && has(m.opacity) {
@@ -317,7 +321,7 @@ material_text :: proc(p: Plan, allocator := context.allocator) -> string {
 	case .Terrain:
 		return tmat_text(p.material, p.resolved, allocator)
 	case .Decal:
-		return decal_text(p.material, p.resolved, 64, 64, allocator)
+		return decal_text(p.material, p.resolved, DECAL_SIZE, DECAL_SIZE, allocator)
 	}
 	return vmat_text(p.material, p.resolved, allocator)
 }

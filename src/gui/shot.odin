@@ -14,8 +14,7 @@ import "../presenters"
 // [--project PATH] [--window main|retarget|rigger|arm|weapon] [--file PATH] [--rig-… see rigger_shot.odin] [--source PATH] [--target PATH]
 // [--output VMDL] [--side source|target] [--clip NAME] [--mirror on] [--time SECONDS] [--focus BONE] [--zoom N] [--passes LIST]
 // [--editor on] [--editor-side source|target] (the clip editor open on the clip)
-// [--arm-… (arm_shot.odin)] [--weapon-… (weapon_shot.odin)] [--input STEPS] [--scale N] [--theme dark|light] [--size WxH] [--setup-os OS] draws a screen,
-// [--arm-… (arm_shot.odin)] [--ragdoll-… (ragdoll_shot.odin)] [--input STEPS] [--scale N] [--theme dark|light] [--size WxH] [--setup-os OS] draws a screen,
+// [--arm-… (arm_shot.odin)] [--weapon-… (weapon_shot.odin)] [--ragdoll-… (ragdoll_shot.odin)] [--input STEPS] [--scale N] [--theme dark|light] [--size WxH] [--setup-os OS] draws a screen,
 // gives it the input, waits for its jobs, saves the frame and exits: how a
 // screen is checked at each scale and theme without anyone at the window.
 Shot :: struct {
@@ -116,6 +115,8 @@ shot_parse :: proc(args: []string) {
 				shot.window = .Material
 			case "unity":
 				shot.window = .Unity
+			case "unreal":
+				shot.window = .Unreal
 			case:
 				shot.window = .Main
 			}
@@ -171,6 +172,8 @@ shot_parse :: proc(args: []string) {
 			material_shot_flag(args[i], value)
 		case "--unity-source", "--unity-kind", "--unity-search", "--unity-folder", "--unity-sort", "--unity-select", "--unity-cursor", "--unity-to", "--unity-import":
 			unity_shot_flag(args[i], value)
+		case "--unreal-source", "--unreal-engine", "--unreal-engine-dir", "--unreal-mappings", "--unreal-kind", "--unreal-search", "--unreal-folder", "--unreal-sort", "--unreal-select", "--unreal-cursor", "--unreal-to", "--unreal-import":
+			unreal_shot_flag(args[i], value)
 		case "--editor", "--editor-side":
 			clip_editor_shot_flag(args[i], value)
 		case "--folder":
@@ -271,6 +274,7 @@ shot_start :: proc() {
 	lod_shot_start()
 	material_shot_start()
 	unity_shot_start()
+	unreal_shot_start()
 }
 
 // Asks for the next frame to be saved once no job has run for a few frames.

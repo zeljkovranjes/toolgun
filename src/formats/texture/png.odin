@@ -10,8 +10,10 @@ import "../model"
 // fixed codes over LZ77 matches (a hash chain over a 32 KiB window).
 
 // An RGBA8 image as PNG; grey keeps only its red channel, as an 8-bit
-// greyscale image, and rgb drops alpha (an opaque image).
-encode_png :: proc(img: model.Image, grey := false, allocator := context.allocator, rgb := false) -> []byte {
+// greyscale image, and rgb drops alpha (an opaque image). fast takes Paeth's
+// filter for every row and a short match search: a few times faster to write
+// and a little larger, for an image read back at once (a baked material's).
+encode_png :: proc(img: model.Image, grey := false, allocator := context.allocator, rgb := false, fast := false) -> []byte {
 	channels := grey ? 1 : rgb ? 3 : 4
 	stride := img.width * channels
 	raw := make([]byte, (stride + 1) * img.height, context.temp_allocator)
@@ -35,7 +37,7 @@ encode_png :: proc(img: model.Image, grey := false, allocator := context.allocat
 		}
 		best_filter := byte(0)
 		best_sum := max(int)
-		for filter in byte(0) ..= 4 {
+		for filter in byte(fast ? 4 : 0) ..= 4 {
 			sum := 0
 			for i in 0 ..< stride {
 				left := i >= channels ? row[i - channels] : 0
@@ -75,7 +77,7 @@ encode_png :: proc(img: model.Image, grey := false, allocator := context.allocat
 	ihdr[8] = 8
 	ihdr[9] = channels == 1 ? 0 : channels == 3 ? 2 : 6
 	chunk(&out, "IHDR", ihdr[:])
-	compressed := zlib_compress(raw, context.temp_allocator)
+	compressed := zlib_compress(raw, context.temp_allocator, fast ? FAST_CHAIN : CHAIN)
 	chunk(&out, "IDAT", compressed)
 	chunk(&out, "IEND", nil)
 	return out[:]
@@ -139,18 +141,43 @@ put_code :: #force_inline proc(b: ^Bits, code: u32, length: uint) {
 	put_bits(b, reversed, length)
 }
 
+// Each fixed literal/length code, bit reversed as it is written, and its
+// length.
 @(private = "file")
-literal :: proc(b: ^Bits, symbol: int) {
-	switch {
-	case symbol < 144:
-		put_code(b, u32(0x30 + symbol), 8)
-	case symbol < 256:
-		put_code(b, u32(0x190 + symbol - 144), 9)
-	case symbol < 280:
-		put_code(b, u32(symbol - 256), 7)
-	case:
-		put_code(b, u32(0xc0 + symbol - 280), 8)
+Literal_Code :: struct {
+	bits:   u16,
+	length: u8,
+}
+
+@(private = "file")
+LITERAL_CODES: [288]Literal_Code
+
+@(private = "file", init)
+make_literal_codes :: proc "contextless" () {
+	for symbol in 0 ..< 288 {
+		code, length: u32
+		switch {
+		case symbol < 144:
+			code, length = u32(0x30 + symbol), 8
+		case symbol < 256:
+			code, length = u32(0x190 + symbol - 144), 9
+		case symbol < 280:
+			code, length = u32(symbol - 256), 7
+		case:
+			code, length = u32(0xc0 + symbol - 280), 8
+		}
+		reversed: u32
+		for i in 0 ..< length {
+			reversed |= ((code >> i) & 1) << (length - 1 - i)
+		}
+		LITERAL_CODES[symbol] = {u16(reversed), u8(length)}
 	}
+}
+
+@(private = "file")
+literal :: #force_inline proc(b: ^Bits, symbol: int) {
+	c := LITERAL_CODES[symbol]
+	put_bits(b, u32(c.bits), uint(c.length))
 }
 
 @(private = "file")
@@ -184,13 +211,32 @@ WINDOW :: 32768
 HASH_BITS :: 15
 @(private = "file")
 CHAIN :: 24
+// A fast encode's match search: a short chain finds most of an image's
+// repeats.
+@(private = "file")
+FAST_CHAIN :: 4
 
 @(private = "file")
-zlib_compress :: proc(data: []byte, allocator := context.allocator) -> []byte {
+zlib_compress :: proc(data: []byte, allocator := context.allocator, chain: int) -> []byte {
 	out := make([dynamic]byte, 0, len(data) / 3 + 64, allocator)
 	append(&out, 0x78, 0x01)
+	deflate_into(&out, data, chain)
+	adler := hash.adler32(data)
+	append(&out, byte(adler >> 24), byte(adler >> 16), byte(adler >> 8), byte(adler))
+	return out[:]
+}
+
+// Raw deflate (RFC 1951, no zlib header), as .NET's DeflateStream reads it.
+deflate :: proc(data: []byte, allocator := context.allocator) -> []byte {
+	out := make([dynamic]byte, 0, len(data) / 3 + 64, allocator)
+	deflate_into(&out, data, CHAIN)
+	return out[:]
+}
+
+@(private = "file")
+deflate_into :: proc(out: ^[dynamic]byte, data: []byte, chain: int) {
 	b := Bits {
-		out = &out,
+		out = out,
 	}
 	put_bits(&b, 1, 1) // final block
 	put_bits(&b, 1, 2) // fixed codes
@@ -215,7 +261,7 @@ zlib_compress :: proc(data: []byte, allocator := context.allocator) -> []byte {
 		if i + 2 < len(data) {
 			candidate := int(head[key(data, i)])
 			limit := min(258, len(data) - i)
-			for tries := 0; candidate >= 0 && i - candidate <= WINDOW - 1 && tries < CHAIN; tries += 1 {
+			for tries := 0; candidate >= 0 && i - candidate <= WINDOW - 1 && tries < chain; tries += 1 {
 				if data[candidate + best_length] == data[i + best_length] {
 					n := 0
 					for n < limit && data[candidate + n] == data[i + n] {
@@ -251,7 +297,4 @@ zlib_compress :: proc(data: []byte, allocator := context.allocator) -> []byte {
 	if b.count > 0 {
 		put_bits(&b, 0, 8 - b.count)
 	}
-	adler := hash.adler32(data)
-	append(&out, byte(adler >> 24), byte(adler >> 16), byte(adler >> 8), byte(adler))
-	return out[:]
 }

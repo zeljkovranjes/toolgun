@@ -145,6 +145,15 @@ write_imported_model :: proc(m: Imported_Model, allocator := context.allocator) 
 		close_array(&w)
 		close_object(&w, true)
 	}
+	if len(m.physics.joints) > 0 {
+		physics_list(&w, m.physics, .Joints)
+	}
+	if len(m.physics.markups) > 0 {
+		physics_list(&w, m.physics, .Markups)
+	}
+	if len(m.physics.hitboxes) > 0 {
+		physics_list(&w, m.physics, .Hitboxes)
+	}
 
 	open_object(&w, "")
 	str_member(&w, "_class", "AnimationList")

@@ -1,0 +1,26 @@
+diff --git a/CUE4Parse/UE4/Assets/FPackageTrailer.cs b/CUE4Parse/UE4/Assets/FPackageTrailer.cs
+index 892eb5b..8c7e580 100644
+--- a/CUE4Parse/UE4/Assets/FPackageTrailer.cs
++++ b/CUE4Parse/UE4/Assets/FPackageTrailer.cs
+@@ -34,7 +34,7 @@ public long FindPayloadOffsetInFile(FSHAHash id)
+ 
+         foreach (var entry in Header.PayloadLookupTable)
+         {
+-            if (entry.Identifier.Equals(id.Hash))
++            if (entry.Identifier.Equals(id))
+             {
+                 return entry.AccessMode switch
+                 {
+diff --git a/CUE4Parse/UE4/Objects/Core/Misc/FSHAHash.cs b/CUE4Parse/UE4/Objects/Core/Misc/FSHAHash.cs
+index 1dc2bc6..15d8cfa 100644
+--- a/CUE4Parse/UE4/Objects/Core/Misc/FSHAHash.cs
++++ b/CUE4Parse/UE4/Objects/Core/Misc/FSHAHash.cs
+@@ -55,7 +55,7 @@ public override string ToString()
+     public bool IsValid()
+     {
+         ReadOnlySpan<byte> span = Hash;
+-        return span.IndexOfAnyExcept((byte) 0) < 0;
++        return span.IndexOfAnyExcept((byte) 0) >= 0; // valid: not all zero
+     }
+ 
+     [MethodImpl(MethodImplOptions.AggressiveInlining)]
