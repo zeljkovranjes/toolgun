@@ -902,12 +902,9 @@ lookup_find :: proc(data: rawptr, path: string) -> ac.External_Hit {
 			continue
 		}
 		for candidate in ([?]string{path, strings.concatenate({path, "_c"}, context.temp_allocator)}) {
-			// Exact case first: one stat.
-			file := strings.concatenate({root.folder, "/", candidate}, context.temp_allocator)
-			if l.s.files.kind(file) == .File {
-				return {found = true, exact_case = true, path = strings.clone(path), root = root.name, file = strings.clone(file)}
-			}
-			// Then folder by folder, without regard to case.
+			// Folder by folder through the listings, without regard to case:
+			// a stat would find a wrongly cased path on a case-insensitive
+			// file system (macOS, Windows, NTFS mounts) and call it exact.
 			folder := root.folder
 			parts := strings.split(candidate, "/", context.temp_allocator)
 			actual := make([dynamic]string, context.temp_allocator)
@@ -917,7 +914,9 @@ lookup_find :: proc(data: rawptr, path: string) -> ac.External_Hit {
 				for e in listing(l, folder) {
 					if strings.equal_fold(e.name, part) && (i == len(parts) - 1) == (e.kind == .File) {
 						match = e.name
-						break
+						if e.name == part {
+							break
+						}
 					}
 				}
 				if match == "" {

@@ -30,44 +30,93 @@ Compile_Outcome :: struct {
 
 // Compiles assets (absolute files) with the engine: through the editor
 // when it has the project open (its MCP, through sbox-cli), else with the
-// install's content worker, several at once. compiler names the one used;
-// error says why none could run.
+// install's content worker, several at once. The Windows build's programs
+// run in toolgun's Wine on a Mac and in the editor's Proton prefix on Linux,
+// with paths in Windows form. compiler names the one used; error says why
+// none could run.
 asset_compile :: proc(s: Services, engine, project_dir: string, settings: domain.Project_Settings, roots: []ac.Root, files: []string, threads: int, progress: ^Progress) -> (compiler: string, results: []Compile_Outcome, error: string) {
 	if engine == "" {
 		return "", nil, "no s&box install: nothing to compile with"
 	}
 	managed := join({engine, "bin", "managed"}, context.temp_allocator)
+	// The native build's programs, else the Windows build's through a Wine.
+	program :: proc(s: Services, engine, managed, name: string) -> (command: []string, wine: bool, problem: string) {
+		if ODIN_OS != .Windows {
+			if native := join({managed, name}, context.temp_allocator); s.files.kind(native) == .File {
+				return slice.clone([]string{native}, context.temp_allocator), false, ""
+			}
+		}
+		exe := join({managed, strings.concatenate({name, ".exe"}, context.temp_allocator)}, context.temp_allocator)
+		if s.files.kind(exe) != .File {
+			return nil, false, fmt.tprintf("%s has no %s", engine, name)
+		}
+		if ODIN_OS == .Windows {
+			return slice.clone([]string{exe}, context.temp_allocator), false, ""
+		}
+		w, found, why := install_wine(s, engine)
+		if !found {
+			return nil, false, why
+		}
+		return domain.wine_program_command(w, exe, context.temp_allocator), true, ""
+	}
 	if pid := editor_with_project(s, project_dir); pid > 0 {
-		cli := join({managed, ODIN_OS == .Windows ? "sbox-cli.exe" : "sbox-cli"}, context.temp_allocator)
-		if s.files.kind(cli) == .File {
-			if out, ok := compile_in_editor(s, cli, pid, project_dir, files, progress); ok {
+		if cli, wine, problem := program(s, engine, managed, "sbox-cli"); problem == "" {
+			if out, ok := compile_in_editor(s, cli, wine, pid, project_dir, files, progress); ok {
 				return "editor", out, ""
 			}
 		}
 	}
-	worker := join({managed, ODIN_OS == .Windows ? "contentworker.exe" : "contentworker"}, context.temp_allocator)
-	if s.files.kind(worker) != .File {
-		if s.files.kind(join({managed, "contentworker.exe"}, context.temp_allocator)) == .File {
-			return "", nil, "the install's content worker is the Windows build's: open the project in the s&box editor to compile it there, or check with a native install"
-		}
-		return "", nil, fmt.aprintf("%s has no content worker (bin/managed/contentworker)", engine)
+	worker, wine, problem := program(s, engine, managed, "contentworker")
+	if problem != "" {
+		return "", nil, strings.clone(problem)
 	}
-	return "contentworker", compile_with_worker(s, worker, engine, settings, roots, files, threads, progress), ""
+	return "contentworker", compile_with_worker(s, worker, wine, engine, settings, roots, files, threads, progress), ""
 }
 
-// The editor (sbox-dev) that has this project open, by its command line.
+// The Wine the install's Windows build runs in: toolgun's on a Mac (the
+// install in its prefix), the editor's Proton prefix elsewhere (Steam's
+// install, once the editor has run there).
+@(private = "file")
+install_wine :: proc(s: Services, engine: string) -> (wine: domain.Wine, found: bool, problem: string) {
+	if ODIN_OS == .Darwin {
+		wine = toolgun_wine(s, context.temp_allocator)
+		if !domain.in_wine_prefix(wine, forward(engine)) {
+			return {}, false, fmt.tprintf("s&box's Windows build compiles on a Mac only in toolgun's Wine, from its Steam in %s", wine.steam)
+		}
+		return wine, true, ""
+	}
+	at := strings.index(forward(engine), "/steamapps/common/")
+	if at < 0 {
+		return {}, false, "the install is s&box's Windows build outside Steam: there is no Proton prefix to compile in; open the project in the editor, or check with a native install"
+	}
+	compatdata := strings.concatenate({forward(engine)[:at], "/steamapps/compatdata/", domain.STEAM_EDITOR_APP_ID}, context.temp_allocator)
+	info, ok := s.files.read_file(join({compatdata, "config_info"}, context.temp_allocator), context.temp_allocator)
+	if !ok {
+		return {}, false, "the s&box editor has not run under Proton yet (no compatdata/2129370): start it once through Steam"
+	}
+	if wine, found = domain.proton_wine(compatdata, string(info), context.temp_allocator); !found || s.files.kind(wine.wine) != .File {
+		return {}, false, fmt.tprintf("the Proton in %s/config_info is gone: start the editor once through Steam", compatdata)
+	}
+	return wine, true, ""
+}
+
+// The editor (sbox-dev) that has this project open, by its command line
+// (under Wine or Proton, with the project's path in Windows form).
 @(private = "file")
 editor_with_project :: proc(s: Services, project_dir: string) -> int {
 	if s.processes.list == nil {
 		return 0
 	}
+	windows := strings.to_lower(forward(domain.wine_path(project_dir, context.temp_allocator)), context.temp_allocator)
 	for p in s.processes.list(context.temp_allocator) {
 		base := strings.to_lower(filepath.base(forward(p.executable)), context.temp_allocator)
-		if base != "sbox-dev" && base != "sbox-dev.exe" {
+		line := forward(p.command_line)
+		lower := strings.to_lower(line, context.temp_allocator)
+		// Under Wine the program is wine's preloader; its command line names sbox-dev.exe.
+		if base != "sbox-dev" && base != "sbox-dev.exe" && !strings.contains(lower, "sbox-dev.exe") {
 			continue
 		}
-		line := forward(p.command_line)
-		if strings.contains(line, project_dir) {
+		if strings.contains(line, project_dir) || strings.contains(lower, windows) {
 			return p.pid
 		}
 	}
@@ -90,24 +139,30 @@ Worker_Run :: struct {
 	jobs:     []Worker_Job,
 	next:     int,
 	progress: ^Progress,
+	// The worker runs under Wine: its file arguments in Windows form.
+	wine:     bool,
 }
 
 @(private = "file")
-compile_with_worker :: proc(s: Services, worker, engine: string, settings: domain.Project_Settings, roots: []ac.Root, files: []string, threads: int, progress: ^Progress) -> []Compile_Outcome {
+compile_with_worker :: proc(s: Services, worker: []string, wine: bool, engine: string, settings: domain.Project_Settings, roots: []ac.Root, files: []string, threads: int, progress: ^Progress) -> []Compile_Outcome {
 	// Mounts as the editor has them: the engine's content first, the
-	// project last.
+	// project last; in Windows form for a worker under Wine.
 	mounts := make([dynamic]string, context.temp_allocator)
 	#reverse for root in roots {
 		name := root.name
 		if root.kind == .Project {
 			name = settings.ident != "" ? settings.ident : "project"
 		}
-		append(&mounts, fmt.tprintf("%s|%s", name, root.folder))
+		append(&mounts, fmt.tprintf("%s|%s", name, wine ? domain.wine_path(root.folder, context.temp_allocator) : root.folder))
 	}
 	search := strings.join(mounts[:], ";", context.temp_allocator)
+	command := make([dynamic]string, 0, len(worker) + 6, context.temp_allocator)
+	append(&command, ..worker)
+	append(&command, "-testmode", "-ignorecontentasserts", "-searchpaths", search, "-compile", "")
 	run := Worker_Run {
 		s        = s,
-		command  = {worker, "-testmode", "-ignorecontentasserts", "-searchpaths", search, "-compile", ""},
+		command  = command[:],
+		wine     = wine,
 		engine   = engine,
 		jobs     = make([]Worker_Job, len(files)),
 		progress = progress,
@@ -132,7 +187,7 @@ compile_with_worker :: proc(s: Services, worker, engine: string, settings: domai
 			}
 			job := &run.jobs[i]
 			command := slice.clone(run.command, context.temp_allocator)
-			command[len(command) - 1] = job.file
+			command[len(command) - 1] = run.wine ? domain.wine_path(job.file, context.temp_allocator) : job.file
 			on_line :: proc(data: rawptr, line: string) {
 				job := (^Worker_Job)(data)
 				append(&job.lines, strings.clone(line))
@@ -239,17 +294,22 @@ line_number :: proc(text: string) -> int {
 
 // Compiles through the editor that has the project open: run_csharp
 // compiles each asset as the editor's asset browser does and says how it
-// went; a failure's message is read from the editor's console.
+// went; a failure's message is read from the editor's console. Under Wine
+// sbox-cli finds the editor by the project's Windows path (Wine's process
+// ids are not the host's) and the files go in Windows form.
 @(private = "file")
-compile_in_editor :: proc(s: Services, cli: string, pid: int, project_dir: string, files: []string, progress: ^Progress) -> (out: []Compile_Outcome, ok: bool) {
+compile_in_editor :: proc(s: Services, cli: []string, wine: bool, pid: int, project_dir: string, files: []string, progress: ^Progress) -> (out: []Compile_Outcome, ok: bool) {
+	host := make(map[string]string, len(files), context.temp_allocator)
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, "var sb = new System.Text.StringBuilder(); foreach ( var p in new string[] {")
 	for f, i in files {
 		if i > 0 {
 			strings.write_string(&b, ", ")
 		}
+		name := wine ? domain.wine_path(f, context.temp_allocator) : f
+		host[name] = f
 		strings.write_string(&b, "@\"")
-		escaped, _ := strings.replace_all(f, "\"", "\"\"", context.temp_allocator)
+		escaped, _ := strings.replace_all(name, "\"", "\"\"", context.temp_allocator)
 		strings.write_string(&b, escaped)
 		strings.write_string(&b, "\"")
 	}
@@ -259,7 +319,11 @@ compile_in_editor :: proc(s: Services, cli: string, pid: int, project_dir: strin
 	on_line :: proc(data: rawptr, line: string) {
 		append((^[dynamic]string)(data), strings.clone(line, context.temp_allocator))
 	}
-	code, error := s.processes.run({cli, "--connect", fmt.tprintf("%d", pid), "--request-timeout", "1800", "--call", "run_csharp", arguments}, project_dir, {on_line, &lines}, progress)
+	target := wine ? domain.wine_path(project_dir, context.temp_allocator) : fmt.tprintf("%d", pid)
+	command := make([dynamic]string, 0, len(cli) + 7, context.temp_allocator)
+	append(&command, ..cli)
+	append(&command, "--connect", target, "--request-timeout", "1800", "--call", "run_csharp", arguments)
+	code, error := s.processes.run(command[:], project_dir, {on_line, &lines}, progress)
 	if error != "" || code != 0 {
 		return nil, false
 	}
@@ -271,11 +335,14 @@ compile_in_editor :: proc(s: Services, cli: string, pid: int, project_dir: strin
 			continue
 		}
 		file, _ := strings.replace_all(fields[0], "\\\\", "\\", context.temp_allocator)
+		if f, known := host[file]; known {
+			file = f
+		}
 		r := ac.Compile_Result{compiler = "editor", ok = fields[1] == "ok"}
 		if fields[1] == "missing" {
 			r.message = "the editor has no asset at this path"
 		} else if !r.ok {
-			r.message = editor_console_error(s, cli, pid, project_dir, filepath.base(file))
+			r.message = editor_console_error(s, cli, target, project_dir, filepath.base(forward(file)))
 		}
 		append(&results, Compile_Outcome{file = strings.clone(file), result = r})
 	}
@@ -284,13 +351,16 @@ compile_in_editor :: proc(s: Services, cli: string, pid: int, project_dir: strin
 
 // The editor console's last error naming a file.
 @(private = "file")
-editor_console_error :: proc(s: Services, cli: string, pid: int, project_dir, name: string) -> string {
+editor_console_error :: proc(s: Services, cli: []string, target: string, project_dir, name: string) -> string {
 	lines := make([dynamic]string, context.temp_allocator)
 	on_line :: proc(data: rawptr, line: string) {
 		append((^[dynamic]string)(data), strings.clone(line, context.temp_allocator))
 	}
 	arguments := fmt.tprintf("{{\"limit\": 20, \"minimumLevel\": \"Warning\", \"filter\": %s}}", json_quote(name))
-	_, _ = s.processes.run({cli, "--connect", fmt.tprintf("%d", pid), "--call", "read_console", arguments}, project_dir, {on_line, &lines}, nil)
+	command := make([dynamic]string, 0, len(cli) + 5, context.temp_allocator)
+	append(&command, ..cli)
+	append(&command, "--connect", target, "--call", "read_console", arguments)
+	_, _ = s.processes.run(command[:], project_dir, {on_line, &lines}, nil)
 	#reverse for l in lines {
 		lower := strings.to_lower(l, context.temp_allocator)
 		if strings.contains(lower, "error") || strings.contains(lower, "fail") || strings.contains(lower, "missing") {
