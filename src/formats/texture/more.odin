@@ -6,8 +6,9 @@ import "../model"
 
 // Image formats asset packs ship that the core decoders leave out: Photoshop
 // documents (their flattened composite), TIFF (8-bit; none, LZW, Deflate or
-// PackBits, with or without the horizontal predictor) and DDS (uncompressed,
-// BC1 to BC5). Each decodes to RGBA8 at full size.
+// PackBits, with or without the horizontal predictor), DDS (uncompressed,
+// BC1 to BC5 and BC7) and Godot's imported textures (.ctex, .stex). Each
+// decodes to RGBA8 at full size.
 decode_more :: proc(data: []byte, name: string, allocator := context.allocator) -> (img: model.Image, ok: bool) {
 	switch {
 	case len(data) >= 26 && string(data[:4]) == "8BPS":
@@ -16,6 +17,8 @@ decode_more :: proc(data: []byte, name: string, allocator := context.allocator) 
 		img, ok = decode_tiff(data, allocator)
 	case len(data) >= 128 && string(data[:4]) == "DDS ":
 		img, ok = decode_dds(data, allocator)
+	case is_godot_texture(data):
+		img, ok = decode_godot(data, allocator)
 	}
 	img.name = name
 	return
@@ -381,6 +384,8 @@ decode_dds :: proc(data: []byte, allocator := context.allocator) -> (img: model.
 				format = "RGBA"
 			case 87, 88, 91:
 				format = "BGRA"
+			case 97, 98, 99:
+				format = "BC7"
 			case:
 				return {}, false
 			}
@@ -476,6 +481,13 @@ decode_dds :: proc(data: []byte, allocator := context.allocator) -> (img: model.
 				}
 			}
 		}
+	case "BC7":
+		pixels, decoded := decode_blocks(.BC7, data[at:], width, height, allocator = allocator)
+		if !decoded {
+			return {}, false
+		}
+		delete(img.pixels, allocator)
+		img.pixels = pixels
 	case:
 		return {}, false
 	}

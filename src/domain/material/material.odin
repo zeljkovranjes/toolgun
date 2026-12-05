@@ -99,6 +99,7 @@ Source_Format :: enum u8 {
 	Obj,
 	Unity,
 	Unreal,
+	Godot,
 	Vmat,
 }
 
@@ -109,6 +110,7 @@ SOURCE_FORMAT_NAMES := [Source_Format]string {
 	.Obj    = "OBJ",
 	.Unity  = "Unity",
 	.Unreal = "Unreal",
+	.Godot  = "Godot",
 	.Vmat   = "s&box",
 }
 
