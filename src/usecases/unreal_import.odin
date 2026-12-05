@@ -232,7 +232,9 @@ unreal_import :: proc(s: Services, src: ^Unreal_Source, request: Unreal_Import_R
 		case "Texture2D":
 			unreal_material_index(&im, strings.concatenate({"tex:", path}, context.temp_allocator))
 		case "AnimSequence":
-			// It goes onto the skeleton's preview mesh, written with it.
+			// It goes onto the skeleton's preview mesh, written with it, else
+			// onto a skeletal mesh written in this import on the same
+			// skeleton (the first by path).
 			mesh := ""
 			for u in r.uses {
 				if w, has := im.written[u]; has && w.class == "SkeletalMesh" && w.error == "" {
@@ -240,7 +242,23 @@ unreal_import :: proc(s: Services, src: ^Unreal_Source, request: Unreal_Import_R
 				}
 			}
 			if mesh == "" {
-				append(&result.errors, fmt.aprintf("%s: no skeletal mesh to play it on (its skeleton names no preview mesh that could be read)", path))
+				for p, w in im.written {
+					if w.class != "SkeletalMesh" || w.error != "" || mesh != "" && p >= mesh {
+						continue
+					}
+					for u in r.uses {
+						if slice.contains(w.uses, u) {
+							mesh = p
+							break
+						}
+					}
+				}
+				if mesh != "" {
+					append(&result.notes, fmt.aprintf("%s: its skeleton names no preview mesh; it plays on %s, imported with it on the same skeleton", path, mesh))
+				}
+			}
+			if mesh == "" {
+				append(&result.errors, fmt.aprintf("%s: no skeletal mesh to play it on (its skeleton names no preview mesh; import a skeletal mesh on its skeleton with it)", path))
 				continue
 			}
 			job := unreal_request_model(&im, mesh)
@@ -601,6 +619,7 @@ unreal_build_material :: proc(im: ^Unreal_Import, key: string, embedded: ^map[st
 				info := unreal_texture_info(l.im, path)
 				t.srgb = info.srgb
 				t.normal = info.compression == "TC_Normalmap"
+				t.address = {ue.texture_address(info.address[0]), ue.texture_address(info.address[1])}
 				return
 			},
 		}, {

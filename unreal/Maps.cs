@@ -166,7 +166,9 @@ public static class Maps
     // A component's template. One a blueprint's construction script adds
     // names none; its class (or a parent class) keeps it as <name>_GEN_VARIABLE,
     // or (blueprints saved by older engines) as the template of the
-    // SimpleConstructionScript node whose variable has its name.
+    // SimpleConstructionScript node whose variable has its name. One an
+    // AddComponent node of the construction script makes is named after the
+    // node's template (NODE_AddDecalComponent-0) with a number added (_3).
     static readonly System.Collections.Concurrent.ConcurrentDictionary<string, UObject?> Archetypes = new();
 
     static UObject? Archetype(UObject o) => Archetypes.GetOrAdd(o.GetPathName(), _ => FindArchetype(o));
@@ -177,23 +179,39 @@ public static class Maps
             return template;
         if (o.Name.EndsWith("_GEN_VARIABLE"))
             return null;
+        var added = Props.Enum(o, "CreationMethod", "") == "UserConstructionScript" ? PlainName(o.Name) : null;
         var cls = o.Outer?.Load()?.Class?.Load() as UStruct;
         for (var depth = 0; cls != null && depth < 16; depth++)
         {
             if (cls.Owner?.GetExportOrNull(o.Name + "_GEN_VARIABLE", StringComparison.OrdinalIgnoreCase) is { } found)
                 return found;
+            if (added != null && cls.Owner?.GetExportOrNull(added, StringComparison.OrdinalIgnoreCase) is { } node && node.Outer?.Name.Text == cls.Name)
+                return node;
             if (cls.Owner is { } owner)
             {
                 foreach (var e in owner.GetExports())
                 {
                     if (e.ExportType == "SCS_Node" && e.TryGetValue(out FName variable, "VariableName") && variable.Text.Equals(o.Name, StringComparison.OrdinalIgnoreCase)
-                        && e.TryGetValue(out FPackageIndex node, "ComponentTemplate") && node.ResolvedObject?.Load() is { } scs)
+                        && e.TryGetValue(out FPackageIndex scsTemplate, "ComponentTemplate") && scsTemplate.ResolvedObject?.Load() is { } scs)
                         return scs;
                 }
             }
             cls = cls.SuperStruct is { IsNull: false } super ? super.ResolvedObject?.Load() as UStruct : null;
         }
         return null;
+    }
+
+    // A name without the number Unreal appends to make it unique (Decal_3 is
+    // Decal; Decal_03 and Decal_0x keep theirs, as FName does).
+    static string PlainName(string name)
+    {
+        var under = name.LastIndexOf('_');
+        if (under <= 0 || under == name.Length - 1)
+            return name;
+        var digits = name[(under + 1)..];
+        if (!digits.All(char.IsAsciiDigit) || digits.Length > 1 && digits[0] == '0')
+            return name;
+        return name[..under];
     }
 
     static string Enum(UObject c, string name, string fallback) => Props.Enum(Get(c, name, default(FName)), fallback);
@@ -238,6 +256,24 @@ public static class Maps
         return path;
     }
 
+    // A material slot's material. A construction script's dynamic instance
+    // (MaterialInstanceDynamic, kept inside the level) is no asset of its
+    // own: its parent is used, without the values the script set on it.
+    static string? MaterialAsset(Session s, Report r, FPackageIndex? index, UObject c)
+    {
+        if (index is { IsNull: false } && index.ResolvedObject is { } resolved && resolved.Class?.Name.Text == "MaterialInstanceDynamic"
+            && resolved.TryLoad(out var mid))
+        {
+            var parent = mid.GetOrDefault<FPackageIndex?>("Parent");
+            var note = $"dynamic material instances of {parent?.Name} (made by a construction script) are taken as {parent?.Name}, without the values the script set";
+            lock (r.Warnings)
+                if (!r.Warnings.Contains(note))
+                    r.Warnings.Add(note);
+            return Asset(s, r, parent);
+        }
+        return Asset(s, r, index);
+    }
+
     static void WriteProperties(Session s, Utf8JsonWriter w, UObject c, Report r)
     {
         switch (c.ExportType)
@@ -247,7 +283,7 @@ public static class Maps
                 w.WriteString("mesh", Asset(s, r, Get<FPackageIndex?>(c, "StaticMesh", null)));
                 w.WriteStartArray("materials");
                 foreach (var m in Get(c, "OverrideMaterials", Array.Empty<FPackageIndex>()))
-                    w.WriteStringValue(Asset(s, r, m));
+                    w.WriteStringValue(MaterialAsset(s, r, m, c));
                 w.WriteEndArray();
                 w.WriteBoolean("shadows", Get(c, "CastShadow", true));
                 if (c is UInstancedStaticMeshComponent ism)
@@ -293,7 +329,7 @@ public static class Maps
                 break;
             case "DecalComponent":
             {
-                w.WriteString("material", Asset(s, r, Get<FPackageIndex?>(c, "DecalMaterial", null)));
+                w.WriteString("material", MaterialAsset(s, r, Get<FPackageIndex?>(c, "DecalMaterial", null), c));
                 var size = Get(c, "DecalSize", new FVector(128, 256, 256));
                 w.Floats("size", size.X, size.Y, size.Z);
                 break;

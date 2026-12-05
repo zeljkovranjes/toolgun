@@ -174,6 +174,40 @@ unreal_graph_bakes :: proc(t: ^testing.T) {
 	testing.expect_value(t, [2]u8{ex[0], ex[4]}, [2]u8{255, 128})
 }
 
+// A clamped sampler reads its edge outside 0..1 instead of repeating the
+// texture (Manny's chest logo: tiled over the body when wrapped); the same
+// texture through its own wrapping sampler repeats.
+@(test)
+unreal_graph_sampler_clamps :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	text := `{"Type": "Material", "Name": "M_Test", "Properties": {}, "Graph": {
+	"inputs": {"BaseColor": {"ExpressionName": "Clamped", "OutputIndex": 0}, "Roughness": {"ExpressionName": "Wrapped", "OutputIndex": 1}},
+	"nodes": {
+		"Clamped": {"class": "TextureSample", "properties": {"SamplerSource": "SSM_Clamp_WorldGroupSettings", "Texture": {"ObjectPath": "/Game/T_Logo.T_Logo"}, "Coordinates": {"ExpressionName": "UV", "OutputIndex": 0}}},
+		"Wrapped": {"class": "TextureSample", "properties": {"Texture": {"ObjectPath": "/Game/T_Logo.T_Logo"}, "Coordinates": {"ExpressionName": "UV", "OutputIndex": 0}}},
+		"UV": {"class": "TextureCoordinate", "properties": {"UTiling": 1.5}}}}}`
+	e, error := unreal.read_material_export(transmute([]byte)text)
+	testing.expect_value(t, error, "")
+	chain := []^unreal.Material{&e.material}
+	loader := ue.Texture_Loader {
+		procedure = proc(data: rawptr, path: string) -> (ue.Bake_Texture, bool) {
+			// One row: white, then three black texels.
+			pixels := make([]u8, 16)
+			copy(pixels, []u8{255, 255, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255})
+			return {image = model.Image{width = 4, height = 1, pixels = pixels}}, true
+		},
+	}
+	r := ue.bake_material(&e.graph, chain, loader, {})
+	// The third pixel falls between the last texel and the one past the
+	// edge: black again when clamped, a quarter of the white first texel when
+	// wrapped.
+	testing.expect_value(t, r.base_color.image.pixels[8], 0)
+	testing.expect(t, r.roughness.image.pixels != nil && abs(int(r.roughness.image.pixels[8]) - 64) <= 2)
+}
+
 // Lights: Unreal's units to candelas, defaults landing on s&box's 1, and a
 // physically lit level exposed so its sun is 2.5.
 @(test)

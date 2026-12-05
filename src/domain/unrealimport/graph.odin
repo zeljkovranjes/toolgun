@@ -35,10 +35,29 @@ Function_Loader :: struct {
 }
 
 Bake_Texture :: struct {
-	image:  model.Image,
-	srgb:   bool,
+	image:   model.Image,
+	srgb:    bool,
 	// A normal map (TC_Normalmap): its blue is rebuilt from red and green.
-	normal: bool,
+	normal:  bool,
+	// How u and v outside 0..1 read the texture (the texture asset's own).
+	address: [2]Texture_Address,
+}
+
+Texture_Address :: enum u8 {
+	Wrap,
+	Clamp,
+	Mirror,
+}
+
+// A texture's AddressX or AddressY (TA_Wrap when empty).
+texture_address :: proc(s: string) -> Texture_Address {
+	switch s {
+	case "TA_Clamp":
+		return .Clamp
+	case "TA_Mirror":
+		return .Mirror
+	}
+	return .Wrap
 }
 
 // One material input's result: a constant, or an image (RGBA8, sRGB for
@@ -689,6 +708,14 @@ sample :: proc(b: ^Baker, frame: ^Function_Frame, n: unreal.Graph_Node, output: 
 	img := t.image
 	// Same size and the mesh's own UVs: each pixel is its texel.
 	direct := !has_uv && img.width == w && img.height == h
+	// The sample node's sampler overrides the texture's own addressing.
+	address := t.address
+	switch unreal.node_text(n, "SamplerSource") {
+	case "SSM_Wrap_WorldGroupSettings":
+		address = {.Wrap, .Wrap}
+	case "SSM_Clamp_WorldGroupSettings", "SSM_TerrainWeightmapGroupSettings":
+		address = {.Clamp, .Clamp}
+	}
 	linear: [256]f32
 	for k in 0 ..< 256 {
 		linear[k] = mat.srgb_to_linear(f32(k) / 255)
@@ -712,7 +739,7 @@ sample :: proc(b: ^Baker, frame: ^Function_Frame, n: unreal.Graph_Node, output: 
 				} else {
 					u, v = (f32(x) + 0.5) / f32(w), (f32(b.y0 + y) + 0.5) / f32(h)
 				}
-				s = bilinear(img, u, v)
+				s = bilinear(img, u, v, address)
 			}
 			if normal {
 				nx, ny := s.r * 2 - 1, s.g * 2 - 1
@@ -733,25 +760,36 @@ sample :: proc(b: ^Baker, frame: ^Function_Frame, n: unreal.Graph_Node, output: 
 	return out
 }
 
-// Wrapping bilinear sample, 0..1 per channel; v grows down the image, as
-// Unreal's does.
+// Bilinear sample, 0..1 per channel, addressed per axis; v grows down the
+// image, as Unreal's does.
 @(private)
-bilinear :: proc(img: model.Image, u, v: f32) -> [4]f32 {
-	fx := (u - math.floor(u)) * f32(img.width) - 0.5
-	fy := (v - math.floor(v)) * f32(img.height) - 0.5
+bilinear :: proc(img: model.Image, u, v: f32, address: [2]Texture_Address) -> [4]f32 {
+	fx := u * f32(img.width) - 0.5
+	fy := v * f32(img.height) - 0.5
 	x0 := int(math.floor(fx))
 	y0 := int(math.floor(fy))
 	tx, ty := fx - f32(x0), fy - f32(y0)
-	at :: #force_inline proc(img: model.Image, x, y: int) -> [4]f32 {
-		xx := ((x % img.width) + img.width) % img.width
-		yy := ((y % img.height) + img.height) % img.height
+	texel :: #force_inline proc(i, n: int, mode: Texture_Address) -> int {
+		switch mode {
+		case .Clamp:
+			return clamp(i, 0, n - 1)
+		case .Mirror:
+			m := ((i % (2 * n)) + 2 * n) % (2 * n)
+			return m < n ? m : 2 * n - 1 - m
+		case .Wrap:
+		}
+		return ((i % n) + n) % n
+	}
+	at :: #force_inline proc(img: model.Image, x, y: int, address: [2]Texture_Address) -> [4]f32 {
+		xx := texel(x, img.width, address[0])
+		yy := texel(y, img.height, address[1])
 		p := img.pixels[(yy * img.width + xx) * 4:]
 		return {f32(p[0]), f32(p[1]), f32(p[2]), f32(p[3])} / 255
 	}
-	a := at(img, x0, y0)
-	c := at(img, x0 + 1, y0)
-	d := at(img, x0, y0 + 1)
-	e := at(img, x0 + 1, y0 + 1)
+	a := at(img, x0, y0, address)
+	c := at(img, x0 + 1, y0, address)
+	d := at(img, x0, y0 + 1, address)
+	e := at(img, x0 + 1, y0 + 1, address)
 	return (a * (1 - tx) + c * tx) * (1 - ty) + (d * (1 - tx) + e * tx) * ty
 }
 

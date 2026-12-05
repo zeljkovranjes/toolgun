@@ -105,7 +105,9 @@ public static class Animations
         r.Files.Add(Path.GetRelativePath(s.Options.Out, json).Replace('\\', '/'));
         r.Files.Add(Path.GetRelativePath(s.Options.Out, bin).Replace('\\', '/'));
 
-        // The model it plays on: the skeleton's preview mesh.
+        // The model it plays on: the skeleton's preview mesh, else (toolgun
+        // picks it) a skeletal mesh imported with it on the same skeleton.
+        r.Uses.Add(Paths.Package(skeleton.GetPathName()));
         var preview = skeleton.GetOrDefault<FSoftObjectPath>("PreviewSkeletalMesh");
         var previewPath = preview.AssetPathName.Text;
         if (!string.IsNullOrEmpty(previewPath) && previewPath != "None")
@@ -114,8 +116,6 @@ public static class Animations
             r.Uses.Add(mesh);
             s.Enqueue(mesh);
         }
-        else
-            r.Warnings.Add("its skeleton names no preview mesh to play it on");
     }
 
     static void Put(float[] positions, float[] rotations, float[] scales, int i, FVector p, FQuat q, FVector sc)

@@ -63,6 +63,8 @@ public static class Textures
             w.WriteString("compression", Props.Enum(t, "CompressionSettings", "TC_Default"));
             w.WriteString("lod_group", Props.Enum(t, "LODGroup", "TEXTUREGROUP_World"));
             w.WriteBoolean("flip_green", t.GetOrDefault("bFlipGreenChannel", false));
+            w.WriteString("address_x", Props.Enum(t, "AddressX", "TA_Wrap"));
+            w.WriteString("address_y", Props.Enum(t, "AddressY", "TA_Wrap"));
             w.WriteEndObject();
         }
         r.Files.Add(Path.GetRelativePath(s.Options.Out, png).Replace('\\', '/'));

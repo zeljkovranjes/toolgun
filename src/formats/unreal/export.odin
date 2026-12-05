@@ -438,6 +438,8 @@ Texture_Info :: struct {
 	compression: string,
 	lod_group:   string,
 	flip_green:  bool,
+	// TA_Wrap, TA_Clamp or TA_Mirror, per axis.
+	address:     [2]string,
 }
 
 read_texture_info :: proc(data: []byte, allocator := context.allocator) -> (t: Texture_Info, ok: bool) {
@@ -457,6 +459,7 @@ read_texture_info :: proc(data: []byte, allocator := context.allocator) -> (t: T
 		compression = strings.clone(text(o["compression"])),
 		lod_group   = strings.clone(text(o["lod_group"])),
 		flip_green  = boolean(o["flip_green"]),
+		address     = {strings.clone(text(o["address_x"])), strings.clone(text(o["address_y"]))},
 	}
 	return t, t.image != ""
 }
