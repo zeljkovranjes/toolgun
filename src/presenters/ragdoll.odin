@@ -333,7 +333,7 @@ ragdoll_command :: proc(c: Ragdoll_Command, allocator := context.temp_allocator)
 
 // A word as a POSIX shell reads it back: quoted when it holds anything but
 // letters, digits and -_./:=,+.
-@(private = "file")
+@(private)
 shell_word :: proc(s: string) -> string {
 	plain := len(s) > 0
 	for c in transmute([]byte)s {

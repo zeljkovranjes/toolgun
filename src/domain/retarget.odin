@@ -332,4 +332,6 @@ Model_Format :: enum u8 {
 	RenderWare,
 	// EA ANT animation packages (.cba).
 	ANT,
+	// Wavefront OBJ meshes (no bones).
+	OBJ,
 }

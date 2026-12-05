@@ -116,6 +116,11 @@ Usage:
                           [--no-hitboxes] [--lists shapes,joints,masses,hitboxes]
                           [--edit BONE:KEY=VALUE,...] [--compare] [--no-backup] [--dry-run]
                           [--json] [--timing] [--engine DIR]
+  toolgun lod MODEL [--to NEW.vmdl] [--levels 0.5,0.25,0.12] [--thresholds T,...]
+                          [--max-error PERCENT] [--pixel-error PX] [--no-lods]
+                          [--collision hulls|hull|box|sphere|capsule|none] [--hulls N]
+                          [--hull-vertices N] [--resolution VOXELS] [--surface NAME]
+                          [--no-backup] [--dry-run] [--json] [--timing] [--engine DIR]
   toolgun material scan SOURCE... [--target T] [--json]
   toolgun material convert SOURCE... --to DIR [--target auto|complex|simple|glass|unlit|terrain|decal]
                           [--size original|4k|2k|1k|512] [--normal auto|opengl|directx|keep|flip]
@@ -302,6 +307,23 @@ model is made of it with its materials and textures. --edit scales a body (radiu
 length), sets its mass in kg or its joint's limits in degrees (swing, twist, flex);
 --compare sets the result beside the model's own ragdoll without writing.
 
+lod makes levels of detail and collision for any model (a VMDL, FBX, glTF/GLB, OBJ
+or DMX). Each level keeps a share of the triangles (--levels, 0.5,0.25,0.12): edges
+are collapsed by their quadric error onto vertices that exist, so UVs, normals,
+colours and skin weights stay as they were, and UV seams, hard edges, material
+borders and open borders are kept. A level switches in at --thresholds (ModelDoc's
+switch_threshold), by default where its error covers --pixel-error pixels (1).
+--max-error stops a level before it moves the surface more than PERCENT of the
+model's size (2; 0 for no limit), and a level that saves under a tenth of the
+triangles of the one before is left out. Collision (--collision) is convex hulls
+split by V-HACD 4 (at most --hulls, 16, of --hull-vertices, 32, each; a model that
+fills its convex hull to within 10% gets that one hull, or a box), one hull,
+a box, a sphere or a capsule; a skinned model gets none unless asked. Each
+shape's surface is guessed from the materials it covers (--surface sets one for
+all). The levels are written as DMX files beside the model and listed in its
+LODGroupList, the shapes in its PhysicsShapeList, the model backed up first and
+nothing else in it changed, or with --to into a new VMDL that pulls the model
+in. A mesh file needs --to.
 material converts materials from other engines and formats into s&box materials
 with their textures. SOURCE is a folder or pack (read recursively), a model (glTF,
 GLB, FBX, OBJ with its MTL), a Unity .mat (textures found through the pack's .meta
@@ -410,6 +432,8 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return material_command(s, args[1:])
 	case "ragdoll":
 		return ragdoll_command(s, args[1:])
+	case "lod":
+		return lod_command(s, args[1:])
 	case "hook":
 		return hook_command(s, args[1:])
 	case "run":

@@ -19,6 +19,7 @@ import "../formats/fbx"
 import "../formats/gltf"
 import "../formats/mdl"
 import "../formats/mmd"
+import "../formats/obj"
 import "../formats/model"
 import "../formats/renderware"
 import "../formats/texture"
@@ -63,6 +64,16 @@ Retarget_Source :: struct {
 	// units, and its ScaleAndMirror scale (1 for other files).
 	physics:      vmdl.Physics,
 	model_scale:  f32,
+	// A VMDL's meshes: where each came from (one per mesh, in order).
+	mesh_origins: []Mesh_Origin,
+}
+
+// The RenderMeshFile a VMDL's mesh came from, the file it read, and the
+// mesh's index among that file's meshes.
+Mesh_Origin :: struct {
+	render:   vmdl.Render_Mesh,
+	file:     string,
+	mesh:     int,
 }
 
 Material_Report :: domain.Material_Report
@@ -101,7 +112,9 @@ Retarget_Target :: struct {
 // textures it uses. engine_path adds the install's content (models/citizen/...)
 // for a VMDL outside it. images false leaves the textures undecoded (images
 // nil, material reports empty), for work that needs only the skeleton and clips.
-retarget_open :: proc(s: Services, path: string, allocator := context.allocator, engine_path := "", images := true) -> (source: Retarget_Source, error: string) {
+// static_meshes also opens models without bones (props): their meshes in
+// model space and an empty skeleton.
+retarget_open :: proc(s: Services, path: string, allocator := context.allocator, engine_path := "", images := true, static_meshes := false) -> (source: Retarget_Source, error: string) {
 	context.allocator = allocator
 	data, ok := s.files.read_file(path, allocator)
 	if !ok {
@@ -114,17 +127,17 @@ retarget_open :: proc(s: Services, path: string, allocator := context.allocator,
 	switch format_of(path, data) {
 	case ".fbx":
 		source.kind = .FBX
-		scene, error = fbx.read(data)
+		scene, error = fbx.read(data, allocator, static_meshes)
 	case ".glb", ".gltf", ".vrm":
 		source.kind = .GLTF
 		folder := Folder_Loader{s, filepath.dir(path)}
-		scene, error = gltf.read(data, {load_relative, &folder})
+		scene, error = gltf.read(data, {load_relative, &folder}, allocator, static_meshes)
 	case ".bvh":
 		source.kind = .BVH
 		scene, error = bvh.read(string(data))
 	case ".vmdl":
 		source.kind = .VMDL
-		error = open_vmdl(s, &source, string(data), engine_path, images, &notes)
+		error = open_vmdl(s, &source, string(data), engine_path, images, &notes, static_meshes)
 		// Set before returning: a deferred assignment to a named result is
 		// not what the caller gets.
 		source.notes = notes[:]
@@ -147,8 +160,11 @@ retarget_open :: proc(s: Services, path: string, allocator := context.allocator,
 		source.kind = .ANT
 		source.companion = companion(s, path, data)
 		scene, error = ant.read(data, read_companion(s, source.companion))
+	case ".obj":
+		source.kind = .OBJ
+		scene, error = open_obj(s, path, data, guess_up = !static_meshes)
 	case:
-		return {}, fmt.aprintf("%s: not a file the retargeter reads (FBX, glTF, GLB, BVH, VMDL, DMX, MDL, MMD, RenderWare or EA ANT)", filepath.base(path))
+		return {}, fmt.aprintf("%s: not a file the retargeter reads (FBX, glTF, GLB, OBJ, BVH, VMDL, DMX, MDL, MMD, RenderWare or EA ANT)", filepath.base(path))
 	}
 	note_companion(&source, &notes)
 	if error != "" {
@@ -727,7 +743,7 @@ merge_bones :: proc(b: ^Skeleton_Builder, skeleton: model.Skeleton, scale: f32, 
 }
 
 @(private)
-open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: string, images: bool, notes: ^[dynamic]string) -> (error: string) {
+open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: string, images: bool, notes: ^[dynamic]string, static_meshes := false) -> (error: string) {
 	source.roots = content_roots(s, source.path, engine_path)
 	content := Content{s, source.roots}
 	doc: vmdl.Model
@@ -746,25 +762,33 @@ open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: stri
 	unit_meters: f32
 	up_axis := model.Up_Axis.Z
 	meshes := make([dynamic]model.Mesh)
+	origins := make([dynamic]Mesh_Origin)
 	materials := make([dynamic]model.Material)
 	textures := make([dynamic]model.Texture_Source)
 	reports := make([dynamic]Material_Report)
 	material_of := make(map[string]int, 16, context.temp_allocator)
 	scenes := make(map[string]model.Scene, 8, context.temp_allocator)
+	missing := make(map[string]bool, 8, context.temp_allocator)
 	texture_folders := make([dynamic]string, context.temp_allocator)
 	append(&texture_folders, filepath.dir(source.path))
 
 	for render in doc.meshes {
 		file := resolve(s, source.roots, render.filename)
 		if file == "" {
-			append(notes, fmt.aprintf("mesh file %s was not found", render.filename))
+			// One note per file, however many meshes name it (a prop's gibs).
+			if !missing[render.filename] {
+				missing[render.filename] = true
+				append(notes, fmt.aprintf("mesh file %s was not found", render.filename))
+			}
 			continue
 		}
 		scene, cached := scenes[file]
 		if !cached {
 			extension := strings.to_lower(filepath.ext(file), context.temp_allocator)
-			if extension != ".fbx" && extension != ".dmx" {
-				append(notes, fmt.aprintf("mesh file %s: only FBX and DMX meshes are read", render.filename))
+			switch extension {
+			case ".fbx", ".dmx", ".obj", ".glb", ".gltf":
+			case:
+				append(notes, fmt.aprintf("mesh file %s: only FBX, DMX, OBJ and glTF meshes are read", render.filename))
 				continue
 			}
 			data, ok := s.files.read_file(file, context.allocator)
@@ -773,10 +797,16 @@ open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: stri
 				continue
 			}
 			scene_error: string
-			if extension == ".dmx" {
+			switch extension {
+			case ".dmx":
 				scene, scene_error = dmx.read(data)
-			} else {
-				scene, scene_error = fbx.read(data)
+			case ".obj":
+				scene, scene_error = open_obj(s, file, data, guess_up = !static_meshes)
+			case ".glb", ".gltf":
+				folder := Folder_Loader{s, filepath.dir(file)}
+				scene, scene_error = gltf.read(data, {load_relative, &folder}, context.allocator, static_meshes)
+			case:
+				scene, scene_error = fbx.read(data, context.allocator, static_meshes)
 			}
 			if scene_error != "" {
 				append(notes, fmt.aprintf("%s: %s", render.filename, scene_error))
@@ -801,10 +831,11 @@ open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: stri
 		}
 		bone_index := merge_bones(&builder, scene.skeleton, scale, align)
 		mesh_folder := filepath.dir(render.filename)
-		for mesh in scene.meshes {
+		for mesh, mesh_index in scene.meshes {
 			if !keeps(render, mesh.name) {
 				continue
 			}
+			append(&origins, Mesh_Origin{render = render, file = file, mesh = mesh_index})
 			out := mesh
 			out.positions = slice.clone(mesh.positions)
 			for &p in out.positions {
@@ -852,6 +883,7 @@ open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: stri
 		}
 	}
 	source.meshes = meshes[:]
+	source.mesh_origins = origins[:]
 	source.materials = materials[:]
 	source.textures = textures[:]
 	if images {
@@ -942,7 +974,7 @@ open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: stri
 			}
 		}
 	}
-	if len(builder.bones) == 0 {
+	if len(builder.bones) == 0 && !(static_meshes && len(source.meshes) > 0) {
 		return fmt.aprintf("%s: no skeleton found in its meshes, graph or animations", filepath.base(source.path))
 	}
 	source.skeleton = {
@@ -1642,7 +1674,7 @@ frame_alignment :: proc(onto: []model.Bone, skeleton: model.Skeleton, scale: f32
 format_of :: proc(path: string, data: []byte) -> string {
 	extension := strings.to_lower(filepath.ext(path), context.temp_allocator)
 	switch extension {
-	case ".fbx", ".glb", ".gltf", ".vrm", ".bvh", ".vmdl", ".mdl", ".dmx", ".pmx", ".pmd", ".vmd", ".vpd", ".dff", ".anm", ".an5", ".cba":
+	case ".fbx", ".glb", ".gltf", ".vrm", ".bvh", ".vmdl", ".mdl", ".dmx", ".obj", ".pmx", ".pmd", ".vmd", ".vpd", ".dff", ".anm", ".an5", ".cba":
 		return extension
 	}
 	head := string(data[:min(len(data), 32)])
@@ -1774,6 +1806,37 @@ note_companion :: proc(source: ^Retarget_Source, notes: ^[dynamic]string) {
 		} else {
 			append(notes, "no joint table (.json) beside the package: joints are numbered and unparented")
 		}
-	case .FBX, .GLTF, .BVH, .VMDL, .MDL, .DMX:
+	case .FBX, .GLTF, .BVH, .VMDL, .MDL, .DMX, .OBJ:
 	}
+}
+
+// An OBJ (with its MTL and the images it names) as a scene. guess_up turns
+// a model taller along Z than along Y upright, as a standing figure is; a
+// prop keeps the format's Y up (a long vehicle is not a tall one).
+@(private)
+open_obj :: proc(s: Services, path: string, data: []byte, guess_up := true) -> (scene: model.Scene, error: string) {
+	services := s
+	files := obj.Files {
+		read = proc(data: rawptr, path: string) -> (bytes: []byte, ok: bool) {
+			s := (^Services)(data)
+			return s.files.read_file(path, context.allocator)
+		},
+		exists = proc(data: rawptr, path: string) -> bool {
+			s := (^Services)(data)
+			return s.files.kind(path) == .File
+		},
+		list = proc(data: rawptr, folder: string, recursive: bool) -> []string {
+			s := (^Services)(data)
+			out := make([dynamic]string, context.temp_allocator)
+			list_folder(s^, folder, recursive, &out)
+			return out[:]
+		},
+		data = &services,
+	}
+	absolute := s.files.absolute_path(path, context.temp_allocator)
+	c, read_error := obj.read_character(data, filepath.stem(path), absolute, files, guess_up = guess_up)
+	if read_error != "" {
+		return {}, read_error
+	}
+	return obj.scene_of(c), ""
 }

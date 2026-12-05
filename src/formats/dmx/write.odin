@@ -147,17 +147,10 @@ write_model :: proc(skeleton: model.Skeleton, meshes: []model.Mesh, material_nam
 		}
 		set_floats(vertex_data, "normal$0", .Vector3_Array, flat(normals))
 		set_ints(vertex_data, "normal$0Indices", identity)
-		// The model's v grows downwards, as image rows do; a DMX's grows up.
-		uvs := make([][2]f32, vertices, context.temp_allocator)
-		if len(m.uvs) == vertices {
-			for uv, v in m.uvs {
-				uvs[v] = {uv.x, 1 - uv.y}
-			}
-		} else {
-			for &uv in uvs {
-				uv = {0, 1}
-			}
-		}
+		// v grows downwards in the model, as image rows do, and in a DMX
+		// whose flipVCoordinates is false (ModelDoc turns v over when it is
+		// true): written as it is. No coordinates are (0, 0).
+		uvs := len(m.uvs) == vertices ? m.uvs : make([][2]f32, vertices, context.temp_allocator)
 		set_floats(vertex_data, "texcoord$0", .Vector2_Array, flat(uvs))
 		set_ints(vertex_data, "texcoord$0Indices", identity)
 		if colored {

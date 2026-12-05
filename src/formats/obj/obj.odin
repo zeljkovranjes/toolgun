@@ -38,11 +38,12 @@ Part :: struct {
 }
 
 // Reads an OBJ into a character in canonical space (X left, Y up, Z
-// forward, centimetres).
-read_character :: proc(data: []byte, name, source_path: string, files: Files, allocator := context.allocator) -> (c: model.Imported_Character, error: string) {
+// forward, centimetres). guess_up turns a model taller along Z than along Y
+// upright (a Z-up scan of a standing figure); false keeps the format's Y up.
+read_character :: proc(data: []byte, name, source_path: string, files: Files, allocator := context.allocator, guess_up := true) -> (c: model.Imported_Character, error: string) {
 	context.allocator = allocator
 	failure: Error
-	c, failure = read(data, name, source_path, files)
+	c, failure = read(data, name, source_path, files, guess_up)
 	if message, failed := failure.?; failed {
 		return {}, message
 	}
@@ -56,7 +57,7 @@ Error :: union {
 }
 
 @(private)
-read :: proc(data: []byte, name, source_path: string, files: Files) -> (c: model.Imported_Character, error: Error) {
+read :: proc(data: []byte, name, source_path: string, files: Files, guess_up := true) -> (c: model.Imported_Character, error: Error) {
 	// The file's points and corners are only needed until the meshes are
 	// built: a heap of their own, freed at once. Each line's words go in the
 	// temp allocator, freed line by line, so a dense scan reads in about
@@ -250,7 +251,7 @@ read :: proc(data: []byte, name, source_path: string, files: Files) -> (c: model
 		}
 	}
 	extent := hi - lo
-	z_up := extent.z > extent.y * 1.5 && extent.z > extent.x * 0.7
+	z_up := guess_up && extent.z > extent.y * 1.5 && extent.z > extent.x * 0.7
 	height := z_up ? extent.z : extent.y
 	unit, authored := authored_unit.?
 	if !authored {

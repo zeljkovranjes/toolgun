@@ -81,6 +81,7 @@ Window :: enum {
 	Arm,
 	Weapon,
 	Ragdoll,
+	Lod,
 	Material,
 }
 

@@ -1303,7 +1303,7 @@ gltf_to_dmx :: proc(s: Services, path: string, data: []byte, material_names: []s
 		},
 	}
 	scene: model.Scene
-	if scene, error = gltf.read(data, loader, context.temp_allocator, static_mesh = true); error != "" {
+	if scene, error = gltf.read(data, loader, context.temp_allocator, allow_static = true); error != "" {
 		return
 	}
 	skeleton := scene.skeleton
@@ -1316,14 +1316,6 @@ gltf_to_dmx :: proc(s: Services, path: string, data: []byte, material_names: []s
 		}
 	} else if domain.skeleton_scaled(skeleton) {
 		skeleton = domain.rigid_skeleton(skeleton, context.temp_allocator)
-	}
-	// ModelDoc reads a DMX's v from the top, as glTF has it, and the writer
-	// turns v over (the Rigger's meshes come v-up): turned first, it lands as
-	// the file had it. Unturned, the Lantern's post took its lamp's texels.
-	for m in scene.meshes {
-		for &uv in m.uvs {
-			uv.y = 1 - uv.y
-		}
 	}
 	return dmx.write_model(skeleton, scene.meshes, material_names, name, allocator = context.temp_allocator), skeleton.unit_meters, ""
 }

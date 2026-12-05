@@ -10,6 +10,7 @@ Tool :: enum {
 	Arm_Retargeter,
 	Weapon_Importer,
 	Ragdoll,
+	Lod,
 	Material,
 }
 
@@ -45,6 +46,11 @@ TOOLS := [Tool]Tool_Info {
 		name = "Ragdoll and hitboxes",
 		summary = "Fits physics bodies, joints with limits and hitboxes to any rigged character, so it can ragdoll and take damage.",
 		key = "ragdoll",
+	},
+	.Lod = {
+		name = "LODs and collision",
+		summary = "Makes levels of detail and convex collision for any model, from a quick prop to a million-triangle scan.",
+		key = "lod",
 	},
 	.Material = {
 		name = "Material converter",

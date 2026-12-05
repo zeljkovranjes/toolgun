@@ -92,6 +92,8 @@ Export_Options :: struct {
 	dry_run: bool,
 	// Mirrored and additive variants written beside every clip.
 	variants: Clip_Variants,
+	// The file may be a prop without bones (LODs and collision's).
+	static_meshes: bool,
 }
 
 // Makes vmdl_path, a model that must not exist yet, from source_path's
@@ -110,7 +112,7 @@ retarget_export :: proc(s: Services, source_path, vmdl_path: string, options: Ex
 	if s.files.kind(out) != .Missing {
 		return {}, fmt.aprintf("%s exists; export never overwrites a file: choose a new name, or add clips to it with retarget append", out)
 	}
-	source, open_error := retarget_open(s, source_path, allocator, engine_path)
+	source, open_error := retarget_open(s, source_path, allocator, engine_path, static_meshes = options.static_meshes)
 	if open_error != "" {
 		return {}, open_error
 	}

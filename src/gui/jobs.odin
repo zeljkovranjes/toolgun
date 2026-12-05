@@ -81,6 +81,10 @@ Job_Kind :: enum {
 	// Ragdoll and hitboxes: a model read and mapped; a ragdoll written.
 	Ragdoll_Open,
 	Ragdoll_Write,
+	// LODs and collision: a model read; levels and collision made; written.
+	Lod_Open,
+	Lod_Build,
+	Lod_Write,
 	// The Material converter: sources read; thumbnails; a material's maps
 	// for the preview; a conversion.
 	Material_Scan,
@@ -162,6 +166,7 @@ Job :: struct {
 	// The Weapon Importer's inputs and results.
 	weapon:            Weapon_Job,
 	ragdoll:           Ragdoll_Job,
+	lod:               Lod_Job,
 	material:          Material_Job,
 	move:      usecases.Move_Options,
 	move_plan: usecases.Move_Plan,
@@ -396,6 +401,8 @@ job_run :: proc(job: ^Job) {
 		weapon_job_run(job, s)
 	case .Ragdoll_Open, .Ragdoll_Write:
 		ragdoll_job_run(job, s)
+	case .Lod_Open, .Lod_Build, .Lod_Write:
+		lod_job_run(job, s)
 	case .Material_Scan, .Material_Thumbs, .Material_Preview, .Material_Convert:
 		material_job_run(job, s)
 	case .Smart_Port:

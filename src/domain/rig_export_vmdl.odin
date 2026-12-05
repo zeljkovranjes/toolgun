@@ -128,9 +128,9 @@ rig_export_dmx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials
 				normal = rig_normalize(m.corner_normals[k])
 			}
 			out.normals[i] = normal
-			// The writer flips v: canonical v is up, a DMX's v is down. No
-			// coordinates are written as (0, 0), as the library does.
-			out.uvs[i] = len(m.corner_uvs) > 0 ? m.corner_uvs[k] : {0, 1}
+			// Canonical v is up; a model's (and the DMX writer's) grows
+			// downwards. No coordinates are (0, 0), as the library does.
+			out.uvs[i] = len(m.corner_uvs) > 0 ? [2]f32{m.corner_uvs[k].x, 1 - m.corner_uvs[k].y} : {}
 			if len(m.corner_colors) > 0 {
 				out.colors[i] = m.corner_colors[k]
 			}

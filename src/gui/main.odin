@@ -156,6 +156,8 @@ window_close :: proc(kind: Window) {
 		weapon_window_closed()
 	case .Ragdoll:
 		ragdoll_window_closed()
+	case .Lod:
+		lod_window_closed()
 	case .Material:
 		material_window_closed()
 	}
@@ -335,6 +337,8 @@ window_frame :: proc(w: ^Ui) {
 		weapon_frame()
 	case .Ragdoll:
 		ragdoll_frame()
+	case .Lod:
+		lod_frame()
 	case .Material:
 		material_frame()
 	}

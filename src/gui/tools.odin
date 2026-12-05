@@ -94,6 +94,8 @@ tool_is_open :: proc(tool: presenters.Tool) -> bool {
 		return windows[.Weapon].window != nil
 	case .Ragdoll:
 		return windows[.Ragdoll].window != nil
+	case .Lod:
+		return windows[.Lod].window != nil
 	case .Material:
 		return windows[.Material].window != nil
 	}
@@ -113,6 +115,8 @@ tool_open :: proc(tool: presenters.Tool) {
 		weapon_open_window()
 	case .Ragdoll:
 		ragdoll_open_window()
+	case .Lod:
+		lod_open_window()
 	case .Material:
 		material_open_window()
 	}
