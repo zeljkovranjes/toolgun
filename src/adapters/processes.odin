@@ -35,6 +35,24 @@ running_executables :: proc(allocator: runtime.Allocator) -> []string {
 	return list[:]
 }
 
+// Every running program this user can see, with its command line.
+@(private)
+running_programs :: proc(allocator: runtime.Allocator) -> []usecases.Running_Program {
+	pids, err := os.process_list(context.temp_allocator)
+	if err != nil {
+		return nil
+	}
+	list := make([dynamic]usecases.Running_Program, 0, len(pids), allocator)
+	for pid in pids {
+		info, _ := os.process_info_by_pid(pid, {.Executable_Path, .Command_Line}, context.temp_allocator)
+		if info.executable_path == "" && info.command_line == "" {
+			continue
+		}
+		append(&list, usecases.Running_Program{pid = pid, executable = strings.clone(info.executable_path, allocator), command_line = strings.clone(info.command_line, allocator)})
+	}
+	return list[:]
+}
+
 // The environment of the first of names that runs, by executable file name.
 // Linux reads it from /proc; elsewhere no program's environment is read.
 @(private)

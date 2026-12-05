@@ -1,0 +1,873 @@
+package usecases
+
+import "base:runtime"
+import "core:fmt"
+import "core:path/filepath"
+import "core:slice"
+import "core:strconv"
+import "core:strings"
+import "core:sync"
+import "core:thread"
+import "core:time"
+
+import "../domain"
+import ac "../domain/assetcheck"
+import mat "../domain/material"
+import "../formats/model"
+import "../formats/texture"
+
+// Asset check's fixes, the engine's compiler, and undoing a fix run. Every
+// change goes into a journal under <project>/.toolgun/asset-check/<time>:
+// a copy of each file before it was changed, each file moved to the
+// quarantine, each file made. Undo plays it backwards.
+
+// ---- the compiler -------------------------------------------------------------------------
+
+Compile_Outcome :: struct {
+	file:   string,
+	result: ac.Compile_Result,
+}
+
+// Compiles assets (absolute files) with the engine: through the editor
+// when it has the project open (its MCP, through sbox-cli), else with the
+// install's content worker, several at once. compiler names the one used;
+// error says why none could run.
+asset_compile :: proc(s: Services, engine, project_dir: string, settings: domain.Project_Settings, roots: []ac.Root, files: []string, threads: int, progress: ^Progress) -> (compiler: string, results: []Compile_Outcome, error: string) {
+	if engine == "" {
+		return "", nil, "no s&box install: nothing to compile with"
+	}
+	managed := join({engine, "bin", "managed"}, context.temp_allocator)
+	if pid := editor_with_project(s, project_dir); pid > 0 {
+		cli := join({managed, ODIN_OS == .Windows ? "sbox-cli.exe" : "sbox-cli"}, context.temp_allocator)
+		if s.files.kind(cli) == .File {
+			if out, ok := compile_in_editor(s, cli, pid, project_dir, files, progress); ok {
+				return "editor", out, ""
+			}
+		}
+	}
+	worker := join({managed, ODIN_OS == .Windows ? "contentworker.exe" : "contentworker"}, context.temp_allocator)
+	if s.files.kind(worker) != .File {
+		if s.files.kind(join({managed, "contentworker.exe"}, context.temp_allocator)) == .File {
+			return "", nil, "the install's content worker is the Windows build's: open the project in the s&box editor to compile it there, or check with a native install"
+		}
+		return "", nil, fmt.aprintf("%s has no content worker (bin/managed/contentworker)", engine)
+	}
+	return "contentworker", compile_with_worker(s, worker, engine, settings, roots, files, threads, progress), ""
+}
+
+// The editor (sbox-dev) that has this project open, by its command line.
+@(private = "file")
+editor_with_project :: proc(s: Services, project_dir: string) -> int {
+	if s.processes.list == nil {
+		return 0
+	}
+	for p in s.processes.list(context.temp_allocator) {
+		base := strings.to_lower(filepath.base(forward(p.executable)), context.temp_allocator)
+		if base != "sbox-dev" && base != "sbox-dev.exe" {
+			continue
+		}
+		line := forward(p.command_line)
+		if strings.contains(line, project_dir) {
+			return p.pid
+		}
+	}
+	return 0
+}
+
+@(private = "file")
+Worker_Job :: struct {
+	file:   string,
+	lines:  [dynamic]string,
+	exit:   int,
+	error:  string,
+}
+
+@(private = "file")
+Worker_Run :: struct {
+	s:        Services,
+	command:  []string,
+	engine:   string,
+	jobs:     []Worker_Job,
+	next:     int,
+	progress: ^Progress,
+}
+
+@(private = "file")
+compile_with_worker :: proc(s: Services, worker, engine: string, settings: domain.Project_Settings, roots: []ac.Root, files: []string, threads: int, progress: ^Progress) -> []Compile_Outcome {
+	// Mounts as the editor has them: the engine's content first, the
+	// project last.
+	mounts := make([dynamic]string, context.temp_allocator)
+	#reverse for root in roots {
+		name := root.name
+		if root.kind == .Project {
+			name = settings.ident != "" ? settings.ident : "project"
+		}
+		append(&mounts, fmt.tprintf("%s|%s", name, root.folder))
+	}
+	search := strings.join(mounts[:], ";", context.temp_allocator)
+	run := Worker_Run {
+		s        = s,
+		command  = {worker, "-testmode", "-ignorecontentasserts", "-searchpaths", search, "-compile", ""},
+		engine   = engine,
+		jobs     = make([]Worker_Job, len(files)),
+		progress = progress,
+	}
+	for f, i in files {
+		run.jobs[i] = {file = f, lines = make([dynamic]string)}
+	}
+	n := threads
+	if n <= 0 {
+		// Each worker runs its own threads: a few at once fill the machine.
+		n = max(1, (s.system.threads != nil ? s.system.threads() : 4) / 4)
+	}
+	n = clamp(n, 1, min(8, len(files)))
+	work :: proc(run: ^Worker_Run) {
+		for {
+			if progress_cancelled(run.progress) {
+				return
+			}
+			i := sync.atomic_add(&run.next, 1)
+			if i >= len(run.jobs) {
+				return
+			}
+			job := &run.jobs[i]
+			command := slice.clone(run.command, context.temp_allocator)
+			command[len(command) - 1] = job.file
+			on_line :: proc(data: rawptr, line: string) {
+				job := (^Worker_Job)(data)
+				append(&job.lines, strings.clone(line))
+			}
+			job.exit, job.error = run.s.processes.run(command, run.engine, {on_line, job}, run.progress)
+			progress_step(run.progress)
+		}
+	}
+	pool := make([]^thread.Thread, n, context.temp_allocator)
+	for &t in pool {
+		t = thread.create_and_start_with_poly_data(&run, work, context)
+	}
+	for t in pool {
+		thread.join(t)
+		thread.destroy(t)
+	}
+	out := make([]Compile_Outcome, len(files))
+	for job, i in run.jobs {
+		out[i] = {file = job.file, result = worker_result(s, job)}
+	}
+	return out
+}
+
+// What a content worker's log says: an error line, its line number.
+@(private = "file")
+worker_result :: proc(s: Services, job: Worker_Job) -> ac.Compile_Result {
+	r := ac.Compile_Result{compiler = "contentworker"}
+	if job.error != "" {
+		r.message = job.error
+		return r
+	}
+	problems := make([dynamic]string, context.temp_allocator)
+	for raw in job.lines {
+		line := strings.trim_space(raw)
+		if line == "" || strings.contains(line, "Source2Shutdown") || strings.contains(line, "ShutdownSource2Logging") || strings.has_suffix(line, "[FAIL]") {
+			continue
+		}
+		message := strip_log_prefix(line)
+		lower := strings.to_lower(message, context.temp_allocator)
+		if strings.contains(lower, "0 error") || strings.contains(lower, "0 warning") {
+			continue
+		}
+		for word in ([?]string{"error", "fail", "couldn't", "cannot", "can't", "unable", "missing", "invalid", "does not exist"}) {
+			if strings.contains(lower, word) {
+				append(&problems, message)
+				break
+			}
+		}
+	}
+	compiled := s.files.kind(strings.concatenate({job.file, "_c"}, context.temp_allocator)) == .File
+	r.ok = job.exit == 0 && compiled && len(problems) == 0
+	if !r.ok {
+		switch {
+		case len(problems) > 0:
+			// The engine's own words, the most specific first: the last line
+			// repeats the first's outcome.
+			r.message = strings.clone(problems[0])
+			if len(problems) > 1 && strings.has_prefix(problems[0], "Warning!") {
+				r.message = strings.clone(problems[1])
+			}
+		case !compiled:
+			r.message = fmt.aprintf("it wrote no compiled file (exit code %d)", job.exit)
+		case:
+			r.message = fmt.aprintf("exit code %d", job.exit)
+		}
+		for p in problems {
+			if n := line_number(p); n > 0 {
+				r.line = n
+				break
+			}
+		}
+	}
+	return r
+}
+
+// "03:51:22 engine/R Error during compile: ..." -> "Error during compile: ...".
+@(private = "file")
+strip_log_prefix :: proc(line: string) -> string {
+	l := line
+	if len(l) > 9 && l[2] == ':' && l[5] == ':' && l[8] == ' ' {
+		l = l[9:]
+		if space := strings.index_byte(l, ' '); space > 0 && space < 24 && !strings.contains(l[:space], ":") {
+			l = strings.trim_left_space(l[space:])
+		}
+	}
+	return l
+}
+
+@(private = "file")
+line_number :: proc(text: string) -> int {
+	lower := strings.to_lower(text, context.temp_allocator)
+	i := strings.index(lower, "line ")
+	if i < 0 {
+		return 0
+	}
+	rest := lower[i + 5:]
+	end := 0
+	for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
+		end += 1
+	}
+	n, _ := strconv.parse_int(rest[:end])
+	return n
+}
+
+// Compiles through the editor that has the project open: run_csharp
+// compiles each asset as the editor's asset browser does and says how it
+// went; a failure's message is read from the editor's console.
+@(private = "file")
+compile_in_editor :: proc(s: Services, cli: string, pid: int, project_dir: string, files: []string, progress: ^Progress) -> (out: []Compile_Outcome, ok: bool) {
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, "var sb = new System.Text.StringBuilder(); foreach ( var p in new string[] {")
+	for f, i in files {
+		if i > 0 {
+			strings.write_string(&b, ", ")
+		}
+		strings.write_string(&b, "@\"")
+		escaped, _ := strings.replace_all(f, "\"", "\"\"", context.temp_allocator)
+		strings.write_string(&b, escaped)
+		strings.write_string(&b, "\"")
+	}
+	strings.write_string(&b, "} ) { var a = Editor.AssetSystem.FindByPath( p ); if ( a == null ) { sb.Append( \"TGASSET|\" + p + \"|missing|\" ); continue; } var ok = a.Compile( true ); sb.Append( \"TGASSET|\" + p + \"|\" + (ok && !a.IsCompileFailed ? \"ok\" : \"failed\") + \"|\" ); } return sb.ToString();")
+	arguments := fmt.tprintf("{{\"code\": %s}}", json_quote(strings.to_string(b)))
+	lines := make([dynamic]string, context.temp_allocator)
+	on_line :: proc(data: rawptr, line: string) {
+		append((^[dynamic]string)(data), strings.clone(line, context.temp_allocator))
+	}
+	code, error := s.processes.run({cli, "--connect", fmt.tprintf("%d", pid), "--request-timeout", "1800", "--call", "run_csharp", arguments}, project_dir, {on_line, &lines}, progress)
+	if error != "" || code != 0 {
+		return nil, false
+	}
+	text := strings.join(lines[:], "\n", context.temp_allocator)
+	results := make([dynamic]Compile_Outcome)
+	for part in strings.split(text, "TGASSET|", context.temp_allocator)[1:] {
+		fields := strings.split_n(part, "|", 3, context.temp_allocator)
+		if len(fields) < 2 {
+			continue
+		}
+		file, _ := strings.replace_all(fields[0], "\\\\", "\\", context.temp_allocator)
+		r := ac.Compile_Result{compiler = "editor", ok = fields[1] == "ok"}
+		if fields[1] == "missing" {
+			r.message = "the editor has no asset at this path"
+		} else if !r.ok {
+			r.message = editor_console_error(s, cli, pid, project_dir, filepath.base(file))
+		}
+		append(&results, Compile_Outcome{file = strings.clone(file), result = r})
+	}
+	return results[:], len(results) > 0
+}
+
+// The editor console's last error naming a file.
+@(private = "file")
+editor_console_error :: proc(s: Services, cli: string, pid: int, project_dir, name: string) -> string {
+	lines := make([dynamic]string, context.temp_allocator)
+	on_line :: proc(data: rawptr, line: string) {
+		append((^[dynamic]string)(data), strings.clone(line, context.temp_allocator))
+	}
+	arguments := fmt.tprintf("{{\"limit\": 20, \"minimumLevel\": \"Warning\", \"filter\": %s}}", json_quote(name))
+	_, _ = s.processes.run({cli, "--connect", fmt.tprintf("%d", pid), "--call", "read_console", arguments}, project_dir, {on_line, &lines}, nil)
+	#reverse for l in lines {
+		lower := strings.to_lower(l, context.temp_allocator)
+		if strings.contains(lower, "error") || strings.contains(lower, "fail") || strings.contains(lower, "missing") {
+			return strings.clone(strings.trim_space(l))
+		}
+	}
+	return "the editor says it failed; its console has the details"
+}
+
+@(private = "file")
+json_quote :: proc(s: string) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_byte(&b, '"')
+	for c in transmute([]byte)s {
+		switch c {
+		case '"':
+			strings.write_string(&b, "\\\"")
+		case '\\':
+			strings.write_string(&b, "\\\\")
+		case '\n':
+			strings.write_string(&b, "\\n")
+		case '\t':
+			strings.write_string(&b, "\\t")
+		case:
+			strings.write_byte(&b, c)
+		}
+	}
+	strings.write_byte(&b, '"')
+	return strings.to_string(b)
+}
+
+// ---- fixes --------------------------------------------------------------------------------
+
+Asset_Fix_Request :: struct {
+	// Indices into the report's findings; their fixes are applied.
+	findings: []int,
+	engine:   string,
+	dry_run:  bool,
+	threads:  int,
+}
+
+Asset_Fix_Result :: struct {
+	// What was done, one line each, and what could not be.
+	done:       [dynamic]string,
+	errors:     [dynamic]string,
+	journal:    string,
+	quarantine: string,
+	edits:      int,
+	moved:      int,
+	downscaled: int,
+	lods:       int,
+	compiled:   []Compile_Outcome,
+	seconds:    f64,
+}
+
+// The fixes a list of findings would make, as the confirmation lists them.
+asset_fix_plan :: proc(report: ^Asset_Check_Report, findings: []int, allocator := context.allocator) -> []string {
+	out := make([dynamic]string, allocator)
+	for i in findings {
+		f := report.findings[i]
+		if f.fix.kind != .None && f.fix.description != "" {
+			append(&out, f.fix.description)
+		}
+	}
+	return out[:]
+}
+
+// Applies the fixes of the findings chosen, journaled for undo.
+asset_check_fix :: proc(s: Services, report: ^Asset_Check_Report, request: Asset_Fix_Request, progress: ^Progress = nil) -> (result: Asset_Fix_Result, error: string) {
+	start := time.tick_now()
+	result.done = make([dynamic]string)
+	result.errors = make([dynamic]string)
+	stamp := backup_stamp()
+	base := join({report.project_dir, ".toolgun", "asset-check", stamp})
+	for n := 2; s.files.kind(base) != .Missing; n += 1 {
+		base = join({report.project_dir, ".toolgun", "asset-check", fmt.tprintf("%s-%d", stamp, n)})
+	}
+	j := Journal{s = s, folder = base, lines = make([dynamic]string), dry_run = request.dry_run}
+	result.journal = base
+	result.quarantine = join({base, "quarantine"})
+
+	fixes := make([dynamic]ac.Fix, context.temp_allocator)
+	for i in request.findings {
+		if i >= 0 && i < len(report.findings) && report.findings[i].fix.kind != .None {
+			append(&fixes, report.findings[i].fix)
+		}
+	}
+	if len(fixes) == 0 {
+		return result, "nothing to fix: none of the findings chosen has a fix"
+	}
+	if !request.dry_run && !s.files.make_directory(base) {
+		return result, fmt.aprintf("cannot make %s", base)
+	}
+
+	// Text edits first, file by file, from the end of each file back.
+	edits := make([dynamic]ac.Text_Edit, context.temp_allocator)
+	for f in fixes {
+		for e in f.edits {
+			append(&edits, e)
+		}
+	}
+	apply_edits(&j, edits[:], &result)
+
+	// Images written smaller.
+	for f in fixes {
+		if f.kind == .Downscale {
+			downscale(&j, f, &result)
+		}
+	}
+
+	// Levels of detail and collision, one run of the LOD tool per model.
+	Lod_Ask :: struct {
+		levels, collision: bool,
+	}
+	lods := make(map[string]Lod_Ask, 8, context.temp_allocator)
+	for f in fixes {
+		if f.kind == .Lod && len(f.files) > 0 {
+			ask := lods[f.files[0]]
+			ask.levels ||= f.levels
+			ask.collision ||= f.collision
+			lods[f.files[0]] = ask
+		}
+	}
+	for model_file, ask in lods {
+		make_lods(&j, model_file, ask.levels, ask.collision, request.engine, &result)
+	}
+
+	// Files moved aside, after everything that read them.
+	for f in fixes {
+		if f.kind != .Quarantine {
+			continue
+		}
+		for file in f.files {
+			if s.files.kind(file) == .Missing {
+				continue
+			}
+			rel := file
+			if prefix := strings.concatenate({report.project_dir, "/"}, context.temp_allocator); strings.has_prefix(forward(file), prefix) {
+				rel = forward(file)[len(prefix):]
+			}
+			to := join({result.quarantine, rel})
+			if journal_move(&j, file, to) {
+				result.moved += 1
+			} else {
+				append(&result.errors, fmt.aprintf("cannot move %s to %s", file, to))
+			}
+		}
+		append(&result.done, f.description)
+	}
+
+	// Compiles last: what was asked, and every edited file that compiles.
+	compile_files := make([dynamic]string, context.temp_allocator)
+	seen := make(map[string]bool, 16, context.temp_allocator)
+	for f in fixes {
+		if f.kind == .Compile {
+			for file in f.files {
+				if !seen[file] {
+					seen[file] = true
+					append(&compile_files, file)
+				}
+			}
+		}
+	}
+	for e in edits {
+		info, known := ac.extension_info(ac.extension_of(e.file))
+		if known && info.compiles && !seen[e.file] && s.files.kind(e.file) == .File {
+			seen[e.file] = true
+			append(&compile_files, e.file)
+		}
+	}
+	if len(compile_files) > 0 && !request.dry_run {
+		project, _, _ := load_project(s, report.sbproj, context.temp_allocator)
+		settings := domain.project_settings(project, context.temp_allocator)
+		compiler, outcomes, compile_error := asset_compile(s, request.engine, report.project_dir, settings, report.index.roots, compile_files[:], request.threads, progress)
+		if compile_error != "" {
+			append(&result.errors, compile_error)
+		}
+		result.compiled = outcomes
+		ok := 0
+		for o in outcomes {
+			if o.result.ok {
+				ok += 1
+			} else {
+				append(&result.errors, fmt.aprintf("%s: %s", filepath.base(o.file), o.result.message))
+			}
+		}
+		if len(outcomes) > 0 {
+			append(&result.done, fmt.aprintf("Compiled %d of %d with %s", ok, len(outcomes), compiler))
+		}
+	}
+	if !request.dry_run {
+		journal_save(&j)
+	}
+	result.seconds = time.duration_seconds(time.tick_since(start))
+	return result, ""
+}
+
+// The changes of one fix run, written as it goes: edit FILE BACKUP, move
+// FROM TO, create FILE.
+@(private = "file")
+Journal :: struct {
+	s:       Services,
+	folder:  string,
+	lines:   [dynamic]string,
+	backups: int,
+	dry_run: bool,
+}
+
+@(private = "file")
+JOURNAL_FILE :: "journal.tsv"
+
+@(private = "file")
+journal_backup :: proc(j: ^Journal, file: string) -> bool {
+	if j.dry_run {
+		return true
+	}
+	j.backups += 1
+	backup := join({j.folder, "backup", fmt.tprintf("%d-%s", j.backups, filepath.base(file))})
+	if !j.s.files.make_directory(filepath.dir(backup)) || !j.s.files.copy_file(file, backup) {
+		return false
+	}
+	append(&j.lines, fmt.aprintf("edit\t%s\t%s", file, backup))
+	journal_save(j)
+	return true
+}
+
+@(private = "file")
+journal_move :: proc(j: ^Journal, from, to: string) -> bool {
+	if j.dry_run {
+		return true
+	}
+	if !j.s.files.make_directory(filepath.dir(to)) || !j.s.files.rename(from, to) {
+		return false
+	}
+	append(&j.lines, fmt.aprintf("move\t%s\t%s", from, to))
+	journal_save(j)
+	return true
+}
+
+@(private = "file")
+journal_create :: proc(j: ^Journal, file: string) {
+	if j.dry_run {
+		return
+	}
+	append(&j.lines, fmt.aprintf("create\t%s", file))
+	journal_save(j)
+}
+
+@(private = "file")
+journal_save :: proc(j: ^Journal) {
+	text := strings.concatenate({strings.join(j.lines[:], "\n", context.temp_allocator), "\n"}, context.temp_allocator)
+	_ = j.s.files.write_file(join({j.folder, JOURNAL_FILE}, context.temp_allocator), transmute([]byte)text)
+}
+
+@(private = "file")
+apply_edits :: proc(j: ^Journal, edits: []ac.Text_Edit, result: ^Asset_Fix_Result) {
+	s := j.s
+	by_file := make(map[string][dynamic]ac.Text_Edit, 16, context.temp_allocator)
+	for e in edits {
+		list, has := &by_file[e.file]
+		if !has {
+			by_file[e.file] = make([dynamic]ac.Text_Edit, context.temp_allocator)
+			list = &by_file[e.file]
+		}
+		duplicate := false
+		for other in list {
+			duplicate ||= other.offset == e.offset && other.length == e.length
+		}
+		if !duplicate {
+			append(list, e)
+		}
+	}
+	files := make([dynamic]string, context.temp_allocator)
+	for f in by_file {
+		append(&files, f)
+	}
+	slice.sort(files[:])
+	for file in files {
+		list := by_file[file]
+		slice.sort_by(list[:], proc(a, b: ac.Text_Edit) -> bool {return a.offset > b.offset})
+		data, ok := s.files.read_file(file, context.temp_allocator)
+		if !ok {
+			append(&result.errors, fmt.aprintf("cannot read %s", file))
+			continue
+		}
+		text := string(data)
+		b := strings.builder_make(0, len(text) + 256, context.temp_allocator)
+		out := text
+		changed := 0
+		previous := len(text) + 1
+		for e in list {
+			if e.offset < 0 || e.offset + e.length > len(out) || e.offset + e.length > previous {
+				append(&result.errors, fmt.aprintf("%s changed since the check: %s was not replaced", filepath.base(file), e.old))
+				continue
+			}
+			current := out[e.offset:][:e.length]
+			unescaped, _ := strings.replace_all(current, "\\\\", "\\", context.temp_allocator)
+			if current != e.old && unescaped != e.old {
+				append(&result.errors, fmt.aprintf("%s changed since the check: line with %s differs", filepath.base(file), e.old))
+				continue
+			}
+			strings.builder_reset(&b)
+			strings.write_string(&b, out[:e.offset])
+			strings.write_string(&b, e.new)
+			strings.write_string(&b, out[e.offset + e.length:])
+			out = strings.clone(strings.to_string(b), context.temp_allocator)
+			previous = e.offset
+			changed += 1
+		}
+		if changed == 0 {
+			continue
+		}
+		if !journal_backup(j, file) {
+			append(&result.errors, fmt.aprintf("cannot back up %s, so it was left as it was", file))
+			continue
+		}
+		if !j.dry_run && !s.files.write_file(file, transmute([]byte)out) {
+			append(&result.errors, fmt.aprintf("cannot write %s", file))
+			continue
+		}
+		result.edits += changed
+		append(&result.done, fmt.aprintf("Edited %s (%d %s)", filepath.base(file), changed, changed == 1 ? "change" : "changes"))
+	}
+}
+
+// Writes an image at a smaller size: PNG and TGA in place, other formats
+// as a PNG beside them (the fix's edits point the references at it, and
+// the original goes to the quarantine).
+@(private = "file")
+downscale :: proc(j: ^Journal, f: ac.Fix, result: ^Asset_Fix_Result) {
+	s := j.s
+	if len(f.files) == 0 {
+		return
+	}
+	file := f.files[0]
+	data, ok := s.files.read_file(file, context.temp_allocator)
+	if !ok {
+		append(&result.errors, fmt.aprintf("cannot read %s", file))
+		return
+	}
+	img, decoded := texture.decode(data, file, 1 << 16, context.temp_allocator)
+	if !decoded {
+		img, decoded = texture.decode_more(data, file, context.temp_allocator)
+	}
+	if !decoded {
+		append(&result.errors, fmt.aprintf("cannot decode %s to downscale it", filepath.base(file)))
+		return
+	}
+	mat.init_tables()
+	w, h := mat.fitted_size(img.width, img.height, f.size)
+	kind := mat.Pixel_Kind.Srgb
+	switch f.pixels {
+	case "normal":
+		kind = .Normal
+	case "linear":
+		kind = .Linear
+	}
+	small := mat.resize(img, w, h, kind, context.temp_allocator)
+	ext := strings.to_lower(filepath.ext(file), context.temp_allocator)
+	out := file
+	bytes: []byte
+	switch ext {
+	case ".tga":
+		bytes = texture.encode_tga(small, context.temp_allocator)
+	case ".png":
+		bytes = texture.encode_png(small, allocator = context.temp_allocator)
+	case:
+		out = strings.concatenate({strings.trim_suffix(file, filepath.ext(file)), ".png"})
+		bytes = texture.encode_png(small, allocator = context.temp_allocator)
+	}
+	if out == file {
+		if !journal_backup(j, file) {
+			append(&result.errors, fmt.aprintf("cannot back up %s, so it was left as it was", file))
+			return
+		}
+	} else if s.files.kind(out) != .Missing {
+		append(&result.errors, fmt.aprintf("%s exists: %s was not written smaller", out, filepath.base(file)))
+		return
+	}
+	if !j.dry_run && !s.files.write_file(out, bytes) {
+		append(&result.errors, fmt.aprintf("cannot write %s", out))
+		return
+	}
+	if out != file {
+		journal_create(j, out)
+		to := join({j.folder, "quarantine", filepath.base(file)})
+		_ = journal_move(j, file, to)
+	}
+	result.downscaled += 1
+	append(&result.done, fmt.aprintf("Wrote %s at %d x %d (was %d x %d)", filepath.base(out), w, h, img.width, img.height))
+}
+
+// The LOD tool on a model, written into it (journaled: the model's text
+// and every file the tool makes).
+@(private = "file")
+make_lods :: proc(j: ^Journal, model_file: string, levels, collision: bool, engine: string, result: ^Asset_Fix_Result) {
+	s := j.s
+	session, open_error := lod_open(s, model_file, engine, allocator = context.temp_allocator)
+	if open_error != "" {
+		append(&result.errors, fmt.aprintf("%s: %s", filepath.base(model_file), open_error))
+		return
+	}
+	options: Lod_Options
+	options.no_lods = !levels
+	options.max_error = LOD_MAX_ERROR
+	options.collision = domain.COLLISION_DEFAULTS
+	if !collision || session.skinned {
+		options.collision.mode = .None
+	}
+	if options.no_lods && options.collision.mode == .None {
+		append(&result.errors, fmt.aprintf("%s: a skinned model's collision is its ragdoll (toolgun ragdoll)", filepath.base(model_file)))
+		return
+	}
+	built := lod_build(session, options, context.temp_allocator)
+	if !journal_backup(j, model_file) {
+		append(&result.errors, fmt.aprintf("cannot back up %s, so it was left as it was", model_file))
+		return
+	}
+	// What the tool will write, so undo removes only the files it made.
+	planned, _ := lod_write(s, session, built, {dry_run = true, no_backup = true}, engine, context.temp_allocator)
+	existed := make(map[string]bool, 8, context.temp_allocator)
+	for out in planned.files {
+		existed[out.path] = s.files.kind(out.path) != .Missing
+		if existed[out.path] && out.path != model_file {
+			_ = journal_backup(j, out.path)
+		}
+	}
+	written, write_error := lod_write(s, session, built, {dry_run = j.dry_run, no_backup = true}, engine, context.temp_allocator)
+	for out in written.files {
+		if !existed[out.path] {
+			journal_create(j, out.path)
+		}
+	}
+	if write_error != "" {
+		append(&result.errors, fmt.aprintf("%s: %s", filepath.base(model_file), write_error))
+		return
+	}
+	result.lods += 1
+	append(&result.done, fmt.aprintf("Made %s%s%s for %s", levels ? fmt.tprintf("%d levels of detail", len(built.levels)) : "", levels && options.collision.mode != .None ? " and " : "", options.collision.mode != .None ? fmt.tprintf("%d collision shapes", len(built.shapes)) : "", filepath.base(model_file)))
+}
+
+// ---- undo ---------------------------------------------------------------------------------
+
+Asset_Undo_Result :: struct {
+	journal:  string,
+	restored: int,
+	errors:   [dynamic]string,
+}
+
+// Undoes the last fix run of a project: its edits restored, its moved files
+// put back, the files it made removed. The run's folder is kept, marked
+// undone.
+asset_check_undo :: proc(s: Services, path: string) -> (result: Asset_Undo_Result, error: string) {
+	sbproj, find_error, found := find_project(s, path)
+	if !found {
+		return result, find_error
+	}
+	folder := join({forward(filepath.dir(sbproj)), ".toolgun", "asset-check"})
+	entries, _ := s.files.list_directory(folder, context.temp_allocator)
+	names := make([dynamic]string, context.temp_allocator)
+	for e in entries {
+		if e.kind == .Directory && !strings.has_suffix(e.name, ".undone") {
+			append(&names, e.name)
+		}
+	}
+	if len(names) == 0 {
+		return result, fmt.aprintf("no asset check fix to undo in %s", folder)
+	}
+	slice.sort(names[:])
+	run := join({folder, names[len(names) - 1]})
+	result.journal = run
+	result.errors = make([dynamic]string)
+	data, ok := s.files.read_file(join({run, JOURNAL_FILE}, context.temp_allocator), context.temp_allocator)
+	if !ok {
+		return result, fmt.aprintf("%s has no journal", run)
+	}
+	lines := strings.split_lines(strings.trim_space(string(data)), context.temp_allocator)
+	#reverse for line in lines {
+		fields := strings.split(line, "\t", context.temp_allocator)
+		switch {
+		case len(fields) == 3 && fields[0] == "edit":
+			if s.files.copy_file(fields[2], fields[1]) {
+				result.restored += 1
+			} else {
+				append(&result.errors, fmt.aprintf("cannot restore %s from %s", fields[1], fields[2]))
+			}
+		case len(fields) == 3 && fields[0] == "move":
+			if s.files.make_directory(filepath.dir(fields[1])) && s.files.rename(fields[2], fields[1]) {
+				result.restored += 1
+			} else {
+				append(&result.errors, fmt.aprintf("cannot move %s back to %s", fields[2], fields[1]))
+			}
+		case len(fields) == 2 && fields[0] == "create":
+			if s.files.kind(fields[1]) == .Missing || s.files.remove_all(fields[1]) {
+				result.restored += 1
+			} else {
+				append(&result.errors, fmt.aprintf("cannot remove %s", fields[1]))
+			}
+		}
+	}
+	_ = s.files.rename(run, strings.concatenate({run, ".undone"}, context.temp_allocator))
+	return result, ""
+}
+
+// The thumbnail of a finding's asset: the editor's render of a model (its
+// compiled file's .png) or the model drawn, a material's colour texture,
+// the image itself.
+asset_check_preview :: proc(s: Services, report: ^Asset_Check_Report, file: string, size: int, allocator := context.allocator) -> (img: model.Image, kind: Preview_Kind, p: Preview_Model, ok: bool) {
+	session: Material_Session
+	ext := ac.extension_of(file)
+	info, _ := ac.extension_info(ext)
+	#partial switch info.type {
+	case .Image:
+		img, ok = material_preview_image(s, &session, file, size, allocator)
+		return img, .Image, {}, ok
+	case .Model:
+		editor := strings.concatenate({file, "_c.png"}, context.temp_allocator)
+		if s.files.kind(editor) == .File {
+			img, ok = material_preview_image(s, &session, editor, size, allocator)
+			if ok {
+				return img, .Image, {}, true
+			}
+		}
+		source, error := retarget_open(s, file, allocator, report.index != nil ? engine_of(report.index) : "", true, static_meshes = true)
+		if error != "" || len(source.meshes) == 0 {
+			return {}, .None, {}, false
+		}
+		return {}, .Model, preview_of_source(source, allocator), true
+	case .Material:
+		data, read := s.files.read_file(file, context.temp_allocator)
+		if !read {
+			return
+		}
+		facts: ac.File_Facts
+		ac.read_text_facts(string(data), .Kv1, "vmat", {}, &facts, context.temp_allocator)
+		for ref in facts.refs {
+			if strings.equal_fold(ref.key, "TextureColor") || strings.equal_fold(ref.key, "g_tColor") {
+				_, key := ac.normalize_reference(ref.text)
+				if i, has := report.index.by_key[key]; has {
+					img, ok = material_preview_image(s, &session, report.index.assets[i].file, size, allocator)
+				} else if hit := report.index.lookup.find(report.index.lookup.data, key); hit.found {
+					img, ok = material_preview_image(s, &session, hit.file, size, allocator)
+				}
+				return img, .Image, {}, ok
+			}
+		}
+	}
+	return
+}
+
+Preview_Kind :: enum u8 {
+	None,
+	Image,
+	Model,
+}
+
+// The install a report's mounts are in: the folder above core.
+@(private = "file")
+engine_of :: proc(index: ^ac.Index) -> string {
+	for r in index.roots {
+		if r.kind == .Engine && r.name == "core" {
+			return filepath.dir(r.folder)
+		}
+	}
+	return ""
+}
+
+// A model read by the retargeter's reader, as the importers' thumbnails
+// draw one: its meshes and each material's colour texture.
+@(private = "file")
+preview_of_source :: proc(source: Retarget_Source, allocator: runtime.Allocator) -> Preview_Model {
+	context.allocator = allocator
+	material_image := make([]int, len(source.materials))
+	material_color := make([][4]f32, len(source.materials))
+	for m, i in source.materials {
+		material_image[i] = m.texture
+		material_color[i] = m.base_color
+	}
+	return {meshes = source.meshes, images = source.images, material_image = material_image, material_color = material_color, up = .Z}
+}
