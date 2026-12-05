@@ -490,7 +490,7 @@ face_transfer :: proc(
 		lips_out_of_teeth(target, displacement[si])
 	}
 	for si in 0 ..< len(shapes) {
-		lids_carry(target, displacement[si])
+		lids_carry(target, &openings, displacement[si])
 		lids_squash(target, closures[si], displacement[si])
 		lids_clear(target, displacement[si])
 	}
