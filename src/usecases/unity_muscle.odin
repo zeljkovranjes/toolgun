@@ -79,18 +79,25 @@ sample_humanoid :: proc(ac: uf.Anim_Clip, avatar: uf.Human_Avatar, g: ^ui.Graph,
 	if !any {
 		return
 	}
-	// Each bone's avatar node, by its path under the Animator.
+	// Each bone's avatar node, by its path under the Animator. Only the
+	// hips and the nodes under them take the pose: the human skeleton's
+	// root stands for the Animator at the identity, where the transforms
+	// above the hips (an Armature turned upright) keep the prefab's pose.
+	hips := avatar.bones[0]
+	posed := make([]bool, len(avatar.nodes), context.temp_allocator)
+	for node, j in avatar.nodes {
+		posed[j] = j == hips || (node.parent >= 0 && node.parent < j && posed[node.parent])
+	}
 	node_of := make([]int, n, context.temp_allocator)
 	for &k, i in node_of {
 		k = -1
 		for node, j in avatar.nodes {
-			if node.path == paths[i] {
+			if posed[j] && node.path == paths[i] {
 				k = j
 				break
 			}
 		}
 	}
-	hips := avatar.bones[0]
 	clip = model.Clip {
 		name         = strings.clone(ui.safe_name(ac.name, context.temp_allocator)),
 		fps          = rate,
