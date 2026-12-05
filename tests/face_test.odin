@@ -305,7 +305,9 @@ face_dmx_morphs_read_back :: proc(t: ^testing.T) {
 	}
 }
 
-// Viseme frames written into a model read back with their morphs and weights.
+// Viseme frames written into a model read back with their morphs and weights,
+// beside a key value of the model's own: without one the compiler drops the
+// frames' key values and lipsync finds no visemes.
 @(test)
 face_vmdl_viseme_frames_read_back :: proc(t: ^testing.T) {
 	arena: virtual.Arena
@@ -320,22 +322,27 @@ face_vmdl_viseme_frames_read_back :: proc(t: ^testing.T) {
 		return
 	}
 	found := make([dynamic]kv3.Value)
-	visit :: proc(v: kv3.Value, found: ^[dynamic]kv3.Value) {
+	game_data := make([dynamic]string)
+	visit :: proc(v: kv3.Value, found: ^[dynamic]kv3.Value, game_data: ^[dynamic]string) {
 		#partial switch n in v {
 		case kv3.Array:
 			for item in n {
-				visit(item, found)
+				visit(item, found, game_data)
 			}
 		case kv3.Object:
-			if kv3.get_string(v, "_class") == "MorphFrame" {
+			switch kv3.get_string(v, "_class") {
+			case "MorphFrame":
 				append(found, v)
+			case "GenericGameData":
+				append(game_data, kv3.get_string(v, "game_class"))
 			}
 			for m in n {
-				visit(m.value, found)
+				visit(m.value, found, game_data)
 			}
 		}
 	}
-	visit(root, &found)
+	visit(root, &found, &game_data)
+	testing.expect_value(t, len(game_data), 1)
 	if !testing.expect_value(t, len(found), 2) {
 		return
 	}

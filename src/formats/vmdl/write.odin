@@ -228,6 +228,25 @@ write_model :: proc(m: New_Model, allocator := context.allocator) -> string {
 	str_member(&w, "default_root_bone_name", m.root_bone)
 	close_object(&w, true)
 
+	// The compiler writes the MorphFrames' weights into the model's key
+	// values (morph_frames, where lipsync reads its visemes) only when the
+	// model has some other key value: alone they are dropped. nav_data at
+	// its default is one that changes nothing.
+	if len(m.morph_frames) > 0 {
+		open_object(&w, "")
+		str_member(&w, "_class", "GameDataList")
+		open_array(&w, "children")
+		open_object(&w, "")
+		str_member(&w, "_class", "GenericGameData")
+		str_member(&w, "game_class", "nav_data")
+		open_object(&w, "game_keys")
+		boolean(&w, "nav_attribute_avoid", false)
+		close_object(&w, false)
+		close_object(&w, true)
+		close_array(&w)
+		close_object(&w, true)
+	}
+
 	close_array(&w)
 	str_member(&w, "model_archetype", "")
 	str_member(&w, "primary_associated_entity", "")
