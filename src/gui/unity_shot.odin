@@ -61,9 +61,6 @@ unity_shot_start :: proc() {
 		s.kinds = kinds
 	}
 	field_set(&s.search, unity_shot.search)
-	if unity_shot.folder != "" {
-		s.folder = strings.clone(unity_shot.folder, ui.ctx.allocator)
-	}
 	if key, ok := presenters.parse_sort_key(strings.trim_prefix(unity_shot.sort, "-")); ok {
 		s.sort, s.descending = key, strings.has_prefix(unity_shot.sort, "-")
 	}
@@ -95,6 +92,10 @@ unity_shot_drive :: proc() {
 	if unity_shot.phase == 0 {
 		unity_shot.phase = 1
 		if src != nil {
+			// Opening shows every folder; the one asked for is set after.
+			if unity_shot.folder != "" {
+				s.folder = strings.clone(unity_shot.folder, ui.ctx.allocator)
+			}
 			shown := importer.filter_assets(&src.catalog, {kinds = s.kinds, search = unity_shot.search, folder = s.folder, sort = s.sort, descending = s.descending}, context.temp_allocator)
 			if unity_shot.select == "all" {
 				for i in shown {
@@ -129,6 +130,11 @@ unity_shot_drive :: proc() {
 	if unity_shot.quiet < 3 {
 		windows[.Unity].again = true
 		return
+	}
+	// The row looked at, in the order the rows ended in (measured triangles
+	// move rows).
+	if row, ok := strconv.parse_int(unity_shot.cursor); ok && row >= 0 && row < len(s.shown) {
+		s.cursor = row
 	}
 	unity_shot.phase = 2
 	windows[.Unity].again = true
