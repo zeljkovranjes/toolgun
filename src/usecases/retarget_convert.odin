@@ -151,6 +151,9 @@ Convert_Request :: struct {
 	cache:         ^Convert_Cache,
 	// Mirrored and additive variants written beside every clip.
 	variants:      Clip_Variants,
+	// The clip DMX files' forward parity: the model's own mesh files' (1
+	// for toolgun's s&box-space models); 0 for fbx2dmx's 2.
+	forward_parity: i32,
 	// The proportion trick's Source engine method: the target references
 	// the source model's animations (a VMDL) and plays them with its own
 	// proportions through a reference/proportions delta layer, no clip
@@ -429,7 +432,7 @@ retarget_convert :: proc(s: Services, request: Convert_Request, engine_path := "
 	if graph_of == "" && made && target.kind == .VMDL {
 		graph_of = target.path
 	}
-	written, append_error := retarget_append(s, model_path, {file = source.path, clips = clips, dry_run = request.dry_run, maker = {data = maker, make = convert_make, finish = finish}, no_backup = made || request.no_backup, graph_of = graph_of, contacts = options.contacts, no_motion_extraction = request.no_motion_extraction, variants = request.variants}, engine_path, allocator)
+	written, append_error := retarget_append(s, model_path, {file = source.path, clips = clips, dry_run = request.dry_run, maker = {data = maker, make = convert_make, finish = finish}, no_backup = made || request.no_backup, graph_of = graph_of, contacts = options.contacts, no_motion_extraction = request.no_motion_extraction, variants = request.variants, forward_parity = request.forward_parity}, engine_path, allocator)
 	result.written = written
 	result.converted = maker.converted[:]
 	for f in written.files {

@@ -276,6 +276,8 @@ retarget_links :: proc(im: ^Unity_Import) {
 			source_range = span,
 			options = options,
 			no_backup = true,
+			// The model's DMX files are in s&box's axes (unity_models).
+			forward_parity = 1,
 		}, allocator = context.temp_allocator)
 		if error != "" {
 			note(im, "%s: its clips could not be retargeted onto %s: %s", source.path, link.model, error)
