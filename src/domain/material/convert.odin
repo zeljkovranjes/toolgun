@@ -117,6 +117,9 @@ make_texture :: proc(j: ^Job, inputs: [3]Image, allocator := context.allocator) 
 		copy(out.pixels, built.pixels)
 	}
 	delete(built.pixels, context.temp_allocator)
+	if j.flatten {
+		flatten_patches(out)
+	}
 	j.result.width, j.result.height = out.width, out.height
 	return out
 }

@@ -518,3 +518,67 @@ resize :: proc(src: Image, width, height: int, kind: Pixel_Kind, allocator := co
 	}
 	return out
 }
+
+// Takes the light and dark patches wider than about a quarter of the tile
+// out of a tiling colour map, in place: each pixel's linear colour times the
+// map's mean brightness over its neighbourhood's (a wrap-around blur, three
+// box passes). A scan's patches line up into a grid when a terrain repeats
+// it every few metres; the detail inside them stays.
+@(optimization_mode = "favor_size")
+flatten_patches :: proc(img: Image) {
+	w, h := img.width, img.height
+	if w < 8 || h < 8 {
+		return
+	}
+	n := w * h
+	lum := make([]f32, n, context.temp_allocator)
+	tmp := make([]f32, max(w, h), context.temp_allocator)
+	defer delete(lum, context.temp_allocator)
+	defer delete(tmp, context.temp_allocator)
+	mean: f64
+	for i in 0 ..< n {
+		p := img.pixels[i * 4:][:3]
+		lum[i] = 0.2126 * SRGB_TO_LINEAR[p[0]] + 0.7152 * SRGB_TO_LINEAR[p[1]] + 0.0722 * SRGB_TO_LINEAR[p[2]]
+		mean += f64(lum[i])
+	}
+	mean /= f64(n)
+	if mean <= 1e-4 {
+		return
+	}
+	// One box pass along a row or column of count values stride apart,
+	// wrapping at the ends as the tile does.
+	box :: proc(values: []f32, start, stride, count, radius: int, tmp: []f32) {
+		sum: f32
+		for k in -radius ..= radius {
+			sum += values[start + ((k % count + count) % count) * stride]
+		}
+		scale := 1 / f32(2 * radius + 1)
+		for i in 0 ..< count {
+			tmp[i] = sum * scale
+			sum += values[start + ((i + radius + 1) % count) * stride] - values[start + ((i - radius + count) % count) * stride]
+		}
+		for i in 0 ..< count {
+			values[start + i * stride] = tmp[i]
+		}
+	}
+	// Three boxes of 1/8 of the side: a blur of about 1/16 (its sigma).
+	rx, ry := max(1, w / 16), max(1, h / 16)
+	blur := make([]f32, n, context.temp_allocator)
+	defer delete(blur, context.temp_allocator)
+	copy(blur, lum)
+	for _ in 0 ..< 3 {
+		for y in 0 ..< h {
+			box(blur, y * w, 1, w, rx, tmp)
+		}
+		for x in 0 ..< w {
+			box(blur, x, w, h, ry, tmp)
+		}
+	}
+	for i in 0 ..< n {
+		gain := clamp(f32(mean) / max(blur[i], 1e-4), 0.5, 2)
+		p := img.pixels[i * 4:][:3]
+		p[0] = to_srgb_byte(SRGB_TO_LINEAR[p[0]] * gain)
+		p[1] = to_srgb_byte(SRGB_TO_LINEAR[p[1]] * gain)
+		p[2] = to_srgb_byte(SRGB_TO_LINEAR[p[2]] * gain)
+	}
+}

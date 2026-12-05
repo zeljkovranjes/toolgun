@@ -289,3 +289,41 @@ material_scan_keeps_given_folders_beside_a_model :: proc(t: ^testing.T) {
 		testing.expectf(t, slice.contains(names[:], "rock") && slice.contains(names[:], "paint"), "%v gave %v", paths, names)
 	}
 }
+
+// A terrain colour map loses the light and dark patches that line up into a
+// grid when it repeats (two across the tile here) and keeps its fine detail.
+@(test)
+material_flatten_evens_out_patches :: proc(t: ^testing.T) {
+	mat.init_tables()
+	size := 128
+	img := mat.Image{width = size, height = size, pixels = make([]u8, size * size * 4, context.temp_allocator)}
+	for y in 0 ..< size {
+		for x in 0 ..< size {
+			patch := 120 + 30 * math.cos(2 * math.PI * f64(x) / 64)
+			v := u8(patch + ((x + y) % 2 == 0 ? 15 : -15))
+			p := img.pixels[(y * size + x) * 4:][:4]
+			p[0], p[1], p[2], p[3] = v, v, v, 255
+		}
+	}
+	// How far apart the brightest and darkest columns are, a column pair at
+	// a time so the checker evens out.
+	spread :: proc(img: mat.Image) -> f32 {
+		lo, hi := f32(255), f32(0)
+		for x := 0; x < img.width; x += 2 {
+			sum: f32
+			for y in 0 ..< img.height {
+				sum += f32(img.pixels[(y * img.width + x) * 4]) + f32(img.pixels[(y * img.width + x + 1) * 4])
+			}
+			sum /= f32(2 * img.height)
+			lo, hi = min(lo, sum), max(hi, sum)
+		}
+		return hi - lo
+	}
+	before := spread(img)
+	mat.flatten_patches(img)
+	after := spread(img)
+	testing.expectf(t, after < before * 0.4, "patches %v apart, were %v", after, before)
+	// The checker's contrast survives.
+	p := img.pixels[(10 * size + 10) * 4:]
+	testing.expectf(t, abs(int(p[0]) - int(p[4])) > 20, "detail %v vs %v", p[0], p[4])
+}
