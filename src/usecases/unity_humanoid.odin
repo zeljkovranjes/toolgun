@@ -257,14 +257,6 @@ retarget_links :: proc(im: ^Unity_Import) {
 			c.trims[0].last -= span.first
 		}
 		presets := []domain.Preset{from_preset, onto_preset}
-		// Unity plays a humanoid clip as joint angles carried between the
-		// two avatars' poses and nothing more (no contacts or collision
-		// passes): the baseline pass alone, each rig moving from its
-		// avatar's pose, no part kept in the target's own posture.
-		options := domain.DEFAULT_RETARGET_OPTIONS
-		options.passes = {.Baseline}
-		options.baseline.reference = .Own_Rest
-		options.baseline.proportion_trick = false
 		result, error := retarget_convert(im.s, {
 			source = source.path,
 			clips = clips[:],
@@ -275,7 +267,7 @@ retarget_links :: proc(im: ^Unity_Import) {
 			target_preset = onto_preset.name,
 			presets = presets,
 			source_range = span,
-			options = options,
+			options = domain.DEFAULT_RETARGET_OPTIONS,
 			no_backup = true,
 		}, allocator = context.temp_allocator)
 		if error != "" {
