@@ -11,7 +11,7 @@ import "../formats/model"
 import "../presenters"
 import clay "../vendor/clay"
 
-// The asset browser every importer window shares (Unity, Unreal): a
+// The asset browser every importer window shares (Unity, Unreal, Godot): a
 // source's catalog with lazy thumbnails, name, type, triangles and size, its
 // folders, kind filters, search, sorting by column and a multi-selection, and
 // the asset under the cursor in the side panel. A window keeps one in its
@@ -19,7 +19,7 @@ import clay "../vendor/clay"
 // the browser draws the rows and says which thumbnails the rows in view want.
 
 Browser :: struct {
-	// Its elements' ids start with it ("unity", "unreal").
+	// Its elements' ids start with it ("unity", "unreal", "godot").
 	name:        string,
 	// The filter, the rows it shows, the row under the cursor, the assets
 	// chosen (by catalog index) and the anchor of a Shift range.

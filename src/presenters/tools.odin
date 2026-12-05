@@ -14,6 +14,7 @@ Tool :: enum {
 	Material,
 	Unity_Importer,
 	Unreal_Importer,
+	Godot_Importer,
 }
 
 Tool_Info :: struct {
@@ -68,6 +69,11 @@ TOOLS := [Tool]Tool_Info {
 		name = "Unreal importer",
 		summary = "Brings Unreal projects and cooked games into s&box: meshes with LODs and collision, materials, animations, physics assets and levels with terrain.",
 		key = "unreal_importer",
+	},
+	.Godot_Importer = {
+		name = "Godot importer",
+		summary = "Brings Godot 3 and 4 projects and exported games into s&box: scenes, prefabs, models with clips, materials, lights and collision.",
+		key = "godot_importer",
 	},
 }
 

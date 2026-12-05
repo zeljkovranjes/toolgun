@@ -164,6 +164,8 @@ window_close :: proc(kind: Window) {
 		unity_window_closed()
 	case .Unreal:
 		unreal_window_closed()
+	case .Godot:
+		godot_window_closed()
 	}
 	if w.text_input {
 		_ = sdl.StopTextInput(w.window)
@@ -349,6 +351,8 @@ window_frame :: proc(w: ^Ui) {
 		unity_frame()
 	case .Unreal:
 		unreal_frame()
+	case .Godot:
+		godot_frame()
 	}
 	commands := clay.EndLayout(delta)
 	focus_frame_end()
