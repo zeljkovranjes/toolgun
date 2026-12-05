@@ -715,6 +715,28 @@ unity_main :: proc() {
 			}
 		}
 		src := unity_source()
+		if src != nil {
+			// Chosen clips go onto every chosen prefab; past the cap only
+			// onto the prefabs whose Animator plays them (said before).
+			clips, prefabs := 0, 0
+			for c, i in s.chosen {
+				if !c {
+					continue
+				}
+				a := src.catalog.assets[i]
+				if a.kind == .Prefab {
+					prefabs += 1
+				} else if a.kind == .Animation && strings.has_suffix(strings.to_lower(a.path, context.temp_allocator), ".anim") {
+					clips += 1
+				}
+			}
+			if clips * prefabs > usecases.UNITY_CLIP_PAIRS_MAX {
+				if banner(.Warning) {
+					glyph(.Warning)
+					banner_body("unity-pairs", fmt.tprintf("%d clips on %d prefabs is more than %d retargets: each clip will go only on the prefabs whose Animator plays it. Choose fewer clips or prefabs to put every clip on every humanoid.", clips, prefabs, usecases.UNITY_CLIP_PAIRS_MAX))
+				}
+			}
+		}
 		if src == nil {
 			if s.opening != nil {
 				progress_bar(-1)
@@ -758,9 +780,7 @@ unity_source_row :: proc() {
 		if s.source != "" {
 			// The path takes what the buttons leave, cut at the start.
 			used := unity_button_width("Open package…") + unity_button_width("Open folder…") + unity_button_width("Open again") + 3 * px(SPACE_2)
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-				label(elide(s.source, .Mono, pxu(SIZE_SMALL), max(px(unity_room()) - used, px(80)), from_start = true), t.text, SIZE_SMALL, .Mono, .None)
-			}
+			unity_cut("unity-source", 0, s.source, SIZE_SMALL, max(unity_room() - used / ui.scale, 80), t.text, font = .Mono, from_start = true)
 			if button("unity-reopen", "Open again", enabled = s.opening == nil) {
 				unity_open_source(s.source)
 			}
@@ -972,26 +992,18 @@ unity_list :: proc(src: ^usecases.Unity_Source) {
 				}
 				unity_thumb(i)
 				if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
-					label(elide(a.name, .Regular, pxu(SIZE_BODY), px(name_width)), importable ? t.text : t.text_muted, SIZE_BODY, wrap = .None)
+					unity_cut("unity-row-name", u32(i), a.name, SIZE_BODY, name_width, importable ? t.text : t.text_muted)
 					if !with_path {
-						label(elide(a.folder, .Regular, pxu(SIZE_SMALL), px(name_width), from_start = true), t.text_muted, SIZE_SMALL, wrap = .None)
+						unity_cut("unity-row-folder", u32(i), a.folder, SIZE_SMALL, name_width, t.text_muted, from_start = true)
 					}
 				}
-				cell :: proc(text: string, width: f32, mono := false) {
-					font := mono ? Font.Mono : Font.Regular
-					if clay.UI()({layout = {sizing = {fixed(width), fit()}}}) {
-						label(elide(text, font, pxu(SIZE_SMALL), px(width)), ui.theme.text, SIZE_SMALL, font, .None)
-					}
-				}
-				cell(presenters.importer_kind_word(a), 110)
+				unity_cut("unity-row-kind", u32(i), presenters.importer_kind_word(a), SIZE_SMALL, 110, t.text)
 				if with_triangles {
-					cell(presenters.triangles_text(a.triangles), 80, true)
+					unity_cut("unity-row-tris", u32(i), presenters.triangles_text(a.triangles), SIZE_SMALL, 80, t.text, font = .Mono)
 				}
-				cell(presenters.size_cell(a.size), 72, true)
+				unity_cut("unity-row-size", u32(i), presenters.size_cell(a.size), SIZE_SMALL, 72, t.text, font = .Mono)
 				if with_path {
-					if clay.UI()({layout = {sizing = {fixed(260), fit()}}}) {
-						label(elide(a.folder, .Regular, pxu(SIZE_SMALL), px(260), from_start = true), t.text_muted, SIZE_SMALL, wrap = .None)
-					}
+					unity_cut("unity-row-path", u32(i), a.folder, SIZE_SMALL, 260, t.text_muted, from_start = true)
 				}
 			}
 		}
@@ -1112,6 +1124,19 @@ unity_result :: proc() {
 
 // The asset under the cursor, larger, and where the import writes.
 @(private = "file")
+// Text on one line in width (logical pixels), cut with an ellipsis when it
+// does not fit and then whole in a tooltip while hovered (rule LN9).
+unity_cut :: proc(id: string, index: u32, text: string, size: f32, width: f32, color: clay.Color, font := Font.Regular, from_start := false) {
+	eid := clay.ID(id, index)
+	shown := elide(text, font, pxu(size), px(width), from_start)
+	if clay.UI(eid)({layout = {sizing = {fixed(width), fit()}}, clip = {horizontal = true}}) {
+		label(shown, color, size, font, .None)
+	}
+	if shown != text && hovered(eid) {
+		tooltip(text, font)
+	}
+}
+
 unity_side :: proc() {
 	s := &app.unity
 	t := ui.theme
@@ -1144,18 +1169,27 @@ unity_side :: proc() {
 						if clay.UI()({layout = {sizing = {grow(), grow()}}, custom = {customData = draw}}) {}
 					}
 				}
-				// Values cut to the panel: a path keeps its end, as LN9 asks.
-				room := px(width - 2 * SPACE_4 - 72 - SPACE_3)
-				rows := make([dynamic][]string, context.temp_allocator)
-				append(&rows, []string{"Name", elide(a.name, .Regular, pxu(SIZE_BODY), room)})
-				append(&rows, []string{"Type", presenters.importer_kind_word(a)})
-				if a.triangles >= 0 {
-					append(&rows, []string{"Triangles", presenters.triangles_text(a.triangles)})
+				// Values cut to the panel, whole in a tooltip; a path keeps its
+				// end (rule LN9).
+				room := width - 2 * SPACE_4 - 72 - SPACE_3
+				side_row :: proc(key: string, index: u32, value: string, room: f32, from_start := false) {
+					if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_3)}}) {
+						if clay.UI()({layout = {sizing = {fixed(72), fit()}}}) {
+							muted(key)
+						}
+						unity_cut("unity-side-value", index, value, SIZE_BODY, room, ui.theme.text, from_start = from_start)
+					}
 				}
-				append(&rows, []string{"Size", presenters.size_cell(a.size)})
-				append(&rows, []string{"Path", elide(a.path, .Regular, pxu(SIZE_BODY), room, from_start = true)})
-				append(&rows, []string{"Id", elide(a.id, .Regular, pxu(SIZE_BODY), room)})
-				key_values(rows[:], false, 72)
+				if column(SPACE_1) {
+					side_row("Name", 0, a.name, room)
+					side_row("Type", 1, presenters.importer_kind_word(a), room)
+					if a.triangles >= 0 {
+						side_row("Triangles", 2, presenters.triangles_text(a.triangles), room)
+					}
+					side_row("Size", 3, presenters.size_cell(a.size), room)
+					side_row("Path", 4, a.path, room, from_start = true)
+					side_row("Id", 5, a.id, room)
+				}
 			}
 		}
 		divider()

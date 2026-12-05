@@ -200,6 +200,7 @@ skinned_from_prefab :: proc(im: ^Unity_Import, g: ^ui.Graph, root: int, renderer
 	avatar, has_avatar := animator_avatar(im, g, root)
 	refs := make([dynamic]uf.Ref, context.temp_allocator)
 	append(&refs, ..animator_clips(im, g, root))
+	played := len(refs)
 	if has_avatar {
 		for guid in im.chosen_clips {
 			if !slice.contains(refs[:], uf.Ref{file_id = 7400000, guid = guid, type = 2}) {
@@ -207,7 +208,6 @@ skinned_from_prefab :: proc(im: ^Unity_Import, g: ^ui.Graph, root: int, renderer
 			}
 		}
 	}
-	played := len(refs) - len(im.chosen_clips)
 	for ref, r in refs {
 		file := yaml_of(im, ref.guid)
 		if file == nil {

@@ -25,6 +25,11 @@ import uf "../formats/unity"
 // parallel); then the models are written in parallel, their materials
 // remapped to the converted ones.
 
+// The most chosen clips times chosen prefabs put onto each other (each pair
+// is a retarget, and every clip on every humanoid of a big game runs out of
+// memory).
+UNITY_CLIP_PAIRS_MAX :: 256
+
 Unity_Import_Request :: struct {
 	// An s&box project (its folder or .sbproj) or a folder in its Assets.
 	to:      string,
@@ -182,11 +187,21 @@ unity_import :: proc(s: Services, src: ^Unity_Source, request: Unity_Import_Requ
 	if len(chosen) == 0 {
 		return result, "Nothing to import: no model, prefab, scene, material, texture or animation was chosen"
 	}
+	prefabs := 0
 	for i in chosen {
 		a := src.catalog.assets[i]
 		if len(request.assets) > 0 && a.kind == .Animation && strings.has_suffix(strings.to_lower(a.path, context.temp_allocator), ".anim") {
 			append(&im.chosen_clips, a.id)
 		}
+		if a.kind == .Prefab {
+			prefabs += 1
+		}
+	}
+	// Past UNITY_CLIP_PAIRS_MAX clips times prefabs, the chosen clips too
+	// are left to the Animators that play them, as with a whole source.
+	if pairs := len(im.chosen_clips) * prefabs; pairs > UNITY_CLIP_PAIRS_MAX {
+		append(&result.notes, fmt.aprintf("%d clips on %d prefabs would be %d clip retargets (more than %d): each clip goes only on the prefabs whose Animator plays it; choose fewer clips or prefabs to put every clip on every humanoid", len(im.chosen_clips), prefabs, pairs, UNITY_CLIP_PAIRS_MAX))
+		clear(&im.chosen_clips)
 	}
 	order :: proc(k: importer.Asset_Kind) -> int {
 		#partial switch k {
