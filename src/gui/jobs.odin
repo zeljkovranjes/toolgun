@@ -76,6 +76,8 @@ Job_Kind :: enum {
 	// and baked into a project.
 	Weapon_Open,
 	Weapon_Bake,
+	// The stock third-person animations downloaded into a project.
+	Weapon_Stock,
 	// What moving a project would do; moving it.
 	Move_Plan,
 	Move,
@@ -379,7 +381,7 @@ job_run :: proc(job: ^Job) {
 		job.ok, job.error = usecases.setup_run(s, job.plan, job.options, job_log(job), &job.setup)
 	case .Arm_Stock, .Arm_Source, .Arm_Target, .Arm_Save_Mapping, .Arm_Preview, .Arm_Convert:
 		arm_job_run(job, s)
-	case .Weapon_Open, .Weapon_Bake:
+	case .Weapon_Open, .Weapon_Bake, .Weapon_Stock:
 		weapon_job_run(job, s)
 	case .Smart_Port:
 		job.smartport_result, job.error = usecases.smartport_port(s, job.smartport_request, &job.smartport)

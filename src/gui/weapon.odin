@@ -26,6 +26,8 @@ Weapon_Job :: struct {
 	preview: usecases.Weapon_Preview,
 	bake:    usecases.Weapon_Bake_Request,
 	baked:   usecases.Weapon_Bake_Result,
+	// The stock animations a download installed.
+	stock:   []string,
 }
 
 Weapon_Page :: enum {
@@ -82,6 +84,9 @@ Weapon_State :: struct {
 	opening_key: Weapon_Key,
 	baking:     ^Job,
 	baked:      ^Job,
+	// The stock animation download, and what it said.
+	stocking:   ^Job,
+	stock_note: string,
 	// The setup carried into the next read once grips were moved here (the
 	// shown session's, as JSON), and how many edits it holds.
 	setup_text: string,
@@ -130,7 +135,7 @@ weapon_window_closed :: proc() {
 
 weapon_busy :: proc() -> bool {
 	s := &app.weapon
-	return jobs_collect(s.opening, s.baking) || weapon_view_busy() || weapon_shot_pending()
+	return jobs_collect(s.opening, s.baking, s.stocking) || weapon_view_busy() || weapon_shot_pending()
 }
 
 // Opens a weapon file in the window, dropping what the last one set.
@@ -184,8 +189,12 @@ weapon_job_run :: proc(job: ^Job, s: usecases.Services) {
 	case .Weapon_Bake:
 		w.session, job.error = usecases.weapon_open(s, w.request)
 		if job.error == "" {
+			w.bake.engine = engine.path
 			w.baked, job.error = usecases.weapon_bake(s, w.session, w.bake)
 		}
+		job.ok = job.error == ""
+	case .Weapon_Stock:
+		w.stock, job.error = usecases.weapon_stock_install(s, w.bake.project)
 		job.ok = job.error == ""
 	}
 }
@@ -268,6 +277,18 @@ weapon_poll :: proc() {
 	if s.baking != nil && job_done(s.baking) {
 		job_drop(&s.baked)
 		s.baked, s.baking = s.baking, nil
+	}
+	if s.stocking != nil && job_done(s.stocking) {
+		job := s.stocking
+		s.stocking = nil
+		if job.ok {
+			s.stock_note = fmt.aprintf("%d stock animations installed.", len(job.weapon.stock), allocator = ui.ctx.allocator)
+			// Read again: the weapon's style now plays them.
+			s.shown_key = {}
+		} else {
+			s.stock_note = strings.clone(job.error, ui.ctx.allocator)
+		}
+		job_drop(&job)
 	}
 }
 
@@ -833,7 +854,27 @@ weapon_page_animations :: proc() {
 	if column(SPACE_2) {
 		if panel_heading("Third person") {}
 		label(fmt.tprintf("Stock animations: %s", weapon.stock_label(session.setup.stock_style)), t.text, SIZE_SMALL)
-		muted("The character's own holdtype animations play the actions; the support hand follows the weapon through the planned contacts.", SIZE_SMALL)
+		played := 0
+		for role in weapon.ROLES_ALL {
+			if tp, has := session.setup.third_person[role]; has && tp.source == .Sequence {
+				muted(fmt.tprintf("%s: %s", weapon.role_label(role), weapon.character_animation_describe(tp)), SIZE_SMALL)
+				played += 1
+			}
+		}
+		if played == 0 {
+			muted("The character's own holdtype animations play the actions; the support hand follows the weapon through the planned contacts.", SIZE_SMALL)
+		} else {
+			muted("Baked into the character's own model and graph: they play over its upper body while it holds the weapon, started by b_attack, b_reload and b_deploy.", SIZE_SMALL)
+		}
+		project := weapon_project()
+		if button("weapon-stock-download", app.weapon.stocking != nil ? "Downloading…" : "Download stock animations", enabled = project != "" && app.weapon.stocking == nil) {
+			job := job_new(.Weapon_Stock)
+			job.weapon.bake = {project = job_text(job, project)}
+			app.weapon.stocking = job_go(job)
+		}
+		if app.weapon.stock_note != "" {
+			muted(app.weapon.stock_note, SIZE_SMALL)
+		}
 	}
 }
 

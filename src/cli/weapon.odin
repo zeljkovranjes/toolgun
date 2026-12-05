@@ -13,16 +13,21 @@ import "../usecases"
 // [--hold N] [--name NAME] [--setup FILE.weapon.json] [--folder DIR]
 // [--eye X,Y,Z] [--eye-angles P,Y,R] [--fov DEG] [--eye-auto]
 // [--offset X,Y,Z] [--offset-angles P,Y,R] [--hand-r X,Y,Z] [--hand-l X,Y,Z] [--grip-auto]
-// [--dry-run] [--json] [--timing]: the Weapon Importer. Reads a weapon,
-// finds its type, parts, grips and clips, fits the character's hands and,
-// with --project, bakes it into the project's Assets/weapons/<name>/.
+// [--stock-download] [--stock-style STYLE] [--third-person FILES] [--engine DIR]
+// [--dry-run] [--json] [--timing]: the Weapon Importer. Reads a weapon (FBX,
+// glTF or an s&box VMDL), finds its type, parts, grips and clips, fits the
+// character's hands and, with --project, bakes it into the project's
+// Assets/weapons/<name>/. --stock-download installs the stock third-person
+// animations into the project first; --third-person retargets clips of any
+// humanoid rig (files, a folder or a glob, comma separated) onto the
+// character as the weapon's third-person actions.
 weapon_command :: proc(s: usecases.Services, args: []string) -> int {
-	parsed, error, ok := parse_arguments(args, {"project", "character", "type", "hold", "name", "setup", "folder", "eye", "eye-angles", "fov", "offset", "offset-angles", "hand-r", "hand-l"}, 1, {"dry-run", "json", "timing", "eye-auto", "grip-auto"})
+	parsed, error, ok := parse_arguments(args, {"project", "character", "type", "hold", "name", "setup", "folder", "eye", "eye-angles", "fov", "offset", "offset-angles", "hand-r", "hand-l", "stock-style", "third-person", "engine"}, 1, {"dry-run", "json", "timing", "eye-auto", "grip-auto", "stock-download"})
 	if !ok {
 		return usage_error(error)
 	}
 	if len(parsed.positional) == 0 {
-		return usage_error("weapon needs a FILE (FBX, GLB or glTF)")
+		return usage_error("weapon needs a FILE (FBX, GLB, glTF or VMDL)")
 	}
 	request := usecases.Weapon_Open_Request {
 		path  = parsed.positional[0],
@@ -98,17 +103,49 @@ weapon_command :: proc(s: usecases.Services, args: []string) -> int {
 		}
 		request.hold_type = n
 	}
+	if st, has := parsed.flags["stock-style"]; has {
+		known := false
+		for style in weapon.Stock_Style {
+			if strings.equal_fold(weapon.stock_style_name(style), st) {
+				request.stock_style, known = style, true
+			}
+		}
+		if !known {
+			names := make([dynamic]string, context.temp_allocator)
+			for style in weapon.Stock_Style {
+				append(&names, weapon.stock_style_name(style))
+			}
+			return usage_error(fmt.tprintf("unknown stock style '%s' (%s)", st, strings.join(names[:], ", ", context.temp_allocator)))
+		}
+	}
 	_, json_out := parsed.flags["json"]
 	_, timing := parsed.flags["timing"]
+	project, has_project := parsed.flags["project"]
+	if _, download := parsed.flags["stock-download"]; download {
+		if !has_project {
+			return usage_error("--stock-download needs --project, the project to install the stock animations into")
+		}
+		sequences, install_error := usecases.weapon_stock_install(s, project)
+		if install_error != "" {
+			return failure(install_error)
+		}
+		if !json_out {
+			fmt.printfln("stock    %d stock animations installed in %s/Assets/%s", len(sequences), project, usecases.WEAPON_STOCK_FOLDER)
+		}
+	}
 	session, open_error := usecases.weapon_open(s, request)
 	if open_error != "" {
 		return failure(open_error)
 	}
 	bake: usecases.Weapon_Bake_Result
 	baked := false
-	if project, has := parsed.flags["project"]; has {
+	if has_project {
 		_, dry := parsed.flags["dry-run"]
-		result, bake_error := usecases.weapon_bake(s, session, {project = project, folder = parsed.flags["folder"] or_else "", dry_run = dry})
+		clips: []string
+		if tp, has := parsed.flags["third-person"]; has {
+			clips = strings.split(tp, ",", context.temp_allocator)
+		}
+		result, bake_error := usecases.weapon_bake(s, session, {project = project, folder = parsed.flags["folder"] or_else "", dry_run = dry, engine = engine_for(s, parsed), third_person = clips})
 		if bake_error != "" {
 			return failure(bake_error)
 		}

@@ -113,6 +113,12 @@ weapon_bake_text :: proc(r: ^usecases.Weapon_Bake_Result, allocator := context.a
 	if r.character_prefab != "" {
 		fmt.sbprintfln(&b, "prefab   %s", r.character_prefab)
 	}
+	if r.body != "" {
+		fmt.sbprintfln(&b, "body     %s, graph %s", r.body, r.body_graph)
+	}
+	if r.clips_model != "" {
+		fmt.sbprintfln(&b, "clips    %s", r.clips_model)
+	}
 	if r.fp_model != "" {
 		fmt.sbprintfln(&b, "fp       %s, %d sequences", r.fp_model, len(r.fp_sequences))
 		fmt.sbprintfln(&b, "prefab   %s", r.fp_prefab)
@@ -317,6 +323,9 @@ weapon_json :: proc(session: ^usecases.Weapon_Session, bake: ^usecases.Weapon_Ba
 		jsondoc.set(&bo, "graph", bake.graph)
 		jsondoc.set(&bo, "prefab", bake.prefab)
 		jsondoc.set(&bo, "character_prefab", bake.character_prefab)
+		jsondoc.set(&bo, "body", bake.body)
+		jsondoc.set(&bo, "body_graph", bake.body_graph)
+		jsondoc.set(&bo, "clips_model", bake.clips_model)
 		jsondoc.set(&bo, "fp_model", bake.fp_model)
 		jsondoc.set(&bo, "fp_prefab", bake.fp_prefab)
 		files := make(jsondoc.Array)

@@ -101,6 +101,8 @@ Weapon_Open_Request :: struct {
 	folder:       string,
 	// The quick grip only (the window's first preview).
 	fast:      bool,
+	// The stock third-person style, set by hand (nil: the one the weapon suggests).
+	stock_style: Maybe(weapon.Stock_Style),
 }
 
 @(private = "file")
@@ -110,9 +112,14 @@ lap :: proc(session: ^Weapon_Session, stage: string, start: ^time.Tick) {
 	start^ = now
 }
 
-// Reads a weapon file (FBX, GLB or glTF) into s&box model space.
-weapon_read :: proc(s: Services, path: string, allocator := context.allocator) -> (session: Weapon_Session, error: string) {
+// Reads a weapon file (FBX, GLB, glTF, or an s&box model's VMDL source) into
+// s&box model space. animation_files false leaves out the animation-only
+// files beside an FBX (a VMDL names its own).
+weapon_read :: proc(s: Services, path: string, allocator := context.allocator, animation_files := true) -> (session: Weapon_Session, error: string) {
 	context.allocator = allocator
+	if strings.to_lower(filepath.ext(path), context.temp_allocator) == ".vmdl" {
+		return weapon_read_vmdl(s, path, allocator)
+	}
 	session.path = strings.clone(path)
 	session.timings = make([dynamic]Weapon_Timing)
 	data, ok := s.files.read_file(path, context.allocator)
@@ -157,7 +164,7 @@ weapon_read :: proc(s: Services, path: string, allocator := context.allocator) -
 			m = i < len(source) ? i : -1
 		}
 	case:
-		return session, fmt.aprintf("%s is not a weapon file toolgun reads (FBX, GLB or glTF).", filepath.base(path))
+		return session, fmt.aprintf("%s is not a weapon file toolgun reads (FBX, GLB, glTF or VMDL).", filepath.base(path))
 	}
 	infos := make([]weapon.Material_Info, len(input.scene.materials))
 	for m, k in input.scene.materials {
@@ -186,7 +193,7 @@ weapon_read :: proc(s: Services, path: string, allocator := context.allocator) -
 		return session, asset_error
 	}
 	session.asset = asset
-	if input.kind == .Fbx {
+	if input.kind == .Fbx && animation_files {
 		weapon_merge_animation_files(s, &session.asset, path)
 	}
 	session.materials = {
@@ -197,6 +204,86 @@ weapon_read :: proc(s: Services, path: string, allocator := context.allocator) -
 	}
 	weapon_match_texture_sets(s, &session)
 	return session, ""
+}
+
+// An existing s&box model as the weapon (VmdlReader): the first FBX mesh
+// file its source renders, read as an FBX weapon, and the clips its AnimFiles
+// name, under the model's sequence names. Paths resolve from the folders
+// above the model (its project's Assets) and, inside the install, every
+// addon's Assets.
+@(private = "file")
+weapon_read_vmdl :: proc(s: Services, path: string, allocator := context.allocator) -> (session: Weapon_Session, error: string) {
+	text, ok := s.files.read_file(path, context.temp_allocator)
+	if !ok {
+		return session, fmt.aprintf("Cannot read %s.", path)
+	}
+	roots := content_roots(s, path, "")
+	content := Content{s, roots}
+	doc, doc_error := vmdl.read(string(text), {load_prefab, &content}, context.temp_allocator)
+	if doc_error != "" {
+		return session, fmt.aprintf("%s: %s", filepath.base(path), doc_error)
+	}
+	mesh := ""
+	for m in doc.meshes {
+		if file := resolve(s, roots, m.filename); file != "" && strings.to_lower(filepath.ext(file), context.temp_allocator) == ".fbx" {
+			mesh = file
+			break
+		}
+	}
+	if mesh == "" {
+		names := make([dynamic]string, context.temp_allocator)
+		for m in doc.meshes {
+			append(&names, m.filename)
+		}
+		return session, fmt.aprintf("%s renders no FBX mesh file toolgun can find (%s).", filepath.base(path), len(names) > 0 ? strings.join(names[:], ", ", context.temp_allocator) : "no mesh")
+	}
+	session, error = weapon_read(s, mesh, allocator, false)
+	if error != "" {
+		return
+	}
+	session.path = strings.clone(path, allocator)
+	session.asset.name = weapon.safe_name(path, allocator)
+	clips := make([dynamic]weapon.Clip, 0, len(session.asset.clips) + len(doc.animations), allocator)
+	append(&clips, ..session.asset.clips)
+	taken := make(map[string]bool, 64, context.temp_allocator)
+	for c in clips {
+		taken[strings.to_lower(c.name, context.temp_allocator)] = true
+	}
+	files := 0
+	for anim in doc.animations {
+		file := resolve(s, roots, anim.source)
+		key := strings.to_lower(anim.name, context.temp_allocator)
+		if file == "" || taken[key] || s.files.same(file, mesh) || strings.to_lower(filepath.ext(file), context.temp_allocator) != ".fbx" {
+			continue
+		}
+		data, read_ok := s.files.read_file(file, context.temp_allocator)
+		if !read_ok || len(data) > weapon.ANIMATION_FILE_MAX_BYTES {
+			continue
+		}
+		r, e := fbx.read_weapon(data, context.temp_allocator)
+		if e != "" {
+			continue
+		}
+		a := r.axes
+		input := weapon.Scene_Input {
+			// Its arms' meshes beside the motion are the model's own.
+			scene = {skeleton = r.scene.skeleton},
+			clips = r.clips,
+			space = weapon.space_of(a.up, a.up_sign, a.front, a.front_sign, a.coord, a.coord_sign, weapon.CM_TO_INCH),
+		}
+		added, belongs := weapon.clips_from_animation_file(session.asset.skeleton, input, anim.name, allocator)
+		if !belongs || len(added) == 0 {
+			continue
+		}
+		c := added[clamp(anim.take, 0, len(added) - 1)]
+		c.name = strings.clone(anim.name, allocator)
+		append(&clips, c)
+		taken[key] = true
+		files += 1
+	}
+	session.asset.clips = clips[:]
+	append(&session.asset.notes, fmt.aprintf("Read from the s&box model %s: %s and %d animation files it names.", filepath.base(path), filepath.base(mesh), files, allocator = allocator))
+	return
 }
 
 // The clips of animation-only FBX files beside an FBX weapon, in its folder
@@ -389,12 +476,19 @@ weapon_open :: proc(s: Services, request: Weapon_Open_Request, allocator := cont
 		p.hold_type, p.hold_type_manual = h, true
 		previous = p
 	}
+	if st, ok := request.stock_style.?; ok {
+		p := previous.? or_else weapon.setup_default()
+		p.stock_style, p.stock_style_manual = st, true
+		previous = p
+	}
 	if request.name != "" {
 		p := previous.? or_else weapon.setup_default()
 		p.name = request.name
 		previous = p
 	}
-	session.setup = weapon.auto_setup(session.analysis, previous)
+	// The stock animations installed in the project play for the actions the
+	// weapon's style covers (StockThirdPerson.Apply).
+	session.setup = weapon.auto_setup(session.analysis, previous, weapon_stock_sequences(s, request.project, context.temp_allocator))
 	session.setup.character = weapon.CHARACTER_NAMES[request.character]
 	if session.analysis.arm_count > 0 {
 		session.eye_auto, session.eye_auto_source, _ = weapon.first_person_eye(session.analysis)
@@ -686,6 +780,12 @@ Weapon_Bake_Request :: struct {
 	// Under Assets; "" for weapons/<name>.
 	folder:  string,
 	dry_run: bool,
+	// The s&box install: the character's model and graph the third-person
+	// animations are added to ("" leaves the character its own).
+	engine:  string,
+	// Third-person clips of any humanoid rig (files, folders, globs) to
+	// retarget onto the character and play as the weapon's actions.
+	third_person: []string,
 }
 
 Weapon_Bake_Result :: struct {
@@ -694,6 +794,11 @@ Weapon_Bake_Result :: struct {
 	graph:          string,
 	prefab:         string,
 	character_prefab: string,
+	// The character playing the weapon's third-person animations (its model
+	// and graph), "" when it plays its own; the retargeted clips' model.
+	body:           string,
+	body_graph:     string,
+	clips_model:    string,
 	fp_model:       string,
 	fp_graph:       string,
 	fp_prefab:      string,
@@ -740,7 +845,7 @@ weapon_role_slot :: proc(role: weapon.Animation_Role) -> (slot: vmdl.Weapon_Slot
 	return .Idle, false
 }
 
-@(private = "file")
+@(private)
 Bake :: struct {
 	s:        Services,
 	session:  ^Weapon_Session,
@@ -752,7 +857,7 @@ Bake :: struct {
 	vmats:    map[int]string,
 }
 
-@(private = "file")
+@(private)
 put_text :: proc(b: ^Bake, relative, text: string) {
 	arm_put_text(&b.files, join({b.assets, relative}), text)
 }
@@ -1189,9 +1294,26 @@ weapon_bake :: proc(s: Services, session: ^Weapon_Session, request: Weapon_Bake_
 	// needs) the models loop their first clip instead of the bind pose.
 	rest_sequence := graph_path == "" && len(sequences) > 0 ? sequences[0] : ""
 	put_text(&b, result.prefab, weapon_prefab(session, result.prefab, name, model_path, rest_sequence))
+	if len(request.third_person) > 0 {
+		clips, clip_notes, clips_error := weapon_third_person_retarget(s, session, project, folder, request.engine, request.third_person, request.dry_run)
+		if clips_error != "" {
+			append(&result.notes, fmt.aprintf("Third-person clips: %s", clips_error))
+		} else {
+			result.clips_model = clips
+			append(&result.notes, ..clip_notes)
+		}
+	}
 	if session.has_grip {
+		body, body_error := weapon_character_body(&b, request.engine)
+		if body_error != "" {
+			append(&result.notes, body_error)
+		} else if body != "" {
+			result.body = body
+			result.body_graph = strings.concatenate({strings.trim_suffix(body, ".vmdl"), ".vanmgrph"})
+			append(&result.notes, fmt.aprintf("Third person: %s, the %s with the weapon's layer over its own graph while it holds the weapon (holdtype %d): the weapon's third-person clips on b_attack, b_reload and b_deploy, and the hands kept on their IK targets.", filepath.base(body), weapon.CHARACTER_NAMES[session.character.kind], weapon.effective_hold_type(setup)))
+		}
 		result.character_prefab = strings.concatenate({folder, "/", name, "_", weapon.CHARACTER_NAMES[session.character.kind], ".prefab"})
-		put_text(&b, result.character_prefab, character_prefab(session, result.character_prefab, name, model_path, rest_sequence))
+		put_text(&b, result.character_prefab, character_prefab(session, result.character_prefab, name, model_path, rest_sequence, result.body))
 	}
 	// The setup, so a rebake keeps every choice.
 	result.setup = strings.concatenate({folder, "/", name, ".weapon.json"})
@@ -1384,7 +1506,7 @@ weapon_prefab :: proc(session: ^Weapon_Session, prefab, name, model_path, sequen
 // the hand by the user, the firing hand reaches it through the helper too,
 // to a target on the chest where the preview's hand holds it.
 @(private = "file")
-character_prefab :: proc(session: ^Weapon_Session, prefab, name, model_path, sequence: string) -> string {
+character_prefab :: proc(session: ^Weapon_Session, prefab, name, model_path, sequence, body_model: string) -> string {
 	c := session.character
 	hold := session.rig.hold_bone
 	chain := make([dynamic]int, context.temp_allocator)
@@ -1413,7 +1535,7 @@ character_prefab :: proc(session: ^Weapon_Session, prefab, name, model_path, seq
 	body_id := guid(prefab, "character renderer")
 	body_go := guid(prefab, "character")
 	components := make(jsondoc.Array)
-	append(&components, renderer(body_id, c.model, {graph = true, bone_objects = true, parameters = params}))
+	append(&components, renderer(body_id, body_model != "" ? body_model : c.model, {graph = true, bone_objects = true, parameters = params}))
 	helper := make(jsondoc.Object)
 	jsondoc.set(&helper, "__type", string("Sandbox.CitizenAnimationHelper"))
 	jsondoc.set(&helper, "__guid", guid(prefab, "helper"))
