@@ -320,11 +320,13 @@ Dialog :: enum {
 	Unity_Folder,
 	Unity_Output,
 	// The Unreal importer: a project file, .pak or .utoc; a project or game
-	// folder; the project to write into; a game's mappings (.usmap).
+	// folder; the project to write into; a game's mappings (.usmap); a
+	// project's engine folder.
 	Unreal_File,
 	Unreal_Folder,
 	Unreal_Output,
 	Unreal_Mappings,
+	Unreal_Engine,
 }
 
 @(private = "file")
@@ -502,7 +504,7 @@ dialog_collect :: proc() {
 		material_dialog_answer(answer.purpose, answer.paths)
 	case .Unity_Package, .Unity_Folder, .Unity_Output:
 		unity_dialog_answer(answer.purpose, answer.paths)
-	case .Unreal_File, .Unreal_Folder, .Unreal_Output, .Unreal_Mappings:
+	case .Unreal_File, .Unreal_Folder, .Unreal_Output, .Unreal_Mappings, .Unreal_Engine:
 		unreal_dialog_answer(answer.purpose, answer.paths)
 	}
 	// The answer may be for another window than the one drawing this frame.

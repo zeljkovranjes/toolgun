@@ -32,6 +32,9 @@ unreal_import_command :: proc(source: string, open: usecases.Unreal_Open_Options
 	if open.engine != "" {
 		append(&args, "--engine", open.engine)
 	}
+	if open.engine_dir != "" {
+		append(&args, "--engine-dir", open.engine_dir)
+	}
 	if open.mappings != "" {
 		append(&args, "--mappings", open.mappings)
 	}

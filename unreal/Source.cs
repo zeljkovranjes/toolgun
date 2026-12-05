@@ -1,6 +1,7 @@
 // Opening what the user points at: an uncooked project (or a folder of its
 // content), or a cooked game's containers, as one CUE4Parse file provider.
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using CUE4Parse.Compression;
 using CUE4Parse.Encryption.Aes;
@@ -144,7 +145,9 @@ public sealed class Source : IDisposable
             mounts.Add((path, projectName + "/Content/"));
             listed.Add(projectName + "/Content/");
         }
-        // The engine's content, for /Engine/ references (materials, shapes).
+        // The engine's content, for /Engine/ references (materials, shapes):
+        // given, else an engine the project sits in (a source build), else
+        // the Epic Games Launcher's install of the version the .uproject names.
         var engineDir = o.EngineDir;
         if (engineDir == null)
         {
@@ -155,6 +158,7 @@ public sealed class Source : IDisposable
                     engineDir = e;
             }
         }
+        engineDir ??= InstalledEngine(projectRoot);
         if (engineDir != null)
         {
             mounts.Add((Path.Combine(engineDir, "Content"), "Engine/Content/"));
@@ -186,8 +190,39 @@ public sealed class Source : IDisposable
             Listed = listed,
         };
         if (engineDir == null)
-            source.Notes.Add("No engine folder found (give --engine-dir): /Engine/ materials and meshes the project uses can't be read.");
+            source.Notes.Add("No Unreal Engine folder was found for this project: set the engine folder (--engine-dir) so the /Engine/ materials and meshes it uses can be read.");
         return source;
+    }
+
+    // The Engine folder of the launcher's install of the version a .uproject
+    // names in EngineAssociation ("5.4"): UE_5.4 under Epic Games in Program
+    // Files (Windows) or /Users/Shared (macOS), or ~/UnrealEngine (Linux,
+    // where Epic ships no launcher).
+    static string? InstalledEngine(string? projectRoot)
+    {
+        var uproject = projectRoot != null ? Directory.GetFiles(projectRoot, "*.uproject").FirstOrDefault() : null;
+        string? version = null;
+        if (uproject != null)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(uproject));
+                if (doc.RootElement.TryGetProperty("EngineAssociation", out var a) && a.ValueKind == JsonValueKind.String)
+                    version = a.GetString();
+            }
+            catch (JsonException)
+            {
+            }
+        }
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var candidates = new List<string>();
+        if (!string.IsNullOrEmpty(version))
+        {
+            candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Epic Games", "UE_" + version, "Engine"));
+            candidates.Add(Path.Combine("/Users/Shared/Epic Games", "UE_" + version, "Engine"));
+        }
+        candidates.Add(Path.Combine(home, "UnrealEngine", "Engine"));
+        return candidates.FirstOrDefault(e => Directory.Exists(Path.Combine(e, "Content")));
     }
 
     static void AddPlugins(string pluginsDir, string mountPrefix, List<(string, string)> mounts, Dictionary<string, string> virtualPaths)

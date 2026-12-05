@@ -21,9 +21,10 @@ import "../presenters"
 //   --unreal-cursor N        the row looked at, from 0
 //   --unreal-to PATH         where to import
 //   --unreal-import on       Import
+//   --unreal-engine-dir PATH a project's Engine folder
 @(private = "file")
 unreal_shot: struct {
-	source, engine, mappings, kind, search, folder, sort, select, cursor, to, import_: string,
+	source, engine, engine_dir, mappings, kind, search, folder, sort, select, cursor, to, import_: string,
 	// 0 waiting for the source, 1 waiting for thumbnails and the import, 2 done.
 	phase: int,
 	// Frames in a row with no thumbnail asked for or made.
@@ -36,6 +37,8 @@ unreal_shot_flag :: proc(flag, value: string) {
 		unreal_shot.source = value
 	case "--unreal-engine":
 		unreal_shot.engine = value
+	case "--unreal-engine-dir":
+		unreal_shot.engine_dir = value
 	case "--unreal-mappings":
 		unreal_shot.mappings = value
 	case "--unreal-kind":
@@ -67,9 +70,6 @@ unreal_shot_start :: proc() {
 		s.kinds = kinds
 	}
 	field_set(&s.search, unreal_shot.search)
-	if unreal_shot.folder != "" {
-		s.folder = strings.clone(unreal_shot.folder, ui.ctx.allocator)
-	}
 	if key, ok := presenters.parse_sort_key(strings.trim_prefix(unreal_shot.sort, "-")); ok {
 		s.sort, s.descending = key, strings.has_prefix(unreal_shot.sort, "-")
 	}
@@ -77,6 +77,7 @@ unreal_shot_start :: proc() {
 		field_set(&s.output, unreal_shot.to)
 	}
 	field_set(&s.engine, unreal_shot.engine)
+	field_set(&s.engine_dir, unreal_shot.engine_dir)
 	field_set(&s.mappings, unreal_shot.mappings)
 	if unreal_shot.source == "" {
 		unreal_shot.phase = 2
@@ -103,6 +104,10 @@ unreal_shot_drive :: proc() {
 	if unreal_shot.phase == 0 {
 		unreal_shot.phase = 1
 		if src != nil {
+			// Opening shows every folder; the one asked for is set after.
+			if unreal_shot.folder != "" {
+				s.folder = strings.clone(unreal_shot.folder, ui.ctx.allocator)
+			}
 			shown := importer.filter_assets(&src.catalog, {kinds = s.kinds, search = unreal_shot.search, folder = s.folder, sort = s.sort, descending = s.descending}, context.temp_allocator)
 			if unreal_shot.select == "all" {
 				for i in shown {
@@ -137,6 +142,10 @@ unreal_shot_drive :: proc() {
 	if unreal_shot.quiet < 3 {
 		windows[.Unreal].again = true
 		return
+	}
+	// The row looked at, in the order the rows ended in.
+	if row, ok := strconv.parse_int(unreal_shot.cursor); ok && row >= 0 && row < len(s.shown) {
+		s.cursor = row
 	}
 	unreal_shot.phase = 2
 	windows[.Unreal].again = true

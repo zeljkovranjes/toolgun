@@ -953,7 +953,14 @@ unreal_make_levels :: proc(m: ^unreal.Mesh_File, lod0: model.Mesh, radius: f32) 
 	if len(ratios) == 0 || triangles < 64 {
 		return list[:], t[:]
 	}
-	made := domain.lod_simplify(lod0, {ratios = ratios[:], max_error = LOD_MAX_ERROR * radius * 2}, context.temp_allocator)
+	// The levels outlive lod_simplify's own temp guard only in an allocator of
+	// their own, dropped once each is gathered into a mesh.
+	arena: virtual.Arena
+	if virtual.arena_init_growing(&arena) != nil {
+		return list[:], t[:]
+	}
+	defer virtual.arena_destroy(&arena)
+	made := domain.lod_simplify(lod0, {ratios = ratios[:], max_error = LOD_MAX_ERROR * radius * 2}, virtual.arena_allocator(&arena))
 	before := triangles
 	previous: f32 = 0
 	for level in made {

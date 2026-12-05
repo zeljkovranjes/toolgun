@@ -59,7 +59,9 @@ Unreal_State :: struct {
 	// Rows in view this frame without a thumbnail yet.
 	wanted:      [dynamic]int,
 	output:      Field,
-	// How a cooked game opens.
+	// How a source opens: a project's engine folder; a cooked game's engine
+	// version, mappings and keys.
+	engine_dir:  Field,
 	engine:      Field,
 	mappings:    Field,
 	keys:        Field,
@@ -72,8 +74,10 @@ Unreal_Draw :: struct {
 
 @(private = "file")
 THUMB :: 40
+// Thumbnails are kept this large (UE saves them at 256) so the side panel's
+// preview (288 wide) is drawn from them without blocks.
 @(private = "file")
-THUMB_PIXELS :: 96
+THUMB_PIXELS :: 256
 
 unreal_open_window :: proc() {
 	s := &app.unreal
@@ -136,6 +140,7 @@ unreal_open_options :: proc(job: ^Job = nil) -> (o: usecases.Unreal_Open_Options
 		return job != nil ? job_text(job, t) : t
 	}
 	o.engine = text(job, &s.engine)
+	o.engine_dir = text(job, &s.engine_dir)
 	o.mappings = text(job, &s.mappings)
 	keys := make([dynamic]string, job != nil ? job_allocator(job) : context.temp_allocator)
 	for k in strings.split(strings.trim_space(field_text(&s.keys)), ",", context.temp_allocator) {
@@ -172,6 +177,8 @@ unreal_dialog_answer :: proc(purpose: Dialog, paths: []string) {
 		field_set(&s.output, paths[0])
 	case .Unreal_Mappings:
 		field_set(&s.mappings, paths[0])
+	case .Unreal_Engine:
+		field_set(&s.engine_dir, paths[0])
 	}
 	windows[.Unreal].again = true
 }
@@ -409,7 +416,7 @@ unreal_frame :: proc() {
 	if clay.UI(clay.ID("unreal-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.background}) {
 		unreal_header()
 		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
-			if unreal_wide() && unreal_source() != nil {
+			if unreal_folders_shown() {
 				unreal_folders()
 			}
 			unreal_main()
@@ -421,6 +428,55 @@ unreal_frame :: proc() {
 @(private = "file")
 unreal_wide :: proc() -> bool {
 	return ui.width / ui.scale >= WIDE_LAYOUT
+}
+
+// From this window width (logical) the folders show beside the list and the
+// side panel takes its wide width.
+@(private = "file")
+UNREAL_ROOMY :: 1180
+@(private = "file")
+UNREAL_FOLDERS_WIDTH :: 220
+
+@(private = "file")
+unreal_folders_shown :: proc() -> bool {
+	return ui.width / ui.scale >= UNREAL_ROOMY && unreal_source() != nil
+}
+
+@(private = "file")
+unreal_side_width :: proc() -> f32 {
+	return ui.width / ui.scale >= UNREAL_ROOMY ? 320 : 240
+}
+
+// The width the browser's content has (logical): the window less the
+// folders, the side panel, their borders and the browser's padding. Every
+// row in it is laid out to fit, so nothing pushes the side panel off.
+@(private = "file")
+unreal_room :: proc() -> f32 {
+	w := ui.width / ui.scale - unreal_side_width() - 1 - 2 * SPACE_4
+	if unreal_folders_shown() {
+		w -= UNREAL_FOLDERS_WIDTH + 1
+	}
+	return max(w, 0)
+}
+
+// A button's width (device pixels) for its text.
+@(private = "file")
+unreal_button_width :: proc(text: string) -> f32 {
+	return text_width(text, .Regular, pxu(SIZE_BODY)) + 2 * px(SPACE_3) + 2
+}
+
+// Text on one line in width (logical pixels), cut with an ellipsis when it
+// does not fit and then whole in a tooltip while hovered (rule LN9).
+@(private = "file")
+unreal_cut :: proc(id: string, index: u32, text: string, size: f32, width: f32, color: clay.Color, font := Font.Regular, from_start := false) {
+	eid := clay.ID(id, index)
+	shown := elide(text, font, pxu(size), px(width), from_start)
+	if clay.UI(eid)({layout = {sizing = {fixed(width), fit()}}, clip = {horizontal = true}}) {
+		label(shown, color, size, font, .None)
+	}
+	if shown != text && hovered(eid) {
+		tooltip(text, font)
+	}
 }
 
 @(private = "file")
@@ -443,8 +499,7 @@ unreal_summary :: proc() -> string {
 	if src == nil {
 		return "Unreal projects and cooked games, to s&box models with LODs and collision, ragdolls, materials, animations and scenes."
 	}
-	engine := src.engine != "" ? fmt.tprintf(" · Unreal Engine %s", src.engine) : ""
-	return fmt.tprintf("%s%s · %s · opened in %.2f s", src.catalog.kind, engine, presenters.importer_counts(&src.catalog), src.seconds)
+	return fmt.tprintf("%s · %s · opened in %.2f s", src.catalog.kind, presenters.importer_counts(&src.catalog), src.seconds)
 }
 
 @(private = "file")
@@ -490,7 +545,7 @@ unreal_folders :: proc() {
 	t := ui.theme
 	src := unreal_source()
 	if clay.UI(clay.ID("unreal-folders"))({
-		layout = {sizing = {fixed(220), grow()}, padding = pad(SPACE_3, SPACE_3), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
+		layout = {sizing = {fixed(UNREAL_FOLDERS_WIDTH), grow()}, padding = pad(SPACE_3, SPACE_3), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
 		backgroundColor = t.surface,
 		border = {color = t.border, width = {right = 1}},
 		clip = {vertical = true, horizontal = true, childOffset = clay.GetScrollOffset()},
@@ -578,9 +633,9 @@ unreal_source_row :: proc() {
 			dialog_open_folder(.Unreal_Folder)
 		}
 		if s.source != "" {
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-				label(elide(s.source, .Mono, pxu(SIZE_SMALL), px(560), from_start = true), t.text, SIZE_SMALL, .Mono, .None)
-			}
+			// The path takes what the buttons leave, cut at the start.
+			used := unreal_button_width("Open file…") + unreal_button_width("Open folder…") + unreal_button_width("Open again") + 3 * px(SPACE_2)
+			unreal_cut("unreal-source", 0, s.source, SIZE_SMALL, max(unreal_room() - used / ui.scale, 80), t.text, font = .Mono, from_start = true)
 			if button("unreal-reopen", "Open again", enabled = s.opening == nil) {
 				unreal_open_source(s.source)
 			}
@@ -602,29 +657,59 @@ unreal_empty :: proc() {
 	}
 }
 
-// Kind filters with their counts, and the search.
+// The search and the kind filters with their counts, flowing onto as many
+// rows as the room needs.
 @(private = "file")
 unreal_filters :: proc(src: ^usecases.Unreal_Source) {
 	s := &app.unreal
 	t := ui.theme
-	if row(SPACE_3) {
-		if clay.UI()({layout = {sizing = {fixed(240), fit()}}}) {
-			_ = field("unreal-search", &s.search, "Search name or path")
+	SEARCH :: 240
+	room := px(unreal_room())
+	gap := px(SPACE_3)
+	kinds := make([dynamic]importer.Asset_Kind, context.temp_allocator)
+	texts := make([dynamic]string, context.temp_allocator)
+	row_of := make([dynamic]int, context.temp_allocator)
+	x, line := px(SEARCH), 0
+	for kind in importer.Asset_Kind {
+		count := src.catalog.counts[kind]
+		if count == 0 {
+			continue
 		}
-		for kind in importer.Asset_Kind {
-			count := src.catalog.counts[kind]
-			if count == 0 {
-				continue
-			}
-			on := kind in s.kinds
-			if checkbox("unreal-kind", &on, index = u32(kind)) {
-				if on {
-					s.kinds += {kind}
-				} else {
-					s.kinds -= {kind}
+		text := fmt.tprintf("%s %d", importer.ASSET_KIND_NAMES[kind], count)
+		w := px(16 + SPACE_1) + text_width(text, .Regular, pxu(SIZE_SMALL))
+		if x + gap + w > room {
+			line += 1
+			x = w
+		} else {
+			x += gap + w
+		}
+		append(&kinds, kind)
+		append(&texts, text)
+		append(&row_of, line)
+	}
+	for r in 0 ..= line {
+		if row(SPACE_3) {
+			if r == 0 {
+				if clay.UI()({layout = {sizing = {fixed(SEARCH), fit()}}}) {
+					_ = field("unreal-search", &s.search, "Search name or path")
 				}
 			}
-			label(fmt.tprintf("%s %d", importer.ASSET_KIND_NAMES[kind], count), t.text, SIZE_SMALL, wrap = .None)
+			for kind, k in kinds {
+				if row_of[k] != r {
+					continue
+				}
+				if clay.UI()({layout = {sizing = {fit(), fit()}, childGap = pxu(SPACE_1), childAlignment = {y = .Center}}}) {
+					on := kind in s.kinds
+					if checkbox("unreal-kind", &on, index = u32(kind)) {
+						if on {
+							s.kinds += {kind}
+						} else {
+							s.kinds -= {kind}
+						}
+					}
+					label(texts[k], t.text, SIZE_SMALL, wrap = .None)
+				}
+			}
 		}
 	}
 	if row(SPACE_2) {
@@ -667,9 +752,23 @@ unreal_list :: proc(src: ^usecases.Unreal_Source) {
 		i := shown[s.cursor]
 		s.chosen[i] = !s.chosen[i]
 	}
-	wide := unreal_wide()
-	// Headers: a click sorts by one, again turns the order round.
-	if row(SPACE_3) {
+	// Columns as the room allows: Path from 900, Triangles from 620 (the
+	// side panel has both); the name takes the rest, the folder under it
+	// when Path is not a column.
+	room := unreal_room()
+	with_path := room >= 900
+	with_triangles := room >= 620
+	columns: f32 = 110 + 72 + SPACE_3 * 4
+	if with_triangles {
+		columns += 80 + SPACE_3
+	}
+	if with_path {
+		columns += 260 + SPACE_3
+	}
+	name_width := max(room - (16 + THUMB) - columns - 2 * SPACE_3 - 2, 80)
+	// Headers over the rows' cells (the rows' padding and the list's edge):
+	// a click sorts by one, again turns the order round.
+	if clay.UI()({layout = {sizing = {grow(), fit()}, padding = {left = u16(px(SPACE_3) + 1), right = u16(px(SPACE_3) + 1)}, childGap = pxu(SPACE_3), childAlignment = {y = .Center}}}) {
 		if clay.UI()({layout = {sizing = {fixed(16 + SPACE_3 + THUMB), fit()}}}) {}
 		head :: proc(text: string, key: importer.Sort_Key, width: f32) {
 			s := &app.unreal
@@ -688,9 +787,11 @@ unreal_list :: proc(src: ^usecases.Unreal_Source) {
 		}
 		head("Name", .Name, 0)
 		head("Type", .Kind, 110)
-		head("Triangles", .Triangles, 80)
+		if with_triangles {
+			head("Triangles", .Triangles, 80)
+		}
 		head("Size", .Size, 72)
-		if wide {
+		if with_path {
 			head("Path", .Path, 260)
 		}
 	}
@@ -703,12 +804,12 @@ unreal_list :: proc(src: ^usecases.Unreal_Source) {
 		// Only the rows in view are laid out, and only they ask for thumbnails.
 		row_height := px(THUMB) + 2 * px(SPACE_1)
 		scrolled := -clay.GetScrollOffset().y
-		room := ui.height
+		tall := ui.height
 		if data := clay.GetElementData(list); data.found {
-			room = data.boundingBox.height
+			tall = data.boundingBox.height
 		}
 		first := clamp(int(scrolled / row_height), 0, len(shown))
-		last := clamp(first + int(room / row_height) + 2, first, len(shown))
+		last := clamp(first + int(tall / row_height) + 2, first, len(shown))
 		if first > 0 {
 			if clay.UI()({layout = {sizing = {grow(), clay.SizingFixed(f32(first) * row_height)}}}) {}
 		}
@@ -746,23 +847,18 @@ unreal_list :: proc(src: ^usecases.Unreal_Source) {
 				}
 				unreal_thumb(i)
 				if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
-					label(elide(a.name, .Regular, pxu(SIZE_BODY), px(300)), importable ? t.text : t.text_muted, SIZE_BODY, wrap = .None)
-					if !wide {
-						label(elide(a.folder, .Regular, pxu(SIZE_SMALL), px(300), from_start = true), t.text_muted, SIZE_SMALL, wrap = .None)
+					unreal_cut("unreal-row-name", u32(i), a.name, SIZE_BODY, name_width, importable ? t.text : t.text_muted)
+					if !with_path {
+						unreal_cut("unreal-row-folder", u32(i), a.folder, SIZE_SMALL, name_width, t.text_muted, from_start = true)
 					}
 				}
-				cell :: proc(text: string, width: f32, mono := false) {
-					if clay.UI()({layout = {sizing = {fixed(width), fit()}}}) {
-						label(text, ui.theme.text, SIZE_SMALL, mono ? .Mono : .Regular, .None)
-					}
+				unreal_cut("unreal-row-kind", u32(i), presenters.importer_kind_word(a), SIZE_SMALL, 110, t.text)
+				if with_triangles {
+					unreal_cut("unreal-row-tris", u32(i), presenters.triangles_text(a.triangles), SIZE_SMALL, 80, t.text, font = .Mono)
 				}
-				cell(presenters.importer_kind_word(a), 110)
-				cell(presenters.triangles_text(a.triangles), 80, true)
-				cell(presenters.size_cell(a.size), 72, true)
-				if wide {
-					if clay.UI()({layout = {sizing = {fixed(260), fit()}}}) {
-						label(elide(a.folder, .Regular, pxu(SIZE_SMALL), px(260), from_start = true), t.text_muted, SIZE_SMALL, wrap = .None)
-					}
+				unreal_cut("unreal-row-size", u32(i), presenters.size_cell(a.size), SIZE_SMALL, 72, t.text, font = .Mono)
+				if with_path {
+					unreal_cut("unreal-row-path", u32(i), a.folder, SIZE_SMALL, 260, t.text_muted, from_start = true)
 				}
 			}
 		}
@@ -846,7 +942,7 @@ unreal_result :: proc() {
 		glyph(.Success)
 		if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
 			body(fmt.tprintf("Wrote %s, %s, %s, %s and %s in %.1f s.", presenters.plural(r.models, "model", "models"), presenters.plural(r.materials, "material", "materials"), presenters.plural(r.textures, "texture", "textures"), presenters.plural(r.animations, "animation", "animations"), presenters.plural(r.scenes, "scene", "scenes"), r.seconds))
-			label(elide(r.folder, .Mono, pxu(SIZE_SMALL), px(560), from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
+			unreal_cut("unreal-result-folder", 0, r.folder, SIZE_SMALL, max(unreal_room() - 80, 120), t.text_muted, font = .Mono, from_start = true)
 			if len(r.notes) > 0 {
 				label(fmt.tprintf("%d notes on what was left out or approximated: see the report.", len(r.notes)), t.text_muted, SIZE_SMALL)
 			}
@@ -873,7 +969,7 @@ unreal_result :: proc() {
 unreal_side :: proc() {
 	s := &app.unreal
 	t := ui.theme
-	width: f32 = unreal_wide() ? 320 : 240
+	width := unreal_side_width()
 	if clay.UI(clay.ID("unreal-side"))({
 		layout = {sizing = {fixed(width), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_4), layoutDirection = .TopToBottom},
 		backgroundColor = t.surface,
@@ -899,15 +995,26 @@ unreal_side :: proc() {
 				}) {
 					if clay.UI()({layout = {sizing = {grow(), grow()}}, custom = {customData = draw}}) {}
 				}
-				rows := make([dynamic][]string, context.temp_allocator)
-				append(&rows, []string{"Name", a.name})
-				append(&rows, []string{"Type", presenters.importer_kind_word(a)})
-				if a.triangles >= 0 {
-					append(&rows, []string{"Triangles", presenters.triangles_text(a.triangles)})
+				// Values cut to the panel, whole in a tooltip; a path keeps its
+				// end (rule LN9).
+				room := width - 2 * SPACE_4 - 72 - SPACE_3
+				side_row :: proc(key: string, index: u32, value: string, room: f32, from_start := false) {
+					if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_3)}}) {
+						if clay.UI()({layout = {sizing = {fixed(72), fit()}}}) {
+							muted(key)
+						}
+						unreal_cut("unreal-side-value", index, value, SIZE_BODY, room, ui.theme.text, from_start = from_start)
+					}
 				}
-				append(&rows, []string{"Size", presenters.size_cell(a.size)})
-				append(&rows, []string{"Package", a.id})
-				key_values(rows[:], false, 72)
+				if column(SPACE_1) {
+					side_row("Name", 0, a.name, room)
+					side_row("Type", 1, presenters.importer_kind_word(a), room)
+					if a.triangles >= 0 {
+						side_row("Triangles", 2, presenters.triangles_text(a.triangles), room)
+					}
+					side_row("Size", 3, presenters.size_cell(a.size), room)
+					side_row("Package", 4, a.id, room, from_start = true)
+				}
 			}
 		}
 		divider()
@@ -922,15 +1029,25 @@ unreal_side :: proc() {
 		}
 		divider()
 		if column(SPACE_2) {
+			if panel_heading("Engine folder") {
+				if button("unreal-engine-choose", "Choose…") {
+					dialog_open_folder(.Unreal_Engine)
+				}
+			}
+			_ = field("unreal-engine-dir", &s.engine_dir, "Found beside the project when empty", path = true)
+			muted("A project's Engine folder (UE_5.x/Engine), for the /Engine/ materials and meshes it uses.", SIZE_SMALL)
+		}
+		divider()
+		if column(SPACE_2) {
 			if panel_heading("Cooked game") {
 				if button("unreal-mappings-choose", "Mappings…") {
 					dialog_open_file(.Unreal_Mappings)
 				}
 			}
-			_ = field("unreal-engine", &s.engine, "Engine version, e.g. 5.0 (read from the game when empty)")
-			_ = field("unreal-mappings", &s.mappings, "Mappings (.usmap) for unversioned properties", path = true)
-			_ = field("unreal-keys", &s.keys, "AES keys, [GUID:]0xKEY, comma between")
-			muted("These apply when the source is opened: Open again (F5) after changing them.", SIZE_SMALL)
+			_ = field("unreal-engine", &s.engine, "Engine version, e.g. 5.0")
+			_ = field("unreal-mappings", &s.mappings, "Mappings (.usmap)", path = true)
+			_ = field("unreal-keys", &s.keys, "AES keys: [GUID:]0xKEY, …")
+			muted("The version is read from the game when empty; mappings read unversioned properties. These apply when the source is opened: Open again (F5) after changing them.", SIZE_SMALL)
 		}
 	}
 }
