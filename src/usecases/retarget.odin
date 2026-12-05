@@ -66,6 +66,8 @@ Retarget_Source :: struct {
 	model_scale:  f32,
 	// A VMDL's meshes: where each came from (one per mesh, in order).
 	mesh_origins: []Mesh_Origin,
+	// A VRM's face poses (expressions), by mesh and morph.
+	expressions:  []model.Expression,
 }
 
 // The RenderMeshFile a VMDL's mesh came from, the file it read, and the
@@ -191,6 +193,7 @@ retarget_open :: proc(s: Services, path: string, allocator := context.allocator,
 	source.meshes = scene.meshes
 	source.materials = scene.materials
 	source.textures = scene.textures
+	source.expressions = scene.expressions
 	if images {
 		source.images, source.material_reports = load_textures(s, scene.textures, source.materials, nil, {filepath.dir(path)}, &notes, content_roots(s, path, engine_path))
 	}
@@ -851,6 +854,16 @@ open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: stri
 				out.normals = slice.clone(mesh.normals)
 				for &n in out.normals {
 					n = model.rotate(align.rotation, n)
+				}
+			}
+			if len(mesh.morphs) > 0 {
+				out.morphs = make([]model.Morph, len(mesh.morphs))
+				for morph, k in mesh.morphs {
+					deltas := slice.clone(morph.deltas)
+					for &d in deltas {
+						d = model.rotate(align.rotation, d * scale)
+					}
+					out.morphs[k] = {name = morph.name, deltas = deltas}
 				}
 			}
 			if len(mesh.joints) > 0 {

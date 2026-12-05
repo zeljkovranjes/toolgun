@@ -1197,6 +1197,8 @@ read_mesh :: proc(s: ^Loaded, mesh_model, geometry: int, model_materials: []int)
 	joints := make([dynamic][4]u16, 0, point_count)
 	weights := make([dynamic][4]f32, 0, point_count)
 	triangles := make([dynamic][4]u32, 0, polygons.count, context.temp_allocator) // three corners and the material
+	// The control point each vertex was made from, for blend shapes.
+	point_of := make([dynamic]i32, 0, point_count, context.temp_allocator)
 
 	polygon_start := 0
 	polygon := 0
@@ -1256,6 +1258,7 @@ read_mesh :: proc(s: ^Loaded, mesh_model, geometry: int, model_materials: []int)
 				rigid = world
 			}
 			append(&positions, world)
+			append(&point_of, i32(point))
 			if skinned {
 				append(&bind_positions, rigid)
 			}
@@ -1298,6 +1301,40 @@ read_mesh :: proc(s: ^Loaded, mesh_model, geometry: int, model_materials: []int)
 		parts[len(parts) - 1].count += 3
 	}
 	has_joints := skinned || rigid_bone >= 0
+	// Blend shapes: each channel's deltas per control point, carried to the
+	// rest as its point is (the blend of its clusters, or the mesh's world).
+	shapes := read_blend_shapes(s, geometry, point_count)
+	morphs := make([dynamic]model.Morph, 0, len(shapes))
+	for shape in shapes {
+		deltas := make([][3]f32, len(positions))
+		moved := false
+		for point, v in point_of {
+			d := shape.deltas[point]
+			if d == {} {
+				continue
+			}
+			influence := influences[point]
+			out: [3]f32
+			if skinned && influence.weights[0] > 0 {
+				for k in 0 ..< 4 {
+					w := influence.weights[k]
+					if w <= 0 {
+						break
+					}
+					out += w * (to_rest[influence.joints[k]] * [4]f32{d.x, d.y, d.z, 0}).xyz
+				}
+			} else {
+				out = (mesh_world * [4]f32{d.x, d.y, d.z, 0}).xyz
+			}
+			deltas[v] = out
+			moved = true
+		}
+		if moved {
+			append(&morphs, model.Morph{name = shape.name, deltas = deltas})
+		} else {
+			delete(deltas)
+		}
+	}
 	return {
 			name = s.objects[mesh_model].name,
 			positions = positions[:],
@@ -1308,8 +1345,63 @@ read_mesh :: proc(s: ^Loaded, mesh_model, geometry: int, model_materials: []int)
 			bind_positions = bind_differs ? bind_positions[:] : nil,
 			indices = indices,
 			parts = parts[:],
+			morphs = morphs[:],
 		},
 		true
+}
+
+@(private)
+Blend_Shape :: struct {
+	name:   string,
+	deltas: [][3]f32,
+}
+
+// A geometry's blend shapes: the channels of its BlendShape deformers, each
+// with its full-weight target (the last; in-betweens before it are left),
+// as offsets per control point.
+@(private)
+read_blend_shapes :: proc(s: ^Loaded, geometry: int, point_count: int) -> []Blend_Shape {
+	shapes := make([dynamic]Blend_Shape, context.temp_allocator)
+	for c in s.connections {
+		if c.parent != geometry || s.objects[c.child].class != "Deformer" || s.objects[c.child].sub != "BlendShape" {
+			continue
+		}
+		for channel in s.connections {
+			if channel.parent != c.child || s.objects[channel.child].sub != "BlendShapeChannel" {
+				continue
+			}
+			target := -1
+			for t in s.connections {
+				if t.parent == channel.child && s.objects[t.child].class == "Geometry" {
+					target = t.child
+				}
+			}
+			if target < 0 {
+				continue
+			}
+			node := s.objects[target].node
+			indexes_node, has_indexes := child(node, "Indexes")
+			vertices_node, has_vertices := child(node, "Vertices")
+			if !has_indexes || !has_vertices {
+				continue
+			}
+			indexes, offsets := node_array(indexes_node), node_array(vertices_node)
+			deltas := make([][3]f32, point_count, context.temp_allocator)
+			for k in 0 ..< min(indexes.count, offsets.count / 3) {
+				p := int(element_int(indexes, k))
+				if p >= 0 && p < point_count {
+					deltas[p] = {f32(element(offsets, k * 3)), f32(element(offsets, k * 3 + 1)), f32(element(offsets, k * 3 + 2))}
+				}
+			}
+			name := s.objects[channel.child].name
+			// Maya names a channel after its node: blendShape1.browDown_L.
+			if dot := strings.last_index_byte(name, '.'); dot >= 0 && dot + 1 < len(name) {
+				name = name[dot + 1:]
+			}
+			append(&shapes, Blend_Shape{name = strings.clone(name), deltas = deltas})
+		}
+	}
+	return shapes[:]
 }
 
 // The mesh-only offset a node applies to its geometry.

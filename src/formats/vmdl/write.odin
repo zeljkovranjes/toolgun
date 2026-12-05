@@ -88,6 +88,21 @@ New_Model :: struct {
 	animations: []Anim_Entry,
 	// The bone motion is extracted on; the first root.
 	root_bone:  string,
+	// Poses made of morphs (MorphFrame): s&box's visemes (viseme_AA ...)
+	// that lipsync drives, and face poses.
+	morph_frames: []Morph_Frame,
+}
+
+// A pose of morphs at weights, as the Citizen's visemes are written.
+Morph_Frame :: struct {
+	name:    string,
+	note:    string,
+	weights: []Morph_Weight,
+}
+
+Morph_Weight :: struct {
+	morph:  string,
+	weight: f32,
 }
 
 write_model :: proc(m: New_Model, allocator := context.allocator) -> string {
@@ -175,6 +190,39 @@ write_model :: proc(m: New_Model, allocator := context.allocator) -> string {
 	open_array(&w, "children")
 	for a in m.animations {
 		anim_file(&w, a, m.root_bone)
+	}
+	for f in m.morph_frames {
+		open_object(&w, "")
+		str_member(&w, "_class", "MorphFrame")
+		str_member(&w, "name", f.name)
+		if f.note != "" {
+			str_member(&w, "note", f.note)
+		}
+		str_member(&w, "activity_name", "")
+		number(&w, "activity_weight", 1)
+		str_member(&w, "weight_list_name", "")
+		number(&w, "fade_in_time", 0.2)
+		number(&w, "fade_out_time", 0.2)
+		boolean(&w, "looping", false)
+		boolean(&w, "delta", false)
+		boolean(&w, "worldSpace", false)
+		boolean(&w, "hidden", false)
+		boolean(&w, "anim_markup_ordered", false)
+		boolean(&w, "disable_compression", false)
+		boolean(&w, "enable_scale", false)
+		if len(f.weights) == 0 {
+			raw_member(&w, "morph_weights", "[  ]")
+		} else {
+			open_array(&w, "morph_weights")
+			for mw in f.weights {
+				open_object(&w, "")
+				str_member(&w, "morph", mw.morph)
+				number(&w, "weight", mw.weight)
+				close_object(&w, true)
+			}
+			close_array(&w)
+		}
+		close_object(&w, true)
 	}
 	close_array(&w)
 	str_member(&w, "default_root_bone_name", m.root_bone)

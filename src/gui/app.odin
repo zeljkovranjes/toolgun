@@ -50,6 +50,7 @@ App :: struct {
 	godot:      Godot_State,
 	asset_check: Asset_Check_State,
 	shader:     Shader_State,
+	face:       Face_State,
 	setup:      Setup_Modal,
 	hook:       Hook_State,
 	// The window's own settings, apart from the CLI's (rule CL6).
@@ -86,7 +87,7 @@ app_busy :: proc() -> bool {
 		app.setup.running,
 		app.doctor.move_plan,
 		app.doctor.moving,
-	) || retarget_busy() || rigger_busy() || arm_busy() || weapon_busy() || ragdoll_busy() || lod_busy() || material_busy() || unity_busy() || unreal_busy() || godot_busy() || asset_check_busy() || shader_busy()
+	) || retarget_busy() || rigger_busy() || arm_busy() || weapon_busy() || ragdoll_busy() || lod_busy() || material_busy() || unity_busy() || unreal_busy() || godot_busy() || asset_check_busy() || shader_busy() || face_busy()
 }
 
 app_frame :: proc() {
@@ -340,6 +341,11 @@ Dialog :: enum {
 	// Shader quality: the shader, and the project its C# goes into.
 	Shader_File,
 	Shader_Project,
+	// Face shapes: the head with shapes, the head to give them to, the new
+	// model to write.
+	Face_Source,
+	Face_Target,
+	Face_Output,
 }
 
 @(private = "file")
@@ -411,6 +417,8 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		filters = godot[:]
 	case .Shader_File:
 		filters = shaders[:]
+	case .Face_Source, .Face_Target:
+		filters = face_heads[:]
 	case .Retarget_Source, .Retarget_Target, .Retarget_Batch:
 		filters = animation[:]
 	case .Retarget_Output, .Smartport_Target:
@@ -442,7 +450,7 @@ dialog_save_file :: proc(purpose: Dialog) {
 		filters = toyxyz_mapping_filter[:]
 	case .Ragdoll_Output:
 		filters = vmdl_filter[:]
-	case .Lod_Output:
+	case .Lod_Output, .Face_Output:
 		filters = vmdl_filter[:]
 	}
 	sdl.ShowSaveFileDialog(dialog_done, rawptr(uintptr(purpose)), ui.window, raw_data(filters), i32(len(filters)), nil)
@@ -531,6 +539,8 @@ dialog_collect :: proc() {
 		asset_check_dialog_answer(answer.purpose, path)
 	case .Shader_File, .Shader_Project:
 		shader_dialog_answer(answer.purpose, answer.paths)
+	case .Face_Source, .Face_Target, .Face_Output:
+		face_dialog_answer(answer.purpose, path)
 	}
 	// The answer may be for another window than the one drawing this frame.
 	for &w in windows {
