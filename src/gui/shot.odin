@@ -121,6 +121,10 @@ shot_parse :: proc(args: []string) {
 				shot.window = .Godot
 			case "check":
 				shot.window = .Asset_Check
+			case "shader":
+				shot.window = .Shader
+			case "face":
+				shot.window = .Face
 			case:
 				shot.window = .Main
 			}
@@ -184,6 +188,10 @@ shot_parse :: proc(args: []string) {
 			smartport_shot_flag(args[i], value)
 		case "--check-project", "--check-hide", "--check-fix", "--check-apply", "--check-undo":
 			asset_check_shot_flag(args[i], value)
+		case "--shader-file", "--shader-project", "--shader-set", "--shader-mode", "--shader-follow", "--shader-case", "--shader-write":
+			shader_shot_flag(args[i], value)
+		case "--face-source", "--face-target", "--face-shape", "--face-weight", "--face-hide", "--face-marker", "--face-angle", "--face-to", "--face-write":
+			face_shot_flag(args[i], value)
 		case "--editor", "--editor-side":
 			clip_editor_shot_flag(args[i], value)
 		case "--folder":
@@ -288,6 +296,8 @@ shot_start :: proc() {
 	godot_shot_start()
 	asset_check_shot_start()
 	smartport_shot_start()
+	shader_shot_start()
+	face_shot_start()
 }
 
 // Asks for the next frame to be saved once no job has run for a few frames.

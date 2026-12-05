@@ -16,6 +16,8 @@ Tool :: enum {
 	Unreal_Importer,
 	Godot_Importer,
 	Asset_Check,
+	Shader_Quality,
+	Face_Shapes,
 }
 
 Tool_Info :: struct {
@@ -80,6 +82,16 @@ TOOLS := [Tool]Tool_Info {
 		name = "Asset check",
 		summary = "Finds missing, broken, stale, oversized, duplicate and unused assets in a project, and fixes them with an undo.",
 		key = "asset_check",
+	},
+	.Shader_Quality = {
+		name = "Shader quality",
+		summary = "Finds what makes a shader expensive and gives it quality tiers that follow the video settings, measured in s&box.",
+		key = "shader_quality",
+	},
+	.Face_Shapes = {
+		name = "Face shapes",
+		summary = "Copies a head's expressions, visemes and blend shapes onto another head, so s&box lipsync and morphs drive it.",
+		key = "face_shapes",
 	},
 }
 

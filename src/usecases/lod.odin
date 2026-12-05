@@ -154,7 +154,7 @@ lod_open :: proc(s: Services, path: string, engine_path: string, images := false
 // A VMDL's meshes its first level draws: its RenderMeshList's files that no
 // later level alone lists, and a prefab's; not its break pieces, nor its own
 // lower levels (they are replaced).
-@(private = "file")
+@(private)
 first_level_meshes :: proc(source: Retarget_Source, lods: vmdl.Lod_Model) -> (meshes: []domain.Mesh, origins: []Mesh_Origin) {
 	same :: proc(f: vmdl.Lod_Render_File, r: vmdl.Render_Mesh) -> bool {
 		return f.filename == r.filename && f.name == r.name

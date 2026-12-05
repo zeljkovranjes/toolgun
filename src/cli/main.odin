@@ -122,12 +122,20 @@ Usage:
                           [--collision hulls|hull|box|sphere|capsule|none] [--hulls N]
                           [--hull-vertices N] [--resolution VOXELS] [--surface NAME]
                           [--no-backup] [--dry-run] [--json] [--timing] [--engine DIR]
+  toolgun face shapes FILE [--engine DIR]
+  toolgun face transfer SOURCE TARGET --to NEW.vmdl [--markers FILE] [--save-markers FILE]
+                          [--source-front AXIS] [--target-front AXIS] [--only NAME,...]
+                          [--part NAME=KIND,...] [--dry-run] [--timing] [--engine DIR]
   toolgun material scan SOURCE... [--target T] [--json]
   toolgun material convert SOURCE... --to DIR [--target auto|complex|simple|glass|unlit|terrain|decal]
                           [--size original|4k|2k|1k|512] [--normal auto|opengl|directx|keep|flip]
                           [--format png|tga] [--models] [--set NAME:KEY=VALUE,...] [--no-alpha]
                           [--reencode] [--threads N] [--dry-run] [--timing]
   toolgun material normals IMAGE...
+  toolgun shader quality FILE [--name NAME] [--mode combo|attribute]
+                          [--follow postprocess|ao|texture|shadows|fog|water|project]
+                          [--to NAME.shader] [--set ID=LOWEST,LOW,MEDIUM,HIGH;...] [--project DIR]
+                          [--bench] [--tune] [--materials] [--dry-run] [--engine DIR]
   toolgun import unity SOURCE [--to PROJECT|DIR] [--kind KINDS] [--search TEXT]
                           [--folder PATH] [--sort name|type|tris|size|path] [--only ID,...]
                           [--size original|4k|2k|1k|512] [--normal auto|opengl|directx|keep|flip]
@@ -349,6 +357,25 @@ LODGroupList, the shapes in its PhysicsShapeList, the model backed up first and
 nothing else in it changed, or with --to into a new VMDL that pulls the model
 in. A mesh file needs --to.
 
+face copies facial expressions, visemes and blend shapes from a head that has
+them (SOURCE: FBX, glTF/GLB, VRM, DMX, an s&box model, or citizen for the
+install's Citizen) onto one that has not (TARGET: a head, or a whole character,
+as FBX, glTF/GLB, VRM or DMX), by deformation transfer (Sumner and Popovic 2004).
+The heads are matched by markers found on their geometry (eye corners, nose tip,
+mouth corners, lips, chin, ears), or placed by hand in a --markers file
+(--save-markers writes the ones used, to edit), then the source is fitted onto
+the target by non-rigid ICP. Each source triangle's deformation is carried onto
+the target triangles under it by one sparse least-squares solve, factored once
+for every shape. Eyes turn as the source's do, lids close over eyeballs by
+turning about them (painted eyes squash instead), the lower teeth and tongue
+follow the jaw, and lashes, brows and hair ride the skin. --source-front and
+--target-front say which way a face looks when the guess is wrong (+z, -z, +x,
+-x, +y, -y), --part sets what a mesh or material is (skin, eye-l, eye-r,
+teeth-upper, teeth-lower, tongue, attached, other) and --only picks shapes. The
+target is written as a new VMDL beside a DMX that holds each shape as a morph,
+with its materials and textures, and viseme frames (viseme_AA ...) for s&box's
+lipsync made from the source's visemes or its ARKit or VRM mouth shapes.
+
 import unity brings Unity content into an s&box project. SOURCE is a
 .unitypackage (split parts .001, .002, ... are joined), a Unity project or a
 folder in its Assets, or a built game's _Data folder or asset bundles (read
@@ -420,6 +447,35 @@ A texture nothing changes is copied as it is. --models also writes a .vmdl per
 model found, beside a copy of it, its materials remapped to the new ones. --set
 overrides one material's target, size, normal mode or blend. normals measures
 which way the green of normal maps points.
+
+shader quality makes a shader cheaper on low video settings, as the sbox.game
+tutorial "Writing shaders that respond to Quality Settings" does it by hand.
+FILE is a .shader (HLSL in the VFX wrapper) or a Shader Graph (.shdrgrph, whose
+saved .shader is tiered). It reads the shader and its includes and lists what
+costs: sample loops and their counts, raymarch steps, blur kernels, noise
+octaves, parallax steps, texture reads, optional features (static combos whose
+code reads textures) and noise helpers with a cheaper twin. It writes
+NAME_quality.shader (--to) with DynamicCombo( D_NAME_QUALITY, 0..3 ), which
+counts down from High so a draw nothing sets it on stays as written, and the
+int attribute NameQuality, each part's count picked by tier (High as written),
+or with --mode attribute one variant reading the attribute at run time. The
+values per tier are in FILE's .quality sidecar, which keeps your edits when
+toolgun runs again; --set changes them. The project's Code/ShaderQuality gets
+NameQuality.cs: a [ConVar] name_quality with [Change] (-1 follows the video
+setting, 0 to 3 forces a tier) and Apply( RenderAttributes ), which reads the
+--follow setting's convars (post processing r_dof_quality, ao, texture
+r_max_anisotropy, shadows, fog, water) with ConsoleSystem.GetValue; a convar
+this s&box doesn't have keeps the shader at High (sbox-public has none for
+fog). A post process's Render calls it (an existing component is patched, else
+NameEffect.cs is written); a material shader gets a scene system. --bench
+writes Editor/ShaderQuality NameQualityBench.cs: in play mode, Editor > toolgun
+> Measure ... tiers reads s&box's GPU profiler pass by pass over 300 frames at
+each tier, without the shader and at High again, at 1920x1080, and saves each
+tier's picture. toolgun finds the passes the shader changes and shows each
+tier's GPU time in them with its spread, what it saves against High (or that
+it saves nothing beyond the noise) and its SSIM and PSNR against High; --tune
+moves the values one step by what each tier saves and how far it looks from
+High. --materials points the project's .vmat files at the tiered shader.
 
 setup sets s&box up when none is found: through Steam (on Linux with Proton),
 or from source with --source (cloned into --folder; by default the checkout
@@ -534,6 +590,8 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return arm_command(s, args[1:])
 	case "weapon":
 		return weapon_command(s, args[1:])
+	case "shader":
+		return shader_command(s, args[1:])
 	case "material":
 		return material_command(s, args[1:])
 	case "ragdoll":
@@ -542,6 +600,8 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return lod_command(s, args[1:])
 	case "check":
 		return check_command(s, args[1:])
+	case "face":
+		return face_command(s, args[1:])
 	case "import":
 		return import_command(s, args[1:])
 	case "hook":

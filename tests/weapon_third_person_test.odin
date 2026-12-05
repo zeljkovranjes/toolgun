@@ -198,15 +198,16 @@ a_melee_weapon_bakes_a_character_playing_the_stock_animations :: proc(t: ^testin
 	if zip_error != nil || !os.exists(SBOX + "/addons/citizen/Assets/models/citizen/citizen.vanmgrph") {
 		return
 	}
-	project :: "/tmp/toolgun-weapon-stock-test"
-	_ = os.make_directory_all(project + "/Assets")
+	project := temp_folder(t)
+	assets := strings.concatenate({project, "/Assets"}, context.temp_allocator)
+	_ = os.make_directory_all(assets)
 	defer os.remove_all(project)
 	arena: virtual.Arena
 	_ = virtual.arena_init_growing(&arena)
 	defer virtual.arena_destroy(&arena)
 	allocator := virtual.arena_allocator(&arena)
 	s := adapters.os_services()
-	sequences, unpack_error := usecases.weapon_stock_unpack(s, project + "/Assets", archive, allocator)
+	sequences, unpack_error := usecases.weapon_stock_unpack(s, assets, archive, allocator)
 	testing.expect_value(t, unpack_error, "")
 	testing.expect(t, len(sequences) >= 40, "the stock model lists its sequences")
 	session, error := usecases.weapon_open(s, {path = CC0 + "Sledgehammer/SledgeHammer.fbx", project = project}, allocator)

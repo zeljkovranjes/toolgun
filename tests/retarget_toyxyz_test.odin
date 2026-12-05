@@ -39,9 +39,9 @@ a_toyxyz_mapping_file_round_trips :: proc(t: ^testing.T) {
 		testing.expectf(t, strings.contains(text, strings.concatenate({"\"", name, "\""})), "the file has no %s", name)
 	}
 
-	path := "/tmp/toolgun-toyxyz-roundtrip.json"
-	_ = os.remove(path)
-	defer os.remove(path)
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	path := join(folder, "roundtrip.json")
 	if write_error := usecases.retarget_write_toyxyz(s, path, skeleton, rig.mapping, skeleton, rig.mapping); !testing.expectf(t, write_error == "", "%s", write_error) {
 		return
 	}

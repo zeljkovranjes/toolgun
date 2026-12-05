@@ -1010,7 +1010,7 @@ slider :: proc(id: string, fraction: f32) -> (value: f32, changed: bool) {
 			if clay.UI()({layout = {sizing = {clay.SizingPercent(value), grow()}}, backgroundColor = t.accent, cornerRadius = clay.CornerRadiusAll(px(2))}) {
 				if clay.UI()({
 					layout = {sizing = {fixed(12), fixed(12)}},
-					floating = {attachTo = .Parent, attachment = {element = .CenterCenter, parent = .RightCenter}},
+					floating = {attachTo = .Parent, attachment = {element = .CenterCenter, parent = .RightCenter}, clipTo = .AttachedParent},
 					backgroundColor = t.accent,
 					cornerRadius = clay.CornerRadiusAll(px(6)),
 					border = {color = t.surface, width = clay.BorderOutside(2)},

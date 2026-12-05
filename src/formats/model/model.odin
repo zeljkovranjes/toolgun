@@ -105,6 +105,32 @@ Mesh :: struct {
 	// when the file's bind pose is the rest. Far from positions means the
 	// blend deforms the mesh at rest.
 	bind_positions: [][3]f32,
+	// Morph targets (blend shapes, delta states): one delta per vertex each,
+	// in the same space and units as positions.
+	morphs:         []Morph,
+}
+
+// A morph target: how far each vertex of its mesh moves at full weight.
+Morph :: struct {
+	name:          string,
+	deltas:        [][3]f32,
+	// How each vertex's normal turns at full weight; empty when not known.
+	normal_deltas: [][3]f32,
+}
+
+// A named face pose a file builds from morph targets at weights (VRM's
+// expressions and blend shape groups).
+Expression :: struct {
+	name:  string,
+	binds: []Expression_Bind,
+}
+
+// A morph of a mesh (indices into Scene.meshes and that mesh's morphs) and
+// its weight, 0..1.
+Expression_Bind :: struct {
+	mesh:   int,
+	morph:  int,
+	weight: f32,
 }
 
 // An animation a file holds, before its keys are read.
@@ -149,6 +175,8 @@ Scene :: struct {
 	materials: []Material,
 	textures:  []Texture_Source,
 	clips:     []Clip_Info,
+	// VRM files: face poses made of the meshes' morphs; empty otherwise.
+	expressions: []Expression,
 }
 
 // parent * child: child's pose carried into the parent's space.

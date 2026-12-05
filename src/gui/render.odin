@@ -39,6 +39,8 @@ Custom_Draw :: union {
 	Lod_Draw,
 	Material_Draw,
 	Browser_Draw,
+	Shader_Draw,
+	Face_Draw,
 }
 
 @(private = "file")
@@ -105,6 +107,10 @@ render :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
 					material_draw(box, d)
 				case Browser_Draw:
 					browser_draw(box, d)
+				case Shader_Draw:
+					shader_draw(box, d)
+				case Face_Draw:
+					face_draw(box, d)
 				}
 			}
 		case .None, .Image, .OverlayColorStart, .OverlayColorEnd:

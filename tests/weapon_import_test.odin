@@ -30,8 +30,8 @@ the_swb_weapons_import_as_the_library_does :: proc(t: ^testing.T) {
 	if !os.exists(SWB) {
 		return
 	}
-	project := "/tmp/toolgun-weapon-test"
-	_ = os.make_directory_all("/tmp/toolgun-weapon-test/Assets")
+	project := temp_folder(t)
+	_ = os.make_directory_all(fmt.tprintf("%s/Assets", project))
 	defer os.remove_all(project)
 	cases := []Expected{
 		{"colt/models/colt.fbx", .Revolver, 13.1, 4},

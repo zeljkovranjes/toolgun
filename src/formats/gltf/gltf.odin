@@ -149,6 +149,9 @@ load_document :: proc(d: ^Document, data: []byte, loader: Loader) -> (error: str
 			d.buffers[i], _ = loader.procedure(loader.data, uri)
 		}
 	}
+	if error = decode_meshopt_views(d); error != "" {
+		return
+	}
 
 	n := len(d.nodes)
 	d.parent = make([]int, n)
@@ -436,9 +439,16 @@ accessor :: proc(d: ^Document, index: int) -> (a: Accessor, ok: bool) {
 		return
 	}
 	view_index := int(number_of(acc, "bufferView", -1))
+	element := component_size(a.kind) * a.components
+	sparse := object_of(acc, "sparse")
 	if view_index < 0 || view_index >= len(d.views) {
-		// Sparse-only accessors read as zeros, which no rig here needs.
-		return
+		if sparse == nil {
+			return
+		}
+		// Sparse only: zeros under the replaced elements.
+		a.stride = element
+		a.data = make([]byte, a.count * element)
+		return apply_sparse(d, a, sparse)
 	}
 	view := d.views[view_index]
 	buffer := int(number_of(view, "buffer", 0))
@@ -447,7 +457,6 @@ accessor :: proc(d: ^Document, index: int) -> (a: Accessor, ok: bool) {
 	}
 	start := int(number_of(view, "byteOffset", 0)) + int(number_of(acc, "byteOffset", 0))
 	length := int(number_of(view, "byteLength", 0))
-	element := component_size(a.kind) * a.components
 	a.stride = int(number_of(view, "byteStride", 0))
 	if a.stride == 0 {
 		a.stride = element
@@ -459,7 +468,61 @@ accessor :: proc(d: ^Document, index: int) -> (a: Accessor, ok: bool) {
 		return
 	}
 	a.data = data[start:][:needed]
+	if sparse != nil {
+		dense := make([]byte, a.count * element)
+		for i in 0 ..< a.count {
+			copy(dense[i * element:][:element], a.data[i * a.stride:][:element])
+		}
+		a.data, a.stride = dense, element
+		return apply_sparse(d, a, sparse)
+	}
 	return a, true
+}
+
+// Writes a sparse accessor's replaced elements into its dense copy.
+@(private)
+apply_sparse :: proc(d: ^Document, a: Accessor, sparse: json.Value) -> (out: Accessor, ok: bool) {
+	count := int(number_of(sparse, "count", 0))
+	indices, values := object_of(sparse, "indices"), object_of(sparse, "values")
+	index_bytes, index_ok := view_bytes(d, int(number_of(indices, "bufferView", -1)), int(number_of(indices, "byteOffset", 0)))
+	value_bytes, value_ok := view_bytes(d, int(number_of(values, "bufferView", -1)), int(number_of(values, "byteOffset", 0)))
+	element := a.stride
+	index_size := component_size(int(number_of(indices, "componentType", 5125)))
+	if !index_ok || !value_ok || count * index_size > len(index_bytes) || count * element > len(value_bytes) {
+		return
+	}
+	for k in 0 ..< count {
+		at := &index_bytes[k * index_size]
+		i: int
+		switch index_size {
+		case 1:
+			i = int(at^)
+		case 2:
+			i = int(intrinsics.unaligned_load((^u16)(at)))
+		case:
+			i = int(intrinsics.unaligned_load((^u32)(at)))
+		}
+		if i >= 0 && i < a.count {
+			copy(a.data[i * element:][:element], value_bytes[k * element:][:element])
+		}
+	}
+	return a, true
+}
+
+// The bytes of a buffer view from an offset on.
+@(private)
+view_bytes :: proc(d: ^Document, view_index, offset: int) -> (bytes: []byte, ok: bool) {
+	if view_index < 0 || view_index >= len(d.views) {
+		return
+	}
+	view := d.views[view_index]
+	buffer := int(number_of(view, "buffer", 0))
+	start := int(number_of(view, "byteOffset", 0)) + offset
+	length := int(number_of(view, "byteLength", 0)) - offset
+	if buffer >= len(d.buffers) || length < 0 || start + length > len(d.buffers[buffer]) {
+		return
+	}
+	return d.buffers[buffer][start:][:length], true
 }
 
 @(private)
@@ -519,6 +582,11 @@ read_meshes :: proc(d: ^Document, scene: ^model.Scene) {
 	mesh_list := array_of(d.root, "meshes")
 	skins := array_of(d.root, "skins")
 	meshes := make([dynamic]model.Mesh)
+	// Which scene meshes each node and each glTF mesh became, for VRM's
+	// expressions (VRM 1 binds name nodes, VRM 0 meshes).
+	of_node := make([]int, len(d.nodes), context.temp_allocator)
+	slice.fill(of_node, -1)
+	of_mesh := make([][dynamic]int, len(mesh_list), context.temp_allocator)
 	for node, i in d.nodes {
 		mesh_index := int(number_of(node, "mesh", -1))
 		if mesh_index < 0 || mesh_index >= len(mesh_list) {
@@ -533,10 +601,16 @@ read_meshes :: proc(d: ^Document, scene: ^model.Scene) {
 			if mesh.name == "" {
 				mesh.name = string_of(node, "name")
 			}
+			of_node[i] = len(meshes)
+			if cap(of_mesh[mesh_index]) == 0 {
+				of_mesh[mesh_index] = make([dynamic]int, context.temp_allocator)
+			}
+			append(&of_mesh[mesh_index], len(meshes))
 			append(&meshes, mesh)
 		}
 	}
 	scene.meshes = meshes[:]
+	scene.expressions = read_expressions(d, scene.meshes, of_node, of_mesh)
 
 	materials := array_of(d.root, "materials")
 	textures := array_of(d.root, "textures")
@@ -588,6 +662,63 @@ read_meshes :: proc(d: ^Document, scene: ^model.Scene) {
 	}
 }
 
+// VRM's face poses: VRM 1's expressions (VRMC_vrm, preset then custom, weights
+// 0..1, binds by node) or VRM 0's blend shape groups (weights 0..100, binds by
+// mesh), each a sum of morph targets. A preset keeps its preset's name (aa,
+// blink, happy; VRM 0's a, blink, joy).
+@(private)
+read_expressions :: proc(d: ^Document, meshes: []model.Mesh, of_node: []int, of_mesh: [][dynamic]int) -> []model.Expression {
+	list := make([dynamic]model.Expression)
+	extensions := object_of(d.root, "extensions")
+	bind_to :: proc(binds: ^[dynamic]model.Expression_Bind, meshes: []model.Mesh, mesh, morph: int, weight: f32) {
+		if mesh >= 0 && mesh < len(meshes) && morph >= 0 && morph < len(meshes[mesh].morphs) && weight != 0 {
+			append(binds, model.Expression_Bind{mesh, morph, weight})
+		}
+	}
+	if vrm1 := object_of(object_of(extensions, "VRMC_vrm"), "expressions"); vrm1 != nil {
+		for group in ([2]string{"preset", "custom"}) {
+			set, _ := object_of(vrm1, group).(json.Object)
+			keys := make([dynamic]string, 0, len(set), context.temp_allocator)
+			for key in set {
+				append(&keys, key)
+			}
+			slice.sort(keys[:])
+			for key in keys {
+				binds := make([dynamic]model.Expression_Bind)
+				for b in array_of(set[key], "morphTargetBinds") {
+					node := int(number_of(b, "node", -1))
+					mesh := node >= 0 && node < len(of_node) ? of_node[node] : -1
+					bind_to(&binds, meshes, mesh, int(number_of(b, "index", -1)), f32(number_of(b, "weight", 1)))
+				}
+				if len(binds) > 0 {
+					append(&list, model.Expression{name = strings.clone(key), binds = binds[:]})
+				}
+			}
+		}
+		return list[:]
+	}
+	for g in array_of(object_of(object_of(extensions, "VRM"), "blendShapeMaster"), "blendShapeGroups") {
+		name := string_of(g, "presetName")
+		if name == "" || name == "unknown" {
+			name = string_of(g, "name")
+		}
+		binds := make([dynamic]model.Expression_Bind)
+		for b in array_of(g, "binds") {
+			gltf_mesh := int(number_of(b, "mesh", -1))
+			if gltf_mesh < 0 || gltf_mesh >= len(of_mesh) {
+				continue
+			}
+			for mesh in of_mesh[gltf_mesh] {
+				bind_to(&binds, meshes, mesh, int(number_of(b, "index", -1)), f32(number_of(b, "weight", 100)) / 100)
+			}
+		}
+		if len(binds) > 0 {
+			append(&list, model.Expression{name = name, binds = binds[:]})
+		}
+	}
+	return list[:]
+}
+
 @(private)
 read_mesh :: proc(d: ^Document, mesh: json.Value, node: int, skin: json.Value) -> (result: model.Mesh, ok: bool) {
 	result.name = string_of(mesh, "name")
@@ -629,6 +760,8 @@ read_mesh :: proc(d: ^Document, mesh: json.Value, node: int, skin: json.Value) -
 	parts := make([dynamic]model.Mesh_Part)
 	all_normals, all_uvs := true, true
 	unweighted := false
+	linears := make([dynamic]matrix[3, 3]f32, context.temp_allocator)
+	morph_lists := make([dynamic][dynamic][3]f32, context.temp_allocator)
 	for primitive in array_of(mesh, "primitives") {
 		// Triangles only: points and lines draw nothing in a preview.
 		if mode := int(number_of(primitive, "mode", 4)); mode != 4 {
@@ -656,6 +789,8 @@ read_mesh :: proc(d: ^Document, mesh: json.Value, node: int, skin: json.Value) -
 			world, world_normal: [3]f32
 			influence_joints: [4]u16
 			influence_weights: [4]f32
+			// What carries a morph target's delta, as the position is carried.
+			linear: matrix[3, 3]f32
 			if skinned && i < joints.count && i < weights.count {
 				total, strongest := f32(0), -1
 				for k in 0 ..< 4 {
@@ -666,6 +801,7 @@ read_mesh :: proc(d: ^Document, mesh: json.Value, node: int, skin: json.Value) -
 					}
 					world += w * (to_rest[j] * p).xyz
 					world_normal += w * (to_rest[j] * n).xyz
+					linear += w * upper3(to_rest[j])
 					if strongest < 0 || w > influence_weights[strongest] {
 						strongest = k
 					}
@@ -675,6 +811,7 @@ read_mesh :: proc(d: ^Document, mesh: json.Value, node: int, skin: json.Value) -
 				}
 				if total > 0 {
 					world /= total
+					linear = (1 / total) * linear
 					influence_weights /= total
 				} else if len(to_rest) > 0 {
 					// No weight: placed with the skin (whose joints rest as
@@ -682,6 +819,7 @@ read_mesh :: proc(d: ^Document, mesh: json.Value, node: int, skin: json.Value) -
 					// neighbour's weights once the triangles are read.
 					world = (to_rest[0] * p).xyz
 					world_normal = (to_rest[0] * n).xyz
+					linear = upper3(to_rest[0])
 					unweighted = true
 				}
 				rigid := world
@@ -693,6 +831,7 @@ read_mesh :: proc(d: ^Document, mesh: json.Value, node: int, skin: json.Value) -
 			} else {
 				world = (node_world * p).xyz
 				world_normal = (node_world * n).xyz
+				linear = upper3(node_world)
 				if rigid_bone >= 0 {
 					influence_joints = {u16(rigid_bone), 0, 0, 0}
 					influence_weights = {1, 0, 0, 0}
@@ -704,6 +843,28 @@ read_mesh :: proc(d: ^Document, mesh: json.Value, node: int, skin: json.Value) -
 			append(&uvs, has_uv && i < uv.count ? [2]f32{read_float(uv, i, 0), read_float(uv, i, 1)} : [2]f32{})
 			append(&joint_list, influence_joints)
 			append(&weight_list, influence_weights)
+			append(&linears, linear)
+		}
+		// Morph targets: a delta per vertex, POSITION only; a primitive
+		// without the target moves nothing.
+		targets := array_of(primitive, "targets")
+		for len(morph_lists) < len(targets) {
+			list := make([dynamic][3]f32, int(base), len(positions))
+			append(&morph_lists, list)
+		}
+		for &list, t in morph_lists {
+			delta: Accessor
+			has_delta := false
+			if t < len(targets) {
+				delta, has_delta = accessor(d, int(number_of(targets[t], "POSITION", -1)))
+			}
+			for i in 0 ..< position.count {
+				v: [3]f32
+				if has_delta && i < delta.count {
+					v = linears[int(base) + i] * [3]f32{read_float(delta, i, 0), read_float(delta, i, 1), read_float(delta, i, 2)}
+				}
+				append(&list, v)
+			}
 		}
 		first := len(indices)
 		if index, has_index := prim.index, prim.has_index; has_index {
@@ -732,6 +893,19 @@ read_mesh :: proc(d: ^Document, mesh: json.Value, node: int, skin: json.Value) -
 	result.indices = indices[:]
 	result.parts = parts[:]
 	result.bind_positions = bind_differs ? bind_positions[:] : nil
+	if len(morph_lists) > 0 {
+		// Names from the mesh's extras (the convention three.js, Blender and
+		// VRM exporters share), else the target's index.
+		names := array_of(object_of(mesh, "extras"), "targetNames")
+		result.morphs = make([]model.Morph, len(morph_lists))
+		for list, t in morph_lists {
+			name := t < len(names) ? string(names[t].(json.String) or_else "") : ""
+			if name == "" {
+				name = strings.concatenate({"morph_", int_text(t)})
+			}
+			result.morphs[t] = {name = name, deltas = list[:]}
+		}
+	}
 	return result, true
 }
 
@@ -1006,6 +1180,12 @@ quat :: proc(a: Accessor, key: int, cubic: bool) -> quaternion128 {
 }
 
 // ---- JSON helpers -------------------------------------------------------------
+
+// The linear part of an affine matrix.
+@(private)
+upper3 :: proc(m: matrix[4, 4]f32) -> matrix[3, 3]f32 {
+	return {m[0, 0], m[0, 1], m[0, 2], m[1, 0], m[1, 1], m[1, 2], m[2, 0], m[2, 1], m[2, 2]}
+}
 
 @(private)
 object_get :: proc(v: json.Value, key: string) -> (json.Value, bool) {

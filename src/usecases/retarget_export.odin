@@ -13,6 +13,7 @@ import "core:crypto"
 import "core:time"
 
 import "../domain"
+import mat "../domain/material"
 import "../formats/dmx"
 import "../formats/model"
 import "../formats/texture"
@@ -1004,8 +1005,11 @@ plan_materials :: proc(s: Services, source: Retarget_Source, folder, prefix: str
 		p.vmats[i] = join({folder, "materials", vmat_name})
 		p.remaps[i] = {from = vmat_name, to = sbox_path({prefix, "materials", vmat_name})}
 		alpha := m.alpha == .Mask || m.alpha == .Blend
+		// The base colour is linear; a .vmat's tint is sRGB (the shader
+		// decodes it), as the material converter writes it.
+		c := m.base_color.rgb
 		spec := vmdl.Material_Spec {
-			tint         = m.base_color.rgb,
+			tint         = {mat.linear_to_srgb(c.r), mat.linear_to_srgb(c.g), mat.linear_to_srgb(c.b)},
 			alpha_test   = m.alpha == .Mask,
 			cutoff       = m.alpha_cutoff,
 			translucent  = m.alpha == .Blend,

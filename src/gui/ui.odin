@@ -87,6 +87,8 @@ Window :: enum {
 	Unreal,
 	Godot,
 	Asset_Check,
+	Shader,
+	Face,
 }
 
 windows: [Window]Ui
