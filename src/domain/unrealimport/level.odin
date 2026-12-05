@@ -64,6 +64,10 @@ Level_Result :: struct {
 	left_out:    [dynamic]string,
 }
 
+// Half a turn about (0, 1, -1): an Unreal decal's frame as s&box's (see
+// convert_level's DecalComponent).
+DECAL_TURN :: quaternion128(quaternion(w = 0, x = 0, y = 0.70710678, z = -0.70710678))
+
 convert_level :: proc(m: ^unreal.Map_File, assets: Level_Assets, allocator := context.allocator) -> (out: Level_Result) {
 	context.allocator = allocator
 	out.terrains = make([dynamic]Level_Terrain)
@@ -189,6 +193,15 @@ convert_level :: proc(m: ^unreal.Map_File, assets: Level_Assets, allocator := co
 				continue
 			}
 			o := add(t, parent, c.name, c.transform)
+			// Unreal maps a decal's texture U along its +Z and V along its
+			// -Y; s&box maps U along -Y and V along -Z, and its Y is
+			// Unreal's mirrored. The same picture takes the frame turned half
+			// a turn about (0, 1, -1): Y and Z swap places (their scales and
+			// sizes too) and X turns around, which a decal drawn on surfaces
+			// facing either way (below) does not show.
+			t.objects[o].rotation = t.objects[o].rotation * DECAL_TURN
+			s := t.objects[o].scale
+			t.objects[o].scale = {s.x, s.z, s.y}
 			props := make(jsondoc.Object)
 			list := make(jsondoc.Array)
 			append(&list, decal)
@@ -196,8 +209,13 @@ convert_level :: proc(m: ^unreal.Map_File, assets: Level_Assets, allocator := co
 			// Unreal's DecalSize is the box's half size, its depth along X. s&box
 			// multiplies Size by the .decal's own Width and Height.
 			size := c.size * 2 * INCHES_PER_CENTIMETRE
-			jsondoc.set(&props, "Size", strings.concatenate({importer.num(size.y / mat.DECAL_SIZE), ",", importer.num(size.z / mat.DECAL_SIZE)}))
+			jsondoc.set(&props, "Size", strings.concatenate({importer.num(size.z / mat.DECAL_SIZE), ",", importer.num(size.y / mat.DECAL_SIZE)}))
 			jsondoc.set(&props, "Depth", jsondoc.Number(importer.num(c.size.x * 2 * INCHES_PER_CENTIMETRE)))
+			// Unreal draws a decal on whatever its box holds, facing either
+			// way; s&box fades a surface that does not face back along the
+			// decal's +X unless the attenuation is 0 (the intro room's path
+			// decals point +X up, away from the floor they mark).
+			jsondoc.set(&props, "AttenuationAngle", jsondoc.Number("0"))
 			jsondoc.set(&props, "Rotation", jsondoc.Number("0"))
 			jsondoc.set(&props, "Looped", false)
 			jsondoc.set(&props, "Transient", false)
