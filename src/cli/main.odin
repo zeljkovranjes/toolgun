@@ -122,6 +122,10 @@ Usage:
                           [--collision hulls|hull|box|sphere|capsule|none] [--hulls N]
                           [--hull-vertices N] [--resolution VOXELS] [--surface NAME]
                           [--no-backup] [--dry-run] [--json] [--timing] [--engine DIR]
+  toolgun face shapes FILE [--engine DIR]
+  toolgun face transfer SOURCE TARGET --to NEW.vmdl [--markers FILE] [--save-markers FILE]
+                          [--source-front AXIS] [--target-front AXIS] [--only NAME,...]
+                          [--part NAME=KIND,...] [--dry-run] [--timing] [--engine DIR]
   toolgun material scan SOURCE... [--target T] [--json]
   toolgun material convert SOURCE... --to DIR [--target auto|complex|simple|glass|unlit|terrain|decal]
                           [--size original|4k|2k|1k|512] [--normal auto|opengl|directx|keep|flip]
@@ -335,6 +339,24 @@ LODGroupList, the shapes in its PhysicsShapeList, the model backed up first and
 nothing else in it changed, or with --to into a new VMDL that pulls the model
 in. A mesh file needs --to.
 
+face copies facial expressions, visemes and blend shapes from a head that has
+them (SOURCE: FBX, glTF/GLB, VRM, DMX, an s&box model, or citizen for the
+install's Citizen) onto one that has not (TARGET: a head, or a whole character,
+as FBX, glTF/GLB, VRM or DMX), by deformation transfer (Sumner and Popovic 2004).
+The heads are matched by markers found on their geometry (eye corners, nose tip,
+mouth corners, lips, chin, ears), or placed by hand in a --markers file
+(--save-markers writes the ones used, to edit), then the source is fitted onto
+the target by non-rigid ICP. Each source triangle's deformation is carried onto
+the target triangles under it by one sparse least-squares solve, factored once
+for every shape. Eyes turn as the source's do, the lower teeth and tongue
+follow the jaw, and lashes, brows and hair ride the skin. --source-front and
+--target-front say which way a face looks when the guess is wrong (+z, -z, +x,
+-x, +y, -y), --part sets what a mesh or material is (skin, eye-l, eye-r,
+teeth-upper, teeth-lower, tongue, attached, other) and --only picks shapes. The
+target is written as a new VMDL beside a DMX that holds each shape as a morph,
+with its materials and textures, and viseme frames (viseme_AA ...) for s&box's
+lipsync made from the source's visemes or its ARKit or VRM mouth shapes.
+
 import unity brings Unity content into an s&box project. SOURCE is a
 .unitypackage (split parts .001, .002, ... are joined), a Unity project or a
 folder in its Assets, or a built game's _Data folder or asset bundles (read
@@ -479,6 +501,8 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return ragdoll_command(s, args[1:])
 	case "lod":
 		return lod_command(s, args[1:])
+	case "face":
+		return face_command(s, args[1:])
 	case "import":
 		return import_command(s, args[1:])
 	case "hook":
