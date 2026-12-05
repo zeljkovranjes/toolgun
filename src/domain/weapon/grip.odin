@@ -283,6 +283,40 @@ Grip_Options :: struct {
 	// the hands are judged and placed with it there, so the firing hand takes
 	// the grip its raised wrist can hold.
 	shoulder:         Shoulder_Fit,
+	// The character whose head and body the weapon keeps clear of, and the
+	// poses besides the hold it is judged in (its clips' frames, in the
+	// space of the bone the weapon hangs from: hang_bone); without frames,
+	// the hold pose is the weapon's rest.
+	body:             Maybe(Character_Kind),
+	frames:           []Hold_Frame,
+}
+
+// The bone the weapon hangs from in game: the hold bone's parent (the
+// prefab hangs the weapon there at the hold bone's place in the hold pose).
+hang_bone :: proc(c: ^Character_Rig) -> int {
+	p := c.right.skeleton.bones[c.hold_bone].parent
+	return p >= 0 ? p : c.hold_bone
+}
+
+// The frames a placement is judged in: frames, else the hold pose as the
+// weapon's rest.
+judged_frames :: proc(kind: Character_Kind, character: ^Character_Rig, world: []XForm, frames: []Hold_Frame, allocator := context.temp_allocator) -> []Hold_Frame {
+	if len(frames) > 0 {
+		return frames
+	}
+	s := character.right.skeleton
+	facing := body_facing(s, world, character.forward, character.up)
+	names := make([]string, len(s.bones), context.temp_allocator)
+	for b, i in s.bones {
+		names[i] = b.name
+	}
+	frame, ok := hold_frame(kind, names, world, 1, s.bones[hang_bone(character)].name, s.bones[character.right.lower_arm].name, facing, true)
+	if !ok {
+		return nil
+	}
+	out := make([]Hold_Frame, 1, allocator)
+	out[0] = frame
+	return out
 }
 
 // How a weapon is brought to the right shoulder as it is held, the hands
@@ -407,6 +441,11 @@ search_steps :: proc(bvh: ^Mesh_Bvh, grip: Grip_Candidate) -> []Search_Step {
 		rolls = []f32{-15, 15, -30, 30}
 	} else {
 		degrees := grip.style == .Overlay ? []f32{0, -15, 15, -30, 30, -45, 45} : []f32{0, -25, 25, -50, 50, -75, 75}
+		if grip.style == .Handle {
+			// All the way round a handle: which side of it the palm takes
+			// turns a blade's flat and edge.
+			degrees = []f32{0, -25, 25, -50, 50, -75, 75, -100, 100, -125, 125, -150, 150, 180}
+		}
 		grip_variants(bvh, grip, degrees, &stage0)
 		if grip.style == .Cradle || grip.style == .Pump {
 			for back in ([]f32{1.5, 3, 4.5, 6, 8}) {
@@ -624,6 +663,37 @@ Eval_Ctx :: struct {
 	// The firing grip hangs below the bore (a pistol grip, an object's
 	// underside): see upside_down_penalty.
 	grip_below:   bool,
+	// Keeping the weapon clear of the body (weapon_samples, the frames it is
+	// judged in, the bone it hangs from) and, for a melee weapon's handle,
+	// held as a hand holds one (handle_penalty, rest_penalty).
+	points:       []Vec3,
+	frames:       []Hold_Frame,
+	hang:         int,
+	handle:       bool,
+	blade:        Blade,
+	rests:        int,
+}
+
+// What a placement costs against the body and, for a handle, against how a
+// hand holds a melee weapon.
+@(private = "file")
+hold_penalty :: proc(c: ^Eval_Ctx, weapon_world: XForm, pose: ^Hand_Pose) -> (penalty: f32) {
+	if c.handle {
+		penalty += handle_penalty(&c.character.right, pose.wrist, c.blade)
+	}
+	if len(c.frames) == 0 {
+		return
+	}
+	in_hand := to_local(c.world[c.hang], weapon_world)
+	penalty += clearance_penalty(c.points, in_hand, c.frames)
+	if c.handle && c.rests > 0 {
+		for &f in c.frames {
+			if f.rest {
+				penalty += rest_penalty(in_hand, &f) / f32(c.rests)
+			}
+		}
+	}
+	return
 }
 
 // A firing hand on a grip below the bore keeps its wrist below the bore.
@@ -665,7 +735,7 @@ run_search :: proc(steps: []Search_Step, idx: []int, ctx: ^Eval_Ctx, bvh: ^Mesh_
 		trial := pose_clone(c.reference, context.temp_allocator)
 		arm_ik_solve(&trial, &c.character.right, compose(w, pose.wrist))
 		bend := wrist_bend(&trial, &c.character.right)
-		d.out[i] = {quality_score(grasp_evaluate(&request, &pose)) - bend_penalty(bend) - upside_down_penalty(c, &pose), request, pose}
+		d.out[i] = {quality_score(grasp_evaluate(&request, &pose)) - bend_penalty(bend) - upside_down_penalty(c, &pose) - hold_penalty(c, w, &pose), request, pose}
 	}, &job)
 	return job.out
 }
@@ -676,7 +746,7 @@ right_penalty :: proc(pose: ^Hand_Pose, data: rawptr) -> f32 {
 	w, _ := place_weapon(c.weapon, c.character, c.world, pose, c.options)
 	trial := pose_clone(c.reference, context.temp_allocator)
 	arm_ik_solve(&trial, &c.character.right, compose(w, pose.wrist))
-	return bend_penalty(wrist_bend(&trial, &c.character.right)) + upside_down_penalty(c, pose)
+	return bend_penalty(wrist_bend(&trial, &c.character.right)) + upside_down_penalty(c, pose) + hold_penalty(c, w, pose)
 }
 
 @(private = "file")
@@ -705,7 +775,20 @@ grip_solve :: proc(weapon: ^Weapon_Analysis, primary: Grip_Candidate, support: M
 	right_source := "Procedural"
 	left_source := "Procedural"
 	weapon_world, weapon_in_hold: XForm
-	ctx := Eval_Ctx{weapon, character, reference, world, &options, {}, primary.surface.contact.z < weapon.bore_start.z - 0.5}
+	ctx := Eval_Ctx{weapon, character, reference, world, &options, {}, primary.surface.contact.z < weapon.bore_start.z - 0.5, nil, nil, hang_bone(character), false, {}, 0}
+	// A firearm is aimed and brought to the shoulder (its seat keeps it out
+	// of the body); a melee weapon or an item takes its place from the hand.
+	if kind, has := options.body.?; has && !is_firearm(weapon.type.type) {
+		ctx.points = weapon_samples(weapon, allocator = context.temp_allocator)
+		ctx.frames = judged_frames(kind, character, world, options.frames)
+		for f in ctx.frames {
+			ctx.rests += f.rest ? 1 : 0
+		}
+	}
+	if primary.style == .Handle && !is_firearm(weapon.type.type) {
+		ctx.handle = true
+		ctx.blade = blade_of(weapon)
+	}
 	if fixed, ok := options.right_override.?; ok {
 		right_request = build_request(weapon, primary, &character.right, bvh, &options, true, nil, nil)
 		right = fixed

@@ -57,6 +57,11 @@ weapon_grip_text :: proc(session: ^usecases.Weapon_Session) -> string {
 	if !usecases.weapon_offset_moved(session.setup.ik.weapon_offset) && usecases.weapon_offset_moved(session.held_offset) {
 		text = fmt.tprintf("%s; moved %.1f in to rest on the shoulder", text, weapon.length(session.held_offset.pos))
 	}
+	if session.has_body_gap {
+		gap := session.body_gap
+		short := gap.over < 0 ? fmt.tprintf(", %.1f in inside its %.1f in margin", -gap.over, weapon.BODY_MARGIN[gap.part]) : ""
+		text = fmt.tprintf("%s; %.1f in from the %s at the closest%s", text, gap.gap, weapon.body_part_label(gap.part), short)
+	}
 	return text
 }
 

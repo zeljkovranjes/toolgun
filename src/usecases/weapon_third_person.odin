@@ -14,6 +14,7 @@ package usecases
 
 import "core:archive/zip"
 import "core:fmt"
+import "core:mem/virtual"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
@@ -139,8 +140,10 @@ weapon_stock_unpack :: proc(s: Services, assets: string, archive: []byte, alloca
 // <folder>/<name>_<character>_clips.vmdl (the character's model with the
 // clips added), and sets them as the weapon's third-person actions by their
 // names (Fire, Reload, Draw, Idle...): what the library's RetargeterBridge
-// did through the Humanoid Retargeter.
-weapon_third_person_retarget :: proc(s: Services, session: ^Weapon_Session, project, folder, engine: string, files: []string, dry_run := false) -> (model: string, notes: []string, error: string) {
+// did through the Humanoid Retargeter. clear moves the weapon in the swings
+// out of the head (weapon_swing_support); the bake's first pass, whose
+// frames the grip is solved in, leaves it.
+weapon_third_person_retarget :: proc(s: Services, session: ^Weapon_Session, project, folder, engine: string, files: []string, dry_run := false, clear := true) -> (model: string, notes: []string, error: string) {
 	if engine == "" {
 		return "", nil, "Third-person clips need the s&box install (the character's model to retarget onto); none was found."
 	}
@@ -168,7 +171,7 @@ weapon_third_person_retarget :: proc(s: Services, session: ^Weapon_Session, proj
 		}
 	}
 	sources := make([]Batch_Source, len(paths), context.temp_allocator)
-	support, swings_held := weapon_swing_support(session)
+	support, swings_held := weapon_swing_support(session, clear)
 	for p, i in paths {
 		sources[i] = {path = p}
 		// A two-handed melee weapon's swings keep the support hand on the
@@ -233,25 +236,49 @@ weapon_role_is_attack :: proc(role: weapon.Animation_Role) -> bool {
 	return false
 }
 
-// A two-handed melee weapon's support hand held on the handle in its swings
-// (the stock two-handed swings let go of it): its place on the firing hand,
-// as the body model's attachment has it, and the left arm's length it was
-// measured with. false for a firearm (the graph holds its support hand in
-// the fire state) and a weapon held in one hand.
+// A melee weapon's swings: the weapon kept out of the head and neck (its
+// surface on the firing hand, the parts as capsules, the hand moved out
+// where a swing made for another body brings it too close), and a
+// two-handed weapon's support hand held on the handle (the stock two-handed
+// swings let go of it): its place on the firing hand, as the body model's
+// attachment has it. Lengths are measured on the character's left arm.
+// false for a firearm (the graph holds its support hand in the fire state).
+// Without clear, the weapon is left where the swings take it.
 @(private)
-weapon_swing_support :: proc(session: ^Weapon_Session) -> (support: domain.Support_Hand_Options, ok: bool) {
-	left, has := session.grip.left.?
+weapon_swing_support :: proc(session: ^Weapon_Session, clear := true) -> (support: domain.Support_Hand_Options, ok: bool) {
 	rig := &session.rig
-	if !session.has_grip || !has || !session.setup.use_support_hand || !rig.has_left || weapon.is_firearm(session.setup.type) {
+	if !session.has_grip || weapon.is_firearm(session.setup.type) {
 		return {}, false
 	}
 	skeleton := &session.character.skeleton
-	hand := skeleton.bones[rig.hold_bone].parent
-	place := weapon.compose(weapon.compose(weapon_hold_local(session), session.grip.weapon_in_hold), left.wrist)
+	hand := weapon.hang_bone(rig)
+	in_hand := weapon.compose(weapon_hold_local(session), session.grip.weapon_in_hold)
 	rest := skeleton.rest_world
-	l := &rig.left
-	arm := weapon.distance(rest[l.lower_arm].pos, rest[l.upper_arm].pos) + weapon.distance(rest[l.hand].pos, rest[l.lower_arm].pos)
-	return {enabled = true, anchor = skeleton.bones[hand].name, offset = {place.pos, place.rot, {1, 1, 1}}, arm_length = arm}, true
+	arm_of :: proc(rest: []weapon.XForm, h: ^weapon.Hand_Rig) -> f32 {
+		return weapon.distance(rest[h.lower_arm].pos, rest[h.upper_arm].pos) + weapon.distance(rest[h.hand].pos, rest[h.lower_arm].pos)
+	}
+	support = {anchor = skeleton.bones[hand].name, arm_length = arm_of(rest, rig.has_left ? &rig.left : &rig.right)}
+	if clear {
+		// At most a few hundred of the surface's points: each frame measures
+		// every one against every part.
+		step := max(1, len(session.body_points) / 300)
+		points := make([dynamic][3]f32)
+		for i := 0; i < len(session.body_points); i += step {
+			append(&points, weapon.transform_point(in_hand, session.body_points[i]))
+		}
+		capsules := make([dynamic]domain.Held_Capsule)
+		for part in ([]weapon.Body_Part{.Head, .Neck}) {
+			c := weapon.BODY_CAPSULES[session.character.kind][part]
+			append(&capsules, domain.Held_Capsule{c.bone, c.a, c.b, c.radius, weapon.BODY_MARGIN[part]})
+		}
+		support.clear = {points[:], capsules[:]}
+	}
+	if left, has := session.grip.left.?; has && session.setup.use_support_hand && rig.has_left {
+		place := weapon.compose(in_hand, left.wrist)
+		support.enabled = true
+		support.offset = {place.pos, place.rot, {1, 1, 1}}
+	}
+	return support, true
 }
 
 // The weapon's third-person actions played over the character and the clips
@@ -617,11 +644,173 @@ weapon_body_retarget :: proc(b: ^Bake, engine: string, roots: []string, characte
 		for clip in item.result.converted {
 			if note, ok := support_note(clip, clips[i].sequence, support); ok {
 				append(&b.result.notes, note)
+			}
+			if clip.report.support.frames > 0 {
 				holds[clips[i].sequence] = clip.report.support.mean_hold
 			}
 		}
 	}
 	return ""
+}
+
+// The poses the character plays the weapon's third-person clips in, as the
+// weapon in its hand meets them (weapon.hold_frame), every third frame, the
+// idle's frames marked as the weapon's rest. For the solve (baked false)
+// the stock clips are retargeted onto the character here, swings with the
+// support hand held but the weapon not yet moved out of the head, and
+// those of other rigs read as weapon_third_person_retarget wrote them (also
+// without); baked reads the clips as the bake wrote them, swings moved out
+// of the head (keep_held_clear), for the bake's report. The solve keeps
+// the weapon clear of the head and body in all of them: the stock idles
+// hold the hand otherwise than the hold pose the grip is solved in (the
+// katana's blade stood in front of the Citizen's face, the machete's lay
+// along its forearm), and a swing from another rig took the sledgehammer's
+// head into its face. None for a firearm (aimed, its clips the
+// character's own) or a weapon whose clips are all the character's.
+@(private)
+weapon_clip_frames :: proc(b: ^Bake, engine: string, baked: bool) -> (frames: []weapon.Hold_Frame, error: string) {
+	session := b.session
+	if engine == "" || weapon.is_firearm(session.setup.type) {
+		return nil, ""
+	}
+	overlay, clips, ok := weapon_character_overlay(&session.setup, false)
+	if !ok {
+		return nil, ""
+	}
+	c := session.character
+	stem := strings.concatenate({b.folder, "/", b.name, "_", weapon.CHARACTER_NAMES[c.kind]}, context.temp_allocator)
+	clips_model := strings.concatenate({stem, "_clips.vmdl"}, context.temp_allocator)
+	recovered := make([dynamic]Body_Clip, context.temp_allocator)
+	retargeted := false
+	for clip in clips {
+		switch clip.model {
+		case clips_model:
+			retargeted = true
+		case "", c.model:
+		case:
+			append(&recovered, clip)
+		}
+	}
+	all := make([dynamic]weapon.Hold_Frame)
+	if len(recovered) > 0 && baked {
+		read, e := weapon_frames_of(b, engine, join({b.assets, strings.concatenate({stem, "_body.vmdl"}, context.temp_allocator)}, context.temp_allocator), clips, overlay.idle)
+		if e != "" {
+			return nil, e
+		}
+		append(&all, ..read)
+	} else if len(recovered) > 0 {
+		roots := make([dynamic]string, context.temp_allocator)
+		addon_roots(b.s, engine, &roots)
+		character := resolve(b.s, roots[:], c.model)
+		if character == "" {
+			return nil, fmt.aprintf("%s is not in the s&box install at %s.", c.model, engine)
+		}
+		out := join({b.assets, strings.concatenate({stem, "_frames.vmdl"}, context.temp_allocator)}, context.temp_allocator)
+		defer {
+			_ = b.s.files.remove_all(out)
+			_ = b.s.files.remove_all(strings.trim_suffix(out, ".vmdl"))
+		}
+		// The swings with the support hand held, as the body model plays
+		// them; their notes come with the body model.
+		support, swings_held := weapon_swing_support(session, clear = false)
+		held := make([dynamic]string, context.temp_allocator)
+		for action in overlay.actions {
+			if swings_held && action.parameter == "b_attack" {
+				append(&held, ..action.sequences)
+			}
+		}
+		holds := make(map[string]f32, 1, context.temp_allocator)
+		notes := len(b.result.notes)
+		retarget_error := weapon_body_retarget(b, engine, roots[:], character, out, recovered[:], held[:], support, &holds)
+		resize(&b.result.notes, notes)
+		if retarget_error != "" {
+			return nil, retarget_error
+		}
+		read, e := weapon_frames_of(b, engine, out, clips, overlay.idle)
+		if e != "" {
+			return nil, e
+		}
+		append(&all, ..read)
+	}
+	if retargeted {
+		read, e := weapon_frames_of(b, engine, join({b.assets, clips_model}, context.temp_allocator), clips, overlay.idle)
+		if e != "" {
+			return nil, e
+		}
+		append(&all, ..read)
+	}
+	return all[:], ""
+}
+
+// The hold frames of a model's clips that are among clips, every third
+// frame (weapon_clip_frames). The model (the character's mesh with it) is
+// read into a scratch arena of its own, freed before the next is read.
+@(private = "file")
+weapon_frames_of :: proc(b: ^Bake, engine, path: string, clips: []Body_Clip, idle: string) -> (frames: []weapon.Hold_Frame, error: string) {
+	scratch: virtual.Arena
+	if virtual.arena_init_growing(&scratch) != nil {
+		return nil, "Out of memory reading the clips back."
+	}
+	defer virtual.arena_destroy(&scratch)
+	context.temp_allocator = virtual.arena_allocator(&scratch)
+	session := b.session
+	c := session.character
+	rig := &session.rig
+	source, open_error := retarget_open(b.s, path, context.temp_allocator, engine, images = false)
+	if open_error != "" {
+		return nil, fmt.aprintf("%s: %s", filepath.base(path), open_error)
+	}
+	n := len(source.skeleton.bones)
+	names := make([]string, n, context.temp_allocator)
+	for bone, i in source.skeleton.bones {
+		names[i] = bone.name
+	}
+	reference := weapon.pose_world_of(&session.reference)
+	facing := weapon.body_facing(&c.skeleton, reference, rig.forward, rig.up)
+	hand := c.skeleton.bones[weapon.hang_bone(rig)].name
+	forearm := c.skeleton.bones[rig.right.lower_arm].name
+	// The model's units against the character's inches, by the forearm.
+	rest := make([]weapon.XForm, n, context.temp_allocator)
+	for bone, i in source.skeleton.bones {
+		local := weapon.XForm{bone.rest.translation, bone.rest.rotation}
+		rest[i] = bone.parent >= 0 ? weapon.compose(rest[bone.parent], local) : local
+	}
+	scale: f32 = 1
+	for name, i in names {
+		if name == forearm {
+			for other, j in names {
+				if other == c.skeleton.bones[rig.right.hand].name && weapon.distance(rest[i].pos, rest[j].pos) > 1e-6 {
+					scale = weapon.distance(c.skeleton.rest_world[rig.right.lower_arm].pos, c.skeleton.rest_world[rig.right.hand].pos) / weapon.distance(rest[i].pos, rest[j].pos)
+				}
+			}
+		}
+	}
+	out := make([dynamic]weapon.Hold_Frame)
+	world := make([]weapon.XForm, n, context.temp_allocator)
+	for info, index in source.clips {
+		wanted := false
+		for clip in clips {
+			wanted ||= strings.equal_fold(clip.sequence, info.name)
+		}
+		if !wanted {
+			continue
+		}
+		clip, load_error := retarget_load_clip(b.s, source, index, context.temp_allocator)
+		if load_error != "" {
+			return nil, fmt.aprintf("%s: %s", info.name, load_error)
+		}
+		for f := 0; f < clip.frames; f += 3 {
+			for bone, i in source.skeleton.bones {
+				k := f * clip.bone_count + i
+				local := weapon.XForm{clip.translations[k], clip.rotations[k]}
+				world[i] = bone.parent >= 0 ? weapon.compose(world[bone.parent], local) : local
+			}
+			if frame, frame_ok := weapon.hold_frame(c.kind, names, world, scale, hand, forearm, facing, strings.equal_fold(info.name, idle)); frame_ok {
+				append(&out, frame)
+			}
+		}
+	}
+	return out[:], ""
 }
 
 // How much of the support hand's hold a two-handed swing must take (on
@@ -669,12 +858,26 @@ weapon_keep_two_handed_swings :: proc(b: ^Bake, overlay: ^vmdl.Character_Overlay
 @(private)
 support_note :: proc(clip: Converted_Clip, name: string, support: domain.Support_Hand_Options) -> (note: string, ok: bool) {
 	r := clip.report.support
-	if r.frames == 0 {
-		return "", false
+	label := clip.name != "" ? clip.name : name
+	clear := ""
+	if r.pushed_out > 0 {
+		clear = fmt.tprintf("the weapon moved out from the head in %d of %d frames, by up to %.1f in", r.pushed_out, r.clear_frames, r.most_pushed * support.arm_length)
+		if r.worst_clear < 0 {
+			clear = fmt.tprintf("%s (it still comes %.1f in inside its margin)", clear, -r.worst_clear * support.arm_length)
+		}
 	}
-	note = fmt.aprintf("Third person %s: the support hand stays on the handle in %d of %d frames (worst gap %.2f in), the weapon brought in by up to %.1f in to keep it there", clip.name != "" ? clip.name : name, r.held, r.frames, r.worst_held_gap * support.arm_length, r.most_brought_in * support.arm_length)
+	if r.frames == 0 {
+		if clear == "" {
+			return "", false
+		}
+		return fmt.aprintf("Third person %s: %s.", label, clear), true
+	}
+	note = fmt.tprintf("Third person %s: the support hand stays on the handle in %d of %d frames (worst gap %.2f in), the weapon brought in by up to %.1f in to keep it there", label, r.held, r.frames, r.worst_held_gap * support.arm_length, r.most_brought_in * support.arm_length)
 	if r.let_go > 0 {
-		return fmt.aprintf("%s; it lets go in %d where the left arm cannot reach the handle without stretching or folding.", note, r.let_go), true
+		note = fmt.tprintf("%s; it lets go in %d where the left arm cannot reach the handle without stretching or folding", note, r.let_go)
+	}
+	if clear != "" {
+		note = fmt.tprintf("%s; %s", note, clear)
 	}
 	return fmt.aprintf("%s.", note), true
 }

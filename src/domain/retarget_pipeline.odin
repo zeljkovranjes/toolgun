@@ -217,7 +217,7 @@ retarget_run :: proc(job: ^Retarget_Job, allocator := context.allocator) -> (cli
 			report.passes_run += {pass}
 			continue
 		}
-		if pass == .Final_Check && job.options.support.enabled {
+		if pass == .Final_Check && (job.options.support.enabled || len(job.options.support.clear.points) > 0) {
 			report.support = hold_support_hand(job.target, job.target_mapping, job.target_profile, &clip, job.options.support)
 			held = true
 		}
@@ -226,7 +226,7 @@ retarget_run :: proc(job: ^Retarget_Job, allocator := context.allocator) -> (cli
 			report.passes_run += {pass}
 		}
 	}
-	if !held && job.options.support.enabled {
+	if !held && (job.options.support.enabled || len(job.options.support.clear.points) > 0) {
 		report.support = hold_support_hand(job.target, job.target_mapping, job.target_profile, &clip, job.options.support)
 	}
 	return
