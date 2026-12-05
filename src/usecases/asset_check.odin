@@ -12,6 +12,7 @@ import "core:time"
 
 import "../domain"
 import ac "../domain/assetcheck"
+import "../formats/dmx"
 import "../formats/fbx"
 import "../formats/texture"
 import mat "../domain/material"
@@ -374,6 +375,7 @@ Scan_Role :: enum u8 {
 	Image,
 	Mesh,
 	Compiled,
+	Map,
 	None,
 }
 
@@ -464,6 +466,8 @@ walk_assets :: proc(scan: ^Scan_State, root: int, folder, prefix: string) {
 		switch {
 		case format != .None:
 			role = .Text
+		case ext == "vmap":
+			role = .Map
 		case type == .Image:
 			role = .Image
 		case type == .Mesh:
@@ -697,6 +701,18 @@ read_one :: proc(s: Services, f: ^Scanned_File, extensions: map[string]bool, all
 			return
 		}
 		ac.read_compiled(data, f.ext, facts, allocator)
+	case .Map:
+		data, ok := s.files.read_file(f.file, context.temp_allocator)
+		if !ok {
+			facts.parse_error = strings.clone("cannot be read", allocator)
+			return
+		}
+		values, error := dmx.string_values(data, context.temp_allocator)
+		if error != "" {
+			facts.parse_error = strings.clone(error, allocator)
+			return
+		}
+		ac.read_map_facts(values, extensions, facts, allocator)
 	case .None:
 	}
 }
@@ -1009,7 +1025,7 @@ Fact_Cache :: struct {
 	entries: map[string]ac.File_Facts,
 }
 
-CACHE_VERSION :: 6
+CACHE_VERSION :: 7
 
 @(private = "file")
 asset_check_cache_path :: proc(s: Services, project_dir: string) -> string {

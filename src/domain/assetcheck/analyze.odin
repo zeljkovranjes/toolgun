@@ -268,16 +268,17 @@ resolve :: proc(index: ^Index, path, key: string) -> (r: Resolution) {
 		}
 		return false
 	}
-	if try_project(index, &r, p, k) {
-		return
-	}
-	// A sound's .vsnd is compiled from the audio file of its name.
+	// A sound's .vsnd is compiled from the audio file of its name: that file,
+	// before the .vsnd_c made from it, is what the reference uses.
 	if strings.has_suffix(k, ".vsnd") {
 		for audio in ([?]string{"wav", "mp3", "ogg", "flac"}) {
 			if try_project(index, &r, with_extension(p, audio), with_extension(k, audio)) {
 				return
 			}
 		}
+	}
+	if try_project(index, &r, p, k) {
+		return
 	}
 	if index.lookup.find != nil {
 		hit := index.lookup.find(index.lookup.data, p)

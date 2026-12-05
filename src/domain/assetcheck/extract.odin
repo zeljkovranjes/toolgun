@@ -11,25 +11,18 @@ import "../../keyvalues"
 // JSON members whose strings are names and labels, never paths: a
 // GameObject named after its model ("crate.vmdl") is not a reference.
 @(rodata)
-JSON_NAME_KEYS := [?]string{"name", "title", "subtitle", "description", "summary", "tags", "category", "__type", "__guid", "identifier", "text", "label", "tooltip", "__references", "__version", "id", "guid"}
+JSON_NAME_KEYS := [?]string{"name", "title", "subtitle", "description", "summary", "tags", "category", "__type", "__guid", "identifier", "text", "label", "tooltip", "__references", "__version", "id", "guid", "TestName"}
 
 // KV3 keys whose strings are not paths: a MaterialRemap's from is the
 // material's name inside the mesh file.
 @(rodata)
 KV3_NAME_KEYS := [?]string{"from", "name", "exception_list", "_class"}
 
-// Whether a key's strings are names and labels: one in list, or a JSON key
-// ending in name, title, label or description ("TestName").
+// Whether key is one of list's, ignoring case.
 @(private = "file")
 in_list :: proc(list: []string, key: string) -> bool {
 	for k in list {
 		if strings.equal_fold(k, key) {
-			return true
-		}
-	}
-	lower := strings.to_lower(key, context.temp_allocator)
-	for suffix in ([?]string{"name", "title", "label", "description", "tooltip"}) {
-		if len(lower) > len(suffix) && strings.has_suffix(lower, suffix) {
 			return true
 		}
 	}
@@ -77,6 +70,18 @@ looks_like_json :: proc(t: string) -> bool {
 	// JSON's first member is a quoted key; KV3's is a bare word.
 	rest := strings.trim_left_space(t[1:])
 	return len(rest) == 0 || rest[0] == '"' || rest[0] == '}' || rest[0] == ']' || t[0] == '['
+}
+
+// A map's references: the asset paths among its string values (read from
+// its DMX), which cannot be edited in place.
+read_map_facts :: proc(values: []string, extensions: map[string]bool, facts: ^File_Facts, allocator: runtime.Allocator) {
+	refs := make([dynamic]Raw_Ref, allocator)
+	for v in values {
+		if is_reference(v, extensions) {
+			add_ref(&refs, v, -1, len(v), 0, "", -1, allocator)
+		}
+	}
+	facts.refs = refs[:]
 }
 
 @(private = "file")
