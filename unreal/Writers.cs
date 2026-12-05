@@ -3,6 +3,7 @@ using CUE4Parse.UE4.Assets;
 using CUE4Parse.UE4.Assets.Exports;
 using CUE4Parse.UE4.Assets.Exports.SkeletalMesh;
 using CUE4Parse.UE4.Assets.Exports.StaticMesh;
+using CUE4Parse.UE4.Assets.Exports.Texture;
 
 namespace Toolgun.Unreal;
 
@@ -17,6 +18,12 @@ public static class Writers
                 break;
             case USkeletalMesh sk:
                 Meshes.WriteSkeletal(s, sk, r);
+                break;
+            case UTexture2D t:
+                Textures.Write(s, t, r);
+                break;
+            case not null when main.ExportType.StartsWith("Material") && main.ExportType != "MaterialParameterCollection":
+                Materials.Write(s, package, main, r);
                 break;
             default:
                 r.Error = $"{main.ExportType} is not imported";
