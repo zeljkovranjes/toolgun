@@ -105,8 +105,12 @@ convert_level :: proc(m: ^unreal.Map_File, assets: Level_Assets, allocator := co
 				continue
 			}
 			o := add(t, parent, c.name, c.transform)
+			// A sky dome (EngineSky's SM_SkySphere, SkySphere_*) encloses the
+			// level: casting a shadow it would put everything in the dark, so
+			// it casts none, as UE's own BP_Sky_Sphere.
+			shadows := c.shadows && !strings.contains(strings.to_lower(c.mesh, context.temp_allocator), "skysphere")
 			if len(c.instances) == 0 {
-				level_renderer(t, o, model, c.materials, assets, c.shadows)
+				level_renderer(t, o, model, c.materials, assets, shadows)
 				out.renderers += 1
 				continue
 			}
@@ -116,7 +120,7 @@ convert_level :: proc(m: ^unreal.Map_File, assets: Level_Assets, allocator := co
 				t.objects[child].position = to_sbox_position(inst.position)
 				t.objects[child].rotation = to_sbox_rotation(inst.rotation)
 				t.objects[child].scale = inst.scale
-				level_renderer(t, child, model, c.materials, assets, c.shadows)
+				level_renderer(t, child, model, c.materials, assets, shadows)
 				out.renderers += 1
 			}
 		case "PointLightComponent", "SpotLightComponent", "RectLightComponent":

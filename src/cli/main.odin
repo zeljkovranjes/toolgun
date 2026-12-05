@@ -356,16 +356,17 @@ import unreal brings Unreal Engine content into an s&box project. SOURCE is an
 Unreal project or a folder of its content (.uasset, .umap), or a cooked game's
 folder, .pak or .utoc. It is read by toolgun-unreal (unreal/, built by
 ./build.sh unreal; it needs .NET 10). Without --to it lists the assets, filtered
-as for unity (ids are package paths, /Game/Props/SM_Chair). With --to (by default
-Assets/unreal/<source>) it imports static and skeletal meshes as DMX and VMDL
-in s&box's space (inches, Y mirrored, characters turned to face +X) with
-their levels of detail (Unreal's, or the LOD tool's for Nanite and dense
-meshes) and simple collision (else a convex hull), materials (an editor
-material's node graph baked into textures, then the Material converter's
-rules) and textures. --engine-dir gives an engine's Engine folder for the
+as for unity (ids are package paths, /Game/Props/SM_Chair, in any case). With
+--to (by default Assets/unreal/<source>) it imports static and skeletal meshes as
+DMX and VMDL in s&box's space (inches, Y mirrored, characters turned to face +X)
+with their levels of detail (Unreal's, or the LOD tool's for Nanite and dense
+meshes) and simple collision (else a convex hull), physics assets as ragdolls,
+animations as sequences of the meshes they play on, materials (an editor
+material's node graph baked into textures, then the Material converter's rules)
+and textures, and levels as scenes (meshes, lights, cameras, decals, and
+landscapes as terrain). --engine-dir gives an engine's Engine folder for the
 /Engine/ content a project uses; --engine, --aes and --mappings read cooked
-games (the version, encryption keys, and a .usmap for unversioned
-properties).
+games (the version, encryption keys, and a .usmap for unversioned properties).
 
 material converts materials from other engines and formats into s&box materials
 with their textures. SOURCE is a folder or pack (read recursively), a model (glTF,

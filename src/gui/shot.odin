@@ -14,8 +14,7 @@ import "../presenters"
 // [--project PATH] [--window main|retarget|rigger|arm|weapon] [--file PATH] [--rig-… see rigger_shot.odin] [--source PATH] [--target PATH]
 // [--output VMDL] [--side source|target] [--clip NAME] [--mirror on] [--time SECONDS] [--focus BONE] [--zoom N] [--passes LIST]
 // [--editor on] [--editor-side source|target] (the clip editor open on the clip)
-// [--arm-… (arm_shot.odin)] [--weapon-… (weapon_shot.odin)] [--input STEPS] [--scale N] [--theme dark|light] [--size WxH] [--setup-os OS] draws a screen,
-// [--arm-… (arm_shot.odin)] [--ragdoll-… (ragdoll_shot.odin)] [--input STEPS] [--scale N] [--theme dark|light] [--size WxH] [--setup-os OS] draws a screen,
+// [--arm-… (arm_shot.odin)] [--weapon-… (weapon_shot.odin)] [--ragdoll-… (ragdoll_shot.odin)] [--input STEPS] [--scale N] [--theme dark|light] [--size WxH] [--setup-os OS] draws a screen,
 // gives it the input, waits for its jobs, saves the frame and exits: how a
 // screen is checked at each scale and theme without anyone at the window.
 Shot :: struct {

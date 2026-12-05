@@ -103,10 +103,24 @@ import_unreal_command :: proc(s: usecases.Services, args: []string) -> int {
 	}
 	ids := make([dynamic]string, context.temp_allocator)
 	if only, has := parsed.flags["only"]; has {
+		// Package paths are case-insensitive in Unreal: each id is taken as
+		// the catalog spells it, and one the source does not have fails.
 		for id in strings.split(only, ",", context.temp_allocator) {
-			if t := strings.trim_space(id); t != "" {
-				append(&ids, t)
+			t := strings.trim_space(id)
+			if t == "" {
+				continue
 			}
+			found := ""
+			for a in src.catalog.assets {
+				if strings.equal_fold(a.id, t) {
+					found = a.id
+					break
+				}
+			}
+			if found == "" {
+				return failure(fmt.tprintf("--only: the source has no %s", t))
+			}
+			append(&ids, found)
 		}
 	} else if filter.kinds != {} || filter.search != "" || filter.folder != "" {
 		for i in shown {
