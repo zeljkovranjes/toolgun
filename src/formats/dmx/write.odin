@@ -34,6 +34,8 @@ write_model :: proc(skeleton: model.Skeleton, meshes: []model.Mesh, material_nam
 	text_size := 4096 + len(skeleton.bones) * 400
 	for m in meshes {
 		text_size += len(m.positions) * 160 + len(m.indices) * 8
+		// Delta states write only moved vertices; this bounds them.
+		text_size += len(m.morphs) * (len(m.positions) * 16 + 400)
 	}
 	d := Doc {
 		name = name,
@@ -89,6 +91,8 @@ write_model :: proc(skeleton: model.Skeleton, meshes: []model.Mesh, material_nam
 		}
 	}
 
+	controls := make([dynamic]string, context.temp_allocator)
+	targets := make([dynamic]^Node, context.temp_allocator)
 	for &m, i in meshes {
 		number := strconv.write_int(buffer[:], i64(i), 10)
 		mesh := element(&d, "DmeMesh", element_id(name, "mesh:", number, m.name))
@@ -170,8 +174,96 @@ write_model :: proc(skeleton: model.Skeleton, meshes: []model.Mesh, material_nam
 		}
 		set_floats(vertex_data, "blendweights$0", .Float_Array, flat(weights))
 		set_ints(vertex_data, "blendindices$0", flat(indices))
+		if write_deltas(&d, mesh, m, vertices, &controls) {
+			append(&targets, mesh)
+		}
+	}
+	if len(controls) > 0 {
+		// Each morph becomes a flex controller of its own (s&box's morph),
+		// as the Citizen's head DMX lays them out.
+		combination := element(&d, "DmeCombinationOperator")
+		set_string(combination, "name", "")
+		inputs := make([]^Node, len(controls), context.temp_allocator)
+		values := make([]f32, 3 * len(controls), context.temp_allocator)
+		for control, k in controls {
+			input := element(&d, "DmeCombinationInputControl")
+			set_string(input, "name", control)
+			set_strings(input, "rawControlNames", {control})
+			set_bool(input, "stereo", false)
+			set_bool(input, "eyelid", false)
+			set_floats(input, "wrinkleScales", .Float_Array, make([]f32, 1, context.temp_allocator))
+			inputs[k] = input
+			values[k * 3 + 1], values[k * 3 + 2] = 0.5, 0.5
+		}
+		set_elements(combination, "controls", inputs)
+		set_floats(combination, "controlValues", .Vector3_Array, values)
+		set_floats(combination, "controlValuesLagged", .Vector3_Array, values)
+		set_bool(combination, "useLaggedValues", false)
+		set_elements(combination, "targets", targets[:])
+		set_element(root, "combinationOperator", combination)
 	}
 	return write_doc(&d, pick(encoding, text_size), text_size, allocator)
+}
+
+// A mesh's morphs as delta states: the positions (and normals) each moves,
+// by index into its base state. Adds each morph's name to controls once;
+// false when the mesh has no morph that moves anything.
+@(private = "file")
+write_deltas :: proc(d: ^Doc, mesh: ^Node, m: model.Mesh, vertices: int, controls: ^[dynamic]string) -> bool {
+	states := make([dynamic]^Node, 0, len(m.morphs), context.temp_allocator)
+	for morph in m.morphs {
+		if len(morph.deltas) != vertices {
+			continue
+		}
+		values := make([dynamic]f32, context.temp_allocator)
+		index := make([dynamic]i32, context.temp_allocator)
+		for delta, v in morph.deltas {
+			if abs(delta.x) + abs(delta.y) + abs(delta.z) > 1e-6 {
+				append(&values, delta.x, delta.y, delta.z)
+				append(&index, i32(v))
+			}
+		}
+		if len(index) == 0 {
+			continue
+		}
+		normals := len(morph.normal_deltas) == vertices
+		state := element(d, "DmeVertexDeltaData")
+		set_string(state, "name", morph.name)
+		set_strings(state, "vertexFormat", normals ? []string{"position$0", "normal$0"} : []string{"position$0"})
+		set_int(state, "jointCount", 0)
+		set_bool(state, "flipVCoordinates", false)
+		set_bool(state, "corrected", true)
+		set_floats(state, "position$0", .Vector3_Array, values[:])
+		set_ints(state, "position$0Indices", index[:])
+		if normals {
+			normal_values := make([dynamic]f32, context.temp_allocator)
+			normal_index := make([dynamic]i32, context.temp_allocator)
+			for delta, v in morph.normal_deltas {
+				if abs(delta.x) + abs(delta.y) + abs(delta.z) > 1e-4 {
+					append(&normal_values, delta.x, delta.y, delta.z)
+					append(&normal_index, i32(v))
+				}
+			}
+			set_floats(state, "normal$0", .Vector3_Array, normal_values[:])
+			set_ints(state, "normal$0Indices", normal_index[:])
+		}
+		append(&states, state)
+		known := false
+		for c in controls {
+			known ||= c == morph.name
+		}
+		if !known {
+			append(controls, morph.name)
+		}
+	}
+	if len(states) == 0 {
+		return false
+	}
+	set_elements(mesh, "deltaStates", states[:])
+	weights := make([]f32, 2 * len(states), context.temp_allocator)
+	set_floats(mesh, "deltaStateWeights", .Vector2_Array, weights)
+	set_floats(mesh, "deltaStateWeightsLagged", .Vector2_Array, weights)
+	return true
 }
 
 // How an animation DMX is laid out beyond its clip.
