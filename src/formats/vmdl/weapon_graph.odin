@@ -872,6 +872,59 @@ angles_of :: proc(q_in: quaternion128) -> [3]f32 {
 	return {pitch * deg, yaw * deg, roll * deg}
 }
 
+// A ModelDoc AnimFile: the animation of a file (Assets-relative), by name.
+anim_file_node :: proc(name, file: string, looping: bool, allocator := context.allocator) -> kv3.Node {
+	context.allocator = allocator
+	return o(
+		{"_class", s("AnimFile")},
+		{"name", s(name)},
+		{"activity_name", s("")},
+		{"activity_weight", i(1)},
+		{"weight_list_name", s("")},
+		{"fade_in_time", d(looping ? 0.2 : 0.1)},
+		{"fade_out_time", d(looping ? 0.2 : 0.1)},
+		{"looping", b(looping)},
+		{"delta", b(false)},
+		{"worldSpace", b(false)},
+		{"hidden", b(false)},
+		{"anim_markup_ordered", b(false)},
+		{"disable_compression", b(false)},
+		{"disable_interpolation", b(false)},
+		{"enable_scale", b(false)},
+		{"source_filename", s(file)},
+		{"start_frame", i(-1)},
+		{"end_frame", i(-1)},
+		{"framerate", d(-1)},
+		{"take", i(0)},
+		{"reverse", b(false)},
+	)
+}
+
+// A ModelDoc Attachment: a transform in a bone's space.
+attachment_node :: proc(at: Weapon_Model_Attachment, allocator := context.allocator) -> kv3.Node {
+	context.allocator = allocator
+	an := angles_of(at.rotation)
+	return o(
+		{"_class", s("Attachment")},
+		{"name", s(at.name)},
+		{"parent_bone", s(at.bone)},
+		{"relative_origin", kv3.make_numbers({f64(at.position.x), f64(at.position.y), f64(at.position.z)})},
+		{"relative_angles", kv3.make_numbers({f64(an.x), f64(an.y), f64(an.z)})},
+		{"weight", d(1)},
+		{"ignore_rotation", b(false)},
+	)
+}
+
+// A ModelDoc WeightList: these bones at full weight, every other at none.
+weight_list_node :: proc(name: string, bones: []string, allocator := context.allocator) -> kv3.Node {
+	context.allocator = allocator
+	weights := kv3.make_array()
+	for bone in bones {
+		append(&weights.items, o({"bone", s(bone)}, {"weight", d(1)}))
+	}
+	return o({"_class", s("WeightList")}, {"name", s(name)}, {"default_weight", d(0)}, {"weights", weights})
+}
+
 write_weapon_model :: proc(m: Weapon_Model, allocator := context.allocator) -> string {
 	context.allocator = allocator
 	children := kv3.make_array()
@@ -922,7 +975,7 @@ write_weapon_model :: proc(m: Weapon_Model, allocator := context.allocator) -> s
 	if len(m.animations) > 0 {
 		anims := kv3.make_array()
 		for a in m.animations {
-			anim := o({"_class", s("AnimFile")}, {"name", s(a.name)})
+			anim := anim_file_node(a.name, a.file, a.looping)
 			if len(a.events) > 0 {
 				events := kv3.make_array()
 				last := max(0, a.frame_count - 2)
@@ -937,25 +990,6 @@ write_weapon_model :: proc(m: Weapon_Model, allocator := context.allocator) -> s
 				}
 				kv3.set(&anim, "children", events)
 			}
-			kv3.set(&anim, "activity_name", s(""))
-			kv3.set(&anim, "activity_weight", i(1))
-			kv3.set(&anim, "weight_list_name", s(""))
-			kv3.set(&anim, "fade_in_time", d(a.looping ? 0.2 : 0.1))
-			kv3.set(&anim, "fade_out_time", d(a.looping ? 0.2 : 0.1))
-			kv3.set(&anim, "looping", b(a.looping))
-			kv3.set(&anim, "delta", b(false))
-			kv3.set(&anim, "worldSpace", b(false))
-			kv3.set(&anim, "hidden", b(false))
-			kv3.set(&anim, "anim_markup_ordered", b(false))
-			kv3.set(&anim, "disable_compression", b(false))
-			kv3.set(&anim, "disable_interpolation", b(false))
-			kv3.set(&anim, "enable_scale", b(false))
-			kv3.set(&anim, "source_filename", s(a.file))
-			kv3.set(&anim, "start_frame", i(-1))
-			kv3.set(&anim, "end_frame", i(-1))
-			kv3.set(&anim, "framerate", d(-1))
-			kv3.set(&anim, "take", i(0))
-			kv3.set(&anim, "reverse", b(false))
 			append(&anims.items, anim)
 		}
 		append(&children.items, o({"_class", s("AnimationList")}, {"children", anims}, {"default_root_bone_name", s("")}))
@@ -963,16 +997,7 @@ write_weapon_model :: proc(m: Weapon_Model, allocator := context.allocator) -> s
 	if len(m.attachments) > 0 {
 		list := kv3.make_array()
 		for at in m.attachments {
-			an := angles_of(at.rotation)
-			append(&list.items, o(
-				{"_class", s("Attachment")},
-				{"name", s(at.name)},
-				{"parent_bone", s(at.bone)},
-				{"relative_origin", kv3.make_numbers({f64(at.position.x), f64(at.position.y), f64(at.position.z)})},
-				{"relative_angles", kv3.make_numbers({f64(an.x), f64(an.y), f64(an.z)})},
-				{"weight", d(1)},
-				{"ignore_rotation", b(false)},
-			))
+			append(&list.items, attachment_node(at))
 		}
 		append(&children.items, o({"_class", s("AttachmentList")}, {"children", list}))
 	}

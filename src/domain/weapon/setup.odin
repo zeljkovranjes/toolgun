@@ -28,6 +28,11 @@ Weapon_Setup :: struct {
 	model_rotation:            Quat,
 	scale:                     f32,
 	orientation_manual:        bool,
+	// toolgun's extension: the scale set by hand (--scale, --length, the
+	// window's Size row), kept apart from orientation_manual, and what the
+	// automatic size is measured against.
+	scale_manual:              bool,
+	scale_fit:                 Scale_Fit,
 	reference_clip:            string,
 	// The frame of reference_clip the weapon was read in (toolgun's addition
 	// to the library's format; -1 when a setup does not say).
@@ -80,6 +85,15 @@ Weapon_Setup :: struct {
 SETUP_VERSION :: 1
 NO_ARMS :: "none"
 
+// What the automatic size is measured against: a typical real length for the
+// weapon's type (the default), or that size grown or shrunk by how the
+// target character's hands compare with the Human's, so a weapon looks held
+// to scale by the Citizen's big hands.
+Scale_Fit :: enum u8 {
+	Real_World,
+	Character,
+}
+
 setup_default :: proc(allocator := context.allocator) -> Weapon_Setup {
 	context.allocator = allocator
 	return {
@@ -110,6 +124,28 @@ setup_default :: proc(allocator := context.allocator) -> Weapon_Setup {
 		events = make([dynamic]Weapon_Event),
 		ik = IK_DEFAULT,
 		character = "human",
+	}
+}
+
+// The placements made by hand moved with the weapon when its scale changes
+// by ratio: they are in its canonical inches, which grow about its centre as
+// the mesh does. Points on its bones (muzzle, eject) are in model units and
+// follow by themselves; the automatic ones are found again.
+setup_rescale :: proc(s: ^Weapon_Setup, ratio: f32) {
+	if s.primary.manual {
+		s.primary.contact *= ratio
+	}
+	if sup, has := &s.support.?; has && sup.manual {
+		sup.contact *= ratio
+	}
+	if s.eye_manual {
+		s.eye_position *= ratio
+	}
+	s.ik.weapon_offset.pos *= ratio
+	for &p in s.parts {
+		if p.manual {
+			p.center *= ratio
+		}
 	}
 }
 
@@ -457,8 +493,9 @@ auto_setup :: proc(a: ^Weapon_Analysis, previous: Maybe(Weapon_Setup), stock: []
 	}
 	if !s.orientation_manual {
 		s.model_rotation = a.model_to_canonical
-		s.scale = a.scale
 	}
+	// The analysis was read at the setup's scale when it was set by hand.
+	s.scale = a.scale
 	s.reference_clip = a.reference_clip
 	s.reference_frame = a.reference_frame
 	s.root_bone = a.asset.skeleton.bones[a.root_bone].name

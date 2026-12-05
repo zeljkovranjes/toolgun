@@ -162,7 +162,7 @@ shot_parse :: proc(args: []string) {
 			rigger_shot_flag(args[i], value)
 		case "--arm-sources", "--arm-target", "--arm-project", "--arm-model", "--arm-existing", "--arm-fps", "--arm-off", "--arm-untick", "--arm-mapping", "--arm-preview", "--arm-view", "--arm-time", "--arm-ghost", "--arm-skeleton", "--arm-weapon", "--arm-convert", "--arm-snap-after":
 			arm_shot_flag(args[i], value)
-		case "--weapon-file", "--weapon-character", "--weapon-type", "--weapon-hold", "--weapon-page", "--weapon-view", "--weapon-yaw", "--weapon-pitch", "--weapon-clip", "--weapon-time", "--weapon-eye", "--weapon-angles", "--weapon-fov", "--weapon-project", "--weapon-grip", "--weapon-offset", "--weapon-offset-angles", "--weapon-drag", "--weapon-bake":
+		case "--weapon-file", "--weapon-character", "--weapon-type", "--weapon-hold", "--weapon-page", "--weapon-view", "--weapon-yaw", "--weapon-pitch", "--weapon-clip", "--weapon-time", "--weapon-eye", "--weapon-angles", "--weapon-fov", "--weapon-project", "--weapon-grip", "--weapon-offset", "--weapon-offset-angles", "--weapon-drag", "--weapon-scale", "--weapon-fit", "--weapon-bake":
 			weapon_shot_flag(args[i], value)
 		case "--ragdoll-model", "--ragdoll-select", "--ragdoll-pose", "--ragdoll-show", "--ragdoll-angle", "--ragdoll-yaw", "--ragdoll-edit", "--ragdoll-mode", "--ragdoll-to", "--ragdoll-write":
 			ragdoll_shot_flag(args[i], value)

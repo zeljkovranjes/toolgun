@@ -613,7 +613,9 @@ type_typical_length :: proc(t: Weapon_Type) -> (lo, hi: f32) {
 	case .Rifle: return 26, 44
 	case .Shotgun: return 26, 50
 	case .Sniper: return 36, 60
-	case .Launcher: return 28, 70
+	// Shoulder launchers run 30 to 65 in (an RPG-7 tube 37 in, a
+	// Panzerschreck 65 in); a 92 in one is a unit mix-up (the CC0 RPG7).
+	case .Launcher: return 28, 56
 	case .Melee: return 3, 72
 	case .Item: return 1, 48
 	case .Unarmed: return 0, 200

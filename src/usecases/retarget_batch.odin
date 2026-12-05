@@ -22,6 +22,9 @@ Batch_Source :: struct {
 	// detected mapping) when not given.
 	mapping: Maybe(domain.Bone_Mapping),
 	preset:  string,
+	// A support hand held on its place in this source's clips (a
+	// two-handed weapon's swing), in place of the request's.
+	support: Maybe(domain.Support_Hand_Options),
 }
 
 Batch_Request :: struct {
@@ -163,6 +166,9 @@ retarget_convert_batch :: proc(s: Services, request: Batch_Request, engine_path 
 		convert.source, convert.clips, convert.cache, convert.source_mapping = source.path, source.clips, cache, source.mapping
 		if source.preset != "" {
 			convert.source_preset = source.preset
+		}
+		if support, has := source.support.?; has {
+			convert.options.support = support
 		}
 		if model != "" {
 			// The model exists now: made by this batch, or backed up already.

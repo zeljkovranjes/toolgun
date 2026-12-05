@@ -239,6 +239,73 @@ place_wrist :: proc(r: ^Grasp_Request, roll, slide: f32) -> XForm {
 	return {contact - rotate(rot, palm_point), rot}
 }
 
+// How far the closed fist's channel (the palm's grip point, pushed in by
+// the grip's half depth) sits from the grip's axis through its cross
+// section, in: 0 when the handle runs through the middle of the fist.
+grip_axis_offset :: proc(rig: ^Hand_Rig, wrist: XForm, s: Grip_Surface) -> f32 {
+	palm := lerp3(rig.palm_center, rig.knuckle_center, 0.62) + rig.palm_normal * (palm_thickness(rig) * 0.5 + s.depth * 0.5)
+	d := transform_point(wrist, palm) - s.center
+	return length(d - s.axis * dot(d, s.axis))
+}
+
+// Where the closed fist's hole is: the centre of the circle through the
+// middle and ring fingers' joints (knuckle, middle, end), which a handle the
+// fingers close round runs through. False when those fingers lie straight.
+fist_center :: proc(rig: ^Hand_Rig, pose: ^Hand_Pose) -> (center: Vec3, ok: bool) {
+	sum: Vec3
+	n := 0
+	for &f in rig.fingers {
+		if (f.kind != .Middle && f.kind != .Ring) || len(f.joints) < 3 {
+			continue
+		}
+		seg := finger_segments(rig, pose, &f)
+		ab := seg[1].a - seg[0].a
+		ac := seg[2].a - seg[0].a
+		normal := cross(ab, ac)
+		nn := dot(normal, normal)
+		if nn < 1e-6 {
+			continue
+		}
+		sum += seg[0].a + (cross(normal, ab) * dot(ac, ac) + cross(ac, normal) * dot(ab, ab)) / (2 * nn)
+		n += 1
+	}
+	if n == 0 {
+		return {}, false
+	}
+	return sum / f32(n), true
+}
+
+// How far the fist's hole (fist_center) sits from the grip's axis, in; the
+// palm's grip point (grip_axis_offset) when the fingers lie straight.
+fist_axis_offset :: proc(rig: ^Hand_Rig, pose: ^Hand_Pose, s: Grip_Surface) -> f32 {
+	c, ok := fist_center(rig, pose)
+	if !ok {
+		return grip_axis_offset(rig, pose.wrist, s)
+	}
+	d := c - s.center
+	return length(d - s.axis * dot(d, s.axis))
+}
+
+// A handle held in the fist runs through its hole: the hand moved across the
+// handle until it does. The palm-point placement left the Citizen's closed
+// fingers 0.5 to 0.9 in to one side, the handle at the fingertips in s&box.
+// Not for pistol grips: wider than round, moved so they sank 2 in into the
+// palm. A fist far off (over 3 in) is not closed round this handle and stays.
+fist_onto_axis :: proc(rig: ^Hand_Rig, pose: ^Hand_Pose, s: Grip_Surface) {
+	for _ in 0 ..< 2 {
+		c, ok := fist_center(rig, pose)
+		if !ok {
+			return
+		}
+		d := c - s.center
+		off := d - s.axis * dot(d, s.axis)
+		if length(off) > 3 {
+			return
+		}
+		pose.wrist.pos -= off
+	}
+}
+
 @(private = "file")
 push_palm_out :: proc(r: ^Grasp_Request, pose: ^Hand_Pose) {
 	for _ in 0 ..< 6 {

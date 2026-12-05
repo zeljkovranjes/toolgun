@@ -47,7 +47,7 @@ the_character_graph_plays_the_layer_only_for_the_weapons_holdtype :: proc(t: ^te
 	}
 	defer free_all(context.temp_allocator)
 	original, _ := kv3.parse_document(string(data), context.temp_allocator)
-	text, error := vmdl.overlay_character_graph1(string(data), {hold_type = 6, idle = "wi_melee_2h_idle", actions = {{"Attack", "b_attack", {"wi_melee_2h_attack1", "wi_melee_2h_attack2"}}}}, context.temp_allocator)
+	text, error := vmdl.overlay_character_graph1(string(data), {hold_type = 6, idle = "wi_melee_2h_idle", actions = {{"Attack", "b_attack", {"wi_melee_2h_attack1", "wi_melee_2h_attack2"}, false}}}, context.temp_allocator)
 	testing.expect_value(t, error, "")
 	doc, parse_error := kv3.parse_document(text, context.temp_allocator)
 	testing.expect_value(t, parse_error, "")
@@ -83,6 +83,110 @@ the_character_graph_plays_the_layer_only_for_the_weapons_holdtype :: proc(t: ^te
 	}
 	testing.expect(t, strings.contains(text, `m_sequenceName = "wi_melee_2h_attack2"`))
 	testing.expect(t, strings.contains(text, "CChoiceAnimNode"))
+}
+
+// With a melee weapon's clips the support hand is put on the handle in the
+// hold only: the stock two-handed swings let go of it, and forced on there
+// it folded the Citizen's left arm into its back.
+@(test)
+a_melee_swing_lets_go_of_the_support_hand :: proc(t: ^testing.T) {
+	path := SBOX + "/addons/citizen/Assets/models/citizen/citizen.vanmgrph"
+	data, read_error := os.read_entire_file(path, context.temp_allocator)
+	if read_error != nil {
+		return
+	}
+	defer free_all(context.temp_allocator)
+	actions := []vmdl.Overlay_Action{{"Attack", "b_attack", []string{"wi_melee_2h_attack1"}, false}, {"Fire", "b_reload", []string{"wi_fire"}, true}}
+	text, error := vmdl.overlay_character_graph1(string(data), {hold_type = 6, idle = "wi_melee_2h_idle", actions = actions, left_attachment = "wi_hand_L"}, context.temp_allocator)
+	testing.expect_value(t, error, "")
+	doc, _ := kv3.parse_document(text, context.temp_allocator)
+	// Each left-hand IK on the attachment and the sequence it is solved over.
+	solved_over := make(map[string]bool, 4, context.temp_allocator)
+	count := 0
+	for &n in kv3.member(kv3.member(&doc.root, "m_nodeManager"), "m_nodes").items {
+		v := kv3.member(&n, "value")
+		if kv3.text_of(v, "_class") != "CTwoBoneIKAnimNode" || kv3.text_of(v, "m_ikChainName") != "left_arm_IK" {
+			continue
+		}
+		count += 1
+		testing.expect_value(t, kv3.text_of(v, "m_attachmentName"), "wi_hand_L")
+		input := graph_node(&doc, input_id(v, "m_inputConnection"))
+		if input != nil {
+			solved_over[strings.clone(kv3.text_of(input, "m_sequenceName"), context.temp_allocator)] = true
+		}
+	}
+	testing.expect_value(t, count, 2)
+	testing.expect(t, solved_over["wi_melee_2h_idle"], "the hold has no support hand")
+	testing.expect(t, solved_over["wi_fire"], "the two-handed action has no support hand")
+	testing.expect(t, !solved_over["wi_melee_2h_attack1"], "the swing forces the support hand on")
+}
+
+// A launcher's b_attack (what the helper sets) starts the layer's damped
+// gesture and no longer reaches the graph's own whole one, and the support
+// hand is solved on the body model's attachment after the firing hand, so
+// it rides the firing hand in the same pose.
+@(test)
+a_launcher_fires_a_damped_gesture_and_the_support_hand_rides_the_firing_hand :: proc(t: ^testing.T) {
+	path := SBOX + "/addons/citizen/Assets/models/citizen/citizen.vanmgrph"
+	data, read_error := os.read_entire_file(path, context.temp_allocator)
+	if read_error != nil {
+		return
+	}
+	defer free_all(context.temp_allocator)
+	original, _ := kv3.parse_document(string(data), context.temp_allocator)
+	text, error := vmdl.overlay_character_graph1(string(data), {hold_type = 7, left_attachment = "wi_hand_L", attack_delta = "RPG_2H_Attack_Standing_01_delta", attack_weight = 0.25}, context.temp_allocator)
+	testing.expect_value(t, error, "")
+	doc, parse_error := kv3.parse_document(text, context.temp_allocator)
+	testing.expect_value(t, parse_error, "")
+	param_id :: proc(d: ^kv3.Document, name: string) -> (id: i64, count: int) {
+		for &p in kv3.member(kv3.member(&d.root, "m_pParameterList"), "m_Parameters").items {
+			if kv3.text_of(&p, "m_name") == name {
+				id = kv3.integer_of(kv3.member(&p, "m_id"), "m_id", -1)
+				count += 1
+			}
+		}
+		return
+	}
+	own, _ := param_id(&original, "b_attack")
+	attack, attacks := param_id(&doc, "b_attack")
+	renamed, _ := param_id(&doc, "wi_character_attack")
+	testing.expect_value(t, attacks, 1)
+	testing.expect_value(t, renamed, own)
+	testing.expect(t, attack != own, "b_attack still starts the graph's own gesture")
+	// The gesture machine starts on the new b_attack.
+	started := false
+	for &n in kv3.member(kv3.member(&doc.root, "m_nodeManager"), "m_nodes").items {
+		v := kv3.member(&n, "value")
+		if kv3.text_of(v, "m_sName") != "Weapon attack gesture" {
+			continue
+		}
+		for &s in kv3.items_of(v, "m_states") {
+			for &tr in kv3.items_of(&s, "m_transitions") {
+				for &c in kv3.items_of(&tr, "m_conditions") {
+					started ||= kv3.integer_of(kv3.member(&c, "m_paramID"), "m_id", -1) == attack
+				}
+			}
+		}
+	}
+	testing.expect(t, started, "no gesture starts on b_attack")
+	// Root, holdtype selector, the support hand's IK on its attachment, fed by the firing hand's.
+	root: ^kv3.Node
+	for &n in kv3.member(kv3.member(&doc.root, "m_nodeManager"), "m_nodes").items {
+		if kv3.text_of(kv3.member(&n, "value"), "_class") == "CRootAnimNode" {
+			root = kv3.member(&n, "value")
+		}
+	}
+	selector := graph_node(&doc, input_id(root, "m_inputConnection"))
+	children := kv3.items_of(selector, "m_children")
+	if !testing.expect(t, len(children) > 7) {
+		return
+	}
+	left_on := graph_node(&doc, kv3.integer_of(kv3.member(&children[7], "m_nodeID"), "m_id"))
+	testing.expect_value(t, kv3.text_of(left_on, "m_sName"), "IK left hand on")
+	left_ik := graph_node(&doc, kv3.integer_of(kv3.member(&kv3.items_of(left_on, "m_children")[1], "m_nodeID"), "m_id"))
+	testing.expect_value(t, kv3.text_of(left_ik, "m_targetType"), "IkTarget_Attachment")
+	testing.expect_value(t, kv3.text_of(left_ik, "m_attachmentName"), "wi_hand_L")
+	testing.expect_value(t, kv3.text_of(graph_node(&doc, input_id(left_ik, "m_inputConnection")), "m_sName"), "IK right hand on")
 }
 
 // The stock animations unpack into the project (nothing outside
