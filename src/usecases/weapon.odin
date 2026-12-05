@@ -649,6 +649,9 @@ weapon_choose_hold :: proc(session: ^Weapon_Session) {
 		return
 	}
 	options := grip_options(session, true)
+	// Judged on how the hold pose itself fits both hands: a support hand
+	// kept for the clips would count its shortfall against every hold.
+	options.keep_support = false
 	for hold in candidates {
 		pose := weapon.character_hold_pose(session.character, hold, context.temp_allocator)
 		solution := weapon.grip_solve(session.analysis, primary, support, &session.rig, &pose, options, context.temp_allocator)
