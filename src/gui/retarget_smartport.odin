@@ -21,13 +21,16 @@ Smart_Port :: struct {
 	mode:   int,
 	fields: [Smartport_Field]Field,
 	job:    ^Job,
-	// The inputs the shown problem was found for, and that problem.
+	// The inputs the shown problem was found for, that problem, and the graph
+	// each side uses.
 	checked: string,
 	problem: string,
+	systems: [2]string,
 }
 
 Smartport_Field :: enum {
 	Source,
+	Graph,
 	Target,
 	Folder,
 	Name,
@@ -36,6 +39,7 @@ Smartport_Field :: enum {
 @(private = "file")
 SMARTPORT_FIELD_IDS := [Smartport_Field]string {
 	.Source = "smart-port-source",
+	.Graph  = "smart-port-graph",
 	.Target = "smart-port-target",
 	.Folder = "smart-port-folder",
 	.Name   = "smart-port-name",
@@ -46,8 +50,8 @@ SMARTPORT_MODES := [?]string{"Use the source's setup", "Keep the target's setup,
 
 @(private = "file")
 SMARTPORT_MODE_TEXT := [?]string {
-	"The source supplies its animations, events, rig settings and animgraph; the target its mesh, materials and collision. Matching armatures copy the clips as they are; other humanoids are retargeted.",
-	"The target keeps its animations, graph and setup as the default. The source's clips are retargeted and added, chosen through a new graph selector (hr_smartport_clip); the source graph's logic is not merged.",
+	"The source supplies its animations, events, rig settings and animgraph; the target its mesh, materials and collision. Matching armatures copy the clips as they are; other humanoids are retargeted. An AnimGraph2 source's .ag is ported too, onto a skeleton (.skel) and clips (.anim) made for the target.",
+	"The target keeps its animations, graph and setup as the default. The source's clips (an AnimGraph2 source's .ag clips too) are retargeted and added, chosen through a new graph selector (hr_smartport_clip); an AnimGraph2 target's .ag gets a state machine that chooses them. The source graph's logic is not merged.",
 }
 
 smart_port: Smart_Port
@@ -102,6 +106,8 @@ smartport_dialog_answer :: proc(purpose: Dialog, path: string) {
 	#partial switch purpose {
 	case .Smartport_Source:
 		field_set(&p.fields[.Source], path)
+	case .Smartport_Graph:
+		field_set(&p.fields[.Graph], path)
 	case .Smartport_Target:
 		field_set(&p.fields[.Target], path)
 		if field_text(&p.fields[.Name]) == "" || strings.has_suffix(field_text(&p.fields[.Name]), "_ported") {
@@ -117,6 +123,7 @@ smartport_request :: proc() -> usecases.Smartport_Request {
 	engine := app.engine.? or_else {}
 	return {
 		source = strings.trim_space(field_text(&p.fields[.Source])),
+		graph  = strings.trim_space(field_text(&p.fields[.Graph])),
 		target = strings.trim_space(field_text(&p.fields[.Target])),
 		mode   = usecases.Smartport_Mode(p.mode),
 		folder = strings.trim_space(field_text(&p.fields[.Folder])),
@@ -125,22 +132,25 @@ smartport_request :: proc() -> usecases.Smartport_Request {
 	}
 }
 
-// Why Port cannot run yet, found again only when an input changes.
+// Why Port cannot run yet, and the graph each side uses, found again only
+// when an input changes.
 @(private = "file")
 smartport_problem :: proc() -> string {
 	p := &smart_port
 	r := smartport_request()
-	key := fmt.tprintf("%s|%s|%d|%s|%s|%s", r.source, r.target, r.mode, r.folder, r.name, r.engine)
+	key := fmt.tprintf("%s|%s|%s|%d|%s|%s|%s", r.source, r.graph, r.target, r.mode, r.folder, r.name, r.engine)
 	if key != p.checked {
 		delete(p.checked)
 		delete(p.problem)
+		delete(p.systems[0])
+		delete(p.systems[1])
 		p.checked = strings.clone(key)
 		p.problem = strings.clone(usecases.smartport_problem(app.services, r))
+		p.systems[0], p.systems[1] = usecases.smartport_graph_systems(app.services, r)
 	}
 	return p.problem
 }
 
-@(private = "file")
 smartport_go :: proc() {
 	p := &smart_port
 	job_drop(&p.job)
@@ -148,6 +158,7 @@ smartport_go :: proc() {
 	job := job_new(.Smart_Port)
 	job.smartport_request = {
 		source = job_text(job, r.source),
+		graph  = job_text(job, r.graph),
 		target = job_text(job, r.target),
 		mode   = r.mode,
 		folder = job_text(job, r.folder),
@@ -233,7 +244,12 @@ smartport_outcome :: proc() {
 	}
 	rows := make([dynamic][]string, context.temp_allocator)
 	append(&rows, []string{"Model", r.model_file})
-	append(&rows, []string{"Graph", r.graph_path})
+	if r.graph_path != "" {
+		append(&rows, []string{"Graph", r.graph_path})
+	}
+	if r.graph2_path != "" {
+		append(&rows, []string{"AnimGraph2", r.graph2_path})
+	}
 	append(&rows, []string{"Clips", r.retargeted ? fmt.tprintf("retargeted, motion scaled by %.3f", r.motion_scale) : "copied (the skeletons match)"})
 	append(&rows, []string{"Sequences", fmt.tprintf("%d", len(r.sequences))})
 	append(&rows, []string{"Files", fmt.tprintf("%d", len(r.files))})
@@ -257,12 +273,26 @@ smartport_outcome :: proc() {
 	}
 }
 
-// The two models: a field each, with a picker.
+// The two models: a field each, with a picker, and the graph that drives each
+// (the source's may be named: an AnimGraph2 .ag is often assigned on a
+// renderer rather than in its model).
 @(private = "file")
 smartport_models :: proc(running: bool) {
 	p := &smart_port
 	t := ui.theme
-	tile :: proc(p: ^Smart_Port, which: Smartport_Field, role, hint: string, dialog: Dialog, running: bool) {
+	picker :: proc(p: ^Smart_Port, which: Smartport_Field, placeholder: string, dialog: Dialog, running: bool) {
+		if row() {
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+				if field(SMARTPORT_FIELD_IDS[which], &p.fields[which], placeholder) && !running {
+					p.checked = ""
+				}
+			}
+			if button(fmt.tprintf("%s-choose", SMARTPORT_FIELD_IDS[which]), "Choose…", enabled = !running) {
+				dialog_open_file(dialog)
+			}
+		}
+	}
+	tile :: proc(p: ^Smart_Port, which: Smartport_Field, role, hint: string, dialog: Dialog, system: string, running: bool) {
 		t := ui.theme
 		if clay.UI()({
 			layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_3), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
@@ -271,22 +301,20 @@ smartport_models :: proc(running: bool) {
 			border = {color = t.border, width = clay.BorderOutside(1)},
 		}) {
 			label(fmt.tprintf("%s · %s", role, hint), t.text_muted, SIZE_SMALL, .Semibold, .None)
-			if row() {
-				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-					if field(SMARTPORT_FIELD_IDS[which], &p.fields[which], which == .Source ? "models/citizen/citizen.vmdl" : "a .vmdl in a project's Assets") && !running {
-						p.checked = ""
-					}
-				}
-				if button(fmt.tprintf("%s-choose", SMARTPORT_FIELD_IDS[which]), "Choose…", enabled = !running) {
-					dialog_open_file(dialog)
-				}
+			picker(p, which, which == .Source ? "models/citizen/citizen.vmdl" : "a .vmdl in a project's Assets", dialog, running)
+			if which == .Source {
+				label("GRAPH · a .vanmgrph or an AnimGraph2 .ag", t.text_muted, SIZE_SMALL, .Semibold, .None)
+				picker(p, .Graph, "the graph its model names", .Smartport_Graph, running)
+			}
+			if system != "" {
+				muted(fmt.tprintf("Driven by %s", system), SIZE_SMALL)
 			}
 		}
 	}
 	if row(SPACE_3) {
-		tile(p, .Source, "SOURCE", "Model with the animations", .Smartport_Source, running)
+		tile(p, .Source, "SOURCE", "Model with the animations", .Smartport_Source, p.systems[0], running)
 		label("→", t.text_muted, SIZE_BODY, .Semibold, .None)
-		tile(p, .Target, "TARGET", "Your character", .Smartport_Target, running)
+		tile(p, .Target, "TARGET", "Your character", .Smartport_Target, p.systems[1], running)
 	}
 }
 
@@ -316,7 +344,13 @@ smartport_output :: proc(running: bool) {
 	} else {
 		muted("Compiled models are read in-process; the target needs its editable .vmdl. Originals are never overwritten.", SIZE_SMALL)
 	}
-	command_line("smart-port-command", presenters.toolgun_command("retarget", "smart-port", "--source", r.source, "--target", r.target, "--mode", r.mode == .Add ? "add" : "setup", "--to", r.folder, "--name", r.name))
+	args := make([dynamic]string, context.temp_allocator)
+	append(&args, "retarget", "smart-port", "--source", r.source)
+	if r.graph != "" {
+		append(&args, "--graph", r.graph)
+	}
+	append(&args, "--target", r.target, "--mode", r.mode == .Add ? "add" : "setup", "--to", r.folder, "--name", r.name)
+	command_line("smart-port-command", presenters.toolgun_command(..args[:]))
 }
 
 @(private = "file")

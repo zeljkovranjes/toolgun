@@ -373,6 +373,14 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 	// instead of its .vanmgrph) and, adding clips, the target's, whose graph
 	// system the port follows.
 	requested, _ := strings.replace_all(request.graph, `\`, "/")
+	// A graph picked as a file is the asset its Assets folder holds.
+	if requested != "" && s.files.kind(requested) == .File {
+		if graph_assets, path, inside := smartport_asset_path(s.files.absolute_path(requested, context.temp_allocator)); inside {
+			requested = path
+			inject_at(&roots, 0, graph_assets)
+			files.roots = roots[:]
+		}
+	}
 	source_graph2 := ""
 	graph_asset := ""
 	if strings.has_suffix(strings.to_lower(requested, context.temp_allocator), ".ag") {
@@ -594,9 +602,9 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 	vmdl: kv3.Document
 	apply_error: string
 	if rig == nil {
-		vmdl, apply_error = domain.smartport_apply(with_skeleton, source_doc, graph_path)
+		vmdl, apply_error = domain.smartport_apply(with_skeleton, source_doc, o.graph_path)
 	} else {
-		vmdl, apply_error = domain.smartport_apply_retargeted(with_skeleton, source_doc, graph_path, rig, units)
+		vmdl, apply_error = domain.smartport_apply_retargeted(with_skeleton, source_doc, o.graph_path, rig, units)
 	}
 	if apply_error != "" {
 		return {}, apply_error
@@ -644,6 +652,10 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 				return {}, e
 			}
 			kv3.set(domain.vmdl_root(&vmdl), domain.ANIMGRAPH2_VMDL_KEY, kv3.make_string(graph2_path))
+		}
+		if !has_graph {
+			// An AnimGraph2 source without an AnimGraph1 graph leaves none.
+			kv3.set(domain.vmdl_root(&vmdl), "anim_graph_name", kv3.make_string(""))
 		}
 	} else {
 		names: map[string]string

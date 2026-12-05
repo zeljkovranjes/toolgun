@@ -293,9 +293,10 @@ Dialog :: enum {
 	// The rigger's character file, and the folder it saves to.
 	Rigger_File,
 	Rigger_Folder,
-	// Smart Port's source model and target character.
+	// Smart Port's source model, its graph and the target character.
 	Smartport_Source,
 	Smartport_Target,
+	Smartport_Graph,
 	// The Arm Retargeter: source files (several at once), a custom target
 	// model or FBX of hands, a model to add to, the project, a weapon model.
 	Arm_Sources,
@@ -366,6 +367,7 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		{name = "All files", pattern = "*"},
 	}
 	@(static) any_model := [2]sdl.DialogFileFilter{{name = "s&box model, editable or compiled", pattern = "vmdl;vmdl_c"}, {name = "All files", pattern = "*"}}
+	@(static) graph := [2]sdl.DialogFileFilter{{name = "Animation graph (AnimGraph2 .ag, AnimGraph1 .vanmgrph)", pattern = "ag;vanmgrph"}, {name = "All files", pattern = "*"}}
 	@(static) arm_sources := [2]sdl.DialogFileFilter{{name = "First-person animation (FBX) or weapon model (VMDL)", pattern = "fbx;vmdl;vmdl_c"}, {name = "All files", pattern = "*"}}
 	@(static) fbx := [1]sdl.DialogFileFilter{{name = "FBX", pattern = "fbx"}}
 	@(static) weapon := [1]sdl.DialogFileFilter{{name = "Weapon model (VMDL or FBX)", pattern = "vmdl;vmdl_c;fbx"}}
@@ -410,6 +412,8 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		filters = model[:]
 	case .Smartport_Source:
 		filters = any_model[:]
+	case .Smartport_Graph:
+		filters = graph[:]
 	case .Retarget_Toyxyz_Import:
 		filters = toyxyz_mapping_filter[:]
 	case .Rigger_File:
@@ -502,7 +506,7 @@ dialog_collect :: proc() {
 		toyxyz_dialog_answer(answer.purpose, path)
 	case .Rigger_File, .Rigger_Folder:
 		rigger_dialog_answer(answer.purpose, path)
-	case .Smartport_Source, .Smartport_Target:
+	case .Smartport_Source, .Smartport_Target, .Smartport_Graph:
 		smartport_dialog_answer(answer.purpose, path)
 	case .Arm_Sources, .Arm_Target_Model, .Arm_Target_Hands, .Arm_Output, .Arm_Project, .Arm_Weapon:
 		arm_dialog_answer(answer.purpose, answer.paths)

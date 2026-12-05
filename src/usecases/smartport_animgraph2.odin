@@ -927,3 +927,67 @@ smartport_graph2_sequences :: proc(r: ^Ag2_Reader, graph: jsondoc.Value, source_
 	}
 	return ""
 }
+
+// Which graph drives each side of a port, as Smart Port's window shows it:
+// "AnimGraph2 · path", "AnimGraph1 · path", "no graph", or "" when the model
+// isn't found yet. The source's is the graph asked for, else the ones its
+// compiled model names (an AnimGraph2 .ag first).
+smartport_graph_systems :: proc(s: Services, request: Smartport_Request, allocator := context.allocator) -> (source, target: string) {
+	context.allocator = allocator
+	describe :: proc(path: string) -> string {
+		if path == "" {
+			return "no graph"
+		}
+		lower := strings.to_lower(path, context.temp_allocator)
+		return fmt.aprintf("%s · %s", strings.has_suffix(lower, ".ag") || strings.has_suffix(lower, ".ag_c") ? "AnimGraph2" : "AnimGraph1", path)
+	}
+	target_file := strings.trim_space(request.target)
+	if s.files.kind(target_file) == .File {
+		if data, ok := s.files.read_file(target_file, context.temp_allocator); ok {
+			if doc, e := kv3.parse_document(string(data), context.temp_allocator); e == "" {
+				graph := kv3.text_of(domain.vmdl_root(&doc), domain.ANIMGRAPH2_VMDL_KEY)
+				if graph == "" {
+					graph = kv3.text_of(domain.vmdl_root(&doc), "anim_graph_name")
+				}
+				target = describe(graph)
+			}
+		}
+	}
+	if graph := strings.trim_space(request.graph); graph != "" {
+		return describe(graph), target
+	}
+	file := strings.trim_space(request.source)
+	if file == "" {
+		return "", target
+	}
+	if s.files.kind(file) == .File {
+		if !strings.has_suffix(strings.to_lower(file, context.temp_allocator), "_c") {
+			file = strings.concatenate({file, "_c"}, context.temp_allocator)
+		}
+	} else {
+		roots := content_roots(s, s.files.absolute_path(target_file, context.temp_allocator), request.engine)
+		file = resolve(s, roots, strings.concatenate({file, "_c"}, context.temp_allocator))
+	}
+	if file == "" || s.files.kind(file) != .File {
+		return "", target
+	}
+	data, ok := s.files.read_file(file, context.temp_allocator)
+	if !ok {
+		return "", target
+	}
+	r, e := resource.read(data, context.temp_allocator)
+	if e != "" {
+		return "", target
+	}
+	graph1, graph2 := "", ""
+	for ref in r.references {
+		lower := strings.to_lower(ref, context.temp_allocator)
+		if graph2 == "" && strings.has_suffix(lower, ".ag") {
+			graph2 = ref
+		}
+		if graph1 == "" && strings.has_suffix(lower, ".vanmgrph") {
+			graph1 = ref
+		}
+	}
+	return describe(graph2 != "" ? graph2 : graph1), target
+}
