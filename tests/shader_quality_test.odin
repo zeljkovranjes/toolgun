@@ -260,7 +260,7 @@ shader_quality_writes_tiers :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(text, "#define TAPS \\\n\t\tTEST_BLUR_PICK( 2, 3, 5, 6 )"), "TAPS picks by tier, High as written")
 	testing.expect(t, strings.contains(text, "static const int kSteps = TEST_BLUR_PICK( 4, 8, 12, 16 );"), "the constant picks by tier")
 	testing.expect(t, strings.contains(text, "j < TEST_BLUR_PICK( min( samples, 2 ), min( samples, 4 ), min( samples, 6 ), samples )"), "an attribute's count is capped, High uncapped")
-	testing.expect(t, strings.contains(text, "#if ( ( S_DETAIL && D_TEST_BLUR_QUALITY >= 2 ) )"), "the feature turns off below medium")
+	testing.expect(t, strings.contains(text, "#if ( ( S_DETAIL && D_TEST_BLUR_QUALITY <= 1 ) )"), "the feature turns off below medium (the combo counts down from High)")
 	testing.expect(t, strings.contains(text, "[unroll]"), "combo mode keeps unrolled loops")
 	// The header goes right after COMMON's brace.
 	common := strings.index(text, "COMMON\n{")

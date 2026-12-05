@@ -78,7 +78,7 @@ glue_class :: proc(plan: Plan, allocator := context.allocator) -> string {
 	strings.write_string(&b, "\tpublic static void Apply( RenderAttributes attributes )\n\t{\n")
 	strings.write_string(&b, "\t\tint tier = Tier;\n")
 	if plan.mode == .Combo {
-		fmt.sbprintf(&b, "\t\tattributes.SetCombo( \"%s\", tier );\n", n.combo)
+		fmt.sbprintf(&b, "\t\t// The combo counts down from High, so a draw nothing sets it on stays as written.\n\t\tattributes.SetCombo( \"%s\", 3 - tier );\n", n.combo)
 	}
 	fmt.sbprintf(&b, "\t\tattributes.Set( \"%s\", tier );\n", n.attribute)
 	strings.write_string(&b, "\t}\n}\n")

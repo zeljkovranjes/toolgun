@@ -182,15 +182,16 @@ header_text :: proc(plan: Plan, n: Names, slang: bool) -> string {
 	}
 	switch plan.mode {
 	case .Combo:
+		fmt.sbprintf(&b, "\t// %s counts down from High: 0 high (also where nothing sets it), 1 medium, 2 low, 3 lowest.\n", n.combo)
 		fmt.sbprintf(&b, "\tDynamicCombo( %s, 0..3, Sys( ALL ) );\n", n.combo)
 		fmt.sbprintf(&b, "\tint %s < Attribute( \"%s\" ); Default( 3 ); >;\n", n.attribute, n.attribute)
 		labels := [Tier]string{.Lowest = "lowest", .Low = "low", .Medium = "medium", .High = "high"}
-		for t in Tier {
+		for t in ([?]Tier{.Lowest, .Low, .Medium, .High}) {
 			switch t {
 			case .Lowest:
-				fmt.sbprintf(&b, "\t#if %s == 0\n", n.combo)
+				fmt.sbprintf(&b, "\t#if %s == %d\n", n.combo, combo_value(t))
 			case .Low, .Medium:
-				fmt.sbprintf(&b, "\t#elif %s == %d\n", n.combo, int(t))
+				fmt.sbprintf(&b, "\t#elif %s == %d\n", n.combo, combo_value(t))
 			case .High:
 				strings.write_string(&b, "\t#else\n")
 			}
@@ -277,7 +278,8 @@ part_edits :: proc(program: ^Program, part: ^Part, pp: Plan_Part, mode: Mode, n:
 	}
 }
 
-// A preprocessor test that holds on the tiers a feature is on at.
+// A preprocessor test that holds on the tiers a feature is on at. The combo
+// counts down from High (combo_value), so on from a tier up is combo <= its value.
 @(private)
 tiers_on :: proc(values: [Tier]int, combo: string) -> string {
 	first := -1
@@ -294,7 +296,7 @@ tiers_on :: proc(values: [Tier]int, combo: string) -> string {
 		return "0"
 	}
 	if monotonic {
-		return fmt.aprintf("%s >= %d", combo, first)
+		return fmt.aprintf("%s <= %d", combo, combo_value(Tier(first)))
 	}
 	b := strings.builder_make()
 	strings.write_string(&b, "( ")
@@ -306,11 +308,18 @@ tiers_on :: proc(values: [Tier]int, combo: string) -> string {
 		if written > 0 {
 			strings.write_string(&b, " || ")
 		}
-		fmt.sbprintf(&b, "%s == %d", combo, int(t))
+		fmt.sbprintf(&b, "%s == %d", combo, combo_value(t))
 		written += 1
 	}
 	strings.write_string(&b, " )")
 	return strings.to_string(b)
+}
+
+// The combo's value for a tier: it counts down from High, so a material drawn
+// where nothing sets the combo (0: a thumbnail, a scene without the system)
+// draws as written.
+combo_value :: proc(t: Tier) -> int {
+	return 3 - int(t)
 }
 
 @(private)

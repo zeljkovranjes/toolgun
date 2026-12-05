@@ -422,7 +422,8 @@ saved .shader is tiered). It reads the shader and its includes and lists what
 costs: sample loops and their counts, raymarch steps, blur kernels, noise
 octaves, parallax steps, texture reads, optional features (static combos whose
 code reads textures) and noise helpers with a cheaper twin. It writes
-NAME_quality.shader (--to) with DynamicCombo( D_NAME_QUALITY, 0..3 ) and the
+NAME_quality.shader (--to) with DynamicCombo( D_NAME_QUALITY, 0..3 ), which
+counts down from High so a draw nothing sets it on stays as written, and the
 int attribute NameQuality, each part's count picked by tier (High as written),
 or with --mode attribute one variant reading the attribute at run time. The
 values per tier are in FILE's .quality sidecar, which keeps your edits when
