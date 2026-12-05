@@ -67,7 +67,7 @@ is_3d :: proc(type: string) -> bool {
 unique_bone_name :: proc(b: ^Builder, name: string) -> string {
 	base := name != "" ? name : "bone"
 	out := base
-	for k := 1; out in b.names; k += 1 {
+	for k := 1; (out in b.names); k += 1 {
 		out = fmt.aprintf("%s_%d", base, k)
 	}
 	b.names[out] = true

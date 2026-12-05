@@ -100,6 +100,10 @@ Godot_Import :: struct {
 	jobs:           [dynamic]Godot_Job,
 	job_of:         map[string]int,
 	current:        string,
+	// The res:// path of the scene being converted.
+	current_id:     string,
+	// The model paths jobs took, so two keys never share one.
+	job_assets:     map[string]bool,
 	session:        ^Material_Session,
 }
 
@@ -158,6 +162,7 @@ godot_import :: proc(s: Services, src: ^Godot_Source, request: Godot_Import_Requ
 		material_of   = make(map[string]int, 64),
 		jobs          = make([dynamic]Godot_Job),
 		job_of        = make(map[string]int, 64),
+		job_assets    = make(map[string]bool, 64),
 	}
 	im.loader_data = {s, src}
 	im.loader = godot_loader(&im.loader_data)
@@ -197,7 +202,7 @@ godot_import :: proc(s: Services, src: ^Godot_Source, request: Godot_Import_Requ
 			return result, "Cancelled"
 		}
 		a := src.catalog.assets[i]
-		im.current = a.path
+		im.current, im.current_id = a.path, a.id
 		#partial switch a.kind {
 		case .Scene, .Prefab:
 			import_godot_tree(im, a)

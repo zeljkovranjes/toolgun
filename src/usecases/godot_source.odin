@@ -154,7 +154,7 @@ add_gltf_node :: proc(b: ^Source_Scene, i, parent, depth: int) {
 	}
 	// Unique in the scene, as Godot's importer makes them.
 	unique := name
-	for k := 2; unique in b.used; k += 1 {
+	for k := 2; (unique in b.used); k += 1 {
 		unique = fmt.aprintf("%s%d", name, k)
 	}
 	b.used[unique] = true
@@ -247,7 +247,7 @@ godot_source_model :: proc(s: Services, src: ^Godot_Source, res: string) -> ^God
 	m := new(Godot_Source_Model)
 	src.source_models[strings.clone(res)] = m
 	path := godot_disk_path(src, res)
-	data, read := s.files.read_file(path)
+	data, read := s.files.read_file(path, context.allocator)
 	if !read {
 		m.error = "cannot be read"
 		return m

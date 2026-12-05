@@ -247,8 +247,8 @@ unpack_pck :: proc(s: Services, path: string, options: Godot_Open_Options, progr
 	}
 	key: []byte
 	if options.key != "" {
-		decoded, ok := hex.decode(transmute([]byte)strings.trim_space(options.key), context.temp_allocator)
-		if !ok || len(decoded) != 32 {
+		decoded, decode_error := hex.decode(transmute([]byte)strings.trim_space(options.key), context.temp_allocator)
+		if decode_error != nil || len(decoded) != 32 {
 			return "", 0, "", "the key must be 64 hex digits (Godot's script encryption key)"
 		}
 		key = decoded

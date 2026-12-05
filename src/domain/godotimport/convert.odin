@@ -444,7 +444,7 @@ environment :: proc(c: ^Converter, index: int, o: int, here: string) {
 	if background == 2 || old && background == 3 {
 		props := make(jsondoc.Object)
 		jsondoc.set(&props, "SkyIndirectLighting", true)
-		jsondoc.set(&props, "SkyMaterial", "materials/skybox/skybox_day_01.vmat")
+		jsondoc.set(&props, "SkyMaterial", string("materials/skybox/skybox_day_01.vmat"))
 		tint := linear_color((sky_top + sky_horizon) * 0.5)
 		peak := max(tint.r, tint.g, tint.b, 0.001)
 		jsondoc.set(&props, "Tint", importer.color_text({tint.r / peak, tint.g / peak, tint.b / peak, 1}))
