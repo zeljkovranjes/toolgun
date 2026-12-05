@@ -13,13 +13,13 @@ import "../usecases"
 // from finding problems).
 EXIT_CHECK_FAILED :: 3
 
-// toolgun check [PROJECT] [--only KINDS] [--compile] [--compile-all]
-// [--fix KINDS|all] [--dry-run] [--yes] [--undo] [--json] [--all]
+// toolgun check [PATH] [--only KINDS] [--compile] [--compile-all]
+// [--fix KINDS|all] [--dry-run] [--yes] [--undo] [--quarantine-shared] [--json] [--all]
 // [--fail-on error|warning|info|never] [--no-cache] [--threads N]
 // [--engine DIR]: finds missing, unused, broken, stale and wasteful assets
 // in a project, and fixes them.
 check_command :: proc(s: usecases.Services, args: []string) -> int {
-	parsed, error, ok := parse_arguments(args, {"only", "fix", "fail-on", "threads", "engine"}, 1, {"compile", "compile-all", "dry-run", "yes", "undo", "json", "all", "no-cache"})
+	parsed, error, ok := parse_arguments(args, {"only", "fix", "fail-on", "threads", "engine"}, 1, {"compile", "compile-all", "dry-run", "yes", "undo", "json", "all", "no-cache", "quarantine-shared"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -68,6 +68,7 @@ check_command :: proc(s: usecases.Services, args: []string) -> int {
 	_, compile_all := parsed.flags["compile-all"]
 	request.compile = compile_all ? .All : compile ? .Changed : .Off
 	_, request.no_cache = parsed.flags["no-cache"]
+	_, request.options.quarantine_shared = parsed.flags["quarantine-shared"]
 	if text, has := parsed.flags["threads"]; has {
 		n, number_ok := strconv.parse_int(text)
 		if !number_ok || n < 1 || n > 256 {

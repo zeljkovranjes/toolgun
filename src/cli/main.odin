@@ -142,7 +142,7 @@ Usage:
                           [--engine X.Y] [--engine-dir DIR] [--aes KEY,...] [--mappings FILE.usmap]
                           [--threads N] [--dry-run] [--json] [--timing]
   toolgun check [PATH] [--only KINDS] [--compile | --compile-all] [--fix KINDS|all]
-                          [--dry-run] [--yes] [--undo] [--json] [--all]
+                          [--dry-run] [--yes] [--undo] [--quarantine-shared] [--json] [--all]
                           [--fail-on error|warning|info|never] [--no-cache] [--threads N] [--engine DIR]
   toolgun hook [on|off] [--restart-steam]
   toolgun run -- COMMAND...
@@ -447,8 +447,13 @@ everything. --fix applies the fixes of the kinds named (or all) after listing
 them: references repointed to the file found by name or by the CRC its
 compiled file recorded, unused and duplicate files moved to the quarantine
 (.toolgun/asset-check/TIME/quarantine), textures downscaled, compiles run
-again, levels of detail and collision made by the LOD tool. Every change is
-journaled there; --undo puts the last fix run back. Files read are cached in
+again, levels of detail and collision made by the LOD tool. A duplicate code
+names or the project ships as a file (Resources) stays; the other copies'
+references are repointed to it in the same change. Addons with no parent game
+(citizen), libraries, content projects and the install's own addons lend their
+files to other games, so nothing there goes to the quarantine unless
+--quarantine-shared asks for it. Every change is journaled in the TIME folder; --undo puts
+the last fix run back. Files read are cached in
 toolgun's settings folder by size and time, so a check again reads only what
 changed (--no-cache reads all). Exit codes: 0 nothing at --fail-on (error by
 default) or worse, 1 something is, 2 a usage error, 3 the project could not be

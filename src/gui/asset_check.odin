@@ -47,6 +47,8 @@ Asset_Check_State :: struct {
 	// Severities shown; kinds whose every finding is listed.
 	hidden:         bit_set[ac.Severity],
 	all:            bit_set[ac.Kind],
+	// Offer the quarantine in a project other games load files of.
+	quarantine_shared: bool,
 	// The findings a fix waits on the user's word for (empty: none).
 	confirm:        [dynamic]int,
 	// Thumbnails, one slot per finding.
@@ -125,7 +127,7 @@ asset_check_scan :: proc() {
 	engine := asset_check_engine()
 	delete(s.engine_for)
 	s.engine_for = strings.clone(engine, ui.ctx.allocator)
-	job.asset_check.request = {path = job_text(job, project), engine = job_text(job, engine)}
+	job.asset_check.request = {path = job_text(job, project), engine = job_text(job, engine), options = {quarantine_shared = s.quarantine_shared}}
 	s.scanning = job_go(job)
 	windows[.Asset_Check].again = true
 }
@@ -291,7 +293,7 @@ asset_check_undo_start :: proc() {
 @(private = "file")
 asset_check_command :: proc() -> string {
 	s := &app.asset_check
-	c := presenters.Asset_Check_Command{project = asset_check_project(), engine = asset_check_engine()}
+	c := presenters.Asset_Check_Command{project = asset_check_project(), engine = asset_check_engine(), quarantine_shared = s.quarantine_shared}
 	if len(s.confirm) > 0 {
 		report := asset_check_report()
 		if report != nil && len(s.confirm) == len(asset_check_fixable()) && s.hidden == {} {
@@ -409,7 +411,7 @@ asset_check_main :: proc() {
 				progress_bar(-1)
 				muted(fmt.tprintf("Checking %s: %d files read", asset_check_project(), usecases.progress_count(&s.scanning.progress)), SIZE_SMALL)
 			} else if s.error == "" {
-				browser_empty(&s.browser, "Choose an s&box project (Ctrl+O) or drop its folder here. The check reads every scene, prefab, model, material, sound and code file, follows their references through the project, its libraries and the install, and lists what is missing, broken, stale, oversized, duplicated or unused.")
+				browser_empty(&s.browser, "Choose an s&box project (Ctrl+O) or drop its folder here. The check reads every scene, prefab, model, material, sound and code file, follows their references through the project, its libraries and the install, and lists what is missing, broken, stale, oversized, duplicated or unused.", "No project yet")
 			}
 			return
 		}
@@ -420,11 +422,37 @@ asset_check_main :: proc() {
 			}
 		}
 		asset_check_summary_row(report)
+		asset_check_shared_banner(report)
 		for n in report.notes {
 			label(n, t.text_muted, SIZE_SMALL)
 		}
 		for kind in presenters.kind_order(report.findings) {
 			asset_check_group(report, kind)
+		}
+	}
+}
+
+// A project other games load files of (citizen, a library): why nothing
+// goes to the quarantine, and the switch that offers it anyway.
+@(private = "file")
+asset_check_shared_banner :: proc(report: ^usecases.Asset_Check_Report) {
+	s := &app.asset_check
+	if report.index == nil || report.index.shared == "" {
+		return
+	}
+	if banner(report.quarantine_shared ? .Warning : .Info) {
+		glyph(report.quarantine_shared ? .Warning : .Info)
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+			if report.quarantine_shared {
+				body(fmt.tprintf("The quarantine is on, as asked: %s. Make sure what it moves is no one else's.", report.index.shared))
+			} else {
+				body(fmt.tprintf("Unused and duplicate files are listed without a fix: %s, so a file it does not use itself may be theirs.", report.index.shared))
+			}
+		}
+		busy := s.fixing != nil || s.undoing != nil || s.scanning != nil
+		if link("check-quarantine-shared", report.quarantine_shared ? "Turn the quarantine off" : "Offer the quarantine anyway", size = SIZE_SMALL) && !busy {
+			s.quarantine_shared = !report.quarantine_shared
+			asset_check_scan()
 		}
 	}
 }

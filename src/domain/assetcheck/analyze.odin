@@ -104,6 +104,9 @@ Index :: struct {
 	compiled_extensions: map[string]bool,
 	// The project's type (game, addon, content, library...).
 	project_type:    string,
+	// Why other games load the project's files ("" when only it does): an
+	// addon others mount, a library, a part of the install.
+	shared:          string,
 	code:            [dynamic]Code_File,
 	// The .sbproj's own facts (its startup scene) and its Resources globs.
 	sbproj:          ^File_Facts,
@@ -193,6 +196,8 @@ Options :: struct {
 	only:       bit_set[Kind],
 	// Pixels per metre a model's texture needs (OVERSIZE_TARGET when 0).
 	texel_density: f32,
+	// Offer the quarantine in a project other games load files of.
+	quarantine_shared: bool,
 }
 
 // A model texture needs this many pixels a metre: a 2 m door at 1024 is
@@ -227,6 +232,10 @@ Analysis :: struct {
 	// What each project asset is referenced from: [referrer, ref] pairs.
 	incoming: [][dynamic]Incoming,
 	reached:  []bool,
+	// Project assets code names, and those it names other than by a path an
+	// edit can repoint.
+	code_named: []bool,
+	code_built: []bool,
 }
 
 Incoming :: struct {
@@ -307,14 +316,26 @@ analyze :: proc(index: ^Index, options: Options, allocator := context.allocator)
 		findings = make([dynamic]Finding),
 		incoming = make([][dynamic]Incoming, len(index.assets)),
 		reached  = make([]bool, len(index.assets)),
+		code_named = make([]bool, len(index.assets)),
+		code_built = make([]bool, len(index.assets)),
 	}
 	check_references(&a)
+	mark_code_named(&a)
 	// A content or library project's assets are there for others to use.
 	if wants(&a, .Unused) && index.project_type != "content" && index.project_type != "library" {
 		check_unused(&a)
 	}
 	if wants(&a, .Duplicate) {
 		check_duplicates(&a)
+	}
+	// Other games load a shared project's files: one it does not use itself
+	// may be theirs, so nothing goes to the quarantine unless asked.
+	if index.shared != "" && !options.quarantine_shared {
+		for &f in a.findings {
+			if f.fix.kind == .Quarantine {
+				f.fix = {}
+			}
+		}
 	}
 	check_compiles(&a)
 	check_textures(&a)
@@ -640,18 +661,18 @@ type_of_class :: proc(class: string) -> (type: Asset_Type, ok: bool) {
 	return {}, false
 }
 
+// Marks the project assets code names: by path, name, folder, the start of
+// a name or a pattern, or every resource of its type (code_named, which
+// keeps them in use), and those it names other than by a whole path an
+// edit can repoint (code_built: code builds the path at run time, so no fix
+// can repoint it).
 @(private = "file")
-check_unused :: proc(a: ^Analysis) {
+mark_code_named :: proc(a: ^Analysis) {
 	index := a.index
-	queue := make([dynamic]int, context.temp_allocator)
-	reach :: proc(a: ^Analysis, queue: ^[dynamic]int, i: int) {
-		if i >= 0 && !a.reached[i] {
-			a.reached[i] = true
-			append(queue, i)
-		}
-	}
-	// Code: every path, name, folder and pattern its strings make.
+	// Code: every path, name, folder and pattern its strings make, and how
+	// many of each are more than a reference's whole path.
 	literals := make(map[string]bool, 1024, context.temp_allocator)
+	loose := make(map[string]int, 1024, context.temp_allocator)
 	// The start of a name code adds to ("materials/fx/picasso_fx_" + name),
 	// by its folder.
 	prefixes := make(map[string][dynamic]string, 64, context.temp_allocator)
@@ -663,6 +684,7 @@ check_unused :: proc(a: ^Analysis) {
 		}
 		for l in c.facts.literals {
 			literals[l] = true
+			loose[l] += 1
 			slash := strings.last_index_byte(l, '/')
 			if slash > 0 && len(l) - slash - 1 >= 2 && extension_of(l) == "" {
 				folder := l[:slash]
@@ -672,6 +694,12 @@ check_unused :: proc(a: ^Analysis) {
 					list = &prefixes[folder]
 				}
 				append(list, l[slash + 1:])
+			}
+		}
+		for ref in c.facts.refs {
+			_, key := normalize_reference(ref.text)
+			if n, has := loose[key]; has {
+				loose[key] = n - 1
 			}
 		}
 		for g in c.facts.globs {
@@ -684,18 +712,38 @@ check_unused :: proc(a: ^Analysis) {
 			append(&globs, g)
 		}
 	}
-	for &asset, i in index.assets {
+	built := make(map[string]bool, len(loose), context.temp_allocator)
+	for l, n in loose {
+		if n > 0 {
+			built[l] = true
+		}
+	}
+	for asset, i in index.assets {
+		if index.roots[asset.root].kind == .Project {
+			a.code_named[i] = asset.type in types || code_names(asset, literals, prefixes, globs[:])
+			a.code_built[i] = a.code_named[i] && (asset.type in types || code_names(asset, built, prefixes, globs[:]))
+		}
+	}
+}
+
+@(private = "file")
+check_unused :: proc(a: ^Analysis) {
+	index := a.index
+	queue := make([dynamic]int, context.temp_allocator)
+	reach :: proc(a: ^Analysis, queue: ^[dynamic]int, i: int) {
+		if i >= 0 && !a.reached[i] {
+			a.reached[i] = true
+			append(queue, i)
+		}
+	}
+	for asset, i in index.assets {
 		kind := index.roots[asset.root].kind
 		if kind != .Project {
 			// A library's assets are its own to keep.
 			reach(a, &queue, i)
 			continue
 		}
-		if asset.type not_in UNUSED_TYPES || asset.type in types {
-			reach(a, &queue, i)
-			continue
-		}
-		if code_names(asset, literals, prefixes, globs[:]) || resource_glob(index, asset) {
+		if asset.type not_in UNUSED_TYPES || a.code_named[i] || resource_glob(index, asset) {
 			reach(a, &queue, i)
 		}
 	}
@@ -862,11 +910,28 @@ check_duplicates :: proc(a: ^Analysis) {
 			if len(same) < 2 {
 				continue
 			}
-			// Keep the most referenced copy, then the shortest path.
+			// A copy code names, one the project ships as a file (its
+			// Resources: something loads it by path), or one with a reference
+			// no edit reaches stays where it is: moving it breaks what loads
+			// it. Keep such a copy, then the most referenced, then the
+			// shortest path.
+			pinned :: proc(a: ^Analysis, i: int) -> bool {
+				if a.code_built[i] || resource_glob(a.index, a.index.assets[i]) {
+					return true
+				}
+				for inc in a.incoming[i] {
+					if inc.ref.offset < 0 {
+						return true
+					}
+				}
+				return false
+			}
 			keep := same[0]
 			for i in same[1:] {
+				pi, pk := pinned(a, i), pinned(a, keep)
 				ni, nk := len(a.incoming[i]), len(a.incoming[keep])
-				if ni > nk || ni == nk && (len(index.assets[i].path) < len(index.assets[keep].path) || len(index.assets[i].path) == len(index.assets[keep].path) && index.assets[i].path < index.assets[keep].path) {
+				better := pi && !pk || pi == pk && (ni > nk || ni == nk && (len(index.assets[i].path) < len(index.assets[keep].path) || len(index.assets[i].path) == len(index.assets[keep].path) && index.assets[i].path < index.assets[keep].path))
+				if better {
 					keep = i
 				}
 			}
@@ -876,20 +941,6 @@ check_duplicates :: proc(a: ^Analysis) {
 					continue
 				}
 				dup := index.assets[i]
-				edits := make([dynamic]Text_Edit)
-				editable := true
-				for inc in a.incoming[i] {
-					if inc.ref.offset < 0 {
-						editable = false
-						continue
-					}
-					append(&edits, Text_Edit{file = inc.file, offset = inc.ref.offset, length = inc.ref.length, old = inc.ref.text, new = repointed(inc.ref.text, dup.path, kept.path)})
-				}
-				files := make([dynamic]string)
-				append(&files, dup.file)
-				for s in dup.sidecars {
-					append(&files, s)
-				}
 				f := Finding {
 					kind     = .Duplicate,
 					file     = display_path(index, dup),
@@ -899,10 +950,30 @@ check_duplicates :: proc(a: ^Analysis) {
 					reason   = fmt.aprintf("the same bytes as %s (%s); %s", kept.path, size_text(dup.size), references_text(len(a.incoming[i]))),
 				}
 				f.candidates = slice.clone([]string{kept.path})
-				if editable {
-					description := len(edits) == 0 ? fmt.aprintf("Move %s to the quarantine (the same bytes as %s)", dup.path, kept.path) : fmt.aprintf("Repoint %s to %s and move %s to the quarantine", references_text(len(edits)), kept.path, dup.path)
-					f.fix = {kind = .Quarantine, edits = edits[:], files = files[:], description = description}
+				if pinned(a, i) {
+					why := "a reference to it is not one an edit can change"
+					if a.code_built[i] {
+						why = "code names it or builds its path"
+					} else if resource_glob(index, dup) {
+						why = "the project ships it as a file (Resources), for code that loads it by path"
+					}
+					f.reason = fmt.aprintf("%s; %s, so it stays where it is", f.reason, why)
+					add(a, f)
+					continue
 				}
+				// Every reference is repointed to the kept copy in the same
+				// change, so nothing names the moved one.
+				edits := make([dynamic]Text_Edit)
+				for inc in a.incoming[i] {
+					append(&edits, Text_Edit{file = inc.file, offset = inc.ref.offset, length = inc.ref.length, old = inc.ref.text, new = repointed(inc.ref.text, dup.path, kept.path)})
+				}
+				files := make([dynamic]string)
+				append(&files, dup.file)
+				for s in dup.sidecars {
+					append(&files, s)
+				}
+				description := len(edits) == 0 ? fmt.aprintf("Move %s to the quarantine (the same bytes as %s)", dup.path, kept.path) : fmt.aprintf("Repoint %s to %s and move %s to the quarantine", references_text(len(edits)), kept.path, dup.path)
+				f.fix = {kind = .Quarantine, edits = edits[:], files = files[:], description = description}
 				add(a, f)
 			}
 		}

@@ -284,7 +284,7 @@ browser_folders :: proc(b: ^Browser, catalog: ^importer.Catalog) {
 }
 
 // Where a source is dropped before one is open, and what it can be.
-browser_empty :: proc(b: ^Browser, text: string) {
+browser_empty :: proc(b: ^Browser, text: string, title := "No source yet") {
 	t := ui.theme
 	if clay.UI(clay.ID(browser_id(b, "drop")))({
 		layout = {sizing = {grow(), fit()}, padding = pad(SPACE_4, SPACE_6), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom, childAlignment = {x = .Center}},
@@ -292,7 +292,7 @@ browser_empty :: proc(b: ^Browser, text: string) {
 		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
 		border = {color = ui.dragging ? t.focus : t.border_strong, width = clay.BorderOutside(1)},
 	}) {
-		heading("No source yet")
+		heading(title)
 		label(text, t.text_muted, SIZE_SMALL)
 	}
 }

@@ -16,6 +16,7 @@ Asset_Check_Command :: struct {
 	fix:     bit_set[ac.Kind],
 	fix_all: bool,
 	yes:     bool,
+	quarantine_shared: bool,
 }
 
 asset_check_command :: proc(c: Asset_Check_Command) -> string {
@@ -35,6 +36,9 @@ asset_check_command :: proc(c: Asset_Check_Command) -> string {
 		append(&args, "--fix", "all")
 	} else if c.fix != {} {
 		append(&args, "--fix", kinds_text(c.fix))
+	}
+	if c.quarantine_shared {
+		append(&args, "--quarantine-shared")
 	}
 	if c.yes {
 		append(&args, "--yes")
@@ -87,6 +91,13 @@ asset_check_text :: proc(report: ^usecases.Asset_Check_Report, limit := 20, allo
 	fmt.sbprintfln(&b, "files    %d (%s), %d read, %d from the cache, in %.2f s", report.files, ac.size_text(report.bytes), report.read, report.cached, report.seconds)
 	if report.compiler != "" {
 		fmt.sbprintfln(&b, "compiled %d with %s in %.1f s", report.compiled, report.compiler, report.compile_seconds)
+	}
+	if shared := report.index != nil ? report.index.shared : ""; shared != "" {
+		if report.quarantine_shared {
+			fmt.sbprintfln(&b, "note: %s; the quarantine is on as asked, so check that what it moves is no one else's", shared)
+		} else {
+			fmt.sbprintfln(&b, "note: no quarantine: %s, so a file it does not use itself may be theirs (--quarantine-shared offers it anyway)", shared)
+		}
 	}
 	for n in report.notes {
 		fmt.sbprintfln(&b, "note: %s", n)
@@ -204,5 +215,8 @@ asset_check_json :: proc(report: ^usecases.Asset_Check_Report, allocator := cont
 		append(&notes, n)
 	}
 	jsondoc.set(&root, "notes", notes)
+	if report.index != nil && report.index.shared != "" {
+		jsondoc.set(&root, "shared", report.index.shared)
+	}
 	return jsondoc.to_string(root)
 }

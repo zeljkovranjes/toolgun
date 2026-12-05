@@ -63,6 +63,9 @@ Asset_Check_Report :: struct {
 	analyze_seconds: f64,
 	seconds:         f64,
 	notes:           [dynamic]string,
+	// Whether the quarantine was asked for in a shared project (its index's
+	// shared says why it is one).
+	quarantine_shared: bool,
 	// What the lookups behind the index hold (the mounts' files).
 	lookup:          ^Asset_Lookup,
 	arena:           ^virtual.Arena,
@@ -116,6 +119,8 @@ asset_check :: proc(s: Services, request: Asset_Check_Request, progress: ^Progre
 	index.compiled_only = make(map[string]string, 256)
 	index.compiled_extensions = make(map[string]bool, 16)
 	index.project_type = strings.to_lower(settings.type)
+	index.shared = asset_check_shared(s, report.project_dir, settings, request.engine)
+	report.quarantine_shared = request.options.quarantine_shared
 	index.extensions = make(map[string]bool, 16)
 	index.compile_results = make(map[string]ac.Compile_Result, 16)
 	index.assets = make([dynamic]ac.Asset, 0, 4096)
@@ -310,6 +315,44 @@ asset_check_roots :: proc(s: Services, project: domain.Project, settings: domain
 		}
 	}
 	return roots
+}
+
+// Why other games load the project's files, "" when only it does: a part
+// of the install (citizen, base, sandbox), a library (by its type, or in
+// another project's Libraries folder), a content project, or an addon with
+// no parent game (one games mount, as citizen is). An addon on a parent
+// game (a sandbox addon) uses its files itself.
+@(private = "file")
+asset_check_shared :: proc(s: Services, dir: string, settings: domain.Project_Settings, engine: string) -> string {
+	name := settings.title != "" ? settings.title : ac.base_of(dir)
+	if engine != "" {
+		addons := strings.to_lower(strings.concatenate({forward(engine), "/addons/"}, context.temp_allocator), context.temp_allocator)
+		if strings.has_prefix(strings.to_lower(strings.concatenate({dir, "/"}, context.temp_allocator), context.temp_allocator), addons) {
+			return fmt.aprintf("%s comes with s&box, and every game and addon can load its files", name)
+		}
+	}
+	parent := ac.folder_of(dir)
+	if strings.equal_fold(ac.base_of(parent), "Libraries") {
+		owner := ac.folder_of(parent)
+		if entries, ok := s.files.list_directory(owner, context.temp_allocator); ok {
+			for e in entries {
+				if e.kind == .File && strings.has_suffix(strings.to_lower(e.name, context.temp_allocator), ".sbproj") {
+					return fmt.aprintf("%s is a library of %s, which loads its files", name, ac.base_of(owner))
+				}
+			}
+		}
+	}
+	switch strings.to_lower(settings.type, context.temp_allocator) {
+	case "library":
+		return fmt.aprintf("%s is a library: the games that use it load its files", name)
+	case "content":
+		return fmt.aprintf("%s is a content project: the games that use it load its files", name)
+	case "addon":
+		if settings.parent_package == "" {
+			return fmt.aprintf("%s is an addon with no parent game, for games to mount and load its files", name)
+		}
+	}
+	return ""
 }
 
 // A child folder by name without regard to case (Assets, assets), "" when
