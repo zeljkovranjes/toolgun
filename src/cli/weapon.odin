@@ -13,16 +13,20 @@ import "../usecases"
 // [--hold N] [--name NAME] [--setup FILE.weapon.json] [--folder DIR]
 // [--eye X,Y,Z] [--eye-angles P,Y,R] [--fov DEG] [--eye-auto]
 // [--offset X,Y,Z] [--offset-angles P,Y,R] [--hand-r X,Y,Z] [--hand-l X,Y,Z] [--grip-auto]
+// [--scale N | --length IN | --scale-auto] [--fit real|character]
 // [--stock-download] [--stock-style STYLE] [--third-person FILES] [--engine DIR]
 // [--dry-run] [--json] [--timing]: the Weapon Importer. Reads a weapon (FBX,
 // glTF or an s&box VMDL), finds its type, parts, grips and clips, fits the
 // character's hands and, with --project, bakes it into the project's
-// Assets/weapons/<name>/. --stock-download installs the stock third-person
+// Assets/weapons/<name>/. --scale sets the weapon's scale, --length the
+// length it gets in inches, --scale-auto goes back to the automatic size;
+// --fit character sizes it to the character's hands instead of its real
+// length. --stock-download installs the stock third-person
 // animations into the project first; --third-person retargets clips of any
 // humanoid rig (files, a folder or a glob, comma separated) onto the
 // character as the weapon's third-person actions.
 weapon_command :: proc(s: usecases.Services, args: []string) -> int {
-	parsed, error, ok := parse_arguments(args, {"project", "character", "type", "hold", "name", "setup", "folder", "eye", "eye-angles", "fov", "offset", "offset-angles", "hand-r", "hand-l", "stock-style", "third-person", "engine"}, 1, {"dry-run", "json", "timing", "eye-auto", "grip-auto", "stock-download"})
+	parsed, error, ok := parse_arguments(args, {"project", "character", "type", "hold", "name", "setup", "folder", "eye", "eye-angles", "fov", "offset", "offset-angles", "hand-r", "hand-l", "scale", "length", "fit", "stock-style", "third-person", "engine"}, 1, {"dry-run", "json", "timing", "eye-auto", "grip-auto", "scale-auto", "stock-download"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -82,6 +86,36 @@ weapon_command :: proc(s: usecases.Services, args: []string) -> int {
 		}
 	}
 	_, request.grip_reset = parsed.flags["grip-auto"]
+	// The weapon's size by hand: a scale or a length; saved in the setup.
+	_, request.scale_auto = parsed.flags["scale-auto"]
+	sizes := request.scale_auto ? 1 : 0
+	if v, has := parsed.flags["scale"]; has {
+		n, valid := strconv.parse_f32(v)
+		if !valid || n < 0.001 || n > 1000 {
+			return usage_error("--scale is a factor from 0.001 to 1000 (1 keeps the file's size)")
+		}
+		request.scale, sizes = n, sizes + 1
+	}
+	if v, has := parsed.flags["length"]; has {
+		n, valid := strconv.parse_f32(v)
+		if !valid || n < 1 || n > 1000 {
+			return usage_error("--length is the weapon's length in inches, from 1 to 1000")
+		}
+		request.length, sizes = n, sizes + 1
+	}
+	if sizes > 1 {
+		return usage_error("give one of --scale, --length and --scale-auto")
+	}
+	if f, has := parsed.flags["fit"]; has {
+		switch strings.to_lower(f, context.temp_allocator) {
+		case "real", "real-world":
+			request.scale_fit = .Real_World
+		case "character":
+			request.scale_fit = .Character
+		case:
+			return usage_error(fmt.tprintf("--fit is real or character, not '%s'", f))
+		}
+	}
 	if c, has := parsed.flags["character"]; has {
 		kind, known := weapon.character_kind_from(c)
 		if !known {

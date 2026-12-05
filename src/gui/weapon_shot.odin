@@ -26,10 +26,12 @@ import weapon "../domain/weapon"
 //   --weapon-offset-angles P,Y,R  and turned (degrees)
 //   --weapon-drag MODE        what a drag on the Grip page moves: hand,
 //                             move or turn (the gizmo shown)
+//   --weapon-scale N          the weapon's scale set by hand (the Size row)
+//   --weapon-fit real|character  what the automatic size fits
 //   --weapon-bake on          Bake, shot once it is done
 @(private = "file")
 weapon_shot: struct {
-	file, character, type, hold, page, view, yaw, pitch, clip, time, eye, angles, fov, project, grip, offset, offset_angles, drag, bake: string,
+	file, character, type, hold, page, view, yaw, pitch, clip, time, eye, angles, fov, project, grip, offset, offset_angles, drag, scale, fit, bake: string,
 	// 0 waiting for the read, 1 a grip moved or a bake started, 2 done.
 	phase: int,
 }
@@ -72,6 +74,10 @@ weapon_shot_flag :: proc(flag, value: string) {
 		weapon_shot.offset_angles = value
 	case "--weapon-drag":
 		weapon_shot.drag = value
+	case "--weapon-scale":
+		weapon_shot.scale = value
+	case "--weapon-fit":
+		weapon_shot.fit = value
 	case "--weapon-bake":
 		weapon_shot.bake = value
 	}
@@ -179,6 +185,17 @@ weapon_shot_drive :: proc() {
 				session.setup.ik.weapon_offset = offset
 				s.offset_for = nil
 				weapon_setup_changed()
+			}
+		}
+		if weapon_shot.scale != "" || weapon_shot.fit != "" {
+			if session := weapon_session(); session != nil {
+				if strings.equal_fold(weapon_shot.fit, "character") {
+					session.setup.scale_fit = .Character
+					weapon_setup_changed()
+				}
+				if v, ok := strconv.parse_f32(weapon_shot.scale); ok {
+					weapon_scale_set(&session.setup, v)
+				}
 			}
 		}
 		if weapon_shot.bake == "on" {

@@ -70,6 +70,15 @@ Bone_Motion :: struct {
 Analyze_Options :: struct {
 	rotation:        Maybe(Quat),
 	scale:           Maybe(f32),
+	// Why scale was forced ("" says it was set by hand).
+	scale_reason:    string,
+	// The weapon's length set by hand, in: the scale that gives it (scale
+	// wins when both are set).
+	length:          Maybe(f32),
+	// The automatic scale times this (0: none), and what it fits, e.g.
+	// "the Citizen's hands" (Scale_Fit.Character).
+	fit:             f32,
+	fit_reason:      string,
 	reference_clip:  string,
 	// The frame of reference_clip; -1 picks it as the automatic read would
 	// (its frame when it is the automatic clip, else 0).
@@ -89,6 +98,10 @@ Weapon_Analysis :: struct {
 	canonical_offset:       Vec3,
 	scale:                  f32,
 	scale_reason:           string,
+	// The scale the analysis would pick by itself, and why, also when the
+	// scale was set by hand (the window's Auto shows and goes back to it).
+	auto_scale:             f32,
+	auto_scale_reason:      string,
 	root_bone:              int,
 	arm_bones:              []bool,
 	arm_count:              int,
@@ -1208,18 +1221,20 @@ analyze :: proc(source_in: ^Weapon_Asset, options: Analyze_Options = {}, allocat
 		rotation, turned_by_arms = arms_orientation(&source.skeleton, source_arms, rotation)
 	}
 	rot_length := rotated_length(source.mesh, source_tris, rotation)
-	scale: f32
-	scale_reason: string
-	if forced, ok := options.scale.?; ok {
-		scale, scale_reason = forced, "set manually"
-	} else {
-		scale, scale_reason = guess_scale(rot_length, type_from_names(&source))
+	auto_scale, auto_reason := guess_scale(rot_length, type_from_names(&source))
+	if forearm, ok := forearm_length(&source.skeleton, source_arms, source_arm_count); ok && (forearm * auto_scale < 7 || forearm * auto_scale > 15) {
+		auto_scale = HUMAN_FOREARM / forearm
+		auto_reason = fmt.aprintf("sized by its first-person arms (forearm %s units)", num2(forearm))
 	}
-	if _, forced := options.scale.?; !forced {
-		if forearm, ok := forearm_length(&source.skeleton, source_arms, source_arm_count); ok && (forearm * scale < 7 || forearm * scale > 15) {
-			scale = HUMAN_FOREARM / forearm
-			scale_reason = fmt.aprintf("sized by its first-person arms (forearm %s units)", num2(forearm))
-		}
+	if options.fit > 0 && abs(options.fit - 1) > 1e-3 {
+		auto_scale *= options.fit
+		auto_reason = fmt.aprintf("%s, times %s to fit %s", auto_reason, num2(options.fit), options.fit_reason)
+	}
+	scale, scale_reason := auto_scale, auto_reason
+	if forced, ok := options.scale.?; ok && forced > 1e-6 {
+		scale, scale_reason = forced, options.scale_reason != "" ? options.scale_reason : "set by hand"
+	} else if l, has_length := options.length.?; has_length && l > 1e-3 && rot_length > 1e-6 {
+		scale, scale_reason = l / rot_length, fmt.aprintf("set by hand to %s in long", num1(l))
 	}
 	asset: Weapon_Asset
 	if abs(scale - 1) < 1e-6 && abs(rotation.w) > 0.99999 {
@@ -1242,6 +1257,8 @@ analyze :: proc(source_in: ^Weapon_Asset, options: Analyze_Options = {}, allocat
 		canonical_offset   = -centre,
 		scale              = scale,
 		scale_reason       = scale_reason,
+		auto_scale         = auto_scale,
+		auto_scale_reason  = auto_reason,
 		arm_bones          = arms,
 		arm_count          = arm_count,
 		hands_only         = hands_only,

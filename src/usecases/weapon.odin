@@ -109,6 +109,14 @@ Weapon_Open_Request :: struct {
 	fast:      bool,
 	// The stock third-person style, set by hand (nil: the one the weapon suggests).
 	stock_style: Maybe(weapon.Stock_Style),
+	// The weapon's size set by hand: a scale, or the length it gets (in);
+	// scale_auto goes back to the automatic size. Saved in the setup apart
+	// from its orientation. scale_fit chooses what the automatic size is
+	// measured against (nil keeps the setup's; real-world by default).
+	scale:       Maybe(f32),
+	length:      Maybe(f32),
+	scale_auto:  bool,
+	scale_fit:   Maybe(weapon.Scale_Fit),
 }
 
 @(private = "file")
@@ -449,18 +457,30 @@ weapon_open :: proc(s: Services, request: Weapon_Open_Request, allocator := cont
 		return
 	}
 	lap(session, "read", &start)
+	// The character first: the size fitted to it measures its hands.
+	session.character = new(weapon.Character_Data)
+	session.character^, error = weapon.character_load(request.character)
+	if error != "" {
+		return
+	}
 	previous: Maybe(weapon.Weapon_Setup)
 	options: weapon.Analyze_Options
 	setup_path := request.setup
-	if setup_path == "" && request.project != "" {
+	// An earlier bake's setup in the project: read when setup is "", so a
+	// re-import keeps its choices.
+	earlier := ""
+	if request.project != "" {
 		name := weapon.engine_sequence(request.name != "" ? request.name : weapon.safe_name(request.path, context.temp_allocator))
 		folder := request.folder != "" ? strings.trim(request.folder, "/") : strings.concatenate({"weapons/", name}, context.temp_allocator)
 		project := s.files.absolute_path(request.project, context.temp_allocator)
 		if strings.has_suffix(strings.to_lower(project, context.temp_allocator), ".sbproj") {
 			project = filepath.dir(project)
 		}
-		earlier := join({project, "Assets", folder, strings.concatenate({name, ".weapon.json"}, context.temp_allocator)}, context.temp_allocator)
-		if s.files.kind(earlier) == .File {
+		earlier = join({project, "Assets", folder, strings.concatenate({name, ".weapon.json"}, context.temp_allocator)}, context.temp_allocator)
+		if s.files.kind(earlier) != .File {
+			earlier = ""
+		}
+		if setup_path == "" {
 			setup_path = earlier
 		}
 	}
@@ -481,6 +501,9 @@ weapon_open :: proc(s: Services, request: Weapon_Open_Request, allocator := cont
 			options.rotation = p.model_rotation
 			options.scale = p.scale
 		}
+		if p.scale_manual {
+			options.scale = p.scale
+		}
 		// Read in the pose the setup was made in: every placement it and the
 		// earlier bake hold (the weapon in the hand, the hands, the eye) is
 		// in that pose's space, and a second character's bake rewrites the
@@ -488,7 +511,41 @@ weapon_open :: proc(s: Services, request: Weapon_Open_Request, allocator := cont
 		options.reference_clip, options.reference_frame = p.reference_clip, p.reference_frame
 		previous = p
 	}
+	fit := weapon.Scale_Fit.Real_World
+	if p, had := previous.?; had {
+		fit = p.scale_fit
+	}
+	if f, chosen := request.scale_fit.?; chosen {
+		fit = f
+	}
+	if fit == .Character {
+		options.fit = weapon.character_hand_fit(session.character)
+		options.fit_reason = fmt.aprintf("the %s's hands", request.character == .Citizen ? "Citizen" : "Human")
+	}
+	manual := false
+	if p, had := previous.?; had {
+		manual = p.scale_manual && !request.scale_auto
+	}
+	if request.scale_auto {
+		options.scale = nil
+	}
+	if v, ok := request.scale.?; ok {
+		options.scale, manual = v, true
+	} else if l, has_length := request.length.?; has_length {
+		options.scale, options.length, manual = nil, l, true
+	}
+	// Both characters share the weapon's model: a size fitted to one
+	// character's hands stays when the other is baked into the same folder.
+	if fit == .Character && earlier != "" && !manual {
+		if text, ok := s.files.read_file(earlier, context.temp_allocator); ok {
+			if q, _, parsed := weapon.setup_from_json(string(text), context.temp_allocator); parsed && q.character != "" && q.character != weapon.CHARACTER_NAMES[request.character] {
+				options.scale = q.scale
+				options.scale_reason = fmt.aprintf("fitted to the %s's hands; its model is shared with that bake", q.character)
+			}
+		}
+	}
 	session.analysis = weapon.analyze(&session.asset, options)
+	weapon_scale_request(session, request, &previous, fit)
 	session.grips.presets = weapon_grip_library(session.analysis)
 	lap(session, "analyse", &start)
 	if t, ok := request.type.?; ok {
@@ -580,13 +637,35 @@ weapon_apply_grip_request :: proc(session: ^Weapon_Session, request: Weapon_Open
 	}
 }
 
+// The size asked for kept in the setup (it outlives this read), and the
+// placements made by hand at the old size moved with the weapon.
+@(private = "file")
+weapon_scale_request :: proc(session: ^Weapon_Session, request: Weapon_Open_Request, previous: ^Maybe(weapon.Weapon_Setup), fit: weapon.Scale_Fit) {
+	_, has_scale := request.scale.?
+	_, has_length := request.length.?
+	p, had := previous.?
+	if !had {
+		if !has_scale && !has_length && fit == .Real_World {
+			return
+		}
+		p = weapon.setup_default()
+	}
+	if has_scale || has_length {
+		p.scale_manual = true
+	} else if request.scale_auto {
+		p.scale_manual = false
+	}
+	p.scale_fit = fit
+	if had && p.scale > 1e-6 {
+		if ratio := session.analysis.scale / p.scale; abs(ratio - 1) > 1e-4 {
+			weapon.setup_rescale(&p, ratio)
+		}
+	}
+	previous^ = p
+}
+
 @(private = "file")
 weapon_finish_open :: proc(session: ^Weapon_Session, request: Weapon_Open_Request, start: ^time.Tick) -> (error: string) {
-	session.character = new(weapon.Character_Data)
-	session.character^, error = weapon.character_load(request.character)
-	if error != "" {
-		return
-	}
 	session.rig, session.has_rig = weapon.character_rig_from(&session.character.skeleton, request.character == .Citizen)
 	if session.has_rig {
 		weapon_choose_hold(session)

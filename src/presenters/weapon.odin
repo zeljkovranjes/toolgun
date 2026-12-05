@@ -66,7 +66,8 @@ weapon_summary :: proc(session: ^usecases.Weapon_Session, allocator := context.a
 	a := session.analysis
 	setup := &session.setup
 	fmt.sbprintfln(&b, "%s", session.path)
-	fmt.sbprintfln(&b, "weapon   %s (%s, %.0f%%), %.1f in long, scale %.4g (%s)", setup.name, weapon.weapon_type_label(setup.type), a.type.confidence * 100, weapon.analysis_length(a), a.scale, a.scale_reason)
+	automatic := abs(a.scale - a.auto_scale) > 1e-4 * max(a.auto_scale, 1e-6) ? fmt.tprintf("; automatic %.4g, %s", a.auto_scale, a.auto_scale_reason) : ""
+	fmt.sbprintfln(&b, "weapon   %s (%s, %.0f%%), %.1f in long, scale %.4g (%s%s)", setup.name, weapon.weapon_type_label(setup.type), a.type.confidence * 100, weapon.analysis_length(a), a.scale, a.scale_reason, automatic)
 	fmt.sbprintfln(&b, "mesh     %d triangles (%d weapon), %d bones (%d arm bones), %d clips", weapon.triangle_count(a.asset.mesh), len(a.weapon_triangles), len(a.asset.skeleton.bones), a.arm_count, len(a.asset.clips))
 	fmt.sbprintfln(&b, "facing   %s (%.0f%%)", a.orientation.reason, a.orientation.confidence * 100)
 	for p in a.parts {
@@ -299,6 +300,10 @@ weapon_json :: proc(session: ^usecases.Weapon_Session, bake: ^usecases.Weapon_Ba
 	jsondoc.set(&o, "type_confidence", num(a.type.confidence))
 	jsondoc.set(&o, "length", num(weapon.analysis_length(a)))
 	jsondoc.set(&o, "scale", num(a.scale))
+	jsondoc.set(&o, "scale_reason", a.scale_reason)
+	jsondoc.set(&o, "scale_manual", setup.scale_manual)
+	jsondoc.set(&o, "scale_fit", string(setup.scale_fit == .Character ? "character" : "real"))
+	jsondoc.set(&o, "auto_scale", num(a.auto_scale))
 	jsondoc.set(&o, "triangles", jsondoc.Number(fmt.tprintf("%d", weapon.triangle_count(a.asset.mesh))))
 	jsondoc.set(&o, "arm_bones", jsondoc.Number(fmt.tprintf("%d", a.arm_count)))
 	parts := make(jsondoc.Array)

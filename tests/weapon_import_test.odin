@@ -363,3 +363,90 @@ separate_animation_files_add_their_clips :: proc(t: ^testing.T) {
 		testing.expectf(t, role in session.setup.weapon_animations, "no %v animation (clips %v)", role, names[:])
 	}
 }
+
+// --length gives the weapon that length; its muzzle and ejection port move
+// with it; the size is saved in its setup apart from its orientation and
+// kept by a re-read until --scale-auto takes it back.
+@(test)
+a_length_set_by_hand_sizes_the_weapon_and_its_attachments :: proc(t: ^testing.T) {
+	file := SWB + "scarh/models/scar.fbx"
+	if !os.exists(file) {
+		return
+	}
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	allocator := virtual.arena_allocator(&arena)
+	s := adapters.os_services()
+	auto, error := usecases.weapon_open(s, {path = file}, allocator)
+	if !testing.expect(t, error == "", error) {
+		return
+	}
+	length := weapon.analysis_length(auto.analysis)
+	want := length * 1.3
+	sized, sized_error := usecases.weapon_open(s, {path = file, length = want}, allocator)
+	if !testing.expect(t, sized_error == "", sized_error) {
+		return
+	}
+	got := weapon.analysis_length(sized.analysis)
+	testing.expectf(t, abs(got - want) < 0.05, "%.2f in long, want %.2f", got, want)
+	testing.expectf(t, sized.setup.scale_manual && !sized.setup.orientation_manual, "scale by hand %v, orientation by hand %v", sized.setup.scale_manual, sized.setup.orientation_manual)
+	ratio := sized.analysis.scale / auto.analysis.scale
+	testing.expectf(t, abs(ratio - 1.3) < 0.01, "scale %.4f against %.4f", sized.analysis.scale, auto.analysis.scale)
+	points := [2]Maybe(weapon.Point_Detection){auto.analysis.muzzle, auto.analysis.eject}
+	scaled := [2]Maybe(weapon.Point_Detection){sized.analysis.muzzle, sized.analysis.eject}
+	names := [2]string{"muzzle", "eject"}
+	for p, k in points {
+		before, had := p.?
+		after, has := scaled[k].?
+		if !testing.expectf(t, had && has, "%s: found %v, then %v", names[k], had, has) {
+			continue
+		}
+		off := weapon.length(after.model.pos - before.model.pos * ratio)
+		testing.expectf(t, off < 0.3, "%s at %v, %.2f in from %v scaled", names[k], after.model.pos, off, before.model.pos * ratio)
+	}
+	text := weapon.setup_to_json(&sized.setup, allocator)
+	again, again_error := usecases.weapon_open(s, {path = file, setup_text = text}, allocator)
+	if testing.expect(t, again_error == "", again_error) {
+		testing.expectf(t, abs(weapon.analysis_length(again.analysis) - want) < 0.05, "re-read %.2f in long, want %.2f", weapon.analysis_length(again.analysis), want)
+	}
+	back, back_error := usecases.weapon_open(s, {path = file, setup_text = text, scale_auto = true}, allocator)
+	if testing.expect(t, back_error == "", back_error) {
+		testing.expectf(t, abs(weapon.analysis_length(back.analysis) - length) < 0.05 && !back.setup.scale_manual, "--scale-auto: %.2f in long, want %.2f", weapon.analysis_length(back.analysis), length)
+	}
+}
+
+// "Fit to character" grows the automatic size by how much bigger the
+// character's hands are than the Human's (1 for the Human), and the fist
+// stays round the handle at 1.3 times the size.
+@(test)
+a_weapon_fitted_to_the_citizen_grows_with_its_hands :: proc(t: ^testing.T) {
+	file := CC0 + "Machete/Machete.fbx"
+	if !os.exists(file) {
+		return
+	}
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	allocator := virtual.arena_allocator(&arena)
+	citizen, _ := weapon.character_load(.Citizen, allocator)
+	human, _ := weapon.character_load(.Human, allocator)
+	fit := weapon.character_hand_fit(&citizen)
+	testing.expectf(t, fit > 1.05 && fit < 2 && weapon.character_hand_fit(&human) == 1, "the Citizen's hands are %.3f times the Human's", fit)
+	s := adapters.os_services()
+	real, error := usecases.weapon_open(s, {path = file}, allocator)
+	if !testing.expect(t, error == "", error) {
+		return
+	}
+	fitted, fit_error := usecases.weapon_open(s, {path = file, scale_fit = .Character}, allocator)
+	if !testing.expect(t, fit_error == "", fit_error) {
+		return
+	}
+	testing.expectf(t, abs(fitted.analysis.scale - real.analysis.scale * fit) < 1e-3 && fitted.setup.scale_fit == .Character, "fitted scale %.4f, real-world %.4f times %.3f", fitted.analysis.scale, real.analysis.scale, fit)
+	big, big_error := usecases.weapon_open(s, {path = file, scale = real.analysis.scale * 1.3}, allocator)
+	if !testing.expect(t, big_error == "", big_error) || !testing.expect(t, big.has_grip, "no grip at 1.3") {
+		return
+	}
+	offset := weapon.fist_axis_offset(&big.rig.right, &big.grip.right, big.grip.right_request.surface)
+	testing.expectf(t, offset < 0.5, "at 1.3 the fist's hole is %.2f in off the handle's axis", offset)
+}
