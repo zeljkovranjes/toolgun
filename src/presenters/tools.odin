@@ -11,6 +11,7 @@ Tool :: enum {
 	Weapon_Importer,
 	Ragdoll,
 	Lod,
+	Material,
 }
 
 Tool_Info :: struct {
@@ -50,6 +51,11 @@ TOOLS := [Tool]Tool_Info {
 		name = "LODs and collision",
 		summary = "Makes levels of detail and convex collision for any model, from a quick prop to a million-triangle scan.",
 		key = "lod",
+	},
+	.Material = {
+		name = "Material converter",
+		summary = "Turns glTF, FBX, OBJ, Unity and Unreal materials and loose texture sets into s&box materials, terrain and decals.",
+		key = "material",
 	},
 }
 

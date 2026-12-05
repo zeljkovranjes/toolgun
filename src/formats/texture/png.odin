@@ -10,9 +10,9 @@ import "../model"
 // fixed codes over LZ77 matches (a hash chain over a 32 KiB window).
 
 // An RGBA8 image as PNG; grey keeps only its red channel, as an 8-bit
-// greyscale image.
-encode_png :: proc(img: model.Image, grey := false, allocator := context.allocator) -> []byte {
-	channels := grey ? 1 : 4
+// greyscale image, and rgb drops alpha (an opaque image).
+encode_png :: proc(img: model.Image, grey := false, allocator := context.allocator, rgb := false) -> []byte {
+	channels := grey ? 1 : rgb ? 3 : 4
 	stride := img.width * channels
 	raw := make([]byte, (stride + 1) * img.height, context.temp_allocator)
 	row := make([]byte, stride, context.temp_allocator)
@@ -21,11 +21,16 @@ encode_png :: proc(img: model.Image, grey := false, allocator := context.allocat
 	best := make([]byte, stride, context.temp_allocator)
 	for y in 0 ..< img.height {
 		source := img.pixels[y * img.width * 4:][:img.width * 4]
-		if grey {
+		switch channels {
+		case 1:
 			for x in 0 ..< img.width {
 				row[x] = source[x * 4]
 			}
-		} else {
+		case 3:
+			for x in 0 ..< img.width {
+				row[x * 3], row[x * 3 + 1], row[x * 3 + 2] = source[x * 4], source[x * 4 + 1], source[x * 4 + 2]
+			}
+		case:
 			copy(row, source)
 		}
 		best_filter := byte(0)
@@ -68,7 +73,7 @@ encode_png :: proc(img: model.Image, grey := false, allocator := context.allocat
 	put_be32(ihdr[0:], u32(img.width))
 	put_be32(ihdr[4:], u32(img.height))
 	ihdr[8] = 8
-	ihdr[9] = grey ? 0 : 6
+	ihdr[9] = channels == 1 ? 0 : channels == 3 ? 2 : 6
 	chunk(&out, "IHDR", ihdr[:])
 	compressed := zlib_compress(raw, context.temp_allocator)
 	chunk(&out, "IDAT", compressed)

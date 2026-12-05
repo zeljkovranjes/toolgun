@@ -85,6 +85,12 @@ Job_Kind :: enum {
 	Lod_Open,
 	Lod_Build,
 	Lod_Write,
+	// The Material converter: sources read; thumbnails; a material's maps
+	// for the preview; a conversion.
+	Material_Scan,
+	Material_Thumbs,
+	Material_Preview,
+	Material_Convert,
 	// What moving a project would do; moving it.
 	Move_Plan,
 	Move,
@@ -161,6 +167,7 @@ Job :: struct {
 	weapon:            Weapon_Job,
 	ragdoll:           Ragdoll_Job,
 	lod:               Lod_Job,
+	material:          Material_Job,
 	move:      usecases.Move_Options,
 	move_plan: usecases.Move_Plan,
 
@@ -396,6 +403,8 @@ job_run :: proc(job: ^Job) {
 		ragdoll_job_run(job, s)
 	case .Lod_Open, .Lod_Build, .Lod_Write:
 		lod_job_run(job, s)
+	case .Material_Scan, .Material_Thumbs, .Material_Preview, .Material_Convert:
+		material_job_run(job, s)
 	case .Smart_Port:
 		job.smartport_result, job.error = usecases.smartport_port(s, job.smartport_request, &job.smartport)
 		job.ok = job.error == ""

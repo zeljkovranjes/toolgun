@@ -96,6 +96,8 @@ tool_is_open :: proc(tool: presenters.Tool) -> bool {
 		return windows[.Ragdoll].window != nil
 	case .Lod:
 		return windows[.Lod].window != nil
+	case .Material:
+		return windows[.Material].window != nil
 	}
 	return false
 }
@@ -115,6 +117,8 @@ tool_open :: proc(tool: presenters.Tool) {
 		ragdoll_open_window()
 	case .Lod:
 		lod_open_window()
+	case .Material:
+		material_open_window()
 	}
 	ui.again = true
 }

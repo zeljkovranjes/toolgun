@@ -82,6 +82,7 @@ Window :: enum {
 	Weapon,
 	Ragdoll,
 	Lod,
+	Material,
 }
 
 windows: [Window]Ui
