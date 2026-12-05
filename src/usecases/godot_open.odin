@@ -687,7 +687,7 @@ godot_model_scene :: proc(s: Services, src: ^Godot_Source, res: string) -> Godot
 				}
 				if n.type == "AnimationPlayer" {
 					for p in n.props {
-						if p.name == "libraries" || strings.has_prefix(p.name, "anims/") {
+						if strings.has_prefix(p.name, "libraries") || strings.has_prefix(p.name, "anims/") {
 							m.whole = true
 						}
 					}

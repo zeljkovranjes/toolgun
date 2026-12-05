@@ -462,34 +462,54 @@ Named_Animation :: struct {
 animation_resources :: proc(b: ^Builder, node: int) -> []Named_Animation {
 	n := &b.t.nodes[node]
 	out := make([dynamic]Named_Animation, context.temp_allocator)
+	// Libraries: one dictionary property (4.0 to 4.6), or a property each,
+	// "libraries/NAME" (4.7).
+	Library :: struct {
+		name:  string,
+		value: gd.Value,
+		file:  ^File,
+	}
+	libraries := make([dynamic]Library, context.temp_allocator)
 	if libs, has := prop(n, "libraries"); has && libs.value.kind == .Dictionary {
 		for k := 0; k + 1 < len(libs.value.list); k += 2 {
-			lib_name := gd.as_text(libs.value.list[k])
-			lr, ok := resolve(b.l, libs.file, libs.value.list[k + 1])
-			if !ok {
-				continue
+			append(&libraries, Library{gd.as_text(libs.value.list[k]), libs.value.list[k + 1], libs.file})
+		}
+	}
+	for p in n.props {
+		if strings.has_prefix(p.name, "libraries/") {
+			append(&libraries, Library{p.name[len("libraries/"):], p.value, p.file})
+		}
+	}
+	for library in libraries {
+		lib_name := library.name
+		lr, ok := resolve(b.l, library.file, library.value)
+		if !ok {
+			continue
+		}
+		lib := res_resource(lr)
+		data, _ := gd.get(lib.props, "_data")
+		if data.kind == .Dictionary {
+			for a := 0; a + 1 < len(data.list); a += 2 {
+				ar, aok := resolve(b.l, lr.file, data.list[a + 1])
+				if !aok {
+					continue
+				}
+				name := gd.as_text(data.list[a])
+				if lib_name != "" {
+					name = strings.concatenate({lib_name, "_", name}, context.temp_allocator)
+				}
+				append(&out, Named_Animation{name, ar})
 			}
-			lib := res_resource(lr)
-			data, _ := gd.get(lib.props, "_data")
-			if data.kind == .Dictionary {
-				for a := 0; a + 1 < len(data.list); a += 2 {
-					ar, aok := resolve(b.l, lr.file, data.list[a + 1])
-					if !aok {
-						continue
-					}
-					name := gd.as_text(data.list[a])
+		}
+		// 4.0's and 4.7's libraries list their animations one property each.
+		for p in lib.props {
+			if strings.has_prefix(p.name, "animations/") {
+				if ar, aok := resolve(b.l, lr.file, p.value); aok {
+					name := p.name[11:]
 					if lib_name != "" {
 						name = strings.concatenate({lib_name, "_", name}, context.temp_allocator)
 					}
 					append(&out, Named_Animation{name, ar})
-				}
-			}
-			// 4.0's libraries list their animations one property each.
-			for p in lib.props {
-				if strings.has_prefix(p.name, "animations/") {
-					if ar, aok := resolve(b.l, lr.file, p.value); aok {
-						append(&out, Named_Animation{p.name[11:], ar})
-					}
 				}
 			}
 		}

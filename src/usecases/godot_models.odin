@@ -176,7 +176,13 @@ request_mesh_model :: proc(im: ^Godot_Import, r: gi.Res, materials: []gi.Materia
 		if name == "" {
 			name = res.id
 		}
-		base = strings.concatenate({base, "_", gi.safe_name(name, context.temp_allocator)}, context.temp_allocator)
+		// An imported model's meshes are often named after it ("brick-brick").
+		short := gi.safe_name(name, context.temp_allocator)
+		stem := filepath.base(base)
+		for strings.has_prefix(short, stem) && len(short) > len(stem) && short[len(stem)] == '_' {
+			short = short[len(stem) + 1:]
+		}
+		base = strings.concatenate({base, "_", short}, context.temp_allocator)
 	}
 	if last >= 0 {
 		base = strings.concatenate({base, "_", short_hash(key)}, context.temp_allocator)
