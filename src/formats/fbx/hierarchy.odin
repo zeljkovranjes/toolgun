@@ -9,6 +9,8 @@ import "../model"
 // matrix, the mesh it holds, and the bone it is. Meshes come as read gives
 // them (model space, rest pose); mesh_world carries a rigid mesh's node, so
 // its points in the node's own space are inverse(mesh_world) * position.
+// Nodes sit where Unity puts them: at their rotation pivot, with the pivots
+// and the geometric offset baked into their meshes.
 Hierarchy_Node :: struct {
 	name:   string,
 	// Index of the parent node, -1 under the scene root.
@@ -25,8 +27,7 @@ Hierarchy_Node :: struct {
 Hierarchy :: struct {
 	nodes:          []Hierarchy_Node,
 	scene:          model.Scene,
-	// Per mesh: its node's rest world matrix times the node's geometric
-	// offset (what places a rigid mesh), and whether a skin moves it.
+	// Per mesh: its node's rest world matrix, and whether a skin moves it.
 	mesh_world:     []matrix[4, 4]f32,
 	mesh_skinned:   []bool,
 	// Per mesh, the node it belongs to.
@@ -62,7 +63,7 @@ read_hierarchy :: proc(data: []byte, allocator := context.allocator) -> (h: Hier
 	visit :: proc(v: ^Visit, index, parent: int) {
 		o := v.s.objects[index]
 		v.node_of[index] = len(v.nodes)
-		append(v.nodes, Hierarchy_Node{name = o.name, parent = parent, local = rest_local(v.s, index), mesh = -1, bone = v.s.bone_of[index], kind = o.sub})
+		append(v.nodes, Hierarchy_Node{name = o.name, parent = parent, local = unity_local(v.s, index), mesh = -1, bone = v.s.bone_of[index], kind = o.sub})
 		self := len(v.nodes) - 1
 		for c in v.children[index] {
 			visit(v, c, self)
@@ -126,7 +127,7 @@ read_hierarchy :: proc(data: []byte, allocator := context.allocator) -> (h: Hier
 			names[k] = p.material >= 0 && p.material < len(materials) ? materials[p.material].name : ""
 		}
 		append(&meshes, mesh)
-		append(&mesh_world, rest_world(&s, i) * geometric(&s, o))
+		append(&mesh_world, unity_world(&s, i))
 		append(&mesh_skinned, skinned)
 		append(&mesh_node, node_of[i])
 		append(&part_materials, names)
@@ -139,6 +140,32 @@ read_hierarchy :: proc(data: []byte, allocator := context.allocator) -> (h: Hier
 	h.mesh_node = mesh_node[:]
 	h.part_materials = part_materials[:]
 	return h, ""
+}
+
+// A node's rest world matrix as Unity's model importer places it: at its
+// rotation pivot (FBX's own matrix puts the pivot's offset into the node, and
+// Unity moves it into the mesh), in its parent's FBX frame.
+@(private = "file")
+unity_world :: proc(s: ^Loaded, index: int) -> matrix[4, 4]f32 {
+	o := s.objects[index]
+	x := static_transform(s, o)
+	r := linalg.normalize(x.pre * euler(property_vector(s, o, "Lcl Rotation", {}), x.order) * conj(x.post))
+	m := translate(property_vector(s, o, "Lcl Translation", {}) + x.rotation_offset + x.rotation_pivot)
+	m *= linalg.matrix4_from_quaternion_f32(r)
+	m *= linalg.matrix4_scale_f32(property_vector(s, o, "Lcl Scaling", {1, 1, 1}))
+	if parent := s.parent_model[index]; parent >= 0 {
+		m = rest_world(s, parent) * m
+	}
+	return m
+}
+
+@(private = "file")
+unity_local :: proc(s: ^Loaded, index: int) -> matrix[4, 4]f32 {
+	m := unity_world(s, index)
+	if parent := s.parent_model[index]; parent >= 0 {
+		m = linalg.inverse(unity_world(s, parent)) * m
+	}
+	return m
 }
 
 // A node's rest world matrix in the file's frame.
