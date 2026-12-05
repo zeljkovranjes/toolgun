@@ -356,7 +356,7 @@ editor_console_error :: proc(s: Services, cli: []string, target: string, project
 	on_line :: proc(data: rawptr, line: string) {
 		append((^[dynamic]string)(data), strings.clone(line, context.temp_allocator))
 	}
-	arguments := fmt.tprintf("{{\"limit\": 20, \"minimumLevel\": \"Warning\", \"filter\": %s}}", json_quote(name))
+	arguments := fmt.tprintf("{{\"limit\": 20, \"minimumLevel\": \"Warn\", \"filter\": %s}}", json_quote(name))
 	command := make([dynamic]string, 0, len(cli) + 5, context.temp_allocator)
 	append(&command, ..cli)
 	append(&command, "--connect", target, "--call", "read_console", arguments)
