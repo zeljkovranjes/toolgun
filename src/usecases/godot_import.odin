@@ -345,7 +345,7 @@ import_godot_tree :: proc(im: ^Godot_Import, a: importer.Asset) {
 	seed := strings.concatenate({im.src.name, ":", a.id}, context.temp_allocator)
 	t := &converted.tree
 	if len(t.roots) == 0 {
-		append(&im.result.errors, fmt.aprintf("%s holds no 3D node", a.path))
+		append(&im.result.notes, fmt.aprintf("%s holds no 3D node (a 2D or UI scene), left out", a.path))
 		return
 	}
 	if scene {
@@ -631,8 +631,13 @@ write_godot_report :: proc(im: ^Godot_Import) {
 	if len(r.notes) > 0 {
 		fmt.sbprintfln(&b, "")
 		fmt.sbprintfln(&b, "Notes:")
+		// A scene instanced many times says the same once.
+		said := make(map[string]bool, len(r.notes), context.temp_allocator)
 		for n in r.notes {
-			fmt.sbprintfln(&b, "  %s", n)
+			if n not_in said {
+				said[n] = true
+				fmt.sbprintfln(&b, "  %s", n)
+			}
 		}
 	}
 	if len(r.errors) > 0 {

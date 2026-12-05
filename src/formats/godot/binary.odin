@@ -2,6 +2,7 @@ package godot
 
 import "core:compress/deflate"
 import "core:encoding/endian"
+import "core:fmt"
 import "core:strings"
 
 import "../zstd"
@@ -521,6 +522,9 @@ binary_type :: proc(head: []byte) -> string {
 read_binary :: proc(file: []byte, allocator := context.allocator) -> (doc: Document, error: string) {
 	context.allocator = allocator
 	data := file
+	// A compressed file's offsets count from after its magic, which the
+	// inflated stream does not hold; RSRC is put back in front of it.
+	shift := 0
 	if len(data) >= 4 && string(data[:4]) == "RSCC" {
 		inflated, inflate_error := uncompress(data)
 		if inflate_error != "" {
@@ -528,6 +532,7 @@ read_binary :: proc(file: []byte, allocator := context.allocator) -> (doc: Docum
 		}
 		data = inflated
 		// The inflated file goes on as an RSRC one after the header.
+		shift = 4
 		fixed := make([]byte, len(data) + 4)
 		copy(fixed, "RSRC")
 		copy(fixed[4:], data)
@@ -607,6 +612,7 @@ read_binary :: proc(file: []byte, allocator := context.allocator) -> (doc: Docum
 	}
 	subs := make([dynamic]Resource, 0, int_count)
 	for k in 0 ..< int_count {
+		offsets[k] += shift
 		if offsets[k] < 0 || offsets[k] >= len(data) {
 			return doc, "a resource offset is past the end"
 		}
@@ -623,11 +629,11 @@ read_binary :: proc(file: []byte, allocator := context.allocator) -> (doc: Docum
 		for &p in props {
 			p.name = name_at(&r)
 			p.value = variant(&r)
+			if r.error != "" {
+				return doc, fmt.aprintf("%s (%s %s, after %s)", r.error, res.type, res.id, p.name)
+			}
 		}
 		res.props = props
-		if r.error != "" {
-			return doc, r.error
-		}
 		if k == int_count - 1 {
 			doc.main = res
 		} else {

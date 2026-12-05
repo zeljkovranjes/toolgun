@@ -229,6 +229,11 @@ instantiate :: proc(t: ^Tree, l: Loader, file: ^File, parent: int, depth := 0) -
 				p = local[n.parent]
 			case n.parent_path != "":
 				p = node_at(t, root, n.parent_path)
+				if p < 0 {
+					// Under a node inside a model kept whole (a bone, its
+					// skeleton): on the model's node, the nearest there is.
+					p = model_node_on_path(t, root, n.parent_path)
+				}
 			case:
 				p = root
 			}
@@ -286,7 +291,9 @@ instantiate :: proc(t: ^Tree, l: Loader, file: ^File, parent: int, depth := 0) -
 			// An override of a node an instanced scene made.
 			index = child_named(t, p, n.name)
 			if index < 0 {
-				append(&t.notes, strings.concatenate({file.path, ": ", n.name, " overrides a node its instanced scene does not have"}))
+				if t.nodes[p].model == "" {
+					append(&t.notes, strings.concatenate({file.path, ": ", n.name, " overrides a node its instanced scene does not have"}))
+				}
 				continue
 			}
 		case:
@@ -303,6 +310,22 @@ instantiate :: proc(t: ^Tree, l: Loader, file: ^File, parent: int, depth := 0) -
 		}
 	}
 	return root
+}
+
+// The node of a model kept whole that a path goes into, -1 for none.
+@(private)
+model_node_on_path :: proc(t: ^Tree, root: int, path: string) -> int {
+	at := path
+	for {
+		slash := strings.last_index_byte(at, '/')
+		if slash < 0 {
+			return -1
+		}
+		at = at[:slash]
+		if i := node_at(t, root, at); i >= 0 {
+			return t.nodes[i].model != "" ? i : -1
+		}
+	}
 }
 
 // Instances a whole scene file as a tree of its own.

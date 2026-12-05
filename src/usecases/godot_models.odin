@@ -680,7 +680,7 @@ write_raw :: proc(im: ^Godot_Import, job: ^Godot_Job) {
 	}
 	data, ok := im.s.files.read_file(disk, context.allocator)
 	if !ok {
-		job.error = "cannot be read"
+		job.error = "the file is not there (only its .import), and Godot has no imported copy"
 		return
 	}
 	scene: model.Scene
