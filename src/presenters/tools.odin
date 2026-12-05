@@ -14,6 +14,7 @@ Tool :: enum {
 	Material,
 	Unity_Importer,
 	Unreal_Importer,
+	Face_Shapes,
 }
 
 Tool_Info :: struct {
@@ -68,6 +69,11 @@ TOOLS := [Tool]Tool_Info {
 		name = "Unreal importer",
 		summary = "Brings Unreal projects and cooked games into s&box: meshes with LODs and collision, materials, animations, physics assets and levels with terrain.",
 		key = "unreal_importer",
+	},
+	.Face_Shapes = {
+		name = "Face shapes",
+		summary = "Copies a head's expressions, visemes and blend shapes onto another head, so s&box lipsync and morphs drive it.",
+		key = "face_shapes",
 	},
 }
 

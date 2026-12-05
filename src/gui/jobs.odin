@@ -101,6 +101,11 @@ Job_Kind :: enum {
 	Unreal_Open,
 	Unreal_Thumbs,
 	Unreal_Import,
+	// Face shapes: a head read; the source fitted onto the target and its
+	// shapes carried over; the model written.
+	Face_Open,
+	Face_Run,
+	Face_Write,
 	// What moving a project would do; moving it.
 	Move_Plan,
 	Move,
@@ -180,6 +185,7 @@ Job :: struct {
 	material:          Material_Job,
 	unity:             Unity_Job,
 	unreal:            Unreal_Job,
+	face:              Face_Job,
 	move:      usecases.Move_Options,
 	move_plan: usecases.Move_Plan,
 
@@ -421,6 +427,8 @@ job_run :: proc(job: ^Job) {
 		unity_job_run(job, s)
 	case .Unreal_Open, .Unreal_Thumbs, .Unreal_Import:
 		unreal_job_run(job, s)
+	case .Face_Open, .Face_Run, .Face_Write:
+		face_job_run(job, s)
 	case .Smart_Port:
 		job.smartport_result, job.error = usecases.smartport_port(s, job.smartport_request, &job.smartport)
 		job.ok = job.error == ""

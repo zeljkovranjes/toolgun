@@ -430,6 +430,35 @@ face_transfer :: proc(
 	solve_shapes(&system, target, gradients, rims, rim_moves, displacement)
 	destroy_system(&system)
 	result.solve_seconds = time.duration_seconds(time.tick_since(solve_start))
+	// Where the source stays still under a target point, so does the
+	// target: the solve fixes only shapes' gradients, and a shape that
+	// moves the mouth would otherwise nudge the whole face a little.
+	{
+		match := make([]i32, len(target.points), context.temp_allocator)
+		slice.fill(match, -1)
+		for p, i in target.points {
+			if target.part[i] != .Skin {
+				continue
+			}
+			if k, _, bary, found := face_bvh_closest(&fitted_tree, p * unit, 0.03); found {
+				st := skin_triangles[k]
+				corner := bary[0] >= bary[1] && bary[0] >= bary[2] ? 0 : bary[1] >= bary[2] ? 1 : 2
+				match[i] = source_skin[st[corner]]
+			}
+		}
+		still := source.height * 0.001
+		for shape, si in shapes {
+			source_point_deltas(source, source_meshes, shape, point_delta)
+			d := displacement[si]
+			for m, i in match {
+				if m < 0 || d[i] == {} {
+					continue
+				}
+				moved := linalg.length(point_delta[m])
+				d[i] *= clamp((moved - still) / (still * 3), 0, 1)
+			}
+		}
+	}
 	// The lids turn over the eyes; then the parts that are not skin, and
 	// the parts on the lids turn with them.
 	openings := lid_openings(target)
@@ -440,6 +469,7 @@ face_transfer :: proc(
 	carry_parts(&result, source_meshes, shapes, similarity, displacement)
 	for si in 0 ..< len(shapes) {
 		lids_close(target, &openings, closures[si], displacement[si], .Attached)
+		lids_squash(target, closures[si], displacement[si])
 	}
 
 	// Back to each mesh's vertices, in the file's frame.

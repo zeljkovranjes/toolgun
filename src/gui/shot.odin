@@ -117,6 +117,8 @@ shot_parse :: proc(args: []string) {
 				shot.window = .Unity
 			case "unreal":
 				shot.window = .Unreal
+			case "face":
+				shot.window = .Face
 			case:
 				shot.window = .Main
 			}
@@ -174,6 +176,8 @@ shot_parse :: proc(args: []string) {
 			unity_shot_flag(args[i], value)
 		case "--unreal-source", "--unreal-engine", "--unreal-engine-dir", "--unreal-mappings", "--unreal-kind", "--unreal-search", "--unreal-folder", "--unreal-sort", "--unreal-select", "--unreal-cursor", "--unreal-to", "--unreal-import":
 			unreal_shot_flag(args[i], value)
+		case "--face-source", "--face-target", "--face-shape", "--face-weight", "--face-marker", "--face-angle", "--face-to", "--face-write":
+			face_shot_flag(args[i], value)
 		case "--editor", "--editor-side":
 			clip_editor_shot_flag(args[i], value)
 		case "--folder":
@@ -275,6 +279,7 @@ shot_start :: proc() {
 	material_shot_start()
 	unity_shot_start()
 	unreal_shot_start()
+	face_shot_start()
 }
 
 // Asks for the next frame to be saved once no job has run for a few frames.

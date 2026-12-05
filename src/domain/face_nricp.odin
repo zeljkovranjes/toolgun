@@ -24,11 +24,15 @@ Face_Nricp_Options :: struct {
 	workers:    int,
 }
 
-FACE_NRICP_STIFFNESS := [8]f32{50, 20, 8, 3, 1.2, 0.6, 0.35, 0.2}
-FACE_NRICP_MARKERS := [6]f32{10, 5, 2, 1, 0.5, 0.2}
+// Six stiffness steps of two iterations: each costs a numeric
+// factorization (the ordering is found once). Against eight steps of three
+// on the test pairs, the fit takes half the time or less and its points
+// land within 1.5% of the head of where they did on average.
+FACE_NRICP_STIFFNESS := [6]f32{50, 15, 5, 2, 0.8, 0.35}
+FACE_NRICP_MARKERS := [5]f32{10, 4, 1.5, 0.6, 0.2}
 
 face_nricp_default :: proc(workers: int) -> Face_Nricp_Options {
-	return {stiffness = FACE_NRICP_STIFFNESS[:], markers = FACE_NRICP_MARKERS[:], iterations = 3, settle = 1e-3, reach = 0.12, workers = workers}
+	return {stiffness = FACE_NRICP_STIFFNESS[:], markers = FACE_NRICP_MARKERS[:], iterations = 2, settle = 1e-3, reach = 0.12, workers = workers}
 }
 
 // Deforms source onto the target surface (a tree over its triangles, and

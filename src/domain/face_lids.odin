@@ -242,3 +242,36 @@ lids_close :: proc(target: ^Face_Head, openings: ^Lid_Openings, closure: Face_Li
 		}
 	}
 }
+
+// A flat or painted eye has no lids to close over it: a blink squashes it
+// instead, towards the line where the source's lids meet, by the share of
+// the opening they close.
+@(private)
+lids_squash :: proc(target: ^Face_Head, closure: Face_Lid_Closure, d: [][3]f32) {
+	for side in 0 ..< 2 {
+		if target.eye_radii[side] <= 0 || target.eye_round[side] {
+			continue
+		}
+		up, down := max(closure[side][0], 0), max(closure[side][1], 0)
+		shut := min(up + down, 1)
+		if shut < 0.03 {
+			continue
+		}
+		part := side == 0 ? Face_Part.Eye_Left : Face_Part.Eye_Right
+		low, high := f32(math.F32_MAX), f32(-math.F32_MAX)
+		for p, i in target.points {
+			if target.part[i] == part {
+				low, high = min(low, p.y), max(high, p.y)
+			}
+		}
+		meet := high - (high - low) * up / max(up + down, 1e-6)
+		// Never quite flat: a sliver stays, so the eye's faces keep their
+		// way round.
+		keep := max(1 - shut, 0.06)
+		for p, i in target.points {
+			if target.part[i] == part {
+				d[i].y += (meet + (p.y - meet) * keep) - p.y
+			}
+		}
+	}
+}

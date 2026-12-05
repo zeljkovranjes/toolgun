@@ -66,3 +66,29 @@ face_part_lines :: proc(head: domain.Face_Head, allocator := context.temp_alloca
 	}
 	return lines[:]
 }
+
+// What `toolgun face transfer` is run with, for the window's command line.
+Face_Command :: struct {
+	source, target, to: string,
+	// A marker file holding markers placed by hand ("" for none).
+	markers:            string,
+	source_front:       domain.Face_Front,
+	target_front:       domain.Face_Front,
+}
+
+face_command :: proc(c: Face_Command, allocator := context.temp_allocator) -> string {
+	context.allocator = allocator
+	b := strings.builder_make()
+	fmt.sbprintf(&b, "toolgun face transfer %s %s", shell_word(c.source != "" ? c.source : "SOURCE"), shell_word(c.target != "" ? c.target : "TARGET"))
+	fmt.sbprintf(&b, " --to %s", shell_word(c.to != "" ? c.to : "NEW.vmdl"))
+	if c.markers != "" {
+		fmt.sbprintf(&b, " --markers %s", shell_word(c.markers))
+	}
+	if c.source_front != .Auto {
+		fmt.sbprintf(&b, " --source-front %s", domain.FACE_FRONT_NAMES[c.source_front])
+	}
+	if c.target_front != .Auto {
+		fmt.sbprintf(&b, " --target-front %s", domain.FACE_FRONT_NAMES[c.target_front])
+	}
+	return strings.to_string(b)
+}

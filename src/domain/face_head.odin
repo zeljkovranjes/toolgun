@@ -821,8 +821,9 @@ eye_center :: proc(head: ^Face_Head, part: Face_Part) -> (center: [3]f32, radius
 // known, and takes unnamed small parts inside the mouth as teeth.
 face_assign_mouth_parts :: proc(head: ^Face_Head, mouth: [3]f32, mouth_width: f32) {
 	for &c in head.components {
-		// Behind the lips, about the mouth's height and no wider than it.
-		inside := abs(c.center.x - mouth.x) < mouth_width * 0.6 && abs(c.center.y - mouth.y) < mouth_width * 0.5 && c.center.z < mouth.z && c.high.x - c.low.x < mouth_width * 1.6
+		// Behind the lips, about the mouth's height and no wider than it (a
+		// mouth painted on the lips' front is not inside it).
+		inside := abs(c.center.x - mouth.x) < mouth_width * 0.6 && abs(c.center.y - mouth.y) < mouth_width * 0.5 && c.high.z < mouth.z - mouth_width * 0.02 && c.high.x - c.low.x < mouth_width * 1.6
 		switch {
 		case c.part == .Teeth_Upper && c.by_name && !named(c, "upper", "_up", "top"):
 			c.part = c.center.y < mouth.y ? .Teeth_Lower : .Teeth_Upper
