@@ -91,6 +91,11 @@ Job_Kind :: enum {
 	Material_Thumbs,
 	Material_Preview,
 	Material_Convert,
+	// The Unity importer: a source opened; thumbnails of the rows in view;
+	// an import.
+	Unity_Open,
+	Unity_Thumbs,
+	Unity_Import,
 	// What moving a project would do; moving it.
 	Move_Plan,
 	Move,
@@ -168,6 +173,7 @@ Job :: struct {
 	ragdoll:           Ragdoll_Job,
 	lod:               Lod_Job,
 	material:          Material_Job,
+	unity:             Unity_Job,
 	move:      usecases.Move_Options,
 	move_plan: usecases.Move_Plan,
 
@@ -405,6 +411,8 @@ job_run :: proc(job: ^Job) {
 		lod_job_run(job, s)
 	case .Material_Scan, .Material_Thumbs, .Material_Preview, .Material_Convert:
 		material_job_run(job, s)
+	case .Unity_Open, .Unity_Thumbs, .Unity_Import:
+		unity_job_run(job, s)
 	case .Smart_Port:
 		job.smartport_result, job.error = usecases.smartport_port(s, job.smartport_request, &job.smartport)
 		job.ok = job.error == ""

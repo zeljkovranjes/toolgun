@@ -369,6 +369,23 @@ Append_Clip :: struct {
 	trims:   []domain.Frame_Range,
 	// Also written mirrored, as <name>_mirror.
 	mirror:  bool,
+	// Written mirrored in place of itself (a Unity clip's Mirror).
+	mirrored: bool,
+	// Placed as a Unity clip's root settings place it, after the mirror.
+	root:     Maybe(Root_Placement),
+}
+
+// Where a clip's root goes (a Unity humanoid clip's Root Transform
+// settings, domain.place_root): the body faces facing degrees
+// counter-clockwise from the model's forward at the first frame, its hips
+// over the origin, or turned by facing and left in place (original_turn,
+// original_place); with free_turn its later turning is root motion (Bake
+// Into Pose off).
+Root_Placement :: struct {
+	facing:         f32,
+	original_turn:  bool,
+	original_place: bool,
+	free_turn:      bool,
 }
 
 // Clips of one file to add to a model.
@@ -671,7 +688,11 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 	variant_entries := make([]vmdl.Anim_Entry, len(variants), context.temp_allocator)
 	twins: []int
 	plane: domain.Mirror_Plane
-	if slice.contains(mirror_of, true) {
+	mirrors_any := false
+	for c in request.clips {
+		mirrors_any ||= c.mirrored
+	}
+	if slice.contains(mirror_of, true) || mirrors_any {
 		twins, plane = mirror_setup(s, target)
 	}
 
@@ -745,6 +766,12 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 			}
 			carried = trimmed
 		}
+		if want.mirrored {
+			carried = domain.mirror_clip(target.skeleton, carried, twins, plane, context.temp_allocator)
+		}
+		if root, placed := want.root.?; placed {
+			carried = domain.place_root(target.skeleton, carried, markup.mapping, markup.profile, root.facing, root.original_turn, root.original_place, context.temp_allocator)
+		}
 		finished := Finished_Clip{clip = carried}
 		if request.maker.finish != nil {
 			finished = request.maker.finish(request.maker.data, k, carried, target, context.temp_allocator)
@@ -753,6 +780,10 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 			finished.looping = domain.clip_loops(target.skeleton, carried)
 			if !request.no_motion_extraction && domain.clip_travels(target.skeleton, carried, hips, markup.profile) {
 				finished.extract = {bone = target.skeleton.bones[hips].name, tx = true, ty = true}
+			}
+			if root, placed := want.root.?; placed && root.free_turn && hips >= 0 && !request.no_motion_extraction {
+				finished.extract.bone = target.skeleton.bones[hips].name
+				finished.extract.rz = true
 			}
 		}
 		clips[k].frames, clips[k].fps = carried.frames, carried.fps
