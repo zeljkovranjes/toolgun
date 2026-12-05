@@ -64,9 +64,9 @@ Level_Result :: struct {
 	left_out:    [dynamic]string,
 }
 
-// Half a turn about (0, 1, -1): an Unreal decal's frame as s&box's (see
-// convert_level's DecalComponent).
-DECAL_TURN :: quaternion128(quaternion(w = 0, x = 0, y = 0.70710678, z = -0.70710678))
+// A quarter turn back about X (-90 degrees): an Unreal decal's frame as
+// s&box's (see convert_level's DecalComponent).
+DECAL_TURN :: quaternion128(quaternion(w = 0.70710678, x = -0.70710678, y = 0, z = 0))
 
 convert_level :: proc(m: ^unreal.Map_File, assets: Level_Assets, allocator := context.allocator) -> (out: Level_Result) {
 	context.allocator = allocator
@@ -193,12 +193,15 @@ convert_level :: proc(m: ^unreal.Map_File, assets: Level_Assets, allocator := co
 				continue
 			}
 			o := add(t, parent, c.name, c.transform)
-			// Unreal maps a decal's texture U along its +Z and V along its
-			// -Y; s&box maps U along -Y and V along -Z, and its Y is
-			// Unreal's mirrored. The same picture takes the frame turned half
-			// a turn about (0, 1, -1): Y and Z swap places (their scales and
-			// sizes too) and X turns around, which a decal drawn on surfaces
-			// facing either way (below) does not show.
+			// Unreal's DeferredDecal.usf takes a decal's UV from its box's
+			// local position mapped to 0..1 and swizzled: U = z, V = y, so U
+			// runs along +Z and V along +Y. Unreal's +Y is s&box's local -Y
+			// (the mirror), so in s&box's frame V runs along -Y. s&box's
+			// decals.slangh samples at 0.5 - position.yz: U along -Y, V
+			// along -Z. The frame turned a quarter turn back about X makes
+			// the new -Y the old +Z and the new -Z the old -Y: the same
+			// picture the same way up, X (the projection) unchanged, and Y
+			// and Z swapped (their scales and sizes too).
 			t.objects[o].rotation = t.objects[o].rotation * DECAL_TURN
 			s := t.objects[o].scale
 			t.objects[o].scale = {s.x, s.z, s.y}

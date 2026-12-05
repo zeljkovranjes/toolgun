@@ -3,12 +3,16 @@ package tests
 import "core:math"
 import "core:math/linalg"
 import "core:mem/virtual"
+import "core:strconv"
+import "core:strings"
 import "core:testing"
 
 import "../src/domain"
+import mat "../src/domain/material"
 import ue "../src/domain/unrealimport"
 import "../src/formats/model"
 import "../src/formats/unreal"
+import "../src/jsondoc"
 
 @(private = "file")
 near3 :: proc(a, b: [3]f32, eps: f32 = 1e-4) -> bool {
@@ -257,6 +261,50 @@ unreal_graph_attributes_world :: proc(t: ^testing.T) {
 	testing.expect(t, fp == nil || len(fp) == 8 && fp[0] == fp[4])
 }
 
+// A function call's OutputIndex counts in the call's own FunctionOutputs and
+// its inputs go to the FunctionInputs with their Ids, not to the function's
+// nodes in name order (Unreal's MF_ProcGrid: output 1 is "Wire", its node
+// FunctionOutput_0; read as "Checker", M_ProcGrid's glossy grid lines became
+// glossy squares).
+@(test)
+unreal_graph_function_ids :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	function_text := `{"Type": "MaterialFunction", "Name": "MF_Grid", "Properties": {}, "Graph": {"inputs": {}, "nodes": {
+		"MaterialExpressionFunctionInput_12": {"class": "FunctionInput", "properties": {"InputName": "TriPlanar", "Id": "IN-T", "InputType": "FunctionInput_Scalar"}},
+		"MaterialExpressionFunctionInput_2": {"class": "FunctionInput", "properties": {"InputName": "TileSize", "Id": "IN-S", "InputType": "FunctionInput_Scalar"}},
+		"MaterialExpressionFunctionOutput_0": {"class": "FunctionOutput", "properties": {"OutputName": "Wire", "Id": "OUT-W", "A": {"ExpressionName": "MaterialExpressionFunctionInput_2", "OutputIndex": 0}}},
+		"MaterialExpressionFunctionOutput_1": {"class": "FunctionOutput", "properties": {"OutputName": "Checker", "Id": "OUT-C", "A": {"ExpressionName": "Half", "OutputIndex": 0}}},
+		"Half": {"class": "Constant", "properties": {"R": 0.5}}}}}`
+	text := `{"Type": "Material", "Name": "M_Grid", "Properties": {}, "Graph": {
+	"inputs": {"Roughness": {"ExpressionName": "Call", "OutputIndex": 1}, "Metallic": {"ExpressionName": "Call", "OutputIndex": 0}},
+	"nodes": {
+		"Call": {"class": "MaterialFunctionCall", "properties": {"MaterialFunction": {"ObjectPath": "/Game/MF_Grid.MF_Grid"},
+			"FunctionInputs": [{"ExpressionInputId": "IN-S", "Input": {"ExpressionName": "Quarter", "OutputIndex": 0}}, {"ExpressionInputId": "IN-T", "Input": {"ExpressionName": "Three", "OutputIndex": 0}}],
+			"FunctionOutputs": [{"ExpressionOutputId": "OUT-C", "Output": {"OutputName": "Checker"}}, {"ExpressionOutputId": "OUT-W", "Output": {"OutputName": "Wire"}}]}},
+		"Three": {"class": "Constant", "properties": {"R": 0.75}},
+		"Quarter": {"class": "Constant", "properties": {"R": 0.25}}}}}`
+	f, ferror := unreal.read_material_export(transmute([]byte)function_text)
+	testing.expect_value(t, ferror, "")
+	e, error := unreal.read_material_export(transmute([]byte)text)
+	testing.expect_value(t, error, "")
+	chain := []^unreal.Material{&e.material}
+	functions := ue.Function_Loader {
+		procedure = proc(data: rawptr, path: string) -> ^unreal.Graph {
+			return path == "/Game/MF_Grid" ? (^unreal.Graph)(data) : nil
+		},
+		data = &f.graph,
+	}
+	r := ue.bake_material(&e.graph, chain, {}, functions)
+	// Output 1, Wire: the TileSize input, the call's first entry (by name
+	// order: Checker, or the second entry).
+	testing.expect(t, math.abs(r.roughness.constant.r - 0.25) < 1e-5)
+	// Output 0, Checker: the function's own 0.5 (by name order: Wire).
+	testing.expect(t, math.abs(r.metallic.constant.r - 0.5) < 1e-5)
+}
+
 // Lights: Unreal's units to candelas, defaults landing on s&box's 1, and a
 // physically lit level exposed so its sun is 2.5.
 @(test)
@@ -277,6 +325,63 @@ unreal_light_brightness :: proc(t: ^testing.T) {
 	level := ue.convert_level(&m, {})
 	testing.expect_value(t, level.lights, 2)
 	testing.expect(t, math.abs(level.exposure * 120000 / ue.SUN_LUX_AT_ONE - 2.5) < 1e-3)
+}
+
+// A decal's picture lands the same way in both engines: a turned, unevenly
+// scaled, non-square decal, sampled at its box's corners. Unreal's
+// DeferredDecal.usf: UV = (z, y) of the box's local position mapped to 0..1;
+// s&box's decals.slangh: UV = 0.5 - (y, z) of its local position over its
+// size. A flip of either axis (a picture upside down or mirrored) moves a
+// corner to the opposite side.
+@(test)
+unreal_decal_keeps_picture :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	r := ue.rotator_quat(25, 70, -110)
+	pos := [3]f32{120, -340, 80}
+	scale := [3]f32{1.5, 0.75, 1.25}
+	half := [3]f32{16, 64, 128}
+	m := unreal.Map_File {
+		components = {{class = "DecalComponent", actor = "Logo", name = "Decal", material = "/Game/M_Logo", size = half, position = pos, rotation = r, scale = scale}},
+	}
+	assets: ue.Level_Assets
+	assets.materials = make(map[string]string)
+	assets.materials["/Game/M_Logo"] = "materials/m_logo.decal"
+	level := ue.convert_level(&m, assets)
+	testing.expect_value(t, level.decals, 1)
+	o := -1
+	for obj, i in level.tree.objects {
+		if len(obj.components) > 0 && obj.components[0].type == "Sandbox.Decal" {
+			o = i
+		}
+	}
+	if !testing.expect(t, o >= 0) {
+		return
+	}
+	obj := level.tree.objects[o]
+	props := obj.components[0].props
+	size_value, _ := jsondoc.get(props, "Size")
+	depth_value, _ := jsondoc.get(props, "Depth")
+	size_parts := strings.split(size_value.(string), ",")
+	depth, _ := strconv.parse_f32(string(depth_value.(jsondoc.Number)))
+	sx, _ := strconv.parse_f32(size_parts[0])
+	sy, _ := strconv.parse_f32(size_parts[1])
+	// s&box's box: the object's scale times (Depth, Size x and y times the
+	// .decal's width and height).
+	box := obj.scale * [3]f32{depth, sx * mat.DECAL_SIZE, sy * mat.DECAL_SIZE}
+	uq := quaternion(w = r.w, x = r.x, y = r.y, z = r.z)
+	for corner in ([][3]f32{{0, -1, -1}, {0, 1, -1}, {0, -1, 1}, {0.5, 1, 1}, {-0.5, 0.25, -0.5}}) {
+		local := corner * half
+		want := [2]f32{0.5 + 0.5 * corner.z, 0.5 + 0.5 * corner.y}
+		world := pos + linalg.quaternion128_mul_vector3(uq, local * scale)
+		p := ue.to_sbox_position(world) - obj.position
+		l := linalg.quaternion128_mul_vector3(linalg.quaternion_inverse(obj.rotation), p) / box
+		got := [2]f32{0.5 - l.y, 0.5 - l.z}
+		testing.expectf(t, linalg.length(got - want) < 1e-3, "corner %v: s&box UV %v, Unreal UV %v", corner, got, want)
+		testing.expectf(t, math.abs(math.abs(l.x) - math.abs(corner.x) * 0.5) < 1e-3, "corner %v: depth %v", corner, l.x)
+	}
 }
 
 // A landscape grid as a square terrain: a power of two, rows read from
