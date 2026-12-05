@@ -186,10 +186,13 @@ copy_file :: proc(from, to: string) -> bool {
 	return os.copy_file(to, from) == nil
 }
 
+// Another thread making the same folder at once fails make_directory_all
+// part way (one of the parents exists by then): the folder being there is
+// what counts.
 @(private = "file")
 make_directory :: proc(path: string) -> bool {
 	err := os.make_directory_all(path)
-	return err == nil || err == os.General_Error.Exist
+	return err == nil || err == os.General_Error.Exist || os.is_dir(path)
 }
 
 @(private = "file")

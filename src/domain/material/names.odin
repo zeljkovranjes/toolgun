@@ -27,6 +27,8 @@ Role :: enum u8 {
 	Mra,
 	// Roughness, metalness, occlusion in R, G, B.
 	Rma,
+	// glTF's metallicRoughness: roughness in G, metalness in B (R unused).
+	Metal_Rough,
 	// Metalness in R and smoothness in A (Unity's metallic map).
 	Metal_Smooth,
 	// HDRP's mask map: metalness R, occlusion G, detail mask B, smoothness A.
@@ -51,6 +53,7 @@ ROLE_NAMES := [Role]string {
 	.Orm          = "ORM",
 	.Mra          = "MRA",
 	.Rma          = "RMA",
+	.Metal_Rough  = "glTF metal-rough",
 	.Metal_Smooth = "metallic and smoothness",
 	.Mask_Map     = "HDRP mask",
 }
@@ -79,6 +82,7 @@ SUFFIXES := [Role][]string {
 	.Orm          = {"orm", "arm", "occlusionroughnessmetallic", "occlusion_roughness_metallic", "aorm"},
 	.Mra          = {"mra", "mrao", "metallicroughnessao", "metallic_roughness_ao", "mro"},
 	.Rma          = {"rma", "rmao", "roughnessmetallicao", "roughness_metallic_ao"},
+	.Metal_Rough  = {"metalroughness", "metal_roughness", "metallicroughness", "metallic_roughness"},
 	.Metal_Smooth = {"metallicsmoothness", "metallic_smoothness", "metalsmooth"},
 	.Mask_Map     = {"maskmap", "mask_map", "hdrpmask"},
 }
@@ -207,7 +211,8 @@ role_from_name :: proc(path: string) -> Named {
 	if best_tokens == 0 {
 		return {set = stem}
 	}
-	tail := strings.join(kept[len(kept) - best_tokens:], "_", context.temp_allocator)
+	// Run together, so NormalDirectX (normal, direct, x) reads as DirectX.
+	tail := strings.join(kept[len(kept) - best_tokens:], "", context.temp_allocator)
 	switch {
 	case strings.contains(tail, "gl") && !strings.contains(tail, "gloss"):
 		result.convention = .OpenGL
@@ -288,6 +293,8 @@ role_from_property :: proc(name: string) -> Role {
 		return .Mra
 	case token(tokens, "rma", "rmao"):
 		return .Rma
+	case has(lower, "metallicrough", "metallic_rough", "metalrough", "metal_rough"):
+		return .Metal_Rough
 	case has(lower, "maskmap", "mask_map"):
 		return .Mask_Map
 	case has(lower, "metallicgloss", "metallicsmooth"):

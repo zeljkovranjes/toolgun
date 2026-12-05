@@ -161,8 +161,9 @@ Material :: struct {
 	uv_scale:           [2]f32,
 	uv_offset:          [2]f32,
 	notes:              [dynamic]string,
-	// Texture links the source names that were not found.
+	// Texture links the source names that were not found, and the links.
 	missing_textures:   int,
+	missing_links:      [dynamic]string,
 }
 
 MATERIAL_DEFAULT :: Material {

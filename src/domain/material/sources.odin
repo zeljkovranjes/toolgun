@@ -75,6 +75,11 @@ assign :: proc(m: ^Material, role: Role, file: string, convention := Normal_Conv
 			m.metalness_factor = 1
 		}
 		set(&m.occlusion, file, .B)
+	case .Metal_Rough:
+		set(&m.roughness, file, .G)
+		if set(&m.metalness, file, .B) {
+			m.metalness_factor = 1
+		}
 	case .Metal_Smooth:
 		if set(&m.metalness, file, .R) {
 			m.metalness_factor = 1
@@ -749,7 +754,7 @@ from_unreal :: proc(mat: unreal.Material, source: string, resolve: proc(data: ra
 	return m
 }
 
-PACKED_ROLES :: bit_set[Role]{.Orm, .Mra, .Rma, .Metal_Smooth, .Mask_Map}
+PACKED_ROLES :: bit_set[Role]{.Orm, .Mra, .Rma, .Metal_Rough, .Metal_Smooth, .Mask_Map}
 
 // ---- loose texture sets -------------------------------------------------------------------------
 
@@ -781,7 +786,13 @@ group_texture_sets :: proc(images: []string, folder_of: proc(path: string) -> st
 			role = .Color
 			set = image_stem(path)
 		}
-		key := strings.concatenate({folder, "|", strings.to_lower(set, context.temp_allocator)}, context.temp_allocator)
+		// sleeve_col and sleeves_normal are one set: a plural 's' is dropped
+		// from the key (not a double one: glass stays glass).
+		lower := strings.to_lower(set, context.temp_allocator)
+		if len(lower) > 3 && strings.has_suffix(lower, "s") && !strings.has_suffix(lower, "ss") {
+			lower = lower[:len(lower) - 1]
+		}
+		key := strings.concatenate({folder, "|", lower}, context.temp_allocator)
 		at, found := index[key]
 		if !found {
 			at = len(sets)

@@ -229,43 +229,96 @@ material_scan :: proc(s: Services, paths: []string, allocator := context.allocat
 	}
 	any_materials := len(session.materials) > 0
 	sets := mat.group_texture_sets(free_images[:], proc(path: string) -> string {return filepath.dir(path)}, context.temp_allocator)
-	// Materials from models whose links all failed take the set their name
-	// matches best (the Weapon Importer's texture-set matching).
+	// Materials from models whose links all failed take a texture set (the
+	// Weapon Importer's texture-set matching), in three rounds: the set their
+	// own name matches best; then, among the sets around the model, the one
+	// the dead links' folders and names and the model's file name match
+	// (Material.001 linked to C:\...\remington-870\... in remington.fbx
+	// takes remington), the strongest claims first; then the one set left
+	// around the model.
 	taken_sets := make([]bool, len(sets), context.temp_allocator)
+	unlinked :: proc(m: mat.Material) -> bool {
+		return m.missing_textures > 0 && !mat.has(m.color) && !mat.has(m.normal)
+	}
+	take :: proc(m: ^mat.Material, set: mat.Texture_Set) {
+		for f in set.files {
+			mat.assign(m, f.role, f.path, f.convention)
+		}
+		if mat.has(m.metalness) {
+			m.metalness_factor = 1
+		}
+		append(&m.notes, fmt.aprintf("its texture links lead nowhere: took the texture set %s", set.name))
+	}
+	// Sets in the model's folder, beside it or under the folder holding it
+	// (pack/models/x.fbx and pack/textures/x_col.png).
+	around :: proc(m: mat.Material, set: mat.Texture_Set) -> bool {
+		home := filepath.dir(filepath.dir(m.source))
+		return set.folder == filepath.dir(m.source) || strings.has_prefix(set.folder, home) && len(set.folder) > len(home) && (set.folder[len(home)] == '/' || set.folder[len(home)] == '\\')
+	}
 	for &m in session.materials {
-		if m.missing_textures == 0 || mat.has(m.color) || mat.has(m.normal) {
+		if !unlinked(m) {
 			continue
 		}
 		best, best_score := -1, 0
 		for set, i in sets {
 			score := name_overlap(m.name, set.name)
-			if score > best_score {
+			if score > best_score || score == best_score && score > 0 && around(m, set) && !around(m, sets[best]) {
 				best, best_score = i, score
 			}
 		}
-		if best < 0 {
-			// One set in the model's own folder or its textures folder is
-			// taken when the name says nothing.
-			folder := filepath.dir(m.source)
-			for set, i in sets {
-				if set.folder == folder || filepath.dir(set.folder) == folder {
-					if best >= 0 {
-						best = -2
-						break
-					}
-					best = i
-				}
+		if best >= 0 {
+			take(&m, sets[best])
+			taken_sets[best] = true
+		}
+	}
+	Claim :: struct {
+		material, set, score: int,
+	}
+	claims := make([dynamic]Claim, context.temp_allocator)
+	for m, k in session.materials {
+		if !unlinked(m) {
+			continue
+		}
+		links := strings.join(m.missing_links[:], " ", context.temp_allocator)
+		links, _ = strings.replace_all(links, "\\", " ", context.temp_allocator)
+		links, _ = strings.replace_all(links, "/", " ", context.temp_allocator)
+		model := filepath.stem(m.source)
+		for set, i in sets {
+			if taken_sets[i] || !around(m, set) {
+				continue
+			}
+			if score := 2 * name_overlap(links, set.name) + name_overlap(model, set.name); score > 0 {
+				append(&claims, Claim{k, i, score})
 			}
 		}
-		if best >= 0 {
-			for f in sets[best].files {
-				mat.assign(&m, f.role, f.path, f.convention)
+	}
+	slice.sort_by(claims[:], proc(a, b: Claim) -> bool {return a.score > b.score})
+	for c in claims {
+		m := &session.materials[c.material]
+		if taken_sets[c.set] || !unlinked(m^) {
+			continue
+		}
+		take(m, sets[c.set])
+		taken_sets[c.set] = true
+	}
+	for &m in session.materials {
+		if !unlinked(m) {
+			continue
+		}
+		only := -1
+		for set, i in sets {
+			if taken_sets[i] || !around(m, set) {
+				continue
 			}
-			if mat.has(m.metalness) {
-				m.metalness_factor = 1
+			if only >= 0 {
+				only = -2
+				break
 			}
-			taken_sets[best] = true
-			append(&m.notes, fmt.aprintf("its texture links lead nowhere: took the texture set %s", sets[best].name))
+			only = i
+		}
+		if only >= 0 {
+			take(&m, sets[only])
+			taken_sets[only] = true
 		}
 	}
 	for set, i in sets {
@@ -275,7 +328,10 @@ material_scan :: proc(s: Services, paths: []string, allocator := context.allocat
 		if any_materials && len(set.files) < 2 || sc.around[set.files[0].path] {
 			continue
 		}
-		append(&session.materials, mat.from_set(set, set.folder))
+		// The sets live in scratch memory; the session keeps its own copies.
+		m := mat.from_set(set, strings.clone(set.folder))
+		m.name = strings.clone(set.name)
+		append(&session.materials, m)
 		session.counts[.Loose] += 1
 	}
 	session.seconds = time.duration_seconds(time.tick_since(start))
@@ -362,6 +418,7 @@ find_image :: proc(sc: ^Scan, from_folder, reference: string) -> string {
 @(private = "file")
 missing_note :: proc(m: ^mat.Material, reference: string) {
 	append(&m.notes, fmt.aprintf("texture %s is not in the scanned folders", reference))
+	append(&m.missing_links, strings.clone(reference))
 	m.missing_textures += 1
 }
 

@@ -42,6 +42,7 @@ App :: struct {
 	rigger:     Rigger_State,
 	arm:        Arm_State,
 	ragdoll:    Ragdoll_State,
+	material:   Material_State,
 	setup:      Setup_Modal,
 	hook:       Hook_State,
 	// The window's own settings, apart from the CLI's (rule CL6).
@@ -78,7 +79,7 @@ app_busy :: proc() -> bool {
 		app.setup.running,
 		app.doctor.move_plan,
 		app.doctor.moving,
-	) || retarget_busy() || rigger_busy() || arm_busy() || ragdoll_busy()
+	) || retarget_busy() || rigger_busy() || arm_busy() || ragdoll_busy() || material_busy()
 }
 
 app_frame :: proc() {
@@ -300,6 +301,10 @@ Dialog :: enum {
 	// Ragdoll and hitboxes: the model, and a new model to write.
 	Ragdoll_Model,
 	Ragdoll_Output,
+	// The Material converter: sources (files or a folder), where to write.
+	Material_Sources,
+	Material_Folder,
+	Material_Output,
 }
 
 @(private = "file")
@@ -334,6 +339,7 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 	@(static) fbx := [1]sdl.DialogFileFilter{{name = "FBX", pattern = "fbx"}}
 	@(static) weapon := [1]sdl.DialogFileFilter{{name = "Weapon model (VMDL or FBX)", pattern = "vmdl;vmdl_c;fbx"}}
 	@(static) rigged := [2]sdl.DialogFileFilter{{name = "Rigged models (VMDL, FBX, glTF, GLB, DMX)", pattern = "vmdl;fbx;gltf;glb;vrm;dmx"}, {name = "All files", pattern = "*"}}
+	@(static) materials := [2]sdl.DialogFileFilter{{name = "Models, materials and textures (glTF, GLB, FBX, OBJ, Unity .mat, Unreal JSON, images)", pattern = "gltf;glb;fbx;obj;mtl;mat;json;png;jpg;jpeg;tga;psd;tif;tiff;dds;bmp;webp"}, {name = "All files", pattern = "*"}}
 	filters: []sdl.DialogFileFilter
 	#partial switch purpose {
 	case .Arm_Sources:
@@ -348,6 +354,8 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		filters = weapon[:]
 	case .Ragdoll_Model:
 		filters = rigged[:]
+	case .Material_Sources:
+		filters = materials[:]
 	case .Retarget_Source, .Retarget_Target, .Retarget_Batch:
 		filters = animation[:]
 	case .Retarget_Output, .Smartport_Target:
@@ -450,6 +458,8 @@ dialog_collect :: proc() {
 		arm_dialog_answer(answer.purpose, answer.paths)
 	case .Ragdoll_Model, .Ragdoll_Output:
 		ragdoll_dialog_answer(answer.purpose, path)
+	case .Material_Sources, .Material_Folder, .Material_Output:
+		material_dialog_answer(answer.purpose, answer.paths)
 	}
 	// The answer may be for another window than the one drawing this frame.
 	for &w in windows {

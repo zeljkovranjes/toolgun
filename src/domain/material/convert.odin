@@ -10,26 +10,34 @@ NORMAL_TRUST :: 0.12
 
 // Whether a normal map's green is flipped for s&box, and what was measured.
 normal_flip :: proc(j: Job, img: Image) -> (flip: bool, detected: Normal_Convention, confidence: f32) {
-	source := j.convention
-	switch j.normal_mode {
-	case .Keep:
-		return false, .Unknown, 0
-	case .Flip:
-		return true, .Unknown, 0
-	case .OpenGL:
-		return SBOX_NORMAL != .OpenGL, .Unknown, 0
-	case .DirectX:
-		return SBOX_NORMAL != .DirectX, .Unknown, 0
-	case .Auto:
+	if j.normal_mode == .Auto {
 		detected, confidence = detect_normal_convention(img)
+	}
+	return flip_decision(j.normal_mode, j.convention, detected, confidence), detected, confidence
+}
+
+// The flip for a normal mode, what the source says the map is, and what
+// its pixels measured (used by Auto only).
+flip_decision :: proc(mode: Normal_Mode, source: Normal_Convention, detected: Normal_Convention, confidence: f32) -> bool {
+	source := source
+	switch mode {
+	case .Keep:
+		return false
+	case .Flip:
+		return true
+	case .OpenGL:
+		return SBOX_NORMAL != .OpenGL
+	case .DirectX:
+		return SBOX_NORMAL != .DirectX
+	case .Auto:
 		switch {
 		case source == .Unknown && confidence >= NORMAL_TRUST:
 			source = detected
-		case source != .Unknown && detected != source && confidence >= NORMAL_OVERRULE:
+		case source != .Unknown && detected != .Unknown && detected != source && confidence >= NORMAL_OVERRULE:
 			source = detected
 		}
 	}
-	return source != .Unknown && source != SBOX_NORMAL, detected, confidence
+	return source != .Unknown && source != SBOX_NORMAL
 }
 
 // What a slot's pixels hold, for resizing.

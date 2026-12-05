@@ -9,6 +9,7 @@ Tool :: enum {
 	Rigger,
 	Arm_Retargeter,
 	Ragdoll,
+	Material,
 }
 
 Tool_Info :: struct {
@@ -38,6 +39,11 @@ TOOLS := [Tool]Tool_Info {
 		name = "Ragdoll and hitboxes",
 		summary = "Fits physics bodies, joints with limits and hitboxes to any rigged character, so it can ragdoll and take damage.",
 		key = "ragdoll",
+	},
+	.Material = {
+		name = "Material converter",
+		summary = "Turns glTF, FBX, OBJ, Unity and Unreal materials and loose texture sets into s&box materials, terrain and decals.",
+		key = "material",
 	},
 }
 

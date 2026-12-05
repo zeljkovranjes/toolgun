@@ -75,6 +75,12 @@ Job_Kind :: enum {
 	// Ragdoll and hitboxes: a model read and mapped; a ragdoll written.
 	Ragdoll_Open,
 	Ragdoll_Write,
+	// The Material converter: sources read; thumbnails; a material's maps
+	// for the preview; a conversion.
+	Material_Scan,
+	Material_Thumbs,
+	Material_Preview,
+	Material_Convert,
 	// What moving a project would do; moving it.
 	Move_Plan,
 	Move,
@@ -148,6 +154,7 @@ Job :: struct {
 	// The Arm Retargeter's inputs and results.
 	arm:               Arm_Job,
 	ragdoll:           Ragdoll_Job,
+	material:          Material_Job,
 	move:      usecases.Move_Options,
 	move_plan: usecases.Move_Plan,
 
@@ -379,6 +386,8 @@ job_run :: proc(job: ^Job) {
 		arm_job_run(job, s)
 	case .Ragdoll_Open, .Ragdoll_Write:
 		ragdoll_job_run(job, s)
+	case .Material_Scan, .Material_Thumbs, .Material_Preview, .Material_Convert:
+		material_job_run(job, s)
 	case .Smart_Port:
 		job.smartport_result, job.error = usecases.smartport_port(s, job.smartport_request, &job.smartport)
 		job.ok = job.error == ""
