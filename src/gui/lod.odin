@@ -68,6 +68,9 @@ Lod_State :: struct {
 	selected_shape:  int,
 	// The install the shown model was read with.
 	engine_for:      string,
+	// The model the output choice was made for: read again (another
+	// install), it keeps the user's choice.
+	output_for:      string,
 }
 
 LOD_LEVELS_TEXT :: "50, 25, 12"
@@ -239,10 +242,11 @@ lod_poll :: proc() {
 			}
 			s.level, s.distance, s.selected_shape = 0, 0, -1
 			s.stale = true
-			if field_text(&s.output) == "" || session.source.kind != .VMDL {
+			if s.output_for != s.path {
+				s.output_for = strings.clone(s.path, ui.ctx.allocator)
 				field_set(&s.output, lod_default_output(s.path, session.source.kind == .VMDL))
+				s.output_mode = session.source.kind == .VMDL ? .Into_Model : .New_Model
 			}
-			s.output_mode = session.source.kind == .VMDL ? .Into_Model : .New_Model
 			lod_preview_reset()
 		} else {
 			s.open_error = strings.clone(s.opening.error, ui.ctx.allocator)
