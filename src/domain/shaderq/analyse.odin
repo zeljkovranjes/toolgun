@@ -230,8 +230,9 @@ float3 TexTriplanar_Normal_Dominant( in Texture2D tTex, in SamplerState sSampler
 
 // Loops shorter than this, with no texture reads and nothing inside, are left alone.
 SMALL_LOOP :: 4
-// What a loop with a count found only at run time is taken to run, for the totals.
-UNKNOWN_COUNT :: 8
+// What a loop with a count found only at run time (lights, probe volumes) is
+// taken to run, for the totals: once, so the totals are a floor, never a guess.
+UNKNOWN_COUNT :: 1
 
 // The analysis of the shader in program.units[0].
 analyse :: proc(program: ^Program, allocator := context.allocator) -> (a: Analysis) {
@@ -331,6 +332,9 @@ Context :: struct {
 	visiting: map[string]bool,
 	// A tier's counts: unit and loop to how many passes.
 	override: map[[2]int]int,
+	// Calls and loops by unit and first token; the units indexed so far.
+	call_at, loop_at: map[[2]int]int,
+	indexed:  map[int]bool,
 }
 
 // What a pixel costs at each tier of a plan: its counts' passes and the
@@ -908,36 +912,93 @@ function_cost :: proc(ctx: ^Context, name: string, qualifier := "", caller_owner
 	return best
 }
 
-// The cost of tokens [from, to) of a function: its calls and loops, each
-// loop's body times its count.
+// The cost of tokens [from, to) of a function on its dearest path: its
+// calls and loops, each loop's body times its count, and of an if and its
+// else only the dearer branch (a pixel runs one of them, never both).
 @(private)
 body_cost :: proc(ctx: ^Context, ui, fi, from, to, parent: int) -> (c: Cost) {
 	u := &ctx.program.units[ui]
-	for call in u.calls {
-		if call.function != fi || call.token < from || call.token >= to || call.loop != parent {
+	index_unit(ctx, ui)
+	for i := from; i < to; i += 1 {
+		t := u.tokens[i]
+		if li, ok := ctx.loop_at[{ui, i}]; ok {
+			l := u.loops[li]
+			if l.function == fi && l.parent == parent && l.body[1] <= to {
+				count := loop_count(ctx, ui, li)
+				n := count.found ? count.value : UNKNOWN_COUNT
+				if v, over := ctx.override[{ui, li}]; over {
+					n = v
+				}
+				inner := body_cost(ctx, ui, fi, l.token, l.body[1], li)
+				c.taps += n * inner.taps
+				c.iterations += n * (1 + inner.iterations)
+				i = l.body[1] - 1
+				continue
+			}
+		}
+		if t.kind == .Identifier && t.text == "if" {
+			open := hlsl.next_token(u.tokens, i)
+			close := open >= 0 && u.tokens[open].text == "(" ? hlsl.matching(u.tokens, open) : -1
+			branch := close >= 0 ? hlsl.next_token(u.tokens, close) : -1
+			if branch >= 0 && branch < to {
+				end := min(hlsl.statement_end(u.tokens, branch), to - 1)
+				c = add_cost(c, body_cost(ctx, ui, fi, open, close + 1, parent))
+				dearest := body_cost(ctx, ui, fi, branch, end + 1, parent)
+				// else if … chains: the rest of the chain is one statement whose own if takes its dearest.
+				if e := hlsl.next_token(u.tokens, end); e >= 0 && e < to && u.tokens[e].text == "else" {
+					if b := hlsl.next_token(u.tokens, e); b >= 0 && b < to {
+						end = min(hlsl.statement_end(u.tokens, b), to - 1)
+						other := body_cost(ctx, ui, fi, b, end + 1, parent)
+						if other.taps + other.iterations > dearest.taps + dearest.iterations {
+							dearest = other
+						}
+					}
+				}
+				c = add_cost(c, dearest)
+				i = end
+				continue
+			}
+		}
+		ci, ok := ctx.call_at[{ui, i}]
+		if !ok {
+			continue
+		}
+		call := u.calls[ci]
+		if call.function != fi || call.loop != parent {
 			continue
 		}
 		c.taps += reads_of(call.name)
 		if reads_of(call.name) == 0 && call.object == "" {
-			inner := function_cost(ctx, call.name, call.qualifier, fi >= 0 ? u.functions[fi].owner : "")
-			c.taps += inner.taps
-			c.iterations += inner.iterations
+			c = add_cost(c, function_cost(ctx, call.name, call.qualifier, fi >= 0 ? u.functions[fi].owner : ""))
 		}
-	}
-	for l, li in u.loops {
-		if l.function != fi || l.parent != parent || l.token < from || l.token >= to {
-			continue
-		}
-		count := loop_count(ctx, ui, li)
-		n := count.found ? count.value : UNKNOWN_COUNT
-		if v, ok := ctx.override[{ui, li}]; ok {
-			n = v
-		}
-		inner := body_cost(ctx, ui, fi, l.token, l.body[1], li)
-		c.taps += n * inner.taps
-		c.iterations += n * (1 + inner.iterations)
 	}
 	return
+}
+
+@(private)
+add_cost :: proc(a, b: Cost) -> Cost {
+	return {a.taps + b.taps, a.iterations + b.iterations}
+}
+
+// Calls and loops of a unit by their first token, for body_cost's walk.
+@(private)
+index_unit :: proc(ctx: ^Context, ui: int) {
+	if ctx.indexed == nil {
+		ctx.indexed = make(map[int]bool, context.temp_allocator)
+		ctx.call_at = make(map[[2]int]int, context.temp_allocator)
+		ctx.loop_at = make(map[[2]int]int, context.temp_allocator)
+	}
+	if ctx.indexed[ui] {
+		return
+	}
+	ctx.indexed[ui] = true
+	u := &ctx.program.units[ui]
+	for call, ci in u.calls {
+		ctx.call_at[{ui, call.token}] = ci
+	}
+	for l, li in u.loops {
+		ctx.loop_at[{ui, l.token}] = li
+	}
 }
 
 reads_of :: proc(name: string) -> int {

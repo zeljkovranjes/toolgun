@@ -642,7 +642,7 @@ shader_overview :: proc(q: ^usecases.Shader_Quality) {
 			}
 		}
 		if a.entry != "" {
-			body(fmt.tprintf("As written, %s does %s and %s per %s.", a.entry, presenters.plural(a.taps, "texture read", "texture reads"), presenters.plural(a.iterations, "loop pass", "loop passes"), a.kind == .Compute ? "thread" : "pixel"))
+			body(presenters.shader_total_text(a))
 		}
 		for e in a.existing {
 			label(fmt.tprintf("Already reads a quality value: %s.", e), t.text_muted, SIZE_SMALL)

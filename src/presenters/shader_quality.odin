@@ -110,7 +110,7 @@ shader_quality_text :: proc(q: ^usecases.Shader_Quality, allocator := context.te
 		fmt.sbprintf(&b, "Its code: %s\n", filepath.base(q.shader))
 	}
 	if a.entry != "" {
-		fmt.sbprintf(&b, "As written, %s does %s and %s per %s.\n", a.entry, plural(a.taps, "texture read", "texture reads"), plural(a.iterations, "loop pass", "loop passes"), a.kind == .Compute ? "thread" : "pixel")
+		fmt.sbprintf(&b, "%s\n", shader_total_text(a))
 	}
 	for e in a.existing {
 		fmt.sbprintf(&b, "Already reads a quality value: %s.\n", e)
@@ -192,6 +192,12 @@ shader_quality_text :: proc(q: ^usecases.Shader_Quality, allocator := context.te
 		fmt.sbprintf(&b, "%s\n", n)
 	}
 	return strings.to_string(b)
+}
+
+// What the entry point costs as written: only what it reaches, through the
+// includes, on its dearest path.
+shader_total_text :: proc(a: ^sq.Analysis, allocator := context.temp_allocator) -> string {
+	return fmt.aprintf("As written, %s does %s and %s per %s on its dearest path: only code it calls, the dearer branch of each if, loops bounded at run time (lights, probe volumes) once.", a.entry, plural(a.taps, "texture read", "texture reads"), plural(a.iterations, "loop pass", "loop passes"), a.kind == .Compute ? "thread" : "pixel", allocator = allocator)
 }
 
 value_word :: proc(kind: sq.Part_Kind, v: int) -> string {

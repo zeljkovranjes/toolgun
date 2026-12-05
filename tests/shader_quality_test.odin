@@ -240,6 +240,54 @@ shader_quality_finds_counts :: proc(t: ^testing.T) {
 	testing.expect_value(t, a.taps, 1 + 12 + 8 + 64 + 2)
 }
 
+// The totals count what MainPs reaches through its includes on its dearest
+// path: an include's uncalled function counts nothing, an if and its else
+// only the dearer branch, and a loop over lights (bounded at run time) once.
+@(test)
+shader_quality_counts_reachable_code :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	p: sq.Program
+	append(&p.units, hlsl.parse(`PS
+{
+	#include "common/lighting.hlsl"
+	Texture2D g_tA;
+	float4 MainPs( PixelInput i ) : SV_Target0
+	{
+		float4 c = 0;
+		if ( i.vTexCoord.x > 0.5 )
+			c = Fast( i.vTexCoord );
+		else if ( i.vTexCoord.y > 0.5 )
+		{
+			c = Rich( i.vTexCoord );
+		}
+		else
+		{
+			c = g_tA.Sample( g_s, i.vTexCoord );
+		}
+		for ( int l = 0; l < g_nLights; l++ )
+		{
+			c += g_tA.Sample( g_s, i.vTexCoord * l );
+		}
+		return c;
+	}
+}
+`, "/project/Assets/shaders/reach.shader"))
+	append(&p.units, hlsl.parse(`float4 Fast( float2 uv ) { return g_tA.Sample( g_s, uv ); }
+float4 Rich( float2 uv ) { return g_tA.Sample( g_s, uv ) + g_tA.Sample( g_s, uv * 2 ) + g_tA.Sample( g_s, uv * 3 ); }
+float4 Unused( float2 uv )
+{
+	float4 s = 0;
+	for ( int k = 0; k < 64; k++ ) { s += g_tA.Sample( g_s, uv * k ); }
+	return s;
+}
+`, "/engine/common/lighting.hlsl"))
+	a := sq.analyse(&p)
+	testing.expect_value(t, a.entry, "MainPs")
+	// Rich's 3 reads (the dearest of the chain) and the light loop's one pass.
+	testing.expect_value(t, a.taps, 3 + 1)
+	testing.expect_value(t, a.iterations, 1)
+}
+
 // The tiered shader declares the tutorial's combo and attribute, and each part
 // picks its value by tier; High keeps the code as written.
 @(test)
