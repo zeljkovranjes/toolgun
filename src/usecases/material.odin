@@ -30,6 +30,11 @@ Material_Model :: struct {
 	// Into Material_Session.materials, and the material's name in the file.
 	materials: []int,
 	names:     []string,
+	// Per material, other names ModelDoc gives it: an FBX material with a
+	// colour texture is named after that texture's path, .vmat for its
+	// extension (C:/Users/aser/.../SCARL_..._AlbedoTransp.vmat), so its
+	// remap needs that name too.
+	aliases:   [][]string,
 }
 
 // What a scan found: every material in one shape, the models they came
@@ -547,12 +552,12 @@ scan_json :: proc(sc: ^Scan, path: string) {
 }
 
 @(private = "file")
-add_model :: proc(sc: ^Scan, path: string, first: int, names: []string) {
+add_model :: proc(sc: ^Scan, path: string, first: int, names: []string, aliases: [][]string = nil) {
 	indices := make([]int, len(names))
 	for i in 0 ..< len(names) {
 		indices[i] = first + i
 	}
-	append(&sc.session.models, Material_Model{path = path, materials = indices, names = names})
+	append(&sc.session.models, Material_Model{path = path, materials = indices, names = names, aliases = aliases})
 }
 
 @(private = "file")
@@ -631,6 +636,7 @@ scan_fbx :: proc(sc: ^Scan, path: string) {
 	r := Resolve{sc, path, make([dynamic]string, context.temp_allocator)}
 	first := len(sc.session.materials)
 	names := make([dynamic]string)
+	aliases := make([dynamic][]string)
 	for entry in doc.materials {
 		if !entry.used && len(doc.materials) > 1 {
 			continue
@@ -657,10 +663,24 @@ scan_fbx :: proc(sc: ^Scan, path: string) {
 		}
 		clear(&r.notes)
 		append(&names, entry.name)
+		own := make([dynamic]string)
+		for t in entry.textures {
+			if role := mat.role_from_property(t.property); role != .Color && role != .Color_Alpha {
+				continue
+			}
+			for ref in ([]string{t.relative, t.absolute}) {
+				if ref == "" {
+					continue
+				}
+				slashed, _ := strings.replace_all(ref, "\\", "/", context.temp_allocator)
+				append(&own, strings.concatenate({strings.trim_suffix(slashed, filepath.ext(slashed)), ".vmat"}))
+			}
+		}
+		append(&aliases, own[:])
 		append(&sc.session.materials, m)
 		sc.session.counts[.Fbx] += 1
 	}
-	add_model(sc, path, first, names[:])
+	add_model(sc, path, first, names[:], aliases[:])
 }
 
 @(private = "file")
@@ -1212,6 +1232,11 @@ write_models :: proc(s: Services, session: ^Material_Session, request: Material_
 			}
 			from := strings.concatenate({strings.to_lower(gltf_source ? dmx_names[k] : model_entry.names[k], context.temp_allocator), ".vmat"}, context.temp_allocator)
 			append(&remaps, vmdl.Material_Remap{from = from, to = plan.asset})
+			if k < len(model_entry.aliases) {
+				for alias in model_entry.aliases[k] {
+					append(&remaps, vmdl.Material_Remap{from = alias, to = plan.asset})
+				}
+			}
 		}
 		if len(remaps) == 0 {
 			continue
