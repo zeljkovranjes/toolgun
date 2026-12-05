@@ -1099,6 +1099,32 @@ find_head_region :: proc(head: ^Face_Head, meshes: []Mesh, skeleton: ^Skeleton) 
 		}
 	}
 	if marked >= 50 {
+		// Meshes bound to no head bone (eyeballs and teeth placed under
+		// nodes beside the head's) belong to the head when they lie inside
+		// it.
+		in_low, in_high := [3]f32{math.F32_MAX, math.F32_MAX, math.F32_MAX}, [3]f32{-math.F32_MAX, -math.F32_MAX, -math.F32_MAX}
+		for p, i in head.points {
+			if head.in_head[i] {
+				in_low = linalg.min(in_low, p)
+				in_high = linalg.max(in_high, p)
+			}
+		}
+		for _, mi in meshes {
+			inside := true
+			for p in head.point_of[mi] {
+				if p >= 0 && (head.in_head[p] || linalg.any(linalg.less_than(head.points[p], in_low)) || linalg.any(linalg.greater_than(head.points[p], in_high))) {
+					inside = false
+					break
+				}
+			}
+			if inside {
+				for p in head.point_of[mi] {
+					if p >= 0 {
+						head.in_head[p] = true
+					}
+				}
+			}
+		}
 		return
 	}
 	if face_is_body(head.points, low, high) {

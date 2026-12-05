@@ -207,7 +207,8 @@ write_model :: proc(skeleton: model.Skeleton, meshes: []model.Mesh, material_nam
 
 // A mesh's morphs as delta states: the positions (and normals) each moves,
 // by index into its base state. Adds each morph's name to controls once;
-// false when the mesh has no morph that moves anything.
+// false when the mesh has no morph. A morph that moves nothing is kept as
+// an empty state, so the model still has its control.
 @(private = "file")
 write_deltas :: proc(d: ^Doc, mesh: ^Node, m: model.Mesh, vertices: int, controls: ^[dynamic]string) -> bool {
 	states := make([dynamic]^Node, 0, len(m.morphs), context.temp_allocator)
@@ -222,9 +223,6 @@ write_deltas :: proc(d: ^Doc, mesh: ^Node, m: model.Mesh, vertices: int, control
 				append(&values, delta.x, delta.y, delta.z)
 				append(&index, i32(v))
 			}
-		}
-		if len(index) == 0 {
-			continue
 		}
 		normals := len(morph.normal_deltas) == vertices
 		state := element(d, "DmeVertexDeltaData")

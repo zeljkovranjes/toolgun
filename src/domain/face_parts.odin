@@ -281,7 +281,8 @@ face_quality :: proc(target: ^Face_Head, deformed: [][3]f32, d: [][3]f32, normal
 		}
 	}
 	// Eyelids inside the eyes: skin outside an eyeball's sphere at rest that
-	// sinks into it by more than a margin.
+	// sinks into it by more than a margin, at the shape's full weight or at
+	// half of it (a morph moves in a straight line).
 	margin := h * 0.002
 	for side in 0 ..< 2 {
 		center, radius := target.eye_centers[side], target.eye_radii[side]
@@ -289,10 +290,11 @@ face_quality :: proc(target: ^Face_Head, deformed: [][3]f32, d: [][3]f32, normal
 			continue
 		}
 		for p, i in target.points {
-			if target.part[i] != .Skin || d[i] == {} || linalg.length(p - center) > radius * 1.6 {
+			if target.part[i] != .Skin || d[i] == {} || linalg.length(p - center) > radius * 1.6 || linalg.length(p - center) < radius * 0.95 {
 				continue
 			}
-			if linalg.length(deformed[i] - center) < radius * 0.95 - margin && linalg.length(p - center) >= radius * 0.95 {
+			deep := radius * 0.95 - margin
+			if linalg.length(deformed[i] - center) < deep || linalg.length(p + d[i] * 0.5 - center) < deep {
 				q.lids_in_eyes += 1
 			}
 		}

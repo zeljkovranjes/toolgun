@@ -260,8 +260,12 @@ face_write :: proc(s: Services, target: ^Face_File, result: ^Face_Result, to: st
 		written.seconds = time.duration_seconds(time.tick_since(start))
 		return
 	}
-	// The meshes with their morphs.
+	// The meshes with their morphs. A shape that moves nothing on this
+	// target (the source moves only parts it lacks, such as lids over a
+	// painted eye) still goes on the first mesh with morphs, so the model
+	// has every control the source has.
 	meshes := make([]model.Mesh, len(source.meshes), context.temp_allocator)
+	holder := -1
 	for m, mi in source.meshes {
 		meshes[mi] = m
 		morphs := make([dynamic]model.Morph, context.temp_allocator)
@@ -271,6 +275,23 @@ face_write :: proc(s: Services, target: ^Face_File, result: ^Face_Result, to: st
 			}
 		}
 		meshes[mi].morphs = morphs[:]
+		if holder < 0 && len(morphs) > 0 {
+			holder = mi
+		}
+	}
+	if holder >= 0 {
+		extra := make([dynamic]model.Morph, context.temp_allocator)
+		append(&extra, ..meshes[holder].morphs)
+		for sh in result.transfer.shapes {
+			moves := false
+			for d in sh.deltas {
+				moves ||= d != nil
+			}
+			if !moves {
+				append(&extra, model.Morph{name = sh.name, deltas = make([][3]f32, len(meshes[holder].positions), context.temp_allocator)})
+			}
+		}
+		meshes[holder].morphs = extra[:]
 	}
 	skeleton := source.skeleton
 	if len(skeleton.bones) == 0 {

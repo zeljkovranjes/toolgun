@@ -3,9 +3,13 @@
 // unlike the source's (a thick lash shelf, a rounder eyeball) closes only
 // part of the way and creases. On a target with eyeballs the lids therefore
 // turn about the eye's centre instead, sliding over the eyeball as real lids
-// do: each lid by the share of its eye's opening the source's lid edge
-// crosses, most in the middle of the opening and none at its corners, fading
-// out above the lid's fold. Lashes and other parts on the lid turn with it.
+// do: the source's lids give the timing (the share of its opening they
+// cross, its strongest blink taken as shut), and the target's upper lid
+// comes down to a line about two thirds down its opening while the lower
+// lid rises to meet it, both fading out over the lid's rows. Every lid
+// point keeps clear of the eyeball all the way (a morph moves in a straight
+// line, which cuts into the sphere a turn goes round), and lash cards and
+// other parts on the lids ride the lid point under them.
 package domain
 
 import "core:math"
@@ -157,6 +161,15 @@ lid_openings :: proc(target: ^Face_Head) -> (openings: Lid_Openings) {
 			mid := (o.upper[near] + o.lower[near]) * 0.5
 			o.upper[k], o.lower[k] = mid, mid
 		}
+		// The edges as smooth curves: a coarse lid's rows and the eyeball's
+		// facets make the columns jag, which would crease a closing lid.
+		for _ in 0 ..< 2 {
+			up, low := o.upper, o.lower
+			for k in 1 ..< LID_SLICES - 1 {
+				o.upper[k] = (up[k - 1] + 2 * up[k] + up[k + 1]) * 0.25
+				o.lower[k] = (low[k - 1] + 2 * low[k] + low[k + 1]) * 0.25
+			}
+		}
 		o.ok = true
 	}
 	return
@@ -174,71 +187,204 @@ lid_edges_at :: proc(o: ^Lid_Opening, x: f32) -> (upper, lower, open: f32) {
 	return
 }
 
-// Turns the target's lids by a shape's closure: the displacement d of each
-// point of the given kind (skin, or the parts riding it) round an eye
-// becomes a turn about the eye's centre, blended into what it had where the
-// lid fades out. Above the upper edge a point turns as the upper lid does,
-// below the lower edge as the lower lid, and between them (the corners, the
-// socket) by a share of each, so nothing folds where the lids meet.
+// Turns the target's skin round each round eye by a shape's closure: the
+// displacement d of each point becomes a turn about the eye's centre,
+// blended into what it had where the lid fades out. Above the upper edge a
+// point turns as the upper lid does, below the lower edge as the lower lid,
+// and between them (the corners, the socket) by a share of each, so nothing
+// folds where the lids meet.
 @(private)
-lids_close :: proc(target: ^Face_Head, openings: ^Lid_Openings, closure: Face_Lid_Closure, d: [][3]f32, part: Face_Part) {
+lids_close :: proc(target: ^Face_Head, openings: ^Lid_Openings, closure: Face_Lid_Closure, d: [][3]f32) {
 	for side in 0 ..< 2 {
 		o := &openings[side]
 		if !o.ok {
 			continue
 		}
+		cu, cl := closure[side][0], closure[side][1]
 		// A lid that hardly moves keeps what the transfer gave it.
-		if abs(closure[side][0]) < 0.03 && abs(closure[side][1]) < 0.03 {
+		if abs(cu) < 0.03 && abs(cl) < 0.03 {
 			continue
 		}
+		// A blink: the upper lid comes about two thirds of the way and the
+		// lower lid rises to meet it; shut, the upper lid laps a little over
+		// the lower so no slit shows between them.
+		total := max(cu, 0) + max(cl, 0)
+		if total >= 0.5 && cu > 0 {
+			share := clamp(cu / total, 0.65, 0.8)
+			cu, cl = total * share, total * (1 - share)
+			cu += 0.08 * clamp((total - 0.85) / 0.15, 0, 1)
+		}
 		radius := o.radius
-		margin := (o.visible_high - o.visible_low) * 0.3
+		margin := (o.visible_high - o.visible_low) * 0.5
 		for p, i in target.points {
-			if target.part[i] != part || p.x < o.visible_low - margin || p.x > o.visible_high + margin {
+			if target.part[i] != .Skin || p.x < o.visible_low - margin || p.x > o.visible_high + margin {
 				continue
 			}
 			q := p - o.center
 			r := linalg.length(q)
-			if r < radius * 0.8 || r > radius * 1.7 || q.z < -radius * 0.3 {
+			if r < radius * 0.8 || r > radius * 1.9 || q.z < -radius * 0.3 {
 				continue
 			}
-			upper, lower, open := lid_edges_at(o, p.x)
-			up := closure[side][0] * open
-			down := closure[side][1] * open
+			upper, lower, _ := lid_edges_at(o, p.x)
+			// Past the corners the lids pull the skin along as far as they
+			// travel at the corner, fading out below, so the corner shears
+			// over several rows instead of one.
+			_, _, open := lid_edges_at(o, clamp(p.x, o.visible_low, o.visible_high))
+			up := cu * open
+			down := cl * open
 			a := lid_angle(p, o.center)
-			// How far past the lid's edge, along the eyeball.
+			// How far past the lid's edge, along the eyeball: the lid's rows
+			// turn whole up to its fold, then fade out.
 			turn, fade: f32
 			switch {
 			case a >= upper:
-				fade = 1 - clamp((a - upper - 0.25) / 0.5, 0, 1)
+				fade = 1 - smooth01((a - upper - 0.25) / 0.5)
 				turn = up
 			case a <= lower:
-				fade = 1 - clamp((lower - a - 0.2) / 0.4, 0, 1)
+				fade = 1 - smooth01((lower - a - 0.2) / 0.4)
 				turn = -down
 			case:
 				fade = 1
 				turn = -down + (up + down) * (a - lower) / max(upper - lower, 1e-6)
 			}
 			// Off the eyeball, and past its corners, the transfer's own
-			// move takes over.
-			fade *= 1 - clamp((r - radius * 1.4) / (radius * 0.3), 0, 1)
+			// move takes over (slowly: a lash shelf or wing reaching out
+			// past the corner bends with the lid instead of folding).
+			fade *= 1 - smooth01((r - radius * 1.5) / (radius * 0.4))
 			outside := max(o.visible_low - p.x, p.x - o.visible_high, 0)
-			fade *= 1 - clamp(outside / margin, 0, 1)
+			fade *= 1 - smooth01(outside / margin)
 			if fade <= 0 {
 				continue
 			}
 			turn *= fade
 			// About the x axis through the centre; positive turns the front
-			// downward.
+			// downward. The lid also stands out from the centre by as much
+			// as keeps the middle of its straight path (a morph at half
+			// weight) as far out as it was at rest, the whole lid alike so
+			// its shape holds.
 			cs, sn := math.cos(turn), math.sin(turn)
-			moved := [3]f32{q.x, q.y * cs - q.z * sn, q.y * sn + q.z * cs}
-			// A lid sliding over the eyeball keeps clear of it: its flat
-			// triangles would cut into the sphere's bulge.
-			if r >= radius * 0.95 && q.z > 0 {
-				clearance := max(r, radius * 1.05)
-				moved *= (r + (clearance - r) * clamp(abs(turn) / 0.15, 0, 1)) / r
-			}
+			out := 2 / math.cos(turn * 0.5) - 1
+			moved := [3]f32{q.x, (q.y * cs - q.z * sn) * out, (q.y * sn + q.z * cs) * out}
 			d[i] = d[i] * (1 - fade) + (moved - q) * fade
+		}
+	}
+}
+
+@(private)
+smooth01 :: #force_inline proc(t: f32) -> f32 {
+	s := clamp(t, 0, 1)
+	return s * s * (3 - 2 * s)
+}
+
+// Scales each side's closures so the source's strongest closure shuts the
+// eye: its lid markers seldom sit right on the lids' edges, so a full blink
+// measures somewhat less than the whole opening.
+@(private)
+lids_normalize :: proc(closures: []Face_Lid_Closure) {
+	for side in 0 ..< 2 {
+		most: f32
+		for c in closures {
+			most = max(most, max(c[side][0], 0) + max(c[side][1], 0))
+		}
+		if most < 0.5 || most >= 1 {
+			continue
+		}
+		for &c in closures {
+			c[side][0] /= most
+			c[side][1] /= most
+		}
+	}
+}
+
+// The skin of the lids round a round eye: in front of the eye's centre,
+// within the lids' reach.
+@(private)
+lid_skin :: #force_inline proc(target: ^Face_Head, side, i: int) -> bool {
+	r := target.eye_radii[side]
+	if r <= 0 || !target.eye_round[side] || target.part[i] != .Skin {
+		return false
+	}
+	q := target.points[i] - target.eye_centers[side]
+	return q.z > -r * 0.3 && linalg.length2(q) < r * r * 2.9
+}
+
+// Lash cards and other parts lying on the lids ride the lid point under
+// them rigidly: its move, and its turn about the eye's centre.
+@(private)
+lids_carry :: proc(target: ^Face_Head, d: [][3]f32) {
+	for side in 0 ..< 2 {
+		radius := target.eye_radii[side]
+		if radius <= 0 || !target.eye_round[side] {
+			continue
+		}
+		c := target.eye_centers[side]
+		reach := radius * 0.3
+		lid := make([dynamic]i32, context.temp_allocator)
+		for i in 0 ..< len(target.points) {
+			if lid_skin(target, side, i) {
+				append(&lid, i32(i))
+			}
+		}
+		for p, i in target.points {
+			if target.part[i] != .Attached || linalg.length2(p - c) > radius * radius * 3.2 {
+				continue
+			}
+			best, best_d := i32(-1), reach * reach
+			for k in lid {
+				if e := linalg.length2(target.points[k] - p); e < best_d {
+					best, best_d = k, e
+				}
+			}
+			if best < 0 {
+				continue
+			}
+			s := target.points[best]
+			moved := s + d[best]
+			// The lid point's turn about the x axis through the centre (as in
+			// lids_close, a positive turn lowers the front).
+			turn := lid_angle(s, c) - lid_angle(moved, c)
+			cs, sn := math.cos(turn), math.sin(turn)
+			off := p - s
+			rotated := [3]f32{off.x, off.y * cs - off.z * sn, off.y * sn + off.z * cs}
+			d[i] = moved + rotated - p
+		}
+	}
+}
+
+// Keeps every lid point clear of its eyeball, at the shape's full weight and
+// at half of it: a morph moves each point in a straight line, which cuts
+// into the sphere a lid turns round. A point that would sink in further than
+// it sits at rest (at most a little outside the sphere) is carried out from
+// the centre until both are clear; a sliver of a sink is left alone, as the
+// eyeball's facets lie inside its sphere anyway and a lid's thin edge rows
+// would turn over. Points inside the eyeball at rest (lid skin tucked behind
+// it) stay as they are.
+@(private)
+lids_clear :: proc(target: ^Face_Head, d: [][3]f32) {
+	for side in 0 ..< 2 {
+		radius := target.eye_radii[side]
+		if radius <= 0 || !target.eye_round[side] {
+			continue
+		}
+		c := target.eye_centers[side]
+		for p, i in target.points {
+			if target.part[i] != .Skin && target.part[i] != .Attached || linalg.length2(d[i]) < 1e-14 {
+				continue
+			}
+			q := p - c
+			if q.z < 0 || linalg.length(q) < radius * 0.97 || linalg.length2(q) > radius * radius * 3.2 {
+				continue
+			}
+			clear := min(linalg.length(q), radius * 1.02)
+			for step in 0 ..< 8 {
+				end := q + d[i]
+				half := q + d[i] * 0.5
+				short := max(clear - linalg.length(end), 2 * (clear - linalg.length(half)))
+				if short <= radius * (step == 0 ? 0.01 : 1e-3) {
+					break
+				}
+				d[i] += linalg.normalize0(end) * short
+			}
 		}
 	}
 }

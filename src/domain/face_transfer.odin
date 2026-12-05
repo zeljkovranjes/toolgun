@@ -413,6 +413,19 @@ face_transfer :: proc(
 		}
 		free = grown
 	}
+	// Skin with no source over it (under a chin the source does not reach,
+	// down the neck) keeps its shape but is free to follow further out, so
+	// a jaw that opens stretches the skin below it instead of being held
+	// at the chin.
+	for _ in 0 ..< 8 {
+		grown := slice.clone(free, context.temp_allocator)
+		for t, i in target.triangles {
+			if target.part[t[0]] == .Skin && paired.offsets[i] == paired.offsets[i + 1] && (free[t[0]] || free[t[1]] || free[t[2]]) {
+				grown[t[0]], grown[t[1]], grown[t[2]] = true, true, true
+			}
+		}
+		free = grown
+	}
 	// The rims are free whatever moves them.
 	for r in rims {
 		free[r.point] = true
@@ -462,12 +475,14 @@ face_transfer :: proc(
 			}
 		}
 	}
-	// The lids turn over the eyes; then the parts that are not skin, and
-	// the parts on the lids turn with them.
+	// The lids turn over the eyes; then the parts that are not skin, the
+	// parts on the lids riding the lid points under them, and every lid
+	// point kept clear of its eyeball.
 	openings := lid_openings(target)
+	lids_normalize(closures)
 	for si in 0 ..< len(shapes) {
 		despike(target, displacement[si])
-		lids_close(target, &openings, closures[si], displacement[si], .Skin)
+		lids_close(target, &openings, closures[si], displacement[si])
 		untangle(target, displacement[si])
 	}
 	carry_parts(&result, source_meshes, shapes, similarity, displacement)
@@ -475,8 +490,9 @@ face_transfer :: proc(
 		lips_out_of_teeth(target, displacement[si])
 	}
 	for si in 0 ..< len(shapes) {
-		lids_close(target, &openings, closures[si], displacement[si], .Attached)
+		lids_carry(target, displacement[si])
 		lids_squash(target, closures[si], displacement[si])
+		lids_clear(target, displacement[si])
 	}
 
 	// Back to each mesh's vertices, in the file's frame.
