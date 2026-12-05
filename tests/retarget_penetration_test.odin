@@ -15,7 +15,8 @@ import "../src/adapters"
 import "../src/domain"
 import "../src/usecases"
 
-// The s&box install with the Citizen addon, or "".
+// The s&box install with the Citizen addon, or "": not simply the first
+// install, which may be a saved one without the content (a source build).
 engine_with_citizen :: proc(s: usecases.Services) -> string {
 	for e in usecases.every_engine(s) {
 		if os.exists(join(e.path, "addons/citizen/Assets/models/citizen_human/human.vmdl")) {
@@ -315,9 +316,11 @@ walks_gain_no_pops_from_the_contact_passes :: proc(t: ^testing.T) {
 // bound, or the motion's own turn plus the bound where the motion turns
 // faster (as corpus_corrections_change_smoothly measures): the goal is 2
 // degrees for the Soldier's clips and 3 for the others, and a bound above it
-// is what the clip reaches now. Steps 3 and 4 smoothed (a box filter, until
-// they were fitted over time as step 5's corrections are) and step 5 fitted
-// as if the clip ended there, so the corrections jumped 11 degrees between
+// is what the clip reaches now (CMU 02_08 stays within 12 and 12.5 degrees on
+// Linux x86-64 and reaches 12.4 and 12.8 on an M1 Mac, whose floating point
+// differs in the last bits). Steps 3 and 4 smoothed (a box filter, until they
+// were fitted over time as step 5's corrections are) and step 5 fitted as if
+// the clip ended there, so the corrections jumped 11 degrees between
 // the Soldier run's last frame and its first; step 5 eased a foot's rise from
 // its last fit's, spreading it until a foot one frame put into the floor
 // stood 2 cm up the whole clip and bent its knee back and forth with the
@@ -350,7 +353,7 @@ corrections_change_smoothly :: proc(t: ^testing.T) {
 		{SOLDIER, "Run", 2, 2},
 		{SOLDIER, "Walk", 4, 4},
 		{"/tmp/toolgun-fixtures/mixamo/mixamo_walk.fbx", "", 3, 3},
-		{"/tmp/toolgun-fixtures/kimodo/ue5-anims/manny_cmu_02_08_walk.glb", "", 12, 12.5},
+		{"/tmp/toolgun-fixtures/kimodo/ue5-anims/manny_cmu_02_08_walk.glb", "", 13, 13},
 	}
 	for bound in bounds {
 		if !os.exists(bound.path) {

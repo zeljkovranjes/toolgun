@@ -45,15 +45,6 @@ worst_twist :: proc(bones: []domain.Rig_Bone) -> (name: string, distance: f32, c
 	return
 }
 
-@(private = "file")
-engine_of :: proc(s: usecases.Services) -> (string, bool) {
-	engines := usecases.every_engine(s)
-	if len(engines) == 0 {
-		return "", false
-	}
-	return engines[0].path, true
-}
-
 // The references' twist bones rest on their limbs, where the stock skin was
 // bound: the female _REF.fbx binds parts of its mesh moved off the origin,
 // which once put her bones' rest far from their bind (a forearm twist above
@@ -66,8 +57,8 @@ rig_reference_twist_bones_lie_on_their_limbs :: proc(t: ^testing.T) {
 	context.allocator = virtual.arena_allocator(&arena)
 
 	s := adapters.os_services()
-	engine, has_engine := engine_of(s)
-	if !has_engine {
+	engine := engine_with_citizen(s)
+	if engine == "" {
 		return
 	}
 	for kind in ([?]domain.Rig_Profile_Kind{.Human_Female, .Human_Male, .Citizen}) {
@@ -93,8 +84,8 @@ rig_fitted_helpers_stay_inside_their_limbs :: proc(t: ^testing.T) {
 
 	s := adapters.os_services()
 	path := "/tmp/toolgun-fixtures/rigger/non_dense/stripped/Michelle.glb"
-	engine, has_engine := engine_of(s)
-	if !has_engine || !os.exists(path) {
+	engine := engine_with_citizen(s)
+	if engine == "" || !os.exists(path) {
 		return
 	}
 	domain.rig_cpu_count = os.get_processor_core_count()
