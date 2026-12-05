@@ -717,7 +717,7 @@ build_material :: proc(im: ^Unity_Import, key: string, session: ^Material_Sessio
 		meta_text, _ := r.im.s.files.read_file(strings.concatenate({asset, ".meta"}, context.temp_allocator), context.temp_allocator)
 		t := uf.read_texture_meta(string(meta_text))
 		return {path = asset, normal = t.normal_map, flip = t.flip_green, srgb = t.srgb}
-	}, &r)
+	}, &r, im.src.gamma)
 	if m.name == "" {
 		m.name = filepath.stem(path)
 	}

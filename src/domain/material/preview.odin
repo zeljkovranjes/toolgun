@@ -100,12 +100,21 @@ preview_ball :: proc(m: Material, maps: Preview_Maps, flip_y: bool, size: int, l
 			fill := max(0, shading.y * 0.5 + 0.5)
 			ambient := (albedo * (1 - metal) + f0 * (1 - rough * 0.7)) * (0.08 + 0.14 * fill) * ao
 			c := (diffuse + spec) * 1.1 + ambient
+			emission := m.emissive_color * m.emissive_strength
 			if has(m.emissive) && maps.emissive.width > 0 {
 				p := sample(maps.emissive, u, v)
-				c += [3]f32{SRGB_TO_LINEAR[p[0]], SRGB_TO_LINEAR[p[1]], SRGB_TO_LINEAR[p[2]]} * m.emissive_color * m.emissive_strength
-			} else if !has(m.emissive) {
-				c += m.emissive_color * m.emissive_strength
+				if m.emissive_gamma {
+					emission *= {f32(p[0]), f32(p[1]), f32(p[2])} / 255
+				} else {
+					emission *= {SRGB_TO_LINEAR[p[0]], SRGB_TO_LINEAR[p[1]], SRGB_TO_LINEAR[p[2]]}
+				}
+			} else if has(m.emissive) {
+				emission = {}
 			}
+			if m.emissive_gamma {
+				emission = gamma_emission({linear_to_srgb(albedo.r), linear_to_srgb(albedo.g), linear_to_srgb(albedo.b)}, emission)
+			}
+			c += emission
 			// Highlights roll off above a knee on the brightest channel, which
 			// keeps their hue.
 			peak := max(c.r, c.g, c.b)

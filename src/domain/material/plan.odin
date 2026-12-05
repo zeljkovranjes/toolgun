@@ -29,6 +29,11 @@ Job :: struct {
 	// Colour or metalness baked from specular-glossiness (inputs 0 and 1).
 	spec_gloss:      bool,
 	specular_factor: [3]f32,
+	// Unity's gamma-space emission colour: the emission map (inputs 0, white
+	// without one) is baked against the colour map (inputs 1) times factor,
+	// over gamma_scale (gamma_emission).
+	gamma_emission:  [3]f32,
+	gamma_scale:     f32,
 	size:            int,
 	format:          Image_Format,
 	// Written byte for byte from inputs[0]: nothing to change.
@@ -132,7 +137,7 @@ texture_base :: proc(m: Material, j: Job) -> string {
 
 @(private)
 job_key :: proc(j: Job) -> string {
-	return fmt.tprintf("%v|%v|%v|%v|%v|%v|%v|%v|%v|%v|%v|%v|%v|%v|%v", j.slot, j.inputs, j.maps, j.factor, j.strength, j.keep_alpha, j.bake_tint, j.flatten, j.normal_mode, j.convention, j.bump, j.spec_gloss, j.specular_factor, j.size, j.format)
+	return fmt.tprintf("%v|%v|%v|%v|%v|%v|%v|%v|%v|%v|%v|%v|%v|%v|%v|%v|%v", j.slot, j.inputs, j.maps, j.factor, j.strength, j.keep_alpha, j.bake_tint, j.flatten, j.normal_mode, j.convention, j.bump, j.spec_gloss, j.specular_factor, j.gamma_emission, j.gamma_scale, j.size, j.format)
 }
 
 // Adds a material: its target, blend and texture jobs (shared with earlier
@@ -178,7 +183,7 @@ add_material :: proc(batch: ^Batch, m: Material, options: Options, o: Override, 
 		j.size = j.size
 		j.format = options.format
 		// Unchanged: one file, read whole, nothing baked, at a size it already fits.
-		plain := j.inputs[1] == "" && !j.spec_gloss && !j.bump && !j.keep_alpha && !j.flatten && j.maps[0].low == 0 && j.maps[0].high == 1 && !j.maps[0].invert && j.factor == {1, 1, 1, 1} && j.strength == 1 && !options.reencode
+		plain := j.inputs[1] == "" && !j.spec_gloss && !j.bump && !j.keep_alpha && !j.flatten && j.gamma_scale == 0 && j.maps[0].low == 0 && j.maps[0].high == 1 && !j.maps[0].invert && j.factor == {1, 1, 1, 1} && j.strength == 1 && !options.reencode
 		switch j.slot {
 		case .Color, .Emissive:
 			plain &&= j.maps[0].channel == .RGB && !j.bake_tint
@@ -276,8 +281,12 @@ add_material :: proc(batch: ^Batch, m: Material, options: Options, o: Override, 
 	if has(m.height) && (t == .Terrain || t == .Decal) {
 		add(batch, &p, grey_job(.Height, m.height, 1, size), folder, asset_folder, options, info, info_data)
 	}
-	if has(m.emissive) && (t == .Complex || t == .Decal) && m.emissive_strength > 0 {
-		add(batch, &p, {slot = .Emissive, inputs = {m.emissive.file, "", ""}, maps = {m.emissive, {}, {}}, factor = 1, strength = 1, size = size}, folder, asset_folder, options, info, info_data)
+	if (t == .Complex || t == .Decal) && m.emissive_strength > 0 {
+		if m.emissive_gamma && (has(m.emissive) || has(m.color)) {
+			add(batch, &p, {slot = .Emissive, inputs = {m.emissive.file, m.color.file, ""}, maps = {m.emissive, m.color, {}}, factor = m.color_factor, strength = 1, gamma_emission = m.emissive_color * m.emissive_strength, gamma_scale = gamma_emission_scale(m), size = size}, folder, asset_folder, options, info, info_data)
+		} else if has(m.emissive) {
+			add(batch, &p, {slot = .Emissive, inputs = {m.emissive.file, "", ""}, maps = {m.emissive, {}, {}}, factor = 1, strength = 1, size = size}, folder, asset_folder, options, info, info_data)
+		}
 	}
 	append(&batch.plans, p)
 }

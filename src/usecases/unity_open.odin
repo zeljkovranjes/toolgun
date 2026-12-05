@@ -40,6 +40,10 @@ Unity_Source :: struct {
 	name:     string,
 	version:  uf.Version,
 	pipeline: ui.Pipeline,
+	// The project renders in gamma space: ProjectSettings' m_ActiveColorSpace
+	// 0, or, without it (a package, a bare folder), the built-in pipeline,
+	// whose default it is.
+	gamma:    bool,
 	// Asset path by guid, and each asset's .meta read when first needed.
 	guids:    map[string]string,
 	metas:    map[string]uf.Meta,
@@ -178,6 +182,12 @@ unity_open :: proc(s: Services, path: string, progress: ^Progress = nil, ripper_
 			src.pipeline = .High_Definition
 		case strings.contains(string(text), "render-pipelines.universal"), strings.contains(string(text), "render-pipelines.lightweight"):
 			src.pipeline = .Universal
+		}
+	}
+	src.gamma = src.pipeline == .Builtin
+	if text, read := s.files.read_file(join({root, "ProjectSettings", "ProjectSettings.asset"}, context.temp_allocator), context.temp_allocator); read {
+		if linear, found := uf.read_color_space(string(text)); found {
+			src.gamma = !linear
 		}
 	}
 	stage = time.tick_now()

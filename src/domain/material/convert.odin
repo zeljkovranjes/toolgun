@@ -86,7 +86,11 @@ make_texture :: proc(j: ^Job, inputs: [3]Image, allocator := context.allocator) 
 			built = make_color(inputs[0], j.maps[0], factor, opacity, opacity_map, j.keep_alpha, context.temp_allocator)
 		}
 	case .Emissive:
-		built = make_color(inputs[0], j.maps[0], 1, {}, {}, false, context.temp_allocator)
+		if j.gamma_scale > 0 {
+			built = make_gamma_emission(inputs[0], inputs[1], j.factor.rgb, j.gamma_emission, j.gamma_scale, context.temp_allocator)
+		} else {
+			built = make_color(inputs[0], j.maps[0], 1, {}, {}, false, context.temp_allocator)
+		}
 	case .Normal:
 		flip, detected, confidence := normal_flip(j^, inputs[0])
 		j.result.detected, j.result.confidence, j.result.flipped = detected, confidence, flip

@@ -89,6 +89,17 @@ read_texture_meta :: proc(text: string) -> Texture_Meta {
 	return t
 }
 
+// The colour space ProjectSettings.asset (text) sets: m_ActiveColorSpace 1
+// is linear, 0 gamma; found is false without the key (a binary file).
+read_color_space :: proc(text: string) -> (linear: bool, found: bool) {
+	at := strings.index(text, "m_ActiveColorSpace:")
+	if at < 0 {
+		return false, false
+	}
+	rest := strings.trim_left_space(text[at + len("m_ActiveColorSpace:"):])
+	return strings.has_prefix(rest, "1"), true
+}
+
 // The name a .shader file declares (`Shader "Universal Render Pipeline/Lit"`),
 // or a Shader Graph's path; "" when neither is found.
 shader_name :: proc(text: string) -> string {

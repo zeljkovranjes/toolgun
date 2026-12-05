@@ -272,6 +272,34 @@ make_spec_gloss :: proc(diffuse: Image, specular: Image, m: Material, allocator 
 	return
 }
 
+// Unity's gamma-space emission baked to linear (gamma_emission): per pixel
+// the emission map (sRGB, white without one) times emission (gamma) over the
+// colour map (sRGB, white without one) times color_factor (linear), as
+// sRGB over scale.
+@(optimization_mode = "favor_size")
+make_gamma_emission :: proc(emissive: Image, color: Image, color_factor: [3]f32, emission: [3]f32, scale: f32, allocator := context.allocator) -> Image {
+	w, h := build_size(emissive, color)
+	out := new_image(w, h, allocator)
+	for y in 0 ..< h {
+		for x in 0 ..< w {
+			albedo := color_factor
+			if color.pixels != nil {
+				p := at(color, x, y, w, h)
+				albedo *= {SRGB_TO_LINEAR[p[0]], SRGB_TO_LINEAR[p[1]], SRGB_TO_LINEAR[p[2]]}
+			}
+			e := emission
+			if emissive.pixels != nil {
+				p := at(emissive, x, y, w, h)
+				e *= {f32(p[0]), f32(p[1]), f32(p[2])} / 255
+			}
+			v := gamma_emission({linear_to_srgb(albedo.r), linear_to_srgb(albedo.g), linear_to_srgb(albedo.b)}, e) / scale
+			o := out.pixels[(y * w + x) * 4:][:4]
+			o[0], o[1], o[2], o[3] = to_srgb_byte(v.r), to_srgb_byte(v.g), to_srgb_byte(v.b), 255
+		}
+	}
+	return out
+}
+
 // ---- measuring ---------------------------------------------------------------------------------
 
 // Whether an image is grey (R, G and B equal within a little), sampled.
