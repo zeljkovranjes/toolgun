@@ -75,7 +75,12 @@ retarget_smartport_command :: proc(s: usecases.Services, args: []string) -> int 
 	}
 	fmt.printfln("Created %s", result.model_file)
 	fmt.printfln("  model:        %s", result.model_path)
-	fmt.printfln("  graph:        %s", result.graph_path)
+	if result.graph_path != "" {
+		fmt.printfln("  graph:        %s", result.graph_path)
+	}
+	if result.graph2_path != "" {
+		fmt.printfln("  AnimGraph2:   %s", result.graph2_path)
+	}
 	if result.retargeted {
 		fmt.printfln("  clips:        retargeted, motion scaled by %.3f", result.motion_scale)
 	} else {

@@ -25,6 +25,7 @@ import "../formats/dmx"
 import "../formats/kv3"
 import "../formats/model"
 import "../formats/resource"
+import "../jsondoc"
 
 Smartport_Mode :: enum u8 {
 	Setup,
@@ -42,7 +43,9 @@ Smartport_Request :: struct {
 	// An asset folder in the target's project, and the new model's name.
 	folder:  string,
 	name:    string,
-	// The source's graph (asset path); "" for the one its model names.
+	// The source's graph (asset path): its AnimGraph1 .vanmgrph, or an
+	// AnimGraph2 .ag (a model's AnimGraph2 graph is often assigned on its
+	// renderer, not in the model); "" for the ones its model names.
 	graph:   string,
 	// Folders holding assets by asset path, searched before the source's and
 	// target's own (their projects, the install's addons).
@@ -89,10 +92,12 @@ Smartport_Pair :: struct {
 }
 
 Smartport_Result :: struct {
-	// The new model's file and asset path, its graph's asset path.
+	// The new model's file and asset path, its graphs' asset paths ("" for a
+	// graph system it does not use).
 	model_file:   string,
 	model_path:   string,
 	graph_path:   string,
+	graph2_path:  string,
 	// Asset paths of every file written.
 	files:        []string,
 	sequences:    []string,
@@ -107,14 +112,14 @@ Smartport_Result :: struct {
 	warnings:     []string,
 }
 
-@(private = "file")
+@(private)
 Smartport_Files :: struct {
 	s:     Services,
 	roots: []string,
 }
 
 // An asset's editable source, by asset path.
-@(private = "file")
+@(private)
 source_text :: proc(f: ^Smartport_Files, path: string) -> (text: string, ok: bool) {
 	file := resolve(f.s, f.roots, path)
 	if file == "" {
@@ -125,7 +130,7 @@ source_text :: proc(f: ^Smartport_Files, path: string) -> (text: string, ok: boo
 }
 
 // An asset's compiled file, by asset path (with or without _c).
-@(private = "file")
+@(private)
 compiled_file :: proc(f: ^Smartport_Files, path: string) -> string {
 	p := path
 	if strings.has_suffix(strings.to_lower(p, context.temp_allocator), "_c") {
@@ -134,7 +139,7 @@ compiled_file :: proc(f: ^Smartport_Files, path: string) -> string {
 	return resolve(f.s, f.roots, strings.concatenate({p, "_c"}, context.temp_allocator))
 }
 
-@(private = "file")
+@(private)
 read_document :: proc(text, what: string) -> (doc: kv3.Document, error: string) {
 	doc, error = kv3.parse_document(text)
 	if error != "" {
@@ -229,6 +234,7 @@ Smartport_Output :: struct {
 	assets, target_file, target_asset: string,
 	folder, name:                       string,
 	model_path, data_folder, graph_path: string,
+	graph2_path:                        string,
 	model_file:                         string,
 }
 
@@ -261,6 +267,7 @@ smartport_output :: proc(s: Services, request: Smartport_Request, allocator := c
 	o.model_path = fmt.aprintf("%s/%s.vmdl", o.folder, o.name)
 	o.data_folder = fmt.aprintf("%s/%s_smart_port", o.folder, o.name)
 	o.graph_path = fmt.aprintf("%s/graphs/%s.vanmgrph", o.data_folder, o.name)
+	o.graph2_path = fmt.aprintf("%s/graphs/%s.ag", o.data_folder, o.name)
 	o.model_file = join({o.assets, o.model_path})
 	data_root := join({o.assets, o.data_folder}, context.temp_allocator)
 	if s.files.kind(o.model_file) != .Missing || s.files.kind(strings.concatenate({o.model_file, "_c"}, context.temp_allocator)) != .Missing || s.files.kind(data_root) != .Missing {
@@ -297,9 +304,6 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 			sync.atomic_store(&p.total, total)
 		}
 	}
-	cancelled :: proc(p: ^Smartport_Progress) -> bool {
-		return p != nil && sync.atomic_load(&p.cancelled)
-	}
 	set_stage(progress, .Reading)
 	warnings := make([dynamic]string)
 
@@ -308,7 +312,7 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 		return {}, output_error
 	}
 	assets, target_file, target_asset := o.assets, o.target_file, o.target_asset
-	model_path, data_folder, graph_path, model_file := o.model_path, o.data_folder, o.graph_path, o.model_file
+	model_path, data_folder, model_file := o.model_path, o.data_folder, o.model_file
 	// A port that fails or is cancelled takes back what it wrote: its new
 	// folder (nothing else is in it) and the model, if it got that far.
 	started := false
@@ -344,9 +348,6 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 	if model_error != "" {
 		return {}, fmt.aprintf("%s: %s", source_file, model_error)
 	}
-	if len(m.animations) == 0 {
-		return {}, "The source has no animations."
-	}
 	source := smartport_compiled_skeleton(m)
 
 	target_bytes, target_ok := s.files.read_file(target_file, allocator)
@@ -368,54 +369,102 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 		return {}, units_error
 	}
 
-	// The graph that drives the port: the source's (Setup) or the target's (Add).
-	graph_owner := request.mode == .Setup ? "source" : "target"
-	graph_asset := request.graph
+	// The graphs: the source's (its AnimGraph2 .ag, when it has one, beside or
+	// instead of its .vanmgrph) and, adding clips, the target's, whose graph
+	// system the port follows.
+	requested, _ := strings.replace_all(request.graph, `\`, "/")
+	source_graph2 := ""
+	graph_asset := ""
+	if strings.has_suffix(strings.to_lower(requested, context.temp_allocator), ".ag") {
+		source_graph2 = requested
+	} else if requested != "" && request.mode == .Setup {
+		graph_asset = requested
+	}
+	for r in m.resource.references {
+		lower := strings.to_lower(r, context.temp_allocator)
+		if source_graph2 == "" && strings.has_suffix(lower, ".ag") {
+			source_graph2 = r
+		}
+		if request.mode == .Setup && graph_asset == "" && strings.has_suffix(lower, ".vanmgrph") {
+			graph_asset = r
+		}
+	}
+	target_graph2 := ""
 	if request.mode == .Add {
+		target_graph2 = kv3.text_of(domain.vmdl_root(&target_doc), domain.ANIMGRAPH2_VMDL_KEY)
+		target_graph2, _ = strings.replace_all(target_graph2, `\`, "/")
 		graph_asset = kv3.text_of(domain.vmdl_root(&target_doc), "anim_graph_name")
-		if graph_asset == "" {
+		if graph_asset == "" && target_graph2 == "" {
 			return {}, "The target needs a working animation graph to extend; use the source's setup instead."
 		}
-	} else if graph_asset == "" {
-		for r in m.resource.references {
-			if strings.has_suffix(strings.to_lower(r, context.temp_allocator), ".vanmgrph") {
-				graph_asset = r
-				break
-			}
-		}
-		if graph_asset == "" {
-			return {}, "The source has no animation graph (AnimGraph1 .vanmgrph); its AnimGraph2 graphs are not ported."
-		}
+	} else if graph_asset == "" && source_graph2 == "" {
+		return {}, "The source has no animation graph (an AnimGraph1 .vanmgrph or an AnimGraph2 .ag)."
+	}
+	if len(m.animations) == 0 && source_graph2 == "" {
+		return {}, "The source has no animations."
 	}
 	graph_asset, _ = strings.replace_all(graph_asset, `\`, "/")
-	graph_text, graph_found := source_text(&files, graph_asset)
-	if !graph_found {
-		compiled := compiled_file(&files, graph_asset)
-		if compiled == "" {
-			return {}, fmt.aprintf("The %s's animation graph is not in the content roots: %s", graph_owner, graph_asset)
+	// The AnimGraph1 graph the port writes: the source's (Setup) or the
+	// target's extended (Add), none for an AnimGraph2 target.
+	has_graph := graph_asset != "" && (request.mode == .Setup || target_graph2 == "")
+	graph: kv3.Document
+	if has_graph {
+		graph_owner := request.mode == .Setup ? "source" : "target"
+		graph_text, graph_found := source_text(&files, graph_asset)
+		if !graph_found {
+			compiled := compiled_file(&files, graph_asset)
+			if compiled == "" {
+				return {}, fmt.aprintf("The %s's animation graph is not in the content roots: %s", graph_owner, graph_asset)
+			}
+			data, ok := s.files.read_file(compiled, allocator)
+			if !ok {
+				return {}, fmt.aprintf("cannot read %s", compiled)
+			}
+			r, read_error := resource.read(data)
+			if read_error != "" {
+				return {}, fmt.aprintf("%s: %s", compiled, read_error)
+			}
+			text, text_error := resource.data_text(r)
+			if text_error != "" {
+				return {}, fmt.aprintf("%s: %s", compiled, text_error)
+			}
+			graph_text = text
 		}
-		data, ok := s.files.read_file(compiled, allocator)
-		if !ok {
-			return {}, fmt.aprintf("cannot read %s", compiled)
+		graph_error: string
+		if graph, graph_error = read_document(graph_text, graph_asset); graph_error != "" {
+			return {}, graph_error
 		}
-		r, read_error := resource.read(data)
-		if read_error != "" {
-			return {}, fmt.aprintf("%s: %s", compiled, read_error)
-		}
-		text, text_error := resource.data_text(r)
-		if text_error != "" {
-			return {}, fmt.aprintf("%s: %s", compiled, text_error)
-		}
-		graph_text = text
 	}
-	graph, graph_error := read_document(graph_text, graph_asset)
-	if graph_error != "" {
-		return {}, graph_error
+	// AnimGraph2 compiles a graph only from its .ag source.
+	graph2: jsondoc.Value
+	if source_graph2 != "" {
+		text, found := source_text(&files, source_graph2)
+		if !found {
+			return {}, fmt.aprintf("The source's AnimGraph2 graph %s has no editable .ag source, only its compiled file, so Smart Port can't port it.", source_graph2)
+		}
+		parse_error: string
+		if graph2, parse_error = domain.animgraph2_parse(text); parse_error != "" {
+			return {}, fmt.aprintf("%s: %s", source_graph2, parse_error)
+		}
+	}
+	target_graph: jsondoc.Value
+	if target_graph2 != "" {
+		text, found := source_text(&files, target_graph2)
+		if !found {
+			return {}, fmt.aprintf("The target's AnimGraph2 graph %s has no editable .ag source, only its compiled file, so Smart Port can't extend it.", target_graph2)
+		}
+		parse_error: string
+		if target_graph, parse_error = domain.animgraph2_parse(text); parse_error != "" {
+			return {}, fmt.aprintf("%s: %s", target_graph2, parse_error)
+		}
+		if missing := ag2_target_source_error(&files, target_graph2, target_graph); missing != "" {
+			return {}, missing
+		}
 	}
 
 	// Subgraphs the graph reaches, for IK goals.
 	subgraphs := make([dynamic]kv3.Document)
-	if request.mode == .Setup {
+	if request.mode == .Setup && has_graph {
 		seen := make(map[string]bool, context.temp_allocator)
 		queue := make([dynamic]string, context.temp_allocator)
 		append(&queue, ..domain.smartport_subgraph_references(&graph.root))
@@ -452,12 +501,19 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 		}
 		attachment_bones: [dynamic]string
 		if request.mode == .Setup {
-			if e := domain.smartport_ik_targets(&m.keyvalues, bone_names, &graph.root, &goals); e != "" {
-				return {}, e
-			}
-			for &sub in subgraphs {
-				if e := domain.smartport_ik_targets(&m.keyvalues, bone_names, &sub.root, &goals); e != "" {
+			// An AnimGraph2 source's IK goals are its .ag's.
+			if source_graph2 != "" {
+				if e := ag2_ik_goals(graph2, source, &goals); e != "" {
 					return {}, e
+				}
+			} else {
+				if e := domain.smartport_ik_targets(&m.keyvalues, bone_names, &graph.root, &goals); e != "" {
+					return {}, e
+				}
+				for &sub in subgraphs {
+					if e := domain.smartport_ik_targets(&m.keyvalues, bone_names, &sub.root, &goals); e != "" {
+						return {}, e
+					}
 				}
 			}
 			attachment_bones = smartport_attachment_bones(m)
@@ -481,7 +537,7 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 		}
 		rig = new_clone(made)
 	}
-	if cancelled(progress) {
+	if sync_cancelled(progress) {
 		return {}, "Cancelled."
 	}
 
@@ -492,8 +548,9 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 	rebase := make(map[string]string)
 	written := make([dynamic]string)
 	clips := make([dynamic]domain.Smartport_Clip)
+	sequence_additive := make([]bool, len(m.animations))
 	for a, i in m.animations {
-		if cancelled(progress) {
+		if sync_cancelled(progress) {
 			return {}, "Cancelled."
 		}
 		relative := recovered.files[i]
@@ -506,11 +563,10 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 		if additive.error != "" {
 			return {}, additive.error
 		}
+		sequence_additive[i] = additive.additive
 		append(&written, asset)
 		append(&clips, domain.Smartport_Clip{a.name, a.looping, additive.additive, a.hidden || a.worldspace})
-		if progress != nil {
-			sync.atomic_add(&progress.done, 1)
-		}
+		sync_add_done(progress)
 	}
 	// The recovered text as the library reads it back: six decimals.
 	source_doc, source_doc_error := kv3.parse_document(kv3.write_document(recovered.vmdl, .Six_Decimals))
@@ -519,8 +575,18 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 	}
 	domain.smartport_rebase(&source_doc.root, rebase, true)
 	domain.smartport_to_source_units(&source_doc.root, units)
+	reader := Ag2_Reader{files = &files, skeletons = make(map[string]^resource.Skeleton2)}
+	if request.mode == .Add && source_graph2 != "" {
+		// The clips an AnimGraph2 source's graph plays join its sequences.
+		e := smartport_graph2_sequences(&reader, graph2, &source_doc, assets, data_folder, rig, source, rig != nil ? rig.target : target, units, &clips, &written, progress)
+		if e != "" {
+			return {}, e
+		}
+	}
 
 	set_stage(progress, .Graph)
+	graph_path := has_graph ? o.graph_path : ""
+	graph2_path := ""
 	with_skeleton, with_error := domain.smartport_with_skeleton(target_doc, target, units)
 	if with_error != "" {
 		return {}, with_error
@@ -544,34 +610,47 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 			vmdl = domain.smartport_align_influences(rig, vmdl, source_doc)
 		}
 		vmdl = domain.smartport_keep_target_entries(vmdl, target_doc, request.keep, &warnings)
-		if rig != nil {
-			reader := domain.Subgraph_Reader{&files, proc(data: rawptr, path: string) -> (doc: kv3.Document, ok: bool) {
-				text, found := source_text((^Smartport_Files)(data), path)
-				if !found {
-					return {}, false
+		if has_graph {
+			if rig != nil {
+				subgraph_reader := domain.Subgraph_Reader{&files, proc(data: rawptr, path: string) -> (doc: kv3.Document, ok: bool) {
+					text, found := source_text((^Smartport_Files)(data), path)
+					if !found {
+						return {}, false
+					}
+					parse_error: string
+					doc, parse_error = kv3.parse_document(text)
+					return doc, parse_error == ""
+				}}
+				copy := domain.smartport_rebase_graph(graph, rig.bone_names, subgraph_reader, fmt.tprintf("%s/graphs/subgraphs", data_folder))
+				graph = copy.graph
+				for path, doc in copy.subgraphs {
+					outputs[path] = doc
 				}
-				parse_error: string
-				doc, parse_error = kv3.parse_document(text)
-				return doc, parse_error == ""
-			}}
-			copy := domain.smartport_rebase_graph(graph, rig.bone_names, reader, fmt.tprintf("%s/graphs/subgraphs", data_folder))
-			graph = copy.graph
-			for path, doc in copy.subgraphs {
-				outputs[path] = doc
+				for path in copy.unread {
+					append(&warnings, fmt.aprintf("Subgraph %s has no editable source in the content roots; it still names the source's bones.", path))
+				}
 			}
-			for path in copy.unread {
-				append(&warnings, fmt.aprintf("Subgraph %s has no editable source in the content roots; it still names the source's bones.", path))
+			copied, copy_error := domain.stock_graph_copy_for_model(graph, model_path)
+			if copy_error != "" {
+				return {}, copy_error
 			}
+			outputs[graph_path] = copied
 		}
-		copied, copy_error := domain.stock_graph_copy_for_model(graph, model_path)
-		if copy_error != "" {
-			return {}, copy_error
+		if source_graph2 != "" {
+			// The source's .ag, rebased onto a skeleton and clips made for the target.
+			graph2_path = o.graph2_path
+			e := smartport_port_graph2(&reader, &m, graph2, &vmdl, assets, model_path, data_folder, o.name, graph2_path, rig, source, target, units, sequence_additive, &written, progress)
+			if e != "" {
+				return {}, e
+			}
+			kv3.set(domain.vmdl_root(&vmdl), domain.ANIMGRAPH2_VMDL_KEY, kv3.make_string(graph2_path))
 		}
-		outputs[graph_path] = copied
 	} else {
 		names: map[string]string
 		merge_error: string
-		vmdl, names, merge_error = domain.smartport_merge_model(with_skeleton, vmdl, graph_path)
+		// An AnimGraph2 target keeps its AnimGraph1 graph, if it has one,
+		// beside the extended .ag.
+		vmdl, names, merge_error = domain.smartport_merge_model(with_skeleton, vmdl, target_graph2 == "" ? graph_path : graph_asset)
 		if merge_error != "" {
 			return {}, merge_error
 		}
@@ -582,13 +661,22 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 				append(&playable, renamed)
 			}
 		}
-		extend_error: string
-		ext: kv3.Document
-		ext, parameter, extend_error = domain.smartport_extend_graph(graph, model_path, playable[:])
-		if extend_error != "" {
-			return {}, extend_error
+		if target_graph2 != "" {
+			graph2_path = o.graph2_path
+			kv3.set(domain.vmdl_root(&vmdl), domain.ANIMGRAPH2_VMDL_KEY, kv3.make_string(graph2_path))
+			extend_error: string
+			if parameter, extend_error = smartport_extend_graph2_files(&files, target_graph, &vmdl, assets, model_path, data_folder, graph2_path, playable[:], units, &written); extend_error != "" {
+				return {}, extend_error
+			}
+		} else {
+			extend_error: string
+			ext: kv3.Document
+			ext, parameter, extend_error = domain.smartport_extend_graph(graph, model_path, playable[:])
+			if extend_error != "" {
+				return {}, extend_error
+			}
+			outputs[graph_path] = ext
 		}
-		outputs[graph_path] = ext
 	}
 
 	set_stage(progress, .Writing)
@@ -598,7 +686,7 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 		}
 		append(&written, path)
 	}
-	if request.mode == .Add {
+	if request.mode == .Add && target_graph2 == "" {
 		guide := fmt.aprintf("%s/clips.txt", data_folder)
 		if !write_text_file(s, join({assets, guide}), domain.smartport_clip_guide(parameter, playable[:])) {
 			return {}, fmt.aprintf("cannot write %s", guide)
@@ -614,7 +702,8 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 	result = {
 		model_file   = model_file,
 		model_path   = model_path,
-		graph_path   = graph_path,
+		graph_path   = request.mode == .Add && target_graph2 != "" ? "" : graph_path,
+		graph2_path  = graph2_path,
 		files        = written[:],
 		sequences    = domain.smartport_sequences(vmdl),
 		retargeted   = rig != nil,
@@ -636,7 +725,29 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 	return result, ""
 }
 
-@(private = "file")
+// Whether a port was asked to stop.
+@(private)
+sync_cancelled :: proc(p: ^Smartport_Progress) -> bool {
+	return p != nil && sync.atomic_load(&p.cancelled)
+}
+
+// Starts counting a stage's items anew.
+@(private)
+sync_store_total :: proc(p: ^Smartport_Progress, total: int) {
+	if p != nil {
+		sync.atomic_store(&p.done, 0)
+		sync.atomic_store(&p.total, total)
+	}
+}
+
+@(private)
+sync_add_done :: proc(p: ^Smartport_Progress) {
+	if p != nil {
+		sync.atomic_add(&p.done, 1)
+	}
+}
+
+@(private)
 write_text_file :: proc(s: Services, path, text: string) -> bool {
 	if !s.files.make_directory(filepath.dir(path)) {
 		return false
