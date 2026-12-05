@@ -127,11 +127,34 @@ twin_code :: proc(program: ^Program, part: ^Part, pp: Plan_Part, edits: ^[dynami
 		for f in u.functions {
 			if f.name == h.name && f.owner == "" {
 				end := u.tokens[f.last].start + 1
-				append(edits, Edit{Site{0, end, end}, h.code})
+				append(edits, Edit{Site{0, end, end}, twin_for(u, f, h.code)})
 				return
 			}
 		}
 	}
+}
+
+// A twin's code taking its texture as the helper's own first parameter does
+// (Shader Graph writes MaterialTexture2D in a Slang surface, Texture2D in VFX).
+@(private)
+twin_for :: proc(u: ^hlsl.Unit, f: hlsl.Function, code: string) -> string {
+	for k := f.first - 1; k > 0; k -= 1 {
+		if u.tokens[k].text != f.name || k + 2 >= len(u.tokens) || u.tokens[k + 1].text != "(" {
+			continue
+		}
+		// The first parameter's tokens up to its name: `in MaterialTexture2D`.
+		comma := k + 2
+		for comma < f.first && u.tokens[comma].text != "," && u.tokens[comma].text != ")" {
+			comma += 1
+		}
+		if comma - 1 <= k + 2 {
+			break
+		}
+		declared := strings.trim_space(u.source[u.tokens[k + 2].start:u.tokens[comma - 1].start])
+		out, _ := strings.replace_all(code, "in Texture2D tTex", fmt.tprintf("%s tTex", declared))
+		return out
+	}
+	return code
 }
 
 // Right after COMMON's brace, else PS's, else CS's; in a Slang module, right
@@ -176,7 +199,7 @@ header_text :: proc(plan: Plan, n: Names, slang: bool) -> string {
 		// A surface has no dynamic combos: the tier is a specialization
 		// constant, so each tier's pipeline folds the picks and drops the rest.
 		strings.write_string(&b, "\t// A specialization constant: each tier's pipeline keeps only its own branch of each pick.\n")
-		fmt.sbprintf(&b, "\t[Attribute( \"%s\" ), Specialize] int %s = 3;\n", n.attribute, n.attribute)
+		fmt.sbprintf(&b, "\t[Attribute( \"%s\" ), Specialized] int %s = 3;\n", n.attribute, n.attribute)
 		fmt.sbprintf(&b, "\t#define %s( lowest, low, medium, high ) ( %s <= 0 ? ( lowest ) : %s == 1 ? ( low ) : %s == 2 ? ( medium ) : ( high ) )\n", n.pick, q, q, q)
 		return strings.to_string(b)
 	}

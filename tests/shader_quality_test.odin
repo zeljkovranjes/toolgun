@@ -112,7 +112,7 @@ GRAPH_SURFACE :: `// RockLayers: a surface ShaderGraph generated from its graph.
 import sbox.surface.v1;
 #include "sbox/procedural.slangh"
 
-float4 TexTriplanar_Color( in Texture2D tTex, in SamplerState sSampler, float3 vPosition, float3 vNormal )
+float4 TexTriplanar_Color( in MaterialTexture2D tTex, in SamplerState sSampler, float3 vPosition, float3 vNormal )
 {
 	float4 colX = tTex.Sample( sSampler, vPosition.yz );
 	float4 colY = tTex.Sample( sSampler, vPosition.xz );
@@ -162,8 +162,8 @@ shader_quality_tiers_a_slang_surface :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(out), 1)
 	text := out[0].text
 	testing.expect(t, strings.contains(text, "public struct RockLayers : ISurface\n{\n\t// toolgun shader quality"), "the tier opens the surface")
-	testing.expect(t, strings.contains(text, "[Attribute( \"RockLayersQuality\" ), Specialize] int RockLayersQuality = 3;"), "the tier is a specialization constant, High by default")
-	testing.expect_value(t, strings.count(text, "float4 TexTriplanar_Color_Dominant("), 1)
+	testing.expect(t, strings.contains(text, "[Attribute( \"RockLayersQuality\" ), Specialized] int RockLayersQuality = 3;"), "the tier is a specialization constant, High by default")
+	testing.expect_value(t, strings.count(text, "float4 TexTriplanar_Color_Dominant( in MaterialTexture2D tTex,"), 1)
 	testing.expect(t, strings.index(text, "float4 TexTriplanar_Color_Dominant(") > strings.index(text, "float4 TexTriplanar_Color("), "the twin follows the helper")
 	testing.expect(t, strings.contains(text, "ROCK_LAYERS_PICK( TexTriplanar_Color_Dominant( g_tRock, g_sSampler0, ( i.WorldPosition ) / 39.3701, normalize( i.WorldNormal.xyz ) ), TexTriplanar_Color( g_tRock,"), "the lowest tier reads the dominant axis only")
 	testing.expect(t, strings.contains(text, "ROCK_LAYERS_PICK( ValueNoise( ( i.TexCoord.xy ) * ( 6 ) ), VoronoiNoise("), "the lowest tier's noise is value noise")
@@ -382,7 +382,7 @@ shader_quality_writes_a_project :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(patched, "\"shaders/test_blur_quality.shader\"") && strings.contains(patched, "TestBlurQuality.Apply( Attributes );"), "the component draws the tiered shader at the tier")
 	bench := read_text(join(root, "Editor", "ShaderQuality", "TestBlurQualityBench.cs"))
 	testing.expect(t, strings.contains(bench, "GetAllComponents<Blur>()"), "the bench turns the project's component off for its baseline")
-	testing.expect(t, strings.contains(bench, "GpuProfilerStats.Enabled = true;") && strings.contains(bench, "\"high_again\""), "the bench reads the GPU profiler's passes and measures High again")
+	testing.expect(t, strings.contains(bench, "\"CollectFor\"") && strings.contains(bench, "getRow.Invoke") && strings.contains(bench, "\"high_again\""), "the bench reads the GPU profiler's passes and measures High again")
 	// The C# is written as C#: braces and interpolation holes, no formatting leftovers.
 	testing.expect(t, strings.contains(glue, "public static class TestBlurQuality\n{\n") && strings.contains(glue, "public static int Quality { get; set; } = -1;") && strings.contains(glue, "quality: {oldValue} -> {newValue}\" );\n\t}\n"), "the glue class is valid C#")
 	testing.expect(t, !strings.contains(bench, "$"), "every placeholder of the bench was filled")

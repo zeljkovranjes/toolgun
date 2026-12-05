@@ -168,13 +168,15 @@ public static class $CLASS$Bench
 		var rowCount = stats.GetProperty( "RowCount", Hidden );
 		var getRow = stats.GetMethod( "GetRow", Hidden );
 		var frameId = stats.GetProperty( "FrameId", Hidden );
-		if ( rowCount is null || getRow is null || frameId is null ) return "This s&box's GpuProfilerStats has no RowCount, GetRow and FrameId: there are no pass timings to read.";
+		// The engine turns the GPU profiler on each frame only while the dev tools want its timings: ask as the MCP's perf tools do.
+		var collectFor = stats.Assembly.GetType( "Sandbox.Diagnostics.DevTools" )?.GetMethod( "CollectFor", Hidden );
+		if ( rowCount is null || getRow is null || frameId is null || collectFor is null ) return "This s&box's GpuProfilerStats has no RowCount, GetRow and FrameId, or its DevTools no CollectFor: there are no pass timings to read.";
+		void KeepTiming() => collectFor.Invoke( null, new object[] { "rendering", 5f } );
 		show ??= Shows( scene );
 		Directory.CreateDirectory( Folder );
 		var inv = CultureInfo.InvariantCulture;
 		var before = Sandbox.ConsoleSystem.GetValue( "$CONVAR$" );
 		var target = camera.RenderTarget;
-		var profiling = GpuProfilerStats.Enabled;
 		var bitmap = new Bitmap( width, height );
 		var json = new StringBuilder();
 		json.Append( string.Format( inv, "{{\"shader\":\"$OUTPUT$\",\"width\":{0},\"height\":{1},\"when\":\"{2:yyyy-MM-dd HH:mm:ss} UTC\",\"cases\":[", width, height, DateTime.UtcNow ) );
@@ -184,13 +186,17 @@ public static class $CLASS$Bench
 		try
 		{
 			camera.RenderTarget = Texture.CreateRenderTarget( "toolgun bench", ImageFormat.RGBA8888, new Vector2( width, height ) );
-			GpuProfilerStats.Enabled = true;
+			KeepTiming();
 			foreach ( var (name, tier) in cases )
 			{
 				if ( tier < 0 && show is null ) continue;
 				Sandbox.ConsoleSystem.SetValue( "$CONVAR$", tier < 0 ? 3 : tier );
 				show?.Invoke( tier >= 0 );
-				for ( int f = 0; f < warmup; f++ ) await GameTask.Yield();
+				for ( int f = 0; f < warmup; f++ )
+				{
+					KeepTiming();
+					await GameTask.Yield();
+				}
 				var busy = new List<float>();
 				var passes = new Dictionary<string, List<float>>();
 				var frame = new Dictionary<string, float>();
@@ -198,6 +204,7 @@ public static class $CLASS$Bench
 				var last = frameId.GetValue( null );
 				for ( int guard = 0; busy.Count < frames && guard < frames * 30; guard++ )
 				{
+					KeepTiming();
 					await GameTask.Yield();
 					var id = frameId.GetValue( null );
 					if ( Equals( id, last ) ) continue;
@@ -254,7 +261,6 @@ public static class $CLASS$Bench
 		{
 			show?.Invoke( true );
 			camera.RenderTarget = target;
-			GpuProfilerStats.Enabled = profiling;
 			Sandbox.ConsoleSystem.SetValue( "$CONVAR$", before ?? "-1" );
 		}
 		json.Append( "]}" );
@@ -320,7 +326,10 @@ read_bench :: proc(text: string, allocator := context.allocator) -> (bench: Benc
 			continue
 		}
 		c := Bench_Case{name = text_of(o, "name"), tier = int(number_of(o, "tier")), frames = int(number_of(o, "frames")), image = text_of(o, "image")}
-		busy, _ := jsondoc.get(o, "busy")
+		busy, has_busy := jsondoc.get(o, "busy")
+		if !has_busy {
+			return bench, "bench.json was written by an older bench without pass timings: write the bench again (--bench) and run it"
+		}
 		c.busy = series_of(busy)
 		passes, _ := jsondoc.get(o, "passes")
 		members, _ := passes.(jsondoc.Object)
