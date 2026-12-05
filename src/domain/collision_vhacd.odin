@@ -18,6 +18,7 @@ package domain
 import "base:runtime"
 import pq "core:container/priority_queue"
 import "core:math"
+import "core:mem/virtual"
 import "core:slice"
 
 Vhacd_Options :: struct {
@@ -131,19 +132,23 @@ vhacd :: proc(positions: [][3]f32, indices: []u32, options: Vhacd_Options, alloc
 		return nil
 	}
 	inverse := 1 / extent
-	weld := make(map[[3]i64]u32, len(positions), context.temp_allocator)
-	points := make([dynamic][3]f64, 0, len(positions), context.temp_allocator)
-	index_of := make([]u32, len(positions), context.temp_allocator)
+	keys := make([][3]i32, len(positions), context.temp_allocator)
+	normalized := make([][3]f64, len(positions), context.temp_allocator)
 	for p, i in positions {
 		q := ([3]f64{f64(p.x), f64(p.y), f64(p.z)} - center) * inverse
-		key := [3]i64{i64(math.round(q.x * 1000)), i64(math.round(q.y * 1000)), i64(math.round(q.z * 1000))}
-		k, found := weld[key]
-		if !found {
-			k = u32(len(points))
-			weld[key] = k
-			append(&points, q)
+		normalized[i] = q
+		keys[i] = {i32(math.round(q.x * 1000)), i32(math.round(q.y * 1000)), i32(math.round(q.z * 1000))}
+	}
+	first := weld_keys(keys, context.temp_allocator)
+	points := make([dynamic][3]f64, 0, len(positions), context.temp_allocator)
+	index_of := make([]u32, len(positions), context.temp_allocator)
+	for f, i in first {
+		if int(f) == i {
+			index_of[i] = u32(len(points))
+			append(&points, normalized[i])
+		} else {
+			index_of[i] = index_of[f]
 		}
-		index_of[i] = k
 	}
 	tris := make([dynamic][3]u32, 0, len(indices) / 3, context.temp_allocator)
 	for t := 0; t + 2 < len(indices); t += 3 {
@@ -169,22 +174,60 @@ vhacd :: proc(positions: [][3]f32, indices: []u32, options: Vhacd_Options, alloc
 	voxel_hull_finish(&root, &volume)
 	overall := root.has_hull ? hull_volume(root.hull) : 0
 
-	// Split until every piece is complete.
+	// Heaps, one per worker: pieces split on a worker live in its heap until
+	// the hulls are made; merge costs use a scratch heap each, freed as they go.
+	workers := clamp(rig_cpu_count - 2, 1, 32)
+	arenas := make([]virtual.Arena, 2 * workers, context.temp_allocator)
+	for &a in arenas {
+		_ = virtual.arena_init_growing(&a)
+	}
+	defer for &a in arenas {
+		virtual.arena_destroy(&a)
+	}
+	scratch := arenas[workers:]
+
+	// Split until every piece is complete, each round's pieces side by side.
 	done := make([dynamic]Hull, 0, 64, context.temp_allocator)
 	pending := make([dynamic]Voxel_Hull, 0, 64, context.temp_allocator)
 	append(&pending, root)
+	Round :: struct {
+		pending: []Voxel_Hull,
+		halves:  [][2]Voxel_Hull,
+		split:   []bool,
+		stop:    bool,
+		volume:  ^Volume,
+		options: Vhacd_Options,
+		arenas:  []virtual.Arena,
+	}
 	for len(pending) > 0 {
-		next := make([dynamic]Voxel_Hull, 0, 2 * len(pending), context.temp_allocator)
-		count := len(pending) + len(done)
-		for &vh in pending {
-			if voxel_hull_complete(vh, o) || count > 100_000 {
-				if vh.has_hull {
-					append(&done, vh.hull)
-				}
-				continue
+		round := Round {
+			pending = pending[:],
+			halves  = make([][2]Voxel_Hull, len(pending), context.temp_allocator),
+			split   = make([]bool, len(pending), context.temp_allocator),
+			stop    = len(pending) + len(done) > 100_000,
+			volume  = &volume,
+			options = o,
+			arenas  = arenas[:workers],
+		}
+		rig_parallel_for(len(pending), workers, &round, proc(data: rawptr, worker, item: int) {
+			r := (^Round)(data)
+			vh := r.pending[item]
+			if r.stop || voxel_hull_complete(vh, r.options) {
+				return
 			}
-			a, b := voxel_hull_split(vh, &volume)
-			append(&next, a, b)
+			context.allocator = virtual.arena_allocator(&r.arenas[worker])
+			context.temp_allocator = context.allocator
+			a, b := voxel_hull_split(vh, r.volume)
+			r.halves[item] = {a, b}
+			r.split[item] = true
+		})
+		next := make([dynamic]Voxel_Hull, 0, 2 * len(pending), context.temp_allocator)
+		for vh, i in pending {
+			if round.split[i] {
+				append(&next, round.halves[i][0], round.halves[i][1])
+			} else if vh.has_hull {
+				append(&done, vh.hull)
+			}
 		}
 		pending = next
 	}
@@ -198,13 +241,39 @@ vhacd :: proc(positions: [][3]f32, indices: []u32, options: Vhacd_Options, alloc
 	}
 	live := len(hulls)
 	if live > o.max_hulls {
-		queue: pq.Priority_Queue(Hull_Pair)
-		pq.init(&queue, proc(a, b: Hull_Pair) -> bool {return a.concavity < b.concavity}, pq.default_swap_proc(Hull_Pair), live * 8, context.temp_allocator)
-		for i in 1 ..< len(hulls) {
+		// Every pair's cost, a row of the triangle per item.
+		Costs :: struct {
+			hulls:   []Merge_Hull,
+			against: int,
+			overall: f64,
+			costs:   []f64,
+			arenas:  []virtual.Arena,
+		}
+		n := len(hulls)
+		costs := Costs {
+			hulls   = hulls[:],
+			overall = overall,
+			costs   = make([]f64, n * (n - 1) / 2, context.temp_allocator),
+			arenas  = scratch,
+		}
+		rig_parallel_for(n - 1, workers, &costs, proc(data: rawptr, worker, item: int) {
+			c := (^Costs)(data)
+			context.temp_allocator = virtual.arena_allocator(&c.arenas[worker])
+			i := item + 1
+			row := c.costs[i * (i - 1) / 2:]
 			for j in 0 ..< i {
-				pq.push(&queue, Hull_Pair{i, j, merge_cost(hulls[i], hulls[j], overall)})
+				row[j] = merge_cost(c.hulls[i], c.hulls[j], c.overall)
+			}
+			free_all(context.temp_allocator)
+		})
+		queue: pq.Priority_Queue(Hull_Pair)
+		pq.init(&queue, proc(a, b: Hull_Pair) -> bool {return a.concavity < b.concavity}, pq.default_swap_proc(Hull_Pair), max(len(costs.costs), 16), context.temp_allocator)
+		for i in 1 ..< n {
+			for j in 0 ..< i {
+				pq.push(&queue, Hull_Pair{i, j, costs.costs[i * (i - 1) / 2 + j]})
 			}
 		}
+		against := make([]f64, 0, context.temp_allocator)
 		for live > o.max_hulls && pq.len(queue) > 0 {
 			pair := pq.pop(&queue)
 			if !hulls[pair.a].alive || !hulls[pair.b].alive {
@@ -216,9 +285,25 @@ vhacd :: proc(positions: [][3]f32, indices: []u32, options: Vhacd_Options, alloc
 			live -= 1
 			id := len(hulls)
 			append(&hulls, joined)
+			// The new hull's cost against each live one.
+			if len(against) < id {
+				against = make([]f64, 2 * id, context.temp_allocator)
+			}
+			costs.hulls = hulls[:]
+			costs.against = id
+			costs.costs = against
+			rig_parallel_for(id, workers, &costs, proc(data: rawptr, worker, k: int) {
+				c := (^Costs)(data)
+				if !c.hulls[k].alive {
+					return
+				}
+				context.temp_allocator = virtual.arena_allocator(&c.arenas[worker])
+				c.costs[k] = merge_cost(c.hulls[c.against], c.hulls[k], c.overall)
+				free_all(context.temp_allocator)
+			})
 			for k in 0 ..< id {
 				if hulls[k].alive {
-					pq.push(&queue, Hull_Pair{id, k, merge_cost(hulls[id], hulls[k], overall)})
+					pq.push(&queue, Hull_Pair{id, k, against[k]})
 				}
 			}
 		}
@@ -647,22 +732,47 @@ tree_build :: proc(points: [][3]f64, tris: [][3]u32) -> Tree {
 		d := hi - lo
 		axis := d.x >= d.y && d.x >= d.z ? 0 : d.y >= d.z ? 1 : 2
 		run := t.order[job.first:job.first + job.count]
-		Sorter :: struct {
-			centers: [][3]f64,
-			axis:    int,
-		}
-		context.user_ptr = &Sorter{centers, axis}
-		slice.sort_by(run, proc(a, b: u32) -> bool {
-			s := (^Sorter)(context.user_ptr)
-			return s.centers[a][s.axis] < s.centers[b][s.axis]
-		})
+		half := job.count / 2
+		select_nth(run, half, centers, axis)
 		left := len(t.nodes)
 		append(&t.nodes, Tree_Node{}, Tree_Node{})
 		t.nodes[job.node].first = left
-		half := job.count / 2
 		append(&stack, Job{left, job.first, half}, Job{left + 1, job.first + half, job.count - half})
 	}
 	return t
+}
+
+// Reorders run so the triangle at n is the one a sort by centre along axis
+// would put there, with none after it lower and none before it higher
+// (Hoare's selection).
+@(private = "file")
+select_nth :: proc(run: []u32, n: int, centers: [][3]f64, axis: int) {
+	lo, hi := 0, len(run) - 1
+	for lo < hi {
+		pivot := centers[run[(lo + hi) / 2]][axis]
+		i, j := lo, hi
+		for i <= j {
+			for centers[run[i]][axis] < pivot {
+				i += 1
+			}
+			for centers[run[j]][axis] > pivot {
+				j -= 1
+			}
+			if i <= j {
+				run[i], run[j] = run[j], run[i]
+				i += 1
+				j -= 1
+			}
+		}
+		switch {
+		case n <= j:
+			hi = j
+		case n >= i:
+			lo = i
+		case:
+			return
+		}
+	}
 }
 
 // The closest point of the mesh to p, when one lies within reach.

@@ -27,10 +27,12 @@ hook() {
 	cp build/hook/toolgun-hook.dll build/toolgun-hook.dll
 }
 
-# The GUI builds with -o:speed so the software-rasterized preview holds 60 fps.
+# The GUI builds with -o:speed so the software-rasterized preview holds 60 fps,
+# and the full build's CLI too, so dense meshes (rigs, LODs and collision) take
+# a third of the time; `./build.sh cli` stays quick to compile.
 case "${1:-build}" in
 build)
-	odin build src/cli -out:build/toolgun -vet -strict-style
+	odin build src/cli -out:build/toolgun -vet -strict-style -o:speed
 	stb
 	odin build src/gui -out:build/toolgun-gui -vet -strict-style -o:speed
 	hook

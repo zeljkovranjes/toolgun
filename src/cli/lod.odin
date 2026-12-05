@@ -1,6 +1,7 @@
 package main
 
 import "core:fmt"
+import "core:os"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
@@ -140,6 +141,7 @@ lod_command :: proc(s: usecases.Services, args: []string) -> int {
 	_, timing := parsed.flags["timing"]
 	engine_path := engine_for(s, parsed)
 
+	domain.rig_cpu_count = os.get_processor_core_count()
 	start := time.tick_now()
 	session, open_error := usecases.lod_open(s, parsed.positional[0], engine_path)
 	if open_error != "" {
@@ -197,7 +199,7 @@ lod_command :: proc(s: usecases.Services, args: []string) -> int {
 		}
 		if timing {
 			fmt.println()
-			fmt.printfln("open %.3f s, levels %.3f s, collision %.3f s, write %.3f s, total %.3f s", session.open_seconds, result.lod_seconds, result.collision_seconds, written.seconds, total)
+			fmt.printfln("open %.3f s, levels %.3f s and collision %.3f s side by side, write %.3f s, total %.3f s", session.open_seconds, result.lod_seconds, result.collision_seconds, written.seconds, total)
 		}
 	}
 	if write_error != "" {

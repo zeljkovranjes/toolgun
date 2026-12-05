@@ -166,16 +166,28 @@ collision_build :: proc(meshes: []Mesh, materials: []Material, options: Collisio
 
 	// Each triangle's area goes to the shape that holds its centre (the
 	// nearest when none does), by material; the largest names the surface.
+	// With one material (or none) there is nothing to weigh.
 	areas := make([]map[i32]f32, len(shapes), context.temp_allocator)
 	for &a in areas {
 		a = make(map[i32]f32, 4, context.temp_allocator)
 	}
-	for t in 0 ..< len(tri_material) {
-		a, b, c := positions[indices[3 * t]], positions[indices[3 * t + 1]], positions[indices[3 * t + 2]]
-		area := lod_length(lod_cross(b - a, c - a)) * .5
-		centre := (a + b + c) / 3
-		owner := shape_of(shapes[:], centre)
-		areas[owner][tri_material[t]] += area
+	several := false
+	for m in tri_material {
+		several ||= m != tri_material[0]
+	}
+	if !several {
+		for &a in areas {
+			a[tri_material[0]] = 1
+		}
+	} else {
+		holders := shape_holders(shapes[:])
+		for t in 0 ..< len(tri_material) {
+			a, b, c := positions[indices[3 * t]], positions[indices[3 * t + 1]], positions[indices[3 * t + 2]]
+			area := lod_length(lod_cross(b - a, c - a)) * .5
+			centre := (a + b + c) / 3
+			owner := shape_of(holders, centre)
+			areas[owner][tri_material[t]] += area
+		}
 	}
 	for &s, i in shapes {
 		best, most := i32(-1), f32(-1)
@@ -197,33 +209,56 @@ collision_build :: proc(meshes: []Mesh, materials: []Material, options: Collisio
 	return shapes[:]
 }
 
-// The shape holding p, else the one whose centre is nearest.
+// A shape as shape_of tests it: a hull's planes (normal, offset), and the
+// centre it is nearest by.
 @(private = "file")
-shape_of :: proc(shapes: []Collision_Shape, p: [3]f32) -> int {
-	best, nearest := 0, f32(math.F32_MAX)
+Shape_Holder :: struct {
+	planes: [][4]f32,
+	centre: [3]f32,
+}
+
+@(private = "file")
+shape_holders :: proc(shapes: []Collision_Shape) -> []Shape_Holder {
+	out := make([]Shape_Holder, len(shapes), context.temp_allocator)
 	for s, i in shapes {
-		centre: [3]f32
+		h := &out[i]
 		switch s.kind {
 		case .Hull:
-			inside := len(s.triangles) > 0
-			for t in s.triangles {
+			h.planes = make([][4]f32, len(s.triangles), context.temp_allocator)
+			for t, k in s.triangles {
 				a, b, c := s.points[t[0]], s.points[t[1]], s.points[t[2]]
 				n := lod_normalize(lod_cross(b - a, c - a))
-				inside &&= lod_dot(n, p - a) <= 1e-3 * lod_length(b - a)
-			}
-			if inside {
-				return i
+				h.planes[k] = {n.x, n.y, n.z, lod_dot(n, a) + 1e-3 * lod_length(b - a)}
 			}
 			for q in s.points {
-				centre += q
+				h.centre += q
 			}
-			centre /= f32(max(len(s.points), 1))
+			h.centre /= f32(max(len(s.points), 1))
 		case .Box:
-			centre = s.origin
+			h.centre = s.origin
 		case .Sphere, .Capsule:
-			centre = (s.point0 + s.point1) * .5
+			h.centre = (s.point0 + s.point1) * .5
 		}
-		if d := lod_length(p - centre); d < nearest {
+	}
+	return out
+}
+
+// The hull holding p, else the shape whose centre is nearest.
+@(private = "file")
+shape_of :: proc(holders: []Shape_Holder, p: [3]f32) -> int {
+	best, nearest := 0, f32(math.F32_MAX)
+	for h, i in holders {
+		inside := len(h.planes) > 0
+		for plane in h.planes {
+			if plane.x * p.x + plane.y * p.y + plane.z * p.z > plane.w {
+				inside = false
+				break
+			}
+		}
+		if inside {
+			return i
+		}
+		if d := lod_length(p - h.centre); d < nearest {
 			best, nearest = i, d
 		}
 	}

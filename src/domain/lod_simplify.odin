@@ -56,13 +56,14 @@ lod_simplify :: proc(mesh: Mesh, options: Lod_Simplify_Options, allocator := con
 		return levels
 	}
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	weld, positions := lod_weld(mesh)
 	s: Lod_State
-	lod_prepare(&s, mesh, false)
+	lod_prepare(&s, mesh, false, weld, positions)
 	// A faceted mesh (most edges hard) would keep every vertex: its normals
 	// are left out of what a seam is, and each level gets face normals.
 	if len(mesh.normals) > 0 && s.hard_edges * 2 > s.edges {
 		s = {}
-		lod_prepare(&s, mesh, true)
+		lod_prepare(&s, mesh, true, weld, positions)
 	}
 	lod_quadrics(&s)
 	skin := options.skin_weight > 0 ? options.skin_weight : LOD_SKIN_WEIGHT
@@ -246,11 +247,74 @@ LOD_NONE :: max(u32)
 // Normals closer than this (cosine, about a degree) are one normal.
 LOD_NORMAL_SAME :: f32(0.9998)
 
-// Welds, finds each vertex's representative, classifies the vertices and
-// lists every welded vertex's triangles. faceted leaves normals out of the
+// Each vertex's welded vertex (vertices at one position are one; -0 and +0
+// are one) and those positions.
+@(private = "file")
+lod_weld :: proc(mesh: Mesh) -> (weld: []u32, positions: [][3]f32) {
+	n := len(mesh.positions)
+	keys := make([][3]f32, n, context.temp_allocator)
+	for p, i in mesh.positions {
+		keys[i] = p + {0, 0, 0}
+	}
+	first := weld_keys(keys, context.temp_allocator)
+	weld = make([]u32, n, context.temp_allocator)
+	out := make([dynamic][3]f32, 0, n, context.temp_allocator)
+	for f, i in first {
+		if int(f) == i {
+			weld[i] = u32(len(out))
+			append(&out, keys[i])
+		} else {
+			weld[i] = weld[f]
+		}
+	}
+	return weld, out[:]
+}
+
+// For each key, the first index holding an equal one: an open addressing
+// table, far quicker than a map over millions of vertices.
+@(private)
+weld_keys :: proc(keys: []$K, allocator := context.allocator) -> []u32 {
+	n := len(keys)
+	first := make([]u32, n, allocator)
+	size := 16
+	for size < 2 * n {
+		size <<= 1
+	}
+	table := make([]u32, size, context.temp_allocator)
+	slice.fill(table, LOD_NONE)
+	mask := u64(size - 1)
+	WORDS :: size_of(K) / 4
+	for i in 0 ..< n {
+		k := keys[i]
+		words := transmute([WORDS]u32)k
+		h := u64(0x9E3779B97F4A7C15)
+		for w in words {
+			h = (h ~ u64(w)) * 0xFF51AFD7ED558CCD
+			h ~= h >> 29
+		}
+		at := h & mask
+		for {
+			e := table[at]
+			if e == LOD_NONE {
+				table[at] = u32(i)
+				first[i] = u32(i)
+				break
+			}
+			if transmute([WORDS]u32)keys[e] == words {
+				first[i] = e
+				break
+			}
+			at = (at + 1) & mask
+		}
+	}
+	return first
+}
+
+// Finds each vertex's representative, classifies the vertices and lists
+// every welded vertex's triangles. faceted leaves normals out of the
 // attributes.
 @(private = "file")
-lod_prepare :: proc(s: ^Lod_State, mesh: Mesh, faceted: bool) {
+lod_prepare :: proc(s: ^Lod_State, mesh: Mesh, faceted: bool, weld: []u32, positions: [][3]f32) {
 	n := len(mesh.positions)
 	s.faceted = faceted
 	has_uv := len(mesh.uvs) == n
@@ -258,25 +322,14 @@ lod_prepare :: proc(s: ^Lod_State, mesh: Mesh, faceted: bool) {
 	has_color := len(mesh.colors) == n
 	has_skin := len(mesh.joints) == n && len(mesh.weights) == n
 	s.canonical = make([]u32, n, context.temp_allocator)
-	s.weld = make([]u32, n, context.temp_allocator)
-	welds := make(map[[3]f32]u32, n, context.temp_allocator)
-	positions := make([dynamic][3]f32, 0, n, context.temp_allocator)
+	s.weld = weld
+	welded := len(positions)
 	// Each welded vertex's representatives, a list through next_rep.
-	first_rep := make([dynamic]u32, 0, n, context.temp_allocator)
+	first_rep := make([]u32, welded, context.temp_allocator)
+	slice.fill(first_rep, LOD_NONE)
 	next_rep := make([]u32, n, context.temp_allocator)
 	for i in 0 ..< n {
-		// -0 and +0 are one position.
-		p := mesh.positions[i] + {0, 0, 0}
-		w, found := welds[p]
-		if !found {
-			w = u32(len(positions))
-			welds[p] = w
-			append(&positions, p)
-			append(&first_rep, LOD_NONE)
-		}
-		s.weld[i] = w
-		// The same attributes as a representative here, within what the
-		// files' rounding leaves (normals within about a degree).
+		w := weld[i]
 		c := LOD_NONE
 		for r := first_rep[w]; r != LOD_NONE; r = next_rep[r] {
 			same := true
@@ -306,8 +359,7 @@ lod_prepare :: proc(s: ^Lod_State, mesh: Mesh, faceted: bool) {
 		}
 		s.canonical[i] = c
 	}
-	s.positions = positions[:]
-	welded := len(positions)
+	s.positions = positions
 
 	// Materials, in the order the parts list them.
 	tri_material := make([]i32, len(mesh.indices) / 3, context.temp_allocator)

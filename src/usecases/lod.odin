@@ -8,9 +8,11 @@ package usecases
 
 import "core:fmt"
 import "core:math"
+import "core:mem/virtual"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
+import "core:thread"
 import "core:time"
 
 import "../domain"
@@ -229,7 +231,8 @@ Lod_Result :: struct {
 	notes:             []string,
 }
 
-// Makes the levels and the collision.
+// Makes the levels and the collision, the collision on a thread of its own
+// beside the levels.
 lod_build :: proc(session: Lod_Session, options: Lod_Options, allocator := context.allocator) -> (result: Lod_Result) {
 	context.allocator = allocator
 	notes := make([dynamic]string)
@@ -239,6 +242,28 @@ lod_build :: proc(session: Lod_Session, options: Lod_Options, allocator := conte
 		choices = slice.clone(defaults[:], context.temp_allocator)
 	}
 	pixel := options.pixel_error > 0 ? options.pixel_error : LOD_PIXEL_ERROR
+	Collision_Work :: struct {
+		meshes:    []domain.Mesh,
+		materials: []domain.Material,
+		options:   domain.Collision_Options,
+		heap:      virtual.Arena,
+		shapes:    []domain.Collision_Shape,
+		seconds:   f64,
+	}
+	work := Collision_Work {
+		meshes    = session.engine,
+		materials = session.source.materials,
+		options   = options.collision,
+	}
+	collider: ^thread.Thread
+	if options.collision.mode != .None && virtual.arena_init_growing(&work.heap) == nil {
+		collider = thread.create_and_start_with_poly_data(&work, proc(w: ^Collision_Work) {
+			start := time.tick_now()
+			w.shapes = domain.collision_build(w.meshes, w.materials, w.options, virtual.arena_allocator(&w.heap))
+			w.seconds = time.duration_seconds(time.tick_since(start))
+			free_all(context.temp_allocator)
+		})
+	}
 	start := time.tick_now()
 	if !options.no_lods {
 		ratios := make([]f32, len(choices), context.temp_allocator)
@@ -294,20 +319,24 @@ lod_build :: proc(session: Lod_Session, options: Lod_Options, allocator := conte
 		result.levels = kept[:]
 	}
 	result.lod_seconds = time.duration_seconds(time.tick_since(start))
-	start = time.tick_now()
-	if options.collision.mode != .None {
-		materials := session.source.materials
-		result.shapes = domain.collision_build(session.engine, materials, options.collision)
-		if session.surfaces != nil {
-			for &shape in result.shapes {
-				if !slice.contains(session.surfaces, shape.surface) {
-					append(&notes, fmt.aprintf("the install has no %s surface: a shape guessed as %s is written as default", shape.surface, shape.surface))
-					shape.surface = "default"
-				}
+	if collider != nil {
+		thread.join(collider)
+		thread.destroy(collider)
+		result.shapes = make([]domain.Collision_Shape, len(work.shapes))
+		for shape, i in work.shapes {
+			s := shape
+			s.points = slice.clone(shape.points)
+			s.triangles = slice.clone(shape.triangles)
+			s.surface = strings.clone(shape.surface)
+			if session.surfaces != nil && !slice.contains(session.surfaces, s.surface) {
+				append(&notes, fmt.aprintf("the install has no %s surface: a shape guessed as %s is written as default", s.surface, s.surface))
+				s.surface = "default"
 			}
+			result.shapes[i] = s
 		}
+		virtual.arena_destroy(&work.heap)
+		result.collision_seconds = work.seconds
 	}
-	result.collision_seconds = time.duration_seconds(time.tick_since(start))
 	result.notes = notes[:]
 	return
 }
