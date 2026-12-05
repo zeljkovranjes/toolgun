@@ -106,6 +106,8 @@ tool_is_open :: proc(tool: presenters.Tool) -> bool {
 		return windows[.Godot].window != nil
 	case .Asset_Check:
 		return windows[.Asset_Check].window != nil
+	case .Shader_Quality:
+		return windows[.Shader].window != nil
 	}
 	return false
 }
@@ -135,6 +137,8 @@ tool_open :: proc(tool: presenters.Tool) {
 		godot_open_window()
 	case .Asset_Check:
 		asset_check_open_window()
+	case .Shader_Quality:
+		shader_open_window()
 	}
 	ui.again = true
 }
