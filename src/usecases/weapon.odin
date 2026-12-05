@@ -50,6 +50,9 @@ Weapon_Session :: struct {
 	// offset (so moving the weapon never picks another grip): the seat in
 	// the hand (and a drag of the weapon in the window) starts from it.
 	solved_in_hold: weapon.XForm,
+	// The weapon's move in the hand the seat used: the user's offset, else
+	// the stock brought back to the shoulder (weapon_shoulder_offset).
+	held_offset:    weapon.XForm,
 	// The grips the solve chooses from besides the procedural fit: the
 	// file's own arms' (ImportSession.OwnGrips), ranked above the rest.
 	grips:      weapon.Grip_Backend,
@@ -719,6 +722,10 @@ weapon_seat_in_hand :: proc(session: ^Weapon_Session) {
 	world := weapon.pose_world_of(&session.reference)
 	aim := weapon.compose(world[c.hold_bone], session.solved_in_hold).rot
 	seated := weapon.XForm{world[c.right.hand].pos - weapon.rotate(aim, g.right.wrist.pos), aim}
+	if !weapon_offset_moved(offset) {
+		offset = weapon_shoulder_offset(session, world, seated)
+	}
+	session.held_offset = offset
 	held := weapon.compose(seated, offset)
 	if len(g.posed.locals) == len(session.reference.locals) {
 		copy(g.posed.locals, session.reference.locals)
@@ -735,6 +742,33 @@ weapon_seat_in_hand :: proc(session: ^Weapon_Session) {
 	if _, ok := g.left.?; ok && c.has_left {
 		g.left_bend = weapon.wrist_bend(&g.posed, &c.left)
 	}
+}
+
+// How far a stock rests ahead of its shoulder pocket, in: the pocket lies
+// this far in front of the shoulder joint, on the outside of the arm.
+@(private = "file")
+SHOULDER_POCKET :: f32(2.5)
+
+// A shouldered weapon whose stock stops short of the shoulder in the
+// holdtype's pose is moved back along its bore until the stock meets it,
+// the hands following: the P90 (a 17 in bullpup) was held at the belly,
+// its stock 6 in in front of the shoulder. Pistols, launchers and others
+// stay where the hand holds them, as does a stock already at the shoulder.
+@(private = "file")
+weapon_shoulder_offset :: proc(session: ^Weapon_Session, world: []weapon.XForm, seated: weapon.XForm) -> weapon.XForm {
+	#partial switch session.setup.type {
+	case .Rifle, .Smg, .Shotgun, .Sniper:
+	case:
+		return weapon.XFORM_IDENTITY
+	}
+	a := session.analysis
+	butt := weapon.transform_point(seated, weapon.Vec3{a.weapon_bounds.min.x, a.bore_start.y, a.bore_start.z})
+	forward := weapon.rotate(seated.rot, weapon.UNIT_X)
+	ahead := weapon.dot(butt - world[session.rig.right.upper_arm].pos, forward) - SHOULDER_POCKET
+	if ahead <= 1 {
+		return weapon.XFORM_IDENTITY
+	}
+	return {weapon.Vec3{-ahead, 0, 0}, weapon.QUAT_IDENTITY}
 }
 
 // The weapon moved or turned in the hand by a drag in the window: seated
@@ -1551,7 +1585,7 @@ character_prefab :: proc(session: ^Weapon_Session, prefab, name, model_path, seq
 		inject_at(&chain, 0, x)
 	}
 	hold_local := weapon_hold_local(session)
-	follow := weapon_offset_moved(session.setup.ik.weapon_offset)
+	follow := weapon_offset_moved(session.held_offset)
 	anchor := follow ? weapon_right_anchor(session) : -1
 	holder := weapon_holder(session, prefab, name, model_path, sequence, make(jsondoc.Array))
 	node := holder

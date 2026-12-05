@@ -39,15 +39,23 @@ weapon_grip_text :: proc(session: ^usecases.Weapon_Session) -> string {
 	g := &session.grip
 	q := g.right_quality
 	rig := &session.rig
-	text := fmt.tprintf("right hand %d fingers touching, %d floating, wrist bend %.0f°, fist %.2f in off the grip's axis", q.touching_fingers, q.floating_fingers, g.right_bend, weapon.fist_axis_offset(&rig.right, &g.right, g.right_request.surface))
+	// A round handle by the fist's hole, any other grip by the palm's grip point.
+	axis_offset :: proc(rig: ^weapon.Hand_Rig, pose: ^weapon.Hand_Pose, r: ^weapon.Grasp_Request) -> f32 {
+		return r.style == .Handle ? weapon.fist_axis_offset(rig, pose, r.surface) : weapon.grip_axis_offset(rig, pose.wrist, r.surface)
+	}
+	text := fmt.tprintf("right hand %d fingers touching, %d floating, wrist bend %.0f°, fist %.2f in off the grip's axis", q.touching_fingers, q.floating_fingers, g.right_bend, axis_offset(&rig.right, &g.right, &g.right_request))
 	if lq, ok := g.left_quality.?; ok {
 		text = fmt.tprintf("%s; left hand %d touching, %d floating, wrist bend %.0f°%s", text, lq.touching_fingers, lq.floating_fingers, g.left_bend, g.left_reach.reached ? "" : ", out of reach")
 		l, has_left := g.left.?
 		req, has_request := g.left_request.?
 		if has_left && has_request && rig.has_left {
 			lp := l
-			text = fmt.tprintf("%s, fist %.2f in off the grip's axis", text, weapon.fist_axis_offset(&rig.left, &lp, req.surface))
+			lr := req
+			text = fmt.tprintf("%s, fist %.2f in off the grip's axis", text, axis_offset(&rig.left, &lp, &lr))
 		}
+	}
+	if !usecases.weapon_offset_moved(session.setup.ik.weapon_offset) && usecases.weapon_offset_moved(session.held_offset) {
+		text = fmt.tprintf("%s; moved %.1f in back to put the stock to the shoulder", text, -session.held_offset.pos.x)
 	}
 	return text
 }

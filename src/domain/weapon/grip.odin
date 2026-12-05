@@ -697,7 +697,7 @@ grip_solve :: proc(weapon: ^Weapon_Analysis, primary: Grip_Candidate, support: M
 			right_source = strings.clone(chosen.source, allocator)
 			right_request = chosen_request
 		}
-		if right_request.style == .Handle || right_request.style == .Wrap {
+		if right_request.style == .Handle {
 			fist_onto_axis(&character.right, &right, right_request.surface)
 		}
 		weapon_world, weapon_in_hold = place_weapon(weapon, character, world, &right, &options)
@@ -765,7 +765,7 @@ grip_solve :: proc(weapon: ^Weapon_Analysis, primary: Grip_Candidate, support: M
 			}
 		}
 		if lp, has := left.?; has {
-			if req, has_req := left_request.?; has_req && (req.style == .Handle || req.style == .Wrap) && left_source != "Edited" {
+			if req, has_req := left_request.?; has_req && req.style == .Handle && left_source != "Edited" {
 				l := lp
 				r := req
 				fist_onto_axis(&character.left, &l, r.surface)
