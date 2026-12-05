@@ -762,10 +762,17 @@ from_unreal :: proc(mat: unreal.Material, source: string, resolve: proc(data: ra
 	if c, ok := vector(mat, "basecolor", "base color", "tint", "color", "diffuse"); ok {
 		m.color_factor.rgb = c.rgb
 	}
-	if c, ok := vector(mat, "emissive", "emission"); ok {
+	// Without the graph the mask an emissive parameter is multiplied by is
+	// unknown: a glow over the whole surface is kept only on a surface with no
+	// colour map (a lamp's bulb), not over a textured one (Lyra's mannequin).
+	if c, ok := vector(mat, "emissive", "emission"); ok && (has(m.emissive) || !has(m.color)) {
 		m.emissive_color = c.rgb
-	}
-	if v, ok := scalar(mat, "emissive", "emission", "glow"); ok {
+		if v, has_strength := scalar(mat, "emissive", "emission", "glow"); has_strength {
+			m.emissive_strength = v
+		}
+	} else if ok && c.rgb != {} {
+		append(&m.notes, "its emissive parameter has no mask in a cooked material: left out rather than lighting the whole surface")
+	} else if v, has_strength := scalar(mat, "emissive", "emission", "glow"); has_strength {
 		m.emissive_strength = v
 	}
 	switch mat.blend_mode {

@@ -239,6 +239,19 @@ material_vmat_text :: proc(t: ^testing.T) {
 	testing.expect_value(t, batch.plans[2].asset, "materials/pack/crate.decal")
 	decal := mat.material_text(batch.plans[2], context.temp_allocator)
 	expect_line(t, decal, "crate_rma.png")
+
+	// A translucent decal of a plain colour with an opacity map (Unreal's
+	// M_D_UELogo: black, the logo's mask its opacity): a colour map carrying
+	// the opacity, the colour as the tint.
+	logo := mat.MATERIAL_DEFAULT
+	logo.name = "logo"
+	logo.blend = .Translucent
+	logo.color_factor = {0, 0, 0, 1}
+	logo.opacity = mat.map_of("logo_mask.png", .R)
+	mat.add_material(&batch, logo, {target = .Decal}, {}, "/proj/Assets/materials/pack", "materials/pack", no_size, nil)
+	logo_text := mat.material_text(batch.plans[3], context.temp_allocator)
+	expect_line(t, logo_text, "logo_color.png")
+	expect_line(t, logo_text, "\"Tint\": \"0,0,0,1\"")
 }
 
 // The preview ball lights a bump from its light: a DirectX map shown

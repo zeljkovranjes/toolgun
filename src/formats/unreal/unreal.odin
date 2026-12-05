@@ -23,9 +23,13 @@ Material :: struct {
 	// Material, MaterialInstanceConstant, or "umodel" for a .mat text.
 	class:       string,
 	parent:      string,
+	// The parent's package path (/Game/Materials/M_Base), "" when not given.
+	parent_path: string,
 	textures:    []Texture_Parameter,
 	scalars:     map[string]f32,
 	vectors:     map[string][4]f32,
+	// Static switch parameters an instance sets.
+	switches:    map[string]bool,
 	// BLEND_Opaque, BLEND_Masked, BLEND_Translucent, BLEND_Additive, ...
 	blend_mode:  string,
 	two_sided:   bool,
@@ -98,6 +102,7 @@ read_json :: proc(data: []byte, allocator := context.allocator) -> (materials: [
 		properties := object(o["Properties"])
 		if parent := object(properties["Parent"]); parent != nil {
 			m.parent = strings.clone(object_name(text(parent["ObjectName"])))
+			m.parent_path = strings.clone(object_path(text(parent["ObjectPath"])))
 		}
 		for p in array(properties["TextureParameterValues"]) {
 			entry := object(p)
@@ -122,6 +127,16 @@ read_json :: proc(data: []byte, allocator := context.allocator) -> (materials: [
 			v := object(entry["ParameterValue"])
 			if name != "" && v != nil {
 				m.vectors[strings.clone(name)] = {number(v["R"], 0), number(v["G"], 0), number(v["B"], 0), number(v["A"], 1)}
+			}
+		}
+		m.switches = make(map[string]bool)
+		for key in ([]string{"StaticParameters", "StaticParametersRuntime"}) {
+			for p in array(object(properties[key])["StaticSwitchParameters"]) {
+				entry := object(p)
+				name := text(object(entry["ParameterInfo"])["Name"])
+				if name != "" {
+					m.switches[strings.clone(name)] = boolean(entry["Value"])
+				}
 			}
 		}
 		// A base material lists the textures its graph samples, without

@@ -1127,9 +1127,11 @@ material_convert :: proc(s: Services, session: ^Material_Session, request: Mater
 	threads := request.threads
 	if threads <= 0 {
 		threads = max(1, s.system.threads != nil ? s.system.threads() : 4)
+		// Each worker holds a few full-size images (four 4K layers are
+		// 256 MB): no more of them than the free memory holds.
+		available := s.system.available_memory != nil ? s.system.available_memory() : 0
+		threads = domain.memory_threads(threads, available, 256 << 20)
 	}
-	// Each worker holds a few full-size images; a 16-core machine with 4K
-	// textures stays under a few GB.
 	threads = clamp(threads, 1, min(16, max(1, len(order))))
 	worker :: proc(r: ^Run) {
 		for {

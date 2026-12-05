@@ -253,6 +253,10 @@ add_material :: proc(batch: ^Batch, m: Material, options: Options, o: Override, 
 			}
 		}
 		add(batch, &p, j, folder, asset_folder, options, info, info_data)
+	} else if t == .Decal && b != .Opaque && has(m.opacity) {
+		// A plain colour with an opacity map: a white colour map carrying the
+		// opacity, the colour its tint.
+		add(batch, &p, {slot = .Color, inputs = {"", m.opacity.file, ""}, maps = {{}, m.opacity, {}}, factor = {1, 1, 1, m.color_factor.a}, strength = 1, size = size, keep_alpha = true}, folder, asset_folder, options, info, info_data)
 	}
 	// Opacity, as s&box's separate translucency map.
 	if b != .Opaque && t != .Decal && t != .Terrain && has(m.opacity) {

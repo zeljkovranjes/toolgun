@@ -1,0 +1,40 @@
+diff --git a/CUE4Parse-Conversion/Dto/MeshLodDto.SkeletalMesh.cs b/CUE4Parse-Conversion/Dto/MeshLodDto.SkeletalMesh.cs
+index 0842cf5..d468f73 100644
+--- a/CUE4Parse-Conversion/Dto/MeshLodDto.SkeletalMesh.cs
++++ b/CUE4Parse-Conversion/Dto/MeshLodDto.SkeletalMesh.cs
+@@ -16,8 +16,9 @@ internal static MeshLodDto<SkinnedMeshVertex> FromSkeletalMesh(SkeletalMeshDto o
+         var lastChunkVertex = -1L;
+         var boneMap = Array.Empty<ushort>();
+         var bUseVerticesFromSections = false;
++        var currentSection = 0;
+ 
+-        var vertexCount = lod.VertexBufferGPUSkin.GetVertexCount();
++        var vertexCount = lod.VertexBufferGPUSkin?.GetVertexCount() ?? 0; // editor LOD models have no GPU vertex buffer
+         if (vertexCount == 0 && lod.Sections.Length > 0 && lod.Sections[0].SoftVertices.Length > 0)
+         {
+             bUseVerticesFromSections = true;
+@@ -60,6 +61,7 @@ internal static MeshLodDto<SkinnedMeshVertex> FromSkeletalMesh(SkeletalMeshDto o
+                 else
+                 {
+                     // UE4.13+ code: chunk information migrated to sections
++                    currentSection = chunkIndex;
+                     var s = lod.Sections[chunkIndex++];
+                     lastChunkVertex = s.BaseVertexIndex + s.NumVertices;
+                     boneMap = s.BoneMap;
+@@ -71,14 +73,14 @@ internal static MeshLodDto<SkinnedMeshVertex> FromSkeletalMesh(SkeletalMeshDto o
+             FSkelMeshVertexBase vertex;
+             if (bUseVerticesFromSections)
+             {
+-                var v = lod.Sections[chunkIndex].SoftVertices[chunkVertexIndex++];
++                var v = lod.Sections[currentSection].SoftVertices[chunkVertexIndex++];
+                 vertex = v;
+                 if (vertexColors != null)
+                 {
+                     vertexColors[i] = v.Color;
+                 }
+             }
+-            else if (!lod.VertexBufferGPUSkin.bUseFullPrecisionUVs)
++            else if (!lod.VertexBufferGPUSkin!.bUseFullPrecisionUVs)
+             {
+                 vertex = lod.VertexBufferGPUSkin.VertsHalf[i];
+             }
