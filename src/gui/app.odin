@@ -45,6 +45,7 @@ App :: struct {
 	ragdoll:    Ragdoll_State,
 	lod:        Lod_State,
 	material:   Material_State,
+	unity:      Unity_State,
 	setup:      Setup_Modal,
 	hook:       Hook_State,
 	// The window's own settings, apart from the CLI's (rule CL6).
@@ -81,7 +82,7 @@ app_busy :: proc() -> bool {
 		app.setup.running,
 		app.doctor.move_plan,
 		app.doctor.moving,
-	) || retarget_busy() || rigger_busy() || arm_busy() || weapon_busy() || ragdoll_busy() || lod_busy() || material_busy()
+	) || retarget_busy() || rigger_busy() || arm_busy() || weapon_busy() || ragdoll_busy() || lod_busy() || material_busy() || unity_busy()
 }
 
 app_frame :: proc() {
@@ -313,6 +314,10 @@ Dialog :: enum {
 	Material_Sources,
 	Material_Folder,
 	Material_Output,
+	// The Unity importer: a package, a project or game folder, the project to write into.
+	Unity_Package,
+	Unity_Folder,
+	Unity_Output,
 }
 
 @(private = "file")
@@ -349,6 +354,7 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 	@(static) weapon_file := [2]sdl.DialogFileFilter{{name = "Weapon (FBX, GLB or glTF)", pattern = "fbx;glb;gltf"}, {name = "All files", pattern = "*"}}
 	@(static) rigged := [2]sdl.DialogFileFilter{{name = "Rigged models (VMDL, FBX, glTF, GLB, DMX)", pattern = "vmdl;fbx;gltf;glb;vrm;dmx"}, {name = "All files", pattern = "*"}}
 	@(static) materials := [2]sdl.DialogFileFilter{{name = "Models, materials and textures (glTF, GLB, FBX, OBJ, Unity .mat, Unreal JSON, images)", pattern = "gltf;glb;fbx;obj;mtl;mat;json;png;jpg;jpeg;tga;psd;tif;tiff;dds;bmp;webp"}, {name = "All files", pattern = "*"}}
+	@(static) unity := [2]sdl.DialogFileFilter{{name = "Unity package (.unitypackage, split parts .001)", pattern = "unitypackage;001"}, {name = "All files", pattern = "*"}}
 	filters: []sdl.DialogFileFilter
 	#partial switch purpose {
 	case .Arm_Sources:
@@ -369,6 +375,8 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		filters = lod_models[:]
 	case .Material_Sources:
 		filters = materials[:]
+	case .Unity_Package:
+		filters = unity[:]
 	case .Retarget_Source, .Retarget_Target, .Retarget_Batch:
 		filters = animation[:]
 	case .Retarget_Output, .Smartport_Target:
@@ -479,6 +487,8 @@ dialog_collect :: proc() {
 		lod_dialog_answer(answer.purpose, path)
 	case .Material_Sources, .Material_Folder, .Material_Output:
 		material_dialog_answer(answer.purpose, answer.paths)
+	case .Unity_Package, .Unity_Folder, .Unity_Output:
+		unity_dialog_answer(answer.purpose, answer.paths)
 	}
 	// The answer may be for another window than the one drawing this frame.
 	for &w in windows {

@@ -369,6 +369,8 @@ Append_Clip :: struct {
 	trims:   []domain.Frame_Range,
 	// Also written mirrored, as <name>_mirror.
 	mirror:  bool,
+	// Written mirrored in place of itself (a Unity clip's Mirror).
+	mirrored: bool,
 }
 
 // Clips of one file to add to a model.
@@ -671,7 +673,11 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 	variant_entries := make([]vmdl.Anim_Entry, len(variants), context.temp_allocator)
 	twins: []int
 	plane: domain.Mirror_Plane
-	if slice.contains(mirror_of, true) {
+	mirrors_any := false
+	for c in request.clips {
+		mirrors_any ||= c.mirrored
+	}
+	if slice.contains(mirror_of, true) || mirrors_any {
 		twins, plane = mirror_setup(s, target)
 	}
 
@@ -744,6 +750,9 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 				return result, fmt.aprintf("frames %d-%d leave nothing of %s (%d frames)", range.first, range.last, clips[k].from, carried.frames)
 			}
 			carried = trimmed
+		}
+		if want.mirrored {
+			carried = domain.mirror_clip(target.skeleton, carried, twins, plane, context.temp_allocator)
 		}
 		finished := Finished_Clip{clip = carried}
 		if request.maker.finish != nil {

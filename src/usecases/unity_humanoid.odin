@@ -170,7 +170,21 @@ retarget_links :: proc(im: ^Unity_Import) {
 			first := clamp(int(math.round(cut.first_frame - take.start)), 0, last)
 			trims := make([]domain.Frame_Range, 1, context.temp_allocator)
 			trims[0] = {first = first, last = clamp(int(math.round(cut.last_frame - take.start)), first, last)}
-			append(&clips, Append_Clip{clip = take.name, as_name = ui.safe_name(cut.name, context.temp_allocator), trims = trims})
+			append(&clips, Append_Clip{clip = take.name, as_name = ui.safe_name(cut.name, context.temp_allocator), trims = trims, mirrored = cut.mirror})
+		}
+		if len(clips) == 0 {
+			continue
+		}
+		// Only the frames the cuts use are retargeted: a mocap take runs for
+		// minutes where its clips use seconds.
+		span := domain.Frame_Range{first = max(int), last = -1}
+		for c in clips {
+			span.first = min(span.first, c.trims[0].first)
+			span.last = max(span.last, c.trims[0].last)
+		}
+		for &c in clips {
+			c.trims[0].first -= span.first
+			c.trims[0].last -= span.first
 		}
 		presets := []domain.Preset{from_preset, onto_preset}
 		result, error := retarget_convert(im.s, {
@@ -180,6 +194,7 @@ retarget_links :: proc(im: ^Unity_Import) {
 			source_preset = from_preset.name,
 			target_preset = onto_preset.name,
 			presets = presets,
+			source_range = span,
 			options = domain.DEFAULT_RETARGET_OPTIONS,
 			no_backup = true,
 		}, allocator = context.temp_allocator)

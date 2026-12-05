@@ -146,3 +146,33 @@ parse_sort_key :: proc(text: string) -> (key: importer.Sort_Key, ok: bool) {
 	}
 	return {}, false
 }
+
+// The `toolgun import unity` command an import is: the source, the
+// filter's flags when every asset it shows is chosen, else --only with the
+// chosen ids, and the options.
+unity_import_command :: proc(source: string, ids: []string, filter: importer.Filter, all_shown: bool, request: usecases.Unity_Import_Request) -> string {
+	args := make([dynamic]string, context.temp_allocator)
+	append(&args, "import", "unity", source != "" ? source : "SOURCE")
+	if all_shown {
+		if filter.kinds != {} {
+			words := make([dynamic]string, context.temp_allocator)
+			for kind in filter.kinds {
+				append(&words, importer.ASSET_KIND_NAMES[kind])
+			}
+			append(&args, "--kind", strings.join(words[:], ",", context.temp_allocator))
+		}
+		if filter.search != "" {
+			append(&args, "--search", filter.search)
+		}
+		if filter.folder != "" {
+			append(&args, "--folder", filter.folder)
+		}
+	} else if len(ids) > 0 {
+		append(&args, "--only", strings.join(ids, ",", context.temp_allocator))
+	}
+	append(&args, "--to", request.to != "" ? request.to : "PROJECT")
+	if !request.presets {
+		append(&args, "--no-presets")
+	}
+	return toolgun_command(..args[:])
+}

@@ -78,10 +78,20 @@ unity_source_kind :: proc(s: Services, path: string) -> (kind: Unity_Source_Kind
 		if read && len(head) >= 2 && head[0] == 0x1f && head[1] == 0x8b {
 			return .Package, "", true
 		}
+		// An Android build: AssetRipper reads the APK as it is.
+		if read && strings.has_suffix(lower, ".apk") && strings.has_prefix(string(head), "PK") {
+			return .Game, "", true
+		}
 		return {}, "", false
 	}
 	if s.files.kind(path) != .Directory {
 		return {}, "", false
+	}
+	// An unpacked APK, or its assets folder: the data is in assets/bin/Data.
+	for data in ([2][]string{{path, "assets", "bin", "Data"}, {path, "bin", "Data"}}) {
+		if s.files.kind(join(data, context.temp_allocator)) == .Directory {
+			return .Game, "", true
+		}
 	}
 	// A project, its Assets folder, or a folder inside Assets.
 	at := path

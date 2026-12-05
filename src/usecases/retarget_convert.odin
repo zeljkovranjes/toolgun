@@ -120,6 +120,9 @@ Convert_Request :: struct {
 	target_preset: string,
 	// Presets beside the shipped and saved ones (an importer's avatars).
 	presets:       []domain.Preset,
+	// Only these frames of each source clip are retargeted (an importer's
+	// cuts of a long take); the clips' trims then count from its first.
+	source_range:  Maybe(domain.Frame_Range),
 	// Mappings made by hand (the GUI's), in place of the presets' or the
 	// detected ones.
 	source_mapping: Maybe(domain.Bone_Mapping),
@@ -238,6 +241,7 @@ Convert_Maker :: struct {
 	made_index: int,
 	made_clip: domain.Clip,
 	made_report: domain.Retarget_Report,
+	source_range: Maybe(domain.Frame_Range),
 }
 
 // Retargets request.source's clips onto request.target and writes them: into
@@ -375,7 +379,7 @@ retarget_convert :: proc(s: Services, request: Convert_Request, engine_path := "
 	result.setup_seconds = time.duration_seconds(time.tick_since(started))
 
 	maker := new(Convert_Maker, context.temp_allocator)
-	maker^ = {from = from, presets = presets, preset = onto.preset, target = onto, options = options, converted = make([dynamic]Converted_Clip), made_index = -1}
+	maker^ = {from = from, presets = presets, preset = onto.preset, target = onto, options = options, converted = make([dynamic]Converted_Clip), made_index = -1, source_range = request.source_range}
 	defer virtual.arena_destroy(&maker.made)
 	finish: proc(data: rawptr, k: int, clip: domain.Clip, model: Retarget_Source, allocator := context.allocator) -> Finished_Clip
 	if f, given := request.finish.?; given {
@@ -443,6 +447,13 @@ convert_make :: proc(data: rawptr, s: Services, source: Retarget_Source, index: 
 	loaded, load_error := retarget_load_clip(s, source, index, context.temp_allocator)
 	if load_error != "" {
 		return {}, load_error
+	}
+	if range, given := maker.source_range.?; given {
+		trimmed, ok := domain.trim_clip(loaded, range, context.temp_allocator)
+		if !ok {
+			return {}, fmt.aprintf("frames %d-%d leave nothing of %s (%d frames)", range.first, range.last, source.clips[index].name, loaded.frames)
+		}
+		loaded = trimmed
 	}
 	started := time.tick_now()
 	out, report := retarget_clip(maker.from, maker.onto, loaded, maker.onto_options, allocator)

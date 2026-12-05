@@ -290,10 +290,14 @@ animator_clips :: proc(im: ^Unity_Import, g: ^ui.Graph, root: int) -> []uf.Ref {
 		return out[:]
 	}
 	for d in file.docs {
-		// AnimatorState (1102) and BlendTree (206).
+		// AnimatorState (1102; Unity 4's State lists m_Motions, one per
+		// layer) and BlendTree (206).
 		switch d.class_id {
 		case 1102:
 			add(&out, uf.ref_of(d.body, "m_Motion"))
+			for m in uf.items_of(d.body, "m_Motions") {
+				add(&out, uf.as_ref(m))
+			}
 		case 206:
 			for child in uf.items_of(d.body, "m_Childs") {
 				add(&out, uf.ref_of(child, "m_Motion"))
