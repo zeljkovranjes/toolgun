@@ -53,6 +53,31 @@ COLLISION_DEFAULTS :: Collision_Options {
 	volume_error = 1,
 }
 
+// A model within this percentage of its convex hull's volume is near convex:
+// one hull (or box) holds it. Measured: a barrel (rims) 5.7%, a cardboard box
+// (flaps) 8.8%; a gate 69%, a chair 92%, a boulder 29%, a car 33%. V-HACD's
+// 1% per piece would split a barrel for its rims.
+COLLISION_CONVEX_ERROR :: 10.0
+
+// The volume a mesh closes, by the divergence theorem about its centre (an
+// open mesh's is what its faces would close); 0 for none.
+mesh_volume :: proc(positions: [][3]f32, indices: []u32) -> f64 {
+	centre: [3]f64
+	for p in positions {
+		centre += {f64(p.x), f64(p.y), f64(p.z)}
+	}
+	centre /= f64(max(len(positions), 1))
+	total: f64
+	for t := 0; t + 2 < len(indices); t += 3 {
+		a, b, c := positions[indices[t]], positions[indices[t + 1]], positions[indices[t + 2]]
+		pa := [3]f64{f64(a.x), f64(a.y), f64(a.z)} - centre
+		pb := [3]f64{f64(b.x), f64(b.y), f64(b.z)} - centre
+		pc := [3]f64{f64(c.x), f64(c.y), f64(c.z)} - centre
+		total += hull_dot(pa, [3]f64{pb.y * pc.z - pb.z * pc.y, pb.z * pc.x - pb.x * pc.z, pb.x * pc.y - pb.y * pc.x}) / 6
+	}
+	return abs(total)
+}
+
 Collision_Kind :: enum u8 {
 	Hull,
 	Box,
@@ -138,6 +163,22 @@ collision_build :: proc(meshes: []Mesh, materials: []Material, options: Collisio
 	mode := o.mode
 	switch mode {
 	case .Hulls:
+		// The fewest shapes that fit: a model whose own volume is within
+		// COLLISION_CONVEX_ERROR of its convex hull's is near convex, and gets
+		// that one hull (a box when its box is as tight); only a concave model
+		// is split by V-HACD.
+		whole := convex_hull(cloud, 0, context.temp_allocator)
+		whole_volume := len(whole.triangles) > 0 ? hull_volume(whole) : 0
+		solid := mesh_volume(positions, indices[:])
+		if whole_volume > 0 && solid > 0 && (whole_volume - solid) / whole_volume * 100 <= COLLISION_CONVEX_ERROR {
+			box := box_shape(cloud)
+			if (f64(box.volume) - whole_volume) / f64(box.volume) * 100 <= COLLISION_CONVEX_ERROR {
+				mode = .Box
+			} else {
+				append(&shapes, hull_shape(convex_hull(cloud, o.max_vertices, context.temp_allocator)))
+			}
+			break
+		}
 		// Not in the temp allocator: vhacd frees its scratch on return.
 		hulls := vhacd(positions, indices[:], {max_hulls = o.max_hulls, max_vertices = o.max_vertices, resolution = o.resolution, volume_error = o.volume_error, shrink_wrap = true})
 		for h in hulls {
