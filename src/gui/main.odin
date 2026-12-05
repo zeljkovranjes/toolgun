@@ -158,6 +158,8 @@ window_close :: proc(kind: Window) {
 		ragdoll_window_closed()
 	case .Lod:
 		lod_window_closed()
+	case .Material:
+		material_window_closed()
 	}
 	if w.text_input {
 		_ = sdl.StopTextInput(w.window)
@@ -337,6 +339,8 @@ window_frame :: proc(w: ^Ui) {
 		ragdoll_frame()
 	case .Lod:
 		lod_frame()
+	case .Material:
+		material_frame()
 	}
 	commands := clay.EndLayout(delta)
 	focus_frame_end()

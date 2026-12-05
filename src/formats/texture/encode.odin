@@ -101,3 +101,62 @@ header :: proc(out: []byte, width, height: int, type, bits, descriptor: byte) {
 	out[16] = bits
 	out[17] = descriptor
 }
+
+// An RGBA8 image's red channel as an 8-bit greyscale TGA (a grey map).
+encode_grey_tga :: proc(img: model.Image, allocator := context.allocator) -> []byte {
+	out := make([]byte, 18 + img.width * img.height, allocator)
+	header(out, img.width, img.height, 3, 8, 0x20)
+	pixels := out[18:]
+	for i in 0 ..< img.width * img.height {
+		pixels[i] = img.pixels[i * 4]
+	}
+	return out
+}
+
+// An RGBA8 image without its alpha as a 24-bit TGA.
+encode_rgb_tga :: proc(img: model.Image, allocator := context.allocator) -> []byte {
+	out := make([]byte, 18 + img.width * img.height * 3, allocator)
+	header(out, img.width, img.height, 2, 24, 0x20)
+	pixels := out[18:]
+	for i in 0 ..< img.width * img.height {
+		pixels[i * 3 + 0] = img.pixels[i * 4 + 2]
+		pixels[i * 3 + 1] = img.pixels[i * 4 + 1]
+		pixels[i * 3 + 2] = img.pixels[i * 4 + 0]
+	}
+	return out
+}
+
+// The size a PNG, JPEG, TGA or BMP file says it is, from its first bytes.
+image_size :: proc(data: []byte) -> (width, height: int, ok: bool) {
+	be16 :: proc(b: []byte) -> int {return int(b[0]) << 8 | int(b[1])}
+	be32 :: proc(b: []byte) -> int {return int(b[0]) << 24 | int(b[1]) << 16 | int(b[2]) << 8 | int(b[3])}
+	le16 :: proc(b: []byte) -> int {return int(b[0]) | int(b[1]) << 8}
+	le32 :: proc(b: []byte) -> int {return int(b[0]) | int(b[1]) << 8 | int(b[2]) << 16 | int(b[3]) << 24}
+	switch {
+	case len(data) >= 24 && string(data[1:4]) == "PNG":
+		return be32(data[16:]), be32(data[20:]), true
+	case len(data) >= 4 && data[0] == 0xFF && data[1] == 0xD8:
+		i := 2
+		for i + 9 < len(data) {
+			if data[i] != 0xFF {
+				i += 1
+				continue
+			}
+			marker := data[i + 1]
+			if marker == 0xD8 || marker == 0x01 || marker >= 0xD0 && marker <= 0xD7 || marker == 0xFF {
+				i += marker == 0xFF ? 1 : 2
+				continue
+			}
+			length := be16(data[i + 2:])
+			if marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC {
+				return be16(data[i + 7:]), be16(data[i + 5:]), true
+			}
+			i += 2 + length
+		}
+	case len(data) >= 26 && string(data[:2]) == "BM":
+		return le32(data[18:]), abs(le32(data[22:])), true
+	case len(data) >= 18 && (data[2] == 2 || data[2] == 3 || data[2] == 10 || data[2] == 11) && data[1] == 0:
+		return le16(data[12:]), le16(data[14:]), true
+	}
+	return 0, 0, false
+}

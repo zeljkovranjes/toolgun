@@ -37,6 +37,7 @@ Custom_Draw :: union {
 	Weapon_View_Draw,
 	Ragdoll_Draw,
 	Lod_Draw,
+	Material_Draw,
 }
 
 @(private = "file")
@@ -99,6 +100,8 @@ render :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
 					ragdoll_draw(box)
 				case Lod_Draw:
 					lod_draw(box)
+				case Material_Draw:
+					material_draw(box, d)
 				}
 			}
 		case .None, .Image, .OverlayColorStart, .OverlayColorEnd:

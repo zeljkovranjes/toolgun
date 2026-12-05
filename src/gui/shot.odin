@@ -112,6 +112,8 @@ shot_parse :: proc(args: []string) {
 				shot.window = .Ragdoll
 			case "lod":
 				shot.window = .Lod
+			case "material":
+				shot.window = .Material
 			case:
 				shot.window = .Main
 			}
@@ -163,6 +165,8 @@ shot_parse :: proc(args: []string) {
 			ragdoll_shot_flag(args[i], value)
 		case "--lod-model", "--lod-level", "--lod-distance", "--lod-hulls", "--lod-angle", "--lod-yaw", "--lod-collision", "--lod-levels", "--lod-to", "--lod-write", "--lod-select-shape":
 			lod_shot_flag(args[i], value)
+		case "--material-sources", "--material-select", "--material-to", "--material-light", "--material-normal", "--material-size", "--material-target", "--material-override", "--material-models", "--material-convert":
+			material_shot_flag(args[i], value)
 		case "--editor", "--editor-side":
 			clip_editor_shot_flag(args[i], value)
 		case "--folder":
@@ -261,6 +265,7 @@ shot_start :: proc() {
 	weapon_shot_start()
 	ragdoll_shot_start()
 	lod_shot_start()
+	material_shot_start()
 }
 
 // Asks for the next frame to be saved once no job has run for a few frames.
