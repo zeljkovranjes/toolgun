@@ -39,6 +39,7 @@ generate :: proc(program: ^Program, analysis: ^Analysis, plan: Plan, editable: [
 			continue
 		}
 		part_edits(program, part, pp, plan.mode, n, editable, &edits, &notes)
+		twin_code(program, part, pp, &edits)
 	}
 	// Each edited unit, and the main shader always (it carries the combo).
 	touched := make([]bool, len(program.units), context.temp_allocator)
@@ -71,7 +72,9 @@ generate :: proc(program: ^Program, analysis: ^Analysis, plan: Plan, editable: [
 		}
 		if ui == 0 {
 			if at, ok := header_site(&u); ok {
-				append(&mine, Edit{at, header_text(plan, n)})
+				append(&mine, Edit{at, header_text(plan, n, u.slang_module)})
+			} else if u.slang_module {
+				append(&notes, "The Slang module has no surface (a struct of ISurface) to declare the tier in.")
 			} else {
 				append(&notes, "The shader has no COMMON, PS or CS section to declare the tier in.")
 			}
@@ -97,9 +100,60 @@ include_site :: proc(u: ^hlsl.Unit, inc: hlsl.Include, unit: int) -> (site: Site
 	return
 }
 
-// Right after COMMON's brace, else PS's, else CS's.
+// A helper's twin that the shader doesn't have (Shader Graph's triplanar
+// reads): its code right after the helper's own, once.
+@(private)
+twin_code :: proc(program: ^Program, part: ^Part, pp: Plan_Part, edits: ^[dynamic]Edit) {
+	if part.kind != .Helper {
+		return
+	}
+	used := false
+	for v in pp.values {
+		used ||= v == 0
+	}
+	if !used {
+		return
+	}
+	for h in HELPER_TWINS {
+		if h.name != part.id || h.code == "" {
+			continue
+		}
+		u := &program.units[0]
+		for f in u.functions {
+			if f.name == h.twin {
+				return
+			}
+		}
+		for f in u.functions {
+			if f.name == h.name && f.owner == "" {
+				end := u.tokens[f.last].start + 1
+				append(edits, Edit{Site{0, end, end}, h.code})
+				return
+			}
+		}
+	}
+}
+
+// Right after COMMON's brace, else PS's, else CS's; in a Slang module, right
+// after the brace of its surface (the struct of ISurface Shader Graph writes).
 @(private)
 header_site :: proc(u: ^hlsl.Unit) -> (site: Site, ok: bool) {
+	if u.slang_module {
+		for t, i in u.tokens {
+			if t.text != "ISurface" {
+				continue
+			}
+			for k := i + 1; k < len(u.tokens); k += 1 {
+				if u.tokens[k].text == "{" {
+					return {0, u.tokens[k].start + 1, u.tokens[k].start + 1}, true
+				}
+				if u.tokens[k].text == ";" {
+					break
+				}
+			}
+		}
+		return
+	}
 	order := [?]string{"COMMON", "PS", "CS"}
 	for name in order {
 		for s in u.sections {
@@ -112,11 +166,20 @@ header_site :: proc(u: ^hlsl.Unit) -> (site: Site, ok: bool) {
 }
 
 @(private)
-header_text :: proc(plan: Plan, n: Names) -> string {
+header_text :: proc(plan: Plan, n: Names, slang: bool) -> string {
 	b := strings.builder_make()
 	sidecar := sidecar_name(plan.shader, context.temp_allocator)
 	fmt.sbprintf(&b, "\n\t// toolgun shader quality (%s): tier 0 lowest, 1 low, 2 medium, 3 high (as written).\n", sidecar)
 	fmt.sbprintf(&b, "\t// The game sets it with %s.Apply (convar %s, else the %s setting).\n", n.attribute, n.convar, FOLLOWS[plan.follow].label)
+	q := n.attribute
+	if slang {
+		// A surface has no dynamic combos: the tier is a specialization
+		// constant, so each tier's pipeline folds the picks and drops the rest.
+		strings.write_string(&b, "\t// A specialization constant: each tier's pipeline keeps only its own branch of each pick.\n")
+		fmt.sbprintf(&b, "\t[Attribute( \"%s\" ), Specialize] int %s = 3;\n", n.attribute, n.attribute)
+		fmt.sbprintf(&b, "\t#define %s( lowest, low, medium, high ) ( %s <= 0 ? ( lowest ) : %s == 1 ? ( low ) : %s == 2 ? ( medium ) : ( high ) )\n", n.pick, q, q, q)
+		return strings.to_string(b)
+	}
 	switch plan.mode {
 	case .Combo:
 		fmt.sbprintf(&b, "\tDynamicCombo( %s, 0..3, Sys( ALL ) );\n", n.combo)
@@ -136,7 +199,6 @@ header_text :: proc(plan: Plan, n: Names) -> string {
 		strings.write_string(&b, "\t#endif\n")
 	case .Attribute:
 		fmt.sbprintf(&b, "\tint %s < Attribute( \"%s\" ); Default( 3 ); >;\n", n.attribute, n.attribute)
-		q := n.attribute
 		fmt.sbprintf(&b, "\t#define %s( lowest, low, medium, high ) ( %s <= 0 ? ( lowest ) : %s == 1 ? ( low ) : %s == 2 ? ( medium ) : ( high ) )\n", n.pick, q, q, q)
 	}
 	return strings.to_string(b)
@@ -183,7 +245,9 @@ part_edits :: proc(program: ^Program, part: ^Part, pp: Plan_Part, mode: Mode, n:
 			append(edits, Edit{c, fmt.aprintf("( %s && %s )", part.combo, condition)})
 		}
 	case .Helper:
-		if mode == .Attribute {
+		// In attribute mode both calls would run; a Slang surface's tier is a
+		// specialization constant, so its picks fold to one call per tier.
+		if mode == .Attribute && !program.units[0].slang_module {
 			append(notes, fmt.aprintf("%s: only combo mode swaps a helper by tier.", part.id))
 			return
 		}

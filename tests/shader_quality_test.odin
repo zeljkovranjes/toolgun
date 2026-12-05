@@ -104,6 +104,71 @@ part_of :: proc(a: ^sq.Analysis, id: string) -> ^sq.Part {
 	return nil
 }
 
+// A Slang surface as Shader Graph writes it: its triplanar helper, the struct
+// of ISurface, and Evaluate reading two triplanar layers blended by Voronoi noise.
+@(private = "file")
+GRAPH_SURFACE :: `// RockLayers: a surface ShaderGraph generated from its graph.
+import sbox.surface.v1;
+#include "sbox/procedural.slangh"
+
+float4 TexTriplanar_Color( in Texture2D tTex, in SamplerState sSampler, float3 vPosition, float3 vNormal )
+{
+	float4 colX = tTex.Sample( sSampler, vPosition.yz );
+	float4 colY = tTex.Sample( sSampler, vPosition.xz );
+	float4 colZ = tTex.Sample( sSampler, vPosition.xy );
+	return ( colX + colY + colZ ) / 3;
+}
+
+[Stream( Stream.SecondaryUv )]
+public struct RockLayers : ISurface
+{
+	[Group( "Rendering" ), Feature( "F_RENDER_BACKFACES" ), TwoSided] bool RenderBackfaces;
+	Texture2D g_tRock;
+	Texture2D g_tMoss;
+	SamplerState g_sSampler0;
+
+	public void Evaluate( SurfaceInput i, inout SurfaceOutput o )
+	{
+		float4 l_0 = TexTriplanar_Color( g_tRock, g_sSampler0, ( i.WorldPosition ) / 39.3701, normalize( i.WorldNormal.xyz ) );
+		float4 l_1 = TexTriplanar_Color( g_tMoss, g_sSampler0, ( i.WorldPosition ) / 39.3701, normalize( i.WorldNormal.xyz ) );
+		float l_2 = VoronoiNoise( i.TexCoord.xy, 3.1415926, 6 );
+		SurfaceOutput m = o;
+		m.Albedo = lerp( l_0, l_1, l_2 ).xyz;
+		o = m;
+	}
+}
+`
+
+// A Shader Graph surface is tiered through a specialization constant: its
+// triplanar reads and its Voronoi noise swap for their cheaper twins on the
+// lowest tier, the twin written once beside the helper.
+@(test)
+shader_quality_tiers_a_slang_surface :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	p: sq.Program
+	append(&p.units, hlsl.parse(GRAPH_SURFACE, "/project/Assets/shaders/rock_layers.shader"))
+	testing.expect(t, sq.is_surface(&p.units[0]), "Shader Graph's output is a Slang surface")
+	a := sq.analyse(&p)
+	triplanar := part_of(&a, "TexTriplanar_Color")
+	testing.expect(t, triplanar != nil && triplanar.kind == .Helper && len(triplanar.calls) == 2, "both triplanar reads are one helper part")
+	testing.expect(t, part_of(&a, "VoronoiNoise") != nil, "the Voronoi noise is a part")
+	plan := sq.make_plan(&a, "/project/Assets/shaders/rock_layers.shader", nil)
+	plan.mode = .Attribute
+	costs := sq.tier_costs(&p, &a, plan)
+	testing.expect_value(t, costs[.High].taps, 6)
+	testing.expect_value(t, costs[.Lowest].taps, 2)
+	out, _ := sq.generate(&p, &a, plan, []bool{true}, []string{""})
+	testing.expect_value(t, len(out), 1)
+	text := out[0].text
+	testing.expect(t, strings.contains(text, "public struct RockLayers : ISurface\n{\n\t// toolgun shader quality"), "the tier opens the surface")
+	testing.expect(t, strings.contains(text, "[Attribute( \"RockLayersQuality\" ), Specialize] int RockLayersQuality = 3;"), "the tier is a specialization constant, High by default")
+	testing.expect_value(t, strings.count(text, "float4 TexTriplanar_Color_Dominant("), 1)
+	testing.expect(t, strings.index(text, "float4 TexTriplanar_Color_Dominant(") > strings.index(text, "float4 TexTriplanar_Color("), "the twin follows the helper")
+	testing.expect(t, strings.contains(text, "ROCK_LAYERS_PICK( TexTriplanar_Color_Dominant( g_tRock, g_sSampler0, ( i.WorldPosition ) / 39.3701, normalize( i.WorldNormal.xyz ) ), TexTriplanar_Color( g_tRock,"), "the lowest tier reads the dominant axis only")
+	testing.expect(t, strings.contains(text, "ROCK_LAYERS_PICK( ValueNoise( ( i.TexCoord.xy ) * ( 6 ) ), VoronoiNoise("), "the lowest tier's noise is value noise")
+	testing.expect(t, !strings.contains(text, "DynamicCombo"), "a surface has no dynamic combo")
+}
+
 // The tokenizer keeps VFX ranges, joins continued directives and leaves
 // comments out, so a commented loop is never counted.
 @(test)

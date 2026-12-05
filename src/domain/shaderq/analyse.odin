@@ -174,12 +174,57 @@ TEXTURE_READS := [?]struct {
 }{{"Sample", 1}, {"SampleLevel", 1}, {"SampleBias", 1}, {"SampleGrad", 1}, {"SampleCmp", 1}, {"SampleCmpLevelZero", 1}, {"Gather", 1}, {"GatherRed", 1}, {"GatherGreen", 1}, {"GatherBlue", 1}, {"GatherAlpha", 1}, {"Load", 1}, {"Tex2D", 1}, {"Tex2DS", 1}, {"Tex2DLevel", 1}, {"Tex2DLevelS", 1}, {"Tex2DBias", 1}, {"Tex2DBiasS", 1}, {"Tex2DGrad", 1}, {"Tex3D", 1}, {"Tex3DS", 1}, {"Tex3DLevel", 1}, {"Tex3DLevelS", 1}, {"TexCube", 1}, {"TexCubeS", 1}, {"TexCubeLevel", 1}, {"TexCubeLevelS", 1}, {"Tex2DArray", 1}, {"Tex2DArrayS", 1}, {"tex2D", 1}, {"tex2Dlod", 1}, {"texCUBE", 1}}
 
 // Helpers with a cheaper twin of the same use: s&box's procedural noise
-// (procedural.hlsl, what Shader Graph's noise nodes call).
+// (procedural.hlsl, what Shader Graph's noise nodes call), and Shader Graph's
+// triplanar reads, whose twin reads only the axis the surface faces most (the
+// same picture where one axis dominates, as on floors and walls: one read for three).
 HELPER_TWINS := [?]struct {
 	name, twin: string,
 	// The twin's call from the helper's arguments ($1, $2…).
 	call:       string,
-}{{"VoronoiNoise", "ValueNoise", "ValueNoise( ( $1 ) * ( $3 ) )"}, {"Simplex2D", "ValueNoise", "ValueNoise( $1 )"}}
+	// The twin's code, written beside the helper's own when the shader has
+	// the helper and not the twin; and its texture reads.
+	code:       string,
+	reads:      int,
+}{{"VoronoiNoise", "ValueNoise", "ValueNoise( ( $1 ) * ( $3 ) )", "", 0}, {"Simplex2D", "ValueNoise", "ValueNoise( $1 )", "", 0}, {"TexTriplanar_Color", "TexTriplanar_Color_Dominant", "TexTriplanar_Color_Dominant( $1, $2, $3, $4 )", TRIPLANAR_COLOR_DOMINANT, 1}, {"TexTriplanar_Normal", "TexTriplanar_Normal_Dominant", "TexTriplanar_Normal_Dominant( $1, $2, $3, $4 )", TRIPLANAR_NORMAL_DOMINANT, 1}}
+
+// TexTriplanar_Color with the dominant axis' read only: its projection, sign
+// and blend as Shader Graph's, the weight all on the largest.
+TRIPLANAR_COLOR_DOMINANT :: `
+// toolgun shader quality: TexTriplanar_Color reading only the axis the surface faces most.
+float4 TexTriplanar_Color_Dominant( in Texture2D tTex, in SamplerState sSampler, float3 vPosition, float3 vNormal )
+{
+	float3 n = abs( vNormal );
+	float3 axisSign = vNormal < 0 ? -1 : 1;
+	if ( n.x >= n.y && n.x >= n.z ) return tTex.Sample( sSampler, float2( vPosition.y * axisSign.x, vPosition.z ) );
+	if ( n.y >= n.z ) return tTex.Sample( sSampler, float2( vPosition.x * axisSign.y, vPosition.z ) );
+	return tTex.Sample( sSampler, float2( vPosition.x * -axisSign.z, vPosition.y ) );
+}
+`
+
+// TexTriplanar_Normal the same way: the dominant axis' normal, whitened as Shader Graph's.
+TRIPLANAR_NORMAL_DOMINANT :: `
+// toolgun shader quality: TexTriplanar_Normal reading only the axis the surface faces most.
+float3 TexTriplanar_Normal_Dominant( in Texture2D tTex, in SamplerState sSampler, float3 vPosition, float3 vNormal )
+{
+	float3 n = abs( vNormal );
+	float3 axisSign = vNormal < 0 ? -1 : 1;
+	if ( n.x >= n.y && n.x >= n.z )
+	{
+		float3 t = DecodeNormal( tTex.Sample( sSampler, float2( vPosition.y * axisSign.x, vPosition.z ) ).xyz );
+		t.x *= axisSign.x;
+		return normalize( float3( t.xy + vNormal.yz, vNormal.x ).zxy );
+	}
+	if ( n.y >= n.z )
+	{
+		float3 t = DecodeNormal( tTex.Sample( sSampler, float2( vPosition.x * axisSign.y, vPosition.z ) ).xyz );
+		t.x *= axisSign.y;
+		return normalize( float3( t.xy + vNormal.xz, vNormal.y ).xzy );
+	}
+	float3 t = DecodeNormal( tTex.Sample( sSampler, float2( vPosition.x * -axisSign.z, vPosition.y ) ).xyz );
+	t.x *= -axisSign.z;
+	return normalize( float3( t.xy + vNormal.xy, vNormal.z ) );
+}
+`
 
 // Loops shorter than this, with no texture reads and nothing inside, are left alone.
 SMALL_LOOP :: 4
@@ -213,10 +258,24 @@ analyse :: proc(program: ^Program, allocator := context.allocator) -> (a: Analys
 	if len(program.missing) > 0 {
 		append(&a.notes, fmt.aprintf("Not found, so not counted: %s.", strings.join(program.missing[:], ", ", context.temp_allocator)))
 	}
-	if main.slang_module {
-		append(&a.notes, "This is a Slang module (import sbox.…), not the VFX wrapper: toolgun reads it but writes tiers only for VFX shaders.")
+	if main.slang_module && !is_surface(main) {
+		append(&a.notes, "This is a Slang module (import sbox.…) but not a surface (a struct of ISurface): toolgun reads it but writes tiers only into VFX shaders and Slang surfaces.")
 	}
 	return
+}
+
+// Whether a unit is a Slang surface: a module with a struct of ISurface, as
+// Shader Graph writes beside a graph.
+is_surface :: proc(u: ^hlsl.Unit) -> bool {
+	if !u.slang_module {
+		return false
+	}
+	for t, i in u.tokens {
+		if t.text == "ISurface" && i > 0 && u.tokens[i - 1].text == ":" {
+			return true
+		}
+	}
+	return false
 }
 
 // The kind of shader, from its sections, attributes and file name.
@@ -292,6 +351,16 @@ tier_costs :: proc(program: ^Program, analysis: ^Analysis, plan: Plan) -> (costs
 						off_taps += p.taps
 					}
 				case .Helper:
+					// A tier on the twin reads the twin's, not the helper's, per call.
+					if pp.values[t] == 0 {
+						for h in HELPER_TWINS {
+							if h.name == p.id {
+								helper := function_cost(&ctx, h.name).taps
+								twin := h.code != "" ? h.reads : function_cost(&ctx, h.twin).taps
+								off_taps += len(p.calls) * max(0, helper - twin)
+							}
+						}
+					}
 				case .Samples, .Steps, .Octaves, .Blur_Kernel, .Parallax, .Iterations:
 					for l in p.loops {
 						// Literal parts count passes; the others scale the loop's passes

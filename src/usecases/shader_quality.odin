@@ -122,6 +122,14 @@ shader_quality :: proc(s: Services, request: Shader_Quality_Request, allocator :
 	if m, ok := request.mode.?; ok {
 		q.plan.mode = m
 	}
+	// A Slang surface (Shader Graph's) has no dynamic combos: its tier is an
+	// attribute that is a specialization constant.
+	if sq.is_surface(&q.program.units[0]) && q.plan.mode != .Attribute {
+		if request.mode != nil {
+			append(&q.notes, fmt.aprintf("%s is a Slang surface: it has no dynamic combos, so its tier is an attribute (a specialization constant) and not a combo.", filepath.base(q.shader)))
+		}
+		q.plan.mode = .Attribute
+	}
 	if f, ok := request.follow.?; ok {
 		q.plan.follow = f
 	}
@@ -168,8 +176,8 @@ shader_quality :: proc(s: Services, request: Shader_Quality_Request, allocator :
 		append(&q.notes, "Nothing in the shader changes by tier, so nothing was written.")
 		return q, ""
 	}
-	if q.program.units[0].slang_module || !q.program.units[0].vfx {
-		return q, fmt.aprintf("%s is not in the VFX wrapper (FEATURES, MODES, COMMON, VS, PS): toolgun writes tiers only into VFX shaders", filepath.base(q.shader))
+	if !q.program.units[0].vfx && !sq.is_surface(&q.program.units[0]) {
+		return q, fmt.aprintf("%s is neither in the VFX wrapper (FEATURES, MODES, COMMON, VS, PS) nor a Slang surface (a struct of ISurface, as Shader Graph writes): toolgun writes tiers only into those", filepath.base(q.shader))
 	}
 	if e := write_outputs(s, &q, request); e != "" {
 		return q, e
