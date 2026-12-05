@@ -13,12 +13,14 @@
 // existing is overwritten.
 package usecases
 
+import "base:runtime"
 import "core:fmt"
 import "core:mem/virtual"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 import "core:sync"
+import "core:time"
 
 import "../domain"
 import "../formats/dmx"
@@ -110,6 +112,88 @@ Smartport_Result :: struct {
 	clips:        []domain.Smartport_Clip,
 	parameter:    string,
 	warnings:     []string,
+	// Wall time per stage, then the work each kind of step took summed over
+	// every thread (more than the wall time when clips run in parallel).
+	timings:      []Smartport_Timing,
+}
+
+Smartport_Timing :: struct {
+	stage:   string,
+	seconds: f64,
+}
+
+// The kinds of per-clip work a port times, summed over its threads.
+Smartport_Work :: enum u8 {
+	Decode,
+	Take,
+	Retarget,
+	Write,
+}
+
+SMARTPORT_WORK_TEXT := [Smartport_Work]string {
+	.Decode   = "decode clips (sum)",
+	.Take     = "read source takes (sum)",
+	.Retarget = "retarget (sum)",
+	.Write    = "write DMX/.anim (sum)",
+}
+
+@(private)
+Smartport_Clock :: struct {
+	work: [Smartport_Work]i64,
+}
+
+@(private)
+clock_add :: proc(c: ^Smartport_Clock, work: Smartport_Work, since: time.Tick) {
+	if c != nil {
+		sync.atomic_add(&c.work[work], i64(time.tick_since(since)))
+	}
+}
+
+// What one clip job may hold at once: a source take's FBX parsed with its
+// clip, or a long compiled clip sampled and retargeted.
+@(private)
+SMARTPORT_CLIP_BYTES :: 192 << 20
+
+// What clip jobs running at once keep: their results go to the port's
+// allocator, one job at a time.
+@(private)
+Smartport_Keep :: struct {
+	lock:      sync.Mutex,
+	allocator: runtime.Allocator,
+}
+
+@(private)
+keep_string :: proc(k: ^Smartport_Keep, text: string) -> string {
+	sync.guard(&k.lock)
+	return strings.clone(text, k.allocator)
+}
+
+// Runs work on items 0..<count on the machine's threads (as many as the free
+// memory holds at SMARTPORT_CLIP_BYTES each), each item with its own scratch
+// as context.allocator and temp_allocator, gone when it returns: what an item
+// keeps goes through a Smartport_Keep.
+@(private)
+smartport_parallel :: proc(s: Services, count: int, data: rawptr, work: proc(data: rawptr, item: int)) {
+	threads := s.system.threads != nil ? s.system.threads() : 4
+	available := s.system.available_memory != nil ? s.system.available_memory() : 0
+	threads = clamp(domain.memory_threads(threads, available, SMARTPORT_CLIP_BYTES), 1, 32)
+	Pool :: struct {
+		data: rawptr,
+		work: proc(data: rawptr, item: int),
+	}
+	pool := Pool{data, work}
+	domain.parallel_for(count, domain.parallel_workers(count, threads, 1), &pool, proc(data: rawptr, worker, item: int) {
+		p := (^Pool)(data)
+		arena, temp: virtual.Arena
+		if virtual.arena_init_growing(&arena) != nil || virtual.arena_init_growing(&temp) != nil {
+			panic("out of memory")
+		}
+		defer virtual.arena_destroy(&arena)
+		defer virtual.arena_destroy(&temp)
+		context.allocator = virtual.arena_allocator(&arena)
+		context.temp_allocator = virtual.arena_allocator(&temp)
+		p.work(p.data, item)
+	})
 }
 
 @(private)
@@ -306,6 +390,14 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 	}
 	set_stage(progress, .Reading)
 	warnings := make([dynamic]string)
+	timings := make([dynamic]Smartport_Timing)
+	clock: Smartport_Clock
+	phase := time.tick_now()
+	lap :: proc(timings: ^[dynamic]Smartport_Timing, phase: ^time.Tick, stage: string) {
+		append(timings, Smartport_Timing{stage, time.duration_seconds(time.tick_since(phase^))})
+		phase^ = time.tick_now()
+	}
+	keep := Smartport_Keep{allocator = allocator}
 
 	o, output_error := smartport_output(s, request)
 	if output_error != "" {
@@ -498,6 +590,7 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 	}
 
 	// The rig, when the skeletons differ.
+	lap(&timings, &phase, "read source and target")
 	set_stage(progress, .Fitting)
 	presets := retarget_presets(s)
 	rig: ^domain.Smartport_Rig
@@ -548,8 +641,10 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 	if sync_cancelled(progress) {
 		return {}, "Cancelled."
 	}
+	lap(&timings, &phase, "fit rig")
 
-	// The source's ModelDoc and its clips, retargeted, in the new folder.
+	// The source's ModelDoc and its clips, retargeted, in the new folder, a
+	// clip per thread.
 	set_stage(progress, .Clips, len(m.animations))
 	started = true
 	recovered := resource.recover_model(&m)
@@ -557,25 +652,50 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 	written := make([dynamic]string)
 	clips := make([dynamic]domain.Smartport_Clip)
 	sequence_additive := make([]bool, len(m.animations))
-	for a, i in m.animations {
-		if sync_cancelled(progress) {
-			return {}, "Cancelled."
-		}
+	sequence_assets := make([]string, len(m.animations))
+	for _, i in m.animations {
 		relative := recovered.files[i]
 		if strings.to_lower(relative, context.temp_allocator) in rebase {
 			return {}, fmt.aprintf("Recovery produced duplicate files: %s", relative)
 		}
-		asset := fmt.aprintf("%s/source/%s", data_folder, relative)
-		rebase[strings.to_lower(relative)] = asset
-		additive := write_clip(s, &m, a, rig, units, join({assets, asset}))
-		if additive.error != "" {
-			return {}, additive.error
-		}
-		sequence_additive[i] = additive.additive
-		append(&written, asset)
-		append(&clips, domain.Smartport_Clip{a.name, a.looping, additive.additive, a.hidden || a.worldspace})
-		sync_add_done(progress)
+		sequence_assets[i] = fmt.aprintf("%s/source/%s", data_folder, relative)
+		rebase[strings.to_lower(relative)] = sequence_assets[i]
 	}
+	Sequences :: struct {
+		s:        Services,
+		m:        ^resource.Model,
+		rig:      ^domain.Smartport_Rig,
+		units:    f32,
+		assets:   string,
+		files:    []string,
+		out:      []Written_Clip,
+		progress: ^Smartport_Progress,
+		clock:    ^Smartport_Clock,
+		keep:     ^Smartport_Keep,
+	}
+	job := Sequences{s, &m, rig, units, assets, sequence_assets, make([]Written_Clip, len(m.animations)), progress, &clock, &keep}
+	smartport_parallel(s, len(m.animations), &job, proc(data: rawptr, i: int) {
+		j := (^Sequences)(data)
+		if sync_cancelled(j.progress) {
+			j.out[i].error = "Cancelled."
+			return
+		}
+		out := write_clip(j.s, j.m, j.m.animations[i], j.rig, j.units, join({j.assets, j.files[i]}), j.clock)
+		if out.error != "" {
+			out.error = keep_string(j.keep, out.error)
+		}
+		j.out[i] = out
+		sync_add_done(j.progress)
+	})
+	for a, i in m.animations {
+		if job.out[i].error != "" {
+			return {}, job.out[i].error
+		}
+		sequence_additive[i] = job.out[i].additive
+		append(&written, sequence_assets[i])
+		append(&clips, domain.Smartport_Clip{a.name, a.looping, job.out[i].additive, a.hidden || a.worldspace})
+	}
+	lap(&timings, &phase, "sequences")
 	// The recovered text as the library reads it back: six decimals.
 	source_doc, source_doc_error := kv3.parse_document(kv3.write_document(recovered.vmdl, .Six_Decimals))
 	if source_doc_error != "" {
@@ -583,13 +703,15 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 	}
 	domain.smartport_rebase(&source_doc.root, rebase, true)
 	domain.smartport_to_source_units(&source_doc.root, units)
-	reader := Ag2_Reader{files = &files, skeletons = make(map[string]^resource.Skeleton2)}
+	reader := ag2_reader_make(&files, &keep, &clock)
+	defer ag2_reader_destroy(&reader)
 	if request.mode == .Add && source_graph2 != "" {
 		// The clips an AnimGraph2 source's graph plays join its sequences.
 		e := smartport_graph2_sequences(&reader, graph2, &source_doc, assets, data_folder, rig, source, rig != nil ? rig.target : target, units, &clips, &written, progress)
 		if e != "" {
 			return {}, e
 		}
+		lap(&timings, &phase, "AnimGraph2 clips")
 	}
 
 	set_stage(progress, .Graph)
@@ -646,11 +768,13 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 		}
 		if source_graph2 != "" {
 			// The source's .ag, rebased onto a skeleton and clips made for the target.
+			lap(&timings, &phase, "model and graph")
 			graph2_path = o.graph2_path
-			e := smartport_port_graph2(&reader, &m, graph2, &vmdl, assets, model_path, data_folder, o.name, graph2_path, rig, source, target, units, sequence_additive, &written, progress)
+			e := smartport_port_graph2(&reader, &m, graph2, &vmdl, assets, model_path, data_folder, o.name, graph2_path, rig, source, target, units, sequence_additive, &written, progress, &timings)
 			if e != "" {
 				return {}, e
 			}
+			phase = time.tick_now()
 			kv3.set(domain.vmdl_root(&vmdl), domain.ANIMGRAPH2_VMDL_KEY, kv3.make_string(graph2_path))
 		}
 		if !has_graph {
@@ -710,6 +834,12 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 	}
 	append(&written, model_path)
 	slice.sort(written[:])
+	lap(&timings, &phase, "model and graph")
+	for work in Smartport_Work {
+		if ns := clock.work[work]; ns > 0 {
+			append(&timings, Smartport_Timing{SMARTPORT_WORK_TEXT[work], time.duration_seconds(time.Duration(ns))})
+		}
+	}
 
 	result = {
 		model_file   = model_file,
@@ -723,6 +853,7 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 		clips        = playable[:],
 		parameter    = parameter,
 		warnings     = warnings[:],
+		timings      = timings[:],
 	}
 	pairs := make([dynamic]Smartport_Pair)
 	for b in m.bones {
@@ -796,8 +927,9 @@ Written_Clip :: struct {
 // one) and writes its DMX in the target's source units (engine units divided
 // by units, which the target's modifiers scale back).
 @(private)
-write_clip :: proc(s: Services, m: ^resource.Model, a: resource.Animation, rig: ^domain.Smartport_Rig, units: f32, file: string) -> (out: Written_Clip) {
+write_clip :: proc(s: Services, m: ^resource.Model, a: resource.Animation, rig: ^domain.Smartport_Rig, units: f32, file: string, clock: ^Smartport_Clock = nil) -> (out: Written_Clip) {
 	caller := context.allocator
+	start := time.tick_now()
 	arena, temp: virtual.Arena
 	if virtual.arena_init_growing(&arena) != nil || virtual.arena_init_growing(&temp) != nil {
 		return {error = "out of memory"}
@@ -831,6 +963,8 @@ write_clip :: proc(s: Services, m: ^resource.Model, a: resource.Animation, rig: 
 		}
 		copy(weights[f * nf:], frame.datas)
 	}
+	clock_add(clock, .Decode, start)
+	start = time.tick_now()
 	skeleton := smartport_compiled_skeleton(m^, scratch)
 	scale: f32 = 1
 	if rig != nil {
@@ -862,6 +996,8 @@ write_clip :: proc(s: Services, m: ^resource.Model, a: resource.Animation, rig: 
 			motion[f] = {position.x, position.y, position.z, angle}
 		}
 	}
+	clock_add(clock, .Retarget, start)
+	start = time.tick_now()
 	data := dmx.write_recovered_animation({
 		skeleton  = skeleton,
 		fps       = a.fps,
@@ -875,5 +1011,6 @@ write_clip :: proc(s: Services, m: ^resource.Model, a: resource.Animation, rig: 
 	if !s.files.make_directory(filepath.dir(file)) || !s.files.write_file(file, data) {
 		return {error = fmt.aprintf("cannot write %s", file, allocator = caller)}
 	}
+	clock_add(clock, .Write, start)
 	return out
 }

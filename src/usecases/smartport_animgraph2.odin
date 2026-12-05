@@ -13,12 +13,15 @@
 //          each an .anim on the target's skeleton.
 package usecases
 
+import "base:runtime"
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
 import "core:mem/virtual"
 import "core:path/filepath"
 import "core:strings"
+import "core:sync"
+import "core:time"
 
 import "../domain"
 import "../formats/dmx"
@@ -63,17 +66,65 @@ Ag2_Clip :: struct {
 	compiled:     ^kv3.Node,
 }
 
+// Reads an AnimGraph2 source's skeletons, clips and takes, from clip jobs
+// running at once: keep's lock guards the caches, which live in its
+// allocator; takes are opened ahead (ag2_open_takes), each in its own arena.
 @(private)
 Ag2_Reader :: struct {
 	files:     ^Smartport_Files,
+	keep:      ^Smartport_Keep,
+	clock:     ^Smartport_Clock,
 	// Compiled skeletons by asset path, lower case.
 	skeletons: map[string]^resource.Skeleton2,
+	// Global scales of .skel files by asset path, lower case.
+	scales:    map[string]f64,
+	// Opened takes by ag2_take_key.
+	takes:     map[string]^Ag2_Take,
+}
+
+// A take of a clip's source file, opened once however many clips play it.
+@(private)
+Ag2_Take :: struct {
+	arena:  virtual.Arena,
+	// The file's skeleton in engine space, and the turn its roots take.
+	own:    domain.Skeleton,
+	turn:   quaternion128,
+	loaded: domain.Clip,
+	error:  string,
+}
+
+@(private)
+ag2_reader_make :: proc(files: ^Smartport_Files, keep: ^Smartport_Keep, clock: ^Smartport_Clock) -> Ag2_Reader {
+	return {
+		files = files,
+		keep = keep,
+		clock = clock,
+		skeletons = make(map[string]^resource.Skeleton2, 8, keep.allocator),
+		scales = make(map[string]f64, 8, keep.allocator),
+		takes = make(map[string]^Ag2_Take, 64, keep.allocator),
+	}
+}
+
+@(private)
+ag2_reader_destroy :: proc(r: ^Ag2_Reader) {
+	for _, t in r.takes {
+		virtual.arena_destroy(&t.arena)
+		free(t, runtime.heap_allocator())
+	}
+	clear(&r.takes)
+}
+
+@(private = "file")
+ag2_take_key :: proc(asset: string, take: int, allocator := context.temp_allocator) -> string {
+	return fmt.aprintf("%s#%d", strings.to_lower(asset, context.temp_allocator), take, allocator = allocator)
 }
 
 // A compiled AnimGraph2 skeleton by asset path.
 @(private)
 ag2_compiled_skeleton :: proc(r: ^Ag2_Reader, path: string) -> (skeleton: ^resource.Skeleton2, error: string) {
-	key := strings.to_lower(path)
+	sync.guard(&r.keep.lock)
+	context.allocator = r.keep.allocator
+	key := strings.to_lower(path, context.temp_allocator)
 	if found, ok := r.skeletons[key]; ok {
 		return found, ""
 	}
@@ -90,7 +141,7 @@ ag2_compiled_skeleton :: proc(r: ^Ag2_Reader, path: string) -> (skeleton: ^resou
 		return nil, fmt.aprintf("%s: %s", path, read_error)
 	}
 	skeleton = new_clone(s)
-	r.skeletons[key] = skeleton
+	r.skeletons[strings.clone(key)] = skeleton
 	return skeleton, ""
 }
 
@@ -145,6 +196,8 @@ ag2_load_clip :: proc(r: ^Ag2_Reader, animation: string, source: domain.Skeleton
 
 @(private = "file")
 ag2_compiled_clip :: proc(r: ^Ag2_Reader, animation, file: string, source: domain.Skeleton) -> (clip: Ag2_Clip, error: string) {
+	start := time.tick_now()
+	defer clock_add(r.clock, .Decode, start)
 	data, ok := r.files.s.files.read_file(file, context.allocator)
 	if !ok {
 		return {}, fmt.aprintf("cannot read %s", file)
@@ -216,6 +269,14 @@ ag2_source_scale :: proc(r: ^Ag2_Reader, anim: ^kv3.Node) -> f32 {
 	if skeleton_path == "" {
 		skeleton_path = kv3.text_of(kv3.member(anim, "m_animationSkeletonName"), "Path")
 	}
+	import_scale := f32(kv3.number_of(anim, "m_flImportScale", 1))
+	key := strings.to_lower(skeleton_path, context.temp_allocator)
+	{
+		sync.guard(&r.keep.lock)
+		if global, ok := r.scales[key]; ok {
+			return f32(global) * import_scale
+		}
+	}
 	global: f64 = 1
 	if text, found := source_text(r.files, skeleton_path); found {
 		if skel, e := kv3.parse_document(text); e == "" {
@@ -226,24 +287,30 @@ ag2_source_scale :: proc(r: ^Ag2_Reader, anim: ^kv3.Node) -> f32 {
 			global = f64(skel.global_scale)
 		}
 	}
-	return f32(global * kv3.number_of(anim, "m_flImportScale", 1))
+	sync.guard(&r.keep.lock)
+	r.scales[strings.clone(key, r.keep.allocator)] = global
+	return f32(global) * import_scale
 }
 
-// A take of a clip's source file (an asset path), read as the Retargeter
-// reads an AnimGraph2 model's clips and turned into engine space, its
-// translations scaled by scale, sampled on source. The raw take: the
-// compiler's own steps (frame range, motion extraction, additive base,
-// alignment) stay with the .anim it is written for.
+// A take of a clip's source file (an asset path) opened as the Retargeter
+// reads an AnimGraph2 model's clips, into its own arena.
 @(private = "file")
-ag2_take_clip :: proc(r: ^Ag2_Reader, asset: string, take: int, scale: f32, source: domain.Skeleton) -> (clip: Ag2_Clip, error: string) {
-	s := r.files.s
-	file := resolve(s, r.files.roots, asset)
+ag2_open_take :: proc(s: Services, roots: []string, asset: string, take: int) -> (t: ^Ag2_Take) {
+	t = new(Ag2_Take, runtime.heap_allocator())
+	if virtual.arena_init_growing(&t.arena) != nil {
+		t.error = "out of memory"
+		return
+	}
+	context.allocator = virtual.arena_allocator(&t.arena)
+	file := resolve(s, roots, asset)
 	if file == "" {
-		return {}, fmt.aprintf("cannot find %s", asset)
+		t.error = fmt.aprintf("cannot find %s", asset)
+		return
 	}
 	opened, open_error := retarget_open(s, file, context.allocator, images = false)
 	if open_error != "" {
-		return {}, fmt.aprintf("%s: %s", asset, open_error)
+		t.error = fmt.aprintf("%s: %s", asset, open_error)
+		return
 	}
 	pick := -1
 	for c, i in opened.clip_sources {
@@ -255,17 +322,100 @@ ag2_take_clip :: proc(r: ^Ag2_Reader, asset: string, take: int, scale: f32, sour
 		pick = 0
 	}
 	if pick < 0 {
-		return {}, fmt.aprintf("%s has no take %d", asset, take)
+		t.error = fmt.aprintf("%s has no take %d", asset, take)
+		return
 	}
 	loaded, load_error := retarget_load_clip(s, opened, pick)
 	if load_error != "" {
-		return {}, fmt.aprintf("%s: %s", asset, load_error)
+		t.error = fmt.aprintf("%s: %s", asset, load_error)
+		return
 	}
-	own := domain.engine_space(opened.skeleton)
-	turn := quaternion128(1)
+	t.loaded = loaded
+	t.own = domain.engine_space(opened.skeleton)
+	t.turn = 1
 	if opened.skeleton.up_axis == .Y {
-		turn = quaternion(x = 0.5, y = 0.5, z = 0.5, w = 0.5)
+		t.turn = quaternion(x = 0.5, y = 0.5, z = 0.5, w = 0.5)
 	}
+	return
+}
+
+// Opens every take (asset, take) of takes once, a file per thread, for
+// ag2_take_clip.
+@(private)
+ag2_open_takes :: proc(r: ^Ag2_Reader, takes: []Ag2_Take_Ref) {
+	todo := make([dynamic]Ag2_Take_Ref, context.temp_allocator)
+	seen := make(map[string]bool, len(takes), context.temp_allocator)
+	for ref in takes {
+		key := ag2_take_key(ref.asset, ref.take)
+		if ref.asset == "" || key in r.takes || key in seen {
+			continue
+		}
+		seen[key] = true
+		append(&todo, ref)
+	}
+	Job :: struct {
+		r:      ^Ag2_Reader,
+		todo:   []Ag2_Take_Ref,
+		opened: []^Ag2_Take,
+	}
+	job := Job{r, todo[:], make([]^Ag2_Take, len(todo), context.temp_allocator)}
+	smartport_parallel(r.files.s, len(todo), &job, proc(data: rawptr, i: int) {
+		j := (^Job)(data)
+		start := time.tick_now()
+		ref := j.todo[i]
+		j.opened[i] = ag2_open_take(j.r.files.s, j.r.files.roots, ref.asset, ref.take)
+		clock_add(j.r.clock, .Take, start)
+	})
+	for ref, i in todo {
+		r.takes[ag2_take_key(ref.asset, ref.take, r.keep.allocator)] = job.opened[i]
+	}
+}
+
+@(private)
+Ag2_Take_Ref :: struct {
+	asset: string,
+	take:  int,
+}
+
+// The takes an .anim source reads: its own, its additive base's and its
+// alignment clip's.
+@(private = "file")
+ag2_anim_takes :: proc(anim: ^kv3.Node, out: ^[dynamic]Ag2_Take_Ref) {
+	append(out, Ag2_Take_Ref{kv3.text_of(anim, "m_sourceFilename"), int(kv3.integer_of(anim, "m_nTake"))})
+	if kv3.text_of(anim, "m_additiveType") == "RelativeToClip" {
+		append(out, Ag2_Take_Ref{kv3.text_of(anim, "m_additiveBaseFilename"), int(kv3.integer_of(anim, "m_nAdditiveBaseTake"))})
+	}
+	append(out, Ag2_Take_Ref{kv3.text_of(anim, "m_alignToClipFilename"), 0})
+}
+
+// A take of a clip's source file (an asset path), turned into engine space,
+// its translations scaled by scale, sampled on source. The raw take: the
+// compiler's own steps (frame range, motion extraction, additive base,
+// alignment) stay with the .anim it is written for.
+@(private = "file")
+ag2_take_clip :: proc(r: ^Ag2_Reader, asset: string, take: int, scale: f32, source: domain.Skeleton) -> (clip: Ag2_Clip, error: string) {
+	t := r.takes[ag2_take_key(asset, take)]
+	if t == nil {
+		// Opened ahead by ag2_open_takes; one opened here is this clip's alone.
+		t = ag2_open_take(r.files.s, r.files.roots, asset, take)
+		defer {
+			virtual.arena_destroy(&t.arena)
+			free(t, runtime.heap_allocator())
+		}
+		if t.error != "" {
+			return {}, strings.clone(t.error)
+		}
+		return ag2_sample_take(t, scale, source), ""
+	}
+	if t.error != "" {
+		return {}, strings.clone(t.error)
+	}
+	return ag2_sample_take(t, scale, source), ""
+}
+
+@(private = "file")
+ag2_sample_take :: proc(t: ^Ag2_Take, scale: f32, source: domain.Skeleton) -> (clip: Ag2_Clip) {
+	loaded, own, turn := t.loaded, t.own, t.turn
 	ns := len(source.bones)
 	frames := max(loaded.frames, 1)
 	clip = {
@@ -299,7 +449,7 @@ ag2_take_clip :: proc(r: ^Ag2_Reader, asset: string, take: int, scale: f32, sour
 			clip.rotations[k] = rotation
 		}
 	}
-	return clip, ""
+	return clip
 }
 
 // A clip read from its .anim source (anim): its take retargeted and written
@@ -319,7 +469,7 @@ ag2_port_source_clip :: proc(r: ^Ag2_Reader, anim: kv3.Document, assets, folder,
 			return "", clip_error
 		}
 		path = fmt.aprintf("%s/clips/%s.dmx", folder, name)
-		if e := ag2_write_clip_dmx(r.files.s, rig, source, target, clip, 1, join({assets, path})); e != "" {
+		if e := ag2_write_clip_dmx(r.files.s, rig, source, target, clip, 1, join({assets, path}), r.clock); e != "" {
 			return "", e
 		}
 		append(written, path)
@@ -393,8 +543,9 @@ ag2_sequence_matches :: proc(m: ^resource.Model, a: resource.Animation, additive
 // Writes a clip retargeted with rig (or copied by bone name onto target when
 // the skeletons match) as a DMX, its translations divided by units.
 @(private)
-ag2_write_clip_dmx :: proc(s: Services, rig: ^domain.Smartport_Rig, source, target: domain.Skeleton, clip: Ag2_Clip, units: f32, file: string) -> (error: string) {
+ag2_write_clip_dmx :: proc(s: Services, rig: ^domain.Smartport_Rig, source, target: domain.Skeleton, clip: Ag2_Clip, units: f32, file: string, clock: ^Smartport_Clock) -> (error: string) {
 	caller := context.allocator
+	start := time.tick_now()
 	arena, temp: virtual.Arena
 	if virtual.arena_init_growing(&arena) != nil || virtual.arena_init_growing(&temp) != nil {
 		return "out of memory"
@@ -471,6 +622,8 @@ ag2_write_clip_dmx :: proc(s: Services, rig: ^domain.Smartport_Rig, source, targ
 			motion[f] = {p.x, p.y, p.z, m[3]}
 		}
 	}
+	clock_add(clock, .Retarget, start)
+	start = time.tick_now()
 	data := dmx.write_recovered_animation({
 		skeleton  = skeleton,
 		fps       = fps,
@@ -482,6 +635,7 @@ ag2_write_clip_dmx :: proc(s: Services, rig: ^domain.Smartport_Rig, source, targ
 	if !s.files.make_directory(filepath.dir(file)) || !s.files.write_file(file, data) {
 		return fmt.aprintf("cannot write %s", file, allocator = caller)
 	}
+	clock_add(clock, .Write, start)
 	return ""
 }
 
@@ -583,7 +737,12 @@ ag2_ik_goals :: proc(graph: jsondoc.Value, source: domain.Skeleton, goals: ^map[
 // flags, in m.animations' order): a graph clip one of them already holds plays
 // that sequence's file. units divides what the target's modifiers scale.
 @(private)
-smartport_port_graph2 :: proc(r: ^Ag2_Reader, m: ^resource.Model, graph: jsondoc.Value, vmdl: ^kv3.Document, assets, model_path, data_folder, name, graph_path: string, rig: ^domain.Smartport_Rig, source, target: domain.Skeleton, units: f32, sequence_additive: []bool, written: ^[dynamic]string, progress: ^Smartport_Progress) -> (error: string) {
+smartport_port_graph2 :: proc(r: ^Ag2_Reader, m: ^resource.Model, graph: jsondoc.Value, vmdl: ^kv3.Document, assets, model_path, data_folder, name, graph_path: string, rig: ^domain.Smartport_Rig, source, target: domain.Skeleton, units: f32, sequence_additive: []bool, written: ^[dynamic]string, progress: ^Smartport_Progress, timings: ^[dynamic]Smartport_Timing) -> (error: string) {
+	phase := time.tick_now()
+	lap :: proc(timings: ^[dynamic]Smartport_Timing, phase: ^time.Tick, stage: string) {
+		append(timings, Smartport_Timing{stage, time.duration_seconds(time.tick_since(phase^))})
+		phase^ = time.tick_now()
+	}
 	s := r.files.s
 	folder := fmt.aprintf("%s/animgraph2", data_folder)
 	skeleton_path, skeleton_error := domain.animgraph2_skeleton_of(graph)
@@ -626,78 +785,133 @@ smartport_port_graph2 :: proc(r: ^Ag2_Reader, m: ^resource.Model, graph: jsondoc
 		return e
 	}
 
+	// Each clip's names first, then the takes the clips with sources read,
+	// each opened once, then the clips, a clip per thread.
 	sequences := domain.animgraph2_animation_files(&vmdl.root)
 	animations := make(map[string]string)
 	used := make(map[string]bool, 64, context.temp_allocator)
 	list := domain.animgraph2_animations(graph)
+	items := make([]Ag2_Port_Item, len(list))
+	refs := make([dynamic]Ag2_Take_Ref, context.temp_allocator)
+	for animation, i in list {
+		it := &items[i]
+		it.animation = animation
+		it.stem = domain.animgraph2_animation_stem(animation)
+		it.file = ag2_file_name(it.stem, &used)
+		it.anim = fmt.aprintf("%s/clips/%s.anim", folder, it.file)
+		// A clip whose .anim and take are at hand is ported from them.
+		if it.source, it.has_source = ag2_clip_source(r, animation); it.has_source {
+			ag2_anim_takes(&it.source.root, &refs)
+		}
+	}
+	lap(timings, &phase, "AnimGraph2 skeleton and clip list")
+	ag2_open_takes(r, refs[:])
+	lap(timings, &phase, "AnimGraph2 source takes")
 	if progress != nil {
 		sync_store_total(progress, len(list))
 	}
-	for animation in list {
-		if progress != nil && sync_cancelled(progress) {
-			return "Cancelled."
+	job := Ag2_Port_Job{r, m, items, sequences, sequence_additive, assets, folder, skeleton, additive_base, rig, bone_names, source, out_skeleton, units, progress}
+	smartport_parallel(s, len(items), &job, proc(data: rawptr, i: int) {
+		j := (^Ag2_Port_Job)(data)
+		it := &j.items[i]
+		local := make([dynamic]string)
+		if e := ag2_port_item(j, it, &local); e != "" {
+			it.error = keep_string(j.r.keep, e)
+			return
 		}
-		stem := domain.animgraph2_animation_stem(animation)
-		file := ag2_file_name(stem, &used)
-		anim := fmt.aprintf("%s/clips/%s.anim", folder, file)
-		// A clip whose .anim and take are at hand is ported from them.
-		if source_anim, has_source := ag2_clip_source(r, animation); has_source {
-			doc, doc_error := ag2_port_source_clip(r, source_anim, assets, folder, file, skeleton, rig, bone_names, source, out_skeleton, written)
-			if doc_error != "" {
-				return doc_error
-			}
-			if e := ag2_put_text(s, written, assets, anim, kv3.write_document(doc)); e != "" {
-				return e
-			}
-			animations[animation] = anim
-			if progress != nil {
-				sync_add_done(progress)
-			}
-			continue
+		sync.guard(&j.r.keep.lock)
+		it.written = make([]string, len(local), j.r.keep.allocator)
+		for path, k in local {
+			it.written[k] = strings.clone(path, j.r.keep.allocator)
 		}
-		clip, clip_error := ag2_load_clip(r, animation, source)
-		if clip_error != "" {
-			return clip_error
+		sync_add_done(j.progress)
+	})
+	for &it in items {
+		if it.error != "" {
+			return it.error
 		}
-		// A sequence of the source model's with the clip's name and data is
-		// already recovered and retargeted.
-		clip_source := ""
-		import_scale: f64 = 1
-		if sequence, ok := sequences[stem]; ok {
-			for a, i in m.animations {
-				if a.name == stem && ag2_sequence_matches(m, a, sequence_additive[i], clip) {
-					clip_source, import_scale = sequence, f64(units)
-					break
-				}
-			}
-		}
-		if clip_source == "" {
-			clip_source = fmt.aprintf("%s/clips/%s.dmx", folder, file)
-			if e := ag2_write_clip_dmx(s, rig, source, out_skeleton, clip, 1, join({assets, clip_source})); e != "" {
-				return e
-			}
-			append(written, clip_source)
-		}
-		// The clip's events (footsteps) are in its compiled data.
-		doc := domain.smartport_clip2(clip_source, skeleton, {
-			additive_base = clip.additive ? additive_base : "",
-			compiled      = clip.compiled,
-			motion        = clip.axes,
-			import_scale  = import_scale,
-		})
-		if e := ag2_put_text(s, written, assets, anim, kv3.write_document(doc)); e != "" {
-			return e
-		}
-		animations[animation] = anim
-		if progress != nil {
-			sync_add_done(progress)
-		}
+		append(written, ..it.written)
+		animations[it.animation] = it.anim
 	}
+	lap(timings, &phase, "AnimGraph2 clips")
 	rebased, rebase_error := domain.smartport_rebase_graph2(graph, model_path, skeleton, animations, bone_names)
 	if rebase_error != "" {
 		return rebase_error
 	}
+	defer lap(timings, &phase, "AnimGraph2 graph rebase")
 	return ag2_put_text(s, written, assets, graph_path, jsondoc.to_string(rebased))
+}
+
+@(private = "file")
+Ag2_Port_Item :: struct {
+	animation, stem, file, anim: string,
+	source:                      kv3.Document,
+	has_source:                  bool,
+	written:                     []string,
+	error:                       string,
+}
+
+@(private = "file")
+Ag2_Port_Job :: struct {
+	r:                                       ^Ag2_Reader,
+	m:                                       ^resource.Model,
+	items:                                   []Ag2_Port_Item,
+	sequences:                               map[string]string,
+	sequence_additive:                       []bool,
+	assets, folder, skeleton, additive_base: string,
+	rig:                                     ^domain.Smartport_Rig,
+	bone_names:                              map[string]string,
+	source, target:                          domain.Skeleton,
+	units:                                   f32,
+	progress:                                ^Smartport_Progress,
+}
+
+// One clip of smartport_port_graph2, on a clip job's thread: its DMX (unless
+// a recovered sequence holds it) and .anim, their paths added to written.
+@(private = "file")
+ag2_port_item :: proc(j: ^Ag2_Port_Job, it: ^Ag2_Port_Item, written: ^[dynamic]string) -> (error: string) {
+	r, s := j.r, j.r.files.s
+	if sync_cancelled(j.progress) {
+		return "Cancelled."
+	}
+	if it.has_source {
+		doc, doc_error := ag2_port_source_clip(r, it.source, j.assets, j.folder, it.file, j.skeleton, j.rig, j.bone_names, j.source, j.target, written)
+		if doc_error != "" {
+			return doc_error
+		}
+		return ag2_put_text(s, written, j.assets, it.anim, kv3.write_document(doc))
+	}
+	clip, clip_error := ag2_load_clip(r, it.animation, j.source)
+	if clip_error != "" {
+		return clip_error
+	}
+	// A sequence of the source model's with the clip's name and data is
+	// already recovered and retargeted.
+	clip_source := ""
+	import_scale: f64 = 1
+	if sequence, ok := j.sequences[it.stem]; ok {
+		for a, k in j.m.animations {
+			if a.name == it.stem && ag2_sequence_matches(j.m, a, j.sequence_additive[k], clip) {
+				clip_source, import_scale = sequence, f64(j.units)
+				break
+			}
+		}
+	}
+	if clip_source == "" {
+		clip_source = fmt.aprintf("%s/clips/%s.dmx", j.folder, it.file)
+		if e := ag2_write_clip_dmx(s, j.rig, j.source, j.target, clip, 1, join({j.assets, clip_source}), r.clock); e != "" {
+			return e
+		}
+		append(written, clip_source)
+	}
+	// The clip's events (footsteps) are in its compiled data.
+	doc := domain.smartport_clip2(clip_source, j.skeleton, {
+		additive_base = clip.additive ? j.additive_base : "",
+		compiled      = clip.compiled,
+		motion        = clip.axes,
+		import_scale  = import_scale,
+	})
+	return ag2_put_text(s, written, j.assets, it.anim, kv3.write_document(doc))
 }
 
 // Why a target's AnimGraph2 graph can't be extended, or "": AnimGraph2
@@ -870,24 +1084,59 @@ smartport_graph2_sequences :: proc(r: ^Ag2_Reader, graph: jsondoc.Value, source_
 	if progress != nil {
 		sync_store_total(progress, len(animations))
 	}
-	for animation in animations {
-		if progress != nil && sync_cancelled(progress) {
-			return "Cancelled."
+	// Names first, then each clip loaded and written on a thread of its own.
+	Out :: struct {
+		additive: bool,
+		axes:     Maybe(domain.Animgraph2_Motion),
+		error:    string,
+	}
+	Job :: struct {
+		r:              ^Ag2_Reader,
+		animations:     []string,
+		files:          []string,
+		out:            []Out,
+		assets:         string,
+		rig:            ^domain.Smartport_Rig,
+		source, target: domain.Skeleton,
+		units:          f32,
+		progress:       ^Smartport_Progress,
+	}
+	stems := make([]string, len(animations), context.temp_allocator)
+	files := make([]string, len(animations))
+	for animation, i in animations {
+		stems[i] = domain.animgraph2_animation_stem(animation)
+		files[i] = fmt.aprintf("%s/source/animgraph2/%s.dmx", data_folder, ag2_file_name(stems[i], &used))
+	}
+	job := Job{r, animations, files, make([]Out, len(animations), context.temp_allocator), assets, rig, source, target, units, progress}
+	smartport_parallel(s, len(animations), &job, proc(data: rawptr, i: int) {
+		j := (^Job)(data)
+		if sync_cancelled(j.progress) {
+			j.out[i].error = "Cancelled."
+			return
 		}
-		clip, clip_error := ag2_load_clip(r, animation, source)
+		clip, clip_error := ag2_load_clip(j.r, j.animations[i], j.source)
+		if clip_error == "" {
+			clip_error = ag2_write_clip_dmx(j.r.files.s, j.rig, j.source, j.target, clip, j.units, join({j.assets, j.files[i]}), j.r.clock)
+		}
 		if clip_error != "" {
-			return clip_error
+			j.out[i].error = keep_string(j.r.keep, clip_error)
+			return
 		}
-		stem := domain.animgraph2_animation_stem(animation)
+		j.out[i] = {clip.additive, clip.axes, ""}
+		sync_add_done(j.progress)
+	})
+	for animation, i in animations {
+		clip := job.out[i]
+		if clip.error != "" {
+			return clip.error
+		}
+		stem := stems[i]
 		name := stem
 		for suffix := 2; (strings.to_lower(name, context.temp_allocator) in names); suffix += 1 {
 			name = fmt.aprintf("%s_%d", stem, suffix)
 		}
 		names[strings.to_lower(name)] = true
-		file := fmt.aprintf("%s/source/animgraph2/%s.dmx", data_folder, ag2_file_name(stem, &used))
-		if e := ag2_write_clip_dmx(s, rig, source, target, clip, units, join({assets, file})); e != "" {
-			return e
-		}
+		file := files[i]
 		append(written, file)
 		looping := loops[strings.to_lower(animation, context.temp_allocator)]
 		node := kv3.make_object()
@@ -921,9 +1170,6 @@ smartport_graph2_sequences :: proc(r: ^Ag2_Reader, graph: jsondoc.Value, source_
 		}
 		append(&children.items, node)
 		append(clips, domain.Smartport_Clip{name, looping, clip.additive, false})
-		if progress != nil {
-			sync_add_done(progress)
-		}
 	}
 	return ""
 }
