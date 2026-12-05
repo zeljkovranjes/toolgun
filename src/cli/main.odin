@@ -110,6 +110,12 @@ Usage:
                           [--no-hitboxes] [--lists shapes,joints,masses,hitboxes]
                           [--edit BONE:KEY=VALUE,...] [--compare] [--no-backup] [--dry-run]
                           [--json] [--timing] [--engine DIR]
+  toolgun material scan SOURCE... [--target T] [--json]
+  toolgun material convert SOURCE... --to DIR [--target auto|complex|simple|glass|unlit|terrain|decal]
+                          [--size original|4k|2k|1k|512] [--normal auto|opengl|directx|keep|flip]
+                          [--format png|tga] [--models] [--set NAME:KEY=VALUE,...] [--no-alpha]
+                          [--reencode] [--threads N] [--dry-run] [--timing]
+  toolgun material normals IMAGE...
   toolgun hook [on|off] [--restart-steam]
   toolgun run -- COMMAND...
 
@@ -290,6 +296,29 @@ model is made of it with its materials and textures. --edit scales a body (radiu
 length), sets its mass in kg or its joint's limits in degrees (swing, twist, flex);
 --compare sets the result beside the model's own ragdoll without writing.
 
+material converts materials from other engines and formats into s&box materials
+with their textures. SOURCE is a folder or pack (read recursively), a model (glTF,
+GLB, FBX, OBJ with its MTL), a Unity .mat (textures found through the pack's .meta
+guids; Standard, URP Lit and HDRP Lit), an Unreal material (FModel or CUE4Parse
+JSON, UModel .mat) or loose images grouped into sets by their suffixes (_albedo,
+_basecolor, _diffuse, _d, _normal, _n, _roughness, _r, _metallic, _m, _ao, _orm,
+_arm, _mrao, _height, _emissive, _opacity and the like). Texture links that point
+at another machine (C:\Users\...) are found by file name in the scanned folders.
+scan lists what each material is read as. convert writes into --to (a folder in a
+project's Assets, or the project: Assets/materials/<pack>) a .vmat per material
+(complex, simple, glass or unlit shader, as the s&box material editor writes it),
+or a .tmat (--target terrain) or .decal (--target decal), and its textures:
+colour and emission in sRGB, roughness, metalness, occlusion and translucency as
+grey maps, packed maps (ORM, ARM, Unity's metallic-smoothness, HDRP's mask) split,
+smoothness and gloss turned into roughness, specular-glossiness converted, and
+normal maps with green pointing up as s&box reads them: each one's direction is
+measured from its pixels (--normal auto) or taken as given. --size shrinks textures
+(Lanczos, in linear light) so the longer side is at most 4096, 2048, 1024 or 512.
+A texture nothing changes is copied as it is. --models also writes a .vmdl per
+model found, beside a copy of it, its materials remapped to the new ones. --set
+overrides one material's target, size, normal mode or blend. normals measures
+which way the green of normal maps points.
+
 setup sets s&box up when none is found: through Steam (on Linux with Proton),
 or from source with --source (cloned into --folder; by default the checkout
 of a source build toolgun finds, else ~/sbox-public).
@@ -369,6 +398,8 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return rig_command(s, args[1:])
 	case "arm":
 		return arm_command(s, args[1:])
+	case "material":
+		return material_command(s, args[1:])
 	case "ragdoll":
 		return ragdoll_command(s, args[1:])
 	case "hook":

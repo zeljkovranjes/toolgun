@@ -705,3 +705,107 @@ triangulate :: proc(points: [][3]f32) -> (result: []int, error: string) {
 	append(&out, ..pending[:])
 	return out[:], ""
 }
+
+// The materials of an MTL file for a material converter: like
+// read_materials, but a texture keeps the path the file wrote (absolute,
+// Windows-style or relative to the MTL's folder) for the caller to find,
+// and Ns (Phong exponent) gives a roughness.
+read_mtl :: proc(text: string, allocator := context.allocator) -> (materials: []model.Source_Material, shininess: []f32) {
+	context.allocator = allocator
+	list := make([dynamic]model.Source_Material)
+	exponents := make([dynamic]f32)
+	lines := text
+	for {
+		line, more := next_line(&lines)
+		if !more {
+			break
+		}
+		if hash := strings.index_byte(line, '#'); hash >= 0 {
+			line = line[:hash]
+		}
+		words := strings.fields(line, context.temp_allocator)
+		if len(words) == 0 {
+			continue
+		}
+		if words[0] == "newmtl" {
+			m := model.SOURCE_MATERIAL_DEFAULT
+			m.name = strings.join(words[1:], " ")
+			m.double_sided = true
+			m.metallic_factor = 0
+			append(&list, m)
+			append(&exponents, -1)
+			continue
+		}
+		if len(list) == 0 {
+			continue
+		}
+		current := &list[len(list) - 1]
+		texture :: proc(words: []string) -> string {
+			i := 1
+			for i < len(words) && strings.has_prefix(words[i], "-") {
+				option := words[i]
+				i += 1
+				count := option == "-s" || option == "-o" || option == "-t" ? 3 : 1
+				for _ in 0 ..< count {
+					if i >= len(words) {
+						break
+					}
+					if option == "-s" || option == "-o" || option == "-t" {
+						if _, ok := strconv.parse_f32(words[i]); !ok {
+							break
+						}
+					}
+					i += 1
+				}
+			}
+			return i < len(words) ? strings.trim(strings.join(words[i:], " "), "\"") : ""
+		}
+		value :: proc(s: string) -> f32 {
+			v, _ := strconv.parse_f32(s)
+			return v
+		}
+		switch words[0] {
+		case "Kd":
+			if len(words) >= 4 {
+				current.color_factor = [3]f32{value(words[1]), value(words[2]), value(words[3])}
+			}
+		case "Ke":
+			if len(words) >= 4 {
+				current.emissive_factor = {value(words[1]), value(words[2]), value(words[3])}
+				current.authored_emission = current.emissive_factor != {}
+			}
+		case "Ns":
+			if len(words) >= 2 {
+				exponents[len(exponents) - 1] = value(words[1])
+			}
+		case "Pr":
+			if len(words) >= 2 {
+				current.roughness_factor = value(words[1])
+			}
+		case "Pm":
+			if len(words) >= 2 {
+				current.metallic_factor = value(words[1])
+			}
+		case "d", "Tr":
+			if len(words) >= 2 {
+				alpha := value(words[len(words) - 1])
+				current.opacity_factor = clamp(words[0] == "Tr" ? 1 - alpha : alpha, 0, 1)
+				current.translucent = current.opacity_factor < 0.999
+			}
+		case "map_Kd":
+			current.color_texture = texture(words)
+		case "map_Bump", "map_bump", "bump", "norm":
+			current.normal_texture = texture(words)
+		case "map_Pr":
+			current.roughness_texture = texture(words)
+		case "map_Pm":
+			current.metalness_texture = texture(words)
+		case "map_Ke":
+			current.emissive_texture = texture(words)
+		case "map_d":
+			current.opacity_texture = texture(words)
+			current.alpha_test = true
+		}
+	}
+	return list[:], exponents[:]
+}
