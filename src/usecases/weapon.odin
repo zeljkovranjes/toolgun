@@ -285,9 +285,15 @@ weapon_merge_animation_files :: proc(s: Services, asset: ^weapon.Weapon_Asset, p
 	if len(used) == 0 {
 		return
 	}
-	folder := filepath.dir(used[0])
+	// Files beside the weapon have no folder ("" from filepath.dir): the
+	// note named them "in /".
+	folder_of :: proc(rel: string) -> string {
+		d := filepath.dir(rel)
+		return d == "" ? "." : d
+	}
+	folder := folder_of(used[0])
 	for u in used {
-		if filepath.dir(u) != folder {
+		if folder_of(u) != folder {
 			folder = "."
 		}
 	}

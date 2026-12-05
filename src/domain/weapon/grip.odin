@@ -557,6 +557,18 @@ Eval_Ctx :: struct {
 	world:     []XForm,
 	options:   ^Grip_Options,
 	weapon_world: XForm,
+	// The firing grip hangs below the bore (a pistol grip, an object's
+	// underside): see upside_down_penalty.
+	grip_below:   bool,
+}
+
+// A firing hand on a grip below the bore keeps its wrist below the bore.
+// Palm down over the top, the Citizen's big hand touched as many fingers on
+// the P90's receiver and the grenade's top as on their grips, and won: the
+// weapon then sat inside its chest, out of sight (the Human's took the grip).
+@(private = "file")
+upside_down_penalty :: proc(c: ^Eval_Ctx, pose: ^Hand_Pose) -> f32 {
+	return c.grip_below && pose.wrist.pos.z > c.weapon.bore_start.z ? 10 : 0
 }
 
 @(private = "file")
@@ -589,7 +601,7 @@ run_search :: proc(steps: []Search_Step, idx: []int, ctx: ^Eval_Ctx, bvh: ^Mesh_
 		trial := pose_clone(c.reference, context.temp_allocator)
 		arm_ik_solve(&trial, &c.character.right, compose(w, pose.wrist))
 		bend := wrist_bend(&trial, &c.character.right)
-		d.out[i] = {quality_score(grasp_evaluate(&request, &pose)) - bend_penalty(bend), request, pose}
+		d.out[i] = {quality_score(grasp_evaluate(&request, &pose)) - bend_penalty(bend) - upside_down_penalty(c, &pose), request, pose}
 	}, &job)
 	return job.out
 }
@@ -600,7 +612,7 @@ right_penalty :: proc(pose: ^Hand_Pose, data: rawptr) -> f32 {
 	w, _ := place_weapon(c.weapon, c.character, c.world, pose, c.options)
 	trial := pose_clone(c.reference, context.temp_allocator)
 	arm_ik_solve(&trial, &c.character.right, compose(w, pose.wrist))
-	return bend_penalty(wrist_bend(&trial, &c.character.right))
+	return bend_penalty(wrist_bend(&trial, &c.character.right)) + upside_down_penalty(c, pose)
 }
 
 @(private = "file")
@@ -629,7 +641,7 @@ grip_solve :: proc(weapon: ^Weapon_Analysis, primary: Grip_Candidate, support: M
 	right_source := "Procedural"
 	left_source := "Procedural"
 	weapon_world, weapon_in_hold: XForm
-	ctx := Eval_Ctx{weapon, character, reference, world, &options, {}}
+	ctx := Eval_Ctx{weapon, character, reference, world, &options, {}, primary.surface.contact.z < weapon.bore_start.z - 0.5}
 	if fixed, ok := options.right_override.?; ok {
 		right_request = build_request(weapon, primary, &character.right, bvh, &options, true, nil, nil)
 		right = fixed

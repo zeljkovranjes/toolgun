@@ -254,3 +254,30 @@ the_cc0_weapons_read_with_their_holds :: proc(t: ^testing.T) {
 		free_all(context.temp_allocator)
 	}
 }
+
+// A weapon whose takes ship as separate animation-only files beside it
+// (the P90 split into P90.fbx and P90_Fire.fbx, P90_Reload.fbx, ...) gets
+// those clips, named after the files, and assigns them their roles.
+@(test)
+separate_animation_files_add_their_clips :: proc(t: ^testing.T) {
+	file := CC0 + "p90_split/P90.fbx"
+	if !os.exists(file) {
+		return
+	}
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	allocator := virtual.arena_allocator(&arena)
+	session, error := usecases.weapon_open(adapters.os_services(), {path = file}, allocator)
+	if !testing.expect(t, error == "", error) {
+		return
+	}
+	names := make([dynamic]string, context.temp_allocator)
+	for c in session.analysis.asset.clips {
+		append(&names, c.name)
+	}
+	testing.expectf(t, slice_has(names[:], "Fire") && slice_has(names[:], "Reload"), "clips %v", names[:])
+	for role in ([]weapon.Animation_Role{.Fire, .Reload}) {
+		testing.expectf(t, role in session.setup.weapon_animations, "no %v animation (clips %v)", role, names[:])
+	}
+}
