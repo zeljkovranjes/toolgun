@@ -166,6 +166,8 @@ window_close :: proc(kind: Window) {
 		unreal_window_closed()
 	case .Godot:
 		godot_window_closed()
+	case .Asset_Check:
+		asset_check_window_closed()
 	case .Shader:
 		shader_window_closed()
 	}
@@ -355,6 +357,8 @@ window_frame :: proc(w: ^Ui) {
 		unreal_frame()
 	case .Godot:
 		godot_frame()
+	case .Asset_Check:
+		asset_check_frame()
 	case .Shader:
 		shader_frame()
 	}

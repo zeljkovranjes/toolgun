@@ -106,6 +106,12 @@ Job_Kind :: enum {
 	Godot_Open,
 	Godot_Thumbs,
 	Godot_Import,
+	// Asset check: a project checked; thumbnails of the findings in view; a
+	// fix; an undo of the last fix.
+	Asset_Check_Scan,
+	Asset_Check_Thumbs,
+	Asset_Check_Fix,
+	Asset_Check_Undo,
 	Shader_Read,
 	Shader_Write,
 	// What moving a project would do; moving it.
@@ -188,6 +194,7 @@ Job :: struct {
 	unity:             Unity_Job,
 	unreal:            Unreal_Job,
 	godot:             Godot_Job,
+	asset_check:       Asset_Check_Job,
 	shader:            Shader_Job,
 	move:      usecases.Move_Options,
 	move_plan: usecases.Move_Plan,
@@ -321,6 +328,10 @@ jobs_collect :: proc(running: ..^Job) -> (busy: bool) {
 				// A Godot source keeps its tables in its own arena.
 				usecases.godot_close(&job.godot.src)
 			}
+			if job.kind == .Asset_Check_Scan {
+				// A report keeps its index in arenas of its own.
+				usecases.asset_check_free(&job.asset_check.report)
+			}
 			virtual.arena_destroy(&job.arena)
 			free(job)
 			unordered_remove(&retired, i)
@@ -436,6 +447,8 @@ job_run :: proc(job: ^Job) {
 		unreal_job_run(job, s)
 	case .Godot_Open, .Godot_Thumbs, .Godot_Import:
 		godot_job_run(job, s)
+	case .Asset_Check_Scan, .Asset_Check_Thumbs, .Asset_Check_Fix, .Asset_Check_Undo:
+		asset_check_job_run(job, s)
 	case .Shader_Read, .Shader_Write:
 		shader_job_run(job, s)
 	case .Smart_Port:

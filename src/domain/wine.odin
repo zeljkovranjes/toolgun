@@ -102,6 +102,40 @@ wine_environment :: proc(wine: Wine, allocator := context.allocator) -> []string
 	return slice_of(strings.concatenate({"WINEPREFIX=", wine.prefix}), "WINEDLLOVERRIDES=" + WINE_DLL_OVERRIDES, "WINEDEBUG=-all", WINE_DOTNET_ENVIRONMENT)
 }
 
+// The command that runs a Windows program (its path on the host) in a Wine
+// prefix: env, the prefix's variables, the wine program, the program by its
+// drive path. Arguments that are paths go in as wine_path.
+wine_program_command :: proc(wine: Wine, program: string, allocator := context.allocator) -> []string {
+	context.allocator = allocator
+	env := wine_environment(wine)
+	command := make([dynamic]string, 0, len(env) + 3)
+	append(&command, "env")
+	append(&command, ..env)
+	append(&command, wine.wine, wine_drive_path(wine, program))
+	return command[:]
+}
+
+// The Wine Proton runs a Steam app in: compatdata is the app's folder under
+// steamapps/compatdata, config_info the file Proton leaves there, whose
+// second line is the Proton's files/share/fonts/ folder. Its wine is in
+// files/bin; the app's prefix is compatdata/pfx.
+proton_wine :: proc(compatdata, config_info: string, allocator := context.allocator) -> (wine: Wine, ok: bool) {
+	context.allocator = allocator
+	lines := strings.split_lines(config_info, context.temp_allocator)
+	if len(lines) < 2 {
+		return {}, false
+	}
+	fonts := strings.trim_space(lines[1])
+	at := strings.index(fonts, "/files/")
+	if at <= 0 {
+		return {}, false
+	}
+	wine.root = strings.clone(fonts[:at])
+	wine.wine = strings.concatenate({fonts[:at], "/files/bin/wine"})
+	wine.prefix = strings.concatenate({compatdata, "/pfx"})
+	return wine, true
+}
+
 // A host path as a program under Wine sees it: on drive Z:, which is /.
 wine_path :: proc(path: string, allocator := context.allocator) -> string {
 	windows, _ := strings.replace_all(path, "/", `\`, context.temp_allocator)
