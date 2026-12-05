@@ -257,6 +257,13 @@ retarget_links :: proc(im: ^Unity_Import) {
 			c.trims[0].last -= span.first
 		}
 		presets := []domain.Preset{from_preset, onto_preset}
+		// Unity plays a humanoid clip by its muscles alone: each bone turned
+		// from its avatar's T-pose as the source's is, with no contacts or
+		// reach. The baseline from both T-poses is that; the contact and
+		// patch passes pulled single poses (a jump's arms and feet) away
+		// from the source by up to 109 degrees.
+		options := domain.DEFAULT_RETARGET_OPTIONS
+		options.passes = {.Baseline}
 		result, error := retarget_convert(im.s, {
 			source = source.path,
 			clips = clips[:],
@@ -267,8 +274,10 @@ retarget_links :: proc(im: ^Unity_Import) {
 			target_preset = onto_preset.name,
 			presets = presets,
 			source_range = span,
-			options = domain.DEFAULT_RETARGET_OPTIONS,
+			options = options,
 			no_backup = true,
+			// The model's DMX files are in s&box's axes (unity_models).
+			forward_parity = 1,
 		}, allocator = context.temp_allocator)
 		if error != "" {
 			note(im, "%s: its clips could not be retargeted onto %s: %s", source.path, link.model, error)

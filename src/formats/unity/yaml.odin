@@ -281,8 +281,21 @@ yaml_key :: proc(s: string) -> (key, value: string, ok: bool) {
 parse_inline :: proc(p: ^Parser, value: string, indent: int) -> ^Node {
 	switch value[0] {
 	case '{', '[':
+		// Unity wraps a long flow collection onto deeper lines
+		// ("{fileID: 1, guid: …,\n    type: 2}").
+		text := value
+		if !flow_closed(value) {
+			b := strings.builder_make()
+			strings.write_string(&b, value)
+			for p.at < len(p.lines) && p.lines[p.at].indent > indent && !flow_closed(strings.to_string(b)) {
+				strings.write_byte(&b, ' ')
+				strings.write_string(&b, p.lines[p.at].text)
+				p.at += 1
+			}
+			text = strings.to_string(b)
+		}
 		at := 0
-		return parse_flow(value, &at)
+		return parse_flow(text, &at)
 	case '\'', '"':
 		text := value
 		if !quote_closed(value) {
@@ -323,6 +336,22 @@ parse_inline :: proc(p: ^Parser, value: string, indent: int) -> ^Node {
 	node.kind = .Scalar
 	node.text = text
 	return node
+}
+
+// Whether a flow collection's brackets all close (Unity writes only plain
+// numbers, ids and names in its flow collections).
+@(private = "file")
+flow_closed :: proc(s: string) -> bool {
+	depth := 0
+	for c in transmute([]byte)s {
+		switch c {
+		case '{', '[':
+			depth += 1
+		case '}', ']':
+			depth -= 1
+		}
+	}
+	return depth <= 0
 }
 
 @(private = "file")

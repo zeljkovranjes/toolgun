@@ -412,6 +412,10 @@ Append_Request :: struct {
 	no_motion_extraction: bool,
 	// Mirrored and additive variants written beside every clip.
 	variants:  Clip_Variants,
+	// The clip DMX files' forward parity: the model's mesh files' (1 for
+	// toolgun's s&box-space models), as files of one model that differ in it
+	// compile a quarter turn apart; 0 for fbx2dmx's 2.
+	forward_parity: i32,
 }
 
 // Makes clip index of source on model's skeleton, in model's space; finish,
@@ -793,13 +797,13 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 		entries[k].extract_motion = finished.extract
 		clips[k].extracted = finished.extract.bone
 		skeleton, clip := file_units(target.skeleton, carried, doc.scale)
-		written := dmx.write_animation(skeleton, clip, entries[k].name, keys = finished.keys, allocator = context.temp_allocator)
+		written := dmx.write_animation(skeleton, clip, entries[k].name, keys = finished.keys, options = {forward_parity = request.forward_parity}, allocator = context.temp_allocator)
 		if !write_bytes(s, dmx_files[k], written) {
 			return result, fmt.aprintf("cannot write %s", dmx_files[k])
 		}
 		clips[k].bytes = len(written)
 		if finished.keys != nil {
-			clips[k].full_bytes = len(dmx.write_animation(skeleton, clip, entries[k].name, allocator = context.temp_allocator))
+			clips[k].full_bytes = len(dmx.write_animation(skeleton, clip, entries[k].name, options = {forward_parity = request.forward_parity}, allocator = context.temp_allocator))
 		}
 		if anim_files[k] != "" {
 			if !write_bytes(s, anim_files[k], transmute([]byte)vmdl.write_clip_document({source = entries[k].source, skeleton = graph_skeleton, scale = doc.scale / skel_scale, entry = entries[k]}, context.temp_allocator)) {
@@ -825,7 +829,7 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 				e.name, e.source = v.name, v.source
 				e.footsteps, e.foot_phases = clip_events(&markup, mirrored, contact_options)
 				mirror_skeleton, mirror_clip := file_units(target.skeleton, mirrored, doc.scale)
-				if !write_bytes(s, v.dmx, dmx.write_animation(mirror_skeleton, mirror_clip, v.name, allocator = context.temp_allocator)) {
+				if !write_bytes(s, v.dmx, dmx.write_animation(mirror_skeleton, mirror_clip, v.name, options = {forward_parity = request.forward_parity}, allocator = context.temp_allocator)) {
 					return result, fmt.aprintf("cannot write %s", v.dmx)
 				}
 				mirror_entry = e

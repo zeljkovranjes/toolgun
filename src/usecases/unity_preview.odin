@@ -94,6 +94,60 @@ unity_thumbnail_image :: proc(s: Services, src: ^Unity_Source, a: importer.Asset
 	return {}, false
 }
 
+// The model a prefab draws with, for its thumbnail: the mesh asset its
+// renderers (MeshFilter, SkinnedMeshRenderer) use most, else that of the
+// first prefab it nests that has one. ok false for a prefab that draws
+// nothing the catalog lists as a model.
+unity_prefab_model :: proc(s: Services, src: ^Unity_Source, a: importer.Asset) -> (found: importer.Asset, ok: bool) {
+	file := a.file
+	// Nested prefabs, a few deep: a variant over its base.
+	for _ in 0 ..< 4 {
+		data, read := s.files.read_file(file, context.temp_allocator)
+		if !read {
+			return
+		}
+		y, error := uf.read_yaml(string(data), context.temp_allocator)
+		if error != "" {
+			return
+		}
+		uses := make(map[string]int, 8, context.temp_allocator)
+		nested := ""
+		for d in y.docs {
+			switch d.class_id {
+			case uf.CLASS_MESH_FILTER, uf.CLASS_SKINNED_MESH_RENDERER:
+				if ref := uf.ref_of(d.body, "m_Mesh"); ref.guid != "" {
+					uses[ref.guid] += 1
+				}
+			case uf.CLASS_PREFAB_INSTANCE:
+				if ref := uf.ref_of(d.body, "m_SourcePrefab"); nested == "" && ref.guid != "" {
+					nested = ref.guid
+				}
+			}
+		}
+		best := 0
+		for guid, count in uses {
+			if count <= best {
+				continue
+			}
+			for m in src.catalog.assets {
+				if m.id == guid && m.kind == .Model {
+					found, ok, best = m, true, count
+					break
+				}
+			}
+		}
+		if ok || nested == "" {
+			return
+		}
+		next, known := src.guids[nested]
+		if !known {
+			return
+		}
+		file = next
+	}
+	return
+}
+
 // A .mat's colour texture (its file), "" for none.
 unity_material_texture :: proc(s: Services, src: ^Unity_Source, file: string) -> string {
 	data, ok := s.files.read_file(file, context.temp_allocator)

@@ -33,6 +33,9 @@ Transform:
   m_Father: {fileID: 0}
 --- !u!23 &300
 MeshRenderer:
+  m_PrefabParentObject: {fileID: 2300000, guid: 0123456789abcdef0123456789abcdef,
+    type: 2}
+  m_GameObject: {fileID: 100}
   m_Materials:
   - {fileID: 2100000, guid: 0123456789abcdef0123456789abcdef, type: 2}
   m_Note: "two words"
@@ -55,6 +58,9 @@ MeshRenderer:
 	testing.expect_value(t, m.guid, "0123456789abcdef0123456789abcdef")
 	testing.expect_value(t, m.type, 2)
 	testing.expect_value(t, uf.text_of(mr.body, "m_Note"), "two words")
+	// A flow collection Unity wrapped onto the next line keeps the keys after it.
+	testing.expect_value(t, uf.ref_of(mr.body, "m_PrefabParentObject").type, 2)
+	testing.expect_value(t, uf.ref_of(mr.body, "m_GameObject").file_id, 100)
 
 	_, not_unity := uf.read_yaml("just: text\n")
 	testing.expect(t, not_unity != "")
