@@ -77,6 +77,9 @@ Document :: struct {
 	bones:      []int,
 	bone_of:    []int,
 	skeleton:   model.Skeleton,
+	// Weapon files (read_weapon): animated nodes are bones beside skin
+	// joints, and a static file makes every node a bone.
+	weapon:     bool,
 }
 
 @(private)
@@ -337,7 +340,7 @@ select_bones :: proc(d: ^Document) {
 			}
 		}
 	}
-	if !any_kept {
+	if !any_kept || d.weapon {
 		for a in d.animations {
 			for c in array_of(a, "channels") {
 				target := object_of(c, "target")
@@ -350,7 +353,7 @@ select_bones :: proc(d: ^Document) {
 	}
 	if !any_kept {
 		for node, i in d.nodes {
-			if _, has_mesh := object_get(node, "mesh"); !has_mesh {
+			if _, has_mesh := object_get(node, "mesh"); !has_mesh || d.weapon {
 				kept[i] = true
 			}
 		}

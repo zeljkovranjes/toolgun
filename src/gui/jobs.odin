@@ -72,6 +72,12 @@ Job_Kind :: enum {
 	Arm_Save_Mapping,
 	Arm_Preview,
 	Arm_Convert,
+	// The Weapon Importer: a weapon read and fitted for the window; read
+	// and baked into a project.
+	Weapon_Open,
+	Weapon_Bake,
+	// The stock third-person animations downloaded into a project.
+	Weapon_Stock,
 	// Ragdoll and hitboxes: a model read and mapped; a ragdoll written.
 	Ragdoll_Open,
 	Ragdoll_Write,
@@ -153,6 +159,8 @@ Job :: struct {
 	smartport_result:  usecases.Smartport_Result,
 	// The Arm Retargeter's inputs and results.
 	arm:               Arm_Job,
+	// The Weapon Importer's inputs and results.
+	weapon:            Weapon_Job,
 	ragdoll:           Ragdoll_Job,
 	material:          Material_Job,
 	move:      usecases.Move_Options,
@@ -384,6 +392,8 @@ job_run :: proc(job: ^Job) {
 		job.ok, job.error = usecases.setup_run(s, job.plan, job.options, job_log(job), &job.setup)
 	case .Arm_Stock, .Arm_Source, .Arm_Target, .Arm_Save_Mapping, .Arm_Preview, .Arm_Convert:
 		arm_job_run(job, s)
+	case .Weapon_Open, .Weapon_Bake, .Weapon_Stock:
+		weapon_job_run(job, s)
 	case .Ragdoll_Open, .Ragdoll_Write:
 		ragdoll_job_run(job, s)
 	case .Material_Scan, .Material_Thumbs, .Material_Preview, .Material_Convert:

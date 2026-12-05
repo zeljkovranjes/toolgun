@@ -1,0 +1,283 @@
+package tests
+
+import "core:fmt"
+import "core:mem/virtual"
+import "core:os"
+import "core:testing"
+
+import "../src/adapters"
+import "../src/domain/weapon"
+import "../src/usecases"
+
+@(private = "file")
+SWB :: "/tmp/toolgun-fixtures/weapons/swb/"
+
+// The library's Editor/Core on the same files (its parity run): the type,
+// the length in inches and the clips it recognises.
+@(private = "file")
+Expected :: struct {
+	file:   string,
+	type:   weapon.Weapon_Type,
+	length: f32,
+	roles:  int,
+}
+
+// Each Simple Weapon Base weapon reads, analyses as the library does and
+// bakes a model, an action graph (remington has no idle clip: it rests on
+// its shoot clip's end) and a first-person viewmodel.
+@(test)
+the_swb_weapons_import_as_the_library_does :: proc(t: ^testing.T) {
+	if !os.exists(SWB) {
+		return
+	}
+	project := "/tmp/toolgun-weapon-test"
+	_ = os.make_directory_all("/tmp/toolgun-weapon-test/Assets")
+	defer os.remove_all(project)
+	cases := []Expected{
+		{"colt/models/colt.fbx", .Revolver, 13.1, 4},
+		{"remington/models/remington.fbx", .Shotgun, 48.93, 6},
+		{"scarh/models/scar.fbx", .Rifle, 29.26, 6},
+	}
+	s := adapters.os_services()
+	for c in cases {
+		arena: virtual.Arena
+		_ = virtual.arena_init_growing(&arena)
+		defer virtual.arena_destroy(&arena)
+		allocator := virtual.arena_allocator(&arena)
+		session, error := usecases.weapon_open(s, {path = fmt.tprint(SWB, c.file, sep = "")}, allocator)
+		if !testing.expectf(t, error == "", "%s: %s", c.file, error) {
+			continue
+		}
+		testing.expectf(t, session.setup.type == c.type, "%s: type %v, want %v", c.file, session.setup.type, c.type)
+		length := weapon.analysis_length(session.analysis)
+		testing.expectf(t, abs(length - c.length) < 0.05, "%s: %.2f in, want %.2f", c.file, length, c.length)
+		testing.expectf(t, len(session.setup.weapon_animations) == c.roles, "%s: %d roles, want %d", c.file, len(session.setup.weapon_animations), c.roles)
+		bake, bake_error := usecases.weapon_bake(s, session, {project = project, dry_run = true}, allocator)
+		testing.expectf(t, bake_error == "", "%s: %s", c.file, bake_error)
+		testing.expectf(t, bake.graph != "", "%s: no action graph", c.file)
+		testing.expectf(t, bake.fp_model != "", "%s: no first-person viewmodel", c.file)
+		free_all(context.temp_allocator)
+	}
+}
+
+// A weapon read again from its own setup (a second character's bake, a
+// grip moved in the window) is read in the same pose: remington's automatic
+// pose is its reload's last frame, and reading frame 0 instead moved the
+// shared model under the first character's prefab.
+@(test)
+a_reread_keeps_the_reference_pose :: proc(t: ^testing.T) {
+	file := SWB + "remington/models/remington.fbx"
+	if !os.exists(file) {
+		return
+	}
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	allocator := virtual.arena_allocator(&arena)
+	s := adapters.os_services()
+	first, error := usecases.weapon_open(s, {path = file}, allocator)
+	if !testing.expect(t, error == "", error) {
+		return
+	}
+	text := weapon.setup_to_json(&first.setup, allocator)
+	again, again_error := usecases.weapon_open(s, {path = file, character = .Human, setup_text = text}, allocator)
+	if !testing.expect(t, again_error == "", again_error) {
+		return
+	}
+	testing.expectf(t, again.analysis.reference_frame == first.analysis.reference_frame, "frame %d, first read %d", again.analysis.reference_frame, first.analysis.reference_frame)
+	a, b := first.analysis.weapon_bounds, again.analysis.weapon_bounds
+	testing.expectf(t, weapon.length(a.min - b.min) < 1e-3 && weapon.length(a.max - b.max) < 1e-3, "bounds %v, first read %v", b, a)
+	free_all(context.temp_allocator)
+}
+
+// remington's shell: the file's own left hand carries it in the reload,
+// which the character's hand does not follow; the baked reload keeps it
+// with the gun.
+@(test)
+a_carried_shell_stays_with_the_gun :: proc(t: ^testing.T) {
+	file := SWB + "remington/models/remington.fbx"
+	if !os.exists(file) {
+		return
+	}
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	allocator := virtual.arena_allocator(&arena)
+	session, error := usecases.weapon_open(adapters.os_services(), {path = file}, allocator)
+	if !testing.expect(t, error == "", error) {
+		return
+	}
+	a := session.analysis
+	reloads := make([dynamic]string, allocator)
+	for role, binding in session.setup.weapon_animations {
+		if role == .Reload || role == .Reload_Start || role == .Reload_Insert || role == .Reload_End {
+			append(&reloads, binding.clip)
+		}
+	}
+	if !testing.expectf(t, len(reloads) > 0, "reloads %v", reloads) {
+		return
+	}
+	rig := weapon.export_rig_build(a, {"Shell"}, reloads[:], allocator)
+	s := rig.asset.skeleton
+	m := rig.asset.mesh
+	root := weapon.index_of(s, rig.root_name)
+	shell := weapon.index_of(s, "Shell")
+	// The shell's centre and the body's points, at rest.
+	centre: weapon.Vec3
+	corners: int
+	body := make([dynamic]weapon.Vec3, allocator)
+	for tri in rig.triangles {
+		for k in 0 ..< 3 {
+			v := m.indices[tri * 3 + k]
+			switch int(m.joints[v][0]) {
+			case shell:
+				centre += m.positions[v]
+				corners += 1
+			case root:
+				append(&body, m.positions[v])
+			}
+		}
+	}
+	if !testing.expectf(t, corners > 0 && len(body) > 0, "shell bone %d with %d corners, %d body points", shell, corners, len(body)) {
+		return
+	}
+	centre /= f32(corners)
+	world := make([]weapon.XForm, len(s.bones), allocator)
+	for c in rig.asset.clips {
+		if !slice_has(reloads[:], c.name) {
+			continue
+		}
+		for f in 0 ..< weapon.frame_count(c) {
+			weapon.pose_world(s, weapon.frame(c, f), world)
+			on_root := weapon.compose(weapon.inverse(world[root]), weapon.compose(world[shell], weapon.inverse(s.rest_world[shell])))
+			p := weapon.transform_point(weapon.compose(s.rest_world[root], on_root), centre)
+			nearest := max(f32)
+			for q in body {
+				nearest = min(nearest, weapon.length(q - p))
+			}
+			if !testing.expectf(t, nearest < 2, "%s frame %d: the shell is %.1f in from the gun", c.name, f, nearest) {
+				break
+			}
+		}
+	}
+	free_all(context.temp_allocator)
+}
+
+@(private = "file")
+slice_has :: proc(list: []string, s: string) -> bool {
+	for x in list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+// remington's shell: the gun's set is taken through its mesh name, and its
+// .vmat lists the same images again; the shell material must get the one
+// set left (the shell's), not the gun's again by the file's name.
+@(test)
+a_set_listed_twice_is_taken_once :: proc(t: ^testing.T) {
+	set :: proc(name, color: string, listed: bool) -> weapon.Texture_Set {
+		s := weapon.Texture_Set{name = name, tokens = weapon.set_tokens(name), listed = listed}
+		s.maps[.Color] = color
+		return s
+	}
+	sets := []weapon.Texture_Set {
+		set("remington", "remington_col.png", false),
+		set("shell", "shell_col.png", false),
+		set("gloves", "gloves_col.png", false),
+		set("remington", "remington_col.png", true),
+		set("shell", "shell_col.png", true),
+	}
+	needs := []weapon.Texture_Set_Need {
+		{keys = {"glove_hardknuckle"}, triangles = 900},
+		{keys = {"Material.001"}, meshes = {"Remington870"}, triangles = 5000},
+		{keys = {"Material.005"}, meshes = {"Remington870"}, triangles = 300},
+		{keys = {"v_l_skin"}},
+	}
+	matched := weapon.match_texture_sets(needs, sets, "remington", context.temp_allocator)
+	testing.expect_value(t, matched[0].set, 2)
+	testing.expect(t, matched[1].set == 0 || matched[1].set == 3, "the gun takes its own set")
+	testing.expect(t, matched[2].set == 1 || matched[2].set == 4, "the shell takes the shell's set")
+	testing.expect_value(t, matched[3].set, -1)
+}
+
+@(private = "file")
+CC0 :: "/tmp/toolgun-fixtures/weapons/cc0/"
+
+// The CC0 set reads with the right type, size, hold and hands: a gun whose
+// receiver mesh is named 'Body' (Grease Gun), a sword standing up in its
+// file (Katana), a long-handled hammer lying head first (Sledgehammer), a
+// launcher laid at a slant (RPG7) and a short bullpup (P90).
+@(test)
+the_cc0_weapons_read_with_their_holds :: proc(t: ^testing.T) {
+	if !os.exists(CC0) {
+		return
+	}
+	Case :: struct {
+		file:        string,
+		type:        weapon.Weapon_Type,
+		lo, hi:      f32,
+		hold:        int,
+		two_handed:  bool,
+	}
+	cases := []Case{
+		{"GreaseGun/Grease_Gun.fbx", .Smg, 20, 30, 2, true},
+		{"Katana/Katana.fbx", .Melee, 38, 46, 6, true},
+		{"Sledgehammer/SledgeHammer.fbx", .Melee, 25, 31, 6, true},
+		{"RPG7/RPG7.fbx", .Launcher, 40, 100, 7, true},
+		{"quaternius_fps/P90.fbx", .Smg, 15, 20, 2, true},
+		{"Machete/Machete.fbx", .Melee, 18, 23, 6, false},
+	}
+	s := adapters.os_services()
+	for c in cases {
+		arena: virtual.Arena
+		_ = virtual.arena_init_growing(&arena)
+		defer virtual.arena_destroy(&arena)
+		allocator := virtual.arena_allocator(&arena)
+		session, error := usecases.weapon_open(s, {path = fmt.tprint(CC0, c.file, sep = "")}, allocator)
+		if !testing.expectf(t, error == "", "%s: %s", c.file, error) {
+			continue
+		}
+		testing.expectf(t, session.setup.type == c.type, "%s: type %v, want %v", c.file, session.setup.type, c.type)
+		length := weapon.analysis_length(session.analysis)
+		testing.expectf(t, length >= c.lo && length <= c.hi, "%s: %.1f in, want %.0f to %.0f", c.file, length, c.lo, c.hi)
+		hold := weapon.effective_hold_type(&session.setup)
+		testing.expectf(t, hold == c.hold, "%s: hold %d, want %d", c.file, hold, c.hold)
+		testing.expectf(t, session.has_grip && (session.grip.left != nil) == c.two_handed, "%s: left hand %v, want %v", c.file, session.grip.left != nil, c.two_handed)
+		if muzzle, has := session.analysis.muzzle.?; has && c.type != .Melee {
+			if sup, ok := session.setup.support.?; ok {
+				testing.expectf(t, muzzle.model.pos.x - sup.contact.x > 2, "%s: the left hand is %.1f in from the muzzle", c.file, muzzle.model.pos.x - sup.contact.x)
+			}
+		}
+		free_all(context.temp_allocator)
+	}
+}
+
+// A weapon whose takes ship as separate animation-only files beside it
+// (the P90 split into P90.fbx and P90_Fire.fbx, P90_Reload.fbx, ...) gets
+// those clips, named after the files, and assigns them their roles.
+@(test)
+separate_animation_files_add_their_clips :: proc(t: ^testing.T) {
+	file := CC0 + "p90_split/P90.fbx"
+	if !os.exists(file) {
+		return
+	}
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	allocator := virtual.arena_allocator(&arena)
+	session, error := usecases.weapon_open(adapters.os_services(), {path = file}, allocator)
+	if !testing.expect(t, error == "", error) {
+		return
+	}
+	names := make([dynamic]string, context.temp_allocator)
+	for c in session.analysis.asset.clips {
+		append(&names, c.name)
+	}
+	testing.expectf(t, slice_has(names[:], "Fire") && slice_has(names[:], "Reload"), "clips %v", names[:])
+	for role in ([]weapon.Animation_Role{.Fire, .Reload}) {
+		testing.expectf(t, role in session.setup.weapon_animations, "no %v animation (clips %v)", role, names[:])
+	}
+}
