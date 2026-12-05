@@ -43,6 +43,7 @@ os_services :: proc() -> usecases.Services {
 		system = {read = read_system, threads = system_threads},
 		http = {get_all = http_get_all},
 		inference = {load_hand_model = load_hand_model, release_hand_model = release_hand_model},
+		ripper = {export = assetripper_export},
 	}
 }
 

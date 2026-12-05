@@ -113,6 +113,9 @@ Clip_Info :: struct {
 	// 0 when it is only known once the clip is loaded.
 	frames: int,
 	fps:    f32,
+	// The frame (at fps) the take starts at in the file's timeline, where
+	// Unity's clip cuts count from.
+	start:  f32,
 }
 
 // A clip's local bone poses, one frame after another: the pose of bone b at

@@ -114,6 +114,8 @@ shot_parse :: proc(args: []string) {
 				shot.window = .Lod
 			case "material":
 				shot.window = .Material
+			case "unity":
+				shot.window = .Unity
 			case:
 				shot.window = .Main
 			}
@@ -167,6 +169,8 @@ shot_parse :: proc(args: []string) {
 			lod_shot_flag(args[i], value)
 		case "--material-sources", "--material-select", "--material-to", "--material-light", "--material-normal", "--material-size", "--material-target", "--material-override", "--material-models", "--material-convert":
 			material_shot_flag(args[i], value)
+		case "--unity-source", "--unity-kind", "--unity-search", "--unity-folder", "--unity-sort", "--unity-select", "--unity-cursor", "--unity-to", "--unity-import":
+			unity_shot_flag(args[i], value)
 		case "--editor", "--editor-side":
 			clip_editor_shot_flag(args[i], value)
 		case "--folder":
@@ -266,6 +270,7 @@ shot_start :: proc() {
 	ragdoll_shot_start()
 	lod_shot_start()
 	material_shot_start()
+	unity_shot_start()
 }
 
 // Asks for the next frame to be saved once no job has run for a few frames.

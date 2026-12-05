@@ -39,6 +39,15 @@ Clip_Cut :: struct {
 	last_frame:  f32,
 	loop:        bool,
 	mirror:      bool,
+	// Root Transform Rotation's offset: degrees about Unity's up (left
+	// handed, so clockwise seen from above).
+	orientation_offset: f32,
+	// Root Transform Rotation and Position (XZ): baked into the pose
+	// (loopBlendOrientation) and based upon the original root rather than
+	// the body (keepOriginal...).
+	bake_rotation:     bool,
+	original_rotation: bool,
+	original_place:    bool,
 	// File id of the AnimationClip this cut becomes (newer metas give it).
 	file_id:     i64,
 }
@@ -201,6 +210,10 @@ read_model_meta :: proc(body: ^Node) -> (m: Model_Meta) {
 			last_frame  = f32_of(c, "lastFrame"),
 			loop        = bool_of(c, "loopTime") || bool_of(c, "loop"),
 			mirror      = bool_of(c, "mirror"),
+			orientation_offset = f32_of(c, "orientationOffsetY"),
+			bake_rotation      = bool_of(c, "loopBlendOrientation"),
+			original_rotation  = bool_of(c, "keepOriginalOrientation"),
+			original_place     = bool_of(c, "keepOriginalPositionXZ"),
 			file_id     = as_i64(get(c, "internalID")),
 		})
 	}

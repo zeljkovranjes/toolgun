@@ -1,0 +1,160 @@
+package main
+
+import "core:fmt"
+import "core:strconv"
+import "core:strings"
+
+import "../domain/importer"
+import mat "../domain/material"
+import "../presenters"
+import "../usecases"
+
+// toolgun import unity SOURCE [--to PROJECT] ...: the Unity importer. Without
+// --to it lists what the source holds; with it, imports.
+import_command :: proc(s: usecases.Services, args: []string) -> int {
+	if len(args) == 0 {
+		return usage_error("import needs a source kind: unity")
+	}
+	switch args[0] {
+	case "unity":
+		return import_unity_command(s, args[1:])
+	}
+	return usage_error(fmt.tprintf("unknown importer '%s': choose unity", args[0]))
+}
+
+@(private = "file")
+import_unity_command :: proc(s: usecases.Services, args: []string) -> int {
+	parsed, error, ok := parse_arguments(args, {"to", "kind", "search", "folder", "sort", "only", "size", "normal", "threads"}, 1, {"json", "tris", "no-presets", "dry-run", "timing", "list", "all"})
+	if !ok {
+		return usage_error(error)
+	}
+	if len(parsed.positional) == 0 {
+		return usage_error("import unity needs a SOURCE: a .unitypackage, a Unity project or a folder in one, a game's _Data folder or asset bundles")
+	}
+	filter := importer.Filter{}
+	if v, has := parsed.flags["kind"]; has {
+		kinds, known := presenters.parse_asset_kinds(v)
+		if !known {
+			return usage_error(fmt.tprintf("unknown kind in '%s': choose model, prefab, scene, material, texture, animation, audio or other", v))
+		}
+		filter.kinds = kinds
+	}
+	filter.search = parsed.flags["search"]
+	filter.folder = strings.trim_suffix(parsed.flags["folder"], "/")
+	if v, has := parsed.flags["sort"]; has {
+		key, known := presenters.parse_sort_key(v)
+		if !known {
+			return usage_error(fmt.tprintf("unknown sort '%s': choose name, type, tris, size or path", v))
+		}
+		filter.sort = key
+	}
+	options: mat.Options
+	if v, has := parsed.flags["size"]; has {
+		size, known := presenters.parse_material_size(v)
+		if !known {
+			return usage_error(fmt.tprintf("unknown size '%s': choose original, 4k, 2k, 1k or 512", v))
+		}
+		options.size = size
+	}
+	if v, has := parsed.flags["normal"]; has {
+		n, known := presenters.parse_material_normal(v)
+		if !known {
+			return usage_error(fmt.tprintf("unknown normal mode '%s': choose auto, opengl, directx, keep or flip", v))
+		}
+		options.normal = n
+	}
+	threads := 0
+	if v, has := parsed.flags["threads"]; has {
+		n, parsed_ok := strconv.parse_int(v)
+		if !parsed_ok || n < 1 {
+			return usage_error("--threads needs a number of 1 or more")
+		}
+		threads = n
+	}
+	_, timing := parsed.flags["timing"]
+	_, json := parsed.flags["json"]
+
+	log := usecases.Line_Handler {
+		procedure = proc(data: rawptr, line: string) {
+			fmt.eprintfln("  %s", line)
+		},
+	}
+	src, open_error := usecases.unity_open(s, parsed.positional[0], ripper_log = log)
+	if open_error != "" {
+		return failure(open_error)
+	}
+	shown := importer.filter_assets(&src.catalog, filter)
+	if _, tris := parsed.flags["tris"]; tris {
+		for i in shown {
+			usecases.unity_measure(s, &src, i)
+		}
+	}
+	to, importing := parsed.flags["to"]
+	if !importing {
+		if json {
+			fmt.println(presenters.importer_json(&src.catalog, shown))
+			return EXIT_OK
+		}
+		fmt.printfln("%s (%s)", src.path, src.catalog.kind)
+		fmt.printfln("%s", presenters.importer_counts(&src.catalog))
+		fmt.print(presenters.format_table(presenters.importer_rows(&src.catalog, shown)))
+		if timing {
+			for t in src.timings {
+				fmt.printfln("timing %-22s %.2f s", t.stage, t.seconds)
+			}
+		}
+		return EXIT_OK
+	}
+	// What to import: --only ids, else what the filter shows (every
+	// importable asset when there is no filter).
+	ids := make([dynamic]string, context.temp_allocator)
+	if only, has := parsed.flags["only"]; has {
+		for id in strings.split(only, ",", context.temp_allocator) {
+			if t := strings.trim_space(id); t != "" {
+				append(&ids, t)
+			}
+		}
+	} else if filter.kinds != {} || filter.search != "" || filter.folder != "" {
+		for i in shown {
+			append(&ids, src.catalog.assets[i].id)
+		}
+		if len(ids) == 0 {
+			return failure("nothing matches the filter")
+		}
+	}
+	_, no_presets := parsed.flags["no-presets"]
+	_, dry_run := parsed.flags["dry-run"]
+	request := usecases.Unity_Import_Request {
+		to      = to,
+		assets  = ids[:],
+		options = options,
+		presets = !no_presets,
+		threads = threads,
+		dry_run = dry_run,
+	}
+	result, import_error := usecases.unity_import(s, &src, request)
+	if import_error != "" {
+		return failure(import_error)
+	}
+	fmt.print(presenters.format_table(presenters.unity_result_rows(&result)))
+	if rows := presenters.unity_unsupported_rows(&result); len(rows) > 0 {
+		fmt.println("Left out (no s&box counterpart):")
+		fmt.print(presenters.format_table(rows, "  "))
+	}
+	for e in result.errors {
+		fmt.eprintfln("toolgun: %s", e)
+	}
+	if timing {
+		for t in src.timings {
+			fmt.printfln("timing %-22s %.2f s", t.stage, t.seconds)
+		}
+		for t in result.timings {
+			fmt.printfln("timing %-22s %.2f s", t.stage, t.seconds)
+		}
+		fmt.printfln("timing %-22s %.2f s", "import total", result.seconds)
+	}
+	if len(result.errors) > 0 {
+		return EXIT_FAILURE
+	}
+	return EXIT_OK
+}

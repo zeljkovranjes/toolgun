@@ -12,6 +12,7 @@ Tool :: enum {
 	Ragdoll,
 	Lod,
 	Material,
+	Unity_Importer,
 }
 
 Tool_Info :: struct {
@@ -56,6 +57,11 @@ TOOLS := [Tool]Tool_Info {
 		name = "Material converter",
 		summary = "Turns glTF, FBX, OBJ, Unity and Unreal materials and loose texture sets into s&box materials, terrain and decals.",
 		key = "material",
+	},
+	.Unity_Importer = {
+		name = "Unity importer",
+		summary = "Brings Unity packages, projects and built games into s&box: models, prefabs, scenes, materials and humanoid animations.",
+		key = "unity_importer",
 	},
 }
 
