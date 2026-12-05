@@ -352,7 +352,8 @@ mouth corners, lips, chin, ears), or placed by hand in a --markers file
 (--save-markers writes the ones used, to edit), then the source is fitted onto
 the target by non-rigid ICP. Each source triangle's deformation is carried onto
 the target triangles under it by one sparse least-squares solve, factored once
-for every shape. Eyes turn as the source's do, the lower teeth and tongue
+for every shape. Eyes turn as the source's do, lids close over eyeballs by
+turning about them (painted eyes squash instead), the lower teeth and tongue
 follow the jaw, and lashes, brows and hair ride the skin. --source-front and
 --target-front say which way a face looks when the guess is wrong (+z, -z, +x,
 -x, +y, -y), --part sets what a mesh or material is (skin, eye-l, eye-r,

@@ -6,9 +6,9 @@
 // normal) are then carried to the paired target triangles by one sparse
 // least-squares solve: its normal matrix is the same for every shape, so it
 // is factored once (Cholesky) and each shape costs a back-substitution.
-// Eyes turn rigidly as the source's do, the lower teeth and tongue follow
-// the jaw the transferred chin describes, and lashes, brows and hair ride
-// the skin under them.
+// Eyes turn rigidly as the source's do, lids turn over the eyeballs (see
+// face_lids), the lower teeth and tongue follow the jaw the transferred chin
+// describes, and lashes, brows and hair ride the skin under them.
 package domain
 
 import "core:fmt"
