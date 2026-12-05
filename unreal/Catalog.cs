@@ -253,10 +253,21 @@ public static class Catalog
                 if (width > 0 && height != 0 && size > 0 && Ar.Position + size <= data.Length)
                 {
                     var bytes = Ar.ReadBytes(size);
-                    var name = Exporter.FileId(e.Path) + (height < 0 ? ".jpg" : ".png");
+                    var name = Exporter.FileId(e.Path) + ".jpg";
                     var target = System.IO.Path.Combine(thumbs, name);
                     Directory.CreateDirectory(System.IO.Path.GetDirectoryName(target)!);
-                    File.WriteAllBytes(target, bytes);
+                    // The editor compresses its BGRA pixels as if they were
+                    // RGBA: red and blue come out swapped.
+                    using (var image = SixLabors.ImageSharp.Image.Load<SixLabors.ImageSharp.PixelFormats.Rgba32>(bytes))
+                    {
+                        image.ProcessPixelRows(rows =>
+                        {
+                            for (var y = 0; y < rows.Height; y++)
+                                foreach (ref var p in rows.GetRowSpan(y))
+                                    (p.R, p.B) = (p.B, p.R);
+                        });
+                        SixLabors.ImageSharp.ImageExtensions.SaveAsJpeg(image, target, new SixLabors.ImageSharp.Formats.Jpeg.JpegEncoder { Quality = 90 });
+                    }
                     e.Thumb = name;
                 }
             }

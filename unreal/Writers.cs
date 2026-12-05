@@ -22,6 +22,9 @@ public static class Writers
             case UTexture2D t:
                 Textures.Write(s, t, r);
                 break;
+            case CUE4Parse.UE4.Assets.Exports.Animation.UAnimSequence seq:
+                Animations.Write(s, package, seq, r);
+                break;
             case not null when main.ExportType.StartsWith("Material") && main.ExportType != "MaterialParameterCollection":
                 Materials.Write(s, package, main, r);
                 break;
