@@ -11,9 +11,10 @@ import "../domain"
 import "../presenters"
 
 // toolgun-gui --screenshot FILE.bmp|FILE.png [--screen NAME] [--folder DIR]
-// [--project PATH] [--window main|retarget|rigger|arm] [--file PATH] [--rig-… see rigger_shot.odin] [--source PATH] [--target PATH]
+// [--project PATH] [--window main|retarget|rigger|arm|weapon] [--file PATH] [--rig-… see rigger_shot.odin] [--source PATH] [--target PATH]
 // [--output VMDL] [--side source|target] [--clip NAME] [--mirror on] [--time SECONDS] [--focus BONE] [--zoom N] [--passes LIST]
 // [--editor on] [--editor-side source|target] (the clip editor open on the clip)
+// [--arm-… (arm_shot.odin)] [--weapon-… (weapon_shot.odin)] [--input STEPS] [--scale N] [--theme dark|light] [--size WxH] [--setup-os OS] draws a screen,
 // [--arm-… (arm_shot.odin)] [--ragdoll-… (ragdoll_shot.odin)] [--input STEPS] [--scale N] [--theme dark|light] [--size WxH] [--setup-os OS] draws a screen,
 // gives it the input, waits for its jobs, saves the frame and exits: how a
 // screen is checked at each scale and theme without anyone at the window.
@@ -105,6 +106,8 @@ shot_parse :: proc(args: []string) {
 				shot.window = .Rigger
 			case "arm":
 				shot.window = .Arm
+			case "weapon":
+				shot.window = .Weapon
 			case "ragdoll":
 				shot.window = .Ragdoll
 			case:
@@ -152,6 +155,8 @@ shot_parse :: proc(args: []string) {
 			rigger_shot_flag(args[i], value)
 		case "--arm-sources", "--arm-target", "--arm-project", "--arm-model", "--arm-existing", "--arm-fps", "--arm-off", "--arm-untick", "--arm-mapping", "--arm-preview", "--arm-view", "--arm-time", "--arm-ghost", "--arm-skeleton", "--arm-weapon", "--arm-convert", "--arm-snap-after":
 			arm_shot_flag(args[i], value)
+		case "--weapon-file", "--weapon-character", "--weapon-type", "--weapon-hold", "--weapon-page", "--weapon-view", "--weapon-yaw", "--weapon-pitch", "--weapon-clip", "--weapon-time", "--weapon-eye", "--weapon-angles", "--weapon-fov", "--weapon-project", "--weapon-grip", "--weapon-offset", "--weapon-offset-angles", "--weapon-drag", "--weapon-bake":
+			weapon_shot_flag(args[i], value)
 		case "--ragdoll-model", "--ragdoll-select", "--ragdoll-pose", "--ragdoll-show", "--ragdoll-angle", "--ragdoll-yaw", "--ragdoll-edit", "--ragdoll-mode", "--ragdoll-to", "--ragdoll-write":
 			ragdoll_shot_flag(args[i], value)
 		case "--editor", "--editor-side":
@@ -249,6 +254,7 @@ shot_start :: proc() {
 	extras_shot_start()
 	rigger_shot_start()
 	arm_shot_start()
+	weapon_shot_start()
 	ragdoll_shot_start()
 }
 

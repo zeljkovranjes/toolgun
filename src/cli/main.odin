@@ -105,6 +105,12 @@ Usage:
                           [--dry-run] [--json] [--engine DIR]
   toolgun arm api describe | submit REQUEST.json [--project DIR] [--engine DIR]
   toolgun arm mano REQUEST.json [--engine DIR]
+  toolgun weapon FILE [--project DIR] [--character citizen|human] [--type TYPE] [--hold N]
+                          [--name NAME] [--setup FILE.weapon.json] [--folder DIR]
+                          [--eye X,Y,Z] [--eye-angles P,Y,R] [--fov DEG] [--eye-auto]
+                          [--offset X,Y,Z] [--offset-angles P,Y,R] [--hand-r X,Y,Z] [--hand-l X,Y,Z] [--grip-auto]
+                          [--stock-download] [--stock-style STYLE] [--third-person FILES] [--engine DIR]
+                          [--dry-run] [--json] [--timing]
   toolgun ragdoll MODEL [--to NEW.vmdl] [--mode auto|humanoid|chain] [--reference human|citizen]
                           [--density KG_M3] [--mass KG] [--percentile P] [--capsules]
                           [--no-hitboxes] [--lists shapes,joints,masses,hitboxes]
@@ -369,6 +375,8 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return rig_command(s, args[1:])
 	case "arm":
 		return arm_command(s, args[1:])
+	case "weapon":
+		return weapon_command(s, args[1:])
 	case "ragdoll":
 		return ragdoll_command(s, args[1:])
 	case "hook":

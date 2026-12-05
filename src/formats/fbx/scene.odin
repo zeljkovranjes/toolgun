@@ -65,11 +65,16 @@ Axes :: struct {
 }
 
 read_axes :: proc(data: []byte) -> (axes: Axes, error: string) {
-	axes = {1, 1, 2, 1, 0, 1}
 	root: Node
 	if root, error = parse(data, context.temp_allocator); error != "" {
-		return
+		return {1, 1, 2, 1, 0, 1}, error
 	}
+	return axes_of(root), ""
+}
+
+@(private)
+axes_of :: proc(root: Node) -> (axes: Axes) {
+	axes = {1, 1, 2, 1, 0, 1}
 	settings, ok := child(root, "GlobalSettings")
 	if !ok {
 		return
@@ -179,6 +184,10 @@ Loaded :: struct {
 	skeleton:     model.Skeleton,
 	// Rest worlds of the bones, which may come from the bind pose.
 	bone_world:   []matrix[4, 4]f32,
+	// Weapon files (read_weapon): animated models (a magazine mesh keyed
+	// without a bone) and cameras are bones too, and a file without any
+	// is a static prop rather than an error.
+	weapon:       bool,
 }
 
 @(private)
@@ -302,7 +311,7 @@ load_skeleton :: proc(s: ^Loaded, root: Node) -> (error: string) {
 	s.stacks = stacks[:]
 
 	select_bones(s)
-	if len(s.bones) == 0 {
+	if len(s.bones) == 0 && !s.weapon {
 		return "FBX: the file has no skeleton"
 	}
 	stated := unit_scale > 0 || original_scale > 0
@@ -509,6 +518,22 @@ select_bones :: proc(s: ^Loaded) {
 	for o, i in s.objects {
 		if o.class == "Model" && (o.sub == "LimbNode" || o.sub == "Root") {
 			any_kept |= keep(s, kept, i)
+		}
+	}
+	if s.weapon {
+		// Weapons key part meshes directly, and their cameras are the
+		// first-person view (FbxImporter.SelectSkeletonModels).
+		for c in s.connections {
+			if c.parent >= 0 && s.objects[c.child].class == "AnimationCurveNode" && s.objects[c.parent].class == "Model" {
+				any_kept |= keep(s, kept, c.parent)
+			}
+		}
+		if any_kept {
+			for o, i in s.objects {
+				if o.class == "Model" && o.sub == "Camera" {
+					keep(s, kept, i)
+				}
+			}
 		}
 	}
 	if !any_kept {

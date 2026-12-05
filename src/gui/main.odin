@@ -152,6 +152,8 @@ window_close :: proc(kind: Window) {
 		rigger_window_closed()
 	case .Arm:
 		arm_window_closed()
+	case .Weapon:
+		weapon_window_closed()
 	case .Ragdoll:
 		ragdoll_window_closed()
 	}
@@ -327,6 +329,8 @@ window_frame :: proc(w: ^Ui) {
 		rigger_frame()
 	case .Arm:
 		arm_frame()
+	case .Weapon:
+		weapon_frame()
 	case .Ragdoll:
 		ragdoll_frame()
 	}
