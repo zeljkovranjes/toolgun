@@ -1519,7 +1519,10 @@ weapon_prefab :: proc(session: ^Weapon_Session, prefab, name, model_path, sequen
 // the hold bone, the weapon there, the holdtype set and the support hand
 // on the weapon through CitizenAnimationHelper. With the weapon moved in
 // the hand by the user, the firing hand reaches it through the helper too,
-// to a target on the chest where the preview's hand holds it.
+// to a target on the chest where the preview's hand holds it. When the body
+// plays third-person clips the hold bone is a plain object at its rest under
+// its parent (the hand): the clips, made for other rigs, move hold_R away
+// from the hand.
 @(private = "file")
 character_prefab :: proc(session: ^Weapon_Session, prefab, name, model_path, sequence, body_model: string) -> string {
 	c := session.character
@@ -1528,6 +1531,8 @@ character_prefab :: proc(session: ^Weapon_Session, prefab, name, model_path, seq
 	for x := hold; x >= 0; x = c.skeleton.bones[x].parent {
 		inject_at(&chain, 0, x)
 	}
+	_, clips, _ := weapon_character_overlay(&session.setup, false)
+	fixed_hold := body_model != "" && len(clips) > 0
 	follow := weapon_offset_moved(session.setup.ik.weapon_offset)
 	anchor := follow ? weapon_right_anchor(session) : -1
 	holder := weapon_holder(session, prefab, name, model_path, sequence, make(jsondoc.Array))
@@ -1540,6 +1545,10 @@ character_prefab :: proc(session: ^Weapon_Session, prefab, name, model_path, seq
 			posed := weapon.pose_world_of(&session.grip.posed)
 			wrist := weapon.compose(weapon.compose(posed[hold], session.grip.weapon_in_hold), session.grip.right.wrist)
 			append(&children, game_object(guid(prefab, "ik right target"), "ik_target_hand_R", weapon.to_local(posed[anchor], wrist), make(jsondoc.Array), make(jsondoc.Array)))
+		}
+		if bone == hold && fixed_hold {
+			node = game_object(guid(prefab, "weapon hold"), "weapon_hold", c.skeleton.bones[bone].rest, make(jsondoc.Array), children)
+			continue
 		}
 		node = game_object(guid(prefab, c.skeleton.bones[bone].name), c.skeleton.bones[bone].name, c.skeleton.bones[bone].rest, make(jsondoc.Array), children)
 	}
