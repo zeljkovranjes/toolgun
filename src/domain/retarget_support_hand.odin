@@ -87,7 +87,7 @@ hold_support_hand :: proc(target: Skeleton, mapping: Bone_Mapping, profile: Body
 	clears := len(options.clear.points) > 0 && min(right[0], right[1], right[2]) >= 0
 	if !options.enabled || min(left[0], left[1], left[2]) < 0 {
 		if clears {
-			keep_held_clear(target, clip, anchor, right, options, &report)
+			keep_held_clear(target, clip, anchor, right, chest, profile, -1, options, &report)
 		}
 		return
 	}
@@ -159,7 +159,7 @@ hold_support_hand :: proc(target: Skeleton, mapping: Bone_Mapping, profile: Body
 	// takes it toward the left shoulder, the head between), before the
 	// left hand takes its place on it.
 	if clears {
-		keep_held_clear(target, clip, anchor, right, options, &report)
+		keep_held_clear(target, clip, anchor, right, chest, profile, left[0], options, &report)
 	}
 
 	// How much of the hold each frame can take.
@@ -245,7 +245,7 @@ Held_Capsule :: struct {
 // margin, frame by frame, the move eased over the frames around it; the
 // hand keeps its turn. The worst gap left goes into the report.
 @(private = "file")
-keep_held_clear :: proc(target: Skeleton, clip: ^Clip, anchor: int, right: [3]int, options: Support_Hand_Options, report: ^Support_Hand_Report) {
+keep_held_clear :: proc(target: Skeleton, clip: ^Clip, anchor: int, right: [3]int, chest: int, profile: Body_Profile, left_shoulder: int, options: Support_Hand_Options, report: ^Support_Hand_Report) {
 	temp := context.temp_allocator
 	n := len(target.bones)
 	world := make([]Transform, n, temp)
@@ -296,17 +296,61 @@ keep_held_clear :: proc(target: Skeleton, clip: ^Clip, anchor: int, right: [3]in
 	frames := clip.frames
 	push := make([][3]f32, frames, temp)
 	size := make([]f32, frames, temp)
+	// How far a move along dir must go to take the weapon out of every
+	// part (false when 0.8 of the arm is not enough).
+	along :: proc(world: []Transform, parts: []Part, points: [][3]f32, anchor: int, unit, arm: f32, dir: [3]f32) -> (f32, bool) {
+		for m := f32(0.02); m <= 0.8; m += 0.02 {
+			if short, _ := worst(world, parts, points, anchor, unit, dir * (m * arm)); short <= 0 {
+				return m * arm, true
+			}
+		}
+		return 0, false
+	}
 	for f in 0 ..< frames {
 		global_pose(target, clip^, f, world)
-		move: [3]f32
-		for _ in 0 ..< 6 {
-			short, out := worst(world, parts[:], options.clear.points, anchor, unit, move)
-			if short <= 0 || out == {} {
-				break
-			}
-			move += out * (short + 0.02 * arm)
+		short, out := worst(world, parts[:], options.clear.points, anchor, unit, {})
+		if short <= 0 || out == {} {
+			continue
 		}
-		push[f], size[f] = move, linalg.length(move)
+		// Straight out of the part, or forward, or between: whichever moves
+		// least and keeps the hand closest to the left shoulder, which holds
+		// the weapon too (out alone took the sledgehammer 12 in from it).
+		facing := out
+		if chest >= 0 {
+			facing = linalg.normalize0(model.rotate(world[chest].rotation * conj(rest[chest].rotation), profile.forward))
+		}
+		hand := world[right[2]].translation
+		best: f32 = max(f32)
+		for dir in ([3][3]f32{out, facing, linalg.normalize0(out + facing)}) {
+			if dir == {} {
+				continue
+			}
+			m, ok := along(world, parts[:], options.clear.points, anchor, unit, arm, dir)
+			if !ok {
+				continue
+			}
+			cost := m
+			if left_shoulder >= 0 {
+				l := world[left_shoulder].translation
+				cost += 2 * max(0, linalg.length(hand + dir * m - l) - linalg.length(hand - l))
+			}
+			if cost < best {
+				best, push[f] = cost, dir * m
+			}
+		}
+		if best == max(f32) {
+			// None is enough: out of the part as far as it takes.
+			move: [3]f32
+			for _ in 0 ..< 6 {
+				s, o := worst(world, parts[:], options.clear.points, anchor, unit, move)
+				if s <= 0 || o == {} {
+					break
+				}
+				move += o * (s + 0.02 * arm)
+			}
+			push[f] = move
+		}
+		size[f] = linalg.length(push[f])
 	}
 	eased := make([]f32, frames, temp)
 	copy(eased, size)

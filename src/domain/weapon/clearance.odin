@@ -191,15 +191,21 @@ Body_Gap :: struct {
 	frame: int,
 }
 
-body_gap :: proc(points: []Vec3, weapon_xf: XForm, body: [Body_Part]Capsule3) -> (worst: Body_Gap) {
+// At rest (an idle) the weapon keeps this much further from the head and
+// neck: the sledgehammer's head 2 in in front of the Citizen's eye still
+// read as at its face.
+REST_EXTRA_MARGIN :: f32(1)
+
+body_gap :: proc(points: []Vec3, weapon_xf: XForm, body: [Body_Part]Capsule3, rest := false) -> (worst: Body_Gap) {
 	worst.over = F32_MAX
 	worst.gap = F32_MAX
 	into := inverse(weapon_xf)
 	for c, part in body {
 		a, b := transform_point(into, c.a), transform_point(into, c.b)
+		margin := BODY_MARGIN[part] + (rest && (part == .Head || part == .Neck) ? REST_EXTRA_MARGIN : 0)
 		for p in points {
 			d := segment_point_distance(p, a, b) - c.radius
-			if over := d - BODY_MARGIN[part]; over < worst.over {
+			if over := d - margin; over < worst.over {
 				worst = {over, d, part, 0}
 			}
 		}
@@ -386,7 +392,7 @@ clearance_penalty :: proc(points: []Vec3, weapon_in_hand: XForm, frames: []Hold_
 	}
 	worst, sum: f32
 	for &f in frames {
-		short := max(0, -body_gap(points, weapon_in_hand, f.body).over)
+		short := max(0, -body_gap(points, weapon_in_hand, f.body, f.rest).over)
 		worst = max(worst, short)
 		sum += short
 	}
