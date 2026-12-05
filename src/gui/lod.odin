@@ -100,8 +100,7 @@ lod_open_window :: proc() {
 	s.make_levels = true
 	s.show_hulls = true
 	s.selected_shape = -1
-	s.camera = CAMERA_DEFAULT
-	s.camera.show_bones = false
+	s.camera = lod_camera_default()
 	lod_defaults()
 }
 
@@ -121,6 +120,15 @@ lod_defaults :: proc() {
 	field_set(&s.hull_vertices, fmt.tprintf("%d", domain.COLLISION_DEFAULTS.max_vertices))
 	field_set(&s.surface, "")
 	s.stale = true
+}
+
+// A three-quarter view from a little above, the whole model in view.
+lod_camera_default :: proc() -> Camera {
+	c := CAMERA_DEFAULT
+	c.angle = .Free
+	c.yaw, c.pitch = 0.6, 0.35
+	c.show_bones = false
+	return c
 }
 
 lod_window_closed :: proc() {
@@ -575,8 +583,7 @@ lod_main :: proc() {
 			label("Collision", t.text, SIZE_SMALL, wrap = .None)
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 			if link("lod-reset-view", "Reset view", size = SIZE_SMALL) {
-				s.camera = CAMERA_DEFAULT
-				s.camera.show_bones = false
+				s.camera = lod_camera_default()
 			}
 		}
 		canvas := clay.ID("lod-canvas")
@@ -622,8 +629,8 @@ lod_main :: proc() {
 				s.level = lod_level_at(result, s.distance)
 				windows[.Lod].again = true
 			}
-			if clay.UI()({layout = {sizing = {fixed(px(260)), fit()}}}) {
-				label(fmt.tprintf("%.1f m: LOD%d draws (1920 px wide, 60° field of view)", s.distance, lod_level_at(result, s.distance)), t.text_muted, SIZE_SMALL, wrap = .None)
+			if clay.UI()({layout = {sizing = {clay.SizingFit({max = px(300)}), fit()}}}) {
+				label(fmt.tprintf("%.1f m: LOD%d draws (1920 px wide, 60° field of view)", s.distance, lod_level_at(result, s.distance)), t.text_muted, SIZE_SMALL)
 			}
 		}
 	}
@@ -664,14 +671,16 @@ lod_overlay :: proc() {
 	if s.show_hulls && len(result.shapes) > 0 {
 		line = fmt.tprintf("%s · %s", line, presenters.plural(len(result.shapes), "collision shape", "collision shapes"))
 	}
-	if clay.UI()({
-		layout = {sizing = {fit(), fit()}, padding = pad(SPACE_2, SPACE_1)},
+	// Wrapped within the preview, so a long line does not run past it.
+	room := max(element_width(clay.ID("lod-canvas")) - px(SPACE_4), px(120))
+	if clay.UI(clay.ID("lod-caption"))({
+		layout = {sizing = {clay.SizingFit({max = room}), fit()}, padding = pad(SPACE_2, SPACE_1)},
 		floating = {attachTo = .Parent, attachment = {element = .LeftTop, parent = .LeftTop}, offset = {px(SPACE_2), px(SPACE_2)}},
 		backgroundColor = t.raised,
 		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
 		border = {color = t.border, width = clay.BorderOutside(1)},
 	}) {
-		label(line, t.text, SIZE_SMALL, wrap = .None)
+		label(line, t.text, SIZE_SMALL)
 	}
 	if s.building != nil && job_slow(s.building, 200) {
 		if clay.UI()({
@@ -833,7 +842,7 @@ lod_number_row :: proc(id, name, help: string, f: ^Field, placeholder: string, w
 	t := ui.theme
 	if column(SPACE_1) {
 		label(name, t.text, SIZE_SMALL, .Semibold, .None)
-		if clay.UI()({layout = {sizing = {fixed(px(width)), fit()}}}) {
+		if clay.UI()({layout = {sizing = {fixed(width), fit()}}}) {
 			if field(id, f, placeholder) {
 				app.lod.stale = true
 			}
@@ -905,7 +914,7 @@ lod_levels_panel :: proc() {
 				}
 				if clay.UI(id)(list_row(id, s.level == i)) {
 					cell :: proc(text: string, width: f32, color: clay.Color) {
-						if clay.UI()({layout = {sizing = {width > 0 ? fixed(px(width)) : grow(), fit()}}}) {
+						if clay.UI()({layout = {sizing = {width > 0 ? fixed(width) : grow(), fit()}}}) {
 							label(text, color, SIZE_SMALL, wrap = .None)
 						}
 					}
@@ -940,7 +949,7 @@ lod_collision_panel :: proc() {
 		}
 		switch s.collision {
 		case .Hulls:
-			muted("Convex hulls hugging the model's concave parts (V-HACD): an arch keeps its opening, a chair the room under its seat.", SIZE_SMALL)
+			muted("Convex hulls hugging the model's concave parts (V-HACD): an arch keeps its opening, a chair the room under its seat. A model that fills its hull to within 10% gets that one hull, or a box.", SIZE_SMALL)
 			lod_number_row("lod-hulls", "Hulls", "At most this many.", &s.hulls, fmt.tprintf("%d", domain.COLLISION_DEFAULTS.max_hulls))
 			lod_number_row("lod-hull-vertices", "Vertices per hull", "At most this many each.", &s.hull_vertices, fmt.tprintf("%d", domain.COLLISION_DEFAULTS.max_vertices))
 		case .Hull:
@@ -974,7 +983,7 @@ lod_collision_panel :: proc() {
 					s.selected_shape = s.selected_shape == i ? -1 : i
 				}
 				if clay.UI(id)(list_row(id, s.selected_shape == i)) {
-					if clay.UI()({layout = {sizing = {fixed(px(64)), fit()}}}) {
+					if clay.UI()({layout = {sizing = {fixed(64), fit()}}}) {
 						label(r[0], t.text, SIZE_SMALL, wrap = .None)
 					}
 					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {

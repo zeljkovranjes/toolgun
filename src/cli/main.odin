@@ -304,7 +304,8 @@ switch_threshold), by default where its error covers --pixel-error pixels (1).
 --max-error stops a level before it moves the surface more than PERCENT of the
 model's size (2; 0 for no limit), and a level that saves under a tenth of the
 triangles of the one before is left out. Collision (--collision) is convex hulls
-split by V-HACD 4 (at most --hulls, 16, of --hull-vertices, 32, each), one hull,
+split by V-HACD 4 (at most --hulls, 16, of --hull-vertices, 32, each; a model that
+fills its convex hull to within 10% gets that one hull, or a box), one hull,
 a box, a sphere or a capsule; a skinned model gets none unless asked. Each
 shape's surface is guessed from the materials it covers (--surface sets one for
 all). The levels are written as DMX files beside the model and listed in its

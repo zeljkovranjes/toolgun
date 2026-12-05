@@ -5,6 +5,7 @@ import "core:strconv"
 import "core:strings"
 
 import "../domain"
+import "../presenters"
 
 // LODs and collision in shot mode (toolgun-gui --screenshot … --window lod):
 // a model opened, settings set, a level or distance shown and a write made,
@@ -130,7 +131,9 @@ lod_shot_drive :: proc() {
 			s.level = lod_level_at(result, d)
 		}
 		if n, ok := strconv.parse_int(lod_shot.level); ok {
+			// As a click on the level does: the distance it switches in at.
 			s.level = clamp(n, 0, len(result.levels))
+			s.distance = s.level == 0 ? 0 : presenters.lod_switch_meters(result.levels[s.level - 1].threshold)
 		}
 		if n, ok := strconv.parse_int(lod_shot.shape); ok && n >= 1 && n <= len(result.shapes) {
 			s.selected_shape = n - 1

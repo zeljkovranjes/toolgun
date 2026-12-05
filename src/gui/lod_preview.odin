@@ -13,8 +13,8 @@ import "raster"
 
 // LODs and collision's preview: each level textured (the retargeter's
 // software rasterizer, a view per level in s&box's axes, so the collision
-// lines up), and the collision shapes drawn as a second image laid over it,
-// translucent, one colour per shape.
+// lines up), and the collision shapes laid over it as a light tint with
+// their outlines, one colour per shape, so the textured model stays in view.
 
 Lod_Draw :: struct {}
 
@@ -49,6 +49,18 @@ preview: struct {
 	projected: [dynamic][3]f32,
 	lit:       [dynamic][4]f32,
 	uvs:       [dynamic][2]f32,
+	// The shapes' outlines: a hull's and a box's edges between faces that
+	// meet at an angle, a sphere's or capsule's rims and four meridians.
+	edges:     [dynamic]Lod_Edge,
+}
+
+// An outline's edge and the normals of the faces it parts (one normal twice
+// on a curved shape), to tell the edges facing the viewer from those behind.
+@(private = "file")
+Lod_Edge :: struct {
+	a, b:   [3]f32,
+	n0, n1: [3]f32,
+	shape:  int,
 }
 
 // The views are made again for the next frame.
@@ -71,6 +83,7 @@ preview_build :: proc() {
 	clear(&preview.shape_of)
 	clear(&preview.triangles)
 	clear(&preview.materials)
+	clear(&preview.edges)
 	if session == nil {
 		return
 	}
@@ -109,7 +122,7 @@ add_triangle :: proc(a, b, c: [3]f32, shape: int) {
 }
 
 // A shape's surface as triangles: a hull's own, a box's twelve, a sphere's
-// or capsule's rings.
+// or capsule's rings; and its outline.
 @(private = "file")
 add_shape :: proc(shape: domain.Collision_Shape, index: int) {
 	switch shape.kind {
@@ -117,55 +130,118 @@ add_shape :: proc(shape: domain.Collision_Shape, index: int) {
 		for t in shape.triangles {
 			add_triangle(shape.points[t[0]], shape.points[t[1]], shape.points[t[2]], index)
 		}
+		add_outline(shape.points, shape.triangles, index)
 	case .Box:
-		corner :: proc(s: domain.Collision_Shape, x, y, z: f32) -> [3]f32 {
-			h := s.dimensions * 0.5
-			return s.origin + s.axes * [3]f32{x * h.x, y * h.y, z * h.z}
+		h := shape.dimensions * 0.5
+		corners: [8][3]f32
+		for &c, i in corners {
+			c = shape.origin + shape.axes * [3]f32{i & 1 == 0 ? -h.x : h.x, i & 2 == 0 ? -h.y : h.y, i & 4 == 0 ? -h.z : h.z}
 		}
-		faces := [6][4][3]f32 {
-			{{-1, -1, -1}, {-1, 1, -1}, {1, 1, -1}, {1, -1, -1}},
-			{{-1, -1, 1}, {1, -1, 1}, {1, 1, 1}, {-1, 1, 1}},
-			{{-1, -1, -1}, {1, -1, -1}, {1, -1, 1}, {-1, -1, 1}},
-			{{-1, 1, -1}, {-1, 1, 1}, {1, 1, 1}, {1, 1, -1}},
-			{{-1, -1, -1}, {-1, -1, 1}, {-1, 1, 1}, {-1, 1, -1}},
-			{{1, -1, -1}, {1, 1, -1}, {1, 1, 1}, {1, -1, 1}},
+		// Each face's corners, counter-clockwise seen from outside.
+		faces := [6][4]u32{{0, 2, 3, 1}, {4, 5, 7, 6}, {0, 1, 5, 4}, {2, 6, 7, 3}, {0, 4, 6, 2}, {1, 3, 7, 5}}
+		triangles: [12][3]u32
+		for f, i in faces {
+			triangles[i * 2] = {f[0], f[1], f[2]}
+			triangles[i * 2 + 1] = {f[0], f[2], f[3]}
 		}
-		for f in faces {
-			p: [4][3]f32
-			for c, i in f {
-				p[i] = corner(shape, c.x, c.y, c.z)
-			}
-			add_triangle(p[0], p[1], p[2], index)
-			add_triangle(p[0], p[2], p[3], index)
+		for t in triangles {
+			add_triangle(corners[t[0]], corners[t[1]], corners[t[2]], index)
 		}
+		add_outline(corners[:], triangles[:], index)
 	case .Sphere, .Capsule:
 		// Rings around the axis from point0 to point1 (a sphere's are one
 		// point), each half a hemisphere.
-		SIDES :: 16
-		RINGS :: 8
 		axis := shape.point1 - shape.point0
 		length := linalg.length(axis)
 		up := length > 1e-6 ? axis / length : [3]f32{0, 0, 1}
 		side := linalg.normalize0(linalg.cross(up, abs(up.z) < 0.9 ? [3]f32{0, 0, 1} : [3]f32{1, 0, 0}))
 		other := linalg.cross(up, side)
-		point :: proc(shape: domain.Collision_Shape, up, side, other: [3]f32, ring, s: int) -> [3]f32 {
-			// Rings 0..RINGS on the lower half, RINGS+1..2*RINGS+1 on the upper.
-			upper := ring > RINGS
-			r := upper ? ring - 1 : ring
-			polar := f32(r) / f32(2 * RINGS) * math.PI
-			around := f32(s) / SIDES * math.TAU
-			out := -math.cos(polar) * up + math.sin(polar) * (math.cos(around) * side + math.sin(around) * other)
-			return (upper ? shape.point1 : shape.point0) + out * shape.radius
-		}
-		for ring in 0 ..< 2 * RINGS + 1 {
-			for s in 0 ..< SIDES {
-				a := point(shape, up, side, other, ring, s)
-				b := point(shape, up, side, other, ring, s + 1)
-				c := point(shape, up, side, other, ring + 1, s + 1)
-				d := point(shape, up, side, other, ring + 1, s)
+		for ring in 0 ..< 2 * ROUND_RINGS + 1 {
+			for s in 0 ..< ROUND_SIDES {
+				a := round_point(shape, up, side, other, ring, s)
+				b := round_point(shape, up, side, other, ring, s + 1)
+				c := round_point(shape, up, side, other, ring + 1, s + 1)
+				d := round_point(shape, up, side, other, ring + 1, s)
 				add_triangle(a, b, c, index)
 				add_triangle(a, c, d, index)
 			}
+		}
+		// The rims where the caps meet the side (one for a sphere), and
+		// four meridians.
+		edge :: proc(shape: domain.Collision_Shape, a, b: [3]f32, index: int) {
+			n := linalg.normalize0((a + b) * 0.5 - closest_on_axis(shape, (a + b) * 0.5))
+			append(&preview.edges, Lod_Edge{a = a, b = b, n0 = n, n1 = n, shape = index})
+		}
+		rims := length > 1e-6 ? 2 : 1
+		for k in 0 ..< rims {
+			ring := ROUND_RINGS + k
+			for s in 0 ..< ROUND_SIDES {
+				edge(shape, round_point(shape, up, side, other, ring, s), round_point(shape, up, side, other, ring, s + 1), index)
+			}
+		}
+		for s := 0; s < ROUND_SIDES; s += ROUND_SIDES / 4 {
+			for ring in 0 ..< 2 * ROUND_RINGS + 1 {
+				edge(shape, round_point(shape, up, side, other, ring, s), round_point(shape, up, side, other, ring + 1, s), index)
+			}
+		}
+	}
+}
+
+@(private = "file")
+ROUND_SIDES :: 16
+@(private = "file")
+ROUND_RINGS :: 8
+
+// A point of a sphere's or capsule's surface: rings 0..ROUND_RINGS on the
+// lower half, ROUND_RINGS+1..2*ROUND_RINGS+1 on the upper.
+@(private = "file")
+round_point :: proc(shape: domain.Collision_Shape, up, side, other: [3]f32, ring, s: int) -> [3]f32 {
+	upper := ring > ROUND_RINGS
+	r := upper ? ring - 1 : ring
+	polar := f32(r) / f32(2 * ROUND_RINGS) * math.PI
+	around := f32(s) / ROUND_SIDES * math.TAU
+	out := -math.cos(polar) * up + math.sin(polar) * (math.cos(around) * side + math.sin(around) * other)
+	return (upper ? shape.point1 : shape.point0) + out * shape.radius
+}
+
+@(private = "file")
+closest_on_axis :: proc(shape: domain.Collision_Shape, p: [3]f32) -> [3]f32 {
+	axis := shape.point1 - shape.point0
+	along := linalg.dot(axis, axis)
+	if along < 1e-12 {
+		return shape.point0
+	}
+	return shape.point0 + axis * clamp(linalg.dot(p - shape.point0, axis) / along, 0, 1)
+}
+
+// A flat-faced shape's outline: the edges between triangles that are not in
+// one plane, and the edges only one triangle has.
+@(private = "file")
+add_outline :: proc(points: [][3]f32, triangles: [][3]u32, index: int) {
+	Side :: struct {
+		normal: [3]f32,
+		count:  int,
+	}
+	sides := make(map[[2]u32]Side, len(triangles) * 3 / 2 + 1, context.temp_allocator)
+	for t in triangles {
+		n := linalg.normalize0(linalg.cross(points[t[1]] - points[t[0]], points[t[2]] - points[t[0]]))
+		for k in 0 ..< 3 {
+			a, b := t[k], t[(k + 1) % 3]
+			key := [2]u32{min(a, b), max(a, b)}
+			side, seen := sides[key]
+			if !seen {
+				sides[key] = {n, 1}
+				continue
+			}
+			sides[key] = {side.normal, side.count + 1}
+			if linalg.dot(side.normal, n) < 0.99 {
+				append(&preview.edges, Lod_Edge{a = points[key[0]], b = points[key[1]], n0 = side.normal, n1 = n, shape = index})
+			}
+		}
+	}
+	for key, side in sides {
+		if side.count == 1 {
+			append(&preview.edges, Lod_Edge{a = points[key[0]], b = points[key[1]], n0 = side.normal, n1 = side.normal, shape = index})
 		}
 	}
 }
@@ -183,10 +259,19 @@ lod_draw :: proc(box: clay.BoundingBox) {
 		return
 	}
 	t := ui.theme
-	// Every level framed as LOD0 is, so switching does not move the camera.
+	// Every level framed as LOD0 is, so switching does not move the camera;
+	// framed below the caption over the preview's top.
 	frame := &preview.views[0]
 	rows := camera_rows(frame, s.camera)
-	origin, scale := camera_fit(frame, s.camera, box)
+	room := box
+	if caption := clay.GetElementData(clay.ID("lod-caption")); caption.found {
+		top := caption.boundingBox.y + caption.boundingBox.height - box.y
+		if top > 0 && top < box.height / 2 {
+			room.y += top
+			room.height -= top
+		}
+	}
+	origin, scale := lod_fit(frame, rows, s.camera.zoom, room)
 	frame.look = frame.center
 	draw_floor(frame, rows, origin, scale, to_fcolor(t.floor))
 	view := &preview.views[clamp(s.level, 0, preview.count - 1)]
@@ -196,6 +281,32 @@ lod_draw :: proc(box: clay.BoundingBox) {
 	if s.show_hulls && result != nil && len(preview.triangles) > 0 {
 		draw_shapes(view, rows, origin, scale, box, s.selected_shape)
 	}
+}
+
+// The whole model and its collision in view from any angle (the shapes
+// counted shown or not, so the camera stays put when they are switched):
+// their bounds as seen fill this share of the preview, centred.
+@(private = "file")
+LOD_FILL :: 0.72
+
+@(private = "file")
+lod_fit :: proc(view: ^Rig_View, rows: [3][3]f32, zoom: f32, box: clay.BoundingBox) -> (origin: [2]f32, scale: f32) {
+	lo := [2]f32{max(f32), max(f32)}
+	hi := -lo
+	for i in 0 ..< 8 {
+		d := view.left * (i & 1 == 0 ? -view.half.x : view.half.x) + view.forward * (i & 2 == 0 ? -view.half.y : view.half.y) + view.up * (i & 4 == 0 ? -0.5 : 0.5) * view.height
+		p := [2]f32{linalg.dot(rows[0], d), linalg.dot(rows[1], d)}
+		lo, hi = linalg.min(lo, p), linalg.max(hi, p)
+	}
+	for q in preview.positions {
+		d := q - view.center
+		p := [2]f32{linalg.dot(rows[0], d), linalg.dot(rows[1], d)}
+		lo, hi = linalg.min(lo, p), linalg.max(hi, p)
+	}
+	size := linalg.max(hi - lo, [2]f32{1e-3, 1e-3})
+	scale = min(box.width * LOD_FILL / size.x, box.height * LOD_FILL / size.y) * zoom
+	mid := (lo + hi) * 0.5
+	return {box.x + box.width / 2 - mid.x * scale, box.y + box.height / 2 + mid.y * scale}, scale
 }
 
 @(private = "file")
@@ -228,7 +339,9 @@ canvas_fit :: proc(c: ^Lod_Canvas, box: clay.BoundingBox) -> bool {
 @(private = "file")
 canvas_show :: proc(c: ^Lod_Canvas, box: clay.BoundingBox, alpha: f32) {
 	_ = sdl.UpdateTexture(c.texture, nil, raw_data(c.target.color), i32(c.width * 4))
+	// Premultiplied: the colour is scaled with the alpha, else it adds.
 	_ = sdl.SetTextureAlphaModFloat(c.texture, alpha)
+	_ = sdl.SetTextureColorModFloat(c.texture, alpha, alpha, alpha)
 	destination := sdl.FRect{box.x, box.y, f32(c.width), f32(c.height)}
 	_ = sdl.RenderTexture(ui.renderer, c.texture, nil, &destination)
 }
@@ -284,8 +397,9 @@ draw_level :: proc(view: ^Rig_View, rows: [3][3]f32, origin: [2]f32, scale: f32,
 @(private = "file")
 SHAPE_COLORS := [?][4]f32{{0.20, 0.80, 0.35, 1}, {0.15, 0.70, 0.95, 1}, {0.98, 0.80, 0.15, 1}, {0.90, 0.30, 0.85, 1}, {1.00, 0.50, 0.20, 1}, {0.55, 0.45, 1.00, 1}}
 
-// The collision over the level: every shape lit in its colour, the selected
-// one alone bright when one is selected.
+// The collision over the level: every shape a light tint of its colour, so
+// the textured model shows through, and its outline (dim where it faces
+// away); the other shapes grey when one is selected.
 @(private = "file")
 draw_shapes :: proc(view: ^Rig_View, rows: [3][3]f32, origin: [2]f32, scale: f32, box: clay.BoundingBox, selected: int) {
 	c := &canvases[1]
@@ -306,24 +420,66 @@ draw_shapes :: proc(view: ^Rig_View, rows: [3][3]f32, origin: [2]f32, scale: f32
 		n := preview.normals[i]
 		facing := [3]f32{linalg.dot(rows[0], n), linalg.dot(rows[1], n), linalg.dot(rows[2], n)}
 		shade := 0.45 + 0.55 * abs(linalg.dot(facing, light))
-		shape := preview.shape_of[i]
-		col := SHAPE_COLORS[shape % len(SHAPE_COLORS)]
-		if selected >= 0 && shape != selected {
-			col = {0.5, 0.5, 0.5, 1}
-		}
+		col := SHAPE_COLORS[preview.shape_of[i] % len(SHAPE_COLORS)]
 		preview.lit[i] = {col.r * shade, col.g * shade, col.b * shade, 1}
+	}
+	// A selected shape alone is tinted.
+	triangles := preview.triangles[:]
+	if selected >= 0 {
+		chosen := make([dynamic][3]i32, 0, len(triangles), context.temp_allocator)
+		for t in triangles {
+			if preview.shape_of[t[0]] == selected {
+				append(&chosen, t)
+			}
+		}
+		triangles = chosen[:]
 	}
 	materials := [1]raster.Material{{two_sided = true}}
 	raster.draw(&raster_pool.pool, c.target, {
 		screen    = preview.projected[:],
 		uv        = preview.uvs[:],
 		color     = preview.lit[:],
-		triangles = preview.triangles[:],
-		material  = preview.materials[:],
+		triangles = triangles,
+		material  = preview.materials[:len(triangles)],
 		materials = materials[:],
 	})
-	canvas_show(c, box, 0.55)
+	canvas_show(c, box, SHAPE_TINT)
+	// The other shapes faint when one is selected; then the edges behind,
+	// dim; then those in front over a dark halo, so they read on a light
+	// texture and a dark one.
+	width := px(1)
+	halo := sdl.FColor{0, 0, 0, 0.35}
+	for pass in 0 ..< 3 {
+		for e in preview.edges {
+			shown := selected < 0 || e.shape == selected
+			if pass == 0 {
+				if !shown {
+					a, _ := project(rows, origin, scale, view.look, e.a)
+					b, _ := project(rows, origin, scale, view.look, e.b)
+					stroke(a, b, width, {0.5, 0.5, 0.5, 0.3})
+				}
+				continue
+			}
+			facing := linalg.dot(rows[2], e.n0) > 0 || linalg.dot(rows[2], e.n1) > 0
+			if !shown || facing != (pass == 2) {
+				continue
+			}
+			a, _ := project(rows, origin, scale, view.look, e.a)
+			b, _ := project(rows, origin, scale, view.look, e.b)
+			col := SHAPE_COLORS[e.shape % len(SHAPE_COLORS)]
+			if pass == 1 {
+				stroke(a, b, width, {col.r, col.g, col.b, 0.35})
+				continue
+			}
+			stroke(a, b, width + px(2), halo)
+			stroke(a, b, width, {col.r, col.g, col.b, 1})
+		}
+	}
 }
+
+// How strongly a shape's faces tint the model under them.
+@(private = "file")
+SHAPE_TINT :: 0.2
 
 // Frees the preview's memory when the window closes.
 lod_preview_free :: proc() {
@@ -347,5 +503,6 @@ lod_preview_free :: proc() {
 	delete(preview.projected)
 	delete(preview.lit)
 	delete(preview.uvs)
+	delete(preview.edges)
 	preview = {}
 }

@@ -768,13 +768,18 @@ open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: stri
 	reports := make([dynamic]Material_Report)
 	material_of := make(map[string]int, 16, context.temp_allocator)
 	scenes := make(map[string]model.Scene, 8, context.temp_allocator)
+	missing := make(map[string]bool, 8, context.temp_allocator)
 	texture_folders := make([dynamic]string, context.temp_allocator)
 	append(&texture_folders, filepath.dir(source.path))
 
 	for render in doc.meshes {
 		file := resolve(s, source.roots, render.filename)
 		if file == "" {
-			append(notes, fmt.aprintf("mesh file %s was not found", render.filename))
+			// One note per file, however many meshes name it (a prop's gibs).
+			if !missing[render.filename] {
+				missing[render.filename] = true
+				append(notes, fmt.aprintf("mesh file %s was not found", render.filename))
+			}
 			continue
 		}
 		scene, cached := scenes[file]
