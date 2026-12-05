@@ -818,18 +818,25 @@ eye_center :: proc(head: ^Face_Head, part: Face_Part) -> (center: [3]f32, radius
 }
 
 // Splits named teeth into upper and lower by height once the mouth line is
-// known, and takes unnamed small parts inside the mouth as teeth.
+// known, and takes unnamed small parts inside the mouth as teeth. A tooth
+// that stands out past the lips (a goblin's tusk, a vampire's fang) belongs
+// to the jaw it grows from: its points crowd at its root, so its centre lies
+// on the root's side of its middle.
 face_assign_mouth_parts :: proc(head: ^Face_Head, mouth: [3]f32, mouth_width: f32) {
 	for &c in head.components {
 		// Behind the lips, about the mouth's height and no wider than it (a
 		// mouth painted on the lips' front is not inside it).
 		inside := abs(c.center.x - mouth.x) < mouth_width * 0.6 && abs(c.center.y - mouth.y) < mouth_width * 0.5 && c.high.z < mouth.z - mouth_width * 0.02 && c.high.x - c.low.x < mouth_width * 1.6
+		lower := c.center.y < mouth.y
+		if c.high.z >= mouth.z - mouth_width * 0.02 && c.high.y - c.low.y > 1e-6 {
+			lower = c.center.y < (c.low.y + c.high.y) * 0.5
+		}
 		switch {
 		case c.part == .Teeth_Upper && c.by_name && !named(c, "upper", "_up", "top"):
-			c.part = c.center.y < mouth.y ? .Teeth_Lower : .Teeth_Upper
+			c.part = lower ? .Teeth_Lower : .Teeth_Upper
 			// One mesh for both jaws: its components split by height above.
 		case c.part == .Attached && !c.by_name && inside:
-			c.part = c.center.y < mouth.y ? .Teeth_Lower : .Teeth_Upper
+			c.part = lower ? .Teeth_Lower : .Teeth_Upper
 		}
 	}
 	for &p, i in head.part {

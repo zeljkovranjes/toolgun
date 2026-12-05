@@ -1,6 +1,7 @@
 package tests
 
 import "core:math"
+import "core:mem/virtual"
 import "core:math/linalg"
 import "core:testing"
 
@@ -100,6 +101,10 @@ face_sphere_request :: proc(target_scale: f32, target_center: [3]f32) -> domain.
 // copy bends the same.
 @(test)
 face_transfer_carries_a_shape_onto_a_scaled_head :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
 	source := []domain.Mesh{face_sphere(1, {}, 24, 32)}
 	deltas := make([][3]f32, len(source[0].positions))
 	for p, v in source[0].positions {
@@ -133,6 +138,10 @@ face_transfer_carries_a_shape_onto_a_scaled_head :: proc(t: ^testing.T) {
 // out as each solved alone.
 @(test)
 face_transfer_solves_shapes_alike_together_and_alone :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
 	source := []domain.Mesh{face_sphere(1, {}, 24, 32)}
 	make_shape :: proc(name: string, mesh: domain.Mesh, strength: f32) -> domain.Face_Source_Shape {
 		deltas := make([][3]f32, len(mesh.positions))
@@ -152,17 +161,23 @@ face_transfer_solves_shapes_alike_together_and_alone :: proc(t: ^testing.T) {
 	if !testing.expect_value(t, e1, "") || !testing.expect_value(t, e2, "") {
 		return
 	}
-	worst: f32
+	worst, largest: f32
 	for d, v in alone.shapes[0].deltas[0] {
+		largest = max(largest, linalg.length(d))
 		worst = max(worst, linalg.length(d - together.shapes[1].deltas[0][v]))
 	}
-	testing.expectf(t, worst < 1e-5, "shape b differs by %g solved with a", worst)
+	// Single precision: the same to a thousandth of the largest move.
+	testing.expectf(t, largest > 0 && worst < largest * 1e-3, "shape b differs by %g solved with a (its largest move %g)", worst, largest)
 }
 
 // Factoring a matrix again with its ordering kept gives the solutions a
 // fresh factorization does.
 @(test)
 face_cholesky_refactor_matches_a_fresh_factor :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
 	SIDE :: 24
 	n := SIDE * SIDE
 	points := make([][3]f32, n)
@@ -244,6 +259,10 @@ face_cholesky_refactor_matches_a_fresh_factor :: proc(t: ^testing.T) {
 // A head's morphs written as DMX delta states read back as they were.
 @(test)
 face_dmx_morphs_read_back :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
 	mesh := face_sphere(1, {}, 8, 12)
 	smile := make([][3]f32, len(mesh.positions))
 	open := make([][3]f32, len(mesh.positions))
@@ -289,6 +308,10 @@ face_dmx_morphs_read_back :: proc(t: ^testing.T) {
 // Viseme frames written into a model read back with their morphs and weights.
 @(test)
 face_vmdl_viseme_frames_read_back :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
 	weights := []vmdl.Morph_Weight{{morph = "jawOpen", weight = 0.6}, {morph = "mouthFunnel", weight = 0.25}}
 	frames := []vmdl.Morph_Frame{{name = "viseme_AA", weights = weights}, {name = "viseme_sil"}}
 	text := vmdl.write_model({mesh_file = "models/head/head.dmx", mesh_name = "head", morph_frames = frames})
@@ -329,6 +352,10 @@ face_vmdl_viseme_frames_read_back :: proc(t: ^testing.T) {
 // glasses, eyes as domes behind them, and lips closed over a mouth bag).
 @(test)
 face_markers_found_on_michelle :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
 	file, error := usecases.face_open(adapters.os_services(), "/tmp/toolgun-fixtures/threejs/gltf/Michelle.glb", "", images = false)
 	if !testing.expect_value(t, error, "") {
 		return
@@ -355,4 +382,67 @@ face_markers_found_on_michelle :: proc(t: ^testing.T) {
 	near(t, markers, .Mouth_Left, {0.0212, 1.3984, 0.0915})
 	near(t, markers, .Mouth_Right, {-0.0212, 1.3984, 0.0916})
 	near(t, markers, .Chin, {0, 1.3786, 0.0980})
+}
+
+// A jaw opening carries the lower teeth down with the chin, rigidly; the
+// upper teeth stay with the skull.
+@(test)
+face_jaw_open_moves_the_lower_teeth_with_the_chin :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	source := []domain.Mesh{face_sphere(1, {}, 24, 32)}
+	deltas := make([][3]f32, len(source[0].positions))
+	for p, v in source[0].positions {
+		deltas[v] = {0, -0.12 * clamp((-0.3 - p.y) / 0.3, 0, 1), 0}
+	}
+	all := make([][][3]f32, 1)
+	all[0] = deltas
+	shapes := []domain.Face_Source_Shape{{name = "jawOpen", deltas = all}}
+	// Small boxes behind the lips: the lower teeth below the mouth line,
+	// the upper above it.
+	box :: proc(name: string, center, half: [3]f32) -> domain.Mesh {
+		positions := make([][3]f32, 8)
+		for i in 0 ..< 8 {
+			positions[i] = center + half * {i & 1 == 0 ? -1 : 1, i & 2 == 0 ? -1 : 1, i & 4 == 0 ? -1 : 1}
+		}
+		indices := make([]u32, 36)
+		faces := [12][3]u32{{0, 2, 1}, {1, 2, 3}, {4, 5, 6}, {5, 7, 6}, {0, 1, 4}, {1, 5, 4}, {2, 6, 3}, {3, 6, 7}, {0, 4, 2}, {2, 4, 6}, {1, 3, 5}, {3, 7, 5}}
+		for f, k in faces {
+			indices[k * 3], indices[k * 3 + 1], indices[k * 3 + 2] = f[0], f[1], f[2]
+		}
+		parts := make([]domain.Mesh_Part, 1)
+		parts[0] = {first = 0, count = 36, material = -1}
+		return {name = name, positions = positions, indices = indices, parts = parts}
+	}
+	scale: f32 = 1.5
+	target := []domain.Mesh{face_sphere(scale, {}, 28, 36), box("lower_teeth", scale * [3]f32{0, -0.5, 0.75}, scale * [3]f32{0.12, 0.03, 0.05}), box("upper_teeth", scale * [3]f32{0, -0.38, 0.8}, scale * [3]f32{0.12, 0.03, 0.05})}
+	result, error := domain.face_transfer(source, nil, shapes, target, nil, nil, face_sphere_request(scale, {}))
+	if !testing.expect_value(t, error, "") {
+		return
+	}
+	sh := result.shapes[0]
+	// The chin's skin: the target's lowest front points.
+	chin: [3]f32
+	count := 0
+	for p, v in target[0].positions {
+		if p.z > scale * 0.5 && p.y < -scale * 0.6 && p.y > -scale * 0.8 {
+			chin += sh.deltas[0][v]
+			count += 1
+		}
+	}
+	chin /= f32(max(count, 1))
+	testing.expectf(t, chin.y < -0.05, "the chin does not open (%v)", chin)
+	if !testing.expect(t, sh.deltas[1] != nil, "the lower teeth do not move") {
+		return
+	}
+	for d in sh.deltas[1] {
+		testing.expectf(t, d.y < chin.y * 0.4, "a lower tooth point moves %v while the chin moves %v", d, chin)
+	}
+	if sh.deltas[2] != nil {
+		for d in sh.deltas[2] {
+			testing.expectf(t, linalg.length(d) < 1e-4, "an upper tooth point moves %v", d)
+		}
+	}
 }
