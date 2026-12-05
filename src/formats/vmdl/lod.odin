@@ -39,6 +39,9 @@ Lod_Group :: struct {
 Lod_Model :: struct {
 	files:           []Lod_Render_File,
 	groups:          []Lod_Group,
+	// The RenderMeshFiles of its break pieces (BreakPieceList): no level of
+	// the model draws them.
+	pieces:          []Lod_Render_File,
 	has_render_list: bool,
 	has_group_list:  bool,
 	has_shape_list:  bool,
@@ -68,6 +71,7 @@ lod_read :: proc(text: string, allocator := context.allocator) -> (result: Lod_M
 		return {}, parse_error
 	}
 	files := make([dynamic]Lod_Render_File)
+	pieces := make([dynamic]Lod_Render_File)
 	groups := make([dynamic]Lod_Group)
 	for child in kv3.get_array(kv3.get(root, "rootNode"), "children") {
 		switch kv3.get_string(child, "_class") {
@@ -92,10 +96,13 @@ lod_read :: proc(text: string, allocator := context.allocator) -> (result: Lod_M
 			}
 		case "PhysicsShapeList":
 			result.has_shape_list = true
+		case "BreakPieceList":
+			read_piece_files(child, &pieces)
 		}
 	}
 	result.files = files[:]
 	result.groups = groups[:]
+	result.pieces = pieces[:]
 	return
 }
 
@@ -128,6 +135,18 @@ read_render_files :: proc(node: kv3.Value, item: int, out: ^[dynamic]Lod_Render_
 			f.exceptions = list[:]
 		}
 		append(out, f)
+	}
+}
+
+// Every RenderMeshFile under a node, at any depth.
+@(private = "file")
+read_piece_files :: proc(node: kv3.Value, out: ^[dynamic]Lod_Render_File) {
+	for c in kv3.get_array(node, "children") {
+		if kv3.get_string(c, "_class") == "RenderMeshFile" {
+			read_render_files(c, -1, out)
+		} else {
+			read_piece_files(c, out)
+		}
 	}
 }
 

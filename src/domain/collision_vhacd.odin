@@ -6,9 +6,11 @@
 // while its volume is more than 1% off the voxels', the voxels are split in two
 // across the middle of their longest side (the voxels on the cut become
 // surface) and each half hulled again, at most ten times deep. The hulls are
-// then merged, cheapest first, until there are no more than asked: a pair
-// costs the volume its joint hull adds over the two, over the whole hull's
-// volume (pairs whose bounds do not meet, the volume of their joint bounds).
+// then merged, cheapest first, until there are no more than asked, and on
+// while a merge adds less than that 1% (unlike V-HACD, which stops at the
+// count): a pair costs the volume its joint hull adds over the two, over the
+// whole hull's volume (pairs whose bounds do not meet, the volume of their
+// joint bounds).
 // Last, each hull's vertices are drawn onto the mesh where it lies within a
 // voxel ("shrink wrap") and the hull is made again with at most so many
 // vertices. Its experimental best-plane search (off by default) is left out,
@@ -240,7 +242,7 @@ vhacd :: proc(positions: [][3]f32, indices: []u32, options: Vhacd_Options, alloc
 		append(&hulls, merge_hull_make(h))
 	}
 	live := len(hulls)
-	if live > o.max_hulls {
+	if live > 1 {
 		// Every pair's cost, a row of the triangle per item.
 		Costs :: struct {
 			hulls:   []Merge_Hull,
@@ -274,10 +276,16 @@ vhacd :: proc(positions: [][3]f32, indices: []u32, options: Vhacd_Options, alloc
 			}
 		}
 		against := make([]f64, 0, context.temp_allocator)
-		for live > o.max_hulls && pq.len(queue) > 0 {
+		// Down to the most asked for, then on while a merge adds less than
+		// the volume error to the whole's volume (a barrel's pieces become
+		// one hull, an arch's sides stay apart).
+		for live > 1 && pq.len(queue) > 0 {
 			pair := pq.pop(&queue)
 			if !hulls[pair.a].alive || !hulls[pair.b].alive {
 				continue
+			}
+			if live <= o.max_hulls && pair.concavity * 100 >= o.volume_error {
+				break
 			}
 			joined := merge_hull_make(convex_hull(merge_points(hulls[pair.a].hull, hulls[pair.b].hull), 0, context.temp_allocator))
 			hulls[pair.a].alive = false

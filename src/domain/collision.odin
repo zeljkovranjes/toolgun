@@ -346,10 +346,21 @@ capsule_shape :: proc(cloud: [][3]f64) -> Collision_Shape {
 		lo, hi = min(lo, t), max(hi, t)
 		radius = max(radius, hull_length(p - mean - axis * t))
 	}
-	// The ends' caps reach as far as the points do.
-	a, b := lo + radius, hi - radius
+	// Each end as far in as its cap still holds every point: a point at t
+	// along the axis and d off it is held by a cap at t ± √(r² − d²).
+	a, b := hi, lo
+	for p in cloud {
+		t := hull_dot(p - mean, axis)
+		d := hull_length(p - mean - axis * t)
+		reach := math.sqrt(max(radius * radius - d * d, 0))
+		a, b = min(a, t + reach), max(b, t - reach)
+	}
 	if a > b {
+		// Shorter than it is wide: a sphere about the middle, wide enough.
 		a, b = (lo + hi) * .5, (lo + hi) * .5
+		for p in cloud {
+			radius = max(radius, hull_length(p - mean - axis * a))
+		}
 	}
 	p0, p1 := mean + axis * a, mean + axis * b
 	length := b - a

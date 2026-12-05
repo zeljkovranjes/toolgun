@@ -519,7 +519,7 @@ ragdoll_main :: proc() {
 		if row(SPACE_3) {
 			label("Test pose", t.text, SIZE_SMALL, .Semibold, .None)
 			value := (s.pose + 1) / 2
-			if v, changed := ragdoll_slider("ragdoll-pose", value); changed {
+			if v, changed := slider("ragdoll-pose", value); changed {
 				s.pose = math.round((v * 2 - 1) * 20) / 20
 			}
 			if clay.UI()({layout = {sizing = {fixed(px(150)), fit()}}}) {
@@ -868,7 +868,7 @@ ragdoll_body_editor :: proc(i: int) {
 				if clay.UI()({layout = {sizing = {fixed(px(80)), fit()}}}) {
 					label(name, t.text, SIZE_SMALL, wrap = .None)
 				}
-				if v, moved := ragdoll_slider(id, (current - low) / (high - low)); moved {
+				if v, moved := slider(id, (current - low) / (high - low)); moved {
 					value^ = math.round((low + v * (high - low)) * 100) / 100
 					changed = true
 				}
@@ -887,7 +887,7 @@ ragdoll_body_editor :: proc(i: int) {
 				if clay.UI()({layout = {sizing = {fixed(px(80)), fit()}}}) {
 					label(name, t.text, SIZE_SMALL, wrap = .None)
 				}
-				if v, moved := ragdoll_slider(id, shown / high); moved {
+				if v, moved := slider(id, shown / high); moved {
 					value^ = max(math.round(v * high), 1)
 					changed = true
 				}
@@ -974,7 +974,7 @@ ragdoll_output_panel :: proc() {
 
 // A horizontal slider from 0 to 1: drag or click on it, or the arrow keys
 // while it has the focus. Reports a changed value.
-ragdoll_slider :: proc(id: string, fraction: f32) -> (value: f32, changed: bool) {
+slider :: proc(id: string, fraction: f32) -> (value: f32, changed: bool) {
 	t := ui.theme
 	eid := clay.ID(id)
 	focused := focusable(eid)

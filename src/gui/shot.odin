@@ -107,6 +107,8 @@ shot_parse :: proc(args: []string) {
 				shot.window = .Arm
 			case "ragdoll":
 				shot.window = .Ragdoll
+			case "lod":
+				shot.window = .Lod
 			case:
 				shot.window = .Main
 			}
@@ -154,6 +156,8 @@ shot_parse :: proc(args: []string) {
 			arm_shot_flag(args[i], value)
 		case "--ragdoll-model", "--ragdoll-select", "--ragdoll-pose", "--ragdoll-show", "--ragdoll-angle", "--ragdoll-yaw", "--ragdoll-edit", "--ragdoll-mode", "--ragdoll-to", "--ragdoll-write":
 			ragdoll_shot_flag(args[i], value)
+		case "--lod-model", "--lod-level", "--lod-distance", "--lod-hulls", "--lod-angle", "--lod-yaw", "--lod-collision", "--lod-levels", "--lod-to", "--lod-write", "--lod-select-shape":
+			lod_shot_flag(args[i], value)
 		case "--editor", "--editor-side":
 			clip_editor_shot_flag(args[i], value)
 		case "--folder":
@@ -247,6 +251,7 @@ shot_start :: proc() {
 	rigger_shot_start()
 	arm_shot_start()
 	ragdoll_shot_start()
+	lod_shot_start()
 }
 
 // Asks for the next frame to be saved once no job has run for a few frames.

@@ -213,6 +213,9 @@ Lod_State :: struct {
 	// Triangles as representative vertices, and their materials.
 	corners:    [dynamic]u32,
 	materials:  [dynamic]i32,
+	// Each triangle's source face normal (not normalized): a collapse never
+	// turns a triangle against it, however far passes have turned it.
+	facing:     [dynamic][3]f32,
 	live:       int,
 	// Per welded vertex.
 	kind:       []Lod_Kind,
@@ -379,6 +382,7 @@ lod_prepare :: proc(s: ^Lod_State, mesh: Mesh, faceted: bool, weld: []u32, posit
 
 	s.corners = make([dynamic]u32, 0, len(mesh.indices), context.temp_allocator)
 	s.materials = make([dynamic]i32, 0, len(mesh.indices) / 3, context.temp_allocator)
+	s.facing = make([dynamic][3]f32, 0, len(mesh.indices) / 3, context.temp_allocator)
 	for t := 0; t + 2 < len(mesh.indices); t += 3 {
 		a, b, c := mesh.indices[t], mesh.indices[t + 1], mesh.indices[t + 2]
 		if int(a) >= n || int(b) >= n || int(c) >= n {
@@ -390,6 +394,7 @@ lod_prepare :: proc(s: ^Lod_State, mesh: Mesh, faceted: bool, weld: []u32, posit
 		}
 		append(&s.corners, s.canonical[a], s.canonical[b], s.canonical[c])
 		append(&s.materials, tri_material[t / 3])
+		append(&s.facing, lod_cross(positions[wb] - positions[wa], positions[wc] - positions[wa]))
 	}
 	s.live = len(s.materials)
 
@@ -705,8 +710,9 @@ lod_reduce :: proc(s: ^Lod_State, target: int, limit: f64, skin: f32, mesh: Mesh
 	return false
 }
 
-// Moves welded vertex a onto b when no face turns over and every wedge of a
-// has one on b to go to; returns the triangles it removes (0: not done).
+// Moves welded vertex a onto b when no face turns over, the surface does not
+// fold onto itself, and every wedge of a has one on b to go to; returns the
+// triangles it removes (0: not done).
 @(private = "file")
 lod_collapse :: proc(s: ^Lod_State, a, b: u32) -> int {
 	Pair :: struct {
@@ -715,6 +721,9 @@ lod_collapse :: proc(s: ^Lod_State, a, b: u32) -> int {
 	pairs: [4]Pair
 	pair_count := 0
 	gone := 0
+	// The third corners of the triangles on the edge.
+	opposite: [4]u32
+	opposite_count := 0
 	pa, pb := s.positions[a], s.positions[b]
 	for k in s.offsets[a] ..< s.offsets[a + 1] {
 		t := s.adjacency[k]
@@ -750,6 +759,18 @@ lod_collapse :: proc(s: ^Lod_State, a, b: u32) -> int {
 				pairs[pair_count] = {c[j], to}
 				pair_count += 1
 			}
+			third := w[x] == b ? w[y] : w[x]
+			seen := false
+			for o in opposite[:opposite_count] {
+				seen ||= o == third
+			}
+			if !seen {
+				if opposite_count == len(opposite) {
+					return 0
+				}
+				opposite[opposite_count] = third
+				opposite_count += 1
+			}
 			gone += 1
 			continue
 		}
@@ -763,8 +784,17 @@ lod_collapse :: proc(s: ^Lod_State, a, b: u32) -> int {
 		if lb > 0 && lod_dot(before, after) < .25 * lb * la {
 			return 0
 		}
+		if lod_dot(after, s.facing[t]) <= 0 {
+			return 0
+		}
 	}
 	if gone == 0 {
+		return 0
+	}
+	// The link condition: a and b share no neighbour but those third
+	// corners, or the collapse would lay triangles onto each other (and close
+	// a hole of three vertices).
+	if lod_common_neighbours(s, a, b) > opposite_count {
 		return 0
 	}
 	// Every wedge of a must go somewhere.
@@ -802,6 +832,59 @@ lod_collapse :: proc(s: ^Lod_State, a, b: u32) -> int {
 	return gone
 }
 
+// How many welded vertices are neighbours of both a and b, as the pass has
+// moved them; more than any vertex has counts as too many.
+@(private = "file")
+lod_common_neighbours :: proc(s: ^Lod_State, a, b: u32) -> int {
+	LINK :: 48
+	gather :: proc(s: ^Lod_State, v: u32, out: ^[LINK]u32) -> (count: int, ok: bool) {
+		for k in s.offsets[v] ..< s.offsets[v + 1] {
+			t := s.adjacency[k]
+			w: [3]u32
+			for i in 0 ..< 3 {
+				w[i] = s.moved[s.weld[s.remap[s.corners[3 * int(t) + i]]]]
+			}
+			j := 0
+			for j < 3 && w[j] != v {
+				j += 1
+			}
+			if j == 3 || w[(j + 1) % 3] == w[(j + 2) % 3] {
+				continue
+			}
+			for n in ([2]u32{w[(j + 1) % 3], w[(j + 2) % 3]}) {
+				seen := false
+				for m in out[:count] {
+					seen ||= m == n
+				}
+				if seen {
+					continue
+				}
+				if count == LINK {
+					return count, false
+				}
+				out[count] = n
+				count += 1
+			}
+		}
+		return count, true
+	}
+	around_a, around_b: [LINK]u32
+	na, ok_a := gather(s, a, &around_a)
+	nb, ok_b := gather(s, b, &around_b)
+	if !ok_a || !ok_b {
+		return max(int)
+	}
+	common := 0
+	for x in around_a[:na] {
+		for y in around_b[:nb] {
+			if x == y {
+				common += 1
+			}
+		}
+	}
+	return common
+}
+
 // Applies the pass's collapses to the triangles, drops the ones that became
 // lines and lists each vertex's triangles again.
 @(private = "file")
@@ -815,11 +898,13 @@ lod_rewrite :: proc(s: ^Lod_State) {
 		}
 		s.corners[3 * kept], s.corners[3 * kept + 1], s.corners[3 * kept + 2] = c[0], c[1], c[2]
 		s.materials[kept] = s.materials[t]
+		s.facing[kept] = s.facing[t]
 		kept += 1
 	}
 	s.live = kept
 	resize(&s.corners, 3 * kept)
 	resize(&s.materials, kept)
+	resize(&s.facing, kept)
 	lod_adjacency(s, len(s.positions))
 }
 

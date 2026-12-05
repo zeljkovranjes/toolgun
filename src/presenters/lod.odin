@@ -72,6 +72,16 @@ lod_shape_kind :: proc(k: domain.Collision_Kind) -> string {
 	return ""
 }
 
+// "7 hulls", "1 box": the shapes counted (they are all of one kind).
+lod_shapes_text :: proc(shapes: []domain.Collision_Shape) -> string {
+	if len(shapes) == 0 {
+		return "no collision"
+	}
+	kind := lod_shape_kind(shapes[0].kind)
+	many := shapes[0].kind == .Box ? "boxes" : strings.concatenate({kind, "s"}, context.temp_allocator)
+	return plural(len(shapes), kind, many)
+}
+
 // Shape, size, surface and the material it was guessed from.
 lod_shape_rows :: proc(session: usecases.Lod_Session, result: usecases.Lod_Result, allocator := context.temp_allocator) -> [][]string {
 	context.allocator = allocator

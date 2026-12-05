@@ -98,18 +98,6 @@ lod_open :: proc(s: Services, path: string, engine_path: string, images := false
 	for n in source.notes {
 		append(&notes, n)
 	}
-	for m in source.meshes {
-		// Skinned: a vertex blends bones. Parts each on one bone (a
-		// prop's node hierarchy) are rigid.
-		for w in m.weights {
-			if w[1] > 0 {
-				session.skinned = true
-				break
-			}
-		}
-		session.triangles += len(m.indices) / 3
-		session.vertices += len(m.positions)
-	}
 	if source.kind == .VMDL {
 		data, ok := s.files.read_file(source.path, context.temp_allocator)
 		if !ok {
@@ -123,6 +111,10 @@ lod_open :: proc(s: Services, path: string, engine_path: string, images := false
 		session.node_scale = source.model_scale > 0 ? source.model_scale : 1
 		session.inches = 1
 		session.unit_meters = domain.INCH_METERS
+		session.source.meshes, session.source.mesh_origins = first_level_meshes(source, lods)
+		if len(session.source.meshes) == 0 {
+			return {}, fmt.aprintf("%s draws no mesh at its first level of detail", filepath.base(path))
+		}
 	} else {
 		unit := source.skeleton.unit_meters
 		if unit <= 0 {
@@ -134,7 +126,17 @@ lod_open :: proc(s: Services, path: string, engine_path: string, images := false
 		session.inches = domain.inch_scale(unit)
 	}
 	lo, hi := [3]f32{math.F32_MAX, math.F32_MAX, math.F32_MAX}, [3]f32{-math.F32_MAX, -math.F32_MAX, -math.F32_MAX}
-	for m in source.meshes {
+	for m in session.source.meshes {
+		// Skinned: a vertex blends bones. Parts each on one bone (a
+		// prop's node hierarchy) are rigid.
+		for w in m.weights {
+			if w[1] > 0 {
+				session.skinned = true
+				break
+			}
+		}
+		session.triangles += len(m.indices) / 3
+		session.vertices += len(m.positions)
 		for p in m.positions {
 			lo = {min(lo.x, p.x), min(lo.y, p.y), min(lo.z, p.z)}
 			hi = {max(hi.x, p.x), max(hi.y, p.y), max(hi.z, p.z)}
@@ -142,11 +144,65 @@ lod_open :: proc(s: Services, path: string, engine_path: string, images := false
 	}
 	d := hi - lo
 	session.size = math.sqrt(d.x * d.x + d.y * d.y + d.z * d.z)
-	session.engine = engine_meshes(source)
+	session.engine = engine_meshes(session.source)
 	session.surfaces = install_surfaces(s, engine_path)
 	session.notes = notes[:]
 	session.open_seconds = time.duration_seconds(time.tick_since(start))
 	return session, ""
+}
+
+// A VMDL's meshes its first level draws: its RenderMeshList's files that no
+// later level alone lists, and a prefab's; not its break pieces, nor its own
+// lower levels (they are replaced).
+@(private = "file")
+first_level_meshes :: proc(source: Retarget_Source, lods: vmdl.Lod_Model) -> (meshes: []domain.Mesh, origins: []Mesh_Origin) {
+	same :: proc(f: vmdl.Lod_Render_File, r: vmdl.Render_Mesh) -> bool {
+		return f.filename == r.filename && f.name == r.name
+	}
+	if len(source.mesh_origins) != len(source.meshes) {
+		// A base model's meshes, taken whole.
+		return source.meshes, source.mesh_origins
+	}
+	lowest := f32(math.F32_MAX)
+	for g in lods.groups {
+		lowest = min(lowest, g.threshold)
+	}
+	kept := make([dynamic]domain.Mesh)
+	kept_origins := make([dynamic]Mesh_Origin)
+	for origin, i in source.mesh_origins {
+		own := -1
+		for f, k in lods.files {
+			if same(f, origin.render) {
+				own = k
+			}
+		}
+		if own < 0 {
+			piece := false
+			for f in lods.pieces {
+				piece ||= same(f, origin.render)
+			}
+			if piece {
+				continue
+			}
+		} else if name := lods.files[own].name; name != "" {
+			first, later := false, false
+			for g in lods.groups {
+				if slice.contains(g.meshes, name) {
+					if g.threshold == lowest {
+						first = true
+					} else {
+						later = true
+					}
+				}
+			}
+			if later && !first {
+				continue
+			}
+		}
+		append(&kept, source.meshes[i])
+		append(&kept_origins, origin)
+	}
+	return kept[:], kept_origins[:]
 }
 
 // The meshes in s&box's axes: a Y-up file's (x, y, z) are (z, x, y) once
@@ -154,27 +210,40 @@ lod_open :: proc(s: Services, path: string, engine_path: string, images := false
 @(private = "file")
 engine_meshes :: proc(source: Retarget_Source) -> []domain.Mesh {
 	out := make([]domain.Mesh, len(source.meshes))
-	y_up := source.skeleton.up_axis == .Y
 	for m, i in source.meshes {
-		out[i] = m
-		turn := quaternion128(1)
-		move: [3]f32
-		if i < len(source.mesh_origins) {
-			r := source.mesh_origins[i].render
-			if r.rotation != {} {
-				turn = domain.qangle_rotation(r.rotation)
-			}
-			move = r.translation * (source.model_scale > 0 ? source.model_scale : 1)
+		out[i] = lod_engine_mesh(source, i, m, normals = false)
+	}
+	return out
+}
+
+// One of the source's meshes (or a level of it) in s&box's axes, as
+// engine_meshes turns them; normals turned too unless normals is false.
+lod_engine_mesh :: proc(source: Retarget_Source, index: int, m: domain.Mesh, normals := true, allocator := context.allocator) -> domain.Mesh {
+	out := m
+	y_up := source.skeleton.up_axis == .Y
+	turn := quaternion128(1)
+	move: [3]f32
+	if index < len(source.mesh_origins) {
+		r := source.mesh_origins[index].render
+		if r.rotation != {} {
+			turn = domain.qangle_rotation(r.rotation)
 		}
-		if !y_up && turn == 1 && move == {} {
-			continue
+		move = r.translation * (source.model_scale > 0 ? source.model_scale : 1)
+	}
+	if !y_up && turn == 1 && move == {} {
+		return out
+	}
+	out.positions = make([][3]f32, len(m.positions), allocator)
+	for p, k in m.positions {
+		q := y_up ? [3]f32{p.z, p.x, p.y} : p
+		out.positions[k] = model.rotate(turn, q) + move
+	}
+	if normals && len(m.normals) > 0 {
+		out.normals = make([][3]f32, len(m.normals), allocator)
+		for n, k in m.normals {
+			q := y_up ? [3]f32{n.z, n.x, n.y} : n
+			out.normals[k] = model.rotate(turn, q)
 		}
-		positions := make([][3]f32, len(m.positions))
-		for p, k in m.positions {
-			q := y_up ? [3]f32{p.z, p.x, p.y} : p
-			positions[k] = model.rotate(turn, q) + move
-		}
-		out[i].positions = positions
 	}
 	return out
 }
@@ -626,8 +695,13 @@ lod_write_vmdl :: proc(s: Services, session: Lod_Session, result: Lod_Result, re
 	add := make([dynamic]vmdl.Lod_New_File)
 	for l, i in result.levels {
 		for n, k in nodes {
-			stem := strings.to_lower(domain.sanitize_clip_name(n.file.name, context.temp_allocator))
-			name := fmt.aprintf("%s_lod%d", n.file.name, i + 1)
+			// "roadcone01_LOD0" makes "roadcone01_lod1", not "roadcone01_LOD0_lod1".
+			base := n.file.name
+			if len(base) > 5 && strings.equal_fold(base[len(base) - 5:], "_lod0") {
+				base = base[:len(base) - 5]
+			}
+			stem := strings.to_lower(domain.sanitize_clip_name(base, context.temp_allocator))
+			name := fmt.aprintf("%s_lod%d", base, i + 1)
 			file := join({folder, fmt.tprintf("%s_lod%d.dmx", stem, i + 1)})
 			append(&planned, Planned{k, i, file, name})
 			append(&add, vmdl.Lod_New_File{name = name, filename = sbox_path({prefix, filepath.base(file)}), from = n.file})
