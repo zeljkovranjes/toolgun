@@ -7,9 +7,11 @@ package tests
 // Drillimpact's PSX arms, FPS arms with their own skeleton in metres whose
 // upper arm is 8 cm longer than the forearm.
 
+import "core:encoding/json"
 import "core:math"
 import "core:mem/virtual"
 import "core:os"
+import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 import "core:testing"
@@ -249,6 +251,88 @@ arm_custom_elbow_folds_as_the_source_does :: proc(t: ^testing.T) {
 			folded, wanted := elbow_fold(tw, h, tw[h.wrist].pos), elbow_fold(sw, sh, sw[sh.wrist].pos)
 			if !testing.expectf(t, math.abs(folded - wanted) < 4, "frame %d %v: the elbow folds to %.0f degrees, the source's to %.0f", f, h.side, folded, wanted) {
 				return
+			}
+		}
+	}
+}
+
+// A digit's bends at its knuckle (from the wrist to the knuckle on to its
+// second joint) and at its middle joint, in degrees.
+@(private = "file")
+knuckle_bends :: proc(world: []domain.Arm_XForm, h: domain.Hand_Rig, role: domain.Digit_Role) -> (knuckle, middle: f32, ok: bool) {
+	for d in h.digits {
+		if d.role != role || len(d.segments) < 3 {
+			continue
+		}
+		a, b, c, e := world[h.wrist].pos, world[d.segments[0]].pos, world[d.segments[1]].pos, world[d.segments[2]].pos
+		return domain.arm_angle_between(b - a, c - b) * 180 / math.PI, domain.arm_angle_between(c - b, e - c) * 180 / math.PI, true
+	}
+	return
+}
+
+// The fingers bend as the source's do against the palm. The pistol pack's
+// hands rest with straight fingers, s&box's FPS arms (and WRAD's and para's)
+// with theirs bent 10 to 30 degrees a joint: carried as motion from rest,
+// the Human arms' index curled 34 degrees past the pack's around the grip
+// and came out through the far side of the gun.
+@(test)
+arm_custom_fingers_bend_as_the_source_does :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	s := adapters.os_services()
+	source, e := usecases.arm_open_source(s, PISTOL)
+	if !testing.expect_value(t, e, "") {
+		return
+	}
+	clip := -1
+	for c, i in source.clips {
+		if c.name == "Reload" {
+			clip = i
+		}
+	}
+	human, read := arm_read_json(PARITY + "detect/human_arms.skeleton.json")
+	if !testing.expect(t, read && clip >= 0) {
+		return
+	}
+	targets := make([dynamic]usecases.Arm_Target)
+	human_rig := parity_skeleton(human["bones"].(json.Array))
+	append(&targets, usecases.Arm_Target{path = "human_arms", kind = .Model, rig = human_rig, mapping = domain.detect_hands(human_rig)})
+	for path in ([]string{WRAD_ARMS, PARA_ARMS}) {
+		target, target_error := usecases.arm_open_target(s, path)
+		if !testing.expect_value(t, target_error, "") {
+			return
+		}
+		append(&targets, target)
+	}
+	for &target in targets {
+		profile, calibrate_error := usecases.arm_calibrate(source, target)
+		if !testing.expect_value(t, calibrate_error, "") {
+			return
+		}
+		baked, bake_error := usecases.arm_bake(s, source, clip, target, &profile, usecases.arm_default_request().motion)
+		if !testing.expect_value(t, bake_error, "") {
+			return
+		}
+		nt, ns := len(target.rig.bones), len(source.rig.bones)
+		tw := make([]domain.Arm_XForm, nt)
+		sw := make([]domain.Arm_XForm, ns)
+		for f in 0 ..< baked.baked.frames {
+			domain.arm_to_world(target.rig, baked.baked.locals[f * nt:(f + 1) * nt], tw)
+			domain.arm_to_world(source.rig, baked.original.locals[f * ns:(f + 1) * ns], sw)
+			for h in target.mapping.hands {
+				sh, _ := domain.hand_of(source.mapping, h.side)
+				for role in ([]domain.Digit_Role{.Index, .Middle, .Ring}) {
+					knuckle, middle, has := knuckle_bends(tw, h, role)
+					want_knuckle, want_middle, has_source := knuckle_bends(sw, sh, role)
+					if !has || !has_source {
+						continue
+					}
+					if !testing.expectf(t, math.abs(knuckle - want_knuckle) < 8 && math.abs(middle - want_middle) < 8, "%s frame %d %v %v: bends %.0f and %.0f degrees, the source %.0f and %.0f", filepath.base(target.path), f, h.side, role, knuckle, middle, want_knuckle, want_middle) {
+						return
+					}
+				}
 			}
 		}
 	}
