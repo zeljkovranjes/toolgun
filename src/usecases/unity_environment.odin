@@ -25,9 +25,10 @@ scene_environment :: proc(im: ^Unity_Import, file: ^uf.Yaml_File, tree: ^importe
 		if text, read := im.s.files.read_file(path, context.temp_allocator); read {
 			if m, error := uf.read_material(string(text), context.temp_allocator); error == "" {
 				sky.found = true
-				sky.shader = filepath.stem(path)
-				// Skybox/Procedural's _SkyTint, the cubemap and 6-sided
-				// skyboxes' _Tint; their grey (0.5) leaves the sky as it is.
+				sky.name = filepath.stem(path)
+				sky.procedural = uf.builtin_shader_name(m.shader_guid, m.shader_file_id) == "Skybox/Procedural"
+				sky.exposure = m.floats["_Exposure"] or_else (sky.procedural ? ui.PROCEDURAL_DEFAULT_EXPOSURE : 1)
+				sky.thickness = m.floats["_AtmosphereThickness"] or_else 1
 				sky.tint = {0.5, 0.5, 0.5, 1}
 				for name in ([]string{"_SkyTint", "_Tint"}) {
 					if c, has := m.colors[name]; has {

@@ -135,6 +135,14 @@ builtin_shader_name :: proc(guid: string, file_id: i64) -> string {
 			return "Unlit/Transparent Cutout"
 		case 10755:
 			return "Unlit/Color"
+		case 103:
+			return "Skybox/Cubemap"
+		case 104:
+			return "Skybox/6 Sided"
+		case 106:
+			return "Skybox/Procedural"
+		case 108:
+			return "Skybox/Panoramic"
 		}
 		return "Built-in shader"
 	}

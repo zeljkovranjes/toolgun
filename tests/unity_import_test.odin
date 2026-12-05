@@ -288,3 +288,20 @@ unity_muscles_map_to_angles :: proc(t: ^testing.T) {
 		testing.expectf(t, abs(turned - 0.7) < 1e-5, "axis %d turns %f", axis, turned)
 	}
 }
+
+// Skybox/Procedural's tint picks scattering wavelengths, not a colour: the
+// default sky stays as it is, and the Standard Assets' greyish _SkyTint with
+// _Exposure 0.8 darkens the sky and takes blue out of it, never turning it
+// yellow-green as a plain multiply would.
+@(test)
+unity_procedural_sky_tint :: proc(t: ^testing.T) {
+	plain := ui.sky_tint({procedural = true, tint = {0.5, 0.5, 0.5, 1}, exposure = 1.3, thickness = 1, found = true})
+	for c in plain {
+		testing.expectf(t, abs(c - 1) < 1e-5, "default sky tinted %v", plain)
+	}
+	dull := ui.sky_tint({procedural = true, tint = {0.28627452, 0.30980393, 0.21568629, 1}, exposure = 0.8, thickness = 1, found = true})
+	testing.expectf(t, dull.r < 0.6 && dull.g < 0.6 && dull.b < dull.g && dull.b > 0.2, "Standard Assets sky tinted %v", dull)
+	testing.expectf(t, abs(dull.r - dull.g) < 0.05, "Standard Assets sky tinted %v", dull)
+	cubemap := ui.sky_tint({tint = {0.5, 0.5, 0.5, 1}, exposure = 1, found = true})
+	testing.expectf(t, abs(cubemap.r - 1) < 1e-3, "cubemap sky tinted %v", cubemap)
+}
