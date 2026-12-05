@@ -89,6 +89,9 @@ Bake_Result :: struct {
 // The longest side a bake is made at.
 BAKE_LIMIT :: 2048
 
+// The size a graph made from UVs alone (no texture) is baked at.
+BAKE_PROCEDURAL :: 1024
+
 // Pixels a band of rows holds: the graph is evaluated a band at a time, so a
 // node's per-pixel value takes 2 MB however large the bake.
 BAKE_BAND_PIXELS :: 1 << 17
@@ -129,6 +132,8 @@ Baker :: struct {
 	notes:     ^[dynamic]string,
 	noted:     map[string]bool,
 	depth:     int,
+	// A used input reads the UVs.
+	uses_uv:   bool,
 }
 
 // Bakes a material: chain is the instance and its parents, child first, the
@@ -155,7 +160,12 @@ bake_material :: proc(graph: ^unreal.Graph, chain: []^unreal.Material, textures:
 		}
 	}
 	if b.width == 0 {
+		// Made from UVs alone (a decal's dashes or circle): baked at a size
+		// that keeps its shapes' edges.
 		b.width, b.height = 1, 1
+		if b.uses_uv {
+			b.width, b.height = BAKE_PROCEDURAL, BAKE_PROCEDURAL
+		}
 	}
 	outputs := [?]Bake_Output {
 		{"BaseColor", .Color, &result.base_color},
@@ -337,6 +347,9 @@ measure :: proc(b: ^Baker, g: ^unreal.Graph, name: string, visited: ^map[string]
 	node, ok := g.nodes[name]
 	if !ok {
 		return
+	}
+	if node.class == "TextureCoordinate" {
+		b.uses_uv = true
 	}
 	if is_sample(node.class) {
 		if path := sample_texture(b, node); path != "" {
@@ -551,6 +564,13 @@ compute :: proc(b: ^Baker, frame: ^Function_Frame, name: string, node: unreal.Gr
 	case "Length":
 		v := wire(b, frame, n, "Input", scalar(0))
 		return unary(b, dot_values(b, v, v), proc(x: f32) -> f32 {return math.sqrt(max(x, 0))})
+	case "Distance":
+		d := binary(b, wire(b, frame, n, "A", scalar(0)), wire(b, frame, n, "B", scalar(0)), .Sub)
+		return unary(b, dot_values(b, d, d), proc(x: f32) -> f32 {return math.sqrt(max(x, 0))})
+	case "ConstantBiasScale":
+		v := wire(b, frame, n, "Input", scalar(0))
+		v = binary(b, v, scalar(unreal.node_number(n, "Bias", 1)), .Add)
+		return binary(b, v, scalar(unreal.node_number(n, "Scale", 0.5)), .Mul)
 	case "Normalize":
 		v := wire(b, frame, n, "VectorInput", scalar(0))
 		len_v := unary(b, dot_values(b, v, v), proc(x: f32) -> f32 {return x > 1e-12 ? 1 / math.sqrt(x) : 0})
@@ -585,6 +605,14 @@ compute :: proc(b: ^Baker, frame: ^Function_Frame, name: string, node: unreal.Gr
 		return scalar(0)
 	case "CameraVectorWS", "VertexNormalWS", "PixelNormalWS":
 		return vector(3, {0, 0, 1, 0})
+	case "SceneTexture":
+		// A decal reads the surface under it: taken as a floor.
+		if unreal.node_text(n, "SceneTextureId") == "PPI_WorldNormal" {
+			note(b, "the scene's world normal is taken as up (a decal on a floor)")
+			return channel_out(vector(4, {0, 0, 1, 0}), output == 0 ? 6 : output)
+		}
+		note(b, fmt.tprintf("the scene texture %s is taken as 0", unreal.node_text(n, "SceneTextureId")))
+		return scalar(0)
 	case "MaterialFunctionCall":
 		return call_function(b, frame, n, output)
 	case "FunctionInput":

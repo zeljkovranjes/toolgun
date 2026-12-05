@@ -155,14 +155,20 @@ strongest_four :: proc(joints: [8]u16, weights: [8]f32) -> (j: [4]u16, w: [4]f32
 	return
 }
 
+// The thinnest a collision box is made (inches): Unreal keeps a plane's box
+// flat, which s&box cannot build a hull from.
+COLLISION_BOX_MIN :: 0.5
+
 // Unreal's simple collision as s&box shapes (s&box's space and inches): a
-// box, sphere or capsule as it is, each convex piece as a hull.
+// box (at least COLLISION_BOX_MIN thick), sphere or capsule as it is, each
+// convex piece as a hull.
 convert_collision :: proc(c: unreal.Mesh_Collision, allocator := context.allocator) -> []domain.Collision_Shape {
 	context.allocator = allocator
 	shapes := make([dynamic]domain.Collision_Shape)
 	for b in c.boxes {
 		q := to_sbox_rotation(b.rotation)
-		append(&shapes, domain.Collision_Shape{kind = .Box, origin = to_sbox_position(b.center), axes = linalg.matrix3_from_quaternion_f32(q), dimensions = b.size * INCHES_PER_CENTIMETRE, material = -1})
+		size := b.size * INCHES_PER_CENTIMETRE
+		append(&shapes, domain.Collision_Shape{kind = .Box, origin = to_sbox_position(b.center), axes = linalg.matrix3_from_quaternion_f32(q), dimensions = {max(size.x, COLLISION_BOX_MIN), max(size.y, COLLISION_BOX_MIN), max(size.z, COLLISION_BOX_MIN)}, material = -1})
 	}
 	for s in c.spheres {
 		p := to_sbox_position(s.center)

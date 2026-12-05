@@ -1,11 +1,5 @@
 package main
 
-import "core:strconv"
-import "core:strings"
-
-import "../domain/importer"
-import "../presenters"
-
 // The Unreal importer in shot mode (toolgun-gui --screenshot … --window
 // unreal): a source opened, the browser filtered, assets chosen and an import
 // run, so each state is shot without anyone at the window.
@@ -66,13 +60,7 @@ unreal_shot_start :: proc() {
 	}
 	unreal_open_window()
 	s := &app.unreal
-	if kinds, ok := presenters.parse_asset_kinds(unreal_shot.kind); ok && unreal_shot.kind != "" {
-		s.kinds = kinds
-	}
-	field_set(&s.search, unreal_shot.search)
-	if key, ok := presenters.parse_sort_key(strings.trim_prefix(unreal_shot.sort, "-")); ok {
-		s.sort, s.descending = key, strings.has_prefix(unreal_shot.sort, "-")
-	}
+	browser_shot_filter(&s.browser, unreal_shot.kind, unreal_shot.search, unreal_shot.sort)
 	if unreal_shot.to != "" {
 		field_set(&s.output, unreal_shot.to)
 	}
@@ -104,27 +92,7 @@ unreal_shot_drive :: proc() {
 	if unreal_shot.phase == 0 {
 		unreal_shot.phase = 1
 		if src != nil {
-			// Opening shows every folder; the one asked for is set after.
-			if unreal_shot.folder != "" {
-				s.folder = strings.clone(unreal_shot.folder, ui.ctx.allocator)
-			}
-			shown := importer.filter_assets(&src.catalog, {kinds = s.kinds, search = unreal_shot.search, folder = s.folder, sort = s.sort, descending = s.descending}, context.temp_allocator)
-			if unreal_shot.select == "all" {
-				for i in shown {
-					s.chosen[i] = src.catalog.assets[i].kind in importer.IMPORTABLE_KINDS
-				}
-			} else if unreal_shot.select != "" {
-				for name in strings.split(unreal_shot.select, ";", context.temp_allocator) {
-					for i in shown {
-						if strings.equal_fold(src.catalog.assets[i].name, strings.trim_space(name)) {
-							s.chosen[i] = true
-						}
-					}
-				}
-			}
-			if row, ok := strconv.parse_int(unreal_shot.cursor); ok && row >= 0 && row < len(shown) {
-				s.cursor = row
-			}
+			browser_shot_choose(&s.browser, &src.catalog, unreal_shot.folder, unreal_shot.select, unreal_shot.cursor)
 			if unreal_shot.import_ == "on" {
 				unreal_import_start()
 			}
@@ -144,9 +112,7 @@ unreal_shot_drive :: proc() {
 		return
 	}
 	// The row looked at, in the order the rows ended in.
-	if row, ok := strconv.parse_int(unreal_shot.cursor); ok && row >= 0 && row < len(s.shown) {
-		s.cursor = row
-	}
+	browser_shot_cursor(&s.browser, unreal_shot.cursor, len(s.shown))
 	unreal_shot.phase = 2
 	windows[.Unreal].again = true
 }

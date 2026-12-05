@@ -90,6 +90,9 @@ Unreal_Import :: struct {
 	// landscapes use, converted as terrain materials.
 	levels:         [dynamic]string,
 	terrain:        map[string]bool,
+	// Materials a mesh's slot uses: a decal material among them (a mesh
+	// decal, drawn on the mesh's own faces) is written as a .vmat.
+	on_mesh:        map[string]bool,
 	allocator:      runtime.Allocator,
 }
 
@@ -147,6 +150,7 @@ unreal_import :: proc(s: Services, src: ^Unreal_Source, request: Unreal_Import_R
 		jobs          = make([dynamic]Unreal_Model_Job),
 		levels        = make([dynamic]string),
 		terrain       = make(map[string]bool),
+		on_mesh       = make(map[string]bool),
 		allocator     = allocator,
 	}
 	chosen := make([dynamic]string, context.temp_allocator)
@@ -370,6 +374,7 @@ unreal_request_model :: proc(im: ^Unreal_Import, path: string) -> ^Unreal_Model_
 	for slot in m.materials {
 		if slot.material != "" {
 			unreal_material_index(im, slot.material)
+			im.on_mesh[strings.clone(slot.material, im.allocator)] = true
 		}
 	}
 	return job
@@ -397,6 +402,7 @@ unreal_request_level :: proc(im: ^Unreal_Import, path: string) {
 		for p in c.materials {
 			if p != "" {
 				unreal_material_index(im, p)
+				im.on_mesh[strings.clone(p, im.allocator)] = true
 			}
 		}
 		if c.material != "" {
@@ -480,8 +486,12 @@ unreal_convert_materials :: proc(im: ^Unreal_Import, progress: ^Progress) {
 		context.temp_allocator = virtual.arena_allocator(&scratch)
 		b.embedded = make(map[string][]byte)
 		b.m, b.ok = unreal_build_material(w.im, w.im.material_keys[item], &b.embedded)
-		if w.im.terrain[w.im.material_keys[item]] {
+		key := w.im.material_keys[item]
+		if w.im.terrain[key] {
 			b.m.hint = .Terrain
+		} else if b.m.hint == .Decal && w.im.on_mesh[key] {
+			b.m.hint = mat.MATERIAL_DEFAULT.hint
+			append(&b.m.notes, "a decal material on a mesh (a mesh decal): written as a translucent material on the mesh's faces")
 		}
 	})
 	for &b, i in work.builds {

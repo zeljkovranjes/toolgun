@@ -38,8 +38,7 @@ Custom_Draw :: union {
 	Ragdoll_Draw,
 	Lod_Draw,
 	Material_Draw,
-	Unity_Draw,
-	Unreal_Draw,
+	Browser_Draw,
 }
 
 @(private = "file")
@@ -104,10 +103,8 @@ render :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
 					lod_draw(box)
 				case Material_Draw:
 					material_draw(box, d)
-				case Unity_Draw:
-					unity_draw(box, d)
-				case Unreal_Draw:
-					unreal_draw(box, d)
+				case Browser_Draw:
+					browser_draw(box, d)
 				}
 			}
 		case .None, .Image, .OverlayColorStart, .OverlayColorEnd:

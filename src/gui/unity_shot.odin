@@ -1,11 +1,5 @@
 package main
 
-import "core:strconv"
-import "core:strings"
-
-import "../domain/importer"
-import "../presenters"
-
 // The Unity importer in shot mode (toolgun-gui --screenshot … --window
 // unity): a source opened, the browser filtered, assets chosen and an import
 // run, so each state is shot without anyone at the window.
@@ -57,13 +51,7 @@ unity_shot_start :: proc() {
 	}
 	unity_open_window()
 	s := &app.unity
-	if kinds, ok := presenters.parse_asset_kinds(unity_shot.kind); ok && unity_shot.kind != "" {
-		s.kinds = kinds
-	}
-	field_set(&s.search, unity_shot.search)
-	if key, ok := presenters.parse_sort_key(strings.trim_prefix(unity_shot.sort, "-")); ok {
-		s.sort, s.descending = key, strings.has_prefix(unity_shot.sort, "-")
-	}
+	browser_shot_filter(&s.browser, unity_shot.kind, unity_shot.search, unity_shot.sort)
 	if unity_shot.to != "" {
 		field_set(&s.output, unity_shot.to)
 	}
@@ -92,27 +80,7 @@ unity_shot_drive :: proc() {
 	if unity_shot.phase == 0 {
 		unity_shot.phase = 1
 		if src != nil {
-			// Opening shows every folder; the one asked for is set after.
-			if unity_shot.folder != "" {
-				s.folder = strings.clone(unity_shot.folder, ui.ctx.allocator)
-			}
-			shown := importer.filter_assets(&src.catalog, {kinds = s.kinds, search = unity_shot.search, folder = s.folder, sort = s.sort, descending = s.descending}, context.temp_allocator)
-			if unity_shot.select == "all" {
-				for i in shown {
-					s.chosen[i] = src.catalog.assets[i].kind in importer.IMPORTABLE_KINDS
-				}
-			} else if unity_shot.select != "" {
-				for name in strings.split(unity_shot.select, ";", context.temp_allocator) {
-					for i in shown {
-						if strings.equal_fold(src.catalog.assets[i].name, strings.trim_space(name)) {
-							s.chosen[i] = true
-						}
-					}
-				}
-			}
-			if row, ok := strconv.parse_int(unity_shot.cursor); ok && row >= 0 && row < len(shown) {
-				s.cursor = row
-			}
+			browser_shot_choose(&s.browser, &src.catalog, unity_shot.folder, unity_shot.select, unity_shot.cursor)
 			if unity_shot.import_ == "on" {
 				unity_import_start()
 			}
@@ -133,9 +101,7 @@ unity_shot_drive :: proc() {
 	}
 	// The row looked at, in the order the rows ended in (measured triangles
 	// move rows).
-	if row, ok := strconv.parse_int(unity_shot.cursor); ok && row >= 0 && row < len(s.shown) {
-		s.cursor = row
-	}
+	browser_shot_cursor(&s.browser, unity_shot.cursor, len(s.shown))
 	unity_shot.phase = 2
 	windows[.Unity].again = true
 }
