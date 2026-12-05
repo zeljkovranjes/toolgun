@@ -24,10 +24,12 @@ Support_Hand_Options :: struct {
 }
 
 // What the hold did: frames held whole, frames let go (the clip's own left
-// hand), the worst gap where held and the furthest the right hand was
-// brought in, both as a share of the left arm's length.
+// hand), how much of the hold the frames took on average (0 to 1), the worst
+// gap where held and the furthest the right hand was brought in, both as a
+// share of the left arm's length.
 Support_Hand_Report :: struct {
 	frames, held, let_go: int,
+	mean_hold:            f32,
 	worst_held_gap:       f32,
 	most_brought_in:      f32,
 }
@@ -41,9 +43,9 @@ SUPPORT_REACH_NONE :: 1.06
 // How far the right hand may be brought in (a share of the left arm's
 // length): wholly up to the first, not at all past the second.
 @(private = "file")
-SUPPORT_BRING_FULL :: 0.45
+SUPPORT_BRING_FULL :: 0.75
 @(private = "file")
-SUPPORT_BRING_NONE :: 0.6
+SUPPORT_BRING_NONE :: 0.95
 // The elbow's inside angle (degrees) under which the hold fades, and is gone.
 @(private = "file")
 SUPPORT_FOLD_FULL :: 55
@@ -52,9 +54,9 @@ SUPPORT_FOLD_NONE :: 35
 // How far behind the shoulder (along the chest's facing, as a share of the
 // arm's length) the place may be before the hold fades, and is gone.
 @(private = "file")
-SUPPORT_BEHIND_FULL :: 0.15
+SUPPORT_BEHIND_FULL :: 0.25
 @(private = "file")
-SUPPORT_BEHIND_NONE :: 0.35
+SUPPORT_BEHIND_NONE :: 0.45
 // Frames a change spreads over on each side.
 @(private = "file")
 SUPPORT_BLEND :: 4
@@ -181,6 +183,7 @@ hold_support_hand :: proc(target: Skeleton, mapping: Bone_Mapping, profile: Body
 
 	for f in 0 ..< frames {
 		weight := 1 - fade[f]
+		report.mean_hold += weight / f32(frames)
 		if weight < 0.01 {
 			report.let_go += 1
 			continue

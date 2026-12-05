@@ -363,13 +363,8 @@ weapon_character_body :: proc(b: ^Bake, engine: string, dry_run: bool) -> (body:
 	if !read_ok {
 		return "", fmt.aprintf("Cannot read %s.", graph_file)
 	}
-	text, graph_error := vmdl.overlay_character_graph1(string(graph_text), overlay, context.temp_allocator)
-	if graph_error != "" {
-		return "", fmt.aprintf("%s: %s", WEAPON_CHARACTER_GRAPHS[c.kind], graph_error)
-	}
 	stem := strings.concatenate({b.folder, "/", b.name, "_", weapon.CHARACTER_NAMES[c.kind], "_body"}, context.temp_allocator)
 	graph := strings.concatenate({stem, ".vanmgrph"}, context.temp_allocator)
-	put_text(b, graph, text)
 
 	// The retargeted clips' model is the character with the clips added: its
 	// AnimFiles come along. The character's own sequences need nothing;
@@ -406,13 +401,21 @@ weapon_character_body :: proc(b: ^Bake, engine: string, dry_run: bool) -> (body:
 				append(&held, ..action.sequences)
 			}
 		}
-		if e := weapon_body_retarget(b, engine, roots[:], character, out, recovered[:], held[:], support); e != "" {
+		holds := make(map[string]f32, 4, context.temp_allocator)
+		if e := weapon_body_retarget(b, engine, roots[:], character, out, recovered[:], held[:], support, &holds); e != "" {
 			return "", e
 		}
+		weapon_keep_two_handed_swings(b, &overlay, holds)
 		model_text, read_ok = b.s.files.read_file(out, context.temp_allocator)
 	} else {
 		model_text, read_ok = b.s.files.read_file(character, context.temp_allocator)
 	}
+	// The graph, with the swings kept (weapon_keep_two_handed_swings).
+	text, graph_error := vmdl.overlay_character_graph1(string(graph_text), overlay, context.temp_allocator)
+	if graph_error != "" {
+		return "", fmt.aprintf("%s: %s", WEAPON_CHARACTER_GRAPHS[c.kind], graph_error)
+	}
+	put_text(b, graph, text)
 	if !read_ok {
 		return "", fmt.aprintf("Cannot read %s.", len(recovered) > 0 && !dry_run ? out : character)
 	}
@@ -551,9 +554,10 @@ add_anim_files :: proc(into, from: ^kv3.Node) {
 // Recovers each clip from its model's compiled file (the project's, else the
 // install's) as a DMX and retargets them onto the character into out (a copy
 // of the character's model with the clips added), the support hand held as
-// support has it in the sequences held.
+// support has it in the sequences held; holds gets how much of the hold each
+// of those took (Support_Hand_Report.mean_hold).
 @(private = "file")
-weapon_body_retarget :: proc(b: ^Bake, engine: string, roots: []string, character, out: string, clips: []Body_Clip, held: []string, support: domain.Support_Hand_Options) -> string {
+weapon_body_retarget :: proc(b: ^Bake, engine: string, roots: []string, character, out: string, clips: []Body_Clip, held: []string, support: domain.Support_Hand_Options, holds: ^map[string]f32) -> string {
 	sources_dir := strings.concatenate({strings.trim_suffix(out, ".vmdl"), "_sources"}, context.temp_allocator)
 	defer _ = b.s.files.remove_all(sources_dir)
 	models := make(map[string]resource.Model, 4, context.temp_allocator)
@@ -613,10 +617,52 @@ weapon_body_retarget :: proc(b: ^Bake, engine: string, roots: []string, characte
 		for clip in item.result.converted {
 			if note, ok := support_note(clip, clips[i].sequence, support); ok {
 				append(&b.result.notes, note)
+				holds[clips[i].sequence] = clip.report.support.mean_hold
 			}
 		}
 	}
 	return ""
+}
+
+// How much of the support hand's hold a two-handed swing must take (on
+// average over its frames) to play beside other swings.
+WEAPON_SWING_HOLD :: 0.85
+
+// Of a two-handed weapon's swings, those that keep both hands on it: a swing
+// that lets go of the handle for long (out of the left arm's reach) is left
+// out while another holds; the best one plays when none does.
+@(private)
+weapon_keep_two_handed_swings :: proc(b: ^Bake, overlay: ^vmdl.Character_Overlay, holds: map[string]f32) {
+	for &action in overlay.actions {
+		if action.parameter != "b_attack" || len(action.sequences) < 2 {
+			continue
+		}
+		kept := make([dynamic]string, context.temp_allocator)
+		best, best_hold := "", f32(-1)
+		for sequence in action.sequences {
+			hold, has := holds[sequence]
+			if !has || hold >= WEAPON_SWING_HOLD {
+				append(&kept, sequence)
+			}
+			if has && hold > best_hold {
+				best, best_hold = sequence, hold
+			}
+		}
+		if len(kept) == 0 && best != "" {
+			append(&kept, best)
+		}
+		if len(kept) == len(action.sequences) {
+			continue
+		}
+		left_out := make([dynamic]string, context.temp_allocator)
+		for sequence in action.sequences {
+			if !slice.contains(kept[:], sequence) {
+				append(&left_out, sequence)
+			}
+		}
+		append(&b.result.notes, fmt.aprintf("Third person: the attack plays %s; %s left out, the left arm letting go of the handle for too long.", strings.join(kept[:], ", ", context.temp_allocator), strings.join(left_out[:], ", ", context.temp_allocator)))
+		action.sequences = kept[:]
+	}
 }
 
 // How a swing kept the support hand on the handle, for the bake's notes.
