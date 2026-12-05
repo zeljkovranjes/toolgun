@@ -302,7 +302,7 @@ face_blocked :: proc() -> string {
 	case s.running != nil || s.stale:
 		return "Fitting the heads…"
 	case face_result() == nil:
-		return "The heads could not be fitted: see the message beside the preview."
+		return "The heads could not be fitted: see the message above the heads."
 	}
 	if target := face_file(FACE_TARGET); target.source.kind == .VMDL {
 		return "The target is an s&box model: open its mesh file (.fbx, .dmx, .glb) instead."
@@ -459,6 +459,17 @@ face_main :: proc() {
 	s := &app.face
 	if clay.UI(clay.ID("face-main"))({layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_3), childGap = pxu(SPACE_3), layoutDirection = .TopToBottom}}) {
 		face_result_banner()
+		if s.ran != nil && job_done(s.ran) && !s.ran.ok && s.running == nil && !s.stale {
+			if banner(.Error) {
+				glyph(.Error)
+				if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
+					body(s.ran.error)
+					if button("face-fit-copy", "Copy details") {
+						copy_text(s.ran.error)
+					}
+				}
+			}
+		}
 		if s.opened[0] == nil && s.opened[1] == nil && s.opening[0] == nil && s.opening[1] == nil {
 			face_empty()
 			return
@@ -721,21 +732,24 @@ face_shapes_panel :: proc() {
 			}
 			words := domain.face_quality_words(sh.quality, context.temp_allocator)
 			if clay.UI(id)(list_row(id, s.selected == i)) {
-				if clay.UI()({layout = {sizing = {fixed(170), fit()}}}) {
+				if clay.UI()({layout = {sizing = {clay.SizingGrow({min = px(130), max = px(170)}), fit()}}}) {
 					label(sh.name, t.text, SIZE_SMALL, .Mono, .None)
 				}
-				if clay.UI()({layout = {sizing = {fixed(180), fit()}}}) {
+				if clay.UI()({layout = {sizing = {clay.SizingGrow({min = px(72), max = px(180)}), fit()}}}) {
 					if v, changed := slider(fmt.tprintf("face-weight-%d", i), s.weights[i]); changed {
 						s.weights[i] = v
 						s.selected = i
 						face_preview_pose()
 					}
 				}
-				if clay.UI()({layout = {sizing = {fixed(44), fit()}}}) {
-					label(fmt.tprintf("%.0f%%", s.weights[i] * 100), t.text_muted, SIZE_SMALL, wrap = .None)
-				}
-				if clay.UI()({layout = {sizing = {fixed(72), fit()}}}) {
-					label(presenters.lod_length_text(sh.largest, target != nil ? target.unit_meters : 0), t.text_muted, SIZE_SMALL, wrap = .None)
+				// A narrow window keeps the name, the slider and the verdict.
+				if ui.width / ui.scale >= WIDE_LAYOUT {
+					if clay.UI()({layout = {sizing = {fixed(44), fit()}}}) {
+						label(fmt.tprintf("%.0f%%", s.weights[i] * 100), t.text_muted, SIZE_SMALL, wrap = .None)
+					}
+					if clay.UI()({layout = {sizing = {fixed(72), fit()}}}) {
+						label(presenters.lod_length_text(sh.largest, target != nil ? target.unit_meters : 0), t.text_muted, SIZE_SMALL, wrap = .None)
+					}
 				}
 				if words != "" {
 					glyph(.Warning, SIZE_SMALL)
