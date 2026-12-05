@@ -239,6 +239,15 @@ place_wrist :: proc(r: ^Grasp_Request, roll, slide: f32) -> XForm {
 	return {contact - rotate(rot, palm_point), rot}
 }
 
+// How far the closed fist's channel (the palm's grip point, pushed in by
+// the grip's half depth) sits from the grip's axis through its cross
+// section, in: 0 when the handle runs through the middle of the fist.
+grip_axis_offset :: proc(rig: ^Hand_Rig, wrist: XForm, s: Grip_Surface) -> f32 {
+	palm := lerp3(rig.palm_center, rig.knuckle_center, 0.62) + rig.palm_normal * (palm_thickness(rig) * 0.5 + s.depth * 0.5)
+	d := transform_point(wrist, palm) - s.center
+	return length(d - s.axis * dot(d, s.axis))
+}
+
 @(private = "file")
 push_palm_out :: proc(r: ^Grasp_Request, pose: ^Hand_Pose) {
 	for _ in 0 ..< 6 {

@@ -899,13 +899,12 @@ HOLDS := [Weapon_Type][]int {
 	.Custom   = {2, 1, 3, 4},
 }
 
-// A launcher 40 in or longer is a shoulder-fired tube and keeps the Launcher
-// hold: the RPG7 (92 in in its file, near twice an RPG-7's size) fitted the
-// Rifle hold better only because its oversized grips sit too far apart for
-// the shoulder pose, and was carried like a rifle. Shorter launchers (an M79)
-// may still take the Rifle hold.
+// A launcher 32 in or longer is a shoulder-fired tube (an RPG-7 is 37 in,
+// the CC0 RPG7 at its real size 36 in) and keeps the Launcher hold: it fits
+// the Rifle hold's hands better and was then carried like a rifle. Shorter
+// launchers (an M79, 29 in) may still take the Rifle hold.
 candidate_holds :: proc(t: Weapon_Type, length_in: f32) -> []int {
-	if t == .Launcher && length_in >= 40 {
+	if t == .Launcher && length_in >= 32 {
 		return HOLDS[t][:1]
 	}
 	return HOLDS[t]

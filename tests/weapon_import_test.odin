@@ -256,6 +256,50 @@ the_cc0_weapons_read_with_their_holds :: proc(t: ^testing.T) {
 	}
 }
 
+// Melee weapons are held from the butt of the handle, never by the head or
+// blade (the Sledgehammer's right hand sat under its head): one hand on a
+// short handle near its butt, two hands fist over fist from the butt, the
+// left hand lowest, and each fist round the handle's axis.
+@(test)
+melee_weapons_are_held_from_the_butt_of_the_handle :: proc(t: ^testing.T) {
+	if !os.exists(CC0) {
+		return
+	}
+	Case :: struct {
+		file:       string,
+		two_handed: bool,
+	}
+	cases := []Case{{"Sledgehammer/SledgeHammer.fbx", true}, {"Katana/Katana.fbx", true}, {"Machete/Machete.fbx", false}}
+	s := adapters.os_services()
+	for c in cases {
+		arena: virtual.Arena
+		_ = virtual.arena_init_growing(&arena)
+		defer virtual.arena_destroy(&arena)
+		allocator := virtual.arena_allocator(&arena)
+		session, error := usecases.weapon_open(s, {path = fmt.tprint(CC0, c.file, sep = "")}, allocator)
+		if !testing.expectf(t, error == "", "%s: %s", c.file, error) {
+			continue
+		}
+		a := session.analysis
+		// Head or blade forward (+X): the butt is the rear end.
+		butt := a.weapon_bounds.min.x
+		p, has_primary := a.primary.?
+		if !testing.expectf(t, has_primary, "%s: no grip", c.file) {
+			continue
+		}
+		right := p.surface.center.x - butt
+		testing.expectf(t, right > 0.5 && right < 7, "%s: the right hand is %.1f in from the butt", c.file, right)
+		if sup, has_support := a.support.?; c.two_handed && testing.expectf(t, has_support, "%s: one hand on a long handle", c.file) {
+			left := sup.surface.center.x - butt
+			testing.expectf(t, left < right && left < 3, "%s: the left hand is %.1f in from the butt, the right %.1f", c.file, left, right)
+		}
+		testing.expectf(t, session.has_grip, "%s: no grip solved", c.file)
+		offset := weapon.grip_axis_offset(&session.rig.right, session.grip.right.wrist, session.grip.right_request.surface)
+		testing.expectf(t, offset < 0.5, "%s: the fist is %.2f in off the handle's axis", c.file, offset)
+		free_all(context.temp_allocator)
+	}
+}
+
 // A weapon whose takes ship as separate animation-only files beside it
 // (the P90 split into P90.fbx and P90_Fire.fbx, P90_Reload.fbx, ...) gets
 // those clips, named after the files, and assigns them their roles.

@@ -638,7 +638,13 @@ find_melee_grips :: proc(a: ^Weapon_Analysis) {
 		if p_has(p, i) {after += 1}
 	}
 	toward := after >= before ? UNIT_X : -UNIT_X
-	guard_end := toward.x > 0 ? x1 : x0
+	// The butt: the handle's end away from the head or blade. The hands
+	// hold from there, never by the head (the Sledgehammer's right hand sat
+	// 1.8 in under its head): one hand on the middle of a short handle or a
+	// fist's width up a long one; two hands fist over fist from the butt, the
+	// left hand lowest and the right hand above it, as a right-handed swing
+	// holds a hammer, a bat or a sword.
+	butt := toward.x > 0 ? x0 - p.bin_width * 0.5 : x1 + p.bin_width * 0.5
 	center_at :: proc(p: Shape_Profile, a: ^Weapon_Analysis, x: f32) -> Vec3 {
 		bin := p_bin(p, x)
 		return {x, p_has(p, bin) ? (p.left[bin] + p.right[bin]) * 0.5 : a.bore_start.y, p_has(p, bin) ? (p.top[bin] + p.bottom[bin]) * 0.5 : a.bore_start.z}
@@ -649,18 +655,35 @@ find_melee_grips :: proc(a: ^Weapon_Analysis) {
 	// (the Sledgehammer) in the other hand's palm, and the left wrist bent
 	// 115° round it (the Katana, its blade at +X: 34°).
 	right_side := -cross(UNIT_Z, toward)
-	cx := guard_end - toward.x * min(1.8, handle_length * 0.45)
-	s, ok := probe_from_inside(bvh, center_at(p, a, cx), right_side, toward)
+	two_handed := handle_length > MELEE_TWO_HAND_HANDLE
+	up := min(handle_length * 0.5, MELEE_FIST * 0.6)
+	if two_handed {
+		up = min(MELEE_FIST * 0.5 + MELEE_FIST, handle_length - MELEE_FIST * 0.3)
+	}
+	s, ok := probe_from_inside(bvh, center_at(p, a, butt + toward.x * up), right_side, toward)
 	if !ok {
 		return
 	}
+	// The handle's axis points at the head: the analysis turns a weapon
+	// whose axis points back end for end (the patch's principal axis may
+	// come out either way along a round handle).
+	if s.axis.x * toward.x < 0 {
+		s.axis = -s.axis
+	}
 	a.primary = Grip_Candidate{surface = s, style = .Handle, confidence = len(runs) > 0 && handle_length > 2.5 ? 0.75 : 0.4, reason = fmt.aprintf("handle (%s in)", num1(handle_length))}
-	if handle_length > 7 {
-		cx2 := guard_end - toward.x * min(handle_length - 1.5, 5.4)
-		if s2, ok2 := probe_from_inside(bvh, center_at(p, a, cx2), -right_side, toward); ok2 {
+	if two_handed {
+		if s2, ok2 := probe_from_inside(bvh, center_at(p, a, butt + toward.x * MELEE_FIST * 0.5), -right_side, toward); ok2 {
+			if s2.axis.x * toward.x < 0 {
+				s2.axis = -s2.axis
+			}
 			support := Grip_Candidate{surface = s2, style = .Handle, confidence = 0.55, reason = "long handle, two-handed"}
 			append(&a.support_areas, support)
 			a.support = support
 		}
 	}
 }
+
+// A fist's width along a handle, in; a handle longer than
+// MELEE_TWO_HAND_HANDLE takes both hands.
+MELEE_FIST :: f32(3.7)
+MELEE_TWO_HAND_HANDLE :: f32(7)
