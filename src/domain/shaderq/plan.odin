@@ -182,6 +182,11 @@ name_from_file :: proc(path: string, allocator := context.allocator) -> string {
 default_values :: proc(p: Part) -> (v: [Tier]int) {
 	switch p.kind {
 	case .Feature:
+		// A feature holding tiered loops stays on down to Low, so Low's
+		// reduced counts take effect and the four tiers cost four amounts.
+		if len(p.holds) > 0 {
+			return {.Lowest = 0, .Low = 1, .Medium = 1, .High = 1}
+		}
 		return {.Lowest = 0, .Low = 0, .Medium = 1, .High = 1}
 	case .Helper:
 		return {.Lowest = 0, .Low = 1, .Medium = 1, .High = 1}
@@ -207,6 +212,29 @@ default_values :: proc(p: Part) -> (v: [Tier]int) {
 	}
 	v[.High] = p.original
 	return
+}
+
+// The feature that holds a count part and is off at a tier in the plan, or
+// "": that tier's count has no effect.
+off_holder :: proc(analysis: ^Analysis, plan: Plan, id: string, t: Tier) -> string {
+	for p in analysis.parts {
+		if p.kind != .Feature {
+			continue
+		}
+		held := false
+		for h in p.holds {
+			held ||= h == id
+		}
+		if !held {
+			continue
+		}
+		for pp in plan.parts {
+			if pp.id == p.id && pp.values[t] == 0 {
+				return p.id
+			}
+		}
+	}
+	return ""
 }
 
 // The plan for an analysis: the sidecar's (old) where it has one, its

@@ -523,9 +523,18 @@ shader_quality_feature_costs_are_consistent :: proc(t: ^testing.T) {
 	costs := sq.tier_costs(&p, &a, plan)
 	testing.expect_value(t, costs[.High].taps, 65)
 	testing.expect_value(t, costs[.High].iterations, 64)
-	for tier in ([?]sq.Tier{.Lowest, .Low}) {
-		// F_PARALLAX is off below Medium by default: only the base colour is read.
-		testing.expectf(t, costs[tier].taps == 1 && costs[tier].iterations == 0, "%v: %d reads, %d loop passes with the parallax off", tier, costs[tier].taps, costs[tier].iterations)
+	// F_PARALLAX holds the parallax loop, so it is off only at Lowest: four tiers, four costs.
+	testing.expect(t, costs[.Lowest].taps == 1 && costs[.Lowest].iterations == 0, "Lowest reads only the base colour")
+	for tier in ([?]sq.Tier{.Low, .Medium}) {
+		testing.expectf(t, costs[tier].taps == 1 + costs[tier].iterations, "%v: %d reads for %d parallax passes", tier, costs[tier].taps, costs[tier].iterations)
 	}
-	testing.expectf(t, costs[.Medium].taps == 1 + costs[.Medium].iterations && costs[.Medium].iterations < 64, "Medium: %d reads for %d parallax passes", costs[.Medium].taps, costs[.Medium].iterations)
+	testing.expect(t, 0 < costs[.Low].iterations && costs[.Low].iterations < costs[.Medium].iterations && costs[.Medium].iterations < 64, "Low, Medium and High run more parallax steps each")
+	parallax := ""
+	for p in a.parts {
+		if p.kind == .Parallax {
+			parallax = p.id
+		}
+	}
+	testing.expect_value(t, sq.off_holder(&a, plan, parallax, .Lowest), "F_PARALLAX")
+	testing.expect_value(t, sq.off_holder(&a, plan, parallax, .Low), "")
 }

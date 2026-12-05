@@ -103,6 +103,8 @@ Part :: struct {
 	// Where a feature's #if conditions name its static combo.
 	conditions: [dynamic]Site,
 	combo:      string,
+	// A feature's count parts: loops that run only while it is on.
+	holds:      [dynamic]string,
 	// A helper's calls and its cheaper twin.
 	calls:      [dynamic]Helper_Call,
 	twin:       string,
@@ -1095,7 +1097,25 @@ features :: proc(ctx: ^Context, a: ^Analysis) {
 		if len(p.conditions) == 0 || p.taps == 0 {
 			continue
 		}
-		append(&p.notes, fmt.aprintf("A material turns it on with %s; the tiers below its first can turn it off.", p.id))
+		// The count parts whose loops run inside it: its cost moves with theirs.
+		whole := feature_cost(ctx, c.name).iterations
+		for q in a.parts {
+			if q.kind == .Feature || q.kind == .Helper || len(q.loops) == 0 {
+				continue
+			}
+			probe := Context{program = ctx.program, cost = make(map[string]Cost, context.temp_allocator), visiting = make(map[string]bool, context.temp_allocator), override = make(map[[2]int]int, context.temp_allocator)}
+			for l in q.loops {
+				probe.override[{l.unit, l.loop}] = 1
+			}
+			if feature_cost(&probe, c.name).iterations != whole {
+				append(&p.holds, q.id)
+			}
+		}
+		if len(p.holds) > 0 {
+			append(&p.notes, fmt.aprintf("A material turns it on with %s; %s run only while it is on, so it turns off only at the lowest tier.", p.id, strings.join(p.holds[:], ", ", context.temp_allocator)))
+		} else {
+			append(&p.notes, fmt.aprintf("A material turns it on with %s; the tiers below its first can turn it off.", p.id))
+		}
 		append(&a.parts, p)
 	}
 }

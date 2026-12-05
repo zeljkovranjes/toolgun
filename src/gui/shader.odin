@@ -676,6 +676,9 @@ shader_parts :: proc(q: ^usecases.Shader_Quality) {
 		}
 		tier_header(column_width)
 	}
+	// A count inside a feature that is off at a tier does nothing there: shown greyed, not editable.
+	plan := shader_plan(q)
+	dead_holders := make([dynamic]string, context.temp_allocator)
 	if clay.UI(clay.ID("shader-parts"))({
 		layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom},
 		border = list_frame(false),
@@ -697,6 +700,17 @@ shader_parts :: proc(q: ^usecases.Shader_Quality) {
 								field_set(&f, on ? "1" : "0")
 							}
 						case .Samples, .Steps, .Octaves, .Blur_Kernel, .Parallax, .Iterations:
+							if holder := sq.off_holder(&q.analysis, plan, v.id, tier); holder != "" {
+								label(strings.trim_space(field_text(&f)), t.text_muted, SIZE_SMALL, .Mono, .None)
+								found := false
+								for h in dead_holders {
+									found ||= h == holder
+								}
+								if !found {
+									append(&dead_holders, holder)
+								}
+								break
+							}
 							_, ok := strconv.parse_int(strings.trim_space(field_text(&f)))
 							_ = field(fmt.tprintf("shader-value-%d-%d", i, int(tier)), &f, "", invalid = !ok, width = column_width - 8)
 						}
@@ -705,8 +719,10 @@ shader_parts :: proc(q: ^usecases.Shader_Quality) {
 			}
 		}
 	}
+	if len(dead_holders) > 0 {
+		muted(fmt.tprintf("Greyed counts do nothing at their tier: they run inside %s, which is off there.", strings.join(dead_holders[:], ", ", context.temp_allocator)), SIZE_SMALL)
+	}
 	// The live numbers: what each tier costs a pixel as edited.
-	plan := shader_plan(q)
 	costs := sq.tier_costs(&q.program, &q.analysis, plan)
 	if q.analysis.entry != "" {
 		numbers :: proc(name: string, values: [sq.Tier]int, width: f32) {
