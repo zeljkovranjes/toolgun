@@ -379,4 +379,106 @@ untangle :: proc(target: ^Face_Head, d: [][3]f32) {
 		copy(d, next)
 	}
 	copy(d, best)
+	// Still turned: halve those triangles' moves until none is. At no move
+	// a triangle is as it was at rest, so this ends.
+	for _ in 0 ..< 40 {
+		count := 0
+		for t in target.triangles {
+			if target.part[t[0]] != .Skin || d[t[0]] == {} && d[t[1]] == {} && d[t[2]] == {} || !turned(target, d, t) {
+				continue
+			}
+			count += 1
+			for k in 0 ..< 3 {
+				region[t[k]] = true
+			}
+		}
+		if count == 0 {
+			return
+		}
+		for &inside, i in region {
+			if inside {
+				d[i] *= 0.5
+				inside = false
+			}
+		}
+	}
+}
+
+// Takes a lone skin point that moves away from all its neighbours (what
+// face_quality counts as shooting out) back to its neighbours' mean move.
+@(private)
+despike :: proc(target: ^Face_Head, d: [][3]f32) {
+	h := target.height
+	for _ in 0 ..< 3 {
+		fixed := 0
+		for i in 0 ..< len(target.points) {
+			if target.part[i] != .Skin || linalg.length(d[i]) < h * 0.01 {
+				continue
+			}
+			neighbors := face_neighbors_of(target, i)
+			if len(neighbors) == 0 {
+				continue
+			}
+			mean: [3]f32
+			for j in neighbors {
+				mean += d[j]
+			}
+			mean /= f32(len(neighbors))
+			deviation := linalg.length(d[i] - mean)
+			if deviation > h * 0.0125 && deviation > 0.7 * max(linalg.length(d[i]), linalg.length(mean)) {
+				d[i] = mean
+				fixed += 1
+			}
+		}
+		if fixed == 0 {
+			return
+		}
+	}
+}
+
+// Moves the mouth's skin that a shape pushes into the teeth (as they are
+// moved) back out onto them, a little in front. Skin already behind the
+// teeth at rest stays where it is.
+@(private)
+lips_out_of_teeth :: proc(target: ^Face_Head, d: [][3]f32) {
+	teeth := make([]bool, len(target.triangles), context.temp_allocator)
+	any_teeth := false
+	for t, i in target.triangles {
+		part := target.part[t[0]]
+		teeth[i] = part == .Teeth_Upper || part == .Teeth_Lower
+		any_teeth ||= teeth[i]
+	}
+	if !any_teeth {
+		return
+	}
+	h := target.height
+	deformed := make([][3]f32, len(target.points), context.temp_allocator)
+	for p, i in target.points {
+		deformed[i] = p + d[i]
+	}
+	rest_tree := face_bvh_make(target.points, target.triangles, teeth, context.temp_allocator)
+	moved_tree := face_bvh_make(deformed, target.triangles, teeth, context.temp_allocator)
+	reach, margin := h * 0.08, h * 0.002
+	for i in 0 ..< len(target.points) {
+		if target.part[i] != .Skin || d[i] == {} {
+			continue
+		}
+		t, q, _, found := face_bvh_closest(&moved_tree, deformed[i], reach)
+		if !found {
+			continue
+		}
+		tri := target.triangles[t]
+		n := linalg.normalize0(linalg.cross(deformed[tri[1]] - deformed[tri[0]], deformed[tri[2]] - deformed[tri[0]]))
+		if linalg.dot(deformed[i] - q, n) >= -margin {
+			continue
+		}
+		if rt, rq, _, rfound := face_bvh_closest(&rest_tree, target.points[i], reach); rfound {
+			rtri := target.triangles[rt]
+			rn := linalg.normalize0(linalg.cross(target.points[rtri[1]] - target.points[rtri[0]], target.points[rtri[2]] - target.points[rtri[0]]))
+			if linalg.dot(target.points[i] - rq, rn) < -margin {
+				continue
+			}
+		}
+		d[i] = q + n * margin * 2 - target.points[i]
+	}
 }

@@ -789,6 +789,11 @@ eye_center :: proc(head: ^Face_Head, part: Face_Part) -> (center: [3]f32, radius
 	e := c.high - c.low
 	half := max(e.x, e.y) * 0.5
 	fallback := [3]f32{c.center.x, c.center.y, c.high.z - half}
+	// A long capsule or a flat disc is a painted or cartoon eye, not an
+	// eyeball: a sphere fits its end, which lids cannot close over.
+	if max(e.x, e.y) > min(e.x, e.y) * 1.5 {
+		return fallback, half, false
+	}
 	// Least squares: |p|^2 = 2 p.c + k, around the part's centre.
 	ata: matrix[4, 4]f64
 	atb: [4]f64

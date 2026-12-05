@@ -463,10 +463,14 @@ face_transfer :: proc(
 	// the parts on the lids turn with them.
 	openings := lid_openings(target)
 	for si in 0 ..< len(shapes) {
+		despike(target, displacement[si])
 		lids_close(target, &openings, closures[si], displacement[si], .Skin)
 		untangle(target, displacement[si])
 	}
 	carry_parts(&result, source_meshes, shapes, similarity, displacement)
+	for si in 0 ..< len(shapes) {
+		lips_out_of_teeth(target, displacement[si])
+	}
 	for si in 0 ..< len(shapes) {
 		lids_close(target, &openings, closures[si], displacement[si], .Attached)
 		lids_squash(target, closures[si], displacement[si])
