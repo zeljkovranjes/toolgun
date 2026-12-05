@@ -532,9 +532,7 @@ flatten_patches :: proc(img: Image) {
 	}
 	n := w * h
 	lum := make([]f32, n, context.temp_allocator)
-	tmp := make([]f32, max(w, h), context.temp_allocator)
 	defer delete(lum, context.temp_allocator)
-	defer delete(tmp, context.temp_allocator)
 	mean: f64
 	for i in 0 ..< n {
 		p := img.pixels[i * 4:][:3]
@@ -545,8 +543,67 @@ flatten_patches :: proc(img: Image) {
 	if mean <= 1e-4 {
 		return
 	}
-	// One box pass along a row or column of count values stride apart,
-	// wrapping at the ends as the tile does.
+	blur := make([]f32, n, context.temp_allocator)
+	defer delete(blur, context.temp_allocator)
+	copy(blur, lum)
+	blur_wrapped(blur, w, h)
+	for i in 0 ..< n {
+		gain := clamp(f32(mean) / max(blur[i], 1e-4), 0.5, 2)
+		p := img.pixels[i * 4:][:3]
+		p[0] = to_srgb_byte(SRGB_TO_LINEAR[p[0]] * gain)
+		p[1] = to_srgb_byte(SRGB_TO_LINEAR[p[1]] * gain)
+		p[2] = to_srgb_byte(SRGB_TO_LINEAR[p[2]] * gain)
+	}
+}
+
+// Takes the tilt and the slopes wider than about a quarter of the tile out
+// of a tiling normal map, in place: each pixel's slopes (x/z, y/z) minus
+// their wrap-around blur, as flatten_patches does for colour. A scan's
+// normal map often leans one way on average (Poly Haven's rock_04 by about
+// 15 degrees), which a tiling height can't: on a terrain with No Tiling,
+// s&box turns each repeat its own way and the lean lights the repeats as
+// light and dark squares. The bumps inside stay.
+@(optimization_mode = "favor_size")
+flatten_slopes :: proc(img: Image) {
+	w, h := img.width, img.height
+	if w < 8 || h < 8 {
+		return
+	}
+	n := w * h
+	sx := make([]f32, n, context.temp_allocator)
+	sy := make([]f32, n, context.temp_allocator)
+	bx := make([]f32, n, context.temp_allocator)
+	by := make([]f32, n, context.temp_allocator)
+	defer delete(sx, context.temp_allocator)
+	defer delete(sy, context.temp_allocator)
+	defer delete(bx, context.temp_allocator)
+	defer delete(by, context.temp_allocator)
+	for i in 0 ..< n {
+		p := img.pixels[i * 4:][:3]
+		z := max(f32(p[2]) / 127.5 - 1, 0.05)
+		sx[i] = (f32(p[0]) / 127.5 - 1) / z
+		sy[i] = (f32(p[1]) / 127.5 - 1) / z
+	}
+	copy(bx, sx)
+	copy(by, sy)
+	blur_wrapped(bx, w, h)
+	blur_wrapped(by, w, h)
+	for i in 0 ..< n {
+		x, y := sx[i] - bx[i], sy[i] - by[i]
+		l := math.sqrt(x * x + y * y + 1)
+		p := img.pixels[i * 4:][:3]
+		p[0], p[1], p[2] = to_byte(x / l * 0.5 + 0.5), to_byte(y / l * 0.5 + 0.5), to_byte(1 / l * 0.5 + 0.5)
+	}
+}
+
+// Blurs a w by h grid of values in place, wrapping at the edges as a tile
+// does: three box passes of 1/8 of the side, a blur of about 1/16 (its
+// sigma).
+@(private)
+blur_wrapped :: proc(values: []f32, w, h: int) {
+	tmp := make([]f32, max(w, h), context.temp_allocator)
+	defer delete(tmp, context.temp_allocator)
+	// One box pass along a row or column of count values stride apart.
 	box :: proc(values: []f32, start, stride, count, radius: int, tmp: []f32) {
 		sum: f32
 		for k in -radius ..= radius {
@@ -561,24 +618,13 @@ flatten_patches :: proc(img: Image) {
 			values[start + i * stride] = tmp[i]
 		}
 	}
-	// Three boxes of 1/8 of the side: a blur of about 1/16 (its sigma).
 	rx, ry := max(1, w / 16), max(1, h / 16)
-	blur := make([]f32, n, context.temp_allocator)
-	defer delete(blur, context.temp_allocator)
-	copy(blur, lum)
 	for _ in 0 ..< 3 {
 		for y in 0 ..< h {
-			box(blur, y * w, 1, w, rx, tmp)
+			box(values, y * w, 1, w, rx, tmp)
 		}
 		for x in 0 ..< w {
-			box(blur, x, w, h, ry, tmp)
+			box(values, x, w, h, ry, tmp)
 		}
-	}
-	for i in 0 ..< n {
-		gain := clamp(f32(mean) / max(blur[i], 1e-4), 0.5, 2)
-		p := img.pixels[i * 4:][:3]
-		p[0] = to_srgb_byte(SRGB_TO_LINEAR[p[0]] * gain)
-		p[1] = to_srgb_byte(SRGB_TO_LINEAR[p[1]] * gain)
-		p[2] = to_srgb_byte(SRGB_TO_LINEAR[p[2]] * gain)
 	}
 }

@@ -20,7 +20,8 @@ Job :: struct {
 	// Colour keeps the opacity map in alpha (decals).
 	keep_alpha:      bool,
 	bake_tint:       bool,
-	// Terrain colour: patches wider than a quarter tile evened out.
+	// Terrain colour and normal: patches and slopes wider than a quarter
+	// tile evened out, and the normal map's tilt.
 	flatten:         bool,
 	normal_mode:     Normal_Mode,
 	convention:      Normal_Convention,
@@ -253,7 +254,7 @@ add_material :: proc(batch: ^Batch, m: Material, options: Options, o: Override, 
 		add(batch, &p, grey_job(.Translucency, m.opacity, m.color_factor.a, size), folder, asset_folder, options, info, info_data)
 	}
 	if has(m.normal) {
-		add(batch, &p, {slot = .Normal, inputs = {m.normal.file, "", ""}, maps = {m.normal, {}, {}}, factor = 1, strength = m.normal_scale, normal_mode = normal_mode, convention = m.normal_convention, bump = m.normal_is_bump, size = size}, folder, asset_folder, options, info, info_data)
+		add(batch, &p, {slot = .Normal, inputs = {m.normal.file, "", ""}, maps = {m.normal, {}, {}}, factor = 1, strength = m.normal_scale, normal_mode = normal_mode, convention = m.normal_convention, bump = m.normal_is_bump, flatten = t == .Terrain, size = size}, folder, asset_folder, options, info, info_data)
 	}
 	if t == .Decal {
 		if has(m.roughness) || has(m.metalness) && m.metalness_factor > 0 || has(m.occlusion) {
