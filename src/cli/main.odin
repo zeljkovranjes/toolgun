@@ -105,11 +105,49 @@ Usage:
                           [--dry-run] [--json] [--engine DIR]
   toolgun arm api describe | submit REQUEST.json [--project DIR] [--engine DIR]
   toolgun arm mano REQUEST.json [--engine DIR]
+  toolgun weapon FILE [--project DIR] [--character citizen|human] [--type TYPE] [--hold N]
+                          [--name NAME] [--setup FILE.weapon.json] [--folder DIR]
+                          [--eye X,Y,Z] [--eye-angles P,Y,R] [--fov DEG] [--eye-auto]
+                          [--offset X,Y,Z] [--offset-angles P,Y,R] [--hand-r X,Y,Z] [--hand-l X,Y,Z] [--grip-auto]
+                          [--scale N | --length IN | --scale-auto] [--fit real|character]
+                          [--stock-download] [--stock-style STYLE] [--third-person FILES] [--engine DIR]
+                          [--dry-run] [--json] [--timing]
   toolgun ragdoll MODEL [--to NEW.vmdl] [--mode auto|humanoid|chain] [--reference human|citizen]
                           [--density KG_M3] [--mass KG] [--percentile P] [--capsules]
                           [--no-hitboxes] [--lists shapes,joints,masses,hitboxes]
                           [--edit BONE:KEY=VALUE,...] [--compare] [--no-backup] [--dry-run]
                           [--json] [--timing] [--engine DIR]
+  toolgun lod MODEL [--to NEW.vmdl] [--levels 0.5,0.25,0.12] [--thresholds T,...]
+                          [--max-error PERCENT] [--pixel-error PX] [--no-lods]
+                          [--collision hulls|hull|box|sphere|capsule|none] [--hulls N]
+                          [--hull-vertices N] [--resolution VOXELS] [--surface NAME]
+                          [--no-backup] [--dry-run] [--json] [--timing] [--engine DIR]
+  toolgun material scan SOURCE... [--target T] [--json]
+  toolgun material convert SOURCE... --to DIR [--target auto|complex|simple|glass|unlit|terrain|decal]
+                          [--size original|4k|2k|1k|512] [--normal auto|opengl|directx|keep|flip]
+                          [--format png|tga] [--models] [--set NAME:KEY=VALUE,...] [--no-alpha]
+                          [--reencode] [--threads N] [--dry-run] [--timing]
+  toolgun material normals IMAGE...
+  toolgun shader quality FILE [--name NAME] [--mode combo|attribute]
+                          [--follow postprocess|ao|texture|shadows|fog|water|project]
+                          [--to NAME.shader] [--set ID=LOWEST,LOW,MEDIUM,HIGH;...] [--project DIR]
+                          [--bench] [--tune] [--materials] [--dry-run] [--engine DIR]
+  toolgun import unity SOURCE [--to PROJECT|DIR] [--kind KINDS] [--search TEXT]
+                          [--folder PATH] [--sort name|type|tris|size|path] [--only ID,...]
+                          [--size original|4k|2k|1k|512] [--normal auto|opengl|directx|keep|flip]
+                          [--tris] [--no-presets] [--threads N] [--dry-run] [--json] [--timing]
+  toolgun import godot SOURCE [--to PROJECT|DIR] [--kind KINDS] [--search TEXT]
+                          [--folder PATH] [--sort name|type|tris|size|path] [--only ID,...]
+                          [--size original|4k|2k|1k|512] [--normal auto|opengl|directx|keep|flip]
+                          [--key HEX] [--no-presets] [--threads N] [--dry-run] [--json] [--timing]
+  toolgun import unreal SOURCE [--to PROJECT|DIR] [--kind KINDS] [--search TEXT]
+                          [--folder PATH] [--sort name|type|tris|size|path] [--only PATH,...]
+                          [--size original|4k|2k|1k|512] [--normal auto|opengl|directx|keep|flip]
+                          [--engine X.Y] [--engine-dir DIR] [--aes KEY,...] [--mappings FILE.usmap]
+                          [--threads N] [--dry-run] [--json] [--timing]
+  toolgun check [PATH] [--only KINDS] [--compile | --compile-all] [--fix KINDS|all]
+                          [--dry-run] [--yes] [--undo] [--quarantine-shared] [--json] [--all]
+                          [--fail-on error|warning|info|never] [--no-cache] [--threads N] [--engine DIR]
   toolgun hook [on|off] [--restart-steam]
   toolgun run -- COMMAND...
 
@@ -290,6 +328,125 @@ model is made of it with its materials and textures. --edit scales a body (radiu
 length), sets its mass in kg or its joint's limits in degrees (swing, twist, flex);
 --compare sets the result beside the model's own ragdoll without writing.
 
+lod makes levels of detail and collision for any model (a VMDL, FBX, glTF/GLB, OBJ
+or DMX). Each level keeps a share of the triangles (--levels, 0.5,0.25,0.12): edges
+are collapsed by their quadric error onto vertices that exist, so UVs, normals,
+colours and skin weights stay as they were, and UV seams, hard edges, material
+borders and open borders are kept. A level switches in at --thresholds (ModelDoc's
+switch_threshold), by default where its error covers --pixel-error pixels (1).
+--max-error stops a level before it moves the surface more than PERCENT of the
+model's size (2; 0 for no limit), and a level that saves under a tenth of the
+triangles of the one before is left out. Collision (--collision) is convex hulls
+split by V-HACD 4 (at most --hulls, 16, of --hull-vertices, 32, each; a model that
+fills its convex hull to within 10% gets that one hull, or a box), one hull,
+a box, a sphere or a capsule; a skinned model gets none unless asked. Each
+shape's surface is guessed from the materials it covers (--surface sets one for
+all). The levels are written as DMX files beside the model and listed in its
+LODGroupList, the shapes in its PhysicsShapeList, the model backed up first and
+nothing else in it changed, or with --to into a new VMDL that pulls the model
+in. A mesh file needs --to.
+
+import unity brings Unity content into an s&box project. SOURCE is a
+.unitypackage (split parts .001, .002, ... are joined), a Unity project or a
+folder in its Assets, or a built game's _Data folder or asset bundles (read
+through AssetRipper, downloaded on first use). Without --to it lists the
+assets: type, name, triangles (with --tris), size and path, filtered by
+--kind (model, prefab, scene, material, texture, animation, audio, other),
+--search (name or path) and --folder. With --to (a project, or a folder in
+its Assets; by default Assets/unity/<source>) it imports what the filter
+shows, or the --only ids, or every model, prefab, scene and material:
+models as DMX and VMDL in s&box's space with their materials converted
+(the Material converter's rules; --size, --normal), skinning, clips cut as
+the model's import settings cut them, LOD groups and mesh colliders;
+prefabs and scenes as s&box prefabs and scenes with transforms, renderers,
+lights (brightness in s&box's units), cameras, colliders and rigidbodies.
+Components with no s&box counterpart are listed in
+unity_import_report.txt. A humanoid avatar is saved as a Retargeter preset
+(unity_<model>) unless --no-presets.
+
+import godot brings a Godot 3 or 4 project (its folder or project.godot) or
+an exported game (a .pck, or an executable with its pack inside; --key for
+an encrypted pack) into an s&box project. Listing and filtering are as for
+unity. With --to (by default Assets/godot/<source>) it imports scenes as
+s&box scenes, other packed scenes as prefabs, and their models, meshes and
+materials, mirroring the res:// folders: meshes and model files as DMX and
+VMDL in s&box's space (skeletons, skins and clips; Godot's imported data
+when the project has it, else the glTF or FBX itself), StandardMaterial3D,
+ORM and shader materials through the Material converter (Godot's
+compressed textures decoded: BC, ETC2, ASTC), lights, cameras, collision
+shapes, bodies, GridMaps and the WorldEnvironment's sky, ambient light and
+fog. Scripts and nodes with no s&box counterpart are listed in
+godot_import_report.txt. A humanoid skeleton is saved as a Retargeter
+preset (godot_<model>) unless --no-presets.
+
+import unreal brings Unreal Engine content into an s&box project. SOURCE is an
+Unreal project or a folder of its content (.uasset, .umap), or a cooked game's
+folder, .pak or .utoc. It is read by toolgun-unreal (unreal/, built by
+./build.sh unreal; it needs .NET 10). Without --to it lists the assets, filtered
+as for unity (ids are package paths, /Game/Props/SM_Chair, in any case). With
+--to (by default Assets/unreal/<source>) it imports static and skeletal meshes as
+DMX and VMDL in s&box's space (inches, Y mirrored, characters turned to face +X)
+with their levels of detail (Unreal's, or the LOD tool's for Nanite and dense
+meshes) and simple collision (else a convex hull), physics assets as ragdolls,
+animations as sequences of the meshes they play on, materials (an editor
+material's node graph baked into textures, then the Material converter's rules)
+and textures, and levels as scenes (meshes, lights, cameras, decals, and
+landscapes as terrain). --engine-dir gives an engine's Engine folder for the
+/Engine/ content a project uses; --engine, --aes and --mappings read cooked
+games (the version, encryption keys, and a .usmap for unversioned properties).
+
+material converts materials from other engines and formats into s&box materials
+with their textures. SOURCE is a folder or pack (read recursively), a model (glTF,
+GLB, FBX, OBJ with its MTL), a Unity .mat (textures found through the pack's .meta
+guids; Standard, URP Lit and HDRP Lit), an Unreal material (FModel or CUE4Parse
+JSON, UModel .mat) or loose images grouped into sets by their suffixes (_albedo,
+_basecolor, _diffuse, _d, _normal, _n, _roughness, _r, _metallic, _m, _ao, _orm,
+_arm, _mrao, _height, _emissive, _opacity and the like). Texture links that point
+at another machine (C:\Users\...) are found by file name in the scanned folders.
+scan lists what each material is read as. convert writes into --to (a folder in a
+project's Assets, or the project: Assets/materials/<pack>) a .vmat per material
+(complex, simple, glass or unlit shader, as the s&box material editor writes it),
+or a .tmat (--target terrain) or .decal (--target decal), and its textures:
+colour and emission in sRGB, roughness, metalness, occlusion and translucency as
+grey maps, packed maps (ORM, ARM, Unity's metallic-smoothness, HDRP's mask) split,
+smoothness and gloss turned into roughness, specular-glossiness converted, and
+normal maps with green pointing up as s&box reads them: each one's direction is
+measured from its pixels (--normal auto) or taken as given. --size shrinks textures
+(Lanczos, in linear light) so the longer side is at most 4096, 2048, 1024 or 512.
+A texture nothing changes is copied as it is. --models also writes a .vmdl per
+model found, beside a copy of it, its materials remapped to the new ones. --set
+overrides one material's target, size, normal mode or blend. normals measures
+which way the green of normal maps points.
+
+shader quality makes a shader cheaper on low video settings, as the sbox.game
+tutorial "Writing shaders that respond to Quality Settings" does it by hand.
+FILE is a .shader (HLSL in the VFX wrapper) or a Shader Graph (.shdrgrph, whose
+saved .shader is tiered). It reads the shader and its includes and lists what
+costs: sample loops and their counts, raymarch steps, blur kernels, noise
+octaves, parallax steps, texture reads, optional features (static combos whose
+code reads textures) and noise helpers with a cheaper twin. It writes
+NAME_quality.shader (--to) with DynamicCombo( D_NAME_QUALITY, 0..3 ), which
+counts down from High so a draw nothing sets it on stays as written, and the
+int attribute NameQuality, each part's count picked by tier (High as written),
+or with --mode attribute one variant reading the attribute at run time. The
+values per tier are in FILE's .quality sidecar, which keeps your edits when
+toolgun runs again; --set changes them. The project's Code/ShaderQuality gets
+NameQuality.cs: a [ConVar] name_quality with [Change] (-1 follows the video
+setting, 0 to 3 forces a tier) and Apply( RenderAttributes ), which reads the
+--follow setting's convars (post processing r_dof_quality, ao, texture
+r_max_anisotropy, shadows, fog, water) with ConsoleSystem.GetValue; a convar
+this s&box doesn't have keeps the shader at High (sbox-public has none for
+fog). A post process's Render calls it (an existing component is patched, else
+NameEffect.cs is written); a material shader gets a scene system. --bench
+writes Editor/ShaderQuality NameQualityBench.cs: in play mode, Editor > toolgun
+> Measure ... tiers reads s&box's GPU profiler pass by pass over 300 frames at
+each tier, without the shader and at High again, at 1920x1080, and saves each
+tier's picture. toolgun finds the passes the shader changes and shows each
+tier's GPU time in them with its spread, what it saves against High (or that
+it saves nothing beyond the noise) and its SSIM and PSNR against High; --tune
+moves the values one step by what each tier saves and how far it looks from
+High. --materials points the project's .vmat files at the tiered shader.
+
 setup sets s&box up when none is found: through Steam (on Linux with Proton),
 or from source with --source (cloned into --folder; by default the checkout
 of a source build toolgun finds, else ~/sbox-public).
@@ -302,6 +459,38 @@ by default), checks the copy file by file, and leaves a link at the old path,
 which every tool keeps using. The old copy stays beside the link until
 --remove-old; the move prints how to undo it. It needs no root, unlike doctor
 --fix's ntfs3 fix for a project on an ntfs-3g mount.
+
+check looks through a project's assets for what breaks or wastes: references to
+files that are not there (missing), named with other capitals (case: s&box's
+resource system ignores case, a file read from code or a style on Linux does
+not), absolute and Windows paths (absolute), materials whose shader is gone
+(shader), files that do not parse (broken), compiled files older than their
+sources (stale) or not made yet (not-compiled), and with --compile what the
+engine's compiler refuses (compile-failed); textures larger than the model or
+UI they are drawn on needs (oversized), kept uncompressed (uncompressed) or
+without mips (no-mips), normal maps in a colour slot (normal-as-color); models
+without levels of detail (no-lods) or collision (no-collision); scenes too
+large to load fast (huge-scene); files with the same bytes (duplicate); and
+assets no scene, prefab, resource, code or the project's Resources reach
+(unused). References are followed through the project, its libraries, its
+parent game, its cloud downloads and the install. --only looks for some kinds.
+--compile compiles what is stale or not compiled first (the editor, when it has
+the project open, else the install's content worker); --compile-all compiles
+everything. --fix applies the fixes of the kinds named (or all) after listing
+them: references repointed to the file found by name or by the CRC its
+compiled file recorded, unused and duplicate files moved to the quarantine
+(.toolgun/asset-check/TIME/quarantine), textures downscaled, compiles run
+again, levels of detail and collision made by the LOD tool. A duplicate code
+names or the project ships as a file (Resources) stays; the other copies'
+references are repointed to it in the same change. Addons with no parent game
+(citizen), libraries, content projects and the install's own addons lend their
+files to other games, so nothing there goes to the quarantine unless
+--quarantine-shared asks for it. Every change is journaled in the TIME folder;
+--undo puts the last fix run back. Files read are cached in toolgun's settings
+folder by size and time, so a check again reads only what changed (--no-cache
+reads all). Exit codes: 0 nothing at --fail-on (error by
+default) or worse, 1 something is, 2 a usage error, 3 the project could not be
+read.
 `
 
 main :: proc() {
@@ -369,8 +558,20 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return rig_command(s, args[1:])
 	case "arm":
 		return arm_command(s, args[1:])
+	case "weapon":
+		return weapon_command(s, args[1:])
+	case "shader":
+		return shader_command(s, args[1:])
+	case "material":
+		return material_command(s, args[1:])
 	case "ragdoll":
 		return ragdoll_command(s, args[1:])
+	case "lod":
+		return lod_command(s, args[1:])
+	case "check":
+		return check_command(s, args[1:])
+	case "import":
+		return import_command(s, args[1:])
 	case "hook":
 		return hook_command(s, args[1:])
 	case "run":

@@ -11,10 +11,10 @@ import "../domain"
 import "../presenters"
 
 // toolgun-gui --screenshot FILE.bmp|FILE.png [--screen NAME] [--folder DIR]
-// [--project PATH] [--window main|retarget|rigger|arm] [--file PATH] [--rig-… see rigger_shot.odin] [--source PATH] [--target PATH]
+// [--project PATH] [--window main|retarget|rigger|arm|weapon] [--file PATH] [--rig-… see rigger_shot.odin] [--source PATH] [--target PATH]
 // [--output VMDL] [--side source|target] [--clip NAME] [--mirror on] [--time SECONDS] [--focus BONE] [--zoom N] [--passes LIST]
 // [--editor on] [--editor-side source|target] (the clip editor open on the clip)
-// [--arm-… (arm_shot.odin)] [--ragdoll-… (ragdoll_shot.odin)] [--input STEPS] [--scale N] [--theme dark|light] [--size WxH] [--setup-os OS] draws a screen,
+// [--arm-… (arm_shot.odin)] [--weapon-… (weapon_shot.odin)] [--ragdoll-… (ragdoll_shot.odin)] [--input STEPS] [--scale N] [--theme dark|light] [--size WxH] [--setup-os OS] draws a screen,
 // gives it the input, waits for its jobs, saves the frame and exits: how a
 // screen is checked at each scale and theme without anyone at the window.
 Shot :: struct {
@@ -105,8 +105,24 @@ shot_parse :: proc(args: []string) {
 				shot.window = .Rigger
 			case "arm":
 				shot.window = .Arm
+			case "weapon":
+				shot.window = .Weapon
 			case "ragdoll":
 				shot.window = .Ragdoll
+			case "lod":
+				shot.window = .Lod
+			case "material":
+				shot.window = .Material
+			case "unity":
+				shot.window = .Unity
+			case "unreal":
+				shot.window = .Unreal
+			case "godot":
+				shot.window = .Godot
+			case "check":
+				shot.window = .Asset_Check
+			case "shader":
+				shot.window = .Shader
 			case:
 				shot.window = .Main
 			}
@@ -152,8 +168,24 @@ shot_parse :: proc(args: []string) {
 			rigger_shot_flag(args[i], value)
 		case "--arm-sources", "--arm-target", "--arm-project", "--arm-model", "--arm-existing", "--arm-fps", "--arm-off", "--arm-untick", "--arm-mapping", "--arm-preview", "--arm-view", "--arm-time", "--arm-ghost", "--arm-skeleton", "--arm-weapon", "--arm-convert", "--arm-snap-after":
 			arm_shot_flag(args[i], value)
+		case "--weapon-file", "--weapon-character", "--weapon-type", "--weapon-hold", "--weapon-page", "--weapon-view", "--weapon-yaw", "--weapon-pitch", "--weapon-clip", "--weapon-time", "--weapon-eye", "--weapon-angles", "--weapon-fov", "--weapon-project", "--weapon-grip", "--weapon-offset", "--weapon-offset-angles", "--weapon-drag", "--weapon-scale", "--weapon-fit", "--weapon-bake":
+			weapon_shot_flag(args[i], value)
 		case "--ragdoll-model", "--ragdoll-select", "--ragdoll-pose", "--ragdoll-show", "--ragdoll-angle", "--ragdoll-yaw", "--ragdoll-edit", "--ragdoll-mode", "--ragdoll-to", "--ragdoll-write":
 			ragdoll_shot_flag(args[i], value)
+		case "--lod-model", "--lod-level", "--lod-distance", "--lod-hulls", "--lod-angle", "--lod-yaw", "--lod-collision", "--lod-levels", "--lod-to", "--lod-write", "--lod-select-shape":
+			lod_shot_flag(args[i], value)
+		case "--material-sources", "--material-select", "--material-to", "--material-light", "--material-normal", "--material-size", "--material-target", "--material-override", "--material-models", "--material-convert":
+			material_shot_flag(args[i], value)
+		case "--unity-source", "--unity-kind", "--unity-search", "--unity-folder", "--unity-sort", "--unity-select", "--unity-cursor", "--unity-to", "--unity-import":
+			unity_shot_flag(args[i], value)
+		case "--unreal-source", "--unreal-engine", "--unreal-engine-dir", "--unreal-mappings", "--unreal-kind", "--unreal-search", "--unreal-folder", "--unreal-sort", "--unreal-select", "--unreal-cursor", "--unreal-to", "--unreal-import":
+			unreal_shot_flag(args[i], value)
+		case "--godot-source", "--godot-key", "--godot-kind", "--godot-search", "--godot-folder", "--godot-sort", "--godot-select", "--godot-cursor", "--godot-to", "--godot-import":
+			godot_shot_flag(args[i], value)
+		case "--check-project", "--check-hide", "--check-fix", "--check-apply", "--check-undo":
+			asset_check_shot_flag(args[i], value)
+		case "--shader-file", "--shader-project", "--shader-set", "--shader-mode", "--shader-follow", "--shader-case", "--shader-write":
+			shader_shot_flag(args[i], value)
 		case "--editor", "--editor-side":
 			clip_editor_shot_flag(args[i], value)
 		case "--folder":
@@ -186,12 +218,15 @@ shot_parse :: proc(args: []string) {
 // A shot draws offscreen, before SDL starts: no window is mapped and none
 // takes the user's keys, pointer or focus. SDL_VIDEO_DRIVER in the
 // environment, when the caller sets it, still wins over this hint; windows
-// it maps are not focusable and are never activated.
+// it maps are not focusable and are never activated. On macOS SDL gives every
+// window of a driver with OpenGL an OpenGL context, which the offscreen
+// driver makes with EGL, missing there ("Could not initialize OpenGL / GLES
+// library"): the dummy driver draws the same frames without it.
 shot_hints :: proc() {
 	if shot.path == "" {
 		return
 	}
-	_ = sdl.SetHint(sdl.HINT_VIDEO_DRIVER, "offscreen")
+	_ = sdl.SetHint(sdl.HINT_VIDEO_DRIVER, "dummy" when ODIN_OS == .Darwin else "offscreen")
 	_ = sdl.SetHint(sdl.HINT_WINDOW_ACTIVATE_WHEN_SHOWN, "0")
 	_ = sdl.SetHint(sdl.HINT_WINDOW_ACTIVATE_WHEN_RAISED, "0")
 }
@@ -246,7 +281,15 @@ shot_start :: proc() {
 	extras_shot_start()
 	rigger_shot_start()
 	arm_shot_start()
+	weapon_shot_start()
 	ragdoll_shot_start()
+	lod_shot_start()
+	material_shot_start()
+	unity_shot_start()
+	unreal_shot_start()
+	godot_shot_start()
+	asset_check_shot_start()
+	shader_shot_start()
 }
 
 // Asks for the next frame to be saved once no job has run for a few frames.

@@ -37,6 +37,8 @@ Element :: struct {
 	// KeyValues2 only: the id references name it by.
 	id:         string,
 	attributes: []Attribute,
+	// Binary, root only: the prefix element's attributes.
+	prefix:     []Attribute,
 }
 
 // The skeleton, meshes and clip list of a DMX model or animation file.
@@ -77,6 +79,49 @@ read :: proc(data: []byte, allocator := context.allocator) -> (scene: model.Scen
 		}
 	}
 	return
+}
+
+// Every string value in a DMX (a map's materials, models and prefabs among
+// them), cloned with allocator; each element is visited once.
+string_values :: proc(data: []byte, allocator := context.allocator) -> (values: []string, error: string) {
+	root: ^Element
+	root, error = parse(data)
+	if error != "" {
+		return
+	}
+	seen := make(map[^Element]bool, 1024, context.temp_allocator)
+	stack := make([dynamic]^Element, 0, 1024, context.temp_allocator)
+	out := make([dynamic]string, allocator)
+	append(&stack, root)
+	for len(stack) > 0 {
+		e := pop(&stack)
+		if e == nil || seen[e] {
+			continue
+		}
+		seen[e] = true
+		for list in ([2][]Attribute{e.prefix, e.attributes}) {
+			for a in list {
+				switch v in a.value {
+				case string:
+					if v != "" {
+						append(&out, strings.clone(v, allocator))
+					}
+				case []string:
+					for s in v {
+						if s != "" {
+							append(&out, strings.clone(s, allocator))
+						}
+					}
+				case ^Element:
+					append(&stack, v)
+				case []^Element:
+					append(&stack, ..v)
+				case []f32, []i32:
+				}
+			}
+		}
+	}
+	return out[:], ""
 }
 
 // The clips of a DMX file without its meshes: names, frames and rates.
@@ -279,9 +324,12 @@ parse_binary :: proc(data: []byte, at: int, version: int) -> (root: ^Element, er
 		version    = version,
 		wide_index = version >= 5,
 	}
+	// The prefix element's attributes (a map's thumbnail and asset list).
+	prefix: [dynamic]Attribute
 	if version >= 6 {
-		for _ in 0 ..< read_count(&b) {
-			read_attributes(&b, true)
+		prefixes := read_count(&b)
+		for _ in 0 ..< prefixes {
+			append(&prefix, ..read_attributes(&b, true))
 		}
 	}
 	if version >= 2 {
@@ -313,6 +361,7 @@ parse_binary :: proc(data: []byte, at: int, version: int) -> (root: ^Element, er
 	if !b.ok || len(b.elements) == 0 {
 		return nil, "DMX: truncated or unreadable binary"
 	}
+	b.elements[0].prefix = prefix[:]
 	return &b.elements[0], ""
 }
 
@@ -966,6 +1015,9 @@ read_mesh :: proc(shape: Shape, joint_bone: []int, materials: ^[dynamic]model.Ma
 	normal_index := ints_of(get(state, "normal$0Indices"))
 	uvs := floats_of(get(state, "texcoord$0"))
 	uv_index := ints_of(get(state, "texcoord$0Indices"))
+	// v grows downwards unless flipVCoordinates says it grows up (Valve's
+	// own files); the model's grows downwards.
+	flip_v := bool_of(get(state, "flipVCoordinates"))
 	// Older files say jointWeights/jointIndices, newer ones blendweights$0/blendindices$0.
 	weights := floats_of(get(state, "jointWeights"))
 	joint_list := ints_of(get(state, "jointIndices"))
@@ -1005,7 +1057,7 @@ read_mesh :: proc(shape: Shape, joint_bone: []int, materials: ^[dynamic]model.Ma
 		}
 		if mesh.uvs != nil {
 			if ui := int(uv_index[c]); ui >= 0 && ui < len(uvs) / 2 {
-				mesh.uvs[c] = {uvs[ui * 2], 1 - uvs[ui * 2 + 1]}
+				mesh.uvs[c] = {uvs[ui * 2], flip_v ? 1 - uvs[ui * 2 + 1] : uvs[ui * 2 + 1]}
 			}
 		}
 		if skinned {

@@ -708,7 +708,8 @@ block :: proc(data: []byte, output: []byte, start: int, state: ^Frame_State) -> 
 				r[2], r[1], r[0] = r[1], r[0], distance
 			}
 		}
-		if length > len(literals) - lit || length + match > len(output) - out || distance == 0 || distance > u64(out) {
+		// The match may reach back into this sequence's own literals.
+		if length > len(literals) - lit || length + match > len(output) - out || distance == 0 || distance > u64(out + length) {
 			return 0, false
 		}
 		copy(output[out:], literals[lit:][:length])

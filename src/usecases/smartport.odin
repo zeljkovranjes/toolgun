@@ -663,7 +663,7 @@ smartport_attachment_bones :: proc(m: resource.Model, allocator := context.alloc
 	return out
 }
 
-@(private = "file")
+@(private)
 Written_Clip :: struct {
 	additive: bool,
 	error:    string,
@@ -672,7 +672,7 @@ Written_Clip :: struct {
 // Decodes one of the source's clips, retargets it with the rig (when there is
 // one) and writes its DMX in the target's source units (engine units divided
 // by units, which the target's modifiers scale back).
-@(private = "file")
+@(private)
 write_clip :: proc(s: Services, m: ^resource.Model, a: resource.Animation, rig: ^domain.Smartport_Rig, units: f32, file: string) -> (out: Written_Clip) {
 	caller := context.allocator
 	arena, temp: virtual.Arena

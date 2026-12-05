@@ -126,6 +126,46 @@ read_references :: proc(r: Resource, b: Block) -> []string {
 	return names[:]
 }
 
+// A file a resource was compiled from, and its CRC then (s&box's: the low 32
+// bits of the contents' XXH3-64).
+Input :: struct {
+	path: string,
+	crc:  u32,
+}
+
+// The input and additional input dependencies of a binary REDI block (the
+// older edit info s&box still writes for materials): each list an offset
+// (from where it is stored) and a count, its items a file name's offset,
+// a search path's offset, the CRC and flags.
+redi_inputs :: proc(r: Resource, allocator := context.allocator) -> []Input {
+	i := block_index(r, "REDI")
+	if i < 0 || r.blocks[i].size < 16 {
+		return nil
+	}
+	b := r.blocks[i]
+	out := make([dynamic]Input, allocator)
+	for list in 0 ..< 2 {
+		field := b.offset + list * 8
+		at := field + int(le32(r.data, field))
+		count := int(le32(r.data, field + 4))
+		for _ in 0 ..< count {
+			if at + 16 > b.offset + b.size {
+				break
+			}
+			string_at := at + int(le32(r.data, at))
+			end := string_at
+			for end < len(r.data) && r.data[end] != 0 {
+				end += 1
+			}
+			if string_at < end {
+				append(&out, Input{path = strings.clone(string(r.data[string_at:end]), allocator), crc = le32(r.data, at + 8)})
+			}
+			at += 16
+		}
+	}
+	return out[:]
+}
+
 // A block's binary KV3, decoded.
 decode_block :: proc(r: Resource, index: int, allocator := context.allocator) -> (doc: kv3.Document, error: string) {
 	if index < 0 || index >= len(r.blocks) {

@@ -90,8 +90,24 @@ tool_is_open :: proc(tool: presenters.Tool) -> bool {
 		return windows[.Rigger].window != nil
 	case .Arm_Retargeter:
 		return windows[.Arm].window != nil
+	case .Weapon_Importer:
+		return windows[.Weapon].window != nil
 	case .Ragdoll:
 		return windows[.Ragdoll].window != nil
+	case .Lod:
+		return windows[.Lod].window != nil
+	case .Material:
+		return windows[.Material].window != nil
+	case .Unity_Importer:
+		return windows[.Unity].window != nil
+	case .Unreal_Importer:
+		return windows[.Unreal].window != nil
+	case .Godot_Importer:
+		return windows[.Godot].window != nil
+	case .Asset_Check:
+		return windows[.Asset_Check].window != nil
+	case .Shader_Quality:
+		return windows[.Shader].window != nil
 	}
 	return false
 }
@@ -105,8 +121,24 @@ tool_open :: proc(tool: presenters.Tool) {
 		rigger_open_window()
 	case .Arm_Retargeter:
 		arm_open_window()
+	case .Weapon_Importer:
+		weapon_open_window()
 	case .Ragdoll:
 		ragdoll_open_window()
+	case .Lod:
+		lod_open_window()
+	case .Material:
+		material_open_window()
+	case .Unity_Importer:
+		unity_open_window()
+	case .Unreal_Importer:
+		unreal_open_window()
+	case .Godot_Importer:
+		godot_open_window()
+	case .Asset_Check:
+		asset_check_open_window()
+	case .Shader_Quality:
+		shader_open_window()
 	}
 	ui.again = true
 }

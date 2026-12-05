@@ -35,12 +35,15 @@ Physics_Shape_Class :: enum u8 {
 	Cylinder,
 	Sphere,
 	Box,
+	// A convex hull through points (PhysicsShapeHull's hull_vertices).
+	Hull,
 }
 
 // A shape on a bone, in the bone's frame and the mesh file's units (before
 // the model's ScaleAndMirror). A capsule or cylinder runs from point0 to
 // point1; a sphere sits at point0; a box is centred at origin, turned by
-// angles (pitch, yaw, roll in degrees) and dimensions across.
+// angles (pitch, yaw, roll in degrees) and dimensions across; a hull is the
+// convex hull of points.
 Physics_Shape :: struct {
 	class:      Physics_Shape_Class,
 	bone:       string,
@@ -52,6 +55,9 @@ Physics_Shape :: struct {
 	origin:     [3]f32,
 	angles:     [3]f32,
 	dimensions: [3]f32,
+	points:     [][3]f32,
+	// A hull's node name ("" for none).
+	name:       string,
 	// The Folder it is written in ("" for none).
 	folder:     string,
 }
@@ -179,7 +185,7 @@ read_physics_node :: proc(r: ^Physics_Reading, node: kv3.Value, class: string) -
 		return f32(kv3.get_number(node, key, 0))
 	}
 	switch class {
-	case "PhysicsShapeCapsule", "PhysicsShapeCylinder", "PhysicsShapeSphere", "PhysicsShapeBox":
+	case "PhysicsShapeCapsule", "PhysicsShapeCylinder", "PhysicsShapeSphere", "PhysicsShapeBox", "PhysicsShapeHull":
 		s := Physics_Shape {
 			bone    = kv3.get_string(node, "parent_bone"),
 			surface = kv3.get_string(node, "surface_prop"),
@@ -194,10 +200,25 @@ read_physics_node :: proc(r: ^Physics_Reading, node: kv3.Value, class: string) -
 		case "PhysicsShapeSphere":
 			s.class = .Sphere
 			s.point0 = vec3_of(node, "center")
-			s.point1 = s.point0
-		case:
+		case "PhysicsShapeBox":
 			s.class = .Box
 			s.origin, s.angles, s.dimensions = vec3_of(node, "origin"), vec3_of(node, "angles"), vec3_of(node, "dimensions")
+		case:
+			s.class = .Hull
+			s.name = kv3.get_string(node, "name")
+			points := make([dynamic][3]f32, 0, 16)
+			for item in kv3.get_array(node, "hull_vertices") {
+				p: [3]f32
+				row, _ := item.(kv3.Array)
+				for c, i in row {
+					if i < 3 {
+						n, _ := kv3.value_number(c)
+						p[i] = f32(n)
+					}
+				}
+				append(&points, p)
+			}
+			s.points = points[:]
 		}
 		append(&r.shapes, s)
 	case "PhysicsJointConical", "PhysicsJointRevolute", "PhysicsJointWeld", "PhysicsJointFixed":
@@ -501,6 +522,9 @@ physics_shape :: proc(w: ^Writer, s: Physics_Shape) {
 		str_member(w, "_class", "PhysicsShapeSphere")
 	case .Box:
 		str_member(w, "_class", "PhysicsShapeBox")
+	case .Hull:
+		str_member(w, "_class", "PhysicsShapeHull")
+		str_member(w, "name", s.name)
 	}
 	str_member(w, "parent_bone", s.bone)
 	str_member(w, "surface_prop", s.surface != "" ? s.surface : PHYSICS_SURFACE)
@@ -517,6 +541,20 @@ physics_shape :: proc(w: ^Writer, s: Physics_Shape) {
 		vector_member(w, "origin", s.origin)
 		vector_member(w, "angles", s.angles)
 		vector_member(w, "dimensions", s.dimensions)
+	case .Hull:
+		boolean(w, "recenter_on_parent_bone", false)
+		vector_member(w, "offset_origin", {})
+		vector_member(w, "offset_angles", {})
+		str_member(w, "align_origin_x_type", "None")
+		str_member(w, "align_origin_y_type", "None")
+		str_member(w, "align_origin_z_type", "None")
+		open_array(w, "hull_vertices")
+		for p in s.points {
+			start_line(w)
+			buffers: [3][64]byte
+			strings.write_string(&w.b, fmt.tprintf("[ %s, %s, %s ],", physics_number(buffers[0][:], p.x), physics_number(buffers[1][:], p.y), physics_number(buffers[2][:], p.z)))
+		}
+		close_array(w)
 	}
 	close_object(w, true)
 }

@@ -157,15 +157,15 @@ a_mixamo_walk_on_the_sbox_human_keeps_its_feet_planted :: proc(t: ^testing.T) {
 	source_path := "/tmp/toolgun-fixtures/threejs/gltf/Soldier.glb"
 	human_path := "/tmp/toolgun-fixtures/humanoid-retargeter/dev/HumanoidRetargeter.Tests/fixtures/kv3/citizen_human_male.vmdl"
 	s := adapters.os_services()
-	engines := usecases.every_engine(s)
-	if !os.exists(source_path) || !os.exists(human_path) || len(engines) == 0 {
+	engine := engine_with_citizen(s)
+	if !os.exists(source_path) || !os.exists(human_path) || engine == "" {
 		return
 	}
 	source, error := usecases.retarget_open(s, source_path, images = false)
 	if !testing.expectf(t, error == "", "%s", error) {
 		return
 	}
-	human, human_error := usecases.retarget_open(s, human_path, images = false, engine_path = engines[0].path)
+	human, human_error := usecases.retarget_open(s, human_path, images = false, engine_path = engine)
 	if !testing.expectf(t, human_error == "", "%s", human_error) {
 		return
 	}

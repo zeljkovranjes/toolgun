@@ -8,7 +8,15 @@ Tool :: enum {
 	Retargeter,
 	Rigger,
 	Arm_Retargeter,
+	Weapon_Importer,
 	Ragdoll,
+	Lod,
+	Material,
+	Unity_Importer,
+	Unreal_Importer,
+	Godot_Importer,
+	Asset_Check,
+	Shader_Quality,
 }
 
 Tool_Info :: struct {
@@ -34,10 +42,50 @@ TOOLS := [Tool]Tool_Info {
 		summary = "Retargets first-person hand and arm animations onto your FPS arms, weapons and their graphs included.",
 		key = "arm_retargeter",
 	},
+	.Weapon_Importer = {
+		name = "Weapon Importer",
+		summary = "Turns a weapon model (FBX, GLB or glTF) into an s&box weapon: model, action graph, first-person viewmodel and prefabs held by the Citizen or the Human.",
+		key = "weapon_importer",
+	},
 	.Ragdoll = {
 		name = "Ragdoll and hitboxes",
 		summary = "Fits physics bodies, joints with limits and hitboxes to any rigged character, so it can ragdoll and take damage.",
 		key = "ragdoll",
+	},
+	.Lod = {
+		name = "LODs and collision",
+		summary = "Makes levels of detail and convex collision for any model, from a quick prop to a million-triangle scan.",
+		key = "lod",
+	},
+	.Material = {
+		name = "Material converter",
+		summary = "Turns glTF, FBX, OBJ, Unity and Unreal materials and loose texture sets into s&box materials, terrain and decals.",
+		key = "material",
+	},
+	.Unity_Importer = {
+		name = "Unity importer",
+		summary = "Brings Unity packages, projects and built games into s&box: models, prefabs, scenes, materials and humanoid animations.",
+		key = "unity_importer",
+	},
+	.Unreal_Importer = {
+		name = "Unreal importer",
+		summary = "Brings Unreal projects and cooked games into s&box: meshes with LODs and collision, materials, animations, physics assets and levels with terrain.",
+		key = "unreal_importer",
+	},
+	.Godot_Importer = {
+		name = "Godot importer",
+		summary = "Brings Godot 3 and 4 projects and exported games into s&box: scenes, prefabs, models with clips, materials, lights and collision.",
+		key = "godot_importer",
+	},
+	.Asset_Check = {
+		name = "Asset check",
+		summary = "Finds missing, broken, stale, oversized, duplicate and unused assets in a project, and fixes them with an undo.",
+		key = "asset_check",
+	},
+	.Shader_Quality = {
+		name = "Shader quality",
+		summary = "Finds what makes a shader expensive and gives it quality tiers that follow the video settings, measured in s&box.",
+		key = "shader_quality",
 	},
 }
 

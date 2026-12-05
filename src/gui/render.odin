@@ -34,7 +34,12 @@ Custom_Draw :: union {
 	Duo_Draw,
 	Rigger_Draw,
 	Arm_Preview_Draw,
+	Weapon_View_Draw,
 	Ragdoll_Draw,
+	Lod_Draw,
+	Material_Draw,
+	Browser_Draw,
+	Shader_Draw,
 }
 
 @(private = "file")
@@ -91,8 +96,18 @@ render :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
 					rigger_draw(box)
 				case Arm_Preview_Draw:
 					arm_preview_draw(box, d)
+				case Weapon_View_Draw:
+					weapon_view_draw(box, d)
 				case Ragdoll_Draw:
 					ragdoll_draw(box)
+				case Lod_Draw:
+					lod_draw(box)
+				case Material_Draw:
+					material_draw(box, d)
+				case Browser_Draw:
+					browser_draw(box, d)
+				case Shader_Draw:
+					shader_draw(box, d)
 				}
 			}
 		case .None, .Image, .OverlayColorStart, .OverlayColorEnd:

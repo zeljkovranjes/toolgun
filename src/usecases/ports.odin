@@ -92,6 +92,15 @@ Processes :: struct {
 	// mapped under one of folders (paths with links resolved). Other users'
 	// programs cannot be seen. ok is false where toolgun cannot tell (Windows).
 	holders:     proc(folders: []string, allocator: runtime.Allocator) -> (holders: []domain.Holder, ok: bool),
+	// The running programs of this user with their command lines (empty where
+	// the system does not give them).
+	list:        proc(allocator: runtime.Allocator) -> []Running_Program,
+}
+
+Running_Program :: struct {
+	pid:          int,
+	executable:   string,
+	command_line: string,
 }
 
 // Takes the lines of a running program; data is the caller's own.
@@ -101,9 +110,13 @@ Line_Handler :: struct {
 }
 
 System_Probe :: struct {
-	read:    proc(allocator: runtime.Allocator) -> domain.System,
+	read:             proc(allocator: runtime.Allocator) -> domain.System,
 	// Logical processors, cheaply: what a launch can ask without reading the rest.
-	threads: proc() -> int,
+	threads:          proc() -> int,
+	// Bytes this process can still take: the system's available memory, or
+	// less under a cgroup (container, systemd scope) memory limit; 0 when
+	// unknown.
+	available_memory: proc() -> u64,
 }
 
 // The body of an HTTP GET, or why there is none.
@@ -125,6 +138,14 @@ Inference :: struct {
 	release_hand_model: proc(model: domain.Hand_Landmark_Model),
 }
 
+// AssetRipper, run headless: the Unity importer's reader of built games and
+// asset bundles. export writes inputs (a _Data folder, bundle files or
+// folders of them) as a Unity project under out, installing AssetRipper in
+// tool_folder on first use; on_line gets its log lines. error says why not.
+Unity_Ripper :: struct {
+	export: proc(tool_folder: string, inputs: []string, out: string, on_line: Line_Handler, progress: ^Progress) -> (error: string),
+}
+
 // The ports every use case takes.
 Services :: struct {
 	files:     File_System,
@@ -133,4 +154,5 @@ Services :: struct {
 	system:    System_Probe,
 	http:      Http,
 	inference: Inference,
+	ripper:    Unity_Ripper,
 }

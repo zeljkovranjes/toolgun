@@ -21,6 +21,8 @@ $ build/toolgun-gui
 
 `build.sh` needs the Odin compiler on the `PATH` and writes `build/toolgun`
 and `build/toolgun-gui`; `./build.sh cli` builds only the command line tool.
+The window needs SDL3, and a C compiler (`cc`) to build Odin's stb_truetype
+into `build/odin` (your Odin install is left as it is).
 With the .NET 10 SDK (on the `PATH` or in `~/.dotnet`) it also builds the
 editor hook, `build/toolgun-hook.dll`.
 

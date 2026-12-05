@@ -152,8 +152,24 @@ window_close :: proc(kind: Window) {
 		rigger_window_closed()
 	case .Arm:
 		arm_window_closed()
+	case .Weapon:
+		weapon_window_closed()
 	case .Ragdoll:
 		ragdoll_window_closed()
+	case .Lod:
+		lod_window_closed()
+	case .Material:
+		material_window_closed()
+	case .Unity:
+		unity_window_closed()
+	case .Unreal:
+		unreal_window_closed()
+	case .Godot:
+		godot_window_closed()
+	case .Asset_Check:
+		asset_check_window_closed()
+	case .Shader:
+		shader_window_closed()
 	}
 	if w.text_input {
 		_ = sdl.StopTextInput(w.window)
@@ -327,8 +343,24 @@ window_frame :: proc(w: ^Ui) {
 		rigger_frame()
 	case .Arm:
 		arm_frame()
+	case .Weapon:
+		weapon_frame()
 	case .Ragdoll:
 		ragdoll_frame()
+	case .Lod:
+		lod_frame()
+	case .Material:
+		material_frame()
+	case .Unity:
+		unity_frame()
+	case .Unreal:
+		unreal_frame()
+	case .Godot:
+		godot_frame()
+	case .Asset_Check:
+		asset_check_frame()
+	case .Shader:
+		shader_frame()
 	}
 	commands := clay.EndLayout(delta)
 	focus_frame_end()

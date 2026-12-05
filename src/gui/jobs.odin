@@ -72,9 +72,48 @@ Job_Kind :: enum {
 	Arm_Save_Mapping,
 	Arm_Preview,
 	Arm_Convert,
+	// The Weapon Importer: a weapon read and fitted for the window; read
+	// and baked into a project.
+	Weapon_Open,
+	Weapon_Bake,
+	// The stock third-person animations downloaded into a project.
+	Weapon_Stock,
 	// Ragdoll and hitboxes: a model read and mapped; a ragdoll written.
 	Ragdoll_Open,
 	Ragdoll_Write,
+	// LODs and collision: a model read; levels and collision made; written.
+	Lod_Open,
+	Lod_Build,
+	Lod_Write,
+	// The Material converter: sources read; thumbnails; a material's maps
+	// for the preview; a conversion.
+	Material_Scan,
+	Material_Thumbs,
+	Material_Preview,
+	Material_Convert,
+	// The Unity importer: a source opened; thumbnails of the rows in view;
+	// an import.
+	Unity_Open,
+	Unity_Thumbs,
+	Unity_Import,
+	// The Unreal importer: a source opened; thumbnails of the rows in view;
+	// an import.
+	Unreal_Open,
+	Unreal_Thumbs,
+	Unreal_Import,
+	// The Godot importer: a source opened; thumbnails of the rows in view;
+	// an import.
+	Godot_Open,
+	Godot_Thumbs,
+	Godot_Import,
+	// Asset check: a project checked; thumbnails of the findings in view; a
+	// fix; an undo of the last fix.
+	Asset_Check_Scan,
+	Asset_Check_Thumbs,
+	Asset_Check_Fix,
+	Asset_Check_Undo,
+	Shader_Read,
+	Shader_Write,
 	// What moving a project would do; moving it.
 	Move_Plan,
 	Move,
@@ -147,7 +186,16 @@ Job :: struct {
 	smartport_result:  usecases.Smartport_Result,
 	// The Arm Retargeter's inputs and results.
 	arm:               Arm_Job,
+	// The Weapon Importer's inputs and results.
+	weapon:            Weapon_Job,
 	ragdoll:           Ragdoll_Job,
+	lod:               Lod_Job,
+	material:          Material_Job,
+	unity:             Unity_Job,
+	unreal:            Unreal_Job,
+	godot:             Godot_Job,
+	asset_check:       Asset_Check_Job,
+	shader:            Shader_Job,
 	move:      usecases.Move_Options,
 	move_plan: usecases.Move_Plan,
 
@@ -276,6 +324,14 @@ jobs_collect :: proc(running: ..^Job) -> (busy: bool) {
 		if job_done(job) && sync.atomic_load(&job.readers) == 0 {
 			thread.join(job.thread)
 			thread.destroy(job.thread)
+			if job.kind == .Godot_Open {
+				// A Godot source keeps its tables in its own arena.
+				usecases.godot_close(&job.godot.src)
+			}
+			if job.kind == .Asset_Check_Scan {
+				// A report keeps its index in arenas of its own.
+				usecases.asset_check_free(&job.asset_check.report)
+			}
 			virtual.arena_destroy(&job.arena)
 			free(job)
 			unordered_remove(&retired, i)
@@ -377,8 +433,24 @@ job_run :: proc(job: ^Job) {
 		job.ok, job.error = usecases.setup_run(s, job.plan, job.options, job_log(job), &job.setup)
 	case .Arm_Stock, .Arm_Source, .Arm_Target, .Arm_Save_Mapping, .Arm_Preview, .Arm_Convert:
 		arm_job_run(job, s)
+	case .Weapon_Open, .Weapon_Bake, .Weapon_Stock:
+		weapon_job_run(job, s)
 	case .Ragdoll_Open, .Ragdoll_Write:
 		ragdoll_job_run(job, s)
+	case .Lod_Open, .Lod_Build, .Lod_Write:
+		lod_job_run(job, s)
+	case .Material_Scan, .Material_Thumbs, .Material_Preview, .Material_Convert:
+		material_job_run(job, s)
+	case .Unity_Open, .Unity_Thumbs, .Unity_Import:
+		unity_job_run(job, s)
+	case .Unreal_Open, .Unreal_Thumbs, .Unreal_Import:
+		unreal_job_run(job, s)
+	case .Godot_Open, .Godot_Thumbs, .Godot_Import:
+		godot_job_run(job, s)
+	case .Asset_Check_Scan, .Asset_Check_Thumbs, .Asset_Check_Fix, .Asset_Check_Undo:
+		asset_check_job_run(job, s)
+	case .Shader_Read, .Shader_Write:
+		shader_job_run(job, s)
 	case .Smart_Port:
 		job.smartport_result, job.error = usecases.smartport_port(s, job.smartport_request, &job.smartport)
 		job.ok = job.error == ""

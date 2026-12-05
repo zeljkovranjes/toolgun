@@ -29,7 +29,7 @@ report_sections :: proc(report: domain.Report) -> []Section {
 	append(&rows, row("kernel", system.kernel))
 	append(&rows, row("arch", system.arch))
 	append(&rows, row("cpu", fmt.tprintf("%s, %d cores, %d threads", system.cpu, system.cores, system.threads)))
-	append(&rows, row("ram", format_bytes(system.ram)))
+	append(&rows, row("ram", system.ram_free > 0 ? fmt.tprintf("%s, %s free", format_bytes(system.ram), format_bytes(system.ram_free)) : format_bytes(system.ram)))
 	for gpu in system.gpus {
 		append(&rows, row("gpu", gpu))
 	}
@@ -121,6 +121,7 @@ report_json :: proc(report: domain.Report, problems: []domain.Problem) -> jsondo
 				{"cores", number(i64(system.cores))},
 				{"threads", number(i64(system.threads))},
 				{"ram", number(system.ram)},
+				{"ram_free", number(system.ram_free)},
 				{"gpus", strings_value(system.gpus)},
 			},
 		},

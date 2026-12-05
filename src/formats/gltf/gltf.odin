@@ -24,10 +24,12 @@ Loader :: struct {
 	data:      rawptr,
 }
 
-read :: proc(data: []byte, loader: Loader, allocator := context.allocator) -> (scene: model.Scene, error: string) {
+// allow_static reads a file without bones (a prop): its meshes in model
+// space, with no skeleton.
+read :: proc(data: []byte, loader: Loader, allocator := context.allocator, allow_static := false) -> (scene: model.Scene, error: string) {
 	context.allocator = allocator
 	d: Document
-	if error = load(&d, data, loader); error != "" {
+	if error = load(&d, data, loader, allow_static); error != "" {
 		return
 	}
 	scene.skeleton = d.skeleton
@@ -75,10 +77,13 @@ Document :: struct {
 	bones:      []int,
 	bone_of:    []int,
 	skeleton:   model.Skeleton,
+	// Weapon files (read_weapon): animated nodes are bones beside skin
+	// joints, and a static file makes every node a bone.
+	weapon:     bool,
 }
 
 @(private)
-load :: proc(d: ^Document, data: []byte, loader: Loader) -> (error: string) {
+load :: proc(d: ^Document, data: []byte, loader: Loader, allow_static := false) -> (error: string) {
 	if error = load_document(d, data, loader); error != "" {
 		return
 	}
@@ -87,6 +92,10 @@ load :: proc(d: ^Document, data: []byte, loader: Loader) -> (error: string) {
 	bind_rest(d, done)
 	select_bones(d)
 	if len(d.bones) == 0 {
+		if allow_static {
+			d.skeleton = {up_axis = .Y, unit_meters = 1}
+			return ""
+		}
 		// Every node holds a mesh and none is a joint or animated: a static mesh.
 		return "glTF: the file has no skeleton (an unrigged mesh: no skins, joints or animated nodes)"
 	}
@@ -335,7 +344,7 @@ select_bones :: proc(d: ^Document) {
 			}
 		}
 	}
-	if !any_kept {
+	if !any_kept || d.weapon {
 		for a in d.animations {
 			for c in array_of(a, "channels") {
 				target := object_of(c, "target")
@@ -348,7 +357,7 @@ select_bones :: proc(d: ^Document) {
 	}
 	if !any_kept {
 		for node, i in d.nodes {
-			if _, has_mesh := object_get(node, "mesh"); !has_mesh {
+			if _, has_mesh := object_get(node, "mesh"); !has_mesh || d.weapon {
 				kept[i] = true
 			}
 		}

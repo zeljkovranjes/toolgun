@@ -41,7 +41,15 @@ App :: struct {
 	retarget:   Retarget_State,
 	rigger:     Rigger_State,
 	arm:        Arm_State,
+	weapon:     Weapon_State,
 	ragdoll:    Ragdoll_State,
+	lod:        Lod_State,
+	material:   Material_State,
+	unity:      Unity_State,
+	unreal:     Unreal_State,
+	godot:      Godot_State,
+	asset_check: Asset_Check_State,
+	shader:     Shader_State,
 	setup:      Setup_Modal,
 	hook:       Hook_State,
 	// The window's own settings, apart from the CLI's (rule CL6).
@@ -78,7 +86,7 @@ app_busy :: proc() -> bool {
 		app.setup.running,
 		app.doctor.move_plan,
 		app.doctor.moving,
-	) || retarget_busy() || rigger_busy() || arm_busy() || ragdoll_busy()
+	) || retarget_busy() || rigger_busy() || arm_busy() || weapon_busy() || ragdoll_busy() || lod_busy() || material_busy() || unity_busy() || unreal_busy() || godot_busy() || asset_check_busy() || shader_busy()
 }
 
 app_frame :: proc() {
@@ -297,9 +305,41 @@ Dialog :: enum {
 	Arm_Output,
 	Arm_Project,
 	Arm_Weapon,
+	// The Weapon Importer's weapon file and project.
+	Weapon_File,
+	Weapon_Project,
 	// Ragdoll and hitboxes: the model, and a new model to write.
 	Ragdoll_Model,
 	Ragdoll_Output,
+	// LODs and collision: the model, and a new model to write.
+	Lod_Model,
+	Lod_Output,
+	// The Material converter: sources (files or a folder), where to write.
+	Material_Sources,
+	Material_Folder,
+	Material_Output,
+	// The Unity importer: a package, a project or game folder, the project to write into.
+	Unity_Package,
+	Unity_Folder,
+	Unity_Output,
+	// The Unreal importer: a project file, .pak or .utoc; a project or game
+	// folder; the project to write into; a game's mappings (.usmap); a
+	// project's engine folder.
+	Unreal_File,
+	Unreal_Folder,
+	Unreal_Output,
+	Unreal_Mappings,
+	Unreal_Engine,
+	// The Godot importer: a project.godot, .pck or game executable; a
+	// project or game folder; the project to write into.
+	Godot_File,
+	Godot_Folder,
+	Godot_Output,
+	// Asset check: the project to check.
+	Asset_Check_Project,
+	// Shader quality: the shader, and the project its C# goes into.
+	Shader_File,
+	Shader_Project,
 }
 
 @(private = "file")
@@ -333,7 +373,14 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 	@(static) arm_sources := [2]sdl.DialogFileFilter{{name = "First-person animation (FBX) or weapon model (VMDL)", pattern = "fbx;vmdl;vmdl_c"}, {name = "All files", pattern = "*"}}
 	@(static) fbx := [1]sdl.DialogFileFilter{{name = "FBX", pattern = "fbx"}}
 	@(static) weapon := [1]sdl.DialogFileFilter{{name = "Weapon model (VMDL or FBX)", pattern = "vmdl;vmdl_c;fbx"}}
+	@(static) weapon_file := [2]sdl.DialogFileFilter{{name = "Weapon (FBX, GLB or glTF)", pattern = "fbx;glb;gltf"}, {name = "All files", pattern = "*"}}
 	@(static) rigged := [2]sdl.DialogFileFilter{{name = "Rigged models (VMDL, FBX, glTF, GLB, DMX)", pattern = "vmdl;fbx;gltf;glb;vrm;dmx"}, {name = "All files", pattern = "*"}}
+	@(static) materials := [2]sdl.DialogFileFilter{{name = "Models, materials and textures (glTF, GLB, FBX, OBJ, Unity .mat, Unreal JSON, images)", pattern = "gltf;glb;fbx;obj;mtl;mat;json;png;jpg;jpeg;tga;psd;tif;tiff;dds;bmp;webp"}, {name = "All files", pattern = "*"}}
+	@(static) unity := [2]sdl.DialogFileFilter{{name = "Unity package (.unitypackage, split parts .001)", pattern = "unitypackage;001"}, {name = "All files", pattern = "*"}}
+	@(static) unreal := [2]sdl.DialogFileFilter{{name = "Unreal project or cooked game (.uproject, .pak, .utoc)", pattern = "uproject;pak;utoc"}, {name = "All files", pattern = "*"}}
+	@(static) usmap := [2]sdl.DialogFileFilter{{name = "Unreal mappings (.usmap)", pattern = "usmap"}, {name = "All files", pattern = "*"}}
+	@(static) godot := [2]sdl.DialogFileFilter{{name = "Godot project or exported game (project.godot, .pck, executable)", pattern = "godot;pck;exe;x86_64;arm64"}, {name = "All files", pattern = "*"}}
+	@(static) shaders := [2]sdl.DialogFileFilter{{name = "Shaders (.shader, .hlsl) and Shader Graphs (.shdrgrph)", pattern = "shader;hlsl;shdrgrph;shdrfunc"}, {name = "All files", pattern = "*"}}
 	filters: []sdl.DialogFileFilter
 	#partial switch purpose {
 	case .Arm_Sources:
@@ -346,8 +393,24 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		filters = model[:]
 	case .Arm_Weapon:
 		filters = weapon[:]
+	case .Weapon_File:
+		filters = weapon_file[:]
 	case .Ragdoll_Model:
 		filters = rigged[:]
+	case .Lod_Model:
+		filters = lod_models[:]
+	case .Material_Sources:
+		filters = materials[:]
+	case .Unity_Package:
+		filters = unity[:]
+	case .Unreal_File:
+		filters = unreal[:]
+	case .Unreal_Mappings:
+		filters = usmap[:]
+	case .Godot_File:
+		filters = godot[:]
+	case .Shader_File:
+		filters = shaders[:]
 	case .Retarget_Source, .Retarget_Target, .Retarget_Batch:
 		filters = animation[:]
 	case .Retarget_Output, .Smartport_Target:
@@ -378,6 +441,8 @@ dialog_save_file :: proc(purpose: Dialog) {
 	case .Retarget_Toyxyz_Export:
 		filters = toyxyz_mapping_filter[:]
 	case .Ragdoll_Output:
+		filters = vmdl_filter[:]
+	case .Lod_Output:
 		filters = vmdl_filter[:]
 	}
 	sdl.ShowSaveFileDialog(dialog_done, rawptr(uintptr(purpose)), ui.window, raw_data(filters), i32(len(filters)), nil)
@@ -448,8 +513,24 @@ dialog_collect :: proc() {
 		smartport_dialog_answer(answer.purpose, path)
 	case .Arm_Sources, .Arm_Target_Model, .Arm_Target_Hands, .Arm_Output, .Arm_Project, .Arm_Weapon:
 		arm_dialog_answer(answer.purpose, answer.paths)
+	case .Weapon_File, .Weapon_Project:
+		weapon_dialog_answer(answer.purpose, answer.paths)
 	case .Ragdoll_Model, .Ragdoll_Output:
 		ragdoll_dialog_answer(answer.purpose, path)
+	case .Lod_Model, .Lod_Output:
+		lod_dialog_answer(answer.purpose, path)
+	case .Material_Sources, .Material_Folder, .Material_Output:
+		material_dialog_answer(answer.purpose, answer.paths)
+	case .Unity_Package, .Unity_Folder, .Unity_Output:
+		unity_dialog_answer(answer.purpose, answer.paths)
+	case .Unreal_File, .Unreal_Folder, .Unreal_Output, .Unreal_Mappings, .Unreal_Engine:
+		unreal_dialog_answer(answer.purpose, answer.paths)
+	case .Godot_File, .Godot_Folder, .Godot_Output:
+		godot_dialog_answer(answer.purpose, answer.paths)
+	case .Asset_Check_Project:
+		asset_check_dialog_answer(answer.purpose, path)
+	case .Shader_File, .Shader_Project:
+		shader_dialog_answer(answer.purpose, answer.paths)
 	}
 	// The answer may be for another window than the one drawing this frame.
 	for &w in windows {

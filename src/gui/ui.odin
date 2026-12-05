@@ -79,7 +79,15 @@ Window :: enum {
 	Retarget,
 	Rigger,
 	Arm,
+	Weapon,
 	Ragdoll,
+	Lod,
+	Material,
+	Unity,
+	Unreal,
+	Godot,
+	Asset_Check,
+	Shader,
 }
 
 windows: [Window]Ui

@@ -802,6 +802,20 @@ texture_of :: proc(f: ^Character_Files, info: json.Value) -> (name: string, ok: 
 	return name, true
 }
 
+// Every material of a loaded document with the textures it links, and the
+// images the file embeds, for the weapon reader.
+@(private)
+document_materials :: proc(d: ^Document, source_path: string, loader: Loader) -> (materials: []model.Source_Material, embedded: []model.Embedded_Texture, error: string) {
+	warnings := make([dynamic]string, context.temp_allocator)
+	list := make([dynamic]model.Embedded_Texture)
+	files := Character_Files{d, source_path, loader, nil, &list, &warnings, ""}
+	out := make([dynamic]model.Source_Material)
+	if !read_source_materials(&files, &out) {
+		return nil, nil, files.error
+	}
+	return out[:], list[:], ""
+}
+
 // GltfMaterials.Read: every material with its PBR factors and textures;
 // specular/glossiness converted, its inputs kept.
 @(private = "file")

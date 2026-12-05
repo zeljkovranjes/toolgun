@@ -218,6 +218,53 @@ clone_clip :: proc(clip: Clip, allocator := context.allocator) -> Clip {
 	return out
 }
 
+// The clip's root placed as Unity places a humanoid clip's: at the first
+// frame the body faces facing degrees (counter-clockwise from the model's
+// forward, about its up), measured as HumanPose measures it (the sideways
+// line through the hips and the shoulders, averaged), and its hips stand
+// over the origin. original_turn turns the clip by facing from where it
+// faces instead, and original_place leaves it where it stands (Unity's
+// "Based Upon: Original"). The turn and the move go on the root bones.
+place_root :: proc(skeleton: Skeleton, clip: Clip, mapping: Bone_Mapping, profile: Body_Profile, facing: f32, original_turn, original_place: bool, allocator := context.allocator) -> Clip {
+	out := clone_clip(clip, allocator)
+	hips := mapping.bones[.Hips]
+	up := linalg.normalize0(profile.up)
+	forward := linalg.normalize0(profile.forward - up * linalg.dot(profile.forward, up))
+	if hips < 0 || clip.frames == 0 || clip.bone_count != len(skeleton.bones) || linalg.length2(forward) < 0.5 {
+		return out
+	}
+	world := make([]Transform, len(skeleton.bones), context.temp_allocator)
+	global_pose(skeleton, clip, 0, world)
+	side: [3]f32
+	for pair in ([2][2]Role{{.Thigh_L, .Thigh_R}, {.Upper_Arm_L, .Upper_Arm_R}}) {
+		l, r := mapping.bones[pair[0]], mapping.bones[pair[1]]
+		if l >= 0 && r >= 0 {
+			side += linalg.normalize0(world[r].translation - world[l].translation)
+		}
+	}
+	side -= up * linalg.dot(side, up)
+	if linalg.length2(side) < 1e-12 {
+		return out
+	}
+	body := linalg.cross(up, linalg.normalize(side))
+	left := linalg.cross(up, forward)
+	now := math.atan2(linalg.dot(body, left), linalg.dot(body, forward)) * math.DEG_PER_RAD
+	turn := linalg.quaternion_angle_axis_f32(math.to_radians(original_turn ? facing : facing - now), up)
+	at := linalg.quaternion_mul_vector3(turn, world[hips].translation)
+	shift := original_place ? [3]f32{} : -(at - up * linalg.dot(at, up))
+	for f in 0 ..< out.frames {
+		for b, i in skeleton.bones {
+			if b.parent >= 0 {
+				continue
+			}
+			k := f * out.bone_count + i
+			out.rotations[k] = turn * out.rotations[k]
+			out.translations[k] = linalg.quaternion_mul_vector3(turn, out.translations[k]) + shift
+		}
+	}
+	return out
+}
+
 // The hips' world transform on every frame.
 @(private = "file")
 hips_path :: proc(skeleton: Skeleton, clip: Clip, hips: int, allocator := context.allocator) -> []Transform {

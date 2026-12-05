@@ -39,10 +39,11 @@ os_services :: proc() -> usecases.Services {
 			search_roots = search_roots,
 			executable_path = executable_path,
 		},
-		processes = {executables = running_executables, start = start_process, exec = exec_process, run = run_process, environment = program_environment, holders = holders},
-		system = {read = read_system, threads = system_threads},
+		processes = {executables = running_executables, start = start_process, exec = exec_process, run = run_process, environment = program_environment, holders = holders, list = running_programs},
+		system = {read = read_system, threads = system_threads, available_memory = available_memory},
 		http = {get_all = http_get_all},
 		inference = {load_hand_model = load_hand_model, release_hand_model = release_hand_model},
+		ripper = {export = assetripper_export},
 	}
 }
 
@@ -186,10 +187,18 @@ copy_file :: proc(from, to: string) -> bool {
 	return os.copy_file(to, from) == nil
 }
 
+// Another thread making the same folders at once makes make_directory_all
+// stop part way with Exist (a parent it was about to make is there by then,
+// the folder itself not yet): it goes on from there until the folder is
+// there. Exist alone is not success.
 @(private = "file")
 make_directory :: proc(path: string) -> bool {
-	err := os.make_directory_all(path)
-	return err == nil || err == os.General_Error.Exist
+	for _ in 0 ..< 8 {
+		if os.make_directory_all(path) == nil || os.is_dir(path) {
+			return true
+		}
+	}
+	return false
 }
 
 @(private = "file")

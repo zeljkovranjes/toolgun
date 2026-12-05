@@ -19,3 +19,17 @@ gpus :: proc() -> []string {
 // Lets freed large blocks go back to the system: the allocators elsewhere
 // already do.
 memory_return_freed :: proc() {}
+
+// The memory this process can still take: Windows' available physical
+// memory; macOS reports only its total, of which half is taken as free.
+@(private)
+available_memory :: proc() -> u64 {
+	total, free, _, _, ok := si.ram_stats()
+	if !ok {
+		return 0
+	}
+	if free > 0 {
+		return u64(free)
+	}
+	return u64(max(total, 0)) / 2
+}

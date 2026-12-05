@@ -273,8 +273,12 @@ a_project_moves_with_a_link_left_behind :: proc(t: ^testing.T) {
 	put_file(t, join(project, "Code", "Player.cs"), "class Player {}\n")
 	put_file(t, join(project, "run.sh"), "#!/bin/sh\n")
 	_ = os.chmod(join(project, "run.sh"), transmute(os.Permissions)u32(0o755))
-	past := time.unix(1_700_000_000, 123_456_789)
-	_ = os.chtimes(join(project, "Code", "Player.cs"), past, past)
+	// Odin's os.chtimes keeps microseconds on macOS (utimes) and nanoseconds
+	// on Linux: the copy must keep whatever the file system stored.
+	set := time.unix(1_700_000_000, 123_456_789)
+	_ = os.chtimes(join(project, "Code", "Player.cs"), set, set)
+	source_info, _ := os.lstat(join(project, "Code", "Player.cs"), context.allocator)
+	past := source_info.modification_time
 	testing.expect_value(t, os.symlink("Code/Player.cs", join(project, "player-link")), nil)
 	put_file(t, join(project, ".git", "HEAD"), "ref: refs/heads/main\n")
 	put_file(t, join(project, ".git", "worktrees", "wt", "gitdir"), strings.concatenate({outside, "/.git\n"}))

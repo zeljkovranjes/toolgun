@@ -13,10 +13,12 @@ TICKS_PER_SECOND :: 46_186_158_000
 // Reads a file's skeleton, its meshes in the skeleton's rest pose, their
 // materials and the textures those use, and the takes it holds. Units and axes
 // stay the file's; the skeleton records them.
-read :: proc(data: []byte, allocator := context.allocator) -> (scene: model.Scene, error: string) {
+// allow_static reads a file without bones (a prop): its meshes in model
+// space, with no skeleton.
+read :: proc(data: []byte, allocator := context.allocator, allow_static := false) -> (scene: model.Scene, error: string) {
 	context.allocator = allocator
 	s: Loaded
-	if error = load(&s, data); error != "" {
+	if error = load(&s, data, allow_static); error != "" {
 		return
 	}
 	scene.skeleton = s.skeleton
@@ -65,11 +67,16 @@ Axes :: struct {
 }
 
 read_axes :: proc(data: []byte) -> (axes: Axes, error: string) {
-	axes = {1, 1, 2, 1, 0, 1}
 	root: Node
 	if root, error = parse(data, context.temp_allocator); error != "" {
-		return
+		return {1, 1, 2, 1, 0, 1}, error
 	}
+	return axes_of(root), ""
+}
+
+@(private)
+axes_of :: proc(root: Node) -> (axes: Axes) {
+	axes = {1, 1, 2, 1, 0, 1}
 	settings, ok := child(root, "GlobalSettings")
 	if !ok {
 		return
@@ -137,6 +144,7 @@ read_takes :: proc(reader: Range_Reader, allocator := context.allocator) -> (cli
 		}
 		if local, has_local := child(take, "LocalTime"); has_local && len(local.props) >= 2 {
 			info.frames = frame_count(prop_id(local, 0), prop_id(local, 1), fps)
+			info.start = f32(f64(prop_id(local, 0)) / TICKS_PER_SECOND * f64(fps))
 		}
 		append(&list, info)
 	}
@@ -179,10 +187,14 @@ Loaded :: struct {
 	skeleton:     model.Skeleton,
 	// Rest worlds of the bones, which may come from the bind pose.
 	bone_world:   []matrix[4, 4]f32,
+	// Weapon files (read_weapon): animated models (a magazine mesh keyed
+	// without a bone) and cameras are bones too, and a file without any
+	// is a static prop rather than an error.
+	weapon:       bool,
 }
 
 @(private)
-load :: proc(s: ^Loaded, data: []byte) -> (error: string) {
+load :: proc(s: ^Loaded, data: []byte, allow_static := false) -> (error: string) {
 	root: Node
 	if root, error = parse(data); error != "" {
 		return
@@ -190,7 +202,7 @@ load :: proc(s: ^Loaded, data: []byte) -> (error: string) {
 	if error = load_objects(s, root); error != "" {
 		return
 	}
-	return load_skeleton(s, root)
+	return load_skeleton(s, root, allow_static)
 }
 
 // The objects, their connections, the model hierarchy and the model
@@ -260,7 +272,7 @@ load_objects :: proc(s: ^Loaded, root: Node) -> (error: string) {
 }
 
 @(private)
-load_skeleton :: proc(s: ^Loaded, root: Node) -> (error: string) {
+load_skeleton :: proc(s: ^Loaded, root: Node, allow_static := false) -> (error: string) {
 	up_axis := model.Up_Axis.Y
 	// Centimetres per unit: UnitScaleFactor, what the file's numbers are in;
 	// OriginalUnitScaleFactor when only the authoring tool's is written; FBX's
@@ -302,7 +314,7 @@ load_skeleton :: proc(s: ^Loaded, root: Node) -> (error: string) {
 	s.stacks = stacks[:]
 
 	select_bones(s)
-	if len(s.bones) == 0 {
+	if len(s.bones) == 0 && !allow_static && !s.weapon {
 		return "FBX: the file has no skeleton"
 	}
 	stated := unit_scale > 0 || original_scale > 0
@@ -509,6 +521,22 @@ select_bones :: proc(s: ^Loaded) {
 	for o, i in s.objects {
 		if o.class == "Model" && (o.sub == "LimbNode" || o.sub == "Root") {
 			any_kept |= keep(s, kept, i)
+		}
+	}
+	if s.weapon {
+		// Weapons key part meshes directly, and their cameras are the
+		// first-person view (FbxImporter.SelectSkeletonModels).
+		for c in s.connections {
+			if c.parent >= 0 && s.objects[c.child].class == "AnimationCurveNode" && s.objects[c.parent].class == "Model" {
+				any_kept |= keep(s, kept, c.parent)
+			}
+		}
+		if any_kept {
+			for o, i in s.objects {
+				if o.class == "Model" && o.sub == "Camera" {
+					keep(s, kept, i)
+				}
+			}
 		}
 	}
 	if !any_kept {
@@ -752,17 +780,14 @@ read_matrix :: proc(p: Prop) -> (m: matrix[4, 4]f32) {
 @(private)
 stack_range :: proc(s: ^Loaded, stack: int) -> (start, stop: i64) {
 	o := s.objects[stack]
+	declared_start, declared_stop: i64
 	if p, ok := property(s, o, "LocalStart"); ok {
-		start = prop_id(p, 4)
+		declared_start = prop_id(p, 4)
 	}
 	if p, ok := property(s, o, "LocalStop"); ok {
-		stop = prop_id(p, 4)
+		declared_stop = prop_id(p, 4)
 	}
-	if stop > start {
-		return
-	}
-	// No range: the keys' own.
-	start, stop = max(i64), min(i64)
+	first, last := max(i64), min(i64)
 	for curve in stack_curves(s, stack) {
 		times, has := child(s.objects[curve].node, "KeyTime")
 		if !has {
@@ -770,14 +795,21 @@ stack_range :: proc(s: ^Loaded, stack: int) -> (start, stop: i64) {
 		}
 		t := node_array(times)
 		if t.count > 0 {
-			start = min(start, element_int(t, 0))
-			stop = max(stop, element_int(t, t.count - 1))
+			first = min(first, element_int(t, 0))
+			last = max(last, element_int(t, t.count - 1))
 		}
 	}
-	if stop < start {
-		start, stop = 0, 0
+	if declared_stop > declared_start {
+		// A declared range shorter than the keys (Unity's mocap takes say
+		// 0.8 s over minutes of keys) runs on to the last key, as Unity and
+		// Blender read it.
+		return declared_start, last > declared_stop ? last : declared_stop
 	}
-	return
+	// No range: the keys' own.
+	if last < first {
+		return 0, 0
+	}
+	return first, last
 }
 
 // The curves of a take's first layer.
@@ -816,6 +848,7 @@ clip_infos :: proc(s: ^Loaded) -> []model.Clip_Info {
 			name   = s.objects[stack].name,
 			frames = frame_count(start, stop, s.fps),
 			fps    = s.fps,
+			start  = f32(f64(start) / TICKS_PER_SECOND * f64(s.fps)),
 		}
 	}
 	return clips
