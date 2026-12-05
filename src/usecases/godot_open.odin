@@ -498,8 +498,16 @@ list_godot_assets :: proc(s: Services, src: ^Godot_Source, progress: ^Progress) 
 godot_asset_kind :: proc(s: Services, src: ^Godot_Source, res: string) -> (kind: importer.Asset_Kind, format: string) {
 	ext := strings.to_lower(filepath.ext(res), context.temp_allocator)
 	switch ext {
-	case ".glb", ".gltf", ".fbx", ".blend", ".dae", ".obj":
+	case ".glb", ".gltf", ".fbx":
 		return .Model, strings.to_upper(ext[1:])
+	case ".blend", ".dae", ".obj":
+		// toolgun reads these only as Godot imported them (a project that
+		// turns Blender import off keeps its .blend files as plain files).
+		imp, has := src.imports[res]
+		if has && imp.path != "" && s.files.kind(godot_disk_path(src, imp.path, context.temp_allocator)) == .File {
+			return .Model, strings.to_upper(ext[1:])
+		}
+		return .Other, strings.to_upper(ext[1:])
 	case ".tscn", ".scn":
 		return godot_scene_kind(s, src, res), strings.to_upper(ext[1:])
 	case ".mesh":
