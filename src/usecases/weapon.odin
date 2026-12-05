@@ -61,6 +61,9 @@ Weapon_Session :: struct {
 	eye_auto:        weapon.XForm,
 	eye_auto_source: string,
 	has_eye:         bool,
+	// A VMDL source's material remaps (its FBX material to its .vmat): the
+	// bake keeps the model's own materials.
+	vmdl_remaps:     []vmdl.Material_Remap,
 }
 
 Weapon_Hold_Score :: struct {
@@ -282,6 +285,11 @@ weapon_read_vmdl :: proc(s: Services, path: string, allocator := context.allocat
 		files += 1
 	}
 	session.asset.clips = clips[:]
+	remaps := make([]vmdl.Material_Remap, len(doc.material_remaps), allocator)
+	for r, i in doc.material_remaps {
+		remaps[i] = {strings.clone(r.from, allocator), strings.clone(r.to, allocator)}
+	}
+	session.vmdl_remaps = remaps
 	append(&session.asset.notes, fmt.aprintf("Read from the s&box model %s: %s and %d animation files it names.", filepath.base(path), filepath.base(mesh), files, allocator = allocator))
 	return
 }
@@ -1140,9 +1148,16 @@ weapon_bake :: proc(s: Services, session: ^Weapon_Session, request: Weapon_Bake_
 	setup.output_folder = folder
 	b := Bake{s, session, assets, folder, name, {}, &result, nil}
 	result.folder = folder
-	// Materials.
-	materials, material_error := export_materials(s, &session.materials, join({assets, folder, "materials"}), assets)
-	if material_error != "" {
+	// Materials. A VMDL source keeps its own (they are s&box's already).
+	if len(session.vmdl_remaps) > 0 {
+		for m, i in session.materials.materials {
+			for r in session.vmdl_remaps {
+				if strings.equal_fold(strings.trim_suffix(filepath.base(r.from), ".vmat"), strings.trim_suffix(m.name, ".vmat")) {
+					b.vmats[i] = r.to
+				}
+			}
+		}
+	} else if materials, material_error := export_materials(s, &session.materials, join({assets, folder, "materials"}), assets); material_error != "" {
 		append(&result.notes, fmt.aprintf("Materials: %s", material_error))
 	} else {
 		b.vmats = materials.vmats
