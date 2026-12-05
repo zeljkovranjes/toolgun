@@ -132,18 +132,15 @@ Usage:
                           [--folder PATH] [--sort name|type|tris|size|path] [--only ID,...]
                           [--size original|4k|2k|1k|512] [--normal auto|opengl|directx|keep|flip]
                           [--tris] [--no-presets] [--threads N] [--dry-run] [--json] [--timing]
-<<<<<<< HEAD
   toolgun import godot SOURCE [--to PROJECT|DIR] [--kind KINDS] [--search TEXT]
                           [--folder PATH] [--sort name|type|tris|size|path] [--only ID,...]
                           [--size original|4k|2k|1k|512] [--normal auto|opengl|directx|keep|flip]
                           [--key HEX] [--no-presets] [--threads N] [--dry-run] [--json] [--timing]
-=======
   toolgun import unreal SOURCE [--to PROJECT|DIR] [--kind KINDS] [--search TEXT]
                           [--folder PATH] [--sort name|type|tris|size|path] [--only PATH,...]
                           [--size original|4k|2k|1k|512] [--normal auto|opengl|directx|keep|flip]
                           [--engine X.Y] [--engine-dir DIR] [--aes KEY,...] [--mappings FILE.usmap]
                           [--threads N] [--dry-run] [--json] [--timing]
->>>>>>> origin/feature/import-unreal
   toolgun hook [on|off] [--restart-steam]
   toolgun run -- COMMAND...
 
