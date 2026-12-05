@@ -78,6 +78,11 @@ generate :: proc(program: ^Program, analysis: ^Analysis, plan: Plan, editable: [
 			} else {
 				append(&notes, "The shader has no COMMON, PS or CS section to declare the tier in.")
 			}
+			// The editor makes a C# type of every surface by its struct's name:
+			// the tiered copy's needs a name of its own beside the original's.
+			if at, name, ok := surface_name_site(&u); ok {
+				append(&mine, Edit{at, strings.concatenate({name, "Tiered"})})
+			}
 		}
 		append(&out, Generated{ui, apply_edits(u.source, mine[:], &notes)})
 	}
@@ -183,6 +188,21 @@ header_site :: proc(u: ^hlsl.Unit) -> (site: Site, ok: bool) {
 			if s.name == name {
 				return {0, s.open + 1, s.open + 1}, true
 			}
+		}
+	}
+	return
+}
+
+// The name of a Slang module's surface: `struct Name : ISurface`.
+@(private)
+surface_name_site :: proc(u: ^hlsl.Unit) -> (site: Site, name: string, ok: bool) {
+	if !u.slang_module {
+		return
+	}
+	for t, i in u.tokens {
+		if t.text == "ISurface" && i >= 3 && u.tokens[i - 1].text == ":" && u.tokens[i - 3].text == "struct" {
+			n := u.tokens[i - 2]
+			return {0, n.start, n.start + len(n.text)}, n.text, true
 		}
 	}
 	return

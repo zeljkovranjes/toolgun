@@ -161,7 +161,7 @@ shader_quality_tiers_a_slang_surface :: proc(t: ^testing.T) {
 	out, _ := sq.generate(&p, &a, plan, []bool{true}, []string{""})
 	testing.expect_value(t, len(out), 1)
 	text := out[0].text
-	testing.expect(t, strings.contains(text, "public struct RockLayers : ISurface\n{\n\t// toolgun shader quality"), "the tier opens the surface")
+	testing.expect(t, strings.contains(text, "public struct RockLayersTiered : ISurface\n{\n\t// toolgun shader quality"), "the tier opens the surface, named apart from the original's")
 	testing.expect(t, strings.contains(text, "[Attribute( \"RockLayersQuality\" ), Specialized] int RockLayersQuality = 3;"), "the tier is a specialization constant, High by default")
 	testing.expect_value(t, strings.count(text, "float4 TexTriplanar_Color_Dominant( in MaterialTexture2D tTex,"), 1)
 	testing.expect(t, strings.index(text, "float4 TexTriplanar_Color_Dominant(") > strings.index(text, "float4 TexTriplanar_Color("), "the twin follows the helper")
