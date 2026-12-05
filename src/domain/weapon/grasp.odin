@@ -286,10 +286,11 @@ fist_axis_offset :: proc(rig: ^Hand_Rig, pose: ^Hand_Pose, s: Grip_Surface) -> f
 	return length(d - s.axis * dot(d, s.axis))
 }
 
-// A handle held in the fist runs through its hole: the hand moved across the
-// handle until it does. The palm-point placement left the Citizen's closed
-// fingers 0.5 to 0.9 in to one side, the handle at the fingertips in s&box.
-// A fist far off (over 3 in) is not closed round this handle and stays.
+// A handle or pistol grip held in the fist runs through its hole: the hand
+// moved across the grip until it does. The palm-point placement left the
+// Citizen's closed fingers 0.5 to 0.9 in to one side (the handle at the
+// fingertips in s&box), 2 in on the P90's grip. A fist far off (over 3 in)
+// is not closed round this grip and stays.
 fist_onto_axis :: proc(rig: ^Hand_Rig, pose: ^Hand_Pose, s: Grip_Surface) {
 	for _ in 0 ..< 2 {
 		c, ok := fist_center(rig, pose)
