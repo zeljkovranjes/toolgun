@@ -29,7 +29,7 @@ asset_check_command :: proc(c: Asset_Check_Command) -> string {
 	case .Changed:
 		append(&args, "--compile")
 	case .All:
-		append(&args, "--compile", "all")
+		append(&args, "--compile-all")
 	}
 	if c.fix_all {
 		append(&args, "--fix", "all")
@@ -124,7 +124,6 @@ asset_check_text :: proc(report: ^usecases.Asset_Check_Report, limit := 20, allo
 }
 
 // The kinds present, in severity order, each once.
-@(private = "file")
 kind_order :: proc(findings: []ac.Finding) -> []ac.Kind {
 	out := make([dynamic]ac.Kind, context.temp_allocator)
 	for severity in ([3]ac.Severity{.Error, .Warning, .Info}) {

@@ -438,7 +438,8 @@ asset_check_fix :: proc(s: Services, report: ^Asset_Check_Report, request: Asset
 				append(&result.errors, fmt.aprintf("cannot move %s to %s", file, to))
 			}
 		}
-		append(&result.done, f.description)
+		// The result outlives the report (a window checks again after a fix).
+		append(&result.done, strings.clone(f.description))
 	}
 
 	// Compiles last: what was asked, and every edited file that compiles.
@@ -482,6 +483,9 @@ asset_check_fix :: proc(s: Services, report: ^Asset_Check_Report, request: Asset
 		}
 		if compile_error != "" {
 			append(&result.errors, compile_error)
+		}
+		for &o in outcomes {
+			o.file = strings.clone(o.file)
 		}
 		result.compiled = outcomes
 		ok := 0
@@ -545,7 +549,17 @@ journal_backup :: proc(j: ^Journal, file: string) -> bool {
 	}
 	j.backups += 1
 	backup := join({j.folder, "backup", fmt.tprintf("%d-%s", j.backups, filepath.base(file))})
-	if !j.s.files.make_directory(filepath.dir(backup)) || !j.s.files.copy_file(file, backup) {
+	if !j.s.files.make_directory(filepath.dir(backup)) {
+		return false
+	}
+	// The original itself goes to the backup, so undo puts it back with its
+	// own modification time (a compiled file older than its source would
+	// otherwise read as stale); a copy takes its place to be changed.
+	if !j.s.files.rename(file, backup) {
+		return false
+	}
+	if !j.s.files.copy_file(backup, file) {
+		_ = j.s.files.rename(backup, file)
 		return false
 	}
 	append(&j.lines, fmt.aprintf("edit\t%s\t%s", file, backup))
@@ -808,7 +822,7 @@ asset_check_undo :: proc(s: Services, path: string) -> (result: Asset_Undo_Resul
 		fields := strings.split(line, "\t", context.temp_allocator)
 		switch {
 		case len(fields) == 3 && fields[0] == "edit":
-			if s.files.copy_file(fields[2], fields[1]) {
+			if (s.files.kind(fields[1]) == .Missing || s.files.remove_all(fields[1])) && s.files.rename(fields[2], fields[1]) {
 				result.restored += 1
 			} else {
 				append(&result.errors, fmt.aprintf("cannot restore %s from %s", fields[1], fields[2]))
@@ -862,16 +876,30 @@ asset_check_preview :: proc(s: Services, report: ^Asset_Check_Report, file: stri
 		}
 		facts: ac.File_Facts
 		ac.read_text_facts(string(data), .Kv1, "vmat", {}, &facts, context.temp_allocator)
-		for ref in facts.refs {
-			if strings.equal_fold(ref.key, "TextureColor") || strings.equal_fold(ref.key, "g_tColor") {
-				_, key := ac.normalize_reference(ref.text)
-				if i, has := report.index.by_key[key]; has {
-					img, ok = material_preview_image(s, &session, report.index.assets[i].file, size, allocator)
-				} else if hit := report.index.lookup.find(report.index.lookup.data, key); hit.found {
-					img, ok = material_preview_image(s, &session, hit.file, size, allocator)
-				}
-				return img, .Image, {}, ok
+		// Its colour texture, else the first image it names (a custom
+		// shader's slots have names of their own).
+		chosen := -1
+		for ref, r in facts.refs {
+			ref_info, _ := ac.extension_info(ac.extension_of(ref.text))
+			if ref_info.type != .Image {
+				continue
 			}
+			if strings.equal_fold(ref.key, "TextureColor") || strings.equal_fold(ref.key, "g_tColor") {
+				chosen = r
+				break
+			}
+			if chosen < 0 {
+				chosen = r
+			}
+		}
+		if chosen >= 0 {
+			_, key := ac.normalize_reference(facts.refs[chosen].text)
+			if i, has := report.index.by_key[key]; has {
+				img, ok = material_preview_image(s, &session, report.index.assets[i].file, size, allocator)
+			} else if hit := report.index.lookup.find(report.index.lookup.data, key); hit.found {
+				img, ok = material_preview_image(s, &session, hit.file, size, allocator)
+			}
+			return img, .Image, {}, ok
 		}
 	}
 	return
