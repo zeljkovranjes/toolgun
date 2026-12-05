@@ -268,9 +268,10 @@ lids_close :: proc(target: ^Face_Head, openings: ^Lid_Openings, closure: Face_Li
 			widest = max(widest, o.upper[k] - o.lower[k])
 		}
 		lap := 0.2 * widest * clamp((total - 0.85) / 0.15, 0, 1)
+		span := o.visible_high - o.visible_low
 		radius := o.radius
 		thick := radius * 0.03
-		margin := (o.visible_high - o.visible_low) * 0.5
+		margin := span * 0.5
 		for p, i in target.points {
 			if target.part[i] != .Skin {
 				continue
@@ -330,9 +331,20 @@ lids_close :: proc(target: ^Face_Head, openings: ^Lid_Openings, closure: Face_Li
 			rest := math.sqrt(max(r * r - along * along, 0))
 			ball := math.sqrt(max(radius * radius - along * along, 0))
 			reach := rest
-			if ball > 0 && rest > ball && r >= radius * 0.97 {
-				keep := min(rest, ball + thick)
-				reach = max(rest, 2 * keep / math.cos(turn * 0.5) - rest)
+			// Shut, a lash ledge standing out from the upper lid's edge
+			// would face down onto the lower lid, a dark notch along the
+			// line where they meet (deepest at the outer corner, where the
+			// ledge stands out most): it lies back towards the lid's
+			// surface. Upper lid only, coming in gradually above the lower
+			// edge: at the corners, where the edges meet, a sudden start
+			// would turn the rows over.
+			if lap > 0 && ball > 0 && rest > ball + thick {
+				ledge := (1 - smooth01(abs(a - upper) / 0.35)) * smooth01((a - lower) / 0.3)
+				reach -= (rest - ball - thick) * 0.6 * lap / (0.2 * widest) * ledge * fade
+			}
+			if ball > 0 && reach > ball && r >= radius * 0.97 {
+				keep := min(reach, ball + thick)
+				reach = max(reach, 2 * keep / math.cos(turn * 0.5) - reach)
 			}
 			moved := lid_turn(o, p, turn, reach)
 			d[i] = d[i] * (1 - fade) + (moved - p)
