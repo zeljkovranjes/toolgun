@@ -1,12 +1,16 @@
 package tests
 
 import "core:math"
+import "core:mem/virtual"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 
+import "../src/adapters"
 import mat "../src/domain/material"
 import "../src/formats/texture"
+import "../src/usecases"
 
 // What a texture's file name says, on names from real packs: Poly Haven,
 // Unreal, Substance, glTF exports, the CC0 weapon packs.
@@ -256,4 +260,32 @@ material_preview_ball_follows_flip :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expectf(t, differ > 48 * 48 / 4, "flip changed %d pixels", differ)
+}
+
+// A folder of texture sets given as a source beside a model is converted,
+// though it also lies in the folders searched for the model's own textures;
+// whichever comes first on the command line.
+@(test)
+material_scan_keeps_given_folders_beside_a_model :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	root := temp_folder(t)
+	defer os.remove_all(root)
+	put_file(t, join(root, "car.obj"), "mtllib car.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl paint\nf 1 2 3\n")
+	put_file(t, join(root, "car.mtl"), "newmtl paint\nKd 0.8 0.1 0.1\n")
+	put_file(t, join(root, "packs", "rock", "rock_diff.png"), "")
+	put_file(t, join(root, "packs", "rock", "rock_nor_gl.png"), "")
+	s := adapters.os_services()
+	model, sets := join(root, "car.obj"), join(root, "packs")
+	for paths in ([][]string{{model, sets}, {sets, model}}) {
+		session, err := usecases.material_scan(s, paths)
+		testing.expect_value(t, err, "")
+		names := make([dynamic]string)
+		for m in session.materials {
+			append(&names, m.name)
+		}
+		testing.expectf(t, slice.contains(names[:], "rock") && slice.contains(names[:], "paint"), "%v gave %v", paths, names)
+	}
 }

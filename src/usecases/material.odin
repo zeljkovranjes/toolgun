@@ -68,9 +68,11 @@ Scan :: struct {
 	texture_meta: map[string]unity.Texture_Meta,
 	shaders:    map[string]string,
 	// Walking the folders around a single file: only images and .meta files
-	// are taken, as places to find its textures, not as sources.
+	// are taken, as places to find its textures, not as sources. A file
+	// under a folder given as a source is a source all the same.
 	nearby:     bool,
 	around:     map[string]bool,
+	given:      map[string]bool,
 }
 
 @(private = "file")
@@ -95,7 +97,12 @@ walk :: proc(sc: ^Scan, path: string, depth: int) {
 				if !mat.is_image_file(full) && extension(full) != ".meta" {
 					continue
 				}
-				sc.around[full] = true
+				if !sc.given[full] {
+					sc.around[full] = true
+				}
+			} else {
+				sc.given[full] = true
+				delete_key(&sc.around, full)
 			}
 			append(&sc.files, full)
 		case .Missing, .Other:
@@ -131,6 +138,7 @@ material_scan :: proc(s: Services, paths: []string, allocator := context.allocat
 		texture_meta = make(map[string]unity.Texture_Meta),
 		shaders = make(map[string]string),
 		around  = make(map[string]bool),
+		given   = make(map[string]bool),
 	}
 	for p in paths {
 		absolute := s.files.absolute_path(p, context.allocator)
