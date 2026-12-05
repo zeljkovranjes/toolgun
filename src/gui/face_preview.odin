@@ -281,12 +281,13 @@ face_draw_mesh :: proc(side: int, view: ^Rig_View, rows: [3][3]f32, origin: [2]f
 		}
 		view.lit[i] = {tint.r * shade, tint.g * shade, tint.b * shade, tint.a}
 	}
+	triangles, triangle_material := face_shown_triangles(side, view)
 	raster.draw(&raster_pool.pool, c.target, {
 		screen    = view.projected,
 		uv        = view.uvs,
 		color     = view.lit,
-		triangles = view.triangles,
-		material  = view.triangle_material,
+		triangles = triangles,
+		material  = triangle_material,
 		materials = view.materials,
 	})
 	_ = sdl.UpdateTexture(c.texture, nil, raw_data(c.target.color), i32(c.width * 4))
@@ -294,6 +295,47 @@ face_draw_mesh :: proc(side: int, view: ^Rig_View, rows: [3][3]f32, origin: [2]f
 	_ = sdl.SetTextureColorModFloat(c.texture, 1, 1, 1)
 	destination := sdl.FRect{box.x, box.y, f32(c.width), f32(c.height)}
 	_ = sdl.RenderTexture(ui.renderer, c.texture, nil, &destination)
+}
+
+// The view's triangles less those of the parts hidden in the preview.
+@(private = "file")
+face_shown_triangles :: proc(side: int, view: ^Rig_View) -> ([][3]i32, []u16) {
+	head := face_head_of(side)
+	if head == nil || len(app.face.hidden[side]) == 0 || view.stand_in {
+		return view.triangles, view.triangle_material
+	}
+	hide := make([]bool, len(head.components), context.temp_allocator)
+	any := false
+	for _, i in head.components {
+		hide[i] = face_part_hidden(side, face_part_key(i))
+		any ||= hide[i]
+	}
+	if !any {
+		return view.triangles, view.triangle_material
+	}
+	gone := make([]bool, len(view.positions), context.temp_allocator)
+	base := 0
+	for mesh, m in view.meshes {
+		if m < len(head.point_of) {
+			for p, v in head.point_of[m] {
+				if p >= 0 && v < len(mesh.positions) {
+					k := head.component[p]
+					gone[base + v] = k >= 0 && hide[k]
+				}
+			}
+		}
+		base += len(mesh.positions)
+	}
+	triangles := make([dynamic][3]i32, 0, len(view.triangles), context.temp_allocator)
+	materials := make([dynamic]u16, 0, len(view.triangles), context.temp_allocator)
+	for t, i in view.triangles {
+		if gone[t[0]] || gone[t[1]] || gone[t[2]] {
+			continue
+		}
+		append(&triangles, t)
+		append(&materials, view.triangle_material[i])
+	}
+	return triangles[:], materials[:]
 }
 
 // The markers: a dot each (found: warning colour; by hand: accent), the

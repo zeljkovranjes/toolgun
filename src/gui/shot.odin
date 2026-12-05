@@ -176,7 +176,7 @@ shot_parse :: proc(args: []string) {
 			unity_shot_flag(args[i], value)
 		case "--unreal-source", "--unreal-engine", "--unreal-engine-dir", "--unreal-mappings", "--unreal-kind", "--unreal-search", "--unreal-folder", "--unreal-sort", "--unreal-select", "--unreal-cursor", "--unreal-to", "--unreal-import":
 			unreal_shot_flag(args[i], value)
-		case "--face-source", "--face-target", "--face-shape", "--face-weight", "--face-marker", "--face-angle", "--face-to", "--face-write":
+		case "--face-source", "--face-target", "--face-shape", "--face-weight", "--face-hide", "--face-marker", "--face-angle", "--face-to", "--face-write":
 			face_shot_flag(args[i], value)
 		case "--editor", "--editor-side":
 			clip_editor_shot_flag(args[i], value)

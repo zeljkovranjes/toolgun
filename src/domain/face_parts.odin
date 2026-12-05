@@ -203,6 +203,12 @@ carry_parts :: proc(result: ^Face_Transfer, source_meshes: []Mesh, shapes: []Fac
 // eyelids inside the eyes (only where they were not at rest).
 face_quality :: proc(target: ^Face_Head, deformed: [][3]f32, d: [][3]f32, normals: [][3]f32) -> (q: Face_Shape_Quality) {
 	h := target.height
+	skin_triangles := make([dynamic][3]i32, context.temp_allocator)
+	for t in target.triangles {
+		if target.part[t[0]] == .Skin {
+			append(&skin_triangles, t)
+		}
+	}
 	for t in target.triangles {
 		if target.part[t[0]] != .Skin || d[t[0]] == {} && d[t[1]] == {} && d[t[2]] == {} {
 			continue
@@ -210,12 +216,18 @@ face_quality :: proc(target: ^Face_Head, deformed: [][3]f32, d: [][3]f32, normal
 		a, b, c := target.points[t[0]], target.points[t[1]], target.points[t[2]]
 		n0 := linalg.cross(b - a, c - a)
 		n1 := linalg.cross(deformed[t[1]] - deformed[t[0]], deformed[t[2]] - deformed[t[0]])
+		bad := false
 		if linalg.dot(n0, n1) < 0 {
 			q.flipped += 1
+			bad = true
 		}
 		ratio := linalg.length(n1) / max(linalg.length(n0), 1e-20)
 		if ratio > 6 || ratio < 1.0 / 6 {
 			q.stretched += 1
+			bad = true
+		}
+		if bad && hidden_from_front(target.points, skin_triangles[:], (a + b + c) / 3, h * 0.004) {
+			q.hidden += 1
 		}
 	}
 	for p, i in target.points {
@@ -289,6 +301,12 @@ face_quality :: proc(target: ^Face_Head, deformed: [][3]f32, d: [][3]f32, normal
 	return
 }
 
+// Whether a shape does something wrong that shows: what face_quality_words
+// says, less the triangles squeezed out of sight inside the mouth.
+face_quality_alarming :: proc(q: Face_Shape_Quality) -> bool {
+	return q.flipped + q.stretched > q.hidden || q.spikes > 0 || q.lips_in_teeth > 0 || q.lids_in_eyes > 0
+}
+
 // The quality in words for a report: "" when nothing is wrong.
 face_quality_words :: proc(q: Face_Shape_Quality, allocator := context.allocator) -> string {
 	parts := make([dynamic]string, context.temp_allocator)
@@ -297,12 +315,47 @@ face_quality_words :: proc(q: Face_Shape_Quality, allocator := context.allocator
 			append(parts, fmt.tprintf("%d %s", n, n == 1 ? one : many))
 		}
 	}
-	counted(&parts, q.flipped, "triangle turned over", "triangles turned over")
-	counted(&parts, q.stretched, "triangle stretched 6 times", "triangles stretched 6 times")
+	// Out of sight (inside the mouth, behind the lips): said apart.
+	seen_flipped, seen_stretched := q.flipped, q.stretched
+	hidden := q.hidden
+	take := min(hidden, seen_stretched)
+	seen_stretched -= take
+	seen_flipped -= min(hidden - take, seen_flipped)
+	counted(&parts, seen_flipped, "triangle turned over", "triangles turned over")
+	counted(&parts, seen_stretched, "triangle stretched 6 times", "triangles stretched 6 times")
+	if hidden > 0 {
+		append(&parts, fmt.tprintf("%d %s inside the mouth, out of sight", hidden, hidden == 1 ? "triangle squeezed" : "triangles squeezed"))
+	}
 	counted(&parts, q.spikes, "point shooting out", "points shooting out")
 	counted(&parts, q.lips_in_teeth, "lip point inside the teeth", "lip points inside the teeth")
 	counted(&parts, q.lids_in_eyes, "eyelid point inside an eye", "eyelid points inside the eyes")
 	return strings.join(parts[:], ", ", allocator)
+}
+
+// Whether skin covers the point seen from the front (+z): a skin triangle
+// over it, nearer the viewer by more than margin.
+@(private)
+hidden_from_front :: proc(points: [][3]f32, triangles: [][3]i32, p: [3]f32, margin: f32) -> bool {
+	for t in triangles {
+		a, b, c := points[t[0]], points[t[1]], points[t[2]]
+		if max(a.z, b.z, c.z) < p.z + margin || p.x < min(a.x, b.x, c.x) || p.x > max(a.x, b.x, c.x) || p.y < min(a.y, b.y, c.y) || p.y > max(a.y, b.y, c.y) {
+			continue
+		}
+		det := (b.y - c.y) * (a.x - c.x) + (c.x - b.x) * (a.y - c.y)
+		if abs(det) < 1e-20 {
+			continue
+		}
+		u := ((b.y - c.y) * (p.x - c.x) + (c.x - b.x) * (p.y - c.y)) / det
+		v := ((c.y - a.y) * (p.x - c.x) + (a.x - c.x) * (p.y - c.y)) / det
+		w := 1 - u - v
+		if u < 0 || v < 0 || w < 0 {
+			continue
+		}
+		if u * a.z + v * b.z + w * c.z > p.z + margin {
+			return true
+		}
+	}
+	return false
 }
 
 // Smooths a shape's skin where it turns triangles over: the points of each

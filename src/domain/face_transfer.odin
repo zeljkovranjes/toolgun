@@ -38,6 +38,9 @@ Face_Request :: struct {
 Face_Shape_Quality :: struct {
 	flipped:        int,
 	stretched:      int,
+	// Of those, the ones out of sight from the front: behind the lips,
+	// inside the mouth.
+	hidden:         int,
 	spikes:         int,
 	// Skin points of the mouth inside the teeth, and of the eyelids inside
 	// the eyes, that were not at rest.

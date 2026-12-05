@@ -13,6 +13,8 @@ import "../domain"
 //   --face-target PATH      the head to give them to
 //   --face-shape NAME,...   shapes posed (and the first selected)
 //   --face-weight W         their weight, 0 to 1 (1 when not given)
+//   --face-hide WORD,...    parts left out of the previews: those whose
+//                           label ("… in front of the eyes") holds a word
 //   --face-marker SIDE:NAME[:X,Y,Z]  a marker selected on source or target;
 //                           with a place, put there by hand (canonical frame)
 //   --face-angle A          front, side or orbit
@@ -20,7 +22,7 @@ import "../domain"
 //   --face-write on         Write model
 @(private = "file")
 face_shot: struct {
-	source, target, shapes, weight, marker, angle, to, write: string,
+	source, target, shapes, weight, hide, marker, angle, to, write: string,
 	// 0 waiting for the heads and the fit, 1 waiting for a fit after a
 	// marker placed by hand, 2 done.
 	phase: int,
@@ -36,6 +38,8 @@ face_shot_flag :: proc(flag, value: string) {
 		face_shot.shapes = value
 	case "--face-weight":
 		face_shot.weight = value
+	case "--face-hide":
+		face_shot.hide = value
 	case "--face-marker":
 		face_shot.marker = value
 	case "--face-angle":
@@ -113,6 +117,21 @@ face_shot_drive :: proc() {
 					s.weights[i] = weight
 					if first {
 						s.selected, first = i, false
+					}
+				}
+			}
+		}
+		s.reveal = true
+		for word in strings.split(face_shot.hide, ",", context.temp_allocator) {
+			if word == "" {
+				continue
+			}
+			lower := strings.to_lower(word, context.temp_allocator)
+			for side in 0 ..< 2 {
+				head := side == FACE_SOURCE ? &result.transfer.source : &result.transfer.target
+				for c, i in head.components {
+					if face_part_listed(c) && strings.contains(strings.to_lower(face_part_label(head, c), context.temp_allocator), lower) {
+						face_part_hide(side, face_part_key(i), true)
 					}
 				}
 			}

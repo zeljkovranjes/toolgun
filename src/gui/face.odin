@@ -50,6 +50,11 @@ Face_State :: struct {
 	// The shapes' weights in the preview, and the shape selected.
 	weights:    [dynamic]f32,
 	selected:   int,
+	// Scroll the shape list to the selected shape on the next frame.
+	reveal:     bool,
+	// Parts left out of each head's preview ("mesh (material)"), to see the
+	// eyes behind glasses or hair; the model keeps them.
+	hidden:     [2]map[string]bool,
 	// The marker selected (-1: none) and the head it is on; a drag moves it.
 	marker:      int,
 	marker_side: int,
@@ -144,6 +149,11 @@ face_open_file :: proc(side: int, path: string) {
 	s.engine_for = face_engine_path()
 	s.opening[side] = job_go(job)
 	s.open_error[side] = ""
+	// A new head has parts of its own.
+	for key in s.hidden[side] {
+		delete(key, ui.ctx.allocator)
+	}
+	clear(&s.hidden[side])
 	windows[.Face].again = true
 }
 
@@ -408,7 +418,7 @@ face_summary :: proc() -> string {
 	tr := &result.transfer
 	problems := 0
 	for sh in tr.shapes {
-		if domain.face_quality_words(sh.quality, context.temp_allocator) != "" {
+		if domain.face_quality_alarming(sh.quality) {
 			problems += 1
 		}
 	}
@@ -717,7 +727,22 @@ face_shapes_panel :: proc() {
 		}
 	}
 	list := clay.ID("face-shape-list")
-	_, _ = list_keys(list, &s.selected, len(result.transfer.shapes))
+	if _, changed := list_keys(list, &s.selected, len(result.transfer.shapes)); changed {
+		s.reveal = true
+	}
+	// Keep the selected shape in view (a shape picked by key, or by a shot).
+	if s.reveal {
+		box := clay.GetElementData(list)
+		row_box := clay.GetElementData(clay.ID("face-shape-row", u32(s.selected)))
+		if data := clay.GetScrollContainerData(list); data.found && box.found && row_box.found {
+			top := row_box.boundingBox.y - box.boundingBox.y
+			if top < 0 || top + row_box.boundingBox.height > box.boundingBox.height {
+				data.scrollPosition.y -= top - box.boundingBox.height * 0.3
+			}
+			s.reveal = false
+			windows[.Face].again = true
+		}
+	}
 	height := clamp(ui.height / ui.scale * 0.3, 140, 320)
 	if clay.UI(list)({
 		layout = {sizing = {grow(), fixed(height)}, layoutDirection = .TopToBottom},
@@ -751,14 +776,16 @@ face_shapes_panel :: proc() {
 						label(presenters.lod_length_text(sh.largest, target != nil ? target.unit_meters : 0), t.text_muted, SIZE_SMALL, wrap = .None)
 					}
 				}
-				if words != "" {
+				if domain.face_quality_alarming(sh.quality) {
 					glyph(.Warning, SIZE_SMALL)
 					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
 						label(words, t.text, SIZE_SMALL)
 					}
 				} else {
 					glyph(.Success, SIZE_SMALL)
-					label("ok", t.text_muted, SIZE_SMALL, wrap = .None)
+					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+						label(words == "" ? "ok" : words, t.text_muted, SIZE_SMALL)
+					}
 				}
 			}
 		}
@@ -779,12 +806,100 @@ face_side :: proc() {
 		divider()
 		face_head_panel(FACE_TARGET)
 		divider()
+		face_parts_panel()
+		divider()
 		face_warnings_panel()
 		divider()
 		face_markers_panel()
 		divider()
 		face_output_panel()
 	}
+}
+
+// What covers the face (glasses, hair, headphones), to leave out of a
+// preview so the eyes and the mouth can be seen.
+@(private = "file")
+face_parts_panel :: proc() {
+	t := ui.theme
+	if column(SPACE_2) {
+		label("In the preview", t.text, SIZE_SMALL, .Semibold, .None)
+		result := face_result()
+		if result == nil {
+			muted("Shown once the heads are fitted.", SIZE_SMALL)
+			return
+		}
+		muted("Hide what covers the face to see the eyes and the mouth. The model keeps every part.", SIZE_SMALL)
+		index: u32 = 0
+		for side in 0 ..< 2 {
+			head := side == FACE_SOURCE ? &result.transfer.source : &result.transfer.target
+			for c, i in head.components {
+				if !face_part_listed(c) {
+					continue
+				}
+				key := face_part_key(i)
+				shown := !face_part_hidden(side, key)
+				if row(SPACE_2) {
+					if checkbox("face-part-shown", &shown, index = index) {
+						face_part_hide(side, key, !shown)
+					}
+					label(fmt.tprintf("%s · %s", side == FACE_SOURCE ? "Source" : "Target", face_part_label(head, c)), t.text, SIZE_SMALL)
+				}
+				index += 1
+			}
+		}
+	}
+}
+
+face_part_key :: proc(component: int) -> string {
+	return fmt.tprintf("%d", component)
+}
+
+// A part in words: its mesh and material, its size and where it sits.
+face_part_label :: proc(head: ^domain.Face_Head, c: domain.Face_Component) -> string {
+	width := head.high.x - head.low.x
+	eye_y := (head.eye_centers[0].y + head.eye_centers[1].y) * 0.5
+	eye_z := max(head.eye_centers[0].z, head.eye_centers[1].z)
+	radius := max(head.eye_radii[0], head.eye_radii[1], head.height * 0.02)
+	wide := c.high.x - c.low.x
+	place: string
+	switch {
+	case abs(c.center.y - eye_y) < radius * 1.2 && c.center.z > eye_z && wide < width * 0.6:
+		place = "in front of the eyes"
+	case wide > width * 0.9:
+		place = "around the head"
+	case c.center.y > eye_y:
+		place = "above the eyes"
+	case:
+		place = "below the eyes"
+	}
+	name := c.name == "" ? "mesh" : c.name
+	return fmt.tprintf("%s (%s), %d triangles, %s", name, c.material, c.triangles, place)
+}
+
+// The parts the preview offers to hide: those laid over the face (not the
+// skin, eyes or teeth) big enough to cover it, not lashes or small cards.
+face_part_listed :: proc(c: domain.Face_Component) -> bool {
+	return c.part == .Attached && c.triangles >= 100
+}
+
+face_part_hidden :: proc(side: int, key: string) -> bool {
+	return app.face.hidden[side][key]
+}
+
+face_part_hide :: proc(side: int, key: string, hide: bool) {
+	s := &app.face
+	if s.hidden[side] == nil {
+		s.hidden[side] = make(map[string]bool, allocator = ui.ctx.allocator)
+	}
+	if hide {
+		if key not_in s.hidden[side] {
+			s.hidden[side][strings.clone(key, ui.ctx.allocator)] = true
+		}
+	} else if key in s.hidden[side] {
+		k, _ := delete_key(&s.hidden[side], key)
+		delete(k, ui.ctx.allocator)
+	}
+	windows[.Face].again = true
 }
 
 @(private = "file")
@@ -885,7 +1000,7 @@ face_warnings_panel :: proc() {
 			}
 		}
 		for sh in tr.shapes {
-			if words := domain.face_quality_words(sh.quality, context.temp_allocator); words != "" {
+			if words := domain.face_quality_words(sh.quality, context.temp_allocator); domain.face_quality_alarming(sh.quality) {
 				warn(fmt.tprintf("%s: %s", sh.name, words))
 				count += 1
 			}
