@@ -41,6 +41,7 @@ App :: struct {
 	retarget:   Retarget_State,
 	rigger:     Rigger_State,
 	arm:        Arm_State,
+	weapon:     Weapon_State,
 	ragdoll:    Ragdoll_State,
 	lod:        Lod_State,
 	setup:      Setup_Modal,
@@ -79,7 +80,7 @@ app_busy :: proc() -> bool {
 		app.setup.running,
 		app.doctor.move_plan,
 		app.doctor.moving,
-	) || retarget_busy() || rigger_busy() || arm_busy() || ragdoll_busy() || lod_busy()
+	) || retarget_busy() || rigger_busy() || arm_busy() || weapon_busy() || ragdoll_busy() || lod_busy()
 }
 
 app_frame :: proc() {
@@ -298,6 +299,9 @@ Dialog :: enum {
 	Arm_Output,
 	Arm_Project,
 	Arm_Weapon,
+	// The Weapon Importer's weapon file and project.
+	Weapon_File,
+	Weapon_Project,
 	// Ragdoll and hitboxes: the model, and a new model to write.
 	Ragdoll_Model,
 	Ragdoll_Output,
@@ -337,6 +341,7 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 	@(static) arm_sources := [2]sdl.DialogFileFilter{{name = "First-person animation (FBX) or weapon model (VMDL)", pattern = "fbx;vmdl;vmdl_c"}, {name = "All files", pattern = "*"}}
 	@(static) fbx := [1]sdl.DialogFileFilter{{name = "FBX", pattern = "fbx"}}
 	@(static) weapon := [1]sdl.DialogFileFilter{{name = "Weapon model (VMDL or FBX)", pattern = "vmdl;vmdl_c;fbx"}}
+	@(static) weapon_file := [2]sdl.DialogFileFilter{{name = "Weapon (FBX, GLB or glTF)", pattern = "fbx;glb;gltf"}, {name = "All files", pattern = "*"}}
 	@(static) rigged := [2]sdl.DialogFileFilter{{name = "Rigged models (VMDL, FBX, glTF, GLB, DMX)", pattern = "vmdl;fbx;gltf;glb;vrm;dmx"}, {name = "All files", pattern = "*"}}
 	filters: []sdl.DialogFileFilter
 	#partial switch purpose {
@@ -350,6 +355,8 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		filters = model[:]
 	case .Arm_Weapon:
 		filters = weapon[:]
+	case .Weapon_File:
+		filters = weapon_file[:]
 	case .Ragdoll_Model:
 		filters = rigged[:]
 	case .Lod_Model:
@@ -456,6 +463,8 @@ dialog_collect :: proc() {
 		smartport_dialog_answer(answer.purpose, path)
 	case .Arm_Sources, .Arm_Target_Model, .Arm_Target_Hands, .Arm_Output, .Arm_Project, .Arm_Weapon:
 		arm_dialog_answer(answer.purpose, answer.paths)
+	case .Weapon_File, .Weapon_Project:
+		weapon_dialog_answer(answer.purpose, answer.paths)
 	case .Ragdoll_Model, .Ragdoll_Output:
 		ragdoll_dialog_answer(answer.purpose, path)
 	case .Lod_Model, .Lod_Output:

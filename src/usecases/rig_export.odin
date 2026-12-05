@@ -326,6 +326,52 @@ rig_export :: proc(s: Services, character: ^domain.Rig_Character, rig: ^domain.R
 	return domain.rig_export_primary_files(plan, allocator), ""
 }
 
+// A model's materials as s&box materials, as the Rigger saves them: each
+// texture its materials link (or the file embeds) copied into
+// directory/textures, the maps prepared for Source 2 and a .vmat per material
+// in directory. vmats maps each material's index to its .vmat, relative to
+// assets and lower case. Nothing is written: outputs holds every file.
+Material_Outputs :: struct {
+	outputs: []Arm_Output,
+	vmats:   map[int]string,
+	// Linked textures that were nowhere to be found (matched by name instead).
+	missing: []string,
+}
+
+export_materials :: proc(s: Services, character: ^domain.Rig_Character, directory, assets: string, allocator := context.allocator) -> (result: Material_Outputs, error: string) {
+	st := Staged {
+		data = make(map[string][]byte, 64, context.temp_allocator),
+	}
+	missing := make([dynamic]string, allocator)
+	copied, copy_error := copy_textures(s, &st, character, directory, &missing)
+	if copy_error != "" {
+		return {}, copy_error
+	}
+	prepared, prepare_error := prepare_formats(s, &st, copied, directory, {.Vmdl})
+	if prepare_error != "" {
+		return {}, prepare_error
+	}
+	// Materials without a found colour map are matched by name against the
+	// images beside the file (and in a textures folder), so those come too.
+	needs_sidecars := len(missing) > 0
+	for m in prepared {
+		needs_sidecars ||= m.color_texture == ""
+	}
+	if needs_sidecars && character.source_path != "" {
+		copy_sidecars(s, &st, filepath.dir(character.source_path), directory)
+	}
+	vmats := make(map[int]string, len(prepared), allocator)
+	generate_vmats(s, &st, prepared, directory, assets, &vmats)
+	outputs := make([]Arm_Output, len(st.paths), allocator)
+	for p, i in st.paths {
+		outputs[i] = {strings.clone(p, allocator), st.data[p]}
+	}
+	for k, v in vmats {
+		vmats[k] = strings.clone(v, allocator)
+	}
+	return {outputs, vmats, missing[:]}, ""
+}
+
 // ---- textures (TextureFiles.Copy) ------------------------------------------------------------
 
 @(private = "file")
@@ -388,7 +434,9 @@ list_files :: proc(s: Services, folder: string, deep: bool, out: ^[dynamic]strin
 // written) into destination/textures as "<n>_<name>", short enough for the
 // native compiler's path limit; the materials returned link the copies.
 @(private = "file")
-copy_textures :: proc(s: Services, st: ^Staged, character: ^domain.Rig_Character, destination: string) -> (materials: []domain.Rig_Source_Material, error: string) {
+// missing, when given, takes the textures that cannot be found instead of
+// failing: the link is dropped and the material matched by name later.
+copy_textures :: proc(s: Services, st: ^Staged, character: ^domain.Rig_Character, destination: string, missing: ^[dynamic]string = nil) -> (materials: []domain.Rig_Source_Material, error: string) {
 	references := make(map[string]string, 16, context.temp_allocator)
 	order := 0
 	source_folder := character.source_path == "" ? "" : filepath.dir(character.source_path)
@@ -496,16 +544,24 @@ copy_textures :: proc(s: Services, st: ^Staged, character: ^domain.Rig_Character
 		p := &materials[i]
 		for field in ([]^string{&p.color_texture, &p.normal_texture, &p.roughness_texture, &p.metallic_roughness_texture, &p.metalness_texture, &p.occlusion_texture, &p.emissive_texture, &p.opacity_texture}) {
 			field^, error = resolve(s, st, character, destination, source_folder, &references, &order, field^)
+			if error != "" && missing != nil && strings.has_prefix(error, "Cannot find texture") {
+				append(missing, error)
+				field^, error = "", ""
+			}
 			if error != "" {
 				return
 			}
 		}
 		if sg, ok := &p.specular_glossiness.?; ok {
-			if sg.diffuse_texture, error = resolve(s, st, character, destination, source_folder, &references, &order, sg.diffuse_texture); error != "" {
-				return
-			}
-			if sg.specular_glossiness_texture, error = resolve(s, st, character, destination, source_folder, &references, &order, sg.specular_glossiness_texture); error != "" {
-				return
+			for field in ([]^string{&sg.diffuse_texture, &sg.specular_glossiness_texture}) {
+				field^, error = resolve(s, st, character, destination, source_folder, &references, &order, field^)
+				if error != "" && missing != nil && strings.has_prefix(error, "Cannot find texture") {
+					append(missing, error)
+					field^, error = "", ""
+				}
+				if error != "" {
+					return
+				}
 			}
 		}
 	}

@@ -79,6 +79,7 @@ Window :: enum {
 	Retarget,
 	Rigger,
 	Arm,
+	Weapon,
 	Ragdoll,
 	Lod,
 }
