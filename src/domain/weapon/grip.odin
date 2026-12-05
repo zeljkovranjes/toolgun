@@ -275,6 +275,10 @@ Grip_Options :: struct {
 	left_override:    Maybe(Hand_Pose),
 	backend:          ^Grip_Backend,
 	fast:             bool,
+	// The support hand stays though the hold pose bends its wrist too far or
+	// leaves it short: two-handed clips hold the weapon with both hands, and
+	// the character's graph puts the hand on it while they play.
+	keep_support:     bool,
 }
 
 GRIP_OPTIONS_DEFAULT :: Grip_Options {
@@ -766,7 +770,7 @@ grip_solve :: proc(weapon: ^Weapon_Analysis, primary: Grip_Candidate, support: M
 		left_bend = wrist_bend(&posed, &character.left)
 	}
 	one_handed := false
-	if _, ok := left.?; ok && !is_firearm(weapon.type.type) && (left_bend > MAX_WRIST_BEND || !lr.reached) {
+	if _, ok := left.?; ok && !is_firearm(weapon.type.type) && !options.keep_support && (left_bend > MAX_WRIST_BEND || !lr.reached) {
 		one_handed = true
 		left = nil
 		left_quality = nil

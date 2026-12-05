@@ -20,6 +20,7 @@ import "core:strings"
 
 import "../domain"
 import weapon "../domain/weapon"
+import "../formats/dmx"
 import "../formats/kv3"
 import "../formats/resource"
 import "../formats/vmdl"
@@ -33,6 +34,17 @@ WEAPON_CHARACTER_GRAPHS := [weapon.Character_Kind]string {
 	.Citizen = "models/citizen/citizen.vanmgrph",
 	.Human   = "models/citizen_human/animgraphs/human.vanmgrph",
 }
+
+// The body model's support hand target (an attachment on the firing hand)
+// and the hands closed on the weapon (a single-frame sequence over the
+// fingers' weight list).
+WEAPON_LEFT_ATTACHMENT :: "wi_hand_L"
+WEAPON_GRIP_POSE :: "wi_grip"
+WEAPON_GRIP_WEIGHTS :: "wi_grip_fingers"
+// A launcher's fire gesture: the character's own, at a quarter of its
+// strength (whole, it tips the launcher up by 45 degrees).
+WEAPON_LAUNCHER_ATTACK :: "RPG_2H_Attack_Standing_01_delta"
+WEAPON_LAUNCHER_ATTACK_WEIGHT :: 0.25
 
 // A project folder (or its .sbproj) as its Assets folder.
 @(private = "file")
@@ -202,9 +214,8 @@ Body_Clip :: struct {
 
 // The weapon's third-person actions played over the character and the clips
 // they play, or false when every action stays the character's graph and no
-// hand needs locking: a support hand on a firearm is held on its target after
-// the character's own gestures (its attack moves the arms after its IK, the
-// left hand left the Remington's pump by up to 6.3 in on each shot).
+// hand needs locking: a support hand is held on its target after the
+// character's own gestures and clips (they move the arms after its IK).
 @(private)
 weapon_character_overlay :: proc(setup: ^weapon.Weapon_Setup, lock_hands: bool) -> (overlay: vmdl.Character_Overlay, clips: []Body_Clip, ok: bool) {
 	used := make([dynamic]Body_Clip, context.temp_allocator)
@@ -263,15 +274,31 @@ weapon_character_overlay :: proc(setup: ^weapon.Weapon_Setup, lock_hands: bool) 
 // .vanmgrph): "" when every action stays the character's own. The model is
 // the character's own ModelDoc with the graph swapped, the retargeted clips'
 // AnimFiles added and the sequences of other models (the stock animations)
-// retargeted onto it from their compiled clips.
+// retargeted onto it from their compiled clips. A support hand gets its
+// target as an attachment on the firing hand (the graph solves it every
+// tick), clips get the hands closed on the weapon over their fingers, and a
+// launcher gets a damped fire gesture.
 @(private)
 weapon_character_body :: proc(b: ^Bake, engine: string, dry_run: bool) -> (body: string, error: string) {
 	session := b.session
-	_, support := session.grip.left.?
-	lock := session.has_grip && support && session.setup.use_support_hand && weapon.is_firearm(session.setup.type)
-	overlay, clips, ok := weapon_character_overlay(&session.setup, lock)
+	left, support := session.grip.left.?
+	lock := session.has_grip && support && session.setup.use_support_hand
+	launcher := session.setup.type == .Launcher
+	overlay, clips, ok := weapon_character_overlay(&session.setup, lock || launcher)
 	if !ok {
 		return "", ""
+	}
+	if lock {
+		overlay.left_attachment = WEAPON_LEFT_ATTACHMENT
+	}
+	if launcher {
+		overlay.attack_delta = WEAPON_LAUNCHER_ATTACK
+		overlay.attack_weight = WEAPON_LAUNCHER_ATTACK_WEIGHT
+	}
+	grip := session.has_grip && len(clips) > 0 && len(session.grip.posed.locals) == len(session.character.skeleton.bones)
+	if grip {
+		overlay.grip_pose = WEAPON_GRIP_POSE
+		overlay.grip_weights = WEAPON_GRIP_WEIGHTS
 	}
 	if engine == "" {
 		return "", "The third-person animations need the s&box install (the character's model and graph to copy); none was found, so the character plays its own."
@@ -350,20 +377,61 @@ weapon_character_body :: proc(b: ^Bake, engine: string, dry_run: bool) -> (body:
 		}
 		add_anim_files(root, kv3.member(&clips_doc.root, "rootNode"))
 	}
+	rig := &session.rig
+	bones := c.skeleton.bones
+	if lock {
+		// Where the prefab hangs the weapon (the hold bone as solved, in its
+		// parent) and the support hand on it.
+		hand := bones[rig.hold_bone].parent
+		target := weapon.compose(weapon.compose(weapon_hold_local(session), session.grip.weapon_in_hold), left.wrist)
+		append(&model_list(root, "AttachmentList").items, vmdl.attachment_node({WEAPON_LEFT_ATTACHMENT, bones[hand].name, target.pos, target.rot}))
+	}
+	if grip {
+		// The solved pose (both hands closed on the weapon) as one still
+		// frame, laid over the clips' fingers.
+		fingers := make([dynamic]string, context.temp_allocator)
+		for &f in rig.right.fingers {
+			for j in f.joints {
+				append(&fingers, bones[j].name)
+			}
+		}
+		if lock && rig.has_left {
+			for &f in rig.left.fingers {
+				for j in f.joints {
+					append(&fingers, bones[j].name)
+				}
+			}
+		}
+		append(&model_list(root, "WeightListList").items, vmdl.weight_list_node(WEAPON_GRIP_WEIGHTS, fingers[:]))
+		file := strings.concatenate({stem, "_animations/", WEAPON_GRIP_POSE, ".dmx"}, context.temp_allocator)
+		append(&model_list(root, "AnimationList").items, vmdl.anim_file_node(WEAPON_GRIP_POSE, file, false))
+		locals := session.grip.posed.locals
+		n := len(locals)
+		positions := make([][3]f32, 2 * n, context.temp_allocator)
+		rotations := make([]quaternion128, 2 * n, context.temp_allocator)
+		for x, k in locals {
+			m := to_model_xform(x)
+			positions[k], positions[n + k] = m.translation, m.translation
+			rotations[k], rotations[n + k] = m.rotation, m.rotation
+		}
+		put_bytes(b, file, dmx.write_recovered_animation({skeleton = export_skeleton_of(&c.skeleton), fps = 30, frames = 2, positions = positions, rotations = rotations}, WEAPON_GRIP_POSE, context.temp_allocator))
+	}
 	kv3.set(root, "anim_graph_name", kv3.make_string(graph))
 	put_text(b, body, kv3.write_document(doc, allocator = context.temp_allocator))
 	return body, ""
 }
 
-// The AnimationList children of a ModelDoc root.
+// The children of a ModelDoc root's list of this class (AnimationList,
+// AttachmentList...), the list added when it has none.
 @(private = "file")
-animation_list :: proc(root: ^kv3.Node) -> ^kv3.Node {
+model_list :: proc(root: ^kv3.Node, class: string) -> ^kv3.Node {
 	children := kv3.member(root, "children")
 	if children == nil {
-		return nil
+		kv3.set(root, "children", kv3.make_array())
+		children = kv3.member(root, "children")
 	}
 	for &n in children.items {
-		if kv3.text_of(&n, "_class") == "AnimationList" {
+		if kv3.text_of(&n, "_class") == class {
 			if list := kv3.member(&n, "children"); list != nil {
 				return list
 			}
@@ -372,7 +440,7 @@ animation_list :: proc(root: ^kv3.Node) -> ^kv3.Node {
 		}
 	}
 	list := kv3.make_object()
-	kv3.set(&list, "_class", kv3.make_string("AnimationList"))
+	kv3.set(&list, "_class", kv3.make_string(class))
 	kv3.set(&list, "children", kv3.make_array())
 	append(&children.items, list)
 	return kv3.member(&children.items[len(children.items) - 1], "children")
@@ -382,11 +450,11 @@ animation_list :: proc(root: ^kv3.Node) -> ^kv3.Node {
 // into's.
 @(private = "file")
 add_anim_files :: proc(into, from: ^kv3.Node) {
-	source := from != nil ? animation_list(from) : nil
+	source := from != nil ? model_list(from, "AnimationList") : nil
 	if source == nil {
 		return
 	}
-	target := animation_list(into)
+	target := model_list(into, "AnimationList")
 	outer: for &n in source.items {
 		if kv3.text_of(&n, "_class") != "AnimFile" {
 			continue

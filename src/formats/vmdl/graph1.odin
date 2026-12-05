@@ -380,10 +380,26 @@ Overlay_Action :: struct {
 // holdtype the weapon sets: the hold (idle, looped; "" keeps the graph's own
 // pose) and the actions, over the upper body (weight list) only.
 Character_Overlay :: struct {
-	hold_type:   int,
-	idle:        string,
-	actions:     []Overlay_Action,
-	weight_list: string,
+	hold_type:       int,
+	idle:            string,
+	actions:         []Overlay_Action,
+	weight_list:     string,
+	// The support hand's target: an attachment of the model on the firing
+	// hand, where the weapon hangs, solved after the firing hand in the same
+	// pose so it holds on every tick ("" takes CitizenAnimationHelper's
+	// target, set from the frame before: the Remington's left hand left the
+	// pump by up to 6 in on the fire ticks).
+	left_attachment: string,
+	// A single-frame sequence of the hands closed on the weapon, laid over
+	// the clips through the weight list grip_weights (the fingers).
+	grip_pose:       string,
+	grip_weights:    string,
+	// The character's own attack gesture swapped for this additive sequence
+	// at attack_weight (0 to 1) of its strength on b_attack: the graph's own
+	// b_attack is renamed, so its full gesture never plays (the Citizen's
+	// launcher gesture tips the launcher up by 45 degrees).
+	attack_delta:    string,
+	attack_weight:   f32,
 }
 
 // The character's AnimGraph1 graph (citizen.vanmgrph, human.vanmgrph) with
@@ -486,57 +502,6 @@ overlay_character_graph1 :: proc(graph: string, overlay: Character_Overlay, allo
 	curve :: proc() -> kv3.Node {
 		return kv_obj({"m_vControlPoint1", kv_point(0.5, 0)}, {"m_vControlPoint2", kv_point(0.5, 1)})
 	}
-	// The hold: its sequence, or the graph's own pose.
-	idle_input := pose
-	if overlay.idle != "" {
-		idle_input = connection(sequence_node(nodes, &next_id, &used, overlay.idle, true, 0))
-	}
-	Planned :: struct {
-		state:     i64,
-		input:     kv3.Node,
-		parameter: i64,
-		name:      string,
-	}
-	planned := make([dynamic]Planned, context.temp_allocator)
-	for action, k in overlay.actions {
-		if len(action.sequences) == 0 {
-			continue
-		}
-		_, param_id := parameter(&doc, action.parameter)
-		if param_id < 0 {
-			return "", fmt.aprintf("the graph has no %s parameter", action.parameter)
-		}
-		y := f64(k + 1) * 120
-		input: kv3.Node
-		if len(action.sequences) == 1 {
-			input = connection(sequence_node(nodes, &next_id, &used, action.sequences[0], false, y))
-		} else {
-			children := kv3.make_array()
-			for sequence, j in action.sequences {
-				child := sequence_node(nodes, &next_id, &used, sequence, false, y + f64(j) * 40)
-				append(&children.items, kv_obj(
-					{"m_inputConnection", connection(child)},
-					{"m_name", kv3.make_string("")},
-					{"m_weight", kv3.make_double(1)},
-					{"m_blendTime", kv3.make_double(0.1)},
-				))
-			}
-			id := fresh(&next_id, &used)
-			choice := header("CChoiceAnimNode", action.name, id, -650, y)
-			kv3.set(&choice, "m_children", children)
-			kv3.set(&choice, "m_seed", kv3.make_int(id % 1_000_000_007))
-			kv3.set(&choice, "m_choiceMethod", kv3.make_string("WeightedRandomNoRepeat"))
-			kv3.set(&choice, "m_choiceChangeMethod", kv3.make_string("OnReset"))
-			kv3.set(&choice, "m_blendMethod", kv3.make_string("SingleBlendTime"))
-			kv3.set(&choice, "m_blendTime", kv3.make_double(0.1))
-			kv3.set(&choice, "m_bCrossFade", kv3.make_bool(false))
-			kv3.set(&choice, "m_bResetChosen", kv3.make_bool(true))
-			kv3.set(&choice, "m_bDontResetSameSelection", kv3.make_bool(false))
-			add_node(nodes, id, choice)
-			input = connection(id)
-		}
-		append(&planned, Planned{fresh(&next_id, &used), input, param_id, action.name})
-	}
 	transition :: proc(destination: i64, condition: kv3.Node, blend: f64) -> kv3.Node {
 		conditions := kv3.make_array()
 		append(&conditions.items, condition)
@@ -590,6 +555,147 @@ overlay_character_graph1 :: proc(graph: string, overlay: Character_Overlay, allo
 			{"m_bAlwaysEvaluate", kv3.make_bool(false)},
 		)
 	}
+	// Every other holdtype plays the graph's pose as it was.
+	base_pose := pose
+	if overlay.attack_delta != "" {
+		own, own_id := parameter(&doc, "b_attack")
+		if own_id < 0 {
+			return "", "the graph has no b_attack parameter"
+		}
+		// b_attack (what the helper and game code set) starts the damped
+		// gesture; the graph's own attack keeps its id under another name.
+		attack := kv3.clone(own^)
+		kv3.set(own, "m_name", kv3.make_string("wi_character_attack"))
+		attack_id := fresh(&next_id, &used)
+		kv3.set(&attack, "m_id", kv_id(attack_id))
+		weight_id := fresh(&next_id, &used)
+		list := kv3.member(kv3.member(&doc.root, "m_pParameterList"), "m_Parameters")
+		append(&list.items, attack)
+		append(&list.items, kv_obj(
+			{"_class", kv3.make_string("CFloatAnimParameter")},
+			{"m_name", kv3.make_string("wi_attack_weight")},
+			{"m_id", kv_id(weight_id)},
+			{"m_previewButton", kv3.make_string("ANIMPARAM_BUTTON_NONE")},
+			{"m_bUseMostRecentValue", kv3.make_bool(false)},
+			{"m_bAutoReset", kv3.make_bool(false)},
+			{"m_fDefaultValue", kv3.make_double(f64(clamp(overlay.attack_weight, 0, 1)))},
+			{"m_fMinValue", kv3.make_double(0)},
+			{"m_fMaxValue", kv3.make_double(1)},
+		))
+		// No gesture: the character's zero delta.
+		zero := fresh(&next_id, &used)
+		z := header("CSingleFrameAnimNode", "No attack", zero, -900, -360)
+		kv3.set(&z, "m_sequenceName", kv3.make_string("bindPose_delta"))
+		kv3.set(&z, "m_nFrameIndex", kv3.make_int(0))
+		kv3.set(&z, "m_tagSpans", kv3.make_array())
+		add_node(nodes, zero, z)
+		gesture := sequence_node(nodes, &next_id, &used, overlay.attack_delta, false, -240)
+		// The gesture once per b_attack, as the graph's own attack machine plays it.
+		idle_state, attack_state := fresh(&next_id, &used), fresh(&next_id, &used)
+		states := kv3.make_array()
+		to_attack := kv3.make_array()
+		append(&to_attack.items, transition(attack_state, on(attack_id), 0.02))
+		rest := state("No attack", idle_state, connection(zero), to_attack, true, 0)
+		kv3.set(&rest, "m_bAlwaysEvaluate", kv3.make_bool(true))
+		append(&states.items, rest)
+		back := kv3.make_array()
+		append(&back.items, transition(idle_state, finished(), 0.1))
+		append(&states.items, state("Attack", attack_state, connection(gesture), back, false, 200))
+		machine := fresh(&next_id, &used)
+		sm := header("CStateMachineAnimNode", "Weapon attack gesture", machine, -650, -300)
+		kv3.set(&sm, "m_states", states)
+		kv3.set(&sm, "m_bBlockWaningTags", kv3.make_bool(false))
+		kv3.set(&sm, "m_bLockStateWhenWaning", kv3.make_bool(false))
+		add_node(nodes, machine, sm)
+		// Its strength: between the zero delta and the whole gesture.
+		damp := fresh(&next_id, &used)
+		bl := header("CBlendAnimNode", "Weapon attack strength", damp, -400, -300)
+		children := kv3.make_array()
+		append(&children.items, kv_obj({"m_inputConnection", connection(zero)}, {"m_name", kv3.make_string("None")}, {"m_blendValue", kv3.make_double(0)}))
+		append(&children.items, kv_obj({"m_inputConnection", connection(machine)}, {"m_name", kv3.make_string("Whole")}, {"m_blendValue", kv3.make_double(1)}))
+		kv3.set(&bl, "m_children", children)
+		kv3.set(&bl, "m_blendValueSource", kv3.make_string("Parameter"))
+		kv3.set(&bl, "m_param", kv_id(weight_id))
+		kv3.set(&bl, "m_blendKeyType", kv3.make_string("BlendKey_UserValue"))
+		kv3.set(&bl, "m_bLockBlendOnReset", kv3.make_bool(false))
+		kv3.set(&bl, "m_bSyncCycles", kv3.make_bool(false))
+		kv3.set(&bl, "m_bLoop", kv3.make_bool(true))
+		kv3.set(&bl, "m_bLockWhenWaning", kv3.make_bool(false))
+		kv3.set(&bl, "m_damping", kv_obj(
+			{"_class", kv3.make_string("CAnimInputDamping")},
+			{"m_speedFunction", kv3.make_string("NoDamping")},
+			{"m_fSpeedScale", kv3.make_double(1)},
+			{"m_fMinSpeed", kv3.make_double(10)},
+			{"m_fMaxTension", kv3.make_double(1000)},
+			{"m_fTension", kv3.make_double(100)},
+			{"m_fDamping", kv3.make_double(5)},
+		))
+		add_node(nodes, damp, bl)
+		add := fresh(&next_id, &used)
+		an := header("CAddAnimNode", "Weapon attack gesture over the pose", add, -150, -300)
+		kv3.set(&an, "m_baseInput", kv3.clone(pose))
+		kv3.set(&an, "m_additiveInput", connection(damp))
+		kv3.set(&an, "m_timingBehavior", kv3.make_string("UseChild1"))
+		kv3.set(&an, "m_flTimingBlend", kv3.make_double(0.5))
+		kv3.set(&an, "m_footMotionTiming", kv3.make_string("Child1"))
+		kv3.set(&an, "m_bResetBase", kv3.make_bool(false))
+		kv3.set(&an, "m_bResetAdditive", kv3.make_bool(false))
+		kv3.set(&an, "m_bApplyChannelsSeparately", kv3.make_bool(true))
+		kv3.set(&an, "m_bModelSpace", kv3.make_bool(false))
+		add_node(nodes, add, an)
+		pose = connection(add)
+	}
+	// The hold: its sequence, or the graph's own pose.
+	idle_input := pose
+	if overlay.idle != "" {
+		idle_input = connection(sequence_node(nodes, &next_id, &used, overlay.idle, true, 0))
+	}
+	Planned :: struct {
+		state:     i64,
+		input:     kv3.Node,
+		parameter: i64,
+		name:      string,
+	}
+	planned := make([dynamic]Planned, context.temp_allocator)
+	for action, k in overlay.actions {
+		if len(action.sequences) == 0 {
+			continue
+		}
+		_, param_id := parameter(&doc, action.parameter)
+		if param_id < 0 {
+			return "", fmt.aprintf("the graph has no %s parameter", action.parameter)
+		}
+		y := f64(k + 1) * 120
+		input: kv3.Node
+		if len(action.sequences) == 1 {
+			input = connection(sequence_node(nodes, &next_id, &used, action.sequences[0], false, y))
+		} else {
+			children := kv3.make_array()
+			for sequence, j in action.sequences {
+				child := sequence_node(nodes, &next_id, &used, sequence, false, y + f64(j) * 40)
+				append(&children.items, kv_obj(
+					{"m_inputConnection", connection(child)},
+					{"m_name", kv3.make_string("")},
+					{"m_weight", kv3.make_double(1)},
+					{"m_blendTime", kv3.make_double(0.1)},
+				))
+			}
+			id := fresh(&next_id, &used)
+			choice := header("CChoiceAnimNode", action.name, id, -650, y)
+			kv3.set(&choice, "m_children", children)
+			kv3.set(&choice, "m_seed", kv3.make_int(id % 1_000_000_007))
+			kv3.set(&choice, "m_choiceMethod", kv3.make_string("WeightedRandomNoRepeat"))
+			kv3.set(&choice, "m_choiceChangeMethod", kv3.make_string("OnReset"))
+			kv3.set(&choice, "m_blendMethod", kv3.make_string("SingleBlendTime"))
+			kv3.set(&choice, "m_blendTime", kv3.make_double(0.1))
+			kv3.set(&choice, "m_bCrossFade", kv3.make_bool(false))
+			kv3.set(&choice, "m_bResetChosen", kv3.make_bool(true))
+			kv3.set(&choice, "m_bDontResetSameSelection", kv3.make_bool(false))
+			add_node(nodes, id, choice)
+			input = connection(id)
+		}
+		append(&planned, Planned{fresh(&next_id, &used), input, param_id, action.name})
+	}
 	// Without clips the overlay only puts the hands back on their targets
 	// (the character's attack gestures move the arms after its own IK).
 	held := pose
@@ -638,6 +744,32 @@ overlay_character_graph1 :: proc(graph: string, overlay: Character_Overlay, allo
 		add_node(nodes, mask, bm)
 		held = connection(mask)
 	}
+	// The hands closed on the weapon over the clips' fingers.
+	if overlay.grip_pose != "" && overlay.grip_weights != "" {
+		frame := fresh(&next_id, &used)
+		f := header("CSingleFrameAnimNode", "Hands closed on the weapon", frame, -150, 360)
+		kv3.set(&f, "m_sequenceName", kv3.make_string(overlay.grip_pose))
+		kv3.set(&f, "m_nFrameIndex", kv3.make_int(0))
+		kv3.set(&f, "m_tagSpans", kv3.make_array())
+		add_node(nodes, frame, f)
+		mask := fresh(&next_id, &used)
+		bm := header("CBoneMaskAnimNode", "Fingers closed on the weapon", mask, 0, 240)
+		kv3.set(&bm, "m_weightListName", kv3.make_string(overlay.grip_weights))
+		kv3.set(&bm, "m_inputConnection1", kv3.clone(held))
+		kv3.set(&bm, "m_inputConnection2", connection(frame))
+		kv3.set(&bm, "m_blendSpace", kv3.make_string("BlendSpace_Parent"))
+		kv3.set(&bm, "m_bUseBlendScale", kv3.make_bool(false))
+		kv3.set(&bm, "m_blendValueSource", kv3.make_string("Parameter"))
+		kv3.set(&bm, "m_blendParameter", kv_id(4294967295))
+		kv3.set(&bm, "m_timingBehavior", kv3.make_string("UseChild1"))
+		kv3.set(&bm, "m_flTimingBlend", kv3.make_double(0.5))
+		kv3.set(&bm, "m_flRootMotionBlend", kv3.make_double(0))
+		kv3.set(&bm, "m_footMotionTiming", kv3.make_string("Child1"))
+		kv3.set(&bm, "m_bResetChild1", kv3.make_bool(false))
+		kv3.set(&bm, "m_bResetChild2", kv3.make_bool(false))
+		add_node(nodes, mask, bm)
+		held = connection(mask)
+	}
 	selector :: proc(name: string, id: i64, children: []kv3.Node, source: string, bool_param, enum_param: i64, x: f64) -> kv3.Node {
 		s := header("CSelectorAnimNode", name, id, x, 0)
 		list := kv3.make_array()
@@ -662,10 +794,12 @@ overlay_character_graph1 :: proc(graph: string, overlay: Character_Overlay, allo
 		kv3.set(&s, "m_intParamNames", kv3.make_array())
 		return s
 	}
-	// The hands back on the helper's targets, each while its IK is enabled.
+	// The hands back on their targets, each while the helper enables its IK:
+	// the firing hand first, then the support hand, whose attachment target
+	// rides the firing hand.
 	for hand in ([2]struct {
 			side, chain, bone: string,
-		}{{"left", "left_arm_IK", "hand_L_IK_target"}, {"right", "right_arm_IK", "hand_R_IK_target"}}) {
+		}{{"right", "right_arm_IK", "hand_R_IK_target"}, {"left", "left_arm_IK", "hand_L_IK_target"}}) {
 		_, enabled := parameter(&doc, strings.concatenate({"ik.hand_", hand.side, ".enabled"}, context.temp_allocator))
 		_, position := parameter(&doc, strings.concatenate({"ik.hand_", hand.side, ".position"}, context.temp_allocator))
 		_, rotation := parameter(&doc, strings.concatenate({"ik.hand_", hand.side, ".rotation"}, context.temp_allocator))
@@ -678,8 +812,13 @@ overlay_character_graph1 :: proc(graph: string, overlay: Character_Overlay, allo
 		kv3.set(&n, "m_ikChainName", kv3.make_string(hand.chain))
 		kv3.set(&n, "m_endEffectorType", kv3.make_string("IkEndEffector_Bone"))
 		kv3.set(&n, "m_endEffectorAttachmentName", kv3.make_string(""))
-		kv3.set(&n, "m_targetType", kv3.make_string("IkTarget_Parameter_ModelSpace"))
-		kv3.set(&n, "m_attachmentName", kv3.make_string(""))
+		if hand.side == "left" && overlay.left_attachment != "" {
+			kv3.set(&n, "m_targetType", kv3.make_string("IkTarget_Attachment"))
+			kv3.set(&n, "m_attachmentName", kv3.make_string(overlay.left_attachment))
+		} else {
+			kv3.set(&n, "m_targetType", kv3.make_string("IkTarget_Parameter_ModelSpace"))
+			kv3.set(&n, "m_attachmentName", kv3.make_string(""))
+		}
 		kv3.set(&n, "m_targetBoneName", kv3.make_string(hand.bone))
 		kv3.set(&n, "m_targetParam", kv_id(position))
 		kv3.set(&n, "m_bMatchTargetOrientation", kv3.make_bool(true))
@@ -692,7 +831,7 @@ overlay_character_graph1 :: proc(graph: string, overlay: Character_Overlay, allo
 	// The weapon's holdtype plays the overlay, every other the graph.
 	children := make([]kv3.Node, options, context.temp_allocator)
 	for &c, i in children {
-		c = i == overlay.hold_type ? held : pose
+		c = i == overlay.hold_type ? held : base_pose
 	}
 	by_hold := fresh(&next_id, &used)
 	add_node(nodes, by_hold, selector("Weapon holdtype", by_hold, children, "SelectionSource_Enum", 4294967295, holdtype_id, 400))

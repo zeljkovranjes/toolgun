@@ -599,6 +599,7 @@ grip_options :: proc(session: ^Weapon_Session, fast: bool) -> weapon.Grip_Option
 	o.index_on_trigger = session.setup.index_on_trigger
 	o.wrist_preference = session.setup.ik.wrist_preference
 	o.fast = fast
+	o.keep_support = session.setup.stock_style == .Melee2H || session.setup.stock_style == .Polearm || session.setup.stock_style == .CarryTwoHanded
 	session.grips.right = session.setup.primary.preset
 	session.grips.left = ""
 	if sup, has := session.setup.support.?; has {
@@ -870,17 +871,17 @@ put_text :: proc(b: ^Bake, relative, text: string) {
 	arm_put_text(&b.files, join({b.assets, relative}), text)
 }
 
-@(private = "file")
+@(private)
 put_bytes :: proc(b: ^Bake, relative: string, data: []byte) {
 	arm_put(&b.files, join({b.assets, relative}), data)
 }
 
-@(private = "file")
+@(private)
 to_model_xform :: proc(x: weapon.XForm) -> model.Transform {
 	return {x.pos, quaternion(w = x.rot.w, x = x.rot.x, y = x.rot.y, z = x.rot.z), {1, 1, 1}}
 }
 
-@(private = "file")
+@(private)
 export_skeleton_of :: proc(s: ^weapon.Skeleton) -> model.Skeleton {
 	bones := make([]model.Bone, len(s.bones), context.temp_allocator)
 	for b, i in s.bones {
@@ -1516,13 +1517,14 @@ weapon_prefab :: proc(session: ^Weapon_Session, prefab, name, model_path, sequen
 }
 
 // The character holding the weapon: its renderer with bone objects down to
-// the hold bone, the weapon there, the holdtype set and the support hand
-// on the weapon through CitizenAnimationHelper. With the weapon moved in
-// the hand by the user, the firing hand reaches it through the helper too,
-// to a target on the chest where the preview's hand holds it. When the body
-// plays third-person clips the hold bone is a plain object at its rest under
-// its parent (the hand): the clips, made for other rigs, move hold_R away
-// from the hand.
+// the hold bone's parent (the firing hand), the weapon there where the hold
+// bone held it in the solve, the holdtype set and the support hand on the
+// weapon through CitizenAnimationHelper. With the weapon moved in the hand by
+// the user, the firing hand reaches it through the helper too, to a target on
+// the chest where the preview's hand holds it. The weapon hangs from a plain
+// object, not from the animated hold bone: other rigs' clips and the
+// Citizen's launcher reload move hold_R off the hand (7.5 in), and its bind
+// pose is not where the animations hold it (4.5 in off the Citizen's fist).
 @(private = "file")
 character_prefab :: proc(session: ^Weapon_Session, prefab, name, model_path, sequence, body_model: string) -> string {
 	c := session.character
@@ -1531,8 +1533,7 @@ character_prefab :: proc(session: ^Weapon_Session, prefab, name, model_path, seq
 	for x := hold; x >= 0; x = c.skeleton.bones[x].parent {
 		inject_at(&chain, 0, x)
 	}
-	_, clips, _ := weapon_character_overlay(&session.setup, false)
-	fixed_hold := body_model != "" && len(clips) > 0
+	hold_local := weapon_hold_local(session)
 	follow := weapon_offset_moved(session.setup.ik.weapon_offset)
 	anchor := follow ? weapon_right_anchor(session) : -1
 	holder := weapon_holder(session, prefab, name, model_path, sequence, make(jsondoc.Array))
@@ -1546,8 +1547,8 @@ character_prefab :: proc(session: ^Weapon_Session, prefab, name, model_path, seq
 			wrist := weapon.compose(weapon.compose(posed[hold], session.grip.weapon_in_hold), session.grip.right.wrist)
 			append(&children, game_object(guid(prefab, "ik right target"), "ik_target_hand_R", weapon.to_local(posed[anchor], wrist), make(jsondoc.Array), make(jsondoc.Array)))
 		}
-		if bone == hold && fixed_hold {
-			node = game_object(guid(prefab, "weapon hold"), "weapon_hold", c.skeleton.bones[bone].rest, make(jsondoc.Array), children)
+		if bone == hold {
+			node = game_object(guid(prefab, "weapon hold"), "weapon_hold", hold_local, make(jsondoc.Array), children)
 			continue
 		}
 		node = game_object(guid(prefab, c.skeleton.bones[bone].name), c.skeleton.bones[bone].name, c.skeleton.bones[bone].rest, make(jsondoc.Array), children)
@@ -1595,6 +1596,18 @@ character_prefab :: proc(session: ^Weapon_Session, prefab, name, model_path, seq
 	append(&children, node)
 	root := game_object(body_go, strings.concatenate({name, " (", weapon.CHARACTER_NAMES[c.kind], ")"}, context.temp_allocator), weapon.XFORM_IDENTITY, components, children)
 	return prefab_document(root)
+}
+
+// The hold bone in its parent (the firing hand) as the grip was solved, in
+// the character's hold pose: where the prefab hangs the weapon and the body
+// model puts the support hand's target.
+@(private)
+weapon_hold_local :: proc(session: ^Weapon_Session) -> weapon.XForm {
+	hold := session.rig.hold_bone
+	if session.has_grip && hold < len(session.grip.posed.locals) {
+		return session.grip.posed.locals[hold]
+	}
+	return session.character.skeleton.bones[hold].rest
 }
 
 // The viewmodel: the model placed so the player's eye is the prefab's
