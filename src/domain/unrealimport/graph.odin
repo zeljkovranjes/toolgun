@@ -117,10 +117,12 @@ Value :: struct {
 @(private)
 Function_Frame :: struct {
 	graph:  ^unreal.Graph,
-	// The call's inputs as values, by the function's FunctionInput order.
+	// The call's inputs as values in its own order, each one's FunctionInput
+	// Id (see function_entry) and whether it was given (else its preview
+	// applies).
 	inputs: []Value,
+	ids:    []string,
 	given:  []bool,
-	// Whether each input was given (else its preview applies).
 	memo:   map[string]Value,
 }
 
@@ -960,6 +962,24 @@ function_nodes :: proc(g: ^unreal.Graph, class: string) -> []string {
 	return names[:]
 }
 
+// The function's FunctionInput or FunctionOutput node a call's entry stands
+// for. The call keeps the function's entries in its own order (its
+// OutputIndex counts in it) with each one's Id, which Unreal matches them by;
+// an entry without an Id takes its place in the function's order.
+@(private)
+function_entry :: proc(g: ^unreal.Graph, class: string, ids: []string, index: int) -> string {
+	if index < len(ids) && ids[index] != "" {
+		for name, node in g.nodes {
+			if node.class == class && unreal.node_text(node, "Id") == ids[index] {
+				return name
+			}
+		}
+		return ""
+	}
+	nodes := function_nodes(g, class)
+	return index < len(nodes) ? nodes[index] : ""
+}
+
 @(private)
 call_function :: proc(b: ^Baker, frame: ^Function_Frame, n: unreal.Graph_Node, output: int) -> Value {
 	fg := function_graph(b, n)
@@ -976,19 +996,19 @@ call_function :: proc(b: ^Baker, frame: ^Function_Frame, n: unreal.Graph_Node, o
 			given[i] = true
 		}
 	}
-	sub := Function_Frame{graph = fg, inputs = inputs, given = given, memo = make(map[string]Value, 32, context.temp_allocator)}
-	outputs := function_nodes(fg, "FunctionOutput")
-	if output >= len(outputs) {
+	ids := unreal.node_list_texts(n, "FunctionInputs", "ExpressionInputId", context.temp_allocator)
+	sub := Function_Frame{graph = fg, inputs = inputs, given = given, ids = ids, memo = make(map[string]Value, 32, context.temp_allocator)}
+	target := function_entry(fg, "FunctionOutput", unreal.node_list_texts(n, "FunctionOutputs", "ExpressionOutputId", context.temp_allocator), output)
+	if target == "" {
 		return scalar(0)
 	}
-	return evaluate_node(b, &sub, outputs[output], 0)
+	return evaluate_node(b, &sub, target, 0)
 }
 
 @(private)
 function_input :: proc(b: ^Baker, frame: ^Function_Frame, name: string, n: unreal.Graph_Node) -> Value {
-	inputs := function_nodes(frame.graph, "FunctionInput")
-	for candidate, i in inputs {
-		if candidate == name && i < len(frame.given) && frame.given[i] {
+	for i in 0 ..< len(frame.given) {
+		if frame.given[i] && function_entry(frame.graph, "FunctionInput", frame.ids, i) == name {
 			return frame.inputs[i]
 		}
 	}
