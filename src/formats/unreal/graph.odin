@@ -210,6 +210,17 @@ node_function_inputs :: proc(n: Graph_Node, allocator := context.allocator) -> (
 	return
 }
 
+// A text field of each entry in a list (a function call's FunctionInputs'
+// ExpressionInputId, its FunctionOutputs' ExpressionOutputId): "" when absent.
+node_list_texts :: proc(n: Graph_Node, key: string, field: string, allocator := context.allocator) -> []string {
+	list := array(n.properties[key])
+	out := make([]string, len(list), allocator)
+	for v, i in list {
+		out[i] = text(object(v)[field])
+	}
+	return out
+}
+
 // Inputs kept in a list (Custom's Inputs, Switch's, ...): each one's wire.
 node_list_inputs :: proc(n: Graph_Node, key: string, field: string, allocator := context.allocator) -> (wires: []Graph_Input, wired: []bool) {
 	list := array(n.properties[key])
