@@ -470,12 +470,13 @@ it saves nothing beyond the noise) and its SSIM and PSNR against High; --tune
 moves the values one step by what each tier saves and how far it looks from
 High. --materials points the project's .vmat files at the tiered shader.
 
-setup sets s&box up when none is found: through Steam (on Linux with Proton),
-or from source with --source (cloned into --folder; by default the checkout
-of a source build toolgun finds, else ~/sbox-public).
+setup sets s&box up when none is found: through Steam (its native build on
+Linux), or from source with --source (cloned into --folder; by default the
+checkout of a source build toolgun finds, else ~/sbox-public).
 With an install it puts right what keeps it from running, as doctor --fix
 does. --dry-run prints the plan; --no-hook clears .NET variables from Steam's
-launch options with env -u rather than toolgun's run.
+launch options for the Windows build under Proton with env -u rather than
+toolgun's run.
 
 project move copies a project to a fast local disk (into --to, ~/sbox-projects
 by default), checks the copy file by file, and leaves a link at the old path,
