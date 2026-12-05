@@ -473,3 +473,59 @@ shader_quality_bench_savings :: proc(t: ^testing.T) {
 	testing.expect(t, !settled && len(changes) > 0, "tuning moves a tier")
 	testing.expectf(t, plan.parts[0].values[.Low] > 4, "Low went up toward High, it is %d", plan.parts[0].values[.Low])
 }
+
+// A parallax loop inside an optional feature, and a base colour read always:
+// a tier with the feature off keeps the base colour's read and drops the
+// parallax from both rows, a tier with it on counts the parallax at its steps.
+@(private = "file")
+FEATURE_PARALLAX :: `HEADER
+{
+	Description = "test";
+}
+FEATURES
+{
+	Feature( F_PARALLAX, 0..1, "Parallax" );
+}
+PS
+{
+	StaticCombo( S_PARALLAX, F_PARALLAX, Sys( ALL ) );
+	Texture2D g_tColor < Attribute( "Color" ); >;
+	Texture2D g_tHeight < Attribute( "Height" ); >;
+
+	float2 ParallaxUv( float2 uv )
+	{
+		for ( int pomStep = 0; pomStep < 64; pomStep++ )
+		{
+			uv += g_tHeight.Sample( g_sAniso, uv ).r * 0.01;
+		}
+		return uv;
+	}
+
+	float4 MainPs( PixelInput i ) : SV_Target0
+	{
+		float2 uv = i.vTexCoord;
+		#if ( S_PARALLAX )
+			uv = ParallaxUv( uv );
+		#endif
+		return g_tColor.Sample( g_sAniso, uv );
+	}
+}
+`
+
+@(test)
+shader_quality_feature_costs_are_consistent :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	p: sq.Program
+	append(&p.units, hlsl.parse(FEATURE_PARALLAX, "/project/Assets/shaders/pom.shader"))
+	append(&p.own, true)
+	a := sq.analyse(&p)
+	plan := sq.make_plan(&a, "/project/Assets/shaders/pom.shader", nil)
+	costs := sq.tier_costs(&p, &a, plan)
+	testing.expect_value(t, costs[.High].taps, 65)
+	testing.expect_value(t, costs[.High].iterations, 64)
+	for tier in ([?]sq.Tier{.Lowest, .Low}) {
+		// F_PARALLAX is off below Medium by default: only the base colour is read.
+		testing.expectf(t, costs[tier].taps == 1 && costs[tier].iterations == 0, "%v: %d reads, %d loop passes with the parallax off", tier, costs[tier].taps, costs[tier].iterations)
+	}
+	testing.expectf(t, costs[.Medium].taps == 1 + costs[.Medium].iterations && costs[.Medium].iterations < 64, "Medium: %d reads for %d parallax passes", costs[.Medium].taps, costs[.Medium].iterations)
+}

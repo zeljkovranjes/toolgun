@@ -339,7 +339,7 @@ tier_costs :: proc(program: ^Program, analysis: ^Analysis, plan: Plan) -> (costs
 	}
 	for t in Tier {
 		ctx := Context{program = program, cost = make(map[string]Cost, context.temp_allocator), visiting = make(map[string]bool, context.temp_allocator), override = make(map[[2]int]int, context.temp_allocator)}
-		off_taps := 0
+		off_taps, off_passes := 0, 0
 		// The tier's counts first: a feature's or helper's reads are what they
 		// cost with the loops in them already at this tier.
 		for pp in plan.parts {
@@ -371,7 +371,9 @@ tier_costs :: proc(program: ^Program, analysis: ^Analysis, plan: Plan) -> (costs
 				}
 				#partial switch p.kind {
 				case .Feature:
-					off_taps += feature_cost(&ctx, p.combo).taps
+					off := feature_cost(&ctx, p.combo)
+					off_taps += off.taps
+					off_passes += off.iterations
 				case .Helper:
 					// A tier on the twin reads the twin's, not the helper's, per call.
 					for h in HELPER_TWINS {
@@ -384,8 +386,11 @@ tier_costs :: proc(program: ^Program, analysis: ^Analysis, plan: Plan) -> (costs
 				}
 			}
 		}
+		// What a turned-off feature reads and loops is gone from both rows, its
+		// parallax with it: the two stay consistent.
 		c := function_cost(&ctx, analysis.entry)
 		c.taps = max(0, c.taps - off_taps)
+		c.iterations = max(0, c.iterations - off_passes)
 		costs[t] = c
 	}
 	return
@@ -1102,7 +1107,9 @@ feature_cost :: proc(ctx: ^Context, combo: string) -> (c: Cost) {
 	for &u, ui in ctx.program.units {
 		for r in u.regions {
 			if (r.directive == "if" || r.directive == "elif") && word_in(r.condition, combo) >= 0 {
-				c.taps += region_cost(ctx, ui, r).taps
+				region := region_cost(ctx, ui, r)
+				c.taps += region.taps
+				c.iterations += region.iterations
 			}
 		}
 	}
@@ -1152,6 +1159,7 @@ region_cost :: proc(ctx: ^Context, ui: int, r: hlsl.Region) -> (c: Cost) {
 		if reads_of(call.name) == 0 && call.object == "" {
 			inner := function_cost(ctx, call.name)
 			c.taps += inner.taps
+			c.iterations += inner.iterations
 		}
 	}
 	return
