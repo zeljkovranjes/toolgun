@@ -483,8 +483,9 @@ shader_quality_convars_fall_back_to_high :: proc(t: ^testing.T) {
 }
 
 // A bench where Low draws the same as High and Lowest saves: the shader's pass
-// is found against the frame without it, Low is reported as saving nothing
-// measurable, Lowest as saving, and tuning puts Low back toward High.
+// is found against the frame without it (its own, not the noisier Forward
+// segment around it), Low is reported as saving nothing measurable, Lowest as
+// saving, and tuning puts Low back toward High.
 @(test)
 shader_quality_bench_savings :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
@@ -497,7 +498,7 @@ shader_quality_bench_savings :: proc(t: ^testing.T) {
 	}
 	one :: proc(name: string, tier: int, effect: f64, series: proc(f64, f64) -> string) -> string {
 		other := series(2.0, 0.05)
-		pass := effect > 0 ? fmt.tprintf(",\"Frame/Forward/Shader\":[%s]", series(effect, 0.02)) : ""
+		pass := effect > 0 ? fmt.tprintf(",\"Frame/Forward\":[%s],\"Frame/Forward/Shader\":[%s]", series(effect + 0.4, 0.3), series(effect, 0.02)) : ""
 		return fmt.tprintf("{{\"name\":\"%s\",\"tier\":%d,\"frames\":200,\"image\":\"\",\"busy\":[%s],\"passes\":{{\"Frame/Shadows\":[%s]%s}}}}", name, tier, series(2.0 + effect, 0.05), other, pass)
 	}
 	text := fmt.tprintf("{{\"shader\":\"x_quality.shader\",\"width\":1920,\"height\":1080,\"when\":\"now\",\"cases\":[%s,%s,%s,%s,%s,%s]}}", one("high", 3, 1.0, series), one("medium", 2, 0.8, series), one("low", 1, 1.0, series), one("lowest", 0, 0.5, series), one("off", -1, 0, series), one("high_again", 3, 1.001, series))

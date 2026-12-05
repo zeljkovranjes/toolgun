@@ -359,8 +359,9 @@ read_bench :: proc(text: string, allocator := context.allocator) -> (bench: Benc
 
 // The shader's passes: those whose time differs between High and the frame
 // without the shader (else Lowest) by more than 0.002 ms and four standard
-// errors; of nested ones only the outermost, so nothing counts twice. Each
-// case's effect is their time added up frame by frame.
+// errors; of nested ones only the innermost (the Sky pass, not the segment
+// around it), so nothing counts twice and a parent's other children add no
+// noise. Each case's effect is their time added up frame by frame.
 measure_passes :: proc(bench: ^Bench) {
 	high := bench_case(bench, 3)
 	base := bench_case(bench, -1)
@@ -384,11 +385,11 @@ measure_passes :: proc(bench: ^Bench) {
 			}
 		}
 		for path in changed {
-			inner := false
+			outer := false
 			for other in changed {
-				inner ||= len(other) < len(path) && strings.has_prefix(path, other) && path[len(other)] == '/'
+				outer ||= len(other) > len(path) && strings.has_prefix(other, path) && other[len(path)] == '/'
 			}
-			if !inner {
+			if !outer {
 				append(&bench.passes, strings.clone(path))
 			}
 		}
