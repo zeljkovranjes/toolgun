@@ -31,6 +31,7 @@ Godot_Job_Kind :: enum u8 {
 	Mesh,
 	Shape,
 	Grid,
+	Rig,
 }
 
 @(private)
@@ -61,6 +62,8 @@ Godot_Job :: struct {
 	// Mesh: per surface, the renderer's material (Nil for the mesh's own).
 	materials: []gi.Material_Ref,
 	grid:      Godot_Grid,
+	// Rig: the node's path in the scene file path (from its root).
+	node:      string,
 	error:     string,
 }
 
@@ -270,6 +273,64 @@ request_grid_model :: proc(im: ^Godot_Import, t: ^gi.Tree, node: int) -> string 
 		}
 	}
 	return job_vmdl(im, im.jobs[i])
+}
+
+// A skeleton built in a scene with its AnimationPlayer's clips (Godot 3's
+// characters) as one model, rooted at node; written once for the scene file
+// it comes from, however many scenes instance it.
+@(private)
+request_rig_model :: proc(im: ^Godot_Import, t: ^gi.Tree, node: int) -> (vmdl_path: string, sequence: string) {
+	n := &t.nodes[node]
+	from := n.from
+	if from == "" {
+		return "", ""
+	}
+	// Its path from the root of the file it comes from.
+	parts := make([dynamic]string, context.temp_allocator)
+	for i := node; i >= 0; i = t.nodes[i].parent {
+		p := t.nodes[i].parent
+		if p < 0 || t.nodes[p].from != from {
+			break
+		}
+		append(&parts, t.nodes[i].name)
+	}
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, ".")
+	#reverse for p in parts {
+		strings.write_byte(&b, '/')
+		strings.write_string(&b, p)
+	}
+	path := strings.to_string(b)
+	key := strings.concatenate({"rig:", from, "#", path}, context.temp_allocator)
+	asset := godot_mirror(im, from)
+	if len(parts) > 0 {
+		asset = strings.concatenate({asset, "_", gi.safe_name(n.name, context.temp_allocator)}, context.temp_allocator)
+	}
+	i, added := add_godot_job(im, key, {kind = .Rig, asset = asset, path = strings.clone(from, im.src.allocator), node = strings.clone(path, im.src.allocator)})
+	walk :: proc(im: ^Godot_Import, t: ^gi.Tree, i: int, added: bool, sequence: ^string) {
+		n := &t.nodes[i]
+		switch n.type {
+		case "MeshInstance3D":
+			if added {
+				if mb, has := gi.prop(n, "mesh"); has {
+					if r, ok := gi.resolve(im.loader, mb.file, mb.value); ok {
+						register_mesh_materials(im, r, node_material_refs(n))
+					}
+				}
+			}
+		case "AnimationPlayer":
+			if sequence^ == "" {
+				sequence^ = sequence_name(gd.as_text(gi.prop_value(n, "autoplay")))
+			}
+		}
+		for c in n.children {
+			if t.nodes[c].model == "" {
+				walk(im, t, c, added, sequence)
+			}
+		}
+	}
+	walk(im, t, node, added, &sequence)
+	return job_vmdl(im, im.jobs[i]), strings.clone(sequence, im.src.allocator)
 }
 
 @(private = "file")
@@ -533,6 +594,8 @@ write_godot_jobs :: proc(im: ^Godot_Import, progress: ^Progress) {
 			write_shape(im, job)
 		case .Grid:
 			write_grid(im, job)
+		case .Rig:
+			write_rig(im, job)
 		}
 		if job.error != "" {
 			sync.mutex_lock(&im.lock)
@@ -648,7 +711,7 @@ write_godot_model :: proc(im: ^Godot_Import, job: ^Godot_Job, skeleton: model.Sk
 	write_job_vmdl(im, job, out)
 	// A humanoid skeleton (Godot's retargeted bone names, or one the
 	// Retargeter recognises) becomes a Retargeter preset.
-	if im.request.presets && job.kind == .Whole && has_bones {
+	if im.request.presets && (job.kind == .Whole || job.kind == .Rig) && has_bones {
 		mapping, _ := domain.detect_mapping(sk, nil)
 		mapped := 0
 		for b in mapping.bones {
@@ -681,7 +744,30 @@ write_whole :: proc(im: ^Godot_Import, job: ^Godot_Job) {
 		job.error = "holds no node"
 		return
 	}
-	m := gi.build_model(im.loader, &tree, root, ms.file.doc.major, context.temp_allocator)
+	write_built(im, job, gi.build_model(im.loader, &tree, root, ms.file.doc.major, context.temp_allocator))
+}
+
+// A skeleton built in a scene and its clips: the scene file instanced on
+// its own and built from the rig's node.
+@(private = "file")
+write_rig :: proc(im: ^Godot_Import, job: ^Godot_Job) {
+	file := godot_file(im.s, im.src, job.path)
+	if file == nil {
+		job.error = "its scene cannot be read"
+		return
+	}
+	tree, root := gi.instance_scene(im.loader, file, context.temp_allocator)
+	node := gi.node_at(&tree, root, job.node)
+	if node < 0 {
+		job.error = fmt.aprintf("%s is not in the scene", job.node, allocator = im.src.allocator)
+		return
+	}
+	write_built(im, job, gi.build_model(im.loader, &tree, node, file.doc.major, context.temp_allocator))
+}
+
+// A model built from a tree: its material slots to the import's materials.
+@(private = "file")
+write_built :: proc(im: ^Godot_Import, job: ^Godot_Job, m: gi.Model) {
 	for n in m.notes {
 		godot_note(im, "%s: %s", job.path, n)
 	}

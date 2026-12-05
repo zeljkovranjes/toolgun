@@ -35,6 +35,10 @@ Models :: struct {
 	shape:      proc(data: rawptr, shape: Res) -> string,
 	// A GridMap's cells as one model: its .vmdl ("" when it draws nothing).
 	grid:       proc(data: rawptr, t: ^Tree, node: int) -> string,
+	// A skeleton built in a scene (Godot 3's characters) with the clips of
+	// the AnimationPlayer beside it, as one model rooted at node: its .vmdl
+	// and the clip it plays first.
+	rig:        proc(data: rawptr, t: ^Tree, node: int) -> (vmdl: string, sequence: string),
 }
 
 Convert_Options :: struct {
@@ -66,6 +70,46 @@ Converter :: struct {
 	options: Convert_Options,
 	out:     ^Converted,
 	main_camera: bool,
+	// Inside a rig made one model: its meshes and clips are in it.
+	in_rig:  bool,
+}
+
+// Whether a node roots a skeleton built in the scene that its own
+// AnimationPlayer (a child) moves: the player and enemy of Godot 3's
+// platformer. Model files are rigs of their own (their node's model).
+@(private)
+is_rig_root :: proc(t: ^Tree, node: int) -> bool {
+	clips := false
+	for c in t.nodes[node].children {
+		n := &t.nodes[c]
+		if n.type != "AnimationPlayer" {
+			continue
+		}
+		for p in n.props {
+			if strings.has_prefix(p.name, "anims/") || strings.has_prefix(p.name, "libraries") {
+				clips = true
+			}
+		}
+	}
+	if !clips {
+		return false
+	}
+	has_skeleton :: proc(t: ^Tree, i: int) -> bool {
+		n := &t.nodes[i]
+		if n.model != "" {
+			return false
+		}
+		if n.type == "Skeleton3D" {
+			return true
+		}
+		for c in n.children {
+			if has_skeleton(t, c) {
+				return true
+			}
+		}
+		return false
+	}
+	return has_skeleton(t, node)
 }
 
 // Nodes left out with their children: 2D and UI.
@@ -153,9 +197,20 @@ convert_node :: proc(c: ^Converter, index: int, parent: int, path: string) {
 			c.out.renderers += 1
 		}
 	}
+	rig_here := false
+	if !c.in_rig && c.models.rig != nil && is_rig_root(c.t, index) {
+		if vmdl, sequence := c.models.rig(c.models.data, c.t, index); vmdl != "" {
+			type, props := importer.skinned_renderer(vmdl, sequence)
+			importer.add_component(t, o, type, props)
+			c.out.renderers += 1
+			c.in_rig, rig_here = true, true
+		}
+	}
 	switch n.type {
 	case "MeshInstance3D":
-		mesh_renderer(c, index, o)
+		if !c.in_rig {
+			mesh_renderer(c, index, o)
+		}
 	case "CSGBox3D", "CSGSphere3D", "CSGCylinder3D", "CSGTorus3D", "CSGMesh3D", "CSGPolygon3D", "CSGCombiner3D":
 		append(&c.out.unsupported, Unsupported{here, fmt.aprintf("%s (CSG: bake it to a mesh in Godot)", n.type)})
 	case "Camera3D":
@@ -189,7 +244,7 @@ convert_node :: proc(c: ^Converter, index: int, parent: int, path: string) {
 		environment(c, index, o, here)
 	case "Node3D", "Node", "Skeleton3D", "StaticBody3D", "CharacterBody3D", "Area3D", "AnimatableBody3D", "Marker3D", "BoneAttachment3D", "RemoteTransform3D", "":
 	case "AnimationPlayer":
-		if n.parent >= 0 && c.t.nodes[n.parent].model == "" {
+		if n.parent >= 0 && c.t.nodes[n.parent].model == "" && !c.in_rig {
 			append(&c.out.unsupported, Unsupported{here, "AnimationPlayer (its clips play on the model they came with)"})
 		}
 	case:
@@ -197,6 +252,9 @@ convert_node :: proc(c: ^Converter, index: int, parent: int, path: string) {
 	}
 	for child in n.children {
 		convert_node(c, child, o, here)
+	}
+	if rig_here {
+		c.in_rig = false
 	}
 }
 

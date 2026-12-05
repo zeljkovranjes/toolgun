@@ -332,6 +332,10 @@ import_godot_tree :: proc(im: ^Godot_Import, a: importer.Asset) {
 			im := (^Godot_Import)(data)
 			return request_grid_model(im, t, node)
 		},
+		rig = proc(data: rawptr, t: ^gi.Tree, node: int) -> (string, string) {
+			im := (^Godot_Import)(data)
+			return request_rig_model(im, t, node)
+		},
 	}
 	scene := a.kind == .Scene
 	converted := gi.convert(im.loader, &tree, root, models, {scene = scene, physical_light = im.src.physical_light}, im.src.allocator)
