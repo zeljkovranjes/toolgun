@@ -519,7 +519,7 @@ resize :: proc(src: Image, width, height: int, kind: Pixel_Kind, allocator := co
 	return out
 }
 
-// Takes the light and dark patches wider than about a quarter of the tile
+// Takes the light and dark patches wider than about an eighth of the tile
 // out of a tiling colour map, in place: each pixel's linear colour times the
 // map's mean brightness over its neighbourhood's (a wrap-around blur, three
 // box passes). A scan's patches line up into a grid when a terrain repeats
@@ -556,7 +556,7 @@ flatten_patches :: proc(img: Image) {
 	}
 }
 
-// Takes the tilt and the slopes wider than about a quarter of the tile out
+// Takes the tilt and the slopes wider than about an eighth of the tile out
 // of a tiling normal map, in place: each pixel's slopes (x/z, y/z) minus
 // their wrap-around blur, as flatten_patches does for colour. A scan's
 // normal map often leans one way on average (Poly Haven's rock_04 by about
@@ -597,8 +597,8 @@ flatten_slopes :: proc(img: Image) {
 }
 
 // Blurs a w by h grid of values in place, wrapping at the edges as a tile
-// does: three box passes of 1/8 of the side, a blur of about 1/16 (its
-// sigma).
+// does: three box passes of 1/16 of the side, a blur of about 1/32 (its
+// sigma). Coarser (1/16) left a 2 m repeat's seams and lattice visible.
 @(private)
 blur_wrapped :: proc(values: []f32, w, h: int) {
 	tmp := make([]f32, max(w, h), context.temp_allocator)
@@ -618,7 +618,7 @@ blur_wrapped :: proc(values: []f32, w, h: int) {
 			values[start + i * stride] = tmp[i]
 		}
 	}
-	rx, ry := max(1, w / 16), max(1, h / 16)
+	rx, ry := max(1, w / 32), max(1, h / 32)
 	for _ in 0 ..< 3 {
 		for y in 0 ..< h {
 			box(values, y * w, 1, w, rx, tmp)

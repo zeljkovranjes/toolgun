@@ -20,8 +20,8 @@ Job :: struct {
 	// Colour keeps the opacity map in alpha (decals).
 	keep_alpha:      bool,
 	bake_tint:       bool,
-	// Terrain colour and normal: patches and slopes wider than a quarter
-	// tile evened out, and the normal map's tilt.
+	// Terrain colour and normal: patches and slopes wider than an eighth of
+	// the tile evened out, and the normal map's tilt.
 	flatten:         bool,
 	normal_mode:     Normal_Mode,
 	convention:      Normal_Convention,
