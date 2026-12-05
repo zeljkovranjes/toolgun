@@ -62,6 +62,11 @@ rig_hand_prior_warmup :: proc(p: ^Rig_Hand_Prior) {
 	}
 	p.started = true
 	sync.wait_group_add(&p.loading, 1)
+	// The thread frees itself after its procedure returns, when whoever
+	// waited for the model may have finished and freed its allocator (a
+	// test's arena): it lives on the heap. On macOS the waiter wakes ahead
+	// of this low-priority thread, so its arena was often gone first.
+	context.allocator = runtime.heap_allocator()
 	thread.create_and_start_with_data(p, proc(data: rawptr) {
 		p := (^Rig_Hand_Prior)(data)
 		model, error := p.services.inference.load_hand_model(p.folder)
@@ -71,8 +76,9 @@ rig_hand_prior_warmup :: proc(p: ^Rig_Hand_Prior) {
 		p.loaded = true
 		// Closed while it loaded: nothing else will release it.
 		orphan := p.disposed && p.active == 0
-		sync.unlock(&p.lock)
+		// Done under the lock: once it is released, a destroy may free p.
 		sync.wait_group_done(&p.loading)
+		sync.unlock(&p.lock)
 		if orphan {
 			release_hand_prior(p)
 		}
