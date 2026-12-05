@@ -357,7 +357,9 @@ Qem :: struct {
 @(private = "file")
 QEM_BORDER_WEIGHT :: 10.0
 
-@(private = "file")
+// The quadric of a plane ax+by+cz+d=0 (upper triangle of its 4x4 outer
+// product); shared with the LOD simplifier (lod_simplify.odin).
+@(private)
 qem_plane :: #force_inline proc "contextless" (a, b, c, d: f64) -> [10]f64 {
 	return {a * a, a * b, a * c, a * d, b * b, b * c, b * d, c * c, c * d, d * d}
 }
@@ -367,7 +369,7 @@ qem_det :: #force_inline proc "contextless" (m: [10]f64, a11, a12, a13, a21, a22
 	return m[a11] * m[a22] * m[a33] + m[a13] * m[a21] * m[a32] + m[a12] * m[a23] * m[a31] - m[a13] * m[a22] * m[a31] - m[a11] * m[a23] * m[a32] - m[a12] * m[a21] * m[a33]
 }
 
-@(private = "file")
+@(private)
 qem_vertex_error :: #force_inline proc "contextless" (q: [10]f64, p: [3]f32) -> f64 {
 	x, y, z := f64(p.x), f64(p.y), f64(p.z)
 	return q[0] * x * x + 2 * q[1] * x * y + 2 * q[2] * x * z + 2 * q[3] * x + q[4] * y * y + 2 * q[5] * y * z + 2 * q[6] * y + q[7] * z * z + 2 * q[8] * z + q[9]

@@ -27,6 +27,8 @@ format_name :: proc(kind: domain.Model_Format) -> string {
 		return "RenderWare"
 	case .ANT:
 		return "EA ANT"
+	case .OBJ:
+		return "OBJ"
 	}
 	return ""
 }

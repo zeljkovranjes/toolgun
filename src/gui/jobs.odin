@@ -81,6 +81,10 @@ Job_Kind :: enum {
 	// Ragdoll and hitboxes: a model read and mapped; a ragdoll written.
 	Ragdoll_Open,
 	Ragdoll_Write,
+	// LODs and collision: a model read; levels and collision made; written.
+	Lod_Open,
+	Lod_Build,
+	Lod_Write,
 	// What moving a project would do; moving it.
 	Move_Plan,
 	Move,
@@ -156,6 +160,7 @@ Job :: struct {
 	// The Weapon Importer's inputs and results.
 	weapon:            Weapon_Job,
 	ragdoll:           Ragdoll_Job,
+	lod:               Lod_Job,
 	move:      usecases.Move_Options,
 	move_plan: usecases.Move_Plan,
 
@@ -389,6 +394,8 @@ job_run :: proc(job: ^Job) {
 		weapon_job_run(job, s)
 	case .Ragdoll_Open, .Ragdoll_Write:
 		ragdoll_job_run(job, s)
+	case .Lod_Open, .Lod_Build, .Lod_Write:
+		lod_job_run(job, s)
 	case .Smart_Port:
 		job.smartport_result, job.error = usecases.smartport_port(s, job.smartport_request, &job.smartport)
 		job.ok = job.error == ""

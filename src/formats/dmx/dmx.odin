@@ -966,6 +966,9 @@ read_mesh :: proc(shape: Shape, joint_bone: []int, materials: ^[dynamic]model.Ma
 	normal_index := ints_of(get(state, "normal$0Indices"))
 	uvs := floats_of(get(state, "texcoord$0"))
 	uv_index := ints_of(get(state, "texcoord$0Indices"))
+	// v grows downwards unless flipVCoordinates says it grows up (Valve's
+	// own files); the model's grows downwards.
+	flip_v := bool_of(get(state, "flipVCoordinates"))
 	// Older files say jointWeights/jointIndices, newer ones blendweights$0/blendindices$0.
 	weights := floats_of(get(state, "jointWeights"))
 	joint_list := ints_of(get(state, "jointIndices"))
@@ -1005,7 +1008,7 @@ read_mesh :: proc(shape: Shape, joint_bone: []int, materials: ^[dynamic]model.Ma
 		}
 		if mesh.uvs != nil {
 			if ui := int(uv_index[c]); ui >= 0 && ui < len(uvs) / 2 {
-				mesh.uvs[c] = {uvs[ui * 2], 1 - uvs[ui * 2 + 1]}
+				mesh.uvs[c] = {uvs[ui * 2], flip_v ? 1 - uvs[ui * 2 + 1] : uvs[ui * 2 + 1]}
 			}
 		}
 		if skinned {
