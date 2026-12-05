@@ -134,9 +134,11 @@ face_landmarks_detect :: proc(head: ^Face_Head) -> (markers: Face_Markers, notes
 		outline_r, ok_r = eyeball_outline(head, front, skin[:], .Eye_Right, eye_radius)
 		lids_found = ok_l && ok_r
 		if !lids_found {
-			// The skin's front at the eyeballs' sides.
-			outline_l = {plus = surface_front(head, skin[:], eye_l + {eye_radius * 0.95, 0, 0}, eye_radius * 0.15), minus = surface_front(head, skin[:], eye_l - {eye_radius * 0.95, 0, 0}, eye_radius * 0.15)}
-			outline_r = {plus = surface_front(head, skin[:], eye_r + {eye_radius * 0.95, 0, 0}, eye_radius * 0.15), minus = surface_front(head, skin[:], eye_r - {eye_radius * 0.95, 0, 0}, eye_radius * 0.15)}
+			// The eye's own bounds (a painted or flat eye on a coarse
+			// face): its sides and its top and bottom.
+			outline_l = part_outline(head, .Eye_Left)
+			outline_r = part_outline(head, .Eye_Right)
+			lids_found = true
 		}
 		eyes_found = true
 		notes.eyes = "eyeballs"
@@ -287,7 +289,18 @@ face_landmarks_detect :: proc(head: ^Face_Head) -> (markers: Face_Markers, notes
 		}
 	}
 	mouth_y := nose.y - d * 0.5
-	if !mouth_found {
+	if painted, painted_ok := painted_mouth(head, x0, eye_y, d); !mouth_found && painted_ok {
+		// A mouth laid on the face as its own part (a coarse, painted
+		// face): its ends, top and bottom.
+		o := part_outline_of(head, painted)
+		set(&markers, .Mouth_Left, o.plus)
+		set(&markers, .Mouth_Right, o.minus)
+		set(&markers, .Lip_Upper, o.top)
+		set(&markers, .Lip_Lower, o.bottom)
+		notes.mouth = "a mouth part"
+		mouth_found = true
+		mouth_y = (o.plus.y + o.minus.y) * 0.5
+	} else if !mouth_found {
 		// The slit: the deepest narrow crease in the skin's front below the
 		// nose (both lips stand ahead of it) that runs out to both sides,
 		// followed sideways to the mouth's corners.
@@ -324,6 +337,15 @@ face_landmarks_detect :: proc(head: ^Face_Head) -> (markers: Face_Markers, notes
 			set(&markers, .Mouth_Right, best_ends[1])
 			notes.mouth = "lip crease"
 		} else {
+			// Nothing marks the mouth: three fifths of the way from the
+			// eyes down to the face's lowest front point.
+			chin_y := nose.y
+			for i in midline {
+				if q := head.points[i]; q.y < chin_y && q.z > head.center.z {
+					chin_y = q.y
+				}
+			}
+			mouth_y = eye_y + (chin_y - eye_y) * 0.6
 			half := d * 0.42
 			set(&markers, .Mouth_Left, surface_front(head, skin[:], {x0 + half, mouth_y, 0}, w * 0.04))
 			set(&markers, .Mouth_Right, surface_front(head, skin[:], {x0 - half, mouth_y, 0}, w * 0.04))
@@ -586,6 +608,57 @@ points_outline :: proc(head: ^Face_Head, points: []i32) -> (o: Eye_Outline) {
 	return
 }
 
+// The outline of a part from its bounds: the middle of its sides, top and
+// bottom, at the front of its points there.
+@(private = "file")
+part_outline :: proc(head: ^Face_Head, part: Face_Part) -> (o: Eye_Outline) {
+	low, high := [3]f32{math.F32_MAX, math.F32_MAX, math.F32_MAX}, [3]f32{-math.F32_MAX, -math.F32_MAX, -math.F32_MAX}
+	for p, i in head.points {
+		if head.part[i] == part {
+			low, high = linalg.min(low, p), linalg.max(high, p)
+		}
+	}
+	return bounds_outline(low, high)
+}
+
+// The same for one component.
+@(private = "file")
+part_outline_of :: proc(head: ^Face_Head, component: int) -> Eye_Outline {
+	c := head.components[component]
+	return bounds_outline(c.low, c.high)
+}
+
+@(private = "file")
+bounds_outline :: proc(low, high: [3]f32) -> (o: Eye_Outline) {
+	mid := (low + high) * 0.5
+	o.plus = {high.x, mid.y, high.z}
+	o.minus = {low.x, mid.y, high.z}
+	o.top = {mid.x, high.y, high.z}
+	o.bottom = {mid.x, low.y, high.z}
+	return
+}
+
+// A mouth laid on a face as its own part: on the skin (not named), on the
+// midline well below the eyes, wider than tall, as wide as a mouth.
+@(private = "file")
+painted_mouth :: proc(head: ^Face_Head, x0, eye_y, d: f32) -> (best: int, ok: bool) {
+	w := head.width
+	best = -1
+	for c, i in head.components {
+		e := c.high - c.low
+		if c.part != .Attached || c.by_name || abs(c.center.x - x0) > w * 0.06 || c.center.y > eye_y - d * 0.45 || c.center.y < eye_y - d * 2 {
+			continue
+		}
+		if e.x < w * 0.1 || e.x > w * 0.6 || e.y > e.x * 0.8 || c.center.z < head.center.z {
+			continue
+		}
+		if best < 0 || e.x > head.components[best].high.x - head.components[best].low.x {
+			best = i
+		}
+	}
+	return best, best >= 0
+}
+
 // The outline of an eyeball's visible part (seen from the front, not behind
 // the skin), on the skin around it: the lids' edges.
 @(private = "file")
@@ -608,7 +681,14 @@ eyeball_outline :: proc(head: ^Face_Head, front: ^Front_Grid, skin: []i32, part:
 	if o.plus.x - o.minus.x < radius * 0.3 {
 		return
 	}
-	o.plus, o.minus = skin_near(head, skin, o.plus), skin_near(head, skin, o.minus)
-	o.top, o.bottom = skin_near(head, skin, o.top), skin_near(head, skin, o.bottom)
+	// On the skin where a skin point lies close; a coarse face keeps the
+	// eyeball's own outline.
+	near :: proc(head: ^Face_Head, skin: []i32, p: [3]f32, reach: f32) -> [3]f32 {
+		q := skin_near(head, skin, p)
+		return linalg.length(q - p) <= reach ? q : p
+	}
+	reach := (o.plus.x - o.minus.x) * 0.2
+	o.plus, o.minus = near(head, skin, o.plus, reach), near(head, skin, o.minus, reach)
+	o.top, o.bottom = near(head, skin, o.top, reach), near(head, skin, o.bottom, reach)
 	return o, true
 }

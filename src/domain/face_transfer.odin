@@ -71,6 +71,8 @@ Face_Transfer :: struct {
 	unmatched:                f32,
 	shapes:                   []Face_Target_Shape,
 	correspond_seconds:       f64,
+	// Of which the non-rigid fit.
+	fit_seconds:              f64,
 	factor_seconds:           f64,
 	solve_seconds:            f64,
 	free_points:              int,
@@ -259,7 +261,9 @@ face_transfer :: proc(
 			append(&marker_targets, result.target_markers[l].position * unit)
 		}
 	}
+	fit_start := time.tick_now()
 	fitted, fit_ok := face_nricp(warped, skin_triangles[:], skin_offsets, skin_list, skin_boundary, &target_tree, target.boundary, marker_points[:], marker_targets[:], face_nricp_default(workers), context.temp_allocator)
+	result.fit_seconds = time.duration_seconds(time.tick_since(fit_start))
 	if !fit_ok {
 		return result, "fitting the source onto the target failed (the solve did not converge): check the markers"
 	}
@@ -344,6 +348,8 @@ face_transfer :: proc(
 		result.rim_pairs[k] = {r.point, r.source}
 	}
 	rim_moves := make([][][3]f32, len(shapes), context.temp_allocator)
+	edges := lid_edges(source, result.source_markers)
+	closures := make([]Face_Lid_Closure, len(shapes), context.temp_allocator)
 	for shape, si in shapes {
 		source_point_deltas(source, source_meshes, shape, point_delta)
 		g := make([]matrix[3, 3]f64, len(target.triangles), context.temp_allocator)
@@ -366,6 +372,7 @@ face_transfer :: proc(
 			g[i] = (1 / f64(to - from)) * sum
 		}
 		gradients[si] = g
+		closures[si] = lid_closure(edges, point_delta)
 		moves := make([][3]f32, len(rims), context.temp_allocator)
 		for r, k in rims {
 			moves[k] = r.scale * (similarity.scale * (similarity.rotation * point_delta[r.source]))
@@ -423,9 +430,17 @@ face_transfer :: proc(
 	solve_shapes(&system, target, gradients, rims, rim_moves, displacement)
 	destroy_system(&system)
 	result.solve_seconds = time.duration_seconds(time.tick_since(solve_start))
-
-	// The parts that are not skin.
+	// The lids turn over the eyes; then the parts that are not skin, and
+	// the parts on the lids turn with them.
+	openings := lid_openings(target)
+	for si in 0 ..< len(shapes) {
+		lids_close(target, &openings, closures[si], displacement[si], .Skin)
+		untangle(target, displacement[si])
+	}
 	carry_parts(&result, source_meshes, shapes, similarity, displacement)
+	for si in 0 ..< len(shapes) {
+		lids_close(target, &openings, closures[si], displacement[si], .Attached)
+	}
 
 	// Back to each mesh's vertices, in the file's frame.
 	result.shapes = make([]Face_Target_Shape, len(shapes))

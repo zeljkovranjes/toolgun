@@ -187,7 +187,7 @@ face_transfer_command :: proc(s: usecases.Services, args: []string) -> int {
 	}
 	if timing {
 		fmt.println()
-		fmt.printfln("open %.3f s, fit and pair %.3f s, factor %.3f s (%d points), %d shapes solved in %.3f s, write %.3f s, total %.3f s", source.seconds + target.seconds, t.correspond_seconds, t.factor_seconds, t.free_points, len(t.shapes), t.solve_seconds, written.seconds, time.duration_seconds(time.tick_since(start)))
+		fmt.printfln("open %.3f s, fit and pair %.3f s (fit %.3f s), factor %.3f s (%d points), %d shapes solved in %.3f s, write %.3f s, total %.3f s", source.seconds + target.seconds, t.correspond_seconds, t.fit_seconds, t.factor_seconds, t.free_points, len(t.shapes), t.solve_seconds, written.seconds, time.duration_seconds(time.tick_since(start)))
 	}
 	return EXIT_OK
 }

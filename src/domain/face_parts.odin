@@ -304,3 +304,79 @@ face_quality_words :: proc(q: Face_Shape_Quality, allocator := context.allocator
 	counted(&parts, q.lids_in_eyes, "eyelid point inside an eye", "eyelid points inside the eyes")
 	return strings.join(parts[:], ", ", allocator)
 }
+
+// Smooths a shape's skin where it turns triangles over: the points of each
+// turned triangle and their neighbours take the mean of their neighbours'
+// moves, a step at a time, and later steps also ease those points back
+// towards rest, keeping the step with the fewest turned over (none, mostly).
+// Where the transfer creases a small feature (thin triangles along closed
+// lips), this keeps the skin whole and leaves the rest of the shape as it was.
+@(private)
+untangle :: proc(target: ^Face_Head, d: [][3]f32) {
+	turned :: proc(target: ^Face_Head, d: [][3]f32, t: [3]i32) -> bool {
+		a, b, c := target.points[t[0]], target.points[t[1]], target.points[t[2]]
+		n0 := linalg.cross(b - a, c - a)
+		n1 := linalg.cross(b + d[t[1]] - a - d[t[0]], c + d[t[2]] - a - d[t[0]])
+		return linalg.dot(n0, n1) < 0
+	}
+	region := make([]bool, len(target.points), context.temp_allocator)
+	next := make([][3]f32, len(target.points), context.temp_allocator)
+	best: [][3]f32
+	best_count := max(int)
+	for step in 0 ..< 40 {
+		count := 0
+		for t in target.triangles {
+			if target.part[t[0]] != .Skin || d[t[0]] == {} && d[t[1]] == {} && d[t[2]] == {} {
+				continue
+			}
+			if turned(target, d, t) {
+				count += 1
+				for k in 0 ..< 3 {
+					region[t[k]] = true
+					for j in face_neighbors_of(target, int(t[k])) {
+						if target.part[j] == .Skin {
+							region[j] = true
+						}
+					}
+				}
+			}
+		}
+		if count < best_count {
+			if best == nil {
+				if count == 0 {
+					return
+				}
+				best = make([][3]f32, len(d), context.temp_allocator)
+			}
+			copy(best, d)
+			best_count = count
+		}
+		if count == 0 {
+			break
+		}
+		for &inside, i in region {
+			next[i] = d[i]
+			if !inside {
+				continue
+			}
+			inside = false
+			mean: [3]f32
+			n := 0
+			for j in face_neighbors_of(target, i) {
+				if target.part[j] == .Skin {
+					mean += d[j]
+					n += 1
+				}
+			}
+			if n > 0 {
+				next[i] = d[i] * 0.5 + mean / f32(n) * 0.5
+			}
+			// Smoothing alone cannot part triangles pressed flat: ease them.
+			if step >= 10 {
+				next[i] *= 0.85
+			}
+		}
+		copy(d, next)
+	}
+	copy(d, best)
+}

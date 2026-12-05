@@ -119,9 +119,11 @@ Face_Head :: struct {
 	// The head's bounds in the canonical frame.
 	low, high:  [3]f32,
 	// Per side (left, right), the eye's centre of turning and radius in the
-	// canonical frame (zero without an eye).
+	// canonical frame (zero without an eye), and whether the eye is a ball
+	// (a sphere fits it) rather than a flat or painted shape.
 	eye_centers: [2][3]f32,
 	eye_radii:   [2]f32,
+	eye_round:   [2]bool,
 }
 
 // The canonical frame of a file whose up axis is up and whose face looks
@@ -338,7 +340,7 @@ face_head_make :: proc(meshes: []Mesh, materials: []Material, options: Face_Head
 	}
 	head.front = options.front
 	if head.front == .Auto {
-		head.front = find_front(points[:], components[:], options.skeleton, options.up)
+		head.front = find_front(points[:], components[:], meshes, options.skeleton, options.up)
 	}
 	head.rotation = face_frame(options.up, head.front)
 	head.origin = 0
@@ -646,7 +648,7 @@ classify_parts :: proc(head: ^Face_Head, overrides: []Face_Part_Override) -> boo
 		p = head.components[head.component[i]].part
 	}
 	for side in 0 ..< 2 {
-		head.eye_centers[side], head.eye_radii[side] = eye_center(head, side == 0 ? .Eye_Left : .Eye_Right)
+		head.eye_centers[side], head.eye_radii[side], head.eye_round[side] = eye_center(head, side == 0 ? .Eye_Left : .Eye_Right)
 	}
 	return head.height > 0
 }
@@ -770,10 +772,10 @@ eye_like :: proc(head: ^Face_Head, front: ^Front_Grid, component: int) -> bool {
 }
 
 // An eye's centre of turning and radius: the sphere through its largest
-// part's points; a flat part (a painted disc) turns about a point behind
-// it by its half width.
+// part's points (round); a flat part (a painted disc) turns about a point
+// behind it by its half width.
 @(private = "file")
-eye_center :: proc(head: ^Face_Head, part: Face_Part) -> (center: [3]f32, radius: f32) {
+eye_center :: proc(head: ^Face_Head, part: Face_Part) -> (center: [3]f32, radius: f32, round: bool) {
 	largest := -1
 	for c, i in head.components {
 		if c.part == part && (largest < 0 || c.points > head.components[largest].points) {
@@ -805,14 +807,14 @@ eye_center :: proc(head: ^Face_Head, part: Face_Part) -> (center: [3]f32, radius
 		}
 	}
 	if abs(linalg.determinant(ata)) < 1e-30 {
-		return fallback, half
+		return fallback, half, false
 	}
 	s := linalg.inverse(ata) * atb
 	r2 := s[3] + s[0] * s[0] + s[1] * s[1] + s[2] * s[2]
 	if r2 <= 0 || math.sqrt(r2) > f64(half) * 1.6 {
-		return fallback, half
+		return fallback, half, false
 	}
-	return c.center + {f32(s[0]), f32(s[1]), f32(s[2])}, f32(math.sqrt(r2))
+	return c.center + {f32(s[0]), f32(s[1]), f32(s[2])}, f32(math.sqrt(r2)), true
 }
 
 // Splits named teeth into upper and lower by height once the mouth line is
@@ -834,12 +836,13 @@ face_assign_mouth_parts :: proc(head: ^Face_Head, mouth: [3]f32, mouth_width: f3
 	}
 }
 
-// The way the face looks: where a skeleton's toes point from its feet, else
-// the eyes' side when eyes are named, else the side the nose sticks out on
-// (the midline's front ahead of the cheeks' at mid-head), the denser half of
-// the head breaking a tie.
+// The way the face looks: where a skeleton's toes point from its feet (the
+// toe bones, else the skin the feet carry, which reaches further forward
+// than back), else the eyes' side when eyes are named, else the side the
+// nose sticks out on (the midline's front ahead of the cheeks' at mid-head),
+// the denser half of the head breaking a tie.
 @(private = "file")
-find_front :: proc(points: [][3]f32, components: []Face_Component, skeleton: ^Skeleton, up: Up_Axis) -> Face_Front {
+find_front :: proc(points: [][3]f32, components: []Face_Component, meshes: []Mesh, skeleton: ^Skeleton, up: Up_Axis) -> Face_Front {
 	fronts := fronts_for(up)
 	y := face_up_vector(up)
 	low, high := [3]f32{math.F32_MAX, math.F32_MAX, math.F32_MAX}, [3]f32{-math.F32_MAX, -math.F32_MAX, -math.F32_MAX}
@@ -872,14 +875,44 @@ find_front :: proc(points: [][3]f32, components: []Face_Component, skeleton: ^Sk
 				count += 1
 			}
 		}
-		// No toes: a foot bone points along its own Y axis (Blender's and
-		// Mixamo's bones do), forward and down from the ankle.
+		// No toe bones: the skin each foot bone (and the bones under it)
+		// carries lies mostly ahead of its ankle.
 		if count < 2 {
 			ahead, count = {}, 0
 			for b, i in skeleton.bones {
-				if lower := lower_name(b.name); contains_word(lower, "foot") && !contains_word(lower, "pole") {
-					d := linalg.quaternion128_mul_vector3(world[i].rotation, [3]f32{0, 1, 0})
-					ahead += d - y * linalg.dot(d, y)
+				lower := lower_name(b.name)
+				if !contains_word(lower, "foot") || contains_word(lower, "pole") || contains_word(lower, "ik") {
+					continue
+				}
+				under := make([]bool, len(skeleton.bones), context.temp_allocator)
+				under[i] = true
+				for c, k in skeleton.bones {
+					if c.parent >= 0 && under[c.parent] {
+						under[k] = true
+					}
+				}
+				sum: [3]f32
+				carried := 0
+				for m in meshes {
+					if len(m.joints) != len(m.positions) {
+						continue
+					}
+					for v in 0 ..< len(m.positions) {
+						w: f32 = 0
+						for k in 0 ..< 4 {
+							if int(m.joints[v][k]) < len(under) && under[m.joints[v][k]] {
+								w += m.weights[v][k]
+							}
+						}
+						if w >= 0.5 {
+							sum += m.positions[v]
+							carried += 1
+						}
+					}
+				}
+				if carried >= 4 {
+					d := sum / f32(carried) - world[i].translation
+					ahead += linalg.normalize0(d - y * linalg.dot(d, y))
 					count += 1
 				}
 			}

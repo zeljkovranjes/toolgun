@@ -103,6 +103,13 @@ face_nricp :: proc(
 	// A little pull towards where each point is keeps parts the target
 	// does not reach solvable.
 	hold: f64 = 1e-6
+	// The pattern never changes: the ordering and the factor's structure
+	// are found once and only the numbers are factored again.
+	factor: Rig_Cholesky
+	planned := false
+	defer if planned {
+		rig_cholesky_destroy(&factor)
+	}
 	for alpha_f, step in options.stiffness {
 		alpha := f64(alpha_f)
 		beta := step < len(options.markers) ? f64(options.markers[step]) : 0
@@ -154,12 +161,20 @@ face_nricp :: proc(
 					}
 				}
 			}
-			factor, factored := rig_cholesky_make(points, offsets, list, weights, diagonal, options.workers)
+			factored: bool
+			if !planned {
+				factor, factored = rig_cholesky_make(points, offsets, list, weights, diagonal, options.workers, keep_plan = true)
+				planned = factored
+				if factored {
+					for node, k in factor.order {
+						position[node] = i32(k)
+					}
+				}
+			} else {
+				factored = rig_cholesky_refactor(&factor, offsets, list, weights, diagonal, options.workers)
+			}
 			if !factored {
 				return deformed, false
-			}
-			for node, k in factor.order {
-				position[node] = i32(k)
 			}
 			// Right-hand sides, in factor order.
 			for i in 0 ..< n {
@@ -175,7 +190,6 @@ face_nricp :: proc(
 				}
 			}
 			rig_cholesky_solve(&factor, rhs)
-			rig_cholesky_destroy(&factor)
 			moved: f32 = 0
 			for i in 0 ..< n {
 				p: [3]f64
