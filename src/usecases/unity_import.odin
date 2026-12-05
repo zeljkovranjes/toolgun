@@ -103,9 +103,11 @@ Unity_Import :: struct {
 	job_of:       map[string]int,
 	// The asset being converted, for the report.
 	current:      string,
-	// The clip files (.anim) chosen: their humanoid clips also go onto every
-	// chosen prefab with a human avatar, as Unity plays any humanoid clip on
-	// any humanoid.
+	// The clip files (.anim) chosen by id: their humanoid clips also go onto
+	// every chosen prefab with a human avatar, as Unity plays any humanoid
+	// clip on any humanoid. A whole source (--all) leaves them to the
+	// Animators that play them: every clip on every humanoid prefab of a
+	// game is clips times prefabs (one emote mod's went past 8 GB).
 	chosen_clips: [dynamic]string,
 }
 
@@ -182,7 +184,7 @@ unity_import :: proc(s: Services, src: ^Unity_Source, request: Unity_Import_Requ
 	}
 	for i in chosen {
 		a := src.catalog.assets[i]
-		if a.kind == .Animation && strings.has_suffix(strings.to_lower(a.path, context.temp_allocator), ".anim") {
+		if len(request.assets) > 0 && a.kind == .Animation && strings.has_suffix(strings.to_lower(a.path, context.temp_allocator), ".anim") {
 			append(&im.chosen_clips, a.id)
 		}
 	}
