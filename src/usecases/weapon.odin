@@ -196,6 +196,20 @@ weapon_read :: proc(s: Services, path: string, allocator := context.allocator, a
 		return session, asset_error
 	}
 	session.asset = asset
+	// Materials with no texture and no colour of their own (exporters leave a
+	// flat grey or white; the CC0 P90's have neither, nor UVs) take a colour
+	// from their names as their .vmat's tint: they drew white. A texture
+	// found for them later (beside the file, a texture set) still wins.
+	for m, k in session.asset.mesh.materials {
+		if !weapon.material_is_blank(m) || k >= len(session.source_of) || session.source_of[k] < 0 || session.source_of[k] >= len(source) {
+			continue
+		}
+		if sm := &source[session.source_of[k]]; sm.color_texture == "" {
+			guess := weapon.material_by_name(m)
+			sm.color_factor = guess.base_color.xyz
+			sm.roughness_factor, sm.metallic_factor = guess.roughness, guess.metalness
+		}
+	}
 	if input.kind == .Fbx && animation_files {
 		weapon_merge_animation_files(s, &session.asset, path)
 	}
