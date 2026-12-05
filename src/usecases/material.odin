@@ -1123,6 +1123,43 @@ write_models :: proc(s: Services, session: ^Material_Session, request: Material_
 		plan_of[i] = at
 		at += 1
 	}
+	// Unity gives a model's materials the project's .mat of the same name
+	// (Material Naming "By Base Texture/Material Name", search Everywhere),
+	// or MODEL-MATERIAL: those win over the model's own, the nearest first.
+	unity_plans := make(map[string][dynamic]int, 16, context.temp_allocator)
+	for i, p in plan_of {
+		m := session.materials[i]
+		if m.format == .Unity {
+			key := strings.to_lower(m.name, context.temp_allocator)
+			list := unity_plans[key]
+			append(&list, p)
+			unity_plans[key] = list
+		}
+	}
+	unity_plan :: proc(plans: map[string][dynamic]int, result: ^Material_Result, model, name: string) -> (plan: int, found: bool) {
+		keys := [2]string{strings.to_lower(name, context.temp_allocator), strings.to_lower(fmt.tprintf("%s-%s", filepath.stem(model), name), context.temp_allocator)}
+		for key in keys {
+			list, ok := plans[key]
+			if !ok {
+				continue
+			}
+			best := -1
+			for p in list {
+				shared := 0
+				source := result.batch.plans[p].material.source
+				for shared < min(len(source), len(model)) && source[shared] == model[shared] {
+					shared += 1
+				}
+				if shared > best {
+					best, plan, found = shared, p, true
+				}
+			}
+			if found {
+				return
+			}
+		}
+		return
+	}
 	taken := make(map[string]bool, 16, context.temp_allocator)
 	for model_entry in session.models {
 		remaps := make([dynamic]vmdl.Material_Remap, context.temp_allocator)
@@ -1130,6 +1167,9 @@ write_models :: proc(s: Services, session: ^Material_Session, request: Material_
 			p, ok := plan_of[index]
 			if !ok {
 				continue
+			}
+			if u, unity := unity_plan(unity_plans, result, model_entry.path, model_entry.names[k]); unity {
+				p = u
 			}
 			plan := result.batch.plans[p]
 			if plan.resolved.target == .Terrain || plan.resolved.target == .Decal {
