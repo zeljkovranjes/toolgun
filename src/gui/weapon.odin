@@ -1,6 +1,7 @@
 package main
 
 import "core:fmt"
+import "core:math"
 import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
@@ -100,6 +101,9 @@ Weapon_State :: struct {
 	// The weapon's offset fields, and the read they were filled from.
 	offset:     [6]Field,
 	offset_for: ^Job,
+	// The Size row's length field (inches), and the read it was filled from.
+	length:     Field,
+	size_for:   ^Job,
 	last_tick:  u64,
 }
 
@@ -680,6 +684,8 @@ weapon_page_weapon :: proc() {
 	}
 	if session := weapon_session(); session != nil {
 		divider()
+		weapon_size_row(session)
+		divider()
 		if column(SPACE_2) {
 			if panel_heading("What was found") {}
 			a := session.analysis
@@ -697,6 +703,77 @@ weapon_page_weapon :: proc() {
 		}
 		weapon_checks(session)
 	}
+}
+
+// The weapon's size: its length typed in, a scale slider around the
+// automatic size, Auto, and what the automatic size is measured against.
+// Each change reads the weapon again at the new size, hands, grip points,
+// eye and attachments with it, and the preview follows.
+@(private = "file")
+weapon_size_row :: proc(session: ^usecases.Weapon_Session) {
+	s := &app.weapon
+	t := ui.theme
+	a := session.analysis
+	setup := &session.setup
+	// The length at the setup's scale: a change shows before its read lands.
+	per_scale := weapon.analysis_length(a) / max(a.scale, 1e-6)
+	length := per_scale * setup.scale
+	if s.size_for != s.shown {
+		s.size_for = s.shown
+		if v, ok := strconv.parse_f32(strings.trim_space(field_text(&s.length))); !ok || abs(v - length) > 0.05 {
+			field_set(&s.length, fmt.tprintf("%.1f", length))
+		}
+	}
+	if column(SPACE_2) {
+		if panel_heading("Size") {}
+		if row(SPACE_2) {
+			label("Length", t.text_muted, SIZE_SMALL, wrap = .None)
+			typed, ok := strconv.parse_f32(strings.trim_space(field_text(&s.length)))
+			ok &&= typed >= 1 && typed <= 1000
+			if clay.UI()({layout = {sizing = {fixed(72), fit()}}}) {
+				if field("weapon-length", &s.length, "in", invalid = !ok) && ok && per_scale > 1e-6 {
+					weapon_scale_set(setup, typed / per_scale)
+				}
+			}
+			label(fmt.tprintf("in, scale %.3g", setup.scale), t.text_muted, SIZE_SMALL, wrap = .None)
+		}
+		// Half to twice the automatic size, even steps of size along it.
+		auto := a.auto_scale > 1e-6 ? a.auto_scale : 1
+		at := clamp((math.log2(setup.scale / auto) + 1) / 2, 0, 1)
+		if row(SPACE_2) {
+			if v, changed := slider("weapon-scale", at); changed {
+				weapon_scale_set(setup, auto * math.pow(2, v * 2 - 1))
+				field_set(&s.length, fmt.tprintf("%.1f", per_scale * setup.scale))
+			}
+			if button("weapon-scale-auto", "Auto", enabled = setup.scale_manual) {
+				setup.scale_manual = false
+				weapon_setup_changed()
+			}
+		}
+		if setup.scale_manual {
+			muted(fmt.tprintf("Set by hand. Automatic: %.3g, %s.", a.auto_scale, a.auto_scale_reason), SIZE_SMALL)
+		} else {
+			muted(fmt.tprintf("Automatic: %s.", a.scale_reason), SIZE_SMALL)
+		}
+		fits := [2]string{"Real-world size", "Fit to character"}
+		fit := int(setup.scale_fit)
+		if segmented("weapon-scale-fit", fits[:], &fit) {
+			setup.scale_fit = weapon.Scale_Fit(fit)
+			weapon_setup_changed()
+		}
+		muted("Real-world size gives the weapon a typical length for its type. Fit to character grows or shrinks that by how the character's hands compare with a real person's (the Human's): the Citizen's are bigger.", SIZE_SMALL)
+	}
+}
+
+// The weapon set to a scale by hand, the placements made by hand moved
+// with it, and read again.
+weapon_scale_set :: proc(setup: ^weapon.Weapon_Setup, scale: f32) {
+	if !(scale > 1e-4) || abs(scale - setup.scale) <= 1e-5 * setup.scale {
+		return
+	}
+	weapon.setup_rescale(setup, scale / setup.scale)
+	setup.scale, setup.scale_manual = scale, true
+	weapon_setup_changed()
 }
 
 // Rows of choices, columns at a time, one of them chosen.

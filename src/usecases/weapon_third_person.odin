@@ -20,6 +20,7 @@ import "core:strings"
 
 import "../domain"
 import weapon "../domain/weapon"
+import "../formats/dmx"
 import "../formats/kv3"
 import "../formats/resource"
 import "../formats/vmdl"
@@ -33,6 +34,17 @@ WEAPON_CHARACTER_GRAPHS := [weapon.Character_Kind]string {
 	.Citizen = "models/citizen/citizen.vanmgrph",
 	.Human   = "models/citizen_human/animgraphs/human.vanmgrph",
 }
+
+// The body model's support hand target (an attachment on the firing hand)
+// and the hands closed on the weapon (a single-frame sequence over the
+// fingers' weight list).
+WEAPON_LEFT_ATTACHMENT :: "wi_hand_L"
+WEAPON_GRIP_POSE :: "wi_grip"
+WEAPON_GRIP_WEIGHTS :: "wi_grip_fingers"
+// A launcher's fire gesture: the character's own, at a quarter of its
+// strength (whole, it tips the launcher up by 45 degrees).
+WEAPON_LAUNCHER_ATTACK :: "RPG_2H_Attack_Standing_01_delta"
+WEAPON_LAUNCHER_ATTACK_WEIGHT :: 0.25
 
 // A project folder (or its .sbproj) as its Assets folder.
 @(private = "file")
@@ -156,8 +168,14 @@ weapon_third_person_retarget :: proc(s: Services, session: ^Weapon_Session, proj
 		}
 	}
 	sources := make([]Batch_Source, len(paths), context.temp_allocator)
+	support, swings_held := weapon_swing_support(session)
 	for p, i in paths {
 		sources[i] = {path = p}
+		// A two-handed melee weapon's swings keep the support hand on the
+		// handle where the arm reaches it.
+		if swings_held && weapon_role_is_attack(weapon.classify_animation(filepath.stem(p), nil, context.temp_allocator).role) {
+			sources[i].support = support
+		}
 	}
 	batch, batch_error := retarget_convert_batch(s, {sources = sources, convert = {target = target, to = out, options = domain.DEFAULT_RETARGET_OPTIONS, dry_run = dry_run}}, engine)
 	if batch_error != "" {
@@ -172,6 +190,11 @@ weapon_third_person_retarget :: proc(s: Services, session: ^Weapon_Session, proj
 		if item.error != "" {
 			append(&out_notes, fmt.aprintf("%s: %s", filepath.base(item.source), item.error))
 			continue
+		}
+		for clip in item.result.converted {
+			if note, ok := support_note(clip, filepath.stem(item.source), support); ok {
+				append(&out_notes, note)
+			}
 		}
 		for clip in item.result.written.clips {
 			guess := weapon.classify_animation(clip.name, nil, context.temp_allocator)
@@ -200,11 +223,41 @@ Body_Clip :: struct {
 	sequence: string,
 }
 
+// The attack roles: what b_attack plays.
+@(private)
+weapon_role_is_attack :: proc(role: weapon.Animation_Role) -> bool {
+	#partial switch role {
+	case .Fire, .Throw, .Use, .Melee:
+		return true
+	}
+	return false
+}
+
+// A two-handed melee weapon's support hand held on the handle in its swings
+// (the stock two-handed swings let go of it): its place on the firing hand,
+// as the body model's attachment has it, and the left arm's length it was
+// measured with. false for a firearm (the graph holds its support hand in
+// the fire state) and a weapon held in one hand.
+@(private)
+weapon_swing_support :: proc(session: ^Weapon_Session) -> (support: domain.Support_Hand_Options, ok: bool) {
+	left, has := session.grip.left.?
+	rig := &session.rig
+	if !session.has_grip || !has || !session.setup.use_support_hand || !rig.has_left || weapon.is_firearm(session.setup.type) {
+		return {}, false
+	}
+	skeleton := &session.character.skeleton
+	hand := skeleton.bones[rig.hold_bone].parent
+	place := weapon.compose(weapon.compose(weapon_hold_local(session), session.grip.weapon_in_hold), left.wrist)
+	rest := skeleton.rest_world
+	l := &rig.left
+	arm := weapon.distance(rest[l.lower_arm].pos, rest[l.upper_arm].pos) + weapon.distance(rest[l.hand].pos, rest[l.lower_arm].pos)
+	return {enabled = true, anchor = skeleton.bones[hand].name, offset = {place.pos, place.rot, {1, 1, 1}}, arm_length = arm}, true
+}
+
 // The weapon's third-person actions played over the character and the clips
 // they play, or false when every action stays the character's graph and no
-// hand needs locking: a support hand on a firearm is held on its target after
-// the character's own gestures (its attack moves the arms after its IK, the
-// left hand left the Remington's pump by up to 6.3 in on each shot).
+// hand needs locking: a support hand is held on its target after the
+// character's own gestures and clips (they move the arms after its IK).
 @(private)
 weapon_character_overlay :: proc(setup: ^weapon.Weapon_Setup, lock_hands: bool) -> (overlay: vmdl.Character_Overlay, clips: []Body_Clip, ok: bool) {
 	used := make([dynamic]Body_Clip, context.temp_allocator)
@@ -240,15 +293,18 @@ weapon_character_overlay :: proc(setup: ^weapon.Weapon_Setup, lock_hands: bool) 
 		overlay.idle = idle[0]
 	}
 	// What the helper's parameters start: an attack (or the throw, or the
-	// use of an item), the reload and the draw.
+	// use of an item), the reload and the draw. A firearm's fire keeps the
+	// support hand on the weapon in the graph; a swing leaves it to its clip
+	// (a two-handed swing's clip holds it on the handle where the arm
+	// reaches: weapon_swing_support), and a throw, a reload and a draw let go.
 	if seq := pick(setup, &used, .Fire, .Throw, .Use, .Melee); len(seq) > 0 {
-		append(&actions, vmdl.Overlay_Action{"Attack", "b_attack", seq})
+		append(&actions, vmdl.Overlay_Action{"Attack", "b_attack", seq, weapon.is_firearm(setup.type)})
 	}
 	if seq := pick(setup, &used, .Reload, .Tactical_Reload, .Empty_Reload); len(seq) > 0 {
-		append(&actions, vmdl.Overlay_Action{"Reload", "b_reload", seq})
+		append(&actions, vmdl.Overlay_Action{"Reload", "b_reload", seq, false})
 	}
 	if seq := pick(setup, &used, .Draw); len(seq) > 0 {
-		append(&actions, vmdl.Overlay_Action{"Draw", "b_deploy", seq})
+		append(&actions, vmdl.Overlay_Action{"Draw", "b_deploy", seq, false})
 	}
 	if overlay.idle == "" && len(actions) == 0 && !lock_hands {
 		return {}, nil, false
@@ -263,15 +319,31 @@ weapon_character_overlay :: proc(setup: ^weapon.Weapon_Setup, lock_hands: bool) 
 // .vanmgrph): "" when every action stays the character's own. The model is
 // the character's own ModelDoc with the graph swapped, the retargeted clips'
 // AnimFiles added and the sequences of other models (the stock animations)
-// retargeted onto it from their compiled clips.
+// retargeted onto it from their compiled clips. A support hand gets its
+// target as an attachment on the firing hand (the graph solves it every
+// tick), clips get the hands closed on the weapon over their fingers, and a
+// launcher gets a damped fire gesture.
 @(private)
 weapon_character_body :: proc(b: ^Bake, engine: string, dry_run: bool) -> (body: string, error: string) {
 	session := b.session
-	_, support := session.grip.left.?
-	lock := session.has_grip && support && session.setup.use_support_hand && weapon.is_firearm(session.setup.type)
-	overlay, clips, ok := weapon_character_overlay(&session.setup, lock)
+	left, support := session.grip.left.?
+	lock := session.has_grip && support && session.setup.use_support_hand
+	launcher := session.setup.type == .Launcher
+	overlay, clips, ok := weapon_character_overlay(&session.setup, lock || launcher)
 	if !ok {
 		return "", ""
+	}
+	if lock {
+		overlay.left_attachment = WEAPON_LEFT_ATTACHMENT
+	}
+	if launcher {
+		overlay.attack_delta = WEAPON_LAUNCHER_ATTACK
+		overlay.attack_weight = WEAPON_LAUNCHER_ATTACK_WEIGHT
+	}
+	grip := session.has_grip && len(clips) > 0 && len(session.grip.posed.locals) == len(session.character.skeleton.bones)
+	if grip {
+		overlay.grip_pose = WEAPON_GRIP_POSE
+		overlay.grip_weights = WEAPON_GRIP_WEIGHTS
 	}
 	if engine == "" {
 		return "", "The third-person animations need the s&box install (the character's model and graph to copy); none was found, so the character plays its own."
@@ -291,13 +363,8 @@ weapon_character_body :: proc(b: ^Bake, engine: string, dry_run: bool) -> (body:
 	if !read_ok {
 		return "", fmt.aprintf("Cannot read %s.", graph_file)
 	}
-	text, graph_error := vmdl.overlay_character_graph1(string(graph_text), overlay, context.temp_allocator)
-	if graph_error != "" {
-		return "", fmt.aprintf("%s: %s", WEAPON_CHARACTER_GRAPHS[c.kind], graph_error)
-	}
 	stem := strings.concatenate({b.folder, "/", b.name, "_", weapon.CHARACTER_NAMES[c.kind], "_body"}, context.temp_allocator)
 	graph := strings.concatenate({stem, ".vanmgrph"}, context.temp_allocator)
-	put_text(b, graph, text)
 
 	// The retargeted clips' model is the character with the clips added: its
 	// AnimFiles come along. The character's own sequences need nothing;
@@ -324,13 +391,31 @@ weapon_character_body :: proc(b: ^Bake, engine: string, dry_run: bool) -> (body:
 		_ = b.s.files.remove_all(join({b.assets, strings.concatenate({stem, "_animations"}, context.temp_allocator)}, context.temp_allocator))
 	}
 	if len(recovered) > 0 && !dry_run {
-		if e := weapon_body_retarget(b, engine, roots[:], character, out, recovered[:]); e != "" {
+		// A two-handed melee weapon's swings keep the support hand on the
+		// handle where the arm reaches it (the graph leaves the hand to the
+		// clip there: forced on, it folded the arm into the back).
+		support, swings_held := weapon_swing_support(session)
+		held := make([dynamic]string, context.temp_allocator)
+		for action in overlay.actions {
+			if swings_held && action.parameter == "b_attack" {
+				append(&held, ..action.sequences)
+			}
+		}
+		holds := make(map[string]f32, 4, context.temp_allocator)
+		if e := weapon_body_retarget(b, engine, roots[:], character, out, recovered[:], held[:], support, &holds); e != "" {
 			return "", e
 		}
+		weapon_keep_two_handed_swings(b, &overlay, holds)
 		model_text, read_ok = b.s.files.read_file(out, context.temp_allocator)
 	} else {
 		model_text, read_ok = b.s.files.read_file(character, context.temp_allocator)
 	}
+	// The graph, with the swings kept (weapon_keep_two_handed_swings).
+	text, graph_error := vmdl.overlay_character_graph1(string(graph_text), overlay, context.temp_allocator)
+	if graph_error != "" {
+		return "", fmt.aprintf("%s: %s", WEAPON_CHARACTER_GRAPHS[c.kind], graph_error)
+	}
+	put_text(b, graph, text)
 	if !read_ok {
 		return "", fmt.aprintf("Cannot read %s.", len(recovered) > 0 && !dry_run ? out : character)
 	}
@@ -350,20 +435,85 @@ weapon_character_body :: proc(b: ^Bake, engine: string, dry_run: bool) -> (body:
 		}
 		add_anim_files(root, kv3.member(&clips_doc.root, "rootNode"))
 	}
+	rig := &session.rig
+	bones := c.skeleton.bones
+	// Lengths go into the model in its source units: its ScaleAndMirror
+	// scales attachment offsets and clips on the way to inches (the
+	// Citizen's and the Human's sources are in centimetres, 0.3937). In
+	// inches, the support hand's target landed at 1/2.54 of its place (13.4
+	// in short of the remington's pump) and the closed fingers shrank, the
+	// handle 2.8 in off the fist's hole.
+	units, units_error := domain.smartport_source_scale(doc)
+	if units_error != "" {
+		return "", fmt.aprintf("%s: %s", c.model, units_error)
+	}
+	if lock {
+		// Where the prefab hangs the weapon (the hold bone as solved, in its
+		// parent) and the support hand on it.
+		hand := bones[rig.hold_bone].parent
+		target := weapon.compose(weapon.compose(weapon_hold_local(session), session.grip.weapon_in_hold), left.wrist)
+		append(&model_list(root, "AttachmentList").items, vmdl.attachment_node({WEAPON_LEFT_ATTACHMENT, bones[hand].name, target.pos / units, target.rot}))
+	}
+	if grip {
+		// The solved pose (both hands closed on the weapon) as one still
+		// frame, laid over the clips' fingers, metacarpals included: the
+		// stock clips' cupped metacarpals left the closed fingers 0.5 in off
+		// the solve, the handle at the fingertips.
+		fingers := make([dynamic]string, context.temp_allocator)
+		add_hand :: proc(fingers: ^[dynamic]string, hand: ^weapon.Hand_Rig, bones: []weapon.Bone) {
+			for &f in hand.fingers {
+				if len(f.joints) == 0 {
+					continue
+				}
+				for b := bones[f.joints[0]].parent; b >= 0 && b != hand.hand; b = bones[b].parent {
+					if !slice.contains(fingers[:], bones[b].name) {
+						append(fingers, bones[b].name)
+					}
+				}
+				for j in f.joints {
+					append(fingers, bones[j].name)
+				}
+			}
+		}
+		add_hand(&fingers, &rig.right, bones)
+		if lock && rig.has_left {
+			add_hand(&fingers, &rig.left, bones)
+		}
+		append(&model_list(root, "WeightListList").items, vmdl.weight_list_node(WEAPON_GRIP_WEIGHTS, fingers[:]))
+		file := strings.concatenate({stem, "_animations/", WEAPON_GRIP_POSE, ".dmx"}, context.temp_allocator)
+		append(&model_list(root, "AnimationList").items, vmdl.anim_file_node(WEAPON_GRIP_POSE, file, false))
+		locals := session.grip.posed.locals
+		n := len(locals)
+		positions := make([][3]f32, 2 * n, context.temp_allocator)
+		rotations := make([]quaternion128, 2 * n, context.temp_allocator)
+		for x, k in locals {
+			m := to_model_xform(x)
+			positions[k], positions[n + k] = m.translation / units, m.translation / units
+			rotations[k], rotations[n + k] = m.rotation, m.rotation
+		}
+		skeleton := export_skeleton_of(&c.skeleton)
+		for &bone in skeleton.bones {
+			bone.rest.translation /= units
+		}
+		skeleton.unit_meters *= units
+		put_bytes(b, file, dmx.write_recovered_animation({skeleton = skeleton, fps = 30, frames = 2, positions = positions, rotations = rotations}, WEAPON_GRIP_POSE, context.temp_allocator))
+	}
 	kv3.set(root, "anim_graph_name", kv3.make_string(graph))
 	put_text(b, body, kv3.write_document(doc, allocator = context.temp_allocator))
 	return body, ""
 }
 
-// The AnimationList children of a ModelDoc root.
+// The children of a ModelDoc root's list of this class (AnimationList,
+// AttachmentList...), the list added when it has none.
 @(private = "file")
-animation_list :: proc(root: ^kv3.Node) -> ^kv3.Node {
+model_list :: proc(root: ^kv3.Node, class: string) -> ^kv3.Node {
 	children := kv3.member(root, "children")
 	if children == nil {
-		return nil
+		kv3.set(root, "children", kv3.make_array())
+		children = kv3.member(root, "children")
 	}
 	for &n in children.items {
-		if kv3.text_of(&n, "_class") == "AnimationList" {
+		if kv3.text_of(&n, "_class") == class {
 			if list := kv3.member(&n, "children"); list != nil {
 				return list
 			}
@@ -372,7 +522,7 @@ animation_list :: proc(root: ^kv3.Node) -> ^kv3.Node {
 		}
 	}
 	list := kv3.make_object()
-	kv3.set(&list, "_class", kv3.make_string("AnimationList"))
+	kv3.set(&list, "_class", kv3.make_string(class))
 	kv3.set(&list, "children", kv3.make_array())
 	append(&children.items, list)
 	return kv3.member(&children.items[len(children.items) - 1], "children")
@@ -382,11 +532,11 @@ animation_list :: proc(root: ^kv3.Node) -> ^kv3.Node {
 // into's.
 @(private = "file")
 add_anim_files :: proc(into, from: ^kv3.Node) {
-	source := from != nil ? animation_list(from) : nil
+	source := from != nil ? model_list(from, "AnimationList") : nil
 	if source == nil {
 		return
 	}
-	target := animation_list(into)
+	target := model_list(into, "AnimationList")
 	outer: for &n in source.items {
 		if kv3.text_of(&n, "_class") != "AnimFile" {
 			continue
@@ -403,9 +553,11 @@ add_anim_files :: proc(into, from: ^kv3.Node) {
 
 // Recovers each clip from its model's compiled file (the project's, else the
 // install's) as a DMX and retargets them onto the character into out (a copy
-// of the character's model with the clips added).
+// of the character's model with the clips added), the support hand held as
+// support has it in the sequences held; holds gets how much of the hold each
+// of those took (Support_Hand_Report.mean_hold).
 @(private = "file")
-weapon_body_retarget :: proc(b: ^Bake, engine: string, roots: []string, character, out: string, clips: []Body_Clip) -> string {
+weapon_body_retarget :: proc(b: ^Bake, engine: string, roots: []string, character, out: string, clips: []Body_Clip, held: []string, support: domain.Support_Hand_Options, holds: ^map[string]f32) -> string {
 	sources_dir := strings.concatenate({strings.trim_suffix(out, ".vmdl"), "_sources"}, context.temp_allocator)
 	defer _ = b.s.files.remove_all(sources_dir)
 	models := make(map[string]resource.Model, 4, context.temp_allocator)
@@ -448,16 +600,81 @@ weapon_body_retarget :: proc(b: ^Bake, engine: string, roots: []string, characte
 		}
 		names := make([]Append_Clip, 1, context.temp_allocator)
 		names[0] = {as_name = clip.sequence}
-		append(&sources, Batch_Source{path = file, clips = names})
+		source := Batch_Source{path = file, clips = names}
+		if slice.contains(held, clip.sequence) {
+			source.support = support
+		}
+		append(&sources, source)
 	}
 	batch, batch_error := retarget_convert_batch(b.s, {sources = sources[:], convert = {target = character, to = out, options = domain.DEFAULT_RETARGET_OPTIONS}}, engine, context.temp_allocator)
 	if batch_error != "" {
 		return fmt.aprintf("Retargeting the third-person clips onto %s: %s", filepath.base(character), batch_error)
 	}
-	for item in batch.items {
+	for item, i in batch.items {
 		if item.error != "" {
 			return fmt.aprintf("Retargeting %s onto %s: %s", filepath.base(item.source), filepath.base(character), item.error)
 		}
+		for clip in item.result.converted {
+			if note, ok := support_note(clip, clips[i].sequence, support); ok {
+				append(&b.result.notes, note)
+				holds[clips[i].sequence] = clip.report.support.mean_hold
+			}
+		}
 	}
 	return ""
+}
+
+// How much of the support hand's hold a two-handed swing must take (on
+// average over its frames) to play beside other swings.
+WEAPON_SWING_HOLD :: 0.85
+
+// Of a two-handed weapon's swings, those that keep both hands on it: a swing
+// that lets go of the handle for long (out of the left arm's reach) is left
+// out while another holds; the best one plays when none does.
+@(private)
+weapon_keep_two_handed_swings :: proc(b: ^Bake, overlay: ^vmdl.Character_Overlay, holds: map[string]f32) {
+	for &action in overlay.actions {
+		if action.parameter != "b_attack" || len(action.sequences) < 2 {
+			continue
+		}
+		kept := make([dynamic]string, context.temp_allocator)
+		best, best_hold := "", f32(-1)
+		for sequence in action.sequences {
+			hold, has := holds[sequence]
+			if !has || hold >= WEAPON_SWING_HOLD {
+				append(&kept, sequence)
+			}
+			if has && hold > best_hold {
+				best, best_hold = sequence, hold
+			}
+		}
+		if len(kept) == 0 && best != "" {
+			append(&kept, best)
+		}
+		if len(kept) == len(action.sequences) {
+			continue
+		}
+		left_out := make([dynamic]string, context.temp_allocator)
+		for sequence in action.sequences {
+			if !slice.contains(kept[:], sequence) {
+				append(&left_out, sequence)
+			}
+		}
+		append(&b.result.notes, fmt.aprintf("Third person: the attack plays %s; %s left out, the left arm letting go of the handle for too long.", strings.join(kept[:], ", ", context.temp_allocator), strings.join(left_out[:], ", ", context.temp_allocator)))
+		action.sequences = kept[:]
+	}
+}
+
+// How a swing kept the support hand on the handle, for the bake's notes.
+@(private)
+support_note :: proc(clip: Converted_Clip, name: string, support: domain.Support_Hand_Options) -> (note: string, ok: bool) {
+	r := clip.report.support
+	if r.frames == 0 {
+		return "", false
+	}
+	note = fmt.aprintf("Third person %s: the support hand stays on the handle in %d of %d frames (worst gap %.2f in), the weapon brought in by up to %.1f in to keep it there", clip.name != "" ? clip.name : name, r.held, r.frames, r.worst_held_gap * support.arm_length, r.most_brought_in * support.arm_length)
+	if r.let_go > 0 {
+		return fmt.aprintf("%s; it lets go in %d where the left arm cannot reach the handle without stretching or folding.", note, r.let_go), true
+	}
+	return fmt.aprintf("%s.", note), true
 }

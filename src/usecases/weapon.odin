@@ -50,6 +50,9 @@ Weapon_Session :: struct {
 	// offset (so moving the weapon never picks another grip): the seat in
 	// the hand (and a drag of the weapon in the window) starts from it.
 	solved_in_hold: weapon.XForm,
+	// The weapon's move in the hand the seat used: the user's offset, else
+	// the stock brought back to the shoulder (weapon_shoulder_offset).
+	held_offset:    weapon.XForm,
 	// The grips the solve chooses from besides the procedural fit: the
 	// file's own arms' (ImportSession.OwnGrips), ranked above the rest.
 	grips:      weapon.Grip_Backend,
@@ -106,6 +109,14 @@ Weapon_Open_Request :: struct {
 	fast:      bool,
 	// The stock third-person style, set by hand (nil: the one the weapon suggests).
 	stock_style: Maybe(weapon.Stock_Style),
+	// The weapon's size set by hand: a scale, or the length it gets (in);
+	// scale_auto goes back to the automatic size. Saved in the setup apart
+	// from its orientation. scale_fit chooses what the automatic size is
+	// measured against (nil keeps the setup's; real-world by default).
+	scale:       Maybe(f32),
+	length:      Maybe(f32),
+	scale_auto:  bool,
+	scale_fit:   Maybe(weapon.Scale_Fit),
 }
 
 @(private = "file")
@@ -196,6 +207,20 @@ weapon_read :: proc(s: Services, path: string, allocator := context.allocator, a
 		return session, asset_error
 	}
 	session.asset = asset
+	// Materials with no texture and no colour of their own (exporters leave a
+	// flat grey or white; the CC0 P90's have neither, nor UVs) take a colour
+	// from their names as their .vmat's tint: they drew white. A texture
+	// found for them later (beside the file, a texture set) still wins.
+	for m, k in session.asset.mesh.materials {
+		if !weapon.material_is_blank(m) || k >= len(session.source_of) || session.source_of[k] < 0 || session.source_of[k] >= len(source) {
+			continue
+		}
+		if sm := &source[session.source_of[k]]; sm.color_texture == "" {
+			guess := weapon.material_by_name(m)
+			sm.color_factor = guess.base_color.xyz
+			sm.roughness_factor, sm.metallic_factor = guess.roughness, guess.metalness
+		}
+	}
 	if input.kind == .Fbx && animation_files {
 		weapon_merge_animation_files(s, &session.asset, path)
 	}
@@ -432,18 +457,30 @@ weapon_open :: proc(s: Services, request: Weapon_Open_Request, allocator := cont
 		return
 	}
 	lap(session, "read", &start)
+	// The character first: the size fitted to it measures its hands.
+	session.character = new(weapon.Character_Data)
+	session.character^, error = weapon.character_load(request.character)
+	if error != "" {
+		return
+	}
 	previous: Maybe(weapon.Weapon_Setup)
 	options: weapon.Analyze_Options
 	setup_path := request.setup
-	if setup_path == "" && request.project != "" {
+	// An earlier bake's setup in the project: read when setup is "", so a
+	// re-import keeps its choices.
+	earlier := ""
+	if request.project != "" {
 		name := weapon.engine_sequence(request.name != "" ? request.name : weapon.safe_name(request.path, context.temp_allocator))
 		folder := request.folder != "" ? strings.trim(request.folder, "/") : strings.concatenate({"weapons/", name}, context.temp_allocator)
 		project := s.files.absolute_path(request.project, context.temp_allocator)
 		if strings.has_suffix(strings.to_lower(project, context.temp_allocator), ".sbproj") {
 			project = filepath.dir(project)
 		}
-		earlier := join({project, "Assets", folder, strings.concatenate({name, ".weapon.json"}, context.temp_allocator)}, context.temp_allocator)
-		if s.files.kind(earlier) == .File {
+		earlier = join({project, "Assets", folder, strings.concatenate({name, ".weapon.json"}, context.temp_allocator)}, context.temp_allocator)
+		if s.files.kind(earlier) != .File {
+			earlier = ""
+		}
+		if setup_path == "" {
 			setup_path = earlier
 		}
 	}
@@ -464,6 +501,9 @@ weapon_open :: proc(s: Services, request: Weapon_Open_Request, allocator := cont
 			options.rotation = p.model_rotation
 			options.scale = p.scale
 		}
+		if p.scale_manual {
+			options.scale = p.scale
+		}
 		// Read in the pose the setup was made in: every placement it and the
 		// earlier bake hold (the weapon in the hand, the hands, the eye) is
 		// in that pose's space, and a second character's bake rewrites the
@@ -471,7 +511,41 @@ weapon_open :: proc(s: Services, request: Weapon_Open_Request, allocator := cont
 		options.reference_clip, options.reference_frame = p.reference_clip, p.reference_frame
 		previous = p
 	}
+	fit := weapon.Scale_Fit.Real_World
+	if p, had := previous.?; had {
+		fit = p.scale_fit
+	}
+	if f, chosen := request.scale_fit.?; chosen {
+		fit = f
+	}
+	if fit == .Character {
+		options.fit = weapon.character_hand_fit(session.character)
+		options.fit_reason = fmt.aprintf("the %s's hands", request.character == .Citizen ? "Citizen" : "Human")
+	}
+	manual := false
+	if p, had := previous.?; had {
+		manual = p.scale_manual && !request.scale_auto
+	}
+	if request.scale_auto {
+		options.scale = nil
+	}
+	if v, ok := request.scale.?; ok {
+		options.scale, manual = v, true
+	} else if l, has_length := request.length.?; has_length {
+		options.scale, options.length, manual = nil, l, true
+	}
+	// Both characters share the weapon's model: a size fitted to one
+	// character's hands stays when the other is baked into the same folder.
+	if fit == .Character && earlier != "" && !manual {
+		if text, ok := s.files.read_file(earlier, context.temp_allocator); ok {
+			if q, _, parsed := weapon.setup_from_json(string(text), context.temp_allocator); parsed && q.character != "" && q.character != weapon.CHARACTER_NAMES[request.character] {
+				options.scale = q.scale
+				options.scale_reason = fmt.aprintf("fitted to the %s's hands; its model is shared with that bake", q.character)
+			}
+		}
+	}
 	session.analysis = weapon.analyze(&session.asset, options)
+	weapon_scale_request(session, request, &previous, fit)
 	session.grips.presets = weapon_grip_library(session.analysis)
 	lap(session, "analyse", &start)
 	if t, ok := request.type.?; ok {
@@ -563,13 +637,35 @@ weapon_apply_grip_request :: proc(session: ^Weapon_Session, request: Weapon_Open
 	}
 }
 
+// The size asked for kept in the setup (it outlives this read), and the
+// placements made by hand at the old size moved with the weapon.
+@(private = "file")
+weapon_scale_request :: proc(session: ^Weapon_Session, request: Weapon_Open_Request, previous: ^Maybe(weapon.Weapon_Setup), fit: weapon.Scale_Fit) {
+	_, has_scale := request.scale.?
+	_, has_length := request.length.?
+	p, had := previous.?
+	if !had {
+		if !has_scale && !has_length && fit == .Real_World {
+			return
+		}
+		p = weapon.setup_default()
+	}
+	if has_scale || has_length {
+		p.scale_manual = true
+	} else if request.scale_auto {
+		p.scale_manual = false
+	}
+	p.scale_fit = fit
+	if had && p.scale > 1e-6 {
+		if ratio := session.analysis.scale / p.scale; abs(ratio - 1) > 1e-4 {
+			weapon.setup_rescale(&p, ratio)
+		}
+	}
+	previous^ = p
+}
+
 @(private = "file")
 weapon_finish_open :: proc(session: ^Weapon_Session, request: Weapon_Open_Request, start: ^time.Tick) -> (error: string) {
-	session.character = new(weapon.Character_Data)
-	session.character^, error = weapon.character_load(request.character)
-	if error != "" {
-		return
-	}
 	session.rig, session.has_rig = weapon.character_rig_from(&session.character.skeleton, request.character == .Citizen)
 	if session.has_rig {
 		weapon_choose_hold(session)
@@ -599,6 +695,8 @@ grip_options :: proc(session: ^Weapon_Session, fast: bool) -> weapon.Grip_Option
 	o.index_on_trigger = session.setup.index_on_trigger
 	o.wrist_preference = session.setup.ik.wrist_preference
 	o.fast = fast
+	o.keep_support = session.setup.stock_style == .Melee2H || session.setup.stock_style == .Polearm || session.setup.stock_style == .CarryTwoHanded
+	o.shoulder = weapon_shoulder_fit(session)
 	session.grips.right = session.setup.primary.preset
 	session.grips.left = ""
 	if sup, has := session.setup.support.?; has {
@@ -648,6 +746,9 @@ weapon_choose_hold :: proc(session: ^Weapon_Session) {
 		return
 	}
 	options := grip_options(session, true)
+	// Judged on how the hold pose itself fits both hands: a support hand
+	// kept for the clips would count its shortfall against every hold.
+	options.keep_support = false
 	for hold in candidates {
 		pose := weapon.character_hold_pose(session.character, hold, context.temp_allocator)
 		solution := weapon.grip_solve(session.analysis, primary, support, &session.rig, &pose, options, context.temp_allocator)
@@ -701,6 +802,10 @@ weapon_seat_in_hand :: proc(session: ^Weapon_Session) {
 	world := weapon.pose_world_of(&session.reference)
 	aim := weapon.compose(world[c.hold_bone], session.solved_in_hold).rot
 	seated := weapon.XForm{world[c.right.hand].pos - weapon.rotate(aim, g.right.wrist.pos), aim}
+	if !weapon_offset_moved(offset) {
+		offset = weapon_shoulder_offset(session, world, seated)
+	}
+	session.held_offset = offset
 	held := weapon.compose(seated, offset)
 	if len(g.posed.locals) == len(session.reference.locals) {
 		copy(g.posed.locals, session.reference.locals)
@@ -717,6 +822,54 @@ weapon_seat_in_hand :: proc(session: ^Weapon_Session) {
 	if _, ok := g.left.?; ok && c.has_left {
 		g.left_bend = weapon.wrist_bend(&g.posed, &c.left)
 	}
+}
+
+// How the weapon comes to the shoulder as it is held, unless the user
+// moved it in the hand: a launcher on top of it, a compact SMG into its
+// pocket.
+@(private = "file")
+weapon_shoulder_fit :: proc(session: ^Weapon_Session) -> weapon.Shoulder_Fit {
+	if weapon_offset_moved(session.setup.ik.weapon_offset) {
+		return .None
+	}
+	#partial switch session.setup.type {
+	case .Launcher:
+		return .Launcher
+	case .Smg:
+		if weapon.analysis_length(session.analysis) < weapon.COMPACT_SMG {
+			return .Pocket
+		}
+	}
+	return .None
+}
+
+// The weapon's move in the hand that brings it to the shoulder, the hands
+// following: a launcher onto it and a compact SMG into its pocket
+// (weapon.shoulder_move); a shouldered weapon whose stock stops short of
+// the shoulder in the holdtype's pose moved back along its bore until the
+// stock meets it. Pistols and others stay where the hand holds them, as
+// does a stock already at the shoulder.
+@(private = "file")
+weapon_shoulder_offset :: proc(session: ^Weapon_Session, world: []weapon.XForm, seated: weapon.XForm) -> weapon.XForm {
+	a := session.analysis
+	if fit := weapon_shoulder_fit(session); fit != .None {
+		move := weapon.shoulder_move(a, &session.rig, world, seated, fit)
+		if weapon.length(move) <= 1 {
+			return weapon.XFORM_IDENTITY
+		}
+		return {weapon.rotate(weapon.conj(seated.rot), move), weapon.QUAT_IDENTITY}
+	}
+	#partial switch session.setup.type {
+	case .Rifle, .Smg, .Shotgun, .Sniper:
+		shoulder := world[session.rig.right.upper_arm].pos
+		butt := weapon.transform_point(seated, weapon.Vec3{a.weapon_bounds.min.x, a.bore_start.y, a.bore_start.z})
+		ahead := weapon.dot(butt - shoulder, weapon.rotate(seated.rot, weapon.UNIT_X)) - weapon.SHOULDER_POCKET
+		if ahead <= 1 {
+			return weapon.XFORM_IDENTITY
+		}
+		return {weapon.Vec3{-ahead, 0, 0}, weapon.QUAT_IDENTITY}
+	}
+	return weapon.XFORM_IDENTITY
 }
 
 // The weapon moved or turned in the hand by a drag in the window: seated
@@ -870,17 +1023,17 @@ put_text :: proc(b: ^Bake, relative, text: string) {
 	arm_put_text(&b.files, join({b.assets, relative}), text)
 }
 
-@(private = "file")
+@(private)
 put_bytes :: proc(b: ^Bake, relative: string, data: []byte) {
 	arm_put(&b.files, join({b.assets, relative}), data)
 }
 
-@(private = "file")
+@(private)
 to_model_xform :: proc(x: weapon.XForm) -> model.Transform {
 	return {x.pos, quaternion(w = x.rot.w, x = x.rot.x, y = x.rot.y, z = x.rot.z), {1, 1, 1}}
 }
 
-@(private = "file")
+@(private)
 export_skeleton_of :: proc(s: ^weapon.Skeleton) -> model.Skeleton {
 	bones := make([]model.Bone, len(s.bones), context.temp_allocator)
 	for b, i in s.bones {
@@ -1516,13 +1669,14 @@ weapon_prefab :: proc(session: ^Weapon_Session, prefab, name, model_path, sequen
 }
 
 // The character holding the weapon: its renderer with bone objects down to
-// the hold bone, the weapon there, the holdtype set and the support hand
-// on the weapon through CitizenAnimationHelper. With the weapon moved in
-// the hand by the user, the firing hand reaches it through the helper too,
-// to a target on the chest where the preview's hand holds it. When the body
-// plays third-person clips the hold bone is a plain object at its rest under
-// its parent (the hand): the clips, made for other rigs, move hold_R away
-// from the hand.
+// the hold bone's parent (the firing hand), the weapon there where the hold
+// bone held it in the solve, the holdtype set and the support hand on the
+// weapon through CitizenAnimationHelper. With the weapon moved in the hand by
+// the user, the firing hand reaches it through the helper too, to a target on
+// the chest where the preview's hand holds it. The weapon hangs from a plain
+// object, not from the animated hold bone: other rigs' clips and the
+// Citizen's launcher reload move hold_R off the hand (7.5 in), and its bind
+// pose is not where the animations hold it (4.5 in off the Citizen's fist).
 @(private = "file")
 character_prefab :: proc(session: ^Weapon_Session, prefab, name, model_path, sequence, body_model: string) -> string {
 	c := session.character
@@ -1531,9 +1685,8 @@ character_prefab :: proc(session: ^Weapon_Session, prefab, name, model_path, seq
 	for x := hold; x >= 0; x = c.skeleton.bones[x].parent {
 		inject_at(&chain, 0, x)
 	}
-	_, clips, _ := weapon_character_overlay(&session.setup, false)
-	fixed_hold := body_model != "" && len(clips) > 0
-	follow := weapon_offset_moved(session.setup.ik.weapon_offset)
+	hold_local := weapon_hold_local(session)
+	follow := weapon_offset_moved(session.held_offset)
 	anchor := follow ? weapon_right_anchor(session) : -1
 	holder := weapon_holder(session, prefab, name, model_path, sequence, make(jsondoc.Array))
 	node := holder
@@ -1546,8 +1699,8 @@ character_prefab :: proc(session: ^Weapon_Session, prefab, name, model_path, seq
 			wrist := weapon.compose(weapon.compose(posed[hold], session.grip.weapon_in_hold), session.grip.right.wrist)
 			append(&children, game_object(guid(prefab, "ik right target"), "ik_target_hand_R", weapon.to_local(posed[anchor], wrist), make(jsondoc.Array), make(jsondoc.Array)))
 		}
-		if bone == hold && fixed_hold {
-			node = game_object(guid(prefab, "weapon hold"), "weapon_hold", c.skeleton.bones[bone].rest, make(jsondoc.Array), children)
+		if bone == hold {
+			node = game_object(guid(prefab, "weapon hold"), "weapon_hold", hold_local, make(jsondoc.Array), children)
 			continue
 		}
 		node = game_object(guid(prefab, c.skeleton.bones[bone].name), c.skeleton.bones[bone].name, c.skeleton.bones[bone].rest, make(jsondoc.Array), children)
@@ -1595,6 +1748,18 @@ character_prefab :: proc(session: ^Weapon_Session, prefab, name, model_path, seq
 	append(&children, node)
 	root := game_object(body_go, strings.concatenate({name, " (", weapon.CHARACTER_NAMES[c.kind], ")"}, context.temp_allocator), weapon.XFORM_IDENTITY, components, children)
 	return prefab_document(root)
+}
+
+// The hold bone in its parent (the firing hand) as the grip was solved, in
+// the character's hold pose: where the prefab hangs the weapon and the body
+// model puts the support hand's target.
+@(private)
+weapon_hold_local :: proc(session: ^Weapon_Session) -> weapon.XForm {
+	hold := session.rig.hold_bone
+	if session.has_grip && hold < len(session.grip.posed.locals) {
+		return session.grip.posed.locals[hold]
+	}
+	return session.character.skeleton.bones[hold].rest
 }
 
 // The viewmodel: the model placed so the player's eye is the prefab's

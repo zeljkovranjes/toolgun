@@ -103,6 +103,25 @@ character_load :: proc(kind: Character_Kind, allocator := context.allocator) -> 
 	return c, ""
 }
 
+// How much bigger the character's hands are than the Human's, wrist to
+// fingertip (Scale_Fit.Character): 1 for the Human, whose proportions are
+// a real person's; above 1 for the Citizen's big hands.
+character_hand_fit :: proc(c: ^Character_Data) -> f32 {
+	if c.kind == .Human {
+		return 1
+	}
+	human, error := character_load(.Human, context.temp_allocator)
+	if error != "" {
+		return 1
+	}
+	theirs, ok := hand_rig_build(&c.skeleton, .Right, context.temp_allocator)
+	ours, human_ok := hand_rig_build(&human.skeleton, .Right, context.temp_allocator)
+	if !ok || !human_ok || ours.hand_length < 1e-3 {
+		return 1
+	}
+	return theirs.hand_length / ours.hand_length
+}
+
 // The dumped pose a holdtype plays (EnginePoses.Pose): the item and fists
 // holds were not dumped, so they take the pistol and melee stances.
 hold_pose_key :: proc(hold_type: int) -> string {

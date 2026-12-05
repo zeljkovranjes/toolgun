@@ -275,6 +275,67 @@ Grip_Options :: struct {
 	left_override:    Maybe(Hand_Pose),
 	backend:          ^Grip_Backend,
 	fast:             bool,
+	// The support hand stays though the hold pose bends its wrist too far or
+	// leaves it short: two-handed clips hold the weapon with both hands, and
+	// the character's graph puts the hand on it while they play.
+	keep_support:     bool,
+	// How the weapon is brought to the shoulder as it is held (shoulder_move):
+	// the hands are judged and placed with it there, so the firing hand takes
+	// the grip its raised wrist can hold.
+	shoulder:         Shoulder_Fit,
+}
+
+// How a weapon is brought to the right shoulder as it is held, the hands
+// following it.
+Shoulder_Fit :: enum u8 {
+	None,
+	// A launcher's tube laid on top of the shoulder: the RPG7 was held out in
+	// front of the chest like a dart.
+	Launcher,
+	// A compact SMG raised until its rear end sits in the shoulder pocket: the
+	// P90 (a 17 in bullpup) has no stock reaching back under the arm and was
+	// held at the belly.
+	Pocket,
+}
+
+// A compact SMG is shorter than this, in (the P90, 17 in; the Grease Gun is 25).
+COMPACT_SMG :: f32(20)
+
+// The top of the shoulder above its joint, in: where a launcher's tube rests.
+SHOULDER_TOP :: f32(2.5)
+
+// The shoulder pocket a stock rests in: this far in front of the shoulder
+// joint, and this far below it.
+SHOULDER_POCKET :: f32(2.5)
+POCKET_DROP :: f32(1.5)
+
+// How far a weapon held at weapon_world moves (world space) to come to the
+// shoulder. A launcher's tube rests on top of the right shoulder: its
+// underside beside the shoulder (the mesh's, from the profile) on the
+// shoulder's top, above the joint. A compact SMG's rear end, on its bore,
+// goes into the shoulder pocket.
+shoulder_move :: proc(weapon: ^Weapon_Analysis, character: ^Character_Rig, world: []XForm, weapon_world: XForm, fit: Shoulder_Fit) -> Vec3 {
+	shoulder := world[character.right.upper_arm].pos
+	forward := rotate(weapon_world.rot, UNIT_X)
+	switch fit {
+	case .None:
+	case .Launcher:
+		bore := transform_point(weapon_world, weapon.bore_start)
+		along := dot(shoulder - bore, forward)
+		beside := bore + forward * along
+		below := max(weapon.bore_diameter * 0.5, 1)
+		if p := &weapon.profile; p.count > 0 && p.bin_width > 0 {
+			k := clamp(int((weapon.bore_start.x + along - p.min_x) / p.bin_width), 0, p.count - 1)
+			if p.samples[k] > 0 {
+				below = max(weapon.bore_start.z - p.bottom[k], 0.5)
+			}
+		}
+		return shoulder + UNIT_Z * (SHOULDER_TOP + below) - beside
+	case .Pocket:
+		butt := transform_point(weapon_world, Vec3{weapon.weapon_bounds.min.x, weapon.bore_start.y, weapon.bore_start.z})
+		return shoulder + forward * SHOULDER_POCKET - UNIT_Z * POCKET_DROP - butt
+	}
+	return {}
 }
 
 GRIP_OPTIONS_DEFAULT :: Grip_Options {
@@ -526,6 +587,9 @@ place_weapon :: proc(weapon: ^Weapon_Analysis, character: ^Character_Rig, world:
 	}
 	pos := hand_anim.pos - rotate(rot, right.wrist.pos)
 	weapon_world = compose({pos, rot}, options.weapon_offset)
+	if options.shoulder != .None {
+		weapon_world.pos += shoulder_move(weapon, character, world, weapon_world, options.shoulder)
+	}
 	return weapon_world, to_local(world[character.hold_bone], weapon_world)
 }
 
@@ -693,6 +757,9 @@ grip_solve :: proc(weapon: ^Weapon_Analysis, primary: Grip_Candidate, support: M
 			right_source = strings.clone(chosen.source, allocator)
 			right_request = chosen_request
 		}
+		if right_request.style == .Handle {
+			fist_onto_axis(&character.right, &right, right_request.surface)
+		}
 		weapon_world, weapon_in_hold = place_weapon(weapon, character, world, &right, &options)
 	}
 	ctx.weapon_world = weapon_world
@@ -757,6 +824,15 @@ grip_solve :: proc(weapon: ^Weapon_Analysis, primary: Grip_Candidate, support: M
 				left_request = blr
 			}
 		}
+		if lp, has := left.?; has {
+			if req, has_req := left_request.?; has_req && req.style == .Handle && left_source != "Edited" {
+				l := lp
+				r := req
+				fist_onto_axis(&character.left, &l, r.surface)
+				left = l
+				left_quality = grasp_evaluate(&r, &l)
+			}
+		}
 	}
 	posed := pose_clone(reference, allocator)
 	rr, lr, rc, lc := grip_apply_pose(&posed, character, weapon_in_hold, &right, left, 1, 1)
@@ -766,7 +842,7 @@ grip_solve :: proc(weapon: ^Weapon_Analysis, primary: Grip_Candidate, support: M
 		left_bend = wrist_bend(&posed, &character.left)
 	}
 	one_handed := false
-	if _, ok := left.?; ok && !is_firearm(weapon.type.type) && (left_bend > MAX_WRIST_BEND || !lr.reached) {
+	if _, ok := left.?; ok && !is_firearm(weapon.type.type) && !options.keep_support && (left_bend > MAX_WRIST_BEND || !lr.reached) {
 		one_handed = true
 		left = nil
 		left_quality = nil
@@ -895,13 +971,12 @@ HOLDS := [Weapon_Type][]int {
 	.Custom   = {2, 1, 3, 4},
 }
 
-// A launcher 40 in or longer is a shoulder-fired tube and keeps the Launcher
-// hold: the RPG7 (92 in in its file, near twice an RPG-7's size) fitted the
-// Rifle hold better only because its oversized grips sit too far apart for
-// the shoulder pose, and was carried like a rifle. Shorter launchers (an M79)
-// may still take the Rifle hold.
+// A launcher 32 in or longer is a shoulder-fired tube (an RPG-7 is 37 in,
+// the CC0 RPG7 at its real size 36 in) and keeps the Launcher hold: it fits
+// the Rifle hold's hands better and was then carried like a rifle. Shorter
+// launchers (an M79, 29 in) may still take the Rifle hold.
 candidate_holds :: proc(t: Weapon_Type, length_in: f32) -> []int {
-	if t == .Launcher && length_in >= 40 {
+	if t == .Launcher && length_in >= 32 {
 		return HOLDS[t][:1]
 	}
 	return HOLDS[t]
