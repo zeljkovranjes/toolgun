@@ -392,8 +392,12 @@ unreal_main :: proc() {
 		room := unreal_room()
 		browser_filters(&s.browser, &src.catalog, room)
 		browser_list(&s.browser, &src.catalog, room, "Click a row to look at it; Ctrl+click or Space chooses it, Shift+click chooses a range. Grey rows (audio, blueprints, other) are listed but not imported.")
-		for n in src.catalog.notes {
-			label(n, t.text_muted, SIZE_SMALL)
+		// A note can hold a long path without spaces (the mappings file): clipped so its
+		// width never pushes the side panel out of the window.
+		for n, i in src.catalog.notes {
+			if clay.UI(clay.ID("unreal-note", u32(i)))({layout = {sizing = {grow(), fit()}}, clip = {horizontal = true}}) {
+				label(n, t.text_muted, SIZE_SMALL)
+			}
 		}
 	}
 }
