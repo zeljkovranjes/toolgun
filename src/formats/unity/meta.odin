@@ -302,6 +302,7 @@ CLASS_AVATAR :: 90
 CLASS_TERRAIN_COLLIDER :: 154
 CLASS_AUDIO_SOURCE :: 82
 CLASS_PARTICLE_SYSTEM :: 198
+CLASS_RENDER_SETTINGS :: 104
 
 // The class name Unity gives an id, for a report; "" when unknown.
 class_name :: proc(id: int) -> string {

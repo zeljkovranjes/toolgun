@@ -67,6 +67,8 @@ Scan :: struct {
 	guids:      map[string]string,
 	texture_meta: map[string]unity.Texture_Meta,
 	shaders:    map[string]string,
+	// Unity: whether each project (by its root) renders in gamma space.
+	gamma:      map[string]bool,
 	// Walking the folders around a single file: only images and .meta files
 	// are taken, as places to find its textures, not as sources. A file
 	// under a folder given as a source is a source all the same.
@@ -137,6 +139,7 @@ material_scan :: proc(s: Services, paths: []string, allocator := context.allocat
 		guids   = make(map[string]string),
 		texture_meta = make(map[string]unity.Texture_Meta),
 		shaders = make(map[string]string),
+		gamma   = make(map[string]bool),
 		around  = make(map[string]bool),
 		given   = make(map[string]bool),
 	}
@@ -491,7 +494,7 @@ scan_mat :: proc(sc: ^Scan, path: string) {
 			r.sc.used[asset] = true
 			meta := r.sc.texture_meta[asset]
 			return {path = asset, normal = meta.normal_map, flip = meta.flip_green, srgb = meta.srgb}
-		}, &r)
+		}, &r, unity_gamma(sc, path))
 		if m.name == "" {
 			m.name = mat.image_stem(path)
 		}
@@ -508,6 +511,32 @@ scan_mat :: proc(sc: ^Scan, path: string) {
 	if is_umodel {
 		add_unreal(sc, u, path)
 	}
+}
+
+// Whether the Unity project holding path renders in gamma space: its
+// ProjectSettings' m_ActiveColorSpace (read once per project), else the
+// built-in pipeline's default, gamma.
+@(private = "file")
+unity_gamma :: proc(sc: ^Scan, path: string) -> bool {
+	at := strings.last_index(path, "/Assets/")
+	if at < 0 {
+		at = strings.last_index(path, "\\Assets\\")
+	}
+	if at < 0 {
+		return true
+	}
+	root := path[:at]
+	if gamma, seen := sc.gamma[root]; seen {
+		return gamma
+	}
+	gamma := true
+	if text, read := sc.s.files.read_file(join({root, "ProjectSettings", "ProjectSettings.asset"}, context.temp_allocator), context.temp_allocator); read {
+		if linear, found := unity.read_color_space(string(text)); found {
+			gamma = !linear
+		}
+	}
+	sc.gamma[strings.clone(root)] = gamma
+	return gamma
 }
 
 @(private = "file")

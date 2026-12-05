@@ -1,15 +1,11 @@
 package usecases
 
-import "core:encoding/base64"
 import "core:fmt"
-import "core:mem"
 import "core:strings"
 
 import "../domain/importer"
 import ue "../domain/unrealimport"
-import "../formats/texture"
 import "../formats/unreal"
-import "../jsondoc"
 
 // Levels as s&box scenes (<level>.scene beside the level's mirror path), with
 // each landscape as a Terrain and its storage (<level>_terrain.terrain).
@@ -67,23 +63,12 @@ unreal_write_levels :: proc(im: ^Unreal_Import) {
 			if len(t.layers) > 1 {
 				unreal_note(im, "%s: %d landscape layers (%s) are painted, each with the landscape's one material", path, len(t.layers), strings.join(t.layers, ", ", context.temp_allocator))
 			}
-			if !unreal_write_out(im, unreal_asset_file(im, file), transmute([]byte)unreal_terrain_text(&t, materials[:])) {
+			t.materials = materials[:]
+			if !unreal_write_out(im, unreal_asset_file(im, file), transmute([]byte)importer.terrain_storage_text(t.storage, context.temp_allocator)) {
 				continue
 			}
-			props := make(jsondoc.Object)
-			jsondoc.set(&props, "__version", jsondoc.Number("1"))
-			jsondoc.set(&props, "ClipMapLodExtentTexels", jsondoc.Number("256"))
-			jsondoc.set(&props, "ClipMapLodLevels", jsondoc.Number("6"))
-			jsondoc.set(&props, "EnableCollision", true)
-			jsondoc.set(&props, "IsTrigger", false)
-			jsondoc.set(&props, "MaterialOverride", nil)
-			jsondoc.set(&props, "RenderType", string("On"))
-			jsondoc.set(&props, "Static", true)
-			jsondoc.set(&props, "Storage", file)
-			jsondoc.set(&props, "SubdivisionFactor", jsondoc.Number("1"))
-			jsondoc.set(&props, "TerrainHeight", jsondoc.Number(importer.num(t.height)))
-			jsondoc.set(&props, "TerrainSize", jsondoc.Number(importer.num(t.size)))
-			importer.add_component(&level.tree, t.object, "Sandbox.Terrain", props)
+			type, props := importer.terrain_component(t.storage, file)
+			importer.add_component(&level.tree, t.object, type, props)
 		}
 		scene := strings.concatenate({base, ".scene"}, context.temp_allocator)
 		text := importer.write_scene(&level.tree, path, m.name, context.temp_allocator)
@@ -95,34 +80,4 @@ unreal_write_levels :: proc(im: ^Unreal_Import) {
 			unreal_note(im, "%s: %s", path, l)
 		}
 	}
-}
-
-// A TerrainStorage in the format s&box upgrades from (version 2: the maps
-// inline, deflated and in base64), so no binary sidecar is needed.
-@(private)
-unreal_terrain_text :: proc(t: ^ue.Level_Terrain, materials: []string) -> string {
-	pack :: proc(data: []byte) -> string {
-		return base64.encode(texture.deflate(data, context.temp_allocator), allocator = context.temp_allocator)
-	}
-	maps := make(jsondoc.Object)
-	jsondoc.set(&maps, "heightmap", pack(mem.slice_to_bytes(t.heights)))
-	jsondoc.set(&maps, "splatmap", pack(mem.slice_to_bytes(t.splat)))
-	doc := make(jsondoc.Object)
-	jsondoc.set(&doc, "Maps", maps)
-	jsondoc.set(&doc, "Resolution", jsondoc.Number(fmt.tprint(t.resolution)))
-	jsondoc.set(&doc, "TerrainSize", jsondoc.Number(importer.num(t.size)))
-	jsondoc.set(&doc, "TerrainHeight", jsondoc.Number(importer.num(t.height)))
-	list := make(jsondoc.Array)
-	for m in materials {
-		append(&list, m)
-	}
-	jsondoc.set(&doc, "Materials", list)
-	settings := make(jsondoc.Object)
-	jsondoc.set(&settings, "HeightBlendEnabled", true)
-	jsondoc.set(&settings, "HeightBlendSharpness", jsondoc.Number("0.87"))
-	jsondoc.set(&doc, "MaterialSettings", settings)
-	jsondoc.set(&doc, "ResourceVersion", jsondoc.Number("2"))
-	jsondoc.set(&doc, "__references", make(jsondoc.Array))
-	jsondoc.set(&doc, "__version", jsondoc.Number("2"))
-	return jsondoc.to_string(doc, context.temp_allocator)
 }

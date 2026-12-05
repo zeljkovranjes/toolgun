@@ -99,6 +99,7 @@ Source_Format :: enum u8 {
 	Obj,
 	Unity,
 	Unreal,
+	Godot,
 	Vmat,
 }
 
@@ -109,6 +110,7 @@ SOURCE_FORMAT_NAMES := [Source_Format]string {
 	.Obj    = "OBJ",
 	.Unity  = "Unity",
 	.Unreal = "Unreal",
+	.Godot  = "Godot",
 	.Vmat   = "s&box",
 }
 
@@ -142,6 +144,10 @@ Material :: struct {
 	// A multiplier on emissive_color (glTF's emissive strength, Unity's HDR
 	// intensity).
 	emissive_strength:  f32,
+	// Unity's gamma colour space: the emission (emissive_color, still gamma
+	// encoded, times the emissive map) was added to the lit colour after it
+	// was gamma encoded, so it is baked against the colour (gamma_emission).
+	emissive_gamma:     bool,
 	opacity:            Map,
 	// Specular-glossiness: the specular colour map and factor; roughness then
 	// holds the inverted glossiness.

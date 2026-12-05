@@ -23,6 +23,10 @@ Models :: struct {
 	collision_model: proc(data: rawptr, g: ^Graph, object: int, mesh: uf.Ref, convex: bool) -> string,
 	// A LOD group's model: per level the objects drawn (their mesh filters).
 	lod_model:       proc(data: rawptr, g: ^Graph, group: int, levels: [][]int, heights: []f32) -> string,
+	// A Terrain's s&box terrain: its storage written (the .terrain asset
+	// path), the terrain, and where it sits from the Terrain's object
+	// (convert_terrain).
+	terrain:         proc(data: rawptr, g: ^Graph, object: int, terrain_data: uf.Ref) -> (storage: string, terrain: importer.Terrain, offset: [3]f32, ok: bool),
 	script_name:     proc(data: rawptr, guid: string) -> string,
 }
 
@@ -56,6 +60,7 @@ Converted :: struct {
 	cameras:     int,
 	colliders:   int,
 	lod_groups:  int,
+	terrains:    int,
 }
 
 convert :: proc(g: ^Graph, roots: []int, models: Models, options: Convert_Options, allocator := context.allocator) -> (out: Converted) {
@@ -355,6 +360,25 @@ convert_components :: proc(g: ^Graph, index, me: int, out: ^Converted, models: M
 			importer.add_component(t, me, type, props)
 		case uf.CLASS_ANIMATOR, uf.CLASS_ANIMATION:
 		// Drawn by the skinned model, which carries the clips.
+		case uf.CLASS_TERRAIN:
+			data := uf.ref_of(c.body, "m_TerrainData")
+			if data.file_id == 0 || models.terrain == nil {
+				append(&out.unsupported, Unsupported{o.name, "Terrain (no TerrainData)"})
+				continue
+			}
+			storage, terrain, offset, ok := models.terrain(models.data, g, index, data)
+			if !ok {
+				append(&out.unsupported, Unsupported{o.name, "Terrain (its TerrainData did not convert)"})
+				continue
+			}
+			// s&box's terrain runs from the grid's far X edge (convert_terrain).
+			child := importer.add_object(t, "Terrain", me)
+			t.objects[child].position = to_sbox_position(offset)
+			type, props := importer.terrain_component(terrain, storage)
+			importer.add_component(t, child, type, props)
+			out.terrains += 1
+		case uf.CLASS_TERRAIN_COLLIDER:
+		// s&box's Terrain collides itself.
 		case uf.CLASS_MONO_BEHAVIOUR:
 			name := "MonoBehaviour"
 			script := uf.ref_of(c.body, "m_Script")

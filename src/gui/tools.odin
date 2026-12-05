@@ -102,6 +102,8 @@ tool_is_open :: proc(tool: presenters.Tool) -> bool {
 		return windows[.Unity].window != nil
 	case .Unreal_Importer:
 		return windows[.Unreal].window != nil
+	case .Godot_Importer:
+		return windows[.Godot].window != nil
 	}
 	return false
 }
@@ -127,6 +129,8 @@ tool_open :: proc(tool: presenters.Tool) {
 		unity_open_window()
 	case .Unreal_Importer:
 		unreal_open_window()
+	case .Godot_Importer:
+		godot_open_window()
 	}
 	ui.again = true
 }
