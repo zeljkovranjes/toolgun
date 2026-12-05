@@ -232,17 +232,14 @@ lid_edges_at :: proc(o: ^Lid_Opening, along: f32) -> (upper, lower, open: f32) {
 // below the lower edge as the lower lid, and between them (the corners, the
 // socket) by a share of each, so nothing folds where the lids meet. Past the
 // lid's fold, off the eyeball and past the corners the turn fades out and
-// the transfer's own move takes over; a point there still turns on its arc,
-// never across it, so the fade pulls no skin inward.
+// the transfer's own move takes over. What fades is the angle, never the
+// position: a point turned part of the way still lies on its arc, where a
+// blend of its rest and turned places would cut inside it (a dent).
 //
-// A lid that comes down over the eye has its height over the eyeball
-// flattened to a third, on top of a lid's thickness: the rest lid's crease
-// (where it meets the brow) and its lash shelf would otherwise turn down in
-// front of the eye as a dent and a ridge. The flattening keeps the order of
-// the lid's layers (a shelf's underside stays under its top), so nothing
-// folds through. And each point stands out from the axis by as much as
-// keeps the middle of its straight path (the morph at half weight) as far
-// out as it was.
+// A morph is a straight move, so at half weight a turned point sits on the
+// chord of its arc. Each point on the eyeball therefore stands out from the
+// axis at full weight by just enough that the middle of that chord keeps a
+// lid's thickness over the eyeball.
 @(private)
 lids_close :: proc(target: ^Face_Head, openings: ^Lid_Openings, closure: Face_Lid_Closure, d: [][3]f32) {
 	for side in 0 ..< 2 {
@@ -262,8 +259,15 @@ lids_close :: proc(target: ^Face_Head, openings: ^Lid_Openings, closure: Face_Li
 		if total >= 0.5 && cu > 0 {
 			share := clamp(cu / total, 0.65, 0.8)
 			cu, cl = total * share, total * (1 - share)
-			cu += 0.08 * clamp((total - 0.85) / 0.15, 0, 1)
 		}
+		// Shut, the lids lap over each other by a fifth of the widest
+		// opening, the upper lid most of it: a lap that shrank with the
+		// opening would leave a slit towards the corners.
+		widest: f32
+		for k in 0 ..< LID_SLICES {
+			widest = max(widest, o.upper[k] - o.lower[k])
+		}
+		lap := 0.2 * widest * clamp((total - 0.85) / 0.15, 0, 1)
 		radius := o.radius
 		thick := radius * 0.03
 		margin := (o.visible_high - o.visible_low) * 0.5
@@ -274,52 +278,61 @@ lids_close :: proc(target: ^Face_Head, openings: ^Lid_Openings, closure: Face_Li
 			q := p - o.center
 			r := linalg.length(q)
 			along, a := lid_place(o, p)
-			if along < o.visible_low - margin || along > o.visible_high + margin || r < radius * 0.8 || r > radius * 1.9 || linalg.dot(q, o.front) < -radius * 0.3 {
+			ahead := linalg.dot(q, o.front)
+			if along < o.visible_low - margin || along > o.visible_high + margin || r < radius * 0.7 || r > radius * 1.9 || ahead < -radius * 0.3 {
 				continue
 			}
-			upper, lower, _ := lid_edges_at(o, along)
-			// Past the corners the lids pull the skin along as far as they
-			// travel at the corner, fading out beyond, so the corner shears
-			// over several rows instead of one.
-			_, _, open := lid_edges_at(o, clamp(along, o.visible_low, o.visible_high))
-			up := cu * open
-			down := cl * open
+			// Past the corners the corner's own edges: the lids pull the skin
+			// along as far as they travel at the corner, fading out beyond,
+			// so the corner shears over several rows instead of one.
+			corner := clamp(along, o.visible_low, o.visible_high)
+			outside := abs(along - corner)
+			upper, lower, open := lid_edges_at(o, corner)
+			up := cu * open + lap * 0.7
+			down := cl * open + lap * 0.3
+			// Past the corners the lids meet but don't cross: the skin there
+			// runs on between them and would fold.
+			if outside > 0 && up + down > open * 0.9 {
+				k := 1 + (open * 0.9 / (up + down) - 1) * smooth01(outside / (margin * 0.25))
+				up, down = up * k, down * k
+			}
 			// How far past the lid's edge, along the eyeball: the lid's rows
-			// turn whole up to its fold, then fade out.
+			// turn whole up to its fold, then fade out, over at least twice
+			// the turn so the rows above keep their order (a faster fade
+			// would turn a row past the one below it: a fold).
+			wu := max(0.5, 2 * abs(up))
+			wl := max(0.4, 2 * abs(down))
 			turn, fade: f32
 			switch {
 			case a >= upper:
-				fade = 1 - smooth01((a - upper - 0.25) / 0.5)
+				fade = 1 - smooth01((a - upper - 0.25) / wu)
 				turn = up
 			case a <= lower:
-				fade = 1 - smooth01((lower - a - 0.2) / 0.4)
+				fade = 1 - smooth01((lower - a - 0.2) / wl)
 				turn = -down
 			case:
 				fade = 1
 				turn = -down + (up + down) * (a - lower) / max(upper - lower, 1e-6)
 			}
+			// Off the eyeball, behind its centre and deep inside it the
+			// transfer's own move takes over, gradually: a sudden stop would
+			// leave a seam down the temple.
 			fade *= 1 - smooth01((r - radius * 1.5) / (radius * 0.4))
-			outside := max(o.visible_low - along, along - o.visible_high, 0)
+			fade *= smooth01((ahead + radius * 0.3) / (radius * 0.25))
+			fade *= smooth01((r - radius * 0.7) / (radius * 0.15))
 			fade *= 1 - smooth01(outside / margin)
 			if fade <= 0 {
 				continue
 			}
 			turn *= fade
 			// Distance from the axis: at rest, and over the eyeball at this
-			// place along the axis; the closing lid flattened by how far it
-			// turns.
+			// place along the axis.
 			rest := math.sqrt(max(r * r - along * along, 0))
 			ball := math.sqrt(max(radius * radius - along * along, 0))
 			reach := rest
-			if ball > 0 && rest > ball {
-				flat := ball + thick + (rest - ball) * 0.35
-				reach += (flat - rest) * fade * smooth01(abs(turn) / 0.25)
-				// The middle of the straight path stays as far out as the
-				// point was, or a lid's thickness over the eyeball.
-				if r >= radius * 0.97 {
-					keep := min(rest, ball + thick)
-					reach = max(reach, 2 * keep / math.cos(turn * 0.5) - rest)
-				}
+			if ball > 0 && rest > ball && r >= radius * 0.97 {
+				keep := min(rest, ball + thick)
+				reach = max(rest, 2 * keep / math.cos(turn * 0.5) - rest)
 			}
 			moved := lid_turn(o, p, turn, reach)
 			d[i] = d[i] * (1 - fade) + (moved - p)
