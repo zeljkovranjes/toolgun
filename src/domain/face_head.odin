@@ -568,10 +568,11 @@ classify_parts :: proc(head: ^Face_Head, overrides: []Face_Part_Override) -> boo
 	head.components[skin].part = .Skin
 	decided[skin] = true
 	// Other large parts named as skin (a face mesh beside a body's), when
-	// their mesh or material is not the skin's own.
+	// their mesh or material is not the skin's own: at least half its size
+	// in the head (a face's small painted features share a "face" material).
 	main := head.components[skin]
 	for &c, i in head.components {
-		if !decided[i] && skin_named(c) && (c.name != main.name || c.material != main.material) && in_head[i] * 5 >= in_head[skin] {
+		if !decided[i] && skin_named(c) && (c.name != main.name || c.material != main.material) && in_head[i] * 2 >= in_head[skin] {
 			c.part, c.by_name, decided[i] = .Skin, true, true
 		}
 	}
@@ -745,7 +746,7 @@ skin_front_at :: proc(g: ^Front_Grid, p: [3]f32) -> (z: f32, ok: bool) {
 eye_like :: proc(head: ^Face_Head, front: ^Front_Grid, component: int) -> bool {
 	c := head.components[component]
 	e := c.high - c.low
-	if e.x > head.width * 0.35 || e.x < head.width * 0.03 || e.y < e.x * 0.5 || e.y > e.x * 2 {
+	if e.x > head.width * 0.35 || e.x < head.width * 0.03 || e.y < e.x * 0.4 || e.y > e.x * 2.5 {
 		return false
 	}
 	off := abs(c.center.x - head.center.x)
@@ -869,6 +870,18 @@ find_front :: proc(points: [][3]f32, components: []Face_Component, skeleton: ^Sk
 				d := world[i].translation - world[b.parent].translation
 				ahead += d - y * linalg.dot(d, y)
 				count += 1
+			}
+		}
+		// No toes: a foot bone points along its own Y axis (Blender's and
+		// Mixamo's bones do), forward and down from the ankle.
+		if count < 2 {
+			ahead, count = {}, 0
+			for b, i in skeleton.bones {
+				if lower := lower_name(b.name); contains_word(lower, "foot") && !contains_word(lower, "pole") {
+					d := linalg.quaternion128_mul_vector3(world[i].rotation, [3]f32{0, 1, 0})
+					ahead += d - y * linalg.dot(d, y)
+					count += 1
+				}
 			}
 		}
 		if count >= 2 && linalg.length(ahead) > 1e-6 {

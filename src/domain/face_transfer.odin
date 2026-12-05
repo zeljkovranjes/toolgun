@@ -11,9 +11,11 @@
 // the skin under them.
 package domain
 
+import "core:fmt"
 import "core:math"
 import "core:math/linalg"
 import "core:slice"
+import "core:strings"
 import "core:time"
 
 // A source shape: per source mesh, a delta per vertex (nil where the mesh
@@ -100,18 +102,56 @@ face_transfer :: proc(
 	start := time.tick_now()
 	workers := max(request.workers, 1)
 
-	// The source's head: only the meshes some shape moves.
+	// The source's head: the meshes some shape moves, and the meshes inside
+	// their bounds that none moves (eyeballs, teeth), for the markers.
 	skip := make([]bool, len(source_meshes), context.temp_allocator)
-	for _, m in source_meshes {
+	moved_low, moved_high := [3]f32{math.F32_MAX, math.F32_MAX, math.F32_MAX}, [3]f32{-math.F32_MAX, -math.F32_MAX, -math.F32_MAX}
+	for mesh, m in source_meshes {
 		moved := false
 		for s in shapes {
 			moved ||= m < len(s.deltas) && s.deltas[m] != nil
 		}
 		skip[m] = !moved
+		if moved {
+			for p in mesh.positions {
+				moved_low, moved_high = linalg.min(moved_low, p), linalg.max(moved_high, p)
+			}
+		}
+	}
+	margin := (moved_high - moved_low) * 0.05
+	for mesh, m in source_meshes {
+		if !skip[m] || len(mesh.positions) == 0 {
+			continue
+		}
+		inside := true
+		for p in mesh.positions {
+			if !linalg.all(linalg.greater_than_equal(p, moved_low - margin)) || !linalg.all(linalg.less_than_equal(p, moved_high + margin)) {
+				inside = false
+				break
+			}
+		}
+		skip[m] = !inside
 	}
 	result.source, error = face_head_make(source_meshes, source_materials, {up = request.source_up, front = request.source_front, skip = skip, overrides = request.source_parts})
 	if error != "" {
 		return result, concat_strings("the source: ", error, allocator)
+	}
+	// Shapes that move only small parts laid over a face that never moves
+	// (an anime mouth, eyelines and brows on Unity-chan) carry no skin
+	// motion to transfer: the skin found is then far narrower than what the
+	// shapes move.
+	all_low, all_high := [3]f32{math.F32_MAX, math.F32_MAX, math.F32_MAX}, [3]f32{-math.F32_MAX, -math.F32_MAX, -math.F32_MAX}
+	for p in result.source.points {
+		all_low, all_high = linalg.min(all_low, p), linalg.max(all_high, p)
+	}
+	if result.source.width < 0.4 * (all_high.x - all_low.x) {
+		names := make([dynamic]string, context.temp_allocator)
+		for mesh, m in source_meshes {
+			if !skip[m] && len(mesh.positions) > 0 {
+				append(&names, mesh.name)
+			}
+		}
+		return result, fmt.aprintf("the source's shapes move small parts laid over its face (%s), not the face's own skin; face shapes copy how a face's skin moves, so the source needs shapes on its face mesh (ARKit, VRM, the Citizen)", strings.join(names[:], ", ", context.temp_allocator), allocator = allocator)
 	}
 	result.target, error = face_head_make(target_meshes, target_materials, {up = request.target_up, front = request.target_front, skeleton = target_skeleton, overrides = request.target_parts})
 	if error != "" {
