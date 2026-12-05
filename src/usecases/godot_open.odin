@@ -226,18 +226,20 @@ Pack_Reader :: struct {
 }
 
 // Unpacks a pack into the cache, unless it already is; gives the folder.
+// What outlives the loop is in the source's allocator: the loop frees the
+// temporary allocator after each file.
 @(private = "file")
 unpack_pck :: proc(s: Services, path: string, options: Godot_Open_Options, progress: ^Progress) -> (root: string, major: int, version: string, error: string) {
 	size := file_size(s, path)
 	modified, _ := s.files.modified(path)
-	stamp := fmt.tprintf("%s %d %d", path, size, modified)
+	stamp := fmt.aprintf("%s %d %d", path, size, modified)
 	h: u64 = 0xcbf29ce484222325
 	for c in transmute([]byte)stamp {
 		h = (h ~ u64(c)) * 0x100000001b3
 	}
 	key_name := gi.safe_name(filepath.base(path), context.temp_allocator)
 	root = join({godot_cache_folder(s, context.temp_allocator), "packs", fmt.tprintf("%s_%08x", key_name, u32(h))})
-	marker := join({root, ".toolgun-unpacked"}, context.temp_allocator)
+	marker := join({root, ".toolgun-unpacked"})
 	if text, ok := s.files.read_file(marker, context.temp_allocator); ok {
 		lines := strings.split(string(text), "\n", context.temp_allocator)
 		if len(lines) >= 3 && lines[0] == stamp {
@@ -246,7 +248,7 @@ unpack_pck :: proc(s: Services, path: string, options: Godot_Open_Options, progr
 	}
 	key: []byte
 	if options.key != "" {
-		decoded, decode_error := hex.decode(transmute([]byte)strings.trim_space(options.key), context.temp_allocator)
+		decoded, decode_error := hex.decode(transmute([]byte)strings.trim_space(options.key))
 		if decode_error != nil || len(decoded) != 32 {
 			return "", 0, "", "the key must be 64 hex digits (Godot's script encryption key)"
 		}
@@ -261,7 +263,7 @@ unpack_pck :: proc(s: Services, path: string, options: Godot_Open_Options, progr
 			return b, ok
 		},
 	}
-	pck, read_error := gd.read_pck(at, size, key, context.temp_allocator)
+	pck, read_error := gd.read_pck(at, size, key)
 	if read_error != "" {
 		return "", 0, "", fmt.aprintf("%s: %s", path, read_error)
 	}
@@ -407,7 +409,10 @@ list_godot_assets :: proc(s: Services, src: ^Godot_Source, progress: ^Progress) 
 				}
 				continue
 			}
-			append(files, r)
+			// Dotfiles (.gdignore, .gitignore) are never assets.
+			if !strings.has_prefix(e.name, ".") {
+				append(files, r)
+			}
 		}
 	}
 	walk(s, src.root, "", 0, &files)

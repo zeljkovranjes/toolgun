@@ -63,6 +63,12 @@ godot_preview_model :: proc(s: Services, src: ^Godot_Source, a: importer.Asset, 
 	}
 	m := gi.build_model(loader, &tree, root, file.doc.major)
 	if len(m.meshes) == 0 {
+		// A prefab around a model kept whole (a character): that model.
+		for n in tree.nodes {
+			if n.model != "" && n.model != a.id {
+				return godot_preview_model(s, src, {kind = .Model, id = n.model}, texture_limit, allocator)
+			}
+		}
 		return
 	}
 	p.meshes = m.meshes[:]
