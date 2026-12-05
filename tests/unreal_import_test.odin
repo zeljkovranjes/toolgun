@@ -44,8 +44,10 @@ unreal_reads_helper_mesh :: proc(t: ^testing.T) {
 	positions := [3][3]f32{{0, 0, 0}, {10, 0, 0}, {0, 10, 0}}
 	indices := [3]u32{0, 1, 2}
 	bin := make([]byte, 48)
-	copy(bin[0:36], (transmute([36]byte)positions)[:])
-	copy(bin[36:48], (transmute([12]byte)indices)[:])
+	position_bytes := transmute([36]byte)positions
+	index_bytes := transmute([12]byte)indices
+	copy(bin[0:36], position_bytes[:])
+	copy(bin[36:48], index_bytes[:])
 	text := `{"name": "SK_Test", "path": "/Game/SK_Test", "kind": "skeletal",
 	"materials": [{"slot": "Body", "material": "/Game/M_Body"}],
 	"lods": [{"screen_size": 1, "position": [0, 36], "uv": [], "indices": [36, 12],
