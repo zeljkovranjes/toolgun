@@ -780,17 +780,14 @@ read_matrix :: proc(p: Prop) -> (m: matrix[4, 4]f32) {
 @(private)
 stack_range :: proc(s: ^Loaded, stack: int) -> (start, stop: i64) {
 	o := s.objects[stack]
+	declared_start, declared_stop: i64
 	if p, ok := property(s, o, "LocalStart"); ok {
-		start = prop_id(p, 4)
+		declared_start = prop_id(p, 4)
 	}
 	if p, ok := property(s, o, "LocalStop"); ok {
-		stop = prop_id(p, 4)
+		declared_stop = prop_id(p, 4)
 	}
-	if stop > start {
-		return
-	}
-	// No range: the keys' own.
-	start, stop = max(i64), min(i64)
+	first, last := max(i64), min(i64)
 	for curve in stack_curves(s, stack) {
 		times, has := child(s.objects[curve].node, "KeyTime")
 		if !has {
@@ -798,14 +795,21 @@ stack_range :: proc(s: ^Loaded, stack: int) -> (start, stop: i64) {
 		}
 		t := node_array(times)
 		if t.count > 0 {
-			start = min(start, element_int(t, 0))
-			stop = max(stop, element_int(t, t.count - 1))
+			first = min(first, element_int(t, 0))
+			last = max(last, element_int(t, t.count - 1))
 		}
 	}
-	if stop < start {
-		start, stop = 0, 0
+	if declared_stop > declared_start {
+		// A declared range shorter than the keys (Unity's mocap takes say
+		// 0.8 s over minutes of keys) runs on to the last key, as Unity and
+		// Blender read it.
+		return declared_start, last > declared_stop ? last : declared_stop
 	}
-	return
+	// No range: the keys' own.
+	if last < first {
+		return 0, 0
+	}
+	return first, last
 }
 
 // The curves of a take's first layer.

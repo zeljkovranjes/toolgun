@@ -180,6 +180,7 @@ retarget_links :: proc(im: ^Unity_Import) {
 			source_preset = from_preset.name,
 			target_preset = onto_preset.name,
 			presets = presets,
+			options = domain.DEFAULT_RETARGET_OPTIONS,
 			no_backup = true,
 		}, allocator = context.temp_allocator)
 		if error != "" {
