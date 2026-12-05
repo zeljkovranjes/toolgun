@@ -85,6 +85,8 @@ Unreal_Import :: struct {
 	material_keys:  [dynamic]string,
 	material_of:    map[string]int,
 	material_asset: []string,
+	// Materials that draw nothing (translucent, clear everywhere), by index.
+	material_clear: []bool,
 	jobs:           [dynamic]Unreal_Model_Job,
 	// Levels to write as scenes (package paths), and the materials their
 	// landscapes use, converted as terrain materials.
@@ -155,10 +157,15 @@ unreal_import :: proc(s: Services, src: ^Unreal_Source, request: Unreal_Import_R
 	}
 	chosen := make([dynamic]string, context.temp_allocator)
 	for a in src.catalog.assets {
-		if a.kind not_in importer.IMPORTABLE_KINDS {
+		asked := len(request.assets) > 0 && slice.contains(request.assets, a.id)
+		if len(request.assets) > 0 && !asked {
 			continue
 		}
-		if len(request.assets) > 0 && !slice.contains(request.assets, a.id) {
+		if a.kind not_in importer.IMPORTABLE_KINDS {
+			// Asked for by name: said, not skipped silently.
+			if asked {
+				append(&result.notes, fmt.aprintf("%s: a %s is not imported", a.id, a.format))
+			}
 			continue
 		}
 		append(&chosen, a.id)
@@ -435,6 +442,7 @@ unreal_material_index :: proc(im: ^Unreal_Import, key: string) -> int {
 unreal_convert_materials :: proc(im: ^Unreal_Import, progress: ^Progress) {
 	n := len(im.material_keys)
 	im.material_asset = make([]string, n, im.allocator)
+	im.material_clear = make([]bool, n, im.allocator)
 	if n == 0 {
 		return
 	}
@@ -451,7 +459,7 @@ unreal_convert_materials :: proc(im: ^Unreal_Import, progress: ^Progress) {
 	// converter has written it (the material and its baked images, PNG
 	// encoded); what a build reads and decodes goes into a scratch arena
 	// dropped as soon as it is done. A bake holds a few full-size layers,
-	// so at most four run at once, fewer when memory is short.
+	// so at most UNREAL_BAKES run at once, fewer when memory is short.
 	Built :: struct {
 		m:        mat.Material,
 		ok:       bool,
@@ -469,8 +477,8 @@ unreal_convert_materials :: proc(im: ^Unreal_Import, progress: ^Progress) {
 			virtual.arena_destroy(&b.arena)
 		}
 	}
-	threads := min(unreal_threads(im, UNREAL_BAKE_BYTES), 4)
-	domain.parallel_for(n, clamp(min(threads, n) - 1, 0, 3), &work, proc(data: rawptr, worker, item: int) {
+	threads := min(unreal_threads(im, UNREAL_BAKE_BYTES), UNREAL_BAKES)
+	domain.parallel_for(n, clamp(min(threads, n) - 1, 0, UNREAL_BAKES - 1), &work, proc(data: rawptr, worker, item: int) {
 		w := (^Work)(data)
 		b := &w.builds[item]
 		if virtual.arena_init_growing(&b.arena) != nil {
@@ -485,8 +493,8 @@ unreal_convert_materials :: proc(im: ^Unreal_Import, progress: ^Progress) {
 		context.allocator = virtual.arena_allocator(&b.arena)
 		context.temp_allocator = virtual.arena_allocator(&scratch)
 		b.embedded = make(map[string][]byte)
-		b.m, b.ok = unreal_build_material(w.im, w.im.material_keys[item], &b.embedded)
 		key := w.im.material_keys[item]
+		b.m, b.ok = unreal_build_material(w.im, key, &b.embedded, w.im.terrain[key])
 		if w.im.terrain[key] {
 			b.m.hint = .Terrain
 		} else if b.m.hint == .Decal && w.im.on_mesh[key] {
@@ -503,6 +511,8 @@ unreal_convert_materials :: proc(im: ^Unreal_Import, progress: ^Progress) {
 			session.embedded[k] = v
 		}
 		built[i] = len(session.materials)
+		m := &b.m
+		im.material_clear[i] = m.blend == .Translucent && !mat.has(m.opacity) && m.color_factor.a < 0.5 / 255
 		append(&session.materials, b.m)
 	}
 	append(&im.result.timings, Unity_Timing{"materials: graphs baked", time.duration_seconds(time.tick_since(stage))})
@@ -568,9 +578,10 @@ unreal_material_chain :: proc(im: ^Unreal_Import, path: string) -> (chain: [dyna
 }
 
 // Builds one material in context.allocator (its own arena: builds run in
-// parallel); baked images go into embedded.
+// parallel); baked images go into embedded. A terrain's graph is baked
+// world-aligned (its WorldPosition across one terrain tile).
 @(private)
-unreal_build_material :: proc(im: ^Unreal_Import, key: string, embedded: ^map[string][]byte) -> (m: mat.Material, ok: bool) {
+unreal_build_material :: proc(im: ^Unreal_Import, key: string, embedded: ^map[string][]byte, terrain := false) -> (m: mat.Material, ok: bool) {
 	if strings.has_prefix(key, "tex:") {
 		file := unreal_texture_png(im, key[4:])
 		if file == "" {
@@ -654,7 +665,7 @@ unreal_build_material :: proc(im: ^Unreal_Import, key: string, embedded: ^map[st
 				l.functions[path] = g
 				return g
 			},
-		}, virtual.arena_allocator(&arena))
+		}, virtual.arena_allocator(&arena), terrain)
 		context.allocator = keep
 		Files :: struct {
 			im:        ^Unreal_Import,
@@ -781,6 +792,10 @@ unreal_write_models :: proc(im: ^Unreal_Import) {
 UNREAL_READER_BYTES :: 256 << 20
 UNREAL_BAKE_BYTES :: 384 << 20
 UNREAL_MODEL_BYTES :: 512 << 20
+
+// Material bakes at once at most: each holds its decoded textures and a few
+// full-size layers, its finished images kept until the converter writes them.
+UNREAL_BAKES :: 8
 
 // The threads a stage runs on: the request's, else the machine's, as many as
 // the memory free now (under a container's or scope's limit too) holds at

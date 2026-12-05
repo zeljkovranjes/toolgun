@@ -44,7 +44,7 @@ public static class Textures
         {
             var decoded = t.Decode(new ExportOptions()) ?? throw new InvalidDataException($"the texture's {t.Format} data could not be decoded");
             using var image = decoded.ToImage();
-            image.SaveAsPng(png);
+            image.SaveAsPng(png, Png);
             (width, height) = (decoded.Width, decoded.Height);
             origin = "cooked " + t.Format;
         }
@@ -73,11 +73,15 @@ public static class Textures
 
     static readonly byte[] PngSignature = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 
+    // Written at the fastest level: toolgun reads them back and converts
+    // them, so time matters more than size.
+    static readonly SixLabors.ImageSharp.Formats.Png.PngEncoder Png = new() { CompressionLevel = SixLabors.ImageSharp.Formats.Png.PngCompressionLevel.BestSpeed };
+
     // The source's first slice of its top mip, as PNG.
     static (int, int) WriteSource(UTexture2D t, FStructFallback source, CUE4Parse.UE4.Assets.Objects.FEditorBulkData bulk, string png)
     {
         using var image = SourceImage(source, bulk);
-        image.SaveAsPng(png);
+        image.SaveAsPng(png, Png);
         return (image.Width, image.Height);
     }
 

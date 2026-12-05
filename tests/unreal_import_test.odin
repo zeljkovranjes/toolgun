@@ -208,6 +208,55 @@ unreal_graph_sampler_clamps :: proc(t: ^testing.T) {
 	testing.expect(t, r.roughness.image.pixels != nil && abs(int(r.roughness.image.pixels[8]) - 64) <= 2)
 }
 
+// A material made with Use Material Attributes (a SetMaterialAttributes node,
+// Unreal's M_ProcGrid) bakes its attributes; a world-aligned texture reads
+// across one terrain tile when baked for a terrain, and is one colour (its
+// WorldPosition taken as 0) otherwise.
+@(test)
+unreal_graph_attributes_world :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	text := `{"Type": "Material", "Name": "M_Grid", "Properties": {}, "Graph": {
+	"inputs": {"MaterialAttributes": {"ExpressionName": "Set", "OutputIndex": 0}},
+	"nodes": {
+		"Set": {"class": "SetMaterialAttributes", "properties": {"Inputs": [
+			{"Expression": null, "InputName": "None", "ExpressionName": "None"},
+			{"InputName": "Base Color", "ExpressionName": "Tex", "OutputIndex": 0},
+			{"InputName": "Roughness", "ExpressionName": "Rough", "OutputIndex": 0}]}},
+		"Tex": {"class": "TextureSample", "properties": {"Texture": {"ObjectPath": "/Game/T_Grid.T_Grid"}, "Coordinates": {"ExpressionName": "Div", "OutputIndex": 0, "Mask": 1, "MaskR": 1, "MaskG": 1}}},
+		"Div": {"class": "Divide", "properties": {"A": {"ExpressionName": "World", "OutputIndex": 0}, "ConstB": 200}},
+		"World": {"class": "WorldPosition", "properties": {}},
+		"Rough": {"class": "Constant", "properties": {"R": 0.7}}}}}`
+	e, error := unreal.read_material_export(transmute([]byte)text)
+	testing.expect_value(t, error, "")
+	chain := []^unreal.Material{&e.material}
+	loader := ue.Texture_Loader {
+		procedure = proc(data: rawptr, path: string) -> (ue.Bake_Texture, bool) {
+			// One row: a white texel, then a black one.
+			pixels := make([]u8, 8)
+			copy(pixels, []u8{255, 255, 255, 255, 0, 0, 0, 255})
+			return {image = model.Image{width = 2, height = 1, pixels = pixels}, srgb = true}, true
+		},
+	}
+	r := ue.bake_material(&e.graph, chain, loader, {}, world = true)
+	testing.expect(t, r.world_aligned)
+	testing.expect(t, math.abs(r.roughness.constant.r - 0.7) < 1e-5)
+	// 200 cm across the tile (TERRAIN_TILE_UNITS): one repeat of the texture.
+	testing.expect(t, math.abs(ue.WORLD_TILE_CM - 200) < 0.01)
+	px := r.base_color.image.pixels
+	testing.expect_value(t, len(px), 8)
+	if len(px) == 8 {
+		testing.expect_value(t, [2]u8{px[0], px[4]}, [2]u8{255, 0})
+	}
+	// Without the world, every pixel reads the same texel.
+	flat := ue.bake_material(&e.graph, chain, loader, {})
+	testing.expect(t, !flat.world_aligned)
+	fp := flat.base_color.image.pixels
+	testing.expect(t, fp == nil || len(fp) == 8 && fp[0] == fp[4])
+}
+
 // Lights: Unreal's units to candelas, defaults landing on s&box's 1, and a
 // physically lit level exposed so its sun is 2.5.
 @(test)

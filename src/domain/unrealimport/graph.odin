@@ -83,6 +83,8 @@ Bake_Result :: struct {
 	opacity:    Baked,
 	mask:       Baked,
 	occlusion:  Baked,
+	// WorldPosition was read across a world tile (a world-aligned bake).
+	world_aligned: bool,
 	notes:      [dynamic]string,
 }
 
@@ -91,6 +93,13 @@ BAKE_LIMIT :: 2048
 
 // The size a graph made from UVs alone (no texture) is baked at.
 BAKE_PROCEDURAL :: 1024
+
+// A world-aligned bake (a terrain's) spans one terrain tile, in Unreal's
+// centimetres: the tile s&box's terrain repeats the baked image over.
+WORLD_TILE_CM :: f32(mat.TERRAIN_TILE_UNITS * 2.54)
+
+// Where the bake's camera stands: this high above the surface, in cm.
+CAMERA_HEIGHT_CM :: f32(1000)
 
 // Pixels a band of rows holds: the graph is evaluated a band at a time, so a
 // node's per-pixel value takes 2 MB however large the bake.
@@ -134,12 +143,16 @@ Baker :: struct {
 	depth:     int,
 	// A used input reads the UVs.
 	uses_uv:   bool,
+	// WorldPosition reads a point across one world tile (from the UVs), not 0.
+	world:     bool,
+	world_read: bool,
 }
 
 // Bakes a material: chain is the instance and its parents, child first, the
 // last being the material whose graph this is. The graph is evaluated a band
-// of rows at a time, each band's values freed before the next.
-bake_material :: proc(graph: ^unreal.Graph, chain: []^unreal.Material, textures: Texture_Loader, functions: Function_Loader, allocator := context.allocator) -> (result: Bake_Result) {
+// of rows at a time, each band's values freed before the next. world bakes
+// WorldPosition across one world tile (a terrain's material), else it is 0.
+bake_material :: proc(graph: ^unreal.Graph, chain: []^unreal.Material, textures: Texture_Loader, functions: Function_Loader, allocator := context.allocator, world := false) -> (result: Bake_Result) {
 	context.allocator = allocator
 	result.notes = make([dynamic]string)
 	b := Baker {
@@ -151,6 +164,7 @@ bake_material :: proc(graph: ^unreal.Graph, chain: []^unreal.Material, textures:
 		missing   = make(map[string]bool, 8, context.temp_allocator),
 		notes     = &result.notes,
 		noted     = make(map[string]bool, 8, context.temp_allocator),
+		world     = world,
 	}
 	// The size: the largest texture the used inputs reach.
 	visited := make(map[string]bool, 64, context.temp_allocator)
@@ -193,6 +207,7 @@ bake_material :: proc(graph: ^unreal.Graph, chain: []^unreal.Material, textures:
 	if e := &result.emissive; e.image.pixels != nil && e.peak > 1 {
 		bake_bands(&b, graph, outputs[4:5], 1 / e.peak)
 	}
+	result.world_aligned = b.world_read
 	return
 }
 
@@ -267,7 +282,8 @@ material_from_bake :: proc(name, source: string, m: ^unreal.Material, r: ^Bake_R
 	out.normal_convention = .DirectX
 	put :: proc(key_prefix, suffix: string, img: model.Image, grey: bool, embedded: ^map[string][]byte) -> string {
 		key := strings.concatenate({"embedded:", key_prefix, "_", suffix, ".png"})
-		embedded[key] = texture.encode_png(img, grey = grey)
+		// Read back once by the converter, which writes the final file.
+		embedded[key] = texture.encode_png(img, grey = grey, fast = true)
 		return key
 	}
 	if r.base_color.image.pixels != nil {
@@ -314,10 +330,12 @@ material_from_bake :: proc(name, source: string, m: ^unreal.Material, r: ^Bake_R
 		}
 	case "BLEND_Translucent", "BLEND_AlphaComposite", "BLEND_AlphaHoldout":
 		out.blend = .Translucent
-		if r.opacity.image.pixels != nil {
+		// An opacity image clear everywhere (a fade that shows only close
+		// up, seen from the bake's camera) is a constant 0: nothing draws.
+		if r.opacity.image.pixels != nil && r.opacity.peak > 0.5 / 255 {
 			out.opacity = mat.map_of(put(key_prefix, "opacity", r.opacity.image, true, embedded), .R)
 		} else if r.opacity.wired {
-			out.color_factor.a = clamp(r.opacity.constant.r, 0, 1)
+			out.color_factor.a = r.opacity.image.pixels != nil ? 0 : clamp(r.opacity.constant.r, 0, 1)
 		}
 	case "BLEND_Additive":
 		out.blend = .Additive
@@ -332,6 +350,10 @@ material_from_bake :: proc(name, source: string, m: ^unreal.Material, r: ^Bake_R
 	}
 	for n in r.notes {
 		append(&out.notes, strings.clone(n))
+	}
+	if r.world_aligned {
+		out.world_aligned = true
+		append(&out.notes, "its world-aligned pattern is baked over one 2 m terrain tile")
 	}
 	return out
 }
@@ -348,7 +370,7 @@ measure :: proc(b: ^Baker, g: ^unreal.Graph, name: string, visited: ^map[string]
 	if !ok {
 		return
 	}
-	if node.class == "TextureCoordinate" {
+	if node.class == "TextureCoordinate" || b.world && node.class == "WorldPosition" {
 		b.uses_uv = true
 	}
 	if is_sample(node.class) {
@@ -600,11 +622,28 @@ compute :: proc(b: ^Baker, frame: ^Function_Frame, name: string, node: unreal.Gr
 	case "Fresnel":
 		note(b, "fresnel is taken as 0 (seen face on)")
 		return scalar(0)
-	case "Time", "WorldPosition", "ObjectPositionWS", "CameraPositionWS", "ActorPositionWS", "PixelDepth", "SceneDepth", "IsFirstPerson", "PerInstanceRandom", "ObjectRadius", "DistanceToNearestSurface", "DepthFade":
+	case "WorldPosition":
+		if b.world {
+			return world_position(b)
+		}
+		note(b, "WorldPosition is taken as 0")
+		return scalar(0)
+	case "CameraPositionWS":
+		// The camera 10 m above the surface: a fade by distance shows as it
+		// does from where a player stands, not from inside the surface.
+		note(b, "the camera is taken as 10 m above the surface")
+		return vector(3, {0, 0, CAMERA_HEIGHT_CM, 0})
+	case "Time", "ObjectPositionWS", "ActorPositionWS", "PixelDepth", "SceneDepth", "IsFirstPerson", "PerInstanceRandom", "ObjectRadius", "DistanceToNearestSurface", "DepthFade":
 		note(b, fmt.tprintf("%s is taken as 0", n.class))
 		return scalar(0)
-	case "CameraVectorWS", "VertexNormalWS", "PixelNormalWS":
+	case "CameraVectorWS", "VertexNormalWS", "PixelNormalWS", "PreSkinnedNormal":
 		return vector(3, {0, 0, 1, 0})
+	case "Transform", "TransformPosition":
+		// Between world, local and tangent space: the same on a flat,
+		// unmoved surface (a terrain), which is what the bake is.
+		return wire(b, frame, n, "Input", scalar(0))
+	case "VertexInterpolator":
+		return wire(b, frame, n, "Input", scalar(0))
 	case "SceneTexture":
 		// A decal reads the surface under it: taken as a floor.
 		if unreal.node_text(n, "SceneTextureId") == "PPI_WorldNormal" {
@@ -744,21 +783,14 @@ sample :: proc(b: ^Baker, frame: ^Function_Frame, n: unreal.Graph_Node, output: 
 	case "SSM_Clamp_WorldGroupSettings", "SSM_TerrainWeightmapGroupSettings":
 		address = {.Clamp, .Clamp}
 	}
-	linear: [256]f32
-	for k in 0 ..< 256 {
-		linear[k] = mat.srgb_to_linear(f32(k) / 255)
-	}
+	table := t.srgb && !normal ? &SRGB_TO_LINEAR : &UNIT_OF_BYTE
 	for y in 0 ..< b.rows {
 		for x in 0 ..< w {
 			i := y * w + x
 			s: [4]f32
 			if direct {
 				p := img.pixels[((b.y0 + y) * w + x) * 4:]
-				if t.srgb && !normal {
-					out.pixels[i] = {linear[p[0]], linear[p[1]], linear[p[2]], f32(p[3]) / 255}
-					continue
-				}
-				s = {f32(p[0]), f32(p[1]), f32(p[2]), f32(p[3])} / 255
+				s = {table[p[0]], table[p[1]], table[p[2]], f32(p[3]) / 255}
 			} else {
 				u, v: f32
 				if has_uv {
@@ -767,14 +799,14 @@ sample :: proc(b: ^Baker, frame: ^Function_Frame, n: unreal.Graph_Node, output: 
 				} else {
 					u, v = (f32(x) + 0.5) / f32(w), (f32(b.y0 + y) + 0.5) / f32(h)
 				}
-				s = bilinear(img, u, v, address)
+				// Texels to linear before they are blended, as a GPU's
+				// sRGB sampler does.
+				s = bilinear(img, u, v, address, table)
 			}
 			if normal {
 				nx, ny := s.r * 2 - 1, s.g * 2 - 1
 				nz := math.sqrt(max(0, 1 - nx * nx - ny * ny))
 				s = {nx, ny, nz, s.a}
-			} else if t.srgb {
-				s = {mat.srgb_to_linear(s.r), mat.srgb_to_linear(s.g), mat.srgb_to_linear(s.b), s.a}
 			}
 			out.pixels[i] = s
 		}
@@ -788,10 +820,10 @@ sample :: proc(b: ^Baker, frame: ^Function_Frame, n: unreal.Graph_Node, output: 
 	return out
 }
 
-// Bilinear sample, 0..1 per channel, addressed per axis; v grows down the
-// image, as Unreal's does.
+// Bilinear sample, 0..1 per channel (colour through table), addressed per
+// axis; v grows down the image, as Unreal's does.
 @(private)
-bilinear :: proc(img: model.Image, u, v: f32, address: [2]Texture_Address) -> [4]f32 {
+bilinear :: proc(img: model.Image, u, v: f32, address: [2]Texture_Address, table: ^[256]f32) -> [4]f32 {
 	fx := u * f32(img.width) - 0.5
 	fy := v * f32(img.height) - 0.5
 	x0 := int(math.floor(fx))
@@ -808,17 +840,53 @@ bilinear :: proc(img: model.Image, u, v: f32, address: [2]Texture_Address) -> [4
 		}
 		return ((i % n) + n) % n
 	}
-	at :: #force_inline proc(img: model.Image, x, y: int, address: [2]Texture_Address) -> [4]f32 {
+	at :: #force_inline proc(img: model.Image, x, y: int, address: [2]Texture_Address, table: ^[256]f32) -> [4]f32 {
 		xx := texel(x, img.width, address[0])
 		yy := texel(y, img.height, address[1])
 		p := img.pixels[(yy * img.width + xx) * 4:]
-		return {f32(p[0]), f32(p[1]), f32(p[2]), f32(p[3])} / 255
+		return {table[p[0]], table[p[1]], table[p[2]], f32(p[3]) / 255}
 	}
-	a := at(img, x0, y0, address)
-	c := at(img, x0 + 1, y0, address)
-	d := at(img, x0, y0 + 1, address)
-	e := at(img, x0 + 1, y0 + 1, address)
+	a := at(img, x0, y0, address, table)
+	c := at(img, x0 + 1, y0, address, table)
+	d := at(img, x0, y0 + 1, address, table)
+	e := at(img, x0 + 1, y0 + 1, address, table)
 	return (a * (1 - tx) + c * tx) * (1 - ty) + (d * (1 - tx) + e * tx) * ty
+}
+
+// A byte as 0..1, and an sRGB byte as linear 0..1.
+@(private)
+UNIT_OF_BYTE: [256]f32
+@(private)
+SRGB_TO_LINEAR: [256]f32
+
+// Linear 0..1 in SRGB_STEPS steps to its sRGB byte: a colour bake's pixels
+// written without a power each.
+@(private)
+SRGB_STEPS :: 16384
+@(private)
+LINEAR_TO_SRGB_BYTE: [SRGB_STEPS]u8
+
+@(private, init)
+make_srgb_tables :: proc "contextless" () {
+	for k in 0 ..< 256 {
+		UNIT_OF_BYTE[k] = f32(k) / 255
+		c := f32(k) / 255
+		SRGB_TO_LINEAR[k] = c <= 0.04045 ? c / 12.92 : math.pow((c + 0.055) / 1.055, 2.4)
+	}
+	for k in 0 ..< SRGB_STEPS {
+		v := f32(k) / (SRGB_STEPS - 1)
+		s := v <= 0.0031308 ? v * 12.92 : 1.055 * math.pow(v, 1 / 2.4) - 0.055
+		LINEAR_TO_SRGB_BYTE[k] = u8(clamp(s, 0, 1) * 255 + 0.5)
+	}
+}
+
+// Linear to an sRGB byte; NaN and under 0 are 0.
+@(private)
+srgb_byte :: #force_inline proc(linear: f32) -> u8 {
+	if !(linear > 0) {
+		return 0
+	}
+	return LINEAR_TO_SRGB_BYTE[int(min(linear, 1) * (SRGB_STEPS - 1) + 0.5)]
 }
 
 @(private)
@@ -836,6 +904,24 @@ texcoord :: proc(b: ^Baker, n: unreal.Graph_Node) -> Value {
 	for y in 0 ..< b.rows {
 		for x in 0 ..< w {
 			out.pixels[y * w + x] = {(f32(x) + 0.5) / f32(w) * ut, (f32(b.y0 + y) + 0.5) / f32(h) * vt, 0, 0}
+		}
+	}
+	return out
+}
+
+// WorldPosition across one world tile, from the UVs: the tile's X along U,
+// Y along V, at height 0.
+@(private)
+world_position :: proc(b: ^Baker) -> Value {
+	b.world_read = true
+	w, h := b.width, b.height
+	out := Value {
+		count  = 3,
+		pixels = make([][4]f32, w * b.rows),
+	}
+	for y in 0 ..< b.rows {
+		for x in 0 ..< w {
+			out.pixels[y * w + x] = {(f32(x) + 0.5) / f32(w) * WORLD_TILE_CM, (f32(b.y0 + y) + 0.5) / f32(h) * WORLD_TILE_CM, 0, 0}
 		}
 	}
 	return out
@@ -1203,7 +1289,7 @@ encode :: proc(b: ^Baker, v: Value, kind: Output_Kind, scale: f32, img: ^model.I
 		case .Color:
 			peak = max(peak, s.r, s.g, s.b)
 			c := s.rgb * scale
-			p[0], p[1], p[2] = to_byte(mat.linear_to_srgb(c.r)), to_byte(mat.linear_to_srgb(c.g)), to_byte(mat.linear_to_srgb(c.b))
+			p[0], p[1], p[2] = srgb_byte(c.r), srgb_byte(c.g), srgb_byte(c.b)
 		case .Grey:
 			peak = max(peak, s.r)
 			p[0] = to_byte(s.r)

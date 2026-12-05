@@ -75,7 +75,46 @@ read_material_export :: proc(data: []byte, allocator := context.allocator) -> (e
 		n := object(v)
 		e.graph.nodes[key] = {class = text(n["class"]), properties = object(n["properties"])}
 	}
+	expand_attributes(&e.graph)
 	return e, ""
+}
+
+// A material made with Use Material Attributes wires one MaterialAttributes
+// input to a SetMaterialAttributes (its Inputs list, by display name) or a
+// MakeMaterialAttributes (an input per attribute): taken as the attributes'
+// own inputs. An input wired directly stays.
+@(private)
+expand_attributes :: proc(g: ^Graph) {
+	root, has := g.inputs["MaterialAttributes"]
+	if !has {
+		return
+	}
+	node, found := g.nodes[root.node]
+	if !found {
+		return
+	}
+	attributes := [?]string{"BaseColor", "Metallic", "Specular", "Roughness", "Normal", "EmissiveColor", "Opacity", "OpacityMask", "AmbientOcclusion"}
+	switch node.class {
+	case "SetMaterialAttributes":
+		for v in array(node.properties["Inputs"]) {
+			input, ok := read_input(v)
+			if !ok {
+				continue
+			}
+			key, _ := strings.remove_all(text(object(v)["InputName"]), " ", context.temp_allocator)
+			for a in attributes {
+				if key == a && a not_in g.inputs {
+					g.inputs[a] = input
+				}
+			}
+		}
+	case "MakeMaterialAttributes":
+		for a in attributes {
+			if input, ok := node_input(node, a); ok && a not_in g.inputs {
+				g.inputs[a] = input
+			}
+		}
+	}
 }
 
 // An FExpressionInput ({Expression, OutputIndex, Mask, MaskR...}); false

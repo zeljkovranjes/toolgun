@@ -21,6 +21,7 @@ unreal_write_levels :: proc(im: ^Unreal_Import) {
 	assets := ue.Level_Assets {
 		models    = make(map[string]string, len(im.jobs), context.temp_allocator),
 		materials = make(map[string]string, len(im.material_keys), context.temp_allocator),
+		clear     = make(map[string]bool, 8, context.temp_allocator),
 	}
 	for j in im.jobs {
 		if j.error == "" {
@@ -30,6 +31,9 @@ unreal_write_levels :: proc(im: ^Unreal_Import) {
 	for k, i in im.material_keys {
 		if i < len(im.material_asset) && im.material_asset[i] != "" {
 			assets.materials[k] = im.material_asset[i]
+			if im.material_clear[i] {
+				assets.clear[k] = true
+			}
 		}
 	}
 	for path in im.levels {
