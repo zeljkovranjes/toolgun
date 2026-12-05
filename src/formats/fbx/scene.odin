@@ -13,10 +13,12 @@ TICKS_PER_SECOND :: 46_186_158_000
 // Reads a file's skeleton, its meshes in the skeleton's rest pose, their
 // materials and the textures those use, and the takes it holds. Units and axes
 // stay the file's; the skeleton records them.
-read :: proc(data: []byte, allocator := context.allocator) -> (scene: model.Scene, error: string) {
+// allow_static reads a file without bones (a prop): its meshes in model
+// space, with no skeleton.
+read :: proc(data: []byte, allocator := context.allocator, allow_static := false) -> (scene: model.Scene, error: string) {
 	context.allocator = allocator
 	s: Loaded
-	if error = load(&s, data); error != "" {
+	if error = load(&s, data, allow_static); error != "" {
 		return
 	}
 	scene.skeleton = s.skeleton
@@ -191,7 +193,7 @@ Loaded :: struct {
 }
 
 @(private)
-load :: proc(s: ^Loaded, data: []byte) -> (error: string) {
+load :: proc(s: ^Loaded, data: []byte, allow_static := false) -> (error: string) {
 	root: Node
 	if root, error = parse(data); error != "" {
 		return
@@ -199,7 +201,7 @@ load :: proc(s: ^Loaded, data: []byte) -> (error: string) {
 	if error = load_objects(s, root); error != "" {
 		return
 	}
-	return load_skeleton(s, root)
+	return load_skeleton(s, root, allow_static)
 }
 
 // The objects, their connections, the model hierarchy and the model
@@ -269,7 +271,7 @@ load_objects :: proc(s: ^Loaded, root: Node) -> (error: string) {
 }
 
 @(private)
-load_skeleton :: proc(s: ^Loaded, root: Node) -> (error: string) {
+load_skeleton :: proc(s: ^Loaded, root: Node, allow_static := false) -> (error: string) {
 	up_axis := model.Up_Axis.Y
 	// Centimetres per unit: UnitScaleFactor, what the file's numbers are in;
 	// OriginalUnitScaleFactor when only the authoring tool's is written; FBX's
@@ -311,7 +313,7 @@ load_skeleton :: proc(s: ^Loaded, root: Node) -> (error: string) {
 	s.stacks = stacks[:]
 
 	select_bones(s)
-	if len(s.bones) == 0 && !s.weapon {
+	if len(s.bones) == 0 && !allow_static && !s.weapon {
 		return "FBX: the file has no skeleton"
 	}
 	stated := unit_scale > 0 || original_scale > 0

@@ -26,6 +26,9 @@ Render_Mesh :: struct {
 	exceptions:         []string,
 	exclude_by_default: bool,
 	scale:    f32,
+	// import_rotation (pitch, yaw, roll in degrees) and import_translation.
+	rotation:    [3]f32,
+	translation: [3]f32,
 }
 
 // An animation the model lists: a clip in a source file.
@@ -204,6 +207,8 @@ visit :: proc(r: ^Reading, node: kv3.Value, depth: int) {
 			name     = kv3.get_string(node, "name"),
 			filename = kv3.get_string(node, "filename"),
 			scale    = f32(kv3.get_number(node, "import_scale", 1)),
+			rotation = vec3_of(node, "import_rotation"),
+			translation = vec3_of(node, "import_translation"),
 		}
 		if filter := kv3.get(node, "import_filter"); filter != nil {
 			m.exclude_by_default = kv3.get_bool(filter, "exclude_by_default")

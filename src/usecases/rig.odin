@@ -120,7 +120,7 @@ rig_open_character :: proc(s: Services, path: string, exact := false, allocator 
 	return character, ""
 }
 
-@(private = "file")
+@(private)
 list_folder :: proc(s: Services, folder: string, recursive: bool, out: ^[dynamic]string) {
 	entries, ok := s.files.list_directory(folder, context.temp_allocator)
 	if !ok {

@@ -43,6 +43,7 @@ App :: struct {
 	arm:        Arm_State,
 	weapon:     Weapon_State,
 	ragdoll:    Ragdoll_State,
+	lod:        Lod_State,
 	setup:      Setup_Modal,
 	hook:       Hook_State,
 	// The window's own settings, apart from the CLI's (rule CL6).
@@ -79,7 +80,7 @@ app_busy :: proc() -> bool {
 		app.setup.running,
 		app.doctor.move_plan,
 		app.doctor.moving,
-	) || retarget_busy() || rigger_busy() || arm_busy() || weapon_busy() || ragdoll_busy()
+	) || retarget_busy() || rigger_busy() || arm_busy() || weapon_busy() || ragdoll_busy() || lod_busy()
 }
 
 app_frame :: proc() {
@@ -304,6 +305,9 @@ Dialog :: enum {
 	// Ragdoll and hitboxes: the model, and a new model to write.
 	Ragdoll_Model,
 	Ragdoll_Output,
+	// LODs and collision: the model, and a new model to write.
+	Lod_Model,
+	Lod_Output,
 }
 
 @(private = "file")
@@ -355,6 +359,8 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		filters = weapon_file[:]
 	case .Ragdoll_Model:
 		filters = rigged[:]
+	case .Lod_Model:
+		filters = lod_models[:]
 	case .Retarget_Source, .Retarget_Target, .Retarget_Batch:
 		filters = animation[:]
 	case .Retarget_Output, .Smartport_Target:
@@ -385,6 +391,8 @@ dialog_save_file :: proc(purpose: Dialog) {
 	case .Retarget_Toyxyz_Export:
 		filters = toyxyz_mapping_filter[:]
 	case .Ragdoll_Output:
+		filters = vmdl_filter[:]
+	case .Lod_Output:
 		filters = vmdl_filter[:]
 	}
 	sdl.ShowSaveFileDialog(dialog_done, rawptr(uintptr(purpose)), ui.window, raw_data(filters), i32(len(filters)), nil)
@@ -459,6 +467,8 @@ dialog_collect :: proc() {
 		weapon_dialog_answer(answer.purpose, answer.paths)
 	case .Ragdoll_Model, .Ragdoll_Output:
 		ragdoll_dialog_answer(answer.purpose, path)
+	case .Lod_Model, .Lod_Output:
+		lod_dialog_answer(answer.purpose, path)
 	}
 	// The answer may be for another window than the one drawing this frame.
 	for &w in windows {
