@@ -106,6 +106,8 @@ Job_Kind :: enum {
 	Godot_Open,
 	Godot_Thumbs,
 	Godot_Import,
+	Shader_Read,
+	Shader_Write,
 	// What moving a project would do; moving it.
 	Move_Plan,
 	Move,
@@ -186,6 +188,7 @@ Job :: struct {
 	unity:             Unity_Job,
 	unreal:            Unreal_Job,
 	godot:             Godot_Job,
+	shader:            Shader_Job,
 	move:      usecases.Move_Options,
 	move_plan: usecases.Move_Plan,
 
@@ -433,6 +436,8 @@ job_run :: proc(job: ^Job) {
 		unreal_job_run(job, s)
 	case .Godot_Open, .Godot_Thumbs, .Godot_Import:
 		godot_job_run(job, s)
+	case .Shader_Read, .Shader_Write:
+		shader_job_run(job, s)
 	case .Smart_Port:
 		job.smartport_result, job.error = usecases.smartport_port(s, job.smartport_request, &job.smartport)
 		job.ok = job.error == ""

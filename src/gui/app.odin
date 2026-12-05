@@ -48,6 +48,7 @@ App :: struct {
 	unity:      Unity_State,
 	unreal:     Unreal_State,
 	godot:      Godot_State,
+	shader:     Shader_State,
 	setup:      Setup_Modal,
 	hook:       Hook_State,
 	// The window's own settings, apart from the CLI's (rule CL6).
@@ -84,7 +85,7 @@ app_busy :: proc() -> bool {
 		app.setup.running,
 		app.doctor.move_plan,
 		app.doctor.moving,
-	) || retarget_busy() || rigger_busy() || arm_busy() || weapon_busy() || ragdoll_busy() || lod_busy() || material_busy() || unity_busy() || unreal_busy() || godot_busy()
+	) || retarget_busy() || rigger_busy() || arm_busy() || weapon_busy() || ragdoll_busy() || lod_busy() || material_busy() || unity_busy() || unreal_busy() || godot_busy() || shader_busy()
 }
 
 app_frame :: proc() {
@@ -333,6 +334,9 @@ Dialog :: enum {
 	Godot_File,
 	Godot_Folder,
 	Godot_Output,
+	// Shader quality: the shader, and the project its C# goes into.
+	Shader_File,
+	Shader_Project,
 }
 
 @(private = "file")
@@ -373,6 +377,7 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 	@(static) unreal := [2]sdl.DialogFileFilter{{name = "Unreal project or cooked game (.uproject, .pak, .utoc)", pattern = "uproject;pak;utoc"}, {name = "All files", pattern = "*"}}
 	@(static) usmap := [2]sdl.DialogFileFilter{{name = "Unreal mappings (.usmap)", pattern = "usmap"}, {name = "All files", pattern = "*"}}
 	@(static) godot := [2]sdl.DialogFileFilter{{name = "Godot project or exported game (project.godot, .pck, executable)", pattern = "godot;pck;exe;x86_64;arm64"}, {name = "All files", pattern = "*"}}
+	@(static) shaders := [2]sdl.DialogFileFilter{{name = "Shaders (.shader, .hlsl) and Shader Graphs (.shdrgrph)", pattern = "shader;hlsl;shdrgrph;shdrfunc"}, {name = "All files", pattern = "*"}}
 	filters: []sdl.DialogFileFilter
 	#partial switch purpose {
 	case .Arm_Sources:
@@ -401,6 +406,8 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		filters = usmap[:]
 	case .Godot_File:
 		filters = godot[:]
+	case .Shader_File:
+		filters = shaders[:]
 	case .Retarget_Source, .Retarget_Target, .Retarget_Batch:
 		filters = animation[:]
 	case .Retarget_Output, .Smartport_Target:
@@ -517,6 +524,8 @@ dialog_collect :: proc() {
 		unreal_dialog_answer(answer.purpose, answer.paths)
 	case .Godot_File, .Godot_Folder, .Godot_Output:
 		godot_dialog_answer(answer.purpose, answer.paths)
+	case .Shader_File, .Shader_Project:
+		shader_dialog_answer(answer.purpose, answer.paths)
 	}
 	// The answer may be for another window than the one drawing this frame.
 	for &w in windows {

@@ -86,6 +86,7 @@ Window :: enum {
 	Unity,
 	Unreal,
 	Godot,
+	Shader,
 }
 
 windows: [Window]Ui

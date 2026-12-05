@@ -104,6 +104,8 @@ tool_is_open :: proc(tool: presenters.Tool) -> bool {
 		return windows[.Unreal].window != nil
 	case .Godot_Importer:
 		return windows[.Godot].window != nil
+	case .Shader_Quality:
+		return windows[.Shader].window != nil
 	}
 	return false
 }
@@ -131,6 +133,8 @@ tool_open :: proc(tool: presenters.Tool) {
 		unreal_open_window()
 	case .Godot_Importer:
 		godot_open_window()
+	case .Shader_Quality:
+		shader_open_window()
 	}
 	ui.again = true
 }

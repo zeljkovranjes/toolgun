@@ -15,6 +15,7 @@ Tool :: enum {
 	Unity_Importer,
 	Unreal_Importer,
 	Godot_Importer,
+	Shader_Quality,
 }
 
 Tool_Info :: struct {
@@ -74,6 +75,11 @@ TOOLS := [Tool]Tool_Info {
 		name = "Godot importer",
 		summary = "Brings Godot 3 and 4 projects and exported games into s&box: scenes, prefabs, models with clips, materials, lights and collision.",
 		key = "godot_importer",
+	},
+	.Shader_Quality = {
+		name = "Shader quality",
+		summary = "Finds what makes a shader expensive and gives it quality tiers that follow the video settings, measured in s&box.",
+		key = "shader_quality",
 	},
 }
 
