@@ -213,6 +213,45 @@ Mesh_File :: struct {
 	collision:        Mesh_Collision,
 	skeleton:         string,
 	physics_asset:    string,
+	// The physics asset's bodies and constraints (skeletal meshes).
+	physics:          Physics_Asset,
+}
+
+// One body of a physics asset: its shapes in its bone's frame (Unreal's
+// space, centimetres).
+Physics_Body :: struct {
+	bone:      string,
+	kinematic: bool,
+	shapes:    Mesh_Collision,
+}
+
+// A constraint's frame in a body's bone: its origin and twist (x) and swing
+// (y) axes.
+Constraint_Frame :: struct {
+	position: [3]f32,
+	x, y:     [3]f32,
+}
+
+Constraint_Motion :: enum u8 {
+	Free,
+	Limited,
+	Locked,
+}
+
+// A constraint between a child body and its parent: Unreal's swing1 turns
+// about the frame's Z, swing2 about its Y, the twist about its X (degrees,
+// either way from the rest pose).
+Physics_Constraint :: struct {
+	child, parent:                              string,
+	child_frame, parent_frame:                  Constraint_Frame,
+	swing1, swing2, twist:                      f32,
+	swing1_motion, swing2_motion, twist_motion: Constraint_Motion,
+	collision:                                  bool,
+}
+
+Physics_Asset :: struct {
+	bodies:      []Physics_Body,
+	constraints: []Physics_Constraint,
 }
 
 // A mesh.json with its .bin (read by the caller: bin names it).
@@ -310,31 +349,79 @@ read_mesh :: proc(data: []byte, bin: []byte, allocator := context.allocator) -> 
 			scale    = vec3(e["scale"], 1),
 		}
 	}
-	c := object(o["collision"])
-	boxes := array(c["boxes"])
-	m.collision.boxes = make([]Collision_Box, len(boxes))
-	for v, i in boxes {
-		e := object(v)
-		m.collision.boxes[i] = {vec3(e["center"], 0), vec4(e["rotation"], {0, 0, 0, 1}), vec3(e["size"], 0)}
-	}
-	spheres := array(c["spheres"])
-	m.collision.spheres = make([]Collision_Sphere, len(spheres))
-	for v, i in spheres {
-		e := object(v)
-		m.collision.spheres[i] = {vec3(e["center"], 0), number(e["radius"], 0)}
-	}
-	capsules := array(c["capsules"])
-	m.collision.capsules = make([]Collision_Capsule, len(capsules))
-	for v, i in capsules {
-		e := object(v)
-		m.collision.capsules[i] = {vec3(e["center"], 0), vec4(e["rotation"], {0, 0, 0, 1}), number(e["radius"], 0), number(e["length"], 0)}
-	}
-	convex := array(c["convex"])
-	m.collision.convex = make([][][3]f32, len(convex))
-	for v, i in convex {
-		m.collision.convex[i], _ = range_of([3]f32, bin, object(v)["points"])
+	m.collision = read_collision(object(o["collision"]), bin)
+	if p, has := o["physics"]; has {
+		po := object(p)
+		bodies := array(po["bodies"])
+		m.physics.bodies = make([]Physics_Body, len(bodies))
+		for v, i in bodies {
+			e := object(v)
+			m.physics.bodies[i] = {strings.clone(text(e["bone"])), boolean(e["kinematic"]), read_collision(object(e["collision"]), bin)}
+		}
+		constraints := array(po["constraints"])
+		m.physics.constraints = make([]Physics_Constraint, len(constraints))
+		for v, i in constraints {
+			e := object(v)
+			m.physics.constraints[i] = {
+				child         = strings.clone(text(e["child"])),
+				parent        = strings.clone(text(e["parent"])),
+				child_frame   = read_frame(object(e["child_frame"])),
+				parent_frame  = read_frame(object(e["parent_frame"])),
+				swing1        = number(e["swing1"], 45),
+				swing2        = number(e["swing2"], 45),
+				twist         = number(e["twist"], 45),
+				swing1_motion = read_motion(text(e["swing1_motion"])),
+				swing2_motion = read_motion(text(e["swing2_motion"])),
+				twist_motion  = read_motion(text(e["twist_motion"])),
+				collision     = boolean(e["collision"]),
+			}
+		}
 	}
 	return m, ""
+}
+
+@(private)
+read_collision :: proc(c: json.Object, bin: []byte) -> (out: Mesh_Collision) {
+	boxes := array(c["boxes"])
+	out.boxes = make([]Collision_Box, len(boxes))
+	for v, i in boxes {
+		e := object(v)
+		out.boxes[i] = {vec3(e["center"], 0), vec4(e["rotation"], {0, 0, 0, 1}), vec3(e["size"], 0)}
+	}
+	spheres := array(c["spheres"])
+	out.spheres = make([]Collision_Sphere, len(spheres))
+	for v, i in spheres {
+		e := object(v)
+		out.spheres[i] = {vec3(e["center"], 0), number(e["radius"], 0)}
+	}
+	capsules := array(c["capsules"])
+	out.capsules = make([]Collision_Capsule, len(capsules))
+	for v, i in capsules {
+		e := object(v)
+		out.capsules[i] = {vec3(e["center"], 0), vec4(e["rotation"], {0, 0, 0, 1}), number(e["radius"], 0), number(e["length"], 0)}
+	}
+	convex := array(c["convex"])
+	out.convex = make([][][3]f32, len(convex))
+	for v, i in convex {
+		out.convex[i], _ = range_of([3]f32, bin, object(v)["points"])
+	}
+	return
+}
+
+@(private)
+read_frame :: proc(o: json.Object) -> Constraint_Frame {
+	return {vec3(o["position"], 0), vec3(o["x"], 0), vec3(o["y"], 0)}
+}
+
+@(private)
+read_motion :: proc(s: string) -> Constraint_Motion {
+	switch s {
+	case "limited":
+		return .Limited
+	case "locked":
+		return .Locked
+	}
+	return .Free
 }
 
 // ---- textures ---------------------------------------------------------------------------------

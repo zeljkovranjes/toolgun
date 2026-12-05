@@ -122,7 +122,8 @@ public sealed class Session(Source source, Options o)
     }
 
     // The package's asset: the export named after the package, else its first
-    // public export that is not a helper (metadata, thumbnails, bulk data).
+    // public export that is not a helper (metadata, thumbnails, bulk data). A
+    // level's script blueprint shares the level's name; its World is the asset.
     public static UObject? MainExport(IPackage package, string path)
     {
         var stem = path[(path.LastIndexOf('/') + 1)..];
@@ -138,7 +139,7 @@ public sealed class Session(Source source, Options o)
             {
                 continue;
             }
-            if (e.Name.Equals(stem, StringComparison.OrdinalIgnoreCase) && e.ExportType != "MetaData")
+            if (e.Name.Equals(stem, StringComparison.OrdinalIgnoreCase) && e.ExportType is not ("MetaData" or "LevelScriptBlueprint"))
                 return e;
             if (first == null && e.Outer is ResolvedPackageObject && e.ExportType is not ("MetaData" or "ObjectRedirector" or "StaticMeshDescriptionBulkData"))
                 first = e;

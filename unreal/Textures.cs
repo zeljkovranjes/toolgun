@@ -13,6 +13,19 @@ namespace Toolgun.Unreal;
 
 public static class Textures
 {
+    // A texture's pixels (its source in an uncooked package, its top mip
+    // decoded in a cooked one): what a landscape's height and weight maps are
+    // read from.
+    public static Image<Rgba32> Pixels(Session s, UTexture2D t)
+    {
+        var source = t.GetOrDefault<FStructFallback?>("Source");
+        if (!s.Source.Cooked && source != null && t.EditorData is { } bulk)
+            return SourceImage(source, bulk);
+        var decoded = t.Decode(new ExportOptions()) ?? throw new InvalidDataException($"the texture's {t.Format} data could not be decoded");
+        using var image = decoded.ToImage();
+        return image.CloneAs<Rgba32>();
+    }
+
     public static void Write(Session s, UTexture2D t, Report r)
     {
         var path = Paths.Package(t.GetPathName());
@@ -61,6 +74,13 @@ public static class Textures
     // The source's first slice of its top mip, as PNG.
     static (int, int) WriteSource(UTexture2D t, FStructFallback source, CUE4Parse.UE4.Assets.Objects.FEditorBulkData bulk, string png)
     {
+        using var image = SourceImage(source, bulk);
+        image.SaveAsPng(png);
+        return (image.Width, image.Height);
+    }
+
+    static Image<Rgba32> SourceImage(FStructFallback source, CUE4Parse.UE4.Assets.Objects.FEditorBulkData bulk)
+    {
         if (bulk.Flags.HasFlag(EFlags.IsVirtualized))
             throw new UserError("the texture's source is virtualized (kept on a server, not in the package)");
         var data = CompressedBuffer.Decompress(bulk.Payload);
@@ -72,15 +92,10 @@ public static class Textures
         // reader gives no name for: the data's own signature decides.
         var pngOrJpeg = data.Length > 8 && (data.AsSpan(0, 8).SequenceEqual(PngSignature) || data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF);
         if (compression is "TSCF_PNG" or "TSCF_JPEG" || pngOrJpeg)
-        {
-            using var decoded = Image.Load<Rgba32>(data);
-            decoded.SaveAsPng(png);
-            return (decoded.Width, decoded.Height);
-        }
+            return Image.Load<Rgba32>(data);
         if (compression != "TSCF_None")
             throw new InvalidDataException($"texture source compression {compression} is not read");
-        using var image = new Image<Rgba32>(width, height);
-        var n = width * height;
+        var image = new Image<Rgba32>(width, height);
         image.ProcessPixelRows(rows =>
         {
             for (var y = 0; y < height; y++)
@@ -90,9 +105,7 @@ public static class Textures
                     row[x] = Pixel(data, format, y * width + x);
             }
         });
-        _ = n;
-        image.SaveAsPng(png);
-        return (width, height);
+        return image;
     }
 
     static Rgba32 Pixel(byte[] d, string format, int i)

@@ -86,6 +86,10 @@ Unreal_Import :: struct {
 	material_of:    map[string]int,
 	material_asset: []string,
 	jobs:           [dynamic]Unreal_Model_Job,
+	// Levels to write as scenes (package paths), and the materials their
+	// landscapes use, converted as terrain materials.
+	levels:         [dynamic]string,
+	terrain:        map[string]bool,
 	allocator:      runtime.Allocator,
 }
 
@@ -141,6 +145,8 @@ unreal_import :: proc(s: Services, src: ^Unreal_Source, request: Unreal_Import_R
 		material_keys = make([dynamic]string),
 		material_of   = make(map[string]int, 64),
 		jobs          = make([dynamic]Unreal_Model_Job),
+		levels        = make([dynamic]string),
+		terrain       = make(map[string]bool),
 		allocator     = allocator,
 	}
 	chosen := make([dynamic]string, context.temp_allocator)
@@ -240,6 +246,8 @@ unreal_import :: proc(s: Services, src: ^Unreal_Source, request: Unreal_Import_R
 			}
 			job := unreal_request_model(&im, mesh)
 			append(&job.anims, strings.clone(path, allocator))
+		case "World":
+			unreal_request_level(&im, path)
 		case:
 			append(&result.notes, fmt.aprintf("%s: %s is not imported yet", path, r.class))
 		}
@@ -255,6 +263,10 @@ unreal_import :: proc(s: Services, src: ^Unreal_Source, request: Unreal_Import_R
 	stage = time.tick_now()
 	unreal_write_models(&im)
 	append(&result.timings, Unity_Timing{"models", time.duration_seconds(time.tick_since(stage))})
+
+	stage = time.tick_now()
+	unreal_write_levels(&im)
+	append(&result.timings, Unity_Timing{"levels", time.duration_seconds(time.tick_since(stage))})
 
 	unreal_write_report(&im)
 	result.seconds = time.duration_seconds(time.tick_since(start))
@@ -346,6 +358,42 @@ unreal_request_model :: proc(im: ^Unreal_Import, path: string) -> ^Unreal_Model_
 	return job
 }
 
+// A level's meshes, override and decal materials and landscape materials,
+// asked for before the materials are converted.
+@(private)
+unreal_request_level :: proc(im: ^Unreal_Import, path: string) {
+	append(&im.levels, strings.clone(path, im.allocator))
+	data, ok := im.s.files.read_file(unreal_export_file(im, path, ".map.json"), context.temp_allocator)
+	if !ok {
+		return
+	}
+	m, error := unreal.read_map(data, nil, context.temp_allocator)
+	if error != "" {
+		return
+	}
+	for c in m.components {
+		if c.mesh != "" {
+			if w, has := im.written[c.mesh]; has && w.error == "" {
+				unreal_request_model(im, c.mesh)
+			}
+		}
+		for p in c.materials {
+			if p != "" {
+				unreal_material_index(im, p)
+			}
+		}
+		if c.material != "" {
+			unreal_material_index(im, c.material)
+		}
+	}
+	for l in m.landscapes {
+		if l.material != "" {
+			im.terrain[strings.clone(l.material, im.allocator)] = true
+			unreal_material_index(im, l.material)
+		}
+	}
+}
+
 @(private)
 unreal_material_index :: proc(im: ^Unreal_Import, key: string) -> int {
 	if i, ok := im.material_of[key]; ok {
@@ -407,6 +455,9 @@ unreal_convert_materials :: proc(im: ^Unreal_Import, progress: ^Progress) {
 		context.allocator = virtual.arena_allocator(&b.arena)
 		b.embedded = make(map[string][]byte)
 		b.m, b.ok = unreal_build_material(w.im, w.im.material_keys[item], &b.embedded)
+		if w.im.terrain[w.im.material_keys[item]] {
+			b.m.hint = .Terrain
+		}
 		// Worker 0 is the caller, whose scratch holds the import's lists.
 		if worker != 0 {
 			free_all(context.temp_allocator)
@@ -777,8 +828,8 @@ unreal_write_model :: proc(im: ^Unreal_Import, job: ^Unreal_Model_Job) {
 		sync.atomic_add(&im.result.lod_groups, 1)
 	}
 
-	// Collision: the mesh's simple collision, else its convex hull. A
-	// skeletal mesh's physics asset is not read yet.
+	// Collision: the mesh's simple collision, else its convex hull; a
+	// skeletal mesh's physics asset as a ragdoll.
 	if !levels.skinned {
 		shapes := ue.convert_collision(m.collision, context.temp_allocator)
 		if len(shapes) == 0 {
@@ -802,7 +853,16 @@ unreal_write_model :: proc(im: ^Unreal_Import, job: ^Unreal_Model_Job) {
 			sync.atomic_add(&im.result.colliders, len(shapes))
 		}
 	} else if m.physics_asset != "" {
-		unreal_note(im, "%s: its physics asset (%s) is not converted; the model has no collision", job.path, m.physics_asset)
+		physics, skipped := ue.convert_physics(m.physics, m.bones, context.temp_allocator)
+		if len(physics.shapes) == 0 {
+			unreal_note(im, "%s: its physics asset (%s) has no bodies the reader could read; the model has no collision", job.path, m.physics_asset)
+		} else {
+			out.physics = physics
+			sync.atomic_add(&im.result.colliders, len(physics.shapes))
+		}
+		if skipped > 0 {
+			unreal_note(im, "%s: %d bodies or constraints of %s name bones the mesh lacks and are left out", job.path, skipped, m.physics_asset)
+		}
 	}
 	_ = first_file
 

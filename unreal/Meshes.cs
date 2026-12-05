@@ -56,6 +56,7 @@ public sealed class MeshData
     public int SourceTriangles;
     public string? Skeleton;
     public string? PhysicsAsset;
+    public UPhysicsAsset? Physics;
 }
 
 public static class Meshes
@@ -509,6 +510,8 @@ public static class Meshes
         if (m.Skeleton != null)
             r.Uses.Add(m.Skeleton);
         m.PhysicsAsset = PathOf(sk.PhysicsAsset);
+        if (sk.PhysicsAsset is { IsNull: false } && sk.PhysicsAsset.TryLoad<UPhysicsAsset>(out var physics))
+            m.Physics = physics;
         foreach (var socket in sk.Sockets)
             if (socket.TryLoad<USkeletalMeshSocket>(out var so))
                 m.Sockets.Add((so.SocketName.Text, so.BoneName.Text, so.RelativeLocation, so.RelativeRotation, so.RelativeScale));
@@ -622,7 +625,9 @@ public static class Meshes
             w.WriteEndObject();
         }
         w.WriteEndArray();
-        WriteCollision(w, blob, m.Collision);
+        WriteCollision(w, blob, m.Collision, "collision");
+        if (m.Physics != null)
+            PhysicsAssets.Write(w, blob, m.Physics);
         if (m.Skeleton != null)
             w.WriteString("skeleton", m.Skeleton);
         if (m.PhysicsAsset != null)
@@ -632,9 +637,9 @@ public static class Meshes
         r.Files.Add(Path.GetRelativePath(s.Options.Out, json).Replace('\\', '/'));
     }
 
-    static void WriteCollision(Utf8JsonWriter w, Blob blob, FKAggregateGeom? geom)
+    public static void WriteCollision(Utf8JsonWriter w, Blob blob, FKAggregateGeom? geom, string name)
     {
-        w.WriteStartObject("collision");
+        w.WriteStartObject(name);
         w.WriteStartArray("boxes");
         foreach (var b in geom?.BoxElems ?? [])
         {
@@ -663,6 +668,17 @@ public static class Meshes
             var q = c.Rotation.Quaternion();
             w.Floats("rotation", q.X, q.Y, q.Z, q.W);
             w.WriteNumber("radius", c.Radius);
+            w.WriteNumber("length", c.Length);
+            w.WriteEndObject();
+        }
+        // s&box has no tapered capsule: the wider end's radius all along.
+        foreach (var c in geom?.TaperedCapsuleElems ?? [])
+        {
+            w.WriteStartObject();
+            w.Floats("center", c.Center.X, c.Center.Y, c.Center.Z);
+            var q = c.Rotation.Quaternion();
+            w.Floats("rotation", q.X, q.Y, q.Z, q.W);
+            w.WriteNumber("radius", Math.Max(c.Radius0, c.Radius1));
             w.WriteNumber("length", c.Length);
             w.WriteEndObject();
         }

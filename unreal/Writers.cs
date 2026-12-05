@@ -25,6 +25,9 @@ public static class Writers
             case CUE4Parse.UE4.Assets.Exports.Animation.UAnimSequence seq:
                 Animations.Write(s, package, seq, r);
                 break;
+            case not null when main.ExportType == "World":
+                Maps.Write(s, package, main, r);
+                break;
             case not null when main.ExportType.StartsWith("Material") && main.ExportType != "MaterialParameterCollection":
                 Materials.Write(s, package, main, r);
                 break;
