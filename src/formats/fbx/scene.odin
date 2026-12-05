@@ -144,6 +144,7 @@ read_takes :: proc(reader: Range_Reader, allocator := context.allocator) -> (cli
 		}
 		if local, has_local := child(take, "LocalTime"); has_local && len(local.props) >= 2 {
 			info.frames = frame_count(prop_id(local, 0), prop_id(local, 1), fps)
+			info.start = f32(f64(prop_id(local, 0)) / TICKS_PER_SECOND * f64(fps))
 		}
 		append(&list, info)
 	}
@@ -843,6 +844,7 @@ clip_infos :: proc(s: ^Loaded) -> []model.Clip_Info {
 			name   = s.objects[stack].name,
 			frames = frame_count(start, stop, s.fps),
 			fps    = s.fps,
+			start  = f32(f64(start) / TICKS_PER_SECOND * f64(s.fps)),
 		}
 	}
 	return clips

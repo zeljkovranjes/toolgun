@@ -197,8 +197,8 @@ skinned_from_prefab :: proc(im: ^Unity_Import, g: ^ui.Graph, root: int, renderer
 	for o, i in order {
 		paths[i] = object_path(g, root, o)
 	}
-	for guid in animator_clips(im, g, root) {
-		file := yaml_of(im, guid)
+	for ref in animator_clips(im, g, root) {
+		file := yaml_of(im, ref.guid)
 		if file == nil {
 			continue
 		}
@@ -260,24 +260,24 @@ object_path :: proc(g: ^ui.Graph, root, object: int) -> string {
 }
 
 // The clips an object's Animator (its controller's states and blend trees)
-// or legacy Animation plays, by guid.
+// or legacy Animation plays.
 @(private)
-animator_clips :: proc(im: ^Unity_Import, g: ^ui.Graph, root: int) -> []string {
-	out := make([dynamic]string, context.temp_allocator)
-	add :: proc(out: ^[dynamic]string, guid: string) {
-		if guid == "" {
+animator_clips :: proc(im: ^Unity_Import, g: ^ui.Graph, root: int) -> []uf.Ref {
+	out := make([dynamic]uf.Ref, context.temp_allocator)
+	add :: proc(out: ^[dynamic]uf.Ref, ref: uf.Ref) {
+		if ref.guid == "" {
 			return
 		}
-		for g in out {
-			if g == guid {
+		for r in out {
+			if r.guid == ref.guid && r.file_id == ref.file_id {
 				return
 			}
 		}
-		append(out, guid)
+		append(out, ref)
 	}
 	if animation := ui.component_of(g.objects[root], uf.CLASS_ANIMATION); animation != nil {
 		for a in uf.items_of(animation, "m_Animations") {
-			add(&out, uf.as_ref(a).guid)
+			add(&out, uf.as_ref(a))
 		}
 	}
 	animator := ui.component_of(g.objects[root], uf.CLASS_ANIMATOR)
@@ -293,10 +293,10 @@ animator_clips :: proc(im: ^Unity_Import, g: ^ui.Graph, root: int) -> []string {
 		// AnimatorState (1102) and BlendTree (206).
 		switch d.class_id {
 		case 1102:
-			add(&out, uf.ref_of(d.body, "m_Motion").guid)
+			add(&out, uf.ref_of(d.body, "m_Motion"))
 		case 206:
 			for child in uf.items_of(d.body, "m_Childs") {
-				add(&out, uf.ref_of(child, "m_Motion").guid)
+				add(&out, uf.ref_of(child, "m_Motion"))
 			}
 		}
 	}

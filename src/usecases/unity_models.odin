@@ -368,7 +368,9 @@ tree_skinned_model :: proc(data: rawptr, g: ^ui.Graph, root: int, renderers: []i
 			}
 			break
 		}
-		if clips := m.meta.model.clips; len(clips) > 0 {
+		if linked := link_humanoid_clips(im, g, root, m, model_path); linked != "" {
+			sequence = linked
+		} else if clips := m.meta.model.clips; len(clips) > 0 {
 			sequence = ui.safe_name(clips[0].name)
 		} else if len(m.h.scene.clips) > 0 {
 			sequence = ui.safe_name(m.h.scene.clips[0].name)
@@ -638,7 +640,8 @@ write_fbx_whole :: proc(im: ^Unity_Import, job: ^Model_Job) {
 						take = k
 					}
 				}
-				append(&cuts, Cut{c.name, take, c.first_frame, c.last_frame, c.loop})
+				start := len(m.h.scene.clips) > 0 ? m.h.scene.clips[take].start : 0
+				append(&cuts, Cut{c.name, take, c.first_frame - start, c.last_frame - start, c.loop})
 			}
 		} else {
 			for info, k in m.h.scene.clips {

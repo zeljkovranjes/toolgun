@@ -98,6 +98,8 @@ Unity_Import :: struct {
 	material_of:   map[string]int,
 	material_asset: []string,
 	jobs:         [dynamic]Model_Job,
+	// Humanoid clips to retarget onto the models written.
+	links:        [dynamic]Humanoid_Link,
 	job_of:       map[string]int,
 	// The asset being converted, for the report.
 	current:      string,
@@ -231,6 +233,9 @@ unity_import :: proc(s: Services, src: ^Unity_Source, request: Unity_Import_Requ
 	stage = time.tick_now()
 	write_model_jobs(&im, progress)
 	append(&result.timings, Unity_Timing{"models", time.duration_seconds(time.tick_since(stage))})
+	stage = time.tick_now()
+	retarget_links(&im)
+	append(&result.timings, Unity_Timing{"humanoid clips", time.duration_seconds(time.tick_since(stage))})
 
 	write_report(&im)
 	result.seconds = time.duration_seconds(time.tick_since(start))

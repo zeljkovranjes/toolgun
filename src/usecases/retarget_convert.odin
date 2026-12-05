@@ -118,6 +118,8 @@ Convert_Request :: struct {
 	append_to:     string,
 	source_preset: string,
 	target_preset: string,
+	// Presets beside the shipped and saved ones (an importer's avatars).
+	presets:       []domain.Preset,
 	// Mappings made by hand (the GUI's), in place of the presets' or the
 	// detected ones.
 	source_mapping: Maybe(domain.Bone_Mapping),
@@ -276,6 +278,12 @@ retarget_convert :: proc(s: Services, request: Convert_Request, engine_path := "
 	cache := request.cache
 	cached := cache != nil && cache.ready
 	presets := cached ? cache.presets : retarget_presets(s, allocator)
+	if !cached && len(request.presets) > 0 {
+		all := make([dynamic]domain.Preset, 0, len(presets) + len(request.presets))
+		append(&all, ..presets)
+		append(&all, ..request.presets)
+		presets = all[:]
+	}
 	source, source_error := retarget_open(s, request.source, allocator, engine_path, images = false)
 	if source_error != "" {
 		return {}, source_error
