@@ -115,8 +115,7 @@ godot_source_kind :: proc(s: Services, path: string) -> (kind: Godot_Source_Kind
 			}
 		}
 		// A scene or resource in a project.
-		path := filepath.dir(path)
-		return godot_source_kind(s, path)
+		return godot_source_kind(s, filepath.dir(path))
 	}
 	if s.files.kind(path) != .Directory {
 		return {}, "", false

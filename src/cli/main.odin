@@ -131,6 +131,10 @@ Usage:
                           [--folder PATH] [--sort name|type|tris|size|path] [--only ID,...]
                           [--size original|4k|2k|1k|512] [--normal auto|opengl|directx|keep|flip]
                           [--tris] [--no-presets] [--threads N] [--dry-run] [--json] [--timing]
+  toolgun import godot SOURCE [--to PROJECT|DIR] [--kind KINDS] [--search TEXT]
+                          [--folder PATH] [--sort name|type|tris|size|path] [--only ID,...]
+                          [--size original|4k|2k|1k|512] [--normal auto|opengl|directx|keep|flip]
+                          [--key HEX] [--no-presets] [--threads N] [--dry-run] [--json] [--timing]
   toolgun hook [on|off] [--restart-steam]
   toolgun run -- COMMAND...
 
@@ -346,6 +350,21 @@ lights (brightness in s&box's units), cameras, colliders and rigidbodies.
 Components with no s&box counterpart are listed in
 unity_import_report.txt. A humanoid avatar is saved as a Retargeter preset
 (unity_<model>) unless --no-presets.
+
+import godot brings a Godot 3 or 4 project (its folder or project.godot) or
+an exported game (a .pck, or an executable with its pack inside; --key for
+an encrypted pack) into an s&box project. Listing and filtering are as for
+unity. With --to (by default Assets/godot/<source>) it imports scenes as
+s&box scenes, other packed scenes as prefabs, and their models, meshes and
+materials, mirroring the res:// folders: meshes and model files as DMX and
+VMDL in s&box's space (skeletons, skins and clips; Godot's imported data
+when the project has it, else the glTF or FBX itself), StandardMaterial3D,
+ORM and shader materials through the Material converter (Godot's
+compressed textures decoded: BC, ETC2, ASTC), lights, cameras, collision
+shapes, bodies, GridMaps and the WorldEnvironment's sky, ambient light and
+fog. Scripts and nodes with no s&box counterpart are listed in
+godot_import_report.txt. A humanoid skeleton is saved as a Retargeter
+preset (godot_<model>) unless --no-presets.
 
 material converts materials from other engines and formats into s&box materials
 with their textures. SOURCE is a folder or pack (read recursively), a model (glTF,
