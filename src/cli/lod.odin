@@ -89,6 +89,9 @@ lod_command :: proc(s: usecases.Services, args: []string) -> int {
 		return usage_error(flag_error)
 	}
 	options.max_error = max_error / 100
+	if _, given := parsed.flags["max-error"]; !given {
+		options.max_error = usecases.LOD_MAX_ERROR
+	}
 	if options.pixel_error, flag_error = number(parsed, "pixel-error", 0.01, 1000); flag_error != "" {
 		return usage_error(flag_error)
 	}

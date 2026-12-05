@@ -243,15 +243,8 @@ Lod_State :: struct {
 
 LOD_NONE :: max(u32)
 
-@(private = "file")
-Lod_Attributes :: struct {
-	p:  [3]f32,
-	uv: [2]f32,
-	n:  [3]f32,
-	c:  [4]f32,
-	j:  [4]u16,
-	w:  [4]f32,
-}
+// Normals closer than this (cosine, about a degree) are one normal.
+LOD_NORMAL_SAME :: f32(0.9998)
 
 // Welds, finds each vertex's representative, classifies the vertices and
 // lists every welded vertex's triangles. faceted leaves normals out of the
@@ -267,8 +260,10 @@ lod_prepare :: proc(s: ^Lod_State, mesh: Mesh, faceted: bool) {
 	s.canonical = make([]u32, n, context.temp_allocator)
 	s.weld = make([]u32, n, context.temp_allocator)
 	welds := make(map[[3]f32]u32, n, context.temp_allocator)
-	same := make(map[Lod_Attributes]u32, n, context.temp_allocator)
 	positions := make([dynamic][3]f32, 0, n, context.temp_allocator)
+	// Each welded vertex's representatives, a list through next_rep.
+	first_rep := make([dynamic]u32, 0, n, context.temp_allocator)
+	next_rep := make([]u32, n, context.temp_allocator)
 	for i in 0 ..< n {
 		// -0 and +0 are one position.
 		p := mesh.positions[i] + {0, 0, 0}
@@ -277,28 +272,37 @@ lod_prepare :: proc(s: ^Lod_State, mesh: Mesh, faceted: bool) {
 			w = u32(len(positions))
 			welds[p] = w
 			append(&positions, p)
+			append(&first_rep, LOD_NONE)
 		}
 		s.weld[i] = w
-		key := Lod_Attributes {
-			p = p,
+		// The same attributes as a representative here, within what the
+		// files' rounding leaves (normals within about a degree).
+		c := LOD_NONE
+		for r := first_rep[w]; r != LOD_NONE; r = next_rep[r] {
+			same := true
+			if has_uv {
+				d := mesh.uvs[i] - mesh.uvs[r]
+				same &&= abs(d.x) <= 1e-6 && abs(d.y) <= 1e-6
+			}
+			if has_normal {
+				same &&= lod_dot(mesh.normals[i], mesh.normals[r]) >= LOD_NORMAL_SAME
+			}
+			if has_color {
+				d := mesh.colors[i] - mesh.colors[r]
+				same &&= max(abs(d.x), abs(d.y), abs(d.z), abs(d.w)) <= 1.0 / 512
+			}
+			if has_skin {
+				same &&= mesh.joints[i] == mesh.joints[r] && mesh.weights[i] == mesh.weights[r]
+			}
+			if same {
+				c = r
+				break
+			}
 		}
-		if has_uv {
-			key.uv = mesh.uvs[i] + {0, 0}
-		}
-		if has_normal {
-			key.n = mesh.normals[i] + {0, 0, 0}
-		}
-		if has_color {
-			key.c = mesh.colors[i]
-		}
-		if has_skin {
-			key.j = mesh.joints[i]
-			key.w = mesh.weights[i]
-		}
-		c, seen := same[key]
-		if !seen {
+		if c == LOD_NONE {
 			c = u32(i)
-			same[key] = c
+			next_rep[i] = first_rep[w]
+			first_rep[w] = c
 		}
 		s.canonical[i] = c
 	}
@@ -403,7 +407,7 @@ lod_prepare :: proc(s: ^Lod_State, mesh: Mesh, faceted: bool) {
 				s.edges += 1
 				if s.corners[3 * ou + oj] != cb || s.corners[3 * ou + (oj + 1) % 3] != ca || s.materials[t] != s.materials[ou] {
 					add(s, special, kinds, a, b, .Seam)
-					if len(mesh.normals) == n && (mesh.normals[ca] != mesh.normals[s.corners[3 * ou + (oj + 1) % 3]] || mesh.normals[cb] != mesh.normals[s.corners[3 * ou + oj]]) {
+					if len(mesh.normals) == n && (lod_dot(mesh.normals[ca], mesh.normals[s.corners[3 * ou + (oj + 1) % 3]]) < LOD_NORMAL_SAME || lod_dot(mesh.normals[cb], mesh.normals[s.corners[3 * ou + oj]]) < LOD_NORMAL_SAME) {
 						s.hard_edges += 1
 					}
 				}
@@ -603,25 +607,40 @@ lod_reduce :: proc(s: ^Lod_State, target: int, limit: f64, skin: f32, mesh: Mesh
 			return false
 		}
 		slice.sort_by(s.candidates[:], proc(x, y: Lod_Candidate) -> bool {return x.error < y.error})
-		s.pass += 1
 		goal := s.live - target
+		// As meshoptimizer does, a pass takes collapses up to one and a half
+		// times the error of the one that would reach half its goal (each
+		// removes about two triangles), so dear ones wait for a later pass
+		// that may find cheaper ones beside them.
+		cutoff := limit
+		if half := goal / 4; half < len(s.candidates) {
+			cutoff = min(limit, 1.5 * f64(s.candidates[half].error))
+		}
 		removed := 0
-		for c in s.candidates {
-			if removed >= goal {
+		for _ in 0 ..< 2 {
+			s.pass += 1
+			for c in s.candidates {
+				if removed >= goal {
+					break
+				}
+				if f64(c.error) > cutoff {
+					limited = cutoff == limit
+					break
+				}
+				if s.locked[c.a] == s.pass || s.locked[c.b] == s.pass {
+					continue
+				}
+				gone := lod_collapse(s, c.a, c.b)
+				if gone > 0 {
+					removed += gone
+					s.error = max(s.error, f64(c.error))
+				}
+			}
+			if removed > 0 || cutoff == limit {
 				break
 			}
-			if f64(c.error) > limit {
-				limited = true
-				break
-			}
-			if s.locked[c.a] == s.pass || s.locked[c.b] == s.pass {
-				continue
-			}
-			gone := lod_collapse(s, c.a, c.b)
-			if gone > 0 {
-				removed += gone
-				s.error = max(s.error, f64(c.error))
-			}
+			// Nothing within the cutoff could go: allow up to the limit.
+			cutoff = limit
 		}
 		if removed == 0 {
 			return limited

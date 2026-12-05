@@ -302,13 +302,15 @@ colours and skin weights stay as they were, and UV seams, hard edges, material
 borders and open borders are kept. A level switches in at --thresholds (ModelDoc's
 switch_threshold), by default where its error covers --pixel-error pixels (1).
 --max-error stops a level before it moves the surface more than PERCENT of the
-model's size. Collision (--collision) is convex hulls split by V-HACD 4 (at most
---hulls, 16, of --hull-vertices, 32, each), one hull, a box, a sphere or a capsule;
-a skinned model gets none unless asked. Each shape's surface is guessed from the
-materials it covers (--surface sets one for all). The levels are written as DMX
-files beside the model and listed in its LODGroupList, the shapes in its
-PhysicsShapeList, the model backed up first and nothing else in it changed, or
-with --to into a new VMDL that pulls the model in. A mesh file needs --to.
+model's size (2; 0 for no limit), and a level that saves under a tenth of the
+triangles of the one before is left out. Collision (--collision) is convex hulls
+split by V-HACD 4 (at most --hulls, 16, of --hull-vertices, 32, each), one hull,
+a box, a sphere or a capsule; a skinned model gets none unless asked. Each
+shape's surface is guessed from the materials it covers (--surface sets one for
+all). The levels are written as DMX files beside the model and listed in its
+LODGroupList, the shapes in its PhysicsShapeList, the model backed up first and
+nothing else in it changed, or with --to into a new VMDL that pulls the model
+in. A mesh file needs --to.
 
 setup sets s&box up when none is found: through Steam (on Linux with Proton),
 or from source with --source (cloned into --folder; by default the checkout

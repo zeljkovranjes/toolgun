@@ -45,6 +45,12 @@ Lod_Options :: struct {
 
 LOD_PIXEL_ERROR :: f32(1)
 
+// The default error limit: a share of the model's size.
+LOD_MAX_ERROR :: f32(0.02)
+
+// A level must keep at most this share of the one before's triangles.
+LOD_LEAST_SAVING :: f32(0.9)
+
 // A model opened for its levels and collision.
 Lod_Session :: struct {
 	source:       Retarget_Source,
@@ -78,7 +84,7 @@ lod_open :: proc(s: Services, path: string, engine_path: string, images := false
 	case:
 		return {}, fmt.aprintf("%s: choose a model, a .vmdl, .fbx, .glb, .gltf, .obj or .dmx", filepath.base(path))
 	}
-	source, open_error := retarget_open(s, path, allocator, engine_path, images)
+	source, open_error := retarget_open(s, path, allocator, engine_path, images, static_meshes = true)
 	if open_error != "" {
 		return {}, open_error
 	}
@@ -91,7 +97,14 @@ lod_open :: proc(s: Services, path: string, engine_path: string, images := false
 		append(&notes, n)
 	}
 	for m in source.meshes {
-		session.skinned ||= len(m.joints) > 0
+		// Skinned: a vertex blends bones. Parts each on one bone (a
+		// prop's node hierarchy) are rigid.
+		for w in m.weights {
+			if w[1] > 0 {
+				session.skinned = true
+				break
+			}
+		}
 		session.triangles += len(m.indices) / 3
 		session.vertices += len(m.positions)
 	}
@@ -263,12 +276,22 @@ lod_build :: proc(session: Lod_Session, options: Lod_Options, allocator := conte
 			}
 			previous = l.threshold
 		}
-		result.levels = levels
+		// A level that keeps nearly all of the one before costs a draw and
+		// saves nothing: it is left out.
+		kept := make([dynamic]Lod_Result_Level)
+		before := session.triangles
 		for l, i in levels {
-			if l.limited {
-				append(&notes, fmt.aprintf("LOD%d stopped at %d triangles: going further would move the surface more than the error limit", i + 1, l.triangles))
+			if f32(l.triangles) > LOD_LEAST_SAVING * f32(before) {
+				append(&notes, fmt.aprintf("LOD%d is left out: within the error limit (%g%% of the model's size) it keeps %d of %d triangles", i + 1, options.max_error * 100, l.triangles, before))
+				continue
 			}
+			if l.limited {
+				append(&notes, fmt.aprintf("LOD%d stopped at %d triangles (%.0f%%): going further would move the surface more than the error limit", len(kept) + 1, l.triangles, 100 * f32(l.triangles) / f32(max(session.triangles, 1))))
+			}
+			append(&kept, l)
+			before = l.triangles
 		}
+		result.levels = kept[:]
 	}
 	result.lod_seconds = time.duration_seconds(time.tick_since(start))
 	start = time.tick_now()
@@ -342,7 +365,7 @@ lod_write_new :: proc(s: Services, session: Lod_Session, result: Lod_Result, req
 	if request.to == "" {
 		return {}, fmt.aprintf("%s is no s&box model: name the .vmdl to make of it", filepath.base(source.path))
 	}
-	export, export_error := retarget_export(s, source.path, request.to, {dry_run = request.dry_run}, engine_path)
+	export, export_error := retarget_export(s, source.path, request.to, {dry_run = request.dry_run, static_meshes = true}, engine_path)
 	if export_error != "" {
 		return {}, export_error
 	}
@@ -696,7 +719,7 @@ read_mesh_file :: proc(s: Services, file: string) -> (scene: model.Scene, error:
 		return open_obj(s, file, data)
 	case ".glb", ".gltf":
 		folder := Folder_Loader{s, filepath.dir(file)}
-		return gltf.read(data, {load_relative, &folder}, context.temp_allocator)
+		return gltf.read(data, {load_relative, &folder}, context.temp_allocator, allow_static = true)
 	}
-	return fbx.read(data, context.temp_allocator)
+	return fbx.read(data, context.temp_allocator, allow_static = true)
 }

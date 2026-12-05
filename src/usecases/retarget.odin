@@ -112,7 +112,9 @@ Retarget_Target :: struct {
 // textures it uses. engine_path adds the install's content (models/citizen/...)
 // for a VMDL outside it. images false leaves the textures undecoded (images
 // nil, material reports empty), for work that needs only the skeleton and clips.
-retarget_open :: proc(s: Services, path: string, allocator := context.allocator, engine_path := "", images := true) -> (source: Retarget_Source, error: string) {
+// static_meshes also opens models without bones (props): their meshes in
+// model space and an empty skeleton.
+retarget_open :: proc(s: Services, path: string, allocator := context.allocator, engine_path := "", images := true, static_meshes := false) -> (source: Retarget_Source, error: string) {
 	context.allocator = allocator
 	data, ok := s.files.read_file(path, allocator)
 	if !ok {
@@ -125,17 +127,17 @@ retarget_open :: proc(s: Services, path: string, allocator := context.allocator,
 	switch format_of(path, data) {
 	case ".fbx":
 		source.kind = .FBX
-		scene, error = fbx.read(data)
+		scene, error = fbx.read(data, allocator, static_meshes)
 	case ".glb", ".gltf", ".vrm":
 		source.kind = .GLTF
 		folder := Folder_Loader{s, filepath.dir(path)}
-		scene, error = gltf.read(data, {load_relative, &folder})
+		scene, error = gltf.read(data, {load_relative, &folder}, allocator, static_meshes)
 	case ".bvh":
 		source.kind = .BVH
 		scene, error = bvh.read(string(data))
 	case ".vmdl":
 		source.kind = .VMDL
-		error = open_vmdl(s, &source, string(data), engine_path, images, &notes)
+		error = open_vmdl(s, &source, string(data), engine_path, images, &notes, static_meshes)
 		// Set before returning: a deferred assignment to a named result is
 		// not what the caller gets.
 		source.notes = notes[:]
@@ -741,7 +743,7 @@ merge_bones :: proc(b: ^Skeleton_Builder, skeleton: model.Skeleton, scale: f32, 
 }
 
 @(private)
-open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: string, images: bool, notes: ^[dynamic]string) -> (error: string) {
+open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: string, images: bool, notes: ^[dynamic]string, static_meshes := false) -> (error: string) {
 	source.roots = content_roots(s, source.path, engine_path)
 	content := Content{s, source.roots}
 	doc: vmdl.Model
@@ -797,9 +799,9 @@ open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: stri
 				scene, scene_error = open_obj(s, file, data)
 			case ".glb", ".gltf":
 				folder := Folder_Loader{s, filepath.dir(file)}
-				scene, scene_error = gltf.read(data, {load_relative, &folder})
+				scene, scene_error = gltf.read(data, {load_relative, &folder}, context.allocator, static_meshes)
 			case:
-				scene, scene_error = fbx.read(data)
+				scene, scene_error = fbx.read(data, context.allocator, static_meshes)
 			}
 			if scene_error != "" {
 				append(notes, fmt.aprintf("%s: %s", render.filename, scene_error))
@@ -967,7 +969,7 @@ open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: stri
 			}
 		}
 	}
-	if len(builder.bones) == 0 {
+	if len(builder.bones) == 0 && !(static_meshes && len(source.meshes) > 0) {
 		return fmt.aprintf("%s: no skeleton found in its meshes, graph or animations", filepath.base(source.path))
 	}
 	source.skeleton = {

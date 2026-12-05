@@ -138,7 +138,8 @@ collision_build :: proc(meshes: []Mesh, materials: []Material, options: Collisio
 	mode := o.mode
 	switch mode {
 	case .Hulls:
-		hulls := vhacd(positions, indices[:], {max_hulls = o.max_hulls, max_vertices = o.max_vertices, resolution = o.resolution, volume_error = o.volume_error, shrink_wrap = true}, context.temp_allocator)
+		// Not in the temp allocator: vhacd frees its scratch on return.
+		hulls := vhacd(positions, indices[:], {max_hulls = o.max_hulls, max_vertices = o.max_vertices, resolution = o.resolution, volume_error = o.volume_error, shrink_wrap = true})
 		for h in hulls {
 			append(&shapes, hull_shape(h))
 		}
