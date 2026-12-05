@@ -993,7 +993,7 @@ guess_kind :: proc(function, variable, bound: string, taps: int, nested: bool) -
 features :: proc(ctx: ^Context, a: ^Analysis) {
 	main := &ctx.program.units[0]
 	for c in main.combos {
-		if c.kind != .Static || c.low != 0 || c.high != 1 {
+		if c.kind != .Static || c.low != 0 || c.high != 1 || render_mode(c.name) || render_mode(c.feature) {
 			continue
 		}
 		p := Part{id = c.feature != "" ? c.feature : c.name, kind = .Feature, file = main.path, line = c.line, original = 1, combo = c.name}
@@ -1017,6 +1017,19 @@ features :: proc(ctx: ^Context, a: ^Analysis) {
 		append(&p.notes, fmt.aprintf("A material turns it on with %s; the tiers below its first can turn it off.", p.id))
 		append(&a.parts, p)
 	}
+}
+
+// Combos that pick how a material draws (translucent, alpha tested, additive,
+// two-sided) rather than turn on something optional: a tier never changes them.
+@(private)
+render_mode :: proc(name: string) -> bool {
+	upper := strings.to_upper(name, context.temp_allocator)
+	for key in ([?]string{"TRANSLUCENT", "ALPHA_TEST", "ALPHATEST", "ADDITIVE", "BLEND_MODE", "DOUBLE_SIDED", "TWO_SIDED", "OPAQUE"}) {
+		if strings.contains(upper, key) {
+			return true
+		}
+	}
+	return false
 }
 
 // Where name stands as a whole word in text, or -1.

@@ -316,6 +316,10 @@ shader_quality_writes_a_project :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(patched, "\"shaders/test_blur_quality.shader\"") && strings.contains(patched, "TestBlurQuality.Apply( Attributes );"), "the component draws the tiered shader at the tier")
 	bench := read_text(join(root, "Editor", "ShaderQuality", "TestBlurQualityBench.cs"))
 	testing.expect(t, strings.contains(bench, "GetAllComponents<Blur>()"), "the bench turns the project's component off for its baseline")
+	// The C# is written as C#: braces and interpolation holes, no formatting leftovers.
+	testing.expect(t, strings.contains(glue, "public static class TestBlurQuality\n{\n") && strings.contains(glue, "public static int Quality { get; set; } = -1;") && strings.contains(glue, "quality: {oldValue} -> {newValue}\" );\n\t}\n"), "the glue class is valid C#")
+	testing.expect(t, strings.contains(bench, "json.Append( $\"{{\\\"shader\\\":\\\"test_blur_quality.shader\\\",\\\"width\\\":{width},\\\"height\\\":{height},\\\"when\\\":\\\"{DateTime.UtcNow:yyyy-MM-dd HH:mm:ss} UTC\\\""), "the bench's JSON header is an interpolated string")
+	testing.expect(t, !strings.contains(glue, "%!") && !strings.contains(bench, "%!"), "nothing left over from formatting")
 
 	sidecar := join(root, "Assets", "shaders", "test_blur.quality")
 	text := read_text(sidecar)

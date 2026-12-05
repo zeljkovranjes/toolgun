@@ -61,7 +61,7 @@ glue_bench :: proc(plan: Plan, folder: string, effect: string, allocator := cont
 	strings.write_string(&b, "\t\tvar bitmap = new Bitmap( width, height );\n")
 	strings.write_string(&b, "\t\tvar json = new StringBuilder();\n")
 	strings.write_string(&b, "\t\tvar inv = CultureInfo.InvariantCulture;\n")
-	fmt.sbprintf(&b, "\t\tjson.Append( $\"{{\\\"shader\\\":\\\"%s\\\",\\\"width\\\":{width},\\\"height\\\":{height},\\\"when\\\":\\\"{DateTime.UtcNow:yyyy-MM-dd HH:mm:ss} UTC\\\",\\\"cases\\\":[\" );\n", plan.output)
+	fmt.sbprintf(&b, "\t\tjson.Append( $\"{{{{\\\"shader\\\":\\\"%s\\\",\\\"width\\\":{{width}},\\\"height\\\":{{height}},\\\"when\\\":\\\"{{DateTime.UtcNow:yyyy-MM-dd HH:mm:ss}} UTC\\\",\\\"cases\\\":[\" );\n", plan.output)
 	strings.write_string(&b, "\t\tvar cases = new List<(string Name, int Tier)> { (\"high\", 3), (\"medium\", 2), (\"low\", 1), (\"lowest\", 0) };\n")
 	if effect != "" {
 		strings.write_string(&b, "\t\tif ( effects.Count > 0 ) cases.Add( (\"off\", -1) );\n")

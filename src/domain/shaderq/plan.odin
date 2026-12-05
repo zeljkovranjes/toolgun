@@ -186,6 +186,17 @@ default_values :: proc(p: Part) -> (v: [Tier]int) {
 	case .Samples, .Steps, .Blur_Kernel, .Parallax, .Iterations:
 	}
 	shares := [Tier]f64{.Lowest = 0.25, .Low = 0.5, .Medium = 0.75, .High = 1}
+	// A parallax or raymarch loop that stops early is a cap far above the
+	// passes it usually runs (BoBiCo: 128, stopping at its step count), so
+	// three quarters of it changes nothing: its tiers start lower.
+	if p.kind == .Parallax || p.kind == .Steps {
+		for l in p.loops {
+			if l.stops_at != "" {
+				shares = {.Lowest = 0.125, .Low = 0.25, .Medium = 0.5, .High = 1}
+				break
+			}
+		}
+	}
 	for share, t in shares {
 		v[t] = max(1, int(f64(p.original) * share + 0.5))
 	}

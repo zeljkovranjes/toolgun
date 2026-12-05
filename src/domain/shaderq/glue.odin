@@ -20,14 +20,14 @@ glue_class :: proc(plan: Plan, allocator := context.allocator) -> string {
 		fmt.sbprintf(&b, "/// Follows the %s video setting (%s) unless the convar %s forces a tier.\n", follow.label, follow.convars, n.convar)
 	}
 	strings.write_string(&b, "/// </summary>\n")
-	fmt.sbprintf(&b, "public static class %s\n{\n", n.attribute)
+	fmt.sbprintf(&b, "public static class %s\n{{\n", n.attribute)
 	default_value := plan.follow == .Project ? 3 : -1
 	fmt.sbprintf(&b, "\t/// <summary>-1 follows the video settings; 0 to 3 forces a tier.</summary>\n")
 	fmt.sbprintf(&b, "\t[ConVar( \"%s\", ConVarFlags.Saved, Min = -1, Max = 3, Help = \"%s quality: -1 follows the video settings, 0 lowest to 3 high\" )]\n", n.convar, plan.shader)
 	strings.write_string(&b, "\t[Change]\n")
-	fmt.sbprintf(&b, "\tpublic static int Quality { get; set; } = %d;\n\n", default_value)
+	fmt.sbprintf(&b, "\tpublic static int Quality {{ get; set; }} = %d;\n\n", default_value)
 	strings.write_string(&b, "\tprivate static void OnQualityChanged( int oldValue, int newValue )\n\t{\n")
-	fmt.sbprintf(&b, "\t\tLog.Info( $\"%s quality: {oldValue} -> {newValue}\" );\n\t}\n\n", plan.shader)
+	fmt.sbprintf(&b, "\t\tLog.Info( $\"%s quality: {{oldValue}} -> {{newValue}}\" );\n\t}}\n\n", plan.shader)
 	strings.write_string(&b, "\t/// <summary>The tier now: the convar's when it forces one, else the video setting's.</summary>\n")
 	strings.write_string(&b, "\tpublic static int Tier => Quality >= 0 ? Math.Clamp( Quality, 0, 3 ) : FromVideoSettings();\n\n")
 	if plan.follow != .Project {
@@ -84,10 +84,10 @@ glue_system :: proc(plan: Plan, allocator := context.allocator) -> string {
 	fmt.sbprintf(&b, "// Made by toolgun shader quality from %s; it writes this file again when it runs.\n", sidecar_name(plan.shader, context.temp_allocator))
 	strings.write_string(&b, "using Sandbox;\n\n")
 	fmt.sbprintf(&b, "/// <summary>Sets %s's tier on every scene, so each material drawing %s follows the video settings live.</summary>\n", n.attribute, plan.output)
-	fmt.sbprintf(&b, "public sealed class %sSystem : GameObjectSystem\n{\n", n.attribute)
-	fmt.sbprintf(&b, "\tpublic %sSystem( Scene scene ) : base( scene )\n\t{\n", n.attribute)
-	fmt.sbprintf(&b, "\t\tListen( Stage.StartUpdate, 0, Apply, \"%s\" );\n\t}\n\n", n.attribute)
-	fmt.sbprintf(&b, "\tvoid Apply() => %s.Apply( Scene.RenderAttributes );\n}\n", n.attribute)
+	fmt.sbprintf(&b, "public sealed class %sSystem : GameObjectSystem\n{{\n", n.attribute)
+	fmt.sbprintf(&b, "\tpublic %sSystem( Scene scene ) : base( scene )\n\t{{\n", n.attribute)
+	fmt.sbprintf(&b, "\t\tListen( Stage.StartUpdate, 0, Apply, \"%s\" );\n\t}}\n\n", n.attribute)
+	fmt.sbprintf(&b, "\tvoid Apply() => %s.Apply( Scene.RenderAttributes );\n}}\n", n.attribute)
 	return strings.to_string(b)
 }
 
@@ -102,12 +102,12 @@ glue_effect :: proc(plan: Plan, shader_asset: string, allocator := context.alloc
 	strings.write_string(&b, "using Sandbox;\nusing Sandbox.Rendering;\n\n")
 	fmt.sbprintf(&b, "/// <summary>Draws %s over the camera at the tier %s picks.</summary>\n", plan.output, n.attribute)
 	fmt.sbprintf(&b, "[Title( \"%s (quality tiers)\" ), Category( \"Post Processing\" ), Icon( \"tune\" )]\n", class)
-	fmt.sbprintf(&b, "public sealed class %sEffect : BasePostProcess<%sEffect>\n{\n", class, class)
+	fmt.sbprintf(&b, "public sealed class %sEffect : BasePostProcess<%sEffect>\n{{\n", class, class)
 	fmt.sbprintf(&b, "\tstatic Material Shader = Material.FromShader( \"%s\" );\n\n", shader_asset)
 	strings.write_string(&b, "\tpublic override void Render()\n\t{\n")
 	fmt.sbprintf(&b, "\t\t%s.Apply( Attributes );\n", n.attribute)
 	strings.write_string(&b, "\t\tvar blit = BlitMode.WithBackbuffer( Shader, Stage.AfterPostProcess, 100, false );\n")
-	fmt.sbprintf(&b, "\t\tBlit( blit, \"%s\" );\n\t}\n}\n", class)
+	fmt.sbprintf(&b, "\t\tBlit( blit, \"%s\" );\n\t}}\n}}\n", class)
 	return strings.to_string(b)
 }
 

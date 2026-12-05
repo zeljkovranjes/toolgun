@@ -150,7 +150,13 @@ part_edits :: proc(program: ^Program, part: ^Part, pp: Plan_Part, mode: Mode, n:
 	}
 	can_edit :: proc(editable: []bool, s: Site, id: string, notes: ^[dynamic]string) -> bool {
 		if !editable[s.unit] {
-			append(notes, fmt.aprintf("%s is in an include of the engine's: left as it is.", id))
+			note := fmt.aprintf("%s is in an include of the engine's: left as it is.", id)
+			for have in notes^ {
+				if have == note {
+					return false
+				}
+			}
+			append(notes, note)
 			return false
 		}
 		return true
