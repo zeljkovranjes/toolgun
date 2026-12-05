@@ -15,6 +15,7 @@ Tool :: enum {
 	Unity_Importer,
 	Unreal_Importer,
 	Godot_Importer,
+	Asset_Check,
 }
 
 Tool_Info :: struct {
@@ -74,6 +75,11 @@ TOOLS := [Tool]Tool_Info {
 		name = "Godot importer",
 		summary = "Brings Godot 3 and 4 projects and exported games into s&box: scenes, prefabs, models with clips, materials, lights and collision.",
 		key = "godot_importer",
+	},
+	.Asset_Check = {
+		name = "Asset check",
+		summary = "Finds missing, broken, stale, oversized, duplicate and unused assets in a project, and fixes them with an undo.",
+		key = "asset_check",
 	},
 }
 

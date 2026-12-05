@@ -119,6 +119,8 @@ shot_parse :: proc(args: []string) {
 				shot.window = .Unreal
 			case "godot":
 				shot.window = .Godot
+			case "check":
+				shot.window = .Asset_Check
 			case:
 				shot.window = .Main
 			}
@@ -178,6 +180,8 @@ shot_parse :: proc(args: []string) {
 			unreal_shot_flag(args[i], value)
 		case "--godot-source", "--godot-key", "--godot-kind", "--godot-search", "--godot-folder", "--godot-sort", "--godot-select", "--godot-cursor", "--godot-to", "--godot-import":
 			godot_shot_flag(args[i], value)
+		case "--check-project", "--check-hide", "--check-fix", "--check-apply", "--check-undo":
+			asset_check_shot_flag(args[i], value)
 		case "--editor", "--editor-side":
 			clip_editor_shot_flag(args[i], value)
 		case "--folder":
@@ -280,6 +284,7 @@ shot_start :: proc() {
 	unity_shot_start()
 	unreal_shot_start()
 	godot_shot_start()
+	asset_check_shot_start()
 }
 
 // Asks for the next frame to be saved once no job has run for a few frames.

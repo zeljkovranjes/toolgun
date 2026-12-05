@@ -48,6 +48,7 @@ App :: struct {
 	unity:      Unity_State,
 	unreal:     Unreal_State,
 	godot:      Godot_State,
+	asset_check: Asset_Check_State,
 	setup:      Setup_Modal,
 	hook:       Hook_State,
 	// The window's own settings, apart from the CLI's (rule CL6).
@@ -84,7 +85,7 @@ app_busy :: proc() -> bool {
 		app.setup.running,
 		app.doctor.move_plan,
 		app.doctor.moving,
-	) || retarget_busy() || rigger_busy() || arm_busy() || weapon_busy() || ragdoll_busy() || lod_busy() || material_busy() || unity_busy() || unreal_busy() || godot_busy()
+	) || retarget_busy() || rigger_busy() || arm_busy() || weapon_busy() || ragdoll_busy() || lod_busy() || material_busy() || unity_busy() || unreal_busy() || godot_busy() || asset_check_busy()
 }
 
 app_frame :: proc() {
@@ -333,6 +334,8 @@ Dialog :: enum {
 	Godot_File,
 	Godot_Folder,
 	Godot_Output,
+	// Asset check: the project to check.
+	Asset_Check_Project,
 }
 
 @(private = "file")
@@ -517,6 +520,8 @@ dialog_collect :: proc() {
 		unreal_dialog_answer(answer.purpose, answer.paths)
 	case .Godot_File, .Godot_Folder, .Godot_Output:
 		godot_dialog_answer(answer.purpose, answer.paths)
+	case .Asset_Check_Project:
+		asset_check_dialog_answer(answer.purpose, path)
 	}
 	// The answer may be for another window than the one drawing this frame.
 	for &w in windows {
