@@ -9,7 +9,9 @@ import "core:sync"
 import "core:thread"
 import "core:time"
 
+import "../domain"
 import mat "../domain/material"
+import "../formats/dmx"
 import "../formats/fbx"
 import "../formats/gltf"
 import "../formats/model"
@@ -1162,6 +1164,19 @@ write_models :: proc(s: Services, session: ^Material_Session, request: Material_
 	}
 	taken := make(map[string]bool, 16, context.temp_allocator)
 	for model_entry in session.models {
+		// s&box imports FBX, DMX, OBJ and VOX but not glTF: a glTF model goes
+		// out as a DMX whose face sets carry ModelDoc-safe material names.
+		ext := strings.to_lower(filepath.ext(model_entry.path), context.temp_allocator)
+		gltf_source := ext == ".gltf" || ext == ".glb" || ext == ".vrm"
+		dmx_names: []string
+		if gltf_source {
+			dmx_names = make([]string, len(model_entry.names), context.temp_allocator)
+			taken_names := make([dynamic]string, context.temp_allocator)
+			for n, k in model_entry.names {
+				dmx_names[k], _ = domain.unique_name(strings.to_lower(domain.sanitize_clip_name(n != "" ? n : "material", context.temp_allocator), context.temp_allocator), taken_names[:], context.temp_allocator)
+				append(&taken_names, dmx_names[k])
+			}
+		}
 		remaps := make([dynamic]vmdl.Material_Remap, context.temp_allocator)
 		for index, k in model_entry.materials {
 			p, ok := plan_of[index]
@@ -1175,7 +1190,7 @@ write_models :: proc(s: Services, session: ^Material_Session, request: Material_
 			if plan.resolved.target == .Terrain || plan.resolved.target == .Decal {
 				continue
 			}
-			from := strings.concatenate({strings.to_lower(model_entry.names[k], context.temp_allocator), ".vmat"}, context.temp_allocator)
+			from := strings.concatenate({strings.to_lower(gltf_source ? dmx_names[k] : model_entry.names[k], context.temp_allocator), ".vmat"}, context.temp_allocator)
 			append(&remaps, vmdl.Material_Remap{from = from, to = plan.asset})
 		}
 		if len(remaps) == 0 {
@@ -1187,27 +1202,29 @@ write_models :: proc(s: Services, session: ^Material_Session, request: Material_
 			name = fmt.tprintf("%s_%d", stem, n)
 		}
 		taken[name] = true
-		ext := strings.to_lower(filepath.ext(model_entry.path), context.temp_allocator)
 		models_folder := join({folder, "models"}, context.temp_allocator)
-		mesh_file := join({models_folder, strings.concatenate({name, ext}, context.temp_allocator)}, context.temp_allocator)
-		mesh_asset := mat.asset_join(mat.asset_join(asset_folder, "models"), strings.concatenate({name, ext}, context.temp_allocator))
-		vmdl_file := join({models_folder, strings.concatenate({name, ".vmdl"}, context.temp_allocator)}, context.temp_allocator)
 		data, ok := s.files.read_file(model_entry.path, context.temp_allocator)
 		if !ok {
 			append(&result.errors, fmt.aprintf("cannot read %s", model_entry.path))
 			continue
 		}
-		if !request.dry_run {
-			if !write_bytes(s, mesh_file, data) {
-				append(&result.errors, fmt.aprintf("cannot write %s", mesh_file))
+		scale: f32 = 1
+		if gltf_source {
+			mesh_data, unit, error := gltf_to_dmx(s, model_entry.path, data, dmx_names, name)
+			if error != "" {
+				append(&result.errors, fmt.aprintf("%s: %s", model_entry.path, error))
 				continue
 			}
-			// A .gltf's buffers go beside it.
-			if ext == ".gltf" {
-				copy_gltf_buffers(s, model_entry.path, data, models_folder)
-			}
+			data, ext, scale = mesh_data, ".dmx", domain.inch_scale(unit)
 		}
-		text := vmdl.write_model({mesh_file = mesh_asset, mesh_name = name, scale = 1, remaps = remaps[:]}, context.temp_allocator)
+		mesh_file := join({models_folder, strings.concatenate({name, ext}, context.temp_allocator)}, context.temp_allocator)
+		mesh_asset := mat.asset_join(mat.asset_join(asset_folder, "models"), strings.concatenate({name, ext}, context.temp_allocator))
+		vmdl_file := join({models_folder, strings.concatenate({name, ".vmdl"}, context.temp_allocator)}, context.temp_allocator)
+		if !request.dry_run && !write_bytes(s, mesh_file, data) {
+			append(&result.errors, fmt.aprintf("cannot write %s", mesh_file))
+			continue
+		}
+		text := vmdl.write_model({mesh_file = mesh_asset, mesh_name = name, scale = scale, remaps = remaps[:]}, context.temp_allocator)
 		if !request.dry_run && !write_bytes(s, vmdl_file, transmute([]byte)text) {
 			append(&result.errors, fmt.aprintf("cannot write %s", vmdl_file))
 			continue
@@ -1219,42 +1236,35 @@ write_models :: proc(s: Services, session: ^Material_Session, request: Material_
 }
 
 @(private = "file")
-copy_gltf_buffers :: proc(s: Services, source: string, data: []byte, folder: string) {
-	text := string(data)
-	at := strings.index(text, "\"buffers\"")
-	if at < 0 {
+gltf_to_dmx :: proc(s: Services, path: string, data: []byte, material_names: []string, name: string) -> (out: []byte, unit_meters: f32, error: string) {
+	Loader_Data :: struct {
+		s:      Services,
+		folder: string,
+	}
+	ld := Loader_Data{s, filepath.dir(path)}
+	loader := gltf.Loader {
+		data = &ld,
+		procedure = proc(data: rawptr, uri: string) -> ([]byte, bool) {
+			ld := (^Loader_Data)(data)
+			return ld.s.files.read_file(join({ld.folder, uri}, context.temp_allocator), context.temp_allocator)
+		},
+	}
+	scene: model.Scene
+	if scene, error = gltf.read(data, loader, context.temp_allocator, static_mesh = true); error != "" {
 		return
 	}
-	rest := text[at:]
-	end := strings.index_byte(rest, ']')
-	if end < 0 {
-		return
+	skeleton := scene.skeleton
+	if len(skeleton.bones) == 0 {
+		// Every node holds a mesh: one root carries them, unweighted.
+		skeleton.bones = make([]model.Bone, 1, context.temp_allocator)
+		skeleton.bones[0] = {name = "root", parent = -1, rest = model.TRANSFORM_IDENTITY}
+		for &m in scene.meshes {
+			m.joints, m.weights = nil, nil
+		}
+	} else if domain.skeleton_scaled(skeleton) {
+		skeleton = domain.rigid_skeleton(skeleton, context.temp_allocator)
 	}
-	block := rest[:end]
-	for {
-		k := strings.index(block, "\"uri\"")
-		if k < 0 {
-			break
-		}
-		block = block[k + 5:]
-		q1 := strings.index_byte(block, '"')
-		if q1 < 0 {
-			break
-		}
-		q2 := strings.index_byte(block[q1 + 1:], '"')
-		if q2 < 0 {
-			break
-		}
-		uri := block[q1 + 1:][:q2]
-		block = block[q1 + 2 + q2:]
-		if strings.has_prefix(uri, "data:") || strings.contains(uri, "..") {
-			continue
-		}
-		from := join({filepath.dir(source), uri}, context.temp_allocator)
-		if bytes, ok := s.files.read_file(from, context.temp_allocator); ok {
-			write_bytes(s, join({folder, uri}, context.temp_allocator), bytes)
-		}
-	}
+	return dmx.write_model(skeleton, scene.meshes, material_names, name, allocator = context.temp_allocator), skeleton.unit_meters, ""
 }
 
 // A small decoded copy of a texture for a thumbnail or preview.

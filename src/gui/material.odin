@@ -865,17 +865,20 @@ material_preview_panel :: proc(width: f32) {
 			}
 		}
 		muted("Drag on the ball to move the light.", SIZE_SMALL)
-		label(m.name, t.text, SIZE_BODY, .Semibold)
+		// File names have no spaces to wrap at: broken to the panel's width so
+		// none of them widens it past the window (at 720 px it pushed Copy off).
+		label(break_long_words(m.name, .Semibold, pxu(SIZE_BODY), px(width)), t.text, SIZE_BODY, .Semibold)
 		path_line("material-selected-source", m.source, t.text_muted)
 		rows := make([dynamic][]string, context.temp_allocator)
-		append(&rows, presenters.row("Read as", m.origin))
+		value_width := px(width - 88 - SPACE_3)
+		append(&rows, presenters.row("Read as", break_long_words(m.origin, .Regular, pxu(SIZE_BODY), value_width)))
 		maps := [?]struct {
 			name: string,
 			m:    mat.Map,
 		}{{"Colour", m.color}, {"Normal", m.normal}, {"Roughness", m.roughness}, {"Metalness", m.metalness}, {"Occlusion", m.occlusion}, {"Height", m.height}, {"Emission", m.emissive}, {"Opacity", m.opacity}}
 		for e in maps {
 			if mat.has(e.m) {
-				append(&rows, presenters.row(e.name, material_map_text(e.m)))
+				append(&rows, presenters.row(e.name, break_long_words(material_map_text(e.m), .Regular, pxu(SIZE_BODY), value_width)))
 			}
 		}
 		key_values(rows[:], mono_values = false, label_width = 88)
@@ -883,7 +886,7 @@ material_preview_panel :: proc(width: f32) {
 			material_normal_line(m)
 		}
 		for n in m.notes {
-			label(n, t.text_muted, SIZE_SMALL)
+			label(break_long_words(n, .Regular, pxu(SIZE_SMALL), px(width)), t.text_muted, SIZE_SMALL)
 		}
 		material_override_panel(m)
 	}

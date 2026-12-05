@@ -24,10 +24,12 @@ Loader :: struct {
 	data:      rawptr,
 }
 
-read :: proc(data: []byte, loader: Loader, allocator := context.allocator) -> (scene: model.Scene, error: string) {
+// static_mesh takes a file without a skeleton (every node a mesh) as one with
+// no bones, its meshes in model space and unweighted.
+read :: proc(data: []byte, loader: Loader, allocator := context.allocator, static_mesh := false) -> (scene: model.Scene, error: string) {
 	context.allocator = allocator
 	d: Document
-	if error = load(&d, data, loader); error != "" {
+	if error = load(&d, data, loader, static_mesh); error != "" {
 		return
 	}
 	scene.skeleton = d.skeleton
@@ -78,7 +80,7 @@ Document :: struct {
 }
 
 @(private)
-load :: proc(d: ^Document, data: []byte, loader: Loader) -> (error: string) {
+load :: proc(d: ^Document, data: []byte, loader: Loader, static_mesh := false) -> (error: string) {
 	if error = load_document(d, data, loader); error != "" {
 		return
 	}
@@ -86,7 +88,7 @@ load :: proc(d: ^Document, data: []byte, loader: Loader) -> (error: string) {
 	slice.fill(done, true)
 	bind_rest(d, done)
 	select_bones(d)
-	if len(d.bones) == 0 {
+	if len(d.bones) == 0 && !static_mesh {
 		// Every node holds a mesh and none is a joint or animated: a static mesh.
 		return "glTF: the file has no skeleton (an unrigged mesh: no skins, joints or animated nodes)"
 	}
