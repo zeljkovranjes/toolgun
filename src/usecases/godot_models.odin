@@ -557,6 +557,19 @@ write_job_vmdl :: proc(im: ^Godot_Import, job: ^Godot_Job, m: vmdl.Imported_Mode
 	godot_write(im, godot_asset_file(im, strings.concatenate({job.asset, ".vmdl"})), transmute([]byte)text)
 }
 
+// Whether a clip scales a bone.
+@(private = "file")
+clips_scaled :: proc(clips: []model.Clip) -> bool {
+	for c in clips {
+		for s in c.scales {
+			if linalg.length(s - 1) > 1e-4 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // A model in Godot's space (metres, Y up) written in s&box's: mesh parts'
 // materials are indices into the import's material table (-1: default).
 @(private = "file")
@@ -566,6 +579,20 @@ write_godot_model :: proc(im: ^Godot_Import, job: ^Godot_Job, skeleton: model.Sk
 		return
 	}
 	has_bones := len(skeleton.bones) > 0
+	// DMX joints and s&box bones have no scale: a scaled bone (the platformer
+	// robot's Skeleton node is 0.3, its bones 1) has its scale carried into
+	// where its children are, at rest and in every frame, else the clips
+	// stretch the limbs by the scale's inverse.
+	skeleton := skeleton
+	clips := clips
+	if has_bones && (domain.skeleton_scaled(skeleton) || clips_scaled(clips)) {
+		rigid := make([]model.Clip, len(clips))
+		for c, k in clips {
+			rigid[k] = domain.rigid_clip(skeleton, c)
+		}
+		clips = rigid
+		skeleton = domain.rigid_skeleton(skeleton)
+	}
 	sk := has_bones ? gi.skeleton_to_sbox(skeleton) : single_bone()
 	names := make_names()
 	out_meshes := make([]model.Mesh, len(meshes))
