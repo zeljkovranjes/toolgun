@@ -8,6 +8,7 @@ import "core:strings"
 import "core:time"
 
 import "../domain/importer"
+import "../formats/model"
 import "../formats/unreal"
 
 // The Unreal importer's sources: an Unreal project or a folder of its
@@ -289,4 +290,14 @@ unreal_open :: proc(s: Services, path: string, options := Unreal_Open_Options{},
 @(private)
 unreal_tool_folder :: proc(s: Services) -> string {
 	return join({s.env.config_directory(context.temp_allocator), "tools", "unreal"}, context.temp_allocator)
+}
+
+// An asset's thumbnail: the one the editor saved in its package (uncooked
+// sources), at most limit pixels on a side.
+unreal_thumbnail_image :: proc(s: Services, a: importer.Asset, limit: int, allocator := context.allocator) -> (img: model.Image, ok: bool) {
+	if a.preview == "" {
+		return {}, false
+	}
+	session: Material_Session
+	return material_preview_image(s, &session, a.preview, limit, allocator)
 }
