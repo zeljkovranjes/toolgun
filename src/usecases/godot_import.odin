@@ -9,6 +9,7 @@ import "core:sync"
 import "core:thread"
 import "core:time"
 
+import "../domain"
 import gi "../domain/godotimport"
 import "../domain/importer"
 import mat "../domain/material"
@@ -424,7 +425,7 @@ godot_texture_file :: proc(im: ^Godot_Import, file: ^gi.File, v: gd.Value) -> st
 	return ""
 }
 
-@(private = "file")
+@(private)
 texture_readable :: proc(path: string) -> bool {
 	switch strings.to_lower(filepath.ext(path), context.temp_allocator) {
 	case ".png", ".jpg", ".jpeg", ".tga", ".bmp", ".webp", ".psd", ".tif", ".tiff", ".dds":
@@ -669,11 +670,20 @@ unsupported_kind :: proc(component: string) -> string {
 
 // ---- running jobs in parallel ---------------------------------------------------------------
 
+// What one model job may hold at once (a tps-demo level's meshes, its DMX
+// and collision): tps-demo peaked at 2.1 GB on 16 threads.
+GODOT_MODEL_BYTES :: 256 << 20
+
+// The threads a stage runs on: the request's, else the machine's, as many
+// as the memory free now holds at GODOT_MODEL_BYTES each; never more than
+// its jobs.
 @(private)
 godot_threads :: proc(im: ^Godot_Import, jobs: int) -> int {
 	t := im.request.threads
 	if t <= 0 {
 		t = im.s.system.threads != nil ? im.s.system.threads() : 4
+		available := im.s.system.available_memory != nil ? im.s.system.available_memory() : 0
+		t = domain.memory_threads(t, available, GODOT_MODEL_BYTES)
 	}
 	return clamp(t, 1, max(1, min(16, jobs)))
 }

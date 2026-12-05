@@ -46,9 +46,12 @@ godot_unsupported_rows :: proc(r: ^usecases.Godot_Import_Result) -> [][]string {
 }
 
 // The `toolgun import godot` command an import is, as the Unity one.
-godot_import_command :: proc(source: string, ids: []string, filter: importer.Filter, all_shown: bool, request: usecases.Godot_Import_Request) -> string {
+godot_import_command :: proc(source: string, ids: []string, filter: importer.Filter, all_shown: bool, request: usecases.Godot_Import_Request, key := "") -> string {
 	args := make([dynamic]string, context.temp_allocator)
 	append(&args, "import", "godot", source != "" ? source : "SOURCE")
+	if key != "" {
+		append(&args, "--key", key)
+	}
 	if all_shown {
 		if filter.kinds != {} {
 			words := make([dynamic]string, context.temp_allocator)

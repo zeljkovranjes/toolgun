@@ -9,19 +9,21 @@ import mat "../domain/material"
 import "../presenters"
 import "../usecases"
 
-// toolgun import unity|godot SOURCE [--to PROJECT] ...: the importers.
+// toolgun import unity|unreal|godot SOURCE [--to PROJECT] ...: the importers.
 // Without --to they list what the source holds; with it, import.
 import_command :: proc(s: usecases.Services, args: []string) -> int {
 	if len(args) == 0 {
-		return usage_error("import needs a source kind: unity or godot")
+		return usage_error("import needs a source kind: unity, unreal or godot")
 	}
 	switch args[0] {
 	case "unity":
 		return import_unity_command(s, args[1:])
+	case "unreal":
+		return import_unreal_command(s, args[1:])
 	case "godot":
 		return import_godot_command(s, args[1:])
 	}
-	return usage_error(fmt.tprintf("unknown importer '%s': choose unity or godot", args[0]))
+	return usage_error(fmt.tprintf("unknown importer '%s': choose unity, unreal or godot", args[0]))
 }
 
 // The browser's filter and the import's options, the same for every importer.

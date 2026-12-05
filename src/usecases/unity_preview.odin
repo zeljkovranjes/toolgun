@@ -168,10 +168,10 @@ unity_material_texture :: proc(s: Services, src: ^Unity_Source, file: string) ->
 	return mat.has(m.color) ? strings.clone(m.color.file) : ""
 }
 
-// A model asset's meshes and textures for a preview render, in the file's
-// own frame (Y up for Unity's): meshes in model space, each part's colour
-// image when there is one.
-Unity_Preview_Model :: struct {
+// A model asset's meshes and textures for a preview render (the Unity and
+// Godot importers'), in the file's own frame: meshes in model space, each
+// part's colour image when there is one.
+Preview_Model :: struct {
 	meshes: []model.Mesh,
 	images: []model.Image,
 	// Per material index in the meshes' parts, its image (-1 for none) and colour.
@@ -180,7 +180,7 @@ Unity_Preview_Model :: struct {
 	up:             model.Up_Axis,
 }
 
-unity_preview_model :: proc(s: Services, src: ^Unity_Source, a: importer.Asset, texture_limit: int, allocator := context.allocator) -> (p: Unity_Preview_Model, ok: bool) {
+unity_preview_model :: proc(s: Services, src: ^Unity_Source, a: importer.Asset, texture_limit: int, allocator := context.allocator) -> (p: Preview_Model, ok: bool) {
 	context.allocator = allocator
 	switch a.format {
 	case "FBX":

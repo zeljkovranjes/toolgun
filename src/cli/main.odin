@@ -131,10 +131,18 @@ Usage:
                           [--folder PATH] [--sort name|type|tris|size|path] [--only ID,...]
                           [--size original|4k|2k|1k|512] [--normal auto|opengl|directx|keep|flip]
                           [--tris] [--no-presets] [--threads N] [--dry-run] [--json] [--timing]
+<<<<<<< HEAD
   toolgun import godot SOURCE [--to PROJECT|DIR] [--kind KINDS] [--search TEXT]
                           [--folder PATH] [--sort name|type|tris|size|path] [--only ID,...]
                           [--size original|4k|2k|1k|512] [--normal auto|opengl|directx|keep|flip]
                           [--key HEX] [--no-presets] [--threads N] [--dry-run] [--json] [--timing]
+=======
+  toolgun import unreal SOURCE [--to PROJECT|DIR] [--kind KINDS] [--search TEXT]
+                          [--folder PATH] [--sort name|type|tris|size|path] [--only PATH,...]
+                          [--size original|4k|2k|1k|512] [--normal auto|opengl|directx|keep|flip]
+                          [--engine X.Y] [--engine-dir DIR] [--aes KEY,...] [--mappings FILE.usmap]
+                          [--threads N] [--dry-run] [--json] [--timing]
+>>>>>>> origin/feature/import-unreal
   toolgun hook [on|off] [--restart-steam]
   toolgun run -- COMMAND...
 
@@ -365,6 +373,21 @@ shapes, bodies, GridMaps and the WorldEnvironment's sky, ambient light and
 fog. Scripts and nodes with no s&box counterpart are listed in
 godot_import_report.txt. A humanoid skeleton is saved as a Retargeter
 preset (godot_<model>) unless --no-presets.
+
+import unreal brings Unreal Engine content into an s&box project. SOURCE is an
+Unreal project or a folder of its content (.uasset, .umap), or a cooked game's
+folder, .pak or .utoc. It is read by toolgun-unreal (unreal/, built by
+./build.sh unreal; it needs .NET 10). Without --to it lists the assets, filtered
+as for unity (ids are package paths, /Game/Props/SM_Chair). With --to (by default
+Assets/unreal/<source>) it imports static and skeletal meshes as DMX and VMDL
+in s&box's space (inches, Y mirrored, characters turned to face +X) with
+their levels of detail (Unreal's, or the LOD tool's for Nanite and dense
+meshes) and simple collision (else a convex hull), materials (an editor
+material's node graph baked into textures, then the Material converter's
+rules) and textures. --engine-dir gives an engine's Engine folder for the
+/Engine/ content a project uses; --engine, --aes and --mappings read cooked
+games (the version, encryption keys, and a .usmap for unversioned
+properties).
 
 material converts materials from other engines and formats into s&box materials
 with their textures. SOURCE is a folder or pack (read recursively), a model (glTF,

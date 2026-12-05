@@ -1,0 +1,18 @@
+diff --git a/CUE4Parse/UE4/Assets/Exports/StaticMesh/UStaticMesh.cs b/CUE4Parse/UE4/Assets/Exports/StaticMesh/UStaticMesh.cs
+index 7d0fd7f..81e0880 100644
+--- a/CUE4Parse/UE4/Assets/Exports/StaticMesh/UStaticMesh.cs
++++ b/CUE4Parse/UE4/Assets/Exports/StaticMesh/UStaticMesh.cs
+@@ -183,7 +183,12 @@ public override void Deserialize(FAssetArchive Ar, long validPos)
+             Sockets = Ar.ReadArray(() => new FPackageIndex(Ar));
+         }
+ 
+-        if (!Ar.IsFilterEditorOnly || Ar.Game < GAME_UE4_0)
++        // An editor package saved since its mesh descriptions moved to their own
++        // objects has nothing inline here: read on to its materials.
++        var editorKeepsReading = !Ar.IsFilterEditorOnly &&
++            FUE5MainStreamObjectVersion.Get(Ar) >= FUE5MainStreamObjectVersion.Type.SerializeMeshDescriptionBase &&
++            FEditorObjectVersion.Get(Ar) >= FEditorObjectVersion.Type.UPropertryForMeshSection;
++        if (!Ar.IsFilterEditorOnly && !editorKeepsReading || Ar.Game < GAME_UE4_0)
+         {
+             Ar.Position = validPos;
+             return; // so it doesn't throw

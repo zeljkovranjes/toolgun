@@ -39,18 +39,44 @@ gui_root() {
 	export ODIN_ROOT="$shadow"
 }
 
-# The hook is a .NET assembly: it needs the .NET 10 SDK, on the PATH or in ~/.dotnet.
-hook() {
+# The hook and the Unreal importer's reader are .NET programs: they need the
+# .NET 10 SDK, on the PATH or in ~/.dotnet.
+find_dotnet() {
 	dotnet=$(command -v dotnet || true)
 	if [ -z "$dotnet" ] && [ -x "$HOME/.dotnet/dotnet" ]; then
 		dotnet="$HOME/.dotnet/dotnet"
 	fi
 	if [ -z "$dotnet" ]; then
-		echo "build.sh: no .NET SDK found, so no toolgun-hook.dll; install the .NET 10 SDK to build it" >&2
-		return 0
+		echo "build.sh: no .NET SDK found, so no $1; install the .NET 10 SDK to build it" >&2
+		return 1
 	fi
+}
+
+hook() {
+	find_dotnet toolgun-hook.dll || return 0
 	"$dotnet" build hook -c Release -o build/hook --nologo -v quiet --disable-build-servers
 	cp build/hook/toolgun-hook.dll build/toolgun-hook.dll
+}
+
+# The Unreal importer reads packages and containers with CUE4Parse (FModel's
+# parser), fetched at the commit in unreal/CUE4PARSE with unreal/patches
+# applied, into build/cue4parse. cmake and a C++ compiler, when present, also
+# build its native part (ACL, the animation codec of cooked UE5 games).
+unreal() {
+	find_dotnet build/unreal/toolgun-unreal.dll || return 0
+	src=build/cue4parse
+	stamp="$(cat unreal/CUE4PARSE) acl-recursive $(cat unreal/patches/*.patch 2>/dev/null | cksum)"
+	if [ "$(cat "$src/.toolgun" 2>/dev/null)" != "$stamp" ]; then
+		rm -rf "$src"
+		git clone -q https://github.com/FabianFG/CUE4Parse.git "$src"
+		git -C "$src" checkout -q "$(cat unreal/CUE4PARSE)"
+		git -C "$src" submodule -q update --init --recursive --depth 1 CUE4Parse-Natives/ACL/external/acl
+		for patch in unreal/patches/*.patch; do
+			[ -e "$patch" ] && git -C "$src" apply "$PWD/$patch"
+		done
+		echo "$stamp" >"$src/.toolgun"
+	fi
+	"$dotnet" build unreal -c Release -o build/unreal --nologo -v quiet --disable-build-servers -p:NuGetAudit=false
 }
 
 # The GUI builds with -o:speed so the software-rasterized preview holds 60 fps,
@@ -62,17 +88,20 @@ build)
 	gui_root
 	odin build src/gui -out:build/toolgun-gui -vet -strict-style -o:speed
 	hook
+	unreal
 	;;
 cli) odin build src/cli -out:build/toolgun -vet -strict-style ;;
 gui)
 	gui_root
 	odin build src/gui -out:build/toolgun-gui -vet -strict-style -o:speed
 	hook
+	unreal
 	;;
 hook) hook ;;
+unreal) unreal ;;
 test) odin test tests -out:build/tests -vet -strict-style ;;
 *)
-	echo "usage: $0 [build|cli|gui|hook|test]" >&2
+	echo "usage: $0 [build|cli|gui|hook|unreal|test]" >&2
 	exit 2
 	;;
 esac

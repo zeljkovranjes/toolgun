@@ -189,8 +189,23 @@ CHAIN :: 24
 zlib_compress :: proc(data: []byte, allocator := context.allocator) -> []byte {
 	out := make([dynamic]byte, 0, len(data) / 3 + 64, allocator)
 	append(&out, 0x78, 0x01)
+	deflate_into(&out, data)
+	adler := hash.adler32(data)
+	append(&out, byte(adler >> 24), byte(adler >> 16), byte(adler >> 8), byte(adler))
+	return out[:]
+}
+
+// Raw deflate (RFC 1951, no zlib header), as .NET's DeflateStream reads it.
+deflate :: proc(data: []byte, allocator := context.allocator) -> []byte {
+	out := make([dynamic]byte, 0, len(data) / 3 + 64, allocator)
+	deflate_into(&out, data)
+	return out[:]
+}
+
+@(private = "file")
+deflate_into :: proc(out: ^[dynamic]byte, data: []byte) {
 	b := Bits {
-		out = &out,
+		out = out,
 	}
 	put_bits(&b, 1, 1) // final block
 	put_bits(&b, 1, 2) // fixed codes
@@ -251,7 +266,4 @@ zlib_compress :: proc(data: []byte, allocator := context.allocator) -> []byte {
 	if b.count > 0 {
 		put_bits(&b, 0, 8 - b.count)
 	}
-	adler := hash.adler32(data)
-	append(&out, byte(adler >> 24), byte(adler >> 16), byte(adler >> 8), byte(adler))
-	return out[:]
 }

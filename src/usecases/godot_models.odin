@@ -91,7 +91,7 @@ job_vmdl :: proc(im: ^Godot_Import, job: Godot_Job) -> string {
 
 // A scene made from a glTF Godot never imported draws "@Source" meshes,
 // read from the file itself.
-@(private = "file")
+@(private)
 has_source_meshes :: proc(file: ^gi.File) -> bool {
 	for s in file.doc.subs {
 		if s.type == "@Source" {
@@ -756,7 +756,7 @@ write_raw :: proc(im: ^Godot_Import, job: ^Godot_Job) {
 }
 
 // An FBX in its own axes and units taken into Godot's: Y up, metres.
-@(private = "file")
+@(private)
 fbx_to_godot :: proc(scene: ^model.Scene, clips: []model.Clip) {
 	unit := scene.skeleton.unit_meters != 0 ? scene.skeleton.unit_meters : 0.01
 	turn := quaternion128(1)

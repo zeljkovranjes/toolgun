@@ -19,6 +19,16 @@ parallel_workers :: proc(count, threads, per: int) -> int {
 	return clamp(min(threads, count / max(per, 1) - 1), 0, 64)
 }
 
+// How many of threads can run at once when each holds up to per bytes and
+// available bytes are free (0: unknown, threads stays). A quarter of what is
+// free is left for the rest of the process; at least one runs.
+memory_threads :: proc(threads: int, available, per: u64) -> int {
+	if available == 0 || per == 0 {
+		return max(threads, 1)
+	}
+	return clamp(int(available / 4 * 3 / per), 1, max(threads, 1))
+}
+
 // Runs work on items 0..<count with workers extra threads (see
 // parallel_workers); returns when every item is done.
 parallel_for :: proc(count, workers: int, data: rawptr, work: proc(data: rawptr, worker, item: int)) {

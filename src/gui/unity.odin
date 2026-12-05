@@ -8,18 +8,17 @@ import "core:sync"
 
 import sdl "vendor:sdl3"
 
-import "../domain/importer"
 import "../formats/model"
 import "../presenters"
 import "../usecases"
 import "raster"
 import clay "../vendor/clay"
 
-// The Unity importer's window: the asset browser every importer shares (a
-// source's assets with lazy thumbnails, name, type, triangles and size,
-// its folders, kind filters, search and a multi-selection), and the import
-// `toolgun import unity` makes. Opening (unpacking a package, AssetRipper
-// for a game), thumbnails and the import run on jobs.
+// The Unity importer's window: the asset browser every importer shares
+// (importer_browser.odin) over a source's assets, its thumbnails rendered
+// here (a model's measuring its triangles), and the import `toolgun import
+// unity` makes. Opening (unpacking a package, AssetRipper for a game),
+// thumbnails and the import run on jobs.
 
 Unity_Job :: struct {
 	path:      string,
@@ -35,46 +34,18 @@ Unity_Job :: struct {
 }
 
 Unity_State :: struct {
-	started:   bool,
-	source:    string,
-	opening:   ^Job,
-	opened:    ^Job,
-	thumbing:  ^Job,
-	importing: ^Job,
-	imported:  ^Job,
-	error:     string,
-	// The browser: filter, the rows it shows, the row under the cursor, the
-	// assets chosen (by catalog index) and the anchor of a Shift range.
-	search:    Field,
-	kinds:     bit_set[importer.Asset_Kind],
-	folder:    string,
-	sort:      importer.Sort_Key,
-	descending: bool,
-	shown:     [dynamic]int,
-	shown_of:  string,
-	cursor:    int,
-	anchor:    int,
-	chosen:    [dynamic]bool,
-	// Per asset: its thumbnail's texture, and 0 not asked, 1 asked, 2 done.
-	textures:  [dynamic]^sdl.Texture,
-	thumb_state: [dynamic]u8,
-	// Rows in view this frame without a thumbnail yet.
-	wanted:    [dynamic]int,
-	output:    Field,
-	presets:   bool,
+	started:       bool,
+	source:        string,
+	opening:       ^Job,
+	opened:        ^Job,
+	thumbing:      ^Job,
+	importing:     ^Job,
+	imported:      ^Job,
+	error:         string,
+	using browser: Browser,
+	output:        Field,
+	presets:       bool,
 }
-
-// A thumbnail's custom element: the asset's index in the catalog.
-Unity_Draw :: struct {
-	asset: int,
-}
-
-@(private = "file")
-THUMB :: 40
-// Thumbnails are made this large so the side panel's preview (288 wide)
-// is drawn from them without blocks.
-@(private = "file")
-THUMB_PIXELS :: 256
 
 unity_open_window :: proc() {
 	s := &app.unity
@@ -92,6 +63,7 @@ unity_open_window :: proc() {
 		return
 	}
 	s.started = true
+	s.browser.name = "unity"
 	s.presets = true
 	s.cursor = -1
 	if project := app.project.path; project != "" {
@@ -100,19 +72,7 @@ unity_open_window :: proc() {
 }
 
 unity_window_closed :: proc() {
-	unity_textures_free()
-}
-
-@(private = "file")
-unity_textures_free :: proc() {
-	s := &app.unity
-	for t in s.textures {
-		if t != nil {
-			sdl.DestroyTexture(t)
-		}
-	}
-	clear(&s.textures)
-	clear(&s.thumb_state)
+	browser_textures_free(&app.unity.browser)
 }
 
 unity_busy :: proc() -> bool {
@@ -171,7 +131,7 @@ unity_job_run :: proc(job: ^Job, s: usecases.Services) {
 			u.triangles[k] = -1
 			if a.kind == .Model {
 				if p, ok := usecases.unity_preview_model(s, src, a, 256); ok {
-					u.thumbs[k] = unity_render_model(p, THUMB_PIXELS)
+					u.thumbs[k] = preview_render_model(p, BROWSER_THUMB_PIXELS)
 					u.triangles[k] = 0
 					for m in p.meshes {
 						u.triangles[k] += len(m.indices) / 3
@@ -181,12 +141,12 @@ unity_job_run :: proc(job: ^Job, s: usecases.Services) {
 				// The model it draws with.
 				if m, found := usecases.unity_prefab_model(s, src, a); found {
 					if p, ok := usecases.unity_preview_model(s, src, m, 256); ok {
-						u.thumbs[k] = unity_render_model(p, THUMB_PIXELS)
+						u.thumbs[k] = preview_render_model(p, BROWSER_THUMB_PIXELS)
 					}
 				}
 			}
 			if u.thumbs[k].width == 0 {
-				if img, ok := usecases.unity_thumbnail_image(s, src, a, THUMB_PIXELS); ok {
+				if img, ok := usecases.unity_thumbnail_image(s, src, a, BROWSER_THUMB_PIXELS); ok {
 					u.thumbs[k] = img
 				}
 			}
@@ -204,10 +164,10 @@ unity_job_run :: proc(job: ^Job, s: usecases.Services) {
 	}
 }
 
-// A model's thumbnail: drawn from above its front-left, lit from the
-// camera, its textures on, on a clear background.
-@(private = "file")
-unity_render_model :: proc(p: usecases.Unity_Preview_Model, size: int) -> (img: model.Image) {
+// A model's thumbnail (the Unity and Godot importers'): drawn from above
+// its front-left, lit from the camera, its textures on, on a clear
+// background.
+preview_render_model :: proc(p: usecases.Preview_Model, size: int) -> (img: model.Image) {
 	lo, hi := [3]f32{max(f32), max(f32), max(f32)}, [3]f32{min(f32), min(f32), min(f32)}
 	for m in p.meshes {
 		for v in m.positions {
@@ -317,18 +277,8 @@ unity_poll :: proc() {
 			job_drop(&s.thumbing)
 			job_drop(&s.imported)
 			job_drop(&s.opened)
-			unity_textures_free()
 			s.opened, s.opening = s.opening, nil
-			src := unity_source()
-			resize(&s.chosen, len(src.catalog.assets))
-			for &c in s.chosen {
-				c = false
-			}
-			resize(&s.textures, len(src.catalog.assets))
-			resize(&s.thumb_state, len(src.catalog.assets))
-			s.folder, s.cursor, s.anchor = "", -1, -1
-			delete(s.shown_of)
-			s.shown_of = ""
+			browser_open(&s.browser, len(unity_source().catalog.assets))
 		} else {
 			s.error = strings.clone(s.opening.error, ui.ctx.allocator)
 			job_drop(&s.opening)
@@ -346,118 +296,42 @@ unity_poll :: proc() {
 	if s.thumbing != nil && job_done(s.thumbing) {
 		u := &s.thumbing.unity
 		for index, k in u.indices {
-			if !u.ready[k] {
-				s.thumb_state[index] = 0
-				continue
-			}
-			s.thumb_state[index] = 2
-			if u.triangles[k] >= 0 {
+			if u.ready[k] && u.triangles[k] >= 0 {
 				src.catalog.assets[index].triangles = u.triangles[k]
 			}
-			img := u.thumbs[k]
-			if img.width == 0 {
-				continue
-			}
-			texture := sdl.CreateTexture(ui.renderer, .RGBA32, .STATIC, i32(img.width), i32(img.height))
-			if texture != nil {
-				_ = sdl.SetTextureScaleMode(texture, .LINEAR)
-				_ = sdl.SetTextureBlendMode(texture, sdl.BLENDMODE_BLEND)
-				_ = sdl.UpdateTexture(texture, nil, raw_data(img.pixels), i32(img.width * 4))
-				s.textures[index] = texture
-			}
 		}
+		browser_thumbs_made(&s.browser, u.indices, u.thumbs, u.ready)
 		job_drop(&s.thumbing)
 		// Sorted by triangles: the counts just measured move rows.
 		if s.sort == .Triangles {
-			delete(s.shown_of)
-			s.shown_of = ""
+			browser_reshow(&s.browser)
 		}
 		windows[.Unity].again = true
 	}
-	// The rows in view ask for theirs, a screenful at a time; an asset asked
-	// for twice in a frame is made once.
-	if s.thumbing == nil && len(s.wanted) > 0 {
-		asked := make([dynamic]int, 0, 32, context.temp_allocator)
-		for index in s.wanted {
-			if len(asked) < 32 && s.thumb_state[index] == 0 {
-				s.thumb_state[index] = 1
-				append(&asked, index)
-			}
-		}
-		if len(asked) > 0 {
-			job := job_new(.Unity_Thumbs)
-			allocator := job_allocator(job)
-			job.unity.indices = make([]int, len(asked), allocator)
-			copy(job.unity.indices, asked[:])
-			job.unity.thumbs = make([]model.Image, len(asked), allocator)
-			job.unity.triangles = make([]int, len(asked), allocator)
-			job.unity.ready = make([]bool, len(asked), allocator)
-			s.thumbing = job_go_reading(job, s.opened)
-		}
+	if s.thumbing != nil {
+		clear(&s.wanted)
+		return
 	}
-	clear(&s.wanted)
+	if asked := browser_thumbs_wanted(&s.browser); len(asked) > 0 {
+		job := job_new(.Unity_Thumbs)
+		allocator := job_allocator(job)
+		job.unity.indices = make([]int, len(asked), allocator)
+		copy(job.unity.indices, asked)
+		job.unity.thumbs = make([]model.Image, len(asked), allocator)
+		job.unity.triangles = make([]int, len(asked), allocator)
+		job.unity.ready = make([]bool, len(asked), allocator)
+		s.thumbing = job_go_reading(job, s.opened)
+	}
 }
 
-// The filter the controls make.
 @(private = "file")
-unity_filter :: proc() -> importer.Filter {
-	s := &app.unity
-	return {kinds = s.kinds, search = strings.trim_space(field_text(&s.search)), folder = s.folder, sort = s.sort, descending = s.descending}
-}
-
-// The rows shown, made again when the filter changes; the row under the
-// cursor stays on its asset while it is still shown. Sorted by triangles,
-// every shown model not measured yet is asked for (a thumbnail measures it).
-@(private = "file")
-unity_shown :: proc(src: ^usecases.Unity_Source) -> []int {
-	s := &app.unity
-	f := unity_filter()
-	key := fmt.tprintf("%v|%s|%s|%v|%v|%p", f.kinds, f.search, f.folder, f.sort, f.descending, src)
-	if key != s.shown_of {
-		at := s.cursor >= 0 && s.cursor < len(s.shown) ? s.shown[s.cursor] : -1
-		delete(s.shown_of)
-		s.shown_of = strings.clone(key, ui.ctx.allocator)
-		clear(&s.shown)
-		append(&s.shown, ..importer.filter_assets(&src.catalog, f, context.temp_allocator))
-		s.cursor = min(s.cursor, len(s.shown) - 1)
-		for i, r in s.shown {
-			if i == at {
-				s.cursor = r
-				break
-			}
-		}
+unity_chosen :: proc() -> []string {
+	src := unity_source()
+	if src == nil {
+		return nil
 	}
-	if f.sort == .Triangles {
-		for i in s.shown {
-			if src.catalog.assets[i].kind == .Model && src.catalog.assets[i].triangles < 0 && s.thumb_state[i] == 0 {
-				append(&s.wanted, i)
-			}
-		}
-	}
-	return s.shown[:]
-}
-
-// The ids chosen, in the catalog's order; all_shown when they are exactly
-// the importable rows the filter shows.
-@(private = "file")
-unity_chosen :: proc(src: ^usecases.Unity_Source) -> (ids: []string, all_shown: bool) {
-	s := &app.unity
-	out := make([dynamic]string, context.temp_allocator)
-	for c, i in s.chosen {
-		if c {
-			append(&out, src.catalog.assets[i].id)
-		}
-	}
-	all_shown = len(out) > 0
-	importable := 0
-	for i in s.shown {
-		if src.catalog.assets[i].kind in importer.IMPORTABLE_KINDS {
-			importable += 1
-			all_shown &&= s.chosen[i]
-		}
-	}
-	all_shown &&= importable == len(out)
-	return out[:], all_shown
+	ids, _ := browser_chosen(&app.unity.browser, &src.catalog)
+	return ids
 }
 
 @(private = "file")
@@ -468,12 +342,13 @@ unity_request :: proc(ids: []string) -> usecases.Unity_Import_Request {
 
 @(private = "file")
 unity_command :: proc() -> string {
+	s := &app.unity
 	src := unity_source()
 	if src == nil {
-		return presenters.unity_import_command(app.unity.source, nil, unity_filter(), false, unity_request(nil))
+		return presenters.unity_import_command(s.source, nil, browser_filter(&s.browser), false, unity_request(nil))
 	}
-	ids, all_shown := unity_chosen(src)
-	return presenters.unity_import_command(src.path, ids, unity_filter(), all_shown, unity_request(ids))
+	ids, all_shown := browser_chosen(&s.browser, &src.catalog)
+	return presenters.unity_import_command(src.path, ids, browser_filter(&s.browser), all_shown, unity_request(ids))
 }
 
 @(private = "file")
@@ -489,9 +364,7 @@ unity_blocked :: proc() -> string {
 		return "The source holds no assets."
 	case strings.trim_space(field_text(&s.output)) == "":
 		return "Choose where to write: an s&box project, or a folder in its Assets."
-	}
-	ids, _ := unity_chosen(src)
-	if len(ids) == 0 {
+	case len(unity_chosen()) == 0:
 		return "Choose the assets to import: tick them, or Select all shown (Ctrl+A)."
 	}
 	return ""
@@ -504,8 +377,7 @@ unity_import_start :: proc() {
 	}
 	job := job_new(.Unity_Import)
 	allocator := job_allocator(job)
-	src := unity_source()
-	ids, _ := unity_chosen(src)
+	ids := unity_chosen()
 	request := unity_request(ids)
 	request.to = job_text(job, request.to)
 	copied := make([]string, len(ids), allocator)
@@ -529,6 +401,8 @@ unity_frame :: proc() {
 		clear(&ui.drops)
 		ui.dropped = ""
 	}
+	s := &app.unity
+	src := unity_source()
 	switch {
 	case key_pressed(sdl.K_W, CTRL):
 		window_close(.Unity)
@@ -542,18 +416,20 @@ unity_frame :: proc() {
 	case key_pressed(sdl.K_RETURN, CTRL):
 		unity_import_start()
 	case key_pressed(sdl.K_A, CTRL):
-		unity_select_shown(true)
+		if src != nil {
+			browser_select_shown(&s.browser, &src.catalog, true)
+		}
 	case key_pressed(sdl.K_F5):
-		if app.unity.source != "" {
-			unity_open_source(app.unity.source)
+		if s.source != "" {
+			unity_open_source(s.source)
 		}
 	}
 	t := ui.theme
 	if clay.UI(clay.ID("unity-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.background}) {
 		unity_header()
 		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
-			if unity_folders_shown() {
-				unity_folders()
+			if browser_folders_shown(src != nil) {
+				browser_folders(&s.browser, &src.catalog)
 			}
 			unity_main()
 			unity_side()
@@ -562,67 +438,17 @@ unity_frame :: proc() {
 }
 
 @(private = "file")
-unity_wide :: proc() -> bool {
-	return ui.width / ui.scale >= WIDE_LAYOUT
-}
-
-// From this window width (logical) the folders show beside the list and the
-// side panel takes its wide width.
-@(private = "file")
-UNITY_ROOMY :: 1180
-@(private = "file")
-UNITY_FOLDERS_WIDTH :: 220
-
-@(private = "file")
-unity_folders_shown :: proc() -> bool {
-	return ui.width / ui.scale >= UNITY_ROOMY && unity_source() != nil
-}
-
-@(private = "file")
-unity_side_width :: proc() -> f32 {
-	return ui.width / ui.scale >= UNITY_ROOMY ? 320 : 240
-}
-
-// The width the browser's content has (logical): the window less the
-// folders, the side panel, their borders and the browser's padding. Every
-// row in it is laid out to fit, so nothing pushes the side panel off.
-@(private = "file")
 unity_room :: proc() -> f32 {
-	w := ui.width / ui.scale - unity_side_width() - 1 - 2 * SPACE_4
-	if unity_folders_shown() {
-		w -= UNITY_FOLDERS_WIDTH + 1
-	}
-	return max(w, 0)
-}
-
-// A button's width (device pixels) for its text.
-@(private = "file")
-unity_button_width :: proc(text: string) -> f32 {
-	return text_width(text, .Regular, pxu(SIZE_BODY)) + 2 * px(SPACE_3) + 2
-}
-
-@(private = "file")
-unity_select_shown :: proc(on: bool) {
-	s := &app.unity
-	src := unity_source()
-	if src == nil {
-		return
-	}
-	for i in s.shown {
-		if src.catalog.assets[i].kind in importer.IMPORTABLE_KINDS {
-			s.chosen[i] = on
-		}
-	}
+	return browser_room(unity_source() != nil)
 }
 
 @(private = "file")
 unity_summary :: proc() -> string {
-	s := &app.unity
 	src := unity_source()
 	if src == nil {
 		return "Unity packages, projects and built games, to s&box models, prefabs, scenes, materials and animations."
 	}
-	return fmt.tprintf("%s · %s · opened in %.2f s", src.catalog.kind, presenters.importer_counts(&src.catalog), s.opened.unity.src.seconds)
+	return fmt.tprintf("%s · %s · opened in %.2f s", src.catalog.kind, presenters.importer_counts(&src.catalog), src.seconds)
 }
 
 @(private = "file")
@@ -642,15 +468,11 @@ unity_header :: proc() {
 				label(unity_summary(), t.text_muted, SIZE_SMALL)
 			}
 			if blocked != "" && !busy {
-				if clay.UI()({layout = {sizing = {clay.SizingFit({max = px(unity_wide() ? 300 : 180)}), fit()}}}) {
+				if clay.UI()({layout = {sizing = {clay.SizingFit({max = px(ui.width / ui.scale >= WIDE_LAYOUT ? 300 : 180)}), fit()}}}) {
 					muted(blocked, SIZE_SMALL)
 				}
 			}
-			chosen := 0
-			if src := unity_source(); src != nil {
-				ids, _ := unity_chosen(src)
-				chosen = len(ids)
-			}
+			chosen := len(unity_chosen())
 			text := busy ? "Importing…" : (chosen > 0 ? fmt.tprintf("Import %d", chosen) : "Import")
 			if button("unity-import", text, .Primary, enabled = blocked == "" && !busy) {
 				unity_import_start()
@@ -658,46 +480,6 @@ unity_header :: proc() {
 			label("Ctrl+Enter", t.text_muted, SIZE_SMALL, wrap = .None)
 		}
 		command_line("unity-copy-command", unity_command())
-	}
-}
-
-// The source's folders: a click shows what is in one and under it.
-@(private = "file")
-unity_folders :: proc() {
-	s := &app.unity
-	t := ui.theme
-	src := unity_source()
-	if clay.UI(clay.ID("unity-folders"))({
-		layout = {sizing = {fixed(UNITY_FOLDERS_WIDTH), grow()}, padding = pad(SPACE_3, SPACE_3), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
-		backgroundColor = t.surface,
-		border = {color = t.border, width = {right = 1}},
-		clip = {vertical = true, horizontal = true, childOffset = clay.GetScrollOffset()},
-	}) {
-		label("Folders", t.text_muted, SIZE_SMALL, .Semibold, .None)
-		folder_row :: proc(index: u32, text: string, depth: int, selected: bool) -> bool {
-			id := clay.ID("unity-folder", index)
-			hit := clicked(id)
-			decl := list_row(id, selected)
-			decl.layout.padding.left = pxu(SPACE_2 + f32(depth) * SPACE_3)
-			if clay.UI(id)(decl) {
-				label(text, ui.theme.text, SIZE_SMALL, wrap = .None)
-			}
-			return hit
-		}
-		if folder_row(0, "All assets", 0, s.folder == "") {
-			s.folder = ""
-		}
-		for f, i in src.catalog.folders {
-			depth := strings.count(f, "/")
-			name := f
-			if slash := strings.last_index_byte(f, '/'); slash >= 0 {
-				name = f[slash + 1:]
-			}
-			if folder_row(u32(i + 1), name, depth, s.folder == f) {
-				delete(s.folder)
-				s.folder = strings.clone(f, ui.ctx.allocator)
-			}
-		}
 	}
 }
 
@@ -742,12 +524,13 @@ unity_main :: proc() {
 				progress_bar(-1)
 				muted(unity_opening_line(), SIZE_SMALL)
 			} else if s.error == "" {
-				unity_empty()
+				browser_empty(&s.browser, "Open a .unitypackage (split parts .001, .002… are joined), a Unity project or a folder in its Assets, or a built game's _Data folder or asset bundles (read with AssetRipper, downloaded on first use). Drop one here, or use Open package… (Ctrl+O) or Open folder… (Ctrl+Shift+O).")
 			}
 			return
 		}
-		unity_filters(src)
-		unity_list(src)
+		room := unity_room()
+		browser_filters(&s.browser, &src.catalog, room)
+		browser_list(&s.browser, &src.catalog, room, "Click a row to look at it; Ctrl+click or Space chooses it, Shift+click chooses a range. Grey rows (audio, other) are listed but not imported.")
 		for n in src.catalog.notes {
 			label(n, t.text_muted, SIZE_SMALL)
 		}
@@ -779,276 +562,13 @@ unity_source_row :: proc() {
 		}
 		if s.source != "" {
 			// The path takes what the buttons leave, cut at the start.
-			used := unity_button_width("Open package…") + unity_button_width("Open folder…") + unity_button_width("Open again") + 3 * px(SPACE_2)
-			unity_cut("unity-source", 0, s.source, SIZE_SMALL, max(unity_room() - used / ui.scale, 80), t.text, font = .Mono, from_start = true)
+			used := browser_button_width("Open package…") + browser_button_width("Open folder…") + browser_button_width("Open again") + 3 * px(SPACE_2)
+			browser_cut("unity-source", 0, s.source, SIZE_SMALL, max(unity_room() - used / ui.scale, 80), t.text, font = .Mono, from_start = true)
 			if button("unity-reopen", "Open again", enabled = s.opening == nil) {
 				unity_open_source(s.source)
 			}
 		}
 	}
-}
-
-@(private = "file")
-unity_empty :: proc() {
-	t := ui.theme
-	if clay.UI(clay.ID("unity-drop"))({
-		layout = {sizing = {grow(), fit()}, padding = pad(SPACE_4, SPACE_6), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom, childAlignment = {x = .Center}},
-		backgroundColor = ui.dragging ? t.selection : t.background,
-		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-		border = {color = ui.dragging ? t.focus : t.border_strong, width = clay.BorderOutside(1)},
-	}) {
-		heading("No source yet")
-		label("Open a .unitypackage (split parts .001, .002… are joined), a Unity project or a folder in its Assets, or a built game's _Data folder or asset bundles (read with AssetRipper, downloaded on first use). Drop one here, or use Open package… (Ctrl+O) or Open folder… (Ctrl+Shift+O).", t.text_muted, SIZE_SMALL)
-	}
-}
-
-// The search and the kind filters with their counts, flowing onto as many
-// rows as the room needs.
-@(private = "file")
-unity_filters :: proc(src: ^usecases.Unity_Source) {
-	s := &app.unity
-	t := ui.theme
-	SEARCH :: 240
-	room := px(unity_room())
-	gap := px(SPACE_3)
-	kinds := make([dynamic]importer.Asset_Kind, context.temp_allocator)
-	texts := make([dynamic]string, context.temp_allocator)
-	row_of := make([dynamic]int, context.temp_allocator)
-	x, line := px(SEARCH), 0
-	for kind in importer.Asset_Kind {
-		count := src.catalog.counts[kind]
-		if count == 0 {
-			continue
-		}
-		text := fmt.tprintf("%s %d", importer.ASSET_KIND_NAMES[kind], count)
-		w := px(16 + SPACE_1) + text_width(text, .Regular, pxu(SIZE_SMALL))
-		if x + gap + w > room {
-			line += 1
-			x = w
-		} else {
-			x += gap + w
-		}
-		append(&kinds, kind)
-		append(&texts, text)
-		append(&row_of, line)
-	}
-	for r in 0 ..= line {
-		if row(SPACE_3) {
-			if r == 0 {
-				if clay.UI()({layout = {sizing = {fixed(SEARCH), fit()}}}) {
-					_ = field("unity-search", &s.search, "Search name or path")
-				}
-			}
-			for kind, k in kinds {
-				if row_of[k] != r {
-					continue
-				}
-				if clay.UI()({layout = {sizing = {fit(), fit()}, childGap = pxu(SPACE_1), childAlignment = {y = .Center}}}) {
-					on := kind in s.kinds
-					if checkbox("unity-kind", &on, index = u32(kind)) {
-						if on {
-							s.kinds += {kind}
-						} else {
-							s.kinds -= {kind}
-						}
-					}
-					label(texts[k], t.text, SIZE_SMALL, wrap = .None)
-				}
-			}
-		}
-	}
-	if row(SPACE_2) {
-		shown := unity_shown(src)
-		ids, _ := unity_chosen(src)
-		label(fmt.tprintf("%d shown, %d chosen", len(shown), len(ids)), t.text_muted, SIZE_SMALL, wrap = .None)
-		if link("unity-select-all", "Select all shown", size = SIZE_SMALL) {
-			unity_select_shown(true)
-		}
-		if link("unity-select-none", "Clear selection", size = SIZE_SMALL) {
-			for &c in s.chosen {
-				c = false
-			}
-		}
-		if s.kinds != {} || len(field_text(&s.search)) > 0 || s.folder != "" {
-			if link("unity-clear-filter", "Clear filter", size = SIZE_SMALL) {
-				s.kinds = {}
-				field_set(&s.search, "")
-				s.folder = ""
-			}
-		}
-	}
-}
-
-@(private = "file")
-unity_list :: proc(src: ^usecases.Unity_Source) {
-	s := &app.unity
-	t := ui.theme
-	shown := unity_shown(src)
-	if len(shown) == 0 {
-		if column(SPACE_2) {
-			heading("No asset matches the filter")
-			muted("Clear the filter, or choose another folder.", SIZE_SMALL)
-		}
-		return
-	}
-	list := clay.ID("unity-list")
-	focused, _ := list_keys(list, &s.cursor, len(shown))
-	if focused && s.cursor >= 0 && key_pressed(sdl.K_SPACE) {
-		i := shown[s.cursor]
-		s.chosen[i] = !s.chosen[i]
-	}
-	// Columns as the room allows: Path from 900, Triangles from 620 (the
-	// side panel has both); the name takes the rest, the folder under it
-	// when Path is not a column.
-	room := unity_room()
-	with_path := room >= 900
-	with_triangles := room >= 620
-	columns: f32 = 110 + 72 + SPACE_3 * 4
-	if with_triangles {
-		columns += 80 + SPACE_3
-	}
-	if with_path {
-		columns += 260 + SPACE_3
-	}
-	name_width := max(room - (16 + THUMB) - columns - 2 * SPACE_3 - 2, 80)
-	// Headers over the rows' cells (the rows' padding and the list's edge):
-	// a click sorts by one, again turns the order round.
-	if clay.UI()({layout = {sizing = {grow(), fit()}, padding = {left = u16(px(SPACE_3) + 1), right = u16(px(SPACE_3) + 1)}, childGap = pxu(SPACE_3), childAlignment = {y = .Center}}}) {
-		if clay.UI()({layout = {sizing = {fixed(16 + SPACE_3 + THUMB), fit()}}}) {}
-		head :: proc(text: string, key: importer.Sort_Key, width: f32) {
-			s := &app.unity
-			id := clay.ID("unity-sort", u32(key))
-			if clicked(id) {
-				if s.sort == key {
-					s.descending = !s.descending
-				} else {
-					s.sort, s.descending = key, false
-				}
-			}
-			arrow := s.sort == key ? (s.descending ? " ↓" : " ↑") : ""
-			if clay.UI(id)({layout = {sizing = {width > 0 ? fixed(width) : grow(), fit()}}}) {
-				label(fmt.tprintf("%s%s", text, arrow), ui.theme.text_muted, SIZE_SMALL, .Semibold, .None)
-			}
-		}
-		head("Name", .Name, 0)
-		head("Type", .Kind, 110)
-		if with_triangles {
-			head("Triangles", .Triangles, 80)
-		}
-		head("Size", .Size, 72)
-		if with_path {
-			head("Path", .Path, 260)
-		}
-	}
-	if clay.UI(list)({
-		layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom},
-		border = list_frame(focused),
-		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-	}) {
-		// Only the rows in view are laid out, and only they ask for thumbnails.
-		row_height := px(THUMB) + 2 * px(SPACE_1)
-		scrolled := -clay.GetScrollOffset().y
-		tall := ui.height
-		if data := clay.GetElementData(list); data.found {
-			tall = data.boundingBox.height
-		}
-		first := clamp(int(scrolled / row_height), 0, len(shown))
-		last := clamp(first + int(tall / row_height) + 2, first, len(shown))
-		if first > 0 {
-			if clay.UI()({layout = {sizing = {grow(), clay.SizingFixed(f32(first) * row_height)}}}) {}
-		}
-		mods := sdl.GetModState()
-		for r in first ..< last {
-			i := shown[r]
-			a := src.catalog.assets[i]
-			if s.thumb_state[i] == 0 {
-				append(&s.wanted, i)
-			}
-			id := clay.ID("unity-row", u32(r))
-			if clicked(id) {
-				switch {
-				case mods & sdl.KMOD_SHIFT != {} && s.anchor >= 0:
-					lo, hi := min(s.anchor, r), max(s.anchor, r)
-					for k in lo ..= hi {
-						if k < len(shown) && src.catalog.assets[shown[k]].kind in importer.IMPORTABLE_KINDS {
-							s.chosen[shown[k]] = true
-						}
-					}
-				case mods & sdl.KMOD_CTRL != {}:
-					s.chosen[i] = !s.chosen[i]
-					s.anchor = r
-				case:
-					s.anchor = r
-				}
-				s.cursor = r
-				focus_on(list)
-			}
-			if clay.UI(id)(list_row(id, s.cursor == r)) {
-				importable := a.kind in importer.IMPORTABLE_KINDS
-				chosen := s.chosen[i] && importable
-				if checkbox("unity-choose", &chosen, enabled = importable, index = u32(i)) {
-					s.chosen[i] = chosen
-				}
-				unity_thumb(i)
-				if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
-					unity_cut("unity-row-name", u32(i), a.name, SIZE_BODY, name_width, importable ? t.text : t.text_muted)
-					if !with_path {
-						unity_cut("unity-row-folder", u32(i), a.folder, SIZE_SMALL, name_width, t.text_muted, from_start = true)
-					}
-				}
-				unity_cut("unity-row-kind", u32(i), presenters.importer_kind_word(a), SIZE_SMALL, 110, t.text)
-				if with_triangles {
-					unity_cut("unity-row-tris", u32(i), presenters.triangles_text(a.triangles), SIZE_SMALL, 80, t.text, font = .Mono)
-				}
-				unity_cut("unity-row-size", u32(i), presenters.size_cell(a.size), SIZE_SMALL, 72, t.text, font = .Mono)
-				if with_path {
-					unity_cut("unity-row-path", u32(i), a.folder, SIZE_SMALL, 260, t.text_muted, from_start = true)
-				}
-			}
-		}
-		if last < len(shown) {
-			if clay.UI()({layout = {sizing = {grow(), clay.SizingFixed(f32(len(shown) - last) * row_height)}}}) {}
-		}
-	}
-	muted("Click a row to look at it; Ctrl+click or Space chooses it, Shift+click chooses a range. Grey rows (audio, other) are listed but not imported.", SIZE_SMALL)
-}
-
-// A row's thumbnail: a box while it is coming or holds an image; an asset
-// with none (an animation, a script) keeps the room empty.
-@(private = "file")
-unity_thumb :: proc(i: int) {
-	s := &app.unity
-	t := ui.theme
-	if s.thumb_state[i] == 2 && s.textures[i] == nil {
-		if clay.UI()({layout = {sizing = {fixed(THUMB), fixed(THUMB)}}}) {}
-		return
-	}
-	draw := new(Custom_Draw, context.temp_allocator)
-	draw^ = Unity_Draw{asset = i}
-	if clay.UI()({
-		layout = {sizing = {fixed(THUMB), fixed(THUMB)}},
-		backgroundColor = t.raised,
-		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-		border = {color = t.border, width = clay.BorderOutside(1)},
-	}) {
-		if clay.UI()({layout = {sizing = {grow(), grow()}}, custom = {customData = draw}}) {}
-	}
-}
-
-// Draws a thumbnail's texture into its box, fitted and centred.
-unity_draw :: proc(box: clay.BoundingBox, d: Unity_Draw) {
-	s := &app.unity
-	if d.asset < 0 || d.asset >= len(s.textures) || s.textures[d.asset] == nil {
-		return
-	}
-	texture := s.textures[d.asset]
-	w, h: f32
-	_ = sdl.GetTextureSize(texture, &w, &h)
-	room := min(box.width, box.height) - 2
-	fit := room / max(w, h)
-	to := sdl.FRect{box.x + (box.width - w * fit) / 2, box.y + (box.height - h * fit) / 2, w * fit, h * fit}
-	_ = sdl.RenderTexture(ui.renderer, texture, nil, &to)
 }
 
 // What the last import wrote, or why it failed.
@@ -1094,7 +614,7 @@ unity_result :: proc() {
 		glyph(.Success)
 		if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
 			body(fmt.tprintf("Wrote %s, %s, %s, %s and %s in %.1f s.", presenters.plural(r.models, "model", "models"), presenters.plural(r.prefabs, "prefab", "prefabs"), presenters.plural(r.scenes, "scene", "scenes"), presenters.plural(r.materials, "material", "materials"), presenters.plural(r.animations, "animation", "animations"), r.seconds))
-			label(elide(r.folder, .Mono, pxu(SIZE_SMALL), px(max(unity_room() - 80, 120)), from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
+			browser_cut("unity-result-folder", 0, r.folder, SIZE_SMALL, max(unity_room() - 80, 120), t.text_muted, font = .Mono, from_start = true)
 			if len(r.unsupported) > 0 || len(r.notes) > 0 {
 				parts := make([dynamic]string, context.temp_allocator)
 				if len(r.unsupported) > 0 {
@@ -1124,73 +644,22 @@ unity_result :: proc() {
 
 // The asset under the cursor, larger, and where the import writes.
 @(private = "file")
-// Text on one line in width (logical pixels), cut with an ellipsis when it
-// does not fit and then whole in a tooltip while hovered (rule LN9).
-unity_cut :: proc(id: string, index: u32, text: string, size: f32, width: f32, color: clay.Color, font := Font.Regular, from_start := false) {
-	eid := clay.ID(id, index)
-	shown := elide(text, font, pxu(size), px(width), from_start)
-	if clay.UI(eid)({layout = {sizing = {fixed(width), fit()}}, clip = {horizontal = true}}) {
-		label(shown, color, size, font, .None)
-	}
-	if shown != text && hovered(eid) {
-		tooltip(text, font)
-	}
-}
-
 unity_side :: proc() {
 	s := &app.unity
 	t := ui.theme
-	width := unity_side_width()
+	width := browser_side_width()
 	if clay.UI(clay.ID("unity-side"))({
 		layout = {sizing = {fixed(width), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_4), layoutDirection = .TopToBottom},
 		backgroundColor = t.surface,
 		border = {color = t.border, width = {left = 1}},
 		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 	}) {
-		if column(SPACE_2) {
-			if panel_heading("Asset") {}
-			src := unity_source()
-			if src == nil || s.cursor < 0 || s.cursor >= len(s.shown) {
-				muted("Click a row to see it here.", SIZE_SMALL)
-			} else {
-				i := s.shown[s.cursor]
-				a := src.catalog.assets[i]
-				// The thumbnail larger, while it is coming or when there is one.
-				if s.thumb_state[i] != 2 || s.textures[i] != nil {
-					draw := new(Custom_Draw, context.temp_allocator)
-					draw^ = Unity_Draw{asset = i}
-					side := width - 2 * SPACE_4
-					if clay.UI()({
-						layout = {sizing = {fixed(side), fixed(side)}},
-						backgroundColor = t.raised,
-						cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-						border = {color = t.border, width = clay.BorderOutside(1)},
-					}) {
-						if clay.UI()({layout = {sizing = {grow(), grow()}}, custom = {customData = draw}}) {}
-					}
-				}
-				// Values cut to the panel, whole in a tooltip; a path keeps its
-				// end (rule LN9).
-				room := width - 2 * SPACE_4 - 72 - SPACE_3
-				side_row :: proc(key: string, index: u32, value: string, room: f32, from_start := false) {
-					if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_3)}}) {
-						if clay.UI()({layout = {sizing = {fixed(72), fit()}}}) {
-							muted(key)
-						}
-						unity_cut("unity-side-value", index, value, SIZE_BODY, room, ui.theme.text, from_start = from_start)
-					}
-				}
-				if column(SPACE_1) {
-					side_row("Name", 0, a.name, room)
-					side_row("Type", 1, presenters.importer_kind_word(a), room)
-					if a.triangles >= 0 {
-						side_row("Triangles", 2, presenters.triangles_text(a.triangles), room)
-					}
-					side_row("Size", 3, presenters.size_cell(a.size), room)
-					side_row("Path", 4, a.path, room, from_start = true)
-					side_row("Id", 5, a.id, room)
-				}
-			}
+		src := unity_source()
+		if src == nil || s.cursor < 0 || s.cursor >= len(s.shown) {
+			browser_asset_panel(&s.browser, src != nil ? &src.catalog : nil, width, nil)
+		} else {
+			a := src.catalog.assets[s.shown[s.cursor]]
+			browser_asset_panel(&s.browser, &src.catalog, width, []Browser_Value{{key = "Path", value = a.path, from_start = true}, {key = "Id", value = a.id}})
 		}
 		divider()
 		if column(SPACE_2) {
