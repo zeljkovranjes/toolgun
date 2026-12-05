@@ -10,6 +10,7 @@ import "core:testing"
 import "../src/adapters"
 import mat "../src/domain/material"
 import "../src/formats/texture"
+import "../src/formats/unity"
 import "../src/usecases"
 
 // What a texture's file name says, on names from real packs: Poly Haven,
@@ -326,4 +327,59 @@ material_flatten_evens_out_patches :: proc(t: ^testing.T) {
 	// The checker's contrast survives.
 	p := img.pixels[(10 * size + 10) * 4:]
 	testing.expectf(t, abs(int(p[0]) - int(p[4])) > 20, "detail %v vs %v", p[0], p[4])
+}
+
+// A terrain normal map that leans one way (the whole tile tilted, which a
+// tiling height can't be) loses the lean and keeps its bumps: s&box turns a
+// No Tiling repeat's normals with it, and a lean then lights each repeat
+// differently.
+@(test)
+material_flatten_takes_out_tilt :: proc(t: ^testing.T) {
+	size := 128
+	img := mat.Image{width = size, height = size, pixels = make([]u8, size * size * 4, context.temp_allocator)}
+	for y in 0 ..< size {
+		for x in 0 ..< size {
+			// A slope of 0.3 along x everywhere, ridges of +-0.4 on it.
+			s := 0.3 + (x % 2 == 0 ? 0.4 : -0.4)
+			l := math.sqrt(s * s + 1)
+			p := img.pixels[(y * size + x) * 4:][:4]
+			p[0], p[1], p[2], p[3] = u8(s / l * 127.5 + 128), 128, u8(1 / l * 127.5 + 128), 255
+		}
+	}
+	mat.flatten_slopes(img)
+	mean: f64
+	for i in 0 ..< size * size {
+		mean += f64(img.pixels[i * 4]) / 127.5 - 1
+	}
+	mean /= f64(size * size)
+	testing.expectf(t, abs(mean) < 0.02, "still leans %v", mean)
+	p := img.pixels[(10 * size + 10) * 4:]
+	testing.expectf(t, abs(int(p[0]) - int(p[4])) > 60, "ridges %v vs %v", p[0], p[4])
+}
+
+// A Unity material's textures, numbers and colours in each layout Unity has
+// written: `data:` keys repeated under m_TexEnvs (5.0 to 5.2, Standard
+// Assets' EthanWhite), `- first: {name:}` / `second:` (5.3 to 2017) and
+// `- _MainTex:` (2017 on).
+@(test)
+material_unity_mat_layouts :: proc(t: ^testing.T) {
+	head :: "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!21 &2100000\nMaterial:\n  m_Name: Ethan\n  m_Shader: {fileID: 45, guid: 0000000000000000f000000000000000, type: 0}\n  m_SavedProperties:\n"
+	layouts := [3]string {
+		head + "    m_TexEnvs:\n      data:\n        first:\n          name: _MainTex\n        second:\n          m_Texture: {fileID: 2800000, guid: aaaa, type: 3}\n          m_Scale: {x: 2, y: 2}\n          m_Offset: {x: 0, y: 0}\n      data:\n        first:\n          name: _BumpMap\n        second:\n          m_Texture: {fileID: 2800000, guid: bbbb, type: 3}\n          m_Scale: {x: 1, y: 1}\n          m_Offset: {x: 0, y: 0}\n      data:\n        first:\n          name: _EmissionMap\n        second:\n          m_Texture: {fileID: 0}\n          m_Scale: {x: 1, y: 1}\n          m_Offset: {x: 0, y: 0}\n    m_Floats:\n      data:\n        first:\n          name: _Glossiness\n        second: .150000006\n    m_Colors:\n      data:\n        first:\n          name: _Color\n        second: {r: 1, g: .5, b: .25, a: 1}\n",
+		head + "    m_TexEnvs:\n    - first:\n        name: _MainTex\n      second:\n        m_Texture: {fileID: 2800000, guid: aaaa, type: 3}\n        m_Scale: {x: 2, y: 2}\n        m_Offset: {x: 0, y: 0}\n    - first:\n        name: _BumpMap\n      second:\n        m_Texture: {fileID: 2800000, guid: bbbb, type: 3}\n        m_Scale: {x: 1, y: 1}\n        m_Offset: {x: 0, y: 0}\n    - first:\n        name: _EmissionMap\n      second:\n        m_Texture: {fileID: 0}\n        m_Scale: {x: 1, y: 1}\n        m_Offset: {x: 0, y: 0}\n    m_Floats:\n    - first:\n        name: _Glossiness\n      second: 0.15\n    m_Colors:\n    - first:\n        name: _Color\n      second: {r: 1, g: 0.5, b: 0.25, a: 1}\n",
+		head + "    m_TexEnvs:\n    - _MainTex:\n        m_Texture: {fileID: 2800000, guid: aaaa, type: 3}\n        m_Scale: {x: 2, y: 2}\n        m_Offset: {x: 0, y: 0}\n    - _BumpMap:\n        m_Texture: {fileID: 2800000, guid: bbbb, type: 3}\n        m_Scale: {x: 1, y: 1}\n        m_Offset: {x: 0, y: 0}\n    - _EmissionMap:\n        m_Texture: {fileID: 0}\n        m_Scale: {x: 1, y: 1}\n        m_Offset: {x: 0, y: 0}\n    m_Floats:\n    - _Glossiness: 0.15\n    m_Colors:\n    - _Color: {r: 1, g: 0.5, b: 0.25, a: 1}\n",
+	}
+	for text, i in layouts {
+		m, error := unity.read_material(text, context.temp_allocator)
+		testing.expectf(t, error == "", "layout %v: %v", i, error)
+		testing.expectf(t, m.name == "Ethan" && m.shader_file_id == 45, "layout %v: %q, shader %v", i, m.name, m.shader_file_id)
+		testing.expectf(t, len(m.textures) == 3, "layout %v: %v textures", i, len(m.textures))
+		if len(m.textures) == 3 {
+			testing.expectf(t, m.textures[0].name == "_MainTex" && m.textures[0].guid == "aaaa" && m.textures[0].scale == {2, 2}, "layout %v: %v", i, m.textures[0])
+			testing.expectf(t, m.textures[1].name == "_BumpMap" && m.textures[1].guid == "bbbb", "layout %v: %v", i, m.textures[1])
+			testing.expectf(t, m.textures[2].guid == "", "layout %v: %v", i, m.textures[2])
+		}
+		testing.expectf(t, abs(m.floats["_Glossiness"] - 0.15) < 1e-4, "layout %v: gloss %v", i, m.floats["_Glossiness"])
+		testing.expectf(t, m.colors["_Color"] == {1, 0.5, 0.25, 1}, "layout %v: colour %v", i, m.colors["_Color"])
+	}
 }
