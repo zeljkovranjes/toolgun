@@ -453,11 +453,23 @@ count_edits :: proc(program: ^Program, part: ^Part, pp: Plan_Part, mode: Mode, n
 		}
 	case .Attribute:
 		// Each tier caps what the attribute asks for; High leaves it as it is.
+		// A bound held in a local (`int samples = Quality * 4;`) is capped where
+		// it is set, so the loop's other uses of it (a step, the divisor of an
+		// average) stay in step with the passes it runs.
+		capped := make(map[Site]bool, context.temp_allocator)
 		for l in part.loops {
 			if !editable[l.bound.unit] {
 				continue
 			}
-			bound := text(program, l.bound)
+			site := l.bound
+			if init, ok := local_initializer(&program.units[l.unit], l); ok {
+				site = init
+			}
+			if capped[site] {
+				continue
+			}
+			capped[site] = true
+			bound := text(program, site)
 			values: [Tier]string
 			for v, t in pp.values {
 				values[t] = fmt.aprintf("min( %s, %d )", bound, v)
@@ -465,9 +477,67 @@ count_edits :: proc(program: ^Program, part: ^Part, pp: Plan_Part, mode: Mode, n
 			if pp.values[.High] == pp.original {
 				values[.High] = bound
 			}
-			append(edits, Edit{l.bound, pick(n.pick, values)})
+			append(edits, Edit{site, pick(n.pick, values)})
 		}
 	}
+}
+
+// Where the local a loop's bound names is set, in its function before the
+// loop: the value of `int samples = Quality * 4;`. Not found for a bound that
+// is more than one name, or a local that is set again.
+@(private)
+local_initializer :: proc(u: ^hlsl.Unit, l: Part_Loop) -> (site: Site, ok: bool) {
+	loop := u.loops[l.loop]
+	if loop.function < 0 {
+		return
+	}
+	name := strings.trim_space(u.source[l.bound.start:l.bound.end])
+	if name == "" || !is_identifier(name) {
+		return
+	}
+	f := u.functions[loop.function]
+	sets := 0
+	for k in f.first ..< f.last {
+		t := u.tokens[k]
+		if t.kind != .Identifier || t.text != name {
+			continue
+		}
+		next := hlsl.next_token(u.tokens, k)
+		if next < 0 {
+			continue
+		}
+		switch u.tokens[next].text {
+		case "=":
+			prev := hlsl.previous_token(u.tokens, k)
+			if k > loop.token || prev < 0 || u.tokens[prev].kind != .Identifier {
+				// Set again after it is declared, or in the loop itself.
+				return {}, false
+			}
+			from := hlsl.next_token(u.tokens, next)
+			if from < 0 {
+				return {}, false
+			}
+			end := hlsl.statement_end(u.tokens, from)
+			if u.tokens[end].text != ";" || end <= from {
+				return {}, false
+			}
+			site = {l.unit, u.tokens[from].start, u.tokens[end - 1].start + len(u.tokens[end - 1].text)}
+			sets += 1
+		case "+=", "-=", "*=", "/=", "++", "--":
+			return {}, false
+		}
+	}
+	return site, sets == 1
+}
+
+@(private)
+is_identifier :: proc(s: string) -> bool {
+	for c, i in s {
+		if !(c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (i > 0 && c >= '0' && c <= '9')) {
+			return false
+		}
+	}
+	return true
 }
 
 // The source with edits made, from its end backwards so offsets hold. An
