@@ -162,6 +162,9 @@ Material :: struct {
 	hint:               Target,
 	uv_scale:           [2]f32,
 	uv_offset:          [2]f32,
+	// Its images are a world-aligned pattern baked over one terrain tile (a
+	// grid): repeated as they are, never turned, moved or evened out.
+	world_aligned:      bool,
 	notes:              [dynamic]string,
 	// Texture links the source names that were not found, and the links.
 	missing_textures:   int,

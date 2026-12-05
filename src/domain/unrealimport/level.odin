@@ -5,6 +5,7 @@ import "core:math"
 import "core:math/linalg"
 import "core:strings"
 
+import mat "../material"
 import "../../domain/importer"
 import "../../formats/unreal"
 import "../../jsondoc"
@@ -32,6 +33,8 @@ PHYSICAL_SUN_BRIGHTNESS :: f32(2.5)
 Level_Assets :: struct {
 	models:    map[string]string,
 	materials: map[string]string,
+	// Materials that draw nothing (translucent, clear everywhere).
+	clear:     map[string]bool,
 }
 
 // A landscape on its way to a .terrain: a square heightmap (0..65535 over
@@ -104,9 +107,24 @@ convert_level :: proc(m: ^unreal.Map_File, assets: Level_Assets, allocator := co
 				append(&out.left_out, fmt.aprintf("%s: its mesh %s was not imported", c.actor, c.mesh))
 				continue
 			}
+			// A sky dome (EngineSky's SM_SkySphere, SkySphere_*) encloses the
+			// level; in s&box its unlit inside draws over everything in it. The
+			// scene's sky is the SkyBox2D written for the level instead.
+			if strings.contains(strings.to_lower(c.mesh, context.temp_allocator), "skysphere") {
+				append(&out.left_out, fmt.aprintf("%s: the sky dome %s, left out: the scene has an s&box sky", c.actor, c.mesh))
+				continue
+			}
+			// Every slot overridden with a material that draws nothing (UE's
+			// intro room's "Blocking Volume": a cube whose M_Blocker fades in
+			// only within 3 m of the camera, a warning on an invisible wall).
+			if level_draws_nothing(c.materials, assets) {
+				append(&out.left_out, fmt.aprintf("%s: its material %s draws nothing seen from 10 m (it fades in close up), left out", c.actor, c.materials[0]))
+				continue
+			}
 			o := add(t, parent, c.name, c.transform)
+			shadows := c.shadows
 			if len(c.instances) == 0 {
-				level_renderer(t, o, model, c.materials, assets, c.shadows)
+				level_renderer(t, o, model, c.materials, assets, shadows)
 				out.renderers += 1
 				continue
 			}
@@ -116,7 +134,7 @@ convert_level :: proc(m: ^unreal.Map_File, assets: Level_Assets, allocator := co
 				t.objects[child].position = to_sbox_position(inst.position)
 				t.objects[child].rotation = to_sbox_rotation(inst.rotation)
 				t.objects[child].scale = inst.scale
-				level_renderer(t, child, model, c.materials, assets, c.shadows)
+				level_renderer(t, child, model, c.materials, assets, shadows)
 				out.renderers += 1
 			}
 		case "PointLightComponent", "SpotLightComponent", "RectLightComponent":
@@ -175,8 +193,10 @@ convert_level :: proc(m: ^unreal.Map_File, assets: Level_Assets, allocator := co
 			list := make(jsondoc.Array)
 			append(&list, decal)
 			jsondoc.set(&props, "Decals", list)
-			// Unreal's DecalSize is the box's half size, its depth along X.
-			jsondoc.set(&props, "Size", strings.concatenate({importer.num(c.size.y * 2 * INCHES_PER_CENTIMETRE), ",", importer.num(c.size.z * 2 * INCHES_PER_CENTIMETRE)}))
+			// Unreal's DecalSize is the box's half size, its depth along X. s&box
+			// multiplies Size by the .decal's own Width and Height.
+			size := c.size * 2 * INCHES_PER_CENTIMETRE
+			jsondoc.set(&props, "Size", strings.concatenate({importer.num(size.y / mat.DECAL_SIZE), ",", importer.num(size.z / mat.DECAL_SIZE)}))
 			jsondoc.set(&props, "Depth", jsondoc.Number(importer.num(c.size.x * 2 * INCHES_PER_CENTIMETRE)))
 			jsondoc.set(&props, "Rotation", jsondoc.Number("0"))
 			jsondoc.set(&props, "Looped", false)
@@ -220,6 +240,20 @@ level_renderer :: proc(t: ^importer.Scene_Tree, o: int, model: string, overrides
 		jsondoc.set(&props, "Materials", materials)
 	}
 	importer.add_component(t, o, type, props)
+}
+
+// Whether every slot is overridden with a material that draws nothing.
+@(private)
+level_draws_nothing :: proc(overrides: []string, assets: Level_Assets) -> bool {
+	if len(overrides) == 0 {
+		return false
+	}
+	for path in overrides {
+		if path == "" || !assets.clear[path] {
+			return false
+		}
+	}
+	return true
 }
 
 // An sRGB colour (0..255) as linear.

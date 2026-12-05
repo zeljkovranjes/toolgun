@@ -9,6 +9,7 @@ using CUE4Parse.FileProvider.Objects;
 using CUE4Parse.UE4.AssetRegistry;
 using CUE4Parse.UE4.Objects.UObject;
 using CUE4Parse.UE4.Readers;
+using CUE4Parse.UE4.Versions;
 
 namespace Toolgun.Unreal;
 
@@ -200,7 +201,7 @@ public static class Catalog
     static void ReadHeader(GameFile f, Entry e, string? thumbs)
     {
         var data = ReadHead(f);
-        var Ar = new FByteArchive(f.Path, data, f is VersionedGameFile v ? v.Versions : null);
+        var Ar = new FByteArchive(f.Path, data, OwnVersions(f));
         var summary = new FPackageFileSummary(Ar);
         if (summary.AssetRegistryDataOffset > 0 && summary.AssetRegistryDataOffset < data.Length)
         {
@@ -284,7 +285,7 @@ public static class Catalog
             using var stream = os.ActualFile.OpenRead();
             var head = new byte[1 << 20];
             var n = stream.Read(head, 0, head.Length);
-            var Ar = new FByteArchive(f.Path, head, os.Versions);
+            var Ar = new FByteArchive(f.Path, head, OwnVersions(f));
             var s = new FPackageFileSummary(Ar);
             var end = Math.Max(Math.Max(s.AssetRegistryDataOffset, s.ThumbnailTableOffset), s.TotalHeaderSize);
             if (end + (256 << 10) <= n)
@@ -293,4 +294,13 @@ public static class Catalog
         }
         return f.Read();
     }
+
+    // A copy of the package's versions for one read. Reading a summary fixes
+    // its archive's version to the package's own; on the container the
+    // provider shares among all packages of one engine version, the first
+    // read fixed it for every later one. 5.6 spans several package versions,
+    // so SKM_Quinn_Simple was read as an older 5.6 package (without its saved
+    // hash) and failed, losing its class. Package copies them the same way.
+    static VersionContainer? OwnVersions(GameFile f) =>
+        f is VersionedGameFile v ? (VersionContainer)v.Versions.Clone() : null;
 }

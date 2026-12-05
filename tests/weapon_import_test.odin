@@ -209,7 +209,8 @@ CC0 :: "/tmp/toolgun-fixtures/weapons/cc0/"
 // The CC0 set reads with the right type, size, hold and hands: a gun whose
 // receiver mesh is named 'Body' (Grease Gun), a sword standing up in its
 // file (Katana), a long-handled hammer lying head first (Sledgehammer), a
-// launcher laid at a slant (RPG7) and a short bullpup (P90).
+// launcher laid at a slant and drawn 2.54 times too big (RPG7, 92 in: its
+// tube is 37 in) and a short bullpup (P90).
 @(test)
 the_cc0_weapons_read_with_their_holds :: proc(t: ^testing.T) {
 	if !os.exists(CC0) {
@@ -226,7 +227,7 @@ the_cc0_weapons_read_with_their_holds :: proc(t: ^testing.T) {
 		{"GreaseGun/Grease_Gun.fbx", .Smg, 20, 30, 2, true},
 		{"Katana/Katana.fbx", .Melee, 38, 46, 6, true},
 		{"Sledgehammer/SledgeHammer.fbx", .Melee, 25, 31, 6, true},
-		{"RPG7/RPG7.fbx", .Launcher, 40, 100, 7, true},
+		{"RPG7/RPG7.fbx", .Launcher, 33, 40, 7, true},
 		{"quaternius_fps/P90.fbx", .Smg, 15, 20, 2, true},
 		{"Machete/Machete.fbx", .Melee, 18, 23, 6, false},
 	}
@@ -250,6 +251,93 @@ the_cc0_weapons_read_with_their_holds :: proc(t: ^testing.T) {
 			if sup, ok := session.setup.support.?; ok {
 				testing.expectf(t, muzzle.model.pos.x - sup.contact.x > 2, "%s: the left hand is %.1f in from the muzzle", c.file, muzzle.model.pos.x - sup.contact.x)
 			}
+		}
+		// Upright: a gun's trigger hangs below its bore. The P90, skinned whole to one
+		// bone with its magazine on top, read upside down, held by its sight.
+		if trigger := weapon.analysis_part(session.analysis, .Trigger); trigger != nil {
+			testing.expectf(t, trigger.center.z < session.analysis.bore_start.z, "%s: the trigger is %.1f in above the bore", c.file, trigger.center.z - session.analysis.bore_start.z)
+			if p, has := session.analysis.primary.?; has {
+				testing.expectf(t, p.surface.center.x < trigger.center.x + 0.5, "%s: the grip is %.1f in ahead of the trigger", c.file, p.surface.center.x - trigger.center.x)
+			}
+		}
+		// A shouldered gun's stock reaches the shoulder (the P90, a short
+		// bullpup, stopped short of it), and a compact SMG is raised to it:
+		// the P90 was held at the belly.
+		if session.has_grip && (c.type == .Smg || c.type == .Rifle) {
+			a := session.analysis
+			world := weapon.pose_world_of(&session.grip.posed)
+			held := weapon.compose(world[session.rig.hold_bone], session.grip.weapon_in_hold)
+			butt := weapon.transform_point(held, weapon.Vec3{a.weapon_bounds.min.x, a.bore_start.y, a.bore_start.z})
+			shoulder := world[session.rig.right.upper_arm].pos
+			ahead := weapon.dot(butt - shoulder, weapon.rotate(held.rot, weapon.UNIT_X))
+			testing.expectf(t, ahead < 4, "%s: the stock ends %.1f in in front of the shoulder", c.file, ahead)
+			if c.type == .Smg && weapon.analysis_length(a) < weapon.COMPACT_SMG {
+				testing.expectf(t, butt.z > shoulder.z - 3, "%s: the rear end is %.1f in below the shoulder", c.file, shoulder.z - butt.z)
+			}
+		}
+		// A launcher's tube rests on the right shoulder (the RPG7 was held out
+		// in front of the chest).
+		if session.has_grip && c.type == .Launcher {
+			a := session.analysis
+			world := weapon.pose_world_of(&session.grip.posed)
+			held := weapon.compose(world[session.rig.hold_bone], session.grip.weapon_in_hold)
+			bore := weapon.transform_point(held, a.bore_start)
+			forward := weapon.rotate(held.rot, weapon.UNIT_X)
+			shoulder := world[session.rig.right.upper_arm].pos
+			v := shoulder - bore
+			across := v - forward * weapon.dot(v, forward)
+			testing.expectf(t, weapon.length(across) < 6 && -across.z > 1, "%s: the tube passes %.1f in from the shoulder, %.1f in above it", c.file, weapon.length(across), -across.z)
+			testing.expectf(t, session.grip.right_bend < weapon.MAX_WRIST_BEND, "%s: the firing wrist bends %.0f°", c.file, session.grip.right_bend)
+		}
+		free_all(context.temp_allocator)
+	}
+}
+
+// Melee weapons are held from the butt of the handle, never by the head or
+// blade (the Sledgehammer's right hand sat under its head): one hand on a
+// short handle near its butt, two hands fist over fist from the butt, the
+// left hand lowest, and each fist round the handle's axis.
+@(test)
+melee_weapons_are_held_from_the_butt_of_the_handle :: proc(t: ^testing.T) {
+	if !os.exists(CC0) {
+		return
+	}
+	Case :: struct {
+		file:       string,
+		two_handed: bool,
+	}
+	cases := []Case{{"Sledgehammer/SledgeHammer.fbx", true}, {"Katana/Katana.fbx", true}, {"Machete/Machete.fbx", false}}
+	s := adapters.os_services()
+	for c in cases {
+		arena: virtual.Arena
+		_ = virtual.arena_init_growing(&arena)
+		defer virtual.arena_destroy(&arena)
+		allocator := virtual.arena_allocator(&arena)
+		session, error := usecases.weapon_open(s, {path = fmt.tprint(CC0, c.file, sep = "")}, allocator)
+		if !testing.expectf(t, error == "", "%s: %s", c.file, error) {
+			continue
+		}
+		a := session.analysis
+		// Head or blade forward (+X): the butt is the rear end.
+		butt := a.weapon_bounds.min.x
+		p, has_primary := a.primary.?
+		if !testing.expectf(t, has_primary, "%s: no grip", c.file) {
+			continue
+		}
+		right := p.surface.center.x - butt
+		testing.expectf(t, right > 0.5 && right < 7, "%s: the right hand is %.1f in from the butt", c.file, right)
+		if sup, has_support := a.support.?; c.two_handed && testing.expectf(t, has_support, "%s: one hand on a long handle", c.file) {
+			left := sup.surface.center.x - butt
+			testing.expectf(t, left < right && left < 3, "%s: the left hand is %.1f in from the butt, the right %.1f", c.file, left, right)
+		}
+		testing.expectf(t, session.has_grip, "%s: no grip solved", c.file)
+		offset := weapon.fist_axis_offset(&session.rig.right, &session.grip.right, session.grip.right_request.surface)
+		testing.expectf(t, offset < 0.5, "%s: the fist's hole is %.2f in off the handle's axis", c.file, offset)
+		if left, has_left := session.grip.left.?; has_left && c.two_handed {
+			l := left
+			req, _ := session.grip.left_request.?
+			left_offset := weapon.fist_axis_offset(&session.rig.left, &l, req.surface)
+			testing.expectf(t, left_offset < 0.5, "%s: the left fist's hole is %.2f in off the handle's axis", c.file, left_offset)
 		}
 		free_all(context.temp_allocator)
 	}
@@ -279,5 +367,98 @@ separate_animation_files_add_their_clips :: proc(t: ^testing.T) {
 	testing.expectf(t, slice_has(names[:], "Fire") && slice_has(names[:], "Reload"), "clips %v", names[:])
 	for role in ([]weapon.Animation_Role{.Fire, .Reload}) {
 		testing.expectf(t, role in session.setup.weapon_animations, "no %v animation (clips %v)", role, names[:])
+	}
+}
+
+// --length gives the weapon that length; its muzzle and ejection port move
+// with it; the size is saved in its setup apart from its orientation and
+// kept by a re-read until --scale-auto takes it back.
+@(test)
+a_length_set_by_hand_sizes_the_weapon_and_its_attachments :: proc(t: ^testing.T) {
+	file := SWB + "scarh/models/scar.fbx"
+	if !os.exists(file) {
+		return
+	}
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	allocator := virtual.arena_allocator(&arena)
+	s := adapters.os_services()
+	auto, error := usecases.weapon_open(s, {path = file}, allocator)
+	if !testing.expect(t, error == "", error) {
+		return
+	}
+	length := weapon.analysis_length(auto.analysis)
+	want := length * 1.3
+	sized, sized_error := usecases.weapon_open(s, {path = file, length = want}, allocator)
+	if !testing.expect(t, sized_error == "", sized_error) {
+		return
+	}
+	got := weapon.analysis_length(sized.analysis)
+	testing.expectf(t, abs(got - want) < 0.05, "%.2f in long, want %.2f", got, want)
+	testing.expectf(t, sized.setup.scale_manual && !sized.setup.orientation_manual, "scale by hand %v, orientation by hand %v", sized.setup.scale_manual, sized.setup.orientation_manual)
+	ratio := sized.analysis.scale / auto.analysis.scale
+	testing.expectf(t, abs(ratio - 1.3) < 0.01, "scale %.4f against %.4f", sized.analysis.scale, auto.analysis.scale)
+	points := [2]Maybe(weapon.Point_Detection){auto.analysis.muzzle, auto.analysis.eject}
+	scaled := [2]Maybe(weapon.Point_Detection){sized.analysis.muzzle, sized.analysis.eject}
+	names := [2]string{"muzzle", "eject"}
+	for p, k in points {
+		before, had := p.?
+		after, has := scaled[k].?
+		if !testing.expectf(t, had && has, "%s: found %v, then %v", names[k], had, has) {
+			continue
+		}
+		off := weapon.length(after.model.pos - before.model.pos * ratio)
+		testing.expectf(t, off < 0.3, "%s at %v, %.2f in from %v scaled", names[k], after.model.pos, off, before.model.pos * ratio)
+	}
+	text := weapon.setup_to_json(&sized.setup, allocator)
+	again, again_error := usecases.weapon_open(s, {path = file, setup_text = text}, allocator)
+	if testing.expect(t, again_error == "", again_error) {
+		testing.expectf(t, abs(weapon.analysis_length(again.analysis) - want) < 0.05, "re-read %.2f in long, want %.2f", weapon.analysis_length(again.analysis), want)
+	}
+	back, back_error := usecases.weapon_open(s, {path = file, setup_text = text, scale_auto = true}, allocator)
+	if testing.expect(t, back_error == "", back_error) {
+		testing.expectf(t, abs(weapon.analysis_length(back.analysis) - length) < 0.05 && !back.setup.scale_manual, "--scale-auto: %.2f in long, want %.2f", weapon.analysis_length(back.analysis), length)
+	}
+}
+
+// "Fit to character" grows the automatic size by how much bigger the
+// character's hands are than the Human's (1 for the Human), and the fist
+// stays round the handle at 1.3 times the size.
+@(test)
+a_weapon_fitted_to_the_citizen_grows_with_its_hands :: proc(t: ^testing.T) {
+	file := CC0 + "Machete/Machete.fbx"
+	if !os.exists(file) {
+		return
+	}
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	allocator := virtual.arena_allocator(&arena)
+	citizen, _ := weapon.character_load(.Citizen, allocator)
+	human, _ := weapon.character_load(.Human, allocator)
+	fit := weapon.character_hand_fit(&citizen)
+	testing.expectf(t, fit > 1.05 && fit < 2 && weapon.character_hand_fit(&human) == 1, "the Citizen's hands are %.3f times the Human's", fit)
+	s := adapters.os_services()
+	real, error := usecases.weapon_open(s, {path = file}, allocator)
+	if !testing.expect(t, error == "", error) {
+		return
+	}
+	fitted, fit_error := usecases.weapon_open(s, {path = file, scale_fit = .Character}, allocator)
+	if !testing.expect(t, fit_error == "", fit_error) {
+		return
+	}
+	testing.expectf(t, abs(fitted.analysis.scale - real.analysis.scale * fit) < 1e-3 && fitted.setup.scale_fit == .Character, "fitted scale %.4f, real-world %.4f times %.3f", fitted.analysis.scale, real.analysis.scale, fit)
+	big, big_error := usecases.weapon_open(s, {path = file, scale = real.analysis.scale * 1.3}, allocator)
+	if !testing.expect(t, big_error == "", big_error) || !testing.expect(t, big.has_grip, "no grip at 1.3") {
+		return
+	}
+	offset := weapon.fist_axis_offset(&big.rig.right, &big.grip.right, big.grip.right_request.surface)
+	testing.expectf(t, offset < 0.5, "at 1.3 the fist's hole is %.2f in off the handle's axis", offset)
+	// The type is the shape's at its real size: the Grease Gun made 1.3
+	// times bigger (32 in) stays an SMG.
+	grease := CC0 + "GreaseGun/Grease_Gun.fbx"
+	if gun, gun_error := usecases.weapon_open(s, {path = grease, scale = 1.3}, allocator); testing.expect(t, gun_error == "", gun_error) {
+		testing.expectf(t, gun.setup.type == .Smg, "the Grease Gun at 1.3 reads as %v, %.1f in", gun.setup.type, weapon.analysis_length(gun.analysis))
 	}
 }
