@@ -111,8 +111,9 @@ material_from_tree :: proc(body: ^Node, allocator := context.allocator) -> (m: M
 	return
 }
 
-// The first Material of a .mat (or another file holding one).
-read_material_tree :: proc(text: string, allocator := context.allocator) -> (m: Material, error: string) {
+// The first Material of a .mat (or another file holding one). error says
+// why there is none: a binary-serialized asset or another kind of file.
+read_material :: proc(text: string, allocator := context.allocator) -> (m: Material, error: string) {
 	file, read_error := read_yaml(text, context.temp_allocator)
 	if read_error != "" {
 		return {}, read_error

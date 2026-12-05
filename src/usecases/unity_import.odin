@@ -671,7 +671,7 @@ build_material :: proc(im: ^Unity_Import, key: string, session: ^Material_Sessio
 	if !read {
 		return
 	}
-	u, error := uf.read_material_tree(string(data), im.src.allocator)
+	u, error := uf.read_material(string(data), im.src.allocator)
 	if error != "" {
 		append(&im.result.notes, fmt.aprintf("%s: %s", path, error))
 		return

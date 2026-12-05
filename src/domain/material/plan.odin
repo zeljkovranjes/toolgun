@@ -20,6 +20,9 @@ Job :: struct {
 	// Colour keeps the opacity map in alpha (decals).
 	keep_alpha:      bool,
 	bake_tint:       bool,
+	// Terrain colour and normal: patches and slopes wider than an eighth of
+	// the tile evened out, and the normal map's tilt.
+	flatten:         bool,
 	normal_mode:     Normal_Mode,
 	convention:      Normal_Convention,
 	bump:            bool,
@@ -129,7 +132,7 @@ texture_base :: proc(m: Material, j: Job) -> string {
 
 @(private)
 job_key :: proc(j: Job) -> string {
-	return fmt.tprintf("%v|%v|%v|%v|%v|%v|%v|%v|%v|%v|%v|%v|%v|%v", j.slot, j.inputs, j.maps, j.factor, j.strength, j.keep_alpha, j.bake_tint, j.normal_mode, j.convention, j.bump, j.spec_gloss, j.specular_factor, j.size, j.format)
+	return fmt.tprintf("%v|%v|%v|%v|%v|%v|%v|%v|%v|%v|%v|%v|%v|%v|%v", j.slot, j.inputs, j.maps, j.factor, j.strength, j.keep_alpha, j.bake_tint, j.flatten, j.normal_mode, j.convention, j.bump, j.spec_gloss, j.specular_factor, j.size, j.format)
 }
 
 // Adds a material: its target, blend and texture jobs (shared with earlier
@@ -175,7 +178,7 @@ add_material :: proc(batch: ^Batch, m: Material, options: Options, o: Override, 
 		j.size = j.size
 		j.format = options.format
 		// Unchanged: one file, read whole, nothing baked, at a size it already fits.
-		plain := j.inputs[1] == "" && !j.spec_gloss && !j.bump && !j.keep_alpha && j.maps[0].low == 0 && j.maps[0].high == 1 && !j.maps[0].invert && j.factor == {1, 1, 1, 1} && j.strength == 1 && !options.reencode
+		plain := j.inputs[1] == "" && !j.spec_gloss && !j.bump && !j.keep_alpha && !j.flatten && j.maps[0].low == 0 && j.maps[0].high == 1 && !j.maps[0].invert && j.factor == {1, 1, 1, 1} && j.strength == 1 && !options.reencode
 		switch j.slot {
 		case .Color, .Emissive:
 			plain &&= j.maps[0].channel == .RGB && !j.bake_tint
@@ -234,6 +237,7 @@ add_material :: proc(batch: ^Batch, m: Material, options: Options, o: Override, 
 		if t == .Terrain {
 			j.factor = {m.color_factor.r, m.color_factor.g, m.color_factor.b, 1}
 			j.bake_tint = m.color_factor.rgb != {1, 1, 1}
+			j.flatten = true
 		}
 		if t == .Decal && b != .Opaque {
 			j.keep_alpha = true
@@ -250,7 +254,7 @@ add_material :: proc(batch: ^Batch, m: Material, options: Options, o: Override, 
 		add(batch, &p, grey_job(.Translucency, m.opacity, m.color_factor.a, size), folder, asset_folder, options, info, info_data)
 	}
 	if has(m.normal) {
-		add(batch, &p, {slot = .Normal, inputs = {m.normal.file, "", ""}, maps = {m.normal, {}, {}}, factor = 1, strength = m.normal_scale, normal_mode = normal_mode, convention = m.normal_convention, bump = m.normal_is_bump, size = size}, folder, asset_folder, options, info, info_data)
+		add(batch, &p, {slot = .Normal, inputs = {m.normal.file, "", ""}, maps = {m.normal, {}, {}}, factor = 1, strength = m.normal_scale, normal_mode = normal_mode, convention = m.normal_convention, bump = m.normal_is_bump, flatten = t == .Terrain, size = size}, folder, asset_folder, options, info, info_data)
 	}
 	if t == .Decal {
 		if has(m.roughness) || has(m.metalness) && m.metalness_factor > 0 || has(m.occlusion) {

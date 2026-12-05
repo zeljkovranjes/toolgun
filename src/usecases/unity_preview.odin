@@ -100,7 +100,7 @@ unity_material_texture :: proc(s: Services, src: ^Unity_Source, file: string) ->
 	if !ok {
 		return ""
 	}
-	u, error := uf.read_material_tree(string(data), context.temp_allocator)
+	u, error := uf.read_material(string(data), context.temp_allocator)
 	if error != "" {
 		return ""
 	}

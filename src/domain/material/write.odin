@@ -284,9 +284,12 @@ tmat_text :: proc(m: Material, r: Resolved, allocator := context.allocator) -> s
 	// divides by it): 1 repeats a pack's texture every 0.8 m, a pattern seen
 	// from afar. A scan or photo texture covers about 2 m (s&box's own
 	// terrain materials sit at 3 to 20), and the source's tiling divides it.
-	// Even at 2 m a scan's light and dark patches line up into a grid, so
-	// NoTiling is on, as on s&box's own terrain materials: the shader then
-	// offsets and turns each repeat at random.
+	// Repeated as it is every 2 m, a scan reads as a lattice from afar, so
+	// NoTiling is on, as on s&box's own terrain materials: the shader turns
+	// and moves each repeat at random. The repeats then meet at seams, and a
+	// normal map that leans one way lights each turned repeat differently:
+	// the colour map's patches and the normal map's lean and broad slopes
+	// are evened out (flatten_patches, flatten_slopes), so neither shows.
 	tiling := m.uv_scale.x > 0 ? m.uv_scale.x : 1
 	scale := TERRAIN_TILE_UNITS / 32 / tiling
 	return fmt.aprintf(
