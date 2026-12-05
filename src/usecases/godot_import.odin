@@ -2,6 +2,7 @@ package usecases
 
 import "base:runtime"
 import "core:fmt"
+import "core:mem/virtual"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
@@ -548,7 +549,9 @@ convert_godot_materials :: proc(im: ^Godot_Import, progress: ^Progress) {
 			}
 			set.files = make([dynamic]mat.Set_File)
 			append(&set.files, mat.Set_File{path = path, role = .Color})
-			m = mat.from_set(set, path)
+			// Its file sits in .godot/imported in a pack: the material goes
+			// where the texture's res:// path is.
+			m = mat.from_set(set, godot_disk_path(im.src, entry.path, im.src.allocator))
 			m.name = entry.name
 		}
 		built[i] = len(session.materials)
@@ -698,7 +701,15 @@ godot_parallel :: proc(im: ^Godot_Import, count: int, work: proc(im: ^Godot_Impo
 		progress: ^Progress,
 	}
 	pool := Pool{im, 0, count, work, progress}
+	// Each worker's temporary memory is its own arena, emptied after each
+	// job: the calling thread's (one worker runs on it) keeps its contents.
 	worker :: proc(p: ^Pool) {
+		scratch: virtual.Arena
+		if virtual.arena_init_growing(&scratch) != nil {
+			return
+		}
+		defer virtual.arena_destroy(&scratch)
+		context.temp_allocator = virtual.arena_allocator(&scratch)
 		for {
 			if progress_cancelled(p.progress) {
 				return
@@ -708,7 +719,7 @@ godot_parallel :: proc(im: ^Godot_Import, count: int, work: proc(im: ^Godot_Impo
 				return
 			}
 			p.work(p.im, i)
-			free_all(context.temp_allocator)
+			virtual.arena_free_all(&scratch)
 			progress_step(p.progress)
 		}
 	}

@@ -226,8 +226,8 @@ Pack_Reader :: struct {
 }
 
 // Unpacks a pack into the cache, unless it already is; gives the folder.
-// What outlives the loop is in the source's allocator: the loop frees the
-// temporary allocator after each file.
+// Each file is read into a scratch arena, emptied after it: the caller's
+// temporary allocator holds what it still needs (the CLI's arguments).
 @(private = "file")
 unpack_pck :: proc(s: Services, path: string, options: Godot_Open_Options, progress: ^Progress) -> (root: string, major: int, version: string, error: string) {
 	size := file_size(s, path)
@@ -269,6 +269,13 @@ unpack_pck :: proc(s: Services, path: string, options: Godot_Open_Options, progr
 	}
 	s.files.remove_tree(root)
 	written := 0
+	scratch: virtual.Arena
+	if virtual.arena_init_growing(&scratch) != nil {
+		return "", 0, "", "out of memory"
+	}
+	defer virtual.arena_destroy(&scratch)
+	temp := context.temp_allocator
+	context.temp_allocator = virtual.arena_allocator(&scratch)
 	for e in pck.entries {
 		if e.path == "" || strings.contains(e.path, "..") {
 			continue
@@ -281,9 +288,10 @@ unpack_pck :: proc(s: Services, path: string, options: Godot_Open_Options, progr
 			return "", 0, "", fmt.aprintf("cannot write into %s", root)
 		}
 		written += 1
-		free_all(context.temp_allocator)
+		virtual.arena_free_all(&scratch)
 		progress_step(progress)
 	}
+	context.temp_allocator = temp
 	if written == 0 {
 		return "", 0, "", fmt.aprintf("%s holds no files", path)
 	}
@@ -519,7 +527,15 @@ godot_asset_kind :: proc(s: Services, src: ^Godot_Source, res: string) -> (kind:
 		return .Model, "Mesh"
 	case ".anim":
 		return .Animation, "Animation"
-	case ".png", ".jpg", ".jpeg", ".webp", ".tga", ".bmp", ".hdr", ".exr", ".svg", ".dds", ".ktx", ".ktx2", ".ctex", ".stex":
+	case ".hdr", ".exr":
+		// High dynamic range: skies and light data, not a material's colour.
+		return .Other, strings.to_upper(ext[1:])
+	case ".png", ".jpg", ".jpeg", ".webp", ".tga", ".bmp", ".svg", ".dds", ".ktx", ".ktx2", ".ctex", ".stex":
+		// Imported as a texture array, a 3D texture or a cubemap: no
+		// material takes it.
+		if imp, has := src.imports[res]; has && (strings.contains(imp.type, "Array") || strings.contains(imp.type, "3D") || strings.contains(imp.type, "Cubemap") || strings.contains(imp.type, "Layered")) {
+			return .Other, imp.type
+		}
 		return .Texture, strings.to_upper(ext[1:])
 	case ".wav", ".ogg", ".mp3", ".oggstr", ".sample":
 		return .Audio, strings.to_upper(ext[1:])
