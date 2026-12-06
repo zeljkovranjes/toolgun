@@ -89,6 +89,7 @@ internal static class Speedup
 				Install( "mounts", () => Mounts.InstallEngine( assembly ) );
 				Install( "probes", () => Probes.InstallEngine( assembly ) );
 				Install( "mcp", () => McpEarly.Install( assembly ) );
+				Install( "reload", () => Reload.Install( assembly ) );
 				break;
 			case "Sandbox.Tools":
 				Install( "timing", () => Timing.InstallTools( assembly ) );
