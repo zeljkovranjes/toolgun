@@ -101,6 +101,10 @@ is_host_path :: proc(value: string) -> bool {
 // collections, against 55 s with the default GC.
 RUN_GC_VARIABLE :: "DOTNET_gcServer=1"
 
+// The toolgun command line, for the hook in the programs toolgun runs: the editor's
+// toolgun button and MCP tools run the toolgun that started it, and its window beside it.
+RUN_TOOLGUN_VARIABLE :: "TOOLGUN_EXE"
+
 // A file beside the hook with variables for the games toolgun runs, one KEY=VALUE
 // per line (a bare KEY removes one): how .NET and Wine settings reach s&box under
 // Steam, whose launch environment cannot be set from outside.

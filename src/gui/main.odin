@@ -25,6 +25,11 @@ main :: proc() {
 	ui = &windows[.Main]
 	shot_parse(os.args[1:])
 	shot_hints()
+	session_parse(os.args[1:])
+	// The editor's window for this session is open: it takes the request.
+	if session_forward() {
+		return
+	}
 
 	if !sdl.Init({.VIDEO, .EVENTS}) {
 		fmt.eprintfln("toolgun: SDL could not start: %s", sdl.GetError())
@@ -43,6 +48,8 @@ main :: proc() {
 	adapters.memory_return_freed()
 	app_start(adapters.os_services())
 	shot_start()
+	session_start()
+	defer session_end()
 
 	for running := true; running; {
 		// Idle: wait for input. A running job wakes the loop 10 times a second for
@@ -236,6 +243,7 @@ handle_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
 		for &w in windows {
 			w.dirty = true
 		}
+		session_poll()
 		return true
 	}
 	w := event_window(event)

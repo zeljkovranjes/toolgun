@@ -382,7 +382,7 @@ job_run :: proc(job: ^Job) {
 
 	switch job.kind {
 	case .Lookup:
-		job.lookup = usecases.find_engines(s, "", job.use_saved, job.search, &job.progress)
+		job.lookup = usecases.find_engines(s, job.path, job.use_saved, job.search, &job.progress)
 	case .Use_Engine:
 		job.installed, job.error, job.ok = usecases.use_engine(s, job.path)
 	case .Doctor:

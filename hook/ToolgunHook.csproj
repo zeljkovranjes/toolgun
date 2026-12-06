@@ -24,6 +24,17 @@
 	<ItemGroup>
 		<!-- The version s&box ships (engine/Sandbox.Hotload/Sandbox.Hotload.csproj). -->
 		<PackageReference Include="MonoMod.RuntimeDetour" Version="25.3.3" ExcludeAssets="runtime" PrivateAssets="all" />
+		<!-- The Roslyn s&box ships in bin/managed: Live/ compiles with it in the editor. -->
+		<PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" ExcludeAssets="runtime" PrivateAssets="all" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<!--
+		C# against s&box's editor API (the toolgun button, the MCP tools): kept as source and
+		compiled inside the editor (Live/Compiler.cs), where those assemblies are.
+		-->
+		<Compile Remove="Live/Source/**" />
+		<EmbeddedResource Include="Live/Source/*.cs" LogicalName="live/%(Filename)%(Extension)" />
 	</ItemGroup>
 
 </Project>

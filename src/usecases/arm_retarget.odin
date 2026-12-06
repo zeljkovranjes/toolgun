@@ -1103,13 +1103,19 @@ arm_bake :: proc(s: Services, source: Arm_Source, clip_index: int, target: Arm_T
 	// An FBX's arms come with no constraint to drive their twist bones.
 	effective.bake_twist_bones = target.kind == .Fbx
 	result: domain.Arm_Clip
-	if result, error = domain.bake_clip(profile, original, effective); error != "" {
+	shown := source
+	weapon := arm_weapon_shape(&shown, context.temp_allocator)
+	contact: domain.Contact_Report
+	if result, error = domain.bake_clip(profile, original, effective, allocator, &weapon, &contact); error != "" {
 		return
 	}
 	notes := make([dynamic]string)
 	append(&notes, ..profile.notes)
 	if note != "" {
 		append(&notes, note)
+	}
+	if contact.frames > 0 {
+		append(&notes, fmt.aprintf("Kept the fingers out of the weapon in %d of %d frames: %.1f cm deep at most, now %.1f cm.", contact.frames, result.frames, contact.before, contact.after))
 	}
 	return {clip_index = clip_index, original = original, baked = result, options = effective, notes = notes[:]}, ""
 }
