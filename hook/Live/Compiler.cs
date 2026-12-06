@@ -84,7 +84,9 @@ internal static class Compiler
 	// whose Api the sources call. Read as metadata only: nothing is loaded.
 	static MetadataReference[] References( Assembly tools )
 	{
-		var folders = new[] { Path.GetDirectoryName( tools.Location ), Path.GetDirectoryName( typeof( object ).Assembly.Location ) };
+		// Sandbox.Tools from bytes has no location: its folder is bin/managed beside sbox-dev.
+		var managed = string.IsNullOrEmpty( tools.Location ) ? Path.Combine( Api.Engine, "bin", "managed" ) : Path.GetDirectoryName( tools.Location );
+		var folders = new[] { managed, Path.GetDirectoryName( typeof( object ).Assembly.Location ) };
 		var seen = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
 		var references = new List<MetadataReference>();
 		foreach ( var folder in folders.Where( x => !string.IsNullOrEmpty( x ) ).Distinct() )
