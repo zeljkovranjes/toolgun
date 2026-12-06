@@ -12,7 +12,7 @@ import "../usecases"
 // [--root DIR,...] [--engine DIR] [--timing]: brings a model's animation
 // setup to another character as a new model, leaving both as they were.
 retarget_smartport_command :: proc(s: usecases.Services, args: []string) -> int {
-	parsed, error, ok := parse_arguments(args, {"source", "target", "mode", "to", "name", "graph", "keep", "role", "root", "engine"}, 0, {"timing"})
+	parsed, error, ok := parse_arguments(args, {"source", "target", "mode", "to", "name", "graph", "keep", "role", "root", "engine", "only", "exclude", "proportion-trick"}, 0, {"timing", "dedupe"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -49,6 +49,20 @@ retarget_smartport_command :: proc(s: usecases.Services, args: []string) -> int 
 		request.folder = filepath.dir(folder)
 	}
 	request.graph = parsed.flags["graph"] or_else ""
+	only, exclude, choice_error := choice_flags(s, parsed)
+	if choice_error != "" {
+		return usage_error(choice_error)
+	}
+	request.choice = {only, exclude}
+	_, request.dedupe = parsed.flags["dedupe"]
+	switch trick := parsed.flags["proportion-trick"] or_else "off"; trick {
+	case "on":
+		request.proportions = .On
+	case "off":
+		request.proportions = .Off
+	case:
+		return usage_error(fmt.tprintf("--proportion-trick is on or off, not %s", trick))
+	}
 	if keep, has := parsed.flags["keep"]; has {
 		request.keep = strings.split(keep, ",")
 	}
@@ -81,9 +95,12 @@ retarget_smartport_command :: proc(s: usecases.Services, args: []string) -> int 
 	if result.graph2_path != "" {
 		fmt.printfln("  AnimGraph2:   %s", result.graph2_path)
 	}
-	if result.retargeted {
+	switch {
+	case result.retargeted:
 		fmt.printfln("  clips:        retargeted, motion scaled by %.3f", result.motion_scale)
-	} else {
+	case result.referenced > 0:
+		fmt.printfln("  clips:        %d referenced, played through the proportions layer %s (none copied)", result.referenced, result.proportions)
+	case:
 		fmt.printfln("  clips:        copied (the skeletons match)")
 	}
 	fmt.printfln("  sequences:    %d", len(result.sequences))
@@ -100,6 +117,15 @@ retarget_smartport_command :: proc(s: usecases.Services, args: []string) -> int 
 	fmt.printfln("  bones:        %d of the source's, %d of them onto target bones of another name", len(result.bone_map), renamed)
 	for w in result.warnings {
 		fmt.printfln("warning: %s", w)
+	}
+	for d in result.duplicates {
+		fmt.printfln("warning: %s is a %s of %s", d.clip, domain.DUP_KIND_TEXT[d.kind], d.of)
+	}
+	if len(result.duplicates) > 0 && !request.dedupe && request.mode == .Add {
+		fmt.printfln("  (--dedupe keeps one of each)")
+	}
+	if len(result.left_out) > 0 {
+		fmt.printfln("  left out:     %d clips (%s)", len(result.left_out), strings.join(result.left_out, ", ", context.temp_allocator))
 	}
 	if _, timing := parsed.flags["timing"]; timing {
 		for t in result.timings {

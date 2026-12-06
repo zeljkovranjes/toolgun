@@ -64,6 +64,8 @@ Job_Kind :: enum {
 	Rig_Save,
 	// Smart Port: a model's animation setup brought to another character.
 	Smart_Port,
+	// The stock AnimGraph2 animations the Retargeter's picker lists.
+	Stock_List,
 	// The Arm Retargeter: the install's FPS arms; a source or target read; a
 	// mapping saved; a clip baked for the preview; a conversion.
 	Arm_Stock,
@@ -189,6 +191,7 @@ Job :: struct {
 	smartport_request: usecases.Smartport_Request,
 	smartport:         usecases.Smartport_Progress,
 	smartport_result:  usecases.Smartport_Result,
+	stock:             usecases.Stock_Catalog,
 	// The Arm Retargeter's inputs and results.
 	arm:               Arm_Job,
 	// The Weapon Importer's inputs and results.
@@ -276,6 +279,14 @@ job_new :: proc(kind: Job_Kind) -> ^Job {
 // A copy of s in the job's arena, so the job does not share the window's memory.
 job_text :: proc(job: ^Job, s: string) -> string {
 	return strings.clone(s, virtual.arena_allocator(&job.arena))
+}
+
+job_strings :: proc(job: ^Job, list: []string) -> []string {
+	out := make([]string, len(list), virtual.arena_allocator(&job.arena))
+	for s, i in list {
+		out[i] = job_text(job, s)
+	}
+	return out
 }
 
 job_allocator :: proc(job: ^Job) -> runtime.Allocator {
@@ -461,6 +472,10 @@ job_run :: proc(job: ^Job) {
 		face_job_run(job, s)
 	case .Smart_Port:
 		job.smartport_result, job.error = usecases.smartport_port(s, job.smartport_request, &job.smartport)
+		job.ok = job.error == ""
+	case .Stock_List:
+		engine := job.engine.? or_else {}
+		job.stock, job.error = usecases.stock_animations(s, {engine = engine.path, duplicates = true}, job_allocator(job))
 		job.ok = job.error == ""
 	case .Move_Plan:
 		job.move_plan = usecases.move_plan(s, job.move)

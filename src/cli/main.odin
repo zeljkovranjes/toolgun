@@ -78,7 +78,11 @@ Usage:
                           [--heel-marker OUT,UP,FWD] [--ball-marker OUT,UP,FWD]
   toolgun retarget smart-port --source MODEL --target VMDL --to DIR --name NAME
                           [--mode setup|add] [--graph PATH] [--keep LIST] [--role ROLE=BONE,...]
-                          [--root DIR,...] [--engine DIR] [--timing]
+                          [--only LIST|@FILE] [--exclude LIST|@FILE] [--dedupe]
+                          [--proportion-trick on|off] [--root DIR,...] [--engine DIR] [--timing]
+  toolgun retarget stock [--search TEXT] [--graph TEXT] [--folder TEXT] [--loop on|off]
+                          [--additive on|off] [--only LIST|@FILE] [--exclude LIST|@FILE]
+                          [--duplicates] [--dedupe] [--root DIR,...] [--engine DIR]
   toolgun retarget duo --a SRC[:TRACK] --a-target VMDL --b SRC[:TRACK] --b-target VMDL
                           (--to DIR | --append) [--a-clip NAME] [--b-clip NAME] [--name NAME]
                           [--a-preset NAME] [--a-target-preset NAME] (and --b-...) [--passes LIST]
@@ -256,6 +260,8 @@ driven by AnimGraph2 (animation_graph_name) gets its .ag extended with a state
 machine choosing the clips. --role names target bones for humanoid roles the mapping
 misses; --root adds folders assets are looked up in. Clips are ported on as many
 threads as the free memory allows; --timing prints the time of each stage.
+--proportion-trick on (off by default) references the source's clips with a
+proportions layer over them instead of copying them when the skeletons match.
 retarget duo retargets two interacting characters together: each slot is a source
 and its character (TRACK: an index or the bone at its top, for a file holding two
 skeletons; two files play in sync) onto its own target (the source itself keeps its
@@ -554,7 +560,7 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return update_command(s, args[1:])
 	case "retarget":
 		if len(args) < 2 {
-			return usage_error("retarget needs a command: map, clips, check, export, append, convert, duo, mirror, presets, save-preset, mapping-export or mapping-import")
+			return usage_error("retarget needs a command: map, clips, check, export, append, convert, duo, mirror, presets, save-preset, mapping-export, mapping-import, smart-port or stock")
 		}
 		switch args[1] {
 		case "map":
@@ -583,6 +589,8 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 			return retarget_duo_command(s, args[2:])
 		case "smart-port":
 			return retarget_smartport_command(s, args[2:])
+		case "stock":
+			return retarget_stock_command(s, args[2:])
 		}
 		return usage_error(fmt.tprintf("unknown retarget command '%s'", args[1]))
 	case "rig":

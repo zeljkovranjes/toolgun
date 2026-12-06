@@ -57,6 +57,30 @@ Smartport_Request :: struct {
 	// Target bones for roles the mapping misses.
 	roles:   map[domain.Role]string,
 	engine:  string,
+	// The clips an Add port takes (--only, --exclude), and whether it keeps
+	// one of each set of duplicate clips (--dedupe).
+	choice:  domain.Clip_Choice,
+	dedupe:  bool,
+	// On (--proportion-trick on): reference the source's clips when the
+	// skeletons match instead of copying them. Off by default.
+	proportions: Smartport_Proportions,
+}
+
+// The proportion trick: a target on the source's skeleton (bones matched by
+// name, rests alike) plays the source's own clips, referenced, with its
+// proportions layered over them (AnimGraph1: the source's animation list as
+// prefabs with a proportions delta layered on each sequence; AnimGraph2: the
+// source's .ag with an additive proportions pose over its output), instead of
+// a copy of every clip.
+Smartport_Proportions :: enum u8 {
+	Off,
+	On,
+}
+
+// A clip the duplicate check found holding the same motion as an earlier one.
+Smartport_Duplicate :: struct {
+	clip, of: string,
+	kind:     domain.Dup_Kind,
 }
 
 Smartport_Stage :: enum u8 {
@@ -111,6 +135,14 @@ Smartport_Result :: struct {
 	// Add: the clips the selector offers and its parameter.
 	clips:        []domain.Smartport_Clip,
 	parameter:    string,
+	// Clips played through the proportions layer, referenced (none copied),
+	// and the layer's clip ("" when the trick was not used).
+	referenced:   int,
+	proportions:  string,
+	// Clips holding the same motion as another, and those left out (by the
+	// choice or --dedupe).
+	duplicates:   []Smartport_Duplicate,
+	left_out:     []string,
 	warnings:     []string,
 	// Wall time per stage, then the work each kind of step took summed over
 	// every thread (more than the wall time when clips run in parallel).
@@ -642,12 +674,43 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 		return {}, "Cancelled."
 	}
 	lap(&timings, &phase, "fit rig")
+	if request.mode == .Setup && (domain.clip_choice_any(request.choice) || request.dedupe) {
+		return {}, "Use the source's setup ports every clip its graph plays: --only, --exclude and --dedupe choose the clips a port adds (--mode add)."
+	}
+	trick := smartport_trick(&files, request, source_file, string(target_bytes), &m, rig, source, target, source_graph2, graph2, &warnings)
+
+	// Duplicates among the source's sequences, and the ones an Add port
+	// leaves out: not chosen, or a later duplicate with --dedupe; never a
+	// hidden helper or one another sequence names.
+	duplicates := make([dynamic]Smartport_Duplicate)
+	left_out := make([dynamic]string)
+	hidden := make([]bool, len(m.animations), context.temp_allocator)
+	for a, i in m.animations {
+		hidden[i] = a.hidden || a.worldspace
+	}
+	sequence_of := smartport_duplicates(smartport_sequence_dups(s, &m, &source, &keep), &duplicates, hidden)
+	lap(&timings, &phase, "duplicate check")
+	recovered := resource.recover_model(&m)
+	recovered_text := kv3.write_document(recovered.vmdl, .Six_Decimals)
+	drop := make([]bool, len(m.animations))
+	dropped := make(map[string]bool, 16, context.temp_allocator)
+	if request.mode == .Add {
+		for a, i in m.animations {
+			if hidden[i] || (domain.clip_chosen(request.choice, a.name) && !(request.dedupe && sequence_of[i] >= 0)) {
+				continue
+			}
+			if strings.count(recovered_text, fmt.tprintf("\"%s\"", a.name)) <= 1 {
+				drop[i] = true
+				dropped[strings.to_lower(a.name, context.temp_allocator)] = true
+				append(&left_out, a.name)
+			}
+		}
+	}
 
 	// The source's ModelDoc and its clips, retargeted, in the new folder, a
-	// clip per thread.
+	// clip per thread; none when the trick references them.
 	set_stage(progress, .Clips, len(m.animations))
 	started = true
-	recovered := resource.recover_model(&m)
 	rebase := make(map[string]string)
 	written := make([dynamic]string)
 	clips := make([dynamic]domain.Smartport_Clip)
@@ -669,49 +732,82 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 		assets:   string,
 		files:    []string,
 		out:      []Written_Clip,
+		drop:     []bool,
 		progress: ^Smartport_Progress,
 		clock:    ^Smartport_Clock,
 		keep:     ^Smartport_Keep,
 	}
-	job := Sequences{s, &m, rig, units, assets, sequence_assets, make([]Written_Clip, len(m.animations)), progress, &clock, &keep}
-	smartport_parallel(s, len(m.animations), &job, proc(data: rawptr, i: int) {
-		j := (^Sequences)(data)
-		if sync_cancelled(j.progress) {
-			j.out[i].error = "Cancelled."
-			return
-		}
-		out := write_clip(j.s, j.m, j.m.animations[i], j.rig, j.units, join({j.assets, j.files[i]}), j.clock)
-		if out.error != "" {
-			out.error = keep_string(j.keep, out.error)
-		}
-		j.out[i] = out
-		sync_add_done(j.progress)
-	})
+	job := Sequences{s, &m, rig, units, assets, sequence_assets, make([]Written_Clip, len(m.animations)), drop, progress, &clock, &keep}
+	if !trick.ag1 {
+		smartport_parallel(s, len(m.animations), &job, proc(data: rawptr, i: int) {
+			j := (^Sequences)(data)
+			if j.drop[i] {
+				return
+			}
+			if sync_cancelled(j.progress) {
+				j.out[i].error = "Cancelled."
+				return
+			}
+			out := write_clip(j.s, j.m, j.m.animations[i], j.rig, j.units, join({j.assets, j.files[i]}), j.clock)
+			if out.error != "" {
+				out.error = keep_string(j.keep, out.error)
+			}
+			j.out[i] = out
+			sync_add_done(j.progress)
+		})
+	}
 	for a, i in m.animations {
+		if drop[i] {
+			continue
+		}
+		if trick.ag1 {
+			sequence_additive[i] = a.delta
+			append(&clips, domain.Smartport_Clip{a.name, a.looping, a.delta, hidden[i]})
+			continue
+		}
 		if job.out[i].error != "" {
 			return {}, job.out[i].error
 		}
 		sequence_additive[i] = job.out[i].additive
 		append(&written, sequence_assets[i])
-		append(&clips, domain.Smartport_Clip{a.name, a.looping, job.out[i].additive, a.hidden || a.worldspace})
+		append(&clips, domain.Smartport_Clip{a.name, a.looping, job.out[i].additive, hidden[i]})
 	}
 	lap(&timings, &phase, "sequences")
 	// The recovered text as the library reads it back: six decimals.
-	source_doc, source_doc_error := kv3.parse_document(kv3.write_document(recovered.vmdl, .Six_Decimals))
+	source_doc, source_doc_error := kv3.parse_document(recovered_text)
 	if source_doc_error != "" {
 		return {}, source_doc_error
+	}
+	if len(dropped) > 0 {
+		smartport_drop_sequences(&source_doc, dropped)
 	}
 	domain.smartport_rebase(&source_doc.root, rebase, true)
 	domain.smartport_to_source_units(&source_doc.root, units)
 	reader := ag2_reader_make(&files, &keep, &clock)
 	defer ag2_reader_destroy(&reader)
-	if request.mode == .Add && source_graph2 != "" {
-		// The clips an AnimGraph2 source's graph plays join its sequences.
-		e := smartport_graph2_sequences(&reader, graph2, &source_doc, assets, data_folder, rig, source, rig != nil ? rig.target : target, units, &clips, &written, progress)
-		if e != "" {
-			return {}, e
+	if source_graph2 != "" {
+		// The graph's clips in the duplicate check; an Add port leaves out
+		// those not chosen and, with --dedupe, later duplicates.
+		animations := domain.animgraph2_animations(graph2)
+		of := smartport_duplicates(ag2_dups(&reader, animations), &duplicates)
+		lap(&timings, &phase, "AnimGraph2 duplicate check")
+		if request.mode == .Add {
+			chosen := make([dynamic]string, context.temp_allocator)
+			for animation, i in animations {
+				stem := domain.animgraph2_animation_stem(animation)
+				if domain.clip_chosen(request.choice, stem, animation) && !(request.dedupe && of[i] >= 0) {
+					append(&chosen, animation)
+				} else {
+					append(&left_out, stem)
+				}
+			}
+			// The clips an AnimGraph2 source's graph plays join its sequences.
+			e := smartport_graph2_sequences(&reader, graph2, chosen[:], &source_doc, assets, data_folder, rig, source, rig != nil ? rig.target : target, units, &clips, &written, progress)
+			if e != "" {
+				return {}, e
+			}
+			lap(&timings, &phase, "AnimGraph2 clips")
 		}
-		lap(&timings, &phase, "AnimGraph2 clips")
 	}
 
 	set_stage(progress, .Graph)
@@ -732,6 +828,8 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 		return {}, apply_error
 	}
 	outputs := make(map[string]kv3.Document)
+	referenced := 0
+	proportions := ""
 	parameter := ""
 	playable := make([dynamic]domain.Smartport_Clip)
 	if request.mode == .Setup {
@@ -767,15 +865,34 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 			outputs[graph_path] = copied
 		}
 		if source_graph2 != "" {
-			// The source's .ag, rebased onto a skeleton and clips made for the target.
 			lap(&timings, &phase, "model and graph")
 			graph2_path = o.graph2_path
-			e := smartport_port_graph2(&reader, &m, graph2, &vmdl, assets, model_path, data_folder, o.name, graph2_path, rig, source, target, units, sequence_additive, &written, progress, &timings)
-			if e != "" {
-				return {}, e
+			if trick.ag2 {
+				// The source's .ag and clips, referenced, with the target's
+				// proportions layered over them.
+				count, layer, e := smartport_reference_graph2(&files, graph2, assets, model_path, data_folder, graph2_path, target, &written)
+				if e != "" {
+					return {}, e
+				}
+				referenced += count
+				proportions = layer
+				lap(&timings, &phase, "AnimGraph2 proportions layer")
+			} else {
+				// The source's .ag, rebased onto a skeleton and clips made for the target.
+				e := smartport_port_graph2(&reader, &m, graph2, &vmdl, assets, model_path, data_folder, o.name, graph2_path, rig, source, target, units, sequence_additive, &written, progress, &timings)
+				if e != "" {
+					return {}, e
+				}
 			}
 			phase = time.tick_now()
 			kv3.set(domain.vmdl_root(&vmdl), domain.ANIMGRAPH2_VMDL_KEY, kv3.make_string(graph2_path))
+		}
+		if trick.ag1 {
+			// The sequences come back referenced, through the source's
+			// animation list, once the model is written.
+			if list := domain.vmdl_list(&vmdl, "AnimationList"); list != nil {
+				kv3.set(list, "children", kv3.make_array())
+			}
 		}
 		if !has_graph {
 			// An AnimGraph2 source without an AnimGraph1 graph leaves none.
@@ -833,8 +950,25 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 		return {}, fmt.aprintf("cannot write %s", model_file)
 	}
 	append(&written, model_path)
-	slice.sort(written[:])
 	lap(&timings, &phase, "model and graph")
+	sequences := domain.smartport_sequences(vmdl)
+	if trick.ag1 {
+		count, layer, e := smartport_reference_sequences(s, assets, model_file, trick.source_vmdl, request.engine, &written)
+		if e != "" {
+			return {}, e
+		}
+		referenced += count
+		if proportions == "" {
+			proportions = layer
+		}
+		names := make([]string, len(m.animations))
+		for a, i in m.animations {
+			names[i] = a.name
+		}
+		sequences = names
+		lap(&timings, &phase, "AnimGraph1 proportions layer")
+	}
+	slice.sort(written[:])
 	for work in Smartport_Work {
 		if ns := clock.work[work]; ns > 0 {
 			append(&timings, Smartport_Timing{SMARTPORT_WORK_TEXT[work], time.duration_seconds(time.Duration(ns))})
@@ -847,11 +981,15 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 		graph_path   = request.mode == .Add && target_graph2 != "" ? "" : graph_path,
 		graph2_path  = graph2_path,
 		files        = written[:],
-		sequences    = domain.smartport_sequences(vmdl),
+		sequences    = sequences,
 		retargeted   = rig != nil,
 		motion_scale = rig != nil ? rig.motion_scale : 1,
 		clips        = playable[:],
 		parameter    = parameter,
+		referenced   = referenced,
+		proportions  = proportions,
+		duplicates   = duplicates[:],
+		left_out     = left_out[:],
 		warnings     = warnings[:],
 		timings      = timings[:],
 	}

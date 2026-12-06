@@ -6,6 +6,7 @@ import "core:strings"
 
 import sdl "vendor:sdl3"
 
+import "../domain"
 import "../presenters"
 import "../usecases"
 import clay "../vendor/clay"
@@ -26,6 +27,12 @@ Smart_Port :: struct {
 	checked: string,
 	problem: string,
 	systems: [2]string,
+	// The clips an Add port takes (ticked in the stock picker; every one
+	// when empty), whether it keeps one of each duplicate, and whether the
+	// proportion trick may reference the source's clips.
+	only:        [dynamic]string,
+	dedupe:      bool,
+	trick:       bool,
 }
 
 Smartport_Field :: enum {
@@ -129,6 +136,9 @@ smartport_request :: proc() -> usecases.Smartport_Request {
 		folder = strings.trim_space(field_text(&p.fields[.Folder])),
 		name   = strings.trim_space(field_text(&p.fields[.Name])),
 		engine = engine.path,
+		choice = p.mode == 1 ? domain.Clip_Choice{only = p.only[:]} : domain.Clip_Choice{},
+		dedupe = p.mode == 1 && p.dedupe,
+		proportions = p.trick ? .On : .Off,
 	}
 }
 
@@ -164,6 +174,9 @@ smartport_go :: proc() {
 		folder = job_text(job, r.folder),
 		name   = job_text(job, r.name),
 		engine = job_text(job, r.engine),
+		choice = {only = job_strings(job, r.choice.only)},
+		dedupe = r.dedupe,
+		proportions = r.proportions,
 	}
 	p.job = job_go(job)
 }
@@ -250,7 +263,20 @@ smartport_outcome :: proc() {
 	if r.graph2_path != "" {
 		append(&rows, []string{"AnimGraph2", r.graph2_path})
 	}
-	append(&rows, []string{"Clips", r.retargeted ? fmt.tprintf("retargeted, motion scaled by %.3f", r.motion_scale) : "copied (the skeletons match)"})
+	clips_text := "copied (the skeletons match)"
+	switch {
+	case r.retargeted:
+		clips_text = fmt.tprintf("retargeted, motion scaled by %.3f", r.motion_scale)
+	case r.referenced > 0:
+		clips_text = fmt.tprintf("%d referenced through the proportions layer, none copied", r.referenced)
+	}
+	append(&rows, []string{"Clips", clips_text})
+	if r.proportions != "" {
+		append(&rows, []string{"Proportions", r.proportions})
+	}
+	if len(r.left_out) > 0 {
+		append(&rows, []string{"Left out", presenters.plural(len(r.left_out), "clip", "clips")})
+	}
 	append(&rows, []string{"Sequences", fmt.tprintf("%d", len(r.sequences))})
 	append(&rows, []string{"Files", fmt.tprintf("%d", len(r.files))})
 	if job.smartport_request.mode == .Add {
@@ -261,6 +287,21 @@ smartport_outcome :: proc() {
 		if banner(.Warning) {
 			glyph(.Warning)
 			body(w)
+		}
+	}
+	if len(r.duplicates) > 0 {
+		if banner(.Warning) {
+			glyph(.Warning)
+			if column(SPACE_1) {
+				body(fmt.tprintf("%s hold the same motion as another clip:", presenters.plural(len(r.duplicates), "clip", "clips")))
+				for d, k in r.duplicates {
+					if k == 8 {
+						muted(fmt.tprintf("and %d more", len(r.duplicates) - 8), SIZE_SMALL)
+						break
+					}
+					muted(fmt.tprintf("%s is a %s of %s", d.clip, domain.DUP_KIND_TEXT[d.kind], d.of), SIZE_SMALL)
+				}
+			}
 		}
 	}
 	if row() {
@@ -350,6 +391,16 @@ smartport_output :: proc(running: bool) {
 			_ = field(SMARTPORT_FIELD_IDS[.Name], &p.fields[.Name], "ported_character")
 		}
 	}
+	if row(SPACE_3) {
+		_ = checkbox("smart-port-trick", &p.trick)
+		muted("Reference the source's clips when the skeletons match (the proportion trick)", SIZE_SMALL)
+	}
+	if p.mode == 1 {
+		if row(SPACE_3) {
+			_ = checkbox("smart-port-dedupe", &p.dedupe)
+			muted(len(p.only) > 0 ? fmt.tprintf("Keep one of each duplicate clip · %d clips ticked in the stock picker", len(p.only)) : "Keep one of each duplicate clip", SIZE_SMALL)
+		}
+	}
 	r := smartport_request()
 	if assets, _, ok := usecases.smartport_asset_path(r.target); ok && r.folder != "" && r.name != "" {
 		muted(fmt.tprintf("Creates %s/%s/%s.vmdl and its data in %s_smart_port beside it. Nothing existing is changed.", assets, r.folder, r.name, r.name), SIZE_SMALL)
@@ -362,6 +413,15 @@ smartport_output :: proc(running: bool) {
 		append(&args, "--graph", r.graph)
 	}
 	append(&args, "--target", r.target, "--mode", r.mode == .Add ? "add" : "setup", "--to", r.folder, "--name", r.name)
+	if len(r.choice.only) > 0 {
+		append(&args, "--only", strings.join(r.choice.only, ","))
+	}
+	if r.dedupe {
+		append(&args, "--dedupe")
+	}
+	if r.proportions == .On {
+		append(&args, "--proportion-trick", "on")
+	}
 	command_line("smart-port-command", presenters.toolgun_command(..args[:]))
 }
 
