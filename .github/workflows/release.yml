@@ -93,9 +93,20 @@ jobs:
           sudo cmake --install "$RUNNER_TEMP/sdl-build" --prefix /usr/local
           sudo ldconfig
 
+      # SDL3 is built for macOS 11, the oldest Odin builds for, into
+      # /opt/homebrew/lib, where Odin links it from; toolgun-gui finds the copy
+      # bundled beside it through its @executable_path rpath.
       - name: Install SDL3 (macOS)
         if: runner.os == 'macOS'
-        run: brew install sdl3
+        run: |
+          echo MACOSX_DEPLOYMENT_TARGET=11.0 >>"$GITHUB_ENV"
+          gh release download "release-$SDL_VERSION" -R libsdl-org/SDL -p "SDL3-$SDL_VERSION.tar.gz" -D "$RUNNER_TEMP"
+          tar -xzf "$RUNNER_TEMP/SDL3-$SDL_VERSION.tar.gz" -C "$RUNNER_TEMP"
+          cmake -S "$RUNNER_TEMP/SDL3-$SDL_VERSION" -B "$RUNNER_TEMP/sdl-build" \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
+          cmake --build "$RUNNER_TEMP/sdl-build" --parallel
+          cmake --install "$RUNNER_TEMP/sdl-build" --prefix /opt/homebrew
 
       # Odin's Windows release has SDL3.lib to link with; the DLL comes from
       # SDL's own release.
@@ -129,10 +140,13 @@ jobs:
             ;;
           macOS)
             sdl=$(otool -L "$pkg/toolgun-gui" | awk '/libSDL3/ { print $1 }')
-            cp -L "$sdl" "$pkg/libSDL3.0.dylib"
+            cp -L /opt/homebrew/lib/libSDL3.0.dylib "$pkg/libSDL3.0.dylib"
             chmod u+w "$pkg/libSDL3.0.dylib"
             install_name_tool -id @rpath/libSDL3.0.dylib "$pkg/libSDL3.0.dylib"
-            install_name_tool -change "$sdl" @rpath/libSDL3.0.dylib -add_rpath @executable_path "$pkg/toolgun-gui"
+            if [ "$sdl" != @rpath/libSDL3.0.dylib ]; then
+              install_name_tool -change "$sdl" @rpath/libSDL3.0.dylib "$pkg/toolgun-gui"
+            fi
+            install_name_tool -add_rpath @executable_path "$pkg/toolgun-gui"
             codesign --force --sign - "$pkg/libSDL3.0.dylib" "$pkg/toolgun-gui"
             otool -L "$pkg/toolgun-gui" "$pkg/libSDL3.0.dylib"
             ! otool -L "$pkg/toolgun-gui" "$pkg/libSDL3.0.dylib" | grep -q /opt/homebrew
