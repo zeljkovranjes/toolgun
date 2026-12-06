@@ -53,14 +53,19 @@ set_outcome :: proc(p: ^Setup_Progress, index: int, outcome: Setup_Outcome) {
 }
 
 // The plan for a route on this machine, with what each step's check finds
-// now. A Fix without an install is the Steam route.
+// now. A Fix without an install is the Steam route, whose steps follow the
+// build Steam installed, if it has.
 setup_plan :: proc(s: Services, options: Setup_Options, allocator := context.allocator) -> domain.Setup_Plan {
 	context.allocator = allocator
 	route := options.route
 	if _, has := options.engine.?; route == .Fix && !has {
 		route = .Steam
 	}
-	list := domain.setup_kinds(route, ODIN_OS, options.engine)
+	installed := options.engine
+	if route == .Steam && ODIN_OS == .Linux {
+		installed = steam_engine(s)
+	}
+	list := domain.setup_kinds(route, ODIN_OS, installed)
 	kinds: domain.Setup_Kinds
 	for kind in list {
 		kinds += {kind}
@@ -935,6 +940,12 @@ setup_engine :: proc(s: Services, f: domain.Setup_Facts, options: Setup_Options)
 		}
 		return nil
 	}
+	return steam_engine(s)
+}
+
+// s&box as Steam installed it, if it has.
+@(private = "file")
+steam_engine :: proc(s: Services) -> Maybe(domain.Engine) {
 	for install in steam_installs(s) {
 		lookup := find_engines(s, install, false, false)
 		if len(lookup.installs) > 0 {

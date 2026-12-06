@@ -50,6 +50,7 @@ App :: struct {
 	godot:      Godot_State,
 	asset_check: Asset_Check_State,
 	shader:     Shader_State,
+	face:       Face_State,
 	setup:      Setup_Modal,
 	hook:       Hook_State,
 	// The window's own settings, apart from the CLI's (rule CL6).
@@ -86,7 +87,7 @@ app_busy :: proc() -> bool {
 		app.setup.running,
 		app.doctor.move_plan,
 		app.doctor.moving,
-	) || retarget_busy() || rigger_busy() || arm_busy() || weapon_busy() || ragdoll_busy() || lod_busy() || material_busy() || unity_busy() || unreal_busy() || godot_busy() || asset_check_busy() || shader_busy()
+	) || retarget_busy() || rigger_busy() || arm_busy() || weapon_busy() || ragdoll_busy() || lod_busy() || material_busy() || unity_busy() || unreal_busy() || godot_busy() || asset_check_busy() || shader_busy() || face_busy()
 }
 
 app_frame :: proc() {
@@ -294,9 +295,10 @@ Dialog :: enum {
 	// The rigger's character file, and the folder it saves to.
 	Rigger_File,
 	Rigger_Folder,
-	// Smart Port's source model and target character.
+	// Smart Port's source model, its graph and the target character.
 	Smartport_Source,
 	Smartport_Target,
+	Smartport_Graph,
 	// The Arm Retargeter: source files (several at once), a custom target
 	// model or FBX of hands, a model to add to, the project, a weapon model.
 	Arm_Sources,
@@ -340,6 +342,11 @@ Dialog :: enum {
 	// Shader quality: the shader, and the project its C# goes into.
 	Shader_File,
 	Shader_Project,
+	// Face shapes: the head with shapes, the head to give them to, the new
+	// model to write.
+	Face_Source,
+	Face_Target,
+	Face_Output,
 }
 
 @(private = "file")
@@ -370,6 +377,7 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		{name = "All files", pattern = "*"},
 	}
 	@(static) any_model := [2]sdl.DialogFileFilter{{name = "s&box model, editable or compiled", pattern = "vmdl;vmdl_c"}, {name = "All files", pattern = "*"}}
+	@(static) graph := [2]sdl.DialogFileFilter{{name = "Animation graph (AnimGraph2 .ag, AnimGraph1 .vanmgrph)", pattern = "ag;vanmgrph"}, {name = "All files", pattern = "*"}}
 	@(static) arm_sources := [2]sdl.DialogFileFilter{{name = "First-person animation (FBX) or weapon model (VMDL)", pattern = "fbx;vmdl;vmdl_c"}, {name = "All files", pattern = "*"}}
 	@(static) fbx := [1]sdl.DialogFileFilter{{name = "FBX", pattern = "fbx"}}
 	@(static) weapon := [1]sdl.DialogFileFilter{{name = "Weapon model (VMDL or FBX)", pattern = "vmdl;vmdl_c;fbx"}}
@@ -411,12 +419,16 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		filters = godot[:]
 	case .Shader_File:
 		filters = shaders[:]
+	case .Face_Source, .Face_Target:
+		filters = face_heads[:]
 	case .Retarget_Source, .Retarget_Target, .Retarget_Batch:
 		filters = animation[:]
 	case .Retarget_Output, .Smartport_Target:
 		filters = model[:]
 	case .Smartport_Source:
 		filters = any_model[:]
+	case .Smartport_Graph:
+		filters = graph[:]
 	case .Retarget_Toyxyz_Import:
 		filters = toyxyz_mapping_filter[:]
 	case .Rigger_File:
@@ -442,7 +454,7 @@ dialog_save_file :: proc(purpose: Dialog) {
 		filters = toyxyz_mapping_filter[:]
 	case .Ragdoll_Output:
 		filters = vmdl_filter[:]
-	case .Lod_Output:
+	case .Lod_Output, .Face_Output:
 		filters = vmdl_filter[:]
 	}
 	sdl.ShowSaveFileDialog(dialog_done, rawptr(uintptr(purpose)), ui.window, raw_data(filters), i32(len(filters)), nil)
@@ -509,7 +521,7 @@ dialog_collect :: proc() {
 		toyxyz_dialog_answer(answer.purpose, path)
 	case .Rigger_File, .Rigger_Folder:
 		rigger_dialog_answer(answer.purpose, path)
-	case .Smartport_Source, .Smartport_Target:
+	case .Smartport_Source, .Smartport_Target, .Smartport_Graph:
 		smartport_dialog_answer(answer.purpose, path)
 	case .Arm_Sources, .Arm_Target_Model, .Arm_Target_Hands, .Arm_Output, .Arm_Project, .Arm_Weapon:
 		arm_dialog_answer(answer.purpose, answer.paths)
@@ -531,6 +543,8 @@ dialog_collect :: proc() {
 		asset_check_dialog_answer(answer.purpose, path)
 	case .Shader_File, .Shader_Project:
 		shader_dialog_answer(answer.purpose, answer.paths)
+	case .Face_Source, .Face_Target, .Face_Output:
+		face_dialog_answer(answer.purpose, path)
 	}
 	// The answer may be for another window than the one drawing this frame.
 	for &w in windows {

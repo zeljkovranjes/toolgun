@@ -13,6 +13,10 @@ namespace Toolgun.Hook.Speed;
 /// one compacting collection of the whole .NET heap, and on Linux glibc's malloc_trim. The
 /// collection stops the program while it runs, so it runs while the loading window is still
 /// up: the user is waiting then anyway, and the editor never stutters under their hands.
+///
+/// It runs when memory is short too, though then it reads the swapped heap back: left out on
+/// picasso with 8 GB for the editor, the full collection came during Play instead, which then
+/// read 13 GB back from swap rather than 4 GB and took 83 s to start instead of 57.
 /// </summary>
 internal static class Trim
 {

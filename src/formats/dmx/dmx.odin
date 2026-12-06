@@ -1105,6 +1105,30 @@ read_mesh :: proc(shape: Shape, joint_bone: []int, materials: ^[dynamic]model.Ma
 	}
 	mesh.indices = indices[:]
 	mesh.parts = parts[:]
+	// Delta states (flex shapes): offsets of some of the base state's
+	// positions, by index into its position data.
+	morphs := make([dynamic]model.Morph)
+	for delta in elements_of(get(shape.mesh, "deltaStates")) {
+		values := floats_of(get(delta, "position$0"))
+		delta_index := ints_of(get(delta, "position$0Indices"))
+		if len(values) < 3 || len(delta_index) == 0 {
+			continue
+		}
+		per_position := make([][3]f32, vertex_count, context.temp_allocator)
+		for k in 0 ..< min(len(delta_index), len(values) / 3) {
+			if p := int(delta_index[k]); p >= 0 && p < vertex_count {
+				per_position[p] = {values[k * 3], values[k * 3 + 1], values[k * 3 + 2]}
+			}
+		}
+		deltas := make([][3]f32, corners)
+		for c in 0 ..< corners {
+			if pi := int(position_index[c]); pi >= 0 && pi < vertex_count {
+				deltas[c] = model.rotate(shape.world.rotation, shape.world.scale * per_position[pi])
+			}
+		}
+		append(&morphs, model.Morph{name = strings.clone(delta.name), deltas = deltas})
+	}
+	mesh.morphs = morphs[:]
 	return mesh, len(indices) > 0
 }
 

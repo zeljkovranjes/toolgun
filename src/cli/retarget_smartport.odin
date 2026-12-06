@@ -9,10 +9,10 @@ import "../usecases"
 
 // toolgun retarget smart-port --source MODEL --target VMDL --mode setup|add
 // --to DIR --name NAME [--graph PATH] [--keep LIST] [--role ROLE=BONE,...]
-// [--root DIR,...] [--engine DIR]: brings a model's animation setup to another
-// character as a new model, leaving both as they were.
+// [--root DIR,...] [--engine DIR] [--timing]: brings a model's animation
+// setup to another character as a new model, leaving both as they were.
 retarget_smartport_command :: proc(s: usecases.Services, args: []string) -> int {
-	parsed, error, ok := parse_arguments(args, {"source", "target", "mode", "to", "name", "graph", "keep", "role", "root", "engine"}, 0)
+	parsed, error, ok := parse_arguments(args, {"source", "target", "mode", "to", "name", "graph", "keep", "role", "root", "engine"}, 0, {"timing"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -75,7 +75,12 @@ retarget_smartport_command :: proc(s: usecases.Services, args: []string) -> int 
 	}
 	fmt.printfln("Created %s", result.model_file)
 	fmt.printfln("  model:        %s", result.model_path)
-	fmt.printfln("  graph:        %s", result.graph_path)
+	if result.graph_path != "" {
+		fmt.printfln("  graph:        %s", result.graph_path)
+	}
+	if result.graph2_path != "" {
+		fmt.printfln("  AnimGraph2:   %s", result.graph2_path)
+	}
 	if result.retargeted {
 		fmt.printfln("  clips:        retargeted, motion scaled by %.3f", result.motion_scale)
 	} else {
@@ -95,6 +100,11 @@ retarget_smartport_command :: proc(s: usecases.Services, args: []string) -> int 
 	fmt.printfln("  bones:        %d of the source's, %d of them onto target bones of another name", len(result.bone_map), renamed)
 	for w in result.warnings {
 		fmt.printfln("warning: %s", w)
+	}
+	if _, timing := parsed.flags["timing"]; timing {
+		for t in result.timings {
+			fmt.printfln("timing %-36s %.2f s", t.stage, t.seconds)
+		}
 	}
 	return EXIT_OK
 }

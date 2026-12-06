@@ -3,6 +3,7 @@ package domain
 import "base:runtime"
 import "core:fmt"
 import "core:path/filepath"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 
@@ -689,13 +690,17 @@ Setup_Facts :: struct {
 	stamp:            string,
 }
 
-// The steps of a route on a host. Fix takes the steps for the install's kind.
+// The steps of a route on a host. Fix takes the steps for the install's kind,
+// and so does Steam on Linux: Steam installs the native build there, while an
+// install that is the Windows build runs under Proton.
 setup_kinds :: proc(route: Setup_Route, host: runtime.Odin_OS_Type, engine: Maybe(Engine)) -> []Setup_Step_Kind {
-	@(static) steam_linux := [?]Setup_Step_Kind{.Steam_Installed, .Proton, .Dotnet_Variables, .Steam_Session, .Vulkan, .Install_Game, .Install_Editor, .Use_Install, .Shader_Notice}
+	@(static) steam_linux := [?]Setup_Step_Kind{.Steam_Installed, .Steam_Session, .Vulkan, .Install_Game, .Use_Install, .Shader_Notice}
+	@(static) steam_proton := [?]Setup_Step_Kind{.Steam_Installed, .Proton, .Dotnet_Variables, .Steam_Session, .Vulkan, .Install_Game, .Install_Editor, .Use_Install, .Shader_Notice}
 	@(static) steam_windows := [?]Setup_Step_Kind{.Steam_Installed, .Install_Game, .Install_Editor, .Use_Install}
 	@(static) mac := [?]Setup_Step_Kind{.Mac_Memory, .Mac_Unlocked, .Rosetta, .Wine, .Wine_Prefix, .Wine_Steam, .Wine_Bootstrap, .Web_Helper, .Wine_Sign_In, .Install_Game, .Wine_Dotnet, .Mac_Hook, .Use_Install, .Shader_Notice}
 	@(static) source := [?]Setup_Step_Kind{.Git, .Clone, .Dotnet_Sdk, .Dotnet_Root, .Build, .Native_Runs, .Vulkan, .Use_Install}
 	@(static) fix_proton := [?]Setup_Step_Kind{.Proton, .Dotnet_Variables, .Steam_Session, .Vulkan, .Install_Editor, .Slow_Mount, .Shader_Notice}
+	@(static) fix_steam_native := [?]Setup_Step_Kind{.Steam_Session, .Vulkan, .Slow_Mount}
 	@(static) fix_native := [?]Setup_Step_Kind{.Dotnet_Sdk, .Dotnet_Root, .Native_Runs, .Vulkan, .Slow_Mount}
 	@(static) fix_windows := [?]Setup_Step_Kind{.Install_Editor}
 
@@ -712,17 +717,26 @@ setup_kinds :: proc(route: Setup_Route, host: runtime.Odin_OS_Type, engine: Mayb
 		if !has_engine {
 			break
 		}
-		switch {
-		case host == .Windows:
+		if host == .Windows {
 			return strings.contains(installed.path, "steamapps") ? fix_windows[:] : nil
-		case is_windows_build(installed):
+		}
+		switch engine_build(installed) {
+		case .Windows:
 			return fix_proton[:]
-		case:
+		case .Native_Steam:
+			return fix_steam_native[:]
+		case .Native_Source:
 			return fix_native[:]
 		}
 	case .Steam:
 	}
-	return host == .Windows ? steam_windows[:] : steam_linux[:]
+	switch {
+	case host == .Windows:
+		return steam_windows[:]
+	case has_engine && is_windows_build(installed):
+		return steam_proton[:]
+	}
+	return steam_linux[:]
 }
 
 // The plan for a route, its steps given (setup_kinds), from what the facts
@@ -751,9 +765,12 @@ setup_plan :: proc(facts: Setup_Facts, route: Setup_Route, kinds: []Setup_Step_K
 	case facts.host == .Windows:
 		plan.title = "Install s&box through Steam"
 		plan.note = "Steam installs s&box and its editor; toolgun follows the downloads and uses the install."
+	case slice.contains(kinds, Setup_Step_Kind.Proton):
+		plan.title = "Install s&box through Steam"
+		plan.note = "s&box is installed here as the Windows build, which Steam runs with Proton. toolgun sets Proton for s&box and its editor, keeps .NET settings meant for Linux away from it, checks Vulkan, and follows Steam's downloads. Steam is closed while its settings change, and started again."
 	case:
 		plan.title = "Install s&box through Steam"
-		plan.note = "s&box on Linux is the Windows build, which Steam runs with Proton. toolgun sets Proton for s&box and its editor, keeps .NET settings meant for Linux away from it, checks Vulkan, and follows Steam's downloads. Steam is closed while its settings change, and started again."
+		plan.note = "Steam installs s&box's native Linux build. toolgun checks Vulkan and the environment Steam runs in, follows Steam's downloads and uses the install."
 	}
 	return
 }
@@ -781,7 +798,7 @@ setup_step_text :: proc(kind: Setup_Step_Kind) -> (title, detail, checks: string
 	case .Steam_Installed:
 		return "Steam is installed and logged in", "Steam installs s&box and keeps it up to date.", "a Steam folder with a logged-in user (userdata), or a steam program"
 	case .Proton:
-		return "Proton for s&box and its editor", "s&box has no Linux build on Steam: Steam runs its Windows build with Proton, which must be 9 or newer.", "CompatToolMapping of apps " + STEAM_APP_ID + " and " + STEAM_EDITOR_APP_ID + " in Steam's config.vdf"
+		return "Proton for s&box and its editor", "This s&box is the Windows build, which Steam runs with Proton: it must be 9 or newer.", "CompatToolMapping of apps " + STEAM_APP_ID + " and " + STEAM_EDITOR_APP_ID + " in Steam's config.vdf"
 	case .Dotnet_Variables:
 		return ".NET settings stay out of s&box", "DOTNET_ROOT or DOTNET_ROOT_X64 set to a Linux folder (a .NET SDK in ~/.dotnet) reaches s&box under Proton, whose sbox-dev.exe then stops with \"You must install .NET Desktop Runtime\".", "where the variables are set, and the launch options of both apps"
 	case .Steam_Session:

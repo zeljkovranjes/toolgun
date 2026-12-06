@@ -30,10 +30,11 @@ Compile_Outcome :: struct {
 
 // Compiles assets (absolute files) with the engine: through the editor
 // when it has the project open (its MCP, through sbox-cli), else with the
-// install's content worker, several at once. The Windows build's programs
-// run in toolgun's Wine on a Mac and in the editor's Proton prefix on Linux,
-// with paths in Windows form. compiler names the one used; error says why
-// none could run.
+// install's content worker, several at once. Steam's native build ships them
+// as .NET assemblies, run with a dotnet. The Windows build's programs run in
+// toolgun's Wine on a Mac and in the editor's Proton prefix on Linux, with
+// paths in Windows form. compiler names the one used; error says why none
+// could run.
 asset_compile :: proc(s: Services, engine, project_dir: string, settings: domain.Project_Settings, roots: []ac.Root, files: []string, threads: int, progress: ^Progress) -> (compiler: string, results: []Compile_Outcome, error: string) {
 	if engine == "" {
 		return "", nil, "no s&box install: nothing to compile with"
@@ -41,10 +42,19 @@ asset_compile :: proc(s: Services, engine, project_dir: string, settings: domain
 	managed := join({engine, "bin", "managed"}, context.temp_allocator)
 	// The native build's programs, else the Windows build's through a Wine.
 	program :: proc(s: Services, engine, managed, name: string) -> (command: []string, wine: bool, problem: string) {
-		if ODIN_OS != .Windows {
+		if ODIN_OS != .Windows && s.files.kind(join({engine, "sbox"}, context.temp_allocator)) == .File {
 			if native := join({managed, name}, context.temp_allocator); s.files.kind(native) == .File {
 				return slice.clone([]string{native}, context.temp_allocator), false, ""
 			}
+			assembly := join({managed, strings.concatenate({name, ".dll"}, context.temp_allocator)}, context.temp_allocator)
+			if s.files.kind(assembly) != .File {
+				return nil, false, fmt.tprintf("%s has no %s", engine, name)
+			}
+			dotnet := dotnet_muxer(s)
+			if dotnet == "" {
+				return nil, false, fmt.tprintf("%s.dll of %s runs with a dotnet, and there is none: install the .NET 10 runtime or SDK", name, engine)
+			}
+			return slice.clone([]string{dotnet, assembly}, context.temp_allocator), false, ""
 		}
 		exe := join({managed, strings.concatenate({name, ".exe"}, context.temp_allocator)}, context.temp_allocator)
 		if s.files.kind(exe) != .File {
@@ -98,6 +108,26 @@ install_wine :: proc(s: Services, engine: string) -> (wine: domain.Wine, found: 
 		return {}, false, fmt.tprintf("the Proton in %s/config_info is gone: start the editor once through Steam", compatdata)
 	}
 	return wine, true, ""
+}
+
+// A dotnet to run .NET assemblies with: on the PATH, else in DOTNET_ROOT or
+// ~/.dotnet. Any .NET 10 runtime runs Steam's native build's tools.
+@(private = "file")
+dotnet_muxer :: proc(s: Services) -> string {
+	if found := find_program(s, "dotnet", context.temp_allocator); found != "" {
+		return found
+	}
+	for name in ([]string{"DOTNET_ROOT", "HOME"}) {
+		folder, _ := s.env.get(name, context.temp_allocator)
+		if folder == "" {
+			continue
+		}
+		candidate := name == "HOME" ? join({folder, ".dotnet", "dotnet"}, context.temp_allocator) : join({folder, "dotnet"}, context.temp_allocator)
+		if s.files.kind(candidate) == .File {
+			return candidate
+		}
+	}
+	return ""
 }
 
 // The editor (sbox-dev) that has this project open, by its command line

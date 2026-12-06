@@ -19,6 +19,11 @@ Rig_Cholesky :: struct {
 	offsets: []int,
 	rows:    []i32,
 	values:  []f64,
+	// Kept for rig_cholesky_refactor (made with keep_plan): node -> factor
+	// position, the elimination tree and the dissection's tasks.
+	position: []i32,
+	parent:   []i32,
+	tasks:    []Factor_Task,
 }
 
 // The columns solved together: their vectors interleaved per node.
@@ -29,7 +34,7 @@ Rig_Cholesky_Lanes :: [RIG_CHOLESKY_LANES]f64
 // Factors diagonal - conductances (CSR offsets/nodes/weights over the
 // nodes, both directions stored). ok false when the matrix is not positive
 // definite or the work was cancelled.
-rig_cholesky_make :: proc(points: [][3]f32, offsets, nodes: []i32, weights, diagonal: []f64, workers: int, allocator := context.allocator) -> (c: Rig_Cholesky, ok: bool) {
+rig_cholesky_make :: proc(points: [][3]f32, offsets, nodes: []i32, weights, diagonal: []f64, workers: int, allocator := context.allocator, keep_plan := false) -> (c: Rig_Cholesky, ok: bool) {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = allocator == context.temp_allocator)
 	n := len(points)
 	f := Factor_State {
@@ -125,7 +130,41 @@ rig_cholesky_make :: proc(points: [][3]f32, offsets, nodes: []i32, weights, diag
 		rig_cholesky_destroy(&c, allocator)
 		return {}, false
 	}
+	if keep_plan {
+		c.position = slice.clone(f.position, allocator)
+		c.parent = slice.clone(f.parent, allocator)
+		c.tasks = slice.clone(f.tasks, allocator)
+	}
 	return c, true
+}
+
+// Factors a matrix with the same pattern again (new weights and diagonal),
+// reusing the ordering and the factor's structure of c, which
+// rig_cholesky_make made with keep_plan: only the numbers are computed.
+rig_cholesky_refactor :: proc(c: ^Rig_Cholesky, offsets, nodes: []i32, weights, diagonal: []f64, workers: int) -> bool {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	n := len(c.order)
+	f := Factor_State {
+		offsets  = offsets,
+		nodes    = nodes,
+		weights  = weights,
+		diagonal = diagonal,
+		order    = c.order,
+		tasks    = c.tasks,
+		position = c.position,
+		parent   = c.parent,
+		flag     = make([]i32, n, context.temp_allocator),
+		stack    = make([]i32, n, context.temp_allocator),
+		next     = make([]int, n + 1, context.temp_allocator),
+		x        = make([]f64, n, context.temp_allocator),
+		factor   = c,
+	}
+	slice.fill(f.flag, -1)
+	for k in 0 ..< n {
+		f.next[k] = c.offsets[k] + 1
+	}
+	factor_all(&f, workers)
+	return !f.failed && !rig_cancelled()
 }
 
 rig_cholesky_destroy :: proc(c: ^Rig_Cholesky, allocator := context.allocator) {
@@ -133,6 +172,9 @@ rig_cholesky_destroy :: proc(c: ^Rig_Cholesky, allocator := context.allocator) {
 	delete(c.offsets, allocator)
 	delete(c.rows, allocator)
 	delete(c.values, allocator)
+	delete(c.position, allocator)
+	delete(c.parent, allocator)
+	delete(c.tasks, allocator)
 	c^ = {}
 }
 
@@ -158,9 +200,9 @@ rig_cholesky_solve :: proc(c: ^Rig_Cholesky, y: []Rig_Cholesky_Lanes) {
 	}
 }
 
-@(private = "file")
 // Rows first..<last of the subtree starting at base: a whole subtree
 // (split: still to dissect) or a separator, at its level of the dissection.
+@(private)
 Factor_Task :: struct {
 	first, last: int,
 	base:        int,
