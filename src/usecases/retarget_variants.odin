@@ -315,6 +315,9 @@ Source_Proportions_Request :: struct {
 	// A new model (a copy of target); "" changes target, keeping every other
 	// byte of it.
 	to:      string,
+	// target was just written by the caller (Smart Port's new model):
+	// changed in place without a backup.
+	fresh:   bool,
 	dry_run: bool,
 }
 
@@ -459,7 +462,7 @@ retarget_source_proportions :: proc(s: Services, request: Source_Proportions_Req
 	append(&files, Output_File{path = reference_file, kind = .Clip, note = reference_name})
 	append(&files, Output_File{path = proportions_file, kind = .Clip, note = proportions_name})
 	backup := ""
-	if request.to == "" {
+	if request.to == "" && !request.fresh {
 		backup = backup_path(s, path, backup_stamp())
 		append(&files, Output_File{path = backup, kind = .Backup, note = filepath.base(path)})
 	}
@@ -525,7 +528,7 @@ retarget_source_proportions :: proc(s: Services, request: Source_Proportions_Req
 		}
 		result.bytes += len(outputs[k + 1])
 	}
-	if request.to == "" {
+	if backup != "" {
 		if !s.files.copy_file(path, backup) {
 			return result, fmt.aprintf("cannot back %s up to %s; the model is unchanged", path, backup)
 		}
@@ -542,26 +545,31 @@ retarget_source_proportions :: proc(s: Services, request: Source_Proportions_Req
 // they must share most bones by name, posed alike at rest (the delta carries
 // offsets, not a turned skeleton), in the same units.
 proportions_fit :: proc(target, source: Retarget_Source, target_scale, source_scale: f32) -> string {
+	return proportions_fit_skeletons(target.skeleton, source.skeleton, filepath.base(target.path), filepath.base(source.path), target_scale, source_scale)
+}
+
+// proportions_fit on two skeletons, named for the reason.
+proportions_fit_skeletons :: proc(target, source: domain.Skeleton, target_name, source_name: string, target_scale, source_scale: f32) -> string {
 	shared, turned := 0, 0
-	for b in source.skeleton.bones {
-		j := domain.find_bone(target.skeleton, b.name)
+	for b in source.bones {
+		j := domain.find_bone(target, b.name)
 		if j < 0 {
 			continue
 		}
 		shared += 1
-		q, r := b.rest.rotation, target.skeleton.bones[j].rest.rotation
+		q, r := b.rest.rotation, target.bones[j].rest.rotation
 		dot := abs(real(q) * real(r) + imag(q) * imag(r) + jmag(q) * jmag(r) + kmag(q) * kmag(r))
 		if 2 * linalg.acos(min(dot, 1)) * linalg.DEG_PER_RAD > 45 {
 			turned += 1
 		}
 	}
 	switch {
-	case shared < len(source.skeleton.bones) / 2:
-		return fmt.aprintf("%s shares %d of %s's %d bones by name: it cannot play its animations as they are", filepath.base(target.path), shared, filepath.base(source.path), len(source.skeleton.bones))
+	case shared < len(source.bones) / 2:
+		return fmt.aprintf("%s shares %d of %s's %d bones by name: it cannot play its animations as they are", target_name, shared, source_name, len(source.bones))
 	case turned > shared / 4:
-		return fmt.aprintf("%d of the %d bones %s shares with %s rest turned another way: their animations would twist it", turned, shared, filepath.base(target.path), filepath.base(source.path))
+		return fmt.aprintf("%d of the %d bones %s shares with %s rest turned another way: their animations would twist it", turned, shared, target_name, source_name)
 	case abs(target_scale - source_scale) > 0.01 * max(abs(source_scale), 1e-6):
-		return fmt.aprintf("%s is scaled by %g and %s by %g: their animations would come in at the wrong size", filepath.base(target.path), target_scale, filepath.base(source.path), source_scale)
+		return fmt.aprintf("%s is scaled by %g and %s by %g: their animations would come in at the wrong size", target_name, target_scale, source_name, source_scale)
 	}
 	return ""
 }

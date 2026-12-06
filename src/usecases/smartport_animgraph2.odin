@@ -80,6 +80,9 @@ Ag2_Reader :: struct {
 	scales:    map[string]f64,
 	// Opened takes by ag2_take_key.
 	takes:     map[string]^Ag2_Take,
+	// Compiled skeletons as domain skeletons with their bone names, for the
+	// duplicate check (stock_skeleton).
+	stock:     map[string]^Stock_Skeleton,
 }
 
 // A take of a clip's source file, opened once however many clips play it.
@@ -102,6 +105,7 @@ ag2_reader_make :: proc(files: ^Smartport_Files, keep: ^Smartport_Keep, clock: ^
 		skeletons = make(map[string]^resource.Skeleton2, 8, keep.allocator),
 		scales = make(map[string]f64, 8, keep.allocator),
 		takes = make(map[string]^Ag2_Take, 64, keep.allocator),
+		stock = make(map[string]^Stock_Skeleton, 8, keep.allocator),
 	}
 }
 
@@ -684,7 +688,7 @@ ag2_file_name :: proc(stem: string, used: ^map[string]bool) -> string {
 	return file
 }
 
-@(private = "file")
+@(private)
 ag2_put_text :: proc(s: Services, written: ^[dynamic]string, assets, path, text: string) -> (error: string) {
 	if !write_text_file(s, join({assets, path}, context.temp_allocator), text) {
 		return fmt.aprintf("cannot write %s", path)
@@ -1115,7 +1119,7 @@ ag2_looping :: proc(graph: jsondoc.Value, allocator := context.allocator) -> map
 // them as a recovered AnimFile (in the target's source units) under its asset
 // name, free among the sequences' names.
 @(private)
-smartport_graph2_sequences :: proc(r: ^Ag2_Reader, graph: jsondoc.Value, source_doc: ^kv3.Document, assets, data_folder: string, rig: ^domain.Smartport_Rig, source, target: domain.Skeleton, units: f32, clips: ^[dynamic]domain.Smartport_Clip, written: ^[dynamic]string, progress: ^Smartport_Progress) -> (error: string) {
+smartport_graph2_sequences :: proc(r: ^Ag2_Reader, graph: jsondoc.Value, animations: []string, source_doc: ^kv3.Document, assets, data_folder: string, rig: ^domain.Smartport_Rig, source, target: domain.Skeleton, units: f32, clips: ^[dynamic]domain.Smartport_Clip, written: ^[dynamic]string, progress: ^Smartport_Progress) -> (error: string) {
 	s := r.files.s
 	list := domain.vmdl_list(source_doc, "AnimationList")
 	if list == nil {
@@ -1131,7 +1135,6 @@ smartport_graph2_sequences :: proc(r: ^Ag2_Reader, graph: jsondoc.Value, source_
 	}
 	used := make(map[string]bool, 64, context.temp_allocator)
 	loops := ag2_looping(graph, context.temp_allocator)
-	animations := domain.animgraph2_animations(graph)
 	if progress != nil {
 		sync_store_total(progress, len(animations))
 	}

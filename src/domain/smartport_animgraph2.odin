@@ -434,6 +434,78 @@ smartport_extend_graph2 :: proc(graph: jsondoc.Value, model_path: string, clips:
 	return out, parameter, ""
 }
 
+// The proportion trick in AnimGraph2: graph made for a model whose skeleton
+// matches the graph's .skel by bone names, every clip still the graph's own
+// (referenced, none written), with the model's proportions layered over all
+// it plays: a pose of proportions (an additive .anim relative to the .skel's
+// reference pose, as the Human's female variation layers its skeleton delta)
+// added at full weight over the graph's output. The graph keeps its .skel.
+smartport_proportions_graph2 :: proc(graph: jsondoc.Value, model_path, proportions: string, allocator := context.allocator) -> (out: jsondoc.Value, error: string) {
+	context.allocator = allocator
+	out = jsondoc.clone(graph)
+	animgraph2_copy_for_model(&out, model_path)
+	root := &out.(jsondoc.Object)
+	list := ag2_member(root, "nodes")
+	if list == nil {
+		return nil, "The source graph has no nodes."
+	}
+	nodes, is_array := &list.(jsondoc.Array)
+	if !is_array {
+		return nil, "The source graph has no nodes."
+	}
+	output: ^jsondoc.Object
+	count := 0
+	for &n in nodes {
+		if o, ok := &n.(jsondoc.Object); ok && ag2_text(o, "_class") == "PoseResultNode" {
+			output = o
+			count += 1
+		}
+	}
+	pose := output != nil ? ag2_member(output, "Pose") : nil
+	if count != 1 || pose == nil {
+		return nil, "The source graph must have one connected output."
+	}
+	if _, ok := pose.(jsondoc.Object); !ok {
+		return nil, "The source graph's output is disconnected."
+	}
+	base := jsondoc.clone(pose^)
+	b := Ag2_Builder {
+		seed = strings.concatenate({model_path, "#proportions"}),
+		ids  = make(map[string]bool, 256, context.temp_allocator),
+	}
+	ag2_identifiers(&out, &b.ids)
+	none :: proc() -> jsondoc.Object {
+		ref := make(jsondoc.Object, 0, 2)
+		append(&ref, jsondoc.Member{"Identifier", nil}, jsondoc.Member{"Output", nil})
+		return ref
+	}
+	data := make(jsondoc.Object, 0, 2)
+	append(&data, jsondoc.Member{"AnimationName", proportions}, jsondoc.Member{"TimeOverride", jsondoc.Number("-1")})
+	delta := ag2_node(&b, "AnimationPoseNode", 0, 2, {"Time", none()}, {"RemapRangeStart", jsondoc.Number("0")}, {"RemapRangeEnd", jsondoc.Number("1")}, {"FixedTime", jsondoc.Number("0")}, {"UseFramesAsInput", false}, {"DefaultVariationData", data}, {"Overrides", make(jsondoc.Array)})
+	weight := ag2_node(&b, "ConstFloatNode", 0, 3, {"Value", jsondoc.Number("1")})
+	layer := ag2_node(&b, "LocalLayerNode", 1, 2, {"Input", ag2_add(nodes, delta)}, {"Weight", ag2_add(nodes, weight)}, {"RootMotionWeight", none()}, {"BoneMask", none()}, {"BlendMode", string("Additive")}, {"IsSynchronized", false}, {"IgnoreEvents", true})
+	layers := make(jsondoc.Array)
+	append(&layers, ag2_ref(ag2_add(nodes, layer), AG2_LAYER_OUTPUT))
+	blend := ag2_node(&b, "LayerBlendNode", 2, 0, {"Base", base}, {"Layers", layers}, {"OnlySampleBaseRootMotion", true})
+	reference := ag2_add(nodes, blend)
+	// The output is found again: nodes moved as they grew.
+	for &n in nodes {
+		if o, ok := &n.(jsondoc.Object); ok && ag2_text(o, "_class") == "PoseResultNode" {
+			jsondoc.set(o, "Pose", reference)
+		}
+	}
+	return out, ""
+}
+
+// The .anim source of a one-frame clip of proportions (source_file, in the
+// skeleton's units times import_scale) on skeleton, additive relative to the
+// skeleton's reference pose.
+animgraph2_proportions_clip :: proc(source_file, skeleton: string, import_scale: f64, allocator := context.allocator) -> kv3.Document {
+	doc := animgraph2_clip_source(source_file, skeleton, import_scale, allocator)
+	kv3.set(&doc.root, "m_additiveType", kv3.make_string("RelativeToSkeleton"))
+	return doc
+}
+
 // A state to select: its name, the parameter options that select it and what
 // it plays.
 @(private = "file")
