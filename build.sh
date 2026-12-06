@@ -8,6 +8,11 @@ mkdir -p build
 # so there Visual Studio's link.exe links it.
 flags="-vet -strict-style"
 case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) flags="$flags -linker:msvc" ;; esac
+# Odin builds for the running macOS unless told otherwise: a set
+# MACOSX_DEPLOYMENT_TARGET is passed on, as clang and cmake take it.
+if [ "$(uname -s)" = Darwin ] && [ -n "${MACOSX_DEPLOYMENT_TARGET:-}" ]; then
+	flags="$flags -minimum-os-version:$MACOSX_DEPLOYMENT_TARGET"
+fi
 
 # The GUI reads fonts with Odin's stb_truetype, which it links from Odin's
 # vendor/stb/lib. Odin's Linux releases ship it as source only, and the

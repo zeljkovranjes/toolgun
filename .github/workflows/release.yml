@@ -150,6 +150,12 @@ jobs:
             codesign --force --sign - "$pkg/libSDL3.0.dylib" "$pkg/toolgun-gui"
             otool -L "$pkg/toolgun-gui" "$pkg/libSDL3.0.dylib"
             ! otool -L "$pkg/toolgun-gui" "$pkg/libSDL3.0.dylib" | grep -q /opt/homebrew
+            # Every native file runs on macOS 11 and newer.
+            for file in "$pkg/toolgun" "$pkg/toolgun-gui" "$pkg/libSDL3.0.dylib" "$pkg"/unreal/*.dylib; do
+              minos=$(vtool -show-build "$file" | awk '/minos/ { print $2 }')
+              echo "$file: macOS $minos"
+              [ "${minos%%.*}" -le 11 ]
+            done
             tar -C dist -czf "dist/$PACKAGE.tar.gz" "$PACKAGE"
             ;;
           Windows)
