@@ -34,6 +34,10 @@ install_refresh :: proc() {
 	job_drop(&s.lookup)
 	job := job_new(.Lookup)
 	job.use_saved = true
+	// The editor's install, for a window its toolgun button opened.
+	if session.engine != "" {
+		job.path = job_text(job, session.engine)
+	}
 	s.lookup = job_go(job)
 }
 
@@ -64,6 +68,12 @@ install_poll :: proc() {
 		job_drop(&s.shown)
 		s.shown, s.lookup = s.lookup, nil
 		installs := s.shown.lookup.installs
+		// The install of the editor whose toolgun button opened this window.
+		if session.engine != "" {
+			for &install in installs {
+				install.source = .Running
+			}
+		}
 		s.selected = 0
 		if len(installs) > 0 {
 			in_use := false

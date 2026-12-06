@@ -244,11 +244,20 @@ hook_run :: proc(s: Services, command: []string) -> (exit_code: int, error: stri
 	}
 	if s.files.kind(path) == .File {
 		domain.set_run_variable(&env, domain.RUN_GC_VARIABLE)
+		domain.set_run_variable(&env, toolgun_variable(s, context.temp_allocator))
 	}
 	for entry in run_environment(s) {
 		domain.set_run_variable(&env, entry)
 	}
 	return s.processes.exec(command, env[:])
+}
+
+// TOOLGUN_EXE=the toolgun command line beside this program (the CLI, or the GUI's
+// toolgun), for the hook to run.
+@(private = "file")
+toolgun_variable :: proc(s: Services, allocator := context.allocator) -> string {
+	toolgun := domain.toolgun_cli_path(s.env.executable_path(context.temp_allocator), ODIN_OS, context.temp_allocator)
+	return strings.concatenate({domain.RUN_TOOLGUN_VARIABLE, "=", toolgun}, allocator)
 }
 
 // The variables of the environment file beside the hook, if there is one.
@@ -289,6 +298,7 @@ hook_env :: proc(s: Services, wine := false, allocator := context.allocator) -> 
 	if !wine {
 		domain.set_run_variable(&env, domain.RUN_GC_VARIABLE)
 	}
+	domain.set_run_variable(&env, toolgun_variable(s, allocator))
 	for entry in run_environment(s) {
 		domain.set_run_variable(&env, strings.clone(entry, allocator))
 	}
