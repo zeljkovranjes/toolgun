@@ -11,7 +11,23 @@ import sdl "vendor:sdl3"
 import "../adapters"
 import clay "../vendor/clay"
 
+USAGE :: `toolgun-gui, the toolgun window
+
+Usage:
+  toolgun-gui
+  toolgun-gui --session NAME [--engine DIR] [--tool KEY]
+  toolgun-gui --screenshot FILE.png|FILE.bmp [--window NAME] [--size WxH] [--theme dark|light]
+
+The window has the same tools as the toolgun command (toolgun --help).
+`
+
 main :: proc() {
+	for arg in os.args[1:] {
+		if arg == "--help" || arg == "-h" {
+			fmt.print(USAGE)
+			return
+		}
+	}
 	// The window lives until it closes; what it keeps goes in one arena that the
 	// exit frees. Each frame's scratch goes to the temporary allocator.
 	arena: virtual.Arena

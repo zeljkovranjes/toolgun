@@ -10,8 +10,10 @@ mkdir -p build
 # is not page aligned"). So stb is built here with cc, from Odin's own source,
 # into build/odin: an Odin root that links to the installed one except for
 # vendor/stb. The GUI builds with ODIN_ROOT there; the Odin install is left as
-# it is. It is made again when Odin moves or changes.
+# it is. It is made again when Odin moves or changes. Odin's Windows releases
+# ship stb's .lib files, so there the install is used as it is.
 gui_root() {
+	case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) return ;; esac
 	root=$(cd "$(odin root)" && pwd -P)
 	shadow=$PWD/build/odin
 	lib=$shadow/vendor/stb/lib
