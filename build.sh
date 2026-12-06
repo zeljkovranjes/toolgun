@@ -4,6 +4,11 @@ set -eu
 cd "$(dirname "$0")"
 mkdir -p build
 
+# Odin's own linker on Windows, radlink, crashes linking toolgun (0xc0000005),
+# so there Visual Studio's link.exe links it.
+flags="-vet -strict-style"
+case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) flags="$flags -linker:msvc" ;; esac
+
 # The GUI reads fonts with Odin's stb_truetype, which it links from Odin's
 # vendor/stb/lib. Odin's Linux releases ship it as source only, and the
 # macOS libraries are universal objects Apple's current linker refuses ("slice
@@ -78,6 +83,11 @@ unreal() {
 		done
 		echo "$stamp" >"$src/.toolgun"
 	fi
+	# ACL's headers put `template` before names without template arguments,
+	# which recent clang rejects as an error.
+	if [ "$(uname -s)" = Darwin ]; then
+		export CXXFLAGS="${CXXFLAGS:-} -Wno-error=missing-template-arg-list-after-template-kw"
+	fi
 	"$dotnet" build unreal -c Release -o build/unreal --nologo -v quiet --disable-build-servers -p:NuGetAudit=false
 }
 
@@ -86,22 +96,22 @@ unreal() {
 # a third of the time; `./build.sh cli` stays quick to compile.
 case "${1:-build}" in
 build)
-	odin build src/cli -out:build/toolgun -vet -strict-style -o:speed
+	odin build src/cli -out:build/toolgun $flags -o:speed
 	gui_root
-	odin build src/gui -out:build/toolgun-gui -vet -strict-style -o:speed
+	odin build src/gui -out:build/toolgun-gui $flags -o:speed
 	hook
 	unreal
 	;;
-cli) odin build src/cli -out:build/toolgun -vet -strict-style ;;
+cli) odin build src/cli -out:build/toolgun $flags ;;
 gui)
 	gui_root
-	odin build src/gui -out:build/toolgun-gui -vet -strict-style -o:speed
+	odin build src/gui -out:build/toolgun-gui $flags -o:speed
 	hook
 	unreal
 	;;
 hook) hook ;;
 unreal) unreal ;;
-test) odin test tests -out:build/tests -vet -strict-style ;;
+test) odin test tests -out:build/tests $flags ;;
 *)
 	echo "usage: $0 [build|cli|gui|hook|unreal|test]" >&2
 	exit 2
