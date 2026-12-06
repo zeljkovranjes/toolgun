@@ -243,9 +243,7 @@ hook_run :: proc(s: Services, command: []string) -> (exit_code: int, error: stri
 		}
 	}
 	if s.files.kind(path) == .File {
-		for entry in domain.run_gc_variables(s.system.threads(), context.temp_allocator) {
-			domain.set_run_variable(&env, entry)
-		}
+		domain.set_run_variable(&env, domain.RUN_GC_VARIABLE)
 	}
 	for entry in run_environment(s) {
 		domain.set_run_variable(&env, entry)
@@ -289,9 +287,7 @@ hook_env :: proc(s: Services, wine := false, allocator := context.allocator) -> 
 	// Not on a Mac under Wine: unmeasured there, and an 8 GB Mac is already short
 	// of the memory server GC adds.
 	if !wine {
-		for entry in domain.run_gc_variables(s.system.threads(), allocator) {
-			domain.set_run_variable(&env, entry)
-		}
+		domain.set_run_variable(&env, domain.RUN_GC_VARIABLE)
 	}
 	for entry in run_environment(s) {
 		domain.set_run_variable(&env, strings.clone(entry, allocator))

@@ -177,7 +177,7 @@ severity_word :: proc(severity: domain.Severity) -> string {
 }
 
 executable_text :: proc(engine: domain.Engine) -> string {
-	return domain.is_windows_build(engine) ? "sbox.exe (the Windows build)" : engine.executable
+	return fmt.tprintf("%s (%s)", engine.executable, domain.engine_build_name(domain.engine_build(engine)))
 }
 
 version_text :: proc(engine: domain.Engine) -> string {

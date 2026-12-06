@@ -218,3 +218,62 @@ setup_from_source_uses_the_checkout_of_a_source_build_found :: proc(t: ^testing.
 	source_fake.running = slice.clone([]string{join(checkout, "game", "sbox-dev")})
 	testing.expect_value(t, usecases.known_checkout(s, ""), checkout)
 }
+
+@(private = "file")
+native_fake: struct {
+	home:  string,
+	steam: string,
+}
+
+// Steam's native Linux build is set up and checked as itself: Proton, the .NET
+// variables, an SDK and DOTNET_ROOT are for the Windows build and source builds,
+// and would only break it (doctor once told it to set DOTNET_ROOT).
+@(test)
+steam_native_build_gets_no_proton_or_dotnet_steps :: proc(t: ^testing.T) {
+	when ODIN_OS != .Linux {
+		return
+	}
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	native_fake.home = temp_folder(t)
+	defer os.remove_all(native_fake.home)
+	native_fake.steam = join(native_fake.home, ".local", "share", "Steam")
+	put_file(t, join(native_fake.steam, "config", "config.vdf"), "\"InstallConfigStore\"\n{\n}\n")
+	install := join(native_fake.steam, "steamapps", "common", "sbox")
+	put_file(t, join(install, "sbox"), "")
+	put_file(t, join(install, ".version"), "26.12.01\n46757503301\nbuild-pr\nDevulTj\n01/12/2026 22:17:07\n")
+	_ = os.make_directory_all(join(install, "bin"))
+
+	s := adapters.os_services()
+	s.env.get = proc(key: string, allocator: runtime.Allocator) -> (string, bool) {
+		if key == "HOME" {
+			return strings.clone(native_fake.home, allocator), true
+		}
+		return "", false
+	}
+	s.env.get_saved = proc(key: string, allocator: runtime.Allocator) -> (string, bool) {return "", false}
+	s.env.config_directory = proc(allocator: runtime.Allocator) -> string {return join(native_fake.home, "config")}
+	s.env.steam_roots = proc(allocator: runtime.Allocator) -> []string {return slice.clone([]string{native_fake.steam}, allocator)}
+	s.processes.executables = proc(allocator: runtime.Allocator) -> []string {return nil}
+	s.processes.environment = proc(names: []string, allocator: runtime.Allocator) -> ([]string, string) {return nil, ""}
+	s.processes.start = proc(command: []string, working_directory: string, env: []string) -> string {
+		panic("the plan started a program")
+	}
+
+	lookup := usecases.find_engines(s, install, false, false)
+	testing.expect_value(t, len(lookup.installs), 1)
+	engine := lookup.installs[0]
+	testing.expect_value(t, domain.engine_build(engine), domain.Engine_Build.Native_Steam)
+	testing.expect_value(t, domain.engine_cli_path(engine), join(install, "bin", "managed", "sbox-cli.dll"))
+
+	unwanted := domain.Setup_Kinds{.Proton, .Dotnet_Variables, .Dotnet_Sdk, .Dotnet_Root, .Native_Runs, .Install_Editor}
+	for route in ([]domain.Setup_Route{.Steam, .Fix}) {
+		plan := usecases.setup_plan(s, {route = route, engine = engine})
+		testing.expect(t, len(plan.steps) > 0)
+		for step in plan.steps {
+			testing.expectf(t, step.kind not_in unwanted, "the %v plan for Steam's native build has %v", route, step.kind)
+		}
+	}
+}

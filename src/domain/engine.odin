@@ -11,8 +11,9 @@ STEAM_INSTALL_DIR :: "sbox"
 // The environment variable the launcher sets to the install it ran from.
 ENGINE_VARIABLE :: "FACEPUNCH_ENGINE"
 
-// The game executables that mark a folder as an install. Steam's install on
-// Linux is the Windows build, run under Proton.
+// The game executables that mark a folder as an install: sbox for a native
+// build (Steam's on Linux, or sbox-public built from source), sbox.exe for the
+// Windows build (on Windows, under Proton, or in toolgun's Wine on a Mac).
 ENGINE_EXECUTABLES :: [?]string{"sbox", "sbox.exe"}
 
 // The programs of an install that run from its folder, without .exe.
@@ -101,9 +102,53 @@ is_windows_build :: proc(engine: Engine) -> bool {
 	return engine.executable == "sbox.exe"
 }
 
-// sbox-cli, the engine's MCP bridge, which ships with every install.
+// Which build an install is: it decides how its programs start and what
+// setup and doctor check.
+Engine_Build :: enum {
+	// Steam's native Linux build: sbox and sbox-dev start on the .NET runtime in
+	// bin/dotnet, whatever DOTNET_ROOT says.
+	Native_Steam,
+	// sbox-public built from source: a checkout's game folder, without .version.
+	Native_Source,
+	// sbox.exe: on Windows, under Proton on Linux, in toolgun's Wine on a Mac.
+	Windows,
+}
+
+// A released build has a .version; a source build has none.
+engine_build :: proc(engine: Engine) -> Engine_Build {
+	switch {
+	case is_windows_build(engine):
+		return .Windows
+	case engine.version != "":
+		return .Native_Steam
+	}
+	return .Native_Source
+}
+
+engine_build_name :: proc(build: Engine_Build) -> string {
+	switch build {
+	case .Native_Steam:
+		return "Steam's native Linux build"
+	case .Native_Source:
+		return "built from source"
+	case .Windows:
+		return "the Windows build"
+	}
+	return ""
+}
+
+// sbox-cli, the engine's MCP bridge, which ships with every install: a program
+// of its own, or in Steam's native build a .NET assembly run with dotnet.
 engine_cli_path :: proc(engine: Engine, allocator := context.allocator) -> string {
-	name := is_windows_build(engine) ? "sbox-cli.exe" : "sbox-cli"
+	name: string
+	switch engine_build(engine) {
+	case .Windows:
+		name = "sbox-cli.exe"
+	case .Native_Steam:
+		name = "sbox-cli.dll"
+	case .Native_Source:
+		name = "sbox-cli"
+	}
 	path, _ := filepath.join({engine.path, "bin", "managed", name}, allocator)
 	return path
 }

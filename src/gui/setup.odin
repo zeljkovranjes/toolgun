@@ -413,7 +413,7 @@ setup_card :: proc(id: string) {
 		case .Windows:
 			body("toolgun can install s&box and its editor through Steam, follow the downloads and use the install.")
 		case:
-			body("toolgun can set it up: through Steam, which runs the Windows build with Proton (it sets Proton, keeps .NET settings meant for Linux away and checks Vulkan), or by building sbox-public from source.")
+			body("toolgun can set it up: through Steam, which installs s&box's native Linux build (toolgun checks Vulkan and the environment Steam runs in), or by building sbox-public from source.")
 		}
 		if row() {
 			#partial switch setup_host() {

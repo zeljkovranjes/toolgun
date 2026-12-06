@@ -39,10 +39,7 @@ engine_command :: proc(s: usecases.Services, args: []string) -> int {
 		fmt.eprint(presenters.format_table(looked_rows(lookup.looked), "  "))
 	}
 
-	executable := engine.executable
-	if domain.is_windows_build(engine) {
-		executable = fmt.tprintf("%s (the Windows build)", executable)
-	}
+	executable := presenters.executable_text(engine)
 	templates := usecases.list_templates(s, engine.path, context.temp_allocator)
 
 	fmt.println(engine.path)
