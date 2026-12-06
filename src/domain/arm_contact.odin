@@ -6,8 +6,16 @@ package domain
 // past one half, depth to the nearest triangle), the digit turns aside at
 // its knuckle first, then bends or straightens, by the smallest angles that
 // clear it, smoothed over time so the correction eases in and out.
+//
+// The weapon's triangles are grouped by the bone carrying them, each group
+// in a bounding volume hierarchy in that bone's rest: a query point is
+// carried into each group's rest instead of the mesh into the frame, nearest
+// triangles are found by branch and bound, and the winding number takes far
+// clusters as one dipole each (Barill et al. 2018), so a weapon of tens of
+// thousands of triangles costs a few hundred operations a query.
 
 import "core:math"
+import "core:slice"
 
 // The weapon's surface in the source's rest pose (its rig's space,
 // centimetres), each vertex carried rigidly by one source bone.
@@ -44,6 +52,11 @@ SPREAD_LIMIT :: 20 * math.PI / 180
 BEND_LIMIT :: 45 * math.PI / 180
 @(private = "file")
 ANGLE_STEP :: 1 * math.PI / 180
+// A cluster this many times its radius away counts as one dipole.
+@(private = "file")
+FAR_CLUSTER :: 2
+@(private = "file")
+LEAF_TRIANGLES :: 8
 
 @(private = "file")
 Contact_Digit :: struct {
@@ -52,15 +65,35 @@ Contact_Digit :: struct {
 	// The tip in the last joint's frame.
 	tip:    [3]f32,
 	radius: f32,
-	reach:  f32,
 	wrist:  int,
 }
 
 @(private = "file")
+Contact_Node :: struct {
+	lo, hi:      [3]f32,
+	// The cluster's area-weighted centre and normal (half the cross products'
+	// sum), and the radius about that centre holding its box.
+	centre, area: [3]f32,
+	radius:      f32,
+	// A leaf's triangles, or its two children (right = left + 1).
+	first, count: int,
+	left:        int,
+}
+
+// The triangles one bone carries, in its rest.
+@(private = "file")
+Contact_Part :: struct {
+	bone:      int,
+	triangles: [][3]u32,
+	nodes:     []Contact_Node,
+}
+
+@(private = "file")
 Contact_Frame :: struct {
-	shape:  ^Weapon_Shape,
-	posed:  [][3]f32,
-	near:   [dynamic]int,
+	verts:  [][3]f32,
+	parts:  []Contact_Part,
+	// Per part: the frame's weapon space into the part's rest.
+	inverse: []Arm_XForm,
 	points: [dynamic][3]f32,
 }
 
@@ -87,24 +120,18 @@ keep_digits_outside :: proc(profile: ^Hand_Profile, source_clip: Arm_Clip, baked
 	}
 	source_world := make([]Arm_XForm, ns, context.temp_allocator)
 	target_world := make([]Arm_XForm, nt, context.temp_allocator)
-	skin := make([]Arm_XForm, ns, context.temp_allocator)
 	frame := Contact_Frame {
-		shape  = shape,
-		posed  = make([][3]f32, len(shape.rest), context.temp_allocator),
-		near   = make([dynamic]int, context.temp_allocator),
+		verts  = shape.rest,
+		parts  = contact_parts(shape),
 		points = make([dynamic][3]f32, context.temp_allocator),
 	}
+	frame.inverse = make([]Arm_XForm, len(frame.parts), context.temp_allocator)
 	for f in 0 ..< baked.frames {
 		arm_to_world(profile.source, arm_clip_frame(source_clip, ns, f), source_world)
-		shift := offsets != nil ? offsets[f] : offset
-		pose_weapon(profile.source, source_world, shift, shape, skin, frame.posed)
+		place_weapon(&frame, profile.source, source_world, offsets != nil ? offsets[f] : offset)
 		locals := arm_clip_frame(baked^, nt, f)
 		arm_to_world(profile.target, locals, target_world)
 		for d, i in digits {
-			gather_near(&frame, target_world[d.wrist].pos, d.reach)
-			if len(frame.near) == 0 {
-				continue
-			}
 			depth := digit_depth(&frame, profile.target, target_world, locals, d, 0, 0)
 			report.digits[i].before = max(report.digits[i].before, depth)
 			report.before = max(report.before, depth)
@@ -133,16 +160,12 @@ keep_digits_outside :: proc(profile: ^Hand_Profile, source_clip: Arm_Clip, baked
 		}
 		// The depth after, for the report.
 		arm_to_world(profile.source, arm_clip_frame(source_clip, ns, f), source_world)
-		shift := offsets != nil ? offsets[f] : offset
-		pose_weapon(profile.source, source_world, shift, shape, skin, frame.posed)
+		place_weapon(&frame, profile.source, source_world, offsets != nil ? offsets[f] : offset)
 		arm_to_world(profile.target, locals, target_world)
 		for d, i in digits {
-			gather_near(&frame, target_world[d.wrist].pos, d.reach)
-			if len(frame.near) > 0 {
-				depth := digit_depth(&frame, profile.target, target_world, locals, d, 0, 0)
-				report.digits[i].after = max(report.digits[i].after, depth)
-				report.after = max(report.after, depth)
-			}
+			depth := digit_depth(&frame, profile.target, target_world, locals, d, 0, 0)
+			report.digits[i].after = max(report.digits[i].after, depth)
+			report.after = max(report.after, depth)
 		}
 	}
 	return
@@ -151,71 +174,134 @@ keep_digits_outside :: proc(profile: ^Hand_Profile, source_clip: Arm_Clip, baked
 // The digits the solve bends, as chains of parent and child joints.
 @(private = "file")
 contact_digits :: proc(profile: ^Hand_Profile) -> []Contact_Digit {
+	rig := profile.target
 	out := make([dynamic]Contact_Digit, context.temp_allocator)
-	for dist in profile.distributions {
-		if d, ok := contact_digit(profile.target, dist.target, dist.target_frames, dist.target_wrist); ok {
-			append(&out, d)
+	digits: for digit in profile.digits {
+		joints := digit.joints
+		n := len(joints)
+		if n == 0 || rig.bones[joints[0]].parent < 0 {
+			continue
 		}
+		for t in 1 ..< n {
+			if rig.bones[joints[t]].parent != joints[t - 1] {
+				continue digits
+			}
+		}
+		last := joints[n - 1]
+		tip: [3]f32
+		if len(rig.children[last]) > 0 {
+			tip = rig.bones[rig.children[last][0]].rest.pos
+		} else {
+			// Carried on along the last joint by its own length.
+			before := n >= 2 ? joints[n - 2] : rig.bones[last].parent
+			along := rig.rest_world[last].pos - rig.rest_world[before].pos
+			tip = arm_rotate(arm_conj(rig.rest_world[last].rot), along)
+		}
+		length := arm_length(tip)
+		for t in 1 ..< n {
+			length += arm_length(rig.bones[joints[t]].rest.pos)
+		}
+		if length < 1e-4 {
+			continue
+		}
+		append(&out, Contact_Digit{joints, digit.frames, tip, DIGIT_RADIUS * length, digit.wrist})
 	}
 	return out[:]
 }
 
+// The weapon's triangles by the bone of their first vertex (in bone order),
+// each group with its hierarchy.
 @(private = "file")
-contact_digit :: proc(rig: Arm_Skeleton, joints: []int, frames: []quaternion128, wrist: int) -> (d: Contact_Digit, ok: bool) {
-	n := len(joints)
-	if n == 0 || rig.bones[joints[0]].parent < 0 {
-		return
-	}
-	for t in 1 ..< n {
-		if rig.bones[joints[t]].parent != joints[t - 1] {
-			return
+contact_parts :: proc(shape: ^Weapon_Shape) -> []Contact_Part {
+	by_bone := make(map[int][dynamic][3]u32, context.temp_allocator)
+	for t in shape.triangles {
+		b := shape.bone[t[0]]
+		if b not_in by_bone {
+			by_bone[b] = make([dynamic][3]u32, context.temp_allocator)
 		}
+		list := &by_bone[b]
+		append(list, t)
 	}
-	last := joints[n - 1]
-	tip: [3]f32
-	if len(rig.children[last]) > 0 {
-		tip = rig.bones[rig.children[last][0]].rest.pos
-	} else {
-		// Carried on along the last joint by its own length.
-		before := n >= 2 ? joints[n - 2] : rig.bones[last].parent
-		along := rig.rest_world[last].pos - rig.rest_world[before].pos
-		tip = arm_rotate(arm_conj(rig.rest_world[last].rot), along)
+	parts := make([dynamic]Contact_Part, context.temp_allocator)
+	for bone, list in by_bone {
+		part := Contact_Part{bone = bone, triangles = list[:]}
+		nodes := make([dynamic]Contact_Node, context.temp_allocator)
+		append(&nodes, Contact_Node{})
+		build_node(&nodes, 0, shape.rest, part.triangles, 0, len(part.triangles))
+		part.nodes = nodes[:]
+		append(&parts, part)
 	}
-	length := arm_length(tip)
-	for t in 1 ..< n {
-		length += arm_length(rig.bones[joints[t]].rest.pos)
-	}
-	if length < 1e-4 {
-		return
-	}
-	radius := DIGIT_RADIUS * length
-	reach := arm_distance(rig.rest_world[wrist].pos, rig.rest_world[joints[0]].pos) + length + radius + 1
-	return {joints, frames, tip, radius, reach, wrist}, true
+	slice.sort_by(parts[:], proc(a, b: Contact_Part) -> bool {return a.bone < b.bone})
+	return parts[:]
 }
 
 @(private = "file")
-pose_weapon :: proc(rig: Arm_Skeleton, world: []Arm_XForm, shift: [3]f32, shape: ^Weapon_Shape, skin: []Arm_XForm, out: [][3]f32) {
-	for r, b in rig.rest_world {
-		skin[b] = arm_compose(world[b], arm_inverse(r))
+build_node :: proc(nodes: ^[dynamic]Contact_Node, index: int, verts: [][3]f32, triangles: [][3]u32, first, count: int) {
+	node: Contact_Node
+	node.lo = {1e30, 1e30, 1e30}
+	node.hi = {-1e30, -1e30, -1e30}
+	weight: f32
+	weighted: [3]f32
+	clo, chi := [3]f32{1e30, 1e30, 1e30}, [3]f32{-1e30, -1e30, -1e30}
+	for t in triangles[first:first + count] {
+		a, b, c := verts[t[0]], verts[t[1]], verts[t[2]]
+		for v in ([3][3]f32{a, b, c}) {
+			node.lo = {min(node.lo.x, v.x), min(node.lo.y, v.y), min(node.lo.z, v.z)}
+			node.hi = {max(node.hi.x, v.x), max(node.hi.y, v.y), max(node.hi.z, v.z)}
+		}
+		n := arm_cross(b - a, c - a) * 0.5
+		area := arm_length(n)
+		centre := (a + b + c) / 3
+		node.area += n
+		weighted += centre * area
+		weight += area
+		clo = {min(clo.x, centre.x), min(clo.y, centre.y), min(clo.z, centre.z)}
+		chi = {max(chi.x, centre.x), max(chi.y, centre.y), max(chi.z, centre.z)}
 	}
-	for p, v in shape.rest {
-		x := skin[shape.bone[v]]
-		out[v] = x.pos + arm_rotate(x.rot, p) + shift
+	node.centre = weight > 0 ? weighted / weight : (node.lo + node.hi) * 0.5
+	for x in ([2]f32{node.lo.x, node.hi.x}) {
+		for y in ([2]f32{node.lo.y, node.hi.y}) {
+			for z in ([2]f32{node.lo.z, node.hi.z}) {
+				node.radius = max(node.radius, arm_length([3]f32{x, y, z} - node.centre))
+			}
+		}
 	}
+	node.first, node.count = first, count
+	if count > LEAF_TRIANGLES {
+		// Split at the median centre along the widest spread of centres.
+		extent := chi - clo
+		axis := extent.x >= extent.y && extent.x >= extent.z ? 0 : extent.y >= extent.z ? 1 : 2
+		Key :: struct {
+			verts: [][3]f32,
+			axis:  int,
+		}
+		key := Key{verts, axis}
+		context.user_ptr = &key
+		slice.sort_by(triangles[first:first + count], proc(a, b: [3]u32) -> bool {
+			k := (^Key)(context.user_ptr)
+			ca := k.verts[a[0]][k.axis] + k.verts[a[1]][k.axis] + k.verts[a[2]][k.axis]
+			cb := k.verts[b[0]][k.axis] + k.verts[b[1]][k.axis] + k.verts[b[2]][k.axis]
+			return ca < cb
+		})
+		half := count / 2
+		node.left = len(nodes)
+		append(nodes, Contact_Node{}, Contact_Node{})
+		nodes[index] = node
+		build_node(nodes, node.left, verts, triangles, first, half)
+		build_node(nodes, node.left + 1, verts, triangles, first + half, count - half)
+		return
+	}
+	node.left = -1
+	nodes[index] = node
 }
 
-// The triangles within reach of a hand.
+// Each part's frame in the weapon space of this frame, inverted.
 @(private = "file")
-gather_near :: proc(frame: ^Contact_Frame, centre: [3]f32, reach: f32) {
-	clear(&frame.near)
-	for t, i in frame.shape.triangles {
-		a, b, c := frame.posed[t[0]], frame.posed[t[1]], frame.posed[t[2]]
-		lo := [3]f32{min(a.x, b.x, c.x), min(a.y, b.y, c.y), min(a.z, b.z, c.z)}
-		hi := [3]f32{max(a.x, b.x, c.x), max(a.y, b.y, c.y), max(a.z, b.z, c.z)}
-		q := [3]f32{clamp(centre.x, lo.x, hi.x), clamp(centre.y, lo.y, hi.y), clamp(centre.z, lo.z, hi.z)}
-		if arm_length2(q - centre) <= reach * reach {
-			append(&frame.near, i)
-		}
+place_weapon :: proc(frame: ^Contact_Frame, rig: Arm_Skeleton, world: []Arm_XForm, shift: [3]f32) {
+	for part, i in frame.parts {
+		x := arm_compose(world[part.bone], arm_inverse(rig.rest_world[part.bone]))
+		x.pos += shift
+		frame.inverse[i] = arm_inverse(x)
 	}
 }
 
@@ -229,8 +315,7 @@ turn_digit :: proc(rig: Arm_Skeleton, world, locals: []Arm_XForm, d: Contact_Dig
 	for t in 0 ..< n {
 		b := d.joints[t]
 		p := rig.bones[b].parent
-		original := locals[b]
-		turned := arm_compose(parent, original)
+		turned := arm_compose(parent, locals[b])
 		// The parent's delta from rest, carried into the joint's frame.
 		a := arm_normalize_q(parent.rot * arm_conj(rig.rest_world[p].rot) * d.frames[t])
 		extra := arm_axis_angle({0, 1, 0}, share)
@@ -281,22 +366,81 @@ digit_depth :: proc(frame: ^Contact_Frame, rig: Arm_Skeleton, world, locals: []A
 // The point's sphere into the weapon (cm, 0 when clear).
 @(private = "file")
 point_depth :: proc(frame: ^Contact_Frame, p: [3]f32, radius: f32) -> f32 {
-	nearest: f32 = 1e30
-	for i in frame.near {
-		t := frame.shape.triangles[i]
-		q := contact_closest(p, frame.posed[t[0]], frame.posed[t[1]], frame.posed[t[2]])
-		nearest = min(nearest, arm_length2(p - q))
-	}
-	nearest = math.sqrt(nearest)
 	// Further from the surface than a finger is thick: outside (a hand
 	// does not reach deeper than that into a gun).
-	if nearest > radius + 2 {
+	limit := radius + 2
+	nearest := limit * limit
+	for part, i in frame.parts {
+		x := frame.inverse[i]
+		nearest_in(part, frame.verts, x.pos + arm_rotate(x.rot, p), 0, &nearest)
+	}
+	if nearest >= limit * limit {
 		return 0
 	}
-	if contact_winding(p, frame.posed, frame.shape.triangles) > 0.5 {
-		return nearest + radius
+	solid: f32
+	for part, i in frame.parts {
+		x := frame.inverse[i]
+		solid += solid_angle(part, frame.verts, x.pos + arm_rotate(x.rot, p), 0)
 	}
-	return max(radius - nearest, 0)
+	distance := math.sqrt(nearest)
+	if solid / (4 * math.PI) > 0.5 {
+		return distance + radius
+	}
+	return max(radius - distance, 0)
+}
+
+// The squared distance to the part's nearest triangle, when nearer than best.
+@(private = "file")
+nearest_in :: proc(part: Contact_Part, verts: [][3]f32, p: [3]f32, index: int, best: ^f32) {
+	node := part.nodes[index]
+	q := [3]f32{clamp(p.x, node.lo.x, node.hi.x), clamp(p.y, node.lo.y, node.hi.y), clamp(p.z, node.lo.z, node.hi.z)}
+	if arm_length2(q - p) >= best^ {
+		return
+	}
+	if node.left < 0 {
+		for t in part.triangles[node.first:node.first + node.count] {
+			best^ = min(best^, arm_length2(p - contact_closest(p, verts[t[0]], verts[t[1]], verts[t[2]])))
+		}
+		return
+	}
+	// The nearer child first, so the further one is pruned more often.
+	l, r := part.nodes[node.left], part.nodes[node.left + 1]
+	if arm_length2(p - (l.lo + l.hi) * 0.5) <= arm_length2(p - (r.lo + r.hi) * 0.5) {
+		nearest_in(part, verts, p, node.left, best)
+		nearest_in(part, verts, p, node.left + 1, best)
+	} else {
+		nearest_in(part, verts, p, node.left + 1, best)
+		nearest_in(part, verts, p, node.left, best)
+	}
+}
+
+// The solid angle the part's triangles subtend at p (Van Oosterom and
+// Strackee's per triangle; a far cluster's as one dipole).
+@(private = "file")
+solid_angle :: proc(part: Contact_Part, verts: [][3]f32, p: [3]f32, index: int) -> f32 {
+	node := part.nodes[index]
+	r := node.centre - p
+	d := arm_length(r)
+	if d > FAR_CLUSTER * node.radius {
+		return arm_dot(node.area, r) / (d * d * d)
+	}
+	if node.left >= 0 {
+		return solid_angle(part, verts, p, node.left) + solid_angle(part, verts, p, node.left + 1)
+	}
+	total: f64 = 0
+	for t in part.triangles[node.first:node.first + node.count] {
+		a := [3]f64{f64(verts[t[0]].x - p.x), f64(verts[t[0]].y - p.y), f64(verts[t[0]].z - p.z)}
+		b := [3]f64{f64(verts[t[1]].x - p.x), f64(verts[t[1]].y - p.y), f64(verts[t[1]].z - p.z)}
+		c := [3]f64{f64(verts[t[2]].x - p.x), f64(verts[t[2]].y - p.y), f64(verts[t[2]].z - p.z)}
+		la := math.sqrt(a.x * a.x + a.y * a.y + a.z * a.z)
+		lb := math.sqrt(b.x * b.x + b.y * b.y + b.z * b.z)
+		lc := math.sqrt(c.x * c.x + c.y * c.y + c.z * c.z)
+		cross := [3]f64{b.y * c.z - b.z * c.y, b.z * c.x - b.x * c.z, b.x * c.y - b.y * c.x}
+		num := a.x * cross.x + a.y * cross.y + a.z * cross.z
+		den := la * lb * lc + (a.x * b.x + a.y * b.y + a.z * b.z) * lc + (b.x * c.x + b.y * c.y + b.z * c.z) * la + (c.x * a.x + c.y * a.y + c.z * a.z) * lb
+		total += 2 * math.atan2(num, den)
+	}
+	return f32(total)
 }
 
 // The smallest spread, then bend, then both, that clear the digit; the
@@ -404,24 +548,4 @@ contact_closest :: proc(p, a, b, c: [3]f32) -> [3]f32 {
 	if va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0 {return b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)))}
 	denom := 1 / (va + vb + vc)
 	return a + ab * (vb * denom) + ac * (vc * denom)
-}
-
-// The generalized winding number of a triangle soup about p (Van Oosterom
-// and Strackee's solid angles over 4 pi): past one half is inside.
-@(private = "file")
-contact_winding :: proc(p: [3]f32, verts: [][3]f32, tris: [][3]u32) -> f32 {
-	total: f64 = 0
-	for t in tris {
-		a := [3]f64{f64(verts[t[0]].x - p.x), f64(verts[t[0]].y - p.y), f64(verts[t[0]].z - p.z)}
-		b := [3]f64{f64(verts[t[1]].x - p.x), f64(verts[t[1]].y - p.y), f64(verts[t[1]].z - p.z)}
-		c := [3]f64{f64(verts[t[2]].x - p.x), f64(verts[t[2]].y - p.y), f64(verts[t[2]].z - p.z)}
-		la := math.sqrt(a.x * a.x + a.y * a.y + a.z * a.z)
-		lb := math.sqrt(b.x * b.x + b.y * b.y + b.z * b.z)
-		lc := math.sqrt(c.x * c.x + c.y * c.y + c.z * c.z)
-		cross := [3]f64{b.y * c.z - b.z * c.y, b.z * c.x - b.x * c.z, b.x * c.y - b.y * c.x}
-		num := a.x * cross.x + a.y * cross.y + a.z * cross.z
-		den := la * lb * lc + (a.x * b.x + a.y * b.y + a.z * b.z) * lc + (b.x * c.x + b.y * c.y + b.z * c.z) * la + (c.x * a.x + c.y * a.y + c.z * a.z) * lb
-		total += 2 * math.atan2(num, den)
-	}
-	return f32(total / (4 * math.PI))
 }

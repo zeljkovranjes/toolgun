@@ -55,6 +55,13 @@ Digit_Distribution :: struct {
 	rest_bend:                   []f32,
 }
 
+// A target digit's bending joints, knuckle first, and their semantic frames.
+Driven_Digit :: struct {
+	wrist:  int,
+	joints: []int,
+	frames: []quaternion128,
+}
+
 Shoulder_Position :: struct {
 	bone: int,
 	pos:  [3]f32,
@@ -71,6 +78,8 @@ Hand_Profile :: struct {
 	notes:          []string,
 	pairs:          []Rotation_Pair,
 	distributions:  []Digit_Distribution,
+	// Every target digit whose joints the solve bends.
+	digits:         []Driven_Digit,
 	// Source, target bone.
 	preserved:      [][2]int,
 	wrist_motion:   []Wrist_Motion,
@@ -285,6 +294,7 @@ calibrate_hands :: proc(source: Arm_Skeleton, source_map: Hand_Mapping, target: 
 	}
 	pairs := make([dynamic]Rotation_Pair)
 	distributions := make([dynamic]Digit_Distribution)
+	digits := make([dynamic]Driven_Digit)
 	notes := make([dynamic]string)
 	wrist_motion := make([dynamic]Wrist_Motion)
 	matched := 0
@@ -424,6 +434,7 @@ calibrate_hands :: proc(source: Arm_Skeleton, source_map: Hand_Mapping, target: 
 				for i in 0 ..< len(sj) {
 					append(&pairs, Rotation_Pair{sj[i], tj[i], i > 0 ? sj[i - 1] : source_hand.wrist, i > 0 ? tj[i - 1] : target_hand.wrist, sf[i], tf[i], rest_bend(source, source_hand, sd, sj, i, sf[i]) - rest_bend(target, target_hand, td, tj, i, tf[i])})
 				}
+				append(&digits, Driven_Digit{target_hand.wrist, td.segments, tf[td.metacarpal >= 0 ? 1 : 0:]})
 			} else if len(sd.segments) == 1 {
 				append(&pairs, Rotation_Pair{sd.segments[0], tj[0], source_hand.wrist, target_hand.wrist, sf[len(sf) - 1], tf[0], 0})
 				append(&notes, strings.concatenate({side_name, " ", DIGIT_ROLE_NAMES[td.role], ": single source segment drives the target digit root; remaining joints keep rest pose."}))
@@ -447,6 +458,7 @@ calibrate_hands :: proc(source: Arm_Skeleton, source_map: Hand_Mapping, target: 
 					}
 					bends[t] -= rest_bend(target, target_hand, td, tj, t + offset, tf[t + offset])
 				}
+				append(&digits, Driven_Digit{target_hand.wrist, td.segments, tf[offset:]})
 				append(&distributions, Digit_Distribution{
 					source_wrist          = source_hand.wrist,
 					target_wrist          = target_hand.wrist,
@@ -533,6 +545,7 @@ calibrate_hands :: proc(source: Arm_Skeleton, source_map: Hand_Mapping, target: 
 			notes = notes[:],
 			pairs = pairs[:],
 			distributions = distributions[:],
+			digits = digits[:],
 			preserved = preserved[:],
 			wrist_motion = wrist_motion[:],
 			fps_shoulders = free_shoulder_positions(target, target_map),
