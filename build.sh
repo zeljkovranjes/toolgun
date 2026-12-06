@@ -4,14 +4,26 @@ set -eu
 cd "$(dirname "$0")"
 mkdir -p build
 
+# Odin's own linker on Windows, radlink, crashes linking toolgun (0xc0000005),
+# so there Visual Studio's link.exe links it.
+flags="-vet -strict-style"
+case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) flags="$flags -linker:msvc" ;; esac
+# Odin builds for the running macOS unless told otherwise: a set
+# MACOSX_DEPLOYMENT_TARGET is passed on, as clang and cmake take it.
+if [ "$(uname -s)" = Darwin ] && [ -n "${MACOSX_DEPLOYMENT_TARGET:-}" ]; then
+	flags="$flags -minimum-os-version:$MACOSX_DEPLOYMENT_TARGET"
+fi
+
 # The GUI reads fonts with Odin's stb_truetype, which it links from Odin's
 # vendor/stb/lib. Odin's Linux releases ship it as source only, and the
 # macOS libraries are universal objects Apple's current linker refuses ("slice
 # is not page aligned"). So stb is built here with cc, from Odin's own source,
 # into build/odin: an Odin root that links to the installed one except for
 # vendor/stb. The GUI builds with ODIN_ROOT there; the Odin install is left as
-# it is. It is made again when Odin moves or changes.
+# it is. It is made again when Odin moves or changes. Odin's Windows releases
+# ship stb's .lib files, so there the install is used as it is.
 gui_root() {
+	case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) return ;; esac
 	root=$(cd "$(odin root)" && pwd -P)
 	shadow=$PWD/build/odin
 	lib=$shadow/vendor/stb/lib
@@ -76,6 +88,11 @@ unreal() {
 		done
 		echo "$stamp" >"$src/.toolgun"
 	fi
+	# ACL's headers put `template` before names without template arguments,
+	# which recent clang rejects as an error.
+	if [ "$(uname -s)" = Darwin ]; then
+		export CXXFLAGS="${CXXFLAGS:-} -Wno-error=missing-template-arg-list-after-template-kw"
+	fi
 	"$dotnet" build unreal -c Release -o build/unreal --nologo -v quiet --disable-build-servers -p:NuGetAudit=false
 }
 
@@ -84,22 +101,22 @@ unreal() {
 # a third of the time; `./build.sh cli` stays quick to compile.
 case "${1:-build}" in
 build)
-	odin build src/cli -out:build/toolgun -vet -strict-style -o:speed
+	odin build src/cli -out:build/toolgun $flags -o:speed
 	gui_root
-	odin build src/gui -out:build/toolgun-gui -vet -strict-style -o:speed
+	odin build src/gui -out:build/toolgun-gui $flags -o:speed
 	hook
 	unreal
 	;;
-cli) odin build src/cli -out:build/toolgun -vet -strict-style ;;
+cli) odin build src/cli -out:build/toolgun $flags ;;
 gui)
 	gui_root
-	odin build src/gui -out:build/toolgun-gui -vet -strict-style -o:speed
+	odin build src/gui -out:build/toolgun-gui $flags -o:speed
 	hook
 	unreal
 	;;
 hook) hook ;;
 unreal) unreal ;;
-test) odin test tests -out:build/tests -vet -strict-style ;;
+test) odin test tests -out:build/tests $flags ;;
 *)
 	echo "usage: $0 [build|cli|gui|hook|unreal|test]" >&2
 	exit 2
