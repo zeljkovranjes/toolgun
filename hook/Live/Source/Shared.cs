@@ -1,0 +1,140 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
+using Sandbox;
+using Toolgun.Hook;
+
+namespace Toolgun.Live;
+
+/// <summary>
+/// A tool's failure as the agent reads it: the message alone. MCP's registry adds a stack to
+/// other exceptions, which says nothing about a command that failed.
+/// </summary>
+public sealed class ToolgunError( string message ) : Exception( message )
+{
+	public override string StackTrace => null;
+}
+
+/// <summary>
+/// The toolgun command line, run on the editor's project with the editor's install.
+/// </summary>
+public static class Cli
+{
+	/// <summary>How long a command may run before it is ended.</summary>
+	public static readonly TimeSpan Timeout = TimeSpan.FromMinutes( 30 );
+
+	/// <summary>The open project's folder.</summary>
+	public static string Project => Sandbox.Project.Current?.GetRootPath()
+		?? throw new ToolgunError( "No project is open in the editor" );
+
+	/// <summary>
+	/// A path an agent gave: absolute, or relative to the project folder or its Assets. Kept as
+	/// given when neither has it, for toolgun to read (an install asset path such as
+	/// models/citizen/citizen.vmdl, or a file it writes).
+	/// </summary>
+	public static string Resolve( string path )
+	{
+		if ( string.IsNullOrWhiteSpace( path ) )
+			return path;
+		path = path.Trim();
+		if ( Path.IsPathRooted( path ) )
+			return path;
+		var root = Project;
+		foreach ( var folder in new[] { root, Path.Combine( root, "Assets" ) } )
+		{
+			var full = Path.GetFullPath( Path.Combine( folder, path ) );
+			if ( File.Exists( full ) || Directory.Exists( full ) )
+				return full;
+		}
+		return path;
+	}
+
+	/// <summary>
+	/// A file toolgun writes: absolute, or relative to the project's Assets (where s&box finds
+	/// it), with the extension it must have.
+	/// </summary>
+	public static string Output( string path, string extension )
+	{
+		if ( string.IsNullOrWhiteSpace( path ) )
+			return null;
+		path = path.Trim();
+		if ( !path.EndsWith( extension, StringComparison.OrdinalIgnoreCase ) )
+			path += extension;
+		return Path.IsPathRooted( path ) ? path : Path.GetFullPath( Path.Combine( Project, "Assets", path ) );
+	}
+
+	/// <summary>
+	/// Extra flags as on a command line, split at spaces outside quotes.
+	/// </summary>
+	public static IEnumerable<string> Split( string flags )
+	{
+		if ( string.IsNullOrWhiteSpace( flags ) )
+			yield break;
+		var word = new StringBuilder();
+		var quote = '\0';
+		var any = false;
+		foreach ( var c in flags )
+		{
+			if ( quote != '\0' )
+			{
+				if ( c == quote )
+					quote = '\0';
+				else
+					word.Append( c );
+			}
+			else if ( c is '"' or '\'' )
+			{
+				quote = c;
+				any = true;
+			}
+			else if ( char.IsWhiteSpace( c ) )
+			{
+				if ( any || word.Length > 0 )
+					yield return word.ToString();
+				word.Clear();
+				any = false;
+			}
+			else
+			{
+				word.Append( c );
+			}
+		}
+		if ( quote != '\0' )
+			throw new ToolgunError( $"Unclosed quote in extra flags: {flags}" );
+		if ( any || word.Length > 0 )
+			yield return word.ToString();
+	}
+
+	/// <summary>
+	/// Runs toolgun in the project folder; with engine, the editor's install is passed as
+	/// --engine. Returns the command and what it printed; a command that fails (an exit code
+	/// past okExit, or the timeout) is a ToolgunError with its output.
+	/// </summary>
+	public static async Task<string> Run( IEnumerable<string> arguments, bool engine = true, int okExit = 0 )
+	{
+		var args = arguments.Where( x => x is not null ).ToList();
+		if ( engine )
+			args.AddRange( ["--engine", Api.Engine] );
+		var result = await Api.Run( args, Project, Timeout );
+		var command = "toolgun " + string.Join( " ", args.Select( Quote ) );
+		var output = Tail( result.Output );
+		if ( result.TimedOut )
+			throw new ToolgunError( $"{command}\nstopped after {Timeout.TotalMinutes:0} minutes\n{output}" );
+		if ( result.ExitCode < 0 || result.ExitCode > okExit )
+			throw new ToolgunError( $"{command}\nexit {result.ExitCode}\n{output}" );
+		return $"{command}\nexit {result.ExitCode} after {result.Took.TotalSeconds:0.0} s\n{output}";
+	}
+
+	static string Quote( string argument ) => argument.Length == 0 || argument.Any( char.IsWhiteSpace ) ? $"\"{argument}\"" : argument;
+
+	// The end of a long output: where the result and the errors are.
+	static string Tail( string output )
+	{
+		const int Limit = 24000;
+		output = output.TrimEnd();
+		return output.Length <= Limit ? output : "…\n" + output[^Limit..];
+	}
+}

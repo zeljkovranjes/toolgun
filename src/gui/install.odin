@@ -34,6 +34,10 @@ install_refresh :: proc() {
 	job_drop(&s.lookup)
 	job := job_new(.Lookup)
 	job.use_saved = true
+	// The editor's install, for a window its toolgun button opened.
+	if session.engine != "" {
+		job.path = job_text(job, session.engine)
+	}
 	s.lookup = job_go(job)
 }
 

@@ -72,7 +72,7 @@ namespace Toolgun.Hook
 		static void ApplyEditor( Assembly tools )
 		{
 			Each( "loading window tab", () => SplashTab.Install( tools ) );
-			Each( "editor badge", () => EditorBadge.Install( tools ) );
+			Each( "toolgun button and MCP tools", () => Live.Extras.Install( tools ) );
 			Each( "compile patches", () => Compile.Compiling.Install( tools ) );
 		}
 
