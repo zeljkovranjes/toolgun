@@ -19,23 +19,16 @@ $ build/toolgun project check ~/MyGame
 $ build/toolgun-gui
 ```
 
-`build.sh` needs the Odin compiler on the `PATH` and writes `build/toolgun`
-and `build/toolgun-gui`; `./build.sh cli` builds only the command line tool.
-The window needs SDL3, and a C compiler (`cc`) to build Odin's stb_truetype
-into `build/odin` (your Odin install is left as it is).
-With the .NET 10 SDK (on the `PATH` or in `~/.dotnet`) it also builds the
-editor hook, `build/toolgun-hook.dll`.
-
 <br>
 
 ## Features
 
-- **Retargeter:** retargets humanoid animations from FBX, glTF, BVH or DMX onto the s&box Citizen, Human or your own armature, with planted feet and a quality report per clip.
-- **Smart Port:** gives your character another model's whole animation setup (clips, graph, attachments and IK), read straight from its compiled files.
-- **Rigger:** rigs and skins an unrigged humanoid mesh as a Citizen, Human Citizen Male or Human Citizen Female, checked in stress poses.
-- **Arm Retargeter:** retargets first-person hand, arm and weapon animations onto your FPS arms, with the hands held on the weapon's grip.
-- **Setup and repair:** `toolgun setup` installs s&box on Linux, macOS and Windows, and `toolgun doctor --fix` repairs an install that won't run.
-- **The editor on a Mac:** runs s&box's editor on a Mac through Wine, at 60 fps on an M1.
+- **Retargeter:** retargets humanoid animations onto the Citizen, Human or your own armature.
+- **Smart Port:** gives your character another model's whole animation setup.
+- **Rigger:** rigs and skins an unrigged humanoid mesh.
+- **Arm Retargeter:** retargets first-person arm and weapon animations onto your FPS arms.
+- **Setup and repair:** installs s&box and repairs an install that won't run.
+- **The editor on a Mac:** runs s&box's editor on a Mac at 60 fps.
 
 The [wiki] covers each one with examples.
 
