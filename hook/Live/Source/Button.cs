@@ -25,7 +25,7 @@ public class ToolgunButton : Widget
 	static readonly Color[] Palette = Array.ConvertAll( ["#FF3333", "#00FF00", "#FFFF00", "#0000FF", "#00FFFF"], x => Color.Parse( x ).Value );
 
 	// A hair space between the letters: the tab's letter spacing.
-	static readonly string Name = string.Join( "\u200A", "TOOLGUN".ToCharArray() );
+	static readonly string Label = string.Join( "\u200A", "TOOLGUN".ToCharArray() );
 
 	static readonly (string Key, string Name, string Icon)[] Tools =
 	[
@@ -126,7 +126,7 @@ public class ToolgunButton : Widget
 
 		Paint.SetPen( Color.White );
 		Paint.SetDefaultFont( 8, 700 );
-		Paint.DrawText( new Rect( pill.Left, pill.Top, pill.Width, pill.Height - 3 ), Name, TextFlag.Center );
+		Paint.DrawText( new Rect( pill.Left, pill.Top, pill.Width, pill.Height - 3 ), Label, TextFlag.Center );
 	}
 
 	protected override void OnMouseClick( MouseEvent e )
