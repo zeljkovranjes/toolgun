@@ -16,6 +16,9 @@ Rotation_Pair :: struct {
 	source, target:               int,
 	source_parent, target_parent: int,
 	source_frame, target_frame:   quaternion128,
+	// A digit joint's rest bend on the source less the target's, about the
+	// joint's curl hinge (see rest_bend); 0 for every other joint.
+	rest_bend:                    f32,
 }
 
 // How a wrist's travel, grip and arm reach carry over.
@@ -47,6 +50,16 @@ Digit_Distribution :: struct {
 	target_frames:               []quaternion128,
 	weights:                     []f32,
 	proximal_source_index:       int,
+	// Per target joint: the source's rest bend shared as its curl is, less
+	// the target joint's own.
+	rest_bend:                   []f32,
+}
+
+// A target digit's bending joints, knuckle first, and their semantic frames.
+Driven_Digit :: struct {
+	wrist:  int,
+	joints: []int,
+	frames: []quaternion128,
 }
 
 Shoulder_Position :: struct {
@@ -65,6 +78,8 @@ Hand_Profile :: struct {
 	notes:          []string,
 	pairs:          []Rotation_Pair,
 	distributions:  []Digit_Distribution,
+	// Every target digit whose joints the solve bends.
+	digits:         []Driven_Digit,
 	// Source, target bone.
 	preserved:      [][2]int,
 	wrist_motion:   []Wrist_Motion,
@@ -186,6 +201,29 @@ digit_direction :: proc(rig: Arm_Skeleton, hand: Hand_Rig, d: Digit_Chain, joint
 	return current - rig.rest_world[before].pos
 }
 
+// A digit joint's bend at rest about its frame's curl hinge (Y, positive
+// towards the palm): from the direction before it (from the wrist to the
+// knuckle, for the first segment) to its own, in the plane the hinge turns
+// it in. Metacarpals shape the hand rather than bend with a grip: they count
+// as straight. The thumb's first segment counts like any other: a thumb
+// resting further across the palm than the source's would otherwise lie
+// over the slide (the Human arms' rest 15 degrees past the pistol pack's).
+rest_bend :: proc(rig: Arm_Skeleton, hand: Hand_Rig, d: Digit_Chain, joints: []int, i: int, frame: quaternion128) -> f32 {
+	first := d.metacarpal >= 0 ? 1 : 0
+	if i < first {
+		return 0
+	}
+	before := i > first ? digit_direction(rig, hand, d, joints, i - 1) : rig.rest_world[joints[i]].pos - rig.rest_world[hand.wrist].pos
+	along := digit_direction(rig, hand, d, joints, i)
+	hinge := arm_rotate(frame, {0, 1, 0})
+	before -= hinge * arm_dot(before, hinge)
+	along -= hinge * arm_dot(along, hinge)
+	if arm_length2(before) < 1e-12 || arm_length2(along) < 1e-12 {
+		return 0
+	}
+	return math.atan2(arm_dot(hinge, arm_cross(before, along)), arm_dot(before, along))
+}
+
 // Weights conserving a source chain's total curl over a target chain, by how
 // their normalised lengths overlap: out[t * len(source) + s].
 overlap_weights :: proc(source, target: []f32, allocator := context.allocator) -> []f32 {
@@ -256,6 +294,7 @@ calibrate_hands :: proc(source: Arm_Skeleton, source_map: Hand_Mapping, target: 
 	}
 	pairs := make([dynamic]Rotation_Pair)
 	distributions := make([dynamic]Digit_Distribution)
+	digits := make([dynamic]Driven_Digit)
 	notes := make([dynamic]string)
 	wrist_motion := make([dynamic]Wrist_Motion)
 	matched := 0
@@ -368,7 +407,7 @@ calibrate_hands :: proc(source: Arm_Skeleton, source_map: Hand_Mapping, target: 
 					continue
 				}
 			}
-			append(&pairs, Rotation_Pair{sb, tb, previous_source, previous_target, sf, tf})
+			append(&pairs, Rotation_Pair{sb, tb, previous_source, previous_target, sf, tf, 0})
 			previous_source, previous_target = sb, tb
 		}
 		for td in target_hand.digits {
@@ -393,21 +432,33 @@ calibrate_hands :: proc(source: Arm_Skeleton, source_map: Hand_Mapping, target: 
 			}
 			if len(sd.segments) == len(td.segments) && (sd.metacarpal >= 0) == (td.metacarpal >= 0) {
 				for i in 0 ..< len(sj) {
-					append(&pairs, Rotation_Pair{sj[i], tj[i], i > 0 ? sj[i - 1] : source_hand.wrist, i > 0 ? tj[i - 1] : target_hand.wrist, sf[i], tf[i]})
+					append(&pairs, Rotation_Pair{sj[i], tj[i], i > 0 ? sj[i - 1] : source_hand.wrist, i > 0 ? tj[i - 1] : target_hand.wrist, sf[i], tf[i], rest_bend(source, source_hand, sd, sj, i, sf[i]) - rest_bend(target, target_hand, td, tj, i, tf[i])})
 				}
+				append(&digits, Driven_Digit{target_hand.wrist, td.segments, tf[td.metacarpal >= 0 ? 1 : 0:]})
 			} else if len(sd.segments) == 1 {
-				append(&pairs, Rotation_Pair{sd.segments[0], tj[0], source_hand.wrist, target_hand.wrist, sf[len(sf) - 1], tf[0]})
+				append(&pairs, Rotation_Pair{sd.segments[0], tj[0], source_hand.wrist, target_hand.wrist, sf[len(sf) - 1], tf[0], 0})
 				append(&notes, strings.concatenate({side_name, " ", DIGIT_ROLE_NAMES[td.role], ": single source segment drives the target digit root; remaining joints keep rest pose."}))
 			} else {
 				offset := td.metacarpal >= 0 ? 1 : 0
 				source_lengths := make([]f32, len(sj))
+				source_bends := make([]f32, len(sj), context.temp_allocator)
 				for i in 0 ..< len(sj) {
 					source_lengths[i] = arm_length(digit_direction(source, source_hand, sd, sj, i))
+					source_bends[i] = rest_bend(source, source_hand, sd, sj, i, sf[i])
 				}
 				target_lengths := make([]f32, len(td.segments))
 				for i in 0 ..< len(td.segments) {
 					target_lengths[i] = arm_length(digit_direction(target, target_hand, td, tj, i + offset))
 				}
+				weights := overlap_weights(source_lengths, target_lengths)
+				bends := make([]f32, len(td.segments))
+				for t in 0 ..< len(td.segments) {
+					for s in 0 ..< len(sj) {
+						bends[t] += weights[t * len(sj) + s] * source_bends[s]
+					}
+					bends[t] -= rest_bend(target, target_hand, td, tj, t + offset, tf[t + offset])
+				}
+				append(&digits, Driven_Digit{target_hand.wrist, td.segments, tf[offset:]})
 				append(&distributions, Digit_Distribution{
 					source_wrist          = source_hand.wrist,
 					target_wrist          = target_hand.wrist,
@@ -415,8 +466,9 @@ calibrate_hands :: proc(source: Arm_Skeleton, source_map: Hand_Mapping, target: 
 					target                = td.segments,
 					source_frames         = sf,
 					target_frames         = tf[offset:],
-					weights               = overlap_weights(source_lengths, target_lengths),
+					weights               = weights,
 					proximal_source_index = sd.metacarpal >= 0 ? 1 : 0,
+					rest_bend             = bends,
 				})
 				append(&notes, strings.concatenate({side_name, " ", DIGIT_ROLE_NAMES[td.role], ": curl redistributed by normalized chain length; spread goes to proximal; axial twist is omitted."}))
 			}
@@ -493,6 +545,7 @@ calibrate_hands :: proc(source: Arm_Skeleton, source_map: Hand_Mapping, target: 
 			notes = notes[:],
 			pairs = pairs[:],
 			distributions = distributions[:],
+			digits = digits[:],
 			preserved = preserved[:],
 			wrist_motion = wrist_motion[:],
 			fps_shoulders = free_shoulder_positions(target, target_map),

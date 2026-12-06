@@ -34,6 +34,12 @@ Hand_Motion_Options :: struct {
 	// Poses the forearm twist bones (Wrist_Motion.twist) from the hand's
 	// twist, for a model with no constraint driving them (an FBX's arms).
 	bake_twist_bones:        bool,
+	// Bends each finger joint as far as the source's bends against the palm
+	// (its rest bend and its motion from rest), not by the source's motion
+	// alone: s&box's FPS arms rest with their fingers bent 20 to 30 degrees a
+	// joint, and a source resting straight curled them that much past it,
+	// the index through the gun (off: the library's, motion from rest).
+	match_finger_bend:       bool,
 }
 
 // An eye carried by a bone: where it sits in the bone's rest frame, and where
@@ -51,6 +57,7 @@ HAND_MOTION_DEFAULTS :: Hand_Motion_Options {
 	preserve_weapon_grip    = true,
 	place_shoulders         = true,
 	hinge_forearm           = true,
+	match_finger_bend       = true,
 }
 
 // A sampled clip: the locals of frame f's bone b at f * bones + b.
@@ -151,10 +158,15 @@ solve_hands :: proc(profile: ^Hand_Profile, source_locals: []Arm_XForm, stream: 
 		d = 1
 	}
 	solved := make([]bool, nt, context.temp_allocator)
+	bend := stream != nil && stream.options.match_finger_bend
 	for pair in p.pairs {
 		parent_source: quaternion128 = pair.source_parent >= 0 ? source_deltas[pair.source_parent] : 1
 		parent_target: quaternion128 = pair.target_parent >= 0 ? target_deltas[pair.target_parent] : 1
 		canonical := arm_normalize_q(arm_conj(pair.source_frame) * arm_conj(parent_source) * source_deltas[pair.source] * pair.source_frame)
+		if bend && pair.rest_bend != 0 {
+			// First bent to where the source's joint rests, then moved as it moves.
+			canonical = arm_normalize_q(arm_axis_angle({0, 1, 0}, pair.rest_bend) * canonical)
+		}
 		target_deltas[pair.target] = arm_normalize_q(parent_target * pair.target_frame * canonical * arm_conj(pair.target_frame))
 		solved[pair.target] = true
 	}
@@ -186,6 +198,9 @@ solve_hands :: proc(profile: ^Hand_Profile, source_locals: []Arm_XForm, stream: 
 			angle: f32 = 0
 			for s in 0 ..< len(curls) {
 				angle += digit.weights[t * len(digit.source) + s] * curls[s]
+			}
+			if bend {
+				angle += digit.rest_bend[t]
 			}
 			motion := arm_axis_angle({0, 1, 0}, angle)
 			if t == 0 {
@@ -498,7 +513,9 @@ align_frames :: proc(locals: []Arm_XForm, bones: int) {
 
 // A clip on the target: every frame through one stream, signs made continuous.
 // A carried eye moves the weapon space with the source's eye, frame by frame.
-bake_clip :: proc(profile: ^Hand_Profile, clip: Arm_Clip, options: Hand_Motion_Options, allocator := context.allocator) -> (out: Arm_Clip, error: string) {
+// A weapon given (in weapon space) keeps each digit out of it; contact, when
+// given, receives how deep they were and are.
+bake_clip :: proc(profile: ^Hand_Profile, clip: Arm_Clip, options: Hand_Motion_Options, allocator := context.allocator, weapon: ^Weapon_Shape = nil, contact: ^Contact_Report = nil) -> (out: Arm_Clip, error: string) {
 	if clip.frames == 0 {
 		return {}, "Source animation has no frames."
 	}
@@ -521,6 +538,12 @@ bake_clip :: proc(profile: ^Hand_Profile, clip: Arm_Clip, options: Hand_Motion_O
 		if frame_error != "" {
 			delete(out.locals, allocator)
 			return {}, frame_error
+		}
+	}
+	if offset, has := options.weapon_space_offset.?; has && weapon != nil {
+		report := keep_digits_outside(profile, clip, &out, offsets, offset, weapon)
+		if contact != nil {
+			contact^ = report
 		}
 	}
 	align_frames(out.locals, nt)

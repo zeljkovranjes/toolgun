@@ -1133,6 +1133,69 @@ arm_weapon_reading :: proc(source: ^Arm_Source, allocator := context.allocator) 
 	return out
 }
 
+// A source's weapon meshes as the bake's contact pass takes them: in its
+// rig's rest (each vertex carried from the file's bind by its strongest
+// bone, the file's units scaled to the rig's), triangles as they are; empty
+// for a source without a weapon.
+arm_weapon_shape :: proc(source: ^Arm_Source, allocator := context.allocator) -> (shape: domain.Weapon_Shape) {
+	picked := arm_weapon_meshes(source)
+	bones := source.reading.skeleton.bones
+	if len(picked) == 0 || len(bones) == 0 {
+		return
+	}
+	world := make([]matrix[4, 4]f32, len(bones), context.temp_allocator)
+	inverse := make([]matrix[4, 4]f32, len(bones), context.temp_allocator)
+	to_rig := make([]int, len(bones), context.temp_allocator)
+	for b, i in bones {
+		w := linalg.matrix4_from_trs_f32(b.rest.translation, b.rest.rotation, b.rest.scale)
+		world[i] = b.parent >= 0 ? world[b.parent] * w : w
+		inverse[i] = linalg.matrix4_inverse_f32(world[i])
+		to_rig[i] = domain.arm_bone_index(source.rig, b.name)
+	}
+	// The file's units onto the rig's, from the bones' lengths in both.
+	along, across: f32
+	for b, i in bones {
+		if b.parent < 0 || to_rig[i] < 0 || to_rig[b.parent] < 0 {
+			continue
+		}
+		along += domain.arm_distance(source.rig.rest_world[to_rig[i]].pos, source.rig.rest_world[to_rig[b.parent]].pos)
+		across += linalg.length(world[i][3].xyz - world[b.parent][3].xyz)
+	}
+	scale: f32 = across > 1e-6 ? along / across : 1
+	rest := make([dynamic][3]f32, allocator)
+	carried := make([dynamic]int, allocator)
+	triangles := make([dynamic][3]u32, allocator)
+	for index in picked {
+		m := source.reading.meshes[index]
+		base := u32(len(rest))
+		for p, v in m.positions {
+			strongest := -1
+			weight: f32 = 0
+			for k in 0 ..< 4 {
+				j := int(m.joints[v][k])
+				if m.weights[v][k] > weight && j < len(bones) && to_rig[j] >= 0 {
+					strongest, weight = j, m.weights[v][k]
+				}
+			}
+			if strongest < 0 {
+				// Its bones are not the rig's: the whole mesh is unusable.
+				return {}
+			}
+			r := source.rig.rest_world[to_rig[strongest]]
+			local := (inverse[strongest] * [4]f32{p.x, p.y, p.z, 1}).xyz * scale
+			append(&rest, r.pos + domain.arm_rotate(r.rot, local))
+			append(&carried, to_rig[strongest])
+		}
+		for i := 0; i + 2 < len(m.indices); i += 3 {
+			a, b, c := m.indices[i], m.indices[i + 1], m.indices[i + 2]
+			if int(max(a, b, c)) < len(m.positions) {
+				append(&triangles, [3]u32{base + a, base + b, base + c})
+			}
+		}
+	}
+	return {rest[:], carried[:], triangles[:]}
+}
+
 // A file source's weapon as the owner's model: its weapon meshes as a model
 // DMX on the owner's skeleton (each vertex carried from the file's bind onto
 // the owner's rest by its strongest bone), the materials those meshes use,
@@ -1228,7 +1291,8 @@ arm_weapon_owner :: proc(job: ^Weapon_Job, space: Export_Space) -> (owner: kv3.D
 @(private)
 combine_take :: proc(job: ^Weapon_Job, source_clip: domain.Arm_Clip) -> (out: domain.Arm_Clip, error: string) {
 	baked: domain.Arm_Clip
-	if baked, error = domain.bake_clip(job.profile, source_clip, job.options, context.temp_allocator); error != "" {
+	weapon := arm_weapon_shape(job.source, context.temp_allocator)
+	if baked, error = domain.bake_clip(job.profile, source_clip, job.options, context.temp_allocator, &weapon); error != "" {
 		return
 	}
 	n := len(job.combined.skeleton.bones)
@@ -1309,7 +1373,7 @@ arm_copied_graph_bundle :: proc(job: ^Weapon_Job, output_model: string) -> (bund
 		return {}, fmt.aprintf("cannot read %s", source.path)
 	}
 	graph2 := source.graph == .Anim_Graph_2
-	identity := arm_content_key(transmute([]byte)fmt.tprintf("live-graph-baked-v1|%s|%s|%s|%v|%v", source.asset, job.target.asset, source.graph_file, job.options, job.combined.skeleton.bones), context.temp_allocator)
+	identity := arm_content_key(transmute([]byte)fmt.tprintf("live-graph-baked-v2|%s|%s|%s|%v|%v", source.asset, job.target.asset, source.graph_file, job.options, job.combined.skeleton.bones), context.temp_allocator)
 	job.folder = strings.concatenate({output_model[:len(output_model) - 5], "_weapons/", arm_source_key(source.path, context.temp_allocator), "/", identity})
 	owner_path := strings.concatenate({job.folder, "/animation.vmdl"})
 	doc, parse_error := kv3.parse_document(string(text))
