@@ -57,6 +57,21 @@ internal static class Memory
 		}
 	}
 
+	/// <summary>
+	/// How much of the editor the kernel has put in swap (Linux; 0 elsewhere).
+	/// </summary>
+	internal static long Swapped()
+	{
+		if ( !OperatingSystem.IsLinux() || !File.Exists( "/proc/self/status" ) )
+			return 0;
+		foreach ( var line in File.ReadLines( "/proc/self/status" ) )
+		{
+			if ( line.StartsWith( "VmSwap:", StringComparison.Ordinal ) )
+				return Kb( line );
+		}
+		return 0;
+	}
+
 	static long Mb( long bytes ) => bytes >> 20;
 
 	// Linux: the kernel's own numbers. Private is anonymous memory plus what is swapped out.

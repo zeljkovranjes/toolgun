@@ -1,7 +1,6 @@
 package domain
 
 import "base:runtime"
-import "core:fmt"
 import "core:path/filepath"
 import "core:strings"
 
@@ -94,13 +93,13 @@ is_host_path :: proc(value: string) -> bool {
 
 // What toolgun sets for the games it runs with the hook, before the environment
 // file, which can override it (DOTNET_gcServer=0 turns it off). Server GC collects
-// on several threads at once: under Proton s&box's start paused 5.0 s for its
-// collections with the default GC and 1.4 s with it. The heap count is half the
-// logical processors (at least one), so a collection leaves the other half free.
-// .NET reads the count as hexadecimal.
-run_gc_variables :: proc(threads: int, allocator := context.allocator) -> [2]string {
-	return {"DOTNET_gcServer=1", fmt.aprintf("DOTNET_GCHeapCount=%x", max(threads / 2, 1), allocator = allocator)}
-}
+// on several threads at once, and with no heap count set .NET picks how many from
+// the editor's load (DATAS) and keeps the young generation small. A fixed count
+// turns that off: with 8 heaps picasso's editor allocated 1.2 GB between young
+// collections instead of 0.5 GB, and with 8 GB of memory it read 16.5 GB back
+// from swap instead of 8.6 GB. Either way its start paused about 12 s for
+// collections, against 55 s with the default GC.
+RUN_GC_VARIABLE :: "DOTNET_gcServer=1"
 
 // A file beside the hook with variables for the games toolgun runs, one KEY=VALUE
 // per line (a bare KEY removes one): how .NET and Wine settings reach s&box under
