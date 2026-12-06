@@ -513,7 +513,9 @@ align_frames :: proc(locals: []Arm_XForm, bones: int) {
 
 // A clip on the target: every frame through one stream, signs made continuous.
 // A carried eye moves the weapon space with the source's eye, frame by frame.
-bake_clip :: proc(profile: ^Hand_Profile, clip: Arm_Clip, options: Hand_Motion_Options, allocator := context.allocator) -> (out: Arm_Clip, error: string) {
+// A weapon given (in weapon space) keeps each digit out of it; contact, when
+// given, receives how deep they were and are.
+bake_clip :: proc(profile: ^Hand_Profile, clip: Arm_Clip, options: Hand_Motion_Options, allocator := context.allocator, weapon: ^Weapon_Shape = nil, contact: ^Contact_Report = nil) -> (out: Arm_Clip, error: string) {
 	if clip.frames == 0 {
 		return {}, "Source animation has no frames."
 	}
@@ -536,6 +538,12 @@ bake_clip :: proc(profile: ^Hand_Profile, clip: Arm_Clip, options: Hand_Motion_O
 		if frame_error != "" {
 			delete(out.locals, allocator)
 			return {}, frame_error
+		}
+	}
+	if offset, has := options.weapon_space_offset.?; has && weapon != nil {
+		report := keep_digits_outside(profile, clip, &out, offsets, offset, weapon)
+		if contact != nil {
+			contact^ = report
 		}
 	}
 	align_frames(out.locals, nt)

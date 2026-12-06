@@ -310,16 +310,24 @@ arm_custom_fingers_bend_as_the_source_does :: proc(t: ^testing.T) {
 		if !testing.expect_value(t, calibrate_error, "") {
 			return
 		}
-		baked, bake_error := usecases.arm_bake(s, source, clip, target, &profile, usecases.arm_default_request().motion)
+		// Without the weapon: its contact pass may straighten a finger the
+		// source bends into the gun.
+		original, load_error := usecases.arm_load_clip(s, source, clip, 30)
+		if !testing.expect_value(t, load_error, "") {
+			return
+		}
+		options, _ := domain.bake_options({source.rig, source.mapping, source.axes, source.is_model}, target.rig, target.mapping, usecases.arm_default_request().motion)
+		options.bake_twist_bones = target.kind == .Fbx
+		baked, bake_error := domain.bake_clip(&profile, original, options)
 		if !testing.expect_value(t, bake_error, "") {
 			return
 		}
 		nt, ns := len(target.rig.bones), len(source.rig.bones)
 		tw := make([]domain.Arm_XForm, nt)
 		sw := make([]domain.Arm_XForm, ns)
-		for f in 0 ..< baked.baked.frames {
-			domain.arm_to_world(target.rig, baked.baked.locals[f * nt:(f + 1) * nt], tw)
-			domain.arm_to_world(source.rig, baked.original.locals[f * ns:(f + 1) * ns], sw)
+		for f in 0 ..< baked.frames {
+			domain.arm_to_world(target.rig, baked.locals[f * nt:(f + 1) * nt], tw)
+			domain.arm_to_world(source.rig, original.locals[f * ns:(f + 1) * ns], sw)
 			for h in target.mapping.hands {
 				sh, _ := domain.hand_of(source.mapping, h.side)
 				for role in ([]domain.Digit_Role{.Index, .Middle, .Ring}) {
@@ -332,6 +340,51 @@ arm_custom_fingers_bend_as_the_source_does :: proc(t: ^testing.T) {
 						return
 					}
 				}
+			}
+		}
+	}
+}
+
+// The pistol's Idle and Reload onto the Human arms: the index, resting along
+// the frame above the trigger, came out through the gun's left wall in
+// every Idle frame. The bake turns each digit out of the weapon, never deeper.
+@(test)
+arm_custom_fingers_stay_out_of_the_gun :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	s := adapters.os_services()
+	source, e := usecases.arm_open_source(s, PISTOL)
+	human, read := arm_read_json(PARITY + "detect/human_arms.skeleton.json")
+	if !testing.expect_value(t, e, "") || !testing.expect(t, read) {
+		return
+	}
+	rig := parity_skeleton(human["bones"].(json.Array))
+	target := usecases.Arm_Target{path = "human_arms", kind = .Model, rig = rig, mapping = domain.detect_hands(rig)}
+	profile, calibrate_error := usecases.arm_calibrate(source, target)
+	weapon := usecases.arm_weapon_shape(&source)
+	if !testing.expect_value(t, calibrate_error, "") || !testing.expect(t, len(weapon.triangles) > 0) {
+		return
+	}
+	for c, i in source.clips {
+		if c.name != "Idle" && c.name != "Reload" {
+			continue
+		}
+		clip, load_error := usecases.arm_load_clip(s, source, i, 30)
+		if !testing.expect_value(t, load_error, "") {
+			return
+		}
+		options, _ := domain.bake_options({source.rig, source.mapping, source.axes, source.is_model}, target.rig, target.mapping, usecases.arm_default_request().motion)
+		contact: domain.Contact_Report
+		_, bake_error := domain.bake_clip(&profile, clip, options, weapon = &weapon, contact = &contact)
+		testing.expect_value(t, bake_error, "")
+		testing.expectf(t, contact.before > 1, "%s: the fingers were %.2f cm into the gun before the pass", c.name, contact.before)
+		for d in contact.digits {
+			name := rig.bones[d.bone].name
+			testing.expectf(t, d.after <= d.before + 0.05, "%s %s: %.2f cm into the gun, %.2f before the pass", c.name, name, d.after, d.before)
+			if c.name == "Idle" && strings.contains(name, "index") {
+				testing.expectf(t, d.after <= 0.25, "%s %s: %.2f cm into the gun, %.2f before the pass", c.name, name, d.after, d.before)
 			}
 		}
 	}
