@@ -27,6 +27,9 @@ Stock_Animation :: struct {
 	folder:    string,
 	graphs:    []string,
 	model:     string,
+	// The model's file in the install ("" when it is not there), for the
+	// picker's preview.
+	model_file: string,
 	skeleton:  string,
 	// The take's file its .anim reads (m_sourceFilename), "" when it comes
 	// compiled only.
@@ -97,6 +100,7 @@ stock_animations :: proc(s: Services, options: Stock_Options, allocator := conte
 		append(&graphs, strings.clone(g.path))
 		skeleton, _ := domain.animgraph2_skeleton_of(graph)
 		model_path := stock_graph_model(graph)
+		model_file := model_path != "" ? resolve(s, roots[:], model_path) : ""
 		loops := ag2_looping(graph, context.temp_allocator)
 		for animation in domain.animgraph2_animations(graph, context.temp_allocator) {
 			key := strings.to_lower(animation, context.temp_allocator)
@@ -114,6 +118,7 @@ stock_animations :: proc(s: Services, options: Stock_Options, allocator := conte
 				folder = filepath.dir(clean),
 				graphs = stock_append(nil, g.path),
 				model = strings.clone(model_path),
+				model_file = model_file,
 				skeleton = strings.clone(skeleton),
 				looping = key in loops,
 				duplicate = -1,

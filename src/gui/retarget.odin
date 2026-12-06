@@ -253,7 +253,7 @@ retarget_busy :: proc() -> bool {
 	for job in ([?]^Job{s.presets, s.targets, s.output, s.saving, s.writing, s.preview, s.duo.run, s.duo.writing, s.duo.opening[.A], s.duo.opening[.B], clip_editor_target()}) {
 		busy ||= job != nil && !job_done(job)
 	}
-	return busy || s.duo.pending || smartport_shot_busy()
+	return busy || s.duo.pending || smartport_shot_busy() || stock_picker_busy()
 }
 
 retarget_open_source :: proc(path: string) {
@@ -592,6 +592,7 @@ rig_show :: proc(rig: ^Retarget_Rig, job: ^Job) {
 	app.retarget.selected_role, app.retarget.picker_role = -1, -1
 	view_build(&rig.view, &job.source)
 	rig_derive(rig)
+	stock_picker_rig_shown(rig)
 }
 
 rig_preview_clip :: proc(rig: ^Retarget_Rig, clip: int) {
@@ -756,6 +757,9 @@ retarget_header :: proc() {
 				verdict_chip(compat.verdict)
 			}
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+			if button("retarget-stock", "Stock animations…") {
+				stock_picker_start()
+			}
 			if button("retarget-smart-port", "Smart Port…") {
 				smartport_start()
 			}
@@ -864,12 +868,16 @@ divider :: proc() {
 retarget_left :: proc() {
 	t := ui.theme
 	if clay.UI(clay.ID("retarget-left"))({
-		layout = {sizing = {fixed(340), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_4), layoutDirection = .TopToBottom},
+		layout = {sizing = {fixed(stock_picker_shown() ? 520 : 340), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_4), layoutDirection = .TopToBottom},
 		backgroundColor = t.surface,
 		border = {color = t.border, width = {right = 1}},
 		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 	}) {
-		retarget_files()
+		if stock_picker_shown() {
+			stock_picker_panel()
+		} else {
+			retarget_files()
+		}
 	}
 }
 
