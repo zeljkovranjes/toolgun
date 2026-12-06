@@ -31,9 +31,9 @@ public static class Cli
 		?? throw new ToolgunError( "No project is open in the editor" );
 
 	/// <summary>
-	/// A path an agent gave: absolute, or relative to the project folder or its Assets. Kept as
-	/// given when neither has it, for toolgun to read (an install asset path such as
-	/// models/citizen/citizen.vmdl, or a file it writes).
+	/// A path an agent gave: absolute, or relative to the project folder, its Assets or an
+	/// install addon's Assets (models/citizen/citizen.vmdl). Kept as given when none has it,
+	/// for toolgun to read.
 	/// </summary>
 	public static string Resolve( string path )
 	{
@@ -43,7 +43,10 @@ public static class Cli
 		if ( Path.IsPathRooted( path ) )
 			return path;
 		var root = Project;
-		foreach ( var folder in new[] { root, Path.Combine( root, "Assets" ) } )
+		var addons = Path.Combine( Api.Engine, "addons" );
+		var folders = new[] { root, Path.Combine( root, "Assets" ) }
+			.Concat( Directory.Exists( addons ) ? Directory.EnumerateDirectories( addons ).Select( x => Path.Combine( x, "Assets" ) ) : [] );
+		foreach ( var folder in folders )
 		{
 			var full = Path.GetFullPath( Path.Combine( folder, path ) );
 			if ( File.Exists( full ) || Directory.Exists( full ) )
@@ -111,29 +114,33 @@ public static class Cli
 	/// <summary>
 	/// Runs toolgun in the project folder; with engine, the editor's install is passed as
 	/// --engine. Returns the command and what it printed; a command that fails (an exit code
-	/// past okExit, or the timeout) is a ToolgunError with its output.
+	/// other than 0, or the timeout) is a ToolgunError with its output.
 	/// </summary>
-	public static async Task<string> Run( IEnumerable<string> arguments, bool engine = true, int okExit = 0 )
+	public static async Task<string> Run( IEnumerable<string> arguments, bool engine = true )
 	{
 		var args = arguments.Where( x => x is not null ).ToList();
 		if ( engine )
 			args.AddRange( ["--engine", Api.Engine] );
 		var result = await Api.Run( args, Project, Timeout );
 		var command = "toolgun " + string.Join( " ", args.Select( Quote ) );
-		var output = Tail( result.Output );
+		var output = Shorten( result.Output );
 		if ( result.TimedOut )
 			throw new ToolgunError( $"{command}\nstopped after {Timeout.TotalMinutes:0} minutes\n{output}" );
-		if ( result.ExitCode < 0 || result.ExitCode > okExit )
+		if ( result.ExitCode != 0 )
 			throw new ToolgunError( $"{command}\nexit {result.ExitCode}\n{output}" );
-		return $"{command}\nexit {result.ExitCode} after {result.Took.TotalSeconds:0.0} s\n{output}";
+		return $"{command}\nexit 0 after {result.Took.TotalSeconds:0.0} s\n{output}";
 	}
 
 	static string Quote( string argument ) => argument.Length == 0 || argument.Any( char.IsWhiteSpace ) ? $"\"{argument}\"" : argument;
 
-	// The end of a long output: where the result and the errors are.
-	static string Tail( string output )
+	// A usage error is followed by toolgun's whole help, which the tool's schema already says;
+	// a long output keeps its end, where the result and the errors are.
+	static string Shorten( string output )
 	{
 		const int Limit = 24000;
+		var help = output.IndexOf( "toolgun, a toolkit for s&box developers", StringComparison.Ordinal );
+		if ( help >= 0 )
+			output = output[..help];
 		output = output.TrimEnd();
 		return output.Length <= Limit ? output : "…\n" + output[^Limit..];
 	}
