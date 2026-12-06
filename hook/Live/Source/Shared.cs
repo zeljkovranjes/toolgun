@@ -114,13 +114,17 @@ public static class Cli
 	/// <summary>
 	/// Runs toolgun in the project folder; with engine, the editor's install is passed as
 	/// --engine. Returns the command and what it printed; a command that fails (an exit code
-	/// other than 0, or the timeout) is a ToolgunError with its output.
+	/// other than 0, or the timeout) is a ToolgunError with its output. What it wrote into
+	/// the project's Assets is registered with the asset system and compiled, so the editor
+	/// has it at once.
 	/// </summary>
 	public static async Task<string> Run( IEnumerable<string> arguments, bool engine = true )
 	{
 		var args = arguments.Where( x => x is not null ).ToList();
 		if ( engine )
 			args.AddRange( ["--engine", Api.Engine] );
+		var assets = Path.Combine( Project, "Assets" );
+		var started = DateTime.UtcNow.AddSeconds( -1 );
 		var result = await Api.Run( args, Project, Timeout );
 		var command = "toolgun " + string.Join( " ", args.Select( Quote ) );
 		var output = Shorten( result.Output );
@@ -128,7 +132,36 @@ public static class Cli
 			throw new ToolgunError( $"{command}\nstopped after {Timeout.TotalMinutes:0} minutes\n{output}" );
 		if ( result.ExitCode != 0 )
 			throw new ToolgunError( $"{command}\nexit {result.ExitCode}\n{output}" );
-		return $"{command}\nexit 0 after {result.Took.TotalSeconds:0.0} s\n{output}";
+		var registered = await Register( assets, started );
+		return $"{command}\nexit 0 after {result.Took.TotalSeconds:0.0} s{registered}\n{output}";
+	}
+
+	// s&box finds files written outside the editor only on its next scan: the ones toolgun
+	// wrote are registered now, on the main thread, and compiled where they compile.
+	static async Task<string> Register( string assets, DateTime since )
+	{
+		if ( !Directory.Exists( assets ) )
+			return "";
+		var written = Directory.EnumerateFiles( assets, "*", SearchOption.AllDirectories )
+			.Where( x => !x.EndsWith( "_c", StringComparison.Ordinal ) && File.GetLastWriteTimeUtc( x ) >= since )
+			.ToList();
+		if ( written.Count == 0 )
+			return "";
+		await MainThread.Wait();
+		var compiled = 0;
+		var failed = new List<string>();
+		foreach ( var file in written )
+		{
+			var asset = Editor.AssetSystem.RegisterFile( file );
+			if ( asset is null || !asset.CanRecompile )
+				continue;
+			if ( asset.Compile( false ) )
+				compiled++;
+			else
+				failed.Add( asset.Path );
+		}
+		return $"; {written.Count} files written in Assets, {compiled} compiled in the editor"
+			+ (failed.Count > 0 ? $", {failed.Count} failed to compile: {string.Join( ", ", failed )} (read_console shows why)" : "");
 	}
 
 	static string Quote( string argument ) => argument.Length == 0 || argument.Any( char.IsWhiteSpace ) ? $"\"{argument}\"" : argument;
