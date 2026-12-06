@@ -79,7 +79,7 @@ Usage:
   toolgun retarget smart-port --source MODEL --target VMDL --to DIR --name NAME
                           [--mode setup|add] [--graph PATH] [--keep LIST] [--role ROLE=BONE,...]
                           [--only LIST|@FILE] [--exclude LIST|@FILE] [--dedupe]
-                          [--proportion-trick auto|off] [--root DIR,...] [--engine DIR] [--timing]
+                          [--proportion-trick on|off] [--root DIR,...] [--engine DIR] [--timing]
   toolgun retarget stock [--search TEXT] [--graph TEXT] [--folder TEXT] [--loop on|off]
                           [--additive on|off] [--only LIST|@FILE] [--exclude LIST|@FILE]
                           [--duplicates] [--dedupe] [--root DIR,...] [--engine DIR]
@@ -260,6 +260,8 @@ driven by AnimGraph2 (animation_graph_name) gets its .ag extended with a state
 machine choosing the clips. --role names target bones for humanoid roles the mapping
 misses; --root adds folders assets are looked up in. Clips are ported on as many
 threads as the free memory allows; --timing prints the time of each stage.
+--proportion-trick on (off by default) references the source's clips with a
+proportions layer over them instead of copying them when the skeletons match.
 retarget duo retargets two interacting characters together: each slot is a source
 and its character (TRACK: an index or the bone at its top, for a file holding two
 skeletons; two files play in sync) onto its own target (the source itself keeps its

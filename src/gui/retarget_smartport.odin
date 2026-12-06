@@ -32,7 +32,7 @@ Smart_Port :: struct {
 	// proportion trick may reference the source's clips.
 	only:        [dynamic]string,
 	dedupe:      bool,
-	trick_off:   bool,
+	trick:       bool,
 }
 
 Smartport_Field :: enum {
@@ -138,7 +138,7 @@ smartport_request :: proc() -> usecases.Smartport_Request {
 		engine = engine.path,
 		choice = p.mode == 1 ? domain.Clip_Choice{only = p.only[:]} : domain.Clip_Choice{},
 		dedupe = p.mode == 1 && p.dedupe,
-		proportions = p.trick_off ? .Off : .Auto,
+		proportions = p.trick ? .On : .Off,
 	}
 }
 
@@ -392,8 +392,8 @@ smartport_output :: proc(running: bool) {
 		}
 	}
 	if row(SPACE_3) {
-		_ = checkbox("smart-port-trick", &p.trick_off)
-		muted("Copy every clip even when the skeletons match (the proportion trick off)", SIZE_SMALL)
+		_ = checkbox("smart-port-trick", &p.trick)
+		muted("Reference the source's clips when the skeletons match (the proportion trick)", SIZE_SMALL)
 	}
 	if p.mode == 1 {
 		if row(SPACE_3) {
@@ -419,8 +419,8 @@ smartport_output :: proc(running: bool) {
 	if r.dedupe {
 		append(&args, "--dedupe")
 	}
-	if r.proportions == .Off {
-		append(&args, "--proportion-trick", "off")
+	if r.proportions == .On {
+		append(&args, "--proportion-trick", "on")
 	}
 	command_line("smart-port-command", presenters.toolgun_command(..args[:]))
 }

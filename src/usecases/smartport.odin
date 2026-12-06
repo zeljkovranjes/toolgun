@@ -61,7 +61,8 @@ Smartport_Request :: struct {
 	// one of each set of duplicate clips (--dedupe).
 	choice:  domain.Clip_Choice,
 	dedupe:  bool,
-	// Off: copy or retarget every clip even when the skeletons match.
+	// On (--proportion-trick on): reference the source's clips when the
+	// skeletons match instead of copying them. Off by default.
 	proportions: Smartport_Proportions,
 }
 
@@ -72,8 +73,8 @@ Smartport_Request :: struct {
 // source's .ag with an additive proportions pose over its output), instead of
 // a copy of every clip.
 Smartport_Proportions :: enum u8 {
-	Auto,
 	Off,
+	On,
 }
 
 // A clip the duplicate check found holding the same motion as an earlier one.

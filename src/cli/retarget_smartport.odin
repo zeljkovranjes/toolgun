@@ -55,13 +55,13 @@ retarget_smartport_command :: proc(s: usecases.Services, args: []string) -> int 
 	}
 	request.choice = {only, exclude}
 	_, request.dedupe = parsed.flags["dedupe"]
-	switch trick := parsed.flags["proportion-trick"] or_else "auto"; trick {
-	case "auto":
-		request.proportions = .Auto
+	switch trick := parsed.flags["proportion-trick"] or_else "off"; trick {
+	case "on":
+		request.proportions = .On
 	case "off":
 		request.proportions = .Off
 	case:
-		return usage_error(fmt.tprintf("--proportion-trick is auto or off, not %s", trick))
+		return usage_error(fmt.tprintf("--proportion-trick is on or off, not %s", trick))
 	}
 	if keep, has := parsed.flags["keep"]; has {
 		request.keep = strings.split(keep, ",")
