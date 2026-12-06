@@ -78,7 +78,7 @@ Usage:
                           [--heel-marker OUT,UP,FWD] [--ball-marker OUT,UP,FWD]
   toolgun retarget smart-port --source MODEL --target VMDL --to DIR --name NAME
                           [--mode setup|add] [--graph PATH] [--keep LIST] [--role ROLE=BONE,...]
-                          [--root DIR,...] [--engine DIR]
+                          [--root DIR,...] [--engine DIR] [--timing]
   toolgun retarget duo --a SRC[:TRACK] --a-target VMDL --b SRC[:TRACK] --b-target VMDL
                           (--to DIR | --append) [--a-clip NAME] [--b-clip NAME] [--name NAME]
                           [--a-preset NAME] [--a-target-preset NAME] (and --b-...) [--passes LIST]
@@ -247,8 +247,15 @@ constraints, keeping the target's mesh, materials and collision; --keep keeps th
 target's own entries of those lists (GameDataList, BoneMarkupList, ...). --mode add
 keeps the target's animations and graph as the default and adds the source's clips,
 chosen through the graph parameter hr_smartport_clip (DIR/NAME_smart_port/clips.txt
-lists them). --role names target bones for humanoid roles the mapping misses; --root
-adds folders assets are looked up in.
+lists them). --graph names the source's graph: a .vanmgrph, or an AnimGraph2 .ag
+(often assigned on a renderer rather than in the model). With an AnimGraph2 source,
+setup gives the target its own skeleton (.skel, with the source's bone masks), an
+.anim per clip the .ag plays (read from the .anim and its take, or decoded from the
+compiled .anim_c) and the .ag rebased onto them; add adds those clips too. A target
+driven by AnimGraph2 (animation_graph_name) gets its .ag extended with a state
+machine choosing the clips. --role names target bones for humanoid roles the mapping
+misses; --root adds folders assets are looked up in. Clips are ported on as many
+threads as the free memory allows; --timing prints the time of each stage.
 retarget duo retargets two interacting characters together: each slot is a source
 and its character (TRACK: an index or the bone at its top, for a file holding two
 skeletons; two files play in sync) onto its own target (the source itself keeps its

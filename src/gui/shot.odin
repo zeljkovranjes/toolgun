@@ -184,6 +184,8 @@ shot_parse :: proc(args: []string) {
 			unreal_shot_flag(args[i], value)
 		case "--godot-source", "--godot-key", "--godot-kind", "--godot-search", "--godot-folder", "--godot-sort", "--godot-select", "--godot-cursor", "--godot-to", "--godot-import":
 			godot_shot_flag(args[i], value)
+		case "--smartport-source", "--smartport-graph", "--smartport-target", "--smartport-mode", "--smartport-folder", "--smartport-name", "--smartport-go":
+			smartport_shot_flag(args[i], value)
 		case "--check-project", "--check-hide", "--check-fix", "--check-apply", "--check-undo":
 			asset_check_shot_flag(args[i], value)
 		case "--shader-file", "--shader-project", "--shader-set", "--shader-mode", "--shader-follow", "--shader-case", "--shader-write":
@@ -293,6 +295,7 @@ shot_start :: proc() {
 	unreal_shot_start()
 	godot_shot_start()
 	asset_check_shot_start()
+	smartport_shot_start()
 	shader_shot_start()
 	face_shot_start()
 }
