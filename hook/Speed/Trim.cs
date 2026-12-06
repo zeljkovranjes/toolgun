@@ -14,10 +14,9 @@ namespace Toolgun.Hook.Speed;
 /// collection stops the program while it runs, so it runs while the loading window is still
 /// up: the user is waiting then anyway, and the editor never stutters under their hands.
 ///
-/// When part of the editor is in swap already, the machine is short of memory, and that
-/// collection would read all of it back at once: on picasso with 8 GB for the editor, 3 GB in
-/// ten seconds on eleven collector threads, with the editor's memory stalled. It is left out
-/// then.
+/// It runs when memory is short too, though then it reads the swapped heap back: left out on
+/// picasso with 8 GB for the editor, the full collection came during Play instead, which then
+/// read 13 GB back from swap rather than 4 GB and took 83 s to start instead of 57.
 /// </summary>
 internal static class Trim
 {
@@ -26,9 +25,6 @@ internal static class Trim
 	// Kept so the detour lives as long as the program.
 	static Detour hook;
 	static bool done;
-
-	// Swap below this is the odd idle page any machine with swap gives up.
-	const long SwappedLimit = 256L << 20;
 
 	[DllImport( "libc", EntryPoint = "malloc_trim" )]
 	static extern int MallocTrim( nuint pad );
@@ -51,11 +47,7 @@ internal static class Trim
 		if ( !done )
 		{
 			done = true;
-			var swapped = Memory.Swapped();
-			if ( swapped >= SwappedLimit )
-				Log.Write( $"speed: {Patch} left out: {swapped >> 20} MB of the editor is in swap, and the collection would read it all back" );
-			else
-				Run();
+			Run();
 		}
 		orig( window );
 	}
