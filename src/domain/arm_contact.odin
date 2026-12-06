@@ -95,6 +95,16 @@ Contact_Frame :: struct {
 	// Per part: the frame's weapon space into the part's rest.
 	inverse: []Arm_XForm,
 	points: [dynamic][3]f32,
+	// Balls known free of the surface this frame, inside or outside: a point
+	// in one is on the same side, with no winding number to take.
+	sides:  [dynamic]Contact_Side,
+}
+
+@(private = "file")
+Contact_Side :: struct {
+	centre: [3]f32,
+	radius: f32,
+	inside: bool,
 }
 
 // Each digit of a baked clip moved out of the weapon, frame by frame.
@@ -118,12 +128,15 @@ keep_digits_outside :: proc(profile: ^Hand_Profile, source_clip: Arm_Clip, baked
 		bend[i] = make([]f32, baked.frames, context.temp_allocator)
 		report.digits[i].bone = digits[i].joints[0]
 	}
+	// Whether each digit came clear in the frame before.
+	cleared := make([]bool, len(digits), context.temp_allocator)
 	source_world := make([]Arm_XForm, ns, context.temp_allocator)
 	target_world := make([]Arm_XForm, nt, context.temp_allocator)
 	frame := Contact_Frame {
 		verts  = shape.rest,
 		parts  = contact_parts(shape),
 		points = make([dynamic][3]f32, context.temp_allocator),
+		sides  = make([dynamic]Contact_Side, context.temp_allocator),
 	}
 	frame.inverse = make([]Arm_XForm, len(frame.parts), context.temp_allocator)
 	for f in 0 ..< baked.frames {
@@ -136,7 +149,12 @@ keep_digits_outside :: proc(profile: ^Hand_Profile, source_clip: Arm_Clip, baked
 			report.digits[i].before = max(report.digits[i].before, depth)
 			report.before = max(report.before, depth)
 			if depth > CONTACT_SLACK {
-				spread[i][f], bend[i][f] = clear_digit(&frame, profile.target, target_world, locals, d, depth)
+				previous := f > 0 ? [2]f32{spread[i][f - 1], bend[i][f - 1]} : {}
+				turn: [2]f32
+				turn, cleared[i] = clear_digit(&frame, profile.target, target_world, locals, d, depth, previous, f == 0 || cleared[i])
+				spread[i][f], bend[i][f] = turn.x, turn.y
+			} else {
+				cleared[i] = true
 			}
 		}
 	}
@@ -268,22 +286,22 @@ build_node :: proc(nodes: ^[dynamic]Contact_Node, index: int, verts: [][3]f32, t
 	}
 	node.first, node.count = first, count
 	if count > LEAF_TRIANGLES {
-		// Split at the median centre along the widest spread of centres.
+		// Split at the middle of the centres' widest spread (half and half
+		// when every centre falls on one side).
 		extent := chi - clo
 		axis := extent.x >= extent.y && extent.x >= extent.z ? 0 : extent.y >= extent.z ? 1 : 2
-		Key :: struct {
-			verts: [][3]f32,
-			axis:  int,
+		middle := (clo[axis] + chi[axis]) * 1.5
+		half := 0
+		list := triangles[first:first + count]
+		for t, i in list {
+			if verts[t[0]][axis] + verts[t[1]][axis] + verts[t[2]][axis] < middle {
+				list[i], list[half] = list[half], t
+				half += 1
+			}
 		}
-		key := Key{verts, axis}
-		context.user_ptr = &key
-		slice.sort_by(triangles[first:first + count], proc(a, b: [3]u32) -> bool {
-			k := (^Key)(context.user_ptr)
-			ca := k.verts[a[0]][k.axis] + k.verts[a[1]][k.axis] + k.verts[a[2]][k.axis]
-			cb := k.verts[b[0]][k.axis] + k.verts[b[1]][k.axis] + k.verts[b[2]][k.axis]
-			return ca < cb
-		})
-		half := count / 2
+		if half == 0 || half == count {
+			half = count / 2
+		}
 		node.left = len(nodes)
 		append(nodes, Contact_Node{}, Contact_Node{})
 		nodes[index] = node
@@ -303,6 +321,7 @@ place_weapon :: proc(frame: ^Contact_Frame, rig: Arm_Skeleton, world: []Arm_XFor
 		x.pos += shift
 		frame.inverse[i] = arm_inverse(x)
 	}
+	clear(&frame.sides)
 }
 
 // The digit's world rotations with a spread at its knuckle and a bend shared
@@ -366,6 +385,18 @@ digit_depth :: proc(frame: ^Contact_Frame, rig: Arm_Skeleton, world, locals: []A
 // The point's sphere into the weapon (cm, 0 when clear).
 @(private = "file")
 point_depth :: proc(frame: ^Contact_Frame, p: [3]f32, radius: f32) -> f32 {
+	side: ^Contact_Side
+	#reverse for &s in frame.sides {
+		d := arm_length(p - s.centre)
+		if d < s.radius {
+			// Outside with the surface a finger's thickness away: clear.
+			if !s.inside && s.radius - d >= radius {
+				return 0
+			}
+			side = &s
+			break
+		}
+	}
 	// Further from the surface than a finger is thick: outside (a hand
 	// does not reach deeper than that into a gun).
 	limit := radius + 2
@@ -375,18 +406,35 @@ point_depth :: proc(frame: ^Contact_Frame, p: [3]f32, radius: f32) -> f32 {
 		nearest_in(part, frame.verts, x.pos + arm_rotate(x.rot, p), 0, &nearest)
 	}
 	if nearest >= limit * limit {
+		remember(frame, {p, limit, false})
 		return 0
 	}
-	solid: f32
-	for part, i in frame.parts {
-		x := frame.inverse[i]
-		solid += solid_angle(part, frame.verts, x.pos + arm_rotate(x.rot, p), 0)
-	}
 	distance := math.sqrt(nearest)
-	if solid / (4 * math.PI) > 0.5 {
+	inside: bool
+	if side != nil {
+		inside = side.inside
+	} else {
+		solid: f32
+		for part, i in frame.parts {
+			x := frame.inverse[i]
+			solid += solid_angle(part, frame.verts, x.pos + arm_rotate(x.rot, p), 0)
+		}
+		inside = solid / (4 * math.PI) > 0.5
+	}
+	remember(frame, {p, distance, inside})
+	if inside {
 		return distance + radius
 	}
 	return max(radius - distance, 0)
+}
+
+// A ball free of the surface, kept with the frame's latest few hundred.
+@(private = "file")
+remember :: proc(frame: ^Contact_Frame, side: Contact_Side) {
+	if len(frame.sides) >= 256 {
+		clear(&frame.sides)
+	}
+	append(&frame.sides, side)
 }
 
 // The squared distance to the part's nearest triangle, when nearer than best.
@@ -443,57 +491,63 @@ solid_angle :: proc(part: Contact_Part, verts: [][3]f32, p: [3]f32, index: int) 
 	return f32(total)
 }
 
-// The smallest spread, then bend, then both, that clear the digit; the
-// shallowest within the limits when none does.
+// The turn that clears the digit at the least cost, a spread costing less
+// than a bend (spread first): a pattern search, its steps halving from 8
+// degrees to 1, from no turn or the frame before's (whichever scores
+// better); when that does not clear it and the frame before was clear, from
+// the best of a coarse grid over the limits too. Where nothing clears, the
+// shallowest it finds.
 @(private = "file")
-clear_digit :: proc(frame: ^Contact_Frame, rig: Arm_Skeleton, world, locals: []Arm_XForm, d: Contact_Digit, depth: f32) -> (spread, bend: f32) {
-	best := depth
-	try :: proc(frame: ^Contact_Frame, rig: Arm_Skeleton, world, locals: []Arm_XForm, d: Contact_Digit, s, b: f32, best: ^f32, spread, bend: ^f32) -> bool {
-		x := digit_depth(frame, rig, world, locals, d, s, b)
-		if x < best^ - 1e-4 {
-			best^, spread^, bend^ = x, s, b
-		}
-		return x <= CONTACT_SLACK
+clear_digit :: proc(frame: ^Contact_Frame, rig: Arm_Skeleton, world, locals: []Arm_XForm, d: Contact_Digit, depth: f32, previous: [2]f32, previous_clear: bool) -> (turn: [2]f32, cleared: bool) {
+	// A thousandth of a centimetre in the weapon outweighs any turn.
+	score :: proc(depth: f32, t: [2]f32) -> f32 {
+		return max(depth - CONTACT_SLACK, 0) * 1e4 + abs(t.x) + 1.5 * abs(t.y)
 	}
-	spreads := int(SPREAD_LIMIT / ANGLE_STEP)
-	bends := int(BEND_LIMIT / ANGLE_STEP)
-	for k in 1 ..= spreads {
-		for sign in ([2]f32{1, -1}) {
-			if try(frame, rig, world, locals, d, sign * f32(k) * ANGLE_STEP, 0, &best, &spread, &bend) {
-				return
+	search :: proc(frame: ^Contact_Frame, rig: Arm_Skeleton, world, locals: []Arm_XForm, d: Contact_Digit, from: [2]f32, from_score: f32) -> (turn: [2]f32, best: f32) {
+		turn, best = from, from_score
+		step: f32 = 8 * ANGLE_STEP
+		for step >= ANGLE_STEP * 0.99 {
+			improved := false
+			for dir in ([4][2]f32{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) {
+				t := [2]f32{clamp(turn.x + dir.x * step, -SPREAD_LIMIT, SPREAD_LIMIT), clamp(turn.y + dir.y * step, -BEND_LIMIT, BEND_LIMIT)}
+				if t == turn {
+					continue
+				}
+				x := score(digit_depth(frame, rig, world, locals, d, t.x, t.y), t)
+				if x < best {
+					best, turn, improved = x, t, true
+				}
 			}
-		}
-	}
-	for k in 1 ..= bends {
-		for sign in ([2]f32{1, -1}) {
-			if try(frame, rig, world, locals, d, 0, sign * f32(k) * ANGLE_STEP, &best, &spread, &bend) {
-				return
-			}
-		}
-	}
-	// Both, coarser, by the size of the turn.
-	COARSE :: 4
-	found := false
-	cost: f32 = 1e30
-	for i := -spreads; i <= spreads; i += COARSE {
-		for j := -bends; j <= bends; j += COARSE {
-			if i == 0 || j == 0 {
-				continue
-			}
-			s, b := f32(i) * ANGLE_STEP, f32(j) * ANGLE_STEP
-			c := abs(s) + abs(b)
-			if found && c >= cost {
-				continue
-			}
-			x := digit_depth(frame, rig, world, locals, d, s, b)
-			if x <= CONTACT_SLACK {
-				found, cost, spread, bend, best = true, c, s, b, x
-			} else if !found && x < best - 1e-4 {
-				best, spread, bend = x, s, b
+			if !improved {
+				step *= 0.5
 			}
 		}
+		return
 	}
-	return
+	start, start_score := [2]f32{}, score(depth, {})
+	if previous != {} {
+		if x := score(digit_depth(frame, rig, world, locals, d, previous.x, previous.y), previous); x < start_score {
+			start, start_score = previous, x
+		}
+	}
+	best: f32
+	turn, best = search(frame, rig, world, locals, d, start, start_score)
+	if best >= 10 && previous_clear {
+		// Not clear: the best of a coarse grid, refined.
+		grid, grid_score := turn, best
+		for i in -4 ..= 4 {
+			for j in -6 ..= 6 {
+				t := [2]f32{f32(i) * SPREAD_LIMIT / 4, f32(j) * BEND_LIMIT / 6}
+				if x := score(digit_depth(frame, rig, world, locals, d, t.x, t.y), t); x < grid_score {
+					grid, grid_score = t, x
+				}
+			}
+		}
+		if grid != turn {
+			turn, best = search(frame, rig, world, locals, d, grid, grid_score)
+		}
+	}
+	return turn, best < 10
 }
 
 // Eases a correction in and out: each frame takes the largest within a tenth
