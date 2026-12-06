@@ -114,11 +114,11 @@ public static class Cli
 	/// <summary>
 	/// Runs toolgun in the project folder; with engine, the editor's install is passed as
 	/// --engine. Returns the command and what it printed; a command that fails (an exit code
-	/// other than 0, or the timeout) is a ToolgunError with its output. What it wrote into
-	/// the project's Assets is registered with the asset system and compiled, so the editor
-	/// has it at once.
+	/// other than 0, or the timeout) is a ToolgunError with its output. What a command that
+	/// writes put into the project's Assets is registered with the asset system and compiled,
+	/// so the editor has it at once.
 	/// </summary>
-	public static async Task<string> Run( IEnumerable<string> arguments, bool engine = true )
+	public static async Task<string> Run( IEnumerable<string> arguments, bool engine = true, bool writes = true )
 	{
 		var args = arguments.Where( x => x is not null ).ToList();
 		if ( engine )
@@ -132,7 +132,7 @@ public static class Cli
 			throw new ToolgunError( $"{command}\nstopped after {Timeout.TotalMinutes:0} minutes\n{output}" );
 		if ( result.ExitCode != 0 )
 			throw new ToolgunError( $"{command}\nexit {result.ExitCode}\n{output}" );
-		var registered = await Register( assets, started );
+		var registered = writes ? await Register( assets, started ) : "";
 		return $"{command}\nexit 0 after {result.Took.TotalSeconds:0.0} s{registered}\n{output}";
 	}
 

@@ -50,7 +50,7 @@ public static class ToolgunTools
 			args.AddRange( ["--target", Cli.Resolve( target )] );
 		if ( !string.IsNullOrWhiteSpace( preset ) )
 			args.AddRange( ["--preset", preset.Trim()] );
-		return Cli.Run( args );
+		return Cli.Run( args, writes: false );
 	}
 
 	[McpTool( "toolgun_retarget" )]
@@ -154,7 +154,7 @@ public static class ToolgunTools
 	{
 		var args = new List<string> { "material", "scan" };
 		args.AddRange( Many( sources, "sources" ) );
-		return Cli.Run( args, engine: false );
+		return Cli.Run( args, engine: false, writes: false );
 	}
 
 	[McpTool( "toolgun_material_convert" )]
@@ -205,7 +205,7 @@ public static class ToolgunTools
 	public static Task<string> FaceShapesList(
 		[Description( "The head or character: FBX, glTF/GLB, VRM, DMX or an s&box model; citizen for the install's Citizen. " + PathHelp )] string file )
 	{
-		return Cli.Run( ["face", "shapes", Required( file, "file" )] );
+		return Cli.Run( ["face", "shapes", Required( file, "file" )], writes: false );
 	}
 
 	[McpTool( "toolgun_face_shapes" )]
