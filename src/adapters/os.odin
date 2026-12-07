@@ -29,6 +29,7 @@ os_services :: proc() -> usecases.Services {
 			rename = rename,
 			make_link = make_link,
 			remove_all = remove_all,
+			set_executable = set_executable,
 		},
 		env = {
 			get = get_env,
@@ -204,6 +205,17 @@ make_directory :: proc(path: string) -> bool {
 @(private = "file")
 remove_tree :: proc(path: string) -> bool {
 	return os.remove_all(path) == nil
+}
+
+@(private = "file")
+set_executable :: proc(path: string) -> bool {
+	when ODIN_OS == .Windows {
+		_ = path
+		return true
+	} else {
+		mode := os.Permissions{.Read_User, .Write_User, .Execute_User, .Read_Group, .Execute_Group, .Read_Other, .Execute_Other}
+		return os.chmod(path, mode) == nil
+	}
 }
 
 @(private = "file")

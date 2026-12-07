@@ -159,6 +159,7 @@ jobs:
             tar -C dist -czf "dist/$PACKAGE.tar.gz" "$PACKAGE"
             ;;
           Windows)
+            test -f build/toolgun.res
             cp "$RUNNER_TEMP/sdl3/SDL3.dll" "$pkg/"
             (cd dist && 7z a -tzip -bso0 "$PACKAGE.zip" "$PACKAGE")
             ;;

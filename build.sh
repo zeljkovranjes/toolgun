@@ -8,6 +8,33 @@ mkdir -p build
 # so there Visual Studio's link.exe links it.
 flags="-vet -strict-style"
 case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) flags="$flags -linker:msvc" ;; esac
+
+# On Windows, compile assets/toolgun.rc into build/toolgun.res so toolgun.exe
+# and toolgun-gui.exe carry the toolgun icon in Explorer and the taskbar.
+win_res_flag=""
+win_resource() {
+	case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) ;; *) return ;; esac
+	rc=""
+	if command -v rc.exe >/dev/null 2>&1; then
+		rc=$(command -v rc.exe)
+	else
+		for kit in "/c/Program Files (x86)/Windows Kits/10/bin"/*/x64/rc.exe "/c/Program Files/Windows Kits/10/bin"/*/x64/rc.exe; do
+			if [ -x "$kit" ]; then
+				rc="$kit"
+			fi
+		done
+	fi
+	if [ -n "$rc" ]; then
+		MSYS_NO_PATHCONV=1 "$rc" /nologo /i assets /fo build/toolgun.res assets/toolgun.rc
+		win_res_flag="-resource:build/toolgun.res"
+	elif command -v llvm-rc >/dev/null 2>&1; then
+		MSYS_NO_PATHCONV=1 llvm-rc /i assets /fo build/toolgun.res assets/toolgun.rc
+		win_res_flag="-resource:build/toolgun.res"
+	elif command -v windres >/dev/null 2>&1; then
+		windres -I assets assets/toolgun.rc -O res -o build/toolgun.res
+		win_res_flag="-resource:build/toolgun.res"
+	fi
+}
 # Odin builds for the running macOS unless told otherwise: a set
 # MACOSX_DEPLOYMENT_TARGET is passed on, as clang and cmake take it.
 if [ "$(uname -s)" = Darwin ] && [ -n "${MACOSX_DEPLOYMENT_TARGET:-}" ]; then
@@ -101,16 +128,21 @@ unreal() {
 # a third of the time; `./build.sh cli` stays quick to compile.
 case "${1:-build}" in
 build)
-	odin build src/cli -out:build/toolgun $flags -o:speed
+	win_resource
+	odin build src/cli -out:build/toolgun $flags $win_res_flag -o:speed
 	gui_root
-	odin build src/gui -out:build/toolgun-gui $flags -o:speed
+	odin build src/gui -out:build/toolgun-gui $flags $win_res_flag -o:speed
 	hook
 	unreal
 	;;
-cli) odin build src/cli -out:build/toolgun $flags ;;
+cli)
+	win_resource
+	odin build src/cli -out:build/toolgun $flags $win_res_flag
+	;;
 gui)
+	win_resource
 	gui_root
-	odin build src/gui -out:build/toolgun-gui $flags -o:speed
+	odin build src/gui -out:build/toolgun-gui $flags $win_res_flag -o:speed
 	hook
 	unreal
 	;;

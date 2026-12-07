@@ -3,10 +3,9 @@ package main
 import "core:image/png"
 import sdl "vendor:sdl3"
 
-// assets/toolgun.svg drawn at 64 px (rsvg-convert -w 64 -h 64), for the title bar
-// and the taskbar.
+// assets/toolgun.svg drawn at 256 px, for the title bar and the taskbar.
 @(private = "file")
-ICON_PNG :: #load("../../assets/toolgun-64.png")
+ICON_PNG :: #load("../../assets/toolgun-256.png")
 
 // Gives the window toolgun's icon; a window without one is no failure.
 set_window_icon :: proc(window: ^sdl.Window) {

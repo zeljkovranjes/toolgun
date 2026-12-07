@@ -9,6 +9,7 @@ import "core:strings"
 import sdl "vendor:sdl3"
 
 import "../adapters"
+import "../usecases"
 import clay "../vendor/clay"
 
 USAGE :: `toolgun-gui, the toolgun window
@@ -47,6 +48,8 @@ main :: proc() {
 		return
 	}
 
+	_ = sdl.SetAppMetadata("toolgun", "", "toolgun")
+	_ = sdl.SetHint(sdl.HINT_APP_ID, "toolgun")
 	if !sdl.Init({.VIDEO, .EVENTS}) {
 		fmt.eprintfln("toolgun: SDL could not start: %s", sdl.GetError())
 		os.exit(1)
@@ -63,6 +66,9 @@ main :: proc() {
 
 	adapters.memory_return_freed()
 	app_start(adapters.os_services())
+	if shot.path == "" {
+		usecases.ensure_desktop_entry(app.services)
+	}
 	shot_start()
 	session_start()
 	defer session_end()
