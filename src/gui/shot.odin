@@ -251,6 +251,10 @@ shot_start :: proc() {
 	}
 	if shot.modal == "update" {
 		update_open()
+	} else if shot.modal == "editor" {
+		update_open_editor("")
+	} else if strings.has_prefix(shot.modal, "switch:") {
+		update_open_branch("", shot.modal[len("switch:"):])
 	}
 	if shot.project != "" {
 		project_open(shot.project)

@@ -52,10 +52,14 @@ branch_command :: proc(s: usecases.Services, args: []string) -> int {
 		return EXIT_OK
 	}
 
+	branch_val := report.current
+	if branch_val == "" {
+		branch_val = target.kind == .Copy ? "(none)" : "(detached)"
+	}
 	info_rows := [][]string {
 		presenters.row("install", target.engine.path),
 		presenters.row("kind", presenters.update_kind_text(target)),
-		presenters.row("branch", report.current != "" ? report.current : "(detached)"),
+		presenters.row("branch", branch_val),
 		presenters.row("sbox-editor", fmt.tprintf("%s (%s)", presenters.editor_sync_label(report.editor_sync.state), report.editor_sync.summary)),
 	}
 	fmt.print(presenters.format_table(info_rows, ""))
