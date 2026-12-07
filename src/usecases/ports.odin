@@ -51,6 +51,8 @@ File_System :: struct {
 	make_link:      proc(target, link: string) -> bool,
 	// Removes a file, a link (not what it points to) or a folder with all it holds.
 	remove_all:     proc(path: string) -> bool,
+	// Marks a file executable (0755 on Unix; no-op on Windows).
+	set_executable: proc(path: string) -> bool,
 }
 
 Environment :: struct {
