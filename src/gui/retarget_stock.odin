@@ -20,6 +20,7 @@ import clay "../vendor/clay"
 Stock_Picker :: struct {
 	open:            bool,
 	job:             ^Job,
+	engine_for:      string,
 	search:          Field,
 	graph:           Field,
 	folder:          Field,
@@ -54,12 +55,28 @@ stock_picker_start :: proc() {
 	p := &stock_picker
 	p.open = true
 	p.selected = -1
-	if p.job == nil {
-		job := job_new(.Stock_List)
-		job.engine = app.engine
-		p.job = job_go(job)
-	}
+	stock_picker_load()
 	windows[.Retarget].again = true
+}
+
+@(private = "file")
+stock_picker_load :: proc() {
+	p := &stock_picker
+	engine_path := ""
+	if engine, ok := app.engine.?; ok {
+		engine_path = engine.path
+	}
+	if p.job != nil && (engine_path == "" || p.engine_for == engine_path) {
+		return
+	}
+	job_drop(&p.job)
+	p.engine_for = strings.clone(engine_path, ui.ctx.allocator)
+	p.selected = -1
+	clear(&p.ticked)
+	clear(&p.removed)
+	job := job_new(.Stock_List)
+	job.engine = app.engine
+	p.job = job_go(job)
 }
 
 // True while the list is still being read (for shots).
@@ -223,6 +240,7 @@ stock_to_smartport :: proc(c: ^usecases.Stock_Catalog) {
 // The picker's column.
 stock_picker_panel :: proc() {
 	p := &stock_picker
+	stock_picker_load()
 	t := ui.theme
 	if row() {
 		label("Stock animations", t.text, SIZE_BODY, .Semibold, .None)

@@ -110,7 +110,10 @@ stock_animations :: proc(s: Services, options: Stock_Options, allocator := conte
 				row.looping ||= key in loops
 				continue
 			}
-			clean, _ := strings.replace_all(animation, `\`, "/")
+			clean, allocated := strings.replace_all(animation, `\`, "/")
+			if !allocated {
+				clean = strings.clone(clean)
+			}
 			by_path[strings.clone(key, context.temp_allocator)] = len(rows)
 			append(&rows, Stock_Animation {
 				name = strings.clone(domain.animgraph2_animation_stem(clean)),
