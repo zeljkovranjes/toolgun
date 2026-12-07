@@ -1,26 +1,31 @@
 package main
 
 import "core:fmt"
-import "../usecases"
+import "core:strings"
 
 import "../domain"
 import "../presenters"
+import "../usecases"
 import clay "../vendor/clay"
 
 Install_State :: struct {
 	// The last finished lookup, whose installs are listed, and one running.
-	shown:      ^Job,
-	lookup:     ^Job,
-	using_job:  ^Job,
-	selected:   int,
+	shown:           ^Job,
+	lookup:          ^Job,
+	using_job:       ^Job,
+	selected:        int,
+	// Branches and sbox-editor status for the selected install.
+	branches_shown:  ^Job,
+	branches_job:    ^Job,
+	branches_path:   string,
+	branch_selected: int,
 	// What the last "Use this install" or "Choose folder…" came to.
-	message:    string,
-	failed:     bool,
-	show_looks: bool,
+	message:         string,
+	failed:          bool,
+	show_looks:      bool,
 	// Whether the user asked to look again, so the result is a choice to make.
-	again:      bool,
+	again:           bool,
 }
-
 // The lookup at start: the saved install, FACEPUNCH_ENGINE, Steam and running
 // s&box, but no disk search (rule PB14).
 install_start :: proc() {
@@ -62,6 +67,21 @@ install_use_folder :: proc(path: string) {
 	s.message = ""
 }
 
+install_branches_refresh :: proc(engine: domain.Engine, fetch := false) {
+	s := &app.install
+	job_drop(&s.branches_job)
+	job := job_new(.Branches)
+	job.engine = domain.Engine {
+		path       = job_text(job, engine.path),
+		source     = engine.source,
+		executable = job_text(job, engine.executable),
+		version    = job_text(job, engine.version),
+	}
+	job.branch_fetch = fetch
+	s.branches_path = strings.clone(engine.path, ui.ctx.allocator)
+	s.branches_job = job_go(job)
+}
+
 install_poll :: proc() {
 	s := &app.install
 	if job_done(s.lookup) {
@@ -90,6 +110,21 @@ install_poll :: proc() {
 			// used until one is chosen, as the CLI does without a terminal.
 			if !in_use {
 				app.engine = keep_engine(installs[0])
+			}
+			install_branches_refresh(installs[s.selected])
+		}
+		ui.again = true
+	}
+	if job_done(s.branches_job) {
+		job_drop(&s.branches_shown)
+		s.branches_shown, s.branches_job = s.branches_job, nil
+		s.branch_selected = 0
+		if s.branches_shown.ok {
+			for b, i in s.branches_shown.branch_report.branches {
+				if b.current {
+					s.branch_selected = i
+					break
+				}
 			}
 		}
 		ui.again = true
@@ -144,11 +179,13 @@ install_screen :: proc() {
 		if button("install-update", "Update…", enabled = len(installs) > 0) {
 			update_open()
 		}
+		if button("install-editor-sync", "Update sbox-editor", enabled = has_selected) {
+			update_open_editor(selected.path)
+		}
 		if button("install-fix", "Fix my setup…", enabled = app.engine != nil) {
 			setup_open(.Fix)
 		}
 	}
-
 	switch {
 	case s.lookup != nil && !job_done(s.lookup) && job_slow(s.lookup, 200):
 		if row() {
@@ -228,12 +265,28 @@ install_screen :: proc() {
 		}
 
 		if has_selected {
+			if s.branches_path != selected.path {
+				install_branches_refresh(selected)
+			}
+			has_report := s.branches_shown != nil && s.branches_shown.ok && s.branches_shown.branch_report.target.engine.path == selected.path
+			report := has_report ? s.branches_shown.branch_report : usecases.Branch_Report{}
+
 			if column(SPACE_2) {
 				mono(selected.path)
-				key_values({
-					{"executable", presenters.executable_text(selected)},
-					{"sbox-cli", domain.engine_cli_path(selected, context.temp_allocator)},
-				})
+				detail_rows := make([dynamic][]string, 0, 4, context.temp_allocator)
+				append(&detail_rows, presenters.row("executable", presenters.executable_text(selected)))
+				append(&detail_rows, presenters.row("sbox-cli", domain.engine_cli_path(selected, context.temp_allocator)))
+				if has_report {
+					branch_text := report.current != "" ? report.current : "(detached)"
+					if report.target.kind == .Steam && report.target.app.build_id != "" {
+						branch_text = fmt.tprintf("%s (build %s)", branch_text, report.target.app.build_id)
+					} else if report.target.kind == .Git && report.target.checkout.commit != "" {
+						branch_text = fmt.tprintf("%s (%s)", branch_text, presenters.short_commit(report.target.checkout.commit))
+					}
+					append(&detail_rows, presenters.row("branch", branch_text))
+					append(&detail_rows, presenters.row("sbox-editor", fmt.tprintf("%s: %s", presenters.editor_sync_label(report.editor_sync.state), report.editor_sync.summary)))
+				}
+				key_values(detail_rows[:])
 				if row() {
 					if button("install-show", "Show in file manager") {
 						open_path(selected.path)
@@ -243,6 +296,8 @@ install_screen :: proc() {
 					}
 				}
 			}
+
+			install_branches_section(selected, has_report, report)
 		}
 	}
 
@@ -271,6 +326,111 @@ install_screen :: proc() {
 		}, mono_values = false)
 	}
 	hook_section()
+}
+@(private = "file")
+install_branches_section :: proc(selected: domain.Engine, has_report: bool, report: usecases.Branch_Report) {
+	s := &app.install
+	t := ui.theme
+	busy := s.branches_job != nil && !job_done(s.branches_job)
+
+	if column(SPACE_2) {
+		if row() {
+			heading("Branches")
+			if has_report {
+				g: Glyph = .Info
+				switch report.editor_sync.state {
+				case .Up_To_Date, .Bundled_Only:
+					g = .Success
+				case .Behind, .Branch_Mismatch:
+					g = .Warning
+				case .Missing:
+					g = .Error
+				case .Unknown:
+					g = .Info
+				}
+				severity(g, presenters.editor_sync_label(report.editor_sync.state), SIZE_SMALL)
+			}
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+			can_switch := has_report && report.target.kind != .Copy && s.branch_selected < len(report.branches)
+			selected_branch: domain.Branch
+			if can_switch {
+				selected_branch = report.branches[s.branch_selected]
+			}
+			switch_enabled := can_switch && !selected_branch.current
+			if button("install-switch-branch", "Switch branch…", switch_enabled ? .Primary : .Normal, switch_enabled) {
+				update_open_branch(selected.path, selected_branch.name)
+			}
+			if button("install-branches-refresh", "Refresh", enabled = !busy) {
+				install_branches_refresh(selected, fetch = true)
+			}
+		}
+
+		if !has_report {
+			muted("Reading branches…", SIZE_SMALL)
+			return
+		}
+		if report.target.kind == .Copy {
+			muted(report.note != "" ? report.note : "Copied installs cannot switch branches.", SIZE_SMALL)
+			return
+		}
+		if len(report.branches) == 0 {
+			muted("No branches found for this install.", SIZE_SMALL)
+			return
+		}
+
+		if s.branch_selected >= len(report.branches) {
+			s.branch_selected = 0
+		}
+		list_id := clay.ID("branch-list")
+		focused, _ := list_keys(list_id, &s.branch_selected, len(report.branches))
+		if clay.UI(list_id)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}, border = list_frame(focused), cornerRadius = clay.CornerRadiusAll(px(CORNER))}) {
+			if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_1), childGap = pxu(SPACE_3)}, backgroundColor = t.surface}) {
+				column_head("Branch", 210)
+				column_head(report.target.kind == .Git ? "Commit" : "Build", 110)
+				column_head("Description", 0)
+			}
+			for b, i in report.branches {
+				id := clay.ID("branch-row", u32(i))
+				if clicked(id) {
+					s.branch_selected = i
+					focus_on(list_id)
+				}
+				if clay.UI(id)(list_row(id, i == s.branch_selected)) {
+					if clay.UI()({layout = {sizing = {fixed(210), fit()}, childGap = pxu(SPACE_2), childAlignment = {y = .Center}}}) {
+						mono(b.name)
+						if b.current {
+							severity(.Success, "Current", SIZE_SMALL)
+						} else if b.password_required {
+							severity(.Warning, "Password", SIZE_SMALL)
+						}
+					}
+					if clay.UI()({layout = {sizing = {fixed(110), fit()}}}) {
+						mono(b.build_id != "" ? b.build_id : "-", t.text_muted)
+					}
+					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+						desc := b.description
+						if desc == "" && b.time_updated > 0 {
+							desc = presenters.format_unix(b.time_updated)
+						} else if report.target.kind == .Git && !b.local {
+							desc = desc != "" ? fmt.tprintf("%s (origin)", desc) : "(origin)"
+						}
+						muted(desc, SIZE_SMALL)
+					}
+				}
+			}
+		}
+		if report.note != "" {
+			muted(report.note, SIZE_SMALL)
+		}
+		chosen_b := report.branches[s.branch_selected]
+		if chosen_b.current {
+			command_line("branch-command", presenters.toolgun_command("branch"))
+		} else if report.target.kind == .Steam && report.steam_running {
+			command_line("branch-command", presenters.toolgun_command("branch", chosen_b.name, "--restart-steam"))
+		} else {
+			command_line("branch-command", presenters.toolgun_command("branch", chosen_b.name))
+		}
+	}
 }
 
 column_head :: proc(text: string, width: f32) {

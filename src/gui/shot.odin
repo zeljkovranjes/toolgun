@@ -22,10 +22,11 @@ Shot :: struct {
 	// The OS whose setup plan and offer the window shows, for shots of
 	// another OS's flow: its plan is made from a fresh machine's facts.
 	setup_host: Maybe(runtime.Odin_OS_Type),
-	screen: Maybe(Screen),
+	screen:  Maybe(Screen),
+	modal:   string,
 	// A project to open, a folder to list.
 	project: string,
-	folder: string,
+	folder:  string,
 	// The window shot and given the input; a tool's window opens for it. The
 	// retargeter's source and target files, and a VMDL to add clips to, opened
 	// at start, and the side the preview and mapping show (the last opened by default).
@@ -210,6 +211,8 @@ shot_parse :: proc(args: []string) {
 					shot.screen = screen
 				}
 			}
+		case "--modal":
+			shot.modal = value
 		case "--scale":
 			shot.scale, _ = strconv.parse_f32(value)
 		case "--theme":
@@ -245,6 +248,9 @@ shot_start :: proc() {
 	}
 	if screen, ok := shot.screen.?; ok {
 		go(screen)
+	}
+	if shot.modal == "update" {
+		update_open()
 	}
 	if shot.project != "" {
 		project_open(shot.project)

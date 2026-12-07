@@ -73,8 +73,8 @@ app_busy :: proc() -> bool {
 	return jobs_collect(
 		app.install.lookup,
 		app.install.using_job,
+		app.install.branches_job,
 		app.doctor.local,
-		app.doctor.full,
 		app.projects.listing,
 		app.projects.recent_job,
 		app.project.loading,

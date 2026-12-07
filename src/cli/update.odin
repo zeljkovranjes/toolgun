@@ -12,19 +12,20 @@ import "../domain"
 import "../presenters"
 import "../usecases"
 
-// toolgun update [--engine DIR] [--all] [--dry-run]: brings s&box up to date.
-// A Steam install is updated by Steam, which toolgun asks and follows; a
-// checkout of sbox-public is pulled and set up again. With several installs a
-// terminal is asked which to update; --all takes every one.
+// toolgun update [--engine DIR] [--branch NAME] [--editor] [--restart-steam]
+// [--all] [--dry-run]: brings s&box and sbox-editor up to date, or switches
+// branch and syncs sbox-editor to match.
 update_command :: proc(s: usecases.Services, args: []string) -> int {
-	parsed, error, ok := parse_arguments(args, {"engine"}, 0, {"all", "dry-run"})
+	parsed, error, ok := parse_arguments(args, {"engine", "branch"}, 0, {"all", "dry-run", "editor", "restart-steam"})
 	if !ok {
 		return usage_error(error)
 	}
 	_, all := parsed.flags["all"]
 	_, dry_run := parsed.flags["dry-run"]
+	_, editor_only := parsed.flags["editor"]
+	_, restart_steam := parsed.flags["restart-steam"]
 	explicit := parsed.flags["engine"] or_else ""
-
+	branch := parsed.flags["branch"] or_else ""
 	// Every install, so copies and checkouts beside the one in use can be chosen;
 	// with --engine only that one. A lookup that finds none says where it looked.
 	installs: []domain.Engine
@@ -72,17 +73,47 @@ update_command :: proc(s: usecases.Services, args: []string) -> int {
 	}
 
 	if dry_run {
+		failed := false
 		for target in chosen {
-			fmt.printfln("%s: %s", target.engine.path, presenters.update_plan_text(target, ODIN_OS))
+			switch {
+			case branch != "":
+				plan, plan_err := usecases.switch_branch_plan(s, target, branch, ODIN_OS, context.temp_allocator)
+				if plan_err != "" {
+					fmt.eprintfln("toolgun: %s: %s", target.engine.path, plan_err)
+					failed = true
+				} else {
+					fmt.printfln("%s: %s", target.engine.path, plan)
+				}
+			case editor_only:
+				plan, plan_err := usecases.sync_editor_plan(s, target, ODIN_OS, context.temp_allocator)
+				if plan_err != "" {
+					fmt.eprintfln("toolgun: %s: %s", target.engine.path, plan_err)
+					failed = true
+				} else {
+					fmt.printfln("%s: %s", target.engine.path, plan)
+				}
+			case:
+				fmt.printfln("%s: %s", target.engine.path, presenters.update_plan_text(target, ODIN_OS))
+			}
 		}
-		return EXIT_OK
+		return failed ? EXIT_FAILURE : EXIT_OK
 	}
 
 	log := console_log()
 	failed := false
 	for target in chosen {
 		progress: usecases.Update_Progress
-		if done, problem := usecases.update_install(s, target, log, &progress); !done {
+		done: bool
+		problem: string
+		switch {
+		case branch != "":
+			done, problem = usecases.switch_branch(s, target, branch, restart_steam, log, &progress)
+		case editor_only:
+			done, problem = usecases.sync_editor(s, target, restart_steam, log, &progress)
+		case:
+			done, problem = usecases.update_install_options(s, target, restart_steam, log, &progress)
+		}
+		if !done {
 			fmt.eprintfln("toolgun: %s: %s", target.engine.path, problem)
 			failed = true
 		}
