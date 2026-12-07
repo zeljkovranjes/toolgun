@@ -30,9 +30,10 @@ Job_Kind :: enum {
 	Templates,
 	// The installs given, and how each can be updated.
 	Update_Targets,
-	// Updates the targets given, one after another.
+	// Updates, switches branch, or syncs sbox-editor on the targets given.
 	Update,
-	// The retargeter: opens a rig or clip file and detects its mapping; lists
+	// Branches and sbox-editor sync status of one install.
+	Branches,
 	// presets and the install's armatures; loads a clip; saves a preset;
 	// writes a new model of the source, or adds its clips to a model.
 	Retarget_Open,
@@ -144,9 +145,13 @@ Job :: struct {
 	search:    bool,
 	offline:   bool,
 	remember:  bool,
-	looked:    []domain.Engine_Candidate,
-	targets:   []usecases.Update_Target,
-	// Jobs whose results this one reads (a file's skeleton, a clip's file):
+	looked:        []domain.Engine_Candidate,
+	targets:       []usecases.Update_Target,
+	update_mode:   Update_Mode,
+	branch_name:   string,
+	branch_fetch:  bool,
+	branch_report: usecases.Branch_Report,
+	steam_running: bool,
 	// each is kept until this one ends, however early it is dropped. readers
 	// counts the running jobs that read this one.
 	reads:     [4]^Job,
@@ -427,8 +432,17 @@ job_run :: proc(job: ^Job) {
 	case .Update_Targets:
 		// Every install, so copies and checkouts beside the one in use show too.
 		job.targets = usecases.update_targets(s, usecases.every_engine(s))
+		job.steam_running = usecases.steam_running(s)
 	case .Update:
 		update_run(job)
+	case .Branches:
+		if engine, has := job.engine.?; has {
+			targets := usecases.update_targets(s, {engine})
+			if len(targets) > 0 {
+				job.branch_report = usecases.install_branches(s, targets[0], job.branch_fetch)
+				job.ok = true
+			}
+		}
 	case .Retarget_Open, .Retarget_Presets, .Retarget_Targets, .Retarget_Clip, .Retarget_Save_Preset, .Retarget_Export, .Retarget_Append, .Retarget_Preview, .Retarget_Convert:
 		retarget_job_run(job, s)
 	case .Retarget_Duo:

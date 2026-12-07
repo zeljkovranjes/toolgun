@@ -27,7 +27,8 @@ Usage:
   toolgun project templates [--engine DIR]
   toolgun project new TITLE [--template NAME] [--folder DIR] [--engine DIR]
   toolgun project move PATH [--to DIR] [--dry-run] [--remove-old] [--yes]
-  toolgun update [--engine DIR] [--all] [--dry-run]
+  toolgun update [--engine DIR] [--branch NAME] [--editor] [--restart-steam] [--all] [--dry-run]
+  toolgun branch [NAME] [--engine DIR] [--restart-steam] [--dry-run] [--json]
   toolgun rig FILE --profile citizen|human-male|human-female [--fingers L,R]
                           [--centerline X] [--point ROLE=X,Y,Z ...] [--pose auto|t|a1|a2|relaxed]
                           [--hand-prior] [--to FILE.vmdl|.fbx|.gltf|.glb|.obj ...] [--engine DIR]
@@ -558,6 +559,8 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return engine_command(s, args[1:])
 	case "update":
 		return update_command(s, args[1:])
+	case "branch":
+		return branch_command(s, args[1:])
 	case "retarget":
 		if len(args) < 2 {
 			return usage_error("retarget needs a command: map, clips, check, export, append, convert, duo, mirror, presets, save-preset, mapping-export, mapping-import, smart-port or stock")
