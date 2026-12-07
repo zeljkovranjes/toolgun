@@ -473,3 +473,40 @@ smartport_ports_animgraph2_graphs :: proc(t: ^testing.T) {
 		testing.expectf(t, os.exists(join(project, fmt.tprintf("models/ported/citizen_ag2_add_smart_port/clips/%s.anim", c.name))), "%s has an .anim", c.name)
 	}
 }
+
+@(test)
+stock_animations_survives_temp_allocator_destroy :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	s := adapters.os_services()
+	root := temp_folder(t)
+	defer os.remove_all(root)
+	put_file(t, join(root, "models/test/test.ag"), AG_TARGET)
+
+	scratch: virtual.Arena
+	_ = virtual.arena_init_growing(&scratch)
+	saved_temp := context.temp_allocator
+	context.temp_allocator = virtual.arena_allocator(&scratch)
+	catalog, err := usecases.stock_animations(s, {roots = {root}}, virtual.arena_allocator(&arena))
+	context.temp_allocator = saved_temp
+	// Destroy the call's scratch arena just as the GUI job thread does on return.
+	virtual.arena_destroy(&scratch)
+
+	if !testing.expect_value(t, err, "") {
+		return
+	}
+	if !testing.expect_value(t, len(catalog.animations), 2) {
+		return
+	}
+	a := catalog.animations[0]
+	testing.expect_value(t, a.name, "idle")
+	testing.expect_value(t, a.path, "models/clips/idle.anim")
+	testing.expect_value(t, a.folder, "models/clips")
+	testing.expect_value(t, len(a.graphs), 1)
+	shown := usecases.stock_filter(catalog, {}, context.temp_allocator)
+	testing.expect_value(t, len(shown), 2)
+	filtered := usecases.stock_filter(catalog, {choice = {only = {"idle"}}}, context.temp_allocator)
+	testing.expect_value(t, len(filtered), 1)
+}
