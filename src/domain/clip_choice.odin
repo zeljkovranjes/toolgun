@@ -24,6 +24,9 @@ clip_chosen :: proc(c: Clip_Choice, name: string, path := "") -> bool {
 
 @(private = "file")
 choice_matches :: proc(patterns: []string, name, path: string) -> bool {
+	if len(patterns) == 0 {
+		return false
+	}
 	lower_name := strings.to_lower(name, context.temp_allocator)
 	lower_path, _ := strings.replace_all(strings.to_lower(path, context.temp_allocator), `\`, "/", context.temp_allocator)
 	for p in patterns {
