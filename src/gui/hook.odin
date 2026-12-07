@@ -62,14 +62,16 @@ hook_section :: proc() {
 	}
 	status := s.shown.hook
 	steam_options := false
+	steam_stale := false
 	for launch in status.launches {
 		steam_options ||= launch.hooked != status.enabled
+		steam_stale ||= status.enabled && !launch.up_to_date
 	}
 	busy := s.job != nil
 
 	if column(SPACE_2) {
 		heading("toolgun in s&box")
-		body("When the hook is on, s&box's editor loads toolgun as a project opens; for now it puts a TOOLGUN tab on the loading window. It changes s&box in memory only: turned off, s&box starts as shipped.")
+		body("When the hook is on, s&box's editor loads toolgun as a project opens; it speeds up loads, keeps hot-reload memory flat, and adds toolgun's button and MCP tools. It changes s&box in memory only: turned off, s&box starts as shipped.")
 		rows := make([dynamic][]string, context.temp_allocator)
 		append(&rows, presenters.row("hook", status.enabled ? "on" : "off"))
 		append(&rows, presenters.row("file", status.installed ? status.path : fmt.tprintf("%s (not there yet)", status.path)))
@@ -80,9 +82,14 @@ hook_section :: proc() {
 		key_values(rows[:], label_width = 120)
 
 		// Steam rewrites its launch options when it exits, so it is restarted to change them.
-		restart := steam_options || len(status.launches) > 0 && status.steam_running
+		restart := steam_options || steam_stale || len(status.launches) > 0 && status.steam_running
 		if row() {
 			if status.enabled {
+				if steam_stale {
+					if button("hook-update-steam", status.steam_running ? "Update Steam launch options (restarts Steam)" : "Update Steam launch options", .Primary, !busy) {
+						hook_turn(true, true)
+					}
+				}
 				if button("hook-off", restart && status.steam_running ? "Turn off (restarts Steam)" : "Turn off", enabled = !busy) {
 					hook_turn(false, true)
 				}

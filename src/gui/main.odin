@@ -15,7 +15,7 @@ import clay "../vendor/clay"
 USAGE :: `toolgun-gui, the toolgun window
 
 Usage:
-  toolgun-gui
+  toolgun-gui [FILE.sbproj]
   toolgun-gui --session NAME [--engine DIR] [--tool KEY]
   toolgun-gui --screenshot FILE.png|FILE.bmp [--window NAME] [--size WxH] [--theme dark|light]
 
@@ -43,6 +43,19 @@ main :: proc() {
 	shot_parse(os.args[1:])
 	shot_hints()
 	session_parse(os.args[1:])
+	if shot.project == "" {
+		for i := 0; i < len(os.args[1:]); i += 1 {
+			arg := os.args[1 + i]
+			if strings.has_prefix(arg, "--") {
+				i += 1
+				continue
+			}
+			if strings.has_suffix(strings.to_lower(arg, context.temp_allocator), ".sbproj") {
+				shot.project = arg
+				break
+			}
+		}
+	}
 	// The editor's window for this session is open: it takes the request.
 	if session_forward() {
 		return
@@ -65,10 +78,12 @@ main :: proc() {
 	}
 
 	adapters.memory_return_freed()
-	app_start(adapters.os_services())
+	services := adapters.os_services()
 	if shot.path == "" {
-		usecases.ensure_desktop_entry(app.services)
+		usecases.ensure_desktop_entry(services)
+		usecases.ensure_project_routing(services)
 	}
+	app_start(services)
 	shot_start()
 	session_start()
 	defer session_end()

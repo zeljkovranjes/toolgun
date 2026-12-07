@@ -3,6 +3,7 @@ package usecases
 import "base:runtime"
 import "core:fmt"
 import "core:path/filepath"
+import "core:slice"
 import "core:strings"
 import "core:time"
 
@@ -23,10 +24,11 @@ built_hook_path :: proc(s: Services, allocator := context.allocator) -> string {
 
 // One app's launch options in one Steam user's localconfig.vdf.
 Hook_Launch :: struct {
-	config:  string,
-	app_id:  string,
-	options: string,
-	hooked:  bool,
+	config:     string,
+	app_id:     string,
+	options:    string,
+	hooked:     bool,
+	up_to_date: bool,
 }
 
 Hook_Status :: struct {
@@ -48,6 +50,7 @@ hook_status :: proc(s: Services, allocator := context.allocator) -> (status: Hoo
 	status.path = hook_path(s)
 	status.installed = s.files.kind(status.path) == .File
 	status.steam_running = steam_running(s)
+	toolgun := domain.toolgun_cli_path(s.env.executable_path(context.temp_allocator), ODIN_OS, context.temp_allocator)
 	launches: [dynamic]Hook_Launch
 	for config in steam_user_configs(s, steam_roots_with_users(s)) {
 		data, ok := s.files.read_file(config, context.temp_allocator)
@@ -56,7 +59,14 @@ hook_status :: proc(s: Services, allocator := context.allocator) -> (status: Hoo
 		}
 		for app_id in domain.HOOK_APPS {
 			options, _ := keyvalues.get_value(string(data), domain.launch_options_path(app_id, context.temp_allocator), context.temp_allocator)
-			append(&launches, Hook_Launch{config = config, app_id = app_id, options = strings.clone(options), hooked = domain.launch_options_hooked(options)})
+			wanted := domain.hooked_launch_options(options, toolgun, context.temp_allocator)
+			append(&launches, Hook_Launch{
+				config     = config,
+				app_id     = app_id,
+				options    = strings.clone(options),
+				hooked     = domain.launch_options_hooked(options),
+				up_to_date = options == wanted,
+			})
 		}
 	}
 	status.launches = launches[:]
@@ -132,6 +142,80 @@ hook_install :: proc(s: Services) -> (error: string, ok: bool) {
 // Whether the hook is built beside toolgun, so it can be turned on.
 hook_built :: proc(s: Services) -> bool {
 	return s.files.kind(built_hook_path(s, context.temp_allocator)) == .File
+}
+
+// Copies the hook DLL beside the running toolgun into toolgun's config folder
+// whenever it is missing or changed. Returns true when the file was updated.
+hook_sync_dll :: proc(s: Services) -> (updated: bool) {
+	if s.env.executable_path == nil || s.env.config_directory == nil || s.files.kind == nil || s.files.read_file == nil || s.files.write_file == nil || s.files.make_directory == nil {
+		return false
+	}
+	built := built_hook_path(s, context.temp_allocator)
+	if s.files.kind(built) != .File {
+		return false
+	}
+	src, ok := s.files.read_file(built, context.temp_allocator)
+	if !ok {
+		return false
+	}
+	target := hook_path(s, context.temp_allocator)
+	if dst, dst_ok := s.files.read_file(target, context.temp_allocator); dst_ok && slice.equal(src, dst) {
+		return false
+	}
+	if !s.files.make_directory(filepath.dir(target)) || !s.files.write_file(target, src) {
+		return false
+	}
+	return true
+}
+
+// Automatically keeps project launches routed through this toolgun unless the
+// user explicitly turned the hook off: refreshes the hook DLL beside toolgun,
+// enables the hook if unset, and updates Steam's LaunchOptions when Steam is
+// not running (Steam overwrites localconfig.vdf on exit).
+ensure_project_routing :: proc(s: Services) -> (updated: bool) {
+	if s.env.get != nil {
+		if skip, ok := s.env.get("TOOLGUN_NO_DESKTOP", context.temp_allocator); ok && skip != "" && skip != "0" {
+			return false
+		}
+	}
+	if s.env.executable_path == nil || s.env.config_directory == nil || s.files.kind == nil || s.files.read_file == nil || s.files.write_file == nil {
+		return false
+	}
+	enabled, explicit := hook_setting(s)
+	if explicit && !enabled {
+		return false
+	}
+	if hook_built(s) {
+		if hook_sync_dll(s) {
+			updated = true
+		}
+		if !explicit {
+			_ = save_hook_enabled(s, true)
+			updated = true
+		}
+	}
+	if s.files.kind(hook_path(s, context.temp_allocator)) != .File {
+		return updated
+	}
+	if s.processes.executables == nil || steam_running(s) {
+		return updated
+	}
+	configs := steam_user_configs(s, steam_roots_with_users(s), context.temp_allocator)
+	edits := launch_option_edits(s, configs, domain.hooked_launch_options)
+	if len(edits) == 0 {
+		return updated
+	}
+	for edit in edits {
+		if edit.error != "" {
+			return updated
+		}
+	}
+	for edit in edits {
+		if s.files.write_file(edit.config, transmute([]byte)edit.text) {
+			updated = true
+		}
+	}
+	return updated
 }
 
 // What launch options become, given toolgun's CLI for its run.
@@ -229,6 +313,9 @@ steam_start :: proc(s: Services, root: string) -> (error: string) {
 // would have, so a missing hook never stops s&box.
 hook_run :: proc(s: Services, command: []string) -> (exit_code: int, error: string) {
 	path := hook_path(s, context.temp_allocator)
+	if hook_enabled(s) || s.files.kind(path) == .File {
+		_ = hook_sync_dll(s)
+	}
 	proton := domain.runs_under_proton(command)
 	env := make([dynamic]string, context.temp_allocator)
 	if s.files.kind(path) == .File {
@@ -276,8 +363,12 @@ run_environment :: proc(s: Services) -> []string {
 // or none when it is off. Under Wine the program sees the hook on drive Z:, and
 // host .NET paths, which it cannot use, are taken out as under Proton.
 hook_env :: proc(s: Services, wine := false, allocator := context.allocator) -> []string {
+	if !hook_enabled(s) {
+		return nil
+	}
+	_ = hook_sync_dll(s)
 	path := hook_path(s, context.temp_allocator)
-	if s.files.kind(path) != .File || !hook_enabled(s) {
+	if s.files.kind(path) != .File {
 		return nil
 	}
 	env := make([dynamic]string, 0, 1 + len(domain.PROTON_CLEARED_VARIABLES), allocator)

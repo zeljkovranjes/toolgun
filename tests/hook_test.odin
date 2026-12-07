@@ -1,12 +1,15 @@
 package tests
 
+import "base:runtime"
+import "core:fmt"
 import "core:mem/virtual"
+import "core:os"
+import "core:strings"
 import "core:testing"
-
+import "../src/adapters"
 import "../src/domain"
 import "../src/keyvalues"
-
-// toolgun edits Steam's own localconfig.vdf: only the one value may change, and
+import "../src/usecases"
 // turning the hook off must give back the user's launch options as they were.
 @(test)
 launch_options_are_hooked_in_place_and_given_back :: proc(t: ^testing.T) {
@@ -90,4 +93,130 @@ run_environment_file_overrides_in_order :: proc(t: ^testing.T) {
 	testing.expect_value(t, env[1], "DOTNET_GCgen0size=0x4000000")
 	testing.expect_value(t, env[3], "DOTNET_ROOT")
 	testing.expect_value(t, env[4], "DOTNET_TieredPGO=0")
+}
+
+@(private = "file")
+@(thread_local)
+routing_fake: struct {
+	config_dir:    string,
+	exe_path:      string,
+	steam_root:    string,
+	steam_running: bool,
+}
+
+@(private = "file")
+routing_fake_services :: proc() -> usecases.Services {
+	s := adapters.os_services()
+	s.env.config_directory = proc(allocator: runtime.Allocator) -> string {
+		return strings.clone(routing_fake.config_dir, allocator)
+	}
+	s.env.executable_path = proc(allocator: runtime.Allocator) -> string {
+		return strings.clone(routing_fake.exe_path, allocator)
+	}
+	s.env.steam_roots = proc(allocator: runtime.Allocator) -> []string {
+		out := make([]string, 1, allocator)
+		out[0] = strings.clone(routing_fake.steam_root, allocator)
+		return out
+	}
+	s.processes.executables = proc(allocator: runtime.Allocator) -> []string {
+		if !routing_fake.steam_running {
+			return nil
+		}
+		out := make([]string, 1, allocator)
+		out[0] = strings.clone("/usr/bin/steam", allocator)
+		return out
+	}
+	return s
+}
+
+// ensure_project_routing copies the sibling hook DLL, enables the hook when
+// unset, hooks Steam LaunchOptions while Steam is closed, skips Steam edits
+// while Steam is running, and respects an explicit hook=false setting.
+@(test)
+ensure_project_routing_syncs_hook_and_steam :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+
+	root := temp_folder(t)
+	defer os.remove_all(root)
+
+	bin_v1 := join(root, "v1")
+	bin_v2 := join(root, "v2")
+	cfg := join(root, "cfg")
+	steam := join(root, "steam")
+	put_file(t, join(bin_v1, "toolgun-hook.dll"), "hook-v1")
+	put_file(t, join(bin_v2, "toolgun-hook.dll"), "hook-v2-newer")
+	put_file(t, join(steam, "steamapps/libraryfolders.vdf"), fmt.tprintf("\"libraryfolders\"\n{\n\t\"0\"\n\t{\n\t\t\"path\"\t\t\"%s\"\n\t}\n}\n", steam))
+	put_file(t, join(steam, "steamapps/appmanifest_590830.acf"), "\"AppState\"\n{\n\t\"appid\"\t\t\"590830\"\n\t\"installdir\"\t\t\"sbox\"\n\t\"buildid\"\t\t\"1\"\n}\n")
+	put_file(t, join(steam, "steamapps/common/sbox/sbox"), "")
+	localconfig := join(steam, "userdata/12345/config/localconfig.vdf")
+	put_file(t, localconfig, `"UserLocalConfigStore"
+{
+	"Software"
+	{
+		"Valve"
+		{
+			"Steam"
+			{
+				"apps"
+				{
+					"590830"
+					{
+						"LastPlayed"		"1"
+					}
+				}
+			}
+		}
+	}
+}
+`)
+
+	routing_fake = {
+		config_dir    = cfg,
+		exe_path      = join(bin_v1, "toolgun-gui"),
+		steam_root    = steam,
+		steam_running = false,
+	}
+	s := routing_fake_services()
+
+	// First run with Steam closed: installs hook DLL, enables hook, and hooks Steam LaunchOptions.
+	testing.expect(t, usecases.ensure_project_routing(s))
+	testing.expect(t, usecases.hook_enabled(s))
+	hook_dst := join(cfg, "hook/toolgun-hook.dll")
+	testing.expect_value(t, read_text(hook_dst), "hook-v1")
+	lc1 := read_text(localconfig)
+	opt590, _ := keyvalues.get_value(lc1, domain.launch_options_path("590830"))
+	testing.expect(t, domain.launch_options_hooked(opt590))
+	testing.expect(t, strings.contains(opt590, join(bin_v1, "toolgun")))
+
+	// Second run: already up to date.
+	testing.expect(t, !usecases.ensure_project_routing(s))
+
+	// Upgrading to v2 while Steam is running: syncs hook DLL immediately, leaves localconfig.vdf alone.
+	routing_fake.exe_path = join(bin_v2, "toolgun-gui")
+	routing_fake.steam_running = true
+	testing.expect(t, usecases.ensure_project_routing(s))
+	testing.expect_value(t, read_text(hook_dst), "hook-v2-newer")
+	opt_running, _ := keyvalues.get_value(read_text(localconfig), domain.launch_options_path("590830"))
+	testing.expect(t, strings.contains(opt_running, join(bin_v1, "toolgun")))
+
+	// hook_status marks the stale Steam launch option as not up_to_date.
+	st := usecases.hook_status(s)
+	testing.expect(t, len(st.launches) > 0)
+	testing.expect(t, st.launches[0].hooked)
+	testing.expect(t, !st.launches[0].up_to_date)
+
+	// Once Steam closes, ensure_project_routing updates LaunchOptions to v2.
+	routing_fake.steam_running = false
+	testing.expect(t, usecases.ensure_project_routing(s))
+	opt_v2, _ := keyvalues.get_value(read_text(localconfig), domain.launch_options_path("590830"))
+	testing.expect(t, strings.contains(opt_v2, join(bin_v2, "toolgun")))
+
+	// Explicit hook=false opt-out is respected.
+	put_file(t, join(cfg, "settings.json"), "{\n  \"hook\": false\n}\n")
+	put_file(t, join(bin_v2, "toolgun-hook.dll"), "hook-v3-ignored")
+	testing.expect(t, !usecases.ensure_project_routing(s))
+	testing.expect_value(t, read_text(hook_dst), "hook-v2-newer")
 }

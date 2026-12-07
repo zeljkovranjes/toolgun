@@ -51,30 +51,66 @@ ensure_desktop_entry_for_os :: proc(s: Services, target_os: runtime.Odin_OS_Type
 
 @(private = "file")
 ensure_linux_desktop :: proc(s: Services, exe: string) -> bool {
-	xdg, _ := s.env.get("XDG_DATA_HOME", context.temp_allocator)
+	xdg_data, _ := s.env.get("XDG_DATA_HOME", context.temp_allocator)
+	xdg_cfg, _ := s.env.get("XDG_CONFIG_HOME", context.temp_allocator)
 	home, _ := s.env.get("HOME", context.temp_allocator)
-	paths, ok := domain.linux_desktop_paths(xdg, home, context.temp_allocator)
+	paths, ok := domain.linux_desktop_paths(xdg_data, xdg_cfg, home, context.temp_allocator)
 	if !ok {
 		return false
 	}
+	cli_exe := domain.desktop_cli_path(exe, .Linux, context.temp_allocator)
 	want_desktop := domain.linux_desktop_entry(exe, context.temp_allocator)
-	if existing, read_ok := s.files.read_file(paths.desktop_file, context.temp_allocator); read_ok && string(existing) == want_desktop {
-		if s.files.kind(paths.icon_svg) == .File && s.files.kind(paths.icon_64) == .File && s.files.kind(paths.icon_256) == .File {
-			return false
+	want_open := domain.linux_open_desktop_entry(cli_exe, context.temp_allocator)
+	want_mime := domain.linux_sbproj_mime_xml()
+
+	mimeapps_existing := ""
+	if paths.mimeapps_file != "" {
+		if raw, read_ok := s.files.read_file(paths.mimeapps_file, context.temp_allocator); read_ok {
+			mimeapps_existing = string(raw)
 		}
 	}
+	want_mimeapps, mimeapps_changed := "", false
+	if paths.mimeapps_file != "" {
+		want_mimeapps, mimeapps_changed = domain.linux_mimeapps_set_default(mimeapps_existing, domain.SBPROJ_MIME_TYPE, domain.SBPROJ_OPEN_DESKTOP_ID, context.temp_allocator)
+	}
+
+	desktop_ok := false
+	if existing, read_ok := s.files.read_file(paths.desktop_file, context.temp_allocator); read_ok && string(existing) == want_desktop {
+		desktop_ok = true
+	}
+	open_ok := false
+	if existing, read_ok := s.files.read_file(paths.open_desktop_file, context.temp_allocator); read_ok && string(existing) == want_open {
+		open_ok = true
+	}
+	mime_ok := false
+	if existing, read_ok := s.files.read_file(paths.mime_xml, context.temp_allocator); read_ok && string(existing) == want_mime {
+		mime_ok = true
+	}
+	icons_ok := s.files.kind(paths.icon_svg) == .File && s.files.kind(paths.icon_64) == .File && s.files.kind(paths.icon_256) == .File
+	if desktop_ok && open_ok && mime_ok && icons_ok && !mimeapps_changed {
+		return false
+	}
+
 	_ = s.files.make_directory(paths.icon_svg_dir)
 	_ = s.files.make_directory(paths.icon_64_dir)
 	_ = s.files.make_directory(paths.icon_256_dir)
 	_ = s.files.make_directory(paths.applications_dir)
+	_ = s.files.make_directory(paths.mime_packages_dir)
 	_ = s.files.write_file(paths.icon_svg, DESKTOP_ICON_SVG)
 	_ = s.files.write_file(paths.icon_64, DESKTOP_ICON_64)
 	_ = s.files.write_file(paths.icon_256, DESKTOP_ICON_256)
 	if !s.files.write_file(paths.desktop_file, transmute([]byte)want_desktop) {
 		return false
 	}
+	_ = s.files.write_file(paths.open_desktop_file, transmute([]byte)want_open)
+	_ = s.files.write_file(paths.mime_xml, transmute([]byte)want_mime)
+	if paths.mimeapps_file != "" && mimeapps_changed {
+		_ = s.files.make_directory(paths.config_dir)
+		_ = s.files.write_file(paths.mimeapps_file, transmute([]byte)want_mimeapps)
+	}
 	if s.processes.start != nil {
 		_ = s.processes.start({"update-desktop-database", paths.applications_dir}, "", nil)
+		_ = s.processes.start({"update-mime-database", paths.mime_dir}, "", nil)
 		_ = s.processes.start({"gtk-update-icon-cache", "-q", "-t", "-f", paths.hicolor_dir}, "", nil)
 	}
 	return true
@@ -87,7 +123,7 @@ ensure_macos_bundle :: proc(s: Services, exe: string) -> bool {
 	if !ok {
 		return false
 	}
-	want_stamp := domain.desktop_target_stamp(exe, context.temp_allocator)
+	want_stamp := domain.desktop_target_stamp(exe, "", context.temp_allocator)
 	if existing, read_ok := s.files.read_file(paths.target_stamp, context.temp_allocator); read_ok && string(existing) == want_stamp {
 		if s.files.kind(paths.info_plist) == .File && s.files.kind(paths.launcher) == .File && s.files.kind(paths.icon_icns) == .File {
 			return false
@@ -125,7 +161,8 @@ ensure_windows_shortcut :: proc(s: Services, exe: string) -> bool {
 	if !ok {
 		return false
 	}
-	want_stamp := domain.desktop_target_stamp(exe, context.temp_allocator)
+	cli_exe := domain.desktop_cli_path(exe, .Windows, context.temp_allocator)
+	want_stamp := domain.desktop_target_stamp(exe, cli_exe, context.temp_allocator)
 	if existing, read_ok := s.files.read_file(paths.stamp_file, context.temp_allocator); read_ok && string(existing) == want_stamp {
 		if s.files.kind(paths.shortcut_file) == .File && s.files.kind(paths.icon_file) == .File {
 			return false
@@ -138,7 +175,7 @@ ensure_windows_shortcut :: proc(s: Services, exe: string) -> bool {
 		return false
 	}
 	workdir := domain.windows_parent_dir(exe, context.temp_allocator)
-	cmd := domain.windows_shortcut_powershell_command(paths.shortcut_file, exe, workdir, paths.icon_file, context.temp_allocator)
+	cmd := domain.windows_shortcut_powershell_command(paths.shortcut_file, exe, cli_exe, workdir, paths.icon_file, context.temp_allocator)
 	exit_code, err := s.processes.run(cmd, "", {}, nil)
 	if err != "" || exit_code != 0 {
 		return false

@@ -20,10 +20,19 @@ RECENT_LIMIT :: 20
 @(private = "file")
 HOOK_SETTING :: "hook"
 
+// Whether toolgun's hook is enabled, and whether the user explicitly saved a choice.
+hook_setting :: proc(s: Services) -> (enabled: bool, explicitly_set: bool) {
+	value, ok := jsondoc.get(read_settings(s), HOOK_SETTING)
+	if !ok {
+		return false, false
+	}
+	on, is_bool := value.(bool)
+	return on, is_bool
+}
+
 // Whether toolgun's hook goes into the s&box programs toolgun starts.
 hook_enabled :: proc(s: Services) -> bool {
-	value, _ := jsondoc.get(read_settings(s), HOOK_SETTING)
-	on, _ := value.(bool)
+	on, _ := hook_setting(s)
 	return on
 }
 
