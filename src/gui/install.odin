@@ -179,7 +179,8 @@ install_screen :: proc() {
 		if button("install-update", "Update…", enabled = len(installs) > 0) {
 			update_open()
 		}
-		if button("install-editor-sync", "Update sbox-editor", enabled = has_selected) {
+		editor_syncable := has_selected && !(s.branches_shown != nil && s.branches_shown.ok && s.branches_shown.branch_report.target.engine.path == selected.path && s.branches_shown.branch_report.target.kind == .Copy)
+		if button("install-editor-sync", "Update sbox-editor", enabled = editor_syncable) {
 			update_open_editor(selected.path)
 		}
 		if button("install-fix", "Fix my setup…", enabled = app.engine != nil) {
@@ -277,7 +278,7 @@ install_screen :: proc() {
 				append(&detail_rows, presenters.row("executable", presenters.executable_text(selected)))
 				append(&detail_rows, presenters.row("sbox-cli", domain.engine_cli_path(selected, context.temp_allocator)))
 				if has_report {
-					branch_text := report.current != "" ? report.current : "(detached)"
+					branch_text := report.current != "" ? report.current : (report.target.kind == .Copy ? "(none)" : "(detached)")
 					if report.target.kind == .Steam && report.target.app.build_id != "" {
 						branch_text = fmt.tprintf("%s (build %s)", branch_text, report.target.app.build_id)
 					} else if report.target.kind == .Git && report.target.checkout.commit != "" {
@@ -385,8 +386,8 @@ install_branches_section :: proc(selected: domain.Engine, has_report: bool, repo
 		focused, _ := list_keys(list_id, &s.branch_selected, len(report.branches))
 		if clay.UI(list_id)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}, border = list_frame(focused), cornerRadius = clay.CornerRadiusAll(px(CORNER))}) {
 			if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_1), childGap = pxu(SPACE_3)}, backgroundColor = t.surface}) {
-				column_head("Branch", 210)
-				column_head(report.target.kind == .Git ? "Commit" : "Build", 110)
+				column_head("Branch", 240)
+				column_head(report.target.kind == .Git ? "Commit" : "Build", 104)
 				column_head("Description", 0)
 			}
 			for b, i in report.branches {
@@ -395,26 +396,32 @@ install_branches_section :: proc(selected: domain.Engine, has_report: bool, repo
 					s.branch_selected = i
 					focus_on(list_id)
 				}
-				if clay.UI(id)(list_row(id, i == s.branch_selected)) {
-					if clay.UI()({layout = {sizing = {fixed(210), fit()}, childGap = pxu(SPACE_2), childAlignment = {y = .Center}}}) {
-						mono(b.name)
-						if b.current {
-							severity(.Success, "Current", SIZE_SMALL)
-						} else if b.password_required {
-							severity(.Warning, "Password", SIZE_SMALL)
+				if clay.UI(id)(list_row(id, i == s.branch_selected, .TopToBottom)) {
+					if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_3), childAlignment = {y = .Center}}}) {
+						name_shown := elide(b.name, .Mono, pxu(SIZE_BODY), px(236))
+						if clay.UI()({layout = {sizing = {fixed(240), fit()}}, clip = {horizontal = true}}) {
+							label(name_shown, t.text, SIZE_BODY, .Mono, .None)
+						}
+						if name_shown != b.name && hovered(id) {
+							tooltip(b.name)
+						}
+						if clay.UI()({layout = {sizing = {fixed(104), fit()}}}) {
+							label(b.build_id != "" ? b.build_id : "-", t.text_muted, SIZE_BODY, .Mono, .None)
+						}
+						if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+							desc := b.description
+							if desc == "" && b.time_updated > 0 {
+								desc = presenters.format_unix(b.time_updated)
+							} else if report.target.kind == .Git && !b.local {
+								desc = desc != "" ? fmt.tprintf("%s (origin)", desc) : "(origin)"
+							}
+							muted(desc, SIZE_SMALL)
 						}
 					}
-					if clay.UI()({layout = {sizing = {fixed(110), fit()}}}) {
-						mono(b.build_id != "" ? b.build_id : "-", t.text_muted)
-					}
-					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-						desc := b.description
-						if desc == "" && b.time_updated > 0 {
-							desc = presenters.format_unix(b.time_updated)
-						} else if report.target.kind == .Git && !b.local {
-							desc = desc != "" ? fmt.tprintf("%s (origin)", desc) : "(origin)"
-						}
-						muted(desc, SIZE_SMALL)
+					if b.current {
+						severity(.Success, "Current", SIZE_SMALL)
+					} else if b.password_required {
+						severity(.Warning, "Password required", SIZE_SMALL)
 					}
 				}
 			}

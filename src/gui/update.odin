@@ -209,8 +209,14 @@ update_choice_view :: proc() {
 	}
 	has_steam := false
 	for target, i in targets {
-		if !multi && m.focus_path != "" && target.engine.path != m.focus_path {
-			continue
+		if !multi {
+			if m.focus_path != "" {
+				if target.engine.path != m.focus_path {
+					continue
+				}
+			} else if !m.chosen[i] {
+				continue
+			}
 		}
 		if m.chosen[i] && target.kind == .Steam {
 			has_steam = true
@@ -223,7 +229,13 @@ update_choice_view :: proc() {
 			if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
 				mono(target.engine.path)
 				what := presenters.update_target_text(target)
-				if m.mode == .Switch_Branch {
+				if !updatable {
+					if m.mode == .Switch_Branch {
+						what = "cannot switch branches: not a Steam install or a checkout"
+					} else if m.mode == .Sync_Editor {
+						what = "cannot update sbox-editor: not a Steam install or a checkout"
+					}
+				} else if m.mode == .Switch_Branch {
 					cur := target.branch != "" ? target.branch : "public"
 					what = fmt.tprintf("switch %s -> %s and sync sbox-editor", cur, m.branch_name)
 				} else if m.mode == .Sync_Editor {
@@ -232,7 +244,7 @@ update_choice_view :: proc() {
 					what = fmt.tprintf("%s; same version as %s", what, targets[same - 1].engine.path)
 				}
 				label(fmt.tprintf("%s, %s: %s", presenters.version_text(target.engine), presenters.update_kind_text(target), what), updatable ? t.text_muted : t.disabled, SIZE_SMALL)
-				if m.mode == .Update && target.editor_sync.summary != "" {
+				if m.mode == .Update && updatable && target.editor_sync.summary != "" {
 					label(fmt.tprintf("sbox-editor: %s (%s)", presenters.editor_sync_label(target.editor_sync.state), target.editor_sync.summary), t.text_muted, SIZE_SMALL)
 				}
 			}
