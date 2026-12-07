@@ -30,8 +30,13 @@ Update_Kind :: enum {
 // The Steam library folder an install lives in, and the manifest Steam keeps
 // for it: <library>/steamapps/common/sbox has <library>/steamapps/appmanifest_590830.acf.
 steam_manifest_path :: proc(engine_path: string, allocator := context.allocator) -> string {
+	return steam_manifest_path_for_app(engine_path, STEAM_APP_ID, allocator)
+}
+
+// The appmanifest_<app_id>.acf in the same Steam library as engine_path.
+steam_manifest_path_for_app :: proc(engine_path: string, app_id: string, allocator := context.allocator) -> string {
 	steamapps := filepath.dir(filepath.dir(engine_path))
-	path, _ := filepath.join({steamapps, "appmanifest_" + STEAM_APP_ID + ".acf"}, allocator)
+	path, _ := filepath.join({steamapps, strings.concatenate({"appmanifest_", app_id, ".acf"}, context.temp_allocator)}, allocator)
 	return path
 }
 
@@ -57,7 +62,7 @@ Steam_Phase :: enum {
 steam_phase :: proc(app: Steam_App, target: string) -> (phase: Steam_Phase, fraction: f32) {
 	updating := app.state_flags & APP_STATE_UPDATING != 0
 	switch {
-	case app.build_id == target && !updating && app.update_result == 0:
+	case target != "" && app.build_id == target && !updating && app.update_result == 0:
 		return .Done, 1
 	case app.update_result != 0 && app.state_flags & APP_STATE_UPDATE_STARTED == 0:
 		return .Failed, 0
@@ -70,7 +75,7 @@ steam_phase :: proc(app: Steam_App, target: string) -> (phase: Steam_Phase, frac
 		return .Downloading, ratio(app.bytes_downloaded, app.bytes_to_download)
 	case app.state_flags & APP_STATE_UPDATE_QUEUED != 0:
 		return .Queued, 0
-	case !steam_update_pending(app):
+	case !updating && !steam_update_pending(app):
 		return .Up_To_Date, 1
 	}
 	return .Waiting, 0

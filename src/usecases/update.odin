@@ -13,18 +13,29 @@ import "../keyvalues"
 
 // An install and how toolgun can bring it up to date.
 Update_Target :: struct {
-	engine:     domain.Engine,
-	kind:       domain.Update_Kind,
+	engine:          domain.Engine,
+	kind:            domain.Update_Kind,
 	// Steam: the app manifest toolgun follows, the client that owns its library,
 	// and what the manifest said when the target was made.
-	manifest:   string,
-	steam_root: string,
-	app:        domain.Steam_App,
+	manifest:        string,
+	steam_root:      string,
+	app:             domain.Steam_App,
+	// Latest build ID known for the current branch from appinfo.vdf (if available).
+	known_build_id:  string,
+	// Steam sbox-editor (app 2129370) manifest in the same library, when installed.
+	editor_manifest: string,
+	editor_app:      domain.Steam_App,
+	has_editor_app:  bool,
 	// Git: the checkout the install's game folder is in.
-	checkout:   domain.Checkout,
-	// Whether an update is known to be waiting: Steam's pending build. A
-	// checkout's is known only from GitHub (Doctor's report).
-	pending:    bool,
+	checkout:        domain.Checkout,
+	// Current branch name (Steam BetaKey or Git branch).
+	branch:          string,
+	// Whether sbox-editor / sbox-dev matches the install's branch and latest build.
+	editor_sync:     domain.Editor_Sync_Status,
+	// Whether an update is known to be waiting: Steam's pending build (or
+	// appinfo.vdf showing a newer build for s&box or sbox-editor). A checkout's
+	// is known from origin or GitHub.
+	pending:         bool,
 }
 
 // How each install found can be updated, in the order given.
@@ -35,17 +46,46 @@ update_targets :: proc(s: Services, installs: []domain.Engine, allocator := cont
 		target := &targets[i]
 		target.engine = engine
 		target.kind = .Copy
+		has_dev := s.files.kind(domain.editor_program(engine, context.temp_allocator)) == .File
 		manifest := domain.steam_manifest_path(engine.path)
 		if app, ok := read_steam_app(s, manifest); ok {
 			target.kind = .Steam
 			target.manifest = manifest
 			target.app = app
-			target.pending = domain.steam_update_pending(app)
+			target.branch = app.branch
 			library := filepath.dir(filepath.dir(filepath.dir(engine.path)))
 			target.steam_root, _ = steam_root_of(s, library)
+
+			editor_manifest := domain.steam_manifest_path_for_app(engine.path, domain.STEAM_EDITOR_APP_ID)
+			if ed_app, ed_ok := read_steam_app(s, editor_manifest); ed_ok {
+				target.editor_manifest = editor_manifest
+				target.editor_app = ed_app
+				target.has_editor_app = true
+			}
+
+			engine_branches, editor_branches := read_steam_appinfo_branches(s, target.steam_root, context.temp_allocator)
+			target.editor_sync = domain.steam_editor_sync_status(
+				app,
+				has_dev,
+				target.has_editor_app,
+				target.editor_app,
+				engine_branches,
+				editor_branches,
+			)
+			target.known_build_id = target.editor_sync.engine_latest_build
+			target.pending = target.editor_sync.engine_behind || target.editor_sync.editor_behind || target.editor_sync.state == .Branch_Mismatch
 		} else if checkout, is_checkout := read_checkout(s, filepath.dir(engine.path)); is_checkout {
 			target.kind = .Git
 			target.checkout = checkout
+			target.branch = checkout.branch
+			target.editor_sync = git_checkout_editor_sync(s, engine, checkout, has_dev)
+			target.pending = target.editor_sync.engine_behind || target.editor_sync.editor_behind
+		} else {
+			target.editor_sync = domain.Editor_Sync_Status {
+				state        = has_dev ? .Unknown : .Missing,
+				has_sbox_dev = has_dev,
+				summary      = has_dev ? "copied install; cannot switch branches or sync automatically" : "sbox-dev is missing from this copied install",
+			}
 		}
 	}
 	return targets
@@ -68,6 +108,10 @@ Update_State :: enum {
 	Starting,
 	// s&box (or its editor) runs from the install.
 	Waiting_For_Close,
+	// Closing or restarting Steam so manifest/config edits take effect.
+	Restarting_Steam,
+	// Switching Steam BetaKey or git branch.
+	Switching_Branch,
 	// Steam has the update pending and has not started on it.
 	Waiting_For_Steam,
 	Queued,
@@ -113,9 +157,15 @@ STEAM_ASK_WAIT :: 15 * time.Second
 // Brings an install up to date, telling log what happens as it happens, until
 // it is done, fails or is cancelled. Steam updates go on in Steam after a cancel.
 update_install :: proc(s: Services, target: Update_Target, log: Line_Handler, progress: ^Update_Progress) -> (ok: bool, error: string) {
+	return update_install_options(s, target, false, log, progress)
+}
+
+// Brings an install up to date, with restart_steam allowed when Steam's
+// manifest needs to be queued for a newer build or sbox-editor sync.
+update_install_options :: proc(s: Services, target: Update_Target, restart_steam: bool, log: Line_Handler, progress: ^Update_Progress) -> (ok: bool, error: string) {
 	switch target.kind {
 	case .Steam:
-		return update_steam(s, target, log, progress)
+		return update_steam(s, target, restart_steam, log, progress)
 	case .Git:
 		return update_checkout(s, target, log, progress)
 	case .Copy:
@@ -126,7 +176,7 @@ update_install :: proc(s: Services, target: Update_Target, log: Line_Handler, pr
 
 // Waits while s&box runs from the install, saying which programs once. Returns
 // false when cancelled.
-@(private = "file")
+@(private)
 wait_for_close :: proc(s: Services, engine_path: string, log: Line_Handler, progress: ^Update_Progress) -> bool {
 	told := false
 	// An update can wait hours: each pass frees what it took.
@@ -181,51 +231,130 @@ pause :: proc(progress: ^Progress, duration: time.Duration) -> bool {
 }
 
 @(private = "file")
-update_steam :: proc(s: Services, target: Update_Target, log: Line_Handler, progress: ^Update_Progress) -> (ok: bool, error: string) {
+update_steam :: proc(s: Services, target: Update_Target, restart_steam: bool, log: Line_Handler, progress: ^Update_Progress) -> (ok: bool, error: string) {
 	set_state(progress, .Starting)
 	app, read := read_steam_app(s, target.manifest)
 	if !read {
 		set_state(progress, .Failed)
 		return false, fmt.aprintf("could not read %s", target.manifest)
 	}
-	if !domain.steam_update_pending(app) {
+
+	engine_branches, editor_branches := read_steam_appinfo_branches(s, target.steam_root, context.temp_allocator)
+	engine_known := ""
+	if b, found := domain.find_branch(engine_branches, app.branch); found {
+		engine_known = b.build_id
+	}
+	engine_manifest_pending := domain.steam_update_pending(app)
+	engine_appinfo_behind := !engine_manifest_pending && domain.steam_app_behind(app, engine_known)
+
+	has_editor := false
+	editor_app: domain.Steam_App
+	editor_manifest_pending := false
+	editor_appinfo_behind := false
+	editor_known := ""
+	if target.editor_manifest != "" {
+		if ed, ed_ok := read_steam_app(s, target.editor_manifest); ed_ok {
+			has_editor = true
+			editor_app = ed
+			want_ed_branch := domain.steam_editor_branch_for(app.branch, editor_branches)
+			if b, found := domain.find_branch(editor_branches, want_ed_branch); found {
+				editor_known = b.build_id
+			}
+			editor_manifest_pending = domain.steam_update_pending(ed)
+			editor_appinfo_behind = !editor_manifest_pending && domain.steam_app_behind(ed, editor_known)
+		}
+	}
+
+	if !engine_manifest_pending && !engine_appinfo_behind && !editor_manifest_pending && !editor_appinfo_behind {
 		set_state(progress, .Done, 1000)
-		say(log, "s&box is up to date: build %s", app.build_id)
+		if has_editor {
+			say(log, "s&box (build %s) and sbox-editor (build %s) are up to date", app.build_id, editor_app.build_id)
+		} else {
+			say(log, "s&box is up to date: build %s", app.build_id)
+		}
 		return true, ""
 	}
-	wanted := app.target_build_id
-	say(log, "Steam has build %s for s&box at %s, which has build %s", wanted, target.engine.path, app.build_id)
 
-	// Steam's own log says what it does; follow it from here on.
-	follower := steam_follower(s, target.steam_root, domain.STEAM_APP_ID, "s&box", false)
+	// If appinfo.vdf shows a newer build that Steam has not marked pending in
+	// the manifest yet, sync_editor queues validation/update cleanly.
+	if (engine_appinfo_behind || editor_appinfo_behind) && !engine_manifest_pending && !editor_manifest_pending {
+		return sync_editor(s, target, restart_steam, log, progress)
+	}
 
-	if !wait_for_close(s, target.engine.path, log, progress) {
-		return false, "cancelled; Steam still updates s&box by itself"
+	if engine_manifest_pending {
+		wanted := app.target_build_id
+		say(log, "Steam has build %s for s&box at %s, which has build %s", wanted, target.engine.path, app.build_id)
+		if done, problem := follow_steam_app(s, target.steam_root, target.manifest, target.engine.path, domain.STEAM_APP_ID, "s&box", wanted, "steam://install/" + domain.STEAM_APP_ID, log, progress); !done {
+			return false, problem
+		}
+	}
+
+	if has_editor && editor_manifest_pending {
+		wanted := editor_app.target_build_id
+		say(log, "Steam has build %s for sbox-editor (2129370), which has build %s", wanted, editor_app.build_id)
+		if done, problem := follow_steam_app(s, target.steam_root, target.editor_manifest, target.engine.path, domain.STEAM_EDITOR_APP_ID, "sbox-editor", wanted, "steam://install/" + domain.STEAM_EDITOR_APP_ID, log, progress); !done {
+			return false, problem
+		}
+	}
+
+	set_state(progress, .Done, 1000)
+	return true, ""
+}
+
+// Waits for s&box/editor to close, optionally triggers ask_uri, and follows a
+// Steam app's manifest and content_log.txt until Steam finishes or fails.
+@(private)
+follow_steam_app :: proc(
+	s: Services,
+	steam_root: string,
+	manifest: string,
+	engine_path: string,
+	app_id: string,
+	name: string,
+	wanted: string,
+	ask_uri: string,
+	log: Line_Handler,
+	progress: ^Update_Progress,
+	ask_immediately := false,
+) -> (ok: bool, error: string) {
+	follower := steam_follower(s, steam_root, app_id, name, false)
+
+	if !wait_for_close(s, engine_path, log, progress) {
+		return false, fmt.aprintf("cancelled; Steam still updates %s by itself", name)
 	}
 	set_state(progress, .Waiting_For_Steam)
-	say(log, "Waiting for Steam to start the update")
+	say(log, "Waiting for Steam to start updating %s", name)
+
+	asked, opened_downloads := false, false
+	if ask_immediately && steam_root != "" && ask_uri != "" {
+		command := domain.steam_uri_command(steam_root, ask_uri, ODIN_OS, context.temp_allocator)
+		say(log, "Asking Steam: %s", strings.join(command, " ", context.temp_allocator))
+		if problem := s.processes.start(command, "", nil); problem != "" {
+			say(log, "Could not ask Steam: %s", problem)
+		}
+		asked = true
+	}
 
 	free_since := time.now()
-	asked, opened_downloads := false, false
 	pass := pass_arena()
 	defer virtual.arena_destroy(&pass)
 	for {
 		virtual.arena_free_all(&pass)
 		context.temp_allocator = virtual.arena_allocator(&pass)
 		if !pause(progress, time.Second) {
-			return false, "cancelled; Steam still updates s&box by itself"
+			return false, fmt.aprintf("cancelled; Steam still updates %s by itself", name)
 		}
 		follow_content_log(s, &follower, log)
 
 		// s&box started again: Steam stops the update until it closes.
-		if len(domain.update_blockers(s.processes.executables(context.temp_allocator), target.engine.path, context.temp_allocator)) > 0 {
-			if !wait_for_close(s, target.engine.path, log, progress) {
-				return false, "cancelled; Steam still updates s&box by itself"
+		if len(domain.update_blockers(s.processes.executables(context.temp_allocator), engine_path, context.temp_allocator)) > 0 {
+			if !wait_for_close(s, engine_path, log, progress) {
+				return false, fmt.aprintf("cancelled; Steam still updates %s by itself", name)
 			}
 			free_since = time.now()
 		}
 
-		current, has_app := read_steam_app(s, target.manifest, context.temp_allocator)
+		current, has_app := read_steam_app(s, manifest, context.temp_allocator)
 		if !has_app {
 			// Steam rewrites the file; read it on the next pass.
 			continue
@@ -240,19 +369,19 @@ update_steam :: proc(s: Services, target: Update_Target, log: Line_Handler, prog
 		follower.last_phase = phase
 		waited := time.since(free_since)
 		switch {
-		case !asked && waited >= STEAM_START_WAIT && target.steam_root != "":
-			command := domain.steam_uri_command(target.steam_root, "steam://install/" + domain.STEAM_APP_ID, ODIN_OS, context.temp_allocator)
+		case !asked && waited >= STEAM_START_WAIT && steam_root != "" && ask_uri != "":
+			command := domain.steam_uri_command(steam_root, ask_uri, ODIN_OS, context.temp_allocator)
 			say(log, "Steam has not started; asking it: %s", strings.join(command, " ", context.temp_allocator))
 			if problem := s.processes.start(command, "", nil); problem != "" {
 				say(log, "Could not ask Steam: %s", problem)
 			}
 			asked = true
 		case !opened_downloads && waited >= STEAM_START_WAIT + STEAM_ASK_WAIT:
-			if target.steam_root == "" {
+			if steam_root == "" {
 				say(log, "Steam has not started, and toolgun cannot tell which Steam owns this library: start the update in Steam; toolgun follows it from here")
 			} else {
-				command := domain.steam_uri_command(target.steam_root, "steam://open/downloads", ODIN_OS, context.temp_allocator)
-				say(log, "Steam still has not started. Its Downloads page is open: press the update button for s&box there; toolgun follows it from here")
+				command := domain.steam_uri_command(steam_root, "steam://open/downloads", ODIN_OS, context.temp_allocator)
+				say(log, "Steam still has not started. Its Downloads page is open: press the update button for %s there; toolgun follows it from here", name)
 				_ = s.processes.start(command, "", nil)
 			}
 			opened_downloads = true
