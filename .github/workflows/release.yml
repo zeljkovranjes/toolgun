@@ -65,7 +65,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/odin"
           if [ "$RUNNER_OS" = Windows ]; then
             gh release download "$ODIN_VERSION" -R odin-lang/Odin -p "${{ matrix.odin }}-$ODIN_VERSION.zip" -D "$RUNNER_TEMP"
-            unzip -q "$RUNNER_TEMP/${{ matrix.odin }}-$ODIN_VERSION.zip" -d "$RUNNER_TEMP/odin"
+            7z x -bso0 -o"$RUNNER_TEMP/odin" "$RUNNER_TEMP/${{ matrix.odin }}-$ODIN_VERSION.zip"
           else
             gh release download "$ODIN_VERSION" -R odin-lang/Odin -p "${{ matrix.odin }}-$ODIN_VERSION.tar.gz" -D "$RUNNER_TEMP"
             tar -xzf "$RUNNER_TEMP/${{ matrix.odin }}-$ODIN_VERSION.tar.gz" -C "$RUNNER_TEMP/odin"
