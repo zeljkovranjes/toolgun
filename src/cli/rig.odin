@@ -13,7 +13,7 @@ import "../usecases"
 
 // toolgun rig FILE --profile citizen|human-male|human-female [--fingers L,R]
 // [--centerline X] [--point ROLE=X,Y,Z ...] [--pose auto|t|a1|a2|relaxed]
-// [--hand-prior] [--to FILE.vmdl|.fbx|.gltf|.glb|.obj ...] [--no-ragdoll]
+// [--hand-prior] [--to FILE.vmdl|.fbx|.gltf|.glb|.obj ...] [--no-ragdoll] [--allow-deformation-errors]
 // [--engine DIR] [--json] [--timing] [--exact]: rigs an unrigged humanoid as
 // the Rigger window does, prints its landmarks, bones and validation, and
 // saves it. A saved .vmdl gets a ragdoll and hitboxes (as toolgun ragdoll
@@ -61,11 +61,12 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 		}
 		append(&points, p)
 	}
-	parsed, error, ok := parse_arguments(rest[:], {"profile", "fingers", "centerline", "pose", "engine"}, 1, {"json", "timing", "hand-prior", "exact", "ragdoll", "no-ragdoll"})
+	parsed, error, ok := parse_arguments(rest[:], {"profile", "fingers", "centerline", "pose", "engine"}, 1, {"json", "timing", "hand-prior", "exact", "ragdoll", "no-ragdoll", "allow-deformation-errors"})
 	if !ok {
 		return usage_error(error)
 	}
 	_, no_ragdoll := parsed.flags["no-ragdoll"]
+	_, allow_deformation_errors := parsed.flags["allow-deformation-errors"]
 	if _, ragdoll_on := parsed.flags["ragdoll"]; ragdoll_on && no_ragdoll {
 		return usage_error("choose --ragdoll or --no-ragdoll, not both")
 	}
@@ -175,32 +176,26 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 	saved := make([dynamic]string, context.temp_allocator)
 	ragdolls := make([dynamic]string, context.temp_allocator)
 	export_error := ""
-	if len(exports) > 0 {
-		if !domain.rig_report_passed(rig.report) {
-			export_error = presenters.rig_save_blocked(rig.report)
-		} else {
-			export: for e in exports {
-				files, e_error := usecases.rig_export(s, w.character, rig, e)
-				if e_error != "" {
-					export_error = e_error
-					break
-				}
-				append(&saved, ..files)
-				if no_ragdoll {
-					continue
-				}
-				for f in files {
-					if !strings.has_suffix(strings.to_lower(f, context.temp_allocator), ".vmdl") {
-						continue
-					}
-					fitted, ragdoll_error := usecases.ragdoll_into_saved(s, f, engine_for(s, parsed))
-					if ragdoll_error != "" {
-						export_error = fmt.tprintf("%s: the ragdoll: %s", filepath.base(f), ragdoll_error)
-						break export
-					}
-					append(&ragdolls, presenters.rig_ragdoll_text(fitted, filepath.base(f)))
-				}
+	export: for e in exports {
+		files, e_error := usecases.rig_export(s, w.character, rig, e, allow_deformation_errors = allow_deformation_errors)
+		if e_error != "" {
+			export_error = e_error
+			break
+		}
+		append(&saved, ..files)
+		if no_ragdoll {
+			continue
+		}
+		for f in files {
+			if !strings.has_suffix(strings.to_lower(f, context.temp_allocator), ".vmdl") {
+				continue
 			}
+			fitted, ragdoll_error := usecases.ragdoll_into_saved(s, f, engine_for(s, parsed))
+			if ragdoll_error != "" {
+				export_error = fmt.tprintf("%s: the ragdoll: %s", filepath.base(f), ragdoll_error)
+				break export
+			}
+			append(&ragdolls, presenters.rig_ragdoll_text(fitted, filepath.base(f)))
 		}
 	}
 	_, timing := parsed.flags["timing"]
@@ -209,6 +204,9 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 	} else {
 		print_rig(w, result.timings, timing)
 		if len(saved) > 0 {
+			if !domain.rig_report_passed(rig.report) {
+				fmt.println("  Exported despite deformation errors. The mesh may stretch or fold in motion.")
+			}
 			fmt.println(presenters.rig_saved_text(saved[:], filepath.dir(saved[0])))
 			for f in saved {
 				fmt.printfln("  %s", f)
@@ -221,7 +219,7 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 	if export_error != "" {
 		return failure(export_error)
 	}
-	return domain.rig_report_passed(rig.report) ? EXIT_OK : EXIT_FAILURE
+	return len(saved) > 0 || domain.rig_report_passed(rig.report) ? EXIT_OK : EXIT_FAILURE
 }
 
 @(private = "file")

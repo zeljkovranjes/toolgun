@@ -190,6 +190,37 @@ rig_report_passed :: proc(r: Rig_Validation_Report) -> bool {
 	return len(r.stress_tests) > 0
 }
 
+// Export can accept visible distortion, never a broken rig or invalid numbers.
+// Keep this separate from rig_report_passed: solvers must still try to repair it.
+rig_report_can_override :: proc(r: Rig_Validation_Report) -> bool {
+	if len(r.stress_tests) == 0 {
+		return false
+	}
+	has_deformation := false
+	for issue in r.issues {
+		if !issue.error {
+			continue
+		}
+		switch issue.code {
+		case "deformation", "joint-deformation", "native-deformation":
+			has_deformation = true
+		case:
+			return false
+		}
+	}
+	if !has_deformation {
+		return false
+	}
+	for tests in ([3][]Rig_Stress_Result{r.stress_tests[:], r.joint_stress_tests[:], r.native_stress_tests[:]}) {
+		for t in tests {
+			if t.non_finite_vertices != 0 || t.non_finite_measurements != 0 || !rig_finite_f(t.maximum_stretch) || !rig_finite_f(t.minimum_area_ratio) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // A generated rig (GeneratedRig).
 Rig_Generated :: struct {
 	profile: ^Rig_Profile,
