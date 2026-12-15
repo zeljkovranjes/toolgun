@@ -302,7 +302,7 @@ rig_save_blocked :: proc(report: domain.Rig_Validation_Report) -> string {
 }
 
 // What to do about errors, under the summary.
-RIG_ERRORS_NEXT :: "Rigs with errors cannot be saved. Move the points at the joints named above, then generate again."
+RIG_ERRORS_NEXT :: "Move the points at the joints named above, then generate again."
 
 // "12,400": a count with its thousands grouped (rule WD7).
 thousands :: proc(n: int) -> string {
@@ -352,6 +352,7 @@ Rig_Command :: struct {
 	hand_prior: bool,
 	// The Save step's Ragdoll and hitboxes switched off.
 	no_ragdoll: bool,
+	allow_deformation_errors: bool,
 }
 
 // Centimetres to two places, never "-0.00".
@@ -386,6 +387,9 @@ rig_command :: proc(c: Rig_Command) -> string {
 	}
 	if c.no_ragdoll {
 		append(&args, "--no-ragdoll")
+	}
+	if c.allow_deformation_errors {
+		append(&args, "--allow-deformation-errors")
 	}
 	return toolgun_command(..args[:])
 }

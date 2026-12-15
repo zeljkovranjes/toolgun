@@ -14,6 +14,30 @@ import "../src/formats/kv3"
 import "../src/formats/model"
 import "../src/formats/obj"
 
+@(test)
+rig_export_override_requires_finite_deformation_errors_only :: proc(t: ^testing.T) {
+	r: domain.Rig_Validation_Report
+	defer delete(r.issues)
+	defer delete(r.stress_tests)
+	defer delete(r.joint_stress_tests)
+	append(&r.issues, domain.Rig_Validation_Issue{code = "deformation", error = true})
+	testing.expect(t, !domain.rig_report_can_override(r))
+	append(&r.stress_tests, domain.Rig_Stress_Result{maximum_stretch = 10, minimum_area_ratio = .05})
+	append(&r.issues, domain.Rig_Validation_Issue{code = "surface-reversal"})
+	append(&r.issues, domain.Rig_Validation_Issue{code = "joint-deformation", error = true})
+	append(&r.joint_stress_tests, domain.Rig_Stress_Result{maximum_stretch = 5, minimum_area_ratio = .01})
+	testing.expect(t, domain.rig_report_can_override(r))
+	testing.expect(t, !domain.rig_report_passed(r))
+	r.joint_stress_tests[0].non_finite_vertices = 1
+	testing.expect(t, !domain.rig_report_can_override(r))
+	r.joint_stress_tests[0].non_finite_vertices = 0
+	r.stress_tests[0].non_finite_measurements = 1
+	testing.expect(t, !domain.rig_report_can_override(r))
+	r.stress_tests[0].non_finite_measurements = 0
+	append(&r.issues, domain.Rig_Validation_Issue{code = "weights", error = true})
+	testing.expect(t, !domain.rig_report_can_override(r))
+}
+
 // A tube along +Y around three bones (root at the feet, then up), with
 // corner normals, uvs, colours and two materials; each vertex shares its
 // weight between the two bones it lies between.

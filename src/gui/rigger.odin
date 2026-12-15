@@ -93,6 +93,7 @@ Rigger_Job :: struct {
 	// A save: fit and write the ragdoll into its .vmdl, and what it wrote.
 	ragdoll:      bool,
 	ragdoll_text: string,
+	allow_deformation_errors: bool,
 	// Where the session's step reports its stage, and is cancelled.
 	progress: domain.Rig_Progress,
 }
@@ -149,6 +150,8 @@ Rigger_State :: struct {
 	formats:     domain.Rig_Export_Formats,
 	// Ragdoll and hitboxes into the saved .vmdl (a GUI setting, on by default).
 	ragdoll_on:  bool,
+	// Acknowledgement applies only to the currently generated rig.
+	allow_deformation_errors: bool,
 	name:        Field,
 	folder:      Field,
 	checking:    ^Job,
@@ -256,7 +259,7 @@ rigger_job_run :: proc(job: ^Job, s: usecases.Services) {
 		r.plan, job.error = usecases.rig_export_check(s, r.request, r.wizard.character)
 		job.ok = job.error == ""
 	case .Rig_Save:
-		r.files, job.error = usecases.rig_export(s, r.wizard.character, r.wizard.rig, r.request, &job.progress)
+		r.files, job.error = usecases.rig_export(s, r.wizard.character, r.wizard.rig, r.request, &job.progress, allow_deformation_errors = r.allow_deformation_errors)
 		if job.error == "" && r.ragdoll {
 			for f in r.files {
 				if !strings.has_suffix(strings.to_lower(f, context.temp_allocator), ".vmdl") {
@@ -397,6 +400,7 @@ rigger_session_end :: proc() {
 		job_drop(&s.saved)
 	}
 	s.wizard, s.goal = nil, .None
+	s.allow_deformation_errors = false
 	s.work_error, s.save_error, s.selected_point, s.selected_bone, s.look_role, s.pose_error = "", "", "", "", "", ""
 	s.pose = .Original
 }
@@ -418,6 +422,7 @@ rigger_work_done :: proc(done: ^Job) {
 	case job.kind == .Rig_Continue && job.ok && domain.rig_wizard_can_accept(w, job.rigger.wizard):
 		append(&s.kept, job)
 		_ = domain.rig_wizard_accept_continuation(w, job.rigger.wizard)
+		s.allow_deformation_errors = false
 		if job.rigger.reset {
 			field_set(&s.centerline_field, centerline_text(w.anatomy.symmetry_plane_x))
 			clear(&s.undo)
@@ -716,7 +721,7 @@ rigger_action :: proc() -> (action: Rigger_Action, label, blocked: string) {
 	case w.rig == nil || rigger_rig_stale():
 		return .Generate, "Generate rig", ""
 	}
-	if reason := presenters.rig_save_blocked(w.rig.report); reason != "" {
+	if reason := presenters.rig_save_blocked(w.rig.report); reason != "" && !s.allow_deformation_errors {
 		return .Save, "Save rig", reason
 	}
 	if s.saved != nil {
@@ -781,6 +786,7 @@ rigger_save :: proc() {
 	job.rigger.wizard = s.wizard
 	job.rigger.request = {job_text(job, request.file_name), job_text(job, request.directory), request.formats}
 	job.rigger.ragdoll = s.ragdoll_on && .Vmdl in request.formats
+	job.rigger.allow_deformation_errors = s.allow_deformation_errors
 	job.engine = app.engine
 	s.save_error = ""
 	if s.saved != nil {
@@ -811,6 +817,7 @@ rigger_command :: proc() -> string {
 	files, _, _, _ := rigger_save_plan()
 	c.hand_prior = s.prior_on
 	c.no_ragdoll = !s.ragdoll_on && .Vmdl in s.formats
+	c.allow_deformation_errors = s.allow_deformation_errors
 	outputs := make([dynamic]string, 0, len(files), context.temp_allocator)
 	for f in files {
 		ext := filepath.ext(f)
@@ -1517,6 +1524,7 @@ rig_step :: proc() {
 		label(summary, t.text, SIZE_BODY, .Semibold, .None)
 	}
 	muted(fmt.tprintf("%s, %s.", presenters.plural(len(report.stress_tests) + len(report.joint_stress_tests), "stress pose", "stress poses"), presenters.plural(report.repairs, "weight repair", "weight repairs")), SIZE_SMALL)
+	deformation_override()
 	if len(report.issues) > 0 {
 		issues_list(report)
 	}
@@ -1528,12 +1536,29 @@ rig_step :: proc() {
 	}
 }
 
+@(private = "file")
+deformation_override :: proc() {
+	s := &app.rigger
+	w := s.wizard
+	if w == nil || w.rig == nil || rigger_rig_stale() || !domain.rig_report_can_override(w.rig.report) {
+		return
+	}
+	if column(SPACE_1) {
+		if row() {
+			checkbox("rigger-allow-deformation", &s.allow_deformation_errors, enabled = s.working == nil && s.saving == nil)
+			label("Save despite deformation errors", ui.theme.text, SIZE_SMALL)
+		}
+		muted("The mesh may stretch or fold in motion. Check the joints in Test before saving.", SIZE_SMALL)
+	}
+}
+
 // A profile chosen, kept for the next time the window opens.
 @(private = "file")
 rigger_choose_profile :: proc(kind: domain.Rig_Profile_Kind) {
 	s := &app.rigger
 	if s.profile != kind {
 		s.profile = kind
+		s.allow_deformation_errors = false
 		gui_set(RIGGER_PROFILE_SETTING, presenters.RIG_PROFILES[kind].cli)
 	}
 }
@@ -1702,6 +1727,7 @@ save_step :: proc() {
 	if s.saved != nil {
 		problem, at = "", .None
 	}
+	deformation_override()
 	changed := false
 	if column(SPACE_1) {
 		label("Formats", t.text, SIZE_SMALL, .Semibold, .None)

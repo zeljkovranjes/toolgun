@@ -70,10 +70,17 @@ add :: proc(parent: ^Builder, children: ..^Builder) {
 	append(&parent.children, ..children)
 }
 
-// P: a Properties70 entry, name, type, "", "A", then its values.
+// Binary FBX stores Name NUL SOH Class, not the ASCII Class::Name spelling.
+@(private = "file")
+fbx_object_name :: proc(name, class: string) -> string {
+	return strings.concatenate({name, "\x00\x01", class})
+}
+
+// Blender checks both the type and subtype of the global numeric properties.
 @(private = "file")
 p70 :: proc(name, type: string, values: ..Prop_Value) -> ^Builder {
-	b := node("P", name, type, "", "A")
+	subtype := type == "int" ? "Integer" : type == "double" ? "Number" : ""
+	b := node("P", name, type, subtype, "A")
 	for v in values {
 		append(&b.props, prop(v))
 	}
@@ -194,7 +201,7 @@ rig_export_fbx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials
 	material_ids := make([]i64, len(materials))
 	for m, i in materials {
 		material_ids[i] = id(&next)
-		material := node("Material", material_ids[i], strings.concatenate({"Material::", m.name}), "")
+		material := node("Material", material_ids[i], fbx_object_name(m.name, "Material"), "")
 		props := node("Properties70")
 		tint := m.color_factor.? or_else {1, 1, 1}
 		add(props, p70("DiffuseColor", "Color", f64(tint.x), f64(tint.y), f64(tint.z)), p70("DiffuseFactor", "Number", f64(1)))
@@ -215,7 +222,8 @@ rig_export_fbx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials
 			video_id := id(&next)
 			buffer: [24]byte
 			name := strings.concatenate({itoa(buffer[:], i), "_", c.channel})
-			video := node("Video", video_id, strings.concatenate({"Video::", name}), "Clip")
+			video_name := fbx_object_name(name, "Video")
+			video := node("Video", video_id, video_name, "Clip")
 			add(video, node("Type", "Clip"), node("Filename", relative), node("RelativeFilename", relative))
 			for e in character.embedded_textures {
 				if e.name == relative {
@@ -224,15 +232,16 @@ rig_export_fbx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials
 				}
 			}
 			add(objects, video)
-			texture := node("Texture", texture_id, strings.concatenate({"Texture::", name}), "")
-			add(texture, node("Type", "TextureVideoClip"), node("Version", i32(202)), node("TextureName", strings.concatenate({"Texture::", name})), node("Media", strings.concatenate({"Video::", name})), node("FileName", relative), node("RelativeFilename", relative), node("ModelUVTranslation", f64(0), f64(0)), node("ModelUVScaling", f64(1), f64(1)), node("Texture_Alpha_Source", "None"))
+			texture_name := fbx_object_name(name, "Texture")
+			texture := node("Texture", texture_id, texture_name, "")
+			add(texture, node("Type", "TextureVideoClip"), node("Version", i32(202)), node("TextureName", texture_name), node("Media", video_name), node("FileName", relative), node("RelativeFilename", relative), node("ModelUVTranslation", f64(0), f64(0)), node("ModelUVScaling", f64(1), f64(1)), node("Texture_Alpha_Source", "None"))
 			add(objects, texture)
 			add(connections, node("C", "OO", video_id, texture_id), node("C", "OP", texture_id, material_ids[i], c.channel))
 		}
 	}
 
 	container := id(&next)
-	armature := node("Model", container, "Model::Armature", "Null")
+	armature := node("Model", container, "Armature\x00\x01Model", "Null")
 	add(armature, node("Version", i32(232)), node("Properties70"))
 	add(objects, armature)
 	connect(connections, container, 0)
@@ -248,7 +257,7 @@ rig_export_fbx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials
 	for b, i in bones {
 		bind[i] = rig_matrix_from(b.rotation, b.position)
 	}
-	pose := node("Pose", id(&next), "Pose::BindPose", "BindPose")
+	pose := node("Pose", id(&next), "BindPose\x00\x01Pose", "BindPose")
 	add(pose, node("Type", "BindPose"), node("Version", i32(100)))
 	pose_nodes := make([dynamic]^Builder, 0, len(bones) + len(character.meshes))
 	for b, i in bones {
@@ -256,7 +265,7 @@ rig_export_fbx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials
 		if b.parent >= 0 {
 			local = rig_matrix_mul(local, rig_matrix_rigid_inverse(bind[b.parent]))
 		}
-		model := node("Model", bone_ids[i], strings.concatenate({"Model::", b.name}), "LimbNode")
+		model := node("Model", bone_ids[i], fbx_object_name(b.name, "Model"), "LimbNode")
 		props := node("Properties70")
 		e := euler(local)
 		add(props, p70("Lcl Translation", "Lcl Translation", f64(local[12]), f64(local[13]), f64(local[14])), p70("Lcl Rotation", "Lcl Rotation", f64(e.x), f64(e.y), f64(e.z)), p70("Lcl Scaling", "Lcl Scaling", f64(1), f64(1), f64(1)))
@@ -264,7 +273,7 @@ rig_export_fbx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials
 		add(objects, model)
 		connect(connections, bone_ids[i], b.parent < 0 ? container : bone_ids[b.parent])
 		attribute_id := id(&next)
-		attribute := node("NodeAttribute", attribute_id, strings.concatenate({"NodeAttribute::", b.name}), "LimbNode")
+		attribute := node("NodeAttribute", attribute_id, fbx_object_name(b.name, "NodeAttribute"), "LimbNode")
 		add(attribute, node("TypeFlags", "Skeleton"))
 		add(objects, attribute)
 		connect(connections, attribute_id, bone_ids[i])
@@ -278,11 +287,11 @@ rig_export_fbx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials
 		for i in mesh.triangle_materials {
 			double_sided ||= i >= 0 && materials[i].double_sided
 		}
-		model := node("Model", model_id, strings.concatenate({"Model::", mesh.name}), "Mesh")
+		model := node("Model", model_id, fbx_object_name(mesh.name, "Model"), "Mesh")
 		add(model, node("Version", i32(232)), node("Properties70"), node("Shading", true), node("Culling", double_sided ? "CullingOff" : "CullingOn"))
 		add(objects, model)
 		connect(connections, model_id, 0)
-		geometry := node("Geometry", geometry_id, strings.concatenate({"Geometry::", mesh.name}), "Mesh")
+		geometry := node("Geometry", geometry_id, fbx_object_name(mesh.name, "Geometry"), "Mesh")
 		vertices := make([]f64, len(mesh.vertices) * 3)
 		for p, i in mesh.vertices {
 			vertices[i * 3], vertices[i * 3 + 1], vertices[i * 3 + 2] = f64(p.x), f64(p.y), f64(p.z)
@@ -376,7 +385,7 @@ rig_export_fbx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials
 		}
 		skin_id := id(&next)
 		buffer: [24]byte
-		skin := node("Deformer", skin_id, strings.concatenate({"Deformer::Skin_", itoa(buffer[:], part)}), "Skin")
+		skin := node("Deformer", skin_id, strings.concatenate({"Skin_", itoa(buffer[:], part), "\x00\x01Deformer"}), "Skin")
 		add(skin, node("Version", i32(101)), node("Link_DeformAcuracy", f64(50)))
 		add(objects, skin)
 		connect(connections, skin_id, geometry_id)
@@ -423,7 +432,7 @@ rig_export_fbx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials
 		for b in 0 ..< len(bones) {
 			cluster_id := id(&next)
 			from, to := counts[b], counts[b] + fill[b]
-			cluster := node("Deformer", cluster_id, strings.concatenate({"SubDeformer::", bones[b].name}), "Cluster")
+			cluster := node("Deformer", cluster_id, fbx_object_name(bones[b].name, "SubDeformer"), "Cluster")
 			// Transform: the mesh (at the origin) in the bone's bind frame, as
 			// every exporter writes it and readers that take it as the inverse
 			// bind expect; the library wrote the identity here.

@@ -165,11 +165,15 @@ relative_to :: proc(root, path: string) -> string {
 	return err == nil ? slashes(r) : slashes(path)
 }
 
-// rig_export: the rig saved as the request asks. The rig must have passed
-// validation. files are the primary files written (one per format).
-rig_export :: proc(s: Services, character: ^domain.Rig_Character, rig: ^domain.Rig_Generated, request: domain.Rig_Export_Request, progress: ^Progress = nil, allocator := context.allocator) -> (files: []string, error: string) {
+// files are the primary files written (one per format).
+rig_export :: proc(s: Services, character: ^domain.Rig_Character, rig: ^domain.Rig_Generated, request: domain.Rig_Export_Request, progress: ^Progress = nil, allocator := context.allocator, allow_deformation_errors := false) -> (files: []string, error: string) {
 	if !domain.rig_report_passed(rig.report) {
-		return nil, "The rig must pass validation before saving."
+		if !domain.rig_report_can_override(rig.report) {
+			return nil, "The rig must pass validation before saving."
+		}
+		if !allow_deformation_errors {
+			return nil, "The rig failed deformation tests. Use --allow-deformation-errors to export anyway. The mesh may stretch or fold in motion."
+		}
 	}
 	// The library also ran a reference rig through s&box's own constraint
 	// evaluator before saving (NativeReferenceRig: the stress poses sampled in
