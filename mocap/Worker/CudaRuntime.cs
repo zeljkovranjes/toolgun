@@ -4,9 +4,11 @@ using Microsoft.ML.OnnxRuntime;
 
 namespace HumanoidMocap.Worker;
 
-internal static class CudaRuntime
+internal static partial class CudaRuntime
 {
+#if !WINDOWS
     const string Driver = "libcuda.so.1";
+#endif
     [DllImport(Driver)] static extern int cuInit(uint flags);
     [DllImport(Driver)] static extern int cuDriverGetVersion(out int version);
     [DllImport(Driver)] static extern int cuDeviceGetCount(out int count);
@@ -19,30 +21,52 @@ internal static class CudaRuntime
         "libcublas.so.12", "libcurand.so.10", "libcufft.so.11", "libcudnn.so.9"];
     static readonly int? Card = FindCard();
     static readonly string? Folder = Card is null ? null : RuntimeFolder();
-    static volatile bool ready = Card is not null && TryInitialize();
+    static volatile bool ready = Card is not null && Installed();
+
+    static bool Installed()
+    {
+#if WINDOWS
+        return Folder != null && File.Exists(Path.Combine(Folder, "lib", "onnxruntime_providers_cuda.dll"));
+#else
+        return TryInitialize();
+#endif
+    }
 
     internal static int? Adapter => ready ? Card : null;
     internal static bool NeedsInstall => !ready && Folder is not null;
 
     static int? FindCard()
     {
-        if (!OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture != Architecture.X64 ||
-            Environment.GetEnvironmentVariable("HUMANOID_MOCAP_DEVICE")?.ToLowerInvariant() is not (null or "auto" or "cuda" or "nvidia") ||
-            !File.Exists(Provider)) return null;
+        if (RuntimeInformation.ProcessArchitecture != Architecture.X64 ||
+            Environment.GetEnvironmentVariable("HUMANOID_MOCAP_DEVICE")?.ToLowerInvariant() is not (null or "auto" or "cuda" or "nvidia")) return null;
+#if WINDOWS
+        // CUDA ordinals are not DXGI indices. Never benchmark a different GPU.
+        if (GpuBackbone.SelectedNvidiaLuid is not { } selected ||
+            !File.Exists(Path.Combine(Environment.SystemDirectory, Driver))) return null;
+#else
+        if (!OperatingSystem.IsLinux() || !File.Exists(Provider)) return null;
+#endif
 
         const int ComputeCapabilityMajor = 75, ComputeMode = 20, Prohibited = 2;
         try
         {
             if (cuInit(0) != 0 || cuDriverGetVersion(out var version) != 0 || version < 12000 ||
                 cuDeviceGetCount(out var count) != 0) return null;
+#if !WINDOWS
             bool forced = int.TryParse(Environment.GetEnvironmentVariable("HUMANOID_MOCAP_ADAPTER"), out var index);
+#endif
             int? best = null;
             nuint largest = 0;
             for (int i = 0; i < count; i++)
             {
+#if !WINDOWS
                 if (forced && i != index) continue;
-                if (cuDeviceGet(out var device, i) != 0 ||
-                    cuDeviceGetAttribute(out var major, ComputeCapabilityMajor, device) != 0 || major < 5 ||
+#endif
+                if (cuDeviceGet(out var device, i) != 0) continue;
+#if WINDOWS
+                if (cuDeviceGetLuid(out var luid, out _, device) != 0 || luid != selected) continue;
+#endif
+                if (cuDeviceGetAttribute(out var major, ComputeCapabilityMajor, device) != 0 || major < 5 ||
                     cuDeviceGetAttribute(out var mode, ComputeMode, device) != 0 || mode == Prohibited ||
                     cuDeviceTotalMem_v2(out var bytes, device) != 0 || bytes < GpuBackbone.MinimumDedicatedBytes || bytes <= largest) continue;
                 best = i;
@@ -96,18 +120,27 @@ internal static class CudaRuntime
     internal static async Task Install(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (ready) return;
-        if (!OperatingSystem.IsLinux() || Card is null)
-            throw new InvalidOperationException("CUDA requires a supported NVIDIA card and CUDA 12 capable driver on Linux x64.");
+        if (Card is null)
+            throw new InvalidOperationException("CUDA requires a supported NVIDIA GPU and a CUDA 12 capable driver on Linux or Windows x64.");
         if (Folder is null) throw new IOException("Cannot locate the user data folder for CUDA.");
-
+#if WINDOWS
+        Directory.CreateDirectory(Folder);
+        if (ready && await WindowsAcceleration.Validate(token)) return;
+#else
+        if (ready) return;
+        if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
         Directory.CreateDirectory(Folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+#endif
         using var installLock = File.Open(Path.Combine(Folder, "install.lock"), FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
         var target = Path.Combine(Folder, "lib");
         var staging = Path.Combine(Folder, "unpacking");
         if (Directory.Exists(staging)) Directory.Delete(staging, true);
         Directory.CreateDirectory(staging);
+#if WINDOWS
+        var wheels = WindowsPackages();
+#else
         var wheels = Packages();
+#endif
         using var http = new HttpClient { Timeout = TimeSpan.FromHours(1) };
         try
         {
@@ -136,9 +169,14 @@ internal static class CudaRuntime
             if (Directory.Exists(staging)) Directory.Delete(staging, true);
         }
 
-        if (!TryInitialize())
+#if WINDOWS
+        ready = await WindowsAcceleration.Validate(token);
+        if (!ready) File.Delete(Path.Combine(target, "onnxruntime_providers_cuda.dll"));
+#else
+        ready = TryInitialize();
+#endif
+        if (!ready)
             throw new InvalidOperationException("ONNX Runtime could not initialize CUDA. Check your NVIDIA driver and system libraries.");
-        ready = true;
         foreach (var wheel in wheels)
         {
             File.Delete(wheel.Path);
@@ -155,7 +193,16 @@ internal static class CudaRuntime
         {
             var name = entry.Name;
             if (name.StartsWith("license", StringComparison.OrdinalIgnoreCase)) name = package + "-" + name;
-            else if (!name.StartsWith("lib", StringComparison.Ordinal) || !name.Contains(".so.", StringComparison.Ordinal)) continue;
+            else
+            {
+#if WINDOWS
+                if (!name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ||
+                    !(entry.FullName.StartsWith("runtimes/win-x64/native/", StringComparison.Ordinal) ||
+                      entry.FullName.StartsWith("nvidia/", StringComparison.Ordinal) && entry.FullName.Contains("/bin/", StringComparison.Ordinal))) continue;
+#else
+                if (!name.StartsWith("lib", StringComparison.Ordinal) || !name.Contains(".so.", StringComparison.Ordinal)) continue;
+#endif
+            }
             await using var input = entry.Open();
             await using var output = new FileStream(Path.Combine(staging, name), FileMode.CreateNew, FileAccess.Write, FileShare.None);
             await input.CopyToAsync(output, token);

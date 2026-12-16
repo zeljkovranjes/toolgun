@@ -7,6 +7,21 @@ using var stop = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) => { e.Cancel = true; stop.Cancel(); };
 try
 {
+#if WINDOWS
+    if (args is ["--cuda-worker", ..])
+    {
+        try { CudaRuntime.EnableWindows(); }
+        catch (Exception e) when (e is InvalidOperationException or DllNotFoundException or BadImageFormatException
+            or EntryPointNotFoundException or TypeInitializationException or Microsoft.ML.OnnxRuntime.OnnxRuntimeException)
+        {
+            throw new WindowsAcceleration.ProviderFailure(e);
+        }
+        args = args[1..];
+        if (args is ["validate"]) return 0;
+    }
+    else if (args is ["capture" or "capture-frames", _, _, _, _, _, _, _] &&
+        await WindowsAcceleration.TryCapture(args, stop.Token) is { } exitCode) return exitCode;
+#endif
     switch (args)
     {
         case ["install", var models]:
@@ -17,31 +32,41 @@ try
         case ["ffmpeg"]:
             Console.WriteLine(await FfmpegRuntime.Ensure(stop.Token));
             break;
+        case ["benchmark-vision", var modelDir]:
+            Console.WriteLine("benchmark:" + System.Text.Json.JsonSerializer.Serialize(VisionBenchmark.Measure(modelDir, stop.Token)));
+            break;
         case ["status"]:
+#if WINDOWS
+            var provider = WindowsAcceleration.Choice ?? (CudaRuntime.Adapter == null ? "DirectML" : "DirectML / CUDA benchmark pending");
+#else
+            const string provider = "CUDA";
+#endif
             if (GpuBackbone.Device is { } device)
-                Console.WriteLine($"Selected {device.Name} ({(OperatingSystem.IsWindows() ? "DirectML" : "CUDA")}).");
+                Console.WriteLine($"Selected {device.Name} ({provider}).");
             else if (VisionModel.MetalEnabled) Console.WriteLine("Selected Apple Metal (MPS).");
             else if (RadeonVision.Enabled) Console.WriteLine("Selected Radeon OpenCL.");
             else Console.WriteLine("Selected CPU.");
             Console.WriteLine(FfmpegRuntime.Available ? "FFmpeg available." : "FFmpeg will be installed on first video use.");
-#if MOCAP_CUDA
+#if WINDOWS
+            if (CudaRuntime.NeedsInstall) Console.WriteLine("NVIDIA detected. Optional: toolgun mocap cuda (2.03 GB, requires consent).");
+#elif MOCAP_CUDA
             if (CudaRuntime.NeedsInstall) Console.WriteLine("NVIDIA detected. Optional: toolgun mocap cuda (1.7 GB, requires consent).");
 #endif
             break;
         case ["cuda-status"]:
-#if MOCAP_CUDA
+#if MOCAP_CUDA || WINDOWS
             Console.WriteLine(CudaRuntime.Adapter != null ? "ready" : CudaRuntime.NeedsInstall ? "install" : "unavailable");
 #else
             Console.WriteLine("unavailable");
 #endif
             break;
         case ["cuda"]:
-#if MOCAP_CUDA
+#if MOCAP_CUDA || WINDOWS
             await CudaRuntime.Install(stop.Token);
-            Console.WriteLine("NVIDIA CUDA is ready for capture.");
+            Console.WriteLine(OperatingSystem.IsWindows() ? "CUDA installed. Toolgun compares it with DirectML on first capture." : "NVIDIA CUDA is ready for capture.");
             break;
 #else
-            throw new PlatformNotSupportedException("CUDA setup is only for Linux x64 with an NVIDIA GPU.");
+            throw new PlatformNotSupportedException("CUDA setup is only for Linux or Windows x64 with an NVIDIA GPU.");
 #endif
         case ["weights", var destinationRoot]:
             await PreparedWeights.Install(Path.GetFullPath(destinationRoot), GpuBackbone.Device == null && RadeonVision.Enabled, stop.Token);
@@ -65,6 +90,9 @@ catch (OperationCanceledException) when (stop.IsCancellationRequested) { return 
 catch (Exception error)
 {
     Console.Error.WriteLine("toolgun-mocap: " + error.GetBaseException().Message);
+#if WINDOWS
+    if (error is WindowsAcceleration.ProviderFailure) return WindowsAcceleration.Failed;
+#endif
     return 1;
 }
 

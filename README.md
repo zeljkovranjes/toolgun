@@ -75,7 +75,11 @@ Your video stays on your computer. To add fingers to an older capture, process t
 
 ## Performance
 
-Toolgun selects DirectML on Windows, Metal on Apple silicon (macOS 15+) and OpenCL on supported Linux Radeon GPUs. On Linux NVIDIA, it uses CUDA if available or asks before downloading the 1.7 GB runtime. Run `toolgun mocap status` to check your setup.
+Run `toolgun mocap status` to check your GPU.
+
+- **Windows:** DirectML by default. On NVIDIA, choose **Download CUDA** (2.03 GB) to compare both on first capture. Toolgun picks CUDA only if both body models run at least 5% faster with closely matching predictions.
+- **Linux:** OpenCL on supported Radeon GPUs. NVIDIA uses CUDA and asks before downloading a missing runtime (1.7 GB).
+- **Mac:** Metal on Apple silicon (macOS 15+).
 
 <details>
 <summary>Benchmarks</summary>
