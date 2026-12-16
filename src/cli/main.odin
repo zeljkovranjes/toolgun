@@ -33,7 +33,7 @@ Usage:
                           [--centerline X] [--point ROLE=X,Y,Z ...] [--pose auto|t|a1|a2|relaxed]
                           [--hand-prior] [--to FILE.vmdl|.fbx|.gltf|.glb|.obj ...] [--engine DIR]
                           [--json] [--timing] [--exact] [--ragdoll|--no-ragdoll] [--allow-deformation-errors] [--meshopt] [--match-height]
-  toolgun mocap install [--models DIR]
+  toolgun mocap install [--models DIR]   Verify or download body and finger models (8.25 GB)
   toolgun mocap weights [--models DIR]
   toolgun mocap status       Show the detected capture backend without downloading
   toolgun mocap cuda         Install the optional NVIDIA runtime for this Linux user

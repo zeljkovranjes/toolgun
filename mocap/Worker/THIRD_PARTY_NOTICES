@@ -34,8 +34,9 @@ Ruicheng/moge-2-vits-normal checkpoint is downloaded separately.
 
 The C# WiLoR architecture, iterative decoder and crop conventions follow
 https://github.com/rolpotamias/WiLoR at fcb911312a38fa8badd30d9656a167485d61b8f9.
-The original terms are retained in WiLoR.LICENSE. The optional checkpoint is
-pinned to Hugging Face revision 99fe3d7acff8104ecca1055df7467709506c2fa6.
+The original terms are retained in WiLoR.LICENSE. The model installer fetches
+the checkpoint from https://huggingface.co/spaces/rolpotamias/WiLoR
+at revision 99fe3d7acff8104ecca1055df7467709506c2fa6.
 The C# MANO decoder reads data buffers from this local checkpoint. Finger
 capture uses the body pose's wrist and elbow to locate each hand.
 

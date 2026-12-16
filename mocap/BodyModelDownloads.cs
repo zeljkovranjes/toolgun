@@ -7,13 +7,17 @@ namespace HumanoidMocap.Worker;
 public static class BodyModelDownloads
 {
     record Asset(string Path,string Url,long Bytes,string Sha256);
+    static readonly Asset Fingers = new("models/" + WilorModel.CheckpointFile,
+        "https://huggingface.co/spaces/rolpotamias/WiLoR/resolve/99fe3d7acff8104ecca1055df7467709506c2fa6/pretrained_models/wilor_final.ckpt",
+        2564989533, WilorModel.CheckpointSha256);
     static readonly Asset[] Assets={
         new("models/person/person_detection_mediapipe_2023mar.onnx","https://media.githubusercontent.com/media/opencv/opencv_zoo/47534e27c9851bb1128ccc0102f1145e27f23f98/models/person_detection_mediapipe/person_detection_mediapipe_2023mar.onnx",11990159,PersonDetector.CheckpointSha256),
         new("models/gvhmr/gvhmr_siga24_release.ckpt","https://huggingface.co/camenduru/GVHMR/resolve/21b32d5389e2e59c0737d4c4095bbc0b8c23f66b/gvhmr/gvhmr_siga24_release.ckpt",163508011,"4fae7da2de388d5da3514cb27a2d003f364dacb280e9cf88972b710e589c6b91"),
         new("models/hmr2/hmr2.ckpt","https://huggingface.co/camenduru/GVHMR/resolve/21b32d5389e2e59c0737d4c4095bbc0b8c23f66b/hmr2/epoch%3D10-step%3D25000.ckpt",2709494041,"2dcf79638109781d1ae5f5c44fee5f55bc83291c210653feead9b7f04fa6f20e"),
         new("models/vitpose/vitpose-h-multi-coco.pth","https://huggingface.co/camenduru/GVHMR/resolve/21b32d5389e2e59c0737d4c4095bbc0b8c23f66b/vitpose/vitpose-h-multi-coco.pth",2549075546,"50e33f4077ef2a6bcfd7110c58742b24c5859b7798fb0eedd6d2215e0a8980bc"),
         new("models/moge/moge-2-vits-normal.pt","https://huggingface.co/Ruicheng/moge-2-vits-normal/resolve/26b477f41595707c5db6770294c0d1721e8ed4ed/model.pt",140550416,MogeLens.CheckpointSha256),
-        new("models/smplx/SMPLX_NEUTRAL.npz","https://huggingface.co/camenduru/SMPLer-X/resolve/9e5548b70b48efe6992faa3b2a418df108542bf7/SMPLX_NEUTRAL.npz",108752058,"376021446ddc86e99acacd795182bbef903e61d33b76b9d8b359c2b0865bd992")
+        new("models/smplx/SMPLX_NEUTRAL.npz","https://huggingface.co/camenduru/SMPLer-X/resolve/9e5548b70b48efe6992faa3b2a418df108542bf7/SMPLX_NEUTRAL.npz",108752058,"376021446ddc86e99acacd795182bbef903e61d33b76b9d8b359c2b0865bd992"),
+        Fingers
     };
     // Capturing never implicitly starts a multi-gigabyte network operation.
     public static async Task CheckInstalled(string folder, CancellationToken token)
@@ -22,7 +26,14 @@ public static class BodyModelDownloads
         {
             var path = Path.Combine(folder, asset.Path["models/".Length..]);
             if (!File.Exists(path))
-                throw new FileNotFoundException($"Missing {Path.GetFileName(path)}. Choose Download models or run toolgun mocap install.");
+            {
+                if (asset == Fingers)
+                {
+                    Console.WriteLine("Body only: choose Download / verify models or run toolgun mocap install to add WiLoR finger tracking.");
+                    continue;
+                }
+                throw new FileNotFoundException($"Missing {Path.GetFileName(path)}. Choose Download / verify models or run toolgun mocap install.");
+            }
             await Verify(path, asset, token);
         }
     }
@@ -44,7 +55,7 @@ public static class BodyModelDownloads
             }
             Directory.CreateDirectory(modelFolder);
             File.WriteAllText(System.IO.Path.Combine(modelFolder,"gvhmr-models.json"),JsonSerializer.Serialize(new{
-                provenance="Pinned GVHMR model mirrors and OpenCV Zoo MediaPipe person detector; assets remain local",assets=Assets,
+                provenance="Pinned GVHMR and WiLoR checkpoints and OpenCV Zoo MediaPipe person detector; assets remain local",assets=Assets,
                 totalBytes=Assets.Sum(x=>x.Bytes),verifiedUtc=DateTime.UtcNow},new JsonSerializerOptions{WriteIndented=true}));
         }
         finally{Console.CancelKeyPress-=handler;}

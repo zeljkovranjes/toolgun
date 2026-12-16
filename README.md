@@ -1,6 +1,6 @@
 # Toolgun
 
-<img src="assets/toolgun.svg" alt="Toolgun" width="88" align="right">
+![Toolgun home screen with the project drop zone, New project and Open project](docs/images/home.jpg)
 
 Toolgun is a desktop toolkit for [s&box](https://sbox.game/). Rig characters, retarget animations, and prepare assets without opening the editor. Use the command line to check projects and automate batch conversions.
 
@@ -10,6 +10,11 @@ Toolgun is a desktop toolkit for [s&box](https://sbox.game/). Rig characters, re
 
 <details>
 <summary>Screenshots</summary>
+
+<p>
+  <img src="docs/images/mocap.jpg" alt="Mocap clip editor with X Bot on the timeline and body and finger tracking setup" width="49%">
+  <img src="docs/images/landmarks.jpg" alt="Rigger showing detected body landmarks on Michelle" width="49%">
+</p>
 
 <p>
   <img src="docs/images/retargeter.jpg" alt="Retargeter comparing a Mixamo dance on Michelle and X Bot" width="49%">
@@ -54,13 +59,39 @@ build/toolgun project check ./my_cool_game
 <summary>Third-person motion capture</summary>
 
 1. Open **Retargeter → Mocap** and choose an MP4 or MOV showing one person.
-2. On first use, click **Download / verify models** (5.7 GB). Toolgun installs FFmpeg if needed.
+2. Click **Download / verify models** for body and finger tracking (8.25 GB). Older installs only need WiLoR (2.6 GB).
 3. Press **I** to mark the start and **O** to mark the end.
 4. Choose an output folder and click **Export FBX**. Keep the `.hmotion` file to edit the clip later.
 
 To preview it on a character, click **Send to VMDL**, choose a model in your project's `Assets` folder, then click **Play on model**.
 
-Your video stays on your computer. Mac capture requires Apple silicon and macOS 15 or later.
+Your video stays on your computer. To add fingers to an older capture, process the original video again.
+
+</details>
+
+## Performance
+
+Toolgun selects DirectML on Windows, Metal on Apple silicon (macOS 15+) and OpenCL on supported Linux Radeon GPUs. On Linux NVIDIA, it uses CUDA if available or asks before downloading the 1.7 GB runtime. Run `toolgun mocap status` to check your setup.
+
+<details>
+<summary>Benchmarks</summary>
+
+| Tool | Task | Time |
+| --- | --- | ---: |
+| Rigger | Rig X Bot without existing weights and export a Human Female VMDL | 3.48 s |
+| Retargeter | Transfer a 240-frame dance to that rig and export a VMDL with 14 footsteps | 0.27 s |
+
+Median of three runs with the v0.1.9 Linux CLI on a Ryzen 9 3900X VM (16 vCPUs, 25 GB RAM).
+
+**Mocap · WiLoR finger tracking** — same 14 frames, both hands visible. One run per build with models installed. Times include loading the hand model, not full video processing.
+
+| Machine | v0.1.9 | v0.1.10 |
+| --- | ---: | ---: |
+| Linux · Ryzen 7 7800X3D, Radeon RX 9070, 32 GB RAM | 8.64 s | 3.46 s |
+| macOS · Apple M1, 8 GB RAM | 25.25 s | 13.90 s |
+| Linux VM · Ryzen 9 3900X, RTX 2080 Ti, 25 GB RAM | 4.37 s | 4.38 s |
+
+All 30 finger joints moved. The largest rotation difference between builds was under 0.4° on this clip.
 
 </details>
 

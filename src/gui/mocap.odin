@@ -319,7 +319,7 @@ mocap_controls :: proc() {
 		} else if job.mocap.cuda {
 			p.cuda_probe.on = true
 		} else if job.mocap.install {
-			label(job.mocap.prepared_weights ? "Prepared weights verified" : "Models verified", ui.theme.success)
+			label(job.mocap.prepared_weights ? "Prepared weights verified" : "Body and finger models verified", ui.theme.success)
 		} else {
 			label(fmt.tprintf("Saved %s and editable motion", filepath.base(job.mocap.output)), ui.theme.success)
 			if row() {
@@ -386,10 +386,10 @@ mocap_controls :: proc() {
 				p.cuda_later = false
 			}
 		}
-		section_label("Local GVHMR models")
+		section_label("Body and finger models")
 		mocap_picker("mocap-cache", &p.models, "Model directory", .Mocap_Models)
-		muted("Research use only. Check the GVHMR and SMPL-X terms before downloading. Existing files are verified and reused.", SIZE_SMALL)
-		if button("mocap-models", "Download / verify models · 5.7 GB", enabled = field_text(&p.models) != "") {
+		muted("Research use only (GVHMR, SMPL-X and WiLoR). Existing files are reused. Finger tracking adds 2.6 GB to older installs.", SIZE_SMALL)
+		if button("mocap-models", "Download / verify models · 8.25 GB", enabled = field_text(&p.models) != "") {
 			mocap_start({install = true, models = field_text(&p.models)})
 		}
 		if button("mocap-weights", "Download / verify prepared weights", enabled = field_text(&p.models) != "") {

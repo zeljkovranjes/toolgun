@@ -216,7 +216,7 @@ public static class BodyCapture
             // The graphics-card path agrees to about four digits, not bit for bit; it keeps its own cache too.
             visionPrecision=GpuBackbone.KeySuffix??(VisionModel.MetalEnabled?"metal-fp32-v1":RadeonVision.Enabled?"opencl-fp32-v1":WilorModel.ChoosePrecision()),
             // Fingers need the WiLoR checkpoint; a capture made without it is a different result.
-            fingers=File.Exists(Path.Combine(request.Models,"wilor/wilor_final.ckpt"))?BodyHandTracks.Version:"none"
+            fingers=File.Exists(Path.Combine(request.Models,WilorModel.CheckpointFile))?BodyHandTracks.Version:"none"
         }))));
         var folder=Path.Combine(request.Output,key);Directory.CreateDirectory(folder);var statePath=Path.Combine(folder,"reconstruction.json");
         using var jobLock=new FileStream(Path.Combine(folder,"job.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
@@ -376,7 +376,7 @@ public static class BodyCapture
             foreach(var (swapStart,swapEnd) in swaps)
                 for(var i=swapStart;i<=swapEnd;i++){LeftRightSwaps.Swap(state.Frames[i].Observations!);state.Frames[i].Hands=null;}
             if(swaps.Count>0)Save("left-right-swaps-undone");
-            var wilorPath=Path.Combine(request.Models,"wilor/wilor_final.ckpt");
+            var wilorPath=Path.Combine(request.Models,WilorModel.CheckpointFile);
             if(File.Exists(wilorPath)&&state.Frames.Any(f=>f.Hands is null))
             {
                 progress?.Invoke("Loading WiLoR for finger capture");

@@ -10,8 +10,9 @@ try
     switch (args)
     {
         case ["install", var models]:
-            Console.WriteLine("Installing third-person models. GVHMR and SMPL-X are subject to their own research-use terms.");
+            Console.WriteLine("Installing body and finger models. See the GVHMR, SMPL-X and WiLoR research-use terms.");
             await BodyModelDownloads.Ensure(Path.GetFullPath(models), stop.Token);
+            Console.WriteLine("Body and WiLoR finger models verified.");
             break;
         case ["ffmpeg"]:
             Console.WriteLine(await FfmpegRuntime.Ensure(stop.Token));

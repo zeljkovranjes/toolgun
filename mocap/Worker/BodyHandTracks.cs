@@ -12,7 +12,7 @@ namespace HumanoidMocap.Worker;
 /// whose forearm was not confidently seen, are skipped and labelled unobserved rather than guessed.</summary>
 public static class BodyHandTracks
 {
-    public const string Version="body-wilor-fingers-v7-orientation";
+    public const string Version="body-wilor-fingers-v8-batched";
     /// <summary>A forearm shorter than this many source pixels gives WiLoR too little hand to read.</summary>
     public const float MinimumForearmPixels=36;
     static readonly string[] Roles={"IndexProx","IndexMid","IndexDist","MiddleProx","MiddleMid","MiddleDist",
