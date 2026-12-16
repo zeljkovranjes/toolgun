@@ -28,7 +28,7 @@ shader_quality_command :: proc(s: usecases.Services, args: []string) -> int {
 		return usage_error(problem)
 	}
 	if len(parsed.positional) == 0 {
-		return usage_error("shader quality needs a .shader or .shdrgrph file")
+		return usage_error("shader quality needs a Slang, VFX or Shader Graph file")
 	}
 	request := usecases.Shader_Quality_Request {
 		path    = parsed.positional[0],

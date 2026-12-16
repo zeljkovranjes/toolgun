@@ -72,9 +72,9 @@ generate :: proc(program: ^Program, analysis: ^Analysis, plan: Plan, editable: [
 		}
 		if ui == 0 {
 			if at, ok := header_site(&u); ok {
-				append(&mine, Edit{at, header_text(plan, n, u.slang_module)})
-			} else if u.slang_module {
-				append(&notes, "The Slang module has no surface (a struct of ISurface) to declare the tier in.")
+				append(&mine, Edit{at, header_text(plan, n, u.slang)})
+			} else if u.slang != .None {
+				append(&notes, "No Slang entry point to declare the tier in.")
 			} else {
 				append(&notes, "The shader has no COMMON, PS or CS section to declare the tier in.")
 			}
@@ -162,25 +162,12 @@ twin_for :: proc(u: ^hlsl.Unit, f: hlsl.Function, code: string) -> string {
 	return code
 }
 
-// Right after COMMON's brace, else PS's, else CS's; in a Slang module, right
-// after the brace of its surface (the struct of ISurface Shader Graph writes).
+// Declare Slang bindings at module scope, before any helper that reads them.
+// A field inside ISurface can break Borealis's rewrite of an unannotated struct.
 @(private)
 header_site :: proc(u: ^hlsl.Unit) -> (site: Site, ok: bool) {
-	if u.slang_module {
-		for t, i in u.tokens {
-			if t.text != "ISurface" {
-				continue
-			}
-			for k := i + 1; k < len(u.tokens); k += 1 {
-				if u.tokens[k].text == "{" {
-					return {0, u.tokens[k].start + 1, u.tokens[k].start + 1}, true
-				}
-				if u.tokens[k].text == ";" {
-					break
-				}
-			}
-		}
-		return
+	if u.slang_header > 0 {
+		return {0, u.slang_header, u.slang_header}, true
 	}
 	order := [?]string{"COMMON", "PS", "CS"}
 	for name in order {
@@ -196,7 +183,7 @@ header_site :: proc(u: ^hlsl.Unit) -> (site: Site, ok: bool) {
 // The name of a Slang module's surface: `struct Name : ISurface`.
 @(private)
 surface_name_site :: proc(u: ^hlsl.Unit) -> (site: Site, name: string, ok: bool) {
-	if !u.slang_module {
+	if u.slang != .Surface {
 		return
 	}
 	for t, i in u.tokens {
@@ -209,18 +196,18 @@ surface_name_site :: proc(u: ^hlsl.Unit) -> (site: Site, name: string, ok: bool)
 }
 
 @(private)
-header_text :: proc(plan: Plan, n: Names, slang: bool) -> string {
+header_text :: proc(plan: Plan, n: Names, slang: hlsl.Slang_Kind) -> string {
 	b := strings.builder_make()
 	sidecar := sidecar_name(plan.shader, context.temp_allocator)
 	fmt.sbprintf(&b, "\n\t// toolgun shader quality (%s): tier 0 lowest, 1 low, 2 medium, 3 high (as written).\n", sidecar)
 	fmt.sbprintf(&b, "\t// The game sets it with %s.Apply (convar %s, else the %s setting).\n", n.attribute, n.convar, FOLLOWS[plan.follow].label)
 	q := n.attribute
-	if slang {
-		// A surface has no dynamic combos: the tier is a specialization
-		// constant, so each tier's pipeline folds the picks and drops the rest.
-		strings.write_string(&b, "\t// A specialization constant: each tier's pipeline keeps only its own branch of each pick.\n")
-		fmt.sbprintf(&b, "\t[Attribute( \"%s\" ), Specialized] int %s = 3;\n", n.attribute, n.attribute)
-		fmt.sbprintf(&b, "\t#define %s( lowest, low, medium, high ) ( %s <= 0 ? ( lowest ) : %s == 1 ? ( low ) : %s == 2 ? ( medium ) : ( high ) )\n", n.pick, q, q, q)
+	if slang != .None {
+		if slang == .Standalone {
+			fmt.sbprintf(&b, "int %s < Attribute( \"%s\" ); Default( 3 ); SpecializedConstant(); >;\n", q, q)
+		} else {
+			fmt.sbprintf(&b, "\t[Attribute( \"%s\" ), Specialized] int %s = 3;\n", q, q)
+		}
 		return strings.to_string(b)
 	}
 	switch plan.mode {
@@ -291,7 +278,7 @@ part_edits :: proc(program: ^Program, part: ^Part, pp: Plan_Part, mode: Mode, n:
 	case .Helper:
 		// In attribute mode both calls would run; a Slang surface's tier is a
 		// specialization constant, so its picks fold to one call per tier.
-		if mode == .Attribute && !program.units[0].slang_module {
+		if mode == .Attribute && !specialized(&program.units[0]) {
 			append(notes, fmt.aprintf("%s: only combo mode swaps a helper by tier.", part.id))
 			return
 		}
@@ -314,7 +301,7 @@ part_edits :: proc(program: ^Program, part: ^Part, pp: Plan_Part, mode: Mode, n:
 			for v, t in pp.values {
 				values[t] = v != 0 ? full : cheap
 			}
-			append(edits, Edit{call.call, pick(n.pick, values)})
+			append(edits, Edit{call.call, pick(program, n, values)})
 		}
 	case .Samples, .Steps, .Octaves, .Blur_Kernel, .Parallax, .Iterations:
 		count_edits(program, part, pp, mode, n, editable, edits, notes)
@@ -366,8 +353,13 @@ combo_value :: proc(t: Tier) -> int {
 }
 
 @(private)
-pick :: proc(name: string, values: [Tier]string) -> string {
-	return fmt.aprintf("%s( %s, %s, %s, %s )", name, values[.Lowest], values[.Low], values[.Medium], values[.High])
+pick :: proc(program: ^Program, n: Names, values: [Tier]string) -> string {
+	// Borealis PassSyntax rejects preprocessor directives in typed modules.
+	if program.units[0].slang != .None {
+		q := n.attribute
+		return fmt.aprintf("( %s <= 0 ? ( %s ) : %s == 1 ? ( %s ) : %s == 2 ? ( %s ) : ( %s ) )", q, values[.Lowest], q, values[.Low], q, values[.Medium], values[.High])
+	}
+	return fmt.aprintf("%s( %s, %s, %s, %s )", n.pick, values[.Lowest], values[.Low], values[.Medium], values[.High])
 }
 
 @(private)
@@ -398,7 +390,7 @@ count_edits :: proc(program: ^Program, part: ^Part, pp: Plan_Part, mode: Mode, n
 			append(notes, fmt.aprintf("%s is defined in an include of the engine's: left as it is.", part.id))
 			return
 		}
-		append(edits, Edit{part.value_site, pick(n.pick, numbers(pp, text(program, part.value_site)))})
+		append(edits, Edit{part.value_site, pick(program, n, numbers(pp, text(program, part.value_site)))})
 		if mode == .Attribute {
 			loosen(part, edits)
 		}
@@ -408,7 +400,7 @@ count_edits :: proc(program: ^Program, part: ^Part, pp: Plan_Part, mode: Mode, n
 				append(notes, fmt.aprintf("%s is in an include of the engine's: left as it is.", part.id))
 				return
 			}
-			append(edits, Edit{part.value_site, pick(n.pick, numbers(pp, text(program, part.value_site)))})
+			append(edits, Edit{part.value_site, pick(program, n, numbers(pp, text(program, part.value_site)))})
 			return
 		}
 		if part.source == .Constant {
@@ -426,7 +418,7 @@ count_edits :: proc(program: ^Program, part: ^Part, pp: Plan_Part, mode: Mode, n
 						continue
 					}
 					at := Site{ui, t.start, t.start + len(t.text)}
-					append(edits, Edit{at, pick(n.pick, numbers(pp, t.text))})
+					append(edits, Edit{at, pick(program, n, numbers(pp, t.text))})
 				}
 			}
 			loosen(part, edits)
@@ -446,7 +438,7 @@ count_edits :: proc(program: ^Program, part: ^Part, pp: Plan_Part, mode: Mode, n
 			if pp.values[.High] == part.original {
 				values[.High] = text(program, l.bound)
 			}
-			append(edits, Edit{l.bound, pick(n.pick, values)})
+			append(edits, Edit{l.bound, pick(program, n, values)})
 		}
 		if mode == .Attribute {
 			loosen(part, edits)
@@ -477,7 +469,7 @@ count_edits :: proc(program: ^Program, part: ^Part, pp: Plan_Part, mode: Mode, n
 			if pp.values[.High] == pp.original {
 				values[.High] = bound
 			}
-			append(edits, Edit{site, pick(n.pick, values)})
+			append(edits, Edit{site, pick(program, n, values)})
 		}
 	}
 }

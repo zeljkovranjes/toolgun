@@ -384,6 +384,8 @@ shader_blocked :: proc() -> string {
 		return s.error != "" ? s.error : "Read the shader before writing tiers."
 	case len(q.analysis.parts) == 0:
 		return "Nothing in this shader changes by tier."
+	case len(q.program.units) > 0 && !q.program.units[0].vfx && !sq.specialized(&q.program.units[0]):
+		return "Open the main shader rather than an include or library to write tiers."
 	}
 	for &v in s.values {
 		if _, ok := shader_values(&v); !ok {
@@ -538,7 +540,7 @@ shader_source :: proc() {
 		border = {color = t.divider, width = {bottom = 1}},
 	}) {
 		section_label("Source")
-		_ = field("shader-path", &s.path, ".shader, .hlsl or Shader Graph .shdrgrph", path = true)
+		_ = field("shader-path", &s.path, "Slang or VFX .shader, .slang, .hlsl or Shader Graph", path = true)
 		if button("shader-choose", "Open…") {
 			dialog_open_file(.Shader_File)
 		}
@@ -891,8 +893,8 @@ shader_side :: proc() {
 	s := &app.shader
 	t := ui.theme
 	q := shader_result()
-	surface := q != nil && (len(q.program.units) > 0 ? sq.is_surface(&q.program.units[0]) : q.is_graph)
-	if surface {
+	slang := q != nil && (len(q.program.units) > 0 ? sq.specialized(&q.program.units[0]) : q.is_graph)
+	if slang {
 		s.mode = int(sq.Mode.Attribute)
 	}
 	if clay.UI(clay.ID("shader-side"))({
@@ -908,8 +910,8 @@ shader_side :: proc() {
 					s.chosen = true
 				}
 			}
-			if surface {
-				muted("Slang surfaces use an attribute specialized at compile time, one variant per tier.", SIZE_SMALL)
+			if slang {
+				muted("Slang uses a specialized attribute. Each tier keeps only its own branch.", SIZE_SMALL)
 			} else {
 				if segmented("shader-mode", {"Combo", "Attribute"}, &s.mode) {
 					s.chosen = true
@@ -955,7 +957,7 @@ shader_side :: proc() {
 		if disclosure("shader-symbols", "Shader symbols", &s.symbols_closed) {
 			if name := strings.trim_space(field_text(&s.name)); name != "" {
 				n := sq.names_of(strings.to_upper(name, context.temp_allocator), context.temp_allocator)
-				if !surface {
+				if !slang {
 					muted("Combo", SIZE_SMALL)
 					path_line("shader-combo-name", n.combo, t.text)
 				}
