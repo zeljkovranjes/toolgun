@@ -1194,8 +1194,18 @@ read_mesh :: proc(s: ^Loaded, mesh_model, geometry: int, model_materials: []int)
 	joints := make([dynamic][4]u16, 0, point_count)
 	weights := make([dynamic][4]f32, 0, point_count)
 	triangles := make([dynamic][4]u32, 0, polygons.count, context.temp_allocator) // three corners and the material
-	// The control point each vertex was made from, for blend shapes.
-	point_of := make([dynamic]i32, 0, point_count, context.temp_allocator)
+	// A sparse shape moves every seam copy of its control point. Link the
+	// copies as we make them, with one-based vertex indices (zero ends a list).
+	shapes, shape_normals := read_blend_shapes(s, geometry, point_count)
+	first_vertex, next_vertex: []int
+	normal_lengths: []f32
+	if len(shapes) > 0 {
+		first_vertex = make([]int, point_count, context.temp_allocator)
+		next_vertex = make([]int, polygons.count, context.temp_allocator)
+		if shape_normals && normals.present {
+			normal_lengths = make([]f32, polygons.count, context.temp_allocator)
+		}
+	}
 
 	polygon_start := 0
 	polygon := 0
@@ -1255,7 +1265,13 @@ read_mesh :: proc(s: ^Loaded, mesh_model, geometry: int, model_materials: []int)
 				rigid = world
 			}
 			append(&positions, world)
-			append(&point_of, i32(point))
+			if len(shapes) > 0 {
+				next_vertex[index] = first_vertex[point]
+				first_vertex[point] = int(index) + 1
+				if normal_lengths != nil {
+					normal_lengths[index] = linalg.length(normal_world)
+				}
+			}
 			if skinned {
 				append(&bind_positions, rigid)
 			}
@@ -1300,36 +1316,47 @@ read_mesh :: proc(s: ^Loaded, mesh_model, geometry: int, model_materials: []int)
 	has_joints := skinned || rigid_bone >= 0
 	// Blend shapes: each channel's deltas per control point, carried to the
 	// rest as its point is (the blend of its clusters, or the mesh's world).
-	shapes := read_blend_shapes(s, geometry, point_count)
-	morphs := make([dynamic]model.Morph, 0, len(shapes))
-	for shape in shapes {
-		deltas := make([][3]f32, len(positions))
-		moved := false
-		for point, v in point_of {
-			d := shape.deltas[point]
-			if d == {} {
+	morphs := make([]model.Morph, len(shapes))
+	for shape, i in shapes {
+		morph := &morphs[i]
+		morph.name = shape.name
+		morph.deltas = make([][3]f32, len(positions))
+		if shape.normals.count > 0 {
+			morph.normal_deltas = make([][3]f32, len(positions))
+		}
+		for row in 0 ..< shape.count {
+			point, d, dn := shape_offset(shape, row)
+			if point < 0 || point >= point_count || first_vertex[point] == 0 {
 				continue
 			}
 			influence := influences[point]
-			out: [3]f32
+			out, turn: [3]f32
 			if skinned && influence.weights[0] > 0 {
 				for k in 0 ..< 4 {
 					w := influence.weights[k]
 					if w <= 0 {
 						break
 					}
-					out += w * (to_rest[influence.joints[k]] * [4]f32{d.x, d.y, d.z, 0}).xyz
+					m := to_rest[influence.joints[k]]
+					out += w * (m * d).xyz
+					if dn != {} {
+						turn += w * (m * dn).xyz
+					}
 				}
 			} else {
-				out = (mesh_world * [4]f32{d.x, d.y, d.z, 0}).xyz
+				out = (mesh_world * d).xyz
+				if dn != {} {
+					turn = (mesh_world * dn).xyz
+				}
 			}
-			deltas[v] = out
-			moved = true
-		}
-		if moved {
-			append(&morphs, model.Morph{name = shape.name, deltas = deltas})
-		} else {
-			delete(deltas)
+			for v := first_vertex[point] - 1; v >= 0; v = next_vertex[v] - 1 {
+				morph.deltas[v] = out
+				if dn != {} {
+					// Apply the same normalization as the neutral normal.
+					length := normal_lengths != nil ? normal_lengths[v] : 0
+					morph.normal_deltas[v] = length > 0 ? turn / length : turn
+				}
+			}
 		}
 	}
 	return {
@@ -1342,22 +1369,37 @@ read_mesh :: proc(s: ^Loaded, mesh_model, geometry: int, model_materials: []int)
 			bind_positions = bind_differs ? bind_positions[:] : nil,
 			indices = indices,
 			parts = parts[:],
-			morphs = morphs[:],
+			morphs = morphs,
 		},
 		true
 }
 
 @(private)
 Blend_Shape :: struct {
-	name:   string,
-	deltas: [][3]f32,
+	name:                       string,
+	count:                      int,
+	indexes, offsets, normals: Prop,
+}
+
+// Shape vertices and normals are offsets, not absolute points. Keep w = 0
+// so neither a node's translation nor a cluster's bind origin affects them.
+@(private)
+shape_offset :: proc(shape: Blend_Shape, row: int) -> (point: int, d, dn: [4]f32) {
+	point = shape.indexes.count > 0 ? int(element_int(shape.indexes, row)) : row
+	for axis in 0 ..< 3 {
+		d[axis] = f32(element(shape.offsets, row * 3 + axis))
+		if shape.normals.count > 0 {
+			dn[axis] = f32(element(shape.normals, row * 3 + axis))
+		}
+	}
+	return
 }
 
 // A geometry's blend shapes: the channels of its BlendShape deformers, each
 // with its full-weight target (the last; in-betweens before it are left),
-// as offsets per control point.
+// kept sparse until each reader maps them to its own vertices.
 @(private)
-read_blend_shapes :: proc(s: ^Loaded, geometry: int, point_count: int) -> []Blend_Shape {
+read_blend_shapes :: proc(s: ^Loaded, geometry: int, point_count: int) -> (result: []Blend_Shape, has_normals: bool) {
 	shapes := make([dynamic]Blend_Shape, context.temp_allocator)
 	for c in s.connections {
 		if c.parent != geometry || s.objects[c.child].class != "Deformer" || s.objects[c.child].sub != "BlendShape" {
@@ -1379,26 +1421,32 @@ read_blend_shapes :: proc(s: ^Loaded, geometry: int, point_count: int) -> []Blen
 			node := s.objects[target].node
 			indexes_node, has_indexes := child(node, "Indexes")
 			vertices_node, has_vertices := child(node, "Vertices")
-			if !has_indexes || !has_vertices {
+			if !has_vertices {
 				continue
 			}
 			indexes, offsets := node_array(indexes_node), node_array(vertices_node)
-			deltas := make([][3]f32, point_count, context.temp_allocator)
-			for k in 0 ..< min(indexes.count, offsets.count / 3) {
-				p := int(element_int(indexes, k))
-				if p >= 0 && p < point_count {
-					deltas[p] = {f32(element(offsets, k * 3)), f32(element(offsets, k * 3 + 1)), f32(element(offsets, k * 3 + 2))}
-				}
+			count := has_indexes ? indexes.count : point_count
+			if offsets.count != count * 3 {
+				continue
+			}
+			normals: Prop
+			if n, ok := child(node, "Normals"); ok && node_array(n).count == offsets.count {
+				normals = node_array(n)
+				has_normals ||= normals.count > 0
 			}
 			name := s.objects[channel.child].name
-			// Maya names a channel after its node: blendShape1.browDown_L.
-			if dot := strings.last_index_byte(name, '.'); dot >= 0 && dot + 1 < len(name) {
-				name = name[dot + 1:]
+			// Only strip Maya's deformer prefix (blendShape1.browDown_L).
+			// Dots inside an authored name, e.g. smile.L, are significant.
+			prefix := s.objects[c.child].name
+			if name == "" {
+				name = s.objects[target].name
+			} else if name != s.objects[target].name && len(prefix) > 0 && len(name) > len(prefix) + 1 && strings.has_prefix(name, prefix) && name[len(prefix)] == '.' {
+				name = name[len(prefix) + 1:]
 			}
-			append(&shapes, Blend_Shape{name = strings.clone(name), deltas = deltas})
+			append(&shapes, Blend_Shape{name = strings.clone(name), count = count, indexes = indexes, offsets = offsets, normals = normals})
 		}
 	}
-	return shapes[:]
+	return shapes[:], has_normals
 }
 
 // The mesh-only offset a node applies to its geometry.

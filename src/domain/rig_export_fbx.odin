@@ -380,6 +380,49 @@ rig_export_fbx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials
 		add(geometry, layer)
 		add(objects, geometry)
 		connect(connections, geometry_id, model_id)
+		// Blend shapes deform the mesh before skinning, including on bare
+		// mesh exports. Each channel starts neutral and has one 100% target.
+		if len(mesh.morphs) > 0 {
+			blend_id := id(&next)
+			blend := node("Deformer", blend_id, fbx_object_name(mesh.name, "Deformer"), "BlendShape")
+			add(blend, node("Version", i32(100)))
+			add(objects, blend)
+			connect(connections, blend_id, geometry_id)
+			// node copies its arrays; reuse the sparse buffers for every key.
+			indexes := make([dynamic]i32)
+			offsets := make([dynamic]f64)
+			turns := make([dynamic]f64)
+			for morph in mesh.morphs {
+				clear(&indexes)
+				clear(&offsets)
+				clear(&turns)
+				has_normals := len(morph.normal_deltas) > 0
+				for d, point in morph.deltas {
+					dn := has_normals ? morph.normal_deltas[point] : [3]f32{}
+					if d == {} && dn == {} {
+						continue
+					}
+					append(&indexes, i32(point))
+					append(&offsets, f64(d.x), f64(d.y), f64(d.z))
+					if has_normals {
+						append(&turns, f64(dn.x), f64(dn.y), f64(dn.z))
+					}
+				}
+				channel_id, shape_id := id(&next), id(&next)
+				channel := node("Deformer", channel_id, fbx_object_name(morph.name, "SubDeformer"), "BlendShapeChannel")
+				props := node("Properties70")
+				add(props, p70("DeformPercent", "Number", f64(0)))
+				add(channel, node("Version", i32(100)), props, node("DeformPercent", f64(0)), node("FullWeights", []f64{100}))
+				shape := node("Geometry", shape_id, fbx_object_name(morph.name, "Geometry"), "Shape")
+				add(shape, node("Version", i32(100)), node("Indexes", indexes[:]), node("Vertices", offsets[:]))
+				if has_normals {
+					add(shape, node("Normals", turns[:]))
+				}
+				add(objects, channel, shape)
+				connect(connections, channel_id, blend_id)
+				connect(connections, shape_id, channel_id)
+			}
+		}
 		if rig == nil {
 			continue
 		}

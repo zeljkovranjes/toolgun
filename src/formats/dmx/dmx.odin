@@ -1105,28 +1105,37 @@ read_mesh :: proc(shape: Shape, joint_bone: []int, materials: ^[dynamic]model.Ma
 	}
 	mesh.indices = indices[:]
 	mesh.parts = parts[:]
-	// Delta states (flex shapes): offsets of some of the base state's
-	// positions, by index into its position data.
+	// Positions and normals have independent indices at a split edge.
+	expand :: proc(values: []f32, sparse, corner: []i32, scratch: [][3]f32, transform: model.Transform) -> [][3]f32 {
+		mem.zero_slice(scratch)
+		for k in 0 ..< min(len(sparse), len(values) / 3) {
+			if p := int(sparse[k]); p >= 0 && p < len(scratch) {
+				d := [3]f32{values[k * 3], values[k * 3 + 1], values[k * 3 + 2]}
+				scratch[p] = model.rotate(transform.rotation, transform.scale * d)
+			}
+		}
+		out := make([][3]f32, len(corner))
+		for p, c in corner {
+			if p >= 0 && int(p) < len(scratch) {
+				out[c] = scratch[p]
+			}
+		}
+		return out
+	}
 	morphs := make([dynamic]model.Morph)
-	for delta in elements_of(get(shape.mesh, "deltaStates")) {
-		values := floats_of(get(delta, "position$0"))
-		delta_index := ints_of(get(delta, "position$0Indices"))
-		if len(values) < 3 || len(delta_index) == 0 {
-			continue
-		}
-		per_position := make([][3]f32, vertex_count, context.temp_allocator)
-		for k in 0 ..< min(len(delta_index), len(values) / 3) {
-			if p := int(delta_index[k]); p >= 0 && p < vertex_count {
-				per_position[p] = {values[k * 3], values[k * 3 + 1], values[k * 3 + 2]}
+	states := elements_of(get(shape.mesh, "deltaStates"))
+	if len(states) > 0 {
+		scratch := make([][3]f32, max(vertex_count, len(normals) / 3), context.temp_allocator)
+		orientation := shape.world
+		orientation.scale = 1
+		for delta in states {
+			morph := model.Morph{name = strings.clone(delta.name)}
+			morph.deltas = expand(floats_of(get(delta, "position$0")), ints_of(get(delta, "position$0Indices")), position_index, scratch[:vertex_count], shape.world)
+			if ni := ints_of(get(delta, "normal$0Indices")); len(ni) > 0 && len(normal_index) == corners {
+				morph.normal_deltas = expand(floats_of(get(delta, "normal$0")), ni, normal_index, scratch[:len(normals) / 3], orientation)
 			}
+			append(&morphs, morph)
 		}
-		deltas := make([][3]f32, corners)
-		for c in 0 ..< corners {
-			if pi := int(position_index[c]); pi >= 0 && pi < vertex_count {
-				deltas[c] = model.rotate(shape.world.rotation, shape.world.scale * per_position[pi])
-			}
-		}
-		append(&morphs, model.Morph{name = strings.clone(delta.name), deltas = deltas})
 	}
 	mesh.morphs = morphs[:]
 	return mesh, len(indices) > 0

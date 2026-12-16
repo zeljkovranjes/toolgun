@@ -1,5 +1,34 @@
 package domain
 
+import "../formats/model"
+
+// Both the vertex fetch reorder and scan splitting change control point
+// indices. A negative destination means that point went to the other part.
+@(private)
+remap_morphs :: proc(morphs: []model.Morph, remap: []i32, count: int) -> []model.Morph {
+	if len(morphs) == 0 {
+		return nil
+	}
+	out := make([]model.Morph, len(morphs))
+	for m, i in morphs {
+		o := &out[i]
+		o.name = m.name
+		o.deltas = make([][3]f32, count)
+		if len(m.normal_deltas) > 0 {
+			o.normal_deltas = make([][3]f32, count)
+		}
+		for to, from in remap {
+			if to >= 0 {
+				o.deltas[to] = m.deltas[from]
+				if o.normal_deltas != nil {
+					o.normal_deltas[to] = m.normal_deltas[from]
+				}
+			}
+		}
+	}
+	return out
+}
+
 // Odin port of meshoptimizer v1.3, meshopt_optimizeVertexCacheFifo and
 // meshopt_optimizeVertexFetchRemap. See meshoptimizer.LICENSE.
 // Keep the original face number, not just the three point indices: UV seams,
@@ -156,9 +185,11 @@ rig_meshopt :: proc(character: ^Rig_Character, rig: ^Rig_Generated) -> (out: Rig
 				to = next
 				next += 1
 			}
+			remap[v] = i32(to)
 			dst.vertices[to] = m.vertices[v]
 			skin.weights[part][to] = rig.weights[part][v]
 		}
+		dst.morphs = remap_morphs(m.morphs, remap, n)
 	}
 	return
 }

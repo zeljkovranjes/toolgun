@@ -895,7 +895,11 @@ open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: stri
 					for &d in deltas {
 						d = model.rotate(align.rotation, d * scale)
 					}
-					out.morphs[k] = {name = morph.name, deltas = deltas}
+					normals := slice.clone(morph.normal_deltas)
+					for &n in normals {
+						n = model.rotate(align.rotation, n)
+					}
+					out.morphs[k] = {name = morph.name, deltas = deltas, normal_deltas = normals}
 				}
 			}
 			if len(mesh.joints) > 0 {

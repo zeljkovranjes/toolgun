@@ -10,6 +10,8 @@ import "core:math"
 Imported_Character :: struct {
 	name:              string,
 	meshes:            []Corner_Mesh,
+	// Authored face poses, indexed into these meshes and their morphs.
+	expressions:       []Expression,
 	existing_bones:    []Source_Bone,
 	// Authored control-point weights, indexed by mesh then vertex, when available.
 	existing_skin:     [][]Source_Influence,
@@ -37,6 +39,8 @@ Mesh_Kind :: enum u8 {
 Corner_Mesh :: struct {
 	name:               string,
 	vertices:           [][3]f32,
+	// Deltas in the same space as vertices, indexed by control point.
+	morphs:             []Morph,
 	triangles:          []i32,
 	kind:               Mesh_Kind,
 	// Each empty, or one per triangle corner.

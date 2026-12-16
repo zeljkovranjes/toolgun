@@ -167,6 +167,14 @@ reorient :: proc(character: ^Rig_Character, turn: Turn, warning: string) {
 		for &n in m.corner_normals {
 			n = turn_point(turn, n)
 		}
+		for morph in m.morphs {
+			for &d in morph.deltas {
+				d = turn_point(turn, d)
+			}
+			for &n in morph.normal_deltas {
+				n = turn_point(turn, n)
+			}
+		}
 	}
 	warnings := make([]string, len(character.import_warnings) + 1)
 	copy(warnings, character.import_warnings)

@@ -305,6 +305,61 @@ face_cholesky_refactor_matches_a_fresh_factor :: proc(t: ^testing.T) {
 	testing.expectf(t, worst < 1e-9, "the solutions differ by %g", worst)
 }
 
+@(test)
+face_partial_transfer_keeps_other_target_shapes :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	s := adapters.os_services()
+	mesh := face_sphere(1, {}, 8, 12)
+	blink, smile := make([][3]f32, len(mesh.positions)), make([][3]f32, len(mesh.positions))
+	for p, i in mesh.positions {
+		if p.y > 0 {
+			blink[i] = {0, -.05, 0}
+		}
+		smile[i] = face_bump(p, 1)
+	}
+	mesh.morphs = {{name = "blink", deltas = blink}, {name = "smile", deltas = blink}}
+	target := usecases.Face_File{source = {meshes = {mesh}}, unit_meters = .0254}
+	result := usecases.Face_Result{transfer = {shapes = {{name = "smile", deltas = {smile}, normal_deltas = {nil}}}}}
+	out := join(folder, "head.vmdl")
+	_, err := usecases.face_write(s, &target, &result, out, "")
+	if !testing.expect_value(t, err, "") {
+		return
+	}
+	head, problem := usecases.face_open(s, out, "", images = false)
+	if !testing.expect_value(t, problem, "") || !testing.expect_value(t, len(head.shapes), 2) {
+		return
+	}
+	for shape in head.shapes {
+		testing.expect(t, shape.name == "blink" || shape.name == "smile")
+		for p, i in head.source.meshes[0].positions {
+			want := shape.name == "smile" ? face_bump(p, 1) : (p.y > 0 ? [3]f32{0, -.05, 0} : [3]f32{})
+			testing.expect(t, linalg.length(shape.deltas[0][i] - want) < .0001)
+		}
+	}
+}
+
+@(test)
+face_vowels_resolve_to_the_original_mesh_controls :: proc(t: ^testing.T) {
+	mesh := model.Mesh{morphs = {{name = "lowerLip"}, {name = "jaw"}}}
+	frames := domain.model_face_frames({mesh}, {
+		{name = "aa", binds = {{0, 0, .25}, {0, 1, .8}}},
+		{name = "ou", binds = {{0, 0, .5}}},
+		{name = "ih", binds = {{0, 1, .5}}},
+	})
+	for f in frames {
+		if f.name == "viseme_AA" {
+			if testing.expect_value(t, len(f.weights), 2) {
+				testing.expect_value(t, f.weights[0], vmdl.Morph_Weight{"lowerLip", .25})
+				testing.expect_value(t, f.weights[1], vmdl.Morph_Weight{"jaw", .8})
+			}
+			return
+		}
+	}
+	testing.expect(t, false, "the authored vowel was unavailable to lip sync")
+}
+
 // A head's morphs written as DMX delta states read back as they were.
 @(test)
 face_dmx_morphs_read_back :: proc(t: ^testing.T) {

@@ -274,10 +274,25 @@ face_write :: proc(s: Services, target: ^Face_File, result: ^Face_Result, to: st
 	holder := -1
 	for m, mi in source.meshes {
 		meshes[mi] = m
-		morphs := make([dynamic]model.Morph, context.temp_allocator)
+		// Keep the target's unrelated controls and the order its expression
+		// bindings index. Only replace a shape on meshes the transfer moves.
+		morphs := make([dynamic]model.Morph, 0, len(m.morphs) + len(result.transfer.shapes), context.temp_allocator)
+		append(&morphs, ..m.morphs)
 		for sh in result.transfer.shapes {
-			if mi < len(sh.deltas) && sh.deltas[mi] != nil {
-				append(&morphs, model.Morph{name = sh.name, deltas = sh.deltas[mi], normal_deltas = sh.normal_deltas[mi]})
+			if mi >= len(sh.deltas) || sh.deltas[mi] == nil {
+				continue
+			}
+			incoming := model.Morph{name = sh.name, deltas = sh.deltas[mi], normal_deltas = sh.normal_deltas[mi]}
+			replaced := false
+			for &old in morphs {
+				if strings.equal_fold(old.name, sh.name) {
+					old = incoming
+					replaced = true
+					break
+				}
+			}
+			if !replaced {
+				append(&morphs, incoming)
 			}
 		}
 		meshes[mi].morphs = morphs[:]
@@ -297,7 +312,14 @@ face_write :: proc(s: Services, target: ^Face_File, result: ^Face_Result, to: st
 				moves ||= d != nil
 			}
 			if !moves {
-				append(&extra, model.Morph{name = sh.name, deltas = make([][3]f32, len(meshes[holder].positions), context.temp_allocator)})
+				for mesh in meshes {
+					for m in mesh.morphs {
+						moves ||= strings.equal_fold(m.name, sh.name)
+					}
+				}
+				if !moves {
+					append(&extra, model.Morph{name = sh.name, deltas = make([][3]f32, len(meshes[holder].positions), context.temp_allocator)})
+				}
 			}
 		}
 		meshes[holder].morphs = extra[:]
@@ -316,16 +338,27 @@ face_write :: proc(s: Services, target: ^Face_File, result: ^Face_Result, to: st
 	if write_error := write_materials(s, source, materials); write_error != "" {
 		return written, write_error
 	}
-	if !write_bytes(s, mesh_file, dmx.write_model(skeleton, meshes, materials.names, stem, allocator = context.temp_allocator, unassigned = materials.unassigned)) {
-		return written, fmt.aprintf("cannot write %s", mesh_file)
-	}
-	frames := make([]vmdl.Morph_Frame, len(result.visemes), context.temp_allocator)
-	for v, i in result.visemes {
+	frames := make([dynamic]vmdl.Morph_Frame, 0, len(result.visemes), context.temp_allocator)
+	for v in result.visemes {
 		weights := make([]vmdl.Morph_Weight, len(v.weights), context.temp_allocator)
 		for w, k in v.weights {
 			weights[k] = {morph = w.shape, weight = w.weight}
 		}
-		frames[i] = {name = v.name, note = v.note, weights = weights}
+		append(&frames, vmdl.Morph_Frame{name = v.name, note = v.note, weights = weights})
+	}
+	if len(source.expressions) > 0 || len(result.visemes) == 0 {
+		pose: for f in domain.model_face_frames(meshes, source.expressions) {
+			for v in result.visemes {
+				if strings.equal_fold(f.name, v.name) {
+					continue pose
+				}
+			}
+			append(&frames, f)
+		}
+	}
+	meshes = domain.face_export_meshes(meshes, frames[:])
+	if !write_bytes(s, mesh_file, dmx.write_model(skeleton, meshes, materials.names, stem, allocator = context.temp_allocator, unassigned = materials.unassigned)) {
+		return written, fmt.aprintf("cannot write %s", mesh_file)
 	}
 	root_bone := ""
 	for b in skeleton.bones {
@@ -340,7 +373,7 @@ face_write :: proc(s: Services, target: ^Face_File, result: ^Face_Result, to: st
 		scale        = domain.inch_scale(target.unit_meters),
 		remaps       = materials.remaps,
 		root_bone    = root_bone,
-		morph_frames = frames,
+		morph_frames = frames[:],
 	})
 	if !write_bytes(s, out, transmute([]byte)text) {
 		return written, fmt.aprintf("cannot write %s", out)
