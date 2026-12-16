@@ -43,7 +43,8 @@ Duo_Ui :: struct {
 	time:    f32,
 	playing: bool,
 	options: domain.Duo_Options,
-	numbers: [Duo_Number]Field,
+	closed:  [5]bool,
+	help:    bool,
 	// Where the clips go: a folder of new models, or each target added to.
 	folder:  Field,
 	append:  bool,
@@ -129,17 +130,13 @@ duo_start_ui :: proc() {
 	d.camera = CAMERA_DEFAULT
 	d.camera.angle = .Free
 	field_set(&d.folder, "animations/duo")
-	for n in Duo_Number {
-		field_set(&d.numbers[n], fmt.tprintf("%g", duo_value(&d.options, n)^))
-	}
 }
 
 // One / Two characters, in the header.
 duo_mode_switch :: proc() {
 	d := &app.retarget.duo
-	mode := d.on ? 1 : 0
-	if segmented("retarget-duo-mode", {"One character", "Two characters"}, &mode) {
-		d.on = mode == 1
+	if button("retarget-duo-mode", d.on ? "Single" : "Duo") {
+		d.on = !d.on
 		duo_start_ui()
 	}
 }
@@ -147,13 +144,24 @@ duo_mode_switch :: proc() {
 // The header's right side in two-character mode.
 duo_header :: proc() {
 	d := &app.retarget.duo
-	if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 	problem := duo_problem()
-	if problem != "" {
-		muted(problem, SIZE_SMALL)
-	}
 	if button("retarget-duo-run", "Retarget both", .Primary, enabled = problem == "" && (d.run == nil || job_done(d.run))) {
 		duo_run_start()
+	}
+	detail := ""
+	if d.shown != nil {
+		r := &d.shown.duo_result
+		detail = fmt.tprintf("%d frames  ·  %.2f fps  ·  %d contacts", r.frames, r.fps, len(r.report.contacts))
+	}
+	switch {
+	case d.run != nil && !job_done(d.run):
+		work_status("Retargeting both characters…", detail)
+	case d.writing != nil && !job_done(d.writing):
+		work_status("Writing both models…", detail)
+	case d.run != nil && !d.run.ok:
+		work_status(d.run.error, detail, .Error)
+	case:
+		work_status(problem, detail)
 	}
 }
 
@@ -294,23 +302,22 @@ duo_body :: proc() {
 		d.time += 1.0 / 60
 		windows[.Retarget].again = true
 	}
-	// In a narrow window the right column's settings stack under the left
-	// column's, which scrolls.
-	narrow := retarget_narrow()
+	work_viewport()
+	work_tree_toggle()
 	if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
-		duo_left(narrow)
-		duo_center()
-		if !narrow {
-			duo_right()
+		if !ui.hide_tree {
+			duo_left()
 		}
+		duo_center()
+		duo_right()
 	}
 }
 
 @(private = "file")
-duo_left :: proc(narrow: bool) {
+duo_left :: proc() {
 	t := ui.theme
 	if clay.UI(clay.ID("duo-left"))({
-		layout = {sizing = {fixed(340), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_4), layoutDirection = .TopToBottom},
+		layout = {sizing = {fixed(240), grow()}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
 		backgroundColor = t.surface,
 		border = {color = t.border, width = {right = 1}},
 		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
@@ -320,12 +327,6 @@ duo_left :: proc(narrow: bool) {
 		duo_slot_panel(.B)
 		divider()
 		duo_output_panel()
-		if narrow {
-			divider()
-			if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_3), layoutDirection = .TopToBottom}}) {
-				duo_settings()
-			}
-		}
 	}
 }
 
@@ -343,7 +344,7 @@ duo_slot_panel :: proc(side: domain.Duo_Side) {
 		}
 		label("Source", t.text_muted, SIZE_SMALL, wrap = .None)
 		if row() {
-			_ = field(fmt.tprintf("duo-source-%s", name), &slot.source, "A clip file (BVH, FBX, GLB…)")
+			_ = field(fmt.tprintf("duo-source-%s", name), &slot.source, "Animation file", path = true)
 			if button(fmt.tprintf("duo-open-source-%s", name), "Open…", index = index) {
 				d.asking = &slot.source
 				dialog_open_file(.Retarget_Duo_File)
@@ -359,26 +360,37 @@ duo_slot_panel :: proc(side: domain.Duo_Side) {
 			label("Character in the file", t.text_muted, SIZE_SMALL, wrap = .None)
 			choices := d.tracks[side]
 			slot.track = clamp(slot.track, 0, len(choices) - 1)
-			_ = segmented(fmt.tprintf("duo-track-%s", name), choices, &slot.track)
+			for choice, i in choices {
+				id := clay.ID(fmt.tprintf("duo-track-%s", name), u32(i))
+				focused := focusable(id)
+				if clicked(id) || focused && (key_pressed(sdl.K_SPACE) || key_pressed(sdl.K_RETURN)) {
+					focus_on(id)
+					slot.track = i
+				}
+				if clay.UI(id)(list_row(id, i == slot.track)) {
+					radio(i == slot.track)
+					label(elide(choice, .Regular, pxu(SIZE_SMALL), px(164)), t.text, SIZE_SMALL, wrap = .None)
+				}
+			}
 		case job != nil:
 			muted(fmt.tprintf("%s, %d clip(s)", filepath.base(job.path), len(job.source.clips)), SIZE_SMALL)
 		}
 		if row() {
-			_ = checkbox(fmt.tprintf("duo-self-%s", name), &slot.self, index = index)
-			label("Onto itself (motion unchanged)", t.text, SIZE_SMALL, wrap = .None)
+			_ = toggle(fmt.tprintf("duo-self-%s", name), &slot.self, index = index)
+			label("Keep original motion", t.text, SIZE_SMALL, wrap = .None)
 		}
 		if !slot.self {
 			label("Target", t.text_muted, SIZE_SMALL, wrap = .None)
 			if row() {
-				_ = field(fmt.tprintf("duo-target-%s", name), &slot.target, "An s&box armature (.vmdl)")
+				_ = field(fmt.tprintf("duo-target-%s", name), &slot.target, "Target VMDL", path = true)
 				if button(fmt.tprintf("duo-open-target-%s", name), "Open…", index = index + 2) {
 					d.asking = &slot.target
 					dialog_open_file(.Retarget_Duo_File)
 				}
 			}
 			if targets := app.retarget.targets; targets != nil && job_done(targets) && len(targets.armatures) > 0 {
-				if row(SPACE_1) {
-					for a, i in targets.armatures[:min(len(targets.armatures), 3)] {
+				if column(SPACE_1) {
+					for a, i in targets.armatures {
 						if link(fmt.tprintf("duo-armature-%s", name), a.name, index = u32(i), size = SIZE_SMALL) {
 							field_set(&slot.target, a.path)
 						}
@@ -400,8 +412,8 @@ duo_output_panel :: proc() {
 			d.append = mode == 1
 		}
 		if !d.append {
-			label("Folder for a new VMDL of each target", t.text_muted, SIZE_SMALL, wrap = .None)
-			_ = field("duo-folder", &d.folder, "animations/duo")
+			label("Output folder", t.text_muted, SIZE_SMALL, wrap = .None)
+			_ = field("duo-folder", &d.folder, "animations/duo", path = true)
 		} else {
 			muted("Each clip is added to its target's VMDL (backed up first), under one name free in both.", SIZE_SMALL)
 		}
@@ -428,7 +440,7 @@ duo_output_panel :: proc() {
 duo_right :: proc() {
 	t := ui.theme
 	if clay.UI(clay.ID("duo-right"))({
-		layout = {sizing = {fixed(360), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_3), layoutDirection = .TopToBottom},
+		layout = {sizing = {fixed(280), grow()}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
 		backgroundColor = t.surface,
 		border = {color = t.border, width = {left = 1}},
 		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
@@ -441,48 +453,53 @@ duo_right :: proc() {
 @(private = "file")
 duo_settings :: proc() {
 	d := &app.retarget.duo
-	t := ui.theme
-	label("Shared world", t.text, SIZE_BODY, .Semibold, .None)
 	if row() {
-		_ = checkbox("duo-own-offsets", &d.options.world.own_offsets)
-		label("Each character's offset by its own scale", t.text, SIZE_SMALL, wrap = .None)
+		option_label("Show help", true)
+		_ = toggle("duo-help", &d.help)
 	}
-	duo_numbers({.World_Scale})
-	divider()
-	label("Contacts and mode", t.text, SIZE_BODY, .Semibold, .None)
-	mode := int(d.options.mode)
-	if segmented("duo-mode-choice", {"Auto", "Points", "Mesh"}, &mode) {
-		d.options.mode = domain.Duo_Mode(mode)
+	if disclosure("duo-world", "Shared world", &d.closed[0]) {
+		if row() {
+			option_label("Own offsets", true)
+			_ = toggle("duo-own-offsets", &d.options.world.own_offsets)
+		}
+		duo_numbers({.World_Scale})
 	}
-	muted("Auto meets few short contacts at points (IK), many or long ones over the interaction mesh.", SIZE_SMALL)
-	duo_numbers({.Contact_Near, .Contact_Speed, .Point_Max_Seconds, .Point_Blend, .Max_Lean, .Max_Shift, .Mesh_Acceleration, .Mesh_Bones})
-	divider()
-	duo_report()
+	if disclosure("duo-contacts", "Contacts", &d.closed[1]) {
+		mode := int(d.options.mode)
+		if segmented("duo-mode-choice", {"Auto", "Points", "Mesh"}, &mode) {
+			d.options.mode = domain.Duo_Mode(mode)
+		}
+		if d.help {
+			muted("Auto uses points for a few short contacts and a mesh for long or frequent ones.", SIZE_SMALL)
+		}
+		duo_numbers({.Contact_Near, .Contact_Speed, .Point_Max_Seconds})
+	}
+	if disclosure("duo-point", "Point goals", &d.closed[2]) {
+		duo_numbers({.Point_Blend, .Max_Lean, .Max_Shift})
+	}
+	if disclosure("duo-mesh", "Interaction mesh", &d.closed[3]) {
+		duo_numbers({.Mesh_Acceleration, .Mesh_Bones})
+	}
+	if disclosure("duo-result", "Result", &d.closed[4]) {
+		duo_report()
+	}
 }
 
 // Number fields for some of the options.
 @(private = "file")
 duo_numbers :: proc(which: bit_set[Duo_Number]) {
 	d := &app.retarget.duo
-	t := ui.theme
 	for n in which {
 		spec := DUO_NUMBERS[n]
 		value := duo_value(&d.options, n)
 		if row() {
-			label(spec.label, t.text, SIZE_SMALL, wrap = .None)
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			if clay.UI()({layout = {sizing = {fixed(96), fit()}}}) {
-				text := strings.trim_space(field_text(&d.numbers[n]))
-				x, ok := strconv.parse_f32(text)
-				bad := !ok || x < spec.low || x > spec.high
-				if field(fmt.tprintf("duo-number-%v", n), &d.numbers[n], invalid = bad) {
-					if x, ok = strconv.parse_f32(strings.trim_space(field_text(&d.numbers[n]))); ok && x >= spec.low && x <= spec.high {
-						value^ = x
-					}
-				}
-			}
+			option_label(spec.label, true)
+			step: f32 = n == .Contact_Near ? 0.001 : (n == .Max_Lean ? 1 : 0.01)
+			_ = scrub("duo-number", "", value, step, spec.low, spec.high, u32(n))
 		}
-		muted(spec.help, SIZE_SMALL)
+		if d.help {
+			muted(spec.help, SIZE_SMALL)
+		}
 	}
 }
 
@@ -491,7 +508,6 @@ duo_numbers :: proc(which: bit_set[Duo_Number]) {
 duo_report :: proc() {
 	d := &app.retarget.duo
 	t := ui.theme
-	label("Result", t.text, SIZE_BODY, .Semibold, .None)
 	if d.run != nil && !job_done(d.run) {
 		muted("Retargeting both characters…", SIZE_SMALL)
 	}
@@ -544,8 +560,12 @@ duo_color :: proc(side: domain.Duo_Side) -> clay.Color {
 duo_center :: proc() {
 	d := &app.retarget.duo
 	t := ui.theme
-	if clay.UI()({layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_3), childGap = pxu(SPACE_3), layoutDirection = .TopToBottom}}) {
-		if row() {
+	if clay.UI()({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}}) {
+		if clay.UI()({
+			layout = {sizing = {grow(), fixed(36)}, padding = pad(SPACE_2, 0), childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
+			backgroundColor = t.surface,
+			border = {color = t.divider, width = {bottom = 1}},
+		}) {
 			angle := int(d.camera.angle)
 			if segmented("duo-angle", {"Front", "Side", "Orbit"}, &angle) {
 				d.camera.angle = View_Angle(angle)
@@ -563,29 +583,22 @@ duo_center :: proc() {
 		if clay.UI(clay.ID("duo-viewport"))({
 			layout = {sizing = {grow(), grow()}, childAlignment = {x = .Center, y = .Center}},
 			backgroundColor = t.viewport,
-			cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-			border = {color = t.border, width = clay.BorderOutside(1)},
 			clip = {horizontal = true, vertical = true},
 		}) {
 			if clay.UI(canvas)({layout = {sizing = {grow(), grow()}}, custom = {customData = draw}}) {
 				if d.shown == nil {
 					if clay.UI()({layout = {sizing = {fit(), fit()}}, floating = {attachTo = .Parent, attachment = {element = .CenterCenter, parent = .CenterCenter}}}) {
-						muted(d.run != nil && !job_done(d.run) ? "Retargeting both characters…" : "Both characters show here, in one world, once retargeted.")
+						muted(d.run != nil && !job_done(d.run) ? "Retargeting…" : "No duo preview")
 					}
 				}
 			}
 		}
-		if row(SPACE_3) {
-			for side in domain.Duo_Side {
-				if row(SPACE_1) {
-					swatch(duo_color(side), 8)
-					label(fmt.tprintf("Character %s", presenters.DUO_SIDE_NAMES[side]), t.text_muted, SIZE_SMALL, wrap = .None)
-				}
-			}
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			label("Drag to orbit · wheel to zoom", t.text_muted, SIZE_SMALL, wrap = .None)
+		if clay.UI()({
+			layout = {sizing = {grow(), fit()}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
+			backgroundColor = t.surface,
+		}) {
+			duo_timeline()
 		}
-		duo_timeline()
 	}
 }
 
@@ -677,7 +690,7 @@ duo_timeline :: proc() {
 		if frames > 0 && ui.down && hovered(bar) {
 			if data := clay.GetElementData(bar); data.found && data.boundingBox.width > 0 {
 				f := clamp((ui.pointer.x - data.boundingBox.x) / data.boundingBox.width, 0, 1)
-				d.time = f * f32(frames) / fps
+				d.time = f * f32(frames - 1) / fps
 				d.playing = false
 			}
 		}
@@ -712,7 +725,12 @@ duo_contact_rows :: proc(frame, frames: int) {
 			if clay.UI()({layout = {sizing = {fixed(220), fit()}}}) {
 				label(fmt.tprintf("A %s · B %s", domain.DUO_PART_NAMES[c.a], domain.DUO_PART_NAMES[c.b]), on ? t.text : t.text_muted, SIZE_SMALL, wrap = .None)
 			}
-			if clay.UI(clay.ID("duo-contact-row", u32(i)))({layout = {sizing = {grow(), fixed(10)}}, backgroundColor = t.raised, cornerRadius = clay.CornerRadiusAll(px(2))}) {
+			id := clay.ID("duo-contact-row", u32(i))
+			if clicked(id) {
+				d.time = f32(c.first) / max(d.shown.duo_result.fps, 1)
+				d.playing = false
+			}
+			if clay.UI(id)({layout = {sizing = {grow(), fixed(12)}}, backgroundColor = hovered(id) ? t.hover : t.raised}) {
 				if clay.UI()({layout = {sizing = {clay.SizingPercent(f32(c.first) / f32(frames)), grow()}}}) {}
 				if clay.UI()({layout = {sizing = {clay.SizingPercent(f32(c.last - c.first + 1) / f32(frames)), grow()}}, backgroundColor = on ? t.warning : t.accent, cornerRadius = clay.CornerRadiusAll(px(2))}) {}
 			}
@@ -784,6 +802,8 @@ duo_draw :: proc(box: clay.BoundingBox, _: Duo_Draw) {
 			duo_skeleton(side, rows, origin, scale, look)
 		}
 	}
+	studio_axes(box, rows)
+	studio_mesh_stats(box, len(a.triangles) + len(b.triangles))
 }
 
 @(private = "file")
@@ -843,7 +863,6 @@ duo_render :: proc(box: clay.BoundingBox, rows: [3][3]f32, origin: [2]f32, scale
 		c.width, c.height = width, height
 		c.target = {width = width, height = height, color = make([]u32, width * height), depth = make([]f32, width * height)}
 	}
-	light := linalg.normalize(LIGHT_DIRECTION)
 	corner := [2]f32{box.x, box.y}
 	base := 0
 	for v, k in views {
@@ -860,15 +879,15 @@ duo_render :: proc(box: clay.BoundingBox, rows: [3][3]f32, origin: [2]f32, scale
 			if v.two_sided[i] && facing.z < 0 {
 				facing = -facing
 			}
-			shade := 0.38 + 0.62 * max(0, linalg.dot(facing, light))
 			tint := v.tints[i]
 			if tint.r < 0 {
 				tint = v.stand_in ? side_tint : linalg.lerp(tinted, side_tint, 0.35)
 			}
-			c.lit[base + i] = {tint.r * shade, tint.g * shade, tint.b * shade, tint.a}
+			c.lit[base + i] = studio_light(facing, tint)
 		}
 		base += len(v.positions)
 	}
+	c.target.wire = ui.wireframe ? 0.6 * ui.scale : 0
 	raster.draw(&c.pool, c.target, {screen = c.screen, uv = c.uvs, color = c.lit, triangles = c.triangles, material = c.material, materials = c.materials})
 	_ = sdl.UpdateTexture(c.texture, nil, raw_data(c.target.color), i32(width * 4))
 	destination := sdl.FRect{box.x, box.y, f32(width), f32(height)}

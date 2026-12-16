@@ -2,7 +2,6 @@ package main
 
 import "core:fmt"
 import "core:path/filepath"
-import "core:strconv"
 import "core:strings"
 
 import sdl "vendor:sdl3"
@@ -12,11 +11,14 @@ import "../presenters"
 import "../usecases"
 import clay "../vendor/clay"
 
-// The retargeter's review tabs: the mapping of each rig's bones to roles, the
-// body profile that follows from it, the pipeline's options (step 1's live)
-// and the export features to come.
-
+// The inspector keeps disclosure state independent of either file's lifetime.
 @(private = "file")
+review: struct {
+	pose, presets, roles, trunk, limbs, pipeline, reach, variants: bool,
+	steps: [7]bool,
+	help: bool,
+}
+
 side_switch :: proc(id: string) {
 	s := &app.retarget
 	side := int(s.side)
@@ -29,28 +31,132 @@ side_switch :: proc(id: string) {
 mapping_tab :: proc() {
 	s := &app.retarget
 	t := ui.theme
-	if row() {
+	if extras_side_by_side() && (ui.hide_tree || stock_picker_shown()) {
 		side_switch("retarget-map-side")
 	}
 	rig := &s.rigs[s.side]
 	source := rig_source(rig)
 	if source == nil {
-		muted(s.side == .Source ? "Open a source to review its mapping." : "Choose a target to review its mapping.")
+		if s.side == .Source {
+			source_panel()
+		} else {
+			target_panel()
+		}
 		return
 	}
+	if compat, ok := s.compat.?; ok && compat.verdict != .Compatible {
+		if row() {
+			verdict_chip(compat.verdict)
+			if link("retarget-map-body", "Details", size = SIZE_SMALL) {
+				s.tab = .Body
+			}
+		}
+	}
+	if i := retarget_tree_selected(); i >= 0 && disclosure("retarget-bone-pose", "Local transform", &review.pose) {
+		bone := source.skeleton.bones[i]
+		path_line("retarget-bone-name", bone.name, t.text)
+		if row() {
+			option_label("Parent", true)
+			if bone.parent < 0 {
+				muted("Root", SIZE_SMALL)
+			} else {
+				name := source.skeleton.bones[bone.parent].name
+				label(elide(name, .Regular, pxu(SIZE_SMALL), px(144)), t.text, SIZE_SMALL, wrap = .None)
+			}
+		}
+		// The preview is read-only. Changing bind transforms here would not
+		// update the source file or any clips solved from it.
+		pose := rig.view.local[i]
+		pose_row :: proc(text: string, v: [3]f32) {
+			if row(SPACE_1) {
+				if clay.UI()({layout = {sizing = {fixed(52), fit()}}}) {
+					muted(text, SIZE_SMALL)
+				}
+				for x in v {
+					if clay.UI()({layout = {sizing = {grow(), fit()}, childAlignment = {x = .Right}}}) {
+						label(fmt.tprintf("%.3f", x), ui.theme.text, SIZE_SMALL, .Mono, .None)
+					}
+				}
+			}
+		}
+		if row(SPACE_1) {
+			if clay.UI()({layout = {sizing = {fixed(52), fit()}}}) {}
+			for axis in ([3]string{"X", "Y", "Z"}) {
+				if clay.UI()({layout = {sizing = {grow(), fit()}, childAlignment = {x = .Right}}}) {
+					muted(axis, SIZE_SMALL)
+				}
+			}
+		}
+		pose_row("Bind", bone.rest.translation)
+		pose_row("Position", pose.translation)
+		pose_row("Scale", pose.scale)
+	}
+	if disclosure("retarget-presets-group", "Mapping preset", &review.presets) {
+		mapping_presets(rig, source)
+	} else {
+		s.preset_menu = false
+	}
+	if s.save_message != "" {
+		if banner(s.save_failed ? .Warning : .Success) {
+			glyph(s.save_failed ? .Warning : .Success)
+			banner_body("retarget-save-message", s.save_message)
+		}
+	}
+	core, total, fingers, fingers_total := presenters.mapping_counts(rig.mapping)
+	if !disclosure("retarget-core-group", fmt.tprintf("Body roles  %d / %d", core, total), &review.roles) {
+		s.picker_role = -1
+		return
+	}
+	if s.selected_role >= 0 {
+		if row() {
+			muted(fmt_tprint("Pick in view: ", presenters.role_label(domain.Role(s.selected_role))), SIZE_SMALL)
+			if link("retarget-role-cancel", "Cancel", size = SIZE_SMALL) {
+				s.selected_role = -1
+			}
+		}
+	}
+	if column(0) {
+		if row(SPACE_1) {
+			column_head("Role", 88)
+			column_head("Bone", 0)
+			column_head("Match", 40)
+		}
+		for role in domain.Role {
+			if domain.role_is_core(role) {
+				role_row(rig, source, role)
+			}
+		}
+		closed := !s.show_fingers
+		if disclosure("retarget-fingers", fmt.tprintf("Finger roles  %d / %d", fingers, fingers_total), &closed) {
+			for role in domain.Role {
+				if !domain.role_is_core(role) {
+					role_row(rig, source, role)
+				}
+			}
+		} else if s.picker_role >= 0 && !domain.role_is_core(domain.Role(s.picker_role)) {
+			s.picker_role = -1
+		}
+		s.show_fingers = !closed
+	}
+}
 
+@(private = "file")
+mapping_presets :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source) {
+	s := &app.retarget
 	if row() {
-		label("Preset", t.text_muted, SIZE_SMALL, wrap = .None)
 		preset_id := clay.ID("retarget-preset")
 		preset_text := rig.preset != "" ? preset_label(rig, rig.preset) : "Auto-detected"
 		if rig.edited {
 			preset_text = fmt_tprint(preset_text, ", edited")
 		}
-		if dropdown_button(preset_id, preset_text) {
+		if dropdown_button(preset_id, elide(preset_text, .Regular, pxu(SIZE_SMALL), px(136)), 176) {
 			s.preset_menu = !s.preset_menu
+			s.picker_role = -1
 		}
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		if button("retarget-save-preset", "Save as preset…") {
+		if hovered(preset_id) {
+			tooltip(preset_text, .Regular)
+		}
+		if button("retarget-save-preset", "Save as…") {
 			s.save_open = true
 			s.save_message = ""
 			field_set(&s.save_name, strings.trim_suffix(filepath.base(source.path), filepath.ext(source.path)))
@@ -72,45 +178,8 @@ mapping_tab :: proc() {
 				s.save_open = false
 			}
 		}
-		muted("A preset keeps these bone names and roles, and the body profile follows from them.", SIZE_SMALL)
 	}
 	toyxyz_mapping_row()
-	if s.save_message != "" {
-		if banner(s.save_failed ? .Warning : .Success) {
-			glyph(s.save_failed ? .Warning : .Success)
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-				body(s.save_message)
-			}
-		}
-	}
-	muted("Select a role, then click a bone in the preview to give it that role, or pick the bone from its list.", SIZE_SMALL)
-
-	if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}, border = list_frame(false), cornerRadius = clay.CornerRadiusAll(px(CORNER))}) {
-		if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_1), childGap = pxu(SPACE_2)}, backgroundColor = t.background}) {
-			column_head("", 8)
-			column_head("Role", 96)
-			column_head("Bone", 0)
-			column_head("Sure", 52)
-		}
-		for role in domain.Role {
-			if domain.role_is_core(role) {
-				role_row(rig, source, role)
-			}
-		}
-		_, _, fingers, fingers_total := presenters.mapping_counts(rig.mapping)
-		if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_2)}, border = {color = t.border, width = {top = 1}}}) {
-			if link("retarget-fingers", fmt.tprintf("%s fingers (%d of %d mapped)", s.show_fingers ? "Hide" : "Show", fingers, fingers_total), size = SIZE_SMALL) {
-				s.show_fingers = !s.show_fingers
-			}
-		}
-		if s.show_fingers {
-			for role in domain.Role {
-				if !domain.role_is_core(role) {
-					role_row(rig, source, role)
-				}
-			}
-		}
-	}
 }
 
 // A button that opens a list under it.
@@ -121,15 +190,11 @@ dropdown_button :: proc(id: clay.ElementId, text: string, width: f32 = 0) -> (ac
 		focus_on(id)
 		activated = true
 	}
-	edge := clay.BorderElementConfig{color = t.border_strong, width = clay.BorderOutside(1)}
-	if focused {
-		edge = {color = t.focus, width = clay.BorderOutside(pxu(FOCUS_RING))}
-	}
 	if clay.UI(id)({
 		layout = {sizing = {width > 0 ? fixed(width) : fit(), fixed(CONTROL_HEIGHT)}, padding = pad(SPACE_2, 0), childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
-		backgroundColor = hovered(id) ? t.hover : t.surface,
+		backgroundColor = hovered(id) ? t.hover : t.raised,
 		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-		border = edge,
+		border = action_focus(focused),
 	}) {
 		label(text, t.text, SIZE_SMALL, wrap = .None)
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
@@ -171,6 +236,7 @@ role_row :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source, role: do
 	selected := s.selected_role == int(role)
 	if clicked(id) && !hovered(cell) {
 		s.selected_role = selected ? -1 : int(role)
+		rig.tree.selected = -1
 		selected = !selected
 	}
 	bone := rig.mapping.bones[role]
@@ -178,11 +244,12 @@ role_row :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source, role: do
 		s.hover_role = int(role)
 	}
 	if clay.UI(id)({
-		layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, 3), childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
-		backgroundColor = selected ? t.selection : (hovered(id) ? t.hover : clay.Color{}),
+		layout = {sizing = {grow(), fixed(24)}, childGap = pxu(SPACE_1), childAlignment = {y = .Center}},
+		backgroundColor = selected || bone >= 0 && bone == retarget_tree_selected() ? t.selection : (hovered(id) ? t.hover : clay.Color{}),
+		border = {color = t.divider, width = {bottom = 1}},
 	}) {
-		swatch(bone >= 0 ? t.bones[presenters.role_group(role)] : t.disabled, 8)
-		if clay.UI()({layout = {sizing = {fixed(96), fit()}}}) {
+		swatch(bone >= 0 ? t.bones[presenters.role_group(role)] : t.disabled, 4)
+		if clay.UI()({layout = {sizing = {fixed(80), fit()}}}) {
 			label(presenters.role_label(role), t.text, SIZE_SMALL, selected ? .Semibold : .Regular, .None)
 		}
 		focused := focusable(cell)
@@ -190,28 +257,26 @@ role_row :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source, role: do
 			focus_on(cell)
 			picker_open(int(role), bone)
 		}
-		edge := clay.BorderElementConfig{color = s.picker_role == int(role) ? t.focus : t.border, width = clay.BorderOutside(1)}
-		if focused {
-			edge = {color = t.focus, width = clay.BorderOutside(pxu(FOCUS_RING))}
-		}
 		if clay.UI(cell)({
-			layout = {sizing = {grow(), fixed(24)}, padding = pad(SPACE_2, 0), childAlignment = {y = .Center}},
-			backgroundColor = hovered(cell) ? t.hover : t.background,
-			cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-			border = edge,
-			clip = {horizontal = true},
+			layout = {sizing = {grow(), fixed(24)}, padding = pad(SPACE_1, 0), childAlignment = {y = .Center}},
+			backgroundColor = hovered(cell) ? t.raised : clay.Color{},
+			border = action_focus(focused || s.picker_role == int(role)),
 		}) {
-			if bone >= 0 {
-				label(source.skeleton.bones[bone].name, t.text, SIZE_SMALL, .Mono, .None)
-			} else {
-				label("Not mapped", t.text_muted, SIZE_SMALL, wrap = .None)
+			if clay.UI()({layout = {sizing = {grow(), fit()}}, clip = {horizontal = true}}) {
+				if bone >= 0 {
+					name := source.skeleton.bones[bone].name
+					label(elide(name, .Regular, pxu(SIZE_SMALL), px(100), from_start = true), t.text, SIZE_SMALL, wrap = .None)
+					if hovered(cell) {
+						tooltip(name, .Regular)
+					}
+				} else {
+					muted("Not mapped", SIZE_SMALL)
+				}
 			}
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 			chevron()
 		}
-		if clay.UI()({layout = {sizing = {fixed(52), fit()}, childGap = pxu(SPACE_1), childAlignment = {y = .Center}}}) {
-			swatch(confidence_color(rig.mapping, role), 6)
-			label(presenters.confidence_text(rig.mapping, role), t.text_muted, SIZE_SMALL, wrap = .None)
+		if clay.UI()({layout = {sizing = {fixed(40), fit()}, childAlignment = {x = .Right, y = .Center}}}) {
+			label(presenters.confidence_text(rig.mapping, role), confidence_color(rig.mapping, role), SIZE_SMALL, .Mono, .None)
 		}
 	}
 }
@@ -252,18 +317,18 @@ picker_popups :: proc() {
 	}
 }
 
-// A list floating under what opened it, lined up with its right edge or, for
-// one on the left of a panel, its left edge.
+// Float to the left of the inspector. Even the last finger's picker must
+// fit on screen and stay outside the inspector's scrolling clip.
 @(private = "file")
-popup_frame :: proc(parent: clay.ElementId, width: f32, left := false) -> clay.ElementDeclaration {
+popup_frame :: proc(parent: clay.ElementId) -> clay.ElementDeclaration {
 	t := ui.theme
+	box := clay.GetElementData(parent).boundingBox
+	y := clamp(box.y, px(40), max(px(40), ui.height - px(448)))
 	return {
-		layout = {sizing = {fixed(width), fit()}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
+		layout = {sizing = {fixed(320), fit()}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
 		floating = {
-			attachTo = .ElementWithId,
-			parentId = parent.id,
-			attachment = left ? {element = .LeftTop, parent = .LeftBottom} : {element = .RightTop, parent = .RightBottom},
-			offset = {0, px(SPACE_1)},
+			attachTo = .Root,
+			offset = {ui.width - px(604), y},
 			zIndex = 20,
 		},
 		backgroundColor = t.raised,
@@ -288,39 +353,60 @@ bone_picker :: proc(rig: ^Retarget_Rig, skeleton: domain.Skeleton, role: domain.
 		s.picker_role = -1
 		return
 	}
-	// The bones whose names hold the filter, after "None".
-	filter := strings.to_lower(strings.trim_space(field_text(&s.picker_filter)), context.temp_allocator)
-	shown := make([dynamic]int, 0, len(skeleton.bones) + 1, context.temp_allocator)
-	append(&shown, -1)
-	for bone, i in skeleton.bones {
-		if filter == "" || strings.contains(strings.to_lower(bone.name, context.temp_allocator), filter) {
-			append(&shown, i)
+	if clay.UI(id)(popup_frame(cell)) {
+		section_label(fmt_tprint("Bone for ", presenters.role_label(role)))
+		if i := retarget_tree_selected(); i >= 0 && rig.mapping.bones[role] != i {
+			if row() {
+				if button("retarget-picker-use", "Use selection") {
+					rig_assign(rig, role, i)
+					s.picker_role = -1
+					return
+				}
+				name := skeleton.bones[i].name
+				label(elide(name, .Regular, pxu(SIZE_SMALL), px(168)), t.text, SIZE_SMALL, wrap = .None)
+			}
+			if other := rig.role_of[i]; other >= 0 {
+				muted(fmt_tprint("Replaces ", presenters.role_label(domain.Role(other))), SIZE_SMALL)
+			}
 		}
-	}
-	at := 0
-	for b, i in shown {
-		if b == s.picker_index - 1 {
-			at = i
+		changed := field("retarget-picker-filter", &s.picker_filter, "Filter bones")
+		filter := strings.to_lower(strings.trim_space(field_text(&s.picker_filter)), context.temp_allocator)
+		shown := make([dynamic]int, 0, len(skeleton.bones) + 1, context.temp_allocator)
+		if filter == "" {
+			append(&shown, -1)
 		}
-	}
-	switch {
-	case key_pressed(sdl.K_DOWN):
-		at = min(at + 1, len(shown) - 1)
-	case key_pressed(sdl.K_UP):
-		at = max(at - 1, 0)
-	case key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER):
-		rig_assign(rig, role, shown[at])
-		s.picker_role = -1
-		return
-	}
-	s.picker_index = shown[at] + 1
-	s.picker_bone = shown[at]
-
-	if clay.UI(id)(popup_frame(cell, 300)) {
-		label(fmt_tprint("Bone for ", presenters.role_label(role)), t.text, SIZE_SMALL, .Semibold, .None)
-		_ = field("retarget-picker-filter", &s.picker_filter, "Filter bones")
-		if clay.UI(clay.ID("retarget-picker-list"))({
-			layout = {sizing = {grow(), clay.SizingFit({max = px(320)})}, layoutDirection = .TopToBottom},
+		at := 0
+		for node, i in rig.tree.nodes {
+			if filter == "" || strings.contains(node.name, filter) {
+				if i == s.picker_index - 1 {
+					at = len(shown)
+				}
+				append(&shown, i)
+			}
+		}
+		if len(shown) == 0 {
+			muted("No matching bones", SIZE_SMALL)
+			return
+		}
+		list := clay.ID("retarget-picker-list")
+		before := at
+		switch {
+		case key_pressed(sdl.K_DOWN):
+			at = min(at + 1, len(shown) - 1)
+		case key_pressed(sdl.K_UP):
+			at = max(at - 1, 0)
+		case key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER):
+			rig_assign(rig, role, shown[at])
+			s.picker_role = -1
+			return
+		}
+		s.picker_index = shown[at] + 1
+		s.picker_bone = shown[at]
+		if changed || at != before {
+			retarget_reveal_row(list, at)
+		}
+		if clay.UI(list)({
+			layout = {sizing = {grow(), clay.SizingFit({max = px(272)})}, layoutDirection = .TopToBottom},
 			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 		}) {
 			for bone, i in shown {
@@ -333,23 +419,21 @@ bone_picker :: proc(rig: ^Retarget_Rig, skeleton: domain.Skeleton, role: domain.
 					s.picker_bone = bone
 				}
 				decl := list_row(row_id, i == at)
-				decl.layout.sizing.height = clay.SizingFit({min = px(24)})
-				decl.layout.padding = pad(SPACE_2, 2)
+				decl.layout.sizing.height = fixed(24)
+				decl.layout.padding = pad(SPACE_2, 0)
 				if clay.UI(row_id)(decl) {
 					if bone < 0 {
 						label("Not mapped", t.text_muted, SIZE_SMALL, wrap = .None)
 						continue
 					}
-					label(skeleton.bones[bone].name, t.text, SIZE_SMALL, .Mono, .None)
-					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+					if clay.UI()({layout = {sizing = {grow(), fit()}}, clip = {horizontal = true}}) {
+						label(skeleton.bones[bone].name, t.text, SIZE_SMALL, .Regular, .None)
+					}
 					if other := rig.role_of[bone]; other >= 0 && other != int(role) {
 						label(presenters.role_label(domain.Role(other)), t.text_muted, SIZE_SMALL, wrap = .None)
 					}
 				}
 			}
-		}
-		if len(shown) == 1 {
-			muted("No bone has that in its name.", SIZE_SMALL)
 		}
 	}
 }
@@ -364,7 +448,7 @@ preset_menu :: proc(rig: ^Retarget_Rig) {
 		s.preset_menu = false
 		return
 	}
-	if clay.UI(id)(popup_frame(opener, 300, left = true)) {
+	if clay.UI(id)(popup_frame(opener)) {
 		auto_id := clay.ID("retarget-preset-auto")
 		if clicked(auto_id) {
 			s.preset_menu = false
@@ -404,7 +488,7 @@ preset_menu :: proc(rig: ^Retarget_Rig) {
 body_tab :: proc() {
 	s := &app.retarget
 	t := ui.theme
-	if row() {
+	if extras_side_by_side() && (ui.hide_tree || stock_picker_shown()) {
 		side_switch("retarget-body-side")
 	}
 	if compat, ok := s.compat.?; ok {
@@ -424,35 +508,32 @@ body_tab :: proc() {
 		{"Limbs", fmt.tprintf("%d", len(profile.limbs))},
 	}, mono_values = false, label_width = 80)
 
-	heading("Trunk")
-	if len(profile.trunk) == 0 {
-		muted("No trunk found.", SIZE_SMALL)
-	}
-	for chain, i in profile.trunk {
-		if row(SPACE_2) {
-			label(fmt.tprintf("Segment %d", i + 1), t.text_muted, SIZE_SMALL, wrap = .None)
-			label(presenters.chain_span(source.skeleton, chain), t.text, SIZE_SMALL, .Mono, .None)
+	muted(fmt.tprintf("Read %.0f ms · Map %.1f ms · Profile %.1f ms", rig.shown.read_ms, rig.shown.map_ms, rig.profile_ms), SIZE_SMALL)
+	if disclosure("retarget-trunk-group", "Trunk", &review.trunk) {
+		if len(profile.trunk) == 0 {
+			muted("No trunk found.", SIZE_SMALL)
+		}
+		for chain, i in profile.trunk {
+			if row(SPACE_2) {
+				label(fmt.tprintf("Segment %d", i + 1), t.text_muted, SIZE_SMALL, wrap = .None)
+				label(presenters.chain_span(source.skeleton, chain), t.text, SIZE_SMALL, .Mono)
+			}
 		}
 	}
 
-	heading("Limbs")
+	if !disclosure("retarget-limbs-group", "Limbs", &review.limbs) {
+		return
+	}
 	if len(profile.limbs) == 0 {
 		muted("No limbs found.", SIZE_SMALL)
 		return
 	}
-	if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}, border = list_frame(false), cornerRadius = clay.CornerRadiusAll(px(CORNER))}) {
-		if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_1), childGap = pxu(SPACE_2)}, backgroundColor = t.background}) {
-			column_head("Slot", 92)
-			column_head("Kind", 56)
-			column_head("Chain", 0)
-		}
+	if column(SPACE_1) {
 		for limb in profile.limbs {
-			if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_1), childGap = pxu(SPACE_2)}, border = {color = t.border, width = {top = 1}}}) {
-				if clay.UI()({layout = {sizing = {fixed(92), fit()}}}) {
-					label(limb.slot, t.text, SIZE_SMALL, .Semibold, .None)
-				}
-				if clay.UI()({layout = {sizing = {fixed(56), fit()}}}) {
-					label(domain.limb_role_name(limb.role), t.text_muted, SIZE_SMALL, wrap = .None)
+			if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(0, SPACE_1), childGap = pxu(SPACE_2)}, border = {color = t.divider, width = {top = 1}}}) {
+				if clay.UI()({layout = {sizing = {fixed(84), fit()}, layoutDirection = .TopToBottom}}) {
+					label(limb.slot, t.text, SIZE_SMALL, .Semibold)
+					label(domain.limb_role_name(limb.role), t.text_muted, SIZE_SMALL)
 				}
 				if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
 					label(presenters.chain_span(source.skeleton, limb.chain), t.text, SIZE_SMALL, .Mono)
@@ -463,40 +544,18 @@ body_tab :: proc() {
 			}
 		}
 	}
-	muted("Steps 0 to 5 need the same limb slots on both rigs; step 6 (patch matching) takes any.", SIZE_SMALL)
-}
-
-// A step's heading in the options and export tabs, with a note when its pass
-// is not built yet.
-@(private = "file")
-step_heading :: proc(step: int, built: bool) {
-	t := ui.theme
-	if row(SPACE_2) {
-		label(fmt.tprintf("Step %d · %s", step, presenters.RETARGET_STEP_NAMES[step]), t.text, font = .Semibold, wrap = .None)
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		if !built {
-			label(fmt.tprintf("Comes in step %d", step), t.text_muted, SIZE_SMALL, wrap = .None)
-		}
-	}
-}
-
-// The pass a step runs.
-@(private = "file")
-STEP_PASSES := [7]domain.Retarget_Pass{.Baseline, .Baseline, .Foot_Contacts, .Contacts, .Contacts, .Penetration, .Patch_Match}
-
-@(private = "file")
-step_built :: proc(step: int) -> bool {
-	return domain.RETARGET_PASSES[STEP_PASSES[step]] != nil
 }
 
 options_tab :: proc() {
 	t := ui.theme
 	s := &app.retarget
-	muted("Every threshold and weight of the retargeter, by the step that uses it. Changes show in the Target preview and go into Convert.", SIZE_SMALL)
-	divider()
-	if column(SPACE_2) {
-		label("Steps to run", t.text, font = .Semibold, wrap = .None)
-		muted("1 · Baseline always runs; the rest correct what it makes.", SIZE_SMALL)
+	if row() {
+		muted(presenters.retarget_steps_text(preview_passes()), SIZE_SMALL)
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+		_ = toggle("retarget-option-help", &review.help)
+		label("Help", t.text_muted, SIZE_SMALL, wrap = .None)
+	}
+	if disclosure("retarget-pipeline", "Passes", &review.pipeline) {
 		for pass in domain.Retarget_Pass {
 			if pass == .Baseline {
 				continue
@@ -504,7 +563,7 @@ options_tab :: proc() {
 			built := domain.RETARGET_PASSES[pass] != nil
 			on := pass in s.options.passes && built
 			if row() {
-				if checkbox("retarget-pass", &on, enabled = built, index = u32(pass)) {
+				if toggle("retarget-pass", &on, enabled = built, index = u32(pass)) {
 					if on {
 						s.options.passes += {pass}
 					} else {
@@ -512,17 +571,17 @@ options_tab :: proc() {
 					}
 					options_changed()
 				}
-				label(presenters.RETARGET_PASS_LABELS[pass], built ? t.text : t.disabled, SIZE_SMALL, wrap = .None)
+				label(presenters.RETARGET_PASS_LABELS[pass], built ? t.text : t.disabled, SIZE_SMALL)
 			}
 		}
 	}
 	for step in 1 ..< len(presenters.RETARGET_STEP_NAMES) {
-		divider()
-		if column(SPACE_2) {
-			step_heading(step, step_built(step))
+		if step == 2 && disclosure("retarget-reach-group", "Limb reach", &review.reach) {
+			reach_options()
+		}
+		if disclosure(fmt.tprintf("retarget-step-%d", step), presenters.RETARGET_STEP_NAMES[step], &review.steps[step]) {
 			if step == 1 {
 				baseline_options()
-				reach_options()
 			}
 			if step == 2 {
 				foot_contact_options()
@@ -542,7 +601,7 @@ options_tab :: proc() {
 						cornerRadius = clay.CornerRadiusAll(px(CORNER)),
 						border = {color = t.border, width = clay.BorderOutside(1)},
 					}) {
-						label(option.value, t.disabled, SIZE_SMALL, wrap = .None)
+						label(option.value, t.disabled, SIZE_SMALL)
 					}
 				}
 				option_help(option.help)
@@ -561,7 +620,7 @@ baseline_options :: proc() {
 	if row() {
 		option_label("Reference pose", true)
 		pose := int(b.reference)
-		if segmented("retarget-reference", {"Auto", "T", "A", "Own rests"}, &pose) {
+		if segmented("retarget-reference", {"Auto", "T", "A", "Rest"}, &pose) {
 			b.reference = domain.Reference_Pose(pose)
 			options_changed()
 		}
@@ -573,43 +632,34 @@ baseline_options :: proc() {
 	}
 	option_help("Degrees the arms hang below the horizontal in the A reference.")
 
-	// The proportion trick: a switch, then the parts it keeps natural, two to
-	// a row so the column keeps its width.
 	if row() {
 		option_label("Proportion trick", true)
-		trick := b.proportion_trick ? 0 : 1
-		if segmented("retarget-proportion-trick", {"On", "Off"}, &trick) {
-			b.proportion_trick = trick == 0
+		if toggle("retarget-proportion-trick", &b.proportion_trick) {
 			options_changed()
 		}
 	}
 	option_help("Keeps the target's own posture for the parts ticked below (its shoulder slope, neck, head and foot angles): they move as much as the source's do instead of pointing where the source's point.")
-	for first in ([2]domain.Natural_Part{.Shoulders, .Head}) {
+	for part in domain.Natural_Part {
 		if row() {
-			option_label(first == .Shoulders ? "Natural parts" : "", true)
-			for part in ([2]domain.Natural_Part{first, domain.Natural_Part(int(first) + 1)}) {
-				on := part in b.natural
-				if checkbox("retarget-natural", &on, enabled = b.proportion_trick, index = u32(part)) {
-					if on {
-						b.natural += {part}
-					} else {
-						b.natural -= {part}
-					}
-					options_changed()
+			option_label(fmt_tprint("Natural ", presenters.NATURAL_NAMES[part]), b.proportion_trick)
+			on := part in b.natural
+			if toggle("retarget-natural", &on, enabled = b.proportion_trick, index = u32(part)) {
+				if on {
+					b.natural += {part}
+				} else {
+					b.natural -= {part}
 				}
-				if clay.UI()({layout = {sizing = {fixed(80), fit()}}}) {
-					label(presenters.sentence(presenters.NATURAL_NAMES[part]), b.proportion_trick ? t.text : t.disabled, SIZE_SMALL, wrap = .None)
-				}
+				options_changed()
 			}
 		}
 	}
 	if row() {
-		option_label("", true)
-		if checkbox("retarget-source-proportions", &s.source_proportions, enabled = b.proportion_trick) {
+		option_label("Reference clips", b.proportion_trick)
+		if toggle("retarget-source-proportions", &s.source_proportions, enabled = b.proportion_trick) {
 			options_changed()
 		}
-		label("Use the Source engine method: reference the source model's animations instead of copying them", b.proportion_trick ? t.text : t.disabled, SIZE_SMALL)
 	}
+	option_help("Reference the source model's animations instead of copying them.")
 
 	if row() {
 		option_label("Spine spread", true)
@@ -620,7 +670,7 @@ baseline_options :: proc() {
 	if row() {
 		option_label("Twist bones", true)
 		mode := int(b.twist)
-		if segmented("retarget-twist", {"Where missing", "Always", "Follow"}, &mode) {
+		if segmented("retarget-twist", {"Auto", "Always", "Follow"}, &mode) {
 			b.twist = domain.Twist_Mode(mode)
 			options_changed()
 		}
@@ -639,41 +689,32 @@ baseline_options :: proc() {
 	option_help("0 scales the root's motion by the ratio of hip heights.")
 	if row() {
 		option_label("In place", true)
-		if checkbox("retarget-in-place", &b.in_place) {
+		if toggle("retarget-in-place", &b.in_place) {
 			options_changed()
 		}
-		label("Drop the root's motion along the ground", t.text, SIZE_SMALL)
 	}
 	if row() {
 		option_label("Same-named bones", true)
-		if checkbox("retarget-by-name", &b.carry_by_name) {
+		if toggle("retarget-by-name", &b.carry_by_name) {
 			options_changed()
 		}
-		label("Bones no role maps follow the source's bone of their name", t.text, SIZE_SMALL)
 	}
 	if row() {
 		option_label("Bone offsets", true)
-		if checkbox("retarget-offsets", &b.carry_offsets) {
+		if toggle("retarget-offsets", &b.carry_offsets) {
 			options_changed()
 		}
-		label("Keep how far the source's bones move from their rest offsets", t.text, SIZE_SMALL)
 	}
 	if row() {
 		option_label("Shortest bone", true)
 		number_field(.Min_Bone, &b.min_bone, 0, 0.5)
 	}
 	option_help("A bone shorter than this share of the body's height is not aligned.")
-	if row() {
-		option_label("Starting pose model", false)
-		label("None installed", t.disabled, SIZE_SMALL, wrap = .None)
-	}
-	option_help("A pretrained skeleton-agnostic model can give the starting pose in place of the baseline (optional).")
 }
 
 // Step 2's options, live: each change remakes the Target preview.
 @(private = "file")
 foot_contact_options :: proc() {
-	t := ui.theme
 	c := &app.retarget.options.contacts
 
 	if row() {
@@ -724,24 +765,21 @@ foot_contact_options :: proc() {
 
 	if row() {
 		option_label("Plant", true)
-		if checkbox("retarget-plant", &c.plant) {
+		if toggle("retarget-plant", &c.plant) {
 			options_changed()
 		}
-		label("Set planted feet on the ground at their rest height", t.text, SIZE_SMALL)
 	}
 	if row() {
 		option_label("Above ground", true)
-		if checkbox("retarget-keep-above", &c.keep_above) {
+		if toggle("retarget-keep-above", &c.keep_above) {
 			options_changed()
 		}
-		label("No heel or toe below the ground on any frame", t.text, SIZE_SMALL)
 	}
 	if row() {
 		option_label("Move hips", true)
-		if checkbox("retarget-lower-hips", &c.lower_hips) {
+		if toggle("retarget-lower-hips", &c.lower_hips) {
 			options_changed()
 		}
-		label("Drop or shift the hips when a leg cannot reach its pin", t.text, SIZE_SMALL)
 	}
 	if row() {
 		option_label("Leg reach", true)
@@ -795,10 +833,9 @@ foot_contact_options :: proc() {
 
 	if row() {
 		option_label("Footstep events", true)
-		if checkbox("retarget-footsteps", &c.footsteps) {
+		if toggle("retarget-footsteps", &c.footsteps) {
 			options_changed()
 		}
-		label("Mark each foot coming down in the clips written", t.text, SIZE_SMALL)
 	}
 	option_help("An AE_FOOTSTEP event where each foot lands, as stock walks have, found on the clip as written: the model's AnimFile and its AnimGraph2 clip both get them.")
 	if row() {
@@ -810,91 +847,59 @@ foot_contact_options :: proc() {
 
 option_label :: proc(text: string, enabled: bool) {
 	t := ui.theme
-	if clay.UI()({layout = {sizing = {fixed(150), fit()}}}) {
-		label(text, enabled ? t.text : t.disabled, SIZE_SMALL, wrap = .None)
+	if clay.UI()({layout = {sizing = {fixed(104), fit()}}}) {
+		label(text, enabled ? t.text_muted : t.disabled, SIZE_SMALL)
 	}
 }
 
 option_help :: proc(help: string) {
-	t := ui.theme
-	if help == "" {
-		return
-	}
-	if clay.UI()({layout = {sizing = {grow(), fit()}, padding = {left = pxu(158)}}}) {
-		label(help, t.text_muted, SIZE_SMALL)
+	if review.help && help != "" {
+		muted(help, SIZE_SMALL)
 	}
 }
 
-// A number field bound to an option: a valid number in [low, high] is taken
-// as it is typed.
 number_field :: proc(which: Number_Option, value: ^f32, low, high: f32) {
-	s := &app.retarget
-	f := &s.option_fields[which]
-	parsed, ok := strconv.parse_f32(strings.trim_space(field_text(f)))
-	valid := ok && parsed >= low && parsed <= high
-	if clay.UI()({layout = {sizing = {fixed(120), fit()}}}) {
-		if field(fmt.tprintf("retarget-option-%d", int(which)), f, "", invalid = !valid) {
-			parsed, ok = strconv.parse_f32(strings.trim_space(field_text(f)))
-			if ok && parsed >= low && parsed <= high && parsed != value^ {
-				value^ = parsed
-				options_changed()
-			}
-		}
+	step: f32 = 0.01
+	#partial switch which {
+	case .A_Pose_Angle, .Pbik_Iterations, .Fabrik_Iterations:
+		step = 1
+	case .Min_Bone, .Toe_Joint, .Own_Ground, .Clip_Ground:
+		step = 0.001
+	case .Fabrik_Tolerance:
+		step = 0.00001
+	}
+	if scrub("retarget-option", "", value, step, low, high, u32(which)) {
+		options_changed()
 	}
 }
 
 export_tab :: proc() {
-	t := ui.theme
-	muted("What an export, append or convert writes besides the clips. Each turns on when its step lands.", SIZE_SMALL)
-	for step in 1 ..< len(presenters.RETARGET_STEP_NAMES) {
-		has := false
-		for feature in presenters.RETARGET_EXPORT_FEATURES {
-			has ||= feature.step == step
+	s := &app.retarget
+	if disclosure("retarget-variants", "Clip variants", &review.variants) {
+		if row() {
+			option_label("Mirror", true)
+			_ = toggle("retarget-export-mirror", &s.variants.mirror)
+			muted("_mirror", SIZE_SMALL)
 		}
-		if !has {
-			continue
+		if row() {
+			option_label("Additive", true)
+			on := s.variants.additive != .None
+			if toggle("retarget-export-additive", &on) {
+				s.variants.additive = on ? .First_Frame : .None
+			}
+			muted("_delta", SIZE_SMALL)
 		}
-		divider()
-		step_heading(step, false)
-		for feature, i in presenters.RETARGET_EXPORT_FEATURES {
-			if feature.step != step {
-				continue
+		if s.variants.additive != .None {
+			reference := int(s.variants.additive) - int(usecases.Additive_Reference.First_Frame)
+			if segmented("retarget-additive-mode", presenters.ADDITIVE_REFERENCE_NAMES[:], &reference) {
+				s.variants.additive = usecases.Additive_Reference(reference + int(usecases.Additive_Reference.First_Frame))
 			}
-			s := &app.retarget
-			on := false
-			switch feature.option {
-			case .None:
-			case .Mirror:
-				on = s.variants.mirror
-			case .Additive:
-				on = s.variants.additive != .None
-			}
-			built := feature.option != .None
-			if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2)}}) {
-				if checkbox("retarget-export-feature", &on, enabled = built, index = u32(i)) {
-					switch feature.option {
-					case .None:
-					case .Mirror:
-						s.variants.mirror = on
-					case .Additive:
-						s.variants.additive = on ? .First_Frame : .None
-					}
-				}
-				if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
-					label(feature.label, built ? t.text : t.disabled, wrap = .None)
-					label(feature.help, t.text_muted, SIZE_SMALL)
-				}
-			}
-			// The reference the deltas subtract.
-			if feature.option == .Additive && s.variants.additive != .None {
-				reference := int(s.variants.additive) - int(usecases.Additive_Reference.First_Frame)
-				if segmented("retarget-additive-reference", presenters.ADDITIVE_REFERENCE_NAMES[:], &reference) {
-					s.variants.additive = usecases.Additive_Reference(reference + int(usecases.Additive_Reference.First_Frame))
-				}
-				if s.variants.additive == .Clip_Frame {
-					_ = field("retarget-additive-reference", &s.additive_reference, "CLIP:FRAME (Idle:0)")
-				}
+			if s.variants.additive == .Clip_Frame {
+				_ = field("retarget-additive-reference", &s.additive_reference, "CLIP:FRAME (Idle:0)")
 			}
 		}
+	}
+	if disclosure("retarget-output-group", "Output", &s.files_closed[2]) {
+		output_panel()
 	}
 }

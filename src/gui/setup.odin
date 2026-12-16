@@ -27,10 +27,57 @@ Setup_Modal :: struct {
 }
 
 SETUP_WIDTH :: 720
-// How tall the step list grows before it scrolls: the plan, and the run with
-// its console under it.
-SETUP_STEPS_HEIGHT :: 380
-SETUP_RUN_STEPS_HEIGHT :: 260
+
+// Setup, update and branch changes share a fixed title and action strip.
+// Only the middle scrolls, including on a 720 × 480 window.
+maintenance_width :: proc(width: f32) -> f32 {
+	return min(width, ui.width / ui.scale - 2 * SPACE_4)
+}
+
+@(deferred_none = close_two)
+maintenance_dialog :: proc(overlay, name, caption: string, width: f32) -> bool {
+	t := ui.theme
+	clay._OpenElementWithId(clay.ID(overlay))
+	clay.ConfigureOpenElement({
+		layout = {sizing = {grow(), grow()}, childAlignment = {x = .Center, y = .Center}},
+		floating = {attachTo = .Root, zIndex = 50},
+		backgroundColor = {0, 0, 0, 110},
+	})
+	clay._OpenElementWithId(clay.ID(name))
+	clay.ConfigureOpenElement({
+		layout = {sizing = {fixed(maintenance_width(width)), fit()}, layoutDirection = .TopToBottom},
+		backgroundColor = t.surface,
+		border = {color = t.border_strong, width = clay.BorderOutside(1)},
+	})
+	if clay.UI()({
+		layout = {sizing = {grow(), fit()}, padding = pad(SPACE_4, SPACE_3)},
+		backgroundColor = t.raised,
+		border = {color = t.divider, width = {bottom = 1}},
+	}) {
+		title(caption)
+	}
+	return true
+}
+
+@(deferred_none = clay._CloseElement)
+maintenance_body :: proc(id: string) -> bool {
+	clay._OpenElementWithId(clay.ID(id))
+	clay.ConfigureOpenElement({
+		layout = {sizing = {grow(), clay.SizingFit({max = ui.height - px(144)})}, padding = pad(SPACE_4, SPACE_3), childGap = pxu(SPACE_3), layoutDirection = .TopToBottom},
+		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+	})
+	return true
+}
+
+@(deferred_none = clay._CloseElement)
+maintenance_actions :: proc() -> bool {
+	clay._OpenElement()
+	clay.ConfigureOpenElement({
+		layout = {sizing = {grow(), fit()}, padding = pad(SPACE_4, SPACE_3), childGap = pxu(SPACE_2), childAlignment = {x = .Right, y = .Center}},
+		border = {color = ui.theme.divider, width = {top = 1}},
+	})
+	return true
+}
 
 // Opens the window on a route's plan, or on the setup running.
 setup_open :: proc(route: domain.Setup_Route) {
@@ -117,52 +164,47 @@ setup_modal :: proc() {
 	if !m.open {
 		return
 	}
-	t := ui.theme
 	running := m.running != nil && !job_done(m.running)
 	if key_pressed(sdl.K_ESCAPE) && !running {
 		m.open = false
 		ui.again = true
 		return
 	}
-	if clay.UI(clay.ID("setup-overlay"))({
-		layout = {sizing = {grow(), grow()}, childAlignment = {x = .Center, y = .Center}},
-		floating = {attachTo = .Root, zIndex = 50},
-		backgroundColor = {0, 0, 0, 110},
-	}) {
-		if clay.UI(clay.ID("setup-card"))({
-			layout = {sizing = {fixed(SETUP_WIDTH), fit()}, padding = pad(SPACE_6, SPACE_6), childGap = pxu(SPACE_4), layoutDirection = .TopToBottom},
-			backgroundColor = t.raised,
-			cornerRadius = clay.CornerRadiusAll(px(CORNER * 2)),
-			border = {color = t.border, width = clay.BorderOutside(1)},
-		}) {
-			switch {
-			case m.running != nil:
-				setup_progress_view()
-			case !job_done(m.plan_job):
-				title(presenters.setup_route_text(m.route))
-				muted("Looking at this machine…")
+	ready := job_done(m.plan_job)
+	caption := presenters.setup_route_text(m.route)
+	if m.running != nil {
+		caption = m.running.plan.title
+	} else if ready {
+		caption = m.plan_job.plan.title
+	}
+	if maintenance_dialog("setup-overlay", "setup-card", caption, SETUP_WIDTH) {
+		switch {
+		case m.running != nil:
+			setup_progress_view()
+		case ready:
+			setup_plan_view()
+		case:
+			if maintenance_body("setup-reading") {
+				muted("Checking this machine…")
+			}
+			if maintenance_actions() {
 				if button("setup-cancel", "Cancel") {
 					job_drop(&m.plan_job)
 					m.open = false
 				}
-			case:
-				setup_plan_view()
 			}
 		}
 	}
 }
 
-// The plan: each step with its check's finding and what is done about it.
 @(private = "file")
-setup_plan_view :: proc() {
-	m := &app.setup
+setup_steps :: proc(plan: domain.Setup_Plan) {
 	t := ui.theme
-	plan := m.plan_job.plan
-	title(plan.title)
-	if plan.note != "" {
-		body(plan.note)
-	}
-	if steps_box("setup-steps") {
+	room := px(maintenance_width(SETUP_WIDTH) - 72)
+	if clay.UI()({
+		layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom},
+		border = {color = t.divider, width = {betweenChildren = 1}},
+	}) {
 		for step, i in plan.steps {
 			g := Glyph.Info
 			switch step.check {
@@ -177,12 +219,12 @@ setup_plan_view :: proc() {
 			}
 			if step_row(g, step.title, setup_step_label(step)) {
 				if step.check == .Info {
-					muted(step.detail, SIZE_SMALL)
+					muted(break_long_words(step.detail, .Regular, pxu(SIZE_SMALL), room), SIZE_SMALL)
 				} else if step.finding != "" {
-					muted(step.finding, SIZE_SMALL)
+					muted(break_long_words(step.finding, .Regular, pxu(SIZE_SMALL), room), SIZE_SMALL)
 				}
 				if step.check == .Fail && step.actor != .Nobody {
-					label(step.action, t.text, SIZE_SMALL)
+					label(break_long_words(step.action, .Regular, pxu(SIZE_SMALL), room), t.text, SIZE_SMALL)
 				}
 				if step.check != .Pass && len(step.command) > 0 {
 					command_line(fmt.tprintf("setup-command-%d", i), presenters.command_line(step.command))
@@ -190,61 +232,65 @@ setup_plan_view :: proc() {
 			}
 		}
 	}
+}
 
-	needed := domain.setup_needed(plan)
-	// The first step to put right: Start helps only when it is toolgun's.
-	first: Maybe(domain.Setup_Step)
-	for step in plan.steps {
-		if step.check == .Fail {
-			first = step
-			break
-		}
-	}
-	yours := false
-	if step, ok := first.?; ok {
-		yours = step.actor != .Toolgun
-	}
+// When the first failing step is manual, recheck it rather than offering Start.
+@(private = "file")
+setup_plan_view :: proc() {
+	m := &app.setup
+	plan := m.plan_job.plan
+	first := -1
 	has_dotnet := false
-	for step in plan.steps {
-		has_dotnet ||= step.kind == .Dotnet_Variables && step.check == .Fail
-	}
-	if has_dotnet {
-		if row() {
-			use_hook := !m.no_hook
-			if checkbox("setup-hook", &use_hook) {
-				m.no_hook = !use_hook
-				setup_replan()
+	for step, i in plan.steps {
+		if step.check == .Fail {
+			if first < 0 {
+				first = i
 			}
-			label("Clear them with toolgun's run (the hook) in the launch options; off: env -u", t.text, SIZE_SMALL)
+			has_dotnet ||= step.kind == .Dotnet_Variables
 		}
 	}
-	switch {
-	case !needed:
-		if banner(.Success) {
-			glyph(.Success)
-			body("Every check passes: nothing to do.")
+	needed := first >= 0
+	blocked := needed && plan.steps[first].actor != .Toolgun
+	if maintenance_body("setup-steps") {
+		if plan.note != "" {
+			body(break_long_words(plan.note, .Regular, pxu(SIZE_BODY), px(maintenance_width(SETUP_WIDTH) - 36)))
 		}
-	case yours:
-		step := first.?
-		if banner(.Warning) {
-			glyph(.Warning)
-			body(fmt.tprintf("%s. Check again when it is done.", step.action))
-		}
-	case:
-		muted("toolgun does the steps marked to do and checks each again; it stops at one you have to do. Nothing runs as root without the system asking you first.", SIZE_SMALL)
-	}
-	if row() {
-		can_start := needed && !yours
-		if can_start {
-			if button("setup-go", "Start", .Primary) || key_pressed(sdl.K_RETURN) {
-				setup_start()
+		switch {
+		case !needed:
+			severity(.Success, "No changes needed")
+		case blocked:
+			if banner(.Warning) {
+				glyph(.Warning)
+				banner_body("setup-blocker", fmt.tprintf("%s. Check again when done.", plan.steps[first].action))
 			}
+		case:
+			muted("Toolgun checks each change and stops when a step needs your input. The system asks before running anything as root.", SIZE_SMALL)
+		}
+		if has_dotnet {
+			if row() {
+				use_hook := !m.no_hook
+				if toggle("setup-hook", &use_hook) {
+					m.no_hook = !use_hook
+					setup_replan()
+					return
+				}
+				body("Use the toolgun hook to clear .NET variables instead of env -u")
+			}
+		}
+		setup_steps(plan)
+	}
+	if maintenance_actions() {
+		can_start := needed && !blocked
+		if button("setup-close", "Close") {
+			m.open = false
+			return
 		}
 		if button("setup-check", "Check again", can_start ? .Normal : .Primary) {
 			setup_replan()
+			return
 		}
-		if button("setup-close", "Close") {
-			m.open = false
+		if can_start && (button("setup-go", "Start", .Primary) || key_pressed(sdl.K_RETURN)) {
+			setup_start()
 		}
 	}
 }
@@ -256,9 +302,9 @@ setup_step_label :: proc(step: domain.Setup_Step) -> string {
 	case "ok":
 		return "OK"
 	case "todo":
-		return "toolgun does it"
+		return "Automatic"
 	case "you":
-		return "You do it"
+		return "Manual"
 	case "no":
 		return "Not yet possible"
 	case "warn":
@@ -275,10 +321,61 @@ setup_progress_view :: proc() {
 	job := m.running
 	plan := job.plan
 	done := job_done(job)
-	title(plan.title)
+	if maintenance_body("setup-run-steps") {
+		if done {
+			if job.ok {
+				severity(.Success, plan.route == .Fix ? "Setup repaired" : "s&box installed and selected")
+			} else if job.error != "" {
+				if banner(.Error) {
+					glyph(.Error)
+					banner_body("setup-failure", job.error)
+				}
+			}
+		}
+		setup_outcomes(job)
+		if row() {
+			if link("setup-console", m.console ? "Hide console" : "Show console", size = SIZE_SMALL) {
+				m.console = !m.console
+			}
+			if link("setup-copy-log", "Copy log", size = SIZE_SMALL) {
+				copy_text(log_text(job))
+			}
+		}
+		if m.console {
+			console_view(job, "setup-console-box", &m.unpinned)
+		}
+	}
+	if maintenance_actions() {
+		if done {
+			if !job.ok && button("setup-again", "Check again") {
+				job_drop(&m.running)
+				setup_replan()
+			}
+			if button("setup-done", "Close", .Primary) {
+				m.open = false
+				job_drop(&m.running)
+			}
+		} else {
+			label("Steam continues downloads already started.", t.text_muted, SIZE_SMALL)
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+			if button("setup-stop", "Stop") {
+				job_drop(&m.running)
+				m.open = false
+			}
+			if button("setup-hide", "Hide") {
+				m.open = false
+			}
+		}
+	}
+}
+
+@(private = "file")
+setup_outcomes :: proc(job: ^Job) {
+	plan := job.plan
+	done := job_done(job)
 	current := usecases.setup_step_running(&job.setup)
 	state, permille := usecases.update_state(&job.setup.update)
-	if steps_box("setup-run-steps", SETUP_RUN_STEPS_HEIGHT) {
+	if column(0) {
 		for step, i in plan.steps {
 			outcome := usecases.setup_outcome(&job.setup, i)
 			if done && outcome == .Running {
@@ -304,64 +401,6 @@ setup_progress_view :: proc() {
 			}
 		}
 	}
-	if done {
-		if job.ok {
-			if banner(.Success) {
-				glyph(.Success)
-				body(plan.route == .Fix ? "The setup is put right." : "s&box is set up and is the install toolgun uses.")
-			}
-		} else if job.error != "" {
-			if banner(.Error) {
-				glyph(.Error)
-				body(job.error)
-			}
-		}
-	}
-
-	if row() {
-		if link("setup-console", m.console ? "Hide console" : "Show console", size = SIZE_SMALL) {
-			m.console = !m.console
-		}
-		if link("setup-copy-log", "Copy log", size = SIZE_SMALL) {
-			copy_text(log_text(job))
-		}
-	}
-	if m.console {
-		console_view(job, "setup-console-box", &m.unpinned)
-	}
-
-	if row() {
-		if done {
-			if button("setup-done", "Close", .Primary) {
-				m.open = false
-				job_drop(&m.running)
-			}
-			if !job.ok && button("setup-again", "Check again") {
-				job_drop(&m.running)
-				setup_replan()
-			}
-		} else {
-			if button("setup-stop", "Stop") {
-				job_drop(&m.running)
-				m.open = false
-			}
-			if button("setup-hide", "Hide") {
-				m.open = false
-			}
-			label("Steam goes on with a download it started.", t.text_muted, SIZE_SMALL)
-		}
-	}
-}
-
-// The steps' list, scrolled when it is taller than the window allows.
-@(private = "file", deferred_none = clay._CloseElement)
-steps_box :: proc(name: string, height: f32 = SETUP_STEPS_HEIGHT) -> bool {
-	clay._OpenElementWithId(clay.ID(name))
-	clay.ConfigureOpenElement({
-		layout = {sizing = {grow(), clay.SizingFit({max = px(height)})}, childGap = pxu(SPACE_3), layoutDirection = .TopToBottom},
-		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-	})
-	return true
 }
 
 // A step: its glyph, title and state on one line, and a column under the
@@ -370,7 +409,7 @@ steps_box :: proc(name: string, height: f32 = SETUP_STEPS_HEIGHT) -> bool {
 step_row :: proc(g: Glyph, text: string, state: string) -> bool {
 	t := ui.theme
 	clay._OpenElement()
-	clay.ConfigureOpenElement({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_3), childAlignment = {y = .Top}}})
+	clay.ConfigureOpenElement({layout = {sizing = {grow(), fit()}, padding = {top = pxu(SPACE_1), bottom = pxu(SPACE_1)}, childGap = pxu(SPACE_2), childAlignment = {y = .Top}}})
 	if clay.UI()({layout = {sizing = {fixed(16), fit()}, padding = {top = pxu(SPACE_1) / 2}}}) {
 		if g != .None {
 			glyph(g)
@@ -393,36 +432,29 @@ close_two :: proc() {
 	clay._CloseElement()
 }
 
-// A card that says s&box is not set up and offers the routes for this OS:
-// on the front page and the Install screen when no install is found.
-setup_card :: proc(id: string) {
-	t := ui.theme
+// The same platform-specific setup routes on Home and Install.
+setup_offer :: proc(id: string) {
 	if clay.UI(clay.ID(id))({
-		layout = {sizing = {fixed(560), fit()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_3), layoutDirection = .TopToBottom},
-		backgroundColor = t.raised,
-		cornerRadius = clay.CornerRadiusAll(px(CORNER * 2)),
-		border = {color = t.border, width = clay.BorderOutside(1)},
+		layout = {sizing = {grow(), fit()}, padding = {top = pxu(SPACE_3)}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
+		border = {color = ui.theme.divider, width = {top = 1}},
 	}) {
-		if row() {
-			glyph(.Warning)
-			heading("s&box isn't set up")
-		}
+		heading("Set up s&box")
 		#partial switch setup_host() {
 		case .Darwin:
-			body("s&box has no macOS build. toolgun can run its Windows build under Wine, with Windows Steam beside it, all set up in toolgun's folder.")
+			muted("On macOS, toolgun installs Windows Steam and s&box under Wine in its own folder.", SIZE_SMALL)
 		case .Windows:
-			body("toolgun can install s&box and its editor through Steam, follow the downloads and use the install.")
+			muted("Install s&box and its editor through Steam.", SIZE_SMALL)
 		case:
-			body("toolgun can set it up: through Steam, which installs s&box's native Linux build (toolgun checks Vulkan and the environment Steam runs in), or by building sbox-public from source.")
+			muted("Install the native Linux build through Steam with Vulkan and environment checks, or build sbox-public from source.", SIZE_SMALL)
 		}
 		if row() {
 			#partial switch setup_host() {
 			case .Darwin:
-				if button(fmt.tprintf("%s-mac", id), "Set up s&box for me", .Primary) {
+				if button(fmt.tprintf("%s-mac", id), "Set up with Wine…", .Primary) {
 					setup_open(.Steam)
 				}
 			case .Windows:
-				if button(fmt.tprintf("%s-steam", id), "Set up s&box for me", .Primary) {
+				if button(fmt.tprintf("%s-steam", id), "Set up through Steam…", .Primary) {
 					setup_open(.Steam)
 				}
 			case:

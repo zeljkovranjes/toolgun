@@ -64,6 +64,10 @@ Target :: struct {
 	height: int,
 	color:  []u32,
 	depth:  []f32,
+	// Half-width of visible mesh edges in target pixels; zero for solid.
+	wire:   f32,
+	// Neutral studio renders retain the texture's alpha mask, not its albedo.
+	graphite: bool,
 }
 
 // Rows each band of work covers.
@@ -297,6 +301,13 @@ triangle :: proc(target: ^Target, mesh: ^Mesh, t: int, y0, y1: int) #no_bounds_c
 	w1_row := ((px - d.x) * e1x + (py - d.y) * e1y) * inverse
 	w2_row := ((px - a.x) * e2x + (py - a.y) * e2y) * inverse
 	e0x, e0y, e1x, e1y, e2x, e2y = e0x * inverse, e0y * inverse, e1x * inverse, e1y * inverse, e2x * inverse, e2y * inverse
+	// The edge gradients already measure barycentric change per pixel.
+	// Compute a threshold once per edge, not a distance per fragment.
+	wire: [3]f32
+	if target.wire > 0 {
+		wire = {max(abs(e0x), abs(e0y)), max(abs(e1x), abs(e1y)), max(abs(e2x), abs(e2y))}
+		wire *= target.wire
+	}
 	// Pixels exactly on an edge belong to the triangle to its top or left.
 	bias :: proc(ex, ey: f32) -> f32 {
 		return (ey < 0 || (ey == 0 && ex > 0)) ? 0 : -1e-7
@@ -311,7 +322,7 @@ triangle :: proc(target: ^Target, mesh: ^Mesh, t: int, y0, y1: int) #no_bounds_c
 	texture := material.texture
 	level: ^Level
 	ta, tb, td: [2]f32
-	if texture != nil && len(texture.levels) > 0 {
+	if texture != nil && len(texture.levels) > 0 && (!target.graphite || material.blend != .Opaque) {
 		ua, ub, ud := mesh.uv[c[0]], mesh.uv[c[1]], mesh.uv[c[2]]
 		// The mip level whose texels are closest to a pixel: the triangle's
 		// texel area over its pixel area, exact for an affine mapping.
@@ -371,10 +382,15 @@ triangle :: proc(target: ^Target, mesh: ^Mesh, t: int, y0, y1: int) #no_bounds_c
 				shade := [4]i32{color.r >> 8, color.g >> 8, color.b >> 8, color.a >> 8}
 				if level != nil {
 					p := sample(level, texel)
-					shade.r = shade.r * TO_LINEAR[p & 0xff] >> 12
-					shade.g = shade.g * TO_LINEAR[(p >> 8) & 0xff] >> 12
-					shade.b = shade.b * TO_LINEAR[(p >> 16) & 0xff] >> 12
+					if !target.graphite {
+						shade.r = shade.r * TO_LINEAR[p & 0xff] >> 12
+						shade.g = shade.g * TO_LINEAR[(p >> 8) & 0xff] >> 12
+						shade.b = shade.b * TO_LINEAR[(p >> 16) & 0xff] >> 12
+					}
 					shade.a = shade.a * ALPHA[p >> 24] >> 12
+				}
+				if target.wire > 0 && (w0 <= wire.x || w1 <= wire.y || w2 <= wire.z) {
+					shade.r, shade.g, shade.b = 116, 897, 3810
 				}
 				switch blend {
 				case .Opaque:

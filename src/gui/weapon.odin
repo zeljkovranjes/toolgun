@@ -2,7 +2,6 @@ package main
 
 import "core:fmt"
 import "core:math"
-import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
 
@@ -79,6 +78,10 @@ Weapon_State :: struct {
 	project:    Field,
 	folder:     Field,
 	page:       int,
+	clip_filter: Field,
+	clip_selected: int,
+	clip_indices: [dynamic]int,
+	analysis_closed, type_closed, hold_closed, size_closed: bool,
 	opening:    ^Job,
 	shown:      ^Job,
 	shown_key:  Weapon_Key,
@@ -150,6 +153,8 @@ weapon_choose_file :: proc(path: string) {
 	s.eye_manual, s.fov_manual = false, false
 	s.eye_for = nil
 	field_set(&s.name, "")
+	field_set(&s.clip_filter, "")
+	s.clip_selected = 0
 	job_drop(&s.baked)
 	windows[.Weapon].again = true
 }
@@ -505,17 +510,30 @@ weapon_frame :: proc() {
 		return
 	case key_pressed(sdl.K_O, CTRL):
 		dialog_open_file(.Weapon_File)
-	case key_pressed(sdl.K_C, CTRL + SHIFT):
-		copy_text(weapon_command())
-	case key_pressed(sdl.K_RETURN, CTRL):
+	case key_pressed(sdl.K_F, CTRL):
+		if !weapon_source_docked() {
+			s.page = int(Weapon_Page.Animations)
+		}
+		focus_on(clay.ID("weapon-clip-filter"))
+		s.clip_filter.anchor, s.clip_filter.cursor = 0, len(s.clip_filter.text)
+	case key_pressed(sdl.K_E, CTRL):
+		s.page = int(Weapon_Page.Export)
+		focus_on(clay.ID("weapon-project"))
+	case key_pressed(sdl.K_RETURN, CTRL) || key_pressed(sdl.K_KP_ENTER, CTRL):
 		weapon_bake_start()
 	}
 	t := ui.theme
 	if clay.UI(clay.ID("weapon-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.background}) {
 		weapon_header()
+		if workspace_width() >= 1104 && weapon_session() != nil {
+			work_tree_toggle()
+		}
 		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
-			weapon_pages()
+			if weapon_source_docked() {
+				weapon_source_panel(weapon_session())
+			}
 			weapon_view_panel(delta)
+			weapon_pages()
 		}
 	}
 }
@@ -523,76 +541,127 @@ weapon_frame :: proc() {
 @(private = "file")
 weapon_header :: proc() {
 	s := &app.weapon
-	t := ui.theme
 	blocked := weapon_blocked()
 	busy := s.baking != nil
-	if clay.UI()({
-		layout = {sizing = {grow(), fit()}, padding = pad(SPACE_4, SPACE_3), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
-		backgroundColor = t.surface,
-		border = {color = t.border, width = {bottom = 1}},
-	}) {
-		if row(SPACE_3) {
-			title("Weapon Importer")
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-				label(weapon_summary_line(), t.text_muted, SIZE_SMALL)
-			}
-			if blocked != "" && !busy {
-				if clay.UI()({layout = {sizing = {clay.SizingFit({max = px(320)}), fit()}}}) {
-					muted(blocked, SIZE_SMALL)
-				}
-			}
-			if button("weapon-bake", busy ? "Baking…" : "Bake", .Primary, enabled = blocked == "" && !busy) {
-				weapon_bake_start()
-			}
-			label("Ctrl+Enter", t.text_muted, SIZE_SMALL, wrap = .None)
+	command := weapon_command()
+	work_command(command)
+	if key_pressed(sdl.K_C, CTRL + SHIFT) {
+		copy_text(command)
+	}
+	detail := weapon_summary_line()
+	switch {
+	case busy:
+		work_status("Baking…", detail)
+	case s.opening != nil:
+		work_status(s.shown == nil ? "Reading model…" : "Updating fit…", detail)
+	case s.stocking != nil:
+		work_status("Downloading animations…", detail)
+	case blocked != "":
+		work_status(blocked, detail)
+	case s.baked != nil && !s.baked.ok:
+		work_status("Bake failed. See Export for details.", detail, .Error)
+	case s.baked != nil:
+		work_status(fmt.tprintf("Baked %s", presenters.plural(len(s.baked.weapon.baked.files), "file", "files")), detail)
+	case:
+		work_status("", detail)
+	}
+	if workbar(s.path) {
+		if button("weapon-choose", "Open…") {
+			dialog_open_file(.Weapon_File)
 		}
-		command := weapon_command()
-		if row() {
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-				label(command, t.text_muted, SIZE_SMALL, .Mono)
-			}
-			if button("weapon-copy-command", "Copy") {
-				copy_text(command)
-			}
+		if button("weapon-bake", busy ? "Baking…" : "Bake", .Primary, enabled = blocked == "" && !busy) {
+			weapon_bake_start()
+		}
+		if hovered(clay.ID("weapon-choose")) {
+			tooltip("Open model · Ctrl+O", .Regular)
+		} else if hovered(clay.ID("weapon-bake")) {
+			tooltip(blocked == "" ? "Bake · Ctrl+Enter" : blocked, .Regular)
 		}
 	}
 }
 
-// "colt.fbx · Pistol, 9.4 in, holdtype Pistol, onto the Citizen".
 @(private = "file")
 weapon_summary_line :: proc() -> string {
-	s := &app.weapon
 	session := weapon_session()
 	if session == nil {
-		if s.path == "" {
-			return "Drop a weapon file here, or choose one."
-		}
-		return filepath.base(s.path)
+		return ""
 	}
 	setup := &session.setup
-	return fmt.tprintf("%s · %s, %.1f in, holdtype %s, onto the %s", filepath.base(s.path), weapon.weapon_type_label(setup.type), weapon.analysis_length(session.analysis), HOLD_NAMES[weapon.effective_hold_type(setup)], WEAPON_CHARACTERS[s.character])
+	return fmt.tprintf("%s · %.1f in · %s", weapon.weapon_type_label(setup.type), weapon.analysis_length(session.analysis), WEAPON_CHARACTERS[app.weapon.character])
 }
 
 HOLD_NAMES := [8]string{"", "Pistol", "Rifle", "Shotgun", "Item", "Fists", "Melee", "Launcher"}
 WEAPON_CHARACTERS := [2]string{"Citizen", "Human"}
 
-// The leading column: the pages, one shown.
+// On narrower windows the file and its clips move to their inspector tabs.
+@(private)
+weapon_source_docked :: proc() -> bool {
+	return workspace_width() >= 1104 && !ui.hide_tree && weapon_session() != nil
+}
+
+@(private = "file")
+weapon_source_panel :: proc(session: ^usecases.Weapon_Session) {
+	t := ui.theme
+	if clay.UI(clay.ID("weapon-source"))({
+		layout = {sizing = {fixed(240), grow()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
+		backgroundColor = t.surface,
+		border = {color = t.divider, width = {right = 1}},
+	}) {
+		section_label("Source")
+		path_line("weapon-path", app.weapon.path, t.text)
+		if clay.UI(clay.ID("weapon-file-details"))({
+			layout = {sizing = {grow(), clay.SizingFit({max = ui.height * 0.36})}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
+			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+		}) {
+			weapon_analysis(session)
+		}
+		divider()
+		weapon_clip_browser(session, true)
+	}
+}
+
 @(private = "file")
 weapon_pages :: proc() {
 	s := &app.weapon
 	t := ui.theme
-	width: f32 = ui.width / ui.scale >= WIDE_LAYOUT ? 430 : 360
+	width: f32 = workspace_width() >= 1280 ? 320 : 280
 	if clay.UI(clay.ID("weapon-pages"))({
 		layout = {sizing = {fixed(width), grow()}, layoutDirection = .TopToBottom},
 		backgroundColor = t.surface,
-		border = {color = t.border, width = {right = 1}},
+		border = {color = t.divider, width = {left = 1}},
 	}) {
-		if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_4, SPACE_3)}}) {
-			names := [len(Weapon_Page)]string{"Weapon", "Grip", "Animations", "Materials", "Export"}
-			_ = segmented("weapon-page", names[:], &s.page)
+		if clay.UI()({
+			layout = {sizing = {grow(), fixed(32)}, padding = {left = pxu(SPACE_1), right = pxu(SPACE_1)}},
+		}) {
+			names := [len(Weapon_Page)]string{"File", "Grip", "Clips", "Materials", "Export"}
+			for name, i in names {
+				id := clay.ID("weapon-page", u32(i))
+				focused := focusable(id)
+				if clicked(id) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER) || key_pressed(sdl.K_SPACE)) {
+					s.page = i
+					focus_on(id)
+				}
+				if focused {
+					if key_pressed(sdl.K_LEFT) {
+						s.page = max(0, i - 1)
+						focus_on(clay.ID("weapon-page", u32(s.page)))
+					} else if key_pressed(sdl.K_RIGHT) {
+						s.page = min(len(Weapon_Page) - 1, i + 1)
+						focus_on(clay.ID("weapon-page", u32(s.page)))
+					}
+				}
+				active := s.page == i
+				if clay.UI(id)({
+					layout = {sizing = {clay.SizingGrow({min = text_width(name, .Semibold, pxu(SIZE_SMALL)) + px(SPACE_2)}), grow()}, childAlignment = {x = .Center, y = .Center}},
+					backgroundColor = active ? t.selection : hovered(id) ? t.hover : clay.Color{},
+					border = action_focus(focused),
+				}) {
+					label(name, active ? t.text : t.text_muted, SIZE_SMALL, active ? .Semibold : .Regular, .None)
+				}
+			}
 		}
-		if clay.UI(clay.ID("weapon-page-body"))({
-			layout = {sizing = {grow(), grow()}, padding = {pxu(SPACE_4), pxu(SPACE_4), 0, pxu(SPACE_4)}, childGap = pxu(SPACE_4), layoutDirection = .TopToBottom},
+		if clay.UI(clay.ID("weapon-page-body", u32(s.page)))({
+			layout = {sizing = {grow(), grow()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
 			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 		}) {
 			weapon_state_banner()
@@ -612,17 +681,10 @@ weapon_pages :: proc() {
 	}
 }
 
-// Reading, a failed read or a failed bake, above every page.
 @(private = "file")
 weapon_state_banner :: proc() {
 	s := &app.weapon
-	switch {
-	case s.opening != nil && job_slow(s.opening, 150):
-		if banner(.Info) {
-			glyph(.Info)
-			body(s.shown == nil ? "Reading the weapon and fitting the hands…" : "Fitting the hands again…")
-		}
-	case s.shown != nil && !s.shown.ok:
+	if s.opening == nil && s.shown != nil && !s.shown.ok {
 		if banner(.Error) {
 			glyph(.Error)
 			banner_body("weapon-error", s.shown.error)
@@ -634,74 +696,74 @@ weapon_state_banner :: proc() {
 weapon_page_weapon :: proc() {
 	s := &app.weapon
 	t := ui.theme
-	if column(SPACE_2) {
-		if panel_heading("File") {}
+	session := weapon_session()
+	if !weapon_source_docked() {
+		section_label("Source")
 		if s.path != "" {
 			path_line("weapon-path", s.path, t.text)
+		} else {
+			muted("Drop an FBX, GLB or glTF file.", SIZE_SMALL)
 		}
-		if button("weapon-choose", s.path == "" ? "Choose weapon file…" : "Choose another…") {
-			dialog_open_file(.Weapon_File)
-		}
-		muted("FBX, GLB or glTF, with or without its own first-person arms and clips. Ctrl+O, or drop it on the window.", SIZE_SMALL)
 	}
-	divider()
-	if column(SPACE_2) {
-		if panel_heading("Character") {}
+	if row() {
+		label("Name", t.text_muted, SIZE_SMALL, wrap = .None)
+		_ = field("weapon-name", &s.name, "File name")
+	}
+	if row() {
+		label("Character", t.text_muted, SIZE_SMALL, wrap = .None)
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 		names := WEAPON_CHARACTERS
 		_ = segmented("weapon-character", names[:], &s.character)
-		muted("Who holds it in third person: the grip is fitted to this character's hands.", SIZE_SMALL)
-		label("Name", t.text_muted, SIZE_SMALL, wrap = .None)
-		_ = field("weapon-name", &s.name, "the file's name")
 	}
-	divider()
-	if column(SPACE_2) {
-		if panel_heading("Type") {}
-		session := weapon_session()
-		auto := "Automatic"
+	if disclosure("weapon-type-section", "Type", &s.type_closed) {
+		labels := [12]string{"Auto", "Pistol", "Revolver", "Rifle", "SMG", "Shotgun", "Sniper Rifle", "Launcher", "Melee", "Item", "Fists", "Custom"}
+		choice_grid("weapon-type", labels[:], &s.type, 3)
 		if session != nil {
-			auto = fmt.tprintf("Automatic (%s, %.0f%%)", weapon.weapon_type_label(session.analysis.type.type), session.analysis.type.confidence * 100)
+			muted(fmt.tprintf("Detected %s · %.0f%%", weapon.weapon_type_label(session.analysis.type.type), session.analysis.type.confidence * 100), SIZE_SMALL)
 		}
-		labels := [12]string{auto, "Pistol", "Revolver", "Rifle", "SMG", "Shotgun", "Sniper Rifle", "Launcher", "Melee", "Item", "Fists", "Custom"}
-		choice_grid("weapon-type", labels[:], &s.type, 4)
 	}
-	divider()
-	if column(SPACE_2) {
-		if panel_heading("Holdtype") {}
-		session := weapon_session()
-		auto := "Automatic"
-		if session != nil && s.hold == 0 {
-			auto = fmt.tprintf("Automatic (%s)", HOLD_NAMES[weapon.effective_hold_type(&session.setup)])
-		}
-		labels := [8]string{auto, "Pistol", "Rifle", "Shotgun", "Item", "Fists", "Melee", "Launcher"}
+	if disclosure("weapon-hold-section", "Holdtype", &s.hold_closed) {
+		labels := HOLD_NAMES
+		labels[0] = "Auto"
 		choice_grid("weapon-hold", labels[:], &s.hold, 4)
+		if session != nil && s.hold == 0 {
+			muted(fmt.tprintf("Using %s", HOLD_NAMES[weapon.effective_hold_type(&session.setup)]), SIZE_SMALL)
+		}
 		if session != nil && len(session.holds) > 1 {
-			parts := make([dynamic]string, context.temp_allocator)
+			parts := make([dynamic]string, 0, len(session.holds), context.temp_allocator)
 			for h in session.holds {
 				append(&parts, fmt.tprintf("%s %.1f", HOLD_NAMES[h.hold], h.score))
 			}
-			muted(fmt.tprintf("Fit scores: %s.", strings.join(parts[:], ", ", context.temp_allocator)), SIZE_SMALL)
+			muted(fmt.tprintf("Fit: %s", strings.join(parts[:], ", ", context.temp_allocator)), SIZE_SMALL)
 		}
 	}
-	if session := weapon_session(); session != nil {
-		divider()
-		weapon_size_row(session)
-		divider()
-		if column(SPACE_2) {
-			if panel_heading("What was found") {}
-			a := session.analysis
-			rows := [][]string {
-				{"Length", fmt.tprintf("%.1f in, scale %.4g", weapon.analysis_length(a), a.scale)},
-				{"Facing", a.orientation.reason},
-				{"Mesh", fmt.tprintf("%d triangles, %d weapon", weapon.triangle_count(a.asset.mesh), len(a.weapon_triangles))},
-				{"Bones", fmt.tprintf("%d, %d of them arms", len(a.asset.skeleton.bones), a.arm_count)},
-				{"Clips", fmt.tprint(len(a.asset.clips))},
-			}
-			key_values(rows, false, 80)
-			for p in a.parts {
-				muted(fmt.tprintf("%s: %s (%.0f%%)", weapon.part_kind_name(p.kind), p.bone, p.confidence * 100), SIZE_SMALL)
-			}
+	if session != nil {
+		if disclosure("weapon-size-section", "Scale", &s.size_closed) {
+			weapon_size_row(session)
+		}
+		if !weapon_source_docked() {
+			weapon_analysis(session)
 		}
 		weapon_checks(session)
+	}
+}
+
+@(private = "file")
+weapon_analysis :: proc(session: ^usecases.Weapon_Session) {
+	if disclosure("weapon-analysis", "Geometry", &app.weapon.analysis_closed) {
+		a := session.analysis
+		rows := [][]string {
+			{"Length", fmt.tprintf("%.1f in", weapon.analysis_length(a))},
+			{"Scale", fmt.tprintf("%.4g", a.scale)},
+			{"Triangles", fmt.tprintf("%d · %d weapon", weapon.triangle_count(a.asset.mesh), len(a.weapon_triangles))},
+			{"Bones", fmt.tprintf("%d · %d arms", len(a.asset.skeleton.bones), a.arm_count)},
+			{"Clips", fmt.tprint(len(a.asset.clips))},
+		}
+		key_values(rows, label_width = 68)
+		muted(a.orientation.reason, SIZE_SMALL)
+		for p in a.parts {
+			muted(fmt.tprintf("%s: %s (%.0f%%)", weapon.part_kind_name(p.kind), p.bone, p.confidence * 100), SIZE_SMALL)
+		}
 	}
 }
 
@@ -725,17 +787,16 @@ weapon_size_row :: proc(session: ^usecases.Weapon_Session) {
 		}
 	}
 	if column(SPACE_2) {
-		if panel_heading("Size") {}
 		if row(SPACE_2) {
 			label("Length", t.text_muted, SIZE_SMALL, wrap = .None)
 			typed, ok := strconv.parse_f32(strings.trim_space(field_text(&s.length)))
-			ok &&= typed >= 1 && typed <= 1000
-			if clay.UI()({layout = {sizing = {fixed(72), fit()}}}) {
-				if field("weapon-length", &s.length, "in", invalid = !ok) && ok && per_scale > 1e-6 {
+			if field("weapon-length", &s.length, "in", invalid = !ok || typed < 1 || typed > 1000, width = 72) {
+				typed, ok = strconv.parse_f32(strings.trim_space(field_text(&s.length)))
+				if ok && typed >= 1 && typed <= 1000 && per_scale > 1e-6 {
 					weapon_scale_set(setup, typed / per_scale)
 				}
 			}
-			label(fmt.tprintf("in, scale %.3g", setup.scale), t.text_muted, SIZE_SMALL, wrap = .None)
+			label(fmt.tprintf("in · %.3g×", setup.scale), t.text_muted, SIZE_SMALL, .Mono, .None)
 		}
 		// Half to twice the automatic size, even steps of size along it.
 		auto := a.auto_scale > 1e-6 ? a.auto_scale : 1
@@ -751,7 +812,7 @@ weapon_size_row :: proc(session: ^usecases.Weapon_Session) {
 			}
 		}
 		if setup.scale_manual {
-			muted(fmt.tprintf("Set by hand. Automatic: %.3g, %s.", a.auto_scale, a.auto_scale_reason), SIZE_SMALL)
+			muted(fmt.tprintf("Auto: %.3g · %s", a.auto_scale, a.auto_scale_reason), SIZE_SMALL)
 		} else {
 			muted(fmt.tprintf("Automatic: %s.", a.scale_reason), SIZE_SMALL)
 		}
@@ -761,7 +822,6 @@ weapon_size_row :: proc(session: ^usecases.Weapon_Session) {
 			setup.scale_fit = weapon.Scale_Fit(fit)
 			weapon_setup_changed()
 		}
-		muted("Real-world size gives the weapon a typical length for its type. Fit to character grows or shrinks that by how the character's hands compare with a real person's (the Human's): the Citizen's are bigger.", SIZE_SMALL)
 	}
 }
 
@@ -779,12 +839,26 @@ weapon_scale_set :: proc(setup: ^weapon.Weapon_Setup, scale: f32) {
 // Rows of choices, columns at a time, one of them chosen.
 @(private = "file")
 choice_grid :: proc(id: string, labels: []string, selected: ^int, columns: int) {
+	t := ui.theme
 	if column(SPACE_1) {
 		for first := 0; first < len(labels); first += columns {
-			last := min(first + columns, len(labels))
-			at := selected^ >= first && selected^ < last ? selected^ - first : -1
-			if segmented(fmt.tprintf("%s-%d", id, first), labels[first:last], &at) {
-				selected^ = first + at
+			if row(SPACE_1) {
+				for i in first ..< min(first + columns, len(labels)) {
+					cell := clay.ID(id, u32(i))
+					focused := focusable(cell)
+					if clicked(cell) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER) || key_pressed(sdl.K_SPACE)) {
+						selected^ = i
+						focus_on(cell)
+					}
+					on := i == selected^
+					if clay.UI(cell)({
+						layout = {sizing = {grow(), fixed(CONTROL_HEIGHT)}, childAlignment = {x = .Center, y = .Center}},
+						backgroundColor = on ? t.selection : (hovered(cell) ? t.hover : t.raised),
+						border = action_focus(focused),
+					}) {
+						label(labels[i], on ? t.text : t.text_muted, SIZE_SMALL, on ? .Semibold : .Regular, .None)
+					}
+				}
 			}
 		}
 	}
@@ -803,7 +877,7 @@ weapon_checks :: proc(session: ^usecases.Weapon_Session) {
 	}
 	divider()
 	if column(SPACE_2) {
-		if panel_heading("Checks") {}
+		section_label("Checks")
 		for c in session.checks {
 			g: Glyph
 			switch c.severity {
@@ -831,21 +905,28 @@ weapon_page_grip :: proc() {
 	t := ui.theme
 	session := weapon_session()
 	if session == nil {
-		muted("The grip shows once the weapon is read.")
+		muted("Open a model to edit the hand pose.")
 		return
 	}
 	setup := &session.setup
 	if column(SPACE_2) {
-		if panel_heading("Hands") {}
+		section_label("Hands")
 		body(presenters.weapon_grip_text(session))
-		muted("Drag the arrows in the third-person preview to move a hand along the weapon: red forward, green to the side, blue up. The hands are fitted again where you let go.", SIZE_SMALL)
+		muted("Drag the handles in third-person view.", SIZE_SMALL)
 	}
 	divider()
 	grip_row :: proc(name: string, g: weapon.Grip_Setup, source: string) {
 		t := ui.theme
 		if column(SPACE_1) {
-			label(name, t.text, SIZE_BODY, .Semibold, .None)
-			label(fmt.tprintf("at (%.1f, %.1f, %.1f) in, %s%s", g.contact.x, g.contact.y, g.contact.z, g.manual ? "placed by hand" : "found by the analysis", source != "" ? fmt.tprintf(", pose from %s", source) : ""), t.text_muted, SIZE_SMALL)
+			if row() {
+				label(name, t.text, SIZE_BODY, .Semibold, .None)
+				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+				muted(g.manual ? "Manual" : "Auto", SIZE_SMALL)
+			}
+			label(fmt.tprintf("%.1f   %.1f   %.1f in", g.contact.x, g.contact.y, g.contact.z), t.text_muted, SIZE_SMALL, .Mono, .None)
+			if source != "" {
+				muted(fmt.tprintf("Pose: %s", source), SIZE_SMALL)
+			}
 		}
 	}
 	grip_row("Firing hand", setup.primary, session.has_grip ? session.grip.right_source : "")
@@ -853,35 +934,128 @@ weapon_page_grip :: proc() {
 		grip_row("Support hand", sup, session.has_grip ? session.grip.left_source : "")
 	}
 	if row() {
+		label("Use support hand", t.text, wrap = .None)
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 		support := setup.use_support_hand
-		if checkbox("weapon-support", &support) {
+		if toggle("weapon-support", &support) {
 			setup.use_support_hand = support
 			weapon_setup_changed()
 		}
-		label("Support hand on the weapon", t.text, SIZE_SMALL, wrap = .None)
 	}
 	if row() {
+		label("Index finger on trigger", t.text, wrap = .None)
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 		trigger := setup.index_on_trigger
-		if checkbox("weapon-trigger", &trigger) {
+		if toggle("weapon-trigger", &trigger) {
 			setup.index_on_trigger = trigger
 			weapon_setup_changed()
 		}
-		label("Index finger on the trigger", t.text, SIZE_SMALL, wrap = .None)
 	}
-	divider()
-	weapon_offset_fields(setup)
-	divider()
 	manual := setup.primary.manual
 	if sup, has := setup.support.?; has {
 		manual ||= sup.manual
 	}
-	if button("weapon-grips-reset", "Reset grips to automatic", enabled = manual) {
+	if button("weapon-grips-reset", "Reset grips", enabled = manual) {
 		weapon_grips_reset()
 	}
+	divider()
+	weapon_offset_fields(setup)
 	if session.has_grip && len(session.grip.notes) > 0 {
 		divider()
 		for note in session.grip.notes {
 			muted(note, SIZE_SMALL)
+		}
+	}
+}
+
+// Keep the same filter and keyboard selection when the clip list moves
+// between the source dock and the Clips tab.
+@(private = "file")
+weapon_clip_browser :: proc(session: ^usecases.Weapon_Session, docked: bool) {
+	s := &app.weapon
+	t := ui.theme
+	clips := session.analysis.asset.clips
+	section_label("Source clips")
+	if len(clips) == 0 {
+		muted("No embedded clips.", SIZE_SMALL)
+		return
+	}
+	list := clay.ID("weapon-clips")
+	if ui.focus == clay.ID("weapon-clip-filter").id && key_pressed(sdl.K_ESCAPE) {
+		field_set(&s.clip_filter, "")
+		s.clip_selected = 0
+	}
+	if row() {
+		if field("weapon-clip-filter", &s.clip_filter, "Filter clips") {
+			s.clip_selected = 0
+			if data := clay.GetScrollContainerData(list); data.found {
+				data.scrollPosition.y = 0
+			}
+		}
+		if len(s.clip_filter.text) > 0 && link("weapon-clip-clear", "Clear", size = SIZE_SMALL) {
+			field_set(&s.clip_filter, "")
+			s.clip_selected = 0
+			focus_on(clay.ID("weapon-clip-filter"))
+		}
+	}
+	if s.clip_indices == nil {
+		s.clip_indices = make([dynamic]int, ui.ctx.allocator)
+	}
+	clear(&s.clip_indices)
+	filter := strings.to_lower(strings.trim_space(field_text(&s.clip_filter)), context.temp_allocator)
+	for c, i in clips {
+		if filter == "" || strings.contains(strings.to_lower(weapon.clip_label(c.name), context.temp_allocator), filter) {
+			append(&s.clip_indices, i)
+		}
+	}
+	if len(s.clip_indices) == 0 {
+		muted("No matching clips.", SIZE_SMALL)
+		return
+	}
+	s.clip_selected = clamp(s.clip_selected, 0, len(s.clip_indices) - 1)
+	if ui.focus == clay.ID("weapon-clip-filter").id && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER) || key_pressed(sdl.K_DOWN)) {
+		focus_on(list)
+	}
+	focused, changed := list_keys(list, &s.clip_selected, len(s.clip_indices))
+	selected := s.clip_indices[s.clip_selected]
+	if changed {
+		arm_reveal(list, clay.ID("weapon-clip", u32(selected)))
+	}
+	if focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER) || key_pressed(sdl.K_SPACE)) {
+		weapon_view_play(clips[selected].name)
+	}
+	if clay.UI(list)({
+		layout = {sizing = {grow(), docked ? grow() : clay.SizingFit({max = px(216)})}, layoutDirection = .TopToBottom},
+		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+	}) {
+		for i, at in s.clip_indices {
+			c := clips[i]
+			id := clay.ID("weapon-clip", u32(i))
+			if clicked(id) {
+				focus_on(list)
+				s.clip_selected = at
+				if ui.double {
+					weapon_view_play(c.name)
+				}
+			}
+			decl := list_row(id, s.clip_selected == at && focused)
+			decl.layout.padding = pad(SPACE_1, SPACE_1)
+			decl.layout.childGap = pxu(SPACE_1)
+			if clay.UI(id)(decl) {
+				cell := clay.ID("weapon-clip-name", u32(i))
+				if clay.UI(cell)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}, clip = {horizontal = true}}) {
+					name := weapon.clip_label(c.name)
+					shown := elide(name, .Mono, pxu(SIZE_SMALL), element_width(cell))
+					label(shown, t.text, SIZE_SMALL, .Mono, .None)
+					label(fmt.tprintf("%df · %.1f fps", weapon.frame_count(c), c.fps), t.text_muted, SIZE_SMALL, .Mono, .None)
+					if name != shown && hovered(cell) {
+						tooltip(name)
+					}
+				}
+				if link("weapon-clip-play", "Play", u32(i), size = SIZE_SMALL) {
+					weapon_view_play(c.name)
+				}
+			}
 		}
 	}
 }
@@ -891,19 +1065,23 @@ weapon_page_animations :: proc() {
 	t := ui.theme
 	session := weapon_session()
 	if session == nil {
-		muted("The clips show once the weapon is read.")
+		muted("Open a model to browse its animations.")
 		return
 	}
-	if column(SPACE_2) {
-		if panel_heading("Actions") {}
+	if !weapon_source_docked() {
+		weapon_clip_browser(session, false)
+		divider()
+	}
+	if column(SPACE_1) {
+		section_label("Actions")
 		rows := presenters.weapon_role_rows(&session.setup, context.temp_allocator)
 		if len(rows) == 0 {
 			muted("No clip plays an action: the weapon rests in its reference pose.", SIZE_SMALL)
 		}
 		for r in rows {
 			if row(SPACE_3) {
-				if clay.UI()({layout = {sizing = {fixed(120), fit()}}}) {
-					label(r[0], t.text_muted, SIZE_SMALL, wrap = .None)
+				if clay.UI()({layout = {sizing = {fixed(84), fit()}}}) {
+					label(r[0], t.text_muted, SIZE_SMALL)
 				}
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
 					label(r[1], t.text, SIZE_SMALL, .Mono)
@@ -913,23 +1091,7 @@ weapon_page_animations :: proc() {
 	}
 	divider()
 	if column(SPACE_2) {
-		if panel_heading("Clips in the file") {}
-		muted("Play one in the first-person preview.", SIZE_SMALL)
-		for c, i in session.analysis.asset.clips {
-			if row() {
-				frames := weapon.frame_count(c)
-				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-					label(fmt.tprintf("%s · %d frames, %.0f fps", weapon.clip_label(c.name), frames, c.fps), t.text, SIZE_SMALL, .Mono)
-				}
-				if link("weapon-clip-play", "Play", u32(i), size = SIZE_SMALL) {
-					weapon_view_play(c.name)
-				}
-			}
-		}
-	}
-	divider()
-	if column(SPACE_2) {
-		if panel_heading("Third person") {}
+		section_label("Third person")
 		label(fmt.tprintf("Stock animations: %s", weapon.stock_label(session.setup.stock_style)), t.text, SIZE_SMALL)
 		played := 0
 		for role in weapon.ROLES_ALL {
@@ -939,15 +1101,18 @@ weapon_page_animations :: proc() {
 			}
 		}
 		if played == 0 {
-			muted("The character's own holdtype animations play the actions; the support hand follows the weapon through the planned contacts.", SIZE_SMALL)
+			muted("Uses character holdtype animations.", SIZE_SMALL)
 		} else {
-			muted("Baked into the character's own model and graph: they play over its upper body while it holds the weapon, started by b_attack, b_reload and b_deploy.", SIZE_SMALL)
+			muted("Upper-body sequences: b_attack, b_reload, b_deploy.", SIZE_SMALL)
 		}
 		project := weapon_project()
 		if button("weapon-stock-download", app.weapon.stocking != nil ? "Downloading…" : "Download stock animations", enabled = project != "" && app.weapon.stocking == nil) {
 			job := job_new(.Weapon_Stock)
 			job.weapon.bake = {project = job_text(job, project)}
 			app.weapon.stocking = job_go(job)
+		}
+		if project == "" && link("weapon-stock-project", "Choose an export project…", size = SIZE_SMALL) {
+			dialog_open_folder(.Weapon_Project, field_text(&app.weapon.project))
 		}
 		if app.weapon.stock_note != "" {
 			muted(app.weapon.stock_note, SIZE_SMALL)
@@ -960,19 +1125,24 @@ weapon_page_materials :: proc() {
 	t := ui.theme
 	session := weapon_session()
 	if session == nil {
-		muted("The materials show once the weapon is read.")
+		muted("Open a model to inspect its materials.")
 		return
 	}
 	if column(SPACE_2) {
-		if panel_heading("Materials") {}
-		for m in session.materials.materials {
+		section_label("Materials")
+		if len(session.materials.materials) == 0 {
+			muted("No materials in this file.", SIZE_SMALL)
+		}
+		for m, i in session.materials.materials {
 			if column(SPACE_1) {
-				label(m.name, t.text, SIZE_SMALL, .Semibold, .None)
-				color := m.color_texture != "" ? filepath.base(m.color_texture) : "no colour texture"
-				label(color, m.color_texture != "" ? t.text_muted : t.warning, SIZE_SMALL, .Mono)
+				label(break_long_words(m.name, .Semibold, pxu(SIZE_BODY), px(248)), t.text, SIZE_BODY, .Semibold)
+				if m.color_texture != "" {
+					path_line(fmt.tprintf("weapon-color-%d", i), m.color_texture, t.text_muted)
+				} else {
+					label("No colour texture", t.warning, SIZE_SMALL)
+				}
 			}
 		}
-		muted("Each becomes a .vmat beside the model, its textures copied in; the previews draw them.", SIZE_SMALL)
 	}
 	notes := 0
 	for note in session.asset.notes {
@@ -983,7 +1153,7 @@ weapon_page_materials :: proc() {
 	if notes > 0 {
 		divider()
 		if column(SPACE_2) {
-			if panel_heading("Texture sets found") {}
+			section_label("Texture sets")
 			for note in session.asset.notes {
 				if strings.has_prefix(note, "Material ") {
 					muted(note, SIZE_SMALL)
@@ -998,50 +1168,40 @@ weapon_page_export :: proc() {
 	s := &app.weapon
 	t := ui.theme
 	if column(SPACE_2) {
-		if panel_heading("Project") {}
+		section_label("Project")
 		if row() {
 			if field("weapon-project", &s.project, "/path/to/project", path = true) {
 				gui_set(WEAPON_PROJECT_SETTING, field_text(&s.project))
 			}
-			if button("weapon-project-choose", "Choose folder…") {
+			if button("weapon-project-choose", "Browse…") {
 				dialog_open_folder(.Weapon_Project, field_text(&s.project))
 			}
 		}
-		label("Folder in the project's Assets", t.text_muted, SIZE_SMALL, wrap = .None)
+		label("Folder in Assets", t.text_muted, SIZE_SMALL, wrap = .None)
 		name := strings.trim_space(field_text(&s.name))
 		if name == "" && s.path != "" {
 			name = weapon.safe_name(s.path, context.temp_allocator)
 		}
 		_ = field("weapon-folder", &s.folder, fmt.tprintf("weapons/%s", weapon.engine_sequence(name, context.temp_allocator)), path = true)
-		muted("Bake writes the model and its materials, the action graph, the first-person viewmodel with its prefab, a prefab of the Citizen or the Human holding it, and the setup (.weapon.json) that a re-import keeps.", SIZE_SMALL)
+		muted("Bake writes the model, materials, graph and prefabs. Reimport uses the saved .weapon.json setup.", SIZE_SMALL)
+	}
+	job := s.baked
+	if job == nil {
+		return
 	}
 	divider()
 	if column(SPACE_2) {
-		if panel_heading("Bake") {}
-		blocked := weapon_blocked()
-		if row() {
-			if button("weapon-bake-export", s.baking != nil ? "Baking…" : "Bake", .Primary, enabled = blocked == "" && s.baking == nil) {
-				weapon_bake_start()
-			}
-			if blocked != "" {
-				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-					muted(blocked, SIZE_SMALL)
-				}
-			}
-		}
-		job := s.baked
-		switch {
-		case job == nil:
-		case !job.ok:
+		section_label("Output")
+		if !job.ok {
 			if banner(.Error) {
 				glyph(.Error)
 				banner_body("weapon-bake-error", job.error)
 			}
-		case:
+		} else {
 			b := &job.weapon.baked
 			if banner(.Success) {
 				glyph(.Success)
-				body(fmt.tprintf("Baked %s into %s.", presenters.plural(len(b.files), "file", "files"), b.folder))
+				banner_body("weapon-bake-result", fmt.tprintf("Baked %s into %s.", presenters.plural(len(b.files), "file", "files"), b.folder))
 			}
 			rows := [][]string{{"Model", b.model}, {"Viewmodel", b.fp_prefab}, {"Held", b.character_prefab}, {"Graph", b.graph}, {"Setup", b.setup}}
 			for r in rows {
@@ -1074,22 +1234,24 @@ weapon_offset_fields :: proc(setup: ^weapon.Weapon_Setup) {
 		}
 	}
 	names := [6]string{"X", "Y", "Z", "Pitch", "Yaw", "Roll"}
-	label("Weapon in the hand", t.text, SIZE_BODY, .Semibold, .None)
+	section_label("Offset")
 	changed := false
 	read: [6]f32
 	valid := true
 	for half in 0 ..< 2 {
-		if row(SPACE_2) {
+		if row(SPACE_1) {
 			for k in half * 3 ..< half * 3 + 3 {
-				label(names[k], t.text_muted, SIZE_SMALL, wrap = .None)
-				v, ok := strconv.parse_f32(strings.trim_space(field_text(&s.offset[k])))
-				read[k] = v
-				valid &&= ok
-				if clay.UI()({layout = {sizing = {fixed(56), fit()}}}) {
-					changed ||= field(fmt.tprintf("weapon-offset-%d", k), &s.offset[k], "0", invalid = !ok)
+				if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
+					label(fmt.tprintf("%s %s", names[k], half == 0 ? "in" : "°"), t.text_muted, SIZE_SMALL, wrap = .None)
+					v, ok := strconv.parse_f32(strings.trim_space(field_text(&s.offset[k])))
+					if field(fmt.tprintf("weapon-offset-%d", k), &s.offset[k], "0", invalid = !ok) {
+						changed = true
+						v, ok = strconv.parse_f32(strings.trim_space(field_text(&s.offset[k])))
+					}
+					read[k] = v
+					valid &&= ok
 				}
 			}
-			label(half == 0 ? "in" : "°", t.text_muted, SIZE_SMALL, wrap = .None)
 		}
 	}
 	if changed && valid {
@@ -1101,7 +1263,7 @@ weapon_offset_fields :: proc(setup: ^weapon.Weapon_Setup) {
 		weapon_setup_changed()
 	}
 	moved := usecases.weapon_offset_moved(setup.ik.weapon_offset)
-	if button("weapon-offset-reset", "Reset weapon to automatic", enabled = moved) {
+	if button("weapon-offset-reset", "Reset offset", enabled = moved) {
 		if session := weapon_session(); session != nil {
 			usecases.weapon_reseat(session, weapon.XFORM_IDENTITY)
 		}
@@ -1109,5 +1271,4 @@ weapon_offset_fields :: proc(setup: ^weapon.Weapon_Setup) {
 		s.offset_for = nil
 		weapon_setup_changed()
 	}
-	muted("Moves the weapon in the firing hand (or drag its arrows and rings in the third-person preview); both hands follow it. Bake writes it into the world model's place in the hand and the firing hand's reach in game.", SIZE_SMALL)
 }

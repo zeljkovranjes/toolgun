@@ -37,6 +37,8 @@ main :: proc() {
 	}
 	for &w, kind in windows {
 		w.kind = kind
+		w.pointer = {-1, -1}
+		w.graphite = kind == .Rigger || kind == .Retarget
 		w.ctx = context
 	}
 	ui = &windows[.Main]
@@ -84,6 +86,7 @@ main :: proc() {
 		usecases.ensure_project_routing(services)
 	}
 	app_start(services)
+	follow_theme()
 	shot_start()
 	session_start()
 	defer session_end()
@@ -106,7 +109,7 @@ main :: proc() {
 			got = sdl.WaitEvent(&event)
 		}
 		for &w in windows {
-			w.dirty ||= w.again || busy
+			w.dirty ||= w.again || w.busy
 			w.again = false
 		}
 		for ok := got; ok; ok = sdl.PollEvent(&event) {
@@ -229,6 +232,7 @@ window_close :: proc(kind: Window) {
 	sdl.DestroyWindow(w.window)
 	w.window, w.renderer, w.id = nil, nil, 0
 	w.down, w.pressed, w.released, w.dragging, w.focus = false, false, false, false, 0
+	w.scrubbing, w.work.editing = 0, 0
 	clear(&w.keys)
 }
 
@@ -295,6 +299,10 @@ handle_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
 			return false
 		}
 		window_close(w.kind)
+	case .WINDOW_MOUSE_LEAVE:
+		if !w.down {
+			w.pointer = {-1, -1}
+		}
 	case .MOUSE_MOTION:
 		w.pointer = {event.motion.x * w.density, event.motion.y * w.density}
 	case .MOUSE_BUTTON_DOWN:
@@ -329,13 +337,18 @@ handle_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
 	return true
 }
 
-// The theme follows the OS; unknown means dark (rule CC6).
-@(private = "file")
 follow_theme :: proc() {
-	theme := sdl.GetSystemTheme() == .LIGHT ? LIGHT : DARK
+	mode := gui_setting("theme")
+	theme := mode == "light" || mode == "system" && sdl.GetSystemTheme() == .LIGHT ? LIGHT : DARK
 	if shot.theme != nil {
 		theme = shot.theme.?
 	}
+	colorblind = gui_setting("colorblind") == "on"
+	if colorblind {
+		accessible_palette(&theme)
+	}
+	show_stats = gui_setting("viewport_stats") != "off"
+	show_emission = gui_setting("selection_emission") != "off"
 	for &w in windows {
 		w.theme = theme
 		w.dirty = true
@@ -381,38 +394,12 @@ window_frame :: proc(w: ^Ui) {
 	focus_frame_begin()
 	w.text_field = false
 	clay.BeginLayout()
-	switch w.kind {
-	case .Main:
-		app_frame()
-	case .Retarget:
-		retarget_frame()
-	case .Rigger:
-		rigger_frame()
-	case .Arm:
-		arm_frame()
-	case .Weapon:
-		weapon_frame()
-	case .Ragdoll:
-		ragdoll_frame()
-	case .Lod:
-		lod_frame()
-	case .Material:
-		material_frame()
-	case .Unity:
-		unity_frame()
-	case .Unreal:
-		unreal_frame()
-	case .Godot:
-		godot_frame()
-	case .Asset_Check:
-		asset_check_frame()
-	case .Shader:
-		shader_frame()
-	case .Face:
-		face_frame()
-	}
+	workspace_frame(delta)
 	commands := clay.EndLayout(delta)
 	focus_frame_end()
+	if !w.down {
+		w.scrubbing = 0
+	}
 	// A frame can close its own window.
 	if w.window == nil {
 		return
@@ -442,6 +429,39 @@ window_frame :: proc(w: ^Ui) {
 	w.pressed, w.released, w.wheel = false, false, {}
 	clear(&w.keys)
 	strings.builder_reset(&w.typed)
+}
+
+window_content :: proc() {
+	switch ui.kind {
+	case .Main:
+		app_frame()
+	case .Retarget:
+		retarget_frame()
+	case .Rigger:
+		rigger_frame()
+	case .Arm:
+		arm_frame()
+	case .Weapon:
+		weapon_frame()
+	case .Ragdoll:
+		ragdoll_frame()
+	case .Lod:
+		lod_frame()
+	case .Material:
+		material_frame()
+	case .Unity:
+		unity_frame()
+	case .Unreal:
+		unreal_frame()
+	case .Godot:
+		godot_frame()
+	case .Asset_Check:
+		asset_check_frame()
+	case .Shader:
+		shader_frame()
+	case .Face:
+		face_frame()
+	}
 }
 
 @(private = "file")

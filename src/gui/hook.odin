@@ -4,14 +4,17 @@ import "core:fmt"
 import "core:strings"
 
 import "../presenters"
+import clay "../vendor/clay"
 
 // toolgun's hook in s&box, on the Install screen: on or off, where it goes in,
 // and what it last did.
 Hook_State :: struct {
-	shown:   ^Job,
-	job:     ^Job,
-	message: string,
-	failed:  bool,
+	shown:        ^Job,
+	job:          ^Job,
+	message:      string,
+	failed:       bool,
+	show_options: bool,
+	show_log:     bool,
 }
 
 hook_refresh :: proc() {
@@ -55,62 +58,70 @@ hook_section :: proc() {
 	if s.shown == nil {
 		hook_refresh()
 		if column(SPACE_2) {
-			heading("toolgun in s&box")
+			section_label("Editor hook")
 			muted("Looking at the hook…")
 		}
 		return
 	}
 	status := s.shown.hook
-	steam_options := false
 	steam_stale := false
 	for launch in status.launches {
-		steam_options ||= launch.hooked != status.enabled
-		steam_stale ||= status.enabled && !launch.up_to_date
+		steam_stale ||= status.enabled && (!launch.hooked || !launch.up_to_date)
 	}
 	busy := s.job != nil
 
 	if column(SPACE_2) {
-		heading("toolgun in s&box")
-		body("When the hook is on, s&box's editor loads toolgun as a project opens; it speeds up loads, keeps hot-reload memory flat, and adds toolgun's button and MCP tools. It changes s&box in memory only: turned off, s&box starts as shipped.")
-		rows := make([dynamic][]string, context.temp_allocator)
-		append(&rows, presenters.row("hook", status.enabled ? "on" : "off"))
-		append(&rows, presenters.row("file", status.installed ? status.path : fmt.tprintf("%s (not there yet)", status.path)))
-		for launch in status.launches {
-			name := presenters.hook_launch_name(launch)
-			append(&rows, presenters.row(name, launch.options != "" ? launch.options : "(Steam's default)"))
-		}
-		key_values(rows[:], label_width = 120)
-
-		// Steam rewrites its launch options when it exits, so it is restarted to change them.
-		restart := steam_options || steam_stale || len(status.launches) > 0 && status.steam_running
+		// Steam rewrites launch options on exit. Say so before offering a
+		// change that requires restarting it.
+		restart := status.steam_running && len(status.launches) > 0
 		if row() {
-			if status.enabled {
-				if steam_stale {
-					if button("hook-update-steam", status.steam_running ? "Update Steam launch options (restarts Steam)" : "Update Steam launch options", .Primary, !busy) {
-						hook_turn(true, true)
-					}
-				}
-				if button("hook-off", restart && status.steam_running ? "Turn off (restarts Steam)" : "Turn off", enabled = !busy) {
-					hook_turn(false, true)
-				}
-			} else {
-				if button("hook-on", restart && status.steam_running ? "Turn on (restarts Steam)" : "Turn on", .Primary, !busy) {
+			section_label("Editor hook")
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+			if busy {
+				muted("Applying…", SIZE_SMALL)
+			} else if restart {
+				label("Changing this restarts Steam", t.warning, SIZE_SMALL)
+			}
+			heading(status.enabled ? "On" : "Off")
+			enabled := status.enabled
+			if toggle(enabled ? "hook-off" : "hook-on", &enabled, !busy) {
+				hook_turn(enabled, true)
+			}
+		}
+		muted("Load toolgun when a project opens for faster loads, hot reload, the editor button and MCP tools. The hook changes s&box in memory only.", SIZE_SMALL)
+		if steam_stale {
+			if row() {
+				glyph(.Warning)
+				body("Steam launch options are out of date.")
+				if button("hook-update-steam", "Update options", .Primary, !busy) {
 					hook_turn(true, true)
 				}
 			}
-			if busy {
-				muted("Working…")
-			}
 		}
 		if s.message != "" {
-			label(s.message, s.failed ? t.error : t.text_muted, SIZE_SMALL)
+			label(break_long_words(s.message, .Regular, pxu(SIZE_SMALL), px(main_content_width())), s.failed ? t.error : t.text_muted, SIZE_SMALL)
 		}
-		if status.log != "" {
-			lines := strings.split_lines(strings.trim_space(status.log), context.temp_allocator)
-			muted("Latest from the hook", SIZE_SMALL)
-			for line in lines[max(0, len(lines) - 6):] {
-				label(line, t.text_muted, SIZE_SMALL, .Mono)
+		options_closed := !s.show_options
+		if disclosure("hook-options", "Hook file and Steam launch options", &options_closed) {
+			rows := make([dynamic][]string, context.temp_allocator)
+			append(&rows, presenters.row("file", status.installed ? status.path : fmt.tprintf("%s (not installed)", status.path)))
+			for launch in status.launches {
+				append(&rows, presenters.row(presenters.hook_launch_name(launch), launch.options != "" ? launch.options : "(Steam's default)"))
 			}
+			main_details(rows[:], label_width = 120)
+		}
+		s.show_options = !options_closed
+		if status.log != "" {
+			log_closed := !s.show_log
+			if disclosure("hook-log", "Latest hook activity", &log_closed) {
+				lines := strings.split_lines(strings.trim_space(status.log), context.temp_allocator)
+				if column(SPACE_1) {
+					for line in lines[max(0, len(lines) - 6):] {
+						label(break_long_words(line, .Mono, pxu(SIZE_SMALL), px(main_content_width())), t.text_muted, SIZE_SMALL, .Mono)
+					}
+				}
+			}
+			s.show_log = !log_closed
 		}
 		command_line("hook-command", presenters.toolgun_command("hook", status.enabled ? "off" : "on", "--restart-steam"))
 	}

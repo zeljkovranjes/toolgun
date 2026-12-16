@@ -11,40 +11,6 @@ import "../domain"
 @(private = "file")
 reach_split: [2]bool
 
-// Sets the reach fields from the options.
-reach_fields_reset :: proc() {
-	s := &app.retarget
-	r := s.options.reach
-	values := [?]struct {
-		which: Number_Option,
-		value: f32,
-	} {
-		{.Reach_Strength, r.strength},
-		{.Reach_Travel_Multiplier, r.travel_multiplier},
-		{.Reach_Hip_Offset, r.hip_offset},
-		{.Reach_Foot_Position, r.feet[0].position},
-		{.Reach_Foot_Rotation, r.feet[0].rotation},
-		{.Reach_Foot_Position_R, r.feet[1].position},
-		{.Reach_Foot_Rotation_R, r.feet[1].rotation},
-		{.Reach_Hand_Position, r.hands[0].position},
-		{.Reach_Hand_Rotation, r.hands[0].rotation},
-		{.Reach_Hand_Position_R, r.hands[1].position},
-		{.Reach_Hand_Rotation_R, r.hands[1].rotation},
-		{.Reach_Knee_Extension, r.knee_extension},
-		{.Reach_Knee_Bend, r.knee_bend},
-		{.Reach_Foot_Stiffness, r.foot_stiffness},
-		{.Reach_Source_Floor_Offset, r.source_floor_offset},
-		{.Reach_Target_Floor_Offset, r.target_floor_offset},
-		{.Reach_Heel_Up, r.heel_marker.y},
-		{.Reach_Heel_Forward, r.heel_marker.z},
-		{.Reach_Ball_Up, r.ball_marker.y},
-		{.Reach_Ball_Forward, r.ball_marker.z},
-	}
-	for v in values {
-		field_set(&s.option_fields[v.which], fmt.tprintf("%g", v.value))
-	}
-}
-
 // Limb reach's settings, live: each change remakes the Target preview.
 reach_options :: proc() {
 	t := ui.theme
@@ -54,7 +20,7 @@ reach_options :: proc() {
 
 	if row() {
 		option_label("Limb reach", true)
-		if checkbox("retarget-reach", &on) {
+		if toggle("retarget-reach", &on) {
 			if on {
 				s.options.passes += {.Reach}
 			} else {
@@ -62,7 +28,6 @@ reach_options :: proc() {
 			}
 			options_changed()
 		}
-		label("Solve the limbs as the Toyxyz Blender Retargeter does", t.text, SIZE_SMALL)
 	}
 	option_help("After the baseline, for two humanoids: the hips travel by the ratio of leg spans, each ankle follows the source's path scaled to the target, heel and ball markers stay above the floor, and the wrists can follow the source's.")
 	if !on {
@@ -78,7 +43,7 @@ reach_options :: proc() {
 	if row() {
 		option_label("Root travel", true)
 		travel := int(r.travel)
-		if segmented("retarget-reach-travel", {"Leg spans", "Source distance"}, &travel) {
+		if segmented("retarget-reach-travel", {"Leg spans", "Source"}, &travel) {
 			r.travel = domain.Travel_Mode(travel)
 			options_changed()
 		}
@@ -113,7 +78,7 @@ reach_options :: proc() {
 					options_changed()
 				}
 			}
-			label("Separate left and right", t.text, SIZE_SMALL)
+			label("Separate sides", t.text, SIZE_SMALL)
 		}
 		sides := reach_split[k] ? 2 : 1
 		for side in 0 ..< sides {
@@ -136,7 +101,7 @@ reach_options :: proc() {
 	if row() {
 		option_label("Wrist goal", true)
 		mode := int(r.hand_mode)
-		if segmented("retarget-reach-hand-mode", {"From the chest", "Calibrated"}, &mode) {
+		if segmented("retarget-reach-hand-mode", {"Chest", "Calibrated"}, &mode) {
 			r.hand_mode = domain.Hand_Reach_Mode(mode)
 			options_changed()
 		}
@@ -146,7 +111,7 @@ reach_options :: proc() {
 	if row() {
 		option_label("Ankle solver", true)
 		solver := r.staged ? 0 : 1
-		if segmented("retarget-reach-solver", {"Staged", "Two-bone fit"}, &solver) {
+		if segmented("retarget-reach-solver", {"Staged", "Two-bone"}, &solver) {
 			r.staged = solver == 0
 			options_changed()
 		}
@@ -165,10 +130,9 @@ reach_options :: proc() {
 
 	if row() {
 		option_label("Floor contact", true)
-		if checkbox("retarget-reach-floor", &r.floor_contact) {
+		if toggle("retarget-reach-floor", &r.floor_contact) {
 			options_changed()
 		}
-		label("No heel or ball below the floor", t.text, SIZE_SMALL)
 	}
 	if row() {
 		option_label("Contact stiffness", r.floor_contact)
@@ -189,7 +153,7 @@ reach_options :: proc() {
 		if row() {
 			option_label(floor.name, true)
 			mode := int(floor.mode^)
-			if segmented(floor.id, {"Under the soles", "Origin"}, &mode) {
+			if segmented(floor.id, {"Soles", "Origin"}, &mode) {
 				floor.mode^ = domain.Floor_Mode(mode)
 				options_changed()
 			}

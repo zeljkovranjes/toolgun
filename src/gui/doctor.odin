@@ -1,7 +1,6 @@
 package main
 
 import "core:fmt"
-import "core:path/filepath"
 import "core:slice"
 
 import "../domain"
@@ -131,7 +130,7 @@ doctor_move_view :: proc() {
 		return
 	}
 	if column(SPACE_2) {
-		heading("Move the project to a fast disk")
+		section_label("Move project to a fast disk")
 		if s.move_plan != nil {
 			if !job_done(s.move_plan) {
 				muted("Looking at the project, the disk it goes to and who has files open in it…")
@@ -139,10 +138,10 @@ doctor_move_view :: proc() {
 			}
 			plan := s.move_plan.move_plan
 			for line in usecases.move_plan_lines(plan, s.move_plan.move, context.temp_allocator) {
-				body(line)
+				body(break_long_words(line, .Regular, pxu(SIZE_BODY), px(main_content_width())))
 			}
 			if plan.problem != "" {
-				severity(.Error, plan.problem)
+				problem_line(plan.problem)
 			}
 			command_line("doctor-move-command", presenters.toolgun_command("project", "move", plan.project))
 			if row() {
@@ -162,7 +161,7 @@ doctor_move_view :: proc() {
 		case job.ok:
 			severity(.Success, "Moved: the old path links to the new folder")
 		case:
-			severity(.Error, job.error)
+			problem_line(job.error)
 		}
 		console_view(job, "doctor-move-console", &s.unpinned)
 		if job_done(job) {
@@ -184,70 +183,86 @@ doctor_screen :: proc() {
 	t := ui.theme
 	waiting := s.full != nil && !job_done(s.full)
 
-	if row() {
-		title("Doctor")
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		has_report := s.shown != nil
-		if button("doctor-copy", "Copy report", .Primary, has_report) {
-			copy_text(presenters.report_text(s.shown.report, s.shown.problems))
-			s.copied = "Copied the report as toolgun doctor prints it."
+	if column(SPACE_1) {
+		if row() {
+			title("Doctor")
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+			has_report := s.shown != nil
+			if button("doctor-copy", "Copy report", enabled = has_report) {
+				copy_text(presenters.report_text(s.shown.report, s.shown.problems))
+				s.copied = "Report copied"
+			}
+			if button("doctor-json", "Copy JSON", enabled = has_report) {
+				copy_text(jsondoc.to_string(presenters.report_json(s.shown.report, s.shown.problems), context.temp_allocator))
+				s.copied = "JSON copied"
+			}
+			if button("doctor-again", "Check again", .Primary, !waiting && !s.pending) {
+				doctor_run()
+			}
 		}
-		if button("doctor-json", "Copy as JSON", enabled = has_report) {
-			copy_text(jsondoc.to_string(presenters.report_json(s.shown.report, s.shown.problems), context.temp_allocator))
-			s.copied = "Copied the report as toolgun doctor --json prints it."
+		if row() {
+			muted(fmt.tprintf("toolgun %s, Odin %s", presenters.VERSION, ODIN_VERSION), SIZE_SMALL)
+			if s.copied != "" {
+				severity(.Success, s.copied, SIZE_SMALL)
+			}
 		}
-		if button("doctor-again", "Check again", enabled = !waiting) {
-			doctor_run()
-		}
-	}
-	muted(fmt.tprintf("toolgun %s, Odin %s", presenters.VERSION, ODIN_VERSION), SIZE_SMALL)
-	command_line("doctor-command", presenters.toolgun_command("doctor"))
-	if s.copied != "" {
-		muted(s.copied)
+		command_line("doctor-command", presenters.toolgun_command("doctor"))
 	}
 
 	if s.shown == nil {
-		muted("Looking at the machine and the install…")
+		muted("Checking the system and s&box install…")
 		return
 	}
 	report := s.shown.report
 	problems := s.shown.problems
-
 	// Problems first (rule DR1).
 	if column(SPACE_2) {
 		if len(problems) == 0 && !waiting {
 			severity(.Success, "No problems found")
 		} else if len(problems) > 0 {
-			heading(fmt.tprintf("Problems (%d)", len(problems)))
+			section_label(fmt.tprintf("Problems (%d)", len(problems)))
 		}
 		for problem, i in problems {
-			if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_3), childAlignment = {y = .Top}}}) {
-				severity(problem.severity == .Error ? .Error : .Warning, presenters.severity_word(problem.severity))
-				if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom, childGap = pxu(SPACE_1)}}) {
-					body(problem.message)
-					muted(problem.hint, SIZE_SMALL)
+			if clay.UI()({
+				layout = {sizing = {grow(), fit()}, padding = {top = pxu(SPACE_2)}, childGap = pxu(SPACE_3)},
+				border = {color = t.divider, width = {top = 1}},
+			}) {
+				if clay.UI()({layout = {sizing = {fixed(80), fit()}}}) {
+					severity(problem.severity == .Error ? .Error : .Warning, presenters.severity_word(problem.severity), SIZE_SMALL)
 				}
-				#partial switch problem.kind {
-				case .No_Install:
-					if button("doctor-setup", "Set up s&box…", .Primary, index = u32(i)) {
-						setup_open(.Steam)
+				room := px(main_content_width() - 96)
+				if column(SPACE_1) {
+					body(break_long_words(problem.message, .Regular, pxu(SIZE_BODY), room))
+					if problem.hint != "" {
+						muted(break_long_words(problem.hint, .Regular, pxu(SIZE_SMALL), room), SIZE_SMALL)
 					}
-					if button("doctor-install", "Open Install", index = u32(i)) {
-						go(.Install)
-					}
-				case .Passed_Over:
-					if button("doctor-install", "Open Install", index = u32(i)) {
-						go(.Install)
-					}
-				case .Setup:
-					if button("doctor-fix", "Fix…", index = u32(i)) {
-						setup_open(.Fix)
-					}
-					if problem.step == .Slow_Mount {
-						for path, k in problem.paths {
-							if button("doctor-move", fmt.tprintf("Move %s…", filepath.base(path)), enabled = s.moving == nil || job_done(s.moving), index = u32(i * 64 + k)) {
-								doctor_move_plan(path)
+					#partial switch problem.kind {
+					case .No_Install, .Passed_Over:
+						if row() {
+							if problem.kind == .No_Install && button("doctor-setup", "Set up s&box…", .Primary, index = u32(i)) {
+								setup_open(.Steam)
 							}
+							if button("doctor-install", "Open Install", index = u32(i)) {
+								go(.Install)
+							}
+						}
+					case .Setup:
+						if button("doctor-fix", "Fix…", index = u32(i)) {
+							setup_open(.Fix)
+						}
+						if problem.step == .Slow_Mount {
+							for path, k in problem.paths {
+								if row() {
+									if button("doctor-move", "Move…", enabled = s.moving == nil || job_done(s.moving), index = u32(i * 64 + k)) {
+										doctor_move_plan(path)
+									}
+									label(break_long_words(path, .Mono, pxu(SIZE_SMALL), room - px(88)), t.text_muted, SIZE_SMALL, .Mono)
+								}
+							}
+						}
+					case .Steam_Update, .Releases_Behind, .Checkout_Behind:
+						if button("doctor-update", "Update…", index = u32(i)) {
+							update_open()
 						}
 					}
 				}
@@ -258,24 +273,13 @@ doctor_screen :: proc() {
 
 	for section in presenters.report_sections(report) {
 		if column(SPACE_2) {
-			heading(section.title)
-			key_values(section.rows)
-		}
-	}
-	if _, has_engine := report.engine.?; !has_engine {
-		if column(SPACE_2) {
-			heading("s&box")
-			if row() {
-				body("No s&box install found")
-				if button("doctor-open-install", "Open Install") {
-					go(.Install)
-				}
-			}
+			section_label(section.title)
+			main_details(section.rows)
 		}
 	}
 	if waiting {
 		if column(SPACE_2) {
-			heading("Upstream, " + domain.UPSTREAM_REPOSITORY)
+			section_label("Upstream, " + domain.UPSTREAM_REPOSITORY)
 			if row() {
 				label("Asking GitHub…", t.text_muted)
 				if button("doctor-cancel", "Cancel") {

@@ -143,7 +143,11 @@ weapon_view_panel :: proc(delta: f32) {
 		wv.time += delta
 		windows[.Weapon].again = true
 	}
-	if clay.UI(clay.ID("weapon-view"))({layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_3), layoutDirection = .TopToBottom}}) {
+	if clay.UI(clay.ID("weapon-view"))({layout = {sizing = {grow(), grow()}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
+		if weapon_session() == nil {
+			weapon_canvas()
+			return
+		}
 		if row(SPACE_3) {
 			heading("Preview")
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
@@ -154,7 +158,7 @@ weapon_view_panel :: proc(delta: f32) {
 		} else if Weapon_Page(app.weapon.page) == .Grip {
 			if row(SPACE_2) {
 				label("Drag", ui.theme.text, SIZE_SMALL, .Semibold, .None)
-				_ = segmented("weapon-grip-mode", {"Moves a hand", "Moves the weapon", "Turns the weapon"}, &wv.grip_mode)
+				_ = segmented("weapon-grip-mode", {"Move hand", "Move model", "Rotate model"}, &wv.grip_mode)
 			}
 		}
 		weapon_canvas()
@@ -181,24 +185,34 @@ weapon_eye_toolbar :: proc() {
 		}
 	}
 	names := [Weapon_Eye_Field]string{.X = "X", .Y = "Y", .Z = "Z", .Pitch = "Pitch", .Yaw = "Yaw", .Roll = "Roll", .Fov = "FOV"}
+	angles :: proc(s: ^Weapon_State, names: [Weapon_Eye_Field]string) {
+		for k in Weapon_Eye_Field.Pitch ..= Weapon_Eye_Field.Roll {
+			eye_field("weapon-eye", &s.eye[k], names[k], u32(k))
+		}
+		label("°", ui.theme.text_muted, SIZE_SMALL, wrap = .None)
+	}
+	compact := workspace_width() - (weapon_source_docked() ? 240 : 0) < 920
 	if row(SPACE_2) {
 		label("Eye", t.text, SIZE_SMALL, .Semibold, .None)
 		for k in Weapon_Eye_Field.X ..= Weapon_Eye_Field.Z {
 			eye_field("weapon-eye", &s.eye[k], names[k], u32(k))
 		}
 		label("in", t.text_muted, SIZE_SMALL, wrap = .None)
-		if clay.UI()({layout = {sizing = {fixed(px(SPACE_2)), fit()}}}) {}
-		for k in Weapon_Eye_Field.Pitch ..= Weapon_Eye_Field.Roll {
-			eye_field("weapon-eye", &s.eye[k], names[k], u32(k))
+		if !compact {
+			angles(s, names)
 		}
-		label("°", t.text_muted, SIZE_SMALL, wrap = .None)
+	}
+	if compact {
+		if row(SPACE_2) {
+			angles(s, names)
+		}
 	}
 	if row(SPACE_2) {
 		eye_field("weapon-eye", &s.eye[.Fov], names[.Fov], u32(Weapon_Eye_Field.Fov))
 		label("° across", t.text_muted, SIZE_SMALL, wrap = .None)
 		_ = segmented("weapon-eye-mode", {"Drag turns", "Drag moves"}, &wv.eye_mode)
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		if button("weapon-eye-reset", "Reset to automatic", enabled = s.eye_manual || s.fov_manual) {
+		if button("weapon-eye-reset", compact ? "Reset" : "Reset to automatic", enabled = s.eye_manual || s.fov_manual) {
 			weapon_eye_reset()
 		}
 	}
@@ -347,8 +361,6 @@ weapon_canvas :: proc() {
 	if clay.UI(clay.ID("weapon-viewport"))({
 		layout = {sizing = {grow(), grow()}},
 		backgroundColor = t.viewport,
-		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-		border = {color = t.border, width = clay.BorderOutside(1)},
 		clip = {horizontal = true, vertical = true},
 	}) {
 		if clay.UI(canvas)({layout = {sizing = {grow(), grow()}}, custom = {customData = draw}}) {
@@ -367,9 +379,12 @@ weapon_canvas :: proc() {
 				text = "No grip was found, so the weapon is not held."
 			}
 			if text != "" {
-				if clay.UI()({layout = {sizing = {clay.SizingFit({max = px(520)}), fit()}, padding = pad(SPACE_3, SPACE_2)}, floating = {attachTo = .Parent, attachment = {element = .CenterCenter, parent = .CenterCenter}}, backgroundColor = t.raised, cornerRadius = clay.CornerRadiusAll(px(CORNER))}) {
-					label(text, t.text, SIZE_BODY)
+				if clay.UI()({layout = {sizing = {clay.SizingFit({max = px(min(520, workspace_width() - 328))}), fit()}, padding = pad(SPACE_3, SPACE_2)}, floating = {attachTo = .Parent, attachment = {element = .CenterCenter, parent = .CenterCenter}}}) {
+					muted(text)
 				}
+			}
+			if session == nil {
+				return
 			}
 			hint := "Drag to orbit · wheel to zoom"
 			switch {
@@ -402,10 +417,10 @@ weapon_view_legend :: proc() {
 				if button("weapon-view-play", wv.playing ? "Pause" : "Play", enabled = len(clips) > 0) {
 					wv.playing = !wv.playing
 				}
-				label(name != "" ? weapon.clip_label(name) : "rest pose", t.text_muted, SIZE_SMALL, .Mono, .None)
+				label(elide(name != "" ? weapon.clip_label(name) : "rest pose", .Mono, pxu(SIZE_SMALL), px(144)), t.text_muted, SIZE_SMALL, .Mono, .None)
 			}
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			label("The frame is the 16:9 screen the viewmodel is baked for.", t.text_muted, SIZE_SMALL, wrap = .None)
+			label("16:9", t.text_muted, SIZE_SMALL, .Mono, .None)
 		} else {
 			// The weapon's clips play in the hands while the grip is
 			// adjusted: its parts move as the world model's do in game.
@@ -425,9 +440,17 @@ weapon_view_legend :: proc() {
 					wv.clip = strings.clone(clips[next].name, ui.ctx.allocator)
 					wv.time = 0
 				}
-				label(name != "" ? weapon.clip_label(name) : "rest pose", t.text_muted, SIZE_SMALL, .Mono, .None)
+				label(elide(name != "" ? weapon.clip_label(name) : "rest pose", .Mono, pxu(SIZE_SMALL), px(144)), t.text_muted, SIZE_SMALL, .Mono, .None)
 			}
-			if Weapon_Page(app.weapon.page) == .Grip {
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+			if link("weapon-view-reset", "Reset view", size = SIZE_SMALL) {
+				weapon_view_reset()
+			}
+		}
+	}
+	if wv.first == 1 {
+		if Weapon_Page(app.weapon.page) == .Grip {
+			if row(SPACE_1) {
 				swatch(t.accent_text, "Firing hand")
 				if wv.grip_mode == 0 {
 					swatch(t.warning, "Support hand")
@@ -436,13 +459,9 @@ weapon_view_legend :: proc() {
 				swatch(t.success, "Side")
 				swatch(t.info, "Up")
 			}
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			if s := app.weapon.shown; s != nil && s.ok && s.weapon.preview.character_note != "" {
-				label(s.weapon.preview.character_note, t.text_muted, SIZE_SMALL)
-			}
-			if link("weapon-view-reset", "Reset view", size = SIZE_SMALL) {
-				weapon_view_reset()
-			}
+		}
+		if s := app.weapon.shown; s != nil && s.ok && s.weapon.preview.character_note != "" {
+			muted(s.weapon.preview.character_note, SIZE_SMALL)
 		}
 	}
 }
@@ -850,18 +869,16 @@ weapon_view_draw :: proc(box: clay.BoundingBox, _: Weapon_View_Draw) {
 			}
 			view_skin(view)
 			first := i32(len(b.screen))
-			light := linalg.normalize(c.fwd - c.up * 0.3 + c.left * 0.2)
 			grey := [4]f32{srgb_to_linear(f32(t.mesh.r) / 255), srgb_to_linear(f32(t.mesh.g) / 255), srgb_to_linear(f32(t.mesh.b) / 255), 1}
 			for position, i in view.positions {
 				screen, z, visible := project3(c, position)
 				append(&b.screen, [3]f32{screen.x - c.frame.x, screen.y - c.frame.y, visible ? 1 / z : -1})
 				append(&b.uv, view.uvs[i])
-				shade := 0.35 + 0.65 * abs(linalg.dot(view.normals[i], light))
 				tint := view.tints[i]
 				if tint.r < 0 {
 					tint = grey
 				}
-				append(&b.color, [4]f32{tint.r * shade, tint.g * shade, tint.b * shade, tint.a})
+				append(&b.color, studio_two_sided(view.normals[i], c.left, c.up, c.fwd, tint))
 			}
 			for tri, k in view.triangles {
 				if b.screen[first + tri[0]].z < 0 || b.screen[first + tri[1]].z < 0 || b.screen[first + tri[2]].z < 0 {
@@ -888,6 +905,8 @@ weapon_view_draw :: proc(box: clay.BoundingBox, _: Weapon_View_Draw) {
 		}
 	}
 	weapon_rasterize(c.frame, &b, materials[:])
+	studio_axes(box, {-c.left, c.up, -c.fwd})
+	studio_mesh_stats(box, len(b.triangles))
 	if wv.first == 1 && Weapon_Page(s.page) == .Grip {
 		if wv.grip_mode == 0 {
 			weapon_draw_grips(c, session)
@@ -910,7 +929,6 @@ weapon_view_draw :: proc(box: clay.BoundingBox, _: Weapon_View_Draw) {
 // lit flat and textured by the scene material each names.
 @(private = "file")
 add_tri_mesh :: proc(b: ^Batch, c: Camera3, mesh: ^weapon.Tri_Mesh, triangles: []int, positions: [][3]f32, plain: u16, t: Palette) {
-	light := linalg.normalize(c.fwd - c.up * 0.3 + c.left * 0.2)
 	grey := [4]f32{srgb_to_linear(f32(t.border_strong.r) / 255), srgb_to_linear(f32(t.border_strong.g) / 255), srgb_to_linear(f32(t.border_strong.b) / 255), 1}
 	for tri in triangles {
 		corners: [3][3]f32
@@ -926,7 +944,6 @@ add_tri_mesh :: proc(b: ^Batch, c: Camera3, mesh: ^weapon.Tri_Mesh, triangles: [
 			continue
 		}
 		n := linalg.normalize0(linalg.cross(corners[1] - corners[0], corners[2] - corners[0]))
-		shade := 0.35 + 0.65 * abs(linalg.dot(n, light))
 		material := plain
 		textured := false
 		if mesh.triangle_material != nil {
@@ -935,7 +952,7 @@ add_tri_mesh :: proc(b: ^Batch, c: Camera3, mesh: ^weapon.Tri_Mesh, triangles: [
 				textured = wv.materials[m].texture != nil
 			}
 		}
-		color := textured ? [4]f32{shade, shade, shade, 1} : [4]f32{grey.r * shade, grey.g * shade, grey.b * shade, 1}
+		color := studio_two_sided(n, c.left, c.up, c.fwd, textured ? [4]f32{1, 1, 1, 1} : grey)
 		first := i32(len(b.screen))
 		for k in 0 ..< 3 {
 			append(&b.screen, screens[k])
@@ -974,6 +991,7 @@ weapon_rasterize :: proc(frame: clay.BoundingBox, b: ^Batch, materials: []raster
 		raster.pool_init(&raster_pool.pool)
 		raster_pool.started = true
 	}
+	wv.target.wire = ui.wireframe ? 0.6 * ui.scale : 0
 	raster.draw(&raster_pool.pool, wv.target, {screen = b.screen[:], uv = b.uv[:], color = b.color[:], triangles = b.triangles[:], material = b.material[:], materials = materials})
 	_ = sdl.UpdateTexture(wv.texture, nil, raw_data(wv.target.color), i32(width * 4))
 	destination := sdl.FRect{frame.x, frame.y, f32(width), f32(height)}

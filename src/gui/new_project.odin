@@ -115,35 +115,65 @@ new_project_screen :: proc() {
 		go(app.back)
 		return
 	}
-	title("New project")
-	if !has_engine {
-		if row() {
-			body("Making a project needs an s&box install, for its templates.")
+	if column(SPACE_1) {
+		title("New project")
+		if !has_engine {
+			body("Choose an s&box install to load project templates.")
 			if button("new-install", "Open Install", .Primary) {
 				go(.Install)
 			}
+			return
 		}
-		return
+		if row() {
+			muted("Templates from", SIZE_SMALL)
+			path_line("new-engine", engine.path, t.text_muted)
+		}
 	}
-	label(fmt.tprintf("Templates from %s", engine.path), t.text_muted, SIZE_SMALL, .Mono)
 	if s.templates == nil {
-		muted("Reading the install's templates…")
+		muted("Reading templates…")
 		return
 	}
 	templates := s.templates.templates
 	if len(templates) == 0 {
-		body(fmt.tprintf("no project templates in %s", domain.engine_templates_path(engine.path, context.temp_allocator)))
+		problem_line(fmt.tprintf("No project templates in %s", domain.engine_templates_path(engine.path, context.temp_allocator)))
+		if button("new-change-engine", "Change install…") {
+			go(.Install)
+		}
 		return
 	}
 
-	// Template, Title, Folder, in that order (rule NP1).
-	heading("Template")
+	// Template, title and folder stay in tab order when the columns stack.
+	width := main_content_width()
+	split := width >= 720
+	template_width := split ? min(f32(400), width * 0.42) : width
+	form_width := split ? width - template_width - SPACE_4 : width
+	if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_4), layoutDirection = split ? .LeftToRight : .TopToBottom}}) {
+		if clay.UI()({layout = {sizing = {fixed(template_width), fit()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
+			section_label("Template")
+			new_template_list(templates, template_width, split)
+		}
+		if column(SPACE_3) {
+			new_project_form(templates[s.template], form_width)
+		}
+	}
+}
+
+@(private = "file")
+new_template_list :: proc(templates: []domain.Template, width: f32, split: bool) {
+	s := &app.new
+	t := ui.theme
 	list_id := clay.ID("new-templates")
 	focused, changed := list_keys(list_id, &s.template, len(templates))
 	if changed {
 		new_project_replan()
+		main_reveal_row(list_id, clay.ID("new-template", u32(s.template)))
 	}
-	if clay.UI(list_id)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}, border = list_frame(focused), cornerRadius = clay.CornerRadiusAll(px(CORNER))}) {
+	height := split ? clamp(ui.height / ui.scale - 304, 144, 440) : f32(144)
+	if clay.UI(list_id)({
+		layout = {sizing = {grow(), clay.SizingFit({max = px(height)})}, layoutDirection = .TopToBottom},
+		border = list_frame(focused),
+		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+	}) {
 		for template, i in templates {
 			id := clay.ID("new-template", u32(i))
 			if clicked(id) {
@@ -151,63 +181,62 @@ new_project_screen :: proc() {
 				focus_on(list_id)
 				new_project_replan()
 			}
-			if clay.UI(id)(list_row(id, i == s.template, .TopToBottom)) {
-				if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_3)}}) {
-					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-						label(template.title, t.text, font = i == s.template ? .Semibold : .Regular)
-					}
-					if clay.UI()({layout = {sizing = {fixed(220), fit()}}}) {
-						mono(template.name)
-					}
-					if clay.UI()({layout = {sizing = {fixed(70), fit()}}}) {
-						body(template.type)
-					}
+			if clay.UI(id)(list_row(id, i == s.template)) {
+				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+					font := i == s.template ? Font.Semibold : Font.Regular
+					label(break_long_words(template.title, font, pxu(SIZE_BODY), px(width - 116)), t.text, font = font)
 				}
-				if template.description != "" {
-					muted(template.description, SIZE_SMALL)
-				}
+				label(elide(template.type, .Regular, pxu(SIZE_SMALL), px(72)), t.text_muted, SIZE_SMALL, wrap = .None)
+			}
+			if hovered(id) {
+				tooltip(template.name)
 			}
 		}
 	}
-
-	heading("Title")
-	if field("new-title", &s.title, "My Game") {
-		s.title_touched = true
-		new_project_replan()
+	current := templates[s.template]
+	label(break_long_words(current.name, .Mono, pxu(SIZE_SMALL), px(width)), t.text_muted, SIZE_SMALL, .Mono)
+	if current.description != "" {
+		body(break_long_words(current.description, .Regular, pxu(SIZE_BODY), px(width)))
 	}
-	if s.title_touched && s.plan.title_error != "" {
-		problem_line(s.plan.title_error)
+	if s.plan.template_error != "" {
+		problem_line(s.plan.template_error, width)
 	}
+}
 
-	heading("Folder")
-	if row() {
-		if field("new-folder", &s.folder, "Folder the project's folder goes in") {
+@(private = "file")
+new_project_form :: proc(template: domain.Template, width: f32) {
+	s := &app.new
+	if column(SPACE_1) {
+		heading("Title")
+		if field("new-title", &s.title, "My Game", invalid = s.title_touched && s.plan.title_error != "", width = width) {
+			s.title_touched = true
 			new_project_replan()
 		}
-		if button("new-choose", "Choose folder…") {
-			dialog_open_folder(.New_Project_Folder, field_text(&s.folder))
+		if s.title_touched && s.plan.title_error != "" {
+			problem_line(s.plan.title_error, width)
 		}
 	}
-	if s.plan.folder_error != "" {
-		problem_line(s.plan.folder_error)
+	if column(SPACE_1) {
+		heading("Parent folder")
+		if row() {
+			if field("new-folder", &s.folder, "Working directory", invalid = s.plan.folder_error != "", width = width - 128, path = true) {
+				new_project_replan()
+			}
+			if button("new-choose", "Choose folder…") {
+				dialog_open_folder(.New_Project_Folder, field_text(&s.folder))
+			}
+		}
+		if s.plan.folder_error != "" {
+			problem_line(s.plan.folder_error, width)
+		}
 	}
 	if s.plan.sbproj != "" {
-		if row() {
-			muted("Creates")
-			mono(s.plan.sbproj)
+		if column(SPACE_1) {
+			section_label("Project file")
+			label(break_long_words(s.plan.sbproj, .Mono, pxu(SIZE_SMALL), px(width)), ui.theme.text, SIZE_SMALL, .Mono)
 		}
 	}
-
 	ready := usecases.plan_ok(s.plan) && s.creating == nil
-	reason := ""
-	switch {
-	case s.creating != nil:
-		reason = "Creating…"
-	case strings.trim_space(field_text(&s.title)) == "":
-		reason = "Give the project a title"
-	case !usecases.plan_ok(s.plan):
-		reason = usecases.plan_error(s.plan)
-	}
 	if row() {
 		create := button("new-create", s.creating != nil ? "Creating…" : "Create project", .Primary, ready)
 		// Enter creates from any field of the form (rule NP7).
@@ -220,22 +249,21 @@ new_project_screen :: proc() {
 		if button("new-cancel", "Cancel") {
 			go(app.back)
 		}
-		if reason != "" {
-			muted(reason)
+		if !s.title_touched && s.plan.title_error != "" {
+			muted("Enter a title", SIZE_SMALL)
 		}
 	}
 	if s.error != "" {
-		problem_line(s.error)
+		problem_line(s.error, width)
 	}
-	name := templates[s.template].name if s.template < len(templates) else ""
-	command_line("new-command", presenters.toolgun_command("project", "new", field_text(&s.title), "--template", name, "--folder", field_text(&s.folder)))
+	command_line("new-command", presenters.toolgun_command("project", "new", field_text(&s.title), "--template", template.name, "--folder", field_text(&s.folder)))
 }
 
-@(private = "file")
-problem_line :: proc(message: string) {
+problem_line :: proc(message: string, width: f32 = 0) {
 	if row() {
-		severity(.Error, "")
-		body(message)
+		glyph(.Error)
+		room := width > 0 ? width : main_content_width()
+		body(break_long_words(message, .Regular, pxu(SIZE_BODY), px(room - 24)))
 	}
 }
 

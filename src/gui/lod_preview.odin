@@ -21,6 +21,7 @@ Lod_Draw :: struct {}
 // An image the preview draws into, and the window's texture of it.
 @(private = "file")
 Lod_Canvas :: struct {
+	shown:   Studio_Key,
 	target:  raster.Target,
 	texture: ^sdl.Texture,
 	width:   int,
@@ -71,6 +72,7 @@ lod_preview_reset :: proc() {
 // A view per level, in s&box's axes; the shapes' triangles.
 @(private = "file")
 preview_build :: proc() {
+	canvases[0].shown = {}
 	s := &app.lod
 	session := lod_session()
 	result := lod_result()
@@ -281,6 +283,8 @@ lod_draw :: proc(box: clay.BoundingBox) {
 	if s.show_hulls && result != nil && len(preview.triangles) > 0 {
 		draw_shapes(view, rows, origin, scale, box, s.selected_shape)
 	}
+	studio_axes(room, rows)
+	studio_mesh_stats(room, len(view.triangles))
 }
 
 // The whole model and its collision in view from any angle (the shapes
@@ -361,10 +365,17 @@ draw_level :: proc(view: ^Rig_View, rows: [3][3]f32, origin: [2]f32, scale: f32,
 	if !canvas_fit(c, box) {
 		return
 	}
+	key := studio_key(view, rows, origin, scale, box)
+	if c.shown == key {
+		destination := sdl.FRect{box.x, box.y, f32(c.width), f32(c.height)}
+		_ = sdl.RenderTexture(ui.renderer, c.texture, nil, &destination)
+		return
+	}
+	c.shown = key
 	pool_ready()
 	plain := ui.theme.mesh
 	default_tint := [4]f32{srgb_to_linear(plain.r / 255), srgb_to_linear(plain.g / 255), srgb_to_linear(plain.b / 255), 1}
-	light := linalg.normalize(LIGHT_DIRECTION)
+	c.target.wire = ui.wireframe ? 0.6 * ui.scale : 0
 	corner := [2]f32{box.x, box.y}
 	for p, i in view.positions {
 		screen, depth := project(rows, origin, scale, view.look, p)
@@ -375,12 +386,11 @@ draw_level :: proc(view: ^Rig_View, rows: [3][3]f32, origin: [2]f32, scale: f32,
 		if view.two_sided[i] && facing.z < 0 {
 			facing = -facing
 		}
-		shade := 0.38 + 0.62 * max(0, linalg.dot(facing, light))
 		tint := view.tints[i]
 		if tint.r < 0 {
 			tint = default_tint
 		}
-		view.lit[i] = {tint.r * shade, tint.g * shade, tint.b * shade, tint.a}
+		view.lit[i] = studio_light(facing, tint)
 	}
 	raster.draw(&raster_pool.pool, c.target, {
 		screen    = view.projected,

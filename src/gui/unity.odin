@@ -6,8 +6,6 @@ import "core:math/linalg"
 import "core:strings"
 import "core:sync"
 
-import sdl "vendor:sdl3"
-
 import "../formats/model"
 import "../presenters"
 import "../usecases"
@@ -34,17 +32,8 @@ Unity_Job :: struct {
 }
 
 Unity_State :: struct {
-	started:       bool,
-	source:        string,
-	opening:       ^Job,
-	opened:        ^Job,
-	thumbing:      ^Job,
-	importing:     ^Job,
-	imported:      ^Job,
-	error:         string,
-	using browser: Browser,
-	output:        Field,
-	presets:       bool,
+	using workspace: Import_Workspace,
+	presets:         bool,
 }
 
 unity_open_window :: proc() {
@@ -91,10 +80,7 @@ unity_source :: proc() -> ^usecases.Unity_Source {
 
 unity_open_source :: proc(path: string) {
 	s := &app.unity
-	job_drop(&s.opening)
-	s.error = ""
-	delete(s.source)
-	s.source = strings.clone(path, ui.ctx.allocator)
+	import_source_begin(&s.workspace, path)
 	job := job_new(.Unity_Open)
 	job.unity.path = job_text(job, path)
 	s.opening = job_go(job)
@@ -347,44 +333,19 @@ unity_command :: proc() -> string {
 	if src == nil {
 		return presenters.unity_import_command(s.source, nil, browser_filter(&s.browser), false, unity_request(nil))
 	}
-	ids, all_shown := browser_chosen(&s.browser, &src.catalog)
+	ids, all_shown := browser_chosen(&s.browser, &src.catalog, for_command = true)
 	return presenters.unity_import_command(src.path, ids, browser_filter(&s.browser), all_shown, unity_request(ids))
-}
-
-@(private = "file")
-unity_blocked :: proc() -> string {
-	s := &app.unity
-	src := unity_source()
-	switch {
-	case s.opening != nil:
-		return "Opening the source…"
-	case src == nil:
-		return s.error != "" ? s.error : "Open a package, a project or a game first."
-	case len(src.catalog.assets) == 0:
-		return "The source holds no assets."
-	case strings.trim_space(field_text(&s.output)) == "":
-		return "Choose where to write: an s&box project, or a folder in its Assets."
-	case len(unity_chosen()) == 0:
-		return "Choose the assets to import: tick them, or Select all shown (Ctrl+A)."
-	}
-	return ""
 }
 
 unity_import_start :: proc() {
 	s := &app.unity
-	if s.importing != nil || unity_blocked() != "" {
+	if s.importing != nil || import_blocked(&s.workspace) != "" {
 		return
 	}
 	job := job_new(.Unity_Import)
-	allocator := job_allocator(job)
-	ids := unity_chosen()
-	request := unity_request(ids)
+	request := unity_request(unity_chosen())
 	request.to = job_text(job, request.to)
-	copied := make([]string, len(ids), allocator)
-	for id, i in ids {
-		copied[i] = job_text(job, id)
-	}
-	request.assets = copied
+	request.assets = job_strings(job, request.assets)
 	job.unity.request = request
 	job_drop(&s.imported)
 	s.importing = job_go_reading(job, s.opened)
@@ -396,284 +357,49 @@ unity_import_start :: proc() {
 unity_frame :: proc() {
 	unity_poll()
 	unity_shot_drive()
-	if !ui.dragging && len(ui.drops) > 0 {
-		unity_open_source(ui.drops[0])
-		clear(&ui.drops)
-		ui.dropped = ""
-	}
 	s := &app.unity
+	view := Import_View {
+		title       = "Unity",
+		file        = .Unity_Package,
+		folder      = .Unity_Folder,
+		destination = .Unity_Output,
+		file_text   = "Drop a .unitypackage or its first split part (.001).",
+		folder_text = "Open a project, an Assets folder, a game's _Data folder or a folder of asset bundles.",
+		source_text = "Built games use AssetRipper, downloaded on first use.",
+		open        = unity_open_source,
+		run         = unity_import_start,
+		command     = unity_command,
+		presets     = &s.presets,
+	}
+	if src := unity_source(); src != nil {
+		view.catalog, view.path, view.seconds = &src.catalog, src.path, src.seconds
+	}
+	import_frame(&s.workspace, view)
+}
+
+// Warn before the importer restricts the clip / prefab cross product.
+unity_clip_warning :: proc() {
+	s := &app.unity
+	if s.selected * s.selected / 4 <= usecases.UNITY_CLIP_PAIRS_MAX {
+		return
+	}
 	src := unity_source()
-	switch {
-	case key_pressed(sdl.K_W, CTRL):
-		window_close(.Unity)
-		return
-	case key_pressed(sdl.K_O, CTRL + SHIFT):
-		dialog_open_folder(.Unity_Folder)
-	case key_pressed(sdl.K_O, CTRL):
-		dialog_open_file(.Unity_Package)
-	case key_pressed(sdl.K_C, CTRL + SHIFT):
-		copy_text(unity_command())
-	case key_pressed(sdl.K_RETURN, CTRL):
-		unity_import_start()
-	case key_pressed(sdl.K_A, CTRL):
-		if src != nil {
-			browser_select_shown(&s.browser, &src.catalog, true)
+	clips, prefabs := 0, 0
+	for c, i in s.chosen {
+		if !c {
+			continue
 		}
-	case key_pressed(sdl.K_F5):
-		if s.source != "" {
-			unity_open_source(s.source)
+		a := src.catalog.assets[i]
+		if a.kind == .Prefab {
+			prefabs += 1
+		} else if a.kind == .Animation && len(a.path) >= 5 && strings.equal_fold(a.path[len(a.path) - 5:], ".anim") {
+			clips += 1
 		}
 	}
-	t := ui.theme
-	if clay.UI(clay.ID("unity-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.background}) {
-		unity_header()
-		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
-			if browser_folders_shown(src != nil) {
-				browser_folders(&s.browser, &src.catalog)
-			}
-			unity_main()
-			unity_side()
-		}
-	}
-}
-
-@(private = "file")
-unity_room :: proc() -> f32 {
-	return browser_room(unity_source() != nil)
-}
-
-@(private = "file")
-unity_summary :: proc() -> string {
-	src := unity_source()
-	if src == nil {
-		return "Unity packages, projects and built games, to s&box models, prefabs, scenes, materials and animations."
-	}
-	return fmt.tprintf("%s · %s · opened in %.2f s", src.catalog.kind, presenters.importer_counts(&src.catalog), src.seconds)
-}
-
-@(private = "file")
-unity_header :: proc() {
-	s := &app.unity
-	t := ui.theme
-	blocked := unity_blocked()
-	busy := s.importing != nil
-	if clay.UI()({
-		layout = {sizing = {grow(), fit()}, padding = pad(SPACE_4, SPACE_3), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
-		backgroundColor = t.surface,
-		border = {color = t.border, width = {bottom = 1}},
-	}) {
-		if row(SPACE_3) {
-			title("Unity importer")
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-				label(unity_summary(), t.text_muted, SIZE_SMALL)
-			}
-			if blocked != "" && !busy {
-				if clay.UI()({layout = {sizing = {clay.SizingFit({max = px(ui.width / ui.scale >= WIDE_LAYOUT ? 300 : 180)}), fit()}}}) {
-					muted(blocked, SIZE_SMALL)
-				}
-			}
-			chosen := len(unity_chosen())
-			text := busy ? "Importing…" : (chosen > 0 ? fmt.tprintf("Import %d", chosen) : "Import")
-			if button("unity-import", text, .Primary, enabled = blocked == "" && !busy) {
-				unity_import_start()
-			}
-			label("Ctrl+Enter", t.text_muted, SIZE_SMALL, wrap = .None)
-		}
-		command_line("unity-copy-command", unity_command())
-	}
-}
-
-@(private = "file")
-unity_main :: proc() {
-	s := &app.unity
-	t := ui.theme
-	if clay.UI(clay.ID("unity-main"))({layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_3), childGap = pxu(SPACE_3), layoutDirection = .TopToBottom}}) {
-		unity_source_row()
-		unity_result()
-		if s.error != "" {
-			if banner(.Error) {
-				glyph(.Error)
-				banner_body("unity-error", s.error)
-			}
-		}
-		src := unity_source()
-		if src != nil {
-			// Chosen clips go onto every chosen prefab; past the cap only
-			// onto the prefabs whose Animator plays them (said before).
-			clips, prefabs := 0, 0
-			for c, i in s.chosen {
-				if !c {
-					continue
-				}
-				a := src.catalog.assets[i]
-				if a.kind == .Prefab {
-					prefabs += 1
-				} else if a.kind == .Animation && strings.has_suffix(strings.to_lower(a.path, context.temp_allocator), ".anim") {
-					clips += 1
-				}
-			}
-			if clips * prefabs > usecases.UNITY_CLIP_PAIRS_MAX {
-				if banner(.Warning) {
-					glyph(.Warning)
-					banner_body("unity-pairs", fmt.tprintf("%d clips on %d prefabs is more than %d retargets: each clip will go only on the prefabs whose Animator plays it. Choose fewer clips or prefabs to put every clip on every humanoid.", clips, prefabs, usecases.UNITY_CLIP_PAIRS_MAX))
-				}
-			}
-		}
-		if src == nil {
-			if s.opening != nil {
-				progress_bar(-1)
-				muted(unity_opening_line(), SIZE_SMALL)
-			} else if s.error == "" {
-				browser_empty(&s.browser, "Open a .unitypackage (split parts .001, .002… are joined), a Unity project or a folder in its Assets, or a built game's _Data folder or asset bundles (read with AssetRipper, downloaded on first use). Drop one here, or use Open package… (Ctrl+O) or Open folder… (Ctrl+Shift+O).")
-			}
-			return
-		}
-		room := unity_room()
-		browser_filters(&s.browser, &src.catalog, room)
-		browser_list(&s.browser, &src.catalog, room, "Click a row to look at it; Ctrl+click or Space chooses it, Shift+click chooses a range. Grey rows (audio, other) are listed but not imported.")
-		for n in src.catalog.notes {
-			label(n, t.text_muted, SIZE_SMALL)
-		}
-	}
-}
-
-// What opening is doing: AssetRipper's last line for a game.
-@(private = "file")
-unity_opening_line :: proc() -> string {
-	job := app.unity.opening
-	sync.mutex_lock(&job.log_lock)
-	defer sync.mutex_unlock(&job.log_lock)
-	if len(job.log) > 0 {
-		return fmt.tprintf("Opening %s: %s", app.unity.source, job.log[len(job.log) - 1].text)
-	}
-	return fmt.tprintf("Opening %s…", app.unity.source)
-}
-
-@(private = "file")
-unity_source_row :: proc() {
-	s := &app.unity
-	t := ui.theme
-	if row(SPACE_2) {
-		if button("unity-open-package", "Open package…") {
-			dialog_open_file(.Unity_Package)
-		}
-		if button("unity-open-folder", "Open folder…") {
-			dialog_open_folder(.Unity_Folder)
-		}
-		if s.source != "" {
-			// The path takes what the buttons leave, cut at the start.
-			used := browser_button_width("Open package…") + browser_button_width("Open folder…") + browser_button_width("Open again") + 3 * px(SPACE_2)
-			browser_cut("unity-source", 0, s.source, SIZE_SMALL, max(unity_room() - used / ui.scale, 80), t.text, font = .Mono, from_start = true)
-			if button("unity-reopen", "Open again", enabled = s.opening == nil) {
-				unity_open_source(s.source)
-			}
-		}
-	}
-}
-
-// What the last import wrote, or why it failed.
-@(private = "file")
-unity_result :: proc() {
-	s := &app.unity
-	t := ui.theme
-	if s.importing != nil {
-		if row(SPACE_2) {
-			progress_bar(-1)
-			label(fmt.tprintf("Importing: %d steps done", usecases.progress_count(&s.importing.progress)), t.text_muted, SIZE_SMALL, wrap = .None)
-		}
-		return
-	}
-	job := s.imported
-	if job == nil {
-		return
-	}
-	r := job.unity.result
-	if !job.ok {
-		if banner(.Error) {
-			glyph(.Error)
-			if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
-				banner_body("unity-result-error", job.error)
-				if row() {
-					if button("unity-result-copy", "Copy details") {
-						copy_text(job.error)
-					}
-					if r.folder != "" {
-						if button("unity-result-show-error", show_in_file_manager_label()) {
-							open_path(r.folder)
-						}
-					}
-					if button("unity-result-dismiss", "Dismiss") {
-						job_drop(&s.imported)
-					}
-				}
-			}
-		}
-		return
-	}
-	if banner(.Success) {
-		glyph(.Success)
-		if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
-			body(fmt.tprintf("Wrote %s, %s, %s, %s and %s in %.1f s.", presenters.plural(r.models, "model", "models"), presenters.plural(r.prefabs, "prefab", "prefabs"), presenters.plural(r.scenes, "scene", "scenes"), presenters.plural(r.materials, "material", "materials"), presenters.plural(r.animations, "animation", "animations"), r.seconds))
-			browser_cut("unity-result-folder", 0, r.folder, SIZE_SMALL, max(unity_room() - 80, 120), t.text_muted, font = .Mono, from_start = true)
-			if len(r.unsupported) > 0 || len(r.notes) > 0 {
-				parts := make([dynamic]string, context.temp_allocator)
-				if len(r.unsupported) > 0 {
-					append(&parts, fmt.tprintf("%s no s&box counterpart", presenters.plural(len(r.unsupported), "component has", "components have")))
-				}
-				if len(r.notes) > 0 {
-					append(&parts, presenters.plural(len(r.notes), "note", "notes"))
-				}
-				label(fmt.tprintf("%s: see the report.", strings.join(parts[:], " and ", context.temp_allocator)), t.text_muted, SIZE_SMALL)
-			}
-			if row() {
-				if button("unity-result-show", show_in_file_manager_label()) {
-					open_path(r.folder)
-				}
-				if r.report != "" {
-					if button("unity-result-report", "Open report") {
-						open_path(r.report)
-					}
-				}
-				if button("unity-result-dismiss", "Dismiss") {
-					job_drop(&s.imported)
-				}
-			}
-		}
-	}
-}
-
-// The asset under the cursor, larger, and where the import writes.
-@(private = "file")
-unity_side :: proc() {
-	s := &app.unity
-	t := ui.theme
-	width := browser_side_width()
-	if clay.UI(clay.ID("unity-side"))({
-		layout = {sizing = {fixed(width), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_4), layoutDirection = .TopToBottom},
-		backgroundColor = t.surface,
-		border = {color = t.border, width = {left = 1}},
-		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-	}) {
-		src := unity_source()
-		if src == nil || s.cursor < 0 || s.cursor >= len(s.shown) {
-			browser_asset_panel(&s.browser, src != nil ? &src.catalog : nil, width, nil)
-		} else {
-			a := src.catalog.assets[s.shown[s.cursor]]
-			browser_asset_panel(&s.browser, &src.catalog, width, []Browser_Value{{key = "Path", value = a.path, from_start = true}, {key = "Id", value = a.id}})
-		}
-		divider()
-		if column(SPACE_2) {
-			if panel_heading("Import into") {
-				if button("unity-output-choose", "Choose…") {
-					dialog_open_folder(.Unity_Output)
-				}
-			}
-			_ = field("unity-output", &s.output, "An s&box project, or a folder in its Assets", path = true)
-			muted("Written under Assets/unity/<source>/, mirroring the source's folders, with a report of what has no s&box counterpart.", SIZE_SMALL)
-			if row(SPACE_2) {
-				_ = checkbox("unity-presets", &s.presets)
-				label("Save humanoid avatars as Retargeter presets", t.text, SIZE_SMALL)
-			}
+	if clips * prefabs > usecases.UNITY_CLIP_PAIRS_MAX {
+		if banner(.Warning) {
+			glyph(.Warning)
+			banner_body("unity-pairs", fmt.tprintf("%d clips on %d prefabs exceeds %d retargets. Only prefabs whose Animator plays a clip will receive it. Select fewer clips or prefabs to apply every clip to every humanoid.", clips, prefabs, usecases.UNITY_CLIP_PAIRS_MAX))
 		}
 	}
 }

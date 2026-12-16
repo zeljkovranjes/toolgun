@@ -20,7 +20,8 @@ fixed :: proc(size: f32) -> clay.SizingAxis {
 }
 
 pad :: proc(x, y: f32) -> clay.Padding {
-	return {pxu(x), pxu(x), pxu(y), pxu(y)}
+	h, v := x == 0 ? u16(0) : pxu(x), y == 0 ? u16(0) : pxu(y)
+	return {h, h, v, v}
 }
 
 // Text in a token's colour. Paths, idents, commands and versions go in Mono
@@ -85,6 +86,15 @@ Button :: enum {
 	Primary,
 }
 
+// Selection uses fill. Reserve a top mark for keyboard focus, including
+// when the focused action is already selected.
+action_focus :: proc(focused: bool) -> clay.BorderElementConfig {
+	if focused {
+		return {color = ui.theme.focus, width = {top = pxu(FOCUS_RING)}}
+	}
+	return {}
+}
+
 // A button: a verb and its object (rule WD3). Activates on click, and on Enter
 // or Space while focused (rule KM5).
 button :: proc(id: string, text: string, kind := Button.Normal, enabled := true, index: u32 = 0) -> (activated: bool) {
@@ -103,27 +113,22 @@ button :: proc(id: string, text: string, kind := Button.Normal, enabled := true,
 
 	t := ui.theme
 	background, foreground := t.raised, t.text
-	edge := clay.BorderElementConfig{color = t.border, width = clay.BorderOutside(1)}
 	switch {
 	case !enabled:
 		background, foreground = t.surface, t.disabled
 	case kind == .Primary:
 		background = over ? (ui.down ? t.accent_pressed : t.accent_hover) : t.accent
 		foreground = t.on_accent
-		edge = {}
 	case over:
 		background = ui.down ? t.border : t.hover
 	}
-	if focused {
-		edge = {color = t.focus, width = clay.BorderOutside(pxu(FOCUS_RING))}
-	}
 	if clay.UI(eid)({
-		layout = {sizing = {fit(), fixed(CONTROL_HEIGHT)}, padding = pad(SPACE_3, 0), childAlignment = {y = .Center}},
+		layout = {sizing = {fit(), fixed(CONTROL_HEIGHT)}, padding = pad(SPACE_2, 0), childAlignment = {y = .Center}},
 		backgroundColor = background,
 		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-		border = edge,
+		border = action_focus(focused),
 	}) {
-		label(text, foreground, wrap = .None)
+		label(text, foreground, font = kind == .Primary ? .Semibold : .Regular, wrap = .None)
 	}
 	return
 }
@@ -145,7 +150,7 @@ link :: proc(id: string, text: string, index: u32 = 0, size: f32 = SIZE_BODY, fo
 		edge = {}
 	}
 	if focused {
-		edge = {color = ui.theme.focus, width = clay.BorderOutside(pxu(FOCUS_RING))}
+		edge = action_focus(focused)
 	}
 	if clay.UI(eid)({layout = {sizing = {fit(), fit()}}, border = edge}) {
 		label(text, plain ? ui.theme.text : ui.theme.accent_text, size, font, .None)
@@ -170,7 +175,7 @@ tooltip :: proc(text: string, font := Font.Mono) {
 	t := ui.theme
 	if clay.UI()({
 		layout = {sizing = {fit(), fit()}, padding = pad(SPACE_2, SPACE_1)},
-		floating = {attachTo = .Root, offset = ui.pointer + {px(14), px(10)}, zIndex = 40, pointerCaptureMode = .Passthrough},
+		floating = {attachTo = .Root, offset = {max(0, min(ui.pointer.x + px(12), ui.width - min(px(440), text_width(text, font, pxu(SIZE_SMALL))) - px(24))), ui.pointer.y > ui.height - px(100) ? max(0, ui.pointer.y - px(84)) : ui.pointer.y + px(16)}, zIndex = 40, pointerCaptureMode = .Passthrough},
 		backgroundColor = t.raised,
 		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
 		border = {color = t.border_strong, width = clay.BorderOutside(1)},
@@ -250,12 +255,19 @@ key_values :: proc(rows: [][]string, mono_values := true, label_width: f32 = 112
 // The CLI command that does what the screen does, with a button to copy it
 // (rule CL5).
 command_line :: proc(id: string, command: string) {
-	if row() {
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-			label(command, ui.theme.text_muted, SIZE_SMALL, .Mono)
+	key := clay.ID(id).id
+	if row(SPACE_2) {
+		if link(id, ui.command_open == key ? "Hide command" : "Show command", size = SIZE_SMALL, plain = true) {
+			ui.command_open = ui.command_open == key ? 0 : key
 		}
-		if button(id, "Copy") {
+		if link(id, "Copy", 1, size = SIZE_SMALL) {
 			copy_text(command)
+		}
+	}
+	if ui.command_open == key {
+		eid := clay.ID(id, 2)
+		if clay.UI(eid)({layout = {sizing = {grow(), fit()}}, clip = {horizontal = true}}) {
+			label(break_long_words(command, .Mono, pxu(SIZE_SMALL), element_width(eid)), ui.theme.text_muted, SIZE_SMALL, .Mono)
 		}
 	}
 }
@@ -278,7 +290,7 @@ banner :: proc(g: Glyph) -> bool {
 	clay.ConfigureOpenElement({
 		layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
 		backgroundColor = fill,
-		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+		border = {color = g == .Error ? t.error : g == .Warning ? t.warning : g == .Success ? t.success : t.info, width = {left = 1}},
 	})
 	return true
 }
@@ -309,7 +321,7 @@ list_row :: proc(id: clay.ElementId, selected: bool, direction := clay.LayoutDir
 	t := ui.theme
 	fill := selected ? t.selection : (hovered(id) ? t.hover : clay.Color{})
 	return {
-		layout = {sizing = {grow(), clay.SizingFit({min = px(CONTROL_HEIGHT)})}, padding = pad(SPACE_3, SPACE_1), childGap = pxu(direction == .TopToBottom ? SPACE_1 : SPACE_3), childAlignment = {y = .Center}, layoutDirection = direction},
+		layout = {sizing = {grow(), clay.SizingFit({min = px(ROW_HEIGHT)})}, padding = pad(SPACE_2, SPACE_1), childGap = pxu(direction == .TopToBottom ? SPACE_1 : SPACE_2), childAlignment = {y = .Center}, layoutDirection = direction},
 		backgroundColor = fill,
 	}
 }
@@ -396,7 +408,7 @@ field :: proc(id: string, f: ^Field, placeholder := "", invalid := false, width:
 	}
 
 	t := ui.theme
-	edge := clay.BorderElementConfig{color = invalid ? t.error : t.border_strong, width = clay.BorderOutside(1)}
+	edge := clay.BorderElementConfig{color = invalid ? t.error : t.border, width = clay.BorderOutside(1)}
 	if focused {
 		edge = {color = t.focus, width = clay.BorderOutside(pxu(FOCUS_RING))}
 	}
@@ -419,7 +431,7 @@ field :: proc(id: string, f: ^Field, placeholder := "", invalid := false, width:
 	}
 	if clay.UI(eid)({
 		layout = {sizing = {sizing, fixed(CONTROL_HEIGHT)}, padding = pad(SPACE_2, 0), childAlignment = {y = .Center}},
-		backgroundColor = t.surface,
+		backgroundColor = hovered(eid) ? t.hover : t.raised,
 		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
 		border = edge,
 		clip = {horizontal = true, childOffset = {offset, 0}},
@@ -431,26 +443,30 @@ field :: proc(id: string, f: ^Field, placeholder := "", invalid := false, width:
 		if s != full && hovered(eid) {
 			tooltip(full, .Regular)
 		}
-		// A field without the focus shows no selection.
-		lo, hi := len(s), len(s)
-		if focused {
-			lo, hi = min(f.cursor, f.anchor), max(f.cursor, f.anchor)
-		}
-		label(s[:lo], t.text, wrap = .None)
-		if focused && f.cursor == lo {
-			field_cursor()
-		}
-		if hi > lo {
-			if clay.UI()({layout = {sizing = {fit(), fit()}}, backgroundColor = t.selection}) {
-				label(s[lo:hi], t.text, wrap = .None)
-			}
-		}
-		if focused && f.cursor == hi && hi > lo {
-			field_cursor()
-		}
-		label(s[hi:], t.text, wrap = .None)
+		field_run(f, s, focused, .Regular)
 	}
 	return
+}
+
+field_run :: proc(f: ^Field, s: string, focused: bool, font: Font) {
+	t := ui.theme
+	lo, hi := len(s), len(s)
+	if focused {
+		lo, hi = min(f.cursor, f.anchor), max(f.cursor, f.anchor)
+	}
+	label(s[:lo], t.text, font = font, wrap = .None)
+	if focused && f.cursor == lo {
+		field_cursor()
+	}
+	if hi > lo {
+		if clay.UI()({layout = {sizing = {fit(), fit()}}, backgroundColor = t.selection}) {
+			label(s[lo:hi], t.text, font = font, wrap = .None)
+		}
+	}
+	if focused && f.cursor == hi && hi > lo {
+		field_cursor()
+	}
+	label(s[hi:], t.text, font = font, wrap = .None)
 }
 
 @(private = "file")
@@ -479,7 +495,6 @@ field_offset_at :: proc(eid: clay.ElementId, f: ^Field, x: f32) -> int {
 	return best
 }
 
-@(private = "file")
 field_edit :: proc(f: ^Field) -> (changed: bool) {
 	s := field_text(f)
 	lo, hi := min(f.cursor, f.anchor), max(f.cursor, f.anchor)

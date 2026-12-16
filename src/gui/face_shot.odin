@@ -93,7 +93,8 @@ face_shot_drive :: proc() {
 	if s.paths[FACE_TARGET] == "" && face_shot.target != "" {
 		face_open_file(FACE_TARGET, face_shot.target)
 	}
-	if s.opening[0] != nil || s.opening[1] != nil || s.running != nil || s.stale {
+	// One head can be inspected without a fit. Only a pair can start one.
+	if s.opening[0] != nil || s.opening[1] != nil || s.running != nil || s.stale && face_file(FACE_SOURCE) != nil && face_file(FACE_TARGET) != nil {
 		return
 	}
 	result := face_result()

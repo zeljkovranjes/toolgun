@@ -30,6 +30,7 @@ Glyph_Draw :: struct {
 // A custom element's drawing, behind its customData pointer.
 Custom_Draw :: union {
 	Glyph_Draw,
+	Rail_Draw,
 	Preview_Draw,
 	Duo_Draw,
 	Rigger_Draw,
@@ -89,6 +90,8 @@ render :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
 				switch d in draw^ {
 				case Glyph_Draw:
 					draw_glyph(box, d.glyph, d.color)
+				case Rail_Draw:
+					draw_rail_icon(box, d)
 				case Preview_Draw:
 					preview_draw(box, d)
 				case Duo_Draw:

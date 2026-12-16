@@ -17,8 +17,7 @@ import clay "../vendor/clay"
 // The retargeter's window: a source rig or clip, the s&box armature it goes
 // onto, the bone mapping of both for review, a preview of the source and of
 // its motion retargeted onto the target, the pipeline's options, and Convert,
-// which writes the picked clips retargeted. Options of steps not built yet are
-// laid out, turned off, with the step they come in.
+// which writes the picked clips retargeted.
 Retarget_Side :: enum {
 	Source,
 	Target,
@@ -30,7 +29,6 @@ Retarget_Tab :: enum {
 	Options,
 	Clips,
 	Export,
-	// The source, target and output, a tab of their own in a narrow window.
 	Files,
 }
 
@@ -63,6 +61,7 @@ Retarget_Rig :: struct {
 	// previewed and its frames.
 	picked:   [dynamic]bool,
 	clip_filter: Field,
+	tree:     Retarget_Tree,
 	clip:     int,
 	clip_job: ^Job,
 	time:     f32,
@@ -115,8 +114,7 @@ Retarget_State :: struct {
 	camera:       Camera,
 	started:      bool,
 	last_tick:    u64,
-	// The pipeline's options as the Options tab sets them, and a count of
-	// their changes; the text of its number fields.
+	// The pipeline's options and the revision the preview follows.
 	options:      domain.Retarget_Options,
 	options_version: int,
 	// The proportion trick the Source engine way: Convert references the
@@ -126,7 +124,7 @@ Retarget_State :: struct {
 	// against the reference chosen (CLIP:FRAME typed in additive_reference).
 	variants:     usecases.Clip_Variants,
 	additive_reference: Field,
-	option_fields: [Number_Option]Field,
+	files_closed: [3]bool,
 	// The previewed clip being retargeted onto the target, the last one done
 	// (which the Target view plays), and what the running one was made from.
 	preview:      ^Job,
@@ -212,8 +210,6 @@ retarget_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	// No narrower than two columns: the preview's toolbar and the right
-	// column, which takes the left one's files as a tab (retarget_narrow).
 	if !window_open(.Retarget, "toolgun · Retargeter", size, {1024, 640}) {
 		return
 	}
@@ -224,7 +220,6 @@ retarget_open_window :: proc() {
 		field_set(&s.output_name, "retargeted_animations")
 		field_set(&s.output_folder, "animations/retargeted")
 		s.options = domain.DEFAULT_RETARGET_OPTIONS
-		options_fields_reset()
 		s.presets = job_go(job_new(.Retarget_Presets))
 	}
 	retarget_targets_start()
@@ -479,7 +474,8 @@ preview_update :: proc() {
 			onto.time, onto.playing = s.rigs[.Source].time, s.rigs[.Source].playing
 		}
 	}
-	if !preview_ready() {
+	// Only schedule the final solve of a drag, not a job per pixel.
+	if ui.scrubbing != 0 || !preview_ready() {
 		return
 	}
 	from, onto := &s.rigs[.Source], &s.rigs[.Target]
@@ -559,6 +555,7 @@ rig_show :: proc(rig: ^Retarget_Rig, job: ^Job) {
 	job_drop(&rig.shown)
 	view_release_textures(&rig.view)
 	rig.shown = job
+	retarget_tree_build(rig)
 	rig.mapping = job.mapping
 	rig.preset = job.preset
 	rig.edited = false
@@ -714,6 +711,14 @@ retarget_frame :: proc() {
 	if key_pressed(sdl.K_O, CTRL) {
 		dialog_open_file(.Retarget_Source)
 	}
+	if !s.duo.on && key_pressed(sdl.K_F, CTRL) {
+		if stock_picker_shown() {
+			focus_on(clay.ID("stock-search"))
+		} else {
+			ui.hide_tree = false
+			focus_on(clay.ID("retarget-tree-filter"))
+		}
+	}
 	if key_pressed(sdl.K_W, CTRL) {
 		window_close(.Retarget)
 		return
@@ -725,13 +730,19 @@ retarget_frame :: proc() {
 		if s.duo.on {
 			duo_body()
 		} else if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
-			if !retarget_narrow() {
-				retarget_left()
+			stock := stock_picker_shown()
+			if !stock {
+				work_tree_toggle()
+			}
+			if stock || !ui.hide_tree {
+				retarget_left(stock)
 			}
 			retarget_center()
-			retarget_right()
+			if !stock || workspace_width() >= 1140 {
+				retarget_right()
+				picker_popups()
+			}
 		}
-		picker_popups()
 		ui.inert = false
 		clip_editor(delta)
 		smartport_frame()
@@ -741,49 +752,72 @@ retarget_frame :: proc() {
 @(private = "file")
 retarget_header :: proc() {
 	s := &app.retarget
-	t := ui.theme
-	if clay.UI()({
-		layout = {sizing = {grow(), fit()}, padding = pad(SPACE_4, SPACE_3), childGap = pxu(SPACE_3), childAlignment = {y = .Center}},
-		backgroundColor = t.surface,
-		border = {color = t.border, width = {bottom = 1}},
-	}) {
-		title("Retargeter")
+	path := s.rigs[s.side].path
+	if s.duo.on {
+		path = field_text(&s.duo.slots[.A].source)
+	}
+	if workbar(path) {
 		duo_mode_switch()
 		if s.duo.on {
 			duo_header()
-		} else {
-			step_chip(presenters.retarget_steps_text(preview_passes()))
-			if compat, ok := s.compat.?; ok {
-				verdict_chip(compat.verdict)
+			return
+		}
+		if workspace_width() >= 1100 {
+			retarget_file_actions()
+		}
+		problem := convert_problem()
+		if button("retarget-convert", "Convert", .Primary, enabled = problem == "") || problem == "" && key_pressed(sdl.K_RETURN, CTRL) {
+			convert_start()
+		}
+		rig := &s.rigs[s.side]
+		detail := ""
+		if source := rig_source(rig); source != nil {
+			detail = fmt.tprintf("%d bones", len(source.skeleton.bones))
+			if clip, _ := shown_clip(rig); clip != nil && clip.fps > 0 {
+				detail = fmt.tprintf("%s  ·  clip %.2f fps", detail, clip.fps)
 			}
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			if button("retarget-stock", "Stock animations…") {
-				stock_picker_start()
-			}
-			if button("retarget-smart-port", "Smart Port…") {
-				smartport_start()
-			}
-			problem := convert_problem()
-			if problem != "" {
-				if clay.UI()({layout = {sizing = {clay.SizingFit({max = px(300)}), fit()}}}) {
-					muted(problem, SIZE_SMALL)
-				}
-			}
-			// Ctrl+Enter converts too.
-			if button("retarget-convert", "Convert", .Primary, enabled = problem == "") || problem == "" && key_pressed(sdl.K_RETURN, CTRL) {
-				convert_start()
+			if onto := rig_source(&s.rigs[.Target]); onto != nil {
+				detail = fmt.tprintf("%s  ·  %s", detail, filepath.base(onto.path))
 			}
 		}
-	}
-	if compat, ok := s.compat.?; ok && !s.duo.on && (compat.verdict != .Compatible || len(compat.reasons) > 0) {
-		if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_4, SPACE_2)}}) {
-			compat_banner(compat)
+		switch {
+		case rig.loading != nil:
+			work_status(fmt_tprint("Reading ", filepath.base(rig.path), "…"), detail)
+		case rig.error != "":
+			work_status(rig.error, detail, .Error)
+		case s.writing != nil && !job_done(s.writing):
+			work_status("Writing animations…", detail)
+		case s.writing != nil && !s.writing.ok:
+			work_status(s.writing.error, detail, .Error)
+		case problem != "":
+			work_status(problem, detail)
+		case s.preview != nil && !job_done(s.preview):
+			work_status("Retargeting preview…", detail)
+		case s.preview != nil && !s.preview.ok:
+			work_status(s.preview.error, detail, .Error)
+		case s.writing != nil:
+			work_status(fmt_tprint("Wrote ", filepath.base(s.writing.written.vmdl)), detail, .Success)
+		case:
+			if compat, ok := s.compat.?; ok {
+				work_status(presenters.verdict_word(compat.verdict), detail, verdict_glyph(compat.verdict))
+			} else {
+				work_status("", detail)
+			}
 		}
 	}
 }
 
-// The passes the Target preview went through, or will once it is made.
 @(private = "file")
+retarget_file_actions :: proc() {
+	if button("retarget-stock", "Stock clips") {
+		stock_picker_start()
+	}
+	if button("retarget-smart-port", "Smart Port") {
+		smartport_start()
+	}
+}
+
+// The passes the Target preview went through, or will once it is made.
 preview_passes :: proc() -> bit_set[domain.Retarget_Pass] {
 	s := &app.retarget
 	if p := s.preview_shown; p != nil && p.ok {
@@ -798,18 +832,6 @@ preview_passes :: proc() -> bit_set[domain.Retarget_Pass] {
 	return passes
 }
 
-// "Steps 1–5 · Penetration pass" on a tinted pill.
-step_chip :: proc(text: string) {
-	t := ui.theme
-	if clay.UI()({
-		layout = {sizing = {fit(), fit()}, padding = pad(SPACE_2, 2)},
-		backgroundColor = t.selection,
-		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-	}) {
-		label(text, t.text, SIZE_SMALL, .Semibold, .None)
-	}
-}
-
 verdict_glyph :: proc(verdict: domain.Verdict) -> Glyph {
 	switch verdict {
 	case .Compatible:
@@ -822,7 +844,6 @@ verdict_glyph :: proc(verdict: domain.Verdict) -> Glyph {
 	return .Info
 }
 
-@(private = "file")
 verdict_chip :: proc(verdict: domain.Verdict) {
 	if clay.UI()({layout = {sizing = {fit(), fit()}, padding = pad(SPACE_2, 0)}}) {
 		severity(verdict_glyph(verdict), presenters.verdict_word(verdict), SIZE_SMALL)
@@ -862,57 +883,54 @@ divider :: proc() {
 	if clay.UI()({layout = {sizing = {grow(), fixed(1)}}, backgroundColor = ui.theme.border}) {}
 }
 
-// The left column: source, target and output; in a narrow window the right
-// column's Files tab holds them instead.
 @(private = "file")
-retarget_left :: proc() {
+retarget_left :: proc(stock: bool) {
 	t := ui.theme
+	width := stock ? f32(336) : clamp(workspace_width() - 800, 180, 240)
 	if clay.UI(clay.ID("retarget-left"))({
-		layout = {sizing = {fixed(stock_picker_shown() ? 520 : 340), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_4), layoutDirection = .TopToBottom},
+		layout = {sizing = {fixed(width), grow()}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
 		backgroundColor = t.surface,
 		border = {color = t.border, width = {right = 1}},
-		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 	}) {
-		if stock_picker_shown() {
+		if stock {
 			stock_picker_panel()
 		} else {
-			retarget_files()
+			retarget_tree()
 		}
 	}
 }
 
 @(private = "file")
 retarget_files :: proc() {
-	source_panel()
-	batch_panel()
-	divider()
-	target_panel()
-	divider()
-	output_panel()
+	s := &app.retarget
+	if workspace_width() < 1100 {
+		if row() {
+			retarget_file_actions()
+		}
+	}
+	if disclosure("retarget-source-group", "Source", &s.files_closed[0]) {
+		source_panel()
+		batch_panel()
+	}
+	if disclosure("retarget-target-group", "Target", &s.files_closed[1]) {
+		target_panel()
+	}
+	if disclosure("retarget-output-group", "Output", &s.files_closed[2]) {
+		output_panel()
+	}
 }
 
-// The window's width below which the left column folds into the right
-// column's Files tab: the three columns need 1360 logical pixels.
-RETARGET_WIDE :: 1360
-
-retarget_narrow :: proc() -> bool {
-	return ui.width / ui.scale < RETARGET_WIDE
-}
-
-@(private = "file")
 source_panel :: proc() {
 	s := &app.retarget
 	rig := &s.rigs[.Source]
 	t := ui.theme
 	if clay.UI(clay.ID("retarget-source"))({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
-		if panel_heading("Source") {
-			if button("retarget-open-source", "Open file…") {
-				dialog_open_file(.Retarget_Source)
-			}
+		if button("retarget-open-source", "Open source…") {
+			dialog_open_file(.Retarget_Source)
 		}
 		source := rig_source(rig)
 		if source == nil && rig.loading == nil {
-			drop_zone("retarget-drop", "Drop a rig or animation here", "FBX, GLB, glTF, BVH, VMDL, .skel or a Source MDL. MMD comes later.")
+			drop_zone("retarget-drop", "Drop a rig or animation", "FBX, GLB, glTF, BVH, VMDL, .skel or Source MDL")
 		}
 		rig_status(rig)
 		if source == nil {
@@ -926,7 +944,7 @@ source_panel :: proc() {
 				picked += p ? 1 : 0
 			}
 			if row() {
-				label(fmt.tprintf("Clips (%d of %d picked)", picked, len(source.clips)), t.text, SIZE_SMALL, .Semibold, .None)
+				label(fmt.tprintf("Clips  %d / %d", picked, len(source.clips)), t.text, SIZE_SMALL, .Semibold, .None)
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 				if link("retarget-clips-all", "All", size = SIZE_SMALL) {
 					clips_pick(rig, source, true)
@@ -964,7 +982,7 @@ rig_status :: proc(rig: ^Retarget_Rig) {
 @(private = "file")
 rig_summary :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source) {
 	t := ui.theme
-	label(elide(source.path, .Mono, pxu(SIZE_SMALL), px(300), from_start = true), t.text, SIZE_SMALL, .Mono, .None)
+	path_line(rig == &app.retarget.rigs[.Source] ? "retarget-from-file" : "retarget-onto-file", source.path, t.text)
 	muted(presenters.retarget_source_text(source^), SIZE_SMALL)
 	core, core_total, fingers, _ := presenters.mapping_counts(rig.mapping)
 	how := rig.preset != "" ? fmt.tprintf("%s preset", preset_label(rig, rig.preset)) : "auto-detected"
@@ -973,10 +991,7 @@ rig_summary :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source) {
 	}
 	if row(SPACE_2) {
 		label(presenters.rig_kind_word(rig.profile.kind), t.text, SIZE_SMALL, .Semibold, .None)
-		label(fmt.tprintf("%d/%d roles, %d fingers · %s", core, core_total, fingers, how), t.text_muted, SIZE_SMALL, wrap = .None)
-	}
-	if rig.shown != nil {
-		label(fmt.tprintf("Read in %.0f ms · mapped in %.1f ms · profiled in %.1f ms", rig.shown.read_ms, rig.shown.map_ms, rig.profile_ms), t.text_muted, SIZE_SMALL, wrap = .None)
+		muted(fmt.tprintf("%d/%d roles, %d fingers · %s", core, core_total, fingers, how), SIZE_SMALL)
 	}
 }
 
@@ -1103,18 +1118,14 @@ edited_clip_text :: proc(i: int, info: usecases.Clip_Info) -> string {
 	return fmt.tprintf("%d of %d frames kept · %.1f s", kept, info.frames, f32(kept) / info.fps)
 }
 
-@(private = "file")
 target_panel :: proc() {
 	s := &app.retarget
 	rig := &s.rigs[.Target]
 	t := ui.theme
 	if clay.UI(clay.ID("retarget-target"))({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
-		if panel_heading("Target") {
-			if button("retarget-open-target", "Custom VMDL…") {
-				dialog_open_file(.Retarget_Target)
-			}
+		if button("retarget-open-target", "Custom VMDL…") {
+			dialog_open_file(.Retarget_Target)
 		}
-		muted("Always an s&box armature: one from the install, or a model of yours.", SIZE_SMALL)
 		switch {
 		case s.targets == nil:
 			muted("No s&box install found: choose a custom VMDL.", SIZE_SMALL)
@@ -1134,7 +1145,7 @@ target_panel :: proc() {
 						radio(s.target_index == i)
 						if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
 							label(armature.name, t.text, wrap = .None)
-							label(elide(armature.path, .Mono, pxu(SIZE_SMALL), px(250), from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
+							label(elide(armature.path, .Mono, pxu(SIZE_SMALL), px(192), from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
 						}
 					}
 				}
@@ -1177,7 +1188,6 @@ segmented :: proc(id: string, choices: []string, selected: ^int, enabled := true
 		layout = {sizing = {fit(), fixed(CONTROL_HEIGHT)}, padding = {2, 2, 2, 2}, childGap = 2},
 		backgroundColor = t.background,
 		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-		border = {color = t.border, width = clay.BorderOutside(1)},
 	}) {
 		for choice, i in choices {
 			eid := clay.ID(id, u32(i))
@@ -1188,16 +1198,12 @@ segmented :: proc(id: string, choices: []string, selected: ^int, enabled := true
 				changed = true
 			}
 			on := selected^ == i
-			fill := on ? t.raised : (enabled && hovered(eid) ? t.hover : clay.Color{})
-			edge := on ? clay.BorderElementConfig{color = t.border, width = clay.BorderOutside(1)} : {}
-			if focused {
-				edge = {color = t.focus, width = clay.BorderOutside(pxu(FOCUS_RING))}
-			}
+			fill := on ? t.selection : (enabled && hovered(eid) ? t.hover : clay.Color{})
 			if clay.UI(eid)({
-				layout = {sizing = {clay.SizingFit({min = segment_width(choice)}), grow()}, padding = pad(SPACE_3, 0), childAlignment = {x = .Center, y = .Center}},
+				layout = {sizing = {clay.SizingFit({min = segment_width(choice)}), grow()}, padding = pad(SPACE_2, 0), childAlignment = {x = .Center, y = .Center}},
 				backgroundColor = fill,
-				cornerRadius = clay.CornerRadiusAll(px(CORNER - 1)),
-				border = edge,
+				cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+				border = action_focus(focused),
 			}) {
 				label(choice, !enabled ? t.disabled : (on ? t.text : t.text_muted), SIZE_SMALL, on ? .Semibold : .Regular, .None)
 			}
@@ -1209,7 +1215,7 @@ segmented :: proc(id: string, choices: []string, selected: ^int, enabled := true
 // One choice's width in a segmented control.
 @(private = "file")
 segment_width :: proc(choice: string) -> f32 {
-	return math.ceil(text_width(choice, .Semibold, pxu(SIZE_SMALL))) + 2 * px(SPACE_3)
+	return math.ceil(text_width(choice, .Semibold, pxu(SIZE_SMALL))) + 2 * px(SPACE_2)
 }
 
 // The width a segmented control takes.
@@ -1225,14 +1231,12 @@ segmented_width :: proc(choices: []string) -> f32 {
 // mesh, materials, textures, skeleton and the picked clips; Convert writes the
 // target's model with the picked clips retargeted onto it), or the picked
 // clips added to one that exists, never overwriting what is in it.
-@(private = "file")
 output_panel :: proc() {
 	s := &app.retarget
 	t := ui.theme
 	if column(SPACE_2) {
-		if panel_heading("Output") {}
 		mode := int(s.output_mode)
-		if segmented("retarget-output-mode", {"New VMDL", "Add to existing VMDL"}, &mode) {
+		if segmented("retarget-output-mode", {"New VMDL", "Append to VMDL"}, &mode) {
 			s.output_mode = Retarget_Output(mode)
 		}
 		rig := &s.rigs[.Source]
@@ -1241,7 +1245,11 @@ output_panel :: proc() {
 		busy := s.writing != nil && !job_done(s.writing)
 		switch s.output_mode {
 		case .New_File:
-			label("Folder (absolute, or in the open project's Assets)", t.text_muted, SIZE_SMALL, wrap = .None)
+			if panel_heading("Folder") {
+				if link("retarget-pick-folder", "Browse…", size = SIZE_SMALL) {
+					dialog_open_folder(.Retarget_Output_Folder)
+				}
+			}
 			_ = field("retarget-output-folder", &s.output_folder, "animations/retargeted", path = true)
 			label("Model name", t.text_muted, SIZE_SMALL, wrap = .None)
 			_ = field("retarget-output-name", &s.output_name, "retargeted_animations")
@@ -1307,12 +1315,12 @@ planned_list :: proc(source: ^usecases.Retarget_Source, picked: []int, existing:
 	t := ui.theme
 	for p, k in presenters.planned_names(source.clips, picked, source.path, existing) {
 		if row(SPACE_2) {
-			label(p.name, t.text, SIZE_SMALL, .Mono, .None)
+			label(elide(p.name, .Mono, pxu(SIZE_SMALL), px(148)), t.text, SIZE_SMALL, .Mono, .None)
 			if p.renamed {
-				label(fmt_tprint("(", p.from, " is taken)"), t.warning, SIZE_SMALL, wrap = .None)
+				label(fmt_tprint("(", p.from, " is taken)"), t.warning, SIZE_SMALL)
 			}
 			if edits := clip_edits(picked[k]); edits != nil && len(edits.done) > 0 {
-				label(presenters.trims_text(edits.done[:]), t.text_muted, SIZE_SMALL, wrap = .None)
+				label(presenters.trims_text(edits.done[:]), t.text_muted, SIZE_SMALL)
 			}
 		}
 		edits := clip_edits(picked[k])
@@ -1335,7 +1343,7 @@ trim_panel :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source) {
 	if edits == nil {
 		return
 	}
-	label(fmt_tprint("Clip ", source.clips[index].name), t.text, SIZE_SMALL, .Semibold, .None)
+	label(elide(fmt_tprint("Clip ", source.clips[index].name), .Semibold, pxu(SIZE_SMALL), px(256)), t.text, SIZE_SMALL, .Semibold, .None)
 	frames := source.clips[index].frames
 	if loaded := rig_clip(rig); loaded != nil {
 		frames = loaded.frames
@@ -1553,34 +1561,27 @@ picked_clips :: proc() -> []int {
 	return out[:]
 }
 
-// The right column: mapping review, body profile, options and export; in a
-// narrow window also the left column's files, as the first tab.
+// The inspector keeps the file controls accessible even with the tree folded.
 @(private = "file")
 retarget_right :: proc() {
 	s := &app.retarget
 	t := ui.theme
-	narrow := retarget_narrow()
-	if !narrow && s.tab == .Files {
-		s.tab = .Mapping
-	}
 	if clay.UI(clay.ID("retarget-right"))({
-		layout = {sizing = {fixed(narrow ? 380 : 420), grow()}, layoutDirection = .TopToBottom},
+		layout = {sizing = {fixed(280), grow()}, layoutDirection = .TopToBottom},
 		backgroundColor = t.surface,
 		border = {color = t.border, width = {left = 1}},
 	}) {
-		if clay.UI()({layout = {sizing = {grow(), fit()}, padding = {pxu(SPACE_4), pxu(SPACE_4), pxu(SPACE_3), 0}, childGap = pxu(SPACE_4)}, border = {color = t.border, width = {bottom = 1}}}) {
-			if narrow {
-				tab_button(.Files, s.tab == .Files)
-			}
+		if clay.UI()({layout = {sizing = {grow(), fixed(32)}, padding = pad(SPACE_1, 0)}}) {
+			tab_button(.Files, s.tab == .Files)
 			for tab in Retarget_Tab {
 				if tab != .Files {
 					tab_button(tab, s.tab == tab)
 				}
 			}
 		}
-		if clay.UI(clay.ID("retarget-tab-body"))({
-			layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_3), childGap = pxu(SPACE_3), layoutDirection = .TopToBottom},
-			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+		if clay.UI(clay.ID("retarget-tab-body", u32(s.tab)))({
+			layout = {sizing = {grow(), grow()}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
+			clip = {horizontal = true, vertical = true, childOffset = clay.GetScrollOffset()},
 		}) {
 			switch s.tab {
 			case .Files:
@@ -1602,7 +1603,7 @@ retarget_right :: proc() {
 
 @(private = "file")
 TAB_NAMES := [Retarget_Tab]string {
-	.Mapping = "Mapping",
+	.Mapping = "Map",
 	.Body    = "Body",
 	.Options = "Options",
 	.Clips   = "Clips",
@@ -1619,12 +1620,12 @@ tab_button :: proc(tab: Retarget_Tab, current: bool) {
 		focus_on(id)
 		app.retarget.tab = tab
 	}
-	edge := clay.BorderElementConfig{color = current ? t.accent : clay.Color{}, width = {bottom = pxu(2)}}
-	if focused {
-		edge = {color = t.focus, width = clay.BorderOutside(pxu(FOCUS_RING))}
-	}
-	if clay.UI(id)({layout = {sizing = {fit(), fit()}, padding = {0, 0, 0, pxu(SPACE_2)}}, border = edge}) {
-		label(TAB_NAMES[tab], current ? t.text : t.text_muted, font = current ? .Semibold : .Regular, wrap = .None)
+	if clay.UI(id)({
+		layout = {sizing = {grow(), grow()}, childAlignment = {x = .Center, y = .Center}},
+		backgroundColor = current ? t.selection : (hovered(id) ? t.hover : clay.Color{}),
+		border = action_focus(focused),
+	}) {
+		label(TAB_NAMES[tab], current ? t.text : t.text_muted, SIZE_SMALL, current ? .Semibold : .Regular, .None)
 	}
 }
 
@@ -1705,35 +1706,6 @@ convert_start :: proc() {
 	job.path = first.path
 	job.folder = request.to != "" ? request.to : request.append_to
 	s.writing = job_go(job)
-}
-
-// The Options tab's number fields as the options hold them.
-options_fields_reset :: proc() {
-	s := &app.retarget
-	b := s.options.baseline
-	field_set(&s.option_fields[.A_Pose_Angle], fmt.tprintf("%g", b.a_pose_angle))
-	field_set(&s.option_fields[.Twist_Amount], fmt.tprintf("%g", b.twist_amount))
-	field_set(&s.option_fields[.Root_Scale], fmt.tprintf("%g", b.root_scale))
-	field_set(&s.option_fields[.Min_Bone], fmt.tprintf("%g", b.min_bone))
-	c := s.options.contacts
-	field_set(&s.option_fields[.Toe_Height], fmt.tprintf("%g", c.toe_height_scale))
-	field_set(&s.option_fields[.Toe_Speed], fmt.tprintf("%g", c.toe_speed_scale))
-	field_set(&s.option_fields[.Heel_Speed], fmt.tprintf("%g", c.heel_speed))
-	field_set(&s.option_fields[.Toe_Joint], fmt.tprintf("%g", c.toe_joint))
-	field_set(&s.option_fields[.Own_Ground], fmt.tprintf("%g", c.own_ground))
-	field_set(&s.option_fields[.Clip_Ground], fmt.tprintf("%g", c.clip_ground))
-	field_set(&s.option_fields[.Fill_Gap], fmt.tprintf("%g", c.fill_gap))
-	field_set(&s.option_fields[.Min_Contact], fmt.tprintf("%g", c.min_contact))
-	field_set(&s.option_fields[.Contact_Blend], fmt.tprintf("%g", c.blend))
-	field_set(&s.option_fields[.Max_Reach], fmt.tprintf("%g", c.max_reach))
-	field_set(&s.option_fields[.Treadmill], fmt.tprintf("%g", c.treadmill))
-	field_set(&s.option_fields[.Treadmill_Votes], fmt.tprintf("%g", c.treadmill_votes))
-	field_set(&s.option_fields[.Treadmill_Speed], fmt.tprintf("%g", c.treadmill_speed))
-	field_set(&s.option_fields[.Pbik_Iterations], fmt.tprintf("%d", c.pbik_iterations))
-	field_set(&s.option_fields[.Fabrik_Iterations], fmt.tprintf("%d", c.iterations))
-	field_set(&s.option_fields[.Fabrik_Tolerance], fmt.tprintf("%g", c.tolerance))
-	field_set(&s.option_fields[.Footstep_Volume], fmt.tprintf("%g", c.footstep_volume))
-	reach_fields_reset()
 }
 
 // The options changed: the preview is made again.

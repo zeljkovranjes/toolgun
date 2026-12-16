@@ -20,6 +20,7 @@ import clay "../vendor/clay"
 
 @(private = "file")
 Edit_Digit :: struct {
+	closed:     bool,
 	role:       domain.Digit_Role,
 	slot:       Field,
 	segments:   [dynamic]string,
@@ -58,6 +59,7 @@ Mapping_Popup :: struct {
 	optional: bool,
 	filter:  Field,
 	pick:    int,
+	reveal:  bool,
 	saving:  ^Job,
 	saved:   string,
 	save_error: string,
@@ -249,78 +251,83 @@ arm_mapping_popup :: proc() {
 		popup_close()
 		return
 	}
-	if popup.picker == 0 && key_pressed(sdl.K_ESCAPE) {
+	ui.inert = popup.picker != 0 || popup.saving != nil
+	if key_pressed(sdl.K_ESCAPE) {
 		popup_close()
 		return
 	}
 	name := popup.file < 0 ? fmt.tprintf("Target: %s", filepath.base(app.arm.target_path)) : fmt.tprintf("Source: %s", filepath.base(app.arm.files[popup.file].path))
 	_, _, palm_error := popup_hands()
 	if clay.UI(clay.ID("arm-mapping-overlay"))({
-		layout = {sizing = {grow(), grow()}, padding = pad(SPACE_6, SPACE_6)},
+		layout = {sizing = {grow(), grow()}, padding = pad(SPACE_3, SPACE_3)},
 		floating = {attachTo = .Root, zIndex = 50},
-		backgroundColor = {0, 0, 0, 128},
+		backgroundColor = t.background,
 	}) {
 		if clay.UI(clay.ID("arm-mapping"))({
-			layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_3), layoutDirection = .TopToBottom},
+			layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom},
 			backgroundColor = t.surface,
-			cornerRadius = clay.CornerRadiusAll(px(CORNER * 2)),
-			border = {color = t.border, width = clay.BorderOutside(1)},
+			border = {color = t.divider, width = clay.BorderOutside(1)},
 		}) {
-			if row(SPACE_3) {
-				title("Mapping")
-				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-					label(name, t.text_muted, SIZE_SMALL, .Mono)
+			if clay.UI()({
+				layout = {sizing = {grow(), fixed(36)}, padding = pad(SPACE_3, 0), childGap = pxu(SPACE_3), childAlignment = {y = .Center}},
+				border = {color = t.divider, width = {bottom = 1}},
+			}) {
+				heading("Hand mapping")
+				if clay.UI()({layout = {sizing = {grow(), fit()}}, clip = {horizontal = true}}) {
+					label(elide(name, .Mono, pxu(SIZE_SMALL), ui.width - px(396), from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
 				}
+				label(fmt.tprintf("%d bones", len(rig.bones)), t.text_muted, SIZE_SMALL, .Mono, .None)
 				arm_mapping_chip(popup.made)
 			}
-			muted("Which bones are each hand's wrist, arm and digits. A digit's joints bend; its metacarpal sits in the palm before them, its tip is the end bone after them. Changes show below as the conversion will read them.", SIZE_SMALL)
-			if popup.error != "" {
-				arm_banner(.Error, popup.error)
-			}
-			for issue in popup.made.issues {
-				text := issue.message
-				if side, has := issue.side.?; has {
-					text = fmt.tprintf("%s: %s", domain.HAND_SIDE_NAMES[side], text)
+			if popup.error != "" || palm_error != "" || popup.save_error != "" || popup.saved != "" || len(popup.made.issues) > 0 {
+				if clay.UI(clay.ID("arm-mapping-messages"))({
+					layout = {sizing = {grow(), clay.SizingFit({max = min(px(144), ui.height / 4)})}, layoutDirection = .TopToBottom},
+					clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+				}) {
+					problems := [3]string{popup.error, palm_error, popup.save_error}
+					for problem in problems {
+						if problem != "" {
+							arm_banner(.Error, problem)
+						}
+					}
+					if popup.saved != "" {
+						arm_banner(.Success, fmt.tprintf("Saved rig preset: %s", popup.saved))
+					}
+					for issue in popup.made.issues {
+						text := issue.message
+						if side, has := issue.side.?; has {
+							text = fmt.tprintf("%s: %s", domain.HAND_SIDE_NAMES[side], text)
+						}
+						arm_banner(popup.made.needs_review ? .Warning : .Info, text)
+					}
 				}
-				arm_banner(popup.made.needs_review ? .Warning : .Info, text)
 			}
-			if clay.UI(clay.ID("arm-mapping-body"))({
-				layout = {sizing = {grow(), grow()}, childGap = pxu(SPACE_4)},
-				clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-			}) {
+			if clay.UI(clay.ID("arm-mapping-body"))({layout = {sizing = {grow(), grow()}}}) {
 				for side in domain.Hand_Side {
 					hand_column(rig, side)
 				}
 			}
-			if palm_error != "" {
-				arm_banner(.Error, palm_error)
-			}
-			if popup.save_error != "" {
-				arm_banner(.Error, popup.save_error)
-			}
-			if popup.saved != "" {
-				arm_banner(.Success, fmt.tprintf("Saved the mapping for every rig with this skeleton in %s", popup.saved))
-			}
-			if row() {
-				usable := popup.error == "" && palm_error == ""
-				if button("arm-mapping-use", "Use this mapping", .Primary, enabled = usable) {
-					popup_apply(false)
-					popup_close()
-				}
-				if button("arm-mapping-save", popup.saving != nil ? "Saving…" : "Save mapping for this rig", enabled = usable && popup.saving == nil) {
+			if clay.UI()({
+				layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
+				border = {color = t.divider, width = {top = 1}},
+			}) {
+				usable := !popup.dirty && popup.error == "" && palm_error == "" && popup.saving == nil
+				if button("arm-mapping-save", popup.saving != nil ? "Saving…" : "Save rig preset", enabled = usable) || usable && key_pressed(sdl.K_S, CTRL) {
 					popup_save()
 				}
-				if button("arm-mapping-cancel", "Cancel") {
+				label("Ctrl+S", t.text_muted, SIZE_SMALL, wrap = .None)
+				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+				if button("arm-mapping-cancel", "Cancel", enabled = popup.saving == nil) {
 					popup_close()
 				}
-				label("Esc", t.text_muted, SIZE_SMALL, wrap = .None)
-				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-				if !usable {
-					muted("Correct the problem above first.", SIZE_SMALL)
+				if button("arm-mapping-use", "Use mapping", .Primary, enabled = usable) || usable && (key_pressed(sdl.K_RETURN, CTRL) || key_pressed(sdl.K_KP_ENTER, CTRL)) {
+					popup_apply(false)
+					popup_close()
 				}
 			}
 		}
 	}
+	ui.inert = false
 	bone_picker_list(rig)
 }
 
@@ -338,18 +345,23 @@ hand_column :: proc(rig: domain.Arm_Skeleton, side: domain.Hand_Side) {
 	t := ui.theme
 	e := &popup.hands[side]
 	base := u32(side) * 10000
-	if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
+	if clay.UI(clay.ID("arm-hand-column", u32(side)))({
+		layout = {sizing = {grow(), grow()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
+		border = {color = t.divider, width = {left = int(side) == 0 ? 0 : 1}},
+		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+	}) {
 		if row() {
-			if checkbox("arm-hand-on", &e.present, index = u32(side)) {
+			section_label(fmt.tprintf("%s hand", domain.HAND_SIDE_NAMES[side]))
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+			if toggle("arm-hand-on", &e.present, index = u32(side)) {
 				popup.dirty = true
 				if e.present && e.digits == nil {
 					e.digits = make([dynamic]Edit_Digit, virtual.arena_allocator(&popup.arena))
 				}
 			}
-			label(fmt.tprintf("%s hand", domain.HAND_SIDE_NAMES[side]), t.text, SIZE_BODY, .Semibold, .None)
 		}
 		if !e.present {
-			muted("Not mapped: the conversion leaves this hand as it is.", SIZE_SMALL)
+			muted("This hand keeps its original pose.", SIZE_SMALL)
 			return
 		}
 		bone_row("Wrist", &e.wrist, false, base + 1)
@@ -362,24 +374,17 @@ hand_column :: proc(rig: domain.Arm_Skeleton, side: domain.Hand_Side) {
 		remove := -1
 		for &d, k in e.digits {
 			id := base + 100 * u32(k + 1)
-			if clay.UI()({
-				layout = {sizing = {grow(), fit()}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
-				border = {color = t.border, width = clay.BorderOutside(1)},
-				cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-			}) {
-				if row() {
-					label(domain.DIGIT_ROLE_NAMES[d.role], t.text, SIZE_BODY, .Semibold, .None)
-					if d.role == .Extra {
+			name := domain.DIGIT_ROLE_NAMES[d.role]
+			if d.role == .Extra {
+				name = fmt.tprintf("%s %d", name, k + 1)
+			}
+			if disclosure(fmt.tprintf("arm-digit-%d", id), name, &d.closed) {
+				if d.role == .Extra {
+					if row() {
 						label("Slot", t.text_muted, SIZE_SMALL, wrap = .None)
-						if clay.UI()({layout = {sizing = {fixed(120), fit()}}}) {
-							if field(fmt.tprintf("arm-digit-slot-%d", id), &d.slot, "slot name") {
-								popup.dirty = true
-							}
+						if field(fmt.tprintf("arm-digit-slot-%d", id), &d.slot, "Slot name") {
+							popup.dirty = true
 						}
-					}
-					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-					if link("arm-digit-remove", "Remove digit", index = id, size = SIZE_SMALL) {
-						remove = k
 					}
 				}
 				bone_row("Metacarpal", &d.metacarpal, true, id + 1)
@@ -394,10 +399,16 @@ hand_column :: proc(rig: domain.Arm_Skeleton, side: domain.Hand_Side) {
 					popup.dirty = true
 				}
 				bone_row("Tip", &d.tip, true, id + 2)
-				if button("arm-digit-joint", "Add joint", index = id) {
-					last := len(d.segments) > 0 ? d.segments[len(d.segments) - 1] : e.wrist
-					append(&d.segments, next_child(rig, last))
-					popup.dirty = true
+				if row() {
+					if button("arm-digit-joint", "Add joint", index = id) {
+						last := len(d.segments) > 0 ? d.segments[len(d.segments) - 1] : e.wrist
+						append(&d.segments, next_child(rig, last))
+						popup.dirty = true
+					}
+					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+					if link("arm-digit-remove", "Remove digit", index = id, size = SIZE_SMALL, plain = true) {
+						remove = k
+					}
 				}
 			}
 		}
@@ -405,37 +416,37 @@ hand_column :: proc(rig: domain.Arm_Skeleton, side: domain.Hand_Side) {
 			ordered_remove(&e.digits, remove)
 			popup.dirty = true
 		}
-		if row() {
-			if button("arm-digit-add", "Add extra digit", index = u32(side)) {
-				d := Edit_Digit{role = .Extra}
+		divider()
+		for role in domain.Digit_Role {
+			if role == .Extra || has_role(e, role) {
+				continue
+			}
+			if button("arm-digit-role", fmt.tprintf("Add %s", strings.to_lower(domain.DIGIT_ROLE_NAMES[role], context.temp_allocator)), index = u32(side) * 10 + u32(role)) {
+				d := Edit_Digit{role = role}
 				d.segments = make([dynamic]string, virtual.arena_allocator(&popup.arena))
 				append(&d.segments, next_child(rig, e.wrist))
-				field_set(&d.slot, fmt.tprintf("extra%d", len(e.digits) + 1))
 				append(&e.digits, d)
 				popup.dirty = true
 			}
-			for role in domain.Digit_Role {
-				if role == .Extra || has_role(e, role) {
-					continue
-				}
-				if button("arm-digit-role", fmt.tprintf("Add %s", strings.to_lower(domain.DIGIT_ROLE_NAMES[role], context.temp_allocator)), index = u32(side) * 10 + u32(role)) {
-					d := Edit_Digit{role = role}
-					d.segments = make([dynamic]string, virtual.arena_allocator(&popup.arena))
-					append(&d.segments, next_child(rig, e.wrist))
-					append(&e.digits, d)
-					popup.dirty = true
-				}
-			}
 		}
-		// Manual palm directions (the library's palm frame override).
+		if button("arm-digit-add", "Add extra digit", index = u32(side)) {
+			d := Edit_Digit{role = .Extra}
+			d.segments = make([dynamic]string, virtual.arena_allocator(&popup.arena))
+			append(&d.segments, next_child(rig, e.wrist))
+			field_set(&d.slot, fmt.tprintf("extra%d", len(e.digits) + 1))
+			append(&e.digits, d)
+			popup.dirty = true
+		}
+		divider()
 		if row() {
-			if checkbox("arm-palm-on", &e.palm_on, index = u32(side)) {
+			label("Manual palm directions", t.text, SIZE_BODY, .Semibold, .None)
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+			if toggle("arm-palm-on", &e.palm_on, index = u32(side)) {
 				popup.dirty = true
 			}
-			label("Manual palm directions", t.text, SIZE_BODY, .Semibold, .None)
 		}
-		muted("When detection turns the hand wrongly: forward points from the wrist to the knuckles, dorsal out of the back of the hand, both in the model's axes.", SIZE_SMALL)
 		if e.palm_on {
+			muted("Model XYZ · Forward points to the knuckles, dorsal out of the back of the hand.", SIZE_SMALL)
 			for k in 0 ..< 2 {
 				if row() {
 					if clay.UI()({layout = {sizing = {fixed(64), fit()}}}) {
@@ -495,34 +506,32 @@ bone_picker :: proc(value: ^string, optional: bool, key: u32) {
 	t := ui.theme
 	eid := clay.ID("arm-bone", key)
 	focused := focusable(eid)
-	if clicked(eid) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE)) {
+	if clicked(eid) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER) || key_pressed(sdl.K_SPACE)) {
 		focus_on(eid)
-		popup.picker, popup.value, popup.optional, popup.pick = key, value, optional, 0
+		popup.picker, popup.value, popup.optional = key, value, optional
+		popup.pick, popup.reveal = -1, true
 		field_set(&popup.filter, "")
-	}
-	edge := clay.BorderElementConfig{color = t.border_strong, width = clay.BorderOutside(1)}
-	if focused || popup.picker == key {
-		edge = {color = t.focus, width = clay.BorderOutside(pxu(FOCUS_RING))}
 	}
 	if clay.UI(eid)({
 		layout = {sizing = {grow(), fixed(CONTROL_HEIGHT)}, padding = pad(SPACE_2, 0), childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
-		backgroundColor = hovered(eid) ? t.hover : t.background,
+		backgroundColor = hovered(eid) ? t.hover : t.raised,
 		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-		border = edge,
+		border = action_focus(focused || popup.picker == key),
 		clip = {horizontal = true},
 	}) {
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+		if clay.UI()({layout = {sizing = {grow(), fit()}}, clip = {horizontal = true}}) {
 			if value^ == "" {
-				label("None", t.text_muted, SIZE_SMALL, wrap = .None)
+				label(optional ? "None" : "Choose bone…", t.text_muted, SIZE_SMALL, wrap = .None)
 			} else {
-				label(value^, t.text, SIZE_SMALL, .Mono, .None)
+				label(elide(value^, .Mono, pxu(SIZE_SMALL), element_width(eid) - px(40), from_start = true), t.text, SIZE_SMALL, .Mono, .None)
 			}
 		}
 		glyph_colored(.Chevron, t.text_muted, SIZE_SMALL)
 	}
 }
 
-// The open picker's list under its button: a filter and the bones.
+// Place the picker on the side with more space, inside the window even
+// when the opener is in the last column or near the bottom of the list.
 @(private = "file")
 bone_picker_list :: proc(rig: domain.Arm_Skeleton) {
 	if popup.picker == 0 || popup.value == nil {
@@ -530,45 +539,65 @@ bone_picker_list :: proc(rig: domain.Arm_Skeleton) {
 	}
 	t := ui.theme
 	list_id := clay.ID("arm-bone-list")
-	if key_pressed(sdl.K_ESCAPE) || ui.pressed && !hovered(list_id) && !hovered(clay.ID("arm-bone", popup.picker)) {
-		popup.picker = 0
+	cell := clay.ID("arm-bone", popup.picker)
+	if key_pressed(sdl.K_ESCAPE) || ui.released && !hovered(list_id) && !hovered(cell) {
+		bone_picker_close()
 		return
 	}
-	filter := strings.to_lower(strings.trim_space(field_text(&popup.filter)), context.temp_allocator)
-	shown := make([dynamic]string, context.temp_allocator)
-	if popup.optional {
-		append(&shown, "")
-	}
-	for b in rig.bones {
-		if filter == "" || strings.contains(strings.to_lower(b.name, context.temp_allocator), filter) {
-			append(&shown, b.name)
-		}
-	}
-	popup.pick = clamp(popup.pick, 0, max(len(shown) - 1, 0))
-	switch {
-	case key_pressed(sdl.K_DOWN):
-		popup.pick = min(popup.pick + 1, len(shown) - 1)
-	case key_pressed(sdl.K_UP):
-		popup.pick = max(popup.pick - 1, 0)
-	case key_pressed(sdl.K_RETURN):
-		if len(shown) > 0 {
-			pick_bone(shown[popup.pick])
-			return
-		}
-	}
+	box := clay.GetElementData(cell).boundingBox
+	width := clamp(box.width, px(304), px(496))
+	above := box.y > ui.height - box.y - box.height
+	room := (above ? box.y : ui.height - box.y - box.height) - px(SPACE_3)
+	height := min(room, px(344))
+	x := clamp(box.x, px(SPACE_2), ui.width - width - px(SPACE_2))
+	y := above ? box.y - height - px(SPACE_1) : box.y + box.height + px(SPACE_1)
 	if clay.UI(list_id)({
-		layout = {sizing = {fixed(280), fit()}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
-		floating = {attachTo = .ElementWithId, parentId = clay.ID("arm-bone", popup.picker).id, attachment = {element = .LeftTop, parent = .LeftBottom}, offset = {0, px(SPACE_1)}, zIndex = 80},
+		layout = {sizing = {clay.SizingFixed(width), clay.SizingFixed(height)}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
+		floating = {attachTo = .Root, offset = {x, y}, zIndex = 80},
 		backgroundColor = t.raised,
-		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
 		border = {color = t.border_strong, width = clay.BorderOutside(1)},
 	}) {
+		scroll := clay.ID("arm-bone-scroll")
 		focus_on(clay.ID("arm-bone-filter"))
 		if field("arm-bone-filter", &popup.filter, "Filter bones") {
-			popup.pick = 0
+			popup.pick, popup.reveal = 0, false
+			if data := clay.GetScrollContainerData(scroll); data.found {
+				data.scrollPosition.y = 0
+			}
 		}
-		if clay.UI(clay.ID("arm-bone-scroll"))({
-			layout = {sizing = {grow(), clay.SizingFit({max = px(260)})}, layoutDirection = .TopToBottom},
+		opening := popup.pick < 0
+		filter := strings.to_lower(strings.trim_space(field_text(&popup.filter)), context.temp_allocator)
+		shown := make([dynamic]string, 0, len(rig.bones) + 1, context.temp_allocator)
+		if popup.optional && filter == "" {
+			append(&shown, "")
+		}
+		for b in rig.bones {
+			if filter == "" || strings.contains(strings.to_lower(b.name, context.temp_allocator), filter) {
+				if popup.pick < 0 && b.name == popup.value^ {
+					popup.pick = len(shown)
+				}
+				append(&shown, b.name)
+			}
+		}
+		popup.pick = clamp(popup.pick, 0, max(len(shown) - 1, 0))
+		if len(shown) > 0 {
+			before := popup.pick
+			switch {
+			case key_pressed(sdl.K_DOWN):
+				popup.pick = min(popup.pick + 1, len(shown) - 1)
+			case key_pressed(sdl.K_UP):
+				popup.pick = max(popup.pick - 1, 0)
+			case key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER):
+				pick_bone(shown[popup.pick])
+				return
+			}
+			if !opening && (popup.reveal || popup.pick != before) {
+				arm_reveal(scroll, clay.ID("arm-bone-item", u32(popup.pick)))
+				popup.reveal = false
+			}
+		}
+		if clay.UI(scroll)({
+			layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom},
 			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 		}) {
 			for name, i in shown {
@@ -577,16 +606,19 @@ bone_picker_list :: proc(rig: domain.Arm_Skeleton) {
 					pick_bone(name)
 					return
 				}
-				if clay.UI(id)(list_row(id, i == popup.pick)) {
+				decl := list_row(id, i == popup.pick)
+				decl.layout.sizing.height = fixed(24)
+				decl.layout.padding = {left = pxu(SPACE_2), right = pxu(SPACE_2)}
+				if clay.UI(id)(decl) {
 					if name == "" {
 						label("None", t.text_muted, SIZE_SMALL, wrap = .None)
 					} else {
-						label(name, name == popup.value^ ? t.accent_text : t.text, SIZE_SMALL, .Mono, .None)
+						label(elide(name, .Mono, pxu(SIZE_SMALL), width - px(36), from_start = true), name == popup.value^ ? t.accent_text : t.text, SIZE_SMALL, .Mono, .None)
 					}
 				}
 			}
 			if len(shown) == 0 {
-				muted(fmt.tprintf("No bone matches %s", filter), SIZE_SMALL)
+				muted("No matching bones.", SIZE_SMALL)
 			}
 		}
 	}
@@ -595,7 +627,16 @@ bone_picker_list :: proc(rig: domain.Arm_Skeleton) {
 @(private = "file")
 pick_bone :: proc(name: string) {
 	popup.value^ = name
-	focus_on(clay.ID("arm-bone", popup.picker))
-	popup.picker, popup.value = 0, nil
 	popup.dirty = true
+	bone_picker_close()
+}
+
+// The hand columns were inert this frame. Register the opener again so
+// the end-of-frame focus pass keeps it when the floating list disappears.
+@(private = "file")
+bone_picker_close :: proc() {
+	cell := clay.ID("arm-bone", popup.picker)
+	_ = focusable(cell)
+	focus_on(cell)
+	popup.picker, popup.value = 0, nil
 }
