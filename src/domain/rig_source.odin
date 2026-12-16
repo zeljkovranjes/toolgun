@@ -1,6 +1,6 @@
 // A skinned import may already name its joints. Use the retarget presets
-// for their positions only: the target skeleton and skin still come from
-// the selected rig profile and go through the usual validation.
+// for their positions and to identify the artist's head/neck boundary.
+// The generated skin still goes through the selected profile's validation.
 package domain
 
 import "base:runtime"
@@ -12,6 +12,7 @@ import "core:math"
 Rig_Source_Pose :: struct {
 	position: [Role][3]f32,
 	fingers:  [Rig_Side]int,
+	head_share: [][]f32,
 }
 
 @(private = "file")
@@ -82,6 +83,9 @@ rig_source_pose :: proc(c: ^Rig_Character, presets: []Preset, allocator := conte
 		}
 	}
 	pose := new(Rig_Source_Pose, allocator)
+	if is_ancestor(skeleton, indices[.Neck], indices[.Head]) {
+		pose.head_share = source_head_share(c, indices[.Head], indices[.Neck], allocator)
+	}
 	for b, role in mapping.bones {
 		if b >= 0 {
 			pose.position[role] = bones[b].position
@@ -114,6 +118,101 @@ rig_source_pose :: proc(c: ^Rig_Character, presets: []Preset, allocator := conte
 		}
 	}
 	return pose
+}
+
+// A detached eye, ear or hair shell can be closer to a shoulder than to
+// the head. Follow the named head subtree, not the nearest body surface.
+@(private)
+source_head_share :: proc(c: ^Rig_Character, head, neck: int, allocator: runtime.Allocator) -> [][]f32 {
+	if len(c.existing_skin) == 0 {
+		return nil
+	}
+	skull := make([]bool, len(c.existing_bones), context.temp_allocator)
+	for _, i in skull {
+		for j := i; j >= 0; j = c.existing_bones[j].parent {
+			if j == head {
+				skull[i] = true
+				break
+			}
+		}
+	}
+	shares := make([][]f32, len(c.meshes), allocator)
+	confirmed := false
+	for rows, p in c.existing_skin {
+		for row, v in rows {
+			point := c.meshes[p].vertices[v]
+			if point.y < c.existing_bones[neck].position.y {
+				continue
+			}
+			h, n: f32
+			for w, k in row.weights {
+				b := int(row.joints[k])
+				if skull[b] {
+					h += w
+				} else if b == neck {
+					n += w
+				}
+			}
+			// Require the original skin to put most of this point on the
+			// head and neck. Never borrow a raised arm or a torso weight.
+			if h <= 0 || h + n < .8 || h + n > 1.001 {
+				continue
+			}
+			if shares[p] == nil {
+				shares[p] = make([]f32, len(rows), allocator)
+			}
+			shares[p][v] = h / (h + n)
+			confirmed ||= h >= .99 && point.y >= c.existing_bones[head].position.y
+		}
+	}
+	return confirmed ? shares : nil
+}
+
+// Apply after proxy interpolation so the face can't inherit a neighbouring
+// shoulder weight. Only the head/neck split is kept, never source bone IDs.
+@(private)
+rig_source_head :: proc(rig: ^Rig_Generated) -> bool {
+	if rig.anatomy == nil || rig.anatomy.source == nil || rig.anatomy.source.head_share == nil || len(rig.weights) != len(rig.anatomy.source.head_share) {
+		return false
+	}
+	head, neck := rig_bone_index(rig, "Head"), rig_bone_index(rig, "Neck")
+	if head < 0 || neck < 0 || !rig.bones[head].deform || !rig.bones[neck].deform {
+		return false
+	}
+	// Rows from welding/interpolation can share their backing storage.
+	// Don't rewrite a row another vertex (or the previous candidate) uses.
+	count := 0
+	for shares, p in rig.anatomy.source.head_share {
+		if len(shares) > 0 && len(shares) != len(rig.weights[p]) {
+			return false
+		}
+		for h in shares {
+			if h > 0 {
+				count += 1 + int(h < .99999 && rig.profile.maximum_influences > 1)
+			}
+		}
+	}
+	block := make([]Rig_Influence, count)
+	for shares, p in rig.anatomy.source.head_share {
+		for h, v in shares {
+			if h == 0 {
+				continue
+			}
+			n := 1
+			if h >= .99999 || rig.profile.maximum_influences == 1 {
+				block[0] = {i32(h < .5 ? neck : head), 1}
+			} else {
+				n = 2
+				block[0], block[1] = {i32(head), h}, {i32(neck), 1 - h}
+				if h < .5 {
+					block[0], block[1] = block[1], block[0]
+				}
+			}
+			rig.weights[p][v] = block[:n]
+			block = block[n:]
+		}
+	}
+	return true
 }
 
 // Open seams can let the outside flood into a body part. In that case

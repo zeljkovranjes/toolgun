@@ -94,11 +94,15 @@ contact_setup :: proc(job: ^Retarget_Job, options: Body_Options, allocator := co
 	setup.threads = job.options.check.threads
 	if found, cached := job.source_contacts.?; cached {
 		setup.contacts = found
-	} else if job.scratch.procedure != nil {
-		setup.contacts = source_contacts(&setup, job.source_clip, job.source_clip.frames, job.options.source_contacts, job.scratch)
-		job.source_contacts = setup.contacts
 	} else {
-		setup.contacts = source_contacts(&setup, job.source_clip, job.source_clip.frames, job.options.source_contacts)
+		save := job.scratch.procedure != nil ? job.scratch : allocator
+		setup.contacts = source_contacts(&setup, job.source_clip, job.source_clip.frames, job.options.source_contacts, save)
+		if job.options.check.surface_hands {
+			setup.contacts.hands = resting_hands(&setup, job.source_clip, save)
+		}
+		if job.scratch.procedure != nil {
+			job.source_contacts = setup.contacts
+		}
 	}
 	if len(job.planted_feet.slots) > 0 {
 		parts := len(setup.target.parts)

@@ -6,6 +6,7 @@ using System.Linq;
 using System.Numerics;
 using System.Security.Cryptography;
 using System.Threading;
+using HumanoidMocap.Core.Motion;
 
 namespace HumanoidMocap.EditorTools.Inference;
 using Vector3=System.Numerics.Vector3;
@@ -20,7 +21,8 @@ public sealed class SmplxSkeleton
     readonly Vector3[] template=new Vector3[22];
     readonly Vector3[] shapeDirections=new Vector3[22*10];
     public sealed record Frame(Vector3[] Position,Quaternion[] Orientation,Vector3[] LocalPosition);
-    public SmplxSkeleton(string path,CancellationToken cancellation=default)
+    internal CaptureSoles? Soles { get; }
+    public SmplxSkeleton(string path,CancellationToken cancellation=default,ReadOnlySpan<float> bodyShape=default)
     {
         cancellation.ThrowIfCancellationRequested();
         if(!FileChecksum.Matches(path,NeutralSha256))
@@ -45,6 +47,59 @@ public sealed class SmplxSkeleton
                     directions.Values[(v*3)*400+beta],directions.Values[(v*3+1)*400+beta],directions.Values[(v*3+2)*400+beta])*coefficient;
             }
         }
+        if(!bodyShape.IsEmpty)
+        {
+            var skin=NumpyArray.Read(archive,"weights.npy",cancellation);
+            if(!skin.Shape.SequenceEqual(new[]{10475,55}))throw new InvalidDataException("Unexpected SMPL-X skin dimensions.");
+            var rest=RestPose(bodyShape);
+            Soles=new(FitSole(7,10,vertices.Values,directions.Values,skin.Values,rest,bodyShape),
+                      FitSole(8,11,vertices.Values,directions.Values,skin.Values,rest,bodyShape));
+        }
+    }
+
+    // Keep only the extremal contact samples, not a mesh. The caller has the
+    // verified model open already; replaying a saved motion needs no weights.
+    static CaptureSole FitSole(int ankle,int toe,float[] vertices,float[] directions,float[] skin,Vector3[] rest,ReadOnlySpan<float> shape)
+    {
+        var points=new List<(Vector3 Position,float ToeWeight)>();
+        for(var v=0;v<vertices.Length/3;v++)
+        {
+            var weight=skin[v*55+ankle]+skin[v*55+toe];
+            if(weight<.5f)continue;
+            var position=new Vector3(vertices[v*3],vertices[v*3+1],vertices[v*3+2]);
+            for(var b=0;b<shape.Length;b++)
+            {
+                var index=v*1200+b;
+                position+=new Vector3(directions[index],directions[index+400],directions[index+800])*shape[b];
+            }
+            points.Add((position,skin[v*55+toe]/weight));
+        }
+        // Sample downward directions through heel strike, roll, toe-off and
+        // lateral tilt. Select on the shaped, not the average, foot.
+        var selected=new HashSet<int>();
+        for(int pitch=-90;pitch<=90;pitch+=15)
+        for(int roll=-60;roll<=60;roll+=15)
+        {
+            var rotation=Quaternion.CreateFromYawPitchRoll(0,pitch*MathF.PI/180,roll*MathF.PI/180);
+            var up=Vector3.Transform(Vector3.UnitY,rotation);
+            int best=0;
+            for(int i=1;i<points.Count;i++)
+                if(Vector3.Dot(points[i].Position,up)<Vector3.Dot(points[best].Position,up))best=i;
+            selected.Add(best);
+        }
+        var sole=new CaptureSole(new Vector3[selected.Count],new Vector3[selected.Count],new float[selected.Count]);
+        int n=0;
+        foreach(var index in selected)
+        {
+            var (p,w)=points[index];
+            // Conservative contact skin for the small influence of other bones
+            // omitted from this two-joint envelope (about 1.6 mm on an adult).
+            var support=p-Vector3.UnitY*(.004f*Vector3.Distance(rest[ankle],rest[ankle-3]));
+            sole.Heel[n]=(support-rest[ankle])*(1-w);
+            sole.Forefoot[n]=(support-rest[toe])*w;
+            sole.ToeWeight[n++]=w;
+        }
+        return sole;
     }
     /// <summary>The rest joints made left-right symmetric about the pelvis, with a straight spine: centre joints on its centre line,
     /// left and right joints mirrored with their heights and depths averaged. The shaped joints carry small

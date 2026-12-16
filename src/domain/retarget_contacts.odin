@@ -270,6 +270,12 @@ leg_feet :: proc(skeleton: Skeleton, profile: Body_Profile, options: Foot_Contac
 		along := rest[bone].translation - rest[parent].translation
 		return model.transform_point(model.transform_inverse(rest[bone]), rest[bone].translation + along), true
 	}
+	// On a high-ankled humanoid the ankle-to-ball vector can point almost
+	// straight down. Extrapolating a paw tip there invents a second foot
+	// below the sole and drives the toe as an IK effector instead of the ankle.
+	is_toe :: proc(skeleton: Skeleton, profile: Body_Profile, b: int) -> bool {
+		return profile.kind == .Humanoid && read_name(skeleton.bones[b].name).kind == .Toe
+	}
 	ground := max(f32)
 	for limb in profile.limbs {
 		if limb.role == .Leg && limb.contact_bone >= 0 {
@@ -279,7 +285,7 @@ leg_feet :: proc(skeleton: Skeleton, profile: Body_Profile, options: Foot_Contac
 			// hoof or paw, whose last bone points down the leg; a toe's
 			// joint points forward along the foot, and carried on it would
 			// put the ground under the floor.
-			if tip, ok := tip_of(skeleton, rest, b); ok {
+			if tip, ok := tip_of(skeleton, rest, b); ok && !is_toe(skeleton, profile, b) {
 				along := rest[b].translation - rest[skeleton.bones[b].parent].translation
 				if -linalg.dot(along, up) >= math.cos(f32(math.PI / 4)) * linalg.length(along) {
 					ground = min(ground, linalg.dot(model.transform_point(rest[b], tip), up))
@@ -298,7 +304,7 @@ leg_feet :: proc(skeleton: Skeleton, profile: Body_Profile, options: Foot_Contac
 			k = at
 		}
 		b := bones[k]
-		if linalg.dot(rest[b].translation, up) - ground <= options.toe_joint * profile.height {
+		if linalg.dot(rest[b].translation, up) - ground <= options.toe_joint * profile.height || is_toe(skeleton, profile, b) {
 			if k >= 2 {
 				append(&feet, Foot{i, bones[:k], bones[k - 1], b, {}})
 			} else {

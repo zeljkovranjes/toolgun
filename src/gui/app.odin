@@ -354,6 +354,7 @@ Dialog :: enum {
 	Smartport_Target,
 	Smartport_Graph,
 	Mocap_Input,
+	Mocap_Target,
 	Mocap_Folder,
 	Mocap_Models,
 	// The Arm Retargeter: source files (several at once), a custom target
@@ -481,7 +482,7 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		filters = face_heads[:]
 	case .Retarget_Source, .Retarget_Target, .Retarget_Batch:
 		filters = animation[:]
-	case .Retarget_Output, .Smartport_Target:
+	case .Retarget_Output, .Smartport_Target, .Mocap_Target:
 		filters = model[:]
 	case .Smartport_Source:
 		filters = any_model[:]
@@ -583,7 +584,7 @@ dialog_collect :: proc() {
 		rigger_dialog_answer(answer.purpose, path)
 	case .Smartport_Source, .Smartport_Target, .Smartport_Graph:
 		smartport_dialog_answer(answer.purpose, path)
-	case .Mocap_Input, .Mocap_Folder, .Mocap_Models:
+	case .Mocap_Input, .Mocap_Target, .Mocap_Folder, .Mocap_Models:
 		mocap_dialog_answer(answer.purpose, path)
 	case .Arm_Sources, .Arm_Target_Model, .Arm_Target_Hands, .Arm_Output, .Arm_Project, .Arm_Weapon:
 		arm_dialog_answer(answer.purpose, answer.paths)

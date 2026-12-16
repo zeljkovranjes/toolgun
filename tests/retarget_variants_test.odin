@@ -104,7 +104,9 @@ proportions_layer_reaches_every_plain_sequence :: proc(t: ^testing.T) {
 	}})
 	back, back_error := vmdl.read(text, {})
 	testing.expect_value(t, back_error, "")
-	testing.expect_value(t, len(back.animations), 2)
+	if testing.expect_value(t, len(back.animations), 2) {
+		testing.expect(t, !back.animations[0].additive && back.animations[1].additive, "only the sequence subtracting bindPose is additive")
+	}
 	testing.expect(t, len(back.poses) == 1 && back.poses[0] == "bindPose", "no bind pose")
 	testing.expect(t, strings.contains(text, "_class = \"AnimSubtract\"\n") && strings.contains(text, "anim_name = \"bindPose\""), "no subtraction")
 }

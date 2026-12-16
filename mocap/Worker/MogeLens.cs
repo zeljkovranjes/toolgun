@@ -15,7 +15,7 @@ namespace HumanoidMocap.Worker;
 /// crop of it. Runs on a handful of frames, on the graphics card when there is one.</summary>
 public sealed class MogeLens : IDisposable
 {
-    public const string Version="moge2-vits-lens-v1";
+    public const string Version="moge2-vits-lens-v2";
     public const string CheckpointSha256="79a16621928c2bf0ed04659218c55c01075e950507f40bb3332fb4c873d3e1dc";
     /// <summary>MoGe's default resolution level: 3,600 base tokens.</summary>
     public const int BaseTokens=3600;
@@ -31,11 +31,19 @@ public sealed class MogeLens : IDisposable
         aspect=(double)imageWidth/imageHeight;rows=(int)Math.Round(Math.Sqrt(BaseTokens/aspect));cols=(int)Math.Round(Math.Sqrt(BaseTokens*aspect));
         var model=Build(checkpointPath,rows,cols,aspect);
         using var options=new SessionOptions{GraphOptimizationLevel=GraphOptimizationLevel.ORT_ENABLE_ALL,LogSeverityLevel=OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR};
-#if WINDOWS
-        if(gpu&&GpuBackbone.Device is { } device){options.EnableMemoryPattern=false;options.ExecutionMode=ExecutionMode.ORT_SEQUENTIAL;options.AppendExecutionProvider_DML(device.Index);Device=device.Name;}
-        else
-#endif
-        {options.IntraOpNumThreads=Math.Clamp(Environment.ProcessorCount/2,1,8);Device="CPU";}
+        if(gpu&&GpuBackbone.Device is { } device)
+        {
+            using var accelerated=new SessionOptions{EnableMemoryPattern=false,ExecutionMode=ExecutionMode.ORT_SEQUENTIAL,LogSeverityLevel=OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR};
+            try
+            {
+                GpuBackbone.Configure(accelerated,device.Index);
+                session=new InferenceSession(model,accelerated);
+                Device=device.Name;
+                return;
+            }
+            catch(OnnxRuntimeException error){GpuBackbone.Disable(device.Name,error);}
+        }
+        options.IntraOpNumThreads=Math.Clamp(Environment.ProcessorCount/2,1,8);Device="CPU";
         session=new InferenceSession(model,options);
     }
     public void Dispose()=>session.Dispose();
@@ -141,11 +149,20 @@ public sealed class MogeLens : IDisposable
         long[] ShapeOf(string name)=>checkpoint.Tensors[name].Shape.Select(v=>(long)v).ToArray();
         string Const(float[] data,params long[] shape)=>graph.Weight("c"+n++,OnnxGraph.Float,shape,MemoryMarshal.AsBytes(data.AsSpan()));
         string Load(string name)=>graph.Weight(name,OnnxGraph.Float,ShapeOf(name),MemoryMarshal.AsBytes(Read(name).AsSpan()));
-        string Linear(string x,string name)
+        string Linear(string x,string name,bool qkv=false)
         {
             var shape=ShapeOf(name+".weight");int r=(int)shape[0],c=(int)shape[1];var w=Read(name+".weight");var t=new float[w.Length];
+            var bias=Read(name+".bias");
+            if(qkv)
+            {
+                // 1/sqrt(64) is a power of two. Fold it exactly into Q (not K or V)
+                // instead of rescaling six ~3600 x 3600 attention maps per layer.
+                var scale=1f/MathF.Sqrt(HeadWidth);
+                for(var i=0;i<Width*c;i++)w[i]*=scale;
+                for(var i=0;i<Width;i++)bias[i]*=scale;
+            }
             for(var i=0;i<r;i++)for(var j=0;j<c;j++)t[j*r+i]=w[i*c+j];
-            return graph.Node("Add",new[]{graph.Node("MatMul",new[]{x,Const(t,c,r)}),Load(name+".bias")});
+            return graph.Node("Add",new[]{graph.Node("MatMul",new[]{x,Const(t,c,r)}),Const(bias,r)});
         }
         string Norm(string x,string name)=>graph.Node("LayerNormalization",new[]{x,Load(name+".weight"),Load(name+".bias")},a=>a.Int("axis",-1).Float("epsilon",1e-6f));
         string Conv1(string x,string name)=>graph.Node("Conv",new[]{x,Load(name+".weight"),Load(name+".bias")},a=>a.Ints("kernel_shape",1,1));
@@ -159,18 +176,18 @@ public sealed class MogeLens : IDisposable
         x=graph.Node("Transpose",new[]{graph.Node("Reshape",new[]{x,graph.Constant(1,Width,tokens)})},a=>a.Ints("perm",0,2,1));
         x=graph.Node("Concat",new[]{Load(backbone+"cls_token"),x},a=>a.Int("axis",1));
         x=graph.Node("Add",new[]{x,Const(Positions(Read(backbone+"pos_embed"),rows,cols),1,tokens+1,Width)});
-        var scale=graph.Scalar(1f/MathF.Sqrt(HeadWidth),OnnxGraph.Float);var rootHalf=graph.Scalar((float)(1/Math.Sqrt(2)),OnnxGraph.Float);
+        var rootHalf=graph.Scalar((float)(1/Math.Sqrt(2)),OnnxGraph.Float);
         var half=graph.Scalar(.5f,OnnxGraph.Float);var one=graph.Scalar(1f,OnnxGraph.Float);
         var heads=graph.Constant(1,tokens+1,Heads,HeadWidth);var flat=graph.Constant(1,tokens+1,Width);
         var intermediate=new List<string>();
         for(var block=0;block<Blocks;block++)
         {
             var name=backbone+"blocks."+block;
-            var parts=graph.Node("Split",new[]{Linear(Norm(x,name+".norm1"),name+".attn.qkv")},3,a=>a.Int("axis",-1));
+            var parts=graph.Node("Split",new[]{Linear(Norm(x,name+".norm1"),name+".attn.qkv",qkv:true)},3,a=>a.Int("axis",-1));
             var q=graph.Node("Transpose",new[]{graph.Node("Reshape",new[]{parts[0],heads})},a=>a.Ints("perm",0,2,1,3));
             var k=graph.Node("Transpose",new[]{graph.Node("Reshape",new[]{parts[1],heads})},a=>a.Ints("perm",0,2,3,1));
             var v=graph.Node("Transpose",new[]{graph.Node("Reshape",new[]{parts[2],heads})},a=>a.Ints("perm",0,2,1,3));
-            var attention=graph.Node("MatMul",new[]{graph.Node("Softmax",new[]{graph.Node("Mul",new[]{graph.Node("MatMul",new[]{q,k}),scale})},a=>a.Int("axis",-1)),v});
+            var attention=graph.Node("MatMul",new[]{graph.Node("Softmax",new[]{graph.Node("MatMul",new[]{q,k})},a=>a.Int("axis",-1)),v});
             attention=graph.Node("Reshape",new[]{graph.Node("Transpose",new[]{attention},a=>a.Ints("perm",0,2,1,3)),flat});
             x=graph.Node("Add",new[]{x,graph.Node("Mul",new[]{Linear(attention,name+".attn.proj"),Load(name+".ls1.gamma")})});
             var hidden=Linear(Norm(x,name+".norm2"),name+".mlp.fc1");

@@ -94,6 +94,17 @@ find_dotnet() {
 mocap() {
 	find_dotnet mocap/toolgun-mocap || return 0
 	"$dotnet" publish mocap -c Release -o build/mocap --nologo -v quiet --disable-build-servers
+	# The arm64 LibTorch package links to the build machine's Homebrew.
+	# Resolve its bundled OpenMP runtime even on Macs without Homebrew.
+	if [ "$(uname -s)" = Darwin ]; then
+		lib=build/mocap/libtorch_cpu.dylib
+		omp=$(otool -L "$lib" | awk '$1 ~ /^\/.*\/libomp\.dylib$/ { print $1; exit }')
+		if [ -n "$omp" ]; then
+			test -f build/mocap/libomp.dylib
+			install_name_tool -change "$omp" @loader_path/libomp.dylib "$lib"
+			codesign --force --sign - "$lib"
+		fi
+	fi
 }
 
 hook() {

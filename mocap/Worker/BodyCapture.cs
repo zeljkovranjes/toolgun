@@ -126,6 +126,39 @@ public static class BodyCapture
         }
         return null;
     }
+    // Lens inference precedes reconstruction cache lookup. Reuse only successful
+    // measurements of the same pictures, never a missing model or fallback FOV.
+    static float? EstimateLens(BodyCaptureRequest request,string sourceSha,string checkpoint,double[] times,
+        int width,int height,CancellationToken cancellation,Action<string>? progress)
+    {
+        const int samples=5;
+        var key=Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new{
+            sourceSha,times,width,height,samples,decoder=FfmpegVideoDecoder.ImplementationVersion,
+            lens=MogeLens.Version,model=MogeLens.CheckpointSha256,device=GpuBackbone.Device?.Name
+        })));
+        var directory=Path.Combine(request.Output,"lens");
+        var path=Path.Combine(directory,key+".txt");
+        var culture=System.Globalization.CultureInfo.InvariantCulture;
+        if(File.Exists(path)&&float.TryParse(File.ReadAllText(path),culture,out var cached)&&cached is >=20 and <=150)
+        {
+            progress?.Invoke("Reusing the measured camera lens");
+            return cached;
+        }
+        progress?.Invoke("Estimating the camera lens");
+        var estimate=MogeLens.EstimateHorizontalFov(checkpoint,request.Video,times,width,height,samples,cancellation,progress);
+        if(estimate is not float fov)return null;
+        var measured=MathF.Round(fov,1);
+        var temp=path+"."+Guid.NewGuid().ToString("N");
+        try
+        {
+            Directory.CreateDirectory(directory);
+            File.WriteAllText(temp,measured.ToString(culture));
+            File.Move(temp,path,true);
+        }
+        catch(IOException ex){progress?.Invoke("Could not cache the measured lens: "+ex.Message);}
+        finally{File.Delete(temp);}
+        return measured;
+    }
     static string RunRange(BodyCaptureRequest request,CancellationToken cancellation,Action<string>? progress,List<FrameState>? seed,string? visibilityNote,string? nextShotNote=null)
     {
         if(!double.IsFinite(request.Start+request.End)||request.Start<0||request.End<=request.Start)throw new ArgumentException("Select a finite non-empty video range.");
@@ -152,6 +185,7 @@ public static class BodyCapture
                 first=inRange[cut];request=request with{Start=first};
             }
         }
+        using var video=File.OpenRead(request.Video);var sourceSha=Convert.ToHexString(SHA256.HashData(video));
         // Without a lens from the camera, estimate it from the picture (see MogeLens); the image-diagonal
         // assumption is the last resort. Done before the cache key so the key records the lens used.
         string? lensNote=null;
@@ -162,11 +196,10 @@ public static class BodyCapture
             {
                 try
                 {
-                    progress?.Invoke("Estimating the camera lens");
                     var range=captureTimes.Where(t=>t>=request.Start&&t<request.End).ToArray();
-                    if(range.Length>0&&MogeLens.EstimateHorizontalFov(mogePath,request.Video,range,metadata.Width,metadata.Height,5,cancellation) is float estimated)
+                    if(EstimateLens(request,sourceSha,mogePath,range,metadata.Width,metadata.Height,cancellation,progress) is float estimated)
                     {
-                        estimated=MathF.Round(estimated,1);request=request with{HorizontalFov=estimated};
+                        request=request with{HorizontalFov=estimated};
                         lensNote=FormattableString.Invariant($"Lens: estimated from the picture as a {estimated:F0} degree horizontal field of view (MoGe-2), used for depth and travel.");
                     }
                 }
@@ -176,13 +209,12 @@ public static class BodyCapture
         }
         var count=captureTimes.Count(t=>t>=request.Start&&t<request.End);
         if(count<1)throw new ArgumentException("No shot of at least half a second was found in the selected range.");
-        using var video=File.OpenRead(request.Video);var sourceSha=Convert.ToHexString(SHA256.HashData(video));
         var key=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new{
             version="gvhmr-csharp-person-crop-v2"+(stride>1?"-every"+stride+(request.Phase>0?"-phase"+request.Phase:""):""),detector=request.PersonCrop is null?PersonDetector.Version+PersonDetector.CheckpointSha256:"manual",decoder=FfmpegVideoDecoder.ImplementationVersion,sourceSha,request.Start,request.End,request.PersonCrop,request.HorizontalFov,
             temporal=GvhmrTemporalNetwork.CheckpointSha256,hmr="2dcf79638109781d1ae5f5c44fee5f55bc83291c210653feead9b7f04fa6f20e",pose="50e33f4077ef2a6bcfd7110c58742b24c5859b7798fb0eedd6d2215e0a8980bc",
             // Reduced precision changes image features slightly, so it keeps its own cache.
             // The graphics-card path agrees to about four digits, not bit for bit; it keeps its own cache too.
-            visionPrecision=GpuBackbone.KeySuffix??WilorModel.ChoosePrecision(),
+            visionPrecision=GpuBackbone.KeySuffix??(VisionModel.MetalEnabled?"metal-fp32-v1":RadeonVision.Enabled?"opencl-fp32-v1":WilorModel.ChoosePrecision()),
             // Fingers need the WiLoR checkpoint; a capture made without it is a different result.
             fingers=File.Exists(Path.Combine(request.Models,"wilor/wilor_final.ckpt"))?BodyHandTracks.Version:"none"
         }))));
@@ -426,8 +458,9 @@ public static class BodyCapture
             if(followedRotation is null)File.Delete(rotationPath);
             else File.WriteAllText(rotationPath,JsonSerializer.Serialize(new BodyRefinement.CameraRotation(followedRotation,state.CameraRotation!.RotationOnly)));
             var decoded=GvhmrDecoder.Decode(prediction.PredX,count);var translation=GvhmrDecoder.CameraTranslation(prediction.PredCam,boxes,cameras);
-            var skeleton=new SmplxSkeleton(Path.Combine(request.Models,"smplx/SMPLX_NEUTRAL.npz"),cancellation);
+            var skeleton=new SmplxSkeleton(Path.Combine(request.Models,"smplx/SMPLX_NEUTRAL.npz"),cancellation,decoded.Betas.AsSpan(0,10));
             var motion=BodyMotionBuilder.CameraRelative(skeleton,decoded,translation,state.Frames.Select(f=>f.Time).ToArray(),Path.GetFileNameWithoutExtension(request.Video),request.Video,sourceSha,metadata.CaptureFrameRate,camera);
+            motion.Soles=skeleton.Soles;
             // How fast the joints cross the picture, for the editor's offer to slow a too-fast clip down (see ClipSpeed).
             if(HumanoidMocap.Core.Motion.ClipSpeed.Picture(state.Frames.Select(f=>f.Observations!).ToArray(),state.Frames.Select(f=>f.Time).ToArray()) is float pictureSpeed)
                 motion.Diagnostics.Add(HumanoidMocap.Core.Motion.ClipSpeed.Note(pictureSpeed));
@@ -482,7 +515,9 @@ public static class BodyCapture
             if(nextShotNote is not null&&shotNote is null)motion.Diagnostics.Add(nextShotNote);
             motion.Diagnostics.Add(lensNote??(request.HorizontalFov is float lens?FormattableString.Invariant($"Lens: the camera recorded a {lens:F0} degree horizontal field of view, used for depth and travel."):
                 "Lens: not recorded by the camera; assumed from the picture size (about 53 degrees across the diagonal). Distances toward and away from the camera scale with this assumption."));
-            motion.Diagnostics.Add(GpuBackbone.DeviceNote);
+            var visionDevice=GpuBackbone.Device?.Name??(VisionModel.MetalEnabled?"Apple Metal (MPS)":RadeonVision.Enabled?"Radeon OpenCL":null);
+            if(visionDevice is not null)motion.Backend=$"GVHMR / C# native CPU + {visionDevice} vision";
+            motion.Diagnostics.Add(GpuBackbone.Device is null ? VisionModel.MetalStatus??RadeonVision.Status??GpuBackbone.DeviceNote : GpuBackbone.DeviceNote);
             if(metadata.SamplingNote is { } sampling)motion.Diagnostics.Add(sampling);
             motion.Diagnostics.Add(state.CameraMotion.Diagnostic);
             if(!state.CameraMotion.Stationary&&state.CameraRotation is not null)motion.Diagnostics.Add(state.CameraRotation.Diagnostic);

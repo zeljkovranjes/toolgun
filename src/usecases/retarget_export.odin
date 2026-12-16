@@ -908,6 +908,7 @@ Checked_Clip :: struct {
 	// AnimFile's, or its .anim's for a clip only the AnimGraph2 graph plays.
 	footsteps: []vmdl.Footstep,
 	extracted: string,
+	additive:  bool,
 }
 
 // images false reads the model without decoding its textures (an append, which
@@ -942,11 +943,11 @@ retarget_check_output :: proc(s: Services, vmdl_path: string, expect: []string, 
 			c.error = clip_error != "" ? strings.clone(clip_error) : ""
 			c.frames, c.fps = clip.frames, clip.fps
 			from := source.clip_sources[i]
-			c.footsteps, c.extracted = from.footsteps, from.extracted
+			c.footsteps, c.extracted, c.additive = from.footsteps, from.extracted, from.additive
 			if from.anim != "" {
 				if text, read := s.files.read_file(from.anim, context.temp_allocator); read {
 					if anim, _, anim_error := vmdl.read_clip(string(text), name); anim_error == "" {
-						c.footsteps, c.extracted = anim.footsteps, anim.extract_motion.bone
+						c.footsteps, c.extracted, c.additive = anim.footsteps, anim.extract_motion.bone, anim.additive
 					}
 				}
 			}

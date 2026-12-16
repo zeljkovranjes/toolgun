@@ -43,6 +43,7 @@ Custom_Draw :: union {
 	Browser_Draw,
 	Shader_Draw,
 	Face_Draw,
+	Mocap_Draw,
 }
 
 @(private = "file")
@@ -129,6 +130,9 @@ render :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
 					shader_draw(box, d)
 				case Face_Draw:
 					face_draw(box, d)
+				case Mocap_Draw:
+					fill_rounded(box, ui.theme.field, 0)
+					mocap_draw(box)
 				}
 			}
 		case .None, .Image, .OverlayColorStart, .OverlayColorEnd:
@@ -316,7 +320,6 @@ draw_glyph :: proc(box: clay.BoundingBox, glyph: Glyph, color: clay.Color) {
 	}
 }
 
-@(private = "file")
 line :: proc(a, b: sdl.FPoint, width: f32, color: sdl.FColor) {
 	dx, dy := b.x - a.x, b.y - a.y
 	length := math.sqrt(dx * dx + dy * dy)

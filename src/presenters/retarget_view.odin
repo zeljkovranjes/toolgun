@@ -216,6 +216,13 @@ retarget_source_text :: proc(source: usecases.Retarget_Source) -> string {
 	return strings.to_string(b)
 }
 
+clip_markup_text :: proc(from: usecases.Clip_Source) -> string {
+	if len(from.footsteps) == 0 {
+		return from.additive ? "Additive" : ""
+	}
+	return fmt.tprintf("%s%d %s", from.additive ? "Additive · " : "", len(from.footsteps), len(from.footsteps) == 1 ? "footstep" : "footsteps")
+}
+
 // A clip's length; a file that does not say until the clip loads shows that.
 clip_text :: proc(clip: usecases.Clip_Info) -> string {
 	if clip.frames <= 0 {

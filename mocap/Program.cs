@@ -13,6 +13,12 @@ try
             Console.WriteLine("Installing third-person models. GVHMR and SMPL-X are subject to their own research-use terms.");
             await BodyModelDownloads.Ensure(Path.GetFullPath(models), stop.Token);
             break;
+        case ["preview", var recording]:
+            return CaptureClip.Preview(Path.GetFullPath(recording));
+        case ["capture-frames", var directory, var source, var destination, var first, var after, var smoothing, var mode]:
+            await Capture(Path.GetFullPath(directory), Path.GetFullPath(source), Path.GetFullPath(destination),
+                0, 0, float.Parse(smoothing), mode, stop.Token, (int.Parse(first), int.Parse(after)));
+            break;
         case ["capture", var folder, var file, var target, var from, var to, var amount, var camera]:
             await Capture(Path.GetFullPath(folder), Path.GetFullPath(file), Path.GetFullPath(target),
                 double.Parse(from), double.Parse(to), float.Parse(amount), camera, stop.Token);
@@ -30,7 +36,7 @@ catch (Exception error)
 }
 
 static async Task Capture(string models, string input, string output, double start, double end,
-    float smooth, string camera, CancellationToken token)
+    float smooth, string camera, CancellationToken token, (int First, int After)? selection = null)
 {
     if (!File.Exists(input)) throw new FileNotFoundException($"Cannot find the recording: {input}");
     if (!output.EndsWith(".fbx", StringComparison.OrdinalIgnoreCase)) throw new ArgumentException("Choose an FBX output filename.");
@@ -49,6 +55,13 @@ static async Task Capture(string models, string input, string output, double sta
     else
     {
         var metadata = PrefetchedFrames.Metadata(input);
+        if (selection is { } range)
+        {
+            var times = metadata.CaptureTimes;
+            CaptureClip.CheckRange(range, times.Length, CaptureClip.VideoLimit);
+            start = times[range.First];
+            end = range.After == times.Length ? metadata.Duration : times[range.After];
+        }
         if (start >= metadata.Duration || end > metadata.Duration + 0.00001)
             throw new ArgumentException($"Clip range exceeds the recording ({metadata.Duration:0.###} seconds). Use End 0 for the remaining video.");
         if (end == 0) end = metadata.Duration;
@@ -68,6 +81,8 @@ static async Task Capture(string models, string input, string output, double sta
     }
     token.ThrowIfCancellationRequested();
     var raw = MotionDocument.Parse(await File.ReadAllBytesAsync(motion, token));
+    if (selection is { } trim && motion == input)
+        CaptureClip.Trim(raw, trim);
     Console.WriteLine($"Cleaning {raw.Frames.Count} frames at {raw.SourceFps:0.##} fps…");
     var result = CaptureCleanup.Process(raw, smooth);
     var fbx = MotionFbxExport.WriteForModelDoc(result);

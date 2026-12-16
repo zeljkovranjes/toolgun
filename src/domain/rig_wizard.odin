@@ -249,7 +249,8 @@ rig_wizard_continue :: proc(w: ^Rig_Wizard, allocator := context.allocator) -> s
 		rig, error := rig_skeleton_solver_fit(subject, w.anatomy, w.profile, fit_allocator)
 		// Off the library's path: a face left on the torso is tried once
 		// more with Neck at the narrowest part of the neck (rig_neck.odin).
-		if error == "" && !w.exact && !rig_cancelled() && head_bleeds_in(rig.report) {
+		authored := w.anatomy.source != nil && w.anatomy.source.head_share != nil
+		if error == "" && !w.exact && !authored && !rig_cancelled() && head_bleeds_in(rig.report) {
 			if raised, rise, moved := rig_neck_raised(w.character, w.anatomy, allocator); moved {
 				retry, retry_error := rig_skeleton_solver_fit(subject, raised, w.profile, fit_allocator)
 				if retry_error == "" && !rig_cancelled() && rig_report_passed(retry.report) {
@@ -266,6 +267,9 @@ rig_wizard_continue :: proc(w: ^Rig_Wizard, allocator := context.allocator) -> s
 			}
 			error = strings.clone(error)
 			rig_scratch_close(&scratch)
+		} else if authored && error == "" && !rig_cancelled() {
+			context.allocator = allocator
+			rig_finish_source_head(w.character, rig)
 		}
 		if rig_cancelled() {
 			w.step = .Right_Hand

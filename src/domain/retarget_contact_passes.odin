@@ -26,7 +26,7 @@ contacts_pass :: proc(job: ^Retarget_Job, clip: ^Clip, report: ^Retarget_Report)
 		return
 	}
 	context.allocator = context.temp_allocator
-	report.check_before = penetration_check(setup.target, clip^, job.options.check, frame_flags(job, clip.frames))
+	report.check_before = penetration_check(setup.target, clip^, job.options.check, frame_flags(job, clip.frames), setup.contacts.hands)
 	loop := plays_round(setup.target.skeleton, clip^)
 	bones, before := limb_turns(setup.target, clip^)
 	report.proxies = retarget_proxies(&setup, job.source_clip, clip, job.options.proxies)
@@ -43,7 +43,7 @@ penetration_pass :: proc(job: ^Retarget_Job, clip: ^Clip, report: ^Retarget_Repo
 	}
 	context.allocator = context.temp_allocator
 	if .Contacts not_in report.passes_run {
-		report.check_before = penetration_check(setup.target, clip^, job.options.check, frame_flags(job, clip.frames))
+		report.check_before = penetration_check(setup.target, clip^, job.options.check, frame_flags(job, clip.frames), setup.contacts.hands)
 	}
 	report.penetration = retarget_penetration(&setup, clip, job.options.penetration, job.options.check, job.options.source_contacts)
 }
@@ -63,6 +63,6 @@ final_check_pass :: proc(job: ^Retarget_Job, clip: ^Clip, report: ^Retarget_Repo
 		report.check = penetration_check(body, clip^, job.options.check, frame_flags(job, clip.frames))
 		return
 	}
-	report.check = penetration_check(setup.target, clip^, job.options.check, frame_flags(job, clip.frames))
+	report.check = penetration_check(setup.target, clip^, job.options.check, frame_flags(job, clip.frames), setup.contacts.hands)
 	report.contacts = source_contact_check(setup.target, clip^, setup.contacts, job.options.source_contacts, setup.threads)
 }

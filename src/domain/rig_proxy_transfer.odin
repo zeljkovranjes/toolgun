@@ -73,6 +73,7 @@ rig_proxy_finish :: proc(proxy: ^Rig_Proxy, rig: ^Rig_Generated) -> ^Rig_Generat
 		return out
 	}
 	rig_progress_stage(.Validation)
+	authored := rig_source_head(out)
 	geometry := rig_validation_geometry_make(dense)
 	rig_validation_fold_unit_set(dense, rig_validation_fold_unit(proxy.character))
 	report, checks := dense_measure(dense, out, geometry)
@@ -80,6 +81,15 @@ rig_proxy_finish :: proc(proxy: ^Rig_Proxy, rig: ^Rig_Generated) -> ^Rig_Generat
 		rig_progress_stage(.Repair)
 		report, checks = dense_repair(proxy, out, geometry, report, checks)
 	}
+	finish_report(dense, out, rig, &report, checks, authored)
+	for note in proxy.notes {
+		add_issue(&out.report, "proxy", note, false)
+	}
+	return out
+}
+
+@(private = "file")
+finish_report :: proc(character: ^Rig_Character, out, rig: ^Rig_Generated, report: ^Rig_Validation_Report, checks: []Rig_Joint_Check, authored: bool) {
 	remaining := 0
 	roles := make([dynamic]string, 0, 8, context.temp_allocator)
 	for c in checks {
@@ -93,21 +103,33 @@ rig_proxy_finish :: proc(proxy: ^Rig_Proxy, rig: ^Rig_Generated) -> ^Rig_Generat
 		}
 	}
 	if remaining > 0 {
-		add_issue(&report, "joint-deformation", fmt.aprintf("%d joint motions still have unsafe deformation: %s.", remaining, join_strings(roles[:], ", ")), true, roles[0])
+		add_issue(report, "joint-deformation", fmt.aprintf("%d joint motions still have unsafe deformation: %s.", remaining, join_strings(roles[:], ", ")), true, roles[0])
 	}
 	for issue in rig.report.issues {
-		if !dense_measured(issue.code) {
+		if issue.code == "weight-bleeding" && !rig_trunk_region_has_bleeding(rig_trunk_region_make(character, out), character, out) {
+			continue
+		}
+		if !dense_measured(issue.code) && !(authored && issue.code == "head-weight-bleeding") {
 			append(&report.issues, Rig_Validation_Issue{strings.clone(issue.code), strings.clone(issue.message), issue.error, strings.clone(issue.role)})
 		}
 	}
-	for note in proxy.notes {
-		add_issue(&report, "proxy", note, false)
+	if authored {
+		add_issue(report, "source-head", "Kept the imported head and neck skin boundary.", false, "Head")
 	}
 	report.repairs += rig.report.repairs
 	report.repair_passes += rig.report.repair_passes
 	report.native_stress_tests = rig_report_clone(rig.report).native_stress_tests
-	out.report = report
-	return out
+	out.report = report^
+}
+
+@(private)
+rig_finish_source_head :: proc(character: ^Rig_Character, rig: ^Rig_Generated) {
+	if !rig_source_head(rig) {
+		return
+	}
+	geometry := rig_validation_geometry_make(character)
+	report, checks := dense_measure(character, rig, geometry)
+	finish_report(character, rig, rig, &report, checks, true)
 }
 
 // SkinningLocality on the dense surface. The proxy keeps every influence
@@ -469,6 +491,11 @@ dense_score :: proc(report: Rig_Validation_Report, checks: []Rig_Joint_Check) ->
 		add(&score, r)
 	}
 	for c in checks {
+		// A large fold on one joint matters more than several harmless
+		// reversals in creases on other parts of the model.
+		if rig_joint_coverage_bad(c.result) {
+			score += 100
+		}
 		add(&score, c.result)
 	}
 	return
@@ -510,10 +537,11 @@ dense_repair :: proc(proxy: ^Rig_Proxy, rig: ^Rig_Generated, geometry: ^Rig_Vali
 		if len(poses) == 0 {
 			break
 		}
-		marked := bad_regions(dense, rig, geometry, poses[:], proxy)
 		candidate := new(Rig_Generated)
 		candidate^ = rig^
-		candidate.weights = smooth_regions(dense, rig, proxy, graphs, marked, 1 + round)
+		marked := bad_regions(dense, rig, geometry, poses[:], proxy)
+		candidate.weights = smooth_regions(dense, rig, proxy, graphs, marked, 2 + round)
+		_ = rig_source_head(candidate)
 		next_report, next_checks := dense_measure(dense, candidate, geometry)
 		next := dense_score(next_report, next_checks)
 		if has_error_except(next_report, "deformation") || next >= score {
@@ -522,8 +550,79 @@ dense_repair :: proc(proxy: ^Rig_Proxy, rig: ^Rig_Generated, geometry: ^Rig_Vali
 		rig.weights = candidate.weights
 		report, checks, score = next_report, next_checks, next
 		if score == 0 {
+			return
+		}
+	}
+	if rig_report_passed(report) && !rig_cancelled() {
+		return dense_joint_fit(dense, rig, geometry, report, checks, score)
+	}
+	return
+}
+
+// A shared palm can pass every curl and still fold when fingers spread.
+// Fit all six directions of each failing joint alongside the standard
+// poses, retaining those constraints even after a joint is repaired.
+@(private = "file")
+dense_joint_fit :: proc(dense: ^Rig_Character, rig: ^Rig_Generated, geometry: ^Rig_Validation_Geometry, initial: Rig_Validation_Report, initial_checks: []Rig_Joint_Check, initial_score: f64) -> (report: Rig_Validation_Report, checks: []Rig_Joint_Check) {
+	report, checks = initial, initial_checks
+	score := initial_score
+	current := rig^
+	current_report, current_checks := report, checks
+	active := make(map[string]bool, context.temp_allocator)
+	seams: Rig_Weight_Seams
+	// Bound the fit's per-pose buffers. Widespread failures need a new
+	// initial skin, not a local repair; leave their errors intact.
+	max_joints :: 16
+	limit := len(geometry.poses) + 6 * max_joints
+	poses := make([dynamic]Rig_Stress_Pose, 0, limit, context.temp_allocator)
+	samples := Rig_Validation_Report{stress_tests = make([dynamic]Rig_Stress_Result, 0, limit, context.temp_allocator)}
+	for pass in 0 ..< 5 {
+		failed := false
+		for c in current_checks {
+			if rig_joint_coverage_bad(c.result) {
+				active[c.pose.role] = true
+				failed = true
+			}
+		}
+		if !failed && rig_report_passed(current_report) || len(active) > max_joints || rig_cancelled() {
 			break
 		}
+		if pass == 0 {
+			seams = rig_weight_seams_make(dense, rig.weights, context.temp_allocator)
+		}
+		clear(&poses)
+		clear(&samples.stress_tests)
+		append(&poses, ..geometry.poses)
+		append(&samples.stress_tests, ..current_report.stress_tests[:])
+		for c in current_checks {
+			if active[c.pose.role] {
+				append(&poses, c.pose)
+				append(&samples.stress_tests, c.result)
+			}
+		}
+		scope := geometry^
+		scope.poses = poses[:]
+		// Grow support once, refine within the influence budget, then let
+		// stubborn folds trade their weakest influence for a neighbour.
+		candidate := current
+		candidate.weights = rig_pose_weight_fit_solve(dense, &current, &scope, samples, seams, expand_support = pass == 0, repair_support = pass == 2, iterations = 400, prioritize = pass > 0)
+		_ = rig_source_head(&candidate)
+		if rig_cancelled() || !rig_weight_seams_preserved(seams, candidate.weights) {
+			break
+		}
+		next_report, next_checks := dense_measure(dense, &candidate, geometry)
+		if has_error_except(next_report, "deformation") || len(next_checks) != len(checks) {
+			break
+		}
+		current, current_report, current_checks = candidate, next_report, next_checks
+		next := dense_score(next_report, next_checks)
+		if !rig_report_passed(next_report) || next >= score {
+			continue
+		}
+		next_report.repairs += report.repairs + rows_changed(rig.weights, candidate.weights)
+		next_report.repair_passes += report.repair_passes + 1
+		rig.weights = candidate.weights
+		report, checks, score = next_report, next_checks, next
 	}
 	return
 }
@@ -752,6 +851,22 @@ smooth_regions :: proc(dense: ^Rig_Character, rig: ^Rig_Generated, proxy: ^Rig_P
 		}
 		next := make([]Rig_Influence, count * maximum, context.temp_allocator)
 		next_counts := make([]u8, count, context.temp_allocator)
+		// A bevel can put two close vertices on opposite sides of a long
+		// triangle. Give the short edge more say in the shared motion.
+		positions := dense.meshes[p].vertices
+		factors := make([]f32, len(graph.items), context.temp_allocator)
+		for w in members {
+			center := positions[first[w]]
+			total: f32
+			for o, j in rig_neighbors_of(graph, int(w)) {
+				factor := 1 / max(rig_distance_sq(center, positions[first[o]]), 1e-8)
+				factors[int(graph.offsets[w]) + j] = factor
+				total += factor
+			}
+			for &factor in factors[graph.offsets[w]:graph.offsets[w + 1]] {
+				factor *= .5 / total
+			}
+		}
 		for _ in 0 ..< RIG_DENSE_SMOOTH_PASSES {
 			for w in members {
 				values: [64]Rig_Influence
@@ -772,8 +887,8 @@ smooth_regions :: proc(dense: ^Rig_Character, rig: ^Rig_Generated, proxy: ^Rig_P
 					add(&values, &n, x, .5)
 				}
 				neighbors := rig_neighbors_of(graph, int(w))
-				share := .5 / f32(max(len(neighbors), 1))
-				for o in neighbors {
+				for o, j in neighbors {
+					share := factors[int(graph.offsets[w]) + j]
 					for x in rows[int(o) * maximum:][:counts[o]] {
 						add(&values, &n, x, share)
 					}

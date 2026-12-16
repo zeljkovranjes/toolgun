@@ -33,6 +33,10 @@ rig_export_override_requires_finite_deformation_errors_only :: proc(t: ^testing.
 	append(&r.joint_stress_tests, domain.Rig_Stress_Result{maximum_stretch = 5, minimum_area_ratio = .01})
 	testing.expect(t, domain.rig_report_can_override(r))
 	testing.expect(t, !domain.rig_report_passed(r))
+	append(&r.issues, domain.Rig_Validation_Issue{code = "head-weight-bleeding", error = true})
+	append(&r.issues, domain.Rig_Validation_Issue{code = "weight-bleeding", error = true})
+	testing.expect(t, domain.rig_report_can_override(r))
+	testing.expect(t, !domain.rig_report_passed(r))
 	r.joint_stress_tests[0].non_finite_vertices = 1
 	testing.expect(t, !domain.rig_report_can_override(r))
 	r.joint_stress_tests[0].non_finite_vertices = 0
@@ -216,6 +220,19 @@ rig_fbx_reads_back_bones_weights_and_mesh :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(back.meshes[0].triangles), len(character.meshes[0].triangles))
 	testing.expect_value(t, len(back.materials), 2)
 	testing.expect_value(t, len(back.meshes[0].corner_uvs), len(character.meshes[0].corner_uvs))
+	if testing.expect(t, len(back.existing_skin) == 1 && len(back.existing_skin[0]) == len(rig.weights[0])) {
+		for row, v in back.existing_skin[0] {
+			for w in rig.weights[0][v] {
+				share: f32
+				for b, k in row.joints {
+					if back.existing_bones[b].name == rig.bones[w.bone].name {
+						share += row.weights[k]
+					}
+				}
+				testing.expect(t, abs(share - w.weight) < .0001, "Reimport lost the source joint's control-point weight")
+			}
+		}
+	}
 }
 
 @(test)

@@ -1110,10 +1110,7 @@ Corner :: struct {
 }
 
 @(private)
-Influence :: struct {
-	joints:  [4]u16,
-	weights: [4]f32,
-}
+Influence :: model.Source_Influence
 
 @(private)
 read_meshes :: proc(s: ^Loaded, scene: ^model.Scene) {

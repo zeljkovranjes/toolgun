@@ -41,6 +41,7 @@ Animation :: struct {
 	end:        int,
 	fps:        f32,
 	looping:    bool,
+	additive:   bool,
 	footsteps:  []Footstep,
 	extract_motion: Extract_Motion,
 }
@@ -240,6 +241,8 @@ visit :: proc(r: ^Reading, node: kv3.Value, depth: int) {
 				if kv3.get_string(c, "event_class") == FOOTSTEP_EVENT {
 					append(&steps, footstep_of(kv3.get(c, "event_keys"), f32(kv3.get_number(c, "event_frame", 0))))
 				}
+			case "AnimSubtract", "AnimSubtractModelSpace":
+				a.additive = true
 			case "ExtractMotion":
 				a.extract_motion = {
 					bone   = kv3.get_string(c, "root_bone_name"),
@@ -360,6 +363,8 @@ read_clip :: proc(text: string, name: string, allocator := context.allocator) ->
 		end    = int(kv3.get_number(root, "m_nEndFrame", -1)),
 		fps    = f32(kv3.get_number(root, "m_flImportFrameRate", -1)),
 	}
+	mode := kv3.get_string(root, "m_additiveType")
+	result.additive = mode != "" && mode != "None"
 	if kv3.get_bool(root, "m_bExtractMotion") {
 		// AnimGraph2 extracts along x and y unless told otherwise.
 		x, has_x := kv3.get(root, "m_bExtractMotionTX").(bool)

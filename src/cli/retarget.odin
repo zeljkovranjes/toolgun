@@ -164,13 +164,13 @@ retarget_clips_command :: proc(s: usecases.Services, args: []string) -> int {
 		return failure(open_error)
 	}
 	rows := make([dynamic][]string, context.temp_allocator)
-	append(&rows, presenters.row("clip", "frames", "fps", "from"))
+	append(&rows, presenters.row("clip", "frames", "fps", "markup", "from"))
 	for c, i in source.clips {
 		from := source.clip_sources[i]
 		file := from.anim != "" ? from.anim : from.file
 		frames := c.frames > 0 ? fmt.tprint(c.frames) : "-"
 		fps := c.fps > 0 ? fmt.tprintf("%g", c.fps) : "-"
-		append(&rows, presenters.row(c.name, frames, fps, file != "" ? short_path(file) : "this file"))
+		append(&rows, presenters.row(c.name, frames, fps, presenters.clip_markup_text(from), file != "" ? short_path(file) : "this file"))
 	}
 	fmt.print(presenters.format_table(rows[:]))
 	return EXIT_OK

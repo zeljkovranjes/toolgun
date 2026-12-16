@@ -76,6 +76,11 @@ footsteps_round_trip_and_append_keeps_the_rest :: proc(t: ^testing.T) {
 	clip, skeleton, clip_error := vmdl.read_clip(document, "Trot")
 	testing.expect_value(t, clip_error, "")
 	testing.expect_value(t, skeleton, "a.skel")
+	testing.expect(t, !clip.additive)
+	relative := vmdl.write_clip_document({source = trot.source, skeleton = "a.skel", scale = 1, entry = trot, additive = "RelativeToFrame"})
+	delta, _, delta_error := vmdl.read_clip(relative, "Turn")
+	testing.expect_value(t, delta_error, "")
+	testing.expect(t, delta.additive, "a clip relative to its first frame must be recognized without a _delta name")
 	if testing.expect_value(t, len(clip.footsteps), 1) {
 		testing.expect_value(t, clip.footsteps[0], trot.footsteps[0])
 	}

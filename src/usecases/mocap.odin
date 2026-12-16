@@ -9,6 +9,9 @@ Mocap_Request :: struct {
 	install: bool,
 	models, input, output, camera: string,
 	start, end, smooth: f32,
+	// The clip editor selects samples [first, after), without rounding video
+	// timestamps to the CLI's seconds. Zero after means use seconds.
+	first, after: int,
 }
 
 mocap_models :: proc(s: Services, allocator := context.allocator) -> string {
@@ -34,6 +37,9 @@ mocap_problem :: proc(r: Mocap_Request) -> string {
 	if math.is_nan(r.start + r.end) || math.is_inf(r.start + r.end) || r.start < 0 || r.end != 0 && r.end <= r.start {
 		return "Start must be nonnegative and before End (0 means the whole recording)."
 	}
+	if (r.first != 0 || r.after != 0) && (r.first < 0 || r.after <= r.first || r.start != 0 || r.end != 0) {
+		return "Select a non-empty frame range."
+	}
 	if r.camera != "auto" && r.camera != "still" && r.camera != "moving" && r.camera != "raw" {
 		return "Camera must be auto, still, moving or raw."
 	}
@@ -43,18 +49,28 @@ mocap_problem :: proc(r: Mocap_Request) -> string {
 	return ""
 }
 
+mocap_worker :: proc(s: Services) -> (exe, problem: string) {
+	bin := filepath.dir(s.env.executable_path(context.temp_allocator))
+	exe = join({bin, "mocap", ODIN_OS == .Windows ? "toolgun-mocap.exe" : "toolgun-mocap"}, context.temp_allocator)
+	if s.files.kind(exe) != .File {
+		return "", "Missing mocap worker. Unpack the full Toolgun release or run ./build.sh mocap."
+	}
+	return
+}
+
 mocap_run :: proc(s: Services, r: Mocap_Request, log: Line_Handler, progress: ^Progress = nil, allocator := context.allocator) -> string {
 	if issue := mocap_problem(r); issue != "" {
 		return issue
 	}
-	bin := filepath.dir(s.env.executable_path(context.temp_allocator))
-	exe := join({bin, "mocap", ODIN_OS == .Windows ? "toolgun-mocap.exe" : "toolgun-mocap"}, context.temp_allocator)
-	if s.files.kind(exe) != .File {
-		return "Missing mocap worker. Unpack the full Toolgun release or run ./build.sh mocap."
+	exe, problem := mocap_worker(s)
+	if problem != "" {
+		return problem
 	}
 	models := r.models != "" ? r.models : mocap_models(s, context.temp_allocator)
 	cmd := []string{exe, "install", models}
-	if !r.install {
+	if r.after > 0 && !r.install {
+		cmd = []string{exe, "capture-frames", models, r.input, r.output, fmt.tprint(r.first), fmt.tprint(r.after), fmt.tprint(r.smooth), r.camera}
+	} else if !r.install {
 		cmd = []string{exe, "capture", models, r.input, r.output, fmt.tprint(r.start), fmt.tprint(r.end), fmt.tprint(r.smooth), r.camera}
 	}
 	Sink :: struct {

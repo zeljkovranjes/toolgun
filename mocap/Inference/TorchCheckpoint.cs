@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 
@@ -75,38 +76,55 @@ public sealed partial class TorchCheckpoint : IDisposable
     public float[] ReadFloat(string name,CancellationToken cancellation=default)
     {
         var tensor=tensors.TryGetValue(name,out var found)?found:throw new KeyNotFoundException(name);
-        var count=checked((int)Count(tensor));var bytes=checked((int)(tensor.StorageLength*ElementSize(tensor.Dtype)));
-        cancellation.ThrowIfCancellationRequested();var storage=new byte[bytes];
-        using(var input=archive.GetEntry(prefix+"data/"+tensor.Storage)!.Open())
-        {
-            var offset=0;while(offset<storage.Length){cancellation.ThrowIfCancellationRequested();var n=input.Read(storage,offset,Math.Min(65536,storage.Length-offset));if(n==0)throw new EndOfStreamException();offset+=n;}
-        }
-        var output=new float[count];var elementSize=ElementSize(tensor.Dtype);
+        var output=GC.AllocateUninitializedArray<float>(checked((int)Count(tensor)));
+        ReadInto(tensor,output,cancellation);
+        return output;
+    }
+
+    // Read full FP32 storages straight into their final CPU tensor. Strided or
+    // shared views still go through the checked storage/offset conversion below.
+    internal void ReadInto(TensorInfo tensor,Span<float> output,CancellationToken cancellation)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        var count=checked((int)Count(tensor));
+        if(output.Length!=count)throw new ArgumentException("Wrong tensor buffer length.",nameof(output));
+        var elementSize=ElementSize(tensor.Dtype);
         long contiguousStride=1;var contiguous=true;
         for(var dim=tensor.Shape.Length-1;dim>=0;dim--)
         {if(tensor.Shape[dim]>1&&tensor.Stride[dim]!=contiguousStride)contiguous=false;contiguousStride*=tensor.Shape[dim];}
+        var direct=contiguous&&tensor.Dtype=="FloatStorage"&&BitConverter.IsLittleEndian&&tensor.Offset==0&&count==tensor.StorageLength;
+        Span<byte> storage=direct?MemoryMarshal.AsBytes(output):GC.AllocateUninitializedArray<byte>(checked((int)(tensor.StorageLength*elementSize)));
+        using(var input=archive.GetEntry(prefix+"data/"+tensor.Storage)!.Open())
+        {
+            for(var offset=0;offset<storage.Length;)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                var n=input.Read(storage.Slice(offset,Math.Min(65536,storage.Length-offset)));
+                if(n==0)throw new EndOfStreamException();
+                offset+=n;
+            }
+        }
+        if(direct)return;
         if(contiguous&&tensor.Dtype=="FloatStorage"&&BitConverter.IsLittleEndian)
         {
-            cancellation.ThrowIfCancellationRequested();
-            Buffer.BlockCopy(storage,checked((int)(tensor.Offset*4)),output,0,checked(count*4));
-            cancellation.ThrowIfCancellationRequested();return output;
+            MemoryMarshal.Cast<byte,float>(storage).Slice(checked((int)tensor.Offset),count).CopyTo(output);
+            return;
         }
         for(var i=0;i<count;i++)
         {
             if((i&16383)==0)cancellation.ThrowIfCancellationRequested();
             long index=tensor.Offset;var remainder=i;
             for(var dim=tensor.Shape.Length-1;dim>=0;dim--){index+=(remainder%tensor.Shape[dim])*tensor.Stride[dim];remainder/=tensor.Shape[dim];}
-            var at=checked((int)(index*elementSize));
+            var value=storage.Slice(checked((int)(index*elementSize)),elementSize);
             output[i]=tensor.Dtype switch
             {
-                "FloatStorage"=>BitConverter.ToSingle(storage,at),"DoubleStorage"=>(float)BitConverter.ToDouble(storage,at),
-                "HalfStorage"=>(float)BitConverter.UInt16BitsToHalf(BitConverter.ToUInt16(storage,at)),
-                "BFloat16Storage"=>BitConverter.Int32BitsToSingle(BitConverter.ToUInt16(storage,at)<<16),
-                "IntStorage"=>BitConverter.ToInt32(storage,at),"LongStorage"=>BitConverter.ToInt64(storage,at),
-                "ByteStorage" or "BoolStorage"=>storage[at],_=>throw new NotSupportedException(tensor.Dtype)
+                "FloatStorage"=>BitConverter.ToSingle(value),"DoubleStorage"=>(float)BitConverter.ToDouble(value),
+                "HalfStorage"=>(float)BitConverter.UInt16BitsToHalf(BitConverter.ToUInt16(value)),
+                "BFloat16Storage"=>BitConverter.Int32BitsToSingle(BitConverter.ToUInt16(value)<<16),
+                "IntStorage"=>BitConverter.ToInt32(value),"LongStorage"=>BitConverter.ToInt64(value),
+                "ByteStorage" or "BoolStorage"=>value[0],_=>throw new NotSupportedException(tensor.Dtype)
             };
         }
-        return output;
     }
     public void Dispose()=>archive.Dispose();
 

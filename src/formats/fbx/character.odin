@@ -72,6 +72,7 @@ read_character :: proc(data: []byte, name, source_path: string, allocator := con
 	c.materials, material_of = read_source_materials(&s, root)
 
 	parts := make([dynamic]model.Corner_Mesh)
+	geometry_of := make([dynamic]int, context.temp_allocator)
 	for geo, g in s.objects {
 		if geo.class != "Geometry" || geo.sub != "Mesh" {
 			continue
@@ -234,6 +235,7 @@ read_character :: proc(data: []byte, name, source_path: string, allocator := con
 			if error != "" {
 				return
 			}
+			append(&geometry_of, g)
 			append(&parts, model.Corner_Mesh {
 				name = part_name,
 				vertices = vertices,
@@ -276,10 +278,67 @@ read_character :: proc(data: []byte, name, source_path: string, allocator := con
 	c.meshes = parts[:]
 	c.existing_bones = bones
 	c.has_existing_skin = has_skin
+	if has_skin && len(bones) > 0 && len(bones) <= 65536 {
+		c.existing_skin = character_skin(&s, parts[:], geometry_of[:], bone_index)
+	}
 	c.embedded_textures = read_embedded(root)
 	c.source_up_axis = up_axis
 	c.source_unit_cm = unit_cm
 	return c, ""
+}
+
+// Keep weights in control-point order. Unlike rendering, the rigger doesn't
+// need bind matrices or duplicated seam vertices. Instances share the rows.
+@(private)
+character_skin :: proc(s: ^Loaded, parts: []model.Corner_Mesh, geometry_of: []int, bone_index: map[int]int) -> [][]Influence {
+	skin := make([][]Influence, len(parts))
+	links := make(map[int]int, len(s.connections), context.temp_allocator)
+	bones := make(map[int]int, len(bone_index), context.temp_allocator)
+	for c in s.connections {
+		if c.parent < 0 || c.property != "" {
+			continue
+		}
+		switch s.objects[c.child].sub {
+		case "Skin", "Cluster":
+			links[c.child] = c.parent
+		case:
+			if b, ok := bone_index[c.child]; ok && s.objects[c.parent].sub == "Cluster" {
+				bones[c.parent] = b
+			}
+		}
+	}
+	part_of := make(map[int]int, len(parts), context.temp_allocator)
+	for g, i in geometry_of {
+		part_of[g] = i
+	}
+	for o, i in s.objects {
+		b, ok := bones[i]
+		if !ok {
+			continue
+		}
+		deformer := links[i] or_else -1
+		geometry := links[deformer] or_else -1
+		part, found := part_of[geometry]
+		indexes, has_indexes := child(o.node, "Indexes")
+		weights, has_weights := child(o.node, "Weights")
+		if !found || !has_indexes || !has_weights {
+			continue
+		}
+		if skin[part] == nil {
+			skin[part] = make([]Influence, len(parts[part].vertices))
+		}
+		ix, w := node_array(indexes), node_array(weights)
+		for j in 0 ..< min(ix.count, w.count) {
+			v, weight := int(element_int(ix, j)), f32(element(w, j))
+			if v >= 0 && v < len(skin[part]) && weight > 0 && weight <= 1 {
+				add_influence(&skin[part][v], u16(b), weight)
+			}
+		}
+	}
+	for g, i in geometry_of {
+		skin[i] = skin[part_of[g]]
+	}
+	return skin
 }
 
 // A per-corner layer of a geometry (FbxMeshChannel).

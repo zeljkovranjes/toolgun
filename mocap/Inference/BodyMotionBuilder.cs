@@ -24,6 +24,16 @@ public static class BodyMotionBuilder
             ?Quaternion.CreateFromAxisAngle(Vector3.UnitY,MathF.Atan2(Vector3.Cross(worldForward,cameraForward).Y,Vector3.Dot(worldForward,cameraForward)))
             :Quaternion.Identity;
         var ground=float.PositiveInfinity;foreach(var joint in rest)ground=Math.Min(ground,joint.Y);
+        if(document.Soles is { } soles)
+        {
+            void IncludeSole(CaptureSole sole,int ankle,int toe)
+            {
+                for(int i=0;i<sole.Heel.Length;i++)
+                    ground=Math.Min(ground,float.Lerp(rest[ankle].Y,rest[toe].Y,sole.ToeWeight[i])+sole.Heel[i].Y+sole.Forefoot[i].Y);
+            }
+            IncludeSole(soles.Left,7,10);
+            IncludeSole(soles.Right,8,11);
+        }
         // The reference model's origin is near the pelvis. Its world-space rest must
         // stand on the same zero plane as the processed clip, rather than below it.
         document.Bones[0].RestPosition=MotionDocument.A(rest[0]-Vector3.UnitY*ground);

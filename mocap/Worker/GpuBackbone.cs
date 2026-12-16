@@ -5,15 +5,15 @@ using Microsoft.ML.OnnxRuntime;
 namespace HumanoidMocap.Worker;
 
 /// <summary>The 32 transformer blocks and final norm shared by ViTPose-H, HMR2 and WiLoR, run on the
-/// graphics card through ONNX Runtime and DirectML (any DirectX 12 GPU: AMD, NVIDIA or Intel). They are
+/// graphics card through ONNX Runtime (DirectML on Windows, optional CUDA on Linux). They are
 /// over 90% of the capture's work: about 0.7 s per image on a desktop CPU, about 12 ms here on a
 /// Radeon RX 9070. The patch embedding, extra tokens and every model head stay in TorchSharp.
 /// The graph is assembled once from the downloaded checkpoint into a cache folder (see
-/// <see cref="OnnxGraph"/>); nothing converted is ever distributed. Matrix products run in float16;
+/// <see cref="OnnxGraph"/>); nothing converted is ever distributed. Only DirectML uses float16 products;
 /// the residual stream, layer norms, softmax and GELU stay float32.</summary>
 public sealed class GpuBackbone : IDisposable
 {
-    public const string BuilderVersion="vit-backbone-v5";
+    public const string BuilderVersion="vit-backbone-v6";
     /// <summary>What the graph takes and returns. <see cref="Tokens"/>: embedded tokens in, normalized tokens out (WiLoR,
     /// whose extra hand tokens are made in TorchSharp). <see cref="Hmr2Features"/>: a 256x192 image in, the 1024 HMR2 head
     /// features out. <see cref="Heatmaps"/>: a 256x192 image in, the 17 ViTPose joint heatmaps out.</summary>
@@ -32,14 +32,19 @@ public sealed class GpuBackbone : IDisposable
         get
         {
             if(probed)return chosen;probed=true;
-            if(!OperatingSystem.IsWindows())return null;
             if(string.Equals(Environment.GetEnvironmentVariable("HUMANOID_MOCAP_DEVICE"),"cpu",StringComparison.OrdinalIgnoreCase))return null;
+#if MOCAP_CUDA
+            int.TryParse(Environment.GetEnvironmentVariable("HUMANOID_MOCAP_ADAPTER"),out var index);
+            return chosen=(index,$"CUDA:{index}");
+#else
+            if(!OperatingSystem.IsWindows())return null;
             // HUMANOID_MOCAP_ADAPTER picks a DXGI adapter by index (for PCs with two GPUs, and for testing on others).
             if(int.TryParse(Environment.GetEnvironmentVariable("HUMANOID_MOCAP_ADAPTER"),out var forced)&&Dxgi.Adapters().FirstOrDefault(a=>a.Index==forced) is { Name: not null } pick)
                 return chosen=(pick.Index,pick.Name);
             try{chosen=Dxgi.LargestAdapter() is { } a&&a.DedicatedBytes>=MinimumDedicatedBytes?(a.Index,a.Name):null;}
             catch(Exception){chosen=null;}
             return chosen;
+#endif
         }
     }
     static string? failure;
@@ -48,10 +53,28 @@ public sealed class GpuBackbone : IDisposable
     {
         failure=$"{adapter}: {error.Message.Split('\n')[0].Trim()}";probed=true;chosen=null;
     }
-    /// <summary>One line for a capture's notes saying where the transformer ran.</summary>
-    public static string DeviceNote=>failure is not null?$"Vision transformers started on the graphics card and finished on the processor after it failed ({failure}).":Device is { } d?$"Vision transformers ran on the graphics card ({d.Name}, DirectML, float16 matrix products).":"Vision transformers ran on the CPU.";
-    /// <summary>Joins cache keys: GPU results differ from the CPU path in the last digits, so each keeps its own cache.</summary>
-    public static string? KeySuffix=>Device is null?null:"directml-fp16-"+BuilderVersion;
+#if MOCAP_CUDA
+    const string Format="cuda-fp32";
+#else
+    const string Format="directml-fp16";
+#endif
+    internal static void Configure(SessionOptions options,int index)
+    {
+#if MOCAP_CUDA
+        using var provider=new OrtCUDAProviderOptions();
+        provider.UpdateOptions(new(){
+            ["device_id"]=index.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            ["use_tf32"]="0",["cudnn_conv_algo_search"]="HEURISTIC"
+        });
+        options.AppendExecutionProvider_CUDA(provider);
+#elif WINDOWS
+        options.AppendExecutionProvider_DML(index);
+#else
+        throw new PlatformNotSupportedException("No graphics provider in this build.");
+#endif
+    }
+    public static string DeviceNote=>failure is not null?$"Vision transformers used the processor after a graphics error ({failure}).":Device is { } d?$"Vision transformers ran on the graphics card ({d.Name}, {Format}).":"Vision transformers ran on the CPU.";
+    public static string? KeySuffix=>Device is null?null:Format+"-"+BuilderVersion;
     /// <summary>A GPU backbone for this checkpoint, or null when no suitable GPU is available or it fails its first run.
     /// A failure is reported once through <paramref name="report"/> and the caller falls back to the CPU.</summary>
     /// <param name="batch">Images per graphics-card pass, fixed when the session loads: DirectML runs a size left open
@@ -80,13 +103,12 @@ public sealed class GpuBackbone : IDisposable
         inputShape=tokenInput?new long[]{1,tokens,Width}:new long[]{1,3,256,192};inputLength=(int)inputShape.Aggregate(1L,(a,b)=>a*b);
         inputName=tokenInput?"tokens":"image";outputName=variant==Variant.Heatmaps?"heatmaps":"features";
         outputNames=variant==Variant.WilorMaps?new[]{"features","low","middle","high"}:new[]{outputName};
-        var stem=$"vit-h-{checkpointSha256[..16].ToLowerInvariant()}-{variant.ToString().ToLowerInvariant()}-{tokens}t-fp16-{BuilderVersion}";var graphPath=Path.Combine(cache,stem+".onnx");
-        if(!File.Exists(graphPath))Build(checkpointPath,cache,stem,variant,tokens,cancellation);
+        var format=OperatingSystem.IsWindows()?"fp16":Format;
+        var stem=$"vit-h-{checkpointSha256[..16].ToLowerInvariant()}-{variant.ToString().ToLowerInvariant()}-{tokens}t-{format}-{BuilderVersion}";var graphPath=Path.Combine(cache,stem+".onnx");
         using var options=new SessionOptions{GraphOptimizationLevel=GraphOptimizationLevel.ORT_ENABLE_ALL,EnableMemoryPattern=false,ExecutionMode=ExecutionMode.ORT_SEQUENTIAL,LogSeverityLevel=OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR};
         options.AddFreeDimensionOverrideByName(OnnxGraph.Symbol,batch);
-#if WINDOWS
-        options.AppendExecutionProvider_DML(device.Index);
-#endif
+        Configure(options,device.Index);
+        if(!File.Exists(graphPath))Build(checkpointPath,cache,stem,variant,tokens,cancellation);
         session=new InferenceSession(graphPath,options);
     }
     /// <summary>Embedded tokens [tokens,1280] or a CHW 256x192 image, as the variant takes; returns normalized
@@ -125,13 +147,14 @@ public sealed class GpuBackbone : IDisposable
         using var checkpoint=new TorchCheckpoint(checkpointPath);
         var dataName=stem+".data";var dataPartial=Path.Combine(cache,dataName+".partial");
         var free=new DriveInfo(Path.GetPathRoot(Path.GetFullPath(cache))!);
-        if(free.IsReady&&free.AvailableFreeSpace<(2L<<30))throw new IOException($"Not enough free space on {free.Name} to prepare the graphics-card model (about 1.3 GB).");
+        var reduced=OperatingSystem.IsWindows();
+        if(free.IsReady&&free.AvailableFreeSpace<((reduced?2L:3L)<<30))throw new IOException($"Not enough free space on {free.Name} to prepare the graphics-card model.");
         using(var data=new FileStream(dataPartial,FileMode.Create,FileAccess.Write,FileShare.None,1<<20))
         {
             var graph=new OnnxGraph(data,dataName);
             string Store(string name,float[] values,long[] shape,bool half)
             {
-                if(!half)return graph.Weight(name,OnnxGraph.Float,shape,MemoryMarshal.AsBytes(values.AsSpan()));
+                if(!half||!reduced)return graph.Weight(name,OnnxGraph.Float,shape,MemoryMarshal.AsBytes(values.AsSpan()));
                 var h=new ushort[values.Length];for(var i=0;i<values.Length;i++)h[i]=BitConverter.HalfToUInt16Bits((Half)values[i]);
                 return graph.Weight(name,OnnxGraph.Float16,shape,MemoryMarshal.AsBytes(h.AsSpan()));
             }
@@ -140,27 +163,28 @@ public sealed class GpuBackbone : IDisposable
                 cancellation.ThrowIfCancellationRequested();
                 return Store(name,checkpoint.ReadFloat(name,cancellation),checkpoint.Tensors[name].Shape.Select(v=>(long)v).ToArray(),false);
             }
-            // Linear layers are stored [out,in]; MatMul takes [in,out], transposed once here.
-            string Linear(string x,string name)
+            // MatMul consumes [in,out]. Tile the transpose so each destination cache
+            // line is completed before advancing to the next group of columns.
+            string Linear(string x,string name,bool half=true,bool valueOnly=false)
             {
                 cancellation.ThrowIfCancellationRequested();
                 var shape=checkpoint.Tensors[name+".weight"].Shape;int rows=shape[0],cols=shape[1];var w=checkpoint.ReadFloat(name+".weight",cancellation);
-                var t=new float[w.Length];for(var r=0;r<rows;r++)for(var c=0;c<cols;c++)t[c*rows+r]=w[r*cols+c];
-                var product=graph.Node("MatMul",new[]{x,Store(name+".weightT",t,new long[]{cols,rows},true)});
-                return graph.Node("Add",new[]{product,Store(name+".bias",checkpoint.ReadFloat(name+".bias",cancellation),new long[]{rows},true)});
+                // One-token self-attention never uses its Q or K rows.
+                if(valueOnly)rows/=3;
+                int offset=valueOnly?2*rows:0;
+                var t=GC.AllocateUninitializedArray<float>(rows*cols);
+                for(var start=0;start<cols;start+=32)
+                    for(var r=0;r<rows;r++)
+                        for(var c=start;c<Math.Min(start+32,cols);c++)t[c*rows+r]=w[(r+offset)*cols+c];
+                var product=graph.Node("MatMul",new[]{x,Store(name+".weightT",t,new long[]{cols,rows},half)});
+                if(!checkpoint.Tensors.ContainsKey(name+".bias"))return product;
+                var bias=checkpoint.ReadFloat(name+".bias",cancellation);
+                return graph.Node("Add",new[]{product,Store(name+".bias",valueOnly?bias[offset..]:bias,new long[]{rows},half)});
             }
             string Norm(string x,string name,float epsilon=1e-6f)=>graph.Node("LayerNormalization",new[]{x,Load(name+".weight"),Load(name+".bias")},a=>a.Int("axis",-1).Float("epsilon",epsilon));
-            // Float32 linear layer with an optional bias, for the small heads.
-            string LinearSingle(string x,string name)
-            {
-                cancellation.ThrowIfCancellationRequested();
-                var shape=checkpoint.Tensors[name+".weight"].Shape;int rows=shape[0],cols=shape[1];var w=checkpoint.ReadFloat(name+".weight",cancellation);
-                var t=new float[w.Length];for(var r=0;r<rows;r++)for(var c=0;c<cols;c++)t[c*rows+r]=w[r*cols+c];
-                var product=graph.Node("MatMul",new[]{x,Store(name+".weightT",t,new long[]{cols,rows},false)});
-                return checkpoint.Tensors.ContainsKey(name+".bias")?graph.Node("Add",new[]{product,Load(name+".bias")}):product;
-            }
-            string Half(string x)=>graph.Node("Cast",new[]{x},a=>a.Int("to",OnnxGraph.Float16));
-            string Single(string x)=>graph.Node("Cast",new[]{x},a=>a.Int("to",OnnxGraph.Float));
+            string LinearSingle(string x,string name)=>Linear(x,name,false);
+            string Half(string x)=>reduced?graph.Node("Cast",new[]{x},a=>a.Int("to",OnnxGraph.Float16)):x;
+            string Single(string x)=>reduced?graph.Node("Cast",new[]{x},a=>a.Int("to",OnnxGraph.Float)):x;
 
             string x;
             // The first dimension of every input and output is the batch, chosen per run.
@@ -242,10 +266,8 @@ public sealed class GpuBackbone : IDisposable
                 for(var layer=0;layer<6;layer++)
                 {
                     var name=prefix+"transformer.layers."+layer;
-                    var own=graph.Node("Split",new[]{LinearSingle(Norm(h,name+".0.norm",1e-5f),name+".0.fn.to_qkv")},3,a=>a.Int("axis",-1));
-                    var ownK=graph.Node("Transpose",new[]{graph.Node("Reshape",new[]{own[1],one8})},a=>a.Ints("perm",0,2,3,1));
-                    var ownV=graph.Node("Transpose",new[]{graph.Node("Reshape",new[]{own[2],one8})},a=>a.Ints("perm",0,2,1,3));
-                    var selfAttended=graph.Node("Add",new[]{h,LinearSingle(Attend(own[0],ownK,ownV),name+".0.fn.to_out.0")});
+                    var ownV=Linear(Norm(h,name+".0.norm",1e-5f),name+".0.fn.to_qkv",half:false,valueOnly:true);
+                    var selfAttended=graph.Node("Add",new[]{h,LinearSingle(ownV,name+".0.fn.to_out.0")});
                     var crossQ=LinearSingle(Norm(selfAttended,name+".1.norm",1e-5f),name+".1.fn.to_q");
                     var kv=graph.Node("Split",new[]{LinearSingle(x,name+".1.fn.to_kv")},2,a=>a.Int("axis",-1));
                     var crossK=graph.Node("Transpose",new[]{graph.Node("Reshape",new[]{kv[0],context8})},a=>a.Ints("perm",0,2,3,1));
