@@ -198,8 +198,49 @@ ag2_load_clip :: proc(r: ^Ag2_Reader, animation: string, source: domain.Skeleton
 	return {}, fmt.aprintf("A clip the source graph plays did not load: %s", animation)
 }
 
+// Stock installs may ship only .anim_c. Decode in engine space as Smart Port
+// does, then return absolute local transforms in the editable model's axes.
+@(private)
+ag2_retarget_clip :: proc(s: Services, source: Retarget_Source, index: int, file: string, allocator: runtime.Allocator) -> (domain.Clip, string) {
+	context.allocator = context.temp_allocator
+	files := Smartport_Files{s, source.roots}
+	keep := Smartport_Keep{allocator = context.temp_allocator}
+	reader := ag2_reader_make(&files, &keep, nil)
+	defer ag2_reader_destroy(&reader)
+	skeleton := domain.engine_space(source.skeleton)
+	pose, problem := ag2_compiled_clip(&reader, source.clips[index].name, file, skeleton, allocator)
+	if problem != "" {
+		return {}, strings.clone(problem, allocator)
+	}
+	n := len(skeleton.bones)
+	out := domain.Clip {
+		name = strings.clone(source.clips[index].name, allocator),
+		frames = pose.frames,
+		fps = pose.fps > 0 ? pose.fps : AG2_SINGLE_FRAME_RATE,
+		bone_count = n,
+		translations = pose.translations,
+		rotations = pose.rotations,
+		scales = make([][3]f32, n * pose.frames, allocator),
+	}
+	for b, i in skeleton.bones {
+		for f in 0 ..< pose.frames {
+			k := f * n + i
+			out.scales[k] = b.rest.scale
+			if pose.additive {
+				out.translations[k] += b.rest.translation
+				out.rotations[k] = linalg.normalize(b.rest.rotation * out.rotations[k])
+			}
+			if b.parent < 0 && source.skeleton.up_axis == .Y {
+				out.translations[k] = model.rotate(conj(ENGINE_TURN), out.translations[k])
+				out.rotations[k] = conj(ENGINE_TURN) * out.rotations[k]
+			}
+		}
+	}
+	return out, ""
+}
+
 @(private = "file")
-ag2_compiled_clip :: proc(r: ^Ag2_Reader, animation, file: string, source: domain.Skeleton) -> (clip: Ag2_Clip, error: string) {
+ag2_compiled_clip :: proc(r: ^Ag2_Reader, animation, file: string, source: domain.Skeleton, pose_allocator := context.allocator) -> (clip: Ag2_Clip, error: string) {
 	start := time.tick_now()
 	defer clock_add(r.clock, .Decode, start)
 	data, ok := r.files.s.files.read_file(file, context.allocator)
@@ -229,8 +270,8 @@ ag2_compiled_clip :: proc(r: ^Ag2_Reader, animation, file: string, source: domai
 		frames       = c.frames,
 		fps          = resource.clip2_fps(c),
 		additive     = c.additive,
-		translations = make([][3]f32, c.frames * ns),
-		rotations    = make([]quaternion128, c.frames * ns),
+		translations = make([][3]f32, c.frames * ns, pose_allocator),
+		rotations    = make([]quaternion128, c.frames * ns, pose_allocator),
 		has          = make([]bool, ns),
 		compiled     = new_clone(c.data),
 	}
@@ -1216,7 +1257,7 @@ smartport_graph_systems :: proc(s: Services, request: Smartport_Request, allocat
 		return fmt.aprintf("%s · %s", strings.has_suffix(lower, ".ag") || strings.has_suffix(lower, ".ag_c") ? "AnimGraph2" : "AnimGraph1", path)
 	}
 	target_file := strings.trim_space(request.target)
-	if s.files.kind(target_file) == .File {
+	if strings.equal_fold(filepath.ext(target_file), ".vmdl") && s.files.kind(target_file) == .File {
 		if data, ok := s.files.read_file(target_file, context.temp_allocator); ok {
 			if doc, e := kv3.parse_document(string(data), context.temp_allocator); e == "" {
 				graph := kv3.text_of(domain.vmdl_root(&doc), domain.ANIMGRAPH2_VMDL_KEY)

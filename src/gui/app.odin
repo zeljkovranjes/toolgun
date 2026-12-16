@@ -355,6 +355,7 @@ Dialog :: enum {
 	Smartport_Source,
 	Smartport_Target,
 	Smartport_Graph,
+	Smartport_Folder,
 	Mocap_Input,
 	Mocap_Target,
 	Mocap_Folder,
@@ -494,9 +495,9 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		filters = shaders[:]
 	case .Face_Source, .Face_Target:
 		filters = face_heads[:]
-	case .Retarget_Source, .Retarget_Target, .Retarget_Batch:
+	case .Retarget_Source, .Retarget_Target, .Retarget_Batch, .Smartport_Target:
 		filters = animation[:]
-	case .Retarget_Output, .Smartport_Target, .Mocap_Target:
+	case .Retarget_Output, .Mocap_Target:
 		filters = model[:]
 	case .Smartport_Source:
 		filters = any_model[:]
@@ -604,7 +605,7 @@ dialog_deliver :: proc(w: ^Ui, answer: ^Dialog_Request) {
 		toyxyz_dialog_answer(answer.purpose, path)
 	case .Rigger_File, .Rigger_Folder:
 		rigger_dialog_answer(answer.purpose, path)
-	case .Smartport_Source, .Smartport_Target, .Smartport_Graph:
+	case .Smartport_Source, .Smartport_Target, .Smartport_Graph, .Smartport_Folder:
 		smartport_dialog_answer(answer.purpose, path)
 	case .Mocap_Input, .Mocap_Target, .Mocap_Folder, .Mocap_Models:
 		mocap_dialog_answer(answer.purpose, path)

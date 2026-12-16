@@ -72,8 +72,24 @@ smartport_running :: proc() -> ^Job {
 	return smart_port.job
 }
 
-// Opens Smart Port: the stock Citizen as the source, the retargeter's target
-// when it is a model, an output beside it.
+smartport_busy :: proc() -> bool {
+	return smart_port.job != nil && !job_done(smart_port.job)
+}
+
+// A new character must not inherit another model's graph, selection or result.
+smartport_character :: proc(path: string) {
+	p := &smart_port
+	job_drop(&p.job)
+	smartport_clear_picks()
+	p.mode = 0
+	field_set(&p.fields[.Source], "models/citizen/citizen.vmdl")
+	field_set(&p.fields[.Graph], "")
+	field_set(&p.fields[.Target], path)
+	field_set(&p.fields[.Name], fmt.tprintf("%s_ported", filepath.stem(path)))
+	field_set(&p.fields[.Folder], "models/smart_port")
+}
+
+// Opens Smart Port with the stock Citizen as the default source.
 smartport_start :: proc() {
 	p := &smart_port
 	p.open = true
@@ -82,7 +98,7 @@ smartport_start :: proc() {
 	}
 	if field_text(&p.fields[.Target]) == "" {
 		target := app.retarget.rigs[.Target].path
-		if strings.has_suffix(strings.to_lower(target, context.temp_allocator), ".vmdl") {
+		if app.retarget.target_index < 0 && target != "" {
 			field_set(&p.fields[.Target], target)
 		}
 	}
@@ -126,6 +142,8 @@ smartport_dialog_answer :: proc(purpose: Dialog, path: string) {
 	case .Smartport_Graph:
 		smartport_clear_picks()
 		field_set(&p.fields[.Graph], path)
+	case .Smartport_Folder:
+		field_set(&p.fields[.Folder], path)
 	case .Smartport_Target:
 		field_set(&p.fields[.Target], path)
 		if field_text(&p.fields[.Name]) == "" || strings.has_suffix(field_text(&p.fields[.Name]), "_ported") {
@@ -139,12 +157,17 @@ smartport_dialog_answer :: proc(purpose: Dialog, path: string) {
 smartport_request :: proc() -> usecases.Smartport_Request {
 	p := &smart_port
 	engine := app.engine.? or_else {}
+	target := strings.trim_space(field_text(&p.fields[.Target]))
+	folder := strings.trim_space(field_text(&p.fields[.Folder]))
+	if !strings.equal_fold(filepath.ext(target), ".vmdl") && app.project.shown != nil && folder != "" && !filepath.is_abs(folder) {
+		folder, _ = filepath.join({app.project.shown.project.project.directory, "Assets", folder}, context.temp_allocator)
+	}
 	return {
 		source = strings.trim_space(field_text(&p.fields[.Source])),
 		graph  = strings.trim_space(field_text(&p.fields[.Graph])),
-		target = strings.trim_space(field_text(&p.fields[.Target])),
+		target = target,
 		mode   = usecases.Smartport_Mode(p.mode),
-		folder = strings.trim_space(field_text(&p.fields[.Folder])),
+		folder = folder,
 		name   = strings.trim_space(field_text(&p.fields[.Name])),
 		engine = engine.path,
 		choice = p.mode == 1 ? domain.Clip_Choice{only = p.only[:]} : domain.Clip_Choice{},
@@ -207,7 +230,7 @@ smartport_frame :: proc() {
 		return
 	}
 	t := ui.theme
-	running := p.job != nil && !job_done(p.job)
+	running := smartport_busy()
 	if clay.UI(clay.ID("smart-port-overlay"))({
 		layout = {sizing = {grow(), grow()}, childAlignment = {x = .Right}},
 		floating = {attachTo = .Root, zIndex = 50},
@@ -276,6 +299,13 @@ smartport_outcome :: proc() {
 	if banner(.Success) {
 		glyph(.Success)
 		body(fmt.tprintf("Created %s", r.model_path))
+	}
+	if button("smart-port-open", "Open VMDL") {
+		retarget_open_source(r.model_file)
+		app.retarget.side, app.retarget.tab = .Source, .Files
+		stock_picker.open = false
+		smartport_close()
+		return
 	}
 	rows := make([dynamic][]string, context.temp_allocator)
 	append(&rows, []string{"Model", r.model_file})
@@ -359,7 +389,7 @@ smartport_models :: proc(running: bool) {
 		if column(SPACE_1) {
 			divider()
 			section_label(fmt.tprintf("%s · %s", role, hint))
-			picker(p, which, which == .Source ? "models/citizen/citizen.vmdl" : "a .vmdl in a project's Assets", dialog, running)
+			picker(p, which, which == .Source ? "models/citizen/citizen.vmdl" : "Character VMDL or skinned file", dialog, running)
 			if which == .Source {
 				label("Graph (.vanmgrph or .ag)", t.text_muted, SIZE_SMALL, .Semibold, .None)
 				picker(p, .Graph, "the graph its model names", .Smartport_Graph, running)
@@ -395,6 +425,9 @@ smartport_output :: proc(running: bool) {
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
 			_ = field(SMARTPORT_FIELD_IDS[.Folder], &p.fields[.Folder], "a folder inside Assets")
 		}
+		if button("smart-port-browse", "Browse…", enabled = !running) {
+			dialog_open_folder(.Smartport_Folder)
+		}
 	}
 	if row(SPACE_3) {
 		if clay.UI()({layout = {sizing = {fixed(96), fit()}}}) {
@@ -419,10 +452,14 @@ smartport_output :: proc(running: bool) {
 	}
 	context.allocator = context.temp_allocator
 	r := smartport_request()
-	if assets, _, ok := usecases.smartport_asset_path(r.target); ok && r.folder != "" && r.name != "" {
-		muted(fmt.tprintf("Creates %s/%s/%s.vmdl and its data in %s_smart_port beside it. Nothing existing is changed.", assets, r.folder, r.name, r.name), SIZE_SMALL)
+	folder := r.folder
+	if assets, _, ok := usecases.smartport_asset_path(r.target); ok && !filepath.is_abs(folder) {
+		folder, _ = filepath.join({assets, folder})
+	}
+	if filepath.is_abs(folder) && r.name != "" {
+		muted(fmt.tprintf("Creates %s/%s.vmdl with its data in %s_smart_port beside it. Originals are never overwritten.", folder, r.name, r.name), SIZE_SMALL)
 	} else {
-		muted("Compiled models are read in-process; the target needs its editable .vmdl. Originals are never overwritten.", SIZE_SMALL)
+		muted("Choose a folder inside your project's Assets. Smart Port imports the character automatically.", SIZE_SMALL)
 	}
 	args := make([dynamic]string, context.temp_allocator)
 	append(&args, "retarget", "smart-port", "--source", r.source)
@@ -446,9 +483,15 @@ smartport_output :: proc(running: bool) {
 smartport_actions :: proc(running: bool) {
 	p := &smart_port
 	problem := running ? "" : smartport_problem()
+	if !running && p.job != nil && p.job.ok {
+		current, last := smartport_request(), &p.job.smartport_request
+		if current.target == last.target && current.folder == last.folder && current.name == last.name {
+			problem = "Exported. Choose a new name for another copy."
+		}
+	}
 	if row() {
 		enabled := !running && problem == ""
-		if button("smart-port-go", "Smart Port", .Primary, enabled = enabled) || enabled && key_pressed(sdl.K_RETURN, CTRL) {
+		if button("smart-port-go", "Export new VMDL", .Primary, enabled = enabled) || enabled && key_pressed(sdl.K_RETURN, CTRL) {
 			smartport_go()
 		}
 		if running {

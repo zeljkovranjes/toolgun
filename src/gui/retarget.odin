@@ -76,14 +76,16 @@ Retarget_Rig :: struct {
 }
 
 Retarget_State :: struct {
-	original:     string,
+	pending_character: string,
+	// The Rigger supplies the character, not the animation source.
+	rigger_target: bool,
 	rigs:         [Retarget_Side]Retarget_Rig,
 	// The rig the preview and the mapping table show.
 	side:         Retarget_Side,
 	tab:          Retarget_Tab,
 	presets:      ^Job,
 	targets:      ^Job,
-	// The install's armature chosen as target; -1 for a custom VMDL.
+	// The install's armature chosen as target; -1 for a custom rig.
 	target_index: int,
 	output_mode:  Retarget_Output,
 	clip_pages:   [Clip_List]int,
@@ -261,7 +263,7 @@ retarget_busy :: proc() -> bool {
 }
 
 retarget_open_source :: proc(path: string) {
-	rig_open(.Source, path)
+	rig_open(.Source, path, show = !app.retarget.rigger_target)
 }
 
 retarget_open_target :: proc(path: string) {
@@ -272,6 +274,9 @@ retarget_open_target :: proc(path: string) {
 // Reads a rig's file; show turns the preview and mapping to it.
 @(private = "file")
 rig_open :: proc(side: Retarget_Side, path: string, show := true) {
+	if side == .Target {
+		app.retarget.rigger_target = false
+	}
 	rig := &app.retarget.rigs[side]
 	job_drop(&rig.loading)
 	rig.error = ""
@@ -598,6 +603,11 @@ preview_clip :: proc() -> ^domain.Clip {
 // Shows a file that was read: the old one goes, with its clip and textures.
 @(private = "file")
 rig_show :: proc(rig: ^Retarget_Rig, job: ^Job) {
+	// The last good preview belongs to the old skeleton and clip.
+	s := &app.retarget
+	job_drop(&s.preview)
+	job_drop(&s.preview_shown)
+	s.preview_key = {}
 	job_drop(&rig.clip_job)
 	job_drop(&rig.shown)
 	view_release_textures(&rig.view)
@@ -762,7 +772,7 @@ retarget_frame :: proc() {
 	retarget_poll()
 	// Consume the Rigger handoff in this window's context. Background jobs
 	// keep their own inputs and can finish even with their panels hidden.
-	if s.original != "" {
+	if s.pending_character != "" {
 		if clip_editor_shown() {
 			editor_close()
 		}
@@ -770,12 +780,14 @@ retarget_frame :: proc() {
 			mocap_close()
 		}
 		smart_port.open, stock_picker.open, s.duo.on = false, false, false
-		s.side, s.tab = .Source, .Files
-		from := &s.rigs[.Source]
-		if from.path != s.original || from.error != "" || from.shown == nil && from.loading == nil {
-			retarget_open_source(s.original)
+		s.side, s.tab, s.output_mode = .Target, .Files, .New_File
+		onto := &s.rigs[.Target]
+		if onto.path != s.pending_character || onto.error != "" || onto.shown == nil && onto.loading == nil {
+			retarget_open_target(s.pending_character)
 		}
-		s.original = ""
+		s.rigger_target = true
+		smartport_character(s.pending_character)
+		s.pending_character = ""
 	}
 	s.hover_role, s.picker_bone = -1, -1
 	now := sdl.GetTicks()
@@ -873,14 +885,14 @@ retarget_header :: proc() {
 			work_status("Writing animations…", detail)
 		case s.writing != nil && !s.writing.ok:
 			work_status(s.writing.error, detail, .Error)
+		case s.writing != nil:
+			work_status(fmt_tprint("Wrote ", filepath.base(s.writing.written.vmdl)), detail, .Success)
 		case problem != "":
 			work_status(problem, detail)
 		case s.preview != nil && !job_done(s.preview):
 			work_status("Retargeting preview…", detail)
 		case s.preview != nil && !s.preview.ok:
 			work_status(s.preview.error, detail, .Error)
-		case s.writing != nil:
-			work_status(fmt_tprint("Wrote ", filepath.base(s.writing.written.vmdl)), detail, .Success)
 		case:
 			if compat, ok := s.compat.?; ok {
 				work_status(presenters.verdict_word(compat.verdict), detail, verdict_glyph(compat.verdict))
@@ -1254,12 +1266,12 @@ target_panel :: proc() {
 	rig := &s.rigs[.Target]
 	t := ui.theme
 	if clay.UI(clay.ID("retarget-target"))({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
-		if button("retarget-open-target", "Custom VMDL…") {
+		if button("retarget-open-target", "Custom rig…") {
 			dialog_open_file(.Retarget_Target)
 		}
 		switch {
 		case s.targets == nil:
-			muted("No s&box install found: choose a custom VMDL.", SIZE_SMALL)
+			muted("No s&box install found: choose a custom rig.", SIZE_SMALL)
 		case !job_done(s.targets):
 			muted("Looking for armatures in the install…", SIZE_SMALL)
 		case len(s.targets.armatures) == 0:
@@ -1285,7 +1297,7 @@ target_panel :: proc() {
 		if s.target_index < 0 && rig.path != "" {
 			if row() {
 				radio(true)
-				label("Custom VMDL", t.text, wrap = .None)
+				label(elide(filepath.base(rig.path), .Regular, pxu(SIZE_BODY), px(192)), t.text, wrap = .None)
 			}
 		}
 		rig_status(rig)
@@ -1390,7 +1402,21 @@ output_panel :: proc() {
 				label(problem, t.warning, SIZE_SMALL)
 			}
 			can := source != nil && path != "" && (len(source.meshes) > 0 || len(picked) > 0) && !busy
-			if source != nil {
+			if s.rigger_target {
+				onto := &s.rigs[.Target]
+				target := rig_source(onto)
+				if len(picked) > 0 {
+					can = convert_problem() == ""
+					muted(fmt.tprintf("Writes %s with %s retargeted onto it.", filepath.base(onto.path), presenters.plural(len(picked), "clip", "clips")), SIZE_SMALL)
+					planned_list(source, picked, nil)
+				} else {
+					can = path != "" && !busy && rigs_ready() && target != nil && target.kind != .VMDL && len(target.meshes) > 0
+					muted("No motion selected. Pick stock clips, or use Smart Port for the entire animation setup.", SIZE_SMALL)
+					if can {
+						muted("Export now writes the character without animations.", SIZE_SMALL)
+					}
+				}
+			} else if source != nil {
 				if len(source.meshes) > 0 {
 					muted(fmt.tprintf("Writes the model with %s, %s and their textures, %d bones and %s.", presenters.plural(len(source.meshes), "mesh", "meshes"), presenters.plural(len(source.materials), "material", "materials"), len(source.skeleton.bones), presenters.plural(len(picked), "clip", "clips")), SIZE_SMALL)
 				} else {
@@ -1399,7 +1425,11 @@ output_panel :: proc() {
 				planned_list(source, picked, nil)
 			}
 			if button("retarget-export", "Export new VMDL", .Primary, enabled = can) {
-				output_start(.Retarget_Export, path)
+				if s.rigger_target && len(picked) > 0 {
+					convert_start()
+				} else {
+					output_start(.Retarget_Export, path)
+				}
 			}
 		case .Existing:
 			if row() {
@@ -1530,6 +1560,9 @@ output_result :: proc() {
 			if clay.UI(id)({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
 				body(break_long_words(fmt.tprintf("Wrote %s (%s).", filepath.base(w.vmdl), presenters.plural(len(w.files), "file", "files")), .Regular, pxu(SIZE_BODY), room))
 				path_line("retarget-result-path", w.vmdl, t.text_muted)
+				if s.writing.kind == .Retarget_Export {
+					line("Open the .vmdl. Keep the folder of the same name beside it for the DMX files.", room)
+				}
 				line(fmt_tprint("Read back: ", presenters.check_text(s.writing.check)), room)
 				if s.writing.kind == .Retarget_Convert {
 					for item in s.writing.batch.items {
@@ -1556,6 +1589,9 @@ output_result :: proc() {
 output_start :: proc(kind: Job_Kind, path: string) {
 	s := &app.retarget
 	rig := &s.rigs[.Source]
+	if s.rigger_target && kind == .Retarget_Export {
+		rig = &s.rigs[.Target]
+	}
 	source := rig_source(rig)
 	if source == nil {
 		return
@@ -1778,6 +1814,10 @@ convert_problem :: proc() -> string {
 	from, onto := &s.rigs[.Source], &s.rigs[.Target]
 	source := rig_source(from)
 	switch {
+	case !rigs_ready():
+		return "Finish opening the rigs before converting."
+	case s.rigger_target && (source == nil || len(source.clips) == 0):
+		return "Pick Stock clips or use Smart Port to animate your character."
 	case source == nil:
 		return "Open a source."
 	case rig_source(onto) == nil:
@@ -1803,6 +1843,17 @@ convert_problem :: proc() -> string {
 		}
 	}
 	return ""
+}
+
+// A failed or pending open can still have the previous rig on screen.
+@(private = "file")
+rigs_ready :: proc() -> bool {
+	for &rig in app.retarget.rigs {
+		if rig.wait_for_install || rig.loading != nil || rig.error != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // Writes the picked clips (cut into the pieces their split markers make)

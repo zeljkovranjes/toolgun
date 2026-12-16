@@ -1534,16 +1534,16 @@ rigger_existing_skin :: proc() {
 			label("Generate can change them. Open the original to keep its skeleton and weights.", ui.theme.text, SIZE_SMALL)
 		}
 	}
+	rigger_send_character(s.kept[0].path, "Open original in Retargeter")
+}
+
+@(private = "file")
+rigger_send_character :: proc(path, caption: string) {
+	s := &app.rigger
 	r := &app.retarget
-	from := &r.rigs[.Source]
-	path := s.kept[0].path
-	replacing := from.path != path || from.shown == nil || from.error != ""
-	edits := clip_editor_shown() || replacing && from.edited
-	if replacing && r.edits_for == from.shown {
-		for edit in r.edits {
-			edits ||= len(edit.done) > 0 || edit.mirror
-		}
-	}
+	onto := &r.rigs[.Target]
+	replacing := onto.path != path || onto.shown == nil || onto.error != ""
+	edits := clip_editor_shown() || replacing && onto.edited
 	if !edits {
 		s.confirm_original = false
 	}
@@ -1551,12 +1551,12 @@ rigger_existing_skin :: proc() {
 	if s.confirm_original {
 		muted("Replace unsaved mapping or clip edits in Retargeter?", SIZE_SMALL)
 		if row() {
-			open = button("rigger-replace-source", "Discard edits and open", .Primary)
+			open = button("rigger-replace-target", "Discard edits and open", .Primary)
 			if button("rigger-keep-edits", "Cancel") {
 				s.confirm_original = false
 			}
 		}
-	} else if button("rigger-keep-skin", "Open original in Retargeter", .Primary, enabled = s.loading == nil) {
+	} else if button("rigger-keep-skin", caption, .Primary, enabled = s.loading == nil && !smartport_busy()) {
 		s.confirm_original = edits
 		open = !edits
 	}
@@ -1564,8 +1564,11 @@ rigger_existing_skin :: proc() {
 		s.confirm_original = false
 		retarget_open_window()
 		if windows[.Retarget].window != nil {
-			r.original = strings.clone(path, windows[.Retarget].ctx.allocator)
+			r.pending_character = strings.clone(path, windows[.Retarget].ctx.allocator)
 			windows[.Retarget].again = true
+			if shot.path != "" && shot.window == .Rigger {
+				shot.window = .Retarget
+			}
 		}
 	}
 }
@@ -2067,6 +2070,12 @@ rigger_saved :: proc(job: ^Job) {
 			if job.rigger.ragdoll_text != "" {
 				label(break_long_words(job.rigger.ragdoll_text, .Regular, pxu(SIZE_SMALL), room), t.text, SIZE_SMALL)
 			}
+		}
+	}
+	for file in job.rigger.files {
+		if strings.equal_fold(filepath.ext(file), ".vmdl") {
+			rigger_send_character(file, "Open in Retargeter")
+			break
 		}
 	}
 	if row() {

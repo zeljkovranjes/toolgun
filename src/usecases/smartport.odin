@@ -40,7 +40,7 @@ Smartport_Request :: struct {
 	// (models/citizen/citizen.vmdl), or a .vmdl or .vmdl_c file with its
 	// compiled file beside it.
 	source:  string,
-	// The character: an editable .vmdl in a project's Assets folder.
+	// An editable project .vmdl, or a skinned character to import with Setup.
 	target:  string,
 	mode:    Smartport_Mode,
 	// An asset folder in the target's project, and the new model's name.
@@ -350,7 +350,23 @@ smartport_output :: proc(s: Services, request: Smartport_Request, allocator := c
 	if o.name == "" || o.name == "." || o.name == ".." || strings.contains_any(o.name, `/\:*?"<>|`) {
 		return {}, "Use a plain file name for the new model."
 	}
+	o.target_file = s.files.absolute_path(request.target, allocator)
+	o.assets, o.target_asset, _ = smartport_asset_path(o.target_file)
+	importing := !strings.equal_fold(filepath.ext(o.target_file), ".vmdl")
+	if importing && request.mode == .Add {
+		return {}, "Use source setup for a rig without a graph. Add clips needs a target VMDL with a graph."
+	}
 	o.folder, _ = strings.replace_all(strings.trim_space(request.folder), `\`, "/")
+	if filepath.is_abs(o.folder) {
+		root, folder, inside := smartport_asset_path(strings.concatenate({strings.trim_right(o.folder, "/"), "/model.vmdl"}))
+		if !inside || !importing && root != o.assets {
+			return {}, "Choose a folder inside the project's Assets."
+		}
+		o.assets, o.folder = root, filepath.dir(folder)
+	}
+	if o.assets == "" {
+		return {}, "Choose an output folder inside a project's Assets. An editable VMDL must be in that project."
+	}
 	o.folder = strings.trim(o.folder, "/")
 	if o.folder == "" {
 		return {}, "Specify an output folder inside Assets."
@@ -360,17 +376,14 @@ smartport_output :: proc(s: Services, request: Smartport_Request, allocator := c
 			return {}, "The output folder must stay inside Assets."
 		}
 	}
-	o.target_file = s.files.absolute_path(request.target, allocator)
-	in_project: bool
-	o.assets, o.target_asset, in_project = smartport_asset_path(o.target_file)
-	if !in_project {
-		return {}, fmt.aprintf("%s is not in a project's Assets folder", request.target)
-	}
 	o.model_path = fmt.aprintf("%s/%s.vmdl", o.folder, o.name)
 	o.data_folder = fmt.aprintf("%s/%s_smart_port", o.folder, o.name)
 	o.graph_path = fmt.aprintf("%s/graphs/%s.vanmgrph", o.data_folder, o.name)
 	o.graph2_path = fmt.aprintf("%s/graphs/%s.ag", o.data_folder, o.name)
 	o.model_file = join({o.assets, o.model_path})
+	if reason := protected(s, o.model_file, request.engine); reason != "" {
+		return {}, reason
+	}
 	data_root := join({o.assets, o.data_folder}, context.temp_allocator)
 	if s.files.kind(o.model_file) != .Missing || s.files.kind(strings.concatenate({o.model_file, "_c"}, context.temp_allocator)) != .Missing || s.files.kind(data_root) != .Missing {
 		return {}, "That Smart Port output already exists. Choose another name; existing files are never overwritten."
@@ -387,10 +400,10 @@ smartport_problem :: proc(s: Services, request: Smartport_Request) -> string {
 	}
 	target := strings.trim_space(request.target)
 	if target == "" {
-		return "Choose your character's .vmdl."
+		return "Choose a character."
 	}
-	if !strings.has_suffix(strings.to_lower(target), ".vmdl") || s.files.kind(target) != .File {
-		return fmt.tprintf("%s is not an .vmdl file", target)
+	if s.files.kind(target) != .File {
+		return fmt.tprintf("Cannot find the character file: %s", target)
 	}
 	_, error := smartport_output(s, request)
 	return error
@@ -460,6 +473,26 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 	}
 	source := smartport_compiled_skeleton(m)
 
+	// Import directly into the new port's data folder. Only the final model
+	// is a deliverable; it references the imported mesh and materials there.
+	written := make([dynamic]string)
+	if !strings.equal_fold(filepath.ext(target_file), ".vmdl") {
+		started = true
+		target_asset = fmt.aprintf("%s/character.vmdl", data_folder)
+		staged := join({assets, target_asset})
+		imported, import_error := retarget_export(s, target_file, staged, {no_clips = true}, request.engine)
+		if import_error != "" {
+			return {}, import_error
+		}
+		target_file = staged
+		for file in imported.files {
+			if file.kind != .Model {
+				_, asset, _ := smartport_asset_path(file.path)
+				append(&written, asset)
+			}
+		}
+		append(&warnings, ..imported.notes)
+	}
 	target_bytes, target_ok := s.files.read_file(target_file, allocator)
 	if !target_ok {
 		return {}, fmt.aprintf("cannot read %s", target_file)
@@ -471,6 +504,9 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 	target, skeleton_error := smartport_target_skeleton(s, target_file, request.engine)
 	if skeleton_error != "" {
 		return {}, skeleton_error
+	}
+	if target_file != o.target_file {
+		s.files.remove_tree(target_file)
 	}
 	// The target's modifiers scale everything its model holds into engine
 	// units: what the port writes for it is divided by that scale first.
@@ -699,7 +735,6 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 	set_stage(progress, .Clips, len(m.animations))
 	started = true
 	rebase := make(map[string]string)
-	written := make([dynamic]string)
 	clips := make([dynamic]domain.Smartport_Clip)
 	sequence_additive := make([]bool, len(m.animations))
 	sequence_assets := make([]string, len(m.animations))

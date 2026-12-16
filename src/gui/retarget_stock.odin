@@ -147,7 +147,9 @@ stock_preview :: proc(c: ^usecases.Stock_Catalog, i: int) {
 	if a.model_file == "" {
 		return
 	}
-	rig := &app.retarget.rigs[.Source]
+	s := &app.retarget
+	rig := &s.rigs[.Source]
+	s.side = s.rigger_target ? .Target : .Source
 	if rig.shown != nil && rig.shown.source.path == a.model_file {
 		job_drop(&rig.loading)
 		rig.path = rig.shown.source.path
@@ -155,19 +157,32 @@ stock_preview :: proc(c: ^usecases.Stock_Catalog, i: int) {
 		rig.error = ""
 		delete(p.pending)
 		p.pending = ""
-		app.retarget.side = .Source
-		for clip, k in rig.shown.source.clips {
-			if strings.equal_fold(clip.name, a.name) {
-				rig_preview_clip(rig, k)
-				rig.playing = true
-				break
-			}
-		}
+		stock_play(rig, a.name)
 		return
 	}
 	delete(p.pending)
 	p.pending = strings.clone(a.name)
 	retarget_open_source(a.model_file)
+}
+
+@(private = "file")
+stock_play :: proc(rig: ^Retarget_Rig, name: string) {
+	for clip, k in rig.shown.source.clips {
+		if strings.equal_fold(clip.name, name) {
+			rig_preview_clip(rig, k)
+			rig.playing = true
+			if app.retarget.rigger_target {
+				app.retarget.rigs[.Target].playing = true
+				// A single preview is exportable until explicit ticks take over.
+				if !stock_picker.synced {
+					for &picked, i in rig.picked {
+						picked = i == k
+					}
+				}
+			}
+			break
+		}
+	}
 }
 
 // A source model opened: the clip the picker asked for plays, and the clips
@@ -179,13 +194,7 @@ stock_picker_rig_shown :: proc(rig: ^Retarget_Rig) {
 	}
 	p.synced = false
 	if p.pending != "" {
-		for clip, k in rig.shown.source.clips {
-			if strings.equal_fold(clip.name, p.pending) {
-				rig_preview_clip(rig, k)
-				rig.playing = true
-				break
-			}
-		}
+		stock_play(rig, p.pending)
 		delete(p.pending)
 		p.pending = ""
 	}
@@ -366,10 +375,18 @@ stock_picker_panel :: proc() {
 	}
 	stock_list(c, visible)
 	if row(SPACE_2) {
-		if button("stock-smart-port", "Smart Port…", .Primary, enabled = p.port_count > 0) {
+		if app.retarget.rigger_target {
+			if button("stock-export", "Export clips…", .Primary, enabled = len(app.retarget.rigs[.Source].picked) > 0) {
+				app.retarget.tab = .Export
+				p.open = false
+			}
+			if button("stock-smart-port", "Smart Port…") {
+				smartport_start()
+			}
+		} else if button("stock-smart-port", "Smart Port…", .Primary, enabled = p.port_count > 0) {
 			stock_to_smartport(c)
 		}
-		if p.port_count > 0 {
+		if p.port_count > 0 && !app.retarget.rigger_target {
 			muted(fmt.tprintf("%d of %s", p.port_count, filepath.base(p.port_graph)), SIZE_SMALL)
 		}
 	}
@@ -408,6 +425,9 @@ stock_list :: proc(c: ^usecases.Stock_Catalog, visible: []int) {
 			decl.layout.sizing.height = fixed(STOCK_HEIGHT)
 			if clay.UI(id)(decl) {
 				if checkbox("stock-tick", &p.ticked[i], index = u32(i)) {
+					if p.ticked[i] && app.retarget.rigger_target {
+						stock_preview(c, i)
+					}
 					stock_sync_picks()
 				}
 				if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
