@@ -297,7 +297,8 @@ retarget_convert :: proc(s: Services, request: Convert_Request, engine_path := "
 		}
 	}
 	fallback := ""
-	if request.source_proportions {
+	finish_options, _ := request.finish.?
+	if request.source_proportions && len(finish_options.adjustments) == 0 {
 		proportions, proportions_error := retarget_source_proportions(s, {target = target_path, source = request.source, to = request.to, dry_run = request.dry_run}, engine_path, allocator)
 		if proportions_error != "" {
 			return {}, proportions_error
@@ -350,6 +351,11 @@ retarget_convert :: proc(s: Services, request: Convert_Request, engine_path := "
 		}
 		if cache != nil {
 			cache^ = {ready = true, presets = presets, target = target, onto = onto}
+		}
+	}
+	for change in finish_options.adjustments {
+		if domain.find_bone(target.skeleton, change.name) < 0 {
+			return {}, fmt.aprintf("the output model has no bone named %s; choose the previewed target or reset its adjustments", change.name)
 		}
 	}
 	from, from_error := retarget_rig(source, presets, request.source_preset)
@@ -474,6 +480,11 @@ convert_make :: proc(data: rawptr, s: Services, source: Retarget_Source, index: 
 				if p.name == maker.preset && maker.preset != preset {
 					mapping, preset = domain.apply_preset(model.skeleton, p), p.name
 				}
+			}
+		}
+		for change in maker.finish.adjustments {
+			if domain.find_bone(model.skeleton, change.name) < 0 {
+				return {}, fmt.aprintf("the exported skeleton has no bone named %s", change.name)
 			}
 		}
 		maker.onto = retarget_rig_mapped(model, mapping, preset, maker.presets, context.allocator)

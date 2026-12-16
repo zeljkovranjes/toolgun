@@ -69,6 +69,8 @@ build/toolgun project check ./my_cool_game
 
 To preview it on a character, click **Send to VMDL**, choose a model in your project's `Assets` folder, then click **Play on model**.
 
+To raise shoulders or adjust a pose, click **Open in Retargeter**, choose a target and open **Options → Adjust bones**. Select a joint, drag a ring and click **Convert** to bake the adjustments into all selected clips.
+
 Your video stays on your computer. To add fingers to an older capture, process the original video again.
 
 </details>

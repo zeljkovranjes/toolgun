@@ -255,6 +255,99 @@ take_fixture :: proc(t: ^testing.T, folder: string) -> string {
 	return path
 }
 
+// A constant turn must preserve motion, including on a rig whose two
+// clavicles have different rolls. Neither hand may move down on Raise.
+@(test)
+adjustments_follow_rolled_shoulders_without_overwriting_motion :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	skel := template_skeleton(humanoid_template(), proc(role: domain.Role, _: rawptr) -> string {return fmt.aprintf("%v", role)}, nil)
+	left := domain.find_bone(skel, "Upper_Arm_L")
+	right := domain.find_bone(skel, "Upper_Arm_R")
+	skel.bones[skel.bones[right].parent].rest.rotation = linalg.quaternion_angle_axis_f32(1.2, {1, 0, 0})
+	clip := domain.clip_for(skel, {frames = 4, fps = 30})
+	for f in 0 ..< clip.frames {
+		clip.rotations[f * clip.bone_count + left] = linalg.quaternion_angle_axis_f32(0.1 * f32(f), {0, 1, 0})
+	}
+	angles := [3]f32{0, 0, 12}
+	finish := domain.DEFAULT_FINISH
+	finish.adjustments = make([]domain.Bone_Adjustment, 2)
+	for bone, k in ([2]int{left, right}) {
+		axes := domain.adjustment_axes(skel, bone, {0, 1, 0}, {0, 0, 1})
+		turn := domain.adjustment_rotation(axes, k == 0 ? angles : domain.mirror_adjustment(angles))
+		finish.adjustments[k] = {skel.bones[bone].name, turn}
+	}
+	out, _ := domain.finish_clip(skel, {}, -1, clip, finish)
+	before, after := make([]domain.Transform, clip.bone_count), make([]domain.Transform, clip.bone_count)
+	for f in 0 ..< clip.frames {
+		domain.global_pose(skel, clip, f, before)
+		domain.global_pose(skel, out, f, after)
+		for arm in ([2]int{left, right}) {
+			testing.expect(t, after[arm + 2].translation.y > before[arm + 2].translation.y + 5)
+		}
+		idx := f * clip.bone_count + left
+		want := linalg.quaternion_angle_axis_f32(0.1 * f32(f), {0, 1, 0})
+		testing.expect(t, domain.rotation_degrees(clip.rotations[idx], want) < 0.1)
+		testing.expect(t, domain.rotation_degrees(out.rotations[idx], finish.adjustments[0].rotation * want) < 0.1)
+	}
+	testing.expect(t, slice.equal(out.translations, clip.translations) && slice.equal(out.scales, clip.scales))
+}
+
+@(test)
+adjusted_clavicles_survive_convert_and_append :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	s := adapters.os_services()
+	path := take_fixture(t, folder)
+	out := join(folder, "lifted.vmdl")
+	options := domain.DEFAULT_RETARGET_OPTIONS
+	options.passes = {.Baseline}
+	options.baseline.reference = .Own_Rest
+	finish := domain.DEFAULT_FINISH
+	finish.reduce = true
+	q := linalg.quaternion_angle_axis_f32(0.22, {0, 0, 1})
+	finish.adjustments = {{name = "Clavicle_L", rotation = q}, {name = "Clavicle_R", rotation = conj(q)}}
+	batch, err := usecases.retarget_convert_batch(s, {
+		sources = {
+			{path = path, clips = {{clip = "Weight Shift", as_name = "First"}}},
+			{path = path, clips = {{clip = "Weight_Shift", as_name = "Second"}}},
+		},
+		convert = {target = path, to = out, options = options, finish = finish, source_proportions = true},
+	})
+	if !testing.expect_value(t, err, "") || !testing.expect_value(t, batch.failed, 0) {
+		return
+	}
+	back, open_error := usecases.retarget_open(s, out, images = false)
+	if !testing.expect_value(t, open_error, "") || !testing.expect_value(t, len(back.clips), 4) {
+		return
+	}
+	for index in 0 ..< 4 {
+		clip, load_error := usecases.retarget_load_clip(s, back, index)
+		if !testing.expect_value(t, load_error, "") || !testing.expect_value(t, clip.frames, index % 2 == 0 ? 3 : 6) {
+			return
+		}
+		for change in finish.adjustments {
+			i := domain.find_bone(back.skeleton, change.name)
+			if !testing.expect(t, i >= 0) {
+				return
+			}
+			for f in 0 ..< clip.frames {
+				want := index < 2 ? quaternion128(1) : change.rotation
+				testing.expectf(t, domain.rotation_degrees(clip.rotations[f * clip.bone_count + i], want) < 0.1, "%s, clip %d, frame %d", change.name, index, f)
+			}
+		}
+	}
+	finish.adjustments = {{name = "NotOnOutput", rotation = q}}
+	_, mismatch := usecases.retarget_convert(s, {source = path, append_to = out, options = options, finish = finish})
+	testing.expect(t, mismatch != "", "silently ignored a correction for a different model")
+}
+
 @(test)
 retarget_batch_skips_bad_selections_and_preserves_the_target_pose :: proc(t: ^testing.T) {
 	arena: virtual.Arena

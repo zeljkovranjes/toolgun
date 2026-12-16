@@ -98,7 +98,6 @@ retarget_tree_filter :: proc(tree: ^Retarget_Tree, bones: []domain.Bone, query: 
 	tree.count = n
 }
 
-@(private = "file")
 retarget_tree_select :: proc(tree: ^Retarget_Tree, index: int) {
 	s := &app.retarget
 	s.selected_role, s.picker_role, s.preset_menu = -1, -1, false
@@ -248,6 +247,9 @@ retarget_tree :: proc() {
 			role := rig.role_of[i]
 			label(role < 0 ? "Unmapped" : presenters.role_label(domain.Role(role)), t.text_muted, SIZE_SMALL)
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+			if s.side == .Target && !adjusting_bones() && link("retarget-adjust-selected", "Adjust", size = SIZE_SMALL) {
+				adjust_open(i)
+			}
 			if link("retarget-tree-deselect", "Deselect", size = SIZE_SMALL) {
 				retarget_tree_select(tree, -1)
 			}

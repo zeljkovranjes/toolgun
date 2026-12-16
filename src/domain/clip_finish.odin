@@ -33,6 +33,52 @@ Loop_Mode :: enum u8 {
 	Off,
 }
 
+// A constant rotation in the target joint's parent space. The name survives
+// conversion to a VMDL whose bones are numbered differently.
+Bone_Adjustment :: struct {
+	name: string,
+	rotation: quaternion128,
+}
+
+// X across the body, Y up, Z forward. Use the standing parent's axes rather
+// than the bone's own roll: opposing shoulders seldom have matching rolls.
+adjustment_axes :: proc(skeleton: Skeleton, bone: int, up, forward: [3]f32) -> [3][3]f32 {
+	parent: quaternion128 = 1
+	for i := skeleton.bones[bone].parent; i >= 0; i = skeleton.bones[i].parent {
+		parent = skeleton.bones[i].rest.rotation * parent
+	}
+	inverse := linalg.quaternion_inverse(parent)
+	x := linalg.normalize(linalg.cross(up, forward))
+	return {model.rotate(inverse, x), model.rotate(inverse, up), model.rotate(inverse, linalg.cross(x, up))}
+}
+
+adjustment_rotation :: proc(axes: [3][3]f32, degrees: [3]f32) -> quaternion128 {
+	q: quaternion128 = 1
+	for angle, i in degrees {
+		q = linalg.quaternion_angle_axis_f32(math.to_radians(angle), axes[i]) * q
+	}
+	return linalg.normalize(q)
+}
+
+// Rotations are axial vectors. Reflecting across the body's middle keeps
+// the turn about X and reverses the other two.
+mirror_adjustment :: proc(degrees: [3]f32) -> [3]f32 {
+	return {degrees.x, -degrees.y, -degrees.z}
+}
+
+adjust_clip :: proc(skeleton: Skeleton, clip: Clip, adjustments: []Bone_Adjustment) {
+	for change in adjustments {
+		i := find_bone(skeleton, change.name)
+		if i < 0 || i >= clip.bone_count {
+			continue
+		}
+		for f in 0 ..< clip.frames {
+			k := f * clip.bone_count + i
+			clip.rotations[k] = linalg.normalize(change.rotation * clip.rotations[k])
+		}
+	}
+}
+
 // Every number of the finish. Distances are shares of the body's height.
 Finish_Options :: struct {
 	// Plays this many times faster (0.5 for half speed); 1 as it is.
@@ -62,6 +108,7 @@ Finish_Options :: struct {
 	reduce:          bool,
 	reduce_degrees:  f32,
 	reduce_distance: f32,
+	adjustments:     []Bone_Adjustment,
 }
 
 DEFAULT_FINISH :: Finish_Options {
@@ -126,6 +173,9 @@ finish_clip :: proc(skeleton: Skeleton, profile: Body_Profile, hips: int, clip: 
 	}
 	// The rest of the work is in place, on a copy of its own.
 	out = clone_clip(out, allocator)
+	// Last, after loop blending and before key reduction, including rigs
+	// without hips. Preview applies the same delta to the sampled pose.
+	defer adjust_clip(skeleton, out, options.adjustments)
 	report.frames, report.fps = out.frames, out.fps
 	if out.frames == 0 || hips < 0 || hips >= len(skeleton.bones) || profile.height <= 0 {
 		report.root_motion = options.root_motion == .Auto ? .Keep : options.root_motion
