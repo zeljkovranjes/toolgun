@@ -11,13 +11,21 @@ mocap_command :: proc(s: usecases.Services, args: []string) -> int {
 		return usage_error(error)
 	}
 	if len(p.positional) != 1 {
-		return usage_error("mocap needs install, a video, or a .hmotion file")
+		return usage_error("mocap needs status, install, weights, cuda, ffmpeg, a video, or a .hmotion file")
 	}
 	r := usecases.Mocap_Request{models = p.flags["models"], smooth = 0.8, camera = "auto"}
-	if p.positional[0] == "install" {
+	if p.positional[0] == "cuda" || p.positional[0] == "ffmpeg" || p.positional[0] == "status" {
+		if len(p.flags) != 0 {
+			return usage_error(fmt.tprintf("mocap %s takes no options", p.positional[0]))
+		}
+		r.status = p.positional[0] == "status"
+		r.install = !r.status
+		r.cuda, r.ffmpeg = p.positional[0] == "cuda", p.positional[0] == "ffmpeg"
+	} else if p.positional[0] == "install" || p.positional[0] == "weights" {
+		r.prepared_weights = p.positional[0] == "weights"
 		for flag in p.flags {
 			if flag != "models" {
-				return usage_error("mocap install takes only --models DIR")
+				return usage_error(fmt.tprintf("mocap %s takes only --models DIR", p.positional[0]))
 			}
 		}
 		r.install = true

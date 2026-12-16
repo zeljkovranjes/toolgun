@@ -78,7 +78,7 @@ internal static class CaptureClip
     // sample times plus the end time. Width zero denotes a pose: height parents
     // follow. Requests are single frame indices; responses are length-prefixed
     // RGBA or world XYZ. Negative counts/lengths introduce a UTF-8 error.
-    internal static int Preview(string path)
+    internal static int Preview(string path, CancellationToken token)
     {
         using var output = new BinaryWriter(new BufferedStream(Console.OpenStandardOutput(), 65536));
         using var input = new BinaryReader(Console.OpenStandardInput());
@@ -116,7 +116,7 @@ internal static class CaptureClip
                 var metadata = PrefetchedFrames.Metadata(path);
                 var stride = metadata.CaptureStride;
                 var count = (metadata.Times.Length - 1) / stride + 1;
-                using var preview = new VideoPreview(path, metadata, stride);
+                using var preview = new VideoPreview(path, metadata, stride, token);
                 output.Write(count);
                 output.Write(preview.Width);
                 output.Write(preview.Height);
@@ -130,6 +130,7 @@ internal static class CaptureClip
             return 0;
         }
         catch (EndOfStreamException) { return 0; } // The editor closed its pipe.
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { return 130; }
         catch (Exception error)
         {
             var message = Encoding.UTF8.GetBytes(error.Message);
@@ -148,20 +149,23 @@ internal static class CaptureClip
 
     // Keep FFmpeg and a single downscaled buffer for sequential playback. The
     // pipe provides backpressure while paused. Only jumps restart the decoder.
-    sealed class VideoPreview(string path, Mp4Metadata metadata, int stride) : IDisposable
+    sealed class VideoPreview(string path, Mp4Metadata metadata, int stride, CancellationToken token) : IDisposable
     {
         static int Scaled(int dimension, Mp4Metadata video) => Math.Max(1, (int)Math.Round(
             dimension * Math.Min(1, 960d / Math.Max(video.Width, video.Height))));
         public int Width { get; } = Scaled(metadata.Width, metadata);
         public int Height { get; } = Scaled(metadata.Height, metadata);
         byte[]? pixels;
+        string? executable;
         Process? process;
+        CancellationTokenRegistration stop;
         int next;
         double origin;
         string? error;
 
         public byte[] Read(int index)
         {
+            token.ThrowIfCancellationRequested();
             if (process == null || index < next || index - next > 12) Seek(index);
             pixels ??= GC.AllocateUninitializedArray<byte>(Width * Height * 4);
             while (next <= index)
@@ -169,6 +173,7 @@ internal static class CaptureClip
                 if (process!.StandardOutput.BaseStream.ReadAtLeast(pixels, pixels.Length, false) != pixels.Length)
                 {
                     process.WaitForExit();
+                    token.ThrowIfCancellationRequested();
                     throw new InvalidDataException(error ?? $"FFmpeg could not decode capture frame {next}.");
                 }
                 next++;
@@ -179,7 +184,8 @@ internal static class CaptureClip
         void Seek(int index)
         {
             Dispose();
-            var info = new ProcessStartInfo("ffmpeg")
+            executable ??= FfmpegRuntime.Ensure(token).GetAwaiter().GetResult();
+            var info = new ProcessStartInfo(executable)
             {
                 UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardOutput = true, RedirectStandardError = true,
@@ -201,7 +207,7 @@ internal static class CaptureClip
             foreach (var arg in new[] { "-i", path, "-map", "0:v:0", "-vf", filters, "-fps_mode", "passthrough",
                 "-pix_fmt", "rgba", "-threads:v", "1", "-f", "rawvideo", "pipe:1" }) info.ArgumentList.Add(arg);
             try { process = Process.Start(info) ?? throw new IOException("Could not start FFmpeg."); }
-            catch (Win32Exception ex) { throw new IOException("Install FFmpeg 5.1 or newer and put ffmpeg on PATH.", ex); }
+            catch (Win32Exception ex) { throw new IOException($"Cannot run FFmpeg at {executable}: {ex.Message}", ex); }
             error = null;
             var originRead = false;
             process.ErrorDataReceived += (_, e) =>
@@ -218,14 +224,22 @@ internal static class CaptureClip
                 }
             };
             process.BeginErrorReadLine();
+            stop = token.Register(Stop);
             next = index;
+        }
+
+        void Stop()
+        {
+            if (process == null) return;
+            try { if (!process.HasExited) process.Kill(); }
+            catch (InvalidOperationException) { } // Exited during the check.
         }
 
         public void Dispose()
         {
             if (process == null) return;
-            try { if (!process.HasExited) process.Kill(); }
-            catch (InvalidOperationException) { } // Exited during the check.
+            stop.Dispose();
+            Stop();
             process.WaitForExit();
             process.Dispose();
             process = null;

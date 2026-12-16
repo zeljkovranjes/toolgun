@@ -144,6 +144,7 @@ public sealed class MogeLens : IDisposable
     static byte[] Build(string checkpointPath,int rows,int cols,double aspect)
     {
         using var checkpoint=new TorchCheckpoint(checkpointPath,"model");
+        using var prepared=PreparedWeights.Open(checkpointPath,PreparedWeights.Lens);
         var graph=new OnnxGraph(null);var n=0;
         float[] Read(string name)=>checkpoint.ReadFloat(name);
         long[] ShapeOf(string name)=>checkpoint.Tensors[name].Shape.Select(v=>(long)v).ToArray();
@@ -151,9 +152,17 @@ public sealed class MogeLens : IDisposable
         string Load(string name)=>graph.Weight(name,OnnxGraph.Float,ShapeOf(name),MemoryMarshal.AsBytes(Read(name).AsSpan()));
         string Linear(string x,string name,bool qkv=false)
         {
-            var shape=ShapeOf(name+".weight");int r=(int)shape[0],c=(int)shape[1];var w=Read(name+".weight");var t=new float[w.Length];
-            var bias=Read(name+".bias");
-            if(qkv)
+            var shape=ShapeOf(name+".weight");int r=(int)shape[0],c=(int)shape[1];
+            float[] w,bias;
+            if(qkv && prepared!=null)
+            {
+                w=new float[r*c];bias=new float[r];
+                prepared.Read(name+".weight",w);
+                prepared.Read(name+".bias",bias);
+            }
+            else {w=Read(name+".weight");bias=Read(name+".bias");}
+            var t=new float[w.Length];
+            if(qkv && prepared==null)
             {
                 // 1/sqrt(64) is a power of two. Fold it exactly into Q (not K or V)
                 // instead of rescaling six ~3600 x 3600 attention maps per layer.

@@ -9,16 +9,17 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <DebugType>none</DebugType>
     <DefineConstants Condition="'$(RuntimeIdentifier)' == 'win-x64'">$(DefineConstants);WINDOWS</DefineConstants>
-    <DefineConstants Condition="'$(RuntimeIdentifier)' == 'linux-x64' and '$(MocapCuda)' == 'true'">$(DefineConstants);MOCAP_CUDA</DefineConstants>
+    <DefineConstants Condition="'$(RuntimeIdentifier)' == 'linux-x64'">$(DefineConstants);MOCAP_CUDA</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <None Update="**/*.LICENSE;**/THIRD_PARTY_NOTICES" CopyToPublishDirectory="PreserveNewest" />
     <EmbeddedResource Include="Worker/Vision.cl" LogicalName="Vision.cl" />
+    <EmbeddedResource Include="../cdn/weights.json" LogicalName="weights.json" />
     <PackageReference Include="TorchSharp" Version="0.107.0" />
     <PackageReference Include="libtorch-cpu-$(RuntimeIdentifier)" Version="2.10.0" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime.DirectML" Version="1.24.4" Condition="'$(RuntimeIdentifier)' == 'win-x64'" />
-    <PackageReference Include="Microsoft.ML.OnnxRuntime.Gpu.Linux" Version="1.24.4" Condition="'$(RuntimeIdentifier)' == 'linux-x64' and '$(MocapCuda)' == 'true'" />
-    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.24.4" Condition="'$(RuntimeIdentifier)' != 'win-x64' and ('$(RuntimeIdentifier)' != 'linux-x64' or '$(MocapCuda)' != 'true')" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime.Gpu.Linux" Version="1.24.4" Condition="'$(RuntimeIdentifier)' == 'linux-x64'" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.24.4" Condition="'$(RuntimeIdentifier)' != 'win-x64' and '$(RuntimeIdentifier)' != 'linux-x64'" />
     <PackageReference Include="OpenCvSharp4" Version="4.13.0.20260627" />
     <PackageReference Include="OpenCvSharp4.runtime.win" Version="4.13.0.20260627" Condition="'$(RuntimeIdentifier)' == 'win-x64'" />
     <PackageReference Include="OpenCvSharp4.official.runtime.linux-x64" Version="4.13.0.20260627" Condition="'$(RuntimeIdentifier)' == 'linux-x64'" />

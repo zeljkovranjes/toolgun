@@ -636,6 +636,24 @@ plan_baseline :: proc(job: Retarget_Job, report: ^Baseline_Report, allocator := 
 		plan.offset_scale[t] = onto_scale > 1e-12 ? plan.ratio * from_scale / onto_scale : plan.ratio
 		plan.offset[t] = linalg.normalize(conj(onto_parent) * plan.m * from_parent)
 	}
+	// A detached IK goal's translation includes the limb's whole swing.
+	// On an attached target the parent rotations already carry that swing;
+	// adding it again as a local offset can put the foot above the hips.
+	if humanoids && options.carry_offsets {
+		for pair in CHAINS {
+			if role_kind(pair[1]) not_in (bit_set[Role_Kind]{.Forearm, .Hand, .Calf, .Foot, .Toe}) {
+				continue
+			}
+			a, b := sm.bones[pair[0]], sm.bones[pair[1]]
+			parent, child := tm.bones[pair[0]], tm.bones[pair[1]]
+			if a < 0 || b < 0 || parent < 0 || child < 0 || plan.offset_of[child] != b {
+				continue
+			}
+			if !is_ancestor(job.source, a, b) && is_ancestor(job.target, parent, child) {
+				plan.offset_of[child] = -1
+			}
+		}
+	}
 
 	for rule in plan.rule {
 		switch rule {
@@ -839,17 +857,19 @@ reference_rotations :: proc(skeleton: Skeleton, rest: []Transform, mapping: Bone
 	// The spine chain bone by bone; then the roles.
 	end := chain_end(mapping)
 	spine_first := len(spine) > 0 ? spine[0] : next_of(b, .Spine_1, .Spine_2, .Spine_3, .Neck, .Head)
-	corrections[.Hips] = align(rest, b[.Hips], spine_first, up, min_length)
+	// Overlapping vertebrae can step down before the chain rises, even
+	// on its first link. Turning that return link upright flips the pelvis.
+	upright :: proc(rest: []Transform, from, to: int, up: [3]f32, min_length: f32) -> quaternion128 {
+		if from < 0 || to < 0 || linalg.dot(rest[to].translation - rest[from].translation, up) <= 0 {
+			return 1
+		}
+		return align(rest, from, to, up, min_length)
+	}
+	corrections[.Hips] = upright(rest, b[.Hips], spine_first, up, min_length)
 	spine_corrections := make([]quaternion128, len(spine), context.temp_allocator)
 	for s, k in spine {
 		next := k + 1 < len(spine) ? spine[k + 1] : end
-		// Overlapping vertebrae can step back down before the chain goes
-		// up again. Turning that short return link upright flips the trunk.
-		if next >= 0 && linalg.dot(rest[next].translation - rest[s].translation, up) <= 0 {
-			spine_corrections[k] = 1
-		} else {
-			spine_corrections[k] = align(rest, s, next, up, min_length)
-		}
+		spine_corrections[k] = upright(rest, s, next, up, min_length)
 	}
 	for role in ([?]Role{.Spine_1, .Spine_2, .Spine_3}) {
 		next := -1

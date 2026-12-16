@@ -123,6 +123,7 @@ arm_open_window :: proc() {
 	if s.started {
 		return
 	}
+	context.allocator = windows[.Arm].ctx.allocator
 	s.started = true
 	s.options = usecases.arm_default_request()
 	field_set(&s.fps, "30")
@@ -137,12 +138,24 @@ arm_open_window :: proc() {
 }
 
 arm_window_closed :: proc() {
+	s := &app.arm
 	arm_preview_release()
+	arm_mapping_release()
+	job_drop(&s.stock)
+	job_drop(&s.target)
+	job_drop(&s.converting)
+	job_drop(&s.converted)
+	virtual.arena_destroy(&s.target_edit.arena)
+	for &f in s.files {
+		job_drop(&f.job)
+		virtual.arena_destroy(&f.edit.arena)
+	}
+	s^ = {}
 }
 
 arm_busy :: proc() -> bool {
 	s := &app.arm
-	busy := jobs_collect(s.stock, s.target, s.converting) || arm_mapping_busy() || arm_preview_busy()
+	busy := jobs_busy(s.stock, s.target, s.converting) || arm_mapping_busy() || arm_preview_busy()
 	for f in s.files {
 		busy ||= f.job != nil && !job_done(f.job)
 	}
@@ -658,9 +671,6 @@ arm_frame :: proc() {
 		ui.dropped = ""
 	}
 	switch {
-	case key_pressed(sdl.K_W, CTRL):
-		window_close(.Arm)
-		return
 	case key_pressed(sdl.K_O, CTRL):
 		dialog_open_file(.Arm_Sources, many = true)
 	case key_pressed(sdl.K_F, CTRL):

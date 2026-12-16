@@ -271,6 +271,10 @@ rig_wizard_continue :: proc(w: ^Rig_Wizard, allocator := context.allocator) -> s
 			context.allocator = allocator
 			rig_finish_source_head(w.character, rig)
 		}
+		if !w.exact && error == "" && !rig_cancelled() && rig_report_passed(rig.report) {
+			context.allocator = allocator
+			refine_limb_weights(w.character, rig)
+		}
 		if rig_cancelled() {
 			w.step = .Right_Hand
 			return RIG_CANCELLED

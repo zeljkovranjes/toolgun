@@ -78,7 +78,7 @@ Patch_Ui :: struct {
 	filter:   Field,
 }
 
-@(private = "file")
+@(private)
 patch_ui: Patch_Ui
 
 // Step 6's options, live: each change remakes the Target preview.

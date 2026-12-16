@@ -1,6 +1,7 @@
 package main
 
 import "base:runtime"
+import "core:mem/virtual"
 import "core:strings"
 
 import sdl "vendor:sdl3"
@@ -21,9 +22,9 @@ Ui :: struct {
 	density:          f32,
 	width:            f32,
 	height:           f32,
-	// The window's own layout: Clay keeps element state, scroll offsets and its
-	// text measure cache per context, so each window has one, made once and kept
-	// while the window closes and opens again.
+	// A tool's layout, controls and preview buffers share its lifetime.
+	arena:            virtual.Arena,
+	slider_drag:      clay.ElementId,
 	clay:             ^clay.Context,
 	// The glyph atlas as this window's renderer holds it: a texture belongs to
 	// one renderer, so each window uploads the shared atlas when it changed.
@@ -43,6 +44,7 @@ Ui :: struct {
 	wireframe:        bool,
 	graphite:         bool,
 	scrubbing:        u32,
+	scrubber_drag:    bool,
 	scrub_origin:     f32,
 	scrub_value:      f32,
 	command_open:     u32,
@@ -124,7 +126,7 @@ key_pressed :: proc(key: sdl.Keycode, mod: sdl.Keymod = {}) -> bool {
 	return false
 }
 
-@(private = "file")
+@(private)
 mods_match :: proc(have, want: sdl.Keymod) -> bool {
 	ctrl := have & (sdl.KMOD_CTRL + sdl.KMOD_GUI) != {}
 	shift := have & sdl.KMOD_SHIFT != {}

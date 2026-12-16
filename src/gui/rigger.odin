@@ -1,9 +1,9 @@
 package main
 
+import "base:runtime"
 import "core:fmt"
 import "core:math"
 import "core:mem/virtual"
-import "core:os"
 import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
@@ -93,6 +93,7 @@ Rigger_Job :: struct {
 	ragdoll:      bool,
 	ragdoll_text: string,
 	allow_deformation_errors: bool,
+	meshopt, match_height: bool,
 	// Where the session's step reports its stage, and is cancelled.
 	progress: domain.Rig_Progress,
 }
@@ -110,7 +111,7 @@ Rigger_State :: struct {
 	wizard:      ^domain.Rig_Wizard,
 	kept:        [dynamic]^Job,
 	// Corrections allocate here (a point the spine adds).
-	arena:       virtual.Arena,
+	arena:       ^virtual.Arena,
 	// A continue, reset or profile job, the goal it runs to, and why the
 	// last one failed (with the step it failed at). Cancelled jobs run on
 	// to their end in abandoned, their results unused (the session's steps
@@ -153,6 +154,7 @@ Rigger_State :: struct {
 	ragdoll_on:  bool,
 	// Acknowledgement applies only to the currently generated rig.
 	allow_deformation_errors: bool,
+	meshopt, match_height: bool,
 	name:        Field,
 	folder:      Field,
 	checking:    ^Job,
@@ -183,7 +185,7 @@ rigger_open_window :: proc() {
 		s.fingers = {.L = -1, .R = -1}
 		s.profile = .Human_Male
 		s.formats = domain.RIG_EXPORT_DEFAULT_FORMATS
-		domain.rig_cpu_count = os.get_processor_core_count()
+		s.arena = new(virtual.Arena, runtime.heap_allocator())
 		s.prior = usecases.rig_hand_prior_create(app.services)
 		s.prior_on = gui_setting(RIGGER_PRIOR_SETTING) != "off"
 		s.ragdoll_on = gui_setting(RIGGER_RAGDOLL_SETTING) != "off"
@@ -204,10 +206,62 @@ RIGGER_PRIOR_SETTING :: "rigger_hand_model"
 RIGGER_PROFILE_SETTING :: "rigger_profile"
 RIGGER_RAGDOLL_SETTING :: "rigger_ragdoll"
 
+// A continuation can borrow data from the entire chain, not just the load
+// and profile in job.reads. Keep the chain and its hand model together until
+// the last user finishes, independently of a newly opened Rigger.
+@(private = "file")
+Closed_Rigger :: struct {
+	arena: ^virtual.Arena,
+	prior: ^usecases.Rig_Hand_Prior,
+	jobs:  [dynamic]^Job,
+}
+
+@(private = "file")
+closed_riggers: [dynamic]Closed_Rigger
+
 rigger_window_closed :: proc() {
-	app.rigger.dock.menu = false
-	rigger_end_drag()
+	s := &app.rigger
 	rigger_view_release()
+	virtual.arena_destroy(&s.view.arena)
+	rigger_cancel_load()
+	rigger_abandon()
+	job_drop(&s.checked)
+	job_drop(&s.saved)
+
+	old := Closed_Rigger{arena = s.arena, prior = s.prior}
+	context.allocator = virtual.arena_allocator(old.arena)
+	append(&old.jobs, ..s.abandoned[:])
+	append(&old.jobs, ..s.closing[:])
+	append(&old.jobs, ..s.kept[:])
+	for profile in s.profiles {
+		if profile != nil {
+			append(&old.jobs, profile)
+		}
+	}
+	context.allocator = windows[.Main].ctx.allocator
+	append(&closed_riggers, old)
+	s^ = {}
+}
+
+rigger_collect_closed :: proc() -> bool {
+	for i := len(closed_riggers) - 1; i >= 0; i -= 1 {
+		old := &closed_riggers[i]
+		active := false
+		for job in old.jobs {
+			active ||= !job_done(job)
+		}
+		if active {
+			continue
+		}
+		for &job in old.jobs {
+			job_drop(&job)
+		}
+		usecases.rig_hand_prior_destroy(old.prior)
+		virtual.arena_destroy(old.arena)
+		free(old.arena, runtime.heap_allocator())
+		unordered_remove(&closed_riggers, i)
+	}
+	return len(closed_riggers) > 0
 }
 
 // Whether a job runs or waits to be taken, or a chain of jobs goes on.
@@ -261,7 +315,7 @@ rigger_job_run :: proc(job: ^Job, s: usecases.Services) {
 		r.plan, job.error = usecases.rig_export_check(s, r.request, r.wizard.character)
 		job.ok = job.error == ""
 	case .Rig_Save:
-		r.files, job.error = usecases.rig_export(s, r.wizard.character, r.wizard.rig, r.request, &job.progress, allow_deformation_errors = r.allow_deformation_errors)
+		r.files, job.error = usecases.rig_export(s, r.wizard.character, r.wizard.rig, r.request, &job.progress, allow_deformation_errors = r.allow_deformation_errors, meshopt = r.meshopt, match_height = r.match_height)
 		if job.error == "" && r.ragdoll {
 			for f in r.files {
 				if !strings.has_suffix(strings.to_lower(f, context.temp_allocator), ".vmdl") {
@@ -334,9 +388,6 @@ rigger_poll :: proc() {
 			job := s.closing[i]
 			if !job_done(job) {
 				continue
-			}
-			if job.kind == .Rig_Load && job.ok {
-				usecases.rig_close_character(job.rigger.wizard.character)
 			}
 			job_drop(&s.closing[i])
 			unordered_remove(&s.closing, i)
@@ -416,7 +467,7 @@ rigger_session_end :: proc() {
 	clear(&s.kept)
 	delete(s.dock.search.text)
 	s.dock = {}
-	virtual.arena_free_all(&s.arena)
+	virtual.arena_free_all(s.arena)
 	s.undo, s.redo = nil, nil
 	s.typing_centerline = false
 	clear(&s.bends)
@@ -684,7 +735,7 @@ rigger_move_point :: proc(role: string, to: [3]f32) {
 			geometric = g
 		}
 	}
-	context.allocator = virtual.arena_allocator(&s.arena)
+	context.allocator = virtual.arena_allocator(s.arena)
 	if rw_correct(w, role, to) {
 		after, _ := domain.rig_anatomy_find(w.anatomy, role)
 		// Keep the original position, confidence and hand geometry across
@@ -715,7 +766,7 @@ rigger_move_centerline :: proc(x: f32, typed := false) {
 	if x == before.point.position.x || w.step != .Centerline || s.saving != nil || s.working != nil {
 		return
 	}
-	context.allocator = virtual.arena_allocator(&s.arena)
+	context.allocator = virtual.arena_allocator(s.arena)
 	rw_correct_centerline(w, x)
 	after := Rigger_Edit_State {
 		point     = {position = {x, 0, 0}},
@@ -759,7 +810,7 @@ rigger_undo :: proc(redo: bool) {
 	}
 	edit := pop(from)
 	at := redo ? edit.after : edit.before
-	context.allocator = virtual.arena_allocator(&s.arena)
+	context.allocator = virtual.arena_allocator(s.arena)
 	if edit.centerline {
 		for w.step != .Centerline {
 			_ = domain.rig_wizard_back(w)
@@ -882,6 +933,8 @@ rigger_save :: proc() {
 	job.rigger.request = {job_text(job, request.file_name), job_text(job, request.directory), request.formats}
 	job.rigger.ragdoll = s.ragdoll_on && .Vmdl in request.formats
 	job.rigger.allow_deformation_errors = s.allow_deformation_errors
+	job.rigger.meshopt = s.meshopt
+	job.rigger.match_height = s.match_height
 	job.engine = app.engine
 	s.save_error = ""
 	if s.saved != nil {
@@ -913,6 +966,8 @@ rigger_command :: proc() -> string {
 	c.hand_prior = s.prior_on
 	c.no_ragdoll = !s.ragdoll_on && .Vmdl in s.formats
 	c.allow_deformation_errors = s.allow_deformation_errors
+	c.meshopt = s.meshopt
+	c.match_height = s.match_height
 	outputs := make([dynamic]string, 0, len(files), context.temp_allocator)
 	for f in files {
 		ext := filepath.ext(f)
@@ -966,9 +1021,6 @@ rigger_frame :: proc() {
 	switch {
 	case key_pressed(sdl.K_O, CTRL):
 		dialog_open_file(.Rigger_File)
-	case key_pressed(sdl.K_W, CTRL):
-		window_close(.Rigger)
-		return
 	case ui.work.editing == 0 && key_pressed(sdl.K_Z, CTRL):
 		rigger_undo(false)
 	case ui.work.editing == 0 && (key_pressed(sdl.K_Z, CTRL + SHIFT) || key_pressed(sdl.K_Y, CTRL)):
@@ -1923,6 +1975,26 @@ save_step :: proc() {
 		}
 		if at == .Formats {
 			field_problem(problem)
+		}
+	}
+	if column(SPACE_1) {
+		if row() {
+			if toggle("rigger-meshopt", &s.meshopt, enabled = !busy) {
+				rigger_forget_save()
+			}
+			label("Optimize mesh · meshoptimizer", t.text, SIZE_SMALL)
+		}
+		muted("Reorder triangles and vertices for GPU reuse. Keeps the same shape and skin weights.", SIZE_SMALL)
+	}
+	if column(SPACE_1) {
+		if row() {
+			if toggle("rigger-match-height", &s.match_height, enabled = !busy) {
+				rigger_forget_save()
+			}
+			label("Match profile height", t.text, SIZE_SMALL)
+		}
+		if s.wizard != nil && s.wizard.rig != nil {
+			muted(fmt.tprintf("Scale mesh and skeleton to %.1f cm on export. Keeps proportions.", s.wizard.rig.profile.reference.height_cm), SIZE_SMALL)
 		}
 	}
 	if column(SPACE_1) {

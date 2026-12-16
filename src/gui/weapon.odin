@@ -127,6 +127,7 @@ weapon_open_window :: proc() {
 	if s.started {
 		return
 	}
+	context.allocator = windows[.Weapon].ctx.allocator
 	s.started = true
 	project := gui_setting(WEAPON_PROJECT_SETTING)
 	if project == "" && app.project.shown != nil {
@@ -137,12 +138,19 @@ weapon_open_window :: proc() {
 }
 
 weapon_window_closed :: proc() {
+	s := &app.weapon
 	weapon_view_release()
+	job_drop(&s.opening)
+	job_drop(&s.shown)
+	job_drop(&s.baking)
+	job_drop(&s.baked)
+	job_drop(&s.stocking)
+	s^ = {}
 }
 
 weapon_busy :: proc() -> bool {
 	s := &app.weapon
-	return jobs_collect(s.opening, s.baking, s.stocking) || weapon_view_busy() || weapon_shot_pending()
+	return jobs_busy(s.opening, s.baking, s.stocking) || weapon_view_busy() || weapon_shot_pending()
 }
 
 // Opens a weapon file in the window, dropping what the last one set.
@@ -505,9 +513,6 @@ weapon_frame :: proc() {
 		ui.dropped = ""
 	}
 	switch {
-	case key_pressed(sdl.K_W, CTRL):
-		window_close(.Weapon)
-		return
 	case key_pressed(sdl.K_O, CTRL):
 		dialog_open_file(.Weapon_File)
 	case key_pressed(sdl.K_F, CTRL):

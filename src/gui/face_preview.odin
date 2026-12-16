@@ -275,10 +275,7 @@ face_draw_mesh :: proc(side: int, view: ^Rig_View, rows: [3][3]f32, origin: [2]f
 		return
 	}
 	c.shown = key
-	if !raster_pool.started {
-		raster.pool_init(&raster_pool.pool)
-		raster_pool.started = true
-	}
+	shared_raster_start()
 	plain := ui.theme.mesh
 	default_tint := [4]f32{srgb_to_linear(plain.r / 255), srgb_to_linear(plain.g / 255), srgb_to_linear(plain.b / 255), 1}
 	c.target.wire = ui.wireframe ? 0.6 * ui.scale : 0

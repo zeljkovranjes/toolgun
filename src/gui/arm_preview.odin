@@ -97,16 +97,17 @@ arm_preview_shown :: proc() -> bool {
 }
 
 arm_preview_busy :: proc() -> bool {
-	return jobs_collect(preview.making) || preview.open && preview.playing
+	return jobs_busy(preview.making) || preview.open && preview.playing
 }
 
 arm_preview_release :: proc() {
-	preview.open, preview.playing = false, false
-	// The texture belongs to the window's renderer, which closes.
+	job_drop(&preview.making)
+	job_drop(&preview.shown)
 	if arm_canvas.texture != nil {
 		sdl.DestroyTexture(arm_canvas.texture)
-		arm_canvas.texture = nil
 	}
+	arm_canvas = {}
+	preview = {}
 }
 
 @(private = "file")
@@ -910,10 +911,7 @@ draw_meshes :: proc(box: clay.BoundingBox, v: View, d: ^Arm_Preview_Data, target
 		delete(c.target.depth, ui.ctx.allocator)
 		c.target = {width = width, height = height, color = make([]u32, width * height, ui.ctx.allocator), depth = make([]f32, width * height, ui.ctx.allocator)}
 	}
-	if !raster_pool.started {
-		raster.pool_init(&raster_pool.pool)
-		raster_pool.started = true
-	}
+	shared_raster_start()
 	materials := [1]raster.Material{{two_sided = true}}
 	material := make([]u16, len(tris), context.temp_allocator)
 	c.target.wire = ui.wireframe ? 0.6 * ui.scale : 0

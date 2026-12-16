@@ -202,6 +202,112 @@ vmdl_name :: proc(name: string) -> string {
 }
 
 @(test)
+rig_match_height_scales_bind_and_mesh_without_resizing_the_wizard :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	character, rig := tube()
+	_, _, missing := domain.rig_match_height(character, rig)
+	testing.expect(t, missing != "")
+	reference := domain.Rig_Reference_Armature{model_scale = 1}
+	rig.profile.reference = &reference
+	for height in ([]f32{80, 192}) {
+		reference.height_cm = height
+		for optimize in ([]bool{false, true}) {
+			c, r := character^, rig^
+			if optimize {
+				c, r = domain.rig_meshopt(character, rig)
+			}
+			out, skin, err := domain.rig_match_height(&c, &r, optimize)
+			testing.expect_value(t, err, "")
+			testing.expect_value(t, domain.rig_character_height(&out), height)
+			testing.expect_value(t, domain.rig_character_minimum(&out).y, f32(0))
+			testing.expect_value(t, skin.bones[2].position, [3]f32{0, 130, 2} * (height / 160))
+			testing.expect_value(t, domain.rig_character_height(character), f32(160))
+			testing.expect_value(t, rig.bones[2].position, [3]f32{0, 130, 2})
+			data, write_error := domain.rig_export_fbx(&out, &skin, out.materials)
+			testing.expect_value(t, write_error, "")
+			scene, read_error := fbx.read(data)
+			testing.expect_value(t, read_error, "")
+			expect_bones(t, scene.skeleton, rig, 160 / height, same_name, "profile height FBX")
+			expect_weights(t, scene, character, rig, 160 / height, same_name, "profile height FBX")
+		}
+	}
+	for &v in character.meshes[0].vertices {
+		v.y = 1
+	}
+	_, _, flat := domain.rig_match_height(character, rig)
+	testing.expect(t, flat != "")
+}
+
+@(test)
+meshopt_preserves_seams_translucent_order_and_skin :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	character, rig := tube()
+	character.materials[1].translucent = true
+	m := character.meshes[0]
+	// Identify corners even when two faces share the same point at a seam.
+	for &uv, i in m.corner_uvs {
+		uv.x = f32(i) / 1024
+	}
+	original := slice.clone(m.triangles)
+	optimized, skin := domain.rig_meshopt(character, rig)
+	mesh := optimized.meshes[0]
+	testing.expect(t, slice.equal(original, m.triangles), "export mutated the live character")
+	seen := make([]bool, len(original))
+	reordered := false
+	for index, i in mesh.triangles {
+		from := int(mesh.corner_uvs[i].x * 1024)
+		testing.expect(t, !seen[from] && from % 3 == i % 3, "lost a corner or changed winding")
+		seen[from] = true
+		testing.expect_value(t, mesh.vertices[index], m.vertices[original[from]])
+		testing.expect_value(t, mesh.corner_colors[i], m.corner_colors[from])
+		testing.expect_value(t, mesh.corner_normals[i], m.corner_normals[from])
+		testing.expect_value(t, mesh.triangle_materials[i / 3], m.triangle_materials[from / 3])
+		if mesh.triangle_materials[i / 3] == 1 {
+			testing.expect(t, from == i, "translucent draw order changed")
+		}
+		reordered ||= from != i
+	}
+	testing.expect(t, reordered && len(mesh.triangles) == len(original))
+	fbx_data, fbx_error := domain.rig_export_fbx(&optimized, &skin, optimized.materials)
+	testing.expect_value(t, fbx_error, "")
+	fbx_scene, read_error := fbx.read(fbx_data)
+	testing.expect_value(t, read_error, "")
+	expect_weights(t, fbx_scene, character, rig, 1, same_name, "meshopt FBX")
+	data, _, err := domain.rig_export_vmdl("tube.dmx", &optimized, &skin, nil)
+	testing.expect_value(t, err, "")
+	scene, dmx_error := dmx.read(data)
+	testing.expect_value(t, dmx_error, "")
+	expect_bones(t, scene.skeleton, rig, 2.54, vmdl_name, "meshopt DMX")
+	expect_weights(t, scene, character, rig, 2.54, vmdl_name, "meshopt DMX")
+	glb, _, glb_error := domain.rig_export_gltf(&optimized, &skin, "", optimized.materials, true, {})
+	testing.expect_value(t, glb_error, "")
+	glb_scene, scene_error := gltf.read(glb, {})
+	testing.expect_value(t, scene_error, "")
+	expect_weights(t, glb_scene, character, rig, 100, same_name, "meshopt GLB")
+}
+
+@(test)
+meshopt_handles_islands_repeated_indices_and_unused_points :: proc(t: ^testing.T) {
+	mesh := domain.Rig_Mesh_Part{
+		vertices = {{0,0,0}, {1,0,0}, {2,0,0}, {3,0,0}, {4,0,0}, {5,0,0}, {6,0,0}},
+		triangles = {5,4,5, 3,1,2, 4,5,6},
+	}
+	c := domain.Rig_Character{meshes = {mesh}}
+	r := domain.Rig_Generated{weights = {make([][]domain.Rig_Influence, 7, context.temp_allocator)}}
+	result, _ := domain.rig_meshopt(&c, &r)
+	got := result.meshes[0]
+	testing.expect(t, slice.equal(got.triangles, []i32{0,1,0, 1,0,2, 3,4,5}))
+	testing.expect_value(t, got.vertices[6], mesh.vertices[0])
+	testing.expect_value(t, len(got.corner_uvs), 0)
+}
+
+@(test)
 rig_fbx_reads_back_bones_weights_and_mesh :: proc(t: ^testing.T) {
 	arena: virtual.Arena
 	_ = virtual.arena_init_growing(&arena)

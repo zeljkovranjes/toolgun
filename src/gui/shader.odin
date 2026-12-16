@@ -91,7 +91,13 @@ shader_open_window :: proc() {
 }
 
 shader_window_closed :: proc() {
+	s := &app.shader
 	shader_textures_free()
+	job_drop(&s.reading)
+	job_drop(&s.read)
+	job_drop(&s.writing)
+	job_drop(&s.wrote)
+	s^ = {}
 }
 
 @(private = "file")
@@ -108,7 +114,7 @@ shader_textures_free :: proc() {
 
 shader_busy :: proc() -> bool {
 	s := &app.shader
-	return jobs_collect(s.reading, s.writing) || shader_shot_pending()
+	return jobs_busy(s.reading, s.writing) || shader_shot_pending()
 }
 
 // The shader as last read (or written).
@@ -418,9 +424,6 @@ shader_frame :: proc() {
 		shader_read()
 	}
 	switch {
-	case key_pressed(sdl.K_W, CTRL):
-		window_close(.Shader)
-		return
 	case key_pressed(sdl.K_O, CTRL):
 		dialog_open_file(.Shader_File)
 	case key_pressed(sdl.K_C, CTRL + SHIFT):

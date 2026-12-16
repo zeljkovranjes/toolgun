@@ -1,0 +1,17 @@
+{
+  "baseUrl": "https://cdn.chomnr.com/toolgun/mocap/",
+  "description": "Optional Toolgun FP32 tensors for noncommercial research and education. These are not complete models. The original checkpoints are required. Q-scaled tensors include the attention scale in the query rows and bias; V-only retains only the single-token decoder's value projection.",
+  "sources": {
+    "HMR2": "https://github.com/shubham-goel/4D-Humans/blob/main/LICENSE.md",
+    "ViTPose": "https://github.com/ViTAE-Transformer/ViTPose/blob/main/LICENSE",
+    "HMR2 and ViTPose checkpoints": "https://huggingface.co/camenduru/GVHMR/tree/21b32d5389e2e59c0737d4c4095bbc0b8c23f66b",
+    "MoGe": "https://huggingface.co/Ruicheng/moge-2-vits-normal/tree/26b477f41595707c5db6770294c0d1721e8ed4ed",
+    "Toolgun notices": "https://github.com/zeljkovranjes/toolgun/blob/main/mocap/Worker/THIRD_PARTY_NOTICES"
+  },
+  "files": {
+    "MoGe-lens-Q-scaled.safetensors": {"bytes":21291824, "sha256":"c3667d3135279a2795ead53069dacb43afacebf38676e858f6424f6683b742c6"},
+    "HMR2-V-only.safetensors": {"bytes":12583912, "sha256":"b069a41c059fef1c04b55026ebf536c645b39347c74f2a3c6c11c999c5393bf1"},
+    "HMR2-Radeon-Q-scaled.safetensors": {"bytes":629644104, "sha256":"684d539c5f4f1d0ae05b763a8d5c174ef5cd67d1f7289bb0281141fbf9cda286", "partBytes":251658240},
+    "ViTPose-Radeon-Q-scaled.safetensors": {"bytes":629644120, "sha256":"8652bef682f5d618b77e98d0ae310f913b9b76ec70550d383b24224f4f515f10", "partBytes":251658240}
+  }
+}

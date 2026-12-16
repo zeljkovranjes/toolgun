@@ -5,8 +5,11 @@ sbox-humanoid-mocap worker and Editor/Inference. The motion cleanup and
 IK routines use sbox-humanoid-mocap-x (see ../Core/Cleanup/MIT.LICENSE).
 Toolgun replaces the
 Windows Media Foundation decoder with an external FFmpeg process, supports
-Radeon OpenCL and optional ONNX Runtime CUDA on Linux x64, uses CPU
-inference on macOS and omits standalone hand capture.
+Radeon OpenCL and optional ONNX Runtime CUDA on Linux x64, uses Metal and
+CPU inference on Apple silicon and omits standalone hand capture.
+Optional CUDA 12 and cuDNN 9 downloads come from NVIDIA's PyPI packages;
+their licenses apply. Optional prepared tensors are derived from HMR2,
+ViTPose and MoGe and remain subject to the source models' terms.
 No research model weights, converted graphs, SMPL-X or MANO data, footage
 or FFmpeg binaries are bundled here. The respective model terms apply.
 

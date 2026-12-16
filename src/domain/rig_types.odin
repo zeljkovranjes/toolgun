@@ -116,6 +116,7 @@ Rig_Anatomy :: struct {
 	geometric_hand_points:     [dynamic]Rig_Landmark,
 	pose:                      Rig_Character_Pose,
 	unrecommended_import_pose: bool,
+	open_collar:               bool,
 	symmetry_plane_x:          f32,
 	centerline_corrected:      bool,
 	height:                    f32,
@@ -289,6 +290,7 @@ Rig_Reference_Armature :: struct {
 	// ReferenceModelDoc.Read gives them.
 	model_doc:      string,
 	model_scale:    f32,
+	height_cm:      f32,
 	bones:          []Rig_Bone,
 	joint_profiles: []Rig_Joint_Profile,
 	surface:        ^Rig_Reference_Surface,

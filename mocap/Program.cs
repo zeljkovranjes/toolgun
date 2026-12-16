@@ -13,8 +13,40 @@ try
             Console.WriteLine("Installing third-person models. GVHMR and SMPL-X are subject to their own research-use terms.");
             await BodyModelDownloads.Ensure(Path.GetFullPath(models), stop.Token);
             break;
+        case ["ffmpeg"]:
+            Console.WriteLine(await FfmpegRuntime.Ensure(stop.Token));
+            break;
+        case ["status"]:
+            if (GpuBackbone.Device is { } device)
+                Console.WriteLine($"Selected {device.Name} ({(OperatingSystem.IsWindows() ? "DirectML" : "CUDA")}).");
+            else if (VisionModel.MetalEnabled) Console.WriteLine("Selected Apple Metal (MPS).");
+            else if (RadeonVision.Enabled) Console.WriteLine("Selected Radeon OpenCL.");
+            else Console.WriteLine("Selected CPU.");
+            Console.WriteLine(FfmpegRuntime.Available ? "FFmpeg available." : "FFmpeg will be installed on first video use.");
+#if MOCAP_CUDA
+            if (CudaRuntime.NeedsInstall) Console.WriteLine("NVIDIA detected. Optional: toolgun mocap cuda (1.7 GB, requires consent).");
+#endif
+            break;
+        case ["cuda-status"]:
+#if MOCAP_CUDA
+            Console.WriteLine(CudaRuntime.Adapter != null ? "ready" : CudaRuntime.NeedsInstall ? "install" : "unavailable");
+#else
+            Console.WriteLine("unavailable");
+#endif
+            break;
+        case ["cuda"]:
+#if MOCAP_CUDA
+            await CudaRuntime.Install(stop.Token);
+            Console.WriteLine("NVIDIA CUDA is ready for capture.");
+            break;
+#else
+            throw new PlatformNotSupportedException("CUDA setup is only for Linux x64 with an NVIDIA GPU.");
+#endif
+        case ["weights", var destinationRoot]:
+            await PreparedWeights.Install(Path.GetFullPath(destinationRoot), GpuBackbone.Device == null && RadeonVision.Enabled, stop.Token);
+            break;
         case ["preview", var recording]:
-            return CaptureClip.Preview(Path.GetFullPath(recording));
+            return CaptureClip.Preview(Path.GetFullPath(recording), stop.Token);
         case ["capture-frames", var directory, var source, var destination, var first, var after, var smoothing, var mode]:
             await Capture(Path.GetFullPath(directory), Path.GetFullPath(source), Path.GetFullPath(destination),
                 0, 0, float.Parse(smoothing), mode, stop.Token, (int.Parse(first), int.Parse(after)));
@@ -24,7 +56,7 @@ try
                 double.Parse(from), double.Parse(to), float.Parse(amount), camera, stop.Token);
             break;
         default:
-            throw new ArgumentException("Use toolgun mocap install or toolgun mocap INPUT --to NEW.fbx");
+            throw new ArgumentException("Use toolgun mocap install, toolgun mocap weights or toolgun mocap INPUT --to NEW.fbx");
     }
     return 0;
 }

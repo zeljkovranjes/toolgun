@@ -69,6 +69,7 @@ Job_Kind :: enum {
 	Stock_List,
 	Mocap,
 	Mocap_Preview,
+	Mocap_Cuda_Status,
 	// The Arm Retargeter: the install's FPS arms; a source or target read; a
 	// mapping saved; a clip baked for the preview; a conversion.
 	Arm_Stock,
@@ -279,7 +280,8 @@ retired: [dynamic]^Job
 // A job whose inputs are set next, with job_text for strings, before job_go
 // starts it.
 job_new :: proc(kind: Job_Kind) -> ^Job {
-	job := new(Job)
+	// Control blocks and threads can outlive the tool that started them.
+	job := new(Job, runtime.heap_allocator())
 	job.kind = kind
 	_ = virtual.arena_init_growing(&job.arena)
 	return job
@@ -304,7 +306,8 @@ job_allocator :: proc(job: ^Job) -> runtime.Allocator {
 
 job_go :: proc(job: ^Job) -> ^Job {
 	job.started = sdl.GetTicks()
-	job.thread = thread.create_and_start_with_poly_data(job, job_run, ui.ctx)
+	context = windows[.Main].ctx
+	job.thread = thread.create_and_start_with_poly_data(job, job_run, context)
 	return job
 }
 
@@ -339,17 +342,22 @@ job_drop :: proc(job: ^^Job) {
 	usecases.progress_cancel(&job^.setup.base)
 	sync.atomic_store(&job^.smartport.cancelled, true)
 	usecases.arm_progress_cancel(&job^.arm.progress)
+	context.allocator = windows[.Main].ctx.allocator
 	append(&retired, job^)
 	job^ = nil
 }
 
-// Frees dropped jobs that have ended. Reports whether any job still runs.
-jobs_collect :: proc(running: ..^Job) -> (busy: bool) {
+// Collect once per event loop. A detached worker still needs collecting,
+// but it no longer makes a window busy or forces other tools to redraw.
+jobs_collect :: proc() -> bool {
 	for i := len(retired) - 1; i >= 0; i -= 1 {
 		job := retired[i]
 		if job_done(job) && sync.atomic_load(&job.readers) == 0 {
 			thread.join(job.thread)
 			thread.destroy(job.thread)
+			if job.kind == .Rig_Load && job.ok {
+				usecases.rig_close_character(job.rigger.wizard.character)
+			}
 			if job.kind == .Godot_Open {
 				// A Godot source keeps its tables in its own arena.
 				usecases.godot_close(&job.godot.src)
@@ -359,14 +367,20 @@ jobs_collect :: proc(running: ..^Job) -> (busy: bool) {
 				usecases.asset_check_free(&job.asset_check.report)
 			}
 			virtual.arena_destroy(&job.arena)
-			free(job)
+			free(job, runtime.heap_allocator())
 			unordered_remove(&retired, i)
 		}
 	}
+	return len(retired) > 0
+}
+
+jobs_busy :: proc(running: ..^Job) -> bool {
 	for job in running {
-		busy ||= job != nil && !job_done(job)
+		if job != nil && !job_done(job) {
+			return true
+		}
 	}
-	return busy || len(retired) > 0
+	return false
 }
 
 @(private = "file")
@@ -491,6 +505,8 @@ job_run :: proc(job: ^Job) {
 	case .Smart_Port:
 		job.smartport_result, job.error = usecases.smartport_port(s, job.smartport_request, &job.smartport)
 		job.ok = job.error == ""
+	case .Mocap_Cuda_Status:
+		job.ok, job.on = usecases.mocap_cuda_status(s, &job.progress)
 	case .Mocap_Preview:
 		job.error = mocap_stream_run(job, s)
 		job.ok = job.error == ""

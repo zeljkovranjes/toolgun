@@ -217,6 +217,7 @@ retarget_open_window :: proc() {
 		return
 	}
 	if !s.started {
+		context.allocator = windows[.Retarget].ctx.allocator
 		s.started = true
 		s.selected_role, s.picker_role, s.target_index = -1, -1, -1
 		s.camera = CAMERA_DEFAULT
@@ -330,14 +331,36 @@ retarget_job_engine :: proc(job: ^Job) {
 	job.engine = app.engine
 }
 
-// The window closed: what its renderer held goes; the rigs stay for when it
-// opens again.
 retarget_window_closed :: proc() {
-	mocap_close()
-	for &rig in app.retarget.rigs {
-		view_release_textures(&rig.view)
-		rig.playing = false
+	s := &app.retarget
+	mocap_reset()
+	clip_editor_reset()
+	duo_release()
+	retarget_preview_release()
+	job_drop(&smart_port.job)
+	smart_port = {}
+	job_drop(&stock_picker.job)
+	stock_picker = {}
+	patch_ui = {}
+	review = {}
+	reach_split = {}
+
+	job_drop(&s.preview)
+	job_drop(&s.preview_shown)
+	job_drop(&s.presets)
+	job_drop(&s.targets)
+	job_drop(&s.output)
+	job_drop(&s.writing)
+	job_drop(&s.saving)
+	for &rig in s.rigs {
+		job_drop(&rig.clip_job)
+		job_drop(&rig.loading)
+		job_drop(&rig.shown)
+		virtual.arena_destroy(&rig.derived)
+		virtual.arena_destroy(&rig.view.arena)
 	}
+	virtual.arena_destroy(&s.compat_arena)
+	s^ = {}
 }
 
 retarget_job_run :: proc(job: ^Job, s: usecases.Services) {
@@ -771,10 +794,6 @@ retarget_frame :: proc() {
 			ui.hide_tree = false
 			focus_on(clay.ID("retarget-tree-filter"))
 		}
-	}
-	if key_pressed(sdl.K_W, CTRL) {
-		window_close(.Retarget)
-		return
 	}
 
 	t := ui.theme

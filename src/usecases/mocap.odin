@@ -6,7 +6,7 @@ import "core:path/filepath"
 import "core:strings"
 
 Mocap_Request :: struct {
-	install: bool,
+	install, prepared_weights, cuda, ffmpeg, status: bool,
 	models, input, output, camera: string,
 	start, end, smooth: f32,
 	// The clip editor selects samples [first, after), without rounding video
@@ -22,7 +22,7 @@ mocap_models :: proc(s: Services, allocator := context.allocator) -> string {
 }
 
 mocap_problem :: proc(r: Mocap_Request) -> string {
-	if r.install {
+	if r.install || r.status {
 		return ""
 	}
 	if r.input == "" {
@@ -58,6 +58,29 @@ mocap_worker :: proc(s: Services) -> (exe, problem: string) {
 	return
 }
 
+// Probe in a worker process so driver initialization cannot block the editor.
+mocap_cuda_status :: proc(s: Services, progress: ^Progress) -> (available, ready: bool) {
+	exe, issue := mocap_worker(s)
+	if issue != "" {
+		return
+	}
+	Status :: enum {Unavailable, Install, Ready}
+	status: Status
+	handler := Line_Handler {
+		data = &status,
+		procedure = proc(data: rawptr, line: string) {
+			if line == "install" || line == "ready" {
+				(^Status)(data)^ = line == "ready" ? .Ready : .Install
+			}
+		},
+	}
+	code, error := s.processes.run({exe, "cuda-status"}, "", handler, progress)
+	if code == 0 && error == "" {
+		return status != .Unavailable, status == .Ready
+	}
+	return
+}
+
 mocap_run :: proc(s: Services, r: Mocap_Request, log: Line_Handler, progress: ^Progress = nil, allocator := context.allocator) -> string {
 	if issue := mocap_problem(r); issue != "" {
 		return issue
@@ -68,7 +91,15 @@ mocap_run :: proc(s: Services, r: Mocap_Request, log: Line_Handler, progress: ^P
 	}
 	models := r.models != "" ? r.models : mocap_models(s, context.temp_allocator)
 	cmd := []string{exe, "install", models}
-	if r.after > 0 && !r.install {
+	if r.status {
+		cmd = []string{exe, "status"}
+	} else if r.install && r.ffmpeg {
+		cmd = []string{exe, "ffmpeg"}
+	} else if r.install && r.cuda {
+		cmd = []string{exe, "cuda"}
+	} else if r.install && r.prepared_weights {
+		cmd[1] = "weights"
+	} else if r.after > 0 && !r.install {
 		cmd = []string{exe, "capture-frames", models, r.input, r.output, fmt.tprint(r.first), fmt.tprint(r.after), fmt.tprint(r.smooth), r.camera}
 	} else if !r.install {
 		cmd = []string{exe, "capture", models, r.input, r.output, fmt.tprint(r.start), fmt.tprint(r.end), fmt.tprint(r.smooth), r.camera}

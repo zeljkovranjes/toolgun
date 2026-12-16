@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -13,7 +14,7 @@ namespace Toolgun.Live;
 /// toolgun's tools for agents: each runs the toolgun command line on the open project with
 /// this editor's install, and answers with the command and what it printed.
 /// </summary>
-[McpToolset( "toolgun", "toolgun's tools on the open project - retarget animations, rig meshes, fit ragdolls and hitboxes, make LODs and collision, convert materials, import weapons, copy face shapes and check the project's assets. Each runs the toolgun command line with this editor's project and install and returns what it printed." )]
+[McpToolset( "toolgun", "Toolgun on the open project: capture motion, retarget and port animations, rig and optimize meshes, fit ragdolls and hitboxes, make LODs and collision, import assets, convert materials, copy face shapes and check the project's assets." )]
 public static class ToolgunTools
 {
 	const string PathHelp = "Absolute, or relative to the project folder or its Assets.";
@@ -64,7 +65,10 @@ public static class ToolgunTools
 		[Description( "A retargeting preset for the source (toolgun retarget presets lists them)." )] string preset = "",
 		[Description( "Take the hips' travel out of each clip, keeping the stride's sway." )] bool inPlace = false,
 		[Description( "Retarget and report without writing anything." )] bool dryRun = false,
-		[Description( ExtraHelp )] string extra = "" )
+		[Description( ExtraHelp )] string extra = "",
+		[Description( "Anti-clipping solver: legacy (body proxies) or guard (mesh contacts). Empty uses Toolgun's default." )] string penetration = "",
+		[Description( "Add footstep events at detected plants." )] bool footsteps = true,
+		[Description( "Optional additive reference: first, rest, or CLIP:FRAME." )] string additive = "" )
 	{
 		var from = Required( source, "source" );
 		if ( !string.IsNullOrWhiteSpace( clips ) )
@@ -80,6 +84,12 @@ public static class ToolgunTools
 			args.AddRange( ["--preset", preset.Trim()] );
 		if ( inPlace )
 			args.Add( "--in-place" );
+		if ( !string.IsNullOrWhiteSpace( penetration ) )
+			args.AddRange( ["--penetration", penetration.Trim()] );
+		if ( !footsteps )
+			args.Add( "--no-footsteps" );
+		if ( !string.IsNullOrWhiteSpace( additive ) )
+			args.AddRange( ["--additive", additive.Trim()] );
 		if ( dryRun )
 			args.Add( "--dry-run" );
 		args.AddRange( Cli.Split( extra ) );
@@ -93,14 +103,145 @@ public static class ToolgunTools
 		[Description( "The .vmdl to write, relative to the project's Assets or absolute (an .fbx, .gltf, .glb or .obj path writes that format instead)." )] string output,
 		[Description( "The skeleton and proportions: citizen, human-male or human-female." )] string profile = "human-male",
 		[Description( "Also fit a ragdoll and hitboxes." )] bool ragdoll = true,
-		[Description( ExtraHelp + " e.g. '--fingers 5,5 --pose a1'." )] string extra = "" )
+		[Description( ExtraHelp + " e.g. '--fingers 5,5 --pose a1'." )] string extra = "",
+		[Description( "Use meshoptimizer to reorder vertices and triangles on export, without decimation." )] bool meshopt = false,
+		[Description( "Scale the exported mesh and skeleton uniformly to the chosen Citizen or Human height." )] bool matchProfileHeight = false,
+		[Description( "Allow visible deformation errors after review. Invalid skin data still blocks export." )] bool allowDeformationErrors = false )
 	{
 		if ( string.IsNullOrWhiteSpace( output ) )
 			throw new ToolgunError( "Give output" );
 		var to = Cli.Output( output, Path.HasExtension( output.Trim() ) ? Path.GetExtension( output.Trim() ) : ".vmdl" );
 		var args = new List<string> { "rig", Required( file, "file" ), "--profile", profile.Trim(), "--to", to, ragdoll ? "--ragdoll" : "--no-ragdoll" };
+		if ( meshopt )
+			args.Add( "--meshopt" );
+		if ( matchProfileHeight )
+			args.Add( "--match-height" );
+		if ( allowDeformationErrors )
+			args.Add( "--allow-deformation-errors" );
 		args.AddRange( Cli.Split( extra ) );
 		return Cli.Run( args );
+	}
+
+	[McpTool.ReadOnly( "toolgun_mocap_status" )]
+	[Description( "Detect Toolgun's capture backend and whether optional Linux NVIDIA setup is available. No downloads." )]
+	public static Task<string> MocapStatus() => Cli.Run( ["mocap", "status"], engine: false, writes: false );
+
+	[McpTool( "toolgun_mocap_setup" )]
+	[Description( "Download or verify a mocap component only after explicit user approval. Never required for an existing .hmotion." )]
+	public static Task<string> MocapSetup(
+		[Description( "models: original 5.7 GB research models (GVHMR and SMPL-X terms); weights: optional Toolgun CDN tensors (34 MB or 1.3 GB); cuda: Linux NVIDIA user runtime (1.7 GB); ffmpeg: video decoder (up to 30 MB)." )] string component,
+		[Description( "Set only after the user explicitly approves this component's download and applicable terms." )] bool confirmed = false,
+		[Description( "Optional local model directory. Not used for CUDA or FFmpeg." )] string models = "" )
+	{
+		if ( !confirmed )
+			throw new ToolgunError( "Ask the user to approve this download first. Nothing was downloaded." );
+		var operation = component switch
+		{
+			"models" => "install",
+			"weights" or "cuda" or "ffmpeg" => component,
+			_ => throw new ToolgunError( "Choose models, weights, cuda or ffmpeg" )
+		};
+		var args = new List<string> { "mocap", operation };
+		if ( !string.IsNullOrWhiteSpace( models ) )
+		{
+			if ( operation is "cuda" or "ffmpeg" )
+				throw new ToolgunError( "CUDA and FFmpeg are installed per user, not in the models folder" );
+			args.AddRange( ["--models", Cli.Resolve( models )] );
+		}
+		return Cli.Run( args, engine: false, writes: false );
+	}
+
+	[McpTool( "toolgun_mocap" )]
+	[Description( "Capture one person from video or clean an existing .hmotion. Writes a new animation FBX and editable .hmotion. Video uses installed models and automatically installs missing FFmpeg (up to 30 MB). Send the FBX to a character with toolgun_mocap_send." )]
+	public static Task<string> Mocap(
+		[Description( "Video or .hmotion file. " + PathHelp )] string file,
+		[Description( "New FBX, relative to project Assets or absolute." )] string output,
+		[Description( "Start time in seconds, video only." )] double start = 0,
+		[Description( "End time in seconds, 0 for the remaining video." )] double end = 0,
+		[Description( "Cleanup strength from 0 to 1." )] double smooth = 0.8,
+		[Description( "auto, still, moving or raw. Use auto for .hmotion." )] string camera = "auto",
+		[Description( "Optional local model directory." )] string models = "" )
+	{
+		var path = Path.GetFullPath( Required( file, "file" ), Cli.Project );
+		var destination = Cli.Output( output, ".fbx" ) ?? throw new ToolgunError( "Give output" );
+		var args = new List<string> { "mocap", path, "--to", destination, "--start", start.ToString( CultureInfo.InvariantCulture ),
+			"--end", end.ToString( CultureInfo.InvariantCulture ), "--smooth", smooth.ToString( CultureInfo.InvariantCulture ), "--camera", camera };
+		if ( !string.IsNullOrWhiteSpace( models ) )
+			args.AddRange( ["--models", Cli.Resolve( models )] );
+		return Cli.Run( args, engine: false );
+	}
+
+	[McpTool( "toolgun_mocap_send" )]
+	[Description( "Retarget a captured animation FBX onto an existing project VMDL. Back up the model, append the clip, preserve travel and check playback data." )]
+	public static Task<string> MocapSend(
+		[Description( "Captured FBX. " + PathHelp )] string file,
+		[Description( "Existing .vmdl in this project's Assets." )] string target,
+		[Description( "Check the conversion without writing." )] bool dryRun = false )
+	{
+		var model = Path.GetFullPath( Required( target, "target" ), Cli.Project );
+		var relative = Path.GetRelativePath( Path.Combine( Cli.Project, "Assets" ), model );
+		if ( !model.EndsWith( ".vmdl", StringComparison.OrdinalIgnoreCase ) || !File.Exists( model ) ||
+			Path.IsPathRooted( relative ) || relative.StartsWith( ".." + Path.DirectorySeparatorChar, StringComparison.Ordinal ) )
+			throw new ToolgunError( "Choose an existing VMDL inside this project's Assets" );
+		var args = new List<string> { "retarget", "convert", Required( file, "file" ), "--append", model, "--no-motion-extraction", "--names", "source" };
+		if ( dryRun )
+			args.Add( "--dry-run" );
+		return Cli.Run( args, writes: !dryRun );
+	}
+
+	[McpTool.ReadOnly( "toolgun_retarget_clips" )]
+	[Description( "List playable clips, frame counts and footstep events in a model or animation." )]
+	public static Task<string> RetargetClips( [Description( PathHelp )] string file )
+		=> Cli.Run( ["retarget", "clips", Required( file, "file" )], writes: false );
+
+	[McpTool.ReadOnly( "toolgun_retarget_stock" )]
+	[Description( "Search the editor install's stock animation catalog." )]
+	public static Task<string> RetargetStock( [Description( "Optional clip name filter." )] string search = "" )
+	{
+		var args = new List<string> { "retarget", "stock" };
+		if ( !string.IsNullOrWhiteSpace( search ) )
+			args.AddRange( ["--search", search.Trim()] );
+		return Cli.Run( args, writes: false );
+	}
+
+	[McpTool( "toolgun_smart_port" )]
+	[Description( "Port an animation setup to a new named VMDL, leaving both source and target intact." )]
+	public static Task<string> SmartPort(
+		[Description( "Source model with the animation setup." )] string source,
+		[Description( "Target character VMDL." )] string target,
+		[Description( "Folder under the target project's Assets." )] string output,
+		[Description( "Name of the new model." )] string name,
+		[Description( "setup or add." )] string mode = "setup",
+		[Description( "Optional comma-separated clips." )] string only = "" )
+	{
+		if ( string.IsNullOrWhiteSpace( output ) || string.IsNullOrWhiteSpace( name ) )
+			throw new ToolgunError( "Give output and name" );
+		var args = new List<string> { "retarget", "smart-port", "--source", Required( source, "source" ), "--target", Required( target, "target" ),
+			"--to", output.Trim(), "--name", name.Trim(), "--mode", mode };
+		if ( !string.IsNullOrWhiteSpace( only ) )
+			args.AddRange( ["--only", only.Trim()] );
+		return Cli.Run( args );
+	}
+
+	[McpTool( "toolgun_import" )]
+	[Description( "Browse Unity, Unreal or Godot assets. Only writes selected assets when import is true." )]
+	public static Task<string> ImportAssets(
+		[Description( "unity, unreal or godot." )] string format,
+		[Description( "Source file or folder. " + PathHelp )] string source,
+		[Description( "Optional name search." )] string search = "",
+		[Description( "Optional comma-separated asset IDs (package paths for Unreal)." )] string only = "",
+		[Description( "Import into the open project rather than just listing the catalog." )] bool import = false )
+	{
+		if ( format is not ("unity" or "unreal" or "godot") )
+			throw new ToolgunError( "Choose unity, unreal or godot" );
+		var args = new List<string> { "import", format, Required( source, "source" ) };
+		if ( !string.IsNullOrWhiteSpace( search ) )
+			args.AddRange( ["--search", search.Trim()] );
+		if ( !string.IsNullOrWhiteSpace( only ) )
+			args.AddRange( ["--only", only.Trim()] );
+		if ( import )
+			args.AddRange( ["--to", Cli.Project] );
+		return Cli.Run( args, engine: false, writes: import );
 	}
 
 	[McpTool( "toolgun_ragdoll" )]

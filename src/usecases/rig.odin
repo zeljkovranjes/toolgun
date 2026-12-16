@@ -4,6 +4,7 @@
 // CLI; the GUI calls the steps.
 package usecases
 
+import "core:math"
 import "core:path/filepath"
 import "core:strings"
 import "core:time"
@@ -207,7 +208,23 @@ rig_load_profile :: proc(s: Services, kind: domain.Rig_Profile_Kind, engine_path
 		return nil, skin_error
 	}
 	unit := scene.skeleton.unit_meters > 0 ? scene.skeleton.unit_meters * 100 : 1
-	return domain.rig_reference_profile(kind, compiled.bones, skin, unit * scale * 2.54, settings, scale)
+	factor := unit * scale * 2.54
+	profile, error = domain.rig_reference_profile(kind, compiled.bones, skin, factor, settings, scale)
+	if error != "" {
+		return
+	}
+	// Raw control points are mesh-local: Citizen's body is rotated and
+	// Human Female's parts have separate origins. Measure the assembled rest pose.
+	axis := scene.skeleton.up_axis
+	up := axis == .Y ? 1 : axis == .Z ? 2 : 0
+	lo, hi := math.INF_F32, math.NEG_INF_F32
+	for mesh in scene.meshes {
+		for p in mesh.positions {
+			lo, hi = min(lo, p[up]), max(hi, p[up])
+		}
+	}
+	profile.reference.height_cm = (hi - lo) * factor
+	return
 }
 
 @(private = "file")

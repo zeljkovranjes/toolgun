@@ -665,6 +665,17 @@ Shown_Clip :: struct {
 @(private = "file")
 shown: [Retarget_Side]Shown_Clip
 
+retarget_preview_release :: proc() {
+	for side in Retarget_Side {
+		view_release_textures(&app.retarget.rigs[side].view)
+		virtual.arena_destroy(&shown[side].arena)
+	}
+	shown = {}
+	canvases = {}
+	canvas = &canvases[.Source]
+	toolbar_narrow = false
+}
+
 shown_clip :: proc(rig: ^Retarget_Rig) -> (clip: ^domain.Clip, version: int) {
 	s := &app.retarget
 	target := rig == &s.rigs[.Target]
@@ -1146,12 +1157,11 @@ hit_runs :: proc(hit: []bool, width: f32, color: clay.Color, height: f32) {
 scrubber :: proc(id: string, fraction: f32, marks: []f32 = nil, hit_before: []bool = nil, hit_after: []bool = nil) -> (value: f32, changed: bool) {
 	t := ui.theme
 	eid := clay.ID(id)
-	@(static) dragging: bool
 	if ui.pressed && hovered(eid) {
-		dragging = true
+		ui.scrubber_drag = true
 	}
 	if !ui.down {
-		dragging = false
+		ui.scrubber_drag = false
 	}
 	value = fraction
 	// The bar's width in the last frame, for the marks on it.
@@ -1159,7 +1169,7 @@ scrubber :: proc(id: string, fraction: f32, marks: []f32 = nil, hit_before: []bo
 	if data := clay.GetElementData(eid); data.found {
 		width = data.boundingBox.width
 	}
-	if dragging {
+	if ui.scrubber_drag {
 		if data := clay.GetElementData(eid); data.found && data.boundingBox.width > 0 {
 			value = clamp((ui.pointer.x - data.boundingBox.x) / data.boundingBox.width, 0, 1)
 			changed = true
@@ -1285,11 +1295,20 @@ canvases: [Retarget_Side]Canvas
 @(private = "file")
 canvas: ^Canvas = &canvases[.Source]
 
-// The rasterizer's threads, shared with the Arm Retargeter's preview.
+// All tools can share the pool: rendering finishes before another window
+// draws. Its threads and scratch arrays must outlive the first preview.
 @(private)
 raster_pool: struct {
 	pool:    raster.Pool,
 	started: bool,
+}
+
+shared_raster_start :: proc() {
+	if !raster_pool.started {
+		context = windows[.Main].ctx
+		raster.pool_init(&raster_pool.pool)
+		raster_pool.started = true
+	}
 }
 
 // Pixels a still frame may take when supersampled; larger frames draw at
@@ -1334,10 +1353,7 @@ show_canvas :: proc(box: clay.BoundingBox) {
 // hands the image to the window's renderer.
 @(private = "file")
 render_mesh :: proc(view: ^Rig_View, rows: [3][3]f32, origin: [2]f32, scale: f32, box: clay.BoundingBox, plain: clay.Color, supersample: int) {
-	if !raster_pool.started {
-		raster.pool_init(&raster_pool.pool)
-		raster_pool.started = true
-	}
+	shared_raster_start()
 	ss := f32(supersample)
 	width, height := int(math.ceil(box.width)) * supersample, int(math.ceil(box.height)) * supersample
 	if width != canvas.width || height != canvas.height || canvas.texture == nil {

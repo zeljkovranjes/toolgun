@@ -223,6 +223,7 @@ rigger_view_changed :: proc() {
 }
 
 rigger_view_release :: proc() {
+	rigger_show_points = true
 	c := &app.rigger.view.canvas
 	if c.texture != nil {
 		sdl.DestroyTexture(c.texture)

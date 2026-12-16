@@ -215,7 +215,7 @@ dense_measure :: proc(dense: ^Rig_Character, rig: ^Rig_Generated, geometry: ^Rig
 // faces are kept as indices and summed straight into patches, where the
 // library's copies every face it measures (gigabytes on a dense mesh with
 // a worker per core).
-@(private = "file")
+@(private)
 dense_coverage_measure :: proc(dense: ^Rig_Character, rig: ^Rig_Generated, geometry: ^Rig_Validation_Geometry) -> []Rig_Joint_Check {
 	if !rig_validator_fine(dense, geometry.height) {
 		return rig_joint_coverage_measure(dense, rig, geometry)
@@ -1042,8 +1042,8 @@ touching_of :: proc(mesh: Rig_Mesh_Part, allocator: runtime.Allocator) -> Rig_To
 }
 
 // Ericson's closest point on a triangle, with its barycentric coordinates.
-@(private = "file")
-closest_on_triangle :: proc "contextless" (p, a, b, c: [3]f32) -> (q: [3]f32, bary: [3]f32) {
+@(private)
+rig_closest_barycentric :: proc "contextless" (p, a, b, c: [3]f32) -> (q: [3]f32, bary: [3]f32) {
 	ab, ac, ap := b - a, c - a, p - a
 	d1, d2 := rig_dot(ab, ap), rig_dot(ac, ap)
 	if d1 <= 0 && d2 <= 0 {
@@ -1121,7 +1121,7 @@ transfer_vertex :: proc(job: ^Transfer_Job, w: int) {
 			around := proxy_mesh.triangles[face * 3 + i32(corner)]
 			for t in rig_touching_of(job.touching, int(around)) {
 				a, b, c := proxy_mesh.vertices[proxy_mesh.triangles[t * 3]], proxy_mesh.vertices[proxy_mesh.triangles[t * 3 + 1]], proxy_mesh.vertices[proxy_mesh.triangles[t * 3 + 2]]
-				q, bary := closest_on_triangle(point, a, b, c)
+				q, bary := rig_closest_barycentric(point, a, b, c)
 				if !rig_finite(q) {
 					continue
 				}
@@ -1145,7 +1145,7 @@ transfer_vertex :: proc(job: ^Transfer_Job, w: int) {
 
 // Rows blended by amounts into out: the strongest len(out) influences,
 // normalized, strongest first; returns how many.
-@(private = "file")
+@(private)
 blend_rows :: proc "contextless" (out: []Rig_Influence, rows: [3][]Rig_Influence, amounts: [3]f32) -> int {
 	CAPACITY :: 48
 	sum: [CAPACITY]Rig_Influence

@@ -94,11 +94,12 @@ weapon_view_busy :: proc() -> bool {
 }
 
 weapon_view_release :: proc() {
-	wv.playing = false
 	if wv.texture != nil {
 		sdl.DestroyTexture(wv.texture)
-		wv.texture = nil
 	}
+	virtual.arena_destroy(&wv.character.arena)
+	virtual.arena_destroy(&wv.arena)
+	wv = {}
 }
 
 weapon_view_reset :: proc() {
@@ -987,10 +988,7 @@ weapon_rasterize :: proc(frame: clay.BoundingBox, b: ^Batch, materials: []raster
 		delete(wv.target.depth, ui.ctx.allocator)
 		wv.target = {width = width, height = height, color = make([]u32, width * height, ui.ctx.allocator), depth = make([]f32, width * height, ui.ctx.allocator)}
 	}
-	if !raster_pool.started {
-		raster.pool_init(&raster_pool.pool)
-		raster_pool.started = true
-	}
+	shared_raster_start()
 	wv.target.wire = ui.wireframe ? 0.6 * ui.scale : 0
 	raster.draw(&raster_pool.pool, wv.target, {screen = b.screen[:], uv = b.uv[:], color = b.color[:], triangles = b.triangles[:], material = b.material[:], materials = materials})
 	_ = sdl.UpdateTexture(wv.texture, nil, raw_data(wv.target.color), i32(width * 4))

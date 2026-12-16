@@ -70,7 +70,8 @@ public sealed class VisionModel : IDisposable
         {
             try
             {
-                radeon=new RadeonVision(checkpoint,cancellation);
+                using var prepared=PreparedWeights.Open(checkpointPath,kind==Kind.Hmr2Features?PreparedWeights.Hmr:PreparedWeights.Pose);
+                radeon=new RadeonVision(checkpoint,prepared,cancellation);
                 report?.Invoke("Radeon OpenCL · FP32 vision");
             }
             catch(Exception error) when(error is not OperationCanceledException)
@@ -80,6 +81,7 @@ public sealed class VisionModel : IDisposable
             }
         }
         var required=checkpoint.Tensors.Where(p=>p.Key.StartsWith("backbone.")||p.Key.StartsWith(kind==Kind.Hmr2Features?"smpl_head.transformer.":"keypoint_head.")).ToArray();
+        using var decoder=kind==Kind.Hmr2Features?PreparedWeights.Open(checkpointPath,PreparedWeights.Decoder):null;
         try
         {
             var count=0;
@@ -88,14 +90,18 @@ public sealed class VisionModel : IDisposable
                 cancellation.ThrowIfCancellationRequested();
                 using var scope=NewDisposeScope();
                 if(radeon!=null && name.StartsWith("backbone.blocks.",StringComparison.Ordinal) || weights.ContainsKey(name))continue;
-                var shaped=empty(info.Shape.Select(v=>(long)v).ToArray(),dtype:ScalarType.Float32,device:CPU);
+                var valueOnly=name.EndsWith(".0.fn.to_qkv.weight",StringComparison.Ordinal);
+                var shape=info.Shape.Select(v=>(long)v).ToArray();
+                if(valueOnly && decoder!=null)shape[0]/=3;
+                var shaped=empty(shape,dtype:ScalarType.Float32,device:CPU);
                 var values=MemoryMarshal.Cast<byte,float>(shaped.bytes);
-                checkpoint.ReadInto(info,values,cancellation);
+                if(valueOnly && decoder!=null)decoder.Read(name,values);
+                else checkpoint.ReadInto(info,values,cancellation);
                 foreach(var value in values)
                     if(!float.IsFinite(value))throw new InvalidDataException("Non-finite vision weights.");
                 // A single decoder token has softmax([x]) = [1]. Only V can
                 // contribute. Keep the last third of the QKV projection.
-                var weight=name.EndsWith(".0.fn.to_qkv.weight",StringComparison.Ordinal)
+                var weight=valueOnly && decoder==null
                     ?shaped.slice(0,1024,1536,1).clone()
                     :metal&&name.StartsWith("backbone.blocks.",StringComparison.Ordinal)?shaped.to(MPS)
                     :Precision==WilorModel.BFloat16&&BlockMatrix(name)?shaped.to(ScalarType.BFloat16):shaped;

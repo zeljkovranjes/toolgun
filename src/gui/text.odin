@@ -95,6 +95,7 @@ set_font :: proc(font: u16, size: u16) {
 
 // The width of a run of text in device pixels.
 text_width :: proc(text: string, font: Font, size: u16) -> f32 {
+	context.allocator = windows[.Main].ctx.allocator
 	set_font(u16(font), size)
 	return fs.TextBounds(&glyphs.fonts, text)
 }
@@ -172,7 +173,7 @@ break_long_words :: proc(text: string, font: Font, size: u16, width: f32) -> str
 
 @(private = "file")
 measure_text :: proc "c" (text: clay.StringSlice, config: ^clay.TextElementConfig, user_data: rawptr) -> clay.Dimensions {
-	context = ui.ctx
+	context = windows[.Main].ctx
 	s := string(text.chars[:text.length])
 	set_font(config.fontId, config.fontSize)
 	return {fs.TextBounds(&glyphs.fonts, s), f32(config.lineHeight)}
@@ -181,6 +182,7 @@ measure_text :: proc "c" (text: clay.StringSlice, config: ^clay.TextElementConfi
 // Rasterises every glyph the frame's text needs and uploads the atlas when it
 // changed, before anything is drawn.
 text_prepare :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
+	context.allocator = windows[.Main].ctx.allocator
 	if ui.work.viewport {
 		set_font(u16(Font.Mono), pxu(SIZE_SMALL))
 		iter := fs.TextIterInit(&glyphs.fonts, 0, 0, "XYZ0123456789 tris")
@@ -202,8 +204,8 @@ text_prepare :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
 
 	if glyphs.width != glyphs.fonts.width || glyphs.height != glyphs.fonts.height {
 		glyphs.width, glyphs.height = glyphs.fonts.width, glyphs.fonts.height
-		delete(glyphs.rgba, ui.ctx.allocator)
-		glyphs.rgba = make([]u8, glyphs.width * glyphs.height * 4, ui.ctx.allocator)
+		delete(glyphs.rgba)
+		glyphs.rgba = make([]u8, glyphs.width * glyphs.height * 4)
 		atlas_to_rgba()
 	} else {
 		dirty: [4]f32
@@ -242,6 +244,7 @@ atlas_to_rgba :: proc() {
 
 // Draws one line of text centred in its box's line height.
 draw_text :: proc(box: clay.BoundingBox, data: clay.TextRenderData) {
+	context.allocator = windows[.Main].ctx.allocator
 	set_font(data.fontId, data.fontSize)
 	s := string(data.stringContents.chars[:data.stringContents.length])
 	color := to_fcolor(data.textColor)

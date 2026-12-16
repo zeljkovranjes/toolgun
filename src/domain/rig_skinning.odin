@@ -513,10 +513,11 @@ rig_skinning_locality_limit :: proc(l: ^Rig_Skinning_Locality, bone: int, point:
 // no bone passes through move rigidly with what they touch.
 Rig_Surface_Hugging :: struct {
 	// Per part, per vertex: the host part and vertex, part -1 for none.
-	host:  [][][2]i32,
-	rigid: []bool,
-	order: []int,
-	any:   bool,
+	host:     [][][2]i32,
+	clothing: [][]Clothing_Contact,
+	rigid:    []bool,
+	order:    []int,
+	any:      bool,
 }
 
 rig_surface_hugging_make :: proc(character: ^Rig_Character, rig: ^Rig_Generated, allocator := context.allocator) -> Rig_Surface_Hugging {
@@ -543,6 +544,13 @@ rig_surface_hugging_make :: proc(character: ^Rig_Character, rig: ^Rig_Generated,
 	if cell <= 0 || len(meshes) < 2 {
 		return h
 	}
+	handled: []bool
+	if !rig_exact_active {
+		handled = clothing_contacts(&h, character, cell, allocator)
+		if handled != nil && !slice.contains(handled, false) {
+			return h
+		}
+	}
 	key_of :: proc(p: [3]f32, cell: f32) -> [3]i64 {
 		return {i64(math.floor(p.x / cell)), i64(math.floor(p.y / cell)), i64(math.floor(p.z / cell))}
 	}
@@ -560,7 +568,7 @@ rig_surface_hugging_make :: proc(character: ^Rig_Character, rig: ^Rig_Generated,
 	}
 	ends := rig_geometry_segment_ends(rig, context.temp_allocator)
 	for mesh, p in meshes {
-		if len(mesh.vertices) == 0 {
+		if len(mesh.vertices) == 0 || handled != nil && handled[p] {
 			continue
 		}
 		found := make([][2]i32, len(mesh.vertices), allocator)
@@ -642,6 +650,20 @@ rig_surface_hugging_apply :: proc(h: ^Rig_Surface_Hugging, weights: Rig_Weights,
 	}
 	sum := make([]f32, bones, context.temp_allocator)
 	for p in h.order {
+		if h.clothing != nil && h.clothing[p] != nil {
+			buffer := make([]Rig_Influence, len(result[p]) * maximum_influences, allocator)
+			for hit, v in h.clothing[p] {
+				if hit.part < 0 {
+					continue
+				}
+				host := weights[hit.part]
+				a, b, c := hit.corners[0], hit.corners[1], hit.corners[2]
+				row := buffer[v * maximum_influences:][:maximum_influences]
+				n := blend_rows(row, {host[a], host[b], host[c]}, hit.bary)
+				result[p][v] = row[:n]
+			}
+			continue
+		}
 		if h.rigid[p] {
 			slice.fill(sum, 0)
 			count := 0

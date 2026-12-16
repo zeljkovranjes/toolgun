@@ -353,6 +353,7 @@ Rig_Command :: struct {
 	// The Save step's Ragdoll and hitboxes switched off.
 	no_ragdoll: bool,
 	allow_deformation_errors: bool,
+	meshopt, match_height: bool,
 }
 
 // Centimetres to two places, never "-0.00".
@@ -390,6 +391,12 @@ rig_command :: proc(c: Rig_Command) -> string {
 	}
 	if c.allow_deformation_errors {
 		append(&args, "--allow-deformation-errors")
+	}
+	if c.meshopt {
+		append(&args, "--meshopt")
+	}
+	if c.match_height {
+		append(&args, "--match-height")
 	}
 	return toolgun_command(..args[:])
 }

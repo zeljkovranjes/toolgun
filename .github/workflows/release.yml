@@ -131,7 +131,7 @@ jobs:
           [ "$RUNNER_OS" = Windows ] && exe=.exe
           pkg=dist/$PACKAGE
           mkdir -p "$pkg"
-          cp "build/toolgun$exe" "build/toolgun-gui$exe" build/toolgun-hook.dll README.md "$pkg/"
+          cp "build/toolgun$exe" "build/toolgun-gui$exe" build/toolgun-hook.dll README.md src/domain/meshoptimizer.LICENSE "$pkg/"
           cp -R build/hook build/unreal build/mocap "$pkg/"
           test -f "$pkg/mocap/toolgun-mocap.dll"
           dotnet run --project mocap-tests -c Release

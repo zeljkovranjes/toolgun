@@ -55,6 +55,7 @@ unreal_open_window :: proc() {
 	}
 	s.started = true
 	s.browser.name = "unreal"
+	context.allocator = windows[.Unreal].ctx.allocator
 	s.cursor = -1
 	if project := app.project.path; project != "" {
 		field_set(&s.output, project)
@@ -62,12 +63,13 @@ unreal_open_window :: proc() {
 }
 
 unreal_window_closed :: proc() {
-	browser_textures_free(&app.unreal.browser)
+	import_release(&app.unreal.workspace)
+	app.unreal = {}
 }
 
 unreal_busy :: proc() -> bool {
 	s := &app.unreal
-	return jobs_collect(s.opening, s.thumbing, s.importing) || unreal_shot_pending()
+	return jobs_busy(s.opening, s.thumbing, s.importing) || unreal_shot_pending()
 }
 
 // The source opened, once read.

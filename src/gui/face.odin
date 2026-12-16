@@ -1,7 +1,6 @@
 package main
 
 import "core:fmt"
-import "core:os"
 import "core:path/filepath"
 import "core:strings"
 
@@ -93,7 +92,7 @@ face_open_window :: proc() {
 	if s.started {
 		return
 	}
-	domain.rig_cpu_count = os.get_processor_core_count()
+	context.allocator = windows[.Face].ctx.allocator
 	s.started = true
 	s.selected, s.marker = -1, -1
 	s.camera = face_camera_default()
@@ -107,12 +106,22 @@ face_camera_default :: proc() -> Camera {
 }
 
 face_window_closed :: proc() {
+	s := &app.face
 	face_preview_free()
+	for side in 0 ..< 2 {
+		job_drop(&s.opening[side])
+		job_drop(&s.opened[side])
+	}
+	job_drop(&s.running)
+	job_drop(&s.ran)
+	job_drop(&s.writing)
+	job_drop(&s.written)
+	s^ = {}
 }
 
 face_busy :: proc() -> bool {
 	s := &app.face
-	return jobs_collect(s.opening[0], s.opening[1], s.running, s.writing) || face_shot_pending()
+	return jobs_busy(s.opening[0], s.opening[1], s.running, s.writing) || face_shot_pending()
 }
 
 // A head once read (FACE_SOURCE or FACE_TARGET).
@@ -407,9 +416,6 @@ face_frame :: proc() {
 		ui.dropped = ""
 	}
 	switch {
-	case key_pressed(sdl.K_W, CTRL):
-		window_close(.Face)
-		return
 	case key_pressed(sdl.K_O, CTRL + SHIFT):
 		dialog_open_file(.Face_Target)
 	case key_pressed(sdl.K_O, CTRL):

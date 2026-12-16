@@ -289,6 +289,8 @@ Fixer :: struct {
 	sides:    ^Sides,
 	// Checks hold frames only to their source contacts at full weight.
 	loose:    bool,
+	// Only on the last sweep, after the fit and envelopes.
+	swivel:   bool,
 }
 
 @(private = "file")
@@ -446,7 +448,9 @@ retarget_penetration :: proc(setup: ^Contact_Setup, clip: ^Clip, options: Penetr
 		}
 	}
 
-	// What the pass did.
+	// A small swivel can free a knee or elbow without changing a planted
+	// foot or a hand contact. Leave Guard's masked solve to its own checks.
+	fx.swivel = len(work) > 0 && only == nil && options.step > 0
 	fix_run(&fx, all, false)
 	for f in 0 ..< clip.frames {
 		if !fx.clean[f] {
@@ -1474,8 +1478,13 @@ fix_worker :: proc(fx: ^Fixer) {
 			f := fx.frames[i]
 			if !fx.solve {
 				body_pose_frame(fx.body^, fx.clip^, f, &sc.pose)
-				body_penetrations(fx.body^, &sc.pose, fx.check, &sc.hits, frame_hands(fx.contacts.hands, f, len(fx.body.parts)))
-				fx.clean[f] = len(sc.hits) == 0 && contacts_kept(fx, &sc, f)
+				hands := frame_hands(fx.contacts.hands, f, len(fx.body.parts))
+				body_penetrations(fx.body^, &sc.pose, fx.check, &sc.hits, hands)
+				if len(sc.hits) == 0 {
+					fx.clean[f] = contacts_kept(fx, &sc, f)
+				} else {
+					fx.clean[f] = fx.swivel && swivel_frame(fx, &sc, f, hands)
+				}
 				continue
 			}
 			warm := i > fx.runs[r][0] && fx.clean[f - 1]
@@ -1488,6 +1497,83 @@ fix_worker :: proc(fx: ^Fixer) {
 			fx.clean[f] = fix_frame(fx, &sc, f, warm)
 		}
 	}
+}
+
+// The leg solve's knee pole can pull a thigh back into its neighbour.
+// Swivel about the line from hip to ankle (or shoulder to wrist), undoing
+// the turn at the far end: both the end's position and rotation stay put.
+// Turn towards increasing separation at the deepest sample, accepting only
+// a fully clean pose. Opposite swivels on adjacent frames together must fit
+// within one envelope step.
+@(private = "file")
+swivel_frame :: proc(fx: ^Fixer, sc: ^Fix_Scratch, f: int, hands: []f32) -> bool {
+	body, world := fx.body, sc.pose.world
+	hit := sc.hits[0]
+	for h in sc.hits[1:] {
+		if h.depth > hit.depth {
+			hit = h
+		}
+	}
+	Turn :: struct {
+		bone: int,
+		axis: [3]f32,
+	}
+	turns: [4]Turn
+	count := 0
+	for seg, side in ([2]int{int(body.bone_segment[body.sample_bone[hit.sample]]), hit.segment}) {
+		if seg < 0 {
+			continue
+		}
+		s := &body.segments[seg]
+		chain := &body.parts[s.part]
+		a := chain.attach_link
+		if (chain.role != .Leg && chain.role != .Arm) || s.link < a || s.link >= a + 2 || len(chain.bones) <= a + 2 {
+			continue
+		}
+		first, last := chain.bones[a], chain.bones[a + 2]
+		if !is_ancestor(body.skeleton, first, last) {
+			continue
+		}
+		p := world[first].translation
+		axis := unit_or(world[last].translation - p, {})
+		normal := side == 0 ? hit.out : -hit.out
+		speed := linalg.dot(axis, linalg.cross(sc.pose.samples[hit.sample] - p, normal))
+		if abs(speed) <= body.height * 1e-6 {
+			continue
+		}
+		if speed < 0 {
+			axis = -axis
+		}
+		turns[count] = {first, model.rotate(conj(world[first].rotation), axis)}
+		turns[count + 1] = {last, model.rotate(conj(world[last].rotation), -axis)}
+		count += 2
+	}
+	if count == 0 {
+		return false
+	}
+	frame_local(body.skeleton, fx.clip^, f, sc.local)
+	base := f * fx.clip.bone_count
+	limit := min(fx.options.step, (ENVELOPE_RATE - ENVELOPE_SLACK) * 0.5) * math.RAD_PER_DEG
+	for scale in ([3]f32{0.25, 0.5, 1}) {
+		for t in turns[:count] {
+			i := base + t.bone
+			q := linalg.normalize(fx.clip.rotations[i] * linalg.quaternion_angle_axis_f32(scale * limit, t.axis))
+			if fx.kin.kind[t.bone] != .Foot && rotation_degrees(q, fx.input[i].rotation) > fx.options.limb_turn {
+				return false
+			}
+			sc.local[t.bone].rotation = q
+		}
+		forward(body.skeleton, sc.local, world)
+		body_pose_update(body^, &sc.pose)
+		body_penetrations(body^, &sc.pose, fx.check, &sc.hits, hands)
+		if len(sc.hits) == 0 && contacts_kept(fx, sc, f) {
+			for t in turns[:count] {
+				fx.clip.rotations[base + t.bone] = sc.local[t.bone].rotation
+			}
+			return true
+		}
+	}
+	return false
 }
 
 // Model-space poses from local ones, parents first.

@@ -214,7 +214,44 @@ rig_estimate_body_height :: proc(meshes: []Rig_Mesh_Part, bottom, height: f32) -
 	if !head {
 		return local_neck_height(meshes, sections[:], candidates[:], bottom, height)
 	}
+	// An open waist between separate leg and torso shells can be the
+	// narrowest section. A limb span above it isn't an oversized head.
+	if !rig_exact_active {
+		for s in sections {
+			if s.y > neck_y && s.width > height * .65 && s.width > 3 * s.depth {
+				// Modular bodies sometimes end at the collar. Paired edges
+				// cancel, leaving the projected area of the open rim. Only
+				// extrapolate the neck height for a substantial opening.
+				if open_collar(meshes, bottom, height) {
+					return height / .85
+				}
+				return height
+			}
+		}
+	}
 	return min(height, (neck_y - bottom) / 0.85)
+}
+
+@(private = "file")
+open_collar :: proc(meshes: []Rig_Mesh_Part, bottom, height: f32) -> bool {
+	cut := bottom + height * .96
+	opening: f64
+	remainder: [3]f64
+	for mesh in meshes {
+		for t := 0; t + 2 < len(mesh.triangles); t += 3 {
+			for edge in 0 ..< 3 {
+				a := mesh.vertices[mesh.triangles[t + edge]]
+				b := mesh.vertices[mesh.triangles[t + (edge + 1) % 3]]
+				if min(a.y, b.y) > cut {
+					opening += f64(a.x) * f64(b.z) - f64(a.z) * f64(b.x)
+					remainder += [3]f64{f64(b.x) - f64(a.x), f64(b.y) - f64(a.y), f64(b.z) - f64(a.z)}
+				}
+			}
+		}
+	}
+	// A split ending at the cut isn't a closed rim; its projected area
+	// depends on the imported model's origin.
+	return max(abs(remainder.x), abs(remainder.y), abs(remainder.z)) < 1e-5 * f64(height) && abs(opening) > .02 * f64(height * height)
 }
 
 // ImportPose.IsRecommended: both arms in a T-pose or an A-pose.
@@ -358,6 +395,7 @@ rig_body_detector_detect :: proc(character: ^Rig_Character, pose: Rig_Character_
 estimate_body :: proc(character: ^Rig_Character, a: ^Rig_Anatomy, body: [][3]f32, body_meshes: []Rig_Mesh_Part, bottom, top: f32) -> string {
 	center := a.symmetry_plane_x
 	h := rig_estimate_body_height(body_meshes, bottom, a.height)
+	a.open_collar = h > a.height
 	Center :: struct {
 		body:  [][3]f32,
 		min_y: f32,

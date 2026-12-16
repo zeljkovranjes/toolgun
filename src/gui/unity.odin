@@ -54,6 +54,7 @@ unity_open_window :: proc() {
 	s.started = true
 	s.browser.name = "unity"
 	s.presets = true
+	context.allocator = windows[.Unity].ctx.allocator
 	s.cursor = -1
 	if project := app.project.path; project != "" {
 		field_set(&s.output, project)
@@ -61,12 +62,13 @@ unity_open_window :: proc() {
 }
 
 unity_window_closed :: proc() {
-	browser_textures_free(&app.unity.browser)
+	import_release(&app.unity.workspace)
+	app.unity = {}
 }
 
 unity_busy :: proc() -> bool {
 	s := &app.unity
-	return jobs_collect(s.opening, s.thumbing, s.importing) || unity_shot_pending()
+	return jobs_busy(s.opening, s.thumbing, s.importing) || unity_shot_pending()
 }
 
 // The source opened, once read.

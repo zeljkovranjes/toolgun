@@ -98,6 +98,7 @@ ragdoll_open_window :: proc() {
 	s.started = true
 	s.hitboxes = true
 	s.selected = -1
+	context.allocator = windows[.Ragdoll].ctx.allocator
 	s.camera = CAMERA_DEFAULT
 	s.show = {.Mesh, .Shapes, .Joints}
 	field_set(&s.density, RAGDOLL_DENSITY_TEXT)
@@ -105,12 +106,20 @@ ragdoll_open_window :: proc() {
 }
 
 ragdoll_window_closed :: proc() {
+	s := &app.ragdoll
 	ragdoll_preview_free()
+	virtual.arena_destroy(&s.view.arena)
+	virtual.arena_destroy(&s.arena)
+	job_drop(&s.opening)
+	job_drop(&s.opened)
+	job_drop(&s.writing)
+	job_drop(&s.written)
+	s^ = {}
 }
 
 ragdoll_busy :: proc() -> bool {
 	s := &app.ragdoll
-	return jobs_collect(s.opening, s.writing) || ragdoll_shot_pending()
+	return jobs_busy(s.opening, s.writing) || ragdoll_shot_pending()
 }
 
 // The model shown, once read.
@@ -531,9 +540,6 @@ ragdoll_frame :: proc() {
 		ui.dropped = ""
 	}
 	switch {
-	case key_pressed(sdl.K_W, CTRL):
-		window_close(.Ragdoll)
-		return
 	case key_pressed(sdl.K_O, CTRL):
 		dialog_open_file(.Ragdoll_Model)
 	case key_pressed(sdl.K_C, CTRL + SHIFT):
@@ -1114,16 +1120,15 @@ slider :: proc(id: string, fraction: f32) -> (value: f32, changed: bool) {
 	t := ui.theme
 	eid := clay.ID(id)
 	focused := focusable(eid)
-	@(static) dragging: clay.ElementId
 	if ui.pressed && hovered(eid) {
-		dragging = eid
+		ui.slider_drag = eid
 		focus_on(eid)
 	}
 	if !ui.down {
-		dragging = {}
+		ui.slider_drag = {}
 	}
 	value = clamp(fraction, 0, 1)
-	if dragging == eid {
+	if ui.slider_drag == eid {
 		if data := clay.GetElementData(eid); data.found && data.boundingBox.width > 0 {
 			value = clamp((ui.pointer.x - data.boundingBox.x) / data.boundingBox.width, 0, 1)
 			changed = true

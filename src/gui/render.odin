@@ -51,6 +51,7 @@ clips: [dynamic]sdl.Rect
 
 // Draws a frame's render commands.
 render :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
+	context.allocator = windows[.Main].ctx.allocator
 	text_prepare(commands)
 	clear(&clips)
 	for i in 0 ..< commands.length {
@@ -100,6 +101,7 @@ render :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
 				_ = sdl.SetRenderClipRect(ui.renderer, nil)
 			}
 		case .Custom:
+			context.allocator = ui.ctx.allocator
 			if draw := (^Custom_Draw)(command.renderData.custom.customData); draw != nil {
 				switch d in draw^ {
 				case Glyph_Draw:
