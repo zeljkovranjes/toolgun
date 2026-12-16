@@ -594,11 +594,7 @@ read_meshes :: proc(d: ^Document, scene: ^model.Scene) {
 	mesh_list := array_of(d.root, "meshes")
 	skins := array_of(d.root, "skins")
 	meshes := make([dynamic]model.Mesh)
-	// Which scene meshes each node and each glTF mesh became, for VRM's
-	// expressions (VRM 1 binds name nodes, VRM 0 meshes).
-	of_node := make([]int, len(d.nodes), context.temp_allocator)
-	slice.fill(of_node, -1)
-	of_mesh := make([][dynamic]int, len(mesh_list), context.temp_allocator)
+	expressions := expression_source(d)
 	for node, i in d.nodes {
 		mesh_index := int(number_of(node, "mesh", -1))
 		if mesh_index < 0 || mesh_index >= len(mesh_list) {
@@ -613,16 +609,12 @@ read_meshes :: proc(d: ^Document, scene: ^model.Scene) {
 			if mesh.name == "" {
 				mesh.name = string_of(node, "name")
 			}
-			of_node[i] = len(meshes)
-			if cap(of_mesh[mesh_index]) == 0 {
-				of_mesh[mesh_index] = make([dynamic]int, context.temp_allocator)
-			}
-			append(&of_mesh[mesh_index], len(meshes))
+			add_expression_mesh(&expressions, i, mesh_index, len(meshes), len(mesh.morphs))
 			append(&meshes, mesh)
 		}
 	}
 	scene.meshes = meshes[:]
-	scene.expressions = read_expressions(d, scene.meshes, of_node, of_mesh)
+	scene.expressions = read_expressions(expressions)
 
 	materials := array_of(d.root, "materials")
 	textures := array_of(d.root, "textures")
@@ -674,20 +666,68 @@ read_meshes :: proc(d: ^Document, scene: ^model.Scene) {
 	}
 }
 
+// A glTF mesh can be instanced by several nodes. The scene reader keeps one
+// mesh per node, while the rigger makes a separate mesh of every primitive.
+@(private)
+Expression_Mesh :: struct {
+	index, morph_count: int,
+}
+
+@(private)
+Expression_Source :: struct {
+	vrm1:   json.Value,
+	vrm0:   json.Array,
+	meshes: [][dynamic]Expression_Mesh,
+}
+
+@(private)
+expression_source :: proc(d: ^Document) -> (source: Expression_Source) {
+	extensions := object_of(d.root, "extensions")
+	source.vrm1 = object_of(object_of(extensions, "VRMC_vrm"), "expressions")
+	if source.vrm1 != nil {
+		source.meshes = make([][dynamic]Expression_Mesh, len(d.nodes), context.temp_allocator)
+	} else {
+		source.vrm0 = array_of(object_of(object_of(extensions, "VRM"), "blendShapeMaster"), "blendShapeGroups")
+		if len(source.vrm0) > 0 {
+			source.meshes = make([][dynamic]Expression_Mesh, len(array_of(d.root, "meshes")), context.temp_allocator)
+		}
+	}
+	return
+}
+
+@(private)
+add_expression_mesh :: proc(source: ^Expression_Source, node, mesh, index, morph_count: int) {
+	if len(source.meshes) == 0 || morph_count == 0 {
+		return
+	}
+	id := source.vrm1 != nil ? node : mesh
+	if cap(source.meshes[id]) == 0 {
+		source.meshes[id] = make([dynamic]Expression_Mesh, context.temp_allocator)
+	}
+	append(&source.meshes[id], Expression_Mesh{index, morph_count})
+}
+
 // VRM's face poses: VRM 1's expressions (VRMC_vrm, preset then custom, weights
 // 0..1, binds by node) or VRM 0's blend shape groups (weights 0..100, binds by
 // mesh), each a sum of morph targets. A preset keeps its preset's name (aa,
 // blink, happy; VRM 0's a, blink, joy).
 @(private)
-read_expressions :: proc(d: ^Document, meshes: []model.Mesh, of_node: []int, of_mesh: [][dynamic]int) -> []model.Expression {
+read_expressions :: proc(source: Expression_Source) -> []model.Expression {
+	if len(source.meshes) == 0 {
+		return nil
+	}
 	list := make([dynamic]model.Expression)
-	extensions := object_of(d.root, "extensions")
-	bind_to :: proc(binds: ^[dynamic]model.Expression_Bind, meshes: []model.Mesh, mesh, morph: int, weight: f32) {
-		if mesh >= 0 && mesh < len(meshes) && morph >= 0 && morph < len(meshes[mesh].morphs) && weight != 0 {
-			append(binds, model.Expression_Bind{mesh, morph, weight})
+	bind_to :: proc(binds: ^[dynamic]model.Expression_Bind, meshes: [][dynamic]Expression_Mesh, id, morph: int, weight: f32) {
+		if id < 0 || id >= len(meshes) || morph < 0 || weight == 0 {
+			return
+		}
+		for mesh in meshes[id] {
+			if morph < mesh.morph_count {
+				append(binds, model.Expression_Bind{mesh.index, morph, weight})
+			}
 		}
 	}
-	if vrm1 := object_of(object_of(extensions, "VRMC_vrm"), "expressions"); vrm1 != nil {
+	if vrm1 := source.vrm1; vrm1 != nil {
 		for group in ([2]string{"preset", "custom"}) {
 			set, _ := object_of(vrm1, group).(json.Object)
 			keys := make([dynamic]string, 0, len(set), context.temp_allocator)
@@ -699,8 +739,7 @@ read_expressions :: proc(d: ^Document, meshes: []model.Mesh, of_node: []int, of_
 				binds := make([dynamic]model.Expression_Bind)
 				for b in array_of(set[key], "morphTargetBinds") {
 					node := int(number_of(b, "node", -1))
-					mesh := node >= 0 && node < len(of_node) ? of_node[node] : -1
-					bind_to(&binds, meshes, mesh, int(number_of(b, "index", -1)), f32(number_of(b, "weight", 1)))
+					bind_to(&binds, source.meshes, node, int(number_of(b, "index", -1)), f32(number_of(b, "weight", 1)))
 				}
 				if len(binds) > 0 {
 					append(&list, model.Expression{name = strings.clone(key), binds = binds[:]})
@@ -709,7 +748,7 @@ read_expressions :: proc(d: ^Document, meshes: []model.Mesh, of_node: []int, of_
 		}
 		return list[:]
 	}
-	for g in array_of(object_of(object_of(extensions, "VRM"), "blendShapeMaster"), "blendShapeGroups") {
+	for g in source.vrm0 {
 		name := string_of(g, "presetName")
 		if name == "" || name == "unknown" {
 			name = string_of(g, "name")
@@ -717,18 +756,24 @@ read_expressions :: proc(d: ^Document, meshes: []model.Mesh, of_node: []int, of_
 		binds := make([dynamic]model.Expression_Bind)
 		for b in array_of(g, "binds") {
 			gltf_mesh := int(number_of(b, "mesh", -1))
-			if gltf_mesh < 0 || gltf_mesh >= len(of_mesh) {
-				continue
-			}
-			for mesh in of_mesh[gltf_mesh] {
-				bind_to(&binds, meshes, mesh, int(number_of(b, "index", -1)), f32(number_of(b, "weight", 100)) / 100)
-			}
+			bind_to(&binds, source.meshes, gltf_mesh, int(number_of(b, "index", -1)), f32(number_of(b, "weight", 100)) / 100)
 		}
 		if len(binds) > 0 {
 			append(&list, model.Expression{name = name, binds = binds[:]})
 		}
 	}
 	return list[:]
+}
+
+// Blender, three.js and VRM exporters share the mesh.extras.targetNames convention.
+@(private)
+morph_name :: proc(names: json.Array, index: int) -> string {
+	if index < len(names) {
+		if name := string(names[index].(json.String) or_else ""); name != "" {
+			return name
+		}
+	}
+	return strings.concatenate({"morph_", int_text(index)})
 }
 
 @(private)
@@ -906,16 +951,10 @@ read_mesh :: proc(d: ^Document, mesh: json.Value, node: int, skin: json.Value) -
 	result.parts = parts[:]
 	result.bind_positions = bind_differs ? bind_positions[:] : nil
 	if len(morph_lists) > 0 {
-		// Names from the mesh's extras (the convention three.js, Blender and
-		// VRM exporters share), else the target's index.
 		names := array_of(object_of(mesh, "extras"), "targetNames")
 		result.morphs = make([]model.Morph, len(morph_lists))
 		for list, t in morph_lists {
-			name := t < len(names) ? string(names[t].(json.String) or_else "") : ""
-			if name == "" {
-				name = strings.concatenate({"morph_", int_text(t)})
-			}
-			result.morphs[t] = {name = name, deltas = list[:]}
+			result.morphs[t] = {name = morph_name(names, t), deltas = list[:]}
 		}
 	}
 	return result, true

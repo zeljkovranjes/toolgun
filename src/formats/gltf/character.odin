@@ -17,7 +17,7 @@ Exists :: proc(data: rawptr, uri: string) -> bool
 // Reads a character the way the humanoid-rigger library's GltfMeshImporter
 // does: every mesh node of the active scene in node order, each primitive a
 // part with its vertices in the node's world (skinned ones baked by their
-// joints' bind), morph targets at their default weights, metres to
+// joints' bind), named morphs with their defaults baked into the base, metres to
 // centimetres (glTF is already Y up, +Z forward), normals, UVs (through the
 // material's texture transform) and colours per triangle corner. Draco
 // primitives are decoded too.
@@ -91,6 +91,7 @@ read_character :: proc(data: []byte, name, source_path: string, loader: Loader, 
 	mesh_list := array_of(d.root, "meshes")
 	skin_list := array_of(d.root, "skins")
 	parts := make([dynamic]model.Corner_Mesh)
+	expressions := expression_source(&d)
 	bone_nodes := make([]bool, count, context.temp_allocator)
 	has_skin := false
 	for node_index in 0 ..< count {
@@ -107,6 +108,11 @@ read_character :: proc(data: []byte, name, source_path: string, loader: Loader, 
 			return {}, "Invalid glTF mesh index."
 		}
 		mesh := mesh_list[mesh_id]
+		names := array_of(object_of(mesh, "extras"), "targetNames")
+		default_weights := array_of(node, "weights")
+		if _, has := object_get(node, "weights"); !has {
+			default_weights = array_of(mesh, "weights")
+		}
 		primitive_index := 0
 		skin: []matrix[4, 4]f32
 		if skin_value, has := object_get(node, "skin"); has {
@@ -163,13 +169,22 @@ read_character :: proc(data: []byte, name, source_path: string, loader: Loader, 
 					return {}, "glTF Draco primitive does not decode."
 				}
 			}
-			attribute :: proc(d: ^Document, attributes: json.Value, semantic: string, components, length: int) -> (a: Accessor, present: bool, error: string) {
+			attribute :: proc(d: ^Document, attributes: json.Value, semantic: string, components, length: int, morph := false) -> (a: Accessor, present: bool, error: string) {
 				value, has := object_get(attributes, semantic)
 				if !has {
 					return {}, false, ""
 				}
 				ok: bool
-				a, ok = accessor(d, int(number(value)))
+				index := int(number(value))
+				a, ok = accessor(d, index)
+				// An unaffected primitive may declare an all-zero target:
+				// an accessor with neither a buffer view nor sparse values.
+				if morph && !ok && a.components == components && a.count == length {
+					acc := d.accessors[index]
+					if _, declared := object_get(acc, "bufferView"); !declared && object_of(acc, "sparse") == nil {
+						return {}, false, ""
+					}
+				}
 				if !ok || a.components != components {
 					return {}, false, strings.concatenate({"Invalid glTF accessor: ", semantic})
 				}
@@ -250,26 +265,28 @@ read_character :: proc(data: []byte, name, source_path: string, loader: Loader, 
 					return {}, "A skinned glTF mesh has no joint/weight attributes."
 				}
 			}
-			Morph :: struct {
-				position, normal:         Accessor,
-				has_position, has_normal: bool,
+			Target :: struct {
+				position, normal: Accessor,
+				weight:           f32,
 			}
 			targets := array_of(primitive, "targets")
-			morphs := make([]Morph, len(targets), context.temp_allocator)
+			streams := make([]Target, len(targets), context.temp_allocator)
+			morphs := make([]model.Morph, len(targets))
 			for t, k in targets {
-				if p, has := object_get(t, "POSITION"); has {
-					morphs[k].position, morphs[k].has_position = accessor(&d, int(number(p)))
+				stream := &streams[k]
+				if stream.position, _, error = attribute(&d, t, "POSITION", 3, length, morph = true); error != "" {
+					return
 				}
-				if n, has := object_get(t, "NORMAL"); has {
-					morphs[k].normal, morphs[k].has_normal = accessor(&d, int(number(n)))
+				if stream.normal, _, error = attribute(&d, t, "NORMAL", 3, length, morph = true); error != "" {
+					return
 				}
-				if morphs[k].has_position && morphs[k].position.count != length || morphs[k].has_normal && morphs[k].normal.count != length {
-					return {}, "Invalid glTF morph target count."
+				if k < len(default_weights) {
+					stream.weight = f32(number(default_weights[k]))
 				}
-			}
-			default_weights := array_of(node, "weights")
-			if _, has := object_get(node, "weights"); !has {
-				default_weights = array_of(mesh, "weights")
+				morphs[k] = {name = morph_name(names, k), deltas = make([][3]f32, length)}
+				if has_normals && stream.normal.count > 0 {
+					morphs[k].normal_deltas = make([][3]f32, length)
+				}
 			}
 			vertices := make([][3]f32, length)
 			vertex_normals: [][3]f32 = has_normals ? make([][3]f32, length, context.temp_allocator) : nil
@@ -278,18 +295,6 @@ read_character :: proc(data: []byte, name, source_path: string, loader: Loader, 
 				n: [3]f32
 				if has_normals {
 					n = {read_float(normals, v, 0), read_float(normals, v, 1), read_float(normals, v, 2)}
-				}
-				for morph, target in morphs {
-					weight := target < len(default_weights) ? f32(number(default_weights[target])) : 0
-					if weight == 0 {
-						continue
-					}
-					if morph.has_position {
-						p += [3]f32{read_float(morph.position, v, 0), read_float(morph.position, v, 1), read_float(morph.position, v, 2)} * weight
-					}
-					if morph.has_normal {
-						n += [3]f32{read_float(morph.normal, v, 0), read_float(morph.normal, v, 1), read_float(morph.normal, v, 2)} * weight
-					}
 				}
 				transform_matrix := worlds[node_index]
 				if skin != nil {
@@ -311,15 +316,39 @@ read_character :: proc(data: []byte, name, source_path: string, loader: Loader, 
 					}
 					transform_matrix = scaled(transform_matrix, 1 / total)
 				}
+				// The same skin blend carries a point and its displacements;
+				// only the point takes the translation. Keep full deltas even
+				// for targets whose weight is zero in the imported pose.
+				for &stream, k in streams {
+					if stream.position.count > 0 {
+						delta := vector3(stream.position, v, false)
+						morphs[k].deltas[v] = net_transform(delta, transform_matrix, translate = false) * 100
+						if stream.weight != 0 {
+							p += delta * stream.weight
+						}
+					}
+					if stream.normal.count > 0 && stream.weight != 0 {
+						n += vector3(stream.normal, v, false) * stream.weight
+					}
+				}
 				vertices[v] = net_transform(p, transform_matrix) * 100
 				if has_normals {
 					if linalg.determinant(transform_matrix) == 0 {
 						return {}, "Singular glTF mesh/skin transform."
 					}
 					// TransformNormal(n, Transpose(Invert(m))) with row vectors is Invert(m) times the column n.
-					normal := (linalg.inverse(transform_matrix) * [4]f32{n.x, n.y, n.z, 0}).xyz
+					inverse := linalg.inverse(transform_matrix)
+					normal := (inverse * [4]f32{n.x, n.y, n.z, 0}).xyz
 					length_sq := linalg.dot(normal, normal)
-					vertex_normals[v] = length_sq > 1e-12 ? normal / math.sqrt(length_sq) : {}
+					// Scale deltas by the base normal's length too, so adding
+					// them before normalization preserves the authored blend.
+					size := length_sq > 1e-12 ? math.sqrt(length_sq) : 1
+					vertex_normals[v] = length_sq > 1e-12 ? normal / size : {}
+					for &morph, k in morphs {
+						if len(morph.normal_deltas) > 0 {
+							morph.normal_deltas[v] = upper3(inverse) * vector3(streams[k].normal, v, false) / size
+						}
+					}
 				}
 			}
 			indices: []i32
@@ -382,6 +411,7 @@ read_character :: proc(data: []byte, name, source_path: string, loader: Loader, 
 			part := model.Corner_Mesh {
 				name      = part_name,
 				vertices  = vertices,
+				morphs    = morphs,
 				triangles = triangles,
 				kind      = model.classify_mesh(part_name),
 			}
@@ -410,6 +440,7 @@ read_character :: proc(data: []byte, name, source_path: string, loader: Loader, 
 			}
 			part.triangle_materials = make([]i32, corners / 3)
 			slice.fill(part.triangle_materials, i32(mat))
+			add_expression_mesh(&expressions, node_index, mesh_id, len(parts), len(morphs))
 			append(&parts, part)
 		}
 	}
@@ -464,6 +495,7 @@ read_character :: proc(data: []byte, name, source_path: string, loader: Loader, 
 	c.source_unit_cm = 100
 	c.source_up_axis = 1
 	c.meshes = parts[:]
+	c.expressions = read_expressions(expressions)
 	c.materials = materials[:]
 	c.embedded_textures = embedded[:]
 	c.existing_bones = bones
@@ -552,12 +584,12 @@ net_mul :: proc "contextless" (a, b: matrix[4, 4]f32) -> (out: matrix[4, 4]f32) 
 // Vector3.Transform(p, m) as .NET 10 computes it: X * p.x, fused
 // multiply-adds for Y and Z, then + W.
 @(private = "file")
-net_transform :: proc "contextless" (p: [3]f32, m: matrix[4, 4]f32) -> (out: [3]f32) {
+net_transform :: proc "contextless" (p: [3]f32, m: matrix[4, 4]f32, translate := true) -> (out: [3]f32) {
 	for c in 0 ..< 3 {
 		x := m[0, c] * p.x
 		x = intrinsics.fused_mul_add(m[1, c], p.y, x)
 		x = intrinsics.fused_mul_add(m[2, c], p.z, x)
-		out[c] = x + m[3, c]
+		out[c] = translate ? x + m[3, c] : x
 	}
 	return
 }

@@ -244,6 +244,9 @@ rig_export_gltf :: proc(character: ^Rig_Character, rig: ^Rig_Generated, buffer_n
 	}
 	inverse_accessor := floats(&w, inverse, 16, "MAT4")
 
+	Target :: struct {
+		position, normal: int,
+	}
 	Primitive :: struct {
 		attributes: [dynamic]struct {
 			name:     string,
@@ -251,6 +254,7 @@ rig_export_gltf :: proc(character: ^Rig_Character, rig: ^Rig_Generated, buffer_n
 		},
 		indices:    int,
 		material:   int,
+		targets:    []Target,
 	}
 	Mesh :: struct {
 		name:       string,
@@ -304,6 +308,24 @@ rig_export_gltf :: proc(character: ^Rig_Character, rig: ^Rig_Generated, buffer_n
 				positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2] = v.x, v.y, v.z
 			}
 			append(&p.attributes, {"POSITION", floats(&w, positions, 3, "VEC3", true)})
+			// A seam or material split duplicates the control point in the
+			// primitive. Gather each target in exactly the same corner order,
+			// reusing the buffer already copied into the POSITION view.
+			p.targets = make([]Target, len(part.morphs))
+			for morph, k in part.morphs {
+				for c, i in corners {
+					delta := morph.deltas[c.vertex] / 100
+					positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2] = delta.x, delta.y, delta.z
+				}
+				p.targets[k] = {position = floats(&w, positions, 3, "VEC3", true), normal = -1}
+				if len(part.corner_normals) > 0 && len(morph.normal_deltas) > 0 {
+					for c, i in corners {
+						delta := morph.normal_deltas[c.vertex]
+						positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2] = delta.x, delta.y, delta.z
+					}
+					p.targets[k].normal = floats(&w, positions, 3, "VEC3")
+				}
+			}
 			if len(part.corner_normals) > 0 {
 				values := make([]f32, len(corners) * 3)
 				for c, i in corners {
@@ -486,10 +508,24 @@ rig_export_gltf :: proc(character: ^Rig_Character, rig: ^Rig_Generated, buffer_n
 	close(&j, ']')
 	key(&j, "meshes")
 	open(&j, '[')
-	for m in meshes {
+	for m, k in meshes {
 		comma(&j)
 		open(&j, '{')
 		key_str(&j, "name", m.name)
+		// Defaults are already in the imported base pose. Omit weights
+		// (zero in glTF) so readers don't apply them a second time.
+		if morphs := character.meshes[mesh_parts[k]].morphs; len(morphs) > 0 {
+			key(&j, "extras")
+			open(&j, '{')
+			key(&j, "targetNames")
+			open(&j, '[')
+			for morph in morphs {
+				comma(&j)
+				quoted(&j, morph.name)
+			}
+			close(&j, ']')
+			close(&j, '}')
+		}
 		key(&j, "primitives")
 		open(&j, '[')
 		for p in m.primitives {
@@ -501,6 +537,20 @@ rig_export_gltf :: proc(character: ^Rig_Character, rig: ^Rig_Generated, buffer_n
 				key_int(&j, a.name, a.accessor)
 			}
 			close(&j, '}')
+			if len(p.targets) > 0 {
+				key(&j, "targets")
+				open(&j, '[')
+				for target in p.targets {
+					comma(&j)
+					open(&j, '{')
+					key_int(&j, "POSITION", target.position)
+					if target.normal >= 0 {
+						key_int(&j, "NORMAL", target.normal)
+					}
+					close(&j, '}')
+				}
+				close(&j, ']')
+			}
 			key_int(&j, "indices", p.indices)
 			key_int(&j, "mode", 4)
 			if p.material >= 0 {

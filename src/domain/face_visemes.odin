@@ -6,7 +6,10 @@
 // from ARKit's or VRM's mouth shapes by recipe.
 package domain
 
+import "core:slice"
 import "core:strings"
+
+import "../formats/vmdl"
 
 // s&box's viseme order (Sandbox.Visemes.MorphNameArray).
 FACE_VISEMES := [15]string{"viseme_sil", "viseme_PP", "viseme_FF", "viseme_TH", "viseme_DD", "viseme_KK", "viseme_CH", "viseme_SS", "viseme_NN", "viseme_RR", "viseme_AA", "viseme_E", "viseme_I", "viseme_O", "viseme_U"}
@@ -167,6 +170,121 @@ face_convention :: proc(names: []string, has_citizen_frames: bool) -> Face_Conve
 		return .VRM
 	}
 	return .Unknown
+}
+
+// The resource compiler generates a flex rule from every delta state. A
+// dotted name parses in DMX but not on the left of that rule. Keep legal
+// names first, and resolve collisions once for the whole model and its poses.
+// Only the export-local frame weights may be changed in place.
+face_export_meshes :: proc(meshes: []Mesh, frames: []vmdl.Morph_Frame) -> []Mesh {
+	context.allocator = context.temp_allocator
+	taken, unsafe := make([dynamic]string), make([dynamic]string)
+	for mesh in meshes {
+		for m in mesh.morphs {
+			if m.name != "" && !(m.name[0] >= '0' && m.name[0] <= '9') && vmdl.compiled_node_name(m.name) == m.name {
+				append(&taken, m.name)
+			} else {
+				append(&unsafe, m.name)
+			}
+		}
+	}
+	if len(unsafe) == 0 {
+		return meshes
+	}
+	names := make(map[string]string, len(unsafe))
+	for raw in unsafe {
+		if raw in names {
+			continue
+		}
+		base := vmdl.compiled_node_name(raw)
+		if base == "" || base[0] >= '0' && base[0] <= '9' {
+			base = strings.concatenate({"morph_", base})
+		}
+		name, _ := unique_name(base, taken[:])
+		names[raw] = name
+		append(&taken, name)
+	}
+	out := slice.clone(meshes)
+	for &mesh in out {
+		copied := false
+		for m, i in mesh.morphs {
+			if name, ok := names[m.name]; ok {
+				if !copied {
+					mesh.morphs = slice.clone(mesh.morphs)
+					copied = true
+				}
+				mesh.morphs[i].name = name
+			}
+		}
+	}
+	for frame in frames {
+		for &w in frame.weights {
+			if name, ok := names[w.morph]; ok {
+				w.morph = name
+			}
+		}
+	}
+	return out
+}
+
+// DMX controls are shared by name across meshes. Preserve authored expression
+// weights as poses, and resolve speech recipes down to those same controls.
+model_face_frames :: proc(meshes: []Mesh, expressions: []Expression, allocator := context.temp_allocator) -> []vmdl.Morph_Frame {
+	context.allocator = allocator
+	names := make([dynamic]string, context.temp_allocator)
+	for mesh in meshes {
+		for morph in mesh.morphs {
+			append(&names, morph.name)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	poses := make([dynamic]vmdl.Morph_Frame, 0, len(expressions) + len(FACE_VISEMES))
+	for expression in expressions {
+		weights := make([dynamic]vmdl.Morph_Weight, 0, len(expression.binds))
+		for b in expression.binds {
+			name := meshes[b.mesh].morphs[b.morph].name
+			duplicate := false
+			for &w in weights {
+				if w.morph == name {
+					w.weight = max(w.weight, b.weight)
+					duplicate = true
+					break
+				}
+			}
+			if !duplicate {
+				append(&weights, vmdl.Morph_Weight{name, b.weight})
+			}
+		}
+		if len(weights) > 0 {
+			append(&poses, vmdl.Morph_Frame{name = expression.name, weights = weights[:]})
+			append(&names, expression.name)
+		}
+	}
+	speech, _ := face_visemes(names[:], nil, context.temp_allocator)
+	authored := poses[:]
+	viseme: for v in speech {
+		for pose in authored {
+			if strings.equal_fold(pose.name, v.name) {
+				continue viseme
+			}
+		}
+		weights := make([dynamic]vmdl.Morph_Weight, 0, len(v.weights))
+		shape: for w in v.weights {
+			for pose in authored {
+				if pose.name == w.shape {
+					for bind in pose.weights {
+						append(&weights, vmdl.Morph_Weight{bind.morph, bind.weight * w.weight})
+					}
+					continue shape
+				}
+			}
+			append(&weights, vmdl.Morph_Weight{w.shape, w.weight})
+		}
+		append(&poses, vmdl.Morph_Frame{name = v.name, note = v.note, weights = weights[:]})
+	}
+	return poses[:]
 }
 
 // The visemes for the transferred shapes (by their names), from the

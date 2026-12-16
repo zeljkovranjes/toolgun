@@ -157,6 +157,7 @@ read_character :: proc(data: []byte, name, source_path: string, allocator := con
 				source_colors[k] = components
 			}
 		}
+		shapes, shape_normals := read_blend_shapes(&s, g, point_count)
 		// The models instancing this geometry, or none.
 		instances := make([dynamic]int, 0, 1, context.temp_allocator)
 		for connection in s.connections {
@@ -187,10 +188,36 @@ read_character :: proc(data: []byte, name, source_path: string, allocator := con
 			}
 			normal_matrix := linalg.transpose(linalg.inverse(matrix_))
 			normals: [][3]f32 = normal_channel.present ? make([][3]f32, n) : nil
+			normal_lengths := shape_normals && normal_channel.present ? make([]f32, point_count, context.temp_allocator) : nil
 			for &normal, k in normals {
 				m := direction(axes, (normal_matrix * [4]f32{source_normals[k].x, source_normals[k].y, source_normals[k].z, 0}).xyz)
 				length_sq := linalg.dot(m, m)
-				normal = length_sq > 1e-12 ? m / linalg.sqrt(length_sq) : {}
+				length := length_sq > 1e-12 ? linalg.sqrt(length_sq) : 0
+				normal = length > 0 ? m / length : {}
+				if normal_lengths != nil && normal_lengths[indices[k]] == 0 {
+					normal_lengths[indices[k]] = length
+				}
+			}
+			morphs := make([]model.Morph, len(shapes))
+			for shape, i in shapes {
+				morph := &morphs[i]
+				morph.name = shape.name
+				morph.deltas = make([][3]f32, point_count)
+				if shape.normals.count > 0 {
+					morph.normal_deltas = make([][3]f32, point_count)
+				}
+				for row in 0 ..< shape.count {
+					point, d, dn := shape_offset(shape, row)
+					if point < 0 || point >= point_count {
+						return {}, "Invalid FBX shape vertex."
+					}
+					morph.deltas[point] = direction(axes, (matrix_ * d).xyz) * unit_cm
+					if dn != {} {
+						turn := direction(axes, (normal_matrix * dn).xyz)
+						length := normal_lengths != nil ? normal_lengths[point] : 0
+						morph.normal_deltas[point] = length > 0 ? turn / length : turn
+					}
+				}
 			}
 			triangles := make([]i32, n)
 			copy(triangles, indices[:])
@@ -239,6 +266,7 @@ read_character :: proc(data: []byte, name, source_path: string, allocator := con
 			append(&parts, model.Corner_Mesh {
 				name = part_name,
 				vertices = vertices,
+				morphs = morphs,
 				triangles = triangles,
 				kind = model.classify_mesh(part_name),
 				corner_normals = normals,

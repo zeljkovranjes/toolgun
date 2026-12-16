@@ -242,6 +242,97 @@ rig_match_height_scales_bind_and_mesh_without_resizing_the_wizard :: proc(t: ^te
 }
 
 @(test)
+rigged_morphs_follow_seams_height_and_vertex_reordering :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	character, rig := tube()
+	m := &character.meshes[0]
+	tip := len(m.vertices) - 1
+	for &uv, i in m.corner_uvs {
+		uv.x = f32(i) / 1024
+	}
+	shift, turn := [3]f32{.254, -.508, 1.27}, [3]f32{0, .125, 0}
+	positions := make([][3]f32, len(m.vertices))
+	normals := make([][3]f32, len(m.vertices))
+	positions[tip], normals[tip] = shift, turn
+	m.morphs = {
+		{name = "face.mouth", deltas = positions, normal_deltas = normals},
+		{name = "face_mouth", deltas = make([][3]f32, len(m.vertices))},
+	}
+	character.expressions = {{name = "happy", binds = {{0, 0, .75}}}}
+	reference := domain.Rig_Reference_Armature{
+		height_cm = 80, model_scale = 1,
+		model_doc = `{ rootNode = { _class = "RootNode" children = [
+			{ _class = "AnimationList" children = [ { _class = "AnimFile" name = "idle" } ] },
+			{ _class = "GameDataList" children = [] }
+		] } }`,
+	}
+	rig.profile.reference = &reference
+	for optimize in ([]bool{false, true}) {
+		c, r := character^, rig^
+		if optimize {
+			c, r = domain.rig_meshopt(character, rig)
+		}
+		scaled, skin, problem := domain.rig_match_height(&c, &r, optimize)
+		if !testing.expect_value(t, problem, "") {
+			return
+		}
+		reference.bones = skin.bones
+		data, doc, err := domain.rig_export_vmdl("tube.dmx", &scaled, &skin, nil)
+		if !testing.expect_value(t, err, "") {
+			return
+		}
+		scene, read_error := dmx.read(data)
+		if !testing.expect_value(t, read_error, "") || !testing.expect_value(t, len(scene.meshes), 1) {
+			return
+		}
+		mesh := scene.meshes[0]
+		if !testing.expect_value(t, len(mesh.morphs), 2) {
+			return
+		}
+		morph := mesh.morphs[0]
+		testing.expect_value(t, morph.name, "face_mouth_2")
+		testing.expect_value(t, mesh.morphs[1].name, "face_mouth")
+		testing.expect_value(t, m.morphs[0].name, "face.mouth")
+		if !testing.expect_value(t, len(morph.normal_deltas), len(mesh.positions)) {
+			return
+		}
+		moved := 0
+		for p, i in mesh.positions {
+			if domain.rig_distance(p, m.vertices[tip] * .5 / 2.54) < .0001 {
+				moved += 1
+				testing.expect(t, domain.rig_distance(morph.deltas[i], shift * .5 / 2.54) < .00001)
+				testing.expect_value(t, morph.normal_deltas[i], turn)
+			} else {
+				testing.expect_value(t, morph.deltas[i], [3]f32{})
+			}
+		}
+		testing.expect(t, moved > 1, "the UV seam must move on both sides")
+		testing.expect_value(t, positions[tip], shift)
+		root, parse_error := kv3.parse(doc)
+		testing.expect_value(t, parse_error, "")
+		idle, expression := false, false
+		for list in kv3.get_array(kv3.get(root, "rootNode"), "children") {
+			if kv3.get_string(list, "_class") != "AnimationList" {
+				continue
+			}
+			for node in kv3.get_array(list, "children") {
+				idle ||= kv3.get_string(node, "name") == "idle"
+				if kv3.get_string(node, "name") == "happy" {
+					weights := kv3.get_array(node, "morph_weights")
+					expression = len(weights) == 1 && kv3.get_string(weights[0], "morph") == morph.name && kv3.get_number(weights[0], "weight", 0) == .75
+				}
+			}
+		}
+		testing.expect(t, idle && expression, "the reference clip and weighted facial pose must coexist")
+	}
+	m.morphs[0].deltas = positions[:tip]
+	testing.expect(t, domain.rig_character_validate(character) != "", "a missing control point must not reach the exporters")
+}
+
+@(test)
 meshopt_preserves_seams_translucent_order_and_skin :: proc(t: ^testing.T) {
 	arena: virtual.Arena
 	_ = virtual.arena_init_growing(&arena)

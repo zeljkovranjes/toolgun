@@ -146,6 +146,21 @@ rig_plinth_separate :: proc(character: ^Rig_Character) -> (taken: int, plinth_me
 	if taken == 0 {
 		return
 	}
+	if len(character.expressions) > 0 {
+		// Each split inserts its base immediately after the original part.
+		// Both parts use the same named controller, so bind it just once.
+		indices := make([dynamic]int, 0, len(character.meshes), context.temp_allocator)
+		for base, i in flags {
+			if !base {
+				append(&indices, i)
+			}
+		}
+		for expression in character.expressions {
+			for &bind in expression.binds {
+				bind.mesh = indices[bind.mesh]
+			}
+		}
+	}
 	character.meshes = meshes[:]
 	return taken, flags[:]
 }
@@ -208,6 +223,7 @@ split_mesh :: proc(m: Rig_Mesh_Part, take: []bool) -> (kept, taken: Rig_Mesh_Par
 			at += 1
 		}
 		out.vertices = vertices[:]
+		out.morphs = remap_morphs(m.morphs, index, len(vertices))
 		return out
 	}
 	return part(m, take, false), part(m, take, true)

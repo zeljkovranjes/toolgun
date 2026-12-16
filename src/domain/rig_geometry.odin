@@ -371,9 +371,18 @@ rig_match_height :: proc(character: ^Rig_Character, rig: ^Rig_Generated, owns_ve
 	for &mesh in out.meshes {
 		if !owns_vertices {
 			mesh.vertices = slice.clone(mesh.vertices)
+			mesh.morphs = slice.clone(mesh.morphs)
 		}
 		for &p in mesh.vertices {
 			p *= factor
+		}
+		for &morph in mesh.morphs {
+			if !owns_vertices {
+				morph.deltas = slice.clone(morph.deltas)
+			}
+			for &d in morph.deltas {
+				d *= factor
+			}
 		}
 	}
 	skin.bones = slice.clone(rig.bones)
@@ -398,6 +407,21 @@ rig_character_validate :: proc(c: ^Rig_Character) -> string {
 		for v in m.vertices {
 			if !rig_finite(v) {
 				return "The mesh contains non-finite coordinates."
+			}
+		}
+		for morph in m.morphs {
+			if len(morph.deltas) != len(m.vertices) || len(morph.normal_deltas) != 0 && len(morph.normal_deltas) != len(m.vertices) {
+				return "Morph data does not match the mesh's vertex count."
+			}
+			for d in morph.deltas {
+				if !rig_finite(d) {
+					return "A morph contains non-finite coordinates."
+				}
+			}
+			for d in morph.normal_deltas {
+				if !rig_finite(d) {
+					return "A morph contains non-finite normals."
+				}
 			}
 		}
 		if len(m.triangles) % 3 != 0 {

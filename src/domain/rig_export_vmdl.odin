@@ -182,6 +182,25 @@ rig_export_vmdl :: proc(mesh_path: string, character: ^Rig_Character, rig: ^Rig_
 				out.weights[i][j] = w.weight
 			}
 		}
+		// A split at a seam duplicates the control point's motion too.
+		if len(m.morphs) > 0 {
+			out.morphs = make([]model.Morph, len(m.morphs), context.temp_allocator)
+			for morph, j in m.morphs {
+				dst := &out.morphs[j]
+				dst.name = morph.name
+				dst.deltas = make([][3]f32, count, context.temp_allocator)
+				if len(morph.normal_deltas) > 0 {
+					dst.normal_deltas = make([][3]f32, count, context.temp_allocator)
+				}
+				for i in 0 ..< count {
+					v := corners ? int(m.triangles[sources[i]]) : i
+					dst.deltas[i] = morph.deltas[v] / INCH
+					if dst.normal_deltas != nil {
+						dst.normal_deltas[i] = morph.normal_deltas[v]
+					}
+				}
+			}
+		}
 		// Face sets by material, in the order materials first appear.
 		triangle_count := len(m.triangles) / 3
 		groups := make([dynamic]i32, 0, 4, context.temp_allocator)
@@ -228,7 +247,9 @@ rig_export_vmdl :: proc(mesh_path: string, character: ^Rig_Character, rig: ^Rig_
 		part_names[i], _ = unique_name(node, part_names[:i], context.temp_allocator)
 		mesh.name = part_names[i]
 	}
-	doc, error = rig_model_doc(mesh_path, rig, part_names, remaps, allocator)
+	frames := model_face_frames(meshes, character.expressions)
+	meshes = face_export_meshes(meshes, frames)
+	doc, error = rig_model_doc(mesh_path, rig, part_names, remaps, frames, allocator)
 	if error != "" {
 		return nil, "", error
 	}
@@ -280,7 +301,7 @@ number_value :: proc(v: f64) -> kv3.Value {
 // ModelDocExporter.Write: the ModelDoc for the DMX at mesh_path (relative to
 // Assets), then the reference's rig settings (ReferenceModelDoc.Apply).
 @(private = "file")
-rig_model_doc :: proc(mesh_path: string, rig: ^Rig_Generated, part_names: []string, remaps: []vmdl.Material_Remap, allocator := context.allocator) -> (text: string, error: string) {
+rig_model_doc :: proc(mesh_path: string, rig: ^Rig_Generated, part_names: []string, remaps: []vmdl.Material_Remap, frames: []vmdl.Morph_Frame, allocator := context.allocator) -> (text: string, error: string) {
 	path, _ := strings.replace_all(mesh_path, "\\", "/", allocator)
 	scale: f64 = 1
 	if rig.profile.reference != nil {
@@ -305,7 +326,66 @@ rig_model_doc :: proc(mesh_path: string, rig: ^Rig_Generated, part_names: []stri
 	if error != "" {
 		return "", error
 	}
+	if len(frames) > 0 {
+		rig_add_face_frames(root_node(&root), frames)
+	}
 	return kv3.serialize(RIG_MODELDOC_HEADER, root, allocator)
+}
+
+// Merge after applying the reference: it can replace the entire animation
+// list. Keep its clips, but the character owns its facial poses.
+@(private = "file")
+rig_add_face_frames :: proc(root: ^kv3.Value, frames: []vmdl.Morph_Frame) {
+	context.allocator = context.temp_allocator
+	children := children_of(root)
+	animations := -1
+	game_data := -1
+	for item, i in children^ {
+		switch class_of(item) {
+		case "AnimationList":
+			animations = i
+		case "GameDataList":
+			game_data = i
+		}
+	}
+	if animations < 0 {
+		animations = len(children^)
+		children^ = kv3.appended(children^, object(member("_class", "AnimationList"), member("children", kv3.Array{})))
+	}
+	list := &children[animations]
+	old := kv3.get_array(list^, "children")
+	items := make([dynamic]kv3.Value, 0, len(old) + len(frames))
+	append(&items, ..old)
+	for f in frames {
+		weights := make(kv3.Array, len(f.weights))
+		for w, i in f.weights {
+			weights[i] = object(member("morph", w.morph), member("weight", f64(w.weight)))
+		}
+		pose := object(member("_class", "MorphFrame"), member("name", f.name), member("morph_weights", weights))
+		found := false
+		for &item in items {
+			if strings.equal_fold(kv3.get_string(item, "name"), f.name) {
+				if class_of(item) == "MorphFrame" {
+					item = pose
+				}
+				found = true
+				break
+			}
+		}
+		if !found {
+			append(&items, pose)
+		}
+	}
+	set_member(list, "children", kv3.Array(items[:]))
+	// ModelDoc needs another game key to emit morph_frames for lipsync.
+	if game_data < 0 || len(kv3.get_array(children[game_data], "children")) == 0 {
+		data := object(member("_class", "GenericGameData"), member("game_class", "nav_data"), member("game_keys", object(member("nav_attribute_avoid", false))))
+		if game_data < 0 {
+			children^ = kv3.appended(children^, object(member("_class", "GameDataList"), member("children", array(data))))
+		} else {
+			set_member(&children[game_data], "children", array(data))
+		}
+	}
 }
 
 // ---- the reference's settings (ReferenceModelDoc) ------------------------------------------

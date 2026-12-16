@@ -1976,6 +1976,18 @@ save_step :: proc() {
 				}
 			}
 		}
+		if s.wizard != nil {
+			for mesh in s.wizard.character.meshes {
+				if len(mesh.morphs) > 0 {
+					if .Obj in s.formats {
+						label("OBJ cannot store morphs. Use VMDL, FBX, glTF or GLB to keep them.", t.warning, SIZE_SMALL)
+					} else {
+						muted("Morph targets are preserved on export.", SIZE_SMALL)
+					}
+					break
+				}
+			}
+		}
 		if at == .Formats {
 			field_problem(problem)
 		}

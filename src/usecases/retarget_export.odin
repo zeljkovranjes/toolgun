@@ -278,7 +278,9 @@ retarget_export :: proc(s: Services, source_path, vmdl_path: string, options: Ex
 	if write_error := write_materials(s, source, materials); write_error != "" {
 		return result, write_error
 	}
-	if !write_bytes(s, mesh_file, dmx.write_model(skeleton, source.meshes, materials.names, stem, allocator = context.temp_allocator, unassigned = materials.unassigned)) {
+	frames := domain.model_face_frames(source.meshes, source.expressions)
+	meshes := domain.face_export_meshes(source.meshes, frames)
+	if !write_bytes(s, mesh_file, dmx.write_model(skeleton, meshes, materials.names, stem, allocator = context.temp_allocator, unassigned = materials.unassigned)) {
 		return result, fmt.aprintf("cannot write %s", mesh_file)
 	}
 	// Each clip's frames live in a scratch arena, emptied after it is written.
@@ -345,6 +347,7 @@ retarget_export :: proc(s: Services, source_path, vmdl_path: string, options: Ex
 		remaps     = materials.remaps,
 		animations = entries[:],
 		root_bone  = root_bone,
+		morph_frames = frames,
 	})
 	if !write_bytes(s, out, transmute([]byte)text) {
 		return result, fmt.aprintf("cannot write %s", out)
