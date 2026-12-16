@@ -127,6 +127,7 @@ Retarget_State :: struct {
 	// The pipeline's options and the revision the preview follows.
 	options:      domain.Retarget_Options,
 	options_version: int,
+	adjust:       Bone_Editor,
 	// The proportion trick the Source engine way: Convert references the
 	// source model's animations instead of copying them.
 	source_proportions: bool,
@@ -657,6 +658,8 @@ rig_show :: proc(rig: ^Retarget_Rig, job: ^Job) {
 	if rig == &app.retarget.rigs[.Source] {
 		app.retarget.clip_pages[.Source] = max(0, rig.clip) / CLIPS_PER_PAGE
 		app.retarget.clip_pages[.Planned] = 0
+	} else {
+		app.retarget.adjust = {}
 	}
 	app.retarget.selected_role, app.retarget.picker_role = -1, -1
 	view_build(&rig.view, &job.source)
@@ -1881,6 +1884,11 @@ convert_start :: proc() {
 		variants       = output_variants(job),
 	}
 	extras_finish_request(&request)
+	if len(s.adjust.changes) > 0 {
+		finish, _ := request.finish.?
+		finish.adjustments = adjustment_snapshot(job)
+		request.finish = finish
+	}
 	switch s.output_mode {
 	case .New_File:
 		path, _ := output_vmdl_path()

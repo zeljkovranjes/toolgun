@@ -502,20 +502,18 @@ view_pose :: proc(rig: ^Retarget_Rig) {
 		}
 		view.posed, view.pose_clip = false, nil
 		view.pose_version += 1
-		if len(source.standing.bones) == len(bones) {
-			for bone, i in source.standing.bones {
-				view.local[i] = bone.rest
-			}
-			pose_world(view, bones)
-			view_skin(view)
-			return
-		}
-		for bone, i in bones {
+		standing := len(source.standing.bones) == len(bones)
+		for bone, i in (standing ? source.standing.bones : bones) {
 			view.local[i] = bone.rest
 		}
+		apply_adjustments(rig)
 		pose_world(view, bones)
-		copy(view.positions, view.rest_positions)
-		copy(view.normals, view.rest_normals)
+		if standing || rig == &app.retarget.rigs[.Target] && len(app.retarget.adjust.changes) > 0 {
+			view_skin(view)
+		} else {
+			copy(view.positions, view.rest_positions)
+			copy(view.normals, view.rest_normals)
+		}
 		return
 	}
 	duration := clip_duration(clip)
@@ -535,6 +533,11 @@ view_pose :: proc(rig: ^Retarget_Rig) {
 	view.posed, view.pose_clip, view.pose_trims, view.pose_time, view.pose_contact = true, made_by, trims, rig.time, contact
 	view.pose_version += 1
 	domain.clip_pose(clip^, rig.time, view.local)
+	// A mirrored variant has already had its corrections baked before
+	// reflection. The ordinary path touches only the joints being edited.
+	if trims == 0 {
+		apply_adjustments(rig)
+	}
 	pose_world(view, bones)
 	view_skin(view)
 	if contact {
@@ -658,6 +661,7 @@ Shown_Clip :: struct {
 	edits:   [dynamic]domain.Frame_Range,
 	mirror:  bool,
 	mapping: int,
+	adjustment_revision: int,
 	clip:    domain.Clip,
 	version: int,
 }
@@ -695,7 +699,8 @@ shown_clip :: proc(rig: ^Retarget_Rig) -> (clip: ^domain.Clip, version: int) {
 	}
 	t := &shown[target ? .Target : .Source]
 	from := target ? target_job() : rig.clip_job
-	if t.from != from || !slice.equal(t.edits[:], trims) || t.mirror != edits.mirror || (edits.mirror && t.mapping != rig.version) {
+	revision := target ? s.adjust.revision : 0
+	if t.from != from || !slice.equal(t.edits[:], trims) || t.mirror != edits.mirror || (edits.mirror && t.mapping != rig.version) || t.adjustment_revision != revision {
 		if t.ready {
 			virtual.arena_free_all(&t.arena)
 		} else {
@@ -710,10 +715,18 @@ shown_clip :: proc(rig: ^Retarget_Rig) -> (clip: ^domain.Clip, version: int) {
 			}
 		}
 		if source := rig_source(rig); edits.mirror && source != nil && t.clip.bone_count == len(source.skeleton.bones) {
+			if target && len(s.adjust.changes) > 0 {
+				t.clip.rotations = make([]quaternion128, len(clip.rotations), allocator)
+				copy(t.clip.rotations, clip.rotations)
+				for edit in s.adjust.changes {
+					domain.adjust_clip(source.skeleton, t.clip, {edit.turn})
+				}
+			}
 			twins, plane := domain.mirror_twins(source.skeleton, rig.mapping, rig.profile, allocator)
 			t.clip = domain.mirror_clip(source.skeleton, t.clip, twins, plane, allocator)
 		}
 		t.from, t.mirror, t.mapping = from, edits.mirror, rig.version
+		t.adjustment_revision = revision
 		clear(&t.edits)
 		append(&t.edits, ..trims)
 		t.version += 1
@@ -842,9 +855,9 @@ retarget_center :: proc() {
 		// Side by side, the pane under the pointer takes the input and is the
 		// side the mapping table shows.
 		sides := both ? []Retarget_Side{.Source, .Target} : []Retarget_Side{s.side}
-		if both && !camera.dragging && hovered(clay.ID("retarget-canvas", u32(Retarget_Side.Target))) {
+		if both && !camera.dragging && !s.adjust.drag.active && hovered(clay.ID("retarget-canvas", u32(Retarget_Side.Target))) {
 			s.side = .Target
-		} else if both && !camera.dragging && hovered(clay.ID("retarget-canvas", u32(Retarget_Side.Source))) {
+		} else if both && !camera.dragging && !s.adjust.drag.active && hovered(clay.ID("retarget-canvas", u32(Retarget_Side.Source))) {
 			s.side = .Source
 		}
 		// The clip editor draws the preview while it is open.
@@ -940,6 +953,10 @@ preview_input :: proc(rig: ^Retarget_Rig, canvas: clay.ElementId) {
 	s := &app.retarget
 	camera := &s.camera
 	over := hovered(canvas)
+	if rig == &s.rigs[.Target] && adjustment_input(rig, over) {
+		camera.hover = -1
+		return
+	}
 	camera_input(camera, over)
 	// The bone under the pointer, from where the last frame drew the joints.
 	camera.hover = -1
@@ -956,7 +973,9 @@ preview_input :: proc(rig: ^Retarget_Rig, canvas: clay.ElementId) {
 		// A bone clicked: one of a patch-matching pair being added, the role
 		// selected in the mapping table, or a selection of its own role.
 		if !camera.moved && camera.hover >= 0 && !patch_preview_click(s.side, camera.hover) {
-			if s.selected_role >= 0 {
+			if adjusting_bones() && s.side == .Target {
+				retarget_tree_select(&rig.tree, camera.hover)
+			} else if s.selected_role >= 0 {
 				rig_assign(rig, domain.Role(s.selected_role), camera.hover)
 			} else if role := rig.role_of[camera.hover]; role >= 0 {
 				s.selected_role = role
@@ -1245,6 +1264,9 @@ preview_draw :: proc(box: clay.BoundingBox, d: Preview_Draw) {
 	}
 	if camera.show_bones {
 		draw_skeleton(rig, view)
+	}
+	if rig == &s.rigs[.Target] {
+		draw_adjustment(rig, rows)
 	}
 	studio_axes(box, rows)
 	studio_mesh_stats(box, len(view.triangles), extras_side_by_side() ? px(20) : 0)

@@ -64,8 +64,7 @@ mapping_tab :: proc() {
 				label(elide(name, .Regular, pxu(SIZE_SMALL), px(144)), t.text, SIZE_SMALL, wrap = .None)
 			}
 		}
-		// The preview is read-only. Changing bind transforms here would not
-		// update the source file or any clips solved from it.
+		// Adjustments change the sampled pose, never the bind transform.
 		pose := rig.view.local[i]
 		pose_row :: proc(text: string, v: [3]f32) {
 			if row(SPACE_1) {
@@ -555,6 +554,7 @@ options_tab :: proc() {
 		_ = toggle("retarget-option-help", &review.help)
 		label("Help", t.text_muted, SIZE_SMALL, wrap = .None)
 	}
+	adjustment_panel()
 	if disclosure("retarget-pipeline", "Passes", &review.pipeline) {
 		for pass in domain.Retarget_Pass {
 			if pass == .Baseline {
@@ -654,8 +654,9 @@ baseline_options :: proc() {
 		}
 	}
 	if row() {
-		option_label("Reference clips", b.proportion_trick)
-		if toggle("retarget-source-proportions", &s.source_proportions, enabled = b.proportion_trick) {
+		can_reference := b.proportion_trick && len(s.adjust.changes) == 0
+		option_label("Reference clips", can_reference)
+		if toggle("retarget-source-proportions", &s.source_proportions, enabled = can_reference) {
 			options_changed()
 		}
 	}
