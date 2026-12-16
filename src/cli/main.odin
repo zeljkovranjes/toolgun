@@ -561,6 +561,10 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 	case "help", "-h", "--help":
 		fmt.print(USAGE)
 		return EXIT_OK
+	case "--version":
+		v := usecases.toolgun_version(s)
+		fmt.println("toolgun", v == "" ? "development" : v)
+		return EXIT_OK
 	case "doctor":
 		return doctor_command(s, args[1:])
 	case "setup":

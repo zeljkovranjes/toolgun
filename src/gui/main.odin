@@ -121,6 +121,9 @@ main :: proc() {
 		// Dialogs and install discovery serve tool windows, too.
 		if windows[.Main].dirty {
 			app_poll()
+			if app.self_update.restarting {
+				return
+			}
 			if windows[.Main].window == nil {
 				windows[.Main].dirty = false
 			}
@@ -322,7 +325,8 @@ event_window :: proc(event: ^sdl.Event) -> ^Ui {
 handle_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
 	#partial switch event.type {
 	case .QUIT:
-		return false
+		// A download in progress is cancelled and its folder removed first.
+		return toolgun_update_leave(true)
 	case .SYSTEM_THEME_CHANGED:
 		follow_theme()
 		return true
@@ -342,7 +346,9 @@ handle_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
 	w.dirty = true
 	#partial switch event.type {
 	case .WINDOW_CLOSE_REQUESTED:
-		window_close(w.kind)
+		if w.kind != .Main || !toolgun_update_leave(false) {
+			window_close(w.kind)
+		}
 	case .WINDOW_MOUSE_LEAVE:
 		if !w.down {
 			w.pointer = {-1, -1}

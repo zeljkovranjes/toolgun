@@ -80,6 +80,9 @@ settings_screen :: proc() {
 		preference("selection_emission", "Highlight selected bones with light", show_emission)
 		preference("viewport_stats", "Show viewport statistics and playback FPS", show_stats)
 		settings_header("Workspace")
+		if app.self_update.version != "" {
+			preference("toolgun_updates", "Check for Toolgun updates at startup", gui_setting("toolgun_updates") != "off")
+		}
 		if row() {
 			if button("settings-tools", "Choose pinned tools") {
 				go(.Tools)

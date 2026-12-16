@@ -139,6 +139,10 @@ unreal() {
 	"$dotnet" build unreal -c Release -o build/unreal --nologo -v quiet --disable-build-servers -p:NuGetAudit=false
 }
 
+updater() {
+	odin build src/updater -out:build/toolgun-update $flags $win_res_flag -o:speed
+}
+
 # The GUI builds with -o:speed so the software-rasterized preview holds 60 fps,
 # and the full build's CLI too, so dense meshes (rigs, LODs and collision) take
 # a third of the time; `./build.sh cli` stays quick to compile.
@@ -148,6 +152,7 @@ build)
 	odin build src/cli -out:build/toolgun $flags $win_res_flag -o:speed
 	gui_root
 	odin build src/gui -out:build/toolgun-gui $flags $win_res_flag -o:speed
+	updater
 	hook
 	unreal
 	mocap
@@ -160,6 +165,7 @@ gui)
 	win_resource
 	gui_root
 	odin build src/gui -out:build/toolgun-gui $flags $win_res_flag -o:speed
+	updater
 	hook
 	unreal
 	mocap
@@ -167,9 +173,13 @@ gui)
 hook) hook ;;
 mocap) mocap ;;
 unreal) unreal ;;
-test) odin test tests -out:build/tests $flags ;;
+test-updater) odin test src/updater -out:build/updater-tests $flags ;;
+test)
+	odin test src/updater -out:build/updater-tests $flags
+	odin test tests -out:build/tests $flags
+	;;
 *)
-	echo "usage: $0 [build|cli|gui|hook|unreal|mocap|test]" >&2
+	echo "usage: $0 [build|cli|gui|hook|unreal|mocap|test|test-updater]" >&2
 	exit 2
 	;;
 esac
