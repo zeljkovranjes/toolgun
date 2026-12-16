@@ -1,4 +1,4 @@
-// ViT-H: each image contributes 192 tokens with 16 attention heads of width 80.
+// ViT-H: 192 image tokens, plus WiLoR's 18 pose, shape and camera tokens.
 // Workgroups multiply 64x64 tiles. A row-major [out,in] weight stays resident
 // in the device; transpose it in local memory rather than copying a checkpoint.
 __kernel void project(__global const float *x, __global const float *w,
@@ -66,12 +66,12 @@ __kernel void normalize_tokens(__global const float *x, __global const float *ga
 __kernel void attend(__global const float *qkv, __global float *out)
 {
     int i = get_local_id(0), head = get_group_id(0)%16, row = get_group_id(0)/16;
-    int base = (row/192)*192*3840+head*80;
-    __local float score[192], s[128], query[80];
+    int base = (row/TOKENS)*TOKENS*3840+head*80;
+    __local float score[TOKENS], s[128], query[80];
     if (i<80) query[i] = qkv[row*3840+head*80+i];
     barrier(CLK_LOCAL_MEM_FENCE);
     float peak = -INFINITY;
-    for (int j=i; j<192; j+=128) {
+    for (int j=i; j<TOKENS; j+=128) {
         float4 z = 0;
         for (int k=0; k<20; ++k)
             z = fma(vload4(k,query),vload4(k,qkv+base+j*3840+1280),z);
@@ -87,11 +87,11 @@ __kernel void attend(__global const float *qkv, __global float *out)
     peak = s[0];
     barrier(CLK_LOCAL_MEM_FENCE);
     float sum = 0;
-    for (int j=i; j<192; j+=128) { score[j] = exp(score[j]-peak); sum += score[j]; }
+    for (int j=i; j<TOKENS; j+=128) { score[j] = exp(score[j]-peak); sum += score[j]; }
     float inv = 1.0f/reduce_sum(sum,s);
     if (i<80) {
         float value = 0;
-        for (int j=0; j<192; ++j) value = fma(score[j],qkv[base+j*3840+2560+i],value);
+        for (int j=0; j<TOKENS; ++j) value = fma(score[j],qkv[base+j*3840+2560+i],value);
         out[row*1280+head*80+i] = value*inv;
     }
 }

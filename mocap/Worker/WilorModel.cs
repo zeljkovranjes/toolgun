@@ -11,13 +11,16 @@ namespace HumanoidMocap.Worker;
 /// The caller owns hand detection, crop transforms and left-hand reflection.</summary>
 public sealed class WilorModel : IDisposable
 {
+    internal const string CheckpointFile = "wilor/wilor_final.ckpt";
     public const string CheckpointSha256="3e97aafc7dd08d883a4cc5a027df61fdb6fda6136dbd1319405413862ada6bb2";
     HandModelWeights weights;
     readonly string checkpointPath;readonly Action<string>? report;
     readonly ManoDecoder mano;
     int running;bool disposed;GpuBackbone? gpu;
+    RadeonVision? radeon;
+    bool metal;
     /// <summary>The graphics card running the transformer blocks, or "CPU".</summary>
-    public string Device=>gpu?.Adapter??"CPU";
+    public string Device=>gpu?.Adapter??(metal?"Apple Metal":radeon!=null?"Radeon OpenCL":"CPU");
     public const string Float32="float32",BFloat16="bfloat16";
     /// <summary>Numeric type of the 32 transformer blocks. Everything else stays float32.</summary>
     public string Precision { get; }
@@ -58,22 +61,39 @@ public sealed class WilorModel : IDisposable
             if(!FileChecksum.Matches(checkpointPath,CheckpointSha256))throw new InvalidDataException("WiLoR checkpoint checksum mismatch.");
             gpu=GpuBackbone.TryCreate(checkpointPath,CheckpointSha256,GpuBackbone.Variant.WilorMaps,210,gpuCache,report,cancellation,batch);
         }
-        // With a GPU the blocks and final norm live there and are not loaded here.
-        var onGpu=gpu is not null;
-        weights=LoadWeights(onGpu,cancellation);
-        try{using var checkpoint=new TorchCheckpoint(checkpointPath);mano=new(checkpoint,"mano.");}
-        catch{Dispose();throw;}
+        try
+        {
+            using var checkpoint=new TorchCheckpoint(checkpointPath);
+            mano=new(checkpoint,"mano.");
+            metal=gpuCache!=null && gpu==null && VisionModel.MetalEnabled;
+            try
+            {
+                if(gpuCache!=null && gpu==null && RadeonVision.Enabled)
+                    radeon=new RadeonVision(checkpoint,null,cancellation,210);
+                weights=LoadWeights(gpu!=null,cancellation);
+            }
+            catch(Exception error) when((metal || RadeonVision.Enabled) && gpu==null && error is not (OperationCanceledException or InvalidDataException or IOException))
+            {
+                radeon?.Dispose();radeon=null;metal=false;
+                report?.Invoke($"WiLoR acceleration unavailable ({error.Message.Split('\n')[0]}); using CPU");
+                weights=LoadWeights(false,cancellation);
+            }
+            report?.Invoke($"WiLoR finger tracking · {Device}");
+        }
+        catch{gpu?.Dispose();radeon?.Dispose();weights?.Dispose();weightsLock.Dispose();throw;}
     }
     static bool BlockMatrix(string name)=>name.StartsWith("backbone.blocks.")&&(name.Contains(".attn.qkv.")||name.Contains(".attn.proj.")||name.Contains(".mlp.fc1.")||name.Contains(".mlp.fc2."));
     HandModelWeights LoadWeights(bool onGpu,CancellationToken cancellation)=>new(checkpointPath,CheckpointSha256,
-        name=>(name.StartsWith("backbone.")||name.StartsWith("refine_net."))&&!(onGpu&&(name.StartsWith("backbone.blocks.")||name.StartsWith("backbone.last_norm."))),cancellation,
-        Precision==BFloat16?name=>BlockMatrix(name)?ScalarType.BFloat16:null:null);
-    Tensor BlockLinear(Tensor input,string name)=>weights.Linear(Precision==Float32?input:input.to(ScalarType.BFloat16),name);
+        name=>(name.StartsWith("backbone.")||name.StartsWith("refine_net."))&&
+            !((onGpu||radeon!=null)&&name.StartsWith("backbone.blocks."))&&
+            !(onGpu&&(name.StartsWith("backbone.last_norm.")||name.StartsWith("refine_net.deconv."))),cancellation,
+        !metal&&Precision==BFloat16?name=>BlockMatrix(name)?ScalarType.BFloat16:null:null,metal);
+    Tensor BlockLinear(Tensor input,string name)=>weights.Linear(metal||Precision==Float32?input:input.to(ScalarType.BFloat16),name);
     /// <summary>RGB ImageNet-normalized CHW 256x192, from the central columns of
     /// the 256x256 hand crop. Left hands must be horizontally flipped before this call.</summary>
     public Prediction Run(float[] image,CancellationToken cancellation=default)=>RunBatch(new[]{image},cancellation)[0];
     /// <summary>Several hands at once: their transformer blocks share graphics-card passes (about a quarter faster per
-    /// hand), the rest runs per hand as before. On the processor this is one hand after another.</summary>
+    /// hand). Only the transformer is batched; each hand gets its own refinement.</summary>
     public Prediction[] RunBatch(IReadOnlyList<float[]> images,CancellationToken cancellation=default)=>Complete(Prepare(images,cancellation),cancellation);
     /// <summary>A batch after its graphics-card pass, waiting for <see cref="Complete"/>.</summary>
     public sealed record Prepared(float[][] Tokens,float[][][]? OnCard);
@@ -94,14 +114,19 @@ public sealed class WilorModel : IDisposable
             try{tokens=images.Select(image=>{using var scope=NewDisposeScope();return Tokens(image).contiguous().data<float>().ToArray();}).ToArray();}
             finally{weightsLock.ExitReadLock();}
             float[][][]? onCard=null;
-            if(gpu is not null&&images.Count>0)
+            if(images.Count==0)return new(tokens,null);
+            if(gpu is not null)
             {
                 cancellation.ThrowIfCancellationRequested();
                 try
                 {
                     var all=gpu.RunBatch(tokens);
-                    if(all.Any(o=>o.Any(i=>i.Any(v=>!float.IsFinite(v)))))throw new ArithmeticException("Non-finite graphics-card prediction.");
+                    foreach(var output in all)
+                        foreach(var hand in output)
+                            foreach(var value in hand)
+                                if(!float.IsFinite(value))throw new ArithmeticException("Non-finite graphics-card prediction.");
                     onCard=Enumerable.Range(0,images.Count).Select(i=>all.Select(o=>o[i]).ToArray()).ToArray();
+                    return new(all[0],onCard);
                 }
                 catch(Exception error) when(error is not OperationCanceledException)
                 {
@@ -112,7 +137,19 @@ public sealed class WilorModel : IDisposable
                     weightsLock.EnterWriteLock();try{weights.Dispose();weights=full;}finally{weightsLock.ExitWriteLock();}
                 }
             }
-            return new(tokens,onCard);
+            try{return new(Transform(tokens,cancellation),null);}
+            catch(Exception error) when((radeon!=null||metal) && error is not OperationCanceledException)
+            {
+                report?.Invoke($"WiLoR {Device} failed ({error.Message.Split('\n')[0]}); continuing on CPU");
+                weightsLock.EnterWriteLock();
+                try
+                {
+                    radeon?.Dispose();radeon=null;metal=false;
+                    weights.Dispose();weights=LoadWeights(false,cancellation);
+                }
+                finally{weightsLock.ExitWriteLock();}
+                return new(Transform(tokens,cancellation),null);
+            }
         }
         finally{Volatile.Write(ref running,0);}
     }
@@ -136,27 +173,48 @@ public sealed class WilorModel : IDisposable
         x=cat(new[]{poseToken,shapeToken,cameraToken,x},1);
         return x;
     }
-    /// <summary>Hand pose, shape and camera from the tokens: the transformer blocks came from the graphics card
-    /// (<paramref name="card"/>: normalized tokens, then the three refinement maps) or run here.</summary>
-    Prediction Finish(float[] tokens,float[][]? card,CancellationToken cancellation)
+    float[][] Transform(float[][] tokens,CancellationToken cancellation)
     {
-        var x=tensor(card?[0]??tokens).reshape(1,210,1280);var maps=card?[1..];
-        if(card is null)
+        var result=new float[tokens.Length][];
+        for(var start=0;start<tokens.Length;start+=4)
         {
+            using var scope=NewDisposeScope();
+            int batch=Math.Min(4,tokens.Length-start);
+            var x=empty(new long[]{batch,210,1280},dtype:ScalarType.Float32,device:CPU);
+            var flat=System.Runtime.InteropServices.MemoryMarshal.Cast<byte,float>(x.bytes);
+            for(int i=0;i<batch;i++)tokens[start+i].CopyTo(flat.Slice(i*210*1280));
+            if(radeon!=null)radeon.Run(x.bytes,cancellation);
+            else
+            {
+                x=Transformer(metal?x.to(MPS):x,batch,cancellation);
+                if(metal)x=x.cpu();
+            }
+            x=weights.Norm(x,"backbone.last_norm",1280);
+            if(!x.isfinite().all().item<bool>())throw new ArithmeticException("Non-finite WiLoR tokens.");
+            for(int i=0;i<batch;i++)result[start+i]=HandModelWeights.Array(x.select(0,i));
+        }
+        return result;
+    }
+    Tensor Transformer(Tensor x,int batch,CancellationToken cancellation)
+    {
             for(var block=0;block<32;block++)
             {
                 cancellation.ThrowIfCancellationRequested();using var layer=NewDisposeScope();
                 var name="backbone.blocks."+block;
                 // Layer norms, softmax and the residual stream stay float32 at either precision.
-                var qkv=BlockLinear(weights.Norm(x,name+".norm1",1280),name+".attn.qkv").reshape(1,210,3,16,80).permute(2,0,3,1,4);
-                var q=qkv.select(0,0)*(float)(1/Math.Sqrt(80));var k=qkv.select(0,1);var v=qkv.select(0,2);
-                var attended=q.matmul(k.transpose(-2,-1)).to(ScalarType.Float32).softmax(-1).to(v.dtype).matmul(v).transpose(1,2).reshape(1,210,1280);
+                var qkv=BlockLinear(weights.Norm(x,name+".norm1",1280),name+".attn.qkv").reshape(batch,210,3,16,80).permute(2,0,3,1,4);
+                var q=qkv.select(0,0);var k=qkv.select(0,1);var v=qkv.select(0,2);
+                if(!metal&&Precision==BFloat16)q=q*(float)(1/Math.Sqrt(80));
+                var attended=q.matmul(k.transpose(-2,-1)).to(ScalarType.Float32).softmax(-1).to(v.dtype).matmul(v).transpose(1,2).reshape(batch,210,1280);
                 var residual=x+BlockLinear(attended,name+".attn.proj").to(ScalarType.Float32);
                 var feedforward=BlockLinear(F.gelu(BlockLinear(weights.Norm(residual,name+".norm2",1280),name+".mlp.fc1")),name+".mlp.fc2").to(ScalarType.Float32);
                 var previous=x;x=(residual+feedforward).MoveToOuterDisposeScope();previous.Dispose();
             }
-            x=weights.Norm(x,"backbone.last_norm",1280);
-        }
+            return x;
+    }
+    Prediction Finish(float[] tokens,float[][]? card,CancellationToken cancellation)
+    {
+        var x=tensor(tokens).reshape(1,210,1280);var maps=card?[1..];
         var pose=weights.Linear(x.slice(1,0,16,1),"backbone.decpose").reshape(1,96)+weights["backbone.init_hand_pose"];
         var shape=weights.Linear(x.slice(1,16,17,1),"backbone.decshape").reshape(1,10)+weights["backbone.init_betas"];
         var camera=weights.Linear(x.slice(1,17,18,1),"backbone.deccam").reshape(1,3)+weights["backbone.init_cam"];
@@ -216,5 +274,5 @@ public sealed class WilorModel : IDisposable
             first.select(1,0)*second.select(1,1)-first.select(1,1)*second.select(1,0)},1);
         return stack(new[]{first,second,third},2);
     }
-    public void Dispose(){if(disposed)return;disposed=true;gpu?.Dispose();weights.Dispose();weightsLock.Dispose();}
+    public void Dispose(){if(disposed)return;disposed=true;gpu?.Dispose();radeon?.Dispose();weights.Dispose();weightsLock.Dispose();}
 }

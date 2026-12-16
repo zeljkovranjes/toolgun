@@ -1,4 +1,5 @@
 using HumanoidMocap.EditorTools.Inference;
+using System.Runtime.InteropServices;
 using TorchSharp;
 using static TorchSharp.torch;
 using F=TorchSharp.torch.nn.functional;
@@ -9,24 +10,32 @@ namespace HumanoidMocap.Worker;
 internal sealed class HandModelWeights : IDisposable
 {
     readonly Dictionary<string,Tensor> values=new(StringComparer.Ordinal);
-    /// <param name="reduce">Tensors to keep only in a reduced type. They are converted as they
-    /// are read, so a second full-precision copy never exists.</param>
-    public HandModelWeights(string path,string sha256,Func<string,bool> include,CancellationToken cancellation,Func<string,ScalarType?>? reduce=null)
+    public HandModelWeights(string path,string sha256,Func<string,bool> include,CancellationToken cancellation,Func<string,ScalarType?>? reduce=null,bool metal=false)
     {
         if(!FileChecksum.Matches(path,sha256))
                 throw new InvalidDataException("Hand model checkpoint checksum mismatch.");
-        using var checkpoint=new TorchCheckpoint(path);var loaded=0;
+        using var checkpoint=new TorchCheckpoint(path);
         try
         {
             foreach(var (name,info) in checkpoint.Tensors.Where(p=>include(p.Key)))
             {
                 cancellation.ThrowIfCancellationRequested();
-                var data=checkpoint.ReadFloat(name,cancellation);
-                if(data.Any(v=>!float.IsFinite(v)))throw new InvalidDataException("Non-finite hand model weights: "+name);
-                using var flat=tensor(data);using var shaped=flat.reshape(info.Shape.Select(x=>(long)x).ToArray());
-                values.Add(name,(reduce?.Invoke(name) is { } type?shaped.to(type):shaped.clone()).DetachFromDisposeScope());
-                // Checkpoint arrays are large-object garbage; collect before the next ones pile up.
-                if(++loaded%48==0)GC.Collect();
+                using var scope=NewDisposeScope();
+                var shaped=empty(info.Shape.Select(x=>(long)x).ToArray(),dtype:ScalarType.Float32,device:CPU);
+                var data=MemoryMarshal.Cast<byte,float>(shaped.bytes);
+                checkpoint.ReadInto(info,data,cancellation);
+                foreach(var value in data)if(!float.IsFinite(value))throw new InvalidDataException("Non-finite hand model weights: "+name);
+                // Fold 1/sqrt(head width) into FP32 query rows and bias at load time.
+                // Keep the original order of rounding on reduced-precision machines.
+                var reduced=reduce?.Invoke(name);
+                if(reduced==null && name.StartsWith("backbone.blocks.") && name.Contains(".attn.qkv."))
+                {
+                    float scale=1/MathF.Sqrt(80);
+                    for(int i=0;i<data.Length/3;i++)data[i]*=scale;
+                }
+                var weight=metal && name.StartsWith("backbone.blocks.")?shaped.to(MPS):
+                    reduced is { } type?shaped.to(type):shaped;
+                values.Add(name,weight.DetachFromDisposeScope());
             }
         }
         catch{Dispose();throw;}

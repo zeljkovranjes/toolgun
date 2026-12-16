@@ -129,7 +129,7 @@ public static class ToolgunTools
 	[McpTool( "toolgun_mocap_setup" )]
 	[Description( "Download or verify a mocap component only after explicit user approval. Never required for an existing .hmotion." )]
 	public static Task<string> MocapSetup(
-		[Description( "models: original 5.7 GB research models (GVHMR and SMPL-X terms); weights: optional Toolgun CDN tensors (34 MB or 1.3 GB); cuda: Linux NVIDIA user runtime (1.7 GB); ffmpeg: video decoder (up to 30 MB)." )] string component,
+		[Description( "models: 8.25 GB body and finger models (GVHMR, SMPL-X and WiLoR research terms); weights: optional Toolgun CDN tensors (34 MB or 1.3 GB); cuda: Linux NVIDIA user runtime (1.7 GB); ffmpeg: video decoder (up to 30 MB)." )] string component,
 		[Description( "Set only after the user explicitly approves this component's download and applicable terms." )] bool confirmed = false,
 		[Description( "Optional local model directory. Not used for CUDA or FFmpeg." )] string models = "" )
 	{

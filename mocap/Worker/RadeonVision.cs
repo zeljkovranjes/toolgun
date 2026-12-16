@@ -4,7 +4,7 @@ using HumanoidMocap.EditorTools.Inference;
 
 namespace HumanoidMocap.Worker;
 
-// OpenCL 1.2 on Linux. Only the two large ViT-H backbones move to the card;
+// OpenCL 1.2 on Linux. Only the ViT-H transformer blocks move to the card;
 // patch embeddings, model-specific heads and temporal inference stay native CPU.
 internal sealed unsafe class RadeonVision : IDisposable
 {
@@ -82,8 +82,10 @@ internal sealed unsafe class RadeonVision : IDisposable
         Check(status);
         return kernel;
     }
-    internal RadeonVision(TorchCheckpoint checkpoint, PreparedWeights? prepared, CancellationToken cancellation)
+    readonly int sequence;
+    internal RadeonVision(TorchCheckpoint checkpoint, PreparedWeights? prepared, CancellationToken cancellation, int sequence = 192)
     {
+        this.sequence = sequence;
         try
         {
             var device = Card.Value;
@@ -98,9 +100,10 @@ internal sealed unsafe class RadeonVision : IDisposable
                 nuint size = (nuint)source.Length;
                 program = clCreateProgramWithSource(context,1,&ptr,&size,out status); Check(status);
             }
-            Check(clBuildProgram(program,1,&device,"-cl-std=CL1.2",0,0));
+            Check(clBuildProgram(program,1,&device,$"-cl-std=CL1.2 -DTOKENS={sequence}",0,0));
             project = Kernel("project"); norm = Kernel("normalize_tokens"); attend = Kernel("attend");
-            const int tokens = 4*192*1280;
+            // Pad the final projection tile, never the attention sequence.
+            int tokens = TileRows(4*sequence)*1280;
             x = Buffer(tokens); normalized = Buffer(tokens); qkv = Buffer(tokens*3); hidden = Buffer(tokens*4);
             // Reuse a single transfer buffer across both attention and MLP weights.
             var scratch = new float[5120*1280];
@@ -141,11 +144,12 @@ internal sealed unsafe class RadeonVision : IDisposable
         nuint* size = stackalloc nuint[2] { (nuint)width,(nuint)rows };
         Check(clEnqueueNDRangeKernel(queue,kernel,rows==0 ? 1u : 2u,null,size,group,0,0,0));
     }
+    static int TileRows(int rows) => (rows+63)&~63;
     void Linear(int rows, Layer layer, nint input, nint output, int depth, int width, int mode)
     {
         Bind(project,0,input); Bind(project,1,layer.Weight); Bind(project,2,layer.Bias); Bind(project,3,output);
         Check(clSetKernelArg(project,4,4,&depth)); Check(clSetKernelArg(project,5,4,&width)); Check(clSetKernelArg(project,6,4,&mode));
-        Dispatch(project,width/4,rows/4);
+        Dispatch(project,width/4,TileRows(rows)/4);
     }
     void Normalize(int rows, Layer layer)
     {
@@ -154,7 +158,7 @@ internal sealed unsafe class RadeonVision : IDisposable
     }
     internal void Run(Span<byte> tokens, CancellationToken cancellation)
     {
-        const int stride = 192*1280*4;
+        int stride = sequence*1280*4;
         if (tokens.Length % stride != 0 || tokens.Length/stride is < 1 or > 4) throw new ArgumentException("Invalid token batch");
         var rows = tokens.Length/(1280*4);
         fixed (byte* ptr = tokens) Check(clEnqueueWriteBuffer(queue,x,1,0,(nuint)tokens.Length,ptr,0,0,0));
