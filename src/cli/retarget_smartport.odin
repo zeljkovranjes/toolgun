@@ -1,13 +1,12 @@
 package main
 
 import "core:fmt"
-import "core:path/filepath"
 import "core:strings"
 
 import "../domain"
 import "../usecases"
 
-// toolgun retarget smart-port --source MODEL --target VMDL --mode setup|add
+// toolgun retarget smart-port --source MODEL --target CHARACTER --mode setup|add
 // --to DIR --name NAME [--graph PATH] [--keep LIST] [--role ROLE=BONE,...]
 // [--root DIR,...] [--engine DIR] [--timing]: brings a model's animation
 // setup to another character as a new model, leaving both as they were.
@@ -21,7 +20,7 @@ retarget_smartport_command :: proc(s: usecases.Services, args: []string) -> int 
 	to, has_to := parsed.flags["to"]
 	name, has_name := parsed.flags["name"]
 	if !has_source || !has_target || !has_to || !has_name {
-		return usage_error("retarget smart-port needs --source MODEL, --target VMDL, --to DIR and --name NAME")
+		return usage_error("retarget smart-port needs --source MODEL, --target CHARACTER, --to DIR and --name NAME")
 	}
 	request := usecases.Smartport_Request {
 		source = source,
@@ -37,16 +36,6 @@ retarget_smartport_command :: proc(s: usecases.Services, args: []string) -> int 
 		request.mode = .Add
 	case:
 		return usage_error(fmt.tprintf("--mode is setup or add, not %s", mode))
-	}
-	// An output folder given as a path in the target's Assets is taken as the
-	// asset folder it is.
-	if filepath.is_abs(to) {
-		assets, _, in_project := usecases.smartport_asset_path(s.files.absolute_path(target, context.temp_allocator))
-		_, folder, inside := usecases.smartport_asset_path(strings.concatenate({to, "/x"}))
-		if !in_project || !inside || !strings.has_prefix(to, assets) {
-			return usage_error("--to is an asset folder (models/ported) or a folder in the target's Assets")
-		}
-		request.folder = filepath.dir(folder)
 	}
 	request.graph = parsed.flags["graph"] or_else ""
 	only, exclude, choice_error := choice_flags(s, parsed)

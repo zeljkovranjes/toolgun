@@ -349,6 +349,38 @@ smartport_ports_the_citizen_onto_other_characters :: proc(t: ^testing.T) {
 		}
 	}
 
+	// No conversion first: bring a skinned file outside the project straight
+	// into Setup. The finished model must not depend on a staging VMDL.
+	body := join(citizen, "models/citizen_human/bodies/male/citizen_human_body_male.fbx")
+	if os.exists(body) {
+		request := usecases.Smartport_Request {
+			source = "models/citizen/citizen.vmdl", target = body, engine = engine,
+			folder = join(assets, "models/characters"), name = "walker",
+		}
+		result, err := usecases.smartport_port(s, request)
+		if testing.expect_value(t, err, "") {
+			testing.expect_value(t, result.model_file, join(assets, "models/characters/walker.vmdl"))
+			testing.expect(t, os.exists(join(assets, result.graph_path)), "no graph for the imported character")
+			testing.expect(t, !os.exists(join(assets, "models/characters/walker_smart_port/character.vmdl")), "left a second, unanimated VMDL")
+			back, problem := usecases.retarget_open(s, result.model_file, context.allocator, engine, images = false)
+			if testing.expect_value(t, problem, "") {
+				testing.expect(t, len(back.meshes) > 0, "the output lost its character mesh")
+				testing.expect_value(t, len(back.clips), len(m.animations))
+				found := false
+				for clip, i in back.clips {
+					if clip.name == "Walk_N" {
+						found = true
+						walk, load_error := usecases.retarget_load_clip(s, back, i)
+						testing.expect_value(t, load_error, "")
+						testing.expect(t, walk.frames > 1, "the ported walk is only a pose")
+					}
+				}
+				testing.expect(t, found, "Walk_N is missing on the imported character")
+			}
+			testing.expect(t, usecases.smartport_problem(s, request) != "", "allowed replacing an existing port")
+		}
+	}
+
 	// Setup onto the Soldier: Mixamo's bones, named as they compile.
 	if !os.exists(SOLDIER_GLB) {
 		return

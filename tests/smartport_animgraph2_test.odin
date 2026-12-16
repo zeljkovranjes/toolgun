@@ -441,6 +441,43 @@ smartport_decodes_compiled_animgraph2_clips :: proc(t: ^testing.T) {
 	}
 }
 
+@(test)
+retarget_plays_compiled_stock_walk_on_the_source_rig :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	engine, assets := human_engine()
+	if engine == "" {
+		return
+	}
+	s := adapters.os_services()
+	source, problem := usecases.retarget_open(s, join(assets, "models/citizen_human/human.vmdl"), context.allocator, engine, images = false)
+	if !testing.expect_value(t, problem, "") {
+		return
+	}
+	for info, i in source.clips {
+		if info.name != "walk_forward" {
+			continue
+		}
+		clip, e := usecases.retarget_load_clip(s, source, i)
+		if !testing.expect_value(t, e, "") || !testing.expect(t, clip.frames > 1 && clip.fps > 0, "not a playable walk") {
+			return
+		}
+		testing.expect_value(t, clip.bone_count, len(source.skeleton.bones))
+		for b, k in source.skeleton.bones {
+			if b.name == "leg_upper_L" {
+				a, z := clip.rotations[k], clip.rotations[(clip.frames / 2) * clip.bone_count + k]
+				testing.expect(t, abs(real(conj(a) * z)) < 0.999, "the left leg stayed in the same pose")
+				return
+			}
+		}
+		testing.expect(t, false, "no left leg on the stock rig")
+		return
+	}
+	testing.expect(t, false, "walk_forward missing from the graph")
+}
+
 // The Human's AnimGraph2 graph ported onto the Citizen, then the Citizen's
 // clips added to that AnimGraph2 model.
 @(test)

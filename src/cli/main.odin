@@ -84,7 +84,7 @@ Usage:
                           [--foot-stiffness X] [--source-floor soles|origin] [--target-floor soles|origin]
                           [--source-floor-offset M] [--target-floor-offset M]
                           [--heel-marker OUT,UP,FWD] [--ball-marker OUT,UP,FWD]
-  toolgun retarget smart-port --source MODEL --target VMDL --to DIR --name NAME
+  toolgun retarget smart-port --source MODEL --target CHARACTER --to DIR --name NAME
                           [--mode setup|add] [--graph PATH] [--keep LIST] [--role ROLE=BONE,...]
                           [--only LIST|@FILE] [--exclude LIST|@FILE] [--dedupe]
                           [--proportion-trick on|off] [--root DIR,...] [--engine DIR] [--timing]
@@ -250,7 +250,9 @@ its Import; mapping-import reads such a file onto two rigs and saves each side a
 user preset, "NAME source" and "NAME target" (retarget presets lists their names).
 retarget smart-port brings a model's animation setup to another character as a new
 model, DIR/NAME.vmdl in the target's project, with its data in DIR/NAME_smart_port;
-neither model is changed and nothing is overwritten. The source (an asset path such
+neither model is changed and nothing is overwritten. Setup also accepts a skinned
+file such as FBX or GLB: use an absolute --to folder inside the project's Assets
+when the character is outside the project. The source (an asset path such
 as models/citizen/citizen.vmdl, or a model file) is read from its compiled files; its
 clips are retargeted onto the target's skeleton when the two differ. --mode setup
 (the default) gives the target the source's animations, events, rig settings, graph

@@ -82,7 +82,7 @@ Material_Report :: domain.Material_Report
 Texture_Use :: domain.Texture_Use
 Texture_State :: domain.Texture_State
 
-// Where a clip's keys are: a take of a file, or an AnimGraph2 .anim naming one.
+// Where a clip's keys are: a take, an AnimGraph2 .anim naming one, or a compiled .anim_c.
 Clip_Source :: struct {
 	// Absolute; "" for the source file itself.
 	file:  string,
@@ -234,6 +234,9 @@ retarget_load_clip :: proc(s: Services, source: Retarget_Source, index: int, all
 		return {}, "no such clip"
 	}
 	from := source.clip_sources[index]
+	if strings.equal_fold(filepath.ext(from.anim), ".anim_c") {
+		return ag2_retarget_clip(s, source, index, from.anim, allocator)
+	}
 	if from.anim != "" {
 		text, ok := s.files.read_file(from.anim, context.temp_allocator)
 		if !ok {
@@ -245,6 +248,9 @@ retarget_load_clip :: proc(s: Services, source: Retarget_Source, index: int, all
 		}
 		from.file = resolve(s, source.roots, anim.source)
 		if from.file == "" {
+			if compiled := fmt.tprintf("%s_c", from.anim); s.files.kind(compiled) == .File {
+				return ag2_retarget_clip(s, source, index, compiled, allocator)
+			}
 			return {}, fmt.aprintf("cannot find %s", anim.source)
 		}
 		from.take, from.start, from.end = anim.take, anim.start, anim.end
@@ -972,8 +978,16 @@ open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: stri
 			if duplicate {
 				continue
 			}
+			anim := resolve(s, source.roots, clip)
+			if anim == "" {
+				anim = compiled_file(&Smartport_Files{s, source.roots}, clip)
+			}
+			if anim == "" {
+				append(notes, fmt.aprintf("Graph animation not found: %s", clip))
+				continue
+			}
 			append(&clips, Clip_Info{name = strings.clone(name)})
-			append(&clip_sources, Clip_Source{anim = resolve(s, source.roots, clip), start = -1, end = -1, scale = doc.scale})
+			append(&clip_sources, Clip_Source{anim = anim, start = -1, end = -1, scale = doc.scale})
 		}
 	}
 	source.clips = clips[:]
