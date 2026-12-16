@@ -169,7 +169,13 @@ face_run :: proc(source, target: ^Face_File, options: Face_Options, allocator :=
 	shapes := source.shapes
 	if len(options.only) > 0 {
 		picked := make([dynamic]domain.Face_Source_Shape)
-		for name in options.only {
+		for raw in options.only {
+			name := strings.trim_space(raw)
+			for sh in picked {
+				if strings.equal_fold(sh.name, name) {
+					return {}, fmt.aprintf("shape %s was selected more than once", name)
+				}
+			}
 			found := false
 			for sh in source.shapes {
 				if strings.equal_fold(sh.name, name) {
@@ -279,6 +285,9 @@ face_write :: proc(s: Services, target: ^Face_File, result: ^Face_Result, to: st
 			holder = mi
 		}
 	}
+	if holder < 0 && len(meshes) > 0 {
+		holder = 0
+	}
 	if holder >= 0 {
 		extra := make([dynamic]model.Morph, context.temp_allocator)
 		append(&extra, ..meshes[holder].morphs)
@@ -366,8 +375,22 @@ face_markers_text :: proc(source_front, target_front: domain.Face_Front, source,
 	return strings.to_string(b)
 }
 
+@(private = "file")
+face_extra_output :: proc(s: Services, path, engine_path: string) -> string {
+	if reason := protected(s, s.files.absolute_path(path, context.temp_allocator), engine_path); reason != "" {
+		return reason
+	}
+	if s.files.kind(path) != .Missing {
+		return fmt.aprintf("%s exists; face shapes never overwrite a file: choose a new name", path)
+	}
+	return ""
+}
+
 // Writes the markers of a transfer to a marker file.
-face_markers_write :: proc(s: Services, path: string, transfer: domain.Face_Transfer) -> (error: string) {
+face_markers_write :: proc(s: Services, path: string, transfer: domain.Face_Transfer, dry_run := false, engine_path := "") -> (error: string) {
+	if error = face_extra_output(s, path, engine_path); error != "" || dry_run {
+		return
+	}
 	text := face_markers_text(transfer.source.front, transfer.target.front, transfer.source_markers, transfer.target_markers, context.temp_allocator)
 	if !write_bytes(s, path, transmute([]byte)text) {
 		return fmt.aprintf("cannot write %s", path)
@@ -381,7 +404,25 @@ face_markers_write :: proc(s: Services, path: string, transfer: domain.Face_Tran
 // source's skin fitted onto the target), markers.txt, and per shape
 // shape-NN-NAME.obj with only the target's points as the shape moves them
 // (in target.obj's order, for its faces).
-face_write_obj :: proc(s: Services, folder: string, result: Face_Result) -> (error: string) {
+face_write_obj :: proc(s: Services, folder: string, result: Face_Result, dry_run := false, engine_path := "") -> (error: string) {
+	// Check the entire set before writing even the first OBJ: a target head
+	// or a marker file may already live in the chosen folder.
+	for file in ([?]string{"source.obj", "target.obj", "fitted.obj", "markers.txt", "rims.txt"}) {
+		if e := face_extra_output(s, join({folder, file}, context.temp_allocator), engine_path); e != "" {
+			return e
+		}
+	}
+	shape_paths := make([]string, len(result.transfer.shapes), context.temp_allocator)
+	for shape, i in result.transfer.shapes {
+		stem := domain.sanitize_clip_name(shape.name, context.temp_allocator)
+		shape_paths[i] = join({folder, fmt.tprintf("shape-%02d-%s.obj", i, stem)}, context.temp_allocator)
+		if e := face_extra_output(s, shape_paths[i], engine_path); e != "" {
+			return e
+		}
+	}
+	if dry_run {
+		return ""
+	}
 	head_obj :: proc(head: domain.Face_Head, points: [][3]f32, skin_only: bool) -> string {
 		b := strings.builder_make(context.temp_allocator)
 		fmt.sbprintf(&b, "# head low %.4f %.4f %.4f high %.4f %.4f %.4f\n", head.low.x, head.low.y, head.low.z, head.high.x, head.high.y, head.high.z)
@@ -461,7 +502,7 @@ face_write_obj :: proc(s: Services, folder: string, result: Face_Result) -> (err
 		for p in moved {
 			fmt.sbprintf(&b, "v %.5f %.5f %.5f\n", p.x, p.y, p.z)
 		}
-		name := join({folder, fmt.tprintf("shape-%02d-%s.obj", si, shape.name)}, context.temp_allocator)
+		name := shape_paths[si]
 		if !write_bytes(s, name, transmute([]byte)strings.to_string(b)) {
 			return fmt.aprintf("cannot write %s", name)
 		}
@@ -491,7 +532,7 @@ face_markers_read :: proc(s: Services, path: string, options: ^Face_Options) -> 
 		target := words[0] == "target"
 		if words[1] == "front" {
 			front, found := face_front_by_name(words[2])
-			if !found {
+			if !found || len(words) != 3 {
 				return fmt.aprintf("%s:%d: front takes auto, +x, -x, +y, -y, +z or -z", filepath.base(path), number)
 			}
 			if target && options.target_front == .Auto {
@@ -508,7 +549,7 @@ face_markers_read :: proc(s: Services, path: string, options: ^Face_Options) -> 
 		p: [3]f32
 		for k in 0 ..< 3 {
 			v, number_ok := strconv.parse_f32(words[2 + k])
-			if !number_ok || math.is_nan(v) {
+			if !number_ok || math.is_nan(v) || math.is_inf(v) {
 				return fmt.aprintf("%s:%d: '%s' is not a number", filepath.base(path), number, words[2 + k])
 			}
 			p[k] = v

@@ -129,7 +129,9 @@ jobs:
           pkg=dist/$PACKAGE
           mkdir -p "$pkg"
           cp "build/toolgun$exe" "build/toolgun-gui$exe" build/toolgun-hook.dll README.md "$pkg/"
-          cp -R build/hook build/unreal "$pkg/"
+          cp -R build/hook build/unreal build/mocap "$pkg/"
+          test -f "$pkg/mocap/toolgun-mocap.dll"
+          dotnet run --project mocap-tests -c Release
           rm -rf "$pkg/unreal/cache"
           test -f "$pkg/unreal/toolgun-unreal.dll"
           case "$RUNNER_OS" in

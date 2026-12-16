@@ -20,7 +20,7 @@ unreal_write_levels :: proc(im: ^Unreal_Import) {
 		clear     = make(map[string]bool, 8, context.temp_allocator),
 	}
 	for j in im.jobs {
-		if j.error == "" {
+		if j.written {
 			assets.models[j.path] = strings.concatenate({j.asset, ".vmdl"}, context.temp_allocator)
 		}
 	}

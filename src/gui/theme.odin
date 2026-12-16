@@ -6,10 +6,12 @@ import "../presenters"
 
 import clay "../vendor/clay"
 
-// The colour tokens of the rulebook's colour system (section 7.1). Screens name
-// tokens, never colour values.
+// Panels sit on background; surface is the darker menu and status chrome.
+// Use header for tool strips, field for input wells and widget for buttons.
 Palette :: struct {
-	background, surface, raised, hover, border, divider, border_strong:     clay.Color,
+	background, surface, header, faint, field, raised, widget, hover:       clay.Color,
+	border, divider, border_strong, window_border, widget_border:           clay.Color,
+	active, live:                                                          clay.Color,
 	text, text_muted, disabled:                                             clay.Color,
 	accent, accent_hover, accent_pressed, on_accent, accent_text:           clay.Color,
 	focus, selection:                                                       clay.Color,
@@ -22,43 +24,52 @@ Palette :: struct {
 	bones:                                                                  [presenters.Role_Group]clay.Color,
 }
 
-// sRGB, 0 to 255, as Clay takes colours.
+// sRGB, 0 to 255, as Clay takes colours. Blender Default uses distinct
+// colours for selected controls, links and the active outliner row.
 DARK :: Palette {
-	background      = {0x0F, 0x11, 0x15, 255},
-	surface         = {0x15, 0x18, 0x1E, 255},
-	raised          = {0x1D, 0x21, 0x2A, 255},
-	hover           = {0x25, 0x2B, 0x36, 255},
-	border          = {0x2A, 0x30, 0x3C, 255},
-	divider         = {0x1F, 0x24, 0x2E, 255},
-	border_strong   = {0x46, 0x50, 0x62, 255},
-	text            = {0xE6, 0xEA, 0xF0, 255},
-	text_muted      = {0x8B, 0x94, 0xA5, 255},
-	disabled        = {0x5A, 0x62, 0x70, 255},
-	accent          = {0x2F, 0x81, 0xF7, 255},
-	accent_hover    = {0x44, 0x93, 0xF8, 255},
-	accent_pressed  = {0x24, 0x72, 0xEB, 255},
-	on_accent       = {0x05, 0x0A, 0x10, 255},
-	accent_text     = {0x77, 0xB2, 0xFF, 255},
-	focus           = {0x8C, 0xC3, 0xFF, 255},
-	selection       = {0x2F, 0x81, 0xF7, 36},
-	error           = {0xF8, 0x51, 0x49, 255},
-	warning         = {0xD2, 0x99, 0x22, 255},
-	success         = {0x3F, 0xB9, 0x50, 255},
-	info            = {0x77, 0xB2, 0xFF, 255},
-	error_surface   = {0x33, 0x1D, 0x22, 255},
-	warning_surface = {0x2E, 0x26, 0x1D, 255},
-	success_surface = {0x18, 0x29, 0x22, 255},
-	info_surface    = {0x17, 0x23, 0x35, 255},
-	viewport        = {0x0F, 0x11, 0x15, 255},
-	floor           = {0x28, 0x2E, 0x38, 255},
-	mesh            = {0x69, 0x71, 0x7D, 255},
-	bone            = {0x93, 0xA5, 0xBB, 255},
+	background      = {0x30, 0x30, 0x30, 255},
+	surface         = {0x23, 0x23, 0x23, 255},
+	header          = {0x3D, 0x3D, 0x3D, 255},
+	faint           = {0x2B, 0x2B, 0x2B, 255},
+	field           = {0x1D, 0x1D, 0x1D, 255},
+	raised          = {0x47, 0x47, 0x47, 255},
+	widget          = {0x54, 0x54, 0x54, 255},
+	hover           = {0x65, 0x65, 0x65, 255},
+	border          = {0x28, 0x28, 0x28, 255},
+	divider         = {0x24, 0x24, 0x24, 255},
+	border_strong   = {0x48, 0x48, 0x48, 255},
+	window_border   = {0x1A, 0x1A, 0x1A, 255},
+	widget_border   = {0x3A, 0x3A, 0x3A, 255},
+	text            = {0xE6, 0xE6, 0xE6, 255},
+	text_muted      = {0x9A, 0x9A, 0x9A, 255},
+	disabled        = {0x84, 0x84, 0x84, 255},
+	accent          = {0x47, 0x72, 0xB3, 255},
+	accent_hover    = {0x56, 0x81, 0xC2, 255},
+	accent_pressed  = {0x39, 0x5E, 0x94, 255},
+	on_accent       = {0xFF, 0xFF, 0xFF, 255},
+	accent_text     = {0x6F, 0xA9, 0xE6, 255},
+	focus           = {0xA3, 0xCC, 0xFF, 255},
+	selection       = {0x33, 0x4D, 0x80, 255},
+	active          = {0xFF, 0xA0, 0x28, 255},
+	live            = {0xE8, 0x3E, 0x5C, 255},
+	error           = {0xE0, 0x5A, 0x4F, 255},
+	warning         = {0xE8, 0xB3, 0x3C, 255},
+	success         = {0x6A, 0xC2, 0x5B, 255},
+	info            = {0x5A, 0x8D, 0xD8, 255},
+	error_surface   = {0x40, 0x2A, 0x28, 255},
+	warning_surface = {0x40, 0x37, 0x24, 255},
+	success_surface = {0x29, 0x39, 0x27, 255},
+	info_surface    = {0x27, 0x32, 0x42, 255},
+	viewport        = {0x3D, 0x3D, 0x3D, 255},
+	floor           = {0x54, 0x54, 0x54, 255},
+	mesh            = {0x91, 0x91, 0x91, 255},
+	bone            = {0xB0, 0xB0, 0xB0, 255},
 	bones           = {
-		.Trunk = {0x8F, 0xC6, 0xFF, 255},
-		.Left_Arm = {0x2F, 0x81, 0xF7, 255},
-		.Left_Leg = {0x56, 0xAC, 0xFF, 255},
-		.Right_Arm = {0x63, 0x92, 0xEE, 255},
-		.Right_Leg = {0x85, 0xB0, 0xF8, 255},
+		.Trunk = {0xE6, 0xE6, 0xE6, 255},
+		.Left_Arm = {0x5A, 0x8D, 0xD8, 255},
+		.Left_Leg = {0x7B, 0xBF, 0xDB, 255},
+		.Right_Arm = {0xDD, 0x7C, 0x71, 255},
+		.Right_Leg = {0xE8, 0xB3, 0x3C, 255},
 	},
 }
 
@@ -66,6 +77,14 @@ LIGHT :: Palette {
 	divider         = {0xE3, 0xE7, 0xEE, 255},
 	background      = {0xF3, 0xF4, 0xF6, 255},
 	surface         = {0xF9, 0xFA, 0xFB, 255},
+	header          = {0xE3, 0xE5, 0xE8, 255},
+	faint           = {0xEC, 0xEE, 0xF0, 255},
+	field           = {0xFF, 0xFF, 0xFF, 255},
+	widget          = {0xF9, 0xFA, 0xFB, 255},
+	window_border   = {0x9F, 0xA2, 0xA6, 255},
+	widget_border   = {0xC3, 0xC6, 0xCA, 255},
+	active          = {0xB4, 0x51, 0x00, 255},
+	live            = {0xB5, 0x25, 0x41, 255},
 	raised          = {0xFF, 0xFF, 0xFF, 255},
 	hover           = {0xE4, 0xE6, 0xEA, 255},
 	border          = {0xD2, 0xD4, 0xD8, 255},
@@ -77,7 +96,7 @@ LIGHT :: Palette {
 	accent_hover    = {0x15, 0x57, 0xC9, 255},
 	accent_pressed  = {0x04, 0x4A, 0xBC, 255},
 	on_accent       = {0xFF, 0xFF, 0xFF, 255},
-	accent_text     = {0x0E, 0x4E, 0xC8, 255},
+	accent_text     = {0x33, 0x5B, 0x91, 255},
 	focus           = {0x00, 0x45, 0xC6, 255},
 	selection       = {0xD5, 0xE6, 0xFF, 255},
 	error           = {0x94, 0x00, 0x15, 255},
@@ -108,10 +127,11 @@ Font :: enum u16 {
 	Mono,
 }
 
-SIZE_SECTION :: 10
+SIZE_SECTION :: 12
 SIZE_SMALL :: 11
-SIZE_BODY :: 12
-SIZE_TITLE :: 16
+SIZE_MONO :: 12
+SIZE_BODY :: 13
+SIZE_TITLE :: 17
 SIZE_DISPLAY :: 28
 
 // Logical pixels. A hairline, unlike a control, is always one device pixel.
@@ -120,9 +140,10 @@ SPACE_2 :: 8
 SPACE_3 :: 12
 SPACE_4 :: 16
 SPACE_6 :: 24
-CONTROL_HEIGHT :: 26
-ROW_HEIGHT :: 24
-CORNER :: 3
+GAP :: 6
+CONTROL_HEIGHT :: 22
+ROW_HEIGHT :: 22
+CORNER :: 4
 SIDEBAR_WIDTH :: 240
 RAIL_WIDTH :: 44
 WORKBAR_HEIGHT :: 36

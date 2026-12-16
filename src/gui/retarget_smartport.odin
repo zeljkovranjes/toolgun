@@ -108,13 +108,23 @@ smartport_close :: proc() {
 	ui.again = true
 }
 
+// Stock picks are asset paths belonging to a particular source graph.
+smartport_clear_picks :: proc() {
+	for path in smart_port.only {
+		delete(path)
+	}
+	clear(&smart_port.only)
+}
+
 // A file picked for the source or the target.
 smartport_dialog_answer :: proc(purpose: Dialog, path: string) {
 	p := &smart_port
 	#partial switch purpose {
 	case .Smartport_Source:
+		smartport_clear_picks()
 		field_set(&p.fields[.Source], path)
 	case .Smartport_Graph:
+		smartport_clear_picks()
 		field_set(&p.fields[.Graph], path)
 	case .Smartport_Target:
 		field_set(&p.fields[.Target], path)
@@ -335,7 +345,9 @@ smartport_models :: proc(running: bool) {
 	picker :: proc(p: ^Smart_Port, which: Smartport_Field, placeholder: string, dialog: Dialog, running: bool) {
 		if row() {
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-				_ = field(SMARTPORT_FIELD_IDS[which], &p.fields[which], placeholder, path = true)
+				if field(SMARTPORT_FIELD_IDS[which], &p.fields[which], placeholder, path = true) && (which == .Source || which == .Graph) {
+					smartport_clear_picks()
+				}
 			}
 			if button(fmt.tprintf("%s-choose", SMARTPORT_FIELD_IDS[which]), "Choose…", enabled = !running) {
 				dialog_open_file(dialog)
@@ -400,6 +412,9 @@ smartport_output :: proc(running: bool) {
 		if row(SPACE_3) {
 			_ = checkbox("smart-port-dedupe", &p.dedupe)
 			muted(len(p.only) > 0 ? fmt.tprintf("Keep one of each duplicate clip · %d clips ticked in the stock picker", len(p.only)) : "Keep one of each duplicate clip", SIZE_SMALL)
+			if len(p.only) > 0 && !running && link("smart-port-clear-picks", "Use all", size = SIZE_SMALL) {
+				smartport_clear_picks()
+			}
 		}
 	}
 	context.allocator = context.temp_allocator

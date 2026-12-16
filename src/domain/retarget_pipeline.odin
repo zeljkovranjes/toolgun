@@ -141,8 +141,8 @@ Retarget_Job :: struct {
 	// run on their own find them each time.
 	scratch:         runtime.Allocator,
 	source_contacts: Maybe(Source_Contacts),
-	// Where the result goes: the clip's arrays and what the report keeps per
-	// frame (the frames that penetrate before steps 3-5 and after).
+	// Where the report keeps per-frame flags. Defaults to the clip's
+	// allocator unless the report needs to outlive the clip.
 	allocator:       runtime.Allocator,
 	// How hard step 2 holds each foot on each frame, for step 5 to leave
 	// planted feet where they are (empty when step 2 did not run).
@@ -190,14 +190,17 @@ retarget_pass_order :: proc(options: Retarget_Options) -> [7]Retarget_Pass {
 // The clip's arrays come from allocator; the passes' scratch from the temp one.
 retarget_run :: proc(job: ^Retarget_Job, allocator := context.allocator) -> (clip: Clip, report: Retarget_Report) {
 	clip = clip_for(job.target, job.source_clip, allocator)
-	job.allocator = allocator
+	saved_allocator := job.allocator
+	if saved_allocator.procedure == nil {
+		job.allocator = allocator
+	}
 	shared: virtual.Arena
 	if virtual.arena_init_growing(&shared) == nil {
 		job.scratch = virtual.arena_allocator(&shared)
 	}
 	defer {
 		job.scratch = {}
-		job.allocator = {}
+		job.allocator = saved_allocator
 		job.source_contacts = nil
 		job.planted_feet = {}
 		virtual.arena_destroy(&shared)

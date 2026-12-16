@@ -22,10 +22,20 @@ doctor_command :: proc(s: usecases.Services, args: []string) -> int {
 	_, no_hook := parsed.flags["no-hook"]
 	_, dry_run := parsed.flags["dry-run"]
 	_, yes := parsed.flags["yes"]
-	if dry_run && !fix {
-		return usage_error("--dry-run goes with --fix")
+	if !fix && (dry_run || no_hook || yes) {
+		return usage_error("--dry-run, --no-hook and --yes require --fix")
 	}
-	engine, lookup, found := resolve_engine(s, parsed.flags["engine"], interactive = !as_json, report_missing = false)
+	if fix && as_json {
+		return usage_error("--json is for the report, not --fix")
+	}
+	if fix && offline && !dry_run {
+		return usage_error("--fix can require downloads; use --dry-run to preview it offline")
+	}
+	explicit := parsed.flags["engine"] or_else ""
+	engine, lookup, found := resolve_engine(s, explicit, interactive = !as_json, report_missing = fix && explicit != "", persist = !dry_run)
+	if !found && (len(lookup.installs) != 0 || fix && explicit != "") {
+		return EXIT_FAILURE
+	}
 	if fix {
 		options := usecases.Setup_Options{route = found ? .Fix : .Steam, hook = !no_hook, engine = found ? engine : nil}
 		return run_setup(s, options, dry_run, yes)

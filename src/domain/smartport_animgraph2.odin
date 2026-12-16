@@ -169,25 +169,42 @@ animgraph2_rewrite_animations :: proc(graph: ^jsondoc.Value, replace: proc(data:
 	return count
 }
 
-// Every animation (.anim) the graph plays, once each (case aside), in the
-// order the graph first names them.
-animgraph2_animations :: proc(graph: jsondoc.Value, allocator := context.allocator) -> []string {
-	Found :: struct {
-		names: [dynamic]string,
-		seen:  map[string]bool,
-	}
-	found := Found{make([dynamic]string, allocator), make(map[string]bool, 64, context.temp_allocator)}
-	copy := jsondoc.clone(graph, context.temp_allocator)
-	animgraph2_rewrite_animations(&copy, proc(data: rawptr, name: string) -> (string, bool) {
-		f := (^Found)(data)
-		key := strings.to_lower(name, context.temp_allocator)
-		if !(key in f.seen) {
-			f.seen[key] = true
-			append(&f.names, strings.clone(name, f.names.allocator))
+// Every animation (.anim) the graph plays, once each in document order.
+// A copy for a single model drops variations, so their clips need neither
+// source files nor porting. The stock picker still lists all variations.
+animgraph2_animations :: proc(graph: jsondoc.Value, allocator := context.allocator, variations := true) -> []string {
+	names := make([dynamic]string, allocator)
+	seen := make(map[string]bool, 64, context.temp_allocator)
+	visit :: proc(v: jsondoc.Value, variations: bool, names: ^[dynamic]string, seen: ^map[string]bool) {
+		#partial switch x in v {
+		case jsondoc.Array:
+			for item in x {
+				visit(item, variations, names, seen)
+			}
+		case jsondoc.Object:
+			for m in x {
+				if !variations && (m.key == "Overrides" || m.key == "variations") {
+					continue
+				}
+				if m.key != "AnimationName" {
+					visit(m.value, variations, names, seen)
+					continue
+				}
+				name := animgraph2_reference_path(m.value)
+				if name == "" {
+					continue
+				}
+				clean, _ := strings.replace_all(name, `\`, "/", context.temp_allocator)
+				key := strings.to_lower(clean, context.temp_allocator)
+				if !(key in seen^) {
+					seen[key] = true
+					append(names, strings.clone(clean, names.allocator))
+				}
+			}
 		}
-		return "", false
-	}, &found)
-	return found.names[:]
+	}
+	visit(graph, variations, &names, &seen)
+	return names[:]
 }
 
 // An animation reference's asset name, without folder or extension:
@@ -345,6 +362,8 @@ smartport_extend_graph2 :: proc(graph: jsondoc.Value, model_path: string, clips:
 	if parameters == nil {
 		jsondoc.set(root, "parameters", make(jsondoc.Array))
 		parameters = ag2_member(root, "parameters")
+		// Adding the first parameter list may have moved the root members.
+		nodes = &ag2_member(root, "nodes").(jsondoc.Array)
 	} else if _, ok := parameters.(jsondoc.Array); !ok {
 		parameters^ = make(jsondoc.Array)
 	}
@@ -764,10 +783,15 @@ smartport_rebase_graph2 :: proc(graph: jsondoc.Value, model_path, skeleton: stri
 		animations: map[string]string,
 		missing:    string,
 	}
-	lookup := Lookup{animations = animations}
+	lookup := Lookup{animations = make(map[string]string, len(animations), context.temp_allocator)}
+	for name, port in animations {
+		clean, _ := strings.replace_all(name, `\`, "/", context.temp_allocator)
+		lookup.animations[strings.to_lower(clean, context.temp_allocator)] = port
+	}
 	animgraph2_rewrite_animations(&out, proc(data: rawptr, name: string) -> (string, bool) {
 		l := (^Lookup)(data)
-		if port, ok := l.animations[name]; ok {
+		clean, _ := strings.replace_all(name, `\`, "/", context.temp_allocator)
+		if port, ok := l.animations[strings.to_lower(clean, context.temp_allocator)]; ok {
 			return port, true
 		}
 		if l.missing == "" {

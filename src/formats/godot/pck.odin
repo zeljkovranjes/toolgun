@@ -135,6 +135,9 @@ read_pck :: proc(r: Read_At, file_size: i64, key: []byte = nil, allocator := con
 		return pck, "the pack is a sparse bundle (an Android split export), which toolgun does not read"
 	}
 	// The directory: a count, then (path, offset, size, md5, flags) each.
+	if dir_offset < 0 || dir_offset > file_size - 4 {
+		return pck, "the pack's directory is missing"
+	}
 	count_bytes := read_at(r, dir_offset, 4)
 	if len(count_bytes) < 4 {
 		return pck, "the pack's directory is missing"
@@ -187,14 +190,22 @@ read_pck :: proc(r: Read_At, file_size: i64, key: []byte = nil, allocator := con
 			size      = size,
 			encrypted = file_flags & 1 != 0,
 		}
+		if offset < 0 || size < 0 || size > file_size || e.offset < 0 {
+			return pck, "the pack has an invalid file range"
+		}
 		append(&entries, e)
 	}
 	// Godot 3's offsets in an executable count from the file's start.
 	if pck.version == 1 && start > 0 && len(entries) > 0 {
-		if e := entries[0]; e.offset + e.size > file_size {
+		if e := entries[0]; e.offset > file_size - e.size {
 			for &f in entries {
 				f.offset -= start
 			}
+		}
+	}
+	for e in entries {
+		if e.offset < 0 || e.offset > file_size - e.size {
+			return pck, "the pack ends before the file does"
 		}
 	}
 	pck.entries = entries[:]
@@ -232,8 +243,11 @@ decrypt :: proc(data: []byte, key: []byte, allocator := context.allocator) -> (p
 	iv: [16]byte
 	copy(iv[:], data[24:40])
 	body := data[40:]
+	if length < 0 || length > len(body) {
+		return nil, false
+	}
 	padded := length + (16 - length % 16) % 16
-	if length < 0 || padded > len(body) {
+	if padded > len(body) {
 		return nil, false
 	}
 	ctx: aes.Context_ECB

@@ -446,6 +446,13 @@ lod_write :: proc(s: Services, session: Lod_Session, result: Lod_Result, request
 	if len(result.levels) == 0 && len(result.shapes) == 0 {
 		return {}, "nothing to write: no levels and no collision"
 	}
+	previous: f32
+	for level, i in result.levels {
+		if !(level.threshold > previous) || math.is_inf(level.threshold) {
+			return {}, fmt.aprintf("LOD%d: switch thresholds must be finite and increase from zero", i + 1)
+		}
+		previous = level.threshold
+	}
 	if session.source.kind != .VMDL {
 		written, error = lod_write_new(s, session, result, request, engine_path)
 	} else {
@@ -463,6 +470,18 @@ lod_write_new :: proc(s: Services, session: Lod_Session, result: Lod_Result, req
 	if request.to == "" {
 		return {}, fmt.aprintf("%s is no s&box model: name the .vmdl to make of it", filepath.base(source.path))
 	}
+	// The base export checks its own files but knows nothing about our
+	// extra DMXs. Check them before it can create even the base model.
+	out := s.files.absolute_path(request.to, context.allocator)
+	stem := strings.to_lower(filepath.stem(out))
+	folder := join({filepath.dir(out), stem})
+	level_files := make([]string, len(result.levels), context.temp_allocator)
+	for &file, i in level_files {
+		file = join({folder, fmt.tprintf("%s_lod%d.dmx", stem, i + 1)})
+		if s.files.kind(file) != .Missing {
+			return {}, fmt.aprintf("%s exists; a new model never overwrites a file: choose a new name", file)
+		}
+	}
 	export, export_error := retarget_export(s, source.path, request.to, {dry_run = request.dry_run, static_meshes = true}, engine_path)
 	if export_error != "" {
 		return {}, export_error
@@ -477,10 +496,7 @@ lod_write_new :: proc(s: Services, session: Lod_Session, result: Lod_Result, req
 			append(&notes, n)
 		}
 	}
-	out := export.vmdl
 	layout := output_layout(out)
-	stem := strings.to_lower(filepath.stem(out))
-	folder := join({filepath.dir(out), stem})
 	prefix := sbox_path({layout.prefix, stem})
 	materials := plan_materials(s, source, folder, prefix)
 	skeleton := source.skeleton
@@ -488,11 +504,9 @@ lod_write_new :: proc(s: Services, session: Lod_Session, result: Lod_Result, req
 		skeleton = domain.rigid_skeleton(skeleton)
 	}
 	add := make([dynamic]vmdl.Lod_New_File)
-	level_files := make([dynamic]string, context.temp_allocator)
 	for l, i in result.levels {
 		name := fmt.aprintf("%s_lod%d", stem, i + 1)
-		file := join({folder, strings.concatenate({name, ".dmx"}, context.temp_allocator)})
-		append(&level_files, file)
+		file := level_files[i]
 		append(&files, Output_File{path = file, kind = .Mesh, note = fmt.aprintf("LOD%d, %d triangles", i + 1, l.triangles)})
 		append(&add, vmdl.Lod_New_File{name = vmdl.compiled_node_name(name), filename = sbox_path({prefix, strings.concatenate({name, ".dmx"}, context.temp_allocator)}), from = {scale = 1}})
 	}
@@ -584,11 +598,20 @@ lod_write_vmdl :: proc(s: Services, session: Lod_Session, result: Lod_Result, re
 	if !into && s.files.kind(out) != .Missing {
 		return {}, fmt.aprintf("%s exists; a new model never overwrites a file: choose a new name, or write into it", out)
 	}
-	lods := session.lods
+	lods, read_error := vmdl.lod_read(text, context.temp_allocator)
+	if read_error != "" {
+		return {}, read_error
+	}
+	if len(result.levels) > 0 && len(source.mesh_origins) == 0 {
+		return {}, "no render mesh files to list in the levels of detail"
+	}
 
 	// The RenderMeshFiles the levels are made of, in the order the meshes come.
 	nodes := make([dynamic]Lod_Node, context.temp_allocator)
 	for origin, i in source.mesh_origins {
+		if len(result.levels) == 0 {
+			break
+		}
 		at := -1
 		for n, k in nodes {
 			if n.file.filename == origin.render.filename && n.file.name == origin.render.name {
@@ -667,8 +690,8 @@ lod_write_vmdl :: proc(s: Services, session: Lod_Session, result: Lod_Result, re
 				append(&remove, k)
 			}
 		}
-		if len(remove) > 0 {
-			written.replaced_levels = len(lods.groups) - 1
+		if lods.has_group_list {
+			written.replaced_levels = max(0, len(lods.groups) - 1)
 			if !into {
 				return {}, fmt.aprintf("%s has levels of its own, which a model pulling it in would list twice: write into it instead (it is backed up first)", filepath.base(path))
 			}
@@ -693,6 +716,11 @@ lod_write_vmdl :: proc(s: Services, session: Lod_Session, result: Lod_Result, re
 	}
 	planned := make([dynamic]Planned, context.temp_allocator)
 	add := make([dynamic]vmdl.Lod_New_File)
+	used_files := make(map[string]bool, len(nodes) * len(result.levels), context.temp_allocator)
+	used_names := make(map[string]bool, len(nodes) * (1 + len(result.levels)), context.temp_allocator)
+	for name in lod0 {
+		used_names[strings.to_lower(name, context.temp_allocator)] = true
+	}
 	for l, i in result.levels {
 		for n, k in nodes {
 			// "roadcone01_LOD0" makes "roadcone01_lod1", not "roadcone01_LOD0_lod1".
@@ -702,7 +730,17 @@ lod_write_vmdl :: proc(s: Services, session: Lod_Session, result: Lod_Result, re
 			}
 			stem := strings.to_lower(domain.sanitize_clip_name(base, context.temp_allocator))
 			name := fmt.aprintf("%s_lod%d", base, i + 1)
+			for suffix := 2; used_names[strings.to_lower(name, context.temp_allocator)]; suffix += 1 {
+				name = fmt.aprintf("%s_lod%d_%d", base, i + 1, suffix)
+			}
+			used_names[strings.to_lower(name, context.temp_allocator)] = true
+			// A backup VMDL still references its old DMXs. Never replace
+			// those, or collapse two sanitized names onto one file.
 			file := join({folder, fmt.tprintf("%s_lod%d.dmx", stem, i + 1)})
+			for suffix := 2; used_files[file] || s.files.kind(file) != .Missing; suffix += 1 {
+				file = join({folder, fmt.tprintf("%s_lod%d_%d.dmx", stem, i + 1, suffix)})
+			}
+			used_files[file] = true
 			append(&planned, Planned{k, i, file, name})
 			append(&add, vmdl.Lod_New_File{name = name, filename = sbox_path({prefix, filepath.base(file)}), from = n.file})
 			triangles := 0
@@ -732,8 +770,42 @@ lod_write_vmdl :: proc(s: Services, session: Lod_Session, result: Lod_Result, re
 	written.model_file = out
 	written.files = files[:]
 	written.notes = notes[:]
+	variant := ""
+	if into {
+		spliced, splice_error := splice_levels(text, lods, names, remove[:], add[:], lod0[:], result, session)
+		if splice_error != "" {
+			return written, splice_error
+		}
+		variant = spliced
+	} else {
+		settings, settings_error := vmdl.root_settings(text)
+		if settings_error != "" {
+			return written, settings_error
+		}
+		groups := make([dynamic]vmdl.Lod_Group, context.temp_allocator)
+		if len(result.levels) > 0 {
+			append(&groups, vmdl.Lod_Group{name = "LOD0", meshes = lod0[:]})
+			for l, i in result.levels {
+				meshes := make([dynamic]string, context.temp_allocator)
+				for f in add[i * len(nodes):(i + 1) * len(nodes)] {
+					append(&meshes, f.name)
+				}
+				append(&groups, vmdl.Lod_Group{name = fmt.tprintf("LOD%d", i + 1), threshold = l.threshold, meshes = meshes[:]})
+			}
+		}
+		physics: vmdl.Physics
+		lists: vmdl.Physics_Lists
+		if len(result.shapes) > 0 {
+			physics = domain.collision_modeldoc(result.shapes, session.node_scale, strings.to_lower(filepath.stem(source.path), context.temp_allocator), context.temp_allocator)
+			lists = {.Shapes}
+		}
+		variant = vmdl.write_lod_model(asset_path_of(s, source.path), settings, add[:], groups[:], physics, lists)
+	}
 	if request.dry_run {
 		return
+	}
+	if backup != "" && !s.files.copy_file(path, backup) {
+		return written, fmt.aprintf("cannot back %s up to %s; the model is unchanged", path, backup)
 	}
 
 	// The levels in each file's own space: the source vertices each kept,
@@ -753,6 +825,9 @@ lod_write_vmdl :: proc(s: Services, session: Lod_Session, result: Lod_Result, re
 		meshes := make([dynamic]domain.Mesh, context.temp_allocator)
 		for m in n.meshes {
 			index := source.mesh_origins[m].mesh
+			if index < 0 || index >= len(scene.meshes) || len(scene.meshes[index].positions) != len(source.meshes[m].positions) {
+				return written, fmt.aprintf("%s changed since it was opened: reopen the model to rebuild the levels", n.source)
+			}
 			append(&meshes, domain.lod_level_mesh(scene.meshes[index], result.levels[p.level].levels[m], context.temp_allocator))
 		}
 		names := make([]string, len(scene.materials), context.temp_allocator)
@@ -764,45 +839,11 @@ lod_write_vmdl :: proc(s: Services, session: Lod_Session, result: Lod_Result, re
 			return written, fmt.aprintf("cannot write %s", p.path)
 		}
 	}
-	if into {
-		spliced, splice_error := splice_levels(text, lods, names, remove[:], add[:], lod0[:], result, session)
-		if splice_error != "" {
-			return written, splice_error
+	if !write_bytes(s, out, transmute([]byte)variant) {
+		if backup != "" {
+			return written, fmt.aprintf("cannot write %s; its backup is %s", out, backup)
 		}
-		if backup != "" && !s.files.copy_file(path, backup) {
-			return written, fmt.aprintf("cannot back %s up to %s; the model is unchanged", path, backup)
-		}
-		if !write_bytes(s, path, transmute([]byte)spliced) {
-			return written, fmt.aprintf("cannot write %s; its backup is %s", path, backup)
-		}
-	} else {
-		settings, settings_error := vmdl.root_settings(text)
-		if settings_error != "" {
-			return written, settings_error
-		}
-		groups := make([dynamic]vmdl.Lod_Group, context.temp_allocator)
-		if len(result.levels) > 0 {
-			append(&groups, vmdl.Lod_Group{name = "LOD0", meshes = lod0[:]})
-			per_level := len(add) / len(result.levels)
-			for l, i in result.levels {
-				meshes := make([dynamic]string, context.temp_allocator)
-				for f in add[i * per_level:(i + 1) * per_level] {
-					append(&meshes, f.name)
-				}
-				append(&groups, vmdl.Lod_Group{name = fmt.tprintf("LOD%d", i + 1), threshold = l.threshold, meshes = meshes[:]})
-			}
-		}
-		physics: vmdl.Physics
-		lists: vmdl.Physics_Lists
-		if len(result.shapes) > 0 {
-			physics = domain.collision_modeldoc(result.shapes, session.node_scale, strings.to_lower(filepath.stem(source.path), context.temp_allocator), context.temp_allocator)
-			lists = {.Shapes}
-		}
-		include := asset_path_of(s, source.path)
-		text_out := vmdl.write_lod_model(include, settings, add[:], groups[:], physics, lists)
-		if !write_bytes(s, out, transmute([]byte)text_out) {
-			return written, fmt.aprintf("cannot write %s", out)
-		}
+		return written, fmt.aprintf("cannot write %s", out)
 	}
 	written.written = true
 	return

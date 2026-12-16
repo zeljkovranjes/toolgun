@@ -83,13 +83,16 @@ toyxyz_side_of :: proc(skeleton: Skeleton, mapping: Bone_Mapping, allocator := c
 			}
 		}
 	}
-	spine := make([dynamic]string, allocator)
-	for role in ([3]Role{.Spine_1, .Spine_2, .Spine_3}) {
+	// The chain is positional. A missing middle role must not shift the
+	// chest down one role when the file is read back.
+	for role, i in ([3]Role{.Spine_3, .Spine_2, .Spine_1}) {
 		if b := mapping.bones[role]; b >= 0 {
-			append(&spine, skeleton.bones[b].name)
+			if side.spine == nil {
+				side.spine = make([]string, 3 - i, allocator)
+			}
+			side.spine[2 - i] = skeleton.bones[b].name
 		}
 	}
-	side.spine = spine[:]
 	if b := mapping.bones[.Neck]; b >= 0 {
 		side.neck = make([]string, 1, allocator)
 		side.neck[0] = skeleton.bones[b].name

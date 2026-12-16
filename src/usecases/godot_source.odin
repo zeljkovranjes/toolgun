@@ -140,13 +140,17 @@ Source_Scene :: struct {
 	list:   [dynamic]gd.Node,
 	subs:   [dynamic]gd.Resource,
 	used:   map[string]bool,
+	visited: []bool,
 }
 
 @(private = "file")
-add_gltf_node :: proc(b: ^Source_Scene, i, parent, depth: int) {
-	if i < 0 || i >= len(b.nodes) || depth > 64 {
-		return
+add_gltf_node :: proc(b: ^Source_Scene, i, parent, depth: int) -> bool {
+	// This scene walk happens before the mesh reader validates the
+	// hierarchy. A repeated child is invalid even on a different branch.
+	if i < 0 || i >= len(b.nodes) || depth > 256 || b.visited[i] {
+		return false
 	}
+	b.visited[i] = true
 	node := b.nodes[i]
 	name := node_name(json_string(node, "name"))
 	if name == "" {
@@ -180,8 +184,11 @@ add_gltf_node :: proc(b: ^Source_Scene, i, parent, depth: int) {
 	index := len(b.list)
 	append(&b.list, gd.Node{name = unique, type = type, parent = parent, props = props[:]})
 	for c in json_array(node, "children") {
-		add_gltf_node(b, int(json_f64(c, -1)), index, depth + 1)
+		if !add_gltf_node(b, int(json_f64(c, -1)), index, depth + 1) {
+			return false
+		}
 	}
+	return true
 }
 
 // The scene made from a model file that Godot never imported; whole when
@@ -225,9 +232,13 @@ godot_source_scene :: proc(s: Services, src: ^Godot_Source, res: string) -> (fil
 	}
 	root_name := gd.text_of(params, "nodes/root_name")
 	append(&b.list, gd.Node{name = root_name != "" ? root_name : filepath.stem(res), type = "Node3D", parent = -1, props = root_props[:]})
-	if scene >= 0 && scene < len(scenes) {
-		for r in json_array(scenes[scene], "nodes") {
-			add_gltf_node(&b, int(json_f64(r, -1)), 0, 0)
+	if scene < 0 || scene >= len(scenes) {
+		return nil, true
+	}
+	b.visited = make([]bool, len(b.nodes), context.temp_allocator)
+	for r in json_array(scenes[scene], "nodes") {
+		if !add_gltf_node(&b, int(json_f64(r, -1)), 0, 0) {
+			return nil, true
 		}
 	}
 	file = new(gi.File)

@@ -19,7 +19,9 @@ find_project :: proc(s: Services, path: string, allocator := context.allocator) 
 	switch s.files.kind(start) {
 	case .Missing:
 		return "", fmt.aprintf("%s does not exist", start), false
-	case .File, .Other:
+	case .Other:
+		return "", fmt.aprintf("%s is not a regular file or folder", start), false
+	case .File:
 		if !strings.has_suffix(start, domain.PROJECT_EXTENSION) {
 			return "", fmt.aprintf("%s is not a %s file", start, domain.PROJECT_EXTENSION), false
 		}

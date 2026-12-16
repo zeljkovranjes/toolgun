@@ -127,7 +127,7 @@ godot_job_run :: proc(job: ^Job, s: usecases.Services) {
 						}
 					}
 				}
-			case .Texture:
+			case .Texture, .Material:
 				if img, ok := usecases.godot_thumbnail_image(s, src, a, BROWSER_THUMB_PIXELS); ok {
 					g.thumbs[k] = img
 				}
@@ -226,7 +226,7 @@ godot_command :: proc() -> string {
 		return presenters.godot_import_command(s.source, nil, browser_filter(&s.browser), false, godot_request(nil), key)
 	}
 	ids, all_shown := browser_chosen(&s.browser, &src.catalog, for_command = true)
-	return presenters.godot_import_command(src.path, ids, browser_filter(&s.browser), all_shown, godot_request(ids), key)
+	return presenters.godot_import_command(src.path, ids, browser_filter(&s.browser), all_shown, godot_request(ids), s.opened.godot.key)
 }
 
 godot_import_start :: proc() {

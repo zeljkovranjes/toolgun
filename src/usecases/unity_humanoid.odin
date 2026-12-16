@@ -276,6 +276,7 @@ retarget_links :: proc(im: ^Unity_Import) {
 			source_range = span,
 			options = options,
 			no_backup = true,
+			dry_run = im.request.dry_run,
 			// The model's DMX files are in s&box's axes (unity_models).
 			forward_parity = 1,
 		}, allocator = context.temp_allocator)
@@ -284,5 +285,10 @@ retarget_links :: proc(im: ^Unity_Import) {
 			continue
 		}
 		im.result.animations += len(result.written.clips)
+		for f in result.written.files {
+			if f.kind == .Clip || f.kind == .Anim {
+				append(&im.result.files, strings.clone(f.path, im.src.allocator))
+			}
+		}
 	}
 }

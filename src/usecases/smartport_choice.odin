@@ -151,7 +151,7 @@ smartport_reference_graph2 :: proc(f: ^Smartport_Files, graph: jsondoc.Value, as
 	if e := ag2_put_text(s, written, assets, graph_path, jsondoc.to_string(out)); e != "" {
 		return 0, "", e
 	}
-	return len(domain.animgraph2_animations(graph, context.temp_allocator)), anim_path, ""
+	return len(domain.animgraph2_animations(graph, context.temp_allocator, variations = false)), anim_path, ""
 }
 
 // The source's sequences decoded and reduced for the duplicate check, a
@@ -262,6 +262,21 @@ smartport_duplicates :: proc(dups: []domain.Dup_Clip, out: ^[dynamic]Smartport_D
 		append(out, Smartport_Duplicate{clip = dups[index[p.b]].name, of = dups[index[p.a]].name, kind = p.kind})
 	}
 	return
+}
+
+// Keep the first selected member of each duplicate group. Its original
+// representative may have been excluded by a graph, folder or --only filter.
+@(private)
+first_selected_clip :: proc(seen: []bool, index, duplicate: int) -> bool {
+	if seen == nil {
+		return true
+	}
+	group := duplicate < 0 ? index : duplicate
+	if seen[group] {
+		return false
+	}
+	seen[group] = true
+	return true
 }
 
 // Removes the AnimFile nodes named in names from a ModelDoc's AnimationList

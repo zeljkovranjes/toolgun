@@ -25,18 +25,33 @@ setup_command :: proc(s: usecases.Services, args: []string) -> int {
 		hook   = !no_hook,
 		folder = parsed.flags["folder"] or_else "",
 	}
+	explicit := parsed.flags["engine"] or_else ""
 	if source {
+		if ODIN_OS != .Linux {
+			return failure("--source requires Linux")
+		}
+		if options.folder != "" && explicit != "" {
+			return usage_error("--source takes either --folder or --engine, not both")
+		}
 		options.route = .Source
 		if options.folder == "" {
-			options.folder = usecases.known_checkout(s, parsed.flags["engine"] or_else "", context.temp_allocator)
+			options.folder = usecases.known_checkout(s, explicit, context.temp_allocator)
+			if explicit != "" && options.folder == "" {
+				return failure(fmt.tprintf("%s is not a source build in an sbox-public checkout", explicit))
+			}
 		}
 	} else {
+		if options.folder != "" {
+			return usage_error("--folder requires --source")
+		}
 		// An install found is fixed rather than set up again. No disk search: a
 		// first run should not wait on one.
-		lookup := usecases.find_engines(s, parsed.flags["engine"] or_else "", true, false, nil, context.temp_allocator)
+		lookup := usecases.find_engines(s, explicit, true, false, nil, context.temp_allocator)
 		if len(lookup.installs) > 0 {
 			options.route = .Fix
 			options.engine = lookup.installs[0]
+		} else if explicit != "" {
+			return failure(fmt.tprintf("%s %s", explicit, lookup.looked[0].problem))
 		}
 	}
 	return run_setup(s, options, dry_run, yes)

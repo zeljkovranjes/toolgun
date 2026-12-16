@@ -105,14 +105,14 @@ app_busy :: proc() -> bool {
 	windows[.Shader].busy = shader_busy()
 	windows[.Face].busy = face_busy()
 	for &w in windows {
-		if w.window != nil && w.busy {
+		if w.busy && (w.kind == .Main || w.window != nil) {
 			return true
 		}
 	}
 	return false
 }
 
-app_frame :: proc() {
+app_poll :: proc() {
 	dialog_collect()
 	install_poll()
 	doctor_poll()
@@ -122,6 +122,9 @@ app_frame :: proc() {
 	update_poll()
 	hook_poll()
 	setup_poll()
+}
+
+app_frame :: proc() {
 	// With the update or setup window open, the screen under it takes no input.
 	ui.inert = app.update.open || app.setup.open
 	shortcuts()
@@ -350,6 +353,9 @@ Dialog :: enum {
 	Smartport_Source,
 	Smartport_Target,
 	Smartport_Graph,
+	Mocap_Input,
+	Mocap_Folder,
+	Mocap_Models,
 	// The Arm Retargeter: source files (several at once), a custom target
 	// model or FBX of hands, a model to add to, the project, a weapon model.
 	Arm_Sources,
@@ -423,6 +429,7 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		{name = "All files", pattern = "*"},
 	}
 	@(static) model := [1]sdl.DialogFileFilter{{name = "s&box model", pattern = "vmdl"}}
+	@(static) recording := [1]sdl.DialogFileFilter{{name = "Motion capture (MP4, MOV, HMOTION)", pattern = "mp4;mov;hmotion"}}
 	@(static) character := [2]sdl.DialogFileFilter {
 		{name = "Characters (FBX, OBJ, glTF, GLB)", pattern = "fbx;obj;gltf;glb"},
 		{name = "All files", pattern = "*"},
@@ -480,6 +487,8 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		filters = any_model[:]
 	case .Smartport_Graph:
 		filters = graph[:]
+	case .Mocap_Input:
+		filters = recording[:]
 	case .Retarget_Toyxyz_Import:
 		filters = toyxyz_mapping_filter[:]
 	case .Rigger_File:
@@ -574,6 +583,8 @@ dialog_collect :: proc() {
 		rigger_dialog_answer(answer.purpose, path)
 	case .Smartport_Source, .Smartport_Target, .Smartport_Graph:
 		smartport_dialog_answer(answer.purpose, path)
+	case .Mocap_Input, .Mocap_Folder, .Mocap_Models:
+		mocap_dialog_answer(answer.purpose, path)
 	case .Arm_Sources, .Arm_Target_Model, .Arm_Target_Hands, .Arm_Output, .Arm_Project, .Arm_Weapon:
 		arm_dialog_answer(answer.purpose, answer.paths)
 	case .Weapon_File, .Weapon_Project:

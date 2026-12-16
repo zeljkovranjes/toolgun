@@ -131,6 +131,12 @@ linux_desktop_exec_value :: proc(exe_path: string, allocator := context.allocato
 			case '"', '$', '`':
 				strings.write_string(&b, "\\\\")
 				strings.write_rune(&b, r)
+			case '\n':
+				strings.write_string(&b, "\\n")
+			case '\r':
+				strings.write_string(&b, "\\r")
+			case '\t':
+				strings.write_string(&b, "\\t")
 			case:
 				strings.write_rune(&b, r)
 			}

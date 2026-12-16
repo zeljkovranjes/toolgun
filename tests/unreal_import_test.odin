@@ -4,10 +4,12 @@ import "core:hash"
 import "core:math"
 import "core:math/linalg"
 import "core:mem/virtual"
+import "core:os"
 import "core:strconv"
 import "core:strings"
 import "core:testing"
 
+import "../src/adapters"
 import "../src/domain"
 import "../src/domain/importer"
 import mat "../src/domain/material"
@@ -15,6 +17,57 @@ import ue "../src/domain/unrealimport"
 import "../src/formats/model"
 import "../src/formats/unreal"
 import "../src/jsondoc"
+import "../src/usecases"
+
+@(test)
+unreal_catalog_validates_and_reads_tags :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	for text in ([]string{`{}`, `{"assets":null}`, `{"assets":[{"class":"World"}]}`}) {
+		_, error := unreal.read_catalog(transmute([]byte)text)
+		testing.expect(t, error != "")
+	}
+	text := `{"engine":"5.6","assets":[{"path":"/Game/Tile","class":"Texture2D","dimensions":"512 X 256","thumb":"Game/Tile.jpg"},{"path":"/Game/Tri","class":"StaticMesh","tris":"123"}]}`
+	c, error := unreal.read_catalog(transmute([]byte)text)
+	testing.expect_value(t, error, "")
+	if !testing.expect_value(t, len(c.assets), 2) {
+		return
+	}
+	testing.expect_value(t, c.assets[0].width, 512)
+	testing.expect_value(t, c.assets[0].height, 256)
+	testing.expect_value(t, c.assets[0].thumb, "Game/Tile.jpg")
+	testing.expect_value(t, c.assets[1].triangles, 123)
+}
+
+@(test)
+unreal_import_requires_project_or_asset_folder :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	dir := temp_folder(t)
+	defer os.remove_all(dir)
+	s := adapters.os_services()
+	src := usecases.Unreal_Source{name = "City Block"}
+	project := join(dir, "game.sbproj")
+	put_file(t, project, "{}")
+	occupied := join(dir, "Assets", "file.txt")
+	put_file(t, occupied, "keep")
+	for target in ([]string{join(dir, "missing.sbproj"), occupied, join(dir, "Other")}) {
+		_, _, error := usecases.unreal_destination(s, &src, target)
+		testing.expect(t, error != "")
+	}
+	folder, asset, error := usecases.unreal_destination(s, &src, project)
+	testing.expect_value(t, error, "")
+	testing.expect_value(t, folder, join(dir, "Assets", "unreal", "city_block"))
+	testing.expect_value(t, asset, "unreal/city_block")
+	new_folder := join(dir, "Assets", "levels", "block")
+	_, rel, sub_error := usecases.unreal_destination(s, &src, new_folder)
+	testing.expect_value(t, sub_error, "")
+	testing.expect_value(t, rel, "levels/block")
+}
 
 @(private = "file")
 near3 :: proc(a, b: [3]f32, eps: f32 = 1e-4) -> bool {
@@ -54,6 +107,13 @@ unreal_reads_helper_mesh :: proc(t: ^testing.T) {
 	index_bytes := transmute([12]byte)indices
 	copy(bin[0:36], position_bytes[:])
 	copy(bin[36:48], index_bytes[:])
+	for bad in ([]string{
+		`{"name":"Tri","lods":[{"position":[9223372036854775800,36],"indices":[36,12]}]}`,
+		`{"name":"Tri","lods":[{"position":[0,36],"indices":[36,8]}]}`,
+	}) {
+		_, error := unreal.read_mesh(transmute([]byte)bad, bin)
+		testing.expect(t, error != "")
+	}
 	text := `{"name": "SK_Test", "path": "/Game/SK_Test", "kind": "skeletal",
 	"materials": [{"slot": "Body", "material": "/Game/M_Body"}],
 	"lods": [{"screen_size": 1, "position": [0, 36], "uv": [], "indices": [36, 12],

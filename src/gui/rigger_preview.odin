@@ -144,16 +144,24 @@ Rigger_View :: struct {
 	point_screen: [dynamic][2]f32,
 	// Whether posed must be made again; bumped when it was.
 	dirty:     bool,
+	posing:    bool,
 	version:   int,
 	// The camera of the last frame drawn, for drags.
 	rows:      [3][3]f32,
 	scale:     f32,
 	center_screen: [2]f32,
+	center_world: [3]f32,
+	pan:          [3]f32,
+	panning:      bool,
+	hide_floor:   bool,
+	hide_line:    bool,
 	// A drag on the preview: a point (role), the centerline, a joint (its
 	// bone index) or the camera; where it was taken and is now.
 	drag_role: string,
 	drag_line: bool,
 	drag_bone: int,
+	drag_parent: int,
+	drag_override: Maybe(quaternion128),
 	drag_at:   [3]f32,
 	hover_role: string,
 	hover_bone: int,
@@ -167,10 +175,17 @@ Rigger_Canvas :: struct {
 	width:       int,
 	height:      int,
 	supersample: int,
-	key:         [12]f32,
+	key:         Rigger_Frame_Key,
 	wireframe:   bool,
 	plain:       clay.Color,
 	version:     int,
+}
+
+@(private = "file")
+Rigger_Frame_Key :: struct {
+	rows: [3][3]f32,
+	center: [3]f32,
+	scale, width, height: f32,
 }
 
 @(private = "file")
@@ -196,7 +211,9 @@ rigger_view_start :: proc(mesh: ^Rigger_Mesh, w: ^domain.Rig_Wizard) {
 	v.lit = make([][4]f32, len(mesh.control))
 	v.point_screen = make([dynamic][2]f32, 0, 128)
 	v.joints, v.bone_screen = nil, nil
-	v.drag_role, v.drag_line, v.drag_bone = "", false, -1
+	rigger_end_drag()
+	v.pan, v.center_world, v.scale = {}, {}, 0
+	v.hover_role, v.hover_bone = "", -1
 	v.dirty = true
 }
 
@@ -211,7 +228,13 @@ rigger_view_release :: proc() {
 		sdl.DestroyTexture(c.texture)
 		c.texture = nil
 	}
-	c.version = -1
+	delete(c.target.color)
+	delete(c.target.depth)
+	c^ = {}
+	if rigger_pool.started {
+		raster.pool_destroy(&rigger_pool.pool)
+		rigger_pool = {}
+	}
 }
 
 // Whether the preview shows the rig posed: in the test step.
@@ -226,31 +249,37 @@ showing_pose :: proc() -> bool {
 view_update :: proc() {
 	s := &app.rigger
 	v := &s.view
-	if v.mesh == nil || !v.dirty {
+	posing := showing_pose()
+	if v.mesh == nil || !v.dirty && v.posing == posing {
 		return
 	}
-	v.dirty = false
-	v.version += 1
+	// Landmark and centerline edits change only the overlay. Reuse the
+	// rest mesh, its normals and the cached raster for those frames.
+	update_mesh := posing || v.posing || v.version == 0 || v.scale == 0
+	v.dirty, v.posing = false, posing
 	w := s.wizard
+	s.pose_error = ""
 	if w != nil && w.rig != nil {
 		if len(v.joints) != len(w.rig.bones) {
 			context.allocator = virtual.arena_allocator(&v.arena)
 			v.joints = make([][3]f32, len(w.rig.bones))
 			v.bone_screen = make([][2]f32, len(w.rig.bones))
 		}
-		s.pose_error = ""
-		if showing_pose() {
+		if posing {
 			s.pose_error = rw_pose(w, s.pose, s.bends[:], v.meshes, v.joints)
 		}
-		if !showing_pose() || s.pose_error != "" {
-			copy(v.posed, v.mesh.rest)
+		if !posing || s.pose_error != "" {
 			for b, i in w.rig.bones {
 				v.joints[i] = b.position
 			}
 		}
-	} else {
+	}
+	if !update_mesh {
+		return
+	}
+	v.version += 1
+	if !posing || s.pose_error != "" {
 		copy(v.posed, v.mesh.rest)
-		v.joints = nil
 	}
 	for &n in v.normals {
 		n = {}
@@ -321,7 +350,7 @@ view_fit :: proc(camera: Camera, box: clay.BoundingBox) -> (origin: [2]f32, scal
 @(private = "file")
 to_screen :: proc(p: [3]f32) -> [2]f32 {
 	v := &app.rigger.view
-	d := p - view_center()
+	d := p - v.center_world
 	return v.center_screen + {linalg.dot(v.rows[0], d), -linalg.dot(v.rows[1], d)} * v.scale
 }
 
@@ -337,33 +366,18 @@ screen_delta :: proc(d: [2]f32) -> [3]f32 {
 
 Rigger_Draw :: struct {}
 
-// The centre column: toolbar, preview and legend.
-rigger_center :: proc() {
+// The left side keeps its full height. At smaller widths the visibility
+// switches move into View rather than squeezing the preview off-screen.
+rigger_center :: proc(drag_release: bool) {
 	s := &app.rigger
 	t := ui.theme
 	camera := &s.camera
-	view_update()
+	width := workspace_width()
+	if width >= 540 {
+		width -= work_dock_width() + 4
+	}
 	if clay.UI()({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}}) {
-		if clay.UI()({layout = {sizing = {grow(), fixed(36)}, padding = pad(SPACE_2, 0), childGap = pxu(SPACE_1), childAlignment = {y = .Center}}, backgroundColor = t.surface}) {
-			angle := int(camera.angle)
-			if segmented("rigger-angle", RIGGER_ANGLES[:], &angle) {
-				camera.angle = View_Angle(angle)
-			}
-			_ = checkbox("rigger-show-mesh", &camera.show_mesh)
-			label("Mesh", t.text, SIZE_SMALL, wrap = .None)
-			_ = checkbox("rigger-show-points", &rigger_show_points)
-			label("Points", t.text, SIZE_SMALL, wrap = .None)
-			has_rig := s.wizard != nil && s.wizard.rig != nil
-			_ = checkbox("rigger-show-bones", &camera.show_bones, enabled = has_rig)
-			label("Bones", has_rig ? t.text : t.disabled, SIZE_SMALL, wrap = .None)
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			if link("rigger-reset-view", "Reset", size = SIZE_SMALL) {
-				keep := camera^
-				camera^ = CAMERA_DEFAULT
-				camera.show_mesh, camera.show_bones = keep.show_mesh, keep.show_bones
-				s.look_role = ""
-			}
-		}
+		rigger_view_header(width)
 		canvas := clay.ID("rigger-canvas")
 		focused := s.view.mesh != nil && s.wizard != nil && focusable(canvas)
 		if s.view.mesh != nil && s.wizard != nil {
@@ -373,7 +387,7 @@ rigger_center :: proc() {
 			if focused {
 				view_keys(camera)
 			}
-			rigger_input(canvas)
+			rigger_input(canvas, drag_release)
 		}
 		draw := new(Custom_Draw, context.temp_allocator)
 		draw^ = Rigger_Draw{}
@@ -389,7 +403,116 @@ rigger_center :: proc() {
 		}
 		if s.wizard != nil {
 			if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_2, SPACE_1), layoutDirection = .TopToBottom, childGap = pxu(4)}, backgroundColor = t.surface}) {
-				rigger_legend()
+				rigger_legend(width)
+			}
+		}
+	}
+}
+
+rigger_reset_camera :: proc() {
+	s := &app.rigger
+	keep := s.camera
+	s.camera = CAMERA_DEFAULT
+	s.camera.show_mesh, s.camera.show_bones = keep.show_mesh, keep.show_bones
+	s.look_role, s.view.pan = "", {}
+	rigger_end_drag()
+}
+
+@(private = "file")
+rigger_view_layers :: proc() {
+	s := &app.rigger
+	t := ui.theme
+	has_rig := s.wizard != nil && s.wizard.rig != nil
+	_ = checkbox("rigger-show-mesh", &s.camera.show_mesh)
+	label("Mesh", t.text, SIZE_SMALL, wrap = .None)
+	_ = checkbox("rigger-show-points", &rigger_show_points, enabled = !showing_pose())
+	label("Points", showing_pose() ? t.disabled : t.text, SIZE_SMALL, wrap = .None)
+	_ = checkbox("rigger-show-bones", &s.camera.show_bones, enabled = has_rig)
+	label("Bones", has_rig ? t.text : t.disabled, SIZE_SMALL, wrap = .None)
+}
+
+@(private = "file")
+rigger_view_header :: proc(width: f32) {
+	s := &app.rigger
+	t := ui.theme
+	if clay.UI()({
+		layout = {sizing = {grow(), fixed(32)}, padding = pad(SPACE_2, 0), childGap = pxu(SPACE_1), childAlignment = {y = .Center}},
+		backgroundColor = t.header,
+	}) {
+		if width >= 610 {
+			if clay.UI()({layout = {sizing = {fixed(72), fit()}}}) {
+				heading("3D View")
+			}
+		}
+		angle := int(s.camera.angle)
+		if segmented("rigger-angle", RIGGER_ANGLES[:], &angle) {
+			s.camera.angle = View_Angle(angle)
+		}
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+		if width >= 500 {
+			rigger_view_layers()
+			if clay.UI()({layout = {sizing = {fixed(SPACE_2), fit()}}}) {}
+		}
+		if width >= 268 && link("rigger-reset-view", "Reset", size = SIZE_SMALL, plain = true) {
+			rigger_reset_camera()
+		}
+		id := clay.ID("rigger-view-button")
+		focused := focusable(id)
+		if clicked(id) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE)) {
+			s.dock.menu = !s.dock.menu
+			focus_on(id)
+		}
+		if clay.UI(id)({
+			layout = {sizing = {fit(), fixed(CONTROL_HEIGHT)}, padding = pad(SPACE_1, 0), childGap = pxu(SPACE_1), childAlignment = {y = .Center}},
+			backgroundColor = action_fill(id, s.dock.menu, t.widget),
+			border = action_focus(focused), cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+		}) {
+			label("View", t.text, SIZE_SMALL, .Semibold, .None)
+			rail_icon(.Down, t.text, 12)
+		}
+		if s.dock.menu {
+			rigger_view_menu(width)
+		}
+	}
+}
+
+@(private = "file")
+rigger_view_menu :: proc(width: f32) {
+	s := &app.rigger
+	t := ui.theme
+	if clay.UI(clay.ID("rigger-view-menu"))({
+		layout = {sizing = {fit(), fit()}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
+		floating = {attachTo = .Parent, attachment = {element = .RightTop, parent = .RightBottom}, offset = {-px(SPACE_1), px(2)}, zIndex = 20},
+		backgroundColor = t.background, cornerRadius = clay.CornerRadiusAll(px(5)),
+		border = {color = t.window_border, width = clay.BorderOutside(1)},
+	}) {
+		if width < 500 {
+			if row(SPACE_1) {
+				rigger_view_layers()
+			}
+		}
+		if row(SPACE_1) {
+			line, floor := !s.view.hide_line, !s.view.hide_floor
+			if checkbox("rigger-line", &line) {
+				s.view.hide_line = !line
+			}
+			label("Centerline", t.text, SIZE_SMALL, wrap = .None)
+			if checkbox("rigger-floor", &floor) {
+				s.view.hide_floor = !floor
+			}
+			label("Floor", t.text, SIZE_SMALL, wrap = .None)
+		}
+		role := rigger_show_bones() ? s.selected_bone : s.selected_point
+		if row() {
+			if button("rigger-frame", "Frame selected", enabled = role != "") {
+				rigger_look_at(role)
+				s.dock.menu = false
+				focus_on(clay.ID("rigger-canvas"))
+			}
+			if button("rigger-home", "Reset") {
+				rigger_reset_camera()
+				s.dock.menu = false
+				focus_on(clay.ID("rigger-view-button"))
 			}
 		}
 	}
@@ -400,6 +523,11 @@ rigger_center :: proc() {
 view_keys :: proc(camera: ^Camera) {
 	turn: [2]f32
 	switch {
+	case key_pressed(sdl.K_HOME):
+		rigger_reset_camera()
+	case key_pressed(sdl.K_F):
+		s := &app.rigger
+		rigger_look_at(rigger_show_bones() ? s.selected_bone : s.selected_point)
 	case key_pressed(sdl.K_LEFT):
 		turn.x = 1
 	case key_pressed(sdl.K_RIGHT):
@@ -438,12 +566,19 @@ rigger_overlay :: proc() {
 	t := ui.theme
 	v := &s.view
 	if s.wizard == nil {
-		text := "Drop a character here, or choose a file (Ctrl+O)."
-		if s.loading != nil {
-			text = "Reading…"
-		}
-		if clay.UI()({layout = {sizing = {fit(), fit()}}, floating = {attachTo = .Parent, attachment = {element = .CenterCenter, parent = .CenterCenter}}}) {
-			muted(text)
+		if clay.UI()({
+			layout = {sizing = {fit(), fit()}, childAlignment = {x = .Center}, layoutDirection = .TopToBottom, childGap = pxu(SPACE_2)},
+			floating = {attachTo = .Parent, attachment = {element = .CenterCenter, parent = .CenterCenter}},
+		}) {
+			rail_icon(.Wire, ui.dragging ? t.active : t.text_muted, 36)
+			if s.loading != nil {
+				heading("Reading character…")
+			} else {
+				title("Drop a character here")
+				if button("rigger-open", "Choose file…  Ctrl+O") {
+					dialog_open_file(.Rigger_File)
+				}
+			}
 		}
 		return
 	}
@@ -458,75 +593,116 @@ rigger_overlay :: proc() {
 		b := s.wizard.rig.bones[v.hover_bone]
 		name, detail = presenters.rig_role_label(b.role), b.name
 	}
-	if name != "" {
-		if clay.UI()({
-			layout = {sizing = {fit(), fit()}, padding = pad(SPACE_2, SPACE_1), layoutDirection = .TopToBottom},
-			floating = {attachTo = .Root, offset = ui.pointer + {px(14), px(10)}, zIndex = 30, pointerCaptureMode = .Passthrough},
-			backgroundColor = t.raised,
-			cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-			border = {color = t.border_strong, width = clay.BorderOutside(1)},
-		}) {
-			label(name, t.text, SIZE_SMALL, .Semibold, .None)
-			label(detail, t.text_muted, SIZE_SMALL, wrap = .None)
-		}
+	if name != "" && !ui.down {
+		tooltip(fmt.tprintf("%s · %s", name, detail), .Regular)
 	}
 }
 
 // The colours and shapes, and what a drag does in this step.
 @(private = "file")
-rigger_legend :: proc() {
+rigger_legend :: proc(width: f32) {
 	s := &app.rigger
 	t := ui.theme
 	item :: proc() -> clay.ElementDeclaration {
 		return {layout = {sizing = {fit(), fit()}, childGap = pxu(SPACE_1), childAlignment = {y = .Center}}}
 	}
 	if colorblind {
-		if row(SPACE_3) {
-			for name, group in presenters.ROLE_GROUP_NAMES {
-				if clay.UI()(item()) {
-					swatch(t.bones[group], 8)
-					label(name, t.text_muted, SIZE_SMALL, wrap = .None)
+		per_line := width >= 420 ? 5 : width >= 266 ? 3 : 2
+		for start := 0; start < len(presenters.Role_Group); start += per_line {
+			if row(SPACE_2) {
+				for name, group in presenters.ROLE_GROUP_NAMES {
+					if int(group) >= start && int(group) < start + per_line {
+						if clay.UI()(item()) {
+							swatch(t.bones[group], 8)
+							label(name, t.text_muted, SIZE_SMALL, wrap = .None)
+						}
+					}
 				}
 			}
 		}
 	}
-	hint := "Drag a point to move it"
-	if showing_pose() {
-		hint = "Drag a joint to pose it"
-	} else if s.wizard.step == .Centerline && s.camera.angle == .Front {
-		hint = "Drag a point or the centerline"
-	} else if !rigger_show_points {
-		hint = "Arrows to orbit · + / − to zoom"
+	hint := "Drag to orbit"
+	if showing_pose() && s.camera.show_bones {
+		hint = "Drag joints to pose"
+	} else if !showing_pose() && s.working == nil && s.saving == nil {
+		if s.wizard.step == .Centerline && s.camera.angle == .Front && !s.view.hide_line {
+			hint = rigger_show_points ? "Drag points or centerline" : "Drag centerline"
+		} else if rigger_show_points {
+			hint = "Drag points to move"
+		}
 	}
-	label(fmt.tprintf("%s   ·   Drag background to orbit   ·   Wheel to zoom", hint), t.text_muted, SIZE_SMALL)
+	if width >= 610 {
+		hint = fmt.tprintf("%s   ·   Drag background to orbit   ·   Shift+drag to pan   ·   Wheel to zoom   ·   F to frame", hint)
+	} else if width >= 360 {
+		hint = fmt.tprintf("%s   ·   Shift+drag to pan   ·   Wheel to zoom", hint)
+	}
+	label(hint, t.text_muted, SIZE_SMALL)
 }
 
-// Wheel zoom; a press on a point, the centerline or a joint drags it, on
-// empty space orbits.
+// A joint drag previews a live rotation, unlike a point drag which isn't
+// committed until release. Escape must restore an existing override, or
+// remove the new override so the pose preset drives this joint again.
+rigger_cancel_drag :: proc() {
+	s := &app.rigger
+	v := &s.view
+	if v.drag_bone >= 0 && v.drag_parent >= 0 && showing_pose() {
+		role := s.wizard.rig.bones[v.drag_parent].role
+		for &b, i in s.bends {
+			if b.role != role {
+				continue
+			}
+			if previous, ok := v.drag_override.?; ok {
+				b.rotation = previous
+			} else {
+				unordered_remove(&s.bends, i)
+			}
+			rigger_view_changed()
+			break
+		}
+	}
+	rigger_end_drag()
+}
+
+rigger_end_drag :: proc() {
+	s := &app.rigger
+	v := &s.view
+	v.drag_role, v.drag_line, v.drag_bone, v.panning = "", false, -1, false
+	v.drag_parent, v.drag_override = -1, nil
+	s.camera.dragging, s.camera.moved = false, false
+}
+
+// Zoom about the pointer. Shift-drag pans even when starting on a joint;
+// otherwise a drag grabs the visible handle or orbits on the background.
 @(private = "file")
-rigger_input :: proc(canvas: clay.ElementId) {
+rigger_input :: proc(canvas: clay.ElementId, drag_release: bool) {
 	s := &app.rigger
 	v := &s.view
 	w := s.wizard
 	camera := &s.camera
 	over := hovered(canvas)
 	posing := showing_pose()
-	editable := !posing && s.working == nil
-	if over && ui.wheel.y != 0 {
-		camera.zoom = clamp(camera.zoom * math.pow(1.15, ui.wheel.y), 0.2, 12)
+	editable := !posing && s.working == nil && s.saving == nil
+	if camera.dragging && (v.drag_bone >= 0 && (!posing || v.drag_bone >= len(w.rig.bones)) ||
+	   (v.drag_role != "" || v.drag_line) && !editable || !ui.down && !drag_release) {
+		rigger_end_drag()
+	}
+	if over && ui.wheel.y != 0 && !camera.dragging {
+		before := camera.zoom
+		camera.zoom = clamp(before * math.pow(1.15, ui.wheel.y), 0.2, 12)
+		v.pan += screen_delta(ui.pointer - v.center_screen) * (1 - before / camera.zoom)
 		ui.wheel = {}
 	}
 	// What is under the pointer, from where the last frame drew it.
 	v.hover_role, v.hover_bone = "", -1
-	if over && !camera.dragging {
+	if over && !camera.dragging && !v.dirty && v.posing == posing {
 		best := px(9) * px(9)
-		if posing && camera.show_bones {
+		if posing && camera.show_bones && len(v.bone_screen) == len(w.rig.bones) {
 			for p, i in v.bone_screen {
 				if w.rig.bones[i].parent >= 0 && domain.rig_geometry_can_pose(w.rig, i) && linalg.length2(p - ui.pointer) < best {
 					best, v.hover_bone = linalg.length2(p - ui.pointer), i
 				}
 			}
-		} else if rigger_show_points {
+		} else if editable && rigger_show_points {
 			n := 0
 			for p in w.anatomy.points {
 				if p.role == "Root" || !point_shown(p.role) {
@@ -539,48 +715,68 @@ rigger_input :: proc(canvas: clay.ElementId) {
 			}
 		}
 	}
-	line_x := to_screen({w.anatomy.symmetry_plane_x, 0, 0}).x
-	on_line := editable && w.step == .Centerline && camera.angle == .Front && v.hover_role == "" && abs(ui.pointer.x - line_x) < px(6)
 	if ui.pressed && over {
+		line_x := to_screen({w.anatomy.symmetry_plane_x, 0, 0}).x
+		on_line := editable && !v.hide_line && w.step == .Centerline && camera.angle == .Front && abs(ui.pointer.x - line_x) < px(6)
 		camera.dragging, camera.moved = true, false
 		camera.press, camera.last = ui.pointer, ui.pointer
 		v.drag_role, v.drag_line, v.drag_bone = "", false, -1
 		switch {
+		case sdl.GetModState() & sdl.KMOD_SHIFT != {}:
+			v.panning = true
 		case v.hover_bone >= 0:
 			v.drag_bone = v.hover_bone
+			v.drag_parent = w.rig.bones[v.drag_bone].parent
+			for v.drag_parent >= 0 && !domain.rig_geometry_can_pose(w.rig, v.drag_parent) {
+				v.drag_parent = w.rig.bones[v.drag_parent].parent
+			}
+			if v.drag_parent >= 0 {
+				for b in s.bends {
+					if b.role == w.rig.bones[v.drag_parent].role {
+						v.drag_override = b.rotation
+						break
+					}
+				}
+			}
 			s.selected_bone = w.rig.bones[v.hover_bone].role
+			s.dock.picker = false
+			if ui.double {
+				rigger_look_at(s.selected_bone)
+			}
 		case v.hover_role != "" && editable:
 			v.drag_role = v.hover_role
 			v.drag_at = domain.rig_anatomy_get(w.anatomy, v.hover_role)
-			s.selected_point = v.hover_role
-		case v.hover_role != "":
-			s.selected_point = v.hover_role
+			rigger_select_point(v.hover_role)
+			s.dock.picker = false
+			if ui.double {
+				rigger_look_at(v.hover_role)
+			}
 		case on_line:
+			s.open, s.dock.picker = .Body, false
 			v.drag_line = true
 			v.drag_at = {w.anatomy.symmetry_plane_x, 0, 0}
 		}
 	}
-	if camera.dragging && ui.down {
+	if camera.dragging && ui.pointer != camera.last && (ui.down || drag_release) {
 		d := ui.pointer - camera.last
-		if linalg.length(ui.pointer - camera.press) > px(3) {
+		if linalg.length2(ui.pointer - camera.press) > px(3) * px(3) {
 			camera.moved = true
 		}
 		switch {
+		case v.panning:
+			v.pan -= screen_delta(d)
 		case v.drag_role != "":
 			v.drag_at += screen_delta(d)
-			rigger_view_changed()
 		case v.drag_line:
 			v.drag_at.x += screen_delta(d).x
-			rigger_view_changed()
 		case v.drag_bone >= 0:
-			bone := v.drag_bone
-			parent := w.rig.bones[bone].parent
-			for parent >= 0 && !domain.rig_geometry_can_pose(w.rig, parent) {
-				parent = w.rig.bones[parent].parent
-			}
-			if camera.moved && parent >= 0 && d != {} {
+			bone, parent := v.drag_bone, v.drag_parent
+			if camera.moved && parent >= 0 {
 				from := v.joints[bone] - v.joints[parent]
 				rw_bend(w, s.pose, &s.bends, parent, from, from + screen_delta(d))
+				// The parent owns the rotation. Show that joint's editable
+				// angles and Reset joint, not the child's unchanged values.
+				s.selected_bone = w.rig.bones[parent].role
 				rigger_view_changed()
 			}
 		case camera.moved:
@@ -588,20 +784,20 @@ rigger_input :: proc(canvas: clay.ElementId) {
 				camera.yaw, camera.pitch = camera.angle == .Side ? -math.PI / 2 : 0, 0
 				camera.angle = .Free
 			}
-			camera.yaw -= d.x * 0.01
-			camera.pitch = clamp(camera.pitch + d.y * 0.01, -1.45, 1.45)
+			camera.yaw -= d.x * 0.01 / ui.scale
+			camera.pitch = clamp(camera.pitch + d.y * 0.01 / ui.scale, -1.45, 1.45)
 		}
 		camera.last = ui.pointer
 	}
-	if ui.released && camera.dragging {
+	if (drag_release || ui.released) && camera.dragging {
 		switch {
 		case v.drag_role != "" && camera.moved:
 			rigger_move_point(v.drag_role, v.drag_at)
 		case v.drag_line && camera.moved:
 			rigger_move_centerline(v.drag_at.x)
 		}
-		v.drag_role, v.drag_line, v.drag_bone = "", false, -1
-		camera.dragging, camera.moved = false, false
+		rigger_end_drag()
+		ui.again = true
 	}
 }
 
@@ -616,34 +812,21 @@ point_shown :: proc(role: string) -> bool {
 	return true
 }
 
-// Turns a bone about the view's axis (the keyboard's bend): its child
-// swings by the angle, as a drag would move it.
+// A pair of directions in the view plane specifies the exact world-space
+// rotation, even on terminal joints and bones pointing at the camera.
 rigger_bend_by :: proc(role: string, angle: f32) {
 	s := &app.rigger
-	v := &s.view
 	w := s.wizard
-	if w == nil || w.rig == nil || len(v.joints) != len(w.rig.bones) {
+	if w == nil || w.rig == nil {
 		return
 	}
-	bone := -1
-	for b, i in w.rig.bones {
-		if b.role == role {
-			bone = i
-		}
-	}
-	child := -1
-	for b, i in w.rig.bones {
-		if b.parent == bone && b.deform {
-			child = i
-			break
-		}
-	}
-	if bone < 0 || child < 0 {
+	bone := domain.rig_bone_of_role(w.rig, role)
+	if bone < 0 || !domain.rig_geometry_can_pose(w.rig, bone) {
 		return
 	}
 	rows := rigger_camera_rows(s.camera)
-	from := v.joints[child] - v.joints[bone]
-	rw_bend(w, s.pose, &s.bends, bone, from, domain.rig_rotate(domain.rig_q_axis_angle(rows[2], angle), from))
+	to := rows[0] * math.cos(angle) + rows[1] * math.sin(angle)
+	rw_bend(w, s.pose, &s.bends, bone, rows[0], to)
 	rigger_view_changed()
 }
 
@@ -656,27 +839,32 @@ rigger_draw :: proc(box: clay.BoundingBox) {
 	if v.mesh == nil || w == nil || box.width <= 0 || box.height <= 0 {
 		return
 	}
+	// The right-side editors run after the viewport layout. Consume their
+	// changes here so the joint handles and the skinned mesh agree this frame.
+	view_update()
 	v.rows = rigger_camera_rows(s.camera)
 	v.center_screen, v.scale = view_fit(s.camera, box)
-	center := view_center()
+	v.center_world = view_center() + v.pan
 
 	// The floor: a grid on the ground under the character.
 	floor := to_fcolor(t.floor)
 	reach := max(v.mesh.hi.y - v.mesh.lo.y, 1) * 0.6
 	mid := (v.mesh.lo + v.mesh.hi) / 2
-	for i in 0 ..= 8 {
-		f := (f32(i) / 8 * 2 - 1) * reach
+	if !v.hide_floor {
 		ground := [3]f32{mid.x, v.mesh.lo.y, mid.z}
-		stroke(to_screen(ground + {f, 0, -reach}), to_screen(ground + {f, 0, reach}), 1, floor)
-		stroke(to_screen(ground + {-reach, 0, f}), to_screen(ground + {reach, 0, f}), 1, floor)
+		for i in 0 ..= 8 {
+			f := (f32(i) / 8 * 2 - 1) * reach
+			stroke(to_screen(ground + {f, 0, -reach}), to_screen(ground + {f, 0, reach}), 1, floor)
+			stroke(to_screen(ground + {-reach, 0, f}), to_screen(ground + {reach, 0, f}), 1, floor)
+		}
 	}
 	if s.camera.show_mesh {
-		draw_rigger_mesh(box, center)
+		draw_rigger_mesh(box, v.center_world)
 	}
 
 	// The centerline: through X, from the feet to the top of the head.
 	x := v.drag_line ? v.drag_at.x : w.anatomy.symmetry_plane_x
-	if s.camera.angle != .Side {
+	if s.camera.angle != .Side && !v.hide_line {
 		a := to_screen({x, v.mesh.lo.y - reach * 0.05, mid.z})
 		b := to_screen({x, v.mesh.hi.y + reach * 0.05, mid.z})
 		line_color := to_fcolor(w.step == .Centerline ? t.accent_text : t.text_muted)
@@ -719,7 +907,7 @@ rigger_draw :: proc(box: clay.BoundingBox) {
 			}
 			disc(v.bone_screen[i], px(3), to_fcolor(t.bones[presenters.rig_role_group(b.role)]))
 			if b.role == s.selected_bone || i == v.hover_bone || b.role == s.look_role {
-				ring(v.bone_screen[i], px(7), max(1.5, px(2)), to_fcolor(b.role == s.look_role || b.role == s.selected_bone ? t.focus : t.text))
+				ring(v.bone_screen[i], px(7), max(1.5, px(2)), to_fcolor(b.role == s.look_role || b.role == s.selected_bone ? t.active : t.text))
 			}
 		}
 	}
@@ -745,7 +933,7 @@ rigger_draw :: proc(box: clay.BoundingBox) {
 			}
 			disc(screen, r, color)
 			if p.role == s.selected_point || p.role == v.hover_role || p.role == s.look_role {
-				ring(screen, r + px(6), max(1.5, px(2)), to_fcolor(p.role == v.hover_role && p.role != s.selected_point ? t.text : t.focus))
+				ring(screen, r + px(6), max(1.5, px(2)), to_fcolor(p.role == v.hover_role && p.role != s.selected_point ? t.text : t.active))
 			}
 		}
 	}
@@ -763,12 +951,11 @@ draw_rigger_mesh :: proc(box: clay.BoundingBox, center: [3]f32) {
 	s := &app.rigger
 	v := &s.view
 	c := &v.canvas
-	key := [12]f32{v.rows[0].x, v.rows[0].y, v.rows[0].z, v.rows[1].x, v.rows[1].y, v.rows[1].z, v.scale, center.x, center.y, center.z, box.width, box.height}
-	key[0] += box.x * 1e-7 + box.y * 1e-9
+	key := Rigger_Frame_Key{v.rows, center, v.scale, box.width, box.height}
 	width, height := int(math.ceil(box.width)), int(math.ceil(box.height))
 	supersample := 1
 	if key == c.key && c.version == v.version && c.texture != nil && c.wireframe == ui.wireframe && c.plain == ui.theme.mesh && c.target.graphite == ui.graphite {
-		if c.supersample == 1 && width * height * 4 <= SUPERSAMPLE_PIXELS {
+		if c.supersample == 1 && !ui.down && width * height * 4 <= SUPERSAMPLE_PIXELS {
 			supersample = 2
 		} else {
 			show_rigger_canvas(box)
@@ -803,12 +990,12 @@ draw_rigger_mesh :: proc(box: clay.BoundingBox, center: [3]f32) {
 	c.wireframe, c.plain = ui.wireframe, plain
 	c.target.graphite = ui.graphite
 	c.target.wire = ui.wireframe ? 0.6 * ss * ui.scale : 0
-	corner := [2]f32{box.x, box.y}
+	origin := [2]f32{box.width, box.height} * 0.5
 	m := v.mesh
 	for vertex, i in m.control {
 		p := v.posed[vertex]
 		d := p - center
-		screen := (v.center_screen + {linalg.dot(v.rows[0], d), -linalg.dot(v.rows[1], d)} * v.scale - corner) * ss
+		screen := (origin + {linalg.dot(v.rows[0], d), -linalg.dot(v.rows[1], d)} * v.scale) * ss
 		v.projected[i] = {screen.x, screen.y, linalg.dot(v.rows[2], d)}
 		n := v.normals[vertex]
 		facing := [3]f32{linalg.dot(v.rows[0], n), linalg.dot(v.rows[1], n), linalg.dot(v.rows[2], n)}

@@ -8,7 +8,9 @@ import "core:testing"
 
 import "../src/adapters"
 import "../src/domain"
+import "../src/formats/dmx"
 import "../src/formats/model"
+import "../src/formats/vmdl"
 import "../src/usecases"
 
 // A standing humanoid, Y up, facing +Z (left is +X): each bone's role, parent
@@ -61,6 +63,250 @@ template_skeleton :: proc(template: []Template_Bone, name_of: proc(role: domain.
 		}
 	}
 	return {bones = bones, up_axis = .Y, unit_meters = 0.01}
+}
+
+// A tiny editable model. Its first take's sanitized alias collides with
+// the second take's actual name; their different lengths identify them.
+@(private = "file")
+take_fixture :: proc(t: ^testing.T, folder: string) -> string {
+	skeleton := template_skeleton(humanoid_template(), proc(role: domain.Role, _: rawptr) -> string {
+		return fmt.aprintf("%v", role)
+	}, nil)
+	path := join(folder, "actor.vmdl")
+	put_file(t, join(folder, "body.dmx"), string(dmx.write_model(skeleton, nil, nil, "actor")))
+	for name, i in ([2]string{"short", "long"}) {
+		clip := domain.clip_for(skeleton, {name = name, fps = 30, frames = 3 + i * 3})
+		put_file(t, join(folder, fmt.tprintf("%s.dmx", name)), string(dmx.write_animation(skeleton, clip, name)))
+	}
+	put_file(t, path, vmdl.write_model({
+		mesh_file = "body.dmx", mesh_name = "actor", scale = 1, root_bone = "Hips",
+		animations = {{name = "Weight Shift", source = "short.dmx"}, {name = "Weight_Shift", source = "long.dmx"}},
+	}))
+	return path
+}
+
+@(test)
+retarget_batch_skips_bad_selections_and_preserves_the_target_pose :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	s := adapters.os_services()
+	path := take_fixture(t, folder)
+	out := join(folder, "converted.vmdl")
+	options := domain.DEFAULT_RETARGET_OPTIONS
+	options.passes = {.Baseline}
+	options.baseline.reference = .Own_Rest
+	finish := domain.DEFAULT_FINISH
+	finish.root_motion, finish.ground = .Extract, false
+	head := domain.TRANSFORM_IDENTITY
+	head.translation = {0, 10, 0}
+	head.rotation = linalg.quaternion_angle_axis_f32(0.4, {0, 1, 0})
+	batch, err := usecases.retarget_convert_batch(s, {
+		sources = {
+			{path = path, clips = {{clip = "missing", as_name = "renamed"}}},
+			{path = path, clips = {{clip = "Weight_Shift", as_name = "Outside", trims = {{first = 0, last = 2}, {first = 3, last = 4}}}}},
+			{path = path, clips = {{clip = "Weight_Shift", as_name = "Selected"}}},
+		},
+		convert = {
+			target = path, to = out, target_standing = {{name = "Head", local = head}},
+			options = options, finish = finish, no_motion_extraction = true,
+		},
+	})
+	if !testing.expect_value(t, err, "") || !testing.expect_value(t, batch.failed, 2) {
+		return
+	}
+	result := batch.items[2].result
+	if !testing.expect_value(t, len(result.converted), 1) {
+		return
+	}
+	testing.expect_value(t, result.converted[0].finish.root_motion, domain.Root_Motion.Keep)
+	testing.expect_value(t, result.written.clips[0].extracted, "")
+	back, open_error := usecases.retarget_open(s, out, images = false)
+	if !testing.expect_value(t, open_error, "") || !testing.expect_value(t, len(back.clips), 3) {
+		return
+	}
+	testing.expect_value(t, back.clips[2].name, "Selected")
+	clip, load_error := usecases.retarget_load_clip(s, back, 2)
+	if !testing.expect_value(t, load_error, "") || !testing.expect_value(t, clip.frames, 6) {
+		return
+	}
+	i := domain.find_bone(back.skeleton, "Head")
+	testing.expect(t, i >= 0 && domain.rotation_degrees(clip.rotations[i], head.rotation) < 0.1, "the target's standing head pose was lost")
+}
+
+@(test)
+retarget_starter_graph_uses_the_stillest_idle_and_keeps_turn_extraction :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	s := adapters.os_services()
+	path := take_fixture(t, folder)
+	target, open_error := usecases.retarget_open(s, path, images = false)
+	if !testing.expect_value(t, open_error, "") {
+		return
+	}
+	hips := domain.find_bone(target.skeleton, "Hips")
+	if !testing.expect(t, hips >= 0) {
+		return
+	}
+	// A slight drift (still an idle), a stationary idle and a turning walk.
+	sources := make([]usecases.Batch_Source, 3)
+	strides := [3]f32{0.1, 0, 3}
+	for name, i in ([3]string{"Drift", "Still", "Stride"}) {
+		file := join(folder, fmt.tprintf("%s.dmx", name))
+		clip := domain.clip_for(target.skeleton, {name = name, frames = 31, fps = 30})
+		for f in 0 ..< clip.frames {
+			at := f * clip.bone_count + hips
+			clip.translations[at].z += f32(f) * strides[i]
+			if i == 2 {
+				clip.rotations[at] = linalg.quaternion_angle_axis_f32(f32(f) * 0.024, {0, 1, 0})
+			}
+		}
+		put_file(t, file, string(dmx.write_animation(target.skeleton, clip, name)))
+		// Each source retains its selection after the loop iteration.
+		sources[i] = {path = file, clips = make([]usecases.Append_Clip, 1)}
+		sources[i].clips[0].as_name = name
+	}
+	options := domain.DEFAULT_RETARGET_OPTIONS
+	options.passes = {.Baseline}
+	options.baseline.reference = .Own_Rest
+	finish := domain.DEFAULT_FINISH
+	finish.root_motion, finish.ground, finish.loop = .Extract, false, .Off
+	batch, err := usecases.retarget_convert_batch(s, {
+		sources = sources, graph = true,
+		convert = {target = path, to = join(folder, "locomotion.vmdl"), options = options, finish = finish},
+	})
+	if !testing.expect_value(t, err, "") || !testing.expect_value(t, batch.graph_error, "") || !testing.expect_value(t, len(batch.graph.picks), 2) {
+		return
+	}
+	testing.expect_value(t, batch.graph.picks[0].name, "Still")
+	walk := batch.graph.picks[1]
+	testing.expect_value(t, walk.name, "Stride")
+	anim, _, anim_error := vmdl.read_clip(read_text(join(folder, walk.anim)), walk.name)
+	testing.expect_value(t, anim_error, "")
+	testing.expect(t, anim.extract_motion.rz, "starter clip lost the sequence's turn")
+}
+
+@(test)
+retarget_examples_prefer_an_entire_take_name_to_a_suffix :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	s := adapters.os_services()
+	path := take_fixture(t, folder)
+	put_file(t, path, vmdl.write_model({
+		mesh_file = "body.dmx", mesh_name = "actor", scale = 1, root_bone = "Hips",
+		animations = {{name = "Armature|Shift", source = "short.dmx"}, {name = "Shift", source = "long.dmx"}},
+	}))
+	target, err := usecases.retarget_open(s, path, images = false)
+	if !testing.expect_value(t, err, "") {
+		return
+	}
+	examples, example_error := usecases.retarget_load_examples(s, target, {fmt.tprintf("%s:shift", path)})
+	if testing.expect_value(t, example_error, "") && testing.expect_value(t, len(examples), 1) {
+		testing.expect_value(t, examples[0].frames, 6)
+	}
+}
+
+@(test)
+retarget_mirror_builds_a_model_from_a_motion_only_source :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	_ = take_fixture(t, folder)
+	s := adapters.os_services()
+	out := join(folder, "mirrored.vmdl")
+	result, err := usecases.retarget_mirror(s, {file = join(folder, "long.dmx"), as_name = "Reflected", to = out})
+	if !testing.expect_value(t, err, "") || !testing.expect(t, result.written) {
+		return
+	}
+	back, open_error := usecases.retarget_open(s, out, images = false)
+	if !testing.expect_value(t, open_error, "") || !testing.expect_value(t, len(back.clips), 1) {
+		return
+	}
+	testing.expect_value(t, back.clips[0].name, "Reflected")
+	clip, load_error := usecases.retarget_load_clip(s, back, 0)
+	testing.expect_value(t, load_error, "")
+	testing.expect_value(t, clip.frames, 6)
+}
+
+@(test)
+retarget_duo_plans_both_shared_model_names :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	path := take_fixture(t, folder)
+	request := usecases.Duo_Request{append = true, dry_run = true, name = "Shared pose", duo = domain.DEFAULT_DUO}
+	request.duo.mode = .Point
+	request.slots[.A] = {source = path, target = path, clip = "Weight_Shift"}
+	request.slots[.B] = {source = path, target = path, clip = "Weight Shift"}
+	original := read_text(path)
+	plan, err := usecases.retarget_duo(adapters.os_services(), request)
+	if !testing.expect_value(t, err, "") {
+		return
+	}
+	testing.expect_value(t, plan.slots[.A].written.clips[0].name, "Shared_pose_a")
+	testing.expect_value(t, plan.slots[.B].written.clips[0].name, "Shared_pose_b")
+	testing.expect_value(t, plan.frames, 3)
+	testing.expect_value(t, read_text(path), original)
+}
+
+@(test)
+smartport_keeps_a_reverse_spine_link_upright :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	context.temp_allocator = context.allocator
+	name_of :: proc(role: domain.Role, _: rawptr) -> string {
+		return fmt.aprintf("%v", role)
+	}
+	source := template_skeleton(humanoid_template(), name_of, nil)
+	target := template_skeleton(humanoid_template(), name_of, nil)
+	// The extra vertebra points slightly down from Spine_2; the chest
+	// still sits directly above the pelvis in bind.
+	extra := model.Bone{name = "extra", parent = 2, rest = {{1, -2, 0}, 1, 1}}
+	bones := make([]model.Bone, len(target.bones) + 1)
+	copy(bones, target.bones[:3])
+	bones[3] = extra
+	copy(bones[4:], target.bones[3:])
+	for &b in bones[4:] {
+		if b.parent >= 2 {
+			b.parent += 1
+		}
+	}
+	bones[4].rest.translation -= extra.rest.translation
+	target.bones = bones
+	rig, err := domain.smartport_rig_make({source = source, target = target, presets = usecases.retarget_presets(adapters.os_services())})
+	if !testing.expect_value(t, err, "") {
+		return
+	}
+	clip := domain.clip_for(source, {name = "idle", fps = 30, frames = 1})
+	out := domain.smartport_transfer(&rig, clip, false)
+	pose := make([]model.Transform, len(rig.target.bones))
+	model.clip_pose(out, 0, pose)
+	for b, i in rig.target.bones {
+		if b.parent >= 0 {
+			pose[i] = model.transform_mul(pose[b.parent], pose[i])
+		}
+	}
+	head := pose[rig.target_mapping.bones[.Head]].translation
+	testing.expectf(t, head.y > 150 && abs(head.x) < 5, "idle folded the spine: head %v", head)
 }
 
 @(test)

@@ -11,6 +11,7 @@ import "core:path/filepath"
 import "core:strings"
 import "core:time"
 
+import ac "../domain/assetcheck"
 import sq "../domain/shaderq"
 import "../formats/hlsl"
 import "../formats/shadergraph"
@@ -123,6 +124,17 @@ shader_quality :: proc(s: Services, request: Shader_Quality_Request, allocator :
 	if request.name != "" {
 		q.plan.name = strings.to_upper(request.name)
 	}
+	// Both --name and the editable sidecar become identifiers and C#
+	// filenames. The generated attribute drops underscores.
+	first := strings.trim_left(q.plan.name, "_")
+	if first == "" || first[0] >= '0' && first[0] <= '9' {
+		return q, "the shader quality name must start with a letter"
+	}
+	for c in transmute([]byte)q.plan.name {
+		if !hlsl.is_ident_char(c) {
+			return q, "the shader quality name can contain only letters, digits and underscores"
+		}
+	}
 	if m, ok := request.mode.?; ok {
 		q.plan.mode = m
 	}
@@ -152,8 +164,11 @@ shader_quality :: proc(s: Services, request: Shader_Quality_Request, allocator :
 			return q, fmt.aprintf("--set %s: the shader has no part of that name (%s)", set.id, part_names(q.plan))
 		}
 	}
+	if q.plan.output == "" || strings.contains_any(q.plan.output, "/\\:") || !strings.equal_fold(filepath.ext(q.plan.output), filepath.ext(q.shader)) {
+		return q, fmt.aprintf("the tiered shader must be a %s file beside the source, not %s", filepath.ext(q.shader), q.plan.output)
+	}
 	q.output = path_join({filepath.dir(q.shader), q.plan.output})
-	if q.output == q.shader {
+	if strings.equal_fold(q.output, q.shader) || s.files.same(q.output, q.shader) {
 		return q, fmt.aprintf("the output %s would replace the shader itself: give another name with --to", q.plan.output)
 	}
 
@@ -394,13 +409,52 @@ bench_image :: proc(s: Services, folder, name: string, allocator := context.allo
 	return {decoded.width, decoded.height, decoded.pixels}, true
 }
 
+// Only change the shader value, not a comment, a parameter, or a different
+// shader with the same basename. Offsets are bytes of the original text.
+@(private = "file")
+tier_material :: proc(text, shader, output: string, write: bool) -> (patched: string, found: bool) {
+	facts: ac.File_Facts
+	ac.read_text_facts(text, .Kv1, "vmat", {}, &facts, context.temp_allocator)
+	if facts.parse_error != "" {
+		return text, false
+	}
+	at := 0
+	b: strings.Builder
+	for ref in facts.refs {
+		if !strings.equal_fold(ref.key, "shader") || ref.offset < 0 {
+			continue
+		}
+		path, _ := ac.normalize_reference(ref.text)
+		if !strings.equal_fold(path, shader) && !strings.equal_fold(path, filepath.base(shader)) {
+			continue
+		}
+		if !write {
+			return text, true
+		}
+		if !found {
+			b = strings.builder_make(context.temp_allocator)
+		}
+		found = true
+		at_end := ref.offset + ref.length
+		name_start := ref.offset + max(strings.last_index_byte(ref.text, '/'), strings.last_index_byte(ref.text, '\\')) + 1
+		strings.write_string(&b, text[at:name_start])
+		strings.write_string(&b, output)
+		at = at_end
+	}
+	if !found {
+		return text, false
+	}
+	strings.write_string(&b, text[at:])
+	return strings.to_string(b), true
+}
+
 // The project's .vmat files that use the shader as written.
 @(private = "file")
 find_materials :: proc(s: Services, q: ^Shader_Quality) {
 	if q.project == "" {
 		return
 	}
-	name := strings.to_lower(filepath.base(q.shader), context.temp_allocator)
+	name := asset_path(q, q.shader)
 	walk :: proc(s: Services, q: ^Shader_Quality, dir, name: string, depth: int) {
 		if depth > 12 {
 			return
@@ -410,6 +464,9 @@ find_materials :: proc(s: Services, q: ^Shader_Quality) {
 			return
 		}
 		for e in entries {
+			if e.link {
+				continue
+			}
 			full := path_join({dir, e.name}, context.temp_allocator)
 			if e.kind == .Directory && e.name[0] != '.' {
 				walk(s, q, full, name, depth + 1)
@@ -418,8 +475,7 @@ find_materials :: proc(s: Services, q: ^Shader_Quality) {
 				if !read {
 					continue
 				}
-				text := strings.to_lower(string(data), context.temp_allocator)
-				if strings.contains(text, name) {
+				if _, found := tier_material(string(data), name, "", false); found {
 					append(&q.materials, strings.clone(full))
 				}
 			}
@@ -461,6 +517,28 @@ write_outputs :: proc(s: Services, q: ^Shader_Quality, request: Shader_Quality_R
 	}
 	generated, gen_notes := sq.generate(&q.program, &q.analysis, q.plan, editable, renamed)
 	append(&q.notes, ..gen_notes[:])
+	if q.project != "" {
+		if reason := protected(s, path_join({q.project, "Code", "ShaderQuality"}, context.temp_allocator), request.engine); reason != "" {
+			return reason
+		}
+	}
+	targets := make(map[string]bool, len(generated), context.temp_allocator)
+	for g in generated {
+		target := g.unit == 0 ? q.output : renamed[g.unit]
+		if reason := protected(s, target, request.engine); reason != "" {
+			return reason
+		}
+		key := strings.to_lower(target, context.temp_allocator)
+		if targets[key] {
+			return fmt.aprintf("two tiered files would both write %s", target)
+		}
+		targets[key] = true
+		for u in units {
+			if strings.equal_fold(target, u.path) || s.files.same(target, u.path) {
+				return fmt.aprintf("the tiered file %s would replace the source %s", target, u.path)
+			}
+		}
+	}
 	for g in generated {
 		target := g.unit == 0 ? q.output : renamed[g.unit]
 		if !s.files.write_file(target, transmute([]byte)g.text) {
@@ -494,7 +572,11 @@ write_outputs :: proc(s: Services, q: ^Shader_Quality, request: Shader_Quality_R
 	effect := ""
 	switch q.analysis.kind {
 	case .Post_Process, .Ui, .Compute:
-		effect = patch_post_process(s, q)
+		patch_error: string
+		effect, patch_error = patch_post_process(s, q)
+		if patch_error != "" {
+			return patch_error
+		}
 		if effect != "" {
 			break
 		}
@@ -526,14 +608,13 @@ write_outputs :: proc(s: Services, q: ^Shader_Quality, request: Shader_Quality_R
 		}
 	}
 	if request.materials {
-		from := filepath.base(q.shader)
+		from := asset_path(q, q.shader)
 		for m in q.materials {
 			data, ok := s.files.read_file(m, context.temp_allocator)
 			if !ok {
-				continue
+				return fmt.aprintf("could not read %s", m)
 			}
-			text := replace_fold(string(data), from, q.plan.output)
-			if text != string(data) {
+			if text, found := tier_material(string(data), from, q.plan.output, true); found {
 				if e := write(s, q, m, text); e != "" {
 					return e
 				}
@@ -561,11 +642,10 @@ reads_frame :: proc(program: ^sq.Program) -> bool {
 // shader path becomes the tiered one, and its Render sets the tier first.
 // Returns the component's class, or "" when none was found.
 @(private = "file")
-patch_post_process :: proc(s: Services, q: ^Shader_Quality) -> string {
+patch_post_process :: proc(s: Services, q: ^Shader_Quality) -> (class, error: string) {
 	from := asset_path(q, q.shader)
 	to := asset_path(q, q.output)
-	class := ""
-	walk :: proc(s: Services, q: ^Shader_Quality, dir, from, to: string, class: ^string, depth: int) {
+	walk :: proc(s: Services, q: ^Shader_Quality, dir, from, to: string, class, error: ^string, depth: int) {
 		if depth > 12 {
 			return
 		}
@@ -574,9 +654,15 @@ patch_post_process :: proc(s: Services, q: ^Shader_Quality) -> string {
 			return
 		}
 		for e in entries {
+			if e.link {
+				continue
+			}
 			full := path_join({dir, e.name}, context.temp_allocator)
 			if e.kind == .Directory && e.name != "ShaderQuality" && e.name[0] != '.' {
-				walk(s, q, full, from, to, class, depth + 1)
+				walk(s, q, full, from, to, class, error, depth + 1)
+				if error^ != "" {
+					return
+				}
 				continue
 			}
 			if e.kind != .File || !strings.has_suffix(e.name, ".cs") {
@@ -596,9 +682,11 @@ patch_post_process :: proc(s: Services, q: ^Shader_Quality) -> string {
 				continue
 			}
 			if changed || patched != source {
-				if s.files.write_file(full, transmute([]byte)patched) {
-					append(&q.written, strings.clone(full))
+				if !s.files.write_file(full, transmute([]byte)patched) {
+					error^ = fmt.aprintf("could not write %s", full)
+					return
 				}
+				append(&q.written, strings.clone(full))
 			}
 			if at := strings.index(source, "class "); at >= 0 {
 				rest := source[at + len("class "):]
@@ -610,28 +698,8 @@ patch_post_process :: proc(s: Services, q: ^Shader_Quality) -> string {
 			}
 		}
 	}
-	walk(s, q, path_join({q.project, "Code"}, context.temp_allocator), from, to, &class, 0)
-	return class
-}
-
-// text with every match of from (ignoring case) replaced by to.
-@(private = "file")
-replace_fold :: proc(text, from, to: string) -> string {
-	lower := strings.to_lower(text, context.temp_allocator)
-	needle := strings.to_lower(from, context.temp_allocator)
-	b := strings.builder_make()
-	at := 0
-	for {
-		i := strings.index(lower[at:], needle)
-		if i < 0 {
-			break
-		}
-		strings.write_string(&b, text[at:at + i])
-		strings.write_string(&b, to)
-		at += i + len(needle)
-	}
-	strings.write_string(&b, text[at:])
-	return strings.to_string(b)
+	walk(s, q, path_join({q.project, "Code"}, context.temp_allocator), from, to, &class, &error, 0)
+	return
 }
 
 // Joins path parts with the system's separator.

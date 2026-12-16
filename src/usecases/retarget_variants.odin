@@ -236,15 +236,9 @@ retarget_mirror :: proc(s: Services, request: Mirror_Request, engine_path := "",
 	if open_error != "" {
 		return {}, open_error
 	}
-	index := -1
-	for c, i in source.clips {
-		if request.clip == "" && len(source.clips) == 1 || strings.equal_fold(c.name, request.clip) || strings.equal_fold(domain.sanitize_clip_name(c.name, context.temp_allocator), request.clip) {
-			index = i
-			break
-		}
-	}
-	if index < 0 {
-		return {}, fmt.aprintf("%s has no clip named %s (it has %s)", filepath.base(source.path), request.clip, clip_list(source.clips))
+	index, clip_error := requested_clip(source, request.clip)
+	if clip_error != "" {
+		return {}, clip_error
 	}
 	name := request.as_name
 	if name == "" {

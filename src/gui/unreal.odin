@@ -255,7 +255,7 @@ unreal_frame :: proc() {
 	}
 	if src := unreal_source(); src != nil {
 		view.catalog, view.path, view.seconds = &src.catalog, src.path, src.seconds
-		view.version = src.options.engine
+		view.version = src.engine
 	}
 	import_frame(&s.workspace, view)
 }

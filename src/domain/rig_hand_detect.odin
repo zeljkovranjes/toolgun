@@ -58,14 +58,84 @@ count_tips :: proc(a: ^Rig_Anatomy, side: Rig_Side) -> int {
 	return n
 }
 
+// A whole, mesh-supported hand takes precedence over guessed branches.
+// Ignore the file's leaf nodes: many FBX exporters put them outside the
+// mesh, or even point them back into the palm.
+@(private = "file")
+source_hand :: proc(a: ^Rig_Anatomy, side: Rig_Side) -> bool {
+	if a.source == nil || a.source.fingers[side] == 0 || rig_exact_active {
+		return false
+	}
+	p := &a.source.position
+	wrist := rig_anatomy_get(a, side == .L ? "Hand.L" : "Hand.R")
+	count := a.source.fingers[side]
+	chains: [5][4][3]f32
+	for f in 0 ..< count {
+		first := FINGER_ROLES[f][int(side)]
+		chain := &chains[f]
+		for j in 0 ..< 3 {
+			q := p[Role(int(first) + j)]
+			if rig_distance(wrist, q) > .16 * a.height || !rig_source_on_body(a, q) {
+				return false
+			}
+			if j > 0 {
+				length := rig_distance(chain[j - 1], q)
+				if length < .001 * a.height || length > .05 * a.height {
+					return false
+				}
+			}
+			chain[j] = q
+		}
+		last := chain[2] - chain[1]
+		if rig_dot(last, chain[1] - chain[0]) <= 0 {
+			return false
+		}
+		for fraction in ([?]f32{.85, .6, .35}) {
+			chain[3] = chain[2] + last * fraction
+			if rig_volume_contains(a.volume, chain[3]) {
+				break
+			}
+		}
+	}
+	along := chains[2][0] - wrist
+	normal := rig_cross(along, chains[1][0] - chains[count - 1][0])
+	if rig_length_sq(normal) < 1e-8 {
+		return false
+	}
+	remove_finger_points(a, side)
+	remove_hand_warnings(a, side)
+	a.hands[side] = Rig_Hand_Frame{rig_normalize(along), rig_normalize(normal) * (side == .L ? 1 : -1), .95}
+	a.hand_ends[side] = chains[2][3]
+	suffix := side == .L ? ".L" : ".R"
+	for f in 0 ..< count {
+		for joint, j in ([4]string{"1", "2", "3", "Tip"}) {
+			role := strings.concatenate({RIG_FINGERS[f], joint, suffix})
+			rig_anatomy_set(a, role, chains[f][j], j < 3 ? .95 : .65)
+		}
+	}
+	return true
+}
+
 // HandDetector.Detect: finger landmarks of one hand. expected_count is the
-// confirmed number of fingers (0 to 5), or -1 to detect it.
-rig_hand_detector_detect :: proc(character: ^Rig_Character, anatomy: ^Rig_Anatomy, side: Rig_Side, expected_count := -1) {
+// confirmed number of fingers (0 to 5), or -1 to detect it. Returns true
+// when the source joints were used and need no image-based refinement.
+rig_hand_detector_detect :: proc(character: ^Rig_Character, anatomy: ^Rig_Anatomy, side: Rig_Side, expected_count := -1) -> bool {
 	corrected := make([dynamic]Rig_Landmark, 0, 8, context.temp_allocator)
 	for p in anatomy.points {
 		if p.corrected && rig_is_finger_role(p.role, side) {
 			append(&corrected, p)
 		}
+	}
+	if source_hand(anatomy, side) {
+		if expected_count >= 0 && expected_count != anatomy.source.fingers[side] {
+			rig_hand_count_fitting_apply(character, anatomy, side, expected_count)
+		}
+		for point in corrected {
+			if expected_count < 0 || rig_anatomy_has(anatomy, point.role) {
+				rig_anatomy_put(anatomy, point)
+			}
+		}
+		return true
 	}
 	forearm := rig_anatomy_get(anatomy, rig_role("Hand", side, context.temp_allocator)) - rig_anatomy_get(anatomy, rig_role("LowerArm", side, context.temp_allocator))
 	lowered := rig_length_sq(forearm) > 0 && rig_normalize(forearm).y < -0.82
@@ -109,6 +179,7 @@ rig_hand_detector_detect :: proc(character: ^Rig_Character, anatomy: ^Rig_Anatom
 	if sparse_caps {
 		rig_sparse_finger_fitting_refine(character, anatomy, side)
 	}
+	return false
 }
 
 @(private = "file")

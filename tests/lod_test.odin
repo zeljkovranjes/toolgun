@@ -429,6 +429,33 @@ lod_model_round_trips_through_its_vmdl :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(after_doc.physics.shapes), len(rebuilt.shapes))
 }
 
+@(test)
+lod_write_checks_extra_meshes_and_switch_order_before_export :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	root := temp_folder(t)
+	defer os.remove_all(root)
+	obj := join(root, "Assets", "prop.obj")
+	put_file(t, obj, lod_long_obj())
+	s := adapters.os_services()
+	session, open_error := usecases.lod_open(s, obj, "")
+	if !testing.expect_value(t, open_error, "") {
+		return
+	}
+	model_file := join(root, "Assets", "prop.vmdl")
+	level := join(root, "Assets", "prop", "prop_lod1.dmx")
+	put_file(t, level, "authored mesh")
+	result := usecases.Lod_Result{levels = {{threshold = 3}, {threshold = 2}}}
+	_, problem := usecases.lod_write(s, session, result, {to = model_file}, "")
+	testing.expect(t, strings.contains(problem, "threshold"), "out-of-order switches cannot be written")
+	result.levels[1].threshold = 4
+	for dry in ([2]bool{true, false}) {
+		_, err := usecases.lod_write(s, session, result, {to = model_file, dry_run = dry}, "")
+		testing.expect(t, strings.contains(err, "prop_lod1.dmx"), "preflight names the mesh that would be overwritten")
+		testing.expect_value(t, read_text(level), "authored mesh")
+		testing.expect(t, !os.exists(model_file), "no partial base model")
+	}
+}
+
 // A box 1.5 m wide, 1.6 m tall and 3.5 m long, Y up, as Kenney's vehicles
 // are: longer along Z than tall, so the rigger's Z-up guess for standing
 // figures would stand it on its end.

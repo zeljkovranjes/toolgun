@@ -219,6 +219,59 @@ setup_from_source_uses_the_checkout_of_a_source_build_found :: proc(t: ^testing.
 	testing.expect_value(t, usecases.known_checkout(s, ""), checkout)
 }
 
+@(test)
+setup_and_project_open_use_the_selected_steam_client :: proc(t: ^testing.T) {
+	when ODIN_OS != .Linux {
+		return
+	}
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	root := temp_folder(t)
+	defer os.remove_all(root)
+	first := join(root, "Steam")
+	second := join(root, ".var", "app", "com.valvesoftware.Steam", "Steam")
+	for client in ([]string{first, second}) {
+		put_file(t, join(client, "steamapps", "common", "sbox", "sbox.exe"), "")
+	}
+	s := adapters.os_services()
+	s.env.config_directory = proc(allocator: runtime.Allocator) -> string {return ""}
+	s.env.steam_roots = proc(allocator: runtime.Allocator) -> []string {
+		return slice.clone(selected_steam_clients, allocator)
+	}
+	selected_steam_clients = {first, second}
+	defer selected_steam_clients = nil
+	s.processes.executables = proc(allocator: runtime.Allocator) -> []string {return nil}
+	engine := domain.Engine{path = join(second, "steamapps", "common", "sbox"), executable = "sbox.exe"}
+	facts := usecases.setup_facts(s, {.Install_Editor}, {route = .Fix, engine = engine})
+	testing.expect_value(t, facts.steam_root, second)
+	path := join(root, "A Game", "game.sbproj")
+	s.processes.start = proc(command: []string, working_directory: string, env: []string) -> string {
+		panic("dry run started a process")
+	}
+	command, problem, ok := usecases.open_in_editor(s, engine, path, true)
+	testing.expect(t, ok, problem)
+	testing.expect(t, slice.equal(command, []string{"flatpak", "run", "com.valvesoftware.Steam", "-applaunch", domain.STEAM_EDITOR_APP_ID, "-project", domain.wine_path(path)}))
+	s.processes.environment = proc(names: []string, allocator: runtime.Allocator) -> ([]string, string) {
+		return slice.clone([]string{"DISPLAY=:1"}, allocator), "plasmashell"
+	}
+	s.processes.start = proc(command: []string, working_directory: string, env: []string) -> string {
+		return slice.contains(command, "DISPLAY=:1") ? "" : "desktop environment missing"
+	}
+	shown: []string
+	shown, problem, ok = usecases.open_in_editor(s, engine, path)
+	testing.expect(t, ok, problem)
+	testing.expect(t, slice.equal(shown, command))
+	engine.path = join(second, "steamapps", "common", "backup")
+	_, _, ok = usecases.open_in_editor(s, engine, path, true)
+	testing.expect(t, !ok)
+}
+
+@(private = "file")
+@(thread_local)
+selected_steam_clients: []string
+
 @(private = "file")
 native_fake: struct {
 	home:  string,

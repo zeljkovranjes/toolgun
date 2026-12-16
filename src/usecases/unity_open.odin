@@ -2,6 +2,7 @@ package usecases
 
 import "base:runtime"
 import "core:fmt"
+import "core:mem/virtual"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
@@ -100,11 +101,11 @@ unity_source_kind :: proc(s: Services, path: string) -> (kind: Unity_Source_Kind
 	// A project, its Assets folder, or a folder inside Assets.
 	at := path
 	for _ in 0 ..< 32 {
-		if s.files.kind(join({at, "Assets"}, context.temp_allocator)) == .Directory && (s.files.kind(join({at, "ProjectSettings"}, context.temp_allocator)) == .Directory || filepath.base(path) != "Assets") {
-			return .Project, at, true
-		}
 		if filepath.base(at) == "Assets" {
 			return .Project, filepath.dir(at), true
+		}
+		if at == path && s.files.kind(join({at, "Assets"}, context.temp_allocator)) == .Directory {
+			return .Project, at, true
 		}
 		parent := filepath.dir(at)
 		if parent == at || parent == "" || parent == "." {
@@ -146,7 +147,7 @@ unity_open :: proc(s: Services, path: string, progress: ^Progress = nil, ripper_
 		return src, fmt.aprintf("%s is not a Unity package, project or game: no .unitypackage, Assets folder, .meta files, _Data folder or asset bundle there", path)
 	}
 	src.kind = kind
-	src.name = filepath.stem(strings.trim_suffix(filepath.base(src.path), filepath.ext(src.path)))
+	src.name = filepath.stem(src.path)
 	if strings.contains(strings.to_lower(src.name, context.temp_allocator), ".unitypackage") {
 		src.name = src.name[:strings.index(strings.to_lower(src.name, context.temp_allocator), ".unitypackage")]
 	}
@@ -192,51 +193,65 @@ unity_open :: proc(s: Services, path: string, progress: ^Progress = nil, ripper_
 	}
 	stage = time.tick_now()
 	// A folder inside Assets lists only what is under it.
-	scope := join({root, "Assets"}, context.temp_allocator)
-	if kind == .Project && strings.has_prefix(src.path, scope) && len(src.path) > len(scope) {
+	scope := unity_assets_root(s, &src)
+	if kind == .Project && src.path != root {
 		scope = src.path
 	}
 	list_assets(s, &src, scope, progress)
+	if progress_cancelled(progress) {
+		return src, "Cancelled"
+	}
 	append(&src.timings, Unity_Timing{"list", time.duration_seconds(time.tick_since(stage))})
 	src.seconds = time.duration_seconds(time.tick_since(start))
 	return src, ""
 }
 
+// Loose folders with .meta files are already the asset root.
+@(private)
+unity_assets_root :: proc(s: Services, src: ^Unity_Source) -> string {
+	assets := join({src.root, "Assets"})
+	if src.kind == .Project && s.files.kind(assets) != .Directory {
+		return src.root
+	}
+	return assets
+}
+
 // ---- packages ------------------------------------------------------------------------------
 
-// A package's bytes, its split parts (.unitypackage.001, .002, ...) joined.
+// Fingerprint every split part, not just .001: replacing a later part
+// must invalidate the unpacked project too.
 @(private = "file")
-package_bytes :: proc(s: Services, path: string) -> (data: []byte, ok: bool) {
-	base := path
+package_parts :: proc(s: Services, path: string) -> (parts: []string, stamp: string) {
 	ext := filepath.ext(path)
-	if len(ext) == 4 && ext[1] >= '0' && ext[1] <= '9' {
-		base = path[:len(path) - 4]
-		parts := make([dynamic]byte, runtime.heap_allocator())
-		for n := 1; n < 1000; n += 1 {
-			part := fmt.tprintf("%s.%03d", base, n)
-			bytes, read := s.files.read_file(part, context.temp_allocator)
-			if !read {
-				break
-			}
-			append(&parts, ..bytes)
+	split := len(ext) == 4 && ext[1] >= '0' && ext[1] <= '9'
+	list := make([dynamic]string, context.temp_allocator)
+	b := strings.builder_make(context.temp_allocator)
+	for n := 1; n < 1000; n += 1 {
+		part := path
+		if split {
+			part = fmt.tprintf("%s.%03d", path[:len(path) - 4], n)
 		}
-		return parts[:], len(parts) > 0
+		entry, ok := s.files.stat(part, context.temp_allocator)
+		if !ok {
+			break
+		}
+		modified, _ := s.files.modified(part)
+		fmt.sbprintfln(&b, "%s %d %d", part, entry.size, modified)
+		append(&list, part)
+		if !split {
+			break
+		}
 	}
-	return s.files.read_file(path, runtime.heap_allocator())
+	return list[:], strings.to_string(b)
 }
 
 // Unpacks a package into the cache as a project (Assets/... with .meta
 // files, previews in .previews/<guid>.png) unless it already is.
 @(private = "file")
 unpack_package :: proc(s: Services, path: string) -> (root: string, error: string) {
-	stamp: string
-	{
-		size: i64
-		if entry, ok := s.files.stat(path, context.temp_allocator); ok {
-			size = entry.size
-		}
-		modified, _ := s.files.modified(path)
-		stamp = fmt.tprintf("%s %d %d", path, size, modified)
+	parts, stamp := package_parts(s, path)
+	if len(parts) == 0 {
+		return "", fmt.aprintf("cannot read %s or its first part", path)
 	}
 	key := ui.safe_name(filepath.base(path), context.temp_allocator)
 	root = join({unity_cache_folder(s, context.temp_allocator), "packages", fmt.tprintf("%s_%08x", key, u32(hash_text(stamp)))})
@@ -244,12 +259,33 @@ unpack_package :: proc(s: Services, path: string) -> (root: string, error: strin
 	if text, ok := s.files.read_file(marker, context.temp_allocator); ok && string(text) == stamp {
 		return root, ""
 	}
-	data, ok := package_bytes(s, path)
-	if !ok {
-		return "", fmt.aprintf("cannot read %s", path)
+	// The entries borrow the inflated archive. Free both together, on
+	// failure as well as success, without retaining them in the browser.
+	archive: virtual.Arena
+	if virtual.arena_init_growing(&archive) != nil {
+		return "", "out of memory"
 	}
-	defer delete(data, runtime.heap_allocator())
-	entries, read_error := uf.read_package(data, runtime.heap_allocator())
+	defer virtual.arena_destroy(&archive)
+	compressed := make([dynamic]byte, runtime.heap_allocator())
+	defer delete(compressed)
+	data: []byte
+	for part in parts {
+		bytes, read := s.files.read_file(part, runtime.heap_allocator())
+		if !read {
+			return "", fmt.aprintf("cannot read %s", part)
+		}
+		if len(parts) == 1 {
+			data = bytes
+		} else {
+			append(&compressed, ..bytes)
+			delete(bytes, runtime.heap_allocator())
+			data = compressed[:]
+		}
+	}
+	entries, read_error := uf.read_package(data, virtual.arena_allocator(&archive))
+	if len(parts) == 1 {
+		delete(data, runtime.heap_allocator())
+	}
 	if read_error != "" {
 		return "", fmt.aprintf("%s: %s", path, read_error)
 	}
@@ -268,15 +304,12 @@ unpack_package :: proc(s: Services, path: string) -> (root: string, error: strin
 		} else {
 			s.files.make_directory(target)
 		}
-		if e.meta != nil {
-			write_bytes(s, strings.concatenate({target, ".meta"}, context.temp_allocator), e.meta)
+		if e.meta != nil && !write_bytes(s, strings.concatenate({target, ".meta"}, context.temp_allocator), e.meta) {
+			return "", fmt.aprintf("cannot write %s.meta", target)
 		}
-		if e.preview != nil {
-			write_bytes(s, join({root, ".previews", strings.concatenate({e.guid, ".png"}, context.temp_allocator)}, context.temp_allocator), e.preview)
+		if e.preview != nil && !write_bytes(s, join({root, ".previews", strings.concatenate({e.guid, ".png"}, context.temp_allocator)}, context.temp_allocator), e.preview) {
+			return "", fmt.aprintf("cannot write the preview of %s", e.path)
 		}
-	}
-	if len(entries) > 0 {
-		delete(entries, runtime.heap_allocator())
 	}
 	if written == 0 {
 		return "", fmt.aprintf("%s holds no assets", path)
@@ -337,7 +370,10 @@ list_assets :: proc(s: Services, src: ^Unity_Source, folder: string, progress: ^
 	previews := join({src.root, ".previews"}, context.temp_allocator)
 	has_previews := s.files.kind(previews) == .Directory
 	// Every guid of the project (references reach outside a listed folder).
-	walk_guids :: proc(s: Services, src: ^Unity_Source, at: string, depth: int) {
+	walk_guids :: proc(s: Services, src: ^Unity_Source, at: string, depth: int, progress: ^Progress) {
+		if progress_cancelled(progress) {
+			return
+		}
 		entries, ok := s.files.list_directory(at, context.temp_allocator)
 		if !ok || depth > 40 {
 			return
@@ -346,7 +382,7 @@ list_assets :: proc(s: Services, src: ^Unity_Source, folder: string, progress: ^
 			full := join({at, e.name})
 			if e.kind == .Directory {
 				if !slice.contains(SKIPPED_UNITY_FOLDERS[:], e.name) && !strings.has_prefix(e.name, ".") {
-					walk_guids(s, src, full, depth + 1)
+					walk_guids(s, src, full, depth + 1, progress)
 				}
 				continue
 			}
@@ -369,12 +405,20 @@ list_assets :: proc(s: Services, src: ^Unity_Source, folder: string, progress: ^
 			}
 		}
 	}
-	walk_guids(s, src, join({src.root, "Assets"}, context.temp_allocator), 0)
-	if s.files.kind(join({src.root, "Packages"}, context.temp_allocator)) == .Directory {
-		walk_guids(s, src, join({src.root, "Packages"}, context.temp_allocator), 0)
+	assets := unity_assets_root(s, src)
+	walk_guids(s, src, assets, 0, progress)
+	if assets != src.root && s.files.kind(join({src.root, "Packages"}, context.temp_allocator)) == .Directory {
+		walk_guids(s, src, join({src.root, "Packages"}, context.temp_allocator), 0, progress)
 	}
 	for guid, asset in src.guids {
-		if !strings.has_prefix(asset, folder) {
+		if progress_cancelled(progress) {
+			return
+		}
+		if !strings.has_prefix(asset, folder) || len(asset) <= len(folder) || asset[len(folder)] != filepath.SEPARATOR {
+			continue
+		}
+		entry, ok := s.files.stat(asset, context.temp_allocator)
+		if !ok || entry.kind != .File {
 			continue
 		}
 		kind, format := unity_asset_kind(s, asset)
@@ -383,13 +427,7 @@ list_assets :: proc(s: Services, src: ^Unity_Source, folder: string, progress: ^
 		}
 		rel, _ := filepath.rel(src.root, asset, context.temp_allocator)
 		rel = forward_slashes(rel)
-		size: i64
-		if entry, ok := s.files.stat(asset, context.temp_allocator); ok {
-			if entry.kind == .Directory {
-				continue
-			}
-			size = entry.size
-		}
+		size := entry.size
 		a := importer.Asset {
 			id        = guid,
 			name      = strings.clone(filepath.stem(asset)),

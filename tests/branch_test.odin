@@ -489,6 +489,14 @@ steam_branch_switch_refuses_while_steam_runs_and_switches_when_closed :: proc(t:
 	testing.expect_value(t, targets[0].editor_sync.editor_behind, true)
 	testing.expect_value(t, targets[0].pending, true)
 
+	// The manifest belongs only to its installdir, not another copy beside it.
+	copy_dir := join(root, "steamapps", "common", "sbox-backup")
+	put_file(t, join(copy_dir, "sbox"), "")
+	copy_targets := usecases.update_targets(s, {domain.Engine{path = copy_dir, executable = "sbox"}})
+	testing.expect_value(t, copy_targets[0].kind, domain.Update_Kind.Copy)
+	_, copy_error := usecases.switch_branch_plan(s, copy_targets[0], "staging", .Linux)
+	testing.expect(t, copy_error != "")
+
 	// Listing branches works and detects editor behind.
 	report := usecases.install_branches(s, targets[0])
 	testing.expect_value(t, report.current, "public")

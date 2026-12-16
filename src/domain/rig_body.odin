@@ -289,7 +289,7 @@ Arm_Estimate :: struct {
 // BodyDetector.Detect: every body landmark of a character. centerline
 // overrides the estimated symmetry plane. error is the library's exception
 // message when the body cannot be measured.
-rig_body_detector_detect :: proc(character: ^Rig_Character, pose: Rig_Character_Pose = .Auto, centerline: Maybe(f32) = nil, allocator := context.allocator) -> (anatomy: ^Rig_Anatomy, error: string) {
+rig_body_detector_detect :: proc(character: ^Rig_Character, pose: Rig_Character_Pose = .Auto, centerline: Maybe(f32) = nil, allocator := context.allocator, source: ^Rig_Source_Pose = nil) -> (anatomy: ^Rig_Anatomy, error: string) {
 	context.allocator = allocator
 	if e := rig_character_validate(character); e != "" {
 		return nil, e
@@ -304,18 +304,60 @@ rig_body_detector_detect :: proc(character: ^Rig_Character, pose: Rig_Character_
 		hi = rig_vmax(hi, p)
 	}
 	h := hi.y - lo.y
-	center := centerline.? or_else rig_centerline_estimate(body, lo.y, h)
-	if !rig_finite_f(center) {
+	if h < .001 {
+		return nil, "The body mesh has no usable height."
+	}
+	if x, ok := centerline.?; ok && !rig_finite_f(x) {
 		return nil, "Invalid centerline position."
 	}
 	a := rig_anatomy_new()
 	a.height = h
-	a.symmetry_plane_x = center
 	for w in character.import_warnings {
 		append(&a.warnings, w)
 	}
 	body_meshes := rig_body_meshes(character, context.temp_allocator)
-	h = rig_estimate_body_height(body_meshes, lo.y, h)
+	if source != nil && !rig_exact_active {
+		volume, ok := rig_volume_make(body_meshes)
+		if !ok {
+			return nil, "The mesh proportions exceed the humanoid volume limit."
+		}
+		a.volume = volume
+		a.views = rig_views_make(body, h)
+		if rig_source_supported(source, a, lo.y) {
+			a.source = source
+			rig_source_body(character, a, lo.y, centerline)
+		}
+	}
+	if a.source == nil {
+		center := centerline.? or_else rig_centerline_estimate(body, lo.y, h)
+		if !rig_finite_f(center) {
+			return nil, "Invalid centerline position."
+		}
+		a.symmetry_plane_x = center
+		if e := estimate_body(character, a, body, body_meshes, lo.y, hi.y); e != "" {
+			return nil, e
+		}
+	}
+	if pose != .Auto {
+		a.pose = pose
+	}
+	a.unrecommended_import_pose = !rig_import_pose_recommended(a)
+	if a.volume.interior_cells == 0 {
+		append(&a.warnings, "The body has no enclosed volume; landmark confidence is reduced.")
+	}
+	for m in character.meshes {
+		if m.kind == .Clothing {
+			append(&a.warnings, "Separate clothing is excluded from body landmark fitting.")
+			break
+		}
+	}
+	return a, ""
+}
+
+@(private = "file")
+estimate_body :: proc(character: ^Rig_Character, a: ^Rig_Anatomy, body: [][3]f32, body_meshes: []Rig_Mesh_Part, bottom, top: f32) -> string {
+	center := a.symmetry_plane_x
+	h := rig_estimate_body_height(body_meshes, bottom, a.height)
 	Center :: struct {
 		body:  [][3]f32,
 		min_y: f32,
@@ -323,7 +365,7 @@ rig_body_detector_detect :: proc(character: ^Rig_Character, pose: Rig_Character_
 		xs:    [dynamic]f32,
 		zs:    [dynamic]f32,
 	}
-	cc := Center{body, lo.y, h, make([dynamic]f32, 0, 1024, context.temp_allocator), make([dynamic]f32, 0, 1024, context.temp_allocator)}
+	cc := Center{body, bottom, h, make([dynamic]f32, 0, 1024, context.temp_allocator), make([dynamic]f32, 0, 1024, context.temp_allocator)}
 	center_at :: proc(c: ^Center, y, x, width: f32) -> [3]f32 {
 		seed := [3]f32{x, c.min_y + c.h * y, 0}
 		clear(&c.xs)
@@ -342,7 +384,7 @@ rig_body_detector_detect :: proc(character: ^Rig_Character, pose: Rig_Character_
 		n := f32(len(c.xs) - 1)
 		return {(c.xs[int(n * 0.1)] + c.xs[int(n * 0.9)]) * 0.5, seed.y, (c.zs[int(n * 0.1)] + c.zs[int(n * 0.9)]) * 0.5}
 	}
-	rig_anatomy_set(a, "Root", {center, lo.y, 0}, 0.9)
+	rig_anatomy_set(a, "Root", {center, bottom, 0}, 0.9)
 	rig_anatomy_set(a, "Pelvis", center_at(&cc, 0.52, center, 0.14), 0.7)
 	rig_anatomy_set(a, "Chest", center_at(&cc, 0.75, center, 0.13), 0.7)
 	rig_anatomy_set(a, "Neck", center_at(&cc, 0.85, center, 0.09), 0.75)
@@ -358,7 +400,7 @@ rig_body_detector_detect :: proc(character: ^Rig_Character, pose: Rig_Character_
 		sign: f32 = side == .L ? 1 : -1
 		clear(&values)
 		for p in body {
-			if p.y > lo.y + h * 0.4 && p.y < lo.y + h * 0.86 {
+			if p.y > bottom + h * 0.4 && p.y < bottom + h * 0.86 {
 				append(&values, (p.x - center) * sign)
 			}
 		}
@@ -366,12 +408,12 @@ rig_body_detector_detect :: proc(character: ^Rig_Character, pose: Rig_Character_
 		side_threshold := min(h * 0.14, side_width * 0.65)
 		side_body := make([dynamic][3]f32, 0, len(body) / 8, context.temp_allocator)
 		for p in body {
-			if (p.x - center) * sign > side_threshold && p.y > lo.y + h * 0.32 && p.y < lo.y + h * 0.86 {
+			if (p.x - center) * sign > side_threshold && p.y > bottom + h * 0.32 && p.y < bottom + h * 0.86 {
 				append(&side_body, p)
 			}
 		}
 		if len(side_body) < 8 {
-			return nil, "The mesh does not expose two separable arms. Correct its orientation or use an open rest pose."
+			return "The mesh does not expose two separable arms. Correct its orientation or use an open rest pose."
 		}
 		clear(&values)
 		for p in side_body {
@@ -438,15 +480,16 @@ rig_body_detector_detect :: proc(character: ^Rig_Character, pose: Rig_Character_
 		rig_anatomy_set(a, rig_role("Foot", side), center_at(&cc, 0.06, leg_x, 0.045), 0.65)
 		rig_anatomy_set(a, rig_role("Toe", side), center_at(&cc, 0.025, leg_x, 0.055) + [3]f32{0, 0, 1} * h * 0.035, 0.5)
 	}
-	if pose != .Auto {
-		a.pose = pose
+	if a.volume == nil {
+		volume, volume_ok := rig_volume_make(body_meshes)
+		if !volume_ok {
+			return "The mesh proportions exceed the humanoid volume limit."
+		}
+		a.volume = volume
 	}
-	volume, volume_ok := rig_volume_make(body_meshes)
-	if !volume_ok {
-		return nil, "The mesh proportions exceed the humanoid volume limit."
+	if a.views == nil || h != a.height {
+		a.views = rig_views_make(body, h)
 	}
-	a.volume = volume
-	a.views = rig_views_make(body, h)
 	snapshot := slice.clone(a.points[:], context.temp_allocator)
 	for point in snapshot {
 		if point.role == "Root" {
@@ -479,7 +522,7 @@ rig_body_detector_detect :: proc(character: ^Rig_Character, pose: Rig_Character_
 	if h < a.height * 0.999 {
 		neck, _ := rig_anatomy_find(a, "Neck")
 		best: Maybe(Rig_Section)
-		for s in rig_mesh_sections_cut(character, {center, lo.y + h * 0.85, neck.position.z}, {0, 1, 0}, h * 0.2, h * 1e-5, context.temp_allocator) {
+		for s in rig_mesh_sections_cut(character, {center, bottom + h * 0.85, neck.position.z}, {0, 1, 0}, h * 0.2, h * 1e-5, context.temp_allocator) {
 			if abs(s.center.x - center) < h * 0.05 && s.radius < h * 0.1 {
 				if b, has := best.?; !has || s.area > b.area {
 					best = s
@@ -509,13 +552,13 @@ rig_body_detector_detect :: proc(character: ^Rig_Character, pose: Rig_Character_
 	}
 	head_end: {
 		end := rig_anatomy_get(a, "Head")
-		end.y = hi.y - (hi.y - end.y) * 0.1
+		end.y = top - (top - end.y) * 0.1
 		end = rig_volume_refine(a.volume, end, a.height * 0.025)
 		if rig_volume_contains(a.volume, end) && end.y > rig_anatomy_get(a, "Head").y {
 			a.head_end = end
 		} else {
 			for fraction in ([7]f32{0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8}) {
-				seed := [3]f32{center, hi.y - (hi.y - rig_anatomy_get(a, "Head").y) * fraction, rig_anatomy_get(a, "Neck").z}
+				seed := [3]f32{center, top - (top - rig_anatomy_get(a, "Head").y) * fraction, rig_anatomy_get(a, "Neck").z}
 				best: Maybe(Rig_Section)
 				for s in rig_mesh_sections_cut(character, seed, {0, 1, 0}, a.height * 0.5, a.height * 1e-5, context.temp_allocator) {
 					if s.area > a.height * a.height * 0.002 && abs(s.center.x - center) < a.height * 0.1 && abs(s.center.z - seed.z) < a.height * 0.15 {
@@ -531,17 +574,7 @@ rig_body_detector_detect :: proc(character: ^Rig_Character, pose: Rig_Character_
 			}
 		}
 	}
-	a.unrecommended_import_pose = !rig_import_pose_recommended(a)
-	if a.volume.interior_cells == 0 {
-		append(&a.warnings, "The body has no enclosed volume; landmark confidence is reduced.")
-	}
-	for m in character.meshes {
-		if m.kind == .Clothing {
-			append(&a.warnings, "Separate clothing is excluded from body landmark fitting.")
-			break
-		}
-	}
-	return a, ""
+	return ""
 }
 
 // LegFitting.Refine: each leg fitted to its own triangle sections.

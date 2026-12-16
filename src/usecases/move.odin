@@ -1,6 +1,7 @@
 package usecases
 
 import "core:fmt"
+import "core:mem/virtual"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
@@ -48,8 +49,12 @@ move_plan :: proc(s: Services, options: Move_Options, allocator := context.alloc
 	if !filepath.is_abs(path) {
 		path = join({s.env.working_directory(context.temp_allocator), path})
 	}
-	path, _ = filepath.clean(path, context.temp_allocator)
-	if strings.has_suffix(path, domain.PROJECT_EXTENSION) {
+	path, _ = filepath.clean(path, context.allocator)
+	if strings.has_suffix(path, domain.PROJECT_EXTENSION) && s.files.kind(path) != .Directory {
+		if s.files.kind(path) != .File {
+			plan.problem = fmt.aprintf("%s is not a project file", path)
+			return
+		}
 		path = filepath.dir(path)
 	}
 	plan.project = path
@@ -65,17 +70,22 @@ move_plan :: proc(s: Services, options: Move_Options, allocator := context.alloc
 		if !filepath.is_abs(entry.target) {
 			plan.destination = join({filepath.dir(path), entry.target})
 		}
-		plan.old_copies = old_copies(s, path)
+		projects := project_files(s, plan.destination)
+		if len(projects) == 1 {
+			plan.old_copies = old_copies(s, path, projects[0])
+		}
 		switch {
 		case !options.remove_old:
 			plan.problem = fmt.aprintf("%s was moved to %s already; --remove-old removes the old copy (%d left)", path, plan.destination, len(plan.old_copies))
+		case len(projects) != 1:
+			plan.problem = fmt.aprintf("%s must have exactly one %s: the old copies stay", plan.destination, domain.PROJECT_EXTENSION)
 		case len(plan.old_copies) == 0:
-			plan.problem = fmt.aprintf("%s was moved to %s already, and no old copy is left beside it", path, plan.destination)
-		case len(project_files(s, plan.destination)) == 0:
-			plan.problem = fmt.aprintf("%s has no %s: the old copies stay", plan.destination, domain.PROJECT_EXTENSION)
+			plan.problem = fmt.aprintf("%s was moved to %s already, and no matching old copy is left beside it", path, plan.destination)
 		case:
-			if holders, _ := s.processes.holders(plan.old_copies, context.temp_allocator); len(holders) > 0 {
+			if holders, ok := s.processes.holders(plan.old_copies, context.temp_allocator); len(holders) > 0 {
 				plan.problem = fmt.aprintf("programs have files open in the old copy: %s", domain.holders_text(holders))
+			} else if !ok {
+				plan.problem = "toolgun cannot tell which programs have files open in the old copy"
 			}
 		}
 		return
@@ -92,7 +102,7 @@ move_plan :: proc(s: Services, options: Move_Options, allocator := context.alloc
 	plan.aside = domain.moved_aside_path(path, domain.file_stamp(time.now()))
 
 	real := s.files.absolute_path(path, context.temp_allocator)
-	if s.files.kind(plan.destination) != .Missing {
+	if _, taken := s.files.stat(plan.destination, context.temp_allocator); taken {
 		plan.problem = fmt.aprintf("%s exists already: choose another folder with --to", plan.destination)
 		return
 	}
@@ -105,6 +115,18 @@ move_plan :: proc(s: Services, options: Move_Options, allocator := context.alloc
 	existing := filepath.dir(plan.destination)
 	for s.files.kind(existing) == .Missing && existing != "/" {
 		existing = filepath.dir(existing)
+	}
+	if s.files.kind(existing) != .Directory {
+		plan.problem = fmt.aprintf("%s is not a folder", existing)
+		return
+	}
+	if domain.path_within(s.files.absolute_path(existing, context.temp_allocator), real) {
+		plan.problem = "the new folder cannot be inside the project"
+		return
+	}
+	if problem := move_conflict(s, plan); problem != "" {
+		plan.problem = problem
+		return
 	}
 	mounts := read_mounts(s, context.temp_allocator)
 	fstab_data, _ := s.files.read_file("/etc/fstab", context.temp_allocator)
@@ -159,6 +181,19 @@ move_plan_lines :: proc(plan: Move_Plan, options: Move_Options, allocator := con
 	return lines[:]
 }
 
+// Neither a partial copy nor an old backup belongs to this operation. Check
+// again after confirmation, before cp can merge with an existing directory.
+@(private = "file")
+move_conflict :: proc(s: Services, plan: Move_Plan) -> string {
+	partial := strings.concatenate({plan.destination, ".toolgun-partial"}, context.temp_allocator)
+	for path in ([]string{partial, plan.aside}) {
+		if _, exists := s.files.stat(path, context.temp_allocator); exists {
+			return fmt.aprintf("%s already exists; move it aside before trying again", path)
+		}
+	}
+	return ""
+}
+
 // Carries a move plan out. Returns why it stopped; whatever it did is undone
 // unless the link is in place.
 move_run :: proc(s: Services, plan: Move_Plan, options: Move_Options, log: Line_Handler, progress: ^Progress) -> (ok: bool, error: string) {
@@ -166,6 +201,20 @@ move_run :: proc(s: Services, plan: Move_Plan, options: Move_Options, log: Line_
 		return false, plan.problem
 	}
 	if plan.moved {
+		// The user may have restored the original or repointed its link while
+		// the confirmation was open. Delete only the backups they approved.
+		current := move_plan(s, options, context.temp_allocator)
+		if current.problem != "" {
+			return false, current.problem
+		}
+		if !current.moved || current.destination != plan.destination {
+			return false, "the project's link changed; the old copies stay"
+		}
+		for old in plan.old_copies {
+			if !slice.contains(current.old_copies, old) {
+				return false, fmt.tprintf("%s is no longer an old copy; nothing removed", old)
+			}
+		}
 		for old in plan.old_copies {
 			say(log, "Removing %s", old)
 			if !s.files.remove_all(old) {
@@ -174,13 +223,10 @@ move_run :: proc(s: Services, plan: Move_Plan, options: Move_Options, log: Line_
 		}
 		return true, ""
 	}
-	partial := strings.concatenate({plan.destination, ".toolgun-partial"}, context.temp_allocator)
-	if s.files.kind(partial) != .Missing {
-		say(log, "Removing %s, left by a move that did not finish", partial)
-		if !s.files.remove_all(partial) {
-			return false, fmt.tprintf("could not remove %s", partial)
-		}
+	if problem := move_conflict(s, plan); problem != "" {
+		return false, problem
 	}
+	partial := strings.concatenate({plan.destination, ".toolgun-partial"}, context.temp_allocator)
 	if !s.files.make_directory(filepath.dir(plan.destination)) {
 		return false, fmt.tprintf("could not make %s", filepath.dir(plan.destination))
 	}
@@ -197,11 +243,15 @@ move_run :: proc(s: Services, plan: Move_Plan, options: Move_Options, log: Line_
 	}
 
 	say(log, "Checking the copy file by file")
-	source := tree_entries(s, real, progress)
-	copied := tree_entries(s, partial, progress)
-	if progress_cancelled(progress) {
+	source, source_error := tree_entries(s, real, progress)
+	if source_error != "" {
 		s.files.remove_all(partial)
-		return false, "cancelled"
+		return false, source_error
+	}
+	copied, copy_error := tree_entries(s, partial, progress)
+	if copy_error != "" || progress_cancelled(progress) {
+		s.files.remove_all(partial)
+		return false, copy_error != "" ? copy_error : "cancelled"
 	}
 	if differences := domain.compare_trees(source, copied, 10, context.temp_allocator); len(differences) > 0 {
 		s.files.remove_all(partial)
@@ -249,9 +299,18 @@ move_run :: proc(s: Services, plan: Move_Plan, options: Move_Options, log: Line_
 		append(&outside, record)
 	}
 
-	if holders, _ := s.processes.holders({real}, context.temp_allocator); len(holders) > 0 {
+	if holders, checked := s.processes.holders({real}, context.temp_allocator); len(holders) > 0 || !checked {
 		s.files.remove_all(partial)
+		if !checked {
+			return false, "toolgun cannot tell which programs have files open here; nothing changed"
+		}
 		return false, fmt.tprintf("programs opened files in the project while it was copied: %s; nothing changed", domain.holders_text(holders))
+	}
+	for path in ([]string{plan.destination, plan.aside}) {
+		if _, exists := s.files.stat(path, context.temp_allocator); exists {
+			s.files.remove_all(partial)
+			return false, fmt.tprintf("%s appeared during the copy; nothing changed", path)
+		}
 	}
 	if !s.files.rename(partial, plan.destination) {
 		s.files.remove_all(partial)
@@ -304,14 +363,24 @@ move_run :: proc(s: Services, plan: Move_Plan, options: Move_Options, log: Line_
 
 // The old copies beside a moved project: <name>.toolgun-moved-<stamp>.
 @(private = "file")
-old_copies :: proc(s: Services, project: string) -> []string {
+old_copies :: proc(s: Services, project, sbproj: string) -> []string {
 	parent := filepath.dir(project)
 	entries, _ := s.files.list_directory(parent, context.temp_allocator)
 	prefix := strings.concatenate({filepath.base(project), domain.MOVED_MARK}, context.temp_allocator)
 	list := make([dynamic]string)
+	live := s.files.absolute_path(project, context.temp_allocator)
 	for entry in entries {
-		if strings.has_prefix(entry.name, prefix) && entry.kind == .Directory && !entry.link {
-			append(&list, join({parent, entry.name}))
+		if !strings.has_prefix(entry.name, prefix) || entry.kind != .Directory || entry.link {
+			continue
+		}
+		stamp := entry.name[len(prefix):]
+		if len(stamp) != len("20060102-150405") || stamp[8] != '-' ||
+		   strings.trim(stamp[:8], "0123456789") != "" || strings.trim(stamp[9:], "0123456789") != "" {
+			continue
+		}
+		old := join({parent, entry.name})
+		if !domain.path_within(live, s.files.absolute_path(old, context.temp_allocator)) && s.files.kind(join({old, sbproj}, context.temp_allocator)) == .File {
+			append(&list, old)
 		}
 	}
 	return list[:]
@@ -319,33 +388,51 @@ old_copies :: proc(s: Services, project: string) -> []string {
 
 // Every entry under root, sorted by path, each file with its digest.
 @(private = "file")
-tree_entries :: proc(s: Services, root: string, progress: ^Progress) -> []domain.Tree_Entry {
+tree_entries :: proc(s: Services, root: string, progress: ^Progress) -> ([]domain.Tree_Entry, string) {
 	list := make([dynamic]domain.Tree_Entry, context.temp_allocator)
-	walk :: proc(s: Services, root, relative: string, list: ^[dynamic]domain.Tree_Entry, progress: ^Progress) {
+	// The adapter uses a 1 MiB temporary read buffer. Reuse its storage across
+	// files rather than keeping a buffer per file until the whole move ends.
+	scratch := pass_arena()
+	defer virtual.arena_destroy(&scratch)
+	walk :: proc(s: Services, root, relative: string, list: ^[dynamic]domain.Tree_Entry, progress: ^Progress, scratch: ^virtual.Arena) -> string {
 		if progress_cancelled(progress) {
-			return
+			return "cancelled"
 		}
 		full := relative == "" ? root : join({root, relative}, context.temp_allocator)
 		entry, ok := s.files.stat(full, context.temp_allocator)
 		if !ok {
-			return
+			return fmt.aprintf("could not inspect %s; nothing changed", full)
 		}
 		entry.path = relative
 		if entry.kind == .File {
-			entry.hash, _ = s.files.hash_file(full)
+			virtual.arena_free_all(scratch)
+			context.temp_allocator = virtual.arena_allocator(scratch)
+			entry.hash, ok = s.files.hash_file(full)
+			if !ok {
+				return fmt.aprintf("could not verify %s; nothing changed", full)
+			}
 		}
 		append(list, entry)
 		if entry.kind != .Directory {
-			return
+			return ""
 		}
-		children, _ := s.files.list_directory(full, context.temp_allocator)
+		children, listed := s.files.list_directory(full, context.temp_allocator)
+		if !listed {
+			return fmt.aprintf("could not list %s; nothing changed", full)
+		}
 		for child in children {
-			walk(s, root, relative == "" ? child.name : strings.concatenate({relative, "/", child.name}, context.temp_allocator), list, progress)
+			path := relative == "" ? child.name : strings.concatenate({relative, "/", child.name}, context.temp_allocator)
+			if problem := walk(s, root, path, list, progress, scratch); problem != "" {
+				return problem
+			}
 		}
+		return ""
 	}
-	walk(s, root, "", &list, progress)
+	if problem := walk(s, root, "", &list, progress, &scratch); problem != "" {
+		return nil, problem
+	}
 	slice.sort_by(list[:], proc(a, b: domain.Tree_Entry) -> bool {return a.path < b.path})
-	return list[:]
+	return list[:], ""
 }
 
 // The bytes and files under a folder, not following links.

@@ -16,7 +16,14 @@ open_in_editor :: proc(s: Services, engine: domain.Engine, sbproj: string, dry_r
 	if problem != "" {
 		return nil, strings.clone(problem), false
 	}
-	if program := domain.editor_program(engine, context.temp_allocator); command[0] != "steam" && s.files.kind(program) != .File {
+	through_steam := command[0] == "steam"
+	if through_steam {
+		root := steam_root_for_engine(s, engine.path, context.temp_allocator)
+		if root == "" {
+			return nil, fmt.aprintf("no Steam client owns %s; start this Windows build through Proton yourself", engine.path), false
+		}
+		command = domain.steam_client_command(root, ODIN_OS, ..command[1:])
+	} else if program := domain.editor_program(engine, context.temp_allocator); s.files.kind(program) != .File {
 		return command, fmt.aprintf("%s has no %s", engine.path, program[len(engine.path) + 1:]), false
 	}
 	if dry_run {
@@ -31,18 +38,22 @@ open_in_editor :: proc(s: Services, engine: domain.Engine, sbproj: string, dry_r
 	}
 	// The hook goes into the editor toolgun starts itself; a Steam launch gets it
 	// from Steam's launch options.
-	env := hook_env(s, under_wine, context.temp_allocator)
-	if command[0] == "steam" {
+	// Only return the user-facing command. A desktop session can contain
+	// credentials and must not be printed to the terminal or copied by the GUI.
+	launch := command
+	env: []string
+	if through_steam {
 		// A Steam that is not running yet starts from this command, and would
 		// keep toolgun's environment for every game after: the terminal's
 		// variables (CI, XDG_CONFIG_HOME, DOTNET_ROOT) rather than the desktop's.
 		desktop := domain.DESKTOP_PROGRAMS
 		if session, name := s.processes.environment(desktop[:], context.temp_allocator); name != "" {
-			command = domain.with_environment(session, command)
+			launch = domain.with_environment(session, command, context.temp_allocator)
 		}
-		env = nil
+	} else {
+		env = hook_env(s, under_wine, context.temp_allocator)
 	}
-	if reason := s.processes.start(command, engine.path, env); reason != "" {
+	if reason := s.processes.start(launch, engine.path, env); reason != "" {
 		return command, fmt.aprintf("could not start %s: %s", command[0], reason), false
 	}
 	remember_project(s, sbproj)

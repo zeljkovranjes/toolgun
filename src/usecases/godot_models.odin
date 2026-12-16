@@ -121,6 +121,10 @@ sequence_name :: proc(name: string) -> string {
 @(private)
 request_whole_model :: proc(im: ^Godot_Import, path: string) -> (vmdl_path: string, skinned: bool, sequence: string) {
 	ms := godot_model_scene(im.s, im.src, path)
+	// Godot can import an OBJ as a single ArrayMesh rather than a scene.
+	if ms.file != nil && ms.file.doc.type == "ArrayMesh" {
+		return request_mesh_model(im, {ms.file, -1}, nil), false, ""
+	}
 	key := strings.concatenate({"model:", path}, context.temp_allocator)
 	i, added := add_godot_job(im, key, {kind = .Whole, asset = godot_mirror(im, path), path = strings.clone(path, im.src.allocator)})
 	if ms.file != nil && !has_source_meshes(ms.file) {
@@ -601,8 +605,6 @@ write_godot_jobs :: proc(im: ^Godot_Import, progress: ^Progress) {
 			sync.mutex_lock(&im.lock)
 			append(&im.result.errors, fmt.aprintf("%s: %s", job.asset, job.error, allocator = im.src.allocator))
 			sync.mutex_unlock(&im.lock)
-		} else {
-			sync.atomic_add(&im.result.models, 1)
 		}
 	}, progress)
 }
@@ -617,7 +619,9 @@ write_job_dmx :: proc(im: ^Godot_Import, job: ^Godot_Job, suffix: string, skelet
 @(private = "file")
 write_job_vmdl :: proc(im: ^Godot_Import, job: ^Godot_Job, m: vmdl.Imported_Model) {
 	text := vmdl.write_imported_model(m)
-	godot_write(im, godot_asset_file(im, strings.concatenate({job.asset, ".vmdl"})), transmute([]byte)text)
+	if godot_write(im, godot_asset_file(im, strings.concatenate({job.asset, ".vmdl"})), transmute([]byte)text) {
+		sync.atomic_add(&im.result.models, 1)
+	}
 }
 
 // Whether a clip scales a bone.
@@ -711,7 +715,7 @@ write_godot_model :: proc(im: ^Godot_Import, job: ^Godot_Job, skeleton: model.Sk
 	write_job_vmdl(im, job, out)
 	// A humanoid skeleton (Godot's retargeted bone names, or one the
 	// Retargeter recognises) becomes a Retargeter preset.
-	if im.request.presets && (job.kind == .Whole || job.kind == .Rig) && has_bones {
+	if im.request.presets && !im.request.dry_run && (job.kind == .Whole || job.kind == .Rig) && has_bones {
 		mapping, _ := domain.detect_mapping(sk, nil)
 		mapped := 0
 		for b in mapping.bones {
@@ -1036,7 +1040,7 @@ write_shape :: proc(im: ^Godot_Import, job: ^Godot_Job) {
 		d := gd.int_of(res.props, "map_depth", 2)
 		v, _ := gd.get(res.props, "map_data")
 		heights := float_list(v)
-		if w < 2 || d < 2 || len(heights) < w * d {
+		if w < 2 || d < 2 || w > len(heights) / d {
 			job.error = "a height map without its heights"
 			return
 		}

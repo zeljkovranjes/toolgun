@@ -37,11 +37,15 @@ public sealed class Source : IDisposable
         var path = o.Source;
         if (!File.Exists(path) && !Directory.Exists(path))
             throw new UserError($"{path} does not exist");
+        if (o.EngineDir != null && !Directory.Exists(Path.Combine(o.EngineDir, "Content")))
+            throw new UserError($"{o.EngineDir} has no Content folder: --engine-dir needs an Unreal Engine folder");
+        if (o.Mappings != null && !File.Exists(o.Mappings))
+            throw new UserError($"mappings file {o.Mappings} does not exist");
         InitCompression(o);
-        var ext = Path.GetExtension(path).ToLowerInvariant();
+        var ext = File.Exists(path) ? Path.GetExtension(path).ToLowerInvariant() : "";
         if (ext is ".pak" or ".utoc" or ".ucas")
             return OpenCooked(o, [Path.GetDirectoryName(path)!], path);
-        if (ext is ".uasset" or ".umap" || File.Exists(path) && ext == ".uproject")
+        if (ext is ".uasset" or ".umap" or ".uproject")
             return OpenUncooked(o, Path.GetDirectoryName(path)!);
         if (Directory.Exists(path))
         {
@@ -357,7 +361,7 @@ public sealed class Source : IDisposable
             }
             catch (Exception)
             {
-                throw new UserError($"'{k}' is not an AES key: give 64 hex digits, optionally after GUID:");
+                throw new UserError("invalid AES key: give 64 hex digits, optionally after GUID:");
             }
         }
         provider.SubmitKeys(keys);

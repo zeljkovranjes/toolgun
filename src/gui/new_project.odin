@@ -256,7 +256,8 @@ new_project_form :: proc(template: domain.Template, width: f32) {
 	if s.error != "" {
 		problem_line(s.error, width)
 	}
-	command_line("new-command", presenters.toolgun_command("project", "new", field_text(&s.title), "--template", template.name, "--folder", field_text(&s.folder)))
+	folder := field_text(&s.folder)
+	command_line("new-command", presenters.toolgun_command("project", "new", field_text(&s.title), "--template", template.name, "--folder", folder != "" ? folder : ".", "--engine", s.templates_for))
 }
 
 problem_line :: proc(message: string, width: f32 = 0) {

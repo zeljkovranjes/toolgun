@@ -183,6 +183,9 @@ ragdoll_write :: proc(s: Services, session: Ragdoll_Session, ragdoll: domain.Rag
 	if len(ragdoll.hitboxes) == 0 {
 		lists -= {.Hitboxes}
 	}
+	if lists == {} {
+		return {}, "nothing to write: only hitboxes were requested but none were fitted"
+	}
 	source := session.source
 	nodes := domain.ragdoll_modeldoc(ragdoll, source.skeleton, session.node_scale)
 	files := make([dynamic]Output_File)
@@ -250,17 +253,20 @@ ragdoll_write :: proc(s: Services, session: Ragdoll_Session, ragdoll: domain.Rag
 			append(&notes, "the model's prefabs bring a ragdoll of their own: ModelDoc then lists both; remove the prefab's lists in ModelDoc if it is not wanted")
 		}
 		result.files, result.notes = files[:], notes[:]
-		if request.dry_run {
-			return
-		}
 		spliced, splice_error := vmdl.splice_physics(text, nodes, lists)
 		if splice_error != "" {
 			return result, splice_error
+		}
+		if request.dry_run {
+			return
 		}
 		if backup != "" && !s.files.copy_file(path, backup) {
 			return result, fmt.aprintf("cannot back %s up to %s; the model is unchanged", path, backup)
 		}
 		if !write_bytes(s, path, transmute([]byte)spliced) {
+			if backup == "" {
+				return result, fmt.aprintf("cannot write %s", path)
+			}
 			return result, fmt.aprintf("cannot write %s; its backup is %s", path, backup)
 		}
 		result.written = true

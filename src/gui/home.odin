@@ -47,10 +47,13 @@ home_screen :: proc() {
 				}
 			}
 
-			if clay.UI()({layout = {sizing = {fit(), fit()}, childGap = pxu(SPACE_1), childAlignment = {x = .Center}, layoutDirection = .TopToBottom}}) {
-				label("toolgun", t.text, SIZE_DISPLAY, .Semibold, .None)
-				label(ui.dragging ? "Drop to open" : "Drop a project anywhere here", ui.dragging ? t.accent_text : t.text, SIZE_TITLE, .Semibold, .None)
-				label(".sbproj file or project folder", t.text_muted, SIZE_BODY, wrap = .None)
+			if column(SPACE_1) {
+				if clay.UI()({layout = {sizing = {grow(), fit()}, childAlignment = {x = .Center}}}) {
+					label("toolgun", t.text, SIZE_DISPLAY, .Semibold, .None)
+				}
+				if clay.UI()({layout = {sizing = {grow(), fit()}, childAlignment = {x = .Center}}}) {
+					label(ui.dragging ? "Release to open" : "Drop a project folder or .sbproj anywhere", ui.dragging ? t.accent_text : t.text_muted, SIZE_BODY)
+				}
 			}
 
 			// Rows fit their content, so the column centres them.
@@ -66,6 +69,12 @@ home_screen :: proc() {
 			if clay.UI()({layout = {sizing = {fit(), fit()}, childGap = pxu(SPACE_4), childAlignment = {y = .Center}}}) {
 				if link("home-projects", "Projects", size = SIZE_SMALL) {
 					go(.Projects)
+				}
+				if link("home-retarget", "Retargeter", size = SIZE_SMALL) {
+					tool_open(.Retargeter)
+				}
+				if link("home-rig", "Rigger", size = SIZE_SMALL) {
+					tool_open(.Rigger)
 				}
 				if link("home-doctor", "Doctor", size = SIZE_SMALL) {
 					go(.Doctor)

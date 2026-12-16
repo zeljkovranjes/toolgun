@@ -646,17 +646,21 @@ setup_facts :: proc(s: Services, kinds: domain.Setup_Kinds, options: Setup_Optio
 // has run; whether a user logged in to it, and whether Steam runs.
 @(private = "file")
 steam_facts :: proc(s: Services, f: ^domain.Setup_Facts) {
-	for install in steam_installs(s) {
-		if root, found := steam_root_of(s, filepath.dir(filepath.dir(filepath.dir(install)))); found {
-			f.steam_root = root
-			break
-		}
-	}
-	if f.steam_root == "" {
-		for root in s.env.steam_roots(context.temp_allocator) {
-			if s.files.kind(join({root, "config", "config.vdf"}, context.temp_allocator)) == .File {
-				f.steam_root = strings.clone(root)
+	if engine, selected := f.engine.?; selected && ODIN_OS != .Darwin {
+		f.steam_root = steam_root_for_engine(s, engine.path)
+	} else {
+		for install in steam_installs(s) {
+			if root, found := steam_root_of(s, filepath.dir(filepath.dir(filepath.dir(install)))); found {
+				f.steam_root = root
 				break
+			}
+		}
+		if f.steam_root == "" {
+			for root in s.env.steam_roots(context.temp_allocator) {
+				if s.files.kind(join({root, "config", "config.vdf"}, context.temp_allocator)) == .File {
+					f.steam_root = strings.clone(root)
+					break
+				}
 			}
 		}
 	}
@@ -817,7 +821,7 @@ vulkan_facts :: proc(s: Services, f: ^domain.Setup_Facts) {
 known_checkout :: proc(s: Services, explicit: string, allocator := context.allocator) -> string {
 	installs := explicit != "" ? find_engines(s, explicit, false, false, nil, context.temp_allocator).installs : every_engine(s, context.temp_allocator)
 	for install in installs {
-		if domain.is_windows_build(install) {
+		if domain.is_windows_build(install) || filepath.base(install.path) != "game" {
 			continue
 		}
 		folder := filepath.dir(install.path)

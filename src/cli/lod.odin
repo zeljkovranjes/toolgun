@@ -29,7 +29,7 @@ lod_command :: proc(s: usecases.Services, args: []string) -> int {
 		out := make([dynamic]f32, context.temp_allocator)
 		for word in strings.split(text, ",", context.temp_allocator) {
 			v, number_ok := strconv.parse_f32(strings.trim_space(word))
-			if !number_ok || v < low || v > high {
+			if !number_ok || !(v >= low && v <= high) {
 				return nil, fmt.tprintf("--%s takes numbers from %g to %g, separated by commas", flag, low, high)
 			}
 			append(&out, v)
@@ -42,7 +42,7 @@ lod_command :: proc(s: usecases.Services, args: []string) -> int {
 			return 0, ""
 		}
 		v, number_ok := strconv.parse_f32(text)
-		if !number_ok || v < low || v > high {
+		if !number_ok || !(v >= low && v <= high) {
 			return 0, fmt.tprintf("--%s takes a number from %g to %g", flag, low, high)
 		}
 		return v, ""
@@ -81,7 +81,14 @@ lod_command :: proc(s: usecases.Services, args: []string) -> int {
 		if len(thresholds) != len(options.levels) {
 			return usage_error(fmt.tprintf("--thresholds needs one number per level (%d)", len(options.levels)))
 		}
+		last: f32
 		for t, i in thresholds {
+			if t != 0 {
+				if t <= last {
+					return usage_error("--thresholds must increase: each level switches in after the previous one")
+				}
+				last = t
+			}
 			options.levels[i].threshold = t
 		}
 	}
@@ -119,6 +126,9 @@ lod_command :: proc(s: usecases.Services, args: []string) -> int {
 	}
 	if resolution, flag_error = number(parsed, "resolution", 10000, 64_000_000); flag_error != "" {
 		return usage_error(flag_error)
+	}
+	if hulls != f32(int(hulls)) || vertices != f32(int(vertices)) || resolution != f32(int(resolution)) {
+		return usage_error("--hulls, --hull-vertices and --resolution take whole numbers")
 	}
 	if hulls > 0 {
 		collision.max_hulls = int(hulls)
@@ -191,10 +201,10 @@ lod_command :: proc(s: usecases.Services, args: []string) -> int {
 				fmt.printfln("  %s", f.path)
 			}
 			if written.replaced_levels > 0 {
-				fmt.printfln("Replaced the model's %d levels of detail.", written.replaced_levels)
+				fmt.printfln("%s the model's %d levels of detail.", written.written ? "Replaced" : "Would replace", written.replaced_levels)
 			}
 			if written.replaced_shapes {
-				fmt.println("Replaced the model's PhysicsShapeList.")
+				fmt.printfln("%s the model's PhysicsShapeList.", written.written ? "Replaced" : "Would replace")
 			}
 		}
 		if timing {

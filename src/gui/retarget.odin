@@ -24,12 +24,12 @@ Retarget_Side :: enum {
 }
 
 Retarget_Tab :: enum {
+	Files,
 	Mapping,
 	Body,
 	Options,
 	Clips,
 	Export,
-	Files,
 }
 
 Retarget_Output :: enum {
@@ -43,6 +43,7 @@ Retarget_Rig :: struct {
 	// The file shown, whose arena holds the rig, and one being read.
 	shown:    ^Job,
 	loading:  ^Job,
+	wait_for_install: bool,
 	path:     string,
 	error:    string,
 	mapping:  domain.Bone_Mapping,
@@ -242,13 +243,13 @@ retarget_busy :: proc() -> bool {
 	s := &app.retarget
 	busy := false
 	for &rig in s.rigs {
-		busy ||= rig.loading != nil && !job_done(rig.loading)
+		busy ||= rig.wait_for_install || rig.loading != nil && !job_done(rig.loading)
 		busy ||= rig.clip_job != nil && !job_done(rig.clip_job)
 	}
 	for job in ([?]^Job{s.presets, s.targets, s.output, s.saving, s.writing, s.preview, s.duo.run, s.duo.writing, s.duo.opening[.A], s.duo.opening[.B], clip_editor_target()}) {
 		busy ||= job != nil && !job_done(job)
 	}
-	return busy || s.duo.pending || smartport_shot_busy() || stock_picker_busy()
+	return busy || s.duo.pending || smartport_shot_busy() || stock_picker_busy() || mocap_busy()
 }
 
 retarget_open_source :: proc(path: string) {
@@ -266,16 +267,27 @@ rig_open :: proc(side: Retarget_Side, path: string, show := true) {
 	rig := &app.retarget.rigs[side]
 	job_drop(&rig.loading)
 	rig.error = ""
-	rig.path = strings.clone(path, ui.ctx.allocator)
-	job := job_new(.Retarget_Open)
-	job.path = job_text(job, path)
-	job.detect = true
-	retarget_job_engine(job)
-	rig.loading = job_go(job)
+	rig.path = strings.clone(path, windows[.Retarget].ctx.allocator)
+	// Opening a project model at startup must see the same addon roots as
+	// dropping it later. Without them a clip-only stand-in hides the mesh.
+	rig.wait_for_install = app.engine == nil && app.install.lookup != nil && strings.equal_fold(filepath.ext(path), ".vmdl")
+	if !rig.wait_for_install {
+		rig_start_read(rig)
+	}
 	if show {
 		app.retarget.side = side
 	}
 	windows[.Retarget].again = true
+}
+
+@(private = "file")
+rig_start_read :: proc(rig: ^Retarget_Rig) {
+	rig.wait_for_install = false
+	job := job_new(.Retarget_Open)
+	job.path = job_text(job, rig.path)
+	job.detect = true
+	retarget_job_engine(job)
+	rig.loading = job_go(job)
 }
 
 retarget_dialog_answer :: proc(purpose: Dialog, path: string) {
@@ -420,6 +432,9 @@ retarget_poll :: proc() {
 	s := &app.retarget
 	retarget_targets_start()
 	for &rig in s.rigs {
+		if rig.wait_for_install && app.install.lookup == nil {
+			rig_start_read(&rig)
+		}
 		if rig.loading != nil && job_done(rig.loading) {
 			job := rig.loading
 			rig.loading = nil
@@ -704,9 +719,15 @@ retarget_frame :: proc() {
 	s.last_tick = now
 	extras_play(delta)
 	clip_editor_poll()
-	ui.inert = clip_editor_shown() || smartport_shown()
+	ui.inert = clip_editor_shown() || smartport_shown() || mocap_panel.open
 	if !ui.inert {
-		extras_take_drops()
+		ext := filepath.ext(ui.dropped)
+		if len(ui.drops) <= 1 && (strings.equal_fold(ext, ".hmotion") || strings.equal_fold(ext, ".mp4") || strings.equal_fold(ext, ".mov")) {
+			mocap_open()
+			ui.inert = true
+		} else {
+			extras_take_drops()
+		}
 	}
 	if key_pressed(sdl.K_O, CTRL) {
 		dialog_open_file(.Retarget_Source)
@@ -729,23 +750,19 @@ retarget_frame :: proc() {
 		retarget_header()
 		if s.duo.on {
 			duo_body()
+		} else if stock_picker_shown() {
+			retarget_stock_browser()
 		} else if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
-			stock := stock_picker_shown()
-			if !stock {
-				work_tree_toggle()
-			}
-			if stock || !ui.hide_tree {
-				retarget_left(stock)
-			}
+			work_tree_toggle()
 			retarget_center()
-			if !stock || workspace_width() >= 1140 {
-				retarget_right()
-				picker_popups()
-			}
+			work_dock_splitter()
+			retarget_right()
+			picker_popups()
 		}
 		ui.inert = false
 		clip_editor(delta)
 		smartport_frame()
+		mocap_frame()
 	}
 }
 
@@ -762,9 +779,7 @@ retarget_header :: proc() {
 			duo_header()
 			return
 		}
-		if workspace_width() >= 1100 {
-			retarget_file_actions()
-		}
+		retarget_file_actions()
 		problem := convert_problem()
 		if button("retarget-convert", "Convert", .Primary, enabled = problem == "") || problem == "" && key_pressed(sdl.K_RETURN, CTRL) {
 			convert_start()
@@ -781,6 +796,8 @@ retarget_header :: proc() {
 			}
 		}
 		switch {
+		case rig.wait_for_install:
+			work_status("Finding s&box content…", detail)
 		case rig.loading != nil:
 			work_status(fmt_tprint("Reading ", filepath.base(rig.path), "…"), detail)
 		case rig.error != "":
@@ -809,8 +826,15 @@ retarget_header :: proc() {
 
 @(private = "file")
 retarget_file_actions :: proc() {
-	if button("retarget-stock", "Stock clips") {
-		stock_picker_start()
+	if button("retarget-stock", stock_picker_shown() ? "Back to rig" : "Stock clips") {
+		if stock_picker_shown() {
+			stock_picker.open = false
+		} else {
+			stock_picker_start()
+		}
+	}
+	if button("retarget-mocap", "Mocap") {
+		mocap_open()
 	}
 	if button("retarget-smart-port", "Smart Port") {
 		smartport_start()
@@ -884,30 +908,30 @@ divider :: proc() {
 }
 
 @(private = "file")
-retarget_left :: proc(stock: bool) {
+retarget_stock_browser :: proc() {
 	t := ui.theme
-	width := stock ? f32(336) : clamp(workspace_width() - 800, 180, 240)
-	if clay.UI(clay.ID("retarget-left"))({
-		layout = {sizing = {fixed(width), grow()}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
-		backgroundColor = t.surface,
-		border = {color = t.border, width = {right = 1}},
+	if !ui.inert && key_pressed(sdl.K_ESCAPE) && ui.focus != clay.ID("stock-search").id {
+		stock_picker.open = false
+		ui.again = true
+	}
+	// One live preview, not a thumbnail renderer per catalog row.
+	if clay.UI(clay.ID("stock-browser"))({
+		layout = {sizing = {grow(), grow()}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(SPACE_1)},
+		backgroundColor = t.window_border,
 	}) {
-		if stock {
+		if clay.UI(clay.ID("stock-library"))({
+			layout = {sizing = {fixed(clamp(workspace_width() * 0.32, 320, 480)), grow()}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
+			backgroundColor = t.background,
+		}) {
 			stock_picker_panel()
-		} else {
-			retarget_tree()
 		}
+		retarget_center()
 	}
 }
 
 @(private = "file")
 retarget_files :: proc() {
 	s := &app.retarget
-	if workspace_width() < 1100 {
-		if row() {
-			retarget_file_actions()
-		}
-	}
 	if disclosure("retarget-source-group", "Source", &s.files_closed[0]) {
 		source_panel()
 		batch_panel()
@@ -929,7 +953,7 @@ source_panel :: proc() {
 			dialog_open_file(.Retarget_Source)
 		}
 		source := rig_source(rig)
-		if source == nil && rig.loading == nil {
+		if source == nil && rig.loading == nil && !rig.wait_for_install {
 			drop_zone("retarget-drop", "Drop a rig or animation", "FBX, GLB, glTF, BVH, VMDL, .skel or Source MDL")
 		}
 		rig_status(rig)
@@ -1039,21 +1063,42 @@ clips_list :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source) {
 	t := ui.theme
 	list_id := clay.ID("retarget-clips")
 	selected := max(rig.clip, 0)
-	focused, changed := list_keys(list_id, &selected, len(source.clips))
+	indices, count, changed := mesh_list_keys(list_id, source.clips, &rig.clip_filter, &selected)
+	// Clay tracks every clip rectangle as a scroll container. Only the list
+	// scrolls; its visible rows elide text without allocating nested clips.
+	STRIDE :: 40
 	if changed {
 		rig_preview_clip(rig, selected)
+		at := selected
+		if indices != nil {
+			for i, k in indices[:count] {
+				if i == selected {
+					at = k
+					break
+				}
+			}
+		}
+		retarget_reveal_row(list_id, at, STRIDE)
 	}
 	loaded := rig_clip(rig)
 	if clay.UI(list_id)({
 		layout = {sizing = {grow(), clay.SizingFit({max = px(260)})}, layoutDirection = .TopToBottom},
-		border = list_frame(focused),
+		border = list_frame(ui.focus == list_id.id),
 		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
 		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 	}) {
-		for clip, i in source.clips {
-			if !clip_shown(rig, clip) {
-				continue
-			}
+		first, height := 0, px(260)
+		if data := clay.GetScrollContainerData(list_id); data.found && data.scrollContainerDimensions.height > 0 {
+			height = data.scrollContainerDimensions.height
+			first = clamp(int(-data.scrollPosition.y / px(STRIDE)) - 1, 0, max(0, count - int(height / px(STRIDE)) - 2))
+		}
+		last := min(count, first + int(height / px(STRIDE)) + 4)
+		if first > 0 {
+			if clay.UI()({layout = {sizing = {grow(), fixed(f32(first) * STRIDE)}}}) {}
+		}
+		for at in first ..< last {
+			i := indices == nil ? at : indices[at]
+			clip := source.clips[i]
 			id := clay.ID("retarget-clip", u32(i))
 			on_control := hovered(clay.ID("retarget-clip-pick", u32(i))) || hovered(clay.ID("retarget-clip-edit", u32(i)))
 			if clicked(id) && !on_control {
@@ -1068,35 +1113,36 @@ clips_list :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source) {
 			if i == rig.clip && loaded != nil {
 				info.frames, info.fps = loaded.frames, loaded.fps
 			}
-			if clay.UI(id)(list_row(id, i == rig.clip)) {
+			decl := list_row(id, i == rig.clip)
+			decl.layout.sizing.height = fixed(STRIDE)
+			if clay.UI(id)(decl) {
 				_ = checkbox("retarget-clip-pick", &rig.picked[i], index = u32(i))
-				if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
-					// A long name is cut to the row, whole in its tooltip
-					// (rule LN9), so it never widens the column.
-					name_id := clay.ID("retarget-clip-name", u32(i))
-					name := clip.name
-					if room := element_width(name_id); room > 0 {
-						name = elide(clip.name, .Mono, pxu(SIZE_SMALL), room)
-					}
-					if clay.UI(name_id)({layout = {sizing = {grow(), fit()}}, clip = {horizontal = true}}) {
-						label(name, t.text, SIZE_SMALL, .Mono, .None)
-					}
-					if name != clip.name && hovered(name_id) {
-						tooltip(clip.name)
-					}
-					label(edited_clip_text(i, info), t.text_muted, SIZE_SMALL)
+				name_id := clay.ID("retarget-clip-name", u32(i))
+				if clay.UI(name_id)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
+					room := element_width(name_id)
+					detail := edited_clip_text(i, info)
 					if pieces := split_pieces(i, source); len(pieces) > 0 {
 						names := make([]string, len(pieces), context.temp_allocator)
 						for p, k in pieces {
 							names[k] = p.name
 						}
-						label(fmt_tprint("Split into ", strings.join(names, ", ", context.temp_allocator)), t.text_muted, SIZE_SMALL, .Mono)
+						detail = fmt.tprintf("%s · Split into %s", detail, strings.join(names, ", ", context.temp_allocator))
+					}
+					name := elide(clip.name, .Mono, pxu(SIZE_SMALL), room)
+					shown := elide(detail, .Regular, pxu(SIZE_SMALL), room)
+					label(name, t.text, SIZE_SMALL, .Mono, .None)
+					label(shown, t.text_muted, SIZE_SMALL, .Regular, .None)
+					if (name != clip.name || shown != detail) && hovered(name_id) {
+						tooltip(fmt.tprintf("%s\n%s", clip.name, detail))
 					}
 				}
 				if button("retarget-clip-edit", "Edit…", index = u32(i)) {
 					clip_editor_start(i)
 				}
 			}
+		}
+		if last < count {
+			if clay.UI()({layout = {sizing = {grow(), fixed(f32(count - last) * STRIDE)}}}) {}
 		}
 	}
 }
@@ -1198,14 +1244,13 @@ segmented :: proc(id: string, choices: []string, selected: ^int, enabled := true
 				changed = true
 			}
 			on := selected^ == i
-			fill := on ? t.selection : (enabled && hovered(eid) ? t.hover : clay.Color{})
 			if clay.UI(eid)({
 				layout = {sizing = {clay.SizingFit({min = segment_width(choice)}), grow()}, padding = pad(SPACE_2, 0), childAlignment = {x = .Center, y = .Center}},
-				backgroundColor = fill,
+				backgroundColor = action_fill(eid, on, {}, enabled),
 				cornerRadius = clay.CornerRadiusAll(px(CORNER)),
 				border = action_focus(focused),
 			}) {
-				label(choice, !enabled ? t.disabled : (on ? t.text : t.text_muted), SIZE_SMALL, on ? .Semibold : .Regular, .None)
+				label(choice, !enabled ? t.disabled : (on ? t.on_accent : t.text_muted), SIZE_SMALL, on ? .Semibold : .Regular, .None)
 			}
 		}
 	}
@@ -1567,21 +1612,27 @@ retarget_right :: proc() {
 	s := &app.retarget
 	t := ui.theme
 	if clay.UI(clay.ID("retarget-right"))({
-		layout = {sizing = {fixed(280), grow()}, layoutDirection = .TopToBottom},
-		backgroundColor = t.surface,
-		border = {color = t.border, width = {left = 1}},
+		layout = {sizing = {fixed(work_dock_width()), grow()}, layoutDirection = .TopToBottom},
+		backgroundColor = t.background,
 	}) {
-		if clay.UI()({layout = {sizing = {grow(), fixed(32)}, padding = pad(SPACE_1, 0)}}) {
-			tab_button(.Files, s.tab == .Files)
+		if !ui.hide_tree {
+			height := rig_source(&s.rigs[s.side]) == nil ? f32(68) : clamp((ui.height / ui.scale - 60) * 0.34, 144, 360)
+			if clay.UI(clay.ID("retarget-outliner"))({
+				layout = {sizing = {grow(), fixed(height)}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
+				backgroundColor = t.faint,
+				clip = {horizontal = true, vertical = true},
+			}) {
+				retarget_tree()
+			}
+		}
+		if clay.UI()({layout = {sizing = {grow(), fixed(30)}, padding = pad(SPACE_1, SPACE_1)}, backgroundColor = t.header}) {
 			for tab in Retarget_Tab {
-				if tab != .Files {
-					tab_button(tab, s.tab == tab)
-				}
+				tab_button(tab, s.tab == tab)
 			}
 		}
 		if clay.UI(clay.ID("retarget-tab-body", u32(s.tab)))({
 			layout = {sizing = {grow(), grow()}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
-			clip = {horizontal = true, vertical = true, childOffset = clay.GetScrollOffset()},
+			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 		}) {
 			switch s.tab {
 			case .Files:
@@ -1622,7 +1673,8 @@ tab_button :: proc(tab: Retarget_Tab, current: bool) {
 	}
 	if clay.UI(id)({
 		layout = {sizing = {grow(), grow()}, childAlignment = {x = .Center, y = .Center}},
-		backgroundColor = current ? t.selection : (hovered(id) ? t.hover : clay.Color{}),
+		backgroundColor = action_fill(id, current),
+		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
 		border = action_focus(focused),
 	}) {
 		label(TAB_NAMES[tab], current ? t.text : t.text_muted, SIZE_SMALL, current ? .Semibold : .Regular, .None)

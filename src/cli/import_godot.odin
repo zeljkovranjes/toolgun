@@ -1,6 +1,7 @@
 package main
 
 import "core:fmt"
+import "core:strings"
 
 import "../domain/importer"
 import "../presenters"
@@ -9,7 +10,7 @@ import "../usecases"
 // toolgun import godot SOURCE [--to PROJECT] ...: a Godot project (3 or 4)
 // or an exported game (.pck, or an executable with its pack inside).
 import_godot_command :: proc(s: usecases.Services, args: []string) -> int {
-	parsed, error, ok := parse_arguments(args, {"to", "kind", "search", "folder", "sort", "only", "size", "normal", "threads", "key"}, 1, {"json", "no-presets", "dry-run", "timing"})
+	parsed, error, ok := parse_arguments(args, {"to", "kind", "search", "folder", "sort", "only", "size", "normal", "threads", "key"}, 1, {"json", "tris", "no-presets", "dry-run", "timing"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -24,10 +25,17 @@ import_godot_command :: proc(s: usecases.Services, args: []string) -> int {
 	_, json := parsed.flags["json"]
 
 	src, open_error := usecases.godot_open(s, parsed.positional[0], {key = parsed.flags["key"]})
+	defer usecases.godot_close(&src)
 	if open_error != "" {
 		return failure(open_error)
 	}
-	defer usecases.godot_close(&src)
+	filter.folder = strings.trim_prefix(filter.folder, "res://")
+	if _, tris := parsed.flags["tris"]; tris || filter.sort == .Triangles {
+		candidates := importer.filter_assets(&src.catalog, filter, context.temp_allocator)
+		if measure_error := usecases.godot_measure(s, &src, candidates); measure_error != "" {
+			return failure(measure_error)
+		}
+	}
 	shown := importer.filter_assets(&src.catalog, filter)
 	to, importing := parsed.flags["to"]
 	if !importing {

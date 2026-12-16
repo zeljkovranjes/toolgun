@@ -29,7 +29,7 @@ rigger_load_run :: proc(s: usecases.Services, job: ^Job) {
 	w := domain.rig_wizard_make(nil)
 	w.hand_refiner = r.refiner
 	w.progress = &r.progress
-	error = domain.rig_wizard_load(w, character)
+	error = usecases.rig_load_landmarks(s, w, character)
 	// The window's session reports nowhere; each job's copy into its own.
 	w.progress = nil
 	if error != "" {
@@ -129,7 +129,11 @@ rw_bend :: proc(w: ^domain.Rig_Wizard, pose: presenters.Rig_Preview_Pose, bends:
 	if error != "" {
 		return
 	}
+	before := rotations.rotation[bone]
 	domain.rig_pose_editing_rotate(w.rig, &rotations, bone, from, to)
+	if !rotations.set[bone] || rotations.rotation[bone] == before {
+		return
+	}
 	role := w.rig.bones[bone].role
 	for &b in bends {
 		if b.role == role {

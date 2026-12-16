@@ -58,10 +58,16 @@ read_catalog :: proc(data: []byte, allocator := context.allocator) -> (c: Catalo
 	c.missing_keys = strings_of(o["missing_keys"])
 	c.notes = strings_of(o["notes"])
 	c.seconds = number(o["seconds"], 0)
-	list := array(o["assets"])
+	list, valid := o["assets"].(json.Array)
+	if !valid {
+		return {}, "the catalog has no asset list"
+	}
 	assets := make([]Catalog_Asset, len(list))
 	for v, i in list {
 		a := object(v)
+		if text(a["path"]) == "" {
+			return {}, "the catalog has an asset without a package path"
+		}
 		w, h := dimensions(text(a["dimensions"]))
 		assets[i] = {
 			path      = text(a["path"]),
@@ -306,6 +312,9 @@ read_mesh :: proc(data: []byte, bin: []byte, allocator := context.allocator) -> 
 		if !ok {
 			return {}, "the mesh's triangles are outside its .bin"
 		}
+		if len(l.indices) % 3 != 0 {
+			return {}, "the mesh's last triangle is incomplete"
+		}
 		n := len(l.positions)
 		for idx in l.indices {
 			if int(idx) >= n {
@@ -474,7 +483,7 @@ range_of :: proc($T: typeid, bin: []byte, v: json.Value) -> (out: []T, ok: bool)
 		return nil, false
 	}
 	offset, length := integer(r[0]), integer(r[1])
-	if offset < 0 || length < 0 || offset + length > len(bin) || length % size_of(T) != 0 {
+	if offset < 0 || length < 0 || offset > len(bin) - length || length % size_of(T) != 0 {
 		return nil, false
 	}
 	if length == 0 {
@@ -526,12 +535,12 @@ flag :: proc(v: json.Value) -> bool {
 
 @(private)
 dimensions :: proc(s: string) -> (w, h: int) {
-	x := strings.index_byte(s, 'x')
+	x := strings.index_any(s, "xX")
 	if x < 0 {
 		return 0, 0
 	}
-	w, _ = strconv.parse_int(s[:x])
-	h, _ = strconv.parse_int(s[x + 1:])
+	w, _ = strconv.parse_int(strings.trim_space(s[:x]))
+	h, _ = strconv.parse_int(strings.trim_space(s[x + 1:]))
 	return
 }
 

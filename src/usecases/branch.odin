@@ -129,6 +129,9 @@ switch_branch_plan :: proc(s: Services, target: Update_Target, branch: string, h
 		return "", fmt.aprintf("%s is a copied install; switch branches on a Steam install or git checkout", target.engine.path)
 
 	case .Steam:
+		if target.steam_root == "" {
+			return "", fmt.aprintf("cannot tell which Steam client owns %s", target.engine.path)
+		}
 		engine_branches, editor_branches := read_steam_appinfo_branches(s, target.steam_root, context.temp_allocator)
 		canonical := branch
 		target_build := ""
@@ -178,6 +181,9 @@ sync_editor_plan :: proc(s: Services, target: Update_Target, host: runtime.Odin_
 		return "", fmt.aprintf("%s is a copied install; update sbox-editor on a Steam install or git checkout", target.engine.path)
 
 	case .Steam:
+		if target.steam_root == "" {
+			return "", fmt.aprintf("cannot tell which Steam client owns %s", target.engine.path)
+		}
 		engine_branches, editor_branches := read_steam_appinfo_branches(s, target.steam_root, context.temp_allocator)
 		ed_branch := domain.steam_editor_branch_for(target.app.branch, editor_branches)
 		b := strings.builder_make()
@@ -238,7 +244,7 @@ sync_editor :: proc(s: Services, target: Update_Target, restart_steam: bool, log
 @(private = "file")
 switch_steam_branch :: proc(s: Services, target: Update_Target, requested_branch: string, restart_steam: bool, log: Line_Handler, progress: ^Update_Progress) -> (ok: bool, error: string) {
 	set_state(progress, .Starting)
-	app, read := read_steam_app(s, target.manifest)
+	app, read := read_steam_app(s, target.manifest, engine_path = target.engine.path)
 	if !read {
 		set_state(progress, .Failed)
 		return false, fmt.aprintf("could not read %s", target.manifest)
@@ -268,7 +274,11 @@ switch_steam_branch :: proc(s: Services, target: Update_Target, requested_branch
 		return false, "cancelled"
 	}
 
-	roots := steam_roots_for_target(s, target)
+	if target.steam_root == "" {
+		set_state(progress, .Failed)
+		return false, fmt.aprintf("cannot tell which Steam client owns %s; no changes made", target.engine.path)
+	}
+	roots := []string{target.steam_root}
 	restarted := false
 	if steam_running(s) {
 		if !restart_steam {
@@ -384,7 +394,7 @@ switch_steam_branch :: proc(s: Services, target: Update_Target, requested_branch
 @(private = "file")
 sync_steam_editor :: proc(s: Services, target: Update_Target, restart_steam: bool, log: Line_Handler, progress: ^Update_Progress) -> (ok: bool, error: string) {
 	set_state(progress, .Starting)
-	app, read := read_steam_app(s, target.manifest)
+	app, read := read_steam_app(s, target.manifest, engine_path = target.engine.path)
 	if !read {
 		set_state(progress, .Failed)
 		return false, fmt.aprintf("could not read %s", target.manifest)
@@ -407,7 +417,11 @@ sync_steam_editor :: proc(s: Services, target: Update_Target, restart_steam: boo
 		return false, "cancelled"
 	}
 
-	roots := steam_roots_for_target(s, target)
+	if target.steam_root == "" {
+		set_state(progress, .Failed)
+		return false, fmt.aprintf("cannot tell which Steam client owns %s; no changes made", target.engine.path)
+	}
+	roots := []string{target.steam_root}
 	restarted := false
 	if steam_running(s) {
 		if !restart_steam {
@@ -671,16 +685,6 @@ patch_localconfigs_for_app :: proc(s: Services, configs: []string, app_id: strin
 		}
 	}
 	return ""
-}
-
-@(private = "file")
-steam_roots_for_target :: proc(s: Services, target: Update_Target) -> []string {
-	if target.steam_root != "" {
-		out := make([]string, 1, context.temp_allocator)
-		out[0] = target.steam_root
-		return out
-	}
-	return s.env.steam_roots(context.temp_allocator)
 }
 
 @(private = "file")

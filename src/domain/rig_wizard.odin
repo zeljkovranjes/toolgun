@@ -71,7 +71,7 @@ head_bleeds_in :: proc(r: Rig_Validation_Report) -> bool {
 }
 
 // Wizard.Load: a detected character replaces the session.
-rig_wizard_load :: proc(w: ^Rig_Wizard, character: ^Rig_Character, allocator := context.allocator) -> string {
+rig_wizard_load :: proc(w: ^Rig_Wizard, character: ^Rig_Character, allocator := context.allocator, presets: []Preset = nil) -> string {
 	previous := rig_progress_enter(w.progress)
 	defer rig_progress_leave(previous)
 	exact := rig_exact_enter(w.exact)
@@ -80,7 +80,8 @@ rig_wizard_load :: proc(w: ^Rig_Wizard, character: ^Rig_Character, allocator := 
 	// What detection measures in passing goes with it (on a dense mesh,
 	// hundreds of megabytes).
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-	anatomy, error := rig_body_detector_detect(character, .Auto, nil, allocator)
+	source := rig_source_pose(character, presets, allocator)
+	anatomy, error := rig_body_detector_detect(character, .Auto, nil, allocator, source)
 	if rig_cancelled() {
 		return RIG_CANCELLED
 	}
@@ -119,7 +120,7 @@ rig_wizard_reset :: proc(w: ^Rig_Wizard, pose: Rig_Character_Pose = .Auto, alloc
 	defer rig_exact_leave(exact)
 	rig_progress_stage(.Body)
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-	anatomy, error := rig_body_detector_detect(w.character, pose, nil, allocator)
+	anatomy, error := rig_body_detector_detect(w.character, pose, nil, allocator, w.anatomy.source)
 	if rig_cancelled() {
 		return RIG_CANCELLED
 	}
@@ -192,7 +193,7 @@ rig_wizard_continue :: proc(w: ^Rig_Wizard, allocator := context.allocator) -> s
 		if w.centerline_changed {
 			rig_progress_stage(.Body)
 			runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-			fitted, error := rig_body_detector_detect(w.character, w.requested_pose, w.anatomy.symmetry_plane_x, allocator)
+			fitted, error := rig_body_detector_detect(w.character, w.requested_pose, w.anatomy.symmetry_plane_x, allocator, w.anatomy.source)
 			if rig_cancelled() {
 				return RIG_CANCELLED
 			}
@@ -202,7 +203,11 @@ rig_wizard_continue :: proc(w: ^Rig_Wizard, allocator := context.allocator) -> s
 			fitted.centerline_corrected = true
 			for p in w.anatomy.points {
 				if p.corrected {
-					rig_anatomy_put(fitted, p)
+					// Restore dependent landmarks (spine, palm) as a drag
+					// would. Finger points do not exist yet on a new fit.
+					if w.exact || !rig_anatomy_correct(fitted, p.role, p.position) {
+						rig_anatomy_put(fitted, p)
+					}
 				}
 			}
 			w.anatomy = fitted
@@ -293,9 +298,13 @@ rig_wizard_detect_hand :: proc(w: ^Rig_Wizard, side: Rig_Side) {
 		}
 	}
 	rig_progress_stage(.Hands)
+	a.hand_refinements[side] = nil
 	{
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-		rig_hand_detector_detect(w.character, a, side, w.finger_counts[side])
+		if rig_hand_detector_detect(w.character, a, side, w.finger_counts[side]) {
+			a.hand_refinements[side] = Rig_Hand_Refinement_Report{status = "Used the imported finger joints"}
+			return
+		}
 	}
 	if w.hand_refiner.refine == nil || rig_cancelled() {
 		return

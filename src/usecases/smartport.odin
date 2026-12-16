@@ -681,8 +681,9 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 	drop := make([]bool, len(m.animations))
 	dropped := make(map[string]bool, 16, context.temp_allocator)
 	if request.mode == .Add {
+		seen := request.dedupe ? make([]bool, len(m.animations), context.temp_allocator) : nil
 		for a, i in m.animations {
-			if hidden[i] || (domain.clip_chosen(request.choice, a.name) && !(request.dedupe && sequence_of[i] >= 0)) {
+			if hidden[i] || (domain.clip_chosen(request.choice, a.name) && first_selected_clip(seen, i, sequence_of[i])) {
 				continue
 			}
 			if strings.count(recovered_text, fmt.tprintf("\"%s\"", a.name)) <= 1 {
@@ -779,9 +780,10 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 		lap(&timings, &phase, "AnimGraph2 duplicate check")
 		if request.mode == .Add {
 			chosen := make([dynamic]string, context.temp_allocator)
+			seen := request.dedupe ? make([]bool, len(animations), context.temp_allocator) : nil
 			for animation, i in animations {
 				stem := domain.animgraph2_animation_stem(animation)
-				if domain.clip_chosen(request.choice, stem, animation) && !(request.dedupe && of[i] >= 0) {
+				if domain.clip_chosen(request.choice, stem, animation) && first_selected_clip(seen, i, of[i]) {
 					append(&chosen, animation)
 				} else {
 					append(&left_out, stem)

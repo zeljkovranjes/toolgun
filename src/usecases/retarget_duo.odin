@@ -116,12 +116,7 @@ retarget_duo_setup :: proc(s: Services, request: Duo_Request, engine_path := "",
 		}
 		index := 0
 		if want.clip != "" {
-			index = -1
-			for c, i in source.clips {
-				if strings.equal_fold(c.name, want.clip) {
-					index = i
-				}
-			}
+			index = named_clip_index(source, want.clip)
 			if index < 0 {
 				return setup, fmt.aprintf("%s has no clip named %s (it has %s)", filepath.base(source.path), want.clip, clip_list(source.clips))
 			}
@@ -326,7 +321,7 @@ retarget_duo_write :: proc(s: Services, request: Duo_Request, setup: ^Duo_Setup,
 			continue
 		}
 		stem := filepath.stem(target)
-		if side == .B && filepath.stem(request.slots[.A].target) == stem {
+		if side == .B && strings.equal_fold(filepath.stem(request.slots[.A].target), stem) {
 			stem = strings.concatenate({stem, "_b"})
 		}
 		joined, _ := filepath.join({request.to, strings.concatenate({stem, ".vmdl"}, context.temp_allocator)}, context.temp_allocator)
@@ -343,8 +338,9 @@ retarget_duo_write :: proc(s: Services, request: Duo_Request, setup: ^Duo_Setup,
 	// One name free in both models.
 	base := request.name
 	if base == "" {
-		base = domain.sanitize_clip_name(setup.slots[.A].source.clips[0].name if request.slots[.A].clip == "" else request.slots[.A].clip, allocator)
+		base = setup.slots[.A].source.clips[0].name if request.slots[.A].clip == "" else request.slots[.A].clip
 	}
+	base = domain.sanitize_clip_name(base, context.temp_allocator)
 	taken := make([dynamic]string, context.temp_allocator)
 	for side in domain.Duo_Side {
 		if made[side] {
@@ -368,9 +364,13 @@ retarget_duo_write :: proc(s: Services, request: Duo_Request, setup: ^Duo_Setup,
 	for side in domain.Duo_Side {
 		r := &result.slots[side]
 		r.model = models[side]
+		name := result.name
+		if side == .B && request.append && models[.A] == models[.B] {
+			name, _ = domain.unique_name(strings.concatenate({base, "_b"}, context.temp_allocator), taken[:], allocator)
+		}
 		if request.dry_run {
 			planned := make([]Output_Clip, 1)
-			planned[0] = {name = result.name}
+			planned[0] = {name = name, frames = clips[side].frames, fps = clips[side].fps}
 			r.written = {vmdl = models[side], clips = planned}
 			continue
 		}
@@ -379,18 +379,17 @@ retarget_duo_write :: proc(s: Services, request: Duo_Request, setup: ^Duo_Setup,
 				return result, copy_error
 			}
 		}
-		name := result.name
-		if side == .B && request.append && models[.A] == models[.B] {
-			name, _ = domain.unique_name(strings.concatenate({base, "_b"}, context.temp_allocator), taken[:], allocator)
-		}
 		maker := Duo_Maker{clip = clips[side], skeleton = job.slots[side].job.target}
-		added := make([]Append_Clip, 1)
-		added[0] = {clip = setup.slots[side].source.clips[duo_clip_index(setup.slots[side].source, request.slots[side].clip)].name, as_name = name}
 		slot := &setup.slots[side]
+		take := request.slots[side].clip
+		if take == "" {
+			take = slot.source.clips[0].name
+		}
 		written, append_error := retarget_append(s, models[side], {
 			file = slot.source.path,
-			clips = added,
+			clips = {{clip = take, as_name = name}},
 			maker = {data = &maker, make = duo_make},
+			target_rig = &slot.onto,
 			no_backup = made[side],
 			graph_of = made[side] && strings.has_suffix(strings.to_lower(request.slots[side].target, context.temp_allocator), ".vmdl") ? request.slots[side].target : "",
 			contacts = slot.options.contacts,
@@ -402,16 +401,6 @@ retarget_duo_write :: proc(s: Services, request: Duo_Request, setup: ^Duo_Setup,
 		}
 	}
 	return result, ""
-}
-
-@(private = "file")
-duo_clip_index :: proc(source: Retarget_Source, name: string) -> int {
-	for c, i in source.clips {
-		if name != "" && strings.equal_fold(c.name, name) {
-			return i
-		}
-	}
-	return 0
 }
 
 // A new model at out from a target: its VMDL copied, or another rig file

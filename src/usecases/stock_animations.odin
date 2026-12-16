@@ -110,10 +110,7 @@ stock_animations :: proc(s: Services, options: Stock_Options, allocator := conte
 				row.looping ||= key in loops
 				continue
 			}
-			clean, allocated := strings.replace_all(animation, `\`, "/")
-			if !allocated {
-				clean = strings.clone(clean)
-			}
+			clean := strings.clone(animation)
 			by_path[strings.clone(key, context.temp_allocator)] = len(rows)
 			append(&rows, Stock_Animation {
 				name = strings.clone(domain.animgraph2_animation_stem(clean)),
@@ -202,21 +199,26 @@ stock_animations :: proc(s: Services, options: Stock_Options, allocator := conte
 
 // What the picker shows: a search over names and paths, filters by graph and
 // folder (text within their asset paths), loop and additive, the --only and
-// --exclude choice, and with dedupe no clip that duplicates another.
+// --exclude choice, and with dedupe one visible clip per duplicate group.
 Stock_Filter :: struct {
 	search, graph, folder: string,
 	looping, additive:     Maybe(bool),
 	choice:                domain.Clip_Choice,
 	dedupe:                bool,
+	removed:               []bool,
 }
 
 // The indices of the catalog's animations filter shows, in order.
 stock_filter :: proc(catalog: Stock_Catalog, filter: Stock_Filter, allocator := context.allocator) -> []int {
 	out := make([dynamic]int, allocator)
+	seen := filter.dedupe ? make([]bool, len(catalog.animations), context.temp_allocator) : nil
 	contains :: proc(text, part: string) -> bool {
 		return part == "" || strings.contains(strings.to_lower(text, context.temp_allocator), strings.to_lower(part, context.temp_allocator))
 	}
 	for a, i in catalog.animations {
+		if filter.removed != nil && filter.removed[i] {
+			continue
+		}
 		if filter.search != "" && !contains(a.name, filter.search) && !contains(a.path, filter.search) {
 			continue
 		}
@@ -238,7 +240,7 @@ stock_filter :: proc(catalog: Stock_Catalog, filter: Stock_Filter, allocator := 
 		if want, set := filter.additive.?; set && a.additive != want {
 			continue
 		}
-		if !domain.clip_chosen(filter.choice, a.name, a.path) || (filter.dedupe && a.duplicate >= 0) {
+		if !domain.clip_chosen(filter.choice, a.name, a.path) || !first_selected_clip(seen, i, a.duplicate) {
 			continue
 		}
 		append(&out, i)

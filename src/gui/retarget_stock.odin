@@ -37,6 +37,8 @@ Stock_Picker :: struct {
 	port_count:      int,
 	port_graph:      string, // Borrowed from the current catalog.
 	recount:         bool,
+	// The picker owns this source's picks until the last tick is cleared.
+	synced:          bool,
 	selected:        int,
 	// The clip to preview once its model is open as the source.
 	pending:         string,
@@ -76,8 +78,11 @@ stock_picker_load :: proc() {
 	if p.job != nil && (engine_path == "" || p.engine_for == engine_path) {
 		return
 	}
-	p.port_graph, p.port_count = "", 0
+	p.port_graph, p.port_count, p.synced = "", 0, false
+	delete(p.pending)
+	p.pending = ""
 	job_drop(&p.job)
+	delete(p.engine_for, ui.ctx.allocator)
 	p.engine_for = strings.clone(engine_path, ui.ctx.allocator)
 	p.selected = -1
 	clear(&p.ticked)
@@ -121,6 +126,7 @@ stock_filter_now :: proc() -> usecases.Stock_Filter {
 		graph  = strings.trim_space(field_text(&p.graph)),
 		folder = strings.trim_space(field_text(&p.folder)),
 		dedupe = p.hide_duplicates,
+		removed = p.removed[:],
 	}
 	if p.loop > 0 {
 		f.looping = p.loop == 1
@@ -143,9 +149,17 @@ stock_preview :: proc(c: ^usecases.Stock_Catalog, i: int) {
 	}
 	rig := &app.retarget.rigs[.Source]
 	if rig.shown != nil && rig.shown.source.path == a.model_file {
+		job_drop(&rig.loading)
+		rig.path = rig.shown.source.path
+		rig.wait_for_install = false
+		rig.error = ""
+		delete(p.pending)
+		p.pending = ""
+		app.retarget.side = .Source
 		for clip, k in rig.shown.source.clips {
 			if strings.equal_fold(clip.name, a.name) {
 				rig_preview_clip(rig, k)
+				rig.playing = true
 				break
 			}
 		}
@@ -163,10 +177,12 @@ stock_picker_rig_shown :: proc(rig: ^Retarget_Rig) {
 	if rig != &app.retarget.rigs[.Source] || rig.shown == nil {
 		return
 	}
+	p.synced = false
 	if p.pending != "" {
 		for clip, k in rig.shown.source.clips {
 			if strings.equal_fold(clip.name, p.pending) {
 				rig_preview_clip(rig, k)
+				rig.playing = true
 				break
 			}
 		}
@@ -187,25 +203,18 @@ stock_sync_picks :: proc() {
 	if c == nil || rig.shown == nil {
 		return
 	}
-	any := false
+	picks := make(map[string]bool, 0, context.temp_allocator)
 	for a, i in c.animations {
-		any ||= p.ticked[i] && a.model_file == rig.shown.source.path
+		if p.ticked[i] && !p.removed[i] && a.model_file == rig.shown.source.path {
+			picks[strings.to_lower(a.name, context.temp_allocator)] = true
+		}
 	}
-	if !any {
+	if len(picks) == 0 && !p.synced {
 		return
 	}
+	p.synced = len(picks) > 0
 	for clip, k in rig.shown.source.clips {
-		if k >= len(rig.picked) {
-			break
-		}
-		on := false
-		for a, i in c.animations {
-			if p.ticked[i] && a.model_file == rig.shown.source.path && strings.equal_fold(a.name, clip.name) {
-				on = true
-				break
-			}
-		}
-		rig.picked[k] = on
+		rig.picked[k] = strings.to_lower(clip.name, context.temp_allocator) in picks
 	}
 }
 
@@ -241,7 +250,7 @@ stock_to_smartport :: proc(c: ^usecases.Stock_Catalog) {
 		return
 	}
 	sp := &smart_port
-	clear(&sp.only)
+	smartport_clear_picks()
 	for path in paths {
 		append(&sp.only, strings.clone(path))
 	}
@@ -309,11 +318,7 @@ stock_picker_panel :: proc() {
 	}
 	if changed || p.refilter {
 		clear(&p.visible)
-		for i in usecases.stock_filter(c^, stock_filter_now(), context.temp_allocator) {
-			if !p.removed[i] {
-				append(&p.visible, i)
-			}
-		}
+		append(&p.visible, ..usecases.stock_filter(c^, stock_filter_now(), context.temp_allocator))
 		p.refilter = false
 	}
 	if p.recount {
@@ -346,11 +351,15 @@ stock_picker_panel :: proc() {
 			stock_sync_picks()
 		}
 		if link("stock-keep-one", "Keep one of each", size = SIZE_SMALL) {
-			for a, i in c.animations {
-				if a.duplicate >= 0 && p.ticked[i] {
-					p.ticked[i] = false
-					p.ticked[a.duplicate] = true
-				}
+			// Do not replace a chosen clip with an unticked clip from a
+			// different graph (or a row the user explicitly removed).
+			excluded := make([]bool, len(p.ticked), context.temp_allocator)
+			for on, i in p.ticked {
+				excluded[i] = !on || p.removed[i]
+				p.ticked[i] = false
+			}
+			for i in usecases.stock_filter(c^, {dedupe = true, removed = excluded}, context.temp_allocator) {
+				p.ticked[i] = true
 			}
 			stock_sync_picks()
 		}
@@ -418,7 +427,7 @@ stock_list :: proc(c: ^usecases.Stock_Catalog, visible: []int) {
 						if row(SPACE_2) {
 							glyph(.Warning, SIZE_SMALL)
 							label(domain.DUP_KIND_TEXT[a.same_as], t.warning, SIZE_SMALL)
-							if link("stock-keep", elide(fmt.tprintf("Keep %s", kept.name), .Regular, pxu(SIZE_SMALL), px(100)), index = u32(i), size = SIZE_SMALL) {
+							if !p.removed[a.duplicate] && link("stock-keep", elide(fmt.tprintf("Keep %s", kept.name), .Regular, pxu(SIZE_SMALL), px(100)), index = u32(i), size = SIZE_SMALL) {
 								p.ticked[i] = false
 								p.ticked[a.duplicate] = true
 								stock_sync_picks()

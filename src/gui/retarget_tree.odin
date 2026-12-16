@@ -106,11 +106,11 @@ retarget_tree_select :: proc(tree: ^Retarget_Tree, index: int) {
 }
 
 // Keep a keyboard-selected row on screen, including in the role picker.
-retarget_reveal_row :: proc(list: clay.ElementId, index: int) {
+retarget_reveal_row :: proc(list: clay.ElementId, index: int, stride: f32 = 24) {
 	if scroll := clay.GetScrollContainerData(list); scroll.found {
-		top := px(f32(index) * 24)
+		top := px(f32(index) * stride)
 		height := scroll.scrollContainerDimensions.height
-		scroll.scrollPosition.y = min(0, clamp(scroll.scrollPosition.y, -top, max(-top, height - top - px(24))))
+		scroll.scrollPosition.y = min(0, clamp(scroll.scrollPosition.y, -top, max(-top, height - top - px(stride))))
 	}
 }
 
@@ -213,6 +213,9 @@ retarget_tree :: proc() {
 	if focused {
 		edge = {color = t.focus, width = clay.BorderOutside(1)}
 	}
+	// The outer dock clips the hierarchy too. Clay can report hits on rows
+	// behind the inspector, including while a scroll container is settling.
+	in_tree := hovered(clay.ID("retarget-outliner")) && hovered(list)
 	if clay.UI(list)({
 		layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom},
 		border = edge,
@@ -232,7 +235,7 @@ retarget_tree :: proc() {
 			if clay.UI()({layout = {sizing = {grow(), fixed(f32(first) * 24)}}}) {}
 		}
 		for i in tree.visible[first:last] {
-			retarget_tree_row(rig, bones[i].name, i, list, query != "")
+			retarget_tree_row(rig, bones[i].name, i, list, query != "", in_tree)
 		}
 		if last < len(visible) {
 			if clay.UI()({layout = {sizing = {grow(), fixed(f32(len(visible) - last) * 24)}}}) {}
@@ -253,13 +256,13 @@ retarget_tree :: proc() {
 }
 
 @(private = "file")
-retarget_tree_row :: proc(rig: ^Retarget_Rig, name: string, i: int, list: clay.ElementId, filtered: bool) {
+retarget_tree_row :: proc(rig: ^Retarget_Rig, name: string, i: int, list: clay.ElementId, filtered, in_tree: bool) {
 	t := ui.theme
 	tree := &rig.tree
 	node := &tree.nodes[i]
 	id := clay.ID("retarget-tree-row", u32(i))
 	arrow := clay.ID("retarget-tree-arrow", u32(i))
-	if clicked(id) {
+	if in_tree && clicked(id) {
 		focus_on(list)
 		if node.span > 1 && !filtered && (hovered(arrow) || ui.double) {
 			node.closed, tree.dirty = !node.closed, true
@@ -292,12 +295,12 @@ retarget_tree_row :: proc(rig: ^Retarget_Rig, name: string, i: int, list: clay.E
 		} else {
 			if clay.UI()({layout = {sizing = {fixed(4), fixed(4)}}}) {}
 		}
-		if clay.UI()({layout = {sizing = {grow(), fit()}}, clip = {horizontal = true}}) {
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
 			font: Font = selected ? .Semibold : .Regular
-			width := clamp(workspace_width() - 800, 180, 240) - indent - 52
+			width := work_dock_width() - indent - 56
 			label(elide(name, font, pxu(SIZE_SMALL), px(width), from_start = true), selected || role >= 0 ? t.text : t.text_muted, SIZE_SMALL, font, .None)
 		}
-		if hovered(id) {
+		if in_tree && hovered(id) {
 			tooltip(role >= 0 ? fmt.tprintf("%s · %s", name, presenters.role_label(domain.Role(role))) : name, .Regular)
 		}
 	}

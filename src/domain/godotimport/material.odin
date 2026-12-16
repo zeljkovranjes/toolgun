@@ -68,6 +68,10 @@ from_godot :: proc(r: Res, name: string, textures: Texture_Resolver) -> mat.Mate
 			m.occlusion = mat.map_of(f, .R)
 			m.roughness = mat.map_of(f, .G)
 			m.metalness = mat.map_of(f, .B)
+			// ORM samples the packed channels directly, not the default
+			// StandardMaterial3D metallic value (zero).
+			m.metalness_factor = 1
+			m.roughness_factor = 1
 		}
 	} else {
 		if f := texture(textures, r, props, "metallic_texture", &m); f != "" {
@@ -128,6 +132,9 @@ from_godot :: proc(r: Res, name: string, textures: Texture_Resolver) -> mat.Mate
 	if gd.int_of(props, old ? "params_blend_mode" : "blend_mode", 0) == 1 {
 		m.blend = .Additive
 	}
+	if m.blend != .Opaque && mat.has(m.color) {
+		m.opacity = mat.map_of(m.color.file, .A)
+	}
 	if m.unlit {
 		m.hint = .Unlit
 	}
@@ -159,12 +166,14 @@ from_shader :: proc(r: Res, base: mat.Material, textures: Texture_Resolver) -> m
 	m.origin = "ShaderMaterial"
 	res := res_resource(r)
 	took := 0
+	metal_factor := false
 	for p in res.props {
 		if !strings.has_prefix(p.name, "shader_parameter/") && !strings.has_prefix(p.name, "shader_param/") {
 			continue
 		}
 		key := strings.to_lower(p.name[strings.index_byte(p.name, '/') + 1:], context.temp_allocator)
-		is_texture := p.value.kind == .Ext || p.value.kind == .Sub
+		is_texture := p.value.kind == .Ext || p.value.kind == .Sub || p.value.kind == .Resource_Path
+		is_number := p.value.kind == .Float || p.value.kind == .Int
 		switch {
 		case is_texture && (strings.contains(key, "normal")):
 			if f := textures.procedure(textures.data, r.file, p.value); f != "" {
@@ -195,11 +204,17 @@ from_shader :: proc(r: Res, base: mat.Material, textures: Texture_Resolver) -> m
 		case p.value.kind == .Math && p.value.type == "Color" && (strings.contains(key, "albedo") || strings.contains(key, "color") || strings.contains(key, "tint")):
 			m.color_factor = linear_color(gd.color(p.value, {1, 1, 1, 1}))
 			took += 1
-		case p.value.kind == .Float && strings.contains(key, "rough"):
-			m.roughness_factor = f32(p.value.f)
-		case p.value.kind == .Float && strings.contains(key, "metal"):
-			m.metalness_factor = f32(p.value.f)
+		case is_number && strings.contains(key, "rough"):
+			m.roughness_factor = f32(gd.as_f64(p.value))
+			took += 1
+		case is_number && strings.contains(key, "metal"):
+			m.metalness_factor = f32(gd.as_f64(p.value))
+			metal_factor = true
+			took += 1
 		}
+	}
+	if !metal_factor && mat.has(m.metalness) {
+		m.metalness_factor = 1
 	}
 	shader := ""
 	if v, has := gd.get(res.props, "shader"); has {

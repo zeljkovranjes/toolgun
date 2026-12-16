@@ -3,6 +3,8 @@ package tests
 import "core:math"
 import "core:mem/virtual"
 import "core:math/linalg"
+import "core:os"
+import "core:strings"
 import "core:testing"
 
 import "../src/adapters"
@@ -132,6 +134,53 @@ face_transfer_carries_a_shape_onto_a_scaled_head :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, worst < largest * 0.2, "off by %.4f where the shape moves %.4f at most", worst, largest)
 	testing.expect_value(t, result.shapes[0].quality.flipped, 0)
+}
+
+@(test)
+face_auxiliary_exports_preview_and_protect_source_files :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	root := temp_folder(t)
+	defer os.remove_all(root)
+	s := adapters.os_services()
+	folder := join(root, "preview")
+	markers := join(root, "markers.txt")
+	head := domain.Face_Head{
+		front = .Pos_Z,
+		rotation = domain.face_frame(.Y, .Pos_Z),
+		points = {{0, 0, 1}, {1, 0, 0}, {0, 1, 0}},
+		triangles = {{0, 1, 2}},
+		point_of = {{0, 1, 2}},
+		component = {0, 0, 0},
+		components = {{part = .Skin}},
+		part = {.Skin, .Skin, .Skin},
+	}
+	result := usecases.Face_Result{transfer = {
+		source = head,
+		target = head,
+		fitted = head.points,
+		source_markers = face_sphere_markers(1, {}),
+		shapes = {{name = "../../smile", deltas = {{{0, 0, 0.25}, {}, {}}}}},
+	}}
+	testing.expect_value(t, usecases.face_markers_write(s, markers, result.transfer, dry_run = true), "")
+	testing.expect_value(t, usecases.face_write_obj(s, folder, result, dry_run = true), "")
+	testing.expect(t, !os.exists(markers) && !os.exists(folder), "a preview writes neither markers nor OBJ files")
+	testing.expect_value(t, usecases.face_markers_write(s, markers, result.transfer), "")
+	options: usecases.Face_Options
+	testing.expect_value(t, usecases.face_markers_read(s, markers, &options), "")
+	testing.expect_value(t, options.source_markers[.Nose_Tip].position, [3]f32{0, 0, 1})
+	testing.expect(t, usecases.face_markers_write(s, markers, {}) != "", "an existing marker file is protected")
+	put_file(t, markers, "source front +z ignored\n")
+	testing.expect(t, usecases.face_markers_read(s, markers, &options) != "", "front lines may not silently ignore tokens")
+	file := join(folder, "target.obj")
+	put_file(t, file, "original head")
+	testing.expect(t, usecases.face_write_obj(s, folder, result) != "", "OBJ outputs may not replace input heads")
+	testing.expect_value(t, read_text(file), "original head")
+	testing.expect(t, !os.exists(join(folder, "source.obj")), "conflict detected before the first write")
+	safe := join(root, "safe")
+	testing.expect_value(t, usecases.face_write_obj(s, safe, result), "")
+	shape := read_text(join(safe, "shape-00-smile.obj"))
+	testing.expect(t, strings.contains(shape, "1.25000"), "the sanitized shape file contains the moved nose")
+	testing.expect(t, strings.contains(read_text(join(safe, "target.obj")), "f 1 2 3"), "the neutral OBJ carries topology")
 }
 
 // Shapes solved together, back-substituted against one factorization, come

@@ -22,6 +22,8 @@ unity_measure :: proc(s: Services, src: ^Unity_Source, index: int) {
 	}
 	a.triangles = unity_triangles(s, src, a^)
 	if a.triangles == 0 && a.format == "FBX" {
+		src.catalog.counts[.Model] -= 1
+		src.catalog.counts[.Animation] += 1
 		a.kind = .Animation
 	}
 }
@@ -106,16 +108,14 @@ unity_material_ball :: proc(s: Services, src: ^Unity_Source, file: string, size:
 	if error != "" {
 		return
 	}
-	shader := uf.builtin_shader_name(u.shader_guid, u.shader_file_id)
-	m := mat.from_unity(u, shader, file, proc(data: rawptr, guid: string) -> mat.Unity_Texture {
-		src := (^Unity_Source)(data)
-		asset, found := src.guids[guid]
-		if !found || !mat.is_image_file(asset) {
-			return {}
-		}
-		return {path = asset, srgb = true}
-	}, src, src.gamma)
+	context.allocator = context.temp_allocator
+	m := unity_resolve_material(s, src, file, u)
 	session: Material_Session
+	return importer_material_ball(s, &session, m, size, allocator), true
+}
+
+@(private)
+importer_material_ball :: proc(s: Services, session: ^Material_Session, m: mat.Material, size: int, allocator := context.allocator) -> model.Image {
 	decode :: proc(s: Services, session: ^Material_Session, m: mat.Map, limit: int) -> model.Image {
 		if !mat.has(m) {
 			return {}
@@ -124,16 +124,16 @@ unity_material_ball :: proc(s: Services, src: ^Unity_Source, file: string, size:
 		return img
 	}
 	maps := mat.Preview_Maps {
-		color     = decode(s, &session, m.color, 256),
-		normal    = decode(s, &session, m.normal, 256),
-		roughness = decode(s, &session, m.roughness, 256),
-		metalness = decode(s, &session, m.metalness, 256),
-		occlusion = decode(s, &session, m.occlusion, 256),
-		emissive  = decode(s, &session, m.emissive, 256),
-		specular  = decode(s, &session, m.specular, 256),
+		color     = decode(s, session, m.color, 256),
+		normal    = decode(s, session, m.normal, 256),
+		roughness = decode(s, session, m.roughness, 256),
+		metalness = decode(s, session, m.metalness, 256),
+		occlusion = decode(s, session, m.occlusion, 256),
+		emissive  = decode(s, session, m.emissive, 256),
+		specular  = decode(s, session, m.specular, 256),
 	}
 	mat.init_tables()
-	return mat.preview_ball(m, maps, false, size, {-0.5, 0.6, 0.8}, allocator), true
+	return mat.preview_ball(m, maps, m.normal_convention == .DirectX, size, {-0.5, 0.6, 0.8}, allocator)
 }
 
 // The model a prefab draws with, for its thumbnail: the mesh asset its
@@ -200,13 +200,7 @@ unity_material_texture :: proc(s: Services, src: ^Unity_Source, file: string) ->
 	if error != "" {
 		return ""
 	}
-	m := mat.from_unity(u, uf.builtin_shader_name(u.shader_guid, u.shader_file_id), file, proc(data: rawptr, guid: string) -> mat.Unity_Texture {
-		src := (^Unity_Source)(data)
-		if asset, found := src.guids[guid]; found && mat.is_image_file(asset) {
-			return {path = asset, srgb = true}
-		}
-		return {}
-	}, src)
+	m := unity_resolve_material(s, src, file, u)
 	return mat.has(m.color) ? strings.clone(m.color.file) : ""
 }
 

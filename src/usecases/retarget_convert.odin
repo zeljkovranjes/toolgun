@@ -338,6 +338,9 @@ retarget_convert :: proc(s: Services, request: Convert_Request, engine_path := "
 		if target, target_error = retarget_open(s, target_path, allocator, engine_path, images = false); target_error != "" {
 			return {}, target_error
 		}
+		if len(request.target_standing) > 0 {
+			target.standing = posed_by_name(target.skeleton, request.target_standing, allocator)
+		}
 		onto_error: string
 		if onto, onto_error = retarget_rig(target, presets, request.target_preset); onto_error != "" {
 			return {}, onto_error
@@ -376,7 +379,7 @@ retarget_convert :: proc(s: Services, request: Convert_Request, engine_path := "
 			clips[i].clip = c.name
 		}
 	}
-	if naming_error := name_clips(s, from, source, clips, request.naming, options.contacts); naming_error != "" {
+	if naming_error := name_clips(s, from, source, clips, request.naming, options.contacts, request.source_range); naming_error != "" {
 		return result, naming_error
 	}
 
@@ -417,6 +420,9 @@ retarget_convert :: proc(s: Services, request: Convert_Request, engine_path := "
 	defer virtual.arena_destroy(&maker.made)
 	finish: proc(data: rawptr, k: int, clip: domain.Clip, model: Retarget_Source, allocator := context.allocator) -> Finished_Clip
 	if f, given := request.finish.?; given {
+		if request.no_motion_extraction && (f.root_motion == .Auto || f.root_motion == .Extract) {
+			f.root_motion = .Keep
+		}
 		maker.finish, finish = f, convert_finish
 	}
 	if request.dry_run && made {
@@ -432,7 +438,12 @@ retarget_convert :: proc(s: Services, request: Convert_Request, engine_path := "
 	if graph_of == "" && made && target.kind == .VMDL {
 		graph_of = target.path
 	}
-	written, append_error := retarget_append(s, model_path, {file = source.path, clips = clips, dry_run = request.dry_run, maker = {data = maker, make = convert_make, finish = finish}, no_backup = made || request.no_backup, graph_of = graph_of, contacts = options.contacts, no_motion_extraction = request.no_motion_extraction, variants = request.variants, forward_parity = request.forward_parity}, engine_path, allocator)
+	written, append_error := retarget_append(s, model_path, {
+		file = source.path, clips = clips, dry_run = request.dry_run,
+		maker = {data = maker, make = convert_make, finish = finish}, target_rig = &maker.target,
+		no_backup = made || request.no_backup, graph_of = graph_of, contacts = options.contacts,
+		no_motion_extraction = request.no_motion_extraction, variants = request.variants, forward_parity = request.forward_parity,
+	}, engine_path, allocator)
 	result.written = written
 	result.converted = maker.converted[:]
 	for f in written.files {
@@ -490,7 +501,11 @@ convert_make :: proc(data: rawptr, s: Services, source: Retarget_Source, index: 
 		loaded = trimmed
 	}
 	started := time.tick_now()
-	out, report := retarget_clip(maker.from, maker.onto, loaded, maker.onto_options, allocator)
+	// The per-clip arena goes away after the write, but the report (also
+	// reused for later pieces of a split) lives with the convert result.
+	job := retarget_job_for(maker.from, maker.onto, loaded, maker.onto_options)
+	job.allocator = maker.converted.allocator
+	out, report := domain.retarget_run(&job, allocator)
 	append(&maker.converted, Converted_Clip{name = strings.clone(source.clips[index].name), frames = out.frames, fps = out.fps, seconds = time.duration_seconds(time.tick_since(started)), report = report})
 	virtual.arena_free_all(&maker.made)
 	maker.made_index, maker.made_report = index, report
@@ -525,22 +540,34 @@ convert_finish :: proc(data: rawptr, k: int, clip: domain.Clip, model: Retarget_
 // Gives each clip without a name the one naming picks: its source's, tidied,
 // or its motion's (read from the source clip, trims and cuts made).
 @(private = "file")
-name_clips :: proc(s: Services, from: Retarget_Rig, source: Retarget_Source, clips: []Append_Clip, naming: Clip_Naming, contacts: domain.Foot_Contact_Options) -> (error: string) {
+name_clips :: proc(s: Services, from: Retarget_Rig, source: Retarget_Source, clips: []Append_Clip, naming: Clip_Naming, contacts: domain.Foot_Contact_Options, source_range: Maybe(domain.Frame_Range)) -> (error: string) {
 	stem := filepath.stem(source.path)
 	for &c in clips {
-		if c.as_name != "" {
-			continue
+		// Resolve even explicitly renamed pieces before creating a new
+		// model: a bad first source must not take the batch's output path.
+		index, selection_error := requested_clip(source, c.clip)
+		if selection_error != "" {
+			return selection_error
 		}
-		// "" is the file's one clip.
-		index := c.clip == "" && len(source.clips) == 1 ? 0 : -1
-		for info, i in source.clips {
-			if strings.equal_fold(info.name, c.clip) || strings.equal_fold(domain.sanitize_clip_name(info.name, context.temp_allocator), c.clip) {
-				index = i
-				break
+		info := source.clips[index]
+		// Some graph clips have no frame count until decoded. The maker
+		// checks them when loaded; reject known bad ranges before writing.
+		if frames := info.frames; frames > 0 {
+			if range, given := source_range.?; given {
+				frames = domain.trimmed_frames(frames, range)
+				if frames == 0 {
+					return fmt.aprintf("frames %d-%d leave nothing of %s (%d frames)", range.first, range.last, info.name, info.frames)
+				}
+			}
+			for range in c.trims {
+				remaining := domain.trimmed_frames(frames, range)
+				if remaining == 0 {
+					return fmt.aprintf("frames %d-%d leave nothing of %s (%d frames)", range.first, range.last, info.name, frames)
+				}
+				frames = remaining
 			}
 		}
-		if index < 0 {
-			// retarget_append says which clips the file has.
+		if c.as_name != "" {
 			continue
 		}
 		c.as_name = domain.source_clip_name(source.clips[index].name, stem, len(source.clips))
@@ -551,10 +578,19 @@ name_clips :: proc(s: Services, from: Retarget_Rig, source: Retarget_Source, cli
 		if load_error != "" {
 			return fmt.aprintf("%s: %s", source.clips[index].name, load_error)
 		}
-		for range in c.trims {
-			if trimmed, ok := domain.trim_clip(loaded, range, context.temp_allocator); ok {
-				loaded = trimmed
+		if range, given := source_range.?; given {
+			trimmed, ok := domain.trim_clip(loaded, range, context.temp_allocator)
+			if !ok {
+				return fmt.aprintf("frames %d-%d leave nothing of %s (%d frames)", range.first, range.last, source.clips[index].name, loaded.frames)
 			}
+			loaded = trimmed
+		}
+		for range in c.trims {
+			trimmed, ok := domain.trim_clip(loaded, range, context.temp_allocator)
+			if !ok {
+				return fmt.aprintf("frames %d-%d leave nothing of %s (%d frames)", range.first, range.last, source.clips[index].name, loaded.frames)
+			}
+			loaded = trimmed
 		}
 		motion := domain.classify_motion(source.skeleton, from.profile, from.mapping.bones[.Hips], loaded, contacts, standing = source.standing)
 		if name := domain.motion_name(motion); name != "" {
@@ -565,7 +601,7 @@ name_clips :: proc(s: Services, from: Retarget_Rig, source: Retarget_Source, cli
 }
 
 // Two skeletons with the same bones, by name, in the same order.
-@(private = "file")
+@(private)
 same_bones :: proc(a, b: domain.Skeleton) -> bool {
 	if len(a.bones) != len(b.bones) {
 		return false

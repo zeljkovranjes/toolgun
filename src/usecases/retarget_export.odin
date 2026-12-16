@@ -163,22 +163,15 @@ retarget_export :: proc(s: Services, source_path, vmdl_path: string, options: Ex
 		}
 	case:
 		for want in options.clips {
-			found := -1
-			for c, i in source.clips {
-				if strings.equal_fold(c.name, want) || strings.equal_fold(domain.sanitize_clip_name(domain.clip_name_for(c.name, file_stem, len(source.clips)), context.temp_allocator), want) {
-					found = i
-					break
-				}
-			}
+			found := named_clip_index(source, want)
 			if found < 0 {
 				return {}, fmt.aprintf("%s has no clip named %s (it has %s)", filepath.base(source.path), want, clip_list(source.clips))
 			}
 			append(&picked, found)
 		}
 	}
-	if len(source.meshes) == 0 && len(picked) == 0 {
-		return {}, fmt.aprintf("%s has no mesh: pick a clip to make a model of its skeleton", filepath.base(source.path))
-	}
+	// A motion-only target still supplies a skeleton. Convert, mirror and
+	// duo export it without its takes before appending the finished clips.
 	taken := make([dynamic]string, context.temp_allocator)
 	clips := make([dynamic]Output_Clip)
 	entries := make([dynamic]vmdl.Anim_Entry)
@@ -400,6 +393,8 @@ Append_Request :: struct {
 	// Makes each clip on the model's skeleton (a retarget); without one, a
 	// clip is carried there by bone name.
 	maker:     Clip_Maker,
+	// The rig the maker mapped, for the standing pose, mirrors and events.
+	target_rig: ^Retarget_Rig,
 	// The model was made by this run (a convert's copy): no backup of it.
 	no_backup: bool,
 	// The model whose AnimGraph2 graph the clips get .anim files for, when
@@ -503,22 +498,9 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 	}
 	indices := make([]int, len(request.clips), context.temp_allocator)
 	for want, k in request.clips {
-		indices[k] = -1
-		switch {
-		case want.clip == "" && len(source.clips) == 1:
-			indices[k] = 0
-		case want.clip == "":
-			return {}, fmt.aprintf("%s holds %d clips; name one as FILE:CLIP (%s)", filepath.base(source.path), len(source.clips), clip_list(source.clips))
-		case:
-			for c, i in source.clips {
-				if strings.equal_fold(c.name, want.clip) || strings.equal_fold(domain.sanitize_clip_name(c.name, context.temp_allocator), want.clip) {
-					indices[k] = i
-					break
-				}
-			}
-			if indices[k] < 0 {
-				return {}, fmt.aprintf("%s has no clip named %s (it has %s)", filepath.base(source.path), want.clip, clip_list(source.clips))
-			}
+		indices[k], error = requested_clip(source, want.clip)
+		if error != "" {
+			return {}, error
 		}
 	}
 
@@ -601,7 +583,24 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 	}
 	// How each clip is marked up: its footsteps and motion extraction.
 	contact_options := request.contacts.? or_else domain.DEFAULT_FOOT_CONTACTS
-	markup := clip_markup_for(target, retarget_presets(s, context.temp_allocator), context.temp_allocator)
+	markup: Clip_Markup
+	if rig := request.target_rig; rig != nil && same_bones(target.skeleton, rig.source.skeleton) {
+		if rig.source.standing.bones != nil {
+			target.standing = rig.source.standing
+			if rig.source.kind != .VMDL {
+				// A newly exported target has rigid DMX joints and the
+				// VMDL import scale applied. Carry its reference along.
+				target.standing = domain.rigid_skeleton(target.standing, context.temp_allocator)
+				target.standing.unit_meters = target.skeleton.unit_meters
+				for &bone in target.standing.bones {
+					bone.rest.translation *= target.model_scale
+				}
+			}
+		}
+		markup = {skeleton = target.skeleton, standing = target.standing, mapping = rig.mapping, profile = retarget_profile(target, rig.mapping, context.temp_allocator), attachments = target.attachments}
+	} else {
+		markup = clip_markup_for(target, retarget_presets(s, context.temp_allocator), context.temp_allocator)
+	}
 	hips := clip_markup_hips(&markup)
 	files := make([dynamic]Output_File)
 	clips := make([]Output_Clip, len(request.clips))
@@ -697,7 +696,7 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 		mirrors_any ||= c.mirrored
 	}
 	if slice.contains(mirror_of, true) || mirrors_any {
-		twins, plane = mirror_setup(s, target)
+		twins, plane = domain.mirror_twins(target.skeleton, markup.mapping, markup.profile, context.temp_allocator)
 	}
 
 	// A clip the AnimGraph2 graph plays: its nodes play the new .anim.
@@ -837,11 +836,9 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 				e = delta_entry(v.mirrored ? mirror_entry : entries[k], v.name, delta)
 			}
 			variant_entries[i] = e
-			for &c in all_clips {
-				if c.name == v.name {
-					c.frames, c.fps, c.looping, c.footsteps = carried.frames, carried.fps, e.looping, len(e.footsteps)
-				}
-			}
+			c := &all_clips[len(clips) + i]
+			c.frames, c.fps, c.looping, c.footsteps = carried.frames, carried.fps, e.looping, len(e.footsteps)
+			c.extracted = e.extract_motion.bone
 			if v.anim == "" {
 				continue
 			}
@@ -1221,6 +1218,50 @@ file_units :: proc(skeleton: model.Skeleton, clip: model.Clip, scale: f32) -> (m
 	}
 	out_clip.translations = translations
 	return out_skeleton, out_clip
+}
+
+// An exact take outranks an earlier take whose case or ModelDoc-safe
+// spelling happens to match it. Only try aliases when no real name fits.
+@(private)
+named_clip_index :: proc(source: Retarget_Source, name: string) -> int {
+	folded := -1
+	for c, i in source.clips {
+		if c.name == name {
+			return i
+		}
+		if folded < 0 && strings.equal_fold(c.name, name) {
+			folded = i
+		}
+	}
+	if folded >= 0 {
+		return folded
+	}
+	for c, i in source.clips {
+		if strings.equal_fold(domain.sanitize_clip_name(c.name, context.temp_allocator), name) {
+			return i
+		}
+	}
+	if len(source.clips) == 1 {
+		alias := domain.clip_name_for(source.clips[0].name, filepath.stem(source.path), 1)
+		if strings.equal_fold(domain.sanitize_clip_name(alias, context.temp_allocator), name) {
+			return 0
+		}
+	}
+	return -1
+}
+
+@(private)
+requested_clip :: proc(source: Retarget_Source, name: string) -> (index: int, error: string) {
+	if name == "" {
+		if len(source.clips) == 1 {
+			return 0, ""
+		}
+		return -1, fmt.aprintf("%s holds %d clips; name one as FILE:CLIP (%s)", filepath.base(source.path), len(source.clips), clip_list(source.clips))
+	}
+	if i := named_clip_index(source, name); i >= 0 {
+		return i, ""
+	}
+	return -1, fmt.aprintf("%s has no clip named %s (it has %s)", filepath.base(source.path), name, clip_list(source.clips))
 }
 
 @(private)

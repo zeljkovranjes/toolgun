@@ -110,11 +110,11 @@ project_open_command :: proc(s: usecases.Services, args: []string) -> int {
 	if !found {
 		return failure(find_error)
 	}
-	engine, _, has_engine := resolve_engine(s, parsed.flags["engine"])
+	_, dry_run := parsed.flags["dry-run"]
+	engine, _, has_engine := resolve_engine(s, parsed.flags["engine"], persist = !dry_run)
 	if !has_engine {
 		return EXIT_FAILURE
 	}
-	_, dry_run := parsed.flags["dry-run"]
 	command, open_error, opened := usecases.open_in_editor(s, engine, sbproj, dry_run, context.temp_allocator)
 	if command != nil {
 		fmt.println(presenters.command_line(command))
@@ -143,7 +143,7 @@ project_move_command :: proc(s: usecases.Services, args: []string) -> int {
 		remove_old = remove_old,
 	}
 	plan := usecases.move_plan(s, options, context.temp_allocator)
-	if plan.moved ? plan.problem == "" : plan.destination != "" && plan.bytes > 0 {
+	if plan.problem == "" || !plan.moved && plan.files > 0 {
 		for line in usecases.move_plan_lines(plan, options, context.temp_allocator) {
 			fmt.println(line)
 		}

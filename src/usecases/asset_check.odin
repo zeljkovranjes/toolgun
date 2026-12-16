@@ -241,6 +241,7 @@ asset_check :: proc(s: Services, request: Asset_Check_Request, progress: ^Progre
 			report.findings = ac.analyze(index, request.options)
 		}
 	}
+	plan_image_references(&report)
 	cache_save(s, cache_path, extensions_signature(index), scan.files[:])
 	report.seconds = time.duration_seconds(time.tick_since(start))
 	return report, ""
@@ -454,7 +455,7 @@ walk_assets :: proc(scan: ^Scan_State, root: int, folder, prefix: string) {
 		return
 	}
 	for e in entries {
-		if strings.has_prefix(e.name, ".") {
+		if e.link || strings.has_prefix(e.name, ".") {
 			continue
 		}
 		path := prefix == "" ? strings.clone(e.name) : strings.concatenate({prefix, "/", e.name})
@@ -541,7 +542,7 @@ walk_code :: proc(scan: ^Scan_State, folder: string) {
 		return
 	}
 	for e in entries {
-		if strings.has_prefix(e.name, ".") || e.name == "obj" || e.name == "bin" {
+		if e.link || strings.has_prefix(e.name, ".") || e.name == "obj" || e.name == "bin" {
 			continue
 		}
 		file := strings.concatenate({folder, "/", e.name})
@@ -965,7 +966,7 @@ index_names :: proc(l: ^Asset_Lookup, root: ac.Root, folder, prefix: string) {
 		return
 	}
 	for e in entries {
-		if strings.has_prefix(e.name, ".") {
+		if e.link || strings.has_prefix(e.name, ".") {
 			continue
 		}
 		path := prefix == "" ? e.name : strings.concatenate({prefix, "/", e.name}, context.temp_allocator)

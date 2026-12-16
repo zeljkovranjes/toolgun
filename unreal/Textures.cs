@@ -81,6 +81,16 @@ public static class Textures
     static (int, int) WriteSource(UTexture2D t, FStructFallback source, CUE4Parse.UE4.Assets.Objects.FEditorBulkData bulk, string png)
     {
         using var image = SourceImage(source, bulk);
+        // Cooked pixels already reflect the build settings. Editor source
+        // pixels don't; apply the texture's flip before graph sampling or
+        // handing a directly connected normal map to the converter.
+        if (t.GetOrDefault("bFlipGreenChannel", false))
+            image.ProcessPixelRows(rows =>
+            {
+                for (var y = 0; y < rows.Height; y++)
+                    foreach (ref var p in rows.GetRowSpan(y))
+                        p.G = (byte)(255 - p.G);
+            });
         image.SaveAsPng(png, Png);
         return (image.Width, image.Height);
     }

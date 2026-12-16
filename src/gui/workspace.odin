@@ -18,6 +18,9 @@ Workspace :: struct {
 	frames, fps: int,
 	editing: u32,
 	number: Field,
+	dock_width: f32,
+	dock_dragging: bool,
+	dock_origin: f32,
 }
 
 workspace_width :: proc() -> f32 {
@@ -27,6 +30,38 @@ workspace_width :: proc() -> f32 {
 main_content_width :: proc() -> f32 {
 	width := workspace_width()
 	return width - 2 * SPACE_4 - (width >= 840 && !ui.hide_tree ? SIDEBAR_WIDTH : 0)
+}
+
+// The viewport gets all spare space. Keep the chosen width even if the
+// window temporarily becomes too narrow to honour it.
+work_dock_width :: proc() -> f32 {
+	preferred := ui.work.dock_width
+	return clamp(preferred == 0 ? f32(390) : preferred, 320, clamp(workspace_width() - 324, 320, 640))
+}
+
+work_dock_splitter :: proc() {
+	w := &ui.work
+	id := clay.ID("work-dock-split")
+	over := hovered(id)
+	if over && ui.pressed {
+		w.dock_dragging = !ui.double
+		w.dock_origin = work_dock_width() + ui.pointer.x / ui.scale
+		if ui.double {
+			w.dock_width = 0
+			ui.again = true
+		}
+	}
+	if w.dock_dragging {
+		if ui.down && !ui.inert {
+			w.dock_width = clamp(w.dock_origin - ui.pointer.x / ui.scale, 320, 640)
+		} else {
+			w.dock_dragging = false
+		}
+	}
+	if clay.UI(id)({
+		layout = {sizing = {fixed(4), grow()}},
+		backgroundColor = over || w.dock_dragging ? ui.theme.accent : ui.theme.window_border,
+	}) {}
 }
 
 work_tree_toggle :: proc() {
@@ -62,7 +97,7 @@ workspace_frame :: proc(delta: f32) {
 	w.command = ""
 	tree, viewport := w.tree, w.viewport
 	modal := ui.kind == .Main && (app.setup.open || app.update.open) ||
-	         ui.kind == .Retarget && (clip_editor_shown() || smartport_shown()) ||
+	         ui.kind == .Retarget && (clip_editor_shown() || smartport_shown() || mocap_panel.open) ||
 	         ui.kind == .Arm && (arm_mapping_shown() || arm_preview_shown())
 	if clay.UI(clay.ID("workstation"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}}) {
 		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
@@ -89,11 +124,11 @@ workspace_frame :: proc(delta: f32) {
 }
 
 show_main :: proc(screen: Screen) {
+	if ui.kind != .Main && !launcher_open() {
+		return
+	}
 	go(screen)
 	windows[.Main].again = true
-	if ui.kind != .Main && shot.path == "" {
-		_ = sdl.RaiseWindow(windows[.Main].window)
-	}
 }
 
 @(private = "file")
@@ -101,9 +136,11 @@ work_tab :: proc(name: string, current: bool) -> bool {
 	id := clay.ID(name, 0x746162)
 	focused := focusable(id)
 	t := ui.theme
+	v := control_motion(id, hovered(id), current)
 	if clay.UI(id)({
 		layout = {sizing = {fit(), grow()}, padding = pad(SPACE_3, 0), childAlignment = {y = .Center}},
-		backgroundColor = current ? t.selection : hovered(id) ? t.hover : clay.Color{},
+		backgroundColor = ux_blend(ux_blend(t.field, t.header, v.x), t.background, v.y),
+		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
 		border = action_focus(focused),
 	}) {
 		label(name, current || hovered(id) ? t.text : t.text_muted, SIZE_BODY, current ? .Semibold : .Regular, .None)
@@ -123,25 +160,19 @@ workbar :: proc(path: string = "") -> bool {
 		layout = {sizing = {grow(), fixed(WORKBAR_HEIGHT)}, padding = {0, pxu(SPACE_2), 0, 0}, childAlignment = {y = .Center}, childGap = pxu(SPACE_1)},
 		backgroundColor = t.surface,
 	})
-	wide := workspace_width() >= 880
-	if ui.kind == .Main || wide {
-		if work_tab("toolgun", ui.kind == .Main && app.screen != .Tools) {
+	if ui.kind == .Main {
+		if work_tab("toolgun", app.screen != .Tools) {
 			show_main(.Home)
 		}
-	}
-	if wide || ui.kind == .Rigger || ui.kind == .Retarget || ui.kind == .Main {
-		if work_tab("Retargeter", ui.kind == .Retarget) {
+		if work_tab("Retargeter", false) {
 			tool_open(.Retargeter)
 		}
-		if work_tab("Rigger", ui.kind == .Rigger) {
+		if work_tab("Rigger", false) {
 			tool_open(.Rigger)
 		}
-	}
-	if work_tab("Assets", ui.kind == .Main && app.screen == .Tools) {
-		show_main(.Tools)
-	}
-	if ui.kind != .Main && ui.kind != .Rigger && ui.kind != .Retarget {
-		_ = work_tab(presenters.TOOLS[window_tool(ui.kind)].name, true)
+		if work_tab("Assets", app.screen == .Tools) {
+			show_main(.Tools)
+		}
 	}
 	crumb := path
 	if crumb == "" && ui.kind == .Main && app.screen != .Home && app.screen != .Tools {

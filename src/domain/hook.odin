@@ -44,21 +44,38 @@ hooked_launch_options :: proc(options: string, toolgun: string, allocator := con
 	return strings.concatenate({run, " ", plain})
 }
 
+// Other launch wrappers can also take "run -- %command%". Only remove
+// toolgun's wrapper, including an older build at another path.
+@(private = "file")
+hook_span :: proc(options: string) -> (start, end: int, found: bool) {
+	for offset := 0; offset < len(options); {
+		mark := strings.index(options[offset:], RUN_MARK)
+		if mark < 0 {
+			break
+		}
+		mark += offset
+		open := strings.last_index_byte(options[:mark], '"')
+		if open >= 0 {
+			name := base_name(options[open + 1:mark])
+			if strings.equal_fold(name, "toolgun") || strings.equal_fold(name, "toolgun.exe") || strings.has_prefix(name, "toolgun-") {
+				return open, mark + len(RUN_MARK), true
+			}
+		}
+		offset = mark + len(RUN_MARK)
+	}
+	return
+}
+
 // Launch options without toolgun's run, as they were before it.
 unhooked_launch_options :: proc(options: string, allocator := context.allocator) -> string {
 	context.allocator = allocator
 	result := options
 	for {
-		mark := strings.index(result, RUN_MARK)
-		if mark < 0 {
+		start, end, found := hook_span(result)
+		if !found {
 			break
 		}
-		open := strings.last_index_byte(result[:mark], '"')
-		if open < 0 {
-			break
-		}
-		// "toolgun" run -- %command% back to %command%.
-		result = strings.concatenate({result[:open], "%command%", result[mark + len(RUN_MARK):]})
+		result = strings.concatenate({result[:start], "%command%", result[end:]})
 	}
 	if strings.trim_space(result) == "%command%" {
 		return ""
@@ -67,7 +84,8 @@ unhooked_launch_options :: proc(options: string, allocator := context.allocator)
 }
 
 launch_options_hooked :: proc(options: string) -> bool {
-	return strings.contains(options, RUN_MARK)
+	_, _, found := hook_span(options)
+	return found
 }
 
 // Whether a game command runs under Proton (Steam's command for a Windows game

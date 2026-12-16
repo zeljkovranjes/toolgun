@@ -70,13 +70,30 @@ import_flags :: proc(parsed: Arguments) -> (filter: importer.Filter, options: ma
 
 // The ids to import: --only, else what the filter shows (none: every
 // importable asset when there is no filter).
-import_ids :: proc(parsed: Arguments, c: ^importer.Catalog, filter: importer.Filter, shown: []int) -> (ids: []string, error: string) {
+import_ids :: proc(parsed: Arguments, c: ^importer.Catalog, filter: importer.Filter, shown: []int, unreal := false) -> (ids: []string, error: string) {
 	list := make([dynamic]string, context.temp_allocator)
 	if only, has := parsed.flags["only"]; has {
 		for id in strings.split(only, ",", context.temp_allocator) {
-			if t := strings.trim_space(id); t != "" {
-				append(&list, t)
+			t := strings.trim_space(id)
+			if t == "" {
+				return nil, "--only needs a comma-separated list of asset ids without empty entries"
 			}
+			// Unreal package paths are case-insensitive. Keep the catalog's
+			// spelling, including on a case-sensitive export filesystem.
+			found := -1
+			for a, i in c.assets {
+				if a.id == t || unreal && strings.equal_fold(a.id, t) {
+					found = i
+					break
+				}
+			}
+			if found < 0 {
+				return nil, fmt.tprintf("--only: the source has no %s", t)
+			}
+			append(&list, c.assets[found].id)
+		}
+		if len(list) == 0 {
+			return nil, "--only needs at least one asset id"
 		}
 	} else if filter.kinds != {} || filter.search != "" || filter.folder != "" {
 		for i in shown {
@@ -114,12 +131,16 @@ import_unity_command :: proc(s: usecases.Services, args: []string) -> int {
 	if open_error != "" {
 		return failure(open_error)
 	}
-	shown := importer.filter_assets(&src.catalog, filter)
-	if _, tris := parsed.flags["tris"]; tris {
-		for i in shown {
+	if _, tris := parsed.flags["tris"]; tris || filter.sort == .Triangles {
+		// A meshless FBX becomes an animation, so measure before applying
+		// either the final kind filter or the triangle sort.
+		candidates := filter
+		candidates.kinds = {.Model}
+		for i in importer.filter_assets(&src.catalog, candidates, context.temp_allocator) {
 			usecases.unity_measure(s, &src, i)
 		}
 	}
+	shown := importer.filter_assets(&src.catalog, filter)
 	to, importing := parsed.flags["to"]
 	if !importing {
 		if json {

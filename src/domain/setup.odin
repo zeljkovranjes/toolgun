@@ -1153,6 +1153,9 @@ variable_sources_text :: proc(sources: []Variable_Source, allocator := context.a
 // Who puts a failing step right, what they do, and the command.
 setup_action :: proc(facts: Setup_Facts, kind: Setup_Step_Kind, hook: bool, allocator := context.allocator) -> (actor: Setup_Actor, action: string, command: []string) {
 	context.allocator = allocator
+	if _, selected := facts.engine.?; selected && facts.steam_root == "" && kind in (Setup_Kinds{.Proton, .Dotnet_Variables, .Steam_Session, .Install_Editor}) {
+		return .User, "Select the Steam install of s&box; no Steam client owns this folder", nil
+	}
 	// Steam comes first; the steps after it wait for it unless toolgun puts it there.
 	steam_coming := facts.steam_program != "" || facts.host == .Linux && facts.flatpak || facts.host == .Darwin
 	if facts.steam_root == "" && !steam_coming && kind in (Setup_Kinds{.Proton, .Dotnet_Variables, .Install_Game, .Install_Editor}) {
