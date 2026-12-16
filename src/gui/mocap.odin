@@ -36,7 +36,7 @@ mocap_open :: proc() {
 		field_set(&p.models, usecases.mocap_models(app.services, context.temp_allocator))
 	}
 	p.open = true
-	when ODIN_OS == .Linux && ODIN_ARCH == .amd64 {
+	when (ODIN_OS == .Linux || ODIN_OS == .Windows) && ODIN_ARCH == .amd64 {
 		if p.cuda_probe == nil {
 			p.cuda_probe = job_go(job_new(.Mocap_Cuda_Status))
 		}
@@ -368,13 +368,18 @@ mocap_controls :: proc() {
 		divider()
 		if probe := p.cuda_probe; job_done(probe) && probe.ok {
 			if probe.on {
-				label("NVIDIA CUDA ready", ui.theme.success)
+				label(ODIN_OS == .Windows ? "CUDA installed · automatic GPU selection" : "NVIDIA CUDA ready", ui.theme.success)
 			} else if !p.cuda_later {
 				section_label("NVIDIA GPU detected")
-				body("Enable CUDA for faster capture?")
-				muted("Download 1.7 GB of NVIDIA libraries for this user. No driver changes. You can also capture without CUDA.", SIZE_SMALL)
+				when ODIN_OS == .Windows {
+					body("Compare CUDA with DirectML?")
+					muted("Download 2.03 GB for this user. On first capture, Toolgun tests both and keeps DirectML unless CUDA wins. No driver changes.", SIZE_SMALL)
+				} else {
+					body("Enable CUDA for faster capture?")
+					muted("Download 1.7 GB of NVIDIA libraries for this user. No driver changes. You can also capture without CUDA.", SIZE_SMALL)
+				}
 				if row() {
-					if button("mocap-cuda", "Download and enable CUDA", .Primary) {
+					if button("mocap-cuda", "Download CUDA", .Primary) {
 						mocap_start({install = true, cuda = true})
 					}
 					if button("mocap-skip-cuda", "Not now") {

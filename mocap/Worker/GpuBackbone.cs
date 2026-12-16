@@ -5,11 +5,11 @@ using Microsoft.ML.OnnxRuntime;
 namespace HumanoidMocap.Worker;
 
 /// <summary>The 32 transformer blocks and final norm shared by ViTPose-H, HMR2 and WiLoR, run on the
-/// graphics card through ONNX Runtime (DirectML on Windows, optional CUDA on Linux). They are
+/// graphics card through ONNX Runtime (DirectML on Windows, optional CUDA on Windows and Linux). They are
 /// over 90% of the capture's work: about 0.7 s per image on a desktop CPU, about 12 ms here on a
 /// Radeon RX 9070. The patch embedding, extra tokens and every model head stay in TorchSharp.
 /// The graph is assembled once from the downloaded checkpoint into a cache folder (see
-/// <see cref="OnnxGraph"/>); nothing converted is ever distributed. Only DirectML uses float16 products;
+/// <see cref="OnnxGraph"/>); nothing converted is ever distributed. Both Windows providers use float16 products;
 /// the residual stream, layer norms, softmax and GELU stay float32.</summary>
 public sealed class GpuBackbone : IDisposable
 {
@@ -47,28 +47,45 @@ public sealed class GpuBackbone : IDisposable
 #endif
         }
     }
+#if WINDOWS
+    internal static ulong? SelectedNvidiaLuid
+    {
+        get
+        {
+            if(Device is not { } device)return null;
+            return Dxgi.Adapters(skipSoftware:true).FirstOrDefault(a=>a.Index==device.Index).NvidiaLuid;
+        }
+    }
+#endif
     static string? failure;
     /// <summary>Stops using the graphics card for the rest of this process after it failed mid-job.</summary>
     public static void Disable(string adapter,Exception error)
     {
+#if WINDOWS
+        if(CudaRuntime.Active)throw new WindowsAcceleration.ProviderFailure(error);
+#endif
         failure=$"{adapter}: {error.Message.Split('\n')[0].Trim()}";probed=true;chosen=null;
     }
 #if MOCAP_CUDA
     const string Format="cuda-fp32";
+#elif WINDOWS
+    static string Format=>CudaRuntime.Active?"cuda-fp16":"directml-fp16";
 #else
-    const string Format="directml-fp16";
+    const string Format="cpu";
 #endif
     internal static void Configure(SessionOptions options,int index)
     {
-#if MOCAP_CUDA
+#if WINDOWS
+        if(!CudaRuntime.Active){options.AppendExecutionProvider_DML(index);return;}
+        index=CudaRuntime.Adapter!.Value;
+#endif
+#if MOCAP_CUDA || WINDOWS
         using var provider=new OrtCUDAProviderOptions();
         provider.UpdateOptions(new(){
             ["device_id"]=index.ToString(System.Globalization.CultureInfo.InvariantCulture),
             ["use_tf32"]="0",["cudnn_conv_algo_search"]="HEURISTIC"
         });
         options.AppendExecutionProvider_CUDA(provider);
-#elif WINDOWS
-        options.AppendExecutionProvider_DML(index);
 #else
         throw new PlatformNotSupportedException("No graphics provider in this build.");
 #endif
@@ -86,12 +103,20 @@ public sealed class GpuBackbone : IDisposable
         {
             var backbone=new GpuBackbone(checkpointPath,checkpointSha256,variant,tokens,cache,device,cancellation,batch);
             var probe=new float[backbone.inputLength];var random=new Random(1);for(var i=0;i<probe.Length;i++)probe[i]=(float)(random.NextDouble()-.5);
-            if(backbone.Run(probe).All(float.IsFinite))return backbone;
-            backbone.Dispose();report?.Invoke($"The graphics card ({device.Name}) gave invalid results; using the processor instead");
+            try
+            {
+                if(backbone.Run(probe).All(float.IsFinite))return backbone;
+                throw new ArithmeticException("Invalid graphics prediction.");
+            }
+            catch { backbone.Dispose();throw; }
         }
         catch(OperationCanceledException){throw;}
-        catch(Exception error){report?.Invoke($"The graphics card ({device.Name}) could not be used ({error.Message.Split('\n')[0]}); using the processor instead");}
-        chosen=null;return null;
+        catch(Exception error)
+        {
+            Disable(device.Name,error);
+            report?.Invoke($"The graphics card ({device.Name}) could not be used ({error.Message.Split('\n')[0]}); using the processor instead");
+            return null;
+        }
     }
     public int Batch { get; }
     GpuBackbone(string checkpointPath,string checkpointSha256,Variant variant,int tokens,string cache,(int Index,string Name) device,CancellationToken cancellation,int batch)
@@ -317,11 +342,11 @@ public sealed class GpuBackbone : IDisposable
         }
         static T Method<T>(IntPtr self,int slot) where T:Delegate=>Marshal.GetDelegateForFunctionPointer<T>(Marshal.ReadIntPtr(Marshal.ReadIntPtr(self),slot*IntPtr.Size));
         static void Release(IntPtr p){if(p!=IntPtr.Zero)Method<ReleaseFn>(p,2)(p);}
-        public static (int Index,string Name,long DedicatedBytes)? LargestAdapter()=>Adapters(skipSoftware:true).OrderByDescending(a=>a.DedicatedBytes).Cast<(int,string,long)?>().FirstOrDefault();
+        public static (int Index,string Name,long DedicatedBytes,ulong? NvidiaLuid)? LargestAdapter()=>Adapters(skipSoftware:true).OrderByDescending(a=>a.DedicatedBytes).Cast<(int,string,long,ulong?)?>().FirstOrDefault();
         /// <summary>Every DXGI adapter with its index, name and dedicated memory.</summary>
-        public static List<(int Index,string Name,long DedicatedBytes)> Adapters(bool skipSoftware=false)
+        public static List<(int Index,string Name,long DedicatedBytes,ulong? NvidiaLuid)> Adapters(bool skipSoftware=false)
         {
-            var list=new List<(int,string,long)>();
+            var list=new List<(int,string,long,ulong?)>();
             var iid=new Guid("770aae78-f26f-4dba-a829-253c83d1b387");
             if(CreateDXGIFactory1(ref iid,out var factory)<0)return list;
             try
@@ -333,7 +358,8 @@ public sealed class GpuBackbone : IDisposable
                     {
                         if(Method<GetDesc1>(adapter,10)(adapter,out var desc)<0)continue;
                         if(skipSoftware&&(desc.Flags&2)!=0)continue; // DXGI_ADAPTER_FLAG_SOFTWARE
-                        list.Add((i,desc.Description.Trim(),(long)desc.DedicatedVideoMemory));
+                        var luid=((ulong)(uint)desc.LuidHigh<<32)|desc.LuidLow;
+                        list.Add((i,desc.Description.Trim(),(long)desc.DedicatedVideoMemory,desc.VendorId==0x10DE?luid:null));
                     }
                     finally{Release(adapter);}
                 }

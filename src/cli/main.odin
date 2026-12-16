@@ -36,7 +36,7 @@ Usage:
   toolgun mocap install [--models DIR]   Verify or download body and finger models (8.25 GB)
   toolgun mocap weights [--models DIR]
   toolgun mocap status       Show the detected capture backend without downloading
-  toolgun mocap cuda         Install the optional NVIDIA runtime for this Linux user
+  toolgun mocap cuda         Install the optional NVIDIA runtime for this user (Windows or Linux)
   toolgun mocap ffmpeg       Prepare the local video decoder before opening a video
   toolgun mocap VIDEO|FILE.hmotion --to NEW.fbx [--models DIR] [--smooth 0..1]
       [--start SECONDS] [--end SECONDS] [--camera auto|still|moving|raw]

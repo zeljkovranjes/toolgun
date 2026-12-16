@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Numerics;
 using System.Text;
+using HumanoidMocap.Core;
 using HumanoidMocap.Core.Mapping;
 using HumanoidMocap.Core.Maths;
 using HumanoidMocap.Core.Motion;
@@ -12,7 +13,7 @@ static class Program
     {
         Action[] tests = [IndependentCopies, Jitter, FastMotion, SpikesAndFlips, LegSnap,
             DoubleSupport, SkinGround, FloorAndGlide, DriftingFloor, LiftedFoot, Jump, PlantTransitions, GroundBypass,
-            HangingHands, HandInteractions, DoubtfulFrames, Dropouts, InvalidData, ModelDocUnitsAndTimes];
+            HangingHands, HandInteractions, DoubtfulFrames, Dropouts, InvalidData, ModelDocUnitsAndTimes, ProviderSelection];
         foreach (var test in tests)
         {
             test();
@@ -23,6 +24,17 @@ static class Program
     static void Check(bool condition, string failure)
     {
         if (!condition) throw new Exception(failure);
+    }
+
+    static void ProviderSelection()
+    {
+        var dml = new ProviderSample(20, [1f, -1f]);
+        Check(new ProviderSample(19, [1.001f, -.999f]).PreferOver(dml), "Rejected an accurate 5% win");
+        foreach (double ms in new[] { 19.1, 20, 21, 0, -1, double.NaN, double.PositiveInfinity })
+            Check(!new ProviderSample(ms, dml.Prediction).PreferOver(dml), "Invalid or inconclusive timing selected CUDA");
+        foreach (float[] output in new float[][] { [], [1], [0, 0], [1, 1], [float.NaN, -1], [1, float.PositiveInfinity], [1.02f, -1] })
+            Check(!new ProviderSample(10, output).PreferOver(dml), "Incorrect prediction selected CUDA");
+        Check(!new ProviderSample(1, [0]).PreferOver(new(2, [0])), "Empty signal selected CUDA");
     }
 
     static MotionDocument Clip(int count, bool leg = false, bool both = false)
