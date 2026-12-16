@@ -54,6 +54,7 @@ godot_open_window :: proc() {
 	s.started = true
 	s.browser.name = "godot"
 	s.presets = true
+	context.allocator = windows[.Godot].ctx.allocator
 	s.cursor = -1
 	if project := app.project.path; project != "" {
 		field_set(&s.output, project)
@@ -61,12 +62,13 @@ godot_open_window :: proc() {
 }
 
 godot_window_closed :: proc() {
-	browser_textures_free(&app.godot.browser)
+	import_release(&app.godot.workspace)
+	app.godot = {}
 }
 
 godot_busy :: proc() -> bool {
 	s := &app.godot
-	return jobs_collect(s.opening, s.thumbing, s.importing) || godot_shot_pending()
+	return jobs_busy(s.opening, s.thumbing, s.importing) || godot_shot_pending()
 }
 
 // The source opened, once read.

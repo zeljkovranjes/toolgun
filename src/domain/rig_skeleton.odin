@@ -420,6 +420,15 @@ rig_reference_fitting_create :: proc(anatomy: ^Rig_Anatomy, profile: ^Rig_Profil
 	}
 	rig = new(Rig_Generated)
 	rig^ = {profile = profile, bones = bones, anatomy = anatomy}
+	// Keep the hierarchy for modular heads, but don't seed absent facial
+	// features into the neck or torso.
+	if anatomy.open_collar {
+		for &bone, i in rig.bones {
+			if bone.role != "Head" && rig_reference_owner(rig, i) == "Head" {
+				bone.deform = false
+			}
+		}
+	}
 	return rig, ""
 }
 

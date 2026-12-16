@@ -93,6 +93,7 @@ material_open_window :: proc() {
 	}
 	s.started = true
 	s.selected = -1
+	context.allocator = windows[.Material].ctx.allocator
 	s.light = {-0.55, 0.6}
 	if project := app.project.path; project != "" {
 		field_set(&s.output, project)
@@ -104,9 +105,15 @@ material_window_closed :: proc() {
 	material_textures_free()
 	if s.ball_texture != nil {
 		sdl.DestroyTexture(s.ball_texture)
-		s.ball_texture = nil
 	}
-	s.ball_of = {}
+	job_drop(&s.scanning)
+	job_drop(&s.scanned)
+	job_drop(&s.thumbing)
+	job_drop(&s.previewing)
+	job_drop(&s.preview)
+	job_drop(&s.converting)
+	job_drop(&s.converted)
+	s^ = {}
 }
 
 @(private = "file")
@@ -122,7 +129,7 @@ material_textures_free :: proc() {
 
 material_busy :: proc() -> bool {
 	s := &app.material
-	return jobs_collect(s.scanning, s.thumbing, s.previewing, s.converting) || material_shot_pending()
+	return jobs_busy(s.scanning, s.thumbing, s.previewing, s.converting) || material_shot_pending()
 }
 
 // The scan shown, once read.
@@ -397,9 +404,6 @@ material_frame :: proc() {
 		ui.dropped = ""
 	}
 	switch {
-	case key_pressed(sdl.K_W, CTRL):
-		window_close(.Material)
-		return
 	case key_pressed(sdl.K_O, CTRL + SHIFT):
 		dialog_open_folder(.Material_Folder)
 	case key_pressed(sdl.K_O, CTRL):

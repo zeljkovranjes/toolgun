@@ -73,7 +73,9 @@ app_start :: proc(services: usecases.Services) {
 app_busy :: proc() -> bool {
 	// Busy text belongs to the window doing the work. In particular, playing
 	// a preview must not present every other window at the playback rate.
-	windows[.Main].busy = jobs_collect(
+	closing := rigger_collect_closed()
+	retiring := jobs_collect()
+	windows[.Main].busy = jobs_busy(
 		app.install.lookup,
 		app.install.using_job,
 		app.install.branches_job,
@@ -109,7 +111,7 @@ app_busy :: proc() -> bool {
 			return true
 		}
 	}
-	return false
+	return closing || retiring
 }
 
 app_poll :: proc() {
@@ -410,16 +412,28 @@ Dialog :: enum {
 @(private = "file")
 dialog_lock: sync.Mutex
 @(private = "file")
-dialog_answer: struct {
+dialog_answers: [dynamic]^Dialog_Request
+
+// The native callback can arrive after the requesting window was closed
+// and another instance of that same tool opened.
+@(private = "file")
+Dialog_Request :: struct {
 	purpose: Dialog,
-	path:    string,
-	// Every file chosen, for a dialog that takes several.
+	owner:   Window,
+	id:      sdl.WindowID,
 	paths:   []string,
+}
+
+@(private = "file")
+dialog_request :: proc(purpose: Dialog) -> ^Dialog_Request {
+	request := new(Dialog_Request, runtime.heap_allocator())
+	request^ = {purpose = purpose, owner = ui.kind, id = ui.id}
+	return request
 }
 
 dialog_open_folder :: proc(purpose: Dialog, start := "") {
 	location := start != "" ? strings.clone_to_cstring(start, context.temp_allocator) : nil
-	sdl.ShowOpenFolderDialog(dialog_done, rawptr(uintptr(purpose)), ui.window, location, false)
+	sdl.ShowOpenFolderDialog(dialog_done, dialog_request(purpose), ui.window, location, false)
 }
 
 dialog_open_file :: proc(purpose: Dialog, many := false) {
@@ -497,7 +511,7 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 	case:
 		filters = project[:]
 	}
-	sdl.ShowOpenFileDialog(dialog_done, rawptr(uintptr(purpose)), ui.window, raw_data(filters), i32(len(filters)), nil, many)
+	sdl.ShowOpenFileDialog(dialog_done, dialog_request(purpose), ui.window, raw_data(filters), i32(len(filters)), nil, many)
 }
 
 // The Toyxyz Blender Retargeter's bone mapping files.
@@ -518,51 +532,59 @@ dialog_save_file :: proc(purpose: Dialog) {
 	case .Lod_Output, .Face_Output:
 		filters = vmdl_filter[:]
 	}
-	sdl.ShowSaveFileDialog(dialog_done, rawptr(uintptr(purpose)), ui.window, raw_data(filters), i32(len(filters)), nil)
+	sdl.ShowSaveFileDialog(dialog_done, dialog_request(purpose), ui.window, raw_data(filters), i32(len(filters)), nil)
 }
 
 @(private = "file")
 dialog_done :: proc "c" (user_data: rawptr, files: [^]cstring, filter: i32) {
 	context = runtime.default_context()
+	context.allocator = runtime.heap_allocator()
+	request := (^Dialog_Request)(user_data)
 	if files == nil || files[0] == nil {
+		free(request)
 		return
 	}
-	sync.mutex_lock(&dialog_lock)
-	defer sync.mutex_unlock(&dialog_lock)
-	delete(dialog_answer.path, runtime.heap_allocator())
-	for p in dialog_answer.paths {
-		delete(p, runtime.heap_allocator())
-	}
-	delete(dialog_answer.paths, runtime.heap_allocator())
 	count := 0
 	for files[count] != nil {
 		count += 1
 	}
-	paths := make([]string, count, runtime.heap_allocator())
+	request.paths = make([]string, count)
 	for i in 0 ..< count {
-		paths[i] = strings.clone(string(files[i]), runtime.heap_allocator())
+		request.paths[i] = strings.clone(string(files[i]))
 	}
-	dialog_answer = {Dialog(uintptr(user_data)), strings.clone(string(files[0]), runtime.heap_allocator()), paths}
+	sync.mutex_lock(&dialog_lock)
+	append(&dialog_answers, request)
+	sync.mutex_unlock(&dialog_lock)
 	wake()
 }
 
 @(private = "file")
 dialog_collect :: proc() {
 	sync.mutex_lock(&dialog_lock)
-	answer := dialog_answer
-	dialog_answer = {}
+	answers := dialog_answers
+	dialog_answers = nil
 	sync.mutex_unlock(&dialog_lock)
-	if answer.purpose == .None {
-		return
-	}
-	defer {
-		delete(answer.path, runtime.heap_allocator())
+	for answer in answers {
+		w := &windows[answer.owner]
+		if w.id == answer.id {
+			dialog_deliver(w, answer)
+		}
 		for p in answer.paths {
 			delete(p, runtime.heap_allocator())
 		}
 		delete(answer.paths, runtime.heap_allocator())
+		free(answer, runtime.heap_allocator())
 	}
-	path := strings.clone(answer.path, ui.ctx.allocator)
+	delete(answers)
+}
+
+@(private = "file")
+dialog_deliver :: proc(w: ^Ui, answer: ^Dialog_Request) {
+	previous := ui
+	ui = w
+	defer ui = previous
+	context = w.ctx
+	path := answer.paths[0]
 	switch answer.purpose {
 	case .None:
 	case .Projects_Folder:
@@ -609,10 +631,7 @@ dialog_collect :: proc() {
 	case .Face_Source, .Face_Target, .Face_Output:
 		face_dialog_answer(answer.purpose, path)
 	}
-	// The answer may be for another window than the one drawing this frame.
-	for &w in windows {
-		w.dirty = true
-	}
+	w.dirty = true
 }
 
 // The window's settings file, beside the CLI's settings.json.
@@ -649,7 +668,7 @@ gui_setting :: proc(key: string) -> string {
 }
 
 gui_set :: proc(key, value: string) {
-	context.allocator = ui.ctx.allocator
+	context.allocator = windows[.Main].ctx.allocator
 	jsondoc.set(&app.gui, strings.clone(key), strings.clone(value))
 	gui_settings_save()
 }

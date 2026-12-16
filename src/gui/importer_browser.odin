@@ -128,9 +128,16 @@ browser_open :: proc(b: ^Browser, count: int) {
 	b.refresh, b.tree_dirty, b.reveal = true, true, true
 }
 
+import_release :: proc(w: ^Import_Workspace) {
+	browser_textures_free(&w.browser)
+	job_drop(&w.opening)
+	job_drop(&w.opened)
+	job_drop(&w.thumbing)
+	job_drop(&w.importing)
+	job_drop(&w.imported)
+}
+
 browser_textures_free :: proc(b: ^Browser) {
-	// Closing a window destroys the renderer, not the open catalog. Keep
-	// the slots so rows can request new textures when the window reopens.
 	for &t, i in b.textures {
 		if t != nil {
 			sdl.DestroyTexture(t)
@@ -309,9 +316,6 @@ import_frame :: proc(w: ^Import_Workspace, view: Import_View) {
 		ui.dropped = ""
 	}
 	switch {
-	case key_pressed(sdl.K_W, CTRL):
-		window_close(ui.kind)
-		return
 	case key_pressed(sdl.K_O, CTRL + SHIFT):
 		dialog_open_folder(view.folder)
 	case key_pressed(sdl.K_O, CTRL):
@@ -476,10 +480,14 @@ import_main :: proc(w: ^Import_Workspace, view: Import_View) {
 					if clay.UI()({layout = {sizing = {fit(), fit()}, childGap = pxu(SPACE_2)}}) {
 						import_open_buttons(b, view, true)
 					}
-					if clay.UI()({layout = {sizing = {fixed(min(room - 2 * SPACE_6, 400)), fit()}, layoutDirection = .TopToBottom, childGap = pxu(SPACE_1)}}) {
-						muted(view.file_text)
-						muted(view.folder_text)
-						muted(view.source_text, SIZE_SMALL)
+					if clay.UI()({layout = {sizing = {fixed(min(room - 2 * SPACE_6, 400)), fit()}, childAlignment = {x = .Center}, layoutDirection = .TopToBottom, childGap = pxu(SPACE_1)}}) {
+						for text, i in ([3]string{view.file_text, view.folder_text, view.source_text}) {
+							size: f32 = i == 2 ? SIZE_SMALL : SIZE_BODY
+							clay.TextDynamic(text, {
+								textColor = ui.theme.text_muted, textAlignment = .Center, wrapMode = .Words,
+								fontId = u16(Font.Regular), fontSize = pxu(size), lineHeight = pxu(line_height(size)),
+							})
+						}
 					}
 				}
 			}

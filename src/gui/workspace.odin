@@ -124,6 +124,7 @@ workspace_frame :: proc(delta: f32) {
 }
 
 show_main :: proc(screen: Screen) {
+	context = windows[.Main].ctx
 	if ui.kind != .Main && !launcher_open() {
 		return
 	}

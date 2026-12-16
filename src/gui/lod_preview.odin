@@ -350,14 +350,6 @@ canvas_show :: proc(c: ^Lod_Canvas, box: clay.BoundingBox, alpha: f32) {
 	_ = sdl.RenderTexture(ui.renderer, c.texture, nil, &destination)
 }
 
-@(private = "file")
-pool_ready :: proc() {
-	if !raster_pool.started {
-		raster.pool_init(&raster_pool.pool)
-		raster_pool.started = true
-	}
-}
-
 // The level, textured and lit as the retargeter lights a model.
 @(private = "file")
 draw_level :: proc(view: ^Rig_View, rows: [3][3]f32, origin: [2]f32, scale: f32, box: clay.BoundingBox) {
@@ -372,7 +364,7 @@ draw_level :: proc(view: ^Rig_View, rows: [3][3]f32, origin: [2]f32, scale: f32,
 		return
 	}
 	c.shown = key
-	pool_ready()
+	shared_raster_start()
 	plain := ui.theme.mesh
 	default_tint := [4]f32{srgb_to_linear(plain.r / 255), srgb_to_linear(plain.g / 255), srgb_to_linear(plain.b / 255), 1}
 	c.target.wire = ui.wireframe ? 0.6 * ui.scale : 0
@@ -416,7 +408,7 @@ draw_shapes :: proc(view: ^Rig_View, rows: [3][3]f32, origin: [2]f32, scale: f32
 	if !canvas_fit(c, box) {
 		return
 	}
-	pool_ready()
+	shared_raster_start()
 	count := len(preview.positions)
 	resize(&preview.projected, count)
 	resize(&preview.lit, count)

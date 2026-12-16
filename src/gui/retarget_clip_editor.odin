@@ -271,6 +271,11 @@ editor_close :: proc() {
 	focus_on(clay.ID("retarget-clips"))
 }
 
+clip_editor_reset :: proc() {
+	editor_reset()
+	editor_show_keys = false
+}
+
 @(private = "file")
 editor_reset :: proc() {
 	e := &editor

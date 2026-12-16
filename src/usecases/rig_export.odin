@@ -166,7 +166,7 @@ relative_to :: proc(root, path: string) -> string {
 }
 
 // files are the primary files written (one per format).
-rig_export :: proc(s: Services, character: ^domain.Rig_Character, rig: ^domain.Rig_Generated, request: domain.Rig_Export_Request, progress: ^Progress = nil, allocator := context.allocator, allow_deformation_errors := false) -> (files: []string, error: string) {
+rig_export :: proc(s: Services, character: ^domain.Rig_Character, rig: ^domain.Rig_Generated, request: domain.Rig_Export_Request, progress: ^Progress = nil, allocator := context.allocator, allow_deformation_errors := false, meshopt := false, match_height := false) -> (files: []string, error: string) {
 	if !domain.rig_report_passed(rig.report) {
 		if !domain.rig_report_can_override(rig.report) {
 			return nil, "The rig must pass validation before saving."
@@ -251,8 +251,22 @@ rig_export :: proc(s: Services, character: ^domain.Rig_Character, rig: ^domain.R
 			}
 		}
 	}
+	export_mesh, export_rig := character, rig
+	optimized: domain.Rig_Character
+	skin: domain.Rig_Generated
+	if meshopt {
+		optimized, skin = domain.rig_meshopt(character, rig)
+		export_mesh, export_rig = &optimized, &skin
+	}
+	if match_height {
+		optimized, skin, error = domain.rig_match_height(export_mesh, export_rig, owns_vertices = meshopt)
+		if error != "" {
+			return nil, error
+		}
+		export_mesh, export_rig = &optimized, &skin
+	}
 	if .Fbx in plan.formats {
-		data, fbx_error := domain.rig_export_fbx(character, rig, portable, context.temp_allocator)
+		data, fbx_error := domain.rig_export_fbx(export_mesh, export_rig, portable, context.temp_allocator)
 		if fbx_error != "" {
 			return nil, fbx_error
 		}
@@ -275,7 +289,7 @@ rig_export :: proc(s: Services, character: ^domain.Rig_Character, rig: ^domain.R
 		data = &reader,
 	}
 	if .Gltf in plan.formats {
-		document, buffer, gltf_error := domain.rig_export_gltf(character, rig, strings.concatenate({plan.file_name, ".bin"}, context.temp_allocator), portable, false, textures, context.temp_allocator)
+		document, buffer, gltf_error := domain.rig_export_gltf(export_mesh, export_rig, strings.concatenate({plan.file_name, ".bin"}, context.temp_allocator), portable, false, textures, context.temp_allocator)
 		if gltf_error != "" {
 			return nil, gltf_error
 		}
@@ -286,7 +300,7 @@ rig_export :: proc(s: Services, character: ^domain.Rig_Character, rig: ^domain.R
 		}
 	}
 	if .Glb in plan.formats {
-		document, _, glb_error := domain.rig_export_gltf(character, rig, "", portable, true, textures, context.temp_allocator)
+		document, _, glb_error := domain.rig_export_gltf(export_mesh, export_rig, "", portable, true, textures, context.temp_allocator)
 		if glb_error != "" {
 			return nil, glb_error
 		}
@@ -296,7 +310,7 @@ rig_export :: proc(s: Services, character: ^domain.Rig_Character, rig: ^domain.R
 		}
 	}
 	if .Obj in plan.formats {
-		mesh, mtl, obj_error := domain.rig_export_obj(character, strings.concatenate({plan.file_name, ".mtl"}, context.temp_allocator), portable, context.temp_allocator)
+		mesh, mtl, obj_error := domain.rig_export_obj(export_mesh, strings.concatenate({plan.file_name, ".mtl"}, context.temp_allocator), portable, context.temp_allocator)
 		if obj_error != "" {
 			return nil, obj_error
 		}
@@ -308,7 +322,7 @@ rig_export :: proc(s: Services, character: ^domain.Rig_Character, rig: ^domain.R
 	}
 	if .Vmdl in plan.formats {
 		dmx_path := domain.rig_export_path_for(plan, ".dmx", context.temp_allocator)
-		dmx, doc, doc_error := domain.rig_export_vmdl(relative_to(assets, dmx_path), character, rig, vmats, context.temp_allocator)
+		dmx, doc, doc_error := domain.rig_export_vmdl(relative_to(assets, dmx_path), export_mesh, export_rig, vmats, context.temp_allocator)
 		if doc_error != "" {
 			return nil, doc_error
 		}

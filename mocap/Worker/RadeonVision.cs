@@ -82,7 +82,7 @@ internal sealed unsafe class RadeonVision : IDisposable
         Check(status);
         return kernel;
     }
-    internal RadeonVision(TorchCheckpoint checkpoint, CancellationToken cancellation)
+    internal RadeonVision(TorchCheckpoint checkpoint, PreparedWeights? prepared, CancellationToken cancellation)
     {
         try
         {
@@ -107,10 +107,15 @@ internal sealed unsafe class RadeonVision : IDisposable
             nint Upload(string name, int length, bool fold)
             {
                 var values = scratch.AsSpan(0,length);
-                checkpoint.ReadInto(checkpoint.Tensors[name],values,cancellation);
+                if (fold && prepared != null)
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    prepared.Read(name,values);
+                }
+                else checkpoint.ReadInto(checkpoint.Tensors[name],values,cancellation);
                 // softmax((Q Kᵀ) / sqrt(80)) = softmax(Q' Kᵀ). Absorb the
                 // constant in the query rows and bias once, not per frame.
-                if (fold)
+                if (fold && prepared == null)
                 {
                     var scale = 1/MathF.Sqrt(80);
                     for (int i=0; i<length/3; ++i) values[i] *= scale;

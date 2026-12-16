@@ -87,6 +87,7 @@ asset_check_open_window :: proc() {
 	s.browser.name = "check"
 	s.finding = -1
 	s.changes_closed = true
+	context.allocator = windows[.Asset_Check].ctx.allocator
 	if project := app.project.path; project != "" {
 		field_set(&s.project, project)
 		asset_check_scan()
@@ -94,12 +95,21 @@ asset_check_open_window :: proc() {
 }
 
 asset_check_window_closed :: proc() {
-	browser_textures_free(&app.asset_check.browser)
+	s := &app.asset_check
+	browser_textures_free(&s.browser)
+	job_drop(&s.scanning)
+	job_drop(&s.scanned)
+	job_drop(&s.thumbing)
+	job_drop(&s.fixing)
+	job_drop(&s.fixed)
+	job_drop(&s.undoing)
+	job_drop(&s.undone)
+	s^ = {}
 }
 
 asset_check_busy :: proc() -> bool {
 	s := &app.asset_check
-	return jobs_collect(s.scanning, s.thumbing, s.fixing, s.undoing) || asset_check_shot_pending()
+	return jobs_busy(s.scanning, s.thumbing, s.fixing, s.undoing) || asset_check_shot_pending()
 }
 
 // The report shown, once the check is done.
@@ -361,9 +371,6 @@ asset_check_frame :: proc() {
 	}
 	s := &app.asset_check
 	switch {
-	case key_pressed(sdl.K_W, CTRL):
-		window_close(.Asset_Check)
-		return
 	case key_pressed(sdl.K_O, CTRL):
 		dialog_open_folder(.Asset_Check_Project)
 	case key_pressed(sdl.K_C, CTRL + SHIFT):

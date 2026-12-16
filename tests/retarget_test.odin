@@ -101,6 +101,45 @@ retarget_high_ankles_keep_toe_animation :: proc(t: ^testing.T) {
 	}
 }
 
+// A body control above the first spine joint, and an ankle animated as
+// a detached IK goal (as in the Quaternius goblin). The shin already
+// carries the swing to the ankle. The other foot has a real local offset.
+@(test)
+retarget_detached_ankle_does_not_fold_the_leg_into_the_trunk :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	context.allocator = context.temp_allocator
+	template := humanoid_template()
+	mapping := domain.mapping_empty()
+	for b, i in template {
+		mapping.bones[b.role], mapping.confidence[b.role] = i, 1
+	}
+	name :: proc(role: domain.Role, _: rawptr) -> string {return domain.ROLE_NAMES[role]}
+	target := template_skeleton(template, name, nil)
+	knee, ankle, other := mapping.bones[.Calf_L], mapping.bones[.Foot_L], mapping.bones[.Foot_R]
+	template[mapping.bones[.Spine_1]].position = {0, 95, -4}
+	template[ankle].parent = -1
+	source := template_skeleton(template, name, nil)
+	clip := domain.clip_for(source, {frames = 2, fps = 30})
+	n := clip.bone_count
+	clip.rotations[n + knee] = linalg.quaternion_angle_axis_f32(1.4, {1, 0, 0})
+	clip.translations[n + ankle] = template[knee].position + model.rotate(clip.rotations[n + knee], template[ankle].position - template[knee].position)
+	clip.translations[n + other].y -= 1
+	job := domain.Retarget_Job {
+		source = source, target = target, source_mapping = mapping, target_mapping = mapping,
+		source_profile = domain.build_profile(source, mapping), target_profile = domain.build_profile(target, mapping),
+		source_clip = clip, options = domain.DEFAULT_RETARGET_OPTIONS,
+	}
+	// Check the swing before foot planting can adjust it.
+	job.options.passes = {.Baseline}
+	out, _ := domain.retarget_run(&job)
+	world := make([]domain.Transform, n)
+	domain.global_pose(target, out, 1, world)
+	testing.expect(t, world[mapping.bones[.Spine_1]].translation.y > world[mapping.bones[.Hips]].translation.y)
+	testing.expectf(t, linalg.length(world[ankle].translation - clip.translations[n + ankle]) < 1e-3,
+		"ankle at %v; expected the swing to put it at %v", world[ankle].translation, clip.translations[n + ankle])
+	testing.expect(t, linalg.length(out.translations[n + other] - clip.translations[n + other]) < 1e-3)
+}
+
 // Resting hands on a narrow rig carried onto wider hips. The target binds
 // with the left palm inside the waist and the right fingers half a cm into
 // the thigh (less than the usual soft-tissue allowance).

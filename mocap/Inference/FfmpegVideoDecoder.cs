@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using HumanoidMocap.Worker;
 
 namespace HumanoidMocap.EditorTools.Inference;
 
@@ -42,7 +43,7 @@ internal sealed class FfmpegVideoDecoder : IDisposable
         }
         else if (stride > 1) filters += FormattableString.Invariant($",select=not(mod(n\\,{stride}))");
         filters += FormattableString.Invariant($",scale={metadata.Width}:{metadata.Height}");
-        var info = new ProcessStartInfo("ffmpeg")
+        var info = new ProcessStartInfo(FfmpegRuntime.Ensure(cancellation).GetAwaiter().GetResult())
         {
             UseShellExecute = false,
             CreateNoWindow = true,
@@ -61,7 +62,7 @@ internal sealed class FfmpegVideoDecoder : IDisposable
         }
         catch (Win32Exception ex)
         {
-            throw new IOException("Cannot run ffmpeg. Install FFmpeg 5.1 or newer and put ffmpeg on PATH.", ex);
+            throw new IOException($"Cannot run FFmpeg at {info.FileName}: {ex.Message}", ex);
         }
         // Drain errors concurrently with stdout; keep the first useful diagnostic, not a whole log.
         process.ErrorDataReceived += (_, e) => { if (!string.IsNullOrWhiteSpace(e.Data)) error ??= e.Data; };

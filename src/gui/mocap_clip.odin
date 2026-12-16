@@ -72,7 +72,7 @@ mocap_play :: proc(c: ^Mocap_Clip) {
 }
 
 @(private = "file")
-mocap_reset :: proc(c: ^Mocap_Clip) {
+mocap_clip_reset :: proc(c: ^Mocap_Clip) {
 	c.first, c.after = 0, c.limit
 	mocap_seek(c, 0)
 }
@@ -130,7 +130,7 @@ mocap_clip_panel :: proc() {
 		c.times = stream.times
 		c.count = len(c.times) - 1
 		c.limit = stream.limit > 0 ? min(stream.limit, c.count) : c.count
-		mocap_reset(c)
+		mocap_clip_reset(c)
 	}
 	if c.playing {
 		now := sdl.GetTicks()
@@ -193,7 +193,7 @@ mocap_clip_panel :: proc() {
 		label(fmt.tprintf("Duration %s · %d frames", mocap_time(c.times[c.after] - c.times[c.first]), c.after - c.first), t.accent_text, SIZE_SMALL, .Semibold, .None)
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 		if button("mocap-reset", c.limit < c.count ? "Reset range" : "Full clip") {
-			mocap_reset(c)
+			mocap_clip_reset(c)
 		}
 	}
 	if c.limit < c.count {
@@ -218,7 +218,7 @@ mocap_clip_input :: proc() {
 		case key_pressed(sdl.K_END):   mocap_seek(c, c.after - 1)
 		case key_pressed(sdl.K_I):     mocap_boundary(c, true, c.frame)
 		case key_pressed(sdl.K_O):     mocap_boundary(c, false, c.frame + 1)
-		case key_pressed(sdl.K_R, CTRL): mocap_reset(c)
+		case key_pressed(sdl.K_R, CTRL): mocap_clip_reset(c)
 		}
 	}
 	mocap_preview_request(c)

@@ -351,6 +351,38 @@ rig_character_anatomical_height :: proc(c: ^Rig_Character) -> f32 {
 	return lo <= hi ? hi - lo : rig_character_height(c)
 }
 
+// Export only. Scale the full bind pose about the model origin so grounded
+// characters stay grounded. A meshoptimizer result already owns its vertices.
+rig_match_height :: proc(character: ^Rig_Character, rig: ^Rig_Generated, owns_vertices := false) -> (out: Rig_Character, skin: Rig_Generated, error: string) {
+	reference := rig.profile.reference
+	if reference == nil || !(reference.height_cm > 0) || !rig_finite_f(reference.height_cm) {
+		return {}, {}, "The selected reference has no measurable height."
+	}
+	height := rig_character_anatomical_height(character)
+	if !(height > 0) || !rig_finite_f(height) {
+		return {}, {}, "Cannot match the height of a flat or empty character."
+	}
+	factor := reference.height_cm / height
+	context.allocator = context.temp_allocator
+	out, skin = character^, rig^
+	if !owns_vertices {
+		out.meshes = slice.clone(character.meshes)
+	}
+	for &mesh in out.meshes {
+		if !owns_vertices {
+			mesh.vertices = slice.clone(mesh.vertices)
+		}
+		for &p in mesh.vertices {
+			p *= factor
+		}
+	}
+	skin.bones = slice.clone(rig.bones)
+	for &bone in skin.bones {
+		bone.position *= factor
+	}
+	return
+}
+
 // ImportedCharacter.Validate: "" when the character is usable.
 rig_character_validate :: proc(c: ^Rig_Character) -> string {
 	any_vertex := false

@@ -8,7 +8,7 @@ import "../domain"
 // pass's switch and every setting of domain.Reach_Options, live.
 
 // Whether each side of the feet and hands has its own reach weights.
-@(private = "file")
+@(private)
 reach_split: [2]bool
 
 // Limb reach's settings, live: each change remakes the Target preview.

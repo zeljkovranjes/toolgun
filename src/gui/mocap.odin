@@ -19,6 +19,8 @@ Mocap_Panel :: struct {
 	job: ^Job,
 	sending: ^Job,
 	send_error: string,
+	cuda_probe: ^Job,
+	cuda_later: bool,
 }
 
 mocap_panel := Mocap_Panel{smooth = 0.8}
@@ -34,6 +36,11 @@ mocap_open :: proc() {
 		field_set(&p.models, usecases.mocap_models(app.services, context.temp_allocator))
 	}
 	p.open = true
+	when ODIN_OS == .Linux && ODIN_ARCH == .amd64 {
+		if p.cuda_probe == nil {
+			p.cuda_probe = job_go(job_new(.Mocap_Cuda_Status))
+		}
+	}
 	if p.clip.job == nil && ui.dropped == "" && len(ui.drops) == 0 {
 		mocap_preview_open(field_text(&p.input))
 	}
@@ -41,6 +48,14 @@ mocap_open :: proc() {
 		rig.playing = false
 	}
 	ui.again = true
+}
+
+mocap_reset :: proc() {
+	mocap_preview_drop()
+	mocap_clear_send()
+	job_drop(&mocap_panel.cuda_probe)
+	job_drop(&mocap_panel.job)
+	mocap_panel = {smooth = 0.8}
 }
 
 mocap_close :: proc() {
@@ -227,7 +242,7 @@ mocap_frame :: proc() {
 					if p.sending != nil {
 						body("Adding the clip to the model and checking playback…")
 					} else {
-						body(p.job.mocap.install ? "Installing models…" : "Processing motion…")
+						body(p.job.mocap.cuda ? "Setting up NVIDIA CUDA…" : p.job.mocap.install ? "Installing models…" : "Processing motion…")
 						sync.mutex_lock(&p.job.log_lock)
 						for line in p.job.log[max(0, len(p.job.log) - 8):] {
 							label(break_long_words(line.text, .Mono, pxu(SIZE_SMALL), px(396)), t.text_muted, SIZE_SMALL, .Mono)
@@ -301,12 +316,19 @@ mocap_controls :: proc() {
 			if banner(.Error) {
 				banner_body("mocap-export-error", job.error)
 			}
+		} else if job.mocap.cuda {
+			p.cuda_probe.on = true
 		} else if job.mocap.install {
-			label("Models verified", ui.theme.success)
+			label(job.mocap.prepared_weights ? "Prepared weights verified" : "Models verified", ui.theme.success)
 		} else {
 			label(fmt.tprintf("Saved %s and editable motion", filepath.base(job.mocap.output)), ui.theme.success)
-			if button("mocap-send", "Send to VMDL…", .Primary) {
-				dialog_open_file(.Mocap_Target)
+			if row() {
+				if button("mocap-folder-open", show_in_file_manager_label()) {
+					open_path(filepath.dir(job.mocap.output))
+				}
+				if button("mocap-send", "Send to VMDL…", .Primary) {
+					dialog_open_file(.Mocap_Target)
+				}
 			}
 			muted("Choose or drop a project VMDL. Toolgun backs it up and adds the exported clip.", SIZE_SMALL)
 			if send := p.sending; send != nil && job_done(send) {
@@ -333,7 +355,7 @@ mocap_controls :: proc() {
 		}
 	}
 	if !strings.equal_fold(filepath.ext(field_text(&p.input)), ".hmotion") {
-		muted("One person in full view. Video requires FFmpeg on PATH. Up to 1,800 frames per take.", SIZE_SMALL)
+		muted("One person in full view. Up to 1,800 frames per take. Missing FFmpeg installs automatically on first video use (up to 30 MB).", SIZE_SMALL)
 		section_label("Camera")
 		_ = segmented("mocap-camera", {"Auto", "Stationary", "Moving", "Raw"}, &p.camera)
 		notes := [?]string{
@@ -344,12 +366,36 @@ mocap_controls :: proc() {
 		}
 		muted(notes[p.camera], SIZE_SMALL)
 		divider()
+		if probe := p.cuda_probe; job_done(probe) && probe.ok {
+			if probe.on {
+				label("NVIDIA CUDA ready", ui.theme.success)
+			} else if !p.cuda_later {
+				section_label("NVIDIA GPU detected")
+				body("Enable CUDA for faster capture?")
+				muted("Download 1.7 GB of NVIDIA libraries for this user. No driver changes. You can also capture without CUDA.", SIZE_SMALL)
+				if row() {
+					if button("mocap-cuda", "Download and enable CUDA", .Primary) {
+						mocap_start({install = true, cuda = true})
+					}
+					if button("mocap-skip-cuda", "Not now") {
+						p.cuda_later = true
+					}
+				}
+				divider()
+			} else if button("mocap-cuda-review", "Review NVIDIA CUDA setup…") {
+				p.cuda_later = false
+			}
+		}
 		section_label("Local GVHMR models")
 		mocap_picker("mocap-cache", &p.models, "Model directory", .Mocap_Models)
 		muted("Research use only. Check the GVHMR and SMPL-X terms before downloading. Existing files are verified and reused.", SIZE_SMALL)
 		if button("mocap-models", "Download / verify models · 5.7 GB", enabled = field_text(&p.models) != "") {
 			mocap_start({install = true, models = field_text(&p.models)})
 		}
+		if button("mocap-weights", "Download / verify prepared weights", enabled = field_text(&p.models) != "") {
+			mocap_start({install = true, prepared_weights = true, models = field_text(&p.models)})
+		}
+		muted("Optional · 34 MB, or 1.3 GB with Radeon OpenCL. Requires the original models.", SIZE_SMALL)
 	} else {
 		muted("Reprocess a saved capture locally. No video or model download required.", SIZE_SMALL)
 	}
@@ -378,7 +424,7 @@ mocap_export :: proc() {
 	}
 	valid := p.clip.after > 0 && p.clip.shown >= 0 && p.clip.error == "" &&
 	         name != "" && folder != "" && name == filepath.base(name) && usecases.mocap_problem(r) == ""
-	if button("mocap-run", "Export capture", .Primary, enabled = valid && !mocap_busy()) {
+	if button("mocap-run", "Export FBX", .Primary, enabled = valid && !mocap_busy()) {
 		if mocap_can_send() && p.job.mocap.output == out {
 			base := fmt.tprintf("%s_capture", filepath.stem(r.input))
 			next := mocap_free_name(folder, base)

@@ -2,7 +2,6 @@ package main
 
 import "core:fmt"
 import "core:math"
-import "core:os"
 import "core:path/filepath"
 import "core:slice"
 import "core:strconv"
@@ -101,7 +100,7 @@ lod_open_window :: proc() {
 	if s.started {
 		return
 	}
-	domain.rig_cpu_count = os.get_processor_core_count()
+	context.allocator = windows[.Lod].ctx.allocator
 	s.started = true
 	s.make_levels = true
 	s.show_hulls = true
@@ -138,12 +137,20 @@ lod_camera_default :: proc() -> Camera {
 }
 
 lod_window_closed :: proc() {
+	s := &app.lod
 	lod_preview_free()
+	job_drop(&s.opening)
+	job_drop(&s.opened)
+	job_drop(&s.building)
+	job_drop(&s.built)
+	job_drop(&s.writing)
+	job_drop(&s.written)
+	s^ = {}
 }
 
 lod_busy :: proc() -> bool {
 	s := &app.lod
-	return jobs_collect(s.opening, s.building, s.writing) || lod_shot_pending()
+	return jobs_busy(s.opening, s.building, s.writing) || lod_shot_pending()
 }
 
 // The model shown, once read.
@@ -511,9 +518,6 @@ lod_frame :: proc() {
 		ui.dropped = ""
 	}
 	switch {
-	case key_pressed(sdl.K_W, CTRL):
-		window_close(.Lod)
-		return
 	case key_pressed(sdl.K_O, CTRL):
 		dialog_open_file(.Lod_Model)
 	case key_pressed(sdl.K_C, CTRL + SHIFT):

@@ -3,6 +3,7 @@ package main
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
+import "core:mem/virtual"
 import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
@@ -763,6 +764,24 @@ Duo_Canvas :: struct {
 
 @(private = "file")
 duo_canvas: Duo_Canvas
+
+duo_release :: proc() {
+	d := &app.retarget.duo
+	job_drop(&d.run)
+	job_drop(&d.shown)
+	job_drop(&d.writing)
+	for side in domain.Duo_Side {
+		job_drop(&d.opening[side])
+		virtual.arena_destroy(&d.views[side].arena)
+	}
+	if duo_canvas.started {
+		raster.pool_destroy(&duo_canvas.pool)
+	}
+	if duo_canvas.texture != nil {
+		sdl.DestroyTexture(duo_canvas.texture)
+	}
+	duo_canvas = {}
+}
 
 // Draws both characters in one world: the floor, both meshes, both skeletons.
 duo_draw :: proc(box: clay.BoundingBox, _: Duo_Draw) {

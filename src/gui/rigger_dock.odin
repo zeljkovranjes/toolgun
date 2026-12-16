@@ -99,7 +99,7 @@ rigger_tree_prepare :: proc(tree: ^Rigger_Tree, rig: ^domain.Rig_Generated) {
 	if tree.rig == rig && tree.anatomy == a && tree.hands == hands && len(tree.nodes) == count + 1 {
 		return
 	}
-	context.allocator = virtual.arena_allocator(&s.arena)
+	context.allocator = virtual.arena_allocator(s.arena)
 	tree^ = {rig = rig, anatomy = a, hands = hands, nodes = make([]Rigger_Node, count + 1), rows = make([]int, count), reveal = true}
 	nodes := tree.nodes
 	if rig == nil {

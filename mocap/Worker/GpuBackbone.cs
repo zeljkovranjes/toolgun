@@ -34,7 +34,7 @@ public sealed class GpuBackbone : IDisposable
             if(probed)return chosen;probed=true;
             if(string.Equals(Environment.GetEnvironmentVariable("HUMANOID_MOCAP_DEVICE"),"cpu",StringComparison.OrdinalIgnoreCase))return null;
 #if MOCAP_CUDA
-            int.TryParse(Environment.GetEnvironmentVariable("HUMANOID_MOCAP_ADAPTER"),out var index);
+            if(CudaRuntime.Adapter is not { } index)return null;
             return chosen=(index,$"CUDA:{index}");
 #else
             if(!OperatingSystem.IsWindows())return null;

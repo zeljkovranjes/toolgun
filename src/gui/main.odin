@@ -9,6 +9,7 @@ import "core:strings"
 import sdl "vendor:sdl3"
 
 import "../adapters"
+import "../domain"
 import "../usecases"
 import clay "../vendor/clay"
 
@@ -29,17 +30,15 @@ main :: proc() {
 			return
 		}
 	}
-	// The window lives until it closes; what it keeps goes in one arena that the
-	// exit frees. Each frame's scratch goes to the temporary allocator.
+	// The launcher and shared services live for the session. Each tool gets
+	// its own arena; frame scratch goes to the temporary allocator.
+	domain.rig_cpu_count = os.get_processor_core_count()
 	arena: virtual.Arena
 	if virtual.arena_init_growing(&arena) == nil {
 		context.allocator = virtual.arena_allocator(&arena)
 	}
 	for &w, kind in windows {
-		w.kind = kind
-		w.pointer = {-1, -1}
-		w.graphite = kind == .Rigger || kind == .Retarget
-		w.ctx = context
+		window_init(&w, kind)
 	}
 	ui = &windows[.Main]
 	shot_parse(os.args[1:])
@@ -151,6 +150,14 @@ any_window_open :: proc() -> bool {
 	return false
 }
 
+@(private = "file")
+window_init :: proc(w: ^Ui, kind: Window) {
+	w^ = {kind = kind, pointer = {-1, -1}, graphite = kind == .Rigger || kind == .Retarget, ctx = context}
+	if kind != .Main {
+		w.ctx.allocator = virtual.arena_allocator(&w.arena)
+	}
+}
+
 launcher_open :: proc() -> bool {
 	return window_open(.Main, "toolgun", {shot.width, shot.height}, {720, 480})
 }
@@ -211,13 +218,14 @@ window_open :: proc(kind: Window, title: cstring, size, minimum: [2]i32) -> bool
 	return true
 }
 
-// Only the addressed window releases its renderer. Keep the session state
-// so the launcher or a tool can be opened again from another window.
+// Both close paths run outside Clay layout. Retire only this tool's work
+// and release its textures before destroying their renderer.
 window_close :: proc(kind: Window) {
 	w := &windows[kind]
 	if w.window == nil {
 		return
 	}
+	context = w.ctx
 	switch kind {
 	case .Main:
 	case .Retarget:
@@ -258,14 +266,21 @@ window_close :: proc(kind: Window) {
 	sdl.DestroyRenderer(w.renderer)
 	sdl.DestroyWindow(w.window)
 	w.window, w.renderer, w.id = nil, nil, 0
+	if kind != .Main {
+		if clay.GetCurrentContext() == w.clay {
+			clay.SetCurrentContext(windows[.Main].clay)
+		}
+		context = windows[.Main].ctx
+		virtual.arena_destroy(&w.arena)
+		window_init(w, kind)
+		windows[.Main].again = true
+		return
+	}
 	w.down, w.pressed, w.released, w.dragging, w.focus = false, false, false, false, 0
 	w.scrubbing, w.work.editing, w.work.dock_dragging = 0, 0, false
 	w.pointer, w.wheel = {-1, -1}, {}
 	clear(&w.keys)
 	strings.builder_reset(&w.typed)
-	if kind != .Main {
-		windows[.Main].again = true
-	}
 }
 
 // The window an event is for. Shot input carries no window: it goes to the
@@ -323,6 +338,7 @@ handle_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
 	if w == nil || w.window == nil {
 		return true
 	}
+	context = w.ctx
 	w.dirty = true
 	#partial switch event.type {
 	case .WINDOW_CLOSE_REQUESTED:
@@ -344,6 +360,10 @@ handle_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
 	case .MOUSE_WHEEL:
 		w.wheel += {event.wheel.x, event.wheel.y}
 	case .KEY_DOWN:
+		if w.kind != .Main && event.key.key == sdl.K_W && mods_match(event.key.mod, CTRL) {
+			window_close(w.kind)
+			return true
+		}
 		append(&w.keys, Key{key = event.key.key, mod = event.key.mod})
 	case .TEXT_INPUT:
 		strings.write_string(&w.typed, string(event.text.text))
@@ -410,6 +430,7 @@ measure_window :: proc(w: ^Ui) {
 @(private = "file")
 window_frame :: proc(w: ^Ui) {
 	ui = w
+	context = w.ctx
 	now := sdl.GetTicks()
 	delta := f32(now - w.last_frame) / 1000
 	w.last_frame = now
@@ -428,10 +449,6 @@ window_frame :: proc(w: ^Ui) {
 	focus_frame_end()
 	if !w.down {
 		w.scrubbing = 0
-	}
-	// A frame can close its own window.
-	if w.window == nil {
-		return
 	}
 
 	// A text field takes text input only while it has the focus.

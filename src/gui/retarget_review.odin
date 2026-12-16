@@ -12,7 +12,7 @@ import "../usecases"
 import clay "../vendor/clay"
 
 // The inspector keeps disclosure state independent of either file's lifetime.
-@(private = "file")
+@(private)
 review: struct {
 	pose, presets, roles, trunk, limbs, pipeline, reach, variants: bool,
 	steps: [7]bool,

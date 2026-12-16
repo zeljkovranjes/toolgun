@@ -32,8 +32,12 @@ Usage:
   toolgun rig FILE --profile citizen|human-male|human-female [--fingers L,R]
                           [--centerline X] [--point ROLE=X,Y,Z ...] [--pose auto|t|a1|a2|relaxed]
                           [--hand-prior] [--to FILE.vmdl|.fbx|.gltf|.glb|.obj ...] [--engine DIR]
-                          [--json] [--timing] [--exact] [--ragdoll|--no-ragdoll] [--allow-deformation-errors]
+                          [--json] [--timing] [--exact] [--ragdoll|--no-ragdoll] [--allow-deformation-errors] [--meshopt] [--match-height]
   toolgun mocap install [--models DIR]
+  toolgun mocap weights [--models DIR]
+  toolgun mocap status       Show the detected capture backend without downloading
+  toolgun mocap cuda         Install the optional NVIDIA runtime for this Linux user
+  toolgun mocap ffmpeg       Prepare the local video decoder before opening a video
   toolgun mocap VIDEO|FILE.hmotion --to NEW.fbx [--models DIR] [--smooth 0..1]
       [--start SECONDS] [--end SECONDS] [--camera auto|still|moving|raw]
   toolgun retarget map FILE [--preset NAME] [--target FILE] [--engine DIR] [--json]
@@ -54,7 +58,7 @@ Usage:
   toolgun retarget mirror VMDL_OR_FILE --clip NAME [--as NAME]
                           (--to NEW.vmdl | --append VMDL) [--engine DIR] [--dry-run]
   toolgun retarget convert FILE[:CLIP,...] (--target VMDL --to NEW.vmdl | --append VMDL)
-                          [--preset NAME] [--target-preset NAME] [--passes LIST]
+                          [--preset NAME] [--target-preset NAME] [--passes LIST] [--penetration legacy|guard]
                           [--reference auto|t|a|rest] [--proportion-trick on|off|source]
                           [--proportion-trick-source] [--additive first|rest|CLIP:FRAME] [--mirror]
                           [--natural LIST|none] [--twist MODE]

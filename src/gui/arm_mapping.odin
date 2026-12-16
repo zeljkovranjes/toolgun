@@ -68,12 +68,18 @@ Mapping_Popup :: struct {
 @(private = "file")
 popup: Mapping_Popup
 
+arm_mapping_release :: proc() {
+	job_drop(&popup.saving)
+	virtual.arena_destroy(&popup.arena)
+	popup = {}
+}
+
 arm_mapping_shown :: proc() -> bool {
 	return popup.open
 }
 
 arm_mapping_busy :: proc() -> bool {
-	return jobs_collect(popup.saving)
+	return jobs_busy(popup.saving)
 }
 
 @(private = "file")
@@ -234,7 +240,13 @@ popup_save :: proc() {
 	allocator := job_allocator(job)
 	job.arm.rig = rig
 	job.arm.palms = palms
-	// The mapping in the job's memory: the popup's arena changes under it.
+	// Bone names become indices, but extra slot names are kept as strings.
+	// They must outlive edits to the popup and even the window itself.
+	for h in hands {
+		for &d in h.digits {
+			d.extra_slot = job_text(job, d.extra_slot)
+		}
+	}
 	job.arm.mapping, _ = usecases.arm_mapping_from_names(rig, hands, allocator)
 	popup.saved, popup.save_error = "", ""
 	reads := popup.file < 0 ? app.arm.target : app.arm.files[popup.file].job
