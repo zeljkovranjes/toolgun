@@ -150,9 +150,8 @@ rig_export_vmdl :: proc(mesh_path: string, character: ^Rig_Character, rig: ^Rig_
 			buffer: [24]byte
 			name = strings.concatenate({"rigged_part_", strconv.write_int(buffer[:], i64(index), 10)}, context.temp_allocator)
 		}
-		part_names[index], _ = unique_name(name, part_names[:index], context.temp_allocator)
 		out := model.Mesh {
-			name      = part_names[index],
+			name      = name,
 			positions = make([][3]f32, count, context.temp_allocator),
 			normals   = make([][3]f32, count, context.temp_allocator),
 			uvs       = make([][2]f32, count, context.temp_allocator),
@@ -222,6 +221,13 @@ rig_export_vmdl :: proc(mesh_path: string, character: ^Rig_Character, rig: ^Rig_
 		source[i] = {from = m.name, to = materials[i]}
 	}
 	slots, unassigned, remaps := model_material_slots(meshes, source, context.temp_allocator)
+	// Material fallbacks use the original mesh names. Only then make the DMX
+	// nodes and ModelDoc filters agree, resolving collisions after conversion.
+	for &mesh, i in meshes {
+		node := vmdl.compiled_node_name(mesh.name, context.temp_allocator)
+		part_names[i], _ = unique_name(node, part_names[:i], context.temp_allocator)
+		mesh.name = part_names[i]
+	}
 	doc, error = rig_model_doc(mesh_path, rig, part_names, remaps, allocator)
 	if error != "" {
 		return nil, "", error

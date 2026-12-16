@@ -494,7 +494,7 @@ lod_write_new :: proc(s: Services, session: Lod_Session, result: Lod_Result, req
 		file := join({folder, strings.concatenate({name, ".dmx"}, context.temp_allocator)})
 		append(&level_files, file)
 		append(&files, Output_File{path = file, kind = .Mesh, note = fmt.aprintf("LOD%d, %d triangles", i + 1, l.triangles)})
-		append(&add, vmdl.Lod_New_File{name = name, filename = sbox_path({prefix, strings.concatenate({name, ".dmx"}, context.temp_allocator)}), from = {scale = 1}})
+		append(&add, vmdl.Lod_New_File{name = vmdl.compiled_node_name(name), filename = sbox_path({prefix, strings.concatenate({name, ".dmx"}, context.temp_allocator)}), from = {scale = 1}})
 	}
 	written = {model_file = out, files = files[:], notes = notes[:]}
 	if request.dry_run {
