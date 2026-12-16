@@ -1,7 +1,5 @@
 # Toolgun
 
-![Toolgun home screen with the project drop zone, New project and Open project](docs/images/home.jpg)
-
 Toolgun is a desktop toolkit for [s&box](https://sbox.game/). Rig characters, retarget animations, and prepare assets without opening the editor. Use the command line to check projects and automate batch conversions.
 
 - [Download for Windows, Linux, or macOS](https://github.com/zeljkovranjes/toolgun/releases/latest)
