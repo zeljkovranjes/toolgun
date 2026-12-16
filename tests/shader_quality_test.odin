@@ -161,13 +161,70 @@ shader_quality_tiers_a_slang_surface :: proc(t: ^testing.T) {
 	out, _ := sq.generate(&p, &a, plan, []bool{true}, []string{""})
 	testing.expect_value(t, len(out), 1)
 	text := out[0].text
-	testing.expect(t, strings.contains(text, "public struct RockLayersTiered : ISurface\n{\n\t// toolgun shader quality"), "the tier opens the surface, named apart from the original's")
+	testing.expect(t, strings.index(text, "Specialized] int RockLayersQuality") < strings.index(text, "public struct RockLayersTiered : ISurface"), "bind the tier outside the renamed surface")
 	testing.expect(t, strings.contains(text, "[Attribute( \"RockLayersQuality\" ), Specialized] int RockLayersQuality = 3;"), "the tier is a specialization constant, High by default")
 	testing.expect_value(t, strings.count(text, "float4 TexTriplanar_Color_Dominant( in MaterialTexture2D tTex,"), 1)
 	testing.expect(t, strings.index(text, "float4 TexTriplanar_Color_Dominant(") > strings.index(text, "float4 TexTriplanar_Color("), "the twin follows the helper")
-	testing.expect(t, strings.contains(text, "ROCK_LAYERS_PICK( TexTriplanar_Color_Dominant( g_tRock, g_sSampler0, ( i.WorldPosition ) / 39.3701, normalize( i.WorldNormal.xyz ) ), TexTriplanar_Color( g_tRock,"), "the lowest tier reads the dominant axis only")
-	testing.expect(t, strings.contains(text, "ROCK_LAYERS_PICK( ValueNoise( ( i.TexCoord.xy ) * ( 6 ) ), VoronoiNoise("), "the lowest tier's noise is value noise")
+	testing.expect(t, strings.contains(text, "RockLayersQuality <= 0 ? ( TexTriplanar_Color_Dominant( g_tRock, g_sSampler0,"), "the lowest tier reads the dominant axis only")
+	testing.expect(t, strings.contains(text, "RockLayersQuality <= 0 ? ( ValueNoise( ( i.TexCoord.xy ) * ( 6 ) )"), "the lowest tier's noise is value noise")
 	testing.expect(t, !strings.contains(text, "DynamicCombo"), "a surface has no dynamic combo")
+}
+
+@(test)
+shader_quality_typed_slang :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	root := temp_folder(t)
+	defer os.remove_all(root)
+	put_file(t, join(root, "sample.sbproj"), "{}")
+	s := adapters.os_services()
+	post := `// import sbox.compute.v1;
+import sbox.post.v1;
+static const int Taps = 8;
+public struct Soft : IPostProcess {
+	public float4 Shade(PostInput i) {
+		float3 c = 0;
+		[unroll] for (int k = 0; k < Taps; ++k) c += i.SceneColor(i.Uv + float2(0.001 * k, 0));
+		return float4(c / Taps, 1);
+	}
+}`
+	path := join(root, "Assets", "soft.shader")
+	put_file(t, path, post)
+	q, issue := usecases.shader_quality(s, {path = path, mode = sq.Mode.Combo, write = true})
+	testing.expect_value(t, issue, "")
+	testing.expect_value(t, q.analysis.kind, sq.Shader_Kind.Post_Process)
+	testing.expect_value(t, q.costs[.High].taps, 8)
+	testing.expect(t, q.costs[.Lowest].taps < 8, "low tier reduces PostInput scene reads")
+	result := read_text(join(root, "Assets", "soft_quality.shader"))
+	testing.expect(t, strings.contains(result, "Specialized] int SoftQuality = 3;") && strings.count(result, "SoftQuality <= 0") == 2, "bound and divisor use the same specialized tier")
+	testing.expect(t, !strings.contains(result, "#define") && !strings.contains(result, "DynamicCombo") && !strings.contains(result, "[unroll]"), "no forbidden VFX constructs or fixed unroll")
+	testing.expect(t, strings.contains(read_text(join(root, "Code", "ShaderQuality", "SoftEffect.cs")), "SoftQuality.Apply( Attributes )"), "the effect uses the frame and applies the tier")
+	testing.expect_value(t, read_text(path), post)
+
+	cases := [?]struct{file, source: string}{
+		{"display.shader", `import sbox.pass.v1;
+[shader("pixel")] float4 MainPs(UiInput i) : SV_Target0 {
+	float x = 1;
+	for (int j = 0; j < 12; ++j) x = sin(x);
+	return float4(x,0,0,1);
+}`},
+		{"tile.shader", `import sbox.compute.v1;
+RWTexture2D<float> Result;
+[numthreads(8,8,1)] [shader("compute")] void MainCs(uint3 id : SV_DispatchThreadID) {
+	float x = id.x;
+	for (int j = 0; j < 12; ++j) x = sin(x);
+	Result[id.xy] = x;
+}`},
+	}
+	for c in cases {
+		input := join(root, "Assets", c.file)
+		put_file(t, input, c.source)
+		module, error := usecases.shader_quality(s, {path = input, write = true})
+		testing.expect_value(t, error, "")
+		testing.expect_value(t, module.plan.mode, sq.Mode.Attribute)
+		tiered := read_text(module.output)
+		testing.expect_value(t, module.costs[.High].iterations, 12)
+		testing.expect(t, strings.contains(tiered, "Quality <= 0 ? ( 3 )") && !strings.contains(tiered, "#define"), fmt.tprintf("expected native tier selection in %s: %s", module.output, tiered))
+	}
 }
 
 // The tokenizer keeps VFX ranges, joins continued directives and leaves

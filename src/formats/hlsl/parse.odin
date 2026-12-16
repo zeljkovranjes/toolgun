@@ -3,7 +3,17 @@ package hlsl
 import "core:strings"
 
 // The VFX wrapper's sections.
-SECTION_NAMES := [?]string{"HEADER", "FEATURES", "MODES", "COMMON", "VS", "PS", "GS", "HS", "DS", "CS", "RTX"}
+SECTION_NAMES := [?]string{"HEADER", "FEATURES", "MODES", "COMMON", "VS", "PS", "GS", "HS", "DS", "CS", "RTX", "PS_RTX", "PS_RENDER_STATE"}
+
+Slang_Kind :: enum {
+	None,
+	Library,
+	Surface,
+	Post,
+	Pass,
+	Compute,
+	Standalone,
+}
 
 Section :: struct {
 	name:        string,
@@ -134,9 +144,9 @@ Include :: struct {
 Unit :: struct {
 	path, source: string,
 	tokens:       []Token,
-	// Has VFX sections; a Slang module starts with import.
 	vfx:          bool,
-	slang_module: bool,
+	slang:        Slang_Kind,
+	slang_header: int, // End of the contract import or engine pass header.
 	sections:     [dynamic]Section,
 	combos:       [dynamic]Combo,
 	defines:      [dynamic]Define,
@@ -167,13 +177,52 @@ parse :: proc(source, path: string, allocator := context.allocator) -> (u: Unit)
 			scan(&u, s.first, s.last, s.name)
 		}
 	}
-	for t in u.tokens {
-		if t.kind == .Identifier {
-			u.slang_module = t.text == "import"
-			break
-		}
+	if !u.vfx {
+		parse_slang(&u)
 	}
 	return
+}
+
+// A .shader can be a legacy wrapper or a Slang module. An unrelated import
+// before the contract does not change which syntax the compiler expects.
+@(private)
+parse_slang :: proc(u: ^Unit) {
+	ts := u.tokens
+	for t, i in ts {
+		if t.text != "import" {
+			continue
+		}
+		u.slang = .Library
+		if i + 6 >= len(ts) || ts[i + 1].text != "sbox" || ts[i + 2].text != "." ||
+		   ts[i + 4].text != "." || ts[i + 5].text != "v1" || ts[i + 6].text != ";" {
+			continue
+		}
+		switch ts[i + 3].text {
+		case "surface":
+			u.slang = .Surface
+		case "post":
+			u.slang = .Post
+		case "pass":
+			u.slang = .Pass
+		case "compute":
+			u.slang = .Compute
+		case:
+			continue
+		}
+		u.slang_header = ts[i + 6].start + 1
+		return
+	}
+	for inc in u.includes {
+		if inc.path == "sbox/pass.slangh" {
+			for t in ts {
+				if t.kind == .Directive && t.line == inc.line {
+					u.slang = .Standalone
+					u.slang_header = t.start + len(t.text)
+					return
+				}
+			}
+		}
+	}
 }
 
 // The section a token is in, or "".

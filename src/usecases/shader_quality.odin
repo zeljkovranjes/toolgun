@@ -1,4 +1,4 @@
-// Shader quality: reads a shader (.shader in the VFX wrapper, or a Shader
+// Shader quality: reads a shader (Slang, legacy VFX, or a Shader
 // Graph and the .shader it compiles to) with its includes, finds what makes
 // it expensive, and writes it again with quality tiers the video settings
 // pick (the sbox.game tutorial "Writing shaders that respond to Quality
@@ -96,9 +96,9 @@ shader_quality :: proc(s: Services, request: Shader_Quality_Request, allocator :
 			q.plan.mode = .Attribute
 			return q, ""
 		}
-	case ".shader", ".hlsl", ".fxc", ".slang":
+	case ".shader", ".hlsl", ".fxc", ".slang", ".slangh":
 	case:
-		return q, fmt.aprintf("%s is not a shader: toolgun reads .shader (HLSL in the VFX wrapper), .hlsl and Shader Graph .shdrgrph files", filepath.base(path))
+		return q, fmt.aprintf("%s is not a shader: choose a Slang or VFX .shader, .slang, .slangh, .hlsl or Shader Graph file", filepath.base(path))
 	}
 	q.project = request.project
 	if q.project == "" {
@@ -138,11 +138,9 @@ shader_quality :: proc(s: Services, request: Shader_Quality_Request, allocator :
 	if m, ok := request.mode.?; ok {
 		q.plan.mode = m
 	}
-	// A Slang surface (Shader Graph's) has no dynamic combos: its tier is an
-	// attribute that is a specialization constant.
-	if sq.is_surface(&q.program.units[0]) && q.plan.mode != .Attribute {
+	if sq.specialized(&q.program.units[0]) && q.plan.mode != .Attribute {
 		if request.mode != nil {
-			append(&q.notes, fmt.aprintf("%s is a Slang surface: it has no dynamic combos, so its tier is an attribute (a specialization constant) and not a combo.", filepath.base(q.shader)))
+			append(&q.notes, fmt.aprintf("%s uses Slang: its tier is a specialized attribute, not a dynamic combo.", filepath.base(q.shader)))
 		}
 		q.plan.mode = .Attribute
 	}
@@ -195,8 +193,8 @@ shader_quality :: proc(s: Services, request: Shader_Quality_Request, allocator :
 		append(&q.notes, "Nothing in the shader changes by tier, so nothing was written.")
 		return q, ""
 	}
-	if !q.program.units[0].vfx && !sq.is_surface(&q.program.units[0]) {
-		return q, fmt.aprintf("%s is neither in the VFX wrapper (FEATURES, MODES, COMMON, VS, PS) nor a Slang surface (a struct of ISurface, as Shader Graph writes): toolgun writes tiers only into those", filepath.base(q.shader))
+	if !q.program.units[0].vfx && !sq.specialized(&q.program.units[0]) {
+		return q, fmt.aprintf("%s: open a Slang surface, post-process, graphics pass, compute shader or legacy VFX shader to write tiers", filepath.base(q.shader))
 	}
 	if e := write_outputs(s, &q, request); e != "" {
 		return q, e
@@ -629,6 +627,13 @@ write_outputs :: proc(s: Services, q: ^Shader_Quality, request: Shader_Quality_R
 @(private = "file")
 reads_frame :: proc(program: ^sq.Program) -> bool {
 	for u in program.units {
+		if u.slang == .Post {
+			for call in u.calls {
+				if call.object != "" && (call.name == "Scene" || call.name == "SceneColor") {
+					return true
+				}
+			}
+		}
 		for a in u.attributes {
 			if a.key == "ColorBuffer" {
 				return true

@@ -261,8 +261,8 @@ analyse :: proc(program: ^Program, allocator := context.allocator) -> (a: Analys
 	if len(program.missing) > 0 {
 		append(&a.notes, fmt.aprintf("Not found, so not counted: %s.", strings.join(program.missing[:], ", ", context.temp_allocator)))
 	}
-	if main.slang_module && !is_surface(main) {
-		append(&a.notes, "This is a Slang module (import sbox.…) but not a surface (a struct of ISurface): toolgun reads it but writes tiers only into VFX shaders and Slang surfaces.")
+	if main.slang != .None && !specialized(main) {
+		append(&a.notes, "This Slang file has no supported shader entry. Open its .shader rather than an imported library to write tiers.")
 	}
 	return
 }
@@ -270,7 +270,7 @@ analyse :: proc(program: ^Program, allocator := context.allocator) -> (a: Analys
 // Whether a unit is a Slang surface: a module with a struct of ISurface, as
 // Shader Graph writes beside a graph.
 is_surface :: proc(u: ^hlsl.Unit) -> bool {
-	if !u.slang_module {
+	if u.slang != .Surface {
 		return false
 	}
 	for t, i in u.tokens {
@@ -281,8 +281,26 @@ is_surface :: proc(u: ^hlsl.Unit) -> bool {
 	return false
 }
 
+// Typed modules bind draw attributes rather than VFX combos.
+specialized :: proc(u: ^hlsl.Unit) -> bool {
+	return u.slang == .Post || u.slang == .Compute || u.slang == .Pass || u.slang == .Standalone || is_surface(u)
+}
+
 // The kind of shader, from its sections, attributes and file name.
 shader_kind :: proc(u: ^hlsl.Unit) -> Shader_Kind {
+	if u.slang == .Post {
+		return .Post_Process
+	}
+	if u.slang == .Compute {
+		return .Compute
+	}
+	if u.slang == .Standalone {
+		for f in u.functions {
+			if f.name == "MainCs" {
+				return .Compute
+			}
+		}
+	}
 	lower := strings.to_lower(u.path, context.temp_allocator)
 	name := lower[strings.last_index_byte(lower, '/') + 1:]
 	has_ps, has_cs := false, false
@@ -967,8 +985,16 @@ body_cost :: proc(ctx: ^Context, ui, fi, from, to, parent: int) -> (c: Cost) {
 		if call.function != fi || call.loop != parent {
 			continue
 		}
-		c.taps += reads_of(call.name)
-		if reads_of(call.name) == 0 && call.object == "" {
+		if u.slang == .Post && call.object != "" {
+			switch call.name {
+			case "SceneColor", "Scene", "Depth", "WorldPosition":
+				c.taps += 1
+				continue
+			}
+		}
+		reads := reads_of(call.name)
+		c.taps += reads
+		if reads == 0 && call.object == "" {
 			c = add_cost(c, function_cost(ctx, call.name, call.qualifier, fi >= 0 ? u.functions[fi].owner : ""))
 		}
 	}
