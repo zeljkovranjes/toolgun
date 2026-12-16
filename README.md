@@ -28,15 +28,13 @@ Toolgun is a desktop toolkit for [s&box](https://sbox.game/). Rig characters, re
 
 ## Getting started
 
-Extract the release archive and run `toolgun-gui`. Drop a project folder or `.sbproj` onto the launcher, or open **Rigger** or **Retargeter** directly. Use **Smart Port** to transfer an animation setup to a different character.
+[Download Toolgun](https://github.com/zeljkovranjes/toolgun/releases/latest), extract the archive and run `toolgun-gui`.
 
-Rigger automatically fine-tunes body weights around shoulders, elbows, hips and knees to reduce pinching and stretching during movement. It keeps the original fit if the adjusted weights fail validation. `--exact` skips this step.
+Drop a project folder or `.sbproj` onto the launcher, or open a tool directly:
 
-To keep an FBX's existing weights, choose **Rigger → File → Open original in Retargeter**. To save a newly generated rig despite visible stretching or skin following the wrong joint, check **Save → Ignore deformation errors**. Invalid weights and non-finite values still block export.
-
-**Rigger → Save → Optimize mesh** (`toolgun rig … --meshopt`) uses [meshoptimizer](https://github.com/zeux/meshoptimizer) to reorder exported triangles and vertices for better GPU reuse. It does not reduce the triangle count or change skin weights. Leave it off if another tool relies on the original vertex order.
-
-**Match profile height** (`--match-height`) scales the exported mesh and skeleton together to the height of the selected Citizen, Human Male or Human Female reference. It can shrink or enlarge a character. Leave it off to keep the original size.
+- **Rigger** — add a skeleton and skin weights to a character.
+- **Retargeter → Smart Port** — transfer animations to another character.
+- **Retargeter → Mocap** — turn a video into an animation.
 
 <details>
 <summary>Command line and building from source</summary>
@@ -55,21 +53,14 @@ build/toolgun project check ./my_cool_game
 <details>
 <summary>Third-person motion capture</summary>
 
-In **Retargeter → Mocap**, choose an MP4 or MOV showing one person. Toolgun uses FFmpeg on your `PATH` or downloads a [verified local copy](https://github.com/eugeneware/ffmpeg-static/releases/tag/b6.1.1) on first video use (up to 30 MB). Run `toolgun mocap ffmpeg` to prepare it before going offline. **Download / verify models** downloads about 5.7 GB, checks SHA-256 hashes, and resumes interrupted downloads. Set `HUMANOID_MOCAP_MODELS` to reuse an existing model directory. Your video stays on your machine.
+1. Open **Retargeter → Mocap** and choose an MP4 or MOV showing one person.
+2. On first use, click **Download / verify models** (5.7 GB). Toolgun installs FFmpeg if needed.
+3. Press **I** to mark the start and **O** to mark the end.
+4. Choose an output folder and click **Export FBX**. Keep the `.hmotion` file to edit the clip later.
 
-Scrub the timeline and press **I** and **O** to set the range (up to 1,800 frames). Choose an output folder and **Export FBX**. This saves an animation-only FBX and an editable `.hmotion`; no target model is required. Import the FBX at scale 1 in ModelDoc. Drop the saved `.hmotion` into Mocap to trim or adjust stabilization without processing the video again. Zero disables cleanup.
+To preview it on a character, click **Send to VMDL**, choose a model in your project's `Assets` folder, then click **Play on model**.
 
-To add the animation to a character, choose **Send to VMDL** and select a model inside your project's `Assets` folder. Toolgun backs up the model, adds the exported animation and checks it can read the sequence. Choose **Play on model** to preview it.
-
-**Download / verify prepared weights** (`toolgun mocap weights`) optionally downloads precomputed tensors from [Toolgun's CDN](https://cdn.chomnr.com/toolgun/mocap/). The download is about 34 MB, or 1.3 GB with Radeon OpenCL. These files supplement the original models, not replace them. Without them, Toolgun computes the same transformations locally. Capture never downloads model weights.
-
-Windows supports DirectML. Linux can use a discrete Radeon with OpenCL. On Linux x64 with a compatible NVIDIA driver, Mocap detects CUDA 12 and cuDNN 9 or offers **Download and enable CUDA** (`toolgun mocap cuda`). This optional 1.7 GB download installs NVIDIA libraries for your user only. **Not now** skips the download; capture still works on CPU. Allow extra disk space for GPU graphs. On Apple silicon, capture requires macOS 15 or later and uses Metal Performance Shaders for parts of the vision models, with CPU fallback.
-
-```sh
-./build.sh mocap
-toolgun mocap install
-toolgun mocap take.mp4 --start 0 --end 5 --smooth 0.8 --to walk.fbx
-```
+Your video stays on your computer. Mac capture requires Apple silicon and macOS 15 or later.
 
 </details>
 
