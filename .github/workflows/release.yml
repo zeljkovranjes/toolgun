@@ -204,7 +204,8 @@ jobs:
           echo 0.0.2 >"$stage/$next/VERSION"
           cp "$stage/$next/toolgun-update$exe" "$stage/"
           if [ "$RUNNER_OS" = Windows ]; then
-            bash -c '"$0" "$(cat /proc/$$/winpid)" "$1" &' "$stage/toolgun-update$exe" "$next"
+            # The updater takes a Windows process ID, which a Git Bash shell does not have to hand.
+            powershell -NoProfile -Command "Start-Process -NoNewWindow -FilePath '$(cygpath -w "$stage/toolgun-update$exe")' -ArgumentList \$PID,'$next'"
           else
             sh -c '"$0" $$ "$1" &' "$stage/toolgun-update$exe" "$next"
           fi
