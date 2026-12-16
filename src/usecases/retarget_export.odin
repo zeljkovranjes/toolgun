@@ -106,7 +106,7 @@ retarget_export :: proc(s: Services, source_path, vmdl_path: string, options: Ex
 	if !strings.has_suffix(strings.to_lower(out, context.temp_allocator), ".vmdl") {
 		return {}, fmt.aprintf("%s: the model to write must be a .vmdl", filepath.base(out))
 	}
-	if reason := protected(s, out, engine_path); reason != "" {
+	if reason := retarget_write_problem(s, out, engine_path); reason != "" {
 		return {}, reason
 	}
 	if s.files.kind(out) != .Missing {
@@ -443,7 +443,7 @@ Finished_Clip :: struct {
 retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request, engine_path := "", allocator := context.allocator) -> (result: Export_Result, error: string) {
 	context.allocator = allocator
 	path := s.files.absolute_path(vmdl_path, allocator)
-	if reason := protected(s, path, engine_path); reason != "" {
+	if reason := retarget_write_problem(s, path, engine_path); reason != "" {
 		return {}, reason
 	}
 	if len(request.clips) == 0 {
@@ -553,7 +553,7 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 	folder := join({filepath.dir(path), folder_name})
 	graph_path, graph_skeleton := "", ""
 	skel_scale: f32 = 1
-	graphs := animation_graphs(s, &target, doc)
+	graphs: []Model_Graph
 	if request.graph_of != "" {
 		if graph_text, graph_read := s.files.read_file(request.graph_of, context.temp_allocator); graph_read {
 			if graph_doc, graph_doc_error := vmdl.read(string(graph_text), {load_prefab, &content}, context.temp_allocator); graph_doc_error == "" {
@@ -562,16 +562,18 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 			}
 		}
 	}
+	if len(graphs) == 0 {
+		graphs = animation_graphs(s, &target, doc)
+	}
 	for candidate in graphs {
-		graph_data, ok := s.files.read_file(candidate, context.temp_allocator)
-		if !ok {
+		graph := candidate.graph
+		if graph.skeleton == "" {
 			continue
 		}
-		graph, graph_error := vmdl.read_graph(string(graph_data), context.temp_allocator)
-		if graph_error != "" || graph.skeleton == "" {
-			continue
+		if candidate.inherited && replacing == .Graph {
+			return {}, fmt.aprintf("%s belongs to the original model. Add the clip under a new name instead of replacing %s.", filepath.base(candidate.path), request.replace)
 		}
-		graph_path, graph_skeleton = candidate, graph.skeleton
+		graph_path, graph_skeleton = strings.clone(candidate.path), strings.clone(graph.skeleton)
 		if skel_file := resolve(s, target.roots, graph.skeleton); skel_file != "" {
 			if skel_data, skel_ok := s.files.read_file(skel_file, context.temp_allocator); skel_ok {
 				if skel, skel_error := vmdl.read_skeleton(string(skel_data), context.temp_allocator); skel_error == "" && skel.scale > 0 {
@@ -1326,13 +1328,45 @@ sbox_path :: proc(parts: []string, allocator := context.allocator) -> string {
 	return strings.to_string(b)
 }
 
+// ModelDoc registers the Assets-relative path, not the absolute filename.
+// A project copy at the stock path also shadows the original model's .meta.
+retarget_write_problem :: proc(s: Services, path, engine_path: string) -> string {
+	out := s.files.absolute_path(path, context.temp_allocator)
+	if reason := protected(s, out, engine_path); reason != "" {
+		return reason
+	}
+	if engine_path == "" {
+		return ""
+	}
+	allocator := context.allocator
+	context.allocator = context.temp_allocator
+	layout := output_layout(out)
+	if !strings.equal_fold(filepath.base(layout.root), "Assets") {
+		return ""
+	}
+	asset := sbox_path({layout.prefix, filepath.base(out)})
+	roots: [1 + len(ENGINE_ASSET_ADDONS)]string
+	roots[0] = join({engine_path, "core"})
+	for addon, i in ENGINE_ASSET_ADDONS {
+		roots[i + 1] = join({engine_path, "addons", addon, "Assets"})
+	}
+	for ext in ([?]string{"", "_c", ".meta"}) {
+		if resolve(s, roots[:], strings.concatenate({asset, ext})) != "" {
+			context.allocator = allocator
+			return fmt.aprintf("s&box already mounts %s. Choose New VMDL with a different folder or model name under your project's Assets, then Convert.", asset)
+		}
+	}
+	return ""
+}
+
 // Why a path may not be written: it lies in an s&box install, whose content
 // the engine owns.
 @(private)
 protected :: proc(s: Services, path, engine_path: string) -> string {
 	if engine_path != "" {
 		engine := s.files.absolute_path(engine_path, context.temp_allocator)
-		if strings.has_prefix(path, strings.concatenate({strings.trim_right(engine, "/\\"), "/"}, context.temp_allocator)) {
+		root := strings.trim_right(engine, "/\\")
+		if len(path) > len(root) && (path[len(root)] == '/' || path[len(root)] == '\\') && strings.equal_fold(path[:len(root)], root) {
 			return fmt.aprintf("%s lies in the s&box install, which toolgun never changes: copy it into your project first", path)
 		}
 	}

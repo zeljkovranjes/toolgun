@@ -323,15 +323,11 @@ retarget_starter_graph :: proc(s: Services, vmdl_path: string, items: []Batch_It
 	}
 	skeleton_scale: f32 = 1
 	for candidate in graphs {
-		data, ok := s.files.read_file(candidate, context.temp_allocator)
-		if !ok {
+		graph := candidate.graph
+		if graph.skeleton == "" {
 			continue
 		}
-		graph, graph_error := vmdl.read_graph(string(data), context.temp_allocator)
-		if graph_error != "" || graph.skeleton == "" {
-			continue
-		}
-		skeleton_path = graph.skeleton
+		skeleton_path = strings.clone(graph.skeleton)
 		if file := resolve(s, owner.roots, graph.skeleton); file != "" {
 			skeleton_id = meta_guid(s, file)
 			if skel_data, skel_ok := s.files.read_file(file, context.temp_allocator); skel_ok {

@@ -398,7 +398,7 @@ retarget_convert :: proc(s: Services, request: Convert_Request, engine_path := "
 		if !strings.has_suffix(strings.to_lower(out, context.temp_allocator), ".vmdl") {
 			return result, fmt.aprintf("%s: the model to write must be a .vmdl", filepath.base(out))
 		}
-		if reason := protected(s, out, engine_path); reason != "" {
+		if reason := retarget_write_problem(s, out, engine_path); reason != "" {
 			return result, reason
 		}
 		if s.files.kind(out) != .Missing {
@@ -612,7 +612,6 @@ name_clips :: proc(s: Services, from: Retarget_Rig, source: Retarget_Source, cli
 }
 
 // Two skeletons with the same bones, by name, in the same order.
-@(private)
 same_bones :: proc(a, b: domain.Skeleton) -> bool {
 	if len(a.bones) != len(b.bones) {
 		return false

@@ -956,16 +956,12 @@ open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: stri
 		append(&clip_sources, Clip_Source{file = file, take = a.take, start = a.start, end = a.end, scale = doc.scale, footsteps = a.footsteps, extracted = a.extract_motion.bone, additive = a.additive})
 	}
 	graph_skeleton := ""
-	for graph_path in animation_graphs(s, source, doc) {
-		data, ok := s.files.read_file(graph_path, context.temp_allocator)
-		if !ok {
+	for candidate in animation_graphs(s, source, doc) {
+		if candidate.error != "" {
+			append(notes, fmt.aprintf("%s: %s", filepath.base(candidate.path), candidate.error))
 			continue
 		}
-		graph, graph_error := vmdl.read_graph(string(data))
-		if graph_error != "" {
-			append(notes, fmt.aprintf("%s: %s", filepath.base(graph_path), graph_error))
-			continue
-		}
+		graph := candidate.graph
 		if graph_skeleton == "" {
 			graph_skeleton = graph.skeleton
 		}
@@ -1064,19 +1060,35 @@ keeps :: proc(render: vmdl.Render_Mesh, name: string) -> bool {
 	return render.exclude_by_default ? listed : !listed
 }
 
-// The AnimGraph2 graphs a model uses: the one it names, else the .ag files
-// beside it or in an animgraphs folder next to it whose model it is.
 @(private)
-animation_graphs :: proc(s: Services, source: ^Retarget_Source, doc: vmdl.Model) -> []string {
-	graphs := make([dynamic]string, context.temp_allocator)
+Model_Graph :: struct {
+	path:      string,
+	graph:     vmdl.Graph,
+	error:     string,
+	inherited: bool,
+}
+
+// Keep the parsed graph: a stock .ag is several MB and reading its owner
+// already visits the whole graph.
+@(private)
+animation_graphs :: proc(s: Services, source: ^Retarget_Source, doc: vmdl.Model) -> []Model_Graph {
+	context.allocator = context.temp_allocator
+	open :: proc(s: Services, path: string) -> (result: Model_Graph) {
+		if data, ok := s.files.read_file(path, context.temp_allocator); ok {
+			result.path = path
+			result.graph, result.error = vmdl.read_graph(string(data), context.temp_allocator)
+		}
+		return
+	}
+	graphs := make([dynamic]Model_Graph)
 	if doc.animation_graph != "" {
 		if file := resolve(s, source.roots, doc.animation_graph); file != "" {
-			append(&graphs, file)
+			append(&graphs, open(s, file))
 		}
 		return graphs[:]
 	}
 	folder := filepath.dir(source.path)
-	model_name := strings.to_lower(base_name(source.path), context.temp_allocator)
+	model_name := base_name(source.path)
 	for candidate in ([?]string{folder, join({folder, "animgraphs"}, context.temp_allocator)}) {
 		entries, ok := s.files.list_directory(candidate, context.temp_allocator)
 		if !ok {
@@ -1086,17 +1098,44 @@ animation_graphs :: proc(s: Services, source: ^Retarget_Source, doc: vmdl.Model)
 			if e.kind != .File || !strings.has_suffix(strings.to_lower(e.name, context.temp_allocator), ".ag") {
 				continue
 			}
-			file := join({candidate, e.name}, context.temp_allocator)
-			data, read := s.files.read_file(file, context.temp_allocator)
-			if !read {
-				continue
-			}
-			graph, graph_error := vmdl.read_graph(string(data), context.temp_allocator)
-			if graph_error == "" && strings.has_suffix(strings.to_lower(graph.model, context.temp_allocator), model_name) {
+			file := open(s, join({candidate, e.name}))
+			if strings.equal_fold(base_name(file.graph.model), model_name) {
 				append(&graphs, file)
 			}
 		}
 	}
+
+	// A renamed Human copy still names its classic graph but no longer
+	// sits beside the matching .ag. Only inherit that graph for the same
+	// render meshes: a different model may reuse the classic graph.
+	if len(graphs) > 0 || len(doc.meshes) == 0 || !strings.equal_fold(filepath.ext(doc.anim_graph), ".vanmgrph") {
+		return graphs[:]
+	}
+	companion := strings.concatenate({doc.anim_graph[:len(doc.anim_graph) - len(".vanmgrph")], ".ag"})
+	path := resolve(s, source.roots, companion)
+	if path == "" {
+		return nil
+	}
+	file := open(s, path)
+	owner := resolve(s, source.roots, file.graph.model)
+	if owner == "" || file.graph.skeleton == "" {
+		return nil
+	}
+	data, ok := s.files.read_file(owner, context.temp_allocator)
+	if !ok {
+		return nil
+	}
+	original, error := vmdl.read(string(data), {load_prefab, &Content{s, source.roots}})
+	if error != "" || !strings.equal_fold(original.anim_graph, doc.anim_graph) || len(original.meshes) != len(doc.meshes) {
+		return nil
+	}
+	for mesh, i in original.meshes {
+		if !strings.equal_fold(mesh.filename, doc.meshes[i].filename) {
+			return nil
+		}
+	}
+	file.inherited = true
+	append(&graphs, file)
 	return graphs[:]
 }
 
