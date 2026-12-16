@@ -37,6 +37,10 @@ Retarget_Output :: enum {
 	Existing,
 }
 
+Clip_List :: enum {Source, Batch, Planned, Quality}
+
+CLIPS_PER_PAGE :: 10
+
 // A rig the window shows: the open file, the mapping as the user edits it, and
 // what follows from that mapping.
 Retarget_Rig :: struct {
@@ -82,6 +86,7 @@ Retarget_State :: struct {
 	// The install's armature chosen as target; -1 for a custom VMDL.
 	target_index: int,
 	output_mode:  Retarget_Output,
+	clip_pages:   [Clip_List]int,
 	output_folder: Field,
 	output_name:  Field,
 	// An existing VMDL clips are added to, and its clips.
@@ -639,6 +644,10 @@ rig_show :: proc(rig: ^Retarget_Rig, job: ^Job) {
 			}
 		}
 	}
+	if rig == &app.retarget.rigs[.Source] {
+		app.retarget.clip_pages[.Source] = max(0, rig.clip) / CLIPS_PER_PAGE
+		app.retarget.clip_pages[.Planned] = 0
+	}
 	app.retarget.selected_role, app.retarget.picker_role = -1, -1
 	view_build(&rig.view, &job.source)
 	rig_derive(rig)
@@ -1035,8 +1044,8 @@ source_panel :: proc() {
 					clips_pick(rig, source, false)
 				}
 			}
-			if len(source.clips) > PICK_ALL_UP_TO {
-				_ = field("retarget-clip-filter", &rig.clip_filter, "Filter clips")
+			if len(source.clips) > PICK_ALL_UP_TO && field("retarget-clip-filter", &rig.clip_filter, "Filter clips") {
+				s.clip_pages[.Source] = 0
 			}
 			clips_list(rig, source)
 		}
@@ -1112,6 +1121,31 @@ clips_pick :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source, on: bo
 	}
 }
 
+// Only the displayed range changes. Selection and conversion keep original indices.
+clip_page :: proc(list: Clip_List, count: int) -> (first, end: int) {
+	page := &app.retarget.clip_pages[list]
+	last := max(0, count - 1) / CLIPS_PER_PAGE
+	page^ = min(page^, last)
+	if last == 0 {
+		return 0, count
+	}
+	if row(SPACE_1) {
+		if button("retarget-page-prev", "Prev", enabled = page^ > 0, index = u32(list)) {
+			page^ -= 1
+			ui.again = true
+		}
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+		label(fmt.tprintf("Page %d / %d", page^ + 1, last + 1), ui.theme.text_muted, SIZE_SMALL, .Mono, .None)
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+		if button("retarget-page-next", "Next", enabled = page^ < last, index = u32(list)) {
+			page^ += 1
+			ui.again = true
+		}
+	}
+	first = page^ * CLIPS_PER_PAGE
+	return first, min(first + CLIPS_PER_PAGE, count)
+}
+
 // The clips of a file: ticked ones are retargeted, the selected one plays in
 // the preview; Edit… (or a double-click) opens one in the clip editor. Each
 // row shows what the editor made of it: its length kept and the clips a split
@@ -1122,9 +1156,6 @@ clips_list :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source) {
 	list_id := clay.ID("retarget-clips")
 	selected := max(rig.clip, 0)
 	indices, count, changed := mesh_list_keys(list_id, source.clips, &rig.clip_filter, &selected)
-	// Clay tracks every clip rectangle as a scroll container. Only the list
-	// scrolls; its visible rows elide text without allocating nested clips.
-	STRIDE :: 40
 	if changed {
 		rig_preview_clip(rig, selected)
 		at := selected
@@ -1136,24 +1167,19 @@ clips_list :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source) {
 				}
 			}
 		}
-		retarget_reveal_row(list_id, at, STRIDE)
+		app.retarget.clip_pages[.Source] = at / CLIPS_PER_PAGE
+	}
+	first, last := clip_page(.Source, count)
+	if count == 0 {
+		muted("No matching clips.", SIZE_SMALL)
+		return
 	}
 	loaded := rig_clip(rig)
 	if clay.UI(list_id)({
-		layout = {sizing = {grow(), clay.SizingFit({max = px(260)})}, layoutDirection = .TopToBottom},
+		layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom},
 		border = list_frame(ui.focus == list_id.id),
 		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 	}) {
-		first, height := 0, px(260)
-		if data := clay.GetScrollContainerData(list_id); data.found && data.scrollContainerDimensions.height > 0 {
-			height = data.scrollContainerDimensions.height
-			first = clamp(int(-data.scrollPosition.y / px(STRIDE)) - 1, 0, max(0, count - int(height / px(STRIDE)) - 2))
-		}
-		last := min(count, first + int(height / px(STRIDE)) + 4)
-		if first > 0 {
-			if clay.UI()({layout = {sizing = {grow(), fixed(f32(first) * STRIDE)}}}) {}
-		}
 		for at in first ..< last {
 			i := indices == nil ? at : indices[at]
 			clip := source.clips[i]
@@ -1172,12 +1198,12 @@ clips_list :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source) {
 				info.frames, info.fps = loaded.frames, loaded.fps
 			}
 			decl := list_row(id, i == rig.clip)
-			decl.layout.sizing.height = fixed(STRIDE)
+			decl.layout.sizing.height = fixed(CONTROL_HEIGHT + SPACE_1)
 			if clay.UI(id)(decl) {
 				_ = checkbox("retarget-clip-pick", &rig.picked[i], index = u32(i))
 				name_id := clay.ID("retarget-clip-name", u32(i))
-				if clay.UI(name_id)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
-					room := element_width(name_id)
+				if clay.UI(name_id)({layout = {sizing = {grow(), fit()}, childAlignment = {y = .Center}}}) {
+					room := max(0, element_width(name_id) - px(SPACE_2))
 					detail := edited_clip_text(i, info)
 					if markup := presenters.clip_markup_text(source.clip_sources[i]); markup != "" {
 						detail = fmt.tprintf("%s · %s", markup, detail)
@@ -1189,9 +1215,10 @@ clips_list :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source) {
 						}
 						detail = fmt.tprintf("%s · Split into %s", detail, strings.join(names, ", ", context.temp_allocator))
 					}
-					name := elide(clip.name, .Mono, pxu(SIZE_SMALL), room)
-					shown := elide(detail, .Regular, pxu(SIZE_SMALL), room)
+					name := elide(clip.name, .Mono, pxu(SIZE_SMALL), room * 0.6)
+					shown := elide(detail, .Regular, pxu(SIZE_SMALL), room - text_width(name, .Mono, pxu(SIZE_SMALL)))
 					label(name, t.text, SIZE_SMALL, .Mono, .None)
+					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 					label(shown, t.text_muted, SIZE_SMALL, .Regular, .None)
 					if (name != clip.name || shown != detail) && hovered(name_id) {
 						tooltip(fmt.tprintf("%s\n%s", clip.name, detail))
@@ -1201,9 +1228,6 @@ clips_list :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source) {
 					clip_editor_start(i)
 				}
 			}
-		}
-		if last < count {
-			if clay.UI()({layout = {sizing = {grow(), fixed(f32(count - last) * STRIDE)}}}) {}
 		}
 	}
 }
@@ -1419,7 +1443,11 @@ output_panel :: proc() {
 @(private = "file")
 planned_list :: proc(source: ^usecases.Retarget_Source, picked: []int, existing: []usecases.Clip_Info) {
 	t := ui.theme
-	for p, k in presenters.planned_names(source.clips, picked, source.path, existing) {
+	first, last := clip_page(.Planned, len(picked))
+	// Earlier names still participate in collision resolution on later pages.
+	names := presenters.planned_names(source.clips, picked[:last], source.path, existing)
+	for k in first ..< last {
+		p := names[k]
 		if row(SPACE_2) {
 			label(elide(p.name, .Mono, pxu(SIZE_SMALL), px(148)), t.text, SIZE_SMALL, .Mono, .None)
 			if p.renamed {
