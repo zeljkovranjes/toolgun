@@ -307,7 +307,7 @@ face_write :: proc(s: Services, target: ^Face_File, result: ^Face_Result, to: st
 	if write_error := write_materials(s, source, materials); write_error != "" {
 		return written, write_error
 	}
-	if !write_bytes(s, mesh_file, dmx.write_model(skeleton, meshes, materials.names, stem, allocator = context.temp_allocator)) {
+	if !write_bytes(s, mesh_file, dmx.write_model(skeleton, meshes, materials.names, stem, allocator = context.temp_allocator, unassigned = materials.unassigned)) {
 		return written, fmt.aprintf("cannot write %s", mesh_file)
 	}
 	frames := make([]vmdl.Morph_Frame, len(result.visemes), context.temp_allocator)

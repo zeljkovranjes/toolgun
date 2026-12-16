@@ -501,7 +501,7 @@ lod_write_new :: proc(s: Services, session: Lod_Session, result: Lod_Result, req
 		return
 	}
 	for l, i in result.levels {
-		data := dmx.write_model(skeleton, l.meshes, materials.names, filepath.stem(level_files[i]), allocator = context.temp_allocator)
+		data := dmx.write_model(skeleton, l.meshes, materials.names, filepath.stem(level_files[i]), allocator = context.temp_allocator, unassigned = materials.unassigned)
 		if !write_bytes(s, level_files[i], data) {
 			return written, fmt.aprintf("cannot write %s", level_files[i])
 		}

@@ -9,14 +9,53 @@ import "core:strings"
 import "../formats/dmx"
 import "../formats/kv3"
 import "../formats/model"
+import "../formats/vmdl"
 
 RIG_MODELDOC_HEADER :: "<!-- kv3 encoding:text:version{e21c7f3c-8a33-41c5-9977-a76d3a32aa0d} format:modeldoc30:version{8c2d7a91-9c42-4bf0-883a-5a3b1762d4f1} -->"
-RIG_DEFAULT_MATERIAL :: "materials/dev/gray_grid_8.vmat"
 
-// DmxExporter.PartName.
-rig_dmx_part_name :: proc(index: int, allocator := context.allocator) -> string {
-	buffer: [24]byte
-	return strings.concatenate({"rigged_part_", strconv.write_int(buffer[:], i64(index), 10)}, allocator)
+// ModelDoc matches the DMX input slot, not the mesh node or the destination
+// asset. Keep that identity even when several slots initially point to white.
+// Keep indices stable: LODs and other consumers share the source material
+// table, not necessarily the same parts or their order of first use.
+model_material_slots :: proc(meshes: []model.Mesh, source: []vmdl.Material_Remap, allocator := context.allocator) -> (names, unassigned: []string, remaps: []vmdl.Material_Remap) {
+	names = make([]string, len(source), allocator)
+	slots := make([dynamic]string, 0, len(source), context.temp_allocator)
+	bindings := make([dynamic]vmdl.Material_Remap, 0, len(source), allocator)
+	for mesh, i in meshes {
+		for part in mesh.parts {
+			index := part.material
+			dest: ^string
+			name, target := "", ""
+			if index >= 0 && index < len(source) {
+				dest = &names[index]
+				name, target = source[index].from, source[index].to
+			} else {
+				if unassigned == nil {
+					unassigned = make([]string, len(meshes), allocator)
+				}
+				dest = &unassigned[i]
+			}
+			if dest^ != "" {
+				continue
+			}
+			if strings.trim_space(name) == "" {
+				name = mesh.name
+			}
+			// A DMX can itself be the input. Strip directories and only the
+			// material extension, not Blender suffixes such as .001.
+			name = strings.trim_space(name[strings.last_index_any(name, `/\`) + 1:])
+			if has_suffix_fold(name, ".vmat") {
+				name = name[:len(name) - len(".vmat")]
+			}
+			slot, _ := unique_name(name == "" ? "material" : name, slots[:], context.temp_allocator)
+			append(&slots, slot)
+			// Make the extension explicit so .001 isn't treated as one.
+			dest^ = strings.concatenate({slot, ".vmat"}, allocator)
+			from := strings.to_lower(dest^, allocator)
+			append(&bindings, vmdl.Material_Remap{from = from, to = target == "" ? "materials/default/white.vmat" : target})
+		}
+	}
+	return names, unassigned, bindings[:]
 }
 
 // A bone's bind transform relative to its parent (DmxExporter.Local).
@@ -33,17 +72,16 @@ rig_bone_local :: proc(rig: ^Rig_Generated, index: int) -> (position: [3]f32, ro
 // DmxExporter.Write: the skeleton as joints and each mesh part as a skinned
 // mesh, in inches, split at authored seams (each render corner keeps its
 // control point's weights), one face set per material in first-use order.
-// materials maps a material index to its .vmat; the rest get the default.
-// Text, or binary DMX for a large model (s&box reads both).
-rig_export_dmx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials: map[int]string, allocator := context.allocator) -> (data: []byte, error: string) {
+// Build the DMX and ModelDoc together so filters and remaps cannot diverge.
+rig_export_vmdl :: proc(mesh_path: string, character: ^Rig_Character, rig: ^Rig_Generated, materials: map[int]string, allocator := context.allocator) -> (data: []byte, doc, error: string) {
 	if message := rig_character_validate(character); message != "" {
-		return nil, message
+		return nil, "", message
 	}
 	if message := rig_vmdl_bone_names_validate(rig.bones); message != "" {
-		return nil, message
+		return nil, "", message
 	}
 	if rig.profile.maximum_influences > 4 {
-		return nil, "DMX export currently supports at most four influences per vertex."
+		return nil, "", "DMX export currently supports at most four influences per vertex."
 	}
 	INCH :: f32(2.54)
 	skeleton := model.Skeleton {
@@ -59,7 +97,7 @@ rig_export_dmx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials
 		}
 	}
 	meshes := make([]model.Mesh, len(character.meshes), context.temp_allocator)
-	names := make([dynamic]string, 0, 8, context.temp_allocator)
+	part_names := make([]string, len(meshes), context.temp_allocator)
 	for &m, index in character.meshes {
 		smooth := make([][3]f32, len(m.vertices), context.temp_allocator)
 		for t := 0; t + 2 < len(m.triangles); t += 3 {
@@ -107,8 +145,14 @@ rig_export_dmx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials
 			}
 		}
 		count := corners ? len(sources) : len(m.vertices)
+		name := strings.trim_space(m.name)
+		if name == "" {
+			buffer: [24]byte
+			name = strings.concatenate({"rigged_part_", strconv.write_int(buffer[:], i64(index), 10)}, context.temp_allocator)
+		}
+		part_names[index], _ = unique_name(name, part_names[:index], context.temp_allocator)
 		out := model.Mesh {
-			name      = rig_dmx_part_name(index, context.temp_allocator),
+			name      = part_names[index],
 			positions = make([][3]f32, count, context.temp_allocator),
 			normals   = make([][3]f32, count, context.temp_allocator),
 			uvs       = make([][2]f32, count, context.temp_allocator),
@@ -167,18 +211,22 @@ rig_export_dmx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials
 					at += 1
 				}
 			}
-			name := RIG_DEFAULT_MATERIAL
-			if vmat, ok := materials[int(g)]; ok {
-				name = vmat
-			}
-			parts[gi] = {first = first, count = at - first, material = len(names)}
-			append(&names, name)
+			parts[gi] = {first = first, count = at - first, material = int(g)}
 		}
 		out.indices = indices
 		out.parts = parts
 		meshes[index] = out
 	}
-	return dmx.write_model(skeleton, meshes, names[:], character.name, allocator = allocator), ""
+	source := make([]vmdl.Material_Remap, len(character.materials), context.temp_allocator)
+	for m, i in character.materials {
+		source[i] = {from = m.name, to = materials[i]}
+	}
+	slots, unassigned, remaps := model_material_slots(meshes, source, context.temp_allocator)
+	doc, error = rig_model_doc(mesh_path, rig, part_names, remaps, allocator)
+	if error != "" {
+		return nil, "", error
+	}
+	return dmx.write_model(skeleton, meshes, slots, character.name, allocator = allocator, unassigned = unassigned), doc, ""
 }
 
 // ---- ModelDoc ---------------------------------------------------------------------------
@@ -225,25 +273,26 @@ number_value :: proc(v: f64) -> kv3.Value {
 
 // ModelDocExporter.Write: the ModelDoc for the DMX at mesh_path (relative to
 // Assets), then the reference's rig settings (ReferenceModelDoc.Apply).
-rig_export_model_doc :: proc(mesh_path: string, rig: ^Rig_Generated, character: ^Rig_Character, has_materials: bool, allocator := context.allocator) -> (text: string, error: string) {
-	if message := rig_vmdl_bone_names_validate(rig.bones); message != "" {
-		return "", message
-	}
+@(private = "file")
+rig_model_doc :: proc(mesh_path: string, rig: ^Rig_Generated, part_names: []string, remaps: []vmdl.Material_Remap, allocator := context.allocator) -> (text: string, error: string) {
 	path, _ := strings.replace_all(mesh_path, "\\", "/", allocator)
 	scale: f64 = 1
 	if rig.profile.reference != nil {
 		scale = 1 / f64(rig.profile.reference.model_scale)
 	}
-	imports := make([]kv3.Value, len(character.meshes), allocator)
-	for _, i in character.meshes {
-		name := rig_dmx_part_name(i, allocator)
+	imports := make([]kv3.Value, len(part_names), allocator)
+	for name, i in part_names {
 		imports[i] = object(member("_class", "RenderMeshFile"), member("name", name), member("filename", path), member("import_scale", number_value(scale)), member("import_filter", object(member("exclude_by_default", true), member("exception_list", array(name)))))
 	}
 	markup := make([]kv3.Value, len(rig.bones), allocator)
 	for b, i in rig.bones {
 		markup[i] = object(member("_class", "BoneMarkup"), member("target_bone", rig_vmdl_bone_name(b.name, allocator)), member("do_not_discard", true), member("ignore_Translation", false), member("ignore_rotation", false))
 	}
-	groups := object(member("_class", "DefaultMaterialGroup"), member("use_global_default", !has_materials), member("global_default_material", RIG_DEFAULT_MATERIAL), member("remaps", kv3.Array{}))
+	bindings := make(kv3.Array, len(remaps), context.temp_allocator)
+	for r, i in remaps {
+		bindings[i] = object(member("from", r.from), member("to", r.to))
+	}
+	groups := object(member("_class", "DefaultMaterialGroup"), member("use_global_default", false), member("global_default_material", ""), member("remaps", bindings))
 	children := array(object(member("_class", "RenderMeshList"), member("children", kv3.Array(imports))), object(member("_class", "BoneMarkupList"), member("bone_cull_type", "None"), member("children", kv3.Array(markup))), object(member("_class", "MaterialGroupList"), member("children", array(groups))))
 	root := object(member("rootNode", object(member("_class", "RootNode"), member("children", children))))
 	root, error = reference_model_doc_apply(root, rig)

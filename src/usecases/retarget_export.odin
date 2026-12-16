@@ -13,7 +13,6 @@ import "core:crypto"
 import "core:time"
 
 import "../domain"
-import mat "../domain/material"
 import "../formats/dmx"
 import "../formats/model"
 import "../formats/texture"
@@ -262,7 +261,7 @@ retarget_export :: proc(s: Services, source_path, vmdl_path: string, options: Ex
 		}
 	}
 
-	// Materials: a .vmat each, its textures beside it.
+	// Textured slots get a .vmat and textures; bare slots start white.
 	materials := plan_materials(s, source, folder, prefix)
 	for m in materials.files {
 		append(&files, m)
@@ -286,7 +285,7 @@ retarget_export :: proc(s: Services, source_path, vmdl_path: string, options: Ex
 	if write_error := write_materials(s, source, materials); write_error != "" {
 		return result, write_error
 	}
-	if !write_bytes(s, mesh_file, dmx.write_model(skeleton, source.meshes, materials.names, stem, allocator = context.temp_allocator)) {
+	if !write_bytes(s, mesh_file, dmx.write_model(skeleton, source.meshes, materials.names, stem, allocator = context.temp_allocator, unassigned = materials.unassigned)) {
 		return result, fmt.aprintf("cannot write %s", mesh_file)
 	}
 	// Each clip's frames live in a scratch arena, emptied after it is written.
@@ -977,20 +976,20 @@ Planned_Texture :: struct {
 
 @(private)
 Planned_Materials :: struct {
-	// The name each material goes by in the mesh, by material index.
-	names:    []string,
-	remaps:   []vmdl.Material_Remap,
-	specs:    []vmdl.Material_Spec,
-	vmats:    []string,
-	textures: []Planned_Texture,
-	files:    []Output_File,
+	// Input slots in the DMX and their editable ModelDoc destinations.
+	names:      []string,
+	unassigned: []string,
+	remaps:     []vmdl.Material_Remap,
+	specs:      []vmdl.Material_Spec,
+	vmats:      []string,
+	textures:   []Planned_Texture,
+	files:      []Output_File,
 }
 
 @(private)
 plan_materials :: proc(s: Services, source: Retarget_Source, folder, prefix: string) -> (p: Planned_Materials) {
 	n := len(source.materials)
-	p.names = make([]string, n)
-	p.remaps = make([]vmdl.Material_Remap, n)
+	bindings := make([]vmdl.Material_Remap, n, context.temp_allocator)
 	p.specs = make([]vmdl.Material_Spec, n)
 	p.vmats = make([]string, n)
 	textures := make([dynamic]Planned_Texture)
@@ -998,26 +997,25 @@ plan_materials :: proc(s: Services, source: Retarget_Source, folder, prefix: str
 	taken := make([dynamic]string, context.temp_allocator)
 	texture_names := make([dynamic]string, context.temp_allocator)
 	for m, i in source.materials {
+		bindings[i].from = m.name
+		if m.texture < 0 || m.texture >= len(source.images) || len(source.images[m.texture].pixels) == 0 {
+			continue
+		}
 		safe, _ := domain.unique_name(strings.to_lower(domain.sanitize_clip_name(m.name != "" ? m.name : "material", context.temp_allocator)), taken[:])
 		append(&taken, safe)
 		vmat_name := strings.concatenate({safe, ".vmat"})
-		p.names[i] = safe
 		p.vmats[i] = join({folder, "materials", vmat_name})
-		p.remaps[i] = {from = vmat_name, to = sbox_path({prefix, "materials", vmat_name})}
+		bindings[i].to = sbox_path({prefix, "materials", vmat_name})
 		alpha := m.alpha == .Mask || m.alpha == .Blend
-		// The base colour is linear; a .vmat's tint is sRGB (the shader
-		// decodes it), as the material converter writes it.
-		c := m.base_color.rgb
 		spec := vmdl.Material_Spec {
-			tint         = {mat.linear_to_srgb(c.r), mat.linear_to_srgb(c.g), mat.linear_to_srgb(c.b)},
+			tint         = 1,
 			alpha_test   = m.alpha == .Mask,
 			cutoff       = m.alpha_cutoff,
 			translucent  = m.alpha == .Blend,
 			double_sided = m.double_sided,
 			note         = fmt.aprintf("Written by toolgun from %s's material %s.", filepath.base(source.path), m.name),
 		}
-		if m.texture >= 0 && m.texture < len(source.images) && len(source.images[m.texture].pixels) > 0 {
-			spec.tint = 1
+		{
 			// One file per image and treatment, shared by the materials using
 			// it, also where two of the file's textures name the same picture.
 			file := ""
@@ -1072,6 +1070,7 @@ plan_materials :: proc(s: Services, source: Retarget_Source, folder, prefix: str
 		p.specs[i] = spec
 		append(&files, Output_File{path = p.vmats[i], kind = .Material, note = m.name})
 	}
+	p.names, p.unassigned, p.remaps = domain.model_material_slots(source.meshes, bindings)
 	p.textures = textures[:]
 	p.files = files[:]
 	return
@@ -1121,6 +1120,9 @@ write_materials :: proc(s: Services, source: Retarget_Source, p: Planned_Materia
 		}
 	}
 	for spec, i in p.specs {
+		if p.vmats[i] == "" {
+			continue
+		}
 		if !write_bytes(s, p.vmats[i], transmute([]byte)vmdl.write_material(spec, context.temp_allocator)) {
 			return fmt.aprintf("cannot write %s", p.vmats[i])
 		}

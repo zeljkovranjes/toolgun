@@ -222,7 +222,7 @@ rig_export :: proc(s: Services, character: ^domain.Rig_Character, rig: ^domain.R
 			if needs_sidecars && character.source_path != "" {
 				copy_sidecars(s, &st, filepath.dir(character.source_path), plan.material_directory)
 			}
-			generate_vmats(s, &st, source_materials, plan.material_directory, assets, &vmats)
+			generate_vmats(s, &st, source_materials, plan.material_directory, assets, &vmats, copied)
 		}
 	}
 	if !step(progress) {
@@ -308,15 +308,11 @@ rig_export :: proc(s: Services, character: ^domain.Rig_Character, rig: ^domain.R
 	}
 	if .Vmdl in plan.formats {
 		dmx_path := domain.rig_export_path_for(plan, ".dmx", context.temp_allocator)
-		dmx, dmx_error := domain.rig_export_dmx(character, rig, vmats, context.temp_allocator)
-		if dmx_error != "" {
-			return nil, dmx_error
-		}
-		stage(&st, dmx_path, dmx)
-		doc, doc_error := domain.rig_export_model_doc(relative_to(assets, dmx_path), rig, character, len(vmats) > 0, context.temp_allocator)
+		dmx, doc, doc_error := domain.rig_export_vmdl(relative_to(assets, dmx_path), character, rig, vmats, context.temp_allocator)
 		if doc_error != "" {
 			return nil, doc_error
 		}
+		stage(&st, dmx_path, dmx)
 		stage(&st, domain.rig_export_path_for(plan, ".vmdl", context.temp_allocator), transmute([]byte)doc)
 		if !step(progress) {
 			return nil, "Cancelled."
@@ -768,7 +764,7 @@ Vmat_Context :: struct {
 // its textures matched by the authored links, then by name; remaps maps each
 // material index to its .vmat (relative to Assets, lower case).
 @(private = "file")
-generate_vmats :: proc(s: Services, st: ^Staged, materials: []domain.Rig_Source_Material, directory, assets: string, remaps: ^map[int]string) {
+generate_vmats :: proc(s: Services, st: ^Staged, materials: []domain.Rig_Source_Material, directory, assets: string, remaps: ^map[int]string, rig_sources: []domain.Rig_Source_Material = nil) {
 	// The images in the folder: on disk (none yet) and staged.
 	textures := make([dynamic]string, context.temp_allocator)
 	top := make([dynamic]string, context.temp_allocator)
@@ -839,8 +835,6 @@ generate_vmats :: proc(s: Services, st: ^Staged, materials: []domain.Rig_Source_
 		return ""
 	}
 	for m, index in materials {
-		vmat_path := join2(directory, domain.rig_vmat_name(index, m.name, context.temp_allocator))
-		remaps[index] = strings.to_lower(relative_to(assets, vmat_path))
 		best :: proc(c: ^Vmat_Context, name: string, candidates: []string, suffixes: []string, ubiquitous: map[string]bool, brightness: domain.Rig_Center_Brightness) -> string {
 			return to_assets(c, domain.rig_texture_best_match(name, candidates, suffixes, ubiquitous, brightness, c))
 		}
@@ -849,10 +843,20 @@ generate_vmats :: proc(s: Services, st: ^Staged, materials: []domain.Rig_Source_
 		if v.color == "" {
 			v.color = best(&ctx, m.name, textures[:], domain.RIG_COLOR_SUFFIXES[:], ubiquitous, brightness)
 		}
-		if v.color == "" {
+		if rig_sources == nil && v.color == "" {
 			v.color = best(&ctx, m.name, textures[:], domain.RIG_STAND_IN_SUFFIXES[:], ubiquitous, brightness)
 		}
-		if v.color == "" {
+		if rig_sources != nil && v.color == "" {
+			// A loose colour image can also be named exactly after its slot.
+			// Never substitute a mask or a neighbouring material's image.
+			for path in textures {
+				if strings.equal_fold(filepath.stem(filepath.base(path)), m.name) {
+					v.color = to_assets(&ctx, path)
+					break
+				}
+			}
+		}
+		if rig_sources == nil && v.color == "" {
 			plain := make([dynamic]string, context.temp_allocator)
 			for t in textures {
 				if !strings.has_suffix(strings.to_lower(filepath.stem(filepath.base(t)), context.temp_allocator), "_n") {
@@ -861,7 +865,7 @@ generate_vmats :: proc(s: Services, st: ^Staged, materials: []domain.Rig_Source_
 			}
 			v.color = best(&ctx, m.name, plain[:], {""}, ubiquitous, brightness)
 		}
-		if v.color == "" {
+		if rig_sources == nil && v.color == "" {
 			v.color = to_assets(&ctx, domain.rig_texture_single_color(textures[:]))
 		}
 		pick :: proc(c: ^Vmat_Context, reference, name: string, textures: []string, suffixes: []string, ubiquitous: map[string]bool, brightness: domain.Rig_Center_Brightness) -> string {
@@ -885,6 +889,17 @@ generate_vmats :: proc(s: Services, st: ^Staged, materials: []domain.Rig_Source_
 			v.emissive = authored(&ctx, m.emissive_texture, textures[:])
 			v.opacity = authored(&ctx, m.opacity_texture, textures[:])
 		}
+		if rig_sources != nil && v.color == "" {
+			// Inspect the source, not the maps baked from constant factors.
+			// An empty destination is bound to white by model_material_slots.
+			src := &rig_sources[index]
+			if src.normal_texture == "" && src.roughness_texture == "" && src.metalness_texture == "" &&
+			   src.metallic_roughness_texture == "" && src.occlusion_texture == "" && src.emissive_texture == "" && src.opacity_texture == "" {
+				continue
+			}
+		}
+		vmat_path := join2(directory, strings.to_lower(domain.rig_vmat_name(index, m.name, context.temp_allocator), context.temp_allocator))
+		remaps[index] = strings.to_lower(relative_to(assets, vmat_path))
 		// Cards and strands are authored for alpha testing.
 		v.alpha_test = m.alpha_test || (!m.authored_pbr && !m.translucent && domain.rig_material_wants_alpha_test(m.name))
 		v.translucent = m.translucent || v.opacity != ""

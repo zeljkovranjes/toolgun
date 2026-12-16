@@ -30,7 +30,8 @@ BINARY_ABOVE :: 8 << 20
 // skeleton's up axis and keeps its units. Bones must carry no scale.
 // forward_parity is the axis system's: 2 is fbx2dmx's; files of one model
 // that differ in it compile a quarter turn apart about the up axis.
-write_model :: proc(skeleton: model.Skeleton, meshes: []model.Mesh, material_names: []string, name: string, encoding := Encoding.Auto, allocator := context.allocator, forward_parity: i32 = 2) -> []byte {
+// unassigned gives the slot per mesh for faces with no material index.
+write_model :: proc(skeleton: model.Skeleton, meshes: []model.Mesh, material_names: []string, name: string, encoding := Encoding.Auto, allocator := context.allocator, forward_parity: i32 = 2, unassigned: []string = nil) -> []byte {
 	text_size := 4096 + len(skeleton.bones) * 400
 	for m in meshes {
 		text_size += len(m.positions) * 160 + len(m.indices) * 8
@@ -112,7 +113,12 @@ write_model :: proc(skeleton: model.Skeleton, meshes: []model.Mesh, material_nam
 		set_elements(mesh, "baseStates", {vertex_data})
 		face_sets := make([]^Node, len(m.parts), context.temp_allocator)
 		for part, p in m.parts {
-			material := part.material >= 0 && part.material < len(material_names) ? material_names[part.material] : "default"
+			material := "default"
+			if part.material >= 0 && part.material < len(material_names) {
+				material = material_names[part.material]
+			} else if i < len(unassigned) && unassigned[i] != "" {
+				material = unassigned[i]
+			}
 			set := element(&d, "DmeFaceSet")
 			set_string(set, "name", material)
 			faces := make([dynamic]i32, 0, part.count / 3 * 4, context.temp_allocator)

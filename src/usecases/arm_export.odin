@@ -908,7 +908,7 @@ arm_import_target :: proc(s: Services, target: ^Arm_Target, assets: string, file
 	mesh_file := strings.concatenate({folder, "/hands.dmx"})
 	// In the arm DMX files' axes (forward parity 1), as its bind pose, its
 	// takes and the owner skeletons the hands bonemerge to.
-	arm_put(files, join({assets, mesh_file}), dmx.write_model(skeleton, meshes, planned.names, "hands", forward_parity = 1))
+	arm_put(files, join({assets, mesh_file}), dmx.write_model(skeleton, meshes, planned.names, "hands", forward_parity = 1, unassigned = planned.unassigned))
 	if e := write_materials(s, reading, planned); e != "" {
 		return e
 	}
@@ -1274,12 +1274,13 @@ arm_weapon_owner :: proc(job: ^Weapon_Job, space: Export_Space) -> (owner: kv3.D
 		}
 		meshes[i] = out
 	}
+	reading.meshes = meshes
 	reading.materials = materials[:]
 	reading.material_reports = reports[:]
 	planned := plan_materials(job.s, reading, join({job.assets, job.folder}, context.temp_allocator), job.folder)
 	mesh_file := strings.concatenate({job.folder, "/weapon_mesh.dmx"})
 	skeleton := export_skeleton(job.combined.skeleton, space, context.temp_allocator)
-	arm_put(job.files, join({job.assets, mesh_file}), dmx.write_model(skeleton, meshes, planned.names, "weapon", allocator = context.temp_allocator, forward_parity = 1))
+	arm_put(job.files, join({job.assets, mesh_file}), dmx.write_model(skeleton, meshes, planned.names, "weapon", allocator = context.temp_allocator, forward_parity = 1, unassigned = planned.unassigned))
 	if error = write_materials(job.s, reading, planned); error != "" {
 		return
 	}
