@@ -29,15 +29,21 @@ Toolgun is a desktop toolkit for [s&box](https://sbox.game/). Rig characters, re
 
 </details>
 
+## Features
+
+- **Characters:** Rigger, Face shapes, Ragdoll and hitboxes.
+- **Animation:** Retargeter, Arm Retargeter, Smart Port, Stock Animations, Clip Editor and Duo.
+- **Mocap:** capture body and finger motion from video, export FBX or send directly to a VMDL.
+- **Importers:** Unity, Unreal, Godot and Weapon Importer.
+- **Assets:** LODs and collision, Material converter, Shader quality and Asset check.
+- **Projects:** create and launch projects, switch branches, update the editor and fix setup issues with Doctor.
+- **Automation:** command line and s&box editor MCP tools.
+
 ## Getting started
 
 [Download Toolgun](https://github.com/zeljkovranjes/toolgun/releases/latest), extract the archive and run `toolgun-gui`.
 
-Drop a project folder or `.sbproj` onto the launcher, or open a tool directly:
-
-- **Rigger** — add a skeleton and skin weights to a character.
-- **Retargeter → Smart Port** — transfer animations to another character.
-- **Retargeter → Mocap** — turn a video into an animation.
+Drop a project folder or `.sbproj` onto the launcher, or click **Tools** to open a tool directly.
 
 <details>
 <summary>Command line and building from source</summary>
