@@ -185,7 +185,9 @@ batch_panel :: proc() {
 			}
 		}
 		remove := -1
-		for path, i in e.batch {
+		first, last := clip_page(.Batch, len(e.batch))
+		for i in first ..< last {
+			path := e.batch[i]
 			if row(SPACE_2) {
 				label(elide(filepath.base(path), .Mono, pxu(SIZE_SMALL), px(184)), t.text, SIZE_SMALL, .Mono, .None)
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
@@ -573,6 +575,18 @@ quality_section :: proc() {
 	section_label("Last convert")
 	r := job.batch
 	label(presenters.batch_summary(r), t.text_muted, SIZE_SMALL)
+	count := 0
+	for item in r.items {
+		if item.error == "" {
+			for c, k in item.result.converted {
+				if c.finished && k < len(item.result.written.clips) {
+					count += 1
+				}
+			}
+		}
+	}
+	first, last := clip_page(.Quality, count)
+	at := 0
 	for item in r.items {
 		if item.error != "" {
 			label(fmt.tprintf("%s: %s", filepath.base(item.source), item.error), t.error, SIZE_SMALL)
@@ -581,6 +595,10 @@ quality_section :: proc() {
 		written := item.result.written.clips
 		for c, k in item.result.converted {
 			if !c.finished || k >= len(written) {
+				continue
+			}
+			at += 1
+			if at <= first || at > last {
 				continue
 			}
 			divider()
@@ -609,6 +627,7 @@ extras_poll :: proc() {
 	e := extras_ready()
 	if job := s.writing; job != nil && job.kind == .Retarget_Convert && job_done(job) && e.shown_convert != job {
 		e.shown_convert = job
+		s.clip_pages[.Quality] = 0
 		if job.ok {
 			s.tab = .Clips
 		}
