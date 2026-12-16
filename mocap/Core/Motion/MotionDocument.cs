@@ -29,6 +29,8 @@ public sealed class MotionDocument
     public string Axes { get; set; } = "right-handed-x-right-y-up";
     public string Units { get; set; } = "metres";
     public bool MetricScaleCalibrated { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CaptureSoles? Soles { get; set; }
     public List<MotionBone> Bones { get; set; } = new();
     public List<MotionFrame> Frames { get; set; } = new();
     public List<CameraObservation> Cameras { get; set; } = new();
@@ -43,6 +45,7 @@ public sealed class MotionDocument
     public static JsonSerializerOptions JsonOptions => new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase, PropertyNameCaseInsensitive = true,
+        IncludeFields = true, // Vector3 support points
         WriteIndented = true, Converters = { new JsonStringEnumConverter() }
     };
     public string ToJson() => JsonSerializer.Serialize(this, JsonOptions);
@@ -60,6 +63,7 @@ public sealed class MotionDocument
         Validate();
         var copy = (MotionDocument)MemberwiseClone();
         copy.OriginalReconstruction = OriginalReconstruction?.Copy();
+        if (Soles != null) copy.Soles = new(Soles.Left.Copy(), Soles.Right.Copy());
         copy.Bones = Bones.ConvertAll(b => b.Copy());
         copy.Frames = Frames.ConvertAll(f => f.Copy());
         copy.Cameras = Cameras.ConvertAll(c => c.Copy());
@@ -77,6 +81,12 @@ public sealed class MotionDocument
             throw new FormatException("Unsupported motion schema, units or coordinate convention.");
         if(OriginalReconstruction is {} origin&&(string.IsNullOrWhiteSpace(origin.Path)||origin.Sha256 is not {Length:64}||origin.Sha256.Any(c=>!Uri.IsHexDigit(c))))
             throw new FormatException("Invalid original reconstruction reference.");
+        if (Soles != null)
+        {
+            if (Soles.Left == null || Soles.Right == null) throw new FormatException("Missing foot support profile.");
+            Soles.Left.Validate();
+            Soles.Right.Validate();
+        }
         if (!double.IsFinite(SourceFps) || SourceFps <= 0 || SourceFps > 1000)
             throw new FormatException("Invalid source frame rate.");
         if (Bones is null || Frames is null || Cameras is null || Contacts is null || Corrections is null || Diagnostics is null)

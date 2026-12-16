@@ -10,14 +10,14 @@ namespace HumanoidMocap.Core.Motion;
 /// precede filtering so an isolated tracking failure cannot leak into its neighbours.</summary>
 public static class CaptureCleanup
 {
-    const float DoubtfulConfidence = .5f;
+    internal const float DoubtfulConfidence = .5f;
     const double MaximumBridgeSeconds = .3;
     const float SlowDegrees = 120, FastDegrees = 480, SnapDegrees = 45;
     const int SnapSpreadFrames = 3;
 
     /// <summary>Returns an independent document. Zero bypasses all corrections. A positive
-    /// strength enables glitch repair and blends in the adaptive body filter up to its
-    /// full setting (strength 7, 3.5 Hz). The input and observation tracks are never edited.</summary>
+    /// strength enables glitch repair, side-hand clearance and world-space foot plants, and blends in the adaptive
+    /// filter up to its full setting (strength 7, 3.5 Hz). Observation tracks are never edited.</summary>
     public static MotionDocument Process(MotionDocument raw, float strength)
     {
         ArgumentNullException.ThrowIfNull(raw);
@@ -68,6 +68,7 @@ public static class CaptureCleanup
             }
         }
 
+        var planted = 0;
         for (var start = 0; start < frames.Count;)
         {
             if (legsMissing[start]) { start++; continue; }
@@ -78,14 +79,32 @@ public static class CaptureCleanup
                 CaptureSpin.Apply(output, start, end - start);
                 CaptureLegSnaps.Apply(output, (float)rate, start, end - start);
             }
+            // Solve on the final pose: filtering the root or legs afterwards moves the contacts again.
+            if (output.Space == MotionSpace.WorldRelative)
+                planted += CaptureGround.Apply(output, start, end - start);
             start = end;
         }
+        var cleared = CaptureHandClearance.Apply(output);
         output.Corrections.Add(new MotionCorrection
         {
             Type = "Body tracking repair and speed-adaptive smoothing",
             Start = frames[0].Time, End = frames[^1].Time,
             Settings = new() { ["strength"] = strength, ["inferredJointSamples"] = inferred }
         });
+        if (planted > 0)
+            output.Corrections.Add(new MotionCorrection
+            {
+                Type = "World-space foot grounding and plant lock",
+                Start = frames[0].Time, End = frames[^1].Time,
+                Settings = new() { ["groundedFootSamples"] = planted }
+            });
+        if (cleared > 0)
+            output.Corrections.Add(new MotionCorrection
+            {
+                Type = "Hanging hand clearance (estimated body outline)",
+                Start = frames[0].Time, End = frames[^1].Time,
+                Settings = new() { ["adjustedHandSamples"] = cleared }
+            });
         output.Validate();
         return output;
     }

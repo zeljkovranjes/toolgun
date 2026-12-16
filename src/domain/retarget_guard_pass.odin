@@ -410,7 +410,7 @@ guard_pass :: proc(job: ^Retarget_Job, clip: ^Clip, report: ^Retarget_Report) {
 	context.allocator = context.temp_allocator
 	setup, have_setup := contact_setup(job, job.options.body, context.temp_allocator)
 	if have_setup && .Contacts not_in report.passes_run {
-		report.check_before = penetration_check(setup.target, clip^, job.options.check, job.allocator.procedure != nil ? make([]bool, clip.frames, job.allocator) : nil)
+		report.check_before = penetration_check(setup.target, clip^, job.options.check, job.allocator.procedure != nil ? make([]bool, clip.frames, job.allocator) : nil, setup.contacts.hands)
 	}
 	target, why := guard_rig_cached(job.target_bodies, job.target, job.target_meshes, job.target_mapping, guard_unit(job.target, job.target_profile.height))
 	if !target.ok {

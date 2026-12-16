@@ -7,8 +7,8 @@ namespace HumanoidMocap.Worker;
 
 /// <summary>Finger motion for a third-person body capture. GVHMR reconstructs no fingers, so each
 /// hand is cropped where the body's own 2D wrist and elbow put it and reconstructed with WiLoR;
-/// only its finger articulation, relative to the wrist, is attached beneath the body's hand
-/// bone. Wrist placement and orientation stay the body model's. Hands too small in the image, or
+/// finger articulation is relative to the body's hand bone. WiLoR can also refine the wrist's
+/// orientation without moving it. Hands too small in the image, or
 /// whose forearm was not confidently seen, are skipped and labelled unobserved rather than guessed.</summary>
 public static class BodyHandTracks
 {
@@ -195,7 +195,7 @@ public static class BodyHandTracks
         }
         document.Diagnostics.RemoveAll(d=>d.StartsWith("GVHMR provides no detailed finger capture",StringComparison.Ordinal));
         document.Diagnostics.Add(FormattableString.Invariant(
-            $"Fingers: WiLoR reconstructed the left hand in {counts[0]} and the right in {counts[1]} of {samples.Count} frames, cropped where the body's 2D wrist and elbow placed it. Only finger articulation relative to the wrist is used; wrist placement and orientation remain GVHMR's. Hands under {MinimumForearmPixels:F0} px of forearm, or seen in under a tenth of the frames, are not reconstructed. No per-joint confidence."));
+            $"Fingers: WiLoR reconstructed the left hand in {counts[0]} and the right in {counts[1]} of {samples.Count} frames, cropped where the body's 2D wrist and elbow placed it. Finger articulation is relative to the wrist. Forearms must span at least {MinimumForearmPixels:F0} px. Finger tracks require runs of at least {MinimumRunFrames} consecutive frames covering at least a tenth of the clip. No per-joint confidence."));
         document.Validate();return counts;
     }
     static void Extend(MotionFrame frame,float[] restPosition,Quaternion rotation,JointEvidence evidence)
@@ -210,7 +210,7 @@ public static class BodyHandTracks
     public static void CarryFingerNotes(MotionDocument source,MotionDocument destination)
     {
         // Notes about how the capture was made, which the editor status and the reader rely on.
-        string[] kept={"Lens:","Vision transformers","High frame rate footage","Performer not in view","Footage cuts to another shot"};
+        string[] kept={"Lens:","Vision transformers","High frame rate footage","Performer not in view","Footage cuts to another shot","Wrists:"};
         destination.Diagnostics.AddRange(source.Diagnostics.Where(d=>kept.Any(p=>d.StartsWith(p,StringComparison.Ordinal))&&!destination.Diagnostics.Contains(d)));
         var notes=source.Diagnostics.Where(d=>d.StartsWith("Fingers:",StringComparison.Ordinal)).ToArray();
         if(notes.Length==0||destination.Bones.Count<=22)return;

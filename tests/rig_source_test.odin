@@ -6,6 +6,7 @@ import "core:mem/virtual"
 import "core:testing"
 
 import "../src/domain"
+import "../src/formats/model"
 import "../src/usecases"
 
 // Tall ears are part of the body mesh, not tagged accessories. A height-
@@ -112,6 +113,31 @@ rig_imported_joints_follow_the_skeleton_not_the_ears :: proc(t: ^testing.T) {
 			testing.expect_value(t, rig.bones[domain.rig_bone_index(rig, "Head")].position, [3]f32{1, 118, 2})
 			testing.expect_value(t, rig.bones[domain.rig_bone_index(rig, "Index2.L")].position, [3]f32{50, 104, 3})
 		}
+	}
+}
+
+@(test)
+rig_head_skin_keeps_ear_weights_and_neck_blends :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	c := long_eared_character()
+	c.existing_skin = make([][]model.Source_Influence, len(c.meshes))
+	rows := make([]model.Source_Influence, len(c.meshes[2].vertices))
+	c.existing_skin[2] = rows
+	rows[0] = {joints = {6, 0, 0, 0}, weights = {1, 0, 0, 0}}
+	rows[1] = {joints = {5, 4, 0, 0}, weights = {.75, .25, 0, 0}}
+	rows[2] = {joints = {5, 11, 0, 0}, weights = {.02, .98, 0, 0}}
+	w := domain.rig_wizard_make(nil)
+	if !testing.expect_value(t, usecases.rig_load_landmarks(source_services(), w, c), "") {
+		return
+	}
+	if testing.expect(t, w.anatomy.source != nil && w.anatomy.source.head_share != nil, "no confirmed head surface") {
+		shares := w.anatomy.source.head_share[2]
+		testing.expect_value(t, shares[0], f32(1))
+		testing.expect_value(t, shares[1], f32(.75))
+		testing.expect_value(t, shares[2], f32(0))
 	}
 }
 

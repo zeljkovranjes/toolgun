@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:math/linalg"
 import "core:mem/virtual"
 import "core:os"
+import "core:slice"
 import "core:testing"
 
 import "../src/adapters"
@@ -63,6 +64,136 @@ template_skeleton :: proc(template: []Template_Bone, name_of: proc(role: domain.
 		}
 	}
 	return {bones = bones, up_axis = .Y, unit_meters = 0.01}
+}
+
+// A short, steep foot is not a hoof. Its named toe is the contact point,
+// not an extra IK joint with another segment below the actual ground.
+@(test)
+retarget_high_ankles_keep_toe_animation :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	template := humanoid_template()
+	mapping := domain.mapping_empty()
+	for &b, i in template {
+		mapping.bones[b.role] = i
+		if b.role == .Foot_L || b.role == .Foot_R {
+			b.position.y = 16
+		}
+		if b.role == .Toe_L || b.role == .Toe_R {
+			b.position.z = 2
+		}
+	}
+	skeleton := template_skeleton(template, proc(role: domain.Role, _: rawptr) -> string {return fmt.aprintf("%v", role)}, nil)
+	profile := domain.build_profile(skeleton, mapping)
+	clip := domain.clip_for(skeleton, {fps = 30, frames = 12})
+	contacts := domain.Foot_Contacts{legs = {{slot = "left", heel = {{0, 11}}, ball = {{0, 11}}}}}
+	toe := mapping.bones[.Toe_L]
+	for f in 0 ..< clip.frames {
+		clip.rotations[f * clip.bone_count + toe] = linalg.quaternion_angle_axis_f32(f32(f) * .04, {1, 0, 0})
+	}
+	report := domain.foot_contacts(skeleton, profile, contacts, clip.frames, &clip, domain.DEFAULT_FOOT_CONTACTS)
+	testing.expect_value(t, report.legs_with_contact, 1)
+	for f in 0 ..< clip.frames {
+		want := linalg.quaternion_angle_axis_f32(f32(f) * .04, {1, 0, 0})
+		testing.expectf(t, domain.rotation_degrees(clip.rotations[f * clip.bone_count + toe], want) < .1, "toe motion lost on frame %d", f)
+	}
+}
+
+// Resting hands on a narrow rig carried onto wider hips. The target binds
+// with the left palm inside the waist and the right fingers half a cm into
+// the thigh (less than the usual soft-tissue allowance).
+@(test)
+retarget_hands_rest_on_wider_hips_without_sinking_in :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	context.allocator = context.temp_allocator
+	rig :: proc(width, shoulder, palm, finger: f32) -> (skeleton: domain.Skeleton, mapping: domain.Bone_Mapping, meshes: []domain.Mesh) {
+		template := humanoid_template()
+		mapping = domain.mapping_empty()
+		for &b, i in template {
+			mapping.bones[b.role], mapping.confidence[b.role] = i, 1
+			#partial switch b.role {
+			case .Upper_Arm_L, .Forearm_L, .Hand_L:
+				b.position.x = shoulder
+			case .Upper_Arm_R, .Forearm_R, .Hand_R:
+				b.position.x = -shoulder
+			}
+			if b.role == .Hand_L || b.role == .Hand_R {
+				b.position.y = 105
+			}
+		}
+		skeleton = template_skeleton(template, proc(role: domain.Role, _: rawptr) -> string {
+			return domain.ROLE_NAMES[role]
+		}, nil)
+		meshes = make([]domain.Mesh, 1)
+		m := &meshes[0]
+		m.positions = slice.clone([][3]f32{{width, 103, 0}, {-width, 103, 0}, {width, 88, 0}, {-width, 88, 0}, {palm, 103, 0}, {-finger, 88, 0}, {10, 0, 12}})
+		m.joints = make([][4]u16, len(m.positions))
+		m.weights = make([][4]f32, len(m.positions))
+		for role, i in ([?]domain.Role{.Hips, .Hips, .Thigh_L, .Thigh_R, .Hand_L, .Hand_R, .Toe_L}) {
+			m.joints[i][0], m.weights[i][0] = u16(mapping.bones[role]), 1
+		}
+		return
+	}
+	job := domain.Retarget_Job{options = domain.DEFAULT_RETARGET_OPTIONS}
+	job.source, job.source_mapping, job.source_meshes = rig(14, 17, 14.25, 14.25)
+	job.target, job.target_mapping, job.target_meshes = rig(18, 18, 15, 17.5)
+	job.source_profile = domain.build_profile(job.source, job.source_mapping)
+	job.target_profile = domain.build_profile(job.target, job.target_mapping)
+	job.source_clip = domain.clip_for(job.source, {fps = 30, frames = 12})
+	out, report := domain.retarget_run(&job)
+	testing.expect_value(t, report.check.penetrating, 0)
+	testing.expect(t, report.contacts.contacts > 0 && report.contacts.lost == 0)
+	world := make([]domain.Transform, len(job.target.bones))
+	for f in 0 ..< out.frames {
+		domain.global_pose(job.target, out, f, world)
+		left := model.transform_point(world[job.target_mapping.bones[.Hand_L]], {-3, -2, 0})
+		right := model.transform_point(world[job.target_mapping.bones[.Hand_R]], {0.5, -17, 0})
+		for gap, i in ([2]f32{left.x - 18, -right.x - 18}) {
+			testing.expectf(t, gap >= -1e-4 && gap < 1, "frame %d, hand %d: gap %.3f cm", f, i, gap)
+		}
+	}
+}
+
+@(test)
+retarget_wrist_crosses_half_turn_without_twist_pop :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	job := domain.Retarget_Job{options = domain.DEFAULT_RETARGET_OPTIONS}
+	job.options.passes = {.Baseline}
+	job.options.baseline.reference = .Own_Rest
+	template := humanoid_template()
+	job.source_mapping = domain.mapping_empty()
+	for b, i in template {
+		job.source_mapping.bones[b.role] = i
+	}
+	job.source = template_skeleton(template, proc(role: domain.Role, _: rawptr) -> string {return fmt.aprintf("%v", role)}, nil)
+	job.target_mapping = job.source_mapping
+	job.target = job.source
+	n := len(template)
+	job.target.bones = make([]domain.Bone, n + 1)
+	copy(job.target.bones, job.source.bones)
+	arm, wrist := job.source_mapping.bones[.Forearm_L], job.source_mapping.bones[.Hand_L]
+	d := job.source.bones[wrist].rest.translation
+	job.target.bones[n] = {name = "roll", parent = arm, rest = {translation = d * .5, rotation = 1, scale = {1, 1, 1}}}
+	job.target_twists = {{bone = n, role = .Forearm_L}}
+	job.source_profile = domain.build_profile(job.source, job.source_mapping)
+	job.target_profile = domain.build_profile(job.target, job.target_mapping)
+	job.source_clip = domain.clip_for(job.source, {fps = 30, frames = 5})
+	axis := linalg.normalize(d)
+	for f in 0 ..< 5 {
+		q := linalg.quaternion_angle_axis_f32(3.10 + .02 * f32(f), axis)
+		job.source_clip.rotations[f * n + wrist] = f % 2 == 0 ? q : -q
+	}
+	out, _ := domain.retarget_run(&job)
+	for f in 0 ..< 5 {
+		q := out.rotations[f * (n + 1) + n]
+		want := linalg.quaternion_angle_axis_f32(1.55 + .01 * f32(f), axis)
+		testing.expectf(t, abs((conj(want) * q).w) > .99999, "helper rolled backwards on frame %d", f)
+	}
 }
 
 // A tiny editable model. Its first take's sanitized alias collides with

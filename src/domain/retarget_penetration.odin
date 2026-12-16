@@ -786,7 +786,7 @@ envelope_corrections :: proc(fx: ^Fixer, loop: bool) -> (kept, opposed: int) {
 					r = linalg.normalize(linalg.quaternion_slerp(sc.saved[i], w.solved[f * n + i], t))
 				}
 				body_pose_frame(fx.body^, fx.clip^, f, &sc.pose)
-				body_penetrations(fx.body^, &sc.pose, fx.check, &sc.hits)
+				body_penetrations(fx.body^, &sc.pose, fx.check, &sc.hits, frame_hands(fx.contacts.hands, f, len(fx.body.parts)))
 				if len(sc.hits) == 0 && contacts_kept(fx, sc, f) {
 					hi = t
 				} else {
@@ -845,7 +845,7 @@ envelope_penetrating :: proc(fx: ^Fixer, scratch: []Fix_Scratch, pen: []bool) {
 		w := (^Work)(data)
 		sc := &w.scratch[worker]
 		body_pose_frame(w.fx.body^, w.fx.clip^, f, &sc.pose)
-		body_penetrations(w.fx.body^, &sc.pose, w.fx.check, &sc.hits)
+		body_penetrations(w.fx.body^, &sc.pose, w.fx.check, &sc.hits, frame_hands(w.fx.contacts.hands, f, len(w.fx.body.parts)))
 		w.pen[f] = len(sc.hits) > 0
 	})
 }
@@ -1474,7 +1474,7 @@ fix_worker :: proc(fx: ^Fixer) {
 			f := fx.frames[i]
 			if !fx.solve {
 				body_pose_frame(fx.body^, fx.clip^, f, &sc.pose)
-				body_penetrations(fx.body^, &sc.pose, fx.check, &sc.hits)
+				body_penetrations(fx.body^, &sc.pose, fx.check, &sc.hits, frame_hands(fx.contacts.hands, f, len(fx.body.parts)))
 				fx.clean[f] = len(sc.hits) == 0 && contacts_kept(fx, &sc, f)
 				continue
 			}
@@ -1716,11 +1716,13 @@ fix_measure :: proc(fx: ^Fixer, sc: ^Fix_Scratch, within, floor: f32) -> (fail, 
 	copy(sc.pose.world, sc.world)
 	body_pose_update(body^, &sc.pose)
 	clear(&sc.hits)
-	body_contacts(body^, &sc.pose, within, floor, fx.check.limb_limb, &sc.hits)
+	hands := frame_hands(fx.contacts.hands, sc.frame, len(body.parts))
+	body_contacts(body^, &sc.pose, within, floor, fx.check.limb_limb, &sc.hits, hands)
 	tolerance := fx.check.tolerance * body.height
 	ground_tolerance := fx.check.ground_tolerance * body.height
 	for hit in sc.hits {
 		limit := hit.inside == PART_GROUND ? ground_tolerance : tolerance
+		limit *= hand_allowance(body^, hands, int(body.bone_segment[body.sample_bone[hit.sample]]), int(hit.inside))
 		if hit.depth > limit {
 			fail += hit.depth - limit
 		}
@@ -1742,7 +1744,8 @@ fix_measure :: proc(fx: ^Fixer, sc: ^Fix_Scratch, within, floor: f32) -> (fail, 
 		}
 		if open := fx.open + loose * fx.fade; gap > open {
 			rest += gap - open
-			wanted := -fx.press + loose * fx.fade
+			press := fx.press * hand_allowance(body^, hands, int(c.a), b)
+			wanted := -press + loose * fx.fade
 			pull := Push_Group{int(c.a), segment, part, b, gap - wanted, sc.pose.samples[sample], out, true}
 			// One pull per segment and part, however many contacts ask it.
 			known := false
@@ -1808,13 +1811,15 @@ fix_turns :: proc(fx: ^Fixer, sc: ^Fix_Scratch, stage: int, within, floor, gain:
 	extra := 0.0005 * h
 	// The pushes, one per pair of segments: the deepest sample's excess.
 	clear(&sc.groups)
+	hands := frame_hands(fx.contacts.hands, sc.frame, len(body.parts))
 	for hit in sc.hits {
 		a := int(body.bone_segment[body.sample_bone[hit.sample]])
 		if a < 0 {
 			continue
 		}
 		b := hit.inside == PART_GROUND ? -1 : hit.segment
-		excess := (hit.inside == PART_GROUND ? hit.depth - floor : hit.depth + within) + extra
+		limit := within * hand_allowance(body^, hands, a, int(hit.inside))
+		excess := (hit.inside == PART_GROUND ? hit.depth - floor : hit.depth + limit) + extra
 		found := false
 		for &g in sc.groups {
 			if g.a == a && g.b == b {

@@ -261,7 +261,6 @@ clip_editor :: proc(delta: f32) {
 }
 
 // Closes the editor; what it changed was handed over by Apply or is dropped.
-@(private = "file")
 editor_close :: proc() {
 	s := &app.retarget
 	for side in Retarget_Side {
@@ -1464,7 +1463,6 @@ editor_timeline_draw :: proc(width: f32) {
 }
 
 // Frames between ruler labels: the first of the usual steps at least min apart.
-@(private = "file")
 nice_step :: proc(min_frames: f32) -> int {
 	for step in ([?]int{1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1200, 3000}) {
 		if f32(step) >= min_frames {
@@ -1475,7 +1473,6 @@ nice_step :: proc(min_frames: f32) -> int {
 }
 
 // A rectangle on the timeline, x and y from its corner.
-@(private = "file")
 bar :: proc(x, y, w, h: f32, color: clay.Color, z: i16) {
 	if clay.UI()({
 		layout = {sizing = {clay.SizingFixed(max(math.round(w), 1)), clay.SizingFixed(max(math.round(h), 1))}},
@@ -1485,7 +1482,6 @@ bar :: proc(x, y, w, h: f32, color: clay.Color, z: i16) {
 }
 
 // A line of small text on the timeline; with a fill, a tag with a border.
-@(private = "file")
 tag :: proc(x, y: f32, text: string, color: clay.Color, z: i16, font := Font.Regular, fill := clay.Color{}, edge := clay.Color{}) {
 	if clay.UI()({
 		layout = {sizing = {fit(), fit()}, padding = fill.a > 0 ? pad(SPACE_1, 0) : clay.Padding{}},

@@ -203,7 +203,9 @@ rig_report_can_override :: proc(r: Rig_Validation_Report) -> bool {
 			continue
 		}
 		switch issue.code {
-		case "deformation", "joint-deformation", "native-deformation":
+		// Remote influences deform the wrong region, but unlike invalid
+		// weights they still describe a valid, exportable skin.
+		case "deformation", "joint-deformation", "native-deformation", "head-weight-bleeding", "weight-bleeding":
 			has_deformation = true
 		case:
 			return false

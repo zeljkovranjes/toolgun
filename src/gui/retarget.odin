@@ -65,12 +65,14 @@ Retarget_Rig :: struct {
 	tree:     Retarget_Tree,
 	clip:     int,
 	clip_job: ^Job,
+	play_on_open: string,
 	time:     f32,
 	playing:  bool,
 	view:     Rig_View,
 }
 
 Retarget_State :: struct {
+	original:     string,
 	rigs:         [Retarget_Side]Retarget_Rig,
 	// The rig the preview and the mapping table show.
 	side:         Retarget_Side,
@@ -249,7 +251,7 @@ retarget_busy :: proc() -> bool {
 	for job in ([?]^Job{s.presets, s.targets, s.output, s.saving, s.writing, s.preview, s.duo.run, s.duo.writing, s.duo.opening[.A], s.duo.opening[.B], clip_editor_target()}) {
 		busy ||= job != nil && !job_done(job)
 	}
-	return busy || s.duo.pending || smartport_shot_busy() || stock_picker_busy() || mocap_busy()
+	return busy || s.duo.pending || smartport_shot_busy() || stock_picker_busy() || mocap_busy() || mocap_preview_pending()
 }
 
 retarget_open_source :: proc(path: string) {
@@ -268,6 +270,7 @@ rig_open :: proc(side: Retarget_Side, path: string, show := true) {
 	job_drop(&rig.loading)
 	rig.error = ""
 	rig.path = strings.clone(path, windows[.Retarget].ctx.allocator)
+	rig.play_on_open = ""
 	// Opening a project model at startup must see the same addon roots as
 	// dropping it later. Without them a clip-only stand-in hides the mesh.
 	rig.wait_for_install = app.engine == nil && app.install.lookup != nil && strings.equal_fold(filepath.ext(path), ".vmdl")
@@ -330,6 +333,7 @@ retarget_job_engine :: proc(job: ^Job) {
 // The window closed: what its renderer held goes; the rigs stay for when it
 // opens again.
 retarget_window_closed :: proc() {
+	mocap_close()
 	for &rig in app.retarget.rigs {
 		view_release_textures(&rig.view)
 		rig.playing = false
@@ -585,7 +589,18 @@ rig_show :: proc(rig: ^Retarget_Rig, job: ^Job) {
 	field_set(&rig.clip_filter, "")
 	rig.clip = -1
 	if len(job.source.clips) > 0 {
-		rig_preview_clip(rig, 0)
+		index := 0
+		if rig.play_on_open != "" {
+			for c, i in job.source.clips {
+				if c.name == rig.play_on_open {
+					index = i
+					rig.playing = true
+					break
+				}
+			}
+			rig.play_on_open = ""
+		}
+		rig_preview_clip(rig, index)
 	}
 	// A shot may ask for one clip at one time.
 	if shot.clip != "" {
@@ -713,6 +728,23 @@ preset_label :: proc(rig: ^Retarget_Rig, name: string) -> string {
 retarget_frame :: proc() {
 	s := &app.retarget
 	retarget_poll()
+	// Consume the Rigger handoff in this window's context. Background jobs
+	// keep their own inputs and can finish even with their panels hidden.
+	if s.original != "" {
+		if clip_editor_shown() {
+			editor_close()
+		}
+		if mocap_panel.open {
+			mocap_close()
+		}
+		smart_port.open, stock_picker.open, s.duo.on = false, false, false
+		s.side, s.tab = .Source, .Files
+		from := &s.rigs[.Source]
+		if from.path != s.original || from.error != "" || from.shown == nil && from.loading == nil {
+			retarget_open_source(s.original)
+		}
+		s.original = ""
+	}
 	s.hover_role, s.picker_bone = -1, -1
 	now := sdl.GetTicks()
 	delta := f32(now - s.last_tick) / 1000
@@ -747,6 +779,13 @@ retarget_frame :: proc() {
 
 	t := ui.theme
 	if clay.UI(clay.ID("retarget-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.background}) {
+		// The clip editor covers the workspace. Do not rasterize a second,
+		// hidden animated view on every video frame.
+		if mocap_panel.open && !mocap_busy() && (field_text(&mocap_panel.input) != "" || ui.dropped != "") {
+			ui.inert = false
+			mocap_frame()
+			return
+		}
 		retarget_header()
 		if s.duo.on {
 			duo_body()
@@ -1121,6 +1160,9 @@ clips_list :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source) {
 				if clay.UI(name_id)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
 					room := element_width(name_id)
 					detail := edited_clip_text(i, info)
+					if markup := presenters.clip_markup_text(source.clip_sources[i]); markup != "" {
+						detail = fmt.tprintf("%s · %s", markup, detail)
+					}
 					if pieces := split_pieces(i, source); len(pieces) > 0 {
 						names := make([]string, len(pieces), context.temp_allocator)
 						for p, k in pieces {

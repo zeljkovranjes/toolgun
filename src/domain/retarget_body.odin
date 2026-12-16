@@ -855,8 +855,27 @@ pair_parts :: proc(body, other: Contact_Body, allocator := context.allocator) ->
 	return pairs
 }
 
-// Marks the samples that lie inside another part at rest, or near where
-// their limb joins the body, as never tested against it.
+// The wrist and its descendants against the trunk or a leg. Unlike the
+// shoulder and groin, a hand resting there in bind isn't a shared seam.
+@(private)
+hand_on_body :: #force_inline proc(body: Contact_Body, segment, other: int) -> bool {
+	seg := &body.segments[segment]
+	chain := &body.parts[seg.part]
+	return chain.role == .Arm && seg.link >= chain.attach_link + 2 && (other == 0 || (other > 0 && body.parts[other].role == .Leg))
+}
+
+@(private)
+hand_allowance :: #force_inline proc(body: Contact_Body, hands: []f32, segment, other: int) -> f32 {
+	return hands != nil && hand_on_body(body, segment, other) ? 1 - hands[body.segments[segment].part] : 1
+}
+
+@(private)
+frame_hands :: #force_inline proc(hands: []f32, frame, parts: int) -> []f32 {
+	return (frame + 1) * parts <= len(hands) ? hands[frame * parts:][:parts] : nil
+}
+
+// Exclude overlaps at rest and folds near a limb's attachment, but keep
+// checking a hand even when the bind pose already puts it inside a hip.
 body_mark_rest :: proc(body: ^Contact_Body, options: Body_Options) {
 	pose := body_pose_make(body^, context.temp_allocator)
 	copy(pose.world, body.rest)
@@ -865,10 +884,11 @@ body_mark_rest :: proc(body: ^Contact_Body, options: Body_Options) {
 	margin := options.attach_margin * body.height
 	for k in 0 ..< len(body.sample_rest) {
 		part := body.sample_part[k]
+		segment := int(body.bone_segment[body.sample_bone[k]])
 		v := pose.samples[k]
 		mask: u64
 		for q in 0 ..< min(len(body.parts), 64) {
-			if i32(q) == part {
+			if i32(q) == part || hand_on_body(body^, segment, q) {
 				continue
 			}
 			if depth, _ := part_distance(body^, pose, q, v, 0); depth < 0 {
@@ -934,6 +954,7 @@ Body_Pose :: struct {
 Kept_Hits :: struct {
 	within, below:  f32,
 	limb_limb:      bool,
+	hands:          [^]f32,
 	built:          []u32,
 	first, count:   []i32,
 	pool:           []Body_Hit,
@@ -1180,6 +1201,8 @@ Body_Hit :: struct {
 Check_Options :: struct {
 	// How deep a vertex may sink into another part (skin presses in on contact).
 	tolerance:        f32,
+	// Keep hanging hands on the surface of the trunk and legs.
+	surface_hands:    bool,
 	// How far below the ground a vertex may go.
 	ground_tolerance: f32,
 	limb_limb:        bool,
@@ -1190,6 +1213,7 @@ Check_Options :: struct {
 
 DEFAULT_CHECK :: Check_Options {
 	tolerance        = 0.006,
+	surface_hands    = true,
 	ground_tolerance = 0.006,
 	limb_limb        = true,
 	ground           = true,
@@ -1197,10 +1221,10 @@ DEFAULT_CHECK :: Check_Options {
 }
 
 // Appends every penetration of the posed body to hits (cleared first).
-body_penetrations :: proc(body: Contact_Body, pose: ^Body_Pose, options: Check_Options, hits: ^[dynamic]Body_Hit) {
+body_penetrations :: proc(body: Contact_Body, pose: ^Body_Pose, options: Check_Options, hits: ^[dynamic]Body_Hit, hands: []f32 = nil) {
 	clear(hits)
 	floor := options.ground ? options.ground_tolerance * body.height : -1
-	body_contacts(body, pose, -options.tolerance * body.height, floor, options.limb_limb, hits)
+	body_contacts(body, pose, -options.tolerance * body.height, floor, options.limb_limb, hits, hands)
 }
 
 // Appends (without clearing) every sample whose signed distance from another
@@ -1208,15 +1232,15 @@ body_penetrations :: proc(body: Contact_Body, pose: ^Body_Pose, options: Check_O
 // is negative, every sample more than below_ground under the ground (depth:
 // how far under the ground). Segment pairs whose bounds are apart are skipped
 // whole, and only the segments that may touch are skinned.
-body_contacts :: proc(body: Contact_Body, pose: ^Body_Pose, within, below_ground: f32, limb_limb: bool, hits: ^[dynamic]Body_Hit) {
+body_contacts :: proc(body: Contact_Body, pose: ^Body_Pose, within, below_ground: f32, limb_limb: bool, hits: ^[dynamic]Body_Hit, hands: []f32 = nil) {
 	// The segments of a part that a segment may reach, and how far from
 	// each one's centre its surface (and within) reaches.
 	near: [64]int
 	near_bound: [64]f32
 	kept := pose.kept
-	if kept != nil && (kept.within != within || kept.below != below_ground || kept.limb_limb != limb_limb || kept.used > len(kept.pool) / 2) {
+	if kept != nil && (kept.within != within || kept.below != below_ground || kept.limb_limb != limb_limb || kept.hands != raw_data(hands) || kept.used > len(kept.pool) / 2) {
 		// Other thresholds, or the pool half spent: every pair found again.
-		kept.within, kept.below, kept.limb_limb = within, below_ground, limb_limb
+		kept.within, kept.below, kept.limb_limb, kept.hands = within, below_ground, limb_limb, raw_data(hands)
 		slice.zero(kept.built)
 		kept.used = 0
 	}
@@ -1273,16 +1297,17 @@ body_contacts :: proc(body: Contact_Body, pose: ^Body_Pose, within, below_ground
 			}
 			from := len(hits)
 			defer keep(kept, pose, key, from, hits)
+			limit := within * hand_allowance(body, hands, sa, q)
 			count := 0
 			for sb in chain.first_segment ..< chain.first_segment + chain.segment_count {
 				if (part == 0 && (body.segments[sb].girdle || body.segments[sb].crease == i32(sa))) || a.crease == i32(sb) {
 					continue
 				}
 				bound := body.segments[sb].bound * pose.scales[sb]
-				reach := ra + bound + max(within, 0)
+				reach := ra + bound + max(limit, 0)
 				if linalg.length2(ca - pose.centers[sb]) <= reach * reach && count < len(near) {
 					near[count] = sb
-					near_bound[count] = bound + max(within, 0)
+					near_bound[count] = bound + max(limit, 0)
 					count += 1
 				}
 			}
@@ -1302,7 +1327,7 @@ body_contacts :: proc(body: Contact_Body, pose: ^Body_Pose, within, below_ground
 					if r := near_bound[i] + radius; linalg.length2(center - pose.centers[near[i]]) > r * r {
 						continue
 					}
-					if d, _ := segment_local(body, pose^, near[i], center, within + radius); d != max(f32) {
+					if d, _ := segment_local(body, pose^, near[i], center, limit + radius); d != max(f32) {
 						close[nearby] = near[i]
 						close_bound[nearby] = near_bound[i]
 						nearby += 1
@@ -1323,11 +1348,11 @@ body_contacts :: proc(body: Contact_Body, pose: ^Body_Pose, within, below_ground
 						if linalg.length2(v - pose.centers[close[i]]) > close_bound[i] * close_bound[i] {
 							continue
 						}
-						if d, o := segment_local(body, pose^, close[i], v, within); d < best {
+						if d, o := segment_local(body, pose^, close[i], v, limit); d < best {
 							best, out, seg = d, o, close[i]
 						}
 					}
-					if best < within {
+					if best < limit {
 						append(hits, Body_Hit{int(k), i32(part), i32(q), -best, segment_outward(body, pose^, seg, out), seg})
 					}
 				}
@@ -1359,7 +1384,7 @@ Penetration_Report :: struct {
 // samples: limb against body, limb against limb, and the ground. Frames are
 // checked on options.threads threads. hit, when given (one per frame), is
 // kept in the report with the penetrating frames set.
-penetration_check :: proc(body: Contact_Body, clip: Clip, options: Check_Options, hit: []bool = nil) -> (report: Penetration_Report) {
+penetration_check :: proc(body: Contact_Body, clip: Clip, options: Check_Options, hit: []bool = nil, hands: []f32 = nil) -> (report: Penetration_Report) {
 	unit := body.skeleton.unit_meters > 0 ? body.skeleton.unit_meters : 1
 	report.frames = clip.frames
 	report.samples = len(body.sample_rest)
@@ -1374,6 +1399,7 @@ penetration_check :: proc(body: Contact_Body, clip: Clip, options: Check_Options
 		body:    ^Contact_Body,
 		clip:    ^Clip,
 		options: Check_Options,
+		hands:   []f32,
 		found:   []Frame_Found,
 		poses:   []Body_Pose,
 		hits:    [][dynamic]Body_Hit,
@@ -1384,6 +1410,7 @@ penetration_check :: proc(body: Contact_Body, clip: Clip, options: Check_Options
 		body    = &body,
 		clip    = &clip,
 		options = options,
+		hands   = hands,
 		found   = make([]Frame_Found, clip.frames, context.temp_allocator),
 		poses   = make([]Body_Pose, workers + 1, context.temp_allocator),
 		hits    = make([][dynamic]Body_Hit, workers + 1, context.temp_allocator),
@@ -1399,7 +1426,7 @@ penetration_check :: proc(body: Contact_Body, clip: Clip, options: Check_Options
 			hits^ = make([dynamic]Body_Hit, 0, 1024, context.temp_allocator)
 		}
 		body_pose_frame(w.body^, w.clip^, f, pose)
-		body_penetrations(w.body^, pose, w.options, hits)
+		body_penetrations(w.body^, pose, w.options, hits, frame_hands(w.hands, f, len(w.body.parts)))
 		found := &w.found[f]
 		for h in hits {
 			switch {

@@ -11,6 +11,8 @@ Imported_Character :: struct {
 	name:              string,
 	meshes:            []Corner_Mesh,
 	existing_bones:    []Source_Bone,
+	// Authored control-point weights, indexed by mesh then vertex, when available.
+	existing_skin:     [][]Source_Influence,
 	has_existing_skin: bool,
 	source_path:       string,
 	import_warnings:   []string,
@@ -45,6 +47,11 @@ Corner_Mesh :: struct {
 	// Index into Imported_Character.materials per triangle, -1 for none;
 	// empty when the mesh has no materials.
 	triangle_materials: []i32,
+}
+
+Source_Influence :: struct {
+	joints:  [4]u16,
+	weights: [4]f32,
 }
 
 // A bone the file already had (SourceBone).

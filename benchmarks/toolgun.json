@@ -1,0 +1,46 @@
+{
+  "method": "Individual elapsed seconds, not averages. Capture includes worker launch, decode, reconstruction, cleanup at 0.8, FBX and editable file writing. Models already installed; fresh means no cached prediction for that range, not a cold disk or graph build. Do not compare different frame counts or extrapolate short clips to throughput.",
+  "machines": {
+    "vm": {"os":"Ubuntu 24.04.5, Linux 6.8.0-151-generic, KVM", "cpu":"Ryzen 9 3900X, 16 virtual CPUs", "ram_gib":25.37, "gpu":"GeForce RTX 2080 Ti, 11264 MiB", "runtime":"595.91.07, CUDA 12, cuDNN 9"},
+    "linux": {"os":"CachyOS, Linux 7.3.7-1-cachyos", "cpu":"Ryzen 7 7800X3D, 8 cores, 16 threads", "ram_gib":30.22, "gpu":"Radeon RX 9070, 16 GiB", "runtime":"Rusticl OpenCL FP32"},
+    "mac": {"os":"macOS 26.3.1 arm64", "cpu":"Apple M1, 8 CPU cores", "ram_gib":8, "gpu":"M1, 8 GPU cores", "runtime":"LibTorch 2.10, Metal Performance Shaders FP32 and CPU, FFmpeg 9.0"}
+  },
+  "capture_9_frames": {
+    "input":"1080x1920 dance video at 60 fps, 0–0.267 s, sampled at 30 fps",
+    "vm":{"previous_cpu_s":48.484, "cuda_fresh_s":[11.81,10.42], "cuda_cached_s":1.74, "first_fresh_max_rss_kib":2519260, "repeat_fbx_identical":true},
+    "linux":{"previous_cpu_s":25.57, "cpu_fresh_s":22.25, "opencl_fresh_s":[18.85,20.75,20.27], "opencl_vs_previous_local_angle_deg":{"mean":0.06344,"max":0.26122}, "note":"Angular comparison before arm cleanup. Sole correction also moves the pelvis; the largest root change was 32.48 mm."},
+    "mac":{"before_weight_folding_s":60.01, "folded_cpu_fresh_s":[59.68,57.44], "metal_fresh_s":58.21, "metal_vs_cpu_local_angle_deg":{"mean":0.02557,"max":0.14266}, "cached_s":2.51, "trim_5_frames_s":0.18, "note":"No clear acceleration on this short range. The two folded CPU runs produced byte-identical FBX."}
+  },
+  "capture_mac_24_frames": {
+    "input":"Same dance video, 0–0.8 s at 30 fps. Separate empty capture and camera-lens caches. ViTPose and HMR2 transformer blocks on Metal, remaining stages on CPU.",
+    "cpu_s":94.43, "metal_s":[73.66,70.11], "first_metal_lens_s":29.87,
+    "metal_vs_cpu_local_angle_deg":{"mean":0.04359,"max":0.76975}, "max_local_position_delta_mm":0.49
+  },
+  "rigger_vm": {
+    "input":"Artist-supplied skinned FBX, Human Female, 12 meshes, 85491 triangles. CLI built with -o:minimal. Includes writing FBX, DMX and VMDL; no deformation override.",
+    "elapsed_s":44.16, "max_rss_kib":599884, "import_s":1.190, "rig_s":41.895,
+    "validated_vertices":43359, "proxy_vertices":24264, "bones":96, "standard_poses":38,
+    "passed":true, "standard_pose_reversals":0, "failed_joint_probes_at_30_deg":0,
+    "warnings":"A torso attachment warning remains.",
+    "head_check":"All 13363 exported head vertices use only head and neck; 625 include neck."
+  },
+  "retargeter_vm": {
+    "input":"240-frame dance FBX at 30 fps to the 96-bone Human Female rig above. CLI -o:minimal, retain root motion, append base and first-frame additive sequences. Native compilation timed separately.",
+    "elapsed_s":1.42, "max_rss_kib":109396, "solve_ms":1174.70, "events":13, "clips":2, "compiled":true,
+    "checked_frames":240, "below_ground_frames":0, "limb_body_frames":0, "limb_limb_frames":0,
+    "reported_length_error":0, "mean_slide_mm":5.31, "max_slide_mm":43.60, "quality":"poor",
+    "note":"All nine frames over the 10-degree midpoint deviation threshold are also present in the input. Peak 11.70 degrees on right lower leg. Collision checks use proxies, not exact mesh intersections."
+  },
+  "capture_vm": {
+    "method":"CUDA FP32 with prepared graphs. Each cached time is a separate re-export with final cleanup. The source ranges are in seconds. FBX evaluated using ufbx at every output timestamp, without retargeting, with FK and linear skinning on 10475 SMPL-X vertices. Position error is versus .hmotion, not physical ground truth. Sole range measures the lower of both feet per frame, including airborne frames.",
+    "clips":[
+      {"clip":"dance excerpt","range":[0,0.8],"frames":24,"fps":30,"fresh_s":11.80,"cached_s":2.14,"fresh_max_rss_kib":2842660,"position_error_mm":0.0022,"lower_sole_mm":[0.3,2.0]},
+      {"clip":"squat","range":[0,4],"frames":20,"fps":5,"fresh_s":10.33,"cached_s":1.89,"fresh_max_rss_kib":2503392,"position_error_mm":0.002,"lower_sole_mm":[0.2,2.1]},
+      {"clip":"stance","range":[0.5,1.57],"frames":33,"fps":30,"fresh_s":11.66,"cached_s":1.83,"fresh_max_rss_kib":2377016,"position_error_mm":0.002,"lower_sole_mm":[1.9,2.0]},
+      {"clip":"steps","range":[0.35,1.61],"frames":30,"fps":24,"fresh_s":11.69,"cached_s":1.85,"fresh_max_rss_kib":2424176,"position_error_mm":0.0024,"lower_sole_mm":[0.2,4.1]},
+      {"clip":"basketball","range":[3.27,4.37],"frames":32,"fps":29.97,"fresh_s":11.52,"cached_s":1.97,"fresh_max_rss_kib":2365076,"position_error_mm":0.002,"lower_sole_mm":[0.8,1.6]},
+      {"clip":"dance","range":[0,8],"frames":240,"fps":30,"fresh_s":41.15,"fresh_max_rss_kib":3706392,"position_error_mm":0.0022,"lower_sole_mm":[-0.6,56.2],"stationary_foot_probability_above_0.7":{"samples":25,"sole_mm":[-0.645,13.108],"absolute_height_p95_mm":7.354}}
+    ],
+    "finger_test":{"source":"Wikimedia Armenia, Armenian Sign Language (ArSL) – to turn the light off. Gohar Melikyan, Lusine Bekaryan, Armine Bekaryan. CC BY-SA 4.0.","url":"https://commons.wikimedia.org/wiki/File:Armenian_Sign_Language_(ArSL)_-_%D5%A1%D5%B6%D5%BB%D5%A1%D5%BF%D5%A5%D5%AC_-_to_turn_the_light_off.webm","range":[2.44,3.94],"frames":38,"fps":25,"cached_s":5.38,"finger_joints":30,"right_finger_spread_mm_open_then_closed":[103.87,56.17],"held_step_p95_deg_raw_then_cleaned":{"right":[2.83,1.67],"left":[2.91,0.91]}}
+  }
+}

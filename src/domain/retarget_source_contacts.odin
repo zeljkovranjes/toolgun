@@ -1,6 +1,8 @@
 package domain
 
+import "base:runtime"
 import "core:math/linalg"
+import "../formats/model"
 
 // Contacts the source has: a forearm or hand touching another part (the
 // other hand in a clap, the hip with hands on hips, the chest with arms
@@ -51,6 +53,8 @@ Source_Contact :: struct {
 Source_Contacts :: struct {
 	contacts: []Source_Contact,
 	start:    []i32,
+	// Frame-major per target part: how strongly a hand rests at its side.
+	hands:    []f32,
 }
 
 Source_Contact_Report :: struct {
@@ -77,6 +81,81 @@ contact_segment :: proc(body: Contact_Body, s: int) -> bool {
 	seg := body.segments[s]
 	chain := body.parts[seg.part]
 	return seg.part > 0 && chain.role == .Arm && seg.link > chain.attach_link
+}
+
+// Measure the uncorrected motion: a hand swinging past a thigh, or reaching
+// across the body, isn't resting on that side. Work in the hips' frame so
+// walking or turning with the hands down doesn't count as an arm swing.
+@(private)
+resting_hands :: proc(setup: ^Contact_Setup, clip: Clip, allocator: runtime.Allocator) -> []f32 {
+	body := &setup.source
+	parts := len(setup.pairs)
+	frames := clip.frames
+	if frames == 0 {
+		return nil
+	}
+	world := setup.source_pose.world
+	hands: []f32
+	previous := make([][3]f32, parts, context.temp_allocator)
+	for f in 0 ..< frames {
+		global_pose(body.skeleton, clip, f, world)
+		turn := conj(body_turn(body^, world))
+		for q, p in setup.pairs {
+			if q <= 0 {
+				continue
+			}
+			chain := &body.parts[q]
+			if chain.role != .Arm || len(chain.bones) <= chain.attach_link + 2 {
+				continue
+			}
+			if hands == nil {
+				hands = make([]f32, frames * parts, allocator)
+			}
+			shoulder := world[chain.bones[chain.attach_link]].translation
+			elbow := world[chain.bones[chain.attach_link + 1]].translation
+			wrist := world[chain.bones[chain.attach_link + 2]].translation
+			forearm := model.rotate(turn, elbow - wrist)
+			pos := model.rotate(turn, wrist - world[body.root].translation) / body.height
+			down := linalg.dot(unit_or(forearm, {}), body.up)
+			left := linalg.dot(model.rotate(turn, shoulder - world[body.root].translation), body.left) > 0
+			side := linalg.dot(pos, body.left) * (left ? 1 : -1) - abs(linalg.dot(pos, body.forward))
+			speed := f > 0 ? linalg.length(pos - previous[p]) * clip.fps : 0
+			previous[p] = pos
+			// Ease from a hanging forearm to a lifted one (15 to 30
+			// degrees), or from a resting wrist to one moving past.
+			w := min(clamp((down - 0.866) / 0.1, 0, 1), clamp(side / 0.04, 0, 1), clamp((0.15 - speed) / 0.1, 0, 1))
+			hands[f * parts + p] = w * w * (3 - 2 * w)
+		}
+		if hands == nil {
+			return nil
+		}
+	}
+	// A hand holding the other arm is a coupled contact, even when the
+	// forearm happens to point down. Leave both arms to the contact solve.
+	for c in setup.contacts.contacts {
+		if setup.target.parts[c.b].role == .Arm {
+			i := int(c.frame) * parts
+			hands[i + setup.target.segments[c.a].part] = 0
+			hands[i + int(c.b)] = 0
+		}
+	}
+	// Ease the release over the neighbouring frames: a swing pauses
+	// momentarily at each end, but that isn't a resting hand either.
+	loop := plays_round(body.skeleton, clip)
+	release := make([]f32, frames, context.temp_allocator)
+	for arm, p in setup.target.parts {
+		if arm.role != .Arm {
+			continue
+		}
+		for &r, f in release {
+			r = 1 - hands[f * parts + p]
+		}
+		peak_ease(release, max(1, int(clip.fps * 0.15)), context.temp_allocator, loop)
+		for r, f in release {
+			hands[f * parts + p] = 1 - r
+		}
+	}
+	return hands
 }
 
 // Finds the source's contacts over every frame of source_clip, as goals on

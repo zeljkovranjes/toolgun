@@ -100,6 +100,7 @@ Rigger_Job :: struct {
 Rigger_State :: struct {
 	started:     bool,
 	open:        Rigger_Step,
+	confirm_original: bool,
 	dock:        Rigger_Dock,
 	// The file read or being read; the job reading it.
 	path:        string,
@@ -421,6 +422,7 @@ rigger_session_end :: proc() {
 	clear(&s.bends)
 	rigger_forget_save()
 	s.wizard, s.goal = nil, .None
+	s.confirm_original = false
 	s.allow_deformation_errors = false
 	s.work_error, s.save_error, s.selected_point, s.selected_bone, s.look_role, s.pose_error = "", "", "", "", "", ""
 	s.pose = .Original
@@ -444,7 +446,6 @@ rigger_work_done :: proc(done: ^Job) {
 		append(&s.kept, job)
 		_ = domain.rig_wizard_accept_continuation(w, job.rigger.wizard)
 		rigger_forget_save()
-		s.allow_deformation_errors = false
 		s.dock.issue = 0
 		if job.rigger.reset {
 			field_set(&s.centerline_field, centerline_text(w.anatomy.symmetry_plane_x))
@@ -807,8 +808,13 @@ rigger_action :: proc() -> (action: Rigger_Action, label, blocked: string) {
 	case w.rig == nil || rigger_rig_stale():
 		return .Generate, "Generate rig", ""
 	}
-	if reason := presenters.rig_save_blocked(w.rig.report); reason != "" && !s.allow_deformation_errors {
-		return .Save, "Save rig", reason
+	if reason := presenters.rig_save_blocked(w.rig.report); reason != "" {
+		if !domain.rig_report_can_override(w.rig.report) {
+			return .Save, "Save rig", reason
+		}
+		if !s.allow_deformation_errors {
+			return .Save, "Save rig", "Review the rig, or enable Ignore deformation errors in Save."
+		}
 	}
 	if s.saved != nil {
 		return .Save, "Save rig", "Saved. Change the filename or folder to save again."
@@ -933,7 +939,6 @@ rigger_frame :: proc() {
 		s.dock.point_scrub = 0
 	}
 	if s.wizard != nil && s.wizard.rig == nil {
-		s.allow_deformation_errors = false
 		if s.saved != nil || s.save_error != "" {
 			rigger_forget_save()
 		}
@@ -1466,20 +1471,50 @@ rigger_existing_skin :: proc() {
 	if !s.wizard.character.has_existing_skin {
 		return
 	}
-	muted("This file already has skin weights. Generate replaces them. Export the original from Retargeter to keep them.", SIZE_SMALL)
-	r := &app.retarget
-	from := &r.rigs[.Source]
-	locked := from.loading != nil || from.wait_for_install || from.edited || r.duo.on || mocap_panel.open || smartport_shown() || clip_editor_shown()
-	if button("rigger-keep-skin", "Open original in Retargeter", enabled = !locked && s.loading == nil) {
-		retarget_open_window()
-		if windows[.Retarget].window != nil {
-			stock_picker.open = false
-			r.tab = .Files
-			retarget_open_source(s.kept[0].path)
+	if clay.UI()({
+		layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_2)},
+		backgroundColor = {255, 211, 48, 44},
+		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+	}) {
+		glyph(.Warning)
+		if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom, childGap = pxu(SPACE_1)}}) {
+			label("This file already has skin weights.", ui.theme.text, SIZE_BODY, .Semibold)
+			label("Generate can change them. Open the original to keep its skeleton and weights.", ui.theme.text, SIZE_SMALL)
 		}
 	}
-	if locked {
-		muted("Finish the current Retargeter edit or operation first.", SIZE_SMALL)
+	r := &app.retarget
+	from := &r.rigs[.Source]
+	path := s.kept[0].path
+	replacing := from.path != path || from.shown == nil || from.error != ""
+	edits := clip_editor_shown() || replacing && from.edited
+	if replacing && r.edits_for == from.shown {
+		for edit in r.edits {
+			edits ||= len(edit.done) > 0 || edit.mirror
+		}
+	}
+	if !edits {
+		s.confirm_original = false
+	}
+	open := false
+	if s.confirm_original {
+		muted("Replace unsaved mapping or clip edits in Retargeter?", SIZE_SMALL)
+		if row() {
+			open = button("rigger-replace-source", "Discard edits and open", .Primary)
+			if button("rigger-keep-edits", "Cancel") {
+				s.confirm_original = false
+			}
+		}
+	} else if button("rigger-keep-skin", "Open original in Retargeter", .Primary, enabled = s.loading == nil) {
+		s.confirm_original = edits
+		open = !edits
+	}
+	if open {
+		s.confirm_original = false
+		retarget_open_window()
+		if windows[.Retarget].window != nil {
+			r.original = strings.clone(path, windows[.Retarget].ctx.allocator)
+			windows[.Retarget].again = true
+		}
 	}
 }
 
@@ -1697,6 +1732,7 @@ rig_step :: proc() {
 			error_banner("The profiles are read from an s&box install, and none was found. Choose one on the Install screen of the toolgun window.", .Warning)
 		}
 	}
+	deformation_override()
 	if w.rig == nil {
 		return
 	}
@@ -1714,7 +1750,6 @@ rig_step :: proc() {
 	if errors > 0 {
 		rigger_existing_skin()
 	}
-	deformation_override()
 	if len(report.issues) > 0 {
 		issues_list(report)
 	}
@@ -1730,15 +1765,18 @@ rig_step :: proc() {
 deformation_override :: proc() {
 	s := &app.rigger
 	w := s.wizard
-	if w == nil || w.rig == nil || rigger_rig_stale() || !domain.rig_report_can_override(w.rig.report) {
-		return
-	}
+	blocked := w != nil && w.rig != nil && !rigger_rig_stale() &&
+	           !domain.rig_report_passed(w.rig.report) && !domain.rig_report_can_override(w.rig.report)
 	if column(SPACE_1) {
 		if row() {
-			checkbox("rigger-allow-deformation", &s.allow_deformation_errors, enabled = s.working == nil && s.saving == nil)
-			label("Save despite deformation errors", ui.theme.text, SIZE_SMALL)
+			checkbox("rigger-allow-deformation", &s.allow_deformation_errors, enabled = !blocked && s.working == nil && s.saving == nil)
+			label("Ignore deformation errors", ui.theme.text, SIZE_SMALL)
 		}
-		muted("The mesh may stretch or fold in motion. Check the joints in Test before saving.", SIZE_SMALL)
+		if blocked {
+			muted("This rig failed a required validity check. Fix the errors in Rig before saving.", SIZE_SMALL)
+		} else {
+			muted("Allow stretching, folding or skin following the wrong joint. Review in Test before saving.", SIZE_SMALL)
+		}
 	}
 }
 
@@ -1859,6 +1897,7 @@ save_step :: proc() {
 		problem, at = "", .None
 		rigger_saved(s.saved)
 	}
+	deformation_override()
 	busy_line(s.saving, "Writing the files")
 	if s.save_error != "" {
 		action, _, blocked := rigger_action()
@@ -1866,7 +1905,6 @@ save_step :: proc() {
 			rigger_save()
 		}
 	}
-	deformation_override()
 	changed := false
 	if column(SPACE_1) {
 		label("Formats", t.text, SIZE_SMALL, .Semibold, .None)

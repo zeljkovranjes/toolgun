@@ -132,6 +132,8 @@ Twist_Plan :: struct {
 	// The other bone's rest relative to the limb (lower), or the limb's
 	// relative to its parent (upper), inverted.
 	l0_inv: quaternion128,
+	// Continuous half angle for this clip, before the helper's weight.
+	half_angle: f32,
 }
 
 // Everything the baseline needs per frame, worked out once per clip.
@@ -265,17 +267,17 @@ retarget_baseline :: proc(job: Retarget_Job, clip: ^Clip) -> (report: Baseline_R
 					scale = plan.scale_t[t] * src.scales[source_at + s] / plan.scale_s[t],
 				}
 			case .Twist:
-				p := plan.twists[plan.from[t]]
+				p := &plan.twists[plan.from[t]]
 				limb := want[p.limb]
 				twist: quaternion128 = 1
 				if p.upper {
 					if p.other < t {
 						relative := p.l0_inv * (conj(target_world[p.other].rotation) * limb)
-						twist = twist_power(relative, p.axis, -(1 - p.weight) * options.twist_amount)
+						twist = twist_power(relative, p, -(1 - p.weight) * options.twist_amount)
 					}
 				} else {
 					relative := (conj(limb) * want[p.other]) * p.l0_inv
-					twist = twist_power(relative, p.axis, p.weight * options.twist_amount)
+					twist = twist_power(relative, p, p.weight * options.twist_amount)
 				}
 				w := limb * twist * p.k0
 				local.rotation = linalg.normalize(parent >= 0 ? conj(target_world[parent].rotation) * w : w)
@@ -330,16 +332,28 @@ quaternion_power :: proc(q: quaternion128, t: f32) -> quaternion128 {
 	return quaternion(w = math.cos(half), x = axis.x * sh, y = axis.y * sh, z = axis.z * sh)
 }
 
-// The part of q turning about axis (a unit vector in q's frame), raised to t.
+// Unwrap before dividing the rotation among helpers. Otherwise a wrist
+// going from +179 to -179 turns a half-weight helper backwards by 179°.
 @(private = "file")
-twist_power :: proc(q: quaternion128, axis: [3]f32, t: f32) -> quaternion128 {
-	along := linalg.dot([3]f32{q.x, q.y, q.z}, axis)
-	twist := quaternion(w = q.w, x = axis.x * along, y = axis.y * along, z = axis.z * along)
-	length := math.sqrt(twist.w * twist.w + along * along)
-	if length < 1e-9 {
-		return 1
+twist_power :: proc(q: quaternion128, p: ^Twist_Plan, t: f32) -> quaternion128 {
+	along := linalg.dot([3]f32{q.x, q.y, q.z}, p.axis)
+	// At a 180° swing the twist is undefined. Keep the preceding value.
+	length := math.sqrt(q.w * q.w + along * along)
+	if length >= 1e-9 {
+		// Use the same normalized swing/twist decomposition as the other
+		// baseline rotations so the contact solver sees the same bind pose.
+		v := p.axis * along
+		twist := quaternion(w = q.w, x = v.x, y = v.y, z = v.z) / quaternion128(length)
+		raw := math.atan2(q.w < 0 ? -along : along, abs(q.w))
+		turns := math.round((p.half_angle - raw) / math.PI)
+		p.half_angle = raw + math.PI * turns
+		if turns == 0 {
+			return quaternion_power(twist, t)
+		}
 	}
-	return quaternion_power(twist / quaternion128(length), t)
+	half := p.half_angle * t
+	v := p.axis * math.sin(half)
+	return quaternion(w = math.cos(half), x = v.x, y = v.y, z = v.z)
 }
 
 @(private = "file")

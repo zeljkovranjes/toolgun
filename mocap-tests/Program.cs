@@ -11,7 +11,8 @@ static class Program
     static void Main()
     {
         Action[] tests = [IndependentCopies, Jitter, FastMotion, SpikesAndFlips, LegSnap,
-            DoubtfulFrames, Dropouts, InvalidData, ModelDocUnitsAndTimes];
+            DoubleSupport, SkinGround, FloorAndGlide, DriftingFloor, LiftedFoot, Jump, PlantTransitions, GroundBypass,
+            HangingHands, HandInteractions, DoubtfulFrames, Dropouts, InvalidData, ModelDocUnitsAndTimes];
         foreach (var test in tests)
         {
             test();
@@ -24,7 +25,7 @@ static class Program
         if (!condition) throw new Exception(failure);
     }
 
-    static MotionDocument Clip(int count, bool leg = false)
+    static MotionDocument Clip(int count, bool leg = false, bool both = false)
     {
         var doc = new MotionDocument { SourceFps = 30, Space = MotionSpace.WorldRelative };
         void Bone(BoneRole role, int parent, Vector3 offset) => doc.Bones.Add(new()
@@ -38,6 +39,13 @@ static class Program
             Bone(BoneRole.LowerLegR, 1, -.45f * Vector3.UnitY);
             Bone(BoneRole.FootR, 2, -.45f * Vector3.UnitY);
             Bone(BoneRole.ToeR, 3, .2f * Vector3.UnitZ);
+            if (both)
+            {
+                Bone(BoneRole.UpperLegL, 0, -.1f * Vector3.UnitX);
+                Bone(BoneRole.LowerLegL, 5, -.45f * Vector3.UnitY);
+                Bone(BoneRole.FootL, 6, -.45f * Vector3.UnitY);
+                Bone(BoneRole.ToeL, 7, .2f * Vector3.UnitZ);
+            }
         }
         else Bone(BoneRole.Spine0, 0, .2f * Vector3.UnitY);
         for (var i = 0; i < count; i++)
@@ -139,6 +147,277 @@ static class Program
         CaptureLegSnaps.Apply(doc, 30, 0, doc.Frames.Count);
         Check(Enumerable.Range(1, 31).Max(i => Step(doc, i, 2)) <= 12.1f, "One-frame shin snap was not redistributed");
         Check(Angle(doc, 25, 2, Turn(52)) < .1f, "Leg correction discarded the new pose");
+    }
+
+    static MotionDocument Stance(int count)
+    {
+        var doc = Clip(count, leg: true, both: true);
+        foreach (var j in new[] { 3, 4, 7, 8 })
+            doc.StationaryJoints.Add(new() { Bone = doc.Bones[j].Name, Source = "pressure", Probability = Enumerable.Repeat(.95f, count).ToArray() });
+        foreach (var f in doc.Frames)
+        {
+            f.Positions[0][1] = .97f;
+            f.Positions[4][1] = f.Positions[8][1] = -.05f;
+        }
+        return doc;
+    }
+
+    // Measure the exported locals independently, including foot pitch and toe flexion.
+    static Vector3 World(MotionDocument doc, int frame, int joint, Vector3 point = default)
+    {
+        var f = doc.Frames[frame];
+        for (var j = joint; j >= 0; j = doc.Bones[j].Parent)
+            point = V(f.Positions[j]) + Vector3.Transform(point, Q(f.Rotations[j]));
+        return point;
+    }
+
+    static void DoubleSupport()
+    {
+        var raw = Stance(45);
+        for (var i = 0; i < raw.Frames.Count; i++)
+        {
+            var f = raw.Frames[i];
+            f.Positions[0][0] = i * .001f;
+            f.Positions[0][1] += .007f * MathF.Sin(i * .2f);
+            // Different knee angles put the two soles at different heights. The
+            // left ankle also drifts independently: moving only the root cannot fix this.
+            f.Rotations[1] = f.Rotations[3] = A(Turn(-9));
+            f.Rotations[2] = A(Turn(18));
+            f.Rotations[5] = A(Turn(-14 + i * .04f));
+            f.Rotations[6] = A(Turn(28));
+            f.Rotations[7] = A(Turn(-14 - i * .04f));
+        }
+        var result = CaptureCleanup.Process(raw, 1);
+        foreach (var toe in new[] { 4, 8 })
+        {
+            var anchor = World(result, 0, toe);
+            for (var i = 0; i < result.Frames.Count; i++)
+            {
+                var p = World(result, i, toe);
+                Check(Math.Abs(p.Y) < .0002f && Vector3.Distance(p, anchor) < .0003f, "A planted toe floated or skated in double support");
+                Check(Math.Abs(Vector3.Distance(World(result, i, toe - 2), World(result, i, toe - 1)) - .45f) < .0001f, "Grounding stretched a shin");
+                if (i > 0) Check(Step(result, i, toe - 2) < 2, "Steady dual support introduced knee jitter");
+            }
+        }
+    }
+
+    static void SkinGround()
+    {
+        var raw = Stance(21);
+        var heel = new Vector3(0, -.06f, -.04f);
+        var front = new Vector3(0, -.035f, .04f);
+        var sole = new CaptureSole([heel, .25f * heel], [Vector3.Zero, .75f * front], [0, .75f]);
+        raw.Soles = new(sole, sole);
+        foreach (var f in raw.Frames)
+        {
+            f.Rotations[3] = f.Rotations[7] = A(Turn(6));
+            f.Rotations[4] = f.Rotations[8] = A(Turn(-18));
+        }
+        var saved = MotionDocument.Parse(Encoding.UTF8.GetBytes(raw.ToJson()));
+        var result = CaptureCleanup.Process(saved, 1);
+        for (var i = 0; i < result.Frames.Count; i++)
+        {
+            var a = World(result, i, 3, heel);
+            var b = Vector3.Lerp(a, World(result, i, 4, front), .75f);
+            Check(a.Y > .01f && Math.Abs(b.Y) < .0001f, "Grounding used joint height instead of the skinned sole");
+        }
+    }
+
+    static void FloorAndGlide()
+    {
+        foreach (var scale in new[] { .5f, 2f })
+        {
+            var raw = Stance(51);
+            foreach (var bone in raw.Bones) bone.RestPosition = A(V(bone.RestPosition) * scale);
+            for (var i = 0; i < raw.Frames.Count; i++)
+            {
+                var f = raw.Frames[i];
+                f.Positions[0] = [0, .88f, i * .01f];
+                f.Rotations[3] = f.Rotations[7] = A(Turn(-30)); // heel below the toes
+                foreach (var p in f.Positions) (V(p) * scale).CopyTo(p);
+            }
+            var result = CaptureCleanup.Process(raw, 1);
+            for (var i = 0; i < result.Frames.Count; i++)
+            {
+                Check(Math.Abs(World(result, i, 3).Y) < .0001f && World(result, i, 4).Y > .02f * scale, "A gliding heel sank or was flattened");
+                if (i is >= 10 and <= 40)
+                    Check(Math.Abs(World(result, i, 3).Z - i * .01f * scale) < .001f * scale, "Slow locomotion was locked in place");
+            }
+        }
+    }
+
+    static void DriftingFloor()
+    {
+        var raw = Stance(91);
+        raw.StationaryJoints.Clear();
+        for (int i = 0; i < raw.Frames.Count; i++)
+        {
+            raw.Frames[i].Positions[0][1] += .0013f * i;
+            raw.Frames[i].Positions[0][2] = .014f * i;
+        }
+        var result = CaptureCleanup.Process(raw, .8f);
+        for (int i = 0; i < result.Frames.Count; i++)
+            Check(Math.Abs(World(result, i, 4).Y) < .0002f, "A slowly drifting floor left a travelling foot in the air");
+        Check(World(result, 85, 4).Z > 1, "Floor drift correction stopped forward travel");
+    }
+    static void LiftedFoot()
+    {
+        var raw = Stance(41);
+        for (var i = 0; i < raw.Frames.Count; i++)
+            raw.Frames[i].Rotations[5] = A(Turn(-55 * Math.Clamp((i - 8) / 12f, 0, 1)));
+        var result = CaptureCleanup.Process(raw, 1);
+        for (var i = 0; i < result.Frames.Count; i++)
+            Check(Math.Abs(World(result, i, 4).Y) < .0002f, "Support foot lifted during a swing");
+        Check(World(result, 32, 8).Y > .45f && World(result, 32, 8).Z > .7f, "False stationary evidence pulled a raised foot down");
+    }
+
+    static void Jump()
+    {
+        foreach (var height in new[] { .1f, .32f })
+        {
+            var raw = Stance(61);
+            for (var i = 16; i < 45; i++)
+            {
+                var arc = MathF.Sin(MathF.PI * (i - 15) / 30);
+                raw.Frames[i].Positions[0][1] += height * arc * arc;
+            }
+            // Both predictions stay high, even at the nearly stationary apex.
+            var result = CaptureCleanup.Process(raw, 1);
+            Check(World(result, 30, 4).Y > .85f * height, "Jump apex was mistaken for floor drift");
+            Check(Math.Abs(World(result, 7, 4).Y) < .0001f && Math.Abs(World(result, 53, 4).Y) < .0001f, "Takeoff or landing hovered");
+            for (var i = 1; i < result.Frames.Count; i++)
+            {
+                var y = World(result, i, 4).Y;
+                Check(y >= -.0001f && Math.Abs(y - World(result, i - 1, 4).Y) < .13f * height, "Grounding introduced a vertical jump or penetration");
+            }
+        }
+    }
+
+    static void PlantTransitions()
+    {
+        var raw = Stance(61);
+        for (var i = 0; i < raw.Frames.Count; i++)
+            raw.Frames[i].Positions[0][0] = .002f * i + .025f * Math.Clamp(i - 20, 0, 20);
+        var result = CaptureCleanup.Process(raw, 1);
+        raw.Space = MotionSpace.CameraRelative;
+        var filtered = CaptureCleanup.Process(raw, 1);
+        var previous = World(result, 0, 4).X - World(filtered, 0, 4).X;
+        for (var i = 1; i < raw.Frames.Count; i++)
+        {
+            var dx = World(result, i, 4).X - World(filtered, i, 4).X;
+            Check(Math.Abs(dx - previous) < .009f, "Plant correction snapped at onset or release");
+            previous = dx;
+        }
+        Check(Vector3.Distance(World(result, 1, 4), World(result, 12, 4)) < .0003f
+            && Vector3.Distance(World(result, 48, 4), World(result, 59, 4)) < .0003f, "Endpoint plants still slide");
+        Check(World(result, 59, 4).X - World(result, 1, 4).X > .5f, "Releasing a plant erased the stride");
+    }
+
+    static void GroundBypass()
+    {
+        var raw = Stance(31);
+        foreach (var f in raw.Frames) f.Positions[0][1] = .91f;
+        Check(CaptureCleanup.Process(raw, 0).ToJson() == raw.ToJson(), "Zero strength grounded a raw capture");
+        raw.Space = MotionSpace.CameraRelative;
+        var camera = CaptureCleanup.Process(raw, 1);
+        Check(Math.Abs(World(camera, 15, 4).Y + .04f) < .0001f, "Camera coordinates were treated as a world floor");
+        raw.Space = MotionSpace.WorldRelative;
+        for (var i = 10; i <= 20; i++) raw.Frames[i].Evidence[3] = JointEvidence.Unobserved;
+        var visible = CaptureCleanup.Process(raw, 1);
+        Check(Math.Abs(World(visible, 5, 4).Y) < .0001f && Math.Abs(World(visible, 15, 4).Y + .04f) < .0001f,
+            "Grounding inferred a stance through a prolonged dropout");
+    }
+
+    static MotionDocument Arms()
+    {
+        var doc = new MotionDocument { SourceFps = 30, Space = MotionSpace.WorldRelative };
+        void Bone(BoneRole role, int parent, Vector3 offset) => doc.Bones.Add(new()
+        {
+            Name = role.ToString(), Role = role, Parent = parent, RestPosition = A(offset)
+        });
+        // A T-pose at rest. Both arms hang slightly inward in the capture.
+        Bone(BoneRole.Hips, -1, Vector3.UnitY);
+        Bone(BoneRole.Spine0, 0, .2f * Vector3.UnitY);
+        Bone(BoneRole.UpperArmL, 1, new(.19f, .28f, 0));
+        Bone(BoneRole.LowerArmL, 2, new(.28f, 0, 0));
+        Bone(BoneRole.HandL, 3, new(.26f, 0, 0));
+        Bone(BoneRole.UpperArmR, 1, new(-.19f, .28f, 0));
+        Bone(BoneRole.LowerArmR, 5, new(-.28f, 0, 0));
+        Bone(BoneRole.HandR, 6, new(-.26f, 0, 0));
+        Bone(BoneRole.UpperLegL, 0, .09f * Vector3.UnitX);
+        Bone(BoneRole.UpperLegR, 0, -.09f * Vector3.UnitX);
+        for (var i = 0; i < 31; i++)
+        {
+            var f = new MotionFrame { Time = i / 30d };
+            doc.Frames.Add(f);
+            f.Positions = doc.Bones.Select(b => A(V(b.RestPosition))).ToArray();
+            f.Rotations = doc.Bones.Select(_ => A(Quaternion.Identity)).ToArray();
+            f.Evidence = Enumerable.Repeat(JointEvidence.Reconstructed, doc.Bones.Count).ToArray();
+            f.Rotations[0] = A(Quaternion.CreateFromAxisAngle(Vector3.UnitY, 1.7f));
+            f.Rotations[2] = A(Quaternion.CreateFromAxisAngle(Vector3.UnitZ, -1.68f));
+            f.Rotations[5] = A(Quaternion.CreateFromAxisAngle(Vector3.UnitZ, 1.68f));
+            f.Rotations[4] = f.Rotations[7] = A(Turn(25));
+        }
+        return doc;
+    }
+
+    static void HangingHands()
+    {
+        var raw = Arms();
+        Check(CaptureCleanup.Process(raw, 0).ToJson() == raw.ToJson(), "Raw hands moved");
+        var clean = CaptureCleanup.Process(raw, 1);
+        ReadOnlySpan<Vector3> axes = [Vector3.UnitX, Vector3.UnitY];
+        foreach (var hand in new[] { 4, 7 })
+        {
+            for (var i = 0; i < raw.Frames.Count; i++)
+            {
+                var shoulder = World(clean, i, hand - 2);
+                var elbow = World(clean, i, hand - 1);
+                var wrist = World(clean, i, hand);
+                var outwards = Vector3.Normalize(shoulder - World(clean, i, 1, new(0, .28f, 0)));
+                var palm = new Vector3(hand == 4 ? .08f : -.08f, 0, 0);
+                var offset = World(clean, i, hand, palm) - wrist;
+                Check(Vector3.Dot(wrist + offset - World(clean, i, 0), outwards) is > .18f and < .22f,
+                    "A hanging palm remained inside the hip or floated too far outside it");
+                Check(Math.Abs(Vector3.Distance(shoulder, elbow) - .28f) < .0001f &&
+                    Math.Abs(Vector3.Distance(elbow, wrist) - .26f) < .0001f, "Side clearance stretched the arm");
+                foreach (var axis in axes)
+                    Check(Vector3.Distance(World(clean, i, hand, axis) - wrist,
+                        World(raw, i, hand, axis) - World(raw, i, hand)) < .0001f, "Hand orientation changed");
+                Check(clean.Frames[i].Time == raw.Frames[i].Time, "Hand clearance changed timing");
+            }
+        }
+    }
+
+    static void HandInteractions()
+    {
+        var raw = Arms();
+        raw.Space = MotionSpace.CameraRelative;
+        raw.Contacts.Add(new() { Bone = "HandL", Start = raw.Frames[12].Time, End = raw.Frames[18].Time,
+            Review = ContactReview.Confirmed });
+        // Right hand crosses the body at waist height.
+        foreach (var f in raw.Frames)
+            f.Rotations[6] = A(Quaternion.CreateFromAxisAngle(Vector3.UnitZ, 1.1f));
+        var clean = CaptureCleanup.Process(raw, 1);
+        for (var i = 0; i < raw.Frames.Count; i++)
+        {
+            Check(Vector3.Distance(World(clean, i, 7), World(raw, i, 7)) < .0001f, "Crossed arm was pulled apart");
+            var shift = Vector3.Distance(World(clean, i, 4), World(raw, i, 4));
+            if (i is >= 12 and <= 18) Check(shift < .0001f, "Moved a hand in contact");
+            if (i is 0 or 30) Check(shift > .04f, "Hand clearance did not recover on both sides of contact");
+            if (i > 0) Check(Step(clean, i, 2) < 2, "Arm snapped at a contact boundary");
+        }
+
+        // The wrists can still be on their own sides when the fingers meet.
+        raw = Arms();
+        foreach (var f in raw.Frames)
+        {
+            f.Rotations[4] = A(Quaternion.CreateFromAxisAngle(Vector3.UnitZ, 1.68f - MathF.PI));
+            f.Rotations[7] = A(Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI - 1.68f));
+        }
+        clean = CaptureCleanup.Process(raw, 1);
+        foreach (var hand in new[] { 4, 7 })
+            Check(Vector3.Distance(World(clean, 15, hand), World(raw, 15, hand)) < .0001f, "Inward palms were pulled apart");
     }
 
     static void DoubtfulFrames()

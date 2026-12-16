@@ -6,6 +6,7 @@ import "core:strings"
 import "core:sync"
 
 import sdl "vendor:sdl3"
+import "../domain"
 import "../usecases"
 import clay "../vendor/clay"
 
@@ -13,14 +14,18 @@ Mocap_Panel :: struct {
 	open: bool,
 	input, folder, name, models: Field,
 	camera: int,
-	start, end, smooth: f32,
+	smooth: f32,
+	clip: Mocap_Clip,
 	job: ^Job,
+	sending: ^Job,
+	send_error: string,
 }
 
 mocap_panel := Mocap_Panel{smooth = 0.8}
 
 mocap_busy :: proc() -> bool {
-	return mocap_panel.job != nil && !job_done(mocap_panel.job)
+	p := &mocap_panel
+	return p.job != nil && !job_done(p.job) || p.sending != nil && !job_done(p.sending)
 }
 
 mocap_open :: proc() {
@@ -29,9 +34,18 @@ mocap_open :: proc() {
 		field_set(&p.models, usecases.mocap_models(app.services, context.temp_allocator))
 	}
 	p.open = true
+	if p.clip.job == nil && ui.dropped == "" && len(ui.drops) == 0 {
+		mocap_preview_open(field_text(&p.input))
+	}
 	for &rig in app.retarget.rigs {
 		rig.playing = false
 	}
+	ui.again = true
+}
+
+mocap_close :: proc() {
+	mocap_preview_drop()
+	mocap_panel.open = false
 	ui.again = true
 }
 
@@ -41,11 +55,19 @@ mocap_dialog_answer :: proc(purpose: Dialog, path: string) {
 		return
 	}
 	#partial switch purpose {
+	case .Mocap_Target:
+		mocap_send(path)
 	case .Mocap_Input:
-		field_set(&p.input, path)
+		mocap_clear_send()
+		if path != field_text(&p.input) {
+			field_set(&p.input, path)
+		}
 		field_set(&p.folder, filepath.dir(path))
-		field_set(&p.name, fmt.tprintf("%s_capture", filepath.stem(path)))
-		p.start, p.end = 0, 0
+		field_set(&p.name, mocap_free_name(filepath.dir(path), fmt.tprintf("%s_capture", filepath.stem(path))))
+		if p.job != nil && !p.job.mocap.install {
+			job_drop(&p.job)
+		}
+		mocap_preview_open(path)
 	case .Mocap_Folder:
 		field_set(&p.folder, path)
 	case .Mocap_Models:
@@ -54,9 +76,72 @@ mocap_dialog_answer :: proc(purpose: Dialog, path: string) {
 	ui.again = true
 }
 
+// Reserve neither file here: the worker still refuses to replace either
+// half of a capture if another export finishes after the picker opens.
+@(private = "file")
+mocap_free_name :: proc(folder, base: string) -> string {
+	for i := 1; ; i += 1 {
+		name := i == 1 ? base : fmt.tprintf("%s_%d", base, i)
+		fbx, _ := filepath.join({folder, fmt.tprintf("%s.fbx", name)}, context.temp_allocator)
+		if _, exists := app.services.files.stat(fbx, context.temp_allocator); exists {
+			continue
+		}
+		editable, _ := filepath.join({folder, fmt.tprintf("%s.hmotion", name)}, context.temp_allocator)
+		if _, exists := app.services.files.stat(editable, context.temp_allocator); !exists {
+			return name
+		}
+	}
+}
+
+@(private = "file")
+mocap_clear_send :: proc() {
+	job_drop(&mocap_panel.sending)
+	mocap_panel.send_error = ""
+}
+
+@(private = "file")
+mocap_can_send :: proc() -> bool {
+	job := mocap_panel.job
+	return job != nil && job_done(job) && job.ok && !job.mocap.install
+}
+
+@(private = "file")
+mocap_send :: proc(path: string) {
+	p := &mocap_panel
+	if !mocap_can_send() || mocap_busy() {
+		return
+	}
+	mocap_clear_send()
+	target := app.services.files.absolute_path(path, context.temp_allocator)
+	root := usecases.rig_export_assets_root(app.services, filepath.dir(target), context.temp_allocator)
+	rel, err := filepath.rel(root, target, context.temp_allocator)
+	if root == "" || err != nil || strings.has_prefix(rel, "..") || !strings.equal_fold(filepath.ext(target), ".vmdl") {
+		p.send_error = "Choose a .vmdl inside your project's Assets folder."
+		return
+	}
+	p.clip.playing = false
+	job := job_new(.Retarget_Convert)
+	job.engine = app.engine
+	job.path = job_text(job, p.job.mocap.output)
+	job.folder = job_text(job, target)
+	sources := make([]usecases.Batch_Source, 1, job_allocator(job))
+	clips := make([]usecases.Append_Clip, 1, job_allocator(job))
+	clips[0].as_name = filepath.stem(job.path)
+	sources[0] = {path = job.path, clips = clips}
+	job.batch_request = {
+		sources = sources,
+		// Keep the captured travel in the sequence. A custom player may have
+		// no separate motion root for ModelDoc's ExtractMotion to operate on.
+		convert = {append_to = job.folder, options = domain.DEFAULT_RETARGET_OPTIONS, finish = domain.DEFAULT_FINISH, no_motion_extraction = true},
+	}
+	p.sending = job_go(job)
+}
+
 @(private = "file")
 mocap_start :: proc(r: usecases.Mocap_Request) {
 	p := &mocap_panel
+	p.clip.playing = false
+	mocap_clear_send()
 	job_drop(&p.job)
 	job := job_new(.Mocap)
 	job.mocap = r
@@ -70,7 +155,26 @@ mocap_start :: proc(r: usecases.Mocap_Request) {
 mocap_picker :: proc(id: string, f: ^Field, hint: string, purpose: Dialog) {
 	if row() {
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-			_ = field(id, f, hint, path = true)
+			changed := field(id, f, hint, path = true)
+			if purpose == .Mocap_Input {
+				path := field_text(f)
+				if changed {
+					mocap_preview_drop()
+					mocap_clear_send()
+					if mocap_panel.job != nil && !mocap_panel.job.mocap.install {
+						job_drop(&mocap_panel.job)
+					}
+				}
+				ext := filepath.ext(path)
+				complete := strings.equal_fold(ext, ".hmotion") || strings.equal_fold(ext, ".mp4") || strings.equal_fold(ext, ".mov")
+				enter := ui.focus == clay.ID(id).id && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER))
+				if path != "" && (changed && complete || enter && mocap_panel.clip.job == nil) {
+					mocap_dialog_answer(.Mocap_Input, path)
+				}
+				if enter {
+					focus_on(clay.ID("mocap-timeline"))
+				}
+			}
 		}
 		if button(fmt.tprintf("%s-picker", id), "Browse…") {
 			if purpose == .Mocap_Input {
@@ -88,54 +192,89 @@ mocap_frame :: proc() {
 		return
 	}
 	t := ui.theme
-	running := mocap_busy()
 	if ui.dropped != "" || len(ui.drops) != 0 {
-		mocap_dialog_answer(.Mocap_Input, ui.dropped != "" ? ui.dropped : ui.drops[0])
+		path := ui.dropped != "" ? ui.dropped : ui.drops[0]
+		if strings.equal_fold(filepath.ext(path), ".vmdl") {
+			if mocap_can_send() {
+				mocap_dialog_answer(.Mocap_Target, path)
+			} else {
+				p.send_error = "Export a capture before sending it to a model."
+			}
+		} else {
+			mocap_dialog_answer(.Mocap_Input, path)
+		}
 		clear(&ui.drops)
 		ui.dropped = ""
 	}
+	running := mocap_busy()
+	editing := field_text(&p.input) != "" && !running
+	width := editing ? workspace_width() : min(464, workspace_width())
 	if clay.UI(clay.ID("mocap-overlay"))({
 		layout = {sizing = {grow(), grow()}, childAlignment = {x = .Right}},
 		floating = {attachTo = .Root, zIndex = 50},
 	}) {
 		if clay.UI(clay.ID("mocap-panel"))({
-			layout = {sizing = {fixed(min(464, workspace_width())), grow()}, padding = pad(SPACE_3, SPACE_3), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
+			layout = {sizing = {fixed(width), grow()}, padding = pad(SPACE_3, SPACE_3), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
 			backgroundColor = t.background,
 			border = {color = t.window_border, width = {left = 1}},
 		}) {
 			heading("Third-person motion capture")
-			if clay.UI(clay.ID("mocap-content"))({
-				layout = {sizing = {grow(), grow()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
-				clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-			}) {
-				if running {
-					body(p.job.mocap.install ? "Installing models…" : "Processing motion…")
-					progress_bar(-1)
-					sync.mutex_lock(&p.job.log_lock)
-					for line in p.job.log[max(0, len(p.job.log) - 8):] {
-						label(break_long_words(line.text, .Mono, pxu(SIZE_SMALL), px(396)), t.text_muted, SIZE_SMALL, .Mono)
+			if running {
+				if clay.UI(clay.ID("mocap-progress"))({
+					layout = {sizing = {grow(), grow()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
+					clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+				}) {
+					if p.sending != nil {
+						body("Adding the clip to the model and checking playback…")
+					} else {
+						body(p.job.mocap.install ? "Installing models…" : "Processing motion…")
+						sync.mutex_lock(&p.job.log_lock)
+						for line in p.job.log[max(0, len(p.job.log) - 8):] {
+							label(break_long_words(line.text, .Mono, pxu(SIZE_SMALL), px(396)), t.text_muted, SIZE_SMALL, .Mono)
+						}
+						sync.mutex_unlock(&p.job.log_lock)
 					}
-					sync.mutex_unlock(&p.job.log_lock)
-				} else {
-					mocap_controls()
+					progress_bar(-1)
 				}
+			} else {
+				mocap_picker("mocap-input", &p.input, "Drop MP4, MOV or .hmotion", .Mocap_Input)
+				wide := editing && width >= 880 && ui.height >= px(480)
+				if clay.UI()({layout = {sizing = {grow(), grow()}, childGap = pxu(SPACE_3)}}) {
+					if wide {
+						if clay.UI()({layout = {sizing = {grow(), grow()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
+							mocap_clip_panel()
+						}
+					}
+					if clay.UI(clay.ID("mocap-content"))({
+						layout = {sizing = {wide ? fixed(374) : grow(), grow()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
+						clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+					}) {
+						if editing && !wide {
+							if clay.UI()({layout = {sizing = {grow(), fixed(414)}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
+								mocap_clip_panel()
+							}
+						}
+						mocap_controls()
+					}
+				}
+				mocap_clip_input()
 			}
 			divider()
 			if row() {
 				if running {
-					if button("mocap-cancel", "Cancel", enabled = !usecases.progress_cancelled(&p.job.progress)) {
+					if p.sending == nil && button("mocap-cancel", "Cancel", enabled = !usecases.progress_cancelled(&p.job.progress)) {
 						usecases.progress_cancel(&p.job.progress)
 					}
 				} else {
 					if button("mocap-close", "Close") || ui.work.editing == 0 && key_pressed(sdl.K_ESCAPE) {
-						p.open = false
-						ui.again = true
+						mocap_close()
 					}
 					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-					if p.job != nil && job_done(p.job) && p.job.ok && !p.job.mocap.install {
-						if button("mocap-preview", "Open in Retargeter", .Primary) {
+					if mocap_can_send() {
+						if button("mocap-preview", "Open in Retargeter") {
 							retarget_open_source(p.job.mocap.output)
-							stock_picker.open, p.open = false, false
+							stock_picker.open = false
+							mocap_close()
 							app.retarget.tab = .Files
 						}
 					}
@@ -152,19 +291,47 @@ mocap_frame :: proc() {
 @(private = "file")
 mocap_controls :: proc() {
 	p := &mocap_panel
+	if p.send_error != "" {
+		if banner(.Error) {
+			banner_body("mocap-target-error", p.send_error)
+		}
+	}
 	if job := p.job; job != nil {
 		if !job.ok {
 			if banner(.Error) {
-				body(break_long_words(job.error, .Regular, pxu(SIZE_BODY), px(388)))
+				banner_body("mocap-export-error", job.error)
 			}
 		} else if job.mocap.install {
 			label("Models verified", ui.theme.success)
 		} else {
 			label(fmt.tprintf("Saved %s and editable motion", filepath.base(job.mocap.output)), ui.theme.success)
+			if button("mocap-send", "Send to VMDL…", .Primary) {
+				dialog_open_file(.Mocap_Target)
+			}
+			muted("Choose or drop a project VMDL. Toolgun backs it up and adds the exported clip.", SIZE_SMALL)
+			if send := p.sending; send != nil && job_done(send) {
+				if !send.ok {
+					if banner(.Error) {
+						banner_body("mocap-send-error", send.error)
+					}
+				} else if len(send.check.checked) != 1 || !send.check.checked[0].found || send.check.checked[0].frames <= 0 || send.check.checked[0].error != "" {
+					if banner(.Error) {
+						banner_body("mocap-readback-error", "The model was written but the clip could not be read back. Check it in ModelDoc.")
+					}
+				} else {
+					clip := send.check.checked[0]
+					label(fmt.tprintf("%s · %s · %d frames", filepath.base(send.written.vmdl), clip.name, clip.frames), ui.theme.success)
+					if button("mocap-play-sent", "Play on model") {
+						retarget_open_source(send.written.vmdl)
+						app.retarget.rigs[.Source].play_on_open = strings.clone(clip.name, windows[.Retarget].ctx.allocator)
+						app.retarget.tab = .Files
+						stock_picker.open, app.retarget.duo.on = false, false
+						mocap_close()
+					}
+				}
+			}
 		}
 	}
-	section_label("Source")
-	mocap_picker("mocap-input", &p.input, "Drop MP4, MOV or .hmotion", .Mocap_Input)
 	if !strings.equal_fold(filepath.ext(field_text(&p.input)), ".hmotion") {
 		muted("One person in full view. Video requires FFmpeg on PATH. Up to 1,800 frames per take.", SIZE_SMALL)
 		section_label("Camera")
@@ -176,11 +343,6 @@ mocap_controls :: proc() {
 			"Keep camera-relative motion without contact refinement.",
 		}
 		muted(notes[p.camera], SIZE_SMALL)
-		section_label("Range in seconds · End 0 uses the rest of the video")
-		if row() {
-			_ = scrub("mocap-from", "Start", &p.start, 0.1, 0, 86400)
-			_ = scrub("mocap-to", "End", &p.end, 0.1, 0, 86400)
-		}
 		divider()
 		section_label("Local GVHMR models")
 		mocap_picker("mocap-cache", &p.models, "Model directory", .Mocap_Models)
@@ -208,14 +370,21 @@ mocap_export :: proc() {
 	out, _ := filepath.join({folder, fmt.tprintf("%s.fbx", strings.trim_suffix(name, ".fbx"))}, context.temp_allocator)
 	r := usecases.Mocap_Request {
 		input = field_text(&p.input), models = field_text(&p.models), output = out, smooth = p.smooth, camera = "auto",
+		first = p.clip.first, after = p.clip.after,
 	}
 	if !strings.equal_fold(filepath.ext(r.input), ".hmotion") {
-		r.start, r.end = p.start, p.end
 		modes := [?]string{"auto", "still", "moving", "raw"}
 		r.camera = modes[p.camera]
 	}
-	valid := name != "" && folder != "" && name == filepath.base(name) && usecases.mocap_problem(r) == ""
+	valid := p.clip.after > 0 && p.clip.shown >= 0 && p.clip.error == "" &&
+	         name != "" && folder != "" && name == filepath.base(name) && usecases.mocap_problem(r) == ""
 	if button("mocap-run", "Export capture", .Primary, enabled = valid && !mocap_busy()) {
+		if mocap_can_send() && p.job.mocap.output == out {
+			base := fmt.tprintf("%s_capture", filepath.stem(r.input))
+			next := mocap_free_name(folder, base)
+			field_set(&p.name, next)
+			r.output, _ = filepath.join({folder, fmt.tprintf("%s.fbx", next)}, context.temp_allocator)
+		}
 		mocap_start(r)
 	}
 }
