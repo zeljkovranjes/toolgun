@@ -253,6 +253,9 @@ forward :: proc(path: string) -> string {
 	return strings.trim_right(out, "/")
 }
 
+@(private)
+ENGINE_ASSET_ADDONS :: [?]string{"base", "citizen", "content", "menu"}
+
 // The roots assets resolve against, in the engine's mount order: the
 // install's content first, the project's own last (it wins), but listed
 // project first so findings and fixes see it first.
@@ -310,7 +313,7 @@ asset_check_roots :: proc(s: Services, project: domain.Project, settings: domain
 		if core := forward(join({game, "core"})); s.files.kind(core) == .Directory {
 			add_engine(&roots, "core", core)
 		}
-		for name in ([?]string{"base", "citizen", "content", "menu"}) {
+		for name in ENGINE_ASSET_ADDONS {
 			if assets := child_folder(s, forward(join({game, "addons", name})), "Assets"); assets != "" {
 				add_engine(&roots, name, assets)
 			}

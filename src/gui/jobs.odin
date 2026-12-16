@@ -164,6 +164,10 @@ Job :: struct {
 	mapping:   domain.Bone_Mapping,
 	clip_index: int,
 	detect:    bool,
+	// The append picker checks write protection first. A protected model
+	// needs a project copy; Convert checks that copy's destination.
+	check_append: bool,
+	project_copy: bool,
 	// An export's options, or the clips an append adds; the model written to
 	// is folder.
 	export_options: usecases.Export_Options,

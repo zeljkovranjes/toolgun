@@ -91,6 +91,12 @@ Retarget_State :: struct {
 	clip_pages:   [Clip_List]int,
 	output_folder: Field,
 	output_name:  Field,
+	folder_edited: bool,
+	name_edited:   bool,
+	// A protected append selection can also be a project file shadowing
+	// a stock model. Both it and stock targets need a copy in Assets.
+	protected_target: bool,
+	copy_for:         string,
 	// An existing VMDL clips are added to, and its clips.
 	output:       ^Job,
 	output_path:  string,
@@ -252,7 +258,7 @@ retarget_targets_start :: proc() {
 
 retarget_busy :: proc() -> bool {
 	s := &app.retarget
-	busy := false
+	busy := s.output_path != "" && s.output == nil
 	for &rig in s.rigs {
 		busy ||= rig.wait_for_install || rig.loading != nil && !job_done(rig.loading)
 		busy ||= rig.clip_job != nil && !job_done(rig.clip_job)
@@ -277,6 +283,7 @@ retarget_open_target :: proc(path: string) {
 rig_open :: proc(side: Retarget_Side, path: string, show := true) {
 	if side == .Target {
 		app.retarget.rigger_target = false
+		app.retarget.protected_target = false
 	}
 	rig := &app.retarget.rigs[side]
 	job_drop(&rig.loading)
@@ -313,26 +320,16 @@ retarget_dialog_answer :: proc(purpose: Dialog, path: string) {
 	case .Retarget_Target:
 		retarget_open_target(path)
 	case .Retarget_Output:
-		retarget_output_open(path)
+		job_drop(&s.output)
+		s.output_path = strings.clone(path, ui.ctx.allocator)
 	case .Retarget_Output_Folder:
 		field_set(&s.output_folder, path)
+		s.folder_edited = true
 	case .Retarget_Batch:
 		extras_batch_add(path)
 	case .Retarget_Duo_File:
 		duo_dialog_answer(path)
 	}
-}
-
-// Reads the VMDL clips are added to, for its clips.
-@(private = "file")
-retarget_output_open :: proc(path: string) {
-	s := &app.retarget
-	job_drop(&s.output)
-	s.output_path = strings.clone(path, ui.ctx.allocator)
-	job := job_new(.Retarget_Open)
-	job.path = job_text(job, path)
-	retarget_job_engine(job)
-	s.output = job_go(job)
 }
 
 // A VMDL outside the install still finds the install's content (the Citizen's
@@ -379,7 +376,14 @@ retarget_job_run :: proc(job: ^Job, s: usecases.Services) {
 	case .Retarget_Open:
 		start := time.tick_now()
 		engine := job.engine.? or_else {}
-		job.source, job.error = usecases.retarget_open(s, job.path, context.allocator, engine.path)
+		if job.check_append {
+			job.error = usecases.retarget_write_problem(s, job.path, engine.path)
+			if job.error != "" {
+				job.project_copy = true
+				return
+			}
+		}
+		job.source, job.error = usecases.retarget_open(s, job.path, context.allocator, engine.path, images = !job.check_append)
 		job.read_ms = time.duration_milliseconds(time.tick_since(start))
 		job.ok = job.error == ""
 		if job.ok && job.detect {
@@ -431,6 +435,14 @@ retarget_job_run :: proc(job: ^Job, s: usecases.Services) {
 		case .Retarget_Export:
 			job.written, job.error = usecases.retarget_export(s, job.path, job.folder, job.export_options, engine.path)
 		case .Retarget_Convert:
+			if job.project_copy {
+				folder := filepath.dir(job.folder)
+				assets := usecases.rig_export_assets_root(s, folder, context.temp_allocator)
+				if !domain.rig_export_is_inside(folder, assets) {
+					job.error = COPY_FOLDER_PROBLEM
+					return
+				}
+			}
 			job.batch, job.error = usecases.retarget_convert_batch(s, job.batch_request, engine.path)
 			job.written = usecases.retarget_batch_written(job.batch)
 		case:
@@ -505,9 +517,18 @@ retarget_poll :: proc() {
 	// A model clips were added to is read again for its clip list.
 	if s.writing != nil && job_done(s.writing) && s.writing != s.written_seen {
 		s.written_seen = s.writing
-		if s.writing.ok && (s.writing.kind == .Retarget_Append || s.writing.kind == .Retarget_Convert && s.output_mode == .Existing) && s.output_path != "" {
-			retarget_output_open(s.output_path)
+		if s.writing.ok && s.writing.folder == s.output_path {
+			job_drop(&s.output)
 		}
+	}
+	// A startup --output needs the same install check and content roots as
+	// a selection made in the file picker after discovery.
+	if s.output_path != "" && s.output == nil && (app.engine != nil || app.install.lookup == nil) {
+		job := job_new(.Retarget_Open)
+		job.path = job_text(job, s.output_path)
+		job.check_append = true
+		retarget_job_engine(job)
+		s.output = job_go(job)
 	}
 	preview_update()
 }
@@ -792,6 +813,7 @@ retarget_frame :: proc() {
 		smartport_character(s.pending_character)
 		s.pending_character = ""
 	}
+	output_copy_defaults()
 	s.hover_role, s.picker_bone = -1, -1
 	now := sdl.GetTicks()
 	delta := f32(now - s.last_tick) / 1000
@@ -1297,6 +1319,9 @@ target_panel :: proc() {
 				}
 			}
 		}
+		if s.target_index >= 0 {
+			muted("Use New VMDL under Output. Convert copies the stock model and adds your selected clips.", SIZE_SMALL)
+		}
 		if s.target_index < 0 && rig.path != "" {
 			if row() {
 				radio(true)
@@ -1372,6 +1397,66 @@ segmented_width :: proc(choices: []string) -> f32 {
 	return width
 }
 
+@(private = "file")
+COPY_FOLDER_PROBLEM :: "To copy this target, browse to a folder inside your s&box project's Assets."
+
+// Only replace untouched defaults on a target change. The folder is relative
+// to the open project's Assets; without a project the user browses instead.
+@(private = "file")
+output_copy_defaults :: proc() {
+	s := &app.retarget
+	path := s.rigs[.Target].path
+	stock := s.target_index >= 0 || s.protected_target
+	// A stock model may also have been opened via Custom rig or --target.
+	if !stock && path != "" && s.targets != nil && job_done(s.targets) {
+		for armature in s.targets.armatures {
+			if armature.path == path {
+				stock = true
+				break
+			}
+		}
+	}
+	if !stock || s.rigger_target {
+		path = ""
+	}
+	if path == s.copy_for {
+		return
+	}
+	s.copy_for = path
+	if s.extras.shot_out != "" {
+		return
+	}
+	if !s.folder_edited {
+		field_set(&s.output_folder, path != "" ? "models/animations" : "animations/retargeted")
+	}
+	if !s.name_edited {
+		field_set(&s.output_name, path != "" ? fmt.tprintf("%s_animated", filepath.stem(path)) : "retargeted_animations")
+	}
+}
+
+// Switch destinations without writing anything or changing the user's folder
+// and name. Reopening the same target would discard its mapping and edits.
+@(private = "file")
+output_copy_target :: proc() {
+	s := &app.retarget
+	onto := &s.rigs[.Target]
+	path := s.output_path
+	s.output_mode, s.side, s.rigger_target = .New_File, .Target, false
+	if onto.error != "" || onto.path == "" || onto.path != path && !app.services.files.same(onto.path, path) {
+		retarget_open_target(path)
+	}
+	s.protected_target = true
+	if s.targets != nil && job_done(s.targets) {
+		for armature, i in s.targets.armatures {
+			if armature.path == path {
+				s.target_index = i
+				break
+			}
+		}
+	}
+	ui.again = true
+}
+
 // Where the clips go: a new VMDL (Export writes the source as it is, with its
 // mesh, materials, textures, skeleton and the picked clips; Convert writes the
 // target's model with the picked clips retargeted onto it), or the picked
@@ -1390,23 +1475,53 @@ output_panel :: proc() {
 		busy := s.writing != nil && !job_done(s.writing)
 		switch s.output_mode {
 		case .New_File:
+			onto := &s.rigs[.Target]
+			copy_target := !s.rigger_target && strings.equal_fold(filepath.ext(onto.path), ".vmdl")
+			if copy_target {
+				label("Target to copy", t.text, SIZE_SMALL, .Semibold, .None)
+				path_line("retarget-copy-target", onto.path, t.text)
+				muted("Convert makes a new copy with the selected clips. Choose a folder in your project's Assets and a new model name.", SIZE_SMALL)
+				if app.project.shown != nil {
+					muted("Relative folders start in the open project's Assets.", SIZE_SMALL)
+				}
+			}
 			if panel_heading("Folder") {
 				if link("retarget-pick-folder", "Browse…", size = SIZE_SMALL) {
 					dialog_open_folder(.Retarget_Output_Folder)
 				}
 			}
-			_ = field("retarget-output-folder", &s.output_folder, "animations/retargeted", path = true)
+			if field("retarget-output-folder", &s.output_folder, "animations/retargeted", path = true) {
+				s.folder_edited = true
+			}
 			label("Model name", t.text_muted, SIZE_SMALL, wrap = .None)
-			_ = field("retarget-output-name", &s.output_name, "retargeted_animations")
+			if field("retarget-output-name", &s.output_name, "retargeted_animations") {
+				s.name_edited = true
+			}
 			path, problem := output_vmdl_path()
 			if path != "" {
 				path_line("retarget-output-path", path, t.text_muted)
-			} else {
+			}
+			if problem != "" {
 				label(problem, t.warning, SIZE_SMALL)
+			}
+			show_export := !copy_target || source != nil && source.kind != .VMDL
+			export_text, export_kind := "Export new VMDL", Button.Primary
+			if copy_target {
+				reason := convert_problem()
+				if button("retarget-convert-copy", "Convert to new VMDL", .Primary, enabled = reason == "") {
+					convert_start()
+				}
+				if reason != "" && reason != problem {
+					muted(reason, SIZE_SMALL)
+				}
+				if show_export {
+					divider()
+					label("Source only (no retargeting)", t.text, SIZE_SMALL, .Semibold, .None)
+					export_text, export_kind = "Export source only", .Normal
+				}
 			}
 			can := source != nil && path != "" && (len(source.meshes) > 0 || len(picked) > 0) && !busy
 			if s.rigger_target {
-				onto := &s.rigs[.Target]
 				target := rig_source(onto)
 				if len(picked) > 0 {
 					can = convert_problem() == ""
@@ -1419,7 +1534,7 @@ output_panel :: proc() {
 						muted("Export now writes the character without animations.", SIZE_SMALL)
 					}
 				}
-			} else if source != nil {
+			} else if show_export && source != nil {
 				if len(source.meshes) > 0 {
 					muted(fmt.tprintf("Writes the model with %s, %s and their textures, %d bones and %s.", presenters.plural(len(source.meshes), "mesh", "meshes"), presenters.plural(len(source.materials), "material", "materials"), len(source.skeleton.bones), presenters.plural(len(picked), "clip", "clips")), SIZE_SMALL)
 				} else {
@@ -1427,7 +1542,7 @@ output_panel :: proc() {
 				}
 				planned_list(source, picked, nil)
 			}
-			if button("retarget-export", "Export new VMDL", .Primary, enabled = can) {
+			if show_export && button("retarget-export", export_text, export_kind, enabled = can) {
 				if s.rigger_target && len(picked) > 0 {
 					convert_start()
 				} else {
@@ -1442,10 +1557,20 @@ output_panel :: proc() {
 			}
 			existing: []usecases.Clip_Info
 			switch {
-			case s.output == nil:
-				muted("Clips are added beside the model's own; nothing in it is overwritten.", SIZE_SMALL)
-			case !job_done(s.output):
+			case s.output_path == "":
+				muted("Choose a project VMDL to keep its animations and add clips. For a stock target, use New VMDL and Convert instead.", SIZE_SMALL)
+			case s.output == nil || !job_done(s.output):
 				muted("Reading the model…", SIZE_SMALL)
+			case s.output.project_copy:
+				path_line("retarget-output-existing", s.output_path, t.text)
+				if banner(.Warning) {
+					glyph(.Warning)
+					banner_body("retarget-output-protected", "This model path belongs to s&box.")
+				}
+				muted("Convert to a new name or folder in your project’s Assets. The original model stays unchanged.", SIZE_SMALL)
+				if button("retarget-output-copy", "Use as target for New VMDL", .Primary, enabled = !busy) {
+					output_copy_target()
+				}
 			case !s.output.ok:
 				if banner(.Error) {
 					glyph(.Error)
@@ -1460,9 +1585,19 @@ output_panel :: proc() {
 					planned_list(source, picked, existing)
 				}
 			}
-			can := source != nil && len(picked) > 0 && existing != nil && !busy
-			if button("retarget-append", "Add to VMDL", .Primary, enabled = can) {
-				output_start(.Retarget_Append, s.output_path)
+			if s.output != nil && job_done(s.output) && s.output.ok {
+				can := source != nil && len(picked) > 0 && !busy
+				if !output_matches_target() {
+					muted("Preview this model to map the clip onto its bones.", SIZE_SMALL)
+					if button("retarget-preview-output", "Use as target", .Primary, enabled = !busy) {
+						retarget_open_target(s.output_path)
+					}
+				} else if button("retarget-append-convert", "Convert and append", .Primary, enabled = can && convert_problem() == "") {
+					convert_start()
+				}
+				if button("retarget-append", "Append without retargeting", enabled = can) {
+					output_start(.Retarget_Append, s.output_path)
+				}
 			}
 		}
 		if source != nil && len(source.clips) > 0 {
@@ -1678,7 +1813,8 @@ clip_edits :: proc(i: int) -> ^Clip_Edits {
 }
 
 // The model a new export writes: the folder (absolute, or in the open
-// project's Assets) and name; problem says what is missing.
+// project's Assets) and name. A stock copy needs Assets, but its source
+// can still be exported separately to an ordinary absolute folder.
 @(private = "file")
 output_vmdl_path :: proc() -> (path, problem: string) {
 	s := &app.retarget
@@ -1689,14 +1825,20 @@ output_vmdl_path :: proc() -> (path, problem: string) {
 	}
 	file := strings.has_suffix(strings.to_lower(name, context.temp_allocator), ".vmdl") ? name : fmt_tprint(name, ".vmdl")
 	if filepath.is_abs(folder) {
-		joined, _ := filepath.join({folder, file}, context.temp_allocator)
-		return joined, ""
-	}
-	if app.project.shown == nil {
+		path, _ = filepath.join({folder, file}, context.temp_allocator)
+	} else if app.project.shown != nil {
+		path, _ = filepath.join({app.project.shown.project.project.directory, "Assets", folder, file}, context.temp_allocator)
+	} else if s.copy_for == "" {
 		return "", "Open a project, or give an absolute folder."
 	}
-	joined, _ := filepath.join({app.project.shown.project.project.directory, "Assets", folder, file}, context.temp_allocator)
-	return joined, ""
+	if s.copy_for != "" {
+		// Cheap feedback as the user types. The conversion job verifies
+		// the actual project on disk, including for a new subfolder.
+		if _, _, inside := usecases.smartport_asset_path(path, context.temp_allocator); !inside {
+			return path, COPY_FOLDER_PROBLEM
+		}
+	}
+	return path, ""
 }
 
 // Where Convert writes, as retarget convert's flags: --to the new model or
@@ -1710,7 +1852,7 @@ retarget_output_args :: proc() -> []string {
 			append(&out, "--to", path)
 		}
 	case .Existing:
-		if s.output_path != "" {
+		if s.output != nil && job_done(s.output) && s.output.ok {
 			append(&out, "--append", s.output_path)
 		}
 	}
@@ -1841,11 +1983,25 @@ convert_problem :: proc() -> string {
 			return problem
 		}
 	case .Existing:
+		if s.output != nil && job_done(s.output) && s.output.project_copy {
+			return "Under Output, choose “Use as target for New VMDL”."
+		}
 		if s.output == nil || !job_done(s.output) || !s.output.ok {
 			return "Choose the VMDL to add to."
 		}
+		if !output_matches_target() {
+			return "Under Output, choose “Use as target” to map the clip onto this model."
+		}
 	}
 	return ""
+}
+
+// Reviewed bone indices are valid on a renamed copy, not on a different rig.
+@(private = "file")
+output_matches_target :: proc() -> bool {
+	s := &app.retarget
+	target := rig_source(&s.rigs[.Target])
+	return target != nil && usecases.same_bones(target.skeleton, s.output.source.skeleton)
 }
 
 // A failed or pending open can still have the previous rig on screen.
@@ -1893,6 +2049,7 @@ convert_start :: proc() {
 	case .New_File:
 		path, _ := output_vmdl_path()
 		request.to = job_text(job, path)
+		job.project_copy = s.copy_for != ""
 	case .Existing:
 		request.append_to = job_text(job, s.output_path)
 	}

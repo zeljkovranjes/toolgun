@@ -251,7 +251,7 @@ retarget_mirror :: proc(s: Services, request: Mirror_Request, engine_path := "",
 		if !strings.has_suffix(strings.to_lower(out, context.temp_allocator), ".vmdl") {
 			return {}, fmt.aprintf("%s: the model to write must be a .vmdl", filepath.base(out))
 		}
-		if reason := protected(s, out, engine_path); reason != "" {
+		if reason := retarget_write_problem(s, out, engine_path); reason != "" {
 			return {}, reason
 		}
 		if s.files.kind(out) != .Missing {
@@ -342,7 +342,7 @@ retarget_source_proportions :: proc(s: Services, request: Source_Proportions_Req
 			return {}, fmt.aprintf("%s exists; never overwritten: choose a new name, or change the target itself", path)
 		}
 	}
-	if reason := protected(s, path, engine_path); reason != "" {
+	if reason := retarget_write_problem(s, path, engine_path); reason != "" {
 		return {}, reason
 	}
 	target, target_error := retarget_open(s, target_path, allocator, engine_path, images = false)

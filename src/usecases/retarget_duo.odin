@@ -327,7 +327,7 @@ retarget_duo_write :: proc(s: Services, request: Duo_Request, setup: ^Duo_Setup,
 		joined, _ := filepath.join({request.to, strings.concatenate({stem, ".vmdl"}, context.temp_allocator)}, context.temp_allocator)
 		models[side] = strings.clone(s.files.absolute_path(joined, context.temp_allocator))
 		made[side] = true
-		if reason := protected(s, models[side], engine_path); reason != "" {
+		if reason := retarget_write_problem(s, models[side], engine_path); reason != "" {
 			return result, reason
 		}
 		if s.files.kind(models[side]) != .Missing {
