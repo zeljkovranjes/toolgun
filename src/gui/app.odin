@@ -39,6 +39,7 @@ App :: struct {
 	project:    Project_State,
 	new:        New_Project_State,
 	update:     Update_Modal,
+	self_update: Toolgun_Update,
 	retarget:   Retarget_State,
 	rigger:     Rigger_State,
 	arm:        Arm_State,
@@ -63,6 +64,7 @@ app: App
 app_start :: proc(services: usecases.Services) {
 	app.services = services
 	gui_settings_load()
+	toolgun_update_start()
 	install_start()
 	projects_start()
 	// The front page shows whether the install is up to date, from Doctor's report.
@@ -85,6 +87,8 @@ app_busy :: proc() -> bool {
 		app.project.loading,
 		app.project.opening,
 		app.new.creating,
+		app.self_update.check,
+		app.self_update.download,
 		app.update.targets_job,
 		app.update.running,
 		app.hook.job,
@@ -124,14 +128,18 @@ app_poll :: proc() {
 	update_poll()
 	hook_poll()
 	setup_poll()
+	toolgun_update_poll()
 }
 
 app_frame :: proc() {
 	// With the update or setup window open, the screen under it takes no input.
-	ui.inert = app.update.open || app.setup.open
+	ui.inert = app.update.open || app.setup.open || app.self_update.open
 	shortcuts()
 	if ui.dropped != "" {
-		project_open(ui.dropped)
+		// A restart is coming: nothing opens under the download.
+		if app.self_update.download == nil {
+			project_open(ui.dropped)
+		}
 		ui.dropped = ""
 	}
 
@@ -190,6 +198,7 @@ app_frame :: proc() {
 		ui.inert = false
 		update_modal()
 		setup_modal()
+		toolgun_update_modal()
 	}
 }
 

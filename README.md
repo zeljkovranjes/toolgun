@@ -45,6 +45,8 @@ Toolgun is a desktop toolkit for [s&box](https://sbox.game/). Rig characters, re
 
 Drop a project folder or `.sbproj` onto the launcher, or click **Tools** to open a tool directly.
 
+When a new version is out, the bottom of the launcher shows **Update to v…**. Click it: Toolgun downloads the release, restarts and reopens. To turn off the check at startup, go to **Settings → Workspace**.
+
 <details>
 <summary>Command line and building from source</summary>
 

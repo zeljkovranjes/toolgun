@@ -12,6 +12,7 @@ import "core:thread"
 
 import sdl "vendor:sdl3"
 
+import "../adapters"
 import "../domain"
 import "../usecases"
 
@@ -28,6 +29,8 @@ Job_Kind :: enum {
 	Create_Project,
 	Open_In_Editor,
 	Templates,
+	Toolgun_Check,
+	Toolgun_Download,
 	// The installs given, and how each can be updated.
 	Update_Targets,
 	// Updates, switches branch, or syncs sbox-editor on the targets given.
@@ -149,6 +152,7 @@ Job :: struct {
 	offline:   bool,
 	remember:  bool,
 	looked:        []domain.Engine_Candidate,
+	release:       domain.Toolgun_Release,
 	targets:       []usecases.Update_Target,
 	update_mode:   Update_Mode,
 	branch_name:   string,
@@ -408,6 +412,10 @@ job_run :: proc(job: ^Job) {
 	s := app.services
 
 	switch job.kind {
+	case .Toolgun_Check:
+		job.release, job.error = usecases.toolgun_check(s, job.title)
+	case .Toolgun_Download:
+		job.folder, job.error = adapters.toolgun_stage(job.release, &job.progress)
 	case .Lookup:
 		job.lookup = usecases.find_engines(s, job.path, job.use_saved, job.search, &job.progress)
 	case .Use_Engine:
