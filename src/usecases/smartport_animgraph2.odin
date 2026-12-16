@@ -1232,11 +1232,12 @@ smartport_graph2_sequences :: proc(r: ^Ag2_Reader, graph: jsondoc.Value, animati
 // "AnimGraph2 · path", "AnimGraph1 · path", "no graph", or "" when the model
 // isn't found yet. The source's is the graph asked for, else the ones its
 // compiled model names (an AnimGraph2 .ag first).
+// The caller owns both non-empty labels, including the no-graph case.
 smartport_graph_systems :: proc(s: Services, request: Smartport_Request, allocator := context.allocator) -> (source, target: string) {
 	context.allocator = allocator
 	describe :: proc(path: string) -> string {
 		if path == "" {
-			return "no graph"
+			return strings.clone("no graph")
 		}
 		lower := strings.to_lower(path, context.temp_allocator)
 		return fmt.aprintf("%s · %s", strings.has_suffix(lower, ".ag") || strings.has_suffix(lower, ".ag_c") ? "AnimGraph2" : "AnimGraph1", path)

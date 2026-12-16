@@ -105,6 +105,21 @@ Morph_Weight :: struct {
 	weight: f32,
 }
 
+// ModelDoc identifiers follow the compiler's bone and mesh naming rule:
+// replace each byte outside ASCII letters, digits and underscores. File
+// paths and material remap keys are not identifiers.
+compiled_node_name :: proc(name: string, allocator := context.allocator) -> string {
+	out := transmute([]byte)strings.clone(name, allocator)
+	for &c in out {
+		switch c {
+		case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9', '_':
+		case:
+			c = '_'
+		}
+	}
+	return string(out)
+}
+
 write_model :: proc(m: New_Model, allocator := context.allocator) -> string {
 	w := Writer {
 		b       = strings.builder_make(0, 4096 + len(m.animations) * 900, allocator),
@@ -122,7 +137,7 @@ write_model :: proc(m: New_Model, allocator := context.allocator) -> string {
 	open_array(&w, "children")
 	open_object(&w, "")
 	str_member(&w, "_class", "RenderMeshFile")
-	str_member(&w, "name", m.mesh_name)
+	str_member(&w, "name", compiled_node_name(m.mesh_name, context.temp_allocator))
 	str_member(&w, "filename", m.mesh_file)
 	raw_member(&w, "import_translation", "[ 0.0, 0.0, 0.0 ]")
 	raw_member(&w, "import_rotation", "[ 0.0, 0.0, 0.0 ]")

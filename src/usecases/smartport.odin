@@ -27,6 +27,7 @@ import "../formats/dmx"
 import "../formats/kv3"
 import "../formats/model"
 import "../formats/resource"
+import "../formats/vmdl"
 import "../jsondoc"
 
 Smartport_Mode :: enum u8 {
@@ -322,25 +323,10 @@ smartport_mesh_skeleton :: proc(s: Services, file, engine: string, allocator := 
 	bones := make([]model.Bone, len(skeleton.bones), allocator)
 	for b, i in skeleton.bones {
 		bones[i] = b
-		bones[i].name = compiled_bone_name(b.name, allocator)
+		bones[i].name = vmdl.compiled_node_name(b.name, allocator)
 	}
 	skeleton.bones = bones
 	return skeleton, ""
-}
-
-// A bone's name in a compiled model: the compiler turns every byte but ASCII
-// letters, digits and underscores into an underscore (mixamorig:Hips becomes
-// mixamorig_Hips), and ModelDoc nodes must name bones that way.
-compiled_bone_name :: proc(name: string, allocator := context.allocator) -> string {
-	out := transmute([]byte)strings.clone(name, allocator)
-	for &c in out {
-		switch c {
-		case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9', '_':
-		case:
-			c = '_'
-		}
-	}
-	return string(out)
 }
 
 // Where a port's new model goes, checked: a plain name, a folder inside the
@@ -654,7 +640,7 @@ smartport_port :: proc(s: Services, request: Smartport_Request, progress: ^Smart
 		// Role bones as the target compiles them (mixamorig:Hips is mixamorig_Hips).
 		roles := make(map[domain.Role]string, len(request.roles))
 		for role, bone in request.roles {
-			roles[role] = compiled_bone_name(bone)
+			roles[role] = vmdl.compiled_node_name(bone)
 		}
 		made, rig_error := domain.smartport_rig_make({
 			source           = source,

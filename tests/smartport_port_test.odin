@@ -22,6 +22,7 @@ import "../src/formats/dmx"
 import "../src/formats/kv3"
 import "../src/formats/model"
 import "../src/formats/resource"
+import "../src/formats/vmdl"
 import "../src/usecases"
 
 @(private = "file")
@@ -102,15 +103,30 @@ smartport_divides_only_what_the_compiler_scales :: proc(t: ^testing.T) {
 }
 
 @(test)
+smartport_can_release_graph_labels_after_selecting_a_bare_target :: proc(t: ^testing.T) {
+	labels := context.allocator
+	context.allocator = context.temp_allocator
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	target := join(folder, "character.vmdl")
+	put_file(t, target, vmdl.MODELDOC_HEADER + "\n" + `{ rootNode = { _class = "RootNode" children = [ ] } }`)
+	source_label, target_label := usecases.smartport_graph_systems(adapters.os_services(), {target = target, graph = "models/walk.ag"}, labels)
+	defer delete(source_label, labels)
+	defer delete(target_label, labels)
+	testing.expect_value(t, source_label, "AnimGraph2 · models/walk.ag")
+	testing.expect_value(t, target_label, "no graph")
+}
+
+@(test)
 smartport_names_bones_as_the_compiler_does :: proc(t: ^testing.T) {
 	arena: virtual.Arena
 	_ = virtual.arena_init_growing(&arena)
 	defer virtual.arena_destroy(&arena)
 	context.allocator = virtual.arena_allocator(&arena)
-	testing.expect_value(t, usecases.compiled_bone_name("mixamorig:Hips"), "mixamorig_Hips")
-	testing.expect_value(t, usecases.compiled_bone_name("Head-Top#1(x)"), "Head_Top_1_x_")
-	testing.expect_value(t, usecases.compiled_bone_name("Left/Arm|Ä"), "Left_Arm___")
-	testing.expect_value(t, usecases.compiled_bone_name("spine_0"), "spine_0")
+	testing.expect_value(t, vmdl.compiled_node_name("mixamorig:Hips"), "mixamorig_Hips")
+	testing.expect_value(t, vmdl.compiled_node_name("Head-Top#1(x)"), "Head_Top_1_x_")
+	testing.expect_value(t, vmdl.compiled_node_name("Left/Arm|Ä"), "Left_Arm___")
+	testing.expect_value(t, vmdl.compiled_node_name("spine_0"), "spine_0")
 }
 
 // Where a ported clip puts a model's bones, in engine units: its pelvis's mean

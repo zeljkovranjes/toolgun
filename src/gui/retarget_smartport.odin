@@ -22,11 +22,12 @@ Smart_Port :: struct {
 	mode:   int,
 	fields: [Smartport_Field]Field,
 	job:    ^Job,
-	// The inputs the shown problem was found for, that problem, and the graph
-	// each side uses.
-	checked: string,
-	problem: string,
-	systems: [2]string,
+	// Output edits revalidate the destination without reopening either model.
+	refresh:    bool,
+	model_key:  string,
+	output_key: string,
+	problem:    string,
+	systems:    [2]string,
 	// The clips an Add port takes (ticked in the stock picker; every one
 	// when empty), whether it keeps one of each duplicate, and whether the
 	// proportion trick may reference the source's clips.
@@ -92,7 +93,7 @@ smartport_start :: proc() {
 		stem := filepath.stem(field_text(&p.fields[.Target]))
 		field_set(&p.fields[.Name], stem != "" ? fmt.tprintf("%s_ported", stem) : "ported_character")
 	}
-	p.checked = ""
+	p.refresh = true
 	focus_on(clay.ID(SMARTPORT_FIELD_IDS[.Target]))
 }
 
@@ -121,7 +122,7 @@ smartport_dialog_answer :: proc(purpose: Dialog, path: string) {
 			field_set(&p.fields[.Name], fmt.tprintf("%s_ported", filepath.stem(path)))
 		}
 	}
-	p.checked = ""
+	p.refresh = true
 }
 
 @(private = "file")
@@ -148,15 +149,23 @@ smartport_request :: proc() -> usecases.Smartport_Request {
 smartport_problem :: proc() -> string {
 	p := &smart_port
 	r := smartport_request()
-	key := fmt.tprintf("%s|%s|%s|%d|%s|%s|%s", r.source, r.graph, r.target, r.mode, r.folder, r.name, r.engine)
-	if key != p.checked {
-		delete(p.checked)
-		delete(p.problem)
+	model_key := fmt.tprintf("%q|%q|%q|%q", r.source, r.graph, r.target, r.engine)
+	output_key := fmt.tprintf("%d|%q|%q", r.mode, r.folder, r.name)
+	models_changed := p.refresh || model_key != p.model_key
+	if models_changed {
+		delete(p.model_key)
 		delete(p.systems[0])
 		delete(p.systems[1])
-		p.checked = strings.clone(key)
-		p.problem = strings.clone(usecases.smartport_problem(app.services, r))
+		p.model_key = strings.clone(model_key)
 		p.systems[0], p.systems[1] = usecases.smartport_graph_systems(app.services, r)
+		p.refresh = false
+		ui.again = true
+	}
+	if models_changed || output_key != p.output_key {
+		delete(p.output_key)
+		delete(p.problem)
+		p.output_key = strings.clone(output_key)
+		p.problem = strings.clone(usecases.smartport_problem(app.services, r))
 	}
 	return p.problem
 }
@@ -326,9 +335,7 @@ smartport_models :: proc(running: bool) {
 	picker :: proc(p: ^Smart_Port, which: Smartport_Field, placeholder: string, dialog: Dialog, running: bool) {
 		if row() {
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-				if field(SMARTPORT_FIELD_IDS[which], &p.fields[which], placeholder, path = true) && !running {
-					p.checked = ""
-				}
+				_ = field(SMARTPORT_FIELD_IDS[which], &p.fields[which], placeholder, path = true)
 			}
 			if button(fmt.tprintf("%s-choose", SMARTPORT_FIELD_IDS[which]), "Choose…", enabled = !running) {
 				dialog_open_file(dialog)

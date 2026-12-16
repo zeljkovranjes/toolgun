@@ -881,7 +881,7 @@ arm_import_target :: proc(s: Services, target: ^Arm_Target, assets: string, file
 	bones := make([]model.Bone, len(skeleton.bones), context.temp_allocator)
 	for b, i in skeleton.bones {
 		bones[i] = b
-		bones[i].name = compiled_bone_name(b.name, context.temp_allocator)
+		bones[i].name = vmdl.compiled_node_name(b.name, context.temp_allocator)
 		bones[i].rest.translation *= scales[i] * to_cm
 		bones[i].rest.scale = {1, 1, 1}
 	}
@@ -980,7 +980,7 @@ arm_import_target :: proc(s: Services, target: ^Arm_Target, assets: string, file
 	fitted := make([]domain.Arm_Bone, len(target.rig.bones))
 	for b, i in target.rig.bones {
 		fitted[i] = b
-		fitted[i].name = compiled_bone_name(b.name)
+		fitted[i].name = vmdl.compiled_node_name(b.name)
 	}
 	target.rig = domain.arm_skeleton_from(fitted)
 	return ""

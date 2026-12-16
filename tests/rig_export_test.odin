@@ -341,8 +341,9 @@ rig_unassigned_parts_remap_independently :: proc(t: ^testing.T) {
 	character, rig := tube()
 	character.materials = nil
 	part := character.meshes[0]
-	part.name, part.triangle_materials = "Body.001", nil
+	part.name, part.triangle_materials = "Body.smd", nil
 	character.meshes = {part, part}
+	character.meshes[1].name = "Body_smd"
 	rig.weights = {rig.weights[0], rig.weights[0]}
 	data, doc, error := domain.rig_export_vmdl("tube.dmx", character, rig, nil)
 	if !testing.expect_value(t, error, "") {
@@ -355,11 +356,13 @@ rig_unassigned_parts_remap_independently :: proc(t: ^testing.T) {
 	if !testing.expect_value(t, len(scene.meshes), 2) || !testing.expect_value(t, len(md.meshes), 2) || !testing.expect_value(t, len(md.material_remaps), 2) {
 		return
 	}
-	for name, i in ([2]string{"Body.001", "Body.001_2"}) {
-		testing.expect_value(t, scene.meshes[i].name, name)
-		testing.expect_value(t, md.meshes[i].exceptions[0], name)
-		testing.expect_value(t, scene.materials[scene.meshes[i].parts[0].material].name, name)
-		testing.expect_value(t, md.material_remaps[i].from, strings.concatenate({strings.to_lower(name), ".vmat"}))
+	for node, i in ([2]string{"Body_smd", "Body_smd_2"}) {
+		testing.expect_value(t, scene.meshes[i].name, node)
+		testing.expect_value(t, md.meshes[i].name, node)
+		testing.expect_value(t, md.meshes[i].exceptions[0], node)
+		slot := character.meshes[i].name
+		testing.expect_value(t, scene.materials[scene.meshes[i].parts[0].material].name, slot)
+		testing.expect_value(t, md.material_remaps[i].from, strings.concatenate({strings.to_lower(slot), ".vmat"}))
 		testing.expect_value(t, md.material_remaps[i].to, "materials/default/white.vmat")
 	}
 }
