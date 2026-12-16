@@ -321,15 +321,70 @@ a_project_moves_with_a_link_left_behind :: proc(t: ^testing.T) {
 	testing.expect_value(t, read_text(join(plan.aside, "inner", ".git")), strings.concatenate({"gitdir: ", project, "/.git/worktrees/inner\n"}))
 
 	// Moving again is refused; --remove-old removes the old copy.
+	unrelated := join(folder, "slow", "game.toolgun-moved-notes", "game.sbproj")
+	put_file(t, unrelated, "keep")
+	other_project := join(folder, "slow", "game.toolgun-moved-20010101-010101", "other.sbproj")
+	put_file(t, other_project, "other")
 	again := usecases.move_plan(s, options)
 	testing.expect(t, again.moved)
 	testing.expect(t, again.problem != "")
 	remove := usecases.Move_Options{path = project, remove_old = true}
 	cleanup := usecases.move_plan(s, remove)
 	testing.expect_value(t, cleanup.problem, "")
+	// A link restored to the backup after planning must not cause deletion
+	// of the now-active project.
+	testing.expect_value(t, os.remove(project), nil)
+	testing.expect_value(t, os.symlink(plan.aside, project), nil)
+	aborted, _ := usecases.move_run(s, cleanup, remove, {}, nil)
+	testing.expect(t, !aborted)
+	testing.expect_value(t, read_text(join(project, "game.sbproj")), "{}")
+	testing.expect_value(t, os.remove(project), nil)
+	testing.expect_value(t, os.symlink(destination, project), nil)
 	removed, remove_problem := usecases.move_run(s, cleanup, remove, {}, nil)
 	testing.expect(t, removed)
 	testing.expect_value(t, remove_problem, "")
 	testing.expect(t, !os.exists(plan.aside))
 	testing.expect_value(t, read_text(join(project, "game.sbproj")), "{}")
+	testing.expect_value(t, read_text(unrelated), "keep")
+	testing.expect_value(t, read_text(other_project), "other")
+}
+
+@(test)
+move_preserves_the_source_and_unowned_partial_on_failure :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows {
+		return
+	}
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	root := temp_folder(t)
+	defer os.remove_all(root)
+	project := join(root, "slow", "game")
+	sbproj := join(project, "game.sbproj")
+	put_file(t, sbproj, "{}")
+	s := adapters.os_services()
+	to := join(root, "fast")
+	wrong := usecases.move_plan(s, {path = join(project, "missing.sbproj"), to = to})
+	testing.expect(t, wrong.problem != "")
+	alias := join(root, "alias")
+	testing.expect_value(t, os.symlink(project, alias), nil)
+	nested := usecases.move_plan(s, {path = project, to = join(alias, "nested")})
+	testing.expect(t, nested.problem != "")
+
+	options := usecases.Move_Options{path = sbproj, to = to, remove_old = true}
+	plan := usecases.move_plan(s, options)
+	if !testing.expect_value(t, plan.problem, "") {
+		return
+	}
+	s.files.hash_file = proc(path: string) -> (u128, bool) {return 0, false}
+	moved, problem := usecases.move_run(s, plan, options, {}, nil)
+	testing.expect(t, !moved && strings.contains(problem, "verify"))
+	testing.expect(t, !os.exists(plan.destination) && !os.exists(plan.aside))
+	testing.expect_value(t, read_text(sbproj), "{}")
+	partial := join(to, "game.toolgun-partial", "notes")
+	put_file(t, partial, "not ours")
+	moved, problem = usecases.move_run(s, plan, options, {}, nil)
+	testing.expect(t, !moved && strings.contains(problem, "already exists"))
+	testing.expect_value(t, read_text(partial), "not ours")
 }

@@ -219,6 +219,32 @@ ragdoll_fit_on_the_human_matches_its_own :: proc(t: ^testing.T) {
 	testing.expect_value(t, found, len(LIMBS))
 }
 
+@(test)
+ragdoll_box_edits_preserve_the_original_length_axis :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	r := domain.Ragdoll {
+		unit_meters = 1,
+		bodies = {{shape = .Box, half = {4, 3, 2}, volume = 192, mass = 16}},
+	}
+	domain.ragdoll_edit(&r, 0, {radius_scale = 1.5, length_scale = 0.5})
+	testing.expect_value(t, r.bodies[0].half, [3]f32{2, 4.5, 3})
+	testing.expect_value(t, r.bodies[0].volume, 216)
+	testing.expect_value(t, r.total_mass, 18)
+}
+
+@(test)
+ragdoll_missing_requested_hitboxes_leave_model_untouched :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	dir := temp_folder(t)
+	defer os.remove_all(dir)
+	path := join(dir, "body.vmdl")
+	put_file(t, path, `{rootNode = {children = []}}`)
+	session := usecases.Ragdoll_Session{source = {kind = .VMDL, path = path}}
+	result, err := usecases.ragdoll_write(adapters.os_services(), session, {}, {lists = {.Hitboxes}}, "")
+	testing.expect(t, strings.contains(err, "hitboxes") && !result.written, "the requested list was not fitted")
+	testing.expect_value(t, read_text(path), `{rootNode = {children = []}}`)
+}
+
 // A Mixamo bone's own ":" stays in the bone an --edit names.
 @(test)
 ragdoll_edit_keeps_a_colon_in_the_bone :: proc(t: ^testing.T) {

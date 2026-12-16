@@ -5,7 +5,6 @@ import "core:strings"
 
 import "../domain"
 import "../jsondoc"
-import "../keyvalues"
 
 // Gathers a report on the machine, the s&box install and how the install
 // compares to upstream. The caller picks the install, as picking one may mean
@@ -30,18 +29,10 @@ doctor :: proc(s: Services, chosen: Maybe(domain.Engine), looked: []domain.Engin
 	}
 
 	// A Steam install lives in <library>/steamapps/common/<installdir>.
-	apps := filepath.dir(filepath.dir(engine.path))
-	manifest := join({apps, "appmanifest_" + domain.STEAM_APP_ID + ".acf"}, context.temp_allocator)
-	if data, ok := s.files.read_file(manifest, context.temp_allocator); ok {
-		if root, parsed := keyvalues.parse(string(data)); parsed {
-			if app, has_app := domain.steam_app_from_manifest(root); has_app {
-				report.steam = app
-			}
-		}
-	}
-
-	// A source build lives in <checkout>/game.
-	if checkout, ok := read_checkout(s, filepath.dir(engine.path)); ok {
+	manifest := domain.steam_manifest_path(engine.path, context.temp_allocator)
+	if app, has_manifest := read_steam_app(s, manifest, engine_path = engine.path); has_manifest {
+		report.steam = app
+	} else if checkout, ok := engine_checkout(s, engine.path); ok {
 		report.checkout = checkout
 	}
 
@@ -85,6 +76,16 @@ read_upstream :: proc(s: Services, checkout: Maybe(domain.Checkout)) -> (upstrea
 	return result, error
 }
 
+// A source build lives in <checkout>/game. An install copied beside other
+// files in an unrelated repository must not offer to update that repository.
+@(private)
+engine_checkout :: proc(s: Services, engine_path: string) -> (checkout: domain.Checkout, ok: bool) {
+	if filepath.base(engine_path) != "game" {
+		return
+	}
+	return read_checkout(s, filepath.dir(engine_path))
+}
+
 // The branch and commit of a git checkout, read from its files.
 @(private)
 read_checkout :: proc(s: Services, path: string) -> (checkout: domain.Checkout, ok: bool) {
@@ -109,6 +110,13 @@ read_checkout :: proc(s: Services, path: string) -> (checkout: domain.Checkout, 
 	}
 	ref = ref[len("ref: "):]
 	checkout.branch = strings.clone(strings.trim_prefix(ref, "refs/heads/"))
+
+	// A linked worktree has its own HEAD, but shares loose and packed branch
+	// refs with the main checkout. commondir is relative to the worktree gitdir.
+	if data, shared := s.files.read_file(join({git, "commondir"}, context.temp_allocator), context.temp_allocator); shared {
+		common := strings.trim_space(string(data))
+		git = filepath.is_abs(common) ? common : join({git, common}, context.temp_allocator)
+	}
 
 	if data, loose := s.files.read_file(join({git, ref}, context.temp_allocator), context.temp_allocator); loose {
 		checkout.commit = strings.clone(strings.trim_space(string(data)))

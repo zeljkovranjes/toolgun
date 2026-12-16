@@ -243,6 +243,14 @@ smartport_rig_make :: proc(request: Smartport_Rig_Request, allocator := context.
 	}
 	rig.source_profile = build_profile(source, source_map)
 	rig.target_profile = build_profile(rig.target, target_map)
+	// The baseline distributes bend over every vertebra, not just the
+	// three named roles. Resetting an intermediate link to bind in
+	// carry_helpers also rotates every child solved relative to that link.
+	if rig.source_profile.kind == .Humanoid && rig.target_profile.kind == .Humanoid && len(spine_chain(source, source_map)) > 0 {
+		for b in spine_chain(rig.target, target_map) {
+			rig.role_bone[b] = true
+		}
+	}
 	twist_preset: Preset
 	for p in request.presets {
 		if p.name == target_preset {

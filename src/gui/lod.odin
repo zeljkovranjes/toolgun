@@ -305,7 +305,7 @@ lod_ratios :: proc() -> (ratios: []f32, problem: string) {
 	out := make([dynamic]f32, context.temp_allocator)
 	for word in strings.fields(strings.join(strings.split(text, ",", context.temp_allocator), " ", context.temp_allocator), context.temp_allocator) {
 		v, ok := strconv.parse_f32(strings.trim_suffix(word, "%"))
-		if !ok || v < 0.1 || v >= 100 {
+		if !ok || !(v >= 0.1 && v < 100) {
 			return nil, fmt.tprintf("Levels %s: each is a percent of the triangles from 0.1 to 99.9.", text)
 		}
 		append(&out, v / 100)
@@ -334,7 +334,7 @@ lod_options :: proc() -> (options: usecases.Lod_Options, problem: string) {
 			return 0, ""
 		}
 		v, ok := strconv.parse_f32(text)
-		if !ok || v < low || v > high {
+		if !ok || !(v >= low && v <= high) {
 			return 0, fmt.tprintf("%s %s is not a number from %g to %g.", name, text, low, high)
 		}
 		return v, ""
@@ -367,6 +367,9 @@ lod_options :: proc() -> (options: usecases.Lod_Options, problem: string) {
 	}
 	if vertices, problem = number(&s.hull_vertices, "Vertices per hull", 4, 255); problem != "" {
 		return
+	}
+	if hulls != f32(int(hulls)) || vertices != f32(int(vertices)) {
+		return options, "Hulls and vertices per hull must be whole numbers."
 	}
 	if hulls > 0 {
 		collision.max_hulls = int(hulls)
@@ -414,6 +417,9 @@ lod_blocked :: proc() -> string {
 	}
 	if s.building != nil || s.stale || lod_result() == nil {
 		return "Making the levels and collision…"
+	}
+	if result := lod_result(); len(result.levels) == 0 && len(result.shapes) == 0 {
+		return "No levels or collision to write. Adjust the level or collision settings."
 	}
 	if s.output_mode == .New_Model || session.source.kind != .VMDL {
 		out := strings.trim_space(field_text(&s.output))

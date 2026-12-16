@@ -25,6 +25,9 @@ check_command :: proc(s: usecases.Services, args: []string) -> int {
 	}
 	path := len(parsed.positional) > 0 ? parsed.positional[0] : ""
 	if _, undo := parsed.flags["undo"]; undo {
+		if len(parsed.flags) != 1 {
+			return usage_error("check --undo takes only a project path, not scan, fix or dry-run options")
+		}
 		result, undo_error := usecases.asset_check_undo(s, path)
 		if undo_error != "" {
 			return failure(undo_error)
@@ -54,6 +57,10 @@ check_command :: proc(s: usecases.Services, args: []string) -> int {
 		}
 		return
 	}
+	_, dry_run := parsed.flags["dry-run"]
+	if dry_run && ("compile" in parsed.flags || "compile-all" in parsed.flags) {
+		return usage_error("check --dry-run cannot compile assets")
+	}
 	request: usecases.Asset_Check_Request
 	request.path = path
 	request.engine = engine_for(s, parsed)
@@ -68,6 +75,7 @@ check_command :: proc(s: usecases.Services, args: []string) -> int {
 	_, compile_all := parsed.flags["compile-all"]
 	request.compile = compile_all ? .All : compile ? .Changed : .Off
 	_, request.no_cache = parsed.flags["no-cache"]
+	request.no_cache ||= dry_run
 	_, request.options.quarantine_shared = parsed.flags["quarantine-shared"]
 	if text, has := parsed.flags["threads"]; has {
 		n, number_ok := strconv.parse_int(text)
@@ -119,7 +127,6 @@ check_command :: proc(s: usecases.Services, args: []string) -> int {
 			return exit_for(report.findings, fail_on, never)
 		}
 		plan := usecases.asset_fix_plan(&report, chosen[:], context.temp_allocator)
-		_, dry_run := parsed.flags["dry-run"]
 		_, yes := parsed.flags["yes"]
 		fmt.printfln("%s %d %s:", dry_run ? "Would make" : "Makes", len(plan), len(plan) == 1 ? "change" : "changes")
 		for line in plan {

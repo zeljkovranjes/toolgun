@@ -112,28 +112,7 @@ Godot_Import :: struct {
 // The destination folder: <Assets>/godot/<source>, or the folder given
 // when it is inside a project's Assets.
 godot_destination :: proc(s: Services, src: ^Godot_Source, to: string, allocator := context.allocator) -> (folder, asset_folder: string, error: string) {
-	context.allocator = allocator
-	if to == "" {
-		return "", "", "Choose where to import: an s&box project, or a folder in its Assets"
-	}
-	target := s.files.absolute_path(to, context.allocator)
-	if strings.has_suffix(target, ".sbproj") || s.files.kind(target) == .Directory && len(project_files(s, target)) == 1 {
-		project := strings.has_suffix(target, ".sbproj") ? filepath.dir(target) : target
-		name := gi.safe_name(src.name, context.temp_allocator)
-		asset_folder = strings.concatenate({"godot/", name})
-		folder = join({project, "Assets", "godot", name})
-		return
-	}
-	assets := rig_export_assets_root(s, target, context.allocator)
-	if assets == "" {
-		return "", "", fmt.aprintf("%s is not inside an s&box project (no .sbproj in it or a folder above it)", to)
-	}
-	rel, err := filepath.rel(assets, target, context.temp_allocator)
-	if err != nil || strings.has_prefix(rel, "..") {
-		return "", "", fmt.aprintf("%s is not inside the project's Assets folder (%s)", to, assets)
-	}
-	asset_folder = rel == "." ? "" : unity_slashes(rel)
-	folder = target
+	folder, asset_folder, _, error = importer_destination(s, to, "godot", gi.safe_name(src.name, context.temp_allocator), allocator)
 	return
 }
 
@@ -219,6 +198,8 @@ godot_import :: proc(s: Services, src: ^Godot_Source, request: Godot_Import_Requ
 		case .Material:
 			if f := godot_file(s, src, a.id); f != nil {
 				godot_material_index(im, {f, -1})
+			} else {
+				append(&result.errors, fmt.aprintf("%s cannot be read", a.path))
 			}
 		case .Texture:
 			material_entry(im, strings.concatenate({"tex:", a.id}), {kind = .Texture, path = a.id, name = a.name})
@@ -239,8 +220,14 @@ godot_import :: proc(s: Services, src: ^Godot_Source, request: Godot_Import_Requ
 	stage = time.tick_now()
 	write_godot_jobs(im, progress)
 	append(&result.timings, Godot_Timing{"models", time.duration_seconds(time.tick_since(stage))})
-	for n in src.notes {
-		append(&result.notes, n)
+	if progress_cancelled(progress) {
+		return result, "Cancelled"
+	}
+	sync.mutex_lock(&src.lock)
+	append(&result.notes, ..src.notes[:])
+	sync.mutex_unlock(&src.lock)
+	if len(result.files) == 0 && len(result.errors) == 0 {
+		append(&result.errors, "No Godot assets could be converted. Choose a 3D scene, model, material or texture; clips need the model that plays them.")
 	}
 	write_godot_report(im)
 	result.seconds = time.duration_seconds(time.tick_since(start))
@@ -280,7 +267,7 @@ godot_asset_file :: proc(im: ^Godot_Import, asset: string) -> string {
 godot_write :: proc(im: ^Godot_Import, path: string, data: []byte) -> bool {
 	if !im.request.dry_run && !write_bytes(im.s, path, data) {
 		sync.mutex_lock(&im.lock)
-		append(&im.result.errors, fmt.aprintf("cannot write %s", path))
+		append(&im.result.errors, fmt.aprintf("cannot write %s", path, allocator = im.src.allocator))
 		sync.mutex_unlock(&im.lock)
 		return false
 	}
@@ -412,15 +399,19 @@ godot_texture_file :: proc(im: ^Godot_Import, file: ^gi.File, v: gd.Value) -> st
 		}
 		disk := godot_disk_path(im.src, res, context.temp_allocator)
 		if im.s.files.kind(disk) == .File && texture_readable(disk) {
-			return strings.clone(disk, im.src.allocator)
+			return strings.clone(disk)
 		}
 		imported := godot_disk_path(im.src, godot_read_path(im.src, res), context.temp_allocator)
-		if im.s.files.kind(imported) == .File {
-			return strings.clone(imported, im.src.allocator)
-		}
-		// A texture resource (.tres) pointing at an image.
-		if f := godot_file(im.s, im.src, res); f != nil {
-			return texture_resource_file(im, gi.Res{f, -1})
+		// A texture resource wraps an image; it isn't an image itself.
+		switch strings.to_lower(filepath.ext(imported), context.temp_allocator) {
+		case ".tres", ".res":
+			if f := godot_file(im.s, im.src, res); f != nil {
+				return texture_resource_file(im, gi.Res{f, -1})
+			}
+		case:
+			if im.s.files.kind(imported) == .File {
+				return strings.clone(imported)
+			}
 		}
 	case .Sub:
 		if i := gd.find_sub(&file.doc, v.s); i >= 0 {
@@ -445,7 +436,13 @@ texture_readable :: proc(path: string) -> bool {
 texture_resource_file :: proc(im: ^Godot_Import, r: gi.Res) -> string {
 	res := gi.res_resource(r)
 	if p := gd.text_of(res.props, "load_path"); p != "" {
-		return godot_disk_path(im.src, p, im.src.allocator)
+		path := gi.resolve_path(r.file, p, context.temp_allocator)
+		disk := godot_disk_path(im.src, godot_read_path(im.src, path))
+		return im.s.files.kind(disk) == .File ? disk : ""
+	}
+	key := strings.concatenate({"embedded:", gi.res_key(r, context.temp_allocator), ".png"})
+	if key in im.session.embedded {
+		return key
 	}
 	image_value, has := gd.get(res.props, "image")
 	if !has {
@@ -471,7 +468,7 @@ texture_resource_file :: proc(im: ^Godot_Import, r: gi.Res) -> string {
 	case "RGB8":
 		channels = 3
 	}
-	if channels == 0 || w <= 0 || h <= 0 || len(pixels.bytes) < w * h * channels {
+	if channels == 0 || w <= 0 || h <= 0 || w > len(pixels.bytes) / channels / h {
 		return ""
 	}
 	rgba := make([]u8, w * h * 4, context.temp_allocator)
@@ -480,12 +477,21 @@ texture_resource_file :: proc(im: ^Godot_Import, r: gi.Res) -> string {
 			rgba[k * 4 + c] = c < channels ? pixels.bytes[k * channels + c] : 255
 		}
 	}
-	png := texture.encode_png({width = w, height = h, pixels = rgba}, allocator = im.src.allocator)
-	key := strings.concatenate({"embedded:", gi.res_key(r, context.temp_allocator), ".png"}, im.src.allocator)
-	sync.mutex_lock(&im.lock)
-	im.session.embedded[key] = png
-	sync.mutex_unlock(&im.lock)
+	if im.session.embedded == nil {
+		im.session.embedded = make(map[string][]byte)
+	}
+	im.session.embedded[key] = texture.encode_png({width = w, height = h, pixels = rgba}, allocator = context.allocator)
 	return key
+}
+
+@(private)
+godot_texture_resolver :: proc(im: ^Godot_Import) -> gi.Texture_Resolver {
+	return {
+		data = im,
+		procedure = proc(data: rawptr, file: ^gi.File, v: gd.Value) -> string {
+			return godot_texture_file((^Godot_Import)(data), file, v)
+		},
+	}
 }
 
 @(private)
@@ -504,18 +510,16 @@ convert_godot_materials :: proc(im: ^Godot_Import, progress: ^Progress) {
 	}
 	im.session = &session
 	built := make([]int, n, context.temp_allocator)
-	resolver := gi.Texture_Resolver {
-		data = im,
-		procedure = proc(data: rawptr, file: ^gi.File, v: gd.Value) -> string {
-			return godot_texture_file((^Godot_Import)(data), file, v)
-		},
-	}
+	resolver := godot_texture_resolver(im)
 	for entry, i in im.material_list {
 		built[i] = -1
 		m: mat.Material
 		switch entry.kind {
 		case .Resource:
 			m = gi.from_godot(entry.res, entry.name, resolver)
+			// The converter mirrors disk paths relative to the project root,
+			// not Godot's res:// identifiers.
+			m.source = godot_disk_path(im.src, entry.res.file.path)
 		case .Source:
 			sm := godot_source_model(im.s, im.src, entry.path)
 			if sm.error != "" || entry.index < 0 || entry.index >= len(sm.materials.materials) {
@@ -545,6 +549,7 @@ convert_godot_materials :: proc(im: ^Godot_Import, progress: ^Progress) {
 		case .Texture:
 			path := godot_texture_file(im, nil, gd.Value{kind = .Resource_Path, s = entry.path})
 			if path == "" {
+				append(&im.result.errors, fmt.aprintf("%s: no readable texture", entry.path))
 				continue
 			}
 			set := mat.Texture_Set {
@@ -579,9 +584,10 @@ convert_godot_materials :: proc(im: ^Godot_Import, progress: ^Progress) {
 	}
 	for f in converted.files {
 		append(&im.result.files, f)
-		if strings.to_lower(filepath.ext(f), context.temp_allocator) == ".vmat" {
+		switch strings.to_lower(filepath.ext(f), context.temp_allocator) {
+		case ".vmat", ".tmat", ".decal":
 			im.result.materials += 1
-		} else {
+		case:
 			im.result.textures += 1
 		}
 	}
@@ -710,6 +716,9 @@ godot_parallel :: proc(im: ^Godot_Import, count: int, work: proc(im: ^Godot_Impo
 	worker :: proc(p: ^Pool) {
 		scratch: virtual.Arena
 		if virtual.arena_init_growing(&scratch) != nil {
+			sync.mutex_lock(&p.im.lock)
+			append(&p.im.result.errors, "Out of memory while importing Godot models")
+			sync.mutex_unlock(&p.im.lock)
 			return
 		}
 		defer virtual.arena_destroy(&scratch)
@@ -726,6 +735,9 @@ godot_parallel :: proc(im: ^Godot_Import, count: int, work: proc(im: ^Godot_Impo
 			virtual.arena_free_all(&scratch)
 			progress_step(p.progress)
 		}
+	}
+	if count == 0 {
+		return
 	}
 	n := godot_threads(im, count)
 	if n <= 1 {

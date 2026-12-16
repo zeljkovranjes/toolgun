@@ -3,11 +3,70 @@ package tests
 import "core:math"
 import "core:math/linalg"
 import "core:mem/virtual"
+import "core:os"
 import "core:strings"
 import "core:testing"
 
+import "../src/adapters"
 import ui "../src/domain/unityimport"
 import uf "../src/formats/unity"
+import "../src/usecases"
+
+@(test)
+unity_import_scope_and_loose_assets :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	dir := temp_folder(t)
+	defer os.remove_all(dir)
+	s := adapters.os_services()
+	folder := join(dir, "project", "Assets", "Props")
+	put_file(t, join(folder, "Oak.mat"), `%YAML 1.1
+--- !u!21 &2100000
+Material:
+  m_Name: Oak
+  m_SavedProperties:
+    m_Floats:
+    - _Glossiness: 0.25
+`)
+	put_file(t, join(folder, "Oak.mat.meta"), "guid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n")
+	put_file(t, join(folder, "Gone.fbx.meta"), "guid: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n")
+	put_file(t, join(dir, "project", "Assets", "PropsOld", "Pine.mat"), "bad material")
+	put_file(t, join(dir, "project", "Assets", "PropsOld", "Pine.mat.meta"), "guid: cccccccccccccccccccccccccccccccc\n")
+	src, open_error := usecases.unity_open(s, folder)
+	testing.expect_value(t, open_error, "")
+	if !testing.expect_value(t, len(src.catalog.assets), 1) {
+		return
+	}
+	testing.expect_value(t, src.catalog.assets[0].path, "Assets/Props/Oak.mat")
+	testing.expect(t, "cccccccccccccccccccccccccccccccc" in src.guids)
+
+	project := join(dir, "out", "game.sbproj")
+	put_file(t, project, "{}")
+	plan, plan_error := usecases.unity_import(s, &src, {to = project, dry_run = true})
+	testing.expect_value(t, plan_error, "")
+	testing.expect_value(t, plan.materials, 1)
+	testing.expect(t, s.files.kind(plan.folder) == .Missing)
+	result, error := usecases.unity_import(s, &src, {to = project})
+	testing.expect_value(t, error, "")
+	testing.expect_value(t, len(result.errors), 0)
+	testing.expect(t, s.files.kind(join(dir, "out", "Assets", "unity", "props", "props", "oak.vmat")) == .File)
+	testing.expect(t, strings.contains(read_text(result.report), "1 materials"))
+
+	loose := join(dir, "loose")
+	put_file(t, join(loose, "Empty.mat"), "bad material")
+	put_file(t, join(loose, "Empty.mat.meta"), "guid: dddddddddddddddddddddddddddddddd\n")
+	pack, err := usecases.unity_open(s, loose)
+	testing.expect_value(t, err, "")
+	if !testing.expect_value(t, len(pack.catalog.assets), 1) {
+		return
+	}
+	testing.expect_value(t, pack.catalog.assets[0].path, "Empty.mat")
+	failed, fail_error := usecases.unity_import(s, &pack, {to = project})
+	testing.expect_value(t, fail_error, "")
+	testing.expect(t, len(failed.errors) > 0 && strings.contains(read_text(failed.report), "Empty.mat"))
+}
 
 // Documents, headers, nested maps and sequences, flow references and quoted
 // scalars, as Unity's editor writes them.
@@ -262,6 +321,14 @@ unity_package_reads_entries :: proc(t: ^testing.T) {
 
 	_, cut := uf.read_package_tar(tar[:700])
 	testing.expect(t, cut != "")
+	// GNU base-256 length near MAX_INT: the entry's end would overflow.
+	tar[124] = 0x80
+	tar[128] = 0x7f
+	for i in 129 ..< 136 {
+		tar[i] = 255
+	}
+	_, overflow := uf.read_package_tar(tar[:])
+	testing.expect(t, overflow != "")
 }
 
 // Muscle curves by Unity's names (fingers as the clip binds them) and by

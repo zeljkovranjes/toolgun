@@ -114,15 +114,6 @@ tool_is_open :: proc(tool: presenters.Tool) -> bool {
 	return windows[TOOL_WINDOW[tool]].window != nil
 }
 
-window_tool :: proc(kind: Window) -> presenters.Tool {
-	for window, tool in TOOL_WINDOW {
-		if window == kind {
-			return tool
-		}
-	}
-	unreachable()
-}
-
 // Opens a tool's window, or brings it to the front when it is open.
 tool_open :: proc(tool: presenters.Tool) {
 	switch tool {

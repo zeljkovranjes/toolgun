@@ -23,6 +23,9 @@ hook_command :: proc(s: usecases.Services, args: []string) -> int {
 			return failure(problem)
 		}
 	case "status":
+		if restart {
+			return usage_error("--restart-steam requires hook on or hook off")
+		}
 	case:
 		return usage_error(fmt.tprintf("hook takes on, off or nothing, not '%s'", action))
 	}

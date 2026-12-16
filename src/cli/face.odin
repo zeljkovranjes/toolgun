@@ -67,8 +67,8 @@ face_transfer_command :: proc(s: usecases.Services, args: []string) -> int {
 	}
 	to := parsed.flags["to"]
 	_, dry_run := parsed.flags["dry-run"]
-	if to == "" && parsed.flags["save-markers"] == "" {
-		return usage_error("face transfer needs --to NEW.vmdl (or --save-markers FILE to check the markers first)")
+	if to == "" && parsed.flags["save-markers"] == "" && parsed.flags["obj"] == "" {
+		return usage_error("face transfer needs --to NEW.vmdl, --save-markers FILE or --obj DIR")
 	}
 	_, timing := parsed.flags["timing"]
 	options: usecases.Face_Options
@@ -99,6 +99,10 @@ face_transfer_command :: proc(s: usecases.Services, args: []string) -> int {
 		parts := make([dynamic]domain.Face_Part_Override, context.temp_allocator)
 		for item in strings.split(text, ",", context.temp_allocator) {
 			name, _, kind := strings.partition(item, "=")
+			name, kind = strings.trim_space(name), strings.trim_space(kind)
+			if name == "" {
+				return usage_error("--part needs a nonempty NAME before =KIND")
+			}
 			found := false
 			for words, part in domain.FACE_PART_KEYS {
 				if kind == words {
@@ -161,16 +165,17 @@ face_transfer_command :: proc(s: usecases.Services, args: []string) -> int {
 		fmt.println("No visemes: the source's shapes follow no naming toolgun knows (ARKit, VRM, Oculus visemes, the Citizen's).")
 	}
 	if folder := parsed.flags["obj"]; folder != "" {
-		if e := usecases.face_write_obj(s, folder, result); e != "" {
+		if e := usecases.face_write_obj(s, folder, result, dry_run, engine_path); e != "" {
 			return failure(e)
 		}
+		fmt.printfln("%s OBJ previews in %s", dry_run ? "Would write" : "Wrote", folder)
 	}
 	if file := parsed.flags["save-markers"]; file != "" {
-		if e := usecases.face_markers_write(s, file, t); e != "" {
+		if e := usecases.face_markers_write(s, file, t, dry_run, engine_path); e != "" {
 			return failure(e)
 		}
 		fmt.println()
-		fmt.printfln("Saved the markers in %s", file)
+		fmt.printfln("%s the markers in %s", dry_run ? "Would save" : "Saved", file)
 	}
 	written: usecases.Face_Written
 	if to != "" {

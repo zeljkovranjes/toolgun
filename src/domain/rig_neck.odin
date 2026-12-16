@@ -14,7 +14,7 @@ package domain
 rig_neck_raised :: proc(character: ^Rig_Character, anatomy: ^Rig_Anatomy, allocator := context.allocator) -> (raised: ^Rig_Anatomy, rise: f32, ok: bool) {
 	neck, has_neck := rig_anatomy_find(anatomy, "Neck")
 	head, has_head := rig_anatomy_find(anatomy, "Head")
-	if !has_neck || !has_head {
+	if !has_neck || !has_head || neck.corrected {
 		return
 	}
 	height := rig_character_anatomical_height(character)

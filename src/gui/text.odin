@@ -80,7 +80,9 @@ text_measure_attach :: proc() {
 }
 
 line_height :: proc(size: f32) -> f32 {
-	return math.ceil(size / 4) * 4 + 4
+	// Even line boxes keep the baseline stationary between compact rows,
+	// property editors and taller strips at the same type size.
+	return math.ceil(size / 2) * 2 + 4
 }
 
 @(private = "file")
@@ -97,6 +99,27 @@ text_width :: proc(text: string, font: Font, size: u16) -> f32 {
 	return fs.TextBounds(&glyphs.fonts, text)
 }
 
+// Search byte counts, rounding each candidate down to whole UTF-8 characters.
+// Avoid building a table of every rune offset on each frame of an animation.
+fit_run :: proc(text: string, font: Font, size: u16, width: f32, suffix := false) -> string {
+	low, high := 0, len(text)
+	best := ""
+	for low < high {
+		mid := (low + high + 1) / 2
+		cut := suffix ? len(text) - mid : mid
+		for cut > 0 && cut < len(text) && text[cut] & 0xc0 == 0x80 {
+			cut += suffix ? 1 : -1
+		}
+		part := suffix ? text[cut:] : text[:cut]
+		if text_width(part, font, size) <= width {
+			low, best = mid, part
+		} else {
+			high = mid - 1
+		}
+	}
+	return best
+}
+
 // The longest part of text that fits in width device pixels, with an ellipsis
 // where the rest was cut: at the end, or at the start for paths, whose end
 // tells them apart.
@@ -105,25 +128,7 @@ elide :: proc(text: string, font: Font, size: u16, width: f32, from_start := fal
 		return text
 	}
 	room := width - text_width("…", font, size)
-	// Rune starts, to cut on; then a binary search for the most that fits.
-	starts := make([dynamic]int, 0, len(text) + 1, context.temp_allocator)
-	for _, i in text {
-		append(&starts, i)
-	}
-	append(&starts, len(text))
-	keep :: proc(text: string, starts: []int, n: int, from_start: bool) -> string {
-		return from_start ? text[starts[len(starts) - 1 - n]:] : text[:starts[n]]
-	}
-	low, high := 0, len(starts) - 1
-	for low < high {
-		mid := (low + high + 1) / 2
-		if text_width(keep(text, starts[:], mid, from_start), font, size) <= room {
-			low = mid
-		} else {
-			high = mid - 1
-		}
-	}
-	part := keep(text, starts[:], low, from_start)
+	part := fit_run(text, font, size, room, from_start)
 	if from_start {
 		return strings.concatenate({"…", part}, context.temp_allocator)
 	}
@@ -145,20 +150,16 @@ break_long_words :: proc(text: string, font: Font, size: u16, width: f32) -> str
 		rest := word
 		for text_width(rest, font, size) > width {
 			// The longest start that fits, cut after its last separator.
-			fits, cut := 0, 0
-			for r, i in rest {
-				end := i + utf8.rune_size(r)
-				if text_width(rest[:end], font, size) > width {
+			fits := fit_run(rest, font, size, width)
+			cut := len(fits)
+			for i := cut - 1; i >= 0; i -= 1 {
+				if fits[i] == '/' || fits[i] == '\\' {
+					cut = i + 1
 					break
-				}
-				fits = end
-				if r == '/' || r == '\\' {
-					cut = end
 				}
 			}
 			if cut == 0 {
-				_, first := utf8.decode_rune_in_string(rest)
-				cut = max(fits, first)
+				_, cut = utf8.decode_rune_in_string(rest)
 			}
 			strings.write_string(&b, rest[:cut])
 			strings.write_byte(&b, '\n')
@@ -250,7 +251,14 @@ draw_text :: proc(box: clay.BoundingBox, data: clay.TextRenderData) {
 	// consumes the vertices on submission, so no per-label arena allocation.
 	BATCH :: 96
 	vertices: [BATCH * 4]sdl.Vertex = ---
-	indices: [BATCH * 6]i32 = ---
+	@(static) indices: [BATCH * 6]i32
+	if indices[1] == 0 {
+		for i in 0 ..< BATCH {
+			base, j := i32(4 * i), 6 * i
+			indices[j], indices[j+1], indices[j+2] = base, base + 1, base + 2
+			indices[j+3], indices[j+4], indices[j+5] = base, base + 2, base + 3
+		}
+	}
 	count: int
 	tracking: f32
 	for fs.TextIterNext(&glyphs.fonts, &iter, &quad) {
@@ -265,9 +273,6 @@ draw_text :: proc(box: clay.BoundingBox, data: clay.TextRenderData) {
 		vertices[base + 1] = {{quad.x1, quad.y0}, color, {quad.s1, quad.t0}}
 		vertices[base + 2] = {{quad.x1, quad.y1}, color, {quad.s1, quad.t1}}
 		vertices[base + 3] = {{quad.x0, quad.y1}, color, {quad.s0, quad.t1}}
-		j := count * 6
-		indices[j], indices[j+1], indices[j+2] = base, base + 1, base + 2
-		indices[j+3], indices[j+4], indices[j+5] = base, base + 2, base + 3
 		count += 1
 		if count == BATCH {
 			_ = sdl.RenderGeometry(ui.renderer, ui.atlas, &vertices[0], BATCH * 4, &indices[0], BATCH * 6)

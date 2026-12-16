@@ -157,9 +157,6 @@ retarget_convert_batch :: proc(s: Services, request: Batch_Request, engine_path 
 	items := make([]Batch_Item, len(request.sources))
 	model := ""
 	target_graph := ""
-	if request.convert.to != "" && strings.has_suffix(strings.to_lower(request.convert.target, context.temp_allocator), ".vmdl") {
-		target_graph = s.files.absolute_path(request.convert.target, allocator)
-	}
 	for source, i in request.sources {
 		item_started := time.tick_now()
 		convert := request.convert
@@ -185,6 +182,9 @@ retarget_convert_batch :: proc(s: Services, request: Batch_Request, engine_path 
 		result.clips += len(written.clips)
 		if written.written && model == "" {
 			model = written.vmdl
+			if request.convert.to != "" && cache.target.kind == .VMDL {
+				target_graph = cache.target.path
+			}
 		}
 		if result.vmdl == "" {
 			result.vmdl = written.vmdl
@@ -236,6 +236,7 @@ retarget_starter_graph :: proc(s: Services, vmdl_path: string, items: []Batch_It
 		anim:  string,
 		clip:  Output_Clip,
 		ahead: bool,
+		speed: f32, // Measured, even for an idle whose blend value is zero.
 	}
 	best: [domain.Motion_Kind]Maybe(Candidate)
 	for item in items {
@@ -254,7 +255,10 @@ retarget_starter_graph :: proc(s: Services, vmdl_path: string, items: []Batch_It
 				continue
 			}
 			written := item.result.written.clips[k]
-			candidate := Candidate{pick = {name = written.name, kind = kind, speed = kind == .Idle ? 0 : c.motion.speed / 0.0254}, clip = written, ahead = c.motion.direction == "N"}
+			candidate := Candidate{
+				pick = {name = written.name, kind = kind, speed = kind == .Idle ? 0 : c.motion.speed / 0.0254},
+				clip = written, ahead = c.motion.direction == "N", speed = c.motion.speed,
+			}
 			for f in item.result.written.files {
 				if f.kind == .Clip && f.note == written.name {
 					candidate.dmx = f.path
@@ -270,7 +274,7 @@ retarget_starter_graph :: proc(s: Services, vmdl_path: string, items: []Batch_It
 				continue
 			}
 			if old, has := best[kind].?; has {
-				better := kind == .Idle ? c.motion.speed < old.pick.speed : candidate.ahead && !old.ahead
+				better := kind == .Idle ? candidate.speed < old.speed : candidate.ahead && !old.ahead
 				if !better {
 					continue
 				}
@@ -360,8 +364,15 @@ retarget_starter_graph :: proc(s: Services, vmdl_path: string, items: []Batch_It
 		if c.anim == "" {
 			anim_file := free_file(s, filepath.dir(c.dmx), filepath.stem(c.dmx), ".anim")
 			entry := vmdl.Anim_Entry{name = c.clip.name, source = sbox_path({layout.prefix, filepath.base(filepath.dir(c.dmx)), filepath.base(c.dmx)}), looping = c.clip.looping}
-			if c.clip.extracted != "" {
-				entry.extract_motion = {bone = c.clip.extracted, tx = true, ty = true}
+			// Carry the actual sequence markup, including turn extraction
+			// and step events, just like a clip made for an existing graph.
+			for sequence in doc.animations {
+				if sequence.name == c.clip.name {
+					entry.source = sequence.source
+					entry.extract_motion = sequence.extract_motion
+					entry.footsteps = sequence.footsteps
+					break
+				}
 			}
 			document := vmdl.write_clip_document({source = entry.source, skeleton = skeleton_path, scale = doc.scale / skeleton_scale, entry = entry}, context.temp_allocator)
 			if !write_bytes(s, anim_file, transmute([]byte)document) {

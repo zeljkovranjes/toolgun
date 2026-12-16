@@ -60,17 +60,24 @@ Frame_Range :: struct {
 	cut:         bool,
 }
 
+// The surviving frame count when planning a trim or a cut. Zero means
+// the range does not intersect the take or would leave no frames.
+trimmed_frames :: proc(frames: int, range: Frame_Range) -> int {
+	first, last := max(range.first, 0), min(range.last, frames - 1)
+	if first > last {
+		return 0
+	}
+	return range.cut ? frames - (last - first + 1) : last - first + 1
+}
+
 // The clip with a range kept or cut; ok false when no frame would be left
 // or the range lies outside the clip.
 trim_clip :: proc(clip: Clip, range: Frame_Range, allocator := context.allocator) -> (out: Clip, ok: bool) {
-	first, last := max(range.first, 0), min(range.last, clip.frames - 1)
-	if first > last {
-		return {}, false
-	}
-	kept := range.cut ? clip.frames - (last - first + 1) : last - first + 1
+	kept := trimmed_frames(clip.frames, range)
 	if kept <= 0 {
 		return {}, false
 	}
+	first, last := max(range.first, 0), min(range.last, clip.frames - 1)
 	n := clip.bone_count
 	out = clip
 	out.frames = kept

@@ -58,14 +58,20 @@ retarget_mapping_import_command :: proc(s: usecases.Services, args: []string) ->
 	engine := engine_for(s, parsed)
 	sides := [2]domain.Toyxyz_Side{file.source, file.target}
 	labels := [2]string{"source", "target"}
+	// Opening the second rig can fail. Don't overwrite the user's first
+	// preset until both rigs have been read.
+	skeletons: [2]domain.Skeleton
 	for side in 0 ..< 2 {
 		source, open_error := usecases.retarget_open(s, parsed.positional[side + 1], context.allocator, engine, images = false)
 		if open_error != "" {
 			return failure(open_error)
 		}
-		mapping, missing := domain.mapping_from_toyxyz(source.skeleton, sides[side])
+		skeletons[side] = source.skeleton
+	}
+	for skeleton, side in skeletons {
+		mapping, missing := domain.mapping_from_toyxyz(skeleton, sides[side])
 		preset := fmt.tprintf("%s %s", name, labels[side])
-		if save_error := usecases.retarget_save_preset(s, preset, source.skeleton, mapping); save_error != "" {
+		if save_error := usecases.retarget_save_preset(s, preset, skeleton, mapping); save_error != "" {
 			return failure(save_error)
 		}
 		fmt.printfln("saved    preset %s (%d core roles) for %s", preset, domain.core_mapped(mapping), parsed.positional[side + 1])

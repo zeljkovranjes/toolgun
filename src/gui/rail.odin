@@ -54,10 +54,10 @@ rail_button :: proc(icon: Rail_Icon, hint: string, on: bool) -> bool {
 	focus := focusable(id)
 	if clay.UI(id)({
 		layout = {sizing = {grow(), fixed(40)}, childAlignment = {x = .Center, y = .Center}},
-		backgroundColor = hovered(id) ? t.hover : on ? t.selection : clay.Color{},
+		backgroundColor = action_fill(id, on),
 		border = action_focus(focus),
 	}) {
-		rail_icon(icon, on ? t.accent_text : hovered(id) ? t.text : t.text_muted)
+		rail_icon(icon, on ? t.on_accent : hovered(id) ? t.text : t.text_muted)
 	}
 	if hovered(id) {
 		tooltip(hint, .Regular)
@@ -88,7 +88,9 @@ mode_rail :: proc() {
 		if ui.work.tree || ui.work.viewport {
 			if clay.UI()({layout = {sizing = {grow(), fixed(4)}}}) {}
 		}
-		if ui.work.tree && rail_button(.Tree, ui.hide_tree ? "Show left panel" : "Hide left panel", !ui.hide_tree) {
+		outliner := ui.kind == .Rigger || ui.kind == .Retarget
+		tree_tip := outliner ? (ui.hide_tree ? "Show outliner" : "Hide outliner") : (ui.hide_tree ? "Show left panel" : "Hide left panel")
+		if ui.work.tree && rail_button(.Tree, tree_tip, !ui.hide_tree) {
 			ui.hide_tree = !ui.hide_tree
 		}
 		if ui.work.viewport && rail_button(.Wire, "Wireframe", ui.wireframe) {

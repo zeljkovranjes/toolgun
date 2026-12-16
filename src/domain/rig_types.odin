@@ -104,6 +104,7 @@ Rig_Multi_View_Evidence :: struct {
 // Every landmark and fitted frame of a character (Anatomy). points keeps the
 // order landmarks were first set in, as the library's dictionary does.
 Rig_Anatomy :: struct {
+	source:                    ^Rig_Source_Pose,
 	points:                    [dynamic]Rig_Landmark,
 	hands:                     [Rig_Side]Maybe(Rig_Hand_Frame),
 	foot_ends:                 [Rig_Side]Maybe([3]f32),

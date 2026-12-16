@@ -239,8 +239,8 @@ unreal_open :: proc(s: Services, path: string, options := Unreal_Open_Options{},
 	src.cooked = file.cooked
 	src.engine = file.engine
 	src.name = filepath.base(strings.trim_right(src.path, "/\\"))
-	if dot := strings.last_index_byte(src.name, '.'); dot > 0 {
-		src.name = src.name[:dot]
+	if s.files.kind(src.path) == .File {
+		src.name = filepath.stem(src.name)
 	}
 	c := &src.catalog
 	c.source = src.path

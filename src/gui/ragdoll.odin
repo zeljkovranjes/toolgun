@@ -196,6 +196,7 @@ ragdoll_poll :: proc() {
 			s.view_of = nil
 			job_drop(&s.opened)
 			s.opened, s.opening = s.opening, nil
+			s.ragdoll, s.fitted = {}, false
 			clear(&s.edits)
 			field_set(&s.filter, "")
 			field_set(&s.mass_bone, "")
@@ -255,21 +256,21 @@ ragdoll_options :: proc() -> (options: domain.Ragdoll_Options, problem: string) 
 	options.no_hitboxes = !s.hitboxes
 	if text := strings.trim_space(field_text(&s.density)); text != "" {
 		v, ok := strconv.parse_f32(text)
-		if !ok || v < 1 || v > 20000 {
+		if !ok || !(v >= 1 && v <= 20000) {
 			return options, fmt.tprintf("Density %s is not a number from 1 to 20000.", text)
 		}
 		options.density = v
 	}
 	if text := strings.trim_space(field_text(&s.mass)); text != "" {
 		v, ok := strconv.parse_f32(text)
-		if !ok || v < 0.01 || v > 100000 {
+		if !ok || !(v >= 0.01 && v <= 100000) {
 			return options, fmt.tprintf("Total mass %s is not a number from 0.01 to 100000.", text)
 		}
 		options.total_mass = v
 	}
 	if text := strings.trim_space(field_text(&s.percentile)); text != "" {
 		v, ok := strconv.parse_f32(text)
-		if !ok || v < 50 || v > 100 {
+		if !ok || !(v >= 50 && v <= 100) {
 			return options, fmt.tprintf("Skin taken in %s is not a number from 50 to 100.", text)
 		}
 		options.percentile = v / 100
@@ -323,11 +324,15 @@ ragdoll_blocked :: proc() -> string {
 		return "Reading the model…"
 	case session == nil:
 		return "Open a rigged model first."
-	case !s.fitted:
-		return s.fit_error != "" ? s.fit_error : "No ragdoll fitted."
 	}
 	if _, problem := ragdoll_options(); problem != "" {
 		return problem
+	}
+	if s.stale {
+		return "Fitting the ragdoll…"
+	}
+	if !s.fitted {
+		return s.fit_error != "" ? s.fit_error : "No ragdoll fitted."
 	}
 	if s.output_mode == .New_Model || session.source.kind != .VMDL {
 		out := strings.trim_space(field_text(&s.output))
@@ -353,6 +358,10 @@ ragdoll_write_start :: proc() {
 	r.bodies = clone_slice(r.bodies, allocator)
 	r.joints = clone_slice(r.joints, allocator)
 	r.hitboxes = clone_slice(r.hitboxes, allocator)
+	// Hitbox names, unlike bone names, live in the refit arena.
+	for &h in r.hitboxes {
+		h.name = job_text(job, h.name)
+	}
 	r.notes = nil
 	job.ragdoll.ragdoll = r
 	if s.output_mode == .New_Model || ragdoll_session().source.kind != .VMDL {
@@ -875,6 +884,8 @@ ragdoll_fit_panel :: proc() {
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 			if link("ragdoll-defaults", "Defaults", size = SIZE_SMALL) {
 				s.mode, s.capsules, s.hitboxes = .Auto, false, true
+				clear(&s.edits)
+				field_set(&s.mass_bone, "")
 				field_set(&s.density, RAGDOLL_DENSITY_TEXT)
 				field_set(&s.mass, "")
 				field_set(&s.percentile, "70")
@@ -885,6 +896,10 @@ ragdoll_fit_panel :: proc() {
 			mode := int(s.mode)
 			if segmented("ragdoll-mode", RAGDOLL_MODES[:], &mode) {
 				s.mode = domain.Ragdoll_Mode(mode)
+				// Chain and role fits do not have the same bodies.
+				clear(&s.edits)
+				field_set(&s.mass_bone, "")
+				s.selected = -1
 				s.stale = true
 			}
 			muted("Humanoid fits by role. Chains fits each skinned bone separately.", SIZE_SMALL)

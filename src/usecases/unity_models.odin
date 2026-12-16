@@ -96,6 +96,16 @@ add_job :: proc(im: ^Unity_Import, key: string, job: Model_Job) -> (index: int, 
 	if i, ok := im.job_of[key]; ok {
 		return i, false
 	}
+	// Distinct assets can sanitize to the same name, and different
+	// collision variants can share a stem. Never race two writers.
+	job := job
+	base := job.asset
+	asset := base
+	for k := 2; (asset in im.job_assets); k += 1 {
+		asset = fmt.tprintf("%s_%d", base, k)
+	}
+	job.asset = strings.clone(asset, im.src.allocator)
+	im.job_assets[job.asset] = true
 	index = len(im.jobs)
 	append(&im.jobs, job)
 	im.job_of[strings.clone(key, im.src.allocator)] = index
@@ -402,8 +412,6 @@ write_model_jobs :: proc(im: ^Unity_Import, progress: ^Progress) {
 			sync.mutex_lock(&im.lock)
 			append(&im.result.errors, fmt.aprintf("%s: %s", job.asset, job.error, allocator = im.src.allocator))
 			sync.mutex_unlock(&im.lock)
-		} else {
-			sync.atomic_add(&im.result.models, 1)
 		}
 	}, progress)
 }
@@ -470,7 +478,9 @@ write_dmx :: proc(im: ^Unity_Import, job: ^Model_Job, suffix: string, skeleton: 
 @(private)
 write_vmdl :: proc(im: ^Unity_Import, job: ^Model_Job, m: vmdl.Imported_Model) {
 	text := vmdl.write_imported_model(m)
-	write_out(im, asset_file(im, model_asset(job^)), transmute([]byte)text)
+	if write_out(im, asset_file(im, model_asset(job^)), transmute([]byte)text) {
+		sync.atomic_add(&im.result.models, 1)
+	}
 }
 
 // The collision a job asks for, on its mesh files.
@@ -671,7 +681,7 @@ write_fbx_whole :: proc(im: ^Unity_Import, job: ^Model_Job) {
 	write_vmdl(im, job, out)
 	// A humanoid avatar becomes a Retargeter preset.
 	meta := m.meta.model
-	if im.request.presets && meta.animation_type == .Humanoid && len(meta.human) > 0 && len(m.h.scene.skeleton.bones) > 0 {
+	if im.request.presets && !im.request.dry_run && meta.animation_type == .Humanoid && len(meta.human) > 0 && len(m.h.scene.skeleton.bones) > 0 {
 		mapping, mapped := ui.avatar_mapping(m.h.scene.skeleton, meta.human)
 		if mapped >= 15 {
 			name := strings.concatenate({"unity_", ui.safe_name(m.name, context.temp_allocator)}, context.temp_allocator)

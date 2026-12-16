@@ -67,6 +67,7 @@ Job_Kind :: enum {
 	Smart_Port,
 	// The stock AnimGraph2 animations the Retargeter's picker lists.
 	Stock_List,
+	Mocap,
 	// The Arm Retargeter: the install's FPS arms; a source or target read; a
 	// mapping saved; a clip baked for the preview; a conversion.
 	Arm_Stock,
@@ -197,6 +198,7 @@ Job :: struct {
 	smartport:         usecases.Smartport_Progress,
 	smartport_result:  usecases.Smartport_Result,
 	stock:             usecases.Stock_Catalog,
+	mocap:             usecases.Mocap_Request,
 	// The Arm Retargeter's inputs and results.
 	arm:               Arm_Job,
 	// The Weapon Importer's inputs and results.
@@ -486,6 +488,9 @@ job_run :: proc(job: ^Job) {
 		face_job_run(job, s)
 	case .Smart_Port:
 		job.smartport_result, job.error = usecases.smartport_port(s, job.smartport_request, &job.smartport)
+		job.ok = job.error == ""
+	case .Mocap:
+		job.error = usecases.mocap_run(s, job.mocap, job_log(job), &job.progress, job_allocator(job))
 		job.ok = job.error == ""
 	case .Stock_List:
 		engine := job.engine.? or_else {}

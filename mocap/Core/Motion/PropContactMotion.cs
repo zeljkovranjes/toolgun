@@ -1,0 +1,98 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Numerics;
+using HumanoidMocap.Core.Mapping;
+using HumanoidMocap.Core.Maths;
+
+namespace HumanoidMocap.Core.Motion;
+using Vector3 = System.Numerics.Vector3;
+using Vector4 = System.Numerics.Vector4;
+
+/// <summary>Explicit object animation in the capture's metre coordinates. Sampling never
+/// extrapolates or treats an unobserved object as tracked. Objects drive hands, never vice versa.</summary>
+public sealed class PropContactMotion
+{
+    public IReadOnlyList<PropTrack> Objects { get; }
+    readonly Dictionary<string,PropTrack> _objects;
+
+    public PropContactMotion(MotionDocument motion)
+    {
+        Objects=motion.Objects;
+        _objects=Objects.ToDictionary(p=>p.Id,StringComparer.Ordinal);
+    }
+
+    public static void ValidateObjects(MotionDocument motion)
+    {
+        if(motion.Objects is null||motion.Objects.Count>64)throw new FormatException("At most 64 prop tracks are supported.");
+        var objects=new Dictionary<string,PropTrack>(StringComparer.Ordinal);
+        long samples=(long)motion.Bones.Count*motion.Frames.Count;
+        long surfaceVertices=0,surfaceTriangles=0;
+        foreach(var prop in motion.Objects)
+        {
+            if(prop is null||string.IsNullOrWhiteSpace(prop.Id)||!objects.TryAdd(prop.Id,prop)
+                ||prop.Source==ObjectMotionSource.Unspecified||!Enum.IsDefined(typeof(ObjectMotionSource),prop.Source)||!Enum.IsDefined(typeof(MotionSpace),prop.Space))
+                throw new FormatException("Prop tracks need unique IDs, an explicit motion source and coordinate space.");
+            if(prop.Bones is null||prop.Frames is null||prop.Bones.Count==0||prop.Bones[0].Parent!=-1
+                ||prop.Bones.Count(b=>b.Parent<0)!=1)
+                throw new FormatException("Each prop needs one root and an articulated skeleton.");
+            if(!string.IsNullOrEmpty(prop.ParentObject)&&
+                (prop.ParentObject==prop.Id||!objects.TryGetValue(prop.ParentObject,out var parent)||parent.Space!=prop.Space))
+                throw new FormatException("A prop parent must precede its child and use the same coordinate space.");
+            samples+=(long)prop.Bones.Count*prop.Frames.Count;
+            if(samples>Formats.Fbx.FbxAnimationWriter.MaximumTransformSamples)
+                throw new FormatException("Motion and props exceed the transform budget. Select a shorter range.");
+            // Reuse the exact channel/hierarchy checks; this child document has no objects or contacts.
+            new MotionDocument{SourceFps=motion.SourceFps,Bones=prop.Bones,Frames=prop.Frames,Space=prop.Space}.Validate();
+            if(prop.Surfaces is null||prop.Surfaces.Count>1024)throw new FormatException("Invalid prop contact surfaces.");
+            foreach(var surface in prop.Surfaces)
+            {
+                if(surface is null||string.IsNullOrWhiteSpace(surface.Source)||!prop.Bones.Any(b=>b.Name==surface.Bone)
+                    ||surface.Vertices is null||surface.Triangles is null||surface.Triangles.Length%3!=0
+                    ||surface.Vertices.Any(v=>v is null||v.Length!=3||v.Any(x=>!float.IsFinite(x)))
+                    ||surface.Triangles.Any(i=>i<0||i>=surface.Vertices.Length))throw new FormatException("Invalid prop contact geometry or bone binding.");
+                surfaceVertices+=surface.Vertices.Length;surfaceTriangles+=surface.Triangles.Length/3;
+                if(surfaceVertices>100000||surfaceTriangles>100000)throw new FormatException("Prop contact geometry exceeds 100,000 vertices/triangles. Use a simpler contact mesh.");
+            }
+        }
+        foreach(var contact in motion.Contacts)
+        {
+            // Older cleanup-only interval annotations have no object binding.
+            if(string.IsNullOrEmpty(contact.Object))continue;
+            if(!objects.TryGetValue(contact.Object,out var prop)||!motion.Bones.Any(b=>b.Name==contact.Bone)
+                ||(!string.IsNullOrEmpty(contact.ObjectBone)&&!prop.Bones.Any(b=>b.Name==contact.ObjectBone)))
+                throw new FormatException("Contact references a missing hand, object or object bone.");
+            if(prop.Space!=motion.Space)throw new FormatException("Contact and prop coordinate spaces differ; provide an aligned track.");
+        }
+    }
+
+    /// <summary>Returns object bone transforms in capture coordinates, with availability
+    /// propagated through the hierarchy. Time is the original source-video timestamp.</summary>
+    public bool TrySample(string id,double time,out XForm[] world,out bool[] available)
+    {
+        world=Array.Empty<XForm>();available=Array.Empty<bool>();
+        if(!_objects.TryGetValue(id,out var prop)||!double.IsFinite(time)||time<prop.Frames[0].Time||time>prop.Frames[^1].Time)return false;
+        var low=0;var high=prop.Frames.Count-1;
+        while(low<high){var mid=(low+high)/2;if(prop.Frames[mid].Time<time)low=mid+1;else high=mid;}
+        var b=prop.Frames[low];var a=prop.Frames[Math.Max(0,low-1)];
+        float t=b.Time>a.Time?(float)((time-a.Time)/(b.Time-a.Time)):0;
+        var parentRoot=XForm.Identity;var parentAvailable=true;
+        if(!string.IsNullOrEmpty(prop.ParentObject))
+        {
+            if(!TrySample(prop.ParentObject,time,out var parent,out var parentValid))return false;
+            parentRoot=parent[0];parentAvailable=parentValid[0];
+        }
+        world=new XForm[prop.Bones.Count];available=new bool[world.Length];
+        for(var i=0;i<world.Length;i++)
+        {
+            var local=new XForm(Vector3.Lerp(MotionDocument.V(a.Positions[i]),MotionDocument.V(b.Positions[i]),t),
+                Quaternion.Normalize(Quaternion.Slerp(MotionDocument.Q(a.Rotations[i]),MotionDocument.Q(b.Rotations[i]),t)));
+            var p=prop.Bones[i].Parent;
+            world[i]=XForm.Compose(p<0?parentRoot:world[p],local);
+            available[i]=(p<0?parentAvailable:available[p])&&(t>=1||a.Evidence[i]!=JointEvidence.Unobserved)
+                &&(t<=0||b.Evidence[i]!=JointEvidence.Unobserved);
+        }
+        return true;
+    }
+
+}

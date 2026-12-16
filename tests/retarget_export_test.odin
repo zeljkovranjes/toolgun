@@ -216,6 +216,68 @@ clip_names_and_trims :: proc(t: ^testing.T) {
 	testing.expect(t, !none, "cutting every frame left a clip")
 }
 
+@(test)
+retarget_rejects_circular_base_models :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	file := join(folder, "a.vmdl")
+	put_file(t, file, `{ rootNode = { _class = "RootNode" base_model_name = "b.vmdl" } }`)
+	put_file(t, join(folder, "b.vmdl"), `{ rootNode = { _class = "RootNode" base_model_name = "a.vmdl" } }`)
+	_, error := usecases.retarget_open(adapters.os_services(), file)
+	testing.expectf(t, strings.contains(error, "Circular VMDL reference"), "unexpected model error: %s", error)
+}
+
+@(test)
+smart_port_dmx_moves_the_authored_bone :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	context.temp_allocator = context.allocator
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	path := join(folder, "move.dmx")
+	s := adapters.os_services()
+	skel := model.Skeleton {
+		bones = {{name = "root", parent = -1, rest = model.TRANSFORM_IDENTITY}, {name = "rig_hand", parent = 0, rest = {{0, 2, 0}, 1, 1}}},
+		up_axis = .Z,
+	}
+	clip := model.Clip {
+		frames = 2, fps = 24, bone_count = 2,
+		translations = {{}, {0, 2, 0}, {}, {0, 2, 0}},
+		rotations = {1, 1, 1, quaternion(x = 0, y = 0, z = 0.6, w = 0.8)},
+		scales = {{1, 1, 1}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}},
+	}
+	if !testing.expect(t, s.files.write_file(path, dmx.write_animation(skel, clip, "move", .Binary))) {
+		return
+	}
+	source := usecases.Retarget_Source {
+		path = path, skeleton = skel, clips = {{name = "move"}},
+		clip_sources = {{file = path, start = -1, end = -1, scale = 1}},
+	}
+	source.skeleton.bones[1].name = "rig.hand"
+	moved, error := usecases.retarget_load_clip(s, source, 0)
+	if !testing.expect_value(t, error, "") || !testing.expect_value(t, moved.frames, 2) {
+		return
+	}
+	testing.expect(t, abs(real(moved.rotations[3])) < 0.9, "the hand stayed in its bind pose")
+	hand := source.skeleton.bones[1]
+	for name in ([2]string{"rig-hand", "rig_hand"}) {
+		other := hand
+		other.name = name
+		source.skeleton.bones = []model.Bone{skel.bones[0], hand, other}
+		result, err := usecases.retarget_load_clip(s, source, 0)
+		if testing.expect_value(t, err, "") && testing.expect_value(t, result.frames, 2) {
+			testing.expect(t, abs(real(result.rotations[4])) > 0.99, "ambiguous alias animated the wrong bone")
+			testing.expect_value(t, abs(real(result.rotations[5])) < 0.9, name == "rig_hand")
+		}
+	}
+}
+
 // Quaternius's Dog (glTF, a scaled armature) exported and read back: its
 // mesh, material and clips are there, and every bone of every frame stands
 // where the source has it, in s&box's inches. Skipped without the fixture.

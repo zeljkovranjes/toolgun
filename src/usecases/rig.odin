@@ -220,6 +220,16 @@ is_hand_role :: proc(role: string, side: domain.Rig_Side) -> bool {
 	return domain.rig_is_finger_role(role, side)
 }
 
+// The GUI and CLI use the same preset library for an already skinned
+// character. Detection retains only the matched joint positions.
+rig_load_landmarks :: proc(s: Services, w: ^domain.Rig_Wizard, character: ^domain.Rig_Character, allocator := context.allocator) -> string {
+	presets: []domain.Preset
+	if !w.exact && character.has_existing_skin && len(character.existing_bones) >= domain.PRESET_MIN_CORE {
+		presets = retarget_presets(s, context.temp_allocator)
+	}
+	return domain.rig_wizard_load(w, character, allocator, presets)
+}
+
 // Runs the whole wizard: import, detection, the reviewed corrections, both
 // hands, and the rig with its validation. The rig is in result.wizard.rig;
 // its report says whether it may be saved, and the caller closes its
@@ -266,7 +276,7 @@ rig_run :: proc(s: Services, request: Rig_Request, progress: ^domain.Rig_Progres
 	defer if prior != nil {
 		rig_hand_prior_destroy(prior)
 	}
-	if error = domain.rig_wizard_load(w, character); error != "" {
+	if error = rig_load_landmarks(s, w, character); error != "" {
 		return
 	}
 	if request.pose != .Auto {

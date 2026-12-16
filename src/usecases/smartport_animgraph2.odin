@@ -672,19 +672,21 @@ ag2_write_pose_dmx :: proc(s: Services, skeleton: domain.Skeleton, identity: boo
 // A clip's file name: lower case, like the compiled files the engine writes
 // beside them, without the characters file names can't hold.
 @(private = "file")
-ag2_file_name :: proc(stem: string, used: ^map[string]bool) -> string {
-	lower := strings.to_lower(stem)
-	out := transmute([]byte)strings.clone(lower)
+ag2_file_name :: proc(stem: string, used: ^map[string]bool, preserve_case := false) -> string {
+	base := preserve_case ? stem : strings.to_lower(stem, context.temp_allocator)
+	out := transmute([]byte)strings.clone(base)
 	for &c in out {
 		if c < 0x20 || strings.index_byte(`<>:"/\|?*`, c) >= 0 {
 			c = '_'
 		}
 	}
 	file := string(out)
-	for suffix := 2; (file in used^); suffix += 1 {
-		file = fmt.aprintf("%s_%d", lower, suffix)
+	key := preserve_case ? strings.to_lower(file, used.allocator) : file
+	for suffix := 2; (key in used^); suffix += 1 {
+		file = fmt.aprintf("%s_%d", string(out), suffix)
+		key = preserve_case ? strings.to_lower(file, used.allocator) : file
 	}
-	used[file] = true
+	used[key] = true
 	return file
 }
 
@@ -805,17 +807,7 @@ smartport_port_graph2 :: proc(r: ^Ag2_Reader, m: ^resource.Model, graph: jsondoc
 	// The clips the copy plays: variation overrides drive other models and are
 	// dropped. Asset paths are case-insensitive: a clip the graph names in two
 	// spellings is one clip.
-	played := jsondoc.clone(graph, context.temp_allocator)
-	domain.animgraph2_copy_for_model(&played, model_path)
-	list := make([dynamic]string, context.temp_allocator)
-	seen := make(map[string]bool, 64, context.temp_allocator)
-	for animation in domain.animgraph2_animations(played, context.temp_allocator) {
-		key := strings.to_lower(animation, context.temp_allocator)
-		if !(key in seen) {
-			seen[key] = true
-			append(&list, animation)
-		}
-	}
+	list := domain.animgraph2_animations(graph, context.temp_allocator, variations = false)
 	items := make([]Ag2_Port_Item, len(list))
 	for animation, i in list {
 		it := &items[i]
@@ -874,18 +866,12 @@ smartport_port_graph2 :: proc(r: ^Ag2_Reader, m: ^resource.Model, graph: jsondoc
 		}
 		sync_add_done(j.progress)
 	})
-	by_key := make(map[string]string, len(items), context.temp_allocator)
 	for &it in items {
 		if it.error != "" {
 			return it.error
 		}
 		append(written, ..it.written)
-		by_key[strings.to_lower(it.animation, context.temp_allocator)] = it.anim
-	}
-	for animation in domain.animgraph2_animations(graph) {
-		if anim, ok := by_key[strings.to_lower(animation, context.temp_allocator)]; ok {
-			animations[animation] = anim
-		}
+		animations[it.animation] = it.anim
 	}
 	lap(timings, &phase, "AnimGraph2 clips")
 	rebased, rebase_error := domain.smartport_rebase_graph2(graph, model_path, skeleton, animations, bone_names)
@@ -979,7 +965,7 @@ ag2_target_source_error :: proc(f: ^Smartport_Files, graph_path: string, graph: 
 	if skeleton, e := domain.animgraph2_skeleton_of(graph); e == "" {
 		append(&references, skeleton)
 	}
-	append(&references, ..domain.animgraph2_animations(graph, context.temp_allocator))
+	append(&references, ..domain.animgraph2_animations(graph, context.temp_allocator, variations = false))
 	missing := make([dynamic]string, context.temp_allocator)
 	for path in references {
 		if resolve(f.s, f.roots, path) == "" {
@@ -1020,18 +1006,14 @@ smartport_extend_graph2_files :: proc(f: ^Smartport_Files, graph: jsondoc.Value,
 	import_scale *= f64(units)
 	files := domain.animgraph2_animation_files(&vmdl.root)
 	animations := make(map[string]string)
+	used := make(map[string]bool, len(playable), context.temp_allocator)
 	for clip in playable {
 		file, has := files[clip.name]
 		if !has {
 			return "", fmt.aprintf("Recovery wrote no animation file for clip %s", clip.name)
 		}
-		safe := transmute([]byte)strings.clone(clip.name)
-		for &c in safe {
-			if c < 0x20 || strings.index_byte(`<>:"/\|?*`, c) >= 0 {
-				c = '_'
-			}
-		}
-		path := fmt.aprintf("%s/clips/%s.anim", data_folder, string(safe))
+		safe := ag2_file_name(clip.name, &used, preserve_case = true)
+		path := fmt.aprintf("%s/clips/%s.anim", data_folder, safe)
 		if e := ag2_put_text(s, written, assets, path, kv3.write_document(domain.animgraph2_clip_source(file, skeleton, import_scale))); e != "" {
 			return "", e
 		}
@@ -1075,42 +1057,33 @@ smartport_clip_guide2 :: proc(parameter: string, clips: []domain.Smartport_Clip,
 @(private)
 ag2_looping :: proc(graph: jsondoc.Value, allocator := context.allocator) -> map[string]bool {
 	loops := make(map[string]bool, 64, allocator)
-	visit :: proc(v: jsondoc.Value, loops: ^map[string]bool) {
+	visit :: proc(v: jsondoc.Value, loops: ^map[string]bool, inherited: bool) {
 		#partial switch x in v {
 		case jsondoc.Array:
 			for item in x {
-				visit(item, loops)
+				visit(item, loops, inherited)
 			}
 		case jsondoc.Object:
-			class, loop := "", false
-			data: jsondoc.Value
-			for m in x {
-				switch m.key {
-				case "_class":
-					class, _ = m.value.(string)
-				case "Loop":
-					loop, _ = m.value.(bool)
-				case "DefaultVariationData":
-					data = m.value
-				}
+			loop := inherited
+			if class, found := jsondoc.get(x, "_class"); found {
+				name, _ := class.(string)
+				flag, _ := jsondoc.get(x, "Loop")
+				enabled, _ := flag.(bool)
+				loop = name == "AnimationClipNode" && enabled
 			}
-			if class == "AnimationClipNode" {
-				if d, ok := data.(jsondoc.Object); ok {
-					for m in d {
-						if m.key == "AnimationName" {
-							if path := domain.animgraph2_reference_path(m.value); path != "" && loop {
-								loops[strings.to_lower(path, loops.allocator)] = true
-							}
-						}
+			for m in x {
+				if loop && m.key == "AnimationName" {
+					if path := domain.animgraph2_reference_path(m.value); path != "" {
+						clean, _ := strings.replace_all(path, `\`, "/", context.temp_allocator)
+						loops[strings.to_lower(clean, loops.allocator)] = true
 					}
+				} else {
+					visit(m.value, loops, loop)
 				}
-			}
-			for m in x {
-				visit(m.value, loops)
 			}
 		}
 	}
-	visit(graph, &loops)
+	visit(graph, &loops, false)
 	return loops
 }
 

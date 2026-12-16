@@ -1,9 +1,14 @@
 package tests
 
+import "base:runtime"
 import "core:mem/virtual"
+import "core:os"
+import "core:strings"
 import "core:testing"
 
+import "../src/adapters"
 import "../src/domain"
+import "../src/usecases"
 
 // Steam writes the manifest in several passes; the update is done only when the
 // build, the flags and the result agree, and a failed one says why.
@@ -51,4 +56,39 @@ running_s_and_box_programs_block_an_update :: proc(t: ^testing.T) {
 	}
 	blockers := domain.update_blockers(running, "/steam/steamapps/common/sbox")
 	testing.expect_value(t, len(blockers), 2)
+}
+
+@(test)
+steam_update_does_not_ignore_an_editor_branch_mismatch :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	root := temp_folder(t)
+	defer os.remove_all(root)
+	engine := domain.Engine{path = join(root, "steamapps", "common", "sbox"), executable = "sbox"}
+	put_file(t, domain.editor_program(engine), "")
+	manifest := domain.steam_manifest_path(engine.path)
+	editor := domain.steam_manifest_path_for_app(engine.path, domain.STEAM_EDITOR_APP_ID)
+	put_file(t, manifest, `"AppState" { "appid" "590830" "buildid" "5" "installdir" "sbox" }`)
+	put_file(t, editor, `"AppState" { "appid" "2129370" "buildid" "8" "UserConfig" { "BetaKey" "staging" } }`)
+	s := adapters.os_services()
+	s.env.steam_roots = proc(allocator: runtime.Allocator) -> []string {return nil}
+	s.processes.executables = proc(allocator: runtime.Allocator) -> []string {
+		env := make([]string, 1, allocator)
+		env[0] = "steam"
+		return env
+	}
+	s.processes.start = proc(command: []string, working_directory: string, env: []string) -> string {
+		panic("update must refuse before starting Steam")
+	}
+	target := usecases.update_targets(s, {engine})[0]
+	testing.expect(t, target.pending)
+	testing.expect_value(t, target.editor_sync.state, domain.Editor_Sync_State.Branch_Mismatch)
+	progress: usecases.Update_Progress
+	ok, problem := usecases.update_install(s, target, {}, &progress)
+	testing.expect(t, !ok && strings.contains(problem, "owns"))
+	target.steam_root = root
+	ok, problem = usecases.update_install(s, target, {}, &progress)
+	testing.expect(t, !ok && strings.contains(problem, "--restart-steam"))
 }

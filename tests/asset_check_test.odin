@@ -7,6 +7,7 @@ import "core:testing"
 
 import "../src/adapters"
 import ac "../src/domain/assetcheck"
+import "../src/formats/texture"
 import "../src/usecases"
 
 // A small game: a scene naming a moved material, one with the wrong case
@@ -160,6 +161,125 @@ asset_check_duplicates_keep_what_code_loads :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(undone.errors), 0)
 	testing.expect_value(t, read_text(header), header_before)
 	testing.expect_value(t, read_text(join(dir, "Assets", "ui", "branding", "logo-copy.svg")), logo)
+
+	// The editor has changed the line since the scan. The same failed
+	// repoint must not remove the duplicate that the code still loads.
+	put_file(t, header, strings.concatenate({"// changed\n", header_before}))
+	stale, stale_error := usecases.asset_check_fix(s, &report, {findings = {logos}})
+	testing.expect_value(t, stale_error, "")
+	testing.expect(t, len(stale.errors) > 0, "stale byte offsets must be reported")
+	testing.expect_value(t, read_text(join(dir, "Assets", "ui", "branding", "logo-copy.svg")), logo)
+}
+
+@(test)
+asset_check_undo_protects_recreated_files_and_retries :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	dir := broken_project(t)
+	defer os.remove_all(dir)
+	s := adapters.os_services()
+	report, error := usecases.asset_check(s, {path = dir, no_cache = true})
+	defer usecases.asset_check_free(&report)
+	if !testing.expect_value(t, error, "") {
+		return
+	}
+	index := find(&report, .Unused, "Assets/materials/old.vmat")
+	if !testing.expect(t, index >= 0, "the unused material has a quarantine action") {
+		return
+	}
+	file := join(dir, "Assets", "materials", "old.vmat")
+	original := read_text(file)
+	_, dry_error := usecases.asset_check_fix(s, &report, {findings = {index}, dry_run = true})
+	testing.expect_value(t, dry_error, "")
+	testing.expect_value(t, read_text(file), original)
+	testing.expect(t, !os.exists(join(dir, ".toolgun")), "a preview does not create a journal")
+	_, fix_error := usecases.asset_check_fix(s, &report, {findings = {index}})
+	if !testing.expect_value(t, fix_error, "") {
+		return
+	}
+	put_file(t, file, "new material")
+	blocked, undo_error := usecases.asset_check_undo(s, dir)
+	testing.expect_value(t, undo_error, "")
+	testing.expect(t, len(blocked.errors) > 0, "undo cannot replace newer work")
+	testing.expect_value(t, read_text(file), "new material")
+	testing.expect(t, s.files.rename(file, join(dir, "new.vmat")), "move the newer file aside")
+	retried, retry_error := usecases.asset_check_undo(s, dir)
+	testing.expect_value(t, retry_error, "")
+	testing.expect_value(t, len(retried.errors), 0)
+	testing.expect_value(t, read_text(file), original)
+	testing.expect_value(t, read_text(strings.concatenate({file, ".meta"})), "{}")
+}
+
+@(test)
+asset_check_undo_rejects_invalid_paths_and_missing_backups :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	root := temp_folder(t)
+	defer os.remove_all(root)
+	dir := join(root, "game")
+	put_file(t, join(dir, "game.sbproj"), `{"Title":"Game","Type":"game","Ident":"game","Org":"local"}`)
+	file := join(dir, "Assets", "edited.txt")
+	external := join(root, "other.txt")
+	put_file(t, file, "still here")
+	put_file(t, external, "not in this project")
+	run := join(dir, ".toolgun", "asset-check", "20200101-121212")
+	for line in ([]string{
+		strings.concatenate({"edit\t", file, "\t", join(run, "backup", "missing")}),
+		strings.concatenate({"create\t", external}),
+		strings.concatenate({"create\t", join(dir, "Assets")}),
+	}) {
+		put_file(t, join(run, "journal.tsv"), line)
+		undo, err := usecases.asset_check_undo(adapters.os_services(), dir)
+		testing.expect_value(t, err, "")
+		testing.expect(t, len(undo.errors) > 0, "an invalid restoration must stop undo")
+		testing.expect_value(t, read_text(file), "still here")
+		testing.expect_value(t, read_text(external), "not in this project")
+	}
+}
+
+@(test)
+asset_check_png_repoints_the_ui_and_undo_restores_the_bitmap :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	dir := temp_folder(t)
+	defer os.remove_all(dir)
+	put_file(t, join(dir, "game.sbproj"), `{"Title":"Game","Type":"game","Ident":"game","Org":"local"}`)
+	// A valid uncompressed 1024 x 4, 24-bit BMP, four 3072-byte rows.
+	bmp := make([]byte, 54 + 12288)
+	bmp[0], bmp[1], bmp[2], bmp[3], bmp[10] = 'B', 'M', 54, 48, 54
+	bmp[14], bmp[19], bmp[22], bmp[26], bmp[28], bmp[35] = 40, 4, 4, 1, 24, 48
+	original := join(dir, "Assets", "ui", "icon.bmp")
+	out := join(dir, "Assets", "ui", "icon.png")
+	style := join(dir, "Code", "Hud.scss")
+	put_file(t, original, string(bmp))
+	put_file(t, style, `.a { background-image: url("ui/icon.bmp"); }`)
+	s := adapters.os_services()
+	report, err := usecases.asset_check(s, {path = dir, no_cache = true})
+	defer usecases.asset_check_free(&report)
+	if !testing.expect_value(t, err, "") {
+		return
+	}
+	index := find(&report, .Oversized_Texture, "Assets/ui/icon.bmp")
+	if !testing.expect(t, index >= 0, "the oversized icon is identified") {
+		return
+	}
+	fixed, fix_error := usecases.asset_check_fix(s, &report, {findings = {index}})
+	testing.expect_value(t, fix_error, "")
+	testing.expect_value(t, fixed.edits, 1)
+	testing.expect_value(t, fixed.downscaled, 1)
+	testing.expect_value(t, read_text(style), `.a { background-image: url("ui/icon.png"); }`)
+	testing.expect(t, !os.exists(original), "only the original is quarantined")
+	w, h, ok := texture.image_size(transmute([]byte)read_text(out))
+	testing.expect(t, ok && w == 512 && h == 2, "the PNG has the requested size")
+	undone, undo_error := usecases.asset_check_undo(s, dir)
+	testing.expect_value(t, undo_error, "")
+	testing.expect_value(t, len(undone.errors), 0)
+	testing.expect_value(t, read_text(original), string(bmp))
+	testing.expect_value(t, read_text(style), `.a { background-image: url("ui/icon.bmp"); }`)
+	testing.expect(t, !os.exists(out), "undo removed the generated PNG")
 }
 
 // An addon with no parent game is mounted by others: its unused files are

@@ -87,11 +87,6 @@ hook_status :: proc(s: Services, allocator := context.allocator) -> (status: Hoo
 // changed; restart_steam closes it first and starts it again after.
 hook_set :: proc(s: Services, on: bool, restart_steam: bool, allocator := context.allocator) -> (error: string, ok: bool) {
 	context.allocator = allocator
-	if on {
-		hook_install(s) or_return
-	} else if !save_hook_enabled(s, false) {
-		return "could not save the choice in toolgun's settings", false
-	}
 	transform: Launch_Transform = on ? domain.hooked_launch_options : unhooked
 	unhooked :: proc(options, toolgun: string, allocator: runtime.Allocator) -> string {
 		return domain.unhooked_launch_options(options, allocator)
@@ -100,24 +95,38 @@ hook_set :: proc(s: Services, on: bool, restart_steam: bool, allocator := contex
 	// Steam is closed only when a launch option has to change.
 	roots := steam_roots_with_users(s)
 	configs := steam_user_configs(s, roots)
-	if len(launch_option_edits(s, configs, transform)) == 0 {
-		return "", true
+	edits := launch_option_edits(s, configs, transform)
+	for edit in edits {
+		if edit.error != "" {
+			return edit.error, false
+		}
 	}
-	restarted := false
-	if steam_running(s) {
-		if !restart_steam {
-			return "Steam is running and would undo the change when it exits: close Steam first, or let toolgun restart it", false
+	// A refused operation must not flip the saved choice or replace the DLL.
+	restart := len(edits) > 0 && steam_running(s)
+	if restart && !restart_steam {
+		return "Steam is running and would undo the change when it exits: close Steam first, or pass --restart-steam", false
+	}
+	if restart {
+		if on && !hook_built(s) {
+			return fmt.aprintf("there is no %s beside toolgun: build it with ./build.sh hook", domain.HOOK_FILE), false
 		}
 		steam_close(s, roots) or_return
-		restarted = true
 	}
-	// Read again: Steam wrote its files as it closed.
-	problem := write_launch_options(s, configs, transform)
-	if restarted {
+	defer if restart {
 		for root in roots {
 			steam_start(s, root)
 		}
 	}
+	if on {
+		hook_install(s) or_return
+	} else if !save_hook_enabled(s, false) {
+		return "could not save the choice in toolgun's settings", false
+	}
+	if len(edits) == 0 {
+		return "", true
+	}
+	// Read again: Steam wrote its files as it closed.
+	problem := write_launch_options(s, configs, transform)
 	return problem, problem == ""
 }
 
@@ -313,13 +322,21 @@ steam_start :: proc(s: Services, root: string) -> (error: string) {
 // would have, so a missing hook never stops s&box.
 hook_run :: proc(s: Services, command: []string) -> (exit_code: int, error: string) {
 	path := hook_path(s, context.temp_allocator)
-	if hook_enabled(s) || s.files.kind(path) == .File {
+	enabled, explicit := hook_setting(s)
+	// Turning the hook off deliberately leaves its DLL in place. A lingering
+	// Steam launch option must not turn it back on.
+	load_hook := enabled || !explicit && s.files.kind(path) == .File
+	if load_hook {
 		_ = hook_sync_dll(s)
+		load_hook = s.files.kind(path) == .File
 	}
 	proton := domain.runs_under_proton(command)
 	env := make([dynamic]string, context.temp_allocator)
-	if s.files.kind(path) == .File {
+	if load_hook {
 		existing, _ := s.env.get(domain.HOOK_VARIABLE, context.temp_allocator)
+		if proton && domain.is_host_path(existing) {
+			existing = ""
+		}
 		append(&env, domain.hook_variable(path, existing, proton, ODIN_OS, context.temp_allocator))
 	}
 	if proton {
@@ -329,7 +346,7 @@ hook_run :: proc(s: Services, command: []string) -> (exit_code: int, error: stri
 			}
 		}
 	}
-	if s.files.kind(path) == .File {
+	if load_hook {
 		domain.set_run_variable(&env, domain.RUN_GC_VARIABLE)
 		domain.set_run_variable(&env, toolgun_variable(s, context.temp_allocator))
 	}

@@ -49,7 +49,7 @@ read_package_tar :: proc(tar: []byte, allocator := context.allocator) -> (entrie
 			}
 		}
 		body_at := at + 512
-		if size < 0 || body_at + size > len(tar) {
+		if size < 0 || size > len(tar) - body_at {
 			return out[:], "the package's tar is cut short"
 		}
 		body := tar[body_at:body_at + size]

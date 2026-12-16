@@ -1,68 +1,64 @@
-toolgun
-=======
+# Toolgun
 
-<img src="assets/toolgun.svg" alt="toolgun" width="96" align="right">
+<img src="assets/toolgun.svg" alt="Toolgun" width="88" align="right">
 
-[<img alt="github" src="https://img.shields.io/badge/github-zeljkovranjes/toolgun-8da0cb?style=for-the-badge&labelColor=555555&logo=github" height="20">](https://github.com/zeljkovranjes/toolgun)
-[<img alt="docs" src="https://img.shields.io/badge/docs-wiki-66c2a5?style=for-the-badge&labelColor=555555" height="20">](https://github.com/zeljkovranjes/toolgun/wiki)
+Toolgun is a desktop toolkit for [s&box](https://sbox.game/). Rig characters, retarget animations, and prepare assets without opening the editor. Use the command line to check projects and automate batch conversions.
 
-toolgun is an s&box toolkit, written in [Odin], that retargets animations onto
-s&box characters, rigs unrigged humanoid meshes, retargets first-person arm and
-weapon animations, and installs and repairs s&box, from the command line or a
-window.
+- [Download for Windows, Linux, or macOS](https://github.com/zeljkovranjes/toolgun/releases/latest)
+- [Release notes](https://github.com/zeljkovranjes/toolgun/releases)
+- [Report an issue](https://github.com/zeljkovranjes/toolgun/issues)
 
-[Odin]: https://odin-lang.org
+<details>
+<summary>Screenshots</summary>
 
-```console
-$ ./build.sh
-$ build/toolgun project check ~/MyGame
-$ build/toolgun-gui
+<p>
+  <img src="docs/images/retargeter.jpg" alt="Retargeter comparing a Mixamo dance on Michelle and X Bot" width="49%">
+  <img src="docs/images/rigger.jpg" alt="Rigger with body landmarks and the bone hierarchy" width="49%">
+</p>
+<p>
+  <img src="docs/images/stock-animations.jpg" alt="Stock animation search with a running pose in the preview" width="49%">
+  <img src="docs/images/clip-editor.jpg" alt="Clip editor with the Samba Dance timeline" width="49%">
+</p>
+<p>
+  <img src="docs/images/ragdoll.jpg" alt="Ragdoll joints and collision shapes on X Bot" width="49%">
+  <img src="docs/images/lods.jpg" alt="Level-of-detail preview and collision hull on Michelle" width="49%">
+</p>
+
+</details>
+
+## Getting started
+
+Extract the release archive and run `toolgun-gui`. Drop a project folder or `.sbproj` onto the launcher, or open **Rigger** or **Retargeter** directly. Use **Smart Port** to transfer an animation setup to a different character.
+
+<details>
+<summary>Command line and building from source</summary>
+
+```sh
+./build.sh
+build/toolgun-gui
+build/toolgun project new "My Cool Game" --template game.playercontroller
+build/toolgun project check ./my_cool_game
 ```
 
-<br>
+`project check` exits with code 1 if it finds a project error. Run `toolgun --help` for all commands.
 
-## Features
+</details>
 
-- **Retargeter:** retargets humanoid animations onto the Citizen, Human or your own armature.
-- **Smart Port:** gives your character another model's whole animation setup.
-- **Rigger:** rigs and skins an unrigged humanoid mesh.
-- **Arm Retargeter:** retargets first-person arm and weapon animations onto your FPS arms.
-- **Setup and repair:** installs s&box and repairs an install that won't run.
-- **The editor on a Mac:** runs s&box's editor on a Mac at 60 fps.
+<details>
+<summary>Third-person motion capture</summary>
 
-The [wiki] covers each one with examples.
+In **Retargeter → Mocap**, choose an MP4 or MOV showing one person. Install [FFmpeg](https://ffmpeg.org/download.html) 5.1 or newer on your `PATH`. **Download / verify models** downloads about 5.7 GB, checks SHA-256 hashes, and resumes interrupted downloads. Set `HUMANOID_MOCAP_MODELS` to reuse an existing model directory. Your video stays on your machine.
 
-[wiki]: https://github.com/zeljkovranjes/toolgun/wiki
+Capture up to 1,800 frames per take. Export to a new name, then choose **Open in Retargeter**. The FBX contains animation only. Import it at scale 1 in ModelDoc. Drop the saved `.hmotion` back into Mocap to adjust stabilization without processing the video again. Zero disables cleanup.
 
-<br>
-
-## Example
-
-```console
-$ toolgun project new "My Cool Game" --template game.playercontroller
-/home/me/my_cool_game/my_cool_game.sbproj
-toolgun: created My Cool Game from the game.playercontroller template
-
-$ toolgun project check addons/chomnrs-playground
-/mnt/projects/sbox/addons/chomnrs-playground/chomnrs_playground.sbproj
-  error  ParentPackage "facepunch.sandbox#local" is not a package ident such as facepunch.sandbox, so the addon is not compiled against its parent
-1 error, 0 warnings
+```sh
+./build.sh mocap
+toolgun mocap install
+toolgun mocap take.mp4 --start 0 --end 5 --smooth 0.8 --to walk.fbx
 ```
 
-`project check` exits with 1 when a project has an error, so it can gate a
-commit or a CI job.
+</details>
 
-<br>
+## License
 
-## Comparison to sbox-cli
-
-`sbox-cli`, which ships with s&box, needs a running editor or game. toolgun
-doesn't: it works on project files and the install directly.
-
-<br>
-
-#### License
-
-<sup>
-toolgun has no license file yet.
-</sup>
+Toolgun has no project-wide license yet. The motion capture worker is for noncommercial research and education. Model weights are not bundled. See the [third-party notices](mocap/Worker/THIRD_PARTY_NOTICES), [GVHMR terms](mocap/Inference/Gvhmr.LICENSE), and [SMPL-X license](https://smpl-x.is.tue.mpg.de/modellicense.html).

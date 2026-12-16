@@ -1,0 +1,180 @@
+package tests
+
+import "base:runtime"
+import "core:fmt"
+import "core:mem/virtual"
+import "core:testing"
+
+import "../src/domain"
+import "../src/usecases"
+
+// Tall ears are part of the body mesh, not tagged accessories. A height-
+// based head estimate lands above the skull. Both skeletons below are in
+// the same space, but use different names for their joints.
+@(private = "file")
+long_eared_character :: proc(mixamo := false) -> ^domain.Rig_Character {
+	character := new(domain.Rig_Character)
+	character.has_existing_skin = true
+	parts := make([dynamic]domain.Rig_Mesh_Part)
+	append(&parts, box_mesh({0, 88, 0}, {12, 22, 7}), box_mesh({0, 122, 0}, {11, 12, 9}))
+	bones := make([dynamic]domain.Rig_Source_Bone)
+	add :: proc(bones: ^[dynamic]domain.Rig_Source_Bone, mixamo: bool, valve, other: string, parent: int, position: [3]f32) -> int {
+		name := mixamo ? fmt.aprintf("mixamorig:%s", other) : fmt.aprintf("ValveBiped.Bip01_%s", valve)
+		append(bones, domain.Rig_Source_Bone{name, parent, position})
+		return len(bones) - 1
+	}
+	add(&bones, mixamo, "Pelvis", "Hips", -1, {0, 71, 0})
+	add(&bones, mixamo, "Spine", "Spine", 0, {0, 80, 0})
+	add(&bones, mixamo, "Spine1", "Spine1", 1, {0, 87, 1})
+	add(&bones, mixamo, "Spine4", "Spine2", 2, {0, 95, 1})
+	add(&bones, mixamo, "Neck1", "Neck", 3, {0, 111, 1})
+	add(&bones, mixamo, "Head1", "Head", 4, {0, 117, 2})
+	for side in domain.Rig_Side {
+		sign: f32 = side == .L ? 1 : -1
+		prefix := side == .L ? "L_" : "R_"
+		other := side == .L ? "Left" : "Right"
+		append(&parts, box_mesh({sign * 7, 150, 0}, {3, 16, 3}))
+		append(&parts, box_mesh({sign * 9, 38, 0}, {5, 36, 5}), box_mesh({sign * 9, 5, 5}, {5, 5, 10}))
+		append(&parts, box_mesh({sign * 19, 107, 1}, {9, 5, 5}), box_mesh({sign * 36, 106, 1}, {9, 4, 4}))
+		append(&parts, box_mesh({sign * 50, 105, 2}, {7, 3, 6}))
+		append(&bones, domain.Rig_Source_Bone{fmt.aprintf("ear_%v", side), 5, {sign * 7, 148, 0}})
+		chain :: proc(bones: ^[dynamic]domain.Rig_Source_Bone, mixamo: bool, left, right: string, parent: int, valve, other: [4]string, positions: [4][3]f32) -> int {
+			b := parent
+			for p, i in positions {
+				b = add(bones, mixamo, fmt.aprintf("%s%s", left, valve[i]), fmt.aprintf("%s%s", right, other[i]), b, p)
+			}
+			return b
+		}
+		chain(&bones, mixamo, prefix, other, 0, {"Thigh", "Calf", "Foot", "Toe0"}, {"UpLeg", "Leg", "Foot", "ToeBase"}, {{sign * 9, 72, 0}, {sign * 9, 43, 1}, {sign * 9, 9, 0}, {sign * 9, 3, 10}})
+		hand := chain(&bones, mixamo, prefix, other, 3, {"Clavicle", "UpperArm", "Forearm", "Hand"}, {"Shoulder", "Arm", "ForeArm", "Hand"}, {{sign * 3, 108, 0}, {sign * 11, 108, 0}, {sign * 27, 106, 1}, {sign * 44, 105, 2}})
+		for f in 0 ..< 4 {
+			parent := hand
+			for suffix, j in ([3]string{"", "1", "2"}) {
+				valve := fmt.aprintf("%sFinger%d%s", prefix, f, suffix)
+				finger := fmt.aprintf("%sHand%s%d", other, domain.RIG_FINGERS[f], j + 1)
+				parent = add(&bones, mixamo, valve, finger, parent, {sign * f32(48 + 2 * j), 105, f32(5 - f * 2)})
+			}
+		}
+	}
+	character.meshes = parts[:]
+	character.existing_bones = bones[:]
+	return character
+}
+
+@(private = "file")
+source_services :: proc() -> usecases.Services {
+	s: usecases.Services
+	s.env.config_directory = proc(allocator: runtime.Allocator) -> string {return ""}
+	return s
+}
+
+@(test)
+rig_imported_joints_follow_the_skeleton_not_the_ears :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	for mixamo in ([2]bool{false, true}) {
+		character := long_eared_character(mixamo)
+		w := domain.rig_wizard_make(nil)
+		if e := usecases.rig_load_landmarks(source_services(), w, character); !testing.expectf(t, e == "", "%s", e) {
+			continue
+		}
+		testing.expect_value(t, domain.rig_anatomy_get(w.anatomy, "Head"), [3]f32{0, 117, 2})
+		testing.expect_value(t, domain.rig_anatomy_get(w.anatomy, "Neck"), [3]f32{0, 111, 1})
+		testing.expect_value(t, domain.rig_anatomy_get(w.anatomy, "LowerLeg.R"), [3]f32{-9, 43, 1})
+		testing.expect_value(t, domain.rig_anatomy_get(w.anatomy, "Hand.L"), [3]f32{44, 105, 2})
+		testing.expect_value(t, w.anatomy.pose, domain.Rig_Character_Pose.T_Pose)
+		testing.expect_value(t, domain.rig_wizard_reset(w, .A_Pose_1), "")
+		testing.expect_value(t, w.anatomy.pose, domain.Rig_Character_Pose.A_Pose_1)
+		testing.expect_value(t, domain.rig_wizard_correct_centerline(w, 1), "")
+		testing.expect_value(t, domain.rig_wizard_continue(w), "")
+		testing.expect_value(t, domain.rig_anatomy_get(w.anatomy, "Pelvis"), [3]f32{1, 71, 0})
+		testing.expect_value(t, domain.rig_wizard_correct(w, "Head", {1, 118, 2}), "")
+		testing.expect_value(t, domain.rig_wizard_continue(w), "")
+		index, ok := domain.rig_anatomy_find(w.anatomy, "Index2.L")
+		if !testing.expect(t, ok && !index.corrected && index.position == {50, 105, 3}, "source finger was not mapped") {
+			continue
+		}
+		testing.expect(t, domain.rig_anatomy_has(w.anatomy, "RingTip.L") && !domain.rig_anatomy_has(w.anatomy, "Pinky1.L"))
+		testing.expect_value(t, domain.rig_wizard_correct(w, "Index2.L", {50, 104, 3}), "")
+		testing.expect_value(t, domain.rig_wizard_back(w), "")
+		testing.expect_value(t, domain.rig_wizard_back(w), "")
+		testing.expect_value(t, domain.rig_wizard_correct_centerline(w, .5), "")
+		testing.expect_value(t, domain.rig_wizard_set_finger_counts(w, 3, 0), "")
+		for _ in 0 ..< 3 {
+			testing.expect_value(t, domain.rig_wizard_continue(w), "")
+		}
+		testing.expect(t, !domain.rig_anatomy_has(w.anatomy, "Ring1.L") && !domain.rig_anatomy_has(w.anatomy, "Thumb1.R"))
+		profile := domain.Rig_Profile{version = 1, maximum_influences = 4, bones = domain.rig_canonical_bones()}
+		rig, error := domain.rig_skeleton_solver_create(w.anatomy, &profile)
+		if testing.expectf(t, error == "", "%s", error) {
+			testing.expect_value(t, rig.bones[domain.rig_bone_index(rig, "Head")].position, [3]f32{1, 118, 2})
+			testing.expect_value(t, rig.bones[domain.rig_bone_index(rig, "Index2.L")].position, [3]f32{50, 104, 3})
+		}
+	}
+}
+
+// The automatic retry can improve a neck found inside a wide collar, but
+// must never move the neck a user deliberately placed there.
+@(test)
+rig_neck_retry_respects_a_reviewed_joint :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	meshes := [?]domain.Rig_Mesh_Part{
+		box_mesh({0, 56, 0}, {6, 56, 6}),
+		box_mesh({0, 118, 0}, {2, 6, 2}),
+	}
+	c := domain.Rig_Character{meshes = meshes[:]}
+	a := domain.rig_anatomy_new()
+	domain.rig_anatomy_set(a, "Neck", {0, 110, 0}, .7)
+	domain.rig_anatomy_set(a, "Head", {0, 120, 0}, .7)
+	_, rise, moved := domain.rig_neck_raised(&c, a)
+	testing.expect(t, moved && rise >= 2, "automatic neck did not move above the collar")
+	testing.expect(t, domain.rig_anatomy_correct(a, "Neck", {0, 111, 0}))
+	_, _, moved = domain.rig_neck_raised(&c, a)
+	testing.expect(t, !moved, "the retry replaced a reviewed neck position")
+}
+
+@(test)
+rig_untrusted_armatures_and_exact_mode_keep_geometry :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	expected, error := domain.rig_body_detector_detect(long_eared_character())
+	if !testing.expectf(t, error == "", "%s", error) {
+		return
+	}
+	for problem in ([?]string{"unskinned", "missing", "cyclic", "mirrored", "sideways", "detached", "exact"}) {
+		c := long_eared_character()
+		w := domain.rig_wizard_make(nil)
+		switch problem {
+		case "unskinned":
+			c.has_existing_skin = false
+		case "missing":
+			c.existing_bones[5].name = "EarBase"
+		case "cyclic":
+			c.existing_bones[0].parent = 5
+		case "mirrored":
+			for &b in c.existing_bones {
+				b.position.x = -b.position.x
+			}
+		case "sideways":
+			for &b in c.existing_bones {
+				b.position.x, b.position.z = b.position.z, -b.position.x
+			}
+		case "detached":
+			c.existing_bones[5].position.z += 35
+		case "exact":
+			w.exact = true
+		}
+		if e := usecases.rig_load_landmarks(source_services(), w, c); testing.expectf(t, e == "", "%s: %s", problem, e) {
+			for point in expected.points {
+				testing.expectf(t, domain.rig_anatomy_get(w.anatomy, point.role) == point.position, "%s: moved %s", problem, point.role)
+			}
+		}
+	}
+}

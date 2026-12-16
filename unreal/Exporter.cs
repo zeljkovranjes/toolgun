@@ -36,9 +36,9 @@ public static class Exporter
 
     public static int Run(Source source, Options o)
     {
-        if (o.Assets == null)
-            throw new UserError("export needs --assets LIST (one package path per line)");
-        var wanted = File.ReadAllLines(o.Assets).Select(l => l.Trim()).Where(l => l != "").ToList();
+        var wanted = File.ReadAllLines(o.Assets!).Select(l => l.Trim()).Where(l => l != "").ToList();
+        if (wanted.Count == 0)
+            throw new UserError("the asset list contains no package paths");
         Directory.CreateDirectory(o.Out);
         Paths.Project = source.Provider.ProjectName;
         var session = new Session(source, o);

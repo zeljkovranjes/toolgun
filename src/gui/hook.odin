@@ -66,7 +66,7 @@ hook_section :: proc() {
 	status := s.shown.hook
 	steam_stale := false
 	for launch in status.launches {
-		steam_stale ||= status.enabled && (!launch.hooked || !launch.up_to_date)
+		steam_stale ||= status.enabled ? !launch.hooked || !launch.up_to_date : launch.hooked
 	}
 	busy := s.job != nil
 
@@ -94,7 +94,7 @@ hook_section :: proc() {
 				glyph(.Warning)
 				body("Steam launch options are out of date.")
 				if button("hook-update-steam", "Update options", .Primary, !busy) {
-					hook_turn(true, true)
+					hook_turn(status.enabled, true)
 				}
 			}
 		}

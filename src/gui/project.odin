@@ -31,6 +31,7 @@ project_load :: proc(path: string, remember := false) {
 	if s.path != path {
 		// The last project's findings never show under the new title.
 		job_drop(&s.shown)
+		job_drop(&s.opening)
 		s.message, s.command = "", ""
 	}
 	s.path = strings.clone(path, ui.ctx.allocator)
@@ -117,7 +118,11 @@ project_screen :: proc() {
 				}
 			}
 		}
-		command_line("project-open-command", presenters.toolgun_command("project", "open", r.path))
+		if engine, ok := app.engine.?; ok {
+			command_line("project-open-command", presenters.toolgun_command("project", "open", r.path, "--engine", engine.path))
+		} else {
+			command_line("project-open-command", presenters.toolgun_command("project", "open", r.path))
+		}
 	}
 	if s.message != "" {
 		if banner(s.failed ? .Error : .Success) {

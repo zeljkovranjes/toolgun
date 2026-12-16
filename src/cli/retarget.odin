@@ -522,7 +522,7 @@ retarget_convert_command :: proc(s: usecases.Services, args: []string) -> int {
 	batch, batch_error := usecases.retarget_convert_batch(s, {sources = sources, convert = request, graph = graph}, engine)
 	if report == "json" {
 		print_batch(batch, true)
-		return batch_error != "" ? EXIT_FAILURE : EXIT_OK
+		return batch_error != "" || batch.failed > 0 || batch.graph_error != "" ? EXIT_FAILURE : EXIT_OK
 	}
 	for item in batch.items {
 		print_converted(request, item.source, item.result)
@@ -535,6 +535,9 @@ retarget_convert_command :: proc(s: usecases.Services, args: []string) -> int {
 	code := report_output(s, usecases.retarget_batch_written(batch, context.temp_allocator), engine, images = false)
 	if code == EXIT_OK && batch.failed > 0 {
 		return failure(fmt.tprintf("%s of %d failed", presenters.plural(batch.failed, "source", "sources"), len(batch.items)))
+	}
+	if code == EXIT_OK && batch.graph_error != "" {
+		return failure(batch.graph_error)
 	}
 	return code
 }

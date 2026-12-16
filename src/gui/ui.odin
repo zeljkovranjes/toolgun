@@ -35,6 +35,9 @@ Ui :: struct {
 	dirty:            bool,
 	busy:             bool,
 	last_frame:       u64,
+	// Only hovered, selected or still moving controls need state. Rotating
+	// these maps drops disappeared controls without retaining every list id.
+	motion, last_motion: map[u32]Control_Motion,
 	work:             Workspace,
 	hide_tree:        bool,
 	wireframe:        bool,
@@ -166,6 +169,8 @@ hovered :: proc(id: clay.ElementId) -> bool {
 // Moves the focus for Tab and Shift+Tab, through last frame's order.
 @(private)
 focus_frame_begin :: proc() {
+	ui.last_motion, ui.motion = ui.motion, ui.last_motion
+	clear(&ui.motion)
 	ui.last_order, ui.order = ui.order, ui.last_order
 	clear(&ui.order)
 	step := 0

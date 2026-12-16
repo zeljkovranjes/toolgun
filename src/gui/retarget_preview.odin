@@ -119,6 +119,9 @@ Rig_View :: struct {
 	// while it is the rest's or the standing frame's.
 	framed_clip:  ^Job,
 	framed_trims: int,
+	// Landings in the framed clip, in time order. A paused frame or a seek
+	// needs only the events in its short exposure, not another pose history.
+	plants:       [dynamic]domain.Foot_Plant,
 	// The skin contact deformer, and whether positions hold its result.
 	contact:      Skin_Contact,
 	pose_contact: bool,
@@ -134,6 +137,7 @@ view_build :: proc(view: ^Rig_View, source: ^usecases.Retarget_Source) {
 	context.allocator = virtual.arena_allocator(&view.arena)
 	view.source = source
 	view.pose_clip, view.posed = nil, false
+	view.plants = nil
 	view.contact = {}
 	view.pose_version += 1
 	bones := source.skeleton.bones
@@ -461,6 +465,7 @@ view_frame :: proc(view: ^Rig_View, source: ^usecases.Retarget_Source, profile: 
 	// The pose shown without a clip may be that frame.
 	view.posed, view.pose_clip = true, nil
 	view.framed_clip, view.framed_trims = nil, 0
+	clear(&view.plants)
 }
 
 @(private)
@@ -514,10 +519,13 @@ view_pose :: proc(rig: ^Retarget_Rig) {
 		return
 	}
 	duration := clip_duration(clip)
-	rig.time = duration > 0 ? math.mod(rig.time, duration) : 0
+	// Only playback wraps. A scrub to the right edge holds the last pose.
+	rig.time = rig.playing && duration > 0 ? math.mod(rig.time, duration) : clamp(rig.time, 0, duration)
 	made_by := clip_job_of(rig)
 	if view.framed_clip != made_by || view.framed_trims != trims {
-		frame_clip(view, bones, clip^, rig.mapping.bones[.Hips])
+		lowest := frame_clip(view, bones, clip^, max(rig.mapping.bones[.Hips], 0))
+		context.allocator = virtual.arena_allocator(&view.arena)
+		domain.foot_plants(source.skeleton, clip^, rig.mapping, rig.profile, view.frame_joints, lowest, &view.plants)
 		view.framed_clip, view.framed_trims = made_by, trims
 	}
 	contact := app.retarget.camera.skin_contact && rig == &app.retarget.rigs[.Target]
@@ -539,14 +547,18 @@ view_pose :: proc(rig: ^Retarget_Rig) {
 // the rest (a BVH's hips at their height, the rest's at the origin) stays in
 // view. The floor keeps the rest's gap between the lowest joint and the sole.
 @(private = "file")
-frame_clip :: proc(view: ^Rig_View, bones: []domain.Bone, clip: domain.Clip, hips: int) {
+frame_clip :: proc(view: ^Rig_View, bones: []domain.Bone, clip: domain.Clip, hips: int) -> (lowest: f32) {
 	lo := [3]f32{max(f32), max(f32), max(f32)}
 	hi := -lo
 	hips_ok := hips >= 0 && hips < len(view.frame_joints)
 	frames := clip.frames
 	step := max(1, frames / 240)
-	for f := 0; f < frames; f += step {
-		domain.clip_pose(clip, f32(f) / max(clip.fps, 1e-6), view.local)
+	// Exact keys, including the end of a long take even between sample steps.
+	for f := 0; ; f = min(f + step, frames - 1) {
+		base := f * clip.bone_count
+		for &t, i in view.local {
+			t = {clip.translations[base + i], clip.rotations[base + i], clip.scales[base + i]}
+		}
 		pose_world(view, bones)
 		shift: [3]f32
 		if hips_ok {
@@ -558,7 +570,11 @@ frame_clip :: proc(view: ^Rig_View, bones: []domain.Bone, clip: domain.Clip, hip
 			v := [3]f32{linalg.dot(q, view.left), linalg.dot(q, view.up), linalg.dot(q, view.forward)}
 			lo, hi = linalg.min(lo, v), linalg.max(hi, v)
 		}
+		if f == frames - 1 {
+			break
+		}
 	}
+	lowest = lo.y
 	if lo.x > hi.x {
 		return
 	}
@@ -584,6 +600,7 @@ frame_clip :: proc(view: ^Rig_View, bones: []domain.Bone, clip: domain.Clip, hip
 	view.ground = floor - mid.y
 	view.height = max(hi.y - lo.y, 1e-3)
 	view.half = {max((hi.x - lo.x) / 2, 1e-3), max((hi.z - lo.z) / 2, 1e-3)}
+	return
 }
 
 // Skins the meshes by the posed bones.
@@ -786,7 +803,7 @@ retarget_center :: proc() {
 			toolbar_narrow = narrow
 			windows[.Retarget].again = true
 		}
-		if clay.UI(toolbar)({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_2, SPACE_1), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}, backgroundColor = t.surface}) {
+		if clay.UI(toolbar)({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_2, SPACE_1), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}, backgroundColor = t.header}) {
 			if row() {
 				extras_layout_switch()
 				if !both && (ui.hide_tree || stock_picker_shown()) {
@@ -1207,6 +1224,9 @@ preview_draw :: proc(box: clay.BoundingBox, d: Preview_Draw) {
 	}
 
 	draw_floor(view, rows, origin, scale, to_fcolor(t.floor))
+	if show_footfalls {
+		draw_foot_pulses(view, rows, origin, scale, rig.profile.height)
+	}
 	if camera.show_mesh && len(view.triangles) > 0 {
 		draw_mesh(view, rows, origin, scale, box, t.mesh)
 	}

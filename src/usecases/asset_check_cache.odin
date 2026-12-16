@@ -81,7 +81,7 @@ get_string :: proc(r: ^Reader) -> string {
 @(private = "file")
 get_strings :: proc(r: ^Reader) -> []string {
 	n := get_int(r)
-	if r.bad || n < 0 || n > len(r.data) {
+	if r.bad || n < 0 || n > (len(r.data) - r.at) / 8 {
 		r.bad = true
 		return nil
 	}
@@ -182,7 +182,8 @@ cache_load :: proc(s: Services, path, signature: string) -> (cache: Fact_Cache) 
 		return
 	}
 	count := get_int(&r)
-	if r.bad || count < 0 || count > len(data) {
+	// Even an empty entry has the fixed-width counts, facts and spans.
+	if r.bad || count < 0 || count > (len(data) - r.at) / (36 * 8) {
 		return
 	}
 	entries := make(map[string]ac.File_Facts, count)
@@ -195,7 +196,7 @@ cache_load :: proc(s: Services, path, signature: string) -> (cache: Fact_Cache) 
 		f.parse_error = get_string(&r)
 		f.parse_line = get_int(&r)
 		n := get_int(&r)
-		if r.bad || n < 0 || n > len(data) {
+		if r.bad || n < 0 || n > (len(data) - r.at) / (6 * 8) {
 			return
 		}
 		refs := make([]ac.Raw_Ref, n)
@@ -212,7 +213,7 @@ cache_load :: proc(s: Services, path, signature: string) -> (cache: Fact_Cache) 
 		f.globs = get_strings(&r)
 		f.packages = get_strings(&r)
 		n = get_int(&r)
-		if r.bad || n < 0 || n > len(data) {
+		if r.bad || n < 0 || n > (len(data) - r.at) / (12 * 8) {
 			return
 		}
 		generators := make([]ac.Texture_Generator, n)
@@ -233,7 +234,7 @@ cache_load :: proc(s: Services, path, signature: string) -> (cache: Fact_Cache) 
 		f.height = get_int(&r)
 		f.materials = get_strings(&r)
 		n = get_int(&r)
-		if r.bad || n < 0 || n > len(data) {
+		if r.bad || n < 0 || n > (len(data) - r.at) / (2 * 8) {
 			return
 		}
 		inputs := make([]ac.Compiled_Input, n)

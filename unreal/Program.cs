@@ -66,7 +66,7 @@ public static class Program
                 _ => 2,
             };
         }
-        catch (UserError e)
+        catch (Exception e) when (e is UserError or IOException or UnauthorizedAccessException)
         {
             Console.Error.WriteLine($"toolgun-unreal: {e.Message}");
             return 1;
@@ -98,6 +98,11 @@ public static class Program
                 return false;
             }
             var value = args[++i];
+            if (string.IsNullOrWhiteSpace(value) || value.StartsWith("--", StringComparison.Ordinal))
+            {
+                error = $"{flag} needs a value";
+                return false;
+            }
             switch (flag)
             {
                 case "--out": o.Out = Path.GetFullPath(value); break;
@@ -120,6 +125,11 @@ public static class Program
                     error = $"unknown option {flag}";
                     return false;
             }
+        }
+        if (o.Command == "export" && o.Assets == null)
+        {
+            error = "export needs --assets LIST (one package path per line)";
+            return false;
         }
         if (o.Out == "")
         {

@@ -190,10 +190,13 @@ face_job_run :: proc(job: ^Job, s: usecases.Services) {
 		f.result, job.error = usecases.face_run(&job.reads[0].face.file, &job.reads[1].face.file, f.options)
 	case .Face_Write:
 		if f.markers != "" {
-			job.error = usecases.face_markers_write(s, f.markers, job.reads[1].face.result.transfer)
+			job.error = usecases.face_markers_write(s, f.markers, job.reads[1].face.result.transfer, dry_run = true, engine_path = engine.path)
 		}
 		if job.error == "" {
 			f.written, job.error = usecases.face_write(s, &job.reads[0].face.file, &job.reads[1].face.result, f.to, engine.path)
+		}
+		if job.error == "" && f.markers != "" {
+			job.error = usecases.face_markers_write(s, f.markers, job.reads[1].face.result.transfer, engine_path = engine.path)
 		}
 	}
 	job.ok = job.error == ""
@@ -224,11 +227,18 @@ face_poll :: proc() {
 			continue
 		}
 		if job.ok {
+			// Deltas and welded vertex indices belong to this exact pair of
+			// heads. Never draw the previous fit on a newly opened mesh.
+			job_drop(&s.running)
+			job_drop(&s.ran)
+			job_drop(&s.written)
 			job_drop(&s.opened[side])
 			s.opened[side], s.opening[side] = job, nil
 			// Markers by hand belong to the head they were placed on.
 			s.markers[side] = {}
 			if side == FACE_SOURCE {
+				clear(&s.weights)
+				s.selected = -1
 				field_set(&s.filter, "")
 			}
 			if side == FACE_TARGET && s.output_for != s.paths[side] {

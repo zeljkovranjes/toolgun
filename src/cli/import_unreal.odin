@@ -1,11 +1,9 @@
 package main
 
 import "core:fmt"
-import "core:strconv"
 import "core:strings"
 
 import "../domain/importer"
-import mat "../domain/material"
 import "../presenters"
 import "../usecases"
 
@@ -21,46 +19,11 @@ import_unreal_command :: proc(s: usecases.Services, args: []string) -> int {
 	if len(parsed.positional) == 0 {
 		return usage_error("import unreal needs a SOURCE: an Unreal project or a folder of its content, or a cooked game's folder, .pak or .utoc")
 	}
-	filter := importer.Filter{}
-	if v, has := parsed.flags["kind"]; has {
-		kinds, known := presenters.parse_asset_kinds(v)
-		if !known {
-			return usage_error(fmt.tprintf("unknown kind in '%s': choose model, prefab, scene, material, texture, animation, audio or other", v))
-		}
-		filter.kinds = kinds
+	filter, options, threads, flag_error := import_flags(parsed)
+	if flag_error != "" {
+		return usage_error(flag_error)
 	}
-	filter.search = parsed.flags["search"]
-	filter.folder = strings.trim_suffix(strings.trim_prefix(parsed.flags["folder"], "/"), "/")
-	if v, has := parsed.flags["sort"]; has {
-		key, known := presenters.parse_sort_key(v)
-		if !known {
-			return usage_error(fmt.tprintf("unknown sort '%s': choose name, type, tris, size or path", v))
-		}
-		filter.sort = key
-	}
-	options: mat.Options
-	if v, has := parsed.flags["size"]; has {
-		size, known := presenters.parse_material_size(v)
-		if !known {
-			return usage_error(fmt.tprintf("unknown size '%s': choose original, 4k, 2k, 1k or 512", v))
-		}
-		options.size = size
-	}
-	if v, has := parsed.flags["normal"]; has {
-		n, known := presenters.parse_material_normal(v)
-		if !known {
-			return usage_error(fmt.tprintf("unknown normal mode '%s': choose auto, opengl, directx, keep or flip", v))
-		}
-		options.normal = n
-	}
-	threads := 0
-	if v, has := parsed.flags["threads"]; has {
-		n, parsed_ok := strconv.parse_int(v)
-		if !parsed_ok || n < 1 {
-			return usage_error("--threads needs a number of 1 or more")
-		}
-		threads = n
-	}
+	filter.folder = strings.trim_prefix(filter.folder, "/")
 	open := usecases.Unreal_Open_Options {
 		engine     = parsed.flags["engine"],
 		engine_dir = parsed.flags["engine-dir"],
@@ -101,39 +64,14 @@ import_unreal_command :: proc(s: usecases.Services, args: []string) -> int {
 		}
 		return EXIT_OK
 	}
-	ids := make([dynamic]string, context.temp_allocator)
-	if only, has := parsed.flags["only"]; has {
-		// Package paths are case-insensitive in Unreal: each id is taken as
-		// the catalog spells it, and one the source does not have fails.
-		for id in strings.split(only, ",", context.temp_allocator) {
-			t := strings.trim_space(id)
-			if t == "" {
-				continue
-			}
-			found := ""
-			for a in src.catalog.assets {
-				if strings.equal_fold(a.id, t) {
-					found = a.id
-					break
-				}
-			}
-			if found == "" {
-				return failure(fmt.tprintf("--only: the source has no %s", t))
-			}
-			append(&ids, found)
-		}
-	} else if filter.kinds != {} || filter.search != "" || filter.folder != "" {
-		for i in shown {
-			append(&ids, src.catalog.assets[i].id)
-		}
-		if len(ids) == 0 {
-			return failure("nothing matches the filter")
-		}
+	ids, ids_error := import_ids(parsed, &src.catalog, filter, shown, unreal = true)
+	if ids_error != "" {
+		return failure(ids_error)
 	}
 	_, dry_run := parsed.flags["dry-run"]
 	request := usecases.Unreal_Import_Request {
 		to      = to,
-		assets  = ids[:],
+		assets  = ids,
 		options = options,
 		threads = threads,
 		dry_run = dry_run,

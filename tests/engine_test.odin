@@ -88,3 +88,89 @@ facepunch_engine_names_the_install_without_a_saved_choice :: proc(t: ^testing.T)
 	testing.expect_value(t, lookup.installs[0].source, domain.Engine_Source.Environment)
 	testing.expect_value(t, lookup.installs[0].path, variable_install)
 }
+
+@(private = "file")
+@(thread_local)
+selection_config: string
+
+@(test)
+explicit_engine_never_falls_back_to_or_overwrites_a_saved_install :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	root := temp_folder(t)
+	defer os.remove_all(root)
+	selection_config = join(root, "cfg")
+	defer selection_config = ""
+	s := adapters.os_services()
+	s.env.config_directory = proc(allocator: runtime.Allocator) -> string {return selection_config}
+	first, other := join(root, "first"), join(root, "other")
+	for path in ([]string{first, other}) {
+		put_file(t, join(path, "sbox"), "")
+		put_file(t, join(path, "bin", "managed", "Sandbox.Engine.dll"), "")
+	}
+	selected, problem, ok := usecases.use_engine(s, first)
+	testing.expect(t, ok, problem)
+	testing.expect_value(t, selected.path, first)
+	_, _, ok = usecases.use_engine(s, root)
+	testing.expect(t, !ok)
+	bad := usecases.find_engines(s, root)
+	testing.expect(t, !bad.searched && len(bad.installs) == 0)
+	testing.expect_value(t, len(bad.looked), 1)
+	explicit := usecases.find_engines(s, other)
+	if testing.expect_value(t, len(explicit.installs), 1) {
+		testing.expect_value(t, explicit.installs[0].path, other)
+		testing.expect_value(t, explicit.installs[0].source, domain.Engine_Source.Flag)
+	}
+	saved := usecases.find_engines(s, "")
+	if testing.expect_value(t, len(saved.installs), 1) {
+		testing.expect_value(t, saved.installs[0].path, first)
+		testing.expect_value(t, saved.installs[0].source, domain.Engine_Source.Saved)
+	}
+}
+
+@(test)
+project_creation_validates_and_rolls_back_before_retry :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	root := temp_folder(t)
+	defer os.remove_all(root)
+	s := adapters.os_services()
+	s.env.config_directory = proc(allocator: runtime.Allocator) -> string {return ""}
+	engine := join(root, "engine")
+	template := join(engine, "templates", "game.basic")
+	put_file(t, join(template, "$ident.sbproj"), `{"Type":"game","Schema":1,"Metadata":{"ProjectTemplate":{}}}`)
+	put_file(t, join(template, "$ident", "title.json"), `{"title":"$title"}`)
+	dest := join(root, "projects")
+	_, _, _, created := usecases.create_project(s, engine, "A!!", "", dest)
+	testing.expect(t, !created && !os.exists(join(dest, "a")))
+	testing.expect(t, domain.title_problem("AB\U0001D11E") == "")
+	testing.expect(t, domain.title_problem("123456789012345678901234567890123456789012345678901234567890123\U0001D11E") != "")
+
+	failing := s
+	failing.files.write_file = proc(path: string, data: []byte) -> bool {return false}
+	title := `My "Game"`
+	_, _, _, created = usecases.create_project(failing, engine, title, "", dest)
+	testing.expect(t, !created && !os.exists(join(dest, "my__game")))
+	when ODIN_OS != .Windows {
+		testing.expect_value(t, os.symlink(template, join(template, "cycle")), nil)
+	}
+	sbproj, _, problem, ok := usecases.create_project(s, engine, title, "GAME.BASIC", dest)
+	if !testing.expect(t, ok, problem) {
+		return
+	}
+	game := join(dest, "my__game")
+	testing.expect_value(t, read_text(join(game, "my__game", "title.json")), `{"title":"My \"Game\""}`)
+	testing.expect(t, !os.exists(join(game, "cycle")))
+	listed := usecases.list_projects(s, dest)
+	if testing.expect_value(t, len(listed), 1) {
+		testing.expect_value(t, listed[0].path, sbproj)
+		testing.expect_value(t, listed[0].error, "")
+		testing.expect_value(t, len(usecases.check_project(s, listed[0].project)), 0)
+	}
+	found, _, _ := usecases.find_project(s, join(game, "my__game"))
+	testing.expect_value(t, found, sbproj)
+}

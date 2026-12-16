@@ -9,26 +9,53 @@ import sdl "vendor:sdl3"
 import clay "../vendor/clay"
 
 section_label :: proc(text: string) {
-	clay.TextDynamic(strings.to_upper(text, context.temp_allocator), {
-		textColor = ui.theme.text_muted, fontId = u16(Font.Semibold), fontSize = pxu(SIZE_SECTION),
-		lineHeight = pxu(16), letterSpacing = pxu(1), wrapMode = .None,
-	})
+	label(text, ui.theme.text, SIZE_SECTION, .Semibold, .None)
+}
+
+// Keep the label column independent of the width of the changing value.
+@(deferred_none = clay._CloseElement)
+property_row :: proc(caption: string, width: f32 = 112) -> bool {
+	clay._OpenElement()
+	clay.ConfigureOpenElement({layout = {
+		sizing = {grow(), clay.SizingFit({min = px(CONTROL_HEIGHT)})},
+		childGap = pxu(GAP), childAlignment = {y = .Center},
+	}})
+	if clay.UI()({layout = {sizing = {fixed(width), fit()}, childAlignment = {x = .Right}}}) {
+		clay.TextDynamic(caption, {
+			textColor = ui.theme.text_muted, textAlignment = .Right,
+			fontSize = pxu(SIZE_BODY), lineHeight = pxu(line_height(SIZE_BODY)),
+		})
+	}
+	return true
+}
+
+Fold_Draw :: struct {
+	amount: f32,
+	color: clay.Color,
 }
 
 disclosure :: proc(id, text: string, closed: ^bool) -> bool {
 	eid := clay.ID(id)
 	t := ui.theme
 	focused := focusable(eid)
-	if clicked(eid) || focused && (key_pressed(sdl.K_SPACE) || key_pressed(sdl.K_RETURN)) {
+	if clicked(eid) || focused && (key_pressed(sdl.K_SPACE) || key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER)) {
 		closed^ = !closed^
 		focus_on(eid)
+	} else if focused && key_pressed(sdl.K_LEFT) {
+		closed^ = true
+	} else if focused && key_pressed(sdl.K_RIGHT) {
+		closed^ = false
 	}
+	v := control_motion(eid, hovered(eid), !closed^)
 	if clay.UI(eid)({
-		layout = {sizing = {grow(), fixed(ROW_HEIGHT)}, childAlignment = {y = .Center}, childGap = pxu(SPACE_2), padding = pad(SPACE_1, 0)},
-		backgroundColor = hovered(eid) ? t.hover : t.surface,
-		border = {color = focused ? t.focus : t.border, width = {top = 1}},
+		layout = {sizing = {grow(), fixed(ROW_HEIGHT)}, childAlignment = {y = .Center}, childGap = pxu(GAP), padding = pad(GAP, 0)},
+		backgroundColor = ux_blend(t.header, t.raised, v.x),
+		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+		border = action_focus(focused),
 	}) {
-		rail_icon(closed^ ? .Right : .Down, t.text_muted, 12)
+		draw := new(Custom_Draw, context.temp_allocator)
+		draw^ = Fold_Draw{v.y, ux_blend(t.text_muted, t.text, v.x)}
+		if clay.UI()({layout = {sizing = {fixed(12), fixed(12)}}, custom = {customData = draw}}) {}
 		label(text, t.text, SIZE_BODY, .Semibold, .None)
 	}
 	return !closed^
@@ -37,19 +64,23 @@ disclosure :: proc(id, text: string, closed: ^bool) -> bool {
 toggle :: proc(id: string, checked: ^bool, enabled := true, index: u32 = 0) -> bool {
 	eid := clay.ID(id, index)
 	focused := enabled && focusable(eid)
-	activated := enabled && (clicked(eid) || focused && (key_pressed(sdl.K_SPACE) || key_pressed(sdl.K_RETURN)))
+	activated := enabled && (clicked(eid) || focused && (key_pressed(sdl.K_SPACE) || key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER)))
 	if activated {
 		focus_on(eid)
 		checked^ = !checked^
 	}
 	t := ui.theme
+	over := enabled && hovered(eid)
+	v := control_motion(eid, over, checked^)
+	track := ux_blend(ux_blend(t.field, t.raised, v.x), ux_blend(t.accent, t.accent_hover, v.x), v.y)
+	left := px(3) + math.round((px(28) - px(10) - 2 * px(3)) * v.y)
 	if clay.UI(eid)({
-		layout = {sizing = {fixed(28), fixed(16)}, padding = pad(4, 0), childAlignment = {x = checked^ ? .Right : .Left, y = .Center}},
-		backgroundColor = !enabled ? t.surface : checked^ ? t.accent : t.border_strong,
+		layout = {sizing = {fixed(28), fixed(16)}, padding = {left = u16(left)}, childAlignment = {y = .Center}},
+		backgroundColor = enabled ? track : t.faint,
 		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-		border = action_focus(focused),
+		border = widget_edge(focused, over),
 	}) {
-		if clay.UI()({layout = {sizing = {fixed(8), fixed(8)}}, backgroundColor = enabled ? t.text : t.disabled, cornerRadius = clay.CornerRadiusAll(px(1))}) {}
+		if clay.UI()({layout = {sizing = {fixed(10), fixed(10)}}, backgroundColor = enabled ? ux_blend(t.text, t.on_accent, v.y) : t.disabled, cornerRadius = clay.CornerRadiusAll(px(2))}) {}
 	}
 	return activated
 }
@@ -105,23 +136,40 @@ scrub :: proc(id, caption: string, value: ^f32, step, lo, hi: f32, index: u32 = 
 			value^ = min(hi, before + step)
 		}
 	}
+	v := control_motion(eid, over, ui.scrubbing == eid.id)
+	edge := widget_edge(focused, over)
+	if invalid {
+		edge.color = t.error
+	}
+	offset: f32
+	if editing {
+		room := element_width(eid) - 2 * px(GAP)
+		if room > 0 {
+			offset = caret_scroll(field_text(&w.number), w.number.cursor, .Mono, room)
+		}
+	}
+	fill := ux_blend(ux_blend(t.raised, t.widget, v.x), t.accent, v.y)
 	if clay.UI(eid)({
-		layout = {sizing = {grow(), fixed(CONTROL_HEIGHT)}, padding = pad(SPACE_1, 0), childAlignment = {y = .Center}},
-		backgroundColor = over ? t.hover : t.raised,
-		border = {color = invalid ? t.error : focused ? t.focus : t.border, width = clay.BorderOutside(1)},
-		cornerRadius = clay.CornerRadiusAll(px(CORNER)), clip = {horizontal = true},
+		layout = {sizing = {grow(), fixed(CONTROL_HEIGHT)}, padding = pad(GAP, 0), childAlignment = {y = .Center}},
+		backgroundColor = editing ? t.field : fill,
+		border = edge, cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+		clip = {horizontal = true, childOffset = {offset, 0}},
 	}) {
 		if editing {
 			field_run(&w.number, field_text(&w.number), true, .Mono)
 		} else {
 			if caption != "" {
-				label(caption, axis_color(caption), SIZE_SMALL, .Semibold, .None)
+				ink := axis_color(caption)
+				if ink == t.text_muted {
+					ink = t.text
+				}
+				label(caption, ux_blend(ink, t.on_accent, v.y), SIZE_SMALL, .Semibold, .None)
 			}
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 			precision := step >= 1 ? 0 : step >= 0.1 ? 1 : step >= 0.01 ? 2 : step >= 0.001 ? 3 : 4
 			units := [5]f32{1, 0.1, 0.01, 0.001, 0.0001}
 			display := abs(value^) < units[precision] * 0.5 ? f32(0) : value^
-			label(fmt.tprintf("%.*f", precision, display), t.text, SIZE_SMALL, .Mono, .None)
+			label(fmt.tprintf("%.*f", precision, display), ux_blend(t.text, t.on_accent, v.y), SIZE_MONO, .Mono, .None)
 		}
 	}
 	if over && !ui.down && !editing {

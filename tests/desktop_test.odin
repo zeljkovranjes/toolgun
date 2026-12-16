@@ -180,6 +180,19 @@ desktop_linux_registers_icons_and_is_idempotent :: proc(t: ^testing.T) {
 	testing.expect_value(t, desktop_fake.writes, 0)
 	testing.expect_value(t, len(desktop_fake.starts), 0)
 
+	// Only an absent opener needs repair. A failed write must not set a
+	// default handler for a missing desktop file or refresh the caches.
+	testing.expect_value(t, os.remove(paths.open_desktop_file), nil)
+	broken := s
+	broken.files.write_file = proc(path: string, data: []byte) -> bool {return false}
+	testing.expect(t, !usecases.ensure_desktop_entry_for_os(broken, .Linux))
+	testing.expect_value(t, len(desktop_fake.starts), 0)
+	testing.expect(t, usecases.ensure_desktop_entry_for_os(s, .Linux))
+	testing.expect_value(t, desktop_fake.writes, 1)
+	testing.expect_value(t, len(desktop_fake.starts), 1)
+	testing.expect_value(t, read_text(paths.open_desktop_file), open_text)
+	testing.expect_value(t, domain.linux_desktop_exec_value("/opt/a\nb/toolgun"), `"/opt/a\nb/toolgun"`)
+
 	// Moving the executable updates both Exec= lines with proper quoting.
 	desktop_fake.exe_path = "/opt/my toolgun/v2/toolgun-gui"
 	testing.expect(t, usecases.ensure_desktop_entry_for_os(s, .Linux))

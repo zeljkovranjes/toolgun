@@ -2,6 +2,7 @@ package main
 
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:time"
@@ -26,6 +27,12 @@ update_command :: proc(s: usecases.Services, args: []string) -> int {
 	_, restart_steam := parsed.flags["restart-steam"]
 	explicit := parsed.flags["engine"] or_else ""
 	branch := parsed.flags["branch"] or_else ""
+	if branch != "" && editor_only {
+		return usage_error("--branch already syncs the editor; omit --editor to switch branches")
+	}
+	if all && explicit != "" {
+		return usage_error("choose either --engine or --all")
+	}
 	// Every install, so copies and checkouts beside the one in use can be chosen;
 	// with --engine only that one. A lookup that finds none says where it looked.
 	installs: []domain.Engine
@@ -49,29 +56,36 @@ update_command :: proc(s: usecases.Services, args: []string) -> int {
 		fmt.eprint(presenters.format_table(presenters.update_target_rows(targets), "  "))
 		switch {
 		case all:
-			// Every one an update can reach: copies cannot be.
-			list := make([dynamic]usecases.Update_Target, context.temp_allocator)
-			for target in targets {
-				if target.kind != .Copy {
-					append(&list, target)
-				}
-			}
-			chosen = list[:]
 		case os.is_tty(os.stdin) && os.is_tty(os.stderr):
 			picks, answered := ask_choices(len(targets))
 			if !answered {
 				return EXIT_FAILURE
 			}
-			list := make([dynamic]usecases.Update_Target, context.temp_allocator)
-			for pick in picks {
-				append(&list, targets[pick - 1])
+			all = len(picks) == 0
+			if !all {
+				list := make([dynamic]usecases.Update_Target, context.temp_allocator)
+				for pick in picks {
+					append(&list, targets[pick - 1])
+				}
+				chosen = list[:]
 			}
-			chosen = list[:]
 		case:
 			fmt.eprintln("toolgun: updating 1; --all updates every one")
 		}
 	}
 
+	if all {
+		list := make([dynamic]usecases.Update_Target, context.temp_allocator)
+		for target in targets {
+			if target.kind != .Copy {
+				append(&list, target)
+			}
+		}
+		chosen = list[:]
+	}
+	if len(chosen) == 0 {
+		return failure("no Steam install or git checkout to update")
+	}
 	if dry_run {
 		failed := false
 		for target in chosen {
@@ -84,7 +98,7 @@ update_command :: proc(s: usecases.Services, args: []string) -> int {
 				} else {
 					fmt.printfln("%s: %s", target.engine.path, plan)
 				}
-			case editor_only:
+			case editor_only || target.kind == .Steam && target.pending && !domain.steam_update_pending(target.app) && !domain.steam_update_pending(target.editor_app):
 				plan, plan_err := usecases.sync_editor_plan(s, target, ODIN_OS, context.temp_allocator)
 				if plan_err != "" {
 					fmt.eprintfln("toolgun: %s: %s", target.engine.path, plan_err)
@@ -94,6 +108,7 @@ update_command :: proc(s: usecases.Services, args: []string) -> int {
 				}
 			case:
 				fmt.printfln("%s: %s", target.engine.path, presenters.update_plan_text(target, ODIN_OS))
+				failed ||= target.kind == .Copy
 			}
 		}
 		return failed ? EXIT_FAILURE : EXIT_OK
@@ -144,7 +159,7 @@ clock :: proc(t: time.Time, region: ^datetime.TZ_Region) -> string {
 }
 
 // Asks which installs to update: numbers apart by commas or spaces, "a" for
-// all; Enter takes 1.
+// all (returned as no picks); Enter takes 1.
 @(private = "file")
 ask_choices :: proc(count: int) -> (picks: []int, ok: bool) {
 	buffer: [256]u8
@@ -161,18 +176,20 @@ ask_choices :: proc(count: int) -> (picks: []int, ok: bool) {
 		case "":
 			append(&list, 1)
 		case "a", "all":
-			for i in 1 ..= count {
-				append(&list, i)
-			}
+			return nil, true
 		case:
 			for part in strings.fields(strings.join(strings.split(answer, ",", context.temp_allocator), " ", context.temp_allocator), context.temp_allocator) {
 				value, parsed := strconv.parse_int(part, 10)
 				if !parsed || value < 1 || value > count {
 					continue ask
 				}
-				append(&list, value)
+				if !slice.contains(list[:], value) {
+					append(&list, value)
+				}
 			}
 		}
-		return list[:], true
+		if len(list) > 0 {
+			return list[:], true
+		}
 	}
 }

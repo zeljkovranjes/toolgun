@@ -446,10 +446,70 @@ Asset_Fix_Result :: struct {
 	seconds:    f64,
 }
 
+// Images we cannot encode in place become PNGs. Gather their editable
+// references in one pass, while the report still owns all the file facts.
+@(private)
+plan_image_references :: proc(report: ^Asset_Check_Report) {
+	pending := make(map[string][dynamic]ac.Text_Edit, context.temp_allocator)
+	for f in report.findings {
+		if f.fix.kind == .Downscale && ac.extension_of(f.absolute) != "png" && ac.extension_of(f.absolute) != "tga" {
+			pending[f.absolute] = make([dynamic]ac.Text_Edit)
+		}
+	}
+	if len(pending) == 0 {
+		return
+	}
+	add :: proc(index: ^ac.Index, pending: ^map[string][dynamic]ac.Text_Edit, file: string, facts: ^ac.File_Facts) {
+		if facts == nil {
+			return
+		}
+		for ref in facts.refs {
+			_, key := ac.normalize_reference(ref.text)
+			i, found := index.by_key[key]
+			if !found {
+				continue
+			}
+			image := index.assets[i].file
+			edits, needed := &pending^[image]
+			if !needed {
+				continue
+			}
+			if ref.offset < 0 {
+				delete_key(pending, image)
+				continue
+			}
+			append(edits, ac.Text_Edit{file = file, offset = ref.offset, length = ref.length, old = ref.text, new = ac.with_extension(index.assets[i].path, "png", context.allocator)})
+		}
+	}
+	for a in report.index.assets {
+		add(report.index, &pending, a.file, a.facts)
+	}
+	for c in report.index.code {
+		add(report.index, &pending, c.file, c.facts)
+	}
+	for &f in report.findings {
+		if f.fix.kind != .Downscale || ac.extension_of(f.absolute) == "png" || ac.extension_of(f.absolute) == "tga" {
+			continue
+		}
+		edits := pending[f.absolute]
+		if len(edits) == 0 || report.index.shared != "" && !report.quarantine_shared {
+			// A path assembled dynamically or used by other projects cannot
+			// safely be retired.
+			f.fix = {}
+			continue
+		}
+		f.fix.edits = edits[:]
+		f.fix.description = fmt.aprintf("%s as PNG, repoint %d references and quarantine the original", f.fix.description, len(edits))
+	}
+}
+
 // The fixes a list of findings would make, as the confirmation lists them.
 asset_fix_plan :: proc(report: ^Asset_Check_Report, findings: []int, allocator := context.allocator) -> []string {
 	out := make([dynamic]string, allocator)
 	for i in findings {
+		if i < 0 || i >= len(report.findings) {
+			continue
+		}
 		f := report.findings[i]
 		if f.fix.kind != .None && f.fix.description != "" {
 			append(&out, f.fix.description)
@@ -481,24 +541,45 @@ asset_check_fix :: proc(s: Services, report: ^Asset_Check_Report, request: Asset
 	if len(fixes) == 0 {
 		return result, "nothing to fix: none of the findings chosen has a fix"
 	}
-	if !request.dry_run && !s.files.make_directory(base) {
+	for f in fixes {
+		for file in f.files {
+			if !journal_path_ok(s, report.project_dir, file) {
+				return result, fmt.aprintf("not a regular project file: %s", file)
+			}
+		}
+		for e in f.edits {
+			if !journal_path_ok(s, report.project_dir, e.file) {
+				return result, fmt.aprintf("not a regular project file: %s", e.file)
+			}
+		}
+	}
+	if !request.dry_run && (!journal_path_ok(s, report.project_dir, join({base, JOURNAL_FILE})) || !s.files.make_directory(base)) {
 		return result, fmt.aprintf("cannot make %s", base)
 	}
 
-	// Text edits first, file by file, from the end of each file back.
+	// Publish the PNG before pointing any references at it. Only retire
+	// originals once all reference edits have succeeded.
 	edits := make([dynamic]ac.Text_Edit, context.temp_allocator)
-	for f in fixes {
-		for e in f.edits {
-			append(&edits, e)
-		}
-	}
-	apply_edits(&j, edits[:], &result)
-
-	// Images written smaller.
-	for f in fixes {
+	for &f in fixes {
 		if f.kind == .Downscale {
+			before := len(result.errors)
 			downscale(&j, f, &result)
+			if len(result.errors) != before {
+				continue
+			}
+			if len(f.edits) > 0 {
+				f.kind = .Quarantine
+			}
 		}
+		append(&edits, ..f.edits)
+	}
+	before_edits := len(result.errors)
+	apply_edits(&j, edits[:], &result)
+	if len(result.errors) != before_edits {
+		// A stale or unwritable reference may still need any of the
+		// original files, including files chosen as duplicates.
+		result.seconds = time.duration_seconds(time.tick_since(start))
+		return result, ""
 	}
 
 	// Levels of detail and collision, one run of the LOD tool per model.
@@ -523,6 +604,7 @@ asset_check_fix :: proc(s: Services, report: ^Asset_Check_Report, request: Asset
 		if f.kind != .Quarantine {
 			continue
 		}
+		before := len(result.errors)
 		for file in f.files {
 			if s.files.kind(file) == .Missing {
 				continue
@@ -539,7 +621,9 @@ asset_check_fix :: proc(s: Services, report: ^Asset_Check_Report, request: Asset
 			}
 		}
 		// The result outlives the report (a window checks again after a fix).
-		append(&result.done, strings.clone(f.description))
+		if len(result.errors) == before {
+			append(&result.done, strings.clone(f.description))
+		}
 	}
 
 	// Compiles last: what was asked, and every edited file that compiles.
@@ -571,14 +655,14 @@ asset_check_fix :: proc(s: Services, report: ^Asset_Check_Report, request: Asset
 		compiled_before := compiled_files(s, report.project_dir)
 		for file in compile_files {
 			out := strings.concatenate({file, "_c"}, context.temp_allocator)
-			if compiled_before[out] {
-				_ = journal_backup(&j, out)
+			if compiled_before[out] && !journal_backup(&j, out) {
+				return result, fmt.aprintf("cannot back up %s; compilation was skipped", out)
 			}
 		}
 		compiler, outcomes, compile_error := asset_compile(s, request.engine, report.project_dir, settings, report.index.roots, compile_files[:], request.threads, progress)
 		for file in compiled_files(s, report.project_dir) {
-			if !compiled_before[file] {
-				journal_create(&j, file)
+			if !compiled_before[file] && !journal_create(&j, file) {
+				append(&result.errors, fmt.aprintf("cannot journal new compiled file %s", file))
 			}
 		}
 		if compile_error != "" {
@@ -599,9 +683,6 @@ asset_check_fix :: proc(s: Services, report: ^Asset_Check_Report, request: Asset
 		if len(outcomes) > 0 {
 			append(&result.done, fmt.aprintf("Compiled %d of %d with %s", ok, len(outcomes), compiler))
 		}
-	}
-	if !request.dry_run {
-		journal_save(&j)
 	}
 	result.seconds = time.duration_seconds(time.tick_since(start))
 	return result, ""
@@ -642,6 +723,35 @@ Journal :: struct {
 @(private = "file")
 JOURNAL_FILE :: "journal.tsv"
 
+// Journal rows are disk data, not permission to touch arbitrary paths.
+// Reject parent traversal, redirected ancestors, folders and malformed TSV.
+@(private = "file")
+journal_path_ok :: proc(s: Services, root, file: string) -> bool {
+	if !filepath.is_abs(file) || strings.contains_any(file, "\t\r\n") {
+		return false
+	}
+	path, _ := strings.replace_all(file, "\\", "/", context.temp_allocator)
+	prefix := strings.concatenate({forward(root), "/"}, context.temp_allocator)
+	if !strings.has_prefix(path, prefix) {
+		return false
+	}
+	at := root
+	parts := strings.split(path[len(prefix):], "/", context.temp_allocator)
+	for part, i in parts {
+		if part == "" || part == "." || part == ".." {
+			return false
+		}
+		at = join({at, part}, context.temp_allocator)
+		if entry, exists := s.files.stat(at, context.temp_allocator); exists {
+			expected := i == len(parts) - 1 ? domain.Tree_Kind.File : domain.Tree_Kind.Directory
+			if entry.kind != expected {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 @(private = "file")
 journal_backup :: proc(j: ^Journal, file: string) -> bool {
 	if j.dry_run {
@@ -662,9 +772,7 @@ journal_backup :: proc(j: ^Journal, file: string) -> bool {
 		_ = j.s.files.rename(backup, file)
 		return false
 	}
-	append(&j.lines, fmt.aprintf("edit\t%s\t%s", file, backup))
-	journal_save(j)
-	return true
+	return journal_record(j, fmt.aprintf("edit\t%s\t%s", file, backup))
 }
 
 @(private = "file")
@@ -672,27 +780,36 @@ journal_move :: proc(j: ^Journal, from, to: string) -> bool {
 	if j.dry_run {
 		return true
 	}
-	if !j.s.files.make_directory(filepath.dir(to)) || !j.s.files.rename(from, to) {
+	if j.s.files.kind(to) != .Missing || !j.s.files.make_directory(filepath.dir(to)) || !j.s.files.rename(from, to) {
 		return false
 	}
-	append(&j.lines, fmt.aprintf("move\t%s\t%s", from, to))
-	journal_save(j)
+	if !journal_record(j, fmt.aprintf("move\t%s\t%s", from, to)) {
+		_ = j.s.files.rename(to, from)
+		return false
+	}
 	return true
 }
 
 @(private = "file")
-journal_create :: proc(j: ^Journal, file: string) {
-	if j.dry_run {
-		return
-	}
-	append(&j.lines, fmt.aprintf("create\t%s", file))
-	journal_save(j)
+journal_create :: proc(j: ^Journal, file: string) -> bool {
+	return j.dry_run || journal_record(j, fmt.aprintf("create\t%s", file))
 }
 
 @(private = "file")
-journal_save :: proc(j: ^Journal) {
-	text := strings.concatenate({strings.join(j.lines[:], "\n", context.temp_allocator), "\n"}, context.temp_allocator)
-	_ = j.s.files.write_file(join({j.folder, JOURNAL_FILE}, context.temp_allocator), transmute([]byte)text)
+journal_record :: proc(j: ^Journal, line: string) -> bool {
+	append(&j.lines, line)
+	if !journal_save(j.s, j.folder, j.lines[:]) {
+		_ = pop(&j.lines)
+		return false
+	}
+	return true
+}
+
+@(private = "file")
+journal_save :: proc(s: Services, folder: string, lines: []string) -> bool {
+	text := strings.concatenate({strings.join(lines, "\n", context.temp_allocator), "\n"}, context.temp_allocator)
+	tmp := join({folder, "journal.tmp"}, context.temp_allocator)
+	return s.files.write_file(tmp, transmute([]byte)text) && s.files.rename(tmp, join({folder, JOURNAL_FILE}, context.temp_allocator))
 }
 
 @(private = "file")
@@ -707,7 +824,14 @@ apply_edits :: proc(j: ^Journal, edits: []ac.Text_Edit, result: ^Asset_Fix_Resul
 		}
 		duplicate := false
 		for other in list {
-			duplicate ||= other.offset == e.offset && other.length == e.length
+			if other.offset == e.offset && other.length == e.length {
+				if other.old != e.old || other.new != e.new {
+					append(&result.errors, fmt.aprintf("conflicting changes to %s: run the fixes separately", e.file))
+					return
+				}
+				duplicate = true
+				break
+			}
 		}
 		if !duplicate {
 			append(list, e)
@@ -732,7 +856,7 @@ apply_edits :: proc(j: ^Journal, edits: []ac.Text_Edit, result: ^Asset_Fix_Resul
 		changed := 0
 		previous := len(text) + 1
 		for e in list {
-			if e.offset < 0 || e.offset + e.length > len(out) || e.offset + e.length > previous {
+			if e.offset < 0 || e.length < 0 || e.offset > min(len(out), previous) - e.length {
 				append(&result.errors, fmt.aprintf("%s changed since the check: %s was not replaced", filepath.base(file), e.old))
 				continue
 			}
@@ -816,18 +940,13 @@ downscale :: proc(j: ^Journal, f: ac.Fix, result: ^Asset_Fix_Result) {
 			append(&result.errors, fmt.aprintf("cannot back up %s, so it was left as it was", file))
 			return
 		}
-	} else if s.files.kind(out) != .Missing {
-		append(&result.errors, fmt.aprintf("%s exists: %s was not written smaller", out, filepath.base(file)))
+	} else if len(f.edits) == 0 || s.files.kind(out) != .Missing || !journal_create(j, out) {
+		append(&result.errors, fmt.aprintf("cannot safely create %s: %s was not written smaller", out, filepath.base(file)))
 		return
 	}
 	if !j.dry_run && !s.files.write_file(out, bytes) {
 		append(&result.errors, fmt.aprintf("cannot write %s", out))
 		return
-	}
-	if out != file {
-		journal_create(j, out)
-		to := join({j.folder, "quarantine", filepath.base(file)})
-		_ = journal_move(j, file, to)
 	}
 	result.downscaled += 1
 	append(&result.done, fmt.aprintf("Wrote %s at %d x %d (was %d x %d)", filepath.base(out), w, h, img.width, img.height))
@@ -855,28 +974,26 @@ make_lods :: proc(j: ^Journal, model_file: string, levels, collision: bool, engi
 		return
 	}
 	built := lod_build(session, options, context.temp_allocator)
-	if !journal_backup(j, model_file) {
-		append(&result.errors, fmt.aprintf("cannot back up %s, so it was left as it was", model_file))
+	planned, plan_error := lod_write(s, session, built, {dry_run = true, no_backup = true}, engine, context.temp_allocator)
+	if plan_error != "" {
+		append(&result.errors, fmt.aprintf("%s: %s", filepath.base(model_file), plan_error))
 		return
 	}
-	// What the tool will write, so undo removes only the files it made.
-	planned, _ := lod_write(s, session, built, {dry_run = true, no_backup = true}, engine, context.temp_allocator)
-	existed := make(map[string]bool, 8, context.temp_allocator)
-	for out in planned.files {
-		existed[out.path] = s.files.kind(out.path) != .Missing
-		if existed[out.path] && out.path != model_file {
-			_ = journal_backup(j, out.path)
+	if !j.dry_run {
+		if !journal_backup(j, model_file) {
+			append(&result.errors, fmt.aprintf("cannot back up %s, so it was left as it was", model_file))
+			return
 		}
-	}
-	written, write_error := lod_write(s, session, built, {dry_run = j.dry_run, no_backup = true}, engine, context.temp_allocator)
-	for out in written.files {
-		if !existed[out.path] {
-			journal_create(j, out.path)
+		for out in planned.files {
+			if out.kind == .Mesh && !journal_create(j, out.path) {
+				append(&result.errors, fmt.aprintf("cannot journal %s; levels were not written", out.path))
+				return
+			}
 		}
-	}
-	if write_error != "" {
-		append(&result.errors, fmt.aprintf("%s: %s", filepath.base(model_file), write_error))
-		return
+		if _, write_error := lod_write(s, session, built, {no_backup = true}, engine, context.temp_allocator); write_error != "" {
+			append(&result.errors, fmt.aprintf("%s: %s", filepath.base(model_file), write_error))
+			return
+		}
 	}
 	result.lods += 1
 	append(&result.done, fmt.aprintf("Made %s%s%s for %s", levels ? fmt.tprintf("%d levels of detail", len(built.levels)) : "", levels && options.collision.mode != .None ? " and " : "", options.collision.mode != .None ? fmt.tprintf("%d collision shapes", len(built.shapes)) : "", filepath.base(model_file)))
@@ -902,7 +1019,7 @@ asset_check_undo :: proc(s: Services, path: string) -> (result: Asset_Undo_Resul
 	entries, _ := s.files.list_directory(folder, context.temp_allocator)
 	names := make([dynamic]string, context.temp_allocator)
 	for e in entries {
-		if e.kind == .Directory && !strings.has_suffix(e.name, ".undone") {
+		if e.kind == .Directory && !e.link && !strings.has_suffix(e.name, ".undone") && s.files.kind(join({folder, e.name, JOURNAL_FILE}, context.temp_allocator)) == .File {
 			append(&names, e.name)
 		}
 	}
@@ -913,35 +1030,63 @@ asset_check_undo :: proc(s: Services, path: string) -> (result: Asset_Undo_Resul
 	run := join({folder, names[len(names) - 1]})
 	result.journal = run
 	result.errors = make([dynamic]string)
-	data, ok := s.files.read_file(join({run, JOURNAL_FILE}, context.temp_allocator), context.temp_allocator)
+	journal := join({run, JOURNAL_FILE}, context.temp_allocator)
+	if !journal_path_ok(s, filepath.dir(sbproj), journal) || !journal_path_ok(s, filepath.dir(sbproj), join({run, "journal.tmp"}, context.temp_allocator)) {
+		return result, fmt.aprintf("invalid asset check journal path %s", journal)
+	}
+	data, ok := s.files.read_file(journal, context.temp_allocator)
 	if !ok {
 		return result, fmt.aprintf("%s has no journal", run)
 	}
-	lines := strings.split_lines(strings.trim_space(string(data)), context.temp_allocator)
-	#reverse for line in lines {
+	project := filepath.dir(sbproj)
+	lines := strings.split_lines(strings.trim_right(string(data), "\r\n"), context.temp_allocator)
+	#reverse for line, i in lines {
 		fields := strings.split(line, "\t", context.temp_allocator)
-		switch {
-		case len(fields) == 3 && fields[0] == "edit":
-			if (s.files.kind(fields[1]) == .Missing || s.files.remove_all(fields[1])) && s.files.rename(fields[2], fields[1]) {
-				result.restored += 1
-			} else {
-				append(&result.errors, fmt.aprintf("cannot restore %s from %s", fields[1], fields[2]))
-			}
-		case len(fields) == 3 && fields[0] == "move":
-			if s.files.make_directory(filepath.dir(fields[1])) && s.files.rename(fields[2], fields[1]) {
-				result.restored += 1
-			} else {
-				append(&result.errors, fmt.aprintf("cannot move %s back to %s", fields[2], fields[1]))
-			}
-		case len(fields) == 2 && fields[0] == "create":
-			if s.files.kind(fields[1]) == .Missing || s.files.remove_all(fields[1]) {
-				result.restored += 1
-			} else {
-				append(&result.errors, fmt.aprintf("cannot remove %s", fields[1]))
+		created := len(fields) == 2 && fields[0] == "create"
+		moved := len(fields) == 3 && fields[0] == "move"
+		edited := len(fields) == 3 && fields[0] == "edit"
+		if !created && !moved && !edited || !journal_path_ok(s, project, fields[1]) || strings.has_prefix(forward(fields[1]), strings.concatenate({forward(folder), "/"}, context.temp_allocator)) {
+			append(&result.errors, fmt.aprintf("invalid asset check journal row %d in %s", i + 1, run))
+			break
+		}
+		file := fields[1]
+		if !created {
+			backup_root := join({run, moved ? "quarantine" : "backup"}, context.temp_allocator)
+			if !journal_path_ok(s, project, fields[2]) || !journal_path_ok(s, backup_root, fields[2]) || s.files.kind(fields[2]) != .File {
+				append(&result.errors, fmt.aprintf("cannot restore %s: missing or invalid backup %s", file, fields[2]))
+				break
 			}
 		}
+		// Never recursively delete a path, or overwrite a file restored by
+		// the user. Keep later edits in the run alongside its journal.
+		saved := ""
+		if s.files.kind(file) != .Missing {
+			if moved {
+				append(&result.errors, fmt.aprintf("cannot put %s back: another file is there", file))
+				break
+			}
+			saved = join({run, "replaced", fmt.tprintf("%d-%s", i, filepath.base(file))}, context.temp_allocator)
+			if !journal_path_ok(s, project, saved) || s.files.kind(saved) != .Missing || !s.files.make_directory(filepath.dir(saved)) || !s.files.rename(file, saved) {
+				append(&result.errors, fmt.aprintf("cannot set aside %s for undo", file))
+				break
+			}
+		}
+		if !created && (!s.files.make_directory(filepath.dir(file)) || !s.files.rename(fields[2], file)) {
+			if saved != "" {
+				_ = s.files.rename(saved, file)
+			}
+			append(&result.errors, fmt.aprintf("cannot restore %s from %s", file, fields[2]))
+			break
+		}
+		result.restored += 1
 	}
-	_ = s.files.rename(run, strings.concatenate({run, ".undone"}, context.temp_allocator))
+	if len(result.errors) > 0 {
+		if result.restored > 0 && !journal_save(s, run, lines[:len(lines) - result.restored]) {
+			append(&result.errors, fmt.aprintf("cannot update the remaining changes in %s", run))
+		}
+	} else if !s.files.rename(run, strings.concatenate({run, ".undone"}, context.temp_allocator)) {
+		append(&result.errors, fmt.aprintf("cannot mark %s undone", run))
+	}
 	return result, ""
 }
 
@@ -1033,5 +1178,5 @@ preview_of_source :: proc(source: Retarget_Source, allocator: runtime.Allocator)
 		material_image[i] = m.texture
 		material_color[i] = m.base_color
 	}
-	return {meshes = source.meshes, images = source.images, material_image = material_image, material_color = material_color, up = .Z}
+	return {meshes = source.meshes, images = source.images, material_image = material_image, material_color = material_color, up = source.skeleton.up_axis}
 }

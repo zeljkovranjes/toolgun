@@ -18,10 +18,16 @@ engine_command :: proc(s: usecases.Services, args: []string) -> int {
 		return usage_error(error)
 	}
 	_, choose := parsed.flags["choose"]
+	_, use := parsed.flags["use"]
+	_, explicit := parsed.flags["engine"]
+	if choose && (use || explicit) || use && explicit {
+		return usage_error("choose just one of --choose, --use or --engine")
+	}
 	engine: domain.Engine
 	lookup: usecases.Engine_Lookup
 	found: bool
-	if folder, use := parsed.flags["use"]; use {
+	if use {
+		folder := parsed.flags["use"]
 		use_error: string
 		engine, use_error, found = usecases.use_engine(s, folder, context.temp_allocator)
 		if !found {
@@ -63,7 +69,7 @@ engine_command :: proc(s: usecases.Services, args: []string) -> int {
 // look nor ask again. Without a terminal the first is used. A search's only
 // result is saved too, so the disk is searched once. With no install, prints
 // every place looked (unless report_missing is off) and returns false.
-resolve_engine :: proc(s: usecases.Services, explicit: string, choose := false, interactive := true, report_missing := true) -> (engine: domain.Engine, lookup: usecases.Engine_Lookup, found: bool) {
+resolve_engine :: proc(s: usecases.Services, explicit: string, choose := false, interactive := true, report_missing := true, persist := true) -> (engine: domain.Engine, lookup: usecases.Engine_Lookup, found: bool) {
 	lookup = usecases.find_engines(s, explicit, !choose, true, nil, context.temp_allocator)
 	installs := lookup.installs
 
@@ -78,7 +84,7 @@ resolve_engine :: proc(s: usecases.Services, explicit: string, choose := false, 
 		return {}, lookup, false
 	case 1:
 		engine = installs[0]
-		if explicit == "" && (lookup.searched || choose) {
+		if persist && explicit == "" && (lookup.searched || choose) {
 			remember(s, engine)
 		}
 		return engine, lookup, true
@@ -100,7 +106,9 @@ resolve_engine :: proc(s: usecases.Services, explicit: string, choose := false, 
 		return {}, lookup, false
 	}
 	engine = installs[choice - 1]
-	remember(s, engine)
+	if persist {
+		remember(s, engine)
+	}
 	return engine, lookup, true
 }
 

@@ -182,7 +182,8 @@ material_convert_command :: proc(s: usecases.Services, args: []string) -> int {
 	}
 	fmt.println()
 	verb := request.dry_run ? "Would write" : "Wrote"
-	fmt.printfln("%s %d materials and %d textures (%d copied as they were, %d converted) to %s.", verb, len(result.batch.plans), result.copied + result.encoded, result.copied, result.encoded, result.folder)
+	materials := len(result.files) - result.copied - result.encoded - 2 * len(result.models)
+	fmt.printfln("%s %d materials and %d textures (%d copied as they were, %d converted) to %s.", verb, materials, result.copied + result.encoded, result.copied, result.encoded, result.folder)
 	if len(result.models) > 0 {
 		fmt.printfln("%s %d models with their materials remapped:", verb, len(result.models))
 		for m in result.models {
@@ -211,10 +212,12 @@ material_normals_command :: proc(s: usecases.Services, args: []string) -> int {
 	mat.init_tables()
 	rows := make([dynamic][]string, context.temp_allocator)
 	append(&rows, presenters.row("Image", "Green points", "Confidence"))
+	status := EXIT_OK
 	for path in parsed.positional {
 		data, read := s.files.read_file(path, context.temp_allocator)
 		if !read {
 			append(&rows, presenters.row(path, "cannot read", "-"))
+			status = EXIT_FAILURE
 			continue
 		}
 		img, decoded := texture.decode(data, path, max(int), context.temp_allocator)
@@ -223,6 +226,7 @@ material_normals_command :: proc(s: usecases.Services, args: []string) -> int {
 		}
 		if !decoded {
 			append(&rows, presenters.row(path, "cannot decode", "-"))
+			status = EXIT_FAILURE
 			continue
 		}
 		convention, confidence := mat.detect_normal_convention(img)
@@ -230,5 +234,5 @@ material_normals_command :: proc(s: usecases.Services, args: []string) -> int {
 		append(&rows, presenters.row(path, direction, fmt.tprintf("%.3f", confidence)))
 	}
 	fmt.print(presenters.format_table(rows[:]))
-	return EXIT_OK
+	return status
 }

@@ -30,6 +30,7 @@ Glyph_Draw :: struct {
 // A custom element's drawing, behind its customData pointer.
 Custom_Draw :: union {
 	Glyph_Draw,
+	Fold_Draw,
 	Rail_Draw,
 	Preview_Draw,
 	Duo_Draw,
@@ -54,6 +55,15 @@ render :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
 	for i in 0 ..< commands.length {
 		command := clay.RenderCommandArray_Get(commands, i)
 		box := command.boundingBox
+		// Keep the scissor stack balanced even through a completely clipped
+		// subtree. In particular, do not rasterise invisible custom previews.
+		if len(clips) > 0 && command.commandType != .ScissorStart && command.commandType != .ScissorEnd {
+			c := clips[len(clips) - 1]
+			if c.w == 0 || c.h == 0 || box.x >= f32(c.x + c.w) || box.y >= f32(c.y + c.h) ||
+			   box.x + box.width <= f32(c.x) || box.y + box.height <= f32(c.y) {
+				continue
+			}
+		}
 		switch command.commandType {
 		case .Rectangle:
 			data := command.renderData.rectangle
@@ -64,7 +74,10 @@ render :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
 		case .Text:
 			draw_text(box, command.renderData.text)
 		case .ScissorStart:
-			rect := sdl.Rect{i32(box.x), i32(box.y), i32(math.ceil(box.width)), i32(math.ceil(box.height))}
+			// Snap both edges, not the size: adjacent panels then share exactly
+			// one boundary even at fractional scale or negative scroll offsets.
+			x, y := math.round(box.x), math.round(box.y)
+			rect := sdl.Rect{i32(x), i32(y), i32(math.round(box.x + box.width) - x), i32(math.round(box.y + box.height) - y)}
 			if len(clips) > 0 {
 				// A region scrolled wholly out of its parent clips to nothing:
 				// SDL turns clipping off for the negative size an empty
@@ -90,6 +103,8 @@ render :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
 				switch d in draw^ {
 				case Glyph_Draw:
 					draw_glyph(box, d.glyph, d.color)
+				case Fold_Draw:
+					draw_fold(box, d)
 				case Rail_Draw:
 					draw_rail_icon(box, d)
 				case Preview_Draw:
@@ -129,43 +144,73 @@ fill_rounded :: proc(box: clay.BoundingBox, color: clay.Color, radius: f32) {
 		_ = sdl.RenderFillRect(ui.renderer, &rect)
 		return
 	}
-	outline := rounded_outline(box, radius, 0)
-	fan(outline, {box.x + box.width / 2, box.y + box.height / 2}, to_fcolor(color))
+	round_mesh(box, radius, 0, to_fcolor(color))
 }
 
-// The points round a rounded rectangle, inset by inset, clockwise from the top
-// left corner.
+// Constant quarter-circle samples and connectivity. A fill uses two perimeter
+// rings and a centre fan. Outlines use three rings (four for a thick stroke).
+// One device pixel of coverage across the edge softens the corners but leaves
+// pixel-aligned straight edges crisp, independent of display scale.
 @(private = "file")
-rounded_outline :: proc(box: clay.BoundingBox, radius, inset: f32) -> []sdl.FPoint {
-	SEGMENTS :: 6
-	r := max(0, min(radius - inset, (box.width - inset * 2) / 2, (box.height - inset * 2) / 2))
-	x0, y0 := box.x + inset, box.y + inset
-	x1, y1 := box.x + box.width - inset, box.y + box.height - inset
-	centres := [4][2]f32{{x0 + r, y0 + r}, {x1 - r, y0 + r}, {x1 - r, y1 - r}, {x0 + r, y1 - r}}
-	points := make([dynamic]sdl.FPoint, 0, 4 * (SEGMENTS + 1), context.temp_allocator)
-	for centre, corner in centres {
-		start := math.PI + f32(corner) * math.PI / 2
-		for step in 0 ..= SEGMENTS {
-			angle := start + f32(step) * (math.PI / 2) / SEGMENTS
-			append(&points, sdl.FPoint{centre.x + math.cos(angle) * r, centre.y + math.sin(angle) * r})
+QUARTER :: [?][2]f32{{1, 0}, {0.92388, 0.38268}, {0.70711, 0.70711}, {0.38268, 0.92388}, {0, 1}}
+@(private = "file")
+RING_POINTS :: 4 * len(QUARTER)
+
+@(private = "file")
+round_mesh :: proc(box: clay.BoundingBox, radius, width: f32, color: sdl.FColor) {
+	if box.width <= 0 || box.height <= 0 {
+		return
+	}
+	@(static) stroke_indices: [RING_POINTS * 18]i32
+	@(static) fill_indices: [RING_POINTS * 9]i32
+	if fill_indices[1] == 0 {
+		for band in 0 ..< 3 {
+			for i in 0 ..< RING_POINTS {
+				a := i32(band * RING_POINTS + i)
+				b := i32(band * RING_POINTS + (i + 1) % RING_POINTS)
+				j := (band * RING_POINTS + i) * 6
+				stroke_indices[j], stroke_indices[j+1], stroke_indices[j+2] = a, b, a + RING_POINTS
+				stroke_indices[j+3], stroke_indices[j+4], stroke_indices[j+5] = b, b + RING_POINTS, a + RING_POINTS
+				if band == 1 {
+					k := RING_POINTS * 6 + 3 * i
+					fill_indices[k], fill_indices[k+1], fill_indices[k+2] = a, b, 2 * RING_POINTS
+				}
+			}
+		}
+		copy(fill_indices[:RING_POINTS * 6], stroke_indices[:RING_POINTS * 6])
+	}
+
+	half := min(box.width, box.height) / 2
+	r := min(half, radius)
+	fill := width == 0 || width >= half
+	rings := fill ? 2 : width == 1 ? 3 : 4
+	insets := [4]f32{-0.5, 0.5, width == 1 ? 1.5 : width - 0.5, width + 0.5}
+	vertices: [RING_POINTS * 4]sdl.Vertex = ---
+	for j in 0 ..< rings {
+		inset := min(insets[j], half)
+		corner := max(r, inset)
+		x0, x1 := box.x + corner, box.x + box.width - corner
+		y0, y1 := box.y + corner, box.y + box.height - corner
+		centres := [4][2]f32{{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}}
+		ink := color
+		if j == 0 || !fill && j == rings - 1 {
+			ink.a = 0
+		}
+		for q, i in QUARTER {
+			v := q * (corner - inset)
+			directions := [4][2]f32{{-v.x, -v.y}, {v.y, -v.x}, v, {-v.y, v.x}}
+			for centre, side in centres {
+				p := centre + directions[side]
+				vertices[j * RING_POINTS + side * len(QUARTER) + i] = {{p.x, p.y}, ink, {}}
+			}
 		}
 	}
-	return points[:]
-}
-
-@(private = "file")
-fan :: proc(points: []sdl.FPoint, centre: sdl.FPoint, color: sdl.FColor) {
-	vertices := make([dynamic]sdl.Vertex, 0, len(points) + 1, context.temp_allocator)
-	indices := make([dynamic]i32, 0, len(points) * 3, context.temp_allocator)
-	append(&vertices, sdl.Vertex{centre, color, {}})
-	for p in points {
-		append(&vertices, sdl.Vertex{p, color, {}})
+	if fill {
+		vertices[2 * RING_POINTS] = {{box.x + box.width / 2, box.y + box.height / 2}, color, {}}
+		_ = sdl.RenderGeometry(ui.renderer, nil, &vertices[0], 2 * RING_POINTS + 1, &fill_indices[0], len(fill_indices))
+	} else {
+		_ = sdl.RenderGeometry(ui.renderer, nil, &vertices[0], i32(rings * RING_POINTS), &stroke_indices[0], i32((rings - 1) * RING_POINTS * 6))
 	}
-	n := i32(len(points))
-	for i in 0 ..< n {
-		append(&indices, 0, 1 + i, 1 + (i + 1) % n)
-	}
-	_ = sdl.RenderGeometry(ui.renderer, nil, raw_data(vertices), i32(len(vertices)), raw_data(indices), i32(len(indices)))
 }
 
 @(private = "file")
@@ -187,20 +232,37 @@ draw_border :: proc(box: clay.BoundingBox, data: clay.BorderRenderData) {
 		}
 		return
 	}
-	outer := rounded_outline(box, radius, 0)
-	inner := rounded_outline(box, radius, f32(w.left))
-	color := to_fcolor(data.color)
-	vertices := make([dynamic]sdl.Vertex, 0, len(outer) * 2, context.temp_allocator)
-	indices := make([dynamic]i32, 0, len(outer) * 6, context.temp_allocator)
-	for i in 0 ..< len(outer) {
-		append(&vertices, sdl.Vertex{outer[i], color, {}}, sdl.Vertex{inner[i], color, {}})
+	if w.left > 0 {
+		round_mesh(box, radius, f32(w.left), to_fcolor(data.color))
 	}
-	n := i32(len(outer))
-	for i in 0 ..< n {
-		a, b := i * 2, ((i + 1) % n) * 2
-		append(&indices, a, b, a + 1, b, b + 1, a + 1)
+}
+
+@(private = "file")
+draw_fold :: proc(box: clay.BoundingBox, d: Fold_Draw) {
+	angle := d.amount * math.PI / 2
+	dir := [2]f32{math.cos(angle), math.sin(angle)}
+	side := [2]f32{-dir.y, dir.x}
+	c := [2]f32{box.x + box.width / 2, box.y + box.height / 2}
+	r := box.width * 0.34
+	tip := c + dir * r
+	base := c - dir * (r * 0.6)
+	a, b := base + side * r, base - side * r
+	ink := to_fcolor(d.color)
+	vertices := [3]sdl.Vertex{{{tip.x, tip.y}, ink, {}}, {{a.x, a.y}, ink, {}}, {{b.x, b.y}, ink, {}}}
+	_ = sdl.RenderGeometry(ui.renderer, nil, &vertices[0], 3, nil, 0)
+}
+
+@(private = "file")
+fan :: proc(points: []sdl.FPoint, centre: sdl.FPoint, color: sdl.FColor) {
+	vertices: [25]sdl.Vertex = ---
+	indices: [24 * 3]i32 = ---
+	vertices[0] = {centre, color, {}}
+	n := i32(len(points))
+	for p, i in points {
+		vertices[i + 1] = {p, color, {}}
+		indices[i*3], indices[i*3+1], indices[i*3+2] = 0, i32(i) + 1, 1 + (i32(i) + 1) % n
 	}
-	_ = sdl.RenderGeometry(ui.renderer, nil, raw_data(vertices), i32(len(vertices)), raw_data(indices), i32(len(indices)))
+	_ = sdl.RenderGeometry(ui.renderer, nil, &vertices[0], n + 1, &indices[0], n * 3)
 }
 
 // Error: a cross in an octagon. Warning: an exclamation mark in a triangle.
@@ -213,10 +275,10 @@ draw_glyph :: proc(box: clay.BoundingBox, glyph: Glyph, color: clay.Color) {
 	mark := to_fcolor(ui.theme.background)
 	stroke := max(1, math.round(r * 0.28))
 
-	polygon :: proc(c: sdl.FPoint, r: f32, sides: int, rotation: f32) -> []sdl.FPoint {
-		points := make([]sdl.FPoint, sides, context.temp_allocator)
-		for i in 0 ..< sides {
-			angle := rotation + f32(i) * 2 * math.PI / f32(sides)
+	points: [24]sdl.FPoint = ---
+	polygon :: proc(c: sdl.FPoint, r: f32, points: []sdl.FPoint, rotation: f32) -> []sdl.FPoint {
+		for i in 0 ..< len(points) {
+			angle := rotation + f32(i) * 2 * math.PI / f32(len(points))
 			points[i] = {c.x + math.cos(angle) * r, c.y + math.sin(angle) * r}
 		}
 		return points
@@ -225,7 +287,7 @@ draw_glyph :: proc(box: clay.BoundingBox, glyph: Glyph, color: clay.Color) {
 	switch glyph {
 	case .None:
 	case .Error:
-		fan(polygon(c, r, 8, math.PI / 8), c, fill)
+		fan(polygon(c, r, points[:8], math.PI / 8), c, fill)
 		d := r * 0.42
 		line({c.x - d, c.y - d}, {c.x + d, c.y + d}, stroke, mark)
 		line({c.x - d, c.y + d}, {c.x + d, c.y - d}, stroke, mark)
@@ -237,7 +299,7 @@ draw_glyph :: proc(box: clay.BoundingBox, glyph: Glyph, color: clay.Color) {
 		line({c.x, c.y - r * 0.35}, {c.x, c.y + r * 0.25}, stroke, mark)
 		line({c.x, c.y + r * 0.48}, {c.x, c.y + r * 0.6}, stroke, mark)
 	case .Success:
-		fan(polygon(c, r, 24, 0), c, fill)
+		fan(polygon(c, r, points[:], 0), c, fill)
 		line({c.x - r * 0.45, c.y}, {c.x - r * 0.1, c.y + r * 0.35}, stroke, mark)
 		line({c.x - r * 0.1, c.y + r * 0.35}, {c.x + r * 0.5, c.y - r * 0.35}, stroke, mark)
 	case .Info:

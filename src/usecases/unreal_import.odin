@@ -64,6 +64,7 @@ Unreal_Model_Job :: struct {
 	asset: string,
 	// Animation sequences it plays (package paths).
 	anims: [dynamic]string,
+	written: bool,
 	error: string,
 }
 
@@ -101,28 +102,7 @@ Unreal_Import :: struct {
 // The destination folder: <Assets>/unreal/<source>, or the folder given when
 // it is inside a project's Assets.
 unreal_destination :: proc(s: Services, src: ^Unreal_Source, to: string, allocator := context.allocator) -> (folder, asset_folder: string, error: string) {
-	context.allocator = allocator
-	if to == "" {
-		return "", "", "Choose where to import: an s&box project, or a folder in its Assets"
-	}
-	target := s.files.absolute_path(to, context.allocator)
-	if strings.has_suffix(target, ".sbproj") || s.files.kind(target) == .Directory && len(project_files(s, target)) == 1 {
-		project := strings.has_suffix(target, ".sbproj") ? filepath.dir(target) : target
-		slug := unreal_slug(src.name, context.temp_allocator)
-		asset_folder = strings.concatenate({"unreal/", slug})
-		folder = join({project, "Assets", "unreal", slug})
-		return
-	}
-	assets := rig_export_assets_root(s, target, context.allocator)
-	if assets == "" {
-		return "", "", fmt.aprintf("%s is not inside an s&box project (no .sbproj in it or a folder above it)", to)
-	}
-	rel, err := filepath.rel(assets, target, context.temp_allocator)
-	if err != nil || strings.has_prefix(rel, "..") {
-		return "", "", fmt.aprintf("%s is not inside the project's Assets folder (%s)", to, assets)
-	}
-	asset_folder = rel == "." ? "" : unity_slashes(rel)
-	folder = target
+	folder, asset_folder, _, error = importer_destination(s, to, "unreal", unreal_slug(src.name, context.temp_allocator), allocator)
 	return
 }
 
@@ -210,6 +190,15 @@ unreal_import :: proc(s: Services, src: ^Unreal_Source, request: Unreal_Import_R
 		},
 	}
 	if run_error := unreal_run(s, command[:], reader, progress); run_error != "" {
+		// When every asset failed the helper exits nonzero, but its JSON
+		// lines still say which asset failed and why.
+		if !progress_cancelled(progress) {
+			for path in chosen {
+				if r, ok := im.written[path]; ok && r.error != "" {
+					return result, fmt.aprintf("%s: %s (%s)", path, r.error, run_error)
+				}
+			}
+		}
 		return result, run_error
 	}
 	append(&result.timings, Unity_Timing{"reading (helper)", time.duration_seconds(time.tick_since(stage))})
@@ -224,6 +213,9 @@ unreal_import :: proc(s: Services, src: ^Unreal_Source, request: Unreal_Import_R
 		}
 	}
 	for _, r in im.written {
+		if !r.asked && r.error != "" {
+			append(&result.notes, fmt.aprintf("%s: dependency could not be read: %s", r.path, r.error))
+		}
 		for w in r.warnings {
 			append(&result.notes, fmt.aprintf("%s: %s", r.path, w))
 		}
@@ -293,9 +285,18 @@ unreal_import :: proc(s: Services, src: ^Unreal_Source, request: Unreal_Import_R
 	append(&result.timings, Unity_Timing{"models", time.duration_seconds(time.tick_since(stage))})
 
 	stage = time.tick_now()
+	if progress_cancelled(progress) {
+		return result, "Cancelled"
+	}
 	unreal_write_levels(&im)
 	append(&result.timings, Unity_Timing{"levels", time.duration_seconds(time.tick_since(stage))})
 
+	if progress_cancelled(progress) {
+		return result, "Cancelled"
+	}
+	if len(result.files) == 0 && len(result.errors) == 0 {
+		append(&result.errors, "No Unreal assets could be converted")
+	}
 	unreal_write_report(&im)
 	result.seconds = time.duration_seconds(time.tick_since(start))
 	return result, ""
@@ -357,6 +358,13 @@ unreal_write_out :: proc(im: ^Unreal_Import, path: string, data: []byte) -> bool
 unreal_note :: proc(im: ^Unreal_Import, format: string, args: ..any) {
 	sync.mutex_lock(&im.lock)
 	append(&im.result.notes, fmt.aprintf(format, ..args, allocator = im.allocator))
+	sync.mutex_unlock(&im.lock)
+}
+
+@(private)
+unreal_error :: proc(im: ^Unreal_Import, format: string, args: ..any) {
+	sync.mutex_lock(&im.lock)
+	append(&im.result.errors, fmt.aprintf(format, ..args, allocator = im.allocator))
 	sync.mutex_unlock(&im.lock)
 }
 
@@ -505,6 +513,10 @@ unreal_convert_materials :: proc(im: ^Unreal_Import, progress: ^Progress) {
 	for &b, i in work.builds {
 		built[i] = -1
 		if !b.ok {
+			path := strings.trim_prefix(im.material_keys[i], "tex:")
+			if im.written[path].asked {
+				append(&im.result.errors, fmt.aprintf("%s: no readable material or texture was exported", path))
+			}
 			continue
 		}
 		for k, v in b.embedded {
@@ -535,7 +547,7 @@ unreal_convert_materials :: proc(im: ^Unreal_Import, progress: ^Progress) {
 	for f in converted.files {
 		append(&im.result.files, f)
 		switch strings.to_lower(filepath.ext(f), context.temp_allocator) {
-		case ".vmat":
+		case ".vmat", ".tmat", ".decal":
 			im.result.materials += 1
 		case:
 			im.result.textures += 1
@@ -551,6 +563,23 @@ unreal_convert_materials :: proc(im: ^Unreal_Import, progress: ^Progress) {
 	}
 }
 
+// The helper's export folder survives across imports. Read dependencies
+// only when this invocation actually exported the corresponding file.
+@(private)
+unreal_exported :: proc(im: ^Unreal_Import, path, ext: string) -> bool {
+	r, ok := im.written[path]
+	if !ok || r.error != "" {
+		return false
+	}
+	rel := strings.trim_prefix(path, "/")
+	for file in r.files {
+		if len(file) == len(rel) + len(ext) && strings.has_prefix(file, rel) && strings.has_suffix(file, ext) {
+			return true
+		}
+	}
+	return false
+}
+
 // A material's .mat.json read, with its parents up to the base material, in
 // context.allocator: what is built from it may keep its strings.
 @(private)
@@ -558,6 +587,9 @@ unreal_material_chain :: proc(im: ^Unreal_Import, path: string) -> (chain: [dyna
 	chain = make([dynamic]^unreal.Material_Export)
 	at := path
 	for _ in 0 ..< 16 {
+		if !unreal_exported(im, at, ".mat.json") {
+			break
+		}
 		data, ok := im.s.files.read_file(unreal_export_file(im, at, ".mat.json"), context.allocator)
 		if !ok {
 			break
@@ -649,6 +681,9 @@ unreal_build_material :: proc(im: ^Unreal_Import, key: string, embedded: ^map[st
 				l := (^Loader)(data)
 				if g, ok := l.functions[path]; ok {
 					return g
+				}
+				if !unreal_exported(l.im, path, ".mat.json") {
+					return nil
 				}
 				bytes, read := l.im.s.files.read_file(unreal_export_file(l.im, path, ".mat.json"), context.temp_allocator)
 				if !read {
@@ -744,7 +779,7 @@ unreal_merged_material :: proc(chain: []^unreal.Material_Export) -> unreal.Mater
 // The PNG the helper wrote for a texture, "" when it wrote none.
 @(private)
 unreal_texture_png :: proc(im: ^Unreal_Import, path: string) -> string {
-	if path == "" {
+	if !unreal_exported(im, path, ".png") {
 		return ""
 	}
 	file := unreal_export_file(im, path, ".png")
@@ -777,7 +812,7 @@ unreal_write_models :: proc(im: ^Unreal_Import) {
 			sync.mutex_lock(&im.lock)
 			append(&im.result.errors, fmt.aprintf("%s: %s", job.path, job.error, allocator = im.allocator))
 			sync.mutex_unlock(&im.lock)
-		} else {
+		} else if job.written {
 			sync.atomic_add(&im.result.models, 1)
 		}
 		if worker != 0 {
@@ -938,21 +973,25 @@ unreal_write_model :: proc(im: ^Unreal_Import, job: ^Unreal_Model_Job) {
 	entries := make([dynamic]vmdl.Anim_Entry, context.temp_allocator)
 	for path in job.anims {
 		if !levels.skinned {
-			unreal_note(im, "%s: %s is not a skeletal mesh; the animation is left out", path, job.path)
+			unreal_error(im, "%s: %s is not a skeletal mesh; the animation is left out", path, job.path)
 			continue
 		}
 		json_data, read := im.s.files.read_file(unreal_export_file(im, path, ".anim.json"), context.temp_allocator)
 		anim_bin, read_bin := im.s.files.read_file(unreal_export_file(im, path, ".anim.bin"), context.temp_allocator)
 		if !read || !read_bin {
-			unreal_note(im, "%s: the reader wrote no animation", path)
+			unreal_error(im, "%s: the reader wrote no animation", path)
 			continue
 		}
 		a, anim_error := unreal.read_anim(json_data, anim_bin, context.temp_allocator)
 		if anim_error != "" {
-			unreal_note(im, "%s: %s", path, anim_error)
+			unreal_error(im, "%s: %s", path, anim_error)
 			continue
 		}
 		clip, matched := ue.convert_anim(&a, levels.skeleton, context.temp_allocator)
+		if matched == 0 {
+			unreal_error(im, "%s: none of the animation's bones match %s", path, job.path)
+			continue
+		}
 		if matched * 2 < len(levels.skeleton.bones) {
 			unreal_note(im, "%s: only %d of the model's %d bones are in the animation", path, matched, len(levels.skeleton.bones))
 		}
@@ -969,7 +1008,7 @@ unreal_write_model :: proc(im: ^Unreal_Import, job: ^Unreal_Model_Job) {
 	}
 	out.animations = entries[:]
 	text := vmdl.write_imported_model(out, context.temp_allocator)
-	unreal_write_out(im, unreal_asset_file(im, strings.concatenate({job.asset, ".vmdl"}, context.temp_allocator)), transmute([]byte)text)
+	job.written = unreal_write_out(im, unreal_asset_file(im, strings.concatenate({job.asset, ".vmdl"}, context.temp_allocator)), transmute([]byte)text)
 }
 
 // Levels for a mesh Unreal keeps as one: its reduction settings' shares, or

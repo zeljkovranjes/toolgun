@@ -2,6 +2,7 @@ package usecases
 
 import "base:runtime"
 import "core:fmt"
+import "core:mem/virtual"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
@@ -107,6 +108,7 @@ Unity_Import :: struct {
 	// Humanoid clips to retarget onto the models written.
 	links:        [dynamic]Humanoid_Link,
 	job_of:       map[string]int,
+	job_assets:   map[string]bool,
 	// The asset being converted, for the report.
 	current:      string,
 	// The clip files (.anim) chosen by id: their humanoid clips also go onto
@@ -126,17 +128,31 @@ Unity_Import :: struct {
 // The destination folder for a source: <Assets>/unity/<source>, or the
 // folder given when it is inside a project's Assets.
 unity_destination :: proc(s: Services, src: ^Unity_Source, to: string, allocator := context.allocator) -> (folder, asset_folder, assets: string, error: string) {
+	return importer_destination(s, to, "unity", ui.safe_name(src.name, context.temp_allocator), allocator)
+}
+
+// Project files must exist; a new subfolder inside Assets need not.
+@(private)
+importer_destination :: proc(s: Services, to, engine, source: string, allocator: runtime.Allocator) -> (folder, asset_folder, assets: string, error: string) {
 	context.allocator = allocator
 	if to == "" {
 		return "", "", "", "Choose where to import: an s&box project, or a folder in its Assets"
 	}
 	target := s.files.absolute_path(to, context.allocator)
-	if strings.has_suffix(target, ".sbproj") || s.files.kind(target) == .Directory && len(project_files(s, target)) == 1 {
-		project := strings.has_suffix(target, ".sbproj") ? filepath.dir(target) : target
+	kind := s.files.kind(target)
+	project_file := strings.has_suffix(target, ".sbproj")
+	if project_file && kind != .File {
+		return "", "", "", fmt.aprintf("%s is not an existing s&box project file", to)
+	}
+	if project_file || kind == .Directory && len(project_files(s, target)) == 1 {
+		project := project_file ? filepath.dir(target) : target
 		assets = join({project, "Assets"})
-		asset_folder = strings.concatenate({"unity/", ui.safe_name(src.name, context.temp_allocator)})
-		folder = join({assets, "unity", ui.safe_name(src.name, context.temp_allocator)})
+		asset_folder = strings.concatenate({engine, "/", source})
+		folder = join({assets, engine, source})
 		return
+	}
+	if kind != .Directory && kind != .Missing {
+		return "", "", "", fmt.aprintf("%s is not a folder or an s&box project", to)
 	}
 	assets = rig_export_assets_root(s, target, context.allocator)
 	if assets == "" {
@@ -146,7 +162,7 @@ unity_destination :: proc(s: Services, src: ^Unity_Source, to: string, allocator
 	if err != nil || strings.has_prefix(rel, "..") {
 		return "", "", "", fmt.aprintf("%s is not inside the project's Assets folder (%s)", to, assets)
 	}
-	asset_folder = rel == "." ? "" : unity_slashes(rel)
+	asset_folder = rel == "." ? "" : strings.clone(unity_slashes(rel))
 	folder = target
 	return
 }
@@ -172,13 +188,14 @@ unity_import :: proc(s: Services, src: ^Unity_Source, request: Unity_Import_Requ
 		result       = &result,
 		folder       = folder,
 		asset_folder = asset_folder,
-		assets_root  = join({src.root, "Assets"}),
+		assets_root  = unity_assets_root(s, src),
 		yaml         = make(map[string]^uf.Yaml_File, 64),
 		fbx          = make(map[string]^Unity_Fbx, 64),
 		material_keys = make([dynamic]string),
 		material_of  = make(map[string]int, 64),
 		jobs         = make([dynamic]Model_Job),
 		job_of       = make(map[string]int, 64),
+		job_assets   = make(map[string]bool, 64),
 		terrains     = make([dynamic]Unity_Terrain_Job),
 		terrain_of   = make(map[string]int, 4),
 		terrain_layers = make(map[string]uf.Terrain_Layer, 8),
@@ -266,6 +283,9 @@ unity_import :: proc(s: Services, src: ^Unity_Source, request: Unity_Import_Requ
 	convert_materials(&im, progress)
 	append(&result.timings, Unity_Timing{"materials", time.duration_seconds(time.tick_since(stage))})
 	stage = time.tick_now()
+	if progress_cancelled(progress) {
+		return result, "Cancelled"
+	}
 	write_terrains(&im)
 	append(&result.timings, Unity_Timing{"terrains", time.duration_seconds(time.tick_since(stage))})
 	if progress_cancelled(progress) {
@@ -276,9 +296,15 @@ unity_import :: proc(s: Services, src: ^Unity_Source, request: Unity_Import_Requ
 	write_model_jobs(&im, progress)
 	append(&result.timings, Unity_Timing{"models", time.duration_seconds(time.tick_since(stage))})
 	stage = time.tick_now()
+	if progress_cancelled(progress) {
+		return result, "Cancelled"
+	}
 	retarget_links(&im)
 	append(&result.timings, Unity_Timing{"humanoid clips", time.duration_seconds(time.tick_since(stage))})
 
+	if len(result.files) == 0 && len(result.errors) == 0 {
+		append(&result.errors, "No Unity assets could be converted. Import animation clips with their prefab, and use FBX for model files.")
+	}
 	write_report(&im)
 	result.seconds = time.duration_seconds(time.tick_since(start))
 	return result, ""
@@ -328,7 +354,7 @@ asset_file :: proc(im: ^Unity_Import, asset: string) -> string {
 write_out :: proc(im: ^Unity_Import, path: string, data: []byte) -> bool {
 	if !im.request.dry_run && !write_bytes(im.s, path, data) {
 		sync.mutex_lock(&im.lock)
-		append(&im.result.errors, fmt.aprintf("cannot write %s", path))
+		append(&im.result.errors, fmt.aprintf("cannot write %s", path, allocator = im.src.allocator))
 		sync.mutex_unlock(&im.lock)
 		return false
 	}
@@ -627,7 +653,7 @@ convert_materials :: proc(im: ^Unity_Import, progress: ^Progress) {
 	for f in converted.files {
 		append(&im.result.files, f)
 		switch strings.to_lower(filepath.ext(f), context.temp_allocator) {
-		case ".vmat":
+		case ".vmat", ".tmat", ".decal":
 			im.result.materials += 1
 		case:
 			im.result.textures += 1
@@ -639,6 +665,9 @@ convert_materials :: proc(im: ^Unity_Import, progress: ^Progress) {
 	for m in session.materials {
 		for nt in m.notes {
 			append(&im.result.notes, fmt.aprintf("%s: %s", m.name, nt))
+		}
+		if m.missing_textures > 0 {
+			append(&im.result.notes, fmt.aprintf("%s: %d textures not found (%s)", m.name, m.missing_textures, strings.join(m.missing_links[:], ", ", context.temp_allocator)))
 		}
 	}
 }
@@ -707,42 +736,58 @@ build_material :: proc(im: ^Unity_Import, key: string, session: ^Material_Sessio
 	}
 	data, read := im.s.files.read_file(path, context.temp_allocator)
 	if !read {
+		append(&im.result.errors, fmt.aprintf("%s cannot be read", path))
 		return
 	}
 	u, error := uf.read_material(string(data), im.src.allocator)
 	if error != "" {
-		append(&im.result.notes, fmt.aprintf("%s: %s", path, error))
+		append(&im.result.errors, fmt.aprintf("%s: %s", path, error))
 		return
 	}
+	m = unity_resolve_material(im.s, im.src, path, u)
+	for t in u.textures {
+		if t.guid != "" && t.guid not_in im.src.guids {
+			m.missing_textures += 1
+			append(&m.missing_links, fmt.aprintf("%s: %s", t.name, t.guid))
+		}
+	}
+	return m, true
+}
+
+// Browser and export must agree on custom shaders, colour space and a
+// normal texture whose importer flips its green channel.
+@(private)
+unity_resolve_material :: proc(s: Services, src: ^Unity_Source, path: string, u: uf.Material) -> mat.Material {
 	shader := uf.builtin_shader_name(u.shader_guid, u.shader_file_id)
 	if shader == "" {
-		if shader_path, has := im.src.guids[u.shader_guid]; has {
-			if text, got := im.s.files.read_file(shader_path, context.temp_allocator); got {
-				shader = strings.clone(uf.shader_name(string(text)), im.src.allocator)
+		if shader_path, has := src.guids[u.shader_guid]; has {
+			if text, got := s.files.read_file(shader_path, context.temp_allocator); got {
+				shader = uf.shader_name(string(text))
 			}
 			if shader == "" {
-				shader = strings.clone(filepath.stem(shader_path), im.src.allocator)
+				shader = filepath.stem(shader_path)
 			}
 		}
 	}
 	Resolve :: struct {
-		im: ^Unity_Import,
+		s:   Services,
+		src: ^Unity_Source,
 	}
-	r := Resolve{im}
-	m = mat.from_unity(u, shader, path, proc(data: rawptr, guid: string) -> mat.Unity_Texture {
+	r := Resolve{s, src}
+	m := mat.from_unity(u, shader, path, proc(data: rawptr, guid: string) -> mat.Unity_Texture {
 		r := (^Resolve)(data)
-		asset, found := r.im.src.guids[guid]
+		asset, found := r.src.guids[guid]
 		if !found || !mat.is_image_file(asset) {
 			return {}
 		}
-		meta_text, _ := r.im.s.files.read_file(strings.concatenate({asset, ".meta"}, context.temp_allocator), context.temp_allocator)
+		meta_text, _ := r.s.files.read_file(strings.concatenate({asset, ".meta"}, context.temp_allocator), context.temp_allocator)
 		t := uf.read_texture_meta(string(meta_text))
 		return {path = asset, normal = t.normal_map, flip = t.flip_green, srgb = t.srgb}
-	}, &r, im.src.gamma)
+	}, &r, src.gamma)
 	if m.name == "" {
 		m.name = filepath.stem(path)
 	}
-	return m, true
+	return m
 }
 
 // A model's texture as Unity finds it: the path the file names, else a file
@@ -946,6 +991,17 @@ run_parallel :: proc(im: ^Unity_Import, count: int, work: proc(im: ^Unity_Import
 	}
 	pool := Pool{im, 0, count, work, progress}
 	worker :: proc(p: ^Pool) {
+		// A single worker runs on the caller's thread; don't free its
+		// arguments or the caller's other temporary storage between jobs.
+		scratch: virtual.Arena
+		if virtual.arena_init_growing(&scratch) != nil {
+			sync.mutex_lock(&p.im.lock)
+			append(&p.im.result.errors, "Out of memory while importing Unity models")
+			sync.mutex_unlock(&p.im.lock)
+			return
+		}
+		defer virtual.arena_destroy(&scratch)
+		context.temp_allocator = virtual.arena_allocator(&scratch)
 		for {
 			if progress_cancelled(p.progress) {
 				return
@@ -955,9 +1011,12 @@ run_parallel :: proc(im: ^Unity_Import, count: int, work: proc(im: ^Unity_Import
 				return
 			}
 			p.work(p.im, i)
-			free_all(context.temp_allocator)
+			virtual.arena_free_all(&scratch)
 			progress_step(p.progress)
 		}
+	}
+	if count == 0 {
+		return
 	}
 	n := import_threads(im, count)
 	if n <= 1 {

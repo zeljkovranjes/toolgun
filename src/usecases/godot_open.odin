@@ -204,6 +204,9 @@ godot_open :: proc(s: Services, path: string, options: Godot_Open_Options = {}, 
 	read_godot_settings(s, &src)
 	stage = time.tick_now()
 	list_godot_assets(s, &src, progress)
+	if progress_cancelled(progress) {
+		return src, "Cancelled"
+	}
 	append(&src.timings, Godot_Timing{"list", time.duration_seconds(time.tick_since(stage))})
 	src.seconds = time.duration_seconds(time.tick_since(start))
 	return src, ""
@@ -237,6 +240,14 @@ unpack_pck :: proc(s: Services, path: string, options: Godot_Open_Options, progr
 	for c in transmute([]byte)stamp {
 		h = (h ~ u64(c)) * 0x100000001b3
 	}
+	key: []byte
+	if options.key != "" {
+		decoded, decode_error := hex.decode(transmute([]byte)strings.trim_space(options.key))
+		if decode_error != nil || len(decoded) != 32 {
+			return "", 0, "", "the key must be 64 hex digits (Godot's script encryption key)"
+		}
+		key = decoded
+	}
 	key_name := gi.safe_name(filepath.base(path), context.temp_allocator)
 	root = join({godot_cache_folder(s, context.temp_allocator), "packs", fmt.tprintf("%s_%08x", key_name, u32(h))})
 	marker := join({root, ".toolgun-unpacked"})
@@ -245,14 +256,6 @@ unpack_pck :: proc(s: Services, path: string, options: Godot_Open_Options, progr
 		if len(lines) >= 3 && lines[0] == stamp {
 			return root, gd.parse_int(lines[1]), strings.clone(lines[2]), ""
 		}
-	}
-	key: []byte
-	if options.key != "" {
-		decoded, decode_error := hex.decode(transmute([]byte)strings.trim_space(options.key))
-		if decode_error != nil || len(decoded) != 32 {
-			return "", 0, "", "the key must be 64 hex digits (Godot's script encryption key)"
-		}
-		key = decoded
 	}
 	reader := Pack_Reader{s, path}
 	at := gd.Read_At {
@@ -277,6 +280,9 @@ unpack_pck :: proc(s: Services, path: string, options: Godot_Open_Options, progr
 	temp := context.temp_allocator
 	context.temp_allocator = virtual.arena_allocator(&scratch)
 	for e in pck.entries {
+		if progress_cancelled(progress) {
+			return "", 0, "", "Cancelled"
+		}
 		if e.path == "" || strings.contains(e.path, "..") {
 			continue
 		}
@@ -410,6 +416,11 @@ list_godot_assets :: proc(s: Services, src: ^Godot_Source, progress: ^Progress) 
 			return
 		}
 		for e in entries {
+			if e.name == ".gdignore" {
+				return
+			}
+		}
+		for e in entries {
 			r := rel == "" ? e.name : strings.concatenate({rel, "/", e.name}, context.temp_allocator)
 			if e.kind == .Directory {
 				if !slice.contains(SKIPPED_GODOT_FOLDERS[:], e.name) {
@@ -425,11 +436,10 @@ list_godot_assets :: proc(s: Services, src: ^Godot_Source, progress: ^Progress) 
 	}
 	walk(s, src.root, "", 0, &files)
 	// .import and .remap first: they say what stands for what.
-	present := make(map[string]bool, len(files), context.temp_allocator)
 	for f in files {
-		present[f] = true
-	}
-	for f in files {
+		if progress_cancelled(progress) {
+			return
+		}
 		switch {
 		case strings.has_suffix(f, ".import"):
 			text, ok := s.files.read_file(join({src.root, f}, context.temp_allocator), context.allocator)
@@ -446,7 +456,7 @@ list_godot_assets :: proc(s: Services, src: ^Godot_Source, progress: ^Progress) 
 			// A texture imported for several GPUs names one path each:
 			// S3TC and BPTC first (the decoders cover all).
 			for key in ([]string{"path", "path.s3tc", "path.bptc", "path.etc2", "path.astc", "path.etc"}) {
-				if p := gd.text_of(remap, key); p != "" {
+				if p := gd.text_of(remap, key); p != "" && s.files.kind(godot_disk_path(src, p, context.temp_allocator)) == .File {
 					imp.path = p
 					break
 				}
@@ -492,6 +502,9 @@ list_godot_assets :: proc(s: Services, src: ^Godot_Source, progress: ^Progress) 
 		append(&src.catalog.assets, a)
 	}
 	for f in files {
+		if progress_cancelled(progress) {
+			return
+		}
 		switch {
 		case strings.has_suffix(f, ".import"):
 			add(s, src, f[:len(f) - 7], &listed)

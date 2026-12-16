@@ -226,6 +226,38 @@ smartport_writes_the_librarys_animgraph2_identifiers :: proc(t: ^testing.T) {
 }
 
 @(test)
+smartport_adds_the_first_graph_parameter_without_losing_the_selector :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+
+	graph := ag_parse(t, `{
+		"Model":"actor.vmdl", "Skeleton":"actor.skel",
+		"nodes":[
+			{"_class":"PoseResultNode","Pose":{"Identifier":"base","Output":"Result"},"Identifier":"out"},
+			{"_class":"AnimationClipNode","Identifier":"base","DefaultVariationData":{"AnimationName":"idle.anim"}}
+		]
+	}`)
+	animations := make(map[string]string)
+	animations["Wave"] = "new/wave.anim"
+	out, parameter, err := domain.smartport_extend_graph2(graph, "new/actor.vmdl", {{name = "Wave"}}, animations)
+	if !testing.expect_value(t, err, "") {
+		return
+	}
+	parsed := ag_parse(t, jsondoc.to_string(out))
+	nodes := ag_items(parsed, "nodes")
+	params := ag_items(parsed, "parameters")
+	if !testing.expect_value(t, len(params), 1) || !testing.expect_value(t, len(nodes), 2) {
+		return
+	}
+	testing.expect_value(t, ag_text(params[0], "Name"), parameter)
+	testing.expect_value(t, ag_text(nodes[1], "_class"), "StateMachineNode")
+	testing.expect_value(t, ag_text(ag_member(nodes[0], "Pose"), "Identifier"), ag_text(nodes[1], "Identifier"))
+	testing.expect(t, slice.contains(domain.animgraph2_animations(parsed), "new/wave.anim"))
+}
+
+@(test)
 smartport_rebases_an_animgraph2_graph :: proc(t: ^testing.T) {
 	arena: virtual.Arena
 	_ = virtual.arena_init_growing(&arena)
@@ -238,7 +270,8 @@ smartport_rebases_an_animgraph2_graph :: proc(t: ^testing.T) {
     {"_class": "AnimationPoseNode", "DefaultVariationData": {"AnimationName": "models/clips/aim.anim"}, "Identifier": "2"},
     {"_class": "LookAtNode", "DefaultVariationData": {"Bone": "head", "ReferenceBone": "spine_2"}, "Name": "head", "Identifier": "3"},
     {"_class": "TwoBoneIKNode", "DefaultVariationData": {"EffectorBone": "hand_R"}, "EffectorTarget": {"Identifier": "4", "Output": "Target"}, "Identifier": "5"},
-    {"_class": "ConstBoneTargetNode", "Bone": "hand_R_IK_target", "Identifier": "4"}
+    {"_class": "ConstBoneTargetNode", "Bone": "hand_R_IK_target", "Identifier": "4"},
+    {"_class": "AnimationPoseNode", "DefaultVariationData": {"AnimationName": "Models\\Clips\\IDLE.anim"}, "Identifier": "6"}
   ],
   "variations": []
 }`)
@@ -257,6 +290,7 @@ smartport_rebases_an_animgraph2_graph :: proc(t: ^testing.T) {
 	nodes := ag_items(out, "nodes")
 	testing.expect_value(t, ag_text(ag_member(nodes[0], "DefaultVariationData"), "AnimationName"), "ported/idle.anim")
 	testing.expect_value(t, ag_text(ag_member(nodes[1], "DefaultVariationData"), "AnimationName"), "ported/aim.anim")
+	testing.expect_value(t, ag_text(ag_member(nodes[5], "DefaultVariationData"), "AnimationName"), "ported/idle.anim")
 	look := ag_member(nodes[2], "DefaultVariationData")
 	testing.expect_value(t, ag_text(look, "Bone"), "Head")
 	testing.expect_value(t, ag_text(look, "ReferenceBone"), "spine_2")
@@ -472,6 +506,48 @@ smartport_ports_animgraph2_graphs :: proc(t: ^testing.T) {
 	for c in add.clips {
 		testing.expectf(t, os.exists(join(project, fmt.tprintf("models/ported/citizen_ag2_add_smart_port/clips/%s.anim", c.name))), "%s has an .anim", c.name)
 	}
+}
+
+@(test)
+stock_picker_keeps_one_duplicate_among_the_selected_clips :: proc(t: ^testing.T) {
+	catalog := usecases.Stock_Catalog{animations = {
+		{name = "idle", graphs = {"base.ag"}, duplicate = -1},
+		{name = "idle_2", graphs = {"alt.ag"}, duplicate = 0},
+		{name = "idle_3", graphs = {"alt.ag"}, duplicate = 0},
+		{name = "walk", graphs = {"alt.ag"}, duplicate = -1},
+	}}
+	filter := usecases.Stock_Filter{graph = "alt", dedupe = true}
+	testing.expect(t, slice.equal(usecases.stock_filter(catalog, filter, context.temp_allocator), []int{1, 3}))
+	filter.removed = {false, true, false, false}
+	testing.expect(t, slice.equal(usecases.stock_filter(catalog, filter, context.temp_allocator), []int{2, 3}))
+	filter = {choice = {only = {"idle_3"}}, dedupe = true}
+	testing.expect(t, slice.equal(usecases.stock_filter(catalog, filter, context.temp_allocator), []int{2}))
+}
+
+@(test)
+stock_variations_inherit_the_clip_loop_but_are_not_ported_in_setup :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	root := temp_folder(t)
+	defer os.remove_all(root)
+
+	text := `{"nodes":[
+		{"_class":"AnimationClipNode","Loop":true,
+		 "DefaultVariationData":{"AnimationName":"a/stand.anim"},
+		 "Overrides":[{"AnimationName":{"Path":"a\\stand_alt.anim"}}]},
+		{"_class":"AnimationPoseNode","DefaultVariationData":{"AnimationName":"a/pose.anim"}}
+	]}`
+	put_file(t, join(root, "actors.ag"), text)
+	catalog, err := usecases.stock_animations(adapters.os_services(), {roots = {root}})
+	if !testing.expect_value(t, err, "") {
+		return
+	}
+	loops := usecases.stock_filter(catalog, {looping = true})
+	testing.expect(t, slice.equal(loops, []int{0, 1}))
+	played := domain.animgraph2_animations(ag_parse(t, text), variations = false)
+	testing.expect(t, slice.equal(played, []string{"a/stand.anim", "a/pose.anim"}))
 }
 
 @(test)

@@ -13,7 +13,7 @@ import "../src/formats/fbx"
 import "../src/usecases"
 
 // A closed box: 8 corners, 12 triangles.
-@(private = "file")
+@(private)
 box_mesh :: proc(center, half: [3]f32) -> domain.Rig_Mesh_Part {
 	vertices := make([][3]f32, 8)
 	for i in 0 ..< 8 {

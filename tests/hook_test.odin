@@ -67,6 +67,10 @@ launch_options_are_hooked_in_place_and_given_back :: proc(t: ^testing.T) {
 	testing.expect_value(t, domain.unhooked_launch_options(hooked), "env -u DOTNET_ROOT %command%")
 	testing.expect_value(t, domain.unhooked_launch_options(read), "")
 	testing.expect_value(t, domain.hooked_launch_options("-dev", toolgun), `"C:\tools\toolgun.exe" run -- %command% -dev`)
+
+	wrapper := `"/opt/custom wrapper" run -- %command% -dev`
+	testing.expect(t, !domain.launch_options_hooked(wrapper))
+	testing.expect_value(t, domain.unhooked_launch_options(domain.hooked_launch_options(wrapper, toolgun)), wrapper)
 }
 
 // The environment file beside the hook is how settings reach s&box under Steam:
@@ -107,6 +111,7 @@ routing_fake: struct {
 @(private = "file")
 routing_fake_services :: proc() -> usecases.Services {
 	s := adapters.os_services()
+	s.env.get = proc(key: string, allocator: runtime.Allocator) -> (string, bool) {return "", false}
 	s.env.config_directory = proc(allocator: runtime.Allocator) -> string {
 		return strings.clone(routing_fake.config_dir, allocator)
 	}
@@ -202,6 +207,12 @@ ensure_project_routing_syncs_hook_and_steam :: proc(t: ^testing.T) {
 	opt_running, _ := keyvalues.get_value(read_text(localconfig), domain.launch_options_path("590830"))
 	testing.expect(t, strings.contains(opt_running, join(bin_v1, "toolgun")))
 
+	// Refusal while Steam runs must not leave the GUI's choice changed.
+	problem, disabled := usecases.hook_set(s, false, false)
+	testing.expect(t, !disabled && strings.contains(problem, "--restart-steam"))
+	testing.expect(t, usecases.hook_enabled(s))
+	testing.expect_value(t, read_text(localconfig), lc1)
+
 	// hook_status marks the stale Steam launch option as not up_to_date.
 	st := usecases.hook_status(s)
 	testing.expect(t, len(st.launches) > 0)
@@ -219,4 +230,39 @@ ensure_project_routing_syncs_hook_and_steam :: proc(t: ^testing.T) {
 	put_file(t, join(bin_v2, "toolgun-hook.dll"), "hook-v3-ignored")
 	testing.expect(t, !usecases.ensure_project_routing(s))
 	testing.expect_value(t, read_text(hook_dst), "hook-v2-newer")
+}
+
+@(test)
+run_respects_hook_off_and_passes_arguments_and_exit_status :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	root := temp_folder(t)
+	defer os.remove_all(root)
+	routing_fake = {config_dir = join(root, "config"), exe_path = join(root, "bin", "toolgun")}
+	s := routing_fake_services()
+	put_file(t, join(root, "bin", domain.HOOK_FILE), "new")
+	put_file(t, usecases.hook_path(s), "old")
+	put_file(t, join(routing_fake.config_dir, "settings.json"), `{"hook":false}`)
+	put_file(t, join(routing_fake.config_dir, "hook", "environment"), "MODE=1\nMODE=2\n")
+	s.env.get = proc(key: string, allocator: runtime.Allocator) -> (string, bool) {
+		if key == "DOTNET_ROOT" {
+			return "/usr/share/dotnet", true
+		}
+		return "", false
+	}
+	s.processes.exec = proc(command, env: []string) -> (int, string) {
+		if len(command) != 3 || command[0] != "proton" || command[1] != "--flag" || command[2] != "two words" {
+			return 1, "command changed"
+		}
+		if len(env) != 2 || env[0] != "DOTNET_ROOT" || env[1] != "MODE=2" {
+			return 1, "unexpected environment"
+		}
+		return 42, ""
+	}
+	code, problem := usecases.hook_run(s, {"proton", "--flag", "two words"})
+	testing.expect_value(t, problem, "")
+	testing.expect_value(t, code, 42)
+	testing.expect_value(t, read_text(usecases.hook_path(s)), "old")
 }

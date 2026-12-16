@@ -117,6 +117,11 @@ Retarget_Target :: struct {
 // static_meshes also opens models without bones (props): their meshes in
 // model space and an empty skeleton.
 retarget_open :: proc(s: Services, path: string, allocator := context.allocator, engine_path := "", images := true, static_meshes := false) -> (source: Retarget_Source, error: string) {
+	return retarget_open_nested(s, path, allocator, engine_path, images, static_meshes, nil)
+}
+
+@(private = "file")
+retarget_open_nested :: proc(s: Services, path: string, allocator: runtime.Allocator, engine_path: string, images, static_meshes: bool, ancestors: []string) -> (source: Retarget_Source, error: string) {
 	context.allocator = allocator
 	data, ok := s.files.read_file(path, allocator)
 	if !ok {
@@ -139,7 +144,7 @@ retarget_open :: proc(s: Services, path: string, allocator := context.allocator,
 		scene, error = bvh.read(string(data))
 	case ".vmdl":
 		source.kind = .VMDL
-		error = open_vmdl(s, &source, string(data), engine_path, images, &notes, static_meshes)
+		error = open_vmdl(s, &source, string(data), engine_path, images, &notes, static_meshes, ancestors)
 		// Set before returning: a deferred assignment to a named result is
 		// not what the caller gets.
 		source.notes = notes[:]
@@ -264,6 +269,7 @@ retarget_load_clip :: proc(s: Services, source: Retarget_Source, index: int, all
 	case ".dmx":
 		clip, own, error = dmx.read_clip(data, from.take)
 		if error == "" {
+			match_dmx_bones(own, source.skeleton)
 			align_roots(&clip, own, source.skeleton, from.scale)
 		}
 	case ".vmd", ".vpd":
@@ -284,6 +290,25 @@ retarget_load_clip :: proc(s: Services, source: Retarget_Source, index: int, all
 	fitted := fit_clip(clip, own, source.skeleton, from)
 	fitted.name = strings.clone(name)
 	return fitted, ""
+}
+
+// Smart Port writes compiled ModelDoc identifiers into DMX, but opening
+// the model's source mesh gives back the artist's original names. Reconcile
+// before both axis estimation and fitting. Never steal a literal match or
+// guess between two names that compile to the same identifier.
+@(private)
+match_dmx_bones :: proc(clip, mesh: model.Skeleton) {
+	names := make(map[string]string, context.temp_allocator)
+	for bone in mesh.bones {
+		key := vmdl.compiled_node_name(bone.name, context.temp_allocator)
+		_, exists := names[key]
+		names[key] = exists ? "" : bone.name
+	}
+	for &bone in clip.bones {
+		if name := names[bone.name]; name != "" && name != bone.name && model.find_bone(clip, name) < 0 {
+			bone.name = name
+		}
+	}
 }
 
 // A clip on another skeleton carried onto this one by bone name, scaled and
@@ -746,7 +771,7 @@ merge_bones :: proc(b: ^Skeleton_Builder, skeleton: model.Skeleton, scale: f32, 
 }
 
 @(private)
-open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: string, images: bool, notes: ^[dynamic]string, static_meshes := false) -> (error: string) {
+open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: string, images: bool, notes: ^[dynamic]string, static_meshes: bool, ancestors: []string) -> (error: string) {
 	source.roots = content_roots(s, source.path, engine_path)
 	content := Content{s, source.roots}
 	doc: vmdl.Model
@@ -973,17 +998,33 @@ open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: stri
 			fallback = clip_sources[0].file
 		}
 		if fallback != "" {
-			base, base_error := retarget_open(s, fallback, context.allocator, engine_path, images)
-			if base_error == "" {
-				merge_bones(&builder, base.skeleton, strings.has_suffix(fallback, ".vmdl") ? 1 : doc.scale, model.TRANSFORM_IDENTITY)
-				up_axis = base.skeleton.up_axis
-				if base.skeleton.unit_meters > 0 {
-					unit_meters = strings.has_suffix(fallback, ".vmdl") ? base.skeleton.unit_meters : base.skeleton.unit_meters / doc.scale
+			// Base models and graph sources can refer back to the current
+			// document, including through an alias. Bound the path as well.
+			chain: [16]string
+			if len(ancestors) >= len(chain) {
+				return fmt.aprintf("VMDL base chain too deep: %s", fallback)
+			}
+			copy(chain[:], ancestors)
+			chain[len(ancestors)] = source.path
+			parents := chain[:len(ancestors) + 1]
+			for parent in parents {
+				if fallback == parent {
+					return fmt.aprintf("Circular VMDL reference: %s", fallback)
 				}
-				if len(source.meshes) == 0 && strings.has_suffix(fallback, ".vmdl") {
-					source.meshes, source.materials, source.images, source.material_reports = base.meshes, base.materials, base.images, base.material_reports
-					source.textures = base.textures
-				}
+			}
+			base, base_error := retarget_open_nested(s, fallback, context.allocator, engine_path, images, false, parents)
+			if base_error != "" {
+				return base_error
+			}
+			is_model := base.kind == .VMDL
+			merge_bones(&builder, base.skeleton, is_model ? 1 : doc.scale, model.TRANSFORM_IDENTITY)
+			up_axis = base.skeleton.up_axis
+			if base.skeleton.unit_meters > 0 {
+				unit_meters = is_model ? base.skeleton.unit_meters : base.skeleton.unit_meters / doc.scale
+			}
+			if len(source.meshes) == 0 && is_model {
+				source.meshes, source.materials, source.images, source.material_reports = base.meshes, base.materials, base.images, base.material_reports
+				source.textures = base.textures
 			}
 		}
 	}
@@ -1529,6 +1570,24 @@ align_roots :: proc(clip: ^model.Clip, own: model.Skeleton, onto: model.Skeleton
 		b.rest = {clip.translations[i], clip.rotations[i], clip.scales[i]}
 	}
 	align := frame_alignment(onto.bones, first, scale)
+	// When the channels share the bind root, a crouch or raised limb
+	// must not decide which way is up. Prefer the bind alignment only
+	// if it also maps the root rotation onto the model's bind frame.
+	for b, i in own.bones {
+		if b.parent >= 0 || abs(real(linalg.quaternion_inverse(b.rest.rotation) * clip.rotations[i])) < 0.9999 {
+			continue
+		}
+		j := model.find_bone(onto, b.name)
+		if j < 0 || onto.bones[j].parent >= 0 {
+			continue
+		}
+		bind := frame_alignment(onto.bones, own, scale)
+		turn := linalg.quaternion_inverse(onto.bones[j].rest.rotation) * bind.rotation * b.rest.rotation
+		if abs(real(turn)) > 0.9999 {
+			align.rotation = bind.rotation
+		}
+		break
+	}
 	// A pose is not the rest: keep the clip's own origin, which the model shares.
 	align.translation = 0
 	// The file's own rest goes along, as fit_clip measures moves from it: first

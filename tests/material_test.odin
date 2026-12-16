@@ -304,6 +304,101 @@ material_scan_keeps_given_folders_beside_a_model :: proc(t: ^testing.T) {
 	}
 }
 
+@(test)
+material_scan_deduplicates_sources_and_merges_overrides :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	dir := temp_folder(t)
+	defer os.remove_all(dir)
+	put_file(t, join(dir, "game.sbproj"), "{}")
+	source := join(dir, "pack")
+	obj := join(source, "chair.obj")
+	put_file(t, obj, "mtllib chair.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl paint\nf 1 2 3\n")
+	put_file(t, join(source, "chair.mtl"), "newmtl paint\nKd 0.8 0.1 0.1\n")
+	s := adapters.os_services()
+	session, err := usecases.material_scan(s, {obj, source})
+	testing.expect_value(t, err, "")
+	testing.expect_value(t, len(session.models), 1)
+	batch, _, _, _, plan_error := usecases.material_plan(s, &session, {
+		to = dir,
+		overrides = {{name = "paint", target = mat.Target.Unlit}, {name = "paint", blend = mat.Blend.Mask}},
+	})
+	testing.expect_value(t, plan_error, "")
+	if testing.expect_value(t, len(batch.plans), 1) {
+		testing.expect_value(t, batch.plans[0].resolved.target, mat.Target.Unlit)
+		testing.expect_value(t, batch.plans[0].resolved.blend, mat.Blend.Mask)
+	}
+}
+
+@(test)
+material_bad_map_preserves_dependent_outputs :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	dir := temp_folder(t)
+	defer os.remove_all(dir)
+	put_file(t, join(dir, "game.sbproj"), "{}")
+	obj := join(dir, "chair.obj")
+	put_file(t, obj, "mtllib chair.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl paint\nf 1 2 3\n")
+	put_file(t, join(dir, "chair.mtl"), "newmtl paint\nmap_Kd paint.png\n")
+	put_file(t, join(dir, "paint.png"), "not an image")
+	s := adapters.os_services()
+	session, err := usecases.material_scan(s, {obj})
+	testing.expect_value(t, err, "")
+	request := usecases.Material_Request{to = dir, models = true, threads = 1}
+	batch, folder, _, _, plan_error := usecases.material_plan(s, &session, request)
+	testing.expect_value(t, plan_error, "")
+	if !testing.expect_value(t, len(batch.plans), 1) {
+		return
+	}
+	vmat := batch.plans[0].file
+	vmdl := join(folder, "models", "chair.vmdl")
+	put_file(t, vmat, "previous material")
+	put_file(t, vmdl, "previous model")
+	result, convert_error := usecases.material_convert(s, &session, request)
+	testing.expect_value(t, convert_error, "")
+	testing.expect(t, len(result.errors) > 0, "cannot decode the colour texture")
+	testing.expect_value(t, read_text(vmat), "previous material")
+	testing.expect_value(t, read_text(vmdl), "previous model")
+	testing.expect_value(t, len(result.models), 0)
+	testing.expect_value(t, len(result.files), 0)
+}
+
+@(test)
+material_destination_rejects_files_missing_projects_and_engine_assets :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	root := temp_folder(t)
+	defer os.remove_all(root)
+	project := join(root, "game.sbproj")
+	file := join(root, "Assets", "floor.vmat")
+	put_file(t, project, "{}")
+	put_file(t, file, "existing material")
+	session: usecases.Material_Session
+	s := adapters.os_services()
+	for target in ([]string{join(root, "missing.sbproj"), file}) {
+		_, _, _, err := usecases.material_destination(s, &session, target)
+		testing.expect(t, err != "", "invalid destination must be rejected in preview")
+	}
+	_, _, _, valid_error := usecases.material_destination(s, &session, project)
+	testing.expect_value(t, valid_error, "")
+	put_file(t, join(root, "sbox-dev.exe"), "")
+	_, _, _, engine_error := usecases.material_destination(s, &session, project)
+	testing.expect(t, engine_error != "", "a project in the install cannot be an output")
+}
+
+@(test)
+material_preview_keeps_thin_textures_visible :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	dir := temp_folder(t)
+	defer os.remove_all(dir)
+	file := join(dir, "gradient.png")
+	put_file(t, file, string(texture.encode_png(texture.white(256, 1))))
+	session: usecases.Material_Session
+	img, ok := usecases.material_preview_image(adapters.os_services(), &session, file, 32)
+	testing.expect(t, ok && img.width == 32 && img.height == 1, "a 1D colour ramp remains visible")
+	testing.expect_value(t, len(img.pixels), 128)
+}
+
 // A terrain colour map loses the light and dark patches that line up into a
 // grid when it repeats (two across the tile here) and keeps its fine detail.
 @(test)

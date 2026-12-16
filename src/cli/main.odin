@@ -33,6 +33,9 @@ Usage:
                           [--centerline X] [--point ROLE=X,Y,Z ...] [--pose auto|t|a1|a2|relaxed]
                           [--hand-prior] [--to FILE.vmdl|.fbx|.gltf|.glb|.obj ...] [--engine DIR]
                           [--json] [--timing] [--exact] [--ragdoll|--no-ragdoll] [--allow-deformation-errors]
+  toolgun mocap install [--models DIR]
+  toolgun mocap VIDEO|FILE.hmotion --to NEW.fbx [--models DIR] [--smooth 0..1]
+      [--start SECONDS] [--end SECONDS] [--camera auto|still|moving|raw]
   toolgun retarget map FILE [--preset NAME] [--target FILE] [--engine DIR] [--json]
   toolgun retarget clips FILE [--engine DIR]
   toolgun retarget check FILE... [--engine DIR] [--summary]
@@ -561,6 +564,8 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return update_command(s, args[1:])
 	case "branch":
 		return branch_command(s, args[1:])
+	case "mocap":
+		return mocap_command(s, args[1:])
 	case "retarget":
 		if len(args) < 2 {
 			return usage_error("retarget needs a command: map, clips, check, export, append, convert, duo, mirror, presets, save-preset, mapping-export, mapping-import, smart-port or stock")
@@ -685,12 +690,20 @@ parse_arguments :: proc(args: []string, allowed: []string, max_positional: int, 
 		if !is_switch && !is_allowed {
 			return parsed, fmt.tprintf("unknown option --%s", name), false
 		}
-		if is_allowed && separator == "" {
-			if i + 1 >= len(args) {
+		if is_switch && separator != "" {
+			return parsed, fmt.tprintf("--%s takes no value", name), false
+		}
+		if is_allowed {
+			if separator == "" {
+				if i + 1 >= len(args) || strings.has_prefix(args[i + 1], "--") {
+					return parsed, fmt.tprintf("--%s needs a value", name), false
+				}
+				i += 1
+				value = args[i]
+			}
+			if value == "" {
 				return parsed, fmt.tprintf("--%s needs a value", name), false
 			}
-			i += 1
-			value = args[i]
 		}
 		parsed.flags[name] = value
 	}

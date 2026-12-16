@@ -453,6 +453,36 @@ shader_quality_writes_a_project :: proc(t: ^testing.T) {
 	testing.expect_value(t, strings.count(read_text(component), "TestBlurQuality.Apply"), 1)
 }
 
+@(test)
+shader_quality_repoints_only_matching_shader_slots :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	root := temp_folder(t)
+	defer os.remove_all(root)
+	put_file(t, join(root, "game.sbproj"), "{}")
+	shader := join(root, "Assets", "shaders", "test_blur.shader")
+	put_file(t, shader, SHADER)
+	file := join(root, "Assets", "materials", "water.vmat")
+	other := join(root, "Assets", "materials", "other.vmat")
+	original := "\"Layer0\"\n{\n\t\"shader\" \"shaders/TEST_BLUR.shader\"\n\t\"label\" \"test_blur.shader\"\n\t// test_blur.shader\n}\n"
+	unrelated := "\"Layer0\"\n{\n\t\"shader\" \"other/test_blur.shader\"\n}\n"
+	put_file(t, file, original)
+	put_file(t, other, unrelated)
+	s := adapters.os_services()
+	_, invalid := usecases.shader_quality(s, {path = shader, write = true, name = "../wrong"})
+	testing.expect(t, invalid != "" && !os.exists(join(root, "Code")), "a tier name cannot redirect generated code")
+	q, err := usecases.shader_quality(s, {path = shader, write = true, materials = true})
+	testing.expect_value(t, err, "")
+	testing.expect_value(t, len(q.materials), 1)
+	testing.expect_value(t, read_text(file), "\"Layer0\"\n{\n\t\"shader\" \"shaders/test_blur_quality.shader\"\n\t\"label\" \"test_blur.shader\"\n\t// test_blur.shader\n}\n")
+	testing.expect_value(t, read_text(other), unrelated)
+	sidecar := join(root, "Assets", "shaders", "test_blur.quality")
+	unsafe, _ := strings.replace(read_text(sidecar), "output = test_blur_quality.shader", "output = ../other.shader", 1, context.temp_allocator)
+	put_file(t, sidecar, unsafe)
+	_, problem := usecases.shader_quality(s, {path = shader, write = true})
+	testing.expect(t, problem != "", "sidecar output must stay beside the original")
+	testing.expect(t, !os.exists(join(root, "Assets", "other.shader")), "nothing escaped the shader directory")
+}
+
 // Every video setting falls back to High when this s&box has no such convar
 // (it reads back empty), and texture quality reads the convar sbox-public has.
 @(test)

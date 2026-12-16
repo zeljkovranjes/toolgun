@@ -67,9 +67,6 @@ rigger_shot_start :: proc() {
 		return
 	}
 	rigger_open_window()
-	if shot.zoom > 0 {
-		app.rigger.camera.zoom = shot.zoom
-	}
 	if rig_shot.file != "" {
 		rigger_open_file(rig_shot.file)
 		// Shot while the file is read.
@@ -97,6 +94,14 @@ rigger_shot_drive :: proc() {
 	switch rig_shot.phase {
 	case 0:
 		rig_shot.phase = 1
+		// Loading initializes the camera, so apply shot options afterwards.
+		if shot.zoom > 0 {
+			s.camera.zoom = clamp(shot.zoom, 0.2, 12)
+		}
+		if angle, ok := shot.angle.?; ok {
+			s.camera.angle = angle
+		}
+		s.camera.show_bones = !shot.hide_bones
 		if x, ok := strconv.parse_f32(rig_shot.centerline); ok {
 			rigger_move_centerline(x)
 		}

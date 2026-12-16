@@ -3,11 +3,17 @@ package tests
 import "core:math"
 import "core:math/linalg"
 import "core:mem/virtual"
+import "core:os"
+import "core:strings"
 import "core:testing"
 
+import "../src/adapters"
 import gi "../src/domain/godotimport"
+import "../src/domain/importer"
+import "../src/formats/gltf"
 import gd "../src/formats/godot"
 import "../src/formats/texture"
+import "../src/usecases"
 
 // Fixtures written by Godot 4.7 (~/.cache/godot/vm/fixtures.gd): a red
 // triangle ArrayMesh, plain and compressed, a scene placing it at (1, 2, 3)
@@ -163,6 +169,134 @@ disabled = true
 	robot := gi.node_at(&tree, root, "Robot")
 	testing.expect_value(t, tree.nodes[robot].model, "res://robot.glb")
 	testing.expect(t, gi.node_at(&tree, root, "Robot/Hat") >= 0)
+}
+
+// The same embedded image feeds the thumbnail, masked albedo and ORM
+// channels. A resource's .tres text is not itself an image.
+@(test)
+godot_material_preview_and_export :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	dir := temp_folder(t)
+	defer os.remove_all(dir)
+	s := adapters.os_services()
+	root := join(dir, "godot")
+	put_file(t, join(root, "project.godot"), "config_version=5\n[application]\nconfig/name=\"Tile\"\n")
+	put_file(t, join(root, "ignored", ".gdignore"), "")
+	put_file(t, join(root, "ignored", "other.png"), "unused")
+	put_file(t, join(root, "Textures", "packed.tres"), `[gd_resource type="ImageTexture" load_steps=2 format=3]
+
+[sub_resource type="Image" id="pixels"]
+data = {"data": PackedByteArray(17, 42, 233, 158), "format": "RGBA8", "width": 1, "height": 1}
+
+[resource]
+image = SubResource("pixels")
+`)
+	put_file(t, join(root, "Surfaces", "Leaf.tres"), `[gd_resource type="ORMMaterial3D" load_steps=2 format=3]
+
+[ext_resource type="Texture2D" path="../Textures/packed.tres" id="image"]
+
+[resource]
+albedo_texture = ExtResource("image")
+orm_texture = ExtResource("image")
+transparency = 2
+alpha_scissor_threshold = 0.3
+`)
+	src, open_error := usecases.godot_open(s, root)
+	defer usecases.godot_close(&src)
+	testing.expect_value(t, open_error, "")
+	testing.expect_value(t, importer.find_asset(&src.catalog, "res://ignored/other.png"), -1)
+	tex := importer.find_asset(&src.catalog, "res://Textures/packed.tres")
+	id := "res://Surfaces/Leaf.tres"
+	material := importer.find_asset(&src.catalog, id)
+	if !testing.expect(t, tex >= 0 && material >= 0) {
+		return
+	}
+	img, decoded := usecases.godot_thumbnail_image(s, &src, src.catalog.assets[tex], 64)
+	if testing.expect(t, decoded && len(img.pixels) == 4) {
+		testing.expect_value(t, img.pixels[2], u8(233))
+		testing.expect_value(t, img.pixels[3], u8(158))
+	}
+	ball, rendered := usecases.godot_thumbnail_image(s, &src, src.catalog.assets[material], 48)
+	testing.expect(t, rendered && ball.width == 48 && ball.height == 48)
+
+	project := join(dir, "out", "game.sbproj")
+	put_file(t, project, "{}")
+	result, error := usecases.godot_import(s, &src, {to = project, assets = {id}, threads = 1})
+	testing.expect_value(t, error, "")
+	testing.expect_value(t, len(result.errors), 0)
+	testing.expect_value(t, result.materials, 1)
+	text := read_text(join(result.folder, "surfaces", "leaf.vmat"))
+	testing.expect(t, strings.contains(text, "TextureTranslucency") && strings.contains(text, "TextureMetalness"))
+	testing.expect_value(t, result.textures, 5)
+	testing.expect(t, strings.contains(text, "godot/tile/surfaces/textures/"))
+}
+
+@(test)
+godot_imported_obj_arraymesh :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	dir := temp_folder(t)
+	defer os.remove_all(dir)
+	s := adapters.os_services()
+	root := join(dir, "godot")
+	put_file(t, join(root, "project.godot"), "config_version=5\n")
+	put_file(t, join(root, "Models", "Tri.obj.import"), `[remap]
+importer="obj"
+type="ArrayMesh"
+path="res://.godot/imported/tri.mesh"
+`)
+	put_file(t, join(root, ".godot", "imported", "tri.mesh"), string(GODOT_TRI))
+	src, open_error := usecases.godot_open(s, root)
+	defer usecases.godot_close(&src)
+	testing.expect_value(t, open_error, "")
+	index := importer.find_asset(&src.catalog, "res://Models/Tri.obj")
+	if !testing.expect(t, index >= 0) {
+		return
+	}
+	testing.expect_value(t, usecases.godot_measure(s, &src, {index}), "")
+	testing.expect_value(t, src.catalog.assets[index].triangles, 1)
+	p, ok := usecases.godot_preview_model(s, &src, src.catalog.assets[index], 64)
+	testing.expect(t, ok && len(p.meshes) == 1 && len(p.meshes[0].indices) == 3)
+	project := join(dir, "out", "game.sbproj")
+	put_file(t, project, "{}")
+	result, error := usecases.godot_import(s, &src, {to = project, threads = 1})
+	testing.expect_value(t, error, "")
+	testing.expect_value(t, len(result.errors), 0)
+	testing.expect_value(t, result.models, 1)
+	testing.expect(t, s.files.kind(join(result.folder, "models", "tri.dmx")) == .File)
+	testing.expect(t, strings.contains(read_text(join(result.folder, "models", "tri.vmdl")), "models/tri.dmx"))
+	// A writable mesh path does not mean the VMDL was written.
+	blocked := join(dir, "out", "Assets", "blocked")
+	put_file(t, join(blocked, "models", "tri.vmdl", "keep"), "occupied")
+	failed, write_error := usecases.godot_import(s, &src, {to = blocked, threads = 1})
+	testing.expect_value(t, write_error, "")
+	testing.expect_value(t, failed.models, 0)
+	testing.expect(t, len(failed.errors) > 0 && strings.contains(read_text(failed.report), "tri.vmdl"))
+}
+
+@(test)
+godot_raw_gltf_rejects_cyclic_hierarchy :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	for text in ([]string{
+		`{"nodes":[{"children":[0]}]}`,
+		`{"nodes":[{},{"children":[2]},{"children":[1]}]}`,
+		`{"nodes":[{"children":[2]},{"children":[2]},{}]}`,
+		`{"nodes":[{"children":[3]}]}`,
+	}) {
+		_, error := gltf.read(transmute([]byte)text, {}, allow_static = true)
+		testing.expect(t, strings.contains(error, "node"))
+	}
+	valid := `{"nodes":[{"name":"child"},{"name":"parent","children":[0]}]}`
+	_, error := gltf.read(transmute([]byte)valid, {}, allow_static = true)
+	testing.expect_value(t, error, "")
 }
 
 // The pack Godot's PCKPacker wrote: its files, each read back as written.

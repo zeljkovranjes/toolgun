@@ -91,27 +91,41 @@ ensure_linux_desktop :: proc(s: Services, exe: string) -> bool {
 		return false
 	}
 
-	_ = s.files.make_directory(paths.icon_svg_dir)
-	_ = s.files.make_directory(paths.icon_64_dir)
-	_ = s.files.make_directory(paths.icon_256_dir)
-	_ = s.files.make_directory(paths.applications_dir)
-	_ = s.files.make_directory(paths.mime_packages_dir)
-	_ = s.files.write_file(paths.icon_svg, DESKTOP_ICON_SVG)
-	_ = s.files.write_file(paths.icon_64, DESKTOP_ICON_64)
-	_ = s.files.write_file(paths.icon_256, DESKTOP_ICON_256)
-	if !s.files.write_file(paths.desktop_file, transmute([]byte)want_desktop) {
-		return false
+	if !icons_ok {
+		s.files.make_directory(paths.icon_svg_dir) or_return
+		s.files.make_directory(paths.icon_64_dir) or_return
+		s.files.make_directory(paths.icon_256_dir) or_return
+		s.files.write_file(paths.icon_svg, DESKTOP_ICON_SVG) or_return
+		s.files.write_file(paths.icon_64, DESKTOP_ICON_64) or_return
+		s.files.write_file(paths.icon_256, DESKTOP_ICON_256) or_return
 	}
-	_ = s.files.write_file(paths.open_desktop_file, transmute([]byte)want_open)
-	_ = s.files.write_file(paths.mime_xml, transmute([]byte)want_mime)
-	if paths.mimeapps_file != "" && mimeapps_changed {
-		_ = s.files.make_directory(paths.config_dir)
-		_ = s.files.write_file(paths.mimeapps_file, transmute([]byte)want_mimeapps)
+	if !desktop_ok || !open_ok {
+		s.files.make_directory(paths.applications_dir) or_return
+		if !desktop_ok {
+			s.files.write_file(paths.desktop_file, transmute([]byte)want_desktop) or_return
+		}
+		if !open_ok {
+			s.files.write_file(paths.open_desktop_file, transmute([]byte)want_open) or_return
+		}
+	}
+	if !mime_ok {
+		s.files.make_directory(paths.mime_packages_dir) or_return
+		s.files.write_file(paths.mime_xml, transmute([]byte)want_mime) or_return
+	}
+	if mimeapps_changed {
+		s.files.make_directory(paths.config_dir) or_return
+		s.files.write_file(paths.mimeapps_file, transmute([]byte)want_mimeapps) or_return
 	}
 	if s.processes.start != nil {
-		_ = s.processes.start({"update-desktop-database", paths.applications_dir}, "", nil)
-		_ = s.processes.start({"update-mime-database", paths.mime_dir}, "", nil)
-		_ = s.processes.start({"gtk-update-icon-cache", "-q", "-t", "-f", paths.hicolor_dir}, "", nil)
+		if !desktop_ok || !open_ok {
+			_ = s.processes.start({"update-desktop-database", paths.applications_dir}, "", nil)
+		}
+		if !mime_ok {
+			_ = s.processes.start({"update-mime-database", paths.mime_dir}, "", nil)
+		}
+		if !icons_ok {
+			_ = s.processes.start({"gtk-update-icon-cache", "-q", "-t", "-f", paths.hicolor_dir}, "", nil)
+		}
 	}
 	return true
 }

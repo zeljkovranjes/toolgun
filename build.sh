@@ -91,6 +91,11 @@ find_dotnet() {
 	fi
 }
 
+mocap() {
+	find_dotnet mocap/toolgun-mocap || return 0
+	"$dotnet" publish mocap -c Release -o build/mocap --nologo -v quiet --disable-build-servers
+}
+
 hook() {
 	find_dotnet toolgun-hook.dll || return 0
 	"$dotnet" build hook -c Release -o build/hook --nologo -v quiet --disable-build-servers
@@ -134,6 +139,7 @@ build)
 	odin build src/gui -out:build/toolgun-gui $flags $win_res_flag -o:speed
 	hook
 	unreal
+	mocap
 	;;
 cli)
 	win_resource
@@ -145,12 +151,14 @@ gui)
 	odin build src/gui -out:build/toolgun-gui $flags $win_res_flag -o:speed
 	hook
 	unreal
+	mocap
 	;;
 hook) hook ;;
+mocap) mocap ;;
 unreal) unreal ;;
 test) odin test tests -out:build/tests $flags ;;
 *)
-	echo "usage: $0 [build|cli|gui|hook|unreal|test]" >&2
+	echo "usage: $0 [build|cli|gui|hook|unreal|mocap|test]" >&2
 	exit 2
 	;;
 esac

@@ -727,7 +727,7 @@ chain_end :: proc(mapping: Bone_Mapping) -> int {
 }
 
 // The bones strictly between the hips and the neck (or head), hips side first.
-@(private = "file")
+@(private)
 spine_chain :: proc(skeleton: Skeleton, mapping: Bone_Mapping) -> []int {
 	hips, end := mapping.bones[.Hips], chain_end(mapping)
 	if hips < 0 || end < 0 {
@@ -829,7 +829,13 @@ reference_rotations :: proc(skeleton: Skeleton, rest: []Transform, mapping: Bone
 	spine_corrections := make([]quaternion128, len(spine), context.temp_allocator)
 	for s, k in spine {
 		next := k + 1 < len(spine) ? spine[k + 1] : end
-		spine_corrections[k] = align(rest, s, next, up, min_length)
+		// Overlapping vertebrae can step back down before the chain goes
+		// up again. Turning that short return link upright flips the trunk.
+		if next >= 0 && linalg.dot(rest[next].translation - rest[s].translation, up) <= 0 {
+			spine_corrections[k] = 1
+		} else {
+			spine_corrections[k] = align(rest, s, next, up, min_length)
+		}
 	}
 	for role in ([?]Role{.Spine_1, .Spine_2, .Spine_3}) {
 		next := -1

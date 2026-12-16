@@ -61,8 +61,15 @@ append_examples :: proc(s: Services, from, target: Retarget_Source, name: string
 	}
 	if len(picked) == 0 {
 		for info, i in from.clips {
+			if strings.equal_fold(info.name, name) {
+				append(&picked, i)
+			}
+		}
+	}
+	if len(picked) == 0 {
+		for info, i in from.clips {
 			bar := strings.last_index_byte(info.name, '|')
-			if strings.equal_fold(info.name, name) || (bar >= 0 && strings.equal_fold(info.name[bar + 1:], name)) {
+			if bar >= 0 && strings.equal_fold(info.name[bar + 1:], name) {
 				append(&picked, i)
 			}
 		}
@@ -74,6 +81,20 @@ append_examples :: proc(s: Services, from, target: Retarget_Source, name: string
 		return fmt.aprintf("%s has no clip %s", filepath.base(from.path), name)
 	}
 	same := from.path == target.path
+	if !same {
+		// Otherwise fit_clip would manufacture a rest pose for every
+		// frame and patch matching would use it as an example.
+		found := false
+		for b in from.skeleton.bones {
+			if domain.find_bone(target.skeleton, b.name) >= 0 {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.aprintf("%s moves none of the target's bones", filepath.base(from.path))
+		}
+	}
 	for i in picked {
 		clip, error := retarget_load_clip(s, from, i)
 		if error != "" {

@@ -75,7 +75,7 @@ ragdoll_command :: proc(s: usecases.Services, args: []string) -> int {
 			return 0, ""
 		}
 		v, ok := strconv.parse_f32(text)
-		if !ok || v < low || v > high {
+		if !ok || !(v >= low && v <= high) {
 			return 0, fmt.tprintf("--%s takes a number from %g to %g", name, low, high)
 		}
 		return v, ""
@@ -186,7 +186,7 @@ ragdoll_command :: proc(s: usecases.Services, args: []string) -> int {
 				for list in written.replaced {
 					append(&names, vmdl.PHYSICS_LIST_CLASS[list])
 				}
-				fmt.printfln("Replaced the model's %s.", strings.join(names[:], ", ", context.temp_allocator))
+				fmt.printfln("%s the model's %s.", written.written ? "Replaced" : "Would replace", strings.join(names[:], ", ", context.temp_allocator))
 			}
 		}
 		if timing {

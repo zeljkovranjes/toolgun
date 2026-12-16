@@ -13,8 +13,6 @@ import "core:sync"
 import "core:thread"
 import "core:time"
 
-import sdl "vendor:sdl3"
-
 import "../adapters"
 import "../presenters"
 
@@ -201,11 +199,8 @@ session_poll :: proc() {
 	for request in asked {
 		if tool, has := request.?; has {
 			tool_open(tool)
-		} else if front := windows[.Main].window; front != nil {
-			if .MINIMIZED in sdl.GetWindowFlags(front) {
-				_ = sdl.RestoreWindow(front)
-			}
-			_ = sdl.RaiseWindow(front)
+		} else {
+			_ = launcher_open()
 		}
 	}
 }

@@ -90,7 +90,7 @@ walk :: proc(sc: ^Scan, path: string, depth: int) {
 		full := join({path, e.name})
 		switch e.kind {
 		case .Directory:
-			if slice.contains(SKIPPED_FOLDERS[:], e.name) || strings.has_prefix(e.name, ".") {
+			if e.link || slice.contains(SKIPPED_FOLDERS[:], e.name) || strings.has_prefix(e.name, ".") {
 				continue
 			}
 			walk(sc, full, depth + 1)
@@ -153,6 +153,8 @@ material_scan :: proc(s: Services, paths: []string, allocator := context.allocat
 			walk(&sc, absolute, 0)
 		case .File, .Other:
 			append(&roots, filepath.dir(absolute))
+			sc.given[absolute] = true
+			delete_key(&sc.around, absolute)
 			append(&sc.files, absolute)
 			// A model's textures may sit in the folders around it.
 			if mat.is_image_file(absolute) == false {
@@ -176,11 +178,16 @@ material_scan :: proc(s: Services, paths: []string, allocator := context.allocat
 	session.roots = roots[:]
 	images := make([dynamic]string)
 	seen := make(map[string]bool, len(sc.files), context.temp_allocator)
+	unique := 0
 	for f in sc.files {
 		if f in seen {
 			continue
 		}
 		seen[f] = true
+		// The model pass must see the same unique inputs as the image
+		// pass, including when a file and its parent were both given.
+		sc.files[unique] = f
+		unique += 1
 		ext := extension(f)
 		switch {
 		case mat.is_image_extension(ext):
@@ -211,6 +218,7 @@ material_scan :: proc(s: Services, paths: []string, allocator := context.allocat
 			}
 		}
 	}
+	resize(&sc.files, unique)
 	session.images = images[:]
 	// Unity shaders by guid, for the materials' origin.
 	for guid, asset in sc.guids {
@@ -838,9 +846,20 @@ material_destination :: proc(s: Services, session: ^Material_Session, to: string
 		return "", "", "", "Choose where to write: a folder inside an s&box project's Assets, or the project"
 	}
 	target := s.files.absolute_path(to, context.allocator)
+	kind := s.files.kind(target)
+	is_project := strings.equal_fold(filepath.ext(target), ".sbproj")
+	if is_project && kind != .File {
+		return "", "", "", fmt.aprintf("Cannot find the project file %s", to)
+	}
+	if !is_project && kind != .Directory && kind != .Missing {
+		return "", "", "", fmt.aprintf("%s is not a folder or project", to)
+	}
+	if reason := protected(s, join({target, "Assets"}, context.temp_allocator), ""); reason != "" {
+		return "", "", "", reason
+	}
 	pack := len(session.roots) > 0 ? filepath.base(session.roots[0]) : "converted"
-	if strings.has_suffix(target, ".sbproj") || s.files.kind(target) == .Directory && len(project_files(s, target)) == 1 {
-		project := strings.has_suffix(target, ".sbproj") ? filepath.dir(target) : target
+	if is_project || kind == .Directory && len(project_files(s, target)) == 1 {
+		project := is_project ? filepath.dir(target) : target
 		assets = join({project, "Assets"})
 		asset_folder = mat.asset_join("materials", mat.safe_name(pack, context.temp_allocator))
 		folder = join({assets, asset_folder})
@@ -867,7 +886,7 @@ material_destination :: proc(s: Services, session: ^Material_Session, to: string
 material_subfolder :: proc(session: ^Material_Session, m: mat.Material) -> string {
 	source := m.source
 	for root in session.roots {
-		if !strings.has_prefix(source, root) {
+		if !strings.has_prefix(source, root) || len(source) > len(root) && source[len(root)] != '/' && source[len(root)] != '\\' {
 			continue
 		}
 		out := make([dynamic]string, 0, 8, context.temp_allocator)
@@ -918,13 +937,40 @@ material_plan :: proc(s: Services, session: ^Material_Session, request: Material
 		o: mat.Override
 		for ov in request.overrides {
 			if strings.equal_fold(ov.name, m.name) {
-				o = ov
+				if ov.target != nil {
+					o.target = ov.target
+				}
+				if ov.normal != nil {
+					o.normal = ov.normal
+				}
+				if ov.size != nil {
+					o.size = ov.size
+				}
+				if ov.blend != nil {
+					o.blend = ov.blend
+				}
 			}
 		}
 		sub := material_subfolder(session, m)
 		sub_folder := sub == "" ? folder : join({folder, sub})
 		sub_asset := sub == "" ? asset_folder : mat.asset_join(asset_folder, sub)
 		mat.add_material(&batch, m, request.options, o, sub_folder, sub_asset, size_of, &info)
+	}
+	// One worker must not rewrite an input that another is still reading.
+	// This also protects the original texture on an in-place conversion.
+	inputs := make(map[string]bool, len(batch.jobs), context.temp_allocator)
+	for j in batch.jobs {
+		for input in j.inputs {
+			if input != "" && !strings.has_prefix(input, "embedded:") {
+				inputs[strings.to_lower(forward_slashes(input), context.temp_allocator)] = true
+			}
+		}
+	}
+	for j in batch.jobs {
+		if inputs[strings.to_lower(forward_slashes(j.file), context.temp_allocator)] {
+			error = fmt.aprintf("%s is a source texture: choose a separate output folder", j.file)
+			return
+		}
 	}
 	return
 }
@@ -1035,7 +1081,7 @@ run_job :: proc(r: ^Run, index: int) {
 			continue
 		}
 		img, ok := decoded(r, j.inputs[k])
-		if !ok {
+		if !ok && j.result.error == "" {
 			j.result.error = fmt.aprintf("cannot decode %s", j.inputs[k], allocator = runtime.heap_allocator())
 		}
 		inputs[k] = img
@@ -1160,12 +1206,15 @@ material_convert :: proc(s: Services, session: ^Material_Session, request: Mater
 		}
 		free(d, runtime.heap_allocator())
 	}
-	if progress_cancelled(progress) {
-		return result, "Cancelled"
-	}
-	for j in result.batch.jobs {
+	for &j in result.batch.jobs {
+		if !j.result.done {
+			continue
+		}
 		if j.result.error != "" {
-			append(&result.errors, strings.clone(j.result.error))
+			message := strings.clone(j.result.error)
+			delete(j.result.error, runtime.heap_allocator())
+			j.result.error = message
+			append(&result.errors, message)
 			continue
 		}
 		append(&result.files, j.file)
@@ -1176,15 +1225,31 @@ material_convert :: proc(s: Services, session: ^Material_Session, request: Mater
 		}
 		result.megapixels += f64(j.result.width * j.result.height) / 1e6
 	}
-	for p in result.batch.plans {
+	if progress_cancelled(progress) {
+		return result, "Cancelled"
+	}
+	// Do not publish a material with missing maps, or a model that needs
+	// such a material. Other independent conversions can still finish.
+	failed := make([]bool, len(result.batch.plans), context.temp_allocator)
+	for p, i in result.batch.plans {
+		for index in p.jobs {
+			if index >= 0 && result.batch.jobs[index].result.error != "" {
+				failed[i] = true
+				break
+			}
+		}
+		if failed[i] {
+			continue
+		}
 		if !request.dry_run && !write_bytes(s, p.file, transmute([]byte)mat.material_text(p, context.temp_allocator)) {
+			failed[i] = true
 			append(&result.errors, fmt.aprintf("cannot write %s", p.file))
 			continue
 		}
 		append(&result.files, p.file)
 	}
 	if request.models {
-		write_models(s, session, request, &result, folder, asset_folder)
+		write_models(s, session, request, &result, folder, asset_folder, failed)
 	}
 	result.seconds = time.duration_seconds(time.tick_since(start))
 	return result, ""
@@ -1193,7 +1258,7 @@ material_convert :: proc(s: Services, session: ^Material_Session, request: Mater
 // A .vmdl per source model beside a copy of it, its materials remapped from
 // the names in the file to the converted materials.
 @(private = "file")
-write_models :: proc(s: Services, session: ^Material_Session, request: Material_Request, result: ^Material_Result, folder, asset_folder: string) {
+write_models :: proc(s: Services, session: ^Material_Session, request: Material_Request, result: ^Material_Result, folder, asset_folder: string, failed: []bool) {
 	// The plan of each material, by its index in the session.
 	plan_of := make(map[int]int, len(result.batch.plans), context.temp_allocator)
 	at := 0
@@ -1268,6 +1333,10 @@ write_models :: proc(s: Services, session: ^Material_Session, request: Material_
 			plan := result.batch.plans[p]
 			if plan.resolved.target == .Terrain || plan.resolved.target == .Decal {
 				continue
+			}
+			if failed[p] {
+				clear(&remaps)
+				break
 			}
 			from := strings.concatenate({strings.to_lower(gltf_source ? dmx_names[k] : model_entry.names[k], context.temp_allocator), ".vmat"}, context.temp_allocator)
 			append(&remaps, vmdl.Material_Remap{from = from, to = plan.asset})
@@ -1365,10 +1434,16 @@ material_preview_image :: proc(s: Services, session: ^Material_Session, file: st
 	if !ok {
 		return {}, false
 	}
-	img, ok = texture.decode(bytes, file, limit, allocator)
-	if !ok {
+	img, ok = texture.decode(bytes, file, limit > 0 ? limit : max(int), allocator)
+	if !ok || img.width == 0 || img.height == 0 {
 		full: model.Image
-		full, ok = texture.decode_more(bytes, file, context.temp_allocator)
+		if ok {
+			// A strip thinner than the decoder's box-filter step would
+			// have a zero-sized side. Fit the full image to at least 1 px.
+			full, ok = texture.decode(bytes, file, max(int), context.temp_allocator)
+		} else {
+			full, ok = texture.decode_more(bytes, file, context.temp_allocator)
+		}
 		if ok {
 			w, h := mat.fitted_size(full.width, full.height, limit)
 			mat.init_tables()

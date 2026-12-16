@@ -277,6 +277,7 @@ clip_split :: proc(i: int) -> ^Clip_Split {
 				delete(f.text)
 			}
 			delete(split.names)
+			split = {}
 		}
 		clear(&e.splits)
 		e.splits_for = rig.shown
@@ -306,6 +307,14 @@ split_pieces :: proc(i: int, source: ^usecases.Retarget_Source) -> []domain.Spli
 	return domain.pieces_at_markers(split.frames, split.markers[:], names, base, context.temp_allocator)
 }
 
+// A piece's name belongs to its starting marker, not its current row.
+@(private = "file")
+split_remove_marker :: proc(split: ^Clip_Split, index: int) {
+	ordered_remove(&split.markers, index)
+	delete(split.names[index + 1].text)
+	ordered_remove(&split.names, index + 1)
+}
+
 // Places a split marker on the previewed clip at frame (a new piece starts
 // there), or takes away the one there.
 extras_toggle_marker :: proc(frame, frames: int) {
@@ -317,7 +326,7 @@ extras_toggle_marker :: proc(frame, frames: int) {
 	split.frames = frames
 	for m, k in split.markers {
 		if m == frame {
-			ordered_remove(&split.markers, k)
+			split_remove_marker(split, k)
 			return
 		}
 	}
@@ -329,9 +338,10 @@ extras_toggle_marker :: proc(frame, frames: int) {
 		}
 	}
 	inject_at(&split.markers, at, frame)
-	for len(split.names) < len(split.markers) + 1 {
+	if len(split.names) == 0 {
 		append(&split.names, Field{})
 	}
+	inject_at(&split.names, at + 1, Field{})
 	windows[.Retarget].again = true
 }
 
@@ -524,6 +534,10 @@ split_section :: proc() {
 		}
 		split := clip_split(rig.clip)
 		if split != nil && len(split.markers) > 0 && link("retarget-split-clear", "Clear markers", size = SIZE_SMALL) {
+			for &f in split.names[1:] {
+				delete(f.text)
+			}
+			resize(&split.names, 1)
 			clear(&split.markers)
 		}
 	}
@@ -539,7 +553,7 @@ split_section :: proc() {
 				_ = field(fmt.tprintf("retarget-split-name-%d", k), &split.names[k], p.name)
 			}
 			if k > 0 && link("retarget-split-remove", "Remove", u32(k), size = SIZE_SMALL) {
-				ordered_remove(&split.markers, k - 1)
+				split_remove_marker(split, k - 1)
 				return
 			}
 		}

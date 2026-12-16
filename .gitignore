@@ -2,3 +2,7 @@
 /build/
 /hook/bin/
 /hook/obj/
+/mocap/bin/
+/mocap/obj/
+/mocap-tests/bin/
+/mocap-tests/obj/

@@ -246,6 +246,20 @@ steam_installs :: proc(s: Services) -> []string {
 	return installs[:]
 }
 
+// Only the client owning the selected install can launch or repair it. A
+// second copy under steamapps/common must not redirect us to the real one.
+@(private)
+steam_root_for_engine :: proc(s: Services, path: string, allocator := context.allocator) -> string {
+	context.allocator = context.temp_allocator
+	for install in steam_installs(s) {
+		if install == path || s.files.same(install, path) {
+			root, _ := steam_root_of(s, filepath.dir(filepath.dir(filepath.dir(install))))
+			return strings.clone(root, allocator)
+		}
+	}
+	return ""
+}
+
 // Each Steam library, once: the Steam folders and the libraries their
 // libraryfolders.vdf lists.
 steam_libraries :: proc(s: Services) -> []string {

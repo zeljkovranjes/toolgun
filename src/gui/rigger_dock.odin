@@ -11,12 +11,15 @@ import "../domain"
 import "../presenters"
 import clay "../vendor/clay"
 
-RIGGER_INSPECTOR :: 280
-
 Rigger_Dock :: struct {
-	search:      Field,
+	width:       f32,
+	properties:  bool,
 	picker:      bool,
-	posing:      bool,
+	menu:        bool,
+	search:      Field,
+	focus_search: bool,
+	invalid_line: bool,
+	issue:       int,
 	last_focus:  u32,
 	point_scrub: u32,
 	points:      Rigger_Tree,
@@ -53,8 +56,7 @@ Rigger_Node :: struct {
 	closed, matched:    bool,
 }
 
-// The inspector contains the only vertical scroll region on its side. Tab
-// and keyboard navigation must reveal the target without stealing the wheel.
+// Reveal keyboard focus in the inspector without moving the outliner.
 rigger_reveal :: proc(container, item: clay.ElementId) {
 	scroll := clay.GetScrollContainerData(container)
 	box := clay.GetElementData(container)
@@ -77,7 +79,6 @@ rigger_select_point :: proc(role: string) {
 	s.open = presenters.rig_role_is_hand_point(role) ? .Hands : .Body
 }
 
-@(private = "file")
 rigger_show_bones :: proc() -> bool {
 	s := &app.rigger
 	return s.wizard != nil && s.wizard.rig != nil && s.open != .Body && s.open != .Hands
@@ -203,7 +204,7 @@ rigger_tree_select :: proc(tree: ^Rigger_Tree, i: int, accept: bool) {
 		rigger_select_point(n.role)
 	}
 	if s.look_role != "" {
-		s.look_role = n.role
+		s.look_role, s.view.pan = n.role, {}
 	}
 	if accept && s.dock.picker {
 		s.dock.picker = false
@@ -212,29 +213,25 @@ rigger_tree_select :: proc(tree: ^Rigger_Tree, i: int, accept: bool) {
 	ui.again = true
 }
 
-// At narrow widths the same tree occupies the inspector until a pick. The
-// viewport stays put and the tree retains both its query and folded branches.
+// A short window can use the whole dock to pick a joint. Both layouts
+// keep the same query, folded branches, selection and scroll containers.
 rigger_tree :: proc(picker: bool) {
 	s := &app.rigger
 	t := ui.theme
-	width := f32(SIDEBAR_WIDTH)
-	edge := clay.BorderWidth{right = 1}
-	if picker {
-		width, edge = RIGGER_INSPECTOR, {left = 1}
+	width := s.dock.width
+	tree_height := picker ? grow() : clay.SizingPercent(0.36)
+	if s.wizard == nil {
+		tree_height = fixed(84)
 	}
 	if clay.UI(clay.ID("rigger-tree"))({
-		layout = {sizing = {fixed(width), grow()}, layoutDirection = .TopToBottom},
-		backgroundColor = t.surface, border = {color = t.divider, width = edge},
+		layout = {sizing = {grow(), tree_height}, layoutDirection = .TopToBottom},
+		backgroundColor = t.faint,
 	}) {
-		if clay.UI()({layout = {sizing = {grow(), fixed(32)}, padding = pad(SPACE_3, 0), childAlignment = {y = .Center}}}) {
-			section_label(rigger_tree_title())
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			if picker && link("rigger-back", "Inspector", size = SIZE_SMALL) {
-				s.dock.picker = false
-			}
-		}
 		if s.wizard == nil {
-			if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_2)}}) {
+			if clay.UI()({layout = {sizing = {grow(), fixed(32)}, padding = pad(SPACE_2, 0), childAlignment = {y = .Center}}, backgroundColor = t.header}) {
+				heading("Landmarks")
+			}
+			if clay.UI()({layout = {sizing = {grow(), grow()}, padding = pad(SPACE_2, 0), childAlignment = {y = .Center}}}) {
 				muted(s.loading != nil ? "Detecting landmarks…" : "No character loaded", SIZE_SMALL)
 			}
 			return
@@ -251,16 +248,27 @@ rigger_tree :: proc(picker: bool) {
 		if selected != tree.selected && field_text(search) != "" && ui.focus != list.id && ui.focus != clay.ID("rigger-search").id {
 			field_set(search, "")
 		}
+		if s.dock.focus_search {
+			s.dock.focus_search = false
+			focus_on(clay.ID("rigger-search"))
+		}
 		if clay.UI()({
-			layout = {sizing = {grow(), fit()}, padding = {left = pxu(SPACE_2), right = pxu(SPACE_2), bottom = pxu(SPACE_2)}, childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
-			border = {color = t.divider, width = {bottom = 1}},
+			layout = {sizing = {grow(), fixed(32)}, padding = pad(SPACE_2, 0), childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
+			backgroundColor = t.header, border = {color = t.divider, width = {bottom = 1}},
 		}) {
-			room := width - 2 * SPACE_2
+			if clay.UI()({layout = {sizing = {fixed(84), fit()}}}) {
+				heading(rigger_tree_title())
+			}
+			room := width - 84 - 3 * SPACE_2
 			clearable := field_text(search) != ""
 			if clearable {
 				room -= 40
 			}
-			if field("rigger-search", search, rig != nil ? "Search bones" : "Search landmarks", width = room) {
+			if picker {
+				room -= 64
+			}
+			if field("rigger-search", search, "Search", width = room) {
+				tree.reveal = field_text(search) == ""
 				if scroll := clay.GetScrollContainerData(list); scroll.found {
 					scroll.scrollPosition.y = 0
 				}
@@ -269,6 +277,9 @@ rigger_tree :: proc(picker: bool) {
 				field_set(search, "")
 				focus_on(clay.ID("rigger-search"))
 				tree.reveal = true
+			}
+			if picker && link("rigger-back", "Inspector", size = SIZE_SMALL) {
+				s.dock.picker = false
 			}
 		}
 		query := strings.to_lower(strings.trim_space(field_text(search)), context.temp_allocator)
@@ -320,7 +331,7 @@ rigger_tree :: proc(picker: bool) {
 			offset := scroll.scrollPosition.y
 			if tree.reveal && at >= 0 {
 				y := f32(at) * h
-				offset = clamp(offset, -y, min(0, height - y - h))
+				offset = clamp(offset, -y, min(0, max(height - h, 0) - y))
 				tree.reveal = false
 			}
 			scroll.scrollPosition.y = clamp(offset, min(0, height - f32(end) * h), 0)
@@ -339,8 +350,8 @@ rigger_tree :: proc(picker: bool) {
 			if begin > 0 {
 				if clay.UI()({layout = {sizing = {grow(), clay.SizingFixed(f32(begin) * px(ROW_HEIGHT))}}}) {}
 			}
-			for i in rows[begin:end] {
-				rigger_tree_row(tree, i, list, width, focused, query != "")
+			for i, offset in rows[begin:end] {
+				rigger_tree_row(tree, i, list, width, focused, query != "", (begin + offset) % 2 == 0)
 			}
 			if end < len(rows) {
 				if clay.UI()({layout = {sizing = {grow(), clay.SizingFixed(f32(len(rows) - end) * px(ROW_HEIGHT))}}}) {}
@@ -350,7 +361,7 @@ rigger_tree :: proc(picker: bool) {
 }
 
 @(private = "file")
-rigger_tree_row :: proc(tree: ^Rigger_Tree, i: int, list: clay.ElementId, width: f32, focused, filtering: bool) {
+rigger_tree_row :: proc(tree: ^Rigger_Tree, i: int, list: clay.ElementId, width: f32, focused, filtering, stripe: bool) {
 	t := ui.theme
 	n := &tree.nodes[i]
 	id := clay.ID("rigger-tree-row", u32(i))
@@ -368,6 +379,9 @@ rigger_tree_row :: proc(tree: ^Rigger_Tree, i: int, list: clay.ElementId, width:
 	on := n.role != "" && n.role == tree.selected
 	indent := f32(min(n.depth, 12)) * SPACE_2 + SPACE_1
 	decl := list_row(id, on)
+	if stripe && !on && !hovered(id) {
+		decl.backgroundColor = t.background
+	}
 	decl.layout.sizing.height = fixed(ROW_HEIGHT)
 	decl.layout.childGap = pxu(SPACE_1)
 	decl.layout.padding = {left = pxu(indent), right = pxu(SPACE_2)}
@@ -384,8 +398,8 @@ rigger_tree_row :: proc(tree: ^Rigger_Tree, i: int, list: clay.ElementId, width:
 			label(n.text, t.text_muted, SIZE_SMALL, .Semibold, .None)
 			return
 		}
-		swatch(t.bones[n.group], 4)
-		room := width - indent - 16 - 4 - SPACE_2 - 2 * SPACE_1
+		swatch(on ? t.active : t.bones[n.group], 6)
+		room := width - indent - 16 - 6 - SPACE_2 - 2 * SPACE_1
 		status := presenters.Rig_Point_Status.Detected
 		if tree.rig == nil {
 			status = presenters.rig_point_status(tree.anatomy.points[i - 1])
@@ -404,7 +418,7 @@ rigger_tree_row :: proc(tree: ^Rigger_Tree, i: int, list: clay.ElementId, width:
 			glyph_colored(.Check, t.accent_text, SIZE_SMALL)
 		case .Detected:
 		}
-		if hovered(id) && !hovered(arrow) {
+		if hovered(id) && !hovered(arrow) && !ui.down {
 			detail := presenters.RIG_POINT_STATUS_WORDS[status]
 			if tree.rig != nil {
 				detail = tree.rig.bones[i - 1].name
@@ -453,7 +467,17 @@ rigger_point_editor :: proc(hands: bool) {
 		ui.again = true
 	}
 	if column(SPACE_1) {
-		heading(presenters.rig_role_label(p.role))
+		if row(SPACE_2) {
+			swatch(ui.theme.active, 6)
+			heading(presenters.rig_role_label(p.role))
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+			if link("rigger-frame-point", "Frame selected", size = SIZE_SMALL) {
+				rigger_look_at(p.role)
+				if workspace_width() < 540 {
+					s.dock.properties = false
+				}
+			}
+		}
 		status := presenters.rig_point_status(p)
 		if row(SPACE_1) {
 			muted("Position (cm)", SIZE_SMALL)
@@ -468,6 +492,36 @@ rigger_point_editor :: proc(hands: bool) {
 			label(fmt.tprintf("%.2f   %.2f   %.2f", position.x, position.y, position.z), ui.theme.text_muted, SIZE_SMALL, .Mono)
 		} else if rigger_xyz("rigger-position", &position, 0.1, 100_000) {
 			rigger_move_point(p.role, position)
+		}
+		// Cycle through only the uncertain points in this step. On a hand
+		// these can be almost coincident until the camera frames the finger.
+		next, wrapped := "", ""
+		past := false
+		for candidate in a.points {
+			if candidate.role == p.role {
+				past = true
+				continue
+			}
+			if candidate.role == "Root" || presenters.rig_point_status(candidate) != .Check || presenters.rig_role_is_hand_point(candidate.role) != hands {
+				continue
+			}
+			if past {
+				next = candidate.role
+				break
+			}
+			if wrapped == "" {
+				wrapped = candidate.role
+			}
+		}
+		if next == "" {
+			next = wrapped
+		}
+		if next != "" && link("rigger-next-point", "Next point to check", size = SIZE_SMALL) {
+			rigger_select_point(next)
+			rigger_look_at(next)
+			if workspace_width() < 540 {
+				s.dock.properties = false
+			}
 		}
 	}
 }
@@ -512,9 +566,9 @@ rigger_bone_editor :: proc() {
 	bone := rig.bones[index]
 	if column(SPACE_1) {
 		words := presenters.rig_role_label(bone.role)
-		heading(break_long_words(words, .Semibold, pxu(SIZE_BODY), px(RIGGER_INSPECTOR - 2 * SPACE_3)))
+		heading(break_long_words(words, .Semibold, pxu(SIZE_BODY), px(rigger_field_width())))
 		if bone.name != words {
-			label(break_long_words(bone.name, .Mono, pxu(SIZE_SMALL), px(RIGGER_INSPECTOR - 2 * SPACE_3)), ui.theme.text_muted, SIZE_SMALL, .Mono)
+			label(break_long_words(bone.name, .Mono, pxu(SIZE_SMALL), px(rigger_field_width())), ui.theme.text_muted, SIZE_SMALL, .Mono)
 		}
 	}
 	if !domain.rig_geometry_can_pose(rig, index) {

@@ -190,9 +190,10 @@ ragdoll_reference_read :: proc(physics: vmdl.Physics, source: string) -> (r: Rag
 		if part == .Other || h.tags == "" {
 			continue
 		}
-		r.tags[part][name.side] = h.tags
+		// The reference model was parsed in scratch memory.
+		r.tags[part][name.side] = strings.clone(h.tags)
 		if part == .Spine {
-			r.tags[.Chest][name.side] = h.tags
+			r.tags[.Chest][name.side] = r.tags[part][name.side]
 		}
 	}
 	return
@@ -1690,35 +1691,27 @@ ragdoll_edit :: proc(r: ^Ragdoll, body: int, e: Ragdoll_Edit) {
 	// The share of its shape's room the body keeps from its neighbours.
 	whole := shape_volume(b^) * r.unit_meters * r.unit_meters * r.unit_meters
 	kept := whole > 0 && b.volume > 0 ? b.volume / whole : 1
-	if e.radius_scale > 0 {
-		switch b.shape {
-		case .Box:
-			long := 0
-			for k in 1 ..< 3 {
-				if b.half[k] > b.half[long] {
-					long = k
-				}
+	switch b.shape {
+	case .Box:
+		// Both scales use the original long axis, even if a radius edit
+		// makes a transverse extent larger than it.
+		long := 0
+		for k in 1 ..< 3 {
+			if b.half[k] > b.half[long] {
+				long = k
 			}
-			for k in 0 ..< 3 {
-				if k != long {
-					b.half[k] *= e.radius_scale
-				}
+		}
+		for k in 0 ..< 3 {
+			factor := k == long ? e.length_scale : e.radius_scale
+			if factor > 0 {
+				b.half[k] *= factor
 			}
-		case .Capsule, .Sphere:
+		}
+	case .Capsule, .Sphere:
+		if e.radius_scale > 0 {
 			b.radius *= e.radius_scale
 		}
-	}
-	if e.length_scale > 0 {
-		switch b.shape {
-		case .Box:
-			long := 0
-			for k in 1 ..< 3 {
-				if b.half[k] > b.half[long] {
-					long = k
-				}
-			}
-			b.half[long] *= e.length_scale
-		case .Capsule, .Sphere:
+		if e.length_scale > 0 {
 			mid := (b.a + b.b) * 0.5
 			b.a = mid + (b.a - mid) * e.length_scale
 			b.b = mid + (b.b - mid) * e.length_scale

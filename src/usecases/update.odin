@@ -48,7 +48,7 @@ update_targets :: proc(s: Services, installs: []domain.Engine, allocator := cont
 		target.kind = .Copy
 		has_dev := s.files.kind(domain.editor_program(engine, context.temp_allocator)) == .File
 		manifest := domain.steam_manifest_path(engine.path)
-		if app, ok := read_steam_app(s, manifest); ok {
+		if app, ok := read_steam_app(s, manifest, engine_path = engine.path); ok {
 			target.kind = .Steam
 			target.manifest = manifest
 			target.app = app
@@ -74,7 +74,7 @@ update_targets :: proc(s: Services, installs: []domain.Engine, allocator := cont
 			)
 			target.known_build_id = target.editor_sync.engine_latest_build
 			target.pending = target.editor_sync.engine_behind || target.editor_sync.editor_behind || target.editor_sync.state == .Branch_Mismatch
-		} else if checkout, is_checkout := read_checkout(s, filepath.dir(engine.path)); is_checkout {
+		} else if checkout, is_checkout := engine_checkout(s, engine.path); is_checkout {
 			target.kind = .Git
 			target.checkout = checkout
 			target.branch = checkout.branch
@@ -92,10 +92,19 @@ update_targets :: proc(s: Services, installs: []domain.Engine, allocator := cont
 }
 
 // What Steam's manifest says about an app now.
-read_steam_app :: proc(s: Services, manifest: string, allocator := context.allocator) -> (app: domain.Steam_App, ok: bool) {
+read_steam_app :: proc(s: Services, manifest: string, allocator := context.allocator, engine_path := "") -> (app: domain.Steam_App, ok: bool) {
 	data := s.files.read_file(manifest, context.temp_allocator) or_return
 	root := keyvalues.parse(string(data), context.temp_allocator) or_return
 	app = domain.steam_app_from_manifest(root) or_return
+	if engine_path != "" {
+		state, _ := keyvalues.find(root, "AppState")
+		dir, _ := keyvalues.find(state, "installdir")
+		name := dir.value != "" ? dir.value : domain.STEAM_INSTALL_DIR
+		installed := join({filepath.dir(manifest), "common", name}, context.temp_allocator)
+		if app.app_id != "" && app.app_id != domain.STEAM_APP_ID || installed != engine_path && !s.files.same(installed, engine_path) {
+			return {}, false
+		}
+	}
 	// The parse borrows the file's text; keep the fields that outlive it.
 	app.app_id = strings.clone(app.app_id, allocator)
 	app.build_id = strings.clone(app.build_id, allocator)
@@ -233,7 +242,7 @@ pause :: proc(progress: ^Progress, duration: time.Duration) -> bool {
 @(private = "file")
 update_steam :: proc(s: Services, target: Update_Target, restart_steam: bool, log: Line_Handler, progress: ^Update_Progress) -> (ok: bool, error: string) {
 	set_state(progress, .Starting)
-	app, read := read_steam_app(s, target.manifest)
+	app, read := read_steam_app(s, target.manifest, engine_path = target.engine.path)
 	if !read {
 		set_state(progress, .Failed)
 		return false, fmt.aprintf("could not read %s", target.manifest)
@@ -251,12 +260,14 @@ update_steam :: proc(s: Services, target: Update_Target, restart_steam: bool, lo
 	editor_app: domain.Steam_App
 	editor_manifest_pending := false
 	editor_appinfo_behind := false
+	editor_branch_mismatch := false
 	editor_known := ""
 	if target.editor_manifest != "" {
 		if ed, ed_ok := read_steam_app(s, target.editor_manifest); ed_ok {
 			has_editor = true
 			editor_app = ed
 			want_ed_branch := domain.steam_editor_branch_for(app.branch, editor_branches)
+			editor_branch_mismatch = !strings.equal_fold(ed.branch, want_ed_branch)
 			if b, found := domain.find_branch(editor_branches, want_ed_branch); found {
 				editor_known = b.build_id
 			}
@@ -265,7 +276,12 @@ update_steam :: proc(s: Services, target: Update_Target, restart_steam: bool, lo
 		}
 	}
 
-	if !engine_manifest_pending && !engine_appinfo_behind && !editor_manifest_pending && !editor_appinfo_behind {
+	// A mismatched editor can be on the same build. A pending download for
+	// one app also doesn't cover a newer build known only for the other.
+	if editor_branch_mismatch || engine_appinfo_behind || editor_appinfo_behind {
+		return sync_editor(s, target, restart_steam, log, progress)
+	}
+	if !engine_manifest_pending && !editor_manifest_pending {
 		set_state(progress, .Done, 1000)
 		if has_editor {
 			say(log, "s&box (build %s) and sbox-editor (build %s) are up to date", app.build_id, editor_app.build_id)
@@ -273,12 +289,6 @@ update_steam :: proc(s: Services, target: Update_Target, restart_steam: bool, lo
 			say(log, "s&box is up to date: build %s", app.build_id)
 		}
 		return true, ""
-	}
-
-	// If appinfo.vdf shows a newer build that Steam has not marked pending in
-	// the manifest yet, sync_editor queues validation/update cleanly.
-	if (engine_appinfo_behind || editor_appinfo_behind) && !engine_manifest_pending && !editor_manifest_pending {
-		return sync_editor(s, target, restart_steam, log, progress)
 	}
 
 	if engine_manifest_pending {

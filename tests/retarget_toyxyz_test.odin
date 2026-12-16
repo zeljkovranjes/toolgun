@@ -9,6 +9,34 @@ import "../src/adapters"
 import "../src/domain"
 import "../src/usecases"
 
+@(test)
+toyxyz_round_trip_preserves_unmapped_spine_roles :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	path := join(folder, "spine.json")
+	s := adapters.os_services()
+	skeleton := domain.Skeleton{bones = {{name = "hips"}, {name = "lower"}, {name = "chest"}}}
+	from := domain.mapping_empty()
+	from.bones[.Hips], from.bones[.Spine_1], from.bones[.Spine_3] = 0, 1, 2
+	onto := domain.mapping_empty()
+	onto.bones[.Hips], onto.bones[.Spine_2] = 0, 1
+	if !testing.expect_value(t, usecases.retarget_write_toyxyz(s, path, skeleton, from, skeleton, onto), "") {
+		return
+	}
+	file, err := usecases.retarget_read_toyxyz(s, path)
+	if !testing.expect_value(t, err, "") {
+		return
+	}
+	source, missing_source := domain.mapping_from_toyxyz(skeleton, file.source)
+	target, missing_target := domain.mapping_from_toyxyz(skeleton, file.target)
+	testing.expect(t, source.bones == from.bones && target.bones == onto.bones, "a bone changed roles")
+	testing.expect(t, len(missing_source) + len(missing_target) == 0, "an unmapped role was reported as a missing bone")
+}
+
 // A mapping written as a Toyxyz Blender Retargeter bone mapping file and read
 // back onto the same rigs gives the same bone for every role it can hold, and
 // the file lists every role the add-on's Import demands.

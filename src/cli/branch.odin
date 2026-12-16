@@ -16,6 +16,12 @@ branch_command :: proc(s: usecases.Services, args: []string) -> int {
 	_, want_json := parsed.flags["json"]
 	_, restart_steam := parsed.flags["restart-steam"]
 	_, dry_run := parsed.flags["dry-run"]
+	if len(parsed.positional) == 0 && (restart_steam || dry_run) {
+		return usage_error("--restart-steam and --dry-run require a branch name")
+	}
+	if len(parsed.positional) != 0 && want_json {
+		return usage_error("--json is for listing branches, not switching")
+	}
 	explicit := parsed.flags["engine"] or_else ""
 
 	lookup := usecases.find_engines(s, explicit, true, true, nil, context.temp_allocator)

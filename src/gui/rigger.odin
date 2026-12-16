@@ -119,7 +119,7 @@ Rigger_State :: struct {
 	// The goal last run, for Try again.
 	last_goal:   Rigger_Goal,
 	abandoned:   [dynamic]^Job,
-	closing:     [dynamic]^domain.Rig_Character,
+	closing:     [dynamic]^Job,
 	goal:        Rigger_Goal,
 	work_error:  string,
 	work_step:   Rigger_Step,
@@ -204,6 +204,8 @@ RIGGER_PROFILE_SETTING :: "rigger_profile"
 RIGGER_RAGDOLL_SETTING :: "rigger_ragdoll"
 
 rigger_window_closed :: proc() {
+	app.rigger.dock.menu = false
+	rigger_end_drag()
 	rigger_view_release()
 }
 
@@ -216,7 +218,7 @@ rigger_busy :: proc() -> bool {
 // Reads a file; the session shown stays until it is read (rule SW10).
 rigger_open_file :: proc(path: string) {
 	s := &app.rigger
-	job_drop(&s.loading)
+	rigger_cancel_load()
 	s.load_error = ""
 	s.path = strings.clone(path, ui.ctx.allocator)
 	job := job_new(.Rig_Load)
@@ -227,7 +229,7 @@ rigger_open_file :: proc(path: string) {
 	}
 	s.loading = job_go(job)
 	s.open = .File
-	s.dock.picker = false
+	s.dock.picker, s.dock.menu, s.dock.properties = false, false, true
 	windows[.Rigger].again = true
 }
 
@@ -238,9 +240,7 @@ rigger_dialog_answer :: proc(purpose: Dialog, path: string) {
 		rigger_open_file(path)
 	case .Rigger_Folder:
 		field_set(&s.folder, path)
-		if s.saved != nil {
-			job_drop(&s.saved)
-		}
+		rigger_forget_save()
 		rigger_check_start()
 	}
 }
@@ -316,7 +316,7 @@ rigger_poll :: proc() {
 	if job := s.saving; job_done(job) {
 		s.saving = nil
 		if job.ok {
-			s.open, s.dock.picker = .Save, false
+			rigger_show_result(.Save)
 			s.saved = job
 			s.save_error = ""
 		} else {
@@ -326,12 +326,20 @@ rigger_poll :: proc() {
 		}
 		rigger_check_start()
 	}
-	// A session's character closes once no job of it runs.
-	if len(s.closing) > 0 && s.loading == nil && s.working == nil && s.saving == nil && s.checking == nil && len(s.abandoned) == 0 {
-		for c in s.closing {
-			usecases.rig_close_character(c)
+	// An abandoned save can still read the generated rig, and a continuation
+	// can share anatomy data with an earlier result. Retain the whole chain.
+	if len(s.abandoned) == 0 {
+		for i := len(s.closing) - 1; i >= 0; i -= 1 {
+			job := s.closing[i]
+			if !job_done(job) {
+				continue
+			}
+			if job.kind == .Rig_Load && job.ok {
+				usecases.rig_close_character(job.rigger.wizard.character)
+			}
+			job_drop(&s.closing[i])
+			unordered_remove(&s.closing, i)
 		}
-		clear(&s.closing)
 	}
 }
 
@@ -340,7 +348,7 @@ rigger_poll :: proc() {
 @(private = "file")
 rigger_show_result :: proc(step: Rigger_Step) {
 	s := &app.rigger
-	s.open, s.dock.picker = step, false
+	s.open, s.dock.picker, s.dock.properties = step, false, true
 	if scroll := clay.GetScrollContainerData(clay.ID("rigger-inspector", u32(step))); scroll.found {
 		scroll.scrollPosition.y = 0
 	}
@@ -401,14 +409,9 @@ rigger_session_start :: proc(job: ^Job) {
 @(private = "file")
 rigger_session_end :: proc() {
 	s := &app.rigger
-	if s.wizard != nil {
-		append(&s.closing, s.wizard.character)
-	}
 	rigger_abandon()
 	job_drop(&s.checked)
-	for &job in s.kept {
-		job_drop(&job)
-	}
+	append(&s.closing, ..s.kept[:])
 	clear(&s.kept)
 	delete(s.dock.search.text)
 	s.dock = {}
@@ -416,9 +419,7 @@ rigger_session_end :: proc() {
 	s.undo, s.redo = nil, nil
 	s.typing_centerline = false
 	clear(&s.bends)
-	if s.saved != nil {
-		job_drop(&s.saved)
-	}
+	rigger_forget_save()
 	s.wizard, s.goal = nil, .None
 	s.allow_deformation_errors = false
 	s.work_error, s.save_error, s.selected_point, s.selected_bone, s.look_role, s.pose_error = "", "", "", "", "", ""
@@ -442,10 +443,15 @@ rigger_work_done :: proc(done: ^Job) {
 	case job.kind == .Rig_Continue && job.ok && domain.rig_wizard_can_accept(w, job.rigger.wizard):
 		append(&s.kept, job)
 		_ = domain.rig_wizard_accept_continuation(w, job.rigger.wizard)
+		rigger_forget_save()
 		s.allow_deformation_errors = false
+		s.dock.issue = 0
 		if job.rigger.reset {
 			field_set(&s.centerline_field, centerline_text(w.anatomy.symmetry_plane_x))
-			s.open, s.selected_point = .Body, ""
+			s.open, s.selected_point, s.selected_bone, s.look_role = .Body, "", "", ""
+			s.pose, s.pose_error = .Original, ""
+			clear(&s.bends)
+			rigger_reset_camera()
 			clear(&s.undo)
 			clear(&s.redo)
 		}
@@ -456,7 +462,7 @@ rigger_work_done :: proc(done: ^Job) {
 		return
 	case:
 		s.work_error = job.error != "" ? keep_text(job.error) : "Prepared rigging results are out of date."
-		s.work_step = job.kind == .Rig_Profile ? .Rig : rigger_step_of(w)
+		s.work_step = job.kind == .Rig_Profile || s.goal == .Rig && w.step == .Right_Hand ? .Rig : rigger_step_of(w)
 		s.goal = .None
 		job_drop(&job)
 		return
@@ -551,6 +557,7 @@ rigger_run :: proc(goal: Rigger_Goal) {
 		for s.wizard.step != .Body && s.wizard.step != .Centerline {
 			_ = domain.rig_wizard_back(s.wizard)
 		}
+		rigger_view_changed()
 	}
 	rigger_advance()
 }
@@ -587,15 +594,37 @@ rigger_cancel :: proc() {
 	s := &app.rigger
 	switch {
 	case s.loading != nil:
-		domain.rig_progress_cancel(&s.loading.rigger.progress)
-		job_drop(&s.loading)
+		rigger_cancel_load()
 	case s.working != nil:
-		rigger_abandon()
+		usecases.progress_cancel(&s.working.progress)
+		domain.rig_progress_cancel(&s.working.rigger.progress)
+		append(&s.abandoned, s.working)
+		s.working, s.goal = nil, .None
 	case s.saving != nil:
 		usecases.progress_cancel(&s.saving.progress)
 		append(&s.abandoned, s.saving)
 		s.saving = nil
 	}
+}
+
+// A load can finish between the cancel click and the next poll. Its
+// character caches must be released before its arena is retired.
+@(private = "file")
+rigger_cancel_load :: proc() {
+	s := &app.rigger
+	if s.loading != nil {
+		domain.rig_progress_cancel(&s.loading.rigger.progress)
+		usecases.progress_cancel(&s.loading.progress)
+		append(&s.closing, s.loading)
+		s.loading = nil
+	}
+}
+
+@(private = "file")
+rigger_forget_save :: proc() {
+	s := &app.rigger
+	job_drop(&s.saved)
+	s.save_error = ""
 }
 
 @(private = "file")
@@ -715,19 +744,30 @@ rigger_undo :: proc(redo: bool) {
 	if s.wizard == nil || len(from) == 0 || s.working != nil || s.saving != nil || ui.scrubbing != 0 {
 		return
 	}
+	w := s.wizard
+	// Redetecting fewer fingers can remove the subject of older edits.
+	for len(from) > 0 {
+		last := from[len(from) - 1]
+		if last.centerline || domain.rig_anatomy_has(w.anatomy, last.role) {
+			break
+		}
+		pop(from)
+	}
+	if len(from) == 0 {
+		return
+	}
 	edit := pop(from)
 	at := redo ? edit.after : edit.before
-	w := s.wizard
 	context.allocator = virtual.arena_allocator(&s.arena)
 	if edit.centerline {
-		if w.step != .Centerline {
-			append(from, edit)
-			return
+		for w.step != .Centerline {
+			_ = domain.rig_wizard_back(w)
 		}
 		x := at.point.position.x
 		rw_correct_centerline(w, x)
 		w.anatomy.centerline_corrected, w.centerline_changed = at.corrected, at.changed
 		field_set(&s.centerline_field, centerline_text(x))
+		s.dock.invalid_line = false
 		s.open = .Body
 	} else {
 		if w.rig != nil && presenters.rig_role_is_hand_point(edit.role) {
@@ -758,6 +798,8 @@ rigger_action :: proc() -> (action: Rigger_Action, label, blocked: string) {
 	switch {
 	case w == nil:
 		return .Choose_File, "Choose file…", ""
+	case w.step == .Centerline && s.dock.invalid_line:
+		return .Detect_Body, "Detect body points", "Enter a finite number for Centerline X."
 	case w.step == .Centerline && w.centerline_changed:
 		return .Detect_Body, "Detect body points", ""
 	case !hands_detected(w):
@@ -828,7 +870,9 @@ rigger_save :: proc() {
 	}
 	job := job_new(.Rig_Save)
 	request := rigger_request()
-	job.rigger.wizard = s.wizard
+	// The live wizard can be edited after Cancel while the exporter winds down.
+	job.rigger.wizard = new(domain.Rig_Wizard, job_allocator(job))
+	job.rigger.wizard^ = s.wizard^
 	job.rigger.request = {job_text(job, request.file_name), job_text(job, request.directory), request.formats}
 	job.rigger.ragdoll = s.ragdoll_on && .Vmdl in request.formats
 	job.rigger.allow_deformation_errors = s.allow_deformation_errors
@@ -845,11 +889,11 @@ rigger_save :: proc() {
 @(private = "file")
 rigger_command :: proc() -> string {
 	s := &app.rigger
-	if s.path == "" {
+	if s.wizard == nil {
 		return presenters.toolgun_command("rig", "FILE", "--profile", presenters.RIG_PROFILES[s.profile].cli)
 	}
 	c := presenters.Rig_Command {
-		path    = s.path,
+		path    = s.kept[0].path,
 		profile = s.profile,
 		fingers = s.fingers,
 	}
@@ -890,31 +934,50 @@ rigger_frame :: proc() {
 	}
 	if s.wizard != nil && s.wizard.rig == nil {
 		s.allow_deformation_errors = false
+		if s.saved != nil || s.save_error != "" {
+			rigger_forget_save()
+		}
 	}
 	if ok, _ := step_reachable(s.open); !ok {
 		s.open = rigger_step_of(s.wizard)
 	}
-	wide := workspace_width() >= SIDEBAR_WIDTH + RIGGER_INSPECTOR + 400
-	tree := !ui.hide_tree && wide
+	d := &s.dock
+	narrow := workspace_width() < 540
+	stack := ui.height / ui.scale - WORKBAR_HEIGHT - STATUS_HEIGHT >= (narrow ? 412 : 380)
+	tree := stack && !ui.hide_tree
 	if tree {
-		s.dock.picker = false
+		d.picker = false
 	}
-	action, _, blocked := rigger_action()
+	// The preview owns the entire drag, even if the pointer ends over a
+	// tab or the primary action. Only the canvas consumes this release.
+	drag_release := s.camera.dragging && ui.released
+	if drag_release || ui.work.dock_dragging && ui.released {
+		ui.released = false
+		ui.again = true
+	}
+	if d.menu && ui.pressed && !hovered(clay.ID("rigger-view-menu")) && !hovered(clay.ID("rigger-view-button")) {
+		d.menu = false
+	}
 	switch {
 	case key_pressed(sdl.K_O, CTRL):
 		dialog_open_file(.Rigger_File)
 	case key_pressed(sdl.K_W, CTRL):
 		window_close(.Rigger)
 		return
-	case key_pressed(sdl.K_Z, CTRL):
+	case ui.work.editing == 0 && key_pressed(sdl.K_Z, CTRL):
 		rigger_undo(false)
-	case key_pressed(sdl.K_Z, CTRL + SHIFT), key_pressed(sdl.K_Y, CTRL):
+	case ui.work.editing == 0 && (key_pressed(sdl.K_Z, CTRL + SHIFT) || key_pressed(sdl.K_Y, CTRL)):
 		rigger_undo(true)
 	case key_pressed(sdl.K_C, CTRL + SHIFT):
 		copy_text(rigger_command())
 	case s.wizard != nil && key_pressed(sdl.K_F, CTRL):
-		s.dock.picker = !tree
+		d.picker, d.properties, d.menu = !tree, true, false
 		focus_on(clay.ID("rigger-search"))
+	case d.menu && key_pressed(sdl.K_ESCAPE):
+		d.menu = false
+		focus_on(clay.ID("rigger-view-button"))
+	case s.camera.dragging && key_pressed(sdl.K_ESCAPE):
+		rigger_cancel_drag()
 	case s.dock.point_scrub != 0 && s.dock.point_scrub == ui.scrubbing && key_pressed(sdl.K_ESCAPE):
 		// Undo restores the detected/adjusted state as well as the coordinates.
 		ui.scrubbing, s.dock.point_scrub = 0, 0
@@ -930,6 +993,7 @@ rigger_frame :: proc() {
 			s.dock.picker = false
 		}
 	case ui.scrubbing == 0 && ui.work.editing == 0 && key_pressed(sdl.K_RETURN, CTRL):
+		action, _, blocked := rigger_action()
 		if blocked == "" && !rigger_busy() {
 			rigger_primary(action)
 		}
@@ -937,34 +1001,30 @@ rigger_frame :: proc() {
 
 	t := ui.theme
 	if clay.UI(clay.ID("rigger-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.background}) {
-		if wide {
-			work_tree_toggle()
-		}
 		work_viewport()
-		rigger_header()
+		rigger_header(narrow)
 		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
-			if tree {
-				rigger_tree(false)
-			}
-			if (s.open == .Test) != s.dock.posing {
-				s.dock.posing = s.open == .Test
-				rigger_view_changed()
-			}
-			rigger_center()
-			if ui.pressed && s.wizard != nil && !s.dock.posing && s.view.hover_role != "" && s.working == nil && s.saving == nil {
-				rigger_select_point(s.view.hover_role)
-				s.dock.picker = false
-				ui.again = true
-			}
-			if s.dock.picker {
-				rigger_tree(true)
+			if !narrow || !d.properties {
+				rigger_center(drag_release)
 			} else {
+				d.menu = false
+				rigger_end_drag()
+			}
+			if !narrow {
+				work_dock_splitter()
+			}
+			if !narrow || d.properties {
+				d.width = narrow ? workspace_width() : work_dock_width()
+				if stack {
+					work_tree_toggle()
+				}
 				rigger_panel(tree)
 			}
 		}
 	}
-	if ui.focus != clay.ID("rigger-centerline").id {
-		s.typing_centerline = false
+	if ui.focus != clay.ID("rigger-centerline").id && (s.typing_centerline || d.invalid_line) {
+		field_set(&s.centerline_field, centerline_text(s.wizard.anatomy.symmetry_plane_x))
+		s.typing_centerline, d.invalid_line = false, false
 	}
 	if (s.open == .Body || s.open == .Hands) && s.selected_point != "" && !ui.text_field && ui.scrubbing == 0 && presenters.rig_role_is_hand_point(s.selected_point) == (s.open == .Hands) {
 		nudge_point(s.selected_point)
@@ -972,21 +1032,28 @@ rigger_frame :: proc() {
 }
 
 @(private = "file")
-rigger_header :: proc() {
+rigger_header :: proc(narrow: bool) {
 	s := &app.rigger
 	action, primary, blocked := rigger_action()
 	busy := rigger_busy()
-	cancellable := s.loading != nil || s.working != nil || s.saving != nil
-	if workbar(s.path) {
-		if cancellable {
-			if button("rigger-stop", "Cancel") {
-				rigger_cancel()
-			}
-		} else if workspace_width() >= 800 {
-			label("Ctrl+Enter", ui.theme.text_muted, SIZE_SMALL, wrap = .None)
+	path := s.path
+	if s.loading == nil {
+		path = s.wizard == nil ? "" : s.kept[0].path
+	}
+	if workbar(path) {
+		if !narrow {
+			rigger_actions(action, primary, blocked, busy)
 		}
-		if button("rigger-primary", busy ? rigger_busy_label() : primary, .Primary, enabled = blocked == "" && !busy) {
-			rigger_primary(action)
+	}
+	if narrow {
+		if clay.UI()({layout = {sizing = {grow(), fixed(32)}, padding = pad(SPACE_2, 0), childGap = pxu(SPACE_1), childAlignment = {y = .Center}}, backgroundColor = ui.theme.surface}) {
+			@(static) views := [?]string{"Preview", "Properties"}
+			view := s.dock.properties ? 1 : 0
+			if segmented("rigger-page", views[:], &view) {
+				s.dock.properties = view == 1
+			}
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+			rigger_actions(action, primary, blocked, busy)
 		}
 	}
 	work_command(rigger_command())
@@ -1006,7 +1073,7 @@ rigger_header :: proc() {
 			line = presenters.rig_stage_text(stage, done, total)
 		}
 		work_status(line != "" ? line : rigger_busy_label(), detail)
-	case s.load_error != "":
+	case s.load_error != "" && s.open == .File:
 		work_status(s.load_error, detail, .Error)
 	case s.work_error != "":
 		work_status(s.work_error, detail, .Error)
@@ -1029,6 +1096,27 @@ rigger_header :: proc() {
 	}
 }
 
+@(private = "file")
+rigger_actions :: proc(action: Rigger_Action, primary, blocked: string, busy: bool) {
+	s := &app.rigger
+	if s.loading != nil || s.working != nil || s.saving != nil {
+		if button("rigger-stop", "Cancel") {
+			rigger_cancel()
+		}
+		if workspace_width() < 400 {
+			return
+		}
+	} else if workspace_width() >= 800 {
+		label("Ctrl+Enter", ui.theme.text_muted, SIZE_SMALL, wrap = .None)
+	}
+	if button("rigger-primary", busy ? rigger_busy_label() : primary, .Primary, enabled = blocked == "" && !busy) {
+		rigger_primary(action)
+	}
+	if blocked != "" && !busy && hovered(clay.ID("rigger-primary")) {
+		tooltip(blocked, .Regular)
+	}
+}
+
 // What the primary button reads while a job runs (rule SW2).
 @(private = "file")
 rigger_busy_label :: proc() -> string {
@@ -1048,37 +1136,52 @@ rigger_busy_label :: proc() -> string {
 	return "Waiting…"
 }
 
-// Only the expanded step scrolls. Its siblings stay reachable even when a
-// validation report or the list of saved files fills several screens.
+// The outliner and properties scroll independently. Short windows swap
+// the properties for a full-height picker without moving the viewport.
 @(private = "file")
 rigger_panel :: proc(tree: bool) {
 	s := &app.rigger
 	t := ui.theme
 	if clay.UI(clay.ID("rigger-panel"))({
-		layout = {sizing = {fixed(RIGGER_INSPECTOR), grow()}, layoutDirection = .TopToBottom},
-		backgroundColor = t.surface,
-		border = {color = t.divider, width = {left = 1}},
+		layout = {sizing = {fixed(s.dock.width), grow()}, layoutDirection = .TopToBottom},
+		backgroundColor = t.background,
 	}) {
-		if clay.UI()({layout = {sizing = {grow(), fixed(32)}, padding = pad(SPACE_3, 0), childAlignment = {y = .Center}}}) {
-			section_label("Inspector")
-			if !tree && s.wizard != nil {
-				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-				if link("rigger-picker", rigger_tree_title(), size = SIZE_SMALL) {
-					s.dock.picker = true
-					focus_on(clay.ID("rigger-search"))
-				}
+		if s.dock.picker {
+			rigger_tree(true)
+			return
+		}
+		if tree {
+			rigger_tree(false)
+		}
+		if clay.UI()({
+			layout = {sizing = {grow(), fixed(30)}, padding = pad(SPACE_1, SPACE_1), childGap = 2},
+			backgroundColor = t.header,
+		}) {
+			for step in Rigger_Step {
+				rigger_step_tab(step)
 			}
 		}
-		shown := s.open
-		for step in Rigger_Step {
-			rigger_step(step, shown)
+		step := s.open
+		if clay.UI()({
+			layout = {sizing = {grow(), fixed(28)}, padding = pad(SPACE_2, 0), childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
+			backgroundColor = t.faint,
+		}) {
+			heading(RIGGER_STEP_NAMES[step])
+			text, g := step_summary(step)
+			if g != .None {
+				glyph(g, SIZE_SMALL)
+			}
+			status_text("rigger-step-detail", text, .Regular)
+			if !tree && s.wizard != nil && link("rigger-picker", rigger_tree_title(), size = SIZE_SMALL) {
+				s.dock.picker, s.dock.focus_search = true, true
+			}
 		}
+		rigger_inspector(step)
 	}
 }
 
-@(private = "file")
 rigger_field_width :: proc() -> f32 {
-	return RIGGER_INSPECTOR - 2 * SPACE_3
+	return app.rigger.dock.width - 2 * SPACE_3
 }
 
 // Whether a step can be opened, and why not.
@@ -1118,7 +1221,7 @@ step_summary :: proc(step: Rigger_Step) -> (text: string, g: Glyph) {
 		if w == nil {
 			return "No file", .None
 		}
-		return filepath.base(s.kept[0].path), .Success
+		return filepath.base(s.kept[0].path), len(w.character.import_warnings) > 0 ? .Warning : .Success
 	case .Body:
 		if w == nil {
 			return "", .None
@@ -1205,60 +1308,48 @@ finger_count :: proc(side: domain.Rig_Side) -> (n: int) {
 }
 
 @(private = "file")
-rigger_step :: proc(step, shown: Rigger_Step) {
+rigger_step_tab :: proc(step: Rigger_Step) {
 	s := &app.rigger
 	t := ui.theme
 	reachable, reason := step_reachable(step)
-	open := shown == step && reachable
 	id := clay.ID("rigger-step", u32(step))
 	focused := reachable && focusable(id)
 	if reachable && (clicked(id) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE))) {
 		focus_on(id)
 		s.open = step
 	}
-	text, g := step_summary(step)
-	switch {
-	case step == .File && s.load_error != "", step == .Save && s.save_error != "", step == .Test && s.pose_error != "", step == s.work_step && s.work_error != "":
-		text, g = "Failed", .Error
-	case !reachable:
-		text, g = "", .None
-	case step == .File && s.wizard != nil && len(s.wizard.character.import_warnings) > 0:
-		g = .Warning
+	open := s.open == step
+	failed := step == .File && s.load_error != "" || step == .Save && s.save_error != "" ||
+	          step == .Test && s.pose_error != "" || step == s.work_step && s.work_error != ""
+	if clay.UI(id)({
+		layout = {sizing = {grow(), grow()}, childAlignment = {x = .Center, y = .Center}},
+		backgroundColor = action_fill(id, open, {}, reachable),
+		border = action_focus(focused), cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+	}) {
+		ink := !reachable ? t.disabled : open ? t.on_accent : failed ? t.error : t.text_muted
+		label(step == .Body ? "Body" : RIGGER_STEP_NAMES[step], ink, SIZE_SMALL, open ? .Semibold : .Regular, .None)
 	}
-	decl := list_row(id, open)
-	decl.layout.sizing.height = fixed(28)
-	decl.layout.padding = pad(SPACE_3, 0)
-	decl.layout.childGap = pxu(SPACE_2)
-	decl.border = {color = focused ? t.focus : t.divider, width = {top = 1}}
-	if clay.UI(id)(decl) {
-		ink := !reachable ? t.disabled : open ? t.accent_text : t.text
-		rail_icon(open ? .Down : .Right, ink, 12)
-		label(RIGGER_STEP_NAMES[step], ink, SIZE_BODY, .Semibold, .None)
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		if text != "" {
-			room := px(rigger_field_width() - 12 - 4 * SPACE_2) - text_width(RIGGER_STEP_NAMES[step], .Semibold, pxu(SIZE_BODY))
-			if g != .None {
-				room -= px(SIZE_SMALL)
+	if hovered(id) {
+		detail := reason
+		if reachable {
+			detail, _ = step_summary(step)
+			if failed {
+				detail = "Failed"
 			}
-			short := elide(text, .Regular, pxu(SIZE_SMALL), room)
-			label(short, t.text_muted, SIZE_SMALL, wrap = .None)
-			if short != text && hovered(id) {
-				tooltip(text, .Regular)
-			}
-		} else if !reachable && hovered(id) {
-			tooltip(reason, .Regular)
 		}
-		if g != .None {
-			glyph(g, SIZE_SMALL)
+		if detail != "" {
+			tooltip(fmt.tprintf("%s · %s", RIGGER_STEP_NAMES[step], detail), .Regular)
 		}
 	}
-	if !open {
-		return
-	}
+}
+
+@(private = "file")
+rigger_inspector :: proc(step: Rigger_Step) {
+	s := &app.rigger
 	scroll := clay.ID("rigger-inspector", u32(step))
 	start := len(ui.order)
 	if clay.UI(scroll)({
-		layout = {sizing = {grow(), grow()}, padding = pad(SPACE_3, SPACE_3), childGap = pxu(SPACE_3), layoutDirection = .TopToBottom},
+		layout = {sizing = {grow(), grow()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
 		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 	}) {
 		if s.work_error != "" && s.work_step == step {
@@ -1360,9 +1451,35 @@ file_step :: proc() {
 			}
 			label("Ctrl+O", t.text_muted, SIZE_SMALL, wrap = .None)
 		}
+		rigger_existing_skin()
 		for warning in s.wizard.character.import_warnings {
 			error_banner(warning, .Warning)
 		}
+	}
+}
+
+// Opening the original in the Retargeter keeps the artist's skin. It
+// must not depend on a generated rig passing, or replace work in progress.
+@(private = "file")
+rigger_existing_skin :: proc() {
+	s := &app.rigger
+	if !s.wizard.character.has_existing_skin {
+		return
+	}
+	muted("This file already has skin weights. Generate replaces them. Export the original from Retargeter to keep them.", SIZE_SMALL)
+	r := &app.retarget
+	from := &r.rigs[.Source]
+	locked := from.loading != nil || from.wait_for_install || from.edited || r.duo.on || mocap_panel.open || smartport_shown() || clip_editor_shown()
+	if button("rigger-keep-skin", "Open original in Retargeter", enabled = !locked && s.loading == nil) {
+		retarget_open_window()
+		if windows[.Retarget].window != nil {
+			stock_picker.open = false
+			r.tab = .Files
+			retarget_open_source(s.kept[0].path)
+		}
+	}
+	if locked {
+		muted("Finish the current Retargeter edit or operation first.", SIZE_SMALL)
 	}
 }
 
@@ -1376,31 +1493,29 @@ body_step :: proc() {
 	rigger_point_editor(false)
 	edit_row()
 	if column(SPACE_1) {
-		label("Centerline X (cm)", t.text, SIZE_SMALL, .Semibold, .None)
-		if busy {
-			label(centerline_text(w.anatomy.symmetry_plane_x), t.text_muted, SIZE_SMALL, .Mono, .None)
-		} else if w.step == .Centerline {
-			if row() {
-				if clay.UI()({layout = {sizing = {fixed(120), fit()}}}) {
-					if field("rigger-centerline", &s.centerline_field, width = 120) {
-						if x, ok := strconv.parse_f32(strings.trim_space(field_text(&s.centerline_field))); ok && !math.is_nan(x) && !math.is_inf(x) {
-							rigger_move_centerline(x, typed = true)
-						}
+		if property_row("Centerline X (cm)", 116) {
+			if !busy && w.step == .Centerline {
+				if field("rigger-centerline", &s.centerline_field, invalid = s.dock.invalid_line, width = rigger_field_width() - 116 - GAP) {
+					x, ok := strconv.parse_f32(strings.trim_space(field_text(&s.centerline_field)))
+					s.dock.invalid_line = !ok || math.is_nan(x) || math.is_inf(x)
+					if !s.dock.invalid_line {
+						rigger_move_centerline(x, typed = true)
 					}
 				}
-				muted("Drag in Front view", SIZE_SMALL)
-			}
-			if w.centerline_changed {
-				muted("The body points are detected again from this line when you continue.", SIZE_SMALL)
-			}
-		} else if row() {
-			label(centerline_text(w.anatomy.symmetry_plane_x), t.text, SIZE_SMALL, .Mono, .None)
-			if link("rigger-change-centerline", "Change centerline", size = SIZE_SMALL) {
-				for w.step != .Centerline {
-					_ = domain.rig_wizard_back(w)
+			} else {
+				label(centerline_text(w.anatomy.symmetry_plane_x), t.text, SIZE_SMALL, .Mono, .None)
+				if !busy && link("rigger-change-centerline", "Change", size = SIZE_SMALL) {
+					for w.step != .Centerline {
+						_ = domain.rig_wizard_back(w)
+					}
+					rigger_view_changed()
 				}
-				rigger_view_changed()
 			}
+		}
+		if s.dock.invalid_line {
+			field_problem("Enter a finite number in centimetres.")
+		} else if w.step == .Centerline && w.centerline_changed {
+			muted("The body points are detected again from this line when you continue.", SIZE_SMALL)
 		}
 	}
 	for warning in w.anatomy.warnings {
@@ -1469,9 +1584,7 @@ HAND_COUNTS := [?]string{"Auto", "0", "1", "2", "3", "4", "5"}
 @(private = "file")
 hands_step :: proc() {
 	s := &app.rigger
-	t := ui.theme
 	w := s.wizard
-	busy := s.working != nil || s.saving != nil
 	busy_line(s.working, w.step == .Left_Hand ? "Detecting the right hand" : "Detecting the left hand")
 	if w.step == .Left_Hand || hands_detected(w) {
 		if total, _, _ := point_counts(true); total > 0 {
@@ -1482,12 +1595,11 @@ hands_step :: proc() {
 	muted("Finger count includes the thumb.", SIZE_SMALL)
 	hand_model_row()
 	for side in domain.Rig_Side {
-		label(side == .L ? "Left hand" : "Right hand", t.text, SIZE_SMALL, .Semibold, .None)
-		if row() {
+		if property_row(side == .L ? "Left hand" : "Right hand", 78) {
 			choice := s.fingers[side] + 1
-			if segmented(side == .L ? "rigger-fingers-l" : "rigger-fingers-r", HAND_COUNTS[:], &choice, enabled = !busy) {
+			if segmented(side == .L ? "rigger-fingers-l" : "rigger-fingers-r", HAND_COUNTS[:], &choice, enabled = s.working == nil && s.saving == nil) {
 				s.fingers[side] = choice - 1
-				detected := hands_detected(w)
+				detected := hands_detected(w) || w.step == .Left_Hand
 				rw_set_fingers(w, s.fingers)
 				if detected {
 					rigger_run(.Hands)
@@ -1510,7 +1622,7 @@ hand_model_row :: proc() {
 	s := &app.rigger
 	t := ui.theme
 	if row() {
-		if toggle("rigger-hand-model", &s.prior_on, enabled = s.working == nil && s.saving == nil) {
+		if toggle("rigger-hand-model", &s.prior_on, enabled = s.loading == nil && s.working == nil && s.saving == nil) {
 			gui_set(RIGGER_PRIOR_SETTING, s.prior_on ? "on" : "off")
 			if s.prior_on {
 				usecases.rig_hand_prior_warmup(s.prior)
@@ -1519,8 +1631,13 @@ hand_model_row :: proc() {
 			if s.prior_on {
 				refiner = usecases.rig_hand_prior_refiner(s.prior)
 			}
-			if s.wizard != nil {
-				s.wizard.hand_refiner = refiner
+			if w := s.wizard; w != nil {
+				w.hand_refiner = refiner
+				if hands_detected(w) || w.step == .Left_Hand {
+					// A preference change must affect this character too.
+					w.anatomy.hand_refinements = {}
+					rigger_run(.Hands)
+				}
 			}
 		}
 		label("Refine with the hand model", t.text, SIZE_SMALL, wrap = .None)
@@ -1594,6 +1711,9 @@ rig_step :: proc() {
 		label(summary, t.text, SIZE_BODY, .Semibold)
 	}
 	muted(fmt.tprintf("%s, %s.", presenters.plural(len(report.stress_tests) + len(report.joint_stress_tests), "stress pose", "stress poses"), presenters.plural(report.repairs, "weight repair", "weight repairs")), SIZE_SMALL)
+	if errors > 0 {
+		rigger_existing_skin()
+	}
 	deformation_override()
 	if len(report.issues) > 0 {
 		issues_list(report)
@@ -1629,6 +1749,7 @@ rigger_choose_profile :: proc(kind: domain.Rig_Profile_Kind) {
 	if s.profile != kind {
 		s.profile = kind
 		s.allow_deformation_errors = false
+		rigger_forget_save()
 		gui_set(RIGGER_PROFILE_SETTING, presenters.RIG_PROFILES[kind].cli)
 	}
 }
@@ -1648,14 +1769,12 @@ issues_list :: proc(report: domain.Rig_Validation_Report) {
 		}
 	}
 	list_id := clay.ID("rigger-issues")
-	selected := 0
-	for i, n in order {
-		if report.issues[i].role != "" && report.issues[i].role == s.look_role {
-			selected = n
-		}
-	}
+	// Several diagnostics can refer to one bone or have no role. Keep a
+	// row cursor separately, so arrow keys always advance by one issue.
+	selected := clamp(s.dock.issue - 1, 0, len(order) - 1)
 	focused, changed := list_keys(list_id, &selected, len(order))
 	if changed || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE)) {
+		s.dock.issue = selected + 1
 		rigger_look_at(report.issues[order[selected]].role)
 	}
 	if changed {
@@ -1670,9 +1789,10 @@ issues_list :: proc(report: domain.Rig_Validation_Report) {
 			rid := clay.ID("rigger-issue", u32(n))
 			if clicked(rid) {
 				focus_on(list_id)
+				s.dock.issue = n + 1
 				rigger_look_at(issue.role)
 			}
-			on := issue.role != "" && issue.role == s.look_role
+			on := s.dock.issue == n + 1 || s.dock.issue == 0 && n == 0 && focused
 			decl := list_row(rid, on, .TopToBottom)
 			decl.layout.padding = pad(SPACE_3, SPACE_2)
 			if on {
@@ -1696,7 +1816,7 @@ rigger_look_at :: proc(role: string) {
 	if role == "" {
 		return
 	}
-	s.look_role = role
+	s.look_role, s.view.pan = role, {}
 	if s.wizard.rig != nil && domain.rig_bone_of_role(s.wizard.rig, role) >= 0 {
 		s.selected_bone = role
 	}
@@ -1722,7 +1842,8 @@ test_step :: proc() {
 		error_banner(s.pose_error)
 	}
 	rigger_bone_editor()
-	if button("rigger-reset-pose", "Reset pose", enabled = len(s.bends) > 0) {
+	if button("rigger-reset-pose", "Reset pose", enabled = len(s.bends) > 0 || s.pose != .Original) {
+		s.pose = .Original
 		clear(&s.bends)
 		rigger_view_changed()
 	}
@@ -1736,6 +1857,7 @@ save_step :: proc() {
 	files, problem, at, known := rigger_save_plan()
 	if s.saved != nil {
 		problem, at = "", .None
+		rigger_saved(s.saved)
 	}
 	busy_line(s.saving, "Writing the files")
 	if s.save_error != "" {
@@ -1757,7 +1879,7 @@ save_step :: proc() {
 				}
 				label(info.name, t.text, SIZE_SMALL, wrap = .None)
 				if info.note != "" {
-					label(info.note, t.text_muted, SIZE_SMALL, wrap = .None)
+					label(info.note, t.text_muted, SIZE_SMALL)
 				}
 			}
 		}
@@ -1769,9 +1891,7 @@ save_step :: proc() {
 		if row() {
 			if toggle("rigger-ragdoll", &s.ragdoll_on, enabled = !busy && .Vmdl in s.formats) {
 				gui_set(RIGGER_RAGDOLL_SETTING, s.ragdoll_on ? "on" : "off")
-				if s.saved != nil {
-					job_drop(&s.saved)
-				}
+				rigger_forget_save()
 			}
 			label("Ragdoll and hitboxes", t.text, SIZE_SMALL, wrap = .None)
 		}
@@ -1780,15 +1900,19 @@ save_step :: proc() {
 		}
 	}
 	if column(SPACE_1) {
-		label("Filename", t.text, SIZE_SMALL, .Semibold, .None)
-		changed = field("rigger-name", &s.name, "character_rigged", invalid = at == .File_Name, width = rigger_field_width()) || changed
+		// Keep the visible destination in sync with the submitted request.
+		inert := ui.inert
+		ui.inert ||= busy
+		if property_row("Filename", 68) {
+			changed = field("rigger-name", &s.name, "character_rigged", invalid = at == .File_Name, width = rigger_field_width() - 68 - GAP) || changed
+		}
 		if at == .File_Name {
 			field_problem(problem)
 		}
-	}
-	if column(SPACE_1) {
-		label("Folder", t.text, SIZE_SMALL, .Semibold, .None)
-		changed = field("rigger-folder", &s.folder, "Folder to write to", invalid = at == .Directory, width = rigger_field_width()) || changed
+		if property_row("Folder", 68) {
+			changed = field("rigger-folder", &s.folder, "Folder to write to", invalid = at == .Directory, width = rigger_field_width() - 68 - GAP) || changed
+		}
+		ui.inert = inert
 		if at == .Directory {
 			field_problem(problem)
 		}
@@ -1797,9 +1921,7 @@ save_step :: proc() {
 		}
 	}
 	if changed {
-		if s.saved != nil {
-			job_drop(&s.saved)
-		}
+		rigger_forget_save()
 		rigger_check_start()
 	}
 	switch {
@@ -1817,29 +1939,32 @@ save_step :: proc() {
 			}
 		}
 	}
-	if job := s.saved; job != nil {
-		folder := job.rigger.request.directory
-		if banner(.Success) {
-			glyph(.Success)
-			if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
-				body(fmt.tprintf("Saved %s in", presenters.plural(len(job.rigger.files), "file", "files")))
-				room := px(rigger_field_width() - 2 * SPACE_3 - SPACE_2 - SIZE_BODY)
-				label(elide(folder, .Mono, pxu(SIZE_SMALL), room, from_start = true), t.text, SIZE_SMALL, .Mono, .None)
-				for f in job.rigger.files {
-					label(elide(filepath.base(f), .Mono, pxu(SIZE_SMALL), room, from_start = true), t.text, SIZE_SMALL, .Mono, .None)
-				}
-				if job.rigger.ragdoll_text != "" {
-					label(job.rigger.ragdoll_text, t.text, SIZE_SMALL)
-				}
+}
+
+@(private = "file")
+rigger_saved :: proc(job: ^Job) {
+	t := ui.theme
+	folder := job.rigger.request.directory
+	if banner(.Success) {
+		glyph(.Success)
+		if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
+			body(fmt.tprintf("Saved %s in", presenters.plural(len(job.rigger.files), "file", "files")))
+			room := px(rigger_field_width() - 2 * SPACE_3 - SPACE_2 - SIZE_BODY)
+			label(elide(folder, .Mono, pxu(SIZE_SMALL), room, from_start = true), t.text, SIZE_SMALL, .Mono, .None)
+			for f in job.rigger.files {
+				label(elide(filepath.base(f), .Mono, pxu(SIZE_SMALL), room, from_start = true), t.text, SIZE_SMALL, .Mono, .None)
+			}
+			if job.rigger.ragdoll_text != "" {
+				label(break_long_words(job.rigger.ragdoll_text, .Regular, pxu(SIZE_SMALL), room), t.text, SIZE_SMALL)
 			}
 		}
-		if row() {
-			if button("rigger-show-folder", show_in_file_manager_label()) {
-				open_path(folder)
-			}
-			if button("rigger-copy-path", "Copy path") {
-				copy_text(folder)
-			}
+	}
+	if row() {
+		if button("rigger-show-folder", show_in_file_manager_label()) {
+			open_path(folder)
+		}
+		if button("rigger-copy-path", "Copy path") {
+			copy_text(folder)
 		}
 	}
 }

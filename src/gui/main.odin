@@ -65,6 +65,9 @@ main :: proc() {
 
 	_ = sdl.SetAppMetadata("toolgun", "", "toolgun")
 	_ = sdl.SetHint(sdl.HINT_APP_ID, "toolgun")
+	// Count our own windows, including minimized ones. A window-manager
+	// close is not a process-wide Quit command.
+	_ = sdl.SetHint(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0")
 	if !sdl.Init({.VIDEO, .EVENTS}) {
 		fmt.eprintfln("toolgun: SDL could not start: %s", sdl.GetError())
 		os.exit(1)
@@ -75,7 +78,7 @@ main :: proc() {
 	follow_theme()
 	clay.SetMaxElementCount(32768)
 	text_init()
-	if !window_open(.Main, "toolgun", {shot.width, shot.height}, {720, 480}) {
+	if !launcher_open() {
 		os.exit(1)
 	}
 
@@ -91,7 +94,7 @@ main :: proc() {
 	session_start()
 	defer session_end()
 
-	for running := true; running; {
+	for running := true; running && any_window_open(); {
 		// Idle: wait for input. A running job wakes the loop 10 times a second for
 		// its busy text, and wakes it when it ends (rules PB5, SW3).
 		event: sdl.Event
@@ -116,6 +119,13 @@ main :: proc() {
 			running &&= handle_event(&event)
 		}
 
+		// Dialogs and install discovery serve tool windows, too.
+		if windows[.Main].dirty {
+			app_poll()
+			if windows[.Main].window == nil {
+				windows[.Main].dirty = false
+			}
+		}
 		// Only a window with something new draws: with vsync on, every window
 		// that presents waits for the display.
 		for &w in windows {
@@ -131,6 +141,20 @@ main :: proc() {
 	}
 }
 
+@(private = "file")
+any_window_open :: proc() -> bool {
+	for &w in windows {
+		if w.window != nil {
+			return true
+		}
+	}
+	return false
+}
+
+launcher_open :: proc() -> bool {
+	return window_open(.Main, "toolgun", {shot.width, shot.height}, {720, 480})
+}
+
 // Opens a window, or brings it to the front when it is open (opening again
 // focuses it).
 window_open :: proc(kind: Window, title: cstring, size, minimum: [2]i32) -> bool {
@@ -138,6 +162,9 @@ window_open :: proc(kind: Window, title: cstring, size, minimum: [2]i32) -> bool
 	if w.window != nil {
 		// A shot never brings a window to the front.
 		if shot.path == "" {
+			if .MINIMIZED in sdl.GetWindowFlags(w.window) {
+				_ = sdl.RestoreWindow(w.window)
+			}
 			_ = sdl.RaiseWindow(w.window)
 		}
 		return true
@@ -184,8 +211,8 @@ window_open :: proc(kind: Window, title: cstring, size, minimum: [2]i32) -> bool
 	return true
 }
 
-// Closes a tool's window; the toolgun window keeps running. What the tool
-// holds stays for when it opens again, but not what lives in the renderer.
+// Only the addressed window releases its renderer. Keep the session state
+// so the launcher or a tool can be opened again from another window.
 window_close :: proc(kind: Window) {
 	w := &windows[kind]
 	if w.window == nil {
@@ -232,8 +259,13 @@ window_close :: proc(kind: Window) {
 	sdl.DestroyWindow(w.window)
 	w.window, w.renderer, w.id = nil, nil, 0
 	w.down, w.pressed, w.released, w.dragging, w.focus = false, false, false, false, 0
-	w.scrubbing, w.work.editing = 0, 0
+	w.scrubbing, w.work.editing, w.work.dock_dragging = 0, 0, false
+	w.pointer, w.wheel = {-1, -1}, {}
 	clear(&w.keys)
+	strings.builder_reset(&w.typed)
+	if kind != .Main {
+		windows[.Main].again = true
+	}
 }
 
 // The window an event is for. Shot input carries no window: it goes to the
@@ -260,7 +292,7 @@ event_window :: proc(event: ^sdl.Event) -> ^Ui {
 		}
 		id = event.window.windowID
 	}
-	if id == 0 {
+	if id == 0 && shot.path != "" {
 		return &windows[shot.window]
 	}
 	for &w in windows {
@@ -294,10 +326,6 @@ handle_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
 	w.dirty = true
 	#partial switch event.type {
 	case .WINDOW_CLOSE_REQUESTED:
-		// The toolgun window is the program; a tool's window closes alone.
-		if w.kind == .Main {
-			return false
-		}
 		window_close(w.kind)
 	case .WINDOW_MOUSE_LEAVE:
 		if !w.down {
@@ -349,6 +377,7 @@ follow_theme :: proc() {
 	}
 	show_stats = gui_setting("viewport_stats") != "off"
 	show_emission = gui_setting("selection_emission") != "off"
+	show_footfalls = gui_setting("footfall_pulses") != "off"
 	for &w in windows {
 		w.theme = theme
 		w.dirty = true

@@ -1,9 +1,13 @@
 package tests
 
+import "base:runtime"
 import "core:mem/virtual"
+import "core:os"
 import "core:testing"
 
+import "../src/adapters"
 import "../src/domain"
+import "../src/usecases"
 
 @(test)
 a_report_names_what_is_out_of_date :: proc(t: ^testing.T) {
@@ -27,4 +31,41 @@ a_report_names_what_is_out_of_date :: proc(t: ^testing.T) {
 	testing.expect_value(t, problems[0].message, "Steam has build 2 ready to install over 1")
 	testing.expect_value(t, problems[1].message, "1 release(s) behind: 26.12.01 is out, 26.11.24a is installed")
 	testing.expect_value(t, problems[2].message, "the checkout is 3 commit(s) behind Facepunch/sbox-public master")
+}
+
+@(test)
+offline_doctor_follows_shared_worktree_refs :: proc(t: ^testing.T) {
+	when ODIN_OS != .Linux {
+		return
+	}
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	root := temp_folder(t)
+	defer os.remove_all(root)
+	checkout := join(root, "editor")
+	common := join(root, "main", ".git")
+	worktree := join(common, "worktrees", "editor")
+	put_file(t, join(checkout, ".git"), "gitdir: ../main/.git/worktrees/editor\n")
+	put_file(t, join(worktree, "commondir"), "../..\n")
+	put_file(t, join(worktree, "HEAD"), "ref: refs/heads/editor\n")
+	put_file(t, join(common, "packed-refs"), "abcd1234 refs/heads/editor\n")
+	engine := domain.Engine{path = join(checkout, "game"), executable = "sbox"}
+	s := adapters.os_services()
+	s.system.read = proc(allocator: runtime.Allocator) -> domain.System {return {}}
+	s.env.config_directory = proc(allocator: runtime.Allocator) -> string {return ""}
+	s.env.get = proc(key: string, allocator: runtime.Allocator) -> (string, bool) {return "", false}
+	s.http.get_all = proc(urls: []string, allocator: runtime.Allocator) -> []usecases.Http_Response {
+		panic("offline doctor contacted upstream")
+	}
+	report := usecases.doctor(s, engine, nil, true)
+	packed, has := report.checkout.?
+	testing.expect(t, has)
+	testing.expect_value(t, packed.branch, "editor")
+	testing.expect_value(t, packed.commit, "abcd1234")
+	put_file(t, join(common, "refs", "heads", "editor"), "ffff4321\n")
+	report = usecases.doctor(s, engine, nil, true)
+	loose, _ := report.checkout.?
+	testing.expect_value(t, loose.commit, "ffff4321")
 }

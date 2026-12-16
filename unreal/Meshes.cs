@@ -635,6 +635,7 @@ public static class Meshes
         w.WriteEndObject();
         w.Flush();
         r.Files.Add(Path.GetRelativePath(s.Options.Out, json).Replace('\\', '/'));
+        r.Files.Add(Path.GetRelativePath(s.Options.Out, bin).Replace('\\', '/'));
     }
 
     public static void WriteCollision(Utf8JsonWriter w, Blob blob, FKAggregateGeom? geom, string name)

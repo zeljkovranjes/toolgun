@@ -5,6 +5,7 @@ import clay "../vendor/clay"
 colorblind: bool
 show_stats: bool
 show_emission: bool
+show_footfalls: bool
 
 // Separate left and right with blue and orange. The glyphs, joint outlines,
 // axis letters and switch positions remain readable without hue cues.
@@ -51,7 +52,7 @@ preference :: proc(key, name: string, value: bool) {
 settings_screen :: proc() {
 	title("Settings")
 	if clay.UI()({layout = {sizing = {clay.SizingGrow({max = px(640)}), fit()}, layoutDirection = .TopToBottom, childGap = pxu(SPACE_2)}}) {
-		section_label("Appearance")
+		settings_header("Appearance")
 		if row(SPACE_1) {
 			body("Theme")
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
@@ -74,12 +75,11 @@ settings_screen :: proc() {
 			severity(.Error, "Error", SIZE_SMALL)
 		}
 		muted("Colorblind mode uses blue for left limbs and orange for right limbs.", SIZE_SMALL)
-		settings_divider()
-		section_label("3D view")
+		settings_header("3D view")
+		preference("footfall_pulses", "Pulse at foot contact", show_footfalls)
 		preference("selection_emission", "Highlight selected bones with light", show_emission)
 		preference("viewport_stats", "Show viewport statistics and playback FPS", show_stats)
-		settings_divider()
-		section_label("Workspace")
+		settings_header("Workspace")
 		if row() {
 			if button("settings-tools", "Choose pinned tools") {
 				go(.Tools)
@@ -95,6 +95,11 @@ settings_screen :: proc() {
 }
 
 @(private = "file")
-settings_divider :: proc() {
-	if clay.UI()({layout = {sizing = {grow(), fixed(8)}}, border = {color = ui.theme.border, width = {top = 1}}}) {}
+settings_header :: proc(text: string) {
+	if clay.UI()({
+		layout = {sizing = {grow(), fixed(28)}, padding = pad(SPACE_2, 0), childAlignment = {y = .Center}},
+		backgroundColor = ui.theme.header,
+	}) {
+		label(text, ui.theme.text, SIZE_BODY, .Semibold)
+	}
 }

@@ -159,16 +159,21 @@ load_document :: proc(d: ^Document, data: []byte, loader: Loader) -> (error: str
 	d.local = make([]model.Transform, n)
 	for node, i in d.nodes {
 		for c in array_of(node, "children") {
-			if k := int(number(c)); k >= 0 && k < n {
-				d.parent[k] = i
+			child, integer := c.(json.Integer)
+			k := int(child)
+			if !integer || k < 0 || k >= n || d.parent[k] != -1 {
+				return "glTF: a node has an invalid child or multiple parents"
 			}
+			d.parent[k] = i
 		}
 		d.local[i] = node_transform(node)
 	}
 	d.world = make([]matrix[4, 4]f32, n)
-	done := make([]bool, n, context.temp_allocator)
+	states := make([]u8, n, context.temp_allocator)
 	for i in 0 ..< n {
-		world_of(d, i, done)
+		if !world_of(d, i, states, 0) {
+			return "glTF: the node hierarchy is cyclic or too deep"
+		}
 	}
 	return ""
 }
@@ -200,17 +205,24 @@ load_skeleton :: proc(d: ^Document) -> (error: string) {
 }
 
 @(private)
-world_of :: proc(d: ^Document, i: int, done: []bool) -> matrix[4, 4]f32 {
-	if done[i] {
-		return d.world[i]
+world_of :: proc(d: ^Document, i: int, states: []u8, depth: int) -> bool {
+	if states[i] == 2 {
+		return true
 	}
+	if states[i] == 1 || depth > 256 {
+		return false
+	}
+	states[i] = 1
 	m := model.transform_to_matrix(d.local[i])
 	if p := d.parent[i]; p >= 0 {
-		m = world_of(d, p, done) * m
+		if !world_of(d, p, states, depth + 1) {
+			return false
+		}
+		m = d.world[p] * m
 	}
 	d.world[i] = m
-	done[i] = true
-	return m
+	states[i] = 2
+	return true
 }
 
 // Joints take the pose their skin was bound in as their rest, as the FBX
