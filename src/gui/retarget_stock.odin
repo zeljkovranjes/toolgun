@@ -30,6 +30,13 @@ Stock_Picker :: struct {
 	hide_duplicates: bool,
 	ticked:          [dynamic]bool,
 	removed:         [dynamic]bool,
+	visible:         [dynamic]int,
+	refilter:        bool,
+	duplicates:      int,
+	tick_count:      int,
+	port_count:      int,
+	port_graph:      string, // Borrowed from the current catalog.
+	recount:         bool,
 	selected:        int,
 	// The clip to preview once its model is open as the source.
 	pending:         string,
@@ -37,9 +44,9 @@ Stock_Picker :: struct {
 
 stock_picker: Stock_Picker
 
-// The most rows the list draws at once; the search narrows the rest.
+// Fixed stride lets a large catalog scroll without laying out offscreen clips.
 @(private = "file")
-STOCK_ROWS :: 250
+STOCK_HEIGHT :: 56
 
 @(private = "file")
 STOCK_LOOP_CHOICES := [?]string{"Any", "Loops", "Once"}
@@ -69,11 +76,14 @@ stock_picker_load :: proc() {
 	if p.job != nil && (engine_path == "" || p.engine_for == engine_path) {
 		return
 	}
+	p.port_graph, p.port_count = "", 0
 	job_drop(&p.job)
 	p.engine_for = strings.clone(engine_path, ui.ctx.allocator)
 	p.selected = -1
 	clear(&p.ticked)
 	clear(&p.removed)
+	clear(&p.visible)
+	p.refilter, p.recount, p.duplicates = true, true, 0
 	job := job_new(.Stock_List)
 	job.engine = app.engine
 	p.job = job_go(job)
@@ -96,6 +106,9 @@ stock_catalog :: proc() -> ^usecases.Stock_Catalog {
 	if len(p.ticked) != len(c.animations) {
 		resize(&p.ticked, len(c.animations))
 		resize(&p.removed, len(c.animations))
+		for a in c.animations {
+			p.duplicates += a.duplicate >= 0 ? 1 : 0
+		}
 	}
 	return c
 }
@@ -168,6 +181,7 @@ stock_picker_rig_shown :: proc(rig: ^Retarget_Rig) {
 @(private = "file")
 stock_sync_picks :: proc() {
 	p := &stock_picker
+	p.recount = true
 	c := stock_catalog()
 	rig := &app.retarget.rigs[.Source]
 	if c == nil || rig.shown == nil {
@@ -243,7 +257,7 @@ stock_picker_panel :: proc() {
 	stock_picker_load()
 	t := ui.theme
 	if row() {
-		label("Stock animations", t.text, SIZE_BODY, .Semibold, .None)
+		section_label("Stock animations")
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 		if link("stock-close", "Close", size = SIZE_SMALL) {
 			p.open = false
@@ -266,40 +280,58 @@ stock_picker_panel :: proc() {
 	if c == nil {
 		return
 	}
-	_ = field("stock-search", &p.search, "Search names and paths")
+	changed := field("stock-search", &p.search, "Search names and paths")
 	if row(SPACE_2) {
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-			_ = field("stock-graph", &p.graph, "Graph (human.ag, m4a1…)")
+			changed |= field("stock-graph", &p.graph, "Graph (human.ag, m4a1…)")
 		}
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-			_ = field("stock-folder", &p.folder, "Folder")
+			changed |= field("stock-folder", &p.folder, "Folder")
 		}
 	}
 	if row(SPACE_2) {
 		muted("Loop", SIZE_SMALL)
-		_ = segmented("stock-loop", STOCK_LOOP_CHOICES[:], &p.loop)
-		muted("Kind", SIZE_SMALL)
-		_ = segmented("stock-kind", STOCK_KIND_CHOICES[:], &p.kind)
+		changed |= segmented("stock-loop", STOCK_LOOP_CHOICES[:], &p.loop)
 	}
 	if row(SPACE_2) {
-		_ = checkbox("stock-hide-duplicates", &p.hide_duplicates)
+		muted("Kind", SIZE_SMALL)
+		changed |= segmented("stock-kind", STOCK_KIND_CHOICES[:], &p.kind)
+	}
+	if row(SPACE_2) {
+		changed |= toggle("stock-hide-duplicates", &p.hide_duplicates)
 		muted("Hide duplicates", SIZE_SMALL)
 	}
 
-	shown := usecases.stock_filter(c^, stock_filter_now(), context.temp_allocator)
-	visible := make([dynamic]int, context.temp_allocator)
-	for i in shown {
-		if !p.removed[i] {
-			append(&visible, i)
+	if changed {
+		if data := clay.GetScrollContainerData(clay.ID("stock-list")); data.found {
+			data.scrollPosition.y = 0
 		}
 	}
-	ticked, duplicates := 0, 0
-	for a, i in c.animations {
-		ticked += p.ticked[i] && !p.removed[i] ? 1 : 0
-		duplicates += a.duplicate >= 0 ? 1 : 0
+	if changed || p.refilter {
+		clear(&p.visible)
+		for i in usecases.stock_filter(c^, stock_filter_now(), context.temp_allocator) {
+			if !p.removed[i] {
+				append(&p.visible, i)
+			}
+		}
+		p.refilter = false
 	}
+	if p.recount {
+		p.tick_count = 0
+		for on, i in p.ticked {
+			p.tick_count += on && !p.removed[i] ? 1 : 0
+		}
+		p.port_count, p.port_graph = 0, ""
+		if p.tick_count > 0 {
+			paths, graph, _ := stock_ticked(c)
+			p.port_count, p.port_graph = len(paths), graph
+		}
+		p.recount = false
+	}
+	visible := p.visible[:]
+	muted(fmt.tprintf("%d of %d clips · %d graphs · %d duplicates", len(visible), len(c.animations), len(c.graphs), p.duplicates), SIZE_SMALL)
 	if row(SPACE_2) {
-		label(fmt.tprintf("%d of %d in %d graphs · %d ticked · %d duplicates", len(visible), len(c.animations), len(c.graphs), ticked, duplicates), t.text_muted, SIZE_SMALL, wrap = .None)
+		label(fmt.tprintf("%d selected", p.tick_count), t.text, SIZE_SMALL, .Mono, .None)
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 		if link("stock-all", "All", size = SIZE_SMALL) {
 			for i in visible {
@@ -323,17 +355,15 @@ stock_picker_panel :: proc() {
 			stock_sync_picks()
 		}
 	}
-	stock_list(c, visible[:])
-	paths, graph, _ := stock_ticked(c)
+	stock_list(c, visible)
 	if row(SPACE_2) {
-		if button("stock-smart-port", "Add ticked with Smart Port…", .Primary, enabled = len(paths) > 0) {
+		if button("stock-smart-port", "Smart Port…", .Primary, enabled = p.port_count > 0) {
 			stock_to_smartport(c)
 		}
-		if len(paths) > 0 {
-			muted(fmt.tprintf("%d of %s", len(paths), filepath.base(graph)), SIZE_SMALL)
+		if p.port_count > 0 {
+			muted(fmt.tprintf("%d of %s", p.port_count, filepath.base(p.port_graph)), SIZE_SMALL)
 		}
 	}
-	muted("A click plays the clip on the target, retargeted live, beside the stock character; ticked clips of the open model are the ones Convert writes.", SIZE_SMALL)
 }
 
 // The rows: tick, name, length, loop and additive, graph and file, the clip
@@ -349,45 +379,46 @@ stock_list :: proc(c: ^usecases.Stock_Catalog, visible: []int) {
 		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
 		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 	}) {
-		for i, n in visible {
-			if n == STOCK_ROWS {
-				if clay.UI()({layout = {padding = pad(SPACE_2, SPACE_2)}}) {
-					muted(fmt.tprintf("%d more: narrow the search to see them.", len(visible) - STOCK_ROWS), SIZE_SMALL)
-				}
-				break
-			}
+		first, height := 0, ui.height
+		if data := clay.GetScrollContainerData(list_id); data.found && data.scrollContainerDimensions.height > 0 {
+			height = data.scrollContainerDimensions.height
+			first = clamp(int(-data.scrollPosition.y / px(STOCK_HEIGHT)) - 1, 0, max(0, len(visible) - int(height / px(STOCK_HEIGHT)) - 2))
+		}
+		last := min(len(visible), first + int(height / px(STOCK_HEIGHT)) + 4)
+		if first > 0 {
+			if clay.UI()({layout = {sizing = {grow(), fixed(f32(first) * STOCK_HEIGHT)}}}) {}
+		}
+		for i in visible[first:last] {
 			a := c.animations[i]
 			id := clay.ID("stock-row", u32(i))
 			on_control := hovered(clay.ID("stock-tick", u32(i))) || hovered(clay.ID("stock-remove", u32(i))) || hovered(clay.ID("stock-keep", u32(i)))
 			if clicked(id) && !on_control {
 				stock_preview(c, i)
 			}
-			if clay.UI(id)(list_row(id, i == p.selected)) {
+			decl := list_row(id, i == p.selected)
+			decl.layout.sizing.height = fixed(STOCK_HEIGHT)
+			if clay.UI(id)(decl) {
 				if checkbox("stock-tick", &p.ticked[i], index = u32(i)) {
 					stock_sync_picks()
 				}
 				if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
-					label(a.name, t.text, SIZE_SMALL, .Mono, .None)
-					flags := make([dynamic]string, context.temp_allocator)
-					append(&flags, a.error != "" ? "length unknown" : fmt.tprintf("%.2f s · %d frames", a.seconds, a.frames))
-					if a.looping {
-						append(&flags, "loop")
+					label(elide(a.name, .Regular, pxu(SIZE_SMALL), px(196)), t.text, SIZE_SMALL, .Regular, .None)
+					length := a.error != "" ? "length unknown" : fmt.tprintf("%.2f s · %d frames", a.seconds, a.frames)
+					flags := fmt.tprintf("%s%s%s · %s", length, a.looping ? " · loop" : "", a.additive ? " · additive" : "", filepath.base(a.graphs[0]))
+					label(elide(flags, .Regular, pxu(SIZE_SMALL), px(208)), t.text_muted, SIZE_SMALL, .Regular, .None)
+					path := a.source != "" ? a.source : a.path
+					if a.duplicate < 0 {
+						label(elide(path, .Mono, pxu(SIZE_SMALL), px(208), from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
 					}
-					if a.additive {
-						append(&flags, "additive")
+					if hovered(id) && !on_control {
+						tooltip(fmt.tprintf("%s\n%s\n%s", a.name, strings.join(a.graphs[:], ", ", context.temp_allocator), path))
 					}
-					graphs := filepath.base(a.graphs[0])
-					if len(a.graphs) > 1 {
-						graphs = fmt.tprintf("%s +%d", graphs, len(a.graphs) - 1)
-					}
-					append(&flags, graphs)
-					label(strings.join(flags[:], " · ", context.temp_allocator), t.text_muted, SIZE_SMALL, wrap = .None)
-					label(a.source != "" ? a.source : a.path, t.text_muted, SIZE_SMALL, .Mono, .None)
 					if a.duplicate >= 0 {
 						kept := c.animations[a.duplicate]
 						if row(SPACE_2) {
-							severity(.Warning, fmt.tprintf("%s of %s", domain.DUP_KIND_TEXT[a.same_as], kept.name), SIZE_SMALL)
-							if link("stock-keep", fmt.tprintf("Keep %s", kept.name), index = u32(i), size = SIZE_SMALL) {
+							glyph(.Warning, SIZE_SMALL)
+							label(domain.DUP_KIND_TEXT[a.same_as], t.warning, SIZE_SMALL)
+							if link("stock-keep", elide(fmt.tprintf("Keep %s", kept.name), .Regular, pxu(SIZE_SMALL), px(100)), index = u32(i), size = SIZE_SMALL) {
 								p.ticked[i] = false
 								p.ticked[a.duplicate] = true
 								stock_sync_picks()
@@ -396,11 +427,14 @@ stock_list :: proc(c: ^usecases.Stock_Catalog, visible: []int) {
 					}
 				}
 				if link("stock-remove", "Remove", index = u32(i), size = SIZE_SMALL) {
-					p.removed[i] = true
+					p.removed[i], p.refilter = true, true
 					p.ticked[i] = false
 					stock_sync_picks()
 				}
 			}
+		}
+		if last < len(visible) {
+			if clay.UI()({layout = {sizing = {grow(), fixed(f32(len(visible) - last) * STOCK_HEIGHT)}}}) {}
 		}
 	}
 }
@@ -456,6 +490,7 @@ stock_shot_step :: proc() {
 		for a, i in c.animations {
 			if name != "" && strings.equal_fold(a.name, strings.trim_space(name)) {
 				stock_picker.ticked[i] = true
+				stock_picker.recount = true
 			}
 		}
 	}

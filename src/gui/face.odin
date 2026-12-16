@@ -52,6 +52,11 @@ Face_State :: struct {
 	selected:   int,
 	// Scroll the shape list to the selected shape on the next frame.
 	reveal:     bool,
+	filter:     Field,
+	closed:     struct {
+		heads: [2]bool,
+		shapes, parts, markers, warnings, output: bool,
+	},
 	// Parts left out of each head's preview ("mesh (material)"), to see the
 	// eyes behind glasses or hair; the model keeps them.
 	hidden:     [2]map[string]bool,
@@ -154,6 +159,7 @@ face_open_file :: proc(side: int, path: string) {
 		delete(key, ui.ctx.allocator)
 	}
 	clear(&s.hidden[side])
+	face_preview_invalidate(side)
 	windows[.Face].again = true
 }
 
@@ -222,6 +228,9 @@ face_poll :: proc() {
 			s.opened[side], s.opening[side] = job, nil
 			// Markers by hand belong to the head they were placed on.
 			s.markers[side] = {}
+			if side == FACE_SOURCE {
+				field_set(&s.filter, "")
+			}
 			if side == FACE_TARGET && s.output_for != s.paths[side] {
 				s.output_for = strings.clone(s.paths[side], ui.ctx.allocator)
 				field_set(&s.output, face_default_output(s.paths[side]))
@@ -230,6 +239,9 @@ face_poll :: proc() {
 			face_preview_reset()
 		} else {
 			s.open_error[side] = strings.clone(job.error, ui.ctx.allocator)
+			if s.opened[side] != nil {
+				s.paths[side] = strings.clone(s.opened[side].path, ui.ctx.allocator)
+			}
 			job_drop(&s.opening[side])
 		}
 	}
@@ -397,14 +409,26 @@ face_frame :: proc() {
 	case key_pressed(sdl.K_RETURN, CTRL):
 		face_write_start()
 	case key_pressed(sdl.K_ESCAPE):
+		if s.dragging {
+			s.dragging, s.stale = false, true
+		}
 		s.marker = -1
 	}
 	t := ui.theme
 	if clay.UI(clay.ID("face-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.background}) {
 		face_header()
 		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
+			docked := face_result() != nil && workspace_width() >= 1040
+			if docked {
+				work_tree_toggle()
+				if !ui.hide_tree {
+					if clay.UI(clay.ID("face-tree"))(mesh_dock(true, false)) {
+						face_shapes_panel(true)
+					}
+				}
+			}
 			face_main()
-			face_side()
+			face_side(docked)
 		}
 	}
 }
@@ -413,7 +437,7 @@ face_frame :: proc() {
 face_summary :: proc() -> string {
 	result := face_result()
 	if result == nil {
-		return "Copies a head's expressions and visemes onto another head."
+		return ""
 	}
 	tr := &result.transfer
 	problems := 0
@@ -430,50 +454,52 @@ face_summary :: proc() -> string {
 	if problems > 0 {
 		append(&parts, fmt.tprintf("%d with a warning", problems))
 	}
-	append(&parts, fmt.tprintf("made in %.1f s", result.seconds))
 	return strings.join(parts[:], " · ", context.temp_allocator)
 }
 
 @(private = "file")
 face_header :: proc() {
 	s := &app.face
-	t := ui.theme
 	blocked := face_blocked()
 	busy := s.writing != nil
-	if clay.UI()({
-		layout = {sizing = {grow(), fit()}, padding = pad(SPACE_4, SPACE_3), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
-		backgroundColor = t.surface,
-		border = {color = t.border, width = {bottom = 1}},
-	}) {
-		if row(SPACE_3) {
-			title("Face shapes")
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-				label(face_summary(), t.text_muted, SIZE_SMALL)
-			}
-			if blocked != "" && !busy {
-				if clay.UI()({layout = {sizing = {clay.SizingFit({max = px(300)}), fit()}}}) {
-					muted(blocked, SIZE_SMALL)
-				}
-			}
-			if button("face-write", busy ? "Writing…" : "Write model", .Primary, enabled = blocked == "" && !busy) {
-				face_write_start()
-			}
-			label("Ctrl+Enter", t.text_muted, SIZE_SMALL, wrap = .None)
+	path := s.paths[FACE_TARGET] != "" ? s.paths[FACE_TARGET] : s.paths[FACE_SOURCE]
+	if workbar(path) {
+		compact := workspace_width() < 920
+		if button("face-open-source", compact ? "Source" : "Open source…") {
+			dialog_open_file(.Face_Source)
 		}
-		command_line("face-copy-command", face_command())
+		if button("face-open-target", compact ? "Target" : "Open target…") {
+			dialog_open_file(.Face_Target)
+		}
+		if button("face-write", busy ? "Writing…" : compact ? "Write" : "Write model", .Primary, enabled = blocked == "" && !busy) {
+			face_write_start()
+		}
+		if hovered(clay.ID("face-write")) {
+			tooltip(blocked != "" ? blocked : "Write model · Ctrl+Enter", .Regular)
+		}
 	}
+	work_status(busy ? "Writing model…" : blocked, face_summary())
+	work_command(face_command())
 }
 
 @(private = "file")
 face_main :: proc() {
 	s := &app.face
-	if clay.UI(clay.ID("face-main"))({layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_3), childGap = pxu(SPACE_3), layoutDirection = .TopToBottom}}) {
+	if clay.UI(clay.ID("face-main"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = ui.theme.viewport}) {
 		face_result_banner()
+		for side in 0 ..< 2 {
+			if s.open_error[side] != "" {
+				if banner(.Error) {
+					glyph(.Error)
+					banner_body(side == FACE_SOURCE ? "face-source-error" : "face-target-error", s.open_error[side])
+				}
+			}
+		}
 		if s.ran != nil && job_done(s.ran) && !s.ran.ok && s.running == nil && !s.stale {
 			if banner(.Error) {
 				glyph(.Error)
 				if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
-					body(s.ran.error)
+					banner_body("face-fit-error", s.ran.error)
 					if button("face-fit-copy", "Copy details") {
 						copy_text(s.ran.error)
 					}
@@ -484,25 +510,42 @@ face_main :: proc() {
 			face_empty()
 			return
 		}
-		if row() {
+		if clay.UI()(mesh_strip()) {
 			angle := int(s.camera.angle)
 			if segmented("face-angle", PREVIEW_ANGLES[:], &angle) {
 				s.camera.angle = View_Angle(angle)
 			}
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-				muted("Drag a marker to place it by hand; the heads are fitted again.", SIZE_SMALL)
-			}
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 			if link("face-reset-view", "Reset view", size = SIZE_SMALL) {
 				s.camera = face_camera_default()
 			}
 		}
 		// The heads side by side, the source on the leading side.
-		if clay.UI()({layout = {sizing = {grow(), grow()}, childGap = pxu(SPACE_3)}}) {
+		if clay.UI()({layout = {sizing = {grow(), grow()}}, border = {color = ui.theme.border, width = {betweenChildren = 1}}}) {
 			for side in 0 ..< 2 {
 				face_view(side)
 			}
 		}
-		face_shapes_panel()
+		if result := face_result(); result != nil && s.selected >= 0 && s.selected < len(s.weights) {
+			sh := &result.transfer.shapes[s.selected]
+			if clay.UI()(mesh_strip(true)) {
+				room := max(px(80), element_width(clay.ID("face-main")) - px(280))
+				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+					label(elide(sh.name, .Mono, pxu(SIZE_SMALL), room), ui.theme.text, SIZE_SMALL, .Mono, .None)
+				}
+				if clay.UI()({layout = {sizing = {fixed(124), fit()}}}) {
+					weight := s.weights[s.selected] * 100
+					if scrub("face-weight", "Weight %", &weight, 1, 0, 100, index = u32(s.selected)) {
+						s.weights[s.selected] = weight / 100
+						face_preview_pose()
+					}
+				}
+				if link("face-selected-rest", "Reset", size = SIZE_SMALL) {
+					s.weights[s.selected] = 0
+					face_preview_pose()
+				}
+			}
+		}
 	}
 }
 
@@ -525,8 +568,6 @@ face_view :: proc(side: int) {
 	if clay.UI(clay.ID("face-viewport", u32(side)))({
 		layout = {sizing = {grow(), grow()}, childAlignment = {x = .Center, y = .Center}},
 		backgroundColor = t.viewport,
-		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-		border = {color = t.border, width = clay.BorderOutside(1)},
 		clip = {horizontal = true, vertical = true},
 	}) {
 		if clay.UI(canvas)({layout = {sizing = {grow(), grow()}}, custom = {customData = draw}}) {
@@ -546,43 +587,30 @@ face_overlay :: proc(side: int) {
 	switch {
 	case s.opening[side] != nil:
 		text = fmt.tprintf("Reading %s…", filepath.base(s.paths[side]))
-	case file == nil && s.open_error[side] != "":
-		text = s.open_error[side]
 	case file == nil:
 		text = side == FACE_SOURCE ? "Open a head with shapes (Ctrl+O)." : "Open the head to give them to (Ctrl+Shift+O)."
 	}
 	if text != "" {
-		if clay.UI()({layout = {sizing = {clay.SizingFit({max = px(320)}), fit()}}, floating = {attachTo = .Parent, attachment = {element = .CenterCenter, parent = .CenterCenter}}}) {
-			muted(text)
+		room := max(element_width(clay.ID("face-canvas", u32(side))) - px(24), px(120))
+		if clay.UI()({layout = {sizing = {clay.SizingFit({max = min(px(320), room)}), fit()}}, floating = {attachTo = .Parent, attachment = {element = .CenterCenter, parent = .CenterCenter}}}) {
+			muted(break_long_words(text, .Regular, pxu(SIZE_BODY), room))
 		}
 		return
 	}
-	line := fmt.tprintf("%s · %s", side == FACE_SOURCE ? "Source" : "Target", filepath.base(s.paths[side]))
+	name := filepath.base(s.paths[side])
 	if hover := face_marker_hovered(side); hover >= 0 {
-		line = fmt.tprintf("%s · %s", line, domain.FACE_LANDMARK_LABELS[domain.Face_Landmark(hover)])
+		name = domain.FACE_LANDMARK_LABELS[domain.Face_Landmark(hover)]
 	} else if s.marker >= 0 && s.marker_side == side {
-		line = fmt.tprintf("%s · %s", line, domain.FACE_LANDMARK_LABELS[domain.Face_Landmark(s.marker)])
+		name = domain.FACE_LANDMARK_LABELS[domain.Face_Landmark(s.marker)]
 	}
-	room := max(element_width(clay.ID("face-canvas", u32(side))) - px(SPACE_4), px(120))
+	room := max(element_width(clay.ID("face-canvas", u32(side))) - px(88), px(72))
 	if clay.UI(clay.ID("face-caption", u32(side)))({
-		layout = {sizing = {clay.SizingFit({max = room}), fit()}, padding = pad(SPACE_2, SPACE_1)},
-		floating = {attachTo = .Parent, attachment = {element = .LeftTop, parent = .LeftTop}, offset = {px(SPACE_2), px(SPACE_2)}},
-		backgroundColor = t.raised,
-		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-		border = {color = t.border, width = clay.BorderOutside(1)},
+		layout = {sizing = {fit(), fit()}, padding = pad(SPACE_1, SPACE_1), layoutDirection = .TopToBottom},
+		floating = {attachTo = .Parent, attachment = {element = .LeftTop, parent = .LeftTop}, offset = {px(SPACE_2), px(SPACE_2)}, pointerCaptureMode = .Passthrough},
+		backgroundColor = t.viewport,
 	}) {
-		label(line, t.text, SIZE_SMALL)
-	}
-	if s.running != nil && job_slow(s.running, 200) && side == FACE_TARGET {
-		if clay.UI()({
-			layout = {sizing = {fit(), fit()}, padding = pad(SPACE_2, SPACE_1)},
-			floating = {attachTo = .Parent, attachment = {element = .RightTop, parent = .RightTop}, offset = {-px(SPACE_2), px(SPACE_2)}},
-			backgroundColor = t.raised,
-			cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-			border = {color = t.border, width = clay.BorderOutside(1)},
-		}) {
-			label("Fitting the heads…", t.text_muted, SIZE_SMALL, wrap = .None)
-		}
+		label(side == FACE_SOURCE ? "Source" : "Target", t.text, SIZE_SMALL, .Semibold, .None)
+		label(elide(name, .Mono, pxu(SIZE_SMALL), room), t.text_muted, SIZE_SMALL, .Mono, .None)
 	}
 }
 
@@ -621,31 +649,18 @@ face_drag_to :: proc(side: int, l: domain.Face_Landmark, position: [3]f32) {
 @(private = "file")
 face_empty :: proc() {
 	t := ui.theme
-	s := &app.face
 	if clay.UI(clay.ID("face-drop"))({
-		layout = {sizing = {grow(), fit()}, padding = pad(SPACE_4, SPACE_6), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom, childAlignment = {x = .Center}},
-		backgroundColor = ui.dragging ? t.selection : t.background,
-		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-		border = {color = ui.dragging ? t.focus : t.border_strong, width = clay.BorderOutside(1)},
+		layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom, childAlignment = {x = .Center, y = .Center}},
+		backgroundColor = ui.dragging ? t.selection : t.viewport,
 	}) {
-		heading("No heads yet")
-		label("Open a head with shapes (ARKit blend shapes, VRM expressions, the Citizen's morphs) and the head to give them to: an FBX, glTF/GLB, VRM, DMX or OBJ. Drop files here, or use the buttons (Ctrl+O, Ctrl+Shift+O).", t.text_muted, SIZE_SMALL)
-		if row() {
+		heading("Transfer expressions and visemes")
+		muted("Drop the source head first, then the target.", SIZE_SMALL)
+		if clay.UI()({layout = {sizing = {fit(), fit()}, childGap = pxu(SPACE_2)}}) {
 			if button("face-drop-source", "Open source…") {
 				dialog_open_file(.Face_Source)
 			}
 			if button("face-drop-target", "Open target…") {
 				dialog_open_file(.Face_Target)
-			}
-		}
-	}
-	for side in 0 ..< 2 {
-		if s.open_error[side] != "" {
-			if banner(.Error) {
-				glyph(.Error)
-				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-					body(s.open_error[side])
-				}
 			}
 		}
 	}
@@ -683,10 +698,10 @@ face_result_banner :: proc() {
 		if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
 			body(fmt.tprintf("Wrote %s with its shapes and visemes", filepath.base(written.vmdl)))
 			for f in written.files {
-				label(elide(f.path, .Mono, pxu(SIZE_SMALL), px(560), from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
+				label(elide(f.path, .Mono, pxu(SIZE_SMALL), max(px(120), element_width(clay.ID("face-main")) - px(64)), from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
 			}
 			if job.face.markers != "" {
-				label(elide(job.face.markers, .Mono, pxu(SIZE_SMALL), px(560), from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
+				label(elide(job.face.markers, .Mono, pxu(SIZE_SMALL), max(px(120), element_width(clay.ID("face-main")) - px(64)), from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
 			}
 			if row() {
 				if button("face-result-show", show_in_file_manager_label()) {
@@ -706,19 +721,18 @@ face_result_banner :: proc() {
 // Every shape with a slider that poses both heads, how far it moves the
 // target and what is wrong with it.
 @(private = "file")
-face_shapes_panel :: proc() {
+face_shapes_panel :: proc(docked: bool) {
 	s := &app.face
 	t := ui.theme
 	result := face_result()
 	if result == nil {
 		return
 	}
-	target := face_file(FACE_TARGET)
-	if row(SPACE_3) {
-		label("Shapes", t.text, SIZE_SMALL, .Semibold, .None)
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-			muted("Drag a slider to pose both heads; the target shows what the model will do.", SIZE_SMALL)
+	if row() {
+		if docked {
+			section_label("Shapes")
 		}
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 		if link("face-shapes-reset", "All to rest", size = SIZE_SMALL) {
 			for &w in s.weights {
 				w = 0
@@ -727,92 +741,100 @@ face_shapes_panel :: proc() {
 		}
 	}
 	list := clay.ID("face-shape-list")
-	if _, changed := list_keys(list, &s.selected, len(result.transfer.shapes)); changed {
+	if field("face-filter", &s.filter, "Filter shapes", path = true) {
+		if data := clay.GetScrollContainerData(list); data.found {
+			data.scrollPosition.y = 0
+		}
+	}
+	shapes := result.transfer.shapes
+	indices, count, changed := mesh_list_keys(list, shapes, &s.filter, &s.selected)
+	if changed {
 		s.reveal = true
 	}
-	// Keep the selected shape in view (a shape picked by key, or by a shot).
-	if s.reveal {
-		box := clay.GetElementData(list)
-		row_box := clay.GetElementData(clay.ID("face-shape-row", u32(s.selected)))
-		if data := clay.GetScrollContainerData(list); data.found && box.found && row_box.found {
-			top := row_box.boundingBox.y - box.boundingBox.y
-			if top < 0 || top + row_box.boundingBox.height > box.boundingBox.height {
-				data.scrollPosition.y -= top - box.boundingBox.height * 0.3
-			}
-			s.reveal = false
-			windows[.Face].again = true
-		}
+	if s.reveal && s.selected >= 0 {
+		s.reveal = !mesh_reveal(list, clay.ID("face-shape-row", u32(s.selected)))
 	}
-	height := clamp(ui.height / ui.scale * 0.3, 140, 320)
 	if clay.UI(list)({
-		layout = {sizing = {grow(), fixed(height)}, layoutDirection = .TopToBottom},
-		border = list_frame(false),
-		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+		layout = {sizing = {grow(), docked ? grow() : fixed(168)}, layoutDirection = .TopToBottom},
 		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 	}) {
-		for sh, i in result.transfer.shapes {
+		if count == 0 {
+			muted("No matching shapes", SIZE_SMALL)
+		}
+		for n in 0 ..< count {
+			i := indices == nil ? n : indices[n]
+			sh := &shapes[i]
 			id := clay.ID("face-shape-row", u32(i))
-			if clicked(id) {
+			weight := fmt.tprintf("face-weight-%d", i)
+			if clicked(id) && !hovered(clay.ID(weight)) {
+				focus_on(list)
 				s.selected = i
 			}
-			words := domain.face_quality_words(sh.quality, context.temp_allocator)
-			if clay.UI(id)(list_row(id, s.selected == i)) {
-				if clay.UI()({layout = {sizing = {clay.SizingGrow({min = px(130), max = px(170)}), fit()}}}) {
-					label(sh.name, t.text, SIZE_SMALL, .Mono, .None)
+			if clay.UI(id)(mesh_row(id, s.selected == i)) {
+				if clay.UI()({layout = {sizing = {fixed(116), fit()}}}) {
+					label(elide(sh.name, .Mono, pxu(SIZE_SMALL), px(116)), t.text, SIZE_SMALL, .Mono, .None)
 				}
-				if clay.UI()({layout = {sizing = {clay.SizingGrow({min = px(72), max = px(180)}), fit()}}}) {
-					if v, changed := slider(fmt.tprintf("face-weight-%d", i), s.weights[i]); changed {
-						s.weights[i] = v
-						s.selected = i
-						face_preview_pose()
+				if clay.UI()({layout = {sizing = {fixed(16), fit()}}}) {
+					if domain.face_quality_alarming(sh.quality) {
+						glyph(.Warning, SIZE_SMALL)
 					}
 				}
-				// A narrow window keeps the name, the slider and the verdict.
-				if ui.width / ui.scale >= WIDE_LAYOUT {
-					if clay.UI()({layout = {sizing = {fixed(44), fit()}}}) {
-						label(fmt.tprintf("%.0f%%", s.weights[i] * 100), t.text_muted, SIZE_SMALL, wrap = .None)
-					}
-					if clay.UI()({layout = {sizing = {fixed(72), fit()}}}) {
-						label(presenters.lod_length_text(sh.largest, target != nil ? target.unit_meters : 0), t.text_muted, SIZE_SMALL, wrap = .None)
-					}
-				}
-				if domain.face_quality_alarming(sh.quality) {
-					glyph(.Warning, SIZE_SMALL)
-					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-						label(words, t.text, SIZE_SMALL)
-					}
-				} else {
-					glyph(.Success, SIZE_SMALL)
-					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-						label(words == "" ? "ok" : words, t.text_muted, SIZE_SMALL)
-					}
+				if v, moved := slider(weight, s.weights[i]); moved {
+					s.weights[i] = v
+					s.selected = i
+					face_preview_pose()
 				}
 			}
+			if hovered(id) && !ui.down {
+				tooltip(fmt.tprintf("%s · %.0f%%", sh.name, s.weights[i] * 100))
+			}
 		}
+	}
+	if s.selected >= 0 && s.selected < len(shapes) {
+		sh := &shapes[s.selected]
+		target := face_file(FACE_TARGET)
+		words := domain.face_quality_words(sh.quality, context.temp_allocator)
+		label(break_long_words(sh.name, .Mono, pxu(SIZE_SMALL), px(212)), t.text, SIZE_SMALL, .Mono)
+		if row() {
+			muted("Max. movement", SIZE_SMALL)
+			label(presenters.lod_length_text(sh.largest, target != nil ? target.unit_meters : 0), t.text, SIZE_SMALL, .Mono, .None)
+		}
+		if words != "" {
+			muted(words, SIZE_SMALL)
+		}
+	} else {
+		muted("Drag a slider to pose both heads.", SIZE_SMALL)
 	}
 }
 
 @(private = "file")
-face_side :: proc() {
-	t := ui.theme
-	width: f32 = ui.width / ui.scale >= WIDE_LAYOUT ? 400 : 320
-	if clay.UI(clay.ID("face-side"))({
-		layout = {sizing = {fixed(width), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_4), layoutDirection = .TopToBottom},
-		backgroundColor = t.surface,
-		border = {color = t.border, width = {left = 1}},
-		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-	}) {
-		face_head_panel(FACE_SOURCE)
-		divider()
-		face_head_panel(FACE_TARGET)
-		divider()
-		face_parts_panel()
-		divider()
-		face_warnings_panel()
-		divider()
-		face_markers_panel()
-		divider()
-		face_output_panel()
+face_side :: proc(docked: bool) {
+	s := &app.face
+	if clay.UI(clay.ID("face-side"))(mesh_dock()) {
+		fitted := face_result() != nil
+		if fitted && !docked && disclosure("face-shapes-section", "Shapes", &s.closed.shapes) {
+			face_shapes_panel(false)
+		}
+		if disclosure("face-source-section", "Source", &s.closed.heads[FACE_SOURCE]) {
+			face_head_panel(FACE_SOURCE)
+		}
+		if disclosure("face-target-section", "Target", &s.closed.heads[FACE_TARGET]) {
+			face_head_panel(FACE_TARGET)
+		}
+		if disclosure("face-output-section", "Output", &s.closed.output) {
+			face_output_panel()
+		}
+		if fitted {
+			if disclosure("face-parts-section", "Preview visibility", &s.closed.parts) {
+				face_parts_panel()
+			}
+			if disclosure("face-warnings-section", "Warnings", &s.closed.warnings) {
+				face_warnings_panel()
+			}
+			if disclosure("face-markers-section", "Markers", &s.closed.markers) {
+				face_markers_panel()
+			}
+		}
 	}
 }
 
@@ -822,13 +844,7 @@ face_side :: proc() {
 face_parts_panel :: proc() {
 	t := ui.theme
 	if column(SPACE_2) {
-		label("In the preview", t.text, SIZE_SMALL, .Semibold, .None)
 		result := face_result()
-		if result == nil {
-			muted("Shown once the heads are fitted.", SIZE_SMALL)
-			return
-		}
-		muted("Hide what covers the face to see the eyes and the mouth. The model keeps every part.", SIZE_SMALL)
 		index: u32 = 0
 		for side in 0 ..< 2 {
 			head := side == FACE_SOURCE ? &result.transfer.source : &result.transfer.target
@@ -839,13 +855,18 @@ face_parts_panel :: proc() {
 				key := face_part_key(i)
 				shown := !face_part_hidden(side, key)
 				if row(SPACE_2) {
-					if checkbox("face-part-shown", &shown, index = index) {
+					if toggle("face-part-shown", &shown, index = index) {
 						face_part_hide(side, key, !shown)
 					}
 					label(fmt.tprintf("%s · %s", side == FACE_SOURCE ? "Source" : "Target", face_part_label(head, c)), t.text, SIZE_SMALL)
 				}
 				index += 1
 			}
+		}
+		if index == 0 {
+			muted("No accessories covering the face.", SIZE_SMALL)
+		} else {
+			muted("Hidden parts stay in the model.", SIZE_SMALL)
 		}
 	}
 }
@@ -887,6 +908,7 @@ face_part_hidden :: proc(side: int, key: string) -> bool {
 }
 
 face_part_hide :: proc(side: int, key: string, hide: bool) {
+	face_preview_invalidate(side)
 	s := &app.face
 	if s.hidden[side] == nil {
 		s.hidden[side] = make(map[string]bool, allocator = ui.ctx.allocator)
@@ -908,31 +930,17 @@ face_head_panel :: proc(side: int) {
 	t := ui.theme
 	source := side == FACE_SOURCE
 	if column(SPACE_2) {
-		if panel_heading(source ? "Source" : "Target") {
-			if button(source ? "face-open-source" : "face-open-target", source ? "Open source…" : "Open target…") {
-				dialog_open_file(source ? .Face_Source : .Face_Target)
-			}
-			label(source ? "Ctrl+O" : "Ctrl+Shift+O", t.text_muted, SIZE_SMALL, wrap = .None)
-		}
 		if s.paths[side] == "" {
-			muted(source ? "A head with blend shapes, morphs or expressions: .fbx, .glb, .gltf, .vrm, .dmx, or citizen." : "The head to give them to: .fbx, .glb, .gltf, .vrm, .dmx or .obj.", SIZE_SMALL)
+			muted(source ? "Ctrl+O · A head with blend shapes, morphs or expressions. FBX, glTF, GLB, VRM, DMX or VMDL." : "Ctrl+Shift+O · The mesh to receive the shapes. FBX, glTF, GLB, VRM, DMX or OBJ.", SIZE_SMALL)
 			return
 		}
-		arm_path_line(source ? "face-path-source" : "face-path-target", s.paths[side])
+		path_line(source ? "face-path-source" : "face-path-target", s.paths[side], t.text)
 		if s.opening[side] != nil {
 			progress_bar(-1)
 			return
 		}
 		file := face_file(side)
 		if file == nil {
-			if s.open_error[side] != "" {
-				if banner(.Error) {
-					glyph(.Error)
-					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-						body(s.open_error[side])
-					}
-				}
-			}
 			return
 		}
 		rows := make([dynamic][]string, context.temp_allocator)
@@ -961,12 +969,7 @@ face_head_panel :: proc(side: int) {
 face_warnings_panel :: proc() {
 	t := ui.theme
 	if column(SPACE_2) {
-		if panel_heading("Warnings") {}
 		result := face_result()
-		if result == nil {
-			muted("Shown once the heads are fitted.", SIZE_SMALL)
-			return
-		}
 		tr := &result.transfer
 		count := 0
 		warn :: proc(text: string) {
@@ -1000,8 +1003,8 @@ face_warnings_panel :: proc() {
 			}
 		}
 		for sh in tr.shapes {
-			if words := domain.face_quality_words(sh.quality, context.temp_allocator); domain.face_quality_alarming(sh.quality) {
-				warn(fmt.tprintf("%s: %s", sh.name, words))
+			if domain.face_quality_alarming(sh.quality) {
+				warn(fmt.tprintf("%s: %s", sh.name, domain.face_quality_words(sh.quality, context.temp_allocator)))
 				count += 1
 			}
 		}
@@ -1023,42 +1026,42 @@ face_markers_panel :: proc() {
 	s := &app.face
 	t := ui.theme
 	if column(SPACE_2) {
-		if panel_heading("Markers") {
-			if face_moved_markers() && link("face-markers-reset", "Found ones", size = SIZE_SMALL) {
-				s.markers = {}
-				s.stale = true
-			}
+		if face_moved_markers() && link("face-markers-reset", "Restore detected markers", size = SIZE_SMALL) {
+			s.markers = {}
+			s.stale = true
 		}
-		muted("Select a marker, then drag it on either head. Esc deselects.", SIZE_SMALL)
+		muted("Drag a marker on either head to refit. Esc deselects.", SIZE_SMALL)
 		source, ok_s := face_markers_of(FACE_SOURCE)
 		target, ok_t := face_markers_of(FACE_TARGET)
 		if !ok_s || !ok_t {
 			return
 		}
 		list := clay.ID("face-marker-list")
-		if clay.UI(list)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}, border = list_frame(false), cornerRadius = clay.CornerRadiusAll(px(CORNER))}) {
-			if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_1), childGap = pxu(SPACE_2)}, backgroundColor = t.surface}) {
+		_, _ = list_keys(list, &s.marker, len(source))
+		if clay.UI(list)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
+			if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_1, SPACE_1), childGap = pxu(SPACE_1)}}) {
 				column_head("Marker", 0)
-				column_head("Source", 72)
-				column_head("Target", 72)
+				column_head("Source", 52)
+				column_head("Target", 52)
 			}
 			state :: proc(m: domain.Face_Marker) -> string {
-				return !m.found ? "not found" : m.manual ? "by hand" : "found"
+				return !m.found ? "Missing" : m.manual ? "Manual" : "Auto"
 			}
 			for l in domain.Face_Landmark {
 				i := int(l)
 				id := clay.ID("face-marker-row", u32(i))
 				if clicked(id) {
+					focus_on(list)
 					s.marker = i
 				}
-				if clay.UI(id)(list_row(id, s.marker == i)) {
+				if clay.UI(id)(mesh_row(id, s.marker == i)) {
 					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
 						label(domain.FACE_LANDMARK_LABELS[l], t.text, SIZE_SMALL, wrap = .None)
 					}
-					if clay.UI()({layout = {sizing = {fixed(72), fit()}}}) {
+					if clay.UI()({layout = {sizing = {fixed(52), fit()}}}) {
 						label(state(source[l]), source[l].found ? t.text_muted : t.text, SIZE_SMALL, wrap = .None)
 					}
-					if clay.UI()({layout = {sizing = {fixed(72), fit()}}}) {
+					if clay.UI()({layout = {sizing = {fixed(52), fit()}}}) {
 						label(state(target[l]), target[l].found ? t.text_muted : t.text, SIZE_SMALL, wrap = .None)
 					}
 				}
@@ -1075,7 +1078,6 @@ face_output_panel :: proc() {
 	s := &app.face
 	t := ui.theme
 	if column(SPACE_2) {
-		if panel_heading("Output") {}
 		label("New model", t.text_muted, SIZE_SMALL, wrap = .None)
 		if row() {
 			_ = field("face-output", &s.output, "head_face.vmdl", path = true)
@@ -1083,6 +1085,6 @@ face_output_panel :: proc() {
 				dialog_save_file(.Face_Output)
 			}
 		}
-		muted("A new s&box model of the target (mesh, materials, textures) with every shape as a morph that SkinnedModelRenderer drives, and viseme frames that s&box lipsync plays. It never overwrites a file.", SIZE_SMALL)
+		muted("Writes the target with morphs and lip-sync visemes. Existing files are never overwritten.", SIZE_SMALL)
 	}
 }

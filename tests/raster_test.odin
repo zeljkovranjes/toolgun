@@ -46,6 +46,28 @@ raster_keeps_the_nearest_and_culls_back_faces :: proc(t: ^testing.T) {
 	testing.expect_value(t, at(target, 50, 50) & 0xffffff, 0xff0000) // blue, far
 	testing.expect_value(t, at(target, 4, 4), 0) // empty
 
+	// A visible edge gets ink, but neither a hidden edge from the far
+	// square nor the interior of the near square should pick it up.
+	target.wire = 0.6
+	raster.draw(&pool, target, mesh)
+	testing.expect(t, at(target, 8, 22) != at(target, 12, 22))
+	testing.expect_value(t, at(target, 20, 30) & 0xffffff, 0x0000ff)
+	testing.expect_value(t, at(target, 7, 22), 0)
+	target.wire = 0
+
+	// Neutral previews must preserve cutouts, without taking the albedo
+	// of the material. A green texture should never turn the red mesh green.
+	texels := []u32{0x0000ff00}
+	materials[0] = {blend = .Mask, cutoff = 0.5, texture = &raster.Texture{levels = {{width = 1, height = 1, texels = texels}}}}
+	target.graphite = true
+	raster.draw(&pool, target, mesh)
+	testing.expect_value(t, at(target, 12, 22), 0)
+	texels[0] |= 0xff000000
+	raster.draw(&pool, target, mesh)
+	testing.expect_value(t, at(target, 12, 22) & 0xffffff, 0x0000ff)
+	target.graphite = false
+	materials[0] = {}
+
 	// The near square turned away: culled, so the far one shows through.
 	flipped := [][3]i32{{0, 2, 1}, {0, 3, 2}, {4, 5, 6}, {4, 6, 7}}
 	mesh.triangles = flipped

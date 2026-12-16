@@ -66,6 +66,9 @@ Lod_State :: struct {
 	distance:        f32,
 	show_hulls:      bool,
 	selected_shape:  int,
+	closed:          struct {
+		model, levels, collision, output, switches, shapes: bool,
+	},
 	// The install the shown model was read with.
 	engine_for:      string,
 	// The model the output choice was made for: read again (another
@@ -250,6 +253,9 @@ lod_poll :: proc() {
 			lod_preview_reset()
 		} else {
 			s.open_error = strings.clone(s.opening.error, ui.ctx.allocator)
+			if s.opened != nil {
+				s.path = strings.clone(s.opened.path, ui.ctx.allocator)
+			}
 			job_drop(&s.opening)
 		}
 	}
@@ -259,6 +265,9 @@ lod_poll :: proc() {
 		result := lod_result()
 		if result != nil {
 			s.level = min(s.level, len(result.levels))
+			if lod_level_at(result, s.distance) != s.level {
+				s.distance = s.level == 0 ? 0 : presenters.lod_switch_meters(result.levels[s.level - 1].threshold)
+			}
 			if s.selected_shape >= len(result.shapes) {
 				s.selected_shape = -1
 			}
@@ -270,7 +279,8 @@ lod_poll :: proc() {
 		s.written, s.writing = s.writing, nil
 	}
 	// Made again once a setting changed and the last finished.
-	if s.stale && s.building == nil && lod_session() != nil {
+	// Rebuild once at the end of a scrub, not once per mouse move.
+	if s.stale && s.building == nil && lod_session() != nil && (ui.scrubbing == 0 || !ui.down) {
 		if options, problem := lod_options(); problem == "" {
 			lod_build_start(options)
 		}
@@ -509,8 +519,17 @@ lod_frame :: proc() {
 	if clay.UI(clay.ID("lod-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.background}) {
 		lod_header()
 		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
+			docked := lod_result() != nil && workspace_width() >= 944
+			if docked {
+				work_tree_toggle()
+				if !ui.hide_tree {
+					if clay.UI(clay.ID("lod-tree"))(mesh_dock(true)) {
+						lod_selectors()
+					}
+				}
+			}
 			lod_main()
-			lod_side()
+			lod_side(docked)
 		}
 	}
 }
@@ -520,68 +539,63 @@ lod_summary :: proc() -> string {
 	session := lod_session()
 	result := lod_result()
 	if session == nil || result == nil {
-		return "Levels of detail and convex collision for a model."
+		return ""
 	}
 	parts := make([dynamic]string, context.temp_allocator)
 	if n := len(result.levels); n > 0 {
-		append(&parts, fmt.tprintf("%s, %s to %s triangles", presenters.plural(n, "level", "levels"), presenters.lod_count_text(session.triangles), presenters.lod_count_text(result.levels[n - 1].triangles)))
+		append(&parts, fmt.tprintf("%s · %s to %s tris", presenters.plural(n, "level", "levels"), presenters.lod_count_text(session.triangles), presenters.lod_count_text(result.levels[n - 1].triangles)))
 	} else if s := &app.lod; s.make_levels {
 		append(&parts, "no level saves enough to keep")
 	}
 	if len(result.shapes) > 0 {
 		append(&parts, presenters.lod_shapes_text(result.shapes))
 	}
-	append(&parts, fmt.tprintf("made in %.1f s", max(result.lod_seconds, result.collision_seconds)))
 	return strings.join(parts[:], " · ", context.temp_allocator)
 }
 
 @(private = "file")
 lod_header :: proc() {
 	s := &app.lod
-	t := ui.theme
 	blocked := lod_blocked()
 	busy := s.writing != nil
-	if clay.UI()({
-		layout = {sizing = {grow(), fit()}, padding = pad(SPACE_4, SPACE_3), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
-		backgroundColor = t.surface,
-		border = {color = t.border, width = {bottom = 1}},
-	}) {
-		if row(SPACE_3) {
-			title("LODs and collision")
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-				label(lod_summary(), t.text_muted, SIZE_SMALL)
-			}
-			if blocked != "" && !busy {
-				if clay.UI()({layout = {sizing = {clay.SizingFit({max = px(300)}), fit()}}}) {
-					muted(blocked, SIZE_SMALL)
-				}
-			}
-			if button("lod-write", busy ? "Writing…" : "Write LODs and collision", .Primary, enabled = blocked == "" && !busy) {
-				lod_write_start()
-			}
-			label("Ctrl+Enter", t.text_muted, SIZE_SMALL, wrap = .None)
+	if workbar(s.path) {
+		if button("lod-open", "Open…") {
+			dialog_open_file(.Lod_Model)
 		}
-		command_line("lod-copy-command", lod_command())
+		if button("lod-write", busy ? "Writing…" : "Write model", .Primary, enabled = blocked == "" && !busy) {
+			lod_write_start()
+		}
+		if hovered(clay.ID("lod-write")) {
+			tooltip(blocked != "" ? blocked : "Write model · Ctrl+Enter", .Regular)
+		}
 	}
+	work_status(busy ? "Writing model…" : blocked, lod_summary())
+	work_command(lod_command())
 }
 
 @(private = "file")
 lod_main :: proc() {
 	s := &app.lod
 	t := ui.theme
-	if clay.UI(clay.ID("lod-main"))({layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_3), childGap = pxu(SPACE_3), layoutDirection = .TopToBottom}}) {
+	if clay.UI(clay.ID("lod-main"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.viewport}) {
 		lod_result_banner()
+		if s.open_error != "" {
+			if banner(.Error) {
+				glyph(.Error)
+				banner_body("lod-open-error", s.open_error)
+			}
+		}
 		if s.opened == nil && s.opening == nil {
 			lod_empty()
 			return
 		}
 		result := lod_result()
-		if row() {
+		if clay.UI()(mesh_strip()) {
 			angle := int(s.camera.angle)
 			if segmented("lod-angle", PREVIEW_ANGLES[:], &angle) {
 				s.camera.angle = View_Angle(angle)
 			}
-			if checkbox("lod-show-hulls", &s.show_hulls, enabled = result != nil && len(result.shapes) > 0) {
+			if toggle("lod-show-hulls", &s.show_hulls, enabled = result != nil && len(result.shapes) > 0) {
 				windows[.Lod].again = true
 			}
 			label("Collision", t.text, SIZE_SMALL, wrap = .None)
@@ -600,41 +614,29 @@ lod_main :: proc() {
 		if clay.UI(clay.ID("lod-viewport"))({
 			layout = {sizing = {grow(), grow()}, childAlignment = {x = .Center, y = .Center}},
 			backgroundColor = t.viewport,
-			cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-			border = {color = t.border, width = clay.BorderOutside(1)},
 			clip = {horizontal = true, vertical = true},
 		}) {
 			if clay.UI(canvas)({layout = {sizing = {grow(), grow()}}, custom = {customData = draw}}) {
 				lod_overlay()
 			}
 		}
-		if result == nil {
+		if result == nil || len(result.levels) == 0 {
 			return
 		}
-		// Which level shows: chosen, or from the distance a camera sees it.
-		if row(SPACE_3) {
-			label("Level", t.text, SIZE_SMALL, .Semibold, .None)
-			names := make([]string, len(result.levels) + 1, context.temp_allocator)
-			for &n, i in names {
-				n = fmt.tprintf("LOD%d", i)
-			}
-			level := s.level
-			if segmented("lod-level", names, &level) {
-				s.level = level
-				s.distance = level == 0 ? 0 : presenters.lod_switch_meters(result.levels[level - 1].threshold)
-				windows[.Lod].again = true
-			}
-		}
-		if row(SPACE_3) {
-			label("Distance", t.text, SIZE_SMALL, .Semibold, .None)
+		// The distance and the level list drive the same view.
+		if clay.UI()(mesh_strip(true)) {
+			label(fmt.tprintf("LOD%d", s.level), t.text, SIZE_SMALL, .Mono, .None)
 			reach := lod_slider_reach(result)
 			if v, changed := slider("lod-distance", s.distance / reach); changed {
 				s.distance = math.round(v * reach * 10) / 10
 				s.level = lod_level_at(result, s.distance)
 				windows[.Lod].again = true
 			}
-			if clay.UI()({layout = {sizing = {clay.SizingFit({max = px(300)}), fit()}}}) {
-				label(fmt.tprintf("%.1f m: LOD%d draws (1920 px wide, 60° field of view)", s.distance, lod_level_at(result, s.distance)), t.text_muted, SIZE_SMALL)
+			if clay.UI()({layout = {sizing = {fixed(144), fit()}}}) {
+				if scrub("lod-meters", "Distance (m)", &s.distance, 0.1, 0, reach) {
+					s.level = lod_level_at(result, s.distance)
+					windows[.Lod].again = true
+				}
 			}
 		}
 	}
@@ -667,35 +669,22 @@ lod_overlay :: proc() {
 	}
 	line := ""
 	if s.level == 0 || s.level > len(result.levels) {
-		line = fmt.tprintf("LOD0 · %s triangles · the model as it is", presenters.lod_count_text(session.triangles))
+		line = fmt.tprintf("LOD0 · %s triangles", presenters.lod_count_text(session.triangles))
 	} else {
 		l := result.levels[s.level - 1]
-		line = fmt.tprintf("LOD%d · %s triangles · %s off the model's surface at most", s.level, presenters.lod_count_text(l.triangles), presenters.lod_length_text(l.error, session.unit_meters))
+		line = fmt.tprintf("LOD%d · %s triangles · max error %s", s.level, presenters.lod_count_text(l.triangles), presenters.lod_length_text(l.error, session.unit_meters))
 	}
 	if s.show_hulls && len(result.shapes) > 0 {
 		line = fmt.tprintf("%s · %s", line, presenters.plural(len(result.shapes), "collision shape", "collision shapes"))
 	}
 	// Wrapped within the preview, so a long line does not run past it.
-	room := max(element_width(clay.ID("lod-canvas")) - px(SPACE_4), px(120))
+	room := max(element_width(clay.ID("lod-canvas")) - px(88), px(120))
 	if clay.UI(clay.ID("lod-caption"))({
-		layout = {sizing = {clay.SizingFit({max = room}), fit()}, padding = pad(SPACE_2, SPACE_1)},
-		floating = {attachTo = .Parent, attachment = {element = .LeftTop, parent = .LeftTop}, offset = {px(SPACE_2), px(SPACE_2)}},
-		backgroundColor = t.raised,
-		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-		border = {color = t.border, width = clay.BorderOutside(1)},
+		layout = {sizing = {clay.SizingFit({max = room}), fit()}, padding = pad(SPACE_1, SPACE_1)},
+		floating = {attachTo = .Parent, attachment = {element = .LeftTop, parent = .LeftTop}, offset = {px(SPACE_2), px(SPACE_2)}, pointerCaptureMode = .Passthrough},
+		backgroundColor = t.viewport,
 	}) {
-		label(line, t.text, SIZE_SMALL)
-	}
-	if s.building != nil && job_slow(s.building, 200) {
-		if clay.UI()({
-			layout = {sizing = {fit(), fit()}, padding = pad(SPACE_2, SPACE_1)},
-			floating = {attachTo = .Parent, attachment = {element = .RightTop, parent = .RightTop}, offset = {-px(SPACE_2), px(SPACE_2)}},
-			backgroundColor = t.raised,
-			cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-			border = {color = t.border, width = clay.BorderOutside(1)},
-		}) {
-			label("Making them again with the new settings…", t.text_muted, SIZE_SMALL, wrap = .None)
-		}
+		label(line, t.text, SIZE_SMALL, .Mono)
 	}
 }
 
@@ -703,24 +692,15 @@ lod_overlay :: proc() {
 lod_empty :: proc() {
 	t := ui.theme
 	if clay.UI(clay.ID("lod-drop"))({
-		layout = {sizing = {grow(), fit()}, padding = pad(SPACE_4, SPACE_6), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom, childAlignment = {x = .Center}},
-		backgroundColor = ui.dragging ? t.selection : t.background,
-		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-		border = {color = ui.dragging ? t.focus : t.border_strong, width = clay.BorderOutside(1)},
+		layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom, childAlignment = {x = .Center, y = .Center}},
+		backgroundColor = ui.dragging ? t.selection : t.viewport,
 	}) {
-		heading("No model yet")
-		label("Open a model: an s&box .vmdl, or an FBX, glTF/GLB, OBJ or DMX mesh. Its levels of detail and collision are made at once and shown here. Drop a file here or use Open model… (Ctrl+O).", t.text_muted, SIZE_SMALL)
+		heading("Drop a model to generate LODs and collision")
+		muted("VMDL, FBX, glTF, GLB, OBJ or DMX", SIZE_SMALL)
 		if button("lod-drop-open", "Open model…") {
 			dialog_open_file(.Lod_Model)
 		}
-	}
-	if s := &app.lod; s.open_error != "" {
-		if banner(.Error) {
-			glyph(.Error)
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-				body(s.open_error)
-			}
-		}
+		muted("Ctrl+O", SIZE_SMALL)
 	}
 }
 
@@ -756,7 +736,7 @@ lod_result_banner :: proc() {
 		if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
 			body(fmt.tprintf("Wrote the levels and collision into %s", filepath.base(written.model_file)))
 			for f in written.files {
-				label(elide(f.path, .Mono, pxu(SIZE_SMALL), px(560), from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
+				label(elide(f.path, .Mono, pxu(SIZE_SMALL), max(px(120), element_width(clay.ID("lod-main")) - px(64)), from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
 			}
 			for n in written.notes {
 				label(n, t.text_muted, SIZE_SMALL)
@@ -777,22 +757,37 @@ lod_result_banner :: proc() {
 }
 
 @(private = "file")
-lod_side :: proc() {
-	t := ui.theme
-	width: f32 = ui.width / ui.scale >= WIDE_LAYOUT ? 400 : 320
-	if clay.UI(clay.ID("lod-side"))({
-		layout = {sizing = {fixed(width), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_4), layoutDirection = .TopToBottom},
-		backgroundColor = t.surface,
-		border = {color = t.border, width = {left = 1}},
-		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-	}) {
-		lod_model_panel()
-		divider()
-		lod_levels_panel()
-		divider()
-		lod_collision_panel()
-		divider()
-		lod_output_panel()
+lod_side :: proc(docked: bool) {
+	s := &app.lod
+	if clay.UI(clay.ID("lod-side"))(mesh_dock()) {
+		if !docked && lod_result() != nil {
+			lod_selectors()
+		}
+		if row() {
+			section_label("Generation")
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+			if link("lod-defaults", "Defaults", size = SIZE_SMALL) {
+				lod_defaults()
+			}
+		}
+		if disclosure("lod-levels-section", "Levels of detail", &s.closed.levels) {
+			lod_levels_panel()
+		}
+		if disclosure("lod-collision-section", "Collision", &s.closed.collision) {
+			lod_collision_panel()
+		}
+		if _, problem := lod_options(); problem != "" {
+			if banner(.Error) {
+				glyph(.Error)
+				banner_body("lod-options-error", problem)
+			}
+		}
+		if disclosure("lod-output-section", "Output", &s.closed.output) {
+			lod_output_panel()
+		}
+		if s.path != "" && disclosure("lod-model-section", "Model", &s.closed.model) {
+			lod_model_panel()
+		}
 	}
 }
 
@@ -801,31 +796,13 @@ lod_model_panel :: proc() {
 	s := &app.lod
 	t := ui.theme
 	if column(SPACE_2) {
-		if panel_heading("Model") {
-			if button("lod-open", "Open model…") {
-				dialog_open_file(.Lod_Model)
-			}
-			label("Ctrl+O", t.text_muted, SIZE_SMALL, wrap = .None)
-		}
-		if s.path == "" {
-			muted("A .vmdl, .fbx, .glb, .gltf, .obj or .dmx.", SIZE_SMALL)
-			return
-		}
-		arm_path_line("lod-path", s.path)
+		path_line("lod-path", s.path, t.text)
 		if s.opening != nil {
 			progress_bar(-1)
 			return
 		}
 		session := lod_session()
 		if session == nil {
-			if s.open_error != "" {
-				if banner(.Error) {
-					glyph(.Error)
-					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-						body(s.open_error)
-					}
-				}
-			}
 			return
 		}
 		kind := session.skinned ? "skinned" : "static"
@@ -834,7 +811,10 @@ lod_model_panel :: proc() {
 			{"Vertices", fmt.tprintf("%d", session.vertices)},
 			{"Size", fmt.tprintf("%s across, %s", presenters.lod_length_text(session.size, session.unit_meters), kind)},
 			{"Read in", fmt.tprintf("%.2f s", session.open_seconds)},
-		}, mono_values = false, label_width = 96)
+		}, mono_values = false, label_width = 76)
+		if result := lod_result(); result != nil {
+			key_values({{"Built in", fmt.tprintf("%.1f s", max(result.lod_seconds, result.collision_seconds))}}, label_width = 76)
+		}
 		for n in session.notes {
 			label(n, t.text_muted, SIZE_SMALL)
 		}
@@ -842,98 +822,33 @@ lod_model_panel :: proc() {
 }
 
 @(private = "file")
-lod_number_row :: proc(id, name, help: string, f: ^Field, placeholder: string, width: f32 = 120) {
-	t := ui.theme
-	if column(SPACE_1) {
-		label(name, t.text, SIZE_SMALL, .Semibold, .None)
-		if clay.UI()({layout = {sizing = {fixed(width), fit()}}}) {
-			if field(id, f, placeholder) {
-				app.lod.stale = true
-			}
-		}
-		label(help, t.text_muted, SIZE_SMALL)
-	}
-}
-
-@(private = "file")
 lod_levels_panel :: proc() {
 	s := &app.lod
 	t := ui.theme
-	if column(SPACE_3) {
-		if panel_heading("Levels of detail") {
-			if link("lod-defaults", "Defaults", size = SIZE_SMALL) {
-				lod_defaults()
-			}
-		}
-		if row() {
-			if checkbox("lod-make-levels", &s.make_levels) {
-				s.stale = true
-			}
-			label("Make levels of detail", t.text, SIZE_SMALL, wrap = .None)
-		}
-		if s.make_levels {
-			lod_number_row("lod-levels", "Levels", "Percent of the model's triangles each keeps, largest first.", &s.levels, LOD_LEVELS_TEXT, 200)
-			lod_number_row("lod-max-error", "Error limit", "Percent of the model's size a level's surface may move; a level stops short of its share rather than go further.", &s.max_error, LOD_MAX_ERROR_TEXT)
-			lod_number_row("lod-pixel-error", "Pixel error", "How many pixels a level's error may cover where it switches in.", &s.pixel_error, LOD_PIXEL_ERROR_TEXT)
-		}
-		if _, problem := lod_options(); problem != "" {
-			if row(SPACE_2) {
-				glyph(.Error, SIZE_SMALL)
-				label(problem, t.text, SIZE_SMALL)
-			}
-		}
-		session := lod_session()
-		result := lod_result()
-		if session == nil || result == nil || !s.make_levels {
-			return
-		}
-		// The levels: select one to show it.
-		list := clay.ID("lod-level-list")
-		count := len(result.levels) + 1
-		if _, changed := list_keys(list, &s.level, count); changed {
-			s.distance = s.level == 0 ? 0 : presenters.lod_switch_meters(result.levels[s.level - 1].threshold)
-		}
-		if clay.UI(list)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}, border = list_frame(false), cornerRadius = clay.CornerRadiusAll(px(CORNER))}) {
-			if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_1), childGap = pxu(SPACE_2)}, backgroundColor = t.surface}) {
-				column_head("Level", 52)
-				column_head("Triangles", 76)
-				column_head("Error", 72)
-				column_head("Switches at", 0)
-			}
-			for i in 0 ..< count {
-				id := clay.ID("lod-level-row", u32(i))
-				if clicked(id) {
-					s.level = i
-					s.distance = i == 0 ? 0 : presenters.lod_switch_meters(result.levels[i - 1].threshold)
-				}
-				triangles, error, at := session.triangles, "", "0 m"
-				if i > 0 {
-					l := result.levels[i - 1]
-					triangles = l.triangles
-					error = presenters.lod_length_text(l.error, session.unit_meters)
-					at = fmt.tprintf("%.1f m", presenters.lod_switch_meters(l.threshold))
-					if l.limited {
-						error = fmt.tprintf("%s, limit", error)
-					}
-				}
-				if clay.UI(id)(list_row(id, s.level == i)) {
-					cell :: proc(text: string, width: f32, color: clay.Color) {
-						if clay.UI()({layout = {sizing = {width > 0 ? fixed(width) : grow(), fit()}}}) {
-							label(text, color, SIZE_SMALL, wrap = .None)
-						}
-					}
-					cell(fmt.tprintf("LOD%d", i), 52, t.text)
-					cell(presenters.lod_count_text(triangles), 76, t.text)
-					cell(error, 72, t.text_muted)
-					cell(at, 0, t.text_muted)
-				}
-			}
-		}
-		muted("Switch distances are for a screen 1920 pixels wide at s&box's 60° field of view; the model writes each level's threshold, so the engine places them for the screen it draws.", SIZE_SMALL)
-		for n in result.notes {
-			label(n, t.text_muted, SIZE_SMALL)
+	if row() {
+		label("Generate levels", t.text, SIZE_SMALL)
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+		if toggle("lod-make-levels", &s.make_levels) {
+			s.stale = true
 		}
 	}
+	if !s.make_levels {
+		return
+	}
+	if row() {
+		label("Triangles (%)", t.text_muted, SIZE_SMALL)
+		if field("lod-levels", &s.levels, LOD_LEVELS_TEXT, path = true) {
+			s.stale = true
+		}
+	}
+	muted("Largest first, as a share of the original mesh.", SIZE_SMALL)
+	if mesh_number("lod-max-error", "Error limit (%)", &s.max_error, usecases.LOD_MAX_ERROR * 100, 0.1, 0, 100) {
+		s.stale = true
+	}
+	if mesh_number("lod-pixel-error", "Pixel error", &s.pixel_error, usecases.LOD_PIXEL_ERROR, 0.01, 0.01, 1000) {
+		s.stale = true
+	}
+	muted("Limit surface movement as a share of model size. Pixel error sets the switch distance.", SIZE_SMALL)
 }
 
 @(private = "file")
@@ -942,58 +857,153 @@ LOD_COLLISION_NAMES := [?]string{"Hulls", "One hull", "Box", "Sphere", "Capsule"
 @(private = "file")
 lod_collision_panel :: proc() {
 	s := &app.lod
-	t := ui.theme
-	if column(SPACE_3) {
-		if panel_heading("Collision") {}
-		mode := int(s.collision)
-		if segmented("lod-collision", LOD_COLLISION_NAMES[:], &mode) {
-			s.collision = domain.Collision_Mode(mode)
-			s.collision_given = true
-			s.stale = true
-		}
-		switch s.collision {
-		case .Hulls:
-			muted("Convex hulls hugging the model's concave parts (V-HACD): an arch keeps its opening, a chair the room under its seat. A model that fills its hull to within 10% gets that one hull, or a box.", SIZE_SMALL)
-			lod_number_row("lod-hulls", "Hulls", "At most this many.", &s.hulls, fmt.tprintf("%d", domain.COLLISION_DEFAULTS.max_hulls))
-			lod_number_row("lod-hull-vertices", "Vertices per hull", "At most this many each.", &s.hull_vertices, fmt.tprintf("%d", domain.COLLISION_DEFAULTS.max_vertices))
-		case .Hull:
-			muted("One convex hull around the whole model.", SIZE_SMALL)
-			lod_number_row("lod-hull-vertices", "Vertices per hull", "At most this many.", &s.hull_vertices, fmt.tprintf("%d", domain.COLLISION_DEFAULTS.max_vertices))
-		case .Box, .Sphere, .Capsule:
-			muted("One shape fitted around the model.", SIZE_SMALL)
-		case .None:
-			session := lod_session()
-			if session != nil && session.skinned {
-				muted("A skinned model's collision is its ragdoll: make it with Ragdoll and hitboxes.", SIZE_SMALL)
-			} else {
-				muted("The model keeps its own collision.", SIZE_SMALL)
+	// Two short rows share one selection.
+	if column(SPACE_1) {
+		for group in 0 ..< 2 {
+			first := group * 3
+			mode := int(s.collision) - first
+			if segmented(group == 0 ? "lod-collision" : "lod-collision-more", LOD_COLLISION_NAMES[first:first + 3], &mode) {
+				s.collision = domain.Collision_Mode(mode + first)
+				s.collision_given = true
+				s.stale = true
 			}
 		}
-		if s.collision != .None {
-			lod_number_row("lod-surface", "Surface", "Empty: guessed from each shape's materials (wood, metal, concrete…).", &s.surface, "guessed")
+	}
+	switch s.collision {
+	case .Hulls:
+		muted("Multiple convex hulls preserve openings and recesses. Near-convex meshes use one hull or a box.", SIZE_SMALL)
+		if mesh_number("lod-hulls", "Max. hulls", &s.hulls, f32(domain.COLLISION_DEFAULTS.max_hulls), 1, 1, 256) {
+			s.stale = true
 		}
-		session := lod_session()
-		result := lod_result()
-		if session == nil || result == nil || len(result.shapes) == 0 {
-			return
+	case .Hull:
+		muted("One convex hull around the whole model.", SIZE_SMALL)
+	case .Box, .Sphere, .Capsule:
+		muted("One shape fitted around the model.", SIZE_SMALL)
+	case .None:
+		if session := lod_session(); session != nil && session.skinned {
+			muted("For skinned meshes, use Ragdoll and hitboxes.", SIZE_SMALL)
+		} else {
+			muted("The model keeps its own collision.", SIZE_SMALL)
 		}
-		list := clay.ID("lod-shape-list")
-		_, _ = list_keys(list, &s.selected_shape, len(result.shapes))
-		if clay.UI(list)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}, border = list_frame(false), cornerRadius = clay.CornerRadiusAll(px(CORNER))}) {
-			rows := presenters.lod_shape_rows(session^, result^)
-			for r, i in rows[1:] {
-				id := clay.ID("lod-shape-row", u32(i))
-				if clicked(id) {
-					s.selected_shape = s.selected_shape == i ? -1 : i
+		return
+	}
+	if s.collision == .Hull || s.collision == .Hulls {
+		if mesh_number("lod-hull-vertices", "Max. vertices per hull", &s.hull_vertices, f32(domain.COLLISION_DEFAULTS.max_vertices), 1, 4, 255) {
+			s.stale = true
+		}
+	}
+	if row() {
+		label("Surface", ui.theme.text_muted, SIZE_SMALL)
+		if field("lod-surface", &s.surface, "From materials", path = true) {
+			s.stale = true
+		}
+	}
+}
+
+// On smaller windows these lists move into the inspector.
+@(private = "file")
+lod_selectors :: proc() {
+	s := &app.lod
+	session := lod_session()
+	result := lod_result()
+	if disclosure("lod-switches-section", "Preview levels", &s.closed.switches) {
+		lod_switches(session, result)
+		for n in result.notes {
+			muted(n, SIZE_SMALL)
+		}
+	}
+	if len(result.shapes) > 0 && disclosure("lod-shapes-section", "Collision shapes", &s.closed.shapes) {
+		lod_shapes(session, result)
+	}
+}
+
+@(private = "file")
+lod_switches :: proc(session: ^usecases.Lod_Session, result: ^usecases.Lod_Result) {
+	s := &app.lod
+	t := ui.theme
+	list := clay.ID("lod-level-list")
+	count := len(result.levels) + 1
+	if _, changed := list_keys(list, &s.level, count); changed {
+		s.distance = s.level == 0 ? 0 : presenters.lod_switch_meters(result.levels[s.level - 1].threshold)
+	}
+	if clay.UI(list)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
+		if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_1, SPACE_1), childGap = pxu(SPACE_1)}}) {
+			column_head("Level", 40)
+			column_head("Triangles", 68)
+			column_head("Switch at", 0)
+		}
+		for i in 0 ..< count {
+			id := clay.ID("lod-level-row", u32(i))
+			if clicked(id) {
+				focus_on(list)
+				s.level = i
+				s.distance = i == 0 ? 0 : presenters.lod_switch_meters(result.levels[i - 1].threshold)
+			}
+			triangles, at := session.triangles, "0 m"
+			limited := false
+			if i > 0 {
+				l := &result.levels[i - 1]
+				triangles = l.triangles
+				at = fmt.tprintf("%.1f m", presenters.lod_switch_meters(l.threshold))
+				limited = l.limited
+			}
+			if clay.UI(id)(mesh_row(id, s.level == i)) {
+				if clay.UI()({layout = {sizing = {fixed(40), fit()}}}) {
+					label(fmt.tprintf("LOD%d", i), t.text, SIZE_SMALL, .Mono, .None)
 				}
-				if clay.UI(id)(list_row(id, s.selected_shape == i)) {
-					if clay.UI()({layout = {sizing = {fixed(64), fit()}}}) {
-						label(r[0], t.text, SIZE_SMALL, wrap = .None)
-					}
-					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-						label(r[1], t.text_muted, SIZE_SMALL, wrap = .None)
-					}
-					label(r[2], t.text_muted, SIZE_SMALL, .Mono, .None)
+				if clay.UI()({layout = {sizing = {fixed(68), fit()}}}) {
+					label(presenters.lod_count_text(triangles), t.text, SIZE_SMALL, .Mono, .None)
+				}
+				label(at, t.text_muted, SIZE_SMALL, .Mono, .None)
+				if limited {
+					glyph(.Warning, SIZE_SMALL)
+				}
+			}
+			if i > 0 && hovered(id) {
+				l := &result.levels[i - 1]
+				tooltip(fmt.tprintf("%d triangles · %s error%s", triangles, presenters.lod_length_text(l.error, session.unit_meters), limited ? " (limit reached)" : ""))
+			}
+		}
+	}
+	if s.level > 0 {
+		l := &result.levels[s.level - 1]
+		muted(fmt.tprintf("Max. error: %s%s", presenters.lod_length_text(l.error, session.unit_meters), l.limited ? " (limit reached)" : ""), SIZE_SMALL)
+	}
+	if count > 1 {
+		muted("Switch distances assume 1920 px and 60° FOV. The engine adjusts for screen size.", SIZE_SMALL)
+	}
+}
+
+@(private = "file")
+lod_shapes :: proc(session: ^usecases.Lod_Session, result: ^usecases.Lod_Result) {
+	s := &app.lod
+	t := ui.theme
+	list := clay.ID("lod-shape-list")
+	_, _ = list_keys(list, &s.selected_shape, len(result.shapes))
+	if clay.UI(list)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
+		rows := presenters.lod_shape_rows(session^, result^)
+		for r, i in rows[1:] {
+			id := clay.ID("lod-shape-row", u32(i))
+			if clicked(id) {
+				focus_on(list)
+				s.selected_shape = s.selected_shape == i ? -1 : i
+			}
+			if clay.UI(id)(mesh_row(id, s.selected_shape == i)) {
+				if clay.UI()({layout = {sizing = {fixed(60), fit()}}}) {
+					label(r[0], t.text, SIZE_SMALL, wrap = .None)
+				}
+				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+					label(elide(r[1], .Regular, pxu(SIZE_SMALL), px(72)), t.text_muted, SIZE_SMALL, wrap = .None)
+				}
+				label(elide(r[2], .Mono, pxu(SIZE_SMALL), px(72)), t.text_muted, SIZE_SMALL, .Mono, .None)
+			}
+			if hovered(id) {
+				tooltip(fmt.tprintf("%s · %s · %s", r[0], r[1], r[2]))
+			}
+			if s.selected_shape == i {
+				muted(fmt.tprintf("%s · %s", r[1], r[2]), SIZE_SMALL)
+				if r[3] != "" {
+					label(break_long_words(r[3], .Mono, pxu(SIZE_SMALL), px(212)), t.text_muted, SIZE_SMALL, .Mono)
 				}
 			}
 		}
@@ -1006,7 +1016,6 @@ lod_output_panel :: proc() {
 	t := ui.theme
 	session := lod_session()
 	if column(SPACE_2) {
-		if panel_heading("Output") {}
 		vmdl_source := session != nil && session.source.kind == .VMDL
 		if vmdl_source {
 			mode := int(s.output_mode)
@@ -1015,7 +1024,7 @@ lod_output_panel :: proc() {
 			}
 		}
 		if vmdl_source && s.output_mode == .Into_Model {
-			muted("The levels are written as DMX files in a folder beside the model, and its RenderMeshList, LODGroupList and PhysicsShapeList are changed as ModelDoc writes them, replacing its own levels and collision; it is backed up first and nothing else in it changes.", SIZE_SMALL)
+			muted("Backs up the model before replacing the generated levels or collision. Level meshes are saved beside it as DMX files.", SIZE_SMALL)
 			return
 		}
 		label("New model", t.text_muted, SIZE_SMALL, wrap = .None)
@@ -1026,9 +1035,9 @@ lod_output_panel :: proc() {
 			}
 		}
 		if vmdl_source {
-			muted("A new .vmdl that pulls the model in as a prefab and adds the levels and collision; the model itself is not changed. It must be in the model's project.", SIZE_SMALL)
+			muted("Save in the same project. The new model uses the original as a prefab.", SIZE_SMALL)
 		} else {
-			muted("A new s&box model of this file (mesh, materials, textures) with its levels and collision, as retarget export makes one.", SIZE_SMALL)
+			muted("Includes the mesh, materials and textures.", SIZE_SMALL)
 		}
 	}
 }

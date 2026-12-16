@@ -33,7 +33,7 @@ Retarget_Extras :: struct {
 	finish:  domain.Finish_Options,
 	naming:  usecases.Clip_Naming,
 	graph:   bool,
-	fields:  [Finish_Field]Field,
+	folded:  [6]bool,
 	// Files converted after the shown source, into the same model.
 	batch:   [dynamic]string,
 	batch_error: string,
@@ -78,11 +78,6 @@ extras_ready :: proc() -> ^Retarget_Extras {
 		e.started = true
 		e.finish = domain.DEFAULT_FINISH
 		e.speed = 2
-		field_set(&e.fields[.Speed], "1")
-		field_set(&e.fields[.Fps], "0")
-		field_set(&e.fields[.Loop_Blend], fmt.tprintf("%g", e.finish.loop_blend))
-		field_set(&e.fields[.Reduce_Degrees], fmt.tprintf("%g", e.finish.reduce_degrees))
-		field_set(&e.fields[.Reduce_Distance], fmt.tprintf("%g", e.finish.reduce_distance))
 	}
 	return e
 }
@@ -169,13 +164,12 @@ batch_panel :: proc() {
 	e := extras_ready()
 	t := ui.theme
 	if clay.UI(clay.ID("retarget-batch"))({
-		layout = {sizing = {grow(), fit()}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
+		layout = {sizing = {grow(), fit()}, padding = pad(0, SPACE_2), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
 		backgroundColor = ui.dragging ? t.selection : clay.Color{},
-		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-		border = {color = ui.dragging ? t.focus : t.border, width = clay.BorderOutside(1)},
+		border = {color = ui.dragging ? t.focus : t.divider, width = {top = 1}},
 	}) {
 		if row() {
-			label(len(e.batch) > 0 ? fmt.tprintf("Batch: %s more", presenters.plural(len(e.batch), "file", "files")) : "Batch", t.text, SIZE_SMALL, .Semibold, .None)
+			label(len(e.batch) > 0 ? fmt.tprintf("Batch (%d)", len(e.batch)) : "Batch", t.text, SIZE_SMALL, .Semibold, .None)
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 			if link("retarget-batch-file", "Add file…", size = SIZE_SMALL) {
 				dialog_open_file(.Retarget_Batch)
@@ -190,13 +184,10 @@ batch_panel :: proc() {
 				clear(&e.batch)
 			}
 		}
-		if len(e.batch) == 0 {
-			label("Drop several files or a folder to convert them with the source, onto the same target, into the same model.", t.text_muted, SIZE_SMALL)
-		}
 		remove := -1
 		for path, i in e.batch {
 			if row(SPACE_2) {
-				label(elide(filepath.base(path), .Mono, pxu(SIZE_SMALL), px(230)), t.text, SIZE_SMALL, .Mono, .None)
+				label(elide(filepath.base(path), .Mono, pxu(SIZE_SMALL), px(184)), t.text, SIZE_SMALL, .Mono, .None)
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 				if link("retarget-batch-remove", "Remove", u32(i), size = SIZE_SMALL) {
 					remove = i
@@ -409,74 +400,88 @@ extras_side_by_side :: proc() -> bool {
 clips_tab :: proc() {
 	s := &app.retarget
 	e := extras_ready()
-	t := ui.theme
 	f := &e.finish
 	changed := false
 
-	section("Speed and frames")
-	if row() {
-		extras_label("Speed")
-		changed |= finish_number(.Speed, &f.speed, 0.05, 20)
-		label("× (2 plays twice as fast)", t.text_muted, SIZE_SMALL, wrap = .None)
-	}
-	if row() {
-		extras_label("Frame rate")
-		changed |= finish_number(.Fps, &f.fps, 0, 240)
-		label("fps written; 0 keeps the clip's", t.text_muted, SIZE_SMALL, wrap = .None)
-	}
-	if row() {
-		extras_label("Reverse")
-		changed |= checkbox("retarget-finish-reverse", &f.reverse)
-		label("Play the clip backwards", t.text, SIZE_SMALL, wrap = .None)
-	}
-
-	section("Root motion")
-	motion := int(f.root_motion)
-	if segmented("retarget-root-motion", {"Auto", "Keep", "In place", "Extract"}, &motion) {
-		f.root_motion = domain.Root_Motion(motion)
-		changed = true
-	}
-	extras_help("Extract leaves the travel in the clip and has ModelDoc take it from the hips (ExtractMotion, as the Citizen's walks do), so the clip plays in place and moves the character. In place takes the travel out and keeps each stride's sway. Auto extracts clips whose hips travel.")
-
-	section("Loop")
-	loop := int(f.loop)
-	if segmented("retarget-loop", {"Auto", "On", "Off"}, &loop) {
-		f.loop = domain.Loop_Mode(loop)
-		changed = true
-	}
-	if row() {
-		extras_label("Blend")
-		changed |= finish_number(.Loop_Blend, &f.loop_blend, 0, 5)
-		label("seconds of the end blended into the start", t.text_muted, SIZE_SMALL, wrap = .None)
-	}
-	extras_help(fmt.tprintf("Auto loops a clip whose last pose is within %g° of its first, made seamless with its root motion kept going, and sets the VMDL's looping flag.", f.loop_degrees))
-	if p := s.preview_shown; p != nil && p.ok {
-		r := p.finish_report
-		label(fmt_tprint("Previewed: ", presenters.finish_text(r, 25.4)), t.text_muted, SIZE_SMALL)
-	}
-
-	section("Ground and keys")
-	if row() {
-		extras_label("Ground")
-		changed |= checkbox("retarget-finish-ground", &f.ground)
-		label("Lift or lower a clip that floats or sinks", t.text, SIZE_SMALL, wrap = .None)
-	}
-	if row() {
-		extras_label("Reduce keys")
-		changed |= checkbox("retarget-finish-reduce", &f.reduce)
-		label("Drop keys a straight blend gives back", t.text, SIZE_SMALL, wrap = .None)
-	}
-	if f.reduce {
+	if disclosure("retarget-finish-speed-group", "Playback", &e.folded[0]) {
 		if row() {
-			extras_label("Within")
-			_ = finish_number(.Reduce_Degrees, &f.reduce_degrees, 0, 10)
-			label("° and", t.text_muted, SIZE_SMALL, wrap = .None)
-			_ = finish_number(.Reduce_Distance, &f.reduce_distance, 0, 0.05)
-			label("× height", t.text_muted, SIZE_SMALL, wrap = .None)
+			option_label("Speed", true)
+			changed |= scrub("retarget-finish", "×", &f.speed, 0.01, 0.05, 20, u32(Finish_Field.Speed))
+		}
+		if row() {
+			option_label("Frame rate", true)
+			changed |= scrub("retarget-finish", "fps", &f.fps, 1, 0, 240, u32(Finish_Field.Fps))
+		}
+		if f.fps == 0 {
+			muted("0 keeps the original frame rate.", SIZE_SMALL)
+		}
+		if row() {
+			option_label("Reverse", true)
+			changed |= toggle("retarget-finish-reverse", &f.reverse)
 		}
 	}
+	if disclosure("retarget-motion-group", "Root motion", &e.folded[1]) {
+		motion := int(f.root_motion)
+		if segmented("retarget-root-motion", {"Auto", "Keep", "In place", "Extract"}, &motion) {
+			f.root_motion = domain.Root_Motion(motion)
+			changed = true
+		}
+		if f.root_motion == .Auto {
+			muted("Extract motion when the hips travel.", SIZE_SMALL)
+		}
+	}
+	if disclosure("retarget-loop-group", "Loop", &e.folded[2]) {
+		loop := int(f.loop)
+		if segmented("retarget-loop", {"Auto", "On", "Off"}, &loop) {
+			f.loop = domain.Loop_Mode(loop)
+			changed = true
+		}
+		if row() {
+			option_label("Blend", true)
+			changed |= scrub("retarget-finish", "s", &f.loop_blend, 0.01, 0, 5, u32(Finish_Field.Loop_Blend))
+		}
+		if f.loop == .Auto {
+			muted(fmt.tprintf("Loop if end poses differ by at most %g°.", f.loop_degrees), SIZE_SMALL)
+		}
+		if p := s.preview_shown; p != nil && p.ok {
+			muted(presenters.finish_text(p.finish_report, 25.4), SIZE_SMALL)
+		}
+	}
+	if disclosure("retarget-ground-group", "Ground and keys", &e.folded[3]) {
+		if row() {
+			option_label("Ground", true)
+			changed |= toggle("retarget-finish-ground", &f.ground)
+		}
+		if row() {
+			option_label("Reduce keys", true)
+			changed |= toggle("retarget-finish-reduce", &f.reduce)
+		}
+		if f.reduce {
+			if row() {
+				option_label("Angle", true)
+				_ = scrub("retarget-finish", "°", &f.reduce_degrees, 0.01, 0, 10, u32(Finish_Field.Reduce_Degrees))
+			}
+			if row() {
+				option_label("Distance", true)
+				_ = scrub("retarget-finish", "× height", &f.reduce_distance, 0.0001, 0, 0.05, u32(Finish_Field.Reduce_Distance))
+			}
+		}
+	}
+	if disclosure("retarget-names-group", "Names and graph", &e.folded[4]) {
+		clip_naming(e, s)
+	}
+	if disclosure("retarget-split-group", "Split", &e.folded[5]) {
+		split_section()
+	}
+	quality_section()
+	if changed {
+		options_changed()
+	}
+}
 
-	section("Names and graph")
+@(private = "file")
+clip_naming :: proc(e: ^Retarget_Extras, s: ^Retarget_State) {
+	t := ui.theme
 	naming := int(e.naming)
 	if segmented("retarget-naming", {"Source names", "Motion names"}, &naming) {
 		e.naming = usecases.Clip_Naming(naming)
@@ -493,16 +498,11 @@ clips_tab :: proc() {
 		label(fmt.tprintf("Previewed: %s%s", presenters.motion_text(e.motion), name != "" ? fmt_tprint(" → ", name) : ""), t.text_muted, SIZE_SMALL)
 	}
 	if row() {
-		extras_label("Starter graph")
-		_ = checkbox("retarget-finish-graph", &e.graph)
-		label("Write an AnimGraph2 graph: idle, walk, run by speed", t.text, SIZE_SMALL, wrap = .None)
+		option_label("Starter graph", true)
+		_ = toggle("retarget-finish-graph", &e.graph)
 	}
-	extras_help("Beside the model, as <model>_starter.ag, never over a graph that exists; it blends by move_groundspeed, which the CitizenAnimationHelper sets.")
-
-	split_section()
-	quality_section()
-	if changed {
-		options_changed()
+	if e.graph {
+		muted("Write an idle, walk and run blend to <model>_starter.ag.", SIZE_SMALL)
 	}
 }
 
@@ -511,12 +511,11 @@ clips_tab :: proc() {
 split_section :: proc() {
 	s := &app.retarget
 	t := ui.theme
-	section("Split")
 	rig := &s.rigs[.Source]
 	source := rig_source(rig)
 	clip, _ := shown_clip(rig)
 	if source == nil || clip == nil || rig.clip < 0 {
-		extras_help("Open a source clip to cut it into named clips at markers.")
+		muted("Open a source clip to split it at markers.", SIZE_SMALL)
 		return
 	}
 	if row() {
@@ -528,7 +527,6 @@ split_section :: proc() {
 			clear(&split.markers)
 		}
 	}
-	extras_help("The clip editor places markers (M at the frame shown); each piece becomes a clip of its own, named below or in the editor.")
 	split := clip_split(rig.clip)
 	if split == nil || len(split.markers) == 0 {
 		return
@@ -537,7 +535,7 @@ split_section :: proc() {
 	for p, k in pieces {
 		if row(SPACE_2) {
 			label(fmt.tprintf("%d–%d", p.first, p.last), t.text_muted, SIZE_SMALL, .Mono, .None)
-			if clay.UI()({layout = {sizing = {fixed(170), fit()}}}) {
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
 				_ = field(fmt.tprintf("retarget-split-name-%d", k), &split.names[k], p.name)
 			}
 			if k > 0 && link("retarget-split-remove", "Remove", u32(k), size = SIZE_SMALL) {
@@ -558,22 +556,9 @@ quality_section :: proc() {
 	if job == nil || job.kind != .Retarget_Convert || !job_done(job) {
 		return
 	}
-	section("Last convert")
+	section_label("Last convert")
 	r := job.batch
 	label(presenters.batch_summary(r), t.text_muted, SIZE_SMALL)
-	NAME_WIDTH :: 104
-	CELL_WIDTH :: 46
-	cell :: proc(text: string, width: f32, color, fill: clay.Color, font := Font.Regular) {
-		if clay.UI()({layout = {sizing = {fixed(width), fit()}, padding = pad(SPACE_1, 2)}, backgroundColor = fill, cornerRadius = clay.CornerRadiusAll(px(2))}) {
-			label(elide(text, font, pxu(SIZE_SMALL), px(width - 2 * SPACE_1)), color, SIZE_SMALL, font, .None)
-		}
-	}
-	if row(2) {
-		cell("Clip", NAME_WIDTH, t.text_muted, {}, .Semibold)
-		for heading in presenters.QUALITY_SHORT_HEADINGS {
-			cell(heading, CELL_WIDTH, t.text_muted, {}, .Semibold)
-		}
-	}
 	for item in r.items {
 		if item.error != "" {
 			label(fmt.tprintf("%s: %s", filepath.base(item.source), item.error), t.error, SIZE_SMALL)
@@ -584,18 +569,13 @@ quality_section :: proc() {
 			if !c.finished || k >= len(written) {
 				continue
 			}
-			if row(2) {
-				cell(written[k].name, NAME_WIDTH, t.text, {}, .Mono)
-				for q in presenters.quality_cells(c.quality) {
-					color, fill := t.success, t.success_surface
-					switch q.grade {
-					case .Good:
-					case .Fair:
-						color, fill = t.warning, t.warning_surface
-					case .Poor:
-						color, fill = t.error, t.error_surface
-					}
-					cell(q.short, CELL_WIDTH, color, fill)
+			divider()
+			label(elide(written[k].name, .Mono, pxu(SIZE_SMALL), px(256)), t.text, SIZE_SMALL, .Mono, .None)
+			for q, measure in presenters.quality_cells(c.quality) {
+				if row(SPACE_1) {
+					option_label(presenters.QUALITY_HEADINGS[measure], true)
+					glyph(q.grade == .Good ? .Success : (q.grade == .Fair ? .Warning : .Error), SIZE_SMALL)
+					label(q.text, t.text, SIZE_SMALL, .Mono)
 				}
 			}
 			label(fmt.tprintf("%s; %s; %s", presenters.motion_text(c.motion), presenters.finish_text(c.finish, c.quality.unit_mm), presenters.keys_text(c, written[k])), t.text_muted, SIZE_SMALL)
@@ -671,10 +651,8 @@ extras_shot_flag :: proc(flag, value: string) {
 			switch key {
 			case "speed":
 				e.finish.speed = number
-				field_set(&e.fields[.Speed], v)
 			case "fps":
 				e.finish.fps = number
-				field_set(&e.fields[.Fps], v)
 			case "reverse":
 				e.finish.reverse = on
 			case "ground":
@@ -713,39 +691,3 @@ extras_shot_start :: proc() {
 	}
 }
 
-@(private = "file")
-section :: proc(text: string) {
-	divider()
-	label(text, ui.theme.text, SIZE_SMALL, .Semibold, .None)
-}
-
-@(private = "file")
-extras_label :: proc(text: string) {
-	if clay.UI()({layout = {sizing = {fixed(96), fit()}}}) {
-		label(text, ui.theme.text, SIZE_SMALL, wrap = .None)
-	}
-}
-
-@(private = "file")
-extras_help :: proc(text: string) {
-	label(text, ui.theme.text_muted, SIZE_SMALL)
-}
-
-// A number field of the finish, the value set as it is typed when valid.
-@(private = "file")
-finish_number :: proc(which: Finish_Field, value: ^f32, low, high: f32) -> (changed: bool) {
-	e := extras_ready()
-	f := &e.fields[which]
-	parsed, ok := strconv.parse_f32(strings.trim_space(field_text(f)))
-	valid := ok && parsed >= low && parsed <= high
-	if clay.UI()({layout = {sizing = {fixed(64), fit()}}}) {
-		if field(fmt.tprintf("retarget-finish-%d", int(which)), f, "", invalid = !valid) {
-			parsed, ok = strconv.parse_f32(strings.trim_space(field_text(f)))
-			if ok && parsed >= low && parsed <= high && parsed != value^ {
-				value^ = parsed
-				changed = true
-			}
-		}
-	}
-	return
-}

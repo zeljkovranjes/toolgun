@@ -472,7 +472,7 @@ arm_preview_popup :: proc(delta: f32) {
 		if clay.UI(clay.ID("arm-preview"))({
 			layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_3), layoutDirection = .TopToBottom},
 			backgroundColor = t.surface,
-			cornerRadius = clay.CornerRadiusAll(px(CORNER * 2)),
+			cornerRadius = clay.CornerRadiusAll(px(CORNER)),
 			border = {color = t.border, width = clay.BorderOutside(1)},
 		}) {
 			if row(SPACE_3) {
@@ -523,20 +523,20 @@ preview_toolbar :: proc() {
 				fov, ok := strconv.parse_f32(strings.trim_space(field_text(&preview.fov)))
 				_ = field("arm-preview-fov", &preview.fov, "75", invalid = !ok || fov < 35 || fov > 120)
 			}
-			label("degrees across, from the target's eye", t.text_muted, SIZE_SMALL, wrap = .None)
+			label("degrees", t.text_muted, SIZE_SMALL, wrap = .None)
 			has_camera := d != nil && d.camera_bone >= 0
 			_ = checkbox("arm-preview-authored", &preview.authored, enabled = has_camera)
 			label("Authored camera", has_camera ? t.text : t.disabled, SIZE_SMALL, wrap = .None)
 			if d != nil && !has_camera {
-				label("(the source has no camera bone; the eye looks at the hands)", t.text_muted, SIZE_SMALL, wrap = .None)
+				label("No camera bone", t.text_muted, SIZE_SMALL, wrap = .None)
 			}
 		}
 	}
 	if row(SPACE_3) {
 		_ = checkbox("arm-preview-weapon", &preview.weapon)
 		label("Weapon", t.text, SIZE_SMALL, wrap = .None)
-		if d != nil && len(d.weapon.rest) == 0 {
-			label("(none: the source is not a weapon model)", t.text_muted, SIZE_SMALL, wrap = .None)
+		if d != nil && len(d.weapon.rest) == 0 && workspace_width() > 920 {
+			label("Not loaded", t.text_muted, SIZE_SMALL, wrap = .None)
 		}
 		if button("arm-preview-weapon-model", "Weapon model…") {
 			dialog_open_file(.Arm_Weapon)
@@ -545,6 +545,8 @@ preview_toolbar :: proc() {
 		label("Show source", t.text, SIZE_SMALL, wrap = .None)
 		_ = checkbox("arm-preview-skeleton", &preview.skeleton)
 		label("Skeleton only", t.text, SIZE_SMALL, wrap = .None)
+		_ = checkbox("arm-preview-wire", &ui.wireframe)
+		label("Wireframe", t.text, SIZE_SMALL, wrap = .None)
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 		if link("arm-preview-reset", "Reset view", size = SIZE_SMALL) {
 			preview_reset_view()
@@ -588,8 +590,6 @@ preview_canvas :: proc() {
 	if clay.UI(clay.ID("arm-preview-viewport"))({
 		layout = {sizing = {grow(), grow()}},
 		backgroundColor = t.viewport,
-		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-		border = {color = t.border, width = clay.BorderOutside(1)},
 		clip = {horizontal = true, vertical = true},
 	}) {
 		if clay.UI(canvas)({layout = {sizing = {grow(), grow()}}, custom = {customData = draw}}) {
@@ -807,6 +807,7 @@ arm_preview_draw :: proc(box: clay.BoundingBox, _: Arm_Preview_Draw) {
 		bones(v, d.source_rig, moved, domain.arm_owned_bones(d.source_rig, d.source_map), ghost, max(1, px(1.5)))
 	}
 	bones(v, d.target_rig, target, keep, to_fcolor(t.info), max(1.5, px(2)))
+	studio_axes(box, {-v.left, v.up, -v.fwd})
 }
 
 // The arms and the weapon through the rasterizer, with a depth buffer: a
@@ -887,9 +888,7 @@ draw_meshes :: proc(box: clay.BoundingBox, v: View, d: ^Arm_Preview_Data, target
 		for i in 0 ..< len(m.rest) {
 			at := base + i
 			n := linalg.normalize0(normal[at])
-			// A headlight a little above the eye.
-			shade := 0.3 + 0.7 * abs(linalg.dot(n, linalg.normalize(v.fwd - v.up * 0.3)))
-			color[at] = {tint.x * shade, tint.y * shade, tint.z * shade, 1}
+			color[at] = studio_two_sided(n, v.left, v.up, v.fwd, {tint.x, tint.y, tint.z, 1})
 		}
 		base += len(m.rest)
 	}
@@ -917,6 +916,7 @@ draw_meshes :: proc(box: clay.BoundingBox, v: View, d: ^Arm_Preview_Data, target
 	}
 	materials := [1]raster.Material{{two_sided = true}}
 	material := make([]u16, len(tris), context.temp_allocator)
+	c.target.wire = ui.wireframe ? 0.6 * ui.scale : 0
 	raster.draw(&raster_pool.pool, c.target, {screen = screen, uv = uv, color = color, triangles = tris[:], material = material, materials = materials[:]})
 	_ = sdl.UpdateTexture(c.texture, nil, raw_data(c.target.color), i32(width * 4))
 	destination := sdl.FRect{box.x, box.y, f32(width), f32(height)}

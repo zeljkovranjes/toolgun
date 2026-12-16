@@ -33,7 +33,16 @@ Ui :: struct {
 	// Whether the window draws a frame on this turn of the loop, and when it
 	// last drew one.
 	dirty:            bool,
+	busy:             bool,
 	last_frame:       u64,
+	work:             Workspace,
+	hide_tree:        bool,
+	wireframe:        bool,
+	graphite:         bool,
+	scrubbing:        u32,
+	scrub_origin:     f32,
+	scrub_value:      f32,
+	command_open:     u32,
 
 	pointer:     [2]f32,
 	down:        bool,
@@ -143,7 +152,7 @@ focus_on :: proc(id: clay.ElementId) {
 
 // Whether a press and release of the pointer landed on an element.
 clicked :: proc(id: clay.ElementId) -> bool {
-	if !ui.inert && ui.released && clay.PointerOver(id) {
+	if !ui.inert && ui.scrubbing == 0 && ui.released && clay.PointerOver(id) {
 		ui.again = true
 		return true
 	}

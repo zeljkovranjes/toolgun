@@ -60,11 +60,9 @@ Pair_Step :: enum {
 
 @(private = "file")
 Patch_Ui :: struct {
-	fields:   [Patch_Number]Field,
-	// The values the fields were last filled with, to refill them when the
-	// options change elsewhere (a reset).
-	shown:    [Patch_Number]f64,
-	filled:   bool,
+	// Keep the full integer precision of seeds beyond f32's exact range.
+	seed:     Field,
+	seed_shown: u64,
 	// The target's clips left out of the examples, by name, and the target
 	// they belong to: every clip of the target by default.
 	dropped:  [dynamic]string,
@@ -90,9 +88,9 @@ patch_options :: proc() {
 	p := &s.options.patch_match
 
 	if row() {
-		patch_label("Runs")
+		option_label("Runs", true)
 		mode := s.options.patch ? 1 : 0
-		if segmented("retarget-patch-mode", {"Bodies differ", "Always"}, &mode) {
+		if segmented("retarget-patch-mode", {"If different", "Always"}, &mode) {
 			s.options.patch = mode == 1
 			if s.options.patch {
 				s.options.passes += {.Patch_Match}
@@ -100,7 +98,7 @@ patch_options :: proc() {
 			options_changed()
 		}
 	}
-	patch_help("Patch matching rebuilds the motion from clips of the target itself, in place of steps 3-4. It runs when the source's limbs do not match the target's (a humanoid onto a dog), or always.")
+	option_help("Patch matching rebuilds the motion from clips of the target itself, in place of steps 3-4. It runs when the source's limbs do not match the target's (a humanoid onto a dog), or always.")
 
 	target := rig_source(&s.rigs[.Target])
 	if target != nil && target.path != patch_ui.target {
@@ -108,7 +106,7 @@ patch_options :: proc() {
 		patch_ui.target = strings.clone(target.path, ui.ctx.allocator)
 	}
 	if row() {
-		patch_label("Example clips")
+		option_label("Example clips", true)
 		switch {
 		case target == nil:
 			label("Choose a target", t.text_muted, SIZE_SMALL)
@@ -124,50 +122,52 @@ patch_options :: proc() {
 							options_changed()
 						}
 						// Clip names have no spaces to wrap at: cut to the column.
-						label(elide(c.name, .Mono, pxu(SIZE_SMALL), px(180)), t.text, SIZE_SMALL, .Mono, .None)
+						label(elide(c.name, .Mono, pxu(SIZE_SMALL), px(124)), t.text, SIZE_SMALL, .Mono, .None)
 					}
 				}
 			}
 		}
 	}
-	patch_help("The target's own clips that patch matching takes its motion from; a walk on the target for a walk on the source.")
+	option_help("The target's own clips that patch matching takes its motion from; a walk on the target for a walk on the source.")
 	pairs_section()
 
 	for n in Patch_Number {
-		value := patch_value(p, n)
-		if !patch_ui.filled || value != patch_ui.shown[n] {
-			text := PATCH_FIELDS[n].integral ? fmt.tprintf("%d", u64(value)) : fmt.tprintf("%g", f32(value))
-			field_set(&patch_ui.fields[n], text)
-			patch_ui.shown[n] = value
-		}
-	}
-	patch_ui.filled = true
-	for n in Patch_Number {
 		spec := PATCH_FIELDS[n]
 		if row() {
-			patch_label(spec.label)
-			f := &patch_ui.fields[n]
-			parsed, ok := strconv.parse_f64(strings.trim_space(field_text(f)))
-			valid := ok && parsed >= spec.low && parsed <= spec.high && (!spec.integral || parsed == f64(i64(parsed)))
-			if clay.UI()({layout = {sizing = {fixed(120), fit()}}}) {
-				if field(fmt.tprintf("retarget-patch-%d", int(n)), f, "", invalid = !valid) && valid {
-					patch_set(p, n, parsed)
-					patch_ui.shown[n] = patch_value(p, n)
+			option_label(spec.label, true)
+			if n == .Seed {
+				f := &patch_ui.seed
+				if patch_ui.seed_shown != p.seed || field_text(f) == "" && ui.focus != clay.ID("retarget-patch-seed").id {
+					field_set(f, fmt.tprint(p.seed))
+					patch_ui.seed_shown = p.seed
+				}
+				old, valid := strconv.parse_int(strings.trim_space(field_text(f)))
+				if field("retarget-patch-seed", f, invalid = !valid || old < 0 || old > 1_000_000_000) {
+					if seed, ok := strconv.parse_int(strings.trim_space(field_text(f))); ok && seed >= 0 && seed <= 1_000_000_000 {
+						p.seed = u64(seed)
+						patch_ui.seed_shown = p.seed
+						options_changed()
+					}
+				}
+			} else {
+				x := f32(patch_value(p, n))
+				if scrub("retarget-patch", "", &x, spec.integral ? 1 : 0.01, f32(spec.low), f32(spec.high), u32(n)) {
+					patch_set(p, n, f64(x))
 					options_changed()
 				}
 			}
 		}
-		patch_help(spec.help)
+		option_help(spec.help)
 	}
 	if row() {
-		patch_label("Measured from")
+		option_label("Measured from", true)
 		reference := int(p.reference)
-		if segmented("retarget-patch-reference", {"Mean pose", "Rest pose"}, &reference) {
+		if segmented("retarget-patch-reference", {"Mean", "Rest"}, &reference) {
 			p.reference = domain.Patch_Reference(reference)
 			options_changed()
 		}
 	}
-	patch_help("Bone pairs carry how far each source bone turns from its mean pose over the clip (robust to different rest poses), or from its rest.")
+	option_help("Bone pairs carry how far each source bone turns from its mean pose over the clip (robust to different rest poses), or from its rest.")
 }
 
 // What the user chose for patch matching, in the job's memory: the ticked
@@ -240,7 +240,7 @@ pairs_section :: proc() {
 		}
 	}
 	if row() {
-		patch_label("Bone pairs")
+		option_label("Bone pairs", true)
 		if from == nil || onto == nil {
 			label("Choose a source and a target", t.text_muted, SIZE_SMALL)
 		}
@@ -252,11 +252,11 @@ pairs_section :: proc() {
 	found := domain.patch_correspondences(from.skeleton, source_rig.profile, source_rig.mapping, onto.skeleton, target_rig.profile, target_rig.mapping, context.temp_allocator)
 	resolved := resolved_options(from.skeleton, onto.skeleton)
 	rows := presenters.patch_pair_rows(from.skeleton, source_rig.profile, onto.skeleton, target_rig.profile, found, resolved, context.temp_allocator)
-	if clay.UI()({layout = {sizing = {grow(), fit()}, padding = {left = pxu(158)}, layoutDirection = .TopToBottom, childGap = pxu(SPACE_1)}}) {
+	if column(SPACE_1) {
 		for r, i in rows {
 			if row() {
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-					label(elide(r.text, .Mono, pxu(SIZE_SMALL), px(160)), r.picked ? t.text : t.text_muted, SIZE_SMALL, .Mono, .None)
+					label(elide(r.text, .Mono, pxu(SIZE_SMALL), px(192)), r.picked ? t.text : t.text_muted, SIZE_SMALL, .Mono, .None)
 				}
 				if link("retarget-patch-unpair", "Remove", index = u32(i), size = SIZE_SMALL) {
 					if r.picked {
@@ -293,7 +293,7 @@ pairs_section :: proc() {
 			pair_picker(patch_ui.step == .Source ? from.skeleton : onto.skeleton)
 		}
 	}
-	patch_help("Each pair carries a source bone's motion onto a target bone; the rest of the target follows its own clips. Pairs are found from the mapping and body profiles; remove those that fight the target's gait, or add your own (a source arm onto a front leg).")
+	option_help("Each pair carries a source bone's motion onto a target bone; the rest of the target follows its own clips. Pairs are found from the mapping and body profiles; remove those that fight the target's gait, or add your own (a source arm onto a front leg).")
 }
 
 // The list a pair's bone is picked from while it is being added, besides a
@@ -302,7 +302,7 @@ pairs_section :: proc() {
 pair_picker :: proc(skeleton: domain.Skeleton) {
 	t := ui.theme
 	if row() {
-		label(patch_ui.step == .Source ? "Source bone: click it in the Source preview or pick it here" : fmt.tprintf("%s → target bone: click it in the Target preview or pick it here", patch_ui.pending), t.text, SIZE_SMALL)
+		label(patch_ui.step == .Source ? "Choose a source bone" : fmt.tprintf("Target for %s", patch_ui.pending), t.text, SIZE_SMALL)
 	}
 	if row() {
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
@@ -330,7 +330,7 @@ pair_picker :: proc(skeleton: domain.Skeleton) {
 			decl := list_row(id, false)
 			decl.layout.padding = pad(SPACE_2, 2)
 			if clay.UI(id)(decl) {
-				label(elide(bone.name, .Mono, pxu(SIZE_SMALL), px(300)), t.text, SIZE_SMALL, .Mono, .None)
+				label(elide(bone.name, .Mono, pxu(SIZE_SMALL), px(232)), t.text, SIZE_SMALL, .Mono, .None)
 			}
 		}
 	}
@@ -467,16 +467,3 @@ patch_set :: proc(p: ^domain.Patch_Options, n: Patch_Number, x: f64) {
 	}
 }
 
-@(private = "file")
-patch_label :: proc(text: string) {
-	if clay.UI()({layout = {sizing = {fixed(150), fit()}}}) {
-		label(text, ui.theme.text, SIZE_SMALL, wrap = .None)
-	}
-}
-
-@(private = "file")
-patch_help :: proc(help: string) {
-	if clay.UI()({layout = {sizing = {grow(), fit()}, padding = {left = pxu(158)}}}) {
-		label(help, ui.theme.text_muted, SIZE_SMALL)
-	}
-}

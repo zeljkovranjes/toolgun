@@ -5,21 +5,18 @@ import "../presenters"
 import "../usecases"
 import clay "../vendor/clay"
 
-// The front page: the whole window is the drop area for a project, with New
-// project and Open project… in its middle and the install in use at the top
-// right. A project dropped on any screen opens the same way.
+// The drop target includes everything on Home, including the recent projects.
+// Keep the install anchored independently so it never shifts the drop prompt.
 home_screen :: proc() {
 	t := ui.theme
-	if clay.UI(clay.ID("home"))({layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_4)}}) {
-		// No outline at rest; while files are dragged over the window, the accent.
+	if clay.UI(clay.ID("home"))({layout = {sizing = {grow(), grow()}}}) {
 		edge: clay.BorderElementConfig
 		if ui.dragging {
 			edge = {color = t.accent, width = clay.BorderOutside(pxu(FOCUS_RING))}
 		}
 		if clay.UI(clay.ID("home-drop"))({
-			layout = {sizing = {grow(), grow()}, padding = pad(SPACE_6, SPACE_6), childGap = pxu(SPACE_4), childAlignment = {x = .Center, y = .Center}, layoutDirection = .TopToBottom},
+			layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_4), childAlignment = {x = .Center, y = .Center}, layoutDirection = .TopToBottom},
 			backgroundColor = ui.dragging ? t.selection : t.background,
-			cornerRadius = clay.CornerRadiusAll(px(CORNER * 2)),
 			border = edge,
 		}) {
 			// The install in use and whether it is up to date, at the top right; the
@@ -50,10 +47,10 @@ home_screen :: proc() {
 				}
 			}
 
-			label("toolgun", t.text, SIZE_DISPLAY, .Semibold, .None)
 			if clay.UI()({layout = {sizing = {fit(), fit()}, childGap = pxu(SPACE_1), childAlignment = {x = .Center}, layoutDirection = .TopToBottom}}) {
-				label(ui.dragging ? "Drop to open" : "Drop a project anywhere here", t.text, SIZE_BODY, .Semibold, .None)
-				label("a .sbproj file or a project folder", t.text_muted, SIZE_SMALL, wrap = .None)
+				label("toolgun", t.text, SIZE_DISPLAY, .Semibold, .None)
+				label(ui.dragging ? "Drop to open" : "Drop a project anywhere here", ui.dragging ? t.accent_text : t.text, SIZE_TITLE, .Semibold, .None)
+				label(".sbproj file or project folder", t.text_muted, SIZE_BODY, wrap = .None)
 			}
 
 			// Rows fit their content, so the column centres them.
@@ -78,9 +75,25 @@ home_screen :: proc() {
 				}
 			}
 
-			// Nothing found once the lookup ends: offer to set s&box up.
-			if app.engine == nil && app.install.lookup == nil && app.install.shown != nil {
-				setup_card("home-setup")
+			width := min(f32(480), workspace_width() - 2 * SPACE_4)
+			needs_setup := app.engine == nil && app.install.lookup == nil && app.install.shown != nil
+			if recent := app.projects.recent; recent != nil && len(recent.rows) > 0 {
+				// Leave room for setup on a short window. All rows are in Projects.
+				limit := 3
+				if needs_setup {
+					limit = ui.height / ui.scale < 600 ? 0 : 2
+				}
+				if limit > 0 {
+					if clay.UI()({layout = {sizing = {fixed(width), fit()}, padding = {top = pxu(SPACE_3)}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}, border = {color = t.divider, width = {top = 1}}}) {
+						section_label("Recent projects")
+						recent_project_rows("home-recent", recent.rows[:min(limit, len(recent.rows))], width)
+					}
+				}
+			}
+			if needs_setup {
+				if clay.UI()({layout = {sizing = {fixed(width), fit()}}}) {
+					setup_offer("home-setup")
+				}
 			}
 		}
 	}
@@ -133,7 +146,6 @@ home_update_popup :: proc(id: clay.ElementId) {
 		if clay.UI()({
 			layout = {sizing = {fixed(HOME_POPUP_WIDTH), fit()}, padding = pad(SPACE_3, SPACE_3), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
 			backgroundColor = t.raised,
-			cornerRadius = clay.CornerRadiusAll(px(CORNER)),
 			border = {color = t.border, width = clay.BorderOutside(1)},
 		}) {
 			if s.shown == nil {

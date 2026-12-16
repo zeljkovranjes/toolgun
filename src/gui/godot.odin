@@ -4,8 +4,6 @@ import "core:fmt"
 import "core:strings"
 import "core:sync"
 
-import sdl "vendor:sdl3"
-
 import "../formats/model"
 import "../presenters"
 import "../usecases"
@@ -32,16 +30,7 @@ Godot_Job :: struct {
 }
 
 Godot_State :: struct {
-	started:       bool,
-	source:        string,
-	opening:       ^Job,
-	opened:        ^Job,
-	thumbing:      ^Job,
-	importing:     ^Job,
-	imported:      ^Job,
-	error:         string,
-	using browser: Browser,
-	output:        Field,
+	using workspace: Import_Workspace,
 	// An encrypted pack's key (64 hex digits).
 	key:           Field,
 	presets:       bool,
@@ -91,10 +80,7 @@ godot_source :: proc() -> ^usecases.Godot_Source {
 
 godot_open_source :: proc(path: string) {
 	s := &app.godot
-	job_drop(&s.opening)
-	s.error = ""
-	delete(s.source)
-	s.source = strings.clone(path, ui.ctx.allocator)
+	import_source_begin(&s.workspace, path)
 	job := job_new(.Godot_Open)
 	job.godot.path = job_text(job, path)
 	job.godot.key = job_text(job, strings.trim_space(field_text(&s.key)))
@@ -239,44 +225,19 @@ godot_command :: proc() -> string {
 	if src == nil {
 		return presenters.godot_import_command(s.source, nil, browser_filter(&s.browser), false, godot_request(nil), key)
 	}
-	ids, all_shown := browser_chosen(&s.browser, &src.catalog)
+	ids, all_shown := browser_chosen(&s.browser, &src.catalog, for_command = true)
 	return presenters.godot_import_command(src.path, ids, browser_filter(&s.browser), all_shown, godot_request(ids), key)
-}
-
-@(private = "file")
-godot_blocked :: proc() -> string {
-	s := &app.godot
-	src := godot_source()
-	switch {
-	case s.opening != nil:
-		return "Opening the source…"
-	case src == nil:
-		return s.error != "" ? s.error : "Open a Godot project or an exported game first."
-	case len(src.catalog.assets) == 0:
-		return "The source holds no assets."
-	case strings.trim_space(field_text(&s.output)) == "":
-		return "Choose where to write: an s&box project, or a folder in its Assets."
-	case len(godot_chosen()) == 0:
-		return "Choose the assets to import: tick them, or Select all shown (Ctrl+A)."
-	}
-	return ""
 }
 
 godot_import_start :: proc() {
 	s := &app.godot
-	if s.importing != nil || godot_blocked() != "" {
+	if s.importing != nil || import_blocked(&s.workspace) != "" {
 		return
 	}
 	job := job_new(.Godot_Import)
-	allocator := job_allocator(job)
-	ids := godot_chosen()
-	request := godot_request(ids)
+	request := godot_request(godot_chosen())
 	request.to = job_text(job, request.to)
-	copied := make([]string, len(ids), allocator)
-	for id, i in ids {
-		copied[i] = job_text(job, id)
-	}
-	request.assets = copied
+	request.assets = job_strings(job, request.assets)
 	job.godot.request = request
 	job_drop(&s.imported)
 	s.importing = job_go_reading(job, s.opened)
@@ -288,258 +249,36 @@ godot_import_start :: proc() {
 godot_frame :: proc() {
 	godot_poll()
 	godot_shot_drive()
-	if !ui.dragging && len(ui.drops) > 0 {
-		godot_open_source(ui.drops[0])
-		clear(&ui.drops)
-		ui.dropped = ""
-	}
 	s := &app.godot
-	src := godot_source()
-	switch {
-	case key_pressed(sdl.K_W, CTRL):
-		window_close(.Godot)
-		return
-	case key_pressed(sdl.K_O, CTRL + SHIFT):
-		dialog_open_folder(.Godot_Folder)
-	case key_pressed(sdl.K_O, CTRL):
-		dialog_open_file(.Godot_File)
-	case key_pressed(sdl.K_C, CTRL + SHIFT):
-		copy_text(godot_command())
-	case key_pressed(sdl.K_RETURN, CTRL):
-		godot_import_start()
-	case key_pressed(sdl.K_A, CTRL):
-		if src != nil {
-			browser_select_shown(&s.browser, &src.catalog, true)
-		}
-	case key_pressed(sdl.K_F5):
-		if s.source != "" {
-			godot_open_source(s.source)
-		}
+	view := Import_View {
+		title       = "Godot",
+		file        = .Godot_File,
+		folder      = .Godot_Folder,
+		destination = .Godot_Output,
+		file_text   = "Drop project.godot, a .pck or a game executable with an embedded pack.",
+		folder_text = "Open a Godot 3 or 4 project folder.",
+		source_text = "For encrypted packs, enter the key before opening.",
+		open        = godot_open_source,
+		run         = godot_import_start,
+		command     = godot_command,
+		presets     = &s.presets,
+		options     = godot_options,
 	}
-	t := ui.theme
-	if clay.UI(clay.ID("godot-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.background}) {
-		godot_header()
-		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
-			if browser_folders_shown(src != nil) {
-				browser_folders(&s.browser, &src.catalog)
-			}
-			godot_main()
-			godot_side()
-		}
+	if src := godot_source(); src != nil {
+		view.catalog, view.path, view.seconds = &src.catalog, src.path, src.seconds
+		view.version = src.version != "" ? fmt.tprintf("Godot %s", src.version) : fmt.tprintf("Godot %d", src.major)
 	}
+	import_frame(&s.workspace, view)
 }
 
 @(private = "file")
-godot_room :: proc() -> f32 {
-	return browser_room(godot_source() != nil)
-}
-
-@(private = "file")
-godot_summary :: proc() -> string {
-	src := godot_source()
-	if src == nil {
-		return "Godot 3 and 4 projects and exported games, to s&box scenes, prefabs, models, materials and animations."
-	}
-	version := src.version != "" ? fmt.tprintf("Godot %s", src.version) : fmt.tprintf("Godot %d", src.major)
-	return fmt.tprintf("%s · %s · %s · opened in %.2f s", src.catalog.kind, version, presenters.importer_counts(&src.catalog), src.seconds)
-}
-
-@(private = "file")
-godot_header :: proc() {
+godot_options :: proc() {
 	s := &app.godot
-	t := ui.theme
-	blocked := godot_blocked()
-	busy := s.importing != nil
-	if clay.UI()({
-		layout = {sizing = {grow(), fit()}, padding = pad(SPACE_4, SPACE_3), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
-		backgroundColor = t.surface,
-		border = {color = t.border, width = {bottom = 1}},
-	}) {
-		if row(SPACE_3) {
-			title("Godot importer")
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-				label(godot_summary(), t.text_muted, SIZE_SMALL)
-			}
-			if blocked != "" && !busy {
-				if clay.UI()({layout = {sizing = {clay.SizingFit({max = px(ui.width / ui.scale >= WIDE_LAYOUT ? 300 : 180)}), fit()}}}) {
-					muted(blocked, SIZE_SMALL)
-				}
-			}
-			chosen := len(godot_chosen())
-			text := busy ? "Importing…" : (chosen > 0 ? fmt.tprintf("Import %d", chosen) : "Import")
-			if button("godot-import", text, .Primary, enabled = blocked == "" && !busy) {
-				godot_import_start()
-			}
-			label("Ctrl+Enter", t.text_muted, SIZE_SMALL, wrap = .None)
-		}
-		command_line("godot-copy-command", godot_command())
-	}
-}
-
-@(private = "file")
-godot_main :: proc() {
-	s := &app.godot
-	t := ui.theme
-	if clay.UI(clay.ID("godot-main"))({layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_3), childGap = pxu(SPACE_3), layoutDirection = .TopToBottom}}) {
-		godot_source_row()
-		godot_result()
-		if s.error != "" {
-			if banner(.Error) {
-				glyph(.Error)
-				banner_body("godot-error", s.error)
-			}
-		}
-		src := godot_source()
-		if src == nil {
-			if s.opening != nil {
-				progress_bar(-1)
-				muted(fmt.tprintf("Opening %s…", s.source), SIZE_SMALL)
-			} else if s.error == "" {
-				browser_empty(&s.browser, "Open a Godot 3 or 4 project (its folder or project.godot), or an exported game (its .pck, or the executable with the pack inside; an encrypted pack needs its key, set in the side panel first). Drop one here, or use Open file… (Ctrl+O) or Open folder… (Ctrl+Shift+O).")
-			}
-			return
-		}
-		room := godot_room()
-		browser_filters(&s.browser, &src.catalog, room)
-		browser_list(&s.browser, &src.catalog, room, "Click a row to look at it; Ctrl+click or Space chooses it, Shift+click chooses a range. Grey rows (audio, scripts, other) are listed but not imported.")
-		for n in src.catalog.notes {
-			label(n, t.text_muted, SIZE_SMALL)
-		}
-	}
-}
-
-@(private = "file")
-godot_source_row :: proc() {
-	s := &app.godot
-	t := ui.theme
-	if row(SPACE_2) {
-		if button("godot-open-file", "Open file…") {
-			dialog_open_file(.Godot_File)
-		}
-		if button("godot-open-folder", "Open folder…") {
-			dialog_open_folder(.Godot_Folder)
-		}
-		if s.source != "" {
-			// The path takes what the buttons leave, cut at the start.
-			used := browser_button_width("Open file…") + browser_button_width("Open folder…") + browser_button_width("Open again") + 3 * px(SPACE_2)
-			browser_cut("godot-source", 0, s.source, SIZE_SMALL, max(godot_room() - used / ui.scale, 80), t.text, font = .Mono, from_start = true)
-			if button("godot-reopen", "Open again", enabled = s.opening == nil) {
-				godot_open_source(s.source)
-			}
-		}
-	}
-}
-
-// What the last import wrote, or why it failed.
-@(private = "file")
-godot_result :: proc() {
-	s := &app.godot
-	t := ui.theme
-	if s.importing != nil {
-		if row(SPACE_2) {
-			progress_bar(-1)
-			label(fmt.tprintf("Importing: %d steps done", usecases.progress_count(&s.importing.progress)), t.text_muted, SIZE_SMALL, wrap = .None)
-		}
-		return
-	}
-	job := s.imported
-	if job == nil {
-		return
-	}
-	r := job.godot.result
-	if !job.ok {
-		if banner(.Error) {
-			glyph(.Error)
-			if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
-				banner_body("godot-result-error", job.error)
-				if row() {
-					if button("godot-result-copy", "Copy details") {
-						copy_text(job.error)
-					}
-					if r.folder != "" {
-						if button("godot-result-show-error", show_in_file_manager_label()) {
-							open_path(r.folder)
-						}
-					}
-					if button("godot-result-dismiss", "Dismiss") {
-						job_drop(&s.imported)
-					}
-				}
-			}
-		}
-		return
-	}
-	if banner(.Success) {
-		glyph(.Success)
-		if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
-			body(fmt.tprintf("Wrote %s, %s, %s, %s and %s in %.1f s.", presenters.plural(r.models, "model", "models"), presenters.plural(r.prefabs, "prefab", "prefabs"), presenters.plural(r.scenes, "scene", "scenes"), presenters.plural(r.materials, "material", "materials"), presenters.plural(r.animations, "animation", "animations"), r.seconds))
-			browser_cut("godot-result-folder", 0, r.folder, SIZE_SMALL, max(godot_room() - 80, 120), t.text_muted, font = .Mono, from_start = true)
-			if len(r.unsupported) > 0 || len(r.notes) > 0 {
-				parts := make([dynamic]string, context.temp_allocator)
-				if len(r.unsupported) > 0 {
-					append(&parts, fmt.tprintf("%s no s&box counterpart", presenters.plural(len(r.unsupported), "node has", "nodes have")))
-				}
-				if len(r.notes) > 0 {
-					append(&parts, presenters.plural(len(r.notes), "note", "notes"))
-				}
-				label(fmt.tprintf("%s: see the report.", strings.join(parts[:], " and ", context.temp_allocator)), t.text_muted, SIZE_SMALL)
-			}
-			if row() {
-				if button("godot-result-show", show_in_file_manager_label()) {
-					open_path(r.folder)
-				}
-				if r.report != "" {
-					if button("godot-result-report", "Open report") {
-						open_path(r.report)
-					}
-				}
-				if button("godot-result-dismiss", "Dismiss") {
-					job_drop(&s.imported)
-				}
-			}
-		}
-	}
-}
-
-// The asset under the cursor, larger, where the import writes, and an
-// encrypted pack's key.
-@(private = "file")
-godot_side :: proc() {
-	s := &app.godot
-	t := ui.theme
-	width := browser_side_width()
-	if clay.UI(clay.ID("godot-side"))({
-		layout = {sizing = {fixed(width), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_4), layoutDirection = .TopToBottom},
-		backgroundColor = t.surface,
-		border = {color = t.border, width = {left = 1}},
-		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-	}) {
-		src := godot_source()
-		if src == nil || s.cursor < 0 || s.cursor >= len(s.shown) {
-			browser_asset_panel(&s.browser, src != nil ? &src.catalog : nil, width, nil)
-		} else {
-			a := src.catalog.assets[s.shown[s.cursor]]
-			browser_asset_panel(&s.browser, &src.catalog, width, []Browser_Value{{key = "Path", value = a.id, from_start = true}})
-		}
-		divider()
-		if column(SPACE_2) {
-			if panel_heading("Import into") {
-				if button("godot-output-choose", "Choose…") {
-					dialog_open_folder(.Godot_Output)
-				}
-			}
-			_ = field("godot-output", &s.output, "An s&box project, or a folder in its Assets", path = true)
-			muted("Written under Assets/godot/<source>/, mirroring the res:// folders, with a report of the scripts and nodes that have no s&box counterpart.", SIZE_SMALL)
-			if row(SPACE_2) {
-				_ = checkbox("godot-presets", &s.presets)
-				label("Save humanoid skeletons as Retargeter presets", t.text, SIZE_SMALL)
-			}
-		}
-		divider()
-		if column(SPACE_2) {
-			if panel_heading("Encryption key") {}
-			_ = field("godot-key", &s.key, "64 hex digits, for an encrypted pack")
-			muted("Only an exported game built with encryption needs it; open the game again after setting it.", SIZE_SMALL)
+	if disclosure("godot-options", "Encrypted pack", &s.hide_options) {
+		if import_properties() {
+			heading("Encryption key")
+			_ = field("godot-key", &s.key, "64 hex digits", width = browser_side_width() - 2 * SPACE_3)
+			muted("Only needed for encrypted games. Reload (F5) after changing the key.", SIZE_SMALL)
 		}
 	}
 }

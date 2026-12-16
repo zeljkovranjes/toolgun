@@ -58,6 +58,8 @@ Shader_State :: struct {
 	textures_of: ^Job,
 	// The last write worked: its files are listed until dismissed.
 	wrote_ok:  bool,
+	mode_closed, follow_closed, output_closed, symbols_closed: bool,
+	parts_closed, bench_closed, others_closed, notes_closed: bool,
 }
 
 // A custom element: a bench picture (or its difference from High).
@@ -83,6 +85,8 @@ shader_open_window :: proc() {
 	}
 	s.started = true
 	s.bench = true
+	s.symbols_closed = true
+	s.others_closed = true
 	s.shown = 0
 }
 
@@ -110,7 +114,7 @@ shader_busy :: proc() -> bool {
 // The shader as last read (or written).
 shader_result :: proc() -> ^usecases.Shader_Quality {
 	s := &app.shader
-	if s.read == nil || !job_done(s.read) || !s.read.ok {
+	if s.read == nil || !job_done(s.read) || !s.read.ok || s.error != "" || s.read.shader.request.path != strings.trim_space(field_text(&s.path)) {
 		return nil
 	}
 	return &s.read.shader.result
@@ -165,15 +169,10 @@ shader_sets :: proc(allocator := context.temp_allocator) -> []usecases.Shader_Qu
 	if q == nil {
 		return out[:]
 	}
-	for &v in s.values {
-		values, ok := shader_values(&v)
-		if !ok {
-			continue
-		}
-		for p in q.plan.parts {
-			if p.id == v.id && p.values != values {
-				append(&out, usecases.Shader_Quality_Set{v.id, values})
-			}
+	// shader_take keeps one editor per part, in plan order.
+	for &v, i in s.values {
+		if values, ok := shader_values(&v); ok && q.plan.parts[i].values != values {
+			append(&out, usecases.Shader_Quality_Set{v.id, values})
 		}
 	}
 	return out[:]
@@ -201,6 +200,7 @@ shader_values :: proc(v: ^Shader_Value) -> (values: [sq.Tier]int, ok: bool) {
 shader_read :: proc() {
 	s := &app.shader
 	job_drop(&s.reading)
+	delete(s.error)
 	s.error = ""
 	path := strings.trim_space(field_text(&s.path))
 	if path == "" {
@@ -333,9 +333,14 @@ shader_poll :: proc() {
 @(private = "file")
 shader_take :: proc(q: ^usecases.Shader_Quality) {
 	s := &app.shader
+	for &old in s.values {
+		for &f in old.fields {
+			delete(f.text)
+		}
+	}
 	clear(&s.values)
 	for p in q.plan.parts {
-		v := Shader_Value{id = strings.clone(p.id, ui.ctx.allocator), kind = p.kind}
+		v := Shader_Value{id = p.id, kind = p.kind}
 		for value, t in p.values {
 			field_set(&v.fields[t], fmt.tprintf("%d", value))
 		}
@@ -368,9 +373,9 @@ shader_blocked :: proc() -> string {
 	case s.reading != nil:
 		return "Reading the shader…"
 	case strings.trim_space(field_text(&s.path)) == "":
-		return "Choose a .shader or a Shader Graph first."
+		return "Choose a shader or drop one here."
 	case q == nil:
-		return s.error != "" ? s.error : "Nothing read yet."
+		return s.error != "" ? s.error : "Read the shader before writing tiers."
 	case len(q.analysis.parts) == 0:
 		return "Nothing in this shader changes by tier."
 	}
@@ -384,23 +389,20 @@ shader_blocked :: proc() -> string {
 
 // The plan with the window's edits, for the live numbers.
 @(private = "file")
-shader_plan :: proc(q: ^usecases.Shader_Quality) -> sq.Plan {
+shader_plan :: proc(q: ^usecases.Shader_Quality) -> (plan: sq.Plan, changed: bool) {
 	s := &app.shader
-	plan := q.plan
-	parts := make([dynamic]sq.Plan_Part, context.temp_allocator)
-	for p in q.plan.parts {
-		pp := p
-		for &v in s.values {
-			if v.id == p.id {
-				if values, ok := shader_values(&v); ok {
-					pp.values = values
-				}
+	plan = q.plan
+	for &v, i in s.values {
+		if values, ok := shader_values(&v); ok && q.plan.parts[i].values != values {
+			if !changed {
+				plan.parts = make([dynamic]sq.Plan_Part, len(q.plan.parts), context.temp_allocator)
+				copy(plan.parts[:], q.plan.parts[:])
+				changed = true
 			}
+			plan.parts[i].values = values
 		}
-		append(&parts, pp)
 	}
-	plan.parts = parts
-	return plan
+	return
 }
 
 // ---- the window ---------------------------------------------------------------------------------
@@ -431,6 +433,7 @@ shader_frame :: proc() {
 	t := ui.theme
 	if clay.UI(clay.ID("shader-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.background}) {
 		shader_header()
+		shader_source()
 		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
 			shader_main()
 			shader_side()
@@ -439,48 +442,35 @@ shader_frame :: proc() {
 }
 
 @(private = "file")
-shader_wide :: proc() -> bool {
-	return ui.width / ui.scale >= WIDE_LAYOUT
-}
+SHADER_INSPECTOR :: 280
 
 @(private = "file")
-shader_summary :: proc() -> string {
-	q := shader_result()
-	if q == nil {
-		return "Finds what makes a shader expensive and gives it quality tiers the video settings pick."
-	}
-	follow := sq.FOLLOWS[q.plan.follow]
-	return fmt.tprintf("%s shader · %s · follows %s · read in %.2f s", sq.SHADER_KIND_NAMES[q.analysis.kind], presenters.plural(len(q.plan.parts), "part", "parts"), follow.label, q.seconds)
+shader_room :: proc() -> f32 {
+	return workspace_width() - SHADER_INSPECTOR - 24
 }
 
 @(private = "file")
 shader_header :: proc() {
 	s := &app.shader
-	t := ui.theme
+	q := shader_result()
 	blocked := shader_blocked()
 	busy := s.writing != nil
-	if clay.UI()({
-		layout = {sizing = {grow(), fit()}, padding = pad(SPACE_4, SPACE_3), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
-		backgroundColor = t.surface,
-		border = {color = t.border, width = {bottom = 1}},
-	}) {
-		if row(SPACE_3) {
-			title("Shader quality")
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-				label(shader_summary(), t.text_muted, SIZE_SMALL)
-			}
-			if blocked != "" && !busy {
-				if clay.UI()({layout = {sizing = {clay.SizingFit({max = px(shader_wide() ? 300 : 180)}), fit()}}}) {
-					muted(blocked, SIZE_SMALL)
-				}
-			}
-			if button("shader-write", busy ? "Writing…" : "Write tiers", .Primary, enabled = blocked == "" && !busy) {
-				shader_write()
-			}
-			label("Ctrl+Enter", t.text_muted, SIZE_SMALL, wrap = .None)
-		}
-		command_line("shader-copy-command", shader_command())
+	detail := ""
+	if q != nil {
+		info := sq.FOLLOWS[sq.Follow(s.follow)]
+		detail = fmt.tprintf("%s · %s · %s · %.2f s", sq.SHADER_KIND_NAMES[q.analysis.kind], presenters.plural(len(q.plan.parts), "part", "parts"), info.label, q.seconds)
 	}
+	if workbar(q != nil ? q.path : "") {
+		if button("shader-write", busy ? "Writing…" : "Write tiers", .Primary, enabled = blocked == "" && !busy) {
+			shader_write()
+		}
+	}
+	if busy {
+		work_status("Writing shader, tier settings and C#…", detail)
+	} else {
+		work_status(blocked, detail, s.error != "" ? .Error : .None)
+	}
+	work_command(shader_command())
 }
 
 @(private = "file")
@@ -488,13 +478,14 @@ shader_main :: proc() {
 	s := &app.shader
 	t := ui.theme
 	if clay.UI(clay.ID("shader-main"))({
-		layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_3), childGap = pxu(SPACE_3), layoutDirection = .TopToBottom},
+		layout = {sizing = {grow(), grow()}, padding = pad(12, 8), childGap = pxu(8), layoutDirection = .TopToBottom},
+		backgroundColor = ui.dragging ? t.selection : t.background,
 		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 	}) {
-		shader_source()
 		shader_result_banner()
 		if strings.trim_space(field_text(&s.path)) == "" {
-			shader_empty()
+			heading("Drop a shader or Shader Graph here")
+			muted("Compare texture reads and loop counts across four quality tiers.", SIZE_SMALL)
 			return
 		}
 		if s.error != "" {
@@ -503,34 +494,33 @@ shader_main :: proc() {
 				banner_body("shader-error", s.error)
 			}
 		}
+		if s.reading != nil {
+			progress_bar(-1)
+			return
+		}
 		q := shader_result()
 		if q == nil {
-			if s.reading != nil {
-				progress_bar(-1)
-				muted("Reading the shader and its includes…", SIZE_SMALL)
-			}
 			return
 		}
 		shader_overview(q)
-		shader_parts(q)
-		shader_measured(q)
-		if len(q.analysis.others) > 0 {
-			if column(SPACE_1) {
-				label(fmt.tprintf("Left as they are (%d)", len(q.analysis.others)), t.text, SIZE_SMALL, .Semibold, .None)
-				for o, i in q.analysis.others {
-					if i >= 12 {
-						muted(fmt.tprintf("and %d more", len(q.analysis.others) - 12), SIZE_SMALL)
-						break
-					}
-					label(o, t.text_muted, SIZE_SMALL, .Mono)
-				}
+		if disclosure("shader-tier-section", "Quality tiers", &s.parts_closed) {
+			shader_parts(q)
+		}
+		if (q.has_bench || len(q.plan.parts) > 0) && disclosure("shader-measurements", "Benchmark", &s.bench_closed) {
+			shader_measured(q)
+		}
+		if len(q.analysis.others) > 0 && disclosure("shader-others", fmt.tprintf("Unchanged (%d)", len(q.analysis.others)), &s.others_closed) {
+			for o in q.analysis.others {
+				label(break_long_words(o, .Mono, pxu(SIZE_SMALL), px(shader_room())), t.text_muted, SIZE_SMALL, .Mono)
 			}
 		}
-		for n in q.notes {
-			label(n, t.text_muted, SIZE_SMALL)
-		}
-		for n in q.analysis.notes {
-			label(n, t.text_muted, SIZE_SMALL)
+		if len(q.notes) + len(q.analysis.notes) > 0 && disclosure("shader-notes", "Analysis notes", &s.notes_closed) {
+			for n in q.notes {
+				muted(break_long_words(n, .Regular, pxu(SIZE_SMALL), px(shader_room())), SIZE_SMALL)
+			}
+			for n in q.analysis.notes {
+				muted(break_long_words(n, .Regular, pxu(SIZE_SMALL), px(shader_room())), SIZE_SMALL)
+			}
 		}
 	}
 }
@@ -538,39 +528,19 @@ shader_main :: proc() {
 @(private = "file")
 shader_source :: proc() {
 	s := &app.shader
-	if column(SPACE_2) {
-		if panel_heading("Shader") {
-			if button("shader-choose", "Choose file…") {
-				dialog_open_file(.Shader_File)
-			}
-			if button("shader-reread", "Read again", enabled = strings.trim_space(field_text(&s.path)) != "" && s.reading == nil) {
-				shader_read()
-			}
-		}
-		if row() {
-			if field("shader-path", &s.path, ".shader, .hlsl or Shader Graph .shdrgrph", path = true) {
-				// Read once the path names a file: Enter or Read again.
-			}
-		}
-		if key_pressed(sdl.K_RETURN) && focusable(clay.ID("shader-path")) {
-			shader_read()
-		}
-	}
-}
-
-@(private = "file")
-shader_empty :: proc() {
 	t := ui.theme
-	if clay.UI(clay.ID("shader-drop"))({
-		layout = {sizing = {grow(), fit()}, padding = pad(SPACE_4, SPACE_6), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom, childAlignment = {x = .Center}},
-		backgroundColor = ui.dragging ? t.selection : t.background,
-		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-		border = {color = ui.dragging ? t.focus : t.border_strong, width = clay.BorderOutside(1)},
+	if clay.UI()({
+		layout = {sizing = {grow(), fit()}, padding = pad(12, 8), childGap = pxu(8), childAlignment = {y = .Center}},
+		backgroundColor = t.surface,
+		border = {color = t.divider, width = {bottom = 1}},
 	}) {
-		heading("No shader yet")
-		label("Drop a .shader (HLSL in the VFX wrapper) or a Shader Graph here, or use Choose file… (Ctrl+O). toolgun lists its sample loops, raymarch steps, blur kernels, octaves, parallax and optional features, and writes tiers the video settings pick.", t.text_muted, SIZE_SMALL)
-		if button("shader-drop-choose", "Choose file…") {
+		section_label("Source")
+		_ = field("shader-path", &s.path, ".shader, .hlsl or Shader Graph .shdrgrph", path = true)
+		if button("shader-choose", "Open…") {
 			dialog_open_file(.Shader_File)
+		}
+		if button("shader-reread", shader_result() != nil ? "Reload" : "Read", enabled = strings.trim_space(field_text(&s.path)) != "" && s.reading == nil) || ui.focus == clay.ID("shader-path").id && key_pressed(sdl.K_RETURN) {
+			shader_read()
 		}
 	}
 }
@@ -581,10 +551,7 @@ shader_result_banner :: proc() {
 	s := &app.shader
 	t := ui.theme
 	if s.writing != nil {
-		if row(SPACE_2) {
-			progress_bar(-1)
-			label("Writing the tiered shader, its sidecar and the C#…", t.text_muted, SIZE_SMALL, wrap = .None)
-		}
+		progress_bar(-1)
 		return
 	}
 	if s.wrote != nil && !s.wrote.ok {
@@ -612,11 +579,11 @@ shader_result_banner :: proc() {
 		glyph(.Success)
 		if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
 			body(fmt.tprintf("Wrote %s in %.2f s.", presenters.plural(len(q.written), "file", "files"), q.seconds))
-			for w in q.written {
-				label(elide(w, .Mono, pxu(SIZE_SMALL), px(640), from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
+			for w, i in q.written {
+				path_line(fmt.tprintf("shader-written-%d", i), w, t.text_muted)
 			}
 			for c in q.tuned {
-				label(c, t.text, SIZE_SMALL)
+				label(break_long_words(c, .Regular, pxu(SIZE_SMALL), px(shader_room() - 56)), t.text, SIZE_SMALL)
 			}
 			if row() {
 				if button("shader-show", show_in_file_manager_label()) {
@@ -638,14 +605,14 @@ shader_overview :: proc(q: ^usecases.Shader_Quality) {
 		if q.is_graph {
 			label(fmt.tprintf("Shader Graph: %s", presenters.plural(q.graph_taps, "texture read", "texture reads")), t.text, SIZE_SMALL, .Semibold)
 			for c in q.graph_counts {
-				label(sq.graph_count_text(c), t.text_muted, SIZE_SMALL)
+				muted(break_long_words(sq.graph_count_text(c), .Regular, pxu(SIZE_SMALL), px(shader_room())), SIZE_SMALL)
 			}
 		}
 		if a.entry != "" {
-			body(presenters.shader_total_text(a))
+			label(break_long_words(presenters.shader_total_text(a), .Regular, pxu(SIZE_SMALL), px(shader_room())), t.text_muted, SIZE_SMALL)
 		}
 		for e in a.existing {
-			label(fmt.tprintf("Already reads a quality value: %s.", e), t.text_muted, SIZE_SMALL)
+			muted(break_long_words(fmt.tprintf("Already reads a quality value: %s.", e), .Regular, pxu(SIZE_SMALL), px(shader_room())), SIZE_SMALL)
 		}
 	}
 }
@@ -662,46 +629,57 @@ shader_parts :: proc(q: ^usecases.Shader_Quality) {
 		}
 		return
 	}
-	column_width: f32 = shader_wide() ? 76 : 60
-	tier_header :: proc(width: f32) {
+	column_width: f32 = shader_room() >= 600 ? 72 : 52
+	part_width := px(shader_room() - 4 * (column_width + 4) - 4)
+	if row(4) {
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+			if link("shader-reset-counts", "Reset edits", size = SIZE_SMALL) {
+				for &v, i in s.values {
+					for value, tier in q.plan.parts[i].values {
+						field_set(&v.fields[tier], fmt.tprintf("%d", value))
+					}
+				}
+			}
+		}
 		for name in sq.TIER_NAMES {
-			if clay.UI()({layout = {sizing = {fixed(width), fit()}, childAlignment = {x = .Right}}}) {
-				label(name, ui.theme.text_muted, SIZE_SMALL, .Semibold, .None)
+			if clay.UI()({layout = {sizing = {fixed(column_width), fit()}, childAlignment = {x = .Center}}}) {
+				label(name, t.text_muted, SIZE_SMALL, .Semibold, .None)
 			}
 		}
 	}
-	if row(SPACE_2) {
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-			label("Part", t.text_muted, SIZE_SMALL, .Semibold, .None)
-		}
-		tier_header(column_width)
-	}
-	// A count inside a feature that is off at a tier does nothing there: shown greyed, not editable.
-	plan := shader_plan(q)
+	plan, changed := shader_plan(q)
 	dead_holders := make([dynamic]string, context.temp_allocator)
-	if clay.UI(clay.ID("shader-parts"))({
-		layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom},
-		border = list_frame(false),
-		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-	}) {
+	if clay.UI(clay.ID("shader-parts"))({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
 		for &v, i in s.values {
 			id := clay.ID("shader-part", u32(i))
-			if clay.UI(id)(list_row(id, false)) {
-				if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
-					label(fmt.tprintf("%s (%s)", v.id, sq.PART_KIND_NAMES[v.kind]), t.text, SIZE_BODY, .Mono, .None)
-					label(presenters.shader_part_detail(q, v.id), t.text_muted, SIZE_SMALL, wrap = .None)
+			item := list_row(id, false)
+			item.layout.padding = pad(0, 4)
+			item.layout.childGap = pxu(4)
+			item.border = {color = t.divider, width = {top = 1}}
+			if clay.UI(id)(item) {
+				if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}, clip = {horizontal = true}}) {
+					entry := fmt.tprintf("%s (%s)", v.id, sq.PART_KIND_NAMES[v.kind])
+					detail := presenters.shader_part_detail(q, v.id)
+					short := elide(entry, .Mono, pxu(SIZE_SMALL), part_width)
+					short_detail := elide(detail, .Regular, pxu(SIZE_SMALL), part_width)
+					edited := plan.parts[i].values != q.plan.parts[i].values
+					label(short, edited ? t.accent_text : t.text, SIZE_SMALL, .Mono, .None)
+					label(short_detail, t.text_muted, SIZE_SMALL, wrap = .None)
+					if hovered(id) && (entry != short || detail != short_detail) {
+						tooltip(fmt.tprintf("%s: %s", entry, detail), .Regular)
+					}
 				}
 				for &f, tier in v.fields {
-					if clay.UI()({layout = {sizing = {fixed(column_width), fit()}, childAlignment = {x = .Right}}}) {
+					if clay.UI()({layout = {sizing = {fixed(column_width), fit()}, childAlignment = {x = .Center}}}) {
 						switch v.kind {
 						case .Feature, .Helper:
 							on := field_text(&f) == "1"
-							if checkbox(fmt.tprintf("shader-on-%d-%d", i, int(tier)), &on) {
+							if toggle(fmt.tprintf("shader-on-%d-%d", i, int(tier)), &on) {
 								field_set(&f, on ? "1" : "0")
 							}
 						case .Samples, .Steps, .Octaves, .Blur_Kernel, .Parallax, .Iterations:
 							if holder := sq.off_holder(&q.analysis, plan, v.id, tier); holder != "" {
-								label(strings.trim_space(field_text(&f)), t.text_muted, SIZE_SMALL, .Mono, .None)
+								label(elide(strings.trim_space(field_text(&f)), .Mono, pxu(SIZE_SMALL), px(column_width)), t.text_muted, SIZE_SMALL, .Mono, .None)
 								found := false
 								for h in dead_holders {
 									found ||= h == holder
@@ -711,27 +689,27 @@ shader_parts :: proc(q: ^usecases.Shader_Quality) {
 								}
 								break
 							}
-							_, ok := strconv.parse_int(strings.trim_space(field_text(&f)))
-							_ = field(fmt.tprintf("shader-value-%d-%d", i, int(tier)), &f, "", invalid = !ok, width = column_width - 8)
+							n, ok := strconv.parse_int(strings.trim_space(field_text(&f)))
+							_ = field(fmt.tprintf("shader-value-%d-%d", i, int(tier)), &f, "", invalid = !ok || n < 1, width = column_width)
 						}
 					}
 				}
 			}
 		}
 	}
-	if len(dead_holders) > 0 {
-		muted(fmt.tprintf("Greyed counts do nothing at their tier: they run inside %s, which is off there.", strings.join(dead_holders[:], ", ", context.temp_allocator)), SIZE_SMALL)
-	}
-	// The live numbers: what each tier costs a pixel as edited.
-	costs := sq.tier_costs(&q.program, &q.analysis, plan)
 	if q.analysis.entry != "" {
+		// The analysis already computed the unedited plan's costs.
+		costs := q.costs
+		if changed {
+			costs = sq.tier_costs(&q.program, &q.analysis, plan)
+		}
 		numbers :: proc(name: string, values: [sq.Tier]int, width: f32) {
-			if row(SPACE_2) {
+			if row(4) {
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-					label(name, ui.theme.text, SIZE_SMALL, .Semibold, .None)
+					label(name, ui.theme.text, SIZE_SMALL, .Semibold)
 				}
 				for v in values {
-					if clay.UI()({layout = {sizing = {fixed(width), fit()}, childAlignment = {x = .Right}}}) {
+					if clay.UI()({layout = {sizing = {fixed(width), fit()}, childAlignment = {x = .Center}}}) {
 						label(fmt.tprintf("%d", v), ui.theme.text, SIZE_SMALL, .Mono, .None)
 					}
 				}
@@ -741,10 +719,13 @@ shader_parts :: proc(q: ^usecases.Shader_Quality) {
 		for c, tier in costs {
 			reads[tier], passes[tier] = c.taps, c.iterations
 		}
-		numbers("Texture reads per pixel", reads, column_width)
-		numbers("Loop passes per pixel", passes, column_width)
+		numbers(q.analysis.kind == .Compute ? "Texture reads / thread" : "Texture reads / pixel", reads, column_width)
+		numbers(q.analysis.kind == .Compute ? "Loop passes / thread" : "Loop passes / pixel", passes, column_width)
 	}
-	muted("High is the shader as written. Counts are whole numbers; a feature or helper is on (ticked) or off.", SIZE_SMALL)
+	if len(dead_holders) > 0 {
+		text := fmt.tprintf("Dimmed counts run inside %s, disabled at those tiers.", strings.join(dead_holders[:], ", ", context.temp_allocator))
+		muted(break_long_words(text, .Regular, pxu(SIZE_SMALL), px(shader_room())), SIZE_SMALL)
+	}
 }
 
 // The bench's numbers and pictures per tier.
@@ -753,83 +734,116 @@ shader_measured :: proc(q: ^usecases.Shader_Quality) {
 	s := &app.shader
 	t := ui.theme
 	if column(SPACE_2) {
-		if panel_heading("Measured in s&box") {
-			if button("shader-tune", "Tune from bench", enabled = q.has_bench && s.writing == nil) {
+		if !q.has_bench {
+			if s.bench {
+				text := fmt.tprintf("After writing tiers, press Play in s&box and run Editor → toolgun → Measure %s tiers. Reload to compare results.", q.plan.shader)
+				muted(break_long_words(text, .Regular, pxu(SIZE_SMALL), px(shader_room())), SIZE_SMALL)
+				if q.bench_folder != "" {
+					path_line("shader-bench-folder", q.bench_folder, t.text_muted)
+				}
+			} else {
+				muted("Enable the editor benchmark in Output to measure GPU time and image quality.", SIZE_SMALL)
+			}
+			return
+		}
+		if row() {
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+				muted(fmt.tprintf("%s · %d × %d", q.bench.when_, q.bench.width, q.bench.height), SIZE_SMALL)
+			}
+			if button("shader-tune", "Tune from bench", enabled = s.writing == nil && shader_blocked() == "") {
 				shader_write(tune = true)
 			}
 		}
-		if !q.has_bench {
-			muted(fmt.tprintf("Not measured yet. Write the tiers with Bench ticked, then in the s&box editor press Play and run Editor → toolgun → Measure %s tiers. Its results land in %s.", q.plan.shader, q.bench_folder), SIZE_SMALL)
-			return
-		}
-		muted(fmt.tprintf("%s, %dx%d. %s Shader ms is the GPU time of those passes against the frame without the shader, sd its spread frame to frame; SSIM and PSNR compare each tier's picture with High's.", q.bench.when_, q.bench.width, q.bench.height, presenters.bench_passes_text(&q.bench)), SIZE_SMALL)
-		headers := [?]string{"Tier", "Shader ms", "sd", "Frame ms", "Saves against High", "SSIM", "PSNR dB", "Changed"}
-		widths := [?]f32{88, 76, 60, 72, 236, 64, 64, 64}
-		if row(SPACE_2) {
-			for h, k in headers {
-				if clay.UI()({layout = {sizing = {fixed(widths[k]), fit()}}}) {
+		// Keep comparable columns aligned. On small windows the remaining
+		// metrics move under the table, alongside the selected case.
+		headers := [?]string{"Tier", "Shader ms", "Frame ms", "SSIM", "SD", "PSNR dB", "Changed", "Saved vs High"}
+		widths := [?]f32{0, 72, 68, 56, 56, 64, 64, 272}
+		n := shader_room() >= 820 ? 8 : shader_room() >= 540 ? 7 : 4
+		if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(8, 0), childGap = pxu(4)}}) {
+			for h, k in headers[:n] {
+				if clay.UI()({layout = {sizing = {k == 0 ? grow() : fixed(widths[k]), fit()}}}) {
 					label(h, t.text_muted, SIZE_SMALL, .Semibold, .None)
 				}
 			}
 		}
 		list := clay.ID("shader-cases")
 		_, _ = list_keys(list, &s.shown, len(q.bench.cases))
-		if clay.UI(list)({layout = {sizing = {fit(), fit()}, layoutDirection = .TopToBottom}, border = list_frame(false), cornerRadius = clay.CornerRadiusAll(px(CORNER))}) {
+		if clay.UI(list)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
 			for &c, i in q.bench.cases {
 				id := clay.ID("shader-case", u32(i))
 				if clicked(id) {
 					s.shown = i
+					focus_on(list)
 				}
-				if clay.UI(id)(list_row(id, s.shown == i)) {
-					cells := [?]string{c.name, fmt.tprintf("%.3f", sq.case_cost(&q.bench, &c)), fmt.tprintf("%.3f", c.effect.sd), fmt.tprintf("%.3f", c.frame.mean), presenters.saving_text(&q.bench, &c), presenters.ssim_text(c), presenters.psnr_text(c), presenters.changed_text(c)}
-					for cell, k in cells {
-						if clay.UI()({layout = {sizing = {fixed(widths[k]), fit()}}}) {
+				item := list_row(id, s.shown == i)
+				item.layout.padding = pad(8, 0)
+				item.layout.childGap = pxu(4)
+				item.layout.sizing.height = fixed(24)
+				if clay.UI(id)(item) {
+					cells: [8]string
+					cells[0], cells[1] = c.name, fmt.tprintf("%.3f", sq.case_cost(&q.bench, &c))
+					cells[2], cells[3] = fmt.tprintf("%.3f", c.frame.mean), presenters.ssim_text(c)
+					if n >= 7 {
+						cells[4], cells[5], cells[6] = fmt.tprintf("%.3f", c.effect.sd), presenters.psnr_text(c), presenters.changed_text(c)
+					}
+					if n == 8 {
+						cells[7] = presenters.saving_text(&q.bench, &c)
+					}
+					for cell, k in cells[:n] {
+						if clay.UI()({layout = {sizing = {k == 0 ? grow() : fixed(widths[k]), fit()}}, clip = {horizontal = true}}) {
 							label(cell, t.text, SIZE_SMALL, k == 0 ? .Regular : .Mono, .None)
 						}
 					}
 				}
 			}
 		}
+		if s.shown >= 0 && s.shown < len(q.bench.cases) {
+			c := &q.bench.cases[s.shown]
+			if n == 4 {
+				label(fmt.tprintf("SD %.3f ms · PSNR %s dB · Changed %s", c.effect.sd, presenters.psnr_text(c^), presenters.changed_text(c^)), t.text, SIZE_SMALL, .Mono)
+			}
+			if n < 8 && c.tier >= 0 && c.tier < 3 {
+				label(fmt.tprintf("Saved vs High: %s", presenters.saving_text(&q.bench, c)), t.text, SIZE_SMALL)
+			}
+			caption := fmt.tprintf("%s (%s)", c.name, c.image)
+			if c.tier == 3 {
+				shader_picture(s.shown, false, caption, min(shader_room(), 480))
+			} else if row(8) {
+				width := min((shader_room() - 8) / 2, 480)
+				shader_picture(s.shown, false, caption, width)
+				shader_picture(s.shown, true, "Difference from High · 8×", width)
+			}
+		}
+		muted(break_long_words(presenters.bench_passes_text(&q.bench), .Regular, pxu(SIZE_SMALL), px(shader_room())), SIZE_SMALL)
+		muted("SD is the frame-to-frame spread. SSIM and PSNR compare each image with High.", SIZE_SMALL)
 		for line in presenters.bench_verdicts(&q.bench) {
 			muted(line, SIZE_SMALL)
-		}
-		if s.shown >= 0 && s.shown < len(q.bench.cases) {
-			c := q.bench.cases[s.shown]
-			if row(SPACE_3) {
-				shader_picture(s.shown, false, fmt.tprintf("%s (%s)", c.name, c.image))
-				if c.tier != 3 {
-					shader_picture(s.shown, true, "Difference from High, 8× brighter")
-				}
-			}
 		}
 	}
 }
 
 @(private = "file")
-shader_picture :: proc(index: int, diff: bool, caption: string) {
+shader_picture :: proc(index: int, diff: bool, caption: string, width: f32) {
 	t := ui.theme
-	s := &app.shader
-	read := s.read
-	width: f32 = shader_wide() ? 360 : 240
-	height := width * 9 / 16
-	if read != nil && index < len(read.shader.pictures) {
-		img := read.shader.pictures[index]
-		if img.width > 0 {
-			height = width * f32(img.height) / f32(img.width)
-		}
+	read := app.shader.read
+	if read == nil || index >= len(read.shader.pictures) {
+		return
 	}
-	draw := new(Custom_Draw, context.temp_allocator)
-	draw^ = Shader_Draw{picture = index, diff = diff}
-	if column(SPACE_1) {
-		if clay.UI()({
-			layout = {sizing = {fixed(width), fixed(height)}},
-			backgroundColor = t.viewport,
-			cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-			border = {color = t.border, width = clay.BorderOutside(1)},
-		}) {
-			if clay.UI()({layout = {sizing = {grow(), grow()}}, custom = {customData = draw}}) {}
+	img := diff ? read.shader.diffs[index] : read.shader.pictures[index]
+	if column(4) {
+		if img.width > 0 {
+			height := width * f32(img.height) / f32(img.width)
+			draw := new(Custom_Draw, context.temp_allocator)
+			draw^ = Shader_Draw{picture = index, diff = diff}
+			if clay.UI()({
+				layout = {sizing = {fixed(width), fixed(height)}},
+				backgroundColor = t.viewport,
+				custom = {customData = draw},
+			}) {}
+		} else {
+			muted("Image unavailable", SIZE_SMALL)
 		}
-		label(caption, t.text_muted, SIZE_SMALL, wrap = .None)
+		label(break_long_words(caption, .Regular, pxu(SIZE_SMALL), px(width)), t.text_muted, SIZE_SMALL)
 	}
 }
 
@@ -873,79 +887,84 @@ FOLLOW_CHOICES := [?]string{"Post processing", "Ambient occlusion", "Texture qua
 shader_side :: proc() {
 	s := &app.shader
 	t := ui.theme
-	width: f32 = shader_wide() ? 360 : 260
+	q := shader_result()
+	surface := q != nil && (len(q.program.units) > 0 ? sq.is_surface(&q.program.units[0]) : q.is_graph)
+	if surface {
+		s.mode = int(sq.Mode.Attribute)
+	}
 	if clay.UI(clay.ID("shader-side"))({
-		layout = {sizing = {fixed(width), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_3), layoutDirection = .TopToBottom},
+		layout = {sizing = {fixed(SHADER_INSPECTOR), grow()}, padding = pad(12, 8), childGap = pxu(8), layoutDirection = .TopToBottom},
 		backgroundColor = t.surface,
-		border = {color = t.border, width = {left = 1}},
+		border = {color = t.divider, width = {left = 1}},
 		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 	}) {
-		if panel_heading("Tiers") {}
-		label("Name", t.text, SIZE_SMALL, .Semibold, .None)
-		if field("shader-name", &s.name, "HUD_GLOW") {
-			s.chosen = true
-		}
-		n := sq.names_of(strings.to_upper(strings.trim_space(field_text(&s.name)), context.temp_allocator), context.temp_allocator)
-		// A Slang surface (Shader Graph's code) has no dynamic combos: only the attribute.
-		surface := false
-		if q := shader_result(); q != nil {
-			surface = len(q.program.units) > 0 ? sq.is_surface(&q.program.units[0]) : q.is_graph
-		}
-		if surface {
-			label(fmt.tprintf("Attribute %s, convar %s", n.attribute, n.convar), t.text_muted, SIZE_SMALL, .Mono)
-			label("How the shader gets the tier", t.text, SIZE_SMALL, .Semibold, .None)
-			s.mode = int(sq.Mode.Attribute)
-			muted("A Slang surface has no dynamic combos: its tier is an int attribute that is a specialization constant, so each tier still compiles to its own variant.", SIZE_SMALL)
-		} else {
-			label(fmt.tprintf("%s, attribute %s, convar %s", n.combo, n.attribute, n.convar), t.text_muted, SIZE_SMALL, .Mono)
-			label("How the shader gets the tier", t.text, SIZE_SMALL, .Semibold, .None)
-			if segmented("shader-mode", {"Combo", "Attribute"}, &s.mode) {
-				s.chosen = true
-			}
-			muted(s.mode == 0 ? "DynamicCombo: one variant per tier, counts fixed when it compiles (loops unroll). Features can turn off." : "An int attribute read at run time: one variant, loops do not unroll, features stay as the material sets them.", SIZE_SMALL)
-		}
-		label("Follows the video setting", t.text, SIZE_SMALL, .Semibold, .None)
-		if column(SPACE_1) {
-			for start := 0; start < len(FOLLOW_CHOICES); start += 2 {
-				end := min(start + 2, len(FOLLOW_CHOICES))
-				local := s.follow >= start && s.follow < end ? s.follow - start : -1
-				if segmented(fmt.tprintf("shader-follow-%d", start), FOLLOW_CHOICES[start:end], &local) {
-					s.follow = start + local
+		if disclosure("shader-tier-mode", "Tier selection", &s.mode_closed) {
+			if row() {
+				label("Name", t.text_muted, SIZE_SMALL)
+				if field("shader-name", &s.name, "HUD_GLOW", path = true) {
 					s.chosen = true
 				}
 			}
-		}
-		info := sq.FOLLOWS[sq.Follow(clamp(s.follow, 0, len(sq.Follow) - 1))]
-		if info.convars != "" {
-			muted(fmt.tprintf("Reads %s: %s.", info.convars, strings.join(info.tiers[:], ", ", context.temp_allocator)), SIZE_SMALL)
-		}
-		if info.note != "" {
-			muted(info.note, SIZE_SMALL)
-		}
-		muted(fmt.tprintf("The convar %s forces a tier (0 to 3); -1 follows the setting.", n.convar), SIZE_SMALL)
-		divider()
-		if panel_heading("Write") {}
-		label("Tiered shader", t.text, SIZE_SMALL, .Semibold, .None)
-		if field("shader-output", &s.output, "name_quality.shader") {
-			s.chosen = true
-		}
-		label("Project (for the C#)", t.text, SIZE_SMALL, .Semibold, .None)
-		if row() {
-			_ = field("shader-project", &s.project, "Found above the shader", path = true)
-			if button("shader-project-choose", "Choose…") {
-				dialog_open_folder(.Shader_Project, strings.trim_space(field_text(&s.project)))
+			if surface {
+				muted("Slang surfaces use an attribute specialized at compile time, one variant per tier.", SIZE_SMALL)
+			} else {
+				if segmented("shader-mode", {"Combo", "Attribute"}, &s.mode) {
+					s.chosen = true
+				}
+				muted(s.mode == 0 ? "One variant per tier. Loops can unroll and features can switch off." : "One runtime variant. Loops stay intact and materials control features.", SIZE_SMALL)
 			}
 		}
-		if row() {
-			_ = checkbox("shader-bench", &s.bench)
-			label("Bench: Editor → toolgun → Measure tiers", t.text, SIZE_SMALL, wrap = .None)
+		info := sq.FOLLOWS[sq.Follow(s.follow)]
+		if disclosure("shader-video-settings", "Video setting", &s.follow_closed) {
+			if choice_rows("shader-follow", FOLLOW_CHOICES[:], &s.follow, 2) {
+				s.chosen = true
+				info = sq.FOLLOWS[sq.Follow(s.follow)]
+			}
+			if info.note != "" {
+				muted(info.note, SIZE_SMALL)
+			}
 		}
-		if row() {
-			_ = checkbox("shader-materials", &s.materials)
-			label("Point the project's materials at it", t.text, SIZE_SMALL, wrap = .None)
+		if disclosure("shader-files", "Output", &s.output_closed) {
+			label("Tiered shader", t.text_muted, SIZE_SMALL)
+			if field("shader-output", &s.output, "name_quality.shader", path = true) {
+				s.chosen = true
+			}
+			label("C# project", t.text_muted, SIZE_SMALL)
+			if row() {
+				_ = field("shader-project", &s.project, "Auto-detect", path = true)
+				if button("shader-project-choose", "Choose…") {
+					dialog_open_folder(.Shader_Project, strings.trim_space(field_text(&s.project)))
+				}
+			}
+			if row() {
+				_ = toggle("shader-bench", &s.bench)
+				body("Write editor benchmark")
+			}
+			if row() {
+				_ = toggle("shader-materials", &s.materials)
+				body("Repoint project materials")
+			}
+			if q != nil && len(q.materials) > 0 {
+				text := fmt.tprintf("%s use %s.", presenters.plural(len(q.materials), "material", "materials"), filepath.base(q.shader))
+				muted(break_long_words(text, .Regular, pxu(SIZE_SMALL), px(SHADER_INSPECTOR - 24)), SIZE_SMALL)
+			}
 		}
-		if q := shader_result(); q != nil && len(q.materials) > 0 {
-			muted(fmt.tprintf("%s use %s.", presenters.plural(len(q.materials), "material", "materials"), filepath.base(q.shader)), SIZE_SMALL)
+		if disclosure("shader-symbols", "Shader symbols", &s.symbols_closed) {
+			if name := strings.trim_space(field_text(&s.name)); name != "" {
+				n := sq.names_of(strings.to_upper(name, context.temp_allocator), context.temp_allocator)
+				if !surface {
+					muted("Combo", SIZE_SMALL)
+					path_line("shader-combo-name", n.combo, t.text)
+				}
+				muted("Attribute", SIZE_SMALL)
+				path_line("shader-attribute-name", n.attribute, t.text)
+				muted("Convar · 0–3 forces a tier, -1 follows settings", SIZE_SMALL)
+				path_line("shader-convar-name", n.convar, t.text)
+			}
+			if info.convars != "" {
+				label(break_long_words(info.convars, .Mono, pxu(SIZE_SMALL), px(SHADER_INSPECTOR - 24)), t.text, SIZE_SMALL, .Mono)
+				muted(strings.join(info.tiers[:], ", ", context.temp_allocator), SIZE_SMALL)
+			}
 		}
 	}
 }

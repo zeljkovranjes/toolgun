@@ -87,7 +87,8 @@ update_poll :: proc() {
 			}
 			append(&m.chosen, picked && target.kind != .Copy)
 		}
-		if len(m.targets_job.targets) == 1 && m.targets_job.targets[0].kind != .Copy {
+		// A branch/editor action must never fall back to another install.
+		if m.focus_path == "" && len(m.targets_job.targets) == 1 && m.targets_job.targets[0].kind != .Copy {
 			m.chosen[0] = true
 		}
 		ui.again = true
@@ -121,6 +122,7 @@ update_start :: proc(mode: Update_Mode) {
 	job.errors = make([]string, len(list), job_allocator(job))
 	job.log.allocator = job_allocator(job)
 	m.refreshed = false
+	m.unpinned = false
 	m.running = job_go(job)
 }
 
@@ -156,39 +158,27 @@ update_modal :: proc() {
 	if !m.open {
 		return
 	}
-	t := ui.theme
 	running := m.running != nil && !job_done(m.running)
 	if key_pressed(sdl.K_ESCAPE) && !running {
+		job_drop(&m.running)
 		m.open = false
 		ui.again = true
 		return
 	}
-	if clay.UI(clay.ID("update-overlay"))({
-		layout = {sizing = {grow(), grow()}, childAlignment = {x = .Center, y = .Center}},
-		floating = {attachTo = .Root, zIndex = 50},
-		backgroundColor = {0, 0, 0, 110},
-	}) {
-		if clay.UI(clay.ID("update-card"))({
-			layout = {sizing = {fixed(UPDATE_WIDTH), fit()}, padding = pad(SPACE_6, SPACE_6), childGap = pxu(SPACE_4), layoutDirection = .TopToBottom},
-			backgroundColor = t.raised,
-			cornerRadius = clay.CornerRadiusAll(px(CORNER * 2)),
-			border = {color = t.border, width = clay.BorderOutside(1)},
-		}) {
-			heading_text := "Update s&box"
-			switch m.mode {
-			case .Update:
-				heading_text = "Update s&box"
-			case .Switch_Branch:
-				heading_text = fmt.tprintf("Switch branch to %s", m.branch_name)
-			case .Sync_Editor:
-				heading_text = "Update sbox-editor"
-			}
-			title(heading_text)
-			if m.running != nil {
-				update_progress_view()
-			} else {
-				update_choice_view()
-			}
+	caption := ""
+	switch m.mode {
+	case .Update:
+		caption = "Update s&box"
+	case .Switch_Branch:
+		caption = "Switch branch"
+	case .Sync_Editor:
+		caption = "Update sbox-editor"
+	}
+	if maintenance_dialog("update-overlay", "update-card", caption, UPDATE_WIDTH) {
+		if m.running != nil {
+			update_progress_view()
+		} else {
+			update_choice_view()
 		}
 	}
 }
@@ -197,104 +187,136 @@ update_modal :: proc() {
 @(private = "file")
 update_choice_view :: proc() {
 	m := &app.update
-	t := ui.theme
-	if !job_done(m.targets_job) || len(m.chosen) != len(m.targets_job.targets) {
-		muted("Looking at the installs…")
-		return
-	}
-	targets := m.targets_job.targets
-	multi := m.mode == .Update && len(targets) > 1
-	if multi {
-		body(fmt.tprintf("toolgun found %d s&box installs. Tick the ones to update:", len(targets)))
-	}
-	has_steam := false
-	for target, i in targets {
-		if !multi {
-			if m.focus_path != "" {
-				if target.engine.path != m.focus_path {
-					continue
-				}
-			} else if !m.chosen[i] {
-				continue
-			}
-		}
-		if m.chosen[i] && target.kind == .Steam {
-			has_steam = true
-		}
-		if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_3), childAlignment = {y = .Top}}}) {
-			updatable := target.kind != .Copy
-			if multi {
-				checkbox("update-choice", &m.chosen[i], updatable, u32(i))
-			}
-			if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
-				mono(target.engine.path)
-				what := presenters.update_target_text(target)
-				if !updatable {
-					if m.mode == .Switch_Branch {
-						what = "cannot switch branches: not a Steam install or a checkout"
-					} else if m.mode == .Sync_Editor {
-						what = "cannot update sbox-editor: not a Steam install or a checkout"
-					}
-				} else if m.mode == .Switch_Branch {
-					cur := target.branch != "" ? target.branch : "public"
-					what = fmt.tprintf("switch %s -> %s and sync sbox-editor", cur, m.branch_name)
-				} else if m.mode == .Sync_Editor {
-					what = target.editor_sync.summary
-				} else if same := presenters.same_version_as(targets, i); same > 0 {
-					what = fmt.tprintf("%s; same version as %s", what, targets[same - 1].engine.path)
-				}
-				label(fmt.tprintf("%s, %s: %s", presenters.version_text(target.engine), presenters.update_kind_text(target), what), updatable ? t.text_muted : t.disabled, SIZE_SMALL)
-				if m.mode == .Update && updatable && target.editor_sync.summary != "" {
-					label(fmt.tprintf("sbox-editor: %s (%s)", presenters.editor_sync_label(target.editor_sync.state), target.editor_sync.summary), t.text_muted, SIZE_SMALL)
-				}
-			}
-		}
-	}
-
-	if has_steam {
-		if row(SPACE_2) {
-			checkbox("update-restart-steam", &m.restart_steam)
-			steam_note := m.targets_job.steam_running ? "Restart Steam if running (Steam is running)" : "Restart Steam if running"
-			body(steam_note)
-		}
-	}
-
-	switch m.mode {
-	case .Update:
-		muted("Steam updates s&box and sbox-editor once they close; toolgun waits for that, asks Steam if it has not started, and shows every step. A checkout is pulled from GitHub and set up again.", SIZE_SMALL)
-	case .Switch_Branch:
-		muted("Switching a Steam branch updates the manifest and Steam user config, restarts Steam if needed, and validates s&box and sbox-editor. A git checkout switches cleanly, pulls, and runs Setup.", SIZE_SMALL)
-	case .Sync_Editor:
-		muted("Brings sbox-editor (2129370) and sbox-dev up to date with the current branch by validating Steam apps or running Setup on a git checkout.", SIZE_SMALL)
-	}
-
+	ready := job_done(m.targets_job) && len(m.chosen) == len(m.targets_job.targets)
 	any := false
-	for chosen in m.chosen {
-		any ||= chosen
-	}
-	if row() {
-		switch m.mode {
-		case .Update:
-			if button("update-go", "Update", .Primary, any) || any && key_pressed(sdl.K_RETURN) {
-				update_start(.Update)
-			}
-			if button("update-sync-editor", "Update sbox-editor", enabled = any) {
-				update_start(.Sync_Editor)
-			}
-		case .Switch_Branch:
-			if button("update-go", "Switch branch", .Primary, any) || any && key_pressed(sdl.K_RETURN) {
-				update_start(.Switch_Branch)
-			}
-		case .Sync_Editor:
-			if button("update-go", "Update sbox-editor", .Primary, any) || any && key_pressed(sdl.K_RETURN) {
-				update_start(.Sync_Editor)
-			}
+	if maintenance_body("update-targets") {
+		if !ready {
+			muted("Checking installs…")
+		} else {
+			any = update_target_list(m.targets_job.targets)
 		}
+	}
+	if maintenance_actions() {
 		if button("update-cancel", "Cancel") {
 			m.open = false
+			return
+		}
+		if !ready {
+			return
+		}
+		action := ""
+		switch m.mode {
+		case .Update:
+			action = "Update"
+			if button("update-sync-editor", "Update sbox-editor", enabled = any) {
+				update_start(.Sync_Editor)
+				return
+			}
+		case .Switch_Branch:
+			action = "Switch branch"
+		case .Sync_Editor:
+			action = "Update sbox-editor"
+		}
+		if button("update-go", action, .Primary, any) || any && key_pressed(sdl.K_RETURN) {
+			update_start(m.mode)
 		}
 	}
 }
+
+@(private = "file")
+update_target_list :: proc(targets: []usecases.Update_Target) -> bool {
+	m := &app.update
+	t := ui.theme
+	multi := m.mode == .Update && len(targets) > 1
+	room := px(maintenance_width(UPDATE_WIDTH) - 64)
+	found, steam, git := false, false, false
+	if multi {
+		section_label("Installs to update")
+	}
+	if clay.UI()({
+		layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom},
+		border = {color = t.divider, width = {betweenChildren = 1}},
+	}) {
+		for target, i in targets {
+			if m.focus_path != "" && target.engine.path != m.focus_path {
+				continue
+			}
+			found = true
+			updatable := target.kind != .Copy
+			if clay.UI()({layout = {sizing = {grow(), fit()}, padding = {top = pxu(SPACE_2), bottom = pxu(SPACE_2)}, childGap = pxu(SPACE_2)}}) {
+				if multi {
+					checkbox("update-choice", &m.chosen[i], updatable, u32(i))
+				}
+				if m.chosen[i] {
+					steam ||= target.kind == .Steam
+					git ||= target.kind == .Git
+				}
+				if column(SPACE_1) {
+					label(break_long_words(target.engine.path, .Mono, pxu(SIZE_BODY), room), t.text, SIZE_BODY, .Mono)
+					version := fmt.tprintf("%s, %s", presenters.version_text(target.engine), presenters.update_kind_text(target))
+					muted(break_long_words(version, .Regular, pxu(SIZE_SMALL), room), SIZE_SMALL)
+					if !updatable {
+						muted("Only Steam installs and Git checkouts can be updated or switched.", SIZE_SMALL)
+						continue
+					}
+					switch m.mode {
+					case .Update:
+						what := presenters.update_target_text(target)
+						if same := presenters.same_version_as(targets, i); same > 0 {
+							what = fmt.tprintf("%s; same version as %s", what, targets[same - 1].engine.path)
+						}
+						body(break_long_words(what, .Regular, pxu(SIZE_BODY), room))
+						if target.editor_sync.summary != "" && target.editor_sync.summary != what {
+							editor := fmt.tprintf("sbox-editor: %s (%s)", presenters.editor_sync_label(target.editor_sync.state), target.editor_sync.summary)
+							muted(break_long_words(editor, .Regular, pxu(SIZE_SMALL), room), SIZE_SMALL)
+						}
+					case .Switch_Branch:
+						section_label("New branch")
+						label(break_long_words(m.branch_name, .Mono, pxu(SIZE_BODY), room), t.accent_text, SIZE_BODY, .Mono)
+					case .Sync_Editor:
+						body(break_long_words(target.editor_sync.summary, .Regular, pxu(SIZE_BODY), room))
+					}
+				}
+			}
+		}
+	}
+	if !found {
+		if m.focus_path != "" {
+			problem_line(fmt.tprintf("Install no longer available: %s", m.focus_path), maintenance_width(UPDATE_WIDTH) - 36)
+		} else {
+			muted("No s&box installs found.")
+		}
+		return false
+	}
+	if steam {
+		if row() {
+			toggle("update-restart-steam", &m.restart_steam)
+			body(m.targets_job.steam_running ? "Restart Steam if needed (currently running)" : "Restart Steam if needed")
+		}
+	}
+	switch m.mode {
+	case .Update:
+		if steam {
+			muted("Steam updates s&box and sbox-editor after both close. Toolgun waits and requests the update if needed.", SIZE_SMALL)
+		}
+		if git {
+			muted("Toolgun pulls changes from GitHub and runs Setup again.", SIZE_SMALL)
+		}
+	case .Switch_Branch:
+		if steam {
+			muted("Changing branches edits the Steam manifest and user settings, then validates s&box and sbox-editor.", SIZE_SMALL)
+		}
+		if git {
+			muted("Toolgun switches the checkout, pulls the new branch and runs Setup.", SIZE_SMALL)
+		}
+	case .Sync_Editor:
+		if steam || git {
+			muted("Updates sbox-editor (2129370) and sbox-dev for the current branch by validating Steam apps or running Setup on the checkout.", SIZE_SMALL)
+		}
+	}
+	return steam || git
+}
+
 // How each update goes, and the console.
 @(private = "file")
 update_progress_view :: proc() {
@@ -302,7 +324,58 @@ update_progress_view :: proc() {
 	t := ui.theme
 	job := m.running
 	done := job_done(job)
+	if maintenance_body("update-progress") {
+		if m.mode == .Switch_Branch {
+			section_label("New branch")
+			label(break_long_words(m.branch_name, .Mono, pxu(SIZE_BODY), px(maintenance_width(UPDATE_WIDTH) - 36)), t.accent_text, SIZE_BODY, .Mono)
+		}
+		update_progress_targets(job)
+		if row() {
+			if link("update-console", m.console ? "Hide console" : "Show console", size = SIZE_SMALL) {
+				m.console = !m.console
+			}
+			if link("update-copy-log", "Copy log", size = SIZE_SMALL) {
+				copy_text(log_text(job))
+			}
+		}
+		if m.console {
+			console_view(job, "update-console-box", &m.unpinned)
+		} else {
+			sync.mutex_lock(&job.log_lock)
+			if n := len(job.log); n > 0 {
+				line := job.log[n - 1]
+				text := fmt.tprintf("%s  %s", line.clock, line.text)
+				label(break_long_words(text, .Mono, pxu(SIZE_SMALL), px(maintenance_width(UPDATE_WIDTH) - 36)), t.text_muted, SIZE_SMALL, .Mono)
+			}
+			sync.mutex_unlock(&job.log_lock)
+		}
+	}
+	if maintenance_actions() {
+		if done {
+			if button("update-close", "Close", .Primary) {
+				m.open = false
+				job_drop(&m.running)
+			}
+		} else {
+			muted("Steam continues downloads already started.", SIZE_SMALL)
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+			if button("update-stop", "Stop") {
+				job_drop(&m.running)
+				m.open = false
+			}
+			if button("update-hide", "Hide") {
+				m.open = false
+			}
+		}
+	}
+}
+
+@(private = "file")
+update_progress_targets :: proc(job: ^Job) {
+	t := ui.theme
+	done := job_done(job)
 	current := sync.atomic_load(&job.current)
+	room := px(maintenance_width(UPDATE_WIDTH) - 36)
 	for target, i in job.targets {
 		finished := sync.atomic_load(&job.finished[i])
 		state, permille := usecases.Update_State.Starting, -1
@@ -329,58 +402,20 @@ update_progress_view :: proc() {
 					g = .Warning
 				}
 				glyph(g)
-				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-					mono(target.engine.path)
+				if column(SPACE_1) {
+					label(break_long_words(target.engine.path, .Mono, pxu(SIZE_BODY), room - px(28)), t.text, SIZE_BODY, .Mono)
+					heading(presenters.update_state_text(state, permille))
 				}
-				label(presenters.update_state_text(state, permille), t.text, SIZE_BODY, .Semibold, .None)
 			}
 			if !finished && i == current && !done && permille >= 0 {
 				progress_bar(permille)
 			}
 			if finished && job.errors[i] != "" {
-				label(job.errors[i], t.error, SIZE_SMALL)
+				label(break_long_words(job.errors[i], .Regular, pxu(SIZE_SMALL), room), t.error, SIZE_SMALL)
 			}
 			if done && !finished {
 				muted("Not updated: the update was stopped", SIZE_SMALL)
 			}
-		}
-	}
-
-	if row() {
-		if link("update-console", m.console ? "Hide console" : "Show console", size = SIZE_SMALL) {
-			m.console = !m.console
-		}
-		if link("update-copy-log", "Copy log", size = SIZE_SMALL) {
-			copy_text(log_text(job))
-		}
-	}
-	if m.console {
-		console_view(job, "update-console-box", &m.unpinned)
-	} else {
-		// The latest line, so the update shows it is alive without the console.
-		sync.mutex_lock(&job.log_lock)
-		if n := len(job.log); n > 0 {
-			line := job.log[n - 1]
-			label(fmt.tprintf("%s  %s", line.clock, line.text), t.text_muted, SIZE_SMALL, .Mono)
-		}
-		sync.mutex_unlock(&job.log_lock)
-	}
-
-	if row() {
-		if done {
-			if button("update-close", "Close", .Primary) {
-				m.open = false
-				job_drop(&m.running)
-			}
-		} else {
-			if button("update-stop", "Stop") {
-				job_drop(&m.running)
-				m.open = false
-			}
-			if button("update-hide", "Hide") {
-				m.open = false
-			}
-			muted("Steam goes on by itself if you stop following it.", SIZE_SMALL)
 		}
 	}
 }
@@ -403,9 +438,8 @@ console_view :: proc(job: ^Job, name: string, unpinned: ^bool) {
 		}
 	}
 	if clay.UI(id)({
-		layout = {sizing = {grow(), fixed(CONSOLE_HEIGHT)}, padding = pad(SPACE_2, SPACE_2), layoutDirection = .TopToBottom},
+		layout = {sizing = {grow(), fixed(min(f32(CONSOLE_HEIGHT), ui.height / ui.scale * 0.3))}, padding = pad(SPACE_2, SPACE_2), layoutDirection = .TopToBottom},
 		backgroundColor = t.background,
-		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
 		border = {color = t.border, width = clay.BorderOutside(1)},
 		// Clipped up and down only, so long lines wrap to the box's width.
 		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
@@ -414,7 +448,7 @@ console_view :: proc(job: ^Job, name: string, unpinned: ^bool) {
 		defer sync.mutex_unlock(&job.log_lock)
 		lines := job.log[max(0, len(job.log) - CONSOLE_LINES):]
 		if len(lines) == 0 {
-			label("Nothing yet", t.text_muted, SIZE_SMALL, .Mono, .None)
+			label("Waiting for output…", t.text_muted, SIZE_SMALL, .Mono, .None)
 		}
 		for line in lines {
 			label(fmt.tprintf("%s  %s", line.clock, line.text), t.text, SIZE_SMALL, .Mono)

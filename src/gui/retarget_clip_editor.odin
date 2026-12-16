@@ -136,7 +136,7 @@ STRIP :: 8
 @(private = "file")
 TIMELINE_HEIGHT :: RULER + SPACE_1 + TRACK + SPACE_1 + STRIP + SPACE_1
 @(private = "file")
-RESULTS_WIDTH :: 320
+RESULTS_WIDTH :: 280
 @(private = "file")
 NUMBER_WIDTH :: 72
 
@@ -224,28 +224,29 @@ clip_editor :: proc(delta: f32) {
 	}
 	command := ""
 	if clay.UI(clay.ID("clip-editor-overlay"))({
-		layout = {sizing = {grow(), grow()}, padding = pad(SPACE_6, SPACE_6)},
+		layout = {sizing = {grow(), grow()}},
 		floating = {attachTo = .Root, zIndex = 50},
-		backgroundColor = {0, 0, 0, 110},
+		backgroundColor = t.surface,
 	}) {
 		if clay.UI(clay.ID("clip-editor"))({
-			layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_3), layoutDirection = .TopToBottom},
+			layout = {sizing = {grow(), grow()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
 			backgroundColor = t.surface,
-			cornerRadius = clay.CornerRadiusAll(px(CORNER * 2)),
-			border = {color = t.border, width = clay.BorderOutside(1)},
 		}) {
 			editor_header(source)
 			if !e.ready {
 				editor_loading(rig)
 			} else {
 				editor_body(source)
-				editor_transport()
-				editor_timeline()
-				editor_edit_row()
-				editor_numbers()
-				label(KEYS_TEXT, t.text_muted, SIZE_SMALL)
-				command = editor_command(source)
-				editor_footer(source)
+				if clay.UI()({
+					layout = {sizing = {grow(), fit()}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
+				}) {
+					editor_transport()
+					editor_timeline()
+					editor_edit_row()
+					editor_numbers()
+					command = editor_command(source)
+					editor_footer(source, command)
+				}
 			}
 		}
 	}
@@ -779,10 +780,14 @@ editor_header :: proc(source: ^usecases.Retarget_Source) {
 	e := &editor
 	s := &app.retarget
 	t := ui.theme
-	if row(SPACE_3) {
-		title("Edit clip")
-		label(source.clips[e.clip].name, t.text, SIZE_BODY, .Mono, .None)
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+	if clay.UI()({
+		layout = {sizing = {grow(), fixed(36)}, childGap = pxu(SPACE_2), padding = pad(SPACE_2, 0), childAlignment = {y = .Center}},
+		border = {color = t.divider, width = {bottom = 1}},
+	}) {
+		heading("Edit clip")
+		if clay.UI()({layout = {sizing = {grow(), fit()}}, clip = {horizontal = true}}) {
+			label(source.clips[e.clip].name, t.text, SIZE_SMALL, .Mono, .None)
+		}
 		has_target := rig_source(&s.rigs[.Target]) != nil
 		if !has_target {
 			muted("Choose a target to preview the clip on it.", SIZE_SMALL)
@@ -824,7 +829,7 @@ editor_loading :: proc(rig: ^Retarget_Rig) {
 
 @(private = "file")
 editor_body :: proc(source: ^usecases.Retarget_Source) {
-	if clay.UI()({layout = {sizing = {grow(), grow()}, childGap = pxu(SPACE_4)}}) {
+	if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
 		editor_preview()
 		editor_results(source)
 	}
@@ -864,8 +869,6 @@ editor_preview :: proc() {
 	if clay.UI(clay.ID("clip-editor-viewport"))({
 		layout = {sizing = {grow(), grow()}},
 		backgroundColor = t.viewport,
-		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-		border = {color = t.border, width = clay.BorderOutside(1)},
 		clip = {horizontal = true, vertical = true},
 	}) {
 		if clay.UI(canvas)({layout = {sizing = {grow(), grow()}, childAlignment = {x = .Center, y = .Center}}, custom = {customData = draw}}) {
@@ -884,7 +887,8 @@ editor_results :: proc(source: ^usecases.Retarget_Source) {
 	pieces, which := editor_pieces(source)
 	kept := count_kept(e.kept[:])
 	if clay.UI(clay.ID("clip-editor-results"))({
-		layout = {sizing = {fixed(RESULTS_WIDTH), grow()}, childGap = pxu(SPACE_3), layoutDirection = .TopToBottom},
+		layout = {sizing = {fixed(RESULTS_WIDTH), grow()}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
+		border = {color = t.border, width = {left = 1}},
 		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 	}) {
 		if panel_heading(len(e.markers) > 0 ? fmt.tprintf("Clips written (%d)", len(pieces)) : "Clip written") {
@@ -894,10 +898,9 @@ editor_results :: proc(source: ^usecases.Retarget_Source) {
 		}
 		if len(e.markers) == 0 {
 			if column(SPACE_1) {
-				label(source.clips[e.clip].name, t.text, SIZE_SMALL, .Mono, .None)
+				path_line("clip-editor-result-name", source.clips[e.clip].name, t.text)
 				muted(length_text(kept), SIZE_SMALL)
 			}
-			muted("Markers (M) split it into clips of their own.", SIZE_SMALL)
 		} else {
 			for p, k in pieces {
 				if column(SPACE_1) {
@@ -909,8 +912,16 @@ editor_results :: proc(source: ^usecases.Retarget_Source) {
 		if kept < e.frames {
 			muted(fmt.tprintf("%d of %d frames cut.", e.frames - kept, e.frames), SIZE_SMALL)
 		}
+		closed := !editor_show_keys
+		if disclosure("clip-editor-keys", "Shortcuts", &closed) {
+			muted(KEYS_TEXT, SIZE_SMALL)
+		}
+		editor_show_keys = !closed
 	}
 }
+
+@(private = "file")
+editor_show_keys: bool
 
 // Play, step and the frame shown.
 @(private = "file")
@@ -935,13 +946,13 @@ editor_transport :: proc() {
 			editor_seek(last)
 		}
 		_ = checkbox("clip-editor-loop", &e.loop)
-		label(e.selected ? "Loop the selection" : "Loop", t.text, SIZE_SMALL, wrap = .None)
+		label(e.selected ? "Loop range" : "Loop", t.text, SIZE_SMALL, wrap = .None)
 		speed := app.retarget.extras.speed
 		if segmented("clip-editor-speed", PLAY_SPEED_NAMES[:], &speed) {
 			app.retarget.extras.speed = speed
 		}
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		readout := fmt.tprintf("Frame %d of 0–%d", e.frame, e.frames - 1)
+		readout := fmt.tprintf("%d / %d", e.frame, e.frames - 1)
 		if e.fps > 0 {
 			readout = fmt.tprintf("%s · %.2f s", readout, f32(e.frame) / e.fps)
 		}
@@ -975,9 +986,6 @@ editor_edit_row :: proc() {
 		}
 		if button("clip-editor-marker", slice.contains(e.markers[:], e.frame) ? "Remove marker" : "Add marker", enabled = e.frame > 0) {
 			editor_toggle_marker(e.frame)
-		}
-		if !e.selected {
-			muted("Select frames to cut, keep or restore them.", SIZE_SMALL)
 		}
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 		if button("clip-editor-undo", "Undo", enabled = len(e.undo) > 0) {
@@ -1088,14 +1096,12 @@ editor_command :: proc(source: ^usecases.Retarget_Source) -> string {
 	}
 	append(&args, ..retarget_output_args())
 	append(&args, ..presenters.clip_edit_flags(domain.edits_for_kept(e.kept[:], context.temp_allocator), pieces))
-	command := presenters.toolgun_command(..args[:])
-	command_line("clip-editor-command", command)
-	return command
+	return presenters.toolgun_command(..args[:])
 }
 
 // Apply, Cancel, and what Apply hands over.
 @(private = "file")
-editor_footer :: proc(source: ^usecases.Retarget_Source) {
+editor_footer :: proc(source: ^usecases.Retarget_Source, command: string) {
 	e := &editor
 	pieces, _ := editor_pieces(source)
 	clips := len(e.markers) > 0 ? len(pieces) : 1
@@ -1110,6 +1116,10 @@ editor_footer :: proc(source: ^usecases.Retarget_Source) {
 			return
 		}
 		muted(summary, SIZE_SMALL)
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+		if button("clip-editor-command", "Copy command") {
+			copy_text(command)
+		}
 	}
 }
 

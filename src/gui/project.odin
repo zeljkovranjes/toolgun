@@ -70,67 +70,103 @@ project_screen :: proc() {
 	if back_link("project-back") {
 		go(app.back)
 	}
-	if s.shown == nil {
-		if job_slow(s.loading, 1000) {
-			muted(fmt.tprintf("Checking %s…", s.path))
-		}
-		mono(s.path)
-		return
-	}
-	if !s.shown.ok {
-		if banner(.Error) {
-			glyph(.Error)
-			body(s.shown.error)
+	if s.shown == nil || !s.shown.ok {
+		path_line("project-loading-path", s.path, t.text)
+		if s.shown != nil {
+			if banner(.Error) {
+				glyph(.Error)
+				banner_body("project-load-error", s.shown.error)
+			}
+			if button("project-retry", "Check again", enabled = s.loading == nil) {
+				project_load(s.path)
+			}
+		} else if job_slow(s.loading, 1000) {
+			muted("Checking project…")
 		}
 		return
 	}
 
 	r := s.shown.project
-	if row() {
-		title(project_title(r))
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		engine_ok := app.engine != nil
-		if button("project-open", "Open in s&box", .Primary, engine_ok && s.opening == nil && r.error == "") {
-			project_start_editor(r.path)
+	width := main_content_width()
+	if column(SPACE_2) {
+		if row() {
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+				title(break_long_words(project_title(r), .Semibold, pxu(SIZE_TITLE), px(width - 152)))
+			}
+			if button("project-open", s.opening != nil ? "Opening…" : "Open in s&box", .Primary, app.engine != nil && s.opening == nil && r.error == "") {
+				project_start_editor(r.path)
+			}
 		}
-		if button("project-file", "Open .sbproj") {
-			open_path(r.path)
+		label(break_long_words(r.path, .Mono, pxu(SIZE_SMALL), px(width)), t.text_muted, SIZE_SMALL, .Mono)
+		if row() {
+			if button("project-file", "Open .sbproj") {
+				open_path(r.path)
+			}
+			if button("project-show", "Show in file manager") {
+				open_path(filepath.dir(r.path))
+			}
+			if button("project-copy", "Copy path") {
+				copy_text(r.path)
+			}
 		}
-		if button("project-again", "Check again", enabled = s.loading == nil) {
-			project_load(r.path)
+		if app.engine == nil {
+			if row() {
+				muted("Choose an install to open the editor.")
+				if link("project-install", "Install") {
+					go(.Install)
+				}
+			}
 		}
-	}
-	mono(r.path)
-	command_line("project-command", presenters.toolgun_command("project", "check", r.path))
-	if app.engine == nil {
-		muted("Opening in s&box needs an install: choose one in Install.")
+		command_line("project-open-command", presenters.toolgun_command("project", "open", r.path))
 	}
 	if s.message != "" {
 		if banner(s.failed ? .Error : .Success) {
 			glyph(s.failed ? .Error : .Success)
 			if column(SPACE_1) {
-				body(s.message)
+				banner_body("project-launch-message", s.message)
 				if s.command != "" {
-					label(s.command, t.text_muted, SIZE_SMALL, .Mono)
+					label(break_long_words(s.command, .Mono, pxu(SIZE_SMALL), px(width - 56)), t.text_muted, SIZE_SMALL, .Mono)
 				}
 			}
 		}
 	}
 
-	// The summary first, in the CLI's words (rule PC2).
-	if r.error != "" {
-		severity(.Error, "error")
-		body(r.error)
-		return
+	if column(SPACE_2) {
+		if row() {
+			switch {
+			case r.error != "":
+				severity(.Error, "Project could not be read")
+			case len(r.findings) == 0:
+				severity(.Success, "No problems found")
+			case:
+				severity(r.errors > 0 ? .Error : .Warning, fmt.tprintf("%s, %s", presenters.plural(r.errors, "error", "errors"), presenters.plural(r.warnings, "warning", "warnings")))
+			}
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+			if button("project-again", s.loading != nil ? "Checking…" : "Check again", enabled = s.loading == nil) {
+				project_load(r.path)
+			}
+		}
+		if r.error != "" {
+			banner_body("project-read-error", r.error)
+		} else if len(r.findings) > 0 {
+			muted("Errors flag settings the engine cannot read or refuses. Warnings flag missing files or settings changed on load.", SIZE_SMALL)
+		}
+		command_line("project-command", presenters.toolgun_command("project", "check", r.path))
 	}
-	if len(r.findings) == 0 {
-		severity(.Success, "No problems found")
-	} else {
-		severity(r.errors > 0 ? .Error : .Warning, fmt.tprintf("%s, %s", presenters.plural(r.errors, "error", "errors"), presenters.plural(r.warnings, "warning", "warnings")))
-		muted("Errors are settings the engine cannot read or refuses. Warnings are settings it changes on load, or files that are not there.")
+	if r.error != "" {
+		return
 	}
 
 	// Errors before warnings (rule PC3).
+	if len(r.findings) > 0 {
+		project_findings(r, width)
+	}
+	project_settings_view(r.settings)
+}
+
+@(private = "file")
+project_findings :: proc(r: Project_Row, width: f32) {
+	t := ui.theme
 	if column(SPACE_3) {
 		index := 0
 		for wanted in domain.Severity {
@@ -143,8 +179,8 @@ project_screen :: proc() {
 						severity(wanted == .Error ? .Error : .Warning, presenters.severity_word(wanted))
 					}
 					if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom, childGap = pxu(SPACE_1)}}) {
-						body(finding.message)
-						label(finding.field, t.text_muted, SIZE_SMALL, .Mono)
+						body(break_long_words(finding.message, .Regular, pxu(SIZE_BODY), px(width - 184)))
+						label(break_long_words(finding.field, .Mono, pxu(SIZE_SMALL), px(width - 184)), t.text_muted, SIZE_SMALL, .Mono)
 					}
 					if button("project-finding-copy", "Copy", index = u32(index)) {
 						copy_text(finding.message)
@@ -155,7 +191,10 @@ project_screen :: proc() {
 		}
 	}
 
-	settings := r.settings
+}
+
+@(private = "file")
+project_settings_view :: proc(settings: domain.Project_Settings) {
 	rows := make([dynamic][]string, context.temp_allocator)
 	add :: proc(rows: ^[dynamic][]string, name, value: string) {
 		if value != "" {
@@ -164,24 +203,36 @@ project_screen :: proc() {
 	}
 	add(&rows, "ident", domain.full_ident(settings, context.temp_allocator))
 	add(&rows, "type", settings.type)
-	add(&rows, "file", r.path)
 	add(&rows, "startup", settings.startup_scene)
 	add(&rows, "parent", settings.parent_package)
 	add(&rows, "references", strings.join(settings.package_references, ", ", context.temp_allocator))
 	add(&rows, "summary", settings.summary)
 	if column(SPACE_2) {
-		heading("Project")
-		key_values(rows[:])
+		section_label("Project settings")
+		main_details(rows[:])
 	}
-	if row() {
-		if button("project-show", "Show in file manager") {
-			open_path(filepath.dir(r.path))
-		}
-		if button("project-copy", "Copy path") {
-			copy_text(r.path)
+}
+
+// Inspection tables share a label column. In particular a path, CLI flag or
+// launch option with no spaces must wrap rather than widen the whole page.
+main_details :: proc(rows: [][]string, label_width: f32 = 112) {
+	t := ui.theme
+	room := px(main_content_width() - label_width - SPACE_3 - 2 * SPACE_2)
+	if clay.UI()({
+		layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom},
+		border = {color = t.divider, width = {top = 1, bottom = 1, betweenChildren = 1}},
+	}) {
+		for pair in rows {
+			if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_2, SPACE_1), childGap = pxu(SPACE_3)}}) {
+				if clay.UI()({layout = {sizing = {fixed(label_width), fit()}}}) {
+					muted(break_long_words(pair[0], .Regular, pxu(SIZE_SMALL), px(label_width)), SIZE_SMALL)
+				}
+				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+					label(break_long_words(pair[1], .Mono, pxu(SIZE_SMALL), room), t.text, SIZE_SMALL, .Mono)
+				}
+			}
 		}
 	}
-	command_line("project-open-command", presenters.toolgun_command("project", "open", r.path))
 }
 
 @(private = "file")

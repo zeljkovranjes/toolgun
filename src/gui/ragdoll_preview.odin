@@ -35,6 +35,7 @@ Ragdoll_Draw :: struct {}
 // An image the preview draws into, and the window's texture of it.
 @(private = "file")
 Ragdoll_Canvas :: struct {
+	shown:   Studio_Key,
 	target:  raster.Target,
 	texture: ^sdl.Texture,
 	width:   int,
@@ -78,6 +79,7 @@ ragdoll_preview_release :: proc() {
 
 // Poses the model at the test pose and skins its mesh, when either changed.
 ragdoll_view_pose :: proc() {
+	canvases[0].shown = {}
 	s := &app.ragdoll
 	session := ragdoll_session()
 	if session == nil || !s.fitted {
@@ -127,6 +129,8 @@ ragdoll_draw :: proc(box: clay.BoundingBox) {
 	if s.fitted && .Joints in s.show {
 		draw_joints(view, rows, origin, scale)
 	}
+	studio_axes(box, rows)
+	studio_mesh_stats(box, len(view.triangles))
 }
 
 @(private = "file")
@@ -179,10 +183,17 @@ draw_model :: proc(view: ^Rig_View, rows: [3][3]f32, origin: [2]f32, scale: f32,
 	if !canvas_fit(c, box) {
 		return
 	}
+	key := studio_key(view, rows, origin, scale, box)
+	if c.shown == key {
+		destination := sdl.FRect{box.x, box.y, f32(c.width), f32(c.height)}
+		_ = sdl.RenderTexture(ui.renderer, c.texture, nil, &destination)
+		return
+	}
+	c.shown = key
 	pool_ready()
 	plain := ui.theme.mesh
 	default_tint := [4]f32{srgb_to_linear(plain.r / 255), srgb_to_linear(plain.g / 255), srgb_to_linear(plain.b / 255), 1}
-	light := linalg.normalize(LIGHT_DIRECTION)
+	c.target.wire = ui.wireframe ? 0.6 * ui.scale : 0
 	corner := [2]f32{box.x, box.y}
 	for p, i in view.positions {
 		screen, depth := project(rows, origin, scale, view.look, p)
@@ -193,12 +204,11 @@ draw_model :: proc(view: ^Rig_View, rows: [3][3]f32, origin: [2]f32, scale: f32,
 		if view.two_sided[i] && facing.z < 0 {
 			facing = -facing
 		}
-		shade := 0.38 + 0.62 * max(0, linalg.dot(facing, light))
 		tint := view.tints[i]
 		if tint.r < 0 {
 			tint = default_tint
 		}
-		view.lit[i] = {tint.r * shade, tint.g * shade, tint.b * shade, tint.a}
+		view.lit[i] = studio_light(facing, tint)
 	}
 	raster.draw(&raster_pool.pool, c.target, {
 		screen    = view.projected,

@@ -2,10 +2,12 @@ package tests
 
 import "core:math"
 import "core:mem/virtual"
+import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:testing"
 
+import "../src/adapters"
 import "../src/domain"
 import "../src/formats/dmx"
 import "../src/formats/fbx"
@@ -13,6 +15,9 @@ import "../src/formats/gltf"
 import "../src/formats/kv3"
 import "../src/formats/model"
 import "../src/formats/obj"
+import "../src/formats/texture"
+import "../src/formats/vmdl"
+import "../src/usecases"
 
 @(test)
 rig_export_override_requires_finite_deformation_errors_only :: proc(t: ^testing.T) {
@@ -251,16 +256,22 @@ rig_dmx_reads_back_in_inches :: proc(t: ^testing.T) {
 	character, rig := tube()
 	vmats := make(map[int]string)
 	vmats[1] = "humanoid_rigger/tube_materials/material_1_shirt_cloth.vmat"
-	data, error := domain.rig_export_dmx(character, rig, vmats)
+	data, doc, error := domain.rig_export_vmdl("tube.dmx", character, rig, vmats)
 	testing.expect_value(t, error, "")
 	scene, read_error := dmx.read(data)
 	testing.expect_value(t, read_error, "")
 	expect_bones(t, scene.skeleton, rig, 2.54, vmdl_name, "dmx")
 	expect_weights(t, scene, character, rig, 2.54, vmdl_name, "dmx")
-	text := string(data)
-	testing.expect(t, strings.contains(text, "materials/dev/gray_grid_8.vmat"), "the unmapped material gets the default")
-	testing.expect(t, strings.contains(text, "material_1_shirt_cloth.vmat"), "the mapped material keeps its vmat")
-	testing.expect(t, strings.contains(text, `"color$0"`), "vertex colours are written")
+	testing.expect(t, strings.contains(string(data), `"color$0"`), "vertex colours are written")
+	model_doc, doc_error := vmdl.read(doc, {})
+	testing.expect_value(t, doc_error, "")
+	if !testing.expect_value(t, len(scene.materials), 2) || !testing.expect_value(t, len(model_doc.material_remaps), 2) {
+		return
+	}
+	testing.expect_value(t, scene.materials[0].name, "skin")
+	testing.expect_value(t, scene.materials[1].name, "shirt cloth")
+	testing.expect_value(t, model_doc.material_remaps[0], vmdl.Material_Remap{"skin.vmat", "materials/default/white.vmat"})
+	testing.expect_value(t, model_doc.material_remaps[1], vmdl.Material_Remap{"shirt cloth.vmat", vmats[1]})
 }
 
 @(test)
@@ -303,7 +314,7 @@ rig_model_doc_writes_markup_and_parts :: proc(t: ^testing.T) {
 	defer virtual.arena_destroy(&arena)
 	context.allocator = virtual.arena_allocator(&arena)
 	character, rig := tube()
-	text, error := domain.rig_export_model_doc("humanoid_rigger\\tube.dmx", rig, character, true)
+	_, text, error := domain.rig_export_vmdl("humanoid_rigger\\tube.dmx", character, rig, nil)
 	testing.expect_value(t, error, "")
 	root, parse_error := kv3.parse(text)
 	testing.expect_value(t, parse_error, "")
@@ -311,11 +322,155 @@ rig_model_doc_writes_markup_and_parts :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(children), 3)
 	mesh := kv3.get_array(children[0], "children")[0]
 	testing.expect_value(t, kv3.get_string(mesh, "filename"), "humanoid_rigger/tube.dmx")
+	testing.expect_value(t, kv3.get_string(mesh, "name"), "body")
 	testing.expect_value(t, kv3.get(mesh, "import_scale").(i64), 1)
 	marks := kv3.get_array(children[1], "children")
 	testing.expect_value(t, kv3.get_string(marks[2], "target_bone"), "ns_head")
 	groups := kv3.get_array(children[2], "children")
 	testing.expect_value(t, kv3.get_bool(groups[0], "use_global_default"), false)
+}
+
+// Unassigned faces on two parts must not collapse into one global material.
+// ModelDoc's filter and the DMX DAG must agree even on duplicate mesh names.
+@(test)
+rig_unassigned_parts_remap_independently :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	character, rig := tube()
+	character.materials = nil
+	part := character.meshes[0]
+	part.name, part.triangle_materials = "Body.001", nil
+	character.meshes = {part, part}
+	rig.weights = {rig.weights[0], rig.weights[0]}
+	data, doc, error := domain.rig_export_vmdl("tube.dmx", character, rig, nil)
+	if !testing.expect_value(t, error, "") {
+		return
+	}
+	scene, read_error := dmx.read(data)
+	md, doc_error := vmdl.read(doc, {})
+	testing.expect_value(t, read_error, "")
+	testing.expect_value(t, doc_error, "")
+	if !testing.expect_value(t, len(scene.meshes), 2) || !testing.expect_value(t, len(md.meshes), 2) || !testing.expect_value(t, len(md.material_remaps), 2) {
+		return
+	}
+	for name, i in ([2]string{"Body.001", "Body.001_2"}) {
+		testing.expect_value(t, scene.meshes[i].name, name)
+		testing.expect_value(t, md.meshes[i].exceptions[0], name)
+		testing.expect_value(t, scene.materials[scene.meshes[i].parts[0].material].name, name)
+		testing.expect_value(t, md.material_remaps[i].from, strings.concatenate({strings.to_lower(name), ".vmat"}))
+		testing.expect_value(t, md.material_remaps[i].to, "materials/default/white.vmat")
+	}
+}
+
+// A level can drop entire materials and visit the rest in another order.
+@(test)
+lod_material_slots_follow_source_indices :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	mesh := model.Mesh {
+		name = "Body",
+		positions = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {1, 1, 0}},
+		indices = {0, 1, 2, 2, 1, 3},
+		parts = {{first = 0, count = 3, material = 2}, {first = 3, count = 3, material = 0}},
+	}
+	names, bare, remaps := domain.model_material_slots({mesh}, {{"Skin", "skin.vmat"}, {"Unused", ""}, {"Cloth.001", "blue.vmat"}})
+	testing.expect_value(t, mesh.parts[0].material, 2)
+	testing.expect_value(t, mesh.parts[1].material, 0)
+	testing.expect_value(t, len(remaps), 2)
+	level := mesh
+	level.parts = {{first = 0, count = 3, material = 0}, {first = 3, count = 3, material = 2}}
+	data := dmx.write_model({up_axis = .Z}, {level}, names, "lod1", .Binary, unassigned = bare)
+	scene, error := dmx.read(data)
+	if !testing.expect_value(t, error, "") || !testing.expect_value(t, len(scene.materials), 2) {
+		return
+	}
+	for part, i in scene.meshes[0].parts {
+		name := scene.materials[part.material].name
+		testing.expect_value(t, name, i == 0 ? "Skin" : "Cloth.001")
+		testing.expect_value(t, remaps[1 - i].from, strings.concatenate({strings.to_lower(name), ".vmat"}))
+		testing.expect_value(t, remaps[1 - i].to, i == 0 ? "skin.vmat" : "blue.vmat")
+	}
+}
+
+// An FBX with an embedded image next to a bare material. Replace only the
+// bare slot in the exported VMDL, as in ModelDoc, then reload the real files.
+@(test)
+fbx_material_remaps_survive_rig_and_retarget_export :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	s := adapters.os_services()
+	put_file(t, join(folder, "example.sbproj"), `{"Title":"Test","Type":"game","Ident":"test","Org":"local"}`)
+	assets := join(folder, "Assets")
+	character, rig := tube()
+	character.materials[0].name = "Bare Skin"
+	character.materials[1].color_texture = "cloth.png"
+	blue := texture.encode_png({width = 1, height = 1, pixels = {0, 0, 255, 255}})
+	character.embedded_textures = {{name = "cloth.png", data = blue}}
+	data, fbx_error := domain.rig_export_fbx(character, rig, character.materials)
+	if !testing.expect_value(t, fbx_error, "") {
+		return
+	}
+	input := join(folder, "example.fbx")
+	put_file(t, input, string(data))
+	imported, import_error := fbx.read_character(data, "example", input)
+	if !testing.expect_value(t, import_error, "") {
+		return
+	}
+	_, rig_error := usecases.rig_export(s, &imported, rig, {directory = assets, file_name = "rigged", formats = {.Vmdl}})
+	if !testing.expect_value(t, rig_error, "") {
+		return
+	}
+	_, export_error := usecases.retarget_export(s, input, join(assets, "converted.vmdl"), {})
+	if !testing.expect_value(t, export_error, "") {
+		return
+	}
+	put_file(t, join(assets, "custom.vmat"), vmdl.write_material({color = "custom.png", tint = 1}))
+	put_file(t, join(assets, "custom.png"), string(texture.encode_png({width = 1, height = 1, pixels = {255, 0, 0, 255}})))
+	for file in ([2]string{"rigged.vmdl", "converted.vmdl"}) {
+		path := join(assets, file)
+		text := read_text(path)
+		doc, doc_error := vmdl.read(text, {})
+		testing.expect_value(t, doc_error, "")
+		if !testing.expect_value(t, len(doc.material_remaps), 2) {
+			continue
+		}
+		testing.expect_value(t, doc.material_remaps[0], vmdl.Material_Remap{"bare skin.vmat", "materials/default/white.vmat"})
+		testing.expect_value(t, doc.material_remaps[1].from, "shirt cloth.vmat")
+		before, before_error := usecases.retarget_open(s, path)
+		testing.expect_value(t, before_error, "")
+		if !testing.expect_value(t, len(before.materials), 2) {
+			continue
+		}
+		testing.expect_value(t, before.materials[0].texture, -1)
+		testing.expect_value(t, before.materials[0].base_color, [4]f32{1, 1, 1, 1})
+		edited, _ := strings.replace(text, "materials/default/white.vmat", "custom.vmat", 1)
+		put_file(t, path, edited)
+		back, back_error := usecases.retarget_open(s, path)
+		testing.expect_value(t, back_error, "")
+		if !testing.expect_value(t, len(back.meshes), 1) || !testing.expect_value(t, len(back.meshes[0].parts), 2) {
+			continue
+		}
+		testing.expect_value(t, back.meshes[0].name, "body")
+		for part, i in back.meshes[0].parts {
+			index := back.materials[part.material].texture
+			if !testing.expectf(t, index >= 0 && index < len(back.images), "%s: missing texture for part %d", file, i) {
+				continue
+			}
+			pixels := back.images[index].pixels
+			if testing.expect(t, len(pixels) >= 4) {
+				testing.expect_value(t, pixels[0], i == 0 ? u8(255) : u8(0))
+				testing.expect_value(t, pixels[2], i == 1 ? u8(255) : u8(0))
+			}
+		}
+	}
 }
 
 // The reference's rig categories replace the generated ones; a fitted rig
@@ -350,7 +505,7 @@ rig_reference_settings_apply_to_the_model_doc :: proc(t: ^testing.T) {
 	character, rig := tube()
 	rig.profile.reference = new(domain.Rig_Reference_Armature)
 	rig.profile.reference^ = {model_doc = settings, model_scale = scale, bones = rig.bones}
-	stock, error := domain.rig_export_model_doc("t.dmx", rig, character, false)
+	_, stock, error := domain.rig_export_vmdl("t.dmx", character, rig, nil)
 	testing.expect_value(t, error, "")
 	testing.expect(t, strings.contains(stock, `anim_graph_name = "x.vanmgrph"`), "the stock bind keeps the graph")
 	testing.expect(t, strings.contains(stock, `name = "idle"`), "the stock bind keeps the clips")

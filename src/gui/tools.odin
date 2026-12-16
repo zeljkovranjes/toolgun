@@ -1,48 +1,63 @@
 package main
 
+import "core:strings"
 import sdl "vendor:sdl3"
 
 import "../presenters"
 import clay "../vendor/clay"
 
-// The Tools screen: every tool with what it does, whether it is on, and a way
-// to open it. A tool that is on also opens from the sidebar.
+@(private = "file")
+tool_search: Field
+
 tools_screen :: proc() {
 	t := ui.theme
 	enabled := presenters.tools_enabled(app.gui)
-	title("Tools")
-	muted("Turn on the tools you use; they open from the sidebar too. Each opens in a window of its own.")
+	if row() {
+		title("Tools")
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+		field("find-tool", &tool_search, "Search tools", width = 208)
+	}
+	query := strings.to_lower(strings.trim_space(field_text(&tool_search)), context.temp_allocator)
+	found := false
 
 	list_id := clay.ID("tools-list")
-	if clay.UI(list_id)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}, border = list_frame(false), cornerRadius = clay.CornerRadiusAll(px(CORNER))}) {
+	if clay.UI(list_id)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}, border = list_frame(false)}) {
 		if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_1), childGap = pxu(SPACE_3)}, backgroundColor = t.surface}) {
-			column_head("On", 28)
+			column_head("Pin", 28)
 			column_head("Tool", 0)
 		}
 		for info, tool in presenters.TOOLS {
+			if query != "" && !strings.contains(strings.to_lower(info.name, context.temp_allocator), query) && !strings.contains(strings.to_lower(info.summary, context.temp_allocator), query) {
+				continue
+			}
+			found = true
 			index := u32(tool)
 			on := tool in enabled
 			if clay.UI(clay.ID("tool-row", index))({
-				layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_3), childGap = pxu(SPACE_3), childAlignment = {y = .Center}},
-				border = {color = t.border, width = {top = 1}},
+				layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_1), childGap = pxu(SPACE_3), childAlignment = {y = .Center}},
+				border = {color = t.divider, width = {top = 1}},
 			}) {
 				if clay.UI()({layout = {sizing = {fixed(28), fit()}}}) {
 					if checkbox("tool-on", &on, index = index) {
 						tools_set(tool, on)
 					}
 				}
-				if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
-					label(info.name, on ? t.text : t.text_muted, font = .Semibold, wrap = .None)
-					muted(info.summary)
-				}
-				if tool_is_open(tool) {
-					severity(.Success, "Open")
+				if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2), childAlignment = {y = .Center}}}) {
+					if clay.UI()({layout = {sizing = {fixed(144), fit()}}}) {
+						label(info.name, t.text, font = .Semibold)
+					}
+					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+						muted(info.summary, SIZE_SMALL)
+					}
 				}
 				if button("tool-open", tool_is_open(tool) ? "Show" : "Open", index = index) {
 					tool_open(tool)
 				}
 			}
 		}
+	}
+	if !found {
+		muted("No matching tools.")
 	}
 }
 
@@ -61,16 +76,13 @@ tools_sidebar :: proc() {
 			tool_open(tool)
 		}
 		decl := list_row(id, false)
-		decl.layout.padding.left = pxu(SPACE_6)
-		decl.cornerRadius = clay.CornerRadiusAll(px(CORNER))
-		if focused {
-			decl.border = {color = ui.theme.focus, width = clay.BorderOutside(pxu(FOCUS_RING))}
-		}
+		decl.layout.padding.left = pxu(SPACE_2)
+		decl.border = action_focus(focused)
 		if clay.UI(id)(decl) {
-			label(info.name, ui.theme.text_muted, wrap = .None)
+			label(info.name, tool_is_open(tool) ? ui.theme.text : ui.theme.text_muted, wrap = .None)
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 			if tool_is_open(tool) {
-				glyph(.Success, SIZE_SMALL)
+				rail_icon(.Window, ui.theme.accent_text, 14)
 			}
 		}
 	}
@@ -82,36 +94,33 @@ tools_set :: proc(tool: presenters.Tool, on: bool) {
 	ui.again = true
 }
 
+TOOL_WINDOW := [presenters.Tool]Window {
+	.Retargeter = .Retarget,
+	.Rigger = .Rigger,
+	.Arm_Retargeter = .Arm,
+	.Weapon_Importer = .Weapon,
+	.Ragdoll = .Ragdoll,
+	.Lod = .Lod,
+	.Material = .Material,
+	.Unity_Importer = .Unity,
+	.Unreal_Importer = .Unreal,
+	.Godot_Importer = .Godot,
+	.Asset_Check = .Asset_Check,
+	.Shader_Quality = .Shader,
+	.Face_Shapes = .Face,
+}
+
 tool_is_open :: proc(tool: presenters.Tool) -> bool {
-	switch tool {
-	case .Retargeter:
-		return windows[.Retarget].window != nil
-	case .Rigger:
-		return windows[.Rigger].window != nil
-	case .Arm_Retargeter:
-		return windows[.Arm].window != nil
-	case .Weapon_Importer:
-		return windows[.Weapon].window != nil
-	case .Ragdoll:
-		return windows[.Ragdoll].window != nil
-	case .Lod:
-		return windows[.Lod].window != nil
-	case .Material:
-		return windows[.Material].window != nil
-	case .Unity_Importer:
-		return windows[.Unity].window != nil
-	case .Unreal_Importer:
-		return windows[.Unreal].window != nil
-	case .Godot_Importer:
-		return windows[.Godot].window != nil
-	case .Asset_Check:
-		return windows[.Asset_Check].window != nil
-	case .Shader_Quality:
-		return windows[.Shader].window != nil
-	case .Face_Shapes:
-		return windows[.Face].window != nil
+	return windows[TOOL_WINDOW[tool]].window != nil
+}
+
+window_tool :: proc(kind: Window) -> presenters.Tool {
+	for window, tool in TOOL_WINDOW {
+		if window == kind {
+			return tool
+		}
 	}
-	return false
+	unreachable()
 }
 
 // Opens a tool's window, or brings it to the front when it is open.

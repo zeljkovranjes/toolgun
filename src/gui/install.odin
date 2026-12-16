@@ -19,6 +19,9 @@ Install_State :: struct {
 	branches_job:    ^Job,
 	branches_path:   string,
 	branch_selected: int,
+	reveal_branch:   bool,
+	hide_branches:   bool,
+	show_paths:      bool,
 	// What the last "Use this install" or "Choose folder…" came to.
 	message:         string,
 	failed:          bool,
@@ -119,6 +122,7 @@ install_poll :: proc() {
 		job_drop(&s.branches_shown)
 		s.branches_shown, s.branches_job = s.branches_job, nil
 		s.branch_selected = 0
+		s.reveal_branch = true
 		if s.branches_shown.ok {
 			for b, i in s.branches_shown.branch_report.branches {
 				if b.current {
@@ -133,9 +137,23 @@ install_poll :: proc() {
 		job := s.using_job
 		if job.ok {
 			app.engine = keep_engine(job.installed)
-			s.message = fmt.aprintf("toolgun uses %s from now on, here and in the CLI. Saved in %s/settings.json.", job.installed.path, app.services.env.config_directory(context.temp_allocator), allocator = ui.ctx.allocator)
+			s.message = fmt.aprintf("Saved for toolgun and the CLI in %s/settings.json.", app.services.env.config_directory(context.temp_allocator), allocator = ui.ctx.allocator)
 			s.failed = false
 			s.again = false
+			// A folder chosen outside the lookup must replace the old details
+			// and branch target, including on the first install.
+			found := false
+			if s.shown != nil {
+				for install, i in s.shown.lookup.installs {
+					if install.path == job.installed.path {
+						s.selected, found = i, true
+						break
+					}
+				}
+			}
+			if !found {
+				install_refresh()
+			}
 		} else {
 			s.message = fmt.aprintf("%s", job.error, allocator = ui.ctx.allocator)
 			s.failed = true
@@ -147,52 +165,29 @@ install_poll :: proc() {
 
 install_screen :: proc() {
 	s := &app.install
-	t := ui.theme
 	installs: []domain.Engine
 	looked: []domain.Engine_Candidate
 	if s.shown != nil {
 		installs, looked = s.shown.lookup.installs, s.shown.lookup.looked
 	}
-	has_selected := s.selected < len(installs)
-	selected: domain.Engine
-	if has_selected {
-		selected = installs[s.selected]
-	}
-
+	empty := s.shown != nil && len(installs) == 0
+	searching := s.lookup != nil
 	if row() {
 		title("Install")
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		selected_in_use := false
-		if engine, ok := app.engine.?; ok && has_selected {
-			selected_in_use = engine.path == selected.path
-		}
-		if button("install-use", "Use this install", .Primary, has_selected && !selected_in_use && s.using_job == nil) {
-			install_use_folder(selected.path)
-		}
-		if button("install-choose", "Choose folder…") {
+		if button(empty ? "install-empty-choose" : "install-choose", "Choose folder…", enabled = s.using_job == nil) {
 			dialog_open_folder(.Install_Folder)
 		}
-		if button("install-again", "Look again", enabled = s.lookup == nil || job_done(s.lookup)) {
+		if button(empty ? "install-empty-search" : "install-again", empty ? "Search drives" : "Look again", enabled = !searching) {
 			install_look_again()
-		}
-		// Every install can be updated from here, whatever upstream says.
-		if button("install-update", "Update…", enabled = len(installs) > 0) {
-			update_open()
-		}
-		editor_syncable := has_selected && !(s.branches_shown != nil && s.branches_shown.ok && s.branches_shown.branch_report.target.engine.path == selected.path && s.branches_shown.branch_report.target.kind == .Copy)
-		if button("install-editor-sync", "Update sbox-editor", enabled = editor_syncable) {
-			update_open_editor(selected.path)
-		}
-		if button("install-fix", "Fix my setup…", enabled = app.engine != nil) {
-			setup_open(.Fix)
 		}
 	}
 	switch {
-	case s.lookup != nil && !job_done(s.lookup) && job_slow(s.lookup, 200):
+	case job_slow(s.lookup, 200):
 		if row() {
 			n := job_progress(s.lookup)
 			if n > 0 {
-				muted(fmt.tprintf("Searching for s&box: %d folders listed, at most %d", n, domain.SEARCH_LIMIT))
+				muted(fmt.tprintf("Searching for s&box: %d of %d folders", n, domain.SEARCH_LIMIT))
 			} else {
 				muted("Looking for s&box…")
 			}
@@ -203,120 +198,88 @@ install_screen :: proc() {
 	case len(installs) > 1 && s.again:
 		if banner(.Warning) {
 			glyph(.Warning)
-			body(fmt.tprintf("toolgun found %d s&box installs. Select one and use it; the choice is saved for later runs.", len(installs)))
+			body(fmt.tprintf("Found %d installs. Select one to save it for later runs.", len(installs)))
 		}
-	case len(installs) > 0:
-		muted(fmt.tprintf("toolgun found %s. The one in use is saved for later runs.", presenters.plural(len(installs), "s&box install", "s&box installs")))
 	}
 	if s.message != "" {
 		if banner(s.failed ? .Error : .Success) {
 			glyph(s.failed ? .Error : .Success)
-			body(s.message)
-		}
-	}
-	command_line("install-command", presenters.toolgun_command("engine", "--choose"))
-
-	if s.shown != nil && len(installs) == 0 {
-		setup_card("install-setup")
-		if column(SPACE_2) {
-			body("Already installed somewhere? Choose the folder holding sbox or sbox.exe, or search the drives.")
-			if row() {
-				if button("install-empty-choose", "Choose folder…") {
-					dialog_open_folder(.Install_Folder)
-				}
-				if button("install-empty-search", "Search drives") {
-					install_look_again()
-				}
-			}
+			banner_body("install-result", s.message)
 		}
 	}
 
+	if empty {
+		setup_offer("install-setup")
+		muted("Already installed? Choose the folder containing sbox or sbox.exe.", SIZE_SMALL)
+	}
 	if len(installs) > 0 {
-		list_id := clay.ID("install-list")
-		focused, _ := list_keys(list_id, &s.selected, len(installs))
-		if clay.UI(list_id)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}, border = list_frame(focused), cornerRadius = clay.CornerRadiusAll(px(CORNER))}) {
-			if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_1), childGap = pxu(SPACE_3)}, backgroundColor = t.surface}) {
-				column_head("Path", 0)
-				column_head("Found through", 150)
-				column_head("Version", 120)
+		if column(SPACE_2) {
+			install_list(installs)
+			selected := installs[s.selected]
+			engine, ok := app.engine.?
+			in_use := ok && engine.path == selected.path
+			if row() {
+				if button("install-use", "Use this install", .Primary, !in_use && s.using_job == nil && !searching) {
+					install_use_folder(selected.path)
+				}
+				if button("install-show", "Show in file manager") {
+					open_path(selected.path)
+				}
+				if button("install-copy", "Copy path") {
+					copy_text(selected.path)
+				}
 			}
-			for install, i in installs {
-				id := clay.ID("install-row", u32(i))
-				if clicked(id) {
-					s.selected = i
-					focus_on(list_id)
+			command_line("install-command", presenters.toolgun_command("engine", "--choose"))
+		}
+		selected := installs[s.selected]
+		if s.branches_path != selected.path {
+			install_branches_refresh(selected)
+		}
+		has_report := s.branches_shown != nil && s.branches_shown.ok && s.branches_shown.branch_report.target.engine.path == selected.path
+		report := has_report ? s.branches_shown.branch_report : usecases.Branch_Report{}
+		if column(SPACE_2) {
+			if row() {
+				section_label("Updates")
+				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+				if button("install-fix", "Fix active setup…", enabled = app.engine != nil) {
+					setup_open(.Fix)
 				}
-				if clay.UI(id)(list_row(id, i == s.selected, .TopToBottom)) {
-					if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_3)}}) {
-						if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-							mono(install.path)
-						}
-						if clay.UI()({layout = {sizing = {fixed(150), fit()}}}) {
-							body(domain.engine_source_name(install.source))
-						}
-						if clay.UI()({layout = {sizing = {fixed(120), fit()}}}) {
-							mono(presenters.version_text(install))
-						}
-					}
-					if engine, ok := app.engine.?; ok && engine.path == install.path {
-						severity(.Success, "In use")
-					}
+				if button("install-update", "Update…", .Primary) {
+					update_open()
 				}
+			}
+			if has_report {
+				install_editor_status(report)
 			}
 		}
-
-		if has_selected {
-			if s.branches_path != selected.path {
-				install_branches_refresh(selected)
+		install_branches_section(selected, has_report, report)
+		if column(SPACE_2) {
+			closed := !s.show_paths
+			if disclosure("install-paths", "Executable paths", &closed) {
+				main_details({
+					{"executable", presenters.executable_text(selected)},
+					{"sbox-cli", domain.engine_cli_path(selected, context.temp_allocator)},
+				})
 			}
-			has_report := s.branches_shown != nil && s.branches_shown.ok && s.branches_shown.branch_report.target.engine.path == selected.path
-			report := has_report ? s.branches_shown.branch_report : usecases.Branch_Report{}
-
-			if column(SPACE_2) {
-				mono(selected.path)
-				detail_rows := make([dynamic][]string, 0, 4, context.temp_allocator)
-				append(&detail_rows, presenters.row("executable", presenters.executable_text(selected)))
-				append(&detail_rows, presenters.row("sbox-cli", domain.engine_cli_path(selected, context.temp_allocator)))
-				if has_report {
-					branch_text := report.current != "" ? report.current : (report.target.kind == .Copy ? "(none)" : "(detached)")
-					if report.target.kind == .Steam && report.target.app.build_id != "" {
-						branch_text = fmt.tprintf("%s (build %s)", branch_text, report.target.app.build_id)
-					} else if report.target.kind == .Git && report.target.checkout.commit != "" {
-						branch_text = fmt.tprintf("%s (%s)", branch_text, presenters.short_commit(report.target.checkout.commit))
-					}
-					append(&detail_rows, presenters.row("branch", branch_text))
-					append(&detail_rows, presenters.row("sbox-editor", fmt.tprintf("%s: %s", presenters.editor_sync_label(report.editor_sync.state), report.editor_sync.summary)))
-				}
-				key_values(detail_rows[:])
-				if row() {
-					if button("install-show", "Show in file manager") {
-						open_path(selected.path)
-					}
-					if button("install-copy", "Copy path") {
-						copy_text(selected.path)
-					}
-				}
-			}
-
-			install_branches_section(selected, has_report, report)
+			s.show_paths = !closed
 		}
+	} else {
+		command_line("install-command", presenters.toolgun_command("engine", "--choose"))
 	}
-
+	hook_section()
 	if len(looked) > 0 {
 		if column(SPACE_2) {
-			heading(fmt.tprintf("Passed over (%d)", len(looked)))
+			section_label(fmt.tprintf("Passed over (%d)", len(looked)))
 			rows := make([dynamic][]string, context.temp_allocator)
 			for candidate in looked {
 				append(&rows, presenters.row(domain.engine_source_name(candidate.source), fmt.tprintf("%s  %s", candidate.path, candidate.problem)))
 			}
-			key_values(rows[:], label_width = 200)
+			main_details(rows[:], label_width = 136)
 		}
 	}
 
-	if link("install-looks", s.show_looks ? "Hide where toolgun looks" : "Where toolgun looks") {
-		s.show_looks = !s.show_looks
-	}
-	if s.show_looks {
+	closed := !s.show_looks
+	if disclosure("install-looks", "Where toolgun looks", &closed) {
 		key_values({
 			{"1", "--engine DIR, alone, never saved"},
 			{"2", "The install chosen before, while it is still one"},
@@ -324,118 +287,214 @@ install_screen :: proc() {
 			{"4", "s&box in every Steam library"},
 			{"5", "The folder of a running sbox, sbox-dev or sbox-server"},
 			{"6", "Only when those find nothing: a search of the drives and home folder"},
-		}, mono_values = false)
+		}, mono_values = false, label_width = 20)
 	}
-	hook_section()
+	s.show_looks = !closed
 }
+
+@(private = "file")
+install_list :: proc(installs: []domain.Engine) {
+	s := &app.install
+	t := ui.theme
+	width := main_content_width()
+	wide := width >= 600
+	list_id := clay.ID("install-list")
+	focused, changed := list_keys(list_id, &s.selected, len(installs))
+	if changed {
+		main_reveal_row(clay.ID("content"), clay.ID("install-row", u32(s.selected)))
+	}
+	if clay.UI(list_id)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}, border = list_frame(focused)}) {
+		if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_1), childGap = pxu(SPACE_3)}, backgroundColor = t.surface}) {
+			column_head("Path", 0)
+			if wide {
+				column_head("Found through", 136)
+				column_head("Version", 104)
+			}
+			column_head("Status", 72)
+		}
+		for install, i in installs {
+			id := clay.ID("install-row", u32(i))
+			if clicked(id) {
+				s.selected = i
+				focus_on(list_id)
+			}
+			if clay.UI(id)(list_row(id, i == s.selected)) {
+				source := domain.engine_source_name(install.source)
+				version := presenters.version_text(install)
+				if column(SPACE_1) {
+					room := wide ? width - 376 : width - 112
+					label(break_long_words(install.path, .Mono, pxu(SIZE_SMALL), px(room)), t.text, SIZE_SMALL, .Mono)
+					if !wide {
+						muted(fmt.tprintf("%s, %s", source, version), SIZE_SMALL)
+					}
+				}
+				if wide {
+					if clay.UI()({layout = {sizing = {fixed(136), fit()}}}) {
+						muted(break_long_words(source, .Regular, pxu(SIZE_SMALL), px(136)), SIZE_SMALL)
+					}
+					if clay.UI()({layout = {sizing = {fixed(104), fit()}}}) {
+						label(break_long_words(version, .Mono, pxu(SIZE_SMALL), px(104)), t.text, SIZE_SMALL, .Mono)
+					}
+				}
+				if clay.UI()({layout = {sizing = {fixed(72), fit()}}}) {
+					if engine, ok := app.engine.?; ok && engine.path == install.path {
+						severity(.Success, "In use", SIZE_SMALL)
+					}
+				}
+			}
+		}
+	}
+}
+
+@(private = "file")
+install_editor_status :: proc(report: usecases.Branch_Report) {
+	g := Glyph.Info
+	switch report.editor_sync.state {
+	case .Up_To_Date, .Bundled_Only:
+		g = .Success
+	case .Behind, .Branch_Mismatch:
+		g = .Warning
+	case .Missing:
+		g = .Error
+	case .Unknown:
+		g = .Info
+	}
+	if row() {
+		heading("sbox-editor")
+		severity(g, presenters.editor_sync_label(report.editor_sync.state), SIZE_SMALL)
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+		if button("install-editor-sync", "Update sbox-editor…", enabled = report.target.kind != .Copy) {
+			update_open_editor(report.target.engine.path)
+		}
+	}
+	if report.editor_sync.summary != "" {
+		muted(break_long_words(report.editor_sync.summary, .Regular, pxu(SIZE_SMALL), px(main_content_width())), SIZE_SMALL)
+	}
+}
+
 @(private = "file")
 install_branches_section :: proc(selected: domain.Engine, has_report: bool, report: usecases.Branch_Report) {
 	s := &app.install
 	t := ui.theme
 	busy := s.branches_job != nil && !job_done(s.branches_job)
 
+	if !disclosure("install-branches", "Branches", &s.hide_branches) {
+		return
+	}
+	width := main_content_width()
 	if column(SPACE_2) {
 		if row() {
-			heading("Branches")
-			if has_report {
-				g: Glyph = .Info
-				switch report.editor_sync.state {
-				case .Up_To_Date, .Bundled_Only:
-					g = .Success
-				case .Behind, .Branch_Mismatch:
-					g = .Warning
-				case .Missing:
-					g = .Error
-				case .Unknown:
-					g = .Info
+			if column(SPACE_1) {
+				if has_report {
+					current := report.current != "" ? report.current : (report.target.kind == .Copy ? "(none)" : "(detached)")
+					if report.target.kind == .Steam && report.target.app.build_id != "" {
+						current = fmt.tprintf("%s (build %s)", current, report.target.app.build_id)
+					} else if report.target.kind == .Git && report.target.checkout.commit != "" {
+						current = fmt.tprintf("%s (%s)", current, presenters.short_commit(report.target.checkout.commit))
+					}
+					label(break_long_words(fmt.tprintf("Current: %s", current), .Mono, pxu(SIZE_SMALL), px(width - 120)), t.text, SIZE_SMALL, .Mono)
+				} else if busy {
+					muted("Reading branches…")
+				} else {
+					muted("Could not read branches for this install.")
 				}
-				severity(g, presenters.editor_sync_label(report.editor_sync.state), SIZE_SMALL)
 			}
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			can_switch := has_report && report.target.kind != .Copy && s.branch_selected < len(report.branches)
-			selected_branch: domain.Branch
-			if can_switch {
-				selected_branch = report.branches[s.branch_selected]
-			}
-			switch_enabled := can_switch && !selected_branch.current
-			if button("install-switch-branch", "Switch branch…", switch_enabled ? .Primary : .Normal, switch_enabled) {
-				update_open_branch(selected.path, selected_branch.name)
-			}
-			if button("install-branches-refresh", "Refresh", enabled = !busy) {
+			if button("install-branches-refresh", busy ? "Refreshing…" : "Refresh", enabled = !busy) {
 				install_branches_refresh(selected, fetch = true)
 			}
 		}
-
 		if !has_report {
-			muted("Reading branches…", SIZE_SMALL)
 			return
 		}
-		if report.target.kind == .Copy {
-			muted(report.note != "" ? report.note : "Copied installs cannot switch branches.", SIZE_SMALL)
-			return
+		if report.note != "" {
+			muted(break_long_words(report.note, .Regular, pxu(SIZE_SMALL), px(width)), SIZE_SMALL)
 		}
-		if len(report.branches) == 0 {
-			muted("No branches found for this install.", SIZE_SMALL)
+		if report.target.kind == .Copy || len(report.branches) == 0 {
+			if report.note == "" {
+				muted(report.target.kind == .Copy ? "Copied installs cannot switch branches." : "No branches found for this install.", SIZE_SMALL)
+			}
 			return
 		}
 
-		if s.branch_selected >= len(report.branches) {
-			s.branch_selected = 0
-		}
 		list_id := clay.ID("branch-list")
-		focused, _ := list_keys(list_id, &s.branch_selected, len(report.branches))
-		if clay.UI(list_id)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}, border = list_frame(focused), cornerRadius = clay.CornerRadiusAll(px(CORNER))}) {
+		focused, changed := list_keys(list_id, &s.branch_selected, len(report.branches))
+		if changed || s.reveal_branch {
+			if data := clay.GetElementData(list_id); data.found {
+				main_reveal_row(list_id, clay.ID("branch-row", u32(s.branch_selected)))
+				s.reveal_branch = false
+			} else {
+				ui.again = true
+			}
+		}
+		name_width := min(f32(272), width * 0.36)
+		if column(0) {
 			if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_1), childGap = pxu(SPACE_3)}, backgroundColor = t.surface}) {
-				column_head("Branch", 240)
-				column_head(report.target.kind == .Git ? "Commit" : "Build", 104)
+				column_head("Branch", name_width)
+				column_head(report.target.kind == .Git ? "Commit" : "Build", 84)
 				column_head("Description", 0)
 			}
-			for b, i in report.branches {
-				id := clay.ID("branch-row", u32(i))
-				if clicked(id) {
-					s.branch_selected = i
-					focus_on(list_id)
-				}
-				if clay.UI(id)(list_row(id, i == s.branch_selected, .TopToBottom)) {
-					if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_3), childAlignment = {y = .Center}}}) {
-						name_shown := elide(b.name, .Mono, pxu(SIZE_BODY), px(236))
-						if clay.UI()({layout = {sizing = {fixed(240), fit()}}, clip = {horizontal = true}}) {
-							label(name_shown, t.text, SIZE_BODY, .Mono, .None)
+			if clay.UI(list_id)({
+				layout = {sizing = {grow(), clay.SizingFit({max = px(192)})}, layoutDirection = .TopToBottom},
+				border = list_frame(focused),
+				clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+			}) {
+				for b, i in report.branches {
+					id := clay.ID("branch-row", u32(i))
+					if clicked(id) {
+						s.branch_selected = i
+						focus_on(list_id)
+					}
+					if clay.UI(id)(list_row(id, i == s.branch_selected)) {
+						if clay.UI()({layout = {sizing = {fixed(name_width), fit()}, childGap = pxu(SPACE_1), childAlignment = {y = .Center}}}) {
+							room := px(name_width)
+							if b.current {
+								glyph(.Success, SIZE_SMALL)
+								room -= px(SIZE_SMALL + SPACE_1)
+							}
+							shown := elide(b.name, .Mono, pxu(SIZE_SMALL), room)
+							label(shown, t.text, SIZE_SMALL, .Mono, .None)
+							if hovered(id) && shown != b.name {
+								tooltip(b.name)
+							}
 						}
-						if name_shown != b.name && hovered(id) {
-							tooltip(b.name)
+						if clay.UI()({layout = {sizing = {fixed(84), fit()}}}) {
+							label(b.build_id != "" ? elide(b.build_id, .Mono, pxu(SIZE_SMALL), px(84)) : "-", t.text_muted, SIZE_SMALL, .Mono, .None)
 						}
-						if clay.UI()({layout = {sizing = {fixed(104), fit()}}}) {
-							label(b.build_id != "" ? b.build_id : "-", t.text_muted, SIZE_BODY, .Mono, .None)
-						}
-						if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+						if column(SPACE_1) {
 							desc := b.description
 							if desc == "" && b.time_updated > 0 {
 								desc = presenters.format_unix(b.time_updated)
 							} else if report.target.kind == .Git && !b.local {
 								desc = desc != "" ? fmt.tprintf("%s (origin)", desc) : "(origin)"
 							}
-							muted(desc, SIZE_SMALL)
+							if desc != "" {
+								muted(break_long_words(desc, .Regular, pxu(SIZE_SMALL), px(width - name_width - 136)), SIZE_SMALL)
+							}
+							if b.password_required {
+								label("Password required", t.warning, SIZE_SMALL)
+							}
 						}
-					}
-					if b.current {
-						severity(.Success, "Current", SIZE_SMALL)
-					} else if b.password_required {
-						severity(.Warning, "Password required", SIZE_SMALL)
 					}
 				}
 			}
 		}
-		if report.note != "" {
-			muted(report.note, SIZE_SMALL)
+		chosen := report.branches[s.branch_selected]
+		if row() {
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+				label(break_long_words(chosen.name, .Mono, pxu(SIZE_BODY), px(width - 152)), t.text, SIZE_BODY, .Mono)
+			}
+			if chosen.current {
+				severity(.Success, "Current", SIZE_SMALL)
+			} else if button("install-switch-branch", "Switch branch…", .Primary, !busy) {
+				update_open_branch(selected.path, chosen.name)
+			}
 		}
-		chosen_b := report.branches[s.branch_selected]
-		if chosen_b.current {
-			command_line("branch-command", presenters.toolgun_command("branch"))
+		if chosen.current {
+			command_line("branch-command", presenters.toolgun_command("branch", "--engine", selected.path))
 		} else if report.target.kind == .Steam && report.steam_running {
-			command_line("branch-command", presenters.toolgun_command("branch", chosen_b.name, "--restart-steam"))
+			command_line("branch-command", presenters.toolgun_command("branch", chosen.name, "--engine", selected.path, "--restart-steam"))
 		} else {
-			command_line("branch-command", presenters.toolgun_command("branch", chosen_b.name))
+			command_line("branch-command", presenters.toolgun_command("branch", chosen.name, "--engine", selected.path))
 		}
 	}
 }

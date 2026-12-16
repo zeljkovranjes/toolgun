@@ -22,6 +22,8 @@ Face_Draw :: struct {
 
 @(private = "file")
 Face_Canvas :: struct {
+	shown:   Studio_Key,
+	tris:    int,
 	target:  raster.Target,
 	texture: ^sdl.Texture,
 	width:   int,
@@ -35,6 +37,7 @@ preview: struct {
 	// The head each view was built from, and the fit its pose is from.
 	built:    [2]^Job,
 	posed:    [2]^Job,
+	valid:    [2]bool,
 	stale:    bool,
 	canvases: [2]Face_Canvas,
 	// Per view vertex, the head's welded skin point it is (-1: none), for
@@ -46,13 +49,17 @@ preview: struct {
 	drawn:    [2]bool,
 }
 
+face_preview_invalidate :: proc(side: int) {
+	preview.canvases[side].shown = {}
+}
+
 face_preview_reset :: proc() {
 	preview.stale = true
 }
 
 // The sliders changed: both heads are posed again on the next draw.
 face_preview_pose :: proc() {
-	preview.posed = {}
+	preview.valid = {}
 	windows[.Face].again = true
 }
 
@@ -74,7 +81,7 @@ face_view_build :: proc(side: int, file: ^usecases.Face_File) {
 	view_build(view, &preview.sources[side])
 	view_frame(view, &preview.sources[side], {})
 	preview.built[side] = s.opened[side]
-	preview.posed[side] = nil
+	preview.valid[side] = false
 	preview.skin[side] = nil
 }
 
@@ -180,11 +187,13 @@ face_draw :: proc(box: clay.BoundingBox, d: Face_Draw) {
 	}
 	if preview.stale {
 		preview.stale = false
-		preview.posed = {}
+		preview.valid = {}
 		preview.skin = {}
 	}
-	if preview.posed[side] != s.ran || preview.posed[side] == nil {
+	if preview.posed[side] != s.ran || !preview.valid[side] {
 		face_view_pose(side, file)
+		preview.valid[side] = true
+		preview.canvases[side].shown = {}
 	}
 	if preview.skin[side] == nil {
 		face_view_skin(side)
@@ -220,6 +229,8 @@ face_draw :: proc(box: clay.BoundingBox, d: Face_Draw) {
 	view.look = center
 	face_draw_mesh(side, view, rows, origin, scale, box)
 	face_draw_markers(side, rows, origin, scale, center)
+	studio_axes(box, rows)
+	studio_mesh_stats(box, preview.canvases[side].tris)
 	preview.drawn[side] = true
 }
 
@@ -257,13 +268,20 @@ face_draw_mesh :: proc(side: int, view: ^Rig_View, rows: [3][3]f32, origin: [2]f
 	if !face_canvas_fit(c, box) {
 		return
 	}
+	key := studio_key(view, rows, origin, scale, box)
+	if key == c.shown {
+		destination := sdl.FRect{box.x, box.y, f32(c.width), f32(c.height)}
+		_ = sdl.RenderTexture(ui.renderer, c.texture, nil, &destination)
+		return
+	}
+	c.shown = key
 	if !raster_pool.started {
 		raster.pool_init(&raster_pool.pool)
 		raster_pool.started = true
 	}
 	plain := ui.theme.mesh
 	default_tint := [4]f32{srgb_to_linear(plain.r / 255), srgb_to_linear(plain.g / 255), srgb_to_linear(plain.b / 255), 1}
-	light := linalg.normalize(LIGHT_DIRECTION)
+	c.target.wire = ui.wireframe ? 0.6 * ui.scale : 0
 	corner := [2]f32{box.x, box.y}
 	for p, i in view.positions {
 		screen, depth := project(rows, origin, scale, view.look, p)
@@ -274,14 +292,14 @@ face_draw_mesh :: proc(side: int, view: ^Rig_View, rows: [3][3]f32, origin: [2]f
 		if view.two_sided[i] && facing.z < 0 {
 			facing = -facing
 		}
-		shade := 0.38 + 0.62 * max(0, linalg.dot(facing, light))
 		tint := view.tints[i]
 		if tint.r < 0 {
 			tint = default_tint
 		}
-		view.lit[i] = {tint.r * shade, tint.g * shade, tint.b * shade, tint.a}
+		view.lit[i] = studio_light(facing, tint)
 	}
 	triangles, triangle_material := face_shown_triangles(side, view)
+	c.tris = len(triangles)
 	raster.draw(&raster_pool.pool, c.target, {
 		screen    = view.projected,
 		uv        = view.uvs,

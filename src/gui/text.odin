@@ -10,13 +10,13 @@ import sdl "vendor:sdl3"
 
 import clay "../vendor/clay"
 
-// Inter for the interface and Roboto Mono for paths, idents, commands and
+// Inter for the interface and JetBrains Mono for paths, idents, commands and
 // versions, compiled into the binary (rule FT1).
 @(private = "file")
 FONT_DATA := [Font][]u8 {
 	.Regular  = #load("../../assets/fonts/Inter-Regular.ttf"),
 	.Semibold = #load("../../assets/fonts/Inter-SemiBold.ttf"),
-	.Mono     = #load("../../assets/fonts/RobotoMono-Regular.ttf"),
+	.Mono     = #load("../../assets/fonts/JetBrainsMono-Regular.ttf"),
 }
 
 @(private = "file")
@@ -40,7 +40,7 @@ text_init :: proc() {
 	names := [Font]string {
 		.Regular  = "Inter",
 		.Semibold = "Inter SemiBold",
-		.Mono     = "Roboto Mono",
+		.Mono     = "JetBrains Mono",
 	}
 	for data, font in FONT_DATA {
 		glyphs.ids[font] = fs.AddFontMem(&glyphs.fonts, names[font], data, false)
@@ -79,9 +79,8 @@ text_measure_attach :: proc() {
 	clay.SetMeasureTextFunction(measure_text, nil)
 }
 
-// The line height of a text size: 20 for 14, as rule FT2 sets it.
 line_height :: proc(size: f32) -> f32 {
-	return math.round(size * 20 / 14)
+	return math.ceil(size / 4) * 4 + 4
 }
 
 @(private = "file")
@@ -181,6 +180,12 @@ measure_text :: proc "c" (text: clay.StringSlice, config: ^clay.TextElementConfi
 // Rasterises every glyph the frame's text needs and uploads the atlas when it
 // changed, before anything is drawn.
 text_prepare :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
+	if ui.work.viewport {
+		set_font(u16(Font.Mono), pxu(SIZE_SMALL))
+		iter := fs.TextIterInit(&glyphs.fonts, 0, 0, "XYZ0123456789 tris")
+		quad: fs.Quad
+		for fs.TextIterNext(&glyphs.fonts, &iter, &quad) {}
+	}
 	for i in 0 ..< commands.length {
 		command := clay.RenderCommandArray_Get(commands, i)
 		if command.commandType != .Text {
@@ -241,21 +246,36 @@ draw_text :: proc(box: clay.BoundingBox, data: clay.TextRenderData) {
 	color := to_fcolor(data.textColor)
 	iter := fs.TextIterInit(&glyphs.fonts, math.round(box.x), math.round(box.y + box.height / 2), s)
 	quad: fs.Quad
-	vertices := make([dynamic]sdl.Vertex, 0, len(s) * 4, context.temp_allocator)
-	indices := make([dynamic]i32, 0, len(s) * 6, context.temp_allocator)
+	// Submit bounded batches from the stack, including for long logs. SDL
+	// consumes the vertices on submission, so no per-label arena allocation.
+	BATCH :: 96
+	vertices: [BATCH * 4]sdl.Vertex = ---
+	indices: [BATCH * 6]i32 = ---
+	count: int
+	tracking: f32
 	for fs.TextIterNext(&glyphs.fonts, &iter, &quad) {
+		quad.x0 += tracking
+		quad.x1 += tracking
+		tracking += f32(data.letterSpacing)
 		if quad.x0 == quad.x1 {
 			continue
 		}
-		base := i32(len(vertices))
-		append(&vertices, sdl.Vertex{{quad.x0, quad.y0}, color, {quad.s0, quad.t0}})
-		append(&vertices, sdl.Vertex{{quad.x1, quad.y0}, color, {quad.s1, quad.t0}})
-		append(&vertices, sdl.Vertex{{quad.x1, quad.y1}, color, {quad.s1, quad.t1}})
-		append(&vertices, sdl.Vertex{{quad.x0, quad.y1}, color, {quad.s0, quad.t1}})
-		append(&indices, base, base + 1, base + 2, base, base + 2, base + 3)
+		base := i32(count * 4)
+		vertices[base]     = {{quad.x0, quad.y0}, color, {quad.s0, quad.t0}}
+		vertices[base + 1] = {{quad.x1, quad.y0}, color, {quad.s1, quad.t0}}
+		vertices[base + 2] = {{quad.x1, quad.y1}, color, {quad.s1, quad.t1}}
+		vertices[base + 3] = {{quad.x0, quad.y1}, color, {quad.s0, quad.t1}}
+		j := count * 6
+		indices[j], indices[j+1], indices[j+2] = base, base + 1, base + 2
+		indices[j+3], indices[j+4], indices[j+5] = base, base + 2, base + 3
+		count += 1
+		if count == BATCH {
+			_ = sdl.RenderGeometry(ui.renderer, ui.atlas, &vertices[0], BATCH * 4, &indices[0], BATCH * 6)
+			count = 0
+		}
 	}
-	if len(indices) > 0 {
-		_ = sdl.RenderGeometry(ui.renderer, ui.atlas, raw_data(vertices), i32(len(vertices)), raw_data(indices), i32(len(indices)))
+	if count > 0 {
+		_ = sdl.RenderGeometry(ui.renderer, ui.atlas, &vertices[0], i32(count * 4), &indices[0], i32(count * 6))
 	}
 }
 

@@ -53,12 +53,12 @@ SMARTPORT_FIELD_IDS := [Smartport_Field]string {
 }
 
 @(private = "file")
-SMARTPORT_MODES := [?]string{"Use the source's setup", "Keep the target's setup, add the source's clips"}
+SMARTPORT_MODES := [?]string{"Use source setup", "Add clips to target setup"}
 
 @(private = "file")
 SMARTPORT_MODE_TEXT := [?]string {
-	"The source supplies its animations, events, rig settings and animgraph; the target its mesh, materials and collision. Matching armatures copy the clips as they are; other humanoids are retargeted. An AnimGraph2 source's .ag is ported too, onto a skeleton (.skel) and clips (.anim) made for the target.",
-	"The target keeps its animations, graph and setup as the default. The source's clips (an AnimGraph2 source's .ag clips too) are retargeted and added, chosen through a new graph selector (hr_smartport_clip); an AnimGraph2 target's .ag gets a state machine that chooses them. The source graph's logic is not merged.",
+	"Use the source animations, events, rig settings and graph with the target mesh, materials and collision.",
+	"Keep the target's graph and original animations. Select added clips with hr_smartport_clip.",
 }
 
 smart_port: Smart_Port
@@ -190,30 +190,33 @@ smartport_frame :: proc() {
 	t := ui.theme
 	running := p.job != nil && !job_done(p.job)
 	if clay.UI(clay.ID("smart-port-overlay"))({
-		layout = {sizing = {grow(), grow()}, padding = pad(SPACE_6, SPACE_6), childAlignment = {x = .Center, y = .Center}},
+		layout = {sizing = {grow(), grow()}, childAlignment = {x = .Right}},
 		floating = {attachTo = .Root, zIndex = 50},
-		backgroundColor = {0, 0, 0, 110},
 	}) {
 		if clay.UI(clay.ID("smart-port"))({
-			layout = {sizing = {clay.SizingGrow({max = px(760)}), fit()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_3), layoutDirection = .TopToBottom},
+			layout = {sizing = {fixed(464), grow()}, padding = pad(SPACE_3, SPACE_3), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
 			backgroundColor = t.surface,
-			cornerRadius = clay.CornerRadiusAll(px(CORNER * 2)),
-			border = {color = t.border, width = clay.BorderOutside(1)},
+			border = {color = t.border, width = {left = 1}},
 		}) {
-			if row(SPACE_3) {
-				title("Smart Port")
-				muted("Bring an animation setup to another character", SIZE_SMALL)
+			heading("Smart Port")
+			if clay.UI(clay.ID("smart-port-body"))({
+				layout = {sizing = {grow(), grow()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
+				clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+			}) {
+				smartport_outcome()
+				smartport_models(running)
+				divider()
+				section_label("Transfer")
+				mode := p.mode
+				if segmented("smart-port-mode", SMARTPORT_MODES[:], &mode, enabled = !running) {
+					p.mode = mode
+				}
+				muted(SMARTPORT_MODE_TEXT[p.mode], SIZE_SMALL)
+				divider()
+				section_label("Output")
+				smartport_output(running)
 			}
-			smartport_outcome()
-			smartport_models(running)
-			heading("Mode")
-			mode := p.mode
-			if segmented("smart-port-mode", SMARTPORT_MODES[:], &mode, enabled = !running) {
-				p.mode = mode
-			}
-			muted(SMARTPORT_MODE_TEXT[p.mode], SIZE_SMALL)
-			heading("Output")
-			smartport_output(running)
+			divider()
 			smartport_actions(running)
 		}
 	}
@@ -320,11 +323,10 @@ smartport_outcome :: proc() {
 @(private = "file")
 smartport_models :: proc(running: bool) {
 	p := &smart_port
-	t := ui.theme
 	picker :: proc(p: ^Smart_Port, which: Smartport_Field, placeholder: string, dialog: Dialog, running: bool) {
 		if row() {
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-				if field(SMARTPORT_FIELD_IDS[which], &p.fields[which], placeholder) && !running {
+				if field(SMARTPORT_FIELD_IDS[which], &p.fields[which], placeholder, path = true) && !running {
 					p.checked = ""
 				}
 			}
@@ -335,16 +337,12 @@ smartport_models :: proc(running: bool) {
 	}
 	tile :: proc(p: ^Smart_Port, which: Smartport_Field, role, hint: string, dialog: Dialog, system: string, running: bool) {
 		t := ui.theme
-		if clay.UI()({
-			layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_3), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
-			backgroundColor = t.background,
-			cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-			border = {color = t.border, width = clay.BorderOutside(1)},
-		}) {
-			label(fmt.tprintf("%s · %s", role, hint), t.text_muted, SIZE_SMALL, .Semibold, .None)
+		if column(SPACE_1) {
+			divider()
+			section_label(fmt.tprintf("%s · %s", role, hint))
 			picker(p, which, which == .Source ? "models/citizen/citizen.vmdl" : "a .vmdl in a project's Assets", dialog, running)
 			if which == .Source {
-				label("GRAPH · a .vanmgrph or an AnimGraph2 .ag", t.text_muted, SIZE_SMALL, .Semibold, .None)
+				label("Graph (.vanmgrph or .ag)", t.text_muted, SIZE_SMALL, .Semibold, .None)
 				picker(p, .Graph, "the graph its model names", .Smartport_Graph, running)
 			}
 			if system != "" {
@@ -364,16 +362,12 @@ smartport_models :: proc(running: bool) {
 			}
 		}
 	}
-	if row(SPACE_3) {
-		tile(p, .Source, "SOURCE", "Model with the animations", .Smartport_Source, p.systems[0], running)
-		label("→", t.text_muted, SIZE_BODY, .Semibold, .None)
-		tile(p, .Target, "TARGET", "Your character", .Smartport_Target, p.systems[1], running)
-	}
+	tile(p, .Source, "Source", "Animation model", .Smartport_Source, p.systems[0], running)
+	tile(p, .Target, "Target", "Character", .Smartport_Target, p.systems[1], running)
 }
 
 @(private = "file")
 smartport_output :: proc(running: bool) {
-	context.allocator = context.temp_allocator
 	p := &smart_port
 	if row(SPACE_3) {
 		if clay.UI()({layout = {sizing = {fixed(96), fit()}}}) {
@@ -401,6 +395,7 @@ smartport_output :: proc(running: bool) {
 			muted(len(p.only) > 0 ? fmt.tprintf("Keep one of each duplicate clip · %d clips ticked in the stock picker", len(p.only)) : "Keep one of each duplicate clip", SIZE_SMALL)
 		}
 	}
+	context.allocator = context.temp_allocator
 	r := smartport_request()
 	if assets, _, ok := usecases.smartport_asset_path(r.target); ok && r.folder != "" && r.name != "" {
 		muted(fmt.tprintf("Creates %s/%s/%s.vmdl and its data in %s_smart_port beside it. Nothing existing is changed.", assets, r.folder, r.name, r.name), SIZE_SMALL)

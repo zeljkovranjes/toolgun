@@ -723,7 +723,7 @@ view_release_textures :: proc(view: ^Rig_View) {
 		sdl.DestroyTexture(c.texture)
 		c.texture = nil
 	}
-	c.version = -1
+	c.shown = {}
 }
 
 // The camera's axes in the rig's space: right, up and towards the viewer.
@@ -769,11 +769,12 @@ project :: proc(rows: [3][3]f32, origin: [2]f32, scale: f32, center, p: [3]f32) 
 // The centre column: preview toolbar, the preview (one rig, or source and
 // target side by side), its legend and the clip's timeline.
 retarget_center :: proc() {
+	work_viewport()
 	s := &app.retarget
 	t := ui.theme
 	camera := &s.camera
 	both := extras_side_by_side()
-	if clay.UI()({layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_3), childGap = pxu(SPACE_3), layoutDirection = .TopToBottom}}) {
+	if clay.UI()({layout = {sizing = {grow(), grow()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
 		// The toolbar on one row, or on two when the column is narrower than
 		// it (as last laid out): the view toggles go to the second.
 		toolbar := clay.ID("retarget-toolbar")
@@ -785,10 +786,10 @@ retarget_center :: proc() {
 			toolbar_narrow = narrow
 			windows[.Retarget].again = true
 		}
-		if clay.UI(toolbar)({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
+		if clay.UI(toolbar)({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_2, SPACE_1), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}, backgroundColor = t.surface}) {
 			if row() {
 				extras_layout_switch()
-				if !both {
+				if !both && (ui.hide_tree || stock_picker_shown()) {
 					side := int(s.side)
 					if segmented("retarget-preview-side", PREVIEW_SIDES[:], &side) {
 						s.side = Retarget_Side(side)
@@ -836,8 +837,7 @@ retarget_center :: proc() {
 				if clay.UI(clay.ID("retarget-viewport", u32(side)))({
 					layout = {sizing = {grow(), grow()}, childAlignment = {x = .Center, y = .Center}},
 					backgroundColor = t.viewport,
-					cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-					border = {color = both && side == s.side ? t.focus : t.border, width = clay.BorderOutside(1)},
+					border = action_focus(both && side == s.side),
 					clip = {horizontal = true, vertical = true},
 				}) {
 					if clay.UI(canvas)({layout = {sizing = {grow(), grow()}}, custom = {customData = draw}}) {
@@ -853,8 +853,12 @@ retarget_center :: proc() {
 				}
 			}
 		}
-		preview_legend()
-		timeline(both ? &s.rigs[.Source] : &s.rigs[s.side])
+		if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_2, SPACE_1), layoutDirection = .TopToBottom, childGap = pxu(SPACE_1)}, backgroundColor = t.surface}) {
+			if colorblind {
+				preview_legend()
+			}
+			timeline(both ? &s.rigs[.Source] : &s.rigs[s.side])
+		}
 	}
 }
 
@@ -872,8 +876,8 @@ toolbar_narrow: bool
 toolbar_width :: proc(both: bool) -> f32 {
 	gap := px(SPACE_2)
 	small := pxu(SIZE_SMALL)
-	width := segmented_width(PREVIEW_LAYOUTS[:]) + gap + segmented_width(PREVIEW_ANGLES[:])
-	if !both {
+	width := segmented_width(PREVIEW_LAYOUTS[:]) + gap * 3 + segmented_width(PREVIEW_ANGLES[:])
+	if !both && (ui.hide_tree || stock_picker_shown()) {
 		width += gap + segmented_width(PREVIEW_SIDES[:])
 	}
 	// Three checkboxes and their labels, the spacer and Reset view.
@@ -1212,6 +1216,8 @@ preview_draw :: proc(box: clay.BoundingBox, d: Preview_Draw) {
 	if camera.show_bones {
 		draw_skeleton(rig, view)
 	}
+	studio_axes(box, rows)
+	studio_mesh_stats(box, len(view.triangles), extras_side_by_side() ? px(20) : 0)
 }
 
 // A grid on the ground, its lines fixed to the ground as the camera follows.
@@ -1249,28 +1255,12 @@ Canvas :: struct {
 	width:       int,
 	height:      int,
 	supersample: int,
-	shown:       Canvas_Key,
-	// pose_version of the view shown; -1 when the image must be drawn again.
-	version:     int,
-}
-
-@(private = "file")
-Canvas_Key :: struct {
-	view:   ^Rig_View,
-	rows:   [3][3]f32,
-	origin: [2]f32,
-	scale:  f32,
-	look:   [3]f32,
-	box:    [4]f32,
-	plain:  clay.Color,
+	shown:       Studio_Key,
 }
 
 // One image per rig, the one drawn into now, and the threads that draw them.
 @(private = "file")
-canvases := [Retarget_Side]Canvas {
-	.Source = {version = -1},
-	.Target = {version = -1},
-}
+canvases: [Retarget_Side]Canvas
 
 @(private = "file")
 canvas: ^Canvas = &canvases[.Source]
@@ -1289,9 +1279,9 @@ SUPERSAMPLE_LIMIT :: 8_000_000
 
 @(private = "file")
 draw_mesh :: proc(view: ^Rig_View, rows: [3][3]f32, origin: [2]f32, scale: f32, box: clay.BoundingBox, plain: clay.Color) {
-	key := Canvas_Key{view, rows, origin, scale, view.look, {box.x, box.y, box.width, box.height}, plain}
+	key := studio_key(view, rows, origin, scale, box)
 	width, height := int(math.ceil(box.width)), int(math.ceil(box.height))
-	same := key == canvas.shown && view.pose_version == canvas.version && canvas.texture != nil
+	same := key == canvas.shown && canvas.texture != nil && canvas.target.graphite == ui.graphite
 	supersample := 1
 	if same {
 		if canvas.supersample == 1 && width * height * 4 <= SUPERSAMPLE_LIMIT {
@@ -1306,7 +1296,7 @@ draw_mesh :: proc(view: ^Rig_View, rows: [3][3]f32, origin: [2]f32, scale: f32, 
 		windows[.Retarget].again = true
 	}
 	render_mesh(view, rows, origin, scale, box, plain, supersample)
-	canvas.shown, canvas.version, canvas.supersample = key, view.pose_version, supersample
+	canvas.shown, canvas.supersample = key, supersample
 	show_canvas(box)
 }
 
@@ -1352,7 +1342,8 @@ render_mesh :: proc(view: ^Rig_View, rows: [3][3]f32, origin: [2]f32, scale: f32
 	}
 
 	default_tint := [4]f32{srgb_to_linear(plain.r / 255), srgb_to_linear(plain.g / 255), srgb_to_linear(plain.b / 255), 1}
-	light := linalg.normalize(LIGHT_DIRECTION)
+	canvas.target.wire = ui.wireframe ? 0.6 * ss * ui.scale : 0
+	canvas.target.graphite = ui.graphite
 	// Positions in the image's pixels: the screen's, less the box's corner,
 	// times the supersampling.
 	corner := [2]f32{box.x, box.y}
@@ -1366,12 +1357,14 @@ render_mesh :: proc(view: ^Rig_View, rows: [3][3]f32, origin: [2]f32, scale: f32
 			// The back of a two-sided surface is lit as its front.
 			facing = -facing
 		}
-		shade := 0.38 + 0.62 * max(0, linalg.dot(facing, light))
 		tint := view.tints[i]
 		if tint.r < 0 {
 			tint = default_tint
 		}
-		view.lit[i] = {tint.r * shade, tint.g * shade, tint.b * shade, tint.a}
+		if ui.graphite {
+			tint = {0.14, 0.165, 0.205, tint.a}
+		}
+		view.lit[i] = studio_light(facing, tint)
 	}
 	mesh := raster.Mesh {
 		screen    = view.projected,
@@ -1393,7 +1386,7 @@ bone_shown :: proc(rig: ^Retarget_Rig, bone: int) -> bool {
 	if rig.role_of[bone] >= 0 || bone < len(rig.view.weighted) && rig.view.weighted[bone] {
 		return true
 	}
-	return bone == s.picker_bone && rig == &s.rigs[s.side]
+	return rig == &s.rigs[s.side] && (bone == s.picker_bone || bone == retarget_tree_selected())
 }
 
 @(private = "file")
@@ -1401,7 +1394,13 @@ draw_skeleton :: proc(rig: ^Retarget_Rig, view: ^Rig_View) {
 	s := &app.retarget
 	t := ui.theme
 	bones := view.source.skeleton.bones
-	width := max(1.5, px(2))
+	selected := -1
+	if s.selected_role >= 0 {
+		selected = rig.mapping.bones[domain.Role(s.selected_role)]
+	}
+	if i := retarget_tree_selected(); rig == &s.rigs[s.side] && i >= 0 {
+		selected = i
+	}
 	// Bones without a role (twist bones, a hand's attachment) stay faint, so
 	// the mapped skeleton reads first.
 	color_of :: proc(rig: ^Retarget_Rig, bone: int) -> sdl.FColor {
@@ -1427,18 +1426,14 @@ draw_skeleton :: proc(rig: ^Retarget_Rig, view: ^Rig_View) {
 		}
 		// A segment is the parent's bone when both ends have roles; one to a
 		// bone without a role stays faint.
-		if rig.role_of[parent] >= 0 && rig.role_of[i] >= 0 {
-			stroke(view.screen[parent], view.screen[i], width, color_of(rig, parent))
+		if parent == selected || i == selected || rig.role_of[parent] >= 0 && rig.role_of[i] >= 0 {
+			studio_bone(view.screen[parent], view.screen[i], color_of(rig, parent), parent == selected || i == selected)
 		} else {
 			stroke(view.screen[parent], view.screen[i], max(1, px(1)), color_of(rig, -1))
 		}
 	}
 	// The role selected or hovered in the mapping table shows on both rigs;
 	// the bone under the pointer, and on the other rig the bone of its role.
-	selected := -1
-	if s.selected_role >= 0 {
-		selected = rig.mapping.bones[domain.Role(s.selected_role)]
-	}
 	hover := -1
 	shown_side: Retarget_Side = rig == &s.rigs[.Target] ? .Target : .Source
 	switch {
@@ -1476,16 +1471,20 @@ stroke :: proc(a, b: [2]f32, width: f32, color: sdl.FColor) {
 }
 
 @(private = "file")
-SIDES :: 12
+CIRCLE :: [?][2]f32 {
+	{1, 0}, {0.8660254, 0.5}, {0.5, 0.8660254}, {0, 1}, {-0.5, 0.8660254}, {-0.8660254, 0.5},
+	{-1, 0}, {-0.8660254, -0.5}, {-0.5, -0.8660254}, {0, -1}, {0.5, -0.8660254}, {0.8660254, -0.5},
+}
+@(private = "file")
+SIDES :: len(CIRCLE)
 
 @(private)
 disc :: proc(c: [2]f32, r: f32, color: sdl.FColor) {
 	vertices: [SIDES + 1]sdl.Vertex
 	indices: [SIDES * 3]i32
 	vertices[0] = {sdl.FPoint(c), color, {}}
-	for i in 0 ..< SIDES {
-		angle := f32(i) * 2 * math.PI / SIDES
-		vertices[i + 1] = {sdl.FPoint(c + r * [2]f32{math.cos(angle), math.sin(angle)}), color, {}}
+	for dir, i in CIRCLE {
+		vertices[i + 1] = {sdl.FPoint(c + r * dir), color, {}}
 		indices[i * 3 + 0] = 0
 		indices[i * 3 + 1] = i32(i + 1)
 		indices[i * 3 + 2] = i32((i + 1) % SIDES + 1)
@@ -1497,9 +1496,7 @@ disc :: proc(c: [2]f32, r: f32, color: sdl.FColor) {
 ring :: proc(c: [2]f32, r, width: f32, color: sdl.FColor) {
 	vertices: [SIDES * 2]sdl.Vertex
 	indices: [SIDES * 6]i32
-	for i in 0 ..< SIDES {
-		angle := f32(i) * 2 * math.PI / SIDES
-		dir := [2]f32{math.cos(angle), math.sin(angle)}
+	for dir, i in CIRCLE {
 		vertices[i * 2] = {sdl.FPoint(c + (r + width / 2) * dir), color, {}}
 		vertices[i * 2 + 1] = {sdl.FPoint(c + (r - width / 2) * dir), color, {}}
 		a, b := i32(i * 2), i32((i + 1) % SIDES * 2)

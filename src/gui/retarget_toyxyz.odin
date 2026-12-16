@@ -16,7 +16,7 @@ toyxyz_mapping_row :: proc() {
 	t := ui.theme
 	both := rig_source(&s.rigs[.Source]) != nil && rig_source(&s.rigs[.Target]) != nil
 	if row() {
-		label("Blender mapping", t.text_muted, SIZE_SMALL, wrap = .None)
+		label("Toyxyz", t.text_muted, SIZE_SMALL, wrap = .None)
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 		if button("retarget-toyxyz-import", "Import…", enabled = rig_source(&s.rigs[.Source]) != nil || rig_source(&s.rigs[.Target]) != nil) {
 			dialog_open_file(.Retarget_Toyxyz_Import)
@@ -25,7 +25,6 @@ toyxyz_mapping_row :: proc() {
 			dialog_save_file(.Retarget_Toyxyz_Export)
 		}
 	}
-	muted("Both rigs' mappings as a Toyxyz Blender Retargeter bone mapping file (its Import and Export).", SIZE_SMALL)
 }
 
 // A chosen Toyxyz file: read onto the open rigs, or written from them.

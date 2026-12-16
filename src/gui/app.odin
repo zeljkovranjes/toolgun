@@ -22,6 +22,7 @@ Screen :: enum {
 	New_Project,
 	// The tools users turn on, and where they open.
 	Tools,
+	Settings,
 }
 
 App :: struct {
@@ -70,7 +71,9 @@ app_start :: proc(services: usecases.Services) {
 
 // Whether any job runs, so the loop wakes for busy text.
 app_busy :: proc() -> bool {
-	return jobs_collect(
+	// Busy text belongs to the window doing the work. In particular, playing
+	// a preview must not present every other window at the playback rate.
+	windows[.Main].busy = jobs_collect(
 		app.install.lookup,
 		app.install.using_job,
 		app.install.branches_job,
@@ -87,7 +90,26 @@ app_busy :: proc() -> bool {
 		app.setup.running,
 		app.doctor.move_plan,
 		app.doctor.moving,
-	) || retarget_busy() || rigger_busy() || arm_busy() || weapon_busy() || ragdoll_busy() || lod_busy() || material_busy() || unity_busy() || unreal_busy() || godot_busy() || asset_check_busy() || shader_busy() || face_busy()
+	)
+	windows[.Retarget].busy = retarget_busy()
+	windows[.Rigger].busy = rigger_busy()
+	windows[.Arm].busy = arm_busy()
+	windows[.Weapon].busy = weapon_busy()
+	windows[.Ragdoll].busy = ragdoll_busy()
+	windows[.Lod].busy = lod_busy()
+	windows[.Material].busy = material_busy()
+	windows[.Unity].busy = unity_busy()
+	windows[.Unreal].busy = unreal_busy()
+	windows[.Godot].busy = godot_busy()
+	windows[.Asset_Check].busy = asset_check_busy()
+	windows[.Shader].busy = shader_busy()
+	windows[.Face].busy = face_busy()
+	for &w in windows {
+		if w.window != nil && w.busy {
+			return true
+		}
+	}
+	return false
 }
 
 app_frame :: proc() {
@@ -109,13 +131,36 @@ app_frame :: proc() {
 	}
 
 	t := ui.theme
+	path := ""
+	if app.screen == .Project {
+		path = app.project.path
+	} else if app.screen == .Projects {
+		path = app.projects.folder
+	} else if engine, ok := app.engine.?; ok && app.screen == .Install {
+		path = engine.path
+	}
+	if workbar(path) {
+		if app.screen != .Home {
+			if button("open-project-top", "Open project…") {
+				dialog_open_file(.Open_Project)
+			}
+			if app.screen != .New_Project && button("new-project-top", "New project", app.screen == .Projects ? .Primary : .Normal, app.engine != nil) {
+				go(.New_Project)
+			}
+		}
+	}
 	if clay.UI(clay.ID("root"))({layout = {sizing = {grow(), grow()}}, backgroundColor = t.background}) {
 		if app.screen == .Home {
 			home_screen()
 		} else {
-			sidebar()
+			if workspace_width() >= 840 {
+				work_tree_toggle()
+				if !ui.hide_tree {
+					sidebar()
+				}
+			}
 			if clay.UI(clay.ID("content"))({
-				layout = {sizing = {grow(), grow()}, padding = pad(SPACE_6, SPACE_4), childGap = pxu(SPACE_4), layoutDirection = .TopToBottom},
+				layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_3), layoutDirection = .TopToBottom},
 				clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 			}) {
 				switch app.screen {
@@ -132,6 +177,8 @@ app_frame :: proc() {
 					new_project_screen()
 				case .Tools:
 					tools_screen()
+				case .Settings:
+					settings_screen()
 				}
 			}
 		}
@@ -156,7 +203,7 @@ go :: proc(screen: Screen) {
 		doctor_enter()
 	case .New_Project:
 		new_project_enter()
-	case .Home, .Projects, .Project, .Install, .Tools:
+	case .Home, .Projects, .Project, .Install, .Tools, .Settings:
 	}
 }
 
@@ -179,6 +226,8 @@ screen_name :: proc(screen: Screen) -> string {
 		return "New project"
 	case .Tools:
 		return "Tools"
+	case .Settings:
+		return "Settings"
 	}
 	return ""
 }
@@ -203,7 +252,7 @@ shortcuts :: proc() {
 			doctor_run()
 		case .Install:
 			install_look_again()
-		case .Home, .New_Project, .Tools:
+		case .Home, .New_Project, .Tools, .Settings:
 		}
 	}
 }
@@ -214,15 +263,12 @@ shortcuts :: proc() {
 sidebar :: proc() {
 	t := ui.theme
 	if clay.UI(clay.ID("sidebar"))({
-		layout = {sizing = {fixed(SIDEBAR_WIDTH), grow()}, padding = pad(SPACE_3, SPACE_4), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
+		layout = {sizing = {fixed(SIDEBAR_WIDTH), grow()}, padding = pad(SPACE_2, SPACE_3), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
 		backgroundColor = t.surface,
 		border = {color = t.border, width = {right = 1}},
 	}) {
 		if clay.UI()({layout = {sizing = {grow(), fit()}, padding = {pxu(SPACE_2), 0, 0, pxu(SPACE_3)}, layoutDirection = .TopToBottom}}) {
-			// The name goes back to the front page.
-			if link("sidebar-home", "toolgun", size = SIZE_TITLE, font = .Semibold, plain = true) {
-				go(.Home)
-			}
+			section_label("Workspace")
 			if engine, ok := app.engine.?; ok {
 				label(fmt_tprint("s&box ", presenters.version_text(engine)), t.text_muted, SIZE_SMALL, .Mono)
 				label(domain.engine_source_name(engine.source), t.text_muted, SIZE_SMALL)
@@ -235,8 +281,15 @@ sidebar :: proc() {
 		nav("Projects", .Projects, app.screen == .Projects || app.screen == .Project || app.screen == .New_Project)
 		nav("Doctor", .Doctor, app.screen == .Doctor)
 		nav("Install", .Install, app.screen == .Install)
+		nav("Settings", .Settings, app.screen == .Settings)
 		nav("Tools", .Tools, app.screen == .Tools)
-		tools_sidebar()
+		if clay.UI(clay.ID("pinned-tools"))({
+			layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom},
+			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+			border = {color = t.border, width = {top = 1}},
+		}) {
+			tools_sidebar()
+		}
 	}
 }
 
@@ -250,9 +303,7 @@ nav :: proc(text: string, screen: Screen, current: bool) {
 	}
 	decl := list_row(id, current)
 	decl.cornerRadius = clay.CornerRadiusAll(px(CORNER))
-	if focused {
-		decl.border = {color = ui.theme.focus, width = clay.BorderOutside(pxu(FOCUS_RING))}
-	}
+	decl.border = action_focus(focused)
 	if clay.UI(id)(decl) {
 		label(text, ui.theme.text, font = current ? .Semibold : .Regular, wrap = .None)
 	}

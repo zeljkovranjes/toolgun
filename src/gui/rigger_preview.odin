@@ -168,6 +168,8 @@ Rigger_Canvas :: struct {
 	height:      int,
 	supersample: int,
 	key:         [12]f32,
+	wireframe:   bool,
+	plain:       clay.Color,
 	version:     int,
 }
 
@@ -341,8 +343,8 @@ rigger_center :: proc() {
 	t := ui.theme
 	camera := &s.camera
 	view_update()
-	if clay.UI()({layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_3), childGap = pxu(SPACE_3), layoutDirection = .TopToBottom}}) {
-		if row() {
+	if clay.UI()({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}}) {
+		if clay.UI()({layout = {sizing = {grow(), fixed(36)}, padding = pad(SPACE_2, 0), childGap = pxu(SPACE_1), childAlignment = {y = .Center}}, backgroundColor = t.surface}) {
 			angle := int(camera.angle)
 			if segmented("rigger-angle", RIGGER_ANGLES[:], &angle) {
 				camera.angle = View_Angle(angle)
@@ -355,7 +357,7 @@ rigger_center :: proc() {
 			_ = checkbox("rigger-show-bones", &camera.show_bones, enabled = has_rig)
 			label("Bones", has_rig ? t.text : t.disabled, SIZE_SMALL, wrap = .None)
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			if link("rigger-reset-view", "Reset view", size = SIZE_SMALL) {
+			if link("rigger-reset-view", "Reset", size = SIZE_SMALL) {
 				keep := camera^
 				camera^ = CAMERA_DEFAULT
 				camera.show_mesh, camera.show_bones = keep.show_mesh, keep.show_bones
@@ -378,15 +380,18 @@ rigger_center :: proc() {
 		if clay.UI(clay.ID("rigger-viewport"))({
 			layout = {sizing = {grow(), grow()}},
 			backgroundColor = t.viewport,
-			cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-			border = ui.dragging ? {color = t.focus, width = clay.BorderOutside(1)} : list_frame(focused),
+			border = action_focus(ui.dragging || focused),
 			clip = {horizontal = true, vertical = true},
 		}) {
 			if clay.UI(canvas)({layout = {sizing = {grow(), grow()}}, custom = {customData = draw}}) {
 				rigger_overlay()
 			}
 		}
-		rigger_legend()
+		if s.wizard != nil {
+			if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_2, SPACE_1), layoutDirection = .TopToBottom, childGap = pxu(4)}, backgroundColor = t.surface}) {
+				rigger_legend()
+			}
+		}
 	}
 }
 
@@ -475,25 +480,25 @@ rigger_legend :: proc() {
 	item :: proc() -> clay.ElementDeclaration {
 		return {layout = {sizing = {fit(), fit()}, childGap = pxu(SPACE_1), childAlignment = {y = .Center}}}
 	}
-	if row(SPACE_3) {
-		for name, group in presenters.ROLE_GROUP_NAMES {
-			if clay.UI()(item()) {
-				swatch(t.bones[group], 8)
-				label(name, t.text_muted, SIZE_SMALL, wrap = .None)
+	if colorblind {
+		if row(SPACE_3) {
+			for name, group in presenters.ROLE_GROUP_NAMES {
+				if clay.UI()(item()) {
+					swatch(t.bones[group], 8)
+					label(name, t.text_muted, SIZE_SMALL, wrap = .None)
+				}
 			}
 		}
 	}
-	hint := "Drag to orbit · wheel to zoom · with the preview focused, arrows orbit and + or - zoom"
-	switch {
-	case s.wizard == nil:
-	case showing_pose():
-		hint = "Drag a joint to bend its bone · drag empty space or press arrows to orbit · wheel or + and - to zoom"
-	case s.wizard.step == .Centerline && s.camera.angle == .Front:
-		hint = "Drag a point or the centerline to move it · drag empty space or press arrows to orbit · wheel or + and - to zoom"
-	case:
-		hint = "Drag a point to move it · drag empty space or press arrows to orbit · wheel or + and - to zoom"
+	hint := "Drag a point to move it"
+	if showing_pose() {
+		hint = "Drag a joint to pose it"
+	} else if s.wizard.step == .Centerline && s.camera.angle == .Front {
+		hint = "Drag a point or the centerline"
+	} else if !rigger_show_points {
+		hint = "Arrows to orbit · + / − to zoom"
 	}
-	label(fmt.tprintf("A ring marks a point to check · %s", hint), t.text_muted, SIZE_SMALL)
+	label(fmt.tprintf("%s   ·   Drag background to orbit   ·   Wheel to zoom", hint), t.text_muted, SIZE_SMALL)
 }
 
 // Wheel zoom; a press on a point, the centerline or a joint drags it, on
@@ -703,7 +708,9 @@ rigger_draw :: proc(box: clay.BoundingBox) {
 				parent = w.rig.bones[parent].parent
 			}
 			if parent >= 0 {
-				stroke(v.bone_screen[parent], v.bone_screen[i], max(1.5, px(2)), to_fcolor(t.bones[presenters.rig_role_group(w.rig.bones[parent].role)]))
+				role := w.rig.bones[parent].role
+				active := s.selected_bone != "" && (role == s.selected_bone || b.role == s.selected_bone) || i == v.hover_bone
+				studio_bone(v.bone_screen[parent], v.bone_screen[i], to_fcolor(t.bones[presenters.rig_role_group(role)]), active)
 			}
 		}
 		for b, i in w.rig.bones {
@@ -733,12 +740,17 @@ rigger_draw :: proc(box: clay.BoundingBox) {
 			if presenters.rig_point_status(p) == .Check {
 				ring(screen, r + px(3), max(1, px(1.5)), to_fcolor(t.text))
 			}
+			if show_emission && (p.role == s.selected_point || p.role == v.hover_role) {
+				disc(screen, r + px(6), {color.r, color.g, color.b, 0.18})
+			}
 			disc(screen, r, color)
 			if p.role == s.selected_point || p.role == v.hover_role || p.role == s.look_role {
 				ring(screen, r + px(6), max(1.5, px(2)), to_fcolor(p.role == v.hover_role && p.role != s.selected_point ? t.text : t.focus))
 			}
 		}
 	}
+	studio_axes(box, v.rows)
+	studio_mesh_stats(box, len(v.mesh.triangles))
 }
 
 @(private = "file")
@@ -755,7 +767,7 @@ draw_rigger_mesh :: proc(box: clay.BoundingBox, center: [3]f32) {
 	key[0] += box.x * 1e-7 + box.y * 1e-9
 	width, height := int(math.ceil(box.width)), int(math.ceil(box.height))
 	supersample := 1
-	if key == c.key && c.version == v.version && c.texture != nil {
+	if key == c.key && c.version == v.version && c.texture != nil && c.wireframe == ui.wireframe && c.plain == ui.theme.mesh && c.target.graphite == ui.graphite {
 		if c.supersample == 1 && width * height * 4 <= SUPERSAMPLE_PIXELS {
 			supersample = 2
 		} else {
@@ -788,7 +800,9 @@ draw_rigger_mesh :: proc(box: clay.BoundingBox, center: [3]f32) {
 	}
 	plain := ui.theme.mesh
 	default_tint := [4]f32{srgb_to_linear(plain.r / 255), srgb_to_linear(plain.g / 255), srgb_to_linear(plain.b / 255), 1}
-	light := linalg.normalize(LIGHT_DIRECTION)
+	c.wireframe, c.plain = ui.wireframe, plain
+	c.target.graphite = ui.graphite
+	c.target.wire = ui.wireframe ? 0.6 * ss * ui.scale : 0
 	corner := [2]f32{box.x, box.y}
 	m := v.mesh
 	for vertex, i in m.control {
@@ -801,12 +815,14 @@ draw_rigger_mesh :: proc(box: clay.BoundingBox, center: [3]f32) {
 		if m.two_sided[i] && facing.z < 0 {
 			facing = -facing
 		}
-		shade := 0.38 + 0.62 * max(0, linalg.dot(facing, light))
 		tint := m.tints[i]
 		if tint.r < 0 {
 			tint = default_tint
 		}
-		v.lit[i] = {tint.r * shade, tint.g * shade, tint.b * shade, tint.a}
+		if ui.graphite {
+			tint = {0.14, 0.165, 0.205, tint.a}
+		}
+		v.lit[i] = studio_light(facing, tint)
 	}
 	raster.draw(&rigger_pool.pool, c.target, {screen = v.projected, uv = m.uvs, color = v.lit, triangles = m.triangles, material = m.triangle_material, materials = m.materials})
 	_ = sdl.UpdateTexture(c.texture, nil, raw_data(c.target.color), i32(width * 4))

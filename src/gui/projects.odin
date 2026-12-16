@@ -73,50 +73,34 @@ projects_poll :: proc() {
 
 projects_screen :: proc() {
 	s := &app.projects
-	t := ui.theme
-
-	if row() {
-		title("Projects")
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		if button("projects-new", "New project", .Primary, app.engine != nil) {
-			go(.New_Project)
-		}
-	}
-	if s.folder != "" {
-		if row() {
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-				mono(s.folder)
-			}
-			if button("projects-choose", "Choose folder…") {
-				dialog_open_folder(.Projects_Folder, s.folder)
-			}
-			if button("projects-open", "Open project…") {
-				dialog_open_file(.Open_Project)
-			}
-			if button("projects-refresh", "Refresh", enabled = s.listing == nil) {
-				projects_refresh()
-			}
-		}
-	}
+	width := main_content_width()
+	has_folder := s.folder != ""
+	title("Projects")
 
 	rows: []Project_Row
 	if s.shown != nil {
 		rows = s.shown.rows
 	}
-
-	if s.folder != "" {
-		with_errors, with_warnings := 0, 0
-		for r in rows {
-			if r.errors > 0 {
-				with_errors += 1
-			} else if r.warnings > 0 {
-				with_warnings += 1
+	if column(SPACE_2) {
+		if row() {
+			if column(SPACE_1) {
+				section_label("Project folder")
+				if has_folder {
+					path_line("projects-folder", s.folder, ui.theme.text)
+				}
+			}
+			if button(has_folder ? "projects-choose" : "projects-empty-choose", "Choose folder…") {
+				dialog_open_folder(.Projects_Folder, s.folder)
+			}
+			if has_folder && button("projects-refresh", "Refresh", enabled = s.listing == nil) {
+				projects_refresh()
 			}
 		}
-		if s.shown != nil {
-			muted(fmt.tprintf("%s, %d with errors, %d with warnings", presenters.plural(len(rows), "project", "projects"), with_errors, with_warnings))
+		if !has_folder {
+			muted("Choose a folder to list and check the projects inside it.")
+		} else {
+			command_line("projects-command", presenters.toolgun_command("project", "list", s.folder))
 		}
-		command_line("projects-command", presenters.toolgun_command("project", "list", s.folder))
 	}
 
 	if s.listing != nil && job_slow(s.listing, 1000) {
@@ -128,38 +112,65 @@ projects_screen :: proc() {
 		}
 	}
 
-	switch {
-	case s.folder == "":
-		if column(SPACE_2) {
-			body("Choose a folder to list its projects, or open one project.")
-			if row() {
-				if button("projects-empty-choose", "Choose folder…") {
-					dialog_open_folder(.Projects_Folder)
-				}
-				if button("projects-empty-open", "Open project…") {
-					dialog_open_file(.Open_Project)
+	if has_folder && s.shown != nil {
+		if len(rows) == 0 {
+			body("No projects found in this folder.")
+		} else if column(SPACE_1) {
+			with_errors, with_warnings := 0, 0
+			for r in rows {
+				if r.errors > 0 {
+					with_errors += 1
+				} else if r.warnings > 0 {
+					with_warnings += 1
 				}
 			}
+			if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2), childAlignment = {y = .Center}, layoutDirection = width >= 560 ? .LeftToRight : .TopToBottom}}) {
+				if field("projects-filter", &s.filter, "Filter by title, ident or path") {
+					s.selected = 0
+				}
+				muted(fmt.tprintf("%s, %d with errors, %d with warnings", presenters.plural(len(rows), "project", "projects"), with_errors, with_warnings), SIZE_SMALL)
+			}
+			project_table(rows, s.shown.path)
 		}
-	case s.shown != nil && len(rows) == 0:
-		body(fmt.tprintf("No projects in %s", s.folder))
-	case len(rows) > 0:
-		if field("projects-filter", &s.filter, "Filter by title, ident or path") {
-			s.selected = 0
-		}
-		project_table(rows, s.folder)
 	}
 
 	if s.recent != nil && len(s.recent.rows) > 0 {
-		if column(SPACE_2) {
-			heading("Recent projects")
-			for r, i in s.recent.rows {
-				if row(SPACE_3) {
-					status_cell(r)
-					if link("projects-recent", project_title(r), u32(i)) {
-						project_open(r.path)
+		if column(SPACE_1) {
+			section_label("Recent projects")
+			recent_project_rows("projects-recent", s.recent.rows, width)
+		}
+	}
+}
+
+// A recent project is one keyboard target, including the status and path.
+recent_project_rows :: proc(name: string, rows: []Project_Row, width: f32) {
+	t := ui.theme
+	title_width := min(f32(240), width * 0.36)
+	path_width := width - title_width - 2 * SPACE_2 - 2 * SPACE_1 - 96
+	if column(0) {
+		for r, i in rows {
+			id := clay.ID(name, u32(i))
+			focused := focusable(id)
+			if clicked(id) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE)) {
+				project_open(r.path)
+			}
+			decl := list_row(id, focused)
+			decl.layout.padding = pad(SPACE_1, 0)
+			decl.layout.childGap = pxu(SPACE_2)
+			decl.layout.sizing.height = fixed(24)
+			if clay.UI(id)(decl) {
+				if clay.UI()({layout = {sizing = {fixed(title_width), fit()}}, clip = {horizontal = true}}) {
+					label(elide(project_title(r), .Regular, pxu(SIZE_BODY), px(title_width)), t.text, wrap = .None)
+				}
+				if clay.UI()({layout = {sizing = {grow(), fit()}}, clip = {horizontal = true}}) {
+					shown := elide(r.path, .Mono, pxu(SIZE_SMALL), px(path_width), from_start = true)
+					label(shown, t.text_muted, SIZE_SMALL, .Mono, .None)
+					if shown != r.path && hovered(id) {
+						tooltip(r.path)
 					}
-					label(r.path, t.text_muted, SIZE_SMALL, .Mono, .None)
+				}
+				if clay.UI()({layout = {sizing = {fixed(96), fit()}, childAlignment = {x = .Right}}}) {
+					status_cell(r)
 				}
 			}
 		}
@@ -182,6 +193,7 @@ project_table :: proc(rows: []Project_Row, folder: string) {
 			body(fmt.tprintf("No project matches %s", field_text(&s.filter)))
 			if button("projects-clear", "Clear filter") {
 				field_set(&s.filter, "")
+				s.selected = 0
 			}
 		}
 		return
@@ -189,20 +201,30 @@ project_table :: proc(rows: []Project_Row, folder: string) {
 	s.selected = min(s.selected, len(s.visible) - 1)
 
 	list_id := clay.ID("projects-list")
-	focused, _ := list_keys(list_id, &s.selected, len(s.visible))
+	focused, changed := list_keys(list_id, &s.selected, len(s.visible))
+	if changed {
+		main_reveal_row(clay.ID("content"), clay.ID("projects-row", u32(s.selected)))
+	}
 	if focused && key_pressed(sdl.K_RETURN) {
 		project_open(rows[s.visible[s.selected]].path)
 	}
 	// Fixed columns sized from the list's width last frame, their text cut to fit,
 	// so long titles and paths never push the columns out of line.
-	width := ui.width - px(SIDEBAR_WIDTH) - 2 * px(SPACE_6)
+	width := px(main_content_width())
 	if data := clay.GetElementData(list_id); data.found {
 		width = data.boundingBox.width
 	}
 	gap := px(SPACE_3)
-	status_w, type_w := px(130), px(70)
+	full := width >= px(600)
+	status_w, type_w := px(104), px(72)
 	rest := max(0, width - 6 * gap - status_w - type_w)
+	if !full {
+		rest = width - 4 * gap - status_w
+	}
 	title_w, ident_w := math.floor(rest * 0.3), math.floor(rest * 0.3)
+	if !full {
+		title_w, ident_w = math.floor(rest * 0.44), 0
+	}
 	path_w := rest - title_w - ident_w
 	cell :: proc(width: f32) -> clay.ElementDeclaration {
 		return {layout = {sizing = {clay.SizingFixed(width), fit()}}}
@@ -214,12 +236,14 @@ project_table :: proc(rows: []Project_Row, folder: string) {
 	}
 	size, small := pxu(SIZE_BODY), pxu(SIZE_SMALL)
 
-	if clay.UI(list_id)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}, border = list_frame(focused), cornerRadius = clay.CornerRadiusAll(px(CORNER))}) {
+	if clay.UI(list_id)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}, border = list_frame(focused)}) {
 		if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_1), childGap = pxu(SPACE_3)}, backgroundColor = t.surface}) {
 			head("Status", status_w)
 			head("Title", title_w)
-			head("Ident", ident_w)
-			head("Type", type_w)
+			if full {
+				head("Ident", ident_w)
+				head("Type", type_w)
+			}
 			head("Path", path_w)
 		}
 		for index, i in s.visible {
@@ -235,22 +259,44 @@ project_table :: proc(rows: []Project_Row, folder: string) {
 					status_cell(r)
 				}
 				if clay.UI()(cell(title_w)) {
-					label(elide(r.error != "" ? r.error : project_title(r), .Regular, size, title_w), t.text, wrap = .None)
+					text := r.error != "" ? r.error : project_title(r)
+					label(elide(text, .Regular, size, title_w), t.text, wrap = .None)
 				}
-				if clay.UI()(cell(ident_w)) {
-					if r.error == "" {
-						label(elide(domain.full_ident(r.settings, context.temp_allocator), .Mono, size, ident_w), t.text, font = .Mono, wrap = .None)
+				if full {
+					if clay.UI()(cell(ident_w)) {
+						if r.error == "" {
+							label(elide(domain.full_ident(r.settings, context.temp_allocator), .Mono, small, ident_w), t.text_muted, SIZE_SMALL, .Mono, .None)
+						}
 					}
-				}
-				if clay.UI()(cell(type_w)) {
-					label(r.settings.type, t.text, wrap = .None)
+					if clay.UI()(cell(type_w)) {
+						label(elide(r.settings.type, .Regular, size, type_w), t.text, wrap = .None)
+					}
 				}
 				if clay.UI()(cell(path_w)) {
 					relative, err := filepath.rel(folder, r.path, context.temp_allocator)
 					label(elide(err == nil ? relative : r.path, .Mono, small, path_w, from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
+					if hovered(id) {
+						tooltip(r.path)
+					}
 				}
 			}
 		}
+	}
+}
+
+// Scroll a keyboard selection into view without disturbing an already visible row.
+main_reveal_row :: proc(list, selected: clay.ElementId) {
+	scroll := clay.GetScrollContainerData(list)
+	box := clay.GetElementData(list)
+	item := clay.GetElementData(selected)
+	if !scroll.found || !box.found || !item.found {
+		return
+	}
+	top := item.boundingBox.y - box.boundingBox.y
+	bottom := top + item.boundingBox.height - box.boundingBox.height
+	if top < 0 || bottom > 0 {
+		scroll.scrollPosition.y -= top < 0 ? top : bottom
+		ui.again = true
 	}
 }
 
@@ -258,11 +304,11 @@ project_table :: proc(rows: []Project_Row, folder: string) {
 status_cell :: proc(r: Project_Row) {
 	switch {
 	case r.errors > 0:
-		severity(.Error, presenters.plural(r.errors, "error", "errors"))
+		severity(.Error, presenters.plural(r.errors, "error", "errors"), SIZE_SMALL)
 	case r.warnings > 0:
-		severity(.Warning, presenters.plural(r.warnings, "warning", "warnings"))
+		severity(.Warning, presenters.plural(r.warnings, "warning", "warnings"), SIZE_SMALL)
 	case:
-		severity(.Success, "")
+		severity(.Success, "", SIZE_SMALL)
 	}
 }
 
