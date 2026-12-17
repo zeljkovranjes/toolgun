@@ -1,0 +1,1126 @@
+package main
+
+import "core:fmt"
+import "core:math/linalg"
+import "core:mem/virtual"
+import "core:path/filepath"
+import "core:strings"
+
+import sdl "vendor:sdl3"
+
+import "../domain"
+import "../presenters"
+import "../usecases"
+import clay "../vendor/clay"
+
+// Sway's window: a rigged model's chains of loose bones (a tail, hair, a
+// skirt), found and named by the use case, drawn over the model, set chain by
+// chain and written as `toolgun sway` writes them. Reading and writing run on
+// jobs; finding the chains takes milliseconds and runs when a model is read.
+
+// What a sway job takes and gives.
+Sway_Job :: struct {
+	session: usecases.Sway_Session,
+	chains:  []domain.Sway_Chain,
+	height:  f32,
+	request: usecases.Sway_Write_Request,
+	result:  usecases.Sway_Write_Result,
+	// The clip a preview job reads, by its place in its file's list.
+	clip:    int,
+}
+
+Sway_State :: struct {
+	started:    bool,
+	path:       string,
+	opening:    ^Job,
+	// The job a model was read by, kept while it is shown.
+	opened:     ^Job,
+	// The chains, in their own memory, and the body's height in model units.
+	arena:      virtual.Arena,
+	chains:     [dynamic]domain.Sway_Chain,
+	height:     f32,
+	error:      string,
+	// The chains picked (one flag each) and the one last clicked, -1 for none.
+	picked:     [dynamic]bool,
+	cursor:     int,
+	reveal:     bool,
+	filter:     Field,
+	// A bone to make a chain of, by name.
+	add:        Field,
+	// The picked chain's name as typed, and the chain it is of (-1 for none).
+	name:       Field,
+	name_for:   int,
+	closed:     struct {
+		chain, chains, preview, output, model: bool,
+	},
+	output:     Field,
+	writing:    ^Job,
+	written:    ^Job,
+	camera:     Camera,
+	view:       Rig_View,
+	view_of:    ^Job,
+	canvas:     Mesh_Canvas,
+	// The shake and the clips; posed says the view is to be posed again.
+	play:       Sway_Play,
+	posed:      bool,
+	// The install the shown model was read with.
+	engine_for: string,
+}
+
+// The colours a chain can be given.
+@(private = "file")
+SWAY_PALETTE := [8][3]u8{{0xE0, 0x5D, 0x5D}, {0xE0, 0x94, 0x3A}, {0xE0, 0xC7, 0x3A}, {0x6C, 0xC2, 0x4A}, {0x3D, 0xB8, 0xA8}, {0x4A, 0x90, 0xE2}, {0x9B, 0x6B, 0xE0}, {0xE0, 0x6B, 0xB0}}
+
+sway_open_window :: proc() {
+	s := &app.sway
+	size := [2]i32{1240, 800}
+	if shot.sized {
+		size = {shot.width, shot.height}
+	}
+	if !window_open(.Sway, "toolgun · Sway", size, {720, 480}) {
+		return
+	}
+	if windows[.Sway].focus == 0 {
+		windows[.Sway].focus = clay.ID("sway-open").id
+	}
+	if s.started {
+		return
+	}
+	s.started = true
+	s.cursor, s.name_for = -1, -1
+	s.play.fixed = -1
+	context.allocator = windows[.Sway].ctx.allocator
+	s.camera = CAMERA_DEFAULT
+}
+
+sway_window_closed :: proc() {
+	s := &app.sway
+	mesh_canvas_release(&s.canvas)
+	sway_play_closed()
+	virtual.arena_destroy(&s.view.arena)
+	virtual.arena_destroy(&s.arena)
+	delete(s.picked)
+	job_drop(&s.opening)
+	job_drop(&s.opened)
+	job_drop(&s.writing)
+	job_drop(&s.written)
+	s^ = {}
+}
+
+sway_busy :: proc() -> bool {
+	s := &app.sway
+	return jobs_busy(s.opening, s.writing) || sway_play_busy() || sway_shot_pending()
+}
+
+// The model shown, once read.
+sway_session :: proc() -> ^usecases.Sway_Session {
+	s := &app.sway
+	if s.opened == nil || !job_done(s.opened) || !s.opened.ok {
+		return nil
+	}
+	return &s.opened.sway.session
+}
+
+sway_open_file :: proc(path: string) {
+	s := &app.sway
+	lower := strings.to_lower(path, context.temp_allocator)
+	known := false
+	for e in ([?]string{".vmdl", ".fbx", ".glb", ".gltf", ".vrm", ".dmx"}) {
+		known ||= strings.has_suffix(lower, e)
+	}
+	if !known {
+		s.error = fmt.aprintf("%s is not a model this tool reads: choose a .vmdl, .fbx, .glb, .gltf or .dmx.", filepath.base(path), allocator = ui.ctx.allocator)
+		return
+	}
+	job_drop(&s.opening)
+	s.path = strings.clone(path, ui.ctx.allocator)
+	job := job_new(.Sway_Open)
+	job.path = job_text(job, path)
+	job.engine = app.engine
+	s.engine_for = sway_engine_path()
+	s.opening = job_go(job)
+	s.error = ""
+	windows[.Sway].again = true
+}
+
+sway_dialog_answer :: proc(purpose: Dialog, path: string) {
+	s := &app.sway
+	#partial switch purpose {
+	case .Sway_Model:
+		sway_open_file(path)
+	case .Sway_Output:
+		out := path
+		if !strings.has_suffix(strings.to_lower(out, context.temp_allocator), ".vmdl") {
+			out = strings.concatenate({out, ".vmdl"}, context.temp_allocator)
+		}
+		field_set(&s.output, out)
+	}
+	windows[.Sway].again = true
+}
+
+sway_job_run :: proc(job: ^Job, s: usecases.Services) {
+	j := &job.sway
+	engine := job.engine.? or_else {}
+	#partial switch job.kind {
+	case .Sway_Open:
+		j.session, job.error = usecases.sway_open(s, job.path, engine.path, images = true)
+		job.ok = job.error == ""
+	case .Sway_Write:
+		session := &job.reads[0].sway.session
+		j.result, job.error = usecases.sway_write(s, session^, j.chains, j.height, j.request, engine.path)
+		job.ok = job.error == ""
+	case .Sway_Stock, .Sway_Clip:
+		sway_play_job_run(job, s)
+	}
+}
+
+@(private = "file")
+sway_engine_path :: proc() -> string {
+	engine, ok := app.engine.?
+	return ok ? strings.clone(engine.path, ui.ctx.allocator) : ""
+}
+
+// Finds the chains again; those set by hand stay when keep is true.
+sway_detect :: proc(keep: bool) {
+	s := &app.sway
+	session := sway_session()
+	if session == nil {
+		return
+	}
+	allocator := virtual.arena_allocator(&s.arena)
+	old := s.chains
+	if !keep {
+		virtual.arena_free_all(&s.arena)
+		old = nil
+	}
+	fresh, height := usecases.sway_chains(session^, allocator)
+	s.height = height
+	if keep {
+		fresh = domain.sway_redetect(old[:], fresh, len(session.source.skeleton.bones))
+	}
+	s.chains = fresh
+	sway_pick_none()
+	s.posed = true
+	windows[.Sway].again = true
+}
+
+sway_pick_none :: proc() {
+	s := &app.sway
+	resize(&s.picked, len(s.chains))
+	for &p in s.picked {
+		p = false
+	}
+	s.cursor, s.name_for = -1, -1
+}
+
+sway_pick_only :: proc(index: int) {
+	sway_pick_none()
+	s := &app.sway
+	if index >= 0 && index < len(s.chains) {
+		s.picked[index] = true
+		s.cursor = index
+	}
+}
+
+@(private = "file")
+sway_picked_count :: proc() -> (count: int) {
+	for p in app.sway.picked {
+		count += int(p)
+	}
+	return
+}
+
+// The chain a bone is in, and its place there; -1 for none.
+@(private = "file")
+sway_chain_of :: proc(bone: int) -> (chain, place: int) {
+	for c, i in app.sway.chains {
+		for b, k in c.bones {
+			if b == bone {
+				return i, k
+			}
+		}
+	}
+	return -1, -1
+}
+
+// Makes a chain of a bone no chain has, by name; says why not otherwise.
+sway_add_bone :: proc(name: string) -> string {
+	s := &app.sway
+	session := sway_session()
+	if session == nil {
+		return ""
+	}
+	bone := -1
+	for b, i in session.source.skeleton.bones {
+		if strings.equal_fold(b.name, strings.trim_space(name)) {
+			bone = i
+		}
+	}
+	if bone < 0 {
+		return fmt.tprintf("The model has no bone named %s.", name)
+	}
+	if at, _ := sway_chain_of(bone); at >= 0 {
+		sway_pick_only(at)
+		s.reveal = true
+		return ""
+	}
+	chain, ok := domain.sway_chain_from(session.source.skeleton, s.chains[:], bone, virtual.arena_allocator(&s.arena))
+	if !ok {
+		return ""
+	}
+	domain.sway_set_preset(&chain, .Hair, s.height)
+	append(&s.chains, chain)
+	sway_pick_only(len(s.chains) - 1)
+	s.reveal = true
+	return ""
+}
+
+@(private = "file")
+sway_poll :: proc() {
+	s := &app.sway
+	// A model read before the install was found (or with another) is read
+	// again with it: its s&box paths come from it.
+	if s.path != "" && s.opening == nil && s.writing == nil {
+		if engine, ok := app.engine.?; ok && engine.path != s.engine_for {
+			sway_open_file(s.path)
+		}
+	}
+	if s.opening != nil && job_done(s.opening) {
+		if s.opening.ok {
+			s.view_of = nil
+			job_drop(&s.opened)
+			s.opened, s.opening = s.opening, nil
+			field_set(&s.filter, "")
+			field_set(&s.add, "")
+			job_drop(&s.written)
+			sway_play_reset()
+			sway_detect(false)
+			if field_text(&s.output) == "" || s.opened.sway.session.source.kind != .VMDL {
+				field_set(&s.output, sway_default_output(s.path))
+			}
+		} else {
+			s.error = strings.clone(s.opening.error, ui.ctx.allocator)
+			if s.opened != nil {
+				s.path = strings.clone(s.opened.path, ui.ctx.allocator)
+			}
+			job_drop(&s.opening)
+		}
+	}
+	if s.writing != nil && job_done(s.writing) {
+		job_drop(&s.written)
+		s.written, s.writing = s.writing, nil
+	}
+	session := sway_session()
+	if session == nil {
+		return
+	}
+	if s.view_of != s.opened {
+		view_build(&s.view, &session.source)
+		rig := domain.analyze(session.source.skeleton, context.temp_allocator)
+		view_frame(&s.view, &session.source, {up = rig.up, forward = rig.forward, left = rig.left})
+		s.view_of = s.opened
+		s.posed = true
+	}
+	sway_play_poll()
+	if s.play.motion != .None || s.posed {
+		sway_view_pose()
+	}
+}
+
+// A new model's default path: beside the file, named after it.
+@(private = "file")
+sway_default_output :: proc(path: string) -> string {
+	stem := filepath.stem(path)
+	return fmt.aprintf("%s/%s_sway.vmdl", filepath.dir(path), strings.to_lower(stem, context.temp_allocator), allocator = ui.ctx.allocator)
+}
+
+@(private = "file")
+sway_blocked :: proc() -> string {
+	s := &app.sway
+	session := sway_session()
+	switch {
+	case s.opening != nil:
+		return "Reading the model…"
+	case session == nil:
+		return "Open a rigged model first."
+	case len(s.chains) == 0:
+		return "The model has no bones outside its humanoid skeleton."
+	}
+	if session.source.kind != .VMDL {
+		out := strings.trim_space(field_text(&s.output))
+		if out == "" {
+			return "Name the new .vmdl."
+		}
+		if !strings.has_suffix(strings.to_lower(out, context.temp_allocator), ".vmdl") {
+			return "The new model must be a .vmdl."
+		}
+		if _, bones := domain.sway_counts(s.chains[:]); bones == 0 {
+			return "Every chain is switched off."
+		}
+	}
+	return ""
+}
+
+sway_write_start :: proc() {
+	s := &app.sway
+	if s.writing != nil || sway_blocked() != "" {
+		return
+	}
+	job := job_new(.Sway_Write)
+	allocator := job_allocator(job)
+	job.engine = app.engine
+	chains := make([]domain.Sway_Chain, len(s.chains), allocator)
+	for c, i in s.chains {
+		chains[i] = c
+		chains[i].label = strings.clone(c.label, allocator)
+		chains[i].bones = make([]int, len(c.bones), allocator)
+		chains[i].radii = make([]f32, len(c.radii), allocator)
+		copy(chains[i].bones, c.bones)
+		copy(chains[i].radii, c.radii)
+	}
+	job.sway.chains, job.sway.height = chains, s.height
+	if sway_session().source.kind != .VMDL {
+		job.sway.request.to = job_text(job, strings.trim_space(field_text(&s.output)))
+	}
+	s.writing = job_go_reading(job, s.opened)
+	windows[.Sway].again = true
+}
+
+@(private = "file")
+sway_command_text :: proc() -> string {
+	s := &app.sway
+	session := sway_session()
+	to := ""
+	if session != nil && session.source.kind != .VMDL {
+		to = strings.trim_space(field_text(&s.output))
+	}
+	return presenters.sway_command(s.path, to, s.chains[:])
+}
+
+// ---- the preview ------------------------------------------------------------------------------
+
+Sway_Draw :: struct {}
+
+@(private = "file")
+sway_color :: proc(c: domain.Sway_Chain) -> clay.Color {
+	t := ui.theme
+	if !c.settings.on {
+		return t.text_muted
+	}
+	if c.tinted {
+		return {f32(c.tint.r), f32(c.tint.g), f32(c.tint.b), 255}
+	}
+	switch c.preset {
+	case .Off:
+	case .Tail:
+		return t.warning
+	case .Hair:
+		return t.accent_text
+	case .Ears:
+		return t.info
+	case .Bounce:
+		return t.error
+	case .Skirt:
+		return t.success
+	}
+	return t.accent_text
+}
+
+// Where a chain's bone ends on screen: at the next bone, or its last stretch.
+@(private = "file")
+sway_bone_end :: proc(view: ^Rig_View, c: domain.Sway_Chain, k: int) -> [3]f32 {
+	if k + 1 < len(c.bones) {
+		return view.joints[c.bones[k + 1]]
+	}
+	// The last stretch, turned as the bone is.
+	rest := view.rest_joints[c.bones[k]] + c.tip_way * c.tip
+	return (view.world[c.bones[k]] * view.rest_inverse[c.bones[k]] * [4]f32{rest.x, rest.y, rest.z, 1}).xyz
+}
+
+// Draws the preview into its box: floor, mesh, then every chain's bones.
+sway_draw :: proc(box: clay.BoundingBox) {
+	s := &app.sway
+	session := sway_session()
+	view := &s.view
+	if session == nil || view.source == nil || box.width <= 0 || box.height <= 0 {
+		return
+	}
+	t := ui.theme
+	rows := camera_rows(view, s.camera)
+	origin, scale := camera_fit(view, s.camera, box)
+	view.look = view.center
+	draw_floor(view, rows, origin, scale, to_fcolor(t.floor))
+	if s.camera.show_mesh && len(view.triangles) > 0 {
+		mesh_canvas_model(&s.canvas, view, rows, origin, scale, box)
+	}
+	if s.camera.show_bones {
+		faint := to_fcolor(t.text_muted)
+		faint.a = 0.35
+		for b, i in session.source.skeleton.bones {
+			// Bones that carry skin: helpers would only clutter.
+			if at, _ := sway_chain_of(i); at >= 0 || b.parent < 0 || !view.weighted[i] || !view.weighted[b.parent] {
+				continue
+			}
+			a, _ := project(rows, origin, scale, view.look, view.joints[b.parent])
+			p, _ := project(rows, origin, scale, view.look, view.joints[i])
+			stroke(a, p, max(1, px(1)), faint)
+		}
+	}
+	// Picked chains last, so they lie on top.
+	for pass in 0 ..< 2 {
+		for c, i in s.chains {
+			picked := i < len(s.picked) && s.picked[i]
+			if picked != (pass == 1) {
+				continue
+			}
+			color := to_fcolor(picked ? t.text : sway_color(c))
+			for b, k in c.bones {
+				a, _ := project(rows, origin, scale, view.look, view.joints[b])
+				p, _ := project(rows, origin, scale, view.look, sway_bone_end(view, c, k))
+				studio_bone(a, p, color, picked)
+				disc(a, picked ? px(3.5) : px(2.5), color)
+			}
+		}
+	}
+	studio_axes(box, rows)
+	studio_mesh_stats(box, len(view.triangles))
+}
+
+// The chain nearest the pointer on screen, within a few pixels of a bone of
+// it; -1 for none.
+@(private = "file")
+sway_pick :: proc(box: clay.BoundingBox) -> int {
+	s := &app.sway
+	view := &s.view
+	if view.source == nil {
+		return -1
+	}
+	rows := camera_rows(view, s.camera)
+	origin, scale := camera_fit(view, s.camera, box)
+	best, best_d := -1, max(f32)
+	for c, i in s.chains {
+		for b, k in c.bones {
+			a, _ := project(rows, origin, scale, view.look, view.joints[b])
+			p, _ := project(rows, origin, scale, view.look, sway_bone_end(view, c, k))
+			ab := p - a
+			l2 := linalg.dot(ab, ab)
+			u := l2 > 0 ? clamp(linalg.dot(ui.pointer - a, ab) / l2, 0, 1) : 0
+			if d := linalg.length(ui.pointer - (a + u * ab)); d < best_d {
+				best, best_d = i, d
+			}
+		}
+	}
+	return best_d <= px(8) ? best : -1
+}
+
+// Orbit by dragging, zoom with the wheel, click a chain to pick it (Ctrl adds
+// to what is picked).
+@(private = "file")
+sway_preview_input :: proc(canvas: clay.ElementId) {
+	s := &app.sway
+	camera_input(&s.camera, hovered(canvas))
+	if ui.released && s.camera.dragging {
+		if !s.camera.moved {
+			if data := clay.GetElementData(canvas); data.found {
+				hit := sway_pick(data.boundingBox)
+				if sdl.GetModState() & CTRL != {} {
+					if hit >= 0 {
+						s.picked[hit] = !s.picked[hit]
+						s.cursor = hit
+					}
+				} else {
+					sway_pick_only(hit)
+				}
+				if hit >= 0 {
+					s.reveal = true
+					s.closed.chain = false
+					field_set(&s.filter, "")
+				}
+			}
+		}
+		s.camera.dragging, s.camera.moved = false, false
+	}
+}
+
+// ---- the window -------------------------------------------------------------------------------
+
+sway_frame :: proc() {
+	sway_poll()
+	sway_shot_drive()
+	if !ui.dragging && len(ui.drops) > 0 {
+		sway_open_file(ui.drops[0])
+		clear(&ui.drops)
+		ui.dropped = ""
+	}
+	switch {
+	case key_pressed(sdl.K_O, CTRL):
+		dialog_open_file(.Sway_Model)
+	case key_pressed(sdl.K_C, CTRL + SHIFT):
+		copy_text(sway_command_text())
+	case key_pressed(sdl.K_RETURN, CTRL):
+		sway_write_start()
+	}
+	t := ui.theme
+	if clay.UI(clay.ID("sway-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.background}) {
+		sway_header()
+		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
+			s := &app.sway
+			docked := len(s.chains) > 0 && workspace_width() >= 944
+			if docked {
+				work_tree_toggle()
+				if !ui.hide_tree {
+					if clay.UI(clay.ID("sway-tree"))(mesh_dock(true, false)) {
+						sway_chains_panel(true)
+					}
+				}
+			}
+			sway_main()
+			sway_side(docked)
+		}
+	}
+}
+
+@(private = "file")
+sway_header :: proc() {
+	s := &app.sway
+	blocked := sway_blocked()
+	busy := s.writing != nil
+	if workbar(s.path) {
+		if button("sway-open", "Open…") {
+			dialog_open_file(.Sway_Model)
+		}
+		if button("sway-write", busy ? "Writing…" : "Write sway", .Primary, enabled = blocked == "" && !busy) {
+			sway_write_start()
+		}
+		if hovered(clay.ID("sway-write")) {
+			tooltip(blocked != "" ? blocked : "Write sway · Ctrl+Enter", .Regular)
+		}
+	}
+	work_status(busy ? "Writing…" : blocked, sway_session() != nil ? presenters.sway_summary(s.chains[:]) : "")
+	work_command(sway_command_text())
+}
+
+@(private = "file")
+sway_main :: proc() {
+	s := &app.sway
+	t := ui.theme
+	if clay.UI(clay.ID("sway-main"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.viewport}) {
+		sway_result()
+		if s.error != "" {
+			if banner(.Error) {
+				glyph(.Error)
+				banner_body("sway-error", s.error)
+			}
+		}
+		if s.opened == nil && s.opening == nil {
+			sway_empty()
+			return
+		}
+		if clay.UI()(mesh_strip()) {
+			angle := int(s.camera.angle)
+			if segmented("sway-angle", PREVIEW_ANGLES[:], &angle) {
+				s.camera.angle = View_Angle(angle)
+			}
+			_ = checkbox("sway-show-mesh", &s.camera.show_mesh)
+			label("Mesh", t.text, SIZE_SMALL, wrap = .None)
+			_ = checkbox("sway-show-bones", &s.camera.show_bones)
+			label("Skeleton", t.text, SIZE_SMALL, wrap = .None)
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+			if link("sway-reset-view", "Reset view", size = SIZE_SMALL) {
+				keep := s.camera
+				s.camera = CAMERA_DEFAULT
+				s.camera.show_mesh, s.camera.show_bones = keep.show_mesh, keep.show_bones
+			}
+		}
+		canvas := clay.ID("sway-canvas")
+		sway_preview_input(canvas)
+		draw := new(Custom_Draw, context.temp_allocator)
+		draw^ = Sway_Draw{}
+		if clay.UI(clay.ID("sway-viewport"))({
+			layout = {sizing = {grow(), grow()}, childAlignment = {x = .Center, y = .Center}},
+			backgroundColor = t.viewport,
+			clip = {horizontal = true, vertical = true},
+		}) {
+			if clay.UI(canvas)({layout = {sizing = {grow(), grow()}}, custom = {customData = draw}}) {
+				sway_overlay()
+			}
+		}
+	}
+}
+
+// What shows over the preview: reading, or the chains' colours.
+@(private = "file")
+sway_overlay :: proc() {
+	s := &app.sway
+	t := ui.theme
+	text := ""
+	switch {
+	case s.opening != nil:
+		text = fmt.tprintf("Reading %s…", filepath.base(s.path))
+	case sway_session() == nil:
+		text = "Open a rigged model to find its loose bones."
+	}
+	if text != "" {
+		if clay.UI()({layout = {sizing = {fit(), fit()}}, floating = {attachTo = .Parent, attachment = {element = .CenterCenter, parent = .CenterCenter}}}) {
+			muted(text)
+		}
+		return
+	}
+	if clay.UI()({
+		layout = {sizing = {fit(), fit()}, padding = pad(SPACE_2, SPACE_1), childGap = pxu(SPACE_3)},
+		floating = {attachTo = .Parent, attachment = {element = .LeftBottom, parent = .LeftBottom}, offset = {px(SPACE_2), -px(SPACE_2)}},
+		backgroundColor = t.viewport,
+	}) {
+		for preset in domain.Sway_Preset {
+			if row(SPACE_1) {
+				swatch(sway_color({preset = preset, settings = {on = preset != .Off}}), 8)
+				label(presenters.SWAY_PRESET_NAMES[preset], t.text_muted, SIZE_SMALL, wrap = .None)
+			}
+		}
+	}
+}
+
+@(private = "file")
+sway_empty :: proc() {
+	t := ui.theme
+	if clay.UI(clay.ID("sway-drop"))({
+		layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom, childAlignment = {x = .Center, y = .Center}},
+		backgroundColor = ui.dragging ? t.selection : t.viewport,
+	}) {
+		heading("Drop a rigged model")
+		muted("Skinned VMDL, FBX, glTF, GLB, VRM or DMX with a tail, hair, a skirt or other loose parts", SIZE_SMALL)
+		if button("sway-drop-open", "Open model…") {
+			dialog_open_file(.Sway_Model)
+		}
+		muted("Ctrl+O", SIZE_SMALL)
+	}
+}
+
+// What the last write did, or why it failed.
+@(private = "file")
+sway_result :: proc() {
+	s := &app.sway
+	t := ui.theme
+	job := s.written
+	if job == nil {
+		return
+	}
+	if !job.ok {
+		if banner(.Error) {
+			glyph(.Error)
+			if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
+				body(job.error)
+				if row() {
+					if button("sway-result-copy", "Copy details") {
+						copy_text(job.error)
+					}
+					if button("sway-result-dismiss", "Dismiss") {
+						job_drop(&s.written)
+					}
+				}
+			}
+		}
+		return
+	}
+	result := job.sway.result
+	if banner(.Success) {
+		glyph(.Success)
+		if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
+			if result.bones > 0 {
+				body(fmt.tprintf("%s now sways %s in %s", filepath.base(result.model_file), presenters.plural(result.bones, "bone", "bones"), presenters.plural(result.swayed, "chain", "chains")))
+			} else {
+				body(fmt.tprintf("%s sways nothing now", filepath.base(result.model_file)))
+			}
+			for f in result.files {
+				label(elide(f.path, .Mono, pxu(SIZE_SMALL), max(px(120), element_width(clay.ID("sway-main")) - px(64)), from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
+			}
+			for n in result.notes {
+				label(n, t.text_muted, SIZE_SMALL)
+			}
+			if row() {
+				if button("sway-result-show", show_in_file_manager_label()) {
+					open_path(filepath.dir(result.model_file))
+				}
+				if button("sway-result-copy-path", "Copy path") {
+					copy_text(result.model_file)
+				}
+				if button("sway-result-dismiss", "Dismiss") {
+					job_drop(&s.written)
+				}
+			}
+		}
+	}
+}
+
+@(private = "file")
+sway_side :: proc(docked: bool) {
+	s := &app.sway
+	if clay.UI(clay.ID("sway-side"))(mesh_dock()) {
+		if sway_picked_count() > 0 {
+			if disclosure("sway-chain-section", sway_picked_count() == 1 ? "Selected chain" : "Selected chains", &s.closed.chain) {
+				sway_chain_editor()
+			}
+		}
+		if len(s.chains) > 0 && !docked && disclosure("sway-chains-section", "Chains", &s.closed.chains) {
+			sway_chains_panel(false)
+		}
+		if sway_session() != nil && disclosure("sway-preview-section", "Preview", &s.closed.preview) {
+			sway_play_panel()
+		}
+		if disclosure("sway-output-section", "Output", &s.closed.output) {
+			sway_output_panel()
+		}
+		if s.path != "" && disclosure("sway-model-section", "Model", &s.closed.model) {
+			sway_model_panel()
+		}
+	}
+}
+
+@(private = "file")
+sway_model_panel :: proc() {
+	s := &app.sway
+	t := ui.theme
+	if column(SPACE_2) {
+		path_line("sway-path", s.path, t.text)
+		if s.opening != nil {
+			progress_bar(-1)
+			return
+		}
+		session := sway_session()
+		if session == nil {
+			return
+		}
+		swayed, bones := domain.sway_counts(s.chains[:])
+		key_values({
+			{"Bones", fmt.tprintf("%d", len(session.source.skeleton.bones))},
+			{"Skeleton", session.preset != "" ? session.preset : "not a known one"},
+			{"Swayed", fmt.tprintf("%d in %s", bones, presenters.plural(swayed, "chain", "chains"))},
+		}, mono_values = false, label_width = 76)
+		for n in session.notes {
+			label(n, t.text_muted, SIZE_SMALL)
+		}
+		muted("s&box sways these bones in play mode when the model is bone-merged onto one that lacks them: worn hair and clothing, or a whole character on the s&box Human. A ragdoll moves them too.", SIZE_SMALL)
+	}
+}
+
+@(private = "file")
+sway_chains_panel :: proc(docked: bool) {
+	s := &app.sway
+	t := ui.theme
+	if row() {
+		if docked {
+			section_label("Chains")
+		}
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+		if link("sway-detect", "Detect again", size = SIZE_SMALL) {
+			sway_detect(true)
+		}
+		if hovered(clay.ID("sway-detect")) {
+			tooltip("Finds the chains again. Those you changed stay as they are.", .Regular)
+		}
+	}
+	list := clay.ID("sway-chains")
+	if field("sway-filter", &s.filter, "Filter by bone or preset", path = true) {
+		if data := clay.GetScrollContainerData(list); data.found {
+			data.scrollPosition.y = 0
+		}
+	}
+	needle := strings.to_lower(strings.trim_space(field_text(&s.filter)), context.temp_allocator)
+	shown := make([dynamic]int, 0, len(s.chains), context.temp_allocator)
+	for c, i in s.chains {
+		if needle == "" || strings.contains(strings.to_lower(c.name, context.temp_allocator), needle) || strings.contains(strings.to_lower(c.label, context.temp_allocator), needle) || strings.contains(strings.to_lower(presenters.sway_state_text(c), context.temp_allocator), needle) {
+			append(&shown, i)
+		}
+	}
+	if row(SPACE_3) {
+		label(fmt.tprintf("%d picked", sway_picked_count()), t.text_muted, SIZE_SMALL, wrap = .None)
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+		if link("sway-pick-shown", needle == "" ? "All" : "All shown", size = SIZE_SMALL) {
+			sway_pick_none()
+			for i in shown {
+				s.picked[i] = true
+				s.cursor = i
+			}
+			s.closed.chain = false
+		}
+		if link("sway-pick-none", "None", size = SIZE_SMALL) {
+			sway_pick_none()
+		}
+	}
+	// The arrow keys move through what is shown.
+	at := -1
+	for i, n in shown {
+		if i == s.cursor {
+			at = n
+		}
+	}
+	if _, changed := list_keys(list, &at, len(shown)); changed && at >= 0 && at < len(shown) {
+		sway_pick_only(shown[at])
+		s.reveal = true
+		s.closed.chain = false
+	}
+	if s.reveal && s.cursor >= 0 {
+		s.reveal = !mesh_reveal(list, clay.ID("sway-chain", u32(s.cursor)))
+	}
+	if clay.UI(list)({
+		layout = {sizing = {grow(), docked ? grow() : fixed(168)}, layoutDirection = .TopToBottom},
+		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+	}) {
+		if len(shown) == 0 {
+			muted("No matching chains", SIZE_SMALL)
+		}
+		for i in shown {
+			c := s.chains[i]
+			id := clay.ID("sway-chain", u32(i))
+			if clicked(id) {
+				focus_on(list)
+				mods := sdl.GetModState()
+				switch {
+				case mods & CTRL != {}:
+					s.picked[i] = !s.picked[i]
+					s.cursor = i
+				case mods & SHIFT != {} && s.cursor >= 0:
+					low, high := min(s.cursor, i), max(s.cursor, i)
+					for j in shown {
+						if j >= low && j <= high {
+							s.picked[j] = true
+						}
+					}
+				case:
+					sway_pick_only(i)
+				}
+				s.closed.chain = false
+			}
+			if clay.UI(id)(mesh_row(id, s.picked[i])) {
+				swatch(sway_color(c), 8)
+				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+					if c.label != "" {
+						label(elide(c.label, .Regular, pxu(SIZE_SMALL), px(108)), t.text, SIZE_SMALL, wrap = .None)
+					} else {
+						label(elide(c.name, .Mono, pxu(SIZE_SMALL), px(108)), t.text, SIZE_SMALL, .Mono, .None)
+					}
+				}
+				label(presenters.sway_state_text(c), c.settings.on ? t.text_muted : t.disabled, SIZE_SMALL, wrap = .None)
+				if clay.UI()({layout = {sizing = {fixed(24), fit()}, childAlignment = {x = .Right}}}) {
+					label(fmt.tprintf("%d", len(c.bones)), t.text_muted, SIZE_SMALL, .Mono, .None)
+				}
+			}
+			if hovered(id) {
+				tooltip(fmt.tprintf("%s · %s · %s", c.name, presenters.plural(len(c.bones), "bone", "bones"), c.reason != "" ? fmt.tprintf("taken for this by %s", c.reason) : "says nothing about what it is"), .Regular)
+			}
+		}
+	}
+	if row() {
+		_ = field("sway-add", &s.add, "Add a bone by name", path = true)
+		if button("sway-add-go", "Add", enabled = strings.trim_space(field_text(&s.add)) != "") {
+			s.error = strings.clone(sway_add_bone(field_text(&s.add)), ui.ctx.allocator)
+			if s.error == "" {
+				field_set(&s.add, "")
+			}
+		}
+	}
+}
+
+// The picked chains' preset and settings, and for one chain where to cut it
+// or what to join it with.
+@(private = "file")
+sway_chain_editor :: proc() {
+	s := &app.sway
+	t := ui.theme
+	session := sway_session()
+	if session == nil {
+		return
+	}
+	first := -1
+	count := 0
+	for p, i in s.picked {
+		if p {
+			count += 1
+			if first < 0 {
+				first = i
+			}
+		}
+	}
+	if first < 0 {
+		return
+	}
+	c := s.chains[first]
+	if column(SPACE_2) {
+		if count == 1 {
+			label(break_long_words(c.name, .Mono, pxu(SIZE_SMALL), px(252)), t.text, SIZE_SMALL, .Mono)
+			// A name of the user's own; empty goes back to the bone's.
+			if s.name_for != first {
+				field_set(&s.name, c.label)
+				s.name_for = first
+			}
+			if field("sway-name", &s.name, "Name it (optional)") {
+				x := &s.chains[first]
+				x.label = strings.clone(strings.trim_space(field_text(&s.name)), virtual.arena_allocator(&s.arena))
+				x.edited = true
+			}
+			hangs := c.attach >= 0 ? session.source.skeleton.bones[c.attach].name : "nothing"
+			muted(fmt.tprintf("%s, %.0f cm, hangs from %s", presenters.plural(len(c.bones), "bone", "bones"), c.length * session.unit_meters * 100, hangs), SIZE_SMALL)
+			if c.reason != "" {
+				muted(fmt.tprintf("Taken for %s by %s.", strings.to_lower(presenters.SWAY_PRESET_NAMES[c.preset], context.temp_allocator), c.reason), SIZE_SMALL)
+			}
+		} else {
+			label(fmt.tprintf("%d chains", count), t.text, SIZE_SMALL, .Semibold)
+		}
+		// Its colour in the list and over the model: the preset's, or one picked.
+		if row(SPACE_1) {
+			if link("sway-tint-auto", "Auto", size = SIZE_SMALL, plain = !c.tinted) {
+				for p, i in s.picked {
+					if p {
+						s.chains[i].tinted, s.chains[i].edited = false, true
+					}
+				}
+			}
+			for tint, n in SWAY_PALETTE {
+				id := clay.ID("sway-tint", u32(n))
+				chosen := c.tinted && c.tint == tint
+				if clicked(id) {
+					for p, i in s.picked {
+						if p {
+							x := &s.chains[i]
+							x.tint, x.tinted, x.edited = tint, true, true
+						}
+					}
+				}
+				if clay.UI(id)({
+					layout = {sizing = {fixed(18), fixed(18)}},
+					backgroundColor = {f32(tint.r), f32(tint.g), f32(tint.b), 255},
+					cornerRadius = clay.CornerRadiusAll(px(4)),
+					border = {color = t.text, width = clay.BorderOutside(chosen ? pxu(2) : 0)},
+				}) {}
+			}
+		}
+		// One preset is lit when every picked chain has it and none has
+		// settings of its own.
+		preset_of :: proc(c: domain.Sway_Chain) -> domain.Sway_Preset {
+			return c.settings.on ? c.preset : .Off
+		}
+		shared := true
+		for p, i in s.picked {
+			if p {
+				shared &&= !s.chains[i].custom && preset_of(s.chains[i]) == preset_of(c)
+			}
+		}
+		for line in 0 ..< 2 {
+			if row(SPACE_1) {
+				for preset in domain.Sway_Preset {
+					if int(preset) / 3 != line {
+						continue
+					}
+					on := shared && preset_of(c) == preset
+					if button("sway-preset", presenters.SWAY_PRESET_NAMES[preset], on ? .Primary : .Normal, index = u32(preset)) {
+						for p, i in s.picked {
+							if p {
+								domain.sway_set_preset(&s.chains[i], preset, s.height)
+								s.chains[i].edited = true
+							}
+						}
+						if s.play.motion == .None {
+							sway_shake()
+						}
+					}
+					if hovered(clay.ID("sway-preset", u32(preset))) {
+						tooltip(presenters.SWAY_PRESET_HELP[preset], .Regular)
+					}
+				}
+			}
+		}
+		if c.settings.on {
+			stiffness, damping := c.settings.stiffness, c.settings.damping
+			changed := false
+			if scrub("sway-stiffness", "Stiffness (swings a second)", &stiffness, 0.5, domain.SWAY_STIFFNESS_RANGE[0], domain.SWAY_STIFFNESS_RANGE[1]) {
+				changed = true
+			}
+			if scrub("sway-damping", "Damping", &damping, 0.05, domain.SWAY_DAMPING_RANGE[0], domain.SWAY_DAMPING_RANGE[1]) {
+				changed = true
+			}
+			if changed {
+				for p, i in s.picked {
+					if p && s.chains[i].settings.on {
+						x := &s.chains[i]
+						x.settings.stiffness, x.settings.damping = stiffness, damping
+						x.custom, x.edited = true, true
+					}
+				}
+			}
+			muted("Stiffness is how fast it swings back to its pose. Damping 1 settles without swinging past; less overshoots and wobbles.", SIZE_SMALL)
+		} else {
+			muted(presenters.SWAY_PRESET_HELP[.Off], SIZE_SMALL)
+		}
+		if count != 1 {
+			return
+		}
+		if other := domain.sway_continuation(s.chains[:], session.source.skeleton, first); other >= 0 {
+			if button("sway-merge", fmt.tprintf("Join with %s", elide(s.chains[other].name, .Regular, pxu(SIZE_BODY), px(150)))) {
+				if domain.sway_merge(&s.chains, session.source.skeleton, first, virtual.arena_allocator(&s.arena)) {
+					// The joined chain may have moved up by one.
+					sway_pick_only(other < first ? first - 1 : first)
+				}
+				return
+			}
+		}
+		if len(c.bones) >= 2 {
+			// Bone by bone: cut the chain in two before one, or take one out
+			// of the sway (the bones around it keep swaying).
+			label("Its bones", t.text_muted, SIZE_SMALL, wrap = .None)
+			for b, k in c.bones {
+				if row(SPACE_2) {
+					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+						label(elide(session.source.skeleton.bones[b].name, .Mono, pxu(SIZE_SMALL), px(150)), t.text, SIZE_SMALL, .Mono, .None)
+					}
+					if k > 0 {
+						if link("sway-cut", "Cut", index = u32(k), size = SIZE_SMALL) {
+							if domain.sway_split(&s.chains, session.source.skeleton, first, k) {
+								sway_pick_none()
+								s.picked[first], s.picked[first + 1] = true, true
+								s.cursor = first
+							}
+							return
+						}
+						if hovered(clay.ID("sway-cut", u32(k))) {
+							tooltip("Cuts the chain in two before this bone, so each part has its own settings.", .Regular)
+						}
+					}
+					if c.settings.on {
+						if link("sway-bone-off", "Off", index = u32(k), size = SIZE_SMALL) {
+							if at := domain.sway_isolate(&s.chains, session.source.skeleton, first, k); at >= 0 {
+								domain.sway_set_preset(&s.chains[at], .Off, s.height)
+								s.chains[at].edited = true
+								sway_pick_only(at)
+							}
+							return
+						}
+						if hovered(clay.ID("sway-bone-off", u32(k))) {
+							tooltip("Takes this one bone out of the sway: it stays stiff, and the bones before and after it keep swaying.", .Regular)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+@(private = "file")
+sway_output_panel :: proc() {
+	s := &app.sway
+	t := ui.theme
+	session := sway_session()
+	if column(SPACE_2) {
+		if session == nil || session.source.kind == .VMDL {
+			muted("Backs up the model, then writes a body and a soft joint for each swayed bone into a \"Loose bones\" folder of its physics lists. A ragdoll beside them stays as it is.", SIZE_SMALL)
+			return
+		}
+		label("New model", t.text_muted, SIZE_SMALL, wrap = .None)
+		if row() {
+			_ = field("sway-output", &s.output, "model_sway.vmdl", path = true)
+			if button("sway-output-choose", "Choose…") {
+				dialog_save_file(.Sway_Output)
+			}
+		}
+		muted("Includes the mesh, materials, textures and clips.", SIZE_SMALL)
+	}
+}

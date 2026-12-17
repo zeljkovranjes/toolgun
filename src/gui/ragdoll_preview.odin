@@ -32,9 +32,8 @@ RAGDOLL_SHOW_NAMES := [Ragdoll_Show]string {
 
 Ragdoll_Draw :: struct {}
 
-// An image the preview draws into, and the window's texture of it.
-@(private = "file")
-Ragdoll_Canvas :: struct {
+// An image a preview draws into, and the window's texture of it.
+Mesh_Canvas :: struct {
 	shown:   Studio_Key,
 	target:  raster.Target,
 	texture: ^sdl.Texture,
@@ -43,7 +42,7 @@ Ragdoll_Canvas :: struct {
 }
 
 @(private = "file")
-canvases: [2]Ragdoll_Canvas
+canvases: [2]Mesh_Canvas
 
 // The shapes as triangles, rebuilt when the ragdoll, the pose or the
 // selection changes.
@@ -68,13 +67,17 @@ posed: [dynamic]domain.Transform
 
 ragdoll_preview_release :: proc() {
 	for &c in canvases {
-		if c.texture != nil {
-			sdl.DestroyTexture(c.texture)
-		}
-		delete(c.target.color)
-		delete(c.target.depth)
-		c = {}
+		mesh_canvas_release(&c)
 	}
+}
+
+mesh_canvas_release :: proc(c: ^Mesh_Canvas) {
+	if c.texture != nil {
+		sdl.DestroyTexture(c.texture)
+	}
+	delete(c.target.color)
+	delete(c.target.depth)
+	c^ = {}
 }
 
 // Poses the model at the test pose and skins its mesh, when either changed.
@@ -120,7 +123,7 @@ ragdoll_draw :: proc(box: clay.BoundingBox) {
 	view.look = view.center
 	draw_floor(view, rows, origin, scale, to_fcolor(t.floor))
 	if .Mesh in s.show && len(view.triangles) > 0 {
-		draw_model(view, rows, origin, scale, box)
+		mesh_canvas_model(&canvases[0], view, rows, origin, scale, box)
 	}
 	if s.fitted && (.Shapes in s.show || .Hitboxes in s.show) {
 		build_shapes(session.source.skeleton)
@@ -133,8 +136,7 @@ ragdoll_draw :: proc(box: clay.BoundingBox) {
 	studio_mesh_stats(box, len(view.triangles))
 }
 
-@(private = "file")
-canvas_fit :: proc(c: ^Ragdoll_Canvas, box: clay.BoundingBox) -> bool {
+mesh_canvas_fit :: proc(c: ^Mesh_Canvas, box: clay.BoundingBox) -> bool {
 	width, height := int(math.ceil(box.width)), int(math.ceil(box.height))
 	if width == c.width && height == c.height && c.texture != nil {
 		return true
@@ -160,19 +162,16 @@ canvas_fit :: proc(c: ^Ragdoll_Canvas, box: clay.BoundingBox) -> bool {
 	return true
 }
 
-@(private = "file")
-canvas_show :: proc(c: ^Ragdoll_Canvas, box: clay.BoundingBox, alpha: f32) {
+mesh_canvas_show :: proc(c: ^Mesh_Canvas, box: clay.BoundingBox, alpha: f32) {
 	_ = sdl.UpdateTexture(c.texture, nil, raw_data(c.target.color), i32(c.width * 4))
 	_ = sdl.SetTextureAlphaModFloat(c.texture, alpha)
 	destination := sdl.FRect{box.x, box.y, f32(c.width), f32(c.height)}
 	_ = sdl.RenderTexture(ui.renderer, c.texture, nil, &destination)
 }
 
-// The textured model, lit as the retargeter lights it.
-@(private = "file")
-draw_model :: proc(view: ^Rig_View, rows: [3][3]f32, origin: [2]f32, scale: f32, box: clay.BoundingBox) {
-	c := &canvases[0]
-	if !canvas_fit(c, box) {
+// The textured model, lit as the retargeter lights it, drawn into c.
+mesh_canvas_model :: proc(c: ^Mesh_Canvas, view: ^Rig_View, rows: [3][3]f32, origin: [2]f32, scale: f32, box: clay.BoundingBox) {
+	if !mesh_canvas_fit(c, box) {
 		return
 	}
 	key := studio_key(view, rows, origin, scale, box)
@@ -210,7 +209,7 @@ draw_model :: proc(view: ^Rig_View, rows: [3][3]f32, origin: [2]f32, scale: f32,
 		material  = view.triangle_material,
 		materials = view.materials,
 	})
-	canvas_show(c, box, 1)
+	mesh_canvas_show(c, box, 1)
 }
 
 @(private = "file")
@@ -345,7 +344,7 @@ add_box :: proc(frame: domain.Transform, b: domain.Ragdoll_Body, color: [4]f32) 
 @(private = "file")
 draw_shapes :: proc(view: ^Rig_View, rows: [3][3]f32, origin: [2]f32, scale: f32, box: clay.BoundingBox, over_mesh: bool) {
 	c := &canvases[1]
-	if !canvas_fit(c, box) {
+	if !mesh_canvas_fit(c, box) {
 		return
 	}
 	shared_raster_start()
@@ -374,7 +373,7 @@ draw_shapes :: proc(view: ^Rig_View, rows: [3][3]f32, origin: [2]f32, scale: f32
 		material  = shapes.materials[:],
 		materials = materials[:],
 	})
-	canvas_show(c, box, over_mesh ? 0.62 : 1)
+	mesh_canvas_show(c, box, over_mesh ? 0.62 : 1)
 }
 
 // Each joint at its place: a dot, its twist or hinge axis, and its limits.

@@ -901,7 +901,47 @@ detect_mapping :: proc(skeleton: Skeleton, presets: []Preset) -> (mapping: Bone_
 		return auto, ""
 	}
 	complete_mapping(&mapping, auto, rig)
+	spread_spine(&mapping, skeleton, rig.position)
 	return mapping, preset
+}
+
+// A spine role whose joint sits on that of the role below it (ValveBiped's Spine1
+// on its Spine in some rigs, a bone of no length) moves to a free joint of
+// the trunk between it and the role above, the one nearest halfway. The
+// character then bends where its own skeleton does, and the joint left
+// behind turns with the one it sits on.
+spread_spine :: proc(mapping: ^Bone_Mapping, skeleton: Skeleton, position: [][3]f32) {
+	hips, head := mapping.bones[.Hips], mapping.bones[.Head]
+	if hips < 0 || head < 0 || len(position) != len(skeleton.bones) {
+		return
+	}
+	close := linalg.length(position[head] - position[hips]) * 0.005
+	used := make([]bool, len(skeleton.bones), context.temp_allocator)
+	for b in mapping.bones {
+		if b >= 0 {
+			used[b] = true
+		}
+	}
+	for step in ([2][3]Role{{.Hips, .Spine_1, .Spine_2}, {.Spine_1, .Spine_2, .Spine_3}}) {
+		below, at, above := mapping.bones[step[0]], mapping.bones[step[1]], mapping.bones[step[2]]
+		if below < 0 || at < 0 || above < 0 || linalg.length(position[at] - position[below]) > close {
+			continue
+		}
+		middle := (position[below] + position[above]) / 2
+		best, best_d := -1, max(f32)
+		for b := skeleton.bones[above].parent; b >= 0 && b != at; b = skeleton.bones[b].parent {
+			if used[b] || linalg.length(position[b] - position[below]) <= close || linalg.length(position[b] - position[above]) <= close {
+				continue
+			}
+			if d := linalg.length(position[b] - middle); d < best_d {
+				best, best_d = b, d
+			}
+		}
+		if best >= 0 {
+			used[at], used[best] = false, true
+			mapping.bones[step[1]] = best
+		}
+	}
 }
 
 // The mapping one preset gives a skeleton, completed by its structure and
@@ -912,6 +952,7 @@ apply_preset :: proc(skeleton: Skeleton, preset: Preset) -> Bone_Mapping {
 	rig := analyze(skeleton)
 	mapping := preset_mapping(preset, skeleton)
 	complete_mapping(&mapping, structural_mapping(rig), rig)
+	spread_spine(&mapping, skeleton, rig.position)
 	return mapping
 }
 

@@ -92,6 +92,9 @@ Rigger_Job :: struct {
 	// A save: fit and write the ragdoll into its .vmdl, and what it wrote.
 	ragdoll:      bool,
 	ragdoll_text: string,
+	// A save: sway for the loose bones it kept, and what that wrote.
+	sway:         bool,
+	sway_text:    string,
 	allow_deformation_errors: bool,
 	meshopt, match_height: bool,
 	// Where the session's step reports its stage, and is cancelled.
@@ -152,6 +155,8 @@ Rigger_State :: struct {
 	formats:     domain.Rig_Export_Formats,
 	// Ragdoll and hitboxes into the saved .vmdl (a GUI setting, on by default).
 	ragdoll_on:  bool,
+	// Sway for the kept loose bones into it (a GUI setting, off by default).
+	sway_on:     bool,
 	// Acknowledgement applies only to the currently generated rig.
 	allow_deformation_errors: bool,
 	// Leaves the file's own tail, hair and other extra bones out of the
@@ -192,6 +197,7 @@ rigger_open_window :: proc() {
 		s.prior = usecases.rig_hand_prior_create(app.services)
 		s.prior_on = gui_setting(RIGGER_PRIOR_SETTING) != "off"
 		s.ragdoll_on = gui_setting(RIGGER_RAGDOLL_SETTING) != "off"
+		s.sway_on = gui_setting(RIGGER_SWAY_SETTING) == "on"
 		if kind, ok := presenters.rig_profile_from_cli(gui_setting(RIGGER_PROFILE_SETTING)); ok {
 			s.profile = kind
 		}
@@ -208,6 +214,7 @@ rigger_open_window :: proc() {
 RIGGER_PRIOR_SETTING :: "rigger_hand_model"
 RIGGER_PROFILE_SETTING :: "rigger_profile"
 RIGGER_RAGDOLL_SETTING :: "rigger_ragdoll"
+RIGGER_SWAY_SETTING :: "rigger_sway"
 
 // A continuation can borrow data from the entire chain, not just the load
 // and profile in job.reads. Keep the chain and its hand model together until
@@ -330,6 +337,23 @@ rigger_job_run :: proc(job: ^Job, s: usecases.Services) {
 					break
 				}
 				r.ragdoll_text = strings.clone(presenters.rig_ragdoll_text(fitted, filepath.base(f)))
+			}
+		}
+		// After the ragdoll: a chain hangs from the body the ragdoll gave
+		// the bone above it.
+		if job.error == "" && r.sway {
+			for f in r.files {
+				if !strings.has_suffix(strings.to_lower(f, context.temp_allocator), ".vmdl") {
+					continue
+				}
+				swayed, sway_error := usecases.sway_into_saved(s, f, engine.path)
+				if sway_error != "" {
+					job.error = fmt.aprintf("%s: the sway: %s", filepath.base(f), sway_error)
+					break
+				}
+				if swayed.bones > 0 {
+					r.sway_text = strings.clone(presenters.rig_sway_text(swayed.swayed, swayed.bones, filepath.base(f)))
+				}
 			}
 		}
 		job.ok = job.error == ""
@@ -947,6 +971,7 @@ rigger_save :: proc() {
 	job.rigger.wizard^ = s.wizard^
 	job.rigger.request = {job_text(job, request.file_name), job_text(job, request.directory), request.formats}
 	job.rigger.ragdoll = s.ragdoll_on && .Vmdl in request.formats
+	job.rigger.sway = s.sway_on && .Vmdl in request.formats
 	job.rigger.allow_deformation_errors = s.allow_deformation_errors
 	job.rigger.meshopt = s.meshopt
 	job.rigger.match_height = s.match_height
@@ -980,6 +1005,7 @@ rigger_command :: proc() -> string {
 	files, _, _, _ := rigger_save_plan()
 	c.hand_prior = s.prior_on
 	c.no_ragdoll = !s.ragdoll_on && .Vmdl in s.formats
+	c.sway = s.sway_on && .Vmdl in s.formats
 	c.allow_deformation_errors = s.allow_deformation_errors
 	c.drop_extras, c.new_skin = s.drop_extras, s.new_skin
 	c.meshopt = s.meshopt
@@ -2082,6 +2108,18 @@ save_step :: proc() {
 		}
 	}
 	if column(SPACE_1) {
+		if row() {
+			if toggle("rigger-sway", &s.sway_on, enabled = !busy && .Vmdl in s.formats) {
+				gui_set(RIGGER_SWAY_SETTING, s.sway_on ? "on" : "off")
+				rigger_forget_save()
+			}
+			label("Sway for loose bones", t.text, SIZE_SMALL, wrap = .None)
+		}
+		if s.sway_on && .Vmdl in s.formats {
+			muted("Gives a tail, hair, a skirt and other kept bones bodies and soft joints in the VMDL, so they move on their own. The Sway tool changes them.", SIZE_SMALL)
+		}
+	}
+	if column(SPACE_1) {
 		// Keep the visible destination in sync with the submitted request.
 		inert := ui.inert
 		ui.inert ||= busy
@@ -2138,6 +2176,9 @@ rigger_saved :: proc(job: ^Job) {
 			}
 			if job.rigger.ragdoll_text != "" {
 				label(break_long_words(job.rigger.ragdoll_text, .Regular, pxu(SIZE_SMALL), room), t.text, SIZE_SMALL)
+			}
+			if job.rigger.sway_text != "" {
+				label(break_long_words(job.rigger.sway_text, .Regular, pxu(SIZE_SMALL), room), t.text, SIZE_SMALL)
 			}
 		}
 	}

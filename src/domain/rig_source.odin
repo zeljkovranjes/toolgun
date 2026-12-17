@@ -74,6 +74,11 @@ rig_source_mapping :: proc(c: ^Rig_Character, presets: []Preset) -> (mapping: Bo
 	if best < 0 {
 		return
 	}
+	position := make([][3]f32, len(bones), context.temp_allocator)
+	for b, i in bones {
+		position[i] = b.position
+	}
+	spread_spine(&mapping, skeleton, position)
 	for pair in ([?][2]Role{{.Hips, .Spine_1}, {.Spine_1, .Spine_2}, {.Spine_2, .Spine_3}, {.Spine_1, .Clavicle_L}, {.Clavicle_L, .Upper_Arm_L}, {.Spine_1, .Clavicle_R}, {.Clavicle_R, .Upper_Arm_R}}) {
 		a, b := mapping.bones[pair[0]], mapping.bones[pair[1]]
 		if a >= 0 && b >= 0 && !is_ancestor(skeleton, a, b) {

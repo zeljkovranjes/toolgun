@@ -34,9 +34,24 @@ Fold_Draw :: struct {
 	color: clay.Color,
 }
 
-disclosure :: proc(id, text: string, closed: ^bool) -> bool {
+// A section's header: click it, or Space, Enter and the arrow keys on it,
+// to fold the section. What the user leaves open or closed is a GUI setting
+// under the section's id, so it comes back the next time the window opens
+// and after a restart; remember false keeps a section out of that (one
+// whose id changes with what is shown).
+disclosure :: proc(id, text: string, closed: ^bool, remember := true) -> bool {
 	eid := clay.ID(id)
 	t := ui.theme
+	if remember && eid.id not_in ui.folds {
+		ui.folds[eid.id] = true
+		switch gui_setting(fold_setting(id)) {
+		case "open":
+			closed^ = false
+		case "closed":
+			closed^ = true
+		}
+	}
+	was := closed^
 	focused := focusable(eid)
 	if clicked(eid) || focused && (key_pressed(sdl.K_SPACE) || key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER)) {
 		closed^ = !closed^
@@ -45,6 +60,9 @@ disclosure :: proc(id, text: string, closed: ^bool) -> bool {
 		closed^ = true
 	} else if focused && key_pressed(sdl.K_RIGHT) {
 		closed^ = false
+	}
+	if remember && closed^ != was {
+		gui_set(fold_setting(id), closed^ ? "closed" : "open")
 	}
 	v := control_motion(eid, hovered(eid), !closed^)
 	if clay.UI(eid)({
@@ -59,6 +77,12 @@ disclosure :: proc(id, text: string, closed: ^bool) -> bool {
 		label(text, t.text, SIZE_BODY, .Semibold, .None)
 	}
 	return !closed^
+}
+
+// The GUI setting a section's open or closed state is kept under.
+@(private = "file")
+fold_setting :: proc(id: string) -> string {
+	return fmt.tprintf("fold.%s", id)
 }
 
 toggle :: proc(id: string, checked: ^bool, enabled := true, index: u32 = 0) -> bool {

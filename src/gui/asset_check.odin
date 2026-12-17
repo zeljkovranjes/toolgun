@@ -741,7 +741,7 @@ asset_check_row :: proc(report: ^usecases.Asset_Check_Report, i: int) {
 asset_check_details :: proc(f: ac.Finding, width: f32) {
 	s := &app.asset_check
 	t := ui.theme
-	if !disclosure(fmt.tprintf("check-details-%d", s.finding), "Finding", &s.details_closed) {
+	if !disclosure(fmt.tprintf("check-details-%d", s.finding), "Finding", &s.details_closed, remember = false) {
 		return
 	}
 	if workspace_width() >= 920 && f.preview != "" && s.textures[s.finding] != nil {

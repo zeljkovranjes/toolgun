@@ -32,7 +32,7 @@ Usage:
   toolgun rig FILE --profile citizen|human-male|human-female [--fingers L,R]
                           [--centerline X] [--point ROLE=X,Y,Z ...] [--pose auto|t|a1|a2|relaxed]
                           [--hand-prior] [--to FILE.vmdl|.fbx|.gltf|.glb|.obj ...] [--engine DIR]
-                          [--json] [--timing] [--exact] [--ragdoll|--no-ragdoll] [--allow-deformation-errors] [--meshopt] [--match-height]
+                          [--json] [--timing] [--exact] [--ragdoll|--no-ragdoll] [--sway] [--allow-deformation-errors] [--meshopt] [--match-height]
                           [--new-skin] [--drop-extra-bones]
   toolgun mocap install [--models DIR]   Verify or download body and finger models (8.25 GB)
   toolgun mocap weights [--models DIR]
@@ -130,6 +130,8 @@ Usage:
                           [--no-hitboxes] [--lists shapes,joints,masses,hitboxes]
                           [--edit BONE:KEY=VALUE,...] [--compare] [--no-backup] [--dry-run]
                           [--json] [--timing] [--engine DIR]
+  toolgun sway MODEL [--to NEW.vmdl] [--set BONE:PRESET[,KEY=VALUE...]] [--clear]
+                          [--no-backup] [--dry-run] [--json] [--timing] [--engine DIR]
   toolgun lod MODEL [--to NEW.vmdl] [--levels 0.5,0.25,0.12] [--thresholds T,...]
                           [--max-error PERCENT] [--pixel-error PX] [--no-lods]
                           [--collision hulls|hull|box|sphere|capsule|none] [--hulls N]
@@ -355,6 +357,25 @@ into a new VMDL that pulls the model in as a prefab. A mesh file needs --to: a n
 model is made of it with its materials and textures. --edit scales a body (radius,
 length), sets its mass in kg or its joint's limits in degrees (swing, twist, flex);
 --compare sets the result beside the model's own ragdoll without writing.
+
+sway makes a rigged model's tail, hair, skirt and other loose parts move on their
+own in s&box. It finds the chains of bones that carry skin and play no part in the
+humanoid skeleton (found by the retargeter's mapping), and takes each for what its
+name or its place says: hair from the head, a tail behind the hips, a ring of chains
+around the hips as a skirt, a short chain on the chest as a bounce. A chain that
+says nothing is listed switched off. Each bone of a swayed chain gets a physics body
+(a capsule as thick as the skin around it) held to the body before it by a soft
+weld, a spring that returns it to its pose, softer towards the chain's end and
+slower for a longer chain: what s&box's own hair is made of. The chain's first bone
+is held to the nearest bone above it that has a body (a ragdoll's), or to a small
+body of its own on the bone it hangs from. --set changes a chain by its first bone's
+name: a preset (off, tail, hair, ears, bounce, skirt), stiffness (swings a second)
+and damping (1 settles without swinging past); a bone no chain starts with becomes a
+chain of its own. The nodes go into a "Loose bones" folder in the model's
+PhysicsShapeList and PhysicsJointList, the model backed up first and nothing else in
+it changed; run again, it starts from what the model has. A mesh file needs --to: a
+new model is made of it with its materials and textures. s&box simulates these
+bones when the model is worn on another (hair, clothing) and when it ragdolls.
 
 lod makes levels of detail and collision for any model (a VMDL, FBX, glTF/GLB, OBJ
 or DMX). Each level keeps a share of the triangles (--levels, 0.5,0.25,0.12): edges
@@ -625,6 +646,8 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return material_command(s, args[1:])
 	case "ragdoll":
 		return ragdoll_command(s, args[1:])
+	case "sway":
+		return sway_command(s, args[1:])
 	case "lod":
 		return lod_command(s, args[1:])
 	case "check":

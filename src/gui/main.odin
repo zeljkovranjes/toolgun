@@ -241,6 +241,8 @@ window_close :: proc(kind: Window) {
 		weapon_window_closed()
 	case .Ragdoll:
 		ragdoll_window_closed()
+	case .Sway:
+		sway_window_closed()
 	case .Lod:
 		lod_window_closed()
 	case .Material:
@@ -262,6 +264,8 @@ window_close :: proc(kind: Window) {
 		_ = sdl.StopTextInput(w.window)
 		w.text_input = false
 	}
+	// The next time it opens, its sections take their saved state again.
+	clear(&w.folds)
 	if w.atlas != nil {
 		sdl.DestroyTexture(w.atlas)
 		w.atlas = nil
@@ -437,6 +441,10 @@ measure_window :: proc(w: ^Ui) {
 window_frame :: proc(w: ^Ui) {
 	ui = w
 	context = w.ctx
+	// One notch of the wheel moves a panel by about three rows. Clay
+	// multiplies the delta it is given by ten.
+	WHEEL_STEP :: 60
+	CLAY_WHEEL_GAIN :: 10
 	now := sdl.GetTicks()
 	delta := f32(now - w.last_frame) / 1000
 	w.last_frame = now
@@ -445,7 +453,7 @@ window_frame :: proc(w: ^Ui) {
 	clay.SetCurrentContext(w.clay)
 	clay.SetLayoutDimensions({w.width, w.height})
 	clay.SetPointerState(w.pointer, w.down)
-	clay.UpdateScrollContainers(false, {w.wheel.x, w.wheel.y} * px(48), delta)
+	clay.UpdateScrollContainers(false, {w.wheel.x, w.wheel.y} * px(WHEEL_STEP) / CLAY_WHEEL_GAIN, delta)
 
 	focus_frame_begin()
 	w.text_field = false
@@ -497,6 +505,8 @@ window_content :: proc() {
 		weapon_frame()
 	case .Ragdoll:
 		ragdoll_frame()
+	case .Sway:
+		sway_frame()
 	case .Lod:
 		lod_frame()
 	case .Material:

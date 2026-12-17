@@ -90,6 +90,14 @@ Physics_Joint :: struct {
 	limited:       bool,
 	min_angle:     f32,
 	max_angle:     f32,
+	// A weld that gives: springs hold the child in its place and its pose,
+	// by their frequency (Hz) and damping ratio (1 settles without swinging
+	// past). What s&box sways loose bones with.
+	soft:              bool,
+	linear_frequency:  f32,
+	linear_damping:    f32,
+	angular_frequency: f32,
+	angular_damping:   f32,
 	folder:        string,
 }
 
@@ -239,6 +247,12 @@ read_physics_node :: proc(r: ^Physics_Reading, node: kv3.Value, class: string) -
 			min_angle     = number(node, "min_angle"),
 			max_angle     = number(node, "max_angle"),
 			folder        = r.folder,
+		}
+		if j.class == .Weld {
+			// ModelDoc spells the linear spring's key this way.
+			j.linear_frequency, j.linear_damping = number(node, "linear_freqeuncy"), number(node, "linear_damping_ratio")
+			j.angular_frequency, j.angular_damping = number(node, "angular_frequency"), number(node, "angular_damping_ratio")
+			j.soft = j.angular_frequency > 0 || j.linear_frequency > 0
 		}
 		append(&r.joints, j)
 	case "HitboxCapsule":
@@ -575,6 +589,19 @@ physics_joint :: proc(w: ^Writer, j: Physics_Joint) {
 	vector_member(w, "anchor_origin", j.origin)
 	vector_member(w, "anchor_angles", j.angles)
 	boolean(w, "collision_enabled", j.collision)
+	if j.class == .Weld && j.soft {
+		// The keys and values of s&box's own soft welds (hair_pigtails).
+		float_member(w, "linear_strength", 10)
+		float_member(w, "angular_strength", 10)
+		float_member(w, "linear_freqeuncy", j.linear_frequency)
+		float_member(w, "linear_damping_ratio", j.linear_damping)
+		float_member(w, "max_force", 0.02)
+		float_member(w, "angular_frequency", j.angular_frequency)
+		float_member(w, "angular_damping_ratio", j.angular_damping)
+		float_member(w, "max_torque", 0)
+		close_object(w, true)
+		return
+	}
 	float_member(w, "linear_strength", 0)
 	float_member(w, "angular_strength", 0)
 	float_member(w, "friction", j.friction)

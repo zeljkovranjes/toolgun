@@ -68,6 +68,9 @@ Ui :: struct {
 	// is on.
 	text_field:  bool,
 	text_input:  bool,
+	// The sections whose saved open or closed state was applied since the
+	// window opened (by element id).
+	folds:       map[u32]bool,
 	// Set when something changed that the next frame must show.
 	again:       bool,
 	// Whether files are being dragged over the window, and the last one dropped,
@@ -95,6 +98,7 @@ Window :: enum {
 	Arm,
 	Weapon,
 	Ragdoll,
+	Sway,
 	Lod,
 	Material,
 	Unity,

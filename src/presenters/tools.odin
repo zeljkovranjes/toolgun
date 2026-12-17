@@ -10,6 +10,7 @@ Tool :: enum {
 	Arm_Retargeter,
 	Weapon_Importer,
 	Ragdoll,
+	Sway,
 	Lod,
 	Material,
 	Unity_Importer,
@@ -52,6 +53,11 @@ TOOLS := [Tool]Tool_Info {
 		name = "Ragdoll and hitboxes",
 		summary = "Fits physics bodies, joints with limits and hitboxes to any rigged character, so it can ragdoll and take damage.",
 		key = "ragdoll",
+	},
+	.Sway = {
+		name = "Sway",
+		summary = "Makes tails, hair, skirts and other loose parts move on their own: finds their bones and gives them physics bodies and soft joints.",
+		key = "sway",
 	},
 	.Lod = {
 		name = "LODs and collision",

@@ -12,11 +12,22 @@ import "../usecases"
 import clay "../vendor/clay"
 
 // The inspector keeps disclosure state independent of either file's lifetime.
+// Each flag is true for a closed group: Options opens on Passes and Baseline
+// (step 1) alone.
 @(private)
 review: struct {
 	pose, presets, roles, trunk, limbs, pipeline, reach, variants: bool,
 	steps: [7]bool,
 	help: bool,
+} = {
+	// Each tab opens with its main section alone unfolded: the body roles
+	// (Map), the trunk (Body), the passes and the baseline (Options) and the
+	// output (Export).
+	presets  = true,
+	limbs    = true,
+	reach    = true,
+	variants = true,
+	steps    = {2 ..= 6 = true},
 }
 
 side_switch :: proc(id: string) {

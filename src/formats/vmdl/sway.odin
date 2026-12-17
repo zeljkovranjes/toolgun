@@ -1,0 +1,328 @@
+package vmdl
+
+import "core:strings"
+
+import "../kv3"
+
+// ---- loose bones: bodies and soft joints -----------------------------------------
+//
+// What s&box sways on its own: a physics body on each loose bone (a tail's,
+// a strand of hair's, a skirt strip's), joined to the body before it by a soft
+// weld, a spring that returns it to its pose. The engine simulates such bones
+// and leaves the others to the animation; s&box's own hair (hair_pigtails) is
+// made this way. ModelDoc's older JiggleBoneList and Softbody nodes are not
+// compiled any more, and a model holding one does not compile.
+//
+// The bodies and joints live in a folder of their own inside the model's
+// PhysicsShapeList and PhysicsJointList, one folder inside it for each chain
+// under the chain's name, so a ragdoll's nodes beside them stay byte for byte
+// as they were and ModelDoc shows the chains as the tool does.
+
+SWAY_FOLDER :: "Loose bones"
+
+// The values ModelDoc's own soft welds carry besides the angular spring.
+SWAY_LINEAR_FREQUENCY :: 2500
+SWAY_LINEAR_DAMPING :: 1.098
+
+// The angular spring of a weld meant to hold: the stiffest s&box's own hair
+// uses, settling without a swing.
+SWAY_STIFF_FREQUENCY :: 30
+SWAY_STIFF_DAMPING :: 1
+
+// One chain's nodes, under its folder's name (which holds what the user
+// called the chain, and its colour).
+Sway_Group :: struct {
+	name:   string,
+	shapes: []Physics_Shape,
+	joints: []Physics_Joint,
+}
+
+Sway :: struct {
+	// Bodies of the tool's own on the bones chains hang from, where the model
+	// has none there: they follow the animation. Each is welded stiff to the
+	// nearest body above it, so a ragdoll carries it along.
+	anchors:       []Physics_Shape,
+	anchor_joints: []Physics_Joint,
+	groups:        []Sway_Group,
+}
+
+sway_empty :: proc(sway: Sway) -> bool {
+	return len(sway.anchors) == 0 && len(sway.anchor_joints) == 0 && len(sway.groups) == 0
+}
+
+// The loose-bone nodes a model's own text has (not those its prefabs bring).
+read_sway :: proc(text: string, allocator := context.allocator) -> (sway: Sway, error: string) {
+	context.allocator = allocator
+	root, parse_error := kv3.parse(text, context.temp_allocator)
+	if parse_error != "" {
+		return {}, parse_error
+	}
+	// A chain's folder in one of the two lists; its other half is the folder
+	// of that name at the same place in the other list (two chains may share
+	// a name).
+	Reading :: struct {
+		name:   string,
+		joints: bool,
+		paired: bool,
+		r:      Physics_Reading,
+	}
+	halves := make([dynamic]Reading, context.temp_allocator)
+	anchors: Physics_Reading
+	anchors.shapes = make([dynamic]Physics_Shape)
+	anchors.joints = make([dynamic]Physics_Joint)
+	for list in kv3.get_array(kv3.get(root, "rootNode"), "children") {
+		class := kv3.get_string(list, "_class")
+		if class != PHYSICS_LIST_CLASS[.Shapes] && class != PHYSICS_LIST_CLASS[.Joints] {
+			continue
+		}
+		for folder in kv3.get_array(list, "children") {
+			if kv3.get_string(folder, "_class") != "Folder" || kv3.get_string(folder, "name") != SWAY_FOLDER {
+				continue
+			}
+			for node in kv3.get_array(folder, "children") {
+				if kv3.get_string(node, "_class") != "Folder" {
+					read_physics_node(&anchors, node, kv3.get_string(node, "_class"))
+					continue
+				}
+				half := Reading {
+					name   = kv3.get_string(node, "name"),
+					joints = class == PHYSICS_LIST_CLASS[.Joints],
+				}
+				half.r.shapes = make([dynamic]Physics_Shape)
+				half.r.joints = make([dynamic]Physics_Joint)
+				for inner in kv3.get_array(node, "children") {
+					read_physics_node(&half.r, inner, kv3.get_string(inner, "_class"))
+				}
+				append(&halves, half)
+			}
+		}
+	}
+	Group :: struct {
+		name: string,
+		r:    Physics_Reading,
+	}
+	groups := make([dynamic]Group, context.temp_allocator)
+	for &half in halves {
+		if half.paired {
+			continue
+		}
+		half.paired = true
+		g := Group{strings.clone(half.name), half.r}
+		// The first folder of that name in the other list not taken yet:
+		// both lists are written in the chains' order.
+		for &other in halves {
+			if !other.paired && other.joints != half.joints && other.name == half.name {
+				other.paired = true
+				append(&g.r.shapes, ..other.r.shapes[:])
+				append(&g.r.joints, ..other.r.joints[:])
+				break
+			}
+		}
+		append(&groups, g)
+	}
+	own :: proc(shapes: []Physics_Shape, joints: []Physics_Joint) {
+		for &s in shapes {
+			s.bone, s.surface, s.tags = strings.clone(s.bone), strings.clone(s.surface), strings.clone(s.tags)
+		}
+		for &j in joints {
+			j.parent, j.child = strings.clone(j.parent), strings.clone(j.child)
+		}
+	}
+	own(anchors.shapes[:], anchors.joints[:])
+	sway.anchors, sway.anchor_joints = anchors.shapes[:], anchors.joints[:]
+	out := make([]Sway_Group, len(groups))
+	for &g, i in groups {
+		own(g.r.shapes[:], g.r.joints[:])
+		out[i] = {g.name, g.r.shapes[:], g.r.joints[:]}
+	}
+	sway.groups = out
+	return sway, ""
+}
+
+@(private)
+sway_count :: proc(sway: Sway, list: Physics_List) -> (count: int) {
+	count = list == .Shapes ? len(sway.anchors) : len(sway.anchor_joints)
+	for g in sway.groups {
+		count += list == .Shapes ? len(g.shapes) : len(g.joints)
+	}
+	return
+}
+
+// text with its loose-bone folders written from sway: a folder a list has is
+// replaced where it stands, one it lacks is added at the end of the list, a
+// list the root lacks is added at the end of its children, and a folder sway
+// has nothing for is taken out. Every other byte stays. error says what stood
+// in the way; nothing is changed then.
+splice_sway :: proc(text: string, sway: Sway, allocator := context.allocator) -> (result: string, error: string) {
+	context.allocator = allocator
+	root, parse_error := kv3.parse(text, context.temp_allocator)
+	if parse_error != "" {
+		return "", parse_error
+	}
+	node, _, found := member_of(root, "rootNode")
+	if !found {
+		return "", "VMDL: no rootNode"
+	}
+	children, children_member, has_children := member_of(node, "children")
+	if !has_children {
+		return "", "VMDL: its root has no children list"
+	}
+	newline := strings.contains(text, "\r\n") ? "\r\n" : "\n"
+	children_start, _, span_ok := kv3.member_span(text, children_member)
+	if !span_ok {
+		return "", "VMDL: its root's children cannot be located"
+	}
+	items, children_close, items_ok := kv3.item_spans(text, children_start, context.temp_allocator)
+	list_items, _ := children.(kv3.Array)
+	if !items_ok || len(items) != len(list_items) {
+		return "", "VMDL: its root's children cannot be located"
+	}
+	folders := make([]Sway_Folder, 2, context.temp_allocator)
+	edits := make([dynamic]Edit, context.temp_allocator)
+	missing := Sway_Missing{sway = sway}
+	for list, n in ([2]Physics_List{.Shapes, .Joints}) {
+		count := sway_count(sway, list)
+		folders[n] = {sway, list}
+		at := -1
+		for item, i in list_items {
+			if kv3.get_string(item, "_class") == PHYSICS_LIST_CLASS[list] {
+				at = i
+				break
+			}
+		}
+		if at < 0 {
+			if count > 0 {
+				missing.lists += {list}
+			}
+			continue
+		}
+		inner, inner_member, has_inner := member_of(list_items[at], "children")
+		inner_start, _, inner_ok := kv3.member_span(text, inner_member)
+		if !has_inner || !inner_ok {
+			return "", "VMDL: a physics list's children cannot be located"
+		}
+		inner_spans, inner_close, spans_ok := kv3.item_spans(text, inner_start, context.temp_allocator)
+		inner_items, _ := inner.(kv3.Array)
+		if !spans_ok || len(inner_spans) != len(inner_items) {
+			return "", "VMDL: a physics list's children cannot be located"
+		}
+		folder := -1
+		for item, i in inner_items {
+			if kv3.get_string(item, "_class") == "Folder" && kv3.get_string(item, "name") == SWAY_FOLDER {
+				folder = i
+			}
+		}
+		switch {
+		case folder >= 0 && count > 0:
+			w := Writer {
+				b       = strings.builder_make(context.temp_allocator),
+				newline = newline,
+				indent  = line_indent(text, inner_spans[folder][0]),
+				inline  = true,
+			}
+			sway_folder(&w, sway, list, false)
+			append(&edits, Edit{inner_spans[folder][0], inner_spans[folder][1], strings.to_string(w.b)})
+		case folder >= 0:
+			append(&edits, removal(text, inner_spans[folder]))
+		case count > 0:
+			append(&edits, insertion(text, inner_start, inner_close, inner_spans, newline, proc(w: ^Writer, data: rawptr) {
+				f := (^Sway_Folder)(data)
+				sway_folder(w, f.sway, f.list, true)
+			}, &folders[n]))
+		}
+	}
+	if missing.lists != {} {
+		append(&edits, insertion(text, children_start, children_close, items, newline, proc(w: ^Writer, data: rawptr) {
+			m := (^Sway_Missing)(data)
+			for list in m.lists {
+				open_object(w, "")
+				str_member(w, "_class", PHYSICS_LIST_CLASS[list])
+				open_array(w, "children")
+				sway_folder(w, m.sway, list, true)
+				close_array(w)
+				close_object(w, true)
+			}
+		}, &missing))
+	}
+	if len(edits) == 0 {
+		return strings.clone(text), ""
+	}
+	return apply(text, edits[:]), ""
+}
+
+@(private)
+Sway_Folder :: struct {
+	sway: Sway,
+	list: Physics_List,
+}
+
+@(private)
+Sway_Missing :: struct {
+	sway:  Sway,
+	lists: Physics_Lists,
+}
+
+// The whole line of an array's item, with the comma after it.
+@(private)
+removal :: proc(text: string, span: [2]int) -> Edit {
+	start := span[0]
+	for start > 0 && text[start - 1] != '\n' {
+		start -= 1
+	}
+	end := span[1]
+	for end < len(text) && (text[end] == ' ' || text[end] == '\t') {
+		end += 1
+	}
+	if end < len(text) && text[end] == ',' {
+		end += 1
+	}
+	for end < len(text) && (text[end] == ' ' || text[end] == '\t' || text[end] == '\r') {
+		end += 1
+	}
+	if end < len(text) && text[end] == '\n' {
+		end += 1
+	}
+	return {start, end, ""}
+}
+
+// The folder with a list's loose-bone nodes: the anchors, then a folder for
+// each chain. last_comma false leaves the comma after it to the text around
+// (it replaces a folder in place).
+@(private)
+sway_folder :: proc(w: ^Writer, sway: Sway, list: Physics_List, last_comma: bool) {
+	open_folder(w, SWAY_FOLDER)
+	if list == .Shapes {
+		for s in sway.anchors {
+			physics_shape(w, s)
+		}
+	} else {
+		for j in sway.anchor_joints {
+			physics_joint(w, j)
+		}
+	}
+	for g in sway.groups {
+		if (list == .Shapes ? len(g.shapes) : len(g.joints)) == 0 {
+			continue
+		}
+		open_folder(w, g.name)
+		if list == .Shapes {
+			for s in g.shapes {
+				physics_shape(w, s)
+			}
+		} else {
+			for j in g.joints {
+				physics_joint(w, j)
+			}
+		}
+		close_array(w)
+		close_object(w, true)
+	}
+	close_array(w)
+	if last_comma {
+		close_object(w, true)
+		return
+	}
+	w.depth -= 1
+	start_line(w)
+	strings.write_byte(&w.b, '}')
+}
