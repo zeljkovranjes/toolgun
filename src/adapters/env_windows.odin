@@ -51,6 +51,20 @@ join_path :: proc(allocator: runtime.Allocator, parts: ..string) -> string {
 	return path
 }
 
+// Whether someone is signed in to the Steam client, by the ActiveUser Steam
+// keeps in the registry (0 at its sign-in window). known is false when Steam
+// has not set it.
+@(private)
+steam_signed_in :: proc() -> (signed_in, known: bool) {
+	value: win.DWORD
+	size := win.DWORD(size_of(value))
+	status := win.RegGetValueW(win.HKEY_CURRENT_USER, win.utf8_to_wstring(`Software\Valve\Steam\ActiveProcess`), win.utf8_to_wstring("ActiveUser"), win.RRF_RT_REG_DWORD, nil, &value, &size)
+	if status != 0 {
+		return false, false
+	}
+	return value != 0, true
+}
+
 @(private = "file")
 read_registry :: proc(root: win.HKEY, key, name: string, allocator: runtime.Allocator) -> (value: string, found: bool) {
 	buffer: [1024]u16

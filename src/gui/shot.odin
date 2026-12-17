@@ -14,7 +14,7 @@ import "../presenters"
 // [--project PATH] [--window main|retarget|rigger|arm|weapon] [--file PATH] [--rig-… see rigger_shot.odin] [--source PATH] [--target PATH]
 // [--output VMDL] [--side source|target] [--clip NAME] [--mirror on] [--time SECONDS] [--focus BONE] [--zoom N] [--passes LIST]
 // [--editor on] [--editor-side source|target] (the clip editor open on the clip)
-// [--arm-… (arm_shot.odin)] [--weapon-… (weapon_shot.odin)] [--ragdoll-… (ragdoll_shot.odin)] [--input STEPS] [--scale N] [--theme dark|light] [--size WxH] [--setup-os OS] draws a screen,
+// [--arm-… (arm_shot.odin)] [--weapon-… (weapon_shot.odin)] [--ragdoll-… (ragdoll_shot.odin)] [--publish-… (publish_shot.odin)] [--input STEPS] [--scale N] [--theme dark|light] [--size WxH] [--setup-os OS] draws a screen,
 // gives it the input, waits for its jobs, saves the frame and exits: how a
 // screen is checked at each scale and theme without anyone at the window.
 Shot :: struct {
@@ -128,6 +128,8 @@ shot_parse :: proc(args: []string) {
 				shot.window = .Shader
 			case "face":
 				shot.window = .Face
+			case "publish":
+				shot.window = .Publish
 			case:
 				shot.window = .Main
 			}
@@ -201,6 +203,8 @@ shot_parse :: proc(args: []string) {
 			face_shot_flag(args[i], value)
 		case "--editor", "--editor-side":
 			clip_editor_shot_flag(args[i], value)
+		case "--publish-model", "--publish-state", "--publish-picture", "--publish-teams", "--publish-team", "--publish-menu", "--publish-ident", "--publish-title":
+			publish_shot_flag(args[i], value)
 		case "--folder":
 			shot.folder = value
 		case "--setup-os":
@@ -316,6 +320,7 @@ shot_start :: proc() {
 	stock_shot_start()
 	shader_shot_start()
 	face_shot_start()
+	publish_shot_start()
 }
 
 // Asks for the next frame to be saved once no job has run for a few frames.

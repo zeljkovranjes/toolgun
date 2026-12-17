@@ -127,9 +127,73 @@ Http_Response :: struct {
 	error: string,
 }
 
+// One request to a web server, not cached. The URL, the headers and a body
+// up to 64 KiB can carry secrets (a session, a ticket, a signed address):
+// they reach the transfer program through a pipe, never its command line or
+// a file. A larger body goes through a temporary file, so only bodies
+// without secrets may be that large.
+Http_Request :: struct {
+	method:    string,
+	url:       string,
+	// "Name: value".
+	headers:   []string,
+	body:      []byte,
+	// A file sent as the body instead of body.
+	body_file: string,
+	// Seconds before giving up; 0 is two minutes.
+	timeout:   int,
+	// Cancelling it stops the request.
+	progress:  ^Progress,
+}
+
+// A request's answer: the status and body, or why there is none.
+Http_Reply :: struct {
+	status:    int,
+	body:      []byte,
+	error:     string,
+	cancelled: bool,
+}
+
 Http :: struct {
 	// GETs every URL at once and returns the responses in the same order.
 	get_all: proc(urls: []string, allocator: runtime.Allocator) -> []Http_Response,
+	// Sends one request and waits for its answer.
+	request: proc(request: Http_Request, allocator: runtime.Allocator) -> Http_Reply,
+}
+
+// Why the Steam client gave no login.
+Steam_Failure :: enum u8 {
+	None,
+	// The library is not there or does not load.
+	Library_Missing,
+	// The library is not one this system runs.
+	Unsupported,
+	Not_Running,
+	Signed_Out,
+	// The account does not have the app.
+	No_Licence,
+	// Steam runs offline or cannot reach its servers.
+	Offline,
+	Failed,
+}
+
+// What the Steam client says of its account. ticket is a web API ticket in
+// hex, a secret.
+Steam_Login :: struct {
+	ticket:   string,
+	steam_id: u64,
+	name:     string,
+}
+
+// The Steam client, through the Steam library of an install. Steam runs the
+// caller as app_id from begin_login to end_login only, so the account is
+// not shown in game for longer than a login takes.
+Steam :: struct {
+	// Loads library, starts as app_id and waits for a web ticket named for
+	// identity. message is Steam's own words when it fails.
+	begin_login: proc(library: string, app_id: u32, identity: string, allocator: runtime.Allocator) -> (login: Steam_Login, failure: Steam_Failure, message: string),
+	// Cancels the ticket and shuts the library down.
+	end_login:   proc(),
 }
 
 // The optional hand model (MediaPipe on ONNX Runtime). load downloads its
@@ -155,6 +219,7 @@ Services :: struct {
 	processes: Processes,
 	system:    System_Probe,
 	http:      Http,
+	steam:     Steam,
 	inference: Inference,
 	ripper:    Unity_Ripper,
 }

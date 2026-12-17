@@ -42,7 +42,8 @@ os_services :: proc() -> usecases.Services {
 		},
 		processes = {executables = running_executables, start = start_process, exec = exec_process, run = run_process, environment = program_environment, holders = holders, list = running_programs},
 		system = {read = read_system, threads = system_threads, available_memory = available_memory},
-		http = {get_all = http_get_all},
+		http = {get_all = http_get_all, request = http_request},
+		steam = {begin_login = steam_begin_login, end_login = steam_end_login},
 		inference = {load_hand_model = load_hand_model, release_hand_model = release_hand_model},
 		ripper = {export = assetripper_export},
 	}

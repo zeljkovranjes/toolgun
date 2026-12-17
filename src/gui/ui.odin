@@ -107,6 +107,7 @@ Window :: enum {
 	Asset_Check,
 	Shader,
 	Face,
+	Publish,
 }
 
 windows: [Window]Ui
@@ -226,6 +227,11 @@ paste_text :: proc() -> string {
 	}
 	defer sdl.free(raw)
 	return strings.clone(string(cstring(raw)), context.temp_allocator)
+}
+
+// Opens a web page in the browser.
+open_url :: proc(url: string) {
+	_ = sdl.OpenURL(strings.clone_to_cstring(url, context.temp_allocator))
 }
 
 // Opens a file or folder with the system's handler.

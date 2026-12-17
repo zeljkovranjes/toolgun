@@ -3,8 +3,49 @@ package adapters
 
 import "base:runtime"
 import "core:os"
+import "core:strings"
 
 import "../domain"
+
+// Whether someone is signed in to the Steam client, by the ActiveUser Steam
+// keeps in its registry.vdf (0 at its sign-in window). known is false when
+// there is no such file.
+@(private)
+steam_signed_in :: proc() -> (signed_in, known: bool) {
+	home := home_directory(context.temp_allocator)
+	if home == "" {
+		return false, false
+	}
+	when ODIN_OS == .Darwin {
+		files := [?]string{join_path(context.temp_allocator, home, "Library", "Application Support", "Steam", "registry.vdf")}
+	} else {
+		files := [?]string{join_path(context.temp_allocator, home, ".steam", "registry.vdf"), join_path(context.temp_allocator, home, ".var", "app", "com.valvesoftware.Steam", ".steam", "registry.vdf")}
+	}
+	for file in files {
+		data, err := os.read_entire_file(file, context.temp_allocator)
+		if err != nil {
+			continue
+		}
+		text := string(data)
+		at := strings.index(text, `"ActiveUser"`)
+		if at < 0 {
+			continue
+		}
+		rest := text[at + len(`"ActiveUser"`):]
+		open := strings.index_byte(rest, '"')
+		if open < 0 {
+			continue
+		}
+		rest = rest[open + 1:]
+		close := strings.index_byte(rest, '"')
+		if close < 0 {
+			continue
+		}
+		value := rest[:close]
+		return value != "" && value != "0", true
+	}
+	return false, false
+}
 
 // Only Windows keeps user variables apart from the environment.
 @(private)

@@ -259,6 +259,8 @@ window_close :: proc(kind: Window) {
 		shader_window_closed()
 	case .Face:
 		face_window_closed()
+	case .Publish:
+		publish_window_closed()
 	}
 	if w.text_input {
 		_ = sdl.StopTextInput(w.window)
@@ -523,6 +525,8 @@ window_content :: proc() {
 		shader_frame()
 	case .Face:
 		face_frame()
+	case .Publish:
+		publish_frame()
 	}
 }
 

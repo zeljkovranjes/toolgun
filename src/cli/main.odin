@@ -167,6 +167,10 @@ Usage:
   toolgun check [PATH] [--only KINDS] [--compile | --compile-all] [--fix KINDS|all]
                           [--dry-run] [--yes] [--undo] [--quarantine-shared] [--json] [--all]
                           [--fail-on error|warning|info|never] [--no-cache] [--threads N] [--engine DIR]
+  toolgun publish status [--engine DIR] [--json]
+  toolgun publish model MODEL.vmdl --org TEAM [--ident I] [--title T] [--thumbnail FILE]
+                          [--license CC0|CC_BY|CC_BYSA|CC_BYNCND] [--note TEXT] [--dry-run]
+                          [--add-collision] [--add-ragdoll] [--json] [--engine DIR]
   toolgun hook [on|off] [--restart-steam]
   toolgun run -- COMMAND...
 
@@ -561,6 +565,17 @@ folder by size and time, so a check again reads only what changed (--no-cache
 reads all). Exit codes: 0 nothing at --fail-on (error by
 default) or worse, 1 something is, 2 a usage error, 3 the project could not be
 read.
+publish logs in to sbox.game through the running Steam client, with the Steam
+library of the s&box install, as the editor does; the login stays in memory.
+publish status shows the Steam name and the teams. publish model compiles what is
+out of date, then sends the compiled model and every file it references (as the
+editor's publisher picks them), a thumbnail (--thumbnail, cut square, else the
+editor's picture of the model) and makes them the package's new version under
+TEAM.IDENT (from the file's name unless --ident). --note says what changed,
+--license sets the package's licence. --dry-run lists the files and which of them
+the live version already has, and sends nothing. --add-collision fits convex hulls
+to a prop without collision, --add-ragdoll fits a ragdoll to a character without
+one, each into the model's VMDL (backed up first) before the files are collected.
 `
 
 main :: proc() {
@@ -656,6 +671,8 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return face_command(s, args[1:])
 	case "import":
 		return import_command(s, args[1:])
+	case "publish":
+		return publish_command(s, args[1:])
 	case "hook":
 		return hook_command(s, args[1:])
 	case "run":

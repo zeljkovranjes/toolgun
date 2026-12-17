@@ -19,6 +19,7 @@ Tool :: enum {
 	Asset_Check,
 	Shader_Quality,
 	Face_Shapes,
+	Publish,
 }
 
 Tool_Info :: struct {
@@ -98,6 +99,11 @@ TOOLS := [Tool]Tool_Info {
 		name = "Face shapes",
 		summary = "Copies a head's expressions, visemes and blend shapes onto another head, so s&box lipsync and morphs drive it.",
 		key = "face_shapes",
+	},
+	.Publish = {
+		name = "Publish",
+		summary = "Puts a model on sbox.game for everyone to use, without the editor open: log in with Steam, pick a team, press Publish.",
+		key = "publish",
 	},
 }
 

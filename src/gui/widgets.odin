@@ -59,6 +59,8 @@ glyph :: proc(g: Glyph, size: f32 = SIZE_BODY) {
 		color = ui.theme.warning
 	case .Success:
 		color = ui.theme.success
+	case .Spinner:
+		color = ui.theme.text_muted
 	case .Info, .None, .Check, .Chevron:
 	}
 	glyph_colored(g, color, size)
@@ -279,7 +281,7 @@ banner :: proc(g: Glyph) -> bool {
 		fill = t.warning_surface
 	case .Success:
 		fill = t.success_surface
-	case .Info, .None, .Check, .Chevron:
+	case .Info, .None, .Check, .Chevron, .Spinner:
 	}
 	clay._OpenElement()
 	clay.ConfigureOpenElement({

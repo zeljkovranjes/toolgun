@@ -134,6 +134,18 @@ Job_Kind :: enum {
 	Face_Open,
 	Face_Run,
 	Face_Write,
+	// Publish: whether Steam runs (after a pause), the login, a model
+	// checked and read for its picture, a chosen picture read, what the
+	// address holds, and a publish.
+	Publish_Steam,
+	Publish_Connect,
+	Publish_Teams,
+	Publish_Open,
+	Publish_Picture,
+	Publish_Lookup,
+	Publish_Send,
+	// The chime that a finished publish plays.
+	Chime,
 	// What moving a project would do; moving it.
 	Move_Plan,
 	Move,
@@ -230,6 +242,7 @@ Job :: struct {
 	asset_check:       Asset_Check_Job,
 	shader:            Shader_Job,
 	face:              Face_Job,
+	publish:           Publish_Job,
 	move:      usecases.Move_Options,
 	move_plan: usecases.Move_Plan,
 
@@ -523,6 +536,10 @@ job_run :: proc(job: ^Job) {
 		shader_job_run(job, s)
 	case .Face_Open, .Face_Run, .Face_Write:
 		face_job_run(job, s)
+	case .Publish_Steam, .Publish_Connect, .Publish_Teams, .Publish_Open, .Publish_Picture, .Publish_Lookup, .Publish_Send:
+		publish_job_run(job, s)
+	case .Chime:
+		chime_run(s)
 	case .Smart_Port:
 		job.smartport_result, job.error = usecases.smartport_port(s, job.smartport_request, &job.smartport)
 		job.ok = job.error == ""
