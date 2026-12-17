@@ -1,5 +1,6 @@
 package fbx
 
+import "core:fmt"
 import "core:math/linalg"
 import "core:strings"
 
@@ -70,6 +71,24 @@ read_character :: proc(data: []byte, name, source_path: string, allocator := con
 
 	material_of: map[int]int
 	c.materials, material_of = read_source_materials(&s, root)
+
+	// Meshes the file hides (an outfit's other tops, say) are left out, as
+	// the file looks when opened; a file that hides them all keeps them all.
+	hides, shows := false, false
+	for connection in s.connections {
+		if connection.child < 0 || connection.parent < 0 || connection.property != "" {
+			continue
+		}
+		geo, owner := s.objects[connection.child], s.objects[connection.parent]
+		if geo.class == "Geometry" && geo.sub == "Mesh" && owner.class == "Model" {
+			if property_number(&s, owner, "Visibility", 1) == 0 {
+				hides = true
+			} else {
+				shows = true
+			}
+		}
+	}
+	left_out := make([dynamic]string, context.temp_allocator)
 
 	parts := make([dynamic]model.Corner_Mesh)
 	geometry_of := make([dynamic]int, context.temp_allocator)
@@ -173,6 +192,10 @@ read_character :: proc(data: []byte, name, source_path: string, allocator := con
 			triangle_polygons[t] = polygons[t * 3]
 		}
 		for instance in instances {
+			if hides && shows && instance >= 0 && property_number(&s, s.objects[instance], "Visibility", 1) == 0 {
+				append(&left_out, s.objects[instance].name)
+				continue
+			}
 			matrix_ := linalg.MATRIX4F32_IDENTITY
 			if instance >= 0 {
 				matrix_ = rest_world(&s, instance) * geometric(&s, s.objects[instance])
@@ -275,6 +298,13 @@ read_character :: proc(data: []byte, name, source_path: string, allocator := con
 				triangle_materials = face_materials,
 			})
 		}
+	}
+
+	if len(left_out) > 0 {
+		warnings := make([dynamic]string, 0, len(c.import_warnings) + 1)
+		append(&warnings, ..c.import_warnings)
+		append(&warnings, fmt.aprintf("Left out %d %s the file hides: %s. Show them in the file to rig them too.", len(left_out), len(left_out) == 1 ? "mesh" : "meshes", strings.join(left_out[:], ", ", context.temp_allocator)))
+		c.import_warnings = warnings[:]
 	}
 
 	// Existing bones: LimbNode and Root models, positions from their rest worlds.

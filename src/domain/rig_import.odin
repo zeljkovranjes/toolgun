@@ -327,12 +327,54 @@ rig_humanoid_center :: proc(character: ^Rig_Character) -> bool {
 // moved over it.
 RIG_CENTER_TOLERANCE :: f32(.25)
 
+// A named skeleton knows which way is up: its head is above its hips. Tall
+// ears, horns or a crest break the silhouette's test for a head, never the
+// joints. known is false for a skeleton no preset names, one whose spine
+// leans between two axes, and an armature in another frame than its mesh.
+@(private = "file")
+skeleton_up :: proc(character: ^Rig_Character, presets: []Preset) -> (up: [3]f32, known: bool) {
+	mapping, _, ok := rig_source_mapping(character, presets)
+	if !ok {
+		return
+	}
+	low, high := rig_character_minimum(character), rig_character_maximum(character)
+	size := high - low
+	reach := max(size.x, size.y, size.z) * .05
+	margin := [3]f32{reach, reach, reach}
+	for role in Role.Hips ..= LAST_CORE_ROLE {
+		joint := character.existing_bones[mapping.bones[role]].position
+		if rig_vmin(joint, low - margin) != low - margin || rig_vmax(joint, high + margin) != high + margin {
+			return
+		}
+	}
+	spine := character.existing_bones[mapping.bones[.Head]].position - character.existing_bones[mapping.bones[.Hips]].position
+	length := rig_length(spine)
+	if length < 1e-6 {
+		return
+	}
+	spine /= length
+	for axis in 0 ..< 3 {
+		if abs(spine[axis]) >= .8 {
+			up[axis] = spine[axis] > 0 ? 1 : -1
+			return up, true
+		}
+	}
+	return
+}
+
 // HumanoidFacing.Normalize: up from the body geometry, then an unambiguous
 // quarter turn so the feet point at +Z. Off the library's exact path, a
-// named skeleton decides the facing (give its presets), and legs standing
-// side by side are never turned.
+// named skeleton decides up and the facing (give its presets), and legs
+// standing side by side are never turned.
 rig_humanoid_normalize :: proc(character: ^Rig_Character, presets: []Preset = nil, exact := true) {
-	up := rig_humanoid_up(character)
+	up: [3]f32
+	named := false
+	if !exact {
+		up, named = skeleton_up(character, presets)
+	}
+	if !named {
+		up = rig_humanoid_up(character)
+	}
 	if up != {0, 1, 0} {
 		turn: Turn
 		switch {
