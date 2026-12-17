@@ -124,6 +124,7 @@ jobs:
           odin version
           dotnet --version
           ./build.sh
+          ./build.sh test-updater
 
       - name: Pack
         run: |
@@ -131,7 +132,10 @@ jobs:
           [ "$RUNNER_OS" = Windows ] && exe=.exe
           pkg=dist/$PACKAGE
           mkdir -p "$pkg"
-          cp "build/toolgun$exe" "build/toolgun-gui$exe" build/toolgun-hook.dll README.md src/domain/meshoptimizer.LICENSE "$pkg/"
+          cp "build/toolgun$exe" "build/toolgun-gui$exe" "build/toolgun-update$exe" build/toolgun-hook.dll README.md src/domain/meshoptimizer.LICENSE "$pkg/"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            printf '%s\n' "${GITHUB_REF_NAME#v}" >"$pkg/VERSION"
+          fi
           cp -R build/hook build/unreal build/mocap "$pkg/"
           test -f "$pkg/mocap/toolgun-mocap.dll"
           dotnet run --project mocap-tests -c Release
@@ -156,7 +160,7 @@ jobs:
             otool -L "$pkg/toolgun-gui" "$pkg/libSDL3.0.dylib"
             ! otool -L "$pkg/toolgun-gui" "$pkg/libSDL3.0.dylib" | grep -q /opt/homebrew
             # Every native file runs on macOS 11 and newer.
-            for file in "$pkg/toolgun" "$pkg/toolgun-gui" "$pkg/libSDL3.0.dylib" "$pkg"/unreal/*.dylib; do
+            for file in "$pkg/toolgun" "$pkg/toolgun-gui" "$pkg/toolgun-update" "$pkg/libSDL3.0.dylib" "$pkg"/unreal/*.dylib; do
               minos=$(vtool -show-build "$file" | awk '/minos/ { print $2 }')
               echo "$file: macOS $minos"
               [ "${minos%%.*}" -le 11 ]
@@ -182,8 +186,42 @@ jobs:
             tar -xzf "dist/$PACKAGE.tar.gz" -C smoke
           fi
           rm -rf build
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            test "$(smoke/$PACKAGE/toolgun$exe --version | tr -d '\r')" = "toolgun ${GITHUB_REF_NAME#v}"
+          fi
           "smoke/$PACKAGE/toolgun$exe" --help
           "smoke/$PACKAGE/toolgun-gui$exe" --help
+
+          # An older copy updates to this build the way the launcher hands
+          # over: the staged updater waits for its parent, swaps and restarts.
+          old=$PWD/smoke/old
+          next=toolgun-0.0.2-${{ matrix.platform }}
+          stage=$old/.toolgun-update-smoke
+          cp -R "smoke/$PACKAGE" "$old"
+          echo 0.0.1 >"$old/VERSION"
+          mkdir "$stage"
+          cp -R "smoke/$PACKAGE" "$stage/$next"
+          echo 0.0.2 >"$stage/$next/VERSION"
+          cp "$stage/$next/toolgun-update$exe" "$stage/"
+          if [ "$RUNNER_OS" = Windows ]; then
+            # The updater takes a Windows process ID, which a Git Bash shell does not have to hand.
+            powershell -NoProfile -Command "Start-Process -NoNewWindow -FilePath '$(cygpath -w "$stage/toolgun-update$exe")' -ArgumentList \$PID,'$next'"
+          else
+            sh -c '"$0" $$ "$1" &' "$stage/toolgun-update$exe" "$next"
+          fi
+          for _ in $(seq 60); do
+            [ "$(tr -d '\r\n' <"$old/VERSION")" = 0.0.2 ] && [ ! -e "$old/.toolgun-update.lock" ] && [ ! -e "$stage/$next" ] && break
+            sleep 1
+          done
+          test "$(tr -d '\r\n' <"$old/VERSION")" = 0.0.2
+          test ! -e "$old/.toolgun-update.lock"
+          test ! -e "$stage/$next"
+          # The updater started the new launcher: end it.
+          if [ "$RUNNER_OS" = Windows ]; then
+            taskkill //F //IM toolgun-gui.exe || true
+          else
+            pkill -f "$old/toolgun-gui" || true
+          fi
 
       - uses: actions/upload-artifact@v7
         with:

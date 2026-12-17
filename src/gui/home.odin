@@ -19,6 +19,7 @@ home_screen :: proc() {
 			backgroundColor = ui.dragging ? t.selection : t.background,
 			border = edge,
 		}) {
+			toolgun_update_link()
 			// The install in use and whether it is up to date, at the top right; the
 			// details on hover, the full report on click.
 			version_id, popup_id := clay.ID("home-version"), clay.ID("home-popup")
