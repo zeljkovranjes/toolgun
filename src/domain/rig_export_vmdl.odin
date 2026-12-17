@@ -249,7 +249,11 @@ rig_export_vmdl :: proc(mesh_path: string, character: ^Rig_Character, rig: ^Rig_
 	}
 	frames := model_face_frames(meshes, character.expressions)
 	meshes = face_export_meshes(meshes, frames)
-	doc, error = rig_model_doc(mesh_path, rig, part_names, remaps, frames, allocator)
+	hidden := make([]bool, len(part_names), context.temp_allocator)
+	for m, i in character.meshes {
+		hidden[i] = m.hidden
+	}
+	doc, error = rig_model_doc(mesh_path, rig, part_names, hidden, remaps, frames, allocator)
 	if error != "" {
 		return nil, "", error
 	}
@@ -301,7 +305,7 @@ number_value :: proc(v: f64) -> kv3.Value {
 // ModelDocExporter.Write: the ModelDoc for the DMX at mesh_path (relative to
 // Assets), then the reference's rig settings (ReferenceModelDoc.Apply).
 @(private = "file")
-rig_model_doc :: proc(mesh_path: string, rig: ^Rig_Generated, part_names: []string, remaps: []vmdl.Material_Remap, frames: []vmdl.Morph_Frame, allocator := context.allocator) -> (text: string, error: string) {
+rig_model_doc :: proc(mesh_path: string, rig: ^Rig_Generated, part_names: []string, hidden: []bool, remaps: []vmdl.Material_Remap, frames: []vmdl.Morph_Frame, allocator := context.allocator) -> (text: string, error: string) {
 	path, _ := strings.replace_all(mesh_path, "\\", "/", allocator)
 	scale: f64 = 1
 	if rig.profile.reference != nil {
@@ -329,7 +333,35 @@ rig_model_doc :: proc(mesh_path: string, rig: ^Rig_Generated, part_names: []stri
 	if len(frames) > 0 {
 		rig_add_face_frames(root_node(&root), frames)
 	}
+	rig_add_body_groups(root_node(&root), part_names, hidden)
 	return kv3.serialize(RIG_MODELDOC_HEADER, root, allocator)
+}
+
+// Each mesh the character's file hides as a body group of its own, named
+// after the mesh, with "off" first: a model draws a group's first choice
+// until another is chosen, so the character looks as its file does and the
+// part is a switch away in ModelDoc, the editor and code. Meshes no group
+// names are always drawn.
+@(private = "file")
+rig_add_body_groups :: proc(root: ^kv3.Value, part_names: []string, hidden: []bool) {
+	context.allocator = context.temp_allocator
+	groups := make([dynamic]kv3.Value, 0, len(part_names))
+	for name, i in part_names {
+		if i >= len(hidden) || !hidden[i] {
+			continue
+		}
+		off := object(member("_class", "BodyGroupChoice"), member("name", "off"), member("meshes", kv3.Array{}))
+		on := object(member("_class", "BodyGroupChoice"), member("name", "on"), member("meshes", array(name)))
+		append(&groups, object(member("_class", "BodyGroup"), member("name", name), member("children", array(off, on)), member("hidden_in_tools", false)))
+	}
+	if len(groups) == 0 {
+		return
+	}
+	children := children_of(root)
+	if children == nil {
+		return
+	}
+	children^ = kv3.appended(children^, object(member("_class", "BodyGroupList"), member("children", kv3.Array(groups[:]))))
 }
 
 // Merge after applying the reference: it can replace the entire animation

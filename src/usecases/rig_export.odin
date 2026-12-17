@@ -265,8 +265,17 @@ rig_export :: proc(s: Services, character: ^domain.Rig_Character, rig: ^domain.R
 		}
 		export_mesh, export_rig = &optimized, &skin
 	}
+	// Meshes the file hides go into a VMDL as body groups that are off; a
+	// format with no such switch is written without them.
+	shown_mesh, shown_rig := export_mesh, export_rig
+	shown: domain.Rig_Character
+	shown_skin: domain.Rig_Generated
+	if domain.rig_has_hidden(export_mesh) {
+		shown, shown_skin = domain.rig_without_hidden(export_mesh, export_rig, context.temp_allocator)
+		shown_mesh, shown_rig = &shown, &shown_skin
+	}
 	if .Fbx in plan.formats {
-		data, fbx_error := domain.rig_export_fbx(export_mesh, export_rig, portable, context.temp_allocator)
+		data, fbx_error := domain.rig_export_fbx(shown_mesh, shown_rig, portable, context.temp_allocator)
 		if fbx_error != "" {
 			return nil, fbx_error
 		}
@@ -289,7 +298,7 @@ rig_export :: proc(s: Services, character: ^domain.Rig_Character, rig: ^domain.R
 		data = &reader,
 	}
 	if .Gltf in plan.formats {
-		document, buffer, gltf_error := domain.rig_export_gltf(export_mesh, export_rig, strings.concatenate({plan.file_name, ".bin"}, context.temp_allocator), portable, false, textures, context.temp_allocator)
+		document, buffer, gltf_error := domain.rig_export_gltf(shown_mesh, shown_rig, strings.concatenate({plan.file_name, ".bin"}, context.temp_allocator), portable, false, textures, context.temp_allocator)
 		if gltf_error != "" {
 			return nil, gltf_error
 		}
@@ -300,7 +309,7 @@ rig_export :: proc(s: Services, character: ^domain.Rig_Character, rig: ^domain.R
 		}
 	}
 	if .Glb in plan.formats {
-		document, _, glb_error := domain.rig_export_gltf(export_mesh, export_rig, "", portable, true, textures, context.temp_allocator)
+		document, _, glb_error := domain.rig_export_gltf(shown_mesh, shown_rig, "", portable, true, textures, context.temp_allocator)
 		if glb_error != "" {
 			return nil, glb_error
 		}
@@ -310,7 +319,7 @@ rig_export :: proc(s: Services, character: ^domain.Rig_Character, rig: ^domain.R
 		}
 	}
 	if .Obj in plan.formats {
-		mesh, mtl, obj_error := domain.rig_export_obj(export_mesh, strings.concatenate({plan.file_name, ".mtl"}, context.temp_allocator), portable, context.temp_allocator)
+		mesh, mtl, obj_error := domain.rig_export_obj(shown_mesh, strings.concatenate({plan.file_name, ".mtl"}, context.temp_allocator), portable, context.temp_allocator)
 		if obj_error != "" {
 			return nil, obj_error
 		}
