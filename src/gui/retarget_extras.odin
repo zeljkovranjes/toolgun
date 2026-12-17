@@ -78,6 +78,8 @@ extras_ready :: proc() -> ^Retarget_Extras {
 		e.started = true
 		e.finish = domain.DEFAULT_FINISH
 		e.speed = 2
+		// The Clips tab opens with Playback alone unfolded.
+		e.folded = {1 ..= 5 = true}
 	}
 	return e
 }

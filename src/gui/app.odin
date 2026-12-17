@@ -45,6 +45,7 @@ App :: struct {
 	arm:        Arm_State,
 	weapon:     Weapon_State,
 	ragdoll:    Ragdoll_State,
+	sway:       Sway_State,
 	lod:        Lod_State,
 	material:   Material_State,
 	unity:      Unity_State,
@@ -102,6 +103,7 @@ app_busy :: proc() -> bool {
 	windows[.Arm].busy = arm_busy()
 	windows[.Weapon].busy = weapon_busy()
 	windows[.Ragdoll].busy = ragdoll_busy()
+	windows[.Sway].busy = sway_busy()
 	windows[.Lod].busy = lod_busy()
 	windows[.Material].busy = material_busy()
 	windows[.Unity].busy = unity_busy()
@@ -383,6 +385,9 @@ Dialog :: enum {
 	// Ragdoll and hitboxes: the model, and a new model to write.
 	Ragdoll_Model,
 	Ragdoll_Output,
+	// Sway: the model, and a new model to make of a mesh file.
+	Sway_Model,
+	Sway_Output,
 	// LODs and collision: the model, and a new model to write.
 	Lod_Model,
 	Lod_Output,
@@ -486,7 +491,7 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		filters = weapon[:]
 	case .Weapon_File:
 		filters = weapon_file[:]
-	case .Ragdoll_Model:
+	case .Ragdoll_Model, .Sway_Model:
 		filters = rigged[:]
 	case .Lod_Model:
 		filters = lod_models[:]
@@ -537,7 +542,7 @@ dialog_save_file :: proc(purpose: Dialog) {
 	#partial switch purpose {
 	case .Retarget_Toyxyz_Export:
 		filters = toyxyz_mapping_filter[:]
-	case .Ragdoll_Output:
+	case .Ragdoll_Output, .Sway_Output:
 		filters = vmdl_filter[:]
 	case .Lod_Output, .Face_Output:
 		filters = vmdl_filter[:]
@@ -624,6 +629,8 @@ dialog_deliver :: proc(w: ^Ui, answer: ^Dialog_Request) {
 		weapon_dialog_answer(answer.purpose, answer.paths)
 	case .Ragdoll_Model, .Ragdoll_Output:
 		ragdoll_dialog_answer(answer.purpose, path)
+	case .Sway_Model, .Sway_Output:
+		sway_dialog_answer(answer.purpose, path)
 	case .Lod_Model, .Lod_Output:
 		lod_dialog_answer(answer.purpose, path)
 	case .Material_Sources, .Material_Folder, .Material_Output:

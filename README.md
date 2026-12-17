@@ -31,7 +31,7 @@ Toolgun is a desktop toolkit for [s&box](https://sbox.game/). Rig characters, re
 
 ## Features
 
-- **Characters:** Rigger, Face shapes, Ragdoll and hitboxes.
+- **Characters:** Rigger, Face shapes, Ragdoll and hitboxes, Sway for tails, hair and skirts.
 - **Animation:** Retargeter, Arm Retargeter, Smart Port, Stock Animations, Clip Editor and Duo.
 - **Mocap:** capture body and finger motion from video, export FBX or send directly to a VMDL.
 - **Importers:** Unity, Unreal, Godot and Weapon Importer.

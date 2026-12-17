@@ -13,11 +13,13 @@ import "../usecases"
 
 // toolgun rig FILE --profile citizen|human-male|human-female [--fingers L,R]
 // [--centerline X] [--point ROLE=X,Y,Z ...] [--pose auto|t|a1|a2|relaxed]
-// [--hand-prior] [--to FILE.vmdl|.fbx|.gltf|.glb|.obj ...] [--no-ragdoll] [--allow-deformation-errors] [--meshopt] [--match-height]
+// [--hand-prior] [--to FILE.vmdl|.fbx|.gltf|.glb|.obj ...] [--no-ragdoll] [--sway] [--allow-deformation-errors] [--meshopt] [--match-height]
 // [--engine DIR] [--json] [--timing] [--exact]: rigs an unrigged humanoid as
 // the Rigger window does, prints its landmarks, bones and validation, and
 // saves it. A saved .vmdl gets a ragdoll and hitboxes (as toolgun ragdoll
-// fits them) unless --no-ragdoll; --ragdoll says so explicitly.
+// fits them) unless --no-ragdoll; --ragdoll says so explicitly. With --sway
+// the loose bones it kept (a tail, hair, a skirt) get bodies and soft joints
+// there too (as toolgun sway finds them).
 // --exact takes the library's own solvers, bit for bit (slower).
 rig_command :: proc(s: usecases.Services, args: []string) -> int {
 	// --point and --to repeat; the parser keeps one value per flag.
@@ -61,11 +63,12 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 		}
 		append(&points, p)
 	}
-	parsed, error, ok := parse_arguments(rest[:], {"profile", "fingers", "centerline", "pose", "engine"}, 1, {"json", "timing", "hand-prior", "exact", "ragdoll", "no-ragdoll", "allow-deformation-errors", "meshopt", "match-height", "drop-extra-bones", "new-skin"})
+	parsed, error, ok := parse_arguments(rest[:], {"profile", "fingers", "centerline", "pose", "engine"}, 1, {"json", "timing", "hand-prior", "exact", "ragdoll", "no-ragdoll", "sway", "allow-deformation-errors", "meshopt", "match-height", "drop-extra-bones", "new-skin"})
 	if !ok {
 		return usage_error(error)
 	}
 	_, no_ragdoll := parsed.flags["no-ragdoll"]
+	_, sway_on := parsed.flags["sway"]
 	_, meshopt := parsed.flags["meshopt"]
 	_, match_height := parsed.flags["match-height"]
 	_, allow_deformation_errors := parsed.flags["allow-deformation-errors"]
@@ -180,6 +183,16 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 	saved := make([dynamic]string, context.temp_allocator)
 	ragdolls := make([dynamic]string, context.temp_allocator)
 	export_error := ""
+	// Found once: the ragdoll and the sway both read the model with it.
+	engine_path := ""
+	if !no_ragdoll || sway_on {
+		for e in exports {
+			if .Vmdl in e.formats {
+				engine_path = engine_for(s, parsed)
+				break
+			}
+		}
+	}
 	export: for e in exports {
 		files, e_error := usecases.rig_export(s, w.character, rig, e, allow_deformation_errors = allow_deformation_errors, meshopt = meshopt, match_height = match_height)
 		if e_error != "" {
@@ -187,19 +200,30 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 			break
 		}
 		append(&saved, ..files)
-		if no_ragdoll {
-			continue
-		}
 		for f in files {
 			if !strings.has_suffix(strings.to_lower(f, context.temp_allocator), ".vmdl") {
 				continue
 			}
-			fitted, ragdoll_error := usecases.ragdoll_into_saved(s, f, engine_for(s, parsed))
-			if ragdoll_error != "" {
-				export_error = fmt.tprintf("%s: the ragdoll: %s", filepath.base(f), ragdoll_error)
-				break export
+			if !no_ragdoll {
+				fitted, ragdoll_error := usecases.ragdoll_into_saved(s, f, engine_path)
+				if ragdoll_error != "" {
+					export_error = fmt.tprintf("%s: the ragdoll: %s", filepath.base(f), ragdoll_error)
+					break export
+				}
+				append(&ragdolls, presenters.rig_ragdoll_text(fitted, filepath.base(f)))
 			}
-			append(&ragdolls, presenters.rig_ragdoll_text(fitted, filepath.base(f)))
+			// After the ragdoll: a chain hangs from the body it gave the
+			// bone above.
+			if sway_on {
+				swayed, sway_error := usecases.sway_into_saved(s, f, engine_path)
+				if sway_error != "" {
+					export_error = fmt.tprintf("%s: the sway: %s", filepath.base(f), sway_error)
+					break export
+				}
+				if swayed.bones > 0 {
+					append(&ragdolls, presenters.rig_sway_text(swayed.swayed, swayed.bones, filepath.base(f)))
+				}
+			}
 		}
 	}
 	_, timing := parsed.flags["timing"]

@@ -90,6 +90,12 @@ Job_Kind :: enum {
 	// Ragdoll and hitboxes: a model read and mapped; a ragdoll written.
 	Ragdoll_Open,
 	Ragdoll_Write,
+	// Sway: a model read and mapped; its loose bones' bodies written.
+	Sway_Open,
+	Sway_Write,
+	// Its preview: the s&box Human read for its clips; one clip read.
+	Sway_Stock,
+	Sway_Clip,
 	// LODs and collision: a model read; levels and collision made; written.
 	Lod_Open,
 	Lod_Build,
@@ -215,6 +221,7 @@ Job :: struct {
 	// The Weapon Importer's inputs and results.
 	weapon:            Weapon_Job,
 	ragdoll:           Ragdoll_Job,
+	sway:              Sway_Job,
 	lod:               Lod_Job,
 	material:          Material_Job,
 	unity:             Unity_Job,
@@ -498,6 +505,8 @@ job_run :: proc(job: ^Job) {
 		weapon_job_run(job, s)
 	case .Ragdoll_Open, .Ragdoll_Write:
 		ragdoll_job_run(job, s)
+	case .Sway_Open, .Sway_Write, .Sway_Stock, .Sway_Clip:
+		sway_job_run(job, s)
 	case .Lod_Open, .Lod_Build, .Lod_Write:
 		lod_job_run(job, s)
 	case .Material_Scan, .Material_Thumbs, .Material_Preview, .Material_Convert:

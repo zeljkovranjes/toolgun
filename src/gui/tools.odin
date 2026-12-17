@@ -100,6 +100,7 @@ TOOL_WINDOW := [presenters.Tool]Window {
 	.Arm_Retargeter = .Arm,
 	.Weapon_Importer = .Weapon,
 	.Ragdoll = .Ragdoll,
+	.Sway = .Sway,
 	.Lod = .Lod,
 	.Material = .Material,
 	.Unity_Importer = .Unity,
@@ -127,6 +128,8 @@ tool_open :: proc(tool: presenters.Tool) {
 		weapon_open_window()
 	case .Ragdoll:
 		ragdoll_open_window()
+	case .Sway:
+		sway_open_window()
 	case .Lod:
 		lod_open_window()
 	case .Material:

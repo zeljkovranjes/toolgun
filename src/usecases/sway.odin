@@ -1,0 +1,327 @@
+// Sway: opens a rigged model, finds the chains of bones its humanoid skeleton
+// does not account for (a tail, hair, a skirt), gives each a physics body per
+// bone held by soft welds, which is what s&box sways loose bones with, and
+// writes them into the model's VMDL as ModelDoc nodes (backed up first), or
+// into a new VMDL made of a mesh file.
+package usecases
+
+import "core:fmt"
+import "core:path/filepath"
+import "core:strings"
+import "core:time"
+
+import "../domain"
+import "../formats/vmdl"
+
+// A model opened for its sway: the file, its humanoid mapping and the
+// loose-bone bodies and joints its own VMDL already has.
+Sway_Session :: struct {
+	source:       Retarget_Source,
+	mapping:      domain.Bone_Mapping,
+	preset:       string,
+	// Metres per model unit, and model units per mesh-file unit: what
+	// ModelDoc's nodes are divided by.
+	unit_meters:  f32,
+	node_scale:   f32,
+	// The model's own loose-bone nodes, and the bones its other physics
+	// shapes sit on (a ragdoll's bodies).
+	existing:     vmdl.Sway,
+	bodies:       []string,
+	notes:        []string,
+	open_seconds: f64,
+}
+
+// Opens path (a VMDL, FBX, glTF/GLB, VRM or DMX) with its skin and maps its
+// bones to the humanoid. images false leaves textures undecoded (the CLI).
+sway_open :: proc(s: Services, path: string, engine_path: string, images := false, allocator := context.allocator) -> (session: Sway_Session, error: string) {
+	context.allocator = allocator
+	start := time.tick_now()
+	switch strings.to_lower(filepath.ext(path), context.temp_allocator) {
+	case ".vmdl", ".fbx", ".glb", ".gltf", ".vrm", ".dmx":
+	case:
+		return {}, fmt.aprintf("%s: choose a rigged model, a .vmdl, .fbx, .glb, .gltf or .dmx", filepath.base(path))
+	}
+	source, open_error := retarget_open(s, path, allocator, engine_path, images)
+	if open_error != "" {
+		return {}, open_error
+	}
+	notes := make([dynamic]string)
+	for n in source.notes {
+		append(&notes, n)
+	}
+	skinned := false
+	for m in source.meshes {
+		skinned ||= len(m.joints) > 0
+	}
+	if !skinned {
+		append(&notes, fmt.aprintf("%s has no skinned mesh: every bone outside the humanoid is listed, whether it moves anything or not", filepath.base(path)))
+	}
+	preset: string
+	session.mapping, preset = retarget_detect(s, source.skeleton, retarget_presets(s, context.temp_allocator))
+	session.preset = strings.clone(preset)
+	session.source = source
+	unit := source.kind == .VMDL ? domain.INCH_METERS : source.skeleton.unit_meters
+	if unit <= 0 {
+		extent := domain.model_extent(source.skeleton, source.meshes)
+		unit = domain.body_unit(source.skeleton, max(extent.x, extent.y, extent.z))
+	}
+	session.unit_meters = unit
+	session.node_scale = source.kind == .VMDL && source.model_scale > 0 ? source.model_scale : 1
+	if source.kind == .VMDL {
+		if data, ok := s.files.read_file(source.path, context.temp_allocator); ok {
+			read_error: string
+			if session.existing, read_error = vmdl.read_sway(string(data)); read_error != "" {
+				return {}, read_error
+			}
+		}
+	}
+	// Every other shape's bone has a body a chain can hang from.
+	swayed := make(map[string]bool, context.temp_allocator)
+	for a in session.existing.anchors {
+		swayed[a.bone] = true
+	}
+	for g in session.existing.groups {
+		for shape in g.shapes {
+			swayed[shape.bone] = true
+		}
+	}
+	bodies := make([dynamic]string)
+	for shape in source.physics.shapes {
+		if !swayed[shape.bone] {
+			append(&bodies, shape.bone)
+		}
+	}
+	session.bodies = bodies[:]
+	session.notes = notes[:]
+	session.open_seconds = time.duration_seconds(time.tick_since(start))
+	return session, ""
+}
+
+// The model's chains: what its own nodes say when it has any, else what
+// detection suggests. height is the body's, in model units.
+sway_chains :: proc(session: Sway_Session, allocator := context.allocator) -> (chains: [dynamic]domain.Sway_Chain, height: f32) {
+	chains, height = domain.sway_detect(session.source.skeleton, session.source.meshes, session.mapping, allocator)
+	if len(session.existing.groups) > 0 {
+		domain.sway_apply_existing(&chains, session.existing, session.source.skeleton, height, session.node_scale, allocator)
+	}
+	return
+}
+
+// A change to one chain, by its first bone's name: a preset, then any of its
+// settings (a negative number leaves one as it is).
+Sway_Chain_Edit :: struct {
+	bone:       string,
+	has_preset: bool,
+	preset:     domain.Sway_Preset,
+	stiffness:  f32,
+	damping:    f32,
+	// What the chain is called, and its colour; an empty name and no
+	// colour go back to the bone's name and the preset's colour.
+	has_label:  bool,
+	label:      string,
+	has_tint:   bool,
+	tinted:     bool,
+	tint:       [3]u8,
+}
+
+SWAY_EDIT_UNSET :: Sway_Chain_Edit{stiffness = -1, damping = -1}
+
+// Applies edits to the chains: a bone inside a chain is cut out of it and
+// set alone (how one bone is switched off), and a bone no chain has becomes a
+// chain of its own. error names a bone the model does not have.
+sway_edit :: proc(session: Sway_Session, chains: ^[dynamic]domain.Sway_Chain, height: f32, edits: []Sway_Chain_Edit, allocator := context.allocator) -> (error: string) {
+	skeleton := session.source.skeleton
+	for e in edits {
+		at := -1
+		for c, i in chains {
+			if strings.equal_fold(c.name, e.bone) {
+				at = i
+			}
+		}
+		if at < 0 {
+			bone := -1
+			for b, i in skeleton.bones {
+				if strings.equal_fold(b.name, e.bone) {
+					bone = i
+				}
+			}
+			if bone < 0 {
+				return fmt.aprintf("%s has no bone named %s", filepath.base(session.source.path), e.bone, allocator = allocator)
+			}
+			inside: for c, i in chains {
+				for b, place in c.bones {
+					if b == bone {
+						at = domain.sway_isolate(chains, skeleton, i, place)
+						break inside
+					}
+				}
+			}
+			if at < 0 {
+				chain, ok := domain.sway_chain_from(skeleton, chains[:], bone, allocator)
+				if !ok {
+					return fmt.aprintf("%s cannot be made a chain", e.bone, allocator = allocator)
+				}
+				append(chains, chain)
+				at = len(chains) - 1
+				if !e.has_preset {
+					domain.sway_set_preset(&chains[at], .Hair, height)
+				}
+			}
+		}
+		c := &chains[at]
+		c.edited = true
+		if e.has_preset {
+			domain.sway_set_preset(c, e.preset, height)
+		}
+		if e.has_label {
+			c.label = strings.clone(e.label, allocator)
+		}
+		if e.has_tint {
+			c.tint, c.tinted = e.tint, e.tinted
+		}
+		if c.settings.on {
+			if e.stiffness >= 0 && e.stiffness != c.settings.stiffness {
+				c.settings.stiffness = clamp(e.stiffness, domain.SWAY_STIFFNESS_RANGE[0], domain.SWAY_STIFFNESS_RANGE[1])
+				c.custom = true
+			}
+			if e.damping >= 0 && e.damping != c.settings.damping {
+				c.settings.damping = clamp(e.damping, domain.SWAY_DAMPING_RANGE[0], domain.SWAY_DAMPING_RANGE[1])
+				c.custom = true
+			}
+		}
+	}
+	return ""
+}
+
+Sway_Write_Request :: struct {
+	// A new .vmdl to make of a mesh file; "" writes into the model's own VMDL.
+	to:        string,
+	dry_run:   bool,
+	no_backup: bool,
+}
+
+Sway_Write_Result :: struct {
+	model_file: string,
+	files:      []Output_File,
+	notes:      []string,
+	// What the model sways now: chains, and the bones in them.
+	swayed:     int,
+	bones:      int,
+	// The model had loose-bone nodes, which were replaced or taken out.
+	replaced:   bool,
+	written:    bool,
+	seconds:    f64,
+}
+
+// Writes the chains: into the model's own VMDL (backed up first; only its
+// loose-bone folders change), or, for a mesh file (FBX, glTF, DMX), into a
+// new model made of it with its materials and textures.
+sway_write :: proc(s: Services, session: Sway_Session, chains: []domain.Sway_Chain, height: f32, request: Sway_Write_Request, engine_path: string, allocator := context.allocator) -> (result: Sway_Write_Result, error: string) {
+	context.allocator = allocator
+	start := time.tick_now()
+	source := session.source
+	result.swayed, result.bones = domain.sway_counts(chains)
+	nodes := domain.sway_modeldoc(chains, source.skeleton, height, session.node_scale, session.bodies)
+	files := make([dynamic]Output_File)
+	notes := make([dynamic]string)
+
+	if source.kind != .VMDL {
+		if request.to == "" {
+			return result, fmt.aprintf("%s is no s&box model: name the .vmdl to make of it", filepath.base(source.path))
+		}
+		if result.bones == 0 {
+			return result, "nothing to write: every chain is switched off"
+		}
+		export, export_error := retarget_export(s, source.path, request.to, {dry_run = request.dry_run}, engine_path)
+		if export_error != "" {
+			return result, export_error
+		}
+		for f in export.files {
+			append(&files, f)
+		}
+		for n in export.notes {
+			append(&notes, n)
+		}
+		result.model_file, result.files, result.notes = export.vmdl, files[:], notes[:]
+		if request.dry_run {
+			return
+		}
+		text, ok := s.files.read_file(export.vmdl, context.temp_allocator)
+		if !ok {
+			return result, fmt.aprintf("cannot read %s", export.vmdl)
+		}
+		spliced, splice_error := vmdl.splice_sway(string(text), nodes)
+		if splice_error != "" {
+			return result, splice_error
+		}
+		if !write_bytes(s, export.vmdl, transmute([]byte)spliced) {
+			return result, fmt.aprintf("cannot write %s", export.vmdl)
+		}
+		result.written = true
+		result.seconds = time.duration_seconds(time.tick_since(start))
+		return
+	}
+
+	if request.to != "" {
+		return result, fmt.aprintf("%s is an s&box model already: its sway is written into it (it is backed up first)", filepath.base(source.path))
+	}
+	data, ok := s.files.read_file(source.path, context.temp_allocator)
+	if !ok {
+		return result, fmt.aprintf("cannot read %s", source.path)
+	}
+	text := string(data)
+	path := s.files.absolute_path(source.path, context.allocator)
+	if reason := protected(s, path, engine_path); reason != "" {
+		return result, reason
+	}
+	own, own_error := vmdl.read_sway(text, context.temp_allocator)
+	if own_error != "" {
+		return result, own_error
+	}
+	result.replaced = !vmdl.sway_empty(own)
+	if result.bones == 0 && !result.replaced {
+		return result, "nothing to write: every chain is switched off and the model sways nothing"
+	}
+	result.model_file = path
+	backup := ""
+	if !request.no_backup {
+		backup = backup_path(s, path, backup_stamp())
+		append(&files, Output_File{path = backup, kind = .Backup, note = filepath.base(path)})
+	}
+	append(&files, Output_File{path = path, kind = .Model, note = "loose-bone bodies and joints"})
+	result.files, result.notes = files[:], notes[:]
+	spliced, splice_error := vmdl.splice_sway(text, nodes)
+	if splice_error != "" {
+		return result, splice_error
+	}
+	if request.dry_run {
+		return
+	}
+	if backup != "" && !s.files.copy_file(path, backup) {
+		return result, fmt.aprintf("cannot back %s up to %s; the model is unchanged", path, backup)
+	}
+	if !write_bytes(s, path, transmute([]byte)spliced) {
+		if backup == "" {
+			return result, fmt.aprintf("cannot write %s", path)
+		}
+		return result, fmt.aprintf("cannot write %s; its backup is %s", path, backup)
+	}
+	result.written = true
+	result.seconds = time.duration_seconds(time.tick_since(start))
+	return
+}
+
+// The Rigger's Save step: finds the chains of a model it has just written
+// and writes what detection suggests for them into that same VMDL, with no
+// backup: the file is new. bones is 0 when the model has nothing to sway.
+sway_into_saved :: proc(s: Services, vmdl_path, engine_path: string, allocator := context.allocator) -> (result: Sway_Write_Result, error: string) {
+	session, open_error := sway_open(s, vmdl_path, engine_path, false, allocator)
+	if open_error != "" {
+		return {}, open_error
+	}
+	chains, height := sway_chains(session, allocator)
+	if _, bones := domain.sway_counts(chains[:]); bones == 0 {
+		return {}, ""
+	}
+	return sway_write(s, session, chains[:], height, {no_backup = true}, engine_path, allocator)
+}

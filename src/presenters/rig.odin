@@ -363,6 +363,8 @@ Rig_Command :: struct {
 	hand_prior: bool,
 	// The Save step's Ragdoll and hitboxes switched off.
 	no_ragdoll: bool,
+	// Its Sway for loose bones switched on.
+	sway:       bool,
 	allow_deformation_errors: bool,
 	drop_extras, new_skin:    bool,
 	meshopt, match_height: bool,
@@ -401,6 +403,9 @@ rig_command :: proc(c: Rig_Command) -> string {
 	if c.no_ragdoll {
 		append(&args, "--no-ragdoll")
 	}
+	if c.sway {
+		append(&args, "--sway")
+	}
 	if c.allow_deformation_errors {
 		append(&args, "--allow-deformation-errors")
 	}
@@ -422,6 +427,11 @@ rig_command :: proc(c: Rig_Command) -> string {
 // "Saved 4 files in /m": what a save wrote.
 rig_saved_text :: proc(files: []string, folder: string) -> string {
 	return fmt.tprintf("Saved %s in %s", plural(len(files), "file", "files"), folder)
+}
+
+// "Sway in femme.vmdl: 113 bones in 31 chains": what the Save step's sway wrote.
+rig_sway_text :: proc(chains, bones: int, file: string) -> string {
+	return fmt.tprintf("Sway in %s: %s in %s", file, plural(bones, "bone", "bones"), plural(chains, "chain", "chains"))
 }
 
 // "Ragdoll in michelle.vmdl: 16 bodies, 15 joints, 18 hitboxes, 83.3 kg":

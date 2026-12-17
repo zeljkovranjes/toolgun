@@ -110,6 +110,8 @@ shot_parse :: proc(args: []string) {
 				shot.window = .Weapon
 			case "ragdoll":
 				shot.window = .Ragdoll
+			case "sway":
+				shot.window = .Sway
 			case "lod":
 				shot.window = .Lod
 			case "material":
@@ -175,6 +177,8 @@ shot_parse :: proc(args: []string) {
 			weapon_shot_flag(args[i], value)
 		case "--ragdoll-model", "--ragdoll-select", "--ragdoll-pose", "--ragdoll-show", "--ragdoll-angle", "--ragdoll-yaw", "--ragdoll-edit", "--ragdoll-mode", "--ragdoll-to", "--ragdoll-write":
 			ragdoll_shot_flag(args[i], value)
+		case "--sway-model", "--sway-angle", "--sway-yaw", "--sway-set", "--sway-select", "--sway-filter", "--sway-cut", "--sway-shake", "--sway-clip", "--sway-to", "--sway-write":
+			sway_shot_flag(args[i], value)
 		case "--lod-model", "--lod-level", "--lod-distance", "--lod-hulls", "--lod-angle", "--lod-yaw", "--lod-collision", "--lod-levels", "--lod-to", "--lod-write", "--lod-select-shape":
 			lod_shot_flag(args[i], value)
 		case "--material-sources", "--material-select", "--material-to", "--material-light", "--material-normal", "--material-size", "--material-target", "--material-override", "--material-models", "--material-convert":
@@ -301,6 +305,7 @@ shot_start :: proc() {
 	arm_shot_start()
 	weapon_shot_start()
 	ragdoll_shot_start()
+	sway_shot_start()
 	lod_shot_start()
 	material_shot_start()
 	unity_shot_start()

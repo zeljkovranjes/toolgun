@@ -104,7 +104,7 @@ workspace_frame :: proc(delta: f32) {
 			ui.inert = modal
 			mode_rail()
 			w.tree = false
-			w.viewport = ui.kind == .Face || ui.kind == .Lod || ui.kind == .Ragdoll || ui.kind == .Weapon || ui.kind == .Arm && arm_preview_shown()
+			w.viewport = ui.kind == .Face || ui.kind == .Lod || ui.kind == .Ragdoll || ui.kind == .Sway || ui.kind == .Weapon || ui.kind == .Arm && arm_preview_shown()
 			if clay.UI()({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}}) {
 				window_content()
 			}
