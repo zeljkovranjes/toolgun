@@ -3,7 +3,7 @@ package resource
 // A compiled model (.vmdl_c): its skeleton, attachments, key values (IK
 // chains, game data), flex controllers and embedded animations with their
 // sequence data (ValveResourceFormat's Model, Skeleton, Mesh.Attachments,
-// Animation and their parts).
+// Animation and their parts). Its meshes are in mesh.odin.
 
 import "core:strings"
 
@@ -47,6 +47,18 @@ Model :: struct {
 	attachments:  []Attachment,
 	flex:         []string,
 	animations:   []Animation,
+	// The body group choices a renderer shows by default (bits of the
+	// model's mesh groups: each group's first choice).
+	default_groups: u64,
+}
+
+// The animation graph a compiled model plays, as its key values name it, and
+// whether it is an AnimGraph2 graph; "" for none.
+model_graph :: proc(m: ^Model) -> (graph: string, graph2: bool) {
+	if g := kv3.text_of(&m.keyvalues, "animation_graph_resource"); g != "" {
+		return g, true
+	}
+	return kv3.text_of(&m.keyvalues, "anim_graph_resource"), false
 }
 
 // Reads a compiled model and decodes what Smart Port needs from it.
@@ -77,6 +89,7 @@ read_model :: proc(data: []byte, allocator := context.allocator) -> (m: Model, e
 		m.sequences = aseq.root
 	}
 	m.name = kv3.text_of(&m.data, "m_name")
+	m.default_groups = u64(kv3.integer_of(&m.data, "m_nDefaultMeshGroupMask", -1))
 	m.bones = read_skeleton(kv3.member(&m.data, "m_modelSkeleton"))
 
 	if info := kv3.member(&m.data, "m_modelInfo"); info != nil {

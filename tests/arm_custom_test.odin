@@ -9,6 +9,7 @@ package tests
 
 import "core:encoding/json"
 import "core:math"
+import "core:mem"
 import "core:mem/virtual"
 import "core:os"
 import "core:path/filepath"
@@ -449,6 +450,36 @@ arm_custom_wrad_arms_keep_the_elbow_a_hinge :: proc(t: ^testing.T) {
 		turned = max(turned, math.abs(hand))
 	}
 	testing.expectf(t, turned > 30, "the hand twists %.0f degrees at most", turned)
+}
+
+// A custom-hands target's rig is its own: none of it lies in temporary
+// memory, which the window's jobs free between them. The Drillimpact arms,
+// turned to point along X, kept their turned bones there, and the preview
+// hung walking parents read from freed memory.
+@(test)
+arm_custom_target_rig_outlives_temporary_memory :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	backing := make([]byte, 256 << 20)
+	temporary: mem.Arena
+	mem.arena_init(&temporary, backing)
+	target: usecases.Arm_Target
+	e: string
+	{
+		context.temp_allocator = mem.arena_allocator(&temporary)
+		target, e = usecases.arm_open_target(adapters.os_services(), PSX_ARMS)
+	}
+	if !testing.expect_value(t, e, "") || !testing.expect(t, len(target.turns) > 0, "the arms were not turned") {
+		return
+	}
+	slice.fill(backing[:temporary.peak_used], 0xAA)
+	for b, i in target.rig.bones {
+		if !testing.expectf(t, b.parent >= -1 && b.parent < i, "bone %d's parent reads %d", i, b.parent) {
+			break
+		}
+	}
 }
 
 // para's FPS arms (OpenGameArt, CC0): each hand hangs under an IK control

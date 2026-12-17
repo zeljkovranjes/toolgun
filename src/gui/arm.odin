@@ -22,8 +22,7 @@ import clay "../vendor/clay"
 Arm_Job :: struct {
 	source:   usecases.Arm_Source,
 	target:   usecases.Arm_Target,
-	human:    string,
-	citizen:  string,
+	stock:    usecases.Arm_Stock,
 	request:  usecases.Arm_Convert_Request,
 	result:   usecases.Arm_Convert_Result,
 	failure:  usecases.Arm_Failure,
@@ -342,10 +341,15 @@ arm_target_file :: proc() -> (path, problem: string) {
 		if s.stock == nil || !job_done(s.stock) {
 			return "", ""
 		}
-		path = s.target_choice == .Human ? s.stock.arm.human : s.stock.arm.citizen
+		stock := s.stock.arm.stock
+		if s.target_choice == .Human {
+			path, problem = stock.human, stock.human_missing
+		} else {
+			path, problem = stock.citizen, stock.citizen_missing
+		}
 		if path == "" {
-			asset := s.target_choice == .Human ? usecases.ARM_HUMAN_ARMS : usecases.ARM_CITIZEN_ARMS
-			return "", fmt.tprintf("The s&box install has no %s (%s): choose a custom model or hands.", presenters.ARM_TARGETS[s.target_choice].name, filepath.base(asset))
+			other := s.target_choice == .Citizen && stock.human != "" ? "the Human FPS arms, " : ""
+			problem = fmt.tprintf("%s Choose %sa custom model or hands.", problem, other)
 		}
 		return
 	case .Custom_Model, .Custom_Hands:
@@ -423,7 +427,7 @@ arm_job_run :: proc(job: ^Job, s: usecases.Services) {
 	engine := job.engine.? or_else {}
 	#partial switch job.kind {
 	case .Arm_Stock:
-		a.human, a.citizen = usecases.arm_stock_targets(s, engine.path)
+		a.stock = usecases.arm_stock_targets(s, engine.path)
 		job.ok = true
 	case .Arm_Source:
 		a.source, job.error = usecases.arm_open_source(s, job.path, engine.path, "", job.folder)

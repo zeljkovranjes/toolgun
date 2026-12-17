@@ -313,11 +313,16 @@ weapon_poll :: proc() {
 weapon_eye_fill_auto :: proc() {
 	s := &app.weapon
 	session := weapon_session()
-	if session == nil || !session.has_eye {
+	if session == nil {
 		return
 	}
-	angles := weapon.eye_angles(session.eye_auto.rot)
-	values := [6]f32{session.eye_auto.pos.x, session.eye_auto.pos.y, session.eye_auto.pos.z, angles.x, angles.y, angles.z}
+	// A weapon alone has no eye to pick: the fields read zero, not empty,
+	// so the bake is not held back by them.
+	values: [6]f32
+	if session.has_eye {
+		angles := weapon.eye_angles(session.eye_auto.rot)
+		values = {session.eye_auto.pos.x, session.eye_auto.pos.y, session.eye_auto.pos.z, angles.x, angles.y, angles.z}
+	}
 	for v, i in values {
 		field_set(&s.eye[Weapon_Eye_Field(i)], presenters.short_number(v))
 	}

@@ -51,20 +51,19 @@ project_folder :: proc(s: usecases.Services, parsed: Arguments) -> string {
 // human and citizen name the install's FPS arms.
 @(private = "file")
 target_file :: proc(s: usecases.Services, name, engine: string) -> (string, string) {
-	human, citizen := usecases.arm_stock_targets(s, engine, context.temp_allocator)
-	switch strings.to_lower(name, context.temp_allocator) {
-	case "human":
-		if human == "" {
-			return "", "the s&box install has no Human FPS arms (weapons/shared/first_person/v_first_person_arms_human.vmdl)"
-		}
-		return human, ""
-	case "citizen":
-		if citizen == "" {
-			return "", "the s&box install has no Citizen FPS arms (weapons/shared/first_person/v_first_person_arms_citizen.fbx)"
-		}
-		return citizen, ""
+	lower := strings.to_lower(name, context.temp_allocator)
+	if lower != "human" && lower != "citizen" {
+		return name, ""
 	}
-	return name, ""
+	stock := usecases.arm_stock_targets(s, engine, context.temp_allocator)
+	file, missing := stock.human, stock.human_missing
+	if lower == "citizen" {
+		file, missing = stock.citizen, stock.citizen_missing
+	}
+	if file == "" && stock.folder != "" {
+		missing = fmt.tprintf("%s Looked in %s", missing, stock.folder)
+	}
+	return file, missing
 }
 
 @(private = "file")

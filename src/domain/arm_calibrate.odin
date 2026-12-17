@@ -873,7 +873,8 @@ arm_turn_locals :: proc(rig: Arm_Skeleton, turns: []quaternion128, locals: []Arm
 arm_turned_rig :: proc(rig: Arm_Skeleton, turns: []quaternion128, allocator := context.allocator) -> Arm_Skeleton {
 	locals := arm_rest_locals(rig, context.temp_allocator)
 	arm_turn_locals(rig, turns, locals)
-	bones := make([]Arm_Bone, len(rig.bones), context.temp_allocator)
+	// The skeleton keeps them.
+	bones := make([]Arm_Bone, len(rig.bones), allocator)
 	for b, i in rig.bones {
 		bones[i] = {b.name, b.parent, locals[i]}
 	}

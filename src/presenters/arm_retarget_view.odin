@@ -27,7 +27,7 @@ Arm_Target_Info :: struct {
 }
 
 ARM_TARGETS := [Arm_Target_Choice]Arm_Target_Info {
-	.Human = {"Human FPS arms", "The install's v_first_person_arms_human.vmdl", "human"},
+	.Human = {"Human FPS arms", "The install's v_first_person_arms_human.vmdl (its compiled .vmdl_c where the install ships no source)", "human"},
 	.Citizen = {"Citizen FPS arms", "The install's v_first_person_arms_citizen.fbx, imported into the project", "citizen"},
 	.Custom_Model = {"Custom model", "An s&box model (.vmdl) with arms and hands", ""},
 	.Custom_Hands = {"Custom hands", "An FBX of arms and hands, imported into the project at its FPS scale", ""},
