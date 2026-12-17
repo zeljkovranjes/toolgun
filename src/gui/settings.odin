@@ -75,11 +75,13 @@ settings_screen :: proc() {
 			severity(.Error, "Error", SIZE_SMALL)
 		}
 		muted("Colorblind mode uses blue for left limbs and orange for right limbs.", SIZE_SMALL)
+		preference(REDUCE_MOTION_SETTING, "Reduce motion", gui_setting(REDUCE_MOTION_SETTING) == "on")
 		settings_header("3D view")
 		preference("footfall_pulses", "Pulse at foot contact", show_footfalls)
 		preference("selection_emission", "Highlight selected bones with light", show_emission)
 		preference("viewport_stats", "Show viewport statistics and playback FPS", show_stats)
 		settings_header("Workspace")
+		preference(CHIME_SETTING, "Play a sound when a model is published", gui_setting(CHIME_SETTING) != "off")
 		if app.self_update.version != "" {
 			preference("toolgun_updates", "Check for Toolgun updates at startup", gui_setting("toolgun_updates") != "off")
 		}

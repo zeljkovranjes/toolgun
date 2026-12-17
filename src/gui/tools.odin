@@ -109,6 +109,7 @@ TOOL_WINDOW := [presenters.Tool]Window {
 	.Asset_Check = .Asset_Check,
 	.Shader_Quality = .Shader,
 	.Face_Shapes = .Face,
+	.Publish = .Publish,
 }
 
 tool_is_open :: proc(tool: presenters.Tool) -> bool {
@@ -146,6 +147,8 @@ tool_open :: proc(tool: presenters.Tool) {
 		shader_open_window()
 	case .Face_Shapes:
 		face_open_window()
+	case .Publish:
+		publish_open_window()
 	}
 	ui.again = true
 }

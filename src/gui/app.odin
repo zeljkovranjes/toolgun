@@ -54,6 +54,7 @@ App :: struct {
 	asset_check: Asset_Check_State,
 	shader:     Shader_State,
 	face:       Face_State,
+	publish:    Publish_State,
 	setup:      Setup_Modal,
 	hook:       Hook_State,
 	// The window's own settings, apart from the CLI's (rule CL6).
@@ -112,6 +113,7 @@ app_busy :: proc() -> bool {
 	windows[.Asset_Check].busy = asset_check_busy()
 	windows[.Shader].busy = shader_busy()
 	windows[.Face].busy = face_busy()
+	windows[.Publish].busy = publish_busy()
 	for &w in windows {
 		if w.busy && (w.kind == .Main || w.window != nil) {
 			return true
@@ -422,6 +424,9 @@ Dialog :: enum {
 	Face_Source,
 	Face_Target,
 	Face_Output,
+	// Publish: the model, and a picture of it.
+	Publish_Model,
+	Publish_Picture,
 }
 
 @(private = "file")
@@ -477,6 +482,7 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 	@(static) usmap := [2]sdl.DialogFileFilter{{name = "Unreal mappings (.usmap)", pattern = "usmap"}, {name = "All files", pattern = "*"}}
 	@(static) godot := [2]sdl.DialogFileFilter{{name = "Godot project or exported game (project.godot, .pck, executable)", pattern = "godot;pck;exe;x86_64;arm64"}, {name = "All files", pattern = "*"}}
 	@(static) shaders := [2]sdl.DialogFileFilter{{name = "Slang, VFX and Shader Graph", pattern = "shader;slang;slangh;hlsl;fxc;shdrgrph;shdrfunc"}, {name = "All files", pattern = "*"}}
+	@(static) picture := [1]sdl.DialogFileFilter{{name = "Picture (PNG or JPEG)", pattern = "png;jpg;jpeg"}}
 	filters: []sdl.DialogFileFilter
 	#partial switch purpose {
 	case .Arm_Sources:
@@ -509,6 +515,10 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		filters = shaders[:]
 	case .Face_Source, .Face_Target:
 		filters = face_heads[:]
+	case .Publish_Model:
+		filters = model[:]
+	case .Publish_Picture:
+		filters = picture[:]
 	case .Retarget_Source, .Retarget_Target, .Retarget_Batch, .Smartport_Target:
 		filters = animation[:]
 	case .Retarget_Output, .Mocap_Target:
@@ -647,6 +657,8 @@ dialog_deliver :: proc(w: ^Ui, answer: ^Dialog_Request) {
 		shader_dialog_answer(answer.purpose, answer.paths)
 	case .Face_Source, .Face_Target, .Face_Output:
 		face_dialog_answer(answer.purpose, path)
+	case .Publish_Model, .Publish_Picture:
+		publish_dialog_answer(answer.purpose, path)
 	}
 	w.dirty = true
 }

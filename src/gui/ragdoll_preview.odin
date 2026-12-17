@@ -181,11 +181,17 @@ mesh_canvas_model :: proc(c: ^Mesh_Canvas, view: ^Rig_View, rows: [3][3]f32, ori
 		return
 	}
 	c.shown = key
+	c.target.wire = ui.wireframe ? 0.6 * ui.scale : 0
+	mesh_raster(c.target, view, rows, origin, scale, {box.x, box.y})
+	mesh_canvas_show(c, box, 1)
+}
+
+// The textured model, lit as the retargeter lights it, drawn into target,
+// whose top left is at corner on screen.
+mesh_raster :: proc(target: raster.Target, view: ^Rig_View, rows: [3][3]f32, origin: [2]f32, scale: f32, corner: [2]f32) {
 	shared_raster_start()
 	plain := ui.theme.mesh
 	default_tint := [4]f32{srgb_to_linear(plain.r / 255), srgb_to_linear(plain.g / 255), srgb_to_linear(plain.b / 255), 1}
-	c.target.wire = ui.wireframe ? 0.6 * ui.scale : 0
-	corner := [2]f32{box.x, box.y}
 	for p, i in view.positions {
 		screen, depth := project(rows, origin, scale, view.look, p)
 		screen -= corner
@@ -201,7 +207,7 @@ mesh_canvas_model :: proc(c: ^Mesh_Canvas, view: ^Rig_View, rows: [3][3]f32, ori
 		}
 		view.lit[i] = studio_light(facing, tint)
 	}
-	raster.draw(&raster_pool.pool, c.target, {
+	raster.draw(&raster_pool.pool, target, {
 		screen    = view.projected,
 		uv        = view.uvs,
 		color     = view.lit,
@@ -209,7 +215,6 @@ mesh_canvas_model :: proc(c: ^Mesh_Canvas, view: ^Rig_View, rows: [3][3]f32, ori
 		material  = view.triangle_material,
 		materials = view.materials,
 	})
-	mesh_canvas_show(c, box, 1)
 }
 
 @(private = "file")

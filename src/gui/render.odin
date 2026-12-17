@@ -18,6 +18,8 @@ Glyph :: enum uintptr {
 	Check,
 	// A downward caret in the colour given, for a list that drops down.
 	Chevron,
+	// Dots around a ring, the brightest going round: something is under way.
+	Spinner,
 }
 
 // What a custom element draws: Clay draws a rectangle for any element with a
@@ -45,6 +47,8 @@ Custom_Draw :: union {
 	Shader_Draw,
 	Face_Draw,
 	Mocap_Draw,
+	Publish_Draw,
+	Confetti_Draw,
 }
 
 @(private = "file")
@@ -138,6 +142,10 @@ render :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
 				case Mocap_Draw:
 					fill_rounded(box, ui.theme.field, 0)
 					mocap_draw(box)
+				case Publish_Draw:
+					publish_draw(box)
+				case Confetti_Draw:
+					confetti_draw(box, d)
 				}
 			}
 		case .None, .Image, .OverlayColorStart, .OverlayColorEnd:
@@ -322,6 +330,18 @@ draw_glyph :: proc(box: clay.BoundingBox, glyph: Glyph, color: clay.Color) {
 		w := max(1, math.round(r * 0.22))
 		line({c.x - r * 0.7, c.y - r * 0.3}, {c.x, c.y + r * 0.4}, w, fill)
 		line({c.x, c.y + r * 0.4}, {c.x + r * 0.7, c.y - r * 0.3}, w, fill)
+	case .Spinner:
+		// A step every 100 ms: the loop wakes that often while a job runs.
+		DOTS :: 8
+		head := int(sdl.GetTicks() / 100) % DOTS
+		dot := max(1, r * 0.2)
+		for i in 0 ..< DOTS {
+			angle := f32(i) * 2 * math.PI / DOTS - math.PI / 2
+			p := sdl.FPoint{c.x + math.cos(angle) * (r - dot), c.y + math.sin(angle) * (r - dot)}
+			ink := fill
+			ink.a *= 0.2 + 0.8 * f32((i - head + DOTS) % DOTS) / (DOTS - 1)
+			fan(polygon(p, dot, points[:8], 0), p, ink)
+		}
 	}
 }
 

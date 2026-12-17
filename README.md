@@ -36,6 +36,7 @@ Toolgun is a desktop toolkit for [s&box](https://sbox.game/). Rig characters, re
 - **Mocap:** capture body and finger motion from video, export FBX or send directly to a VMDL.
 - **Importers:** Unity, Unreal, Godot and Weapon Importer.
 - **Assets:** LODs and collision, Material converter, Shader quality and Asset check.
+- **Publish:** put a model on sbox.game without opening the editor.
 - **Projects:** create and launch projects, switch branches, update the editor and fix setup issues with Doctor.
 - **Automation:** command line and s&box editor MCP tools.
 

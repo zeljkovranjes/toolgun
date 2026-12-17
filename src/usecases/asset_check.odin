@@ -259,7 +259,7 @@ ENGINE_ASSET_ADDONS :: [?]string{"base", "citizen", "content", "menu"}
 // The roots assets resolve against, in the engine's mount order: the
 // install's content first, the project's own last (it wins), but listed
 // project first so findings and fixes see it first.
-@(private = "file")
+@(private)
 asset_check_roots :: proc(s: Services, project: domain.Project, settings: domain.Project_Settings, engine: string) -> [dynamic]ac.Root {
 	roots := make([dynamic]ac.Root)
 	dir := forward(project.directory)
@@ -362,7 +362,7 @@ asset_check_shared :: proc(s: Services, dir: string, settings: domain.Project_Se
 
 // A child folder by name without regard to case (Assets, assets), "" when
 // there is none.
-@(private = "file")
+@(private)
 child_folder :: proc(s: Services, folder, name: string) -> string {
 	entries, ok := s.files.list_directory(folder, context.temp_allocator)
 	if !ok {

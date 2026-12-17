@@ -2184,7 +2184,15 @@ rigger_saved :: proc(job: ^Job) {
 	}
 	for file in job.rigger.files {
 		if strings.equal_fold(filepath.ext(file), ".vmdl") {
-			rigger_send_character(file, "Open in Retargeter")
+			// Asking about the Retargeter's edits takes the row.
+			if app.rigger.confirm_original {
+				rigger_send_character(file, "Open in Retargeter")
+			} else if row() {
+				rigger_send_character(file, "Open in Retargeter")
+				if button("rigger-publish", "Publish") {
+					publish_open_model(file)
+				}
+			}
 			break
 		}
 	}
