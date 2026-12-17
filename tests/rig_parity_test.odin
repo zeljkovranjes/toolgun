@@ -297,7 +297,9 @@ rig_import_matches_the_library_vertices :: proc(t: ^testing.T) {
 		if !os.exists(path) {
 			continue
 		}
-		character, error := usecases.rig_open_character(s, path)
+		// Exact, as the library reads it: Soldier faces the back in its
+		// file, and off that path its named skeleton turns it to the front.
+		character, error := usecases.rig_open_character(s, path, true)
 		if !testing.expectf(t, error == "", "%s: %s", model.model, error) {
 			continue
 		}

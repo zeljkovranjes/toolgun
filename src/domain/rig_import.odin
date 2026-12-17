@@ -18,17 +18,6 @@ up_supports :: proc(character: ^Rig_Character, points: [][3]f32, up: [3]f32, cen
 	if height < 0.001 {
 		return false
 	}
-	sections_at :: proc(character: ^Rig_Character, center, up: [3]f32, bottom, height, fraction, reach: f32) -> []Rig_Section {
-		origin := center + up * (bottom + height * fraction - rig_dot(center, up))
-		list := make([dynamic]Rig_Section, 0, 8, context.temp_allocator)
-		for s in rig_mesh_sections_cut(character, origin, up, reach, height * 1e-5, context.temp_allocator) {
-			if s.area > height * height * 1e-6 {
-				append(&list, s)
-			}
-		}
-		slice.stable_sort_by(list[:], proc(a, b: Rig_Section) -> bool {return a.area > b.area})
-		return list[:]
-	}
 	heads := sections_at(character, center, up, bottom, height, 0.92, reach)
 	if len(heads) == 0 {
 		return false
@@ -129,6 +118,117 @@ Turn :: enum {
 	Upright_Neg_Z,
 	Face_Left,
 	Face_Right,
+	Face_Back,
+}
+
+@(private = "file")
+FACING_WARNING :: "The model did not face the front in its file, so it was turned to face it."
+
+// A named skeleton knows which way its character faces: the toes point
+// forward and the left limbs are on its left. Hair, a tail or a cape
+// mislead the silhouette, never the joints. known is false for a skeleton
+// that names no humanoid or does not stand in the body.
+@(private = "file")
+skeleton_facing :: proc(character: ^Rig_Character, presets: []Preset, low, high: [3]f32) -> (turn: Maybe(Turn), known: bool) {
+	mapping, _, ok := rig_source_mapping(character, presets)
+	if !ok {
+		return
+	}
+	at :: proc(c: ^Rig_Character, m: ^Bone_Mapping, role: Role) -> [3]f32 {
+		return c.existing_bones[m.bones[role]].position
+	}
+	height := high.y - low.y
+	if at(character, &mapping, .Head).y - at(character, &mapping, .Hips).y < height * .15 {
+		return
+	}
+	// An armature in another frame than its mesh reaches out of it.
+	margin := [3]f32{height, height, height} * .05
+	for role in Role.Hips ..= LAST_CORE_ROLE {
+		joint := at(character, &mapping, role)
+		if rig_vmin(joint, low - margin) != low - margin || rig_vmax(joint, high + margin) != high + margin {
+			return
+		}
+	}
+	flat :: proc(v: [3]f32) -> [3]f32 {
+		return {v.x, 0, v.z}
+	}
+	feet := flat(at(character, &mapping, .Toe_L) - at(character, &mapping, .Foot_L) + at(character, &mapping, .Toe_R) - at(character, &mapping, .Foot_R))
+	left := flat(at(character, &mapping, .Thigh_L) - at(character, &mapping, .Thigh_R) + at(character, &mapping, .Upper_Arm_L) - at(character, &mapping, .Upper_Arm_R))
+	forward := feet
+	if rig_length(feet) < height * .02 {
+		// Left crossed with up.
+		forward = {-left.z, 0, left.x}
+	}
+	length := rig_length(forward)
+	if length < height * .02 {
+		return
+	}
+	forward /= length
+	switch {
+	case forward.z >= .8:
+	case forward.z <= -.8:
+		turn = .Face_Back
+	case forward.x <= -.8:
+		turn = .Face_Left
+	case forward.x >= .8:
+		turn = .Face_Right
+	}
+	return turn, true
+}
+
+@(private = "file")
+sections_at :: proc(character: ^Rig_Character, center, up: [3]f32, bottom, height, fraction, reach: f32) -> []Rig_Section {
+	origin := center + up * (bottom + height * fraction - rig_dot(center, up))
+	list := make([dynamic]Rig_Section, 0, 8, context.temp_allocator)
+	for s in rig_mesh_sections_cut(character, origin, up, reach, height * 1e-5, context.temp_allocator) {
+		if s.area > height * height * 1e-6 {
+			append(&list, s)
+		}
+	}
+	slice.stable_sort_by(list[:], proc(a, b: Rig_Section) -> bool {return a.area > b.area})
+	return list[:]
+}
+
+// Two legs standing side by side under the torso: the character faces
+// along Z already, whatever trails behind it. A tail as thick as a calf
+// pairs with one leg front to back, but never under the torso.
+@(private = "file")
+legs_side_by_side :: proc(character: ^Rig_Character, bottom, height: f32) -> bool {
+	lo, hi := rig_character_minimum(character), rig_character_maximum(character)
+	center := (lo + hi) * .5
+	reach := rig_length(hi - lo)
+	up := [3]f32{0, 1, 0}
+	torsos := sections_at(character, center, up, bottom, height, .6, reach)
+	if len(torsos) == 0 {
+		return false
+	}
+	torso := torsos[0].center
+	found := false
+	for fraction in ([2]f32{.25, .35}) {
+		limbs := sections_at(character, center, up, bottom, height, fraction, reach)
+		best := height * .08
+		across := false
+		paired := false
+		for a, i in limbs {
+			for b in limbs[i + 1:] {
+				delta := b.center - a.center
+				length := rig_length(delta)
+				if length < height * .06 || length > height * .45 || length < (a.radius + b.radius) * 1.1 || min(a.radius, b.radius) < max(a.radius, b.radius) * RIG_CALF_PAIR_RATIO {
+					continue
+				}
+				middle := (a.center + b.center) * .5 - torso
+				if offset := math.sqrt(middle.x * middle.x + middle.z * middle.z); offset < best {
+					best, paired = offset, true
+					across = abs(delta.x) > abs(delta.z) * 2
+				}
+			}
+		}
+		if paired && !across {
+			return false
+		}
+		found ||= paired
+	}
+	return found
 }
 
 @(private = "file")
@@ -149,6 +249,8 @@ turn_point :: proc(turn: Turn, p: [3]f32) -> [3]f32 {
 		return {p.z, p.y, -p.x}
 	case .Face_Right:
 		return {-p.z, p.y, p.x}
+	case .Face_Back:
+		return {-p.x, p.y, -p.z}
 	}
 	return p
 }
@@ -226,8 +328,10 @@ rig_humanoid_center :: proc(character: ^Rig_Character) -> bool {
 RIG_CENTER_TOLERANCE :: f32(.25)
 
 // HumanoidFacing.Normalize: up from the body geometry, then an unambiguous
-// quarter turn so the feet point at +Z.
-rig_humanoid_normalize :: proc(character: ^Rig_Character) {
+// quarter turn so the feet point at +Z. Off the library's exact path, a
+// named skeleton decides the facing (give its presets), and legs standing
+// side by side are never turned.
+rig_humanoid_normalize :: proc(character: ^Rig_Character, presets: []Preset = nil, exact := true) {
 	up := rig_humanoid_up(character)
 	if up != {0, 1, 0} {
 		turn: Turn
@@ -255,6 +359,14 @@ rig_humanoid_normalize :: proc(character: ^Rig_Character) {
 		top = max(top, p.y)
 	}
 	height := top - bottom
+	if !exact {
+		if turn, known := skeleton_facing(character, presets, rig_character_minimum(character), rig_character_maximum(character)); known {
+			if t, turned := turn.?; turned {
+				reorient(character, t, FACING_WARNING)
+			}
+			return
+		}
+	}
 	legs := make([dynamic][3]f32, 0, len(body) / 4, context.temp_allocator)
 	seen := make(map[[3]f32]bool, len(body) / 4, context.temp_allocator)
 	for p in body {
@@ -306,10 +418,10 @@ rig_humanoid_normalize :: proc(character: ^Rig_Character) {
 	if separated, ok := separated_feet_forward(character, bottom, height, middle).?; ok {
 		forward = separated
 	}
-	if abs(forward) < height * 0.012 {
+	if abs(forward) < height * 0.012 || !exact && legs_side_by_side(character, bottom, height) {
 		return
 	}
-	reorient(character, forward < 0 ? .Face_Left : .Face_Right, "The character was turned to face forward.")
+	reorient(character, forward < 0 ? .Face_Left : .Face_Right, exact ? "The character was turned to face forward." : FACING_WARNING)
 }
 
 // The smallest radius ratio of two sections taken for a pair of calves.

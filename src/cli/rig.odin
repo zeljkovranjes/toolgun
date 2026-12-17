@@ -61,7 +61,7 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 		}
 		append(&points, p)
 	}
-	parsed, error, ok := parse_arguments(rest[:], {"profile", "fingers", "centerline", "pose", "engine"}, 1, {"json", "timing", "hand-prior", "exact", "ragdoll", "no-ragdoll", "allow-deformation-errors", "meshopt", "match-height"})
+	parsed, error, ok := parse_arguments(rest[:], {"profile", "fingers", "centerline", "pose", "engine"}, 1, {"json", "timing", "hand-prior", "exact", "ragdoll", "no-ragdoll", "allow-deformation-errors", "meshopt", "match-height", "drop-extra-bones", "new-skin"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -83,6 +83,8 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 	}
 	_, request.hand_prior = parsed.flags["hand-prior"]
 	_, request.exact = parsed.flags["exact"]
+	_, request.drop_extras = parsed.flags["drop-extra-bones"]
+	_, request.new_skin = parsed.flags["new-skin"]
 	profile_word, has_profile := parsed.flags["profile"]
 	if !has_profile {
 		return usage_error("rig needs --profile citizen, human-male or human-female")
@@ -238,7 +240,7 @@ print_rig :: proc(w: ^domain.Rig_Wizard, t: usecases.Rig_Timings, timing: bool) 
 		fmt.printfln("  note  %s", warning)
 	}
 	for issue in w.rig.report.issues {
-		fmt.printfln("  %s  %s", issue.error ? "error" : "warning", issue.message)
+		fmt.printfln("  %s  %s", issue.error ? "error" : presenters.rig_issue_is_note(issue) ? "note" : "warning", issue.message)
 	}
 	for side in domain.Rig_Side {
 		fingers := 0

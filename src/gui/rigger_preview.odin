@@ -612,6 +612,9 @@ rigger_legend :: proc(width: f32) {
 		for start := 0; start < len(presenters.Role_Group); start += per_line {
 			if row(SPACE_2) {
 				for name, group in presenters.ROLE_GROUP_NAMES {
+					if group == .Extra && (s.wizard == nil || s.wizard.rig == nil || s.wizard.rig.extra_bones == 0 || s.wizard.rig.extras_dropped) {
+						continue
+					}
 					if int(group) >= start && int(group) < start + per_line {
 						if clay.UI()(item()) {
 							swatch(t.bones[group], 8)

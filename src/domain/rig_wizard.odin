@@ -88,6 +88,12 @@ rig_wizard_load :: proc(w: ^Rig_Wizard, character: ^Rig_Character, allocator := 
 	if error != "" {
 		return error
 	}
+	if w.exact || anatomy.source == nil || !rig_extras_prepare(character, presets, anatomy.source) {
+		rig_extras_release(character)
+	}
+	if rig_cancelled() {
+		return RIG_CANCELLED
+	}
 	w.character = character
 	w.anatomy = anatomy
 	w.requested_pose = .Auto
@@ -231,13 +237,41 @@ rig_wizard_continue :: proc(w: ^Rig_Wizard, allocator := context.allocator) -> s
 		// A dense character is detected on its own mesh, whose vertices the
 		// detectors' statistics expect evenly spread, and rigged on its
 		// proxy (rig_proxy.odin), except on the library's exact path.
-		proxy := w.exact ? nil : rig_proxy_of(w.character)
-		subject := proxy != nil ? proxy.character : w.character
+		// A skinned file keeps its artist's weights on the profile's
+		// skeleton (rig_extras.odin): nothing to solve.
+		kept := w.exact ? nil : rig_extras_of(w.character)
+		if kept != nil && kept.skinned && !w.new_skin {
+			context.allocator = allocator
+			created, error := rig_skeleton_solver_create(w.anatomy, w.profile, allocator)
+			if error != "" {
+				w.step = .Right_Hand
+				return error
+			}
+			w.rig = rig_extras_finish(kept, created, w.drop_extras)
+			w.step = .Finish
+			break
+		}
+		// For new weights its tail, hair or skirt bones still keep the
+		// skin they came with: the fit sees the character without it.
+		whole := w.character
+		anatomy := w.anatomy
+		if fit := kept != nil ? rig_extras_fit(kept) : nil; fit != nil {
+			whole = fit
+			anatomy = rig_anatomy_copy(w.anatomy, allocator)
+			anatomy.source = kept.source
+		} else {
+			kept = nil
+		}
+		proxy := w.exact ? nil : rig_proxy_of(whole)
+		subject := proxy != nil ? proxy.character : whole
 		if proxy != nil {
 			// The full mesh's detection caches (its welded surfaces and
 			// visibility) are rebuilt if detection runs again: the index
 			// starts over bare before the proxy is rigged.
 			rig_sections_register(w.character)
+			if kept != nil {
+				rig_sections_register(whole)
+			}
 		}
 		// A proxy's rig is only needed until its weights reach the dense
 		// mesh: it is fitted on a heap of its own, freed after the transfer.
@@ -246,12 +280,12 @@ rig_wizard_continue :: proc(w: ^Rig_Wizard, allocator := context.allocator) -> s
 		if proxy != nil {
 			fit_allocator = rig_scratch_open(&scratch)
 		}
-		rig, error := rig_skeleton_solver_fit(subject, w.anatomy, w.profile, fit_allocator)
+		rig, error := rig_skeleton_solver_fit(subject, anatomy, w.profile, fit_allocator)
 		// Off the library's path: a face left on the torso is tried once
 		// more with Neck at the narrowest part of the neck (rig_neck.odin).
-		authored := w.anatomy.source != nil && w.anatomy.source.head_share != nil
+		authored := anatomy.source != nil && anatomy.source.head_share != nil
 		if error == "" && !w.exact && !authored && !rig_cancelled() && head_bleeds_in(rig.report) {
-			if raised, rise, moved := rig_neck_raised(w.character, w.anatomy, allocator); moved {
+			if raised, rise, moved := rig_neck_raised(whole, anatomy, allocator); moved {
 				retry, retry_error := rig_skeleton_solver_fit(subject, raised, w.profile, fit_allocator)
 				if retry_error == "" && !rig_cancelled() && rig_report_passed(retry.report) {
 					context.allocator = fit_allocator
@@ -269,11 +303,18 @@ rig_wizard_continue :: proc(w: ^Rig_Wizard, allocator := context.allocator) -> s
 			rig_scratch_close(&scratch)
 		} else if authored && error == "" && !rig_cancelled() {
 			context.allocator = allocator
-			rig_finish_source_head(w.character, rig)
+			rig_finish_source_head(whole, rig)
 		}
 		if !w.exact && error == "" && !rig_cancelled() && rig_report_passed(rig.report) {
 			context.allocator = allocator
-			refine_limb_weights(w.character, rig)
+			refine_limb_weights(whole, rig)
+		}
+		if kept != nil && error == "" && !rig_cancelled() {
+			context.allocator = allocator
+			rig = rig_extras_finish(kept, rig, w.drop_extras)
+			if rig.anatomy != nil {
+				rig.anatomy.source = w.anatomy.source
+			}
 		}
 		if rig_cancelled() {
 			w.step = .Right_Hand

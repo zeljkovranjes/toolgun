@@ -35,6 +35,10 @@ Rig_Request :: struct {
 	hand_prior:  bool,
 	// The library's own solvers, bit for bit (slower): for parity checks.
 	exact:       bool,
+	// Leaves out the file's own tail, hair and other extra bones.
+	drop_extras: bool,
+	// Solves new weights for a file that has its own.
+	new_skin:    bool,
 	// The s&box install the reference rigs are read from.
 	engine_path: string,
 }
@@ -112,7 +116,11 @@ rig_open_character :: proc(s: Services, path: string, exact := false, allocator 
 	if e := domain.rig_character_validate(character); e != "" {
 		return nil, e
 	}
-	domain.rig_humanoid_normalize(character)
+	presets: []domain.Preset
+	if !exact && len(character.existing_bones) >= domain.PRESET_MIN_CORE {
+		presets = retarget_presets(s, context.temp_allocator)
+	}
+	domain.rig_humanoid_normalize(character, presets, exact)
 	if !exact {
 		domain.rig_humanoid_center(character)
 		domain.rig_proxy_prepare(character)
@@ -148,6 +156,7 @@ rig_close_character :: proc(character: ^domain.Rig_Character) {
 	domain.rig_geometry_release(character)
 	domain.rig_proxy_release(character)
 	domain.rig_trunk_release(character)
+	domain.rig_extras_release(character)
 }
 
 // Reads one of the three reference rigs from the s&box install: its
@@ -284,6 +293,8 @@ rig_run :: proc(s: Services, request: Rig_Request, progress: ^domain.Rig_Progres
 	w := domain.rig_wizard_make(profile)
 	w.progress = progress
 	w.exact = request.exact
+	w.drop_extras = request.drop_extras
+	w.new_skin = request.new_skin
 	result.wizard = w
 	prior: ^Rig_Hand_Prior
 	if request.hand_prior {

@@ -94,7 +94,8 @@ rigger_tree_title :: proc() -> string {
 rigger_tree_prepare :: proc(tree: ^Rigger_Tree, rig: ^domain.Rig_Generated) {
 	s := &app.rigger
 	a := s.wizard.anatomy
-	count := rig != nil ? len(rig.bones) : len(a.points) + len(presenters.Role_Group)
+	// Landmarks have no extra bones: their last group is not listed.
+	count := rig != nil ? len(rig.bones) : len(a.points) + len(presenters.Role_Group) - 1
 	hands := s.wizard.step != .Centerline && s.wizard.step != .Body
 	if tree.rig == rig && tree.anatomy == a && tree.hands == hands && len(tree.nodes) == count + 1 {
 		return
@@ -104,7 +105,9 @@ rigger_tree_prepare :: proc(tree: ^Rigger_Tree, rig: ^domain.Rig_Generated) {
 	nodes := tree.nodes
 	if rig == nil {
 		for text, group in presenters.ROLE_GROUP_NAMES {
-			nodes[len(a.points) + 1 + int(group)] = {text = text, group = group}
+			if group != .Extra {
+				nodes[len(a.points) + 1 + int(group)] = {text = text, group = group}
+			}
 		}
 	}
 	for i := count; i > 0; i -= 1 {
