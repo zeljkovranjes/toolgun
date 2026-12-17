@@ -292,12 +292,13 @@ arm_preview_run :: proc(job: ^Job, s: usecases.Services) {
 			}
 		}
 	}
-	// The arms' mesh: an FBX target's own, a model's read from its file.
+	// The arms' mesh: an FBX target's own, a model's read from its source or,
+	// without one (a Steam install's stock arms), from its compiled model.
 	notes := make([dynamic]string)
 	append(&notes, ..p.notes)
 	arms := target.reading
 	if target.kind == .Model {
-		reading, e := usecases.retarget_open(s, target.path, context.allocator, engine.path, images = false)
+		reading, e := usecases.arm_model_reading(s, target.path, engine.path)
 		if e != "" {
 			append(&notes, fmt.aprintf("The arms' mesh is not shown: %s", e))
 		}
@@ -308,7 +309,7 @@ arm_preview_run :: proc(job: ^Job, s: usecases.Services) {
 	// file's: the gun beside its arms, not the arms).
 	weapon := source.reading
 	if a.weapon != "" {
-		reading, e := usecases.retarget_open(s, a.weapon, context.allocator, engine.path, images = false)
+		reading, e := usecases.arm_model_reading(s, a.weapon, engine.path)
 		if e != "" {
 			append(&notes, fmt.aprintf("The weapon model is not shown: %s", e))
 		}
@@ -332,6 +333,10 @@ arm_mesh_build :: proc(reading: usecases.Retarget_Source, rig: domain.Arm_Skelet
 	}
 	world := make([]matrix[4, 4]f32, n)
 	inverse := make([]matrix[4, 4]f32, n)
+	// What each bone's frame is stretched by: an armature exported at 100
+	// (Drillimpact's and WRAD's arms) holds its bones in metres under it, so
+	// an offset in a bone's frame is this short of the file's units.
+	stretch := make([][3]f32, n)
 	to_rig := make([]int, n)
 	fallback := -1
 	for b, i in bones {
@@ -342,6 +347,7 @@ arm_mesh_build :: proc(reading: usecases.Retarget_Source, rig: domain.Arm_Skelet
 		}
 		world[i] = w
 		inverse[i] = linalg.matrix4_inverse_f32(w)
+		stretch[i] = {linalg.length(w[0].xyz), linalg.length(w[1].xyz), linalg.length(w[2].xyz)}
 		to_rig[i] = domain.arm_bone_index(rig, b.name)
 		if fallback < 0 && to_rig[i] >= 0 {
 			fallback = i
@@ -395,7 +401,7 @@ arm_mesh_build :: proc(reading: usecases.Retarget_Source, rig: domain.Arm_Skelet
 			} else {
 				joints[0], weights[0] = i32(to_rig[fallback]), 1
 			}
-			local := (inverse[strongest] * [4]f32{p.x, p.y, p.z, 1}).xyz * scale
+			local := (inverse[strongest] * [4]f32{p.x, p.y, p.z, 1}).xyz * stretch[strongest] * scale
 			r := rig.rest_world[to_rig[strongest]]
 			m.rest[base + v] = r.pos + domain.arm_rotate(r.rot, local)
 			m.joints[base + v], m.weights[base + v] = joints, weights

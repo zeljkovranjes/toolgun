@@ -19,9 +19,12 @@ import "../formats/model"
 import "../formats/resource"
 import "../formats/vmdl"
 
-// The FPS arms the s&box install ships, as the library offers them.
+// The FPS arms the s&box install ships, as the library offers them: asset
+// paths in its content addon.
 ARM_HUMAN_ARMS :: "weapons/shared/first_person/v_first_person_arms_human.vmdl"
 ARM_CITIZEN_ARMS :: "weapons/shared/first_person/v_first_person_arms_citizen.fbx"
+@(private)
+ARM_STOCK_CONTENT :: "addons/content/Assets/"
 ARM_DEFAULT_OUTPUT :: "models/hand_retargeter/retargeted_hands.vmdl"
 
 Arm_Graph_System :: enum u8 {
@@ -705,6 +708,12 @@ open_arm_model_source :: proc(s: Services, source: ^Arm_Source, engine_path, gra
 		source.clips = clips[:]
 	} else if source.has_compiled {
 		append(notes, fmt.aprintf("%s has no editable source; its compiled sequences are used, additive ones as deltas on its bind pose", filepath.base(path)))
+		// Its meshes, for the preview and the fingers' contact with the weapon.
+		if reading, mesh_error := arm_compiled_reading(source.compiled); mesh_error == "" {
+			source.reading = reading
+		} else {
+			append(notes, fmt.aprintf("%s: %s", filepath.base(compiled), mesh_error))
+		}
 		source.to_cm = 2.54
 		bones := make([]domain.Arm_Bone, len(source.compiled.bones))
 		for b, i in source.compiled.bones {
@@ -873,6 +882,91 @@ turn_clip_roots :: proc(clip: ^model.Clip, rig: domain.Arm_Skeleton, turn: quate
 
 // ---- opening targets ----------------------------------------------------------------------
 
+// A model's compiled file (its path with _c, whatever the disk's case),
+// decoded; found is false when it has none.
+@(private)
+arm_compiled_model :: proc(s: Services, path: string, allocator := context.allocator) -> (m: resource.Model, found: bool, error: string) {
+	compiled: string
+	{
+		context.allocator = context.temp_allocator
+		compiled = resolve(s, {filepath.dir(path)}, strings.concatenate({filepath.base(path), "_c"}))
+	}
+	if compiled == "" {
+		return
+	}
+	data, ok := s.files.read_file(compiled, allocator)
+	if !ok {
+		return {}, true, fmt.aprintf("cannot read %s", compiled, allocator = allocator)
+	}
+	model_error: string
+	if m, model_error = resource.read_model(data, allocator); model_error != "" {
+		return {}, true, fmt.aprintf("%s: %s", compiled, model_error, allocator = allocator)
+	}
+	return m, true, ""
+}
+
+// A compiled model as a reading: its skeleton and the meshes its default
+// body groups show, in engine space and inches. What a model without its
+// source (a Steam install's stock arms and weapons) is drawn from and what
+// fingers are kept out of.
+@(private)
+arm_compiled_reading :: proc(m: resource.Model, allocator := context.allocator) -> (reading: Retarget_Source, error: string) {
+	context.allocator = allocator
+	compiled, mesh_error := resource.read_meshes(m)
+	if mesh_error != "" {
+		return {}, mesh_error
+	}
+	reading.kind = .VMDL
+	reading.model_scale = 1
+	reading.skeleton = smartport_compiled_skeleton(m)
+	meshes := make([dynamic]domain.Mesh, 0, len(compiled))
+	materials := make([dynamic]domain.Material)
+	for c in compiled {
+		if (c.groups & m.default_groups) == 0 {
+			continue
+		}
+		parts := make([]model.Mesh_Part, len(c.parts))
+		for p, i in c.parts {
+			index := -1
+			for known, k in materials {
+				if known.name == p.material {
+					index = k
+					break
+				}
+			}
+			if index < 0 {
+				index = len(materials)
+				append(&materials, domain.Material{name = p.material, base_color = {1, 1, 1, 1}, texture = -1})
+			}
+			parts[i] = {p.first, p.count, index}
+		}
+		append(&meshes, domain.Mesh{name = c.name, positions = c.positions, joints = c.joints, weights = c.weights, indices = c.indices, parts = parts})
+	}
+	reading.meshes = meshes[:]
+	reading.materials = materials[:]
+	return reading, ""
+}
+
+// A file's skeleton and meshes for the preview. A model's are its source's
+// as the retargeter reads it, else its compiled model's: a Steam install
+// ships its stock arms and weapons compiled only.
+arm_model_reading :: proc(s: Services, path: string, engine_path := "", allocator := context.allocator) -> (reading: Retarget_Source, error: string) {
+	lower := strings.to_lower(path, context.temp_allocator)
+	compiled := strings.has_suffix(lower, ".vmdl_c")
+	p := compiled ? path[:len(path) - 2] : path
+	if s.files.kind(p) == .File || !(compiled || strings.has_suffix(lower, ".vmdl")) {
+		return retarget_open(s, p, allocator, engine_path, images = false)
+	}
+	m, found, model_error := arm_compiled_model(s, p, allocator)
+	if model_error != "" {
+		return {}, model_error
+	}
+	if !found {
+		return {}, fmt.aprintf("cannot read %s", p, allocator = allocator)
+	}
+	return arm_compiled_reading(m, allocator)
+}
+
 // Opens the arms to retarget onto: a model (its compiled skeleton, else its
 // meshes' turned onto Z up) or an FBX of custom hands, read as its import will
 // compile it (Z up, centimetres, fitted to FPS proportions and facing).
@@ -886,8 +980,14 @@ arm_open_target :: proc(s: Services, path: string, engine_path := "", project :=
 		target.path = p
 		target.kind = .Model
 		target.asset = arm_asset_path(p)
+		compiled, has_compiled, compiled_error := arm_compiled_model(s, p)
+		if compiled_error != "" {
+			return {}, compiled_error
+		}
 		skeleton: model.Skeleton
-		if skeleton, error = smartport_target_skeleton(s, p, engine_path); error != "" {
+		if has_compiled {
+			skeleton = smartport_compiled_skeleton(compiled)
+		} else if skeleton, error = smartport_mesh_skeleton(s, p, engine_path); error != "" {
 			return
 		}
 		target.rig = arm_rig_of(skeleton, units_to_cm(skeleton))
@@ -899,6 +999,11 @@ arm_open_target :: proc(s: Services, path: string, engine_path := "", project :=
 				target.graph = .Anim_Graph_2
 			case kv3.get_string(node, "anim_graph_name") != "":
 				target.graph = .Anim_Graph_1
+			}
+		} else if has_compiled {
+			// No source (a Steam install's stock model): as compiled.
+			if graph, graph2 := resource.model_graph(&compiled); graph != "" {
+				target.graph = graph2 ? .Anim_Graph_2 : .Anim_Graph_1
 			}
 		}
 	} else {
@@ -964,18 +1069,47 @@ arm_open_target :: proc(s: Services, path: string, engine_path := "", project :=
 	return
 }
 
-// The FPS arms the install ships: Human (a model) and Citizen (an FBX the
-// arms are imported from), as files; "" when the install lacks one.
-arm_stock_targets :: proc(s: Services, engine_path: string, allocator := context.allocator) -> (human, citizen: string) {
+// The FPS arms an install ships, as files ("" for one it lacks), for one it
+// lacks why, in a sentence naming the file looked for, and the folder they
+// were looked for in.
+Arm_Stock :: struct {
+	human, citizen:                 string,
+	human_missing, citizen_missing: string,
+	folder:                         string,
+}
+
+// The install's FPS arms: Human, a model (its source, or in an install that
+// ships compiled content only, as Steam's does on Linux, its compiled model)
+// and Citizen, an FBX the arms are imported from, which such an install
+// leaves out.
+arm_stock_targets :: proc(s: Services, engine_path: string, allocator := context.allocator) -> (stock: Arm_Stock) {
 	if engine_path == "" {
+		stock.human_missing = "No s&box install is known to take the Human FPS arms from."
+		stock.citizen_missing = "No s&box install is known to take the Citizen FPS arms from."
 		return
 	}
-	content := join({engine_path, "addons", "content", "Assets"}, context.temp_allocator)
-	if h := join({content, ARM_HUMAN_ARMS}, context.temp_allocator); s.files.kind(h) == .File {
-		human = strings.clone(h, allocator)
+	// As any s&box path: whatever the disk's case and separators.
+	context.allocator = allocator
+	roots := []string{engine_path}
+	human :: ARM_STOCK_CONTENT + ARM_HUMAN_ARMS
+	citizen :: ARM_STOCK_CONTENT + ARM_CITIZEN_ARMS
+	folder := filepath.dir(ARM_HUMAN_ARMS)
+	stock.folder = join({engine_path, filepath.dir(human)})
+	compiled_only := false
+	if stock.human = resolve(s, roots, human); stock.human == "" {
+		stock.human = resolve(s, roots, human + "_c")
+		compiled_only = stock.human != ""
 	}
-	if c := join({content, ARM_CITIZEN_ARMS}, context.temp_allocator); s.files.kind(c) == .File {
-		citizen = strings.clone(c, allocator)
+	if stock.human == "" {
+		stock.human_missing = fmt.aprintf("The s&box install has no Human FPS arms: neither %s_c nor its source .vmdl is in %s of its content addon.", filepath.base(human), folder)
+	}
+	stock.citizen = resolve(s, roots, citizen)
+	switch {
+	case stock.citizen != "":
+	case compiled_only:
+		stock.citizen_missing = fmt.aprintf("This s&box install ships no Citizen FPS arms: it has compiled models only, and the Citizen arms are the source file %s (%s of the content addon).", filepath.base(citizen), folder)
+	case:
+		stock.citizen_missing = fmt.aprintf("The s&box install has no Citizen FPS arms: %s is not in %s of its content addon.", filepath.base(citizen), folder)
 	}
 	return
 }

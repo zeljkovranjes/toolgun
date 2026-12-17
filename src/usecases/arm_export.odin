@@ -1064,12 +1064,18 @@ arm_weapon_bundles :: proc(s: Services, request: Arm_Convert_Request, target: ^A
 // The body groups a model's renderer shows by default (each group's first
 // choice), 0 for none: a prefab's renderer without its mask shows every
 // choice at once (the MP5's rail mount and both magazines, the arms' shadow
-// blocker and debug meshes).
+// blocker and debug meshes). A model without its source (a Steam install's
+// stock arms) says them compiled.
 @(private)
 arm_default_body_groups :: proc(s: Services, path: string, roots: []string) -> u64 {
 	text, ok := s.files.read_file(path, context.temp_allocator)
 	if !ok {
-		return 0
+		m, found, model_error := arm_compiled_model(s, path, context.temp_allocator)
+		data := m.data
+		if !found || model_error != "" || len(kv3.items_of(&data, "m_meshGroups")) == 0 {
+			return 0
+		}
+		return m.default_groups
 	}
 	content := Content{s, roots}
 	doc, error := vmdl.read(string(text), {load_prefab, &content}, context.temp_allocator)
@@ -1145,11 +1151,16 @@ arm_weapon_shape :: proc(source: ^Arm_Source, allocator := context.allocator) ->
 	}
 	world := make([]matrix[4, 4]f32, len(bones), context.temp_allocator)
 	inverse := make([]matrix[4, 4]f32, len(bones), context.temp_allocator)
+	// What each bone's frame is stretched by (an armature exported at 100
+	// holds its bones in metres under it): an offset in a bone's frame is
+	// this short of the file's units.
+	stretch := make([][3]f32, len(bones), context.temp_allocator)
 	to_rig := make([]int, len(bones), context.temp_allocator)
 	for b, i in bones {
 		w := linalg.matrix4_from_trs_f32(b.rest.translation, b.rest.rotation, b.rest.scale)
 		world[i] = b.parent >= 0 ? world[b.parent] * w : w
 		inverse[i] = linalg.matrix4_inverse_f32(world[i])
+		stretch[i] = {linalg.length(world[i][0].xyz), linalg.length(world[i][1].xyz), linalg.length(world[i][2].xyz)}
 		to_rig[i] = domain.arm_bone_index(source.rig, b.name)
 	}
 	// The file's units onto the rig's, from the bones' lengths in both.
@@ -1182,7 +1193,7 @@ arm_weapon_shape :: proc(source: ^Arm_Source, allocator := context.allocator) ->
 				return {}
 			}
 			r := source.rig.rest_world[to_rig[strongest]]
-			local := (inverse[strongest] * [4]f32{p.x, p.y, p.z, 1}).xyz * scale
+			local := (inverse[strongest] * [4]f32{p.x, p.y, p.z, 1}).xyz * stretch[strongest] * scale
 			append(&rest, r.pos + domain.arm_rotate(r.rot, local))
 			append(&carried, to_rig[strongest])
 		}
@@ -1699,7 +1710,8 @@ looks_like_asset :: proc(text: string) -> bool {
 
 // The references (s&box asset paths) that resolve in neither written (the
 // files the conversion writes), the project's Assets nor the install's
-// content, each once, in order.
+// content, each once, in order. A resource there compiled only (a Steam
+// install's stock models and clips) is there.
 arm_missing_assets :: proc(s: Services, assets, engine_path: string, references, written: []string, allocator := context.allocator) -> []string {
 	roots := make([dynamic]string, context.temp_allocator)
 	append(&roots, assets)
@@ -1721,7 +1733,7 @@ arm_missing_assets :: proc(s: Services, assets, engine_path: string, references,
 				continue outer
 			}
 		}
-		if resolve(s, roots[:], path) == "" {
+		if resolve(s, roots[:], path) == "" && resolve(s, roots[:], strings.concatenate({path, "_c"}, context.temp_allocator)) == "" {
 			append(&missing, strings.clone(path, allocator))
 		}
 	}
