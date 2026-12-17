@@ -43,6 +43,9 @@ Corner_Mesh :: struct {
 	morphs:             []Morph,
 	triangles:          []i32,
 	kind:               Mesh_Kind,
+	// The file hides it (an outfit's other top, say): it is rigged with the
+	// rest and kept switched off where a format can.
+	hidden:             bool,
 	// Each empty, or one per triangle corner.
 	corner_normals:     [][3]f32,
 	// Lower-left origin (v up); native rendering and DMX invert v.

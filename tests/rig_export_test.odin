@@ -544,6 +544,66 @@ rig_model_doc_writes_markup_and_parts :: proc(t: ^testing.T) {
 	testing.expect_value(t, kv3.get_bool(groups[0], "use_global_default"), false)
 }
 
+// A mesh the file hides is rigged like the rest. In a VMDL it is a body
+// group whose first choice (the one a model draws until told otherwise) is
+// empty; a format with no such switch is given the character without it.
+@(test)
+rig_hidden_meshes_become_body_groups :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	character, rig := tube()
+	character.materials = nil
+	part := character.meshes[0]
+	part.triangle_materials = nil
+	character.meshes = {part, part}
+	character.meshes[1].name = "Jacket"
+	character.meshes[1].hidden = true
+	rig.weights = {rig.weights[0], rig.weights[0]}
+
+	_, text, error := domain.rig_export_vmdl("tube.dmx", character, rig, nil)
+	if !testing.expect_value(t, error, "") {
+		return
+	}
+	root, parse_error := kv3.parse(text)
+	testing.expect_value(t, parse_error, "")
+	children := kv3.get_array(kv3.get(root, "rootNode"), "children")
+	testing.expect_value(t, len(kv3.get_array(children[0], "children")), 2)
+	groups: []kv3.Value
+	for child in children {
+		if kv3.get_string(child, "_class") == "BodyGroupList" {
+			groups = kv3.get_array(child, "children")
+		}
+	}
+	if !testing.expect_value(t, len(groups), 1) {
+		return
+	}
+	testing.expect_value(t, kv3.get_string(groups[0], "name"), "Jacket")
+	choices := kv3.get_array(groups[0], "children")
+	if !testing.expect_value(t, len(choices), 2) {
+		return
+	}
+	testing.expect_value(t, len(kv3.get_array(choices[0], "meshes")), 0)
+	on := kv3.get_array(choices[1], "meshes")
+	if testing.expect_value(t, len(on), 1) {
+		testing.expect_value(t, on[0].(string), "Jacket")
+	}
+
+	testing.expect(t, domain.rig_has_hidden(character))
+	shown, skin := domain.rig_without_hidden(character, rig)
+	testing.expect_value(t, len(shown.meshes), 1)
+	testing.expect_value(t, shown.meshes[0].name, character.meshes[0].name)
+	testing.expect_value(t, len(skin.weights), 1)
+
+	// A character that hides nothing gets no body groups.
+	character.meshes[1].hidden = false
+	testing.expect(t, !domain.rig_has_hidden(character))
+	_, plain, plain_error := domain.rig_export_vmdl("tube.dmx", character, rig, nil)
+	testing.expect_value(t, plain_error, "")
+	testing.expect(t, !strings.contains(plain, "BodyGroupList"))
+}
+
 // Unassigned faces on two parts must not collapse into one global material.
 // ModelDoc's filter and the DMX DAG must agree even on duplicate mesh names.
 @(test)

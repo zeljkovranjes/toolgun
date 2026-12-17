@@ -72,8 +72,9 @@ read_character :: proc(data: []byte, name, source_path: string, allocator := con
 	material_of: map[int]int
 	c.materials, material_of = read_source_materials(&s, root)
 
-	// Meshes the file hides (an outfit's other tops, say) are left out, as
-	// the file looks when opened; a file that hides them all keeps them all.
+	// Meshes the file hides (an outfit's other tops, say) are marked hidden,
+	// so the character looks as the file does when opened; a file that hides
+	// them all shows them all.
 	hides, shows := false, false
 	for connection in s.connections {
 		if connection.child < 0 || connection.parent < 0 || connection.property != "" {
@@ -88,7 +89,7 @@ read_character :: proc(data: []byte, name, source_path: string, allocator := con
 			}
 		}
 	}
-	left_out := make([dynamic]string, context.temp_allocator)
+	hidden_names := make([dynamic]string, context.temp_allocator)
 
 	parts := make([dynamic]model.Corner_Mesh)
 	geometry_of := make([dynamic]int, context.temp_allocator)
@@ -192,9 +193,9 @@ read_character :: proc(data: []byte, name, source_path: string, allocator := con
 			triangle_polygons[t] = polygons[t * 3]
 		}
 		for instance in instances {
-			if hides && shows && instance >= 0 && property_number(&s, s.objects[instance], "Visibility", 1) == 0 {
-				append(&left_out, s.objects[instance].name)
-				continue
+			hidden := hides && shows && instance >= 0 && property_number(&s, s.objects[instance], "Visibility", 1) == 0
+			if hidden {
+				append(&hidden_names, s.objects[instance].name)
 			}
 			matrix_ := linalg.MATRIX4F32_IDENTITY
 			if instance >= 0 {
@@ -292,6 +293,7 @@ read_character :: proc(data: []byte, name, source_path: string, allocator := con
 				morphs = morphs,
 				triangles = triangles,
 				kind = model.classify_mesh(part_name),
+				hidden = hidden,
 				corner_normals = normals,
 				corner_uvs = uvs,
 				corner_colors = colors,
@@ -300,10 +302,10 @@ read_character :: proc(data: []byte, name, source_path: string, allocator := con
 		}
 	}
 
-	if len(left_out) > 0 {
+	if len(hidden_names) > 0 {
 		warnings := make([dynamic]string, 0, len(c.import_warnings) + 1)
 		append(&warnings, ..c.import_warnings)
-		append(&warnings, fmt.aprintf("Left out %d %s the file hides: %s. Show them in the file to rig them too.", len(left_out), len(left_out) == 1 ? "mesh" : "meshes", strings.join(left_out[:], ", ", context.temp_allocator)))
+		append(&warnings, fmt.aprintf("The file hides %d %s: %s. A VMDL keeps each as a body group that is off until you switch it on; other formats leave them out.", len(hidden_names), len(hidden_names) == 1 ? "mesh" : "meshes", strings.join(hidden_names[:], ", ", context.temp_allocator)))
 		c.import_warnings = warnings[:]
 	}
 

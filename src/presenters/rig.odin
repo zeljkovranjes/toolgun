@@ -429,7 +429,7 @@ rig_saved_text :: proc(files: []string, folder: string) -> string {
 	return fmt.tprintf("Saved %s in %s", plural(len(files), "file", "files"), folder)
 }
 
-// "Sway in femme.vmdl: 113 bones in 31 chains": what the Save step's sway wrote.
+// "Sway in fox.vmdl: 113 bones in 31 chains": what the Save step's sway wrote.
 rig_sway_text :: proc(chains, bones: int, file: string) -> string {
 	return fmt.tprintf("Sway in %s: %s in %s", file, plural(bones, "bone", "bones"), plural(chains, "chain", "chains"))
 }

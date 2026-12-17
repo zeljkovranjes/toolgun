@@ -83,11 +83,14 @@ rigger_mesh_build :: proc(character: ^domain.Rig_Character, images: []domain.Ima
 	for mesh in character.meshes {
 		for p, i in mesh.vertices {
 			m.rest[base + i] = p
-			m.lo, m.hi = linalg.min(m.lo, p), linalg.max(m.hi, p)
+			if !mesh.hidden {
+				m.lo, m.hi = linalg.min(m.lo, p), linalg.max(m.hi, p)
+			}
 		}
 		has_uv := len(mesh.corner_uvs) == len(mesh.triangles)
 		clear(&split)
-		for t := 0; t + 2 < len(mesh.triangles); t += 3 {
+		// A mesh the file hides is rigged and not drawn, as in the file.
+		for t := 0; !mesh.hidden && t + 2 < len(mesh.triangles); t += 3 {
 			material := -1
 			if t / 3 < len(mesh.triangle_materials) {
 				material = int(mesh.triangle_materials[t / 3])
