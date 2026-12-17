@@ -180,6 +180,9 @@ Rig_Validation_Report :: struct {
 	native_stress_tests: [dynamic]Rig_Stress_Result,
 	repairs:             int,
 	repair_passes:       int,
+	// The skin is the file's own (rig_extras.odin): nothing was solved,
+	// so nothing was stress-tested.
+	authored:            bool,
 }
 
 // No errors and at least one stress test (ValidationReport.Passed).
@@ -189,7 +192,7 @@ rig_report_passed :: proc(r: Rig_Validation_Report) -> bool {
 			return false
 		}
 	}
-	return len(r.stress_tests) > 0
+	return len(r.stress_tests) > 0 || r.authored
 }
 
 // Export can accept visible distortion, never a broken rig or invalid numbers.
@@ -232,6 +235,12 @@ Rig_Generated :: struct {
 	weights: Rig_Weights,
 	report:  Rig_Validation_Report,
 	anatomy: ^Rig_Anatomy,
+	// The bones the file had beyond the profile's (rig_extras.odin), and
+	// whether this rig left them out.
+	extra_bones:    int,
+	extras_dropped: bool,
+	// The weights are the file's own, carried onto the profile's bones.
+	authored:       bool,
 }
 
 Rig_Axis :: enum u8 {
@@ -350,6 +359,12 @@ Rig_Wizard :: struct {
 	// Off, the rig takes the port's faster solvers, whose results differ
 	// from the library's in rounding.
 	exact:                   bool,
+	// Leaves out the file's own tail, hair and other extra bones; what
+	// they moved then follows the profile bone they hung from.
+	drop_extras:             bool,
+	// Solves new weights for a file that has its own, which are kept
+	// otherwise.
+	new_skin:                bool,
 }
 
 // The fingers in profile order (Profiles.Fingers).

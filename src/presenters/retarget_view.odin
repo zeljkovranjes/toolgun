@@ -123,6 +123,8 @@ Role_Group :: enum {
 	Right_Arm,
 	Left_Leg,
 	Right_Leg,
+	// A file's own bones beyond the humanoid: a tail, hair, a skirt.
+	Extra,
 }
 
 ROLE_GROUP_NAMES := [Role_Group]string {
@@ -131,6 +133,7 @@ ROLE_GROUP_NAMES := [Role_Group]string {
 	.Right_Arm = "Right arm",
 	.Left_Leg  = "Left leg",
 	.Right_Leg = "Right leg",
+	.Extra     = "Extra bones",
 }
 
 role_group :: proc(role: domain.Role) -> Role_Group {

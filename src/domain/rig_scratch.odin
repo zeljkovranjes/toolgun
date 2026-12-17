@@ -135,6 +135,7 @@ rig_report_clone :: proc(r: Rig_Validation_Report, allocator := context.allocato
 	out := Rig_Validation_Report {
 		repairs       = r.repairs,
 		repair_passes = r.repair_passes,
+		authored      = r.authored,
 	}
 	if r.issues != nil {
 		out.issues = make([dynamic]Rig_Validation_Issue, len(r.issues), max(len(r.issues), 1), allocator)

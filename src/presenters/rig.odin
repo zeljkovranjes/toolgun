@@ -148,6 +148,9 @@ rig_role_label :: proc(role: string) -> string {
 	if strings.has_prefix(role, "Reference:") {
 		return role[len("Reference:"):]
 	}
+	if strings.has_prefix(role, domain.RIG_EXTRA_PREFIX) {
+		return role[len(domain.RIG_EXTRA_PREFIX):]
+	}
 	base, side := rig_role_side(role)
 	words: string
 	switch base {
@@ -196,6 +199,9 @@ rig_role_label :: proc(role: string) -> string {
 rig_role_group :: proc(role: string) -> Role_Group {
 	if strings.has_prefix(role, "Reference:") {
 		return reference_group(role[len("Reference:"):])
+	}
+	if strings.has_prefix(role, domain.RIG_EXTRA_PREFIX) {
+		return .Extra
 	}
 	base, side := rig_role_side(role)
 	if side == "" {
@@ -279,7 +285,7 @@ rig_report_summary :: proc(report: domain.Rig_Validation_Report) -> (text: strin
 	for issue in report.issues {
 		if issue.error {
 			errors += 1
-		} else {
+		} else if !rig_issue_is_note(issue) {
 			warnings += 1
 		}
 	}
@@ -289,13 +295,18 @@ rig_report_summary :: proc(report: domain.Rig_Validation_Report) -> (text: strin
 	return fmt.tprintf("%s, %s", plural(errors, "error", "errors"), plural(warnings, "warning", "warnings")), errors, warnings
 }
 
+// What the rig kept of the file's own rig is said, not warned about.
+rig_issue_is_note :: proc(issue: domain.Rig_Validation_Issue) -> bool {
+	return !issue.error && (issue.code == "source-skin" || issue.code == "extra-bones")
+}
+
 // Why a rig cannot be saved, "" when it can.
 rig_save_blocked :: proc(report: domain.Rig_Validation_Report) -> string {
 	_, errors, _ := rig_report_summary(report)
 	if errors > 0 {
 		return fmt.tprintf("Saving is blocked: %s %s", plural(errors, "error", "errors"), errors == 1 ? "remains" : "remain")
 	}
-	if len(report.stress_tests) == 0 {
+	if len(report.stress_tests) == 0 && !report.authored {
 		return "Saving is blocked: the rig was not stress-tested"
 	}
 	return ""
@@ -353,6 +364,7 @@ Rig_Command :: struct {
 	// The Save step's Ragdoll and hitboxes switched off.
 	no_ragdoll: bool,
 	allow_deformation_errors: bool,
+	drop_extras, new_skin:    bool,
 	meshopt, match_height: bool,
 }
 
@@ -397,6 +409,12 @@ rig_command :: proc(c: Rig_Command) -> string {
 	}
 	if c.match_height {
 		append(&args, "--match-height")
+	}
+	if c.drop_extras {
+		append(&args, "--drop-extra-bones")
+	}
+	if c.new_skin {
+		append(&args, "--new-skin")
 	}
 	return toolgun_command(..args[:])
 }

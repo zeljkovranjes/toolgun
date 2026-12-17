@@ -15,7 +15,7 @@ Rig_Source_Pose :: struct {
 	head_share: [][]f32,
 }
 
-@(private = "file")
+@(private)
 SOURCE_ROLES := [Role]string {
 	.Hips = "Pelvis", .Spine_1 = "SpineLower", .Spine_2 = "SpineMid", .Spine_3 = "Chest",
 	.Neck = "Neck", .Head = "Head",
@@ -28,17 +28,17 @@ SOURCE_ROLES := [Role]string {
 
 // Only named matches, not the structural guesses the retargeter can fill
 // in for review. FBX object order need not be parent-first, so check the
-// parent links before walking any chain. No transforms need reconstructing.
+// parent links before walking any chain. The skeleton is temporary.
 @(private)
-rig_source_pose :: proc(c: ^Rig_Character, presets: []Preset, allocator := context.allocator) -> ^Rig_Source_Pose {
+rig_source_mapping :: proc(c: ^Rig_Character, presets: []Preset) -> (mapping: Bone_Mapping, skeleton: Skeleton, ok: bool) {
 	bones := c.existing_bones
-	if !c.has_existing_skin || len(bones) < int(LAST_CORE_ROLE) || len(presets) == 0 || rig_exact_active {
-		return nil
+	if len(bones) < int(LAST_CORE_ROLE) || len(presets) == 0 {
+		return
 	}
-	skeleton := Skeleton{bones = make([]Bone, len(bones), context.temp_allocator)}
+	skeleton = Skeleton{bones = make([]Bone, len(bones), context.temp_allocator)}
 	for b, i in bones {
 		if b.parent < -1 || b.parent >= len(bones) || !rig_finite(b.position) {
-			return nil
+			return
 		}
 		skeleton.bones[i] = {name = b.name, parent = b.parent}
 	}
@@ -46,7 +46,7 @@ rig_source_pose :: proc(c: ^Rig_Character, presets: []Preset, allocator := conte
 	for _, i in bones {
 		for j := i; j >= 0; j = bones[j].parent {
 			if visited[j] == i + 1 {
-				return nil
+				return
 			}
 			if visited[j] != 0 {
 				break
@@ -55,7 +55,6 @@ rig_source_pose :: proc(c: ^Rig_Character, presets: []Preset, allocator := conte
 		}
 	}
 	best := -1
-	mapping: Bone_Mapping
 	for preset in presets {
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 		m := preset_mapping(preset, skeleton)
@@ -73,15 +72,30 @@ rig_source_pose :: proc(c: ^Rig_Character, presets: []Preset, allocator := conte
 		}
 	}
 	if best < 0 {
+		return
+	}
+	for pair in ([?][2]Role{{.Hips, .Spine_1}, {.Spine_1, .Spine_2}, {.Spine_2, .Spine_3}, {.Spine_1, .Clavicle_L}, {.Clavicle_L, .Upper_Arm_L}, {.Spine_1, .Clavicle_R}, {.Clavicle_R, .Upper_Arm_R}}) {
+		a, b := mapping.bones[pair[0]], mapping.bones[pair[1]]
+		if a >= 0 && b >= 0 && !is_ancestor(skeleton, a, b) {
+			return
+		}
+	}
+	return mapping, skeleton, true
+}
+
+// No transforms need reconstructing: the joints are already in the mesh's
+// canonical space.
+@(private)
+rig_source_pose :: proc(c: ^Rig_Character, presets: []Preset, allocator := context.allocator) -> ^Rig_Source_Pose {
+	if !c.has_existing_skin || rig_exact_active {
+		return nil
+	}
+	bones := c.existing_bones
+	mapping, skeleton, ok := rig_source_mapping(c, presets)
+	if !ok {
 		return nil
 	}
 	indices := &mapping.bones
-	for pair in ([?][2]Role{{.Hips, .Spine_1}, {.Spine_1, .Spine_2}, {.Spine_2, .Spine_3}, {.Spine_1, .Clavicle_L}, {.Clavicle_L, .Upper_Arm_L}, {.Spine_1, .Clavicle_R}, {.Clavicle_R, .Upper_Arm_R}}) {
-		a, b := indices[pair[0]], indices[pair[1]]
-		if a >= 0 && b >= 0 && !is_ancestor(skeleton, a, b) {
-			return nil
-		}
-	}
 	pose := new(Rig_Source_Pose, allocator)
 	if is_ancestor(skeleton, indices[.Neck], indices[.Head]) {
 		pose.head_share = source_head_share(c, indices[.Head], indices[.Neck], allocator)

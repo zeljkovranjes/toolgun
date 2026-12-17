@@ -154,6 +154,9 @@ Rigger_State :: struct {
 	ragdoll_on:  bool,
 	// Acknowledgement applies only to the currently generated rig.
 	allow_deformation_errors: bool,
+	// Leaves the file's own tail, hair and other extra bones out of the
+	// rig; solves new weights for a file that has its own.
+	drop_extras, new_skin: bool,
 	meshopt, match_height: bool,
 	name:        Field,
 	folder:      Field,
@@ -475,6 +478,7 @@ rigger_session_end :: proc() {
 	s.wizard, s.goal = nil, .None
 	s.confirm_original = false
 	s.allow_deformation_errors = false
+	s.drop_extras, s.new_skin = false, false
 	s.work_error, s.save_error, s.selected_point, s.selected_bone, s.look_role, s.pose_error = "", "", "", "", "", ""
 	s.pose = .Original
 }
@@ -564,6 +568,7 @@ rigger_advance :: proc() {
 			}
 		}
 	}
+	w.drop_extras, w.new_skin = s.drop_extras, s.new_skin
 	job := job_new(.Rig_Continue)
 	job.rigger.wizard = rigger_copy(job, w)
 	if s.prior_on && (w.step == .Body || w.step == .Left_Hand) {
@@ -879,7 +884,17 @@ rigger_rig_stale :: proc() -> bool {
 	s := &app.rigger
 	w := s.wizard
 	profile := s.profiles[s.profile]
-	return w != nil && w.rig != nil && (profile == nil || w.rig.profile != profile.rigger.profile)
+	return w != nil && w.rig != nil && (profile == nil || w.rig.profile != profile.rigger.profile || rigger_source_stale())
+}
+
+// Whether the rig shown was made with other choices for the file's own
+// skin and extra bones than those ticked.
+@(private = "file")
+rigger_source_stale :: proc() -> bool {
+	s := &app.rigger
+	w := s.wizard
+	kept := domain.rig_extras_of(w.character)
+	return kept != nil && (kept.skinned && w.rig.authored == s.new_skin || w.rig.extra_bones > 0 && w.rig.extras_dropped != s.drop_extras)
 }
 
 rigger_primary :: proc(action: Rigger_Action) {
@@ -966,6 +981,7 @@ rigger_command :: proc() -> string {
 	c.hand_prior = s.prior_on
 	c.no_ragdoll = !s.ragdoll_on && .Vmdl in s.formats
 	c.allow_deformation_errors = s.allow_deformation_errors
+	c.drop_extras, c.new_skin = s.drop_extras, s.new_skin
 	c.meshopt = s.meshopt
 	c.match_height = s.match_height
 	outputs := make([dynamic]string, 0, len(files), context.temp_allocator)
@@ -1531,7 +1547,7 @@ rigger_existing_skin :: proc() {
 		glyph(.Warning)
 		if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom, childGap = pxu(SPACE_1)}}) {
 			label("This file already has skin weights.", ui.theme.text, SIZE_BODY, .Semibold)
-			label("Generate can change them. Open the original to keep its skeleton and weights.", ui.theme.text, SIZE_SMALL)
+			label("Keep the file's skin weights uses them as they are. Open the original to keep its skeleton too.", ui.theme.text, SIZE_SMALL)
 		}
 	}
 	rigger_send_character(s.kept[0].path, "Open original in Retargeter")
@@ -1788,11 +1804,46 @@ rig_step :: proc() {
 		}
 	}
 	deformation_override()
+	if kept := domain.rig_extras_of(w.character); kept != nil {
+		idle := s.working == nil && s.saving == nil
+		if kept.skinned {
+			if column(SPACE_1) {
+				if row() {
+					own := !s.new_skin
+					checkbox("rigger-own-skin", &own, enabled = idle)
+					if own == s.new_skin {
+						s.new_skin = !own
+						rigger_forget_save()
+					}
+					label("Keep the file's skin weights", t.text, SIZE_SMALL)
+				}
+				muted("The weights the file came with move to the reference skeleton, joint for joint. Off, new weights are solved from the mesh.", SIZE_SMALL)
+			}
+		}
+		if len(kept.bones) > 0 {
+			if column(SPACE_1) {
+				if row() {
+					keep := !s.drop_extras
+					checkbox("rigger-keep-extras", &keep, enabled = idle)
+					if keep == s.drop_extras {
+						s.drop_extras = !keep
+						rigger_forget_save()
+					}
+					label(fmt.tprintf("Keep the file's %s", presenters.plural(len(kept.bones), "extra bone", "extra bones")), t.text, SIZE_SMALL)
+				}
+				muted("Tail, hair, skirt and other bones the reference skeleton has no equivalent for keep their own skin. Off, what they moved follows the body.", SIZE_SMALL)
+			}
+		}
+	}
 	if w.rig == nil {
 		return
 	}
 	if rigger_rig_stale() {
-		muted(fmt.tprintf("This rig was made with another profile. Generate again for %s.", presenters.RIG_PROFILES[s.profile].name), SIZE_SMALL)
+		if profile := s.profiles[s.profile]; profile != nil && w.rig.profile == profile.rigger.profile {
+			muted("This rig was made with other choices for the file's skin and bones. Generate again.", SIZE_SMALL)
+		} else {
+			muted(fmt.tprintf("This rig was made with another profile. Generate again for %s.", presenters.RIG_PROFILES[s.profile].name), SIZE_SMALL)
+		}
 	}
 	report := w.rig.report
 	summary, errors, warnings := presenters.rig_report_summary(report)
@@ -1801,7 +1852,9 @@ rig_step :: proc() {
 		glyph(g)
 		label(summary, t.text, SIZE_BODY, .Semibold)
 	}
-	muted(fmt.tprintf("%s, %s.", presenters.plural(len(report.stress_tests) + len(report.joint_stress_tests), "stress pose", "stress poses"), presenters.plural(report.repairs, "weight repair", "weight repairs")), SIZE_SMALL)
+	if !report.authored {
+		muted(fmt.tprintf("%s, %s.", presenters.plural(len(report.stress_tests) + len(report.joint_stress_tests), "stress pose", "stress poses"), presenters.plural(report.repairs, "weight repair", "weight repairs")), SIZE_SMALL)
+	}
 	if errors > 0 {
 		rigger_existing_skin()
 	}
@@ -1892,7 +1945,11 @@ issues_list :: proc(report: domain.Rig_Validation_Report) {
 				decl.border = {color = t.accent_text, width = {left = 3}}
 			}
 			if clay.UI(rid)(decl) {
-				severity(issue.error ? .Error : .Warning, issue.error ? "error" : "warning", SIZE_SMALL)
+				if presenters.rig_issue_is_note(issue) {
+					severity(.Info, "note", SIZE_SMALL)
+				} else {
+					severity(issue.error ? .Error : .Warning, issue.error ? "error" : "warning", SIZE_SMALL)
+				}
 				room := px(rigger_field_width() - 2 * SPACE_3)
 				label(break_long_words(issue.message, .Regular, pxu(SIZE_SMALL), room), t.text, SIZE_SMALL)
 				if issue.role != "" {

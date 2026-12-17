@@ -3,6 +3,7 @@ package tests
 import "base:runtime"
 import "core:fmt"
 import "core:mem/virtual"
+import "core:strings"
 import "core:testing"
 
 import "../src/domain"
@@ -139,6 +140,93 @@ rig_head_skin_keeps_ear_weights_and_neck_blends :: proc(t: ^testing.T) {
 		testing.expect_value(t, shares[1], f32(.75))
 		testing.expect_value(t, shares[2], f32(0))
 	}
+}
+
+// The artist's weights and the bones the humanoid has no role for survive
+// the change of skeleton; dropped, what an ear carried follows the head.
+@(test)
+rig_skinned_import_keeps_its_skin_and_extra_bones :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	c := long_eared_character()
+	defer usecases.rig_close_character(c)
+	// The torso and head, then per side: ear, leg, foot, upper arm, forearm, hand.
+	owners := [?]string{"Spine1", "Head1", "ear_L", "L_Thigh", "L_Foot", "L_UpperArm", "L_Forearm", "L_Hand", "ear_R", "R_Thigh", "R_Foot", "R_UpperArm", "R_Forearm", "R_Hand"}
+	c.existing_skin = make([][]model.Source_Influence, len(c.meshes))
+	for owner, p in owners {
+		joint: u16
+		for b, i in c.existing_bones {
+			if strings.has_suffix(b.name, owner) {
+				joint = u16(i)
+			}
+		}
+		c.existing_skin[p] = make([]model.Source_Influence, len(c.meshes[p].vertices))
+		for &row in c.existing_skin[p] {
+			row = {joints = {joint, 0, 0, 0}, weights = {1, 0, 0, 0}}
+		}
+	}
+	profile := domain.Rig_Profile{version = 1, maximum_influences = 4, bones = domain.rig_canonical_bones()}
+	w := domain.rig_wizard_make(&profile)
+	if !testing.expect_value(t, usecases.rig_load_landmarks(source_services(), w, c), "") {
+		return
+	}
+	for drop in ([2]bool{false, true}) {
+		w.drop_extras = drop
+		if drop {
+			testing.expect_value(t, domain.rig_wizard_back(w), "")
+		}
+		for w.rig == nil {
+			if !testing.expect_value(t, domain.rig_wizard_continue(w), "") {
+				return
+			}
+		}
+		rig := w.rig
+		testing.expect(t, rig.authored && domain.rig_report_passed(rig.report), "the file's skin was solved again")
+		head, ear := domain.rig_bone_index(rig, "Head"), domain.rig_bone_index(rig, "Extra:ear_L")
+		testing.expect_value(t, ear >= 0, !drop)
+		if !drop && ear >= 0 {
+			testing.expect_value(t, rig.bones[ear].parent, head)
+			testing.expect_value(t, rig.bones[ear].position, [3]f32{7, 148, 0})
+		}
+		testing.expect_value(t, rig.weights[2][0][0], domain.Rig_Influence{i32(drop ? head : ear), 1})
+		testing.expect_value(t, rig.weights[5][0][0], domain.Rig_Influence{i32(domain.rig_bone_index(rig, "UpperArm.L")), 1})
+		testing.expect_value(t, rig.weights[10][0][0], domain.Rig_Influence{i32(domain.rig_bone_index(rig, "Foot.R")), 1})
+	}
+}
+
+// A silhouette cannot tell a character's front from its back. Its named
+// joints can: the toes point forward and the left hand is on its left.
+@(test)
+rig_named_skeleton_turns_a_backward_file :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	c := long_eared_character()
+	for &b in c.existing_bones {
+		b.position.x, b.position.z = -b.position.x, -b.position.z
+	}
+	for m in c.meshes {
+		for &p in m.vertices {
+			p.x, p.z = -p.x, -p.z
+		}
+	}
+	domain.rig_humanoid_normalize(c, usecases.retarget_presets(source_services()), false)
+	testing.expect_value(t, len(c.import_warnings), 1)
+	for b in c.existing_bones {
+		switch {
+		case strings.has_suffix(b.name, "L_Toe0"):
+			testing.expect_value(t, b.position, [3]f32{9, 3, 10})
+		case strings.has_suffix(b.name, "R_Hand"):
+			testing.expect_value(t, b.position, [3]f32{-44, 105, 2})
+		}
+	}
+	testing.expect_value(t, c.meshes[1].vertices[7], [3]f32{11, 134, 9})
+	// Already facing the front: left alone.
+	domain.rig_humanoid_normalize(c, usecases.retarget_presets(source_services()), false)
+	testing.expect_value(t, len(c.import_warnings), 1)
 }
 
 // The automatic retry can improve a neck found inside a wide collar, but

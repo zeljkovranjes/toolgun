@@ -16,12 +16,12 @@ accessible_palette :: proc(t: ^Palette) {
 		t.warning = {247, 210, 83, 255}
 		t.success = {80, 209, 229, 255}
 		t.error_surface, t.warning_surface, t.success_surface = {56, 31, 25, 255}, {49, 42, 22, 255}, {14, 39, 48, 255}
-		t.bones = {.Trunk = {239, 244, 249, 255}, .Left_Arm = {73, 176, 255, 255}, .Left_Leg = {138, 222, 255, 255}, .Right_Arm = {255, 151, 65, 255}, .Right_Leg = {255, 210, 104, 255}}
+		t.bones = {.Trunk = {239, 244, 249, 255}, .Left_Arm = {73, 176, 255, 255}, .Left_Leg = {138, 222, 255, 255}, .Right_Arm = {255, 151, 65, 255}, .Right_Leg = {255, 210, 104, 255}, .Extra = {214, 160, 232, 255}}
 		t.focus = {254, 233, 124, 255}
 	} else {
 		t.error, t.warning, t.success = {143, 34, 11, 255}, {116, 76, 2, 255}, {0, 93, 138, 255}
 		t.success_surface = {210, 239, 251, 255}
-		t.bones = {.Trunk = {36, 39, 53, 255}, .Left_Arm = {12, 75, 177, 255}, .Left_Leg = {0, 109, 131, 255}, .Right_Arm = {167, 64, 0, 255}, .Right_Leg = {138, 89, 0, 255}}
+		t.bones = {.Trunk = {36, 39, 53, 255}, .Left_Arm = {12, 75, 177, 255}, .Left_Leg = {0, 109, 131, 255}, .Right_Arm = {167, 64, 0, 255}, .Right_Leg = {138, 89, 0, 255}, .Extra = {125, 40, 135, 255}}
 	}
 }
 

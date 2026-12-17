@@ -499,10 +499,11 @@ retarget_poll :: proc() {
 			rig.error = strings.clone(rig.clip_job.error, ui.ctx.allocator)
 		}
 	}
-	// The first armature of the install is the target until one is chosen.
+	// The first armature of the install is the target until one is chosen,
+	// and what the preview shows until a source is opened.
 	if s.targets != nil && job_done(s.targets) && s.target_index < 0 && s.rigs[.Target].path == "" && len(s.targets.armatures) > 0 {
 		s.target_index = 0
-		rig_open(.Target, s.targets.armatures[0].path, show = false)
+		rig_open(.Target, s.targets.armatures[0].path, show = s.rigs[.Source].path == "")
 	}
 	if s.saving != nil && job_done(s.saving) {
 		s.save_failed = !s.saving.ok

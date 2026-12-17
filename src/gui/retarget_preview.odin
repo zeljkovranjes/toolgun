@@ -1073,6 +1073,9 @@ preview_legend :: proc() {
 	t := ui.theme
 	if row(SPACE_3) {
 		for name, group in presenters.ROLE_GROUP_NAMES {
+			if group == .Extra {
+				continue
+			}
 			if row(SPACE_1) {
 				swatch(t.bones[group], 8)
 				label(name, t.text_muted, SIZE_SMALL, wrap = .None)
