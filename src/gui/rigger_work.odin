@@ -37,7 +37,8 @@ rigger_load_run :: proc(s: usecases.Services, job: ^Job) {
 		job.error = error
 		return
 	}
-	images := usecases.rig_preview_images(s, character)
+	engine := job.engine.? or_else {}
+	images := usecases.rig_preview_images(s, character, engine_path = engine.path)
 	r.mesh = rigger_mesh_build(character, images)
 	folder := filepath.dir(job.path)
 	if assets := usecases.rig_export_assets_root(s, folder); assets != "" {

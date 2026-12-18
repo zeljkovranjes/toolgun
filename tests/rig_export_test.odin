@@ -810,6 +810,173 @@ lod_material_slots_follow_source_indices :: proc(t: ^testing.T) {
 	}
 }
 
+@(test)
+rig_export_skips_missing_maps_and_keeps_the_edited_skin :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	s := adapters.os_services()
+	put_file(t, join(folder, "example.sbproj"), `{"Title":"Test","Type":"game","Ident":"test","Org":"local"}`)
+	assets := join(folder, "Assets")
+	character, rig := tube()
+	rig.bones[2].position.x = 3
+	character.source_path = join(folder, "model.fbx")
+	link :: `textures\Head_BaseColor.png`
+	character.materials[0].color_factor = nil
+	character.materials[0].color_texture = link
+	character.materials[1].normal_texture = "textures/Head_BaseColor.png"
+	character.materials[1].color_texture = "cloth.png"
+	blue := texture.encode_png({width = 1, height = 1, pixels = {0, 0, 255, 255}})
+	character.embedded_textures = {{name = "cloth.png", data = blue}}
+	put_file(t, join(folder, "unrelated.png"), string(blue))
+	missing: [dynamic]string
+	request := domain.Rig_Export_Request{directory = assets, file_name = "rigged", formats = {.Fbx, .Vmdl}}
+	_, error := usecases.rig_export(s, character, rig, request, missing_textures = &missing)
+	if !testing.expect_value(t, error, "") {
+		return
+	}
+	if testing.expect_value(t, len(missing), 1) {
+		testing.expect_value(t, missing[0], link)
+	}
+	testing.expect(t, !os.exists(join(assets, "rigged_materials", "unrelated.png")))
+	data := transmute([]byte)read_text(join(assets, "rigged.fbx"))
+	scene, read_error := fbx.read(data)
+	if testing.expect_value(t, read_error, "") {
+		expect_bones(t, scene.skeleton, rig, 1, same_name, "edited FBX")
+		expect_weights(t, scene, character, rig, 1, same_name, "edited FBX")
+	}
+	back, import_error := fbx.read_character(data, "rigged", "")
+	if testing.expect_value(t, import_error, "") && testing.expect_value(t, len(back.materials), 2) {
+		testing.expect_value(t, back.materials[0].color_texture, "")
+		testing.expect_value(t, back.materials[1].normal_texture, "")
+		testing.expect(t, read_text(join(assets, back.materials[1].color_texture)) == string(blue))
+	}
+	doc, doc_error := vmdl.read(read_text(join(assets, "rigged.vmdl")), {})
+	if testing.expect_value(t, doc_error, "") && testing.expect_value(t, len(doc.material_remaps), 2) {
+		testing.expect_value(t, doc.material_remaps[0].to, "materials/default/white.vmat")
+		testing.expect(t, strings.contains(read_text(join(assets, doc.material_remaps[1].to)), "cloth.png"))
+	}
+
+	// Restore the missing image and save from the same session, without reimporting.
+	put_file(t, join(folder, "textures", "Head_BaseColor.png"), string(blue))
+	request.file_name = "restored"
+	clear(&missing)
+	_, error = usecases.rig_export(s, character, rig, request, missing_textures = &missing)
+	if testing.expect_value(t, error, "") {
+		testing.expect_value(t, len(missing), 0)
+		testing.expect(t, strings.contains(read_text(join(assets, "restored.fbx")), "Head_BaseColor.png"))
+	}
+}
+
+@(test)
+rig_fbx_blender_phong_links_preserve_pbr_maps :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	source :: `
+FBXHeaderExtension: {
+    Creator: "Blender (stable FBX IO)"
+}
+Objects: {
+    Model: 1, "Model::body", "Mesh" {}
+    Geometry: 2, "Geometry::body", "Mesh" {
+        Vertices: *9 { a: 0,0,0, 1,0,0, 1,2,3 }
+        PolygonVertexIndex: *3 { a: 0,1,-3 }
+    }
+    Material: 3, "Material::skin", "" {}
+    Texture: 4, "Texture::r", "" { RelativeFilename: "surface.png" }
+    Texture: 5, "Texture::m", "" { RelativeFilename: "metal.png" }
+}
+Connections: {
+    C: "OO", 2,1
+    C: "OO", 3,1
+    C: "OP", 4,3,"ShininessExponent"
+    C: "OP", 5,3,"ReflectionFactor"
+}
+`
+	for creator in ([]string{"Blender", "Other"}) {
+		text, _ := strings.replace(source, "Blender", creator, 1)
+		character, error := fbx.read_character(transmute([]byte)text, "example", "")
+		if testing.expect_value(t, error, "") && testing.expect_value(t, len(character.materials), 1) {
+			testing.expect_value(t, character.materials[0].roughness_texture, creator == "Blender" ? "surface.png" : "")
+			testing.expect_value(t, character.materials[0].metalness_texture, creator == "Blender" ? "metal.png" : "")
+		}
+	}
+}
+
+// Both previews and the exported FBX should use the same full-size source,
+// even if a Windows path points to the artist's PSD instead of the PNG.
+@(test)
+rig_and_retarget_recover_the_same_external_textures :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	s := adapters.os_services()
+	character, rig := tube()
+	character.source_path = join(folder, "models", "example.fbx")
+	character.materials[0].color_texture = `C:\artist\original\Face.psd`
+	character.materials[1].color_texture = `stale\cloth.png`
+	face := texture.encode_png({width = 1, height = 1, pixels = {255, 0, 0, 255}})
+	cloth := texture.encode_png({width = 1, height = 1, pixels = {0, 0, 255, 255}})
+	put_file(t, join(folder, "models", "materials", "FACE.png"), string(face))
+	put_file(t, join(folder, "models", "materials", "FACE.jpg"), string(cloth))
+	put_file(t, join(folder, "example.fbm", "Cloth.png"), string(cloth))
+	put_file(t, join(folder, "example.fbm", "old", "Cloth.png"), string(face))
+	put_file(t, join(folder, "models", "cloth.jpg"), string(face))
+	data, error := domain.rig_export_fbx(character, rig, character.materials)
+	if !testing.expect_value(t, error, "") {
+		return
+	}
+	put_file(t, character.source_path, string(data))
+	source, open_error := usecases.retarget_open(s, character.source_path)
+	if !testing.expect_value(t, open_error, "") || !testing.expect_value(t, len(source.materials), 2) {
+		return
+	}
+	preview := usecases.rig_preview_images(s, character)
+	_, error = usecases.rig_export(s, character, rig, {directory = folder, file_name = "saved", formats = {.Fbx}})
+	if !testing.expect_value(t, error, "") {
+		return
+	}
+	back, import_error := fbx.read_character(transmute([]byte)read_text(join(folder, "saved.fbx")), "saved", "")
+	if !testing.expect_value(t, import_error, "") || !testing.expect_value(t, len(back.materials), 2) {
+		return
+	}
+	for png, i in ([2][]byte{face, cloth}) {
+		texture_index := source.materials[i].texture
+		if testing.expect(t, texture_index >= 0 && texture_index < len(source.images)) {
+			testing.expect(t, len(preview[i].pixels) > 0 && slice.equal(preview[i].pixels, source.images[texture_index].pixels))
+		}
+		path := back.materials[i].color_texture
+		testing.expect(t, strings.has_suffix(path, ".png") && read_text(join(folder, path)) == string(png))
+	}
+}
+
+@(test)
+rig_export_does_not_guess_between_ambiguous_maps :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	character, rig := tube()
+	character.source_path = join(folder, "model.fbx")
+	character.materials[0].color_texture = "missing/skin.png"
+	for part in ([]string{"one", "two"}) {
+		put_file(t, join(folder, "textures", part, "skin.png"), "ambiguous")
+	}
+	_, error := usecases.rig_export(adapters.os_services(), character, rig, {directory = folder, file_name = "rigged", formats = {.Fbx}}, allow_deformation_errors = true)
+	testing.expect(t, strings.contains(error, "More than one texture matches"))
+	testing.expect(t, !os.exists(join(folder, "rigged.fbx")))
+}
+
 // An FBX with an embedded image next to a bare material. Replace only the
 // bare slot in the exported VMDL, as in ModelDoc, then reload the real files.
 @(test)
