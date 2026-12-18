@@ -308,6 +308,16 @@ rig_wizard_continue :: proc(w: ^Rig_Wizard, allocator := context.allocator) -> s
 		if !w.exact && error == "" && !rig_cancelled() && rig_report_passed(rig.report) {
 			context.allocator = allocator
 			refine_limb_weights(whole, rig)
+			if w.joint_volume && !rig_cancelled() {
+				if changed := fit_joint_volume(whole, rig); changed > 0 {
+					add_issue(&rig.report, "joint-volume", fmt.aprintf("Facepunch joint helpers adjusted %d vertices. Use VMDL for the stock bend constraints.", changed), false)
+				} else {
+					add_issue(&rig.report, "joint-volume", "Kept the standard skin. No extra elbow or knee weights passed the bend checks.", false)
+				}
+			}
+		} else if w.joint_volume && error == "" && !rig_cancelled() {
+			context.allocator = allocator
+			add_issue(&rig.report, "joint-volume", "Joint volume needs a valid starting skin. Fix the rig errors and generate again.", false)
 		}
 		if kept != nil && error == "" && !rig_cancelled() {
 			context.allocator = allocator

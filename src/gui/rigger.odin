@@ -165,7 +165,7 @@ Rigger_State :: struct {
 	allow_deformation_errors: bool,
 	// Leaves the file's own tail, hair and other extra bones out of the
 	// rig; solves new weights for a file that has its own.
-	drop_extras, new_skin: bool,
+	drop_extras, new_skin, joint_volume: bool,
 	meshopt, match_height: bool,
 	name:        Field,
 	folder:      Field,
@@ -516,7 +516,7 @@ rigger_session_end :: proc() {
 	s.wizard, s.goal = nil, .None
 	s.confirm_original = false
 	s.allow_deformation_errors = false
-	s.drop_extras, s.new_skin = false, false
+	s.drop_extras, s.new_skin, s.joint_volume = false, false, false
 	s.work_error, s.save_error, s.selected_point, s.selected_bone, s.look_role, s.pose_error = "", "", "", "", "", ""
 	s.pose = .Original
 }
@@ -538,6 +538,7 @@ rigger_work_done :: proc(done: ^Job) {
 	case job.kind == .Rig_Continue && job.ok && domain.rig_wizard_can_accept(w, job.rigger.wizard):
 		append(&s.kept, job)
 		_ = domain.rig_wizard_accept_continuation(w, job.rigger.wizard)
+		s.allow_deformation_errors = false
 		rigger_forget_save()
 		s.dock.issue = 0
 		if job.rigger.reset {
@@ -607,6 +608,7 @@ rigger_advance :: proc() {
 		}
 	}
 	w.drop_extras, w.new_skin = s.drop_extras, s.new_skin
+	w.joint_volume = s.joint_volume
 	job := job_new(.Rig_Continue)
 	job.rigger.wizard = rigger_copy(job, w)
 	if s.prior_on && (w.step == .Body || w.step == .Left_Hand) {
@@ -912,13 +914,13 @@ rigger_action :: proc() -> (action: Rigger_Action, label, blocked: string) {
 			return .Save, "Save rig", reason
 		}
 		if !s.allow_deformation_errors {
-			return .Save, "Save rig", "Review the rig, or enable Ignore deformation errors in Save."
+			return .Save, "Save rig", "Review the rig or select Force export anyway in Rig or Save."
 		}
 	}
 	if s.saved != nil {
 		return .Save, "Save rig", "Saved. Change the filename or folder to save again."
 	}
-	return .Save, "Save rig", rigger_save_problem()
+	return .Save, s.allow_deformation_errors ? "Force export" : "Save rig", rigger_save_problem()
 }
 
 // Whether the rig shown was made with another profile than the one chosen.
@@ -927,7 +929,7 @@ rigger_rig_stale :: proc() -> bool {
 	s := &app.rigger
 	w := s.wizard
 	profile := s.profiles[s.profile]
-	return w != nil && w.rig != nil && (profile == nil || w.rig.profile != profile.rigger.profile || rigger_source_stale())
+	return w != nil && w.rig != nil && (profile == nil || w.rig.profile != profile.rigger.profile || w.joint_volume != s.joint_volume || rigger_source_stale())
 }
 
 // Whether the rig shown was made with other choices for the file's own
@@ -1028,6 +1030,7 @@ rigger_command :: proc() -> string {
 	c.sway = s.sway_on && .Vmdl in s.formats
 	c.allow_deformation_errors = s.allow_deformation_errors
 	c.drop_extras, c.new_skin = s.drop_extras, s.new_skin
+	c.joint_volume = s.joint_volume
 	c.meshopt = s.meshopt
 	c.match_height = s.match_height
 	outputs := make([dynamic]string, 0, len(files), context.temp_allocator)
@@ -1056,6 +1059,7 @@ rigger_frame :: proc() {
 		s.dock.point_scrub = 0
 	}
 	if s.wizard != nil && s.wizard.rig == nil {
+		s.allow_deformation_errors = false
 		if s.saved != nil || s.save_error != "" {
 			rigger_forget_save()
 		}
@@ -1205,7 +1209,7 @@ rigger_header :: proc(narrow: bool) {
 	case blocked != "":
 		work_status(blocked, detail, .Warning)
 	case s.allow_deformation_errors:
-		work_status("Saving despite deformation errors", detail, .Warning)
+		work_status("Force export enabled. Check the rig in motion before use.", detail, .Warning)
 	case s.open == .Test:
 		work_status("Preview only · Ctrl+Left / Right to bend", detail)
 	case s.open == .Body || s.open == .Hands:
@@ -1879,8 +1883,9 @@ rig_step :: proc() {
 			error_banner("The profiles are read from an s&box install, and none was found. Choose one on the Install screen of the toolgun window.", .Warning)
 		}
 	}
-	deformation_override()
-	if kept := domain.rig_extras_of(w.character); kept != nil {
+	export_override()
+	kept := domain.rig_extras_of(w.character)
+	if kept != nil {
 		idle := s.working == nil && s.saving == nil
 		if kept.skinned {
 			if column(SPACE_1) {
@@ -1889,6 +1894,10 @@ rig_step :: proc() {
 					checkbox("rigger-own-skin", &own, enabled = idle)
 					if own == s.new_skin {
 						s.new_skin = !own
+						if own {
+							s.joint_volume = false
+						}
+						s.allow_deformation_errors = false
 						rigger_forget_save()
 					}
 					label("Keep the file's skin weights", t.text, SIZE_SMALL)
@@ -1903,6 +1912,7 @@ rig_step :: proc() {
 					checkbox("rigger-keep-extras", &keep, enabled = idle)
 					if keep == s.drop_extras {
 						s.drop_extras = !keep
+						s.allow_deformation_errors = false
 						rigger_forget_save()
 					}
 					label(fmt.tprintf("Keep the file's %s", presenters.plural(len(kept.bones), "extra bone", "extra bones")), t.text, SIZE_SMALL)
@@ -1911,12 +1921,27 @@ rig_step :: proc() {
 			}
 		}
 	}
+	if column(SPACE_1) {
+		own := kept != nil && kept.skinned && !s.new_skin
+		if row() {
+			if checkbox("rigger-joint-volume", &s.joint_volume, enabled = !own && s.working == nil && s.saving == nil) {
+				s.allow_deformation_errors = false
+				rigger_forget_save()
+			}
+			label("Preserve elbow and knee volume", t.text, SIZE_SMALL)
+		}
+		if own {
+			muted("Turn off Keep the file's skin weights to fit Facepunch joint helpers.", SIZE_SMALL)
+		} else {
+			muted("Fit weights to Facepunch helper bones to reduce pinching. Save as VMDL for the bend constraints.", SIZE_SMALL)
+		}
+	}
 	if w.rig == nil {
 		return
 	}
 	if rigger_rig_stale() {
 		if profile := s.profiles[s.profile]; profile != nil && w.rig.profile == profile.rigger.profile {
-			muted("This rig was made with other choices for the file's skin and bones. Generate again.", SIZE_SMALL)
+			muted("Skin or bone options changed. Generate the rig again.", SIZE_SMALL)
 		} else {
 			muted(fmt.tprintf("This rig was made with another profile. Generate again for %s.", presenters.RIG_PROFILES[s.profile].name), SIZE_SMALL)
 		}
@@ -1946,20 +1971,37 @@ rig_step :: proc() {
 }
 
 @(private = "file")
-deformation_override :: proc() {
+export_override :: proc() {
 	s := &app.rigger
 	w := s.wizard
-	blocked := w != nil && w.rig != nil && !rigger_rig_stale() &&
-	           !domain.rig_report_passed(w.rig.report) && !domain.rig_report_can_override(w.rig.report)
+	if w == nil || w.rig == nil || rigger_rig_stale() || domain.rig_report_passed(w.rig.report) || s.saved != nil {
+		return
+	}
+	if !domain.rig_report_can_override(w.rig.report) {
+		error_banner("Cannot force export. Fix the required validity errors in Rig first.", .Error)
+		return
+	}
 	if column(SPACE_1) {
-		if row() {
-			checkbox("rigger-allow-deformation", &s.allow_deformation_errors, enabled = !blocked && s.working == nil && s.saving == nil)
-			label("Ignore deformation errors", ui.theme.text, SIZE_SMALL)
+		error_banner("Validation did not pass. The model may stretch, fold or follow the wrong bone.", .Warning)
+		if button("rigger-force-export", s.allow_deformation_errors ? "Cancel force export" : "Force export anyway", enabled = !rigger_busy()) {
+			s.allow_deformation_errors = !s.allow_deformation_errors
+			if s.allow_deformation_errors {
+				s.open = .Save
+			}
 		}
-		if blocked {
-			muted("This rig failed a required validity check. Fix the errors in Rig before saving.", SIZE_SMALL)
-		} else {
-			muted("Allow stretching, folding or skin following the wrong joint. Review in Test before saving.", SIZE_SMALL)
+		if s.allow_deformation_errors {
+			if _, problem, at, known := rigger_save_plan(); known && problem != "" {
+				muted(problem, SIZE_SMALL)
+				if at == .Directory && .Vmdl in s.formats && .Fbx in s.formats {
+					if button("rigger-omit-vmdl", "Export without VMDL", enabled = !rigger_busy()) {
+						s.formats -= {.Vmdl}
+						rigger_forget_save()
+						rigger_check_start()
+					}
+				}
+			} else {
+				muted("Check the destination, then click Force export above to write the files.", SIZE_SMALL)
+			}
 		}
 	}
 }
@@ -2085,7 +2127,7 @@ save_step :: proc() {
 		problem, at = "", .None
 		rigger_saved(s.saved)
 	}
-	deformation_override()
+	export_override()
 	busy_line(s.saving, "Writing the files")
 	if s.save_error != "" {
 		action, _, blocked := rigger_action()

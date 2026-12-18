@@ -20,31 +20,53 @@ import "../src/formats/vmdl"
 import "../src/usecases"
 
 @(test)
-rig_export_override_requires_finite_deformation_errors_only :: proc(t: ^testing.T) {
+rig_export_override_accepts_only_quality_failures :: proc(t: ^testing.T) {
+	r: domain.Rig_Validation_Report
+	defer delete(r.issues)
+	defer delete(r.stress_tests)
+	testing.expect(t, domain.rig_report_can_override(r))
+	testing.expect(t, !domain.rig_report_passed(r))
+	r.authored = true
+	testing.expect(t, domain.rig_report_passed(r))
+	testing.expect(t, !domain.rig_report_can_override(r))
+	r.authored = false
+	append(&r.issues, domain.Rig_Validation_Issue{code = "surface-reversal"})
+	for code in ([]string{"skinning-candidate", "joint-placement", "helper-placement", "weight-region", "weight-ownership", "nondeforming-influence", "weight-bleeding", "head-weight-bleeding", "surface-seam", "deformation", "joint-deformation", "native-deformation"}) {
+		append(&r.issues, domain.Rig_Validation_Issue{code = code, error = true})
+		testing.expectf(t, domain.rig_report_can_override(r), "quality issue %s before stress tests", code)
+	}
+	append(&r.stress_tests, domain.Rig_Stress_Result{maximum_stretch = 10, minimum_area_ratio = .05})
+	testing.expect(t, domain.rig_report_can_override(r))
+	testing.expect(t, !domain.rig_report_passed(r))
+	for code in ([]string{"profile", "duplicate", "hierarchy", "frame", "mapping", "required", "weights", "influences", "normalization", "cancelled", "unknown"}) {
+		append(&r.issues, domain.Rig_Validation_Issue{code = code, error = true})
+		testing.expectf(t, !domain.rig_report_can_override(r), "mixed quality and %s errors", code)
+		pop(&r.issues)
+	}
+}
+
+@(test)
+rig_export_override_rejects_non_finite_stress_results :: proc(t: ^testing.T) {
 	r: domain.Rig_Validation_Report
 	defer delete(r.issues)
 	defer delete(r.stress_tests)
 	defer delete(r.joint_stress_tests)
+	defer delete(r.native_stress_tests)
 	append(&r.issues, domain.Rig_Validation_Issue{code = "deformation", error = true})
+	append(&r.stress_tests, domain.Rig_Stress_Result{non_finite_measurements = 1})
 	testing.expect(t, !domain.rig_report_can_override(r))
-	append(&r.stress_tests, domain.Rig_Stress_Result{maximum_stretch = 10, minimum_area_ratio = .05})
-	append(&r.issues, domain.Rig_Validation_Issue{code = "surface-reversal"})
-	append(&r.issues, domain.Rig_Validation_Issue{code = "joint-deformation", error = true})
-	append(&r.joint_stress_tests, domain.Rig_Stress_Result{maximum_stretch = 5, minimum_area_ratio = .01})
+	r.stress_tests[0] = {maximum_stretch = math.INF_F32}
+	testing.expect(t, !domain.rig_report_can_override(r))
+	r.stress_tests[0] = {maximum_stretch = 5}
+	append(&r.joint_stress_tests, domain.Rig_Stress_Result{non_finite_vertices = 1})
+	testing.expect(t, !domain.rig_report_can_override(r))
+	r.joint_stress_tests[0] = {folded_area_fraction = math.nan_f32()}
+	testing.expect(t, !domain.rig_report_can_override(r))
+	r.joint_stress_tests[0] = {minimum_area_ratio = .01}
+	append(&r.native_stress_tests, domain.Rig_Stress_Result{source_edge_length = math.nan_f32()})
+	testing.expect(t, !domain.rig_report_can_override(r))
+	r.native_stress_tests[0] = {source_edge_length = 2}
 	testing.expect(t, domain.rig_report_can_override(r))
-	testing.expect(t, !domain.rig_report_passed(r))
-	append(&r.issues, domain.Rig_Validation_Issue{code = "head-weight-bleeding", error = true})
-	append(&r.issues, domain.Rig_Validation_Issue{code = "weight-bleeding", error = true})
-	testing.expect(t, domain.rig_report_can_override(r))
-	testing.expect(t, !domain.rig_report_passed(r))
-	r.joint_stress_tests[0].non_finite_vertices = 1
-	testing.expect(t, !domain.rig_report_can_override(r))
-	r.joint_stress_tests[0].non_finite_vertices = 0
-	r.stress_tests[0].non_finite_measurements = 1
-	testing.expect(t, !domain.rig_report_can_override(r))
-	r.stress_tests[0].non_finite_measurements = 0
-	append(&r.issues, domain.Rig_Validation_Issue{code = "weights", error = true})
-	testing.expect(t, !domain.rig_report_can_override(r))
 }
 
 // A tube along +Y around three bones (root at the feet, then up), with
@@ -138,6 +160,85 @@ tube :: proc() -> (character: ^domain.Rig_Character, rig: ^domain.Rig_Generated)
 	}
 	append(&rig.report.stress_tests, domain.Rig_Stress_Result{pose = "Neutral", maximum_stretch = 1, minimum_area_ratio = 1})
 	return
+}
+
+@(test)
+rig_export_force_saves_an_untested_skin_without_passing_validation :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	s := adapters.os_services()
+	character, rig := tube()
+	defer domain.rig_validation_release(character)
+	rig.bones[2].position.x = 100
+	rig.report = domain.rig_validator_validate(character, rig)
+	testing.expect_value(t, len(rig.report.stress_tests), 0)
+	request := domain.Rig_Export_Request{directory = folder, file_name = "untested", formats = {.Fbx}}
+	_, blocked := usecases.rig_export(s, character, rig, request)
+	testing.expect(t, strings.contains(blocked, "--allow-deformation-errors"))
+	path := join(folder, "untested.fbx")
+	testing.expect(t, s.files.kind(path) == .Missing)
+	_, error := usecases.rig_export(s, character, rig, request, allow_deformation_errors = true)
+	if !testing.expect_value(t, error, "") {
+		return
+	}
+	testing.expect(t, !domain.rig_report_passed(rig.report))
+	scene, read_error := fbx.read(transmute([]byte)read_text(path))
+	if testing.expect_value(t, read_error, "") {
+		expect_bones(t, scene.skeleton, rig, 1, same_name, "forced FBX")
+		expect_weights(t, scene, character, rig, 1, same_name, "forced FBX")
+	}
+}
+
+@(test)
+rig_export_force_checks_the_actual_skin_before_optimization :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	s := adapters.os_services()
+	request := domain.Rig_Export_Request{directory = folder, file_name = "broken", formats = {.Fbx}}
+	for problem in ([]string{"parent", "frame", "mapping", "missing skin", "vertex count", "empty row", "bone index", "non-finite", "negative", "sum", "triangle", "material", "unreported stress"}) {
+		character, rig := tube()
+		append(&rig.report.issues, domain.Rig_Validation_Issue{code = "joint-placement", error = true})
+		switch problem {
+		case "parent":
+			rig.bones[1].parent = 1
+		case "frame":
+			rig.bones[1].rotation = 0
+		case "mapping":
+			rig.bones[2].parent = 0
+		case "missing skin":
+			rig.weights = nil
+		case "vertex count":
+			rig.weights[0] = rig.weights[0][:1]
+		case "empty row":
+			rig.weights[0][0] = nil
+		case "bone index":
+			rig.weights[0][0][0].bone = i32(len(rig.bones))
+		case "non-finite":
+			rig.weights[0][0][0].weight = math.nan_f32()
+		case "negative":
+			rig.weights[0][0] = {{0, -.5}, {1, 1.5}}
+		case "sum":
+			rig.weights[0][0][0].weight = .25
+		case "triangle":
+			character.meshes[0].triangles[0] = -1
+		case "material":
+			character.materials[0].opacity_factor = math.nan_f32()
+		case "unreported stress":
+			clear(&rig.report.issues)
+			rig.report.stress_tests[0].largest_fold = math.INF_F32
+		}
+		_, error := usecases.rig_export(s, character, rig, request, allow_deformation_errors = true, meshopt = true)
+		testing.expectf(t, error != "" && !strings.contains(error, "--allow-deformation-errors"), "must refuse %s", problem)
+		testing.expectf(t, s.files.kind(join(folder, "broken.fbx")) == .Missing, "wrote a file for %s", problem)
+	}
 }
 
 // A reader's mesh vertex at position (in the file's units times scale)

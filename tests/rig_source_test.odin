@@ -142,6 +142,71 @@ rig_head_skin_keeps_ear_weights_and_neck_blends :: proc(t: ^testing.T) {
 	}
 }
 
+// A toe control may be a separate root. Don't lose the artist's ear
+// weights because of it, or accept a detached control on the wrong side.
+@(test)
+rig_root_toes_keep_local_skin_but_reject_crossed_feet :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	for crossed in ([2]bool{false, true}) {
+		c := long_eared_character()
+		defer usecases.rig_close_character(c)
+		for &bone in c.existing_bones {
+			if strings.has_suffix(bone.name, "_Toe0") {
+				bone.parent = -1
+				if crossed {
+					bone.position.x = -bone.position.x
+				}
+			}
+		}
+		c.existing_skin = make([][]model.Source_Influence, len(c.meshes))
+		c.existing_skin[2] = make([]model.Source_Influence, len(c.meshes[2].vertices))
+		for &row in c.existing_skin[2] {
+			row = {joints = {6, 0, 0, 0}, weights = {1, 0, 0, 0}}
+		}
+		w := domain.rig_wizard_make(nil)
+		testing.expect_value(t, usecases.rig_load_landmarks(source_services(), w, c), "")
+		extras := domain.rig_extras_of(c)
+		if crossed {
+			testing.expect(t, extras == nil && w.anatomy.source == nil)
+		} else {
+			testing.expect(t, extras != nil && len(extras.bones) == 1 && extras.bones[0].name == "ear_L")
+			testing.expect_value(t, domain.rig_anatomy_get(w.anatomy, "Toe.L"), [3]f32{9, 3, 10})
+		}
+	}
+}
+
+@(test)
+rig_coincident_root_toes_follow_the_weighted_foot :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	c := long_eared_character()
+	defer usecases.rig_close_character(c)
+	c.existing_skin = make([][]model.Source_Influence, len(c.meshes))
+	for &b in c.existing_bones {
+		if !strings.has_suffix(b.name, "_Toe0") {
+			continue
+		}
+		foot := b.parent
+		b.parent, b.position = -1, c.existing_bones[foot].position
+		p := b.position.x > 0 ? 4 : 10
+		c.existing_skin[p] = make([]model.Source_Influence, len(c.meshes[p].vertices))
+		for &row in c.existing_skin[p] {
+			row = {joints = {u16(foot), 0, 0, 0}, weights = {1, 0, 0, 0}}
+		}
+	}
+	w := domain.rig_wizard_make(nil)
+	if testing.expect_value(t, usecases.rig_load_landmarks(source_services(), w, c), "") {
+		testing.expect(t, w.anatomy.source != nil)
+		testing.expect_value(t, domain.rig_anatomy_get(w.anatomy, "Toe.L"), [3]f32{9, 5, 5})
+		testing.expect_value(t, domain.rig_anatomy_get(w.anatomy, "Toe.R"), [3]f32{-9, 5, 5})
+	}
+}
+
 // The artist's weights and the bones the humanoid has no role for survive
 // the change of skeleton; dropped, what an ear carried follows the head.
 @(test)

@@ -60,7 +60,25 @@ rig_source_mapping :: proc(c: ^Rig_Character, presets: []Preset) -> (mapping: Bo
 		m := preset_mapping(preset, skeleton)
 		// A two-joint spine can be interpolated. Never fill missing limbs,
 		// the neck or the head with other nearby bones (hair, ears, etc.).
-		if core_mapped(m) + int(m.bones[.Spine_2] < 0) != int(LAST_CORE_ROLE) + 1 || mapping_violations(m, skeleton) != 0 {
+		if core_mapped(m) + int(m.bones[.Spine_2] < 0) != int(LAST_CORE_ROLE) + 1 {
+			continue
+		}
+		// Some exporters leave the toe controls beside the pelvis under
+		// the armature root. They are still usable landmarks when local
+		// to the correct foot. Ignore only that link for the chain check;
+		// keep the actual joint, weights and source hierarchy intact.
+		links := m
+		for pair in ([2][4]Role{{.Toe_L, .Foot_L, .Calf_L, .Foot_R}, {.Toe_R, .Foot_R, .Calf_R, .Foot_L}}) {
+			toe, foot := bones[m.bones[pair[0]]], bones[m.bones[pair[1]]]
+			if toe.parent != bones[m.bones[.Hips]].parent {
+				continue
+			}
+			d := rig_distance_sq(toe.position, foot.position)
+			if d < rig_distance_sq(toe.position, bones[m.bones[pair[3]]].position) && d < rig_distance_sq(foot.position, bones[m.bones[pair[2]]].position) {
+				links.bones[pair[0]] = -1
+			}
+		}
+		if mapping_violations(links, skeleton) != 0 {
 			continue
 		}
 		count := 0
@@ -112,6 +130,31 @@ rig_source_pose :: proc(c: ^Rig_Character, presets: []Preset, allocator := conte
 	}
 	if indices[.Spine_2] < 0 {
 		pose.position[.Spine_2] = rig_lerp(pose.position[.Spine_1], pose.position[.Spine_3], .5)
+	}
+	// A root-level toe control can sit exactly at the ankle. Locate the
+	// forefoot from its weighted surface instead of feeding a zero-length
+	// foot to the solver. Require the normal on-body and facing checks.
+	for pair in ([2][2]Role{{.Foot_L, .Toe_L}, {.Foot_R, .Toe_R}}) {
+		foot, toe := indices[pair[0]], indices[pair[1]]
+		ankle := bones[foot].position
+		if bones[toe].parent != bones[indices[.Hips]].parent || rig_distance(ankle, bones[toe].position) >= .01 * rig_distance(pose.position[.Head], pose.position[.Hips]) {
+			continue
+		}
+		sum: f32
+		center: [3]f32
+		for rows, p in c.existing_skin {
+			for row, v in rows {
+				for w, k in row.weights {
+					if w > 0 && (int(row.joints[k]) == foot || int(row.joints[k]) == toe) {
+						center += w * c.meshes[p].vertices[v]
+						sum += w
+					}
+				}
+			}
+		}
+		if sum > 0 && center.z / sum > ankle.z {
+			pose.position[pair[1]] = center / sum
+		}
 	}
 	// A partially named hand is not evidence for the digit count. Either
 	// read intact chains in profile order or let geometry handle that hand.

@@ -210,6 +210,26 @@ refine_limb_weights :: proc(character: ^Rig_Character, rig: ^Rig_Generated) {
 	accept_limb_fit(character, rig, &candidate, geometry, changed, allocator)
 }
 
+// Try the helpers separately so a bad bend never loses the ordinary fit.
+// Only the row headers are copied: the helper pass replaces whole rows.
+@(private)
+fit_joint_volume :: proc(character: ^Rig_Character, rig: ^Rig_Generated) -> int {
+	allocator := context.allocator
+	scratch: Rig_Scratch
+	context.allocator = rig_scratch_open(&scratch)
+	defer rig_scratch_close(&scratch)
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	candidate := rig^
+	candidate.weights = rig_copy_weights(rig.weights)
+	if !rig_apply_joint_volume(character, &candidate) || rig_cancelled() {
+		return 0
+	}
+	before := rig.report.repairs
+	geometry := rig_validation_geometry_make(character)
+	accept_limb_fit(character, rig, &candidate, geometry, rows_changed(candidate.weights, rig.weights), allocator)
+	return rig.report.repairs - before
+}
+
 // Recheck the full mesh, including every twist, finger and off-axis probe.
 @(private = "file")
 accept_limb_fit :: proc(character: ^Rig_Character, rig, candidate: ^Rig_Generated, geometry: ^Rig_Validation_Geometry, edits: int, allocator: runtime.Allocator) {
@@ -253,7 +273,7 @@ accept_limb_fit :: proc(character: ^Rig_Character, rig, candidate: ^Rig_Generate
 				for row, v in part {
 					for w in row {
 						if rig.bones[w.bone].role in bad {
-							copy(row, rig.weights[p][v])
+							part[v] = rig.weights[p][v]
 							break
 						}
 					}

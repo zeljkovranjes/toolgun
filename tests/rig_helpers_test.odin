@@ -9,6 +9,28 @@ import "../src/adapters"
 import "../src/domain"
 import "../src/usecases"
 
+// Citizen's right elbow helper hangs from a twist bone. On a 90 degree
+// bend it must turn by 45 degrees, not follow the forearm all the way.
+@(test)
+rig_elbow_helper_follows_half_the_bend_through_twist_parent :: proc(t: ^testing.T) {
+	ref: domain.Rig_Reference_Armature
+	profile := domain.Rig_Profile{reference = &ref}
+	rig := domain.Rig_Generated{
+		profile = &profile,
+		bones = {
+			{role = "UpperArm.R", parent = -1, rotation = 1},
+			{role = "LowerArm.R", parent = 0, rotation = 1},
+			{role = "Reference:arm_lower_R_twist0", parent = 1, rotation = 1},
+			{role = "Reference:arm_elbow_helper_R", name = "arm_elbow_helper_R", parent = 2, rotation = 1, deform = true},
+			{role = "Reference:sleeve_helper", name = "sleeve_helper", parent = 2, rotation = 1, deform = true},
+		},
+	}
+	tx := domain.rig_deformation_pose_transforms(&rig, {role = "LowerArm.R", degrees = 90, axis = {0, 0, 1}}, context.temp_allocator)
+	outer := domain.rig_rotate(tx.rotations[3], {1, 0, 0})
+	testing.expect(t, domain.rig_distance(outer, {.707107, .707107, 0}) < .0001)
+	testing.expect(t, domain.rig_distance(domain.rig_rotate(tx.rotations[4], {1, 0, 0}), {0, 1, 0}) < .0001)
+}
+
 // A limb bone and the bone its segment ends at.
 @(private = "file")
 LIMBS :: [?][2]string{{"UpperArm.L", "LowerArm.L"}, {"UpperArm.R", "LowerArm.R"}, {"LowerArm.L", "Hand.L"}, {"LowerArm.R", "Hand.R"}, {"UpperLeg.L", "LowerLeg.L"}, {"UpperLeg.R", "LowerLeg.R"}, {"LowerLeg.L", "Foot.L"}, {"LowerLeg.R", "Foot.R"}}

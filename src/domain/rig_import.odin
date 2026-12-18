@@ -144,6 +144,9 @@ skeleton_facing :: proc(character: ^Rig_Character, presets: []Preset, low, high:
 	// An armature in another frame than its mesh reaches out of it.
 	margin := [3]f32{height, height, height} * .05
 	for role in Role.Hips ..= LAST_CORE_ROLE {
+		if mapping.bones[role] < 0 {
+			continue
+		}
 		joint := at(character, &mapping, role)
 		if rig_vmin(joint, low - margin) != low - margin || rig_vmax(joint, high + margin) != high + margin {
 			return
@@ -342,6 +345,9 @@ skeleton_up :: proc(character: ^Rig_Character, presets: []Preset) -> (up: [3]f32
 	reach := max(size.x, size.y, size.z) * .05
 	margin := [3]f32{reach, reach, reach}
 	for role in Role.Hips ..= LAST_CORE_ROLE {
+		if mapping.bones[role] < 0 {
+			continue
+		}
 		joint := character.existing_bones[mapping.bones[role]].position
 		if rig_vmin(joint, low - margin) != low - margin || rig_vmax(joint, high + margin) != high + margin {
 			return
