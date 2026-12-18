@@ -320,12 +320,19 @@ rigger_camera_rows :: proc(camera: Camera) -> [3][3]f32 {
 	return {right, u, toward}
 }
 
-// The point the preview centres on: the body's middle, or the joint looked at.
+// Keep the camera pivot on the same vertical axis as the rig's root.
+// A tail can extend further behind the character than the body is wide.
 @(private = "file")
-view_center :: proc() -> [3]f32 {
+body_center :: proc() -> [3]f32 {
+	s := &app.rigger
+	root := domain.rig_anatomy_get(s.wizard.anatomy, "Root")
+	return {root.x, (s.view.mesh.lo.y + s.view.mesh.hi.y) * .5, root.z}
+}
+
+@(private = "file")
+view_center :: proc(center: [3]f32) -> [3]f32 {
 	s := &app.rigger
 	v := &s.view
-	center := (v.mesh.lo + v.mesh.hi) / 2
 	if s.look_role == "" {
 		return center
 	}
@@ -343,9 +350,10 @@ view_center :: proc() -> [3]f32 {
 }
 
 @(private = "file")
-view_fit :: proc(camera: Camera, box: clay.BoundingBox) -> (origin: [2]f32, scale: f32) {
+view_fit :: proc(camera: Camera, box: clay.BoundingBox, center: [3]f32) -> (origin: [2]f32, scale: f32) {
 	v := &app.rigger.view
-	size := v.mesh.hi - v.mesh.lo
+	// Fit the longer side on either axis without moving the pivot.
+	size := 2 * linalg.max(v.mesh.hi - center, center - v.mesh.lo)
 	across := camera.angle == .Front ? size.x : camera.angle == .Side ? size.z : math.sqrt(size.x * size.x + size.z * size.z)
 	scale = min(box.height * 0.86 / max(size.y, 1e-3), box.width * 0.9 / max(across, 1e-3)) * camera.zoom
 	return {box.x + box.width / 2, box.y + box.height / 2}, scale
@@ -850,13 +858,13 @@ rigger_draw :: proc(box: clay.BoundingBox) {
 	// changes here so the joint handles and the skinned mesh agree this frame.
 	view_update()
 	v.rows = rigger_camera_rows(s.camera)
-	v.center_screen, v.scale = view_fit(s.camera, box)
-	v.center_world = view_center() + v.pan
+	mid := body_center()
+	v.center_screen, v.scale = view_fit(s.camera, box, mid)
+	v.center_world = view_center(mid) + v.pan
 
 	// The floor: a grid on the ground under the character.
 	floor := to_fcolor(t.floor)
 	reach := max(v.mesh.hi.y - v.mesh.lo.y, 1) * 0.6
-	mid := (v.mesh.lo + v.mesh.hi) / 2
 	if !v.hide_floor {
 		ground := [3]f32{mid.x, v.mesh.lo.y, mid.z}
 		for i in 0 ..= 8 {
