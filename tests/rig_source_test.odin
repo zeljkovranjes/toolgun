@@ -261,6 +261,66 @@ rig_skinned_import_keeps_its_skin_and_extra_bones :: proc(t: ^testing.T) {
 	}
 }
 
+// The tail must not pull either the root or the whole character backwards.
+@(test)
+rig_origin_follows_pelvis_not_tail :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	presets := usecases.retarget_presets(source_services())
+	for depth in ([2]f32{70, 160}) {
+		c := long_eared_character()
+		defer usecases.rig_close_character(c)
+		parts := make([]domain.Rig_Mesh_Part, len(c.meshes) + 1)
+		copy(parts, c.meshes)
+		parts[len(c.meshes)] = box_mesh({0, 75, -depth}, {3, 5, 5})
+		c.meshes = parts
+		offset := [3]f32{4, 0, 7}
+		for &b in c.existing_bones {
+			b.position += offset
+		}
+		for part in c.meshes {
+			for &p in part.vertices {
+				p += offset
+			}
+		}
+		domain.rig_humanoid_normalize(c, presets, false)
+		testing.expect_value(t, c.existing_bones[0].position, [3]f32{0, 71, 0})
+		testing.expect_value(t, c.meshes[0].vertices[0], [3]f32{-12, 66, -7})
+		testing.expect_value(t, parts[len(parts) - 1].vertices[0], [3]f32{-3, 70, -depth - 5})
+		w := domain.rig_wizard_make(nil)
+		if testing.expect_value(t, usecases.rig_load_landmarks(source_services(), w, c), "") {
+			testing.expect(t, w.anatomy.source != nil)
+			testing.expect_value(t, domain.rig_anatomy_get(w.anatomy, "Pelvis"), [3]f32{0, 71, 0})
+			testing.expect_value(t, domain.rig_anatomy_get(w.anatomy, "Root"), [3]f32{})
+		}
+	}
+}
+
+@(test)
+rig_long_tail_does_not_move_an_unskinned_body_off_origin :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	for depth in ([2]f32{0, 300}) {
+		c := long_eared_character()
+		c.existing_bones, c.has_existing_skin = nil, false
+		parts := make([]domain.Rig_Mesh_Part, len(c.meshes) + 1)
+		copy(parts, c.meshes)
+		parts[len(c.meshes)] = box_mesh({0, 75, -160}, {3, 5, 5})
+		c.meshes = parts
+		for part in parts {
+			for &p in part.vertices {
+				p.z += depth
+			}
+		}
+		domain.rig_humanoid_normalize(c, nil, false)
+		testing.expect(t, abs(c.meshes[0].vertices[0].z + 7) < .01, "the torso moved away from the origin")
+	}
+}
+
 // A silhouette cannot tell a character's front from its back. Its named
 // joints can: the toes point forward and the left hand is on its left.
 @(test)

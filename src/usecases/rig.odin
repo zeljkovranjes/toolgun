@@ -63,8 +63,8 @@ Rig_Result :: struct {
 
 // Reads a character file into canonical space, turned upright and forward,
 // and indexes it for the detectors (release with rig_close_character). Off
-// the library's exact path, one standing far from the origin is moved over
-// it, and a dense one gets the proxy it is rigged through.
+// the library's exact path, a recognised pelvis anchors the horizontal
+// origin and a dense character gets the proxy it is rigged through.
 rig_open_character :: proc(s: Services, path: string, exact := false, allocator := context.allocator, strip_rig := false) -> (character: ^domain.Rig_Character, error: string) {
 	context.allocator = allocator
 	services := s
@@ -125,7 +125,6 @@ rig_open_character :: proc(s: Services, path: string, exact := false, allocator 
 	}
 	domain.rig_humanoid_normalize(character, presets, exact)
 	if !exact {
-		domain.rig_humanoid_center(character)
 		domain.rig_proxy_prepare(character)
 	}
 	domain.rig_sections_register(character)

@@ -126,10 +126,11 @@ FACING_WARNING :: "The model did not face the front in its file, so it was turne
 
 // A named skeleton knows which way its character faces: the toes point
 // forward and the left limbs are on its left. Hair, a tail or a cape
-// mislead the silhouette, never the joints. known is false for a skeleton
-// that names no humanoid or does not stand in the body.
+// mislead the silhouette, never the joints. Return the pelvis index only
+// for a recognised skeleton standing in the body, so it can anchor the
+// character after the turn.
 @(private = "file")
-skeleton_facing :: proc(character: ^Rig_Character, presets: []Preset, low, high: [3]f32) -> (turn: Maybe(Turn), known: bool) {
+skeleton_facing :: proc(character: ^Rig_Character, presets: []Preset, low, high: [3]f32) -> (turn: Maybe(Turn), pelvis: Maybe(int)) {
 	mapping, _, ok := rig_source_mapping(character, presets)
 	if !ok {
 		return
@@ -176,7 +177,7 @@ skeleton_facing :: proc(character: ^Rig_Character, presets: []Preset, low, high:
 	case forward.x >= .8:
 		turn = .Face_Right
 	}
-	return turn, true
+	return turn, mapping.bones[.Hips]
 }
 
 @(private = "file")
@@ -196,14 +197,14 @@ sections_at :: proc(character: ^Rig_Character, center, up: [3]f32, bottom, heigh
 // along Z already, whatever trails behind it. A tail as thick as a calf
 // pairs with one leg front to back, but never under the torso.
 @(private = "file")
-legs_side_by_side :: proc(character: ^Rig_Character, bottom, height: f32) -> bool {
+standing_torso :: proc(character: ^Rig_Character, bottom, height: f32) -> Maybe([3]f32) {
 	lo, hi := rig_character_minimum(character), rig_character_maximum(character)
 	center := (lo + hi) * .5
 	reach := rig_length(hi - lo)
 	up := [3]f32{0, 1, 0}
 	torsos := sections_at(character, center, up, bottom, height, .6, reach)
 	if len(torsos) == 0 {
-		return false
+		return nil
 	}
 	torso := torsos[0].center
 	found := false
@@ -227,11 +228,14 @@ legs_side_by_side :: proc(character: ^Rig_Character, bottom, height: f32) -> boo
 			}
 		}
 		if paired && !across {
-			return false
+			return nil
 		}
 		found ||= paired
 	}
-	return found
+	if found {
+		return torso
+	}
+	return nil
 }
 
 @(private = "file")
@@ -287,12 +291,29 @@ reorient :: proc(character: ^Rig_Character, turn: Turn, warning: string) {
 	character.import_warnings = warnings
 }
 
-// Not in the library: a character standing far from the origin moved over
-// it, its height kept. Camera-space bodies (SAM 3D Body puts one metres
-// down the view axis) come in like that, and the detectors place the root,
-// the feet and an arm's landmarks on the origin's X and Z, which leaves
-// them out of the body. Returns whether it moved.
-rig_humanoid_center :: proc(character: ^Rig_Character) -> bool {
+// Move the mesh and all rest joints together before proxying and fitting.
+// Normals and blend shape deltas are vectors, not positions.
+@(private = "file")
+center_character :: proc(character: ^Rig_Character, center: [3]f32) {
+	offset := [3]f32{center.x, 0, center.z}
+	if offset == {} {
+		return
+	}
+	for &b in character.existing_bones {
+		b.position -= offset
+	}
+	for m in character.meshes {
+		for &p in m.vertices {
+			p -= offset
+		}
+	}
+}
+
+// Without a recognised pelvis, preserve an already local authoring origin.
+// For distant camera-space bodies, prefer the torso above a pair of legs
+// to bounds that may also include wings or a long tail.
+@(private = "file")
+center_distant_character :: proc(character: ^Rig_Character) {
 	low, high := [3]f32{math.INF_F32, math.INF_F32, math.INF_F32}, [3]f32{math.NEG_INF_F32, math.NEG_INF_F32, math.NEG_INF_F32}
 	for m in character.meshes {
 		if m.kind != .Body {
@@ -303,27 +324,28 @@ rig_humanoid_center :: proc(character: ^Rig_Character) -> bool {
 			high = rig_vmax(high, p)
 		}
 	}
-	if low.y > high.y {
-		return false
+	if low.y >= high.y {
+		return
 	}
+	height := high.y - low.y
 	center := (low + high) * .5
-	offset := [3]f32{center.x, 0, center.z}
-	if rig_length(offset) <= (high.y - low.y) * RIG_CENTER_TOLERANCE {
-		return false
+	distant :: proc(p: [3]f32, height: f32) -> bool {
+		return rig_length({p.x, 0, p.z}) > height * RIG_CENTER_TOLERANCE
 	}
-	for &b in character.existing_bones {
-		b.position -= offset
+	if !distant(center, height) {
+		return
 	}
-	for m in character.meshes {
-		for &p in m.vertices {
-			p -= offset
+	if torso, ok := standing_torso(character, low.y, height).?; ok {
+		if !distant(torso, height) {
+			return
 		}
+		center = torso
 	}
+	center_character(character, center)
 	warnings := make([]string, len(character.import_warnings) + 1)
 	copy(warnings, character.import_warnings)
 	warnings[len(warnings) - 1] = "The character stood far from the origin and was moved over it."
 	character.import_warnings = warnings
-	return true
 }
 
 // How far (in heights) a character may stand from the origin before it is
@@ -370,8 +392,8 @@ skeleton_up :: proc(character: ^Rig_Character, presets: []Preset) -> (up: [3]f32
 
 // HumanoidFacing.Normalize: up from the body geometry, then an unambiguous
 // quarter turn so the feet point at +Z. Off the library's exact path, a
-// named skeleton decides up and the facing (give its presets), and legs
-// standing side by side are never turned.
+// named skeleton decides up, facing and horizontal origin. Legs standing
+// side by side are never turned.
 rig_humanoid_normalize :: proc(character: ^Rig_Character, presets: []Preset = nil, exact := true) {
 	up: [3]f32
 	named := false
@@ -397,6 +419,19 @@ rig_humanoid_normalize :: proc(character: ^Rig_Character, presets: []Preset = ni
 		}
 		reorient(character, turn, "The character's up direction was corrected from its body geometry.")
 	}
+	if !exact && len(presets) > 0 {
+		turn, pelvis := skeleton_facing(character, presets, rig_character_minimum(character), rig_character_maximum(character))
+		if i, known := pelvis.?; known {
+			if t, turned := turn.?; turned {
+				reorient(character, t, FACING_WARNING)
+			}
+			center_character(character, character.existing_bones[i].position)
+			return
+		}
+	}
+	defer if !exact {
+		center_distant_character(character)
+	}
 	body := rig_body_vertices(character, context.temp_allocator)
 	if len(body) < 100 {
 		return
@@ -407,14 +442,6 @@ rig_humanoid_normalize :: proc(character: ^Rig_Character, presets: []Preset = ni
 		top = max(top, p.y)
 	}
 	height := top - bottom
-	if !exact {
-		if turn, known := skeleton_facing(character, presets, rig_character_minimum(character), rig_character_maximum(character)); known {
-			if t, turned := turn.?; turned {
-				reorient(character, t, FACING_WARNING)
-			}
-			return
-		}
-	}
 	legs := make([dynamic][3]f32, 0, len(body) / 4, context.temp_allocator)
 	seen := make(map[[3]f32]bool, len(body) / 4, context.temp_allocator)
 	for p in body {
@@ -466,7 +493,7 @@ rig_humanoid_normalize :: proc(character: ^Rig_Character, presets: []Preset = ni
 	if separated, ok := separated_feet_forward(character, bottom, height, middle).?; ok {
 		forward = separated
 	}
-	if abs(forward) < height * 0.012 || !exact && legs_side_by_side(character, bottom, height) {
+	if abs(forward) < height * 0.012 || !exact && standing_torso(character, bottom, height) != nil {
 		return
 	}
 	reorient(character, forward < 0 ? .Face_Left : .Face_Right, exact ? "The character was turned to face forward." : FACING_WARNING)
