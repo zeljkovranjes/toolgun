@@ -223,25 +223,31 @@ rig_deformation_joint_rotations :: proc(rig: ^Rig_Generated, pose: Rig_Stress_Po
 	return r
 }
 
-// Deformation.JointHelpers: reference kneecap and elbow helpers, childless
-// on a lower limb's joint; their shipped constraint turns them half way.
-rig_deformation_joint_helpers :: proc(rig: ^Rig_Generated, allocator := context.temp_allocator) -> []bool {
-	result := make([]bool, len(rig.bones), allocator)
-	if rig.profile == nil || rig.profile.reference == nil {
-		return result
+// Human parents the helper to the lower segment. Citizen can put a
+// twist bone between them. In either case the bend is at the same joint.
+rig_joint_helper_parent :: proc(rig: ^Rig_Generated, helper: int) -> int {
+	b := rig.bones[helper]
+	if !b.deform || rig.profile == nil || rig.profile.reference == nil || !strings.has_prefix(b.role, "Reference:") {
+		return -1
 	}
-	for b, i in rig.bones {
-		if !b.deform || !strings.has_prefix(b.role, "Reference:") || !strings.contains(b.name, "helper") || b.parent < 0 || rig.bones[b.parent].parent < 0 {
-			continue
-		}
-		switch rig.bones[b.parent].role {
-		case "LowerLeg.L", "LowerLeg.R", "LowerArm.L", "LowerArm.R":
-		case:
-			continue
-		}
-		result[i] = rig_distance_sq(b.position, rig.bones[b.parent].position) < 1e-6
+	joint := b.parent
+	for joint >= 0 && strings.has_prefix(rig.bones[joint].role, "Reference:") {
+		joint = rig.bones[joint].parent
 	}
-	return result
+	if joint < 0 || rig.bones[joint].parent < 0 || rig_distance_sq(b.position, rig.bones[joint].position) >= 1e-6 {
+		return -1
+	}
+	switch b.name {
+	case "arm_elbow_helper_L":
+		return rig.bones[joint].role == "LowerArm.L" ? joint : -1
+	case "arm_elbow_helper_R":
+		return rig.bones[joint].role == "LowerArm.R" ? joint : -1
+	case "leg_knee_helper_L":
+		return rig.bones[joint].role == "LowerLeg.L" ? joint : -1
+	case "leg_knee_helper_R":
+		return rig.bones[joint].role == "LowerLeg.R" ? joint : -1
+	}
+	return -1
 }
 
 // Deformation.BoneTransforms: descendants inherit their parent's motion.
@@ -251,7 +257,6 @@ rig_deformation_bone_transforms :: proc(rig: ^Rig_Generated, joints: Rig_Joint_R
 		positions = make([][3]f32, n, allocator),
 		rotations = make([]quaternion128, n, allocator),
 	}
-	helpers := rig_deformation_joint_helpers(rig)
 	for b, i in rig.bones {
 		inherited: quaternion128 = b.parent < 0 ? 1 : t.rotations[b.parent]
 		t.positions[i] = b.parent < 0 ? b.position : t.positions[b.parent] + rig_rotate(inherited, b.position - rig.bones[b.parent].position)
@@ -260,8 +265,7 @@ rig_deformation_bone_transforms :: proc(rig: ^Rig_Generated, joints: Rig_Joint_R
 		} else {
 			t.rotations[i] = inherited
 		}
-		if helpers[i] {
-			parent := b.parent
+		if parent := rig_joint_helper_parent(rig, i); parent >= 0 {
 			t.rotations[i] = rig_q_normalize_raw(rig_q_slerp(t.rotations[rig.bones[parent].parent], t.rotations[parent], 0.5))
 		}
 	}

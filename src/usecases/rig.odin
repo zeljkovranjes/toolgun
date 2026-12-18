@@ -41,6 +41,7 @@ Rig_Request :: struct {
 	drop_extras: bool,
 	// Solves new weights for a file that has its own.
 	new_skin:    bool,
+	joint_volume: bool,
 	// The s&box install the reference rigs are read from.
 	engine_path: string,
 }
@@ -297,6 +298,7 @@ rig_run :: proc(s: Services, request: Rig_Request, progress: ^domain.Rig_Progres
 	w.exact = request.exact
 	w.drop_extras = request.drop_extras
 	w.new_skin = request.new_skin
+	w.joint_volume = request.joint_volume
 	result.wizard = w
 	prior: ^Rig_Hand_Prior
 	if request.hand_prior {
@@ -308,6 +310,11 @@ rig_run :: proc(s: Services, request: Rig_Request, progress: ^domain.Rig_Progres
 	}
 	if error = rig_load_landmarks(s, w, character); error != "" {
 		return
+	}
+	if w.joint_volume && !w.new_skin {
+		if kept := domain.rig_extras_of(character); kept != nil && kept.skinned {
+			return result, "Joint volume changes skin weights. Use --new-skin to replace the file's weights."
+		}
 	}
 	if request.pose != .Auto {
 		if error = domain.rig_wizard_reset(w, request.pose); error != "" {

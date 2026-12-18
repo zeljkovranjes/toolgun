@@ -195,37 +195,11 @@ rig_report_passed :: proc(r: Rig_Validation_Report) -> bool {
 	return len(r.stress_tests) > 0 || r.authored
 }
 
-// Export can accept visible distortion, never a broken rig or invalid numbers.
-// Keep this separate from rig_report_passed: solvers must still try to repair it.
+// Export alone can accept quality failures, including checks that stopped
+// before any stress poses ran. The exporter still checks the actual skin.
+// Solvers must keep using rig_report_passed so they try to repair it.
 rig_report_can_override :: proc(r: Rig_Validation_Report) -> bool {
-	if len(r.stress_tests) == 0 {
-		return false
-	}
-	has_deformation := false
-	for issue in r.issues {
-		if !issue.error {
-			continue
-		}
-		switch issue.code {
-		// Remote influences deform the wrong region, but unlike invalid
-		// weights they still describe a valid, exportable skin.
-		case "deformation", "joint-deformation", "native-deformation", "head-weight-bleeding", "weight-bleeding":
-			has_deformation = true
-		case:
-			return false
-		}
-	}
-	if !has_deformation {
-		return false
-	}
-	for tests in ([3][]Rig_Stress_Result{r.stress_tests[:], r.joint_stress_tests[:], r.native_stress_tests[:]}) {
-		for t in tests {
-			if t.non_finite_vertices != 0 || t.non_finite_measurements != 0 || !rig_finite_f(t.maximum_stretch) || !rig_finite_f(t.minimum_area_ratio) {
-				return false
-			}
-		}
-	}
-	return true
+	return !rig_report_passed(r) && rig_export_report_problem(r) == ""
 }
 
 // A generated rig (GeneratedRig).
@@ -365,6 +339,8 @@ Rig_Wizard :: struct {
 	// Solves new weights for a file that has its own, which are kept
 	// otherwise.
 	new_skin:                bool,
+	// Try Facepunch's elbow and kneecap helpers when solving new weights.
+	joint_volume:            bool,
 }
 
 // The fingers in profile order (Profiles.Fingers).

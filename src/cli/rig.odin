@@ -21,6 +21,7 @@ import "../usecases"
 // the loose bones it kept (a tail, hair, a skirt) get bodies and soft joints
 // there too (as toolgun sway finds them).
 // --strip-rig detects joints and solves weights from the mesh alone.
+// --joint-volume fits the elbow and knee helpers on a newly solved skin.
 // --exact takes the library's own solvers, bit for bit (slower).
 rig_command :: proc(s: usecases.Services, args: []string) -> int {
 	// --point and --to repeat; the parser keeps one value per flag.
@@ -64,7 +65,7 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 		}
 		append(&points, p)
 	}
-	parsed, error, ok := parse_arguments(rest[:], {"profile", "fingers", "centerline", "pose", "engine"}, 1, {"json", "timing", "hand-prior", "exact", "ragdoll", "no-ragdoll", "sway", "allow-deformation-errors", "meshopt", "match-height", "strip-rig", "drop-extra-bones", "new-skin"})
+	parsed, error, ok := parse_arguments(rest[:], {"profile", "fingers", "centerline", "pose", "engine"}, 1, {"json", "timing", "hand-prior", "exact", "ragdoll", "no-ragdoll", "sway", "allow-deformation-errors", "meshopt", "match-height", "strip-rig", "drop-extra-bones", "new-skin", "joint-volume"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -90,6 +91,10 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 	_, request.strip_rig = parsed.flags["strip-rig"]
 	_, request.drop_extras = parsed.flags["drop-extra-bones"]
 	_, request.new_skin = parsed.flags["new-skin"]
+	_, request.joint_volume = parsed.flags["joint-volume"]
+	if request.joint_volume && request.exact {
+		return usage_error("choose --joint-volume or --exact, not both")
+	}
 	profile_word, has_profile := parsed.flags["profile"]
 	if !has_profile {
 		return usage_error("rig needs --profile citizen, human-male or human-female")
@@ -235,7 +240,7 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 		print_rig(w, result.timings, timing)
 		if len(saved) > 0 {
 			if !domain.rig_report_passed(rig.report) {
-				fmt.println("  Exported despite deformation errors. The mesh may stretch or fold in motion.")
+				fmt.println("  Forced export without passing validation. Check the rig in motion before using it.")
 			}
 			fmt.println(presenters.rig_saved_text(saved[:], filepath.dir(saved[0])))
 			for f in saved {

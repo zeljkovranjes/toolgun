@@ -25,8 +25,9 @@ rig_command_carries_the_windows_adjustments :: proc(t: ^testing.T) {
 		allow_deformation_errors = true,
 		meshopt = true,
 		strip_rig = true,
+		joint_volume = true,
 	})
-	testing.expect_value(t, command, "toolgun rig '/m/my hero.fbx' --profile human-female --fingers auto,4 --centerline 0.50 --point Hand.L=41.50,120.00,-2.25 --hand-prior --to /m/out/hero.fbx --to /m/out/hero.vmdl --allow-deformation-errors --meshopt --strip-rig")
+	testing.expect_value(t, command, "toolgun rig '/m/my hero.fbx' --profile human-female --fingers auto,4 --centerline 0.50 --point Hand.L=41.50,120.00,-2.25 --hand-prior --to /m/out/hero.fbx --to /m/out/hero.vmdl --allow-deformation-errors --meshopt --strip-rig --joint-volume")
 }
 
 @(test)

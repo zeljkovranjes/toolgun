@@ -295,9 +295,9 @@ rig_report_summary :: proc(report: domain.Rig_Validation_Report) -> (text: strin
 	return fmt.tprintf("%s, %s", plural(errors, "error", "errors"), plural(warnings, "warning", "warnings")), errors, warnings
 }
 
-// What the rig kept of the file's own rig is said, not warned about.
+// Skin choices and fit results are informational, not warnings.
 rig_issue_is_note :: proc(issue: domain.Rig_Validation_Issue) -> bool {
-	return !issue.error && (issue.code == "source-skin" || issue.code == "extra-bones")
+	return !issue.error && (issue.code == "source-skin" || issue.code == "extra-bones" || issue.code == "joint-volume")
 }
 
 // Why a rig cannot be saved, "" when it can.
@@ -366,7 +366,7 @@ Rig_Command :: struct {
 	// Its Sway for loose bones switched on.
 	sway:       bool,
 	allow_deformation_errors: bool,
-	strip_rig, drop_extras, new_skin: bool,
+	strip_rig, drop_extras, new_skin, joint_volume: bool,
 	meshopt, match_height: bool,
 }
 
@@ -423,6 +423,9 @@ rig_command :: proc(c: Rig_Command) -> string {
 	}
 	if c.new_skin {
 		append(&args, "--new-skin")
+	}
+	if c.joint_volume {
+		append(&args, "--joint-volume")
 	}
 	return toolgun_command(..args[:])
 }

@@ -167,13 +167,14 @@ relative_to :: proc(root, path: string) -> string {
 
 // files are the primary files written (one per format).
 rig_export :: proc(s: Services, character: ^domain.Rig_Character, rig: ^domain.Rig_Generated, request: domain.Rig_Export_Request, progress: ^Progress = nil, allocator := context.allocator, allow_deformation_errors := false, meshopt := false, match_height := false) -> (files: []string, error: string) {
-	if !domain.rig_report_passed(rig.report) {
-		if !domain.rig_report_can_override(rig.report) {
-			return nil, "The rig must pass validation before saving."
+	if message := domain.rig_export_validate(character, rig, request.formats); message != "" {
+		return nil, message
+	}
+	if !domain.rig_report_passed(rig.report) && !allow_deformation_errors {
+		if len(rig.report.stress_tests) == 0 && !rig.report.authored {
+			return nil, "The rig was not stress-tested. Use --allow-deformation-errors to export anyway. The mesh may deform incorrectly in motion."
 		}
-		if !allow_deformation_errors {
-			return nil, "The rig failed deformation tests. Use --allow-deformation-errors to export anyway. The mesh may stretch or fold in motion."
-		}
+		return nil, "The rig failed quality checks. Use --allow-deformation-errors to export anyway. The mesh may deform incorrectly in motion."
 	}
 	// The library also ran a reference rig through s&box's own constraint
 	// evaluator before saving (NativeReferenceRig: the stress poses sampled in
@@ -262,6 +263,9 @@ rig_export :: proc(s: Services, character: ^domain.Rig_Character, rig: ^domain.R
 		optimized, skin, error = domain.rig_match_height(export_mesh, export_rig, owns_vertices = meshopt)
 		if error != "" {
 			return nil, error
+		}
+		if message := domain.rig_export_validate_frames(&skin); message != "" {
+			return nil, message
 		}
 		export_mesh, export_rig = &optimized, &skin
 	}
