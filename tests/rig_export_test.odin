@@ -399,6 +399,42 @@ meshopt_handles_islands_repeated_indices_and_unused_points :: proc(t: ^testing.T
 }
 
 @(test)
+rig_strip_preserves_the_mesh_without_the_source_skeleton :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	s := adapters.os_services()
+	character, rig := tube()
+	data, error := domain.rig_export_fbx(character, rig, character.materials)
+	testing.expect_value(t, error, "")
+	glb, _, glb_error := domain.rig_export_gltf(character, rig, "", character.materials, true, {})
+	testing.expect_value(t, glb_error, "")
+	for file in ([?]string{"tube.fbx", "tube.glb"}) {
+		path := join(folder, file)
+		put_file(t, path, file == "tube.fbx" ? string(data) : string(glb))
+		plain, plain_error := usecases.rig_open_character(s, path, strip_rig = true)
+		if !testing.expect_value(t, plain_error, "") {
+			continue
+		}
+		defer usecases.rig_close_character(plain)
+		original, original_error := usecases.rig_open_character(s, path)
+		if !testing.expect_value(t, original_error, "") {
+			continue
+		}
+		defer usecases.rig_close_character(original)
+		testing.expect(t, original.has_existing_skin && len(original.existing_bones) > 0)
+		testing.expect(t, !plain.has_existing_skin && len(plain.existing_bones) == 0 && len(plain.existing_skin) == 0)
+		testing.expect(t, slice.equal(plain.meshes[0].vertices, original.meshes[0].vertices))
+		testing.expect(t, slice.equal(plain.meshes[0].triangles, original.meshes[0].triangles))
+		testing.expect(t, slice.equal(plain.meshes[0].corner_uvs, original.meshes[0].corner_uvs))
+		testing.expect_value(t, len(plain.materials), len(original.materials))
+	}
+}
+
+@(test)
 rig_fbx_reads_back_bones_weights_and_mesh :: proc(t: ^testing.T) {
 	arena: virtual.Arena
 	_ = virtual.arena_init_growing(&arena)

@@ -15,7 +15,7 @@ import "../presenters"
 import "../usecases"
 import clay "../vendor/clay"
 
-// The Rigger's window: an unrigged humanoid mesh in, a rigged and skinned
+// The Rigger's window: a humanoid mesh in, a rigged and skinned
 // character out. The inspector follows the library's six steps; the tree
 // and preview share the point or bone being edited. Slow work runs in jobs;
 // the window keeps the session (the library's Wizard) and accepts what a job
@@ -80,6 +80,8 @@ Rigger_Job :: struct {
 	// hands job waits for while it loads (nil when it is off).
 	refiner: domain.Rig_Hand_Refiner,
 	prior:   ^usecases.Rig_Hand_Prior,
+	// Whether this load ignores the source skeleton and weights.
+	strip_rig: bool,
 	// A load's preview buffers.
 	mesh:    Rigger_Mesh,
 	profile_kind: domain.Rig_Profile_Kind,
@@ -110,6 +112,8 @@ Rigger_State :: struct {
 	path:        string,
 	loading:     ^Job,
 	load_error:  string,
+	// File tab choice. The current session uses its load job's value until reload succeeds.
+	strip_rig:   bool,
 	// The session and the jobs whose arenas it points into, the load's first.
 	wizard:      ^domain.Rig_Wizard,
 	kept:        [dynamic]^Job,
@@ -283,11 +287,21 @@ rigger_busy :: proc() -> bool {
 // Reads a file; the session shown stays until it is read (rule SW10).
 rigger_open_file :: proc(path: string) {
 	s := &app.rigger
+	if s.wizard != nil {
+		s.strip_rig = false
+	}
+	rigger_read_file(path)
+}
+
+@(private = "file")
+rigger_read_file :: proc(path: string) {
+	s := &app.rigger
 	rigger_cancel_load()
 	s.load_error = ""
 	s.path = strings.clone(path, ui.ctx.allocator)
 	job := job_new(.Rig_Load)
 	job.path = job_text(job, path)
+	job.rigger.strip_rig = s.strip_rig
 	job.engine = app.engine
 	if s.prior_on {
 		job.rigger.refiner = usecases.rig_hand_prior_refiner(s.prior)
@@ -676,6 +690,9 @@ rigger_cancel :: proc() {
 	switch {
 	case s.loading != nil:
 		rigger_cancel_load()
+		if s.wizard != nil {
+			s.strip_rig = s.kept[0].rigger.strip_rig
+		}
 	case s.working != nil:
 		usecases.progress_cancel(&s.working.progress)
 		domain.rig_progress_cancel(&s.working.rigger.progress)
@@ -879,6 +896,8 @@ rigger_action :: proc() -> (action: Rigger_Action, label, blocked: string) {
 	switch {
 	case w == nil:
 		return .Choose_File, "Choose file…", ""
+	case s.open == .File && s.load_error == "" && s.strip_rig != s.kept[0].rigger.strip_rig:
+		return .Choose_File, "Choose file…", "Reload to apply the change, or cancel it."
 	case w.step == .Centerline && s.dock.invalid_line:
 		return .Detect_Body, "Detect body points", "Enter a finite number for Centerline X."
 	case w.step == .Centerline && w.centerline_changed:
@@ -989,10 +1008,11 @@ rigger_save :: proc() {
 rigger_command :: proc() -> string {
 	s := &app.rigger
 	if s.wizard == nil {
-		return presenters.toolgun_command("rig", "FILE", "--profile", presenters.RIG_PROFILES[s.profile].cli)
+		return presenters.rig_command({path = "FILE", profile = s.profile, fingers = s.fingers, strip_rig = s.strip_rig})
 	}
 	c := presenters.Rig_Command {
 		path    = s.kept[0].path,
+		strip_rig = s.kept[0].rigger.strip_rig,
 		profile = s.profile,
 		fingers = s.fingers,
 	}
@@ -1530,7 +1550,7 @@ file_step :: proc() {
 	t := ui.theme
 	if s.wizard == nil && s.loading == nil && s.load_error == "" {
 		heading("Character mesh")
-		muted("Choose an unrigged humanoid in a T or A pose.", SIZE_SMALL)
+		muted("Choose a humanoid in a T or A pose.", SIZE_SMALL)
 		label("FBX, OBJ, glTF, GLB", t.text_muted, SIZE_SMALL, wrap = .None)
 	}
 	if s.loading != nil {
@@ -1538,8 +1558,11 @@ file_step :: proc() {
 	}
 	if s.load_error != "" {
 		if failure_banner("rigger-load", fmt.tprintf("%s: %s", filepath.base(s.path), s.load_error)) {
-			rigger_open_file(s.path)
+			rigger_read_file(s.path)
 		}
+	}
+	if s.loading == nil {
+		rigger_strip_option()
 	}
 	if s.wizard != nil {
 		path_line("rigger-source", s.kept[0].path, t.text)
@@ -1553,6 +1576,33 @@ file_step :: proc() {
 		rigger_existing_skin()
 		for warning in s.wizard.character.import_warnings {
 			error_banner(warning, .Warning)
+		}
+	}
+}
+
+@(private = "file")
+rigger_strip_option :: proc() {
+	s := &app.rigger
+	loaded := s.wizard != nil && s.load_error == ""
+	active := loaded && s.kept[0].rigger.strip_rig
+	if loaded && !active && !s.wizard.character.has_existing_skin && len(s.wizard.character.existing_bones) == 0 {
+		return
+	}
+	idle := s.working == nil && s.saving == nil
+	if row() {
+		checkbox("rigger-strip-rig", &s.strip_rig, enabled = idle)
+		label("Strip existing rig", ui.theme.text, SIZE_BODY)
+	}
+	muted("Find joints and calculate weights from the mesh alone. The original file stays unchanged.", SIZE_SMALL)
+	if loaded && s.strip_rig != active {
+		muted("Reloading resets your edits to this character.", SIZE_SMALL)
+		if row() {
+			if button("rigger-reload", "Reload", enabled = idle) {
+				rigger_read_file(s.kept[0].path)
+			}
+			if button("rigger-reload-cancel", "Cancel") {
+				s.strip_rig = active
+			}
 		}
 	}
 }

@@ -33,7 +33,7 @@ Usage:
                           [--centerline X] [--point ROLE=X,Y,Z ...] [--pose auto|t|a1|a2|relaxed]
                           [--hand-prior] [--to FILE.vmdl|.fbx|.gltf|.glb|.obj ...] [--engine DIR]
                           [--json] [--timing] [--exact] [--ragdoll|--no-ragdoll] [--sway] [--allow-deformation-errors] [--meshopt] [--match-height]
-                          [--new-skin] [--drop-extra-bones]
+                          [--strip-rig] [--new-skin] [--drop-extra-bones]
   toolgun mocap install [--models DIR]   Verify or download body and finger models (8.25 GB)
   toolgun mocap weights [--models DIR]
   toolgun mocap status       Show the detected capture backend without downloading

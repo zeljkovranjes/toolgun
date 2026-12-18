@@ -17,7 +17,7 @@ import "../usecases"
 // textures and the save's defaults (rig_wizard_load, ExportRequest.Default).
 rigger_load_run :: proc(s: usecases.Services, job: ^Job) {
 	r := &job.rigger
-	character, error := usecases.rig_open_character(s, job.path)
+	character, error := usecases.rig_open_character(s, job.path, strip_rig = r.strip_rig)
 	if error != "" {
 		job.error = error
 		return

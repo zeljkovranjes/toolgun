@@ -13,7 +13,7 @@ import "../model"
 // by the file's GlobalSettings axes and UnitScaleFactor), polygons fanned into
 // triangles, normals, UVs and colours per corner, materials per triangle.
 // HumanoidFacing then turns it upright and forward (the rigger's domain).
-read_character :: proc(data: []byte, name, source_path: string, allocator := context.allocator) -> (c: model.Imported_Character, error: string) {
+read_character :: proc(data: []byte, name, source_path: string, allocator := context.allocator, strip_rig := false) -> (c: model.Imported_Character, error: string) {
 	context.allocator = allocator
 	root: Node
 	if root, error = parse(data); error != "" {
@@ -286,7 +286,9 @@ read_character :: proc(data: []byte, name, source_path: string, allocator := con
 			if error != "" {
 				return
 			}
-			append(&geometry_of, g)
+			if !strip_rig {
+				append(&geometry_of, g)
+			}
 			append(&parts, model.Corner_Mesh {
 				name = part_name,
 				vertices = vertices,
@@ -307,6 +309,16 @@ read_character :: proc(data: []byte, name, source_path: string, allocator := con
 		append(&warnings, ..c.import_warnings)
 		append(&warnings, fmt.aprintf("The file hides %d %s: %s. A VMDL keeps each as a body group that is off until you switch it on; other formats leave them out.", len(hidden_names), len(hidden_names) == 1 ? "mesh" : "meshes", strings.join(hidden_names[:], ", ", context.temp_allocator)))
 		c.import_warnings = warnings[:]
+	}
+
+	c.name = name
+	c.source_path = source_path
+	c.meshes = parts[:]
+	c.embedded_textures = read_embedded(root)
+	c.source_up_axis = up_axis
+	c.source_unit_cm = unit_cm
+	if strip_rig {
+		return c, ""
 	}
 
 	// Existing bones: LimbNode and Root models, positions from their rest worlds.
@@ -333,17 +345,11 @@ read_character :: proc(data: []byte, name, source_path: string, allocator := con
 			has_skin = true
 		}
 	}
-	c.name = name
-	c.source_path = source_path
-	c.meshes = parts[:]
 	c.existing_bones = bones
 	c.has_existing_skin = has_skin
 	if has_skin && len(bones) > 0 && len(bones) <= 65536 {
 		c.existing_skin = character_skin(&s, parts[:], geometry_of[:], bone_index)
 	}
-	c.embedded_textures = read_embedded(root)
-	c.source_up_axis = up_axis
-	c.source_unit_cm = unit_cm
 	return c, ""
 }
 

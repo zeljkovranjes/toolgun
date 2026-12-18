@@ -14,12 +14,13 @@ import "../usecases"
 // toolgun rig FILE --profile citizen|human-male|human-female [--fingers L,R]
 // [--centerline X] [--point ROLE=X,Y,Z ...] [--pose auto|t|a1|a2|relaxed]
 // [--hand-prior] [--to FILE.vmdl|.fbx|.gltf|.glb|.obj ...] [--no-ragdoll] [--sway] [--allow-deformation-errors] [--meshopt] [--match-height]
-// [--engine DIR] [--json] [--timing] [--exact]: rigs an unrigged humanoid as
+// [--engine DIR] [--json] [--timing] [--exact] [--strip-rig]: rigs a humanoid as
 // the Rigger window does, prints its landmarks, bones and validation, and
 // saves it. A saved .vmdl gets a ragdoll and hitboxes (as toolgun ragdoll
 // fits them) unless --no-ragdoll; --ragdoll says so explicitly. With --sway
 // the loose bones it kept (a tail, hair, a skirt) get bodies and soft joints
 // there too (as toolgun sway finds them).
+// --strip-rig detects joints and solves weights from the mesh alone.
 // --exact takes the library's own solvers, bit for bit (slower).
 rig_command :: proc(s: usecases.Services, args: []string) -> int {
 	// --point and --to repeat; the parser keeps one value per flag.
@@ -63,7 +64,7 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 		}
 		append(&points, p)
 	}
-	parsed, error, ok := parse_arguments(rest[:], {"profile", "fingers", "centerline", "pose", "engine"}, 1, {"json", "timing", "hand-prior", "exact", "ragdoll", "no-ragdoll", "sway", "allow-deformation-errors", "meshopt", "match-height", "drop-extra-bones", "new-skin"})
+	parsed, error, ok := parse_arguments(rest[:], {"profile", "fingers", "centerline", "pose", "engine"}, 1, {"json", "timing", "hand-prior", "exact", "ragdoll", "no-ragdoll", "sway", "allow-deformation-errors", "meshopt", "match-height", "strip-rig", "drop-extra-bones", "new-skin"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -86,6 +87,7 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 	}
 	_, request.hand_prior = parsed.flags["hand-prior"]
 	_, request.exact = parsed.flags["exact"]
+	_, request.strip_rig = parsed.flags["strip-rig"]
 	_, request.drop_extras = parsed.flags["drop-extra-bones"]
 	_, request.new_skin = parsed.flags["new-skin"]
 	profile_word, has_profile := parsed.flags["profile"]

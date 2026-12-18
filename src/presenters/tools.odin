@@ -37,7 +37,7 @@ TOOLS := [Tool]Tool_Info {
 	},
 	.Rigger = {
 		name = "Rigger",
-		summary = "Turns an unrigged humanoid mesh (FBX, OBJ, glTF or GLB) into a rigged, skinned s&box character.",
+		summary = "Rig a humanoid mesh (FBX, OBJ, glTF or GLB) for s&box, or replace an existing rig.",
 		key = "rigger",
 	},
 	.Arm_Retargeter = {
