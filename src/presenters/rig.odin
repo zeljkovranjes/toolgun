@@ -366,7 +366,7 @@ Rig_Command :: struct {
 	// Its Sway for loose bones switched on.
 	sway:       bool,
 	allow_deformation_errors: bool,
-	drop_extras, new_skin:    bool,
+	strip_rig, drop_extras, new_skin: bool,
 	meshopt, match_height: bool,
 }
 
@@ -414,6 +414,9 @@ rig_command :: proc(c: Rig_Command) -> string {
 	}
 	if c.match_height {
 		append(&args, "--match-height")
+	}
+	if c.strip_rig {
+		append(&args, "--strip-rig")
 	}
 	if c.drop_extras {
 		append(&args, "--drop-extra-bones")

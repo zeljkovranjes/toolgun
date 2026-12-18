@@ -21,7 +21,7 @@ Exists :: proc(data: rawptr, uri: string) -> bool
 // centimetres (glTF is already Y up, +Z forward), normals, UVs (through the
 // material's texture transform) and colours per triangle corner. Draco
 // primitives are decoded too.
-read_character :: proc(data: []byte, name, source_path: string, loader: Loader, exists: Exists = nil, allocator := context.allocator) -> (c: model.Imported_Character, error: string) {
+read_character :: proc(data: []byte, name, source_path: string, loader: Loader, exists: Exists = nil, allocator := context.allocator, strip_rig := false) -> (c: model.Imported_Character, error: string) {
 	context.allocator = allocator
 	d: Document
 	if error = load_document(&d, data, loader); error != "" {
@@ -444,6 +444,30 @@ read_character :: proc(data: []byte, name, source_path: string, loader: Loader, 
 			append(&parts, part)
 		}
 	}
+	// Bake the skin transforms above even when stripping, so the mesh and
+	// morphs stay in the same space as a normal import.
+	unique := make([dynamic]string, 0, len(warnings))
+	outer: for w in warnings {
+		for seen in unique {
+			if seen == w {
+				continue outer
+			}
+		}
+		append(&unique, w)
+	}
+	c.name = name
+	c.source_path = source_path
+	c.source_unit_cm = 100
+	c.source_up_axis = 1
+	c.meshes = parts[:]
+	c.expressions = read_expressions(expressions)
+	c.materials = materials[:]
+	c.embedded_textures = embedded[:]
+	c.import_warnings = unique[:]
+	if strip_rig {
+		return c, ""
+	}
+
 	// Existing bones: skin joints by depth, then index.
 	ordered := make([dynamic]int, 0, 16, context.temp_allocator)
 	for i in 0 ..< count {
@@ -480,27 +504,8 @@ read_character :: proc(data: []byte, name, source_path: string, loader: Loader, 
 		}
 		bones[i] = {name = bone_name, parent = parent < 0 ? -1 : bone_id[parent], position = {worlds[n][3, 0], worlds[n][3, 1], worlds[n][3, 2]} * 100}
 	}
-	// Warnings once each.
-	unique := make([dynamic]string, 0, len(warnings))
-	outer: for w in warnings {
-		for seen in unique {
-			if seen == w {
-				continue outer
-			}
-		}
-		append(&unique, w)
-	}
-	c.name = name
-	c.source_path = source_path
-	c.source_unit_cm = 100
-	c.source_up_axis = 1
-	c.meshes = parts[:]
-	c.expressions = read_expressions(expressions)
-	c.materials = materials[:]
-	c.embedded_textures = embedded[:]
 	c.existing_bones = bones
 	c.has_existing_skin = has_skin
-	c.import_warnings = unique[:]
 	return c, ""
 }
 

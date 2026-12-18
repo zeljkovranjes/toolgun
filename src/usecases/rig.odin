@@ -1,4 +1,4 @@
-// The rigger: an unrigged humanoid (FBX, OBJ, glTF, GLB) turned into a
+// The rigger: a humanoid (FBX, OBJ, glTF, GLB) turned into a
 // rigged, skinned character for one of the three complete s&box reference
 // rigs, the library's wizard run step by step. rig_run does it all for the
 // CLI; the GUI calls the steps.
@@ -35,6 +35,8 @@ Rig_Request :: struct {
 	hand_prior:  bool,
 	// The library's own solvers, bit for bit (slower): for parity checks.
 	exact:       bool,
+	// Ignore all source bones and weights before orientation and detection.
+	strip_rig:   bool,
 	// Leaves out the file's own tail, hair and other extra bones.
 	drop_extras: bool,
 	// Solves new weights for a file that has its own.
@@ -62,7 +64,7 @@ Rig_Result :: struct {
 // and indexes it for the detectors (release with rig_close_character). Off
 // the library's exact path, one standing far from the origin is moved over
 // it, and a dense one gets the proxy it is rigged through.
-rig_open_character :: proc(s: Services, path: string, exact := false, allocator := context.allocator) -> (character: ^domain.Rig_Character, error: string) {
+rig_open_character :: proc(s: Services, path: string, exact := false, allocator := context.allocator, strip_rig := false) -> (character: ^domain.Rig_Character, error: string) {
 	context.allocator = allocator
 	services := s
 	if !domain.rig_can_import(path) {
@@ -104,9 +106,9 @@ rig_open_character :: proc(s: Services, path: string, exact := false, allocator 
 		c, error = gltf.read_character(data, name, absolute, {load_relative, &folder}, proc(data: rawptr, uri: string) -> bool {
 			f := (^Folder_Loader)(data)
 			return f.s.files.kind(join({f.folder, unescape(uri)}, context.temp_allocator)) == .File
-		})
+		}, strip_rig = strip_rig)
 	case:
-		c, error = fbx.read_character(data, name, absolute)
+		c, error = fbx.read_character(data, name, absolute, strip_rig = strip_rig)
 	}
 	if error != "" {
 		return nil, error
@@ -270,7 +272,7 @@ rig_run :: proc(s: Services, request: Rig_Request, progress: ^domain.Rig_Progres
 	stage := time.tick_now()
 	domain.rig_progress_stage(.Import)
 	character: ^domain.Rig_Character
-	if character, error = rig_open_character(s, request.path, request.exact); error != "" {
+	if character, error = rig_open_character(s, request.path, request.exact, strip_rig = request.strip_rig); error != "" {
 		return
 	}
 	defer if error != "" {
