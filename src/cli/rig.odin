@@ -188,20 +188,13 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 	defer usecases.rig_close_character(w.character)
 	rig := w.rig
 	saved := make([dynamic]string, context.temp_allocator)
+	missing := make([dynamic]string, context.temp_allocator)
 	ragdolls := make([dynamic]string, context.temp_allocator)
 	export_error := ""
-	// Found once: the ragdoll and the sway both read the model with it.
-	engine_path := ""
-	if !no_ragdoll || sway_on {
-		for e in exports {
-			if .Vmdl in e.formats {
-				engine_path = engine_for(s, parsed)
-				break
-			}
-		}
-	}
+	engine_path := request.engine_path
 	export: for e in exports {
-		files, e_error := usecases.rig_export(s, w.character, rig, e, allow_deformation_errors = allow_deformation_errors, meshopt = meshopt, match_height = match_height)
+		// All destinations read the same source maps. Report missing paths once.
+		files, e_error := usecases.rig_export(s, w.character, rig, e, allow_deformation_errors = allow_deformation_errors, meshopt = meshopt, match_height = match_height, missing_textures = len(saved) == 0 ? &missing : nil, engine_path = engine_path)
 		if e_error != "" {
 			export_error = e_error
 			break
@@ -235,12 +228,15 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 	}
 	_, timing := parsed.flags["timing"]
 	if _, as_json := parsed.flags["json"]; as_json {
-		fmt.println(rig_json(w, result.timings, saved[:], export_error))
+		fmt.println(rig_json(w, result.timings, saved[:], missing[:], export_error))
 	} else {
 		print_rig(w, result.timings, timing)
 		if len(saved) > 0 {
 			if !domain.rig_report_passed(rig.report) {
 				fmt.println("  Forced export without passing validation. Check the rig in motion before using it.")
+			}
+			for path in missing {
+				fmt.printfln("  warning  Skipped missing texture: %s", path)
 			}
 			fmt.println(presenters.rig_saved_text(saved[:], filepath.dir(saved[0])))
 			for f in saved {
@@ -296,7 +292,7 @@ print_rig :: proc(w: ^domain.Rig_Wizard, t: usecases.Rig_Timings, timing: bool) 
 
 // The landmarks, bones, weights summary and validation as JSON.
 @(private = "file")
-rig_json :: proc(w: ^domain.Rig_Wizard, t: usecases.Rig_Timings, saved: []string, export_error: string) -> string {
+rig_json :: proc(w: ^domain.Rig_Wizard, t: usecases.Rig_Timings, saved, missing: []string, export_error: string) -> string {
 	root := make(json.Object)
 	root["file"] = json.String(w.character.source_path)
 	root["profile"] = json.String(w.profile.name)
@@ -359,6 +355,13 @@ rig_json :: proc(w: ^domain.Rig_Wizard, t: usecases.Rig_Timings, saved: []string
 		append(&files, json.String(f))
 	}
 	root["saved"] = files
+	if len(missing) > 0 {
+		paths := make(json.Array)
+		for path in missing {
+			append(&paths, json.String(path))
+		}
+		root["missing_textures"] = paths
+	}
 	if export_error != "" {
 		root["save_error"] = json.String(export_error)
 	}

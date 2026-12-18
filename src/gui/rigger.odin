@@ -91,6 +91,7 @@ Rigger_Job :: struct {
 	request: domain.Rig_Export_Request,
 	plan:    domain.Rig_Export_Plan,
 	files:   []string,
+	missing_textures: [dynamic]string,
 	// A save: fit and write the ragdoll into its .vmdl, and what it wrote.
 	ragdoll:      bool,
 	ragdoll_text: string,
@@ -339,7 +340,7 @@ rigger_job_run :: proc(job: ^Job, s: usecases.Services) {
 		r.plan, job.error = usecases.rig_export_check(s, r.request, r.wizard.character)
 		job.ok = job.error == ""
 	case .Rig_Save:
-		r.files, job.error = usecases.rig_export(s, r.wizard.character, r.wizard.rig, r.request, &job.progress, allow_deformation_errors = r.allow_deformation_errors, meshopt = r.meshopt, match_height = r.match_height)
+		r.files, job.error = usecases.rig_export(s, r.wizard.character, r.wizard.rig, r.request, &job.progress, allow_deformation_errors = r.allow_deformation_errors, meshopt = r.meshopt, match_height = r.match_height, missing_textures = &r.missing_textures, engine_path = engine.path)
 		if job.error == "" && r.ragdoll {
 			for f in r.files {
 				if !strings.has_suffix(strings.to_lower(f, context.temp_allocator), ".vmdl") {
@@ -2272,6 +2273,12 @@ rigger_saved :: proc(job: ^Job) {
 			if job.rigger.sway_text != "" {
 				label(break_long_words(job.rigger.sway_text, .Regular, pxu(SIZE_SMALL), room), t.text, SIZE_SMALL)
 			}
+		}
+	}
+	if missing := job.rigger.missing_textures[:]; len(missing) > 0 {
+		error_banner(fmt.tprintf("Saved without %s. To include them, restore the files beside the original model and save again.", presenters.plural(len(missing), "missing texture", "missing textures")), .Warning)
+		if button("rigger-copy-missing", "Copy missing paths") {
+			copy_text(strings.join(missing, "\n", context.temp_allocator))
 		}
 	}
 	for file in job.rigger.files {

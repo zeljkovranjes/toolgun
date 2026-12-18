@@ -631,6 +631,8 @@ read_embedded :: proc(root: Node) -> []model.Embedded_Texture {
 // material_of maps a material's object index to its place in the list.
 @(private)
 read_source_materials :: proc(s: ^Loaded, root: Node) -> (materials: []model.Source_Material, material_of: map[int]int) {
+	// Blender puts roughness and metalness maps in legacy Phong channels.
+	blender := strings.contains(creator_name(root), "Blender")
 	list := make([dynamic]model.Source_Material)
 	material_of = make(map[int]int, 16)
 	textures := make(map[int]string, 16, context.temp_allocator)
@@ -730,11 +732,11 @@ read_source_materials :: proc(s: ^Loaded, root: Node) -> (materials: []model.Sou
 			if m.normal_texture == "" {
 				m.normal_texture = file
 			}
-		case has(channel, "rough") || has(channel, "gloss"):
+		case has(channel, "rough") || has(channel, "gloss") || blender && (channel == "ShininessExponent" || channel == "Shininess"):
 			if m.roughness_texture == "" {
 				m.roughness_texture = file
 			}
-		case has(channel, "metal"):
+		case has(channel, "metal") || blender && channel == "ReflectionFactor":
 			if m.metalness_texture == "" {
 				m.metalness_texture = file
 			}

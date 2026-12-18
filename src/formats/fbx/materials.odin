@@ -43,6 +43,19 @@ Material_Document :: struct {
 	creator:   string,
 }
 
+@(private)
+creator_name :: proc(root: Node) -> string {
+	if c, ok := child(root, "Creator"); ok && prop_string(c, 0) != "" {
+		return prop_string(c, 0)
+	}
+	if header, ok := child(root, "FBXHeaderExtension"); ok {
+		if c, has := child(header, "Creator"); has {
+			return prop_string(c, 0)
+		}
+	}
+	return ""
+}
+
 // Every Material of an FBX with all its values and linked textures.
 read_materials :: proc(data: []byte, allocator := context.allocator) -> (doc: Material_Document, error: string) {
 	context.allocator = allocator
@@ -54,14 +67,7 @@ read_materials :: proc(data: []byte, allocator := context.allocator) -> (doc: Ma
 	if error = load_objects(&s, root); error != "" {
 		return
 	}
-	if c, ok := child(root, "Creator"); ok {
-		doc.creator = strings.clone(prop_string(c, 0))
-	}
-	if header, ok := child(root, "FBXHeaderExtension"); ok && doc.creator == "" {
-		if c, has := child(header, "Creator"); has {
-			doc.creator = strings.clone(prop_string(c, 0))
-		}
-	}
+	doc.creator = strings.clone(creator_name(root))
 	material_of := make(map[int]int, 16, context.temp_allocator)
 	list := make([dynamic]Material_Entry)
 	texture_list := make([dynamic][dynamic]Material_Texture, context.temp_allocator)

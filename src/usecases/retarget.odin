@@ -201,7 +201,7 @@ retarget_open_nested :: proc(s: Services, path: string, allocator: runtime.Alloc
 	source.textures = scene.textures
 	source.expressions = scene.expressions
 	if images {
-		source.images, source.material_reports = load_textures(s, scene.textures, source.materials, nil, {filepath.dir(path)}, &notes, content_roots(s, path, engine_path))
+		source.images, source.material_reports = load_textures(s, scene.textures, source.materials, nil, {filepath.dir(path)}, &notes, content_roots(s, path, engine_path), path)
 	}
 	source.clip_sources = make([]Clip_Source, len(scene.clips))
 	for &c, i in source.clip_sources {
@@ -412,7 +412,7 @@ unescape :: proc(uri: string) -> string {
 	if !strings.contains_rune(uri, '%') {
 		return uri
 	}
-	b := strings.builder_make(0, len(uri))
+	b := strings.builder_make(0, len(uri), context.temp_allocator)
 	for i := 0; i < len(uri); i += 1 {
 		if uri[i] == '%' && i + 2 < len(uri) {
 			hi, lo := hex_digit(uri[i + 1]), hex_digit(uri[i + 2])
@@ -457,7 +457,8 @@ base_name :: proc(path: string) -> string {
 // ones) get what became of each material's textures. asset_roots are the
 // content folders an s&box asset path in a texture's name resolves against.
 @(private)
-load_textures :: proc(s: Services, sources: []model.Texture_Source, materials: []model.Material, reports: []Material_Report, folders: []string, notes: ^[dynamic]string, asset_roots: []string = nil) -> ([]model.Image, []Material_Report) {
+load_textures :: proc(s: Services, sources: []model.Texture_Source, materials: []model.Material, reports: []Material_Report, folders: []string, notes: ^[dynamic]string, asset_roots: []string, model_path := "") -> ([]model.Image, []Material_Report) {
+	search := Texture_Search{folders = folders, roots = asset_roots, model_path = model_path}
 	images := make([]model.Image, len(sources))
 	color_uses := make([]Texture_Use, len(sources), context.temp_allocator)
 	alpha_uses := make([]Texture_Use, len(sources), context.temp_allocator)
@@ -481,10 +482,10 @@ load_textures :: proc(s: Services, sources: []model.Texture_Source, materials: [
 			images[i], decoded = texture.decode(source.data, base_name(source.path))
 			color^ = {written = source.path, state = decoded ? .Embedded : .Undecodable}
 		case source.path != "":
-			data, file := find_texture(s, source.path, folders, asset_roots)
+			data, file := find_texture(s, &search, source.path, notes)
 			color^ = {written = source.path, file = file, state = .Missing}
 			if len(data) > 0 {
-				images[i], decoded = texture.decode(data, base_name(source.path))
+				images[i], decoded = texture.decode(data, base_name(file))
 				color.state = decoded ? .Found : .Undecodable
 			}
 		}
@@ -495,7 +496,7 @@ load_textures :: proc(s: Services, sources: []model.Texture_Source, materials: [
 			continue
 		}
 		alpha := &alpha_uses[i]
-		data, file := find_texture(s, source.alpha_path, folders, asset_roots)
+		data, file := find_texture(s, &search, source.alpha_path, notes)
 		alpha^ = {written = source.alpha_path, file = file, state = .Missing}
 		if len(data) == 0 {
 			append(notes, fmt.aprintf("texture %s was not found", base_name(source.alpha_path)))
@@ -545,80 +546,160 @@ load_textures :: proc(s: Services, sources: []model.Texture_Source, materials: [
 	return images, reports
 }
 
-// A texture's bytes and the file they came from, looked for where exporters
-// leave them: as written, beside the model, in a textures or materials folder
-// beside it or one up, by name in any letter case; then as a picture of the
-// same name in a format the reader decodes (a .png beside the .psd the file
-// names); then the file named even if it cannot be decoded; then, for a path
-// through an Assets folder (an s&box artist's C:\...\addons\citizen\Assets\
-// models\...), that asset under asset_roots.
+// Retargeter retains the resolved file for export, but only needs the bytes
+// until it has decoded the preview.
 @(private)
-find_texture :: proc(s: Services, path: string, folders: []string, asset_roots: []string = nil) -> (data: []byte, file: string) {
-	if path == "" {
-		return
+find_texture :: proc(s: Services, search: ^Texture_Search, path: string, notes: ^[dynamic]string) -> ([]byte, string) {
+	data, file, error := read_model_texture(s, search, slashes(unescape(path)))
+	if error != "" {
+		append(notes, error)
+		return nil, ""
 	}
-	name := base_name(path)
-	stem := filepath.stem(name)
-	ok: bool
-	for pass in 0 ..< 3 {
-		if pass != 1 && (pass == 2 || is_picture(name)) {
-			if data, ok = s.files.read_file(path, context.allocator); ok {
-				return data, path
-			}
-			for folder in folders {
-				file = join({folder, path})
-				if data, ok = s.files.read_file(file, context.allocator); ok {
-					return
-				}
-			}
-		}
-		for folder in folders {
-			for sub in ([?]string{"", "textures", "Textures", "materials", "../textures", "../Textures"}) {
-				dir := sub == "" ? folder : join({folder, sub}, context.temp_allocator)
-				entries, listed := s.files.list_directory(dir, context.temp_allocator)
-				if !listed {
-					continue
-				}
-				for e in entries {
-					match: bool
-					switch pass {
-					case 0:
-						match = strings.equal_fold(e.name, name) && is_picture(e.name)
-					case 1:
-						match = strings.equal_fold(filepath.stem(e.name), stem) && is_picture(e.name)
-					case:
-						match = strings.equal_fold(e.name, name)
-					}
-					if match && e.kind == .File {
-						file = join({dir, e.name})
-						if data, ok = s.files.read_file(file, context.allocator); ok {
-							return
-						}
-					}
-				}
-			}
-		}
-	}
-	clean, _ := strings.replace_all(path, `\`, "/", context.temp_allocator)
-	if i := strings.last_index(strings.to_lower(clean, context.temp_allocator), "/assets/"); i >= 0 {
-		asset := clean[i + len("/assets/"):]
-		for root in asset_roots {
-			file = join({root, asset})
-			if data, ok = s.files.read_file(file, context.allocator); ok {
-				return
-			}
-		}
-	}
-	return nil, ""
+	return data, strings.clone(file)
+}
+
+// One search per load or save. Cache folder listings only for this operation:
+// the user can restore a missing map and save again without reimporting.
+@(private)
+Texture_Search :: struct {
+	folders, roots: []string,
+	model_path, engine_path: string,
+	listings: map[string][]string,
 }
 
 @(private)
-is_picture :: proc(name: string) -> bool {
-	switch strings.to_lower(filepath.ext(name), context.temp_allocator) {
-	case ".png", ".jpg", ".jpeg", ".tga", ".bmp":
-		return true
+read_model_texture :: proc(s: Services, search: ^Texture_Search, path: string) -> (data: []byte, file, error: string) {
+	file, error = texture_file(s, search, path)
+	if file == "" {
+		return
 	}
-	return false
+	ok: bool
+	if data, ok = s.files.read_file(file, context.temp_allocator); !ok {
+		error = fmt.aprintf("Cannot read texture '%s'.", file)
+	}
+	return
+}
+
+// Prefer an authored path, then a matching filename, then an image with the
+// same stem (e.g. exported PNG for a PSD). Never pick by directory order.
+@(private)
+texture_file :: proc(s: Services, search: ^Texture_Search, path: string) -> (file, error: string) {
+	if path == "" {
+		return
+	}
+	allocator := context.allocator
+	context.allocator = context.temp_allocator
+	name := base_name(path)
+	stem := filepath.stem(name)
+	if filepath.is_abs(path) {
+		if s.files.kind(path) == .File {
+			file = path
+		}
+	} else {
+		for folder in search.folders {
+			direct := join({folder, path})
+			if s.files.kind(direct) == .File {
+				file = direct
+				break
+			}
+		}
+	}
+	if file != "" && picture_rank(name) >= 0 {
+		return
+	}
+	// Paths from another machine can still identify a precise project asset.
+	if i := strings.last_index(strings.to_lower(path), "/assets/"); i >= 0 && file == "" {
+		if search.roots == nil && search.model_path != "" {
+			search.roots = content_roots(s, search.model_path, search.engine_path)
+		}
+		for root in search.roots {
+			asset := join({root, path[i + len("/assets/"):]})
+			if s.files.kind(asset) == .File {
+				file = asset
+				break
+			}
+		}
+		if file != "" && picture_rank(name) >= 0 {
+			return
+		}
+	}
+	// Within each folder, prefer loose images over copies in subfolders.
+	// A PNG and a JPEG are alternatives, not two copies of the same file.
+	Match :: struct {
+		path: string,
+		depth, rank: int,
+		tied: bool,
+	}
+	alternative: Match
+	fbm, parent_fbm := "", ""
+	if strings.equal_fold(filepath.ext(search.model_path), ".fbx") {
+		fbm = strings.concatenate({filepath.stem(search.model_path), ".fbm"})
+		parent_fbm = join({"..", fbm})
+	}
+	for folder in search.folders {
+		for sub, i in ([?]string{"", fbm, parent_fbm, "textures", "Textures", "materials", "../textures", "../Textures"}) {
+			if i > 0 && sub == "" {
+				continue
+			}
+			dir := sub == "" ? folder : join({folder, sub})
+			files, listed := search.listings[dir]
+			if !listed {
+				found := make([dynamic]string, context.temp_allocator)
+				list_files(s, dir, sub != "" && sub != "materials", &found)
+				files = found[:]
+				search.listings[dir] = files
+			}
+			exact, other: Match
+			for candidate in files {
+				base := filepath.base(candidate)
+				best := &exact
+				rank := 0
+				if !strings.equal_fold(base, name) {
+					if alternative.path != "" || !strings.equal_fold(filepath.stem(base), stem) {
+						continue
+					}
+					rank = picture_rank(base)
+					if rank < 0 {
+						continue
+					}
+					best = &other
+				}
+				depth := strings.count(candidate, "/") + strings.count(candidate, "\\")
+				if best.path == "" || depth < best.depth || depth == best.depth && rank < best.rank {
+					best^ = {path = candidate, depth = depth, rank = rank}
+				} else if depth == best.depth && rank == best.rank {
+					best.tied = true
+				}
+			}
+			if exact.path != "" && file == "" {
+				if exact.tied {
+					return "", fmt.aprintf("More than one texture matches '%s'. Restore its authored relative path.", name, allocator = allocator)
+				}
+				file = exact.path
+				if picture_rank(name) >= 0 {
+					return
+				}
+			}
+			if other.path != "" {
+				alternative = other
+			}
+		}
+	}
+	if alternative.tied {
+		return "", fmt.aprintf("More than one texture matches '%s'. Restore its authored relative path.", name, allocator = allocator)
+	}
+	return alternative.path != "" ? alternative.path : file, ""
+}
+
+@(private)
+picture_rank :: proc(name: string) -> int {
+	extension := filepath.ext(name)
+	for ext, i in ([?]string{".png", ".tga", ".webp", ".jpg", ".jpeg", ".bmp", ".dds"}) {
+		if strings.equal_fold(extension, ext) {
+			return i
+		}
+	}
+	return -1
 }
 
 // ---- VMDL ---------------------------------------------------------------------

@@ -153,8 +153,11 @@ join2 :: proc(a, b: string) -> string {
 	return out
 }
 
-@(private = "file")
+@(private)
 slashes :: proc(path: string) -> string {
+	if !strings.contains_rune(path, '\\') {
+		return path
+	}
 	out, _ := strings.replace_all(path, "\\", "/", context.temp_allocator)
 	return out
 }
@@ -165,8 +168,9 @@ relative_to :: proc(root, path: string) -> string {
 	return err == nil ? slashes(r) : slashes(path)
 }
 
-// files are the primary files written (one per format).
-rig_export :: proc(s: Services, character: ^domain.Rig_Character, rig: ^domain.Rig_Generated, request: domain.Rig_Export_Request, progress: ^Progress = nil, allocator := context.allocator, allow_deformation_errors := false, meshopt := false, match_height := false) -> (files: []string, error: string) {
+// files are the primary files written (one per format). Missing texture
+// references are borrowed from the character, not removed from the session.
+rig_export :: proc(s: Services, character: ^domain.Rig_Character, rig: ^domain.Rig_Generated, request: domain.Rig_Export_Request, progress: ^Progress = nil, allocator := context.allocator, allow_deformation_errors := false, meshopt := false, match_height := false, missing_textures: ^[dynamic]string = nil, engine_path := "") -> (files: []string, error: string) {
 	if message := domain.rig_export_validate(character, rig, request.formats); message != "" {
 		return nil, message
 	}
@@ -206,7 +210,7 @@ rig_export :: proc(s: Services, character: ^domain.Rig_Character, rig: ^domain.R
 	source_materials := character.materials
 	vmats := make(map[int]string, len(character.materials), context.temp_allocator)
 	if plan.material_directory != "" {
-		copied, copy_error := copy_textures(s, &st, character, plan.material_directory)
+		copied, copy_error := copy_textures(s, &st, character, plan.material_directory, missing_textures, engine_path)
 		if copy_error != "" {
 			return nil, copy_error
 		}
@@ -217,8 +221,9 @@ rig_export :: proc(s: Services, character: ^domain.Rig_Character, rig: ^domain.R
 		source_materials = prepared
 		if .Vmdl in plan.formats {
 			needs_sidecars := false
-			for m in source_materials {
-				needs_sidecars ||= m.color_texture == "" && m.color_factor == nil
+			// A broken link isn't a request to copy unrelated images beside the model.
+			for m, i in source_materials {
+				needs_sidecars ||= m.color_texture == "" && m.color_factor == nil && character.materials[i].color_texture == ""
 			}
 			if needs_sidecars && character.source_path != "" {
 				copy_sidecars(s, &st, filepath.dir(character.source_path), plan.material_directory)
@@ -396,6 +401,9 @@ export_materials :: proc(s: Services, character: ^domain.Rig_Character, director
 	for k, v in vmats {
 		vmats[k] = strings.clone(v, allocator)
 	}
+	for &reference in missing {
+		reference = fmt.aprintf("Cannot find texture '%s' beside the imported model.", reference, allocator = allocator)
+	}
 	return {outputs, vmats, missing[:]}, ""
 }
 
@@ -404,54 +412,21 @@ export_materials :: proc(s: Services, character: ^domain.Rig_Character, director
 @(private = "file")
 IMAGE_EXTENSIONS := [?]string{".png", ".jpg", ".jpeg", ".tga", ".dds", ".webp"}
 
-@(private = "file")
-unescape :: proc(text: string) -> string {
-	b := strings.builder_make(context.temp_allocator)
-	for i := 0; i < len(text); i += 1 {
-		if text[i] == '%' && i + 2 < len(text) {
-			hex :: proc(c: byte) -> int {
-				switch c {
-				case '0' ..= '9':
-					return int(c - '0')
-				case 'a' ..= 'f':
-					return int(c - 'a' + 10)
-				case 'A' ..= 'F':
-					return int(c - 'A' + 10)
-				}
-				return -1
-			}
-			hi, lo := hex(text[i + 1]), hex(text[i + 2])
-			if hi >= 0 && lo >= 0 {
-				strings.write_byte(&b, byte(hi * 16 + lo))
-				i += 2
-				continue
-			}
-		}
-		strings.write_byte(&b, text[i])
-	}
-	return strings.to_string(b)
-}
-
 // Every file under folder, recursively when deep, as full paths, sorted.
-@(private = "file")
+@(private)
 list_files :: proc(s: Services, folder: string, deep: bool, out: ^[dynamic]string) {
 	entries, ok := s.files.list_directory(folder, context.temp_allocator)
 	if !ok {
 		return
 	}
-	names := make([]string, len(entries), context.temp_allocator)
-	for e, i in entries {
-		names[i] = e.name
-	}
-	slice.sort(names)
-	for name in names {
-		path := join2(folder, name)
-		#partial switch s.files.kind(path) {
+	slice.sort_by(entries, proc(a, b: Entry) -> bool {return a.name < b.name})
+	for entry in entries {
+		#partial switch entry.kind {
 		case .File:
-			append(out, path)
+			append(out, join2(folder, entry.name))
 		case .Directory:
-			if deep {
-				list_files(s, path, true, out)
+			if deep && !entry.link {
+				list_files(s, join2(folder, entry.name), true, out)
 			}
 		}
 	}
@@ -459,86 +434,38 @@ list_files :: proc(s: Services, folder: string, deep: bool, out: ^[dynamic]strin
 
 // TextureFiles.Copy: each texture a material links copied (or, embedded,
 // written) into destination/textures as "<n>_<name>", short enough for the
-// native compiler's path limit; the materials returned link the copies.
+// native compiler's path limit. Leave absent maps unbound in the copy only.
+// Ambiguous matches and failures reading a found file are still errors.
 @(private = "file")
-// missing, when given, takes the textures that cannot be found instead of
-// failing: the link is dropped and the material matched by name later.
-copy_textures :: proc(s: Services, st: ^Staged, character: ^domain.Rig_Character, destination: string, missing: ^[dynamic]string = nil) -> (materials: []domain.Rig_Source_Material, error: string) {
+copy_textures :: proc(s: Services, st: ^Staged, character: ^domain.Rig_Character, destination: string, missing: ^[dynamic]string, engine_path := "") -> (materials: []domain.Rig_Source_Material, error: string) {
 	references := make(map[string]string, 16, context.temp_allocator)
-	order := 0
-	source_folder := character.source_path == "" ? "" : filepath.dir(character.source_path)
-	resolve :: proc(s: Services, st: ^Staged, character: ^domain.Rig_Character, destination, source_folder: string, references: ^map[string]string, order: ^int, reference: string) -> (relative: string, error: string) {
+	search := rig_texture_search(character, engine_path)
+	resolve :: proc(s: Services, st: ^Staged, character: ^domain.Rig_Character, destination: string, search: ^Texture_Search, references: ^map[string]string, missing: ^[dynamic]string, reference: string) -> (relative: string, error: string) {
 		if strings.trim_space(reference) == "" {
 			return "", ""
 		}
-		key := strings.to_lower(reference, context.temp_allocator)
+		decoded := slashes(unescape(reference))
+		key := strings.to_lower(decoded, context.temp_allocator)
 		if prior, ok := references[key]; ok {
 			return prior, ""
 		}
-		decoded := slashes(unescape(reference))
-		name := filepath.base(decoded)
+		data, name, problem := rig_texture(s, character, search, decoded)
+		if problem != "" {
+			return "", problem
+		}
+		if name == "" {
+			references[key] = ""
+			if missing != nil {
+				append(missing, reference)
+			}
+			return "", ""
+		}
 		safe := strings.builder_make(context.temp_allocator)
 		for r in name {
 			ok := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-' || r >= 0x80
 			strings.write_rune(&safe, ok ? r : '_')
 		}
 		safe_name := strings.to_string(safe)
-		embedded: []byte
-		for e in character.embedded_textures {
-			if strings.equal_fold(slashes(e.name), decoded) {
-				embedded = e.data
-				break
-			}
-		}
-		source := ""
-		if embedded == nil {
-			direct := ""
-			if filepath.is_abs(decoded) {
-				direct = decoded
-			} else if source_folder != "" {
-				direct = join2(source_folder, decoded)
-			}
-			if direct != "" && s.files.kind(direct) == .File {
-				source = direct
-			}
-			if source == "" && source_folder != "" {
-				parent := filepath.dir(source_folder)
-				fbm := strings.concatenate({filepath.stem(character.source_path), ".fbm"}, context.temp_allocator)
-				candidates := [5]string{source_folder, join2(source_folder, fbm), join2(parent, fbm), join2(source_folder, "textures"), join2(parent, "textures")}
-				seen := make(map[string]bool, 5, context.temp_allocator)
-				for c in candidates {
-					if strings.to_lower(c, context.temp_allocator) in seen || s.files.kind(c) != .Directory {
-						continue
-					}
-					seen[strings.to_lower(c, context.temp_allocator)] = true
-					found := make([dynamic]string, context.temp_allocator)
-					list_files(s, c, c != source_folder, &found)
-					matches := make([dynamic]string, context.temp_allocator)
-					for f in found {
-						if strings.equal_fold(filepath.base(f), name) {
-							append(&matches, f)
-						}
-					}
-					if len(matches) > 1 {
-						return "", fmt.aprintf("More than one texture matches '%s'. Restore its authored relative path.", name)
-					}
-					if len(matches) == 1 {
-						source = matches[0]
-						break
-					}
-				}
-			}
-			if source == "" {
-				return "", fmt.aprintf("Cannot find texture '%s' beside the imported model.", reference)
-			}
-		}
-		data := embedded
-		if data == nil {
-			ok: bool
-			if data, ok = s.files.read_file(source, context.temp_allocator); !ok {
-				return "", fmt.aprintf("Cannot read texture '%s'.", source)
-			}
-		}
 		if filepath.ext(safe_name) == "" {
 			extension := image_extension(data)
 			if extension == "" {
@@ -562,7 +489,6 @@ copy_textures :: proc(s: Services, st: ^Staged, character: ^domain.Rig_Character
 		relative = strings.concatenate({"textures/", prefix, stem, extension})
 		stage(st, join2(destination, relative), data)
 		references[key] = relative
-		order^ += 1
 		return relative, ""
 	}
 	materials = make([]domain.Rig_Source_Material, len(character.materials), context.temp_allocator)
@@ -570,22 +496,14 @@ copy_textures :: proc(s: Services, st: ^Staged, character: ^domain.Rig_Character
 		materials[i] = m
 		p := &materials[i]
 		for field in ([]^string{&p.color_texture, &p.normal_texture, &p.roughness_texture, &p.metallic_roughness_texture, &p.metalness_texture, &p.occlusion_texture, &p.emissive_texture, &p.opacity_texture}) {
-			field^, error = resolve(s, st, character, destination, source_folder, &references, &order, field^)
-			if error != "" && missing != nil && strings.has_prefix(error, "Cannot find texture") {
-				append(missing, error)
-				field^, error = "", ""
-			}
+			field^, error = resolve(s, st, character, destination, &search, &references, missing, field^)
 			if error != "" {
 				return
 			}
 		}
 		if sg, ok := &p.specular_glossiness.?; ok {
 			for field in ([]^string{&sg.diffuse_texture, &sg.specular_glossiness_texture}) {
-				field^, error = resolve(s, st, character, destination, source_folder, &references, &order, field^)
-				if error != "" && missing != nil && strings.has_prefix(error, "Cannot find texture") {
-					append(missing, error)
-					field^, error = "", ""
-				}
+				field^, error = resolve(s, st, character, destination, &search, &references, missing, field^)
 				if error != "" {
 					return
 				}
