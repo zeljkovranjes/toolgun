@@ -83,10 +83,12 @@ publish_login :: proc(s: Services, engine_path: string, allocator := context.all
 		launch      = publish_launch_id(),
 	}
 	body := domain.publish_login_body(login.ticket, engine, publish_now(), context.temp_allocator)
-	reply := publish_send(s, &account, "POST", "/account/login/2", transmute([]byte)body, false, nil, context.temp_allocator)
+	reply := publish_send(s, &account, "POST", "/account/login/2", transmute([]byte)body, false, nil, context.temp_allocator, timeout = 20)
 	switch {
 	case reply.error != "":
 		return refuse(.Offline, fmt.tprintf("Could not reach sbox.game: %s", reply.error))
+	case reply.status >= 500:
+		return refuse(.Offline, fmt.tprintf("sbox.game is unavailable (%d).", reply.status))
 	case reply.status == 200:
 		result, ok := domain.publish_login_reply(reply.body, context.temp_allocator)
 		if !ok {
@@ -204,7 +206,8 @@ publish_send :: proc(s: Services, account: ^Publish_Account, method, path: strin
 		}
 		for tries := 1; ; tries += 1 {
 			reply = s.http.request({method = method, url = url, headers = headers[:], body = body, timeout = timeout, progress = progress}, allocator)
-			if reply.error != "" || reply.status < 500 || tries > 5 || progress_cancelled(progress) {
+			// The account poll retries with a fresh Steam ticket.
+			if reply.error != "" || reply.status < 500 || path == "/account/login/2" || tries > 5 || progress_cancelled(progress) {
 				break
 			}
 			time.sleep(publish_retry_wait * time.Duration(tries))

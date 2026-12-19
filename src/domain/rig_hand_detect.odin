@@ -278,6 +278,38 @@ extreme_mean :: proc(surface: ^Rig_Mesh_Part, branch: []i32, origin, axis: [3]f3
 	return sum / f32(n)
 }
 
+// Four forward branches can all be fingers: a splayed thumb may never
+// cross the forearm-normal cut that separates them. Look behind the
+// knuckles for a fifth, sideways projection with a narrow closed section.
+@(private = "file")
+lateral_thumb :: proc(c: ^Rig_Character, points: [][3]f32, wrist, axis, across: [3]f32, spread: []f32, reach, h: f32) -> (base, tip: [3]f32, found: bool) {
+	side := f32(0)
+	for p in points {
+		delta := p - wrist
+		forward := rig_dot(delta, axis)
+		if forward <= 0 || forward > reach * .6 {
+			continue
+		}
+		lateral := rig_dot(delta, across)
+		if abs(lateral) > abs(side) {
+			side, tip = lateral, p
+		}
+	}
+	if abs(side) < .06 * h || side > spread[0] - .02 * h && side < spread[len(spread) - 1] + .02 * h {
+		return
+	}
+	direction := side > 0 ? across : -across
+	p := tip - direction * abs(side) * .2
+	cut := rig_mesh_sections_cut(c, p, direction, h * .065, h * .00001, context.temp_allocator)
+	section, ok := rig_section_nearest(cut, p)
+	if !ok || section.radius < h * .005 || section.radius > h * .03 || rig_distance(p, section.center) > h * .03 {
+		return
+	}
+	base = rig_lerp(wrist, section.center, .45)
+	tip = section.center + direction * abs(side) * .2
+	return base, tip, true
+}
+
 @(private = "file")
 Leg_Segment :: struct {
 	from, to: [3]f32,
@@ -668,6 +700,14 @@ detect_geometry :: proc(character: ^Rig_Character, anatomy: ^Rig_Anatomy, side: 
 			thumb = i
 		}
 	}
+	side_base, side_tip: [3]f32
+	side_thumb := false
+	if !rig_exact_active && len(ordered) == 4 && anatomy.palm_centers[side] != nil {
+		side_base, side_tip, side_thumb = lateral_thumb(character, vertices[:], wrist, axis, across, spread, reach, height)
+		if side_thumb {
+			thumb = rig_dot(side_tip - wrist, across) < digit_center ? -1 : len(ordered)
+		}
+	}
 	others := make([dynamic]int, 0, 4, context.temp_allocator)
 	for i in 0 ..< len(ordered) {
 		if i != thumb {
@@ -684,11 +724,15 @@ detect_geometry :: proc(character: ^Rig_Character, anatomy: ^Rig_Anatomy, side: 
 		others_tip += branch_tip(surface, ordered[i], wrist, axis)
 	}
 	others_tip /= f32(len(others))
-	thumb_direction := branch_tip(surface, ordered[thumb], wrist, axis) - others_tip
+	thumb_direction := (side_thumb ? side_tip : branch_tip(surface, ordered[thumb], wrist, axis)) - others_tip
 	thumb_spread := rig_dot(thumb_direction, across) >= 0 ? across : -across
 	anatomy.hands[side] = Rig_Hand_Frame{axis, rig_normalize(rig_cross(axis, thumb_spread)) * (side == .L ? 1 : -1), 0.6}
 	names := make([]string, len(ordered), context.temp_allocator)
-	names[thumb] = "Thumb"
+	if side_thumb {
+		place_chain("Thumb", side, side_base, side_tip, vertices[:], height, anatomy)
+	} else {
+		names[thumb] = "Thumb"
+	}
 	for o, i in others {
 		names[o] = RIG_FINGERS[i + 1]
 	}
@@ -718,7 +762,7 @@ detect_geometry :: proc(character: ^Rig_Character, anatomy: ^Rig_Anatomy, side: 
 		}
 		place_chain(names[i], side, base_point, tip, vertices[:], height, anatomy)
 	}
-	if len(best) < 5 {
+	if len(best) < 5 && !side_thumb {
 		count := len(best)
 		digits := [6]string{"0", "1", "2", "3", "4", "5"}
 		append(&anatomy.warnings, strings.concatenate({hand_warning, " has ", digits[count], " detected finger branches; check their assignments."}))

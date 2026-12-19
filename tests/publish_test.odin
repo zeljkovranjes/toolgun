@@ -349,6 +349,7 @@ Fake_Backend :: struct {
 	prepares:        int,
 	publishes:       int,
 	logins:          int,
+	login_unavailable: bool,
 	puts:            int,
 	inline:          int,
 	blobs:           int,
@@ -405,6 +406,9 @@ fake_request :: proc(request: usecases.Http_Request, allocator: runtime.Allocato
 	switch {
 	case path == "/account/login/2":
 		fake.logins += 1
+		if fake.login_unavailable {
+			return answer(503, "", allocator)
+		}
 		return answer(200, `{"Id":7,"Session":"fresh","Memberships":[{"Ident":"team","Title":"Team"}]}`, allocator)
 	case strings.has_prefix(path, "/package/get/2/"):
 		// As the real one answers for a package nobody released: no Public or
@@ -533,6 +537,19 @@ publishing_runs_the_whole_exchange :: proc(t: ^testing.T) {
 		orgs := make([]usecases.Publish_Org, 1, context.temp_allocator)
 		orgs[0] = {"team", "Team"}
 		return {state = .Connected, name = "Someone", steam_id = 7, orgs = orgs, session = {token = "old", engine_path = engine, launch = "launch"}}
+	}
+
+	when ODIN_OS != .Darwin {
+		// A temporary outage returns control to the poller, which can
+		// connect on its next attempt without restarting the publisher.
+		fake = {login_unavailable = true}
+		offline := usecases.publish_connect(s, engine)
+		testing.expect_value(t, offline.state, usecases.Publish_Connection.Offline)
+		testing.expect_value(t, fake.logins, 1)
+		fake.login_unavailable = false
+		online := usecases.publish_connect(s, engine)
+		testing.expect_value(t, online.state, usecases.Publish_Connection.Connected)
+		testing.expect_value(t, len(online.orgs), 1)
 	}
 
 	// sbox.game has everything: nothing goes up, the version is made.

@@ -395,6 +395,25 @@ skeleton_up :: proc(character: ^Rig_Character, presets: []Preset) -> (up: [3]f32
 // named skeleton decides up, facing and horizontal origin. Legs standing
 // side by side are never turned.
 rig_humanoid_normalize :: proc(character: ^Rig_Character, presets: []Preset = nil, exact := true) {
+	// Unrecognised mesh names default to Body. An alternate outfit or a
+	// prop parked offstage must not become part of the silhouette. Leave
+	// the mesh and its skin in place for body groups. Some files hide the
+	// only body, so don't discard it when there is no visible substitute.
+	if !exact && rig_has_hidden(character) {
+		visible := 0
+		for m in character.meshes {
+			if !m.hidden && m.kind == .Body && len(m.triangles) > 0 {
+				visible += len(m.vertices)
+			}
+		}
+		if visible >= 20 {
+			for &m in character.meshes {
+				if m.hidden && m.kind == .Body {
+					m.kind = .Accessory
+				}
+			}
+		}
+	}
 	up: [3]f32
 	named := false
 	if !exact {

@@ -601,7 +601,7 @@ nearest_bone :: proc(s: ^Loaded, index: int) -> int {
 }
 
 @(private)
-build_skeleton :: proc(s: ^Loaded, up_axis: model.Up_Axis, unit_meters: f32, unit_stated: bool) {
+bone_rest_worlds :: proc(s: ^Loaded) {
 	n := len(s.bones)
 	s.bone_world = make([]matrix[4, 4]f32, n)
 	for m, b in s.bones {
@@ -615,7 +615,12 @@ build_skeleton :: proc(s: ^Loaded, up_axis: model.Up_Axis, unit_meters: f32, uni
 	} else {
 		cluster_rest(s)
 	}
-	bones := make([]model.Bone, n)
+}
+
+@(private)
+build_skeleton :: proc(s: ^Loaded, up_axis: model.Up_Axis, unit_meters: f32, unit_stated: bool) {
+	bone_rest_worlds(s)
+	bones := make([]model.Bone, len(s.bones))
 	for m, b in s.bones {
 		parent := s.parent_model[m] >= 0 ? nearest_bone(s, s.parent_model[m]) : -1
 		local := s.bone_world[b]

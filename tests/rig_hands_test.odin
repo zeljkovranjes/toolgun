@@ -46,6 +46,30 @@ box_hand :: proc() -> (character: ^domain.Rig_Character, anatomy: ^domain.Rig_An
 	return
 }
 
+@(test)
+rig_wide_hand_finds_wrist_behind_separate_fingers :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	c := domain.Rig_Character{meshes = {
+		box_mesh({31, 60, 0}, {5, 6, 6}),
+		box_mesh({37, 60, 0}, {1, 4.5, 4.5}),
+		box_mesh({41, 60, 0}, {3, 4, 8}),
+		box_mesh({48, 60, -4}, {4, 1, 1}),
+		box_mesh({48, 60, 0}, {4, 1, 1}),
+		box_mesh({48, 60, 4}, {4, 1, 1}),
+	}}
+	a := domain.rig_anatomy_new()
+	a.height = 100
+	domain.rig_anatomy_set(a, "LowerArm.L", {26, 60, 0}, .6)
+	domain.rig_anatomy_set(a, "Hand.L", {48, 60, 0}, .6)
+	wrist, ok := domain.rig_wrist_fitting_detect(&c, a, .L).?
+	testing.expectf(t, ok && domain.rig_distance(wrist, {37, 60, 0}) < 1.1, "expected the wrist, got %v", wrist)
+	c.meshes = c.meshes[:3]
+	testing.expect(t, domain.rig_wrist_fitting_detect(&c, a, .L) == nil, "a wide cuff alone is not a hand")
+}
+
 // Each view lifts the pixel a box's centre projects to back onto that centre,
 // halfway between the box's front and back faces, from every side the views
 // look from.

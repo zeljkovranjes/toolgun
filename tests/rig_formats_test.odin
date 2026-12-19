@@ -9,6 +9,69 @@ import "../src/formats/kv3"
 import "../src/formats/model"
 import "../src/formats/texture"
 
+@(test)
+rig_fbx_uses_skin_bind_pose_and_excludes_wire_controls :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	// Child comes first, saved at x=2 but bound at x=8. The only
+	// visible object is an edge widget, so the surface must stay shown.
+	source := `Objects: {
+    Geometry: 1, "Geometry::widget", "Mesh" {
+        Vertices: *6 { a: 0,-300,0, 0,300,0 }
+        PolygonVertexIndex: *0 { a: }
+    }
+    Model: 2, "Model::widget", "Mesh" {}
+    Geometry: 3, "Geometry::body", "Mesh" {
+        Vertices: *9 { a: 0,0,0, 8,0,0, 8,1,0 }
+        PolygonVertexIndex: *3 { a: 0,1,-3 }
+    }
+    Model: 4, "Model::body", "Mesh" {
+        Properties70: {
+            P: "Visibility", "Visibility", "", "A", 0
+        }
+    }
+    Model: 5, "Model::wrist", "LimbNode" {
+        Properties70: {
+            P: "Lcl Translation", "Lcl Translation", "", "A", 2,0,0
+        }
+    }
+    Model: 6, "Model::arm", "LimbNode" {}
+    Deformer: 7, "Deformer::Skin", "Skin" {}
+    Deformer: 8, "SubDeformer::arm", "Cluster" {
+        Indexes: *1 { a: 0 }
+        Weights: *1 { a: 1 }
+        Transform: *16 { a: 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 }
+    }
+    Deformer: 9, "SubDeformer::wrist", "Cluster" {
+        Indexes: *2 { a: 1,2 }
+        Weights: *2 { a: 1,1 }
+        Transform: *16 { a: 1,0,0,0, 0,1,0,0, 0,0,1,0, -8,0,0,1 }
+    }
+}
+Connections: {
+    C: "OO", 1,2
+    C: "OO", 3,4
+    C: "OO", 5,6
+    C: "OO", 7,3
+    C: "OO", 8,7
+    C: "OO", 9,7
+    C: "OO", 6,8
+    C: "OO", 5,9
+}
+`
+	c, err := fbx.read_character(transmute([]byte)source, "posed", "")
+	if !testing.expect(t, err == "", err) || !testing.expect(t, len(c.meshes) == 1 && len(c.existing_skin) == 1 && len(c.existing_skin[0]) == 3) {
+		return
+	}
+	testing.expect(t, !c.meshes[0].hidden)
+	joint := c.existing_bones[c.existing_skin[0][1].joints[0]]
+	testing.expect_value(t, joint.name, "wrist")
+	testing.expect_value(t, joint.position, c.meshes[0].vertices[1])
+	testing.expect_value(t, c.existing_bones[joint.parent].name, "arm")
+}
+
 // A written FBX parses back to the same nodes and property bytes.
 @(test)
 fbx_write_parses_back :: proc(t: ^testing.T) {
