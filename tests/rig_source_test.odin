@@ -261,6 +261,87 @@ rig_skinned_import_keeps_its_skin_and_extra_bones :: proc(t: ^testing.T) {
 	}
 }
 
+@(test)
+rig_sfm_clothing_and_body_follow_one_skeleton :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	c := long_eared_character()
+	defer usecases.rig_close_character(c)
+	// A partial clothing armature comes first in the FBX. It shares the
+	// torso and arms but has neither a head nor knees.
+	bones := make([dynamic]domain.Rig_Source_Bone)
+	clothing_joints := [7]int{0, 1, 2, 3, 11, 12, 13}
+	for name, i in ([7]string{"Waist", "Spine 1", "Spine 2", "Spine 4", "Collar L", "Arm L", "Elbow L"}) {
+		source := c.existing_bones[clothing_joints[i]]
+		append(&bones, domain.Rig_Source_Bone{name, i - 1, source.position})
+	}
+	clothing := len(bones)
+	for name, i in ([6]string{"Waist", "Spine 1", "Spine 2", "Spine 4", "Neck 1", "Head"}) {
+		b := c.existing_bones[i]
+		b.name = name
+		if b.parent >= 0 {
+			b.parent += clothing
+		}
+		append(&bones, b)
+	}
+	for side, index in ([2]string{"L", "R"}) {
+		start := len(bones)
+		for name, j in ([8]string{"Leg", "Knee", "Foot", "Toes", "Collar", "Arm", "Elbow", "Hand"}) {
+			b := c.existing_bones[7 + index * 21 + j]
+			b.name = fmt.aprintf("%s %s", name, side)
+			b.parent = j == 0 ? clothing : j == 4 ? clothing + 3 : start + j - 1
+			append(&bones, b)
+		}
+	}
+	append(&bones, domain.Rig_Source_Bone{"Hair", clothing + 5, {7, 148, 0}}, domain.Rig_Source_Bone{"Belt", clothing, {0, 74, 3}})
+	c.existing_bones = bones[:]
+	c.existing_skin = make([][]model.Source_Influence, len(c.meshes))
+	owners := [?]int{2, clothing + 5, len(bones) - 2, clothing + 6, clothing + 8, 5, 6, clothing + 13, len(bones) - 1, clothing + 14, clothing + 16, clothing + 19, clothing + 20, clothing + 21}
+	for owner, p in owners {
+		c.existing_skin[p] = make([]model.Source_Influence, len(c.meshes[p].vertices))
+		for &row in c.existing_skin[p] {
+			row = {joints = {u16(owner), 0, 0, 0}, weights = {1, 0, 0, 0}}
+		}
+	}
+	presets := usecases.retarget_presets(source_services())
+	skeleton := domain.Skeleton{bones = make([]domain.Bone, len(bones))}
+	for b, i in bones {
+		skeleton.bones[i] = {name = b.name, parent = b.parent}
+	}
+	mapping, preset := domain.detect_mapping(skeleton, presets)
+	testing.expect_value(t, preset, "sfm_waist")
+	testing.expect_value(t, mapping.bones[.Hips], clothing)
+	testing.expect_value(t, mapping.bones[.Clavicle_L], clothing + 10)
+	testing.expect_value(t, mapping.bones[.Forearm_L], clothing + 12)
+	testing.expect_value(t, mapping.bones[.Calf_R], clothing + 15)
+	profile := domain.Rig_Profile{version = 1, maximum_influences = 4, bones = domain.rig_canonical_bones()}
+	w := domain.rig_wizard_make(&profile)
+	if !testing.expect_value(t, usecases.rig_load_landmarks(source_services(), w, c), "") || !testing.expect(t, w.anatomy.source != nil) {
+		return
+	}
+	for w.rig == nil {
+		if !testing.expect_value(t, domain.rig_wizard_continue(w), "") {
+			return
+		}
+	}
+	rig := w.rig
+	testing.expect(t, rig.authored)
+	for role, p in ([9]string{"SpineMid", "Head", "Extra:Hair", "UpperLeg.L", "Foot.L", "UpperArm.L", "LowerArm.L", "Hand.L", "Extra:Belt"}) {
+		want := domain.Rig_Influence{i32(domain.rig_bone_index(rig, role)), 1}
+		for row in rig.weights[p] {
+			testing.expect_value(t, row[0], want)
+		}
+	}
+	for pair in ([2][2]string{{"Extra:Hair", "Head"}, {"Extra:Belt", "Pelvis"}}) {
+		joint := domain.rig_bone_index(rig, pair[0])
+		if testing.expect(t, joint >= 0) {
+			testing.expect_value(t, rig.bones[joint].parent, domain.rig_bone_index(rig, pair[1]))
+		}
+	}
+}
+
 // The tail must not pull either the root or the whole character backwards.
 @(test)
 rig_origin_follows_pelvis_not_tail :: proc(t: ^testing.T) {
