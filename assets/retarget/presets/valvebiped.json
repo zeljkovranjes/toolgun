@@ -65,7 +65,8 @@
 			"L_Foot"
 		],
 		"toe_l": [
-			"L_Toe0"
+			"L_Toe0",
+			"LLeg_Toe1"
 		],
 		"thigh_r": [
 			"R_Thigh"
@@ -77,7 +78,8 @@
 			"R_Foot"
 		],
 		"toe_r": [
-			"R_Toe0"
+			"R_Toe0",
+			"RLeg_Toe1"
 		],
 		"thumb_1_l": [
 			"L_Finger0"
