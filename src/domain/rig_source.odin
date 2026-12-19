@@ -329,6 +329,45 @@ rig_source_supported :: proc(source: ^Rig_Source_Pose, a: ^Rig_Anatomy, bottom: 
 	return true
 }
 
+// A dressed model can omit the skin beneath its boots or sleeves. Retry
+// the same joint tests with the visible, skinned garments included. Never
+// feed a failed retry's bounds or volume into geometry-only detection.
+@(private)
+rig_source_covered :: proc(c: ^Rig_Character, source: ^Rig_Source_Pose, a: ^Rig_Anatomy) -> (bottom: f32, ok: bool) {
+	parts := make([dynamic]Rig_Mesh_Part, 0, len(c.meshes), context.temp_allocator)
+	covered := false
+	for m, i in c.meshes {
+		if m.hidden {
+			continue
+		}
+		if m.kind == .Body {
+			append(&parts, m)
+		} else if (m.kind == .Shoe || m.kind == .Clothing) && i < len(c.existing_skin) && len(c.existing_skin[i]) > 0 {
+			garment := m
+			garment.kind = .Body
+			append(&parts, garment)
+			covered = true
+		}
+	}
+	if !covered {
+		return
+	}
+	dressed := Rig_Character{meshes = parts[:]}
+	bottom = rig_character_minimum(&dressed).y
+	height := rig_character_maximum(&dressed).y - bottom
+	volume, built := rig_volume_make(parts[:])
+	if !built {
+		return
+	}
+	body := rig_body_vertices(&dressed, context.temp_allocator)
+	candidate := Rig_Anatomy{height = height, volume = volume, views = rig_views_make(body, height)}
+	if !rig_source_supported(source, &candidate, bottom) {
+		return
+	}
+	a.height, a.volume, a.views, a.source = height, volume, candidate.views, source
+	return bottom, true
+}
+
 @(private)
 rig_source_body :: proc(c: ^Rig_Character, a: ^Rig_Anatomy, bottom: f32, centerline: Maybe(f32)) {
 	p := &a.source.position

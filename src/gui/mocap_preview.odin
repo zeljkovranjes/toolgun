@@ -8,6 +8,7 @@ import "core:sync"
 
 import sdl "vendor:sdl3"
 
+import "../adapters"
 import "../usecases"
 import clay "../vendor/clay"
 
@@ -61,24 +62,17 @@ mocap_stream_run :: proc(job: ^Job, s: usecases.Services) -> string {
 	if problem != "" {
 		return problem
 	}
-	read, output, out_err := os.pipe()
+	read, output, out_err := adapters.child_pipe(child_reads = false)
 	if out_err != nil {
 		return os.error_string(out_err)
 	}
 	defer os.close(read)
-	input, write, in_err := os.pipe()
+	input, write, in_err := adapters.child_pipe(child_reads = true)
 	if in_err != nil {
 		os.close(output)
 		return os.error_string(in_err)
 	}
 	defer os.close(write)
-	when ODIN_OS == .Windows {
-		if !mocap_private_pipe(read) || !mocap_private_pipe(write) {
-			os.close(input)
-			os.close(output)
-			return "Could not isolate the preview pipes."
-		}
-	}
 	child, err := os.process_start({command = {exe, "preview", job.path}, stdin = input, stdout = output})
 	os.close(input)
 	os.close(output)

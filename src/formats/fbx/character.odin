@@ -81,7 +81,7 @@ read_character :: proc(data: []byte, name, source_path: string, allocator := con
 			continue
 		}
 		geo, owner := s.objects[connection.child], s.objects[connection.parent]
-		if geo.class == "Geometry" && geo.sub == "Mesh" && owner.class == "Model" {
+		if geo.class == "Geometry" && geo.sub == "Mesh" && owner.class == "Model" && has_faces(geo.node) {
 			if property_number(&s, owner, "Visibility", 1) == 0 {
 				hides = true
 			} else {
@@ -94,7 +94,7 @@ read_character :: proc(data: []byte, name, source_path: string, allocator := con
 	parts := make([dynamic]model.Corner_Mesh)
 	geometry_of := make([dynamic]int, context.temp_allocator)
 	for geo, g in s.objects {
-		if geo.class != "Geometry" || geo.sub != "Mesh" {
+		if geo.class != "Geometry" || geo.sub != "Mesh" || !has_faces(geo.node) {
 			continue
 		}
 		vertices_node, has_vertices := child(geo.node, "Vertices")
@@ -109,10 +109,8 @@ read_character :: proc(data: []byte, name, source_path: string, allocator := con
 			return {}, "Invalid FBX vertex array."
 		}
 		point_count := xyz.count / 3
-		polygon: Prop
-		if p, ok := child(geo.node, "PolygonVertexIndex"); ok {
-			polygon = node_array(p)
-		}
+		p, _ := child(geo.node, "PolygonVertexIndex")
+		polygon := node_array(p)
 		indices := make([dynamic]i32, 0, polygon.count * 2, context.temp_allocator)
 		corners := make([dynamic]i32, 0, polygon.count * 2, context.temp_allocator)
 		polygons := make([dynamic]i32, 0, polygon.count * 2, context.temp_allocator)
@@ -321,7 +319,9 @@ read_character :: proc(data: []byte, name, source_path: string, allocator := con
 		return c, ""
 	}
 
-	// Existing bones: LimbNode and Root models, positions from their rest worlds.
+	// Keep the rigger's file-order indices, but resolve the bind pose in
+	// parent order just as the retargeter does. A saved pose can differ
+	// from the surface's pose, especially on constrained arms and fingers.
 	bone_models := make([dynamic]int, 0, 16, context.temp_allocator)
 	bone_index := make(map[int]int, 16, context.temp_allocator)
 	for o, i in s.objects {
@@ -330,20 +330,26 @@ read_character :: proc(data: []byte, name, source_path: string, allocator := con
 			append(&bone_models, i)
 		}
 	}
+	has_skin := false
+	for o in s.objects {
+		if o.sub == "Cluster" {
+			has_skin = true
+			break
+		}
+	}
+	if has_skin && len(bone_models) > 0 {
+		context.allocator = context.temp_allocator
+		select_bones(&s)
+		bone_rest_worlds(&s)
+	}
 	bones := make([]model.Source_Bone, len(bone_models))
 	for m, b in bone_models {
 		parent := -1
 		if p := s.parent_model[m]; p >= 0 {
 			parent = bone_index[p] or_else -1
 		}
-		world := rest_world(&s, m)
-		bones[b] = {name = s.objects[m].name, parent = parent, position = direction(axes, {world[0, 3], world[1, 3], world[2, 3]}) * unit_cm}
-	}
-	has_skin := false
-	for o in s.objects {
-		if o.sub == "Cluster" {
-			has_skin = true
-		}
+		world := has_skin && s.bone_of[m] >= 0 ? s.bone_world[s.bone_of[m]] : rest_world(&s, m)
+		bones[b] = {name = s.objects[m].name, parent = parent, position = direction(axes, world[3].xyz) * unit_cm}
 	}
 	c.existing_bones = bones
 	c.has_existing_skin = has_skin
@@ -351,6 +357,14 @@ read_character :: proc(data: []byte, name, source_path: string, allocator := con
 		c.existing_skin = character_skin(&s, parts[:], geometry_of[:], bone_index)
 	}
 	return c, ""
+}
+
+// Blender exports custom rig widgets as edge-only meshes. They have no
+// renderable surface and must not affect visibility, bounds or skin coverage.
+@(private = "file")
+has_faces :: proc(geometry: Node) -> bool {
+	p, ok := child(geometry, "PolygonVertexIndex")
+	return ok && node_array(p).count > 0
 }
 
 // Keep weights in control-point order. Unlike rendering, the rigger doesn't

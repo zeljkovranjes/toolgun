@@ -363,6 +363,8 @@ rig_body_detector_detect :: proc(character: ^Rig_Character, pose: Rig_Character_
 		if rig_source_supported(source, a, lo.y) {
 			a.source = source
 			rig_source_body(character, a, lo.y, centerline)
+		} else if bottom, covered := rig_source_covered(character, source, a); covered {
+			rig_source_body(character, a, bottom, centerline)
 		}
 	}
 	if a.source == nil {
@@ -545,7 +547,16 @@ estimate_body :: proc(character: ^Rig_Character, a: ^Rig_Anatomy, body: [][3]f32
 	for side in Rig_Side {
 		role := side == .L ? "Hand.L" : "Hand.R"
 		if wrist, ok := rig_wrist_fitting_detect(character, a, side).?; ok {
-			a.palm_centers[side] = rig_anatomy_get(a, role)
+			palm := rig_anatomy_get(a, role)
+			if !rig_exact_active && rig_distance(palm, wrist) > a.height * .075 {
+				// The first estimate reached the knuckles. Refit the
+				// elbow along the shorter arm and seed fingers in the palm.
+				shoulder := rig_anatomy_get(a, side == .L ? "UpperArm.L" : "UpperArm.R")
+				elbow := rig_body_detector_refine_center(body, rig_lerp(shoulder, wrist, .52), wrist - shoulder, h * .045)
+				rig_anatomy_set(a, side == .L ? "LowerArm.L" : "LowerArm.R", elbow, .6)
+				palm = rig_lerp(wrist, palm, .5)
+			}
+			a.palm_centers[side] = palm
 			landmark, _ := rig_anatomy_find(a, role)
 			rig_anatomy_set(a, role, wrist, landmark.confidence)
 		}
@@ -1181,12 +1192,32 @@ rig_wrist_fitting_detect :: proc(character: ^Rig_Character, anatomy: ^Rig_Anatom
 		axis = refined
 		sections = wrist_scan(character, wrist, axis, h)
 	}
+	best := wrist_bottleneck(sections, h)
+	if best != nil || rig_exact_active {
+		return best
+	}
+	// On a stylised hand the seed can already cut several separate
+	// fingers. Only then search farther up the forearm for a wider wrist.
+	digits := 0
+	for s in rig_mesh_sections_cut(character, wrist, axis, h * .12, h * .00001, context.temp_allocator) {
+		if s.radius >= .005 * h && s.radius < .025 * h && rig_distance(s.center, wrist) < h * .08 {
+			digits += 1
+		}
+	}
+	if digits < 3 {
+		return nil
+	}
+	return wrist_bottleneck(wrist_scan(character, wrist - axis * h * .065, axis, h, .13), h, .025, .065)
+}
+
+@(private = "file")
+wrist_bottleneck :: proc(sections: []Wrist_Section, h: f32, minimum := f32(.01), maximum := f32(.045)) -> Maybe([3]f32) {
 	best: Maybe([3]f32)
 	best_score: f32 = 0
 	outer: for item in sections {
 		offset, section := item.offset, item.section
 		radius := math.sqrt(section.area / math.PI)
-		if radius < h * 0.01 || radius > h * 0.045 {
+		if radius < h * minimum || radius > h * maximum {
 			continue
 		}
 		for s in sections {
@@ -1226,14 +1257,14 @@ rig_wrist_fitting_detect :: proc(character: ^Rig_Character, anatomy: ^Rig_Anatom
 }
 
 @(private = "file")
-wrist_scan :: proc(character: ^Rig_Character, wrist, axis: [3]f32, h: f32) -> []Wrist_Section {
+wrist_scan :: proc(character: ^Rig_Character, wrist, axis: [3]f32, h: f32, reach := f32(.085)) -> []Wrist_Section {
 	sections := make([dynamic]Wrist_Section, 0, 67, context.temp_allocator)
 	for i in 0 ..= 66 {
 		offset := h * (-0.12 + f32(i) * 0.00225)
 		seed := wrist + axis * offset
 		best: Maybe(Rig_Section)
 		distance := math.INF_F32
-		for s in rig_mesh_sections_cut(character, seed, axis, h * 0.085, h * 0.00001, context.temp_allocator) {
+		for s in rig_mesh_sections_cut(character, seed, axis, h * reach, h * 0.00001, context.temp_allocator) {
 			d := rig_distance(s.center, seed)
 			if d < h * 0.04 && d < distance {
 				distance = d

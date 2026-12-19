@@ -44,7 +44,7 @@ http_get_all :: proc(urls: []string, allocator: runtime.Allocator) -> []usecases
 			}
 		}
 
-		stderr_r, stderr_w, pipe_err := os.pipe()
+		stderr_r, stderr_w, pipe_err := child_pipe(child_reads = false)
 		if pipe_err != nil {
 			responses[i].error = fmt.aprintf("could not start curl: %s", os.error_string(pipe_err), allocator = allocator)
 			continue
@@ -157,19 +157,19 @@ http_request :: proc(request: usecases.Http_Request, allocator: runtime.Allocato
 		option(&config, "data-binary", string(request.body))
 	}
 
-	stdin_r, stdin_w, in_err := os.pipe()
+	stdin_r, stdin_w, in_err := child_pipe(child_reads = true)
 	if in_err != nil {
 		reply.error = fmt.aprintf("could not start curl: %s", os.error_string(in_err), allocator = allocator)
 		return
 	}
-	stdout_r, stdout_w, out_err := os.pipe()
+	stdout_r, stdout_w, out_err := child_pipe(child_reads = false)
 	if out_err != nil {
 		os.close(stdin_r)
 		os.close(stdin_w)
 		reply.error = fmt.aprintf("could not start curl: %s", os.error_string(out_err), allocator = allocator)
 		return
 	}
-	stderr_r, stderr_w, err_err := os.pipe()
+	stderr_r, stderr_w, err_err := child_pipe(child_reads = false)
 	if err_err != nil {
 		os.close(stdin_r)
 		os.close(stdin_w)
@@ -220,7 +220,12 @@ http_request :: proc(request: usecases.Http_Request, allocator: runtime.Allocato
 		}
 		drain(stdout_r, buffer[:], &output)
 		drain(stderr_r, buffer[:], &errors)
-		state, _ = os.process_wait(process, 50 * time.Millisecond)
+		wait_err: os.Error
+		state, wait_err = os.process_wait(process, 50 * time.Millisecond)
+		if wait_err != nil && wait_err != .Timeout {
+			reply.error = fmt.aprintf("could not wait for curl: %s", os.error_string(wait_err), allocator = allocator)
+			return
+		}
 	}
 	drain(stdout_r, buffer[:], &output)
 	drain(stderr_r, buffer[:], &errors)
@@ -238,7 +243,7 @@ http_request :: proc(request: usecases.Http_Request, allocator: runtime.Allocato
 		}
 		body = body[:mark]
 	}
-	if !state.success || reply.status == 0 {
+	if !state.success || state.exit_code != 0 || reply.status == 0 {
 		text := strings.trim_space(string(errors[:]))
 		// curl's message names the host; the address's query can be a secret.
 		text, _ = strings.replace_all(text, request.url, "the address", context.temp_allocator)

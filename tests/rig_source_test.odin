@@ -459,6 +459,64 @@ rig_neck_retry_respects_a_reviewed_joint :: proc(t: ^testing.T) {
 }
 
 @(test)
+rig_hidden_alternates_do_not_move_body_or_hand_nodes :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	base := long_eared_character()
+	base.existing_bones, base.has_existing_skin = nil, false
+	c := base^
+	c.meshes = make([]domain.Rig_Mesh_Part, len(base.meshes) + 2)
+	n := copy(c.meshes, base.meshes)
+	c.meshes[n] = box_mesh({-200, 100, 0}, {15, 30, 10})
+	c.meshes[n + 1] = box_mesh({25, 210, 20}, {20, 20, 20})
+	c.meshes[n].hidden, c.meshes[n + 1].hidden = true, true
+	domain.rig_humanoid_normalize(base, nil, false)
+	domain.rig_humanoid_normalize(&c, nil, false)
+	want, err := domain.rig_body_detector_detect(base)
+	if !testing.expect(t, err == "", err) {
+		return
+	}
+	got, fit_error := domain.rig_body_detector_detect(&c)
+	if !testing.expect(t, fit_error == "", fit_error) {
+		return
+	}
+	testing.expect_value(t, got.height, want.height)
+	for p in want.points {
+		testing.expectf(t, domain.rig_anatomy_get(got, p.role) == p.position, "alternate moved %s", p.role)
+	}
+	testing.expect(t, len(c.meshes) == n + 2 && c.meshes[n].hidden && c.meshes[n + 1].hidden)
+}
+
+@(test)
+rig_skinned_shoes_support_the_authored_ankles :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	c := long_eared_character()
+	c.existing_skin = make([][]model.Source_Influence, len(c.meshes))
+	for &m, i in c.meshes {
+		if m.vertices[0].y == 0 {
+			m.kind = .Shoe
+			c.existing_skin[i] = make([]model.Source_Influence, len(m.vertices))
+			for &row in c.existing_skin[i] {
+				row.weights[0] = 1
+				row.joints[0] = m.vertices[0].x > 0 ? 9 : 30
+			}
+		}
+	}
+	w := domain.rig_wizard_make(nil)
+	defer domain.rig_extras_release(c)
+	if err := usecases.rig_load_landmarks(source_services(), w, c); testing.expect(t, err == "", err) {
+		testing.expect(t, w.anatomy.source != nil)
+		testing.expect_value(t, domain.rig_anatomy_get(w.anatomy, "Root").y, f32(0))
+		testing.expect_value(t, domain.rig_anatomy_get(w.anatomy, "Toe.L"), [3]f32{9, 3, 10})
+	}
+}
+
+@(test)
 rig_untrusted_armatures_and_exact_mode_keep_geometry :: proc(t: ^testing.T) {
 	arena: virtual.Arena
 	_ = virtual.arena_init_growing(&arena)
