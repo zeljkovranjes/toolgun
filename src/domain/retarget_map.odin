@@ -741,7 +741,6 @@ to_lower :: proc(c: byte) -> byte {
 // short spine's top bone stays the chest. When nearly every bone ends in
 // _<number>, as converters number nodes (pelvis_78), the numbers are ignored.
 preset_mapping :: proc(preset: Preset, skeleton: Skeleton) -> (mapping: Bone_Mapping) {
-	mapping = mapping_empty()
 	names := make([]string, len(skeleton.bones), context.temp_allocator)
 	stripped := make([]string, len(skeleton.bones), context.temp_allocator)
 	numbered := 0
@@ -757,18 +756,70 @@ preset_mapping :: proc(preset: Preset, skeleton: Skeleton) -> (mapping: Bone_Map
 	if numbered * 10 >= len(skeleton.bones) * 9 {
 		names = stripped
 	}
-	rank := make(map[Role]int, len(Role), context.temp_allocator)
-	for entry, order in preset.bones {
-		if mapping.bones[entry.role] >= 0 && rank[entry.role] < order {
+	// Clothing can bring its own partial copy of the body skeleton. Resolve
+	// each waist separately: mixing the first arms with another rig's head
+	// breaks the hierarchy even when every name was found.
+	hips := make([dynamic]int, context.temp_allocator)
+	for entry in preset.bones {
+		if entry.role != .Hips {
 			continue
 		}
 		for name, i in names {
 			if preset_name_matches(preset, name, entry.name) {
-				if mapping.bones[entry.role] < 0 {
-					mapping.bones[entry.role] = i
-					mapping.confidence[entry.role] = 1
-					rank[entry.role] = order
-				}
+				append(&hips, i)
+			}
+		}
+		if len(hips) > 0 {
+			break
+		}
+	}
+	if len(hips) < 2 {
+		return match_preset_names(preset, names)
+	}
+	branch := make([]int, len(names), context.temp_allocator)
+	slice.fill(branch, -1)
+	for hip, i in hips {
+		branch[hip] = i
+	}
+	groups := make([][dynamic]int, len(hips), context.temp_allocator)
+	for _, i in names {
+		for b := i; b >= 0; b = skeleton.bones[b].parent {
+			if k := branch[b]; k >= 0 {
+				branch[i] = k
+				append(&groups[k], i)
+				break
+			}
+		}
+	}
+	best := -1
+	for group in groups {
+		candidate := match_preset_names(preset, names, group[:])
+		score := core_mapped(candidate) * len(Role)
+		for b in candidate.bones {
+			score += int(b >= 0)
+		}
+		if mapping_violations(candidate, skeleton) == 0 {
+			score += len(Role) * len(Role)
+		}
+		if score > best {
+			mapping, best = candidate, score
+		}
+	}
+	return
+}
+
+@(private = "file")
+match_preset_names :: proc(preset: Preset, names: []string, group: []int = nil) -> (mapping: Bone_Mapping) {
+	mapping = mapping_empty()
+	for entry in preset.bones {
+		if mapping.bones[entry.role] >= 0 {
+			continue
+		}
+		for j in 0 ..< (group == nil ? len(names) : len(group)) {
+			i := group == nil ? j : group[j]
+			if preset_name_matches(preset, names[i], entry.name) {
+				mapping.bones[entry.role] = i
+				mapping.confidence[entry.role] = 1
 				break
 			}
 		}

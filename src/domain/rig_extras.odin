@@ -157,6 +157,46 @@ segment_end :: proc(role: Role) -> (next: Role, limb: bool) {
 	return role, false
 }
 
+// A clothing armature may repeat part of the body hierarchy. Give its
+// joints the same roles only where the entire bind chain back to a second
+// pelvis agrees. Matching a name alone could steal a helper or a prop.
+@(private = "file")
+map_clothing_joints :: proc(bones: []Rig_Source_Bone, mapping: Bone_Mapping, role_of: []int) {
+	hips := mapping.bones[.Hips]
+	tolerance := rig_distance(bones[hips].position, bones[mapping.bones[.Head]].position) * .001
+	same :: proc(a, b: Rig_Source_Bone, tolerance: f32) -> bool {
+		return strings.equal_fold(a.name, b.name) && rig_distance_sq(a.position, b.position) <= tolerance * tolerance
+	}
+	duplicate := false
+	for b, i in bones {
+		if i != hips && same(b, bones[hips], tolerance) {
+			duplicate = true
+			break
+		}
+	}
+	if !duplicate {
+		return
+	}
+	for joint, role in mapping.bones {
+		if joint < 0 {
+			continue
+		}
+		for _, i in bones {
+			if role_of[i] >= 0 {
+				continue
+			}
+			a, b := joint, i
+			for a >= 0 && b >= 0 && a != b && same(bones[a], bones[b], tolerance) {
+				if a == hips {
+					role_of[i] = int(role)
+					break
+				}
+				a, b = bones[a].parent, bones[b].parent
+			}
+		}
+	}
+}
+
 // Reads what a skinned import keeps: source is the pose the detection
 // took from the file's own skeleton. False when there is nothing to keep.
 rig_extras_prepare :: proc(character: ^Rig_Character, presets: []Preset, source: ^Rig_Source_Pose) -> bool {
@@ -183,6 +223,7 @@ rig_extras_prepare :: proc(character: ^Rig_Character, presets: []Preset, source:
 			role_of[b] = int(role)
 		}
 	}
+	map_clothing_joints(bones, mapping, role_of)
 	// A bone above a mapped one is part of the body's own chain.
 	above := make([]bool, count, context.temp_allocator)
 	depth := make([]int, count, context.temp_allocator)
