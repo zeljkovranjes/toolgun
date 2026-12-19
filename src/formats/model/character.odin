@@ -35,6 +35,12 @@ Mesh_Kind :: enum u8 {
 	Accessory,
 }
 
+// In file order, including maps used only by a shader. FBX also names them.
+UV_Set :: struct {
+	name:   string,
+	values: [][2]f32,
+}
+
 // One mesh of an Imported_Character (MeshPart).
 Corner_Mesh :: struct {
 	name:               string,
@@ -49,7 +55,7 @@ Corner_Mesh :: struct {
 	// Each empty, or one per triangle corner.
 	corner_normals:     [][3]f32,
 	// Lower-left origin (v up); native rendering and DMX invert v.
-	corner_uvs:         [][2]f32,
+	uv_sets:            []UV_Set,
 	corner_colors:      [][4]f32,
 	// Index into Imported_Character.materials per triangle, -1 for none;
 	// empty when the mesh has no materials.
@@ -83,11 +89,22 @@ SPEC_GLOSS_DEFAULT :: Spec_Gloss_Material {
 	glossiness_factor = 1,
 }
 
+Texture_Slot :: enum {
+	Color,
+	Normal,
+	Roughness,
+	Metalness,
+	Occlusion,
+	Emission,
+	Opacity,
+}
+
 // A material as the file authored it (SourceMaterial). Empty texture strings
 // mean none; a texture is a path (absolute once resolved, or as the file
 // wrote it) or the name of an Embedded_Texture.
 Source_Material :: struct {
 	name:                       string,
+	texture_uv:                 [Texture_Slot]int,
 	color_texture:              string,
 	color_factor:               Maybe([3]f32),
 	vertex_colors:              bool,

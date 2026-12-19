@@ -991,6 +991,7 @@ borrow_weights :: proc(joints: [][4]u16, weights: [][4]f32, indices: []u32) {
 @(private)
 Primitive :: struct {
 	position, normal, uv, joints, weights, index:                         Accessor,
+	extra_uvs:                                                            []Accessor,
 	has_position, has_normal, has_uv, has_joints, has_weights, has_index: bool,
 }
 
@@ -1069,6 +1070,19 @@ draco_primitive :: proc(d: ^Document, compressed, attributes: json.Value) -> (p:
 	p.position, p.has_position = stream(d, mesh, compressed, attributes, "POSITION")
 	p.normal, p.has_normal = stream(d, mesh, compressed, attributes, "NORMAL")
 	p.uv, p.has_uv = stream(d, mesh, compressed, attributes, "TEXCOORD_0")
+	extra := make([dynamic]Accessor, context.temp_allocator)
+	for set := 1; ; set += 1 {
+		name := strings.concatenate({"TEXCOORD_", int_text(set)}, context.temp_allocator)
+		if _, has := object_get(attributes, name); !has {
+			break
+		}
+		a, ok := stream(d, mesh, compressed, attributes, name)
+		if !ok {
+			a, _ = accessor(d, int(number_of(attributes, name, -1)))
+		}
+		append(&extra, a)
+	}
+	p.extra_uvs = extra[:]
 	p.joints, p.has_joints = stream(d, mesh, compressed, attributes, "JOINTS_0")
 	p.weights, p.has_weights = stream(d, mesh, compressed, attributes, "WEIGHTS_0")
 	p.index = {

@@ -23,7 +23,7 @@ rig_fbx_morphs_roundtrip_sparse_seams_and_skin :: proc(t: ^testing.T) {
 				name = "head",
 				vertices = {{1, 20, 3}, {5, 20, 3}, {5, 24, 3}, {1, 24, 3}},
 				triangles = {2, 3, 0, 0, 1, 2},
-				corner_uvs = {{1, 1}, {0, 1}, {0, 0}, {0, 0}, {1, 0}, {.5, 1}},
+				uv_sets = {{values = {{1, 1}, {0, 1}, {0, 0}, {0, 0}, {1, 0}, {.5, 1}}}},
 				morphs = {
 					{
 						name = "smile.L",

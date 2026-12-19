@@ -41,7 +41,7 @@ scene_of :: proc(c: model.Imported_Character, allocator := context.allocator) ->
 	for m, mi in c.meshes {
 		corners := len(m.triangles)
 		has_normals := len(m.corner_normals) == corners
-		has_uvs := len(m.corner_uvs) == corners
+		has_uvs := len(m.uv_sets) > 0
 		has_colors := len(m.corner_colors) == corners
 		seen := make(map[Key]u32, corners, context.temp_allocator)
 		positions := make([dynamic][3]f32, 0, len(m.vertices))
@@ -57,7 +57,7 @@ scene_of :: proc(c: model.Imported_Character, allocator := context.allocator) ->
 				key.normal = m.corner_normals[k]
 			}
 			if has_uvs {
-				key.uv = m.corner_uvs[k]
+				key.uv = m.uv_sets[0].values[k]
 			}
 			if has_colors {
 				key.color = m.corner_colors[k]

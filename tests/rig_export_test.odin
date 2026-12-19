@@ -116,7 +116,7 @@ tube :: proc() -> (character: ^domain.Rig_Character, rig: ^domain.Rig_Generated)
 		vertices           = vertices[:],
 		triangles          = triangles[:],
 		corner_normals     = normals,
-		corner_uvs         = uvs,
+		uv_sets            = slice.clone([]model.UV_Set{{values = uvs}}),
 		corner_colors      = colors,
 		triangle_materials = materials[:],
 	}
@@ -351,7 +351,7 @@ rigged_morphs_follow_seams_height_and_vertex_reordering :: proc(t: ^testing.T) {
 	character, rig := tube()
 	m := &character.meshes[0]
 	tip := len(m.vertices) - 1
-	for &uv, i in m.corner_uvs {
+	for &uv, i in m.uv_sets[0].values {
 		uv.x = f32(i) / 1024
 	}
 	shift, turn := [3]f32{.254, -.508, 1.27}, [3]f32{0, .125, 0}
@@ -443,7 +443,7 @@ meshopt_preserves_seams_translucent_order_and_skin :: proc(t: ^testing.T) {
 	character.materials[1].translucent = true
 	m := character.meshes[0]
 	// Identify corners even when two faces share the same point at a seam.
-	for &uv, i in m.corner_uvs {
+	for &uv, i in m.uv_sets[0].values {
 		uv.x = f32(i) / 1024
 	}
 	original := slice.clone(m.triangles)
@@ -453,7 +453,7 @@ meshopt_preserves_seams_translucent_order_and_skin :: proc(t: ^testing.T) {
 	seen := make([]bool, len(original))
 	reordered := false
 	for index, i in mesh.triangles {
-		from := int(mesh.corner_uvs[i].x * 1024)
+		from := int(mesh.uv_sets[0].values[i].x * 1024)
 		testing.expect(t, !seen[from] && from % 3 == i % 3, "lost a corner or changed winding")
 		seen[from] = true
 		testing.expect_value(t, mesh.vertices[index], m.vertices[original[from]])
@@ -496,7 +496,7 @@ meshopt_handles_islands_repeated_indices_and_unused_points :: proc(t: ^testing.T
 	got := result.meshes[0]
 	testing.expect(t, slice.equal(got.triangles, []i32{0,1,0, 1,0,2, 3,4,5}))
 	testing.expect_value(t, got.vertices[6], mesh.vertices[0])
-	testing.expect_value(t, len(got.corner_uvs), 0)
+	testing.expect_value(t, len(got.uv_sets), 0)
 }
 
 @(test)
@@ -530,7 +530,10 @@ rig_strip_preserves_the_mesh_without_the_source_skeleton :: proc(t: ^testing.T) 
 		testing.expect(t, !plain.has_existing_skin && len(plain.existing_bones) == 0 && len(plain.existing_skin) == 0)
 		testing.expect(t, slice.equal(plain.meshes[0].vertices, original.meshes[0].vertices))
 		testing.expect(t, slice.equal(plain.meshes[0].triangles, original.meshes[0].triangles))
-		testing.expect(t, slice.equal(plain.meshes[0].corner_uvs, original.meshes[0].corner_uvs))
+		testing.expect_value(t, len(plain.meshes[0].uv_sets), len(original.meshes[0].uv_sets))
+		for set, i in plain.meshes[0].uv_sets {
+			testing.expect(t, slice.equal(set.values, original.meshes[0].uv_sets[i].values))
+		}
 		testing.expect_value(t, len(plain.materials), len(original.materials))
 	}
 }
@@ -553,7 +556,7 @@ rig_fbx_reads_back_bones_weights_and_mesh :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(back.meshes), 1)
 	testing.expect_value(t, len(back.meshes[0].triangles), len(character.meshes[0].triangles))
 	testing.expect_value(t, len(back.materials), 2)
-	testing.expect_value(t, len(back.meshes[0].corner_uvs), len(character.meshes[0].corner_uvs))
+	testing.expect(t, slice.equal(back.meshes[0].uv_sets[0].values, character.meshes[0].uv_sets[0].values))
 	if testing.expect(t, len(back.existing_skin) == 1 && len(back.existing_skin[0]) == len(rig.weights[0])) {
 		for row, v in back.existing_skin[0] {
 			for w in rig.weights[0][v] {
@@ -596,6 +599,196 @@ rig_gltf_and_glb_read_back_bones_weights_and_mesh :: proc(t: ^testing.T) {
 	testing.expect_value(t, glb_read_error, "")
 	expect_bones(t, glb_scene.skeleton, rig, 100, same_name, "glb")
 	expect_weights(t, glb_scene, character, rig, 100, same_name, "glb")
+}
+
+@(test)
+rig_shader_uvs_keep_unreferenced_seams_and_channel_order :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	character, rig := tube()
+	m := &character.meshes[0]
+	// No material references the damage map. The shared point at corners
+	// 2 and 3 differs only on that map; 1 and 4 only on the third.
+	base := m.uv_sets[0].values
+	damage, detail := slice.clone(base), slice.clone(base)
+	damage[3] = {1.75, -.125}
+	detail[4] = {-.5, .625}
+	m.uv_sets = {{"Base", base}, {"Damage", damage}, {"Detail", detail}}
+	c, skin := domain.rig_meshopt(character, rig)
+	sets := c.meshes[0].uv_sets
+	if !testing.expect_value(t, len(sets), 3) {
+		return
+	}
+	damage_count, detail_count := 0, 0
+	for uv, i in sets[1].values {
+		if uv == damage[3] {
+			damage_count += 1
+			testing.expect_value(t, c.meshes[0].vertices[c.meshes[0].triangles[i]], m.vertices[m.triangles[3]])
+		}
+		if sets[2].values[i] == detail[4] {
+			detail_count += 1
+			testing.expect_value(t, c.meshes[0].vertices[c.meshes[0].triangles[i]], m.vertices[m.triangles[4]])
+		}
+	}
+	testing.expect_value(t, damage_count, 1)
+	testing.expect_value(t, detail_count, 1)
+	check :: proc(t: ^testing.T, sets: []model.UV_Set, parts: []model.Corner_Mesh, named: bool) {
+		at := 0
+		for part in parts {
+			if !testing.expect_value(t, len(part.uv_sets), len(sets)) {
+				return
+			}
+			for got, channel in part.uv_sets {
+				if named {
+					testing.expect_value(t, got.name, sets[channel].name)
+				}
+				for uv, i in got.values {
+					want := sets[channel].values[at + i]
+					testing.expect(t, abs(uv.x - want.x) < .00001 && abs(uv.y - want.y) < .00001)
+				}
+			}
+			at += len(part.triangles)
+		}
+		testing.expect_value(t, at, len(sets[0].values))
+	}
+	data, err := domain.rig_export_fbx(&c, &skin, c.materials)
+	testing.expect_value(t, err, "")
+	fb, problem := fbx.read_character(data, "tube", "", strip_rig = true)
+	testing.expect_value(t, problem, "")
+	check(t, sets, fb.meshes, true)
+	for binary in ([2]bool{false, true}) {
+		doc, buf, issue := domain.rig_export_gltf(&c, &skin, "tube.bin", c.materials, binary, {})
+		testing.expect_value(t, issue, "")
+		loader := gltf.Loader{data = &buf, procedure = proc(data: rawptr, uri: string) -> ([]byte, bool) {
+			return (^[]byte)(data)^, uri == "tube.bin"
+		}}
+		back, read_error := gltf.read_character(doc, "tube", "", loader)
+		testing.expect_value(t, read_error, "")
+		check(t, sets, back.meshes, false)
+	}
+	text, _, export_error := domain.rig_export_vmdl("tube.dmx", &c, &skin, nil)
+	testing.expect_value(t, export_error, "")
+	scene, read_error := dmx.read(text)
+	testing.expect_value(t, read_error, "")
+	for binary in ([2]bool{false, true}) {
+		if binary {
+			bytes := dmx.write_model(scene.skeleton, scene.meshes, {"skin", "shirt"}, "tube", .Binary)
+			scene, read_error = dmx.read(bytes)
+			testing.expect_value(t, read_error, "")
+		}
+		if !testing.expect_value(t, len(scene.meshes), 1) {
+			return
+		}
+		mesh := scene.meshes[0]
+		if !testing.expect_value(t, len(mesh.extra_uvs), 2) {
+			return
+		}
+		testing.expect_value(t, len(mesh.positions), len(m.vertices) + 2)
+		testing.expect_value(t, len(mesh.indices), len(base))
+		for v, i in mesh.indices {
+			for set, j in sets {
+				uv := j == 0 ? mesh.uvs[v] : mesh.extra_uvs[j - 1][v]
+				want := set.values[i]
+				testing.expect(t, abs(uv.x - want.x) < .00001 && abs(1 - uv.y - want.y) < .00001)
+			}
+		}
+	}
+	m.uv_sets[1].values = damage[1:]
+	testing.expect(t, domain.rig_character_validate(character) != "", "a truncated damage map must not reach the exporter")
+}
+
+@(test)
+rig_textureless_model_requests_a_second_shader_stream :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	put_file(t, join(folder, "example.sbproj"), `{"Title":"Test","Type":"game","Ident":"test","Org":"local"}`)
+	assets := join(folder, "Assets")
+	c, rig := tube()
+	m := &c.meshes[0]
+	m.uv_sets = {m.uv_sets[0], {"Damage", make([][2]f32, len(m.triangles))}}
+	for _, i in m.triangle_materials {
+		if i % 2 == 0 {
+			m.triangle_materials[i] = -1
+		}
+	}
+	_, error := usecases.rig_export(adapters.os_services(), c, rig, {directory = assets, file_name = "damage", formats = {.Vmdl}})
+	if !testing.expect_value(t, error, "") {
+		return
+	}
+	doc, issue := vmdl.read(read_text(join(assets, "damage.vmdl")), {})
+	testing.expect_value(t, issue, "")
+	testing.expect_value(t, len(doc.material_remaps), 3)
+	for binding in doc.material_remaps {
+		text := read_text(join(assets, binding.to))
+		testing.expect(t, strings.contains(text, "F_SECONDARY_UV 1"), "the compiler strips the damage coordinates without a secondary stream")
+		testing.expect(t, strings.contains(text, "g_bUseSecondaryUvForAmbientOcclusion 0"), "AO must not sample the damage map")
+	}
+}
+
+@(test)
+rig_material_maps_can_use_different_uv_sets :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	c, rig := tube()
+	base := c.meshes[0].uv_sets[0].values
+	c.meshes[0].uv_sets = {{"Skin", base}, {"Baked", slice.clone(base)}}
+	c.materials[0].color_texture = "skin.png"
+	c.materials[0].occlusion_texture = "ao.png"
+	c.materials[0].texture_uv[.Occlusion] = 1
+	doc, buf, error := domain.rig_export_gltf(c, rig, "tube.bin", c.materials, false, {})
+	testing.expect_value(t, error, "")
+	loader := gltf.Loader{data = &buf, procedure = proc(data: rawptr, uri: string) -> ([]byte, bool) {
+		return (^[]byte)(data)^, uri == "tube.bin"
+	}}
+	back, problem := gltf.read_character(doc, "tube", "tube.gltf", loader)
+	if !testing.expect_value(t, problem, "") {
+		return
+	}
+	testing.expect_value(t, back.materials[0].texture_uv[.Color], 0)
+	testing.expect_value(t, back.materials[0].texture_uv[.Occlusion], 1)
+	data, err := domain.rig_export_fbx(c, rig, c.materials)
+	testing.expect_value(t, err, "")
+	fb, issue := fbx.read_character(data, "tube", "")
+	if testing.expect_value(t, issue, "") {
+		testing.expect_value(t, fb.materials[0].texture_uv[.Color], 0)
+		testing.expect_value(t, fb.materials[0].texture_uv[.Occlusion], 1)
+	}
+
+	// With the color explicitly on UV1, generated materials must still
+	// sample that map. Keep the former UV0 available on the other slot.
+	c.meshes[0].uv_sets[1].values[0] = {.75, .125}
+	c.materials[0].texture_uv[.Color] = 1
+	doc, buf, error = domain.rig_export_gltf(c, rig, "tube.bin", c.materials, false, {})
+	testing.expect_value(t, error, "")
+	back, problem = gltf.read_character(doc, "tube", "tube.gltf", loader)
+	if !testing.expect_value(t, problem, "") {
+		return
+	}
+	// glTF splits the tube by material, so each primitive has its own
+	// vertex indices and skin.
+	rig.weights = make(domain.Rig_Weights, len(back.meshes))
+	for mesh, i in back.meshes {
+		rig.weights[i] = make([][]domain.Rig_Influence, len(mesh.vertices))
+		for &row in rig.weights[i] {
+			row = {{0, 1}}
+		}
+	}
+	blob, _, vmdl_error := domain.rig_export_vmdl("tube.dmx", &back, rig, nil)
+	testing.expect_value(t, vmdl_error, "")
+	scene, dmx_error := dmx.read(blob)
+	if testing.expect_value(t, dmx_error, "") && testing.expect_value(t, len(scene.meshes[0].extra_uvs), 1) {
+		mesh := scene.meshes[0]
+		testing.expect_value(t, mesh.uvs[mesh.indices[0]], [2]f32{.75, .875})
+		testing.expect_value(t, mesh.extra_uvs[0][mesh.indices[0]], [2]f32{0, 1})
+	}
 }
 
 @(test)

@@ -1,9 +1,11 @@
 package dmx
 
+import "core:fmt"
 import "core:hash"
 import "core:math"
 import "core:mem"
 import "core:strconv"
+import "core:strings"
 
 import "../model"
 
@@ -34,7 +36,7 @@ BINARY_ABOVE :: 8 << 20
 write_model :: proc(skeleton: model.Skeleton, meshes: []model.Mesh, material_names: []string, name: string, encoding := Encoding.Auto, allocator := context.allocator, forward_parity: i32 = 2, unassigned: []string = nil) -> []byte {
 	text_size := 4096 + len(skeleton.bones) * 400
 	for m in meshes {
-		text_size += len(m.positions) * 160 + len(m.indices) * 8
+		text_size += len(m.positions) * (160 + 40 * len(m.extra_uvs)) + len(m.indices) * 8
 		// Delta states write only moved vertices; this bounds them.
 		text_size += len(m.morphs) * (len(m.positions) * 16 + 400)
 	}
@@ -142,11 +144,16 @@ write_model :: proc(skeleton: model.Skeleton, meshes: []model.Mesh, material_nam
 		place(&d, vertex_data)
 		set_string(vertex_data, "name", "bind")
 		colored := len(m.colors) == vertices
-		if colored {
-			set_strings(vertex_data, "vertexFormat", {"position$0", "normal$0", "texcoord$0", "blendweights$0", "blendindices$0", "color$0"})
-		} else {
-			set_strings(vertex_data, "vertexFormat", {"position$0", "normal$0", "texcoord$0", "blendweights$0", "blendindices$0"})
+		format := make([dynamic]string, 0, 6 + len(m.extra_uvs), context.temp_allocator)
+		append(&format, "position$0", "normal$0", "texcoord$0")
+		for _, set in m.extra_uvs {
+			append(&format, fmt.tprintf("texcoord$%d", set + 1))
 		}
+		append(&format, "blendweights$0", "blendindices$0")
+		if colored {
+			append(&format, "color$0")
+		}
+		set_strings(vertex_data, "vertexFormat", format[:])
 		set_int(vertex_data, "jointCount", 4)
 		set_bool(vertex_data, "flipVCoordinates", false)
 		set_floats(vertex_data, "position$0", .Vector3_Array, flat(m.positions))
@@ -163,6 +170,11 @@ write_model :: proc(skeleton: model.Skeleton, meshes: []model.Mesh, material_nam
 		uvs := len(m.uvs) == vertices ? m.uvs : make([][2]f32, vertices, context.temp_allocator)
 		set_floats(vertex_data, "texcoord$0", .Vector2_Array, flat(uvs))
 		set_ints(vertex_data, "texcoord$0Indices", identity)
+		for values, set in m.extra_uvs {
+			field := format[3 + set]
+			set_floats(vertex_data, field, .Vector2_Array, flat(values))
+			set_ints(vertex_data, strings.concatenate({field, "Indices"}, context.temp_allocator), identity)
+		}
 		if colored {
 			set_floats(vertex_data, "color$0", .Vector4_Array, flat(m.colors))
 			set_ints(vertex_data, "color$0Indices", identity)

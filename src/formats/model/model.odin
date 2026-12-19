@@ -93,6 +93,8 @@ Mesh :: struct {
 	normals:   [][3]f32,
 	// Empty when the file has none; v grows downwards, as image rows do.
 	uvs:       [][2]f32,
+	// Further channels in order, starting at TEXCOORD1.
+	extra_uvs: [][][2]f32,
 	// Linear RGBA per vertex; empty when the file has none.
 	colors:    [][4]f32,
 	// Bone indices and weights per vertex; empty for a mesh that is not skinned.

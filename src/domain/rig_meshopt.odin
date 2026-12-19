@@ -2,6 +2,18 @@ package domain
 
 import "../formats/model"
 
+@(private)
+remapped_uv_sets :: proc(sets: []model.UV_Set, corners: int) -> []model.UV_Set {
+	if len(sets) == 0 {
+		return nil
+	}
+	out := make([]model.UV_Set, len(sets))
+	for set, i in sets {
+		out[i] = {set.name, make([][2]f32, corners)}
+	}
+	return out
+}
+
 // Both the vertex fetch reorder and scan splitting change control point
 // indices. A negative destination means that point went to the other part.
 @(private)
@@ -154,7 +166,7 @@ rig_meshopt :: proc(character: ^Rig_Character, rig: ^Rig_Generated) -> (out: Rig
 		dst.vertices = make([][3]f32, n)
 		dst.triangles = make([]i32, len(indices))
 		dst.corner_normals = make([][3]f32, len(m.corner_normals))
-		dst.corner_uvs = make([][2]f32, len(m.corner_uvs))
+		dst.uv_sets = remapped_uv_sets(m.uv_sets, len(indices))
 		dst.corner_colors = make([][4]f32, len(m.corner_colors))
 		skin.weights[part] = make([][]Rig_Influence, n)
 		remap := make([]i32, n)
@@ -171,8 +183,8 @@ rig_meshopt :: proc(character: ^Rig_Character, rig: ^Rig_Generated) -> (out: Rig
 				if len(m.corner_normals) > 0 {
 					dst.corner_normals[to] = m.corner_normals[from]
 				}
-				if len(m.corner_uvs) > 0 {
-					dst.corner_uvs[to] = m.corner_uvs[from]
+				for set, j in m.uv_sets {
+					dst.uv_sets[j].values[to] = set.values[from]
 				}
 				if len(m.corner_colors) > 0 {
 					dst.corner_colors[to] = m.corner_colors[from]

@@ -307,9 +307,10 @@ read :: proc(data: []byte, name, source_path: string, files: Files, guess_up := 
 			}
 		}
 		if any_uv {
-			mesh.corner_uvs = make([][2]f32, len(item.corners))
+			mesh.uv_sets = make([]model.UV_Set, 1)
+			mesh.uv_sets[0].values = make([][2]f32, len(item.corners))
 			for corner, k in item.corners {
-				mesh.corner_uvs[k] = corner.uv >= 0 ? uvs[corner.uv] : {}
+				mesh.uv_sets[0].values[k] = corner.uv >= 0 ? uvs[corner.uv] : {}
 			}
 		}
 		if has_colors {

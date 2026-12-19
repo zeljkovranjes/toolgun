@@ -2,6 +2,7 @@ package fbx
 
 import "core:fmt"
 import "core:math/linalg"
+import "core:slice"
 import "core:strings"
 
 import "../model"
@@ -70,7 +71,8 @@ read_character :: proc(data: []byte, name, source_path: string, allocator := con
 	}
 
 	material_of: map[int]int
-	c.materials, material_of = read_source_materials(&s, root)
+	uv_names := make([dynamic][model.Texture_Slot]string, context.temp_allocator)
+	c.materials, material_of = read_source_materials(&s, root, &uv_names)
 
 	// Meshes the file hides (an outfit's other tops, say) are marked hidden,
 	// so the character looks as the file does when opened; a file that hides
@@ -143,7 +145,7 @@ read_character :: proc(data: []byte, name, source_path: string, allocator := con
 			return {}, "Unterminated FBX polygon."
 		}
 		normal_channel, normal_error := read_channel(geo.node, "LayerElementNormal", "Normals", "NormalsIndex", 3)
-		uv_channel, uv_error := read_channel(geo.node, "LayerElementUV", "UV", "UVIndex", 2)
+		uv_layers, uv_error := channel_layers(geo.node, "LayerElementUV")
 		color_channel, color_error := read_channel(geo.node, "LayerElementColor", "Colors", "ColorIndex", 4)
 		for e in ([3]string{normal_error, uv_error, color_error}) {
 			if e != "" {
@@ -152,7 +154,24 @@ read_character :: proc(data: []byte, name, source_path: string, allocator := con
 		}
 		n := len(indices)
 		source_normals := normal_channel.present ? make([][3]f32, n, context.temp_allocator) : nil
-		source_uvs: [][2]f32 = uv_channel.present ? make([][2]f32, n) : nil
+		source_uvs := make([]model.UV_Set, len(uv_layers))
+		for layer, i in uv_layers {
+			channel, problem := channel_data(layer, "LayerElementUV", "UV", "UVIndex", 2)
+			if problem != "" {
+				return {}, problem
+			}
+			if label, ok := child(layer, "Name"); ok {
+				source_uvs[i].name = prop_string(label, 0)
+			}
+			source_uvs[i].values = make([][2]f32, n)
+			for k in 0 ..< n {
+				components: [4]f32
+				if error = channel_copy(channel, int(indices[k]), int(corners[k]), int(polygons[k]), &components); error != "" {
+					return
+				}
+				source_uvs[i].values[k] = components.xy
+			}
+		}
 		source_colors: [][4]f32 = color_channel.present ? make([][4]f32, n) : nil
 		for k in 0 ..< n {
 			components: [4]f32
@@ -161,12 +180,6 @@ read_character :: proc(data: []byte, name, source_path: string, allocator := con
 					return
 				}
 				source_normals[k] = components.xyz
-			}
-			if uv_channel.present {
-				if error = channel_copy(uv_channel, int(indices[k]), int(corners[k]), int(polygons[k]), &components); error != "" {
-					return
-				}
-				source_uvs[k] = components.xy
 			}
 			if color_channel.present {
 				if error = channel_copy(color_channel, int(indices[k]), int(corners[k]), int(polygons[k]), &components); error != "" {
@@ -245,9 +258,9 @@ read_character :: proc(data: []byte, name, source_path: string, allocator := con
 			copy(triangles, indices[:])
 			uvs, colors := source_uvs, source_colors
 			if instance >= 0 && len(instances) > 1 {
-				if uvs != nil {
-					uvs = make([][2]f32, n)
-					copy(uvs, source_uvs)
+				uvs = slice.clone(source_uvs)
+				for &set in uvs {
+					set.values = slice.clone(set.values)
 				}
 				if colors != nil {
 					colors = make([][4]f32, n)
@@ -260,8 +273,8 @@ read_character :: proc(data: []byte, name, source_path: string, allocator := con
 					if normals != nil {
 						normals[t + 1], normals[t + 2] = normals[t + 2], normals[t + 1]
 					}
-					if uvs != nil {
-						uvs[t + 1], uvs[t + 2] = uvs[t + 2], uvs[t + 1]
+					for set in uvs {
+						set.values[t + 1], set.values[t + 2] = set.values[t + 2], set.values[t + 1]
 					}
 					if colors != nil {
 						colors[t + 1], colors[t + 2] = colors[t + 2], colors[t + 1]
@@ -275,6 +288,18 @@ read_character :: proc(data: []byte, name, source_path: string, allocator := con
 					if connection.parent == instance && connection.property == "" {
 						if index, is_material := material_of[connection.child]; is_material {
 							append(&slots, index)
+						}
+					}
+				}
+			}
+			for index in slots {
+				for label, slot in uv_names[index] {
+					if label != "" {
+						for set, j in uvs {
+							if set.name == label {
+								c.materials[index].texture_uv[slot] = j
+								break
+							}
 						}
 					}
 				}
@@ -295,7 +320,7 @@ read_character :: proc(data: []byte, name, source_path: string, allocator := con
 				kind = model.classify_mesh(part_name),
 				hidden = hidden,
 				corner_normals = normals,
-				corner_uvs = uvs,
+				uv_sets = uvs,
 				corner_colors = colors,
 				triangle_materials = face_materials,
 			})
@@ -433,47 +458,74 @@ Mesh_Channel :: struct {
 	width:    int,
 }
 
-// The layer the geometry's Layer 0 links (by TypedIndex), else its first.
+// Layer order defines the channel slots; TypedIndex references a data
+// element, not necessarily its position among the Geometry's children.
 @(private)
-read_channel :: proc(geometry: Node, type, values_name, index_name: string, width: int) -> (c: Mesh_Channel, error: string) {
-	linked := -1
+channel_layers :: proc(geometry: Node, type: string, first_only := false) -> ([]Node, string) {
+	Link :: struct { layer, index: int }
+	links := make([dynamic]Link, context.temp_allocator)
+	elements := make([dynamic]Node, context.temp_allocator)
 	for layer in geometry.children {
+		if layer.name == type {
+			append(&elements, layer)
+		}
 		if layer.name != "Layer" {
 			continue
 		}
-		for element in layer.children {
-			if element.name != "LayerElement" {
+		for entry in layer.children {
+			if entry.name != "LayerElement" {
 				continue
 			}
-			if t, ok := child(element, "Type"); ok && prop_string(t, 0) == type {
-				if index, has := child(element, "TypedIndex"); has {
-					linked = int(prop_int(index, 0))
+			if t, ok := child(entry, "Type"); ok && prop_string(t, 0) == type {
+				if index, has := child(entry, "TypedIndex"); has {
+					append(&links, Link{int(prop_int(layer, 0)), int(prop_int(index, 0))})
 				}
+			}
+		}
+	}
+	slice.stable_sort_by(links[:], proc(a, b: Link) -> bool {return a.layer < b.layer})
+	slice.stable_sort_by(elements[:], proc(a, b: Node) -> bool {return prop_int(a, 0) < prop_int(b, 0)})
+	ordered := make([dynamic]Node, 0, len(elements), context.temp_allocator)
+	used := make([]bool, len(elements), context.temp_allocator)
+	for link in links {
+		found := false
+		for element, i in elements {
+			if int(prop_int(element, 0)) == link.index {
+				if !used[i] {
+					append(&ordered, element)
+					used[i] = true
+				}
+				found = true
 				break
 			}
 		}
-		if linked >= 0 {
-			break
+		if !found {
+			return nil, strings.concatenate({"Missing FBX ", type, " layer."})
+		}
+		if first_only {
+			return ordered[:], ""
 		}
 	}
-	layer: Node
-	found := false
-	for node in geometry.children {
-		if node.name != type {
-			continue
-		}
-		if linked < 0 || int(prop_int(node, 0)) == linked {
-			layer = node
-			found = true
-			break
+	// Some writers omit Layer records entirely or link only the first map.
+	for element, i in elements {
+		if !used[i] {
+			append(&ordered, element)
 		}
 	}
-	if !found {
-		if linked >= 0 {
-			return {}, strings.concatenate({"Missing FBX ", type, " layer."})
-		}
-		return {}, ""
+	return ordered[:], ""
+}
+
+@(private)
+read_channel :: proc(geometry: Node, type, values_name, index_name: string, width: int) -> (Mesh_Channel, string) {
+	layers, error := channel_layers(geometry, type, true)
+	if error != "" || len(layers) == 0 {
+		return {}, error
 	}
+	return channel_data(layers[0], type, values_name, index_name, width)
+}
+
+@(private)
+channel_data :: proc(layer: Node, type, values_name, index_name: string, width: int) -> (c: Mesh_Channel, error: string) {
 	c = {present = true, label = type, width = width}
 	if m, ok := child(layer, "MappingInformationType"); ok {
 		c.mapping = prop_string(m, 0)
@@ -644,7 +696,7 @@ read_embedded :: proc(root: Node) -> []model.Embedded_Texture {
 // emission, sidedness, vertex colours and the textures linked to its slots.
 // material_of maps a material's object index to its place in the list.
 @(private)
-read_source_materials :: proc(s: ^Loaded, root: Node) -> (materials: []model.Source_Material, material_of: map[int]int) {
+read_source_materials :: proc(s: ^Loaded, root: Node, uv_names: ^[dynamic][model.Texture_Slot]string = nil) -> (materials: []model.Source_Material, material_of: map[int]int) {
 	// Blender puts roughness and metalness maps in legacy Phong channels.
 	blender := strings.contains(creator_name(root), "Blender")
 	list := make([dynamic]model.Source_Material)
@@ -696,6 +748,9 @@ read_source_materials :: proc(s: ^Loaded, root: Node) -> (materials: []model.Sou
 			}
 		}
 	}
+	if uv_names != nil {
+		resize(uv_names, len(list))
+	}
 	// Video objects commonly carry the only usable file name and parent a Texture.
 	for c in s.connections {
 		if c.parent < 0 || c.property != "" {
@@ -733,6 +788,19 @@ read_source_materials :: proc(s: ^Loaded, root: Node) -> (materials: []model.Sou
 		}
 		m := &list[target]
 		channel := c.property != "" ? c.property : "DiffuseColor"
+		bind :: proc(names: ^[dynamic][model.Texture_Slot]string, index: int, texture: Node, slot: model.Texture_Slot) {
+			if names == nil {
+				return
+			}
+			if props, ok := child(texture, "Properties70"); ok {
+				for p in props.children {
+					if prop_string(p, 0) == "UVSet" && len(p.props) > 4 {
+						names^[index][slot] = prop_string(p, 4)
+						break
+					}
+				}
+			}
+		}
 		has :: proc(s, word: string) -> bool {
 			return model.contains_fold(s, word)
 		}
@@ -740,31 +808,38 @@ read_source_materials :: proc(s: ^Loaded, root: Node) -> (materials: []model.Sou
 		case has(channel, "transparent") || has(channel, "transparency") || has(channel, "opacity") || has(channel, "alpha"):
 			if m.opacity_texture == "" {
 				m.opacity_texture = file
+				bind(uv_names, target, s.objects[c.child].node, .Opacity)
 			}
 			m.translucent = true
 		case has(channel, "normal") || has(channel, "bump"):
 			if m.normal_texture == "" {
 				m.normal_texture = file
+				bind(uv_names, target, s.objects[c.child].node, .Normal)
 			}
 		case has(channel, "rough") || has(channel, "gloss") || blender && (channel == "ShininessExponent" || channel == "Shininess"):
 			if m.roughness_texture == "" {
 				m.roughness_texture = file
+				bind(uv_names, target, s.objects[c.child].node, .Roughness)
 			}
 		case has(channel, "metal") || blender && channel == "ReflectionFactor":
 			if m.metalness_texture == "" {
 				m.metalness_texture = file
+				bind(uv_names, target, s.objects[c.child].node, .Metalness)
 			}
 		case has(channel, "occlusion") || has(channel, "ambient"):
 			if m.occlusion_texture == "" {
 				m.occlusion_texture = file
+				bind(uv_names, target, s.objects[c.child].node, .Occlusion)
 			}
 		case has(channel, "emissive") || has(channel, "emission"):
 			if m.emissive_texture == "" {
 				m.emissive_texture = file
+				bind(uv_names, target, s.objects[c.child].node, .Emission)
 			}
 		case has(channel, "diffuse") || has(channel, "color"):
 			if m.color_texture == "" {
 				m.color_texture = file
+				bind(uv_names, target, s.objects[c.child].node, .Color)
 			}
 		}
 	}

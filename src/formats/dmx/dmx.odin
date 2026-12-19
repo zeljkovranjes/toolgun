@@ -3,6 +3,7 @@
 // the DmeChannelsClip animations of an animation file, sampled per bone.
 package dmx
 
+import "core:fmt"
 import "core:math/linalg"
 import "core:mem"
 import "core:strconv"
@@ -1013,8 +1014,6 @@ read_mesh :: proc(shape: Shape, joint_bone: []int, materials: ^[dynamic]model.Ma
 	}
 	normals := floats_of(get(state, "normal$0"))
 	normal_index := ints_of(get(state, "normal$0Indices"))
-	uvs := floats_of(get(state, "texcoord$0"))
-	uv_index := ints_of(get(state, "texcoord$0Indices"))
 	// v grows downwards unless flipVCoordinates says it grows up (Valve's
 	// own files); the model's grows downwards.
 	flip_v := bool_of(get(state, "flipVCoordinates"))
@@ -1034,9 +1033,30 @@ read_mesh :: proc(shape: Shape, joint_bone: []int, materials: ^[dynamic]model.Ma
 	if len(normal_index) == corners {
 		mesh.normals = make([][3]f32, corners)
 	}
-	if len(uv_index) == corners {
-		mesh.uvs = make([][2]f32, corners)
+	extra := make([dynamic][][2]f32)
+	for set := 0; ; set += 1 {
+		field := set == 0 ? "texcoord$0" : fmt.tprintf("texcoord$%d", set)
+		uvs := floats_of(get(state, field))
+		if len(uvs) == 0 {
+			break
+		}
+		indices := ints_of(get(state, strings.concatenate({field, "Indices"}, context.temp_allocator)))
+		if len(indices) != corners {
+			break
+		}
+		values := make([][2]f32, corners)
+		for index, c in indices {
+			if ui := int(index); ui >= 0 && ui < len(uvs) / 2 {
+				values[c] = {uvs[ui * 2], flip_v ? 1 - uvs[ui * 2 + 1] : uvs[ui * 2 + 1]}
+			}
+		}
+		if set == 0 {
+			mesh.uvs = values
+		} else {
+			append(&extra, values)
+		}
 	}
+	mesh.extra_uvs = extra[:]
 	skinned := per_vertex > 0 && len(weights) >= vertex_count * per_vertex && len(joint_list) >= vertex_count * per_vertex
 	if skinned {
 		mesh.joints = make([][4]u16, corners)
@@ -1053,11 +1073,6 @@ read_mesh :: proc(shape: Shape, joint_bone: []int, materials: ^[dynamic]model.Ma
 			if ni := int(normal_index[c]); ni >= 0 && ni < len(normals) / 3 {
 				n := normals[ni * 3:][:3]
 				mesh.normals[c] = model.rotate(shape.world.rotation, {n[0], n[1], n[2]})
-			}
-		}
-		if mesh.uvs != nil {
-			if ui := int(uv_index[c]); ui >= 0 && ui < len(uvs) / 2 {
-				mesh.uvs[c] = {uvs[ui * 2], flip_v ? 1 - uvs[ui * 2 + 1] : uvs[ui * 2 + 1]}
 			}
 		}
 		if skinned {

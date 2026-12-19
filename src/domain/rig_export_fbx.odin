@@ -9,6 +9,7 @@ import "core:math"
 import "core:strings"
 
 import "../formats/fbx"
+import "../formats/model"
 
 // A node under construction.
 @(private = "file")
@@ -198,6 +199,13 @@ rig_export_fbx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials
 	}
 
 	// Materials and their textures (FbxMaterialWriter.Write).
+	uv_name :: proc(set: model.UV_Set, index: int) -> string {
+		if set.name != "" {
+			return set.name
+		}
+		buffer: [24]byte
+		return index == 0 ? "UVMap" : strings.concatenate({"UVMap", itoa(buffer[:], index)})
+	}
 	material_ids := make([]i64, len(materials))
 	for m, i in materials {
 		material_ids[i] = id(&next)
@@ -210,10 +218,18 @@ rig_export_fbx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials
 		}
 		add(material, node("Version", i32(102)), node("ShadingModel", "phong"), node("MultiLayer", i32(0)), props)
 		add(objects, material)
-		channels := [7]struct {
+		channels := [model.Texture_Slot]struct {
 			channel, path: string,
-		}{{"DiffuseColor", m.color_texture}, {"NormalMap", m.normal_texture}, {"Roughness", m.roughness_texture}, {"Metalness", m.metalness_texture}, {"AmbientColor", m.occlusion_texture}, {"EmissiveColor", m.emissive_texture}, {"TransparentColor", m.opacity_texture}}
-		for c in channels {
+		}{
+			.Color = {"DiffuseColor", m.color_texture},
+			.Normal = {"NormalMap", m.normal_texture},
+			.Roughness = {"Roughness", m.roughness_texture},
+			.Metalness = {"Metalness", m.metalness_texture},
+			.Occlusion = {"AmbientColor", m.occlusion_texture},
+			.Emission = {"EmissiveColor", m.emissive_texture},
+			.Opacity = {"TransparentColor", m.opacity_texture},
+		}
+		for c, slot in channels {
 			if c.path == "" {
 				continue
 			}
@@ -235,6 +251,26 @@ rig_export_fbx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials
 			texture_name := fbx_object_name(name, "Texture")
 			texture := node("Texture", texture_id, texture_name, "")
 			add(texture, node("Type", "TextureVideoClip"), node("Version", i32(202)), node("TextureName", texture_name), node("Media", video_name), node("FileName", relative), node("RelativeFilename", relative), node("ModelUVTranslation", f64(0), f64(0)), node("ModelUVScaling", f64(1), f64(1)), node("Texture_Alpha_Source", "None"))
+			if set := m.texture_uv[slot]; set > 0 {
+				for part in character.meshes {
+					if set >= len(part.uv_sets) {
+						continue
+					}
+					used := false
+					for material_index in part.triangle_materials {
+						if int(material_index) == i {
+							used = true
+							break
+						}
+					}
+					if used {
+						properties := node("Properties70")
+						add(properties, p70("UVSet", "KString", uv_name(part.uv_sets[set], set)))
+						add(texture, properties)
+						break
+					}
+				}
+			}
 			add(objects, texture)
 			add(connections, node("C", "OO", video_id, texture_id), node("C", "OP", texture_id, material_ids[i], c.channel))
 		}
@@ -319,17 +355,22 @@ rig_export_fbx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials
 		element := node("LayerElement")
 		add(element, node("Type", "LayerElementNormal"), node("TypedIndex", i32(0)))
 		add(layer, node("Version", i32(100)), element)
-		if len(mesh.corner_uvs) > 0 {
-			uvs := make([]f64, len(mesh.corner_uvs) * 2)
-			for uv, i in mesh.corner_uvs {
+		for set, index in mesh.uv_sets {
+			uvs := make([]f64, len(set.values) * 2)
+			for uv, i in set.values {
 				uvs[i * 2], uvs[i * 2 + 1] = f64(uv.x), f64(uv.y)
 			}
-			uv := node("LayerElementUV", i32(0))
-			add(uv, node("Version", i32(101)), node("Name", "UVMap"), node("MappingInformationType", "ByPolygonVertex"), node("ReferenceInformationType", "Direct"), node("UV", uvs))
+			uv := node("LayerElementUV", i32(index))
+			add(uv, node("Version", i32(101)), node("Name", uv_name(set, index)), node("MappingInformationType", "ByPolygonVertex"), node("ReferenceInformationType", "Direct"), node("UV", uvs))
 			add(geometry, uv)
-			uv_element := node("LayerElement")
-			add(uv_element, node("Type", "LayerElementUV"), node("TypedIndex", i32(0)))
-			add(layer, uv_element)
+		}
+		uv_link :: proc(index: int) -> ^Builder {
+			entry := node("LayerElement")
+			add(entry, node("Type", "LayerElementUV"), node("TypedIndex", i32(index)))
+			return entry
+		}
+		if len(mesh.uv_sets) > 0 {
+			add(layer, uv_link(0))
 		}
 		// FbxMaterialWriter.Bind: the slots this mesh uses, by polygon.
 		if len(mesh.triangle_materials) > 0 {
@@ -378,6 +419,11 @@ rig_export_fbx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials
 			add(layer, color_element)
 		}
 		add(geometry, layer)
+		for index in 1 ..< len(mesh.uv_sets) {
+			extra := node("Layer", i32(index))
+			add(extra, node("Version", i32(100)), uv_link(index))
+			add(geometry, extra)
+		}
 		add(objects, geometry)
 		connect(connections, geometry_id, model_id)
 		// Blend shapes deform the mesh before skinning, including on bare
