@@ -87,7 +87,6 @@ rigger_mesh_build :: proc(character: ^domain.Rig_Character, images: []domain.Ima
 				m.lo, m.hi = linalg.min(m.lo, p), linalg.max(m.hi, p)
 			}
 		}
-		has_uv := len(mesh.corner_uvs) == len(mesh.triangles)
 		clear(&split)
 		// A mesh the file hides is rigged and not drawn, as in the file.
 		for t := 0; !mesh.hidden && t + 2 < len(mesh.triangles); t += 3 {
@@ -99,7 +98,9 @@ rigger_mesh_build :: proc(character: ^domain.Rig_Character, images: []domain.Ima
 				material = plain
 			}
 			tint := [4]f32{-1, -1, -1, 1}
+			set := 0
 			if material < plain {
+				set = character.materials[material].texture_uv[.Color]
 				if c, ok := character.materials[material].color_factor.?; ok {
 					tint = {c.r, c.g, c.b, character.materials[material].opacity_factor}
 				}
@@ -107,7 +108,11 @@ rigger_mesh_build :: proc(character: ^domain.Rig_Character, images: []domain.Ima
 			for k in 0 ..< 3 {
 				vertex := i32(base) + mesh.triangles[t + k]
 				m.corners[tri][k] = vertex
-				uv := has_uv ? [2]f32{mesh.corner_uvs[t + k].x, 1 - mesh.corner_uvs[t + k].y} : {}
+				uv: [2]f32
+				if set >= 0 && set < len(mesh.uv_sets) {
+					p := mesh.uv_sets[set].values[t + k]
+					uv = {p.x, 1 - p.y}
+				}
 				key := Key{vertex, uv.x, uv.y, i32(material)}
 				at, found := split[key]
 				if !found {

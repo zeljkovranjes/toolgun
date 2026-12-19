@@ -208,25 +208,37 @@ read_character :: proc(data: []byte, name, source_path: string, loader: Loader, 
 			if mat >= len(materials) || mat < -1 {
 				return {}, "Invalid glTF material index."
 			}
-			transform := UV_Transform{scale = {1, 1}}
+			// Read every TEXCOORD_n, even if a custom shader is its only
+			// consumer. glTF numbers these consecutively from zero.
+			uvs := make([dynamic]Accessor, context.temp_allocator)
+			for set := 0; ; set += 1 {
+				semantic := strings.concatenate({"TEXCOORD_", int_text(set)}, context.temp_allocator)
+				if _, present := object_get(attributes, semantic); !present {
+					break
+				}
+				uv: Accessor
+				if compressed != nil && (set == 0 && draco_data.has_uv || set > 0 && set <= len(draco_data.extra_uvs)) {
+					uv = set == 0 ? draco_data.uv : draco_data.extra_uvs[set - 1]
+					if uv.components != 2 || uv.count != length {
+						return {}, "Invalid glTF Draco texture coordinates."
+					}
+				} else if uv, _, error = attribute(&d, attributes, semantic, 2, length); error != "" {
+					return
+				}
+				append(&uvs, uv)
+			}
+			transforms := make([]UV_Transform, len(uvs), context.temp_allocator)
 			if mat >= 0 && mat < len(material_list) {
-				if transform, error = uv_transform(material_list[mat]); error != "" {
+				if error = uv_transforms(material_list[mat], &materials[mat], transforms); error != "" {
 					return
 				}
 			}
-			normals, uv, colors: Accessor
-			has_normals, has_uv, has_colors: bool
+			normals, colors: Accessor
+			has_normals, has_colors: bool
 			if compressed != nil {
 				normals, has_normals = draco_data.normal, draco_data.has_normal
-				if transform.set == 0 {
-					uv, has_uv = draco_data.uv, draco_data.has_uv
-				}
 			} else {
 				if normals, has_normals, error = attribute(&d, attributes, "NORMAL", 3, length); error != "" {
-					return
-				}
-				set_name := strings.concatenate({"TEXCOORD_", int_text(transform.set)}, context.temp_allocator)
-				if uv, has_uv, error = attribute(&d, attributes, set_name, 2, length); error != "" {
 					return
 				}
 				if color_id, has := object_get(attributes, "COLOR_0"); has {
@@ -421,15 +433,20 @@ read_character :: proc(data: []byte, name, source_path: string, loader: Loader, 
 					part.corner_normals[k] = vertex_normals[t]
 				}
 			}
-			if has_uv {
-				part.corner_uvs = make([][2]f32, corners)
-				c := math.cos(transform.rotation)
-				s := math.sin(transform.rotation)
+			part.uv_sets = make([]model.UV_Set, len(uvs))
+			for uv, i in uvs {
+				values := make([][2]f32, corners)
+				transform := transforms[i]
+				c, s := math.cos(transform.rotation), math.sin(transform.rotation)
 				for t, k in triangles {
-					p := [2]f32{read_float(uv, int(t), 0), read_float(uv, int(t), 1)} * transform.scale
-					p = [2]f32{c * p.x - s * p.y, s * p.x + c * p.y} + transform.offset
-					part.corner_uvs[k] = {p.x, 1 - p.y}
+					p := [2]f32{read_float(uv, int(t), 0), read_float(uv, int(t), 1)}
+					if transform.present {
+						p *= transform.scale
+						p = [2]f32{c * p.x - s * p.y, s * p.x + c * p.y} + transform.offset
+					}
+					values[k] = {p.x, 1 - p.y}
 				}
+				part.uv_sets[i].values = values
 			}
 			if has_colors {
 				part.corner_colors = make([][4]f32, corners)
@@ -641,39 +658,41 @@ triangulate :: proc(indices: []i32, mode: int) -> (result: []i32, error: string)
 
 @(private = "file")
 UV_Transform :: struct {
-	set:      int,
+	present:  bool,
 	offset:   [2]f32,
 	scale:    [2]f32,
 	rotation: f32,
 }
 
-// GltfMaterials.UvTransform: the one UV set and KHR_texture_transform every
-// texture of a material shares.
+// Bake KHR_texture_transform independently on each referenced set.
 @(private = "file")
-uv_transform :: proc(material: json.Value) -> (result: UV_Transform, error: string) {
-	infos := make([dynamic]json.Value, 0, 5, context.temp_allocator)
+uv_transforms :: proc(material: json.Value, target: ^model.Source_Material, transforms: []UV_Transform) -> string {
 	sg := object_of(object_of(material, "extensions"), "KHR_materials_pbrSpecularGlossiness")
-	_, is_sg := sg.(json.Object)
+	is_sg := is_object(sg)
 	workflow := is_sg ? sg : object_of(material, "pbrMetallicRoughness")
-	names := is_sg ? []string{"diffuseTexture", "specularGlossinessTexture"} : []string{"baseColorTexture", "metallicRoughnessTexture"}
-	for name in names {
-		if v := object_of(workflow, name); is_object(v) {
-			append(&infos, v)
-		}
+	infos := [model.Texture_Slot]json.Value {
+		.Color = object_of(workflow, is_sg ? "diffuseTexture" : "baseColorTexture"),
+		.Roughness = object_of(workflow, is_sg ? "specularGlossinessTexture" : "metallicRoughnessTexture"),
+		.Normal = object_of(material, "normalTexture"),
+		.Occlusion = object_of(material, "occlusionTexture"),
+		.Emission = object_of(material, "emissiveTexture"),
+		.Metalness = nil,
+		.Opacity = nil,
 	}
-	for name in ([]string{"normalTexture", "occlusionTexture", "emissiveTexture"}) {
-		if v := object_of(material, name); is_object(v) {
-			append(&infos, v)
+	for info, slot in infos {
+		if !is_object(info) {
+			continue
 		}
-	}
-	found := false
-	for info in infos {
 		transform := object_of(object_of(info, "extensions"), "KHR_texture_transform")
-		t := UV_Transform{scale = {1, 1}}
-		t.set = int(number_of(info, "texCoord", 0))
-		if v, has := object_get(transform, "texCoord"); has {
-			t.set = int(number(v))
+		set := int(number_of(transform, "texCoord", number_of(info, "texCoord", 0)))
+		if set == 0 && len(transforms) == 0 {
+			continue
 		}
+		if set < 0 || set >= len(transforms) {
+			return "glTF texture refers to a missing UV set."
+		}
+		target.texture_uv[slot] = set
+		t := UV_Transform{present = true}
 		pair :: proc(transform: json.Value, name: string, fallback: [2]f32) -> [2]f32 {
 			v := array_of(transform, name)
 			return len(v) >= 2 ? [2]f32{f32(number(v[0])), f32(number(v[1]))} : fallback
@@ -681,16 +700,13 @@ uv_transform :: proc(material: json.Value) -> (result: UV_Transform, error: stri
 		t.offset = pair(transform, "offset", {})
 		t.scale = pair(transform, "scale", {1, 1})
 		t.rotation = f32(number_of(transform, "rotation", 0))
-		if found && t != result {
-			return {}, "This material uses different UV sets or transforms per texture. Bake them to one UV set before importing."
+		if transforms[set].present && transforms[set] != t {
+			return "Textures sharing a UV set use different transforms. Bake their transforms before importing."
 		}
-		result = t
-		found = true
+		transforms[set] = t
 	}
-	if !found {
-		result = {scale = {1, 1}}
-	}
-	return result, ""
+	target.texture_uv[.Metalness] = target.texture_uv[.Roughness]
+	return ""
 }
 
 @(private = "file")

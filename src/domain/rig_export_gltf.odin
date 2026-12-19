@@ -130,12 +130,67 @@ key_floats :: proc(j: ^Json, k: string, values: []f32) {
 	close(j, ']')
 }
 
-@(private = "file")
-Corner :: struct {
+// OBJ and generated VMATs sample color from slot zero. Only swap when
+// the source explicitly selects another color set, never for a mask.
+@(private)
+color_uv_index :: proc(m: ^Rig_Mesh_Part, materials: []Rig_Source_Material, corner: int) -> int {
+	if len(m.uv_sets) > 1 && len(m.triangle_materials) > 0 {
+		mat := int(m.triangle_materials[corner / 3])
+		if mat >= 0 && mat < len(materials) {
+			set := materials[mat].texture_uv[.Color]
+			if set > 0 && set < len(m.uv_sets) {
+				return set
+			}
+		}
+	}
+	return 0
+}
+
+@(private)
+Render_Corner :: struct {
 	vertex: i32,
 	normal: [3]f32,
 	uv:     [2]f32,
 	color:  [4]f32,
+	extra:  i32,
+	primary: int,
+}
+
+// glTF and ModelDoc share one vertex index across all attributes. Intern
+// the extra UV tuple by refining its representative corner one set at a
+// time. Equal tuples share an index without relying on a hash alone.
+@(private)
+extra_uv_corners :: proc(m: ^Rig_Mesh_Part) -> []i32 {
+	if len(m.uv_sets) <= 1 {
+		return nil
+	}
+	Key :: struct { previous: i32, uv: [2]f32 }
+	ids := make([]i32, len(m.triangles), context.temp_allocator)
+	seen := make(map[Key]i32, len(m.vertices), context.temp_allocator)
+	for set in m.uv_sets[1:] {
+		clear(&seen)
+		for uv, i in set.values {
+			key := Key{ids[i], uv}
+			first, found := seen[key]
+			if !found {
+				first = i32(i)
+				seen[key] = first
+			}
+			ids[i] = first
+		}
+	}
+	return ids
+}
+
+@(private)
+render_corner :: proc(m: ^Rig_Mesh_Part, i: int, extra: []i32) -> Render_Corner {
+	return {
+		vertex = m.triangles[i],
+		normal = len(m.corner_normals) > 0 ? m.corner_normals[i] : 0,
+		uv     = len(m.uv_sets) > 0 ? m.uv_sets[0].values[i] : 0,
+		color  = len(m.corner_colors) > 0 ? m.corner_colors[i] : 1,
+		extra  = extra != nil ? extra[i] : 0,
+	}
 }
 
 @(private = "file")
@@ -262,7 +317,8 @@ rig_export_gltf :: proc(character: ^Rig_Character, rig: ^Rig_Generated, buffer_n
 	}
 	meshes := make([dynamic]Mesh)
 	mesh_parts := make([dynamic]int)
-	for part, part_index in character.meshes {
+	for &part, part_index in character.meshes {
+		extra := extra_uv_corners(&part)
 		triangle_count := len(part.triangles) / 3
 		groups := make([dynamic]i32, 0, 4)
 		for t in 0 ..< triangle_count {
@@ -279,8 +335,8 @@ rig_export_gltf :: proc(character: ^Rig_Character, rig: ^Rig_Generated, buffer_n
 			name = part.name,
 		}
 		for group in groups {
-			corners := make([dynamic]Corner)
-			lookup := make(map[Corner]int)
+			corners := make([dynamic]Render_Corner)
+			lookup := make(map[Render_Corner]int)
 			indices := make([dynamic]int)
 			for t in 0 ..< triangle_count {
 				k: i32 = len(part.triangle_materials) > 0 ? part.triangle_materials[t] : -1
@@ -289,7 +345,7 @@ rig_export_gltf :: proc(character: ^Rig_Character, rig: ^Rig_Generated, buffer_n
 				}
 				for c in 0 ..< 3 {
 					at := t * 3 + c
-					key := Corner{part.triangles[at], len(part.corner_normals) > 0 ? part.corner_normals[at] : 0, len(part.corner_uvs) > 0 ? part.corner_uvs[at] : 0, len(part.corner_colors) > 0 ? part.corner_colors[at] : 1}
+					key := render_corner(&part, at, extra)
 					index, found := lookup[key]
 					if !found {
 						index = len(corners)
@@ -333,12 +389,15 @@ rig_export_gltf :: proc(character: ^Rig_Character, rig: ^Rig_Generated, buffer_n
 				}
 				append(&p.attributes, {"NORMAL", floats(&w, values, 3, "VEC3")})
 			}
-			if len(part.corner_uvs) > 0 {
-				values := make([]f32, len(corners) * 2)
+			buffer: [24]byte
+			for set, j in part.uv_sets {
+				values := positions[:len(corners) * 2]
 				for c, i in corners {
-					values[i * 2], values[i * 2 + 1] = c.uv.x, 1 - c.uv.y
+					uv := j == 0 ? c.uv : set.values[c.extra]
+					values[i * 2], values[i * 2 + 1] = uv.x, 1 - uv.y
 				}
-				append(&p.attributes, {"TEXCOORD_0", floats(&w, values, 2, "VEC2")})
+				name := strings.concatenate({"TEXCOORD_", itoa(buffer[:], j)})
+				append(&p.attributes, {name, floats(&w, values, 2, "VEC2")})
 			}
 			if len(part.corner_colors) > 0 {
 				values := make([]f32, len(corners) * 4)
@@ -352,7 +411,6 @@ rig_export_gltf :: proc(character: ^Rig_Character, rig: ^Rig_Generated, buffer_n
 				most = max(most, len(rig.weights[part_index][c.vertex]))
 			}
 			sets := (most + 3) / 4
-			buffer: [24]byte
 			for set in 0 ..< sets {
 				joints := make([]int, len(corners) * 4)
 				weights := make([]f32, len(corners) * 4)
@@ -432,10 +490,13 @@ rig_export_gltf :: proc(character: ^Rig_Character, rig: ^Rig_Generated, buffer_n
 	j := Json {
 		b = strings.builder_make(),
 	}
-	texture_info :: proc(j: ^Json, k: string, index: int, parameter := "", value: f32 = 1) {
+	texture_info :: proc(j: ^Json, k: string, index, uv: int, parameter := "", value: f32 = 1) {
 		key(j, k)
 		open(j, '{')
 		key_int(j, "index", index)
+		if uv != 0 {
+			key_int(j, "texCoord", uv)
+		}
 		if parameter != "" && value != 1 {
 			key_num(j, parameter, value)
 		}
@@ -597,10 +658,10 @@ rig_export_gltf :: proc(character: ^Rig_Character, rig: ^Rig_Generated, buffer_n
 			key_num(&m_json, "metallicFactor", m.authored_pbr ? m.metallic_factor : m.metallic_roughness_texture == "" ? 0 : 1)
 			key_num(&m_json, "roughnessFactor", m.authored_pbr ? m.roughness_factor : 1)
 			if m.color_texture != "" {
-				texture_info(&m_json, "baseColorTexture", texture_index(&w, &images, &image_ids, m.color_texture, binary, textures, character))
+				texture_info(&m_json, "baseColorTexture", texture_index(&w, &images, &image_ids, m.color_texture, binary, textures, character), m.texture_uv[.Color])
 			}
 			if m.metallic_roughness_texture != "" {
-				texture_info(&m_json, "metallicRoughnessTexture", texture_index(&w, &images, &image_ids, m.metallic_roughness_texture, binary, textures, character))
+				texture_info(&m_json, "metallicRoughnessTexture", texture_index(&w, &images, &image_ids, m.metallic_roughness_texture, binary, textures, character), m.texture_uv[.Roughness])
 			}
 			close(&m_json, '}')
 			key_bool(&m_json, "doubleSided", m.double_sided)
@@ -635,23 +696,23 @@ rig_export_gltf :: proc(character: ^Rig_Character, rig: ^Rig_Generated, buffer_n
 					key_floats(&m_json, "specularFactor", sg.specular_factor[:])
 					key_num(&m_json, "glossinessFactor", sg.glossiness_factor)
 					if sg.diffuse_texture != "" {
-						texture_info(&m_json, "diffuseTexture", texture_index(&w, &images, &image_ids, sg.diffuse_texture, binary, textures, character))
+						texture_info(&m_json, "diffuseTexture", texture_index(&w, &images, &image_ids, sg.diffuse_texture, binary, textures, character), m.texture_uv[.Color])
 					}
 					if sg.specular_glossiness_texture != "" {
-						texture_info(&m_json, "specularGlossinessTexture", texture_index(&w, &images, &image_ids, sg.specular_glossiness_texture, binary, textures, character))
+						texture_info(&m_json, "specularGlossinessTexture", texture_index(&w, &images, &image_ids, sg.specular_glossiness_texture, binary, textures, character), m.texture_uv[.Roughness])
 					}
 					close(&m_json, '}')
 				}
 				close(&m_json, '}')
 			}
 			if m.normal_texture != "" {
-				texture_info(&m_json, "normalTexture", texture_index(&w, &images, &image_ids, m.normal_texture, binary, textures, character), "scale", m.normal_scale)
+				texture_info(&m_json, "normalTexture", texture_index(&w, &images, &image_ids, m.normal_texture, binary, textures, character), m.texture_uv[.Normal], "scale", m.normal_scale)
 			}
 			if m.occlusion_texture != "" {
-				texture_info(&m_json, "occlusionTexture", texture_index(&w, &images, &image_ids, m.occlusion_texture, binary, textures, character), "strength", m.occlusion_strength)
+				texture_info(&m_json, "occlusionTexture", texture_index(&w, &images, &image_ids, m.occlusion_texture, binary, textures, character), m.texture_uv[.Occlusion], "strength", m.occlusion_strength)
 			}
 			if m.emissive_texture != "" {
-				texture_info(&m_json, "emissiveTexture", texture_index(&w, &images, &image_ids, m.emissive_texture, binary, textures, character))
+				texture_info(&m_json, "emissiveTexture", texture_index(&w, &images, &image_ids, m.emissive_texture, binary, textures, character), m.texture_uv[.Emission])
 			}
 			key_floats(&m_json, "emissiveFactor", {emission.x / peak, emission.y / peak, emission.z / peak})
 			close(&m_json, '}')
@@ -815,7 +876,7 @@ rig_export_obj :: proc(character: ^Rig_Character, material_file: string, materia
 		strings.write_byte(&b, '\n')
 	}
 	point_offset, uv_offset, normal_offset := 1, 1, 1
-	for part in character.meshes {
+	for &part in character.meshes {
 		strings.write_string(&b, "o ")
 		strings.write_string(&b, safe(part.name))
 		strings.write_byte(&b, '\n')
@@ -860,7 +921,10 @@ rig_export_obj :: proc(character: ^Rig_Character, material_file: string, materia
 			}
 			strings.write_byte(&b, '\n')
 		}
-		for uv in part.corner_uvs {
+		// OBJ has a single texture index per corner.
+		uv_count := len(part.uv_sets) > 0 ? len(part.triangles) : 0
+		for i in 0 ..< uv_count {
+			uv := part.uv_sets[color_uv_index(&part, materials, i)].values[i]
 			strings.write_string(&b, "vt ")
 			f(&b, uv.x)
 			strings.write_byte(&b, ' ')
@@ -892,9 +956,9 @@ rig_export_obj :: proc(character: ^Rig_Character, material_file: string, materia
 			for c in 0 ..< 3 {
 				strings.write_byte(&b, ' ')
 				strings.write_string(&b, itoa(buffer[:], int(triangles[t + c]) + point_offset))
-				if len(part.corner_uvs) > 0 || len(part.corner_normals) > 0 {
+				if uv_count > 0 || len(part.corner_normals) > 0 {
 					strings.write_byte(&b, '/')
-					if len(part.corner_uvs) > 0 {
+					if uv_count > 0 {
 						strings.write_string(&b, itoa(buffer[:], uv_offset + t + c))
 					}
 				}
@@ -906,7 +970,7 @@ rig_export_obj :: proc(character: ^Rig_Character, material_file: string, materia
 			strings.write_byte(&b, '\n')
 		}
 		point_offset += len(positions)
-		uv_offset += len(part.corner_uvs)
+		uv_offset += uv_count
 		normal_offset += len(part.corner_normals)
 	}
 	m := strings.builder_make(allocator)

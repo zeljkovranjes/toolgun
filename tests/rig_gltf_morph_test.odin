@@ -113,7 +113,7 @@ rig_glb_morphs_follow_uv_seams_and_material_splits :: proc(t: ^testing.T) {
 		vertices           = {{}, {100, 0, 0}, {0, 100, 0}, {-100, 0, 0}, {0, -100, 0}},
 		triangles          = {0, 1, 2, 0, 2, 3, 0, 3, 4},
 		triangle_materials = {0, 0, 1},
-		corner_uvs         = {{}, {}, {}, {1, 0}, {}, {}, {}, {}, {}},
+		uv_sets            = {{values = {{}, {}, {}, {1, 0}, {}, {}, {}, {}, {}}}},
 		corner_normals     = make([][3]f32, 9),
 		morphs             = {{name = "JawOpen", deltas = {{0, -25, 50}, {}, {}, {}, {}}, normal_deltas = {{0, 1, -1}, {}, {}, {}, {}}}},
 	}

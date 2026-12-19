@@ -17,7 +17,7 @@ RIG_MODELDOC_HEADER :: "<!-- kv3 encoding:text:version{e21c7f3c-8a33-41c5-9977-a
 // asset. Keep that identity even when several slots initially point to white.
 // Keep indices stable: LODs and other consumers share the source material
 // table, not necessarily the same parts or their order of first use.
-model_material_slots :: proc(meshes: []model.Mesh, source: []vmdl.Material_Remap, allocator := context.allocator) -> (names, unassigned: []string, remaps: []vmdl.Material_Remap) {
+model_material_slots :: proc(meshes: []model.Mesh, source: []vmdl.Material_Remap, allocator := context.allocator, secondary_default := "") -> (names, unassigned: []string, remaps: []vmdl.Material_Remap) {
 	names = make([]string, len(source), allocator)
 	slots := make([dynamic]string, 0, len(source), context.temp_allocator)
 	bindings := make([dynamic]vmdl.Material_Remap, 0, len(source), allocator)
@@ -34,6 +34,9 @@ model_material_slots :: proc(meshes: []model.Mesh, source: []vmdl.Material_Remap
 					unassigned = make([]string, len(meshes), allocator)
 				}
 				dest = &unassigned[i]
+				if len(mesh.extra_uvs) > 0 {
+					target = secondary_default
+				}
 			}
 			if dest^ != "" {
 				continue
@@ -113,28 +116,15 @@ rig_export_vmdl :: proc(mesh_path: string, character: ^Rig_Character, rig: ^Rig_
 		// Render vertices: one per distinct (control point, normal, uv, colour)
 		// among the triangle corners, so seams and hard edges still split. The
 		// library wrote one per corner, about six times as many on a smooth mesh.
-		corners := len(m.corner_normals) > 0 || len(m.corner_uvs) > 0 || len(m.corner_colors) > 0
-		Corner_Key :: struct {
-			vertex: i32,
-			normal: [3]f32,
-			uv:     [2]f32,
-			color:  [4]f32,
-		}
+		corners := len(m.corner_normals) > 0 || len(m.uv_sets) > 0 || len(m.corner_colors) > 0
 		corner_of := make([]u32, corners ? len(m.triangles) : 0, context.temp_allocator)
 		sources := make([dynamic]i32, 0, len(m.vertices), context.temp_allocator)
 		if corners {
-			unique := make(map[Corner_Key]u32, len(m.vertices), context.temp_allocator)
-			for v, k in m.triangles {
-				key := Corner_Key{vertex = i32(v), color = 1}
-				if len(m.corner_normals) > 0 {
-					key.normal = m.corner_normals[k]
-				}
-				if len(m.corner_uvs) > 0 {
-					key.uv = m.corner_uvs[k]
-				}
-				if len(m.corner_colors) > 0 {
-					key.color = m.corner_colors[k]
-				}
+			extra := extra_uv_corners(&m)
+			unique := make(map[Render_Corner]u32, len(m.vertices), context.temp_allocator)
+			for _, k in m.triangles {
+				key := render_corner(&m, k, extra)
+				key.primary = color_uv_index(&m, character.materials, k)
 				at, found := unique[key]
 				if !found {
 					at = u32(len(sources))
@@ -161,6 +151,12 @@ rig_export_vmdl :: proc(mesh_path: string, character: ^Rig_Character, rig: ^Rig_
 		if len(m.corner_colors) > 0 {
 			out.colors = make([][4]f32, count, context.temp_allocator)
 		}
+		if len(m.uv_sets) > 1 {
+			out.extra_uvs = make([][][2]f32, len(m.uv_sets) - 1, context.temp_allocator)
+			for &values in out.extra_uvs {
+				values = make([][2]f32, count, context.temp_allocator)
+			}
+		}
 		for i in 0 ..< count {
 			// k: the first triangle corner of this render vertex, or -1.
 			k := corners ? int(sources[i]) : -1
@@ -173,7 +169,13 @@ rig_export_vmdl :: proc(mesh_path: string, character: ^Rig_Character, rig: ^Rig_
 			out.normals[i] = normal
 			// Canonical v is up; a model's (and the DMX writer's) grows
 			// downwards. No coordinates are (0, 0), as the library does.
-			out.uvs[i] = len(m.corner_uvs) > 0 ? [2]f32{m.corner_uvs[k].x, 1 - m.corner_uvs[k].y} : {}
+			primary := color_uv_index(&m, character.materials, k)
+			for set, j in m.uv_sets {
+				slot := j == 0 ? primary : j == primary ? 0 : j
+				dest := slot == 0 ? out.uvs : out.extra_uvs[slot - 1]
+				uv := set.values[k]
+				dest[i] = {uv.x, 1 - uv.y}
+			}
 			if len(m.corner_colors) > 0 {
 				out.colors[i] = m.corner_colors[k]
 			}
@@ -239,7 +241,7 @@ rig_export_vmdl :: proc(mesh_path: string, character: ^Rig_Character, rig: ^Rig_
 	for m, i in character.materials {
 		source[i] = {from = m.name, to = materials[i]}
 	}
-	slots, unassigned, remaps := model_material_slots(meshes, source, context.temp_allocator)
+	slots, unassigned, remaps := model_material_slots(meshes, source, context.temp_allocator, secondary_default = materials[-1])
 	// Material fallbacks use the original mesh names. Only then make the DMX
 	// nodes and ModelDoc filters agree, resolving collisions after conversion.
 	for &mesh, i in meshes {

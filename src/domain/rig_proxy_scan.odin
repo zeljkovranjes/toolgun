@@ -186,9 +186,7 @@ split_mesh :: proc(m: Rig_Mesh_Part, take: []bool) -> (kept, taken: Rig_Mesh_Par
 		if len(m.corner_normals) > 0 {
 			out.corner_normals = make([][3]f32, count * 3)
 		}
-		if len(m.corner_uvs) > 0 {
-			out.corner_uvs = make([][2]f32, count * 3)
-		}
+		out.uv_sets = remapped_uv_sets(m.uv_sets, count * 3)
 		if len(m.corner_colors) > 0 {
 			out.corner_colors = make([][4]f32, count * 3)
 		}
@@ -210,8 +208,8 @@ split_mesh :: proc(m: Rig_Mesh_Part, take: []bool) -> (kept, taken: Rig_Mesh_Par
 				if out.corner_normals != nil {
 					out.corner_normals[at * 3 + k] = m.corner_normals[f * 3 + k]
 				}
-				if out.corner_uvs != nil {
-					out.corner_uvs[at * 3 + k] = m.corner_uvs[f * 3 + k]
+				for set, j in m.uv_sets {
+					out.uv_sets[j].values[at * 3 + k] = set.values[f * 3 + k]
 				}
 				if out.corner_colors != nil {
 					out.corner_colors[at * 3 + k] = m.corner_colors[f * 3 + k]

@@ -442,11 +442,11 @@ rig_character_validate :: proc(c: ^Rig_Character) -> string {
 				}
 			}
 		}
-		if len(m.corner_uvs) != 0 {
-			if len(m.corner_uvs) != len(m.triangles) {
+		for set in m.uv_sets {
+			if len(set.values) != len(m.triangles) {
 				return "Invalid mesh texture coordinates."
 			}
-			for uv in m.corner_uvs {
+			for uv in set.values {
 				if !rig_finite_f(uv.x) || !rig_finite_f(uv.y) {
 					return "Invalid mesh texture coordinates."
 				}

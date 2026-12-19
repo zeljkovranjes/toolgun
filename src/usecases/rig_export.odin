@@ -66,12 +66,27 @@ rig_export_check :: proc(s: Services, request: domain.Rig_Export_Request, charac
 	assets := folder == "" ? "" : rig_export_assets_root(s, folder, context.temp_allocator)
 	absolute := request
 	absolute.directory = folder
-	plan, error = domain.rig_export_plan(absolute, assets, len(character.materials) > 0, allocator)
+	plan, error = domain.rig_export_plan(absolute, assets, needs_material_directory(character, request.formats), allocator)
 	if error != "" {
 		return
 	}
 	error, plan.problem = plan_available(s, plan)
 	return
+}
+
+@(private = "file")
+needs_material_directory :: proc(character: ^domain.Rig_Character, formats: domain.Rig_Export_Formats) -> bool {
+	if len(character.materials) > 0 {
+		return true
+	}
+	if .Vmdl in formats {
+		for mesh in character.meshes {
+			if len(mesh.uv_sets) > 1 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ExportPlan.EnsureAvailable: the destination is a folder and no file the
@@ -109,7 +124,7 @@ rig_export_default :: proc(s: Services, character: ^domain.Rig_Character, assets
 			candidate = fmt.aprintf("%s_%d", name, i, allocator = allocator)
 		}
 		request := domain.Rig_Export_Request{candidate, folder, domain.RIG_EXPORT_DEFAULT_FORMATS}
-		plan, error := domain.rig_export_plan(request, assets_root, len(character.materials) > 0, context.temp_allocator)
+		plan, error := domain.rig_export_plan(request, assets_root, needs_material_directory(character, request.formats), context.temp_allocator)
 		if error != "" {
 			if name == "character" {
 				return request
@@ -228,7 +243,24 @@ rig_export :: proc(s: Services, character: ^domain.Rig_Character, rig: ^domain.R
 			if needs_sidecars && character.source_path != "" {
 				copy_sidecars(s, &st, filepath.dir(character.source_path), plan.material_directory)
 			}
-			generate_vmats(s, &st, source_materials, plan.material_directory, assets, &vmats, copied)
+			secondary := make(map[int]bool, context.temp_allocator)
+			for mesh in character.meshes {
+				if len(mesh.uv_sets) < 2 {
+					continue
+				}
+				if len(mesh.triangle_materials) == 0 {
+					secondary[-1] = true
+				}
+				for slot in mesh.triangle_materials {
+					secondary[int(slot)] = true
+				}
+			}
+			generate_vmats(s, &st, source_materials, plan.material_directory, assets, &vmats, copied, secondary)
+			if secondary[-1] {
+				path := join2(plan.material_directory, "default_uv2.vmat")
+				vmats[-1] = strings.to_lower(relative_to(assets, path), context.temp_allocator)
+				stage(&st, path, transmute([]byte)domain.rig_vmat_text(domain.RIG_SOURCE_MATERIAL_DEFAULT, {secondary_uv = true}, context.temp_allocator))
+			}
 		}
 	}
 	if !step(progress) {
@@ -709,7 +741,7 @@ Vmat_Context :: struct {
 // its textures matched by the authored links, then by name; remaps maps each
 // material index to its .vmat (relative to Assets, lower case).
 @(private = "file")
-generate_vmats :: proc(s: Services, st: ^Staged, materials: []domain.Rig_Source_Material, directory, assets: string, remaps: ^map[int]string, rig_sources: []domain.Rig_Source_Material = nil) {
+generate_vmats :: proc(s: Services, st: ^Staged, materials: []domain.Rig_Source_Material, directory, assets: string, remaps: ^map[int]string, rig_sources: []domain.Rig_Source_Material = nil, secondary: map[int]bool = nil) {
 	// The images in the folder: on disk (none yet) and staged.
 	textures := make([dynamic]string, context.temp_allocator)
 	top := make([dynamic]string, context.temp_allocator)
@@ -783,7 +815,7 @@ generate_vmats :: proc(s: Services, st: ^Staged, materials: []domain.Rig_Source_
 		best :: proc(c: ^Vmat_Context, name: string, candidates: []string, suffixes: []string, ubiquitous: map[string]bool, brightness: domain.Rig_Center_Brightness) -> string {
 			return to_assets(c, domain.rig_texture_best_match(name, candidates, suffixes, ubiquitous, brightness, c))
 		}
-		v: domain.Rig_Vmat
+		v := domain.Rig_Vmat{secondary_uv = secondary[index]}
 		v.color = authored(&ctx, m.color_texture, textures[:])
 		if v.color == "" {
 			v.color = best(&ctx, m.name, textures[:], domain.RIG_COLOR_SUFFIXES[:], ubiquitous, brightness)
@@ -834,7 +866,7 @@ generate_vmats :: proc(s: Services, st: ^Staged, materials: []domain.Rig_Source_
 			v.emissive = authored(&ctx, m.emissive_texture, textures[:])
 			v.opacity = authored(&ctx, m.opacity_texture, textures[:])
 		}
-		if rig_sources != nil && v.color == "" {
+		if rig_sources != nil && v.color == "" && !v.secondary_uv {
 			// Inspect the source, not the maps baked from constant factors.
 			// An empty destination is bound to white by model_material_slots.
 			src := &rig_sources[index]
