@@ -142,6 +142,36 @@ rig_head_skin_keeps_ear_weights_and_neck_blends :: proc(t: ^testing.T) {
 	}
 }
 
+// Some GMod ports keep the original toe names on a ValveBiped skeleton.
+// Losing either toe makes the rigger estimate the knees from the armor.
+@(test)
+rig_valve_armor_preserves_authored_knees_and_toes :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	c := long_eared_character()
+	defer usecases.rig_close_character(c)
+	for &b in c.existing_bones {
+		switch {
+		case strings.has_suffix(b.name, "L_Toe0"):
+			b.name = "LLeg_Toe1"
+		case strings.has_suffix(b.name, "R_Toe0"):
+			b.name = "RLeg_Toe1"
+		case strings.has_suffix(b.name, "_Calf"):
+			b.position.y = 51
+		}
+	}
+	w := domain.rig_wizard_make(nil)
+	if !testing.expect_value(t, usecases.rig_load_landmarks(source_services(), w, c), "") {
+		return
+	}
+	testing.expect_value(t, domain.rig_anatomy_get(w.anatomy, "LowerLeg.L"), [3]f32{9, 51, 1})
+	testing.expect_value(t, domain.rig_anatomy_get(w.anatomy, "LowerLeg.R"), [3]f32{-9, 51, 1})
+	testing.expect_value(t, domain.rig_anatomy_get(w.anatomy, "Toe.L"), [3]f32{9, 3, 10})
+	testing.expect_value(t, domain.rig_anatomy_get(w.anatomy, "Toe.R"), [3]f32{-9, 3, 10})
+}
+
 // A toe control may be a separate root. Don't lose the artist's ear
 // weights because of it, or accept a detached control on the wrong side.
 @(test)
