@@ -40,6 +40,7 @@ rigger_load_run :: proc(s: usecases.Services, job: ^Job) {
 	engine := job.engine.? or_else {}
 	images := usecases.rig_preview_images(s, character, engine_path = engine.path)
 	r.mesh = rigger_mesh_build(character, images)
+	rigger_prepare_fixes(&r.fixes, s, w)
 	folder := filepath.dir(job.path)
 	if assets := usecases.rig_export_assets_root(s, folder); assets != "" {
 		r.request = usecases.rig_export_default(s, character, assets)
@@ -119,7 +120,8 @@ rw_pose :: proc(w: ^domain.Rig_Wizard, pose: presenters.Rig_Preview_Pose, bends:
 	for mesh in w.character.meshes {
 		total += len(mesh.vertices)
 	}
-	domain.rig_deformation_apply_transforms(w.character, w.rig, t.positions, t.rotations, meshes, domain.rig_work_workers(total))
+	mesh := w.rig.adjusted != nil ? w.rig.adjusted : w.character
+	domain.rig_deformation_apply_transforms(mesh, w.rig, t.positions, t.rotations, meshes, domain.rig_work_workers(total))
 	return ""
 }
 

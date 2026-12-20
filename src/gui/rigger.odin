@@ -84,6 +84,10 @@ Rigger_Job :: struct {
 	strip_rig: bool,
 	// A load's preview buffers.
 	mesh:    Rigger_Mesh,
+	fixes:   Rigger_Fixes,
+	// Alternating preview buffers; the last successful edit stays live
+	// until a replacement succeeds, including while an export reads it.
+	edits: ^[2]virtual.Arena,
 	profile_kind: domain.Rig_Profile_Kind,
 	profile: ^domain.Rig_Profile,
 	// A save or its check: what to write (a load: the defaults), what it
@@ -177,6 +181,7 @@ Rigger_State :: struct {
 	save_error:  string,
 	camera:      Camera,
 	view:        Rigger_View,
+	fixes:       Rigger_Fixes,
 }
 
 rigger_open_window :: proc() {
@@ -488,6 +493,14 @@ rigger_session_start :: proc(job: ^Job) {
 	rigger_session_end()
 	append(&s.kept, job)
 	s.wizard = job.rigger.wizard
+	if s.fixes.loaded_counts {
+		s.fingers = {.L = -1, .R = -1}
+	}
+	s.fixes = job.rigger.fixes
+	if saved := s.fixes.pending; saved.version != 0 {
+		s.fixes.loaded_counts = true
+		s.fingers = {.L = saved.fingers[0], .R = saved.fingers[1]}
+	}
 	rw_set_fingers(s.wizard, s.fingers)
 	s.wizard.finger_counts_confirmed = false
 	rigger_view_start(&job.rigger.mesh, s.wizard)
@@ -511,6 +524,7 @@ rigger_session_end :: proc() {
 	s.dock = {}
 	virtual.arena_free_all(s.arena)
 	s.undo, s.redo = nil, nil
+	s.fixes = {loaded_counts = s.fixes.loaded_counts}
 	s.typing_centerline = false
 	clear(&s.bends)
 	rigger_forget_save()
@@ -539,6 +553,7 @@ rigger_work_done :: proc(done: ^Job) {
 	case job.kind == .Rig_Continue && job.ok && domain.rig_wizard_can_accept(w, job.rigger.wizard):
 		append(&s.kept, job)
 		_ = domain.rig_wizard_accept_continuation(w, job.rigger.wizard)
+		rigger_fixes_continue(job.rigger.reset)
 		s.allow_deformation_errors = false
 		rigger_forget_save()
 		s.dock.issue = 0
@@ -721,7 +736,7 @@ rigger_cancel_load :: proc() {
 	}
 }
 
-@(private = "file")
+@(private)
 rigger_forget_save :: proc() {
 	s := &app.rigger
 	job_drop(&s.saved)
@@ -760,7 +775,7 @@ rigger_step_of :: proc(w: ^domain.Rig_Wizard) -> Rigger_Step {
 	return .File
 }
 
-@(private = "file")
+@(private)
 hands_detected :: proc(w: ^domain.Rig_Wizard) -> bool {
 	return w != nil && (w.step == .Right_Hand || w.step == .Generating || w.step == .Validation || w.step == .Finish)
 }
@@ -786,6 +801,7 @@ rigger_move_point :: proc(role: string, to: [3]f32) {
 	}
 	context.allocator = virtual.arena_allocator(s.arena)
 	if rw_correct(w, role, to) {
+		s.fixes.message = "Unsaved fixes"
 		after, _ := domain.rig_anatomy_find(w.anatomy, role)
 		// Keep the original position, confidence and hand geometry across
 		// every frame of a single scrub, just as for a viewport drag.
@@ -817,6 +833,7 @@ rigger_move_centerline :: proc(x: f32, typed := false) {
 	}
 	context.allocator = virtual.arena_allocator(s.arena)
 	rw_correct_centerline(w, x)
+	s.fixes.message = "Unsaved fixes"
 	after := Rigger_Edit_State {
 		point     = {position = {x, 0, 0}},
 		corrected = true,
@@ -878,6 +895,7 @@ rigger_undo :: proc(redo: bool) {
 		rigger_select_point(edit.role)
 	}
 	append(to, edit)
+	s.fixes.message = "Unsaved fixes"
 	s.typing_centerline = false
 	rigger_view_changed()
 }
@@ -910,6 +928,9 @@ rigger_action :: proc() -> (action: Rigger_Action, label, blocked: string) {
 	case w.rig == nil || rigger_rig_stale():
 		return .Generate, "Generate rig", ""
 	}
+	if s.fixes.blocked != "" {
+		return .Save, "Save rig", "Check saved attachments in Test before exporting."
+	}
 	if reason := presenters.rig_save_blocked(w.rig.report); reason != "" {
 		if !domain.rig_report_can_override(w.rig.report) {
 			return .Save, "Save rig", reason
@@ -925,7 +946,7 @@ rigger_action :: proc() -> (action: Rigger_Action, label, blocked: string) {
 }
 
 // Whether the rig shown was made with another profile than the one chosen.
-@(private = "file")
+@(private)
 rigger_rig_stale :: proc() -> bool {
 	s := &app.rigger
 	w := s.wizard
@@ -1024,6 +1045,7 @@ rigger_command :: proc() -> string {
 			c.centerline = w.anatomy.symmetry_plane_x
 		}
 		c.points = w.anatomy.points[:]
+		c.attachments = s.fixes.bindings
 	}
 	files, _, _, _ := rigger_save_plan()
 	c.hand_prior = s.prior_on
@@ -1088,6 +1110,10 @@ rigger_frame :: proc() {
 	switch {
 	case key_pressed(sdl.K_O, CTRL):
 		dialog_open_file(.Rigger_File)
+	case s.open == .Test && ui.work.editing == 0 && key_pressed(sdl.K_Z, CTRL) && len(s.fixes.undo) > 0 && !rigger_busy():
+		rigger_apply_bindings(s.fixes.undo[len(s.fixes.undo) - 1], true)
+	case s.fixes.picking && key_pressed(sdl.K_ESCAPE):
+		s.fixes.picking = false
 	case ui.work.editing == 0 && key_pressed(sdl.K_Z, CTRL):
 		rigger_undo(false)
 	case ui.work.editing == 0 && (key_pressed(sdl.K_Z, CTRL + SHIFT) || key_pressed(sdl.K_Y, CTRL)):
@@ -1539,7 +1565,7 @@ failure_banner :: proc(id, message: string, retry := true) -> (again: bool) {
 }
 
 // A message from a use case at the step it concerns (rules ER1, ER2).
-@(private = "file")
+@(private)
 error_banner :: proc(message: string, g := Glyph.Error) {
 	if banner(g) {
 		glyph(g)
@@ -1679,6 +1705,12 @@ body_step :: proc() {
 	busy_line(s.working, "Detecting points")
 	rigger_point_editor(false)
 	edit_row()
+	if s.fixes.pending.version != 0 || s.fixes.problem != "" {
+		muted(s.fixes.message, SIZE_SMALL)
+		if s.fixes.problem != "" {
+			error_banner(s.fixes.problem, .Warning)
+		}
+	}
 	if column(SPACE_1) {
 		if property_row("Centerline X (cm)", 116) {
 			if !busy && w.step == .Centerline {
@@ -1779,6 +1811,7 @@ hands_step :: proc() {
 			edit_row()
 		}
 	}
+	rigger_save_fixes_row()
 	muted("Finger count includes the thumb.", SIZE_SMALL)
 	hand_model_row()
 	for side in domain.Rig_Side {
@@ -1786,6 +1819,7 @@ hands_step :: proc() {
 			choice := s.fingers[side] + 1
 			if segmented(side == .L ? "rigger-fingers-l" : "rigger-fingers-r", HAND_COUNTS[:], &choice, enabled = s.working == nil && s.saving == nil) {
 				s.fingers[side] = choice - 1
+				s.fixes.message = "Unsaved fixes"
 				detected := hands_detected(w) || w.step == .Left_Hand
 				rw_set_fingers(w, s.fingers)
 				if detected {
@@ -1904,6 +1938,9 @@ rig_step :: proc() {
 					label("Keep the file's skin weights", t.text, SIZE_SMALL)
 				}
 				muted("The weights the file came with move to the reference skeleton, joint for joint. Off, new weights are solved from the mesh.", SIZE_SMALL)
+				if !s.new_skin && (kept.bare > 0 || kept.unmapped > 0) {
+					error_banner(fmt.tprintf("Review in Test: %d unweighted vertices and %d unmapped bones fitted by proximity.", kept.bare, kept.unmapped), .Warning)
+				}
 			}
 		}
 		if len(kept.bones) > 0 {
@@ -1946,6 +1983,9 @@ rig_step :: proc() {
 		} else {
 			muted(fmt.tprintf("This rig was made with another profile. Generate again for %s.", presenters.RIG_PROFILES[s.profile].name), SIZE_SMALL)
 		}
+	}
+	if button("rigger-fix-parts", "Fix attachments in Test") {
+		rigger_show_result(.Test)
 	}
 	report := w.rig.report
 	summary, errors, warnings := presenters.rig_report_summary(report)
@@ -2110,6 +2150,7 @@ test_step :: proc() {
 	if s.pose_error != "" {
 		error_banner(s.pose_error)
 	}
+	rigger_attachment_editor()
 	rigger_bone_editor()
 	if button("rigger-reset-pose", "Reset pose", enabled = len(s.bends) > 0 || s.pose != .Original) {
 		s.pose = .Original
@@ -2129,6 +2170,12 @@ save_step :: proc() {
 		rigger_saved(s.saved)
 	}
 	export_override()
+	if s.fixes.blocked != "" {
+		error_banner(s.fixes.blocked, .Warning)
+	}
+	if len(s.fixes.bindings) > 0 {
+		muted(fmt.tprintf("%d part fixes · review in Test", len(s.fixes.bindings)), SIZE_SMALL)
+	}
 	busy_line(s.saving, "Writing the files")
 	if s.save_error != "" {
 		action, _, blocked := rigger_action()

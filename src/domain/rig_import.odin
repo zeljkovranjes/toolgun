@@ -156,7 +156,10 @@ skeleton_facing :: proc(character: ^Rig_Character, presets: []Preset, low, high:
 	flat :: proc(v: [3]f32) -> [3]f32 {
 		return {v.x, 0, v.z}
 	}
-	feet := flat(at(character, &mapping, .Toe_L) - at(character, &mapping, .Foot_L) + at(character, &mapping, .Toe_R) - at(character, &mapping, .Foot_R))
+	feet: [3]f32
+	if mapping.bones[.Toe_L] >= 0 && mapping.bones[.Toe_R] >= 0 {
+		feet = flat(at(character, &mapping, .Toe_L) - at(character, &mapping, .Foot_L) + at(character, &mapping, .Toe_R) - at(character, &mapping, .Foot_R))
+	}
 	left := flat(at(character, &mapping, .Thigh_L) - at(character, &mapping, .Thigh_R) + at(character, &mapping, .Upper_Arm_L) - at(character, &mapping, .Upper_Arm_R))
 	forward := feet
 	if rig_length(feet) < height * .02 {

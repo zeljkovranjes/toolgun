@@ -342,6 +342,16 @@ rig_wizard_continue :: proc(w: ^Rig_Wizard, allocator := context.allocator) -> s
 	case .Import, .Generating, .Validation, .Finish:
 		return "Cannot continue from this step."
 	}
+	if w.rig != nil && !w.exact {
+		context.allocator = allocator
+		if source := w.anatomy.source; source != nil {
+			if source.repair_warning != "" {
+				add_issue(&w.rig.report, "source-review", source.repair_warning, false)
+			}
+		} else if w.character.has_existing_skin {
+			add_issue(&w.rig.report, "source-review", RIG_SOURCE_UNVERIFIED_WARNING, false)
+		}
+	}
 	w.revision += 1
 	return ""
 }

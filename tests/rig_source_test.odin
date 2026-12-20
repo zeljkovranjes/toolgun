@@ -3,9 +3,11 @@ package tests
 import "base:runtime"
 import "core:fmt"
 import "core:mem/virtual"
+import "core:os"
 import "core:strings"
 import "core:testing"
 
+import "../src/adapters"
 import "../src/domain"
 import "../src/formats/model"
 import "../src/usecases"
@@ -13,7 +15,7 @@ import "../src/usecases"
 // Tall ears are part of the body mesh, not tagged accessories. A height-
 // based head estimate lands above the skull. Both skeletons below are in
 // the same space, but use different names for their joints.
-@(private = "file")
+@(private)
 long_eared_character :: proc(mixamo := false) -> ^domain.Rig_Character {
 	character := new(domain.Rig_Character)
 	character.has_existing_skin = true
@@ -63,7 +65,7 @@ long_eared_character :: proc(mixamo := false) -> ^domain.Rig_Character {
 	return character
 }
 
-@(private = "file")
+@(private)
 source_services :: proc() -> usecases.Services {
 	s: usecases.Services
 	s.env.config_directory = proc(allocator: runtime.Allocator) -> string {return ""}
@@ -292,6 +294,51 @@ rig_skinned_import_keeps_its_skin_and_extra_bones :: proc(t: ^testing.T) {
 }
 
 @(test)
+rig_stacked_spine_keeps_face_and_attachment_weights :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	c := long_eared_character()
+	defer usecases.rig_close_character(c)
+	c.existing_bones[2].position = c.existing_bones[1].position
+	parts := make([dynamic]domain.Rig_Mesh_Part)
+	append(&parts, ..c.meshes)
+	lashes := box_mesh({0, 123, 9}, {6, .2, .2})
+	lashes.name = "lashes"
+	ring := box_mesh({48, 105, 3}, {.3, .3, .3})
+	ring.name, ring.hidden = "ring", true
+	append(&parts, lashes, ring)
+	c.meshes = parts[:]
+	c.existing_skin = make([][]model.Source_Influence, len(parts))
+	for joint, i in ([16]u16{1, 5, 6, 7, 9, 12, 13, 14, 27, 28, 30, 33, 34, 35, 5, 18}) {
+		c.existing_skin[i] = make([]model.Source_Influence, len(parts[i].vertices))
+		for &row in c.existing_skin[i] {
+			row = {joints = {joint, 0, 0, 0}, weights = {1, 0, 0, 0}}
+		}
+	}
+	profile := domain.Rig_Profile{version = 1, maximum_influences = 4, bones = domain.rig_canonical_bones()}
+	w := domain.rig_wizard_make(&profile)
+	if !testing.expect_value(t, usecases.rig_load_landmarks(source_services(), w, c), "") || !testing.expect(t, w.anatomy.source != nil) {
+		return
+	}
+	testing.expect_value(t, domain.rig_anatomy_get(w.anatomy, "SpineMid"), [3]f32{0, 87.5, .5})
+	for w.rig == nil {
+		if !testing.expect_value(t, domain.rig_wizard_continue(w), "") {
+			return
+		}
+	}
+	testing.expect(t, w.rig.authored)
+	for role, i in ([2]string{"Head", "Index1.L"}) {
+		bone := domain.rig_bone_index(w.rig, role)
+		for row in w.rig.weights[14 + i] {
+			testing.expect_value(t, len(row), 1)
+			testing.expect_value(t, row[0], domain.Rig_Influence{i32(bone), 1})
+		}
+	}
+}
+
+@(test)
 rig_sfm_clothing_and_body_follow_one_skeleton :: proc(t: ^testing.T) {
 	arena: virtual.Arena
 	_ = virtual.arena_init_growing(&arena)
@@ -369,6 +416,91 @@ rig_sfm_clothing_and_body_follow_one_skeleton :: proc(t: ^testing.T) {
 		if testing.expect(t, joint >= 0) {
 			testing.expect_value(t, rig.bones[joint].parent, domain.rig_bone_index(rig, pair[1]))
 		}
+	}
+}
+
+// A long tail and detached clothes can make the silhouette look upright
+// along the wrong axis. Use the bip joints even in a rotated FBX.
+@(test)
+rig_sfm_bip_orients_from_the_spine_not_the_tail :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	c := long_eared_character()
+	defer usecases.rig_close_character(c)
+	for name, i in ([6]string{"bip_pelvis", "bip_spine_0", "bip_spine_1", "bip_spine_3", "bip_neck", "bip_head"}) {
+		c.existing_bones[i].name = name
+	}
+	for side in domain.Rig_Side {
+		first := side == .L ? 7 : 28
+		for name, i in ([8]string{"hip", "knee", "foot", "toe", "collar", "upperArm", "lowerArm", "hand"}) {
+			c.existing_bones[first + i].name = fmt.aprintf("bip_%s_%v", name, side)
+		}
+		for digit, f in ([4]string{"thumb", "index", "middle", "ring"}) {
+			for j in 0 ..< 3 {
+				c.existing_bones[first + 8 + f * 3 + j].name = fmt.aprintf("bip_%s_%d_%v", digit, j, side)
+			}
+		}
+	}
+	parts := make([]domain.Rig_Mesh_Part, len(c.meshes) + 1)
+	copy(parts, c.meshes)
+	parts[len(c.meshes)] = box_mesh({0, 75, -100}, {2, 2, 100})
+	c.meshes = parts
+	for &b in c.existing_bones {
+		b.position = {b.position.x, b.position.z, -b.position.y}
+	}
+	for m in c.meshes {
+		for &p in m.vertices {
+			p = {p.x, p.z, -p.y}
+		}
+	}
+	s := source_services()
+	domain.rig_humanoid_normalize(c, usecases.retarget_presets(s), false)
+	w := domain.rig_wizard_make(nil)
+	if !testing.expect_value(t, usecases.rig_load_landmarks(s, w, c), "") {
+		return
+	}
+	testing.expect_value(t, domain.rig_anatomy_get(w.anatomy, "Head"), [3]f32{0, 117, 2})
+	testing.expect_value(t, domain.rig_anatomy_get(w.anatomy, "LowerLeg.R"), [3]f32{-9, 43, 1})
+	testing.expect_value(t, domain.rig_wizard_continue(w), "")
+	testing.expect_value(t, domain.rig_wizard_continue(w), "")
+	testing.expect_value(t, domain.rig_anatomy_get(w.anatomy, "Index2.L"), [3]f32{50, 105, 3})
+}
+
+// Original Source reference meshes exported from MDL through Blender.
+// The private fixture library isn't required to run the synthetic case.
+@(test)
+rig_source_model_axes :: proc(t: ^testing.T) {
+	folder :: "/tmp/toolgun-fixtures/rigger/source/"
+	if !os.exists(folder) {
+		return
+	}
+	s := adapters.os_services()
+	for name in ([?]string{
+		"scout", "soldier", "pyro", "demo", "heavy", "engineer", "medic", "sniper", "spy",
+		"alyx", "barney", "kleiner", "monk", "combine_soldier", "police",
+		"survivor_coach", "survivor_gambler", "survivor_mechanic", "survivor_producer",
+	}) {
+		arena: virtual.Arena
+		_ = virtual.arena_init_growing(&arena)
+		defer virtual.arena_destroy(&arena)
+		context.allocator = virtual.arena_allocator(&arena)
+		c, problem := usecases.rig_open_character(s, fmt.aprintf("%s%s.fbx", folder, name))
+		if !testing.expectf(t, problem == "", "%s: %s", name, problem) {
+			continue
+		}
+		defer usecases.rig_close_character(c)
+		w := domain.rig_wizard_make(nil)
+		if e := usecases.rig_load_landmarks(s, w, c); !testing.expectf(t, e == "", "%s: %s", name, e) {
+			continue
+		}
+		head := domain.rig_anatomy_get(w.anatomy, "Head")
+		pelvis := domain.rig_anatomy_get(w.anatomy, "Pelvis")
+		left := domain.rig_anatomy_get(w.anatomy, "Foot.L")
+		right := domain.rig_anatomy_get(w.anatomy, "Foot.R")
+		testing.expectf(t, head.y > pelvis.y && pelvis.y > max(left.y, right.y) && left.x > right.x, "%s: wrong body axes", name)
+		testing.expectf(t, w.anatomy.source != nil, "%s: lost the source rig", name)
 	}
 }
 
@@ -547,6 +679,70 @@ rig_skinned_shoes_support_the_authored_ankles :: proc(t: ^testing.T) {
 }
 
 @(test)
+rig_mixed_joint_names_keep_landmarks_without_trusting_controls :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	for problem in ([5]string{"valid", "tall", "crossed", "ambiguous", "control"}) {
+		c := long_eared_character()
+		defer usecases.rig_close_character(c)
+		b := c.existing_bones
+		b[0].name, b[1].name, b[2].name, b[3].name = "hips", "Spine_01", "unused", "chest"
+		b[4].name, b[5].name, b[5].parent = "unused", "Head", 3
+		for side in domain.Rig_Side {
+			base := 7 + int(side) * 21
+			for stem, i in ([8]string{"UpperLeg", "shin", "foot", "toes", "unused", "upper_arm", "lowerArm", "wrist"}) {
+				b[base + i].name = fmt.aprintf("Armature|%s.%v", stem, side)
+			}
+			b[base + 5].parent = 3
+			for digit in 0 ..< 4 {
+				for joint in 0 ..< 3 {
+					b[base + 8 + digit * 3 + joint].name = fmt.aprintf("f_%s.%02d.%v", domain.RIG_FINGERS[digit], joint + 1, side)
+				}
+			}
+		}
+		c.existing_skin = make([][]model.Source_Influence, len(c.meshes))
+		c.existing_skin[1] = make([]model.Source_Influence, len(c.meshes[1].vertices))
+		for &row in c.existing_skin[1] {
+			row = {joints = {5, 0, 0, 0}, weights = {1, 0, 0, 0}}
+		}
+		switch problem {
+		case "tall":
+			// The head sits just above half height; the short shins are
+			// still well separated from the knees relative to the torso.
+			for i in ([2]int{2, 8}) {
+				for &v in c.meshes[i].vertices {
+					if v.y > 150 {
+						v.y = 225
+					}
+				}
+			}
+			b[8].position.y, b[29].position.y = 21, 21
+		case "crossed":
+			b[13].parent = 33
+		case "ambiguous":
+			b[6].name = "wrist.L"
+		case "control":
+			b[14].name = "wrist.IK.L"
+		}
+		w := domain.rig_wizard_make(nil)
+		if !testing.expect_value(t, usecases.rig_load_landmarks(source_services(), w, c), "") {
+			continue
+		}
+		if problem != "valid" && problem != "tall" {
+			testing.expectf(t, w.anatomy.source == nil, "%s: trusted an unsafe skeleton", problem)
+		} else if testing.expect(t, w.anatomy.source != nil) {
+			testing.expect(t, w.anatomy.source.head_share != nil)
+			testing.expect_value(t, domain.rig_anatomy_get(w.anatomy, "Hand.L"), b[14].position)
+			testing.expect_value(t, domain.rig_anatomy_get(w.anatomy, "LowerLeg.R"), b[29].position)
+			testing.expect_value(t, w.anatomy.source.fingers[.R], 4)
+			testing.expect_value(t, w.anatomy.source.position[.Index_2_L], b[19].position)
+		}
+	}
+}
+
+@(test)
 rig_untrusted_armatures_and_exact_mode_keep_geometry :: proc(t: ^testing.T) {
 	arena: virtual.Arena
 	_ = virtual.arena_init_growing(&arena)
@@ -584,5 +780,109 @@ rig_untrusted_armatures_and_exact_mode_keep_geometry :: proc(t: ^testing.T) {
 				testing.expectf(t, domain.rig_anatomy_get(w.anatomy, point.role) == point.position, "%s: moved %s", problem, point.role)
 			}
 		}
+	}
+}
+
+// A detached, unpainted face part and a hole on a sleeve must not trigger
+// a new skin for the whole character. There are no extra bones to rescue
+// this path: both the authored blend and the local fits must survive.
+@(test)
+rig_partial_skin_keeps_paint_and_fits_only_missing_vertices :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	c := long_eared_character()
+	defer usecases.rig_close_character(c)
+	parts := make([dynamic]domain.Rig_Mesh_Part)
+	append(&parts, ..c.meshes)
+	lashes := box_mesh({0, 123, 9}, {6, .2, .2})
+	lashes.kind, lashes.name = .Accessory, "lashes"
+	append(&parts, lashes)
+	c.meshes = parts[:]
+	c.existing_skin = make([][]model.Source_Influence, len(parts))
+	for joint, p in ([14]u16{1, 5, 5, 7, 9, 12, 13, 14, 5, 28, 30, 33, 34, 35}) {
+		c.existing_skin[p] = make([]model.Source_Influence, len(parts[p].vertices))
+		for &row in c.existing_skin[p] {
+			row = {joints = {joint, 0, 0, 0}, weights = {1, 0, 0, 0}}
+		}
+	}
+	c.existing_skin[6][0] = {joints = {13, 12, 0, 0}, weights = {.75, .25, 0, 0}}
+	c.existing_skin[6][1] = {}
+	c.meshes[6].vertices[1] = {36, 102, 1}
+	profile := domain.Rig_Profile{version = 1, maximum_influences = 4, bones = domain.rig_canonical_bones()}
+	w := domain.rig_wizard_make(&profile)
+	if !testing.expect_value(t, usecases.rig_load_landmarks(source_services(), w, c), "") {
+		return
+	}
+	kept := domain.rig_extras_of(c)
+	if !testing.expect(t, kept != nil && kept.skinned && len(kept.bones) == 0) {
+		return
+	}
+	testing.expect_value(t, kept.bare, len(lashes.vertices) + 1)
+	for w.rig == nil {
+		if !testing.expect_value(t, domain.rig_wizard_continue(w), "") {
+			return
+		}
+	}
+	rig := w.rig
+	testing.expect(t, rig.authored && domain.rig_report_passed(rig.report))
+	upper := i32(domain.rig_bone_index(rig, "UpperArm.L"))
+	lower := i32(domain.rig_bone_index(rig, "LowerArm.L"))
+	head := i32(domain.rig_bone_index(rig, "Head"))
+	blend := rig.weights[6][0]
+	if testing.expect_value(t, len(blend), 2) {
+		testing.expect_value(t, blend[0], domain.Rig_Influence{lower, .75})
+		testing.expect_value(t, blend[1], domain.Rig_Influence{upper, .25})
+	}
+	testing.expect_value(t, rig.weights[6][1][0], domain.Rig_Influence{lower, 1})
+	for row in rig.weights[len(parts) - 1] {
+		testing.expect_value(t, row[0], domain.Rig_Influence{head, 1})
+	}
+	warned := false
+	for issue in rig.report.issues {
+		warned ||= !issue.error && issue.code == "source-skin-recovery"
+	}
+	testing.expect(t, warned, "missing review warning for locally fitted attachments")
+}
+
+// An accessory armature can leave its only joint at the file origin.
+// Nothing is bare here: the painted surface identifies what should carry it.
+@(test)
+rig_detached_weighted_root_follows_its_surface :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	c := long_eared_character()
+	defer usecases.rig_close_character(c)
+	c.existing_bones[6].parent = -1
+	c.existing_bones[6].position = {}
+	c.existing_skin = make([][]model.Source_Influence, len(c.meshes))
+	for joint, p in ([14]u16{1, 5, 6, 7, 9, 12, 13, 14, 27, 28, 30, 33, 34, 35}) {
+		c.existing_skin[p] = make([]model.Source_Influence, len(c.meshes[p].vertices))
+		for &row in c.existing_skin[p] {
+			row = {joints = {joint, 0, 0, 0}, weights = {1, 0, 0, 0}}
+		}
+	}
+	profile := domain.Rig_Profile{version = 1, maximum_influences = 4, bones = domain.rig_canonical_bones()}
+	w := domain.rig_wizard_make(&profile)
+	if !testing.expect_value(t, usecases.rig_load_landmarks(source_services(), w, c), "") {
+		return
+	}
+	kept := domain.rig_extras_of(c)
+	if !testing.expect(t, kept != nil && kept.skinned && kept.bare == 0 && kept.unmapped == 1) {
+		return
+	}
+	for w.rig == nil {
+		if !testing.expect_value(t, domain.rig_wizard_continue(w), "") {
+			return
+		}
+	}
+	head := i32(domain.rig_bone_index(w.rig, "Head"))
+	ear := i32(domain.rig_bone_index(w.rig, "Extra:ear_R"))
+	for row, i in w.rig.weights[2] {
+		testing.expect_value(t, row[0], domain.Rig_Influence{head, 1})
+		testing.expect_value(t, w.rig.weights[8][i][0], domain.Rig_Influence{ear, 1})
 	}
 }

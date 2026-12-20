@@ -5,14 +5,19 @@ package domain
 
 import "base:runtime"
 import "core:c/libc"
+import "core:fmt"
 import "core:math"
+
+RIG_SOURCE_UNVERIFIED_WARNING :: "Could not verify the imported armature. Landmarks were fitted from mesh geometry; review them before continuing."
 
 // Immutable after detection. In the same canonical world space as the mesh,
 // shared by the wizard's copies and by subsequent rounds of detection.
 Rig_Source_Pose :: struct {
-	position: [Role][3]f32,
-	fingers:  [Rig_Side]int,
-	head_share: [][]f32,
+	position:       [Role][3]f32,
+	fingers:        [Rig_Side]int,
+	head_share:     [][]f32,
+	bone:           [Role]int,
+	repair_warning: string,
 }
 
 @(private)
@@ -32,7 +37,7 @@ SOURCE_ROLES := [Role]string {
 @(private)
 rig_source_mapping :: proc(c: ^Rig_Character, presets: []Preset) -> (mapping: Bone_Mapping, skeleton: Skeleton, ok: bool) {
 	bones := c.existing_bones
-	if len(bones) < int(LAST_CORE_ROLE) || len(presets) == 0 {
+	if len(bones) < PRESET_MIN_CORE || len(presets) == 0 {
 		return
 	}
 	skeleton = Skeleton{bones = make([]Bone, len(bones), context.temp_allocator)}
@@ -55,12 +60,34 @@ rig_source_mapping :: proc(c: ^Rig_Character, presets: []Preset) -> (mapping: Bo
 		}
 	}
 	best := -1
-	for preset in presets {
+	for i in 0 ..= len(presets) {
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-		m := preset_mapping(preset, skeleton)
-		// A two-joint spine can be interpolated. Never fill missing limbs,
-		// the neck or the head with other nearby bones (hair, ears, etc.).
-		if core_mapped(m) + int(m.bones[.Spine_2] < 0) != int(LAST_CORE_ROLE) + 1 {
+		m: Bone_Mapping
+		if i < len(presets) {
+			m = preset_mapping(presets[i], skeleton)
+		} else if best < 0 {
+			m = source_named_mapping(skeleton)
+		} else {
+			break
+		}
+		// Only interpolate internal markers between known joints. Never
+		// substitute a hair bone for a head or a control for a missing limb.
+		n := core_mapped(m)
+		if n < PRESET_MIN_CORE || (m.bones[.Clavicle_L] < 0) != (m.bones[.Clavicle_R] < 0) ||
+		   (m.bones[.Toe_L] < 0) != (m.bones[.Toe_R] < 0) {
+			continue
+		}
+		for optional in ([6]Role{.Spine_2, .Neck, .Clavicle_L, .Clavicle_R, .Toe_L, .Toe_R}) {
+			n += int(m.bones[optional] < 0)
+		}
+		if n != int(LAST_CORE_ROLE) + 1 || (m.bones[.Toe_L] < 0 && len(c.existing_skin) == 0) {
+			continue
+		}
+		if m.bones[.Neck] < 0 && bones[m.bones[.Head]].parent != m.bones[.Spine_3] {
+			continue
+		}
+		if m.bones[.Clavicle_L] < 0 && (bones[m.bones[.Upper_Arm_L]].parent != m.bones[.Spine_3] ||
+		   bones[m.bones[.Upper_Arm_R]].parent != m.bones[.Spine_3]) {
 			continue
 		}
 		// Some exporters leave the toe controls beside the pelvis under
@@ -69,6 +96,9 @@ rig_source_mapping :: proc(c: ^Rig_Character, presets: []Preset) -> (mapping: Bo
 		// keep the actual joint, weights and source hierarchy intact.
 		links := m
 		for pair in ([2][4]Role{{.Toe_L, .Foot_L, .Calf_L, .Foot_R}, {.Toe_R, .Foot_R, .Calf_R, .Foot_L}}) {
+			if m.bones[pair[0]] < 0 {
+				continue
+			}
 			toe, foot := bones[m.bones[pair[0]]], bones[m.bones[pair[1]]]
 			if toe.parent != bones[m.bones[.Hips]].parent {
 				continue
@@ -118,18 +148,39 @@ rig_source_pose :: proc(c: ^Rig_Character, presets: []Preset, allocator := conte
 	if !ok {
 		return nil
 	}
+	for rows, i in c.existing_skin {
+		if i >= len(c.meshes) || (len(rows) != 0 && len(rows) != len(c.meshes[i].vertices)) {
+			return nil
+		}
+	}
 	indices := &mapping.bones
 	pose := new(Rig_Source_Pose, allocator)
-	if is_ancestor(skeleton, indices[.Neck], indices[.Head]) {
-		pose.head_share = source_head_share(c, indices[.Head], indices[.Neck], allocator)
-	}
+	pose.bone = mapping.bones
 	for b, role in mapping.bones {
 		if b >= 0 {
 			pose.position[role] = bones[b].position
 		}
 	}
-	if indices[.Spine_2] < 0 {
-		pose.position[.Spine_2] = rig_lerp(pose.position[.Spine_1], pose.position[.Spine_3], .5)
+	// Some Source rigs stack several spine helpers at the same pivot.
+	// Spread only the collapsed markers; keep the source joint IDs so
+	// clothing, face and accessory weights still follow their own bones.
+	p := &pose.position
+	close := rig_distance(p[.Hips], p[.Head]) * .005
+	if indices[.Spine_2] < 0 || rig_distance(p[.Spine_1], p[.Spine_2]) <= close ||
+	   rig_distance(p[.Spine_2], p[.Spine_3]) <= close {
+		p[.Spine_2] = rig_lerp(p[.Spine_1], p[.Spine_3], .5)
+	}
+	if rig_distance(p[.Spine_1], p[.Hips]) <= close {
+		p[.Spine_1] = rig_lerp(p[.Hips], p[.Spine_2], .5)
+	}
+	if indices[.Neck] < 0 {
+		pose.position[.Neck] = rig_lerp(pose.position[.Spine_3], pose.position[.Head], .7)
+	}
+	pose.head_share = source_head_share(c, indices[.Head], indices[.Neck], p[.Neck].y, allocator)
+	if indices[.Clavicle_L] < 0 {
+		for pair in ([2][2]Role{{.Clavicle_L, .Upper_Arm_L}, {.Clavicle_R, .Upper_Arm_R}}) {
+			pose.position[pair[0]] = rig_lerp(pose.position[.Spine_3], pose.position[pair[1]], .3)
+		}
 	}
 	// A root-level toe control can sit exactly at the ankle. Locate the
 	// forefoot from its weighted surface instead of feeding a zero-length
@@ -137,7 +188,7 @@ rig_source_pose :: proc(c: ^Rig_Character, presets: []Preset, allocator := conte
 	for pair in ([2][2]Role{{.Foot_L, .Toe_L}, {.Foot_R, .Toe_R}}) {
 		foot, toe := indices[pair[0]], indices[pair[1]]
 		ankle := bones[foot].position
-		if bones[toe].parent != bones[indices[.Hips]].parent || rig_distance(ankle, bones[toe].position) >= .01 * rig_distance(pose.position[.Head], pose.position[.Hips]) {
+		if toe >= 0 && (bones[toe].parent != bones[indices[.Hips]].parent || rig_distance(ankle, bones[toe].position) >= .01 * rig_distance(pose.position[.Head], pose.position[.Hips])) {
 			continue
 		}
 		sum: f32
@@ -154,6 +205,8 @@ rig_source_pose :: proc(c: ^Rig_Character, presets: []Preset, allocator := conte
 		}
 		if sum > 0 && center.z / sum > ankle.z {
 			pose.position[pair[1]] = center / sum
+		} else if toe < 0 {
+			return nil
 		}
 	}
 	// A partially named hand is not evidence for the digit count. Either
@@ -185,7 +238,7 @@ rig_source_pose :: proc(c: ^Rig_Character, presets: []Preset, allocator := conte
 // A detached eye, ear or hair shell can be closer to a shoulder than to
 // the head. Follow the named head subtree, not the nearest body surface.
 @(private)
-source_head_share :: proc(c: ^Rig_Character, head, neck: int, allocator: runtime.Allocator) -> [][]f32 {
+source_head_share :: proc(c: ^Rig_Character, head, neck: int, neck_y: f32, allocator: runtime.Allocator) -> [][]f32 {
 	if len(c.existing_skin) == 0 {
 		return nil
 	}
@@ -203,13 +256,13 @@ source_head_share :: proc(c: ^Rig_Character, head, neck: int, allocator: runtime
 	for rows, p in c.existing_skin {
 		for row, v in rows {
 			point := c.meshes[p].vertices[v]
-			if point.y < c.existing_bones[neck].position.y {
+			if point.y < neck_y {
 				continue
 			}
 			h, n: f32
 			for w, k in row.weights {
 				b := int(row.joints[k])
-				if skull[b] {
+				if b < len(skull) && skull[b] {
 					h += w
 				} else if b == neck {
 					n += w
@@ -292,7 +345,17 @@ rig_source_supported :: proc(source: ^Rig_Source_Pose, a: ^Rig_Anatomy, bottom: 
 	p := &source.position
 	h := a.height
 	center := p[.Hips].x
-	if p[.Head].y < bottom + .55 * h || p[.Head].y > bottom + h || abs(p[.Head].x - center) > .1 * h {
+	// A tall helmet or an exaggerated skull can put the head pivot
+	// near half height. Require actual skull weights above that pivot
+	// and both shoulders below it before accepting those proportions.
+	min_head: f32 = .55
+	limb_scale := h
+	if source.head_share != nil && p[.Head].y > max(p[.Upper_Arm_L].y, p[.Upper_Arm_R].y) {
+		min_head = .5
+		// Scale minimum limb lengths to the skeleton, not a headdress.
+		limb_scale = min(h, (p[.Head].y - bottom) / .8)
+	}
+	if p[.Head].y < bottom + min_head * h || p[.Head].y > bottom + h || abs(p[.Head].x - center) > .1 * h {
 		return false
 	}
 	for role in Role.Hips ..= LAST_CORE_ROLE {
@@ -319,14 +382,131 @@ rig_source_supported :: proc(source: ^Rig_Source_Pose, a: ^Rig_Anatomy, bottom: 
 				return false
 			}
 		}
-		if shoulder.y <= hip.y || hip.y - knee.y < .06 * h || knee.y - ankle.y < .06 * h || ankle.y > bottom + .22 * h || toe.z < ankle.z - .01 * h {
+		if shoulder.y <= hip.y || hip.y - knee.y < .06 * limb_scale || knee.y - ankle.y < .06 * limb_scale || ankle.y > bottom + .22 * h || toe.z < ankle.z - .01 * h {
 			return false
 		}
-		if rig_distance(shoulder, elbow) < .04 * h || rig_distance(elbow, wrist) < .04 * h || rig_distance(ankle, toe) < .005 * h {
+		if rig_distance(shoulder, elbow) < .04 * limb_scale || rig_distance(elbow, wrist) < .04 * limb_scale || rig_distance(ankle, toe) < .005 * limb_scale {
 			return false
 		}
 	}
 	return true
+}
+
+// A single misplaced pivot need not discard the rest of an authored pose.
+// Never infer a missing role, borrow a descendant's skin, or accumulate
+// repairs across wizard resets. The original pose and skin stay untouched.
+@(private)
+rig_source_repair :: proc(c: ^Rig_Character, source: ^Rig_Source_Pose, a: ^Rig_Anatomy, bottom: f32) -> ^Rig_Source_Pose {
+	if source.repair_warning != "" || len(c.existing_skin) != len(c.meshes) {
+		return nil
+	}
+	p := &source.position
+	bad := Role.Hips
+	for role in Role.Hips ..= LAST_CORE_ROLE {
+		if rig_source_on_body(a, p[role]) && (role != .Head || p[.Head].y > p[.Neck].y) {
+			continue
+		}
+		if bad != .Hips {
+			return nil
+		}
+		#partial switch role {
+		case .Head:
+			if source.bone[.Neck] < 0 {
+				return nil
+			}
+		case .Forearm_L, .Forearm_R, .Hand_L, .Hand_R:
+		case:
+			return nil
+		}
+		bad = role
+	}
+	if bad == .Hips || source.bone[bad] < 0 {
+		return nil
+	}
+
+	// The head pivot belongs inside the skull. Elbow and wrist pivots
+	// belong at the proximal end of the surface their bone controls.
+	parent := p[Role(int(bad) - 1)]
+	h := a.height
+	nearest, furthest := h, f32(0)
+	above := 0
+	full_y := bottom
+	center: [3]f32
+	total: f32
+	for pass in 0 ..< 2 {
+		count := 0
+		for rows, i in c.existing_skin {
+			m := &c.meshes[i]
+			if m.hidden || m.kind != .Body {
+				continue
+			}
+			for row, v in rows {
+				weight, sum: f32
+				for w, k in row.weights {
+					sum += w
+					if int(row.joints[k]) == source.bone[bad] {
+						weight += w
+					}
+				}
+				if weight < .5 || weight > 1.001 || !rig_finite_f(sum) || sum < .99 || sum > 1.001 {
+					continue
+				}
+				q := m.vertices[v]
+				if bad == .Head {
+					if q.y < parent.y - .015 * h {
+						continue
+					}
+					above += int(q.y > parent.y)
+					nearest, furthest = min(nearest, q.y - parent.y), max(furthest, q.y - parent.y)
+					if weight >= .99 {
+						full_y = max(full_y, q.y)
+					}
+				} else {
+					d := rig_distance(q, parent)
+					if pass == 0 {
+						nearest, furthest = min(nearest, d), max(furthest, d)
+					} else if d > nearest + .015 * h {
+						continue
+					}
+				}
+				count += 1
+				if bad == .Head || pass == 1 {
+					center += weight * q
+					total += weight
+				}
+			}
+		}
+		if count < 4 || furthest - nearest < .02 * h {
+			return nil
+		}
+		if bad == .Head {
+			if above < 4 {
+				return nil
+			}
+			break
+		}
+	}
+	center /= total
+	candidate := source^
+	candidate.position[bad] = center
+	if bad == .Head {
+		if center.y <= max(parent.y, p[.Upper_Arm_L].y, p[.Upper_Arm_R].y) || rig_distance(center, parent) > .15 * h {
+			return nil
+		}
+		// The old pivot may have confirmed a share below the new head.
+		if full_y < center.y {
+			candidate.head_share = nil
+		}
+	} else if rig_distance(center, parent) > .25 * h {
+		return nil
+	}
+	if !rig_source_supported(&candidate, a, bottom) {
+		return nil
+	}
+	repaired := new(Rig_Source_Pose)
+	repaired^ = candidate
+	repaired.repair_warning = fmt.aprintf("Repaired the imported %s landmark from its skin weights. Review its position before continuing.", SOURCE_ROLES[bad])
+	return repaired
 }
 
 // A dressed model can omit the skin beneath its boots or sleeves. Retry
@@ -361,10 +541,14 @@ rig_source_covered :: proc(c: ^Rig_Character, source: ^Rig_Source_Pose, a: ^Rig_
 	}
 	body := rig_body_vertices(&dressed, context.temp_allocator)
 	candidate := Rig_Anatomy{height = height, volume = volume, views = rig_views_make(body, height)}
+	accepted := source
 	if !rig_source_supported(source, &candidate, bottom) {
-		return
+		accepted = rig_source_repair(c, source, &candidate, bottom)
+		if accepted == nil {
+			return
+		}
 	}
-	a.height, a.volume, a.views, a.source = height, volume, candidate.views, source
+	a.height, a.volume, a.views, a.source = height, volume, candidate.views, accepted
 	return bottom, true
 }
 

@@ -231,15 +231,18 @@ world_of :: proc(d: ^Document, i: int, states: []u8, depth: int) -> bool {
 // armature was saved in). The bind pose is placed so the skin's top joint
 // keeps its node rest; nodes under a joint follow it. done is reused.
 @(private)
-bind_rest :: proc(d: ^Document, done: []bool) {
+bind_rest :: proc(d: ^Document, done: []bool, active_skins: []bool = nil) {
 	n := len(d.nodes)
 	bound := make([]bool, n, context.temp_allocator)
 	bind := make([]matrix[4, 4]f32, n, context.temp_allocator)
 	any_bound := false
-	for skin in array_of(d.root, "skins") {
+	for skin, i in array_of(d.root, "skins") {
+		if active_skins != nil && !active_skins[i] {
+			continue
+		}
 		joints := array_of(skin, "joints")
 		binds, has_binds := accessor(d, int(number_of(skin, "inverseBindMatrices", -1)))
-		if !has_binds || binds.count < len(joints) {
+		if !has_binds || binds.components != 16 || binds.count < len(joints) {
 			continue
 		}
 		inverse_bind := make([]matrix[4, 4]f32, len(joints), context.temp_allocator)
@@ -282,6 +285,10 @@ bind_rest :: proc(d: ^Document, done: []bool) {
 	slice.fill(done, false)
 	for i in 0 ..< n {
 		bound_world_of(d, i, done, bound, bind)
+	}
+	if active_skins != nil {
+		// The character importer needs only the active skins' world matrices.
+		return
 	}
 	// Locals follow the worlds, so samples of bones a clip does not move
 	// hold the bind pose too.
@@ -939,7 +946,16 @@ read_mesh :: proc(d: ^Document, mesh: json.Value, node: int, skin: json.Value) -
 		return {}, false
 	}
 	if unweighted {
-		borrow_weights(joint_list[:], weight_list[:], indices[:])
+		donors := make([]int, len(weight_list), context.temp_allocator)
+		for weights, i in weight_list {
+			donors[i] = weights == {} ? -1 : i
+		}
+		model.skin_donors(donors, indices[:])
+		for from, i in donors {
+			if from >= 0 && from != i {
+				joint_list[i], weight_list[i] = joint_list[from], weight_list[from]
+			}
+		}
 	}
 	has_bones := skin != nil || rigid_bone >= 0
 	result.positions = positions[:]
@@ -958,32 +974,6 @@ read_mesh :: proc(d: ^Document, mesh: json.Value, node: int, skin: json.Value) -
 		}
 	}
 	return result, true
-}
-
-// Gives vertices without weights those of a weighted vertex they share a
-// triangle with, repeating until none is left that can get one, so a stray
-// vertex moves with its surface instead of staying behind.
-@(private)
-borrow_weights :: proc(joints: [][4]u16, weights: [][4]f32, indices: []u32) {
-	for changed := true; changed; {
-		changed = false
-		for t := 0; t + 2 < len(indices); t += 3 {
-			for c in 0 ..< 3 {
-				v := indices[t + c]
-				if int(v) >= len(weights) || weights[v] != {} {
-					continue
-				}
-				for o in 1 ..< 3 {
-					u := indices[t + (c + o) % 3]
-					if int(u) < len(weights) && weights[u] != {} {
-						joints[v], weights[v] = joints[u], weights[u]
-						changed = true
-						break
-					}
-				}
-			}
-		}
-	}
 }
 
 // A primitive's vertex streams: its accessors, or its Draco-compressed

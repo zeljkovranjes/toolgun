@@ -436,12 +436,31 @@ character_skin :: proc(s: ^Loaded, parts: []model.Corner_Mesh, geometry_of: []in
 		for j in 0 ..< min(ix.count, w.count) {
 			v, weight := int(element_int(ix, j)), f32(element(w, j))
 			if v >= 0 && v < len(skin[part]) && weight > 0 && weight <= 1 {
-				add_influence(&skin[part][v], u16(b), weight)
+				model.add_influence(&skin[part][v], u16(b), weight)
 			}
 		}
 	}
 	for g, i in geometry_of {
 		skin[i] = skin[part_of[g]]
+		if i != part_of[g] {
+			continue
+		}
+		for row in skin[i] {
+			if row.weights != {} {
+				continue
+			}
+			donors := make([]int, len(skin[i]), context.temp_allocator)
+			for source, v in skin[i] {
+				donors[v] = source.weights == {} ? -1 : v
+			}
+			model.skin_donors(donors, parts[i].triangles)
+			for from, v in donors {
+				if from >= 0 && from != v {
+					skin[i][v] = skin[i][from]
+				}
+			}
+			break
+		}
 	}
 	return skin
 }

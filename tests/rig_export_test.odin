@@ -163,6 +163,58 @@ tube :: proc() -> (character: ^domain.Rig_Character, rig: ^domain.Rig_Generated)
 }
 
 @(test)
+rig_part_drag_and_pin_round_trip_without_pulling_a_shared_seam :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	c, base := tube()
+	p, ok := usecases.rig_parse_attachment("1:2@0.5,0,-1=Head")
+	testing.expect(t, ok)
+	_, selected, shared := domain.rig_part_vertices(c, p.part)
+	testing.expect_value(t, selected, 48)
+	testing.expect_value(t, shared, 12)
+	before := c.meshes[0].vertices[60]
+	moved, error := domain.rig_attach_parts(c, base, {{part = p.part, offset = p.offset}})
+	if !testing.expect(t, error == "" && moved.adjusted != nil) {
+		return
+	}
+	testing.expect(t, slice.equal(moved.weights[0][60], base.weights[0][60]))
+	testing.expect_value(t, moved.adjusted.meshes[0].vertices[60], before + p.offset)
+	testing.expect_value(t, c.meshes[0].vertices[60], before)
+	testing.expect_value(t, moved.adjusted.meshes[0].vertices[48], c.meshes[0].vertices[48])
+	rig, e := domain.rig_attach_parts(c, base, {p})
+	testing.expect_value(t, e, "")
+	testing.expect_value(t, rig.weights[0][60][0], domain.Rig_Influence{2, 1})
+	testing.expect_value(t, len(base.weights[0][60]), 2)
+	testing.expect(t, slice.equal(rig.weights[0][48], base.weights[0][48]))
+	files, saved := usecases.rig_export(adapters.os_services(), c, rig, {"edited", folder, {.Fbx}})
+	if !testing.expectf(t, saved == "" && len(files) > 0, "%s", saved) {
+		return
+	}
+	data, err := os.read_entire_file(join(folder, "edited.fbx"), context.allocator)
+	testing.expect_value(t, err, nil)
+	back, read_error := fbx.read_character(data, "edited", "")
+	if !testing.expect(t, read_error == "" && len(back.existing_skin) == 1) {
+		return
+	}
+	testing.expect(t, domain.rig_distance(back.meshes[0].vertices[60], before + p.offset) < .001)
+	row := back.existing_skin[0][60]
+	testing.expect_value(t, row.weights[0], f32(1))
+	testing.expect_value(t, back.existing_bones[row.joints[0]].name, "ns:head")
+	for invalid in ([]domain.Rig_Attachment{{part = {0, -1}, role = "Head"}, {part = {7, -1}, role = "Head"}, {part = {0, 0}, role = "unknown"}}) {
+		unchanged, problem := domain.rig_attach_parts(c, base, {p, invalid})
+		testing.expect(t, problem != "" && unchanged == base)
+	}
+	for text in ([]string{"0=Head", "1:0=Head", "2", "2=", "1@1,2=Head"}) {
+		_, parsed := usecases.rig_parse_attachment(text)
+		testing.expect(t, !parsed)
+	}
+}
+
+@(test)
 rig_export_force_saves_an_untested_skin_without_passing_validation :: proc(t: ^testing.T) {
 	arena: virtual.Arena
 	_ = virtual.arena_init_growing(&arena)

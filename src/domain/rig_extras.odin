@@ -35,8 +35,11 @@ Rig_Extras :: struct {
 	dense:       ^Rig_Character,
 	fingerprint: u64,
 	bones:       []Rig_Extra_Bone,
-	// Every vertex has weights of its own: the skin can be carried over.
+	// The file has usable paint. Only vertices without it need a fit.
 	skinned:     bool,
+	bare:        int,
+	// Weighted joints with neither a role nor a mapped ancestor.
+	unmapped:    int,
 	// Per source bone: its extra bone or -1, the role whose profile bone
 	// takes its weight otherwise, and whether it is a limb's twist helper.
 	extra:       []int,
@@ -197,6 +200,27 @@ map_clothing_joints :: proc(bones: []Rig_Source_Bone, mapping: Bone_Mapping, rol
 	}
 }
 
+// A detached rig can put its pivot at the file origin. Match the part it
+// actually carries to the nearest verified joint, not the pivot to a foot.
+@(private = "file")
+closest_source_role :: proc(center: [3]f32, mapping: ^Bone_Mapping, source: ^Rig_Source_Pose) -> Role {
+	best := Role.Hips
+	distance := rig_distance_sq(center, source.position[best])
+	for b, role in mapping.bones {
+		if b >= 0 {
+			if d := rig_distance_sq(center, source.position[role]); d < distance {
+				best, distance = role, d
+			}
+		}
+	}
+	return best
+}
+
+@(private = "file")
+usable_paint :: #force_inline proc "contextless" (w: f32, joint, count: int) -> bool {
+	return w > 0 && joint < count && rig_finite_f(w)
+}
+
 // Reads what a skinned import keeps: source is the pose the detection
 // took from the file's own skeleton. False when there is nothing to keep.
 rig_extras_prepare :: proc(character: ^Rig_Character, presets: []Preset, source: ^Rig_Source_Pose) -> bool {
@@ -241,20 +265,33 @@ rig_extras_prepare :: proc(character: ^Rig_Character, presets: []Preset, source:
 		}
 	}
 	weight := make([]f64, count, context.temp_allocator)
+	centers: [][3]f64
 	vertices, bare := 0, 0
 	for rows, p in character.existing_skin {
-		vertices += len(character.meshes[p].vertices)
-		bare += len(character.meshes[p].vertices) - len(rows)
-		for row in rows {
-			total: f32
+		points := character.meshes[p].vertices
+		vertices += len(points)
+		bare += len(points) - len(rows)
+		for row, v in rows {
+			painted := false
 			for w, k in row.weights {
-				if b := int(row.joints[k]); w > 0 && b < count {
+				if b := int(row.joints[k]); usable_paint(w, b, count) {
 					weight[b] += f64(w)
-					total += w
+					painted = true
+					if role_of[b] < 0 && attach[b] < 0 {
+						if centers == nil {
+							centers = make([][3]f64, count, context.temp_allocator)
+						}
+						for value, axis in points[v] {
+							centers[b][axis] += f64(w) * f64(value)
+						}
+					}
 				}
 			}
-			bare += int(total <= 0)
+			bare += int(!painted)
 		}
+	}
+	if bare == vertices {
+		return false
 	}
 	candidate := make([]bool, count, context.temp_allocator)
 	twist := make([]bool, count, context.temp_allocator)
@@ -313,10 +350,6 @@ rig_extras_prepare :: proc(character: ^Rig_Character, presets: []Preset, source:
 	for c in carried {
 		kept += int(c)
 	}
-	skinned := vertices > 0 && bare * 1000 <= vertices
-	if kept == 0 && !skinned {
-		return false
-	}
 	x := new(Rig_Extras, runtime.heap_allocator())
 	if virtual.arena_init_growing(&x.arena) != nil {
 		free(x, runtime.heap_allocator())
@@ -325,7 +358,8 @@ rig_extras_prepare :: proc(character: ^Rig_Character, presets: []Preset, source:
 	context.allocator = virtual.arena_allocator(&x.arena)
 	x.dense = character
 	x.origin = source
-	x.skinned = skinned
+	x.skinned = true
+	x.bare = bare
 	x.extra = make([]int, count)
 	x.fold = make([]Role, count)
 	x.twist = slice.clone(twist)
@@ -333,7 +367,19 @@ rig_extras_prepare :: proc(character: ^Rig_Character, presets: []Preset, source:
 	slice.fill(x.extra, -1)
 	at = 0
 	for i in order {
-		x.fold[i] = role_of[i] >= 0 ? Role(role_of[i]) : attach[i] >= 0 ? Role(role_of[attach[i]]) : .Hips
+		switch {
+		case role_of[i] >= 0:
+			x.fold[i] = Role(role_of[i])
+		case attach[i] >= 0:
+			x.fold[i] = Role(role_of[attach[i]])
+		case weight[i] > 0:
+			center: [3]f32
+			for value, axis in centers[i] {
+				center[axis] = f32(value / weight[i])
+			}
+			x.fold[i] = closest_source_role(center, &mapping, source)
+			x.unmapped += 1
+		}
 		if !carried[i] {
 			continue
 		}
@@ -391,7 +437,7 @@ rig_extras_fit :: proc(x: ^Rig_Extras) -> ^Rig_Character {
 		for row, v in rows {
 			total: f32
 			for w, k in row.weights {
-				if b := int(row.joints[k]); w > 0 && b < count {
+				if b := int(row.joints[k]); usable_paint(w, b, count) {
 					total += w
 					if x.extra[b] >= 0 {
 						share[v] += w
@@ -543,6 +589,46 @@ blend_add :: proc "contextless" (b: ^Blend, bone: int, weight: f32) {
 	}
 }
 
+// Importers propagate paint over connected triangles. Fit the remaining
+// islands locally, without letting them change a single painted row.
+@(private = "file")
+Skin_Segment :: struct {
+	bone:       int,
+	start, end: [3]f32,
+}
+
+@(private = "file")
+skin_segments :: proc(rig: ^Rig_Generated, targets: ^[Role]int, base: int) -> []Skin_Segment {
+	// Use the same skin owners as the painted rows. A reference can mark
+	// those joints as controls and deform its stock mesh with helpers.
+	owner := make([]bool, base, context.temp_allocator)
+	for i in targets^ {
+		owner[i] = true
+	}
+	ends := rig_geometry_segment_ends(rig, context.temp_allocator)
+	segments := make([dynamic]Skin_Segment, 0, len(rig.bones), context.temp_allocator)
+	for b, i in rig.bones {
+		if i >= base || owner[i] {
+			append(&segments, Skin_Segment{i, b.position, ends[i]})
+		}
+	}
+	return segments[:]
+}
+
+@(private = "file")
+closest_skin_bone :: proc "contextless" (segments: []Skin_Segment, point: [3]f32) -> int {
+	best := segments[0]
+	distance := rig_distance_sq(point, rig_closest_on_segment(point, best.start, best.end))
+	for s in segments[1:] {
+		d := rig_distance_sq(point, rig_closest_on_segment(point, s.start, s.end))
+		// At a shared endpoint, prefer the joint that starts there.
+		if d < distance || d == distance && rig_distance_sq(point, s.start) < rig_distance_sq(point, best.start) {
+			best, distance = s, d
+		}
+	}
+	return best.bone
+}
+
 // A rig of the profile's bones made whole for the character.
 //
 // With no weights (a skeleton just created), the file's own skin is carried
@@ -614,6 +700,11 @@ rig_extras_finish :: proc(x: ^Rig_Extras, rig: ^Rig_Generated, drop := false) ->
 			}
 		}
 	}
+	// Snapshot before carrying paint can turn more joints into deformers.
+	segments: []Skin_Segment
+	if x.bare > 0 {
+		segments = skin_segments(out, &targets, base)
+	}
 	maximum := max(rig.profile.maximum_influences, 1)
 	out.weights = make(Rig_Weights, len(character.meshes))
 	for mesh, p in character.meshes {
@@ -639,7 +730,7 @@ rig_extras_finish :: proc(x: ^Rig_Extras, rig: ^Rig_Generated, drop := false) ->
 			if len(skin) > 0 {
 				for w, k in skin[v].weights {
 					b := int(skin[v].joints[k])
-					if !(w > 0) || b >= len(x.extra) {
+					if !usable_paint(w, b, len(x.extra)) {
 						continue
 					}
 					total += w
@@ -674,7 +765,7 @@ rig_extras_finish :: proc(x: ^Rig_Extras, rig: ^Rig_Generated, drop := false) ->
 					blend_add(&mixed, int(f.bone), f.weight / total)
 				}
 			} else if share <= 1e-4 {
-				blend_add(&mixed, targets[.Hips], 1)
+				blend_add(&mixed, closest_skin_bone(segments, mesh.vertices[v]), 1)
 			}
 			for k in kept.rows[:kept.count] {
 				blend_add(&mixed, int(k.bone), k.weight / total)
@@ -699,7 +790,11 @@ rig_extras_finish :: proc(x: ^Rig_Extras, rig: ^Rig_Generated, drop := false) ->
 	}
 	if authored {
 		out.report = {authored = true}
-		add_issue(&out.report, "source-skin", "Used the file's own skin weights, carried onto the reference skeleton joint for joint.", false)
+		if x.bare > 0 || x.unmapped > 0 {
+			add_issue(&out.report, "source-skin-recovery", fmt.aprintf("Kept the file's skin weights. Review the attachments fitted by proximity before export (unweighted vertices: %d, bones without a mapped ancestor: %d).", x.bare, x.unmapped), false)
+		} else {
+			add_issue(&out.report, "source-skin", "Used the file's own skin weights, carried onto the reference skeleton joint for joint.", false)
+		}
 	}
 	if len(x.bones) == 0 {
 		return out

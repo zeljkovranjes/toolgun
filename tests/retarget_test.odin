@@ -581,7 +581,7 @@ each_shipped_preset_rig_maps_every_core_role :: proc(t: ^testing.T) {
 
 	presets := usecases.retarget_presets(adapters.os_services())
 	template := humanoid_template()
-	for name in ([]string{"sbox_citizen", "sbox_human", "valvebiped", "ue_mannequin", "mixamo", "sfm_waist"}) {
+	for name in ([]string{"sbox_citizen", "sbox_human", "valvebiped", "ue_mannequin", "mixamo", "sfm_waist", "sfm_bip"}) {
 		preset: ^domain.Preset
 		for &p in presets {
 			if p.name == name {

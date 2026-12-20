@@ -24,14 +24,15 @@ import "../usecases"
 // --joint-volume fits the elbow and knee helpers on a newly solved skin.
 // --exact takes the library's own solvers, bit for bit (slower).
 rig_command :: proc(s: usecases.Services, args: []string) -> int {
-	// --point and --to repeat; the parser keeps one value per flag.
+	// --point, --attach and --to repeat; the parser keeps one value per flag.
+	attachments := make([dynamic]domain.Rig_Attachment, context.temp_allocator)
 	points := make([dynamic]usecases.Rig_Point, context.temp_allocator)
 	outputs := make([dynamic]string, context.temp_allocator)
 	rest := make([dynamic]string, context.temp_allocator)
 	for i := 0; i < len(args); i += 1 {
 		arg := args[i]
 		name, separator, value := strings.partition(arg, "=")
-		if name != "--point" && name != "--to" {
+		if name != "--point" && name != "--to" && name != "--attach" {
 			append(&rest, arg)
 			continue
 		}
@@ -41,6 +42,14 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 			}
 			i += 1
 			value = args[i]
+		}
+		if name == "--attach" {
+			fix, valid := usecases.rig_parse_attachment(value)
+			if !valid {
+				return usage_error("--attach needs MESH[:MATERIAL][@X,Y,Z]=ROLE, with indices starting at 1")
+			}
+			append(&attachments, fix)
+			continue
 		}
 		if name == "--to" {
 			append(&outputs, value)
@@ -84,6 +93,7 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 		path        = parsed.positional[0],
 		fingers     = {.L = -1, .R = -1},
 		points      = points[:],
+		attachments = attachments[:],
 		engine_path = engine_for(s, parsed),
 	}
 	_, request.hand_prior = parsed.flags["hand-prior"]

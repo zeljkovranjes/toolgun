@@ -67,6 +67,47 @@ Source_Influence :: struct {
 	weights: [4]f32,
 }
 
+// Keep the four strongest, strongest first. Skin formats can supply more
+// influences than the exported vertex can carry.
+add_influence :: proc(influence: ^Source_Influence, joint: u16, weight: f32) {
+	for k in 0 ..< 4 {
+		if weight > influence.weights[k] {
+			for j := 3; j > k; j -= 1 {
+				influence.weights[j] = influence.weights[j - 1]
+				influence.joints[j] = influence.joints[j - 1]
+			}
+			influence.weights[k] = weight
+			influence.joints[k] = joint
+			return
+		}
+	}
+}
+
+// Seed weighted vertices with their own index, bare vertices with -1.
+// Propagate only over shared triangles: disconnected shells must never
+// inherit weights from a nearby limb.
+skin_donors :: proc(donors: []int, indices: []$I) {
+	for changed := true; changed; {
+		changed = false
+		for t := 0; t + 2 < len(indices); t += 3 {
+			for c in 0 ..< 3 {
+				v := int(indices[t + c])
+				if v < 0 || v >= len(donors) || donors[v] >= 0 {
+					continue
+				}
+				for o in 1 ..< 3 {
+					u := int(indices[t + (c + o) % 3])
+					if u >= 0 && u < len(donors) && donors[u] >= 0 {
+						donors[v] = donors[u]
+						changed = true
+						break
+					}
+				}
+			}
+		}
+	}
+}
+
 // A bone the file already had (SourceBone).
 Source_Bone :: struct {
 	name:     string,

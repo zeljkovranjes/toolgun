@@ -383,6 +383,11 @@ jobs_collect :: proc() -> bool {
 		if job_done(job) && sync.atomic_load(&job.readers) == 0 {
 			thread.join(job.thread)
 			thread.destroy(job.thread)
+			if job.kind == .Rig_Continue && job.rigger.edits != nil {
+				for &arena in job.rigger.edits^ {
+					virtual.arena_destroy(&arena)
+				}
+			}
 			if job.kind == .Rig_Load && job.ok {
 				usecases.rig_close_character(job.rigger.wizard.character)
 			}

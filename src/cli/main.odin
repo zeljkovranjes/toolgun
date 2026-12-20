@@ -34,6 +34,7 @@ Usage:
                           [--hand-prior] [--to FILE.vmdl|.fbx|.gltf|.glb|.obj ...] [--engine DIR]
                           [--json] [--timing] [--exact] [--ragdoll|--no-ragdoll] [--sway] [--allow-deformation-errors] [--meshopt] [--match-height]
                           [--strip-rig] [--new-skin] [--drop-extra-bones] [--joint-volume]
+                          [--attach MESH[:MATERIAL][@X,Y,Z]=ROLE ...] (one-based indices, offsets in cm)
   toolgun mocap install [--models DIR]   Verify or download body and finger models (8.25 GB)
   toolgun mocap weights [--models DIR]
   toolgun mocap status       Show the detected capture backend without downloading

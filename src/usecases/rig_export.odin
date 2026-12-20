@@ -186,6 +186,10 @@ relative_to :: proc(root, path: string) -> string {
 // files are the primary files written (one per format). Missing texture
 // references are borrowed from the character, not removed from the session.
 rig_export :: proc(s: Services, character: ^domain.Rig_Character, rig: ^domain.Rig_Generated, request: domain.Rig_Export_Request, progress: ^Progress = nil, allocator := context.allocator, allow_deformation_errors := false, meshopt := false, match_height := false, missing_textures: ^[dynamic]string = nil, engine_path := "") -> (files: []string, error: string) {
+	character := character
+	if rig != nil && rig.adjusted != nil {
+		character = rig.adjusted
+	}
 	if message := domain.rig_export_validate(character, rig, request.formats); message != "" {
 		return nil, message
 	}

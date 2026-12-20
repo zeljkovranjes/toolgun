@@ -26,6 +26,119 @@ morph_glb :: proc(t: ^testing.T, character: ^domain.Rig_Character) -> []byte {
 	return glb
 }
 
+@(test)
+rig_gltf_rest_pose_repairs_surface_and_carries_rigid_child :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	// Wrist saved at x=5, bound at x=1. The last vertex has no skin,
+	// and the rigid attachment comes before the skinned mesh in the file.
+	doc :: `{
+		"asset":{"version":"2.0"},
+		"buffers":[{"byteLength":188}],
+		"bufferViews":[{"buffer":0,"byteLength":188}],
+		"accessors":[
+			{"bufferView":0,"componentType":5126,"count":2,"type":"MAT4"},
+			{"bufferView":0,"byteOffset":128,"componentType":5126,"count":3,"type":"VEC3"},
+			{"bufferView":0,"byteOffset":164,"componentType":5121,"count":3,"type":"VEC4"},
+			{"bufferView":0,"byteOffset":176,"componentType":5121,"normalized":true,"count":3,"type":"VEC4"}
+		],
+		"meshes":[{"primitives":[{"attributes":{"POSITION":1,"JOINTS_0":2,"WEIGHTS_0":3}}]},
+		          {"primitives":[{"attributes":{"POSITION":1}}]}],
+		"skins":[{"joints":[1,2],"inverseBindMatrices":0}],
+		"nodes":[{"mesh":1},{"name":"root","children":[2]},{"name":"wrist","translation":[5,0,0],"children":[0]},{"mesh":0,"skin":0}]
+	}`
+	data: [47]f32
+	for k in 0 ..< 4 {
+		data[k * 5], data[16 + k * 5] = 1, 1
+	}
+	data[28], data[35], data[39] = -1, 1, 1
+	bytes := mem.slice_to_bytes(data[:])
+	bytes[164], bytes[168], bytes[176], bytes[180] = 1, 1, 255, 255
+	glb := gltf.write_glb(transmute([]byte)string(doc), bytes, context.allocator)
+	for bind in ([2]bool{true, false}) {
+		c, error := gltf.read_character(glb, "wrist", "", {}, bind_pose = bind)
+		if !testing.expect_value(t, error, "") || !testing.expect_value(t, len(c.existing_skin), 2) {
+			return
+		}
+		x: f32 = bind ? 100 : 500
+		testing.expect_value(t, c.existing_bones[1].position.x, x)
+		testing.expect_value(t, c.meshes[0].vertices[0].x, x)
+		testing.expect_value(t, c.meshes[1].vertices[2].x, x - 100)
+		for part in c.existing_skin {
+			if testing.expect_value(t, len(part), 3) {
+				testing.expect_value(t, part[2].joints[0], 1)
+				testing.expect_value(t, part[2].weights[0], 1)
+			}
+		}
+	}
+	bytes[176], bytes[180] = 0, 0
+	empty := gltf.write_glb(transmute([]byte)string(doc), bytes, context.allocator)
+	_, problem := gltf.read_character(empty, "empty", "", {})
+	testing.expect(t, problem != "", "a disconnected unweighted island cannot borrow a joint")
+}
+
+// Shared joints can occupy different skin slots on different instances.
+// The strongest influence here is in the second set, not JOINTS_0.
+@(test)
+rig_gltf_preserves_skin_across_palettes_and_strip :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	doc :: `{
+		"asset":{"version":"2.0"},
+		"buffers":[{"byteLength":84}],
+		"bufferViews":[{"buffer":0,"byteLength":84}],
+		"accessors":[
+			{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},
+			{"bufferView":0,"byteOffset":36,"componentType":5121,"count":3,"type":"VEC4"},
+			{"bufferView":0,"byteOffset":48,"componentType":5121,"normalized":true,"count":3,"type":"VEC4"},
+			{"bufferView":0,"byteOffset":60,"componentType":5121,"count":3,"type":"VEC4"},
+			{"bufferView":0,"byteOffset":72,"componentType":5121,"normalized":true,"count":3,"type":"VEC4"}
+		],
+		"meshes":[{"primitives":[{"attributes":{"POSITION":0,"JOINTS_0":1,"WEIGHTS_0":2,"JOINTS_1":3,"WEIGHTS_1":4}}]}],
+		"skins":[{"joints":[0,1,2,3,4]},{"joints":[4,1,2,3,0]}],
+		"nodes":[{"name":"tip","translation":[0,1,0]},{"name":"root","children":[2,3,4]},{"name":"arm","children":[0]},
+		         {"name":"leg"},{"name":"head"},{"mesh":0,"skin":0},{"mesh":0},{"mesh":0,"skin":1}]
+	}`
+	data: [21]f32
+	data[3], data[7] = 1, 1
+	bytes := mem.slice_to_bytes(data[:])
+	for set, i in ([4][4]u8{{0, 1, 2, 3}, {75, 50, 25, 5}, {4, 0, 0, 0}, {100, 0, 0, 0}}) {
+		for v in 0 ..< 3 {
+			for value, j in set {
+				bytes[36 + i * 12 + v * 4 + j] = value
+			}
+		}
+	}
+	glb := gltf.write_glb(transmute([]byte)string(doc), bytes, context.allocator)
+	c, error := gltf.read_character(glb, "rig", "", {})
+	if !testing.expect_value(t, error, "") || !testing.expect_value(t, len(c.existing_skin), 3) {
+		return
+	}
+	testing.expect_value(t, len(c.existing_skin[1]), 0)
+	for p in ([2]int{0, 2}) {
+		if !testing.expect_value(t, len(c.existing_skin[p]), 3) {
+			return
+		}
+		row := c.existing_skin[p][0]
+		for weight, i in ([4]f32{.4, .3, .2, .1}) {
+			testing.expect(t, abs(row.weights[i] - weight) < 1e-6)
+			want := [4]string{"head", "tip", "root", "arm"}
+			testing.expect_value(t, c.existing_bones[row.joints[i]].name, want[p == 2 && i < 2 ? 1 - i : i])
+		}
+	}
+	stripped, problem := gltf.read_character(glb, "rig", "", {}, strip_rig = true)
+	if testing.expect_value(t, problem, "") {
+		testing.expect(t, !stripped.has_existing_skin && stripped.existing_skin == nil && stripped.existing_bones == nil)
+		for mesh, i in stripped.meshes {
+			testing.expect_value(t, mesh.vertices[0], c.meshes[i].vertices[0])
+		}
+	}
+}
+
 // The same mesh is instanced twice. Only the first node overrides its weight,
 // and each of its two primitives moves a different point. VRM 1 targets one
 // node; VRM 0 targets every instance of the mesh.
