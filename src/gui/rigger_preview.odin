@@ -247,7 +247,7 @@ rigger_view_release :: proc() {
 }
 
 // Whether the preview shows the rig posed: in the test step.
-@(private = "file")
+@(private)
 showing_pose :: proc() -> bool {
 	s := &app.rigger
 	return s.wizard != nil && s.wizard.rig != nil && s.open == .Test
@@ -288,7 +288,20 @@ view_update :: proc() {
 	}
 	v.version += 1
 	if !posing || s.pose_error != "" {
-		copy(v.posed, v.mesh.rest)
+		if w.rig != nil && w.rig.adjusted != nil && s.open != .Body && s.open != .Hands {
+			for mesh, i in w.rig.adjusted.meshes {
+				copy(v.meshes[i], mesh.vertices)
+			}
+		} else {
+			copy(v.posed, v.mesh.rest)
+		}
+	}
+	if s.fixes.dragging {
+		for on, i in s.fixes.highlight {
+			if on {
+				v.posed[i] += s.fixes.delta
+			}
+		}
 	}
 	for &n in v.normals {
 		n = {}
@@ -364,7 +377,7 @@ view_fit :: proc(camera: Camera, box: clay.BoundingBox, center: [3]f32) -> (orig
 	return {box.x + box.width / 2, box.y + box.height / 2}, scale
 }
 
-@(private = "file")
+@(private)
 to_screen :: proc(p: [3]f32) -> [2]f32 {
 	v := &app.rigger.view
 	d := p - v.center_world
@@ -685,6 +698,10 @@ rigger_cancel_drag :: proc() {
 
 rigger_end_drag :: proc() {
 	s := &app.rigger
+	if s.fixes.dragging {
+		s.fixes.dragging, s.fixes.delta = false, {}
+		rigger_view_changed()
+	}
 	v := &s.view
 	v.drag_role, v.drag_line, v.drag_bone, v.panning = "", false, -1, false
 	v.drag_parent, v.drag_override = -1, nil
@@ -736,6 +753,10 @@ rigger_input :: proc(canvas: clay.ElementId, drag_release: bool) {
 		}
 	}
 	if ui.pressed && over {
+		if posing && s.fixes.picking && camera.show_mesh && !v.dirty {
+			rigger_pick_part()
+			return
+		}
 		line_x := to_screen({w.anatomy.symmetry_plane_x, 0, 0}).x
 		on_line := editable && !v.hide_line && w.step == .Centerline && camera.angle == .Front && abs(ui.pointer.x - line_x) < px(6)
 		camera.dragging, camera.moved = true, false
@@ -744,6 +765,8 @@ rigger_input :: proc(canvas: clay.ElementId, drag_release: bool) {
 		switch {
 		case sdl.GetModState() & sdl.KMOD_SHIFT != {}:
 			v.panning = true
+		case rigger_can_move_part() && !rigger_busy() && linalg.length2(ui.pointer - rigger_part_handle()) <= px(12) * px(12):
+			s.fixes.dragging = true
 		case v.hover_bone >= 0:
 			v.drag_bone = v.hover_bone
 			v.drag_parent = w.rig.bones[v.drag_bone].parent
@@ -785,6 +808,9 @@ rigger_input :: proc(canvas: clay.ElementId, drag_release: bool) {
 		switch {
 		case v.panning:
 			v.pan -= screen_delta(d)
+		case s.fixes.dragging:
+			s.fixes.delta = screen_delta(ui.pointer - camera.press)
+			rigger_view_changed()
 		case v.drag_role != "":
 			v.drag_at += screen_delta(d)
 		case v.drag_line:
@@ -811,6 +837,9 @@ rigger_input :: proc(canvas: clay.ElementId, drag_release: bool) {
 	}
 	if (drag_release || ui.released) && camera.dragging {
 		switch {
+		case s.fixes.dragging && camera.moved && rigger_can_move_part() && !rigger_busy():
+			fix := rigger_selected_fix()
+			rigger_bind(fix.part, fix.role, fix.offset + s.fixes.delta)
 		case v.drag_role != "" && camera.moved:
 			rigger_move_point(v.drag_role, v.drag_at)
 		case v.drag_line && camera.moved:
@@ -932,6 +961,15 @@ rigger_draw :: proc(box: clay.BoundingBox) {
 		}
 	}
 
+	if rigger_can_move_part() {
+		at := rigger_part_handle()
+		disc(at, px(12), to_fcolor(t.raised))
+		ring(at, px(12), px(2), to_fcolor(t.active))
+		for arm in ([2][2]f32{{px(7), 0}, {0, px(7)}}) {
+			stroke(at - arm, at + arm, px(2), to_fcolor(t.text))
+		}
+	}
+
 	// Points: a disc in their part's colour, a ring round those to check,
 	// the focus colour round the selected one.
 	clear(&v.point_screen)
@@ -1028,6 +1066,9 @@ draw_rigger_mesh :: proc(box: clay.BoundingBox, center: [3]f32) {
 		}
 		if ui.graphite {
 			tint = {0.14, 0.165, 0.205, tint.a}
+		}
+		if v.posing && s.fixes.selected >= 0 && s.fixes.highlight[vertex] {
+			tint = {0.04, 0.72, 0.92, tint.a}
 		}
 		v.lit[i] = studio_light(facing, tint)
 	}

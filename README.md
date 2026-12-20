@@ -32,6 +32,7 @@ Toolgun is a desktop toolkit for [s&box](https://sbox.game/). Rig characters, re
 ## Features
 
 - **Characters:** Rigger, Face shapes, Ragdoll and hitboxes, Sway for tails, hair and skirts.
+  In **Rigger → Test**, choose **Pick on model** or select a mesh or material from the list. Drag the cross in the original pose to move that part. Use **Attach to head** or pick another bone for a rigid accessory. **Restore** removes that part’s edits. **Save fixes** remembers corrections locally for the same model; **Save rig** exports them without changing the source file.
 - **Animation:** Retargeter, Arm Retargeter, Smart Port, Stock Animations, Clip Editor and Duo.
 - **Mocap:** capture body and finger motion from video, export FBX or send directly to a VMDL.
 - **Importers:** Unity, Unreal, Godot and Weapon Importer.

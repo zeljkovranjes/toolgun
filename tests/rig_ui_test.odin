@@ -1,9 +1,61 @@
 package tests
 
+import "core:mem/virtual"
+import "core:os"
+import "core:strings"
 import "core:testing"
 
+import "../src/adapters"
 import "../src/domain"
 import "../src/presenters"
+import "../src/usecases"
+
+@(test)
+rig_saved_fixes_restore_joint_and_part_after_reopening :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	path := join(folder, "fixes.json")
+	s := adapters.os_services()
+	c := long_eared_character()
+	defer usecases.rig_close_character(c)
+	key := usecases.rig_fixes_path(s, c)
+	c.meshes[0].vertices[0].x += 1
+	testing.expect(t, key != usecases.rig_fixes_path(s, c))
+	c.meshes[0].vertices[0].x -= 1
+	w := domain.rig_wizard_make(nil)
+	testing.expect_value(t, usecases.rig_load_landmarks(source_services(), w, c), "")
+	testing.expect_value(t, domain.rig_wizard_correct_centerline(w, .5), "")
+	testing.expect_value(t, domain.rig_wizard_continue(w), "")
+	testing.expect_value(t, domain.rig_wizard_correct(w, "Head", {1, 118, 2}), "")
+	testing.expect_value(t, domain.rig_wizard_continue(w), "")
+	testing.expect_value(t, domain.rig_wizard_correct(w, "Index2.L", {50, 104, 3}), "")
+	pin := domain.Rig_Attachment{{2, -1}, "Head", {.125, 0, -1}}
+	testing.expect(t, usecases.rig_save_fixes(s, path, w, nil))
+	testing.expect(t, usecases.rig_save_fixes(s, path, w, {pin}))
+	fixes, error := usecases.rig_load_fixes(s, path)
+	if !testing.expect(t, error == "" && len(fixes.attachments) == 1) {
+		return
+	}
+	testing.expect_value(t, fixes.attachments[0], pin)
+	fresh := domain.rig_wizard_make(nil)
+	testing.expect_value(t, usecases.rig_load_landmarks(source_services(), fresh, c), "")
+	testing.expect(t, usecases.rig_restore_points(fresh, fixes))
+	testing.expect_value(t, fresh.anatomy.symmetry_plane_x, f32(.5))
+	testing.expect_value(t, domain.rig_wizard_continue(fresh), "")
+	testing.expect_value(t, domain.rig_anatomy_get(fresh.anatomy, "Head"), [3]f32{1, 118, 2})
+	testing.expect_value(t, domain.rig_wizard_continue(fresh), "")
+	testing.expect(t, usecases.rig_restore_points(fresh, fixes))
+	testing.expect_value(t, domain.rig_anatomy_get(fresh.anatomy, "Index2.L"), [3]f32{50, 104, 3})
+	cmd := presenters.rig_command({path = "model.fbx", attachments = fixes.attachments})
+	testing.expect(t, strings.contains(cmd, "--attach") && strings.contains(cmd, "3@") && strings.contains(cmd, "=Head"))
+	put_file(t, path, "{")
+	bad, warning := usecases.rig_load_fixes(s, path)
+	testing.expect(t, warning != "" && bad.version == 0)
+}
 
 // The command the Rigger window shows runs as `toolgun rig` does: only the
 // points moved by hand go on it, paths with spaces are quoted, counts left

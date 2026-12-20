@@ -359,6 +359,7 @@ Rig_Command :: struct {
 	fingers:    [domain.Rig_Side]int,
 	centerline: Maybe(f32),
 	points:     []domain.Rig_Landmark,
+	attachments: []domain.Rig_Attachment,
 	outputs:    []string,
 	hand_prior: bool,
 	// The Save step's Ragdoll and hitboxes switched off.
@@ -393,6 +394,13 @@ rig_command :: proc(c: Rig_Command) -> string {
 		if p.corrected {
 			append(&args, "--point", fmt.tprintf("%s=%s,%s,%s", p.role, cm(p.position.x), cm(p.position.y), cm(p.position.z)))
 		}
+	}
+	for fix in c.attachments {
+		p := fix.part
+		slot := p.material < 0 ? "" : fmt.tprintf(":%d", p.material + 1)
+		d := fix.offset
+		offset := d == {} ? "" : fmt.tprintf("@%v,%v,%v", d.x, d.y, d.z)
+		append(&args, "--attach", fmt.tprintf("%d%s%s=%s", p.mesh + 1, slot, offset, fix.role))
 	}
 	if c.hand_prior {
 		append(&args, "--hand-prior")

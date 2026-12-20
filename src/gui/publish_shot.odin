@@ -173,9 +173,9 @@ publish_shot_drive :: proc() {
 	field_set(&s.ident, check.ident)
 	switch publish_shot.menu {
 	case "team":
-		s.team_menu, s.menu_reveal = true, true
+		s.team_menu, s.menu.menu_reveal = true, true
 	case "licence":
-		s.licence_menu, s.menu_reveal = true, true
+		s.licence_menu, s.menu.menu_reveal = true, true
 	}
 	switch publish_shot.state {
 	case "ragdoll", "collision":

@@ -173,6 +173,31 @@ draco_meshes_decode :: proc(t: ^testing.T) {
 	if !os.exists(path) {
 		return
 	}
+	character, problem := usecases.rig_open_character(adapters.os_services(), path)
+	if !testing.expect_value(t, problem, "") {
+		return
+	}
+	defer usecases.rig_close_character(character)
+	skinned, loose := 0, 0
+	for part in character.existing_skin {
+		if len(part) > 0 {
+			skinned += 1
+			for row in part {
+				if row.weights == {} {
+					loose += 1
+					continue
+				}
+				w := row.weights
+				if !testing.expect(t, abs(w[0] + w[1] + w[2] + w[3] - 1) < 1e-5 && int(row.joints[0]) < len(character.existing_bones)) {
+					break
+				}
+			}
+		}
+	}
+	testing.expect_value(t, skinned, 3)
+	// The shirt has disconnected triangles whose nominal weights are
+	// just Draco residuals. They must not become rigid to palette slot 0.
+	testing.expect(t, loose > 0 && loose <= 19)
 	source, error := usecases.retarget_open(adapters.os_services(), path)
 	if !testing.expect_value(t, error, "") {
 		return

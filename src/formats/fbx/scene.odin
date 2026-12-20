@@ -1516,7 +1516,7 @@ read_skin :: proc(s: ^Loaded, geometry: int, influences: []Influence, to_rest: ^
 			if point < 0 || point >= len(influences) || w <= 0 {
 				continue
 			}
-			add_influence(&influences[point], slot, w)
+			model.add_influence(&influences[point], slot, w)
 		}
 	}
 	if len(matrices) == 0 {
@@ -1531,22 +1531,6 @@ read_skin :: proc(s: ^Loaded, geometry: int, influences: []Influence, to_rest: ^
 		}
 	}
 	return true
-}
-
-@(private)
-add_influence :: proc(influence: ^Influence, joint: u16, weight: f32) {
-	// Keep the four strongest, strongest first.
-	for k in 0 ..< 4 {
-		if weight > influence.weights[k] {
-			for j := 3; j > k; j -= 1 {
-				influence.weights[j] = influence.weights[j - 1]
-				influence.joints[j] = influence.joints[j - 1]
-			}
-			influence.weights[k] = weight
-			influence.joints[k] = joint
-			return
-		}
-	}
 }
 
 @(private)

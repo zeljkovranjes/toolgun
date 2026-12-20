@@ -205,6 +205,8 @@ rig_report_can_override :: proc(r: Rig_Validation_Report) -> bool {
 // A generated rig (GeneratedRig).
 Rig_Generated :: struct {
 	profile: ^Rig_Profile,
+	// An edited bind mesh for preview and export. Detection keeps its input.
+	adjusted: ^Rig_Character,
 	bones:   []Rig_Bone,
 	weights: Rig_Weights,
 	report:  Rig_Validation_Report,

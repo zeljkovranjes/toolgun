@@ -365,9 +365,15 @@ rig_body_detector_detect :: proc(character: ^Rig_Character, pose: Rig_Character_
 			rig_source_body(character, a, lo.y, centerline)
 		} else if bottom, covered := rig_source_covered(character, source, a); covered {
 			rig_source_body(character, a, bottom, centerline)
+		} else if repaired := rig_source_repair(character, source, a, lo.y); repaired != nil {
+			a.source = repaired
+			rig_source_body(character, a, lo.y, centerline)
 		}
 	}
 	if a.source == nil {
+		if character.has_existing_skin && !rig_exact_active {
+			append(&a.warnings, RIG_SOURCE_UNVERIFIED_WARNING)
+		}
 		center := centerline.? or_else rig_centerline_estimate(body, lo.y, h)
 		if !rig_finite_f(center) {
 			return nil, "Invalid centerline position."
@@ -376,6 +382,8 @@ rig_body_detector_detect :: proc(character: ^Rig_Character, pose: Rig_Character_
 		if e := estimate_body(character, a, body, body_meshes, lo.y, hi.y); e != "" {
 			return nil, e
 		}
+	} else if a.source.repair_warning != "" {
+		append(&a.warnings, a.source.repair_warning)
 	}
 	if pose != .Auto {
 		a.pose = pose

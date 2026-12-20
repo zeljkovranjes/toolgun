@@ -30,6 +30,7 @@ Rig_Request :: struct {
 	// A reviewed symmetry plane X; nil keeps the detected one.
 	centerline:  Maybe(f32),
 	points:      []Rig_Point,
+	attachments: []domain.Rig_Attachment,
 	pose:        domain.Rig_Character_Pose,
 	// Refines hands with the MediaPipe prior (downloads it on first use).
 	hand_prior:  bool,
@@ -107,7 +108,7 @@ rig_open_character :: proc(s: Services, path: string, exact := false, allocator 
 		c, error = gltf.read_character(data, name, absolute, {load_relative, &folder}, proc(data: rawptr, uri: string) -> bool {
 			f := (^Folder_Loader)(data)
 			return f.s.files.kind(join({f.folder, unescape(uri)}, context.temp_allocator)) == .File
-		}, strip_rig = strip_rig)
+		}, strip_rig = strip_rig, bind_pose = !exact)
 	case:
 		c, error = fbx.read_character(data, name, absolute, strip_rig = strip_rig)
 	}
@@ -357,6 +358,9 @@ rig_run :: proc(s: Services, request: Rig_Request, progress: ^domain.Rig_Progres
 	result.timings.hands_seconds = seconds_since(stage)
 	stage = time.tick_now()
 	if error = domain.rig_wizard_continue(w); error != "" {
+		return
+	}
+	if w.rig, error = domain.rig_attach_parts(character, w.rig, request.attachments); error != "" {
 		return
 	}
 	result.timings.rig_seconds = seconds_since(stage)

@@ -98,12 +98,7 @@ Publish_State :: struct {
 	// The team chosen, by its place in the account's list; -1 for none.
 	team:         int,
 	team_menu:    bool,
-	// The open drop-down's list: brought to its choice once, and dragged.
-	menu_reveal:  bool,
-	menu_drag:    struct {
-		on, moved:   bool,
-		press, from: f32,
-	},
+	menu: Choice_Menu,
 	title:        Field,
 	ident:        Field,
 	note:         Field,
@@ -949,12 +944,18 @@ publish_working :: proc(text: string) {
 @(private = "file")
 MENU_HEIGHT :: 264
 
+Choice_Menu :: struct {
+	menu_reveal: bool,
+	menu_drag: struct {
+		on, moved: bool,
+		press, from: f32,
+	},
+}
+
 // A drop-down: the choice on a button, the choices in a list under it while
 // open, each with a note beside it (a team's ident) when notes has one. A
 // long list scrolls with the wheel or by dragging it. Reports a new choice.
-@(private = "file")
-publish_menu :: proc(id: string, open: ^bool, choices: []string, selected: ^int, width: f32, notes: []string = nil, face := "") -> (changed: bool) {
-	s := &app.publish
+choice_menu :: proc(s: ^Choice_Menu, id: string, open: ^bool, choices: []string, selected: ^int, width: f32, notes: []string = nil, face := "") -> (changed: bool) {
 	t := ui.theme
 	opener := clay.ID(id)
 	shown := selected^ >= 0 && selected^ < len(choices) ? choices[selected^] : face
@@ -1159,7 +1160,7 @@ publish_team_section :: proc() {
 			// One entry: the page where a team is made. The list is read
 			// again by itself until a team shows.
 			make_team := -1
-			if publish_menu("publish-team", &s.team_menu, {"Make a team on sbox.game"}, &make_team, 320, face = "No team yet") {
+			if choice_menu(&s.menu, "publish-team", &s.team_menu, {"Make a team on sbox.game"}, &make_team, 320, face = "No team yet") {
 				open_url(presenters.PUBLISH_TEAM_PAGE)
 			}
 			muted("Models go out under a team. Make one on sbox.game and it shows here by itself.", SIZE_SMALL)
@@ -1171,7 +1172,7 @@ publish_team_section :: proc() {
 			names[i] = o.title != "" ? o.title : o.ident
 			idents[i] = o.ident
 		}
-		if publish_menu("publish-team", &s.team_menu, names, &s.team, 320, idents) {
+		if choice_menu(&s.menu, "publish-team", &s.team_menu, names, &s.team, 320, idents) {
 			s.licence_menu = false
 		}
 		if s.team_menu {
@@ -1300,7 +1301,7 @@ publish_extras_section :: proc() {
 		for l, i in presenters.PUBLISH_LICENCES {
 			names[i] = l.name
 		}
-		if publish_menu("publish-licence", &s.licence_menu, names, &s.licence, 320) {
+		if choice_menu(&s.menu, "publish-licence", &s.licence_menu, names, &s.licence, 320) {
 			s.team_menu = false
 		}
 		if s.licence_menu {

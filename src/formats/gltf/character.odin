@@ -21,7 +21,7 @@ Exists :: proc(data: rawptr, uri: string) -> bool
 // centimetres (glTF is already Y up, +Z forward), normals, UVs (through the
 // material's texture transform) and colours per triangle corner. Draco
 // primitives are decoded too.
-read_character :: proc(data: []byte, name, source_path: string, loader: Loader, exists: Exists = nil, allocator := context.allocator, strip_rig := false) -> (c: model.Imported_Character, error: string) {
+read_character :: proc(data: []byte, name, source_path: string, loader: Loader, exists: Exists = nil, allocator := context.allocator, strip_rig := false, bind_pose := false) -> (c: model.Imported_Character, error: string) {
 	context.allocator = allocator
 	d: Document
 	if error = load_document(&d, data, loader); error != "" {
@@ -29,17 +29,7 @@ read_character :: proc(data: []byte, name, source_path: string, loader: Loader, 
 	}
 	nodes := d.nodes
 	count := len(nodes)
-	parents := make([]int, count, context.temp_allocator)
-	slice.fill(parents, -1)
-	for node, i in nodes {
-		for ch in array_of(node, "children") {
-			k := int(number(ch))
-			if k < 0 || k >= count || parents[k] != -1 {
-				return {}, "glTF node has an invalid child or multiple parents."
-			}
-			parents[k] = i
-		}
-	}
+	parents := d.parent
 	worlds := make([]matrix[4, 4]f32, count, context.temp_allocator)
 	states := make([]u8, count, context.temp_allocator)
 	for i in 0 ..< count {
@@ -90,9 +80,32 @@ read_character :: proc(data: []byte, name, source_path: string, loader: Loader, 
 	material_list := array_of(d.root, "materials")
 	mesh_list := array_of(d.root, "meshes")
 	skin_list := array_of(d.root, "skins")
+	// An animation frame saved in the nodes is not the rest pose. Use
+	// the same inverse binds as the retargeter, including rigid children.
+	// Exact imports keep the library's original row-vector calculations.
+	if bind_pose && len(skin_list) != 0 {
+		used := make([]bool, len(skin_list), context.temp_allocator)
+		for node, i in nodes {
+			if active[i] {
+				if id := int(number_of(node, "skin", -1)); id >= 0 && id < len(used) {
+					used[id] = true
+				}
+			}
+		}
+		bind_rest(&d, make([]bool, count, context.temp_allocator), used)
+		for world, i in d.world {
+			worlds[i] = linalg.transpose(world)
+		}
+	}
 	parts := make([dynamic]model.Corner_Mesh)
 	expressions := expression_source(&d)
-	bone_nodes := make([]bool, count, context.temp_allocator)
+	// Each skin has a local joint palette. Keep dense, one-based IDs here
+	// until all active instances are known and the bones are depth sorted.
+	bone_nodes := make([]int, count, context.temp_allocator)
+	last_instance := make([]int, count, context.temp_allocator)
+	bone_count := 0
+	rows := make([dynamic][]model.Source_Influence)
+	attachments := make([dynamic]int, context.temp_allocator)
 	has_skin := false
 	for node_index in 0 ..< count {
 		if !active[node_index] {
@@ -115,6 +128,8 @@ read_character :: proc(data: []byte, name, source_path: string, loader: Loader, 
 		}
 		primitive_index := 0
 		skin: []matrix[4, 4]f32
+		palette: []u16
+		bound := false
 		if skin_value, has := object_get(node, "skin"); has {
 			has_skin = true
 			skin_id := int(number(skin_value))
@@ -130,22 +145,27 @@ read_character :: proc(data: []byte, name, source_path: string, loader: Loader, 
 			if has_inverse && inverse.count != len(joints) {
 				return {}, "glTF inverse bind count differs from its joints."
 			}
+			bound = bind_pose && has_inverse
 			skin = make([]matrix[4, 4]f32, len(joints), context.temp_allocator)
+			if !strip_rig {
+				palette = make([]u16, len(joints), context.temp_allocator)
+			}
 			for joint, j in joints {
 				id := int(number(joint))
-				if id < 0 || id >= count {
+				if id < 0 || id >= count || last_instance[id] == node_index + 1 {
 					return {}, "Invalid or duplicate glTF skin joint."
 				}
-				repeats := 0
-				for other in joints {
-					if int(number(other)) == id {
-						repeats += 1
+				last_instance[id] = node_index + 1
+				if !strip_rig {
+					if bone_nodes[id] == 0 {
+						bone_count += 1
+						if bone_count > 65536 {
+							return {}, "Too many glTF skin joints."
+						}
+						bone_nodes[id] = bone_count
 					}
+					palette[j] = u16(bone_nodes[id] - 1)
 				}
-				if bone_nodes[id] && repeats > 1 {
-					return {}, "Invalid or duplicate glTF skin joint."
-				}
-				bone_nodes[id] = true
 				// Matrices here are System.Numerics' row-vector Matrix4x4,
 				// m[row, column] = M(row+1)(column+1).
 				bind: matrix[4, 4]f32 = 1
@@ -260,6 +280,14 @@ read_character :: proc(data: []byte, name, source_path: string, loader: Loader, 
 					if _, has := object_get(attributes, joints_name); !has {
 						break
 					}
+					if set == 0 && draco_data.has_joints && draco_data.has_weights {
+						joints, weights := draco_data.joints, draco_data.weights
+						if joints.components != 4 || weights.components != 4 || joints.count != length || weights.count != length {
+							return {}, "Invalid glTF Draco skin attributes."
+						}
+						append(&joint_sets, Joint_Set{joints, weights})
+						continue
+					}
 					joints, _, joints_error := attribute(&d, attributes, joints_name, 4, length)
 					if joints_error != "" {
 						return {}, joints_error
@@ -300,6 +328,16 @@ read_character :: proc(data: []byte, name, source_path: string, loader: Loader, 
 					morphs[k].normal_deltas = make([][3]f32, length)
 				}
 			}
+			triangles: []i32
+			if triangles, error = character_triangles(&d, primitive, &draco_data, length); error != "" {
+				return
+			}
+			donors: []int
+			loose := false
+			influences: []model.Source_Influence
+			if palette != nil {
+				influences = make([]model.Source_Influence, length)
+			}
 			vertices := make([][3]f32, length)
 			vertex_normals: [][3]f32 = has_normals ? make([][3]f32, length, context.temp_allocator) : nil
 			for v in 0 ..< length {
@@ -311,22 +349,71 @@ read_character :: proc(data: []byte, name, source_path: string, loader: Loader, 
 				transform_matrix := worlds[node_index]
 				if skin != nil {
 					transform_matrix = {}
-					total: f32 = 0
-					for set in joint_sets {
-						for k in 0 ..< 4 {
-							joint := int(read_uint(set.joints, v, k))
-							weight := read_float(set.weights, v, k)
-							if joint < 0 || joint >= len(skin) || weight - weight != 0 || weight < 0 {
-								return {}, "Invalid glTF skin influence."
+					total: f32
+					from := v
+					for {
+						for set in joint_sets {
+							for k in 0 ..< 4 {
+								joint := int(read_uint(set.joints, from, k))
+								weight := read_float(set.weights, from, k)
+								if joint < 0 || joint >= len(skin) || weight - weight != 0 || weight < 0 {
+									return {}, "Invalid glTF skin influence."
+								}
+								// Draco can decode a zero as a tiny positive
+								// residual. Don't amplify it into a rigid joint.
+								if weight <= 1e-8 {
+									continue
+								}
+								if influences != nil {
+									model.add_influence(&influences[v], palette[joint], weight)
+								}
+								transform_matrix += scaled(skin[joint], weight)
+								total += weight
 							}
-							transform_matrix += scaled(skin[joint], weight)
-							total += weight
+						}
+						if total > 0 {
+							break
+						}
+						// A stray unweighted point needs its neighbour's
+						// transform as well as its weights, even on strip.
+						if donors == nil {
+							donors = make([]int, length, context.temp_allocator)
+							for &donor, j in donors {
+								donor = -1
+								for set in joint_sets {
+									for k in 0 ..< 4 {
+										if read_float(set.weights, j, k) > 1e-8 {
+											donor = j
+											break
+										}
+									}
+								}
+							}
+							model.skin_donors(donors, triangles)
+						}
+						from = donors[v]
+						if from < 0 {
+							// In a resolved bind pose every palette entry
+							// places the mesh in the same space. This tells
+							// us where the island is, not which joint owns it.
+							if !loose {
+								if !bound || !common_bind_transform(skin) {
+									return {}, "glTF skin has an unweighted island."
+								}
+								append(&warnings, "An unweighted mesh island has no connected skin. It needs generated weights.")
+								loose = true
+							}
+							transform_matrix = skin[0]
+							break
 						}
 					}
-					if total <= 1e-8 {
-						return {}, "glTF skin has an unweighted vertex."
+					if total > 0 {
+						transform_matrix = scaled(transform_matrix, 1 / total)
+						if influences != nil {
+							w := &influences[v].weights
+							w^ /= w[0] + w[1] + w[2] + w[3]
+						}
 					}
-					transform_matrix = scaled(transform_matrix, 1 / total)
 				}
 				// The same skin blend carries a point and its displacements;
 				// only the point takes the translation. Keep full deltas even
@@ -362,36 +449,6 @@ read_character :: proc(data: []byte, name, source_path: string, loader: Loader, 
 						}
 					}
 				}
-			}
-			indices: []i32
-			if compressed != nil {
-				indices = make([]i32, draco_data.index.count, context.temp_allocator)
-				for &index, k in indices {
-					index = i32(read_uint(draco_data.index, k, 0))
-				}
-			} else if index_value, has := object_get(primitive, "indices"); has {
-				index_accessor, ok := accessor(&d, int(number(index_value)))
-				if !ok || index_accessor.components != 1 {
-					return {}, "Invalid glTF index accessor."
-				}
-				indices = make([]i32, index_accessor.count, context.temp_allocator)
-				for &index, k in indices {
-					index = i32(read_uint(index_accessor, k, 0))
-				}
-			} else {
-				indices = make([]i32, length, context.temp_allocator)
-				for &index, k in indices {
-					index = i32(k)
-				}
-			}
-			for index in indices {
-				if index < 0 || int(index) >= length {
-					return {}, "glTF index exceeds vertex count."
-				}
-			}
-			triangles: []i32
-			if triangles, error = triangulate(indices, int(number_of(primitive, "mode", 4))); error != "" {
-				return
 			}
 			if skin == nil && linalg.determinant(worlds[node_index]) < 0 {
 				for t := 0; t + 2 < len(triangles); t += 3 {
@@ -459,6 +516,10 @@ read_character :: proc(data: []byte, name, source_path: string, loader: Loader, 
 			slice.fill(part.triangle_materials, i32(mat))
 			add_expression_mesh(&expressions, node_index, mesh_id, len(parts), len(morphs))
 			append(&parts, part)
+			if !strip_rig && len(skin_list) != 0 {
+				append(&rows, influences)
+				append(&attachments, skin == nil ? node_index : -1)
+			}
 		}
 	}
 	// Bake the skin transforms above even when stripping, so the mesh and
@@ -486,9 +547,9 @@ read_character :: proc(data: []byte, name, source_path: string, loader: Loader, 
 	}
 
 	// Existing bones: skin joints by depth, then index.
-	ordered := make([dynamic]int, 0, 16, context.temp_allocator)
+	ordered := make([dynamic]int, 0, bone_count, context.temp_allocator)
 	for i in 0 ..< count {
-		if bone_nodes[i] {
+		if bone_nodes[i] != 0 {
 			append(&ordered, i)
 		}
 	}
@@ -505,25 +566,88 @@ read_character :: proc(data: []byte, name, source_path: string, loader: Loader, 
 		parents := (^[]int)(context.user_ptr)^
 		return depth(parents, a) < depth(parents, b)
 	})
-	bone_id := make(map[int]int, len(ordered), context.temp_allocator)
+	remap := make([]u16, bone_count, context.temp_allocator)
 	for n, i in ordered {
-		bone_id[n] = i
+		remap[bone_nodes[n] - 1] = u16(i)
+		bone_nodes[n] = i + 1
+	}
+	for part, i in rows {
+		if attachments[i] >= 0 {
+			// Rigid weapons, hats and armour often have no JOINTS stream;
+			// their node hierarchy is the binding.
+			for node := attachments[i]; node >= 0; node = parents[node] {
+				if bone_nodes[node] > 0 {
+					rows[i] = make([]model.Source_Influence, len(parts[i].vertices))
+					slice.fill(rows[i], model.Source_Influence{joints = {u16(bone_nodes[node] - 1), 0, 0, 0}, weights = {1, 0, 0, 0}})
+					break
+				}
+			}
+			continue
+		}
+		for &row in part {
+			for weight, k in row.weights {
+				if weight > 0 {
+					row.joints[k] = remap[row.joints[k]]
+				}
+			}
+		}
 	}
 	bones := make([]model.Source_Bone, len(ordered))
 	for n, i in ordered {
 		parent := parents[n]
-		for parent >= 0 && !(parent in bone_id) {
+		for parent >= 0 && bone_nodes[parent] == 0 {
 			parent = parents[parent]
 		}
 		bone_name := string_of(nodes[n], "name")
 		if _, has := object_get(nodes[n], "name"); !has {
 			bone_name = strings.concatenate({"node_", int_text(n)})
 		}
-		bones[i] = {name = bone_name, parent = parent < 0 ? -1 : bone_id[parent], position = {worlds[n][3, 0], worlds[n][3, 1], worlds[n][3, 2]} * 100}
+		bones[i] = {name = bone_name, parent = parent < 0 ? -1 : bone_nodes[parent] - 1, position = {worlds[n][3, 0], worlds[n][3, 1], worlds[n][3, 2]} * 100}
 	}
 	c.existing_bones = bones
+	if has_skin {
+		c.existing_skin = rows[:]
+	}
 	c.has_existing_skin = has_skin
 	return c, ""
+}
+
+@(private = "file")
+common_bind_transform :: proc(skin: []matrix[4, 4]f32) -> bool {
+	for m in skin[1:] {
+		for row in 0 ..< 4 {
+			for column in 0 ..< 4 {
+				x, y := m[row, column], skin[0][row, column]
+				if !(abs(x - y) <= 1e-4 * max(1, abs(x), abs(y))) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+@(private = "file")
+character_triangles :: proc(d: ^Document, primitive: json.Value, decoded: ^Primitive, length: int) -> ([]i32, string) {
+	stream := decoded.index
+	if !decoded.has_index {
+		if value, has := object_get(primitive, "indices"); has {
+			ok: bool
+			stream, ok = accessor(d, int(number(value)))
+			if !ok || stream.components != 1 {
+				return nil, "Invalid glTF index accessor."
+			}
+		}
+	}
+	indexed := stream.data != nil
+	indices := make([]i32, indexed ? stream.count : length, context.temp_allocator)
+	for &index, k in indices {
+		index = indexed ? i32(read_uint(stream, k, 0)) : i32(k)
+		if index < 0 || int(index) >= length {
+			return nil, "glTF index exceeds vertex count."
+		}
+	}
+	return triangulate(indices, int(number_of(primitive, "mode", 4)))
 }
 
 // A node's world matrix from its matrix or TRS, parents first, as
