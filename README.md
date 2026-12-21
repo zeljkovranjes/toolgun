@@ -32,7 +32,7 @@ Toolgun is a desktop toolkit for [s&box](https://sbox.game/). Rig characters, re
 ## Features
 
 - **Characters:** Rigger, Face shapes, Ragdoll and hitboxes, Sway for tails, hair and skirts.
-- **Animation:** Retargeter, Arm Retargeter, Smart Port, Stock Animations, Clip Editor and Duo.
+- **Animation:** Retargeter, ActionMeshV2, Arm Retargeter, Smart Port, Stock Animations, Clip Editor and Duo.
 - **Mocap:** capture body and finger motion from video, export FBX or send directly to a VMDL.
 - **Importers:** Unity, Unreal, Godot and Weapon Importer.
 - **Assets:** LODs and collision, Material converter, Shader quality and Asset check.
@@ -75,6 +75,23 @@ To preview it on a character, click **Send to VMDL**, choose a model in your pro
 To raise shoulders or adjust a pose, click **Open in Retargeter**, choose a target and open **Options → Adjust bones**. Select a joint, drag a ring and click **Convert** to bake the adjustments into all selected clips.
 
 Your video stays on your computer. To add fingers to an older capture, process the original video again.
+
+</details>
+
+<details>
+<summary>ActionMeshV2: video to animated mesh</summary>
+
+Open **Retargeter → ActionMeshV2**. Drop an `animated.glb` from [Meta's demo](https://huggingface.co/spaces/facebook/ActionMeshV2) to export `animation.fbx` and the matching `mesh.fbx` locally. No Blender, Python or GPU required. Choose **Static mesh** for geometry without bones.
+
+To generate from video, supply at least 16 frames. Optionally add a Y-up GLB or OBJ posed like the first frame.
+
+- **Local:** install [ActionMeshV2](https://github.com/facebookresearch/ActionMeshV2) and select its repository, Python and weights folder under **Tools & environment**. **Download / verify models** checks and repairs the 19.86 GB download. Use **Low VRAM** to offload idle models.
+- **GPU:** NVIDIA CUDA or experimental AMD ROCm with a [matching PyTorch build](https://pytorch.org/get-started/locally/). Video without a supplied mesh also requires `diso` built for that GPU. On ROCm, start with a posed mesh to skip this CUDA extension.
+- **Hosted:** on any OS, including macOS, install `gradio_client` in the selected Python and enable **Upload to Meta’s Hugging Face Space**. This sends the selected video and optional mesh to Meta’s demo, subject to its quota. No local weights needed.
+
+**Skinned** approximates vertex motion with joints for the matching mesh, not a humanoid skeleton. Choose it for separate FBXs. **Morph targets** keep exact vertex motion in the GLB. Only the optional `.blend` and MP4 outputs need Blender.
+
+[Meta's license](https://huggingface.co/facebook/ActionMeshV2/blob/main/LICENSE.txt) limits the model and generated outputs to noncommercial research.
 
 </details>
 

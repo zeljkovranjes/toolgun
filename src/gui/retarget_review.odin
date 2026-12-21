@@ -156,6 +156,9 @@ mapping_presets :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source) {
 	if row() {
 		preset_id := clay.ID("retarget-preset")
 		preset_text := rig.preset != "" ? preset_label(rig, rig.preset) : "Auto-detected"
+		if rig.preset == "" && rig.profile.creature != .None {
+			preset_text = fmt_tprint("Auto: ", domain.CREATURE_NAMES[rig.profile.creature])
+		}
 		if rig.edited {
 			preset_text = fmt_tprint(preset_text, ", edited")
 		}
@@ -515,7 +518,7 @@ body_tab :: proc() {
 	}
 	profile := rig.profile
 	key_values({
-		{"Kind", presenters.rig_kind_word(profile.kind)},
+		{"Kind", profile.creature != .None ? domain.CREATURE_NAMES[profile.creature] : presenters.rig_kind_word(profile.kind)},
 		{"Height", fmt.tprintf("%.1f units", profile.height)},
 		{"Up axis", fmt.tprint(source.skeleton.up_axis)},
 		{"Limbs", fmt.tprintf("%d", len(profile.limbs))},

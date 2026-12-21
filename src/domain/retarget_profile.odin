@@ -27,13 +27,29 @@ GROUND_TOUCH :: 0.25
 // mapping. One whose pose and names show no body is read by its tree when it
 // is a humanoid's (topology_mapping).
 build_profile :: proc(skeleton: Skeleton, mapping: Bone_Mapping, allocator := context.allocator) -> (profile: Body_Profile) {
-	known := named_humanoid(mapping)
-	profile = profile_of(skeleton, mapping, known, allocator)
-	if known || profile.kind != .Other || leg_count(profile) >= 2 || len(skeleton.bones) == 0 {
+	if model.deformation_cloud(skeleton) {
+		profile.up = up_vector(skeleton.up_axis)
+		profile.forward = skeleton.up_axis == .Z ? {1, 0, 0} : {0, 0, 1}
+		profile.left = linalg.cross(profile.up, profile.forward)
+		profile.height = linalg.dot(model_extent(skeleton, nil), profile.up)
 		return
 	}
-	if tree, ok := topology_mapping(analyze(skeleton, context.temp_allocator, standing_up(skeleton, mapping))); ok {
-		return profile_of(skeleton, tree, true, allocator)
+	known := named_humanoid(mapping)
+	profile = profile_of(skeleton, mapping, known, allocator)
+	if !known && profile.kind == .Other && leg_count(profile) < 2 && len(skeleton.bones) > 0 && !creature_blocks_topology(skeleton, profile) {
+		if tree, ok := topology_mapping(analyze(skeleton, context.temp_allocator, standing_up(skeleton, mapping))); ok {
+			profile = profile_of(skeleton, tree, true, allocator)
+		}
+	}
+	profile.creature = retarget_creature_kind(skeleton, profile)
+	if profile.creature == .Snake {
+		// A curved axial chain has no bilateral tail, regardless of
+		// the side its tip happens to be on in the bind pose.
+		for &limb in profile.limbs {
+			if limb.role == .Tail {
+				limb.slot = "tail"
+			}
+		}
 	}
 	return
 }
@@ -46,6 +62,8 @@ profile_of :: proc(skeleton: Skeleton, mapping: Bone_Mapping, known: bool, alloc
 		up, left = known_frame(skeleton, mapping, up)
 	}
 	rig := analyze(skeleton, context.temp_allocator, up, left)
+	cnames := creature_analyze_skeleton(skeleton, context.temp_allocator)
+	creature_refine_rig(&rig, cnames, known)
 	context.allocator = allocator
 	profile.up = rig.up
 	profile.left = rig.left
@@ -59,19 +77,72 @@ profile_of :: proc(skeleton: Skeleton, mapping: Bone_Mapping, known: bool, alloc
 	if hips < 0 {
 		hips = find_hips(rig)
 	}
+	if !known && mapping.bones[.Hips] < 0 {
+		hips = creature_pick_hips(rig, cnames, hips)
+	}
+	if !known && hips >= 0 && mapping.confidence[.Hips] < 1 {
+		hips_side_limbs := 0
+		for c in rig.children[hips] {
+			if !is_central(rig, c) && !rig.names[c].helper && rig.count[c] >= 2 {
+				hips_side_limbs += 1
+			}
+		}
+		if hips_side_limbs == 0 {
+			for c in rig.children[hips] {
+				if !is_central(rig, c) || rig.names[c].helper {
+					continue
+				}
+				child_side_limbs := 0
+				for d in rig.children[c] {
+					if !is_central(rig, d) && !rig.names[d].helper && rig.count[d] >= 2 {
+						child_side_limbs += 1
+					}
+				}
+				if child_side_limbs >= 4 {
+					hips = c
+					break
+				}
+			}
+		}
+	}
 	if hips < 0 {
 		hips = 0
 	}
-	trunk := mapped_trunk(skeleton, mapping, hips, context.temp_allocator)
-	if trunk == nil {
-		trunk = trunk_path(rig, hips)
+	trunk_mapping := mapping
+	if !known && trunk_mapping.bones[.Head] >= 0 && trunk_mapping.confidence[.Head] < 1 {
+		hb := trunk_mapping.bones[.Head]
+		bad_part := cnames[hb].part != .None && cnames[hb].part != .Head && cnames[hb].part != .Jaw
+		has_central_head := false
+		for b in 0 ..< len(skeleton.bones) {
+			if cnames[b].part == .Head && is_central(rig, b) {
+				has_central_head = true
+				break
+			}
+		}
+		if bad_part || (!is_central(rig, hb) && has_central_head) {
+			trunk_mapping.bones[.Head] = -1
+			if trunk_mapping.bones[.Neck] >= 0 && trunk_mapping.confidence[.Neck] < 1 && !is_central(rig, trunk_mapping.bones[.Neck]) {
+				trunk_mapping.bones[.Neck] = -1
+			}
+		}
+	}
+	trunk := mapped_trunk(skeleton, trunk_mapping, hips, context.temp_allocator)
+	if trunk == nil || (!known && len(trunk) == 1 && len(rig.children[hips]) > 0) {
+		trunk = creature_trunk_path(rig, cnames, hips, context.temp_allocator)
 	}
 
 	// Trunk segments: the body up to the chest, then the neck and head.
 	split := len(trunk)
-	if neck := mapping.bones[.Neck]; neck >= 0 {
+	if neck := trunk_mapping.bones[.Neck]; neck >= 0 {
 		if k, found := slice.linear_search(trunk, neck); found && k > 0 {
 			split = k
+		}
+	} else if !known {
+		for b, k in trunk {
+			if k > 0 && (cnames[b].part == .Neck || rig.names[b].kind == .Neck) {
+				split = k
+				break
+			}
 		}
 	}
 	upright := is_upright(rig, trunk[:split])
@@ -79,10 +150,15 @@ profile_of :: proc(skeleton: Skeleton, mapping: Bone_Mapping, known: bool, alloc
 	// to the head, though its body segment lean (a mech's chest set back from
 	// its hips); a bird's neck rises too, but its wings are no arms.
 	armed := mapping.bones[.Upper_Arm_L] >= 0 && mapping.bones[.Upper_Arm_R] >= 0
+	if !known && armed && creature_arms_are_nonhuman(rig, cnames, mapping, trunk, split) {
+		armed = false
+	}
 	standing := upright || (armed && is_upright(rig, {trunk[0], trunk[len(trunk) - 1]}))
 	head_at := -1
-	if k, found := slice.linear_search(trunk, mapping.bones[.Head]); found {
+	if k, found := slice.linear_search(trunk, trunk_mapping.bones[.Head]); found {
 		head_at = k
+	} else if !known && len(trunk) > 0 && (cnames[trunk[len(trunk) - 1]].part == .Head || rig.names[trunk[len(trunk) - 1]].kind == .Head) {
+		head_at = len(trunk) - 1
 	}
 	// Behind the hips, the back half of a body with legs all along it.
 	rear: []int
@@ -128,7 +204,7 @@ profile_of :: proc(skeleton: Skeleton, mapping: Bone_Mapping, known: bool, alloc
 			if slice.contains(trunk, c) || slice.contains(rear, c) || rig.names[c].helper || is_ancestor(skeleton, c, trunk[0]) {
 				continue
 			}
-			if (head_at < 0 || attach.at < head_at) && carries_pair(rig, c) {
+			if (head_at < 0 || attach.at < head_at) && carries_pair(rig, cnames, c, known) {
 				append(&attachments, Attach{c, attach.at})
 				continue
 			}
@@ -142,7 +218,7 @@ profile_of :: proc(skeleton: Skeleton, mapping: Bone_Mapping, known: bool, alloc
 			}
 			// A lone bone is a limb when the mapping makes it one, or as a tail
 			// down the middle: tail feathers either side are the tail's.
-			lone := known ? mapped_limb_role(rig, mapping, chain) != .Other : rig.names[c].kind == .Tail && rig.names[c].side == .None
+			lone := known ? mapped_limb_role(rig, cnames, mapping, chain) != .Other : (rig.names[c].kind == .Tail && rig.names[c].side == .None) || (cnames[c].part == .Tail && cnames[c].side == .None)
 			if len(chain) < 2 && !lone {
 				continue
 			}
@@ -151,9 +227,10 @@ profile_of :: proc(skeleton: Skeleton, mapping: Bone_Mapping, known: bool, alloc
 				contact_bone = -1,
 			}
 			if known {
-				limb.role = mapped_limb_role(rig, mapping, chain)
+				limb.role = mapped_limb_role(rig, cnames, mapping, chain)
 			} else {
-				limb.role = limb_role(rig, attach.bone, attach.at, head_at, len(trunk), len(trunk) + len(rear), chain, upright)
+				base_role := limb_role(rig, attach.bone, attach.at, head_at, len(trunk), len(trunk) + len(rear), chain, upright)
+				limb.role = creature_limb_role(rig, cnames, attach.bone, attach.at, head_at, chain, upright, base_role)
 				// With both arms mapped, another chain off the chest is no arm
 				// but hair, a skirt or a strap.
 				if limb.role == .Arm && armed && !slice.contains(chain, mapping.bones[.Upper_Arm_L]) && !slice.contains(chain, mapping.bones[.Upper_Arm_R]) {
@@ -168,8 +245,10 @@ profile_of :: proc(skeleton: Skeleton, mapping: Bone_Mapping, known: bool, alloc
 		find_folded_legs(rig, limbs[:], upright)
 		find_raised_legs(rig, limbs[:], upright)
 		find_flight_wings(rig, limbs[:], standing)
+		creature_find_dragon_wings(rig, cnames, limbs[:], upright)
+		creature_harmonize_pairs(rig, cnames, limbs[:], upright)
 	}
-	name_slots(rig, limbs[:])
+	name_slots(rig, cnames, limbs[:], known)
 	for &limb in limbs {
 		radius: f32 = 0.02
 		#partial switch limb.role {
@@ -236,7 +315,7 @@ known_frame :: proc(skeleton: Skeleton, mapping: Bone_Mapping, standing: [3]f32)
 // leg, with an arm's an arm; a tail, wing or antenna is one by its name; any
 // other chain is hair, a skirt's hem or a prop's bone.
 @(private)
-mapped_limb_role :: proc(rig: Rig, mapping: Bone_Mapping, chain: []int) -> Limb_Role {
+mapped_limb_role :: proc(rig: Rig, cnames: []Creature_Name, mapping: Bone_Mapping, chain: []int) -> Limb_Role {
 	for b in chain {
 		for r in ([?]Role{.Thigh_L, .Calf_L, .Foot_L, .Thigh_R, .Calf_R, .Foot_R}) {
 			if mapping.bones[r] == b {
@@ -250,6 +329,16 @@ mapped_limb_role :: proc(rig: Rig, mapping: Bone_Mapping, chain: []int) -> Limb_
 		}
 	}
 	for b in chain {
+		#partial switch cnames[b].part {
+		case .Hair, .Ear, .Jaw, .Horn, .Branch:
+			return .Other
+		case .Tail:
+			return .Tail
+		case .Wing:
+			return .Wing
+		case .Antenna:
+			return .Antenna
+		}
 		#partial switch rig.names[b].kind {
 		case .Tail:
 			return .Tail
@@ -313,13 +402,14 @@ rear_body :: proc(rig: Rig, trunk: []int) -> []int {
 
 // Whether a bone on the middle line carries a mirrored pair of chains.
 @(private)
-carries_pair :: proc(rig: Rig, bone: int) -> bool {
+carries_pair :: proc(rig: Rig, cnames: []Creature_Name, bone: int, known: bool) -> bool {
 	if !is_central(rig, bone) {
 		return false
 	}
 	pairs := 0
 	for c in rig.children[bone] {
-		if rig.count[c] >= 2 && !rig.names[c].helper && has_mirror(rig, c) {
+		mirror := has_mirror(rig, c) || (!known && creature_has_mirror(rig, cnames, c))
+		if rig.count[c] >= 2 && !rig.names[c].helper && mirror {
 			pairs += 1
 		}
 	}
@@ -692,6 +782,8 @@ find_flight_wings :: proc(rig: Rig, limbs: []Limb, standing: bool) {
 			append(&legs, i)
 		case .Arm:
 			append(&arms, i)
+		case .Wing:
+			return
 		}
 	}
 	if len(legs) != 2 || len(arms) != 2 {
@@ -755,10 +847,13 @@ lowest_bone :: proc(rig: Rig, chain: []int) -> int {
 // leg-1-right, leg-2-left, ... Limbs on the middle line are the tail, center,
 // or for legs middle; numbered front to back when there are several.
 @(private)
-name_slots :: proc(rig: Rig, limbs: []Limb) {
+name_slots :: proc(rig: Rig, cnames: []Creature_Name, limbs: []Limb, known: bool) {
 	Tier :: struct {
 		left, right: int,
 		at:          f32,
+	}
+	limb_forward :: proc(rig: Rig, cnames: []Creature_Name, limb: Limb, known: bool) -> f32 {
+		return known ? forward_of(rig, limb) : creature_limb_forward(rig, cnames, limb)
 	}
 	for role in Limb_Role {
 		lefts := make([dynamic]int, context.temp_allocator)
@@ -773,11 +868,14 @@ name_slots :: proc(rig: Rig, limbs: []Limb) {
 			// A tail starting where the trunk does across it is the tail, wherever its end curls.
 			if parent := rig.skeleton.bones[bones[0]].parent; role == .Tail && parent >= 0 && abs(across(rig, bones[0]) - across(rig, parent)) < 0.06 * rig.height {
 				side = .None
-			} else if side == .None && has_mirror(rig, bones[0]) {
+			} else if side == .None && (has_mirror(rig, bones[0]) || (!known && creature_has_mirror(rig, cnames, bones[0]))) {
 				// Slim limbs whose ends stay near the middle: the side their twin is not on.
 				side = linalg.dot(rig.position[bones[0]] - rig.lateral * rig.center, rig.left) > 0 ? .Left : .Right
 			} else if side == .None {
 				side = rig.names[bones[0]].side
+				if side == .None && !known {
+					side = cnames[bones[0]].side
+				}
 			}
 			switch side {
 			case .Left:
@@ -791,10 +889,10 @@ name_slots :: proc(rig: Rig, limbs: []Limb) {
 		tiers := make([dynamic]Tier, context.temp_allocator)
 		paired := make([]bool, len(rights), context.temp_allocator)
 		for l in lefts {
-			at := forward_of(rig, limbs[l])
+			at := limb_forward(rig, cnames, limbs[l], known)
 			best, gap := -1, max(f32)
 			for r, k in rights {
-				if d := abs(forward_of(rig, limbs[r]) - at); !paired[k] && d < gap {
+				if d := abs(limb_forward(rig, cnames, limbs[r], known) - at); !paired[k] && d < gap {
 					best, gap = k, d
 				}
 			}
@@ -803,11 +901,11 @@ name_slots :: proc(rig: Rig, limbs: []Limb) {
 				continue
 			}
 			paired[best] = true
-			append(&tiers, Tier{l, rights[best], 0.5 * (at + forward_of(rig, limbs[rights[best]]))})
+			append(&tiers, Tier{l, rights[best], 0.5 * (at + limb_forward(rig, cnames, limbs[rights[best]], known))})
 		}
 		for r, k in rights {
 			if !paired[k] {
-				append(&tiers, Tier{-1, r, forward_of(rig, limbs[r])})
+				append(&tiers, Tier{-1, r, limb_forward(rig, cnames, limbs[r], known)})
 			}
 		}
 		slice.sort_by(tiers[:], proc(a, b: Tier) -> bool {return a.at > b.at})
@@ -829,7 +927,7 @@ name_slots :: proc(rig: Rig, limbs: []Limb) {
 		}
 		for a in 0 ..< len(middles) {
 			for b in a + 1 ..< len(middles) {
-				if forward_of(rig, limbs[middles[b]]) > forward_of(rig, limbs[middles[a]]) {
+				if limb_forward(rig, cnames, limbs[middles[b]], known) > limb_forward(rig, cnames, limbs[middles[a]], known) {
 					middles[a], middles[b] = middles[b], middles[a]
 				}
 			}
@@ -863,7 +961,7 @@ rig_kind :: proc(limbs: []Limb, upright, standing, known: bool) -> Rig_Kind {
 		}
 	}
 	switch {
-	case standing && legs <= 2 && (arms >= 1 || (legs >= 1 && wings == 0)):
+	case standing && legs <= 2 && (arms >= 1 || (legs >= 1 && wings == 0)) && (known || legs > 0 || arms <= 2):
 		return .Humanoid
 	case legs == 4 && !upright:
 		return .Quadruped
@@ -946,6 +1044,32 @@ compatibility :: proc(source, target: Body_Profile, source_mapping, target_mappi
 		result.reasons, result.affected = reasons[:], affected[:]
 		return
 	}
+	if source.creature != .None || target.creature != .None {
+		if (source.creature == .Snake) != (target.creature == .Snake) {
+			result.verdict = .Incompatible
+			append(&reasons, "One rig is a limbless snake or worm and the other has a different anatomy. Patch matching (step 6) is meant for different body plans.")
+			for limb in source.limbs {
+				append(&affected, limb_name(limb))
+			}
+			if len(affected) == 0 {
+				append(&affected, "trunk")
+			}
+			result.reasons, result.affected = reasons[:], affected[:]
+			return
+		}
+		if (source.creature == .Generic) != (target.creature == .Generic) && source.kind == .Other && target.kind == .Other && leg_count(source) == 0 && leg_count(target) == 0 {
+			result.verdict = .Incompatible
+			append(&reasons, "One rig is an arbitrary branching creature and the other has a different body plan. Patch matching (step 6) is meant for different anatomies.")
+			for limb in source.limbs {
+				append(&affected, limb_name(limb))
+			}
+			if len(affected) == 0 {
+				append(&affected, "trunk")
+			}
+			result.reasons, result.affected = reasons[:], affected[:]
+			return
+		}
+	}
 	// Legs carry the body: a different number of them is a different plan.
 	if source_legs, target_legs := leg_count(source), leg_count(target); source_legs != target_legs {
 		result.verdict = .Incompatible
@@ -958,25 +1082,27 @@ compatibility :: proc(source, target: Body_Profile, source_mapping, target_mappi
 		result.reasons, result.affected = reasons[:], affected[:]
 		return
 	}
+	include_other := source.creature == .Generic && target.creature == .Generic
 	shared := 0
-	for limb in source.limbs {
-		if limb.role == .Other {
+	missing_on_source := make([dynamic]string, context.temp_allocator)
+	matches, used := pair_limbs(source, target)
+	for limb, i in source.limbs {
+		if limb.role == .Other && !include_other {
 			continue
 		}
-		if has_slot(target, limb) {
+		if used[i] {
 			shared += 1
 		} else {
 			append(&affected, limb_name(limb))
 		}
 	}
-	if len(affected) > 0 {
-		append(&reasons, fmt.aprintf("The target has no %s: that motion is dropped.", strings.join(affected[:], ", ")))
-	}
-	missing_on_source := make([dynamic]string, context.temp_allocator)
-	for limb in target.limbs {
-		if limb.role != .Other && !has_slot(source, limb) {
+	for limb, i in target.limbs {
+		if matches[i] < 0 && (limb.role != .Other || include_other) {
 			append(&missing_on_source, limb_name(limb))
 		}
+	}
+	if len(affected) > 0 {
+		append(&reasons, fmt.aprintf("The target has no %s: that motion is dropped.", strings.join(affected[:], ", ")))
 	}
 	if len(missing_on_source) > 0 {
 		append(&reasons, fmt.aprintf("The source has no %s: on the target it stays at rest.", strings.join(missing_on_source[:], ", ")))
@@ -1002,6 +1128,8 @@ compatibility :: proc(source, target: Body_Profile, source_mapping, target_mappi
 		}
 	}
 	switch {
+	case (source.creature != .None || target.creature != .None) && source.creature == .Snake && target.creature == .Snake:
+		result.verdict = len(affected) > 0 ? .Compatible_With_Losses : .Compatible
 	case shared == 0 && len(source.limbs) > 0:
 		result.verdict = .Incompatible
 		append(&reasons, "No limb of the source has a match on the target.")
@@ -1014,14 +1142,43 @@ compatibility :: proc(source, target: Body_Profile, source_mapping, target_mappi
 	return
 }
 
+// The compatibility preview and the motion solver must agree on which
+// branches move. Reserve exact slots first; a generic shape may then
+// match remaining branches on the same side, never across the midline.
 @(private)
-has_slot :: proc(profile: Body_Profile, limb: Limb) -> bool {
-	for l in profile.limbs {
-		if l.role == limb.role && l.slot == limb.slot {
-			return true
+pair_limbs :: proc(source, target: Body_Profile) -> (matches: []int, used: []bool) {
+	matches = make([]int, len(target.limbs), context.temp_allocator)
+	used = make([]bool, len(source.limbs), context.temp_allocator)
+	for limb, i in target.limbs {
+		matches[i] = -1
+		for from, k in source.limbs {
+			if !used[k] && from.role == limb.role && from.slot == limb.slot {
+				matches[i], used[k] = k, true
+				break
+			}
 		}
 	}
-	return false
+	if source.creature != .Generic || target.creature != .Generic {
+		return
+	}
+	side :: proc(slot: string) -> Side {
+		if strings.has_suffix(slot, "left") {
+			return .Left
+		}
+		return strings.has_suffix(slot, "right") ? .Right : .None
+	}
+	for limb, i in target.limbs {
+		if matches[i] >= 0 || limb.role != .Other {
+			continue
+		}
+		for from, k in source.limbs {
+			if !used[k] && from.role == .Other && side(from.slot) == side(limb.slot) {
+				matches[i], used[k] = k, true
+				break
+			}
+		}
+	}
+	return
 }
 
 leg_count :: proc(profile: Body_Profile) -> (legs: int) {

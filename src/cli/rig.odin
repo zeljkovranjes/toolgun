@@ -28,11 +28,12 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 	attachments := make([dynamic]domain.Rig_Attachment, context.temp_allocator)
 	points := make([dynamic]usecases.Rig_Point, context.temp_allocator)
 	outputs := make([dynamic]string, context.temp_allocator)
+	bone_edits := make([dynamic]domain.Rig_Bone_Edit, context.temp_allocator)
 	rest := make([dynamic]string, context.temp_allocator)
 	for i := 0; i < len(args); i += 1 {
 		arg := args[i]
 		name, separator, value := strings.partition(arg, "=")
-		if name != "--point" && name != "--to" && name != "--attach" {
+		if name != "--point" && name != "--to" && name != "--attach" && name != "--add-bone" && name != "--remove-bone" {
 			append(&rest, arg)
 			continue
 		}
@@ -42,6 +43,10 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 			}
 			i += 1
 			value = args[i]
+		}
+		if name == "--add-bone" || name == "--remove-bone" {
+			append(&bone_edits, domain.Rig_Bone_Edit{name == "--remove-bone", value})
+			continue
 		}
 		if name == "--attach" {
 			fix, valid := usecases.rig_parse_attachment(value)
@@ -74,7 +79,7 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 		}
 		append(&points, p)
 	}
-	parsed, error, ok := parse_arguments(rest[:], {"profile", "fingers", "centerline", "pose", "engine"}, 1, {"json", "timing", "hand-prior", "exact", "ragdoll", "no-ragdoll", "sway", "allow-deformation-errors", "meshopt", "match-height", "strip-rig", "drop-extra-bones", "new-skin", "joint-volume"})
+	parsed, error, ok := parse_arguments(rest[:], {"profile", "facing", "template", "save-template", "fingers", "centerline", "pose", "engine"}, 1, {"json", "timing", "hand-prior", "exact", "ragdoll", "no-ragdoll", "sway", "allow-deformation-errors", "meshopt", "match-height", "strip-rig", "drop-extra-bones", "new-skin", "joint-volume"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -107,13 +112,44 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 	}
 	profile_word, has_profile := parsed.flags["profile"]
 	if !has_profile {
-		return usage_error("rig needs --profile citizen, human-male or human-female")
+		return usage_error("rig needs --profile (e.g. citizen or auto for a creature)")
 	}
 	kind, known := presenters.rig_profile_from_cli(profile_word)
-	if !known {
-		return usage_error(fmt.tprintf("unknown profile '%s': choose citizen, human-male or human-female", profile_word))
+	if known {
+		request.profile = kind
+		if len(bone_edits) > 0 || "facing" in parsed.flags || "template" in parsed.flags || "save-template" in parsed.flags {
+			return usage_error("Armature edits need a creature profile or --profile existing.")
+		}
+	} else {
+		for k in domain.Creature_Kind {
+			if strings.equal_fold(profile_word, domain.CREATURE_IDS[k]) {
+				request.creature = k
+			}
+		}
+		if request.creature == .None {
+			return usage_error(fmt.tprintf("unknown profile '%s': use citizen, human-male, human-female or auto; see 'toolgun help' for anatomy overrides", profile_word))
+		}
+		if request.creature == .Existing && request.strip_rig {
+			return usage_error("Cannot edit a skeleton and strip it in the same run.")
+		}
+		for option in ([]string{"pose", "fingers", "centerline", "hand-prior", "joint-volume", "match-height", "drop-extra-bones", "exact"}) {
+			if option in parsed.flags {
+				return usage_error(fmt.tprintf("--%s is for humanoid reference rigs only", option))
+			}
+		}
+		if word, has := parsed.flags["facing"]; has {
+			for f in domain.Creature_Facing {
+				if strings.equal_fold(domain.CREATURE_FACING_IDS[f], word) {
+					request.facing = f
+				}
+			}
+			if request.facing == .Auto && !strings.equal_fold(word, "auto") {
+				return usage_error("--facing needs auto, +x, -x, +z or -z")
+			}
+		}
+		request.template_path, request.save_template = parsed.flags["template"], parsed.flags["save-template"]
+		request.bone_edits = bone_edits[:]
 	}
-	request.profile = kind
 	if fingers, has := parsed.flags["fingers"]; has {
 		parts := strings.split(fingers, ",", context.temp_allocator)
 		if len(parts) != 2 {
@@ -176,6 +212,9 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 			return usage_error(fmt.tprintf("--to %s: the rigger writes .vmdl, .fbx, .gltf, .glb and .obj", path))
 		}
 		directory := filepath.dir(path)
+		if directory == "" {
+			directory = "."
+		}
 		stem := filepath.stem(path)
 		merged := false
 		for &e in exports {
@@ -280,6 +319,9 @@ print_rig :: proc(w: ^domain.Rig_Wizard, t: usecases.Rig_Timings, timing: bool) 
 		fmt.printfln("  %s  %s", issue.error ? "error" : presenters.rig_issue_is_note(issue) ? "note" : "warning", issue.message)
 	}
 	for side in domain.Rig_Side {
+		if w.creature != .None {
+			break
+		}
 		fingers := 0
 		for f in domain.RIG_FINGERS {
 			if domain.rig_anatomy_has(w.anatomy, strings.concatenate({f, side == .L ? "Tip.L" : "Tip.R"}, context.temp_allocator)) {
@@ -306,6 +348,14 @@ rig_json :: proc(w: ^domain.Rig_Wizard, t: usecases.Rig_Timings, saved, missing:
 	root := make(json.Object)
 	root["file"] = json.String(w.character.source_path)
 	root["profile"] = json.String(w.profile.name)
+	if w.creature != .None {
+		root["creature"] = json.String(domain.CREATURE_IDS[w.creature])
+		notes := make(json.Array)
+		for note in w.anatomy.warnings {
+			append(&notes, json.String(note))
+		}
+		root["notes"] = notes
+	}
 	root["passed"] = json.Boolean(domain.rig_report_passed(w.rig.report))
 	root["pose"] = json.String(fmt.tprint(w.anatomy.pose))
 	root["centerline"] = json.Float(w.anatomy.symmetry_plane_x)

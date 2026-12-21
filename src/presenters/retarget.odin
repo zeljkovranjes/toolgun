@@ -118,6 +118,9 @@ chain_text :: proc(skeleton: domain.Skeleton, bones: []int) -> string {
 profile_text :: proc(skeleton: domain.Skeleton, profile: domain.Body_Profile) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintfln(&b, "body     %s, %s, %.3g units tall", rig_kind_name(profile.kind), plural(len(profile.limbs), "limb", "limbs"), profile.height)
+	if profile.creature != .None {
+		fmt.sbprintfln(&b, "creature %s", domain.CREATURE_IDS[profile.creature])
+	}
 	segments := make([]string, len(profile.trunk), context.temp_allocator)
 	for seg, i in profile.trunk {
 		segments[i] = chain_text(skeleton, seg.bones)
@@ -167,6 +170,9 @@ retarget_json :: proc(source: usecases.Retarget_Source, mapping: domain.Bone_Map
 	jsondoc.set(&o, "mapping", roles)
 	p := make(jsondoc.Object)
 	jsondoc.set(&p, "kind", rig_kind_name(profile.kind))
+	if profile.creature != .None {
+		jsondoc.set(&p, "creature", domain.CREATURE_IDS[profile.creature])
+	}
 	jsondoc.set(&p, "height", jsondoc.Number(fmt.tprintf("%g", profile.height)))
 	trunk := make(jsondoc.Array)
 	for seg in profile.trunk {

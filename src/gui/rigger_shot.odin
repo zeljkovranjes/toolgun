@@ -13,6 +13,8 @@ import "../presenters"
 // shown, so each state is shot without anyone at the window.
 //
 //   --file PATH            the character read
+//   --creature PROFILE     human, auto, quadruped, winged-humanoid, bird, dragon, spider, insect, snake, generic or existing
+//   --facing DIR           auto, +z, -z, +x or -x
 //   --rig-move ROLE=DX,DY,DZ   a point moved by hand (repeatable, ";"-separated)
 //   --rig-centerline X     the centerline moved by hand
 //   --rig-fingers L,R      fingers per hand (auto or 0-5)
@@ -20,12 +22,12 @@ import "../presenters"
 //   --rig-until STAGE      body, hands, rig or save: run the flow that far
 //   --rig-snap-after MS    shoot MS after the last job starts, while it runs
 //   --rig-step NAME        the step open at the end (file, body, hands, rig, test, save)
-//   --rig-pose NAME        original, t, a30 or a45
+//   --rig-pose NAME        original, t, a30, a45 or test
 //   --rig-look ROLE        the joint the preview centres on
 //   --rig-name NAME, --rig-folder DIR, --rig-formats fbx,vmdl,…
 @(private = "file")
 rig_shot: struct {
-	file, moves, centerline, fingers, profile, until, step, pose, look, name, folder, formats: string,
+	file, creature, facing, moves, centerline, fingers, profile, until, step, pose, look, name, folder, formats: string,
 	snap_after: u64,
 	// 0 waiting for the file, 1 edits made, 2 the flow started, 3 saving, 4 done.
 	phase: int,
@@ -35,6 +37,10 @@ rigger_shot_flag :: proc(flag, value: string) {
 	switch flag {
 	case "--file":
 		rig_shot.file = value
+	case "--creature":
+		rig_shot.creature = value
+	case "--facing":
+		rig_shot.facing = value
 	case "--rig-move":
 		rig_shot.moves = value
 	case "--rig-centerline":
@@ -67,6 +73,12 @@ rigger_shot_start :: proc() {
 		return
 	}
 	rigger_open_window()
+	if kind, ok := presenters.rig_creature_from_cli(rig_shot.creature); ok {
+		app.rigger.creature = kind
+	}
+	if facing, ok := presenters.rig_facing_from_cli(rig_shot.facing); ok {
+		app.rigger.facing = facing
+	}
 	if rig_shot.file != "" {
 		rigger_open_file(rig_shot.file)
 		// Shot while the file is read.
@@ -102,8 +114,10 @@ rigger_shot_drive :: proc() {
 			s.camera.angle = angle
 		}
 		s.camera.show_bones = !shot.hide_bones
-		if x, ok := strconv.parse_f32(rig_shot.centerline); ok {
-			rigger_move_centerline(x)
+		if w.creature == .None {
+			if x, ok := strconv.parse_f32(rig_shot.centerline); ok {
+				rigger_move_centerline(x)
+			}
 		}
 		for move in strings.split(rig_shot.moves, ";", context.temp_allocator) {
 			role, _, delta := strings.partition(strings.trim_space(move), "=")
@@ -119,17 +133,19 @@ rigger_shot_drive :: proc() {
 				rigger_move_point(role, p.position + d)
 			}
 		}
-		if rig_shot.fingers != "" {
-			l, _, r := strings.partition(rig_shot.fingers, ",")
-			count :: proc(v: string) -> int {
-				n, ok := strconv.parse_int(v)
-				return ok ? clamp(n, 0, 5) : -1
+		if w.creature == .None {
+			if rig_shot.fingers != "" {
+				l, _, r := strings.partition(rig_shot.fingers, ",")
+				count :: proc(v: string) -> int {
+					n, ok := strconv.parse_int(v)
+					return ok ? clamp(n, 0, 5) : -1
+				}
+				s.fingers = {.L = count(l), .R = count(r)}
+				rw_set_fingers(w, s.fingers)
 			}
-			s.fingers = {.L = count(l), .R = count(r)}
-			rw_set_fingers(w, s.fingers)
-		}
-		if kind, ok := presenters.rig_profile_from_cli(rig_shot.profile); ok {
-			s.profile = kind
+			if kind, ok := presenters.rig_profile_from_cli(rig_shot.profile); ok {
+				s.profile = kind
+			}
 		}
 		defer rigger_check_start()
 		if rig_shot.name != "" {
@@ -152,7 +168,9 @@ rigger_shot_drive :: proc() {
 		rig_shot.phase = 2
 		switch rig_shot.until {
 		case "hands":
-			rigger_shot_run(.Detect_Hands)
+			if w.creature == .None {
+				rigger_shot_run(.Detect_Hands)
+			}
 		case "rig", "save":
 			rigger_shot_run(.Generate)
 		}
@@ -164,6 +182,9 @@ rigger_shot_drive :: proc() {
 	case 3:
 		rig_shot.phase = 4
 		for name, step in RIGGER_STEP_NAMES {
+			if w.creature != .None && step == .Hands {
+				continue
+			}
 			if rig_shot.step != "" && strings.has_prefix(strings.to_lower(name, context.temp_allocator), rig_shot.step) {
 				s.open = step
 			}
@@ -175,6 +196,8 @@ rigger_shot_drive :: proc() {
 			s.pose = .A_Pose_30
 		case "a45":
 			s.pose = .A_Pose_45
+		case "test":
+			s.pose = .Test_Pose
 		}
 		if rig_shot.look != "" {
 			rigger_look_at(rig_shot.look)

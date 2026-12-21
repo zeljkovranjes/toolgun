@@ -73,6 +73,7 @@ Job_Kind :: enum {
 	Mocap,
 	Mocap_Preview,
 	Mocap_Cuda_Status,
+	Actionmesh,
 	// The Arm Retargeter: the install's FPS arms; a source or target read; a
 	// mapping saved; a clip baked for the preview; a conversion.
 	Arm_Stock,
@@ -228,6 +229,7 @@ Job :: struct {
 	stock:             usecases.Stock_Catalog,
 	mocap:             usecases.Mocap_Request,
 	mocap_stream:      ^Mocap_Stream,
+	actionmesh:        usecases.Actionmesh_Request,
 	// The Arm Retargeter's inputs and results.
 	arm:               Arm_Job,
 	// The Weapon Importer's inputs and results.
@@ -555,6 +557,9 @@ job_run :: proc(job: ^Job) {
 		job.ok = job.error == ""
 	case .Mocap:
 		job.error = usecases.mocap_run(s, job.mocap, job_log(job), &job.progress, job_allocator(job))
+		job.ok = job.error == ""
+	case .Actionmesh:
+		job.error = usecases.actionmesh_run(s, job.actionmesh, job_log(job), &job.progress, job_allocator(job))
 		job.ok = job.error == ""
 	case .Stock_List:
 		engine := job.engine.? or_else {}

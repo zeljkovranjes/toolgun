@@ -163,6 +163,86 @@ tube :: proc() -> (character: ^domain.Rig_Character, rig: ^domain.Rig_Generated)
 }
 
 @(test)
+creature_joint_edits_survive_rebinding_and_rescaled_templates :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	s := adapters.os_services()
+	c, _ := tube()
+	w := domain.rig_wizard_make(nil)
+	if !testing.expect_value(t, usecases.rig_load_creature(w, c, .Snake), "") {
+		return
+	}
+	end := len(w.creature_bones)-1
+	first, last := w.creature_bones[0], w.creature_bones[end]
+	testing.expect(t, abs(last.position.y-first.position.y) > 128)
+	for b, i in w.creature_bones {
+		testing.expect_value(t, b.parent, i-1)
+		testing.expect(t, abs(b.position.x) < 4 && abs(b.position.z) < 4)
+	}
+	stale := domain.rig_wizard_copy_for_continuation(w)
+	_, bad := domain.rig_creature_add_bone(w, last.name, "HEAD")
+	testing.expect(t, bad != "" && domain.rig_wizard_can_accept(w, stale))
+	_, bad = domain.rig_creature_add_bone(w, "no_parent", "tip")
+	testing.expect(t, bad != "")
+	name, e := domain.rig_creature_add_bone(w, last.name, "fin")
+	if !testing.expect_value(t, e, "") {
+		return
+	}
+	testing.expect(t, !domain.rig_wizard_can_accept(w, stale))
+	testing.expect(t, domain.rig_creature_remove_bone(w, last.name) != "")
+	position := last.position + [3]f32{9, 0, 0}
+	testing.expect_value(t, domain.rig_wizard_correct(w, name, position), "")
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	path := join(folder, "appendages.json")
+	testing.expect_value(t, usecases.rig_save_creature_template(s, w, path), "")
+	testing.expect_value(t, domain.rig_creature_remove_bone(w, name), "")
+	testing.expect_value(t, len(w.anatomy.points), end+1)
+	larger, _ := tube()
+	for &v in larger.meshes[0].vertices {
+		v = 2*v + [3]f32{4, 1, 7}
+	}
+	other := domain.rig_wizard_make(nil)
+	testing.expect_value(t, usecases.rig_load_creature(other, larger, .Snake), "")
+	if !testing.expect_value(t, usecases.rig_apply_creature_template(s, other, path), "") {
+		return
+	}
+	testing.expect_value(t, domain.rig_wizard_continue(other), "")
+	if !testing.expect(t, other.rig != nil && len(other.rig.bones) == end+2) {
+		return
+	}
+	fin := other.rig.bones[end+1]
+	testing.expect_value(t, fin.parent, end)
+	testing.expect_value(t, fin.name, "fin")
+	testing.expect(t, domain.rig_distance(fin.position, position*2 + [3]f32{4, 1, 7}) < .001)
+	testing.expect_value(t, domain.rig_export_validate(larger, other.rig, {.Glb, .Vmdl}), "")
+	testing.expect_value(t, domain.rig_wizard_correct(other, name, position), "")
+	testing.expect(t, other.rig == nil && other.step == .Body)
+}
+
+@(test)
+creature_existing_hierarchy_handles_file_order_and_rejects_cycles :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	c, _ := tube()
+	w := domain.rig_wizard_make(nil)
+	c.existing_bones = {{name = "end", parent = 2, position = {0, 140, 0}}, {name = "base", parent = -1}, {name = "mid", parent = 1, position = {0, 80, 0}}}
+	if !testing.expect_value(t, usecases.rig_load_creature(w, c, .Existing), "") {
+		return
+	}
+	testing.expect_value(t, w.creature_bones[0].name, "base")
+	testing.expect_value(t, w.creature_bones[2].name, "end")
+	testing.expect_value(t, w.creature_bones[2].parent, 1)
+	c.existing_bones[1].parent = 0
+	testing.expect(t, usecases.rig_load_creature(w, c, .Existing) != "")
+	testing.expect_value(t, w.creature_bones[1].name, "mid")
+}
+
+@(test)
 rig_part_drag_and_pin_round_trip_without_pulling_a_shared_seam :: proc(t: ^testing.T) {
 	arena: virtual.Arena
 	_ = virtual.arena_init_growing(&arena)

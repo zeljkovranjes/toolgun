@@ -291,6 +291,7 @@ Limb :: struct {
 // stands in.
 Body_Profile :: struct {
 	kind:    Rig_Kind,
+	creature: Creature_Kind,
 	// Unit vectors in the skeleton's frame.
 	up:      [3]f32,
 	forward: [3]f32,

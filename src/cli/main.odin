@@ -29,12 +29,24 @@ Usage:
   toolgun project move PATH [--to DIR] [--dry-run] [--remove-old] [--yes]
   toolgun update [--engine DIR] [--branch NAME] [--editor] [--restart-steam] [--all] [--dry-run]
   toolgun branch [NAME] [--engine DIR] [--restart-steam] [--dry-run] [--json]
-  toolgun rig FILE --profile citizen|human-male|human-female [--fingers L,R]
+  toolgun rig FILE --profile citizen|human-male|human-female|CREATURE [--fingers L,R]
+                          [--facing auto|+x|-x|+z|-z] [--add-bone PARENT=NAME ...] [--remove-bone LEAF ...]
+                          [--template FILE.json] [--save-template FILE.json]
                           [--centerline X] [--point ROLE=X,Y,Z ...] [--pose auto|t|a1|a2|relaxed]
                           [--hand-prior] [--to FILE.vmdl|.fbx|.gltf|.glb|.obj ...] [--engine DIR]
                           [--json] [--timing] [--exact] [--ragdoll|--no-ragdoll] [--sway] [--allow-deformation-errors] [--meshopt] [--match-height]
                           [--strip-rig] [--new-skin] [--drop-extra-bones] [--joint-volume]
                           [--attach MESH[:MATERIAL][@X,Y,Z]=ROLE ...] (one-based indices, offsets in cm)
+  toolgun actionmesh install [--models DIR] [--python FILE]   Download / verify local models (19.86 GB)
+  toolgun actionmesh VIDEO|FRAMES|ANIMATED.glb --to DIR [--asset MESH.glb|MESH.obj]
+                          [--repo ACTIONMESHV2_DIR | --hosted] [--python FILE] [--models DIR]
+                          [--start N] [--stride N] [--limit N] [--seed N] [--fps N]
+                          [--low-vram] [--save-frames] [--morph] [--glb-only]
+                          [--motion] [--mesh] [--static-mesh] [--blend] [--render]
+                          [--blender FILE] [--azimuth N] [--elevation N] [--size N] [--samples N]
+    Skinned by default: native animation.fbx + mesh.fbx. Only --blend and --render need Blender.
+    --hosted uploads video and optional mesh to facebook/ActionMeshV2 (pip install gradio_client).
+    Model and generated outputs: noncommercial research only.
   toolgun mocap install [--models DIR]   Verify or download body and finger models (8.25 GB)
   toolgun mocap weights [--models DIR]
   toolgun mocap status       Show the detected capture backend without downloading
@@ -183,6 +195,14 @@ Usage:
 PATH is a .sbproj file or a folder in a project; the working directory when left out.
 The s&box install is the folder given with --engine, else the one chosen before,
 else FACEPUNCH_ENGINE, Steam's, a running one, or one found by a search.
+For rig, CREATURE is auto, quadruped, winged-humanoid, bird (includes bats),
+dragon, spider, insect, snake (includes worms), generic or existing. Creature
+detection starts from mesh geometry without using the old skeleton. Existing
+instead edits the source hierarchy and joint locations. Both solve new weights.
+Use --facing for the file's front direction, --add-bone head=horn then --point
+horn=X,Y,Z in centimetres after orientation. Templates save the editable tree
+relative to mesh bounds for reuse on similar bodies.
+
 FILE is a rig or clip: FBX, glTF/GLB (and VRM), BVH, an s&box VMDL (with its .skel
 and .anim AnimGraph2 sources), Valve DMX, Source MDL, MMD (PMX, PMD, VMD, VPD),
 RenderWare (DFF, ANM, AN5) or EA ANT (CBA). retarget map shows
@@ -631,6 +651,8 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return update_command(s, args[1:])
 	case "branch":
 		return branch_command(s, args[1:])
+	case "actionmesh":
+		return actionmesh_command(s, args[1:])
 	case "mocap":
 		return mocap_command(s, args[1:])
 	case "retarget":

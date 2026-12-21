@@ -44,7 +44,9 @@ rig_wizard_copy_for_continuation :: proc(w: ^Rig_Wizard, allocator := context.al
 }
 
 rig_wizard_can_accept :: proc(w, prepared: ^Rig_Wizard) -> bool {
-	return prepared.prepared_from_revision == w.revision && prepared.prepared_from_step == w.step && prepared.character == w.character && prepared.profile == w.profile
+	// Redetecting a creature rebuilds its geometry-derived profile.
+	same_profile := prepared.profile == w.profile || w.creature != .None && prepared.creature == w.creature
+	return prepared.prepared_from_revision == w.revision && prepared.prepared_from_step == w.step && prepared.character == w.character && same_profile
 }
 
 // Wizard.AcceptContinuation: takes a prepared copy's results.
@@ -53,6 +55,7 @@ rig_wizard_accept_continuation :: proc(w, prepared: ^Rig_Wizard) -> string {
 		return "Prepared rigging results are out of date."
 	}
 	w.anatomy = prepared.anatomy
+	w.creature, w.creature_bones, w.profile = prepared.creature, prepared.creature_bones, prepared.profile
 	w.rig = prepared.rig
 	w.step = prepared.step
 	w.centerline_changed = prepared.centerline_changed
@@ -120,6 +123,9 @@ rig_wizard_reset :: proc(w: ^Rig_Wizard, pose: Rig_Character_Pose = .Auto, alloc
 	if w.character == nil {
 		return "No character loaded."
 	}
+	if w.creature != .None {
+		return rig_creature_detect(w, w.character, w.creature, allocator)
+	}
 	previous := rig_progress_enter(w.progress)
 	defer rig_progress_leave(previous)
 	exact := rig_exact_enter(w.exact)
@@ -149,7 +155,14 @@ rig_wizard_correct :: proc(w: ^Rig_Wizard, role: string, position: [3]f32) -> st
 	if !rig_finite(position) {
 		return "Invalid landmark position."
 	}
-	if !rig_anatomy_correct(w.anatomy, role, position) {
+	if w.creature != .None {
+		i := rig_landmark_index(w.anatomy.points[:], role)
+		if i < 0 {
+			return "Unknown joint."
+		}
+		p := &w.anatomy.points[i]
+		p.position, p.corrected, p.confidence = position, true, 1
+	} else if !rig_anatomy_correct(w.anatomy, role, position) {
 		return "Unknown landmark."
 	}
 	wizard_invalidate(w)
@@ -193,6 +206,12 @@ rig_wizard_continue :: proc(w: ^Rig_Wizard, allocator := context.allocator) -> s
 	defer rig_exact_leave(exact)
 	if rig_cancelled() {
 		return RIG_CANCELLED
+	}
+	if w.creature != .None {
+		if w.step != .Body {
+			return "Review the armature before binding."
+		}
+		return creature_generate(w, allocator)
 	}
 	switch w.step {
 	case .Centerline:
@@ -394,6 +413,13 @@ rig_wizard_detect_hand :: proc(w: ^Rig_Wizard, side: Rig_Side) {
 }
 
 rig_wizard_back :: proc(w: ^Rig_Wizard) -> string {
+	if w.creature != .None {
+		if w.step != .Validation && w.step != .Finish {
+			return "Cannot go back."
+		}
+		wizard_invalidate(w)
+		return ""
+	}
 	#partial switch w.step {
 	case .Body:
 		w.step = .Centerline
@@ -412,6 +438,7 @@ rig_wizard_back :: proc(w: ^Rig_Wizard) -> string {
 }
 
 rig_wizard_restart :: proc(w: ^Rig_Wizard) {
+	w.creature, w.creature_bones = .None, nil
 	w.character = nil
 	w.anatomy = nil
 	w.rig = nil

@@ -171,7 +171,7 @@ shot_parse :: proc(args: []string) {
 			duo_shot_flag(args[i], value)
 		case "--layout", "--tab", "--batch", "--markers", "--out", "--speed", "--finish":
 			extras_shot_flag(args[i], value)
-		case "--file", "--rig-move", "--rig-centerline", "--rig-fingers", "--rig-profile", "--rig-until", "--rig-snap-after", "--rig-step", "--rig-pose", "--rig-look", "--rig-name", "--rig-folder", "--rig-formats":
+		case "--file", "--creature", "--facing", "--rig-move", "--rig-centerline", "--rig-fingers", "--rig-profile", "--rig-until", "--rig-snap-after", "--rig-step", "--rig-pose", "--rig-look", "--rig-name", "--rig-folder", "--rig-formats":
 			rigger_shot_flag(args[i], value)
 		case "--arm-sources", "--arm-target", "--arm-project", "--arm-model", "--arm-existing", "--arm-fps", "--arm-off", "--arm-untick", "--arm-mapping", "--arm-preview", "--arm-view", "--arm-time", "--arm-ghost", "--arm-skeleton", "--arm-weapon", "--arm-convert", "--arm-snap-after":
 			arm_shot_flag(args[i], value)

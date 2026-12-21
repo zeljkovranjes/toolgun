@@ -267,7 +267,7 @@ retarget_busy :: proc() -> bool {
 	for job in ([?]^Job{s.presets, s.targets, s.output, s.saving, s.writing, s.preview, s.duo.run, s.duo.writing, s.duo.opening[.A], s.duo.opening[.B], clip_editor_target()}) {
 		busy ||= job != nil && !job_done(job)
 	}
-	return busy || s.duo.pending || smartport_shot_busy() || stock_picker_busy() || mocap_busy() || mocap_preview_pending()
+	return busy || s.duo.pending || smartport_shot_busy() || stock_picker_busy() || mocap_busy() || mocap_preview_pending() || actionmesh_busy()
 }
 
 retarget_open_source :: proc(path: string) {
@@ -349,6 +349,7 @@ retarget_job_engine :: proc(job: ^Job) {
 retarget_window_closed :: proc() {
 	s := &app.retarget
 	mocap_reset()
+	actionmesh_reset()
 	clip_editor_reset()
 	duo_release()
 	retarget_preview_release()
@@ -420,13 +421,8 @@ retarget_job_run :: proc(job: ^Job, s: usecases.Services) {
 		}
 		options := job.retarget_options
 		compat := usecases.retarget_compatibility(from.profile, onto.profile, from.mapping, onto.mapping)
-		if job.error = usecases.retarget_plan_passes(compat, &options); job.error != "" {
+		if job.error = usecases.retarget_plan_passes(s, compat, &onto, from.source.skeleton, job.patch_choice, &options); job.error != "" {
 			return
-		}
-		if options.patch {
-			if job.error = usecases.retarget_patch_prepare(s, &onto, from.source.skeleton, job.patch_choice, &options); job.error != "" {
-				return
-			}
 		}
 		start := time.tick_now()
 		job.clip, job.retarget_report = usecases.retarget_clip(from, onto, clip, options)
@@ -582,7 +578,8 @@ preview_ready :: proc() -> bool {
 	if from.shown == nil || onto.shown == nil || clip == nil || !job_done(clip) || !clip.ok || s.presets == nil || !job_done(s.presets) || !judged {
 		return false
 	}
-	return compat.verdict != .Incompatible || domain.RETARGET_PASSES[.Patch_Match] != nil
+	return usecases.retarget_deformation_problem(from.shown.source.skeleton, onto.shown.source.skeleton) == "" &&
+	       (compat.verdict != .Incompatible || domain.RETARGET_PASSES[.Patch_Match] != nil)
 }
 
 // Starts retargeting the previewed clip onto the target, with its trims and
@@ -812,6 +809,9 @@ retarget_frame :: proc() {
 		if mocap_panel.open {
 			mocap_close()
 		}
+		if actionmesh_panel.open {
+			actionmesh_close()
+		}
 		smart_port.open, stock_picker.open, s.duo.on = false, false, false
 		s.side, s.tab, s.output_mode = .Target, .Files, .New_File
 		onto := &s.rigs[.Target]
@@ -829,7 +829,7 @@ retarget_frame :: proc() {
 	s.last_tick = now
 	extras_play(delta)
 	clip_editor_poll()
-	ui.inert = clip_editor_shown() || smartport_shown() || mocap_panel.open
+	ui.inert = clip_editor_shown() || smartport_shown() || mocap_panel.open || actionmesh_panel.open
 	if !ui.inert {
 		ext := filepath.ext(ui.dropped)
 		if len(ui.drops) <= 1 && (strings.equal_fold(ext, ".hmotion") || strings.equal_fold(ext, ".mp4") || strings.equal_fold(ext, ".mov")) {
@@ -876,6 +876,7 @@ retarget_frame :: proc() {
 		clip_editor(delta)
 		smartport_frame()
 		mocap_frame()
+		actionmesh_frame()
 	}
 }
 
@@ -941,7 +942,8 @@ retarget_header :: proc() {
 
 @(private = "file")
 retarget_file_actions :: proc() {
-	if button("retarget-stock", stock_picker_shown() ? "Back to rig" : "Stock clips") {
+	compact := workspace_width() < 900
+	if button("retarget-stock", stock_picker_shown() ? (compact ? "Back" : "Back to rig") : (compact ? "Stock" : "Stock clips")) {
 		if stock_picker_shown() {
 			stock_picker.open = false
 		} else {
@@ -951,7 +953,13 @@ retarget_file_actions :: proc() {
 	if button("retarget-mocap", "Mocap") {
 		mocap_open()
 	}
-	if button("retarget-smart-port", "Smart Port") {
+	if button("retarget-actionmesh", compact ? "ActionMesh" : "ActionMeshV2") {
+		actionmesh_open()
+	}
+	if hovered(clay.ID("retarget-actionmesh")) {
+		tooltip("Generate or extract 4D animations with ActionMeshV2", .Regular)
+	}
+	if button("retarget-smart-port", compact ? "Port" : "Smart Port") {
 		smartport_start()
 	}
 }
@@ -1129,8 +1137,13 @@ rig_summary :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source) {
 		how = "edited"
 	}
 	if row(SPACE_2) {
-		label(presenters.rig_kind_word(rig.profile.kind), t.text, SIZE_SMALL, .Semibold, .None)
-		muted(fmt.tprintf("%d/%d roles, %d fingers · %s", core, core_total, fingers, how), SIZE_SMALL)
+		if rig.profile.creature != .None {
+			label(domain.CREATURE_NAMES[rig.profile.creature], t.text, SIZE_SMALL, .Semibold, .None)
+			muted(fmt.tprintf("%d chains · %s", len(rig.profile.limbs), how), SIZE_SMALL)
+		} else {
+			label(presenters.rig_kind_word(rig.profile.kind), t.text, SIZE_SMALL, .Semibold, .None)
+			muted(fmt.tprintf("%d/%d roles, %d fingers · %s", core, core_total, fingers, how), SIZE_SMALL)
+		}
 	}
 }
 
@@ -1998,6 +2011,9 @@ convert_problem :: proc() -> string {
 		return "Pick the clips to convert."
 	case s.writing != nil && !job_done(s.writing):
 		return "Writing…"
+	}
+	if issue := usecases.retarget_deformation_problem(source.skeleton, rig_source(onto).skeleton); issue != "" {
+		return issue
 	}
 	if compat, ok := s.compat.?; ok && compat.verdict == .Incompatible && domain.RETARGET_PASSES[.Patch_Match] == nil {
 		return "The bodies differ: comes in step 6."

@@ -126,6 +126,38 @@ jobs:
           ./build.sh
           ./build.sh test-updater
 
+      - name: Check native ActionMeshV2 exports and creature rigs
+        run: |
+          flags=()
+          if [ "$RUNNER_OS" = Windows ]; then flags+=(-linker:msvc); fi
+          odin test tests -out:build/actionmesh-tests -vet -strict-style "${flags[@]}" \
+            -define:ODIN_TEST_NAMES=tests.actionmesh_split_preserves_deformation,tests.actionmesh_preflight_protects_existing_files,tests.deformation_anchors_are_not_character_limbs,tests.rig_fbx_reads_back_bones_weights_and_mesh,tests.creature_profiles_classify_all_eight_kinds_and_preserve_slots,tests.creature_joint_edits_survive_rebinding_and_rescaled_templates,tests.a_quadruped_walk_pins_four_feet
+
+      # Exercise HTTPS and repair on each OS without making every release
+      # depend on Hugging Face availability or downloading 20 GB per runner.
+      - name: Verify ActionMeshV2 downloads with a pinned upstream file
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          python3 -X utf8 - <<'PY'
+          import hashlib, json, subprocess, sys, tempfile
+          from pathlib import Path
+          script = Path('src/usecases/actionmesh_models.py')
+          repo, name = 'facebook/ActionMeshV2', 'LICENSE.txt'
+          entry = json.loads(script.with_suffix('.json').read_text())[repo]
+          size, digest = entry['files'][name]
+          entry['files'] = {name: [size, digest]}
+          with tempfile.TemporaryDirectory(prefix='model cache ') as tmp:
+              path = Path(tmp) / repo / name
+              cmd = [sys.executable, '-X', 'utf8', '-c', script.read_text(), tmp, json.dumps({repo: entry})]
+              subprocess.run(cmd, check=True)
+              original = path.read_bytes()
+              assert hashlib.sha256(original).hexdigest() == digest
+              path.write_bytes(b'?' * size)
+              path.with_name(name + '.' + digest[:12] + '.part').write_bytes(original[:256])
+              subprocess.run(cmd, check=True)
+              assert path.read_bytes() == original and not list(path.parent.glob('*.part'))
+          PY
+
       - name: Pack
         run: |
           exe=

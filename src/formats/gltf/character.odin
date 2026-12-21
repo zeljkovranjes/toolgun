@@ -21,7 +21,7 @@ Exists :: proc(data: rawptr, uri: string) -> bool
 // centimetres (glTF is already Y up, +Z forward), normals, UVs (through the
 // material's texture transform) and colours per triangle corner. Draco
 // primitives are decoded too.
-read_character :: proc(data: []byte, name, source_path: string, loader: Loader, exists: Exists = nil, allocator := context.allocator, strip_rig := false, bind_pose := false) -> (c: model.Imported_Character, error: string) {
+read_character :: proc(data: []byte, name, source_path: string, loader: Loader, exists: Exists = nil, allocator := context.allocator, strip_rig := false, bind_pose := false, deformation_mesh := false) -> (c: model.Imported_Character, error: string) {
 	context.allocator = allocator
 	d: Document
 	if error = load_document(&d, data, loader); error != "" {
@@ -177,6 +177,19 @@ read_character :: proc(data: []byte, name, source_path: string, loader: Loader, 
 					}
 				}
 				skin[j] = net_mul(bind, worlds[id])
+				// ActionMeshV2's deformation anchors are translations in
+				// mesh space. A rotated bind would not match that FBX rig.
+				if deformation_mesh && !strip_rig {
+					for row in 0 ..< 4 {
+						for col in 0 ..< 4 {
+							identity: f32 = row == col ? 1 : 0
+							if !(math.abs(skin[j][row, col]-identity) < .0001) ||
+							   row < 3 && !(math.abs(worlds[id][row, col]-identity) < .0001) {
+								return {}, "Expected ActionMeshV2 deformation joints with translation-only bind transforms."
+							}
+						}
+					}
+				}
 			}
 		}
 		for primitive in array_of(mesh, "primitives") {
@@ -310,6 +323,11 @@ read_character :: proc(data: []byte, name, source_path: string, loader: Loader, 
 				weight:           f32,
 			}
 			targets := array_of(primitive, "targets")
+			// A static ActionMesh export needs the source geometry, not
+			// a second copy of the vertex buffer for every video frame.
+			if deformation_mesh {
+				targets = nil
+			}
 			streams := make([]Target, len(targets), context.temp_allocator)
 			morphs := make([]model.Morph, len(targets))
 			for t, k in targets {

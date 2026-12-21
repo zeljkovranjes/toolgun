@@ -1,0 +1,49 @@
+{
+  "facebook/ActionMeshV2": {
+    "revision": "d0f256c0a93793548ccaf161bd32991d4a3b49fc",
+    "files": {
+      "LICENSE.txt": [11471, "dc428316f54e948cb01d5d0ef79efed16be769b76f69119c1b631daeac7a2126"],
+      "config.json": [58, "ae58a096e2dbac9bb7eedcd933a7b214dc49e4c1a0388fed52529923c788520c"],
+      "mesh/coupler/config.json": [44, "e326904d2bfcba258bc577ac8541503c95cf78912232e411c6f537322f07c77e"],
+      "mesh/coupler/model.safetensors": [2017763544, "b7b14eccb772613e21b7fc1457b417b5d0941d62a16600f827b00b4d792a25cb"],
+      "mesh/decoupler/config.json": [44, "e326904d2bfcba258bc577ac8541503c95cf78912232e411c6f537322f07c77e"],
+      "mesh/decoupler/model.safetensors": [2017763544, "b60ead81f5a0acb18cc0fe50e96d26fafd263fa039eca965bc1fed0f4431d414"],
+      "motion_diffusion_model/config.json": [194, "12cfa50604d763702a6d79bfe91fcc08b7f0aa84438b5d70a57c39b816a668b7"],
+      "motion_diffusion_model/model.safetensors": [6486814196, "7320dc0d22ead951fffacf251db242cb2ab83f44f9e8b94554cd3d95ad7c6d95"]
+    }
+  },
+  "facebook/dinov2-large": {
+    "revision": "47b73eefe95e8d44ec3623f8890bd894b6ea2d6c",
+    "files": {
+      "config.json": [549, "12df51c069a2dc1305e34ba71ef58bc2407ea553b75f4722a1715c1bce3bbed0"],
+      "model.safetensors": [1217522888, "399fba97a95f22c36834418bc69373364a99af3a1153da1c0fb31db567c92e23"],
+      "preprocessor_config.json": [436, "14e780d86fa1861f8751f868d7f45425b5feb55c38ca26f152ca5097ab30f828"]
+    }
+  },
+  "VAST-AI/TripoSG": {
+    "revision": "2c1c516d22d58db486a058d98d31bb6177344e06",
+    "files": {
+      "feature_extractor_dinov2/preprocessor_config.json": [436, "14e780d86fa1861f8751f868d7f45425b5feb55c38ca26f152ca5097ab30f828"],
+      "image_encoder_dinov2/config.json": [1104, "8ed81b0d5ffd2c8b2cecd7dc1326d3eefa409bc9d525537b6b2a3c70a992fd02"],
+      "image_encoder_dinov2/model.safetensors": [1217522888, "399fba97a95f22c36834418bc69373364a99af3a1153da1c0fb31db567c92e23"],
+      "model_index.json": [525, "750af638d10fc67a5f43d19ef0a0d1d3d446174e24b73bddd0a49226016c80c2"],
+      "scheduler/scheduler_config.json": [158, "ea7c9b4d502dcaba97cd85291cfd7dbd3c6c82cbc4c775af5c6d9224864279c9"],
+      "transformer/config.json": [191, "54ad779e68f9bc7303122cdf291f6db48dec7c67e41d28c05ac359daf914128a"],
+      "transformer/diffusion_pytorch_model.safetensors": [5758280104, "9192b5923f7b605b394192809aa2ceb73bf0f4009674d8e3b999b45bb97d4bf2"],
+      "vae/config.json": [335, "2fb6ba9b364d42c9681879dca0f7edcb978f2db974a1ca4b15d28f9b15a5baed"],
+      "vae/diffusion_pytorch_model.safetensors": [970685468, "a2e667c24927a5a35e5f19fcb4c75890e9399aa966b6db8131d7df733a750c8b"]
+    }
+  },
+  "briaai/RMBG-1.4": {
+    "revision": "da1d078376e6691105a5530a374a010627fc60b5",
+    "files": {
+      "MyConfig.py": [326, "6ed4bf30d736b4fac18ca044e719a8cfc76bee7e71f022aa6f9e8853aa580d0b"],
+      "MyPipe.py": [2887, "ab93d1432f145082f631c58291a1b977785d1e2ae7f80fc5d76126c4113d1594"],
+      "briarmbg.py": [13101, "1dbefbca5c1a3ec1afde2a2164b05274e7f62c861fa62e62a84525ff603a955d"],
+      "config.json": [548, "d774e7d35151efb2479a83f132a57048334adf722e6e354309e30c56e3b35fbe"],
+      "model.safetensors": [176381984, "46ef7fe46f2ae284d8f1aaa24bfa5fca5ef25a34e2c7caa890a0029eb100e87f"],
+      "preprocessor_config.json": [345, "6f9c2cfdb87edd9b83c1314629657d5b320a6a89f8481c872a36253132e33afa"],
+      "utilities.py": [980, "c9e358b02d6687a752e45cb71730e3a6b8a251a50c66e8cc17ba25e3d7b0603f"]
+    }
+  }
+}

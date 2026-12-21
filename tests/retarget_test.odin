@@ -581,16 +581,13 @@ each_shipped_preset_rig_maps_every_core_role :: proc(t: ^testing.T) {
 
 	presets := usecases.retarget_presets(adapters.os_services())
 	template := humanoid_template()
-	for name in ([]string{"sbox_citizen", "sbox_human", "valvebiped", "ue_mannequin", "mixamo", "sfm_waist", "sfm_bip"}) {
-		preset: ^domain.Preset
-		for &p in presets {
-			if p.name == name {
-				preset = &p
-			}
-		}
-		if !testing.expectf(t, preset != nil, "no shipped preset %s", name) {
+	shipped := 0
+	for &item in presets {
+		if item.user {
 			continue
 		}
+		shipped += 1
+		name, preset := item.name, &item
 		// The rig a preset describes: each role's first name, behind the preset's first prefix.
 		name_of :: proc(role: domain.Role, data: rawptr) -> string {
 			p := (^domain.Preset)(data)
@@ -613,6 +610,7 @@ each_shipped_preset_rig_maps_every_core_role :: proc(t: ^testing.T) {
 			testing.expectf(t, bone >= 0 && template[bone].role == role, "%s: %v went to %d", name, role, bone)
 		}
 	}
+	testing.expectf(t, shipped >= 27, "Only %d bundled mappings were available", shipped)
 }
 
 // A prefix with its wildcards filled in: digits for #, letters for *.

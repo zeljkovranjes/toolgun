@@ -136,7 +136,7 @@ measure_quality :: proc(skeleton: Skeleton, profile: Body_Profile, hips: int, cl
 					continue
 				}
 				toe := l.contact_bone
-				bone := len(leg.ball) > 0 ? toe : skeleton.bones[toe].parent
+				bone := len(leg.ball) > 0 || terminal_foot(model_rest, profile, l) ? toe : skeleton.bones[toe].parent
 				if bone < 0 {
 					continue
 				}

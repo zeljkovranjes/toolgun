@@ -45,6 +45,19 @@ Skeleton :: struct {
 	unit_stated: bool,
 }
 
+// Dense deformation anchors (e.g. ActionMeshV2) are a point cloud, not
+// articulated limbs. FBX may wrap their common parent in an Armature.
+deformation_cloud :: proc(skeleton: Skeleton) -> bool {
+	bones := skeleton.bones
+	if len(bones) < 64 {return false}
+	parent := bones[len(bones)-1].parent
+	if parent < 0 || parent > 1 {return false}
+	for bone in bones[parent+1:] {
+		if bone.parent != parent {return false}
+	}
+	return true
+}
+
 // An image decoded to RGBA8, rows top-down.
 Image :: struct {
 	name:   string,

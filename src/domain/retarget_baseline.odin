@@ -413,7 +413,7 @@ plan_baseline :: proc(job: Retarget_Job, report: ^Baseline_Report, allocator := 
 		s_chain = spine_chain(job.source, sm)
 		t_chain = spine_chain(job.target, tm)
 		if len(s_chain) > 0 && len(t_chain) > 0 && hips_s >= 0 && hips_t >= 0 {
-			append(&pairs, Chain_Pair{hips_s, s_chain, t_chain, chain_end(sm), chain_end(tm)})
+			append(&pairs, Chain_Pair{hips_s, s_chain, t_chain, chain_end(sm), chain_end(tm), false})
 		} else {
 			s_chain, t_chain = nil, nil
 		}
@@ -421,23 +421,26 @@ plan_baseline :: proc(job: Retarget_Job, report: ^Baseline_Report, allocator := 
 		hips_s, hips_t = trunk_root(job.source_profile, hips_s), trunk_root(job.target_profile, hips_t)
 		trunk_s, trunk_t := trunk_bones(job.source_profile, hips_s), trunk_bones(job.target_profile, hips_t)
 		if hips_s >= 0 && hips_t >= 0 && len(trunk_s) > 0 && len(trunk_t) > 0 {
-			append(&pairs, Chain_Pair{hips_s, trunk_s, trunk_t, -1, -1})
+			append(&pairs, Chain_Pair{hips_s, trunk_s, trunk_t, -1, -1, false})
 		}
-		used := make([]bool, len(job.source_profile.limbs), context.temp_allocator)
-		for limb in job.target_profile.limbs {
-			for from, k in job.source_profile.limbs {
-				if used[k] || from.slot != limb.slot || from.role != limb.role || len(from.chain.bones) == 0 || len(limb.chain.bones) == 0 {
-					continue
-				}
-				anchor := job.source.bones[from.chain.bones[0]].parent
-				if anchor < 0 {
-					continue
-				}
-				used[k] = true
-				append(&pairs, Chain_Pair{anchor, from.chain.bones, limb.chain.bones, -1, -1})
-				report.limb_chains += 1
-				break
+	}
+	if !humanoids || job.target_profile.creature == .Winged_Humanoid && job.source_profile.creature == .Winged_Humanoid {
+		matches, _ := pair_limbs(job.source_profile, job.target_profile)
+		for limb, i in job.target_profile.limbs {
+			// A humanoid's arms and legs already transfer via the role map.
+			if matches[i] < 0 || (humanoids && limb.role != .Wing && limb.role != .Tail) {
+				continue
 			}
+			from := job.source_profile.limbs[matches[i]]
+			if len(from.chain.bones) == 0 || len(limb.chain.bones) == 0 {
+				continue
+			}
+			anchor := job.source.bones[from.chain.bones[0]].parent
+			if anchor < 0 {
+				continue
+			}
+			append(&pairs, Chain_Pair{anchor, from.chain.bones, limb.chain.bones, -1, -1, limb.role == .Leg})
+			report.limb_chains += 1
 		}
 	}
 
@@ -506,9 +509,21 @@ plan_baseline :: proc(job: Retarget_Job, report: ^Baseline_Report, allocator := 
 		for k in 0 ..< count {
 			plan.s_ref_inv[at + k] = conj(source_ref[plan.s_bones[at + k]])
 		}
-		chain_ends(source_rest, pair.source, pair.source_end, plan.s_at[at + 1:][:count - 1])
+		source_ends := plan.s_at[at + 1:][:count - 1]
 		ends := make([]f32, len(pair.target), context.temp_allocator)
-		chain_ends(target_rest, pair.target, pair.target_end, ends)
+		if pair.leg && len(pair.source) >= 2 && len(pair.target) >= 2 {
+			// A paw rotates independently of its shin. Never interpolate
+			// that last rotation into the knee, even if a hock is missing.
+			leg_ends(source_rest, pair.source, source_ends)
+			if len(pair.source) == len(pair.target) {
+				copy(ends, source_ends)
+			} else {
+				leg_ends(target_rest, pair.target, ends)
+			}
+		} else {
+			chain_ends(source_rest, pair.source, pair.source_end, source_ends)
+			chain_ends(target_rest, pair.target, pair.target_end, ends)
+		}
 		for b, k in pair.target {
 			if plan.rule[b] != .Rest {
 				continue
@@ -580,6 +595,33 @@ plan_baseline :: proc(job: Retarget_Job, report: ^Baseline_Report, allocator := 
 	}
 	plan.twists = twists[:]
 
+	// Profiles handle the main limb chains. Remaining appendages can still
+	// match across DCC spelling conventions, but only when both rigs have
+	// one unambiguous instance of the same semantic joint. An exact name
+	// always wins. Never infer an IK target, twist or an opposite-side bone.
+	aliases: map[string]int
+	keys: []string
+	if options.carry_by_name && job.source_profile.creature != .None && job.source_profile.creature == job.target_profile.creature {
+		aliases = make(map[string]int, ns, context.temp_allocator)
+		for bone, i in source_skeleton.bones {
+			if key := creature_bone_key(bone.name); key != "" {
+				aliases[key] = key in aliases ? -1 : i
+			}
+		}
+		keys = make([]string, nt, context.temp_allocator)
+		taken := make(map[string]bool, nt, context.temp_allocator)
+		for bone, i in target_skeleton.bones {
+			key := creature_bone_key(bone.name)
+			if key == "" {
+				continue
+			}
+			if taken[key] {
+				delete_key(&aliases, key)
+			}
+			taken[key], keys[i] = true, key
+		}
+	}
+
 	for bone, t in target_skeleton.bones {
 		if plan.rule[t] != .Rest {
 			continue
@@ -589,7 +631,13 @@ plan_baseline :: proc(job: Retarget_Job, report: ^Baseline_Report, allocator := 
 			continue
 		}
 		if options.carry_by_name {
-			if s := model.find_bone(job.source, bone.name); s >= 0 {
+			s := model.find_bone(job.source, bone.name)
+			if s < 0 && keys != nil {
+				if candidate, unique := aliases[keys[t]]; unique {
+					s = candidate
+				}
+			}
+			if s >= 0 {
 				plan.rule[t] = .Name
 				plan.from[t] = s
 				plan.post[t] = bone.rest.rotation * conj(source_skeleton.bones[s].rest.rotation)
@@ -681,6 +729,17 @@ Chain_Pair :: struct {
 	target:     []int,
 	source_end: int,
 	target_end: int,
+	leg:        bool,
+}
+
+@(private = "file")
+leg_ends :: proc(world: []Transform, chain: []int, ends: []f32) {
+	tip := len(chain) - 1
+	chain_ends(world, chain[:tip], chain[tip], ends[:tip])
+	for &x in ends[:tip] {
+		x *= .5
+	}
+	ends[tip] = 1
 }
 
 // The trunk's root bone (a body's hips), else the mapping's hips.

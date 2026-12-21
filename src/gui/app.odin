@@ -374,6 +374,13 @@ Dialog :: enum {
 	Mocap_Target,
 	Mocap_Folder,
 	Mocap_Models,
+	Actionmesh_Input,
+	Actionmesh_Asset,
+	Actionmesh_Output,
+	Actionmesh_Models,
+	Actionmesh_Repo,
+	Actionmesh_Python,
+	Actionmesh_Blender,
 	// The Arm Retargeter: source files (several at once), a custom target
 	// model or FBX of hands, a model to add to, the project, a weapon model.
 	Arm_Sources,
@@ -469,6 +476,9 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 	}
 	@(static) model := [1]sdl.DialogFileFilter{{name = "s&box model", pattern = "vmdl"}}
 	@(static) recording := [1]sdl.DialogFileFilter{{name = "Motion capture (MP4, MOV, HMOTION)", pattern = "mp4;mov;hmotion"}}
+	@(static) actionmesh_input := [2]sdl.DialogFileFilter{{name = "Video or animated GLB (MP4, MOV, MKV, WEBM, AVI, GIF, GLB)", pattern = "mp4;mov;mkv;avi;webm;gif;m4v;glb"}, {name = "All files", pattern = "*"}}
+	@(static) actionmesh_asset := [2]sdl.DialogFileFilter{{name = "Mesh (GLB, OBJ)", pattern = "glb;obj"}, {name = "All files", pattern = "*"}}
+	@(static) executable := [1]sdl.DialogFileFilter{{name = "All files", pattern = "*"}}
 	@(static) character := [2]sdl.DialogFileFilter {
 		{name = "Characters (FBX, OBJ, glTF, GLB)", pattern = "fbx;obj;gltf;glb"},
 		{name = "All files", pattern = "*"},
@@ -535,6 +545,12 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		filters = graph[:]
 	case .Mocap_Input:
 		filters = recording[:]
+	case .Actionmesh_Input:
+		filters = actionmesh_input[:]
+	case .Actionmesh_Asset:
+		filters = actionmesh_asset[:]
+	case .Actionmesh_Python, .Actionmesh_Blender:
+		filters = executable[:]
 	case .Retarget_Toyxyz_Import:
 		filters = toyxyz_mapping_filter[:]
 	case .Rigger_File:
@@ -639,6 +655,8 @@ dialog_deliver :: proc(w: ^Ui, answer: ^Dialog_Request) {
 		smartport_dialog_answer(answer.purpose, path)
 	case .Mocap_Input, .Mocap_Target, .Mocap_Folder, .Mocap_Models:
 		mocap_dialog_answer(answer.purpose, path)
+	case .Actionmesh_Input, .Actionmesh_Asset, .Actionmesh_Output, .Actionmesh_Models, .Actionmesh_Repo, .Actionmesh_Python, .Actionmesh_Blender:
+		actionmesh_dialog_answer(answer.purpose, path)
 	case .Arm_Sources, .Arm_Target_Model, .Arm_Target_Hands, .Arm_Output, .Arm_Project, .Arm_Weapon:
 		arm_dialog_answer(answer.purpose, answer.paths)
 	case .Weapon_File, .Weapon_Project:
