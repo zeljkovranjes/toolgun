@@ -81,7 +81,7 @@ Your video stays on your computer. To add fingers to an older capture, process t
 <details>
 <summary>ActionMeshV2: video to animated mesh</summary>
 
-Open **Retargeter → ActionMeshV2**. Drop an `animated.glb` from [Meta's demo](https://huggingface.co/spaces/facebook/ActionMeshV2) to export `animation.fbx` and the matching `mesh.fbx` locally. No Blender, Python or GPU required. Choose **Static mesh** for geometry without bones.
+Open **Retargeter → ActionMeshV2**. Drop an `animated.glb` from [Meta's demo](https://huggingface.co/spaces/facebook/ActionMeshV2) to export FBXs locally. No Blender, Python or GPU required. With a skinned GLB, the default exports are `animation.fbx` and the matching `mesh.fbx`. Choose **Static mesh** for geometry without bones.
 
 To generate from video, supply at least 16 frames. Optionally add a Y-up GLB or OBJ posed like the first frame.
 
@@ -89,7 +89,16 @@ To generate from video, supply at least 16 frames. Optionally add a Y-up GLB or 
 - **GPU:** NVIDIA CUDA or experimental AMD ROCm with a [matching PyTorch build](https://pytorch.org/get-started/locally/). Video without a supplied mesh also requires `diso` built for that GPU. On ROCm, start with a posed mesh to skip this CUDA extension.
 - **Hosted:** on any OS, including macOS, install `gradio_client` in the selected Python and enable **Upload to Meta’s Hugging Face Space**. This sends the selected video and optional mesh to Meta’s demo, subject to its quota. No local weights needed.
 
-**Skinned** approximates vertex motion with joints for the matching mesh, not a humanoid skeleton. Choose it for separate FBXs. **Morph targets** keep exact vertex motion in the GLB. Only the optional `.blend` and MP4 outputs need Blender.
+**Skinned** approximates vertex motion with joints specific to the mesh. **Morph targets** keep exact vertex motion in the GLB. Only the optional `.blend` and MP4 outputs need Blender.
+
+For either format, enable **Convert to Standard Rig** when generating or extracting. Use **Auto detect** for creatures or **Humanoid** for people (needs the s&box Citizen reference). `standard.fbx` combines the mesh and animation on named bones. The separate FBXs use the same fit. Check the average and worst-frame errors, then **Preview in Retargeter**. For exact surface motion, keep the original GLB.
+
+```sh
+toolgun actionmesh animated.glb --to fitted --standard-rig
+toolgun actionmesh gallop.mp4 --to horse --morph --anatomy quadruped --motion --mesh
+```
+
+`--anatomy` enables `--standard-rig`. Add `--motion` or `--mesh` for separate `animation.fbx` or `mesh.fbx`. Omit `--glb-only` when exporting FBXs.
 
 [Meta's license](https://huggingface.co/facebook/ActionMeshV2/blob/main/LICENSE.txt) limits the model and generated outputs to noncommercial research.
 

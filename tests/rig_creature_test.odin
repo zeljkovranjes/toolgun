@@ -10,7 +10,7 @@ import "../src/presenters"
 
 // Separate shells, no armature, skin, object-name hints or coincident seams
 // between the legs and trunk. A far-side hoof must not follow a bent knee.
-@(private = "file")
+@(private)
 hoofed_character :: proc() -> ^domain.Rig_Character {
 	verts := make([dynamic][3]f32)
 	indices := make([dynamic]i32)

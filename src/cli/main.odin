@@ -42,9 +42,14 @@ Usage:
                           [--repo ACTIONMESHV2_DIR | --hosted] [--python FILE] [--models DIR]
                           [--start N] [--stride N] [--limit N] [--seed N] [--fps N]
                           [--low-vram] [--save-frames] [--morph] [--glb-only]
-                          [--motion] [--mesh] [--static-mesh] [--blend] [--render]
+                          [--standard-rig] [--anatomy NAME] [--motion] [--mesh] [--static-mesh]
+                          [--blend] [--render]
                           [--blender FILE] [--azimuth N] [--elevation N] [--size N] [--samples N]
     Skinned by default: native animation.fbx + mesh.fbx. Only --blend and --render need Blender.
+    --standard-rig fits named bones to skinned or morph motion and writes mesh + motion in standard.fbx.
+    Add --motion or --mesh for separate fitted FBXs. Cannot combine with --glb-only.
+    --anatomy implies --standard-rig: auto (default), humanoid, quadruped, winged-humanoid, bird,
+    dragon, spider, insect, snake or generic.
     --hosted uploads video and optional mesh to facebook/ActionMeshV2 (pip install gradio_client).
     Model and generated outputs: noncommercial research only.
   toolgun mocap install [--models DIR]   Verify or download body and finger models (8.25 GB)

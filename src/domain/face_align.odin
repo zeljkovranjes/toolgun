@@ -48,6 +48,27 @@ face_fit_rotation :: proc(xs, ys: [][3]f32, weights: []f32 = nil) -> (rotation: 
 		}
 		spread += w * linalg.dot(a, a)
 	}
+	r := rotation_from_covariance(m)
+	// The scale that best fits once turned.
+	fit: f64 = 0
+	for xp, i in xs {
+		wt := weights == nil ? 1 : f64(weights[i])
+		a := r * (linalg.to_f64(xp) - mx)
+		b := linalg.to_f64(ys[i]) - my
+		fit += wt * linalg.dot(a, b)
+	}
+	scale = spread > 0 ? f32(fit / spread) : 1
+	for rr in 0 ..< 3 {
+		for c in 0 ..< 3 {
+			rotation[rr, c] = f32(r[rr, c])
+		}
+	}
+	return rotation, scale, linalg.to_f32(mx), linalg.to_f32(my)
+}
+
+// Horn's proper rotation for sum(weight * source * transpose(target)).
+@(private)
+rotation_from_covariance :: proc(m: matrix[3, 3]f64) -> matrix[3, 3]f64 {
 	n := matrix[4, 4]f64{
 		m[0, 0] + m[1, 1] + m[2, 2], m[1, 2] - m[2, 1], m[2, 0] - m[0, 2], m[0, 1] - m[1, 0],
 		m[1, 2] - m[2, 1], m[0, 0] - m[1, 1] - m[2, 2], m[0, 1] + m[1, 0], m[2, 0] + m[0, 2],
@@ -64,26 +85,11 @@ face_fit_rotation :: proc(xs, ys: [][3]f32, weights: []f32 = nil) -> (rotation: 
 	q := [4]f64{vectors[0, best], vectors[1, best], vectors[2, best], vectors[3, best]}
 	q = linalg.normalize0(q)
 	w, x, y, z := q[0], q[1], q[2], q[3]
-	r := matrix[3, 3]f64{
+	return matrix[3, 3]f64{
 		w * w + x * x - y * y - z * z, 2 * (x * y - w * z), 2 * (x * z + w * y),
 		2 * (x * y + w * z), w * w - x * x + y * y - z * z, 2 * (y * z - w * x),
 		2 * (x * z - w * y), 2 * (y * z + w * x), w * w - x * x - y * y + z * z,
 	}
-	// The scale that best fits once turned.
-	fit: f64 = 0
-	for xp, i in xs {
-		wt := weights == nil ? 1 : f64(weights[i])
-		a := r * (linalg.to_f64(xp) - mx)
-		b := linalg.to_f64(ys[i]) - my
-		fit += wt * linalg.dot(a, b)
-	}
-	scale = spread > 0 ? f32(fit / spread) : 1
-	for rr in 0 ..< 3 {
-		for c in 0 ..< 3 {
-			rotation[rr, c] = f32(r[rr, c])
-		}
-	}
-	return rotation, scale, linalg.to_f32(mx), linalg.to_f32(my)
 }
 
 // The similarity carrying xs onto ys.

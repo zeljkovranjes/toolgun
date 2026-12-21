@@ -282,6 +282,30 @@ side_of :: proc(rig: Rig, bone: int) -> Side {
 	return a > 0 ? .Left : .Right
 }
 
+// In a running pose the left and right legs may be a stride apart along
+// the spine. Their attachment points on the trunk still define forward.
+@(private)
+leg_pair_axis :: proc(rig: ^Rig) -> (lateral: [3]f32, center: f32) {
+	front,back := -1,-1
+	for list,parent in rig.children {
+		if len(list) < 2 {continue}
+		sides: [Creature_Tier]bit_set[Side]
+		for child in list {
+			if rig.names[child].helper || rig.count[child] < 2 {continue}
+			name := creature_read_name(rig.skeleton.bones[child].name)
+			if name.part == .Leg && name.side != .None {sides[name.tier] += {name.side}}
+		}
+		if .Left in sides[.Front] && .Right in sides[.Front] {front = parent}
+		if .Left in sides[.Back] && .Right in sides[.Back] {back = parent}
+	}
+	if front < 0 || back < 0 || front == back {return}
+	d := linalg.cross(rig.up,rig.position[front]-rig.position[back])
+	if linalg.length(d) < .2*rig.height {return}
+	lateral = linalg.normalize(d)
+	center = linalg.dot(rig.position[back],lateral)
+	return
+}
+
 // The rig's left, forward and middle line: across the body is the direction
 // between the largest mirrored pair of limbs; which way is left comes from
 // names, else from the toes pointing forward, else from the file's convention.
@@ -375,6 +399,11 @@ find_frame :: proc(rig: ^Rig, known_left: [3]f32 = {}) {
 		}
 	}
 	rig.center = mid_weight > 0 ? mid_sum / mid_weight : (len(rig.position) > 0 ? linalg.dot(rig.position[0], rig.lateral) : 0)
+	if known == {} && len(pairs) >= 2 {
+		if axis, center := leg_pair_axis(rig); axis != {} {
+			rig.lateral, rig.center = axis, center
+		}
+	}
 
 	// Which way along it is left: the known side, else names first.
 	is_known := linalg.length(known) > 1e-6

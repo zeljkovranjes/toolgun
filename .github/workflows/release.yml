@@ -131,7 +131,7 @@ jobs:
           flags=()
           if [ "$RUNNER_OS" = Windows ]; then flags+=(-linker:msvc); fi
           odin test tests -out:build/actionmesh-tests -vet -strict-style "${flags[@]}" \
-            -define:ODIN_TEST_NAMES=tests.actionmesh_split_preserves_deformation,tests.actionmesh_preflight_protects_existing_files,tests.deformation_anchors_are_not_character_limbs,tests.rig_fbx_reads_back_bones_weights_and_mesh,tests.creature_profiles_classify_all_eight_kinds_and_preserve_slots,tests.creature_joint_edits_survive_rebinding_and_rescaled_templates,tests.a_quadruped_walk_pins_four_feet
+            -define:ODIN_TEST_NAMES=tests.actionmesh_split_preserves_deformation,tests.actionmesh_preflight_protects_existing_files,tests.deformation_anchors_are_not_character_limbs,tests.rig_fbx_reads_back_bones_weights_and_mesh,tests.creature_profiles_classify_all_eight_kinds_and_preserve_slots,tests.creature_joint_edits_survive_rebinding_and_rescaled_templates,tests.a_quadruped_walk_pins_four_feet,tests.actionmesh_fit_preserves_articulated_motion,tests.actionmesh_calibrates_weights_across_poses,tests.actionmesh_combined_fbx_moves_bound_vertex,tests.actionmesh_combined_fbx_rejects_mismatched_bind,tests.actionmesh_surface_morph_order_and_bind,tests.actionmesh_surface_rejects_blended_or_missing_targets,tests.actionmesh_surface_skin_palette_and_asset_space,tests.actionmesh_morph_to_named_quadruped,tests.actionmesh_touching_branches_separate_in_motion
 
       # Exercise HTTPS and repair on each OS without making every release
       # depend on Hugging Face availability or downloading 20 GB per runner.

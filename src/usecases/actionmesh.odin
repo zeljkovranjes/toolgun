@@ -21,12 +21,14 @@ Actionmesh_Request :: struct {
 	fps: f32,
 	hosted, low_vram, save_frames, morph: bool,
 	motion, mesh, static_mesh, blend, render: bool,
+	standard: bool,
+	anatomy: domain.Creature_Kind,
 	azimuth, elevation: f32,
 	size, samples: int,
 }
 
 actionmesh_defaults :: proc(s: Services) -> (r: Actionmesh_Request) {
-	r = {stride = 1, seed = 42, motion = true, mesh = true, elevation = 10, size = 512, samples = 32}
+	r = {stride = 1, seed = 42, motion = true, mesh = true, anatomy = .Auto, elevation = 10, size = 512, samples = 32}
 	temp := context.temp_allocator
 	r.repo, _ = s.env.get("ACTIONMESHV2_DIR", temp)
 	r.models = join({s.env.config_directory(temp), "actionmesh", "models"}, temp)
@@ -79,6 +81,9 @@ actionmesh_problem :: proc(r: Actionmesh_Request) -> string {
 		}
 		return ""
 	}
+	if r.standard && r.anatomy == .Existing {
+		return "Choose an anatomical profile to replace the deformation joints."
+	}
 	if r.input == "" || r.output == "" {
 		return "Choose a video, a frame folder or an animated GLB, and an output folder."
 	}
@@ -86,7 +91,7 @@ actionmesh_problem :: proc(r: Actionmesh_Request) -> string {
 		if r.asset != "" || r.hosted || r.save_frames || r.morph || r.start != 0 || r.stride != 1 || r.limit != 0 || r.fps != 0 || r.low_vram {
 			return "For an existing GLB, use export options only. Select a video to generate new motion."
 		}
-		if !r.motion && !r.mesh && !r.static_mesh && !r.blend && !r.render {
+		if !r.standard && !r.motion && !r.mesh && !r.static_mesh && !r.blend && !r.render {
 			return "Choose at least one output for this animated GLB."
 		}
 	} else {
@@ -99,7 +104,7 @@ actionmesh_problem :: proc(r: Actionmesh_Request) -> string {
 		if !(r.fps >= 0 && r.fps <= 32767) {
 			return "Choose a playback rate in 0–32767 FPS (0 uses the video rate)."
 		}
-		if r.morph && (r.motion || r.mesh) {
+		if r.morph && !r.standard && (r.motion || r.mesh) {
 			return "Morph targets have no skeleton. Choose skinned GLB for animation or rigged mesh FBX."
 		}
 		if r.hosted && (r.start != 0 || r.fps != 0 || r.save_frames || r.low_vram || r.limit > 301 || r.stride > 4) {
@@ -236,19 +241,34 @@ actionmesh_generate :: proc(s: Services, r: Actionmesh_Request, stage: string, l
 	return actionmesh_process(s, args[:], r.repo, "Local ActionMeshV2 generation", log, progress, allocator)
 }
 
-// Native export uses the source weights and joint motion, never the
-// humanoid mapper. Scope the GLB and intermediate FBX data to this phase.
+// Keep native deformation export lossless unless an anatomical fit is requested.
 @(private = "file")
-actionmesh_fbx :: proc(s: Services, r: Actionmesh_Request, glb, stage: string, progress: ^Progress, allocator: runtime.Allocator) -> string {
+actionmesh_fbx :: proc(s: Services, r: Actionmesh_Request, glb, stage: string, log: Line_Handler, progress: ^Progress, allocator: runtime.Allocator) -> string {
 	arena: runtime.Arena
 	defer runtime.arena_destroy(&arena)
 	context.allocator = runtime.arena_allocator(&arena)
 	context.temp_allocator = context.allocator
 	data, ok := s.files.read_file(glb, context.allocator)
 	if !ok {return "Cannot read the generated GLB."}
-	if r.motion {
-		clip, skeleton, err := gltf.read_dense_clip(data)
+	character: domain.Rig_Character
+	rig: domain.Rig_Generated
+	skeleton: domain.Skeleton
+	clip: domain.Clip
+	err: string
+	if r.standard {
+		character, rig, skeleton, clip, err = actionmesh_standard(s, r.anatomy, data, glb, log, progress)
 		if err != "" {return strings.clone(err, allocator)}
+		fbx, issue := domain.rig_animated_fbx(&character, &rig, skeleton, clip)
+		if issue != "" {return strings.clone(issue, allocator)}
+		if !s.files.write_file(join({stage, "standard.fbx"}), fbx) {
+			return "Cannot write standard.fbx."
+		}
+	}
+	if r.motion {
+		if !r.standard {
+			clip, skeleton, err = gltf.read_dense_clip(data)
+			if err != "" {return strings.clone(err, allocator)}
+		}
 		fbx, issue := domain.actionmesh_animation_fbx(skeleton, clip)
 		if issue != "" {return strings.clone(issue, allocator)}
 		if !s.files.write_file(join({stage, "animation.fbx"}), fbx) {
@@ -256,8 +276,10 @@ actionmesh_fbx :: proc(s: Services, r: Actionmesh_Request, glb, stage: string, p
 		}
 	}
 	if (r.mesh || r.static_mesh) && !progress_cancelled(progress) {
-		character, rig, err := actionmesh_mesh(data, glb, r.mesh)
-		if err != "" {return strings.clone(err, allocator)}
+		if !r.standard {
+			character, rig, err = actionmesh_mesh(data, glb, r.mesh)
+			if err != "" {return strings.clone(err, allocator)}
+		}
 		for skinned in ([]bool{true, false}) {
 			if !(skinned ? r.mesh : r.static_mesh) {continue}
 			name := skinned ? "mesh.fbx" : "static.fbx"
@@ -336,6 +358,7 @@ actionmesh_run :: proc(s: Services, request: Actionmesh_Request, log: Line_Handl
 		if r.save_frames {append(&outputs, "frames")}
 	}
 	generated := len(outputs)
+	if r.standard {append(&outputs, "standard.fbx")}
 	if r.motion {append(&outputs, "animation.fbx")}
 	if r.mesh {append(&outputs, "mesh.fbx")}
 	if r.static_mesh {append(&outputs, "static.fbx")}
@@ -362,15 +385,15 @@ actionmesh_run :: proc(s: Services, request: Actionmesh_Request, log: Line_Handl
 		if issue := actionmesh_generate(s, r, stage, log, progress, allocator); issue != "" {return issue}
 		glb = join({stage, "animated.glb"}, temp)
 	}
-	if issue := actionmesh_glb(s, glb, true, r.motion || r.mesh); issue != "" {return issue}
+	if issue := actionmesh_glb(s, glb, true, !r.standard && (r.motion || r.mesh)); issue != "" {return issue}
 	if generate {
 		if issue := actionmesh_save(s, stage, r.output, outputs[:generated], allocator); issue != "" {return issue}
 		glb = actionmesh_result(r)
 		if log.procedure != nil {log.procedure(log.data, fmt.tprintf("Saved %s", glb))}
 	}
-	if r.motion || r.mesh || r.static_mesh {
-		if log.procedure != nil {log.procedure(log.data, "Writing native FBX exports…")}
-		if issue := actionmesh_fbx(s, r, glb, stage, progress, allocator); issue != "" {
+	if r.standard || r.motion || r.mesh || r.static_mesh {
+		if log.procedure != nil {log.procedure(log.data, r.standard ? "Binding anatomical joints and fitting the animation…" : "Writing native FBX exports…")}
+		if issue := actionmesh_fbx(s, r, glb, stage, log, progress, allocator); issue != "" {
 			if generate {return fmt.aprintf("Saved %s. FBX export failed: %s", glb, issue, allocator = allocator)}
 			return issue
 		}
