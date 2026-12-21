@@ -33,6 +33,7 @@ SWAY_STIFF_DAMPING :: 1
 // called the chain, and its colour).
 Sway_Group :: struct {
 	name:   string,
+	preset: string,
 	shapes: []Physics_Shape,
 	joints: []Physics_Joint,
 }
@@ -133,7 +134,13 @@ read_sway :: proc(text: string, allocator := context.allocator) -> (sway: Sway, 
 	out := make([]Sway_Group, len(groups))
 	for &g, i in groups {
 		own(g.r.shapes[:], g.r.joints[:])
-		out[i] = {g.name, g.r.shapes[:], g.r.joints[:]}
+		// Toolgun's preset is independent of the spring numbers (the
+		// user can tune them). Older folders carry just the title.
+		name, preset := g.name, ""
+		if at := strings.last_index(name, " [sway:"); at >= 0 && strings.has_suffix(name, "]") {
+			name, preset = name[:at], name[at + len(" [sway:"):len(name) - 1]
+		}
+		out[i] = {name, preset, g.r.shapes[:], g.r.joints[:]}
 	}
 	sway.groups = out
 	return sway, ""
@@ -304,7 +311,11 @@ sway_folder :: proc(w: ^Writer, sway: Sway, list: Physics_List, last_comma: bool
 		if (list == .Shapes ? len(g.shapes) : len(g.joints)) == 0 {
 			continue
 		}
-		open_folder(w, g.name)
+		name := g.name
+		if g.preset != "" {
+			name = strings.concatenate({name, " [sway:", g.preset, "]"}, context.temp_allocator)
+		}
+		open_folder(w, name)
 		if list == .Shapes {
 			for s in g.shapes {
 				physics_shape(w, s)

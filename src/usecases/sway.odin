@@ -1,8 +1,5 @@
-// Sway: opens a rigged model, finds the chains of bones its humanoid skeleton
-// does not account for (a tail, hair, a skirt), gives each a physics body per
-// bone held by soft welds, which is what s&box sways loose bones with, and
-// writes them into the model's VMDL as ModelDoc nodes (backed up first), or
-// into a new VMDL made of a mesh file.
+// Sway opens a rigged model, finds loose chains and writes their physics
+// bodies and soft welds to its VMDL (backed up first) or a new model.
 package usecases
 
 import "core:fmt"
@@ -12,6 +9,8 @@ import "core:time"
 
 import "../domain"
 import "../formats/vmdl"
+
+SWAY_RUNTIME_NOTE :: "For native sway in play mode, put this model on a child SkinnedModelRenderer. Set its BoneMergeTarget to the animated parent renderer. The parent must share the anchor bones but omit the loose bones; a standalone renderer will not simulate them."
 
 // A model opened for its sway: the file, its humanoid mapping and the
 // loose-bone bodies and joints its own VMDL already has.
@@ -54,7 +53,7 @@ sway_open :: proc(s: Services, path: string, engine_path: string, images := fals
 		skinned ||= len(m.joints) > 0
 	}
 	if !skinned {
-		append(&notes, fmt.aprintf("%s has no skinned mesh: every bone outside the humanoid is listed, whether it moves anything or not", filepath.base(path)))
+		append(&notes, fmt.aprintf("%s has no skinned mesh: detected chains may not move any geometry", filepath.base(path)))
 	}
 	preset: string
 	session.mapping, preset = retarget_detect(s, source.skeleton, retarget_presets(s, context.temp_allocator))
@@ -68,11 +67,13 @@ sway_open :: proc(s: Services, path: string, engine_path: string, images := fals
 	session.unit_meters = unit
 	session.node_scale = source.kind == .VMDL && source.model_scale > 0 ? source.model_scale : 1
 	if source.kind == .VMDL {
-		if data, ok := s.files.read_file(source.path, context.temp_allocator); ok {
-			read_error: string
-			if session.existing, read_error = vmdl.read_sway(string(data)); read_error != "" {
-				return {}, read_error
-			}
+		data, ok := s.files.read_file(source.path, context.temp_allocator)
+		if !ok {
+			return {}, fmt.aprintf("cannot read existing sway in %s", source.path)
+		}
+		read_error: string
+		if session.existing, read_error = vmdl.read_sway(string(data)); read_error != "" {
+			return {}, read_error
 		}
 	}
 	// Every other shape's bone has a body a chain can hang from.
@@ -159,7 +160,7 @@ sway_edit :: proc(session: Sway_Session, chains: ^[dynamic]domain.Sway_Chain, he
 			if at < 0 {
 				chain, ok := domain.sway_chain_from(skeleton, chains[:], bone, allocator)
 				if !ok {
-					return fmt.aprintf("%s cannot be made a chain", e.bone, allocator = allocator)
+					return fmt.aprintf("%s cannot start a chain: choose a non-control bone with a parent to hang from", e.bone, allocator = allocator)
 				}
 				append(chains, chain)
 				at = len(chains) - 1
@@ -224,6 +225,9 @@ sway_write :: proc(s: Services, session: Sway_Session, chains: []domain.Sway_Cha
 	nodes := domain.sway_modeldoc(chains, source.skeleton, height, session.node_scale, session.bodies)
 	files := make([dynamic]Output_File)
 	notes := make([dynamic]string)
+	if result.bones > 0 {
+		append(&notes, SWAY_RUNTIME_NOTE)
+	}
 
 	if source.kind != .VMDL {
 		if request.to == "" {

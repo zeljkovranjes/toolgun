@@ -52,6 +52,10 @@ Usage:
   toolgun retarget mapping-import FILE.json SOURCE TARGET --save NAME [--engine DIR]
   toolgun retarget export FILE --to NEW.vmdl [--clips A,B] [--trim [CLIP:]A-B,...]
                           [--cut [CLIP:]A-B,...] [--additive first|rest|CLIP:FRAME]
+                          [--preset citizen|npc-basic|pet-locomotion|FILE.json] [--slot NAME=CLIP]
+                          [--attach NAME:BONE] [--bodygroup GROUP=MESH,MESH,...]
+                          [--material SLOT=PATH.vmat] [--material-group NAME=FROM:TO,...]
+                          [--sway] [--fit-collision]
                           [--mirror] [--engine DIR] [--dry-run]
   toolgun retarget append VMDL --clip FILE[:CLIP] [--as NAME] [--replace NAME]
                           [--trim A-B | --cut A-B] [--no-footsteps]
@@ -165,12 +169,13 @@ Usage:
                           [--size original|4k|2k|1k|512] [--normal auto|opengl|directx|keep|flip]
                           [--engine X.Y] [--engine-dir DIR] [--aes KEY,...] [--mappings FILE.usmap]
                           [--threads N] [--dry-run] [--json] [--timing]
+  toolgun check MODEL.vmdl --contract FILE.json [--json] [--all] [--engine DIR]
   toolgun check [PATH] [--only KINDS] [--compile | --compile-all] [--fix KINDS|all]
                           [--dry-run] [--yes] [--undo] [--quarantine-shared] [--json] [--all]
                           [--fail-on error|warning|info|never] [--no-cache] [--threads N] [--engine DIR]
   toolgun publish status [--engine DIR] [--json]
   toolgun publish model MODEL.vmdl --org TEAM [--ident I] [--title T] [--thumbnail FILE]
-                          [--license CC0|CC_BY|CC_BYSA|CC_BYNCND] [--note TEXT] [--dry-run]
+                          [--license CC0|CC_BY|CC_BYSA|CC_BYNCND] [--note TEXT] [--dry-run [--offline]]
                           [--add-collision] [--add-ragdoll] [--json] [--engine DIR]
   toolgun hook [on|off] [--restart-steam]
   toolgun run -- COMMAND...
@@ -186,7 +191,15 @@ which bone plays each humanoid role, the preset used and the body profile, and w
 material and textures, found or not, and whether skinning deforms it at rest.
 retarget export makes a new s&box model of a file's mesh, materials, textures,
 skeleton and clips (all, or those --clips names); --trim keeps frames A to B of a
-clip, --cut removes them. retarget append adds one clip to a model that exists:
+clip, --cut removes them. --preset builds an AnimGraph2 graph on the original
+rig, including its skeleton, clips and GUIDs. Use --slot walk=Walking to override
+a match. --attach hat:Head places a socket; --bodygroup ears=Upright,Folded,-
+selects between named meshes (first is the default, - hides the group).
+--material Coat=materials/coat.vmat reuses a project material and its shader.
+--material-group winter=Coat:Snow changes a material by name. Repeat any of
+these five options. --sway adds loose-bone physics and --fit-collision fits
+a single convex hull for picking. --dry-run validates without writing.
+retarget append adds one clip to a model that exists:
 a taken name gets a numbered suffix, the model is backed up first and nothing in it
 changes unless --replace names the clip to swap. Both read the model back after.
 Append and convert mark each clip as s&box's stock clips are marked: an AE_FOOTSTEP
@@ -364,8 +377,8 @@ length), sets its mass in kg or its joint's limits in degrees (swing, twist, fle
 --compare sets the result beside the model's own ragdoll without writing.
 
 sway makes a rigged model's tail, hair, skirt and other loose parts move on their
-own in s&box. It finds the chains of bones that carry skin and play no part in the
-humanoid skeleton (found by the retargeter's mapping), and takes each for what its
+own on a bone-merged child renderer in s&box. It finds loose chains on creatures,
+props and humanoids, and takes each for what its
 name or its place says: hair from the head, a tail behind the hips, a ring of chains
 around the hips as a skirt, a short chain on the chest as a bounce. A chain that
 says nothing is listed switched off. Each bone of a swayed chain gets a physics body
@@ -374,7 +387,8 @@ weld, a spring that returns it to its pose, softer towards the chain's end and
 slower for a longer chain: what s&box's own hair is made of. The chain's first bone
 is held to the nearest bone above it that has a body (a ragdoll's), or to a small
 body of its own on the bone it hangs from. --set changes a chain by its first bone's
-name: a preset (off, tail, hair, ears, bounce, skirt), stiffness (swings a second)
+name: a preset (off, tail, hair, ears, bounce, skirt, fluff, ribbon, charm,
+whisker, antenna, wingtip, tentacle), stiffness (swings a second)
 and damping (1 settles without swinging past); a bone no chain starts with becomes a
 chain of its own. The nodes go into a "Loose bones" folder in the model's
 PhysicsShapeList and PhysicsJointList, the model backed up first and nothing else in
@@ -535,6 +549,9 @@ which every tool keeps using. The old copy stays beside the link until
 --remove-old; the move prints how to undo it. It needs no root, unlike doctor
 --fix's ntfs3 fix for a project on an ntfs-3g mount.
 
+check MODEL.vmdl --contract FILE.json validates one model against the parameters,
+attachments, materials, bounds, collision and ModelDoc rules in a JSON contract.
+
 check looks through a project's assets for what breaks or wastes: references to
 files that are not there (missing), named with other capitals (case: s&box's
 resource system ignores case, a file read from code or a style on Linux does
@@ -574,7 +591,8 @@ editor's publisher picks them), a thumbnail (--thumbnail, cut square, else the
 editor's picture of the model) and makes them the package's new version under
 TEAM.IDENT (from the file's name unless --ident). --note says what changed,
 --license sets the package's licence. --dry-run lists the files and which of them
-the live version already has, and sends nothing. --add-collision fits convex hulls
+the live version already has, and sends nothing. --dry-run --offline lists the
+local package without Steam login or a live comparison. --add-collision fits convex hulls
 to a prop without collision, --add-ragdoll fits a ragdoll to a character without
 one, each into the model's VMDL (backed up first) before the files are collected.
 `
@@ -718,14 +736,16 @@ failure :: proc(message: string) -> int {
 Arguments :: struct {
 	positional: [dynamic]string,
 	flags:      map[string]string,
+	repeated:   map[string][dynamic]string,
 }
 
 // Splits arguments, accepting the flags in allowed and at most max_positional
 // positionals. Flags take a value, as --name value or --name=value; switches
 // take none.
-parse_arguments :: proc(args: []string, allowed: []string, max_positional: int, switches: []string = nil) -> (parsed: Arguments, error: string, ok: bool) {
+parse_arguments :: proc(args: []string, allowed: []string, max_positional: int, switches: []string = nil, repeatable: []string = nil) -> (parsed: Arguments, error: string, ok: bool) {
 	parsed.positional.allocator = context.temp_allocator
 	parsed.flags.allocator = context.temp_allocator
+	parsed.repeated.allocator = context.temp_allocator
 	for i := 0; i < len(args); i += 1 {
 		arg := args[i]
 		if !strings.has_prefix(arg, "--") {
@@ -740,6 +760,11 @@ parse_arguments :: proc(args: []string, allowed: []string, max_positional: int, 
 		for a in allowed {
 			is_allowed ||= a == name
 		}
+		multiple := false
+		for a in repeatable {
+			multiple ||= a == name
+		}
+		is_allowed ||= multiple
 		if !is_switch && !is_allowed {
 			return parsed, fmt.tprintf("unknown option --%s", name), false
 		}
@@ -758,7 +783,14 @@ parse_arguments :: proc(args: []string, allowed: []string, max_positional: int, 
 				return parsed, fmt.tprintf("--%s needs a value", name), false
 			}
 		}
-		parsed.flags[name] = value
+		if multiple {
+			values := parsed.repeated[name]
+			values.allocator = context.temp_allocator
+			append(&values, value)
+			parsed.repeated[name] = values
+		} else {
+			parsed.flags[name] = value
+		}
 	}
 	if len(parsed.positional) > max_positional {
 		return parsed, fmt.tprintf("unexpected argument '%s'", parsed.positional[max_positional]), false

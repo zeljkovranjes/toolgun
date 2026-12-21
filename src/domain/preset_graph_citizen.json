@@ -1,0 +1,64 @@
+{
+  "parameters": {
+    "move_x": {"type":"float", "min":-1000, "max":1000, "default":0},
+    "move_y": {"type":"float", "min":-1000, "max":1000, "default":0},
+    "b_grounded": {"type":"bool", "default":true},
+    "b_jump": {"type":"bool", "default":false, "optional":true},
+    "b_swim": {"type":"bool", "default":false, "optional":true},
+    "b_climb": {"type":"bool", "default":false, "optional":true},
+    "b_attack": {"type":"bool", "default":false, "optional":true},
+    "b_reload": {"type":"bool", "default":false, "optional":true},
+    "aim_head_yaw": {"type":"float", "min":-180, "max":180, "default":0, "optional":true},
+    "aim_head_pitch": {"type":"float", "min":-90, "max":90, "default":0, "optional":true}
+  },
+  "slots": {
+    "idle": {"required":true, "kind":"idle", "aliases":["idle_loop", "standing", "stand"]},
+    "walk": {"kind":"walk", "aliases":["walk_n", "walking", "walk_forward"]},
+    "walk_left": {"aliases":["walk_w", "strafe_left"]},
+    "walk_right": {"aliases":["walk_e", "strafe_right"]},
+    "walk_back": {"aliases":["walk_s", "walk_backward"]},
+    "run": {"kind":"run", "aliases":["run_n", "running", "run_forward"]},
+    "run_left": {"aliases":["run_w"]},
+    "run_right": {"aliases":["run_e"]},
+    "run_back": {"aliases":["run_s", "run_backward"]},
+    "sprint": {"kind":"sprint", "aliases":["sprint_n", "sprinting"]},
+    "jump_start": {"kind":"jump", "aliases":["jump", "jump_standing", "jump_running"]},
+    "jump_air": {"aliases":["air", "jump_loop"]},
+    "fall": {"aliases":["falling", "fall_loop"]},
+    "jump_land": {"aliases":["land", "landing"]},
+    "swim": {"aliases":["swimming", "swim_idle"]},
+    "climb": {"aliases":["ladder", "climbing"]},
+    "attack": {"aliases":["fire", "punch"]},
+    "reload": {},
+    "aim_left": {"aliases":["look_left"]},
+    "aim_right": {"aliases":["look_right"]},
+    "aim_up": {"aliases":["look_up"]},
+    "aim_down": {"aliases":["look_down"]}
+  },
+  "base": {
+    "x":"move_x", "y":"move_y",
+    "points":[
+      {"slot":"idle", "x":0, "y":0},
+      {"slot":"walk", "x":64, "y":0, "measured":true},
+      {"slot":"walk_left", "x":0, "y":-64},
+      {"slot":"walk_right", "x":0, "y":64},
+      {"slot":"walk_back", "x":-64, "y":0},
+      {"slot":"run", "x":180, "y":0, "measured":true},
+      {"slot":"run_left", "x":0, "y":-180},
+      {"slot":"run_right", "x":0, "y":180},
+      {"slot":"run_back", "x":-180, "y":0},
+      {"slot":"sprint", "x":300, "y":0, "measured":true}
+    ]
+  },
+  "states": [
+    {"name":"Air", "parameter":"b_grounded", "value":false, "pulse":"b_jump", "enter":"jump_start", "pose":{"slot":"jump_air"}, "next":"fall", "exit":"jump_land"},
+    {"name":"Swim", "parameter":"b_swim", "value":true, "pose":{"slot":"swim"}},
+    {"name":"Climb", "parameter":"b_climb", "value":true, "pose":{"slot":"climb"}},
+    {"name":"Attack", "parameter":"b_attack", "value":true, "once":true, "pose":{"slot":"attack"}},
+    {"name":"Reload", "parameter":"b_reload", "value":true, "once":true, "pose":{"slot":"reload"}}
+  ],
+  "layers": [
+    {"parameter":"aim_head_yaw", "negative":"aim_right", "positive":"aim_left"},
+    {"parameter":"aim_head_pitch", "negative":"aim_up", "positive":"aim_down"}
+  ]
+}

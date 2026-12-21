@@ -1,10 +1,34 @@
 package assetcheck
 
 import "base:runtime"
+import "core:encoding/endian"
 import "core:strings"
 
 import "../../formats/kv3"
 import "../../formats/resource"
+
+// Project shaders carry their modules inside a Borealis SLGC archive, not
+// a Source 2 resource with RERL dependencies. Format 7 added the source
+// envelope so other engine versions can rebuild the compiled payload.
+slang_archive :: proc(data: []byte) -> (recognized: bool, problem: string) {
+	if len(data) < 4 || string(data[:4]) != "SLGC" {
+		return false, ""
+	}
+	if len(data) < 20 {
+		return true, "truncated Slang shader header"
+	}
+	format, _ := endian.get_u32(data[4:], .Little)
+	if format < 6 {
+		return true, "obsolete Slang shader archive"
+	}
+	if format >= 7 {
+		envelope, _ := endian.get_u32(data[12:], .Little)
+		if envelope < 4 || int(envelope) > len(data)-20 {
+			return true, "damaged Slang shader source envelope"
+		}
+	}
+	return true, ""
+}
 
 // Reads what a compiled file (.vmat_c, .vtex_c, .vmdl_c...) says of
 // itself: the files and CRCs it was made from (its RED2 block), a
@@ -12,6 +36,12 @@ import "../../formats/resource"
 // and bounds. ext is its source's extension.
 read_compiled :: proc(data: []byte, ext: string, facts: ^File_Facts, allocator: runtime.Allocator) {
 	context.allocator = context.temp_allocator
+	if ext == "shader" {
+		if recognized, problem := slang_archive(data); recognized {
+			facts.compiled_error = strings.clone(problem, allocator)
+			return
+		}
+	}
 	r, error := resource.read(data)
 	if error != "" && len(r.blocks) == 0 {
 		facts.compiled_error = strings.clone(error, allocator)

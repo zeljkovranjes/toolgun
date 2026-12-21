@@ -171,6 +171,7 @@ Plan_Walk :: struct {
 	// Sources out of date in the project, to compile.
 	stale:   [dynamic]string,
 	missing: [dynamic]string,
+	problem: string,
 }
 
 @(private)
@@ -211,7 +212,10 @@ publish_plan_model :: proc(s: Services, request: Publish_Model_Request, engine_p
 	// Compiles what is out of date, then walks again: what a model references
 	// can change when it compiles.
 	walk: Plan_Walk
-	for round := 0; ; round += 1 {
+	// Each compile may reveal another layer of dependencies, for example
+	// model -> graph -> clip -> skeleton. Stop only on lack of progress.
+	compiled := make(map[string]bool, context.temp_allocator)
+	for {
 		walk = Plan_Walk {
 			s       = s,
 			roots   = roots[:],
@@ -226,8 +230,11 @@ publish_plan_model :: proc(s: Services, request: Publish_Model_Request, engine_p
 		if len(walk.stale) == 0 {
 			break
 		}
-		if round >= 3 {
-			return plan, fmt.aprintf("%s is still out of date after compiling.", walk.stale[0])
+		for file in walk.stale {
+			if compiled[file] {
+				return plan, fmt.aprintf("%s is still out of date after compiling.", file)
+			}
+			compiled[file] = true
 		}
 		if progress_cancelled(progress) {
 			return plan, strings.clone("Cancelled.")
@@ -242,6 +249,9 @@ publish_plan_model :: proc(s: Services, request: Publish_Model_Request, engine_p
 			}
 			plan.compiled += 1
 		}
+	}
+	if walk.problem != "" {
+		return plan, walk.problem
 	}
 	for m in walk.missing {
 		append(&notes, fmt.aprintf("%s is referenced but not found; it is left out.", m))
@@ -324,7 +334,12 @@ publish_plan_model :: proc(s: Services, request: Publish_Model_Request, engine_p
 // publisher collects them: the compiled file, or the source of a resource
 // that is not compiled; core shaders never.
 @(private = "file")
-plan_add :: proc(w: ^Plan_Walk, path: string) {
+plan_add :: proc(w: ^Plan_Walk, reference: string) {
+	path := forward(reference)
+	if strings.has_prefix(path, "/") || strings.contains(path, ":") || strings.contains(path, "../") || path == ".." || strings.has_suffix(path, "/..") {
+		w.problem = fmt.aprintf("Cannot publish a reference outside the asset roots: %s", path)
+		return
+	}
 	key := strings.to_lower(path, context.temp_allocator)
 	if w.seen[key] {
 		return
@@ -349,14 +364,28 @@ plan_add :: proc(w: ^Plan_Walk, path: string) {
 	// ship compiled.
 	if source != "" && compiles && info.type != .Audio && plan_owned(w, source) && plan_stale(w, source, compiled, data, ext) {
 		append(&w.stale, source)
+		// Don't follow obsolete references from the version being replaced.
+		return
 	}
+	required := info.type == .Model || info.type == .Animgraph || info.type == .Animation || info.type == .Skeleton || info.type == .Material || info.type == .Texture || info.type == .Shader
 	switch {
 	case compiled != "":
 		append(&w.files, Publish_File{name = strings.to_lower(strings.concatenate({path, "_c"}, context.temp_allocator)), path = compiled})
-		if r, _ := resource.read(data, context.temp_allocator); len(r.blocks) > 0 {
-			for ref in r.references {
-				plan_add(w, ref)
+		if ext == "shader" {
+			if archive, problem := ac.slang_archive(data); archive {
+				if problem != "" {
+					w.problem = fmt.aprintf("Cannot publish %s: %s", path, problem)
+				}
+				return
 			}
+		}
+		r, read_error := resource.read(data, context.temp_allocator)
+		if required && len(r.blocks) == 0 {
+			w.problem = fmt.aprintf("Cannot read dependencies of %s: %s", path, read_error)
+			return
+		}
+		for ref in r.references {
+			plan_add(w, ref)
 		}
 		// A model's picture goes with it (TryAddThumbnail).
 		if ext == "vmdl" {
@@ -366,6 +395,8 @@ plan_add :: proc(w: ^Plan_Walk, path: string) {
 		}
 	case source != "" && !compiles:
 		append(&w.files, Publish_File{name = strings.to_lower(path), path = source})
+	case required:
+		w.problem = fmt.aprintf("Cannot publish: required resource %s is missing or not compiled.", path)
 	case source == "":
 		append(&w.missing, strings.clone(path))
 	}

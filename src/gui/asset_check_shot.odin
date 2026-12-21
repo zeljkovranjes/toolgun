@@ -16,7 +16,7 @@ import ac "../domain/assetcheck"
 //   --check-undo on         Undo last fix, after everything above
 @(private = "file")
 check_shot: struct {
-	project, hide, fix, apply, undo: string,
+	project, model, contract, hide, fix, apply, undo: string,
 	// 0 waiting for the check; 1 the fix asked; 2 waiting for the fix and
 	// the check after it; 3 waiting for the undo and its check; 4 waiting
 	// for thumbnails; 5 done.
@@ -28,6 +28,10 @@ asset_check_shot_flag :: proc(flag, value: string) {
 	switch flag {
 	case "--check-project":
 		check_shot.project = value
+	case "--check-model":
+		check_shot.model = value
+	case "--check-contract":
+		check_shot.contract = value
 	case "--check-hide":
 		check_shot.hide = value
 	case "--check-fix":
@@ -52,7 +56,12 @@ asset_check_shot_start :: proc() {
 			}
 		}
 	}
-	if check_shot.project != "" {
+	if check_shot.model != "" && check_shot.contract != "" {
+		asset_check_mode(true)
+		field_set(&s.model, check_shot.model)
+		field_set(&s.contract, check_shot.contract)
+		asset_check_scan()
+	} else if check_shot.project != "" {
 		field_set(&s.project, check_shot.project)
 		asset_check_scan()
 	} else if s.scanning == nil {

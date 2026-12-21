@@ -12,31 +12,35 @@ import "../usecases"
 // values and the command that writes what the window would.
 
 SWAY_PRESET_NAMES := [domain.Sway_Preset]string {
-	.Off    = "Off",
-	.Tail   = "Tail",
-	.Hair   = "Hair",
-	.Ears   = "Ears",
-	.Bounce = "Bounce",
-	.Skirt  = "Skirt",
-}
-
-// The CLI's words for the presets.
-SWAY_PRESET_WORDS := [domain.Sway_Preset]string {
-	.Off    = "off",
-	.Tail   = "tail",
-	.Hair   = "hair",
-	.Ears   = "ears",
-	.Bounce = "bounce",
-	.Skirt  = "skirt",
+	.Off      = "Off",
+	.Tail     = "Tail",
+	.Hair     = "Hair",
+	.Ears     = "Ears",
+	.Bounce   = "Bounce",
+	.Skirt    = "Skirt",
+	.Fluff    = "Fluff",
+	.Ribbon   = "Ribbon",
+	.Charm    = "Charm",
+	.Whisker  = "Whisker",
+	.Antenna  = "Antenna",
+	.Wingtip  = "Wingtip",
+	.Tentacle = "Tentacle",
 }
 
 SWAY_PRESET_HELP := [domain.Sway_Preset]string {
-	.Off    = "Stays stiff: it follows the bone it hangs from.",
-	.Tail   = "A slow, wide swing that overshoots a little.",
-	.Hair   = "A lighter, quicker sway.",
-	.Ears   = "Stiff, with a small quick wobble.",
-	.Bounce = "A short, lively bounce.",
-	.Skirt  = "Loose and slow, settling without swinging back.",
+	.Off      = "Stays stiff: it follows the bone it hangs from.",
+	.Tail     = "A slow, wide swing that overshoots a little.",
+	.Hair     = "A lighter, quicker sway.",
+	.Ears     = "Stiff, with a small quick wobble.",
+	.Bounce   = "A short, lively bounce.",
+	.Skirt    = "Loose and slow, settling without swinging back.",
+	.Fluff    = "Soft tufts spring back quickly.",
+	.Ribbon   = "Light fabric that trails a turn.",
+	.Charm    = "A dangling weight that swings past centre.",
+	.Whisker  = "A stiff bristle with very little overshoot.",
+	.Antenna  = "A flexible feeler that keeps bobbing after a turn.",
+	.Wingtip  = "A small flick at the end of a wing. Add a whole wing by name.",
+	.Tentacle = "A long, slow bend with little rebound.",
 }
 
 // What a chain does, in a word or two: its preset, "Custom" once its
@@ -72,7 +76,7 @@ sway_rows :: proc(chains: []domain.Sway_Chain, unit_meters: f32, allocator := co
 // One line on what a model sways.
 sway_summary :: proc(chains: []domain.Sway_Chain) -> string {
 	if len(chains) == 0 {
-		return "no bones outside the humanoid skeleton"
+		return "no loose chains detected"
 	}
 	swayed, bones := domain.sway_counts(chains)
 	if swayed == len(chains) {
@@ -91,11 +95,11 @@ parse_hex_color :: proc(text: string) -> (color: [3]u8, ok: bool) {
 }
 
 // --set BONE:PRESET[,KEY=VALUE...] or BONE:KEY=VALUE,...: a chain by its
-// first bone, a preset (off, tail, hair, ears, bounce, skirt), settings
+// first bone, a preset, settings
 // (stiffness in swings a second, damping as a ratio), a name and a colour
 // (#RRGGBB, or auto for its preset's).
 parse_sway_edit :: proc(text: string) -> (edit: usecases.Sway_Chain_Edit, error: string) {
-	usage :: "write BONE:PRESET[,KEY=VALUE...] (presets off, tail, hair, ears, bounce, skirt; keys stiffness, damping, name, color)"
+	usage :: "write BONE:PRESET[,KEY=VALUE...] (keys stiffness, damping, name, color)"
 	// The bone's own name may hold a colon, and so may a name given it.
 	head := text
 	if eq := strings.index_byte(text, '='); eq >= 0 {
@@ -112,13 +116,20 @@ parse_sway_edit :: proc(text: string) -> (edit: usecases.Sway_Chain_Edit, error:
 		key, eq, value := strings.partition(strings.trim_space(part), "=")
 		if eq == "" {
 			found := false
-			for word, preset in SWAY_PRESET_WORDS {
+			for word, preset in domain.SWAY_PRESET_WORDS {
 				if strings.equal_fold(word, key) {
 					edit.preset, edit.has_preset, found = preset, true, true
 				}
 			}
 			if !found {
-				return {}, fmt.tprintf("--set %s: unknown preset %s (off, tail, hair, ears, bounce or skirt)", text, key)
+				choices := strings.builder_make(context.temp_allocator)
+				for word, preset in domain.SWAY_PRESET_WORDS {
+					if preset != .Off {
+						strings.write_string(&choices, ", ")
+					}
+					strings.write_string(&choices, word)
+				}
+				return {}, fmt.tprintf("--set %s: unknown preset %s (%s)", text, key, strings.to_string(choices))
 			}
 			continue
 		}
@@ -161,15 +172,16 @@ sway_edit_text :: proc(c: domain.Sway_Chain, allocator := context.temp_allocator
 		strings.write_string(&b, "off")
 		return strings.to_string(b)
 	}
-	strings.write_string(&b, SWAY_PRESET_WORDS[c.preset != .Off ? c.preset : .Hair])
+	strings.write_string(&b, domain.SWAY_PRESET_WORDS[c.preset != .Off ? c.preset : .Hair])
 	if c.custom {
 		fmt.sbprintf(&b, ",stiffness=%g,damping=%g", c.settings.stiffness, c.settings.damping)
 	}
-	if c.label != "" {
-		fmt.sbprintf(&b, ",name=%s", c.label)
-	}
+	// Empty/auto are edits too: they clear the model's saved name or tint.
+	fmt.sbprintf(&b, ",name=%s", c.label)
 	if c.tinted {
 		fmt.sbprintf(&b, ",color=#%02X%02X%02X", c.tint.r, c.tint.g, c.tint.b)
+	} else {
+		strings.write_string(&b, ",color=auto")
 	}
 	return strings.to_string(b)
 }
@@ -217,7 +229,7 @@ sway_json :: proc(session: usecases.Sway_Session, chains: []domain.Sway_Chain, w
 		hangs_from := c.attach >= 0 ? session.source.skeleton.bones[c.attach].name : ""
 		jsondoc.set(&o, "hangs_from", hangs_from)
 		jsondoc.set(&o, "length", num(c.length))
-		jsondoc.set(&o, "preset", SWAY_PRESET_WORDS[c.preset])
+		jsondoc.set(&o, "preset", domain.SWAY_PRESET_WORDS[c.preset])
 		jsondoc.set(&o, "custom", c.custom)
 		jsondoc.set(&o, "reason", c.reason)
 		jsondoc.set(&o, "sways", c.settings.on)

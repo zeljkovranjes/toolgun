@@ -69,6 +69,8 @@ Material :: struct {
 	name:         string,
 	// Linear RGBA, 0..1; multiplies the texture.
 	base_color:   [4]f32,
+	// Constant metallic and roughness values when no map supplies them.
+	metal_rough:  Maybe([2]f32),
 	// Index in the images (a reader's Scene.textures); -1 for none.
 	texture:      int,
 	alpha:        Alpha_Mode,

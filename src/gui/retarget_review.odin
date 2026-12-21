@@ -313,6 +313,11 @@ picker_open :: proc(role, bone: int) {
 // The floating lists: the bone picker of a role, and the preset menu.
 picker_popups :: proc() {
 	s := &app.retarget
+	if s.tab == .Export && model_export_ready() && !s.model_export.closed {
+		model_export_picker(&s.model_export, &s.rigs[.Source])
+	} else {
+		s.model_export.pick = .None
+	}
 	rig := &s.rigs[s.side]
 	source := rig_source(rig)
 	if source == nil || s.tab != .Mapping {
@@ -329,7 +334,6 @@ picker_popups :: proc() {
 
 // Float to the left of the inspector. Even the last finger's picker must
 // fit on screen and stay outside the inspector's scrolling clip.
-@(private = "file")
 popup_frame :: proc(parent: clay.ElementId) -> clay.ElementDeclaration {
 	t := ui.theme
 	box := clay.GetElementData(parent).boundingBox
@@ -348,7 +352,6 @@ popup_frame :: proc(parent: clay.ElementId) -> clay.ElementDeclaration {
 }
 
 // Whether a click landed outside a popup and what opened it.
-@(private = "file")
 clicked_outside :: proc(popup, opener: clay.ElementId) -> bool {
 	return ui.released && !clay.PointerOver(popup) && !clay.PointerOver(opener)
 }
@@ -887,6 +890,9 @@ number_field :: proc(which: Number_Option, value: ^f32, low, high: f32) {
 
 export_tab :: proc() {
 	s := &app.retarget
+	if model_export_ready() && disclosure("retarget-source-model", "Model export · original bones", &s.model_export.closed) {
+		model_export_panel(&s.model_export, &s.rigs[.Source])
+	}
 	if disclosure("retarget-variants", "Clip variants", &review.variants) {
 		if row() {
 			option_label("Mirror", true)

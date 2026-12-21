@@ -652,6 +652,9 @@ read_meshes :: proc(d: ^Document, scene: ^model.Scene) {
 			alpha_cutoff = f32(number_of(m, "alphaCutoff", 0.5)),
 			double_sided = bool_of(m, "doubleSided"),
 		}
+		if pbr != nil && object_of(pbr, "metallicRoughnessTexture") == nil {
+			scene.materials[i].metal_rough = [2]f32{f32(number_of(pbr, "metallicFactor", 1)), f32(number_of(pbr, "roughnessFactor", 1))}
+		}
 	}
 	images := array_of(d.root, "images")
 	scene.textures = make([]model.Texture_Source, len(images))

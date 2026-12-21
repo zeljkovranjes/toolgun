@@ -241,7 +241,7 @@ short_path :: proc(path: string) -> string {
 // [--cut [CLIP:]A-B,...] [--engine DIR] [--dry-run]: makes a new s&box model of
 // SRC's mesh, materials, textures, skeleton and clips, then reads it back.
 retarget_export_command :: proc(s: usecases.Services, args: []string) -> int {
-	parsed, error, ok := parse_arguments(args, {"to", "clips", "trim", "cut", "engine", "additive"}, 1, {"dry-run", "mirror"})
+	parsed, error, ok := parse_arguments(args, {"to", "clips", "trim", "cut", "engine", "additive", "preset"}, 1, {"dry-run", "mirror", "sway", "fit-collision"}, {"slot", "attach", "bodygroup", "material-group", "material"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -249,7 +249,16 @@ retarget_export_command :: proc(s: usecases.Services, args: []string) -> int {
 	if len(parsed.positional) == 0 || !has_to {
 		return usage_error("retarget export needs a source FILE and --to NEW.vmdl")
 	}
-	options: usecases.Export_Options
+	options := usecases.Export_Options {
+		graph_preset    = parsed.flags["preset"],
+		graph_slots     = parsed.repeated["slot"][:],
+		attachments     = parsed.repeated["attach"][:],
+		bodygroups      = parsed.repeated["bodygroup"][:],
+		material_groups = parsed.repeated["material-group"][:],
+		material_overrides = parsed.repeated["material"][:],
+	}
+	_, options.sway = parsed.flags["sway"]
+	_, options.fit_collision = parsed.flags["fit-collision"]
 	if clips, has := parsed.flags["clips"]; has {
 		options.clips = strings.split(clips, ",", context.temp_allocator)
 	}

@@ -20,7 +20,9 @@ walker :: proc(frames: int, cycles: f32) -> (skeleton: domain.Skeleton, profile:
 	skeleton.unit_meters = 1
 	profile = {up = {0, 1, 0}, forward = {0, 0, 1}, left = {1, 0, 0}, height = 1}
 	profile.limbs = make([]domain.Limb, 1)
-	profile.limbs[0] = {role = .Leg, slot = "left", chain = {bones = {1, 2}}, contact_bone = 2, contact = domain.DEFAULT_CONTACT}
+	leg := make([]int, 2)
+	leg[0], leg[1] = 1, 2
+	profile.limbs[0] = {role = .Leg, slot = "left", chain = {bones = leg}, contact_bone = 2, contact = domain.DEFAULT_CONTACT}
 	clip = {name = "walk", fps = 30, frames = frames, bone_count = 3}
 	clip.translations = make([][3]f32, frames * 3)
 	clip.rotations = make([]quaternion128, frames * 3)
@@ -39,6 +41,41 @@ walker :: proc(frames: int, cycles: f32) -> (skeleton: domain.Skeleton, profile:
 		}
 	}
 	return
+}
+
+// The playback threshold is model-space distance per second. A planted
+// foot sweeping backwards must give the same answer as a travelling root.
+@(test)
+stride_speed_tracks_scale_on_moving_and_in_place_rigs :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	for k in ([?]f32{0.5, 1, 2}) {
+		skeleton, profile, clip := walker(31, 1)
+		profile.height *= k
+		for &b in skeleton.bones {
+			b.rest.translation *= k
+		}
+		for treadmill in ([?]bool{false, true}) {
+			for f in 0 ..< clip.frames {
+				for b in 0 ..< 3 {
+					clip.rotations[f * 3 + b] = 1
+					clip.translations[f * 3 + b] = skeleton.bones[b].rest.translation
+				}
+				travel := k * f32(f) / clip.fps
+				if treadmill {
+					clip.translations[f * 3 + 1].z = -travel
+				} else {
+					clip.translations[f * 3].z = travel
+					clip.translations[f * 3 + 1].z = travel * 0.75
+				}
+			}
+			m := domain.classify_motion(skeleton, profile, 0, clip, domain.DEFAULT_FOOT_CONTACTS)
+			testing.expectf(t, abs(m.speed - k) < 1e-4, "scale %v, in place %v: measured %v m/s", k, treadmill, m.speed)
+			testing.expect_value(t, m.kind, domain.Motion_Kind.Walk)
+		}
+	}
 }
 
 // A loop made seamless ends in the pose it starts with, and its root

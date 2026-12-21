@@ -128,12 +128,16 @@ classify_motion :: proc(skeleton: Skeleton, profile: Body_Profile, hips: int, cl
 	}
 	// In hip heights per second.
 	speed := covered / seconds / hip_height
-	// A clip that walks in place: the ground the planted feet push along.
-	contacts := detect_foot_contacts(skeleton, clip, profile, contact_options, standing, context.temp_allocator)
-	ground := contacts.ground - up * linalg.dot(contacts.ground, up)
-	if treadmill := linalg.length(ground) / hip_height; treadmill > speed {
-		speed = treadmill
-		ahead, right = -linalg.dot(ground, facings[0]), -linalg.dot(ground, linalg.cross(facings[0], up))
+	// A moving root already carries the stride. Its feet can swing faster
+	// than the body, so infer belt speed only for an in-place cycle.
+	travel := last.translation - first.translation
+	if linalg.length(travel - up * linalg.dot(travel, up)) <= CLIP_TRAVEL * profile.height {
+		contacts := detect_foot_contacts(skeleton, clip, profile, contact_options, standing, context.temp_allocator)
+		ground := contacts.ground - up * linalg.dot(contacts.ground, up)
+		if treadmill := linalg.length(ground) / hip_height; treadmill > speed {
+			speed = treadmill
+			ahead, right = -linalg.dot(ground, facings[0]), -linalg.dot(ground, linalg.cross(facings[0], up))
+		}
 	}
 	m.speed = speed * (skeleton.unit_meters > 0 ? hip_height * skeleton.unit_meters : PERSON_HIPS)
 	m.turn = heading_turn(first.rotation, last.rotation, profile)

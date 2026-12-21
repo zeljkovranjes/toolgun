@@ -141,6 +141,7 @@ Retarget_State :: struct {
 	// against the reference chosen (CLIP:FRAME typed in additive_reference).
 	variants:     usecases.Clip_Variants,
 	additive_reference: Field,
+	model_export: Model_Export,
 	files_closed: [3]bool,
 	// The previewed clip being retargeted onto the target, the last one done
 	// (which the Target view plays), and what the running one was made from.
@@ -325,6 +326,12 @@ retarget_dialog_answer :: proc(purpose: Dialog, path: string) {
 	case .Retarget_Output_Folder:
 		field_set(&s.output_folder, path)
 		s.folder_edited = true
+	case .Retarget_Graph_Preset:
+		if s.model_export.browsing && model_export_ready() {
+			s.model_export.browsing = false
+			rig := &s.rigs[.Source]
+			model_export_preset(&s.model_export, rig, job_text(rig.shown, path))
+		}
 	case .Retarget_Batch:
 		extras_batch_add(path)
 	case .Retarget_Duo_File:
@@ -678,6 +685,7 @@ rig_show :: proc(rig: ^Retarget_Rig, job: ^Job) {
 		}
 	}
 	if rig == &app.retarget.rigs[.Source] {
+		model_export_reset(&s.model_export, &job.source)
 		app.retarget.clip_pages[.Source] = max(0, rig.clip) / CLIPS_PER_PAGE
 		app.retarget.clip_pages[.Planned] = 0
 	} else {
@@ -913,6 +921,8 @@ retarget_header :: proc() {
 			work_status(s.writing.error, detail, .Error)
 		case s.writing != nil:
 			work_status(fmt_tprint("Wrote ", filepath.base(s.writing.written.vmdl)), detail, .Success)
+		case s.tab == .Export && model_export_ready():
+			work_status("Export the source with its own bones. Convert uses the target instead.", detail)
 		case problem != "":
 			work_status(problem, detail)
 		case s.preview != nil && !job_done(s.preview):
@@ -1521,7 +1531,7 @@ output_panel :: proc() {
 					export_text, export_kind = "Export source only", .Normal
 				}
 			}
-			can := source != nil && path != "" && (len(source.meshes) > 0 || len(picked) > 0) && !busy
+			can := source != nil && path != "" && (len(source.meshes) > 0 || len(picked) > 0) && !busy && rig.loading == nil && !rig.wait_for_install && rig.error == ""
 			if s.rigger_target {
 				target := rig_source(onto)
 				if len(picked) > 0 {
@@ -1536,6 +1546,17 @@ output_panel :: proc() {
 					}
 				}
 			} else if show_export && source != nil {
+				if model_export_ready() {
+					export_text, export_kind = "Export source model", .Primary
+					if s.tab == .Files && link("retarget-model-setup", "Graph, sockets, variants and physics…") {
+						s.tab = .Export
+						s.model_export.closed = false
+					}
+					if s.model_export.preset != "" && len(picked) == 0 {
+						label("Pick clips under Files or turn off the graph under Export.", t.warning, SIZE_SMALL)
+						can = false
+					}
+				}
 				if len(source.meshes) > 0 {
 					muted(fmt.tprintf("Writes the model with %s, %s and their textures, %d bones and %s.", presenters.plural(len(source.meshes), "mesh", "meshes"), presenters.plural(len(source.materials), "material", "materials"), len(source.skeleton.bones), presenters.plural(len(picked), "clip", "clips")), SIZE_SMALL)
 				} else {
@@ -1761,6 +1782,9 @@ output_start :: proc(kind: Job_Kind, path: string) {
 		}
 		// None picked: the mesh alone.
 		job.export_options = {clips = names, trims = trims[:], no_clips = len(names) == 0, mirror_clips = mirrored[:], variants = output_variants(job)}
+		if model_export_ready() {
+			model_export_options(&s.model_export, job)
+		}
 	} else {
 		clips := make([]usecases.Append_Clip, len(picked), allocator)
 		for i, k in picked {
