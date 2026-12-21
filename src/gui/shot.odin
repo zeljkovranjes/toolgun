@@ -195,7 +195,7 @@ shot_parse :: proc(args: []string) {
 			smartport_shot_flag(args[i], value)
 		case "--stock", "--stock-search", "--stock-tick", "--stock-preview":
 			stock_shot_flag(args[i], value)
-		case "--check-project", "--check-hide", "--check-fix", "--check-apply", "--check-undo":
+		case "--check-project", "--check-model", "--check-contract", "--check-hide", "--check-fix", "--check-apply", "--check-undo":
 			asset_check_shot_flag(args[i], value)
 		case "--shader-file", "--shader-project", "--shader-set", "--shader-mode", "--shader-follow", "--shader-case", "--shader-write":
 			shader_shot_flag(args[i], value)

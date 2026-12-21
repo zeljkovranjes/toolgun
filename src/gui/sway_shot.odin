@@ -7,6 +7,7 @@ import "core:strings"
 
 import "../domain"
 import "../presenters"
+import "../usecases"
 
 // Sway in shot mode (toolgun-gui --screenshot … --window sway): a model
 // opened, chains set and picked, the test shake frozen at a moment and a
@@ -122,35 +123,12 @@ sway_shot_drive :: proc() {
 		if sway_shot.set != "" {
 			for one in strings.split(sway_shot.set, ";", context.temp_allocator) {
 				e, problem := presenters.parse_sway_edit(one)
+				if problem == "" {
+					problem = usecases.sway_edit(session^, &s.chains, s.height, {e}, virtual.arena_allocator(&s.arena))
+				}
 				if problem != "" {
-					continue
-				}
-				at := chain_named(e.bone)
-				if at < 0 {
-					if sway_add_bone(e.bone) != "" {
-						continue
-					}
-					at = chain_named(e.bone)
-				}
-				if at < 0 {
-					continue
-				}
-				c := &s.chains[at]
-				c.edited = true
-				if e.has_preset {
-					domain.sway_set_preset(c, e.preset, s.height)
-				}
-				if c.settings.on && e.stiffness >= 0 {
-					c.settings.stiffness, c.custom = e.stiffness, true
-				}
-				if c.settings.on && e.damping >= 0 {
-					c.settings.damping, c.custom = e.damping, true
-				}
-				if e.has_label {
-					c.label = strings.clone(e.label, virtual.arena_allocator(&s.arena))
-				}
-				if e.has_tint {
-					c.tint, c.tinted = e.tint, e.tinted
+					s.error = strings.clone(problem, ui.ctx.allocator)
+					break
 				}
 			}
 		}
@@ -185,7 +163,7 @@ sway_shot_drive :: proc() {
 			// The shake, or the clip, as it stands after that long.
 			sway_play_shot(sway_shot.clip, seconds)
 		}
-		if sway_shot.write == "on" {
+		if sway_shot.write == "on" && s.error == "" {
 			sway_write_start()
 		}
 	}

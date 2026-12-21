@@ -1,6 +1,7 @@
 package usecases
 
 import "base:runtime"
+import "core:crypto"
 import "core:fmt"
 import "core:path/filepath"
 import "core:slice"
@@ -76,11 +77,123 @@ asset_compile :: proc(s: Services, engine, project_dir: string, settings: domain
 			}
 		}
 	}
+	// A project shader is a Slang module, not a Source 2 asset. The
+	// offline compiler discovers its imports and builds a folder at a time.
+	regular := files
+	shaders: []Compile_Outcome
+	if s.files.kind(join({engine, "core", "shaders", "sbox", "surface.slang"}, context.temp_allocator)) == .File {
+		for file in files {
+			if !strings.equal_fold(filepath.ext(file), ".shader") {
+				continue
+			}
+			cmd, wine, problem := program(s, engine, managed, "ShaderCompiler")
+			if problem != "" {
+				return "", nil, strings.clone(problem)
+			}
+			regular, shaders = compile_slang(s, cmd, wine, engine, files, progress)
+			if len(regular) == 0 {
+				return "ShaderCompiler", shaders, ""
+			}
+			break
+		}
+	}
 	worker, wine, problem := program(s, engine, managed, "contentworker")
 	if problem != "" {
 		return "", nil, strings.clone(problem)
 	}
-	return "contentworker", compile_with_worker(s, worker, wine, engine, settings, roots, files, threads, progress), ""
+	// AnimGraph2's .ag compiler is an editor assembly, not one of the
+	// worker's native compilers. Build the install's tools, never project
+	// code, and load them in this batch only.
+	compilers := ""
+	defer if compilers != "" {
+		s.files.remove_tree(compilers)
+	}
+	for path in files {
+		if !strings.equal_fold(filepath.ext(path), ".ag") {
+			continue
+		}
+		id: [8]byte
+		crypto.rand_bytes(id[:])
+		folder := join({project_dir, ".toolgun", fmt.tprintf("compilers-%x", transmute(u64)id)}, context.temp_allocator)
+		if s.files.kind(folder) != .Missing || !s.files.make_directory(folder) {
+			return "", nil, fmt.aprintf("cannot create %s for the engine's graph compiler", folder)
+		}
+		compilers = folder
+		target := wine ? domain.wine_path(folder, context.temp_allocator) : folder
+		cmd := make([dynamic]string, 0, len(worker) + 2, context.temp_allocator)
+		append(&cmd, ..worker)
+		append(&cmd, "-compileprojects", target)
+		line: string
+		on_line :: proc(data: rawptr, line: string) {
+			reason := (^string)(data)
+			if !strings.contains(reason^, "Error |") && strings.trim_space(line) != "" && !strings.contains(line, "Shutdown") {
+				reason^ = strings.clone(strip_log_prefix(line), context.temp_allocator)
+			}
+		}
+		code, run_error := s.processes.run(cmd[:], engine, {on_line, &line}, progress)
+		if code != 0 || run_error != "" {
+			return "", nil, fmt.aprintf("could not prepare the s&box graph compiler (exit %d): %s", code, run_error != "" ? run_error : line)
+		}
+		cmd[len(worker)] = "-compilers"
+		worker = cmd[:]
+		break
+	}
+	pending, materials, issue := compile_library_materials(s, worker, wine, engine, project_dir, settings, roots, regular, progress)
+	if issue != "" {
+		return "", nil, issue
+	}
+	assets: []Compile_Outcome
+	if len(pending) > 0 {
+		assets = compile_with_worker(s, worker, wine, engine, settings, roots, pending, threads, progress)
+	}
+	if len(shaders) + len(materials) == 0 {
+		return "contentworker", assets, ""
+	}
+	results = make([]Compile_Outcome, len(files))
+	at := copy(results, shaders)
+	at += copy(results[at:], materials)
+	copy(results[at:], assets)
+	return len(shaders) > 0 ? "ShaderCompiler + contentworker" : "contentworker", results, ""
+}
+
+@(private = "file")
+compile_slang :: proc(s: Services, base: []string, wine: bool, engine: string, files: []string, progress: ^Progress) -> ([]string, []Compile_Outcome) {
+	regular := make([dynamic]string, context.temp_allocator)
+	shaders := make([dynamic]Compile_Outcome)
+	folders := make(map[string]ac.Compile_Result, context.temp_allocator)
+	cmd := make([]string, len(base) + 3, context.temp_allocator)
+	copy(cmd, base)
+	cmd[len(base)], cmd[len(base)+1] = "-slang", "-assets"
+	for file in files {
+		if !strings.equal_fold(filepath.ext(file), ".shader") {
+			append(&regular, file)
+			continue
+		}
+		folder := filepath.dir(file)
+		result, known := folders[folder]
+		if !known {
+			cmd[len(cmd)-1] = wine ? domain.wine_path(folder, context.temp_allocator) : folder
+			on_line :: proc(data: rawptr, line: string) {
+				message := (^string)(data)
+				if !strings.contains(message^, "error:") && strings.trim_space(line) != "" {
+					message^ = strings.clone(line, context.temp_allocator)
+				}
+			}
+			message: string
+			exit, error := s.processes.run(cmd, engine, {on_line, &message}, progress)
+			result = {compiler = "ShaderCompiler", ok = exit == 0 && error == ""}
+			if !result.ok {
+				result.message = fmt.aprintf("ShaderCompiler exited %d: %s", exit, error != "" ? error : message)
+			}
+			folders[folder] = result
+		}
+		if result.ok && s.files.kind(strings.concatenate({file, "_c"}, context.temp_allocator)) != .File {
+			result.ok, result.message = false, "ShaderCompiler produced no compiled shader"
+		}
+		append(&shaders, Compile_Outcome{file = file, result = result})
+		progress_step(progress)
+	}
+	return regular[:], shaders[:]
 }
 
 // The Wine the install's Windows build runs in: toolgun's on a Mac (the
@@ -173,7 +286,7 @@ Worker_Run :: struct {
 	wine:     bool,
 }
 
-@(private = "file")
+@(private)
 compile_with_worker :: proc(s: Services, worker: []string, wine: bool, engine: string, settings: domain.Project_Settings, roots: []ac.Root, files: []string, threads: int, progress: ^Progress) -> []Compile_Outcome {
 	// Mounts as the editor has them: the engine's content first, the
 	// project last; in Windows form for a worker under Wine.
@@ -236,14 +349,14 @@ compile_with_worker :: proc(s: Services, worker: []string, wine: bool, engine: s
 	}
 	out := make([]Compile_Outcome, len(files))
 	for job, i in run.jobs {
-		out[i] = {file = job.file, result = worker_result(s, job)}
+		out[i] = {file = job.file, result = worker_result(s, job, roots)}
 	}
 	return out
 }
 
 // What a content worker's log says: an error line, its line number.
 @(private = "file")
-worker_result :: proc(s: Services, job: Worker_Job) -> ac.Compile_Result {
+worker_result :: proc(s: Services, job: Worker_Job, roots: []ac.Root) -> ac.Compile_Result {
 	r := ac.Compile_Result{compiler = "contentworker"}
 	if job.error != "" {
 		r.message = job.error
@@ -257,6 +370,24 @@ worker_result :: proc(s: Services, job: Worker_Job) -> ac.Compile_Result {
 		}
 		message := strip_log_prefix(line)
 		lower := strings.to_lower(message, context.temp_allocator)
+		// ModelDoc requests its generated textures before it writes them.
+		// Only clear the warning once the referenced output actually exists.
+		prefix :: "WARNING: RESOURCE_TYPE_TEXTURE resource '"
+		if strings.has_prefix(message, prefix) && strings.contains(message, "requested but is not in the system") {
+			if end := strings.index_byte(message[len(prefix):], '\''); end > 0 {
+				name := strings.concatenate({message[len(prefix):][:end], "_c"}, context.temp_allocator)
+				found := false
+				for root in roots {
+					if s.files.kind(join({root.folder, name}, context.temp_allocator)) == .File {
+						found = true
+						break
+					}
+				}
+				if found {
+					continue
+				}
+			}
+		}
 		if strings.contains(lower, "0 error") || strings.contains(lower, "0 warning") {
 			continue
 		}
@@ -690,7 +821,7 @@ asset_check_fix :: proc(s: Services, report: ^Asset_Check_Report, request: Asset
 
 // Every compiled file (name ending _c) under a project, but toolgun's own
 // folder and the editor's caches.
-@(private = "file")
+@(private)
 compiled_files :: proc(s: Services, project_dir: string) -> map[string]bool {
 	found := make(map[string]bool, 1024, context.temp_allocator)
 	walk :: proc(s: Services, folder: string, found: ^map[string]bool) {
@@ -725,7 +856,7 @@ JOURNAL_FILE :: "journal.tsv"
 
 // Journal rows are disk data, not permission to touch arbitrary paths.
 // Reject parent traversal, redirected ancestors, folders and malformed TSV.
-@(private = "file")
+@(private)
 journal_path_ok :: proc(s: Services, root, file: string) -> bool {
 	if !filepath.is_abs(file) || strings.contains_any(file, "\t\r\n") {
 		return false

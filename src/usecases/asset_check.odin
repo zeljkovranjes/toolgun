@@ -34,8 +34,9 @@ Asset_Check_Compile :: enum u8 {
 }
 
 Asset_Check_Request :: struct {
-	// A .sbproj or a folder in a project.
+	// A .sbproj or project folder, or a .vmdl when checking a contract.
 	path:     string,
+	contract: string,
 	// The install the project's mounts are read from ("" for none).
 	engine:   string,
 	options:  ac.Options,
@@ -47,6 +48,7 @@ Asset_Check_Request :: struct {
 
 Asset_Check_Report :: struct {
 	sbproj:          string,
+	model, contract: string,
 	project_dir:     string,
 	title:           string,
 	index:           ^ac.Index,
@@ -98,6 +100,11 @@ asset_check :: proc(s: Services, request: Asset_Check_Request, progress: ^Progre
 	report.arena = arena
 	context.allocator = virtual.arena_allocator(arena)
 	start := time.tick_now()
+	if request.contract != "" {
+		error = asset_contract_check(s, request, &report, progress)
+		report.seconds = time.duration_seconds(time.tick_since(start))
+		return
+	}
 
 	sbproj, find_error, found := find_project(s, request.path)
 	if !found {
@@ -1074,7 +1081,7 @@ Fact_Cache :: struct {
 	entries: map[string]ac.File_Facts,
 }
 
-CACHE_VERSION :: 9
+CACHE_VERSION :: 10
 
 @(private = "file")
 asset_check_cache_path :: proc(s: Services, project_dir: string) -> string {

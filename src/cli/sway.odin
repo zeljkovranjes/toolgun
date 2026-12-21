@@ -77,6 +77,8 @@ sway_command :: proc(s: usecases.Services, args: []string) -> int {
 	write_error := ""
 	if len(chains) > 0 {
 		written, write_error = usecases.sway_write(s, session, chains[:], height, request, engine_path)
+	} else {
+		written.notes = {"No loose chains detected. Use --set BONE:PRESET to start one at a bone with a parent, for example --set Wing_L:wingtip."}
 	}
 	total := time.duration_seconds(time.tick_since(start))
 

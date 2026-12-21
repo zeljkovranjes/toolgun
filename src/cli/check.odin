@@ -2,10 +2,12 @@ package main
 
 import "core:fmt"
 import "core:os"
+import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
 
 import ac "../domain/assetcheck"
+import "../jsondoc"
 import "../presenters"
 import "../usecases"
 
@@ -13,17 +15,31 @@ import "../usecases"
 // from finding problems).
 EXIT_CHECK_FAILED :: 3
 
+// toolgun check MODEL.vmdl --contract FILE.json [--engine DIR] [--json] [--all] [--fail-on LEVEL]
 // toolgun check [PATH] [--only KINDS] [--compile] [--compile-all]
 // [--fix KINDS|all] [--dry-run] [--yes] [--undo] [--quarantine-shared] [--json] [--all]
 // [--fail-on error|warning|info|never] [--no-cache] [--threads N]
 // [--engine DIR]: finds missing, unused, broken, stale and wasteful assets
 // in a project, and fixes them.
 check_command :: proc(s: usecases.Services, args: []string) -> int {
-	parsed, error, ok := parse_arguments(args, {"only", "fix", "fail-on", "threads", "engine"}, 1, {"compile", "compile-all", "dry-run", "yes", "undo", "json", "all", "no-cache", "quarantine-shared"})
+	parsed, error, ok := parse_arguments(args, {"only", "fix", "fail-on", "threads", "engine", "contract"}, 1, {"compile", "compile-all", "dry-run", "yes", "undo", "json", "all", "no-cache", "quarantine-shared"})
 	if !ok {
 		return usage_error(error)
 	}
 	path := len(parsed.positional) > 0 ? parsed.positional[0] : ""
+	contract := parsed.flags["contract"]
+	if contract != "" {
+		if !strings.equal_fold(filepath.ext(path), ".vmdl") {
+			return usage_error("check --contract needs a .vmdl model path")
+		}
+		for flag, _ in parsed.flags {
+			switch flag {
+			case "contract", "json", "all", "engine", "fail-on":
+			case:
+				return usage_error(fmt.tprintf("check --contract cannot be combined with --%s", flag))
+			}
+		}
+	}
 	if _, undo := parsed.flags["undo"]; undo {
 		if len(parsed.flags) != 1 {
 			return usage_error("check --undo takes only a project path, not scan, fix or dry-run options")
@@ -48,8 +64,10 @@ check_command :: proc(s: usecases.Services, args: []string) -> int {
 			kind, known := ac.kind_from_name(w)
 			if !known {
 				names := make([dynamic]string, context.temp_allocator)
-				for info in ac.KINDS {
-					append(&names, info.name)
+				for info, k in ac.KINDS {
+					if k < .Contract_Parameter {
+						append(&names, info.name)
+					}
 				}
 				return {}, false, fmt.tprintf("--%s: unknown kind '%s': choose all or %s", flag, w, strings.join(names[:], ", ", context.temp_allocator))
 			}
@@ -63,6 +81,7 @@ check_command :: proc(s: usecases.Services, args: []string) -> int {
 	}
 	request: usecases.Asset_Check_Request
 	request.path = path
+	request.contract = contract
 	request.engine = engine_for(s, parsed)
 	if text, has := parsed.flags["only"]; has {
 		only, _, kind_error := kinds(text, "only")
@@ -106,7 +125,15 @@ check_command :: proc(s: usecases.Services, args: []string) -> int {
 	report, check_error := usecases.asset_check(s, request)
 	defer usecases.asset_check_free(&report)
 	if check_error != "" {
-		fmt.eprintfln("toolgun: %s", check_error)
+		if as_json && contract != "" {
+			root := make(jsondoc.Object, context.temp_allocator)
+			jsondoc.set(&root, "model", path)
+			jsondoc.set(&root, "contract", contract)
+			jsondoc.set(&root, "error", check_error)
+			fmt.println(jsondoc.to_string(root, context.temp_allocator))
+		} else {
+			fmt.eprintfln("toolgun: %s", check_error)
+		}
 		return EXIT_CHECK_FAILED
 	}
 

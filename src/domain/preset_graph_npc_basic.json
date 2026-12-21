@@ -1,0 +1,54 @@
+{
+  "parameters": {
+    "move_speed": {"type":"float", "min":0, "max":500, "default":0},
+    "grounded": {"type":"bool", "default":true},
+    "jump": {"type":"bool", "default":false, "optional":true},
+    "is_sitting": {"type":"bool", "default":false, "optional":true},
+    "is_swimming": {"type":"bool", "default":false, "optional":true},
+    "action": {"type":"int", "min":0, "max":3, "default":0, "optional":true},
+    "look_x": {"type":"float", "min":-1, "max":1, "default":0, "optional":true},
+    "look_y": {"type":"float", "min":-1, "max":1, "default":0, "optional":true}
+  },
+  "slots": {
+    "idle": {"required":true, "kind":"idle", "aliases":["idle_loop", "standing", "stand"]},
+    "walk": {"kind":"walk", "aliases":["walk_n", "walking", "walk_forward"]},
+    "run": {"kind":"run", "aliases":["run_n", "running", "jog", "run_forward"]},
+    "sprint": {"kind":"sprint", "aliases":["sprint_n", "sprinting"]},
+    "jump_start": {"kind":"jump", "aliases":["jump", "jump_standing", "takeoff"]},
+    "jump_air": {"aliases":["air", "jump_loop"]},
+    "fall": {"aliases":["falling", "fall_loop"]},
+    "jump_land": {"aliases":["land", "landing"]},
+    "sit_enter": {"aliases":["sit_down"]},
+    "sit_idle": {"aliases":["sit", "sitting"]},
+    "sit_exit": {"aliases":["stand_up"]},
+    "swim": {"aliases":["swimming"]},
+    "wave": {"aliases":["greet", "waving"]},
+    "attack": {"aliases":["strike", "punch"]},
+    "hit": {"aliases":["flinch", "hurt"]},
+    "look_left": {"aliases":["aim_left"]},
+    "look_right": {"aliases":["aim_right"]},
+    "look_down": {"aliases":["aim_down"]},
+    "look_up": {"aliases":["aim_up"]}
+  },
+  "base": {
+    "x":"move_speed",
+    "points":[
+      {"slot":"idle", "x":0},
+      {"slot":"walk", "x":64, "measured":true},
+      {"slot":"run", "x":160, "measured":true},
+      {"slot":"sprint", "x":260, "measured":true}
+    ]
+  },
+  "states": [
+    {"name":"Air", "parameter":"grounded", "value":false, "pulse":"jump", "enter":"jump_start", "pose":{"slot":"jump_air"}, "next":"fall", "exit":"jump_land"},
+    {"name":"Sit", "parameter":"is_sitting", "value":true, "enter":"sit_enter", "pose":{"slot":"sit_idle"}, "exit":"sit_exit"},
+    {"name":"Swim", "parameter":"is_swimming", "value":true, "pose":{"slot":"swim"}},
+    {"name":"Wave", "parameter":"action", "value":1, "once":true, "pose":{"slot":"wave"}},
+    {"name":"Attack", "parameter":"action", "value":2, "once":true, "pose":{"slot":"attack"}},
+    {"name":"Hit", "parameter":"action", "value":3, "once":true, "pose":{"slot":"hit"}}
+  ],
+  "layers": [
+    {"parameter":"look_x", "negative":"look_left", "positive":"look_right"},
+    {"parameter":"look_y", "negative":"look_down", "positive":"look_up"}
+  ]
+}

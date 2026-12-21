@@ -353,6 +353,7 @@ Dialog :: enum {
 	Retarget_Target,
 	Retarget_Output,
 	Retarget_Output_Folder,
+	Retarget_Graph_Preset,
 	// A file or folder added to the retargeter's batch.
 	Retarget_Batch,
 	// A source or target of the retargeter's two-character mode.
@@ -414,8 +415,10 @@ Dialog :: enum {
 	Godot_File,
 	Godot_Folder,
 	Godot_Output,
-	// Asset check: the project to check.
+	// Asset check: the project, model and its JSON contract.
 	Asset_Check_Project,
+	Asset_Check_Model,
+	Asset_Check_Contract,
 	// Shader quality: the shader, and the project its C# goes into.
 	Shader_File,
 	Shader_Project,
@@ -458,6 +461,7 @@ dialog_open_folder :: proc(purpose: Dialog, start := "") {
 
 dialog_open_file :: proc(purpose: Dialog, many := false) {
 	@(static) project := [1]sdl.DialogFileFilter{{name = "s&box project", pattern = "sbproj"}}
+	@(static) json := [1]sdl.DialogFileFilter{{name = "JSON", pattern = "json"}}
 	// The formats the retargeter reads, sources and custom targets alike.
 	@(static) animation := [2]sdl.DialogFileFilter {
 		{name = "Rigs and animations (FBX, glTF/GLB/VRM, BVH, VMDL/.skel, DMX, MDL, MMD PMX/PMD/VMD/VPD, RenderWare DFF/ANM/AN5, EA ANT CBA)", pattern = "fbx;glb;gltf;vrm;bvh;vmdl;skel;mdl;dmx;pmx;pmd;vmd;vpd;dff;anm;an5;cba"},
@@ -521,8 +525,10 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		filters = picture[:]
 	case .Retarget_Source, .Retarget_Target, .Retarget_Batch, .Smartport_Target:
 		filters = animation[:]
-	case .Retarget_Output, .Mocap_Target:
+	case .Retarget_Output, .Mocap_Target, .Asset_Check_Model:
 		filters = model[:]
+	case .Retarget_Graph_Preset, .Asset_Check_Contract:
+		filters = json[:]
 	case .Smartport_Source:
 		filters = any_model[:]
 	case .Smartport_Graph:
@@ -623,7 +629,7 @@ dialog_deliver :: proc(w: ^Ui, answer: ^Dialog_Request) {
 		new_project_replan()
 	case .Retarget_Source, .Retarget_Target, .Retarget_Output, .Retarget_Output_Folder, .Retarget_Batch:
 		retarget_dialog_answer(answer.purpose, path)
-	case .Retarget_Duo_File:
+	case .Retarget_Duo_File, .Retarget_Graph_Preset:
 		retarget_dialog_answer(answer.purpose, path)
 	case .Retarget_Toyxyz_Import, .Retarget_Toyxyz_Export:
 		toyxyz_dialog_answer(answer.purpose, path)
@@ -651,7 +657,7 @@ dialog_deliver :: proc(w: ^Ui, answer: ^Dialog_Request) {
 		unreal_dialog_answer(answer.purpose, answer.paths)
 	case .Godot_File, .Godot_Folder, .Godot_Output:
 		godot_dialog_answer(answer.purpose, answer.paths)
-	case .Asset_Check_Project:
+	case .Asset_Check_Project, .Asset_Check_Model, .Asset_Check_Contract:
 		asset_check_dialog_answer(answer.purpose, path)
 	case .Shader_File, .Shader_Project:
 		shader_dialog_answer(answer.purpose, answer.paths)

@@ -94,6 +94,10 @@ Export_Options :: struct {
 	variants: Clip_Variants,
 	// The file may be a prop without bones (LODs and collision's).
 	static_meshes: bool,
+	// Keep the authored rig; preset is a built-in name or a JSON file.
+	graph_preset: string,
+	graph_slots, attachments, bodygroups, material_groups, material_overrides: []string,
+	sway, fit_collision: bool,
 }
 
 // Makes vmdl_path, a model that must not exist yet, from source_path's
@@ -254,14 +258,39 @@ retarget_export :: proc(s: Services, source_path, vmdl_path: string, options: Ex
 		}
 	}
 
-	// Textured slots get a .vmat and textures; bare slots start white.
-	materials := plan_materials(s, source, folder, prefix)
+	with_graph := options.graph_preset != ""
+	if !with_graph && len(options.graph_slots) != 0 {
+		return {}, "--slot needs a graph preset"
+	}
+	overrides, override_error := export_material_paths(s, source, options.material_overrides, out, layout.root, engine_path)
+	if override_error != "" {
+		return {}, override_error
+	}
+	materials := plan_materials(s, source, folder, prefix, options.static_meshes || with_graph || len(options.material_groups) > 0, overrides)
+	parts, parts_error := export_parts(source, materials.bindings, options.attachments, options.bodygroups, options.material_groups)
+	if parts_error != "" {
+		return {}, parts_error
+	}
+	authored := source
+	authored.skeleton = skeleton
+	authored.skeleton.unit_meters = unit
+	hull, sway, physics_error := export_physics(s, authored, options, stem, &notes)
+	if physics_error != "" {
+		return {}, physics_error
+	}
 	for m in materials.files {
 		append(&files, m)
 	}
 	mesh_file := join({folder, strings.concatenate({stem, ".dmx"}, context.temp_allocator)})
 	append(&files, Output_File{path = mesh_file, kind = .Mesh, note = fmt.aprintf("%d meshes, %d bones", len(source.meshes), len(skeleton.bones))})
 	append(&files, Output_File{path = out, kind = .Model})
+	graph: Export_Graph
+	if with_graph {
+		graph, error = plan_export_graph(s, authored, out, layout.prefix, options.graph_preset, clips[:picked_count], clip_files[:], &files)
+		if error != "" {
+			return {}, error
+		}
+	}
 	for f in files {
 		if s.files.kind(f.path) != .Missing {
 			return {}, fmt.aprintf("%s exists; export never overwrites a file: choose a new model name", f.path)
@@ -270,18 +299,26 @@ retarget_export :: proc(s: Services, source_path, vmdl_path: string, options: Ex
 	result.files = files[:]
 	result.clips = clips[:]
 	result.notes = notes[:]
-	if options.dry_run {
+	if options.dry_run && !with_graph {
 		return
 	}
 
-	// Textures, materials, the mesh, the clips, and the model last.
-	if write_error := write_materials(s, source, materials); write_error != "" {
-		return result, write_error
+	// A graph can only be resolved after measuring the clips. Hold just
+	// their encoded bytes until all overrides and dependencies validate.
+	Staged_Clip :: struct {
+		path: string,
+		data: []byte,
 	}
-	frames := domain.model_face_frames(source.meshes, source.expressions)
-	meshes := domain.face_export_meshes(source.meshes, frames)
-	if !write_bytes(s, mesh_file, dmx.write_model(skeleton, meshes, materials.names, stem, allocator = context.temp_allocator, unassigned = materials.unassigned)) {
-		return result, fmt.aprintf("cannot write %s", mesh_file)
+	staged: [dynamic]Staged_Clip
+	stage: virtual.Arena
+	if with_graph && !options.dry_run {
+		if virtual.arena_init_growing(&stage) != nil {
+			return result, "out of memory"
+		}
+		staged.allocator = virtual.arena_allocator(&stage)
+	}
+	defer if with_graph && !options.dry_run {
+		virtual.arena_destroy(&stage)
 	}
 	// Each clip's frames live in a scratch arena, emptied after it is written.
 	scratch: virtual.Arena
@@ -306,7 +343,18 @@ retarget_export :: proc(s: Services, source_path, vmdl_path: string, options: Ex
 		clips[k].frames, clips[k].fps = trimmed.frames, trimmed.fps
 		clips[k].looping = domain.clip_loops(skeleton, trimmed)
 		entries[k].looping = clips[k].looping
-		if !write_bytes(s, clip_files[k], dmx.write_animation(skeleton, trimmed, clips[k].name, allocator = context.temp_allocator)) {
+		if with_graph {
+			export_graph_motion(&graph, k, trimmed, &entries[k])
+			clips[k].extracted = entries[k].extract_motion.bone
+			if options.dry_run {
+				continue
+			}
+		}
+		encoded := with_graph ? staged.allocator : context.temp_allocator
+		bytes := dmx.write_animation(skeleton, trimmed, clips[k].name, allocator = encoded)
+		if with_graph {
+			append(&staged, Staged_Clip{path = clip_files[k], data = bytes})
+		} else if !write_bytes(s, clip_files[k], bytes) {
 			return result, fmt.aprintf("cannot write %s", clip_files[k])
 		}
 		mirror_entry: vmdl.Anim_Entry
@@ -316,7 +364,10 @@ retarget_export :: proc(s: Services, source_path, vmdl_path: string, options: Ex
 			}
 			if v.mirrored && !v.delta {
 				mirrored := domain.mirror_clip(skeleton, trimmed, twins, plane, context.temp_allocator)
-				if !write_bytes(s, v.dmx, dmx.write_animation(skeleton, mirrored, v.name, allocator = context.temp_allocator)) {
+				mirror_data := dmx.write_animation(skeleton, mirrored, v.name, allocator = encoded)
+				if with_graph {
+					append(&staged, Staged_Clip{path = v.dmx, data = mirror_data})
+				} else if !write_bytes(s, v.dmx, mirror_data) {
 					return result, fmt.aprintf("cannot write %s", v.dmx)
 				}
 				mirror_entry = entries[k]
@@ -328,6 +379,35 @@ retarget_export :: proc(s: Services, source_path, vmdl_path: string, options: Ex
 			c := &clips[picked_count + at]
 			c.frames, c.fps, c.looping = trimmed.frames, trimmed.fps, entries[k].looping
 		}
+	}
+	mesh_path := sbox_path({prefix, filepath.base(mesh_file)})
+	scale := domain.inch_scale(unit)
+	if with_graph {
+		graph_text, graph_notes, additives, graph_error := domain.build_preset_graph(graph.preset, graph.model_id, graph.model_path, graph.skel_id, graph.skel_path, graph.clips, options.graph_slots)
+		if graph_error != "" {
+			return result, graph_error
+		}
+		append(&notes, ..graph_notes)
+		result.notes = notes[:]
+		if options.dry_run {
+			return
+		}
+		for file in staged {
+			if !write_bytes(s, file.path, file.data) {
+				return result, fmt.aprintf("cannot write %s", file.path)
+			}
+		}
+		if problem := write_export_graph(s, graph, graph_text, mesh_path, scale, entries[:], additives, files[:]); problem != "" {
+			return result, problem
+		}
+	}
+	if write_error := write_materials(s, source, materials); write_error != "" {
+		return result, write_error
+	}
+	frames := domain.model_face_frames(source.meshes, source.expressions)
+	meshes := export_part_meshes(domain.face_export_meshes(source.meshes, frames), parts)
+	if !write_bytes(s, mesh_file, dmx.write_model(skeleton, meshes, materials.names, stem, allocator = context.temp_allocator, unassigned = materials.unassigned)) {
+		return result, fmt.aprintf("cannot write %s", mesh_file)
 	}
 	root_bone := ""
 	for b in skeleton.bones {
@@ -341,14 +421,28 @@ retarget_export :: proc(s: Services, source_path, vmdl_path: string, options: Ex
 	}
 	append(&entries, ..variant_entries)
 	text := vmdl.write_model({
-		mesh_file  = sbox_path({prefix, strings.concatenate({stem, ".dmx"}, context.temp_allocator)}),
+		mesh_file  = mesh_path,
 		mesh_name  = stem,
-		scale      = domain.inch_scale(unit),
+		parts      = parts,
+		graph      = graph.path,
+		scale      = scale,
 		remaps     = materials.remaps,
 		animations = entries[:],
 		root_bone  = root_bone,
 		morph_frames = frames,
 	})
+	if options.fit_collision {
+		text, error = vmdl.splice_physics(text, hull, {.Shapes})
+		if error != "" {
+			return result, error
+		}
+	}
+	if !vmdl.sway_empty(sway) {
+		text, error = vmdl.splice_sway(text, sway)
+		if error != "" {
+			return result, error
+		}
+	}
 	if !write_bytes(s, out, transmute([]byte)text) {
 		return result, fmt.aprintf("cannot write %s", out)
 	}
@@ -983,6 +1077,8 @@ Planned_Materials :: struct {
 	names:      []string,
 	unassigned: []string,
 	remaps:     []vmdl.Material_Remap,
+	// All source materials, including alternates not on the base mesh.
+	bindings:   []vmdl.Material_Remap,
 	specs:      []vmdl.Material_Spec,
 	vmats:      []string,
 	textures:   []Planned_Texture,
@@ -990,7 +1086,7 @@ Planned_Materials :: struct {
 }
 
 @(private)
-plan_materials :: proc(s: Services, source: Retarget_Source, folder, prefix: string) -> (p: Planned_Materials) {
+plan_materials :: proc(s: Services, source: Retarget_Source, folder, prefix: string, keep_colors := false, overrides: []string = nil) -> (p: Planned_Materials) {
 	n := len(source.materials)
 	bindings := make([]vmdl.Material_Remap, n, context.temp_allocator)
 	p.specs = make([]vmdl.Material_Spec, n)
@@ -1001,7 +1097,12 @@ plan_materials :: proc(s: Services, source: Retarget_Source, folder, prefix: str
 	texture_names := make([dynamic]string, context.temp_allocator)
 	for m, i in source.materials {
 		bindings[i].from = m.name
-		if m.texture < 0 || m.texture >= len(source.images) || len(source.images[m.texture].pixels) == 0 {
+		if len(overrides) > 0 && overrides[i] != "" {
+			bindings[i].to = overrides[i]
+			continue
+		}
+		textured := m.texture >= 0 && m.texture < len(source.images) && len(source.images[m.texture].pixels) > 0
+		if !textured && !keep_colors {
 			continue
 		}
 		safe, _ := domain.unique_name(strings.to_lower(domain.sanitize_clip_name(m.name != "" ? m.name : "material", context.temp_allocator)), taken[:])
@@ -1018,7 +1119,11 @@ plan_materials :: proc(s: Services, source: Retarget_Source, folder, prefix: str
 			double_sided = m.double_sided,
 			note         = fmt.aprintf("Written by toolgun from %s's material %s.", filepath.base(source.path), m.name),
 		}
-		{
+		if keep_colors {
+			spec.tint = m.base_color.xyz
+			spec.metal_rough = m.metal_rough
+		}
+		if textured {
 			// One file per image and treatment, shared by the materials using
 			// it, also where two of the file's textures name the same picture.
 			file := ""
@@ -1073,6 +1178,7 @@ plan_materials :: proc(s: Services, source: Retarget_Source, folder, prefix: str
 		p.specs[i] = spec
 		append(&files, Output_File{path = p.vmats[i], kind = .Material, note = m.name})
 	}
+	p.bindings = bindings
 	p.names, p.unassigned, p.remaps = domain.model_material_slots(source.meshes, bindings)
 	p.textures = textures[:]
 	p.files = files[:]

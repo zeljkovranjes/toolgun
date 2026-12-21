@@ -335,6 +335,63 @@ exported_model_reads_back_as_its_source :: proc(t: ^testing.T) {
 	}
 }
 
+// A bad slot, dry run or pre-existing sidecar must never leave half an
+// export behind. The graph and ModelDoc must agree after a real export.
+@(test)
+preset_export_keeps_the_original_rig_and_resolves_its_resources :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+
+	input := "/tmp/toolgun-fixtures/quaternius/Dog.glb"
+	if !os.exists(input) {
+		return
+	}
+	s := adapters.os_services()
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	assets := join(folder, "Assets")
+	out := join(assets, "models", "dog.vmdl")
+	options := usecases.Export_Options{graph_preset = "pet-locomotion", graph_slots = {"walk=Absent"}, fit_collision = true}
+	_, failed := usecases.retarget_export(s, input, out, options)
+	testing.expect(t, failed != "" && !os.exists(assets), "a bad slot must fail before writing files")
+	options.graph_slots = {"walk=Walking"}
+	options.dry_run = true
+	plan, problem := usecases.retarget_export(s, input, out, options)
+	testing.expect_value(t, problem, "")
+	testing.expect(t, !plan.written && !os.exists(assets))
+	options.dry_run = false
+	existing := join(assets, "models", "dog.ag.meta")
+	put_file(t, existing, "owned")
+	_, blocked := usecases.retarget_export(s, input, out, options)
+	testing.expect(t, blocked != "" && read_text(existing) == "owned" && !os.exists(out))
+	_ = os.remove(existing)
+	result, error := usecases.retarget_export(s, input, out, options)
+	if !testing.expect_value(t, error, "") {
+		return
+	}
+	testing.expect(t, result.written)
+	doc, problem_read := vmdl.read(read_text(out), {})
+	testing.expect_value(t, problem_read, "")
+	testing.expect_value(t, doc.animation_graph, "models/dog.ag")
+	testing.expect_value(t, len(doc.physics.shapes), 1)
+	graph, problem_graph := vmdl.read_graph(read_text(join(assets, doc.animation_graph)))
+	testing.expect_value(t, problem_graph, "")
+	testing.expect_value(t, graph.model, "models/dog.vmdl")
+	testing.expect_value(t, graph.skeleton, "models/dog.skel")
+	testing.expect_value(t, len(graph.clips), 2)
+	for path in graph.clips {
+		clip := join(assets, path)
+		testing.expect(t, strings.contains(read_text(clip), graph.skeleton))
+		testing.expect(t, os.exists(strings.concatenate({clip, ".meta"})))
+	}
+	before, _ := usecases.retarget_open(s, input, images = false)
+	after, open_error := usecases.retarget_open(s, out, images = false)
+	testing.expect_value(t, open_error, "")
+	testing.expect_value(t, len(after.skeleton.bones), len(before.skeleton.bones))
+}
+
 // A clip appended to a copy of the install's Human: the model keeps every byte
 // and gains the clip, which reads back where the source file has its bones;
 // AnimGraph2 gets an .anim on the graph's skeleton. Skipped without an install.

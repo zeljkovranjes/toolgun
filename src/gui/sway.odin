@@ -266,7 +266,7 @@ sway_add_bone :: proc(name: string) -> string {
 	}
 	chain, ok := domain.sway_chain_from(session.source.skeleton, s.chains[:], bone, virtual.arena_allocator(&s.arena))
 	if !ok {
-		return ""
+		return "Choose a non-control bone with a parent to hang from."
 	}
 	domain.sway_set_preset(&chain, .Hair, s.height)
 	append(&s.chains, chain)
@@ -344,7 +344,7 @@ sway_blocked :: proc() -> string {
 	case session == nil:
 		return "Open a rigged model first."
 	case len(s.chains) == 0:
-		return "The model has no bones outside its humanoid skeleton."
+		return "Add a loose bone by name first."
 	}
 	if session.source.kind != .VMDL {
 		out := strings.trim_space(field_text(&s.output))
@@ -422,6 +422,20 @@ sway_color :: proc(c: domain.Sway_Chain) -> clay.Color {
 		return t.error
 	case .Skirt:
 		return t.success
+	case .Fluff:
+		return {240, 170, 220, 255}
+	case .Ribbon:
+		return {193, 132, 249, 255}
+	case .Charm:
+		return {244, 151, 81, 255}
+	case .Whisker:
+		return {211, 229, 235, 255}
+	case .Antenna:
+		return {97, 216, 192, 255}
+	case .Wingtip:
+		return {146, 163, 252, 255}
+	case .Tentacle:
+		return {224, 108, 176, 255}
 	}
 	return t.accent_text
 }
@@ -564,8 +578,7 @@ sway_frame :: proc() {
 	if clay.UI(clay.ID("sway-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.background}) {
 		sway_header()
 		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
-			s := &app.sway
-			docked := len(s.chains) > 0 && workspace_width() >= 944
+			docked := sway_session() != nil && workspace_width() >= 944
 			if docked {
 				work_tree_toggle()
 				if !ui.hide_tree {
@@ -667,14 +680,28 @@ sway_overlay :: proc() {
 		return
 	}
 	if clay.UI()({
-		layout = {sizing = {fit(), fit()}, padding = pad(SPACE_2, SPACE_1), childGap = pxu(SPACE_3)},
+		layout = {sizing = {fit(), fit()}, padding = pad(SPACE_2, SPACE_1), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
 		floating = {attachTo = .Parent, attachment = {element = .LeftBottom, parent = .LeftBottom}, offset = {px(SPACE_2), -px(SPACE_2)}},
 		backgroundColor = t.viewport,
 	}) {
-		for preset in domain.Sway_Preset {
-			if row(SPACE_1) {
-				swatch(sway_color({preset = preset, settings = {on = preset != .Off}}), 8)
-				label(presenters.SWAY_PRESET_NAMES[preset], t.text_muted, SIZE_SMALL, wrap = .None)
+		// A legend for the presets in use, wrapped even in a narrow preview.
+		seen: [domain.Sway_Preset]bool
+		presets: [len(domain.Sway_Preset)]domain.Sway_Preset
+		count := 0
+		for c in s.chains {
+			p := c.settings.on ? c.preset : domain.Sway_Preset.Off
+			if !c.tinted && !seen[p] {
+				seen[p] = true
+				presets[count] = p
+				count += 1
+			}
+		}
+		for start := 0; start < count; start += 3 {
+			if row(SPACE_2) {
+				for preset in presets[start:min(start + 3, count)] {
+					swatch(sway_color({preset = preset, settings = {on = preset != .Off}}), 8)
+					label(presenters.SWAY_PRESET_NAMES[preset], t.text_muted, SIZE_SMALL, wrap = .None)
+				}
 			}
 		}
 	}
@@ -761,7 +788,7 @@ sway_side :: proc(docked: bool) {
 				sway_chain_editor()
 			}
 		}
-		if len(s.chains) > 0 && !docked && disclosure("sway-chains-section", "Chains", &s.closed.chains) {
+		if sway_session() != nil && !docked && disclosure("sway-chains-section", "Chains", &s.closed.chains) {
 			sway_chains_panel(false)
 		}
 		if sway_session() != nil && disclosure("sway-preview-section", "Preview", &s.closed.preview) {
@@ -799,7 +826,7 @@ sway_model_panel :: proc() {
 		for n in session.notes {
 			label(n, t.text_muted, SIZE_SMALL)
 		}
-		muted("s&box sways these bones in play mode when the model is bone-merged onto one that lacks them: worn hair and clothing, or a whole character on the s&box Human. A ragdoll moves them too.", SIZE_SMALL)
+		muted(usecases.SWAY_RUNTIME_NOTE, SIZE_SMALL)
 	}
 }
 
@@ -866,7 +893,9 @@ sway_chains_panel :: proc(docked: bool) {
 		layout = {sizing = {grow(), docked ? grow() : fixed(168)}, layoutDirection = .TopToBottom},
 		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 	}) {
-		if len(shown) == 0 {
+		if len(s.chains) == 0 {
+			muted("No loose chains detected. Add the first bone of a strand below. Whole wings need to be added by hand.", SIZE_SMALL)
+		} else if len(shown) == 0 {
 			muted("No matching chains", SIZE_SMALL)
 		}
 		for i in shown {
@@ -916,6 +945,8 @@ sway_chains_panel :: proc(docked: bool) {
 			s.error = strings.clone(sway_add_bone(field_text(&s.add)), ui.ctx.allocator)
 			if s.error == "" {
 				field_set(&s.add, "")
+				field_set(&s.filter, "")
+				s.closed.chain = false
 			}
 		}
 	}
@@ -1005,7 +1036,7 @@ sway_chain_editor :: proc() {
 				shared &&= !s.chains[i].custom && preset_of(s.chains[i]) == preset_of(c)
 			}
 		}
-		for line in 0 ..< 2 {
+		for line in 0 ..< (len(domain.Sway_Preset) + 2) / 3 {
 			if row(SPACE_1) {
 				for preset in domain.Sway_Preset {
 					if int(preset) / 3 != line {

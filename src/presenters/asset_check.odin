@@ -10,6 +10,7 @@ import "../usecases"
 // What `toolgun check` was asked, for the line a window shows and copies.
 Asset_Check_Command :: struct {
 	project: string,
+	contract: string,
 	engine:  string,
 	only:    bit_set[ac.Kind],
 	compile: usecases.Asset_Check_Compile,
@@ -22,6 +23,9 @@ Asset_Check_Command :: struct {
 asset_check_command :: proc(c: Asset_Check_Command) -> string {
 	args := make([dynamic]string, context.temp_allocator)
 	append(&args, "check", c.project != "" ? c.project : ".")
+	if c.contract != "" {
+		append(&args, "--contract", c.contract)
+	}
 	if c.only != {} {
 		append(&args, "--only", kinds_text(c.only))
 	}
@@ -87,7 +91,12 @@ asset_finding_line :: proc(f: ac.Finding) -> string {
 asset_check_text :: proc(report: ^usecases.Asset_Check_Report, limit := 20, allocator := context.temp_allocator) -> string {
 	context.allocator = allocator
 	b := strings.builder_make()
-	fmt.sbprintfln(&b, "project  %s", report.sbproj)
+	if report.contract != "" {
+		fmt.sbprintfln(&b, "model    %s", report.model)
+		fmt.sbprintfln(&b, "contract %s", report.contract)
+	} else {
+		fmt.sbprintfln(&b, "project  %s", report.sbproj)
+	}
 	fmt.sbprintfln(&b, "files    %d (%s), %d read, %d from the cache, in %.2f s", report.files, ac.size_text(report.bytes), report.read, report.cached, report.seconds)
 	if report.compiler != "" {
 		fmt.sbprintfln(&b, "compiled %d with %s in %.1f s", report.compiled, report.compiler, report.compile_seconds)
@@ -162,7 +171,12 @@ asset_check_json :: proc(report: ^usecases.Asset_Check_Report, allocator := cont
 		return jsondoc.Number(fmt.tprintf("%.6g", v))
 	}
 	root := make(jsondoc.Object)
-	jsondoc.set(&root, "project", report.sbproj)
+	if report.contract != "" {
+		jsondoc.set(&root, "model", report.model)
+		jsondoc.set(&root, "contract", report.contract)
+	} else {
+		jsondoc.set(&root, "project", report.sbproj)
+	}
 	jsondoc.set(&root, "files", num(f64(report.files)))
 	jsondoc.set(&root, "bytes", num(f64(report.bytes)))
 	jsondoc.set(&root, "read", num(f64(report.read)))

@@ -42,6 +42,14 @@ Kind :: enum u8 {
 	Huge_Scene,
 	Duplicate,
 	Unused,
+	// Model contracts are a separate check, not project --only/--fix kinds.
+	Contract_Parameter,
+	Contract_Attachment,
+	Contract_Bounds,
+	Contract_Collision,
+	Contract_Attribute,
+	Contract_Material,
+	Obsolete_Node,
 }
 
 Kind_Info :: struct {
@@ -72,11 +80,18 @@ KINDS := [Kind]Kind_Info {
 	.Huge_Scene           = {"huge-scene", "Huge scenes", .Warning, ""},
 	.Duplicate            = {"duplicate", "Duplicate assets", .Info, "Keep one, repoint the rest"},
 	.Unused               = {"unused", "Unused assets", .Info, "Move to quarantine"},
+	.Contract_Parameter   = {"parameter", "Exposed graph parameters", .Error, ""},
+	.Contract_Attachment  = {"attachment", "Model attachments", .Error, ""},
+	.Contract_Bounds      = {"bounds", "Render bounds", .Error, ""},
+	.Contract_Collision   = {"collision", "Collision geometry", .Error, ""},
+	.Contract_Attribute   = {"attribute", "Shader attributes", .Error, ""},
+	.Contract_Material    = {"material", "Model materials", .Error, ""},
+	.Obsolete_Node        = {"obsolete-node", "Obsolete ModelDoc nodes", .Error, ""},
 }
 
 kind_from_name :: proc(name: string) -> (kind: Kind, ok: bool) {
 	for info, k in KINDS {
-		if info.name == name {
+		if k < .Contract_Parameter && info.name == name {
 			return k, true
 		}
 	}

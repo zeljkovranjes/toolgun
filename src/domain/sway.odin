@@ -1,7 +1,5 @@
-// Sway: finds the chains of bones a humanoid's skeleton does not account for
-// (a tail, hair, a skirt), says what each one is, and gives it what s&box
-// sways it with: a physics body on each bone, held to the body before it by a
-// soft weld, a spring that returns it to its pose.
+// Sway finds loose chains on any skeleton and gives each bone a physics body,
+// held to the body before it by a soft weld that springs back to its pose.
 package domain
 
 import "core:math"
@@ -16,6 +14,30 @@ Sway_Preset :: enum u8 {
 	Ears,
 	Bounce,
 	Skirt,
+	Fluff,
+	Ribbon,
+	Charm,
+	Whisker,
+	Antenna,
+	Wingtip,
+	Tentacle,
+}
+
+// Stable words shared by --set, JSON and the model's chain folders.
+SWAY_PRESET_WORDS := [Sway_Preset]string {
+	.Off      = "off",
+	.Tail     = "tail",
+	.Hair     = "hair",
+	.Ears     = "ears",
+	.Bounce   = "bounce",
+	.Skirt    = "skirt",
+	.Fluff    = "fluff",
+	.Ribbon   = "ribbon",
+	.Charm    = "charm",
+	.Whisker  = "whisker",
+	.Antenna  = "antenna",
+	.Wingtip  = "wingtip",
+	.Tentacle = "tentacle",
 }
 
 Sway_Settings :: struct {
@@ -28,12 +50,19 @@ Sway_Settings :: struct {
 }
 
 SWAY_PRESETS := [Sway_Preset]Sway_Settings {
-	.Off    = {},
-	.Tail   = {on = true, stiffness = 5, damping = 0.6},
-	.Hair   = {on = true, stiffness = 8, damping = 0.8},
-	.Ears   = {on = true, stiffness = 18, damping = 1},
-	.Bounce = {on = true, stiffness = 12, damping = 0.5},
-	.Skirt  = {on = true, stiffness = 4, damping = 0.9},
+	.Off      = {},
+	.Tail     = {on = true, stiffness = 5, damping = 0.6},
+	.Hair     = {on = true, stiffness = 8, damping = 0.8},
+	.Ears     = {on = true, stiffness = 18, damping = 1},
+	.Bounce   = {on = true, stiffness = 12, damping = 0.5},
+	.Skirt    = {on = true, stiffness = 4, damping = 0.9},
+	.Fluff    = {on = true, stiffness = 14, damping = 0.7},
+	.Ribbon   = {on = true, stiffness = 6, damping = 0.75},
+	.Charm    = {on = true, stiffness = 7, damping = 0.45},
+	.Whisker  = {on = true, stiffness = 24, damping = 0.95},
+	.Antenna  = {on = true, stiffness = 10, damping = 0.55},
+	.Wingtip  = {on = true, stiffness = 16, damping = 0.9},
+	.Tentacle = {on = true, stiffness = 3, damping = 0.85},
 }
 
 SWAY_STIFFNESS_RANGE :: [2]f32{0.5, 40}
@@ -87,91 +116,143 @@ sway_set_preset :: proc(chain: ^Sway_Chain, preset: Sway_Preset, height: f32) {
 	chain.custom = false
 }
 
-// A bone's name as lower-case words: split at anything but a letter, and
-// where a capital follows a small letter (ButtTail: butt, tail).
+// Use the mapper's word boundaries, not substring matches: "chair" is not
+// hair, "tailgate" is not a tail, and an FBX namespace is not the bone.
 @(private = "file")
-name_words :: proc(name: string) -> []string {
-	words := make([dynamic]string, context.temp_allocator)
-	start := -1
-	for i := 0; i <= len(name); i += 1 {
-		letter := i < len(name) && (name[i] >= 'a' && name[i] <= 'z' || name[i] >= 'A' && name[i] <= 'Z')
-		camel := letter && start >= 0 && i > start && name[i] >= 'A' && name[i] <= 'Z' && name[i - 1] >= 'a' && name[i - 1] <= 'z'
-		if (!letter || camel) && start >= 0 {
-			append(&words, strings.to_lower(name[start:i], context.temp_allocator))
-			start = -1
-		}
-		if letter && start < 0 {
-			start = i
-		}
+sway_words :: proc(name: string, storage: []string) -> []string {
+	local := name[strings.last_index_any(name, ":|") + 1:]
+	words := storage[:split_words(local, storage)]
+	for &w in words {
+		w = strings.to_lower(w, context.temp_allocator)
 	}
-	return words[:]
+	return words
 }
 
 @(private = "file")
-Word_Match :: enum {
-	Whole,
-	Starts,
-	Holds,
-}
-
-@(private = "file")
-has_word :: proc(words: []string, match: Word_Match, wanted: ..string) -> bool {
+has_word :: proc(words: []string, wanted: ..string) -> bool {
 	for w in words {
 		for want in wanted {
-			switch match {
-			case .Whole:
-				if w == want {
-					return true
-				}
-			case .Starts:
-				if strings.has_prefix(w, want) {
-					return true
-				}
-			case .Holds:
-				if strings.contains(w, want) {
-					return true
-				}
+			if w == want {
+				return true
 			}
 		}
 	}
 	return false
 }
 
-// A limb's helpers, a face's own bones and sockets for things held or
-// aimed: never swayed. The retargeter's helper names would not do here: it
-// counts "jiggle", "tip" and "end" among them, which strands are named for.
-@(private = "file")
-never_sways :: proc(name: string) -> bool {
-	words := name_words(name)
-	if has_word(words, .Holds, "twist", "helper", "ikrule", "corrective") || has_word(words, .Whole, "roll", "ik", "target", "pole", "ulna", "bicep", "elbow", "knee", "glute", "ctrl", "control", "nub") {
-		return true
+// Unlike retargeting, a "tip", "end" or "jiggle" can be a real loose bone.
+@(private)
+sway_helper :: proc(words: []string) -> bool {
+	for w in words {
+		if strings.contains(w, "twist") || strings.contains(w, "helper") || strings.contains(w, "corrective") ||
+		   strings.has_prefix(w, "ik") || strings.has_suffix(w, "ik") || strings.has_prefix(w, "ctrl") || strings.has_suffix(w, "ctrl") {
+			return true
+		}
 	}
-	if has_word(words, .Starts, "eye", "brow", "jaw", "teeth", "tooth", "tongue", "cheek", "nose", "mouth", "pupil", "iris") {
-		return true
-	}
-	if has_word(words, .Whole, "lid", "lids", "lip", "lips", "face", "aim", "attach", "attachment", "socket", "weapon", "camera", "hold", "prop") {
-		return true
-	}
-	return false
+	return has_word(words, "roll", "fk", "effector", "target", "pole", "constraint", "control", "driver", "drv", "mch", "org", "nub",
+	                "aim", "attach", "attachment", "socket", "weapon", "camera", "hold", "prop", "matrix", "locator", "handle")
 }
 
-// What a chain's name says it is; ok false when it says nothing.
-@(private = "file")
-preset_by_name :: proc(name: string) -> (preset: Sway_Preset, ok: bool) {
-	words := name_words(name)
-	switch {
-	case has_word(words, .Holds, "hair", "ponytail", "pigtail", "twintail", "braid", "ahoge", "fringe", "strand", "beard") || has_word(words, .Starts, "bang"):
-		return .Hair, true
-	case has_word(words, .Whole, "tail", "tails") || has_word(words, .Starts, "tail"):
-		return .Tail, true
-	case has_word(words, .Whole, "ear", "ears"):
-		return .Ears, true
-	case has_word(words, .Holds, "skirt", "dress", "cloak", "coat", "scarf", "ribbon", "sleeve", "tassel", "apron", "tabard", "poncho", "kilt", "veil") || has_word(words, .Whole, "cape", "robe", "cloth", "hood", "flap", "loin"):
-		return .Skirt, true
-	case has_word(words, .Holds, "breast", "boob", "belly", "tummy", "jiggle", "bounce") || has_word(words, .Whole, "bust", "butt", "chest"):
-		return .Bounce, true
+@(private)
+sway_is_helper :: proc(name: string) -> bool {
+	storage: [16]string
+	return sway_helper(sway_words(name, storage[:]))
+}
+
+@(private)
+Sway_Hint :: struct {
+	preset: Sway_Preset,
+	// A control or socket, a structural part of the body, or a wing
+	// (only its tip is loose without an explicit edit).
+	helper, body, wing: bool,
+}
+
+@(private)
+sway_hint :: proc(name: string, kind: Role_Kind, on_wing: bool) -> (hint: Sway_Hint) {
+	storage: [16]string
+	words := sway_words(name, storage[:])
+	if sway_helper(words) {
+		return {helper = true}
 	}
-	return .Off, false
+	wing := has_word(words, "wing", "wings", "wingtip", "wingtips", "forewing", "hindwing")
+	if wing || on_wing && has_word(words, "tip", "tips") {
+		if has_word(words, "tip", "tips", "wingtip", "wingtips") {
+			return {preset = .Wingtip}
+		}
+		return {body = true, wing = true}
+	}
+	// Even a named strand must not pull a locomotion chain or mechanism.
+	if has_word(words, "leg", "legs", "foreleg", "hindleg", "arm", "elbow", "knee", "paw", "paws", "hoof", "hooves", "hock",
+	            "foot", "toe", "ankle", "thigh", "shin", "calf", "coxa", "femur", "tibia", "tarsus", "claw", "talon", "fin",
+	            "wheel", "axle", "rotor", "rudder", "gear", "gate", "light") {
+		return {body = true}
+	}
+	switch {
+	case has_word(words, "fluff", "fluffy", "tuft", "tufts"):
+		hint.preset = .Fluff
+	case has_word(words, "ribbon", "ribbons"):
+		hint.preset = .Ribbon
+	case has_word(words, "charm", "charms", "pendant", "collarcharm"):
+		hint.preset = .Charm
+	case has_word(words, "whisker", "whiskers", "vibrissa", "vibrissae"):
+		hint.preset = .Whisker
+	case has_word(words, "antenna", "antennae", "antennas", "feeler", "feelers"):
+		hint.preset = .Antenna
+	case has_word(words, "tentacle", "tentacles", "tendril"):
+		hint.preset = .Tentacle
+	case has_word(words, "hair", "ponytail", "pigtail", "twintail", "braid", "braids", "ahoge", "fringe", "strand", "beard", "bang", "bangs", "mane"):
+		hint.preset = .Hair
+	case has_word(words, "tail", "tails", "tailbase", "tailtip"):
+		hint.preset = .Tail
+	case has_word(words, "ear", "ears", "eartip"):
+		hint.preset = .Ears
+	case has_word(words, "skirt", "dress", "cloak", "coat", "scarf", "sleeve", "tassel", "apron", "tabard", "poncho", "kilt", "veil", "cape", "robe", "cloth", "hood", "loin"):
+		hint.preset = .Skirt
+	case has_word(words, "breast", "boob", "belly", "tummy", "jiggle", "bounce", "bust", "butt"):
+		hint.preset = .Bounce
+	case:
+		hint.body = kind >= .Hips && kind <= .Pinky || kind == .Jaw ||
+		            has_word(words, "root", "body", "trunk", "thorax", "spine", "pelvis", "head", "neck", "chest", "tailbone")
+		for w in words {
+			for part in ([?]string{"eye", "brow", "jaw", "teeth", "tooth", "tongue", "cheek", "nose", "mouth", "pupil", "iris"}) {
+				hint.body ||= strings.has_prefix(w, part)
+			}
+		}
+		hint.body ||= has_word(words, "lid", "lids", "lip", "lips", "face", "ulna", "bicep", "glute")
+	}
+	return
+}
+
+// Only use the old positional guesses on a convincingly mapped upright
+// human. Four legs can map as arms and legs, and wings can map as hands.
+@(private = "file")
+sway_humanoid :: proc(rig: Rig, mapping: Bone_Mapping, hints: []Sway_Hint) -> bool {
+	if !named_humanoid(mapping) {
+		return false
+	}
+	for bone in mapping.bones {
+		if bone < 0 {
+			continue
+		}
+		if bone >= len(hints) || hints[bone].wing || hints[bone].preset != .Off {
+			return false
+		}
+	}
+	for arm in ([2][3]Role{{.Upper_Arm_L, .Forearm_L, .Hand_L}, {.Upper_Arm_R, .Forearm_R, .Hand_R}}) {
+		recognised := false
+		for role in arm {
+			b := mapping.bones[role]
+			arm_bone := rig.names[b].kind >= .Upper_Arm && rig.names[b].kind <= .Hand
+			if hints[b].helper || hints[b].body && !arm_bone {
+				return false
+			}
+			recognised ||= arm_bone
+		}
+		if !recognised {
+			return false
+		}
+	}
+	return upright(rig, mapping)
 }
 
 @(private = "file")
@@ -200,10 +281,9 @@ place_of :: proc(role: int) -> Body_Place {
 	return .Limb
 }
 
-// Finds the chains of a rigged model: the bones that carry skin, play no part
-// in the humanoid mapping and hang from it, each run of them in a line one
-// chain. Every chain comes with the preset its name or its place suggests;
-// those that suggest nothing are listed switched off. Allocates in allocator.
+// A name starts a loose strand anywhere on the tree. Unnamed bones can
+// continue it but cannot lead into it. Only a trusted human mapping also
+// suggests unnamed strands by where they hang. Allocates in allocator.
 sway_detect :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping, allocator := context.allocator) -> (chains: [dynamic]Sway_Chain, height: f32) {
 	context.allocator = allocator
 	chains = make([dynamic]Sway_Chain)
@@ -212,43 +292,38 @@ sway_detect :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping, a
 		return
 	}
 	rig := analyze(skeleton, context.temp_allocator)
-	height = max(rig.height, 1e-3)
-	role_of := make([]int, n, context.temp_allocator)
-	for &r in role_of {
-		r = -1
-	}
-	for bone, role in mapping.bones {
-		if bone >= 0 && bone < n {
-			role_of[bone] = int(role)
-		}
-	}
-	// The body: every mapped bone and what it hangs from.
-	body := make([]bool, n, context.temp_allocator)
-	for role, i in role_of {
-		if role < 0 {
-			continue
-		}
-		for p := i; p >= 0; p = skeleton.bones[p].parent {
-			body[p] = true
-		}
-	}
-	// What each bone hangs from, and whether that is a hand or a foot: fingers
-	// and toes a mapping has no role for are still no strands.
-	attach := make([]int, n, context.temp_allocator)
-	limb_end := make([]bool, n, context.temp_allocator)
+	hints := make([]Sway_Hint, n, context.temp_allocator)
+	low, high := rig.position[0], rig.position[0]
 	for b, i in skeleton.bones {
-		p := b.parent
-		attach[i] = body[i] ? i : (p >= 0 ? attach[p] : -1)
-		if p >= 0 {
-			limb_end[i] = limb_end[p]
-			if role := role_of[p]; role >= 0 {
-				#partial switch Role(role) {
-				case .Hand_L, .Hand_R, .Foot_L, .Foot_R, .Toe_L, .Toe_R:
-					limb_end[i] = true
-				case:
-					limb_end[i] ||= Role(role) > LAST_CORE_ROLE
-				}
+		hints[i] = sway_hint(b.name, rig.names[i].kind, b.parent >= 0 && hints[b.parent].wing)
+		if b.parent >= 0 && hints[b.parent].helper && !hints[i].body {
+			hints[i].helper = true
+		}
+		low, high = linalg.min(low, rig.position[i]), linalg.max(high, rig.position[i])
+	}
+	human := sway_humanoid(rig, mapping, hints)
+	role_of: []int
+	place_of_bone: []Body_Place
+	if human {
+		role_of = make([]int, n, context.temp_allocator)
+		place_of_bone = make([]Body_Place, n, context.temp_allocator)
+		for &r in role_of {
+			r = -1
+		}
+		for bone, role in mapping.bones {
+			if bone >= 0 {
+				role_of[bone] = int(role)
 			}
+		}
+	}
+	// A bone carrying a structural descendant is not itself a loose
+	// strand, even if a misleading name or a gap in the mapping says so.
+	body := make([]bool, n, context.temp_allocator)
+	for i := n - 1; i >= 0; i -= 1 {
+		p := skeleton.bones[i].parent
+		body[i] ||= p < 0 || hints[i].body || human && role_of[i] >= 0
+		if p >= 0 && body[i] {
+			body[p] = true
 		}
 	}
 	// The skin each bone carries, how far from the bone it reaches and where
@@ -259,6 +334,7 @@ sway_detect :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping, a
 	held := make([]f32, n, context.temp_allocator)
 	skinned := false
 	for m in meshes {
+		skinned ||= len(m.joints) > 0
 		for joints, v in m.joints {
 			if v >= len(m.weights) || v >= len(m.positions) {
 				break
@@ -271,12 +347,14 @@ sway_detect :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping, a
 					continue
 				}
 				carries[j] = true
-				skinned = true
 				if weights[k] > most {
 					strongest, most = j, weights[k]
 				}
 			}
 			if strongest >= 0 {
+				if !human {
+					low, high = linalg.min(low, m.positions[v]), linalg.max(high, m.positions[v])
+				}
 				reach[strongest] = max(reach[strongest], linalg.length(m.positions[v] - rig.position[strongest]))
 				middle[strongest] += m.positions[v]
 				held[strongest] += 1
@@ -291,74 +369,93 @@ sway_detect :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping, a
 			carries[p] = true
 		}
 	}
+	// A horizontal rig (rope, serpent, spread wings) may have no height.
+	extent := high - low
+	height = max(human ? rig.height : max(extent.x, extent.y, extent.z), 1e-3)
 	extra := make([]bool, n, context.temp_allocator)
+	next := make([]int, n, context.temp_allocator)
+	loose := 0
 	for b, i in skeleton.bones {
-		extra[i] = !body[i] && attach[i] >= 0 && !limb_end[i] && !never_sways(b.name) && (carries[i] || !skinned)
-	}
-	strands :: proc(rig: Rig, extra: []bool, bone: int) -> (count, last: int) {
-		last = -1
-		for c in rig.children[bone] {
-			if extra[c] {
-				count += 1
-				last = c
+		next[i] = -1
+		p := b.parent
+		if human {
+			if role_of[i] >= 0 || p < 0 {
+				place_of_bone[i] = place_of(role_of[i])
+			} else {
+				place_of_bone[i] = place_of_bone[p]
 			}
 		}
-		return
-	}
-	named := make([dynamic]bool, context.temp_allocator)
-	for b, i in skeleton.bones {
-		if !extra[i] {
+		if body[i] || hints[i].helper || skinned && !carries[i] {
 			continue
 		}
-		if p := b.parent; p >= 0 && extra[p] {
-			if count, _ := strands(rig, extra, p); count == 1 {
-				// The next bone of its parent's chain.
+		if hints[i].preset == .Off {
+			if extra[p] {
+				hints[i].preset = hints[p].preset
+			} else if !human || !body[p] || place_of_bone[p] == .Limb {
 				continue
 			}
 		}
-		bones := make([dynamic]int)
-		for at := i; at >= 0; {
-			append(&bones, at)
-			count, next := strands(rig, extra, at)
-			at = count == 1 ? next : -1
+		extra[i] = true
+		loose += 1
+		// A fork or a change of preset starts a new chain, welded to
+		// the actual parent, not to some distant mapped ancestor.
+		if extra[p] {
+			next[p] = next[p] == -1 && hints[i].preset == hints[p].preset ? i : -2
 		}
+	}
+	if loose == 0 {
+		return
+	}
+	// One pool for all strands, including rigs with many one-bone tufts.
+	strand := make([]int, loose)
+	radii := make([]f32, loose)
+	used := 0
+	for b, i in skeleton.bones {
+		if !extra[i] || next[b.parent] == i {
+			continue
+		}
+		first := used
+		for at := i; at >= 0; at = next[at] {
+			strand[used] = at
+			used += 1
+		}
+		bones := strand[first:used]
 		chain := Sway_Chain {
 			name   = b.name,
-			bones  = bones[:],
-			attach = attach[i],
+			bones  = bones,
+			radii  = radii[first:used],
+			attach = b.parent,
+			preset = hints[i].preset,
 		}
 		// Its last stretch points at the middle of the skin its last bone
 		// carries (else on the way the chain came), as far as that skin reaches.
 		end := bones[len(bones) - 1]
 		way := middle[end] - rig.position[end]
 		if linalg.length(way) < height * 0.005 {
-			way = rig.position[end] - rig.position[len(bones) > 1 ? bones[len(bones) - 2] : attach[i]]
+			way = rig.position[end] - rig.position[len(bones) > 1 ? bones[len(bones) - 2] : b.parent]
 		}
 		chain.tip_way = linalg.length(way) > 1e-6 ? linalg.normalize(way) : -rig.up
 		// Twice as far as the middle of that skin, and no further than it reaches.
 		chain.tip = reach[end] > 0 ? min(reach[end], max(linalg.length(middle[end] - rig.position[end]) * 2, height * 0.01)) : height * 0.03
 		sway_measure(&chain, rig.position)
-		preset, by_name := preset_by_name(b.name)
-		chain.preset = preset
-		if by_name {
-			chain.reason = "its name"
+		if chain.preset != .Off {
+			chain.reason = "the strand's name"
 		}
 		append(&chains, chain)
-		append(&named, by_name)
 	}
 	// A ring of unnamed chains around the hips is a skirt.
 	around_hips := 0
-	for c, i in chains {
-		if !named[i] && len(c.bones) >= 2 && place_of(role_of[c.attach]) == .Hips {
+	for c in chains {
+		if c.preset == .Off && len(c.bones) >= 2 && place_of_bone[c.attach] == .Hips {
 			around_hips += 1
 		}
 	}
-	for &c, i in chains {
-		if !named[i] {
+	for &c in chains {
+		if c.preset == .Off {
 			first, last := rig.position[c.bones[0]], rig.position[c.bones[len(c.bones) - 1]]
 			run := last - first
 			back := linalg.length(run) > 0 && linalg.dot(linalg.normalize(run), rig.forward) < -0.3
-			switch place_of(role_of[c.attach]) {
+			switch place_of_bone[c.attach] {
 			case .Head:
 				if len(c.bones) >= 2 {
 					c.preset, c.reason = .Hair, "it hangs from the head"
@@ -426,7 +523,6 @@ sway_detect :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping, a
 		}
 	}
 	for &c in chains {
-		c.radii = make([]f32, len(c.bones))
 		for b, k in c.bones {
 			radius := held[b] > 0 ? away[b] / held[b] : sway_default_radius(c.length / f32(len(c.bones)))
 			c.radii[k] = clamp(radius, height * 0.004, height * 0.05)

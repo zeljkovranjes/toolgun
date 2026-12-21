@@ -1,7 +1,6 @@
 package domain
 
 import "core:fmt"
-import "core:math"
 import "core:math/linalg"
 import "core:strconv"
 import "core:strings"
@@ -41,23 +40,26 @@ sway_default_radius :: proc(stretch: f32) -> f32 {
 	return max(stretch * 0.25, 1e-3)
 }
 
-// A bone by the name s&box compiles it to, -1 for none.
+// Both the original name and the one s&box compiles it to. Build once
+// rather than allocating every name again for each shape and joint.
 @(private)
-sway_bone_named :: proc(skeleton: Skeleton, name: string) -> int {
+sway_bone_index :: proc(skeleton: Skeleton) -> map[string]int {
+	names := make(map[string]int, len(skeleton.bones), context.temp_allocator)
 	for b, i in skeleton.bones {
-		if strings.equal_fold(vmdl.bone_name(b.name, context.temp_allocator), name) || strings.equal_fold(b.name, name) {
-			return i
-		}
+		name := strings.to_lower(b.name, context.temp_allocator)
+		names[name] = i
+		names[vmdl.bone_name(name, context.temp_allocator)] = i
 	}
-	return -1
+	return names
 }
 
 // A chain made by hand: bone and the bones in a line below it, up to a fork
-// or a bone a chain already has. ok is false when bone is taken.
+// or a bone a chain already has. A root has no anchor. Never include
+// controls in the physics chain, even on a hand-picked branch.
 sway_chain_from :: proc(skeleton: Skeleton, chains: []Sway_Chain, bone: int, allocator := context.allocator) -> (chain: Sway_Chain, ok: bool) {
 	context.allocator = allocator
 	n := len(skeleton.bones)
-	if bone < 0 || bone >= n {
+	if bone < 0 || bone >= n || skeleton.bones[bone].parent < 0 || sway_is_helper(skeleton.bones[bone].name) {
 		return
 	}
 	taken := make([]bool, n, context.temp_allocator)
@@ -70,17 +72,16 @@ sway_chain_from :: proc(skeleton: Skeleton, chains: []Sway_Chain, bone: int, all
 		return
 	}
 	position := sway_rest_positions(skeleton)
-	bones := make([dynamic]int)
-	for at := bone; at >= 0; {
-		append(&bones, at)
-		next, count := -1, 0
-		for b, i in skeleton.bones {
-			if b.parent == at {
-				next = i
-				count += 1
-			}
+	next := make([]int, n, context.temp_allocator)
+	for b, i in skeleton.bones {
+		next[i] = -1
+		if p := b.parent; p >= bone && !sway_is_helper(b.name) {
+			next[p] = next[p] == -1 && !taken[i] ? i : -2
 		}
-		at = count == 1 && !taken[next] ? next : -1
+	}
+	bones := make([dynamic]int)
+	for at := bone; at >= 0; at = next[at] {
+		append(&bones, at)
 	}
 	chain = {
 		name   = skeleton.bones[bone].name,
@@ -266,114 +267,109 @@ sway_folder_parse :: proc(name: string) -> (title: string, tint: [3]u8, tinted: 
 	return name[:open], {u8(value >> 16), u8(value >> 8), u8(value)}, true
 }
 
-// Makes the chains what a model's own loose-bone nodes say. Each of the
-// nodes' folders is one chain as it was written: a found chain is cut where
-// its bones change folder, a part with a folder takes that folder's settings,
-// name and colour, a part without one is switched off, and a swayed bone no
-// chain has becomes one. node_scale is the model's units per mesh-file unit.
+// The model's own folders, not detection, determine the enabled chains.
+// This preserves a hand-made chain even when it crosses a detection
+// boundary (e.g. a whole wing joined to its tip). Only the gaps are off.
 sway_apply_existing :: proc(chains: ^[dynamic]Sway_Chain, sway: vmdl.Sway, skeleton: Skeleton, height, node_scale: f32, allocator := context.allocator) {
 	context.allocator = allocator
 	n := len(skeleton.bones)
 	scale := node_scale > 0 ? node_scale : 1
-	// Each swayed bone's folder, and its body's thickness.
-	group := make([]int, n, context.temp_allocator)
+	names := sway_bone_index(skeleton)
+	world := make([]Transform, n, context.temp_allocator)
+	model.rest_world(skeleton, world)
+	position := make([][3]f32, n, context.temp_allocator)
+	for w, i in world {
+		position[i] = w.translation
+	}
+	covered := make([]bool, n, context.temp_allocator)
 	radius := make([]f32, n, context.temp_allocator)
-	for &g in group {
-		g = -1
-	}
-	for g, gi in sway.groups {
-		for j in g.joints {
-			if i := sway_bone_named(skeleton, j.child); i >= 0 && j.soft {
-				group[i] = gi
-			}
-		}
+	tip := make([][3]f32, n, context.temp_allocator)
+	out := make([dynamic]Sway_Chain, 0, len(sway.groups))
+	for g in sway.groups {
 		for s in g.shapes {
-			if i := sway_bone_named(skeleton, s.bone); i >= 0 {
+			if i, ok := names[strings.to_lower(s.bone, context.temp_allocator)]; ok {
 				radius[i] = s.radius * scale
+				tip[i] = model.rotate(world[i].rotation, s.point1 * scale)
 			}
 		}
-	}
-	// What a folder's chain was set to: its first bone's joint has the
-	// stiffness as set (the bones after it are softer by the taper).
-	adopt :: proc(c: ^Sway_Chain, sway: vmdl.Sway, group: []int, radius: []f32, height: f32) {
-		for b, k in c.bones {
-			if radius[b] > 0 {
-				c.radii[k] = radius[b]
-			}
-		}
-		c.edited = true
-		c.settings, c.custom = {}, false
-		gi := group[c.bones[0]]
-		if gi < 0 {
-			return
-		}
-		g := sway.groups[gi]
-		first := vmdl.bone_name(c.name)
+		bones := make([dynamic]int, 0, len(g.joints))
+		c := Sway_Chain{edited = true, reason = "the model's loose-bone folder"}
 		for j in g.joints {
-			if j.soft && j.child == first {
-				c.settings = {on = true, stiffness = math.round(j.angular_frequency * 100) / 100, damping = j.angular_damping}
+			i, ok := names[strings.to_lower(j.child, context.temp_allocator)]
+			if !ok || !j.soft || covered[i] || skeleton.bones[i].parent < 0 {
+				continue
+			}
+			if len(bones) == 0 {
+				c.name = skeleton.bones[i].name
+				c.attach = skeleton.bones[i].parent
+				c.settings = {on = true, stiffness = j.angular_frequency, damping = j.angular_damping}
+			}
+			covered[i] = true
+			append(&bones, i)
+		}
+		if len(bones) == 0 {
+			continue
+		}
+		c.bones = bones[:]
+		end := bones[len(bones) - 1]
+		c.tip = linalg.length(tip[end])
+		if c.tip > 0 {
+			c.tip_way = tip[end] / c.tip
+		}
+		sway_measure(&c, position)
+		c.radii = make([]f32, len(bones))
+		for b, k in bones {
+			c.radii[k] = radius[b] > 0 ? radius[b] : sway_default_radius(c.length / f32(len(bones)))
+		}
+		// Legacy folders have no preset word. Recognise unmodified
+		// settings, otherwise use the bone's own suggestion as the base.
+		for word, preset in SWAY_PRESET_WORDS {
+			if word == g.preset || g.preset == "" && sway_same(c.settings, sway_preset_settings(preset, c.length, height)) {
+				c.preset = preset
+				break
 			}
 		}
-		if !c.settings.on {
-			return
+		if c.preset == .Off {
+			c.preset = sway_hint(c.name, .None, false).preset
+			if c.preset == .Off {
+				c.preset = .Hair
+			}
 		}
 		c.custom = !sway_same(c.settings, sway_preset_settings(c.preset, c.length, height))
 		title, tint, tinted := sway_folder_parse(g.name)
 		c.label = strings.equal_fold(title, c.name) ? "" : strings.clone(title)
 		c.tint, c.tinted = tint, tinted
+		append(&out, c)
 	}
-	covered := make([]bool, n, context.temp_allocator)
-	for at := 0; at < len(chains); at += 1 {
-		c := &chains[at]
-		// Where the nodes' own chain ends.
-		for b, k in c.bones[1:] {
-			if group[b] != group[c.bones[0]] {
-				if sway_split(chains, skeleton, at, k + 1) {
-					c = &chains[at]
+	// Keep each contiguous run omitted from the saved folders available
+	// for editing. An off bone between two enabled runs remains their anchor.
+	for c in chains {
+		for i := 0; i < len(c.bones); {
+			if covered[c.bones[i]] {
+				i += 1
+				continue
+			}
+			first := i
+			for i < len(c.bones) && !covered[c.bones[i]] {
+				i += 1
+			}
+			off := c
+			off.bones, off.radii = c.bones[first:i], c.radii[first:i]
+			off.name = skeleton.bones[off.bones[0]].name
+			off.attach = skeleton.bones[off.bones[0]].parent
+			if i < len(c.bones) {
+				gap := position[c.bones[i]] - position[c.bones[i - 1]]
+				off.tip = linalg.length(gap)
+				if off.tip > 0 {
+					off.tip_way = gap / off.tip
 				}
-				break
 			}
+			sway_measure(&off, position)
+			off.settings, off.custom, off.edited = {}, false, true
+			append(&out, off)
 		}
-		for b in c.bones {
-			covered[b] = true
-		}
-		adopt(c, sway, group, radius, height)
 	}
-	// Swayed bones outside every chain: added by hand before.
-	for i in 0 ..< n {
-		if covered[i] || group[i] < 0 {
-			continue
-		}
-		chain, ok := sway_chain_from(skeleton, chains[:], i)
-		if !ok {
-			continue
-		}
-		// Only as far down as its folder goes.
-		keep := 1
-		for b, k in chain.bones[1:] {
-			if group[b] != group[i] {
-				break
-			}
-			keep = k + 2
-		}
-		if keep < len(chain.bones) {
-			position := sway_rest_positions(skeleton)
-			gap := position[chain.bones[keep]] - position[chain.bones[keep - 1]]
-			chain.bones, chain.radii = chain.bones[:keep], chain.radii[:keep]
-			chain.tip = linalg.length(gap)
-			if chain.tip > 1e-6 {
-				chain.tip_way = gap / chain.tip
-			}
-			sway_measure(&chain, position)
-		}
-		chain.preset, chain.reason = .Hair, "set in the model"
-		adopt(&chain, sway, group, radius, height)
-		chain.custom = chain.settings.on
-		for b in chain.bones {
-			covered[b] = true
-		}
-		append(chains, chain)
-	}
+	chains^ = out
 }
 
 // The chains as ModelDoc's nodes, in the mesh file's units (model units
@@ -392,9 +388,12 @@ sway_modeldoc :: proc(chains: []Sway_Chain, skeleton: Skeleton, height, node_sca
 	model.rest_world(skeleton, world)
 	k := node_scale > 0 ? 1 / node_scale : 1
 	has_body := make([]bool, n, context.temp_allocator)
-	for name in bodies {
-		if i := sway_bone_named(skeleton, name); i >= 0 {
-			has_body[i] = true
+	if len(bodies) > 0 {
+		names := sway_bone_index(skeleton)
+		for name in bodies {
+			if i, ok := names[strings.to_lower(name, context.temp_allocator)]; ok {
+				has_body[i] = true
+			}
 		}
 	}
 	// A swayed bone has a body too: a chain cut in two hangs its second part
@@ -471,7 +470,7 @@ sway_modeldoc :: proc(chains: []Sway_Chain, skeleton: Skeleton, height, node_sca
 			})
 			above = b
 		}
-		append(&groups, vmdl.Sway_Group{sway_folder_name(c), shapes[:], joints[:]})
+		append(&groups, vmdl.Sway_Group{sway_folder_name(c), SWAY_PRESET_WORDS[c.preset], shapes[:], joints[:]})
 	}
 	return {anchors = anchors[:], anchor_joints = anchor_joints[:], groups = groups[:]}
 }

@@ -91,6 +91,9 @@ New_Model :: struct {
 	// Poses made of morphs (MorphFrame): s&box's visemes (viseme_AA ...)
 	// that lipsync drives, and face poses.
 	morph_frames: []Morph_Frame,
+	parts:        Export_Parts,
+	// AnimGraph2 asset path (.ag), empty for no graph.
+	graph:        string,
 }
 
 // A pose of morphs at weights, as the Citizen's visemes are written.
@@ -135,22 +138,13 @@ write_model :: proc(m: New_Model, allocator := context.allocator) -> string {
 	open_object(&w, "")
 	str_member(&w, "_class", "RenderMeshList")
 	open_array(&w, "children")
-	open_object(&w, "")
-	str_member(&w, "_class", "RenderMeshFile")
-	str_member(&w, "name", compiled_node_name(m.mesh_name, context.temp_allocator))
-	str_member(&w, "filename", m.mesh_file)
-	raw_member(&w, "import_translation", "[ 0.0, 0.0, 0.0 ]")
-	raw_member(&w, "import_rotation", "[ 0.0, 0.0, 0.0 ]")
-	number(&w, "import_scale", 1)
-	str_member(&w, "align_origin_x_type", "None")
-	str_member(&w, "align_origin_y_type", "None")
-	str_member(&w, "align_origin_z_type", "None")
-	str_member(&w, "parent_bone", "")
-	open_object(&w, "import_filter")
-	boolean(&w, "exclude_by_default", false)
-	raw_member(&w, "exception_list", "[  ]")
-	close_object(&w, false)
-	close_object(&w, true)
+	if len(m.parts.meshes) == 0 {
+		model_mesh(&w, m.mesh_file, compiled_node_name(m.mesh_name, context.temp_allocator), false)
+	} else {
+		for name in m.parts.meshes {
+			model_mesh(&w, m.mesh_file, name, true)
+		}
+	}
 	close_array(&w)
 	close_object(&w, true)
 
@@ -162,25 +156,31 @@ write_model :: proc(m: New_Model, allocator := context.allocator) -> string {
 	str_member(&w, "bone_cull_type", "None")
 	close_object(&w, true)
 
-	if len(m.remaps) > 0 {
+	if len(m.remaps) > 0 || len(m.parts.skins) > 0 {
 		open_object(&w, "")
 		str_member(&w, "_class", "MaterialGroupList")
 		open_array(&w, "children")
 		open_object(&w, "")
 		str_member(&w, "_class", "DefaultMaterialGroup")
-		open_array(&w, "remaps")
-		for r in m.remaps {
-			open_object(&w, "")
-			str_member(&w, "from", r.from)
-			str_member(&w, "to", r.to)
-			close_object(&w, true)
-		}
-		close_array(&w)
+		model_remaps(&w, m.remaps)
 		boolean(&w, "use_global_default", false)
 		str_member(&w, "global_default_material", "")
 		close_object(&w, true)
+		for skin in m.parts.skins {
+			open_object(&w, "")
+			str_member(&w, "_class", "MaterialGroup")
+			str_member(&w, "name", skin.name)
+			model_remaps(&w, skin.remaps)
+			close_object(&w, true)
+		}
 		close_array(&w)
 		close_object(&w, true)
+	}
+	if len(m.parts.groups) > 0 {
+		model_body_groups(&w, m.parts.groups)
+	}
+	if len(m.parts.attachments) > 0 {
+		model_attachments(&w, m.parts.attachments)
 	}
 
 	if m.scale != 1 && m.scale > 0 {
@@ -266,6 +266,12 @@ write_model :: proc(m: New_Model, allocator := context.allocator) -> string {
 	str_member(&w, "model_archetype", "")
 	str_member(&w, "primary_associated_entity", "")
 	str_member(&w, "anim_graph_name", "")
+	if m.graph != "" {
+		key_line(&w, "animation_graph_name")
+		strings.write_string(&w.b, "resource:")
+		quoted_value(&w, m.graph)
+		strings.write_string(&w.b, w.newline)
+	}
 	str_member(&w, "base_model_name", "")
 	close_object(&w, false)
 	close_object(&w, false)
@@ -662,6 +668,7 @@ Material_Spec :: struct {
 	color:        string,
 	translucency: string,
 	tint:         [3]f32,
+	metal_rough:  Maybe([2]f32),
 	alpha_test:   bool,
 	cutoff:       f32,
 	translucent:  bool,
@@ -712,7 +719,18 @@ write_material :: proc(m: Material_Spec, allocator := context.allocator) -> stri
 		strings.write_string(&b, "\"\n")
 	}
 	strings.write_string(&b, "\tTextureNormal \"materials/default/default_normal.tga\"\n")
-	strings.write_string(&b, "\tTextureRoughness \"materials/default/default_rough.tga\"\n}\n")
+	if factors, ok := m.metal_rough.?; ok {
+		for field, i in ([2]string{"TextureMetalness", "TextureRoughness"}) {
+			strings.write_string(&b, "\t")
+			strings.write_string(&b, field)
+			strings.write_string(&b, " \"[")
+			strings.write_string(&b, format_number(buffer[:], factors[i]))
+			strings.write_string(&b, " 0 0 1]\"\n")
+		}
+	} else {
+		strings.write_string(&b, "\tTextureRoughness \"materials/default/default_rough.tga\"\n")
+	}
+	strings.write_string(&b, "}\n")
 	return strings.to_string(b)
 }
 
@@ -886,6 +904,12 @@ key_line :: proc(w: ^Writer, key: string) {
 @(private)
 str_member :: proc(w: ^Writer, key, value: string) {
 	key_line(w, key)
+	quoted_value(w, value)
+	strings.write_string(&w.b, w.newline)
+}
+
+@(private)
+quoted_value :: proc(w: ^Writer, value: string) {
 	strings.write_byte(&w.b, '"')
 	for i in 0 ..< len(value) {
 		c := value[i]
@@ -895,7 +919,6 @@ str_member :: proc(w: ^Writer, key, value: string) {
 		strings.write_byte(&w.b, c)
 	}
 	strings.write_byte(&w.b, '"')
-	strings.write_string(&w.b, w.newline)
 }
 
 @(private)

@@ -1,6 +1,7 @@
 package main
 
 import "core:fmt"
+import "core:path/filepath"
 import "core:strings"
 import "core:sync"
 
@@ -34,6 +35,8 @@ Asset_Check_Job :: struct {
 Asset_Check_State :: struct {
 	started:        bool,
 	project:        Field,
+	model, contract: Field,
+	model_mode:     bool,
 	scanning:       ^Job,
 	scanned:        ^Job,
 	thumbing:       ^Job,
@@ -132,11 +135,38 @@ asset_check_project :: proc() -> string {
 	return strings.trim_space(field_text(&app.asset_check.project))
 }
 
-// Checks the project in the field again.
+@(private = "file")
+asset_check_target :: proc() -> (path, contract: string) {
+	s := &app.asset_check
+	if s.model_mode {
+		return strings.trim_space(field_text(&s.model)), strings.trim_space(field_text(&s.contract))
+	}
+	return asset_check_project(), ""
+}
+
+@(private)
+asset_check_mode :: proc(model_mode: bool) {
+	s := &app.asset_check
+	if model_mode == s.model_mode {
+		return
+	}
+	s.model_mode = model_mode
+	job_drop(&s.scanning)
+	clear(&s.confirm)
+	s.finding = -1
+	s.only_fixable = false
+	s.hidden = {}
+	delete(s.error)
+	s.error = ""
+	job_drop(&s.fixed)
+	job_drop(&s.undone)
+}
+
+// Checks the project or model in the fields again.
 asset_check_scan :: proc() {
 	s := &app.asset_check
-	project := asset_check_project()
-	if project == "" || s.fixing != nil || s.undoing != nil {
+	project, contract := asset_check_target()
+	if project == "" || s.model_mode && contract == "" || s.fixing != nil || s.undoing != nil {
 		return
 	}
 	clear(&s.confirm)
@@ -147,7 +177,7 @@ asset_check_scan :: proc() {
 	engine := asset_check_engine()
 	delete(s.engine_for)
 	s.engine_for = strings.clone(engine, ui.ctx.allocator)
-	job.asset_check.request = {path = job_text(job, project), engine = job_text(job, engine), options = {quarantine_shared = s.quarantine_shared}}
+	job.asset_check.request = {path = job_text(job, project), contract = job_text(job, contract), engine = job_text(job, engine), options = {quarantine_shared = !s.model_mode && s.quarantine_shared}}
 	s.scanning = job_go(job)
 	windows[.Asset_Check].again = true
 }
@@ -156,8 +186,22 @@ asset_check_dialog_answer :: proc(purpose: Dialog, path: string) {
 	if path == "" {
 		return
 	}
-	field_set(&app.asset_check.project, path)
+	asset_check_choose(purpose, path)
 	asset_check_scan()
+}
+
+@(private = "file")
+asset_check_choose :: proc(purpose: Dialog, path: string) {
+	s := &app.asset_check
+	asset_check_mode(purpose != .Asset_Check_Project)
+	#partial switch purpose {
+	case .Asset_Check_Project:
+		field_set(&s.project, path)
+	case .Asset_Check_Model:
+		field_set(&s.model, path)
+	case .Asset_Check_Contract:
+		field_set(&s.contract, path)
+	}
 }
 
 asset_check_job_run :: proc(job: ^Job, s: usecases.Services) {
@@ -265,7 +309,8 @@ asset_check_shown :: proc(f: ac.Finding) -> bool {
 @(private = "file")
 asset_check_current :: proc() -> bool {
 	s := &app.asset_check
-	return s.scanned != nil && s.scanned.asset_check.request.path == asset_check_project() && s.error == ""
+	path, contract := asset_check_target()
+	return s.scanned != nil && s.scanned.asset_check.request.path == path && s.scanned.asset_check.request.contract == contract && s.model_mode == (contract != "") && s.error == ""
 }
 
 @(private = "file")
@@ -278,7 +323,7 @@ asset_check_can_fix :: proc() -> bool {
 asset_check_fixable :: proc() -> []int {
 	report := asset_check_report()
 	out := make([dynamic]int, context.temp_allocator)
-	if report == nil {
+	if report == nil || !asset_check_current() || report.contract != "" {
 		return nil
 	}
 	for f, i in report.findings {
@@ -319,7 +364,7 @@ asset_check_fix_start :: proc() {
 
 asset_check_undo_start :: proc() {
 	s := &app.asset_check
-	if s.undoing != nil || s.fixing != nil || s.scanning != nil || len(s.confirm) > 0 || asset_check_project() == "" {
+	if s.model_mode || s.undoing != nil || s.fixing != nil || s.scanning != nil || len(s.confirm) > 0 || asset_check_project() == "" {
 		return
 	}
 	job := job_new(.Asset_Check_Undo)
@@ -332,7 +377,11 @@ asset_check_undo_start :: proc() {
 @(private = "file")
 asset_check_command :: proc() -> string {
 	s := &app.asset_check
-	c := presenters.Asset_Check_Command{project = asset_check_project(), engine = asset_check_engine(), quarantine_shared = s.quarantine_shared}
+	path, contract := asset_check_target()
+	if s.model_mode && (path == "" || contract == "") {
+		return ""
+	}
+	c := presenters.Asset_Check_Command{project = path, contract = contract, engine = asset_check_engine(), quarantine_shared = !s.model_mode && s.quarantine_shared}
 	if len(s.confirm) > 0 && asset_check_current() {
 		// CLI selection is by kind. Never auto-approve extra files when
 		// copying a command for a single finding or a filtered list.
@@ -363,16 +412,30 @@ asset_check_command :: proc() -> string {
 asset_check_frame :: proc() {
 	asset_check_poll()
 	asset_check_shot_drive()
-	if !ui.dragging && len(ui.drops) > 0 {
-		field_set(&app.asset_check.project, ui.drops[0])
+	s := &app.asset_check
+	if !ui.dragging && len(ui.drops) > 0 && s.fixing == nil && s.undoing == nil {
+		for file in ui.drops {
+			switch strings.to_lower(filepath.ext(file), context.temp_allocator) {
+			case ".vmdl":
+				asset_check_choose(.Asset_Check_Model, file)
+			case ".json":
+				asset_check_choose(.Asset_Check_Contract, file)
+			case:
+				asset_check_choose(.Asset_Check_Project, file)
+				break
+			}
+		}
 		clear(&ui.drops)
 		ui.dropped = ""
 		asset_check_scan()
 	}
-	s := &app.asset_check
 	switch {
 	case key_pressed(sdl.K_O, CTRL):
-		dialog_open_folder(.Asset_Check_Project)
+		if s.model_mode {
+			dialog_open_file(.Asset_Check_Model)
+		} else {
+			dialog_open_folder(.Asset_Check_Project)
+		}
 	case key_pressed(sdl.K_C, CTRL + SHIFT):
 		copy_text(asset_check_command())
 	case key_pressed(sdl.K_F5):
@@ -405,7 +468,7 @@ asset_check_header :: proc() {
 	t := ui.theme
 	report := asset_check_report()
 	busy := s.fixing != nil || s.undoing != nil || s.scanning != nil
-	project := asset_check_project()
+	project, contract := asset_check_target()
 	title := ""
 	detail := ""
 	if report != nil && asset_check_current() {
@@ -421,7 +484,12 @@ asset_check_header :: proc() {
 				asset_check_fix_start()
 			}
 		} else {
-			if button("check-undo", "Undo fix", enabled = project != "" && !busy) {
+			model_mode := s.model_mode
+			if toggle("check-contract-mode", &model_mode, enabled = s.fixing == nil && s.undoing == nil) {
+				asset_check_mode(model_mode)
+			}
+			label("Model contract", t.text, SIZE_SMALL, wrap = .None)
+			if !s.model_mode && button("check-undo", "Undo fix", enabled = project != "" && !busy) {
 				asset_check_undo_start()
 			}
 			count := 0
@@ -432,7 +500,7 @@ asset_check_header :: proc() {
 					}
 				}
 			}
-			if button("check-fix-all", count > 0 ? fmt.tprintf("Fix all %d", count) : "Fix all", .Primary, enabled = count > 0 && !busy) {
+			if !s.model_mode && button("check-fix-all", count > 0 ? fmt.tprintf("Fix all %d", count) : "Fix all", .Primary, enabled = count > 0 && !busy) {
 				asset_check_ask(asset_check_fixable())
 			}
 		}
@@ -443,12 +511,26 @@ asset_check_header :: proc() {
 			backgroundColor = t.surface,
 			border = {color = t.divider, width = {bottom = 1}},
 		}) {
-			section_label("Project")
-			_ = field("check-project", &s.project, "Project folder or .sbproj", path = true)
-			if button("check-choose", "Choose…", enabled = !busy) {
-				dialog_open_folder(.Asset_Check_Project)
+			if s.model_mode {
+				section_label("Model")
+				_ = field("check-model", &s.model, "Model .vmdl", path = true)
+				if button("check-choose-model", "Choose…", enabled = !busy) {
+					dialog_open_file(.Asset_Check_Model)
+				}
+				section_label("Contract")
+				_ = field("check-contract", &s.contract, "Rules .json", path = true)
+				if button("check-choose-contract", "Choose…", enabled = !busy) {
+					dialog_open_file(.Asset_Check_Contract)
+				}
+			} else {
+				section_label("Project")
+				_ = field("check-project", &s.project, "Project folder or .sbproj", path = true)
+				if button("check-choose", "Choose…", enabled = !busy) {
+					dialog_open_folder(.Asset_Check_Project)
+				}
 			}
-			if button("check-run", "Check", enabled = asset_check_project() != "" && !busy) || ui.focus == clay.ID("check-project").id && key_pressed(sdl.K_RETURN) {
+			in_field := ui.focus == clay.ID("check-project").id || ui.focus == clay.ID("check-model").id || ui.focus == clay.ID("check-contract").id
+			if button("check-run", "Check", enabled = project != "" && (!s.model_mode || contract != "") && !busy) || in_field && key_pressed(sdl.K_RETURN) {
 				asset_check_scan()
 			}
 		}
@@ -466,6 +548,8 @@ asset_check_header :: proc() {
 		work_status("Ctrl+Enter to apply · Esc to cancel", detail)
 	case report != nil && asset_check_current():
 		work_status(presenters.asset_check_summary(report.findings), detail)
+	case s.model_mode:
+		work_status("Choose or drop a .vmdl and its JSON contract, then check the model.")
 	case asset_check_project() != "":
 		work_status("Check the selected project to see its findings.")
 	case:
@@ -504,8 +588,13 @@ asset_check_main :: proc() {
 			}
 			if report == nil {
 				if s.scanning == nil && s.error == "" {
-					heading("Check project assets")
-					muted("Find missing references, broken files, stale builds, oversized textures, duplicates and unused assets.", SIZE_SMALL)
+					if s.model_mode {
+						heading("Check a model contract")
+						muted("Validate exposed graph parameters, attachments, bounds, collision, materials and shader attributes against your JSON rules.", SIZE_SMALL)
+					} else {
+						heading("Check project assets")
+						muted("Find missing references, broken files, stale builds, oversized textures, duplicates and unused assets.", SIZE_SMALL)
+					}
 				}
 				return
 			}
@@ -600,8 +689,10 @@ asset_check_summary_row :: proc(report: ^usecases.Asset_Check_Report) {
 			label(fmt.tprintf("%s (%d)", names[k], counts[level]), on ? ui.theme.text : ui.theme.text_muted, SIZE_SMALL, wrap = .None)
 		}
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		_ = toggle("check-only-fixable", &s.only_fixable)
-		label("Fixable only", ui.theme.text, SIZE_SMALL, wrap = .None)
+		if !s.model_mode {
+			_ = toggle("check-only-fixable", &s.only_fixable)
+			label("Fixable only", ui.theme.text, SIZE_SMALL, wrap = .None)
+		}
 	}
 }
 

@@ -46,7 +46,7 @@ publish_status_command :: proc(s: usecases.Services, args: []string) -> int {
 // [--engine DIR]: compiles what is out of date, logs in and publishes the
 // model with what it references; --dry-run stops before anything is sent.
 publish_model_command :: proc(s: usecases.Services, args: []string) -> int {
-	parsed, error, ok := parse_arguments(args, {"org", "ident", "title", "thumbnail", "license", "note", "engine"}, 1, {"dry-run", "json", "add-collision", "add-ragdoll"})
+	parsed, error, ok := parse_arguments(args, {"org", "ident", "title", "thumbnail", "license", "note", "engine"}, 1, {"dry-run", "offline", "json", "add-collision", "add-ragdoll"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -66,6 +66,10 @@ publish_model_command :: proc(s: usecases.Services, args: []string) -> int {
 		return usage_error("publish model needs --org TEAM: the team to publish under")
 	}
 	_, dry_run := parsed.flags["dry-run"]
+	_, offline := parsed.flags["offline"]
+	if offline && !dry_run {
+		return usage_error("--offline requires --dry-run")
+	}
 	_, as_json := parsed.flags["json"]
 	engine_path := engine_for(s, parsed)
 
@@ -141,6 +145,19 @@ publish_model_command :: proc(s: usecases.Services, args: []string) -> int {
 		return failure(fmt.tprintf("unknown licence '%s': use CC0, CC_BY, CC_BYSA or CC_BYNCND", request.license))
 	}
 
+	progress: usecases.Progress
+	if offline {
+		plan, plan_error := usecases.publish_model_plan(s, request, engine_path, &progress)
+		if plan_error != "" {
+			return failure(plan_error)
+		}
+		if as_json {
+			fmt.println(jsondoc.to_string(presenters.publish_model_json(plan, request, nil, nil, ""), context.temp_allocator))
+		} else {
+			fmt.print(presenters.publish_plan_text(plan, request, true))
+		}
+		return EXIT_OK
+	}
 	account := usecases.publish_connect(s, engine_path)
 	if account.state != .Connected {
 		return failure(account.message)
@@ -159,7 +176,6 @@ publish_model_command :: proc(s: usecases.Services, args: []string) -> int {
 	if !as_json {
 		fmt.printfln("Logged in as %s. Collecting the files, compiling what is out of date...", account.name)
 	}
-	progress: usecases.Progress
 	plan, plan_error := usecases.publish_model_plan(s, request, engine_path, &progress)
 	if plan_error != "" {
 		return failure(plan_error)

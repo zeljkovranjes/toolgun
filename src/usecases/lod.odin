@@ -207,7 +207,7 @@ first_level_meshes :: proc(source: Retarget_Source, lods: vmdl.Lod_Model) -> (me
 
 // The meshes in s&box's axes: a Y-up file's (x, y, z) are (z, x, y) once
 // compiled; a VMDL's mesh turned and moved as its RenderMeshFile says.
-@(private = "file")
+@(private)
 engine_meshes :: proc(source: Retarget_Source) -> []domain.Mesh {
 	out := make([]domain.Mesh, len(source.meshes))
 	for m, i in source.meshes {
@@ -498,7 +498,7 @@ lod_write_new :: proc(s: Services, session: Lod_Session, result: Lod_Result, req
 	}
 	layout := output_layout(out)
 	prefix := sbox_path({layout.prefix, stem})
-	materials := plan_materials(s, source, folder, prefix)
+	materials := plan_materials(s, source, folder, prefix, keep_colors = true)
 	skeleton := source.skeleton
 	if domain.skeleton_scaled(skeleton) {
 		skeleton = domain.rigid_skeleton(skeleton)
@@ -850,7 +850,7 @@ lod_write_vmdl :: proc(s: Services, session: Lod_Session, result: Lod_Result, re
 }
 
 // A mesh file a VMDL renders, read in its own space.
-@(private = "file")
+@(private)
 read_mesh_file :: proc(s: Services, file: string) -> (scene: model.Scene, error: string) {
 	data, ok := s.files.read_file(file, context.temp_allocator)
 	if !ok {

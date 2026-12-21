@@ -6,6 +6,7 @@ import "core:testing"
 import "../src/domain"
 import "../src/formats/vmdl"
 import "../src/presenters"
+import "../src/usecases"
 
 // A model with a ragdoll's shape and no joint list.
 @(private = "file")
@@ -286,6 +287,174 @@ sway_set_values :: proc(t: ^testing.T) {
 	testing.expect(t, error != "", "an unknown preset is refused")
 	_, error = presenters.parse_sway_edit("Tail")
 	testing.expect(t, error != "")
+}
+
+// A flat, parent-first rig: no human axes or roles, and no height.
+@(private = "file")
+sway_tree :: proc(names: []string, parents: []int) -> domain.Skeleton {
+	bones := make([]domain.Bone, len(names), context.temp_allocator)
+	for name, i in names {
+		bones[i] = {name = name, parent = parents[i], rest = {translation = {2, 0, 0}, rotation = 1, scale = {1, 1, 1}}}
+	}
+	return {bones = bones}
+}
+
+@(test)
+sway_unmapped_strands_follow_the_tree :: proc(t: ^testing.T) {
+	skeleton := sway_tree(
+		{"Root", "Chassis", "DEF-tail.001", "link", "Tail_A", "Tail_B", "Ear.L", "Tuft_R", "collar_charm",
+		 "Wing_L", "WingTip_L", "whisker.01", "Antennae_R", "Tentacle1", "headFluff", "Ribbon", "EarEnd"},
+		{-1, 0, 1, 2, 3, 3, 1, 1, 1, 1, 9, 1, 1, 1, 1, 1, 6},
+	)
+	chains, size := domain.sway_detect(skeleton, nil, domain.mapping_empty(), context.temp_allocator)
+	testing.expect_value(t, size, 8)
+	expect := [?]domain.Sway_Preset{2 = .Tail, 4 = .Tail, 5 = .Tail, 6 = .Ears, 7 = .Fluff, 8 = .Charm, 10 = .Wingtip, 11 = .Whisker, 12 = .Antenna, 13 = .Tentacle, 14 = .Fluff, 15 = .Ribbon}
+	testing.expect_value(t, len(chains), 12)
+	for c in chains {
+		first := c.bones[0]
+		testing.expect(t, c.settings.on && first < len(expect) && c.preset == expect[first], c.name)
+		testing.expect_value(t, c.attach, skeleton.bones[first].parent)
+		testing.expect_value(t, len(c.bones), first == 2 || first == 6 ? 2 : 1)
+	}
+	nodes := domain.sway_modeldoc(chains[:], skeleton, size, 1, nil, context.temp_allocator)
+	testing.expect_value(t, len(nodes.anchors), 2)
+	testing.expect_value(t, nodes.groups[1].joints[0].parent, "link")
+	testing.expect_value(t, nodes.groups[2].joints[0].parent, "link")
+	testing.expect_value(t, nodes.groups[6].joints[0].parent, "Wing_L")
+}
+
+@(test)
+sway_locomotion_and_controls_are_not_strands :: proc(t: ^testing.T) {
+	skeleton := sway_tree(
+		{"Root", "Spine", "Chest", "Thorax", "Wing.R", "Wing_Flap", "Foreleg", "Paw", "IK_Tail", "Tail.01",
+		 "Antenna.Ctrl", "MCH-Ribbon", "Ear_Helper", "TailTwist", "Tail_Rotor", "Tailgate", "Chair", "Rear",
+		 "Hair:wheel", "Jiggle", "Coxa", "Tibia", "Leg.L", "Segment", "Segment2", "Tail.IK", "Eye", "Foot"},
+		{-1, 0, 1, 2, 3, 4, 3, 6, 0, 8, 3, 3, 3, 3, 0, 0, 0, 0, 0, 3, 19, 20, 3, 0, 23, 0, 3, 22},
+	)
+	// A partial mapping that calls the thorax a head must not turn the
+	// wing into hair or the unknown two-bone branch into a skirt.
+	mapping := domain.mapping_empty()
+	mapping.bones[.Hips], mapping.bones[.Head] = 0, 3
+	for m in ([2]domain.Bone_Mapping{domain.mapping_empty(), mapping}) {
+		chains, _ := domain.sway_detect(skeleton, nil, m, context.temp_allocator)
+		for c in chains {
+			testing.expect(t, !c.settings.on, c.name)
+		}
+	}
+}
+
+@(test)
+sway_only_trusts_an_upright_human :: proc(t: ^testing.T) {
+	skeleton := sway_tree(
+		{"Hips", "Head", "UpperArm_L", "Forearm_L", "Hand_L", "UpperArm_R", "Forearm_R", "Hand_R",
+		 "Thigh_L", "Calf_L", "Foot_L", "Thigh_R", "Calf_R", "Foot_R", "Loose01", "Loose02", "Ear_L"},
+		{-1, 0, 0, 2, 3, 0, 5, 6, 0, 8, 9, 0, 11, 12, 1, 14, 1},
+	)
+	skeleton.bones[1].rest.translation = {0, 15, 0}
+	m := domain.mapping_empty()
+	for role, i in ([?]domain.Role{.Hips, .Head, .Upper_Arm_L, .Forearm_L, .Hand_L, .Upper_Arm_R, .Forearm_R, .Hand_R,
+	                              .Thigh_L, .Calf_L, .Foot_L, .Thigh_R, .Calf_R, .Foot_R}) {
+		m.bones[role], m.confidence[role] = i, 1
+	}
+	human, _ := domain.sway_detect(skeleton, nil, m, context.temp_allocator)
+	testing.expect_value(t, len(human), 2)
+	testing.expect_value(t, human[0].preset, domain.Sway_Preset.Hair)
+	testing.expect_value(t, len(human[0].bones), 2)
+
+	// A bird's wings mistaken for fully confident arms. Even a wrong
+	// assignment of a named loose bone must not hide that strand.
+	skeleton.bones[2].name = "Wing.L"
+	skeleton.bones[5].name = "Wing.R"
+	m.bones[.Hand_R] = 16
+	bird, _ := domain.sway_detect(skeleton, nil, m, context.temp_allocator)
+	testing.expect_value(t, len(bird), 1)
+	testing.expect_value(t, bird[0].name, "Ear_L")
+	m.bones[.Hand_R] = 7
+	bird, _ = domain.sway_detect(skeleton, nil, m, context.temp_allocator)
+	testing.expect_value(t, len(bird), 1)
+	testing.expect_value(t, bird[0].name, "Ear_L")
+}
+
+@(test)
+sway_skin_filters_unweighted_branches :: proc(t: ^testing.T) {
+	skeleton := sway_tree({"Body", "Tail", "joint", "Ear", "Fluff"}, {-1, 0, 1, 0, 0})
+	mesh := domain.Mesh{
+		positions = {{7, 1, 0}, {2, 1, 0}},
+		joints = {{2, 4, 0, 0}, {0, 0, 0, 0}},
+		weights = {{0.995, 0.005, 0, 0}, {1, 0, 0, 0}},
+	}
+	chains, _ := domain.sway_detect(skeleton, {mesh}, domain.mapping_empty(), context.temp_allocator)
+	testing.expect_value(t, len(chains), 1)
+	testing.expect_value(t, chains[0].name, "Tail")
+	testing.expect_value(t, len(chains[0].bones), 2)
+	testing.expect_value(t, chains[0].bones[1], 2)
+}
+
+@(test)
+sway_manual_chain_without_detections :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	session: usecases.Sway_Session
+	session.source.skeleton = sway_tree({"Root", "Boom", "End", "End_IK", "Boom_ctrl"}, {-1, 0, 1, 2, 1})
+	chains, size := usecases.sway_chains(session)
+	testing.expect_value(t, len(chains), 0)
+	for text in ([?]string{"Root:tail", "End_IK:antenna", "Missing:charm"}) {
+		e, _ := presenters.parse_sway_edit(text)
+		testing.expect(t, usecases.sway_edit(session, &chains, size, {e}) != "")
+	}
+	e, _ := presenters.parse_sway_edit("Boom:ribbon,name=Streamers,color=#3DB8A8")
+	testing.expect_value(t, usecases.sway_edit(session, &chains, size, {e}), "")
+	testing.expect_value(t, len(chains), 1)
+	testing.expect_value(t, len(chains[0].bones), 2)
+	testing.expect_value(t, chains[0].bones[1], 2)
+	testing.expect_value(t, chains[0].preset, domain.Sway_Preset.Ribbon)
+	fresh, _ := usecases.sway_chains(session)
+	kept := domain.sway_redetect(chains[:], fresh, len(session.source.skeleton.bones))
+	testing.expect_value(t, kept[0].label, "Streamers")
+	testing.expect(t, kept[0].tinted)
+	e, _ = presenters.parse_sway_edit("End:off")
+	testing.expect_value(t, usecases.sway_edit(session, &kept, size, {e}), "")
+	testing.expect(t, kept[0].settings.on && !kept[1].settings.on)
+}
+
+@(test)
+sway_explicit_wing_and_tip_round_trip :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	session: usecases.Sway_Session
+	skeleton := sway_tree({"Root", "Rig:Wing.L", "Wing_Mid.L", "Wing_Tip.L", "Ear_R"}, {-1, 0, 1, 2, 0})
+	session.source.skeleton, session.node_scale = skeleton, 2
+	chains, size := usecases.sway_chains(session)
+	testing.expect_value(t, len(chains), 2)
+	testing.expect_value(t, chains[0].name, "Wing_Tip.L")
+	for text in ([?]string{"Ear_R:off", "Rig:Wing.L:tentacle,stiffness=4.375,damping=0.25,name=Left sail,color=#0840AA"}) {
+		e, parse_error := presenters.parse_sway_edit(text)
+		testing.expect_value(t, parse_error, "")
+		testing.expect_value(t, usecases.sway_edit(session, &chains, size, {e}), "")
+	}
+	// The same join as the GUI: one folder spanning the hand-made
+	// wing and the separately detected tip. Don't re-split it on open.
+	testing.expect(t, domain.sway_merge(&chains, skeleton, 2))
+	nodes := domain.sway_modeldoc(chains[:], skeleton, size, session.node_scale, nil)
+	text, err := vmdl.splice_sway(SWAY_MODEL, nodes)
+	testing.expect_value(t, err, "")
+	session.existing, err = vmdl.read_sway(text)
+	testing.expect_value(t, err, "")
+	restored, _ := usecases.sway_chains(session)
+	testing.expect_value(t, len(restored), 2)
+	c := restored[0]
+	testing.expect_value(t, c.name, "Rig:Wing.L")
+	testing.expect_value(t, c.preset, domain.Sway_Preset.Tentacle)
+	testing.expect(t, c.custom && c.tinted && c.edited)
+	testing.expect_value(t, c.label, "Left sail")
+	testing.expect_value(t, c.tint, [3]u8{0x08, 0x40, 0xAA})
+	testing.expect_value(t, c.settings.stiffness, 4.375)
+	testing.expect_value(t, len(c.bones), 3)
+	testing.expect_value(t, c.bones[2], 3)
+	testing.expect(t, !restored[1].settings.on && restored[1].name == "Ear_R")
+	again := domain.sway_modeldoc(restored[:], skeleton, size, session.node_scale, nil)
+	testing.expect_value(t, len(again.groups), 1)
+	testing.expect_value(t, again.groups[0].joints[2].parent, "Wing_Mid_L")
+	testing.expect_value(t, again.groups[0].joints[2].angular_frequency, nodes.groups[0].joints[2].angular_frequency)
+	testing.expect(t, abs(again.groups[0].shapes[2].point1.x - nodes.groups[0].shapes[2].point1.x) < 1e-5)
 }
 
 // ValveBiped rigs that put Spine1 on Spine: the middle spine role goes to
