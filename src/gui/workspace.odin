@@ -97,7 +97,7 @@ workspace_frame :: proc(delta: f32) {
 	w.command = ""
 	tree, viewport := w.tree, w.viewport
 	modal := ui.kind == .Main && (app.setup.open || app.update.open) ||
-	         ui.kind == .Retarget && (clip_editor_shown() || smartport_shown() || mocap_panel.open) ||
+	         ui.kind == .Retarget && (clip_editor_shown() || smartport_shown() || mocap_panel.open || actionmesh_panel.open) ||
 	         ui.kind == .Arm && (arm_mapping_shown() || arm_preview_shown())
 	if clay.UI(clay.ID("workstation"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}}) {
 		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {

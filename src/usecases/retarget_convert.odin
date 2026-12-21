@@ -11,6 +11,7 @@ import "core:strings"
 import "core:time"
 
 import "../domain"
+import "../formats/model"
 
 // One side of a retarget: a rig, its mapping, its body profile, and (for a
 // target) its twist bones and the clips patch matching rebuilds motion from.
@@ -94,14 +95,32 @@ retarget_clip :: proc(from, onto: Retarget_Rig, clip: domain.Clip, options: doma
 	return domain.retarget_run(&job, allocator)
 }
 
-// Whether passes run and which middle pass: patch matching (step 6) when asked
-// or when the limb slots differ, and an error when that pass is not built.
-retarget_plan_passes :: proc(compat: domain.Compatibility, options: ^domain.Retarget_Options) -> (error: string) {
+// Preview and export must agree about whether a direct transfer is safe.
+// Keep the reason for changing passes visible when examples are missing.
+retarget_plan_passes :: proc(s: Services, compat: domain.Compatibility, onto: ^Retarget_Rig, source: domain.Skeleton, choice: Patch_Choice, options: ^domain.Retarget_Options) -> (error: string) {
+	if issue := retarget_deformation_problem(source, onto.source.skeleton); issue != "" {
+		return issue
+	}
 	if compat.verdict == .Incompatible {
 		options.patch = true
 	}
-	if options.patch && domain.RETARGET_PASSES[.Patch_Match] == nil {
-		return fmt.aprintf("the bodies differ (%s): they need patch matching (step 6), which is not built yet", strings.join(compat.reasons, "; ", context.temp_allocator))
+	if !options.patch {
+		return ""
+	}
+	if domain.RETARGET_PASSES[.Patch_Match] == nil {
+		return "Patch matching is unavailable in this build."
+	}
+	if compat.verdict == .Incompatible && len(choice.examples) == 0 && len(onto.source.clips) == 0 {
+		return fmt.aprintf("Cannot transfer directly: %s Choose a compatible target or supply example clips for %s (--examples FILE[:CLIP]).", strings.join(compat.reasons, " ", context.temp_allocator), filepath.base(onto.source.path))
+	}
+	return retarget_patch_prepare(s, onto, source, choice, options)
+}
+
+// Deformation anchors have no corresponding limbs. Loading the target's
+// entire patch library cannot turn them into anatomical motion.
+retarget_deformation_problem :: proc(source, target: domain.Skeleton) -> string {
+	if model.deformation_cloud(source) || model.deformation_cloud(target) {
+		return "Deformation joints are for playback on the matching mesh. Use ActionMeshV2 to export the pair, not character retargeting."
 	}
 	return ""
 }
@@ -368,14 +387,8 @@ retarget_convert :: proc(s: Services, request: Convert_Request, engine_path := "
 	result.source_preset, result.target_preset = from.preset, onto.preset
 	result.compatibility = retarget_compatibility(from.profile, onto.profile, from.mapping, onto.mapping)
 	options := request.options
-	if plan_error := retarget_plan_passes(result.compatibility, &options); plan_error != "" {
+	if plan_error := retarget_plan_passes(s, result.compatibility, &onto, from.source.skeleton, request.patch, &options); plan_error != "" {
 		return result, plan_error
-	}
-	if options.patch {
-		error = retarget_patch_prepare(s, &onto, from.source.skeleton, request.patch, &options)
-		if error != "" {
-			return result, error
-		}
 	}
 
 	clips := make([]Append_Clip, max(len(request.clips), len(request.clips) == 0 ? len(source.clips) : 0))
@@ -627,6 +640,7 @@ same_bones :: proc(a, b: domain.Skeleton) -> bool {
 // Patch matching's inputs, once options.patch is set: the target's example
 // clips, the user's bone pairs and unpaired bones by index (source bones on
 // source), and the search's threads (the machine's, unless set).
+@(private = "file")
 retarget_patch_prepare :: proc(s: Services, onto: ^Retarget_Rig, source: domain.Skeleton, choice: Patch_Choice, options: ^domain.Retarget_Options) -> (error: string) {
 	onto.examples, error = retarget_load_examples(s, onto.source, choice.examples)
 	if error != "" {

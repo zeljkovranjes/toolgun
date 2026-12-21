@@ -34,14 +34,16 @@ Rigger_Fixes :: struct {
 rigger_prepare_fixes :: proc(f: ^Rigger_Fixes, s: usecases.Services, w: ^domain.Rig_Wizard) {
 	c := w.character
 	f.selected = -1
-	f.path = usecases.rig_fixes_path(s, c)
-	f.pending, f.problem = usecases.rig_load_fixes(s, f.path)
-	if f.pending.version != 0 {
-		f.bindings = f.pending.attachments
-		if !usecases.rig_restore_points(w, f.pending) {
-			f.problem = "A saved landmark is missing. Review the points before exporting."
+	if w.creature == .None {
+		f.path = usecases.rig_fixes_path(s, c)
+		f.pending, f.problem = usecases.rig_load_fixes(s, f.path)
+		if f.pending.version != 0 {
+			f.bindings = f.pending.attachments
+			if !usecases.rig_restore_points(w, f.pending) {
+				f.problem = "A saved landmark is missing. Review the points before exporting."
+			}
+			f.message = "Loaded fixes for this model."
 		}
-		f.message = "Loaded fixes for this model."
 	}
 	seen := make(map[i32]bool, context.temp_allocator)
 	for mesh, i in c.meshes {
@@ -309,8 +311,10 @@ rigger_attachment_editor :: proc() {
 			error_banner("This would lock the entire character. Choose a separate part.", .Warning)
 		}
 		can_bind := idle && f.count > 0 && f.count < s.view.mesh.vertex_count
+		head_bone := domain.rig_bone_of_role(rig, "Head")
+		has_head := head_bone >= 0 && rig.bones[head_bone].deform
 		if row() {
-			if button("rigger-attach-head", "Attach to head", enabled = can_bind && current != "Head") {
+			if has_head && button("rigger-attach-head", "Attach to head", enabled = can_bind && current != "Head") {
 				s.selected_bone = "Head"
 				rigger_bind(p, "Head", selected.offset)
 			}
@@ -319,7 +323,7 @@ rigger_attachment_editor :: proc() {
 			}
 		}
 		bone := domain.rig_bone_of_role(rig, s.selected_bone)
-		if bone >= 0 && s.selected_bone != "Head" && rig.bones[bone].deform {
+		if bone >= 0 && (!has_head || s.selected_bone != "Head") && rig.bones[bone].deform {
 			caption := strings.concatenate({"Attach to ", presenters.rig_role_label(s.selected_bone)}, context.temp_allocator)
 			if button("rigger-attach", elide(caption, .Regular, pxu(SIZE_SMALL), px(rigger_field_width() - 24)), enabled = can_bind && current != s.selected_bone) {
 				rigger_bind(p, s.selected_bone, selected.offset)
@@ -341,5 +345,7 @@ rigger_attachment_editor :: proc() {
 		}
 		muted("Choose a bone in the tree or on the model to attach rigidly. Bend it to check the result.", SIZE_SMALL)
 	}
-	rigger_save_fixes_row()
+	if s.wizard != nil && s.wizard.creature == .None {
+		rigger_save_fixes_row()
+	}
 }

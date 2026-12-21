@@ -161,6 +161,29 @@ analyze :: proc(skeleton: Skeleton, allocator := context.allocator, up: [3]f32 =
 	rig.names = make([]Name, n)
 	for b, i in skeleton.bones {
 		rig.names[i] = read_name(b.name)
+		if rig.names[i].helper && len(rig.children[i]) > 0 && is_elbow_knee_only_helper(b.name) {
+			rig.names[i].helper = false
+		}
+	}
+	// "leg_joint_L_1 -> leg_joint_L_2 -> leg_joint_L_3" numbers
+	// segments of one limb, not three calves. Sibling leg_01_L and
+	// leg_02_L, by contrast, really are distinct legs on a spider.
+	for b, i in skeleton.bones {
+		p := b.parent
+		if p < 0 || rig.names[i].side != rig.names[p].side {
+			continue
+		}
+		stem :: proc(s: string) -> string {
+			n := len(s)
+			for n > 0 && is_digit(s[n-1]) {
+				n -= 1
+			}
+			return s[:n]
+		}
+		part := stem(rig.names[i].words)
+		if (part == "leg" || part == "arm") && part == stem(rig.names[p].words) {
+			rig.names[i].kind, rig.names[p].kind = .None, .None
+		}
 	}
 	// A Rigify rig deforms with its DEF- bones: the original (ORG-), mechanism
 	// (MCH-) and control bones beside them only drive them, unless deform
@@ -283,6 +306,15 @@ find_frame :: proc(rig: ^Rig, known_left: [3]f32 = {}) {
 	}
 	pairs := make([dynamic]Pair, context.temp_allocator)
 	for list in rig.children {
+		// A dense fan of independent anchors provides no paired limb
+		// chains. Comparing every pair with every pair is quartic here.
+		if len(list) >= 64 {
+			branches := 0
+			for child in list {
+				if rig.count[child] > 1 {branches += 1}
+			}
+			if branches == 0 {continue}
+		}
 		for a in 0 ..< len(list) {
 			for b in a + 1 ..< len(list) {
 				ca, cb := list[a], list[b]
@@ -431,6 +463,12 @@ NOISE :: [?]string {
 	"valve",
 	"biped",
 	"bip",
+	"catrig",
+	"character",
+	"char",
+	"skel",
+	"skeleton",
+	"armature",
 	"def",
 	"j",
 	"cc",
@@ -445,9 +483,7 @@ NOISE :: [?]string {
 	"bone",
 	"joint",
 	"c",
-	"b",
-	"m",
-	"f",
+	"x",
 }
 
 @(private)
@@ -457,17 +493,44 @@ HELPER :: [?]string{"twist", "roll", "helper", "ik", "target", "pole", "nub", "e
 // separators, camel case and the usual rig prefixes.
 read_name :: proc(full: string) -> (name: Name) {
 	text := full
-	if i := strings.last_index_any(text, ":|"); i >= 0 {
+	if i := strings.last_index_any(text, ":|\\/"); i >= 0 {
 		text = text[i + 1:]
 	}
-	words: [16]string
+	words: [20]string
 	count := split_words(text, words[:])
+	ctx_buf: [192]byte
+	ctx := parse_creature_name(full, ctx_buf[:])
+
 	buffer: [64]byte
 	used := 0
+	kind_buf: [64]byte
+	kind_used := 0
+	append_word :: proc(buf: []byte, used: ^int, w: string) {
+		for c in transmute([]byte)w {
+			if used^ < len(buf) {
+				buf[used^] = c >= 'A' && c <= 'Z' ? c + 32 : c
+				used^ += 1
+			}
+		}
+	}
+	append_both :: proc(buf: []byte, used: ^int, kbuf: []byte, kused: ^int, w: string) {
+		append_word(buf, used, w)
+		append_word(kbuf, kused, w)
+	}
+
+	has_foot_or_toe := false
+	for w in words[:count] {
+		if equal_fold(w, "foot") || equal_fold(w, "toe") || equal_fold(w, "toes") {
+			has_foot_or_toe = true
+			break
+		}
+	}
+
 	after_noise := false
 	number_found := false
-	for w in words[:count] {
-		lower := w
+	seen_body := false
+	for idx := 0; idx < count; idx += 1 {
+		w := words[idx]
 		if is_number(w) {
 			// Bip01's number belongs to the prefix.
 			if after_noise {
@@ -477,38 +540,125 @@ read_name :: proc(full: string) -> (name: Name) {
 				name.number = parse_small(w)
 				number_found = true
 			}
-		} else {
-			after_noise = false
-			switch {
-			case equal_fold(lower, "l") || equal_fold(lower, "left") || equal_fold(lower, "lf") || equal_fold(lower, "lft"):
-				name.side = .Left
-				continue
-			case equal_fold(lower, "r") || equal_fold(lower, "right") || equal_fold(lower, "rt") || equal_fold(lower, "rgt"):
-				name.side = .Right
-				continue
-			}
-			noise := false
-			for n in NOISE {
-				noise ||= equal_fold(lower, n)
-			}
-			if noise {
+			append_both(buffer[:], &used, kind_buf[:], &kind_used, w)
+			continue
+		}
+		after_noise = false
+		if idx + 1 < count && equal_fold(w, "fore") && equal_fold(words[idx + 1], "arm") {
+			append_both(buffer[:], &used, kind_buf[:], &kind_used, "forearm")
+			idx += 1
+			continue
+		}
+		if !has_foot_or_toe && idx + 1 < count && equal_fold(w, "ball") && equal_fold(words[idx + 1], "joint") {
+			append_both(buffer[:], &used, kind_buf[:], &kind_used, "balljoint")
+			idx += 1
+			seen_body = true
+			continue
+		}
+		switch {
+		case equal_fold(w, "l") || equal_fold(w, "left") || equal_fold(w, "lf") || equal_fold(w, "lft") || equal_fold(w, "lt"):
+			name.side = .Left
+			continue
+		case equal_fold(w, "r") || equal_fold(w, "right") || equal_fold(w, "rt") || equal_fold(w, "rgt"):
+			name.side = .Right
+			continue
+		case equal_fold(w, "fl"):
+			name.side = .Left
+			append_both(buffer[:], &used, kind_buf[:], &kind_used, "front")
+			continue
+		case equal_fold(w, "fr") || equal_fold(w, "rf"):
+			name.side = .Right
+			append_both(buffer[:], &used, kind_buf[:], &kind_used, "front")
+			continue
+		case equal_fold(w, "bl") || equal_fold(w, "hl") || equal_fold(w, "rl") || equal_fold(w, "lb") || equal_fold(w, "lh"):
+			name.side = .Left
+			append_both(buffer[:], &used, kind_buf[:], &kind_used, "back")
+			continue
+		case equal_fold(w, "br") || equal_fold(w, "hr") || equal_fold(w, "rr") || equal_fold(w, "rb") || equal_fold(w, "rh"):
+			name.side = .Right
+			append_both(buffer[:], &used, kind_buf[:], &kind_used, "back")
+			continue
+		case equal_fold(w, "ml"):
+			name.side = .Left
+			append_both(buffer[:], &used, kind_buf[:], &kind_used, "mid")
+			continue
+		case equal_fold(w, "mr"):
+			name.side = .Right
+			append_both(buffer[:], &used, kind_buf[:], &kind_used, "mid")
+			continue
+		}
+
+		if equal_fold(w, "f") {
+			if !ctx.has_avg && ctx.has_limb_noun {
+				append_both(buffer[:], &used, kind_buf[:], &kind_used, "front")
+			} else {
 				after_noise = true
-				continue
 			}
+			continue
+		}
+		if equal_fold(w, "b") {
+			leading_bone_pfx := idx == 0 && idx + 1 < count && (equal_fold(words[idx + 1], "l") || equal_fold(words[idx + 1], "r")) &&
+			                    !has_any_tok(ctx.tokens[:ctx.token_count], {"paw", "hoof", "hock", "pastern", "fetlock", "cannon", "wing", "flipper"})
+			if !ctx.has_avg && ctx.has_quad_noun && !leading_bone_pfx {
+				append_both(buffer[:], &used, kind_buf[:], &kind_used, "back")
+			} else {
+				after_noise = true
+			}
+			continue
+		}
+		if equal_fold(w, "h") && !ctx.has_avg && ctx.has_quad_noun {
+			append_both(buffer[:], &used, kind_buf[:], &kind_used, "hind")
+			continue
+		}
+		if equal_fold(w, "m") {
+			if !ctx.has_avg && ctx.has_quad_noun && idx < count - 1 {
+				append_both(buffer[:], &used, kind_buf[:], &kind_used, "mid")
+			} else {
+				after_noise = true
+			}
+			continue
+		}
+
+		noise := false
+		for n in NOISE {
+			noise ||= equal_fold(w, n)
+		}
+		if noise {
+			after_noise = !seen_body
+			continue
+		}
+		helper_word := false
+		if equal_fold(w, "elbow") || equal_fold(w, "knee") {
+			if !ctx.has_creature_qual && ctx.leg_pair == 0 {
+				name.helper = true
+			}
+		} else if equal_fold(w, "ulna") || equal_fold(w, "bicep") {
+			if !ctx.has_creature_qual {
+				name.helper = true
+			}
+		} else if equal_fold(w, "tip") {
+			if !ctx.has_tip_anatomy {
+				name.helper = true
+				helper_word = true
+			}
+		} else {
 			for h in HELPER {
-				name.helper ||= equal_fold(lower, h)
+				if equal_fold(w, h) {
+					name.helper = true
+					helper_word = true
+					break
+				}
 			}
 		}
-		for c in transmute([]byte)w {
-			if used < len(buffer) {
-				buffer[used] = c >= 'A' && c <= 'Z' ? c + 32 : c
-				used += 1
-			}
+		append_word(buffer[:], &used, w)
+		if !helper_word {
+			append_word(kind_buf[:], &kind_used, w)
 		}
+		seen_body = true
 	}
 	name.words = strings.clone(string(buffer[:used]))
 	// MMD writes IK in full-width letters (左足ＩＫ).
-	name.helper ||= strings.contains(text, "ＩＫ")
+	name.helper ||= ctx.is_mmd_ik
 	// MMD names a side with a leading 左 (left) or 右 (right).
 	if name.side == .None {
 		switch {
@@ -518,11 +668,12 @@ read_name :: proc(full: string) -> (name: Name) {
 			name.side = .Right
 		}
 	}
-	name.kind = kind_of_words(name.words, name.side, name.number)
+	name.kind = kind_of_words(string(kind_buf[:kind_used]), name.side, name.number)
 	return
 }
 
-// Splits on separators, between lower and upper case and between letters and digits.
+// Splits on separators, between lower and upper case, between single-letter
+// L/R prefixes and CamelCase words, and between letters and digits.
 @(private)
 split_words :: proc(text: string, out: []string) -> int {
 	count := 0
@@ -536,8 +687,9 @@ split_words :: proc(text: string, out: []string) -> int {
 			if !separator && start >= 0 {
 				p := text[i - 1]
 				boundary = (is_lower(p) && is_upper(c)) || (is_digit(p) != is_digit(c))
-				// "HTMLParser": a capital before a lower one starts a word.
-				if !boundary && is_upper(p) && is_upper(c) && i + 1 < len(text) && is_lower(text[i + 1]) && i - start > 1 {
+				// "HTMLParser" or "LHand"/"RArm": a capital before a lower one starts a word.
+				if !boundary && is_upper(p) && is_upper(c) && i + 1 < len(text) && is_lower(text[i + 1]) &&
+				   (i - start > 1 || (i - start == 1 && (text[start] == 'L' || text[start] == 'R'))) {
 					boundary = true
 				}
 			}
@@ -559,12 +711,62 @@ split_words :: proc(text: string, out: []string) -> int {
 @(private)
 kind_of_words :: proc(w: string, side: Side, number: int) -> Role_Kind {
 	has :: strings.contains
+	bare := w
+	for len(bare) > 0 && is_digit(bare[0]) {
+		bare = bare[1:]
+	}
+	for len(bare) > 0 && is_digit(bare[len(bare) - 1]) {
+		bare = bare[:len(bare) - 1]
+	}
 	switch {
+	case has(w, "detail") || has(w, "retail") || has(w, "cocktail") ||
+	     has(w, "eyeball") || has(w, "balljoint") || has(w, "meatball") || has(w, "cannonball") ||
+	     has(w, "earring") || has(w, "earplug") || has(w, "earphone") || has(w, "earmuff") ||
+	     has(w, "keyring") || has(w, "ringmail") || has(w, "middleman") ||
+	     has(w, "headset") || has(w, "headphone") || has(w, "headband") || has(w, "forehead") ||
+	     has(w, "necklace") || has(w, "choker") ||
+	     has(w, "eyebrow") || has(w, "eyelid") || has(w, "eyelash") || has(w, "cheek") || has(w, "nostril") ||
+	     has(w, "upperlip") || has(w, "lowerlip") || has(w, "tooth") || has(w, "teeth") ||
+	     has(w, "pauldron") || has(w, "breastplate") || has(w, "chestplate") || has(w, "shoulderpad") ||
+	     has(w, "kneepad") || has(w, "elbowpad") || has(w, "gauntlet") || has(w, "bracer") ||
+	     has(w, "greave") || has(w, "helmet") || has(w, "visor") || has(w, "glasses") ||
+	     w == "eye" || w == "lip" || w == "lips" || w == "nose" || w == "chin":
+		return .None
+	case has(w, "hair") || has(w, "mane") || has(w, "braid") || has(w, "ponytail") || has(w, "twintail") ||
+	     has(w, "pigtail") || has(w, "ahoge") || has(w, "fringe") || has(w, "whisker") ||
+	     has(w, "skirt") || has(w, "dress") || has(w, "cape") || has(w, "cloak") || has(w, "robe") ||
+	     has(w, "cloth") || has(w, "ribbon") || has(w, "scarf") || has(w, "tassel"):
+		// Hair tails, sides and fringes are no body part.
+		return .Hair
+	case has(w, "wing") || has(w, "pinion") || has(w, "elytra") || has(w, "elytron"):
+		return .Wing
+	case has(w, "antenna") || has(w, "feeler"):
+		return .Antenna
+	case w == "ear" || strings.has_prefix(w, "ear") || has(w, "earl") || has(w, "earr") || has(w, "pinna"):
+		return .Ear
+	case has(w, "jaw") || has(w, "mandible") || has(w, "maxilla") || has(w, "mouth") ||
+	     has(w, "tongue") || has(w, "snout") || has(w, "muzzle") || has(w, "beak") ||
+	     has(w, "bill") || has(w, "rostrum") || has(w, "chelicera") || has(w, "fang") || has(w, "pedipalp"):
+		return .Jaw
+	case has(w, "tail") || has(w, "coccyx") || has(w, "caudalfin"):
+		return .Tail
+	case has(w, "toe") || has(w, "dewclaw") || has(w, "talon") || has(w, "claw") || has(w, "hindthumb") ||
+	     w == "ball" || strings.has_prefix(w, "ball") || has(w, "toeball") || has(w, "football"):
+		return .Toe
+	case has(w, "spine") || has(w, "chest") || has(w, "torso") || has(w, "abdomen") ||
+	     has(w, "waist") || has(w, "thorax") || has(w, "lumbar") || has(w, "backbone") ||
+	     has(w, "breastbone") || has(w, "ribcage") || has(w, "sternum") || has(w, "belly") ||
+	     has(w, "lowerback") || has(w, "upperback"):
+		return .Spine
+	case has(w, "neck") || has(w, "cervical"):
+		return .Neck
+	case has(w, "head") || has(w, "cranium") || has(w, "skull"):
+		return .Head
 	case has(w, "thumb") || has(w, "pollex"):
 		return .Thumb
 	case has(w, "index") || has(w, "pointer"):
 		return .Index
-	case has(w, "middle"):
+	case has(w, "middle") && !has(w, "leg") && !has(w, "wing") && !has(w, "antenna") && !has(w, "ear"):
 		return .Middle
 	case has(w, "ring"):
 		return .Ring
@@ -585,42 +787,32 @@ kind_of_words :: proc(w: string, side: Side, number: int) -> Role_Kind {
 			return .Pinky
 		}
 		return .None
-	case has(w, "hair") || has(w, "mane") || has(w, "braid") || has(w, "ponytail") || has(w, "skirt") || has(w, "cape"):
-		// Hair tails, sides and fringes are no body part.
-		return .Hair
-	case has(w, "tail"):
-		return .Tail
-	case has(w, "wing"):
-		return .Wing
-	case has(w, "antenna") || has(w, "feeler"):
-		return .Antenna
-	case w == "ear" || strings.has_prefix(w, "ear") || has(w, "earl") || has(w, "earr"):
-		return .Ear
-	case has(w, "jaw") || has(w, "mouth") || has(w, "tongue"):
-		return .Jaw
-	case has(w, "forearm") || has(w, "lowerarm") || has(w, "armlower") || has(w, "forarm"):
-		return .Forearm
-	case has(w, "upperarm") || has(w, "armupper") || has(w, "humerus") || w == "arm":
-		return .Upper_Arm
-	case has(w, "clavicle") || has(w, "collar") || has(w, "shoulder"):
+	case has(w, "clavicle") || has(w, "collar") || has(w, "shoulder") || has(w, "shldr") || has(w, "scapula") || has(w, "wishbone"):
 		return .Clavicle
 	case has(w, "hand") || has(w, "wrist") || has(w, "palm"):
 		return .Hand
-	case has(w, "thigh") || has(w, "upleg") || has(w, "upperleg") || has(w, "legupper") || has(w, "femur"):
+	case has(w, "forearm") || has(w, "lowerarm") || has(w, "armlower") || has(w, "forarm") || has(w, "elbow"):
+		return .Forearm
+	case has(w, "upperarm") || has(w, "armupper") || has(w, "humerus") || has(w, "uparm") ||
+	     has(w, "armstretch") || has(w, "frontarm") || has(w, "hindarm") || has(w, "backarm") ||
+	     bare == "arm":
+		return .Upper_Arm
+	case has(w, "thigh") || has(w, "upleg") || has(w, "upperleg") || has(w, "legupper") ||
+	     has(w, "femur") || has(w, "hindquarter") || has(w, "coxa") || has(w, "trochanter"):
 		return .Thigh
-	case has(w, "calf") || has(w, "lowerleg") || has(w, "leglower") || has(w, "shin") || w == "leg" || w == "knee":
-		return .Calf
-	case has(w, "foot") || has(w, "ankle"):
+	case has(w, "foot") || has(w, "feet") || has(w, "ankle") || has(w, "paw") || has(w, "hoof"):
 		return .Foot
-	case has(w, "toe") || has(w, "ball"):
-		return .Toe
-	case has(w, "neck"):
-		return .Neck
-	case has(w, "head"):
-		return .Head
-	case has(w, "spine") || has(w, "chest") || has(w, "torso") || has(w, "abdomen") || has(w, "waist"):
-		return .Spine
-	case has(w, "pelvis") || has(w, "hips") || w == "hip":
+	case has(w, "calf") || has(w, "lowerleg") || has(w, "leglower") || has(w, "lowleg") || has(w, "downleg") ||
+	     has(w, "shin") || has(w, "tibia") || has(w, "fibula") || has(w, "knee") || has(w, "stifle") ||
+	     has(w, "patella") || has(w, "hock") || has(w, "tarsus") || has(w, "metatarsus") ||
+	     has(w, "carpus") || has(w, "metacarpus") || has(w, "cannon") || has(w, "fetlock") ||
+	     has(w, "pastern") || has(w, "foreleg") || has(w, "hindleg") || has(w, "frontleg") ||
+	     has(w, "backleg") || has(w, "rearleg") || has(w, "midleg") || has(w, "middleleg") ||
+	     has(w, "legstretch") || has(w, "frontulna") || has(w, "frontradius") ||
+	     has(w, "hindulna") || has(w, "hindradius") || bare == "leg" ||
+	     has(w, "leg0") || has(w, "leg1") || has(w, "leg2") || has(w, "leg3") || has(w, "leg4"):
+		return .Calf
+	case has(w, "pelvis") || has(w, "hips") || bare == "hip" || has(w, "sacrum"):
 		return side == .None ? .Hips : .Thigh
 	}
 	return .None
@@ -906,6 +1098,9 @@ PRESET_MIN_CORE :: 18
 // most of its core roles without breaking the hierarchy, completed by the
 // structure; otherwise by structure and names alone. preset is "" for the latter.
 detect_mapping :: proc(skeleton: Skeleton, presets: []Preset) -> (mapping: Bone_Mapping, preset: string) {
+	if model.deformation_cloud(skeleton) {
+		return mapping_empty(), ""
+	}
 	context.allocator = context.temp_allocator
 	rig := analyze(skeleton)
 	auto := structural_mapping(rig)

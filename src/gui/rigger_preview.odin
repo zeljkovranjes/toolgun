@@ -343,6 +343,9 @@ rigger_camera_rows :: proc(camera: Camera) -> [3][3]f32 {
 @(private = "file")
 body_center :: proc() -> [3]f32 {
 	s := &app.rigger
+	if s.wizard != nil && s.wizard.creature != .None && s.view.mesh.lo.x <= s.view.mesh.hi.x {
+		return (s.view.mesh.lo + s.view.mesh.hi) * 0.5
+	}
 	root := domain.rig_anatomy_get(s.wizard.anatomy, "Root")
 	return {root.x, (s.view.mesh.lo.y + s.view.mesh.hi.y) * .5, root.z}
 }
@@ -523,10 +526,12 @@ rigger_view_menu :: proc(width: f32) {
 		}
 		if row(SPACE_1) {
 			line, floor := !s.view.hide_line, !s.view.hide_floor
-			if checkbox("rigger-line", &line) {
-				s.view.hide_line = !line
+			if s.wizard == nil || s.wizard.creature == .None {
+				if checkbox("rigger-line", &line) {
+					s.view.hide_line = !line
+				}
+				label("Centerline", t.text, SIZE_SMALL, wrap = .None)
 			}
-			label("Centerline", t.text, SIZE_SMALL, wrap = .None)
 			if checkbox("rigger-floor", &floor) {
 				s.view.hide_floor = !floor
 			}
@@ -658,7 +663,7 @@ rigger_legend :: proc(width: f32) {
 	if showing_pose() && s.camera.show_bones {
 		hint = "Drag joints to pose"
 	} else if !showing_pose() && s.working == nil && s.saving == nil {
-		if s.wizard.step == .Centerline && s.camera.angle == .Front && !s.view.hide_line {
+		if s.wizard.creature == .None && s.wizard.step == .Centerline && s.camera.angle == .Front && !s.view.hide_line {
 			hint = rigger_show_points ? "Drag points or centerline" : "Drag centerline"
 		} else if rigger_show_points {
 			hint = "Drag points to move"
@@ -735,14 +740,16 @@ rigger_input :: proc(canvas: clay.ElementId, drag_release: bool) {
 		best := px(9) * px(9)
 		if posing && camera.show_bones && len(v.bone_screen) == len(w.rig.bones) {
 			for p, i in v.bone_screen {
-				if w.rig.bones[i].parent >= 0 && domain.rig_geometry_can_pose(w.rig, i) && linalg.length2(p - ui.pointer) < best {
+				can_pose := w.creature != .None || domain.rig_geometry_can_pose(w.rig, i)
+				if w.rig.bones[i].parent >= 0 && can_pose && linalg.length2(p - ui.pointer) < best {
 					best, v.hover_bone = linalg.length2(p - ui.pointer), i
 				}
 			}
 		} else if editable && rigger_show_points {
+			skip_root := w.creature == .None
 			n := 0
 			for p in w.anatomy.points {
-				if p.role == "Root" || !point_shown(p.role) {
+				if (skip_root && p.role == "Root") || !point_shown(p.role) {
 					continue
 				}
 				if n < len(v.point_screen) && linalg.length2(v.point_screen[n] - ui.pointer) < best {
@@ -758,7 +765,7 @@ rigger_input :: proc(canvas: clay.ElementId, drag_release: bool) {
 			return
 		}
 		line_x := to_screen({w.anatomy.symmetry_plane_x, 0, 0}).x
-		on_line := editable && !v.hide_line && w.step == .Centerline && camera.angle == .Front && abs(ui.pointer.x - line_x) < px(6)
+		on_line := w.creature == .None && editable && !v.hide_line && w.step == .Centerline && camera.angle == .Front && abs(ui.pointer.x - line_x) < px(6)
 		camera.dragging, camera.moved = true, false
 		camera.press, camera.last = ui.pointer, ui.pointer
 		v.drag_role, v.drag_line, v.drag_bone = "", false, -1
@@ -770,7 +777,7 @@ rigger_input :: proc(canvas: clay.ElementId, drag_release: bool) {
 		case v.hover_bone >= 0:
 			v.drag_bone = v.hover_bone
 			v.drag_parent = w.rig.bones[v.drag_bone].parent
-			for v.drag_parent >= 0 && !domain.rig_geometry_can_pose(w.rig, v.drag_parent) {
+			for v.drag_parent >= 0 && w.creature == .None && !domain.rig_geometry_can_pose(w.rig, v.drag_parent) {
 				v.drag_parent = w.rig.bones[v.drag_parent].parent
 			}
 			if v.drag_parent >= 0 {
@@ -855,7 +862,7 @@ rigger_input :: proc(canvas: clay.ElementId, drag_release: bool) {
 @(private = "file")
 point_shown :: proc(role: string) -> bool {
 	s := &app.rigger
-	if presenters.rig_role_is_hand_point(role) {
+	if s.wizard.creature == .None && presenters.rig_role_is_hand_point(role) {
 		return s.wizard.step != .Centerline && s.wizard.step != .Body
 	}
 	return true
@@ -870,7 +877,7 @@ rigger_bend_by :: proc(role: string, angle: f32) {
 		return
 	}
 	bone := domain.rig_bone_of_role(w.rig, role)
-	if bone < 0 || !domain.rig_geometry_can_pose(w.rig, bone) {
+	if bone < 0 || (w.creature == .None && !domain.rig_geometry_can_pose(w.rig, bone)) {
 		return
 	}
 	rows := rigger_camera_rows(s.camera)
@@ -913,7 +920,7 @@ rigger_draw :: proc(box: clay.BoundingBox) {
 
 	// The centerline: through X, from the feet to the top of the head.
 	x := v.drag_line ? v.drag_at.x : w.anatomy.symmetry_plane_x
-	if s.camera.angle != .Side && !v.hide_line {
+	if w.creature == .None && s.camera.angle != .Side && !v.hide_line {
 		a := to_screen({x, v.mesh.lo.y - reach * 0.05, mid.z})
 		b := to_screen({x, v.mesh.hi.y + reach * 0.05, mid.z})
 		line_color := to_fcolor(w.step == .Centerline ? t.accent_text : t.text_muted)
@@ -937,11 +944,11 @@ rigger_draw :: proc(box: clay.BoundingBox) {
 		// Only bones that pose show (helpers and IK targets of a reference rig
 		// do not), each joined to its nearest shown ancestor.
 		for b, i in w.rig.bones {
-			if !domain.rig_geometry_can_pose(w.rig, i) {
+			if w.creature == .None && !domain.rig_geometry_can_pose(w.rig, i) {
 				continue
 			}
 			parent := b.parent
-			for parent >= 0 && !domain.rig_geometry_can_pose(w.rig, parent) {
+			for parent >= 0 && w.creature == .None && !domain.rig_geometry_can_pose(w.rig, parent) {
 				parent = w.rig.bones[parent].parent
 			}
 			if parent >= 0 {
@@ -951,13 +958,29 @@ rigger_draw :: proc(box: clay.BoundingBox) {
 			}
 		}
 		for b, i in w.rig.bones {
-			if !domain.rig_geometry_can_pose(w.rig, i) {
+			if w.creature == .None && !domain.rig_geometry_can_pose(w.rig, i) {
 				continue
 			}
 			disc(v.bone_screen[i], px(3), to_fcolor(t.bones[presenters.rig_role_group(b.role)]))
 			if b.role == s.selected_bone || i == v.hover_bone || b.role == s.look_role {
 				ring(v.bone_screen[i], px(7), max(1.5, px(2)), to_fcolor(b.role == s.look_role || b.role == s.selected_bone ? t.active : t.text))
 			}
+		}
+	}
+
+	// Creature Body parent hierarchy lines while editing joints before/without generated bones overlay.
+	if rigger_show_points && !showing_pose() && w.creature != .None && len(w.creature_bones) > 0 && (w.rig == nil || !s.camera.show_bones) {
+		for b in w.creature_bones {
+			if b.parent < 0 || b.parent >= len(w.creature_bones) {
+				continue
+			}
+			parent := w.creature_bones[b.parent]
+			p0, ok0 := domain.rig_anatomy_find(w.anatomy, parent.name)
+			p1, ok1 := domain.rig_anatomy_find(w.anatomy, b.name)
+			pos0 := parent.name == v.drag_role ? v.drag_at : (ok0 ? p0.position : parent.position)
+			pos1 := b.name == v.drag_role ? v.drag_at : (ok1 ? p1.position : b.position)
+			active := s.selected_point != "" && (parent.name == s.selected_point || b.name == s.selected_point) || v.hover_role == b.name || v.hover_role == parent.name
+			studio_bone(to_screen(pos0), to_screen(pos1), to_fcolor(t.bones[presenters.rig_role_group(parent.name)]), active)
 		}
 	}
 
@@ -974,8 +997,9 @@ rigger_draw :: proc(box: clay.BoundingBox) {
 	// the focus colour round the selected one.
 	clear(&v.point_screen)
 	if rigger_show_points && !showing_pose() {
+		skip_root := w.creature == .None
 		for p in w.anatomy.points {
-			if p.role == "Root" || !point_shown(p.role) {
+			if (skip_root && p.role == "Root") || !point_shown(p.role) {
 				continue
 			}
 			at := p.role == v.drag_role ? v.drag_at : p.position

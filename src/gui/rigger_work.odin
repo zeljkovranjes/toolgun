@@ -1,5 +1,6 @@
 package main
 
+import "core:math/linalg"
 import "core:path/filepath"
 import "core:strings"
 
@@ -17,7 +18,7 @@ import "../usecases"
 // textures and the save's defaults (rig_wizard_load, ExportRequest.Default).
 rigger_load_run :: proc(s: usecases.Services, job: ^Job) {
 	r := &job.rigger
-	character, error := usecases.rig_open_character(s, job.path, strip_rig = r.strip_rig)
+	character, error := usecases.rig_open_character(s, job.path, strip_rig = r.strip_rig, creature = r.creature, facing = r.facing)
 	if error != "" {
 		job.error = error
 		return
@@ -27,9 +28,13 @@ rigger_load_run :: proc(s: usecases.Services, job: ^Job) {
 		return
 	}
 	w := domain.rig_wizard_make(nil)
-	w.hand_refiner = r.refiner
 	w.progress = &r.progress
-	error = usecases.rig_load_landmarks(s, w, character)
+	if r.creature != .None {
+		error = usecases.rig_load_creature(w, character, r.creature, r.facing)
+	} else {
+		w.hand_refiner = r.refiner
+		error = usecases.rig_load_landmarks(s, w, character)
+	}
 	// The window's session reports nowhere; each job's copy into its own.
 	w.progress = nil
 	if error != "" {
@@ -58,7 +63,7 @@ rigger_continue_run :: proc(s: usecases.Services, job: ^Job) {
 	w := r.wizard
 	w.progress = &r.progress
 	defer w.progress = nil
-	if r.prior != nil && (w.step == .Body || w.step == .Left_Hand) {
+	if r.prior != nil && w.creature == .None && (w.step == .Body || w.step == .Left_Hand) {
 		_, _ = usecases.rig_hand_prior_wait(r.prior)
 	}
 	if usecases.progress_cancelled(&job.progress) {
@@ -105,12 +110,86 @@ rw_set_fingers :: proc(w: ^domain.Rig_Wizard, counts: [domain.Rig_Side]int) {
 	_ = domain.rig_wizard_set_finger_counts(w, counts[.L], counts[.R])
 }
 
+@(private = "file")
+rw_creature_test_rotations :: proc(rig: ^domain.Rig_Generated) -> domain.Rig_Joint_Rotations {
+	r := domain.Rig_Joint_Rotations {
+		rotation = make([]quaternion128, len(rig.bones), context.temp_allocator),
+		set      = make([]bool, len(rig.bones), context.temp_allocator),
+	}
+	if len(rig.bones) == 0 {
+		return r
+	}
+	first_child := make([]int, len(rig.bones), context.temp_allocator)
+	for &c in first_child {
+		c = -1
+	}
+	for b, i in rig.bones {
+		if b.parent >= 0 && b.parent < len(rig.bones) && first_child[b.parent] < 0 {
+			first_child[b.parent] = i
+		}
+	}
+	root_pos := rig.bones[0].position
+	for b, i in rig.bones {
+		if b.parent < 0 || first_child[i] < 0 || !domain.rig_geometry_can_pose(rig, i) {
+			continue
+		}
+		child := first_child[i]
+		from := rig.bones[child].position - b.position
+		if linalg.length2(from) < 1e-8 {
+			continue
+		}
+		dir := linalg.normalize0(from)
+		side := b.position.x - root_pos.x
+		axis: [3]f32
+		angle: f32
+		if abs(side) > 3 {
+			if abs(dir.y) >= abs(dir.x) {
+				axis = {1, 0, 0}
+				angle = (i % 2 == 0 ? f32(1) : f32(-1)) * 0.28
+			} else {
+				axis = {0, 0, side > 0 ? f32(1) : f32(-1)}
+				angle = 0.28
+			}
+		} else {
+			axis = abs(dir.y) > 0.7 ? [3]f32{1, 0, 0} : [3]f32{0, 1, 0}
+			angle = (i % 2 == 0 ? f32(1) : f32(-1)) * 0.18
+		}
+		if abs(linalg.dot(dir, axis)) > 0.9 {
+			axis = abs(dir.x) < 0.8 ? [3]f32{1, 0, 0} : [3]f32{0, 1, 0}
+		}
+		r.rotation[i] = domain.rig_q_axis_angle(axis, angle)
+		r.set[i] = true
+	}
+	return r
+}
+
+rw_preview_rotations :: proc(w: ^domain.Rig_Wizard, pose: presenters.Rig_Preview_Pose, bends: []domain.Rig_Role_Rotation) -> (r: domain.Rig_Joint_Rotations, error: string) {
+	if w.creature != .None {
+		if pose == .Original {
+			r = {
+				rotation = make([]quaternion128, len(w.rig.bones), context.temp_allocator),
+				set      = make([]bool, len(w.rig.bones), context.temp_allocator),
+			}
+		} else {
+			r = rw_creature_test_rotations(w.rig)
+		}
+		for o in bends {
+			if b := domain.rig_bone_of_role(w.rig, o.role); b >= 0 {
+				r.rotation[b] = o.rotation
+				r.set[b] = true
+			}
+		}
+		return r, ""
+	}
+	return domain.rig_pose_preview_with(w.rig, presenters.rig_preview_character_pose(pose), bends, context.temp_allocator)
+}
+
 // The window's pose for the test step: the rig's joints posed and the mesh
 // skinned into positions (every mesh's vertices one after another), bones'
 // positions into joints. Fails when the pose needs both arms and the rig
 // lacks one.
 rw_pose :: proc(w: ^domain.Rig_Wizard, pose: presenters.Rig_Preview_Pose, bends: []domain.Rig_Role_Rotation, meshes: [][][3]f32, joints: [][3]f32) -> string {
-	rotations, error := domain.rig_pose_preview_with(w.rig, presenters.rig_preview_character_pose(pose), bends, context.temp_allocator)
+	rotations, error := rw_preview_rotations(w, pose, bends)
 	if error != "" {
 		return error
 	}
@@ -128,7 +207,7 @@ rw_pose :: proc(w: ^domain.Rig_Wizard, pose: presenters.Rig_Preview_Pose, bends:
 // A bone turned by a drag of its child from one direction to another
 // (RigPoseEditing.Rotate), kept as its joint rotation over the pose.
 rw_bend :: proc(w: ^domain.Rig_Wizard, pose: presenters.Rig_Preview_Pose, bends: ^[dynamic]domain.Rig_Role_Rotation, bone: int, from, to: [3]f32) {
-	rotations, error := domain.rig_pose_preview_with(w.rig, presenters.rig_preview_character_pose(pose), bends[:], context.temp_allocator)
+	rotations, error := rw_preview_rotations(w, pose, bends[:])
 	if error != "" {
 		return
 	}

@@ -393,6 +393,22 @@ skeleton_up :: proc(character: ^Rig_Character, presets: []Preset) -> (up: [3]f32
 	return
 }
 
+rig_creature_orient :: proc(c: ^Rig_Character, kind: Creature_Kind, facing: Creature_Facing) {
+	direction := facing
+	if direction == .Auto && kind != .Existing && kind != .Generic && kind != .Snake {
+		direction = creature_facing(c, kind)
+	}
+	switch direction {
+	case .Auto, .Pos_Z:
+	case .Neg_Z:
+		reorient(c, .Face_Back, FACING_WARNING)
+	case .Pos_X:
+		reorient(c, .Face_Right, FACING_WARNING)
+	case .Neg_X:
+		reorient(c, .Face_Left, FACING_WARNING)
+	}
+}
+
 // HumanoidFacing.Normalize: up from the body geometry, then an unambiguous
 // quarter turn so the feet point at +Z. Off the library's exact path, a
 // named skeleton decides up, facing and horizontal origin. Legs standing

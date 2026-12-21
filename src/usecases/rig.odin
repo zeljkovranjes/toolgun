@@ -23,6 +23,10 @@ Rig_Point :: struct {
 }
 
 Rig_Request :: struct {
+	creature:    domain.Creature_Kind,
+	facing:      domain.Creature_Facing,
+	template_path, save_template: string,
+	bone_edits:  []domain.Rig_Bone_Edit,
 	path:        string,
 	profile:     domain.Rig_Profile_Kind,
 	// -1 detects a hand's fingers; 0 to 5 confirms them.
@@ -66,8 +70,9 @@ Rig_Result :: struct {
 // and indexes it for the detectors (release with rig_close_character). Off
 // the library's exact path, a recognised pelvis anchors the horizontal
 // origin and a dense character gets the proxy it is rigged through.
-rig_open_character :: proc(s: Services, path: string, exact := false, allocator := context.allocator, strip_rig := false) -> (character: ^domain.Rig_Character, error: string) {
+rig_open_character :: proc(s: Services, path: string, exact := false, allocator := context.allocator, strip_rig := false, creature: domain.Creature_Kind = .None, facing: domain.Creature_Facing = .Auto) -> (character: ^domain.Rig_Character, error: string) {
 	context.allocator = allocator
+	strip := creature == .None ? strip_rig : creature != .Existing
 	services := s
 	if !domain.rig_can_import(path) {
 		return nil, "Choose an Fbx, Obj, Gltf or Glb character."
@@ -108,9 +113,9 @@ rig_open_character :: proc(s: Services, path: string, exact := false, allocator 
 		c, error = gltf.read_character(data, name, absolute, {load_relative, &folder}, proc(data: rawptr, uri: string) -> bool {
 			f := (^Folder_Loader)(data)
 			return f.s.files.kind(join({f.folder, unescape(uri)}, context.temp_allocator)) == .File
-		}, strip_rig = strip_rig, bind_pose = !exact)
+		}, strip_rig = strip, bind_pose = !exact)
 	case:
-		c, error = fbx.read_character(data, name, absolute, strip_rig = strip_rig)
+		c, error = fbx.read_character(data, name, absolute, strip_rig = strip)
 	}
 	if error != "" {
 		return nil, error
@@ -119,6 +124,10 @@ rig_open_character :: proc(s: Services, path: string, exact := false, allocator 
 	character^ = c
 	if e := domain.rig_character_validate(character); e != "" {
 		return nil, e
+	}
+	if creature != .None {
+		domain.rig_creature_orient(character, creature, facing)
+		return character, ""
 	}
 	presets: []domain.Preset
 	if !exact && len(character.existing_bones) >= domain.PRESET_MIN_CORE {
@@ -239,7 +248,7 @@ rig_load_profile :: proc(s: Services, kind: domain.Rig_Profile_Kind, engine_path
 	return
 }
 
-@(private = "file")
+@(private)
 seconds_since :: proc(start: time.Tick) -> f64 {
 	return time.duration_seconds(time.tick_since(start))
 }
@@ -273,7 +282,7 @@ rig_run :: proc(s: Services, request: Rig_Request, progress: ^domain.Rig_Progres
 	stage := time.tick_now()
 	domain.rig_progress_stage(.Import)
 	character: ^domain.Rig_Character
-	if character, error = rig_open_character(s, request.path, request.exact, strip_rig = request.strip_rig); error != "" {
+	if character, error = rig_open_character(s, request.path, request.exact, strip_rig = request.strip_rig, creature = request.creature, facing = request.facing); error != "" {
 		return
 	}
 	defer if error != "" {
@@ -282,6 +291,13 @@ rig_run :: proc(s: Services, request: Rig_Request, progress: ^domain.Rig_Progres
 	result.timings.import_seconds = seconds_since(stage)
 	if domain.rig_cancelled() {
 		return result, domain.RIG_CANCELLED
+	}
+	if request.creature != .None {
+		result.wizard = domain.rig_wizard_make(nil)
+		result.wizard.progress = progress
+		error = rig_run_creature(s, request, character, result.wizard, &result.timings)
+		result.timings.total_seconds = seconds_since(start)
+		return
 	}
 	stage = time.tick_now()
 	profile: ^domain.Rig_Profile

@@ -314,6 +314,9 @@ Rig_Wizard_Step :: enum u8 {
 
 // The rigging session (Wizard); procs in rig_wizard.odin.
 Rig_Wizard :: struct {
+	creature:                Creature_Kind,
+	creature_facing:         Creature_Facing,
+	creature_bones:          []Rig_Bone,
 	step:                    Rig_Wizard_Step,
 	character:               ^Rig_Character,
 	anatomy:                 ^Rig_Anatomy,

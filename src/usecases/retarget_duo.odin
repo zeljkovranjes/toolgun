@@ -195,13 +195,8 @@ retarget_duo_setup :: proc(s: Services, request: Duo_Request, engine_path := "",
 		slot.options = request.options
 		slot.compatibility = retarget_compatibility(slot.from.profile, slot.onto.profile, slot.from.mapping, slot.onto.mapping, allocator)
 		if !slot.identity {
-			if plan_error := retarget_plan_passes(slot.compatibility, &slot.options); plan_error != "" {
+			if plan_error := retarget_plan_passes(s, slot.compatibility, &slot.onto, slot.from.source.skeleton, {}, &slot.options); plan_error != "" {
 				return setup, plan_error
-			}
-			if slot.options.patch {
-				if patch_error := retarget_patch_prepare(s, &slot.onto, slot.from.source.skeleton, {}, &slot.options); patch_error != "" {
-					return setup, patch_error
-				}
 			}
 		}
 	}

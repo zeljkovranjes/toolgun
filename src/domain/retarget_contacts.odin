@@ -253,6 +253,21 @@ Foot :: struct {
 	tip:        [3]f32,
 }
 
+// Creature rigs can end at the actual contact landmark. Extending the
+// shin past a terminal paw invents a second foot below the floor and
+// turns a planted knee through the paw's rotation.
+@(private)
+terminal_foot :: proc(skeleton: Skeleton, profile: Body_Profile, limb: Limb) -> bool {
+	if profile.creature == .None || profile.kind == .Humanoid || limb.role != .Leg ||
+	   limb.contact_bone < 0 || len(limb.chain.bones) == 0 || limb.chain.bones[len(limb.chain.bones)-1] != limb.contact_bone {
+		return false
+	}
+	buf: [192]byte
+	parsed := parse_creature_name(skeleton.bones[limb.contact_bone].name, buf[:])
+	tokens := parsed.tokens[:parsed.token_count]
+	return has_any_tok(tokens, {"paw", "hoof", "foot", "feet"}) && !has_any_tok(tokens, {"toe", "ball", "claw"})
+}
+
 // Every leg's foot. A contact bone whose joint is on the ground at rest (a
 // toe) is the ball with the bone above it the heel; one whose joint is above
 // it (a paw's last bone) is the heel with its tip the ball, the tip one more
@@ -281,6 +296,9 @@ leg_feet :: proc(skeleton: Skeleton, profile: Body_Profile, options: Foot_Contac
 		if limb.role == .Leg && limb.contact_bone >= 0 {
 			b := limb.contact_bone
 			ground = min(ground, linalg.dot(rest[b].translation, up))
+			if terminal_foot(skeleton, profile, limb) {
+				continue
+			}
 			// The bone carried on past its joint reaches the ground for a
 			// hoof or paw, whose last bone points down the leg; a toe's
 			// joint points forward along the foot, and carried on it would
@@ -304,7 +322,9 @@ leg_feet :: proc(skeleton: Skeleton, profile: Body_Profile, options: Foot_Contac
 			k = at
 		}
 		b := bones[k]
-		if linalg.dot(rest[b].translation, up) - ground <= options.toe_joint * profile.height || is_toe(skeleton, profile, b) {
+		if terminal_foot(skeleton, profile, limb) {
+			append(&feet, Foot{i, bones[:k + 1], b, -1, {}})
+		} else if linalg.dot(rest[b].translation, up) - ground <= options.toe_joint * profile.height || is_toe(skeleton, profile, b) {
 			if k >= 2 {
 				append(&feet, Foot{i, bones[:k], bones[k - 1], b, {}})
 			} else {
@@ -518,6 +538,7 @@ Target_Leg :: struct {
 	has_ball:   bool,
 	lengths:    []f32,
 	reach:      f32,
+	pole:       [3]f32,
 }
 
 // Pins the planted feet on clip (local poses on target, frames on the grid
@@ -556,10 +577,30 @@ foot_contacts :: proc(target: Skeleton, profile: Body_Profile, contacts: Foot_Co
 			}
 		}
 		leg := Target_Leg{foot = foot, chain = foot.chain, has_ball = foot.ball >= 0}
+		if len(foot.chain) == 3 && terminal_foot(stands, profile, limb) {
+			// A single-point paw supplies no foot direction. Keep the
+			// elbow/knee on its bind side through full extension instead
+			// of letting per-frame IK pick either side of the leg.
+			h := rest[foot.chain[0]].translation
+			k := rest[foot.chain[1]].translation
+			axis := linalg.normalize0(rest[foot.heel].translation-h)
+			bend := k-h-axis*linalg.dot(k-h, axis)
+			if linalg.length(bend) < .015*profile.height {
+				bend = profile.forward
+				if limb.slot == "front-left" || limb.slot == "front-right" {
+					bend = -bend
+				}
+			}
+			leg.pole = linalg.normalize0(bend)
+		}
 		if source != nil {
 			leg.heel.intervals = resample(source.heel, source_frames, frames, temp)
 			if leg.has_ball {
 				leg.ball.intervals = resample(source.ball, source_frames, frames, temp)
+			} else if len(source.ball) > 0 {
+				// A toe on the source can plant without its heel. Preserve
+				// those intervals on a single-point paw or hoof.
+				leg.heel.intervals, _ = merge_intervals(leg.heel.intervals, resample(source.ball, source_frames, frames, temp), frames)
 			}
 		}
 		append(&legs, leg)
@@ -709,20 +750,24 @@ foot_contacts :: proc(target: Skeleton, profile: Body_Profile, contacts: Foot_Co
 		position: [3]f32,
 		rotation: quaternion128,
 	}
-	longest := 0
+	longest, iterative := 0, 0
 	for leg in legs {
-		longest = max(longest, len(leg.chain))
+		if leg.pole == {} {
+			longest = max(longest, len(leg.chain))
+			iterative += 1
+		}
 	}
-	solved := make([][3]f32, longest, temp)
+	use_pbik := options.solver == .PBIK && hips >= 0 && iterative > 0
+	solved := make([][3]f32, use_pbik ? 0 : longest, temp)
 	tolerance := options.tolerance * profile.height
 
 	// PBIK (Unreal's full-body IK) on the legs alone: the hips held where
 	// they are put, every bone but the legs' fully stiff.
 	solver_skeleton := target
-	effectors := make([]ik.Effector, len(legs), temp)
+	effectors := make([]ik.Effector, use_pbik ? iterative : 0, temp)
 	scratch: ik.Pbik_Scratch
 	settings := ik.PBIK_SETTINGS_DEFAULT
-	if options.solver == .PBIK && hips >= 0 {
+	if use_pbik {
 		ik.pbik_scratch_init(&scratch, n, temp)
 		settings.root = hips
 		settings.root_behavior = .Pin_To_Input
@@ -734,6 +779,9 @@ foot_contacts :: proc(target: Skeleton, profile: Body_Profile, contacts: Foot_Co
 			b = {rotation_stiffness = 1, position_stiffness = 1}
 		}
 		for leg in legs {
+			if leg.pole != {} {
+				continue
+			}
 			for b in leg.chain {
 				settings.bones[b] = {}
 			}
@@ -856,14 +904,21 @@ foot_contacts :: proc(target: Skeleton, profile: Body_Profile, contacts: Foot_Co
 			report.hips_drop = max(report.hips_drop, drop)
 			global_pose(target, clip^, f, world)
 		}
-		if options.solver == .PBIK && hips >= 0 {
+		if use_pbik {
+			at := 0
 			for leg, i in legs {
-				effectors[i] = ik.effector(leg.foot.heel, goals[i].position, goals[i].rotation)
-				effectors[i].chain_depth = len(leg.chain)
+				if leg.pole == {} {
+					effectors[at] = ik.effector(leg.foot.heel, goals[i].position, goals[i].rotation)
+					effectors[at].chain_depth = len(leg.chain)
+					at += 1
+				}
 			}
 			ik.pbik_solve(&solver_skeleton, world, effectors, settings, &scratch)
-		} else {
+		} else if iterative > 0 {
 			for leg, i in legs {
+				if leg.pole != {} {
+					continue
+				}
 				chain := leg.chain
 				k := len(chain) - 1
 				for b, j in chain {
@@ -892,10 +947,23 @@ foot_contacts :: proc(target: Skeleton, profile: Body_Profile, contacts: Foot_Co
 				facing = model.rotate(world[hips].rotation * conj(rest[hips].rotation), profile.forward)
 			}
 			for leg, i in legs {
-				if len(leg.chain) == 3 && linalg.length(world[leg.foot.heel].translation - goals[i].position) > miss {
+				if leg.pole == {} && len(leg.chain) == 3 && linalg.length(world[leg.foot.heel].translation - goals[i].position) > miss {
 					solve_two_bone_leg(world, leg.chain, goals[i].position, goals[i].rotation, facing)
 				}
 			}
+		}
+		for leg, i in legs {
+			if leg.pole == {} {
+				continue
+			}
+			if linalg.length(world[leg.foot.heel].translation-goals[i].position) <= tolerance {
+				continue
+			}
+			pole := leg.pole
+			if parent := target.bones[leg.chain[0]].parent; parent >= 0 {
+				pole = model.rotate(world[parent].rotation*conj(rest[parent].rotation), pole)
+			}
+			solve_two_bone_leg(world, leg.chain, goals[i].position, goals[i].rotation, pole, true)
 		}
 		// Rotations only: the bones keep their lengths exactly.
 		for leg in legs {
@@ -1008,7 +1076,7 @@ peak_ease :: proc(values: []f32, blend: int, allocator := context.allocator, wra
 // source; the body's facing when the leg is straight). Only the chain's
 // world poses change.
 @(private = "file")
-solve_two_bone_leg :: proc(world: []Transform, chain: []int, goal: [3]f32, rotation: quaternion128, facing: [3]f32) {
+solve_two_bone_leg :: proc(world: []Transform, chain: []int, goal: [3]f32, rotation: quaternion128, facing: [3]f32, fixed_pole := false) {
 	hip, knee, heel := chain[0], chain[1], chain[2]
 	h, k, a := world[hip].translation, world[knee].translation, world[heel].translation
 	l1, l2 := linalg.length(k - h), linalg.length(a - k)
@@ -1017,7 +1085,8 @@ solve_two_bone_leg :: proc(world: []Transform, chain: []int, goal: [3]f32, rotat
 	}
 	// The knee's own bend, eased towards the body's forward as the leg
 	// straightens, so a straight leg does not flip its knee.
-	new_knee, new_heel := two_bone_soft(h, goal, (k - h) + facing * (0.05 * l1), l1, l2, 0)
+	pole := fixed_pole ? facing : (k - h) + facing * (0.05 * l1)
+	new_knee, new_heel := two_bone_soft(h, goal, pole, l1, l2, 0)
 	thigh := rotation_between(k - h, new_knee - h)
 	shin := rotation_between(model.rotate(thigh, a - k), new_heel - new_knee)
 	world[hip].rotation = linalg.normalize(thigh * world[hip].rotation)

@@ -36,12 +36,11 @@ read :: proc(data: []byte, loader: Loader, allocator := context.allocator, allow
 	read_meshes(&d, &scene)
 	clips := make([]model.Clip_Info, len(d.animations))
 	for a, i in d.animations {
-		length := animation_length(&d, a)
-		clips[i] = {
-			name   = string_of(a, "name"),
-			frames = int(math.round(length * SAMPLE_FPS)) + 1,
-			fps    = SAMPLE_FPS,
+		frames, fps, issue := dense_clock(&d, a)
+		if issue != "" {
+			frames, fps = int(math.round(animation_length(&d, a) * SAMPLE_FPS)) + 1, SAMPLE_FPS
 		}
+		clips[i] = {name = string_of(a, "name"), frames = frames, fps = fps}
 		if clips[i].name == "" {
 			clips[i].name = "animation"
 		}
@@ -58,6 +57,9 @@ read_clip :: proc(data: []byte, loader: Loader, index: int, allocator := context
 	}
 	if index < 0 || index >= len(d.animations) {
 		return {}, d.skeleton, "glTF: no such animation"
+	}
+	if frames, fps, issue := dense_clock(&d, d.animations[index]); issue == "" {
+		return sample(&d, d.animations[index], frames, fps), d.skeleton, ""
 	}
 	return sample(&d, d.animations[index]), d.skeleton, ""
 }
@@ -1110,14 +1112,77 @@ animation_length :: proc(d: ^Document, animation: json.Value) -> f32 {
 	return length
 }
 
+// ActionMeshV2 writes one dense clock for every joint. Unlike playback,
+// exporting must retain every original key, including at fractional rates.
+read_dense_clip :: proc(data: []byte) -> (clip: model.Clip, skeleton: model.Skeleton, error: string) {
+	d: Document
+	if error = load(&d, data, {}); error != "" {
+		return
+	}
+	if len(d.animations) != 1 {
+		return {}, {}, "Expected a single ActionMeshV2 deformation clip."
+	}
+	a := d.animations[0]
+	frames, fps, issue := dense_clock(&d, a, true)
+	if issue != "" {
+		return {}, {}, issue
+	}
+	return sample(&d, a, frames, fps), d.skeleton, ""
+}
+
 @(private)
-sample :: proc(d: ^Document, animation: json.Value) -> model.Clip {
-	length := animation_length(d, animation)
-	frames := int(math.round(length * SAMPLE_FPS)) + 1
+dense_clock :: proc(d: ^Document, a: json.Value, exporting := false) -> (int, f32, string) {
+	if !exporting && !model.deformation_cloud(d.skeleton) {
+		return 0, 0, "Not a deformation rig."
+	}
+	samplers := array_of(a, "samplers")
+	channels := array_of(a, "channels")
+	if len(samplers) == 0 || len(channels) == 0 {
+		return {}, {}, "The GLB has no animation channels."
+	}
+	clock := int(number_of(samplers[0], "input", -1))
+	times, ok := accessor(d, clock)
+	if !ok || times.components != 1 || times.count < 2 || times.count > 16000000 / len(d.bones) {
+		return {}, {}, "Invalid or oversized deformation timeline."
+	}
+	duration := read_float(times, times.count - 1, 0)
+	fps := f32(times.count - 1) / duration
+	if !(fps > 0 && fps <= 32767) {
+		return {}, {}, "Invalid deformation frame rate."
+	}
+	for f in 0 ..< times.count {
+		if !(math.abs(read_float(times, f, 0) * fps - f32(f)) <= max(.001, f32(f)*.000001)) {
+			return {}, {}, "Expected evenly spaced deformation frames starting at zero."
+		}
+	}
+	for channel in channels {
+		target := object_of(channel, "target")
+		bone := int(number_of(target, "node", -1))
+		index := int(number_of(channel, "sampler", -1))
+		if bone < 0 || bone >= len(d.bone_of) || d.bone_of[bone] < 0 || index < 0 || index >= len(samplers) {
+			return {}, {}, "Expected animation channels targeting skin joints."
+		}
+		s := samplers[index]
+		values, valid := accessor(d, int(number_of(s, "output", -1)))
+		path := string_of(target, "path")
+		if !valid || int(number_of(s, "input", -1)) != clock || values.count != times.count ||
+		   path != "translation" && path != "rotation" && path != "scale" || values.components != (path == "rotation" ? 4 : 3) {
+			return {}, {}, "Expected one joint transform per frame on the shared ActionMeshV2 timeline."
+		}
+	}
+	return times.count, fps, ""
+}
+
+@(private)
+sample :: proc(d: ^Document, animation: json.Value, dense_frames := 0, fps: f32 = SAMPLE_FPS) -> model.Clip {
+	frames := dense_frames
+	if frames == 0 {
+		frames = int(math.round(animation_length(d, animation) * fps)) + 1
+	}
 	n := len(d.bones)
 	clip := model.Clip {
 		name         = string_of(animation, "name"),
-		fps          = SAMPLE_FPS,
+		fps          = fps,
 		frames       = frames,
 		bone_count   = n,
 		translations = make([][3]f32, frames * n),
@@ -1156,7 +1221,10 @@ sample :: proc(d: ^Document, animation: json.Value) -> model.Clip {
 		step := interpolation == "STEP"
 		path := string_of(target, "path")
 		for f in 0 ..< frames {
-			lo, hi, k := keys_around(input, f32(f) / SAMPLE_FPS)
+			lo, hi, k := f, f, f32(0)
+			if dense_frames == 0 {
+				lo, hi, k = keys_around(input, f32(f) / fps)
+			}
 			if step {
 				hi, k = lo, 0
 			}

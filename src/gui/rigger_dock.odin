@@ -40,6 +40,8 @@ Rigger_Dock :: struct {
 Rigger_Tree :: struct {
 	rig:      ^domain.Rig_Generated,
 	anatomy:  ^domain.Rig_Anatomy,
+	creature: domain.Creature_Kind,
+	bones_ptr: rawptr,
 	hands:    bool,
 	nodes:    []Rigger_Node,
 	rows:     []int,
@@ -76,7 +78,8 @@ rigger_select_point :: proc(role: string) {
 	s := &app.rigger
 	s.selected_point = role
 	s.selected_bone = ""
-	s.open = presenters.rig_role_is_hand_point(role) ? .Hands : .Body
+	hand := s.wizard != nil && s.wizard.creature == .None && presenters.rig_role_is_hand_point(role)
+	s.open = hand ? .Hands : .Body
 }
 
 rigger_show_bones :: proc() -> bool {
@@ -94,16 +97,27 @@ rigger_tree_title :: proc() -> string {
 rigger_tree_prepare :: proc(tree: ^Rigger_Tree, rig: ^domain.Rig_Generated) {
 	s := &app.rigger
 	a := s.wizard.anatomy
+	creature := s.wizard.creature
+	creature_bones := s.wizard.creature_bones
+	bones_ptr := rig == nil && creature != .None ? rawptr(raw_data(creature_bones)) : nil
 	// Landmarks have no extra bones: their last group is not listed.
-	count := rig != nil ? len(rig.bones) : len(a.points) + len(presenters.Role_Group) - 1
+	count: int
+	switch {
+	case rig != nil:
+		count = len(rig.bones)
+	case creature != .None:
+		count = len(creature_bones)
+	case:
+		count = len(a.points) + len(presenters.Role_Group) - 1
+	}
 	hands := s.wizard.step != .Centerline && s.wizard.step != .Body
-	if tree.rig == rig && tree.anatomy == a && tree.hands == hands && len(tree.nodes) == count + 1 {
+	if tree.rig == rig && tree.anatomy == a && tree.creature == creature && tree.bones_ptr == bones_ptr && tree.hands == hands && len(tree.nodes) == count + 1 {
 		return
 	}
 	context.allocator = virtual.arena_allocator(s.arena)
-	tree^ = {rig = rig, anatomy = a, hands = hands, nodes = make([]Rigger_Node, count + 1), rows = make([]int, count), reveal = true}
+	tree^ = {rig = rig, anatomy = a, creature = creature, bones_ptr = bones_ptr, hands = hands, nodes = make([]Rigger_Node, count + 1), rows = make([]int, count), reveal = true}
 	nodes := tree.nodes
-	if rig == nil {
+	if rig == nil && creature == .None {
 		for text, group in presenters.ROLE_GROUP_NAMES {
 			if group != .Extra {
 				nodes[len(a.points) + 1 + int(group)] = {text = text, group = group}
@@ -116,6 +130,9 @@ rigger_tree_prepare :: proc(tree: ^Rigger_Tree, rig: ^domain.Rig_Generated) {
 		if rig != nil {
 			b := rig.bones[i - 1]
 			n.role, n.parent, name = b.role, b.parent + 1, b.name
+		} else if creature != .None {
+			b := creature_bones[i - 1]
+			n.role, n.parent, name = b.name, b.parent + 1, b.name
 		} else if i <= len(a.points) {
 			p := a.points[i - 1]
 			if p.role == "Root" || !hands && presenters.rig_role_is_hand_point(p.role) {
@@ -405,7 +422,9 @@ rigger_tree_row :: proc(tree: ^Rigger_Tree, i: int, list: clay.ElementId, width:
 		room := width - indent - 16 - 6 - SPACE_2 - 2 * SPACE_1
 		status := presenters.Rig_Point_Status.Detected
 		if tree.rig == nil {
-			status = presenters.rig_point_status(tree.anatomy.points[i - 1])
+			if p, ok := domain.rig_anatomy_find(tree.anatomy, n.role); ok {
+				status = presenters.rig_point_status(p)
+			}
 			if status != .Detected {
 				room -= SIZE_SMALL + SPACE_1
 			}
@@ -446,12 +465,16 @@ rigger_xyz :: proc(id: string, value: ^[3]f32, step, limit: f32) -> (changed: bo
 rigger_point_editor :: proc(hands: bool) {
 	s := &app.rigger
 	a := s.wizard.anatomy
+	creature := s.wizard.creature != .None
+	is_hand :: proc(creature: bool, role: string) -> bool {
+		return !creature && presenters.rig_role_is_hand_point(role)
+	}
 	p, ok := domain.rig_anatomy_find(a, s.selected_point)
-	if !ok || p.role == "Root" || presenters.rig_role_is_hand_point(p.role) != hands {
+	if !ok || (!creature && p.role == "Root") || is_hand(creature, p.role) != hands {
 		// Start with a point needing review, otherwise the first in this step.
 		found := false
 		for candidate in a.points {
-			if candidate.role == "Root" || presenters.rig_role_is_hand_point(candidate.role) != hands {
+			if (!creature && candidate.role == "Root") || is_hand(creature, candidate.role) != hands {
 				continue
 			}
 			check := presenters.rig_point_status(candidate) == .Check
@@ -505,7 +528,7 @@ rigger_point_editor :: proc(hands: bool) {
 				past = true
 				continue
 			}
-			if candidate.role == "Root" || presenters.rig_point_status(candidate) != .Check || presenters.rig_role_is_hand_point(candidate.role) != hands {
+			if (!creature && candidate.role == "Root") || presenters.rig_point_status(candidate) != .Check || is_hand(creature, candidate.role) != hands {
 				continue
 			}
 			if past {
@@ -559,6 +582,9 @@ rigger_bone_editor :: proc() {
 				}
 			}
 		}
+		if index < 0 && s.wizard.creature != .None && len(rig.bones) > 0 && domain.rig_geometry_can_pose(rig, 0) {
+			index = 0
+		}
 		if index < 0 {
 			muted("No poseable bones", SIZE_SMALL)
 			return
@@ -605,7 +631,12 @@ rigger_bone_editor :: proc() {
 	// The pose presets only rotate the upper arms. An explicit joint edit
 	// replaces, rather than adds to, that preset rotation.
 	d := &s.dock
-	if bend < 0 && s.pose != .Original && (bone.role == "UpperArm.L" || bone.role == "UpperArm.R") {
+	if bend < 0 && s.pose != .Original && s.wizard.creature != .None {
+		pose, error := rw_preview_rotations(s.wizard, s.pose, nil)
+		if error == "" && index < len(pose.rotation) && pose.set[index] {
+			q = pose.rotation[index]
+		}
+	} else if bend < 0 && s.pose != .Original && (bone.role == "UpperArm.L" || bone.role == "UpperArm.R") {
 		if d.preset_rig != rig || d.preset_pose != s.pose {
 			d.preset_rig, d.preset_pose = rig, s.pose
 			d.preset = {.L = 1, .R = 1}

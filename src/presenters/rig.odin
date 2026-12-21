@@ -44,6 +44,53 @@ rig_profile_from_cli :: proc(name: string) -> (kind: domain.Rig_Profile_Kind, ok
 	return {}, false
 }
 
+rig_creature_label :: proc(kind: domain.Creature_Kind) -> string {
+	if kind == .None {
+		return "Human"
+	}
+	name := domain.CREATURE_NAMES[kind]
+	return name != "" ? name : domain.CREATURE_IDS[kind]
+}
+
+rig_creature_from_cli :: proc(name: string) -> (kind: domain.Creature_Kind, ok: bool) {
+	trimmed := strings.trim_space(name)
+	if strings.equal_fold(trimmed, "human") || strings.equal_fold(trimmed, "none") {
+		return .None, true
+	}
+	for id, k in domain.CREATURE_IDS {
+		if id != "" && strings.equal_fold(id, trimmed) {
+			return k, true
+		}
+	}
+	return {}, false
+}
+
+rig_facing_label :: proc(facing: domain.Creature_Facing) -> string {
+	switch facing {
+	case .Auto:
+		return "Auto"
+	case .Pos_Z:
+		return "+Z"
+	case .Neg_Z:
+		return "-Z"
+	case .Pos_X:
+		return "+X"
+	case .Neg_X:
+		return "-X"
+	}
+	return "Auto"
+}
+
+rig_facing_from_cli :: proc(name: string) -> (facing: domain.Creature_Facing, ok: bool) {
+	trimmed := strings.trim_space(name)
+	for id, f in domain.CREATURE_FACING_IDS {
+		if strings.equal_fold(id, trimmed) {
+			return f, true
+		}
+	}
+	return {}, false
+}
+
 Rig_Format_Info :: struct {
 	name:      string,
 	extension: string,
@@ -66,6 +113,7 @@ Rig_Preview_Pose :: enum {
 	T_Pose,
 	A_Pose_30,
 	A_Pose_45,
+	Test_Pose,
 }
 
 RIG_PREVIEW_POSES := [Rig_Preview_Pose]string {
@@ -73,12 +121,13 @@ RIG_PREVIEW_POSES := [Rig_Preview_Pose]string {
 	.T_Pose    = "T pose",
 	.A_Pose_30 = "A pose 30°",
 	.A_Pose_45 = "A pose 45°",
+	.Test_Pose = "Test pose",
 }
 
 // The library's pose for a preview pose.
 rig_preview_character_pose :: proc(pose: Rig_Preview_Pose) -> domain.Rig_Character_Pose {
 	switch pose {
-	case .Original:
+	case .Original, .Test_Pose:
 		return .Auto
 	case .T_Pose:
 		return .T_Pose
@@ -145,6 +194,9 @@ rig_role_is_hand_point :: proc(role: string) -> bool {
 // A role in words: "Left upper arm", "Right index 2", "Index tip"; a
 // reference helper by its bone name.
 rig_role_label :: proc(role: string) -> string {
+	if role == "" {
+		return ""
+	}
 	if strings.has_prefix(role, "Reference:") {
 		return role[len("Reference:"):]
 	}
@@ -152,6 +204,9 @@ rig_role_label :: proc(role: string) -> string {
 		return role[len(domain.RIG_EXTRA_PREFIX):]
 	}
 	base, side := rig_role_side(role)
+	if strings.contains_any(base, "_:.") {
+		return role
+	}
 	words: string
 	switch base {
 	case "SpineLower":
@@ -192,6 +247,9 @@ rig_role_label :: proc(role: string) -> string {
 	case "R":
 		return fmt.tprintf("Right %s", words)
 	}
+	if len(words) == 0 {
+		return role
+	}
 	return fmt.tprintf("%c%s", words[0] - ('a' - 'A') if words[0] >= 'a' && words[0] <= 'z' else words[0], words[1:])
 }
 
@@ -205,13 +263,66 @@ rig_role_group :: proc(role: string) -> Role_Group {
 	}
 	base, side := rig_role_side(role)
 	if side == "" {
-		return .Trunk
+		return creature_role_group(role)
 	}
 	leg := base == "UpperLeg" || base == "LowerLeg" || base == "Foot" || base == "Toe"
 	switch {
 	case side == "L" && leg:
 		return .Left_Leg
 	case side == "L":
+		return .Left_Arm
+	case leg:
+		return .Right_Leg
+	}
+	return .Right_Arm
+}
+
+@(private = "file")
+creature_role_group :: proc(role: string) -> Role_Group {
+	lower := strings.to_lower(role, context.temp_allocator)
+	side := ""
+	leg := false
+	arm := false
+	start := 0
+	for i := 0; i <= len(lower); i += 1 {
+		if i < len(lower) && lower[i] != '_' && lower[i] != '.' && lower[i] != '-' && lower[i] != ' ' {
+			continue
+		}
+		part := lower[start:i]
+		start = i + 1
+		switch part {
+		case "l", "left":
+			side = "l"
+		case "r", "right":
+			side = "r"
+		case "fl":
+			side = "l"
+			arm = true
+		case "fr":
+			side = "r"
+			arm = true
+		case "bl", "rl":
+			side = "l"
+			leg = true
+		case "br", "rr":
+			side = "r"
+			leg = true
+		case "leg", "hind", "rear", "back", "thigh", "shin", "calf", "knee", "ankle", "foot", "toe", "paw", "hoof":
+			leg = true
+		case "arm", "wing", "front", "fore", "shoulder", "elbow", "hand", "wrist", "fin":
+			arm = true
+		}
+	}
+	if side == "" {
+		return .Trunk
+	}
+	if !leg && !arm {
+		leg = strings.contains(lower, "leg") || strings.contains(lower, "hind") || strings.contains(lower, "foot") || strings.contains(lower, "paw") || strings.contains(lower, "hoof") || strings.contains(lower, "toe")
+	}
+	switch {
+	case side == "l" && leg:
+		return .Left_Leg
+	case side == "l":
 		return .Left_Arm
 	case leg:
 		return .Right_Leg
@@ -356,6 +467,10 @@ rig_character_text :: proc(character: domain.Rig_Character, pose: domain.Rig_Cha
 Rig_Command :: struct {
 	path:       string,
 	profile:    domain.Rig_Profile_Kind,
+	creature:   domain.Creature_Kind,
+	facing:     domain.Creature_Facing,
+	template_path: string,
+	bone_edits: []domain.Rig_Bone_Edit,
 	fingers:    [domain.Rig_Side]int,
 	centerline: Maybe(f32),
 	points:     []domain.Rig_Landmark,
@@ -380,15 +495,28 @@ cm :: proc(x: f32) -> string {
 // The `toolgun rig` command that does what the window does (rule CL5).
 rig_command :: proc(c: Rig_Command) -> string {
 	args := make([dynamic]string, 0, 8 + len(c.points) * 2 + len(c.outputs) * 2, context.temp_allocator)
-	append(&args, "rig", c.path, "--profile", RIG_PROFILES[c.profile].cli)
-	if c.fingers != {.L = -1, .R = -1} {
-		count :: proc(n: int) -> string {
-			return n < 0 ? "auto" : fmt.tprintf("%d", n)
+	if c.creature != .None {
+		append(&args, "rig", c.path, "--profile", domain.CREATURE_IDS[c.creature])
+		if c.facing != .Auto {
+			append(&args, "--facing", domain.CREATURE_FACING_IDS[c.facing])
 		}
-		append(&args, "--fingers", fmt.tprintf("%s,%s", count(c.fingers[.L]), count(c.fingers[.R])))
-	}
-	if x, ok := c.centerline.?; ok {
-		append(&args, "--centerline", cm(x))
+		if c.template_path != "" {
+			append(&args, "--template", c.template_path)
+		}
+		for edit in c.bone_edits {
+			append(&args, edit.remove ? "--remove-bone" : "--add-bone", edit.value)
+		}
+	} else {
+		append(&args, "rig", c.path, "--profile", RIG_PROFILES[c.profile].cli)
+		if c.fingers != {.L = -1, .R = -1} {
+			count :: proc(n: int) -> string {
+				return n < 0 ? "auto" : fmt.tprintf("%d", n)
+			}
+			append(&args, "--fingers", fmt.tprintf("%s,%s", count(c.fingers[.L]), count(c.fingers[.R])))
+		}
+		if x, ok := c.centerline.?; ok {
+			append(&args, "--centerline", cm(x))
+		}
 	}
 	for p in c.points {
 		if p.corrected {
@@ -402,7 +530,7 @@ rig_command :: proc(c: Rig_Command) -> string {
 		offset := d == {} ? "" : fmt.tprintf("@%v,%v,%v", d.x, d.y, d.z)
 		append(&args, "--attach", fmt.tprintf("%d%s%s=%s", p.mesh + 1, slot, offset, fix.role))
 	}
-	if c.hand_prior {
+	if c.creature == .None && c.hand_prior {
 		append(&args, "--hand-prior")
 	}
 	for path in c.outputs {
@@ -420,19 +548,19 @@ rig_command :: proc(c: Rig_Command) -> string {
 	if c.meshopt {
 		append(&args, "--meshopt")
 	}
-	if c.match_height {
+	if c.creature == .None && c.match_height {
 		append(&args, "--match-height")
 	}
-	if c.strip_rig {
+	if c.creature == .None && c.strip_rig {
 		append(&args, "--strip-rig")
 	}
-	if c.drop_extras {
+	if c.creature == .None && c.drop_extras {
 		append(&args, "--drop-extra-bones")
 	}
-	if c.new_skin {
+	if c.creature == .None && c.new_skin {
 		append(&args, "--new-skin")
 	}
-	if c.joint_volume {
+	if c.creature == .None && c.joint_volume {
 		append(&args, "--joint-volume")
 	}
 	return toolgun_command(..args[:])
