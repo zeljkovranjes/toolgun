@@ -443,6 +443,7 @@ accessor :: proc(d: ^Document, index: int) -> (a: Accessor, ok: bool) {
 	}
 	acc := d.accessors[index]
 	a.count = int(number_of(acc, "count", 0))
+	if a.count < 0 {return}
 	a.kind = int(number_of(acc, "componentType", 5126))
 	a.normalized = bool_of(acc, "normalized")
 	switch string_of(acc, "type") {
@@ -471,24 +472,18 @@ accessor :: proc(d: ^Document, index: int) -> (a: Accessor, ok: bool) {
 		a.data = make([]byte, a.count * element)
 		return apply_sparse(d, a, sparse)
 	}
-	view := d.views[view_index]
-	buffer := int(number_of(view, "buffer", 0))
-	if buffer >= len(d.buffers) {
-		return
-	}
-	start := int(number_of(view, "byteOffset", 0)) + int(number_of(acc, "byteOffset", 0))
-	length := int(number_of(view, "byteLength", 0))
-	a.stride = int(number_of(view, "byteStride", 0))
+	data, valid := view_bytes(d, view_index, int(number_of(acc, "byteOffset", 0)))
+	a.stride = int(number_of(d.views[view_index], "byteStride", 0))
 	if a.stride == 0 {
 		a.stride = element
 	}
-	data := d.buffers[buffer]
-	needed := a.count > 0 ? (a.count - 1) * a.stride + element : 0
-	view_end := int(number_of(view, "byteOffset", 0)) + length
-	if start + needed > len(data) || start + needed > view_end {
+	// Bound the count before multiplying; large frame tables must fit in
+	// their view even if count * stride would overflow.
+	if !valid || a.stride < element || a.count > 0 && (len(data) < element || a.count - 1 > (len(data) - element) / a.stride) {
 		return
 	}
-	a.data = data[start:][:needed]
+	needed := a.count > 0 ? (a.count - 1) * a.stride + element : 0
+	a.data = data[:needed]
 	if sparse != nil {
 		dense := make([]byte, a.count * element)
 		for i in 0 ..< a.count {
@@ -538,12 +533,12 @@ view_bytes :: proc(d: ^Document, view_index, offset: int) -> (bytes: []byte, ok:
 	}
 	view := d.views[view_index]
 	buffer := int(number_of(view, "buffer", 0))
-	start := int(number_of(view, "byteOffset", 0)) + offset
-	length := int(number_of(view, "byteLength", 0)) - offset
-	if buffer >= len(d.buffers) || length < 0 || start + length > len(d.buffers[buffer]) {
+	start := int(number_of(view, "byteOffset", 0))
+	length := int(number_of(view, "byteLength", 0))
+	if buffer < 0 || buffer >= len(d.buffers) || start < 0 || offset < 0 || offset > length || length > len(d.buffers[buffer]) - start {
 		return
 	}
-	return d.buffers[buffer][start:][:length], true
+	return d.buffers[buffer][start:][:length][offset:], true
 }
 
 @(private)
@@ -1119,15 +1114,22 @@ read_dense_clip :: proc(data: []byte) -> (clip: model.Clip, skeleton: model.Skel
 	if error = load(&d, data, {}); error != "" {
 		return
 	}
+	clip, error = dense_clip(&d)
+	if error != "" {return}
+	return clip, d.skeleton, ""
+}
+
+@(private)
+dense_clip :: proc(d: ^Document) -> (model.Clip, string) {
 	if len(d.animations) != 1 {
-		return {}, {}, "Expected a single ActionMeshV2 deformation clip."
+		return {}, "Expected a single ActionMeshV2 deformation clip."
 	}
 	a := d.animations[0]
-	frames, fps, issue := dense_clock(&d, a, true)
+	frames, fps, issue := dense_clock(d, a, true)
 	if issue != "" {
-		return {}, {}, issue
+		return {}, issue
 	}
-	return sample(&d, a, frames, fps), d.skeleton, ""
+	return sample(d, a, frames, fps), ""
 }
 
 @(private)
@@ -1140,20 +1142,14 @@ dense_clock :: proc(d: ^Document, a: json.Value, exporting := false) -> (int, f3
 	if len(samplers) == 0 || len(channels) == 0 {
 		return {}, {}, "The GLB has no animation channels."
 	}
-	clock := int(number_of(samplers[0], "input", -1))
-	times, ok := accessor(d, clock)
-	if !ok || times.components != 1 || times.count < 2 || times.count > 16000000 / len(d.bones) {
-		return {}, {}, "Invalid or oversized deformation timeline."
-	}
-	duration := read_float(times, times.count - 1, 0)
-	fps := f32(times.count - 1) / duration
-	if !(fps > 0 && fps <= 32767) {
-		return {}, {}, "Invalid deformation frame rate."
-	}
-	for f in 0 ..< times.count {
-		if !(math.abs(read_float(times, f, 0) * fps - f32(f)) <= max(.001, f32(f)*.000001)) {
-			return {}, {}, "Expected evenly spaced deformation frames starting at zero."
-		}
+	// Unreferenced samplers (for instance a gallery camera) are not part
+	// of the deformation clock.
+	first := int(number_of(channels[0], "sampler", -1))
+	if first < 0 || first >= len(samplers) {return 0, 0, "Invalid deformation sampler."}
+	clock := int(number_of(samplers[first], "input", -1))
+	frames, fps, issue := deformation_timeline(d, clock, len(d.bones))
+	if issue != "" {
+		return 0, 0, issue
 	}
 	for channel in channels {
 		target := object_of(channel, "target")
@@ -1165,9 +1161,34 @@ dense_clock :: proc(d: ^Document, a: json.Value, exporting := false) -> (int, f3
 		s := samplers[index]
 		values, valid := accessor(d, int(number_of(s, "output", -1)))
 		path := string_of(target, "path")
-		if !valid || int(number_of(s, "input", -1)) != clock || values.count != times.count ||
+		if !valid || int(number_of(s, "input", -1)) != clock || values.count != frames || !dense_interpolation(s) ||
 		   path != "translation" && path != "rotation" && path != "scale" || values.components != (path == "rotation" ? 4 : 3) {
 			return {}, {}, "Expected one joint transform per frame on the shared ActionMeshV2 timeline."
+		}
+	}
+	return frames, fps, ""
+}
+
+@(private)
+dense_interpolation :: proc(sampler: json.Value) -> bool {
+	mode := string_of(sampler, "interpolation")
+	return mode == "" || mode == "LINEAR" || mode == "STEP"
+}
+
+@(private)
+deformation_timeline :: proc(d: ^Document, clock, tracks: int) -> (int, f32, string) {
+	times, ok := accessor(d, clock)
+	if !ok || times.components != 1 || times.kind != 5126 || times.count < 2 || tracks < 1 || times.count > 16000000 / tracks {
+		return {}, {}, "Invalid or oversized deformation timeline."
+	}
+	duration := read_float(times, times.count - 1, 0)
+	fps := f32(times.count - 1) / duration
+	if !(fps > 0 && fps <= 32767) {
+		return {}, {}, "Invalid deformation frame rate."
+	}
+	for f in 0 ..< times.count {
+		if !(math.abs(read_float(times, f, 0) * fps - f32(f)) <= max(.001, f32(f)*.000001)) {
+			return {}, {}, "Expected evenly spaced deformation frames starting at zero."
 		}
 	}
 	return times.count, fps, ""

@@ -330,17 +330,15 @@ rig_export_fbx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials
 	context.temp_allocator = context.allocator
 
 	doc := fbx_document_new()
-	root := doc.root
+	fbx_add_mesh(&doc, character, rig, materials, nil)
+	return fbx.write(finish(doc.root), allocator)
+}
+
+// With a take, the animated limbs already exist. Bind the clusters and pose
+// to those exact model IDs rather than emitting a second armature.
+@(private = "file")
+fbx_add_mesh :: proc(doc: ^Fbx_Document, character: ^Rig_Character, rig: ^Rig_Generated, materials: []Rig_Source_Material, animated_ids: []i64) {
 	objects := doc.objects
-	connections := doc.connections
-	next := &doc.next
-	id :: proc(next: ^i64) -> i64 {
-		next^ += 1
-		return next^ - 1
-	}
-	connect :: proc(connections: ^Builder, child, parent: i64) {
-		add(connections, node("C", "OO", child, parent))
-	}
 
 	// Materials and their textures (FbxMaterialWriter.Write).
 	uv_name :: proc(set: model.UV_Set, index: int) -> string {
@@ -352,7 +350,7 @@ rig_export_fbx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials
 	}
 	material_ids := make([]i64, len(materials))
 	for m, i in materials {
-		material_ids[i] = id(next)
+		material_ids[i] = fbx_next_id(doc)
 		material := node("Material", material_ids[i], fbx_object_name(m.name, "Material"), "")
 		props := node("Properties70")
 		tint := m.color_factor.? or_else {1, 1, 1}
@@ -378,8 +376,8 @@ rig_export_fbx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials
 				continue
 			}
 			relative, _ := strings.replace_all(c.path, "\\", "/")
-			texture_id := id(next)
-			video_id := id(next)
+			texture_id := fbx_next_id(doc)
+			video_id := fbx_next_id(doc)
 			buffer: [24]byte
 			name := strings.concatenate({itoa(buffer[:], i), "_", c.channel})
 			video_name := fbx_object_name(name, "Video")
@@ -416,39 +414,46 @@ rig_export_fbx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials
 				}
 			}
 			add(objects, texture)
-			add(connections, node("C", "OO", video_id, texture_id), node("C", "OP", texture_id, material_ids[i], c.channel))
+			fbx_connect(doc, video_id, texture_id)
+			fbx_connect_prop(doc, texture_id, material_ids[i], c.channel)
 		}
 	}
 
-	container := fbx_add_armature(&doc)
 	bones: []Rig_Bone
 	if rig != nil {
 		bones = rig.bones
 	}
-	bone_ids := make([]i64, len(bones))
-	for _, i in bones {
-		bone_ids[i] = id(next)
+	container: i64
+	bone_ids := animated_ids
+	if animated_ids == nil {
+		container = fbx_add_armature(doc)
+		bone_ids = make([]i64, len(bones))
+		for _, i in bones {
+			bone_ids[i] = fbx_next_id(doc)
+		}
 	}
 	bind := make([]Rig_Matrix, len(bones))
 	for b, i in bones {
 		bind[i] = rig_matrix_from(b.rotation, b.position)
 	}
-	pose := node("Pose", id(next), "BindPose\x00\x01Pose", "BindPose")
+	pose := node("Pose", fbx_next_id(doc), "BindPose\x00\x01Pose", "BindPose")
 	add(pose, node("Type", "BindPose"), node("Version", i32(100)))
 	pose_nodes := make([dynamic]^Builder, 0, len(bones) + len(character.meshes))
 	for b, i in bones {
-		local := bind[i]
-		if b.parent >= 0 {
-			local = rig_matrix_mul(local, rig_matrix_rigid_inverse(bind[b.parent]))
+		if animated_ids == nil {
+			local := bind[i]
+			if b.parent >= 0 {
+				local = rig_matrix_mul(local, rig_matrix_rigid_inverse(bind[b.parent]))
+			}
+			e := euler(local)
+			fbx_add_limb_node(doc, bone_ids[i], b.parent < 0 ? container : bone_ids[b.parent], b.name, {f64(local[12]), f64(local[13]), f64(local[14])}, {f64(e.x), f64(e.y), f64(e.z)}, {1, 1, 1})
 		}
-		e := euler(local)
-		fbx_add_limb_node(&doc, bone_ids[i], b.parent < 0 ? container : bone_ids[b.parent], b.name, {f64(local[12]), f64(local[13]), f64(local[14])}, {f64(e.x), f64(e.y), f64(e.z)}, {1, 1, 1})
 		pn := node("PoseNode")
 		add(pn, node("Node", bone_ids[i]), node("Matrix", doubles(bind[i])))
 		append(&pose_nodes, pn)
 	}
 	for mesh, part in character.meshes {
-		model_id, geometry_id := id(next), id(next)
+		model_id, geometry_id := fbx_next_id(doc), fbx_next_id(doc)
 		double_sided := false
 		for i in mesh.triangle_materials {
 			double_sided ||= i >= 0 && materials[i].double_sided
@@ -456,7 +461,7 @@ rig_export_fbx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials
 		model := node("Model", model_id, fbx_object_name(mesh.name, "Model"), "Mesh")
 		add(model, node("Version", i32(232)), node("Properties70"), node("Shading", true), node("Culling", double_sided ? "CullingOff" : "CullingOn"))
 		add(objects, model)
-		connect(connections, model_id, 0)
+		fbx_connect(doc, model_id, 0)
 		geometry := node("Geometry", geometry_id, fbx_object_name(mesh.name, "Geometry"), "Mesh")
 		vertices := make([]f64, len(mesh.vertices) * 3)
 		for p, i in mesh.vertices {
@@ -518,7 +523,7 @@ rig_export_fbx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials
 				}
 			}
 			for index in slots {
-				connect(connections, material_ids[index], model_id)
+				fbx_connect(doc, material_ids[index], model_id)
 			}
 			per_polygon := make([]i32, len(mesh.triangle_materials))
 			for i, t in mesh.triangle_materials {
@@ -555,15 +560,15 @@ rig_export_fbx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials
 			add(geometry, extra)
 		}
 		add(objects, geometry)
-		connect(connections, geometry_id, model_id)
+		fbx_connect(doc, geometry_id, model_id)
 		// Blend shapes deform the mesh before skinning, including on bare
 		// mesh exports. Each channel starts neutral and has one 100% target.
 		if len(mesh.morphs) > 0 {
-			blend_id := id(next)
+			blend_id := fbx_next_id(doc)
 			blend := node("Deformer", blend_id, fbx_object_name(mesh.name, "Deformer"), "BlendShape")
 			add(blend, node("Version", i32(100)))
 			add(objects, blend)
-			connect(connections, blend_id, geometry_id)
+			fbx_connect(doc, blend_id, geometry_id)
 			// node copies its arrays; reuse the sparse buffers for every key.
 			indexes := make([dynamic]i32)
 			offsets := make([dynamic]f64)
@@ -584,7 +589,7 @@ rig_export_fbx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials
 						append(&turns, f64(dn.x), f64(dn.y), f64(dn.z))
 					}
 				}
-				channel_id, shape_id := id(next), id(next)
+				channel_id, shape_id := fbx_next_id(doc), fbx_next_id(doc)
 				channel := node("Deformer", channel_id, fbx_object_name(morph.name, "SubDeformer"), "BlendShapeChannel")
 				props := node("Properties70")
 				add(props, p70("DeformPercent", "Number", f64(0)))
@@ -595,19 +600,19 @@ rig_export_fbx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials
 					add(shape, node("Normals", turns[:]))
 				}
 				add(objects, channel, shape)
-				connect(connections, channel_id, blend_id)
-				connect(connections, shape_id, channel_id)
+				fbx_connect(doc, channel_id, blend_id)
+				fbx_connect(doc, shape_id, channel_id)
 			}
 		}
 		if rig == nil {
 			continue
 		}
-		skin_id := id(next)
+		skin_id := fbx_next_id(doc)
 		buffer: [24]byte
 		skin := node("Deformer", skin_id, strings.concatenate({"Skin_", itoa(buffer[:], part), "\x00\x01Deformer"}), "Skin")
 		add(skin, node("Version", i32(101)), node("Link_DeformAcuracy", f64(50)))
 		add(objects, skin)
-		connect(connections, skin_id, geometry_id)
+		fbx_connect(doc, skin_id, geometry_id)
 		// Each bone's vertices, ascending, in one pass over the weights.
 		counts := make([]int, len(bones) + 1)
 		for row in rig.weights[part] {
@@ -649,7 +654,7 @@ rig_export_fbx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials
 			}
 		}
 		for b in 0 ..< len(bones) {
-			cluster_id := id(next)
+			cluster_id := fbx_next_id(doc)
 			from, to := counts[b], counts[b] + fill[b]
 			cluster := node("Deformer", cluster_id, fbx_object_name(bones[b].name, "SubDeformer"), "Cluster")
 			// Transform: the mesh (at the origin) in the bone's bind frame, as
@@ -657,8 +662,8 @@ rig_export_fbx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials
 			// bind expect; the library wrote the identity here.
 			add(cluster, node("Version", i32(100)), node("UserData", "", ""), node("Indexes", indexes[from:to]), node("Weights", weights[from:to]), node("Transform", doubles(rig_matrix_rigid_inverse(bind[b]))), node("TransformLink", doubles(bind[b])))
 			add(objects, cluster)
-			connect(connections, cluster_id, skin_id)
-			connect(connections, bone_ids[b], cluster_id)
+			fbx_connect(doc, cluster_id, skin_id)
+			fbx_connect(doc, bone_ids[b], cluster_id)
 		}
 		pn := node("PoseNode")
 		add(pn, node("Node", model_id), node("Matrix", doubles(IDENTITY)))
@@ -669,13 +674,66 @@ rig_export_fbx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials
 		add(pose, ..pose_nodes[:])
 		add(objects, pose)
 	}
-	return fbx.write(finish(root), allocator)
+}
+
+// One generated skin and one take in canonical Y-up centimetres. Animation
+// samples are local to the same parents as the generated world-space bind.
+rig_animated_fbx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, skeleton: model.Skeleton, clip: model.Clip, allocator := context.allocator) -> (data: []byte, error: string) {
+	if character == nil || rig == nil || len(rig.bones) != len(skeleton.bones) {
+		return nil, "FBX animation requires a matching skinned rig."
+	}
+	if message := rig_character_validate(character); message != "" {
+		return nil, message
+	}
+	if message := rig_export_validate_frames(rig); message != "" {
+		return nil, message
+	}
+	if abs(skeleton.unit_meters - 0.01) >= 1e-7 {
+		return nil, "Animated rig export requires a skeleton in centimetres."
+	}
+	for b, i in skeleton.bones {
+		if b.name != rig.bones[i].name || b.parent != rig.bones[i].parent {
+			return nil, "Animation skeleton does not match the skin's bone order or hierarchy."
+		}
+		position, rotation := rig_bone_local(rig, i)
+		if rig_length_sq(b.rest.translation - position) > 1e-6 ||
+		   min(rig_q_length_sq(b.rest.rotation - rotation), rig_q_length_sq(b.rest.rotation + rotation)) > 1e-6 ||
+		   rig_length_sq(b.rest.scale - [3]f32{1, 1, 1}) > 1e-10 {
+			return nil, "Animation rest transforms do not match the skin's bind pose."
+		}
+	}
+	if len(rig.weights) != len(character.meshes) {
+		return nil, "Missing mesh skinning."
+	}
+	for part, p in rig.weights {
+		if len(part) != len(character.meshes[p].vertices) {
+			return nil, "Skinning vertex count mismatch."
+		}
+		for row in part {
+			sum: f64
+			for w in row {
+				if w.bone < 0 || int(w.bone) >= len(rig.bones) || !rig_finite_f(w.weight) || w.weight <= 0 || w.weight > 1 {
+					return nil, "Invalid weight or bone index."
+				}
+				sum += f64(w.weight)
+			}
+			if abs(sum - 1) > .0001 {
+				return nil, "Weights do not sum to one."
+			}
+		}
+	}
+	return fbx_write_animation(skeleton, clip, character, rig, allocator)
 }
 
 // Animation-only binary FBX 7400 matching the glTF-derived skinned rig:
 // Y-up, centimetres, custom frame rate, dense local translation + rotation
 // curves (with continuous Euler angles) and optional changing scale curves.
 actionmesh_animation_fbx :: proc(skeleton: model.Skeleton, clip: model.Clip, allocator := context.allocator) -> (data: []byte, error: string) {
+	return fbx_write_animation(skeleton, clip, nil, nil, allocator)
+}
+
+@(private = "file")
+fbx_write_animation :: proc(skeleton: model.Skeleton, clip: model.Clip, character: ^Rig_Character, rig: ^Rig_Generated, allocator: runtime.Allocator) -> (data: []byte, error: string) {
 	if len(skeleton.bones) == 0 {
 		return nil, "FBX animation export requires at least one bone."
 	}
@@ -778,6 +836,10 @@ actionmesh_animation_fbx :: proc(skeleton: model.Skeleton, clip: model.Clip, all
 		rest_eulers[i] = euler_from_quat(b.rest.rotation, nil)
 		rest_scaling := [3]f64{f64(b.rest.scale.x), f64(b.rest.scale.y), f64(b.rest.scale.z)}
 		fbx_add_limb_node(&doc, bone_ids[i], b.parent < 0 ? container : bone_ids[b.parent], b.name, rest_translation, rest_eulers[i], rest_scaling)
+	}
+
+	if rig != nil {
+		fbx_add_mesh(&doc, character, rig, character.materials, bone_ids)
 	}
 
 	take_name := strings.trim_space(clip.name) != "" ? clip.name : "animation"

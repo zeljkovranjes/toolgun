@@ -8,6 +8,7 @@ import "core:sync"
 
 import sdl "vendor:sdl3"
 
+import "../domain"
 import "../usecases"
 import clay "../vendor/clay"
 
@@ -37,6 +38,8 @@ Actionmesh_Panel :: struct {
 	low_vram:      bool,
 	save_frames:   bool,
 	morph:         bool,
+	standard:      bool,
+	anatomy:       domain.Creature_Kind,
 	motion:        bool,
 	mesh:          bool,
 	static_mesh:   bool,
@@ -84,6 +87,8 @@ actionmesh_open :: proc() {
 		p.low_vram = d.low_vram
 		p.save_frames = d.save_frames
 		p.morph = d.morph
+		p.standard = d.standard
+		p.anatomy = d.anatomy
 		p.motion = d.motion
 		p.mesh = d.mesh
 		p.static_mesh = d.static_mesh
@@ -235,8 +240,10 @@ actionmesh_request :: proc() -> usecases.Actionmesh_Request {
 		low_vram    = !extract && !hosted && p.low_vram,
 		save_frames = !extract && !hosted && p.save_frames,
 		morph       = morph,
-		motion      = !morph && p.motion,
-		mesh        = !morph && p.mesh,
+		standard    = p.standard,
+		anatomy     = p.anatomy,
+		motion      = (!morph || p.standard) && p.motion,
+		mesh        = (!morph || p.standard) && p.mesh,
 		static_mesh = p.static_mesh,
 		blend       = p.blend,
 		render      = p.render,
@@ -453,20 +460,33 @@ actionmesh_outcome_view :: proc() {
 		muted(r.models, SIZE_SMALL)
 		return
 	}
-	result_glb := usecases.actionmesh_result(r)
+	preview: string
+	if r.standard {
+		preview, _ = filepath.join({r.output, "standard.fbx"}, context.temp_allocator)
+	} else {
+		preview = usecases.actionmesh_result(r)
+	}
 	if banner(.Success) {
 		glyph(.Success)
-		banner_body("actionmesh-success", fmt.tprintf("Finished %s", result_glb != "" ? filepath.base(result_glb) : filepath.base(r.output)))
+		banner_body("actionmesh-success", fmt.tprintf("Finished %s", filepath.base(preview)))
+	}
+	if r.standard {
+		for i := len(job.log) - 1; i >= 0; i -= 1 {
+			if strings.has_prefix(job.log[i].text, "Standard rig:") {
+				body(job.log[i].text)
+				break
+			}
+		}
 	}
 	if row() {
 		if button("actionmesh-open-folder", show_in_file_manager_label()) {
 			open_path(r.output)
 		}
-		if !r.morph && (r.motion || r.mesh || !strings.equal_fold(filepath.ext(r.input), ".glb")) {
+		if r.standard || !r.morph && (r.motion || r.mesh || !strings.equal_fold(filepath.ext(r.input), ".glb")) {
 			if button("actionmesh-open-retargeter", "Preview in Retargeter", .Primary) {
-				retarget_open_source(result_glb)
+				retarget_open_source(preview)
 				app.retarget.camera.show_mesh = true
-				app.retarget.camera.show_bones = false
+				app.retarget.camera.show_bones = r.standard
 				app.retarget.side = .Source
 				stock_picker.open = false
 				actionmesh_close()
@@ -475,9 +495,12 @@ actionmesh_outcome_view :: proc() {
 			}
 		}
 	}
-	outputs := make([dynamic]string, 0, 6, context.temp_allocator)
+	outputs := make([dynamic]string, 0, 7, context.temp_allocator)
 	if !strings.equal_fold(filepath.ext(r.input), ".glb") {
 		append(&outputs, "animated.glb")
+	}
+	if r.standard {
+		append(&outputs, "standard.fbx")
 	}
 	if r.motion {
 		append(&outputs, "animation.fbx")
@@ -497,7 +520,7 @@ actionmesh_outcome_view :: proc() {
 	if len(outputs) > 0 {
 		muted(fmt.tprintf("Outputs in %s: %s", r.output, strings.join(outputs[:], ", ", context.temp_allocator)), SIZE_SMALL)
 	}
-	if r.morph {
+	if r.morph && !r.standard {
 		muted("Morph target GLB uses vertex animation (no skeleton for Retargeter).", SIZE_SMALL)
 	}
 	if row() {
@@ -543,7 +566,7 @@ actionmesh_controls :: proc(room: f32) {
 			}
 		}
 	} else {
-		muted("Drop an ActionMeshV2 GLB to split its animation and mesh. FBX export runs locally without Blender, Python or CUDA.", SIZE_SMALL)
+		muted("Drop a skinned or morph target GLB. FBX export runs locally without Blender, Python or CUDA.", SIZE_SMALL)
 	}
 
 	divider()
@@ -625,7 +648,7 @@ actionmesh_controls :: proc(room: f32) {
 		if segmented("actionmesh-format", {"Skinned (bones)", "Morph targets"}, &format) {
 			p.morph = format == 1
 		}
-		muted(p.morph ? "Exact vertex animation. No bones for separate motion or rigged FBX." : "Approximates vertex motion on the matching mesh. These joints are not a humanoid rig.", SIZE_SMALL)
+		muted(p.morph ? "The GLB keeps exact vertex motion. Use Convert to Standard Rig for skeletal FBXs." : "The GLB approximates vertex motion with joints specific to this mesh, not anatomical bones.", SIZE_SMALL)
 		if p.hosted {
 			if row() {
 				_ = actionmesh_int_scrub("actionmesh-stride", "Stride", &p.stride, 1, 1, 4)
@@ -656,7 +679,30 @@ actionmesh_controls :: proc(room: f32) {
 
 	divider()
 	section_label("Native FBX exports")
-	skinned_allowed := p.mode == .Extract || !p.morph
+	if row() {
+		_ = checkbox("actionmesh-standard", &p.standard)
+		body("Convert to Standard Rig")
+	}
+	if p.standard {
+		muted("standard.fbx combines mesh and motion on named bones. Separate FBXs use the same fit. Auto detects creatures. For people, choose Humanoid (requires s&box).", SIZE_SMALL)
+		section_label("Anatomy")
+		@(static) groups := [2][5]domain.Creature_Kind{
+			{.Auto, .None, .Quadruped, .Winged_Humanoid, .Bird},
+			{.Dragon, .Spider, .Insect, .Snake, .Generic},
+		}
+		for group, i in groups {
+			choices: [len(group)]string
+			selected := -1
+			for kind, j in group {
+				choices[j] = domain.CREATURE_NAMES[kind]
+				if kind == p.anatomy {selected = j}
+			}
+			if segmented(i == 0 ? "actionmesh-anatomy" : "actionmesh-anatomy-more", choices[:], &selected) {
+				p.anatomy = group[selected]
+			}
+		}
+	}
+	skinned_allowed := p.standard || p.mode == .Extract || !p.morph
 	motion_val := skinned_allowed && p.motion
 	if row() {
 		if checkbox("actionmesh-motion", &motion_val, enabled = skinned_allowed) {

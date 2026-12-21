@@ -27,6 +27,27 @@ read_character :: proc(data: []byte, name, source_path: string, loader: Loader, 
 	if error = load_document(&d, data, loader); error != "" {
 		return
 	}
+	return character_from_document(&d, name, source_path, loader, exists, strip_rig, bind_pose, deformation_mesh)
+}
+
+@(private)
+Joint_Set :: struct {
+	joints, weights: Accessor,
+}
+
+// Optional source streams in exactly the same order as the imported parts.
+// Unlike the character rig, these retain every set in the skin's own palette.
+@(private)
+Character_Primitive :: struct {
+	node:       int,
+	targets:    json.Array,
+	linear:     matrix[3, 3]f32,
+	joint_sets: []Joint_Set,
+}
+
+@(private)
+character_from_document :: proc(document: ^Document, name, source_path: string, loader: Loader, exists: Exists, strip_rig, bind_pose, deformation_mesh: bool, sources: ^[dynamic]Character_Primitive = nil) -> (c: model.Imported_Character, error: string) {
+	d := document^
 	nodes := d.nodes
 	count := len(nodes)
 	parents := d.parent
@@ -84,11 +105,16 @@ read_character :: proc(data: []byte, name, source_path: string, loader: Loader, 
 	// the same inverse binds as the retargeter, including rigid children.
 	// Exact imports keep the library's original row-vector calculations.
 	if bind_pose && len(skin_list) != 0 {
-		used := make([]bool, len(skin_list), context.temp_allocator)
-		for node, i in nodes {
-			if active[i] {
-				if id := int(number_of(node, "skin", -1)); id >= 0 && id < len(used) {
-					used[id] = true
+		// Surface playback needs the bound locals too, exactly as read_dense_clip
+		// does. Its single skin cannot conflict with an inactive scene's bind.
+		used: []bool
+		if sources == nil {
+			used = make([]bool, len(skin_list), context.temp_allocator)
+			for node, i in nodes {
+				if active[i] {
+					if id := int(number_of(node, "skin", -1)); id >= 0 && id < len(used) {
+						used[id] = true
+					}
 				}
 			}
 		}
@@ -179,7 +205,7 @@ read_character :: proc(data: []byte, name, source_path: string, loader: Loader, 
 				skin[j] = net_mul(bind, worlds[id])
 				// ActionMeshV2's deformation anchors are translations in
 				// mesh space. A rotated bind would not match that FBX rig.
-				if deformation_mesh && !strip_rig {
+				if deformation_mesh && (!strip_rig || sources != nil) {
 					for row in 0 ..< 4 {
 						for col in 0 ..< 4 {
 							identity: f32 = row == col ? 1 : 0
@@ -283,9 +309,6 @@ read_character :: proc(data: []byte, name, source_path: string, loader: Loader, 
 					}
 				}
 			}
-			Joint_Set :: struct {
-				joints, weights: Accessor,
-			}
 			joint_sets := make([dynamic]Joint_Set, 0, 2, context.temp_allocator)
 			if skin != nil {
 				for set := 0;; set += 1 {
@@ -323,6 +346,9 @@ read_character :: proc(data: []byte, name, source_path: string, loader: Loader, 
 				weight:           f32,
 			}
 			targets := array_of(primitive, "targets")
+			if sources != nil {
+				append(sources, Character_Primitive{node_index, targets, upper3(linalg.transpose(worlds[node_index])), joint_sets[:]})
+			}
 			// A static ActionMesh export needs the source geometry, not
 			// a second copy of the vertex buffer for every video frame.
 			if deformation_mesh {

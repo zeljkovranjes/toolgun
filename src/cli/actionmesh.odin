@@ -2,13 +2,15 @@ package main
 
 import "core:fmt"
 import "core:strconv"
+import "core:strings"
 
+import "../presenters"
 import "../usecases"
 
 actionmesh_command :: proc(s: usecases.Services, args: []string) -> int {
 	p, error, ok := parse_arguments(args,
-		{"to", "asset", "repo", "blender", "python", "models", "start", "stride", "limit", "seed", "fps", "azimuth", "elevation", "size", "samples"}, 1,
-		{"hosted", "low-vram", "save-frames", "morph", "motion", "mesh", "static-mesh", "blend", "render", "glb-only"})
+		{"to", "asset", "repo", "blender", "python", "models", "start", "stride", "limit", "seed", "fps", "azimuth", "elevation", "size", "samples", "anatomy"}, 1,
+		{"hosted", "low-vram", "save-frames", "morph", "standard-rig", "motion", "mesh", "static-mesh", "blend", "render", "glb-only"})
 	if !ok {return usage_error(error)}
 	if len(p.positional) != 1 {return usage_error("actionmesh needs a video, a frame folder or an animated GLB and --to DIR")}
 	r := usecases.actionmesh_defaults(s)
@@ -27,12 +29,25 @@ actionmesh_command :: proc(s: usecases.Services, args: []string) -> int {
 	r.low_vram = "low-vram" in p.flags
 	r.save_frames = "save-frames" in p.flags
 	r.morph = "morph" in p.flags
+	r.standard = "standard-rig" in p.flags
+	if name, given := p.flags["anatomy"]; given {
+		r.standard = true
+		if strings.equal_fold(strings.trim_space(name), "humanoid") {
+			r.anatomy = .None
+		} else {
+			kind, known := presenters.rig_creature_from_cli(name)
+			if !known || kind == .None || kind == .Existing {
+				return usage_error("--anatomy needs auto, humanoid, quadruped, winged-humanoid, bird, dragon, spider, insect, snake or generic")
+			}
+			r.anatomy = kind
+		}
+	}
 	r.static_mesh = "static-mesh" in p.flags
 	r.blend = "blend" in p.flags
 	r.render = "render" in p.flags
-	explicit := "motion" in p.flags || "mesh" in p.flags || r.static_mesh || r.blend || r.render
+	explicit := r.standard || "motion" in p.flags || "mesh" in p.flags || r.static_mesh || r.blend || r.render
 	if explicit && "glb-only" in p.flags {
-		return usage_error("--glb-only cannot be combined with separate exports")
+		return usage_error("--glb-only cannot be combined with --standard-rig, --anatomy or other exports")
 	}
 	if explicit || r.morph || "glb-only" in p.flags {
 		r.motion, r.mesh = "motion" in p.flags, "mesh" in p.flags

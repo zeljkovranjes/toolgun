@@ -94,6 +94,23 @@ make_quadruped_skeleton :: proc(front_left_names, front_right_names, back_left_n
 }
 
 @(test)
+quadruped_in_mid_stride_keeps_all_four_leg_chains :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	s := make_quadruped_skeleton({"front_upper_leg_L", "front_lower_leg_L", "front_paw_L"}, {"front_upper_leg_R", "front_lower_leg_R", "front_paw_R"}, {"hind_upper_leg_L", "hind_lower_leg_L", "hind_hock_L", "hind_paw_L"}, {"hind_upper_leg_R", "hind_lower_leg_R", "hind_hock_R", "hind_paw_R"}, nil)
+	s.bones[domain.find_bone(s,"hind_upper_leg_L")].rest.translation.z += 24
+	s.bones[domain.find_bone(s,"hind_upper_leg_R")].rest.translation.z -= 24
+	mapping, _ := domain.detect_mapping(s,nil)
+	p := domain.build_profile(s,mapping)
+	testing.expect_value(t,p.creature,domain.Creature_Kind.Quadruped)
+	for slot in ([4]string{"front-left","front-right","back-left","back-right"}) {
+		testing.expect(t,has_role_slot(p,.Leg,slot),slot)
+	}
+}
+
+@(test)
 creature_terminal_paws_plant_at_the_joint_even_when_the_paw_turns :: proc(t: ^testing.T) {
 	arena: virtual.Arena
 	_ = virtual.arena_init_growing(&arena)
