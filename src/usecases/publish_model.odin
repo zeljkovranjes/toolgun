@@ -247,6 +247,10 @@ publish_plan_model :: proc(s: Services, request: Publish_Model_Request, engine_p
 			if !o.result.ok {
 				return plan, fmt.aprintf("%s did not compile: %s", filepath.base(o.file), o.result.message)
 			}
+			// A startup warning may recur for every asset in the package.
+			if note := o.result.message; note != "" && (len(notes) == 0 || notes[len(notes)-1] != note) {
+				append(&notes, note)
+			}
 			plan.compiled += 1
 		}
 	}

@@ -334,6 +334,51 @@ a_compiled_model_is_found_under_its_lowercase_name :: proc(t: ^testing.T) {
 	testing.expect(t, !not_compiled(check))
 }
 
+// Replay the worker's log at the process boundary. The same asset compiler
+// is used by the publish planner and Asset Check on all three platforms.
+@(test)
+publish_worker_distinguishes_startup_warnings_from_asset_errors :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	root := temp_folder(t)
+	defer os.remove_all(root)
+	engine := join(root, "engine")
+	when ODIN_OS == .Windows {
+		put_file(t, join(engine, "bin", "managed", "contentworker.exe"), "")
+	} else {
+		put_file(t, join(engine, "sbox"), "")
+		put_file(t, join(engine, "bin", "managed", "contentworker"), "")
+	}
+
+	s := adapters.os_services()
+	s.processes.list = nil
+	s.processes.run = proc(command: []string, working_directory: string, on_line: usecases.Line_Handler, progress: ^usecases.Progress) -> (int, string) {
+		file := command[len(command)-1]
+		on_line.procedure(on_line.data, "03:51:22 engine/R Couldn't patch AMSI")
+		if strings.has_suffix(file, "broken.vmdl") {
+			on_line.procedure(on_line.data, "03:51:22 engine/R Couldn't load mesh at line 17")
+		}
+		if strings.has_suffix(file, "failed.vmdl") {return 7, ""}
+		return 0, ""
+	}
+	files := []string{join(root, "box.vmdl"), join(root, "broken.vmdl"), join(root, "failed.vmdl"), join(root, "absent.vmdl")}
+	for file, i in files {
+		put_file(t, file, PROP_VMDL)
+		if i < 3 {put_file(t, strings.concatenate({file, "_c"}), "existing output")}
+	}
+	_, out, err := usecases.asset_compile(s, engine, root, {}, nil, files, 1, nil)
+	if !testing.expect_value(t, err, "") || !testing.expect_value(t, len(out), len(files)) {return}
+	testing.expect(t, out[0].result.ok)
+	testing.expect_value(t, out[0].result.message, "Couldn't patch AMSI")
+	testing.expect(t, !out[1].result.ok)
+	testing.expect_value(t, out[1].result.message, "Couldn't load mesh at line 17")
+	testing.expect_value(t, out[1].result.line, 17)
+	testing.expect(t, !out[2].result.ok && strings.contains(out[2].result.message, "exit code 7"))
+	testing.expect(t, !out[3].result.ok && strings.contains(out[3].result.message, "no compiled file"))
+}
+
 // ---- the publish against a backend played here --------------------------------------------
 
 @(private = "file")

@@ -126,6 +126,13 @@ jobs:
           ./build.sh
           ./build.sh test-updater
 
+      - name: Check publishing compiler diagnostics
+        run: |
+          flags=()
+          if [ "$RUNNER_OS" = Windows ]; then flags+=(-linker:msvc); fi
+          odin test tests -out:build/publish-tests -vet -strict-style "${flags[@]}" \
+            -define:ODIN_TEST_NAMES=tests.publish_worker_distinguishes_startup_warnings_from_asset_errors,tests.a_compiled_model_is_found_under_its_lowercase_name,tests.a_prop_gets_collision_once
+
       - name: Check Source character imports and chibi landmarks
         run: |
           flags=()

@@ -370,6 +370,14 @@ worker_result :: proc(s: Services, job: Worker_Job, roots: []ac.Root) -> ac.Comp
 		}
 		message := strip_log_prefix(line)
 		lower := strings.to_lower(message, context.temp_allocator)
+		// The Windows worker can print this at startup, even on a successful
+		// compile. Keep it as a note, not an asset error or a substitute for
+		// the real failure below. Wine can emit the same diagnostic.
+		startup := strings.trim_prefix(lower, "warning: ")
+		if strings.trim_right(startup, ".!") == "couldn't patch amsi" {
+			r.message = message
+			continue
+		}
 		// ModelDoc requests its generated textures before it writes them.
 		// Only clear the warning once the referenced output actually exists.
 		prefix :: "WARNING: RESOURCE_TYPE_TEXTURE resource '"
