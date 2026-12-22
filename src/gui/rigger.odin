@@ -1720,7 +1720,7 @@ file_step :: proc() {
 	if s.wizard == nil && s.loading == nil && s.load_error == "" {
 		heading("Character mesh")
 		muted(s.creature == .None ? "Choose a humanoid in a T or A pose." : "Choose a character or creature mesh.", SIZE_SMALL)
-		label("FBX, OBJ, glTF, GLB", t.text_muted, SIZE_SMALL, wrap = .None)
+		label("FBX, OBJ, glTF, GLB, Source MDL", t.text_muted, SIZE_SMALL, wrap = .None)
 	}
 	if s.loading != nil {
 		busy_line(s.loading, fmt.tprintf("Reading %s and detecting its %s", filepath.base(s.path), s.creature == .None ? "body points" : "joints"))

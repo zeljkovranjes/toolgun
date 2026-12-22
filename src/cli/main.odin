@@ -200,6 +200,8 @@ Usage:
 PATH is a .sbproj file or a folder in a project; the working directory when left out.
 The s&box install is the folder given with --engine, else the one chosen before,
 else FACEPUNCH_ENGINE, Steam's, a running one, or one found by a search.
+For Source models, extract models/ and materials/ together and open the .mdl
+beside its .vvd and .dx90.vtx in rig or retarget.
 For rig, CREATURE is auto, quadruped, winged-humanoid, bird (includes bats),
 dragon, spider, insect, snake (includes worms), generic or existing. Creature
 detection starts from mesh geometry without using the old skeleton. Existing

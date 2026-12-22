@@ -403,8 +403,44 @@ rig_skinning_normals :: proc(points: [][3]f32, triangles: []i32, allocator := co
 Rig_Skinning_Locality :: struct {
 	ordinary, head_radius, head_minimum_y:                                      f32,
 	head:                                                                       int,
+	head_shells:                                                                map[[3]f32]bool,
 	axial:                                                                      []bool,
 	trunk_radius, trunk_bottom, trunk_top, trunk_half_width, trunk_center: f32,
+}
+
+// On a short character a disconnected hair shell or face card can hang
+// past the shoulders. Follow the welded shell up to the skull instead of
+// letting nearby arm bones pull its lower edge along with a raised arm.
+@(private = "file")
+chibi_head_shells :: proc(c: ^Rig_Character, head, neck: [3]f32, height: f32, allocator: runtime.Allocator) -> map[[3]f32]bool {
+	surface, graph := rig_welded_surface(c, height * 1e-5)
+	group := rig_welded_components(c, graph)
+	count := 0
+	for g in group {count = max(count, int(g) + 1)}
+	if count < 2 {return nil}
+	low := make([][3]f32, count, context.temp_allocator)
+	high := make([][3]f32, count, context.temp_allocator)
+	for i in 0 ..< count {
+		low[i], high[i] = math.INF_F32, math.NEG_INF_F32
+	}
+	for v, i in surface.vertices {
+		g := group[i]
+		low[g], high[g] = rig_vmin(low[g], v), rig_vmax(high[g], v)
+	}
+	skull := make([]bool, count, context.temp_allocator)
+	for lo, g in low {
+		hi := high[g]
+		center := (lo + hi) * .5
+		skull[g] = lo.y > neck.y - .13 * height && hi.y > head.y + .06 * height &&
+		           center.y > head.y + .03 * height && abs(center.x - head.x) < .12 * height &&
+		           max(head.x - lo.x, hi.x - head.x) < .33 * height && abs(center.z - head.z) < .25 * height
+	}
+	if !slice.contains(skull, true) {return nil}
+	points := make(map[[3]f32]bool, allocator)
+	for v, i in surface.vertices {
+		if skull[group[i]] {points[v] = true}
+	}
+	return points
 }
 
 rig_skinning_locality_make :: proc(character: ^Rig_Character, rig: ^Rig_Generated, ends: [][3]f32, allocator := context.allocator) -> Rig_Skinning_Locality {
@@ -430,12 +466,15 @@ rig_skinning_locality_make :: proc(character: ^Rig_Character, rig: ^Rig_Generate
 	}
 	l.head_minimum_y = neck.position.y - height * 0.02
 	bone := rig.bones[l.head]
+	if root, ok := rig_anatomy_find(rig.anatomy, "Root"); ok && !rig_exact_active && bone.deform && neck.position.y - root.position.y < height * .7 {
+		l.head_shells = chibi_head_shells(character, bone.position, neck.position, height, allocator)
+	}
 	for m in character.meshes {
 		if m.kind != .Body {
 			continue
 		}
 		for p in m.vertices {
-			if p.y >= l.head_minimum_y {
+			if p.y >= l.head_minimum_y || p in l.head_shells {
 				l.head_radius = max(l.head_radius, rig_distance(p, rig_closest_on_segment(p, bone.position, ends[l.head])) * 1.1)
 			}
 		}
@@ -500,7 +539,7 @@ measure_trunk :: proc(l: ^Rig_Skinning_Locality, character: ^Rig_Character, rig:
 }
 
 rig_skinning_locality_limit :: proc(l: ^Rig_Skinning_Locality, bone: int, point: [3]f32) -> f32 {
-	if bone == l.head && point.y >= l.head_minimum_y {
+	if bone == l.head && (point.y >= l.head_minimum_y || point in l.head_shells) {
 		return l.head_radius
 	}
 	if bone < len(l.axial) && l.axial[bone] && point.y >= l.trunk_bottom && point.y <= l.trunk_top && abs(point.x - l.trunk_center) <= l.trunk_half_width {
@@ -1032,10 +1071,15 @@ solve_surface :: proc(cache: ^Rig_Skinning_Cache, rig: ^Rig_Generated, height: f
 		maximum := s.rig.profile.maximum_influences
 		first, last := item * CHUNK, min((item + 1) * CHUNK, len(s.mesh.vertices))
 		for v in first ..< last {
+			out := s.buffer[v * maximum:(v + 1) * maximum]
+			if len(s.cache.locality.head_shells) > 0 && s.mesh.vertices[v] in s.cache.locality.head_shells {
+				out[0] = {i32(s.cache.locality.head), 1}
+				s.results[v] = out[:1]
+				continue
+			}
 			for b in 0 ..< len(scratch.row) {
 				scratch.row[b] = s.seeds[b] != nil ? s.seeds[b][v] : 0
 			}
-			out := s.buffer[v * maximum:(v + 1) * maximum]
 			s.results[v] = out[:cleanup_dense_into(rig_skinning_limit(scratch.row, maximum), maximum, out)]
 		}
 	})

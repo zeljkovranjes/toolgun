@@ -1102,7 +1102,7 @@ plan_materials :: proc(s: Services, source: Retarget_Source, folder, prefix: str
 			continue
 		}
 		textured := m.texture >= 0 && m.texture < len(source.images) && len(source.images[m.texture].pixels) > 0
-		if !textured && !keep_colors {
+		if !textured && !keep_colors && m.alpha != .Blend {
 			continue
 		}
 		safe, _ := domain.unique_name(strings.to_lower(domain.sanitize_clip_name(m.name != "" ? m.name : "material", context.temp_allocator)), taken[:])
@@ -1116,10 +1116,11 @@ plan_materials :: proc(s: Services, source: Retarget_Source, folder, prefix: str
 			alpha_test   = m.alpha == .Mask,
 			cutoff       = m.alpha_cutoff,
 			translucent  = m.alpha == .Blend,
+			opacity      = m.base_color.a,
 			double_sided = m.double_sided,
 			note         = fmt.aprintf("Written by toolgun from %s's material %s.", filepath.base(source.path), m.name),
 		}
-		if keep_colors {
+		if keep_colors || !textured {
 			spec.tint = m.base_color.xyz
 			spec.metal_rough = m.metal_rough
 		}

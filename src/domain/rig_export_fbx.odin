@@ -371,8 +371,9 @@ fbx_add_mesh :: proc(doc: ^Fbx_Document, character: ^Rig_Character, rig: ^Rig_Ge
 			.Emission = {"EmissiveColor", m.emissive_texture},
 			.Opacity = {"TransparentColor", m.opacity_texture},
 		}
+		packed := m.color_texture != "" && strings.equal_fold(m.opacity_texture, m.color_texture) && m.texture_uv[.Color] == m.texture_uv[.Opacity]
 		for c, slot in channels {
-			if c.path == "" {
+			if c.path == "" || slot == .Opacity && packed {
 				continue
 			}
 			relative, _ := strings.replace_all(c.path, "\\", "/")
@@ -416,6 +417,11 @@ fbx_add_mesh :: proc(doc: ^Fbx_Document, character: ^Rig_Character, rig: ^Rig_Ge
 			add(objects, texture)
 			fbx_connect(doc, video_id, texture_id)
 			fbx_connect_prop(doc, texture_id, material_ids[i], c.channel)
+			// Reuse the colour texture for its alpha, not a second copy
+			// that importers can mistake for a separate greyscale map.
+			if slot == .Color && (packed || (m.alpha_test || m.translucent) && m.opacity_texture == "") {
+				fbx_connect_prop(doc, texture_id, material_ids[i], "TransparentColor")
+			}
 		}
 	}
 

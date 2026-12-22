@@ -1,6 +1,7 @@
 package usecases
 
 import "core:fmt"
+import "core:mem/virtual"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
@@ -687,6 +688,7 @@ prepare_formats :: proc(s: Services, st: ^Staged, source: []domain.Rig_Source_Ma
 				}
 				packed_alpha := strings.equal_fold(m.opacity_texture, m.color_texture)
 				m.color_texture = save(st, directory, map_name(index, "rgba"), domain.rig_color_with_opacity(color, opacity, packed_alpha, context.temp_allocator))
+				if packed_alpha {m.opacity_texture = m.color_texture}
 			}
 			for field in ([]^string{&m.color_texture, &m.normal_texture, &m.metallic_roughness_texture, &m.occlusion_texture, &m.emissive_texture}) {
 				if field^, error = png(s, st, &converted, directory, field^); error != "" {
@@ -870,7 +872,7 @@ generate_vmats :: proc(s: Services, st: ^Staged, materials: []domain.Rig_Source_
 			v.emissive = authored(&ctx, m.emissive_texture, textures[:])
 			v.opacity = authored(&ctx, m.opacity_texture, textures[:])
 		}
-		if rig_sources != nil && v.color == "" && !v.secondary_uv {
+		if rig_sources != nil && v.color == "" && !v.secondary_uv && !(m.translucent && m.opacity_factor < 1) {
 			// Inspect the source, not the maps baked from constant factors.
 			// An empty destination is bound to white by model_material_slots.
 			src := &rig_sources[index]
@@ -881,18 +883,12 @@ generate_vmats :: proc(s: Services, st: ^Staged, materials: []domain.Rig_Source_
 		}
 		vmat_path := join2(directory, strings.to_lower(domain.rig_vmat_name(index, m.name, context.temp_allocator), context.temp_allocator))
 		remaps[index] = strings.to_lower(relative_to(assets, vmat_path))
-		// Cards and strands are authored for alpha testing.
+		// An explicit alpha mode wins. FBX and OBJ often have just an
+		// RGBA colour map, with no opacity link or hint in the slot name.
 		v.alpha_test = m.alpha_test || (!m.authored_pbr && !m.translucent && domain.rig_material_wants_alpha_test(m.name))
-		v.translucent = m.translucent || v.opacity != ""
-		if (v.alpha_test || v.translucent) && v.opacity == "" {
-			v.opacity = v.color
-		}
-		if v.opacity != "" && strings.equal_fold(v.opacity, v.color) {
-			// A packed RGBA image: complex.shader reads translucency as grey.
-			v.opacity = extract_alpha(&ctx, v.opacity)
-			if v.opacity == "" {
-				v.alpha_test, v.translucent = false, false
-			}
+		v.translucent = !v.alpha_test && (m.translucent || v.opacity != "")
+		if v.color != "" && (v.opacity == "" || strings.equal_fold(v.opacity, v.color)) && (v.alpha_test || v.translucent || !m.authored_pbr) {
+			packed_opacity(&ctx, &v, m.opacity_factor)
 		}
 		for field in ([]^string{&v.color, &v.normal, &v.rough, &v.metal, &v.occlusion, &v.emissive, &v.opacity}) {
 			field^ = prepare_texture(&ctx, field^)
@@ -927,24 +923,50 @@ prepare_texture :: proc(c: ^Vmat_Context, relative: string) -> string {
 	return relative_to(c.assets, output)
 }
 
-// A packed RGBA image's alpha as "<stem>_hr_alpha.png"; "" when it is opaque
-// or unreadable.
+// Standard takes a separate greyscale opacity input. As in Retargeter,
+// keep colour and coverage on the same power-of-two grid. Never overwrite
+// the original (it may also be used by an opaque material or FBX export).
 @(private = "file")
-extract_alpha :: proc(c: ^Vmat_Context, relative: string) -> string {
-	source := join2(c.assets, relative)
+packed_opacity :: proc(c: ^Vmat_Context, v: ^domain.Rig_Vmat, factor: f32) {
+	source := join2(c.assets, v.color)
+	explicit := v.alpha_test || v.translucent
+	cutout := v.alpha_test
+	v.opacity, v.alpha_test, v.translucent = "", false, v.translucent && factor < 1
 	bytes, ok := read_staged(c.s, c.st, source)
-	if !ok {
-		return ""
+	if !ok {return}
+	// Full-resolution pixels and the decoder's scratch must not accumulate
+	// across every material. Only staged outputs outlive this image.
+	scratch: virtual.Arena
+	if virtual.arena_init_growing(&scratch) != nil {return}
+	defer virtual.arena_destroy(&scratch)
+	outputs := context.temp_allocator
+	context.temp_allocator = virtual.arena_allocator(&scratch)
+	img, decoded := texture.decode(bytes, v.color, max(int), context.temp_allocator)
+	if !decoded {return}
+	if !explicit {
+		mode := texture.alpha_mode(img)
+		if mode == .Opaque {return}
+		cutout = mode == .Mask
+	} else if !texture.has_alpha(img) {
+		return
 	}
-	img, decoded := texture.decode(bytes, relative, max(int), context.temp_allocator)
-	if !decoded {
-		return ""
+	sized := texture.power_of_two(img, context.temp_allocator)
+	mask, has_alpha := domain.rig_alpha_mask(sized, context.temp_allocator)
+	if !has_alpha {return}
+	resized: []byte
+	if sized.width != img.width || sized.height != img.height {
+		resized = texture.encode_png(sized, allocator = outputs)
 	}
-	mask, has_alpha := domain.rig_alpha_mask(img, context.temp_allocator)
-	if !has_alpha {
-		return ""
+	alpha := texture.encode_png(mask, true, outputs)
+	context.temp_allocator = outputs
+	stem := join2(filepath.dir(source), filepath.stem(source))
+	if len(resized) > 0 {
+		color := strings.concatenate({stem, "_hr_color.png"}, outputs)
+		stage(c.st, color, resized)
+		v.color = relative_to(c.assets, color)
 	}
-	output := join2(filepath.dir(source), strings.concatenate({filepath.stem(source), "_hr_alpha.png"}, context.temp_allocator))
-	stage(c.st, output, texture.encode_png(mask, true, context.temp_allocator))
-	return relative_to(c.assets, output)
+	output := strings.concatenate({stem, "_hr_alpha.png"}, outputs)
+	stage(c.st, output, alpha)
+	v.opacity = relative_to(c.assets, output)
+	v.alpha_test, v.translucent = cutout, !cutout
 }

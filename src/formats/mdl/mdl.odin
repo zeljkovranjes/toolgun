@@ -1,7 +1,5 @@
-// Source 1 studio models (.mdl, versions 44 to 49): the skeleton only, for
-// mapping Valve Biped rigs. Meshes live in the .vvd and .vtx beside it and
-// sequences in the model or its includes; neither is read here. Source is Z-up
-// and in inches.
+// Source 1 studio models (.mdl, versions 44 to 49), Z-up in inches.
+// The skeleton can be mapped without the .vvd and .vtx mesh files.
 package mdl
 
 import "base:intrinsics"
@@ -34,7 +32,7 @@ read :: proc(data: []byte, allocator := context.allocator) -> (scene: model.Scen
 		at := table + i * BONE_SIZE
 		name_at := at + int(i32_at(data, at))
 		parent := int(i32_at(data, at + 4))
-		if name_at < 0 || name_at >= len(data) || parent >= i {
+		if name_at < 0 || name_at >= len(data) || parent < -1 || parent >= i {
 			return {}, "MDL: a bone is malformed"
 		}
 		end := strings.index_byte(string(data[name_at:]), 0)

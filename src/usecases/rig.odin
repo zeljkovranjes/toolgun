@@ -1,4 +1,4 @@
-// The rigger: a humanoid (FBX, OBJ, glTF, GLB) turned into a
+// The rigger: a humanoid (FBX, OBJ, glTF, GLB, Source MDL) turned into a
 // rigged, skinned character for one of the three complete s&box reference
 // rigs, the library's wizard run step by step. rig_run does it all for the
 // CLI; the GUI calls the steps.
@@ -75,7 +75,7 @@ rig_open_character :: proc(s: Services, path: string, exact := false, allocator 
 	strip := creature == .None ? strip_rig : creature != .Existing
 	services := s
 	if !domain.rig_can_import(path) {
-		return nil, "Choose an Fbx, Obj, Gltf or Glb character."
+		return nil, "Choose an FBX, OBJ, glTF, GLB or Source MDL character."
 	}
 	data, ok := s.files.read_file(path, allocator)
 	if !ok {
@@ -89,6 +89,8 @@ rig_open_character :: proc(s: Services, path: string, exact := false, allocator 
 	extension := strings.to_lower(filepath.ext(path), context.temp_allocator)
 	c: model.Imported_Character
 	switch extension {
+	case ".mdl":
+		c, error = mdl_character(s, absolute, data, strip)
 	case ".obj":
 		files := obj.Files {
 			read = proc(data: rawptr, path: string) -> (bytes: []byte, ok: bool) {

@@ -50,10 +50,11 @@ rig_estimate_body_height :: proc(meshes: []Rig_Mesh_Part, bottom, height: f32) -
 	Section :: struct {
 		y, width, depth: f32,
 	}
-	SAMPLES :: 129
+	LOW :: 60
+	SAMPLES :: LOW + 129
 	ys: [SAMPLES]f32
 	for s in 0 ..< SAMPLES {
-		ys[s] = bottom + height * (0.5 + f32(s) * 0.0035)
+		ys[s] = bottom + height * (0.5 + f32(s - LOW) * 0.0035)
 	}
 	Bounds :: struct {
 		min_x, max_x, min_z, max_z: f32,
@@ -91,8 +92,44 @@ rig_estimate_body_height :: proc(meshes: []Rig_Mesh_Part, bottom, height: f32) -
 			}
 		}
 	}
-	sections := make([dynamic]Section, 0, SAMPLES, context.temp_allocator)
+	// A chibi head can swallow the neck contour entirely. Look for a
+	// low, level pair of outstretched arms between a narrower trunk and
+	// a broad, deep skull. Use the arm band's height, not the crown, to
+	// seed both shoulders and the rest of the body.
+	if !rig_exact_active {
+		span, peak := f32(0), 0
+		for b, i in bounds {
+			if width := b.max_x - b.min_x; width > span {
+				span, peak = width, i
+			}
+		}
+		if span > .44 * height && ys[peak] < bottom + .67 * height {
+			at := bounds[peak]
+			mid := (at.max_x + at.min_x) * .5
+			reach := span * .41
+			first, last := peak, peak
+			for first > 0 && bounds[first-1].max_x > mid + reach && bounds[first-1].min_x < mid - reach {first -= 1}
+			for last + 1 < SAMPLES && bounds[last+1].max_x > mid + reach && bounds[last+1].min_x < mid - reach {last += 1}
+			if first >= 10 && last - first >= 4 && last - first <= 42 {
+				trunk, skull := 0, 0
+				for b in bounds[first-10:first] {
+					if b.min_x < mid && b.max_x > mid && b.max_x - b.min_x < span * .55 {trunk += 1}
+				}
+				for b in bounds[last+1:] {
+					width := b.max_x - b.min_x
+					if width > .24 * height && width < .8 * span && b.max_z - b.min_z > .2 * height && abs(b.max_x + b.min_x - 2 * mid) < height * .12 {
+						skull += 1
+					}
+				}
+				if trunk >= 6 && skull >= 24 {
+					return ((ys[first] + ys[last]) * .5 - bottom) / .8
+				}
+			}
+		}
+	}
+	sections := make([dynamic]Section, 0, SAMPLES - LOW, context.temp_allocator)
 	for b, s in bounds {
+		if s < LOW {continue}
 		if b.count >= 4 && b.max_x - b.min_x > height * 0.005 && b.max_z - b.min_z > height * 0.005 {
 			append(&sections, Section{ys[s], b.max_x - b.min_x, b.max_z - b.min_z})
 		}
@@ -476,6 +513,11 @@ estimate_body :: proc(character: ^Rig_Character, a: ^Rig_Anatomy, body: [][3]f32
 		}
 		hand := rig_mean(far[:])
 		shoulder := center_at(&cc, 0.80, center + sign * min(h * 0.105, furthest * 0.6), 0.055)
+		// A large head's hair and face cards can overlap the entire
+		// shoulder. On a level arm seed depth from its exposed end.
+		if !rig_exact_active && h < a.height * .84 && abs(hand.y - shoulder.y) < h * .045 {
+			shoulder.z = hand.z
+		}
 		downward := libc.atan2(shoulder.y - hand.y, abs(hand.x - shoulder.x)) * 180 / math.PI
 		if downward > 50 {
 			band := side_threshold < h * 0.14 ? min(h * 0.08, furthest * 0.28) : h * 0.08
@@ -500,6 +542,16 @@ estimate_body :: proc(character: ^Rig_Character, a: ^Rig_Anatomy, body: [][3]f32
 			a.pose = downward < 15 ? .T_Pose : downward < 38 ? .A_Pose_1 : downward < 58 ? .A_Pose_2 : .Relaxed
 		}
 		arms[side] = {shoulder, hand, downward, side_body[:], rig_arm_socket_measure(body_meshes, shoulder, rig_lerp(shoulder, hand, 0.46), center, h)}
+	}
+	if !rig_exact_active && h < a.height * .84 && abs(arms[.L].downward) < 10 && abs(arms[.R].downward) < 10 &&
+	   abs(arms[.L].hand.z - arms[.R].hand.z) < .05 * h {
+		depth := (arms[.L].hand.z + arms[.R].hand.z) * .5
+		for role in ([3]string{"Chest", "Neck", "Head"}) {
+			marker, _ := rig_anatomy_find(a, role)
+			if abs(marker.position.z - depth) > .06 * h {
+				rig_anatomy_set(a, role, {center, marker.position.y, depth}, marker.confidence)
+			}
+		}
 	}
 	arms[.L].socket, arms[.R].socket = rig_arm_socket_level(arms[.L].socket, arms[.R].socket, rig_lerp(arms[.L].shoulder, arms[.L].hand, 0.46), rig_lerp(arms[.R].shoulder, arms[.R].hand, 0.46), h)
 	for side in Rig_Side {

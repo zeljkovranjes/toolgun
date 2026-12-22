@@ -185,26 +185,37 @@ rig_source_pose :: proc(c: ^Rig_Character, presets: []Preset, allocator := conte
 	// A root-level toe control can sit exactly at the ankle. Locate the
 	// forefoot from its weighted surface instead of feeding a zero-length
 	// foot to the solver. Require the normal on-body and facing checks.
-	for pair in ([2][2]Role{{.Foot_L, .Toe_L}, {.Foot_R, .Toe_R}}) {
+	for pair in ([2][3]Role{{.Foot_L, .Toe_L, .Calf_L}, {.Foot_R, .Toe_R, .Calf_R}}) {
 		foot, toe := indices[pair[0]], indices[pair[1]]
 		ankle := bones[foot].position
 		if toe >= 0 && (bones[toe].parent != bones[indices[.Hips]].parent || rig_distance(ankle, bones[toe].position) >= .01 * rig_distance(pose.position[.Head], pose.position[.Hips])) {
 			continue
 		}
-		sum: f32
-		center: [3]f32
-		for rows, p in c.existing_skin {
+		// A rounded shoe can have its centroid at the ankle. Keep the
+		// usual centroid when usable, otherwise use the local forward
+		// surface. A stray weight on a distant accessory isn't a foot.
+		shin := rig_distance(ankle, p[pair[2]])
+		sum, front_sum: f32
+		center, front: [3]f32
+		for rows, mesh in c.existing_skin {
 			for row, v in rows {
 				for w, k in row.weights {
 					if w > 0 && (int(row.joints[k]) == foot || int(row.joints[k]) == toe) {
-						center += w * c.meshes[p].vertices[v]
+						q := c.meshes[mesh].vertices[v]
+						center += w * q
 						sum += w
+						if q.z > ankle.z + .1 * shin && q.y <= ankle.y + .25 * shin && rig_distance_sq(q, ankle) <= shin * shin {
+							front += w * q
+							front_sum += w
+						}
 					}
 				}
 			}
 		}
-		if sum > 0 && center.z / sum > ankle.z {
+		if sum > 0 && center.z / sum > ankle.z + .05 * shin {
 			pose.position[pair[1]] = center / sum
+		} else if front_sum >= 2 && front_sum >= .05 * sum {
+			pose.position[pair[1]] = front / front_sum
 		} else if toe < 0 {
 			return nil
 		}
@@ -352,6 +363,14 @@ rig_source_supported :: proc(source: ^Rig_Source_Pose, a: ^Rig_Anatomy, bottom: 
 	limb_scale := h
 	if source.head_share != nil && p[.Head].y > max(p[.Upper_Arm_L].y, p[.Upper_Arm_R].y) {
 		min_head = .5
+		// On short, large-headed characters the head joint can sit below
+		// half height. Require a second independent signal: a pair of
+		// named arm chains extending out on opposite sides of the torso.
+		if p[.Hand_L].x > p[.Forearm_L].x && p[.Forearm_L].x > p[.Upper_Arm_L].x &&
+		   p[.Hand_R].x < p[.Forearm_R].x && p[.Forearm_R].x < p[.Upper_Arm_R].x &&
+		   p[.Hand_L].x - p[.Hand_R].x > .35 * h {
+			min_head = .35
+		}
 		// Scale minimum limb lengths to the skeleton, not a headdress.
 		limb_scale = min(h, (p[.Head].y - bottom) / .8)
 	}

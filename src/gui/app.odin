@@ -480,7 +480,7 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 	@(static) actionmesh_asset := [2]sdl.DialogFileFilter{{name = "Mesh (GLB, OBJ)", pattern = "glb;obj"}, {name = "All files", pattern = "*"}}
 	@(static) executable := [1]sdl.DialogFileFilter{{name = "All files", pattern = "*"}}
 	@(static) character := [2]sdl.DialogFileFilter {
-		{name = "Characters (FBX, OBJ, glTF, GLB)", pattern = "fbx;obj;gltf;glb"},
+		{name = "Characters (FBX, OBJ, glTF, GLB, Source MDL)", pattern = "fbx;obj;gltf;glb;mdl"},
 		{name = "All files", pattern = "*"},
 	}
 	@(static) any_model := [2]sdl.DialogFileFilter{{name = "s&box model, editable or compiled", pattern = "vmdl;vmdl_c"}, {name = "All files", pattern = "*"}}

@@ -37,7 +37,7 @@ TOOLS := [Tool]Tool_Info {
 	},
 	.Rigger = {
 		name = "Rigger",
-		summary = "Rig a humanoid mesh (FBX, OBJ, glTF or GLB) for s&box, or replace an existing rig.",
+		summary = "Rig an FBX, OBJ, glTF, GLB or Source MDL for s&box, or replace an existing rig.",
 		key = "rigger",
 	},
 	.Arm_Retargeter = {

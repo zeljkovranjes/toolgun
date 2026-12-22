@@ -620,7 +620,7 @@ separated_feet_forward :: proc(character: ^Rig_Character, bottom, height, middle
 // Whether a file is one the rigger reads (ModelImporter.CanImport).
 rig_can_import :: proc(path: string) -> bool {
 	lower := strings.to_lower(path, context.temp_allocator)
-	return strings.has_suffix(lower, ".fbx") || strings.has_suffix(lower, ".obj") || strings.has_suffix(lower, ".gltf") || strings.has_suffix(lower, ".glb")
+	return strings.has_suffix(lower, ".fbx") || strings.has_suffix(lower, ".obj") || strings.has_suffix(lower, ".gltf") || strings.has_suffix(lower, ".glb") || strings.has_suffix(lower, ".mdl")
 }
 
 RIG_MAXIMUM_IMPORT_BYTES :: 512 * 1024 * 1024
