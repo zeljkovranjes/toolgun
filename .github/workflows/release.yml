@@ -133,6 +133,13 @@ jobs:
           odin test tests -out:build/source-tests -vet -strict-style "${flags[@]}" \
             -define:ODIN_TEST_NAMES=tests.mdl_character_and_retarget_resolve_matching_sidecars,tests.mdl_mesh_fixups_skin_and_strip_winding,tests.mdl_mesh_rejects_foreign_and_corrupt_sidecars,tests.mdl_vmt_maps_and_alpha_survive_import,tests.mdl_materials_stay_in_addon,tests.mdl_vtf_resource_mips_and_bounds,tests.rig_centered_feet_keep_both_authored_arm_chains,tests.rig_chibi_shoulders_follow_the_low_arm_span,tests.rig_packed_transparency_roundtrips_without_slot_hints,tests.rig_opacity_map_and_scalar_survive_export
 
+      - name: Check GMod extraction, geometry overrides and rigged conversions
+        run: |
+          flags=()
+          if [ "$RUNNER_OS" = Windows ]; then flags+=(-linker:msvc); fi
+          odin test tests -out:build/gmod-tests -vet -strict-style "${flags[@]}" \
+            -define:ODIN_TEST_NAMES=tests.gma_roundtrip_and_v3_layout,tests.gma_rejects_traversal_duplicates_and_non_geometry_paths,tests.gma_rejects_corruption_and_bad_lengths,tests.mdl_compat_legacy_and_ambiguous_unchanged,tests.mdl_compat_extended_multi_group_multi_strip_and_bone_states,tests.mdl_compat_zero_topology_offsets_and_lod1_only_extended,tests.mdl_compat_rejects_topology_subdivision_and_malformed,tests.gmod_override_preserves_sources_and_skips_legacy,tests.gmod_extract_filters_preserves_bytes_and_handles_case_aliases,tests.gmod_extract_coexists_in_different_parents_and_rejects_conflicts,tests.gmod_extract_rejects_unsafe_paths_and_bad_inputs,tests.gmod_extract_vmdl_preflight_and_conversion_failure_keeps_raw,tests.gmod_convert_preserves_source_bones_variants_and_textures,tests.gmod_convert_wraps_multi_root_skeleton_via_extract,tests.mdl_body_choices_preserve_blank_and_skin_order,tests.rig_source_choices_and_skin_destinations_survive_vmdl
+
       - name: Check native ActionMeshV2 exports and creature rigs
         run: |
           flags=()

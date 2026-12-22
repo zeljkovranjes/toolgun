@@ -232,7 +232,9 @@ mdl_materials :: proc(s: Services, path: string, folders: []string, scene: ^mode
 				source.color_factor = mat.base_color.rgb
 			}
 		}
-		if index := mdl_map(&m, mdl_value(shader, "$basetexture")); index >= 0 {
+		color := mdl_value(shader, "$basetexture")
+		if color == "" {color = mdl_value(shader, "$iris")}
+		if index := mdl_map(&m, color); index >= 0 {
 			image := m.embedded[index]
 			source.color_texture = image.name
 			if index not_in previews {
@@ -243,6 +245,9 @@ mdl_materials :: proc(s: Services, path: string, folders: []string, scene: ^mode
 		}
 		if index := mdl_map(&m, mdl_value(shader, "$bumpmap")); index >= 0 {
 			source.normal_texture = m.embedded[index].name
+		}
+		if index := mdl_map(&m, mdl_value(shader, "$ambientoccltexture")); index >= 0 {
+			source.occlusion_texture = m.embedded[index].name
 		}
 	}
 	scene.textures = textures[:]

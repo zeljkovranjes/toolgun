@@ -614,7 +614,10 @@ rigger_overlay :: proc() {
 			floating = {attachTo = .Parent, attachment = {element = .CenterCenter, parent = .CenterCenter}},
 		}) {
 			rail_icon(.Wire, ui.dragging ? t.active : t.text_muted, 36)
-			if s.loading != nil {
+			if s.gmod_source != "" {
+				heading("GMod addon")
+				muted("The original addon stays unchanged.", SIZE_SMALL)
+			} else if s.loading != nil {
 				heading("Reading character…")
 			} else {
 				title("Drop a character here")

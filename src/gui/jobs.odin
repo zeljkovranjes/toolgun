@@ -66,6 +66,7 @@ Job_Kind :: enum {
 	Rig_Profile,
 	Rig_Check,
 	Rig_Save,
+	Rig_Gmod,
 	// Smart Port: a model's animation setup brought to another character.
 	Smart_Port,
 	// The stock AnimGraph2 animations the Retargeter's picker lists.
@@ -504,7 +505,7 @@ job_run :: proc(job: ^Job) {
 		retarget_job_run(job, s)
 	case .Retarget_Duo:
 		duo_job_run(job, s)
-	case .Rig_Load, .Rig_Continue, .Rig_Profile, .Rig_Check, .Rig_Save:
+	case .Rig_Load, .Rig_Continue, .Rig_Profile, .Rig_Check, .Rig_Save, .Rig_Gmod:
 		rigger_job_run(job, s)
 	case .Hook_Set:
 		job.error, job.ok = usecases.hook_set(s, job.on, job.restart)

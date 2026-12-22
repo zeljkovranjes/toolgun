@@ -29,6 +29,9 @@ Usage:
   toolgun project move PATH [--to DIR] [--dry-run] [--remove-old] [--yes]
   toolgun update [--engine DIR] [--branch NAME] [--editor] [--restart-steam] [--all] [--dry-run]
   toolgun branch [NAME] [--engine DIR] [--restart-steam] [--dry-run] [--json]
+  toolgun rig ADDON.gma --extract --to DIR [--fbx] [--glb] [--vmdl] [--engine DIR]
+  toolgun rig ADDON.gma --model models/path.mdl --profile citizen|human-male|human-female --to FILE.vmdl
+  toolgun rig ADDON.gma|MODEL.mdl --gmod-compat --to NEW.gma   Write a local geometry override for the s&box GMod mount
   toolgun rig FILE --profile citizen|human-male|human-female|CREATURE [--fingers L,R]
                           [--facing auto|+x|-x|+z|-z] [--add-bone PARENT=NAME ...] [--remove-bone LEAF ...]
                           [--template FILE.json] [--save-template FILE.json]

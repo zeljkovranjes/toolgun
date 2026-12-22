@@ -311,12 +311,12 @@ rig_export :: proc(s: Services, character: ^domain.Rig_Character, rig: ^domain.R
 		}
 		export_mesh, export_rig = &optimized, &skin
 	}
-	// Meshes the file hides go into a VMDL as body groups that are off; a
-	// format with no such switch is written without them.
+	// Keep Source alternatives as separate meshes in portable exports.
+	// Other hidden objects are only exported to the switchable VMDL.
 	shown_mesh, shown_rig := export_mesh, export_rig
 	shown: domain.Rig_Character
 	shown_skin: domain.Rig_Generated
-	if domain.rig_has_hidden(export_mesh) {
+	if len(export_mesh.variants.groups) == 0 && domain.rig_has_hidden(export_mesh) {
 		shown, shown_skin = domain.rig_without_hidden(export_mesh, export_rig, context.temp_allocator)
 		shown_mesh, shown_rig = &shown, &shown_skin
 	}

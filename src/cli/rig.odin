@@ -79,7 +79,7 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 		}
 		append(&points, p)
 	}
-	parsed, error, ok := parse_arguments(rest[:], {"profile", "facing", "template", "save-template", "fingers", "centerline", "pose", "engine"}, 1, {"json", "timing", "hand-prior", "exact", "ragdoll", "no-ragdoll", "sway", "allow-deformation-errors", "meshopt", "match-height", "strip-rig", "drop-extra-bones", "new-skin", "joint-volume"})
+	parsed, error, ok := parse_arguments(rest[:], {"profile", "facing", "template", "save-template", "fingers", "centerline", "pose", "engine", "model"}, 1, {"json", "timing", "hand-prior", "exact", "ragdoll", "no-ragdoll", "sway", "allow-deformation-errors", "meshopt", "match-height", "strip-rig", "drop-extra-bones", "new-skin", "joint-volume", "gmod-compat", "extract", "fbx", "glb", "vmdl"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -93,6 +93,40 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 	}
 	if len(parsed.positional) == 0 {
 		return usage_error("rig needs a FILE")
+	}
+	if "gmod-compat" in parsed.flags {
+		if len(outputs) != 1 || len(parsed.flags) != 1 || len(points) + len(attachments) + len(bone_edits) != 0 {
+			return usage_error("Use rig ADDON.gma|MODEL.mdl --gmod-compat --to NEW.gma without rigging options.")
+		}
+		count, issue := usecases.gmod_override(s, parsed.positional[0], outputs[0])
+		if issue != "" {return failure(issue)}
+		fmt.println(presenters.gmod_result(count, outputs[0]))
+		return 0
+	}
+	if "extract" in parsed.flags {
+		if len(outputs) != 1 || len(points) + len(attachments) + len(bone_edits) != 0 {
+			return usage_error("Use rig ADDON.gma --extract --to DIR [--fbx] [--glb] [--vmdl].")
+		}
+		formats: domain.Rig_Export_Formats
+		for name in parsed.flags {
+			switch name {
+			case "fbx": formats += {.Fbx}
+			case "glb": formats += {.Glb}
+			case "vmdl": formats += {.Vmdl}
+			case "extract", "engine":
+			case: return usage_error(fmt.tprintf("--%s is not an extraction option.", name))
+			}
+		}
+		addon, issue := usecases.gmod_extract(s, parsed.positional[0], outputs[0], formats, parsed.flags["engine"])
+		if issue != "" {return failure(issue)}
+		fmt.println(presenters.gmod_extracted(addon))
+		for path in addon.model_paths {fmt.println(path[len(addon.directory)+1:])}
+		if addon.warnings != "" {fmt.eprintln(addon.warnings)}
+		if formats != {} && (addon.models == 0 || addon.converted != addon.models) {return 1}
+		return 0
+	}
+	if "fbx" in parsed.flags || "glb" in parsed.flags || "vmdl" in parsed.flags {
+		return usage_error("Use --extract for addon conversions, or --to FILE for a rig.")
 	}
 	request := usecases.Rig_Request {
 		path        = parsed.positional[0],
@@ -226,6 +260,33 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 		if !merged {
 			append(&exports, domain.Rig_Export_Request{stem, directory, {format}})
 		}
+	}
+	// The rig and its texture resolver both read from this directory.
+	temp := ""
+	defer if temp != "" {os.remove_all(temp)}
+	if strings.equal_fold(filepath.ext(request.path), ".gma") {
+		issue: os.Error
+		temp, issue = os.make_directory_temp("", "toolgun-gmod-*", context.allocator)
+		if issue != nil {return failure("Cannot create a temporary folder for this addon.")}
+		addon, problem := usecases.gmod_extract(s, request.path, temp, {}, request.engine_path)
+		if problem != "" {return failure(problem)}
+		// Select from validated archive entries. Never join a user-supplied
+		// member path to the temporary directory.
+		selected := parsed.flags["model"]
+		choices := make([dynamic]string, context.temp_allocator)
+		request.path = ""
+		for path in addon.model_paths {
+			member, _ := strings.replace_all(path[len(addon.directory)+1:], "\\", "/", context.temp_allocator)
+			append(&choices, member)
+			if strings.equal_fold(member, selected) || selected == "" && len(addon.model_paths) == 1 {
+				request.path = path
+			}
+		}
+		if request.path == "" {
+			return usage_error(fmt.tprintf("Choose --model from this addon's models: %s", strings.join(choices[:], ", ", context.temp_allocator)))
+		}
+	} else if "model" in parsed.flags {
+		return usage_error("--model selects a member of a .gma addon.")
 	}
 	domain.rig_cpu_count = os.get_processor_core_count()
 

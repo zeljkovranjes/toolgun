@@ -19,7 +19,7 @@ import "../presenters"
 //   --rig-centerline X     the centerline moved by hand
 //   --rig-fingers L,R      fingers per hand (auto or 0-5)
 //   --rig-profile NAME     citizen, human-male or human-female
-//   --rig-until STAGE      body, hands, rig or save: run the flow that far
+//   --rig-until STAGE      body, hands, rig, save or extract (GMA + --rig-folder)
 //   --rig-snap-after MS    shoot MS after the last job starts, while it runs
 //   --rig-step NAME        the step open at the end (file, body, hands, rig, test, save)
 //   --rig-pose NAME        original, t, a30, a45 or test
@@ -81,6 +81,10 @@ rigger_shot_start :: proc() {
 	}
 	if rig_shot.file != "" {
 		rigger_open_file(rig_shot.file)
+		if app.rigger.gmod_source != "" && rig_shot.until == "extract" && rig_shot.folder != "" {
+			rigger_dialog_answer(.Rigger_Gmod_Folder, rig_shot.folder)
+			rig_shot.phase = 4
+		}
 		// Shot while the file is read.
 		if rig_shot.until == "" && rig_shot.snap_after > 0 {
 			shot.waited_until = sdl.GetTicks() + rig_shot.snap_after

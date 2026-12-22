@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:strings"
 
 import "../domain"
+import "../usecases"
 
 // The rigger's words, shared by `toolgun rig` and the Rigger window, so both
 // name a profile, a point, a problem and a result the same way.
@@ -564,6 +565,16 @@ rig_command :: proc(c: Rig_Command) -> string {
 		append(&args, "--joint-volume")
 	}
 	return toolgun_command(..args[:])
+}
+
+gmod_extracted :: proc(result: usecases.Gmod_Extract_Result) -> string {
+	if result.converted == 0 {return fmt.tprintf("Extracted %s to %s.", plural(result.files, "file", "files"), result.directory)}
+	return fmt.tprintf("Extracted %s to %s. Converted %d of %s.", plural(result.files, "file", "files"), result.directory, result.converted, plural(result.models, "model", "models"))
+}
+
+gmod_result :: proc(count: int, path: string) -> string {
+	if count == 0 {return "Already compatible. No override needed or written."}
+	return fmt.tprintf("Saved %s in %s. Keep the original addon installed.", plural(count, "geometry override", "geometry overrides"), path)
 }
 
 // "Saved 4 files in /m": what a save wrote.
