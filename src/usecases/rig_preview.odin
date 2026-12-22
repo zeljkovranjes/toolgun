@@ -35,16 +35,19 @@ rig_preview_images :: proc(s: Services, character: ^domain.Rig_Character, alloca
 	images := make([]domain.Image, len(character.materials))
 	search := rig_texture_search(character, engine_path)
 	for m, i in character.materials {
-		name := m.color_texture
-		if name == "" {
-			continue
+		if m.color_texture != "" {
+			data, file, error := rig_texture(s, character, &search, slashes(unescape(m.color_texture)))
+			if error == "" && file != "" {
+				images[i], _ = texture.decode(data, file)
+			}
 		}
-		data, file, error := rig_texture(s, character, &search, slashes(unescape(name)))
-		if error != "" || file == "" {
-			continue
-		}
-		if image, ok := texture.decode(data, name); ok {
-			images[i] = image
+		if m.opacity_texture != "" && !strings.equal_fold(m.opacity_texture, m.color_texture) {
+			data, file, error := rig_texture(s, character, &search, slashes(unescape(m.opacity_texture)))
+			if error != "" || file == "" {continue}
+			if mask, ok := texture.decode(data, file, allocator = context.temp_allocator); ok {
+				if images[i].width == 0 {images[i] = texture.white(mask.width, mask.height)}
+				texture.apply_alpha(images[i], mask)
+			}
 		}
 	}
 	return images

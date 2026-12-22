@@ -8,6 +8,7 @@ import "core:mem/virtual"
 import sdl "vendor:sdl3"
 
 import "../domain"
+import "../formats/texture"
 import "../presenters"
 import clay "../vendor/clay"
 import "raster"
@@ -63,6 +64,13 @@ rigger_mesh_build :: proc(character: ^domain.Rig_Character, images: []domain.Ima
 			m.materials[i].blend = .Blend
 		case mat.alpha_test:
 			m.materials[i].blend, m.materials[i].cutoff = .Mask, mat.alpha_cutoff
+		case !mat.authored_pbr && i < len(images) && images[i].width > 0:
+			mode := texture.alpha_mode(images[i])
+			if mode == .Mask || domain.rig_material_wants_alpha_test(mat.name) {
+				m.materials[i].blend, m.materials[i].cutoff = .Mask, mat.alpha_cutoff
+			} else if mode == .Blend {
+				m.materials[i].blend = .Blend
+			}
 		}
 		m.materials[i].two_sided = mat.double_sided
 	}

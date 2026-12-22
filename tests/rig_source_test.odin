@@ -239,6 +239,84 @@ rig_coincident_root_toes_follow_the_weighted_foot :: proc(t: ^testing.T) {
 	}
 }
 
+@(test)
+rig_chibi_shoulders_follow_the_low_arm_span :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	for scale in ([2]f32{.25, 3}) {
+		c := long_eared_character()
+		defer usecases.rig_close_character(c)
+		c.meshes[1] = box_mesh({0, 180, 0}, {43, 70, 39})
+		c.meshes[2] = box_mesh({7, 140, 0}, {3, 12, 3})
+		c.meshes[8] = box_mesh({-7, 140, 0}, {3, 12, 3})
+		for m in c.meshes {
+			for &v in m.vertices {v *= scale}
+		}
+		for &b in c.existing_bones {b.position *= scale}
+		c.existing_skin = make([][]model.Source_Influence, len(c.meshes))
+		c.existing_skin[1] = make([]model.Source_Influence, len(c.meshes[1].vertices))
+		for &row in c.existing_skin[1] {row = {joints = {5, 0, 0, 0}, weights = {1, 0, 0, 0}}}
+		w := domain.rig_wizard_make(nil)
+		if testing.expect_value(t, usecases.rig_load_landmarks(source_services(), w, c), "") {
+			testing.expect(t, w.anatomy.source != nil)
+			testing.expect_value(t, domain.rig_anatomy_get(w.anatomy, "Clavicle.R"), [3]f32{-3, 108, 0} * scale)
+		}
+		// The same silhouette must place both arms even without bones.
+		a, err := domain.rig_body_detector_detect(c)
+		if !testing.expect_value(t, err, "") {continue}
+		for role in ([4]string{"UpperArm.L", "UpperArm.R", "Clavicle.L", "Clavicle.R"}) {
+			q := domain.rig_anatomy_get(a, role) / scale
+			testing.expectf(t, abs(q.y - 106) < 10 && q.x * (strings.has_suffix(role, ".L") ? 1 : -1) > 0, "%s at %v", role, q)
+		}
+	}
+}
+
+// On a rounded boot the ankle and weighted centroid coincide. Rejecting
+// the whole skeleton here loses both arms on short, big-headed characters.
+@(test)
+rig_centered_feet_keep_both_authored_arm_chains :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	for sparse in ([2]bool{false, true}) {
+		c := long_eared_character()
+		defer usecases.rig_close_character(c)
+		c.existing_skin = make([][]model.Source_Influence, len(c.meshes))
+		for &b in c.existing_bones {
+			if !strings.has_suffix(b.name, "_Toe0") {continue}
+			b.name = "unused"
+			foot := &c.existing_bones[b.parent]
+			foot.position.y = 5
+			i := foot.position.x > 0 ? 4 : 10
+			c.existing_skin[i] = make([]model.Source_Influence, len(c.meshes[i].vertices))
+			for &q, v in c.meshes[i].vertices {
+				q.z -= 5
+				if !sparse || q.z < 0 {
+					c.existing_skin[i][v] = {joints = {u16(b.parent), 0, 0, 0}, weights = {1, 0, 0, 0}}
+				}
+			}
+		}
+		w := domain.rig_wizard_make(nil)
+		if !testing.expect_value(t, usecases.rig_load_landmarks(source_services(), w, c), "") {continue}
+		if sparse {
+			testing.expect(t, w.anatomy.source == nil, "heel-only weights fitted a forefoot")
+			continue
+		}
+		testing.expect(t, w.anatomy.source != nil)
+		for side in domain.Rig_Side {
+			suffix := side == .L ? ".L" : ".R"
+			first := side == .L ? 11 : 32
+			for name, j in ([4]string{"Clavicle", "UpperArm", "LowerArm", "Hand"}) {
+				testing.expect_value(t, domain.rig_anatomy_get(w.anatomy, fmt.tprintf("%s%s", name, suffix)), c.existing_bones[first + j].position)
+			}
+			testing.expect_value(t, domain.rig_anatomy_get(w.anatomy, fmt.tprintf("Toe%s", suffix)).z, f32(10))
+		}
+	}
+}
+
 // The artist's weights and the bones the humanoid has no role for survive
 // the change of skeleton; dropped, what an ear carried follows the head.
 @(test)

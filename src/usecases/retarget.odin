@@ -17,7 +17,6 @@ import "../formats/bvh"
 import "../formats/dmx"
 import "../formats/fbx"
 import "../formats/gltf"
-import "../formats/mdl"
 import "../formats/mmd"
 import "../formats/obj"
 import "../formats/model"
@@ -152,7 +151,9 @@ retarget_open_nested :: proc(s: Services, path: string, allocator: runtime.Alloc
 		return
 	case ".mdl":
 		source.kind = .MDL
-		scene, error = mdl.read(data)
+		warnings: []string
+		scene, _, _, warnings, error = mdl_scene(s, s.files.absolute_path(path, context.temp_allocator), data, images)
+		append(&notes, ..warnings)
 	case ".dmx":
 		source.kind = .DMX
 		scene, error = dmx.read(data)

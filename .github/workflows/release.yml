@@ -126,6 +126,13 @@ jobs:
           ./build.sh
           ./build.sh test-updater
 
+      - name: Check Source character imports and chibi landmarks
+        run: |
+          flags=()
+          if [ "$RUNNER_OS" = Windows ]; then flags+=(-linker:msvc); fi
+          odin test tests -out:build/source-tests -vet -strict-style "${flags[@]}" \
+            -define:ODIN_TEST_NAMES=tests.mdl_character_and_retarget_resolve_matching_sidecars,tests.mdl_mesh_fixups_skin_and_strip_winding,tests.mdl_mesh_rejects_foreign_and_corrupt_sidecars,tests.mdl_vmt_maps_and_alpha_survive_import,tests.mdl_materials_stay_in_addon,tests.mdl_vtf_resource_mips_and_bounds,tests.rig_centered_feet_keep_both_authored_arm_chains,tests.rig_chibi_shoulders_follow_the_low_arm_span,tests.rig_packed_transparency_roundtrips_without_slot_hints,tests.rig_opacity_map_and_scalar_survive_export
+
       - name: Check native ActionMeshV2 exports and creature rigs
         run: |
           flags=()

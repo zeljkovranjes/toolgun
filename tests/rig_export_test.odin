@@ -1302,6 +1302,85 @@ rig_export_does_not_guess_between_ambiguous_maps :: proc(t: ^testing.T) {
 	testing.expect(t, !os.exists(join(folder, "rigged.fbx")))
 }
 
+// A packed colour map on an ordinary FBX slot has no material-name hint.
+// Test real exported pixels, including an opaque use of the same image.
+@(test)
+rig_packed_transparency_roundtrips_without_slot_hints :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	root := temp_folder(t)
+	defer os.remove_all(root)
+	put_file(t, join(root, "example.sbproj"), `{"Title":"Test","Type":"game","Ident":"test","Org":"local"}`)
+	assets := join(root, "Assets")
+	c, rig := tube()
+	s := adapters.os_services()
+	png := texture.encode_png({width = 3, height = 1, pixels = {0, 0, 0, 0, 0, 80, 40, 255, 200, 255, 255, 255}})
+	c.embedded_textures = {{name = "surface.png", data = png}}
+	for &m in c.materials {m.color_texture = "surface.png"}
+	c.materials[1].authored_pbr = true
+	_, err := usecases.rig_export(s, c, rig, {directory = assets, file_name = "cards", formats = {.Vmdl}})
+	if !testing.expect_value(t, err, "") {return}
+	scene, re := usecases.retarget_open(s, join(assets, "cards.vmdl"))
+	if !testing.expect_value(t, re, "") || !testing.expect_value(t, len(scene.materials), 2) {return}
+	testing.expect_value(t, scene.materials[0].alpha, model.Alpha_Mode.Mask)
+	testing.expect_value(t, scene.materials[1].alpha, model.Alpha_Mode.Opaque)
+	if !testing.expect(t, scene.materials[0].texture >= 0 && scene.material_reports[0].alpha.file != "") {return}
+	image := scene.images[scene.materials[0].texture]
+	if !testing.expect_value(t, image.width, 4) {return}
+	testing.expect_value(t, image.pixels[3], u8(0))
+	testing.expect_value(t, image.pixels[15], u8(255))
+
+	c.materials[0].alpha_test = true
+	fbx_data, fe := domain.rig_export_fbx(c, rig, c.materials)
+	if !testing.expect_value(t, fe, "") {return}
+	back, be := fbx.read_character(fbx_data, "cards", join(root, "cards.fbx"))
+	if !testing.expect_value(t, be, "") {return}
+	testing.expect_value(t, back.materials[0].opacity_texture, "surface.png")
+	testing.expect_value(t, back.materials[1].opacity_texture, "")
+}
+
+@(test)
+rig_opacity_map_and_scalar_survive_export :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	root := temp_folder(t)
+	defer os.remove_all(root)
+	put_file(t, join(root, "example.sbproj"), `{"Title":"Test","Type":"game","Ident":"test","Org":"local"}`)
+	assets := join(root, "Assets")
+	c, rig := tube()
+	s := adapters.os_services()
+	c.embedded_textures = {
+		{name = "plain.png", data = texture.encode_png({width = 1, height = 1, pixels = {255, 255, 255, 255}})},
+		{name = "coverage.png", data = texture.encode_png({width = 1, height = 1, pixels = {96, 96, 96, 255}})},
+	}
+	for &m in c.materials {
+		m.authored_pbr, m.translucent, m.opacity_factor = true, true, .4
+		m.color_texture = "plain.png"
+	}
+	c.materials[0].opacity_texture = "coverage.png"
+	preview := usecases.rig_preview_images(s, c)
+	if testing.expect_value(t, len(preview[0].pixels), 4) {testing.expect_value(t, preview[0].pixels[3], u8(96))}
+	_, err := usecases.rig_export(s, c, rig, {directory = assets, file_name = "glass", formats = {.Vmdl, .Glb}})
+	if !testing.expect_value(t, err, "") {return}
+	_, re := usecases.retarget_export(s, join(assets, "glass.glb"), join(assets, "converted.vmdl"), {})
+	if !testing.expect_value(t, re, "") {return}
+	for name in ([2]string{"glass.vmdl", "converted.vmdl"}) {
+		scene, e := usecases.retarget_open(s, join(assets, name))
+		if !testing.expect_value(t, e, "") || !testing.expect_value(t, len(scene.materials), 2) {continue}
+		for m in scene.materials {
+			testing.expect_value(t, m.alpha, model.Alpha_Mode.Blend)
+			testing.expect_value(t, m.base_color.a, f32(.4))
+		}
+		if testing.expect(t, scene.materials[0].texture >= 0) {
+			testing.expect_value(t, scene.images[scene.materials[0].texture].pixels[3], u8(96))
+		}
+	}
+}
+
 // An FBX with an embedded image next to a bare material. Replace only the
 // bare slot in the exported VMDL, as in ModelDoc, then reload the real files.
 @(test)

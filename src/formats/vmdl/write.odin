@@ -667,6 +667,7 @@ Material_Spec :: struct {
 	// s&box paths; "" for none.
 	color:        string,
 	translucency: string,
+	opacity:      Maybe(f32),
 	tint:         [3]f32,
 	metal_rough:  Maybe([2]f32),
 	alpha_test:   bool,
@@ -693,6 +694,11 @@ write_material :: proc(m: Material_Spec, allocator := context.allocator) -> stri
 	}
 	if m.translucent {
 		strings.write_string(&b, "\tF_TRANSLUCENT 1\n")
+		if opacity, ok := m.opacity.?; ok && opacity != 1 {
+			strings.write_string(&b, "\tg_flOpacityScale \"")
+			strings.write_string(&b, format_number(buffer[:], opacity))
+			strings.write_string(&b, "\"\n")
+		}
 	}
 	if m.double_sided {
 		strings.write_string(&b, "\tF_RENDER_BACKFACES 1\n")
