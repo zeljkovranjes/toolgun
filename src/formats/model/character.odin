@@ -20,10 +20,22 @@ Imported_Character :: struct {
 	import_warnings:   []string,
 	materials:         []Source_Material,
 	embedded_textures: []Embedded_Texture,
+	variants:          Source_Variants,
 	// The file's up axis: 0 X, 1 Y, 2 Z.
 	source_up_axis:    int,
 	// Centimetres per file unit.
 	source_unit_cm:    f32,
+}
+
+Source_Variants :: struct {
+	groups: []Source_Body_Group,
+	// Material indices by skin and slot. Row zero is the default.
+	skins: [][]int,
+}
+
+Source_Body_Group :: struct {
+	name: string,
+	choices: []int, // mesh indices in selection order; -1 is blank
 }
 
 // What a mesh is, by its name (ModelImporter.Classify).

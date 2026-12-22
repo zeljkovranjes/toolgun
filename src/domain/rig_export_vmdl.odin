@@ -3,6 +3,7 @@
 // and settings (ModelDocExporter.cs, ReferenceModelDoc.cs).
 package domain
 
+import "core:fmt"
 import "core:strconv"
 import "core:strings"
 
@@ -255,7 +256,7 @@ rig_export_vmdl :: proc(mesh_path: string, character: ^Rig_Character, rig: ^Rig_
 	for m, i in character.meshes {
 		hidden[i] = m.hidden
 	}
-	doc, error = rig_model_doc(mesh_path, rig, part_names, hidden, remaps, frames, allocator)
+	doc, error = rig_model_doc(mesh_path, rig, part_names, hidden, remaps, frames, character.variants, source, allocator)
 	if error != "" {
 		return nil, "", error
 	}
@@ -307,7 +308,7 @@ number_value :: proc(v: f64) -> kv3.Value {
 // ModelDocExporter.Write: the ModelDoc for the DMX at mesh_path (relative to
 // Assets), then the reference's rig settings (ReferenceModelDoc.Apply).
 @(private = "file")
-rig_model_doc :: proc(mesh_path: string, rig: ^Rig_Generated, part_names: []string, hidden: []bool, remaps: []vmdl.Material_Remap, frames: []vmdl.Morph_Frame, allocator := context.allocator) -> (text: string, error: string) {
+rig_model_doc :: proc(mesh_path: string, rig: ^Rig_Generated, part_names: []string, hidden: []bool, remaps: []vmdl.Material_Remap, frames: []vmdl.Morph_Frame, variants: model.Source_Variants, materials: []vmdl.Material_Remap, allocator := context.allocator) -> (text: string, error: string) {
 	path, _ := strings.replace_all(mesh_path, "\\", "/", allocator)
 	scale: f64 = 1
 	if rig.profile.reference != nil {
@@ -326,7 +327,23 @@ rig_model_doc :: proc(mesh_path: string, rig: ^Rig_Generated, part_names: []stri
 		bindings[i] = object(member("from", r.from), member("to", r.to))
 	}
 	groups := object(member("_class", "DefaultMaterialGroup"), member("use_global_default", false), member("global_default_material", ""), member("remaps", bindings))
-	children := array(object(member("_class", "RenderMeshList"), member("children", kv3.Array(imports))), object(member("_class", "BoneMarkupList"), member("bone_cull_type", "None"), member("children", kv3.Array(markup))), object(member("_class", "MaterialGroupList"), member("children", array(groups))))
+	// ModelDoc skins remap the default VMAT destinations, not DMX slots.
+	material_groups := make(kv3.Array, max(1, len(variants.skins)), allocator)
+	material_groups[0] = groups
+	for skin, i in variants.skins {
+		if i == 0 {continue}
+		swaps := make([dynamic]kv3.Value, context.temp_allocator)
+		for id, slot in skin {
+			base := variants.skins[0][slot]
+			if base == id {continue}
+			if base >= len(materials) || id >= len(materials) {return "", "A skin refers to a missing material."}
+			from, to := materials[base].to, materials[id].to
+			if from == "" || to == "" {continue}
+			append(&swaps, object(member("from", from), member("to", to)))
+		}
+		material_groups[i] = object(member("_class", "MaterialGroup"), member("name", fmt.tprintf("skin_%d", i)), member("remaps", kv3.Array(swaps[:])))
+	}
+	children := array(object(member("_class", "RenderMeshList"), member("children", kv3.Array(imports))), object(member("_class", "BoneMarkupList"), member("bone_cull_type", "None"), member("children", kv3.Array(markup))), object(member("_class", "MaterialGroupList"), member("children", material_groups)))
 	root := object(member("rootNode", object(member("_class", "RootNode"), member("children", children))))
 	root, error = reference_model_doc_apply(root, rig)
 	if error != "" {
@@ -335,7 +352,7 @@ rig_model_doc :: proc(mesh_path: string, rig: ^Rig_Generated, part_names: []stri
 	if len(frames) > 0 {
 		rig_add_face_frames(root_node(&root), frames)
 	}
-	rig_add_body_groups(root_node(&root), part_names, hidden)
+	rig_add_body_groups(root_node(&root), part_names, hidden, variants.groups)
 	return kv3.serialize(RIG_MODELDOC_HEADER, root, allocator)
 }
 
@@ -345,9 +362,23 @@ rig_model_doc :: proc(mesh_path: string, rig: ^Rig_Generated, part_names: []stri
 // part is a switch away in ModelDoc, the editor and code. Meshes no group
 // names are always drawn.
 @(private = "file")
-rig_add_body_groups :: proc(root: ^kv3.Value, part_names: []string, hidden: []bool) {
+rig_add_body_groups :: proc(root: ^kv3.Value, part_names: []string, hidden: []bool, source: []model.Source_Body_Group) {
 	context.allocator = context.temp_allocator
 	groups := make([dynamic]kv3.Value, 0, len(part_names))
+	for group in source {
+		choices := make(kv3.Array, len(group.choices))
+		for mesh, i in group.choices {
+			name := "off"
+			parts: kv3.Value = kv3.Array{}
+			if mesh >= 0 && mesh < len(part_names) {
+				name = part_names[mesh]
+				parts = array(name)
+				hidden[mesh] = false // already controlled by this group
+			}
+			choices[i] = object(member("_class", "BodyGroupChoice"), member("name", name), member("meshes", parts))
+		}
+		append(&groups, object(member("_class", "BodyGroup"), member("name", group.name), member("children", choices), member("hidden_in_tools", false)))
+	}
 	for name, i in part_names {
 		if i >= len(hidden) || !hidden[i] {
 			continue

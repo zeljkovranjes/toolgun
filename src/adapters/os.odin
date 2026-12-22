@@ -16,8 +16,10 @@ os_services :: proc() -> usecases.Services {
 			kind = kind,
 			read_file = read_file,
 			write_file = write_file,
+			write_new_file = write_new_file,
 			copy_file = copy_file,
 			make_directory = make_directory,
+			make_new_directory = proc(path: string) -> bool {return os.make_directory(path) == nil},
 			remove_tree = remove_tree,
 			list_directory = list_directory,
 			absolute_path = absolute_path,
@@ -182,6 +184,19 @@ read_file :: proc(path: string, allocator: runtime.Allocator) -> (data: []byte, 
 @(private = "file")
 write_file :: proc(path: string, data: []byte) -> bool {
 	return os.write_entire_file(path, data) == nil
+}
+
+@(private = "file")
+write_new_file :: proc(path: string, data: []byte) -> bool {
+	file, problem := os.open(path, {.Write, .Create, .Excl})
+	if problem != nil {return false}
+	n, err := os.write(file, data)
+	closed := os.close(file)
+	if err != nil || n != len(data) || closed != nil {
+		os.remove(path)
+		return false
+	}
+	return true
 }
 
 @(private = "file")

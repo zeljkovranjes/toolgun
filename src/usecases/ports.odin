@@ -24,9 +24,13 @@ File_System :: struct {
 	kind:           proc(path: string) -> Entry_Kind,
 	read_file:      proc(path: string, allocator: runtime.Allocator) -> (data: []byte, ok: bool),
 	write_file:     proc(path: string, data: []byte) -> bool,
+	// Create exclusively, without following an existing file or link.
+	write_new_file: proc(path: string, data: []byte) -> bool,
 	copy_file:      proc(from, to: string) -> bool,
 	// Makes a folder and any missing parents.
 	make_directory: proc(path: string) -> bool,
+	// Create one new folder; existing destinations are a conflict.
+	make_new_directory: proc(path: string) -> bool,
 	// Removes a file or a folder with all it holds (what a failed Smart
 	// Port wrote in its own new folder).
 	remove_tree:    proc(path: string) -> bool,

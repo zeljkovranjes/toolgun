@@ -365,6 +365,9 @@ Dialog :: enum {
 	// The rigger's character file, and the folder it saves to.
 	Rigger_File,
 	Rigger_Folder,
+	Rigger_Gmod_Source,
+	Rigger_Gmod_Output,
+	Rigger_Gmod_Folder,
 	// Smart Port's source model, its graph and the target character.
 	Smartport_Source,
 	Smartport_Target,
@@ -479,8 +482,9 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 	@(static) actionmesh_input := [2]sdl.DialogFileFilter{{name = "Video or animated GLB (MP4, MOV, MKV, WEBM, AVI, GIF, GLB)", pattern = "mp4;mov;mkv;avi;webm;gif;m4v;glb"}, {name = "All files", pattern = "*"}}
 	@(static) actionmesh_asset := [2]sdl.DialogFileFilter{{name = "Mesh (GLB, OBJ)", pattern = "glb;obj"}, {name = "All files", pattern = "*"}}
 	@(static) executable := [1]sdl.DialogFileFilter{{name = "All files", pattern = "*"}}
+	@(static) gmod := [1]sdl.DialogFileFilter{{name = "Garry's Mod addon or model", pattern = "gma;mdl"}}
 	@(static) character := [2]sdl.DialogFileFilter {
-		{name = "Characters (FBX, OBJ, glTF, GLB, Source MDL)", pattern = "fbx;obj;gltf;glb;mdl"},
+		{name = "Characters and addons (FBX, OBJ, glTF, GLB, MDL, GMA)", pattern = "fbx;obj;gltf;glb;mdl;gma"},
 		{name = "All files", pattern = "*"},
 	}
 	@(static) any_model := [2]sdl.DialogFileFilter{{name = "s&box model, editable or compiled", pattern = "vmdl;vmdl_c"}, {name = "All files", pattern = "*"}}
@@ -555,6 +559,8 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		filters = toyxyz_mapping_filter[:]
 	case .Rigger_File:
 		filters = character[:]
+	case .Rigger_Gmod_Source:
+		filters = gmod[:]
 	case:
 		filters = project[:]
 	}
@@ -578,6 +584,9 @@ dialog_save_file :: proc(purpose: Dialog) {
 		filters = vmdl_filter[:]
 	case .Lod_Output, .Face_Output:
 		filters = vmdl_filter[:]
+	case .Rigger_Gmod_Output:
+		@(static) override := [1]sdl.DialogFileFilter{{name = "Garry's Mod override", pattern = "gma"}}
+		filters = override[:]
 	}
 	sdl.ShowSaveFileDialog(dialog_done, dialog_request(purpose), ui.window, raw_data(filters), i32(len(filters)), nil)
 }
@@ -649,7 +658,7 @@ dialog_deliver :: proc(w: ^Ui, answer: ^Dialog_Request) {
 		retarget_dialog_answer(answer.purpose, path)
 	case .Retarget_Toyxyz_Import, .Retarget_Toyxyz_Export:
 		toyxyz_dialog_answer(answer.purpose, path)
-	case .Rigger_File, .Rigger_Folder:
+	case .Rigger_File, .Rigger_Folder, .Rigger_Gmod_Source, .Rigger_Gmod_Output, .Rigger_Gmod_Folder:
 		rigger_dialog_answer(answer.purpose, path)
 	case .Smartport_Source, .Smartport_Target, .Smartport_Graph, .Smartport_Folder:
 		smartport_dialog_answer(answer.purpose, path)

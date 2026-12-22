@@ -84,6 +84,8 @@ Rigger_Job :: struct {
 	strip_rig: bool,
 	creature:  domain.Creature_Kind,
 	facing:    domain.Creature_Facing,
+	extract: bool,
+	addon: usecases.Gmod_Extract_Result,
 	// A load's preview buffers.
 	mesh:    Rigger_Mesh,
 	fixes:   Rigger_Fixes,
@@ -119,6 +121,14 @@ Rigger_State :: struct {
 	path:        string,
 	loading:     ^Job,
 	load_error:  string,
+	// A local GMod override never changes the open character or save plan.
+	gmod_source, gmod_output, gmod_error, gmod_message: string,
+	gmod_job: ^Job,
+	gmod_mode, gmod_selected: int,
+	gmod_formats: domain.Rig_Export_Formats,
+	gmod_models, gmod_choices: []string,
+	gmod_menu: Choice_Menu,
+	gmod_open: bool,
 	// File tab choice. The current session uses its load job's value until reload succeeds.
 	strip_rig:   bool,
 	creature:    domain.Creature_Kind,
@@ -256,6 +266,7 @@ rigger_window_closed :: proc() {
 	s := &app.rigger
 	rigger_view_release()
 	virtual.arena_destroy(&s.view.arena)
+	job_drop(&s.gmod_job)
 	rigger_cancel_load()
 	rigger_abandon()
 	job_drop(&s.checked)
@@ -302,12 +313,18 @@ rigger_collect_closed :: proc() -> bool {
 // Whether a job runs or waits to be taken, or a chain of jobs goes on.
 rigger_busy :: proc() -> bool {
 	s := &app.rigger
-	return s.loading != nil || s.working != nil || s.saving != nil || s.checking != nil || len(s.abandoned) > 0 || s.goal != .None || rigger_shot_pending()
+	return s.gmod_job != nil || s.loading != nil || s.working != nil || s.saving != nil || s.checking != nil || len(s.abandoned) > 0 || s.goal != .None || rigger_shot_pending()
 }
 
 // Reads a file; the session shown stays until it is read (rule SW10).
 rigger_open_file :: proc(path: string) {
 	s := &app.rigger
+	if s.gmod_job != nil {return}
+	if strings.equal_fold(filepath.ext(path), ".gma") {
+		rigger_gmod_select(path)
+		return
+	}
+	s.gmod_source = ""
 	if s.wizard != nil {
 		s.strip_rig = false
 	}
@@ -380,11 +397,37 @@ rigger_choose_facing :: proc(facing: domain.Creature_Facing) {
 	}
 }
 
+@(private = "file")
+rigger_gmod_select :: proc(path: string) {
+	s := &app.rigger
+	if s.gmod_job != nil {return}
+	s.gmod_source = keep_text(path)
+	s.gmod_mode = strings.equal_fold(filepath.ext(path), ".gma") ? 0 : 1
+	s.gmod_formats = {}
+	s.gmod_models, s.gmod_choices = nil, nil
+	s.gmod_output, s.gmod_error, s.gmod_message = "", "", ""
+	s.gmod_open = false
+	rigger_show_result(.File)
+}
+
 rigger_dialog_answer :: proc(purpose: Dialog, path: string) {
 	s := &app.rigger
 	#partial switch purpose {
 	case .Rigger_File:
 		rigger_open_file(path)
+	case .Rigger_Gmod_Source:
+		rigger_gmod_select(path)
+	case .Rigger_Gmod_Output, .Rigger_Gmod_Folder:
+		if s.gmod_source == "" || s.gmod_job != nil {return}
+		job := job_new(.Rig_Gmod)
+		job.rigger.extract = purpose == .Rigger_Gmod_Folder
+		job.rigger.request.formats = s.gmod_formats
+		job.engine = app.engine
+		job.path = job_text(job, s.gmod_source)
+		job.folder = job_text(job, !job.rigger.extract && filepath.ext(path) == "" ? fmt.tprintf("%s.gma", path) : path)
+		s.gmod_output = keep_text(job.folder)
+		s.gmod_error, s.gmod_message = "", ""
+		s.gmod_job = job_go(job)
 	case .Rigger_Folder:
 		field_set(&s.folder, path)
 		rigger_forget_save()
@@ -398,6 +441,16 @@ rigger_job_run :: proc(job: ^Job, s: usecases.Services) {
 	#partial switch job.kind {
 	case .Rig_Load:
 		rigger_load_run(s, job)
+	case .Rig_Gmod:
+		if r.extract {
+			r.addon, job.error = usecases.gmod_extract(s, job.path, job.folder, r.request.formats, engine.path)
+			if job.error == "" {job.title = strings.clone(presenters.gmod_extracted(r.addon))}
+		} else {
+			count, issue := usecases.gmod_override(s, job.path, job.folder)
+			job.error = issue
+			if issue == "" {job.title = strings.clone(presenters.gmod_result(count, filepath.base(job.folder)))}
+		}
+		job.ok = job.error == ""
 	case .Rig_Continue:
 		rigger_continue_run(s, job)
 	case .Rig_Profile:
@@ -446,6 +499,22 @@ rigger_job_run :: proc(job: ^Job, s: usecases.Services) {
 @(private = "file")
 rigger_poll :: proc() {
 	s := &app.rigger
+	if job := s.gmod_job; job_done(job) {
+		s.gmod_message, s.gmod_error = keep_text(job.title), keep_text(job.error)
+		if job.rigger.extract && job.ok {
+			addon := job.rigger.addon
+			s.gmod_error = keep_text(addon.warnings)
+			s.gmod_selected, s.gmod_open = 0, false
+			s.gmod_models = make([]string, len(addon.model_paths), ui.ctx.allocator)
+			s.gmod_choices = make([]string, len(addon.model_paths), ui.ctx.allocator)
+			for path, i in addon.model_paths {
+				s.gmod_models[i] = keep_text(path)
+				s.gmod_choices[i] = s.gmod_models[i][len(addon.directory)+1:]
+			}
+		}
+		job_drop(&s.gmod_job)
+		rigger_show_result(.File)
+	}
 	if job := s.loading; job_done(job) {
 		s.loading = nil
 		if job.ok {
@@ -994,6 +1063,7 @@ rigger_undo :: proc(redo: bool) {
 // beside it, rule NP6).
 Rigger_Action :: enum {
 	Choose_File,
+	Gmod_Override,
 	Detect_Body,
 	Detect_Hands,
 	Generate,
@@ -1005,6 +1075,8 @@ rigger_action :: proc() -> (action: Rigger_Action, label, blocked: string) {
 	s := &app.rigger
 	w := s.wizard
 	switch {
+	case s.open == .File && s.gmod_source != "":
+		return .Gmod_Override, s.gmod_mode == 0 ? "Extract to folder…" : "Save override…", ""
 	case w == nil:
 		return .Choose_File, "Choose file…", ""
 	case s.open == .File && s.load_error == "" && w.creature == .None && s.strip_rig != s.kept[0].rigger.strip_rig:
@@ -1065,6 +1137,12 @@ rigger_primary :: proc(action: Rigger_Action) {
 	switch action {
 	case .Choose_File:
 		dialog_open_file(.Rigger_File)
+	case .Gmod_Override:
+		if app.rigger.gmod_mode == 0 {
+			dialog_open_folder(.Rigger_Gmod_Folder, "")
+		} else {
+			dialog_save_file(.Rigger_Gmod_Output)
+		}
 	case .Detect_Body:
 		rigger_run(.Body)
 	case .Detect_Hands:
@@ -1128,6 +1206,15 @@ rigger_save :: proc() {
 @(private = "file")
 rigger_command :: proc() -> string {
 	s := &app.rigger
+	if s.open == .File && s.gmod_source != "" {
+		if s.gmod_mode == 0 {
+			args := make([dynamic]string, context.temp_allocator)
+			append(&args, "rig", s.gmod_source, "--extract", "--to", s.gmod_output != "" ? s.gmod_output : "FOLDER")
+			for f in s.gmod_formats {append(&args, fmt.tprintf("--%s", domain.RIG_EXPORT_FORMAT_NAMES[f]))}
+			return presenters.toolgun_command(..args[:])
+		}
+		return presenters.toolgun_command("rig", s.gmod_source, "--gmod-compat", "--to", s.gmod_output != "" ? s.gmod_output : "00_sbox.gma")
+	}
 	if s.wizard == nil {
 		return presenters.rig_command({path = "FILE", profile = s.profile, creature = s.creature, facing = s.facing, fingers = s.fingers, strip_rig = s.creature == .None && s.strip_rig})
 	}
@@ -1293,6 +1380,7 @@ rigger_header :: proc(narrow: bool) {
 	if s.loading == nil {
 		path = s.wizard == nil ? "" : s.kept[0].path
 	}
+	if s.open == .File && s.gmod_source != "" {path = s.gmod_source}
 	if workbar(path) {
 		if !narrow {
 			rigger_actions(action, primary, blocked, busy)
@@ -1375,6 +1463,8 @@ rigger_actions :: proc(action: Rigger_Action, primary, blocked: string, busy: bo
 rigger_busy_label :: proc() -> string {
 	s := &app.rigger
 	switch {
+	case s.gmod_job != nil:
+		return s.gmod_job.rigger.extract ? "Extracting…" : "Converting…"
 	case s.loading != nil:
 		return "Reading…"
 	case s.saving != nil:
@@ -1671,7 +1761,7 @@ rigger_inspector :: proc(step: Rigger_Step) {
 }
 
 // The workbar keeps Cancel available even if the user changes steps.
-@(private = "file")
+@(private)
 busy_line :: proc(job: ^Job, text: string) {
 	if job == nil || !job_slow(job, 200) {
 		return
@@ -1716,6 +1806,10 @@ error_banner :: proc(message: string, g := Glyph.Error) {
 file_step :: proc() {
 	s := &app.rigger
 	t := ui.theme
+	if s.gmod_source != "" {
+		rigger_gmod_panel()
+		return
+	}
 	rigger_creature_picker()
 	if s.wizard == nil && s.loading == nil && s.load_error == "" {
 		heading("Character mesh")
@@ -1740,6 +1834,16 @@ file_step :: proc() {
 	}
 	if s.loading == nil && s.creature == .None {
 		rigger_strip_option()
+	}
+	if s.loading == nil {
+		if button("gmod-source-file", "GMod addon…", enabled = !rigger_busy()) {
+			if strings.equal_fold(filepath.ext(s.path), ".mdl") {
+				rigger_gmod_select(s.path)
+			} else {
+				dialog_open_file(.Rigger_Gmod_Source)
+			}
+		}
+		muted("Extract, convert, re-rig or make a mount fix.", SIZE_SMALL)
 	}
 	if s.wizard != nil {
 		path_line("rigger-source", s.kept[0].path, t.text)

@@ -1006,6 +1006,43 @@ rig_model_doc_writes_markup_and_parts :: proc(t: ^testing.T) {
 	testing.expect_value(t, kv3.get_bool(groups[0], "use_global_default"), false)
 }
 
+@(test)
+rig_source_choices_and_skin_destinations_survive_vmdl :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	c, rig := tube()
+	c.meshes = {c.meshes[0], c.meshes[0]}
+	c.meshes[1].name, c.meshes[1].hidden = "alternate", true
+	rig.weights = {rig.weights[0], rig.weights[0]}
+	c.variants = {groups = {{"outfit", {0, -1, 1}}}, skins = {{0, 1}, {1, 1}}}
+	vmats := make(map[int]string)
+	vmats[0], vmats[1] = "models/base.vmat", "models/blue.vmat"
+	_, text, issue := domain.rig_export_vmdl("outfit.dmx", c, rig, vmats)
+	if !testing.expect_value(t, issue, "") {return}
+	root, err := kv3.parse(text)
+	if !testing.expect_value(t, err, "") {return}
+	groups, skins: []kv3.Value
+	for child in kv3.get_array(kv3.get(root, "rootNode"), "children") {
+		switch kv3.get_string(child, "_class") {
+		case "BodyGroupList": groups = kv3.get_array(child, "children")
+		case "MaterialGroupList": skins = kv3.get_array(child, "children")
+		}
+	}
+	if !testing.expect_value(t, len(groups), 1) || !testing.expect_value(t, len(skins), 2) {return}
+	testing.expect_value(t, kv3.get_string(groups[0], "name"), "outfit")
+	choices := kv3.get_array(groups[0], "children")
+	if !testing.expect_value(t, len(choices), 3) {return}
+	testing.expect_value(t, kv3.get_array(choices[0], "meshes")[0].(string), "body")
+	testing.expect_value(t, len(kv3.get_array(choices[1], "meshes")), 0)
+	testing.expect_value(t, kv3.get_array(choices[2], "meshes")[0].(string), "alternate")
+	remaps := kv3.get_array(skins[1], "remaps")
+	if !testing.expect_value(t, len(remaps), 1) {return}
+	testing.expect_value(t, kv3.get_string(remaps[0], "from"), "models/base.vmat")
+	testing.expect_value(t, kv3.get_string(remaps[0], "to"), "models/blue.vmat")
+}
+
 // A mesh the file hides is rigged like the rest. In a VMDL it is a body
 // group whose first choice (the one a model draws until told otherwise) is
 // empty; a format with no such switch is given the character without it.
