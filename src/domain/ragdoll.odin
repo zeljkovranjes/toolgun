@@ -792,7 +792,6 @@ ragdoll_build :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping,
 
 // The humanoid roles a ragdoll needs that the mapping lacks, as text; "" when
 // it has them all.
-@(private)
 humanoid_missing :: proc(mapping: Bone_Mapping) -> string {
 	NEEDED :: [?]Role{.Hips, .Head, .Upper_Arm_L, .Upper_Arm_R, .Forearm_L, .Forearm_R, .Thigh_L, .Thigh_R, .Calf_L, .Calf_R}
 	for role in NEEDED {

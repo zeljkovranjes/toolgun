@@ -401,7 +401,7 @@ Grip_Solution :: struct {
 
 MAX_WRIST_BEND :: f32(70)
 
-@(private = "file")
+@(private)
 bend_penalty :: proc "contextless" (bend: f32) -> f32 {
 	return max(0, bend - 35) * 0.06 + max(0, bend - 60) * 0.2
 }
@@ -422,7 +422,7 @@ wrist_bend :: proc(pose: ^Character_Pose, arm: ^Hand_Rig) -> f32 {
 	return deg(2 * math.acos(clamp(abs(swing.w), 0, 1)))
 }
 
-@(private = "file")
+@(private)
 Search_Step :: struct {
 	stage: int,
 	grip:  Grip_Candidate,
@@ -430,7 +430,7 @@ Search_Step :: struct {
 	from:  int,
 }
 
-@(private = "file")
+@(private)
 search_steps :: proc(bvh: ^Mesh_Bvh, grip: Grip_Candidate) -> []Search_Step {
 	out := make([dynamic]Search_Step, context.temp_allocator)
 	stage0 := make([dynamic]Grip_Candidate, context.temp_allocator)

@@ -373,12 +373,14 @@ handle_penalty :: proc(rig: ^Hand_Rig, wrist: XForm, blade: Blade) -> (penalty: 
 }
 
 // How far a melee weapon at rest (at weapon_in_hand in a rest frame) points
-// from forward or up: back behind the body, or along the forearm toward the
-// elbow.
+// from forward or up: back behind the body, along the forearm toward the
+// elbow, or level to the side (the Human's own hold, the fist beside its
+// ear, laid every blade flat behind the head).
 rest_penalty :: proc(weapon_in_hand: XForm, frame: ^Hold_Frame) -> (penalty: f32) {
 	tip := rotate(weapon_in_hand.rot, UNIT_X)
 	penalty += max(0, -0.2 - dot(tip, frame.forward)) * 8
 	penalty += max(0, dot(tip, frame.elbow) - 0.4) * 8
+	penalty += max(0, 0.6 - max(dot(tip, frame.up), dot(tip, frame.forward))) * 8
 	return
 }
 

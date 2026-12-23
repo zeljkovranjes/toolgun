@@ -35,7 +35,6 @@ Weapon_Drag :: enum {
 	Weapon_Turn,
 }
 
-@(private = "file")
 Camera3 :: struct {
 	pos:            [3]f32,
 	fwd, left, up:  [3]f32,
@@ -75,6 +74,10 @@ wv: struct {
 	character:    Rig_View,
 	has_character: bool,
 	character_of: []int,
+	// The arms model on a gun whose arms were added, by the viewmodel's bones.
+	hands:        Rig_View,
+	has_hands:    bool,
+	hands_of:     []int,
 	texture:      ^sdl.Texture,
 	target:       raster.Target,
 }
@@ -90,14 +93,17 @@ RING_STEPS :: 40
 NEAR :: f32(0.5)
 
 weapon_view_busy :: proc() -> bool {
-	return wv.playing && app.weapon.shown != nil
+	return (wv.playing || weapon_test_running()) && app.weapon.shown != nil
 }
 
 weapon_view_release :: proc() {
+	weapon_test_release()
+	weapon_picture_release()
 	if wv.texture != nil {
 		sdl.DestroyTexture(wv.texture)
 	}
 	virtual.arena_destroy(&wv.character.arena)
+	virtual.arena_destroy(&wv.hands.arena)
 	virtual.arena_destroy(&wv.arena)
 	wv = {}
 }
@@ -109,6 +115,7 @@ weapon_view_reset :: proc() {
 // Plays a clip of the file in the view shown: first person with the file's
 // arms, third person with the weapon's parts moving in the hands.
 weapon_view_play :: proc(name: string) {
+	weapon_test_close()
 	wv.clip = strings.clone(name, ui.ctx.allocator)
 	wv.playing, wv.time = true, 0
 	windows[.Weapon].again = true
@@ -152,9 +159,19 @@ weapon_view_panel :: proc(delta: f32) {
 		if row(SPACE_3) {
 			heading("Preview")
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			_ = segmented("weapon-view-mode", {"First person", "Third person"}, &wv.first)
+			mode := weapon_testing() ? 2 : wv.first
+			if segmented("weapon-view-mode", {"First person", "Third person", "Test"}, &mode) {
+				if mode == 2 {
+					weapon_test_open()
+				} else {
+					weapon_test_close()
+					wv.first = mode
+				}
+			}
 		}
-		if wv.first == 0 {
+		if weapon_testing() {
+			weapon_test_toolbar()
+		} else if wv.first == 0 {
 			weapon_eye_toolbar()
 		} else if Weapon_Page(app.weapon.page) == .Grip {
 			if row(SPACE_2) {
@@ -163,8 +180,18 @@ weapon_view_panel :: proc(delta: f32) {
 			}
 		}
 		weapon_canvas()
-		weapon_view_legend()
+		if weapon_testing() {
+			wv.time += delta
+			weapon_test_legend()
+		} else {
+			weapon_view_legend()
+		}
 	}
+}
+
+// The test looks through the first-person eye.
+weapon_view_first :: proc() {
+	wv.first, wv.playing, wv.drag = 0, false, .None
 }
 
 @(private = "file")
@@ -241,6 +268,13 @@ weapon_canvas :: proc() {
 	if data.found {
 		camera, has_camera = weapon_camera(data.boundingBox)
 	}
+	testing := weapon_testing()
+	if testing {
+		ui.wheel = over ? {} : ui.wheel
+		if has_camera {
+			weapon_test_step(camera, canvas, over)
+		}
+	}
 	if over && ui.wheel.y != 0 {
 		if wv.first == 0 && has_camera {
 			eye, angles, _, ok := weapon_eye_values()
@@ -252,7 +286,7 @@ weapon_canvas :: proc() {
 		}
 		ui.wheel = {}
 	}
-	if ui.pressed && over {
+	if ui.pressed && over && !testing {
 		wv.drag, wv.last = .Orbit, ui.pointer
 		if wv.first == 0 {
 			wv.drag = .Eye
@@ -374,6 +408,10 @@ weapon_canvas :: proc() {
 				text = "Reading the weapon…"
 			case !s.shown.ok:
 				text = s.shown.error
+			case testing:
+				if !weapon.stats_apply(session.setup.type) {
+					text = "An item has no attack to test. Choose another type under File."
+				}
 			case wv.first == 0 && !s.shown.weapon.preview.has_fp:
 				text = "The file has no first-person arms: the viewmodel is the weapon alone, placed by the hold."
 			case wv.first == 1 && session != nil && !session.has_grip:
@@ -388,12 +426,20 @@ weapon_canvas :: proc() {
 				return
 			}
 			hint := "Drag to orbit · wheel to zoom"
+			if testing && data.found && has_camera {
+				weapon_test_hud(session, camera, data.boundingBox)
+			}
 			switch {
+			case testing:
+				hint = weapon.is_firearm(session.setup.type) ? "Point to aim · hold to fire · R reloads" : "Point to aim · hold to swing"
 			case wv.first == 0:
 				hint = wv.eye_mode == 0 ? "Drag turns the eye · Shift+drag moves it · wheel moves forward" : "Drag moves the eye · wheel moves forward"
 			case Weapon_Page(s.page) == .Grip:
 				hints := [3]string{"Drag an arrow to move a hand · drag elsewhere to orbit", "Drag an arrow to move the weapon in the hand · drag elsewhere to orbit", "Drag a ring to turn the weapon in the hand · drag elsewhere to orbit"}
 				hint = hints[clamp(wv.grip_mode, 0, 2)]
+			}
+			if testing && !weapon.stats_apply(session.setup.type) {
+				return
 			}
 			if clay.UI()({layout = {sizing = {fit(), fit()}, padding = pad(SPACE_2, SPACE_1)}, floating = {attachTo = .Parent, attachment = {element = .RightBottom, parent = .RightBottom}, offset = {-px(SPACE_2), -px(SPACE_2)}}, backgroundColor = t.raised, cornerRadius = clay.CornerRadiusAll(px(CORNER))}) {
 				label(hint, t.text_muted, SIZE_SMALL, wrap = .None)
@@ -418,6 +464,7 @@ weapon_view_legend :: proc() {
 				if button("weapon-view-play", wv.playing ? "Pause" : "Play", enabled = len(clips) > 0) {
 					wv.playing = !wv.playing
 				}
+				weapon_next_clip(clips, name)
 				label(elide(name != "" ? weapon.clip_label(name) : "rest pose", .Mono, pxu(SIZE_SMALL), px(144)), t.text_muted, SIZE_SMALL, .Mono, .None)
 			}
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
@@ -431,16 +478,7 @@ weapon_view_legend :: proc() {
 				if button("weapon-view-play-third", wv.playing ? "Pause" : "Play", enabled = len(clips) > 0) {
 					wv.playing = !wv.playing
 				}
-				if link("weapon-view-next-clip", "Next clip", size = SIZE_SMALL) && len(clips) > 0 {
-					next := 0
-					for c, i in clips {
-						if c.name == name {
-							next = (i + 1) % len(clips)
-						}
-					}
-					wv.clip = strings.clone(clips[next].name, ui.ctx.allocator)
-					wv.time = 0
-				}
+				weapon_next_clip(clips, name)
 				label(elide(name != "" ? weapon.clip_label(name) : "rest pose", .Mono, pxu(SIZE_SMALL), px(144)), t.text_muted, SIZE_SMALL, .Mono, .None)
 			}
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
@@ -448,6 +486,9 @@ weapon_view_legend :: proc() {
 				weapon_view_reset()
 			}
 		}
+	}
+	if s := app.weapon.shown; wv.first == 0 && s != nil && s.ok && s.weapon.preview.hands_note != "" {
+		muted(s.weapon.preview.hands_note, SIZE_SMALL)
 	}
 	if wv.first == 1 {
 		if Weapon_Page(app.weapon.page) == .Grip {
@@ -467,6 +508,20 @@ weapon_view_legend :: proc() {
 	}
 }
 
+@(private = "file")
+weapon_next_clip :: proc(clips: []weapon.Clip, name: string) {
+	if link("weapon-view-next-clip", "Next clip", size = SIZE_SMALL) && len(clips) > 0 {
+		next := 0
+		for c, i in clips {
+			if c.name == name {
+				next = (i + 1) % len(clips)
+			}
+		}
+		wv.clip = strings.clone(clips[next].name, ui.ctx.allocator)
+		wv.time = 0
+	}
+}
+
 // The clip the preview plays: the one chosen, else the idle's, else the
 // fire's (a graph without idle rests on it, and the eye is framed on it).
 @(private = "file")
@@ -474,8 +529,9 @@ weapon_view_clip_name :: proc(session: ^usecases.Weapon_Session) -> string {
 	if wv.clip != "" {
 		return wv.clip
 	}
+	animations := session.arms != nil ? session.arms.animations : session.setup.weapon_animations
 	for role in ([2]weapon.Animation_Role{.Idle, .Fire}) {
-		if b, ok := session.setup.weapon_animations[role]; ok && b.clip != "" {
+		if b, ok := animations[role]; ok && b.clip != "" {
 			return b.clip
 		}
 	}
@@ -484,7 +540,6 @@ weapon_view_clip_name :: proc(session: ^usecases.Weapon_Session) -> string {
 
 // ---- the cameras ------------------------------------------------------------------------------
 
-@(private = "file")
 project3 :: proc(c: Camera3, p: [3]f32) -> (screen: [2]f32, z: f32, ok: bool) {
 	d := p - c.pos
 	z = linalg.dot(d, c.fwd)
@@ -503,6 +558,10 @@ weapon_camera :: proc(box: clay.BoundingBox) -> (c: Camera3, ok: bool) {
 	}
 	if wv.first == 0 {
 		eye, angles, fov, read := weapon_eye_values()
+		if weapon_testing() && !app.weapon.shown.weapon.preview.has_fp {
+			// The weapon alone, held up to an eye at the origin.
+			eye, angles, fov, read = {}, {}, read ? fov : weapon.EYE_DEFAULT_FOV, true
+		}
 		if !read {
 			if !session.has_eye {
 				return
@@ -736,7 +795,7 @@ weapon_parts_posed :: proc(session: ^usecases.Weapon_Session) -> []weapon.XForm 
 
 // ---- drawing ----------------------------------------------------------------------------------
 
-@(private = "file")
+@(private)
 Batch :: struct {
 	screen:    [dynamic][3]f32,
 	uv:        [dynamic][2]f32,
@@ -778,6 +837,53 @@ weapon_view_build :: proc() {
 			wv.character_of[i] = session.character.skeleton.index[b.name] or_else -1
 		}
 	}
+	wv.has_hands = p.has_hands
+	if p.has_hands {
+		view_build(&wv.hands, &p.hands)
+		bones := p.hands.skeleton.bones
+		wv.hands_of = make([]int, len(bones), allocator)
+		for b, i in bones {
+			wv.hands_of[i] = p.fp.asset.skeleton.index[b.name] or_else -1
+		}
+	}
+}
+
+// A character's model skinned to a pose: of maps its bones to world's, those
+// without one staying at rest on their parents.
+@(private = "file")
+add_rig_view :: proc(b: ^Batch, materials: ^[dynamic]raster.Material, c: Camera3, view: ^Rig_View, of: []int, world: []weapon.XForm, t: Palette) {
+	base := u16(len(materials))
+	append(materials, ..view.materials)
+	for bone, i in view.source.skeleton.bones {
+		if j := of[i]; j >= 0 && j < len(world) {
+			x := world[j]
+			view.world[i] = linalg.matrix4_from_trs_f32(x.pos, x.rot, {1, 1, 1})
+		} else {
+			r := bone.rest
+			m := linalg.matrix4_from_trs_f32(r.translation, r.rotation, r.scale)
+			view.world[i] = bone.parent >= 0 ? view.world[bone.parent] * m : m
+		}
+	}
+	view_skin(view)
+	first := i32(len(b.screen))
+	grey := [4]f32{srgb_to_linear(f32(t.mesh.r) / 255), srgb_to_linear(f32(t.mesh.g) / 255), srgb_to_linear(f32(t.mesh.b) / 255), 1}
+	for position, i in view.positions {
+		screen, z, visible := project3(c, position)
+		append(&b.screen, [3]f32{screen.x - c.frame.x, screen.y - c.frame.y, visible ? 1 / z : -1})
+		append(&b.uv, view.uvs[i])
+		tint := view.tints[i]
+		if tint.r < 0 {
+			tint = grey
+		}
+		append(&b.color, studio_two_sided(view.normals[i], c.left, c.up, c.fwd, tint))
+	}
+	for tri, k in view.triangles {
+		if b.screen[first + tri[0]].z < 0 || b.screen[first + tri[1]].z < 0 || b.screen[first + tri[2]].z < 0 {
+			continue
+		}
+		append(&b.triangles, [3]i32{tri[0] + first, tri[1] + first, tri[2] + first})
+		append(&b.material, base + view.triangle_material[k])
+	}
 }
 
 weapon_view_draw :: proc(box: clay.BoundingBox, _: Weapon_View_Draw) {
@@ -802,18 +908,34 @@ weapon_view_draw :: proc(box: clay.BoundingBox, _: Weapon_View_Draw) {
 	append(&materials, ..wv.materials)
 	plain := u16(len(wv.materials) - 1)
 	p := &s.shown.weapon.preview
-	if wv.first == 0 {
+	testing := weapon_testing()
+	if testing {
+		weapon_test_board(c, session)
+	}
+	if testing && !p.has_fp {
+		held := weapon_test_held(session)
+		mesh := &session.analysis.asset.mesh
+		positions := make([][3]f32, len(mesh.positions), context.temp_allocator)
+		for p0, v in mesh.positions {
+			positions[v] = weapon.transform_point(held, p0)
+		}
+		add_tri_mesh(&b, c, mesh, session.analysis.weapon_triangles, positions, plain, t)
+	} else if wv.first == 0 {
 		if !p.has_fp {
 			return
 		}
 		fp := &p.fp
 		skeleton := &fp.asset.skeleton
 		world := skeleton.rest_world
-		if clip := weapon.find_clip(&fp.asset, weapon_view_clip_name(session)); clip != nil {
+		name, seconds, once := weapon_view_clip_name(session), wv.time, false
+		if testing {
+			name, seconds, once = weapon_test_clip(session, &fp.asset, wv.time)
+		}
+		if clip := weapon.find_clip(&fp.asset, name); clip != nil {
 			frames := weapon.frame_count(clip^)
 			if frames > 0 && clip.bones == len(skeleton.bones) {
 				fps := clip.fps > 0 ? clip.fps : 30
-				f := int(wv.time * fps) % frames
+				f := once ? min(int(seconds * fps), frames - 1) : int(seconds * fps) % frames
 				locals := weapon.frame(clip^, f)
 				posed := make([]weapon.XForm, len(skeleton.bones), context.temp_allocator)
 				for bone, i in skeleton.bones {
@@ -847,6 +969,9 @@ weapon_view_draw :: proc(box: clay.BoundingBox, _: Weapon_View_Draw) {
 			positions[v] = total > 0 ? sum / total : p0
 		}
 		add_tri_mesh(&b, c, mesh, fp.triangles, positions, plain, t)
+		if wv.has_hands {
+			add_rig_view(&b, &materials, c, &wv.hands, wv.hands_of, world, t)
+		}
 	} else {
 		pose := &session.reference
 		if session.has_grip {
@@ -854,40 +979,7 @@ weapon_view_draw :: proc(box: clay.BoundingBox, _: Weapon_View_Draw) {
 		}
 		world := weapon.pose_world_of(pose)
 		if wv.has_character {
-			view := &wv.character
-			base := u16(len(materials))
-			append(&materials, ..view.materials)
-			bones := view.source.skeleton.bones
-			for bone, i in bones {
-				if j := wv.character_of[i]; j >= 0 && j < len(world) {
-					x := world[j]
-					view.world[i] = linalg.matrix4_from_trs_f32(x.pos, x.rot, {1, 1, 1})
-				} else {
-					r := bone.rest
-					m := linalg.matrix4_from_trs_f32(r.translation, r.rotation, r.scale)
-					view.world[i] = bone.parent >= 0 ? view.world[bone.parent] * m : m
-				}
-			}
-			view_skin(view)
-			first := i32(len(b.screen))
-			grey := [4]f32{srgb_to_linear(f32(t.mesh.r) / 255), srgb_to_linear(f32(t.mesh.g) / 255), srgb_to_linear(f32(t.mesh.b) / 255), 1}
-			for position, i in view.positions {
-				screen, z, visible := project3(c, position)
-				append(&b.screen, [3]f32{screen.x - c.frame.x, screen.y - c.frame.y, visible ? 1 / z : -1})
-				append(&b.uv, view.uvs[i])
-				tint := view.tints[i]
-				if tint.r < 0 {
-					tint = grey
-				}
-				append(&b.color, studio_two_sided(view.normals[i], c.left, c.up, c.fwd, tint))
-			}
-			for tri, k in view.triangles {
-				if b.screen[first + tri[0]].z < 0 || b.screen[first + tri[1]].z < 0 || b.screen[first + tri[2]].z < 0 {
-					continue
-				}
-				append(&b.triangles, [3]i32{tri[0] + first, tri[1] + first, tri[2] + first})
-				append(&b.material, base + view.triangle_material[k])
-			}
+			add_rig_view(&b, &materials, c, &wv.character, wv.character_of, world, t)
 		}
 		if held, has := weapon_world(session); has {
 			mesh := &session.analysis.asset.mesh
@@ -906,8 +998,12 @@ weapon_view_draw :: proc(box: clay.BoundingBox, _: Weapon_View_Draw) {
 		}
 	}
 	weapon_rasterize(c.frame, &b, materials[:])
-	studio_axes(box, {-c.left, c.up, -c.fwd})
-	studio_mesh_stats(box, len(b.triangles))
+	if testing {
+		weapon_test_sight(c)
+	} else {
+		studio_axes(box, {-c.left, c.up, -c.fwd})
+		studio_mesh_stats(box, len(b.triangles))
+	}
 	if wv.first == 1 && Weapon_Page(s.page) == .Grip {
 		if wv.grip_mode == 0 {
 			weapon_draw_grips(c, session)

@@ -71,15 +71,15 @@ weapons_are_held_clear_of_the_head_and_body :: proc(t: ^testing.T) {
 			defer virtual.arena_destroy(&arena)
 			allocator := virtual.arena_allocator(&arena)
 			context.allocator = allocator
-			session, error := usecases.weapon_open(s, {path = fmt.tprint(WEAPONS, c.file, sep = ""), character = kind, project = project, name = c.name}, allocator)
-			if !testing.expectf(t, error == "", "%s: %s", c.name, error) {
-				continue
-			}
 			third_person: []string
 			if c.third_person != "" {
 				third_person = {c.third_person}
 			}
-			bake, bake_error := usecases.weapon_bake(s, session, {project = project, engine = SBOX_INSTALL, third_person = third_person}, allocator)
+			session, error := usecases.weapon_open(s, {path = fmt.tprint(WEAPONS, c.file, sep = ""), character = kind, project = project, name = c.name, character_files_use = len(third_person) > 0 ? .Files : .Off, character_files = third_person}, allocator)
+			if !testing.expectf(t, error == "", "%s: %s", c.name, error) {
+				continue
+			}
+			bake, bake_error := usecases.weapon_bake(s, session, {project = project, engine = SBOX_INSTALL}, allocator)
 			if !testing.expectf(t, bake_error == "", "%s on the %v: %s", c.name, kind, bake_error) {
 				continue
 			}

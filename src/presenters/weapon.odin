@@ -1,6 +1,7 @@
 package presenters
 
 import "core:fmt"
+import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 
@@ -15,11 +16,14 @@ v3 :: proc(v: weapon.Vec3) -> string {
 	return fmt.tprintf("(%.1f, %.1f, %.1f)", v.x, v.y, v.z)
 }
 
-// The roles the setup plays, in the editor's order, with their clips.
-weapon_role_rows :: proc(setup: ^weapon.Weapon_Setup, allocator := context.allocator) -> [][2]string {
+// The roles the weapon plays, in the editor's order, with their clips: the
+// setup's, and those made for the first-person arms.
+weapon_role_rows :: proc(session: ^usecases.Weapon_Session, allocator := context.allocator) -> [][2]string {
 	out := make([dynamic][2]string, allocator)
+	setup := &session.setup
+	animations := session.arms != nil ? session.arms.animations : setup.weapon_animations
 	for role in weapon.ROLES_ALL {
-		binding, ok := setup.weapon_animations[role]
+		binding, ok := animations[role]
 		if !ok || binding.clip == "" {
 			continue
 		}
@@ -65,6 +69,90 @@ weapon_grip_text :: proc(session: ^usecases.Weapon_Session) -> string {
 	return text
 }
 
+// The stat sheet in one line, those set by hand marked; "" for an item.
+weapon_stats_text :: proc(setup: ^weapon.Weapon_Setup) -> string {
+	values := weapon.setup_stats(setup)
+	parts := make([dynamic]string, context.temp_allocator)
+	for info, stat in weapon.STATS {
+		if weapon.stat_applies(setup.type, stat) {
+			append(&parts, fmt.tprintf("%s=%s%s", info.key, stat_text(stat, values[stat]), stat in setup.stats_set ? "*" : ""))
+		}
+	}
+	return strings.join(parts[:], " ", context.temp_allocator)
+}
+
+// A stat's value as a person writes it: on, 30, 0.09.
+stat_text :: proc(stat: weapon.Weapon_Stat, value: f32) -> string {
+	#partial switch weapon.STATS[stat].kind {
+	case .Switch:
+		return value > 0 ? "on" : "off"
+	case .Whole:
+		return fmt.tprintf("%d", int(value))
+	}
+	text := fmt.tprintf("%.3f", value)
+	return strings.trim_right(strings.trim_right(text, "0"), ".")
+}
+
+// What a sheet comes to: attacks a minute, damage a second, and how long a
+// target with 100 health stands.
+weapon_stats_summary :: proc(setup: ^weapon.Weapon_Setup) -> (rate, kill: string) {
+	s := weapon.stats_summary(setup.type, weapon.setup_stats(setup))
+	gun := weapon.is_firearm(setup.type)
+	rate = fmt.tprintf("%.0f %s a minute, %.0f damage a second", s.per_minute, gun ? "shots" : "attacks", s.per_second)
+	kill = s.attacks == 0 ? "Does no damage." : fmt.tprintf("100 health: %s, %s s", plural(s.attacks, gun ? "shot" : "hit", gun ? "shots" : "hits"), short_number(s.seconds))
+	return
+}
+
+// The first-person arms added to a gun without any; "" when none are.
+weapon_arms_text :: proc(session: ^usecases.Weapon_Session) -> string {
+	if session.arms_error != "" {
+		return fmt.tprintf("none added: %s", session.arms_error)
+	}
+	arms := session.arms
+	if arms == nil {
+		return ""
+	}
+	g := &arms.grip
+	text := fmt.tprintf("s&box's first-person arms: right hand %d fingers touching, wrist bend %.0f°", g.right_quality.touching_fingers, g.right_bend)
+	if q, ok := g.left_quality.?; ok {
+		text = fmt.tprintf("%s; left hand %d touching, wrist bend %.0f°", text, q.touching_fingers, g.left_bend)
+	}
+	if len(arms.made) > 0 {
+		text = fmt.tprintf("%s; made %s", text, strings.join(arms.made[:], ", ", context.temp_allocator))
+	}
+	return fmt.tprintf("%s; reload: %s", text, arms.reload)
+}
+
+// The clips of a third-person file that play nothing, by reason.
+Unused_Clips :: struct {
+	reason: string,
+	names:  []string,
+}
+
+weapon_unused_clips :: proc(session: ^usecases.Weapon_Session, path: string) -> []Unused_Clips {
+	out := make([dynamic]Unused_Clips, context.temp_allocator)
+	for clip, i in session.character_clips {
+		if clip.path != path || clip.reason == "" {
+			continue
+		}
+		said := false
+		for unused in out {
+			said |= unused.reason == clip.reason
+		}
+		if said {
+			continue
+		}
+		names := make([dynamic]string, context.temp_allocator)
+		for other in session.character_clips[i:] {
+			if other.path == path && other.reason == clip.reason {
+				append(&names, other.name)
+			}
+		}
+		append(&out, Unused_Clips{clip.reason, names[:]})
+	}
+	return out[:]
+}
+
 // The analysis, setup and grip as `toolgun weapon` prints them.
 weapon_summary :: proc(session: ^usecases.Weapon_Session, allocator := context.allocator) -> string {
 	b := strings.builder_make(allocator)
@@ -97,10 +185,10 @@ weapon_summary :: proc(session: ^usecases.Weapon_Session, allocator := context.a
 	if p, ok := a.support.?; ok {
 		fmt.sbprintfln(&b, "support  %v at %s (%s)", p.style, v3(p.surface.contact), p.reason)
 	}
-	for row in weapon_role_rows(setup, context.temp_allocator) {
+	for row in weapon_role_rows(session, context.temp_allocator) {
 		fmt.sbprintfln(&b, "clip     %s: %s", row[0], row[1])
 	}
-	fmt.sbprintfln(&b, "hold     %s on %s, %s", weapon.hold_label(weapon.effective_hold_type(setup)), session.character.model, setup.use_support_hand ? "two hands" : "one hand")
+	fmt.sbprintfln(&b, "hold     %s on %s, %s", weapon.hold_label(weapon.effective_hold_type(setup)), session.character.model, setup.use_support_hand && (!session.has_grip || session.grip.left != nil) ? "two hands" : "one hand")
 	if len(session.holds) > 1 {
 		parts := make([dynamic]string, context.temp_allocator)
 		for h in session.holds {
@@ -109,6 +197,27 @@ weapon_summary :: proc(session: ^usecases.Weapon_Session, allocator := context.a
 		fmt.sbprintfln(&b, "holds    %s", strings.join(parts[:], ", ", context.temp_allocator))
 	}
 	fmt.sbprintfln(&b, "hands    %s", weapon_grip_text(session))
+	if text := weapon_arms_text(session); text != "" {
+		fmt.sbprintfln(&b, "arms     %s", text)
+	}
+	last := ""
+	for clip in session.character_clips {
+		if clip.reason == "" {
+			fmt.sbprintfln(&b, "own clip %s (%s) plays %s in third person", clip.name, filepath.base(clip.path), weapon.character_role_label(clip.role, session.setup.type))
+		}
+	}
+	for clip in session.character_clips {
+		if clip.path != last {
+			last = clip.path
+			for unused in weapon_unused_clips(session, clip.path) {
+				fmt.sbprintfln(&b, "own clip not used in %s: %s: %s", filepath.base(clip.path), strings.join(unused.names, ", ", context.temp_allocator), unused.reason)
+			}
+		}
+	}
+	if text := weapon_stats_text(&session.setup); text != "" {
+		fmt.sbprintfln(&b, "stats    %s", text)
+		fmt.sbprintfln(&b, "category %s", weapon.setup_category(&session.setup))
+	}
 	for n in a.notes {
 		fmt.sbprintfln(&b, "note     %s", n)
 	}
@@ -143,6 +252,15 @@ weapon_bake_text :: proc(r: ^usecases.Weapon_Bake_Result, allocator := context.a
 	if r.fp_model != "" {
 		fmt.sbprintfln(&b, "fp       %s, %d sequences", r.fp_model, len(r.fp_sequences))
 		fmt.sbprintfln(&b, "prefab   %s", r.fp_prefab)
+	}
+	if r.weapon_prefab != "" {
+		fmt.sbprintfln(&b, "weapon   %s", r.weapon_prefab)
+	}
+	if r.ammo != "" {
+		fmt.sbprintfln(&b, "ammo     %s", r.ammo)
+	}
+	if r.entry != "" {
+		fmt.sbprintfln(&b, "entry    %s, icon %s", r.entry, r.icon)
 	}
 	fmt.sbprintfln(&b, "setup    %s", r.setup)
 	for n in r.notes {
@@ -201,6 +319,24 @@ weapon_json :: proc(session: ^usecases.Weapon_Session, bake: ^usecases.Weapon_Ba
 		jsondoc.set(&o, "left_bend", num(session.grip.left_bend))
 		r := session.grip.weapon_in_hold.rot
 		jsondoc.set(&o, "weapon_in_hold_rot", vec4({r.x, r.y, r.z, r.w}))
+	}
+	if arms := session.arms; arms != nil {
+		ao := make(jsondoc.Object)
+		jsondoc.set(&ao, "model", string(weapon.FIRST_PERSON_ARMS_MODEL))
+		jsondoc.set(&ao, "right_touching", jsondoc.Number(fmt.tprintf("%d", arms.grip.right_quality.touching_fingers)))
+		jsondoc.set(&ao, "right_bend", num(arms.grip.right_bend))
+		if q, ok := arms.grip.left_quality.?; ok {
+			jsondoc.set(&ao, "left_touching", jsondoc.Number(fmt.tprintf("%d", q.touching_fingers)))
+			jsondoc.set(&ao, "left_bend", num(arms.grip.left_bend))
+		}
+		jsondoc.set(&ao, "eye", vec(arms.rig.eye.pos))
+		made := make(jsondoc.Array)
+		for name in arms.made {
+			append(&made, name)
+		}
+		jsondoc.set(&ao, "made", made)
+		jsondoc.set(&ao, "reload", arms.reload)
+		jsondoc.set(&o, "arms", ao)
 	}
 	if fp, ok := weapon.first_person_build(a, nil, context.temp_allocator); ok {
 		fo := make(jsondoc.Object)
@@ -335,6 +471,32 @@ weapon_json :: proc(session: ^usecases.Weapon_Session, bake: ^usecases.Weapon_Ba
 	if session.has_grip {
 		jsondoc.set(&o, "grip", weapon_grip_text(session))
 	}
+	if weapon.stats_apply(setup.type) {
+		stats := make(jsondoc.Object)
+		by_hand := make(jsondoc.Array)
+		values := weapon.setup_stats(setup)
+		for info, stat in weapon.STATS {
+			if weapon.stat_applies(setup.type, stat) {
+				jsondoc.set(&stats, info.key, jsondoc.Number(fmt.tprintf("%v", values[stat])))
+				if stat in setup.stats_set {
+					append(&by_hand, info.key)
+				}
+			}
+		}
+		jsondoc.set(&o, "stats", stats)
+		jsondoc.set(&o, "stats_by_hand", by_hand)
+		jsondoc.set(&o, "category", weapon.setup_category(setup))
+	}
+	own := make(jsondoc.Array)
+	for clip in session.character_clips {
+		c := make(jsondoc.Object)
+		jsondoc.set(&c, "file", clip.path)
+		jsondoc.set(&c, "clip", clip.name)
+		jsondoc.set(&c, "plays", clip.reason == "" ? jsondoc.Value(weapon.character_role_label(clip.role, setup.type)) : nil)
+		jsondoc.set(&c, "reason", clip.reason != "" ? jsondoc.Value(clip.reason) : nil)
+		append(&own, c)
+	}
+	jsondoc.set(&o, "third_person_clips", own)
 	timings := make(jsondoc.Object)
 	for t in session.timings {
 		jsondoc.set(&timings, t.stage, jsondoc.Number(fmt.tprintf("%.1f", t.ms)))
@@ -353,6 +515,10 @@ weapon_json :: proc(session: ^usecases.Weapon_Session, bake: ^usecases.Weapon_Ba
 		jsondoc.set(&bo, "clips_model", bake.clips_model)
 		jsondoc.set(&bo, "fp_model", bake.fp_model)
 		jsondoc.set(&bo, "fp_prefab", bake.fp_prefab)
+		jsondoc.set(&bo, "weapon_prefab", bake.weapon_prefab)
+		jsondoc.set(&bo, "ammo", bake.ammo)
+		jsondoc.set(&bo, "entry", bake.entry)
+		jsondoc.set(&bo, "icon", bake.icon)
 		files := make(jsondoc.Array)
 		for f in bake.files {
 			append(&files, f)
@@ -383,6 +549,17 @@ Weapon_Command :: struct {
 	offset_angles: Maybe(weapon.Vec3),
 	hand_right:    Maybe(weapon.Vec3),
 	hand_left:     Maybe(weapon.Vec3),
+	// First-person arms left off a gun that has none.
+	arms_off:   bool,
+	// The stats set by hand.
+	stats:      weapon.Weapon_Stats,
+	stats_set:  bit_set[weapon.Weapon_Stat],
+	// "" follows the type, as an automatic thumbnail's framing does.
+	category:   string,
+	thumbnail:  weapon.Thumbnail,
+	// The third-person files chosen by hand, or that none are used.
+	character_files_use: weapon.Character_Files,
+	character_files:     []string,
 	dry_run:    bool,
 }
 
@@ -427,6 +604,40 @@ weapon_command :: proc(c: Weapon_Command) -> string {
 	for flag, k in grip_flags {
 		if v, ok := grip_values[k].?; ok {
 			append(&args, flag, three(v))
+		}
+	}
+	if c.arms_off {
+		append(&args, "--arms", "off")
+	}
+	if c.stats_set != {} {
+		parts := make([dynamic]string, context.temp_allocator)
+		for stat in c.stats_set {
+			append(&parts, fmt.tprintf("%s=%s", weapon.STATS[stat].key, stat_text(stat, c.stats[stat])))
+		}
+		append(&args, "--stats", strings.join(parts[:], ",", context.temp_allocator))
+	}
+	if c.character_files_use == .Off {
+		append(&args, "--third-person", "off")
+	} else if c.character_files_use == .Files && len(c.character_files) > 0 {
+		append(&args, "--third-person", strings.join(c.character_files, ",", context.temp_allocator))
+	}
+	if c.category != "" {
+		append(&args, "--category", c.category)
+	}
+	if c.thumbnail.image != "" {
+		append(&args, "--thumbnail", c.thumbnail.image)
+	}
+	if c.thumbnail.views != {} {
+		for flag, kind in ([weapon.Thumbnail_Kind]string{.Menu = "--thumbnail-menu", .Icon = "--thumbnail-icon"}) {
+			parts := make([dynamic]string, context.temp_allocator)
+			for info, value in weapon.THUMBNAIL_VALUES {
+				if v := c.thumbnail.views[kind][value]; v != weapon.THUMBNAIL_DEFAULTS[kind][value] {
+					append(&parts, fmt.tprintf("%s=%s", info.key, short_number(v)))
+				}
+			}
+			if len(parts) > 0 {
+				append(&args, flag, strings.join(parts[:], ",", context.temp_allocator))
+			}
 		}
 	}
 	if c.dry_run {

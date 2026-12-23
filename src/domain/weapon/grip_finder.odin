@@ -103,6 +103,8 @@ frame_triangles :: proc(a: ^Weapon_Analysis) -> []int {
 @(private = "file")
 Run :: struct {
 	start, end: int,
+	// Where the handle leaves the gun above it.
+	top:        f32,
 }
 
 @(private = "file")
@@ -115,7 +117,7 @@ runs_below :: proc(p: Shape_Profile, level: f32, min_len: int) -> []Run {
 			start = i
 		} else if !on && start >= 0 {
 			if i - start >= min_len {
-				append(&runs, Run{start, i - 1})
+				append(&runs, Run{start, i - 1, 0})
 			}
 			start = -1
 		}
@@ -123,26 +125,60 @@ runs_below :: proc(p: Shape_Profile, level: f32, min_len: int) -> []Run {
 	return runs[:]
 }
 
+// The widest a handle's drop is, in: wider ones are a receiver with its
+// handle, or a stock.
 @(private = "file")
-find_pistol_grip :: proc(a: ^Weapon_Analysis) -> (Grip_Candidate, bool) {
-	p := frame_profile(a)
-	frame := bvh_build(&a.asset.mesh, frame_triangles(a), context.temp_allocator)
-	length := analysis_length(a)
-	bore_z := a.bore_start.z
-	from := p_bin(p, p.min_x + length * 0.2)
-	to := p_bin(p, p.min_x + length * 0.8)
-	receiver_bottom := p_percentile(p, .Bottom, length < 14 ? 0.75 : 0.6, from, to)
-	drop := max(0.9, min(2.5, (bore_z - receiver_bottom) * 0.8))
-	runs := runs_below(p, receiver_bottom - drop, 2)
-	if len(runs) == 0 {
-		return {}, false
+HANDLE_MAX_WIDTH :: f32(4)
+
+// The handles under drops wider than one, looked for lower down, where each
+// stands alone: a rifle's lower receiver hangs below its handguard, and the
+// two read as one drop.
+@(private = "file")
+handles_under :: proc(p: Shape_Profile, wide: []Run, receiver_bottom, drop: f32) -> []Run {
+	out := make([dynamic]Run, context.temp_allocator)
+	for run in wide {
+		if f32(run.end - run.start + 1) * p.bin_width <= HANDLE_MAX_WIDTH {
+			continue
+		}
+		deepest := F32_MAX
+		for i in run.start ..= run.end {
+			if p_has(p, i) {
+				deepest = min(deepest, p.bottom[i])
+			}
+		}
+		for level := receiver_bottom - drop - 0.25; level > deepest + 0.9; level -= 0.25 {
+			found := false
+			for part in runs_below(p, level, 2) {
+				if part.start >= run.start && part.end <= run.end && f32(part.end - part.start + 1) * p.bin_width <= HANDLE_MAX_WIDTH {
+					low := F32_MAX
+					for i in part.start ..= part.end {
+						if p_has(p, i) {
+							low = min(low, p.bottom[i])
+						}
+					}
+					if level - low > 1.2 {
+						append(&out, Run{part.start, part.end, level})
+						found = true
+					}
+				}
+			}
+			if found {
+				break
+			}
+		}
 	}
+	return out[:]
+}
+
+// The drop most like a handle, how much like one, and its depth.
+@(private = "file")
+best_handle :: proc(a: ^Weapon_Analysis, p: Shape_Profile, runs: []Run) -> (best_run: Run, best_score, best_depth: f32, best_reason: string) {
+	length := analysis_length(a)
 	trigger := analysis_part(a, .Trigger)
 	mag := analysis_part(a, .Magazine)
 	pistol_like := length < 14
-	best_run := Run{-1, -1}
-	best_score := -F32_MAX
-	best_reason := ""
+	best_run = {-1, -1, 0}
+	best_score = -F32_MAX
 	for run in runs {
 		x0 := p_x(p, run.start)
 		x1 := p_x(p, run.end)
@@ -154,7 +190,7 @@ find_pistol_grip :: proc(a: ^Weapon_Analysis) -> (Grip_Candidate, bool) {
 				deepest = min(deepest, p.bottom[i])
 			}
 		}
-		depth := receiver_bottom - deepest
+		depth := run.top - deepest
 		score := min(depth, 6) * 0.8
 		why := fmt.tprintf("handle below the receiver (%s in)", num1(depth))
 		score -= abs(clamp(width, 0.8, 3.2) - width) * 1.2
@@ -180,13 +216,40 @@ find_pistol_grip :: proc(a: ^Weapon_Analysis) -> (Grip_Candidate, bool) {
 		if score > best_score {
 			best_score = score
 			best_run = run
+			best_depth = depth
 			best_reason = why
 		}
 	}
-	if best_run.start < 0 {
+	return
+}
+
+@(private = "file")
+find_pistol_grip :: proc(a: ^Weapon_Analysis) -> (Grip_Candidate, bool) {
+	p := frame_profile(a)
+	frame := bvh_build(&a.asset.mesh, frame_triangles(a), context.temp_allocator)
+	length := analysis_length(a)
+	bore_z := a.bore_start.z
+	from := p_bin(p, p.min_x + length * 0.2)
+	to := p_bin(p, p.min_x + length * 0.8)
+	receiver_bottom := p_percentile(p, .Bottom, length < 14 ? 0.75 : 0.6, from, to)
+	drop := max(0.9, min(2.5, (bore_z - receiver_bottom) * 0.8))
+	runs := runs_below(p, receiver_bottom - drop, 2)
+	if len(runs) == 0 {
 		return {}, false
 	}
-	chosen := best_run
+	for &run in runs {
+		run.top = receiver_bottom
+	}
+	trigger := analysis_part(a, .Trigger)
+	pistol_like := length < 14
+	chosen, best_score, depth, best_reason := best_handle(a, p, runs)
+	// A shallow bump and no trigger to say it is the grip: the M4A1's stock
+	// was taken for it, its real one lost in the drop of its receiver.
+	if !pistol_like && trigger == nil && depth < 1.5 {
+		if run, score, deeper, why := best_handle(a, p, handles_under(p, runs, receiver_bottom, drop)); run.start >= 0 && deeper > max(depth, 1.5) {
+			chosen, best_score, best_reason = run, score, why
+		}
+	}
 	if !pistol_like && p_x(p, chosen.start) < p.min_x + length * 0.12 && p_x(p, chosen.end) - p_x(p, chosen.start) > 5 {
 		return stock_wrist(a, frame, p, trigger)
 	}
@@ -196,8 +259,8 @@ find_pistol_grip :: proc(a: ^Weapon_Analysis) -> (Grip_Candidate, bool) {
 			grip_bottom = min(grip_bottom, p.bottom[i])
 		}
 	}
-	axis := grip_axis(frame, a, p, chosen, receiver_bottom, grip_bottom)
-	contact_z := receiver_bottom - (receiver_bottom - grip_bottom) * 0.32
+	axis := grip_axis(frame, a, p, chosen, chosen.top, grip_bottom)
+	contact_z := chosen.top - (chosen.top - grip_bottom) * 0.32
 	reaching := make([dynamic]int, context.temp_allocator)
 	for i in chosen.start ..= chosen.end {
 		if p_has(p, i) && p.bottom[i] <= contact_z {
@@ -594,7 +657,7 @@ find_melee_grips :: proc(a: ^Weapon_Analysis) {
 			start = i
 		} else if !on && start >= 0 {
 			if i - start >= 3 {
-				append(&runs, Run{start, i - 1})
+				append(&runs, Run{start, i - 1, 0})
 			}
 			start = -1
 		}
@@ -625,7 +688,7 @@ find_melee_grips :: proc(a: ^Weapon_Analysis) {
 		}
 		rear := avg(p, 0, n)
 		front := avg(p, p.count - n, n)
-		handle = rear <= front ? Run{0, n - 1} : Run{p.count - n, p.count - 1}
+		handle = rear <= front ? Run{0, n - 1, 0} : Run{p.count - n, p.count - 1, 0}
 	}
 	x0 := p_x(p, handle.start)
 	x1 := p_x(p, handle.end)

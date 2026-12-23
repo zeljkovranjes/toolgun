@@ -395,6 +395,8 @@ Dialog :: enum {
 	// The Weapon Importer's weapon file and project.
 	Weapon_File,
 	Weapon_Project,
+	Weapon_Picture,
+	Weapon_Clips,
 	// Ragdoll and hitboxes: the model, and a new model to write.
 	Ragdoll_Model,
 	Ragdoll_Output,
@@ -535,9 +537,9 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		filters = face_heads[:]
 	case .Publish_Model:
 		filters = model[:]
-	case .Publish_Picture:
+	case .Publish_Picture, .Weapon_Picture:
 		filters = picture[:]
-	case .Retarget_Source, .Retarget_Target, .Retarget_Batch, .Smartport_Target:
+	case .Weapon_Clips, .Retarget_Source, .Retarget_Target, .Retarget_Batch, .Smartport_Target:
 		filters = animation[:]
 	case .Retarget_Output, .Mocap_Target, .Asset_Check_Model:
 		filters = model[:]
@@ -668,7 +670,7 @@ dialog_deliver :: proc(w: ^Ui, answer: ^Dialog_Request) {
 		actionmesh_dialog_answer(answer.purpose, path)
 	case .Arm_Sources, .Arm_Target_Model, .Arm_Target_Hands, .Arm_Output, .Arm_Project, .Arm_Weapon:
 		arm_dialog_answer(answer.purpose, answer.paths)
-	case .Weapon_File, .Weapon_Project:
+	case .Weapon_File, .Weapon_Project, .Weapon_Picture, .Weapon_Clips:
 		weapon_dialog_answer(answer.purpose, answer.paths)
 	case .Ragdoll_Model, .Ragdoll_Output:
 		ragdoll_dialog_answer(answer.purpose, path)

@@ -169,6 +169,9 @@ fingers_json :: proc(list: []Finger_Rotation) -> jsondoc.Value {
 	return o
 }
 
+@(private = "file")
+THUMBNAIL_KEYS := [Thumbnail_Kind]string{.Menu = "Menu", .Icon = "Icon"}
+
 // The setup as the library writes it.
 setup_to_json :: proc(s: ^Weapon_Setup, allocator := context.allocator) -> string {
 	context.allocator = context.temp_allocator
@@ -271,6 +274,30 @@ setup_to_json :: proc(s: ^Weapon_Setup, allocator := context.allocator) -> strin
 	put(&eye, "Angles", v3(s.eye_angles))
 	put(&eye, "FieldOfView", num(s.eye_fov))
 	put(&o, "ToolgunFirstPersonEye", eye)
+	stats := make(jsondoc.Object)
+	for stat in s.stats_set {
+		put(&stats, STATS[stat].key, num(s.stats[stat]))
+	}
+	put(&o, "ToolgunStats", stats)
+	pictures := make(jsondoc.Object)
+	put(&pictures, "Image", s.thumbnail.image)
+	for name, kind in THUMBNAIL_KEYS {
+		view := make(jsondoc.Object)
+		for info, value in THUMBNAIL_VALUES {
+			put(&view, info.key, num(s.thumbnail.views[kind][value]))
+		}
+		put(&pictures, name, view)
+	}
+	put(&o, "ToolgunThumbnail", pictures)
+	put(&o, "ToolgunCategory", s.category)
+	character := make(jsondoc.Object)
+	put(&character, "Use", fmt.tprint(s.character_files_use))
+	files := make(jsondoc.Array)
+	for file in s.character_files {
+		append(&files, file)
+	}
+	put(&character, "Files", files)
+	put(&o, "ToolgunCharacterAnimations", character)
 	put(&o, "ArmsSource", s.arms_source)
 	splits := make(jsondoc.Object)
 	for k, v in s.take_splits {
@@ -662,6 +689,29 @@ setup_from_json :: proc(text: string, allocator := context.allocator) -> (s: Wea
 		s.eye_position = r_v3(eye, "Position", {})
 		s.eye_angles = r_v3(eye, "Angles", {})
 		s.eye_fov = r_f32(eye, "FieldOfView", EYE_DEFAULT_FOV)
+	}
+	if stats, has := r_obj(o, "ToolgunStats"); has {
+		for m in stats {
+			if stat, known := stat_from_key(m.key); known {
+				stat_set(&s, stat, r_f32(stats, m.key, 0))
+			}
+		}
+	}
+	s.thumbnail = THUMBNAIL_AUTO
+	if pictures, has := r_obj(o, "ToolgunThumbnail"); has {
+		s.thumbnail.image = r_str(pictures, "Image")
+		for name, kind in THUMBNAIL_KEYS {
+			if view, found := r_obj(pictures, name); found {
+				for info, value in THUMBNAIL_VALUES {
+					s.thumbnail.views[kind][value] = thumbnail_clean(value, r_f32(view, info.key, THUMBNAIL_DEFAULTS[kind][value]))
+				}
+			}
+		}
+	}
+	s.category = r_str(o, "ToolgunCategory")
+	if character, has := r_obj(o, "ToolgunCharacterAnimations"); has {
+		s.character_files_use = r_enum(character, "Use", Character_Files, .Auto)
+		s.character_files = r_strs(character, "Files")
 	}
 	s.arms_source = r_str(o, "ArmsSource")
 	if splits, has := r_obj(o, "TakeSplits"); has {
