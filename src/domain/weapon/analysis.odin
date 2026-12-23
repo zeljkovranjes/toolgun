@@ -660,6 +660,19 @@ guess_orientation :: proc(mesh: Tri_Mesh, tris: []int, bounds: Bounds, hints: []
 	up_axis := snap(normalize(axes[1] - forward * dot(axes[1], forward)))
 	up_axis = normalize(up_axis - forward * dot(up_axis, forward))
 	along :: #force_inline proc(p, f: Vec3) -> f32 {return dot(p, f)}
+	extent :: proc(points: []Vec3, axis: Vec3) -> f32 {
+		lo, hi := F32_MAX, -F32_MAX
+		for p in points {
+			lo, hi = min(lo, dot(p, axis)), max(hi, dot(p, axis))
+		}
+		return hi - lo
+	}
+	// A weapon is taller than it is wide. Where its points lie thickest says
+	// otherwise when a dense part sits to its side: a revolver with its
+	// cylinder swung out was read lying down.
+	if across := cross(up_axis, forward); extent(points[:], across) > extent(points[:], up_axis) * 1.5 {
+		up_axis = across
+	}
 	lo, hi := F32_MAX, -F32_MAX
 	up_lo, up_hi := F32_MAX, -F32_MAX
 	for p in points {

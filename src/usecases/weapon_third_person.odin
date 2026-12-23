@@ -143,13 +143,9 @@ weapon_stock_unpack :: proc(s: Services, assets: string, archive: []byte, alloca
 // did through the Humanoid Retargeter. clear moves the weapon in the swings
 // out of the head (weapon_swing_support); the bake's first pass, whose
 // frames the grip is solved in, leaves it.
-weapon_third_person_retarget :: proc(s: Services, session: ^Weapon_Session, project, folder, engine: string, files: []string, dry_run := false, clear := true) -> (model: string, notes: []string, error: string) {
+weapon_third_person_retarget :: proc(s: Services, session: ^Weapon_Session, project, folder, engine: string, dry_run := false, clear := true) -> (model: string, notes: []string, error: string) {
 	if engine == "" {
 		return "", nil, "Third-person clips need the s&box install (the character's model to retarget onto); none was found."
-	}
-	paths, expand_error := retarget_expand_sources(s, files)
-	if expand_error != "" {
-		return "", nil, expand_error
 	}
 	roots := make([dynamic]string, context.temp_allocator)
 	addon_roots(s, engine, &roots)
@@ -165,22 +161,37 @@ weapon_third_person_retarget :: proc(s: Services, session: ^Weapon_Session, proj
 	if !dry_run {
 		// A rebake writes them again: the model and its folder of clips.
 		_ = s.files.remove_all(out)
-		_ = s.files.remove_all(strings.trim_suffix(out, ".vmdl"))
+		_ = s.files.remove_all(strings.concatenate({strings.trim_suffix(out, ".vmdl"), "_animations"}, context.temp_allocator))
 		if !s.files.make_directory(filepath.dir(out)) {
 			return "", nil, fmt.aprintf("Could not write %s.", out)
 		}
 	}
-	sources := make([]Batch_Source, len(paths), context.temp_allocator)
+	sources := make([dynamic]Batch_Source, context.temp_allocator)
+	played := make([dynamic]Weapon_Character_Clip, context.temp_allocator)
+	names := make(map[string]bool, 16, context.temp_allocator)
 	support, swings_held := weapon_swing_support(session, clear)
-	for p, i in paths {
-		sources[i] = {path = p}
+	for clip in session.character_clips {
+		if clip.reason != "" {
+			continue
+		}
+		stem := weapon.engine_sequence(clip.name)
+		as := stem
+		for n := 2; names[as]; n += 1 {
+			as = fmt.aprintf("%s_%d", stem, n)
+		}
+		names[as] = true
+		clips := make([]Append_Clip, 1, context.temp_allocator)
+		clips[0] = {clip = clip.take, as_name = as}
+		source := Batch_Source{path = clip.path, clips = clips}
 		// A two-handed melee weapon's swings keep the support hand on the
 		// handle where the arm reaches it.
-		if swings_held && weapon_role_is_attack(weapon.classify_animation(filepath.stem(p), nil, context.temp_allocator).role) {
-			sources[i].support = support
+		if swings_held && weapon_role_is_attack(clip.role) {
+			source.support = support
 		}
+		append(&sources, source)
+		append(&played, clip)
 	}
-	batch, batch_error := retarget_convert_batch(s, {sources = sources, convert = {target = target, to = out, options = domain.DEFAULT_RETARGET_OPTIONS, dry_run = dry_run}}, engine)
+	batch, batch_error := retarget_convert_batch(s, {sources = sources[:], convert = {target = target, to = out, options = domain.DEFAULT_RETARGET_OPTIONS, dry_run = dry_run}}, engine)
 	if batch_error != "" {
 		return "", nil, batch_error
 	}
@@ -189,23 +200,18 @@ weapon_third_person_retarget :: proc(s: Services, session: ^Weapon_Session, proj
 	// Clips taken over for a role this time; a role's first clip plays,
 	// the rest are its variants.
 	taken := make(map[weapon.Animation_Role]bool, 8, context.temp_allocator)
-	for item in batch.items {
+	for item, k in batch.items {
 		if item.error != "" {
 			append(&out_notes, fmt.aprintf("%s: %s", filepath.base(item.source), item.error))
 			continue
 		}
 		for clip in item.result.converted {
-			if note, ok := support_note(clip, filepath.stem(item.source), support); ok {
+			if note, ok := support_note(clip, played[k].name, support); ok {
 				append(&out_notes, note)
 			}
 		}
 		for clip in item.result.written.clips {
-			guess := weapon.classify_animation(clip.name, nil, context.temp_allocator)
-			role := guess.role
-			if role == .Unknown {
-				append(&out_notes, fmt.aprintf("%s: no action in its name; set it by hand.", clip.name))
-				continue
-			}
+			role := played[k].role
 			if taken[role] {
 				tp := &setup.third_person[role]
 				append(&tp.variants, strings.clone(clip.name))
@@ -423,6 +429,10 @@ weapon_character_body :: proc(b: ^Bake, engine: string, dry_run: bool) -> (body:
 		// clip there: forced on, it folded the arm into the back).
 		support, swings_held := weapon_swing_support(session)
 		held := make([dynamic]string, context.temp_allocator)
+		if swings_held && support.enabled && overlay.idle != "" {
+			// The hold too: the Citizen's left hand hung up to 4 in short.
+			append(&held, overlay.idle)
+		}
 		for action in overlay.actions {
 			if swings_held && action.parameter == "b_attack" {
 				append(&held, ..action.sequences)
@@ -714,6 +724,10 @@ weapon_clip_frames :: proc(b: ^Bake, engine: string, baked: bool) -> (frames: []
 		// them; their notes come with the body model.
 		support, swings_held := weapon_swing_support(session, clear = false)
 		held := make([dynamic]string, context.temp_allocator)
+		if swings_held && support.enabled && overlay.idle != "" {
+			// The hold too: the Citizen's left hand hung up to 4 in short.
+			append(&held, overlay.idle)
+		}
 		for action in overlay.actions {
 			if swings_held && action.parameter == "b_attack" {
 				append(&held, ..action.sequences)

@@ -154,6 +154,13 @@ jobs:
           odin test tests -out:build/actionmesh-tests -vet -strict-style "${flags[@]}" \
             -define:ODIN_TEST_NAMES=tests.actionmesh_split_preserves_deformation,tests.actionmesh_preflight_protects_existing_files,tests.deformation_anchors_are_not_character_limbs,tests.rig_fbx_reads_back_bones_weights_and_mesh,tests.creature_profiles_classify_all_eight_kinds_and_preserve_slots,tests.creature_joint_edits_survive_rebinding_and_rescaled_templates,tests.a_quadruped_walk_pins_four_feet,tests.actionmesh_fit_preserves_articulated_motion,tests.actionmesh_calibrates_weights_across_poses,tests.actionmesh_combined_fbx_moves_bound_vertex,tests.actionmesh_combined_fbx_rejects_mismatched_bind,tests.actionmesh_surface_morph_order_and_bind,tests.actionmesh_surface_rejects_blended_or_missing_targets,tests.actionmesh_surface_skin_palette_and_asset_space,tests.actionmesh_morph_to_named_quadruped,tests.actionmesh_touching_branches_separate_in_motion
 
+      - name: Check weapon stats, the test range, sounds and character clips
+        run: |
+          flags=()
+          if [ "$RUNNER_OS" = Windows ]; then flags+=(-linker:msvc); fi
+          odin test tests -out:build/weapon-tests -vet -strict-style "${flags[@]}" \
+            -define:ODIN_TEST_NAMES=tests.stats_set_by_hand_survive_the_setup_and_a_new_type,tests.stats_on_the_command_line_are_checked,tests.the_test_range_fires_as_the_stats_say,tests.the_test_range_reloads_as_the_stats_say,tests.the_test_range_swings_within_reach,tests.weapon_sounds_go_to_their_action,tests.weapon_sounds_are_found_beside_the_weapon,tests.a_bare_gun_gets_hands_and_basic_animations,tests.a_bake_carries_the_stats,tests.character_clips_go_to_the_weapon_they_are_for,tests.third_person_files_picture_and_category_stay_in_the_setup,tests.a_baked_gun_is_pictured_and_held_straight
+
       # Exercise HTTPS and repair on each OS without making every release
       # depend on Hugging Face availability or downloading 20 GB per runner.
       - name: Verify ActionMeshV2 downloads with a pinned upstream file

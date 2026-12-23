@@ -51,8 +51,17 @@ character_kind_from :: proc(name: string) -> (Character_Kind, bool) {
 
 // The character's skeleton and hold poses from the embedded dump.
 character_load :: proc(kind: Character_Kind, allocator := context.allocator) -> (c: Character_Data, error: string) {
+	c, error = character_parse(POSE_DATA[kind], allocator)
+	c.kind = kind
+	c.model = CHARACTER_MODELS[kind]
+	return
+}
+
+// A pose dump: a skeleton and its named poses.
+@(private)
+character_parse :: proc(text: string, allocator := context.allocator) -> (c: Character_Data, error: string) {
 	context.allocator = allocator
-	value, parse_error, ok := jsondoc.parse(POSE_DATA[kind], context.temp_allocator)
+	value, parse_error, ok := jsondoc.parse(text, context.temp_allocator)
 	if !ok {
 		return {}, parse_error
 	}
@@ -69,8 +78,6 @@ character_load :: proc(kind: Character_Kind, allocator := context.allocator) -> 
 		}
 		return {{n[0], n[1], n[2]}, q_normalize(quat(n[3], n[4], n[5], n[6]))}
 	}
-	c.kind = kind
-	c.model = CHARACTER_MODELS[kind]
 	bones_value, _ := jsondoc.get(root, "bones")
 	bones, _ := bones_value.(jsondoc.Array)
 	defs := make([]Bone_Def, len(bones), context.temp_allocator)

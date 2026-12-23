@@ -51,6 +51,10 @@ Weapon_Setup :: struct {
 	third_person:              map[Animation_Role]Character_Animation,
 	stock_style:               Stock_Style,
 	stock_style_manual:        bool,
+	// toolgun's extension: the weapon's own third-person clips, those found
+	// beside it, a list of the user's, or none (the stock ones).
+	character_files_use:       Character_Files,
+	character_files:           [dynamic]string,
 	dual:                      bool,
 	dual_manual:               bool,
 	action_seconds:            map[Animation_Role]f32,
@@ -64,6 +68,15 @@ Weapon_Setup :: struct {
 	eye_position:              Vec3,
 	eye_angles:                Vec3,
 	eye_fov:                   f32,
+	// toolgun's extension: the stats set by hand (setup_stats has the rest).
+	stats:                     Weapon_Stats,
+	stats_set:                 bit_set[Weapon_Stat],
+	// Its pictures in a game, and where the spawn menu lists it ("" follows
+	// the type).
+	thumbnail:                 Thumbnail,
+	category:                  string,
+	// The stock sequences in the project as it was read; not saved.
+	stock_installed:           []string,
 	arms_source:               string,
 	take_splits:               map[string][dynamic]int,
 	max_texture_size:          int,
@@ -114,6 +127,7 @@ setup_default :: proc(allocator := context.allocator) -> Weapon_Setup {
 		third_person = make(map[Animation_Role]Character_Animation),
 		action_seconds = make(map[Animation_Role]f32),
 		export_first_person = true,
+		thumbnail = THUMBNAIL_AUTO,
 		take_splits = make(map[string][dynamic]int),
 		max_texture_size = 2048,
 		generated_hashes = make(map[string]string),
@@ -547,7 +561,7 @@ auto_setup :: proc(a: ^Weapon_Analysis, previous: Maybe(Weapon_Setup), stock: []
 	if !s.dual_manual {
 		s.dual = analysis_dual(a)
 	}
-	s.use_support_hand = s.support != nil && (type_two_handed(s.type) || s.type == .Melee) && !s.dual
+	s.use_support_hand = s.support != nil && (type_two_handed(s.type) || s.type == .Melee && !one_hand_named(stock_name_of(&a.asset))) && !s.dual
 	for role in ROLES_ALL {
 		if existing, has := s.weapon_animations[role]; has && existing.manual {
 			continue
@@ -572,6 +586,7 @@ auto_setup :: proc(a: ^Weapon_Analysis, previous: Maybe(Weapon_Setup), stock: []
 	}
 	if len(stock) > 0 {
 		stock_apply(&s, s.stock_style, stock)
+		s.stock_installed = slice.clone(stock)
 	}
 	default_contacts(&s, a)
 	detect_events(&s, a)
@@ -1190,7 +1205,8 @@ stock_style_name :: proc(s: Stock_Style) -> string {
 }
 
 @(private = "file") POLEARM_NAMES := []string{"spear", "halberd", "pike", "staff", "glaive", "lance", "naginata", "polearm", "trident", "scythe", "quarterstaff", "bo"}
-@(private = "file") TWO_HAND_NAMES := []string{"greatsword", "claymore", "zweihander", "sledge", "sledgehammer", "warhammer", "maul", "bat", "katana", "greataxe", "fireaxe", "twohanded", "2h"}
+// Swung in one hand, however long the handle is.
+@(private = "file") ONE_HAND_NAMES := []string{"crowbar", "machete", "knife", "dagger", "hatchet", "tomahawk", "cleaver", "wrench", "baton", "nightstick", "truncheon", "sickle", "rapier", "sabre", "saber", "cutlass", "wakizashi", "tanto", "onehanded", "1h"}
 @(private = "file") THROW_NAMES := []string{"grenade", "molotov", "flashbang", "frag", "throwable", "smoke", "stun", "cocktail", "dynamite"}
 @(private = "file") INJECT_NAMES := []string{"syringe", "injector", "adrenaline", "stim", "stimpack", "needle", "epipen", "morphine", "shot"}
 @(private = "file") DRINK_NAMES := []string{"bottle", "flask", "potion", "drink", "soda", "beer", "water", "canteen", "bleach", "juice", "vodka", "whiskey", "wine", "cola", "can", "mug", "cup"}
@@ -1220,8 +1236,9 @@ stock_suggest :: proc(t: Weapon_Type, name: string, length_in: f32, two_handed, 
 	case .Melee:
 		if dual {return .MeleeDual}
 		if named(tokens, joined, POLEARM_NAMES) || length_in > 56 {return .Polearm}
-		if named(tokens, joined, TWO_HAND_NAMES) || two_handed || length_in > 34 {return .Melee2H}
-		return .Melee1H
+		// The clips of as many hands as hold it: a bat too short for two
+		// played two-handed swings, its left hand closed on nothing.
+		return two_handed ? .Melee2H : .Melee1H
 	case .Item:
 		if named(tokens, joined, THROW_NAMES) {return .Throwable}
 		if named(tokens, joined, INJECT_NAMES) {return .Inject}
@@ -1248,6 +1265,16 @@ stock_name_of :: proc(asset: ^Weapon_Asset) -> string {
 		dir = filepath.dir(dir)
 	}
 	return strings.join(parts[:], " ", context.temp_allocator)
+}
+
+@(private = "file")
+one_hand_named :: proc(name: string) -> bool {
+	tokens := split_tokens(name)
+	joined := joined_tokens(tokens)
+	if has_token(tokens, "twohanded", "2h") {
+		return false
+	}
+	return has_token(tokens, ..ONE_HAND_NAMES) || slice.contains(ONE_HAND_NAMES, joined)
 }
 
 Stock_Entry :: struct {
@@ -1293,6 +1320,26 @@ stock_sequences :: proc(style: Stock_Style) -> []Stock_Entry {
 	case .Shoulder: return shoulder
 	}
 	return nil
+}
+
+Character_Files :: enum u8 {
+	Auto,
+	Files,
+	Off,
+}
+
+// The model a bake keeps retargeted clips in ends with this.
+CHARACTER_CLIPS_SUFFIX :: "_clips.vmdl"
+
+// Takes the clips of models ending with suffix off the third-person actions,
+// the stock ones back in their place where they are installed.
+stock_restore :: proc(s: ^Weapon_Setup, suffix: string) {
+	for role, tp in s.third_person {
+		if tp.source == .Sequence && strings.has_suffix(tp.model, suffix) {
+			s.third_person[role] = {source = .Graph, variants = make([dynamic]string)}
+		}
+	}
+	stock_apply(s, s.stock_style, s.stock_installed)
 }
 
 // Writes a style's stock sequences into the third-person actions, only where

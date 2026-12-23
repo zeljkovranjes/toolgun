@@ -13,20 +13,29 @@ import "../usecases"
 // [--hold N] [--name NAME] [--setup FILE.weapon.json] [--folder DIR]
 // [--eye X,Y,Z] [--eye-angles P,Y,R] [--fov DEG] [--eye-auto]
 // [--offset X,Y,Z] [--offset-angles P,Y,R] [--hand-r X,Y,Z] [--hand-l X,Y,Z] [--grip-auto]
+// [--arms on|off] [--stats NAME=N,...] [--stats-auto] [--category NAME]
+// [--thumbnail FILE|auto] [--thumbnail-menu NAME=N,...] [--thumbnail-icon NAME=N,...]
 // [--scale N | --length IN | --scale-auto] [--fit real|character]
-// [--stock-download] [--stock-style STYLE] [--third-person FILES] [--engine DIR]
+// [--stock-download] [--stock-style STYLE] [--third-person FILES|auto|off] [--engine DIR]
 // [--dry-run] [--json] [--timing]: the Weapon Importer. Reads a weapon (FBX,
 // glTF or an s&box VMDL), finds its type, parts, grips and clips, fits the
 // character's hands and, with --project, bakes it into the project's
-// Assets/weapons/<name>/. --scale sets the weapon's scale, --length the
+// Assets/weapons/<name>/. A gun without arms gets s&box's own in first person
+// (--arms off leaves it alone). --stats sets what the weapon does in game
+// (damage=20,delay=0.1), the rest following its type; --stats-auto goes back
+// to the type's. --category is where the spawn menu lists it (Weapon/Melee);
+// --thumbnail takes a picture for it instead of drawing the weapon, framed
+// for the spawn menu and the inventory by the other two (turn=60,zoom=1.2).
+// --scale sets the weapon's scale, --length the
 // length it gets in inches, --scale-auto goes back to the automatic size;
 // --fit character sizes it to the character's hands instead of its real
 // length. --stock-download installs the stock third-person
-// animations into the project first; --third-person retargets clips of any
-// humanoid rig (files, a folder or a glob, comma separated) onto the
-// character as the weapon's third-person actions.
+// animations into the project first; clips of any humanoid
+// rig that come with the weapon are retargeted onto the character as its
+// third-person actions: --third-person names others (files, a folder or a
+// glob, comma separated), off keeps to the stock ones, auto looks again.
 weapon_command :: proc(s: usecases.Services, args: []string) -> int {
-	parsed, error, ok := parse_arguments(args, {"project", "character", "type", "hold", "name", "setup", "folder", "eye", "eye-angles", "fov", "offset", "offset-angles", "hand-r", "hand-l", "scale", "length", "fit", "stock-style", "third-person", "engine"}, 1, {"dry-run", "json", "timing", "eye-auto", "grip-auto", "scale-auto", "stock-download"})
+	parsed, error, ok := parse_arguments(args, {"project", "character", "type", "hold", "name", "setup", "folder", "eye", "eye-angles", "fov", "offset", "offset-angles", "hand-r", "hand-l", "arms", "stats", "category", "thumbnail", "thumbnail-menu", "thumbnail-icon", "scale", "length", "fit", "stock-style", "third-person", "engine"}, 1, {"dry-run", "json", "timing", "eye-auto", "grip-auto", "stats-auto", "scale-auto", "stock-download"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -86,6 +95,55 @@ weapon_command :: proc(s: usecases.Services, args: []string) -> int {
 		}
 	}
 	_, request.grip_reset = parsed.flags["grip-auto"]
+	if v, has := parsed.flags["arms"]; has {
+		switch strings.to_lower(v, context.temp_allocator) {
+		case "on":
+			request.arms = true
+		case "off":
+			request.arms = false
+		case:
+			return usage_error(fmt.tprintf("--arms is on or off, not '%s'", v))
+		}
+	}
+	if v, has := parsed.flags["category"]; has {
+		request.category = v
+	}
+	if v, has := parsed.flags["thumbnail"]; has {
+		request.thumbnail_image = v == "auto" ? "" : v
+		if v != "auto" {
+			if _, problem := usecases.weapon_thumbnail_image(s, v, context.temp_allocator); problem != "" {
+				return usage_error(fmt.tprintf("--thumbnail: %s", problem))
+			}
+		}
+	}
+	for flag, kind in ([weapon.Thumbnail_Kind]string{.Menu = "thumbnail-menu", .Icon = "thumbnail-icon"}) {
+		if v, has := parsed.flags[flag]; has {
+			view: weapon.Thumbnail_View
+			if problem := weapon.thumbnail_parse(v, &view); problem != "" {
+				return usage_error(fmt.tprintf("--%s: %s", flag, problem))
+			}
+			request.thumbnail_views[kind] = v
+		}
+	}
+	if v, has := parsed.flags["third-person"]; has {
+		switch v {
+		case "auto":
+			request.character_files_use = .Auto
+		case "off":
+			request.character_files_use = .Off
+		case:
+			request.character_files_use = .Files
+			request.character_files = strings.split(v, ",", context.temp_allocator)
+		}
+	}
+	_, request.stats_reset = parsed.flags["stats-auto"]
+	if v, has := parsed.flags["stats"]; has {
+		problem: string
+		request.stats, request.stats_set, problem = weapon.stats_parse(v)
+		if problem != "" {
+			return usage_error(fmt.tprintf("--stats: %s", problem))
+		}
+	}
 	// The weapon's size by hand: a scale or a length; saved in the setup.
 	_, request.scale_auto = parsed.flags["scale-auto"]
 	sizes := request.scale_auto ? 1 : 0
@@ -175,11 +233,7 @@ weapon_command :: proc(s: usecases.Services, args: []string) -> int {
 	baked := false
 	if has_project {
 		_, dry := parsed.flags["dry-run"]
-		clips: []string
-		if tp, has := parsed.flags["third-person"]; has {
-			clips = strings.split(tp, ",", context.temp_allocator)
-		}
-		result, bake_error := usecases.weapon_bake(s, session, {project = project, folder = parsed.flags["folder"] or_else "", dry_run = dry, engine = engine_for(s, parsed), third_person = clips})
+		result, bake_error := usecases.weapon_bake(s, session, {project = project, folder = parsed.flags["folder"] or_else "", dry_run = dry, engine = engine_for(s, parsed)})
 		if bake_error != "" {
 			return failure(bake_error)
 		}

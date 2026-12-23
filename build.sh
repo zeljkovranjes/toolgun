@@ -48,22 +48,29 @@ fi
 # into build/odin: an Odin root that links to the installed one except for
 # vendor/stb. The GUI builds with ODIN_ROOT there; the Odin install is left as
 # it is. It is made again when Odin moves or changes. Odin's Windows releases
-# ship stb's .lib files, so there the install is used as it is.
+# ship stb's .lib files, so there the install is used as it is. miniaudio,
+# which reads a weapon's sound files, is built the same way, without the
+# sound devices SDL has.
 gui_root() {
 	case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) return ;; esac
 	root=$(cd "$(odin root)" && pwd -P)
 	shadow=$PWD/build/odin
 	lib=$shadow/vendor/stb/lib
 	[ "$(uname -s)" = Darwin ] && lib=$lib/darwin
+	audio=$shadow/vendor/miniaudio/lib
+	[ "$(uname -s)" = Darwin ] && audio=$audio/darwin
 	stamp="$root $(odin version)"
-	if [ "$(cat "$shadow/.from" 2>/dev/null)" != "$stamp" ] || [ ! -e "$lib/stb_truetype.a" ] || [ ! -e "$lib/stb_rect_pack.a" ]; then
+	if [ "$(cat "$shadow/.from" 2>/dev/null)" != "$stamp" ] || [ ! -e "$lib/stb_truetype.a" ] || [ ! -e "$lib/stb_rect_pack.a" ] || [ ! -e "$audio/miniaudio.a" ]; then
 		rm -rf "$shadow"
-		mkdir -p "$shadow/vendor/stb" "$lib"
+		mkdir -p "$shadow/vendor/stb" "$lib" "$shadow/vendor/miniaudio" "$audio"
 		for entry in "$root"/*; do
 			[ "${entry##*/}" = vendor ] || ln -s "$entry" "$shadow/"
 		done
 		for entry in "$root"/vendor/*; do
-			[ "${entry##*/}" = stb ] || ln -s "$entry" "$shadow/vendor/"
+			case "${entry##*/}" in stb | miniaudio) ;; *) ln -s "$entry" "$shadow/vendor/" ;; esac
+		done
+		for entry in "$root"/vendor/miniaudio/*; do
+			[ "${entry##*/}" = lib ] || cp -R "$entry" "$shadow/vendor/miniaudio/"
 		done
 		for entry in "$root"/vendor/stb/*; do
 			[ "${entry##*/}" = lib ] || cp -R "$entry" "$shadow/vendor/stb/"
@@ -73,6 +80,9 @@ gui_root() {
 			${AR:-ar} rcs "$lib/$name.a" "$shadow/$name.o"
 			rm "$shadow/$name.o"
 		done
+		${CC:-cc} -c -O2 -fPIC -DMA_NO_DEVICE_IO "$shadow/vendor/miniaudio/src/miniaudio.c" -o "$shadow/miniaudio.o"
+		${AR:-ar} rcs "$audio/miniaudio.a" "$shadow/miniaudio.o"
+		rm "$shadow/miniaudio.o"
 		echo "$stamp" >"$shadow/.from"
 	fi
 	export ODIN_ROOT="$shadow"

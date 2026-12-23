@@ -119,6 +119,12 @@ retarget_expand_sources :: proc(s: Services, patterns: []string, allocator := co
 	return out[:], ""
 }
 
+@(private)
+batch_extension :: proc(extension: string) -> bool {
+	extensions := BATCH_EXTENSIONS
+	return slice.contains(extensions[:], extension)
+}
+
 @(private = "file")
 collect_animations :: proc(s: Services, folder: string, found: ^[dynamic]string) {
 	entries, ok := s.files.list_directory(folder, context.temp_allocator)
@@ -133,11 +139,8 @@ collect_animations :: proc(s: Services, folder: string, found: ^[dynamic]string)
 				collect_animations(s, path, found)
 			}
 		case .File:
-			extension := strings.to_lower(filepath.ext(e.name), context.temp_allocator)
-			for known in BATCH_EXTENSIONS {
-				if extension == known {
-					append(found, path)
-				}
+			if batch_extension(strings.to_lower(filepath.ext(e.name), context.temp_allocator)) {
+				append(found, path)
 			}
 		case .Missing, .Other:
 		}

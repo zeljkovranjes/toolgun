@@ -2,11 +2,14 @@ package main
 
 import "core:fmt"
 import "core:math"
+import "core:path/filepath"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 
 import sdl "vendor:sdl3"
 
+import "../adapters"
 import weapon "../domain/weapon"
 import "../presenters"
 import "../usecases"
@@ -26,6 +29,8 @@ Weapon_Job :: struct {
 	preview: usecases.Weapon_Preview,
 	bake:    usecases.Weapon_Bake_Request,
 	baked:   usecases.Weapon_Bake_Result,
+	// The weapon's own sounds, read for the test.
+	sounds:  Weapon_Audio,
 	// The stock animations a download installed.
 	stock:   []string,
 }
@@ -33,6 +38,8 @@ Weapon_Job :: struct {
 Weapon_Page :: enum {
 	Weapon,
 	Grip,
+	Stats,
+	Icon,
 	Animations,
 	Materials,
 	Export,
@@ -41,6 +48,8 @@ Weapon_Page :: enum {
 WEAPON_PAGES := [Weapon_Page]string {
 	.Weapon     = "Weapon",
 	.Grip       = "Grip",
+	.Stats      = "Stats",
+	.Icon       = "Icon",
 	.Animations = "Animations",
 	.Materials  = "Materials",
 	.Export     = "Export",
@@ -65,6 +74,7 @@ Weapon_Key :: struct {
 	type:      int,
 	hold:      int,
 	setup:     int,
+	files:     int,
 }
 
 Weapon_State :: struct {
@@ -107,6 +117,21 @@ Weapon_State :: struct {
 	// The Size row's length field (inches), and the read it was filled from.
 	length:     Field,
 	size_for:   ^Job,
+	// The stat sheet's fields, and the read they were filled from; once
+	// one is edited, the stats set by hand go with every later read.
+	stat_fields: [weapon.Weapon_Stat]Field,
+	stats_for:   ^Job,
+	stats_edited: bool,
+	stats:       weapon.Weapon_Stats,
+	stats_set:   bit_set[weapon.Weapon_Stat],
+	// The same for the weapon's pictures and category.
+	listing_edited: bool,
+	thumbnail:   weapon.Thumbnail,
+	category:    string,
+	// The same for its third-person files, each change a read of its own.
+	character_edits: int,
+	character_files_use: weapon.Character_Files,
+	character_files: [dynamic]string,
 	last_tick:  u64,
 }
 
@@ -160,6 +185,10 @@ weapon_choose_file :: proc(path: string) {
 	s.setup_text, s.setup_edits = "", 0
 	s.eye_manual, s.fov_manual = false, false
 	s.eye_for = nil
+	s.stats_edited, s.stats_set = false, {}
+	s.listing_edited, s.thumbnail, s.category = false, {}, ""
+	s.character_edits, s.character_files_use = 0, .Auto
+	clear(&s.character_files)
 	field_set(&s.name, "")
 	field_set(&s.clip_filter, "")
 	s.clip_selected = 0
@@ -175,6 +204,10 @@ weapon_dialog_answer :: proc(purpose: Dialog, paths: []string) {
 	#partial switch purpose {
 	case .Weapon_File:
 		weapon_choose_file(paths[0])
+	case .Weapon_Clips:
+		weapon_character_files_add(paths)
+	case .Weapon_Picture:
+		weapon_picture_choose(paths[0])
 	case .Weapon_Project:
 		field_set(&s.project, paths[0])
 		gui_set(WEAPON_PROJECT_SETTING, paths[0])
@@ -201,6 +234,7 @@ weapon_job_run :: proc(job: ^Job, s: usecases.Services) {
 		w.session, job.error = usecases.weapon_open(s, w.request)
 		if job.error == "" {
 			w.preview = usecases.weapon_preview_load(s, w.session, engine.path)
+			w.sounds = weapon_audio_load(s, w.request.path, w.session.setup.type)
 		}
 		job.ok = job.error == ""
 	case .Weapon_Bake:
@@ -219,7 +253,7 @@ weapon_job_run :: proc(job: ^Job, s: usecases.Services) {
 @(private = "file")
 weapon_key :: proc() -> Weapon_Key {
 	s := &app.weapon
-	return {s.path, s.character, s.type, s.hold, s.setup_edits}
+	return {s.path, s.character, s.type, s.hold, s.setup_edits, s.character_edits}
 }
 
 // The read the window would make: the file, the character, the type and
@@ -238,6 +272,17 @@ weapon_request :: proc(job: ^Job, for_bake: bool) -> usecases.Weapon_Open_Reques
 	}
 	if s.hold > 0 {
 		r.hold_type = s.hold
+	}
+	if s.stats_edited {
+		r.stats_reset, r.stats, r.stats_set = true, s.stats, s.stats_set
+	}
+	if s.character_edits > 0 {
+		r.character_files_use = s.character_files_use
+		r.character_files = job_strings(job, s.character_files[:])
+	}
+	if s.listing_edited {
+		r.thumbnail = weapon.Thumbnail{job_text(job, s.thumbnail.image), s.thumbnail.views}
+		r.category = job_text(job, s.category)
 	}
 	if s.setup_text == "" || for_bake {
 		r.project = job_text(job, weapon_project())
@@ -264,6 +309,15 @@ weapon_poll :: proc() {
 		job_drop(&s.shown)
 		s.shown, s.opening = s.opening, nil
 		s.shown_key = s.opening_key
+		// Stats edited while it was read.
+		if session := weapon_session(); session != nil {
+			if s.stats_edited {
+				session.setup.stats, session.setup.stats_set = s.stats, s.stats_set
+			}
+			if s.listing_edited {
+				session.setup.thumbnail, session.setup.category = s.thumbnail, s.category
+			}
+		}
 	}
 	if s.path != "" && s.opening == nil && (s.shown == nil || weapon_key() != s.shown_key) {
 		job := job_new(.Weapon_Open)
@@ -479,6 +533,10 @@ weapon_command :: proc() -> string {
 	}
 	if session := weapon_session(); session != nil {
 		setup := &session.setup
+		c.arms_off = !setup.export_first_person && weapon.first_person_arms_missing(session.analysis, setup)
+		c.stats, c.stats_set = setup.stats, setup.stats_set
+		c.thumbnail, c.category = setup.thumbnail, setup.category
+		c.character_files_use, c.character_files = setup.character_files_use, setup.character_files[:]
 		if setup.ik.weapon_offset.pos != {} {
 			c.offset = setup.ik.weapon_offset.pos
 		}
@@ -513,7 +571,18 @@ weapon_frame :: proc() {
 	delta := f32(now - s.last_tick) / 1000
 	s.last_tick = now
 	if !ui.dragging && ui.dropped != "" {
-		weapon_choose_file(ui.dropped)
+		switch strings.to_lower(filepath.ext(ui.dropped), context.temp_allocator) {
+		case ".png", ".jpg", ".jpeg":
+			// A picture is the weapon's thumbnail.
+			weapon_picture_choose(ui.dropped)
+			s.page = int(Weapon_Page.Icon)
+		case ".bvh", ".vmd", ".anm", ".an5", ".cba":
+			// Motion with no weapon in it.
+			weapon_character_files_add({ui.dropped})
+			s.page = int(Weapon_Page.Animations)
+		case:
+			weapon_choose_file(ui.dropped)
+		}
 		clear(&ui.drops)
 		ui.dropped = ""
 	}
@@ -643,7 +712,7 @@ weapon_pages :: proc() {
 		if clay.UI()({
 			layout = {sizing = {grow(), fixed(32)}, padding = {left = pxu(SPACE_1), right = pxu(SPACE_1)}},
 		}) {
-			names := [len(Weapon_Page)]string{"File", "Grip", "Clips", "Materials", "Export"}
+			names := [len(Weapon_Page)]string{"File", "Grip", "Stats", "Icon", "Clips", "Materials", "Export"}
 			for name, i in names {
 				id := clay.ID("weapon-page", u32(i))
 				focused := focusable(id)
@@ -680,6 +749,10 @@ weapon_pages :: proc() {
 				weapon_page_weapon()
 			case .Grip:
 				weapon_page_grip()
+			case .Stats:
+				weapon_page_stats()
+			case .Icon:
+				weapon_page_icon()
 			case .Animations:
 				weapon_page_animations()
 			case .Materials:
@@ -961,6 +1034,20 @@ weapon_page_grip :: proc() {
 			weapon_setup_changed()
 		}
 	}
+	if weapon.first_person_arms_missing(session.analysis, setup) {
+		if row() {
+			label("Add first-person arms", t.text, wrap = .None)
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+			arms := setup.export_first_person
+			if toggle("weapon-arms", &arms) {
+				setup.export_first_person = arms
+				weapon_setup_changed()
+			}
+		}
+		if text := presenters.weapon_arms_text(session); text != "" {
+			muted(text, SIZE_SMALL)
+		}
+	}
 	manual := setup.primary.manual
 	if sup, has := setup.support.?; has {
 		manual ||= sup.manual
@@ -978,6 +1065,94 @@ weapon_page_grip :: proc() {
 	}
 }
 
+// What the weapon does in game: every stat of its type, starting at the
+// numbers of s&box's own weapon of the type. An edit counts at once, in the
+// test as in the next bake.
+@(private = "file")
+weapon_page_stats :: proc() {
+	s := &app.weapon
+	t := ui.theme
+	session := weapon_session()
+	if session == nil {
+		muted("Open a model to set its stats.")
+		return
+	}
+	setup := &session.setup
+	section_label("Stats")
+	if !weapon.stats_apply(setup.type) {
+		muted("An item has no attack. Choose another type under File to give it stats.", SIZE_SMALL)
+		return
+	}
+	muted(fmt.tprintf("Starts with the numbers of s&box's own %s.", weapon.stats_stock_name(setup.type)), SIZE_SMALL)
+	values := weapon.setup_stats(setup)
+	stock := weapon.stats_stock(setup.type)
+	if s.stats_for != s.shown {
+		s.stats_for = s.shown
+		for v, stat in values {
+			field_set(&s.stat_fields[stat], presenters.stat_text(stat, v))
+		}
+	}
+	for info, stat in weapon.STATS {
+		if !weapon.stat_applies(setup.type, stat) {
+			continue
+		}
+		by_hand := stat in setup.stats_set
+		if row(SPACE_2) {
+			label(info.label, by_hand ? t.text : t.text_muted, SIZE_SMALL, by_hand ? .Semibold : .Regular, .None)
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+			if info.kind == .Switch {
+				on := values[stat] > 0
+				if toggle(fmt.tprintf("weapon-stat-%s", info.key), &on) {
+					weapon_stat_edit(setup, stat, on ? 1 : 0, stock[stat])
+				}
+			} else {
+				read :: proc(f: ^Field, info: weapon.Stat_Info) -> (f32, bool) {
+					v, ok := strconv.parse_f32(strings.trim_space(field_text(f)))
+					return v, ok && v >= info.low && v <= info.high
+				}
+				f := &s.stat_fields[stat]
+				_, ok := read(f, info)
+				if field(fmt.tprintf("weapon-stat-%s", info.key), f, presenters.stat_text(stat, stock[stat]), invalid = !ok, width = 72) {
+					if v, valid := read(f, info); valid {
+						weapon_stat_edit(setup, stat, v, stock[stat])
+					}
+				}
+			}
+			if clay.UI()({layout = {sizing = {fixed(42), fit()}}}) {
+				label(info.unit, t.text_muted, SIZE_SMALL, wrap = .None)
+			}
+		}
+	}
+	if button("weapon-stats-reset", "Reset stats", enabled = setup.stats_set != {}) {
+		setup.stats_set = {}
+		weapon_stats_edited(setup)
+		s.stats_for = nil
+	}
+	divider()
+	rate, kill := presenters.weapon_stats_summary(setup)
+	muted(rate, SIZE_SMALL)
+	muted(kill, SIZE_SMALL)
+	if !weapon_testing() && button("weapon-stats-test", "Test it") {
+		weapon_test_open()
+	}
+}
+
+// A stat set by hand; one put back at its type's number follows it again.
+weapon_stat_edit :: proc(setup: ^weapon.Weapon_Setup, stat: weapon.Weapon_Stat, value, stock: f32) {
+	weapon.stat_set(setup, stat, value)
+	if abs(setup.stats[stat] - stock) < 1e-6 {
+		setup.stats_set -= {stat}
+	}
+	weapon_stats_edited(setup)
+}
+
+@(private = "file")
+weapon_stats_edited :: proc(setup: ^weapon.Weapon_Setup) {
+	s := &app.weapon
+	s.stats_edited, s.stats, s.stats_set = true, setup.stats, setup.stats_set
+	windows[.Weapon].again = true
+}
+
 // Keep the same filter and keyboard selection when the clip list moves
 // between the source dock and the Clips tab.
 @(private = "file")
@@ -985,7 +1160,10 @@ weapon_clip_browser :: proc(session: ^usecases.Weapon_Session, docked: bool) {
 	s := &app.weapon
 	t := ui.theme
 	clips := session.analysis.asset.clips
-	section_label("Source clips")
+	if session.arms != nil {
+		clips = session.arms.rig.asset.clips
+	}
+	section_label(session.arms != nil ? "Clips" : "Source clips")
 	if len(clips) == 0 {
 		muted("No embedded clips.", SIZE_SMALL)
 		return
@@ -1084,7 +1262,7 @@ weapon_page_animations :: proc() {
 	}
 	if column(SPACE_1) {
 		section_label("Actions")
-		rows := presenters.weapon_role_rows(&session.setup, context.temp_allocator)
+		rows := presenters.weapon_role_rows(session, context.temp_allocator)
 		if len(rows) == 0 {
 			muted("No clip plays an action: the weapon rests in its reference pose.", SIZE_SMALL)
 		}
@@ -1126,6 +1304,113 @@ weapon_page_animations :: proc() {
 		}
 		if app.weapon.stock_note != "" {
 			muted(app.weapon.stock_note, SIZE_SMALL)
+		}
+	}
+	divider()
+	weapon_character_clips(session)
+}
+
+// Turns the shown weapon's third-person files over to the user's: what it
+// uses now is the list they start from.
+@(private = "file")
+weapon_character_files_choose :: proc(use: weapon.Character_Files) {
+	s := &app.weapon
+	if session := weapon_session(); session != nil && s.character_edits == 0 {
+		for file in session.setup.character_files {
+			append(&s.character_files, strings.clone(file, ui.ctx.allocator))
+		}
+	}
+	s.character_files_use = use
+	s.character_edits += 1
+	windows[.Weapon].again = true
+}
+
+weapon_character_files_add :: proc(paths: []string) {
+	s := &app.weapon
+	session := weapon_session()
+	if session == nil {
+		return
+	}
+	// The files shown, each by itself: those it came with stay, the added
+	// ones join them.
+	shown := s.character_edits == 0 || s.character_files_use == .Auto
+	weapon_character_files_choose(.Files)
+	if shown {
+		clear(&s.character_files)
+		for clip in session.character_clips {
+			if !slice.contains(s.character_files[:], clip.path) {
+				append(&s.character_files, strings.clone(clip.path, ui.ctx.allocator))
+			}
+		}
+	}
+	for path in paths {
+		if !slice.contains(s.character_files[:], path) {
+			append(&s.character_files, strings.clone(path, ui.ctx.allocator))
+		}
+	}
+}
+
+// The weapon's own third-person clips: the files, what each clip plays, and
+// why one plays nothing.
+@(private = "file")
+weapon_character_clips :: proc(session: ^usecases.Weapon_Session) {
+	t := ui.theme
+	s := &app.weapon
+	if column(SPACE_2) {
+		section_label("Own character clips")
+		use := int(s.character_edits > 0 ? s.character_files_use : session.setup.character_files_use)
+		if segmented("weapon-character-use", {"Found", "Chosen", "Off"}, &use) {
+			weapon_character_files_choose(weapon.Character_Files(use))
+		}
+		switch weapon.Character_Files(use) {
+		case .Off:
+			muted("The stock animations play.", SIZE_SMALL)
+			return
+		case .Auto:
+			if len(session.character_clips) == 0 {
+				muted("No character animation came with this weapon. The stock animations play.", SIZE_SMALL)
+			}
+		case .Files:
+			if len(session.character_clips) == 0 {
+				muted("No files chosen. The stock animations play.", SIZE_SMALL)
+			}
+		}
+		last := ""
+		for clip, i in session.character_clips {
+			if clip.path != last {
+				last = clip.path
+				if row(SPACE_2) {
+					cell := clay.ID("weapon-character-file", u32(i))
+					if clay.UI(cell)({layout = {sizing = {grow(), fit()}}, clip = {horizontal = true}}) {
+						name := filepath.base(clip.path)
+						label(elide(name, .Mono, pxu(SIZE_SMALL), element_width(cell)), t.text, SIZE_SMALL, .Mono, .None)
+						if hovered(cell) {
+							tooltip(clip.path)
+						}
+					}
+					if link("weapon-character-remove", "Remove", u32(i), size = SIZE_SMALL) {
+						weapon_character_files_add({})
+						for file, k in s.character_files {
+							if adapters.os_services().files.same(file, clip.path) {
+								ordered_remove(&s.character_files, k)
+								break
+							}
+						}
+					}
+				}
+			}
+			if clip.reason == "" {
+				label(fmt.tprintf("%s: %s", weapon.character_role_label(clip.role, session.setup.type), clip.name), t.text, SIZE_SMALL)
+			}
+			if i + 1 < len(session.character_clips) && session.character_clips[i + 1].path == clip.path {
+				continue
+			}
+			for unused in presenters.weapon_unused_clips(session, clip.path) {
+				muted(fmt.tprintf("Not used, %s: %s", unused.reason, strings.join(unused.names, ", ", context.temp_allocator)), SIZE_SMALL)
+			}
+		}
+		if button("weapon-character-add", "Add animation files…") {
+			dialog_open_file(.Weapon_Clips, many = true)
 		}
 	}
 }
@@ -1213,7 +1498,7 @@ weapon_page_export :: proc() {
 				glyph(.Success)
 				banner_body("weapon-bake-result", fmt.tprintf("Baked %s into %s.", presenters.plural(len(b.files), "file", "files"), b.folder))
 			}
-			rows := [][]string{{"Model", b.model}, {"Viewmodel", b.fp_prefab}, {"Held", b.character_prefab}, {"Graph", b.graph}, {"Setup", b.setup}}
+			rows := [][]string{{"Model", b.model}, {"Viewmodel", b.fp_prefab}, {"Held", b.character_prefab}, {"Weapon with its stats", b.weapon_prefab}, {"Spawn menu entry", b.entry}, {"Graph", b.graph}, {"Setup", b.setup}}
 			for r in rows {
 				if r[1] != "" {
 					if column(0) {

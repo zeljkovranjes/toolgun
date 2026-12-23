@@ -1,0 +1,488 @@
+package main
+
+import "core:fmt"
+import "core:math"
+import "core:math/linalg"
+
+import sdl "vendor:sdl3"
+
+import weapon "../domain/weapon"
+import "../presenters"
+import "../usecases"
+import clay "../vendor/clay"
+
+// The Weapon Importer's Test view: the weapon as its player sees it, aimed
+// with the pointer at a board a person's size, with the stat sheet as it
+// stands. The rules are weapon.Range_Test's; here are the hands, the board
+// and the sounds.
+
+@(private = "file")
+Test_Action :: enum {
+	None,
+	Draw,
+	Attack,
+	Reload,
+}
+
+@(private = "file")
+wt: struct {
+	on:            bool,
+	run:           weapon.Range_Test,
+	// The read and type the run started with: another starts it again.
+	run_for:       ^Job,
+	distance:      f32,
+	action:        Test_Action,
+	action_from:   f32,
+	// The whole reload's length, all its rounds where they go in one by one.
+	reload_length: f32,
+	reload_heard:  bit_set[weapon.Sound_Action],
+	held:          bool,
+	aim:           [3]f32,
+	muted:         bool,
+	last_tick:     u64,
+	// A shot's trigger, held until then.
+	script_until:  f32,
+	scripted:      bool,
+}
+
+@(private = "file")
+DISTANCE_LOW :: f32(24)
+@(private = "file")
+DISTANCE_HIGH :: f32(6000)
+
+weapon_testing :: proc() -> bool {
+	return wt.on
+}
+
+weapon_test_open :: proc() {
+	wt.on = true
+	wt.run_for = nil
+	weapon_view_first()
+	windows[.Weapon].again = true
+}
+
+weapon_test_close :: proc() {
+	if wt.on {
+		wt.on, wt.held = false, false
+		weapon_audio_stop()
+	}
+}
+
+weapon_test_release :: proc() {
+	weapon_audio_close()
+	wt = {}
+}
+
+// The test as a shot runs it, the trigger held for its first seconds.
+weapon_test_shot :: proc(seconds, distance: f32, heard: bool) {
+	weapon_test_open()
+	wt.scripted, wt.script_until, wt.muted = true, seconds, !heard
+	wt.distance = distance
+}
+
+// Whether time passes in the test: always, but for a shot's once it is done.
+weapon_test_running :: proc() -> bool {
+	return wt.on && shot.path == "" || weapon_test_shooting()
+}
+
+weapon_test_shooting :: proc() -> bool {
+	return wt.on && wt.scripted && (wt.run_for == nil || wt.run.time < wt.script_until)
+}
+
+@(private = "file")
+test_restart :: proc(session: ^usecases.Weapon_Session) {
+	if wt.distance <= 0 {
+		// Within a swing's reach; across a room for a gun.
+		wt.distance = weapon.is_firearm(session.setup.type) ? 240 : 50
+	}
+	wt.run = weapon.range_start(weapon.setup_stats(&session.setup), wt.distance)
+	wt.run_for = app.weapon.shown
+	wt.action, wt.action_from, wt.held = .Draw, 0, false
+	wt.last_tick = sdl.GetTicks()
+}
+
+weapon_test_step :: proc(c: Camera3, canvas: clay.ElementId, over: bool) {
+	session := weapon_session()
+	if session == nil || !weapon.stats_apply(session.setup.type) {
+		return
+	}
+	if wt.run_for != app.weapon.shown {
+		// Another weapon or type: its own distance, unless one was set.
+		if wt.run_for != nil && !wt.scripted {
+			wt.distance = 0
+		}
+		test_restart(session)
+	}
+	now := sdl.GetTicks()
+	delta := min(f32(now - wt.last_tick) / 1000, 0.1)
+	wt.last_tick = now
+	stats := weapon.setup_stats(&session.setup)
+	pressed, reload := false, false
+	if wt.scripted {
+		if wt.run.time >= wt.script_until {
+			return
+		}
+		wt.aim, wt.held, pressed = {1, 0, 0}, true, true
+	} else {
+		if over && !ui.inert {
+			d := (ui.pointer - c.center) / c.focal
+			wt.aim = {1, -d.x, -d.y}
+		} else if wt.aim == {} {
+			wt.aim = {1, 0, 0}
+		}
+		if ui.pressed && over {
+			wt.held, pressed = true, true
+			focus_on(canvas)
+		}
+		wt.held &&= ui.down
+		reload = !ui.text_input && key_pressed(sdl.K_R)
+	}
+	wt.run.distance = wt.distance
+	// Steps finer than any stat's rate, whatever the frames are.
+	for delta > 0 {
+		step := min(delta, 1.0 / 240)
+		delta -= step
+		events := weapon.range_step(&wt.run, session.setup.type, stats, step, wt.aim, wt.held, pressed, reload)
+		if !wt.scripted {
+			pressed = false
+		}
+		reload = false
+		test_react(session, stats, events)
+	}
+	windows[.Weapon].again = true
+}
+
+// What an event moves and sounds.
+@(private = "file")
+test_react :: proc(session: ^usecases.Weapon_Session, stats: weapon.Weapon_Stats, events: bit_set[weapon.Range_Event]) {
+	gun := weapon.is_firearm(session.setup.type)
+	if .Round_In in events {
+		weapon_audio_play(.Round_In, wt.muted)
+	}
+	if .Reload_End in events && wt.action == .Reload {
+		wt.action = .None
+	}
+	if .Attack in events {
+		wt.action, wt.action_from = .Attack, wt.run.time
+		weapon_audio_play(gun ? .Fire : .Swing, wt.muted)
+	}
+	if .Dry in events {
+		weapon_audio_play(.Dry, wt.muted)
+	}
+	if .Reload_Start in events {
+		wt.action, wt.action_from, wt.reload_heard = .Reload, wt.run.time, {}
+		rounds := stats[.One_By_One] > 0 ? min(int(stats[.Clip]) - wt.run.clip, wt.run.spare) : 1
+		wt.reload_length = max(stats[.Reload] * f32(max(rounds, 1)), 0.01)
+		if weapon_audio_has(.Reload) {
+			// One sound for all of it: its parts would play twice.
+			weapon_audio_play(.Reload, wt.muted)
+			wt.reload_heard = {.Magazine_Out, .Magazine_In, .Bolt}
+		}
+	}
+	if wt.action == .Reload {
+		at := (wt.run.time - wt.action_from) / wt.reload_length
+		for part in ([]weapon.Sound_Action{.Magazine_Out, .Magazine_In, .Bolt}) {
+			if part not_in wt.reload_heard && at >= weapon.sound_moment(part) {
+				wt.reload_heard += {part}
+				weapon_audio_play(part, wt.muted)
+			}
+		}
+	}
+}
+
+// The clip the hands and weapon are in now, and where in it: the action's,
+// a reload's paced to its stat, else the idle one.
+weapon_test_clip :: proc(session: ^usecases.Weapon_Session, asset: ^weapon.Weapon_Asset, idle_time: f32) -> (name: string, seconds: f32, once: bool) {
+	animations := session.arms != nil ? session.arms.animations : session.setup.weapon_animations
+	find :: proc(animations: map[weapon.Animation_Role]weapon.Animation_Binding, asset: ^weapon.Weapon_Asset, roles: ..weapon.Animation_Role) -> (string, f32) {
+		for role in roles {
+			if b, ok := animations[role]; ok && b.clip != "" {
+				if clip := weapon.find_clip(asset, b.clip); clip != nil {
+					return b.clip, f32(weapon.frame_count(clip^)) / (clip.fps > 0 ? clip.fps : 30)
+				}
+			}
+		}
+		return "", 0
+	}
+	since := wt.run.time - wt.action_from
+	length: f32
+	switch wt.action {
+	case .None:
+	case .Draw:
+		name, length = find(animations, asset, .Draw)
+	case .Attack:
+		if weapon.is_firearm(session.setup.type) {
+			name, length = find(animations, asset, .Fire)
+		} else {
+			name, length = find(animations, asset, .Fire, .Melee)
+		}
+	case .Reload:
+		if name, length = find(animations, asset, .Reload, .Tactical_Reload, .Empty_Reload); name != "" {
+			return name, since / wt.reload_length * length, true
+		}
+		// A round at a time: its own clip again for each.
+		if name, length = find(animations, asset, .Reload_Insert); name != "" {
+			each := max(wt.run.reload_until - wt.run.reload_from, 0.01)
+			return name, clamp((wt.run.time - wt.run.reload_from) / each, 0, 1) * length, true
+		}
+	}
+	if name != "" && since < length {
+		return name, since, true
+	}
+	name, _ = find(animations, asset, .Idle, .Fire)
+	return name, session.arms == nil && animations[.Idle].clip == "" ? 0 : idle_time, false
+}
+
+// Where a weapon with no first-person arms is held up to the eye (X ahead,
+// Y left, Z up), kicked by a shot, tipped by a reload or swung.
+weapon_test_held :: proc(session: ^usecases.Weapon_Session) -> weapon.XForm {
+	since := wt.run.time - wt.action_from
+	stats := weapon.setup_stats(&session.setup)
+	contact := session.setup.primary.contact
+	turn := weapon.axis_angle
+	place :: proc(at: weapon.Vec3, rot: weapon.Quat, contact: weapon.Vec3) -> weapon.XForm {
+		return {at - weapon.rotate(rot, contact), rot}
+	}
+	// Up into view as it is drawn.
+	rise := wt.action == .Draw ? 1 - math.smoothstep(f32(0), max(stats[.Deploy], 0.01), since) : 0
+	if weapon.is_firearm(session.setup.type) {
+		at := weapon.Vec3{16, -6.5, -8 - 10 * rise}
+		pitch: f32
+		#partial switch wt.action {
+		case .Attack:
+			kick := math.exp(-since * 14)
+			at.x -= 1.6 * kick
+			pitch = -4 * kick
+		case .Reload:
+			dip := math.sin(clamp(since / wt.reload_length, 0, 1) * math.PI)
+			at.z -= 2.5 * dip
+			pitch = 24 * dip
+		}
+		return place(at, turn(weapon.UNIT_Y, math.to_radians(pitch)), contact)
+	}
+	// A melee weapon stands up in the hand; a swing takes it across, from
+	// the upper right to the lower left, and brings it back.
+	swing: f32
+	if wt.action == .Attack {
+		length := clamp(stats[.Delay], 0.15, 0.6)
+		u := since / length
+		switch {
+		case u < 0.4:
+			swing = math.smoothstep(f32(0), 0.4, u)
+		case u < 1:
+			swing = 1 - math.smoothstep(f32(0.4), 1, u)
+		}
+	}
+	at := linalg.lerp(weapon.Vec3{17, -9, -9 - 10 * rise}, weapon.Vec3{20, 3, -8}, swing)
+	raise := math.to_radians(linalg.lerp(f32(-68), 4, swing))
+	across := math.to_radians(linalg.lerp(f32(12), 48, swing))
+	return place(at, weapon.q_mul(turn(weapon.UNIT_Z, across), turn(weapon.UNIT_Y, raise)), contact)
+}
+
+// ---- the window's parts -----------------------------------------------------------------------
+
+weapon_test_toolbar :: proc() {
+	t := ui.theme
+	session := weapon_session()
+	if session != nil && !weapon.stats_apply(session.setup.type) {
+		return
+	}
+	if row(SPACE_2) {
+		label("Distance", t.text, SIZE_SMALL, .Semibold, .None)
+		span := math.ln(DISTANCE_HIGH / DISTANCE_LOW)
+		if clay.UI()({layout = {sizing = {fixed(200), fit()}}}) {
+			if v, changed := slider("weapon-test-distance", math.ln(max(wt.distance, DISTANCE_LOW) / DISTANCE_LOW) / span); changed {
+				wt.distance = math.round(DISTANCE_LOW * math.exp(v * span))
+			}
+		}
+		label(fmt.tprintf("%.0f in · %.1f m", wt.distance, wt.distance * 0.0254), t.text_muted, SIZE_SMALL, .Mono, .None)
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+		if session != nil && len(app.weapon.shown.weapon.sounds.clips) > 0 {
+			label("Sound", t.text_muted, SIZE_SMALL, wrap = .None)
+			on := !wt.muted
+			if toggle("weapon-test-sound", &on) {
+				wt.muted = !on
+				if wt.muted {
+					weapon_audio_stop()
+				}
+			}
+		}
+		if button("weapon-test-restart", "Restart") && session != nil {
+			test_restart(session)
+		}
+	}
+}
+
+weapon_test_legend :: proc() {
+	session := weapon_session()
+	if session == nil || !weapon.stats_apply(session.setup.type) {
+		return
+	}
+	if session.setup.type == .Launcher {
+		muted("s&box's own weapon fires straight shots, so the rocket is tested as one.", SIZE_SMALL)
+	}
+	audio := &app.weapon.shown.weapon.sounds
+	if column(2) {
+		if text := usecases.weapon_sounds_text(&audio.found); text != "" {
+			muted(text, SIZE_SMALL)
+		}
+		if note := weapon_audio_note(); note != "" {
+			muted(note, SIZE_SMALL)
+		}
+		LISTED :: 3
+		for skipped, i in audio.found.skipped {
+			if i == LISTED {
+				muted(fmt.tprintf("and %d more left out.", len(audio.found.skipped) - LISTED), SIZE_SMALL)
+				break
+			}
+			muted(fmt.tprintf("Left out %s: %s.", file_name(skipped.path), skipped.reason), SIZE_SMALL)
+		}
+	}
+}
+
+@(private = "file")
+board_rect :: proc(c: Camera3) -> (rect: sdl.FRect) {
+	scale := c.focal / max(wt.distance, 1)
+	size := weapon.RANGE_BOARD * scale
+	return {c.center.x - size.x / 2, c.center.y - weapon.RANGE_BOARD_MIDDLE * scale - size.y / 2, size.x, size.y}
+}
+
+@(private = "file")
+fill_rect :: proc(r: sdl.FRect, color: clay.Color) {
+	if r.w <= 0 || r.h <= 0 {
+		return
+	}
+	r := r
+	_ = sdl.SetRenderDrawBlendMode(ui.renderer, sdl.BLENDMODE_BLEND)
+	_ = sdl.SetRenderDrawColor(ui.renderer, u8(color.r), u8(color.g), u8(color.b), u8(color.a))
+	_ = sdl.RenderFillRect(ui.renderer, &r)
+}
+
+// The floor's lines, the board, its health and the marks on it, drawn under
+// the weapon.
+weapon_test_board :: proc(c: Camera3, session: ^usecases.Weapon_Session) {
+	if !weapon.stats_apply(session.setup.type) || wt.run_for == nil {
+		return
+	}
+	t := ui.theme
+	// Within the 16:9 screen, as the weapon is.
+	clip: sdl.Rect
+	_ = sdl.GetRenderClipRect(ui.renderer, &clip)
+	defer if clip.w > 0 && clip.h > 0 {
+		_ = sdl.SetRenderClipRect(ui.renderer, &clip)
+	} else {
+		_ = sdl.SetRenderClipRect(ui.renderer, nil)
+	}
+	screen := sdl.Rect{i32(c.frame.x), i32(c.frame.y), i32(math.ceil(c.frame.width)), i32(math.ceil(c.frame.height))}
+	_ = sdl.SetRenderClipRect(ui.renderer, &screen)
+	scale := c.focal / max(wt.distance, 1)
+	r := board_rect(c)
+	floor := to_fcolor(t.border)
+	for step in 0 ..< 12 {
+		z := wt.distance * f32(step + 1) / 6
+		y := c.center.y + 60 / z * c.focal
+		if y < c.frame.y + c.frame.height {
+			stroke({c.frame.x, y}, {c.frame.x + c.frame.width, y}, max(1, px(1)), floor)
+		}
+	}
+	run := &wt.run
+	board := t.border_strong
+	board.a = run.down ? 60 : 255
+	fill_rect(r, board)
+	edge := max(1, px(1.5))
+	color := to_fcolor(run.down ? t.border_strong : t.text_muted)
+	corners := [4][2]f32{{r.x, r.y}, {r.x + r.w, r.y}, {r.x + r.w, r.y + r.h}, {r.x, r.y + r.h}}
+	for k in 0 ..< 4 {
+		stroke(corners[k], corners[(k + 1) % 4], edge, color)
+	}
+	// Eye height, where a level shot lands.
+	middle := [2]f32{c.center.x, c.center.y}
+	for radius in ([]f32{8, 4}) {
+		SIDES :: 48
+		for k in 0 ..< SIDES {
+			from, to := f32(k) / SIDES * 2 * math.PI, f32(k + 1) / SIDES * 2 * math.PI
+			stroke(middle + radius * scale * [2]f32{math.cos(from), math.sin(from)}, middle + radius * scale * [2]f32{math.cos(to), math.sin(to)}, max(1, px(1)), to_fcolor(t.text_muted))
+		}
+	}
+	if !run.down {
+		bar := sdl.FRect{c.center.x - px(40), r.y - px(12), px(80), px(5)}
+		fill_rect(bar, t.border)
+		bar.w *= run.health / weapon.RANGE_HEALTH
+		fill_rect(bar, run.health > 35 ? t.success : t.error)
+	}
+	for i in 0 ..< min(run.hole_count, len(run.holes)) {
+		hole := run.holes[i]
+		at := [2]f32{c.center.x - hole.at.x * scale, c.center.y - (hole.at.y + weapon.RANGE_BOARD_MIDDLE) * scale}
+		fresh := run.time - hole.time < 0.12
+		disc(at, max(px(2), 0.35 * scale), to_fcolor(fresh ? t.warning : t.text))
+	}
+}
+
+// The sight at the pointer: its bars stand where the spread now ends.
+weapon_test_sight :: proc(c: Camera3) {
+	session := weapon_session()
+	if session == nil || !weapon.stats_apply(session.setup.type) || wt.run_for == nil || wt.aim.x <= 0 {
+		return
+	}
+	at := c.center + {-wt.aim.y, -wt.aim.z} / wt.aim.x * c.focal
+	color := to_fcolor(ui.theme.accent_text)
+	width := max(1.5, px(1.5))
+	if weapon.is_firearm(session.setup.type) {
+		cone := weapon.range_spread(&wt.run, weapon.setup_stats(&session.setup))
+		gap := [2]f32{math.tan(math.to_radians(cone.x / 2)), math.tan(math.to_radians(cone.y / 2))} * c.focal
+		gap = {max(gap.x, px(3)), max(gap.y, px(3))}
+		bar := px(7)
+		stroke(at - {gap.x + bar, 0}, at - {gap.x, 0}, width, color)
+		stroke(at + {gap.x, 0}, at + {gap.x + bar, 0}, width, color)
+		stroke(at - {0, gap.y + bar}, at - {0, gap.y}, width, color)
+		stroke(at + {0, gap.y}, at + {0, gap.y + bar}, width, color)
+	} else {
+		ring(at, px(7), width, color)
+	}
+	disc(at, max(1.5, px(1.5)), color)
+}
+
+// The magazine, what the attacks came to, and the last hit's damage.
+weapon_test_hud :: proc(session: ^usecases.Weapon_Session, c: Camera3, box: clay.BoundingBox) {
+	if !weapon.stats_apply(session.setup.type) || wt.run_for == nil {
+		return
+	}
+	t := ui.theme
+	run := &wt.run
+	gun := weapon.is_firearm(session.setup.type)
+	corner := [2]f32{c.frame.x - box.x + px(SPACE_2), c.frame.y - box.y + px(SPACE_2)}
+	if clay.UI(clay.ID("weapon-test-hud"))({
+		layout = {sizing = {fit(), fit()}, padding = pad(SPACE_2, SPACE_1), childGap = pxu(2), layoutDirection = .TopToBottom},
+		floating = {attachTo = .Parent, attachment = {element = .LeftTop, parent = .LeftTop}, offset = {corner.x, corner.y}, pointerCaptureMode = .Passthrough},
+		backgroundColor = t.raised,
+		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+	}) {
+		if gun {
+			label(run.reloading ? fmt.tprintf("%d / %d  Reloading", run.clip, run.spare) : fmt.tprintf("%d / %d", run.clip, run.spare), run.clip == 0 ? t.error : t.text, SIZE_BODY, .Semibold, .None)
+			label(fmt.tprintf("%s · %d of %d hit", presenters.plural(run.attacks, "shot", "shots"), run.landed, run.bullets), t.text_muted, SIZE_SMALL, wrap = .None)
+		} else {
+			label(fmt.tprintf("%s · %d hit", presenters.plural(run.attacks, "swing", "swings"), run.landed), t.text, SIZE_BODY, .Semibold, .None)
+		}
+		label(fmt.tprintf("%.0f damage", run.damage), t.text_muted, SIZE_SMALL, wrap = .None)
+		if run.kill_seconds >= 0 {
+			label(fmt.tprintf("Down in %.2f s", run.kill_seconds), t.success, SIZE_SMALL, .Semibold, .None)
+		}
+		if gun && run.clip == 0 && run.spare == 0 {
+			label("Out of ammo: Restart fills it", t.warning, SIZE_SMALL, wrap = .None)
+		}
+		if run.attacks > 0 && run.landed == 0 && wt.distance > weapon.setup_stats(&session.setup)[.Range] {
+			label("The board is out of reach", t.warning, SIZE_SMALL, wrap = .None)
+		}
+	}
+	since := run.time - run.last_hit
+	if since < 0.7 {
+		r := board_rect(c)
+		at := [2]f32{r.x + r.w + px(10), max(r.y, c.frame.y + px(8)) - px(18) * since}
+		if clay.UI(clay.ID("weapon-test-damage"))({
+			layout = {sizing = {fit(), fit()}},
+			floating = {attachTo = .Parent, attachment = {element = .LeftTop, parent = .LeftTop}, offset = {at.x - box.x, at.y - box.y}, pointerCaptureMode = .Passthrough},
+		}) {
+			label(fmt.tprintf("-%s", presenters.short_number(run.last_damage)), t.error, SIZE_BODY, .Semibold, .None)
+		}
+	}
+}

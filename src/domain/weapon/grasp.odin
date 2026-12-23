@@ -185,23 +185,29 @@ procedural_generate :: proc(r: ^Grasp_Request, allocator := context.allocator) -
 
 // Places the palm and closes the fingers for one wrist placement.
 procedural_solve :: proc(r: ^Grasp_Request, roll: f32 = 0, slide: f32 = 0) -> Hand_Pose {
-	rig := r.hand
-	wrist := place_wrist(r, roll, slide)
-	pose := hand_pose_open(rig, wrist)
+	pose := hand_pose_open(r.hand, place_wrist(r, roll, slide))
 	push_palm_out(r, &pose)
+	close_hand(r, &pose)
+	return pose
+}
+
+// Closes an open hand's fingers on the weapon from where its wrist is.
+@(private)
+close_hand :: proc(r: ^Grasp_Request, pose: ^Hand_Pose) {
+	rig := r.hand
 	trigger, has_trigger := r.trigger.?
 	@(static) ratios := [3]f32{1.0, 1.15, 0.85}
 	for &finger in rig.fingers {
 		if finger.kind == .Index && has_trigger && !r.index_off_trigger {
-			place_on_trigger(r, &pose, &finger, trigger)
+			place_on_trigger(r, pose, &finger, trigger)
 			continue
 		}
 		if finger.kind == .Thumb {
-			pose_thumb(r, &pose, &finger)
+			pose_thumb(r, pose, &finger)
 			continue
 		}
 		max_scale: f32 = finger.kind == .Index && has_trigger && r.index_off_trigger ? 0.25 : 1
-		close_finger(r, &pose, &finger, ratios[:], max_scale)
+		close_finger(r, pose, &finger, ratios[:], max_scale)
 	}
 	if surface_radius(r.surface) > 0.9 {
 		for finger in rig.fingers {
@@ -210,8 +216,7 @@ procedural_solve :: proc(r: ^Grasp_Request, roll: f32 = 0, slide: f32 = 0) -> Ha
 			}
 		}
 	}
-	contact_refine(r, &pose)
-	return pose
+	contact_refine(r, pose)
 }
 
 place_wrist :: proc(r: ^Grasp_Request, roll, slide: f32) -> XForm {
