@@ -151,17 +151,22 @@ coarser_copies :: proc(names: []string, allocator := context.allocator) -> []boo
 		level, _ = strconv.parse_int(digits, 10)
 		return cut, level
 	}
+	// The lowest level of each, and which also come without a number. An
+	// unnamed mesh is nothing's finest, and level 0 is no copy.
 	finest := make(map[string]int, len(names), context.temp_allocator)
+	plain := make(map[string]bool, len(names), context.temp_allocator)
 	for name in names {
 		base, level := level_of(name)
-		if known, has := finest[base]; !has || level < known {
+		if level < 0 {
+			plain[base] = base != ""
+		} else if known, has := finest[base]; !has || level < known {
 			finest[base] = level
 		}
 	}
 	out := make([]bool, len(names), allocator)
 	for name, i in names {
 		base, level := level_of(name)
-		out[i] = level > finest[base]
+		out[i] = level > 0 && (plain[base] || level > finest[base])
 	}
 	return out
 }

@@ -401,4 +401,10 @@ coarser_copies_of_a_mesh_are_left_out :: proc(t: ^testing.T) {
 	for name, i in names {
 		testing.expectf(t, got[i] == want[i], "%s: left out %v", name, got[i])
 	}
+	// Level 0 stays beside an unnamed mesh and beside a plain one.
+	beside := []string{"", "LOD0", "LOD1", "Barrel", "Barrel_LOD0", "Barrel_LOD1"}
+	copies := []bool{false, false, true, false, false, true}
+	for left_out, i in weapon.coarser_copies(beside, context.temp_allocator) {
+		testing.expectf(t, left_out == copies[i], "%q: left out %v", beside[i], left_out)
+	}
 }
