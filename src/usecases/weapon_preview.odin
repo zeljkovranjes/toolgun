@@ -41,11 +41,9 @@ weapon_preview_load :: proc(s: Services, session: ^Weapon_Session, engine_path: 
 			p.hands_note = strings.concatenate({"The arms are not drawn here: ", error})
 		} else {
 			p.hands, p.has_hands = hands, true
-			// A compiled model's textures are not read: skin, not white.
+			// Their textures are not read: skin, not white.
 			for &m in p.hands.materials {
-				if m.texture < 0 {
-					m.base_color = {0.5, 0.34, 0.26, 1}
-				}
+				m.base_color, m.texture = {0.5, 0.34, 0.26, 1}, -1
 			}
 		}
 	} else if session.analysis.arm_count > 0 {

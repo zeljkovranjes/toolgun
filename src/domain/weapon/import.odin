@@ -1,5 +1,6 @@
 package weapon
 
+import "core:fmt"
 import "core:math"
 import "core:math/linalg"
 import "core:strconv"
@@ -127,6 +128,44 @@ Scene_Camera :: struct {
 	fov:  f32,
 }
 
+// Which meshes are a coarser copy of another for a distance, by name
+// (bolt_lod1 beside bolt_lod0, or beside a plain bolt): drawn with it they
+// lie in the same place. The finest of each stays, whatever its number.
+coarser_copies :: proc(names: []string, allocator := context.allocator) -> []bool {
+	level_of :: proc(name: string) -> (base: string, level: int) {
+		lower := strings.to_lower(name, context.temp_allocator)
+		end := len(lower)
+		for end > 0 && lower[end - 1] >= '0' && lower[end - 1] <= '9' {
+			end -= 1
+		}
+		digits := lower[end:]
+		stem := strings.trim_right(lower[:end], "_-. ")
+		if digits == "" || !strings.has_suffix(stem, "lod") {
+			return lower, -1
+		}
+		cut := strings.trim_right(stem[:len(stem) - 3], "_-. ")
+		// "Explod3" is no level of "Exp"; "LOD1" alone is one of the whole.
+		if cut != "" && len(cut) == len(stem) - 3 && lower[len(cut) - 1] >= 'a' && lower[len(cut) - 1] <= 'z' && name[len(cut)] != 'L' {
+			return lower, -1
+		}
+		level, _ = strconv.parse_int(digits, 10)
+		return cut, level
+	}
+	finest := make(map[string]int, len(names), context.temp_allocator)
+	for name in names {
+		base, level := level_of(name)
+		if known, has := finest[base]; !has || level < known {
+			finest[base] = level
+		}
+	}
+	out := make([]bool, len(names), allocator)
+	for name, i in names {
+		base, level := level_of(name)
+		out[i] = level > finest[base]
+	}
+	return out
+}
+
 // A weapon in s&box model space from a reader's scene: the skeleton and
 // clips carried into inches and +Z up (clips resampled at 30 fps), every
 // vertex where its strongest bone places it at rest, per-corner normals and
@@ -188,7 +227,17 @@ asset_from_scene :: proc(input: Scene_Input, allocator := context.allocator) -> 
 	append(&materials, ..input.materials)
 	default_material := -1
 	any_normals, missing_normals, any_uvs, skinned := false, false, false, false
-	for m in input.scene.meshes {
+	names := make([]string, len(input.scene.meshes), context.temp_allocator)
+	for m, i in input.scene.meshes {
+		names[i] = m.name
+	}
+	coarser := coarser_copies(names, context.temp_allocator)
+	dropped := 0
+	for m, i in input.scene.meshes {
+		if coarser[i] {
+			dropped += 1
+			continue
+		}
 		base := i32(len(positions))
 		source := len(m.bind_positions) == len(m.positions) ? m.bind_positions : m.positions
 		for p, v in source {
@@ -247,6 +296,9 @@ asset_from_scene :: proc(input: Scene_Input, allocator := context.allocator) -> 
 	}
 	if len(indices) == 0 {
 		return {}, "The file contains no mesh geometry."
+	}
+	if dropped > 0 {
+		append(&asset.notes, fmt.aprintf("%d coarser level%s of detail left out; the finest is used.", dropped, dropped == 1 ? "" : "s"))
 	}
 	if len(materials) == 0 {
 		append(&materials, MATERIAL_DEFAULT)

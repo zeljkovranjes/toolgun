@@ -391,3 +391,14 @@ a_baked_gun_is_pictured_and_held_straight :: proc(t: ^testing.T) {
 		free_all(context.temp_allocator)
 	}
 }
+
+// A file with a weapon at several levels of detail is read at its finest.
+@(test)
+coarser_copies_of_a_mesh_are_left_out :: proc(t: ^testing.T) {
+	names := []string{"M4A1_bolt_lod0", "M4A1_bolt_lod1", "M4A1_bolt_LOD2", "Stock_LOD1", "Stock_LOD2", "Barrel", "Barrel.LOD1", "Mag1", "Mag2", "Explod3", "LOD0", "LOD1"}
+	want := []bool{false, true, true, false, true, false, true, false, false, false, false, true}
+	got := weapon.coarser_copies(names, context.temp_allocator)
+	for name, i in names {
+		testing.expectf(t, got[i] == want[i], "%s: left out %v", name, got[i])
+	}
+}
