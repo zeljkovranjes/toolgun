@@ -3,6 +3,7 @@ package main
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
+import "core:strings"
 
 import sdl "vendor:sdl3"
 
@@ -329,13 +330,19 @@ weapon_test_legend :: proc() {
 		if note := weapon_audio_note(); note != "" {
 			muted(note, SIZE_SMALL)
 		}
-		LISTED :: 3
+		// Every file, those with the same reason together.
 		for skipped, i in audio.found.skipped {
-			if i == LISTED {
-				muted(fmt.tprintf("and %d more left out.", len(audio.found.skipped) - LISTED), SIZE_SMALL)
-				break
+			names := make([dynamic]string, context.temp_allocator)
+			said := false
+			for other, k in audio.found.skipped {
+				if other.reason == skipped.reason {
+					said |= k < i
+					append(&names, file_name(other.path))
+				}
 			}
-			muted(fmt.tprintf("Left out %s: %s.", file_name(skipped.path), skipped.reason), SIZE_SMALL)
+			if !said {
+				muted(fmt.tprintf("Left out %s: %s.", strings.join(names[:], ", ", context.temp_allocator), skipped.reason), SIZE_SMALL)
+			}
 		}
 	}
 }
