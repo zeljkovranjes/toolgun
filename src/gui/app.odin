@@ -48,6 +48,7 @@ App :: struct {
 	sway:       Sway_State,
 	lod:        Lod_State,
 	breakable:  Breakable_State,
+	converter:  Converter_State,
 	material:   Material_State,
 	unity:      Unity_State,
 	unreal:     Unreal_State,
@@ -108,6 +109,7 @@ app_busy :: proc() -> bool {
 	windows[.Sway].busy = sway_busy()
 	windows[.Lod].busy = lod_busy()
 	windows[.Breakable].busy = breakable_busy()
+	windows[.Converter].busy = converter_busy()
 	windows[.Material].busy = material_busy()
 	windows[.Unity].busy = unity_busy()
 	windows[.Unreal].busy = unreal_busy()
@@ -420,6 +422,10 @@ Dialog :: enum {
 	// Breakable Props: the model, and a new model to write.
 	Breakable_Model,
 	Breakable_Output,
+	// The file converter: the file, an MMD motion's model, and the new file.
+	Converter_File,
+	Converter_Model,
+	Converter_Output,
 	// The Material converter: sources (files or a folder), where to write.
 	Material_Sources,
 	Material_Folder,
@@ -540,6 +546,10 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		filters = rigged[:]
 	case .Lod_Model, .Breakable_Model:
 		filters = lod_models[:]
+	case .Converter_File:
+		filters = converter_files[:]
+	case .Converter_Model:
+		filters = converter_models[:]
 	case .Material_Sources:
 		filters = materials[:]
 	case .Unity_Package:
@@ -609,6 +619,8 @@ dialog_save_file :: proc(purpose: Dialog) {
 		filters = vmdl_filter[:]
 	case .Lod_Output, .Breakable_Output, .Face_Output:
 		filters = vmdl_filter[:]
+	case .Converter_Output:
+		filters = converter_outputs[app.converter.format][:]
 	case .Rigger_Gmod_Output:
 		@(static) override := [1]sdl.DialogFileFilter{{name = "Garry's Mod override", pattern = "gma"}}
 		filters = override[:]
@@ -703,6 +715,8 @@ dialog_deliver :: proc(w: ^Ui, answer: ^Dialog_Request) {
 		lod_dialog_answer(answer.purpose, path)
 	case .Breakable_Model, .Breakable_Output:
 		breakable_dialog_answer(answer.purpose, path)
+	case .Converter_File, .Converter_Model, .Converter_Output:
+		converter_dialog_answer(answer.purpose, path)
 	case .Material_Sources, .Material_Folder, .Material_Output:
 		material_dialog_answer(answer.purpose, answer.paths)
 	case .Unity_Package, .Unity_Folder, .Unity_Output:

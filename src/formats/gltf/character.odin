@@ -1131,3 +1131,14 @@ scaled :: proc(m: matrix[4, 4]f32, s: f32) -> (out: matrix[4, 4]f32) {
 	}
 	return
 }
+
+// A file's materials with every map they name, in the file's order, and the
+// images it embeds.
+read_scene_materials :: proc(data: []byte, source_path: string, loader: Loader, allocator := context.allocator) -> (materials: []model.Source_Material, embedded: []model.Embedded_Texture, error: string) {
+	context.allocator = allocator
+	d: Document
+	if error = load_document(&d, data, loader); error != "" {
+		return
+	}
+	return document_materials(&d, source_path, loader)
+}

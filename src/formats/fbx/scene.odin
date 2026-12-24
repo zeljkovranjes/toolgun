@@ -1004,7 +1004,69 @@ sample_stack :: proc(s: ^Loaded, stack: int) -> model.Clip {
 			clip.scales[f * n + b] = pose.scale
 		}
 	}
+	clip.morphs = sample_morphs(s, layer, start, frames)
 	return clip
+}
+
+// The blend shape channels a take's layer moves, by the scene's meshes and
+// their morphs (read_meshes).
+@(private)
+sample_morphs :: proc(s: ^Loaded, layer: int, start: i64, frames: int) -> []model.Morph_Track {
+	curve_of := make(map[int]int, 16, context.temp_allocator)
+	for c in s.connections {
+		if c.parent != layer || s.objects[c.child].class != "AnimationCurveNode" {
+			continue
+		}
+		for d in s.connections {
+			if d.child != c.child || d.parent < 0 || s.objects[d.parent].sub != "BlendShapeChannel" {
+				continue
+			}
+			for e in s.connections {
+				if e.parent == c.child && s.objects[e.child].class == "AnimationCurve" {
+					curve_of[d.parent] = e.child
+				}
+			}
+		}
+	}
+	if len(curve_of) == 0 {
+		return nil
+	}
+	tracks := make([dynamic]model.Morph_Track)
+	mesh := -1
+	for o, i in s.objects {
+		if o.class != "Model" || o.sub != "Mesh" {
+			continue
+		}
+		geometry := first_child_of(s, i, "Geometry")
+		if geometry < 0 {
+			continue
+		}
+		vertices, has_vertices := child(s.objects[geometry].node, "Vertices")
+		polygons, has_polygons := child(s.objects[geometry].node, "PolygonVertexIndex")
+		if !has_vertices || !has_polygons || node_array(vertices).count < 3 || node_array(polygons).count < 3 {
+			continue
+		}
+		mesh += 1
+		shapes, _ := read_blend_shapes(s, geometry, node_array(vertices).count / 3)
+		for shape, morph in shapes {
+			curve, found := curve_of[shape.channel]
+			if !found {
+				continue
+			}
+			times, has_times := child(s.objects[curve].node, "KeyTime")
+			values, has_values := child(s.objects[curve].node, "KeyValueFloat")
+			if !has_times || !has_values || node_array(times).count == 0 {
+				continue
+			}
+			track := Track{times = node_array(times), values = node_array(values), animated = true}
+			weights := make([]f32, frames)
+			for &w, f in weights {
+				w = evaluate(track, start + i64(math.round(f64(f) / f64(s.fps) * TICKS_PER_SECOND))) / 100
+			}
+			append(&tracks, model.Morph_Track{mesh, morph, weights})
+		}
+	}
+	return tracks[:]
 }
 
 // A curve's value at a time, straight between keys.
@@ -1384,6 +1446,8 @@ Blend_Shape :: struct {
 	name:                       string,
 	count:                      int,
 	indexes, offsets, normals: Prop,
+	// Its BlendShapeChannel among the objects.
+	channel:                    int,
 }
 
 // Shape vertices and normals are offsets, not absolute points. Keep w = 0
@@ -1448,7 +1512,7 @@ read_blend_shapes :: proc(s: ^Loaded, geometry: int, point_count: int) -> (resul
 			} else if name != s.objects[target].name && len(prefix) > 0 && len(name) > len(prefix) + 1 && strings.has_prefix(name, prefix) && name[len(prefix)] == '.' {
 				name = name[len(prefix) + 1:]
 			}
-			append(&shapes, Blend_Shape{name = strings.clone(name), count = count, indexes = indexes, offsets = offsets, normals = normals})
+			append(&shapes, Blend_Shape{name = strings.clone(name), count = count, indexes = indexes, offsets = offsets, normals = normals, channel = channel.child})
 		}
 	}
 	return shapes[:], has_normals

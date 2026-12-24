@@ -171,6 +171,14 @@ Clip :: struct {
 	translations: [][3]f32,
 	rotations:    []quaternion128,
 	scales:       [][3]f32,
+	// The morphs the clip moves; empty where a reader does not take them.
+	morphs:       []Morph_Track,
+}
+
+// A morph's weight in every frame of a clip, by its mesh and place there.
+Morph_Track :: struct {
+	mesh, morph: int,
+	weights:     []f32,
 }
 
 // A texture a material uses, before it is decoded: a path as the file wrote it

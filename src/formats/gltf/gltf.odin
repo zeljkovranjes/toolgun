@@ -49,7 +49,7 @@ read :: proc(data: []byte, loader: Loader, allocator := context.allocator, allow
 	return scene, ""
 }
 
-read_clip :: proc(data: []byte, loader: Loader, index: int, allocator := context.allocator) -> (clip: model.Clip, skeleton: model.Skeleton, error: string) {
+read_clip :: proc(data: []byte, loader: Loader, index: int, allocator := context.allocator, own_rate := false) -> (clip: model.Clip, skeleton: model.Skeleton, error: string) {
 	context.allocator = allocator
 	d: Document
 	if error = load(&d, data, loader); error != "" {
@@ -61,7 +61,34 @@ read_clip :: proc(data: []byte, loader: Loader, index: int, allocator := context
 	if frames, fps, issue := dense_clock(&d, d.animations[index]); issue == "" {
 		return sample(&d, d.animations[index], frames, fps), d.skeleton, ""
 	}
-	return sample(&d, d.animations[index]), d.skeleton, ""
+	return sample(&d, d.animations[index], fps = own_rate ? key_rate(&d, d.animations[index]) : SAMPLE_FPS), d.skeleton, ""
+}
+
+// The frame rate an animation's keys were made at, for poses that fall on its
+// keys; twice the usual rate when they fit none.
+@(private)
+key_rate :: proc(d: ^Document, animation: json.Value) -> f32 {
+	rates := [?]f32{24, 25, 30, 48, 50, 60, 90, 100, 120}
+	for rate in rates {
+		fits := true
+		search: for sampler in array_of(animation, "samplers") {
+			input, ok := accessor(d, int(number_of(sampler, "input", -1)))
+			if !ok {
+				continue
+			}
+			for i in 0 ..< input.count {
+				at := read_float(input, i, 0) * rate
+				if abs(at - math.round(at)) > 0.02 {
+					fits = false
+					break search
+				}
+			}
+		}
+		if fits {
+			return rate
+		}
+	}
+	return SAMPLE_FPS * 2
 }
 
 @(private)
@@ -1264,6 +1291,7 @@ sample :: proc(d: ^Document, animation: json.Value, dense_frames := 0, fps: f32 
 			}
 		}
 	}
+	clip.morphs = sample_morphs(d, animation, frames, dense_frames > 0, fps)
 	// A bone whose parent node is not a bone also carries the rest offset of the
 	// nodes between it and the bone above.
 	for node, b in d.bones {
@@ -1283,6 +1311,77 @@ sample :: proc(d: ^Document, animation: json.Value, dense_frames := 0, fps: f32 
 		}
 	}
 	return clip
+}
+
+// The morph weights an animation moves, by the scene's meshes (read_meshes).
+@(private)
+sample_morphs :: proc(d: ^Document, animation: json.Value, frames: int, dense: bool, fps: f32) -> []model.Morph_Track {
+	tracks: [dynamic]model.Morph_Track
+	mesh_list := array_of(d.root, "meshes")
+	samplers := array_of(animation, "samplers")
+	for channel in array_of(animation, "channels") {
+		target := object_of(channel, "target")
+		if string_of(target, "path") != "weights" {
+			continue
+		}
+		node := int(number_of(target, "node", -1))
+		mesh := -1
+		morphs := 0
+		for other, i in d.nodes {
+			index := int(number_of(other, "mesh", -1))
+			if index < 0 || index >= len(mesh_list) || !mesh_drawn(d, mesh_list[index]) {
+				continue
+			}
+			mesh += 1
+			if i == node {
+				for primitive in array_of(mesh_list[index], "primitives") {
+					morphs = max(morphs, len(array_of(primitive, "targets")))
+				}
+				break
+			}
+		}
+		s := int(number_of(channel, "sampler", -1))
+		if morphs == 0 || s < 0 || s >= len(samplers) {
+			continue
+		}
+		input, has_input := accessor(d, int(number_of(samplers[s], "input", -1)))
+		output, has_output := accessor(d, int(number_of(samplers[s], "output", -1)))
+		interpolation := string_of(samplers[s], "interpolation")
+		// A cubic key is an in-tangent, a value and an out-tangent per morph.
+		width, first := morphs, 0
+		if interpolation == "CUBICSPLINE" {
+			width, first = morphs * 3, morphs
+		}
+		if !has_input || !has_output || input.count == 0 || output.count < input.count * width {
+			continue
+		}
+		for morph in 0 ..< morphs {
+			weights := make([]f32, frames)
+			for &w, f in weights {
+				lo, hi, k := min(f, input.count - 1), min(f, input.count - 1), f32(0)
+				if !dense {
+					lo, hi, k = keys_around(input, f32(f) / fps)
+				}
+				if interpolation == "STEP" {
+					hi, k = lo, 0
+				}
+				w = math.lerp(read_float(output, lo * width + first + morph, 0), read_float(output, hi * width + first + morph, 0), k)
+			}
+			append(&tracks, model.Morph_Track{mesh, morph, weights})
+		}
+	}
+	return tracks[:]
+}
+
+// Whether read_meshes makes a mesh of it: something in it is triangles.
+@(private)
+mesh_drawn :: proc(d: ^Document, mesh: json.Value) -> bool {
+	for primitive in array_of(mesh, "primitives") {
+		if int(number_of(primitive, "mode", 4)) == 4 && primitive_data(d, primitive).has_position {
+			return true
+		}
+	}
+	return false
 }
 
 @(private)

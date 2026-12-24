@@ -1,8 +1,10 @@
 package mmd
 
+import "base:runtime"
 import "core:math"
 import "core:math/linalg"
 import "core:slice"
+import "core:strings"
 
 import "../model"
 
@@ -112,7 +114,75 @@ bake :: proc(m: Model, motion: Motion, skeleton: model.Skeleton, allocator := co
 			clip.scales[base + i] = {1, 1, 1}
 		}
 	}
+	clip.morphs = bake_morphs(m, motion, morph_of, frames, allocator)
 	return clip
+}
+
+// A model's vertex morphs, dense, as its mesh's; read leaves them out.
+mesh_morphs :: proc(m: Model, allocator := context.allocator) -> []model.Morph {
+	context.allocator = allocator
+	out := make([dynamic]model.Morph)
+	for morph in m.morphs {
+		if len(morph.vertices) == 0 {
+			continue
+		}
+		deltas := make([][3]f32, len(m.mesh.positions))
+		for v, i in morph.vertices {
+			deltas[v] += morph.offsets[i]
+		}
+		append(&out, model.Morph{name = morph.name, deltas = deltas})
+	}
+	return out[:]
+}
+
+// How a motion moves the vertex morphs (as mesh_morphs numbers them), itself
+// or through group morphs.
+@(private)
+bake_morphs :: proc(m: Model, motion: Motion, morph_of: map[string]int, frames: int, allocator := context.allocator) -> []model.Morph_Track {
+	place := make([]int, len(m.morphs), context.temp_allocator)
+	count := 0
+	for morph, i in m.morphs {
+		place[i] = -1
+		if len(morph.vertices) > 0 {
+			place[i] = count
+			count += 1
+		}
+	}
+	weights := make([][]f32, count, context.temp_allocator)
+	add :: proc(m: Model, morph: int, w: f32, frame, frames: int, place: []int, weights: [][]f32, depth: int, allocator: runtime.Allocator) {
+		if depth > 16 {
+			return
+		}
+		if at := place[morph]; at >= 0 {
+			if weights[at] == nil {
+				weights[at] = make([]f32, frames, allocator)
+			}
+			weights[at][frame] += w
+		}
+		for g in m.morphs[morph].groups {
+			add(m, g.morph, w * g.weight, frame, frames, place, weights, depth + 1, allocator)
+		}
+	}
+	for t in motion.morph_tracks {
+		morph, ok := morph_of[t.name]
+		if !ok || t.count == 0 {
+			continue
+		}
+		keys := motion.morph_keys[t.first:][:t.count]
+		cursor := 0
+		for f in 0 ..< frames {
+			if w := sample_morph(keys, &cursor, f); w != 0 {
+				add(m, morph, w, f, frames, place, weights, 0, allocator)
+			}
+		}
+	}
+	tracks := make([dynamic]model.Morph_Track, allocator)
+	for w, i in weights {
+		if w != nil {
+			append(&tracks, model.Morph_Track{0, i, w})
+		}
+	}
+	return tracks[:]
 }
 
 @(private)
@@ -545,4 +615,20 @@ standard_model :: proc(motion: Motion) -> (m: Model) {
 	}
 	m.bones = b.bones[:]
 	return m
+}
+
+// What a model has that no other format takes, a line each.
+left_out :: proc(m: Model, allocator := context.temp_allocator) -> []string {
+	out := make([dynamic]string, allocator)
+	append(&out, "MMD's physics, IK and toon shading: motions are written with the IK already solved, without the physics.")
+	others := 0
+	for morph in m.morphs {
+		if len(morph.vertices) == 0 && (morph.count > 0 || len(morph.groups) > 0 || len(morph.bones) > 0) {
+			others += 1
+		}
+	}
+	if others > 0 {
+		append(&out, strings.concatenate({int_text(others), " morphs that change materials, UVs or bones, or only drive others."}, allocator))
+	}
+	return out[:]
 }

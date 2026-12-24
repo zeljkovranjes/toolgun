@@ -254,6 +254,8 @@ Fbx_Document :: struct {
 	objects:             ^Builder,
 	connections:         ^Builder,
 	next:                i64,
+	// Each mesh's blend shape channels, by morph.
+	morph_ids:           [][]i64,
 }
 
 @(private = "file")
@@ -445,6 +447,7 @@ fbx_add_mesh :: proc(doc: ^Fbx_Document, character: ^Rig_Character, rig: ^Rig_Ge
 	pose := node("Pose", fbx_next_id(doc), "BindPose\x00\x01Pose", "BindPose")
 	add(pose, node("Type", "BindPose"), node("Version", i32(100)))
 	pose_nodes := make([dynamic]^Builder, 0, len(bones) + len(character.meshes))
+	doc.morph_ids = make([][]i64, len(character.meshes))
 	for b, i in bones {
 		if animated_ids == nil {
 			local := bind[i]
@@ -579,7 +582,8 @@ fbx_add_mesh :: proc(doc: ^Fbx_Document, character: ^Rig_Character, rig: ^Rig_Ge
 			indexes := make([dynamic]i32)
 			offsets := make([dynamic]f64)
 			turns := make([dynamic]f64)
-			for morph in mesh.morphs {
+			doc.morph_ids[part] = make([]i64, len(mesh.morphs))
+			for morph, m in mesh.morphs {
 				clear(&indexes)
 				clear(&offsets)
 				clear(&turns)
@@ -596,6 +600,7 @@ fbx_add_mesh :: proc(doc: ^Fbx_Document, character: ^Rig_Character, rig: ^Rig_Ge
 					}
 				}
 				channel_id, shape_id := fbx_next_id(doc), fbx_next_id(doc)
+				doc.morph_ids[part][m] = channel_id
 				channel := node("Deformer", channel_id, fbx_object_name(morph.name, "SubDeformer"), "BlendShapeChannel")
 				props := node("Properties70")
 				add(props, p70("DeformPercent", "Number", f64(0)))
@@ -610,7 +615,7 @@ fbx_add_mesh :: proc(doc: ^Fbx_Document, character: ^Rig_Character, rig: ^Rig_Ge
 				fbx_connect(doc, shape_id, channel_id)
 			}
 		}
-		if rig == nil {
+		if rig == nil || len(rig.weights[part]) == 0 && len(mesh.vertices) > 0 {
 			continue
 		}
 		skin_id := fbx_next_id(doc)
@@ -728,18 +733,39 @@ rig_animated_fbx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, skeleto
 			}
 		}
 	}
-	return fbx_write_animation(skeleton, clip, character, rig, allocator)
+	clips := [1]model.Clip{clip}
+	return fbx_write_animation(skeleton, clips[:], character, rig, allocator)
 }
 
 // Animation-only binary FBX 7400 matching the glTF-derived skinned rig:
 // Y-up, centimetres, custom frame rate, dense local translation + rotation
 // curves (with continuous Euler angles) and optional changing scale curves.
 actionmesh_animation_fbx :: proc(skeleton: model.Skeleton, clip: model.Clip, allocator := context.allocator) -> (data: []byte, error: string) {
-	return fbx_write_animation(skeleton, clip, nil, nil, allocator)
+	clips := [1]model.Clip{clip}
+	return fbx_write_animation(skeleton, clips[:], nil, nil, allocator)
+}
+
+// A converted file: its bones, any meshes and every clip as a take of its
+// own. Curves that never leave the rest are left out.
+converted_fbx :: proc(c: ^Converted, materials: []Rig_Source_Material, allocator := context.allocator) -> (data: []byte, error: string) {
+	character := c.character
+	character.materials = materials
+	if len(c.skeleton.bones) == 0 {
+		return rig_export_fbx(&character, nil, materials, allocator)
+	}
+	return fbx_write_animation(c.skeleton, c.clips, len(character.meshes) > 0 ? &character : nil, len(character.meshes) > 0 ? &c.rig : nil, allocator, sparse = true)
 }
 
 @(private = "file")
-fbx_write_animation :: proc(skeleton: model.Skeleton, clip: model.Clip, character: ^Rig_Character, rig: ^Rig_Generated, allocator: runtime.Allocator) -> (data: []byte, error: string) {
+FBX_TICKS_PER_SECOND :: f64(46_186_158_000)
+
+@(private = "file")
+fbx_take_name :: proc(clip: model.Clip) -> string {
+	return strings.trim_space(clip.name) != "" ? clip.name : "animation"
+}
+
+@(private = "file")
+fbx_write_animation :: proc(skeleton: model.Skeleton, clips: []model.Clip, character: ^Rig_Character, rig: ^Rig_Generated, allocator: runtime.Allocator, sparse := false) -> (data: []byte, error: string) {
 	if len(skeleton.bones) == 0 {
 		return nil, "FBX animation export requires at least one bone."
 	}
@@ -748,22 +774,6 @@ fbx_write_animation :: proc(skeleton: model.Skeleton, clip: model.Clip, characte
 	}
 	if !rig_finite_f(skeleton.unit_meters) || skeleton.unit_meters <= 0 {
 		return nil, "FBX animation export requires positive skeleton unit_meters."
-	}
-	if !rig_finite_f(clip.fps) || clip.fps <= 0 {
-		return nil, "FBX animation export requires a positive frame rate."
-	}
-	if clip.frames <= 0 {
-		return nil, "FBX animation export requires at least one frame."
-	}
-	if clip.bone_count != len(skeleton.bones) {
-		return nil, "Clip bone count does not match skeleton."
-	}
-	sample_count := clip.frames * clip.bone_count
-	if len(clip.translations) != sample_count || len(clip.rotations) != sample_count {
-		return nil, "Clip translation or rotation count does not match frames and bone count."
-	}
-	if len(clip.scales) != 0 && len(clip.scales) != sample_count {
-		return nil, "Clip scale count does not match frames and bone count."
 	}
 	for b, i in skeleton.bones {
 		if strings.trim_space(b.name) == "" {
@@ -783,18 +793,36 @@ fbx_write_animation :: proc(skeleton: model.Skeleton, clip: model.Clip, characte
 			return nil, "FBX animation export requires positive finite bone rest scales."
 		}
 	}
-	for i in 0 ..< sample_count {
-		if !rig_finite(clip.translations[i]) {
-			return nil, "Clip contains non-finite translation."
+	for clip in clips {
+		if !rig_finite_f(clip.fps) || clip.fps <= 0 {
+			return nil, "FBX animation export requires a positive frame rate."
 		}
-		q_len_sq := rig_q_length_sq(clip.rotations[i])
-		if !rig_finite_f(q_len_sq) || abs(q_len_sq - 1) > 1e-3 {
-			return nil, "Clip contains invalid rotation."
+		if clip.frames <= 0 {
+			return nil, "FBX animation export requires at least one frame."
 		}
-		if len(clip.scales) > 0 {
-			s := clip.scales[i]
-			if !rig_finite(s) || s.x <= 0 || s.y <= 0 || s.z <= 0 {
-				return nil, "FBX animation export requires positive finite bone scales."
+		if clip.bone_count != len(skeleton.bones) {
+			return nil, "Clip bone count does not match skeleton."
+		}
+		sample_count := clip.frames * clip.bone_count
+		if len(clip.translations) != sample_count || len(clip.rotations) != sample_count {
+			return nil, "Clip translation or rotation count does not match frames and bone count."
+		}
+		if len(clip.scales) != 0 && len(clip.scales) != sample_count {
+			return nil, "Clip scale count does not match frames and bone count."
+		}
+		for i in 0 ..< sample_count {
+			if !rig_finite(clip.translations[i]) {
+				return nil, "Clip contains non-finite translation."
+			}
+			q_len_sq := rig_q_length_sq(clip.rotations[i])
+			if !rig_finite_f(q_len_sq) || abs(q_len_sq - 1) > 1e-3 {
+				return nil, "Clip contains invalid rotation."
+			}
+			if len(clip.scales) > 0 {
+				s := clip.scales[i]
+				if !rig_finite(s) || s.x <= 0 || s.y <= 0 || s.z <= 0 {
+					return nil, "FBX animation export requires positive finite bone scales."
+				}
 			}
 		}
 	}
@@ -813,22 +841,22 @@ fbx_write_animation :: proc(skeleton: model.Skeleton, clip: model.Clip, characte
 	}
 
 	scale_to_cm := abs(skeleton.unit_meters - 0.01) < 1e-7 ? f64(1) : f64(skeleton.unit_meters) * 100.0
-	FBX_TICKS_PER_SECOND :: f64(46_186_158_000)
-	times := make([]i64, clip.frames)
-	for f in 0 ..< clip.frames {
-		times[f] = i64(math.round(f64(f) / f64(clip.fps) * FBX_TICKS_PER_SECOND))
-	}
-	start_ticks := times[0]
-	stop_ticks := times[clip.frames - 1]
-
 	doc := fbx_document_new()
-	add(
-		doc.settings_properties,
-		p70_typed("TimeMode", "enum", "", "", i32(14)),
-		p70("CustomFrameRate", "double", f64(clip.fps)),
-		p70_typed("TimeSpanStart", "KTime", "Time", "", start_ticks),
-		p70_typed("TimeSpanStop", "KTime", "Time", "", stop_ticks),
-	)
+	if len(clips) > 0 {
+		// The file has one rate, its fastest take's: a reader that samples by
+		// it misses no key. The span is the first take's.
+		fastest: f32
+		for clip in clips {
+			fastest = max(fastest, clip.fps)
+		}
+		add(
+			doc.settings_properties,
+			p70_typed("TimeMode", "enum", "", "", i32(14)),
+			p70("CustomFrameRate", "double", f64(fastest)),
+			p70_typed("TimeSpanStart", "KTime", "Time", "", i64(0)),
+			p70_typed("TimeSpanStop", "KTime", "Time", "", i64(math.round(f64(clips[0].frames - 1) / f64(clips[0].fps) * FBX_TICKS_PER_SECOND))),
+		)
+	}
 
 	container := fbx_add_armature(&doc)
 	bone_count := len(skeleton.bones)
@@ -847,32 +875,6 @@ fbx_write_animation :: proc(skeleton: model.Skeleton, clip: model.Clip, characte
 	if rig != nil {
 		fbx_add_mesh(&doc, character, rig, character.materials, bone_ids)
 	}
-
-	take_name := strings.trim_space(clip.name) != "" ? clip.name : "animation"
-	stack_id := fbx_next_id(&doc)
-	stack := node("AnimationStack", stack_id, fbx_object_name(take_name, "AnimStack"), "")
-	stack_props := node("Properties70")
-	add(
-		stack_props,
-		p70_typed("LocalStart", "KTime", "Time", "", start_ticks),
-		p70_typed("LocalStop", "KTime", "Time", "", stop_ticks),
-		p70_typed("ReferenceStart", "KTime", "Time", "", start_ticks),
-		p70_typed("ReferenceStop", "KTime", "Time", "", stop_ticks),
-	)
-	add(stack, stack_props)
-	add(doc.objects, stack)
-
-	layer_id := fbx_next_id(&doc)
-	layer := node("AnimationLayer", layer_id, fbx_object_name("BaseLayer", "AnimLayer"), "")
-	add(layer, node("Properties70"))
-	add(doc.objects, layer)
-	fbx_connect(&doc, layer_id, stack_id)
-
-	key_ver_prop := fbx.make_i32(4008)
-	key_time_prop := fbx.make_i64s(times)
-	key_attr_flags_prop := fbx.make_i32s({4})
-	key_attr_data_prop := fbx.make_f32s({0, 0, 0, 0})
-	key_attr_ref_prop := fbx.make_i32s({i32(clip.frames)})
 
 	add_curve_channel :: proc(
 		doc: ^Fbx_Document,
@@ -910,51 +912,111 @@ fbx_write_animation :: proc(skeleton: model.Skeleton, clip: model.Clip, characte
 		}
 	}
 
-	tx := make([]f32, clip.frames)
-	ty := make([]f32, clip.frames)
-	tz := make([]f32, clip.frames)
-	rx := make([]f32, clip.frames)
-	ry := make([]f32, clip.frames)
-	rz := make([]f32, clip.frames)
-	sx, sy, sz: []f32
-	if len(clip.scales) > 0 {
-		sx = make([]f32, clip.frames)
-		sy = make([]f32, clip.frames)
-		sz = make([]f32, clip.frames)
+	takes := node("Takes")
+	if len(clips) > 0 {
+		add(takes, node("Current", fbx_take_name(clips[0])))
 	}
-	for b, i in skeleton.bones {
-		prev_euler := rest_eulers[i]
-		emit_scale := false
-		rest_s := b.rest.scale
+	for clip in clips {
+		times := make([]i64, clip.frames)
 		for f in 0 ..< clip.frames {
-			at := f * bone_count + i
-			t := clip.translations[at]
-			tx[f] = f32(f64(t.x) * scale_to_cm)
-			ty[f] = f32(f64(t.y) * scale_to_cm)
-			tz[f] = f32(f64(t.z) * scale_to_cm)
-			e := euler_from_quat(clip.rotations[at], prev_euler)
-			prev_euler = e
-			rx[f], ry[f], rz[f] = f32(e.x), f32(e.y), f32(e.z)
-			if len(clip.scales) > 0 {
-				s := clip.scales[at]
-				sx[f], sy[f], sz[f] = s.x, s.y, s.z
-				if abs(s.x - 1) > 1e-6 || abs(s.y - 1) > 1e-6 || abs(s.z - 1) > 1e-6 ||
-				   abs(s.x - rest_s.x) > 1e-6 || abs(s.y - rest_s.y) > 1e-6 || abs(s.z - rest_s.z) > 1e-6 {
-					emit_scale = true
+			times[f] = i64(math.round(f64(f) / f64(clip.fps) * FBX_TICKS_PER_SECOND))
+		}
+		start_ticks := times[0]
+		stop_ticks := times[clip.frames - 1]
+		take_name := fbx_take_name(clip)
+		stack_id := fbx_next_id(&doc)
+		stack := node("AnimationStack", stack_id, fbx_object_name(take_name, "AnimStack"), "")
+		stack_props := node("Properties70")
+		add(
+			stack_props,
+			p70_typed("LocalStart", "KTime", "Time", "", start_ticks),
+			p70_typed("LocalStop", "KTime", "Time", "", stop_ticks),
+			p70_typed("ReferenceStart", "KTime", "Time", "", start_ticks),
+			p70_typed("ReferenceStop", "KTime", "Time", "", stop_ticks),
+		)
+		add(stack, stack_props)
+		add(doc.objects, stack)
+
+		layer_id := fbx_next_id(&doc)
+		layer := node("AnimationLayer", layer_id, fbx_object_name("BaseLayer", "AnimLayer"), "")
+		add(layer, node("Properties70"))
+		add(doc.objects, layer)
+		fbx_connect(&doc, layer_id, stack_id)
+
+		key_ver_prop := fbx.make_i32(4008)
+		key_time_prop := fbx.make_i64s(times)
+		key_attr_flags_prop := fbx.make_i32s({4})
+		key_attr_data_prop := fbx.make_f32s({0, 0, 0, 0})
+		key_attr_ref_prop := fbx.make_i32s({i32(clip.frames)})
+
+		tx := make([]f32, clip.frames)
+		ty := make([]f32, clip.frames)
+		tz := make([]f32, clip.frames)
+		rx := make([]f32, clip.frames)
+		ry := make([]f32, clip.frames)
+		rz := make([]f32, clip.frames)
+		sx, sy, sz: []f32
+		if len(clip.scales) > 0 {
+			sx = make([]f32, clip.frames)
+			sy = make([]f32, clip.frames)
+			sz = make([]f32, clip.frames)
+		}
+		for b, i in skeleton.bones {
+			prev_euler := rest_eulers[i]
+			emit_scale := false
+			rest_s := b.rest.scale
+			moved, turned := !sparse, !sparse
+			for f in 0 ..< clip.frames {
+				at := f * bone_count + i
+				t := clip.translations[at]
+				tx[f] = f32(f64(t.x) * scale_to_cm)
+				ty[f] = f32(f64(t.y) * scale_to_cm)
+				tz[f] = f32(f64(t.z) * scale_to_cm)
+				moved ||= t != b.rest.translation
+				turned ||= clip.rotations[at] != b.rest.rotation
+				e := euler_from_quat(clip.rotations[at], prev_euler)
+				prev_euler = e
+				rx[f], ry[f], rz[f] = f32(e.x), f32(e.y), f32(e.z)
+				if len(clip.scales) > 0 {
+					s := clip.scales[at]
+					sx[f], sy[f], sz[f] = s.x, s.y, s.z
+					if abs(s.x - 1) > 1e-6 || abs(s.y - 1) > 1e-6 || abs(s.z - 1) > 1e-6 ||
+					   abs(s.x - rest_s.x) > 1e-6 || abs(s.y - rest_s.y) > 1e-6 || abs(s.z - rest_s.z) > 1e-6 {
+						emit_scale = true
+					}
 				}
 			}
+			if moved {
+				add_curve_channel(&doc, layer_id, bone_ids[i], "T", "Lcl Translation", {tx, ty, tz}, key_ver_prop, key_time_prop, key_attr_flags_prop, key_attr_data_prop, key_attr_ref_prop)
+			}
+			if turned {
+				add_curve_channel(&doc, layer_id, bone_ids[i], "R", "Lcl Rotation", {rx, ry, rz}, key_ver_prop, key_time_prop, key_attr_flags_prop, key_attr_data_prop, key_attr_ref_prop)
+			}
+			if emit_scale {
+				add_curve_channel(&doc, layer_id, bone_ids[i], "S", "Lcl Scaling", {sx, sy, sz}, key_ver_prop, key_time_prop, key_attr_flags_prop, key_attr_data_prop, key_attr_ref_prop)
+			}
 		}
-		add_curve_channel(&doc, layer_id, bone_ids[i], "T", "Lcl Translation", {tx, ty, tz}, key_ver_prop, key_time_prop, key_attr_flags_prop, key_attr_data_prop, key_attr_ref_prop)
-		add_curve_channel(&doc, layer_id, bone_ids[i], "R", "Lcl Rotation", {rx, ry, rz}, key_ver_prop, key_time_prop, key_attr_flags_prop, key_attr_data_prop, key_attr_ref_prop)
-		if emit_scale {
-			add_curve_channel(&doc, layer_id, bone_ids[i], "S", "Lcl Scaling", {sx, sy, sz}, key_ver_prop, key_time_prop, key_attr_flags_prop, key_attr_data_prop, key_attr_ref_prop)
+		for track in clip.morphs {
+			percents := make([]f32, clip.frames)
+			for &p, f in percents {
+				p = track.weights[f] * 100
+			}
+			cn_id, curve_id := fbx_next_id(&doc), fbx_next_id(&doc)
+			cn := node("AnimationCurveNode", cn_id, fbx_object_name("DeformPercent", "AnimCurveNode"), "")
+			cn_props := node("Properties70")
+			add(cn_props, p70("d|DeformPercent", "Number", f64(percents[0])))
+			add(cn, cn_props)
+			curve := node("AnimationCurve", curve_id, fbx_object_name("", "AnimCurve"), "")
+			add(curve, node("Default", f64(percents[0])), node_prop("KeyVer", key_ver_prop), node_prop("KeyTime", key_time_prop), node("KeyValueFloat", percents), node_prop("KeyAttrFlags", key_attr_flags_prop), node_prop("KeyAttrDataFloat", key_attr_data_prop), node_prop("KeyAttrRefCount", key_attr_ref_prop))
+			add(doc.objects, cn, curve)
+			fbx_connect(&doc, cn_id, layer_id)
+			fbx_connect_prop(&doc, cn_id, doc.morph_ids[track.mesh][track.morph], "DeformPercent")
+			fbx_connect_prop(&doc, curve_id, cn_id, "d|DeformPercent")
 		}
+		take := node("Take", take_name)
+		add(take, node("FileName", strings.concatenate({take_name, ".tak"})), node("LocalTime", start_ticks, stop_ticks), node("ReferenceTime", start_ticks, stop_ticks))
+		add(takes, take)
 	}
-
-	takes := node("Takes")
-	take := node("Take", take_name)
-	add(take, node("FileName", strings.concatenate({take_name, ".tak"})), node("LocalTime", start_ticks, stop_ticks), node("ReferenceTime", start_ticks, stop_ticks))
-	add(takes, node("Current", take_name), take)
 	add(doc.root, takes)
 
 	return fbx.write(finish(doc.root), allocator)

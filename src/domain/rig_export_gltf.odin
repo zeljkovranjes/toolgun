@@ -9,6 +9,7 @@ import "core:strings"
 
 import "../formats/gltf"
 import "../formats/kv3"
+import "../formats/model"
 
 // Reads a texture an export embeds (a GLB), by its portable path.
 Rig_Texture_Reader :: struct {
@@ -225,14 +226,14 @@ view :: proc(w: ^Writer, bytes: []byte, target := 0) -> int {
 }
 
 @(private = "file")
-floats :: proc(w: ^Writer, values: []f32, components: int, type: string, position := false) -> int {
+floats :: proc(w: ^Writer, values: []f32, components: int, type: string, position := false, target := 34962) -> int {
 	for v in values {
 		if !rig_finite_f(v) {
 			w.error = "Non-finite glTF export value."
 		}
 	}
 	a := Accessor {
-		view      = view(w, transmute([]byte)runtime.Raw_Slice{raw_data(values), len(values) * 4}, type == "MAT4" ? 0 : 34962),
+		view      = view(w, transmute([]byte)runtime.Raw_Slice{raw_data(values), len(values) * 4}, type == "MAT4" ? 0 : target),
 		component = 5126,
 		count     = len(values) / components,
 		type      = type,
@@ -271,14 +272,161 @@ integers :: proc(w: ^Writer, values: []int, components: int, short: bool) -> int
 	return len(w.accessors) - 1
 }
 
+// Every clip as an animation. What stays at rest throughout has no channel,
+// and what never changes has one key.
+@(private = "file")
+gltf_animations :: proc(w: ^Writer, j: ^Json, rig: ^Rig_Generated, clips: []model.Clip, character: ^Rig_Character, node_of: []int) {
+	if len(clips) == 0 {
+		return
+	}
+	Channel :: struct {
+		node, input, output: int,
+		path:                string,
+	}
+	key(j, "animations")
+	open(j, '[')
+	for clip in clips {
+		times := make([]f32, max(clip.frames, 1))
+		for &t, f in times {
+			t = f32(f64(f) / f64(clip.fps))
+		}
+		every, once := -1, -1
+		channels := make([dynamic]Channel)
+		// The first value when all are the same.
+		put :: proc(w: ^Writer, channels: ^[dynamic]Channel, times: []f32, every, once: ^int, values: []f32, width: int, type: string, node: int, path: string) {
+			still := true
+			for v, i in values {
+				if v != values[i % width] {
+					still = false
+					break
+				}
+			}
+			input := still ? once : every
+			if input^ < 0 {
+				input^ = floats(w, still ? times[:1] : times, 1, "SCALAR", true, 0)
+			}
+			append(channels, Channel{node, input^, floats(w, still ? values[:width] : values, path == "weights" ? 1 : width, type, false, 0), path})
+		}
+		n := clip.bone_count
+		for _, b in rig.bones {
+			rest_at, rest_turn := rig_bone_local(rig, b)
+			moved, turned, scaled := false, false, false
+			for f in 0 ..< clip.frames {
+				at := f * n + b
+				moved ||= rig_length_sq(clip.translations[at] - rest_at) > 1e-10
+				turned ||= min(rig_q_length_sq(clip.rotations[at] - rest_turn), rig_q_length_sq(clip.rotations[at] + rest_turn)) > 1e-12
+				scaled ||= rig_length_sq(clip.scales[at] - 1) > 1e-10
+			}
+			if moved {
+				values := make([]f32, clip.frames * 3)
+				for f in 0 ..< clip.frames {
+					v := clip.translations[f * n + b] / 100
+					values[f * 3], values[f * 3 + 1], values[f * 3 + 2] = v.x, v.y, v.z
+				}
+				put(w, &channels, times, &every, &once, values, 3, "VEC3", b, "translation")
+			}
+			if turned {
+				values := make([]f32, clip.frames * 4)
+				for f in 0 ..< clip.frames {
+					q := clip.rotations[f * n + b]
+					values[f * 4], values[f * 4 + 1], values[f * 4 + 2], values[f * 4 + 3] = q.x, q.y, q.z, q.w
+				}
+				put(w, &channels, times, &every, &once, values, 4, "VEC4", b, "rotation")
+			}
+			if scaled {
+				values := make([]f32, clip.frames * 3)
+				for f in 0 ..< clip.frames {
+					v := clip.scales[f * n + b]
+					values[f * 3], values[f * 3 + 1], values[f * 3 + 2] = v.x, v.y, v.z
+				}
+				put(w, &channels, times, &every, &once, values, 3, "VEC3", b, "scale")
+			}
+		}
+		for mesh, part in character.meshes {
+			count := len(mesh.morphs)
+			values: []f32
+			for track in clip.morphs {
+				if track.mesh != part {
+					continue
+				}
+				if values == nil {
+					values = make([]f32, clip.frames * count)
+				}
+				for v, f in track.weights {
+					values[f * count + track.morph] = v
+				}
+			}
+			if values != nil {
+				put(w, &channels, times, &every, &once, values, count, "SCALAR", node_of[part], "weights")
+			}
+		}
+		if len(channels) == 0 {
+			// A clip that holds the rest still lasts as long as it does.
+			at, _ := rig_bone_local(rig, 0)
+			values := make([]f32, clip.frames * 3)
+			for f in 0 ..< clip.frames {
+				values[f * 3], values[f * 3 + 1], values[f * 3 + 2] = at.x / 100, at.y / 100, at.z / 100
+			}
+			append(&channels, Channel{0, floats(w, times, 1, "SCALAR", true, 0), floats(w, values, 3, "VEC3", false, 0), "translation"})
+		}
+		comma(j)
+		open(j, '{')
+		key_str(j, "name", clip.name)
+		key(j, "samplers")
+		open(j, '[')
+		for c in channels {
+			comma(j)
+			open(j, '{')
+			key_int(j, "input", c.input)
+			key_int(j, "output", c.output)
+			close(j, '}')
+		}
+		close(j, ']')
+		key(j, "channels")
+		open(j, '[')
+		for c, i in channels {
+			comma(j)
+			open(j, '{')
+			key_int(j, "sampler", i)
+			key(j, "target")
+			open(j, '{')
+			key_int(j, "node", c.node)
+			key_str(j, "path", c.path)
+			close(j, '}')
+			close(j, '}')
+		}
+		close(j, ']')
+		close(j, '}')
+	}
+	close(j, ']')
+}
+
 // GltfExporter.Write: the .gltf document and its .bin buffer (named
 // buffer_name), or with binary a GLB in document and no buffer.
 rig_export_gltf :: proc(character: ^Rig_Character, rig: ^Rig_Generated, buffer_name: string, materials: []Rig_Source_Material, binary: bool, textures: Rig_Texture_Reader, allocator := context.allocator) -> (document, buffer: []byte, error: string) {
+	if len(rig.bones) == 0 {
+		return nil, nil, "glTF export requires between 1 and 65535 bones."
+	}
 	if message := rig_character_validate(character); message != "" {
 		return nil, nil, message
 	}
-	if len(rig.bones) == 0 || len(rig.bones) > 65535 {
-		return nil, nil, "glTF export requires between 1 and 65535 bones."
+	return gltf_write(character, rig, nil, buffer_name, materials, binary, textures, allocator)
+}
+
+// A converted file: its meshes, bones and clips, any of which it may lack.
+converted_gltf :: proc(c: ^Converted, buffer_name: string, materials: []Rig_Source_Material, binary: bool, textures: Rig_Texture_Reader, allocator := context.allocator) -> (document, buffer: []byte, error: string) {
+	if len(c.character.meshes) > 0 {
+		if message := rig_character_validate(&c.character); message != "" {
+			return nil, nil, message
+		}
+	}
+	return gltf_write(&c.character, &c.rig, c.clips, buffer_name, materials, binary, textures, allocator)
+}
+
+@(private = "file")
+gltf_write :: proc(character: ^Rig_Character, rig: ^Rig_Generated, clips: []model.Clip, buffer_name: string, materials: []Rig_Source_Material, binary: bool, textures: Rig_Texture_Reader, allocator: runtime.Allocator) -> (document, buffer: []byte, error: string) {
+	if len(rig.bones) > 65535 {
+		return nil, nil, "glTF holds at most 65535 bones."
 	}
 	arena: runtime.Arena
 	defer runtime.arena_destroy(&arena)
@@ -297,7 +445,10 @@ rig_export_gltf :: proc(character: ^Rig_Character, rig: ^Rig_Generated, buffer_n
 		m := rig_matrix_rigid_inverse(rig_matrix_from(b.rotation, b.position / 100))
 		copy(inverse[i * 16:], m[:])
 	}
-	inverse_accessor := floats(&w, inverse, 16, "MAT4")
+	// Named as a skin's joints even with no mesh to move: programs tell a
+	// skeleton from other nodes by it.
+	skinned := n > 0
+	inverse_accessor := skinned ? floats(&w, inverse, 16, "MAT4") : -1
 
 	Target :: struct {
 		position, normal: int,
@@ -408,7 +559,9 @@ rig_export_gltf :: proc(character: ^Rig_Character, rig: ^Rig_Generated, buffer_n
 			}
 			most := 0
 			for c in corners {
-				most = max(most, len(rig.weights[part_index][c.vertex]))
+				if len(rig.weights) > 0 && len(rig.weights[part_index]) > 0 {
+					most = max(most, len(rig.weights[part_index][c.vertex]))
+				}
 			}
 			sets := (most + 3) / 4
 			for set in 0 ..< sets {
@@ -563,12 +716,16 @@ rig_export_gltf :: proc(character: ^Rig_Character, rig: ^Rig_Generated, buffer_n
 		open(&j, '{')
 		key_str(&j, "name", m.name)
 		key_int(&j, "mesh", k)
-		key_int(&j, "skin", 0)
+		if skinned && len(rig.weights[mesh_parts[k]]) > 0 {
+			key_int(&j, "skin", 0)
+		}
 		close(&j, '}')
 	}
 	close(&j, ']')
-	key(&j, "meshes")
-	open(&j, '[')
+	if len(meshes) > 0 {
+		key(&j, "meshes")
+		open(&j, '[')
+	}
 	for m, k in meshes {
 		comma(&j)
 		open(&j, '{')
@@ -622,21 +779,30 @@ rig_export_gltf :: proc(character: ^Rig_Character, rig: ^Rig_Generated, buffer_n
 		close(&j, ']')
 		close(&j, '}')
 	}
-	close(&j, ']')
-	key(&j, "skins")
-	open(&j, '[')
-	comma(&j)
-	open(&j, '{')
-	key(&j, "joints")
-	open(&j, '[')
-	for i in 0 ..< n {
-		comma(&j)
-		integer(&j, i)
+	if len(meshes) > 0 {
+		close(&j, ']')
 	}
-	close(&j, ']')
-	key_int(&j, "inverseBindMatrices", inverse_accessor)
-	close(&j, '}')
-	close(&j, ']')
+	if skinned {
+		key(&j, "skins")
+		open(&j, '[')
+		comma(&j)
+		open(&j, '{')
+		key(&j, "joints")
+		open(&j, '[')
+		for i in 0 ..< n {
+			comma(&j)
+			integer(&j, i)
+		}
+		close(&j, ']')
+		key_int(&j, "inverseBindMatrices", inverse_accessor)
+		close(&j, '}')
+		close(&j, ']')
+	}
+	node_of := make([]int, len(character.meshes))
+	for part, k in mesh_parts {
+		node_of[part] = n + k
+	}
+	gltf_animations(&w, &j, rig, clips, character, node_of)
 
 	// Materials are written after the buffers are known, as the library
 	// builds them before its document: their images may add buffer views.

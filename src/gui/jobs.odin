@@ -107,6 +107,9 @@ Job_Kind :: enum {
 	Breakable_Open,
 	Breakable_Build,
 	Breakable_Write,
+	// The file converter: a file read; written as another.
+	Converter_Open,
+	Converter_Write,
 	// The Material converter: sources read; thumbnails; a material's maps
 	// for the preview; a conversion.
 	Material_Scan,
@@ -244,6 +247,7 @@ Job :: struct {
 	sway:              Sway_Job,
 	lod:               Lod_Job,
 	breakable:         Breakable_Job,
+	converter:         Converter_Job,
 	material:          Material_Job,
 	unity:             Unity_Job,
 	unreal:            Unreal_Job,
@@ -538,6 +542,8 @@ job_run :: proc(job: ^Job) {
 		lod_job_run(job, s)
 	case .Breakable_Open, .Breakable_Build, .Breakable_Write:
 		breakable_job_run(job, s)
+	case .Converter_Open, .Converter_Write:
+		converter_job_run(job, s)
 	case .Material_Scan, .Material_Thumbs, .Material_Preview, .Material_Convert:
 		material_job_run(job, s)
 	case .Unity_Open, .Unity_Thumbs, .Unity_Import:

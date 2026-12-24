@@ -175,6 +175,13 @@ jobs:
           odin test tests -out:build/breakable-tests -vet -strict-style "${flags[@]}" \
             -define:ODIN_TEST_NAMES=tests.breakable_pieces_add_up_to_the_model,tests.breakable_seed_decides_the_pieces,tests.breakable_mends_open_thin_and_inverted_parts,tests.breakable_follows_the_impact_and_breaks_twice,tests.breakable_reads_what_a_model_is_made_of,tests.breakable_model_is_written_and_replaced,tests.breakable_leaves_the_rest_of_a_model_alone,tests.breakable_settings_read_back
 
+      - name: Check that files convert to every format and back
+        run: |
+          flags=()
+          if [ "$RUNNER_OS" = Windows ]; then flags+=(-linker:msvc); fi
+          odin test tests -out:build/convert-tests -vet -strict-style "${flags[@]}" \
+            -define:ODIN_TEST_NAMES=tests.a_converted_scene_stands_and_moves_as_it_did,tests.a_bvh_puts_the_joints_where_they_were,tests.files_convert_to_every_format_and_back,tests.what_a_format_cannot_hold_is_said,tests.an_animation_converts_without_its_mesh
+
       # Exercise HTTPS and repair on each OS without making every release
       # depend on Hugging Face availability or downloading 20 GB per runner.
       - name: Verify ActionMeshV2 downloads with a pinned upstream file
