@@ -32,13 +32,19 @@ Tool_Category :: enum {
 	Project,
 }
 
-TOOL_CATEGORIES := [Tool_Category]string {
-	.Characters = "Characters",
-	.Animation = "Animation",
-	.Weapons = "Weapons",
-	.Models = "Models and materials",
-	.Importers = "Importers",
-	.Project = "Check and publish",
+Tool_Category_Info :: struct {
+	name: string,
+	// Its key in the GUI settings' "tools_collapsed" object.
+	key:  string,
+}
+
+TOOL_CATEGORIES := [Tool_Category]Tool_Category_Info {
+	.Characters = {"Characters", "characters"},
+	.Animation = {"Animation", "animation"},
+	.Weapons = {"Weapons", "weapons"},
+	.Models = {"Models and materials", "models"},
+	.Importers = {"Importers", "importers"},
+	.Project = {"Check and publish", "project"},
 }
 
 Tool_Info :: struct {
@@ -166,4 +172,30 @@ tools_set_enabled :: proc(settings: ^jsondoc.Object, tool: Tool, on: bool, alloc
 	saved, _ := value.(jsondoc.Object)
 	jsondoc.set(&saved, TOOLS[tool].key, on)
 	jsondoc.set(settings, TOOLS_SETTING, saved)
+}
+
+@(private = "file")
+COLLAPSED_SETTING :: "tools_collapsed"
+
+// The categories collapsed in the sidebar, from GUI settings. One never
+// collapsed or opened is open.
+tools_collapsed :: proc(settings: jsondoc.Object) -> (collapsed: bit_set[Tool_Category]) {
+	value, _ := jsondoc.get(settings, COLLAPSED_SETTING)
+	saved, _ := value.(jsondoc.Object)
+	for info, category in TOOL_CATEGORIES {
+		on, _ := jsondoc.get(saved, info.key)
+		if b, is_bool := on.(bool); is_bool && b {
+			collapsed += {category}
+		}
+	}
+	return
+}
+
+// Collapses or opens a category in GUI settings, keeping the others as they are.
+tools_set_collapsed :: proc(settings: ^jsondoc.Object, category: Tool_Category, on: bool, allocator := context.allocator) {
+	context.allocator = allocator
+	value, _ := jsondoc.get(settings^, COLLAPSED_SETTING)
+	saved, _ := value.(jsondoc.Object)
+	jsondoc.set(&saved, TOOL_CATEGORIES[category].key, on)
+	jsondoc.set(settings, COLLAPSED_SETTING, saved)
 }

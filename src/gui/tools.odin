@@ -26,20 +26,20 @@ tools_screen :: proc() {
 			column_head("Pin", 28)
 			column_head("Tool", 0)
 		}
-		for name, category in presenters.TOOL_CATEGORIES {
+		for group, category in presenters.TOOL_CATEGORIES {
 			headed := false
 			for info, tool in presenters.TOOLS {
-				if info.category != category || !tool_matches(info, name, query) {
+				if info.category != category || !tool_matches(info, group.name, query) {
 					continue
 				}
 				found = true
 				if !headed {
 					headed = true
 					if clay.UI(clay.ID("tool-category", u32(category)))({
-						layout = {sizing = {grow(), fit()}, padding = {pxu(SPACE_3), pxu(SPACE_3), pxu(SPACE_3), pxu(SPACE_1)}},
+						layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_2)},
 						border = {color = t.divider, width = {top = 1}},
 					}) {
-						section_label(name)
+						section_label(group.name)
 					}
 				}
 				index := u32(tool)
@@ -87,11 +87,44 @@ tool_matches :: proc(info: presenters.Tool_Info, category, query: string) -> boo
 	return false
 }
 
+// A category's header in the sidebar, which collapses or shows its tools.
+// Returns whether they show.
+@(private = "file")
+tools_sidebar_header :: proc(category: presenters.Tool_Category, open, first: bool) -> bool {
+	t := ui.theme
+	open := open
+	id := clay.ID("sidebar-category", u32(category))
+	focused := focusable(id)
+	if clicked(id) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE)) {
+		focus_on(id)
+		presenters.tools_set_collapsed(&app.gui, category, open, ui.ctx.allocator)
+		gui_settings_save()
+		open = !open
+		ui.again = true
+	}
+	// As much room above as below. The first is under the sidebar's own line.
+	if clay.UI()({
+		layout = {sizing = {grow(), fit()}, padding = pad(0, SPACE_1)},
+		border = {color = t.divider, width = {top = first ? 0 : 1}},
+	}) {
+		decl := list_row(id, false)
+		decl.border = action_focus(focused)
+		if clay.UI(id)(decl) {
+			section_label(presenters.TOOL_CATEGORIES[category].name)
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+			rail_icon(open ? .Down : .Right, t.text_muted, 12)
+		}
+	}
+	return open
+}
+
 // The tools that are on, by category, under the Tools entry of the sidebar:
 // one click opens one.
 tools_sidebar :: proc() {
 	enabled := presenters.tools_enabled(app.gui)
-	for name, category in presenters.TOOL_CATEGORIES {
+	collapsed := presenters.tools_collapsed(app.gui)
+	first := true
+	for _, category in presenters.TOOL_CATEGORIES {
 		headed := false
 		for info, tool in presenters.TOOLS {
 			if info.category != category || tool not_in enabled {
@@ -99,8 +132,10 @@ tools_sidebar :: proc() {
 			}
 			if !headed {
 				headed = true
-				if clay.UI(clay.ID("sidebar-category", u32(category)))({layout = {sizing = {grow(), fit()}, padding = {pxu(SPACE_2), 0, pxu(SPACE_3), pxu(SPACE_1)}}}) {
-					section_label(name)
+				open := tools_sidebar_header(category, category not_in collapsed, first)
+				first = false
+				if !open {
+					break
 				}
 			}
 			id := clay.ID("sidebar-tool", u32(tool))
