@@ -79,6 +79,11 @@ wv: struct {
 	has_hands:    bool,
 	hands_of:     []int,
 	texture:      ^sdl.Texture,
+	// What a scope's own lens shows.
+	lens:         ^sdl.Texture,
+	// The reticle and rim over it, and what they were drawn for.
+	over, grain:  ^sdl.Texture,
+	over_key:     Lens_Over_Key,
 	target:       raster.Target,
 }
 
@@ -101,6 +106,11 @@ weapon_view_release :: proc() {
 	weapon_picture_release()
 	if wv.texture != nil {
 		sdl.DestroyTexture(wv.texture)
+	}
+	for texture in ([3]^sdl.Texture{wv.lens, wv.over, wv.grain}) {
+		if texture != nil {
+			sdl.DestroyTexture(texture)
+		}
 	}
 	virtual.arena_destroy(&wv.character.arena)
 	virtual.arena_destroy(&wv.hands.arena)
@@ -431,7 +441,9 @@ weapon_canvas :: proc() {
 			}
 			switch {
 			case testing:
-				hint = weapon.is_firearm(session.setup.type) ? "Point to aim · hold to fire · R reloads" : "Point to aim · hold to swing · right click for a heavy attack, held to block · R to look at it"
+				hint = weapon.is_firearm(session.setup.type) ? (len(session.setup.attachments) > 0 ? "Point to aim · hold to fire · hold right click to look down the sight · R reloads" : "Point to aim · hold to fire · R reloads") : "Point to aim · hold to swing · right click for a heavy attack, held to block · R to look at it"
+			case wv.first == 0 && s.attach.aiming:
+				hint = "Looking through the sight"
 			case wv.first == 0:
 				hint = wv.eye_mode == 0 ? "Drag turns the eye · Shift+drag moves it · wheel moves forward" : "Drag moves the eye · wheel moves forward"
 			case Weapon_Page(s.page) == .Grip:
@@ -568,8 +580,10 @@ weapon_camera :: proc(box: clay.BoundingBox) -> (c: Camera3, ok: bool) {
 			}
 			eye, angles, fov = session.eye_auto.pos, weapon.eye_angles(session.eye_auto.rot), weapon.EYE_DEFAULT_FOV
 		}
-		q := weapon.eye_rotation(angles)
-		c.pos = eye
+		aimed: weapon.XForm
+		aimed, fov = weapon_aim_eye(session, {eye, weapon.eye_rotation(angles)}, fov)
+		q := aimed.rot
+		c.pos = aimed.pos
 		c.fwd, c.left, c.up = weapon.rotate(q, weapon.UNIT_X), weapon.rotate(q, weapon.UNIT_Y), weapon.rotate(q, weapon.UNIT_Z)
 		width := min(box.width, box.height * 16 / 9)
 		height := width * 9 / 16
@@ -909,8 +923,14 @@ weapon_view_draw :: proc(box: clay.BoundingBox, _: Weapon_View_Draw) {
 	plain := u16(len(wv.materials) - 1)
 	p := &s.shown.weapon.preview
 	testing := weapon_testing()
+	own := Tri_Look{plain = plain, count = int(plain), materials = wv.materials}
+	on := testing ? weapon_test_on() : weapon.attach_fitted(session.setup.attachments[:])
+	// Where the sight's part of the gun is, for its lens.
+	lens_from: Maybe(weapon.XForm)
 	if testing {
 		weapon_test_board(c, session)
+	} else if wv.first == 0 && weapon_aim_share() > 0 {
+		weapon_aim_scene(c)
 	}
 	if testing && !p.has_fp {
 		held := weapon_test_held(session)
@@ -919,7 +939,13 @@ weapon_view_draw :: proc(box: clay.BoundingBox, _: Weapon_View_Draw) {
 		for p0, v in mesh.positions {
 			positions[v] = weapon.transform_point(held, p0)
 		}
-		add_tri_mesh(&b, c, mesh, session.analysis.weapon_triangles, positions, plain, t)
+		add_tri_mesh(&b, c, mesh, session.analysis.weapon_triangles, positions, own, t)
+		moved: [weapon.Attach_Slot]weapon.XForm
+		for &x in moved {
+			x = held
+		}
+		weapon_attach_draw(&b, &materials, c, session, on, moved, t)
+		lens_from = moved[.Sight]
 	} else if wv.first == 0 {
 		if !p.has_fp {
 			return
@@ -968,7 +994,23 @@ weapon_view_draw :: proc(box: clay.BoundingBox, _: Weapon_View_Draw) {
 			}
 			positions[v] = total > 0 ? sum / total : p0
 		}
-		add_tri_mesh(&b, c, mesh, fp.triangles, positions, plain, t)
+		add_tri_mesh(&b, c, mesh, fp.triangles, positions, own, t)
+		moved: [weapon.Attach_Slot]weapon.XForm
+		for &x, slot in moved {
+			x = weapon.XFORM_IDENTITY
+			bone := session.mounts[slot].bone
+			if session.arms != nil {
+				bone = session.arms.renamed[bone] or_else bone
+				if slot == .Magazine && session.arms.magazine != "" {
+					bone = session.arms.magazine
+				}
+			}
+			if at := weapon.index_of(skeleton^, bone); at >= 0 {
+				x = skin[at]
+			}
+		}
+		weapon_attach_draw(&b, &materials, c, session, on, moved, t)
+		lens_from = moved[.Sight]
 		if wv.has_hands {
 			add_rig_view(&b, &materials, c, &wv.hands, wv.hands_of, world, t)
 		}
@@ -994,10 +1036,28 @@ weapon_view_draw :: proc(box: clay.BoundingBox, _: Weapon_View_Draw) {
 				}
 				positions[v] = weapon.transform_point(held, p)
 			}
-			add_tri_mesh(&b, c, mesh, session.analysis.weapon_triangles, positions, plain, t)
+			add_tri_mesh(&b, c, mesh, session.analysis.weapon_triangles, positions, own, t)
+			moved: [weapon.Attach_Slot]weapon.XForm
+			for &x, slot in moved {
+				x = held
+				if at := weapon.index_of(session.analysis.asset.skeleton, session.mounts[slot].bone); parts != nil && at >= 0 && at < len(parts) {
+					x = weapon.compose(held, parts[at])
+				}
+			}
+			weapon_attach_draw(&b, &materials, c, session, on, moved, t)
+			lens_from = moved[.Sight]
 		}
 	}
-	weapon_rasterize(c.frame, &b, materials[:])
+	scoped := weapon_scoped(session)
+	if !scoped {
+		weapon_rasterize(c.frame, &b, materials[:])
+	}
+	if wv.first == 0 && weapon_aim_share() > 0 {
+		weapon_draw_reticle(c, session, scoped)
+	}
+	if lens, read, sight := weapon_lens_shown(session); sight && !testing && weapon_aim_share() == 0 && Weapon_Page(s.page) == .Attach && lens_from != nil {
+		weapon_draw_lens_mark(c, session, lens, read, lens_from.?)
+	}
 	if testing {
 		weapon_test_sight(c)
 	} else {
@@ -1022,10 +1082,323 @@ weapon_view_draw :: proc(box: clay.BoundingBox, _: Weapon_View_Draw) {
 	}
 }
 
+// A mesh's materials in a picture's list: where they start, and the one for
+// triangles without. tints colour those without a texture, grey when nil.
+Tri_Look :: struct {
+	base, plain: u16,
+	count:       int,
+	materials:   []raster.Material,
+	tints:       [][4]f32,
+}
+
+weapon_plain_material :: proc() -> u16 {
+	return u16(len(wv.materials) - 1)
+}
+
+// How far the gun is brought up to the eye, 0 to 1.
+@(private = "file")
+weapon_aim_share :: proc() -> f32 {
+	if weapon_testing() {
+		return weapon_test_aim()
+	}
+	return app.weapon.attach.aiming && wv.first == 0 ? 1 : 0
+}
+
+// The sight on the gun, as shown.
+@(private = "file")
+weapon_sight_on :: proc(session: ^usecases.Weapon_Session) -> (part: weapon.Attachment, ok: bool) {
+	on := weapon_testing() ? weapon_test_on() : weapon.attach_fitted(session.setup.attachments[:])
+	if i := on[.Sight]; i >= 0 && i < len(session.setup.attachments) {
+		return session.setup.attachments[i], true
+	}
+	return
+}
+
+// Through a scope there is only its picture, as in the game.
+@(private = "file")
+weapon_scoped :: proc(session: ^usecases.Weapon_Session) -> bool {
+	part, ok := weapon_sight_on(session)
+	return ok && part.effect == .Cross && !weapon.attach_through_lens(part) && wv.first == 0 && weapon_aim_share() > 0.92
+}
+
+// The sight on the gun when it is looked through its own lens, and its model.
+@(private = "file")
+weapon_lens_shown :: proc(session: ^usecases.Weapon_Session) -> (part: weapon.Attachment, read: ^usecases.Weapon_Attachment, ok: bool) {
+	part = weapon_sight_on(session) or_return
+	if !weapon.attach_through_lens(part) || !session.mounts[.Sight].found {
+		return
+	}
+	read = weapon_attach_model(part)
+	return part, read, read != nil && read.error == ""
+}
+
+// How much the view turns slower for a sight's zoom that the camera has not.
+weapon_lens_zoom :: proc(session: ^usecases.Weapon_Session) -> f32 {
+	part, _, ok := weapon_lens_shown(session)
+	return ok ? max(part.stats[.Zoom], 1) : 1
+}
+
+// The lens's corners on the screen, its middle and how far a radius reaches
+// there; the gun's space moved.
+@(private = "file")
+weapon_lens_corners :: proc(c: Camera3, session: ^usecases.Weapon_Session, part: weapon.Attachment, read: ^usecases.Weapon_Attachment, moved: weapon.XForm) -> (corners: [][2]f32, radius: f32, ok: bool) {
+	at, wide := usecases.weapon_lens(session, part, &read.model)
+	middle, _ := project3(c, weapon.transform_point(moved, at)) or_return
+	side, _ := project3(c, weapon.transform_point(moved, at + {0, wide, 0})) or_return
+	mesh := &read.lens.mesh
+	corners = make([][2]f32, len(mesh.positions), context.temp_allocator)
+	for p, i in mesh.positions {
+		corners[i], _ = project3(c, weapon.transform_point(moved, at + p * wide)) or_return
+	}
+	return corners, linalg.length(side - middle), true
+}
+
+// Where the lens is, while it is set on the page.
+@(private = "file")
+weapon_draw_lens_mark :: proc(c: Camera3, session: ^usecases.Weapon_Session, part: weapon.Attachment, read: ^usecases.Weapon_Attachment, moved: weapon.XForm) {
+	corners, _, ok := weapon_lens_corners(c, session, part, read, moved)
+	if !ok {
+		return
+	}
+	// The edges only one of its faces has.
+	mesh := &read.lens.mesh
+	seen := make(map[[2]i32]int, len(mesh.indices), context.temp_allocator)
+	for v, i in mesh.indices {
+		w := mesh.indices[i % 3 == 2 ? i - 2 : i + 1]
+		seen[{min(v, w), max(v, w)}] += 1
+	}
+	for edge, count in seen {
+		if count == 1 {
+			stroke(corners[edge[0]], corners[edge[1]], max(1.5, px(1.5)), to_fcolor(ui.theme.accent_text))
+		}
+	}
+}
+
+// What a sight is looked through at in the preview: a floor and a board a
+// person's size, as the test has them, ten metres off.
+@(private = "file")
+weapon_aim_scene :: proc(c: Camera3) {
+	weapon_range_scene(c, 394)
+}
+
+// The magnified picture in the lens, its reticle over it and dark towards
+// the rim, as the game's shader draws it.
+@(private = "file")
+weapon_draw_lens :: proc(c: Camera3, session: ^usecases.Weapon_Session, part: weapon.Attachment, read: ^usecases.Weapon_Attachment) {
+	SIZE :: 768
+	corners, radius, ok := weapon_lens_corners(c, session, part, read, weapon.XFORM_IDENTITY)
+	if !ok || radius < 2 {
+		return
+	}
+	if wv.lens == nil {
+		wv.lens = sdl.CreateTexture(ui.renderer, .RGBA32, .TARGET, SIZE, SIZE)
+		if wv.lens == nil {
+			return
+		}
+		_ = sdl.SetTextureBlendMode(wv.lens, sdl.BLENDMODE_NONE)
+	}
+	// The picture, in a texture of its own as the game's camera makes it.
+	own := ui.theme
+	night := part.night
+	if night.style == .Image && read.ramp.width == 0 {
+		night.style = .Own
+	}
+	if night.style != .Off {
+		// The scene in the dark, as the night vision shows its colours.
+		ui.theme = night_palette(night, read.ramp)
+	}
+	background := ui.theme.viewport
+	before := sdl.GetRenderTarget(ui.renderer)
+	_ = sdl.SetRenderTarget(ui.renderer, wv.lens)
+	_ = sdl.SetRenderClipRect(ui.renderer, nil)
+	_ = sdl.SetRenderDrawColor(ui.renderer, u8(background.r), u8(background.g), u8(background.b), 255)
+	_ = sdl.RenderClear(ui.renderer)
+	inside := c
+	inside.frame = {0, 0, SIZE, SIZE}
+	inside.center = {SIZE / 2, SIZE / 2}
+	inside.focal = c.focal * max(part.stats[.Zoom], 1) * SIZE / 2 / radius
+	if weapon_testing() {
+		weapon_test_board(inside, session)
+	} else {
+		weapon_aim_scene(inside)
+	}
+	ui.theme = own
+	_ = sdl.SetRenderTarget(ui.renderer, before)
+	lens_over_update(part, read, 1 / radius)
+	// Across the lens, whatever its shape: the picture through its glass,
+	// then the reticle and the dark rim.
+	mesh := &read.lens.mesh
+	vertices := make([]sdl.Vertex, len(mesh.indices), context.temp_allocator)
+	Layer :: struct {
+		texture: ^sdl.Texture,
+		color:   [4]f32,
+	}
+	grain := night.style == .Image ? weapon.Vec3{1, 1, 1} : night.color
+	layers := [3]Layer{{wv.lens, {part.look.tint.x, part.look.tint.y, part.look.tint.z, 1}}, {night.style != .Off && night.grain > 0 ? night_grain() : nil, {grain.x, grain.y, grain.z, night.grain}}, {wv.over, {1, 1, 1, 1}}}
+	for layer, i in layers {
+		if layer.texture == nil {
+			continue
+		}
+		for v, k in mesh.indices {
+			uv := mesh.corner_uvs[k]
+			if i == 1 && weapon_view_busy() {
+				// The same grain another way round, so that it moves.
+				turn := int(sdl.GetTicks() / 33)
+				uv = {turn & 1 != 0 ? 1 - uv.x : uv.x, turn & 2 != 0 ? 1 - uv.y : uv.y}
+				if turn % 5 < 2 {
+					uv = uv.yx
+				}
+			}
+			vertices[k] = {sdl.FPoint(corners[v]), sdl.FColor(layer.color), sdl.FPoint(uv)}
+		}
+		_ = sdl.RenderGeometry(ui.renderer, layer.texture, raw_data(vertices), i32(len(vertices)), nil, 0)
+	}
+}
+
+// The dark theme's colours, a scene in the dark, as the night vision shows them.
+@(private = "file")
+night_palette :: proc(night: weapon.Night_Vision, ramp: weapon.Picture) -> Palette {
+	palette := DARK
+	colors := (cast([^]clay.Color)&palette)[:size_of(Palette) / size_of(clay.Color)]
+	for &color in colors {
+		light := weapon.Vec3{srgb_to_linear(color.r / 255), srgb_to_linear(color.g / 255), srgb_to_linear(color.b / 255)}
+		seen := weapon.night_seen(night, ramp, light, 0)
+		for k in 0 ..< 3 {
+			v := clamp(seen[k], 0, 1)
+			color[k] = (v <= 0.0031308 ? v * 12.92 : 1.055 * math.pow(v, 1 / 2.4) - 0.055) * 255
+		}
+	}
+	return palette
+}
+
+// Specks lighter and darker by chance, as strong as their cover.
+@(private = "file")
+night_grain :: proc() -> ^sdl.Texture {
+	SIDE :: 256
+	if wv.grain == nil {
+		wv.grain = sdl.CreateTexture(ui.renderer, .RGBA32, .STATIC, SIDE, SIDE)
+		if wv.grain == nil {
+			return nil
+		}
+		_ = sdl.SetTextureBlendMode(wv.grain, sdl.BLENDMODE_BLEND)
+		pixels := make([]u8, SIDE * SIDE * 4, context.temp_allocator)
+		seed := u32(0x9E3779B9)
+		for i in 0 ..< SIDE * SIDE {
+			seed ~= seed << 13
+			seed ~= seed >> 17
+			seed ~= seed << 5
+			speck := int(seed & 255) - 128
+			pixels[i * 4], pixels[i * 4 + 1], pixels[i * 4 + 2] = speck > 0 ? 255 : 0, speck > 0 ? 255 : 0, speck > 0 ? 255 : 0
+			pixels[i * 4 + 3] = u8(min(abs(speck), 127) * 2)
+		}
+		_ = sdl.UpdateTexture(wv.grain, nil, raw_data(pixels), SIDE * 4)
+	}
+	return wv.grain
+}
+
+// What decides the reticle and rim as drawn.
+@(private = "file")
+Lens_Over_Key :: struct {
+	reticle:         weapon.Reticle,
+	size, line, rim: f32,
+	color:           weapon.Vec3,
+	effect:          weapon.Attach_Effect,
+	shape:           weapon.Lens_Shape,
+	image:           rawptr,
+	pixel:           f32,
+}
+
+@(private = "file")
+lens_over_update :: proc(part: weapon.Attachment, read: ^usecases.Weapon_Attachment, pixel: f32) {
+	SIDE :: 512
+	look := part.look
+	key := Lens_Over_Key{look.reticle, look.size, look.line, look.rim, part.color, part.effect, read.lens.shape, raw_data(read.image.pixels), pixel}
+	if wv.over != nil && wv.over_key == key {
+		return
+	}
+	if wv.over == nil {
+		wv.over = sdl.CreateTexture(ui.renderer, .RGBA32, .STREAMING, SIDE, SIDE)
+		if wv.over == nil {
+			return
+		}
+		_ = sdl.SetTextureBlendMode(wv.over, sdl.BLENDMODE_BLEND_PREMULTIPLIED)
+	}
+	wv.over_key = key
+	pixels := weapon.lens_over(part, read.lens.shape, read.image, SIDE, max(pixel, 2.0 / SIDE), context.temp_allocator)
+	_ = sdl.UpdateTexture(wv.over, nil, raw_data(pixels), SIDE * 4)
+}
+
+// The eye moved behind the gun's sight as aiming moves the gun before the
+// eye, in the gun's space.
+@(private = "file")
+weapon_aim_eye :: proc(session: ^usecases.Weapon_Session, eye: weapon.XForm, fov: f32) -> (aimed: weapon.XForm, narrowed: f32) {
+	share := weapon_aim_share()
+	if share <= 0 {
+		return eye, fov
+	}
+	point := weapon.gun_sight_line(session.analysis, &session.mounts)
+	effect := weapon.Attach_Effect.None
+	zoom := weapon.AIM_ZOOM
+	if part, ok := weapon_sight_on(session); ok {
+		if read := weapon_attach_model(part); read != nil && read.error == "" {
+			point = usecases.weapon_sight_point(session, part, &read.model)
+		}
+		effect, zoom = part.effect, max(part.stats[.Zoom], 1)
+	}
+	away := usecases.weapon_sight_distance(session, point, effect)
+	if part, read, ok := weapon_lens_shown(session); ok {
+		// Only the lens is magnified.
+		away, zoom = weapon.lens_distance(weapon.attach_lens(&read.model, part).radius), 1
+	}
+	s := math.smoothstep(f32(0), 1, share)
+	aimed = {linalg.lerp(eye.pos, point - {away, 0, 0}, s), linalg.quaternion_slerp(eye.rot, weapon.QUAT_IDENTITY, s)}
+	narrowed = math.to_degrees(2 * math.atan(math.tan(math.to_radians(fov) / 2) / linalg.lerp(f32(1), zoom, s)))
+	return
+}
+
+// What the sight looked through shows: its own lens, a scope's dark surround
+// and cross, or its dot.
+@(private = "file")
+weapon_draw_reticle :: proc(c: Camera3, session: ^usecases.Weapon_Session, scoped: bool) {
+	if part, read, through := weapon_lens_shown(session); through {
+		if weapon_aim_share() > 0.5 {
+			weapon_draw_lens(c, session, part, read)
+		}
+		return
+	}
+	part, ok := weapon_sight_on(session)
+	if !ok || weapon_aim_share() <= 0.9 {
+		return
+	}
+	color := sdl.FColor{part.color.x, part.color.y, part.color.z, 1}
+	size := c.frame.height / 1080
+	if scoped {
+		reach := c.frame.height * 0.44
+		black := sdl.FColor{0, 0, 0, 1}
+		// Strips from the circle's edge out to the frame's.
+		for y := c.frame.y; y < c.frame.y + c.frame.height; y += 1 {
+			d := y - c.center.y
+			half := abs(d) < reach ? math.sqrt(reach * reach - d * d) : 0
+			stroke({c.frame.x, y}, {c.center.x - half, y}, 1.5, black)
+			stroke({c.center.x + half, y}, {c.frame.x + c.frame.width, y}, 1.5, black)
+		}
+		line := sdl.FColor{0, 0, 0, 0.85}
+		width := max(1, 1.5 * size)
+		stroke(c.center - {reach, 0}, c.center - {5 * size, 0}, width, line)
+		stroke(c.center + {5 * size, 0}, c.center + {reach, 0}, width, line)
+		stroke(c.center + {0, 5 * size}, c.center + {0, reach}, width, line)
+		disc(c.center, max(1.5, 1.5 * size), color)
+	} else if part.effect == .Dot {
+		glow := color
+		glow.a = 0.25
+		disc(c.center, 6 * size, glow)
+		disc(c.center, max(1.5, 2.5 * size), color)
+	}
+}
+
 // A weapon mesh's triangles, a vertex per corner (its UVs are per corner),
 // lit flat and textured by the scene material each names.
-@(private = "file")
-add_tri_mesh :: proc(b: ^Batch, c: Camera3, mesh: ^weapon.Tri_Mesh, triangles: []int, positions: [][3]f32, plain: u16, t: Palette) {
+add_tri_mesh :: proc(b: ^Batch, c: Camera3, mesh: ^weapon.Tri_Mesh, triangles: []int, positions: [][3]f32, look: Tri_Look, t: Palette) {
 	grey := [4]f32{srgb_to_linear(f32(t.border_strong.r) / 255), srgb_to_linear(f32(t.border_strong.g) / 255), srgb_to_linear(f32(t.border_strong.b) / 255), 1}
 	for tri in triangles {
 		corners: [3][3]f32
@@ -1041,15 +1414,19 @@ add_tri_mesh :: proc(b: ^Batch, c: Camera3, mesh: ^weapon.Tri_Mesh, triangles: [
 			continue
 		}
 		n := linalg.normalize0(linalg.cross(corners[1] - corners[0], corners[2] - corners[0]))
-		material := plain
-		textured := false
+		material := look.plain
+		tint := grey
 		if mesh.triangle_material != nil {
-			if m := int(mesh.triangle_material[tri]); m >= 0 && m < int(plain) {
-				material = u16(m)
-				textured = wv.materials[m].texture != nil
+			if m := int(mesh.triangle_material[tri]); m >= 0 && m < look.count {
+				material = look.base + u16(m)
+				if look.materials[m].texture != nil {
+					tint = {1, 1, 1, 1}
+				} else if look.tints != nil {
+					tint = look.tints[m]
+				}
 			}
 		}
-		color := studio_two_sided(n, c.left, c.up, c.fwd, textured ? [4]f32{1, 1, 1, 1} : grey)
+		color := studio_two_sided(n, c.left, c.up, c.fwd, tint)
 		first := i32(len(b.screen))
 		for k in 0 ..< 3 {
 			append(&b.screen, screens[k])

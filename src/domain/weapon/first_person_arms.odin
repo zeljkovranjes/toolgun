@@ -38,6 +38,8 @@ First_Person_Arms :: struct {
 	// engine merges the arms onto every bone of the same name.
 	bones:      []string,
 	renamed:    map[string]string,
+	// The bone its magazine moves on, "" without one.
+	magazine:   string,
 	// How the left hand reloads.
 	reload:     string,
 }
@@ -1179,6 +1181,7 @@ first_person_arms_build :: proc(a: ^Weapon_Analysis, setup: ^Weapon_Setup, prima
 	hand_on_magazine(&m, &bvh, skin[.Left])
 	mag := gun_part(&g, .Magazine)
 	if mag != nil {
+		arms.magazine = g.defs[mag.bone].name
 		m.exit = magazine_exit(a, &g, mag, setup.type == .Pistol)
 	} else {
 		// Nothing comes out: the hand feeds the gun from just off it.

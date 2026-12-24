@@ -26,6 +26,28 @@ Weapon_Preview :: struct {
 	hands:         Retarget_Source,
 	has_hands:     bool,
 	hands_note:    string,
+	parts:         Weapon_Parts,
+}
+
+// Attachments as they are drawn: their models, and for each the colour
+// image of its materials.
+Weapon_Parts :: struct {
+	read:   []Weapon_Attachment,
+	images: [][]model.Image,
+}
+
+weapon_parts_load :: proc(s: Services, list: []weapon.Attachment, mounts: weapon.Attach_Mounts, allocator := context.allocator) -> Weapon_Parts {
+	return weapon_parts_of(s, weapon_attachments_read(s, list, mounts, allocator), allocator)
+}
+
+@(private = "file")
+weapon_parts_of :: proc(s: Services, read: []Weapon_Attachment, allocator := context.allocator) -> (p: Weapon_Parts) {
+	p.read = read
+	p.images = make([][]model.Image, len(read), allocator)
+	for &a, i in read {
+		p.images[i] = weapon_images(s, &a.session, allocator)
+	}
+	return
 }
 
 // Reads what the preview needs; the engine path finds the character's
@@ -53,6 +75,7 @@ weapon_preview_load :: proc(s: Services, session: ^Weapon_Session, engine_path: 
 		p.fp, p.has_fp = weapon.first_person_build(session.analysis)
 	}
 	p.images = weapon_images(s, session)
+	p.parts = weapon_parts_of(s, session.attachments)
 	if engine_path == "" {
 		p.character_note = "No s&box install was found, so the character is drawn as its bones."
 		return

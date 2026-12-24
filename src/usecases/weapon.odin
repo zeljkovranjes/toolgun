@@ -76,6 +76,9 @@ Weapon_Session :: struct {
 	// them, and why they could not be.
 	arms:            ^weapon.First_Person_Arms,
 	arms_error:      string,
+	// Where attachments go on the gun, and the models of the setup's list.
+	mounts:          weapon.Attach_Mounts,
+	attachments:     []Weapon_Attachment,
 	// The weapon's own third-person clips and what each plays, or why not.
 	character_clips: []Weapon_Character_Clip,
 	// A VMDL source's material remaps (its FBX material to its .vmat): the
@@ -129,6 +132,10 @@ Weapon_Open_Request :: struct {
 	category:      Maybe(string),
 	// Its own third-person clips, over the setup's: files is the list where
 	// use is Files.
+	// Its attachments, replacing the setup's, and settings of them
+	// (weapon.attachments_set).
+	attachments:     Maybe([]weapon.Attachment),
+	attachments_set: string,
 	character_files_use: Maybe(weapon.Character_Files),
 	character_files: []string,
 	// A project (and folder under Assets) whose earlier bake's setup is
@@ -635,11 +642,33 @@ weapon_open :: proc(s: Services, request: Weapon_Open_Request, allocator := cont
 			}
 		}
 	}
+	if list, ok := request.attachments.?; ok {
+		session.setup.attachments = make([dynamic]weapon.Attachment)
+		for part in list {
+			part := part
+			if _, made := weapon.attach_made(part.source); !made {
+				part.source = s.files.absolute_path(part.source, context.allocator)
+			}
+			append(&session.setup.attachments, part)
+		}
+	}
+	if request.attachments_set != "" {
+		if problem := weapon.attachments_set(session.setup.attachments[:], request.attachments_set); problem != "" {
+			return session, strings.clone(problem)
+		}
+	}
+	for &part in session.setup.attachments {
+		for file in ([4]^string{&part.sound, &part.look.image, &part.lens_file, &part.night.image}) {
+			if file^ != "" {
+				file^ = s.files.absolute_path(file^, context.allocator)
+			}
+		}
+	}
 	weapon_apply_grip_request(session, request)
 	lap(session, "set up", &start)
 	weapon_find_character_clips(s, session)
 	lap(session, "character clips", &start)
-	weapon_finish_open(session, request, &start)
+	weapon_finish_open(s, session, request, &start)
 	return session, ""
 }
 
@@ -794,7 +823,7 @@ weapon_scale_request :: proc(session: ^Weapon_Session, request: Weapon_Open_Requ
 }
 
 @(private = "file")
-weapon_finish_open :: proc(session: ^Weapon_Session, request: Weapon_Open_Request, start: ^time.Tick) {
+weapon_finish_open :: proc(s: Services, session: ^Weapon_Session, request: Weapon_Open_Request, start: ^time.Tick) {
 	session.rig, session.has_rig = weapon.character_rig_from(&session.character.skeleton, request.character == .Citizen)
 	if session.has_rig {
 		weapon_choose_hold(session)
@@ -804,6 +833,7 @@ weapon_finish_open :: proc(session: ^Weapon_Session, request: Weapon_Open_Reques
 	lap(session, "grip", start)
 	weapon_add_arms(session)
 	weapon_place_eye(session, request)
+	weapon_attachments_load(s, session)
 	lap(session, "first-person arms", start)
 	session.checks = weapon.validate({setup = &session.setup, analysis = session.analysis, grip = session.has_grip ? &session.grip : nil})
 }
@@ -1250,7 +1280,7 @@ export_clip_of :: proc(c: weapon.Clip, name: string) -> model.Clip {
 
 // The asset's triangles as one DMX mesh: a vertex per distinct corner
 // (position, normal, UV), one face set per material, faces named by .vmat.
-@(private = "file")
+@(private)
 mesh_dmx :: proc(b: ^Bake, asset: ^weapon.Weapon_Asset, triangles: []int, name: string) -> []byte {
 	m := asset.mesh
 	Key :: struct {
@@ -1566,6 +1596,11 @@ weapon_bake :: proc(s: Services, session: ^Weapon_Session, request: Weapon_Bake_
 			append(&attachments, vmdl.Weapon_Model_Attachment{"hand_l", weapon.engine_bone(rig.root_name), lx.pos, quat_of(lx.rot)})
 		}
 	}
+	attached := weapon_attachments_bake(&b)
+	attached_sounds := weapon_attachment_sounds_bake(&b, attached)
+	attached_lenses := weapon_lens_bake(&b, attached)
+	attached_images := weapon_lens_images_bake(&b, attached, attached_lenses)
+	weapon_attachment_points(session, &rig.asset.skeleton, rig.root_name, nil, "", &attachments)
 	keep_bones := make([dynamic]string, context.temp_allocator)
 	for p in setup.parts {
 		if p.bone != "" && weapon.index_of(rig.asset.skeleton, p.bone) >= 0 {
@@ -1606,6 +1641,11 @@ weapon_bake :: proc(s: Services, session: ^Weapon_Session, request: Weapon_Bake_
 			if weapon.index_of(fp.asset.skeleton, bone) >= 0 {
 				append(&fp_attachments, vmdl.Weapon_Model_Attachment{point.name, weapon.engine_bone(bone), p.position * setup.scale, quat_of(p.rotation)})
 			}
+		}
+		if arms := session.arms; arms != nil {
+			weapon_attachment_points(session, &fp.asset.skeleton, fp.asset.skeleton.bones[0].name, arms.renamed, arms.magazine, &fp_attachments)
+		} else {
+			weapon_attachment_points(session, &fp.asset.skeleton, fp.asset.skeleton.bones[0].name, nil, "", &fp_attachments)
 		}
 		fp_graph := ""
 		fp_clips, fp_idle := graph_clips_with_rest(fp_animations, fp_sequences[:], fp_rest)
@@ -1723,7 +1763,7 @@ weapon_bake :: proc(s: Services, session: ^Weapon_Session, request: Weapon_Bake_
 		put_bytes(&b, strings.concatenate({result.entry, "_c.t.png"}), menu)
 		arm_put(&b.files, join({project, ".sbox", "thumbnails", strings.concatenate({result.entry, ".png"}, context.temp_allocator)}), menu)
 		put_text(&b, result.entry, weapon_entry(session, &result))
-		put_text(&b, result.weapon_prefab, weapon_item_prefab(session, &result, name))
+		put_text(&b, result.weapon_prefab, weapon_item_prefab(session, &result, name, attached, attached_sounds, attached_lenses, attached_images))
 		arm_put_text(&b.files, join({project, "Code", "ToolgunWeapon.cs"}), WEAPON_CODE)
 		append(&result.notes, fmt.aprintf("The weapon with its stats: %s, s&box's own weapon, to put in a player's inventory or a scene.", filepath.base(result.weapon_prefab)))
 	}
@@ -1758,14 +1798,14 @@ relative_to_assets :: proc(assets, path: string) -> string {
 	return out
 }
 
-@(private = "file")
+@(private)
 quat_of :: proc(q: weapon.Quat) -> quaternion128 {
 	return quaternion(w = q.w, x = q.x, y = q.y, z = q.z)
 }
 
 // ---- prefabs ------------------------------------------------------------------------------------------
 
-@(private = "file")
+@(private)
 num :: proc(v: f32) -> string {
 	if math.is_nan(v) || math.is_inf(v) {
 		return "0"
@@ -2164,8 +2204,11 @@ image_texture :: proc(path: string) -> jsondoc.Object {
 // off; its holder's left hand hangs where the stock pose has it; and a swing
 // sounds like a bullet where it lands.
 @(private = "file")
-WEAPON_CODE :: `using System.Linq;
+WEAPON_CODE :: `using System;
+using System.Collections.Generic;
+using System.Linq;
 using Sandbox;
+using Sandbox.Rendering;
 
 /// <summary>
 /// A melee weapon: swings in turn, a heavy attack on a click of the right
@@ -2383,6 +2426,840 @@ public sealed class ToolgunMeleeModel : BaseWeaponModel
 }
 
 /// <summary>
+/// Where on a gun an attachment goes.
+/// </summary>
+public enum ToolgunSlot
+{
+	Sight,
+	Muzzle,
+	Underbarrel,
+	Side,
+	Magazine
+}
+
+/// <summary>
+/// What an attachment does besides changing the gun's numbers.
+/// </summary>
+public enum ToolgunEffect
+{
+	None,
+	Dot,
+	Cross,
+	Silencer,
+	Laser,
+	Flashlight
+}
+
+/// <summary>
+/// What is drawn in the lens of a sight with a picture of its own.
+/// </summary>
+public enum ToolgunReticle
+{
+	/// <summary>Posts and fine lines, or a dot alone in a dot sight.</summary>
+	Standard,
+	Dot,
+	Cross,
+	MilDots,
+	Circle,
+	Chevron,
+	Image
+}
+
+/// <summary>
+/// Something that can be fitted to a <see cref="ToolgunGun"/>: its model, its
+/// place on the gun and what it changes, as shares of the gun's own numbers.
+/// </summary>
+public sealed class ToolgunAttachment
+{
+	[KeyProperty] public string Name { get; set; }
+	[KeyProperty] public ToolgunSlot Slot { get; set; }
+	public ToolgunEffect Effect { get; set; }
+
+	/// <summary>
+	/// On the gun when it is picked up.
+	/// </summary>
+	public bool Fitted { get; set; }
+
+	public Model Model { get; set; }
+	public Vector3 Position { get; set; }
+	public Angles Angles { get; set; }
+
+	/// <summary>
+	/// Its front end, on its model: where a light shines from and a silencer ends.
+	/// </summary>
+	public Vector3 Front { get; set; }
+
+	/// <summary>
+	/// What is looked through while aiming, on the gun, and how far from the eye.
+	/// </summary>
+	public Vector3 SightPoint { get; set; }
+	public float SightDistance { get; set; } = 10f;
+
+	/// <summary>
+	/// The glass of a sight that shows its magnified picture in its own lens,
+	/// where that is on its model and half its width. Null for a sight that
+	/// is looked through over the whole screen.
+	/// </summary>
+	public Model Lens { get; set; }
+	public Vector3 LensPosition { get; set; }
+	public float LensRadius { get; set; } = 0.6f;
+
+	/// <summary>
+	/// The lens's outline for its dark rim: half its width and height against
+	/// the greater of them, and how square it is, 2 for a round one.
+	/// </summary>
+	public Vector3 LensShape { get; set; } = new( 1, 1, 2 );
+
+	/// <summary>
+	/// What is drawn in the lens. Its picture is ReticleImage's for Image; its
+	/// size and lines are against the standard ones.
+	/// </summary>
+	public ToolgunReticle Reticle { get; set; }
+	public Texture ReticleImage { get; set; }
+	public float ReticleSize { get; set; } = 1f;
+	public float ReticleLine { get; set; } = 1f;
+
+	/// <summary>
+	/// How dark the lens's edge is: 0 clear, 1 as a scope's, up to 2 closing in.
+	/// </summary>
+	[Range( 0, 2 )] public float RimDarkness { get; set; } = 1f;
+
+	/// <summary>
+	/// What the glass lets through.
+	/// </summary>
+	public Color GlassTint { get; set; } = Color.White;
+
+	/// <summary>
+	/// The lens brightens the dark, in NightColor or along NightImage, a ramp
+	/// from dark to bright. NightBrightness is times the light there is, a
+	/// contrast of 1 leaves it as it is, and grain goes from 0 to 1.
+	/// </summary>
+	public bool NightVision { get; set; }
+	public Color NightColor { get; set; } = new( 0.22f, 1f, 0.3f );
+	public float NightBrightness { get; set; } = 24f;
+	public float NightContrast { get; set; } = 1f;
+	[Range( 0, 1 )] public float NightGrain { get; set; }
+	public Texture NightImage { get; set; }
+
+	/// <summary>
+	/// Heard for the gun's shots while it is on, or null for the gun's own.
+	/// </summary>
+	public SoundEvent ShotSound { get; set; }
+
+	public Color Color { get; set; } = Color.Red;
+	public float Zoom { get; set; } = 1f;
+	public float Damage { get; set; } = 1f;
+	public float Range { get; set; } = 1f;
+	public float Spread { get; set; } = 1f;
+	public float Bloom { get; set; } = 1f;
+	public float Delay { get; set; } = 1f;
+	public float Clip { get; set; } = 1f;
+	public float Reload { get; set; } = 1f;
+	public float Deploy { get; set; } = 1f;
+}
+
+/// <summary>
+/// A gun with attachments. The right mouse button aims it through its sight.
+/// Holding the reload key opens a list of its places, where the left mouse
+/// button changes what is fitted and the right one goes to the next place.
+/// The flashlight key turns its lights off and on, in a game that has one.
+/// Written by toolgun for the guns it bakes with attachments.
+/// </summary>
+public sealed class ToolgunGun : BaseCombatWeapon, PlayerController.IEvents
+{
+	[Property] public List<ToolgunAttachment> Attachments { get; set; } = new();
+
+	/// <summary>
+	/// The gun as its view model rests before the eye.
+	/// </summary>
+	[Property, Group( "Aiming" )] public Vector3 GunPosition { get; set; }
+	[Property, Group( "Aiming" )] public Rotation GunRotation { get; set; } = Rotation.Identity;
+
+	/// <summary>
+	/// What the gun is aimed over with no sight on it, and how far from the eye.
+	/// </summary>
+	[Property, Group( "Aiming" )] public Vector3 SightPoint { get; set; }
+	[Property, Group( "Aiming" )] public float SightDistance { get; set; } = 12f;
+	[Property, Group( "Aiming" )] public float AimZoom { get; set; } = 1.15f;
+	[Property, Group( "Aiming" )] public float AimTime { get; set; } = 0.16f;
+
+	/// <summary>
+	/// How much of the spread is left while aiming.
+	/// </summary>
+	[Property, Group( "Aiming" ), Range( 0, 1 )] public float AimSpread { get; set; } = 0.4f;
+
+	/// <summary>
+	/// The widest a sight's own picture is drawn, in pixels.
+	/// </summary>
+	[Property, Group( "Aiming" ), Range( 128, 2048 )] public int ScopeResolution { get; set; } = 1024;
+
+	/// <summary>
+	/// The numbers of the attachments that are on, in Attachments.
+	/// </summary>
+	[Sync] public string Fitted { get; set; }
+	[Sync] public bool IsAiming { get; set; }
+	[Sync] public bool LightsOn { get; set; } = true;
+
+	// Held for longer than this the reload key opens the list.
+	const float ClickTime = 0.3f;
+
+	string _applied;
+	readonly HashSet<int> _on = new();
+	(BallisticConfig Ballistics, float Delay, int Clip, float Reload, float Deploy, SoundEvent Sound)? _own;
+	float _aim;
+
+	TimeSince _keyFrom = 10;
+	bool _keyDown, _keyUp, _menu, _attack, _aimKey, _lightKey;
+	ToolgunSlot _slot;
+
+	readonly Dictionary<GameObject, Dictionary<int, GameObject>> _shown = new();
+	readonly Dictionary<BaseWeaponModel, GameObject> _flashes = new();
+
+	// Each lamp and laser's light by its model: its own object, so that a
+	// scope's picture, which leaves the view model out, has it too.
+	readonly Dictionary<GameObject, GameObject> _lights = new();
+	readonly Dictionary<ModelRenderer, (bool Game, bool Overlay)> _hidden = new();
+
+	/// <summary>
+	/// What is fitted in a place, or null.
+	/// </summary>
+	public ToolgunAttachment FittedIn( ToolgunSlot slot )
+	{
+		foreach ( var i in _on )
+		{
+			if ( Attachments[i].Slot == slot )
+				return Attachments[i];
+		}
+
+		return null;
+	}
+
+	/// <summary>
+	/// Fits an attachment by its name, in the place of what was there, or
+	/// takes everything off a place with <see cref="Take"/>.
+	/// </summary>
+	public void Fit( string name )
+	{
+		var index = Attachments.FindIndex( x => x.Name == name );
+		if ( index >= 0 )
+			Fit( Attachments[index].Slot, index );
+	}
+
+	public void Take( ToolgunSlot slot ) => Fit( slot, -1 );
+
+	void Fit( ToolgunSlot slot, int index )
+	{
+		var on = _on.Where( x => Attachments[x].Slot != slot ).ToList();
+		if ( index >= 0 )
+			on.Add( index );
+
+		Fitted = string.Join( ",", on.OrderBy( x => x ) );
+		Apply();
+	}
+
+	protected override void OnStart()
+	{
+		base.OnStart();
+		if ( !IsProxy && Fitted is null )
+		{
+			var places = new HashSet<ToolgunSlot>();
+			Fitted = string.Join( ",", Enumerable.Range( 0, Attachments.Count ).Where( x => Attachments[x].Fitted && places.Add( Attachments[x].Slot ) ) );
+		}
+
+		Apply();
+	}
+
+	// The gun's numbers with what is on it, from its own each time.
+	void Apply()
+	{
+		if ( _applied == Fitted )
+			return;
+
+		_applied = Fitted;
+		_on.Clear();
+		foreach ( var part in (Fitted ?? "").Split( ',', System.StringSplitOptions.RemoveEmptyEntries ) )
+		{
+			if ( int.TryParse( part, out var i ) && i >= 0 && i < Attachments.Count )
+				_on.Add( i );
+		}
+
+		_own ??= (Ballistics, PrimaryDelay, ClipMaxSize, ReloadTime, DeployTime, AttackSound);
+		var own = _own.Value;
+		var shot = own.Ballistics;
+		float delay = own.Delay, clip = own.Clip, reload = own.Reload, deploy = own.Deploy;
+		foreach ( var i in _on )
+		{
+			var a = Attachments[i];
+			shot = shot with { Damage = shot.Damage * a.Damage, Range = shot.Range * a.Range, SpreadBase = shot.SpreadBase * a.Spread, SpreadGrowth = shot.SpreadGrowth * a.Bloom };
+			delay *= a.Delay;
+			clip *= a.Clip;
+			reload *= a.Reload;
+			deploy *= a.Deploy;
+		}
+
+		Ballistics = shot;
+		PrimaryDelay = delay;
+		ClipMaxSize = int.Max( 1, clip.CeilToInt() );
+		ReloadTime = reload;
+		DeployTime = deploy;
+
+		// The muzzle's sound before the others'.
+		AttackSound = _on.Select( x => Attachments[x] )
+			.Where( x => x.ShotSound is not null )
+			.OrderBy( x => x.Slot == ToolgunSlot.Muzzle ? -1 : (int)x.Slot )
+			.FirstOrDefault()?.ShotSound ?? own.Sound;
+	}
+
+	// Every player plays the shot with what is on the gun by then.
+	protected override void OnShootEffects( ShotEffect shot )
+	{
+		Apply();
+		base.OnShootEffects( shot );
+	}
+
+	// ---- the controls ----
+
+	protected override void Think()
+	{
+		var down = Input.Down( "reload" );
+		_keyUp = !down && _keyDown;
+		if ( down && !_keyDown )
+			_keyFrom = 0;
+		_keyDown = down;
+
+		var was = _menu;
+		_menu = down && _keyFrom > ClickTime && Attachments.Count > 0;
+		if ( _menu && !was && !Places().Contains( _slot ) )
+			_slot = Places().First();
+
+		var attack = Input.Down( "attack1" );
+		var aim = Input.Down( "attack2" );
+		if ( _menu )
+		{
+			if ( attack && !_attack )
+				Next();
+			if ( aim && !_aimKey )
+				_slot = Places().SkipWhile( x => x != _slot ).Skip( 1 ).DefaultIfEmpty( Places().First() ).First();
+		}
+		else if ( was )
+		{
+			SetNextFire( 0.25f );
+		}
+
+		_attack = attack;
+		_aimKey = aim;
+		IsAiming = aim && !_menu && !IsReloading;
+		SpreadScale = IsAiming ? AimSpread : 1f;
+
+		// Not every game has the key.
+		var light = Input.Down( "Flashlight", false );
+		if ( light && !_lightKey )
+			LightsOn = !LightsOn;
+		_lightKey = light;
+	}
+
+	IEnumerable<ToolgunSlot> Places() => Attachments.Select( x => x.Slot ).Distinct().OrderBy( x => x );
+
+	// The place's next attachment, and nothing after the last one.
+	void Next()
+	{
+		var choices = Enumerable.Range( 0, Attachments.Count ).Where( x => Attachments[x].Slot == _slot ).ToList();
+		var at = choices.FindIndex( x => _on.Contains( x ) );
+		Fit( _slot, at + 1 < choices.Count ? choices[at + 1] : -1 );
+	}
+
+	// A tap of the key reloads, once it is known to be no more than that.
+	protected override bool WantsReload() => _keyUp && _keyFrom <= ClickTime + Time.Delta;
+
+	protected override bool WantsPrimaryAttack() => !_menu && base.WantsPrimaryAttack();
+
+	public override bool CanSecondaryAttack() => false;
+
+	protected override bool WantsSecondaryAttack() => false;
+
+	protected override void OnHolstered()
+	{
+		IsAiming = _menu = false;
+		_aim = 0;
+		DropPicture();
+		SpreadScale = 1;
+		base.OnHolstered();
+	}
+
+	// ---- aiming ----
+
+	bool FirstPerson => Holder is PlayerController { ThirdPerson: false };
+
+	protected override void ModifyCamera( CameraComponent camera, ref CameraView view )
+	{
+		_aim = (_aim + (IsAiming ? 1f : -1f) * Time.Delta / float.Max( AimTime, 0.01f )).Clamp( 0f, 1f );
+		if ( !FirstPerson || _aim <= 0 )
+			return;
+
+		// Only the lens is magnified by a sight with a picture of its own.
+		var sight = FittedIn( ToolgunSlot.Sight );
+		if ( sight?.Lens is not null )
+			return;
+
+		var zoom = MathX.Lerp( 1f, float.Max( sight?.Zoom ?? AimZoom, 1f ), Smooth( _aim ) );
+		view.FieldOfView = 2f * MathF.Atan( MathF.Tan( view.FieldOfView.DegreeToRadian() * 0.5f ) / zoom ).RadianToDegree();
+	}
+
+	// The view turns slower by as much as it is magnified.
+	void PlayerController.IEvents.OnEyeAngles( ref Angles angles )
+	{
+		if ( !IsProxy && FirstPerson && _aim > 0 )
+			angles *= 1f / MathX.Lerp( 1f, float.Max( FittedIn( ToolgunSlot.Sight )?.Zoom ?? AimZoom, 1f ), Smooth( _aim ) );
+	}
+
+	static float Smooth( float x ) => x * x * (3 - 2 * x);
+
+	// Looking through a scope there is only its picture.
+	bool Scoped => FirstPerson && _aim > 0.92f && FittedIn( ToolgunSlot.Sight ) is { Effect: ToolgunEffect.Cross, Lens: null };
+
+	// The sight brought before the eye, the gun straight behind it.
+	protected override void PlaceViewModel( CameraComponent camera, in CameraView view )
+	{
+		base.PlaceViewModel( camera, view );
+		if ( !ViewModel.IsValid() || _aim <= 0 )
+		{
+			StopPicture();
+			return;
+		}
+
+		var sight = FittedIn( ToolgunSlot.Sight );
+		var point = sight?.SightPoint ?? SightPoint;
+		var away = sight?.SightDistance ?? SightDistance;
+		var straight = GunRotation.Inverse;
+		var aimed = new Transform( new Vector3( away, 0, 0 ) - point - straight * GunPosition, straight );
+		var share = Smooth( _aim );
+		var local = new Transform( Vector3.Lerp( Vector3.Zero, aimed.Position, share ), Rotation.Slerp( Rotation.Identity, aimed.Rotation, share ) );
+		ViewModel.WorldTransform = new Transform( view.Position, view.Rotation ).ToWorld( local );
+		if ( sight?.Lens is not null && FirstPerson )
+			DrawPicture( sight, camera, view );
+		else
+			StopPicture();
+	}
+
+	// ---- a sight's own picture ----
+
+	CameraComponent _scope;
+	Texture _picture;
+	ModelRenderer _glass;
+
+	// The sight's camera: at the eye, turned where the gun is aimed and as
+	// narrow as the lens is wide there, by its zoom. It draws only what is
+	// seen in the lens, and only while the sight is up.
+	void DrawPicture( ToolgunAttachment sight, CameraComponent camera, in CameraView view )
+	{
+		if ( !_glass.IsValid() )
+		{
+			StopPicture();
+			return;
+		}
+
+		var wide = MathF.Atan( sight.LensRadius / sight.SightDistance );
+		var across = MathF.Tan( wide ) / MathF.Tan( view.FieldOfView.DegreeToRadian() * 0.5f ) * Screen.Width;
+		var size = ((int)MathF.Ceiling( across / 64f ) * 64).Clamp( 128, int.Max( ScopeResolution, 128 ) );
+		if ( !_picture.IsValid() || _picture.Width != size )
+		{
+			_picture?.Dispose();
+			_picture = Texture.CreateRenderTarget().WithSize( size, size ).WithFormat( ImageFormat.RGBA16161616F ).WithInitialColor( Color.Black ).Create();
+		}
+
+		if ( !_scope.IsValid() )
+		{
+			var made = new GameObject( Scene, true, "scope camera" );
+			made.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
+			_scope = made.AddComponent<CameraComponent>( false );
+			_scope.IsMainCamera = false;
+			// The screen it is shown on does that once, for all of it.
+			_scope.EnablePostProcessing = false;
+		}
+
+		_scope.RenderTarget = _picture;
+		_scope.RenderExcludeTags.SetFrom( camera.RenderExcludeTags );
+		_scope.RenderExcludeTags.Add( "viewmodel" );
+		_scope.RenderExcludeTags.Add( "viewer" );
+		_scope.BackgroundColor = camera.BackgroundColor;
+		_scope.ZNear = camera.ZNear;
+		_scope.ZFar = camera.ZFar;
+		_scope.FieldOfView = 2f * MathF.Atan( MathF.Tan( wide ) / float.Max( sight.Zoom, 1f ) ).RadianToDegree();
+		_scope.WorldPosition = view.Position;
+		_scope.WorldRotation = Rotation.LookAt( AimRay.Forward, view.Rotation.Up );
+		_scope.Enabled = true;
+
+		// The eye against the lens's axis, in its radii.
+		var lens = _glass.WorldTransform;
+		var eye = lens.Rotation.Inverse * (view.Position - lens.Position) / sight.LensRadius;
+		var look = _glass.Attributes;
+		look.Set( "ScopePicture", _picture );
+		look.Set( "ScopeOn", ((_aim - 0.35f) / 0.4f).Clamp( 0f, 1f ) );
+		look.Set( "ScopeReticle", (float)(sight.Reticle switch
+		{
+			ToolgunReticle.Standard => sight.Effect == ToolgunEffect.Cross ? 1 : 2,
+			ToolgunReticle.Image when sight.ReticleImage is null => 0,
+			_ => (int)sight.Reticle + 1
+		}) );
+		if ( sight.ReticleImage is not null )
+			look.Set( "ScopeImage", sight.ReticleImage );
+		look.Set( "ScopeSize", sight.ReticleSize );
+		look.Set( "ScopeLine", sight.ReticleLine );
+		look.Set( "ScopeRim", sight.RimDarkness );
+		look.Set( "ScopeTint", new Vector3( sight.GlassTint.r, sight.GlassTint.g, sight.GlassTint.b ) );
+		look.Set( "ScopeShape", sight.LensShape );
+		look.Set( "NightVision", !sight.NightVision ? 0f : sight.NightImage is null ? 1f : 2f );
+		if ( sight.NightVision )
+		{
+			look.Set( "NightColor", new Vector3( sight.NightColor.r, sight.NightColor.g, sight.NightColor.b ) );
+			look.Set( "NightBrightness", sight.NightBrightness );
+			look.Set( "NightContrast", sight.NightContrast );
+			look.Set( "NightGrain", sight.NightGrain );
+			if ( sight.NightImage is not null )
+				look.Set( "NightRamp", sight.NightImage );
+		}
+
+		look.Set( "ScopeColor", new Vector3( sight.Color.r, sight.Color.g, sight.Color.b ) );
+		look.Set( "ScopeShift", new Vector2( -eye.y, -eye.z ) * 0.5f );
+		look.Set( "ScopePixel", 2f / float.Max( across, 1f ) );
+	}
+
+	void StopPicture()
+	{
+		if ( _scope.IsValid() && _scope.Enabled )
+			_scope.Enabled = false;
+		if ( _glass.IsValid() )
+			_glass.Attributes.Set( "ScopeOn", 0f );
+	}
+
+	void DropPicture()
+	{
+		StopPicture();
+		if ( _scope.IsValid() )
+			_scope.GameObject.Destroy();
+		_scope = null;
+		_picture?.Dispose();
+		_picture = null;
+	}
+
+	// ---- what is seen ----
+
+	protected override void OnUpdate()
+	{
+		Apply();
+		base.OnUpdate();
+	}
+
+	protected override void OnPreRender()
+	{
+		foreach ( var gone in _shown.Keys.Where( x => !x.IsValid() ).ToArray() )
+			_shown.Remove( gone );
+		foreach ( var gone in _lights.Where( x => !x.Key.IsValid() || !x.Key.Active ).ToArray() )
+		{
+			gone.Value?.Destroy();
+			_lights.Remove( gone.Key );
+		}
+
+		foreach ( var gone in _flashes.Keys.Where( x => !x.IsValid() ).ToArray() )
+			_flashes.Remove( gone );
+
+		if ( ViewModel.IsValid() )
+		{
+			Show( ViewModel, FirstPerson );
+			Hide( Scoped );
+		}
+
+		if ( WorldModel.IsValid() )
+			Show( WorldModel, !FirstPerson || IsProxy );
+		if ( !IsHeld && GetComponent<ToolgunHeldWeapon>()?.Model is { } lying && lying.IsValid() )
+			Show( lying, true );
+	}
+
+	protected override void OnDestroy()
+	{
+		foreach ( var made in _shown.Values.SelectMany( x => x.Values ) )
+			made?.Destroy();
+		foreach ( var light in _lights.Values )
+			light?.Destroy();
+		DropPicture();
+		base.OnDestroy();
+	}
+
+	// The view model out of sight, but still where it is: shots leave its
+	// muzzle.
+	void Hide( bool hide )
+	{
+		if ( hide == _hidden.Count > 0 )
+			return;
+
+		if ( hide )
+		{
+			foreach ( var part in ViewModel.GetComponentsInChildren<ModelRenderer>() )
+			{
+				_hidden[part] = (part.RenderOptions.Game, part.RenderOptions.Overlay);
+				part.RenderOptions.Game = part.RenderOptions.Overlay = false;
+			}
+
+			return;
+		}
+
+		foreach ( var (part, was) in _hidden )
+		{
+			if ( !part.IsValid() )
+				continue;
+
+			part.RenderOptions.Game = was.Game;
+			part.RenderOptions.Overlay = was.Overlay;
+		}
+
+		_hidden.Clear();
+	}
+
+	// The attachments on one model of the gun, where its own animation has
+	// taken their places.
+	void Show( GameObject gun, bool lit )
+	{
+		var body = gun.GetComponentsInChildren<SkinnedModelRenderer>().FirstOrDefault( x => !x.BoneMergeTarget.IsValid() && !x.GameObject.Tags.Has( "attachment" ) );
+		if ( !body.IsValid() )
+			return;
+
+		if ( !_shown.TryGetValue( gun, out var made ) )
+			_shown[gun] = made = new();
+
+		foreach ( var (i, old) in made.ToArray() )
+		{
+			if ( _on.Contains( i ) && old.IsValid() )
+				continue;
+
+			old?.Destroy();
+			made.Remove( i );
+		}
+
+		var silent = false;
+		foreach ( var i in _on )
+		{
+			var a = Attachments[i];
+			if ( body.GetAttachment( Point( a.Slot ) ) is not { } place )
+				continue;
+
+			if ( !made.TryGetValue( i, out var part ) )
+				made[i] = part = Make( a, gun, body );
+
+			part.WorldTransform = new Transform( place.PointToWorld( a.Position ), place.Rotation * a.Angles.ToRotation(), place.Scale );
+			silent |= a.Effect == ToolgunEffect.Silencer;
+			if ( a.Lens is not null && part.Children.FirstOrDefault( x => x.Name == "lens" ) is { } glass )
+			{
+				glass.WorldTransform = new Transform( part.WorldTransform.PointToWorld( a.LensPosition ), place.Rotation, place.Scale * a.LensRadius );
+				if ( gun == ViewModel )
+					_glass = glass.GetComponent<ModelRenderer>();
+			}
+
+			if ( a.Effect is ToolgunEffect.Laser or ToolgunEffect.Flashlight )
+				Light( a, part, lit && LightsOn );
+		}
+
+		if ( gun.GetComponentInChildren<BaseWeaponModel>() is not { } model )
+			return;
+
+		// A silencer hides the flash, and shots leave the end of what is on
+		// the muzzle.
+		if ( silent && model.MuzzleEffect is not null )
+		{
+			_flashes[model] = model.MuzzleEffect;
+			model.MuzzleEffect = null;
+		}
+		else if ( !silent && _flashes.Remove( model, out var flash ) )
+		{
+			model.MuzzleEffect = flash;
+		}
+
+		if ( FittedIn( ToolgunSlot.Muzzle ) is { } end && model.MuzzleGameObject.IsValid() && made.TryGetValue( Attachments.IndexOf( end ), out var tip ) )
+			model.MuzzleGameObject.WorldPosition = tip.WorldTransform.PointToWorld( end.Front );
+	}
+
+	static string Point( ToolgunSlot slot ) => slot switch
+	{
+		ToolgunSlot.Sight => "at_sight",
+		ToolgunSlot.Muzzle => "at_muzzle",
+		ToolgunSlot.Underbarrel => "at_underbarrel",
+		ToolgunSlot.Side => "at_side",
+		_ => "at_magazine"
+	};
+
+	GameObject Make( ToolgunAttachment a, GameObject gun, ModelRenderer body )
+	{
+		var part = new GameObject( gun, true, a.Name );
+		part.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
+		part.Tags.Add( "attachment" );
+		var renderer = part.AddComponent<ModelRenderer>();
+		renderer.Model = a.Model;
+		renderer.RenderType = body.RenderType;
+		renderer.RenderOptions.Game = body.RenderOptions.Game;
+		renderer.RenderOptions.Overlay = body.RenderOptions.Overlay;
+
+		if ( a.Lens is not null )
+		{
+			var glass = new GameObject( part, true, "lens" ).AddComponent<ModelRenderer>();
+			glass.Model = a.Lens;
+			glass.RenderType = ModelRenderer.ShadowRenderType.Off;
+			glass.RenderOptions.Game = body.RenderOptions.Game;
+			glass.RenderOptions.Overlay = body.RenderOptions.Overlay;
+		}
+
+		if ( a.Effect == ToolgunEffect.Flashlight )
+		{
+			var lamp = _lights[part] = new GameObject( GameObject, true, "light" );
+			lamp.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
+			var light = lamp.AddComponent<SpotLight>();
+			light.LightColor = a.Color * 6f;
+			light.Radius = 1400;
+			light.ConeInner = 12;
+			light.ConeOuter = 26;
+			light.Shadows = true;
+		}
+		else if ( a.Effect == ToolgunEffect.Laser )
+		{
+			var beam = _lights[part] = new GameObject( GameObject, true, "light" );
+			beam.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
+			var line = beam.AddComponent<LineRenderer>();
+			line.UseVectorPoints = true;
+			line.VectorPoints = [Vector3.Zero, Vector3.Forward];
+			line.Color = new Gradient( new Gradient.ColorFrame( 0, a.Color.WithAlpha( 0.35f ) ), new Gradient.ColorFrame( 1, a.Color.WithAlpha( 0.08f ) ) );
+			line.Width = 0.12f;
+			line.Opaque = false;
+			line.Additive = true;
+			line.CastShadows = false;
+			var spot = new GameObject( beam, true, "spot" );
+			var glow = spot.AddComponent<PointLight>();
+			glow.LightColor = a.Color * 4f;
+			glow.Radius = 10;
+			glow.Shadows = false;
+			var dot = spot.AddComponent<ModelRenderer>();
+			dot.Model = Model.Load( "models/dev/sphere.vmdl" );
+			dot.MaterialOverride = Material.Load( "materials/dev/primary_white_emissive.vmat" );
+			dot.Tint = a.Color;
+			dot.RenderType = ModelRenderer.ShadowRenderType.Off;
+		}
+
+		return part;
+	}
+
+	// A light shines at what the gun is aimed at, not past it.
+	void Light( ToolgunAttachment a, GameObject part, bool on )
+	{
+		if ( !_lights.TryGetValue( part, out var light ) || !light.IsValid() )
+			return;
+
+		light.Enabled = on;
+		if ( !on )
+			return;
+
+		var from = part.WorldTransform.PointToWorld( a.Front );
+		light.WorldPosition = from;
+		var aim = IsHeld ? AimRay : new Ray( from, part.WorldRotation.Forward );
+		var hit = Scene.Trace.Ray( aim, 6000f ).IgnoreGameObjectHierarchy( Holder?.GameObject ?? GameObject ).WithoutTags( "playercontroller", "viewmodel" ).UseHitboxes().Run();
+		var end = hit.EndPosition;
+		light.WorldRotation = Rotation.LookAt( end - from );
+		if ( a.Effect != ToolgunEffect.Laser )
+			return;
+
+		light.GetComponent<LineRenderer>().VectorPoints = [from, end];
+		var spot = light.Children.FirstOrDefault( x => x.Name == "spot" );
+		if ( !spot.IsValid() )
+			return;
+
+		// As big from afar as from near.
+		var size = (0.0022f * (Scene.Camera?.WorldPosition.Distance( end ) ?? 100f)).Clamp( 0.1f, 6f );
+		spot.Enabled = hit.Hit;
+		spot.WorldPosition = end + hit.Normal * 0.3f;
+		spot.WorldScale = size / 32f;
+		spot.GetComponent<PointLight>().Radius = 10f + size * 4f;
+	}
+
+	// ---- the screen ----
+
+	public override void DrawHud( Painter painter, Vector2 crosshair )
+	{
+		if ( _menu )
+			DrawMenu( painter );
+
+		if ( !IsAiming || !FirstPerson )
+		{
+			base.DrawHud( painter, crosshair );
+			return;
+		}
+
+		// A lens has its own reticle.
+		if ( _aim < 0.9f || FittedIn( ToolgunSlot.Sight ) is not { Lens: null } sight )
+			return;
+
+		using var scope = painter.Scope();
+		if ( sight.Effect == ToolgunEffect.Dot )
+		{
+			painter.Stroke = Stroke.None;
+			painter.Fill = sight.Color.WithAlpha( 0.25f );
+			painter.Circle( crosshair, 6f );
+			painter.Fill = sight.Color;
+			painter.Circle( crosshair, 2.5f );
+		}
+		else if ( sight.Effect == ToolgunEffect.Cross )
+		{
+			// The scope's picture: dark all round, a line at its edge.
+			if ( !Scoped )
+				return;
+
+			var reach = Screen.Height * 0.44f;
+			var dark = Screen.Width;
+			painter.Fill = Color.Transparent;
+			painter.Stroke = Stroke.Solid( Color.Black, dark );
+			painter.Circle( crosshair, reach + dark * 0.5f );
+			painter.Stroke = Stroke.Solid( Color.Black.WithAlpha( 0.85f ), 1.5f );
+			painter.Line( crosshair - new Vector2( reach, 0 ), crosshair - new Vector2( 5, 0 ) );
+			painter.Line( crosshair + new Vector2( 5, 0 ), crosshair + new Vector2( reach, 0 ) );
+			painter.Line( crosshair + new Vector2( 0, 5 ), crosshair + new Vector2( 0, reach ) );
+			painter.Stroke = Stroke.None;
+			painter.Fill = sight.Color;
+			painter.Circle( crosshair, 1.5f );
+		}
+	}
+
+	void DrawMenu( Painter painter )
+	{
+		using var scope = painter.Scope();
+		var size = Screen.Height / 1080f;
+		var places = Places().ToList();
+		var box = new Rect( Screen.Width * 0.5f + 120 * size, Screen.Height * 0.5f - (places.Count * 34 + 62) * size * 0.5f, 380 * size, (places.Count * 34 + 62) * size );
+		painter.Stroke = Stroke.None;
+		painter.Fill = Color.Black.WithAlpha( 0.72f );
+		painter.Rect( box, 8 * size );
+		var y = box.Top + 12 * size;
+		foreach ( var slot in places )
+		{
+			var row = new Rect( box.Left + 10 * size, y, box.Width - 20 * size, 30 * size );
+			if ( slot == _slot )
+			{
+				painter.Fill = Color.White.WithAlpha( 0.16f );
+				painter.Rect( row, 5 * size );
+			}
+
+			var name = slot == ToolgunSlot.Underbarrel ? "Under barrel" : slot.ToString();
+			var fitted = FittedIn( slot );
+			Write( painter, name, new Rect( row.Left + 10 * size, y, 140 * size, row.Height ), 15 * size, Color.White.WithAlpha( 0.65f ), 400 );
+			Write( painter, fitted?.Name ?? "None", new Rect( row.Left + 145 * size, y, row.Width - 150 * size, row.Height ), 15 * size, fitted is null ? Color.White.WithAlpha( 0.45f ) : Color.White, 600 );
+			y += 34 * size;
+		}
+
+		Write( painter, "Left click changes it, right click goes to the next", new Rect( box.Left + 20 * size, y + 6 * size, box.Width - 40 * size, 24 * size ), 13 * size, Color.White.WithAlpha( 0.55f ), 400 );
+	}
+
+	static void Write( Painter painter, string text, Rect rect, float size, Color color, int weight )
+	{
+		painter.TextStyle = new TextStyle( "Roboto", size, color ) { FontWeight = weight, Alignment = TextFlag.LeftCenter };
+		painter.Text( text, rect );
+	}
+}
+
+/// <summary>
 /// Shows a weapon's own model only while nobody holds it, and puts its
 /// holder's left hand on it while somebody does. Written by toolgun for the
 /// weapons it bakes with stats.
@@ -2480,13 +3357,27 @@ weapon_hold_name :: proc(setup: ^weapon.Weapon_Setup) -> string {
 // baked view and world models, and a body to lie in the world with. A melee
 // weapon's swing is that component's attack, short, thick and free.
 @(private = "file")
-weapon_item_prefab :: proc(session: ^Weapon_Session, result: ^Weapon_Bake_Result, name: string) -> string {
+weapon_item_prefab :: proc(session: ^Weapon_Session, result: ^Weapon_Bake_Result, name: string, attached, sounds, lenses: []string, images: []Lens_Images) -> string {
 	prefab := result.weapon_prefab
 	setup := &session.setup
 	s := weapon.setup_stats(setup)
 	gun := weapon.is_firearm(setup.type)
 	number :: proc(v: f32) -> jsondoc.Value {return jsondoc.Number(num(v))}
-	c := component(guid(prefab, "weapon"), gun ? "Sandbox.BaseCombatWeapon" : "ToolgunMeleeWeapon")
+	parts := gun ? weapon_attachments_json(session, attached, sounds, lenses, images) : nil
+	c := component(guid(prefab, "weapon"), len(parts) > 0 ? "ToolgunGun" : gun ? "Sandbox.BaseCombatWeapon" : "ToolgunMeleeWeapon")
+	if len(parts) > 0 {
+		// The gun as its view model rests before the eye, and what it is
+		// aimed over with no sight on it.
+		eye, _, _ := weapon_eye(session)
+		rest := weapon.inverse(eye)
+		line := weapon.gun_sight_line(session.analysis, &session.mounts)
+		three :: proc(v: weapon.Vec3) -> string {return strings.concatenate({num(v.x), ",", num(v.y), ",", num(v.z)})}
+		jsondoc.set(&c, "Attachments", parts)
+		jsondoc.set(&c, "GunPosition", three(rest.pos))
+		jsondoc.set(&c, "GunRotation", strings.concatenate({num(rest.rot.x), ",", num(rest.rot.y), ",", num(rest.rot.z), ",", num(rest.rot.w)}))
+		jsondoc.set(&c, "SightPoint", three(line))
+		jsondoc.set(&c, "SightDistance", number(weapon_sight_distance(session, line, .None)))
+	}
 	jsondoc.set(&c, "DisplayName", setup.name)
 	jsondoc.set(&c, "DisplayIcon", image_texture(result.icon))
 	slot, order, value := weapon.inventory_place(setup.type)

@@ -14,6 +14,7 @@ import "../usecases"
 // [--eye X,Y,Z] [--eye-angles P,Y,R] [--fov DEG] [--eye-auto]
 // [--offset X,Y,Z] [--offset-angles P,Y,R] [--hand-r X,Y,Z] [--hand-l X,Y,Z] [--grip-auto]
 // [--arms on|off] [--stats NAME=N,...] [--stats-auto] [--category NAME]
+// [--attach PART,...|none] [--attach-set PART:NAME=N,...;...]
 // [--thumbnail FILE|auto] [--thumbnail-menu NAME=N,...] [--thumbnail-icon NAME=N,...]
 // [--scale N | --length IN | --scale-auto] [--fit real|character]
 // [--stock-download] [--stock-style STYLE] [--third-person FILES|auto|off] [--engine DIR]
@@ -35,7 +36,7 @@ import "../usecases"
 // third-person actions: --third-person names others (files, a folder or a
 // glob, comma separated), off keeps to the stock ones, auto looks again.
 weapon_command :: proc(s: usecases.Services, args: []string) -> int {
-	parsed, error, ok := parse_arguments(args, {"project", "character", "type", "hold", "name", "setup", "folder", "eye", "eye-angles", "fov", "offset", "offset-angles", "hand-r", "hand-l", "arms", "stats", "category", "thumbnail", "thumbnail-menu", "thumbnail-icon", "scale", "length", "fit", "stock-style", "third-person", "engine"}, 1, {"dry-run", "json", "timing", "eye-auto", "grip-auto", "stats-auto", "scale-auto", "stock-download"})
+	parsed, error, ok := parse_arguments(args, {"project", "character", "type", "hold", "name", "setup", "folder", "eye", "eye-angles", "fov", "offset", "offset-angles", "hand-r", "hand-l", "arms", "stats", "attach", "attach-set", "category", "thumbnail", "thumbnail-menu", "thumbnail-icon", "scale", "length", "fit", "stock-style", "third-person", "engine"}, 1, {"dry-run", "json", "timing", "eye-auto", "grip-auto", "stats-auto", "scale-auto", "stock-download"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -107,6 +108,20 @@ weapon_command :: proc(s: usecases.Services, args: []string) -> int {
 	}
 	if v, has := parsed.flags["category"]; has {
 		request.category = v
+	}
+	if v, has := parsed.flags["attach"]; has {
+		if v == "none" {
+			request.attachments = []weapon.Attachment{}
+		} else {
+			list, problem := weapon.attachments_parse(v)
+			if problem != "" {
+				return usage_error(problem)
+			}
+			request.attachments = list[:]
+		}
+	}
+	if v, has := parsed.flags["attach-set"]; has {
+		request.attachments_set = v
 	}
 	if v, has := parsed.flags["thumbnail"]; has {
 		request.thumbnail_image = v == "auto" ? "" : v

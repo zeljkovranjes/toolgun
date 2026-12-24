@@ -161,6 +161,13 @@ jobs:
           odin test tests -out:build/weapon-tests -vet -strict-style "${flags[@]}" \
             -define:ODIN_TEST_NAMES=tests.stats_set_by_hand_survive_the_setup_and_a_new_type,tests.stats_on_the_command_line_are_checked,tests.the_test_range_fires_as_the_stats_say,tests.the_test_range_reloads_as_the_stats_say,tests.the_test_range_swings_within_reach,tests.weapon_sounds_go_to_their_action,tests.weapon_sounds_are_found_beside_the_weapon,tests.a_bare_gun_gets_hands_and_basic_animations,tests.a_bake_carries_the_stats,tests.character_clips_go_to_the_weapon_they_are_for,tests.third_person_files_picture_and_category_stay_in_the_setup,tests.a_baked_gun_is_pictured_and_held_straight,tests.coarser_copies_of_a_mesh_are_left_out
 
+      - name: Check melee hands, weapon attachments, scopes and tool categories
+        run: |
+          flags=()
+          if [ "$RUNNER_OS" = Windows ]; then flags+=(-linker:msvc); fi
+          odin test tests -out:build/attachment-tests -vet -strict-style "${flags[@]}" \
+            -define:ODIN_TEST_NAMES=tests.attachment_settings_survive_the_setup_and_the_command,tests.attachments_without_the_newer_settings_keep_the_standard_look,tests.attachment_settings_that_make_no_sense_are_refused,tests.fitted_attachments_change_the_stats_and_the_shot,tests.a_scopes_lens_is_found_and_set_by_hand,tests.an_own_lens_faces_the_eye_with_the_picture_across_it,tests.the_lens_look_changes_what_is_drawn_in_it,tests.night_vision_raises_the_dark_in_its_own_colours,tests.a_bake_carries_the_attachments,tests.a_melee_weapon_gets_hands_and_every_move,tests.the_test_range_blocks_and_hits_hard,tests.collapsed_tool_categories_are_remembered
+
       - name: Check that breakable props are cut, written and replaced
         run: |
           flags=()

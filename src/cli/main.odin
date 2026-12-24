@@ -148,6 +148,7 @@ Usage:
                           [--eye X,Y,Z] [--eye-angles P,Y,R] [--fov DEG] [--eye-auto]
                           [--offset X,Y,Z] [--offset-angles P,Y,R] [--hand-r X,Y,Z] [--hand-l X,Y,Z] [--grip-auto]
                           [--arms on|off] [--stats NAME=N,...] [--stats-auto] [--category NAME]
+                          [--attach PART,...|none] [--attach-set PART:NAME=N,...;...]
                           [--thumbnail FILE|auto] [--thumbnail-menu NAME=N,...] [--thumbnail-icon NAME=N,...]
                           [--scale N | --length IN | --scale-auto] [--fit real|character]
                           [--stock-download] [--stock-style STYLE] [--third-person FILES|auto|off] [--engine DIR]

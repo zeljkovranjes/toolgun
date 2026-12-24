@@ -13,7 +13,7 @@ import weapon "../domain/weapon"
 //   --weapon-character NAME   citizen or human
 //   --weapon-type KEY         pistol, rifle, … (the CLI's --type)
 //   --weapon-hold N           the holdtype, 1 to 7
-//   --weapon-page NAME        weapon, grip, stats, animations, materials or export
+//   --weapon-page NAME        weapon, grip, stats, attachments, animations, materials or export
 //   --weapon-view first|third the preview's view
 //   --weapon-yaw/-pitch DEG   the third-person orbit; --zoom N its zoom
 //   --weapon-clip NAME        the clip first person plays, at --weapon-time S
@@ -29,13 +29,16 @@ import weapon "../domain/weapon"
 //   --weapon-scale N          the weapon's scale set by hand (the Size row)
 //   --weapon-fit real|character  what the automatic size fits
 //   --weapon-stats NAME=N,... stats set by hand, as the CLI's --stats
+//   --weapon-attach PART,...  attachments added, as the CLI's --attach
+//   --weapon-attach-set ...   and set, as its --attach-set
+//   --weapon-aim on           looked through the sight
 //   --weapon-test SECONDS     the Test view, the trigger held that long
 //   --weapon-distance IN      how far off its board stands
 //   --weapon-sound on         the test heard (SDL_AUDIO_DRIVER=disk keeps it)
 //   --weapon-bake on          Bake, shot once it is done
 @(private = "file")
 weapon_shot: struct {
-	file, character, type, hold, page, view, yaw, pitch, clip, time, eye, angles, fov, project, grip, offset, offset_angles, drag, scale, fit, bake, stats, test, distance, sound: string,
+	file, character, type, hold, page, view, yaw, pitch, clip, time, eye, angles, fov, project, grip, offset, offset_angles, drag, scale, fit, bake, stats, attach, attach_set, aim, test, distance, sound: string,
 	// 0 waiting for the read, 1 a grip moved or a bake started, 2 done.
 	phase: int,
 }
@@ -86,6 +89,12 @@ weapon_shot_flag :: proc(flag, value: string) {
 		weapon_shot.bake = value
 	case "--weapon-stats":
 		weapon_shot.stats = value
+	case "--weapon-attach":
+		weapon_shot.attach = value
+	case "--weapon-attach-set":
+		weapon_shot.attach_set = value
+	case "--weapon-aim":
+		weapon_shot.aim = value
 	case "--weapon-test":
 		weapon_shot.test = value
 	case "--weapon-distance":
@@ -218,6 +227,9 @@ weapon_shot_drive :: proc() {
 			}
 			s.stats_for = nil
 		}
+		if weapon_shot.attach != "" || weapon_shot.aim != "" {
+			weapon_attach_shot(weapon_shot.attach, weapon_shot.attach_set, weapon_shot.aim == "on")
+		}
 		if weapon_shot.bake == "on" {
 			weapon_bake_start()
 		}
@@ -226,7 +238,7 @@ weapon_shot_drive :: proc() {
 			weapon_test_shot(seconds, distance, weapon_shot.sound == "on")
 		}
 	case 1:
-		if !weapon_test_shooting() {
+		if !weapon_test_shooting() && s.attach.reading == nil {
 			weapon_shot.phase = 2
 		}
 	}

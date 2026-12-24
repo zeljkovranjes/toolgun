@@ -71,6 +71,31 @@ weapon_audio_load :: proc(s: usecases.Services, path: string, type: weapon.Weapo
 	return {{sounds[:], skipped[:]}, clips[:]}
 }
 
+// An attachment's shot sound, or why it is not heard.
+Attach_Sound :: struct {
+	path:    string,
+	samples: []f32,
+	error:   string,
+}
+
+weapon_attach_sounds_load :: proc(s: usecases.Services, list: []weapon.Attachment) -> []Attach_Sound {
+	out := make([dynamic]Attach_Sound)
+	next: for part in list {
+		if part.sound == "" {
+			continue
+		}
+		for have in out {
+			if have.path == part.sound {
+				continue next
+			}
+		}
+		sound := Attach_Sound{path = part.sound}
+		sound.samples, sound.error = audio_decode(s, part.sound)
+		append(&out, sound)
+	}
+	return out[:]
+}
+
 @(private = "file")
 audio_decode :: proc(s: usecases.Services, path: string) -> (samples: []f32, reason: string) {
 	data, ok := s.files.read_file(path, context.temp_allocator)
@@ -128,21 +153,33 @@ weapon_audio_play :: proc(action: weapon.Sound_Action, muted: bool) {
 			pick -= 1
 			continue
 		}
-		// A free voice, else the one that started first.
-		at := wa.next
-		for k in 0 ..< VOICES {
-			if i := (wa.next + k) % VOICES; sdl.GetAudioStreamQueued(wa.voices[i]) <= 0 {
-				at = i
-				break
-			}
-		}
-		wa.next = (at + 1) % VOICES
-		voice := wa.voices[at]
-		_ = sdl.ClearAudioStream(voice)
-		_ = sdl.PutAudioStreamData(voice, raw_data(clip.samples), i32(len(clip.samples) * size_of(f32)))
-		_ = sdl.FlushAudioStream(voice)
+		audio_voice(clip.samples)
 		return
 	}
+}
+
+// Plays a sound of its own, such as an attachment's shot.
+weapon_audio_play_samples :: proc(samples: []f32, muted: bool) {
+	if !muted && len(samples) > 0 && audio_open() {
+		audio_voice(samples)
+	}
+}
+
+// In a free voice, else the one that started first.
+@(private = "file")
+audio_voice :: proc(samples: []f32) {
+	at := wa.next
+	for k in 0 ..< VOICES {
+		if i := (wa.next + k) % VOICES; sdl.GetAudioStreamQueued(wa.voices[i]) <= 0 {
+			at = i
+			break
+		}
+	}
+	wa.next = (at + 1) % VOICES
+	voice := wa.voices[at]
+	_ = sdl.ClearAudioStream(voice)
+	_ = sdl.PutAudioStreamData(voice, raw_data(samples), i32(len(samples) * size_of(f32)))
+	_ = sdl.FlushAudioStream(voice)
 }
 
 // The sound device, opened by the first sound a test plays.

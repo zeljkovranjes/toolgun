@@ -55,6 +55,8 @@ Weapon_Setup :: struct {
 	// beside it, a list of the user's, or none (the stock ones).
 	character_files_use:       Character_Files,
 	character_files:           [dynamic]string,
+	// toolgun's extension: what can be fitted to the gun.
+	attachments:               [dynamic]Attachment,
 	dual:                      bool,
 	dual_manual:               bool,
 	action_seconds:            map[Animation_Role]f32,

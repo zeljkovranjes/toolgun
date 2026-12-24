@@ -89,6 +89,7 @@ Job_Kind :: enum {
 	Weapon_Bake,
 	// The stock third-person animations downloaded into a project.
 	Weapon_Stock,
+	Weapon_Attach,
 	// Ragdoll and hitboxes: a model read and mapped; a ragdoll written.
 	Ragdoll_Open,
 	Ragdoll_Write,
@@ -527,7 +528,7 @@ job_run :: proc(job: ^Job) {
 		job.ok, job.error = usecases.setup_run(s, job.plan, job.options, job_log(job), &job.setup)
 	case .Arm_Stock, .Arm_Source, .Arm_Target, .Arm_Save_Mapping, .Arm_Preview, .Arm_Convert:
 		arm_job_run(job, s)
-	case .Weapon_Open, .Weapon_Bake, .Weapon_Stock:
+	case .Weapon_Open, .Weapon_Bake, .Weapon_Stock, .Weapon_Attach:
 		weapon_job_run(job, s)
 	case .Ragdoll_Open, .Ragdoll_Write:
 		ragdoll_job_run(job, s)
