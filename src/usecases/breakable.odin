@@ -1,0 +1,942 @@
+// Breakable Props: opens a model, cuts it into pieces, gives each its
+// collision, surface and mass, and writes them: a model per piece in a gibs
+// folder beside the prop, and into the prop's VMDL its health and the list of
+// pieces, which s&box's Prop component does the rest from. The settings and
+// the files written are kept beside the model, so it opens as it was left and
+// writing it again replaces what the last time wrote.
+package usecases
+
+import "core:fmt"
+import "core:mem"
+import "core:mem/virtual"
+import "core:path/filepath"
+import "core:slice"
+import "core:strings"
+import "core:sync"
+import "core:time"
+
+import "../domain"
+import "../domain/importer"
+import "../formats/dmx"
+import "../formats/kv3"
+import "../formats/texture"
+import "../formats/vmdl"
+import "../jsondoc"
+
+Breakable_Session :: struct {
+	using lod: Lod_Session,
+	// The meshes in s&box's space, with normals; cut.scale inches a unit.
+	whole:     []domain.Mesh,
+	// What the model itself says of breaking.
+	own:       vmdl.Break_Model,
+	// Its settings: those kept beside it, else the defaults with the model's
+	// own health and blast.
+	settings:  Breakable_Settings,
+	// The settings came from the file beside the model.
+	saved:     bool,
+	// Its bounds, inches.
+	lo, hi:    [3]f32,
+}
+
+breakable_open :: proc(s: Services, path, engine_path: string, images := false, allocator := context.allocator) -> (session: Breakable_Session, error: string) {
+	context.allocator = allocator
+	session.lod, error = lod_open(s, path, engine_path, images)
+	if error != "" {
+		return
+	}
+	source := session.source
+	session.whole = make([]domain.Mesh, len(source.meshes))
+	session.lo, session.hi = max(f32), min(f32)
+	for m, i in source.meshes {
+		mesh := lod_engine_mesh(source, i, m)
+		session.whole[i] = mesh
+		for p in mesh.positions {
+			q := p * session.inches
+			session.lo = {min(session.lo.x, q.x), min(session.lo.y, q.y), min(session.lo.z, q.z)}
+			session.hi = {max(session.hi.x, q.x), max(session.hi.y, q.y), max(session.hi.z, q.z)}
+		}
+	}
+	session.settings = breakable_defaults()
+	if source.kind == .VMDL {
+		data, ok := s.files.read_file(source.path, context.temp_allocator)
+		if !ok {
+			return {}, fmt.aprintf("cannot read %s", source.path)
+		}
+		session.own, error = vmdl.break_read(string(data))
+		if error != "" {
+			return
+		}
+		if d := session.own.data; session.own.has_data {
+			t := &session.settings
+			t.health = d.health > 0 ? d.health : t.health
+			t.impact_speed = d.min_impact_speed > 0 ? d.min_impact_speed : t.impact_speed
+			t.impact_damage = d.impact_damage
+			t.flammable, t.explosive = d.flammable, d.explosive
+			if d.explosive {
+				t.explosive_damage = d.explosive_damage > 0 ? d.explosive_damage : t.explosive_damage
+				t.explosive_radius = d.explosive_radius > 0 ? d.explosive_radius : t.explosive_radius
+				t.explosive_force = d.explosive_force > 0 ? d.explosive_force : t.explosive_force
+			}
+		}
+		if saved, _, found := breakable_saved(s, source.path); found {
+			session.settings, session.saved = saved, true
+		}
+	}
+	session.settings.cut.surfaces = session.own.surfaces
+	session.settings.cut.name = strings.clone(filepath.stem(path))
+	return
+}
+
+// ---- the file beside the model --------------------------------------------------------------
+
+BREAKABLE_FILE :: ".breakable.json"
+
+// What the last write left beside a model.
+@(private)
+Breakable_Record :: struct {
+	// The file the model was made of, "" when it was a model already.
+	source:    string,
+	// The files of the pieces, relative to the model's folder.
+	files:     []string,
+	// The collision in the model is this tool's.
+	collision: bool,
+	prefab:    string,
+}
+
+@(private)
+breakable_record_path :: proc(model_path: string, allocator := context.allocator) -> string {
+	return strings.concatenate({model_path[:len(model_path) - len(filepath.ext(model_path))], BREAKABLE_FILE}, allocator)
+}
+
+// The settings and the record kept beside a model.
+breakable_saved :: proc(s: Services, model_path: string, allocator := context.allocator) -> (settings: Breakable_Settings, record: Breakable_Record, found: bool) {
+	data, ok := s.files.read_file(breakable_record_path(model_path, context.temp_allocator), context.temp_allocator)
+	if !ok {
+		return
+	}
+	value, _, parsed := jsondoc.parse(string(data), context.temp_allocator)
+	doc, is_object := value.(jsondoc.Object)
+	if !parsed || !is_object {
+		return
+	}
+	settings = breakable_defaults()
+	saved, _ := jsondoc.get(doc, "settings")
+	for member in saved.(jsondoc.Object) or_else nil {
+		// A setting another version wrote and this one lacks is passed over.
+		if text, is_text := member.value.(string); is_text {
+			_ = breakable_set(&settings, member.key, text, allocator)
+		}
+	}
+	text :: proc(doc: jsondoc.Object, key: string, allocator: mem.Allocator) -> string {
+		v, _ := jsondoc.get(doc, key)
+		return strings.clone(v.(string) or_else "", allocator)
+	}
+	record.source, record.prefab = text(doc, "source", allocator), text(doc, "prefab", allocator)
+	collision, _ := jsondoc.get(doc, "collision")
+	record.collision = collision.(bool) or_else false
+	files := make([dynamic]string, allocator)
+	list, _ := jsondoc.get(doc, "files")
+	for f in list.(jsondoc.Array) or_else nil {
+		name := f.(string) or_else ""
+		// Only what lies beside the model was this tool's to write.
+		if name != "" && !strings.contains(name, "..") && !filepath.is_abs(name) {
+			append(&files, strings.clone(name, allocator))
+		}
+	}
+	record.files = files[:]
+	return settings, record, true
+}
+
+@(private = "file")
+breakable_record_text :: proc(settings: Breakable_Settings, record: Breakable_Record) -> string {
+	context.allocator = context.temp_allocator
+	doc := make(jsondoc.Object)
+	jsondoc.set(&doc, "tool", string("toolgun breakable"))
+	jsondoc.set(&doc, "source", record.source)
+	saved := make(jsondoc.Object)
+	for key in BREAKABLE_KEYS {
+		jsondoc.set(&saved, key, breakable_get(settings, key))
+	}
+	jsondoc.set(&doc, "settings", saved)
+	jsondoc.set(&doc, "collision", record.collision)
+	jsondoc.set(&doc, "prefab", record.prefab)
+	files := make(jsondoc.Array)
+	for f in record.files {
+		append(&files, f)
+	}
+	jsondoc.set(&doc, "files", files)
+	return jsondoc.to_string(doc)
+}
+
+// ---- cutting --------------------------------------------------------------------------------
+
+// What a piece is as a thing in the game, beside its mesh.
+Breakable_Body :: struct {
+	surface: string,
+	// Kilograms.
+	mass:    f32,
+	shapes:  []domain.Collision_Shape,
+	// Made on each player's own machine.
+	local:   bool,
+	pieces:  []Breakable_Body,
+}
+
+Breakable_Result :: struct {
+	cut:          domain.Fracture_Result,
+	// One per piece of cut.
+	bodies:       []Breakable_Body,
+	mass:         f32,
+	triangles:    int,
+	hulls:        int,
+	// Pieces of the second break, and how many pieces have one.
+	second:       int,
+	breaking:     int,
+	local:        int,
+	// The pieces' volume against the model's, as a share.
+	volume_error: f64,
+	// The inside of each style, and the images of the ones used.
+	insides:      [domain.Fracture_Style]domain.Fracture_Inside,
+	notes:        []string,
+	error:        string,
+	seconds:      f64,
+	cut_seconds:  f64,
+}
+
+breakable_build :: proc(session: Breakable_Session, settings: Breakable_Settings, allocator := context.allocator) -> (result: Breakable_Result) {
+	context.allocator = allocator
+	start := time.tick_now()
+	o := settings.cut
+	o.surfaces, o.name = session.settings.cut.surfaces, session.settings.cut.name
+	result.cut = domain.fracture_build(session.whole, session.source.materials, session.inches, o)
+	result.cut_seconds = time.duration_seconds(time.tick_since(start))
+	if result.cut.error != "" {
+		result.error = result.cut.error
+		return
+	}
+	notes := make([dynamic]string)
+	append(&notes, ..result.cut.notes)
+
+	// Every piece, those of the second break too, in one list.
+	Item :: struct {
+		piece: ^domain.Fracture_Piece,
+		body:  ^Breakable_Body,
+	}
+	items := make([dynamic]Item, context.temp_allocator)
+	result.bodies = make([]Breakable_Body, len(result.cut.pieces))
+	total: f64
+	surfaces := make(map[string]bool, context.temp_allocator)
+	surface_of :: proc(session: Breakable_Session, settings: Breakable_Settings, p: domain.Fracture_Piece, notes: ^[dynamic]string, seen: ^map[string]bool) -> (surface: string, density: f32) {
+		if settings.surface != "" {
+			surface = settings.surface
+		} else {
+			if p.material >= 0 && p.material < len(session.source.materials) {
+				surface = domain.surface_guess(session.source.materials[p.material].name)
+			}
+			if surface == "" || surface == "default" {
+				style := p.style == .Parts ? .Auto : p.style
+				surface = domain.fracture_style_surface(style)
+				for own in session.own.surfaces {
+					if own_style, known := domain.fracture_surface_style(own); known && (own_style == style || surface == "default") {
+						surface = own
+						break
+					}
+				}
+			}
+		}
+		density = domain.fracture_density(surface)
+		if density == 0 {
+			density = domain.fracture_density(domain.fracture_style_surface(p.style))
+		}
+		if density == 0 {
+			density = 1000
+		}
+		if session.surfaces != nil && !slice.contains(session.surfaces, surface) && settings.surface == "" {
+			if !seen[surface] {
+				seen[surface] = true
+				append(notes, fmt.aprintf("this s&box has no %s surface: its pieces are given the default one and weigh what %s does", surface, surface))
+			}
+			surface = "default"
+		}
+		return
+	}
+	densities := make([dynamic]f32, context.temp_allocator)
+	for &p, i in result.cut.pieces {
+		body := &result.bodies[i]
+		density: f32
+		body.surface, density = surface_of(session, settings, p, &notes, &surfaces)
+		append(&items, Item{&p, body})
+		append(&densities, density)
+		total += p.volume
+		result.triangles += len(p.mesh.indices) / 3
+		size := domain.fracture_size(p)
+		body.local = size < settings.local_below
+		result.local += body.local ? 1 : 0
+		body.pieces = make([]Breakable_Body, len(p.pieces))
+		for &q, k in p.pieces {
+			inner := &body.pieces[k]
+			inner.surface = body.surface
+			// What a local piece breaks into is local whatever it says.
+			inner.local = body.local || domain.fracture_size(q) < settings.local_below
+			append(&items, Item{&q, inner})
+			append(&densities, density)
+		}
+		if len(p.pieces) > 0 {
+			result.second += len(p.pieces)
+			result.breaking += 1
+		}
+	}
+	result.volume_error = result.cut.volume > 0 ? abs(total - result.cut.volume) / result.cut.volume : 0
+	INCH3 :: 0.0254 * 0.0254 * 0.0254
+	for item, i in items {
+		item.body.mass = f32(item.piece.volume * INCH3) * densities[i]
+	}
+	for b in result.bodies {
+		result.mass += b.mass
+	}
+	// The mass chosen, or the one the model already gives itself.
+	want := settings.mass > 0 ? settings.mass : session.own.mass
+	if want > 0 && result.mass > 0 {
+		k := want / result.mass
+		for item in items {
+			item.body.mass *= k
+		}
+		result.mass = want
+		if settings.mass <= 0 {
+			append(&notes, fmt.aprintf("the pieces share the %g kg the model gives itself", want))
+		}
+	}
+	for item in items {
+		item.body.mass = max(item.body.mass, 0.01)
+	}
+
+	Work :: struct {
+		items:  []Item,
+		hulls:  int,
+		output: mem.Allocator,
+		count:  int,
+	}
+	shared: mem.Mutex_Allocator
+	mem.mutex_allocator_init(&shared, allocator)
+	work := Work{items[:], settings.hulls, mem.mutex_allocator(&shared), 0}
+	threads := o.threads > 0 ? o.threads : domain.rig_cpu_count
+	domain.parallel_for(len(items), domain.parallel_workers(len(items), threads, 1), &work, proc(data: rawptr, worker, index: int) {
+		w := (^Work)(data)
+		arena: virtual.Arena
+		if virtual.arena_init_growing(&arena) != nil {
+			return
+		}
+		defer virtual.arena_destroy(&arena)
+		context.allocator = virtual.arena_allocator(&arena)
+		context.temp_allocator = context.allocator
+		item := w.items[index]
+		options := domain.COLLISION_DEFAULTS
+		options.mode = w.hulls <= 1 ? .Hull : .Hulls
+		options.max_hulls, options.max_vertices, options.resolution = w.hulls, 32, 12_000
+		options.surface = item.body.surface
+		shapes := domain.collision_build({item.piece.mesh}, nil, options)
+		out := make([]domain.Collision_Shape, len(shapes), w.output)
+		for shape, i in shapes {
+			out[i] = shape
+			out[i].points = slice.clone(shape.points, w.output)
+			out[i].triangles = slice.clone(shape.triangles, w.output)
+			out[i].surface = item.body.surface
+		}
+		item.body.shapes = out
+		sync.atomic_add(&w.count, len(out))
+	})
+	result.hulls = work.count
+	for &inside, style in result.insides {
+		surface := ""
+		for p, i in result.cut.pieces {
+			if p.style == style {
+				surface = result.bodies[i].surface
+				break
+			}
+		}
+		inside = domain.fracture_inside(style, surface)
+	}
+
+	// What s&box will do that the user may not expect.
+	if session.skinned || session.own.joints > 0 {
+		append(&notes, "the model is rigged: it is cut in its rest pose, and breaks from there whatever pose it is in")
+	}
+	if session.own.body_groups > 0 {
+		append(&notes, "the pieces are cut from the body groups the model shows by default: s&box does not tell pieces which ones a prop has on")
+	}
+	if session.own.lods > 1 {
+		append(&notes, "the pieces are cut from the model's nearest level of detail and have none of their own")
+	}
+	result.notes = notes[:]
+	result.seconds = time.duration_seconds(time.tick_since(start))
+	return
+}
+
+// ---- writing --------------------------------------------------------------------------------
+
+Breakable_Request :: struct {
+	// A new .vmdl to make; "" writes into the model.
+	to:        string,
+	dry_run:   bool,
+	no_backup: bool,
+}
+
+Breakable_Written :: struct {
+	model_file: string,
+	prefab:     string,
+	files:      []Output_File,
+	// Files of the last time that are gone.
+	removed:    []string,
+	notes:      []string,
+	written:    bool,
+	// The model's text did not change.
+	unchanged:  bool,
+	seconds:    f64,
+}
+
+breakable_write :: proc(s: Services, session: Breakable_Session, settings: Breakable_Settings, result: Breakable_Result, request: Breakable_Request, engine_path: string, allocator := context.allocator) -> (written: Breakable_Written, error: string) {
+	start := time.tick_now()
+	written, error = breakable_write_files(s, session, settings, result, request, engine_path, allocator)
+	written.seconds = time.duration_seconds(time.tick_since(start))
+	return
+}
+
+@(private = "file")
+breakable_write_files :: proc(s: Services, session: Breakable_Session, settings: Breakable_Settings, result: Breakable_Result, request: Breakable_Request, engine_path: string, allocator := context.allocator) -> (written: Breakable_Written, error: string) {
+	context.allocator = allocator
+	if result.error != "" || len(result.bodies) == 0 {
+		return {}, result.error != "" ? result.error : "nothing to write: no pieces"
+	}
+	source := session.source
+	from := s.files.absolute_path(source.path, allocator)
+	into := request.to == "" || source.kind == .VMDL && s.files.absolute_path(request.to, context.temp_allocator) == from
+	if into && source.kind != .VMDL {
+		return {}, fmt.aprintf("%s is no s&box model: name the .vmdl to make of it", filepath.base(from))
+	}
+	out := into ? from : s.files.absolute_path(request.to, allocator)
+	if !strings.has_suffix(strings.to_lower(out, context.temp_allocator), ".vmdl") {
+		return {}, fmt.aprintf("%s: the model to write must be a .vmdl", filepath.base(out))
+	}
+	if reason := into ? protected(s, out, engine_path) : retarget_write_problem(s, out, engine_path); reason != "" {
+		return {}, reason
+	}
+	layout := output_layout(out)
+	folder := filepath.dir(out)
+	stem := strings.to_lower(filepath.stem(out))
+	files := make([dynamic]Output_File)
+	notes := make([dynamic]string)
+
+	// What stands there now.
+	exists := s.files.kind(out) != .Missing
+	_, record, ours := breakable_saved(s, out)
+	if exists && !into && !(ours && record.source == from) {
+		return {}, fmt.aprintf("%s exists and was not made from %s: choose a new name, or open it to write into it", out, filepath.base(from))
+	}
+
+	// The model's text before the break: its own, the last time's, or a new
+	// model made of the mesh file.
+	text := ""
+	names := make([]string, len(source.materials) + len(domain.Fracture_Style), context.temp_allocator)
+	unassigned: []string
+	if source.kind != .VMDL {
+		mesh_folder := join({folder, stem}, context.temp_allocator)
+		planned := plan_materials(s, source, mesh_folder, sbox_path({layout.prefix, stem}, context.temp_allocator), keep_colors = true)
+		copy(names, planned.names)
+		unassigned = planned.unassigned
+		if !exists {
+			export, export_error := retarget_export(s, source.path, out, {dry_run = request.dry_run, static_meshes = true, no_clips = true}, engine_path)
+			if export_error != "" {
+				return {}, export_error
+			}
+			for f in export.files {
+				if f.path != out {
+					append(&files, f)
+				}
+			}
+			for n in export.notes {
+				if !slice.contains(session.notes, n) {
+					append(&notes, n)
+				}
+			}
+		}
+	} else {
+		for m, i in source.materials {
+			names[i] = m.name
+		}
+	}
+	base_file := exists ? out : from
+	fresh := source.kind != .VMDL && !exists
+	if !(fresh && request.dry_run) {
+		data, ok := s.files.read_file(fresh ? out : base_file, context.temp_allocator)
+		if !ok {
+			return {}, fmt.aprintf("cannot read %s", fresh ? out : base_file)
+		}
+		text = string(data)
+	}
+	before, read_error := vmdl.break_read(text == "" ? EMPTY_MODEL : text, context.temp_allocator)
+	if read_error != "" {
+		return {}, read_error
+	}
+	if !ours && len(before.pieces) + before.embedded > 0 {
+		append(&notes, fmt.aprintf("the model's own %d break piece%s replaced; their files stay", len(before.pieces) + before.embedded, len(before.pieces) + before.embedded == 1 ? " is" : "s are"))
+	}
+
+	// The names the pieces take: free, or the last time's.
+	mine :: proc(record: Breakable_Record, name: string) -> bool {
+		return slice.contains(record.files, name)
+	}
+	prefix := strings.concatenate({stem, "_gib"}, context.temp_allocator)
+	piece_name :: proc(prefix: string, i, k: int) -> string {
+		return k < 0 ? fmt.aprintf("%s_%02d", prefix, i + 1) : fmt.aprintf("%s_%02d_%02d", prefix, i + 1, k + 1)
+	}
+	for suffix := 1;; suffix += 1 {
+		taken := false
+		for b, i in result.bodies {
+			for k in -1 ..< len(b.pieces) {
+				for ext in ([2]string{".vmdl", ".dmx"}) {
+					name := strings.concatenate({"gibs/", piece_name(prefix, i, k), ext}, context.temp_allocator)
+					taken ||= !mine(record, name) && s.files.kind(join({folder, name}, context.temp_allocator)) != .Missing
+				}
+			}
+		}
+		if !taken {
+			break
+		}
+		prefix = suffix == 1 ? strings.concatenate({stem, "_break_gib"}, context.temp_allocator) : fmt.tprintf("%s_break%d_gib", stem, suffix)
+	}
+	list := make([dynamic]string)
+	Pending :: struct {
+		name: string,
+		data: []byte,
+	}
+	pending := make([dynamic]Pending, context.temp_allocator)
+	put :: proc(list: ^[dynamic]string, pending: ^[dynamic]Pending, files: ^[dynamic]Output_File, folder, name: string, data: []byte, kind: Output_File_Kind, note := "") {
+		append(list, strings.clone(name))
+		append(pending, Pending{name, data})
+		append(files, Output_File{path = join({folder, name}), kind = kind, note = note})
+	}
+
+	// The inside of each style cut, as a face set's name and the material it
+	// stands for.
+	remaps := make([dynamic]vmdl.Material_Remap, context.temp_allocator)
+	used: [domain.Fracture_Style]bool
+	for p in result.cut.pieces {
+		used[p.style] = true
+	}
+	made: [domain.Fracture_Inside]string
+	for on, style in used {
+		if !on {
+			continue
+		}
+		target := settings.inside
+		kind := result.insides[style]
+		switch settings.inside {
+		case "outside":
+			continue
+		case "auto":
+			if made[kind] == "" {
+				base := strings.concatenate({"gibs/materials/", stem, "_inside_", domain.FRACTURE_INSIDE_NAMES[kind]}, context.temp_allocator)
+				made[kind] = sbox_path({layout.prefix, strings.concatenate({base, ".vmat"}, context.temp_allocator)})
+				look := domain.FRACTURE_LOOKS[kind]
+				color, normal := domain.fracture_inside_images(kind, context.temp_allocator)
+				put(&list, &pending, &files, folder, strings.concatenate({base, "_color.png"}), texture.encode_png(color, allocator = context.temp_allocator, rgb = true), .Texture)
+				put(&list, &pending, &files, folder, strings.concatenate({base, "_normal.png"}), texture.encode_png(normal, allocator = context.temp_allocator, rgb = true), .Texture)
+				at := sbox_path({layout.prefix, base}, context.temp_allocator)
+				put(&list, &pending, &files, folder, strings.concatenate({base, ".vmat"}), transmute([]byte)breakable_inside_text(at, look), .Material, "the inside")
+			}
+			target = made[kind]
+		}
+		name := fmt.tprintf("%s_inside_%s", stem, domain.FRACTURE_STYLE_NAMES[style])
+		names[len(source.materials) + int(style)] = strings.concatenate({name, ".vmat"}, context.temp_allocator)
+		append(&remaps, vmdl.Material_Remap{from = strings.concatenate({name, ".vmat"}, context.temp_allocator), to = target})
+	}
+
+	// A material no group of the model names is found by its mesh file's
+	// folder; from the gibs folder it has to be named.
+	groups := text == "" ? nil : vmdl.material_group_list(text, context.temp_allocator)
+	if source.kind == .VMDL {
+		content := Content{s, source.roots}
+		doc, _ := vmdl.read(text, {load_prefab, &content}, context.temp_allocator)
+		for m in source.materials {
+			file := strings.to_lower(strings.concatenate({m.name, ".vmat"}, context.temp_allocator), context.temp_allocator)
+			named := false
+			for r in doc.material_remaps {
+				named ||= strings.equal_fold(base_name(r.from), base_name(file))
+			}
+			if named {
+				// A prefab's groups are not in this text: its remaps are copied.
+				if groups == nil {
+					for r in doc.material_remaps {
+						if strings.equal_fold(base_name(r.from), base_name(file)) {
+							append(&remaps, vmdl.Material_Remap{from = r.from, to = r.to})
+							break
+						}
+					}
+				}
+				continue
+			}
+			for origin in source.mesh_origins {
+				near := filepath.dir(origin.render.filename)
+				for candidate in ([3]string{join({near, file}, context.temp_allocator), join({near, "materials", file}, context.temp_allocator), file}) {
+					if !named && resolve(s, source.roots, candidate) != "" {
+						named = true
+						append(&remaps, vmdl.Material_Remap{from = file, to = candidate})
+					}
+				}
+			}
+		}
+	}
+
+	// The pieces.
+	Writing :: struct {
+		s:              Services,
+		settings:       Breakable_Settings,
+		folder, prefix: string,
+		at:             string,
+		names:          []string,
+		materials:      int,
+		main:           int,
+		groups:         kv3.Value,
+		remaps:         []vmdl.Material_Remap,
+		inside_out:     bool,
+	}
+	main_material := -1
+	for p in result.cut.pieces {
+		if main_material < 0 {
+			main_material = p.material
+		}
+	}
+	w := Writing{s, settings, folder, prefix, sbox_path({layout.prefix, "gibs"}, context.temp_allocator), names, len(source.materials), main_material, groups, remaps[:], settings.inside == "outside"}
+	piece_files :: proc(w: ^Writing, name: string, p: domain.Fracture_Piece, b: Breakable_Body, inner: []vmdl.Break_Piece, fallback: string) -> (dmx_data, vmdl_data: []byte) {
+		mesh := p.mesh
+		mesh.name = name
+		if w.inside_out {
+			mesh.parts = slice.clone(mesh.parts, context.temp_allocator)
+			for &part in mesh.parts {
+				if part.material >= w.materials {
+					part.material = p.material >= 0 ? p.material : w.main
+				}
+			}
+		}
+		unassigned := []string{fallback}
+		dmx_data = dmx.write_model({up_axis = .Z, unit_meters = domain.INCH_METERS}, {mesh}, w.names, name, allocator = context.temp_allocator, forward_parity = 1, unassigned = unassigned)
+		m := vmdl.Piece_Model {
+			name      = name,
+			mesh_file = sbox_path({w.at, strings.concatenate({name, ".dmx"}, context.temp_allocator)}, context.temp_allocator),
+			materials = w.groups,
+			remaps    = w.remaps,
+			physics   = domain.collision_modeldoc(b.shapes, 1, name, context.temp_allocator),
+			mass      = b.mass,
+			pieces    = inner,
+		}
+		if len(inner) > 0 {
+			m.data = vmdl.Prop_Data {
+				health           = w.settings.second_health,
+				min_impact_speed = w.settings.impact_speed,
+				impact_damage    = w.settings.impact_damage,
+				flammable        = w.settings.flammable,
+			}
+		}
+		vmdl_data = transmute([]byte)vmdl.write_piece_model(m, context.temp_allocator)
+		return
+	}
+	fallback := ""
+	for name in unassigned {
+		fallback = name != "" ? name : fallback
+	}
+	broken := make([]vmdl.Break_Piece, len(result.bodies), context.temp_allocator)
+	for b, i in result.bodies {
+		p := result.cut.pieces[i]
+		inner := make([]vmdl.Break_Piece, len(b.pieces), context.temp_allocator)
+		for q, k in b.pieces {
+			name := piece_name(prefix, i, k)
+			inner[k] = {sbox_path({w.at, strings.concatenate({name, ".vmdl"}, context.temp_allocator)}, context.temp_allocator), settings.fade, q.local}
+			mesh_data, model_data := piece_files(&w, name, p.pieces[k], q, nil, fallback)
+			put(&list, &pending, &files, folder, strings.concatenate({"gibs/", name, ".dmx"}), mesh_data, .Mesh)
+			put(&list, &pending, &files, folder, strings.concatenate({"gibs/", name, ".vmdl"}), model_data, .Model, fmt.aprintf("%.3g kg", q.mass))
+		}
+		name := piece_name(prefix, i, -1)
+		broken[i] = {sbox_path({w.at, strings.concatenate({name, ".vmdl"}, context.temp_allocator)}, context.temp_allocator), settings.fade, b.local}
+		mesh_data, model_data := piece_files(&w, name, p, b, inner, fallback)
+		put(&list, &pending, &files, folder, strings.concatenate({"gibs/", name, ".dmx"}), mesh_data, .Mesh)
+		put(&list, &pending, &files, folder, strings.concatenate({"gibs/", name, ".vmdl"}), model_data, .Model, fmt.aprintf("%.3g kg%s", b.mass, len(inner) > 0 ? fmt.tprintf(", breaks into %d", len(inner)) : ""))
+	}
+
+	// The prop's collision, when it is this tool's to make, with a surface
+	// that sounds as it breaks.
+	collide := settings.collision == .Make || settings.collision == .Auto && (!before.has_shapes || ours && record.collision)
+	silent := false
+	shapes: []domain.Collision_Shape
+	if collide {
+		surface := result.bodies[0].surface
+		if settings.break_sound != "none" {
+			sound := settings.break_sound == "auto" ? breakable_sound(result.cut.pieces[0].style, surface) : settings.break_sound
+			if data, ok := breakable_surface(s, engine_path, surface, sound); ok {
+				name := strings.concatenate({stem, "_break"}, context.temp_allocator)
+				put(&list, &pending, &files, folder, strings.concatenate({"gibs/", name, ".surface"}), data, .Material, "the sound it breaks with")
+				surface = name
+			} else {
+				silent = true
+			}
+		}
+		options := domain.COLLISION_DEFAULTS
+		options.surface = surface
+		made_shapes := domain.collision_build(session.whole, source.materials, options)
+		for &shape in made_shapes {
+			shape.surface = surface
+		}
+		shapes = made_shapes
+	} else if settings.break_sound != "none" {
+		silent = true
+	}
+	if silent {
+		append(&notes, collide ? "it breaks without a sound: no s&box install to take its surface from" : "the model keeps its own collision, so it breaks with its own surface's sound, and s&box's surfaces have none. Make its collision here to give it one")
+	}
+
+	data := vmdl.Prop_Data {
+		health           = settings.health,
+		min_impact_speed = settings.impact_speed,
+		impact_damage    = settings.impact_damage,
+		flammable        = settings.flammable,
+		explosive        = settings.explosive,
+		explosive_damage = settings.explosive_damage,
+		explosive_radius = settings.explosive_radius,
+		explosive_force  = settings.explosive_force,
+	}
+	spliced := text
+	if text != "" {
+		spliced, error = vmdl.splice_break(text, data, broken)
+		if error == "" && collide {
+			spliced, error = vmdl.splice_physics(spliced, domain.collision_modeldoc(shapes, session.node_scale, stem, context.temp_allocator), {.Shapes})
+		}
+		if error == "" && collide && (before.mass == 0 || ours && record.collision) {
+			spliced, error = vmdl.splice_mass(spliced, result.mass)
+		}
+		if error != "" {
+			return
+		}
+	}
+
+	// The prefab: a Prop with this model. A Prop read from a file keeps the
+	// health written there, so it is.
+	prefab_name := ""
+	if settings.prefab {
+		prefab_name = record.prefab != "" ? record.prefab : strings.concatenate({stem, ".prefab"})
+		if record.prefab == "" && s.files.kind(join({folder, prefab_name}, context.temp_allocator)) != .Missing {
+			prefab_name = strings.concatenate({stem, "_breakable.prefab"})
+		}
+		asset := sbox_path({layout.prefix, filepath.base(out)}, context.temp_allocator)
+		mask: u64
+		if text != "" {
+			content := Content{s, source.roots}
+			doc, _ := vmdl.read(text, {load_prefab, &content}, context.temp_allocator)
+			mask = doc.body_groups
+		}
+		append(&pending, Pending{prefab_name, transmute([]byte)breakable_prefab(asset, filepath.stem(out), settings, mask)})
+		append(&files, Output_File{path = join({folder, prefab_name}), kind = .Model, note = "a Prop with the model"})
+		written.prefab = join({folder, prefab_name})
+	}
+
+	// What the last time wrote and this time does not.
+	removed := make([dynamic]string)
+	for name in record.files {
+		if !slice.contains(list[:], name) {
+			append(&removed, join({folder, name}))
+		}
+	}
+	if record.prefab != "" && record.prefab != prefab_name {
+		append(&removed, join({folder, record.prefab}))
+	}
+	written.unchanged = exists && spliced == text
+	backup := ""
+	if exists && !written.unchanged && !request.no_backup {
+		backup = backup_path(s, out, backup_stamp())
+		append(&files, Output_File{path = backup, kind = .Backup, note = filepath.base(out)})
+	}
+	append(&files, Output_File{path = out, kind = .Model, note = fmt.aprintf("%d pieces, %g health", len(result.bodies), settings.health)})
+	record_path := breakable_record_path(out)
+	append(&files, Output_File{path = record_path, kind = .Model, note = "the settings"})
+	written.model_file = out
+	if strings.to_lower(filepath.base(layout.root), context.temp_allocator) != "assets" {
+		append(&notes, fmt.aprintf("%s is not in a project's Assets folder: s&box finds the pieces only once the folder is in one, at the same path", out))
+	}
+	written.files, written.notes, written.removed = files[:], notes[:], removed[:]
+	if request.dry_run {
+		return
+	}
+
+	if backup != "" && !s.files.copy_file(out, backup) {
+		return written, fmt.aprintf("cannot back %s up to %s; the model is unchanged", out, backup)
+	}
+	for p in pending {
+		path := join({folder, p.name}, context.temp_allocator)
+		// Left alone when it is the same: s&box compiles what is written.
+		if now, ok := s.files.read_file(path, context.temp_allocator); ok && string(now) == string(p.data) {
+			continue
+		}
+		if !write_bytes(s, path, p.data) {
+			return written, fmt.aprintf("cannot write %s", path)
+		}
+	}
+	if !written.unchanged && !write_bytes(s, out, transmute([]byte)spliced) {
+		return written, fmt.aprintf("cannot write %s", out)
+	}
+	for path in removed {
+		for suffix in ([3]string{"", "_c", ".meta"}) {
+			file := strings.concatenate({path, suffix}, context.temp_allocator)
+			if s.files.kind(file) == .File {
+				_ = s.files.remove_all(file)
+			}
+		}
+	}
+	keep := Breakable_Record {
+		source    = source.kind == .VMDL ? (into ? record.source : from) : from,
+		files     = list[:],
+		collision = collide,
+		prefab    = prefab_name,
+	}
+	if !write_bytes(s, record_path, transmute([]byte)breakable_record_text(settings, keep)) {
+		return written, fmt.aprintf("cannot write %s", record_path)
+	}
+	written.written = true
+	return
+}
+
+@(private = "file")
+EMPTY_MODEL :: "{ rootNode = { _class = \"RootNode\" children = [ ] } }"
+
+// The inside's material: its own colour and bumps, and none of the prop's
+// tint.
+@(private = "file")
+breakable_inside_text :: proc(at: string, look: domain.Fracture_Look) -> string {
+	return fmt.tprintf(
+		"// Written by toolgun: the inside of a breakable prop.\nLayer0\n{{\n\tshader \"shaders/complex.shader\"\n\tg_flModelTintAmount \"0.000000\"\n\tTextureColor \"%s_color.png\"\n\tTextureNormal \"%s_normal.png\"\n\tTextureMetalness \"[%.3f 0 0 1]\"\n\tTextureRoughness \"[%.3f 0 0 1]\"\n}}\n",
+		at,
+		at,
+		look.metal,
+		look.rough,
+	)
+}
+
+// The stock sound closest to a thing of this surface coming apart.
+@(private = "file")
+breakable_sound :: proc(style: domain.Fracture_Style, surface: string) -> string {
+	switch surface {
+	case "glass":
+		return "sounds/impacts/melee/impact-melee-glass.sound"
+	case "wood", "wood.sheet", "cardboard":
+		return "sounds/impacts/melee/impact-melee-wood.sound"
+	case "metal", "metal.sheet":
+		return "sounds/impacts/melee/impact-melee-metal.sound"
+	case "plastic", "plastic.sheet", "rubber":
+		return "sounds/impacts/bullets/impact-bullet-plastic.sound"
+	case "fabric", "flesh":
+		return "sounds/impacts/melee/impact-melee-cloth.sound"
+	}
+	if style == .Wood {
+		return "sounds/impacts/melee/impact-melee-wood.sound"
+	}
+	return "sounds/impacts/melee/impact-melee-concrete.sound"
+}
+
+// A stock surface with a break sound: a copy of it, falling back to it.
+@(private = "file")
+breakable_surface :: proc(s: Services, engine_path, surface, sound: string) -> (data: []byte, ok: bool) {
+	if engine_path == "" {
+		return
+	}
+	text := s.files.read_file(join({engine_path, "core/surfaces", strings.concatenate({surface, ".surface"}, context.temp_allocator)}, context.temp_allocator), context.temp_allocator) or_return
+	context.allocator = context.temp_allocator
+	value, _, parsed := jsondoc.parse(string(text))
+	doc, is_object := value.(jsondoc.Object)
+	if !parsed || !is_object {
+		return
+	}
+	jsondoc.set(&doc, "BaseSurface", strings.concatenate({"surfaces/", surface, ".surface"}))
+	held, _ := jsondoc.get(doc, "SoundCollection")
+	sounds, _ := held.(jsondoc.Object)
+	jsondoc.set(&sounds, "Break", sound)
+	jsondoc.set(&doc, "SoundCollection", sounds)
+	return transmute([]byte)jsondoc.to_string(doc), true
+}
+
+@(private = "file")
+breakable_prefab :: proc(model_path, name: string, settings: Breakable_Settings, body_groups: u64) -> string {
+	context.allocator = context.temp_allocator
+	tree: importer.Scene_Tree
+	root := importer.add_object(&tree, name, -1)
+	c := make(jsondoc.Object)
+	jsondoc.set(&c, "BodyGroups", jsondoc.Number(fmt.tprintf("%d", body_groups != 0 ? body_groups : max(u64))))
+	jsondoc.set(&c, "Health", jsondoc.Number(fmt.tprintf("%g", settings.health)))
+	jsondoc.set(&c, "IsStatic", settings.fixed)
+	jsondoc.set(&c, "MaterialGroup", nil)
+	jsondoc.set(&c, "Model", model_path)
+	jsondoc.set(&c, "StartAsleep", false)
+	jsondoc.set(&c, "Tint", importer.color_text({1, 1, 1, 1}))
+	importer.add_component(&tree, root, "Sandbox.Prop", c)
+	return importer.write_prefab(&tree, root, model_path)
+}
+
+// The materials and images a preview draws the insides with, by style, after
+// the model's own (a piece's inside parts are numbered so): the material
+// chosen when it can be read, else the one that would be made.
+breakable_inside_looks :: proc(s: Services, session: Breakable_Session, settings: Breakable_Settings, result: Breakable_Result, allocator := context.allocator) -> (materials: []domain.Material, images: []domain.Image) {
+	context.allocator = allocator
+	source := session.source
+	all := make([dynamic]domain.Material, 0, len(source.materials) + len(domain.Fracture_Style))
+	append(&all, ..source.materials)
+	pictures := make([dynamic]domain.Image)
+	append(&pictures, ..source.images)
+	chosen := -1
+	tint := [4]f32{1, 1, 1, 1}
+	if settings.inside != "auto" && settings.inside != "outside" {
+		roots := source.roots != nil ? source.roots : content_roots(s, source.path, "")
+		if file := resolve(s, roots, settings.inside); file != "" {
+			if data, ok := s.files.read_file(file, context.temp_allocator); ok {
+				if vmat, problem := vmdl.read_material(string(data), context.temp_allocator); problem == "" {
+					tint = vmat.tint
+					if picture, read := s.files.read_file(resolve(s, roots, vmat.color_texture), context.temp_allocator); read {
+						if image, decoded := texture.decode(picture, vmat.color_texture, texture.PREVIEW_SIZE); decoded {
+							chosen, tint = len(pictures), 1
+							append(&pictures, image)
+						}
+					}
+				}
+			}
+		}
+	}
+	made: [domain.Fracture_Inside]int
+	for style in domain.Fracture_Style {
+		m := domain.Material {
+			name       = "inside",
+			base_color = 1,
+			texture    = -1,
+		}
+		used := false
+		main := -1
+		for p in result.cut.pieces {
+			if p.style == style {
+				used = true
+				main = main < 0 ? p.material : main
+			}
+		}
+		switch {
+		case !used:
+		case settings.inside == "outside":
+			if main >= 0 && main < len(source.materials) {
+				m = source.materials[main]
+			}
+		case settings.inside != "auto":
+			m.texture, m.base_color = chosen, tint
+		case:
+			kind := result.insides[style]
+			if made[kind] == 0 {
+				color, _ := domain.fracture_inside_images(kind)
+				append(&pictures, color)
+				made[kind] = len(pictures)
+			}
+			m.texture = made[kind] - 1
+		}
+		append(&all, m)
+	}
+	return all[:], pictures[:]
+}

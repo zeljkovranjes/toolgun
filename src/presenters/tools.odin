@@ -13,6 +13,7 @@ Tool :: enum {
 	Arm_Retargeter,
 	Weapon_Importer,
 	Lod,
+	Breakable,
 	Material,
 	Unity_Importer,
 	Unreal_Importer,
@@ -90,6 +91,12 @@ TOOLS := [Tool]Tool_Info {
 		name = "LODs and collision",
 		summary = "Makes levels of detail and convex collision for any model, from a quick prop to a million-triangle scan.",
 		key = "lod",
+		category = .Models,
+	},
+	.Breakable = {
+		name = "Breakable Props",
+		summary = "Cuts any model into glass shards, wood splinters, stone chunks or metal plates that fall apart in s&box when it is shot or hit.",
+		key = "breakable",
 		category = .Models,
 	},
 	.Material = {

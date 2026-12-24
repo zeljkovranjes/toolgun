@@ -91,7 +91,7 @@ lod_open :: proc(s: Services, path: string, engine_path: string, images := false
 		return {}, open_error
 	}
 	if len(source.meshes) == 0 {
-		return {}, fmt.aprintf("%s has no mesh to make levels or collision of", filepath.base(path))
+		return {}, fmt.aprintf("%s has no mesh this tool can read", filepath.base(path))
 	}
 	session.source = source
 	notes := make([dynamic]string)

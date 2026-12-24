@@ -47,6 +47,7 @@ App :: struct {
 	ragdoll:    Ragdoll_State,
 	sway:       Sway_State,
 	lod:        Lod_State,
+	breakable:  Breakable_State,
 	material:   Material_State,
 	unity:      Unity_State,
 	unreal:     Unreal_State,
@@ -106,6 +107,7 @@ app_busy :: proc() -> bool {
 	windows[.Ragdoll].busy = ragdoll_busy()
 	windows[.Sway].busy = sway_busy()
 	windows[.Lod].busy = lod_busy()
+	windows[.Breakable].busy = breakable_busy()
 	windows[.Material].busy = material_busy()
 	windows[.Unity].busy = unity_busy()
 	windows[.Unreal].busy = unreal_busy()
@@ -406,6 +408,9 @@ Dialog :: enum {
 	// LODs and collision: the model, and a new model to write.
 	Lod_Model,
 	Lod_Output,
+	// Breakable Props: the model, and a new model to write.
+	Breakable_Model,
+	Breakable_Output,
 	// The Material converter: sources (files or a folder), where to write.
 	Material_Sources,
 	Material_Folder,
@@ -519,7 +524,7 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		filters = weapon_file[:]
 	case .Ragdoll_Model, .Sway_Model:
 		filters = rigged[:]
-	case .Lod_Model:
+	case .Lod_Model, .Breakable_Model:
 		filters = lod_models[:]
 	case .Material_Sources:
 		filters = materials[:]
@@ -584,7 +589,7 @@ dialog_save_file :: proc(purpose: Dialog) {
 		filters = toyxyz_mapping_filter[:]
 	case .Ragdoll_Output, .Sway_Output:
 		filters = vmdl_filter[:]
-	case .Lod_Output, .Face_Output:
+	case .Lod_Output, .Breakable_Output, .Face_Output:
 		filters = vmdl_filter[:]
 	case .Rigger_Gmod_Output:
 		@(static) override := [1]sdl.DialogFileFilter{{name = "Garry's Mod override", pattern = "gma"}}
@@ -678,6 +683,8 @@ dialog_deliver :: proc(w: ^Ui, answer: ^Dialog_Request) {
 		sway_dialog_answer(answer.purpose, path)
 	case .Lod_Model, .Lod_Output:
 		lod_dialog_answer(answer.purpose, path)
+	case .Breakable_Model, .Breakable_Output:
+		breakable_dialog_answer(answer.purpose, path)
 	case .Material_Sources, .Material_Folder, .Material_Output:
 		material_dialog_answer(answer.purpose, answer.paths)
 	case .Unity_Package, .Unity_Folder, .Unity_Output:

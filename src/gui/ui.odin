@@ -100,6 +100,7 @@ Window :: enum {
 	Ragdoll,
 	Sway,
 	Lod,
+	Breakable,
 	Material,
 	Unity,
 	Unreal,
