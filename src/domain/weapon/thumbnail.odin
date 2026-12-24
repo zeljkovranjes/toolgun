@@ -399,6 +399,7 @@ inventory_place :: proc(t: Weapon_Type) -> (slot, order, value: int) {
 	case .Sniper: return 3, 1, 5
 	case .Launcher: return 4, 1, 2
 	case .Melee: return 0, 0, 1
+	case .Throwable: return 4, 0, 2
 	case .Unarmed: return 0, 1, 0
 	case .Rifle, .Item, .Custom:
 	}

@@ -190,7 +190,7 @@ weapon_attachments_bake :: proc(b: ^Bake) -> []string {
 		folder := strings.concatenate({b.folder, "/attachments"})
 		// The ready-made parts share their materials; a file's are its own.
 		_, made := weapon.attach_made(part.source)
-		sub := Bake{b.s, &a.session, b.assets, folder, name, {}, b.result, nil}
+		sub := Bake{s = b.s, session = &a.session, assets = b.assets, folder = folder, name = name, result = b.result}
 		if len(a.session.vmdl_remaps) > 0 {
 			for m, k in a.session.materials.materials {
 				for r in a.session.vmdl_remaps {
@@ -244,26 +244,10 @@ weapon_attachment_sounds_bake :: proc(b: ^Bake, paths: []string) -> []string {
 			continue
 		}
 		stem := strings.concatenate({b.folder, "/attachments/sounds/", strings.trim_suffix(filepath.base(paths[i]), ".vmdl"), "_shot"})
-		put_bytes(b, strings.concatenate({stem, strings.to_lower(filepath.ext(part.sound), context.temp_allocator)}), data)
-		event := make(jsondoc.Object)
-		jsondoc.set(&event, "UI", false)
+		file := strings.concatenate({stem, strings.to_lower(filepath.ext(part.sound), context.temp_allocator)})
+		put_bytes(b, file, data)
 		volume, distance := weapon.attach_loudness(part.effect)
-		jsondoc.set(&event, "Volume", num(volume))
-		jsondoc.set(&event, "Pitch", string("1"))
-		jsondoc.set(&event, "Decibels", jsondoc.Number("70"))
-		jsondoc.set(&event, "SelectionMode", string("Random"))
-		files := make(jsondoc.Array)
-		append(&files, strings.concatenate({stem, ".vsnd"}))
-		jsondoc.set(&event, "Sounds", files)
-		jsondoc.set(&event, "Occlusion", true)
-		jsondoc.set(&event, "AirAbsorption", true)
-		jsondoc.set(&event, "Transmission", true)
-		jsondoc.set(&event, "DistanceAttenuation", true)
-		jsondoc.set(&event, "Distance", jsondoc.Number(num(distance)))
-		jsondoc.set(&event, "__references", make(jsondoc.Array))
-		jsondoc.set(&event, "__version", jsondoc.Number("1"))
-		events[i] = strings.concatenate({stem, ".sound"})
-		put_text(b, events[i], jsondoc.to_string(event))
+		events[i] = sound_event_put(b, stem, {file}, volume, distance)
 	}
 	return events
 }
@@ -301,7 +285,7 @@ weapon_lens_bake :: proc(b: ^Bake, paths: []string) -> []string {
 		sources[0] = model.SOURCE_MATERIAL_DEFAULT
 		sources[0].name = "scope_lens"
 		session.materials.materials = sources
-		sub := Bake{b.s, session, b.assets, folder, name, {}, b.result, nil}
+		sub := Bake{s = b.s, session = session, assets = b.assets, folder = folder, name = name, result = b.result}
 		sub.vmats = make(map[int]string, 1, context.temp_allocator)
 		sub.vmats[0] = material
 		skeleton, _ := weapon.skeleton_create({{"root", "", weapon.XFORM_IDENTITY}})

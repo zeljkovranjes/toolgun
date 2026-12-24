@@ -27,6 +27,8 @@ Weapon_Preview :: struct {
 	has_hands:     bool,
 	hands_note:    string,
 	parts:         Weapon_Parts,
+	// The images of each skin, as images has the weapon's own.
+	skins:         [][]model.Image,
 }
 
 // Attachments as they are drawn: their models, and for each the colour
@@ -75,6 +77,10 @@ weapon_preview_load :: proc(s: Services, session: ^Weapon_Session, engine_path: 
 		p.fp, p.has_fp = weapon.first_person_build(session.analysis)
 	}
 	p.images = weapon_images(s, session)
+	p.skins = make([][]model.Image, len(session.skins))
+	for &skin, i in session.skins {
+		p.skins[i] = weapon_skin_images(s, session, &skin, p.images)
+	}
 	p.parts = weapon_parts_of(s, session.attachments)
 	if engine_path == "" {
 		p.character_note = "No s&box install was found, so the character is drawn as its bones."

@@ -15,8 +15,14 @@ find_grips :: proc(a: ^Weapon_Analysis) {
 	if bvh_empty(weapon_bvh(a)) {
 		return
 	}
-	if a.type.type == .Melee {
+	if analysis_bladed(a) {
 		find_melee_grips(a)
+		return
+	}
+	if a.type.type == .Throwable {
+		if p, ok := throw_grip(a); ok {
+			a.primary = p
+		}
 		return
 	}
 	primary, ok := find_pistol_grip(a)

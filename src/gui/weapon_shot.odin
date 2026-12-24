@@ -31,6 +31,9 @@ import weapon "../domain/weapon"
 //   --weapon-stats NAME=N,... stats set by hand, as the CLI's --stats
 //   --weapon-attach PART,...  attachments added, as the CLI's --attach
 //   --weapon-attach-set ...   and set, as its --attach-set
+//   --weapon-sounds, --weapon-skins ...  as the CLI's --sounds and --skins
+//   --weapon-skin N           the look shown, 0 the weapon's own
+//   --weapon-throw KIND       as the CLI's --throw
 //   --weapon-aim on           looked through the sight
 //   --weapon-test SECONDS     the Test view, the trigger held that long
 //   --weapon-distance IN      how far off its board stands
@@ -38,7 +41,7 @@ import weapon "../domain/weapon"
 //   --weapon-bake on          Bake, shot once it is done
 @(private = "file")
 weapon_shot: struct {
-	file, character, type, hold, page, view, yaw, pitch, clip, time, eye, angles, fov, project, grip, offset, offset_angles, drag, scale, fit, bake, stats, attach, attach_set, aim, test, distance, sound: string,
+	file, character, type, hold, page, view, yaw, pitch, clip, time, eye, angles, fov, project, grip, offset, offset_angles, drag, scale, fit, bake, stats, attach, attach_set, aim, test, distance, sound, sounds, skins, skin, throw: string,
 	// 0 waiting for the read, 1 a grip moved or a bake started, 2 done.
 	phase: int,
 }
@@ -93,6 +96,14 @@ weapon_shot_flag :: proc(flag, value: string) {
 		weapon_shot.attach = value
 	case "--weapon-attach-set":
 		weapon_shot.attach_set = value
+	case "--weapon-sounds":
+		weapon_shot.sounds = value
+	case "--weapon-skins":
+		weapon_shot.skins = value
+	case "--weapon-skin":
+		weapon_shot.skin = value
+	case "--weapon-throw":
+		weapon_shot.throw = value
 	case "--weapon-aim":
 		weapon_shot.aim = value
 	case "--weapon-test":
@@ -221,7 +232,7 @@ weapon_shot_drive :: proc() {
 		}
 		if session := weapon_session(); session != nil && weapon_shot.stats != "" {
 			values, set, _ := weapon.stats_parse(weapon_shot.stats)
-			stock := weapon.stats_stock(session.setup.type)
+			stock := weapon.stats_stock(session.setup.type, session.setup.throw_kind)
 			for stat in set {
 				weapon_stat_edit(&session.setup, stat, values[stat], stock[stat])
 			}
@@ -229,6 +240,22 @@ weapon_shot_drive :: proc() {
 		}
 		if weapon_shot.attach != "" || weapon_shot.aim != "" {
 			weapon_attach_shot(weapon_shot.attach, weapon_shot.attach_set, weapon_shot.aim == "on")
+		}
+		if session := weapon_session(); session != nil && (weapon_shot.sounds != "" || weapon_shot.skins != "" || weapon_shot.throw != "") {
+			sounds, _ := weapon.sounds_parse(weapon_shot.sounds, ui.ctx.allocator)
+			for choice, action in sounds {
+				if given, ok := choice.?; ok {
+					session.setup.sounds[action] = given
+				}
+			}
+			if list, problem := weapon.skins_parse(weapon_shot.skins, ui.ctx.allocator); problem == "" && weapon_shot.skins != "" {
+				session.setup.skins = list
+			}
+			if kind, ok := weapon.throw_kind_from_key(weapon_shot.throw); ok {
+				session.setup.throw_kind, session.setup.throw_manual = kind, true
+			}
+			s.skins.shown, _ = strconv.parse_int(weapon_shot.skin)
+			weapon_setup_changed()
 		}
 		if weapon_shot.bake == "on" {
 			weapon_bake_start()

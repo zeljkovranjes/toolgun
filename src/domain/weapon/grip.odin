@@ -670,6 +670,8 @@ Eval_Ctx :: struct {
 	frames:       []Hold_Frame,
 	hang:         int,
 	handle:       bool,
+	// Which end of it points up in the hand.
+	toward:     Vec3,
 	blade:        Blade,
 	rests:        int,
 }
@@ -679,7 +681,7 @@ Eval_Ctx :: struct {
 @(private = "file")
 hold_penalty :: proc(c: ^Eval_Ctx, weapon_world: XForm, pose: ^Hand_Pose) -> (penalty: f32) {
 	if c.handle {
-		penalty += handle_penalty(&c.character.right, pose.wrist, c.blade)
+		penalty += handle_penalty(&c.character.right, pose.wrist, c.blade, c.toward)
 	}
 	if len(c.frames) == 0 {
 		return
@@ -689,7 +691,7 @@ hold_penalty :: proc(c: ^Eval_Ctx, weapon_world: XForm, pose: ^Hand_Pose) -> (pe
 	if c.handle && c.rests > 0 {
 		for &f in c.frames {
 			if f.rest {
-				penalty += rest_penalty(in_hand, &f) / f32(c.rests)
+				penalty += rest_penalty(in_hand, &f, c.toward) / f32(c.rests)
 			}
 		}
 	}
@@ -775,7 +777,7 @@ grip_solve :: proc(weapon: ^Weapon_Analysis, primary: Grip_Candidate, support: M
 	right_source := "Procedural"
 	left_source := "Procedural"
 	weapon_world, weapon_in_hold: XForm
-	ctx := Eval_Ctx{weapon, character, reference, world, &options, {}, primary.surface.contact.z < weapon.bore_start.z - 0.5, nil, nil, hang_bone(character), false, {}, 0}
+	ctx := Eval_Ctx{weapon, character, reference, world, &options, {}, primary.surface.contact.z < weapon.bore_start.z - 0.5, nil, nil, hang_bone(character), false, UNIT_X, {}, 0}
 	// A firearm is aimed and brought to the shoulder (its seat keeps it out
 	// of the body); a melee weapon or an item takes its place from the hand.
 	if kind, has := options.body.?; has && !is_firearm(weapon.type.type) {
@@ -787,6 +789,7 @@ grip_solve :: proc(weapon: ^Weapon_Analysis, primary: Grip_Candidate, support: M
 	}
 	if primary.style == .Handle && !is_firearm(weapon.type.type) {
 		ctx.handle = true
+		ctx.toward = primary.surface.axis.x < 0 ? -UNIT_X : UNIT_X
 		ctx.blade = blade_of(weapon)
 	}
 	if fixed, ok := options.right_override.?; ok {
@@ -1049,6 +1052,7 @@ HOLDS := [Weapon_Type][]int {
 	.Shotgun  = {3, 2},
 	.Launcher = {7, 2},
 	.Melee    = {6, 4},
+	.Throwable = {4},
 	.Item     = {4, 1},
 	.Unarmed  = {5},
 	.Custom   = {2, 1, 3, 4},
@@ -1169,7 +1173,7 @@ grips_extract :: proc(a: ^Weapon_Analysis, source: string, own := false, allocat
 		}
 		palm := transform_point(world[rig.hand], rig.palm_center)
 		candidate := side == .Right ? a.primary : a.support
-		style: Grip_Style = side == .Right ? (a.type.type == .Melee ? .Handle : .Wrap) : .Cradle
+		style: Grip_Style = side == .Right ? (a.type.type == .Melee || a.type.type == .Throwable ? .Handle : .Wrap) : .Cradle
 		surface: Grip_Surface
 		have := false
 		if c, has := candidate.?; has && distance(c.surface.contact, palm) < rig.hand_length {

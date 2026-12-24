@@ -6,6 +6,7 @@ import "core:slice"
 import "core:strings"
 
 import weapon "../domain/weapon"
+import "../jsondoc"
 
 // A weapon's own sound file and the action it plays with.
 Weapon_Sound :: struct {
@@ -124,7 +125,7 @@ weapon_sounds :: proc(s: Services, path: string, type: weapon.Weapon_Type, alloc
 		if rest, _ := strings.remove(name, stem, 1, context.temp_allocator); strings.trim(rest, "_- .0123456789") != "" {
 			name = rest
 		}
-		action, reason, ok := weapon.sound_action(name, weapon.is_firearm(type))
+		action, reason, ok := weapon.sound_action(name, type)
 		if ok {
 			append(&sounds, Weapon_Sound{strings.clone(file), action})
 		} else {
@@ -159,7 +160,8 @@ weapon_sounds_text :: proc(sounds: ^Weapon_Sounds) -> string {
 		return len(sounds.skipped) == 0 ? "" : "None of the weapon's sound files can be played for an action."
 	}
 	actions := make([dynamic]string, context.temp_allocator)
-	for name, action in weapon.SOUND_ACTIONS {
+	for info, action in weapon.SOUND_ACTIONS {
+		name := strings.to_lower(info.label, context.temp_allocator)
 		count := 0
 		for sound in sounds.sounds {
 			count += sound.action == action ? 1 : 0
@@ -169,4 +171,96 @@ weapon_sounds_text :: proc(sounds: ^Weapon_Sounds) -> string {
 		}
 	}
 	return fmt.tprintf("The weapon's own sounds: %s.", strings.join(actions[:], ", ", context.temp_allocator))
+}
+
+// What is heard for each action: the files chosen for it by hand, else the
+// weapon's own.
+weapon_sounds_chosen :: proc(s: Services, path: string, setup: ^weapon.Weapon_Setup, allocator := context.allocator) -> Weapon_Sounds {
+	context.allocator = allocator
+	found := weapon_sounds(s, path, setup.type)
+	sounds := make([dynamic]Weapon_Sound)
+	skipped := make([dynamic]Weapon_Sound_Skipped)
+	for sound in found.sounds {
+		if setup.sounds[sound.action].use == .Auto {
+			append(&sounds, sound)
+		}
+	}
+	for choice, action in setup.sounds {
+		if choice.use != .Files || !weapon.sound_applies(setup.type, action) {
+			continue
+		}
+		for file in choice.files {
+			if s.files.kind(file) == .File {
+				append(&sounds, Weapon_Sound{strings.clone(file), action})
+			} else {
+				append(&skipped, Weapon_Sound_Skipped{strings.clone(file), "it is not there any more"})
+			}
+		}
+	}
+	append(&skipped, ..found.skipped)
+	return {sounds[:], skipped[:]}
+}
+
+// A sound event of files in the weapon's folder, one of them at random each
+// time, written beside them as stem.sound.
+@(private)
+sound_event_put :: proc(b: ^Bake, stem: string, files: []string, volume, distance: f32) -> string {
+	event := make(jsondoc.Object)
+	jsondoc.set(&event, "UI", false)
+	jsondoc.set(&event, "Volume", num(volume))
+	jsondoc.set(&event, "Pitch", string("1"))
+	jsondoc.set(&event, "Decibels", jsondoc.Number("70"))
+	jsondoc.set(&event, "SelectionMode", string("Random"))
+	sounds := make(jsondoc.Array)
+	for file in files {
+		append(&sounds, strings.concatenate({file[:len(file) - len(filepath.ext(file))], ".vsnd"}))
+	}
+	jsondoc.set(&event, "Sounds", sounds)
+	jsondoc.set(&event, "Occlusion", true)
+	jsondoc.set(&event, "AirAbsorption", true)
+	jsondoc.set(&event, "Transmission", true)
+	jsondoc.set(&event, "DistanceAttenuation", true)
+	jsondoc.set(&event, "Distance", jsondoc.Number(num(distance)))
+	jsondoc.set(&event, "__references", make(jsondoc.Array))
+	jsondoc.set(&event, "__version", jsondoc.Number("1"))
+	path := strings.concatenate({stem, ".sound"})
+	put_text(b, path, jsondoc.to_string(event))
+	return path
+}
+
+// Copies the sounds of each action into the weapon's folder, with the sound
+// events its component plays. Returns the events' paths, "" for none.
+@(private)
+weapon_sounds_bake :: proc(b: ^Bake) -> (events: [weapon.Sound_Action]string) {
+	heard := weapon_sounds_chosen(b.s, b.session.path, &b.session.setup)
+	files: [weapon.Sound_Action][dynamic]string
+	for sound in heard.sounds {
+		if !weapon.sound_applies(b.session.setup.type, sound.action) {
+			continue
+		}
+		data, ok := b.s.files.read_file(sound.path, context.allocator)
+		if !ok || len(data) == 0 {
+			append(&b.result.notes, fmt.aprintf("%s could not be read and is not heard.", sound.path))
+			continue
+		}
+		list := &files[sound.action]
+		key, _ := strings.replace_all(weapon.SOUND_ACTIONS[sound.action].key, "-", "_", context.temp_allocator)
+		file := fmt.aprintf("%s/sounds/%s_%s_%d%s", b.folder, b.name, key, len(list) + 1, strings.to_lower(filepath.ext(sound.path), context.temp_allocator))
+		put_bytes(b, file, data)
+		append(list, file)
+	}
+	names := make([dynamic]string, context.temp_allocator)
+	for list, action in files {
+		if len(list) == 0 {
+			continue
+		}
+		info := weapon.SOUND_ACTIONS[action]
+		key, _ := strings.replace_all(info.key, "-", "_", context.temp_allocator)
+		events[action] = sound_event_put(b, fmt.aprintf("%s/sounds/%s_%s", b.folder, b.name, key), list[:], info.volume, info.distance)
+		append(&names, strings.to_lower(info.label, context.temp_allocator))
+	}
+	if len(names) > 0 {
+		append(&b.result.notes, fmt.aprintf("Sounds: %s.", strings.join(names[:], ", ", context.temp_allocator)))
+	}
+	return
 }

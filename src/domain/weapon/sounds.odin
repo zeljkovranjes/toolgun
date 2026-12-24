@@ -1,6 +1,8 @@
 package weapon
 
+import "core:fmt"
 import "core:slice"
+import "core:strings"
 
 // Which action a weapon's own sound file belongs to, by its name.
 Sound_Action :: enum u8 {
@@ -14,22 +16,112 @@ Sound_Action :: enum u8 {
 	// A round loaded by hand.
 	Round_In,
 	Dry,
+	Draw,
+	// A throwable's: readied, thrown, off a wall, and going off.
+	Pin,
+	Throw,
+	Bounce,
+	Blast,
 }
 
-SOUND_ACTIONS := [Sound_Action]string {
-	.Fire         = "fire",
-	.Swing        = "swing",
-	.Reload       = "reload",
-	.Magazine_Out = "magazine out",
-	.Magazine_In  = "magazine in",
-	.Bolt         = "bolt",
-	.Round_In     = "loading a round",
-	.Dry          = "empty click",
+Sound_Info :: struct {
+	key, label: string,
+	// How loud it is in the game and how far off it is heard (inches).
+	volume, distance: f32,
 }
 
-// The action a sound's name says, for a gun or a melee weapon; reason says
-// why a sound has none that the test plays.
-sound_action :: proc(name: string, gun: bool) -> (action: Sound_Action, reason: string, ok: bool) {
+SOUND_ACTIONS := [Sound_Action]Sound_Info {
+	.Fire         = {"fire", "Shot", 1, 4096},
+	.Swing        = {"swing", "Swing", 0.8, 1000},
+	.Reload       = {"reload", "Reload", 0.7, 800},
+	.Magazine_Out = {"mag-out", "Magazine out", 0.7, 800},
+	.Magazine_In  = {"mag-in", "Magazine in", 0.7, 800},
+	.Bolt         = {"bolt", "Bolt", 0.7, 800},
+	.Round_In     = {"round", "Loading a round", 0.7, 800},
+	.Dry          = {"dry", "Empty click", 0.6, 600},
+	.Draw         = {"draw", "Draw", 0.6, 600},
+	.Pin          = {"pin", "Pin", 0.6, 600},
+	.Throw        = {"throw", "Throw", 0.8, 1000},
+	.Bounce       = {"bounce", "Bounce", 0.7, 1200},
+	.Blast        = {"blast", "Going off", 1, 6000},
+}
+
+sound_applies :: proc(t: Weapon_Type, action: Sound_Action) -> bool {
+	switch action {
+	case .Fire, .Reload, .Magazine_Out, .Magazine_In, .Bolt, .Round_In, .Dry: return is_firearm(t)
+	case .Swing: return t == .Melee || t == .Unarmed
+	case .Pin, .Throw, .Bounce, .Blast: return t == .Throwable
+	case .Draw: return stats_apply(t)
+	}
+	return false
+}
+
+// What is heard for an action: the weapon's own files, matched by name,
+// files chosen by hand that take turns, or nothing.
+Sound_Choice :: struct {
+	use:   Character_Files,
+	files: [dynamic]string,
+}
+
+sound_action_from_key :: proc(key: string) -> (Sound_Action, bool) {
+	for info, action in SOUND_ACTIONS {
+		if strings.equal_fold(info.key, key) {
+			return action, true
+		}
+	}
+	return .Fire, false
+}
+
+// "fire=a.wav,b.wav;dry=off;reload=auto", or auto or off for every action. A
+// path with a comma or semicolon in it stands in double quotes.
+sounds_parse :: proc(text: string, allocator := context.allocator) -> (out: [Sound_Action]Maybe(Sound_Choice), error: string) {
+	for use in ([2]Character_Files{.Auto, .Off}) {
+		if strings.equal_fold(strings.trim_space(text), use == .Auto ? "auto" : "off") {
+			for &choice in out {
+				choice = Sound_Choice{use = use}
+			}
+			return
+		}
+	}
+	for piece in split_quoted(text, ';') {
+		one := strings.trim_space(piece)
+		if one == "" {
+			continue
+		}
+		key, equals, given := strings.partition(one, "=")
+		key, given = strings.trim_space(key), strings.trim_space(given)
+		action, known := sound_action_from_key(key)
+		if equals == "" || !known || given == "" {
+			names := make([dynamic]string, context.temp_allocator)
+			for info in SOUND_ACTIONS {
+				append(&names, info.key)
+			}
+			return {}, fmt.tprintf("'%s' is not an action and its sound, such as fire=shot.wav (%s)", one, strings.join(names[:], ", ", context.temp_allocator))
+		}
+		choice: Sound_Choice
+		switch strings.to_lower(given, context.temp_allocator) {
+		case "auto":
+		case "off":
+			choice.use = .Off
+		case:
+			choice = {use = .Files, files = make([dynamic]string, allocator)}
+			for file in split_quoted(given, ',') {
+				path := strings.trim(strings.trim_space(file), "\"")
+				if !attach_sound_fits(path) {
+					return {}, fmt.tprintf("'%s' is not a sound file (WAV, MP3, OGG or FLAC)", path)
+				}
+				append(&choice.files, strings.clone(path, allocator))
+			}
+		}
+		out[action] = choice
+	}
+	return
+}
+
+// The action a sound's name says, for a weapon of a type; reason says why a
+// sound has none.
+sound_action :: proc(name: string, t: Weapon_Type) -> (action: Sound_Action, reason: string, ok: bool) {
+	gun := is_firearm(t)
 	words := split_tokens(name)
 	joined := joined_tokens(words)
 	has :: proc(words: []string, joined: string, list: ..string) -> bool {
@@ -47,6 +139,9 @@ sound_action :: proc(name: string, gun: bool) -> (action: Sound_Action, reason: 
 			}
 		}
 		return false
+	}
+	drawn :: proc(words: []string, joined: string, has: proc(words: []string, joined: string, list: ..string) -> bool) -> bool {
+		return has(words, joined, "unholster") || has(words, joined, "draw", "deploy", "equip", "takeout") && !has(words, joined, "unequip", "undeploy")
 	}
 	pair :: proc(words: []string, first, second: []string) -> bool {
 		a, b := false, false
@@ -70,8 +165,24 @@ sound_action :: proc(name: string, gun: bool) -> (action: Sound_Action, reason: 
 		return {}, "it is for a silencer the weapon is not wearing", false
 	case has(words, joined, "loop", "looping"):
 		return {}, "it is a loop, and each shot here is played on its own", false
+	case t == .Throwable:
+		switch {
+		case has(words, joined, "explode", "explosion", "boom", "blast", "detonate", "detonation", "shatter", "smash", "ignite", "burst"):
+			return .Blast, "", true
+		case has(words, joined, "bounce", "impact", "hit", "land", "stick"):
+			return .Bounce, "", true
+		case has(words, joined, "pin", "pinpull", "pullpin", "lever", "prime", "light", "cook"):
+			return .Pin, "", true
+		case has(words, joined, "throw", "toss", "swing", "whoosh", "woosh", "swoosh", "launch"):
+			return .Throw, "", true
+		case drawn(words, joined, has):
+			return .Draw, "", true
+		}
+		return {}, "its name says nothing a throwable does", false
 	case has(words, joined, "impact", "hit", "ricochet", "hitwall", "hitflesh"):
 		return {}, "it is something being hit, not the weapon", false
+	case drawn(words, joined, has):
+		return .Draw, "", true
 	}
 	if !gun {
 		if has(words, joined, "swing", "swoosh", "whoosh", "woosh", "slash", "stab", "attack", "miss", "swipe", "melee") {
@@ -96,7 +207,7 @@ sound_action :: proc(name: string, gun: bool) -> (action: Sound_Action, reason: 
 	case has(words, joined, "fire", "firing", "shoot", "shot", "gunshot", "gunfire", "shooting", "blast", "attack", "single", "launch"):
 		return .Fire, "", true
 	}
-	return {}, "its name says no fire or reload", false
+	return {}, "its name says no shot, reload or draw", false
 }
 
 @(private = "file")
@@ -109,12 +220,27 @@ contains_word :: proc(s, part: string) -> bool {
 	return false
 }
 
-// When in a reload, from 0 to 1, each of its parts is heard.
-sound_moment :: proc(action: Sound_Action) -> f32 {
-	#partial switch action {
-	case .Magazine_Out: return 0.27
-	case .Magazine_In: return 0.77
-	case .Bolt: return 0.9
+// The parts of a reload heard on their own, by the event of its clip that
+// each one is at.
+RELOAD_SOUNDS := [3]struct {
+	action: Sound_Action,
+	event:  Weapon_Event_Kind,
+	usual:  f32,
+}{{.Magazine_Out, .MagazineDetach, 0.27}, {.Magazine_In, .MagazineInsert, 0.77}, {.Bolt, .BoltPull, 0.9}}
+
+// When in a reload, from 0 to 1, each of its parts is heard: where its clip
+// moves that part, else where reloads usually do.
+sound_moments :: proc(events: []Weapon_Event) -> (out: [Sound_Action]f32) {
+	for part in RELOAD_SOUNDS {
+		out[part.action] = part.usual
+		find: for role in ([3]Animation_Role{.Reload, .Empty_Reload, .Tactical_Reload}) {
+			for e in events {
+				if e.role == role && e.kind == part.event {
+					out[part.action] = e.time
+					break find
+				}
+			}
+		}
 	}
-	return 0
+	return
 }

@@ -81,15 +81,15 @@ Attach_Stat :: enum u8 {
 }
 
 ATTACH_STATS := [Attach_Stat]Stat_Info {
-	.Zoom   = {"zoom", "Zoom", "x", .Number, 1, 20, .Gun},
-	.Damage = {"damage", "Damage", "%", .Number, -100, 1000, .Gun},
-	.Range  = {"range", "Reach", "%", .Number, -100, 1000, .Gun},
-	.Spread = {"spread", "Spread", "%", .Number, -100, 1000, .Gun},
-	.Bloom  = {"bloom", "Added spread while firing", "%", .Number, -100, 1000, .Gun},
-	.Delay  = {"delay", "Time between attacks", "%", .Number, -90, 1000, .Gun},
-	.Clip   = {"clip", "Magazine", "%", .Number, -100, 1000, .Gun},
-	.Reload = {"reload", "Reload time", "%", .Number, -90, 1000, .Gun},
-	.Deploy = {"deploy", "Draw time", "%", .Number, -90, 1000, .Gun},
+	.Zoom   = {"zoom", "Zoom", "x", .Number, 1, 20, {.Gun}},
+	.Damage = {"damage", "Damage", "%", .Number, -100, 1000, {.Gun}},
+	.Range  = {"range", "Reach", "%", .Number, -100, 1000, {.Gun}},
+	.Spread = {"spread", "Spread", "%", .Number, -100, 1000, {.Gun}},
+	.Bloom  = {"bloom", "Added spread while firing", "%", .Number, -100, 1000, {.Gun}},
+	.Delay  = {"delay", "Time between attacks", "%", .Number, -90, 1000, {.Gun}},
+	.Clip   = {"clip", "Magazine", "%", .Number, -100, 1000, {.Gun}},
+	.Reload = {"reload", "Reload time", "%", .Number, -90, 1000, {.Gun}},
+	.Deploy = {"deploy", "Draw time", "%", .Number, -90, 1000, {.Gun}},
 }
 
 Attachment :: struct {
@@ -329,7 +329,7 @@ attach_loudness :: proc(effect: Attach_Effect) -> (volume, distance: f32) {
 }
 
 // A text's parts between separators, but for those inside double quotes.
-@(private = "file")
+@(private)
 split_quoted :: proc(text: string, separator: u8) -> []string {
 	out := make([dynamic]string, context.temp_allocator)
 	quoted := false

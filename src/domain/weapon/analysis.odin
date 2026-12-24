@@ -1338,7 +1338,7 @@ analyze :: proc(source_in: ^Weapon_Asset, options: Analyze_Options = {}, allocat
 	// orientation guess points the thinner end forward, which is a hammer's
 	// or a machete's handle, and the hold then bent the Sledgehammer's left
 	// wrist 115° round its handle (the Katana, blade forward: 34°).
-	if a.type.type == .Melee && !has_rotation && !options.head_turned {
+	if analysis_bladed(a) && !has_rotation && !options.head_turned {
 		if p, ok := a.primary.?; ok && p.surface.axis.x < -0.5 {
 			again := options
 			again.rotation = q_normalize(q_mul(axis_angle(UNIT_Z, math.PI), rotation))
@@ -1656,8 +1656,18 @@ detect_eject :: proc(a: ^Weapon_Analysis) -> Maybe(Point_Detection) {
 		x = sb.center.x
 	}
 	z := a.bore_start.z + a.bore_diameter * 0.25
-	from := Vec3{x, a.weapon_bounds.min.y - 2, z}
-	hit, ok := bvh_raycast(bvh, from, UNIT_Y, b_size(a.weapon_bounds).y + 4)
+	// The side at the bore's height, or the nearest to there that has one: a
+	// gun of loose parts is open here and there.
+	hit: Mesh_Hit
+	ok := false
+	search: for down in ([5]f32{0, -0.5, 0.5, -1, -1.5}) {
+		for along in ([7]f32{0, 0.75, -0.75, 1.5, -1.5, 3, -3}) {
+			hit, ok = bvh_raycast(bvh, {x + along, a.weapon_bounds.min.y - 2, z + down}, UNIT_Y, b_size(a.weapon_bounds).y + 4)
+			if ok {
+				break search
+			}
+		}
+	}
 	if !ok {
 		return nil
 	}

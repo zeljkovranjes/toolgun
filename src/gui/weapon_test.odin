@@ -148,11 +148,14 @@ test_restart :: proc(session: ^usecases.Weapon_Session) {
 	wt.run_for = app.weapon.shown
 	wt.action, wt.action_from, wt.held, wt.raised, wt.swing = .Draw, 0, false, false, -1
 	wt.last_tick = sdl.GetTicks()
+	if !wt.scripted {
+		weapon_audio_play(.Draw, wt.muted)
+	}
 }
 
 weapon_test_step :: proc(c: Camera3, canvas: clay.ElementId, over: bool) {
 	session := weapon_session()
-	if session == nil || !weapon.stats_apply(session.setup.type) {
+	if session == nil || !weapon.stats_apply(session.setup.type) || session.setup.type == .Throwable {
 		return
 	}
 	if wt.run_for != app.weapon.shown {
@@ -262,9 +265,10 @@ test_react :: proc(session: ^usecases.Weapon_Session, stats: weapon.Weapon_Stats
 		}
 	}
 	if wt.action == .Reload {
+		moments := usecases.weapon_reload_moments(session)
 		at := (wt.run.time - wt.action_from) / wt.reload_length
 		for part in ([]weapon.Sound_Action{.Magazine_Out, .Magazine_In, .Bolt}) {
-			if part not_in wt.reload_heard && at >= weapon.sound_moment(part) {
+			if part not_in wt.reload_heard && at >= moments[part] {
 				wt.reload_heard += {part}
 				weapon_audio_play(part, wt.muted)
 			}

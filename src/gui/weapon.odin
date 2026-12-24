@@ -45,9 +45,11 @@ Weapon_Page :: enum {
 	Grip,
 	Stats,
 	Attach,
+	Sounds,
 	Icon,
 	Animations,
 	Materials,
+	Skins,
 	Export,
 }
 
@@ -56,9 +58,11 @@ WEAPON_PAGES := [Weapon_Page]string {
 	.Grip       = "Grip",
 	.Stats      = "Stats",
 	.Attach     = "Attachments",
+	.Sounds     = "Sounds",
 	.Icon       = "Icon",
 	.Animations = "Animations",
 	.Materials  = "Materials",
+	.Skins      = "Skins",
 	.Export     = "Export",
 }
 
@@ -140,6 +144,8 @@ Weapon_State :: struct {
 	character_files_use: weapon.Character_Files,
 	character_files: [dynamic]string,
 	attach:      Attach_State,
+	sounds:      Sounds_State,
+	skins:       Skins_State,
 	last_tick:  u64,
 }
 
@@ -199,6 +205,8 @@ weapon_choose_file :: proc(path: string) {
 	s.character_edits, s.character_files_use = 0, .Auto
 	clear(&s.character_files)
 	weapon_attach_clear()
+	s.sounds.eject_for, s.sounds.fields_for = nil, nil
+	s.skins.shown, s.skins.fields_for = 0, nil
 	field_set(&s.name, "")
 	field_set(&s.clip_filter, "")
 	s.clip_selected = 0
@@ -220,6 +228,12 @@ weapon_dialog_answer :: proc(purpose: Dialog, paths: []string) {
 		weapon_attach_take_file(purpose, paths[0])
 	case .Weapon_Attachment:
 		weapon_attach_add_files(paths)
+	case .Weapon_Sound:
+		weapon_sound_choose(s.sounds.action, paths)
+	case .Weapon_Effect:
+		weapon_effect_choose(s.sounds.effect, paths[0])
+	case .Weapon_Skin_Image, .Weapon_Skin_Folder:
+		weapon_skin_add_files(paths)
 	case .Weapon_Picture:
 		weapon_picture_choose(paths[0])
 	case .Weapon_Project:
@@ -248,7 +262,7 @@ weapon_job_run :: proc(job: ^Job, s: usecases.Services) {
 		w.session, job.error = usecases.weapon_open(s, w.request)
 		if job.error == "" {
 			w.preview = usecases.weapon_preview_load(s, w.session, engine.path)
-			w.sounds = weapon_audio_load(s, w.request.path, w.session.setup.type)
+			w.sounds = weapon_audio_load(s, w.request.path, &w.session.setup)
 			w.shots = weapon_attach_sounds_load(s, w.session.setup.attachments[:])
 		}
 		job.ok = job.error == ""
@@ -471,7 +485,7 @@ weapon_grips_reset :: proc() {
 	}
 	setup := &session.setup
 	setup.primary.manual, setup.primary.pose = false, nil
-	if a, ok := session.analysis.primary.?; ok {
+	if a, ok := weapon.primary_grip(session.analysis, setup).?; ok {
 		setup.primary.contact, setup.primary.normal, setup.primary.axis = a.surface.contact, a.surface.normal, a.surface.axis
 	}
 	if sup, has := &setup.support.?; has {
@@ -559,6 +573,13 @@ weapon_command :: proc() -> string {
 		c.stats, c.stats_set = setup.stats, setup.stats_set
 		c.thumbnail, c.category = setup.thumbnail, setup.category
 		c.attachments, c.attachments_set = setup.attachments[:], s.attach.edited
+		c.sounds, c.effects, c.skins = setup.sounds, setup.effects, setup.skins[:]
+		if e, has := setup.eject.?; has && e.manual {
+			c.eject = e.canonical
+		}
+		if setup.type == .Throwable && setup.throw_manual {
+			c.throw = setup.throw_kind
+		}
 		c.character_files_use, c.character_files = setup.character_files_use, setup.character_files[:]
 		if setup.ik.weapon_offset.pos != {} {
 			c.offset = setup.ik.weapon_offset.pos
@@ -596,6 +617,10 @@ weapon_frame :: proc() {
 	if !ui.dragging && ui.dropped != "" {
 		switch strings.to_lower(filepath.ext(ui.dropped), context.temp_allocator) {
 		case ".png", ".jpg", ".jpeg":
+			if s.page == int(Weapon_Page.Skins) && weapon_session() != nil {
+				weapon_skin_add_files({ui.dropped})
+				break
+			}
 			// A picture is the weapon's thumbnail.
 			weapon_picture_choose(ui.dropped)
 			s.page = int(Weapon_Page.Icon)
@@ -605,9 +630,13 @@ weapon_frame :: proc() {
 			s.page = int(Weapon_Page.Animations)
 		case:
 			if weapon.attach_sound_fits(ui.dropped) {
-				// A sound is no weapon: it is a part's shot, on its page.
+				// A sound is no weapon: it is a part's shot on that page, else
+				// the weapon's own.
 				if s.page == int(Weapon_Page.Attach) {
 					weapon_attach_take_file(.Weapon_Attach_Sound, ui.dropped)
+				} else if weapon_session() != nil {
+					weapon_sounds_drop(len(ui.drops) > 0 ? ui.drops[:] : {ui.dropped})
+					s.page = int(Weapon_Page.Sounds)
 				}
 				break
 			}
@@ -743,11 +772,14 @@ weapon_pages :: proc() {
 		backgroundColor = t.surface,
 		border = {color = t.divider, width = {left = 1}},
 	}) {
-		if clay.UI()({
-			layout = {sizing = {grow(), fixed(32)}, padding = {left = pxu(SPACE_1), right = pxu(SPACE_1)}},
+		// Two rows of them: one is too narrow for every name.
+		names := [len(Weapon_Page)]string{"File", "Grip", "Stats", "Attach", "Sounds", "Icon", "Clips", "Materials", "Skins", "Export"}
+		HALF :: len(Weapon_Page) / 2
+		for half in 0 ..< 2 do if clay.UI()({
+			layout = {sizing = {grow(), fixed(28)}, padding = {left = pxu(SPACE_1), right = pxu(SPACE_1)}},
 		}) {
-			names := [len(Weapon_Page)]string{"File", "Grip", "Stats", "Attach", "Icon", "Clips", "Materials", "Export"}
-			for name, i in names {
+			for i in half * HALF ..< (half + 1) * HALF {
+				name := names[i]
 				id := clay.ID("weapon-page", u32(i))
 				focused := focusable(id)
 				if clicked(id) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER) || key_pressed(sdl.K_SPACE)) {
@@ -787,12 +819,16 @@ weapon_pages :: proc() {
 				weapon_page_stats()
 			case .Attach:
 				weapon_page_attach()
+			case .Sounds:
+				weapon_page_sounds()
 			case .Icon:
 				weapon_page_icon()
 			case .Animations:
 				weapon_page_animations()
 			case .Materials:
 				weapon_page_materials()
+			case .Skins:
+				weapon_page_skins()
 			case .Export:
 				weapon_page_export()
 			}
@@ -835,10 +871,24 @@ weapon_page_weapon :: proc() {
 		_ = segmented("weapon-character", names[:], &s.character)
 	}
 	if disclosure("weapon-type-section", "Type", &s.type_closed) {
-		labels := [12]string{"Auto", "Pistol", "Revolver", "Rifle", "SMG", "Shotgun", "Sniper Rifle", "Launcher", "Melee", "Item", "Fists", "Custom"}
+		labels := [13]string{"Auto", "Pistol", "Revolver", "Rifle", "SMG", "Shotgun", "Sniper Rifle", "Launcher", "Melee", "Throwable", "Item", "Fists", "Custom"}
 		choice_grid("weapon-type", labels[:], &s.type, 3)
 		if session != nil {
 			muted(fmt.tprintf("Detected %s · %.0f%%", weapon.weapon_type_label(session.analysis.type.type), session.analysis.type.confidence * 100), SIZE_SMALL)
+		}
+		if session != nil && session.setup.type == .Throwable {
+			setup := &session.setup
+			label("When it is thrown", t.text_muted, SIZE_SMALL, wrap = .None)
+			kinds: [len(weapon.Throw_Kind)]string
+			for names, kind in weapon.THROW_KINDS {
+				kinds[int(kind)] = names[1]
+			}
+			kind := int(setup.throw_kind)
+			choice_grid("weapon-throw", kinds[:], &kind, 3)
+			if kind != int(setup.throw_kind) {
+				setup.throw_kind, setup.throw_manual = weapon.Throw_Kind(kind), true
+				weapon_setup_changed()
+			}
 		}
 	}
 	if disclosure("weapon-hold-section", "Holdtype", &s.hold_closed) {
@@ -1118,9 +1168,13 @@ weapon_page_stats :: proc() {
 		muted("An item has no attack. Choose another type under File to give it stats.", SIZE_SMALL)
 		return
 	}
-	muted(fmt.tprintf("Starts with the numbers of s&box's own %s.", weapon.stats_stock_name(setup.type)), SIZE_SMALL)
+	if setup.type == .Throwable && setup.throw_kind != .Explode {
+		muted("s&box has none of its own to start from.", SIZE_SMALL)
+	} else {
+		muted(fmt.tprintf("Starts with the numbers of s&box's own %s.", weapon.stats_stock_name(setup.type)), SIZE_SMALL)
+	}
 	values := weapon.setup_stats(setup)
-	stock := weapon.stats_stock(setup.type)
+	stock := weapon.stats_stock(setup.type, setup.throw_kind)
 	if s.stats_for != s.shown {
 		s.stats_for = s.shown
 		for v, stat in values {
@@ -1128,12 +1182,13 @@ weapon_page_stats :: proc() {
 		}
 	}
 	for info, stat in weapon.STATS {
-		if !weapon.stat_applies(setup.type, stat) {
+		if !weapon.stat_applies(setup.type, setup.throw_kind, stat) {
 			continue
 		}
+		name, unit := weapon.stat_label(setup.type, setup.throw_kind, stat)
 		by_hand := stat in setup.stats_set
 		if row(SPACE_2) {
-			label(info.label, by_hand ? t.text : t.text_muted, SIZE_SMALL, by_hand ? .Semibold : .Regular, .None)
+			label(name, by_hand ? t.text : t.text_muted, SIZE_SMALL, by_hand ? .Semibold : .Regular, .None)
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 			if info.kind == .Switch {
 				on := values[stat] > 0
@@ -1154,7 +1209,7 @@ weapon_page_stats :: proc() {
 				}
 			}
 			if clay.UI()({layout = {sizing = {fixed(42), fit()}}}) {
-				label(info.unit, t.text_muted, SIZE_SMALL, wrap = .None)
+				label(unit, t.text_muted, SIZE_SMALL, wrap = .None)
 			}
 		}
 	}
@@ -1167,7 +1222,7 @@ weapon_page_stats :: proc() {
 	rate, kill := presenters.weapon_stats_summary(setup)
 	muted(rate, SIZE_SMALL)
 	muted(kill, SIZE_SMALL)
-	if !weapon_testing() && button("weapon-stats-test", "Test it") {
+	if setup.type != .Throwable && !weapon_testing() && button("weapon-stats-test", "Test it") {
 		weapon_test_open()
 	}
 }

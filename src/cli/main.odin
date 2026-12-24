@@ -149,6 +149,9 @@ Usage:
                           [--offset X,Y,Z] [--offset-angles P,Y,R] [--hand-r X,Y,Z] [--hand-l X,Y,Z] [--grip-auto]
                           [--arms on|off] [--stats NAME=N,...] [--stats-auto] [--category NAME]
                           [--attach PART,...|none] [--attach-set PART:NAME=N,...;...]
+                          [--sounds ACTION=FILE,...;...|auto|off] [--flash|--shells|--blast standard|off|PREFAB]
+                          [--eject X,Y,Z|auto] [--throw explode|burn|stick|auto]
+                          [--skins NAME=SOURCE,...;...|none]
                           [--thumbnail FILE|auto] [--thumbnail-menu NAME=N,...] [--thumbnail-icon NAME=N,...]
                           [--scale N | --length IN | --scale-auto] [--fit real|character]
                           [--stock-download] [--stock-style STYLE] [--third-person FILES|auto|off] [--engine DIR]
@@ -472,6 +475,17 @@ lens: lens (a model file for the glass), lens-x, lens-y, lens-z, lens-size, reti
 dot, cross, mil-dots, circle, chevron or an image file), reticle-size, reticle-line, rim (0 to
 2), tint, night (off, green, white, amber, own or an image of a ramp from dark to bright),
 night-color, night-brightness, night-contrast and night-grain.
+
+weapon --sounds chooses what is heard: fire, swing, reload, mag-out, mag-in, bolt, round,
+dry, draw, and for throwables pin, throw, bounce and blast, each a file or several that take
+turns, off, or auto for the ones beside the weapon that are named after it. The parts of a
+reload are heard where its clip moves them. --flash and --shells change the muzzle flash and
+the casings, --eject where they come out, --blast a throwable's explosion.
+--type throwable bakes a weapon to throw: --throw explode bounces until its fuse runs out,
+burn breaks and burns where it lands, stick stays in what it hits to be picked up again.
+--skins gives a weapon other looks to change between in the game: NAME=SOURCE, an image or a
+folder of images named after its materials, with tint=R G B (0 to 1), material=NAME to change
+one alone, and first for the one it starts with.
 
 breakable cuts a model (a VMDL, FBX, glTF/GLB, OBJ or DMX) into closed pieces that
 s&box's Prop component drops when its health runs out: no code is needed. --style
