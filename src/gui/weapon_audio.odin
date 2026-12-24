@@ -9,7 +9,7 @@ import sdl "vendor:sdl3"
 import weapon "../domain/weapon"
 import "../usecases"
 
-// A weapon's own sounds for the Test view: read by miniaudio (WAV, MP3, OGG
+// A weapon's sounds for the Sounds page and the Test view: read by miniaudio (WAV, MP3, OGG
 // and FLAC) on the job that reads the weapon, played by SDL.
 
 Weapon_Audio_Clip :: struct {
@@ -45,10 +45,10 @@ wa: struct {
 	turn:   [weapon.Sound_Action]int,
 }
 
-// The sounds beside a weapon file, decoded; one that cannot be is left out
-// with its reason.
-weapon_audio_load :: proc(s: usecases.Services, path: string, type: weapon.Weapon_Type) -> (out: Weapon_Audio) {
-	found := usecases.weapon_sounds(s, path, type)
+// What is heard for each of a weapon's actions, decoded; a file that cannot
+// be is left out with its reason.
+weapon_audio_load :: proc(s: usecases.Services, path: string, setup: ^weapon.Weapon_Setup) -> (out: Weapon_Audio) {
+	found := usecases.weapon_sounds_chosen(s, path, setup)
 	sounds := make([dynamic]usecases.Weapon_Sound)
 	skipped := make([dynamic]usecases.Weapon_Sound_Skipped)
 	append(&skipped, ..found.skipped)
@@ -153,7 +153,7 @@ weapon_audio_play :: proc(action: weapon.Sound_Action, muted: bool) {
 			pick -= 1
 			continue
 		}
-		audio_voice(clip.samples, 1)
+		audio_voice(clip.samples, weapon.SOUND_ACTIONS[action].volume)
 		return
 	}
 }

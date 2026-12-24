@@ -34,7 +34,7 @@ Toolgun is a desktop toolkit for [s&box](https://sbox.game/). Rig characters, re
 - **Characters:** Rigger, Face shapes, Ragdoll and hitboxes, Sway for tails, hair and skirts.
 - **Animation:** Retargeter, ActionMeshV2, Arm Retargeter, Smart Port, Stock Animations, Clip Editor and Duo.
 - **Mocap:** capture body and finger motion from video, export FBX or send directly to a VMDL.
-- **Weapon Importer:** turn a gun or melee model into a working s&box weapon with hands, animations, stats and icons.
+- **Weapon Importer:** turn a gun, melee weapon, grenade or molotov model into a working s&box weapon with hands, animations, stats, sounds, effects, skins and icons.
 - **Weapon Attachments:** fit sights, silencers, grips, lights and magazines to a gun and swap them in the game.
 - **Models and materials:** LODs and collision, and the Material converter.
 - **Breakable Props:** cut any model into glass, wood, stone or metal pieces that fall apart in s&box when it is hit.

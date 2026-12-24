@@ -162,7 +162,7 @@ weapon_sounds_go_to_their_action :: proc(t: ^testing.T) {
 		{"music", true, .Fire, false},
 		{"sword_hit", false, .Swing, false},
 	}) {
-		action, reason, ok := weapon.sound_action(c.name, c.gun)
+		action, reason, ok := weapon.sound_action(c.name, c.gun ? .Rifle : .Melee)
 		testing.expectf(t, ok == c.ok, "%s: %v (%s)", c.name, ok, reason)
 		testing.expectf(t, !ok || action == c.action, "%s: %v, want %v", c.name, action, c.action)
 		testing.expectf(t, ok || reason != "", "%s is left out without a reason", c.name)

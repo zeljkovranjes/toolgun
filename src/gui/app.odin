@@ -404,6 +404,10 @@ Dialog :: enum {
 	Weapon_Attach_Lens,
 	Weapon_Attach_Image,
 	Weapon_Attach_Ramp,
+	Weapon_Sound,
+	Weapon_Effect,
+	Weapon_Skin_Image,
+	Weapon_Skin_Folder,
 	// Ragdoll and hitboxes: the model, and a new model to write.
 	Ragdoll_Model,
 	Ragdoll_Output,
@@ -514,6 +518,7 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 	@(static) shaders := [2]sdl.DialogFileFilter{{name = "Slang, VFX and Shader Graph", pattern = "shader;slang;slangh;hlsl;fxc;shdrgrph;shdrfunc"}, {name = "All files", pattern = "*"}}
 	@(static) weapon_part := [1]sdl.DialogFileFilter{{name = "Model (FBX, GLB, glTF or VMDL)", pattern = "fbx;glb;gltf;vmdl"}}
 	@(static) sound := [1]sdl.DialogFileFilter{{name = "Sound (WAV, MP3, OGG or FLAC)", pattern = "wav;mp3;ogg;flac"}}
+	@(static) prefab := [1]sdl.DialogFileFilter{{name = "s&box prefab", pattern = "prefab"}}
 	@(static) picture := [1]sdl.DialogFileFilter{{name = "Picture (PNG or JPEG)", pattern = "png;jpg;jpeg"}}
 	filters: []sdl.DialogFileFilter
 	#partial switch purpose {
@@ -551,9 +556,11 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		filters = face_heads[:]
 	case .Publish_Model:
 		filters = model[:]
-	case .Weapon_Attach_Sound:
+	case .Weapon_Attach_Sound, .Weapon_Sound:
 		filters = sound[:]
-	case .Publish_Picture, .Weapon_Picture, .Weapon_Attach_Image, .Weapon_Attach_Ramp:
+	case .Weapon_Effect:
+		filters = prefab[:]
+	case .Publish_Picture, .Weapon_Picture, .Weapon_Attach_Image, .Weapon_Attach_Ramp, .Weapon_Skin_Image:
 		filters = picture[:]
 	case .Weapon_Clips, .Retarget_Source, .Retarget_Target, .Retarget_Batch, .Smartport_Target:
 		filters = animation[:]
@@ -686,7 +693,7 @@ dialog_deliver :: proc(w: ^Ui, answer: ^Dialog_Request) {
 		actionmesh_dialog_answer(answer.purpose, path)
 	case .Arm_Sources, .Arm_Target_Model, .Arm_Target_Hands, .Arm_Output, .Arm_Project, .Arm_Weapon:
 		arm_dialog_answer(answer.purpose, answer.paths)
-	case .Weapon_File, .Weapon_Project, .Weapon_Picture, .Weapon_Clips, .Weapon_Attachment, .Weapon_Attach_Sound, .Weapon_Attach_Lens, .Weapon_Attach_Image, .Weapon_Attach_Ramp:
+	case .Weapon_File, .Weapon_Project, .Weapon_Picture, .Weapon_Clips, .Weapon_Attachment, .Weapon_Attach_Sound, .Weapon_Attach_Lens, .Weapon_Attach_Image, .Weapon_Attach_Ramp, .Weapon_Sound, .Weapon_Effect, .Weapon_Skin_Image, .Weapon_Skin_Folder:
 		weapon_dialog_answer(answer.purpose, answer.paths)
 	case .Ragdoll_Model, .Ragdoll_Output:
 		ragdoll_dialog_answer(answer.purpose, path)

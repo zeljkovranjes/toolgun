@@ -176,7 +176,7 @@ rotation_vector :: proc(q: Quat, near: Vec3) -> Vec3 {
 @(private = "file")
 keys_at :: proc(m: ^Clip_Maker, keys: []Melee_Key, t: f32) -> Melee_State {
 	gun := m.arms.gun.rot
-	rest := conj(from_axes(rotate(gun, UNIT_X), rotate(gun, m.edge)))
+	rest := conj(from_axes(rotate(gun, m.tip), rotate(gun, m.edge)))
 	states := make([]Melee_State, len(keys), context.temp_allocator)
 	for k, i in keys {
 		states[i].by = k.by
@@ -392,6 +392,30 @@ melee_clips :: proc(m: ^Clip_Maker) -> []Clip {
 		}
 	}
 	arms.animations[.Fire], arms.animations[.Attack2] = fire, heavy
+	for c in clips {
+		append(&arms.made, c.name)
+	}
+	return clips[:]
+}
+
+// The clips of a throwable in the arms: idle, draw, held back ready to be
+// thrown (Block, held as long as the button is) and the throw (Fire).
+@(private)
+throw_clips :: proc(m: ^Clip_Maker) -> []Clip {
+	arms := m.arms
+	arms.animations = make(map[Animation_Role]Animation_Binding)
+	arms.events = make([dynamic]Weapon_Event)
+	arms.made = make([dynamic]string)
+	moves := make([dynamic]Melee_Move, context.temp_allocator)
+	throw_moves(&moves)
+	clips := make([dynamic]Clip)
+	append(&clips, clip_make(m, "idle", .Idle, nil))
+	arms.animations[.Idle] = {clip = "idle", confidence = 1, variants = make([dynamic]string)}
+	for &move in moves {
+		role: Animation_Role = move.name == "draw" ? .Draw : move.name == "ready" ? .Block : .Fire
+		append(&clips, clip_make(m, move.name, role, nil, &move))
+		arms.animations[role] = {clip = move.name, confidence = 1, variants = make([dynamic]string)}
+	}
 	for c in clips {
 		append(&arms.made, c.name)
 	}

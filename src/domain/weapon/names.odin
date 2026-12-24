@@ -230,7 +230,7 @@ role_applies_to :: proc(r: Animation_Role, t: Weapon_Type) -> bool {
 	case .Block_Start, .Block, .Block_End, .Attack2:
 		return !firearm || custom
 	case .Use, .Use_Start, .Use_Loop, .Use_End:
-		return t == .Item || t == .Unarmed || custom
+		return t == .Item || t == .Throwable || t == .Unarmed || custom
 	}
 	return true
 }
@@ -535,6 +535,7 @@ Weapon_Type :: enum u8 {
 	Sniper,
 	Launcher,
 	Melee,
+	Throwable,
 	Item,
 	Unarmed,
 	Custom,
@@ -550,6 +551,7 @@ weapon_type_name :: proc(t: Weapon_Type) -> string {
 	case .Sniper: return "Sniper"
 	case .Launcher: return "Launcher"
 	case .Melee: return "Melee"
+	case .Throwable: return "Throwable"
 	case .Item: return "Item"
 	case .Unarmed: return "Unarmed"
 	case .Custom: return "Custom"
@@ -579,7 +581,7 @@ weapon_type_from_key :: proc(key: string) -> (Weapon_Type, bool) {
 }
 
 is_firearm :: proc(t: Weapon_Type) -> bool {
-	return !(t == .Melee || t == .Item || t == .Unarmed)
+	return !(t == .Melee || t == .Throwable || t == .Item || t == .Unarmed)
 }
 
 type_two_handed :: proc(t: Weapon_Type) -> bool {
@@ -598,7 +600,7 @@ type_hold_type :: proc(t: Weapon_Type) -> int {
 	case .Shotgun: return 3
 	case .Melee: return 6
 	case .Launcher: return 7
-	case .Item: return 4
+	case .Item, .Throwable: return 4
 	case .Unarmed: return 5
 	case .Custom: return 2
 	}
@@ -617,6 +619,7 @@ type_typical_length :: proc(t: Weapon_Type) -> (lo, hi: f32) {
 	// Panzerschreck 65 in); a 92 in one is a unit mix-up (the CC0 RPG7).
 	case .Launcher: return 28, 56
 	case .Melee: return 3, 72
+	case .Throwable: return 2.5, 16
 	case .Item: return 1, 48
 	case .Unarmed: return 0, 200
 	case .Custom: return 4, 80
@@ -688,6 +691,7 @@ NAME_HINTS := []Name_Hint {
 	{.Sniper, {"sniper", "awp", "awm", "barrett", "m82", "l96", "scout", "ssg", "m24", "dragunov", "svd", "kar98", "mosin", "boltaction", "marksman", "dmr", "rifle_sniper"}},
 	{.Launcher, {"rpg", "launcher", "bazooka", "rocket", "grenadelauncher", "m79", "at4", "javelin", "stinger", "law", "panzerfaust"}},
 	{.Melee, {"knife", "sword", "katana", "axe", "hatchet", "bat", "crowbar", "machete", "blade", "melee", "club", "wrench", "dagger", "bayonet", "spear", "mace", "pipe", "balisong", "butterfly", "mariposa", "karambit", "cleaver", "sickle", "scythe", "hammer", "baton", "nightstick", "shovel", "pickaxe", "halberd", "rapier", "saber", "sabre", "scimitar", "tomahawk"}},
+	{.Throwable, {"grenade", "handgrenade", "molotov", "cocktail", "flashbang", "frag", "throwable", "throwing", "dynamite", "firebomb", "shuriken", "kunai"}},
 	{.Item, {"flashlight", "torch", "lamp", "lantern", "bottle", "flask", "syringe", "injector", "medkit", "bandage", "pills", "phone", "cellphone", "smartphone", "radio", "walkie", "camera", "can", "soda", "beer", "food", "burger", "apple", "key", "keycard", "lighter", "map", "book", "compass", "binocular", "binoculars", "tablet", "detector", "flare", "item", "consumable", "potion", "drink"}},
 	{.Unarmed, {"fist", "fists", "unarmed", "punch", "boxing", "barehand", "barehands"}},
 	{.Rifle, {"rifle", "ak", "ak47", "ak74", "akm", "m4", "m4a1", "m16", "ar15", "ar", "scar", "famas", "aug", "g36", "galil", "hk416", "assault", "carbine", "fal", "m14"}},

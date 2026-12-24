@@ -289,7 +289,7 @@ Blade :: struct {
 
 blade_of :: proc(a: ^Weapon_Analysis) -> (blade: Blade) {
 	p, ok := a.primary.?
-	if !ok || a.type.type != .Melee {
+	if !ok || !analysis_bladed(a) {
 		return
 	}
 	mesh := a.asset.mesh
@@ -352,9 +352,9 @@ blade_of :: proc(a: ^Weapon_Analysis) -> (blade: Blade) {
 // toward the fingers, its edge sideways, and its blade along the forearm.
 HANDLE_LEAN_MAX :: f32(45)
 
-handle_penalty :: proc(rig: ^Hand_Rig, wrist: XForm, blade: Blade) -> (penalty: f32) {
+handle_penalty :: proc(rig: ^Hand_Rig, wrist: XForm, blade: Blade, toward := UNIT_X) -> (penalty: f32) {
 	inv := conj(wrist.rot)
-	tip := rotate(inv, UNIT_X)
+	tip := rotate(inv, toward)
 	thumb := -dot(tip, rig.knuckle_line)
 	lean := deg(math.atan2(dot(tip, rig.finger_direction), thumb))
 	if lean < 0 {
@@ -376,8 +376,8 @@ handle_penalty :: proc(rig: ^Hand_Rig, wrist: XForm, blade: Blade) -> (penalty: 
 // from forward or up: back behind the body, along the forearm toward the
 // elbow, or level to the side (the Human's own hold, the fist beside its
 // ear, laid every blade flat behind the head).
-rest_penalty :: proc(weapon_in_hand: XForm, frame: ^Hold_Frame) -> (penalty: f32) {
-	tip := rotate(weapon_in_hand.rot, UNIT_X)
+rest_penalty :: proc(weapon_in_hand: XForm, frame: ^Hold_Frame, toward := UNIT_X) -> (penalty: f32) {
+	tip := rotate(weapon_in_hand.rot, toward)
 	penalty += max(0, -0.2 - dot(tip, frame.forward)) * 8
 	penalty += max(0, dot(tip, frame.elbow) - 0.4) * 8
 	penalty += max(0, 0.6 - max(dot(tip, frame.up), dot(tip, frame.forward))) * 8

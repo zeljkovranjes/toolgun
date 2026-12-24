@@ -834,9 +834,16 @@ Weapon_Model_Attachment :: struct {
 	rotation: quaternion128,
 }
 
+// Another look of the model: a material group of this name.
+Weapon_Model_Skin :: struct {
+	name:   string,
+	remaps: []Material_Remap,
+}
+
 Weapon_Model :: struct {
 	mesh_file:   string,
 	remaps:      []Material_Remap,
+	skins:       []Weapon_Model_Skin,
 	animations:  []Weapon_Model_Anim,
 	attachments: []Weapon_Model_Attachment,
 	keep_bones:  []string,
@@ -953,13 +960,20 @@ write_weapon_model :: proc(m: Weapon_Model, allocator := context.allocator) -> s
 		append(&list.items, file)
 		append(&children.items, o({"_class", s("RenderMeshList")}, {"children", list}))
 	}
-	if len(m.remaps) > 0 {
+	if len(m.remaps) > 0 || len(m.skins) > 0 {
 		remaps := kv3.make_array()
 		for r in m.remaps {
 			append(&remaps.items, o({"from", s(r.from)}, {"to", s(r.to)}))
 		}
 		group := kv3.make_array()
 		append(&group.items, o({"_class", s("DefaultMaterialGroup")}, {"remaps", remaps}, {"use_global_default", b(false)}, {"global_default_material", s("")}))
+		for skin in m.skins {
+			changes := kv3.make_array()
+			for r in skin.remaps {
+				append(&changes.items, o({"from", s(r.from)}, {"to", s(r.to)}))
+			}
+			append(&group.items, o({"_class", s("MaterialGroup")}, {"name", s(skin.name)}, {"remaps", changes}))
+		}
 		append(&children.items, o({"_class", s("MaterialGroupList")}, {"children", group}))
 	}
 	markup := kv3.make_array()

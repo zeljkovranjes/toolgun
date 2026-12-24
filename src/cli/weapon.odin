@@ -15,6 +15,8 @@ import "../usecases"
 // [--offset X,Y,Z] [--offset-angles P,Y,R] [--hand-r X,Y,Z] [--hand-l X,Y,Z] [--grip-auto]
 // [--arms on|off] [--stats NAME=N,...] [--stats-auto] [--category NAME]
 // [--attach PART,...|none] [--attach-set PART:NAME=N,...;...]
+// [--sounds ACTION=FILE,...;...|auto|off] [--flash|--shells|--blast standard|off|PREFAB]
+// [--eject X,Y,Z|auto] [--throw explode|burn|stick|auto] [--skins NAME=SOURCE,...;...|none]
 // [--thumbnail FILE|auto] [--thumbnail-menu NAME=N,...] [--thumbnail-icon NAME=N,...]
 // [--scale N | --length IN | --scale-auto] [--fit real|character]
 // [--stock-download] [--stock-style STYLE] [--third-person FILES|auto|off] [--engine DIR]
@@ -36,7 +38,7 @@ import "../usecases"
 // third-person actions: --third-person names others (files, a folder or a
 // glob, comma separated), off keeps to the stock ones, auto looks again.
 weapon_command :: proc(s: usecases.Services, args: []string) -> int {
-	parsed, error, ok := parse_arguments(args, {"project", "character", "type", "hold", "name", "setup", "folder", "eye", "eye-angles", "fov", "offset", "offset-angles", "hand-r", "hand-l", "arms", "stats", "attach", "attach-set", "category", "thumbnail", "thumbnail-menu", "thumbnail-icon", "scale", "length", "fit", "stock-style", "third-person", "engine"}, 1, {"dry-run", "json", "timing", "eye-auto", "grip-auto", "stats-auto", "scale-auto", "stock-download"})
+	parsed, error, ok := parse_arguments(args, {"project", "character", "type", "hold", "name", "setup", "folder", "eye", "eye-angles", "fov", "offset", "offset-angles", "hand-r", "hand-l", "arms", "stats", "attach", "attach-set", "sounds", "flash", "shells", "blast", "eject", "throw", "skins", "category", "thumbnail", "thumbnail-menu", "thumbnail-icon", "scale", "length", "fit", "stock-style", "third-person", "engine"}, 1, {"dry-run", "json", "timing", "eye-auto", "grip-auto", "stats-auto", "scale-auto", "stock-download"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -123,6 +125,50 @@ weapon_command :: proc(s: usecases.Services, args: []string) -> int {
 	if v, has := parsed.flags["attach-set"]; has {
 		request.attachments_set = v
 	}
+	if v, has := parsed.flags["sounds"]; has {
+		problem: string
+		if request.sounds, problem = weapon.sounds_parse(v); problem != "" {
+			return usage_error(fmt.tprintf("--sounds: %s", problem))
+		}
+	}
+	for names, kind in weapon.EFFECT_KEYS {
+		if v, has := parsed.flags[names[0]]; has {
+			effect, valid := weapon.effect_parse(v)
+			if !valid {
+				return usage_error(fmt.tprintf("--%s is standard, off or a .prefab, not '%s'", names[0], v))
+			}
+			request.effects[kind] = effect
+		}
+	}
+	if v, has := parsed.flags["eject"]; has {
+		if v == "auto" {
+			request.eject_auto = true
+		} else {
+			at, valid := three(v)
+			if !valid {
+				return usage_error("--eject is X,Y,Z in inches in the weapon's space, or auto")
+			}
+			request.eject = at
+		}
+	}
+	if v, has := parsed.flags["throw"]; has {
+		if v == "auto" {
+			request.throw_auto = true
+		} else {
+			kind, known := weapon.throw_kind_from_key(v)
+			if !known {
+				return usage_error(fmt.tprintf("--throw is explode, burn, stick or auto, not '%s'", v))
+			}
+			request.throw_kind = kind
+		}
+	}
+	if v, has := parsed.flags["skins"]; has {
+		list, problem := weapon.skins_parse(v)
+		if problem != "" {
+			return usage_error(fmt.tprintf("--skins: %s", problem))
+		}
+		request.skins = list[:]
+	}
 	if v, has := parsed.flags["thumbnail"]; has {
 		request.thumbnail_image = v == "auto" ? "" : v
 		if v != "auto" {
@@ -199,7 +245,7 @@ weapon_command :: proc(s: usecases.Services, args: []string) -> int {
 	if t, has := parsed.flags["type"]; has {
 		type, known := weapon.weapon_type_from_key(t)
 		if !known {
-			return usage_error(fmt.tprintf("unknown weapon type '%s' (pistol, revolver, rifle, smg, shotgun, sniper, launcher, melee, item, unarmed, custom)", t))
+			return usage_error(fmt.tprintf("unknown weapon type '%s' (pistol, revolver, rifle, smg, shotgun, sniper, launcher, melee, throwable, item, unarmed, custom)", t))
 		}
 		request.type = type
 	}

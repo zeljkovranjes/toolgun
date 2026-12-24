@@ -57,6 +57,13 @@ Weapon_Setup :: struct {
 	character_files:           [dynamic]string,
 	// toolgun's extension: what can be fitted to the gun.
 	attachments:               [dynamic]Attachment,
+	// toolgun's extension: what is heard and seen when it is used, what a
+	// thrown one does, and its other looks.
+	sounds:                    [Sound_Action]Sound_Choice,
+	effects:                   [Effect_Kind]Effect,
+	throw_kind:                Throw_Kind,
+	throw_manual:              bool,
+	skins:                     [dynamic]Skin,
 	dual:                      bool,
 	dual_manual:               bool,
 	action_seconds:            map[Animation_Role]f32,
@@ -156,6 +163,9 @@ setup_rescale :: proc(s: ^Weapon_Setup, ratio: f32) {
 	}
 	if s.eye_manual {
 		s.eye_position *= ratio
+	}
+	if e, has := &s.eject.?; has && e.manual {
+		e.canonical *= ratio
 	}
 	s.ik.weapon_offset.pos *= ratio
 	for &p in s.parts {
@@ -507,6 +517,9 @@ auto_setup :: proc(a: ^Weapon_Analysis, previous: Maybe(Weapon_Setup), stock: []
 	if !s.type_manual {
 		s.type = a.type.type
 	}
+	if !s.throw_manual {
+		s.throw_kind = throw_kind_of(stock_name_of(&a.asset), a.type.type)
+	}
 	if !s.orientation_manual {
 		s.model_rotation = a.model_to_canonical
 	}
@@ -545,12 +558,12 @@ auto_setup :: proc(a: ^Weapon_Analysis, previous: Maybe(Weapon_Setup), stock: []
 	}
 	if e, has := s.eject.?; !has || !e.manual {
 		s.eject = nil
-		if d, det := a.eject.?; det && s.type != .Revolver && s.type != .Melee && s.type != .Launcher {
+		if d, det := a.eject.?; det && is_firearm(s.type) && s.type != .Revolver && s.type != .Launcher {
 			s.eject = point_setup(a, d)
 		}
 	}
 	if !s.primary.manual {
-		if p, has := a.primary.?; has {
+		if p, has := primary_grip(a, &s).?; has {
 			s.primary = grip_setup_of(p)
 		}
 	}
@@ -1241,6 +1254,8 @@ stock_suggest :: proc(t: Weapon_Type, name: string, length_in: f32, two_handed, 
 		// The clips of as many hands as hold it: a bat too short for two
 		// played two-handed swings, its left hand closed on nothing.
 		return two_handed ? .Melee2H : .Melee1H
+	case .Throwable:
+		return .Throwable
 	case .Item:
 		if named(tokens, joined, THROW_NAMES) {return .Throwable}
 		if named(tokens, joined, INJECT_NAMES) {return .Inject}
@@ -1586,7 +1601,7 @@ validate :: proc(input: Validation_Input, allocator := context.allocator) -> []C
 			add(&out, "Muzzle", m.confidence < 0.5 && !m.manual ? .Info : .Ok, m.manual ? "placed" : "detected")
 		}
 		if s.type != .Revolver && s.type != .Launcher && s.eject == nil {
-			add(&out, "Shell eject", .Info, "No ejection point; shells won't spawn.")
+			add(&out, "Shell eject", .Info, "No side to throw shells from was found. Set it under Sounds.")
 		}
 	}
 	for e in s.events {

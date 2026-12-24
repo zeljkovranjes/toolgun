@@ -22,6 +22,7 @@ WEAPON_MASS := [weapon.Weapon_Type]f32 {
 	.Sniper   = 5,
 	.Launcher = 7,
 	.Melee    = 1.5,
+	.Throwable = 0.6,
 	.Item     = 0.5,
 	.Unarmed  = 0.5,
 	.Custom   = 2,

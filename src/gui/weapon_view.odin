@@ -69,6 +69,8 @@ wv: struct {
 	// the character's mesh, made again for another read.
 	arena:        virtual.Arena,
 	built_for:    ^Job,
+	// The look its materials are of, -1 for the weapon's own.
+	built_skin:   int,
 	textures:     []raster.Texture,
 	materials:    []raster.Material,
 	character:    Rig_View,
@@ -170,7 +172,13 @@ weapon_view_panel :: proc(delta: f32) {
 			heading("Preview")
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 			mode := weapon_testing() ? 2 : wv.first
-			if segmented("weapon-view-mode", {"First person", "Third person", "Test"}, &mode) {
+			// What is thrown leaves the board the test shoots at.
+			session := weapon_session()
+			modes := []string{"First person", "Third person", "Test"}
+			if session != nil && session.setup.type == .Throwable {
+				modes = modes[:2]
+			}
+			if segmented("weapon-view-mode", modes, &mode) {
 				if mode == 2 {
 					weapon_test_open()
 				} else {
@@ -822,16 +830,18 @@ Batch :: struct {
 @(private = "file")
 weapon_view_build :: proc() {
 	s := &app.weapon
-	if wv.built_for == s.shown {
+	skin := weapon_skin_shown()
+	if wv.built_for == s.shown && wv.built_skin == skin {
 		return
 	}
-	wv.built_for = s.shown
+	wv.built_for, wv.built_skin = s.shown, skin
 	virtual.arena_free_all(&wv.arena)
 	allocator := virtual.arena_allocator(&wv.arena)
 	p := &s.shown.weapon.preview
+	images := skin >= 0 && skin < len(p.skins) ? p.skins[skin] : p.images
 	wv.textures = make([]raster.Texture, len(p.images), allocator)
 	wv.materials = make([]raster.Material, len(p.images) + 1, allocator)
-	for image, k in p.images {
+	for image, k in images {
 		wv.materials[k].two_sided = true
 		if image.width > 0 {
 			wv.textures[k] = raster.texture_make(image.pixels, image.width, image.height, allocator)
@@ -1063,6 +1073,9 @@ weapon_view_draw :: proc(box: clay.BoundingBox, _: Weapon_View_Draw) {
 	} else {
 		studio_axes(box, {-c.left, c.up, -c.fwd})
 		studio_mesh_stats(box, len(b.triangles))
+	}
+	if !testing && Weapon_Page(s.page) == .Sounds {
+		weapon_draw_eject(c, session)
 	}
 	if wv.first == 1 && Weapon_Page(s.page) == .Grip {
 		if wv.grip_mode == 0 {
@@ -1471,6 +1484,29 @@ weapon_rasterize :: proc(frame: clay.BoundingBox, b: ^Batch, materials: []raster
 
 // The grips' arrows: forward (red), side (green) and up (blue) on the
 // weapon, at each hand's contact; the one dragged shows where it goes.
+// Where the casings leave the gun, and which way.
+@(private = "file")
+weapon_draw_eject :: proc(c: Camera3, session: ^usecases.Weapon_Session) {
+	e, has := session.setup.eject.?
+	if !has || !weapon.is_firearm(session.setup.type) || session.setup.effects[.Shell].use == .Off {
+		return
+	}
+	held := weapon.XFORM_IDENTITY
+	if wv.first == 1 {
+		held = weapon_world(session) or_else weapon.XFORM_IDENTITY
+	}
+	// As the engine throws them: ahead and to the right of the point's own way.
+	way := weapon.normalize(weapon.rotate(weapon.EJECT_ROTATION, {1, -1, 0}))
+	from, _, seen := project3(c, weapon.transform_point(held, e.canonical))
+	to, _, seen_to := project3(c, weapon.transform_point(held, e.canonical + way * 3))
+	if !seen || !seen_to {
+		return
+	}
+	color := to_fcolor(ui.theme.warning)
+	stroke(from, to, max(2, px(2)), color)
+	disc(from, max(3, px(4)), color)
+}
+
 @(private = "file")
 weapon_draw_grips :: proc(c: Camera3, session: ^usecases.Weapon_Session) {
 	t := ui.theme

@@ -290,6 +290,44 @@ setup_to_json :: proc(s: ^Weapon_Setup, allocator := context.allocator) -> strin
 	}
 	put(&o, "ToolgunThumbnail", pictures)
 	put(&o, "ToolgunCategory", s.category)
+	sounds := make(jsondoc.Object)
+	for choice, action in s.sounds {
+		if choice.use == .Auto {
+			continue
+		}
+		list := make(jsondoc.Array)
+		for file in choice.files {
+			append(&list, file)
+		}
+		one := make(jsondoc.Object)
+		put(&one, "Use", fmt.tprint(choice.use))
+		put(&one, "Files", list)
+		put(&sounds, SOUND_ACTIONS[action].key, one)
+	}
+	put(&o, "ToolgunSounds", sounds)
+	effects := make(jsondoc.Object)
+	for effect, kind in s.effects {
+		one := make(jsondoc.Object)
+		put(&one, "Use", fmt.tprint(effect.use))
+		put(&one, "Prefab", effect.prefab)
+		put(&effects, EFFECT_KEYS[kind][0], one)
+	}
+	put(&o, "ToolgunEffects", effects)
+	throw := make(jsondoc.Object)
+	put(&throw, "Kind", THROW_KINDS[s.throw_kind][0])
+	put(&throw, "Manual", s.throw_manual)
+	put(&o, "ToolgunThrow", throw)
+	skins := make(jsondoc.Array)
+	for skin in s.skins {
+		one := make(jsondoc.Object)
+		put(&one, "Name", skin.name)
+		put(&one, "Source", skin.source)
+		put(&one, "Tint", v3(skin.tint))
+		put(&one, "Material", skin.material)
+		put(&one, "First", skin.first)
+		append(&skins, one)
+	}
+	put(&o, "ToolgunSkins", skins)
 	character := make(jsondoc.Object)
 	put(&character, "Use", fmt.tprint(s.character_files_use))
 	files := make(jsondoc.Array)
@@ -749,6 +787,32 @@ setup_from_json :: proc(text: string, allocator := context.allocator) -> (s: Wea
 		}
 	}
 	s.category = r_str(o, "ToolgunCategory")
+	if sounds, has := r_obj(o, "ToolgunSounds"); has {
+		for info, action in SOUND_ACTIONS {
+			if one, found := r_obj(sounds, info.key); found {
+				s.sounds[action] = {r_enum(one, "Use", Character_Files, .Auto), r_strs(one, "Files")}
+			}
+		}
+	}
+	if effects, has := r_obj(o, "ToolgunEffects"); has {
+		for names, kind in EFFECT_KEYS {
+			if one, found := r_obj(effects, names[0]); found {
+				s.effects[kind] = {r_enum(one, "Use", Effect_Use, .Standard), r_str(one, "Prefab")}
+			}
+		}
+	}
+	if throw, has := r_obj(o, "ToolgunThrow"); has {
+		s.throw_kind = throw_kind_from_key(r_str(throw, "Kind")) or_else .Explode
+		s.throw_manual = r_bool(throw, "Manual", false)
+	}
+	s.skins = make([dynamic]Skin)
+	skins_value, _ := jsondoc.get(o, "ToolgunSkins")
+	skins, _ := skins_value.(jsondoc.Array)
+	for item in skins {
+		if one, is_object := item.(jsondoc.Object); is_object {
+			append(&s.skins, Skin{r_str(one, "Name"), r_str(one, "Source"), r_v3(one, "Tint", SKIN_WHITE), r_str(one, "Material"), r_bool(one, "First", false)})
+		}
+	}
 	if character, has := r_obj(o, "ToolgunCharacterAnimations"); has {
 		s.character_files_use = r_enum(character, "Use", Character_Files, .Auto)
 		s.character_files = r_strs(character, "Files")

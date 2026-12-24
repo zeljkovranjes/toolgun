@@ -79,6 +79,8 @@ Weapon_Session :: struct {
 	// Where attachments go on the gun, and the models of the setup's list.
 	mounts:          weapon.Attach_Mounts,
 	attachments:     []Weapon_Attachment,
+	// Its other looks, one for each skin of the setup.
+	skins:           []Weapon_Skin,
 	// The weapon's own third-person clips and what each plays, or why not.
 	character_clips: []Weapon_Character_Clip,
 	// A VMDL source's material remaps (its FBX material to its .vmat): the
@@ -136,6 +138,15 @@ Weapon_Open_Request :: struct {
 	// (weapon.attachments_set).
 	attachments:     Maybe([]weapon.Attachment),
 	attachments_set: string,
+	// What is heard for an action, what is seen, where the casings come out,
+	// what a thrown one does, and its looks, over the setup's; nil keeps those.
+	sounds:          [weapon.Sound_Action]Maybe(weapon.Sound_Choice),
+	effects:         [weapon.Effect_Kind]Maybe(weapon.Effect),
+	eject:           Maybe(weapon.Vec3),
+	eject_auto:      bool,
+	throw_kind:      Maybe(weapon.Throw_Kind),
+	throw_auto:      bool,
+	skins:           Maybe([]weapon.Skin),
 	character_files_use: Maybe(weapon.Character_Files),
 	character_files: []string,
 	// A project (and folder under Assets) whose earlier bake's setup is
@@ -605,6 +616,17 @@ weapon_open :: proc(s: Services, request: Weapon_Open_Request, allocator := cont
 		p.name = request.name
 		previous = p
 	}
+	if kind, ok := request.throw_kind.?; ok {
+		p := previous.? or_else weapon.setup_default()
+		p.throw_kind, p.throw_manual = kind, true
+		previous = p
+	} else if p, had := previous.?; had && (request.throw_auto || request.eject_auto) {
+		p.throw_manual &&= !request.throw_auto
+		if e, has := &p.eject.?; has && request.eject_auto {
+			e.manual = false
+		}
+		previous = p
+	}
 	// The stock animations installed in the project play for the actions the
 	// weapon's style covers (StockThirdPerson.Apply).
 	session.setup = weapon.auto_setup(session.analysis, previous, weapon_stock_sequences(s, request.project, context.temp_allocator))
@@ -662,6 +684,35 @@ weapon_open :: proc(s: Services, request: Weapon_Open_Request, allocator := cont
 			if file^ != "" {
 				file^ = s.files.absolute_path(file^, context.allocator)
 			}
+		}
+	}
+	for choice, action in request.sounds {
+		if given, ok := choice.?; ok {
+			files := make([dynamic]string)
+			for file in given.files {
+				append(&files, s.files.absolute_path(file, context.allocator))
+			}
+			session.setup.sounds[action] = {given.use, files}
+		}
+	}
+	for effect, kind in request.effects {
+		if given, ok := effect.?; ok {
+			// A path that is no file here is one under Assets.
+			prefab := s.files.kind(given.prefab) == .File ? s.files.absolute_path(given.prefab, context.allocator) : strings.clone(given.prefab)
+			session.setup.effects[kind] = {given.use, prefab}
+		}
+	}
+	if at, ok := request.eject.?; ok {
+		weapon.eject_set(&session.setup, session.analysis, at)
+	}
+	if list, ok := request.skins.?; ok {
+		session.setup.skins = make([dynamic]weapon.Skin)
+		for skin in list {
+			skin := skin
+			if skin.source != "" {
+				skin.source = s.files.absolute_path(skin.source, context.allocator)
+			}
+			append(&session.setup.skins, skin)
 		}
 	}
 	weapon_apply_grip_request(session, request)
@@ -769,7 +820,7 @@ weapon_apply_grip_request :: proc(session: ^Weapon_Session, request: Weapon_Open
 	if request.grip_reset {
 		s.ik.weapon_offset = weapon.XFORM_IDENTITY
 		s.primary.manual, s.primary.pose = false, nil
-		if a, ok := session.analysis.primary.?; ok {
+		if a, ok := weapon.primary_grip(session.analysis, s).?; ok {
 			s.primary.contact, s.primary.normal, s.primary.axis = a.surface.contact, a.surface.normal, a.surface.axis
 		}
 		if sup, has := &s.support.?; has {
@@ -834,6 +885,7 @@ weapon_finish_open :: proc(s: Services, session: ^Weapon_Session, request: Weapo
 	weapon_add_arms(session)
 	weapon_place_eye(session, request)
 	weapon_attachments_load(s, session)
+	weapon_skins_load(s, session)
 	lap(session, "first-person arms", start)
 	session.checks = weapon.validate({setup = &session.setup, analysis = session.analysis, grip = session.has_grip ? &session.grip : nil})
 }
@@ -882,7 +934,7 @@ grip_inputs :: proc(session: ^Weapon_Session) -> (primary: weapon.Grip_Candidate
 	a := session.analysis
 	primary, ok = weapon.grip_candidate_of(a, session.setup.primary)
 	if !ok {
-		primary, ok = a.primary.?
+		primary, ok = weapon.primary_grip(a, &session.setup).?
 	}
 	if !ok {
 		return
@@ -1174,6 +1226,8 @@ Weapon_Bake_Result :: struct {
 	// The weapon with its stats, as a player picks it up and uses it, and
 	// the ammunition a gun's spare rounds are; "" for an item.
 	weapon_prefab:  string,
+	// What a throwable throws, "" for the rest.
+	thrown:         string,
 	ammo:           string,
 	// The spawn menu's entry for it, with its category, and its icon.
 	entry:          string,
@@ -1231,6 +1285,9 @@ Bake :: struct {
 	files:    Arm_Files,
 	result:   ^Weapon_Bake_Result,
 	vmats:    map[int]string,
+	// The sound events of its actions, "" for none, and its looks.
+	sounds:   [weapon.Sound_Action]string,
+	skins:    []vmdl.Weapon_Model_Skin,
 }
 
 @(private)
@@ -1513,7 +1570,7 @@ weapon_bake :: proc(s: Services, session: ^Weapon_Session, request: Weapon_Bake_
 	name := weapon.engine_sequence(setup.name)
 	folder := request.folder != "" ? strings.trim(request.folder, "/") : strings.concatenate({"weapons/", name})
 	setup.output_folder = folder
-	b := Bake{s, session, assets, folder, name, {}, &result, nil}
+	b := Bake{s = s, session = session, assets = assets, folder = folder, name = name, result = &result}
 	result.folder = folder
 	// Materials. A VMDL source keeps its own (they are s&box's already).
 	if len(session.vmdl_remaps) > 0 {
@@ -1544,6 +1601,8 @@ weapon_bake :: proc(s: Services, session: ^Weapon_Session, request: Weapon_Bake_
 			arm_put(&b.files, o.path, o.data)
 		}
 	}
+	b.skins = weapon_skins_bake(&b)
+	b.sounds = weapon_sounds_bake(&b)
 	tick(&result, "materials", &start)
 	// The world model: the weapon body as the fixed root, parts under it.
 	keep, reloads := weapon_kept(setup)
@@ -1607,7 +1666,7 @@ weapon_bake :: proc(s: Services, session: ^Weapon_Session, request: Weapon_Bake_
 			append(&keep_bones, weapon.engine_bone(p.bone))
 		}
 	}
-	put_text(&b, model_path, weapon_collision_add(&b, &rig, vmdl.write_weapon_model({mesh_file = mesh_file, animations = anims, attachments = attachments[:], keep_bones = keep_bones[:], anim_graph = graph_path})))
+	put_text(&b, model_path, weapon_collision_add(&b, &rig, vmdl.write_weapon_model({mesh_file = mesh_file, animations = anims, attachments = attachments[:], keep_bones = keep_bones[:], anim_graph = graph_path, skins = b.skins})))
 	result.model = model_path
 	result.graph = graph_path
 	// The first-person viewmodel: the file's own arms, weapon and camera, or
@@ -1659,7 +1718,7 @@ weapon_bake :: proc(s: Services, session: ^Weapon_Session, request: Weapon_Bake_
 				fp_graph = ""
 			}
 		}
-		put_text(&b, fp_model, vmdl.write_weapon_model({mesh_file = fp_mesh, animations = fp_anims, attachments = fp_attachments[:], keep_bones = fp_bones, anim_graph = fp_graph}))
+		put_text(&b, fp_model, vmdl.write_weapon_model({mesh_file = fp_mesh, animations = fp_anims, attachments = fp_attachments[:], keep_bones = fp_bones, anim_graph = fp_graph, skins = b.skins}))
 		result.fp_model = fp_model
 		result.fp_graph = fp_graph
 		result.fp_prefab = strings.concatenate({folder, "/", fp_name, ".prefab"})
@@ -1670,7 +1729,7 @@ weapon_bake :: proc(s: Services, session: ^Weapon_Session, request: Weapon_Bake_
 		if fire, has := fp_animations[.Fire]; setup.type == .Melee && has {
 			swings = session.arms != nil ? weapon.MELEE_SWINGS : 1 + len(fire.variants)
 		}
-		put_text(&b, result.fp_prefab, viewmodel_prefab(result.fp_prefab, fp_name, fp_model, fp_loop, eye, session.arms != nil ? weapon.FIRST_PERSON_ARMS_MODEL : "", setup, swings, .Attack2 in fp_animations))
+		put_text(&b, result.fp_prefab, viewmodel_prefab(&b, result.fp_prefab, fp_name, fp_model, fp_loop, eye, session.arms != nil ? weapon.FIRST_PERSON_ARMS_MODEL : "", gun_timing(setup.type, &fp.asset, fp_animations, fp_events), swings, .Attack2 in fp_animations))
 		append(&result.notes, fmt.aprintf("First-person viewmodel: %s, seen from %s, framed for a %.0f degree field of view. Parent %s under the camera.", fp_name, eye_source, fov, filepath.base(result.fp_prefab)))
 	}
 	tick(&result, "viewmodel", &start)
@@ -1712,7 +1771,7 @@ weapon_bake :: proc(s: Services, session: ^Weapon_Session, request: Weapon_Bake_
 	// Without a graph (a file with one clip that plays no role the graph
 	// needs) the models loop their first clip instead of the bind pose.
 	rest_sequence := graph_path == "" && len(sequences) > 0 ? sequences[0] : ""
-	put_text(&b, result.prefab, weapon_prefab(session, result.prefab, name, model_path, rest_sequence))
+	put_text(&b, result.prefab, weapon_prefab(&b, result.prefab, name, model_path, rest_sequence, gun_timing(setup.type, &rig.asset, setup.weapon_animations, setup.events[:])))
 	if session.has_grip {
 		body, body_error := weapon_character_body(&b, request.engine, request.dry_run)
 		if body_error != "" {
@@ -1741,7 +1800,11 @@ weapon_bake :: proc(s: Services, session: ^Weapon_Session, request: Weapon_Bake_
 		}
 	}
 	if weapon.stats_apply(setup.type) {
-		if weapon.is_firearm(setup.type) {
+		if setup.type == .Throwable {
+			result.thrown = strings.concatenate({folder, "/", name, "_thrown.prefab"})
+			put_text(&b, result.thrown, thrown_prefab(&b, result.thrown))
+		}
+		if weapon.is_firearm(setup.type) || setup.type == .Throwable {
 			result.ammo = strings.concatenate({folder, "/", name, ".ammo"})
 			put_text(&b, result.ammo, weapon_ammo(session))
 		}
@@ -1763,9 +1826,9 @@ weapon_bake :: proc(s: Services, session: ^Weapon_Session, request: Weapon_Bake_
 		put_bytes(&b, strings.concatenate({result.entry, "_c.t.png"}), menu)
 		arm_put(&b.files, join({project, ".sbox", "thumbnails", strings.concatenate({result.entry, ".png"}, context.temp_allocator)}), menu)
 		put_text(&b, result.entry, weapon_entry(session, &result))
-		put_text(&b, result.weapon_prefab, weapon_item_prefab(session, &result, name, attached, attached_sounds, attached_lenses, attached_images))
-		arm_put_text(&b.files, join({project, "Code", "ToolgunWeapon.cs"}), WEAPON_CODE)
-		append(&result.notes, fmt.aprintf("The weapon with its stats: %s, s&box's own weapon, to put in a player's inventory or a scene.", filepath.base(result.weapon_prefab)))
+		put_text(&b, result.weapon_prefab, weapon_item_prefab(&b, attached, attached_sounds, attached_lenses, attached_images))
+		arm_put_text(&b.files, join({project, "Code", "ToolgunWeapon.cs"}), WEAPON_CODE + WEAPON_THROW_CODE)
+		append(&result.notes, fmt.aprintf("The weapon with its stats: %s, to put in a player's inventory or a scene.", filepath.base(result.weapon_prefab)))
 	}
 	// The setup, so a rebake keeps every choice.
 	result.setup = strings.concatenate({folder, "/", name, ".weapon.json"})
@@ -1788,7 +1851,7 @@ weapon_bake :: proc(s: Services, session: ^Weapon_Session, request: Weapon_Bake_
 	return result, ""
 }
 
-@(private = "file")
+@(private)
 relative_to_assets :: proc(assets, path: string) -> string {
 	r, err := filepath.rel(assets, path, context.temp_allocator)
 	if err != nil {
@@ -1823,7 +1886,7 @@ rot_text :: proc(q: weapon.Quat) -> string {
 	return strings.concatenate({num(q.x), ",", num(q.y), ",", num(q.z), ",", num(q.w)}, context.temp_allocator)
 }
 
-@(private = "file")
+@(private)
 game_object :: proc(id, name: string, x: weapon.XForm, components, children: jsondoc.Array, tags := "") -> jsondoc.Object {
 	o := make(jsondoc.Object)
 	jsondoc.set(&o, "__guid", id)
@@ -1845,7 +1908,7 @@ game_object :: proc(id, name: string, x: weapon.XForm, components, children: jso
 	return o
 }
 
-@(private = "file")
+@(private)
 Renderer_Options :: struct {
 	graph:        bool,
 	bone_objects: bool,
@@ -1856,7 +1919,7 @@ Renderer_Options :: struct {
 	sequence:     string,
 }
 
-@(private = "file")
+@(private)
 renderer :: proc(id, model_path: string, options: Renderer_Options) -> jsondoc.Object {
 	c := make(jsondoc.Object)
 	jsondoc.set(&c, "__type", string("Sandbox.SkinnedModelRenderer"))
@@ -1892,7 +1955,7 @@ renderer :: proc(id, model_path: string, options: Renderer_Options) -> jsondoc.O
 	return c
 }
 
-@(private = "file")
+@(private)
 prefab_document :: proc(root: jsondoc.Object, menu := "") -> string {
 	r := root
 	jsondoc.set(&r, "__variables", make(jsondoc.Array))
@@ -1909,7 +1972,7 @@ prefab_document :: proc(root: jsondoc.Object, menu := "") -> string {
 	return jsondoc.to_string(doc)
 }
 
-@(private = "file")
+@(private)
 guid :: proc(prefab, part: string) -> string {
 	return arm_guid(strings.concatenate({prefab, "/", part}, context.temp_allocator), context.temp_allocator)
 }
@@ -1931,6 +1994,9 @@ reference :: proc(kind, id: string) -> jsondoc.Object {
 weapon_in_animated_hold :: proc(session: ^Weapon_Session) -> weapon.XForm {
 	if !session.has_grip {
 		return weapon.XFORM_IDENTITY
+	}
+	if weapon.throw_in_fingers(&session.setup) {
+		return weapon.compose(weapon.throw_seat(session.grip.right_request.surface), session.setup.ik.weapon_offset)
 	}
 	c := &session.rig
 	world := weapon.pose_world_of(&session.reference)
@@ -1954,6 +2020,9 @@ weapon_holder :: proc(session: ^Weapon_Session, prefab, name, model_path, sequen
 	if muzzle, ok := session.setup.muzzle.?; ok && weapon.is_firearm(session.setup.type) {
 		append(&weapon_children, game_object(guid(prefab, "muzzle"), "muzzle", {muzzle.canonical, weapon.QUAT_IDENTITY}, make(jsondoc.Array), make(jsondoc.Array)))
 	}
+	if eject, ok := session.setup.eject.?; ok && weapon.is_firearm(session.setup.type) {
+		append(&weapon_children, game_object(guid(prefab, "eject"), "eject", {eject.canonical, weapon.EJECT_ROTATION}, make(jsondoc.Array), make(jsondoc.Array)))
+	}
 	model_components := make(jsondoc.Array)
 	visible := session.analysis == nil || !session.analysis.hands_only
 	r := renderer(guid(prefab, "weapon renderer"), model_path, {graph = sequence == "", bone_objects = true, sequence = sequence})
@@ -1968,11 +2037,12 @@ weapon_holder :: proc(session: ^Weapon_Session, prefab, name, model_path, sequen
 }
 
 @(private = "file")
-weapon_prefab :: proc(session: ^Weapon_Session, prefab, name, model_path, sequence: string) -> string {
+weapon_prefab :: proc(b: ^Bake, prefab, name, model_path, sequence: string, timing: Gun_Timing) -> string {
+	session := b.session
 	// What a game holding it plays on it: its clips, and the flash and tracer
 	// others see.
 	components := make(jsondoc.Array)
-	append(&components, weapon_model_component(prefab, guid(prefab, "weapon"), guid(prefab, "weapon renderer"), &session.setup))
+	append(&components, weapon_model_component(b, prefab, guid(prefab, "weapon"), guid(prefab, "weapon renderer"), timing))
 	return prefab_document(weapon_holder(session, prefab, name, model_path, sequence, weapon_in_animated_hold(session), components))
 }
 
@@ -2074,7 +2144,8 @@ weapon_hold_local :: proc(session: ^Weapon_Session) -> weapon.XForm {
 // origin looking down +X; parent it under the first-person camera. hands is
 // an arms model that follows the viewmodel's bones, "" for none.
 @(private = "file")
-viewmodel_prefab :: proc(prefab, name, model_path, sequence: string, eye: weapon.XForm, hands: string, setup: ^weapon.Weapon_Setup, swings: int, heavy: bool) -> string {
+viewmodel_prefab :: proc(b: ^Bake, prefab, name, model_path, sequence: string, eye: weapon.XForm, hands: string, timing: Gun_Timing, swings: int, heavy: bool) -> string {
+	setup := &b.session.setup
 	components := make(jsondoc.Array)
 	view_go, view_component := guid(prefab, "viewmodel"), guid(prefab, "viewmodel renderer")
 	append(&components, renderer(view_component, model_path, {graph = sequence == "", overlay = true, sequence = sequence}))
@@ -2091,13 +2162,16 @@ viewmodel_prefab :: proc(prefab, name, model_path, sequence: string, eye: weapon
 	if muzzle, ok := setup.muzzle.?; ok && weapon.is_firearm(setup.type) {
 		append(&view_children, game_object(guid(prefab, "muzzle"), "muzzle", {muzzle.canonical, weapon.QUAT_IDENTITY}, make(jsondoc.Array), make(jsondoc.Array)))
 	}
+	if eject, ok := setup.eject.?; ok && weapon.is_firearm(setup.type) {
+		append(&view_children, game_object(guid(prefab, "eject"), "eject", {eject.canonical, weapon.EJECT_ROTATION}, make(jsondoc.Array), make(jsondoc.Array)))
+	}
 	view := game_object(view_go, "viewmodel", weapon.inverse(eye), components, view_children, "viewmodel")
 	children := make(jsondoc.Array)
 	append(&children, view)
 	// Plays the graph's attack and reload, and the muzzle flash, when a
 	// weapon that has this as its view model does.
 	root_components := make(jsondoc.Array)
-	model := weapon_model_component(prefab, view_go, view_component, setup)
+	model := weapon_model_component(b, prefab, view_go, view_component, timing)
 	if swings > 0 {
 		jsondoc.set(&model, "__type", string("ToolgunMeleeModel"))
 		jsondoc.set(&model, "Swings", jsondoc.Number(fmt.tprintf("%d", swings)))
@@ -2118,7 +2192,7 @@ component_reference :: proc(component, go: string) -> jsondoc.Object {
 	return o
 }
 
-@(private = "file")
+@(private)
 prefab_reference :: proc(path: string) -> jsondoc.Value {
 	if path == "" {
 		return nil
@@ -2129,7 +2203,7 @@ prefab_reference :: proc(path: string) -> jsondoc.Value {
 	return o
 }
 
-@(private = "file")
+@(private)
 component :: proc(id, type: string) -> jsondoc.Object {
 	c := make(jsondoc.Object)
 	jsondoc.set(&c, "__type", type)
@@ -2139,18 +2213,57 @@ component :: proc(id, type: string) -> jsondoc.Object {
 	return c
 }
 
+// What a gun's model is timed by: from a shot to its casing, and its reload
+// clip's length, 0 where rounds are loaded one by one in a loop.
 @(private = "file")
-weapon_model_component :: proc(prefab, go, renderer_id: string, setup: ^weapon.Weapon_Setup) -> jsondoc.Object {
+Gun_Timing :: struct {
+	shell, reload: f32,
+}
+
+@(private = "file")
+gun_timing :: proc(type: weapon.Weapon_Type, asset: ^weapon.Weapon_Asset, animations: map[weapon.Animation_Role]weapon.Animation_Binding, events: []weapon.Weapon_Event) -> (out: Gun_Timing) {
+	seconds :: proc(asset: ^weapon.Weapon_Asset, animations: map[weapon.Animation_Role]weapon.Animation_Binding, roles: ..weapon.Animation_Role) -> f32 {
+		for role in roles {
+			if clip := weapon.find_clip(asset, animations[role].clip); clip != nil {
+				return weapon.duration(clip^)
+			}
+		}
+		return 0
+	}
+	out.shell = weapon.shell_delay(type, events, seconds(asset, animations, .Fire))
+	if .Reload_Insert not_in animations {
+		out.reload = seconds(asset, animations, .Reload, .Tactical_Reload, .Empty_Reload)
+	}
+	return
+}
+
+@(private = "file")
+weapon_model_component :: proc(b: ^Bake, prefab, go, renderer_id: string, timing: Gun_Timing) -> jsondoc.Object {
+	setup := &b.session.setup
 	gun := weapon.is_firearm(setup.type)
 	muzzle := gun && setup.muzzle != nil
-	c := component(guid(prefab, "weapon model"), "Sandbox.BaseWeaponModel")
+	c := component(guid(prefab, "weapon model"), gun ? "ToolgunGunModel" : "Sandbox.BaseWeaponModel")
 	jsondoc.set(&c, "Renderer", component_reference(renderer_id, go))
 	jsondoc.set(&c, "MuzzleGameObject", muzzle ? jsondoc.Value(reference("gameobject", guid(prefab, "muzzle"))) : nil)
-	jsondoc.set(&c, "ShellEjectGameObject", nil)
+	jsondoc.set(&c, "ShellEjectGameObject", gun && setup.eject != nil ? jsondoc.Value(reference("gameobject", guid(prefab, "eject"))) : nil)
 	if !gun {
 		// Left unsaid they are a gun's: a blade fires no flash and no tracer.
 		for effect in ([]string{"MuzzleEffect", "EjectBrass", "TracerEffect"}) {
 			jsondoc.set(&c, effect, nil)
+		}
+		return c
+	}
+	jsondoc.set(&c, "ShellDelay", jsondoc.Number(num(timing.shell)))
+	jsondoc.set(&c, "ReloadLength", jsondoc.Number(num(timing.reload)))
+	// Left unsaid they are s&box's own.
+	for key, kind in ([weapon.Effect_Kind]string{.Flash = "MuzzleEffect", .Shell = "EjectBrass", .Blast = ""}) {
+		if key == "" {
+			continue
+		}
+		if setup.effects[kind].use == .Off {
+			jsondoc.set(&c, key, nil)
+		} else if own := effect_prefab(b, kind); own != "" {
+			jsondoc.set(&c, key, prefab_reference(own))
 		}
 	}
 	return c
@@ -2160,10 +2273,10 @@ weapon_model_component :: proc(prefab, go, renderer_id: string, setup: ^weapon.W
 weapon_ammo :: proc(session: ^Weapon_Session) -> string {
 	stats := weapon.setup_stats(&session.setup)
 	o := make(jsondoc.Object)
-	jsondoc.set(&o, "Title", fmt.tprintf("%s ammo", session.setup.name))
+	jsondoc.set(&o, "Title", session.setup.type == .Throwable ? session.setup.name : fmt.tprintf("%s ammo", session.setup.name))
 	jsondoc.set(&o, "Icon", nil)
 	// Room for the engine's own 120 rounds, or twice what it comes with.
-	jsondoc.set(&o, "MaxReserve", jsondoc.Number(fmt.tprintf("%d", max(120, int(stats[.Reserve]) * 2))))
+	jsondoc.set(&o, "MaxReserve", jsondoc.Number(fmt.tprintf("%d", max(session.setup.type == .Throwable ? 10 : 120, int(stats[.Reserve]) * 2))))
 	jsondoc.set(&o, "__references", make(jsondoc.Array))
 	jsondoc.set(&o, "__version", jsondoc.Number("0"))
 	return jsondoc.to_string(o)
@@ -2211,11 +2324,353 @@ using Sandbox;
 using Sandbox.Rendering;
 
 /// <summary>
-/// s&box's own weapon, thrown from before its holder's eyes when it is
-/// dropped. Written by toolgun for the weapons it bakes.
+/// What the list of a weapon's attachments and skins does in the game.
+/// </summary>
+public enum ToolgunListMode
+{
+	/// <summary>There is no list: the reload key only reloads.</summary>
+	Off,
+	/// <summary>Holding the key opens it, and it is drawn.</summary>
+	On,
+	/// <summary>The same with nothing drawn, for a UI of your own that shows <see cref="ToolgunWeapon.ListRows"/>.</summary>
+	OwnUI
+}
+
+/// <summary>
+/// The list that changes a weapon's attachments and skins in the game, for
+/// every weapon toolgun bakes. It is off until your code turns it on. Set
+/// these from a file of your own: a bake writes this one again.
+/// </summary>
+public static class ToolgunList
+{
+	public static ToolgunListMode Mode { get; set; } = ToolgunListMode.Off;
+
+	/// <summary>
+	/// The input action that opens it when it is held, and for how many
+	/// seconds. A shorter press of the reload key still reloads.
+	/// </summary>
+	public static string Action { get; set; } = "reload";
+	public static float HoldTime { get; set; } = 0.3f;
+
+	/// <summary>
+	/// The middle of its left side on the screen, from 0 to 1, and its size.
+	/// </summary>
+	public static Vector2 Position { get; set; } = new( 0.56f, 0.5f );
+	public static float Scale { get; set; } = 1f;
+
+	public static string Font { get; set; } = "Roboto";
+	public static Color Background { get; set; } = Color.Black.WithAlpha( 0.72f );
+	public static Color Highlight { get; set; } = Color.White.WithAlpha( 0.16f );
+	public static Color Text { get; set; } = Color.White;
+
+	/// <summary>
+	/// The line under the rows. Empty for none.
+	/// </summary>
+	public static string Hint { get; set; } = "Left click changes it, right click goes to the next";
+
+	/// <summary>
+	/// Draws the open list in place of the built-in one. Null for that one.
+	/// </summary>
+	public static Action<ToolgunWeapon, Painter> Draw { get; set; }
+}
+
+/// <summary>
+/// A row of the list: a place on the weapon or its skin, and what it has now.
+/// </summary>
+/// <param name="Name">Such as Sight or Skin.</param>
+/// <param name="Value">What is fitted there, or null for nothing.</param>
+/// <param name="Next">Changes it to the next one.</param>
+public sealed record ToolgunListRow( string Name, string Value, Action Next );
+
+/// <summary>
+/// A part of a reload that is heard on its own.
+/// </summary>
+public sealed class ToolgunReloadSound
+{
+	[Property] public SoundEvent Sound { get; set; }
+
+	/// <summary>
+	/// When in the reload it is heard, from 0 to 1.
+	/// </summary>
+	[Property, Range( 0, 1 )] public float Time { get; set; }
+}
+
+/// <summary>
+/// s&box's own weapon with the sounds of its reload and draw, other looks to
+/// change between, and a drop from before its holder's eyes. Written by
+/// toolgun for the weapons it bakes.
 /// </summary>
 public class ToolgunWeapon : BaseCombatWeapon
 {
+	/// <summary>
+	/// Heard as the weapon is drawn.
+	/// </summary>
+	[Property, Group( "Sounds" )] public SoundEvent DrawSound { get; set; }
+
+	/// <summary>
+	/// Heard for each round of a weapon loaded one at a time.
+	/// </summary>
+	[Property, Group( "Sounds" )] public SoundEvent RoundSound { get; set; }
+
+	/// <summary>
+	/// The reload's sounds, the first one first.
+	/// </summary>
+	[Property, Group( "Sounds" )] public List<ToolgunReloadSound> ReloadSounds { get; set; } = new();
+
+	/// <summary>
+	/// The looks the weapon has: the material groups of its models, its own
+	/// look first.
+	/// </summary>
+	[Property, Group( "Skins" )] public List<string> Skins { get; set; } = new();
+
+	/// <summary>
+	/// The look it has now, one of <see cref="Skins"/>. Empty for its own.
+	/// </summary>
+	[Property, Sync, Group( "Skins" )] public string Skin { get; set; } = "";
+
+	readonly List<SoundHandle> _reloadHeard = new();
+	TimeSince _reloadFrom;
+	float _reloadLasts;
+	int _reloadNext;
+
+	TimeSince _listKeyFrom = 10;
+	bool _listKey, _listTap, _listAttack, _listNext;
+
+	/// <summary>
+	/// The list is open, for whoever holds the weapon.
+	/// </summary>
+	public bool IsListOpen { get; private set; }
+
+	/// <summary>
+	/// The row of <see cref="ListRows"/> a click changes.
+	/// </summary>
+	public int ListIndex { get; private set; }
+
+	/// <summary>
+	/// What can be changed on the weapon, whether or not the list is on.
+	/// </summary>
+	public virtual List<ToolgunListRow> ListRows()
+	{
+		var rows = new List<ToolgunListRow>();
+		if ( Skins.Count > 1 )
+			rows.Add( new( "Skin", SkinName, NextSkin ) );
+
+		return rows;
+	}
+
+	protected virtual bool HasList => Skins.Count > 1;
+
+	bool ListOn => ToolgunList.Mode != ToolgunListMode.Off && HasList;
+
+	/// <summary>
+	/// The reload key was pressed, or tapped where holding it opens the list.
+	/// </summary>
+	protected bool ReloadTapped => ListOn && string.Equals( ToolgunList.Action, "reload", StringComparison.OrdinalIgnoreCase ) ? _listTap : Input.Pressed( "reload" );
+
+	/// <summary>
+	/// Plays a sound of the weapon's, not from one side for who holds it.
+	/// </summary>
+	protected SoundHandle Hear( SoundEvent sound )
+	{
+		if ( Application.IsDedicatedServer || sound is null )
+			return null;
+
+		var heard = GameObject.PlaySound( sound );
+		if ( heard.IsValid() && Network.IsOwner )
+			heard.SpacialBlend = 0;
+
+		return heard;
+	}
+
+	protected override void OnEquipped()
+	{
+		base.OnEquipped();
+		ShowSkin();
+		Hear( DrawSound );
+	}
+
+	protected override void OnReloadStarted()
+	{
+		_reloadFrom = 0;
+		_reloadNext = 0;
+		_reloadHeard.Clear();
+		var rounds = IncrementalReloading ? int.Max( 1, int.Min( PrimaryClipSize - Clip1, Ammo1 ) ) : 1;
+		_reloadLasts = ReloadTime * rounds;
+		(WeaponModel as ToolgunGunModel)?.Pace( _reloadLasts );
+		base.OnReloadStarted();
+	}
+
+	protected override void OnReloadInserted()
+	{
+		base.OnReloadInserted();
+		Hear( RoundSound );
+	}
+
+	protected override void OnReloadCancelled()
+	{
+		_reloadNext = ReloadSounds.Count;
+		foreach ( var heard in _reloadHeard )
+			heard?.Stop( 0.1f );
+
+		_reloadHeard.Clear();
+		base.OnReloadCancelled();
+	}
+
+	protected override void OnUpdate()
+	{
+		base.OnUpdate();
+		while ( IsReloading && _reloadNext < ReloadSounds.Count && _reloadFrom >= ReloadSounds[_reloadNext].Time * _reloadLasts )
+			_reloadHeard.Add( Hear( ReloadSounds[_reloadNext++].Sound ) );
+
+		ShowSkin();
+	}
+
+	// ---- skins ----
+
+	/// <summary>
+	/// Gives the weapon one of its looks by name.
+	/// </summary>
+	public void SetSkin( string name )
+	{
+		if ( Skins.Contains( name ) )
+			Skin = name;
+	}
+
+	public void NextSkin()
+	{
+		if ( Skins.Count > 1 )
+			Skin = Skins[(int.Max( Skins.IndexOf( Skin ?? "" ), 0 ) + 1) % Skins.Count];
+	}
+
+	// Its own look is the first group of the models, which goes by its name:
+	// set to no name, a renderer keeps showing the last one.
+	void ShowSkin()
+	{
+		if ( Skins.Count < 2 || Application.IsDedicatedServer )
+			return;
+
+		var group = Skins.IndexOf( Skin ?? "" ) > 0 ? Skin : null;
+		Wear( ViewModel, group );
+		Wear( WorldModel, group );
+		Wear( GetComponent<ToolgunHeldWeapon>()?.Model, group );
+	}
+
+	static void Wear( GameObject model, string group )
+	{
+		if ( model.IsValid() && model.GetComponentInChildren<BaseWeaponModel>( true )?.Renderer is { } body && body.IsValid() && body.Model is { MaterialGroupCount: > 1 } shown )
+			body.MaterialGroup = group ?? shown.GetMaterialGroupName( 0 );
+	}
+
+	// ---- the list ----
+
+	protected override void Think()
+	{
+		base.Think();
+		if ( !ListOn )
+		{
+			IsListOpen = _listKey = _listTap = false;
+			return;
+		}
+
+		var down = Input.Down( ToolgunList.Action );
+		_listTap = !down && _listKey && _listKeyFrom <= ToolgunList.HoldTime + Time.Delta;
+		if ( down && !_listKey )
+			_listKeyFrom = 0;
+		_listKey = down;
+
+		var was = IsListOpen;
+		IsListOpen = down && _listKeyFrom > ToolgunList.HoldTime;
+		var attack = Input.Down( "attack1" );
+		var next = Input.Down( "attack2" );
+		if ( IsListOpen )
+		{
+			var rows = ListRows();
+			if ( next && !_listNext )
+				ListIndex++;
+			ListIndex = ListIndex < rows.Count ? ListIndex : 0;
+			if ( attack && !_listAttack )
+				rows[ListIndex].Next();
+		}
+		else if ( was )
+		{
+			SetNextFire( 0.25f );
+		}
+
+		_listAttack = attack;
+		_listNext = next;
+	}
+
+	protected override bool WantsReload() => ReloadTapped;
+
+	protected override bool WantsPrimaryAttack() => !IsListOpen && base.WantsPrimaryAttack();
+
+	protected override void OnHolstered()
+	{
+		IsListOpen = _listKey = false;
+		base.OnHolstered();
+	}
+
+	public override void DrawHud( Painter painter, Vector2 crosshair )
+	{
+		base.DrawHud( painter, crosshair );
+		DrawList( painter );
+	}
+
+	/// <summary>
+	/// Draws the list while it is open and drawn at all.
+	/// </summary>
+	protected void DrawList( Painter painter )
+	{
+		if ( !IsListOpen || ToolgunList.Mode != ToolgunListMode.On )
+			return;
+
+		if ( ToolgunList.Draw is { } own )
+		{
+			own( this, painter );
+			return;
+		}
+
+		using var scope = painter.Scope();
+		var rows = ListRows();
+		var size = Screen.Height / 1080f * ToolgunList.Scale;
+		var hint = !string.IsNullOrEmpty( ToolgunList.Hint );
+		var tall = (rows.Count * 34 + (hint ? 62 : 24)) * size;
+		var box = new Rect( Screen.Width * ToolgunList.Position.x, Screen.Height * ToolgunList.Position.y - tall * 0.5f, 380 * size, tall );
+		var text = ToolgunList.Text;
+		painter.Stroke = Stroke.None;
+		painter.Fill = ToolgunList.Background;
+		painter.Rect( box, 8 * size );
+		var y = box.Top + 12 * size;
+		for ( var i = 0; i < rows.Count; i++ )
+		{
+			var row = new Rect( box.Left + 10 * size, y, box.Width - 20 * size, 30 * size );
+			if ( i == ListIndex )
+			{
+				painter.Fill = ToolgunList.Highlight;
+				painter.Rect( row, 5 * size );
+			}
+
+			Write( painter, rows[i].Name, new Rect( row.Left + 10 * size, y, 140 * size, row.Height ), 15 * size, Faded( text, 0.65f ), 400 );
+			Write( painter, rows[i].Value ?? "None", new Rect( row.Left + 145 * size, y, row.Width - 150 * size, row.Height ), 15 * size, rows[i].Value is null ? Faded( text, 0.45f ) : text, 600 );
+			y += 34 * size;
+		}
+
+		if ( hint )
+			Write( painter, ToolgunList.Hint, new Rect( box.Left + 20 * size, y + 6 * size, box.Width - 40 * size, 24 * size ), 13 * size, Faded( text, 0.55f ), 400 );
+	}
+
+	string SkinName => Skins[int.Max( Skins.IndexOf( Skin ?? "" ), 0 )];
+
+	static Color Faded( Color color, float share ) => color.WithAlpha( color.a * share );
+
+	static void Write( Painter painter, string text, Rect rect, float size, Color color, int weight )
+	{
+		painter.TextStyle = new TextStyle( ToolgunList.Font, size, color ) { FontWeight = weight, Alignment = TextFlag.LeftCenter };
+		painter.Text( text, rect );
+	}
+
+	// ---- dropping ----
+
 	// A held weapon is kept at its holder's feet: it would start half in the
 	// floor, against their legs.
 	protected override bool OnDrop()
@@ -2237,6 +2692,64 @@ public class ToolgunWeapon : BaseCombatWeapon
 			body.Velocity = Vector3.Zero;
 
 		return dropped;
+	}
+}
+
+/// <summary>
+/// A gun's model: its reload clip takes as long as the reload does, and its
+/// shells come out when its clip works the pump or bolt. Written by toolgun
+/// for the guns it bakes.
+/// </summary>
+public sealed class ToolgunGunModel : BaseWeaponModel
+{
+	/// <summary>
+	/// Seconds from a shot to its shell.
+	/// </summary>
+	[Property] public float ShellDelay { get; set; }
+
+	/// <summary>
+	/// How long the reload clip is, in seconds. 0 leaves its speed alone.
+	/// </summary>
+	[Property] public float ReloadLength { get; set; }
+
+	TimeUntil _shell;
+	bool _shellDue;
+
+	/// <summary>
+	/// The next reload takes this many seconds.
+	/// </summary>
+	public void Pace( float seconds )
+	{
+		if ( ReloadLength > 0 && seconds > 0 )
+			Renderer?.Set( "speed_reload", (ReloadLength / seconds).Clamp( 0.1f, 4f ) );
+	}
+
+	public override void OnAttack( Vector3? hitPoint = null, Vector3? origin = null )
+	{
+		if ( ShellDelay <= 0 || EjectBrass is not { } shell )
+		{
+			base.OnAttack( hitPoint, origin );
+			return;
+		}
+
+		// The last one is out before the next shot.
+		if ( _shellDue )
+			DoEjectBrass();
+
+		EjectBrass = null;
+		base.OnAttack( hitPoint, origin );
+		EjectBrass = shell;
+		_shell = ShellDelay;
+		_shellDue = true;
+	}
+
+	protected override void OnUpdate()
+	{
+		if ( !_shellDue || !_shell )
+			return;
+
+		_shellDue = false;
+		DoEjectBrass();
 	}
 }
 
@@ -2297,22 +2810,25 @@ public sealed class ToolgunMeleeWeapon : ToolgunWeapon, Component.IDamageable.IE
 
 	protected override void Think()
 	{
+		base.Think();
 		var down = Input.Down( "attack2" );
 		_pressed = down && !_down;
 		_released = !down && _down;
 		_down = down;
+		if ( IsListOpen )
+			_pressed = _released = false;
 		if ( _pressed )
 			_raised = 0;
 
 		var ready = NextPrimaryFire <= 0;
-		var blocking = BlockedShare > 0 && ready && down && (HeavyDamage <= 0 || _raised > ClickTime);
+		var blocking = !IsListOpen && BlockedShare > 0 && ready && down && (HeavyDamage <= 0 || _raised > ClickTime);
 		if ( blocking != IsBlocking )
 		{
 			IsBlocking = blocking;
 			Model?.Block( blocking );
 		}
 
-		if ( ready && !blocking && Input.Pressed( "reload" ) )
+		if ( ready && !blocking && ReloadTapped )
 			Model?.Inspect();
 	}
 
@@ -2590,9 +3106,9 @@ public sealed class ToolgunAttachment
 
 /// <summary>
 /// A gun with attachments. The right mouse button aims it through its sight.
-/// Holding the reload key opens a list of its places, where the left mouse
-/// button changes what is fitted and the right one goes to the next place.
-/// The flashlight key turns its lights off and on, in a game that has one.
+/// <see cref="Fit(string)"/> and <see cref="Take"/> change what is on it, and
+/// so does the list of <see cref="ToolgunList"/> once a game turns it on. The
+/// flashlight key turns its lights off and on, in a game that has one.
 /// Written by toolgun for the guns it bakes with attachments.
 /// </summary>
 public sealed class ToolgunGun : ToolgunWeapon, PlayerController.IEvents
@@ -2630,17 +3146,12 @@ public sealed class ToolgunGun : ToolgunWeapon, PlayerController.IEvents
 	[Sync] public bool IsAiming { get; set; }
 	[Sync] public bool LightsOn { get; set; } = true;
 
-	// Held for longer than this the reload key opens the list.
-	const float ClickTime = 0.3f;
-
 	string _applied;
 	readonly HashSet<int> _on = new();
 	(BallisticConfig Ballistics, float Delay, int Clip, float Reload, float Deploy, SoundEvent Sound)? _own;
 	float _aim;
 
-	TimeSince _keyFrom = 10;
-	bool _keyDown, _keyUp, _menu, _attack, _aimKey, _lightKey;
-	ToolgunSlot _slot;
+	bool _lightKey;
 
 	readonly Dictionary<GameObject, Dictionary<int, GameObject>> _shown = new();
 	readonly Dictionary<BaseWeaponModel, GameObject> _flashes = new();
@@ -2751,34 +3262,8 @@ public sealed class ToolgunGun : ToolgunWeapon, PlayerController.IEvents
 
 	protected override void Think()
 	{
-		var down = Input.Down( "reload" );
-		_keyUp = !down && _keyDown;
-		if ( down && !_keyDown )
-			_keyFrom = 0;
-		_keyDown = down;
-
-		var was = _menu;
-		_menu = down && _keyFrom > ClickTime && Attachments.Count > 0;
-		if ( _menu && !was && !Places().Contains( _slot ) )
-			_slot = Places().First();
-
-		var attack = Input.Down( "attack1" );
-		var aim = Input.Down( "attack2" );
-		if ( _menu )
-		{
-			if ( attack && !_attack )
-				Next();
-			if ( aim && !_aimKey )
-				_slot = Places().SkipWhile( x => x != _slot ).Skip( 1 ).DefaultIfEmpty( Places().First() ).First();
-		}
-		else if ( was )
-		{
-			SetNextFire( 0.25f );
-		}
-
-		_attack = attack;
-		_aimKey = aim;
-		IsAiming = aim && !_menu && !IsReloading;
+		base.Think();
+		IsAiming = Input.Down( "attack2" ) && !IsListOpen && !IsReloading;
 		SpreadScale = IsAiming ? AimSpread : 1f;
 
 		// Not every game has the key.
@@ -2788,20 +3273,25 @@ public sealed class ToolgunGun : ToolgunWeapon, PlayerController.IEvents
 		_lightKey = light;
 	}
 
-	IEnumerable<ToolgunSlot> Places() => Attachments.Select( x => x.Slot ).Distinct().OrderBy( x => x );
+	protected override bool HasList => Attachments.Count > 0 || base.HasList;
 
-	// The place's next attachment, and nothing after the last one.
-	void Next()
+	public override List<ToolgunListRow> ListRows()
 	{
-		var choices = Enumerable.Range( 0, Attachments.Count ).Where( x => Attachments[x].Slot == _slot ).ToList();
-		var at = choices.FindIndex( x => _on.Contains( x ) );
-		Fit( _slot, at + 1 < choices.Count ? choices[at + 1] : -1 );
+		var rows = Attachments.Select( x => x.Slot ).Distinct().OrderBy( x => x )
+			.Select( x => new ToolgunListRow( x == ToolgunSlot.Underbarrel ? "Under barrel" : x.ToString(), FittedIn( x )?.Name, () => FitNext( x ) ) ).ToList();
+		rows.AddRange( base.ListRows() );
+		return rows;
 	}
 
-	// A tap of the key reloads, once it is known to be no more than that.
-	protected override bool WantsReload() => _keyUp && _keyFrom <= ClickTime + Time.Delta;
-
-	protected override bool WantsPrimaryAttack() => !_menu && base.WantsPrimaryAttack();
+	/// <summary>
+	/// Fits the place's next attachment, and nothing after the last one.
+	/// </summary>
+	public void FitNext( ToolgunSlot slot )
+	{
+		var choices = Enumerable.Range( 0, Attachments.Count ).Where( x => Attachments[x].Slot == slot ).ToList();
+		var at = choices.FindIndex( x => _on.Contains( x ) );
+		Fit( slot, at + 1 < choices.Count ? choices[at + 1] : -1 );
+	}
 
 	public override bool CanSecondaryAttack() => false;
 
@@ -2809,7 +3299,7 @@ public sealed class ToolgunGun : ToolgunWeapon, PlayerController.IEvents
 
 	protected override void OnHolstered()
 	{
-		IsAiming = _menu = false;
+		IsAiming = false;
 		_aim = 0;
 		DropPicture();
 		SpreadScale = 1;
@@ -3210,9 +3700,6 @@ public sealed class ToolgunGun : ToolgunWeapon, PlayerController.IEvents
 
 	public override void DrawHud( Painter painter, Vector2 crosshair )
 	{
-		if ( _menu )
-			DrawMenu( painter );
-
 		if ( !IsAiming || !FirstPerson )
 		{
 			base.DrawHud( painter, crosshair );
@@ -3252,41 +3739,6 @@ public sealed class ToolgunGun : ToolgunWeapon, PlayerController.IEvents
 			painter.Circle( crosshair, 1.5f );
 		}
 	}
-
-	void DrawMenu( Painter painter )
-	{
-		using var scope = painter.Scope();
-		var size = Screen.Height / 1080f;
-		var places = Places().ToList();
-		var box = new Rect( Screen.Width * 0.5f + 120 * size, Screen.Height * 0.5f - (places.Count * 34 + 62) * size * 0.5f, 380 * size, (places.Count * 34 + 62) * size );
-		painter.Stroke = Stroke.None;
-		painter.Fill = Color.Black.WithAlpha( 0.72f );
-		painter.Rect( box, 8 * size );
-		var y = box.Top + 12 * size;
-		foreach ( var slot in places )
-		{
-			var row = new Rect( box.Left + 10 * size, y, box.Width - 20 * size, 30 * size );
-			if ( slot == _slot )
-			{
-				painter.Fill = Color.White.WithAlpha( 0.16f );
-				painter.Rect( row, 5 * size );
-			}
-
-			var name = slot == ToolgunSlot.Underbarrel ? "Under barrel" : slot.ToString();
-			var fitted = FittedIn( slot );
-			Write( painter, name, new Rect( row.Left + 10 * size, y, 140 * size, row.Height ), 15 * size, Color.White.WithAlpha( 0.65f ), 400 );
-			Write( painter, fitted?.Name ?? "None", new Rect( row.Left + 145 * size, y, row.Width - 150 * size, row.Height ), 15 * size, fitted is null ? Color.White.WithAlpha( 0.45f ) : Color.White, 600 );
-			y += 34 * size;
-		}
-
-		Write( painter, "Left click changes it, right click goes to the next", new Rect( box.Left + 20 * size, y + 6 * size, box.Width - 40 * size, 24 * size ), 13 * size, Color.White.WithAlpha( 0.55f ), 400 );
-	}
-
-	static void Write( Painter painter, string text, Rect rect, float size, Color color, int weight )
-	{
-		painter.TextStyle = new TextStyle( "Roboto", size, color ) { FontWeight = weight, Alignment = TextFlag.LeftCenter };
-		painter.Text( text, rect );
-	}
 }
 
 /// <summary>
@@ -3323,7 +3775,7 @@ public sealed class ToolgunHeldWeapon : Component
 			Model.Enabled = !weapon.IsHeld;
 
 		// A reload and a swing move the left hand themselves.
-		var free = weapon.IsReloading || weapon is ToolgunMeleeWeapon { IsSwinging: true };
+		var free = weapon.IsReloading || weapon is ToolgunMeleeWeapon { IsSwinging: true } or ToolgunThrowable;
 		var place = LeftHand && !free && weapon.WorldModel.IsValid() ? weapon.WorldModel.Children.FirstOrDefault( x => x.Name == "model" )?.Children.FirstOrDefault( x => x.Name == "ik_hand_L" ) : null;
 		var holder = place.IsValid() && CanReach( weapon.HolderRenderer, place.WorldPosition ) ? weapon.HolderRenderer : null;
 
@@ -3369,13 +3821,70 @@ public sealed class ToolgunHeldWeapon : Component
 }
 `
 
+// The sounds the weapon's component plays, and the looks it changes between.
+@(private = "file")
+weapon_heard_set :: proc(b: ^Bake, c: ^jsondoc.Object) {
+	setup := &b.session.setup
+	attack := weapon.is_firearm(setup.type) ? b.sounds[.Fire] : setup.type == .Throwable ? b.sounds[.Throw] : b.sounds[.Swing]
+	for pair in ([4][2]string{{"AttackSound", attack}, {"DryFireSound", b.sounds[.Dry]}, {"DrawSound", b.sounds[.Draw]}, {"RoundSound", b.sounds[.Round_In]}}) {
+		if pair[1] != "" {
+			jsondoc.set(c, pair[0], pair[1])
+		}
+	}
+	reload := make(jsondoc.Array)
+	add :: proc(list: ^jsondoc.Array, sound: string, time: f32) {
+		o := make(jsondoc.Object)
+		jsondoc.set(&o, "Sound", sound)
+		jsondoc.set(&o, "Time", jsondoc.Number(num(time)))
+		append(list, o)
+	}
+	if b.sounds[.Reload] != "" {
+		// One sound for all of it: its parts would be heard twice.
+		add(&reload, b.sounds[.Reload], 0)
+	} else {
+		moments := weapon_reload_moments(b.session)
+		parts := weapon.RELOAD_SOUNDS
+		slice.sort_by_with_data(parts[:], proc(x, y: type_of(weapon.RELOAD_SOUNDS[0]), data: rawptr) -> bool {
+			moments := (^[weapon.Sound_Action]f32)(data)
+			return moments[x.action] < moments[y.action]
+		}, &moments)
+		for part in parts {
+			if b.sounds[part.action] != "" {
+				add(&reload, b.sounds[part.action], moments[part.action])
+			}
+		}
+	}
+	if len(reload) > 0 {
+		jsondoc.set(c, "ReloadSounds", reload)
+	}
+	if len(b.skins) == 0 {
+		return
+	}
+	names := make(jsondoc.Array)
+	append(&names, string(weapon.SKIN_OWN))
+	first := ""
+	for skin in b.skins {
+		append(&names, skin.name)
+		if i := weapon.skin_index(setup.skins[:], skin.name); i >= 0 && setup.skins[i].first {
+			first = skin.name
+		}
+	}
+	jsondoc.set(c, "Skins", names)
+	jsondoc.set(c, "Skin", first)
+}
+
+// When in a reload each of its parts is heard, by the clip the player sees.
+weapon_reload_moments :: proc(session: ^Weapon_Session) -> [weapon.Sound_Action]f32 {
+	return weapon.sound_moments(session.arms != nil ? session.arms.events[:] : session.setup.events[:])
+}
+
 // How s&box names the way a weapon of the type is carried.
 @(private = "file")
 weapon_hold_name :: proc(setup: ^weapon.Weapon_Setup) -> string {
 	switch weapon.effective_hold_type(setup) {
 	case 1: return "pistol"
 	case 3: return "shotgun"
-	case 4: return "item"
+	case 4: return setup.type == .Throwable ? "throwable" : "item"
 	case 5: return "fists"
 	case 6: return setup.use_support_hand ? "melee_two_handed" : "melee"
 	case 7: return "shoulder"
@@ -3383,18 +3892,20 @@ weapon_hold_name :: proc(setup: ^weapon.Weapon_Setup) -> string {
 	return setup.type == .Smg ? "smg" : "rifle"
 }
 
-// The weapon itself: s&box's own weapon component with the stat sheet, the
+// The weapon itself: a component of ToolgunWeapon.cs with the stat sheet, the
 // baked view and world models, and a body to lie in the world with. A melee
-// weapon's swing is that component's attack, short, thick and free.
+// weapon's swing is a gun's attack, short, thick and free.
 @(private = "file")
-weapon_item_prefab :: proc(session: ^Weapon_Session, result: ^Weapon_Bake_Result, name: string, attached, sounds, lenses: []string, images: []Lens_Images) -> string {
+weapon_item_prefab :: proc(b: ^Bake, attached, sounds, lenses: []string, images: []Lens_Images) -> string {
+	session, result, name := b.session, b.result, b.name
 	prefab := result.weapon_prefab
 	setup := &session.setup
 	s := weapon.setup_stats(setup)
-	gun := weapon.is_firearm(setup.type)
+	gun, thrown := weapon.is_firearm(setup.type), setup.type == .Throwable
 	number :: proc(v: f32) -> jsondoc.Value {return jsondoc.Number(num(v))}
 	parts := gun ? weapon_attachments_json(session, attached, sounds, lenses, images) : nil
-	c := component(guid(prefab, "weapon"), len(parts) > 0 ? "ToolgunGun" : gun ? "ToolgunWeapon" : "ToolgunMeleeWeapon")
+	c := component(guid(prefab, "weapon"), len(parts) > 0 ? "ToolgunGun" : gun ? "ToolgunWeapon" : thrown ? "ToolgunThrowable" : "ToolgunMeleeWeapon")
+	weapon_heard_set(b, &c)
 	if len(parts) > 0 {
 		// The gun as its view model rests before the eye, and what it is
 		// aimed over with no sight on it.
@@ -3417,19 +3928,25 @@ weapon_item_prefab :: proc(session: ^Weapon_Session, result: ^Weapon_Bake_Result
 	jsondoc.set(&c, "PrimaryDelay", number(s[.Delay]))
 	jsondoc.set(&c, "PrimaryAutomatic", s[.Automatic] > 0)
 	jsondoc.set(&c, "DeployTime", number(s[.Deploy]))
-	b := make(jsondoc.Object)
-	jsondoc.set(&b, "Damage", number(s[.Damage]))
-	jsondoc.set(&b, "Pellets", number(gun ? s[.Pellets] : 1))
-	jsondoc.set(&b, "Range", number(s[.Range]))
-	jsondoc.set(&b, "Radius", number(s[.Radius]))
-	jsondoc.set(&b, "Force", number(s[.Force]))
-	jsondoc.set(&b, "SpreadBase", strings.concatenate({num(s[.Spread_Wide]), ",", num(s[.Spread_Tall])}))
-	jsondoc.set(&b, "SpreadGrowth", strings.concatenate({num(s[.Bloom]), ",", num(s[.Bloom])}))
-	jsondoc.set(&b, "SpreadRecovery", number(s[.Recovery]))
-	jsondoc.set(&c, "Ballistics", b)
-	jsondoc.set(&c, "AttackDamageTags", string(gun ? "bullet" : "melee"))
-	jsondoc.set(&c, "UsesAmmo", gun)
-	if setup.type == .Melee {
+	shot := make(jsondoc.Object)
+	jsondoc.set(&shot, "Damage", number(s[.Damage]))
+	jsondoc.set(&shot, "Pellets", number(gun ? s[.Pellets] : 1))
+	jsondoc.set(&shot, "Range", number(s[.Range]))
+	jsondoc.set(&shot, "Radius", number(s[.Radius]))
+	jsondoc.set(&shot, "Force", number(s[.Force]))
+	jsondoc.set(&shot, "SpreadBase", strings.concatenate({num(s[.Spread_Wide]), ",", num(s[.Spread_Tall])}))
+	jsondoc.set(&shot, "SpreadGrowth", strings.concatenate({num(s[.Bloom]), ",", num(s[.Bloom])}))
+	jsondoc.set(&shot, "SpreadRecovery", number(s[.Recovery]))
+	jsondoc.set(&c, "Ballistics", shot)
+	jsondoc.set(&c, "AttackDamageTags", string(gun ? "bullet" : thrown ? "" : "melee"))
+	jsondoc.set(&c, "UsesAmmo", gun || thrown)
+	if thrown {
+		// One in the hand at a time, the rest in reserve.
+		jsondoc.set(&c, "UsesClips", false)
+		jsondoc.set(&c, "StartingAmmo", number(max(s[.Reserve], 1)))
+		jsondoc.set(&c, "PrimaryAmmoType", result.ammo)
+		throwable_set(b, &c, result.thrown)
+	} else if setup.type == .Melee {
 		jsondoc.set(&c, "MissDelay", number(s[.Miss_Delay]))
 		jsondoc.set(&c, "HeavyDamage", number(s[.Heavy_Damage]))
 		jsondoc.set(&c, "HeavyDelay", number(s[.Heavy_Delay]))
@@ -3451,7 +3968,7 @@ weapon_item_prefab :: proc(session: ^Weapon_Session, result: ^Weapon_Bake_Result
 	jsondoc.set(&c, "ViewModelPrefab", prefab_reference(result.fp_prefab))
 	jsondoc.set(&c, "WorldModelPrefab", prefab_reference(result.prefab))
 	jsondoc.set(&c, "HoldType", weapon_hold_name(setup))
-	jsondoc.set(&c, "Handedness", string(setup.use_support_hand ? "Both" : "Right"))
+	jsondoc.set(&c, "Handedness", string(setup.use_support_hand || weapon.throw_in_fingers(setup) ? "Both" : "Right"))
 	collider := component(guid(prefab, "collider"), "Sandbox.ModelCollider")
 	jsondoc.set(&collider, "Model", result.model)
 	model_go, model_id := guid(prefab, "standalone"), guid(prefab, "standalone renderer")
@@ -3461,7 +3978,9 @@ weapon_item_prefab :: proc(session: ^Weapon_Session, result: ^Weapon_Bake_Result
 	components := make(jsondoc.Array)
 	append(&components, c, collider, component(guid(prefab, "body"), "Sandbox.Rigidbody"), held)
 	model := make(jsondoc.Array)
-	append(&model, renderer(model_id, result.model, {}), weapon_model_component(prefab, model_go, model_id, setup))
+	lying := weapon_model_component(b, prefab, model_go, model_id, {})
+	jsondoc.set(&lying, "ShellEjectGameObject", nil)
+	append(&model, renderer(model_id, result.model, {}), lying)
 	children := make(jsondoc.Array)
 	append(&children, game_object(model_go, "model", weapon.XFORM_IDENTITY, model, make(jsondoc.Array)))
 	// Frames the picture the engine draws itself, as the spawn menu's is.

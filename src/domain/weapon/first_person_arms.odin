@@ -44,13 +44,14 @@ First_Person_Arms :: struct {
 	reload:     string,
 }
 
-// Whether a weapon gets the arms: a gun or a melee weapon whose file has none.
+// Whether a weapon gets the arms: a gun, a melee weapon or one to throw whose
+// file has none.
 first_person_arms_wanted :: proc(a: ^Weapon_Analysis, setup: ^Weapon_Setup) -> bool {
 	return setup.export_first_person && first_person_arms_missing(a, setup)
 }
 
 first_person_arms_missing :: proc(a: ^Weapon_Analysis, setup: ^Weapon_Setup) -> bool {
-	return a.arm_count == 0 && !a.hands_only && (is_firearm(setup.type) || setup.type == .Melee) && len(a.weapon_triangles) > 0
+	return a.arm_count == 0 && !a.hands_only && (is_firearm(setup.type) || setup.type == .Melee || setup.type == .Throwable) && len(a.weapon_triangles) > 0
 }
 
 // The arms' skeleton and stock poses.
@@ -630,7 +631,7 @@ Clip_Maker :: struct {
 	home_off:  Vec3,
 	mag_off:   Vec3,
 	// A melee weapon's tip and the side its knuckles face, on the weapon.
-	edge:      Vec3,
+	tip, edge: Vec3,
 }
 
 // How each type of gun kicks: inches back, degrees up, and the clip's length.
@@ -1098,11 +1099,13 @@ first_person_arms_build :: proc(a: ^Weapon_Analysis, setup: ^Weapon_Setup, prima
 	arms = new(First_Person_Arms)
 	c := &arms.character
 	c^, _ = character_rig_from(&data.skeleton)
-	melee := setup.type == .Melee
+	// A throwable is held and moved in one hand as a melee weapon is.
+	thrown := setup.type == .Throwable
+	melee := setup.type == .Melee || thrown
 	key := melee ? "Melee" : arms_pose_key(setup.type, analysis_length(a))
 	reference := character_pose(&data.skeleton, slice.clone(data.poses[key]))
 	primary, support := primary, support
-	if other, two := support.?; melee && two && setup.use_support_hand {
+	if other, two := support.?; melee && !thrown && two && setup.use_support_hand {
 		melee_left_up(&reference, data.poses["Smg"])
 		primary, support = melee_spread(a, setup, primary, other)
 	}
@@ -1115,10 +1118,17 @@ first_person_arms_build :: proc(a: ^Weapon_Analysis, setup: ^Weapon_Setup, prima
 	arms.grip = grip_solve(a, primary, support, c, &reference, options)
 	grip := &arms.grip
 	stock := slice.clone(pose_world_of(&reference), context.temp_allocator)
-	edge: Vec3
+	tip, edge := UNIT_X, Vec3{}
 	if melee {
 		edge = melee_edge(a, c, &grip.right)
-		arms.gun = melee_held(a, &grip.right, edge, stock[c.right.hand].pos, grip.left != nil)
+		blade := !thrown || !throw_in_fingers(setup)
+		if blade {
+			arms.gun = melee_held(a, &grip.right, edge, stock[c.right.hand].pos, grip.left != nil)
+		} else {
+			// The throw swings what is up and ahead in the hand.
+			arms.gun = throw_held(grip.right_request.surface)
+			tip, edge = rotate(conj(arms.gun.rot), UNIT_Z), rotate(conj(arms.gun.rot), UNIT_X)
+		}
 	} else {
 		arms.gun = gun_framed(a, compose(stock[c.hold_bone], grip.weapon_in_hold), grip.right.wrist.pos, stock_gun(key))
 	}
@@ -1135,7 +1145,7 @@ first_person_arms_build :: proc(a: ^Weapon_Analysis, setup: ^Weapon_Setup, prima
 	}
 	// The idle pose: each arm moved and swung to its hand.
 	bvh := weapon_bvh(a)
-	m := Clip_Maker{a = a, type = setup.type, arms = arms, idle = reference, edge = edge}
+	m := Clip_Maker{a = a, type = setup.type, arms = arms, idle = reference, tip = tip, edge = edge}
 	idle := &m.idle
 	arm_place(idle, &c.right, compose(arms.gun, grip.right.wrist), &bvh, arms.gun)
 	arm_ik_apply_fingers(idle, &c.right, &grip.right)
@@ -1193,7 +1203,7 @@ first_person_arms_build :: proc(a: ^Weapon_Analysis, setup: ^Weapon_Setup, prima
 		m.pump_held = b_dist_sq(pump.bounds, held.surface.contact) < 0.25
 	}
 	arms.reload = melee ? "" : !m.has_mag ? "the left hand fetches ammunition from below" : mag != nil ? "the left hand changes the magazine" : "the left hand loads it from below"
-	clips := melee ? melee_clips(&m) : arms_clips(&m, setup)
+	clips := thrown ? throw_clips(&m) : melee ? melee_clips(&m) : arms_clips(&m, setup)
 	for &b, v in g.mesh.vertex_bone {
 		b = i32(skeleton.index[g.defs[b].name])
 		g.mesh.joints[v], g.mesh.weights[v] = {b, 0, 0, 0}, {1, 0, 0, 0}

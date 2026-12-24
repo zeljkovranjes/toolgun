@@ -74,7 +74,7 @@ weapon_stats_text :: proc(setup: ^weapon.Weapon_Setup) -> string {
 	values := weapon.setup_stats(setup)
 	parts := make([dynamic]string, context.temp_allocator)
 	for info, stat in weapon.STATS {
-		if weapon.stat_applies(setup.type, stat) {
+		if weapon.stat_applies(setup.type, setup.throw_kind, stat) {
 			append(&parts, fmt.tprintf("%s=%s%s", info.key, stat_text(stat, values[stat]), stat in setup.stats_set ? "*" : ""))
 		}
 	}
@@ -96,6 +96,20 @@ stat_text :: proc(stat: weapon.Weapon_Stat, value: f32) -> string {
 // What a sheet comes to: attacks a minute, damage a second, and how long a
 // target with 100 health stands.
 weapon_stats_summary :: proc(setup: ^weapon.Weapon_Setup) -> (rate, kill: string) {
+	if setup.type == .Throwable {
+		s := weapon.setup_stats(setup)
+		rate = fmt.tprintf("%d to throw, %.0f in/s each", max(int(s[.Reserve]), 1), s[.Speed])
+		switch setup.throw_kind {
+		case .Explode:
+			when_text := s[.Fuse] > 0 ? fmt.tprintf("%s s after it is readied", short_number(s[.Fuse])) : "where it lands"
+			kill = fmt.tprintf("Goes off %s: %.0f damage in the middle, none %.0f in away.", when_text, s[.Damage], s[.Blast])
+		case .Burn:
+			kill = fmt.tprintf("Burns %.0f in around for %s s, %.0f damage in all.", s[.Blast], short_number(s[.Burn_Time]), s[.Damage] * s[.Burn_Time])
+		case .Stick:
+			kill = fmt.tprintf("%.0f damage to what it hits.", s[.Damage])
+		}
+		return
+	}
 	s := weapon.stats_summary(setup.type, weapon.setup_stats(setup))
 	gun := weapon.is_firearm(setup.type)
 	rate = fmt.tprintf("%.0f %s a minute, %.0f damage a second", s.per_minute, gun ? "shots" : "attacks", s.per_second)
@@ -176,10 +190,14 @@ weapon_summary :: proc(session: ^usecases.Weapon_Session, allocator := context.a
 	if m, ok := a.muzzle.?; ok {
 		fmt.sbprintfln(&b, "muzzle   %s on %s (%s)", v3(m.model.pos), m.bone, m.reason)
 	}
-	if e, ok := a.eject.?; ok {
-		fmt.sbprintfln(&b, "eject    %s on %s (%s)", v3(e.model.pos), e.bone, e.reason)
+	if e, ok := session.setup.eject.?; ok && weapon.is_firearm(session.setup.type) {
+		reason := "set by hand"
+		if found, has := a.eject.?; has && !e.manual {
+			reason = found.reason
+		}
+		fmt.sbprintfln(&b, "eject    %s on %s (%s)", v3(e.canonical), e.bone, reason)
 	}
-	if p, ok := a.primary.?; ok {
+	if p, ok := weapon.primary_grip(a, &session.setup).?; ok {
 		fmt.sbprintfln(&b, "grip     %v at %s (%s)", p.style, v3(p.surface.contact), p.reason)
 	}
 	if p, ok := a.support.?; ok {
@@ -211,6 +229,17 @@ weapon_summary :: proc(session: ^usecases.Weapon_Session, allocator := context.a
 	}
 	if text := weapon_arms_text(session); text != "" {
 		fmt.sbprintfln(&b, "arms     %s", text)
+	}
+	if setup.type == .Throwable {
+		fmt.sbprintfln(&b, "thrown   %s", strings.to_lower(weapon.THROW_KINDS[setup.throw_kind][1], context.temp_allocator))
+	}
+	for choice, action in setup.sounds {
+		if choice.use != .Auto && weapon.sound_applies(setup.type, action) {
+			fmt.sbprintfln(&b, "sound    %s: %s", strings.to_lower(weapon.SOUND_ACTIONS[action].label, context.temp_allocator), choice.use == .Off ? "none" : strings.join(choice.files[:], ", ", context.temp_allocator))
+		}
+	}
+	for skin, i in setup.skins {
+		fmt.sbprintfln(&b, "skin     %s: %s", skin.name, weapon_skin_text(skin, session.skins[i].error))
 	}
 	last := ""
 	for clip in session.character_clips {
@@ -310,10 +339,10 @@ weapon_json :: proc(session: ^usecases.Weapon_Session, bake: ^usecases.Weapon_Ba
 	if m, ok := a.muzzle.?; ok {
 		jsondoc.set(&o, "muzzle", vec(m.model.pos))
 	}
-	if e, ok := a.eject.?; ok {
-		jsondoc.set(&o, "eject", vec(e.model.pos))
+	if e, ok := session.setup.eject.?; ok && weapon.is_firearm(session.setup.type) {
+		jsondoc.set(&o, "eject", vec(e.canonical))
 	}
-	if p, ok := a.primary.?; ok {
+	if p, ok := weapon.primary_grip(a, &session.setup).?; ok {
 		jsondoc.set(&o, "primary", grip(p))
 	}
 	if p, ok := a.support.?; ok {
@@ -488,7 +517,7 @@ weapon_json :: proc(session: ^usecases.Weapon_Session, bake: ^usecases.Weapon_Ba
 		by_hand := make(jsondoc.Array)
 		values := weapon.setup_stats(setup)
 		for info, stat in weapon.STATS {
-			if weapon.stat_applies(setup.type, stat) {
+			if weapon.stat_applies(setup.type, setup.throw_kind, stat) {
 				jsondoc.set(&stats, info.key, jsondoc.Number(fmt.tprintf("%v", values[stat])))
 				if stat in setup.stats_set {
 					append(&by_hand, info.key)
@@ -569,6 +598,13 @@ Weapon_Command :: struct {
 	// Its attachments; an empty list set takes a setup's away.
 	attachments:     []weapon.Attachment,
 	attachments_set: bool,
+	// What is heard and seen, where the casings come out, what a throwable
+	// does, and the looks.
+	sounds:     [weapon.Sound_Action]weapon.Sound_Choice,
+	effects:    [weapon.Effect_Kind]weapon.Effect,
+	eject:      Maybe(weapon.Vec3),
+	throw:      Maybe(weapon.Throw_Kind),
+	skins:      []weapon.Skin,
 	// "" follows the type, as an automatic thumbnail's framing does.
 	category:   string,
 	thumbnail:  weapon.Thumbnail,
@@ -631,6 +667,23 @@ weapon_command :: proc(c: Weapon_Command) -> string {
 		}
 		append(&args, "--stats", strings.join(parts[:], ",", context.temp_allocator))
 	}
+	if text := weapon_sounds_flag(c.sounds); text != "" {
+		append(&args, "--sounds", text)
+	}
+	for effect, kind in c.effects {
+		if effect.use != .Standard {
+			append(&args, fmt.tprintf("--%s", weapon.EFFECT_KEYS[kind][0]), effect.use == .Off ? "off" : effect.prefab)
+		}
+	}
+	if at, ok := c.eject.?; ok {
+		append(&args, "--eject", three(at))
+	}
+	if kind, ok := c.throw.?; ok {
+		append(&args, "--throw", weapon.THROW_KINDS[kind][0])
+	}
+	if len(c.skins) > 0 {
+		append(&args, "--skins", weapon_skins_flag(c.skins))
+	}
 	if len(c.attachments) > 0 {
 		attach, settings := weapon_attach_flags(c.attachments)
 		append(&args, "--attach", attach)
@@ -668,6 +721,69 @@ weapon_command :: proc(c: Weapon_Command) -> string {
 		append(&args, "--dry-run")
 	}
 	return toolgun_command(..args[:])
+}
+
+@(private = "file")
+flag_quoted :: proc(path: string) -> string {
+	return strings.contains_any(path, ",;") ? fmt.tprintf("\"%s\"", path) : path
+}
+
+// The sounds chosen by hand as --sounds takes them; "" for none.
+weapon_sounds_flag :: proc(sounds: [weapon.Sound_Action]weapon.Sound_Choice) -> string {
+	parts := make([dynamic]string, context.temp_allocator)
+	for choice, action in sounds {
+		switch {
+		case choice.use == .Off:
+			append(&parts, fmt.tprintf("%s=off", weapon.SOUND_ACTIONS[action].key))
+		case choice.use == .Files && len(choice.files) > 0:
+			files := make([dynamic]string, context.temp_allocator)
+			for file in choice.files {
+				append(&files, flag_quoted(file))
+			}
+			append(&parts, fmt.tprintf("%s=%s", weapon.SOUND_ACTIONS[action].key, strings.join(files[:], ",", context.temp_allocator)))
+		}
+	}
+	return strings.join(parts[:], ";", context.temp_allocator)
+}
+
+// A weapon's looks as --skins takes them.
+weapon_skins_flag :: proc(skins: []weapon.Skin) -> string {
+	parts := make([dynamic]string, context.temp_allocator)
+	for skin in skins {
+		put := make([dynamic]string, context.temp_allocator)
+		if skin.source != "" {
+			append(&put, flag_quoted(skin.source))
+		}
+		if skin.tint != weapon.SKIN_WHITE || skin.source == "" {
+			append(&put, fmt.tprintf("tint=%s %s %s", short_number(skin.tint.x), short_number(skin.tint.y), short_number(skin.tint.z)))
+		}
+		if skin.material != "" {
+			append(&put, fmt.tprintf("material=%s", skin.material))
+		}
+		if skin.first {
+			append(&put, "first")
+		}
+		append(&parts, fmt.tprintf("%s=%s", skin.name, strings.join(put[:], ",", context.temp_allocator)))
+	}
+	return strings.join(parts[:], ";", context.temp_allocator)
+}
+
+// What a skin changes, or why it changes nothing.
+weapon_skin_text :: proc(skin: weapon.Skin, error: string) -> string {
+	if error != "" {
+		return fmt.tprintf("left out, %s", error)
+	}
+	parts := make([dynamic]string, context.temp_allocator)
+	if skin.source != "" {
+		append(&parts, weapon.file_name_of(skin.source))
+	}
+	if skin.tint != weapon.SKIN_WHITE {
+		append(&parts, fmt.tprintf("tinted %s %s %s", short_number(skin.tint.x), short_number(skin.tint.y), short_number(skin.tint.z)))
+	}
+	if skin.material != "" {
+		append(&parts, fmt.tprintf("on %s", skin.material))
+	}
+	return strings.join(parts[:], ", ", context.temp_allocator)
 }
 
 // A list of attachments as --attach and --attach-set take it, only what
