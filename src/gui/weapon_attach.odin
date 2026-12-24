@@ -771,7 +771,8 @@ attach_sound_row :: proc(part: weapon.Attachment, index: int) {
 		}
 		if part.sound != "" {
 			if button("weapon-attach-sound-play", "Play", enabled = read != nil && read.error == "") {
-				weapon_audio_play_samples(read.samples, false)
+				volume, _ := weapon.attach_loudness(part.effect)
+				weapon_audio_play_samples(read.samples, false, volume)
 			}
 			if link("weapon-attach-sound-clear", "Use the gun's own", size = SIZE_SMALL) {
 				attach_edit()[index].sound = ""

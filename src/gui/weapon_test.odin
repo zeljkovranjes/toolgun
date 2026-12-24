@@ -241,8 +241,9 @@ test_react :: proc(session: ^usecases.Weapon_Session, stats: weapon.Weapon_Stats
 		// The swings in turn, from the first after a rest.
 		wt.swing = wt.run.time - wt.swung > 1.5 ? 0 : (wt.swing + 1) % weapon.MELEE_SWINGS
 		wt.swung = wt.run.time
-		if sound := gun ? weapon_attach_sound(weapon.attach_shot_sound(session.setup.attachments[:], wt.parts)) : nil; sound != nil && sound.error == "" {
-			weapon_audio_play_samples(sound.samples, wt.muted)
+		path, volume := weapon.attach_shot_sound(session.setup.attachments[:], wt.parts)
+		if sound := gun ? weapon_attach_sound(path) : nil; sound != nil && sound.error == "" {
+			weapon_audio_play_samples(sound.samples, wt.muted, volume)
 		} else {
 			weapon_audio_play(gun ? .Fire : .Swing, wt.muted)
 		}

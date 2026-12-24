@@ -267,7 +267,7 @@ a_bake_carries_the_stats :: proc(t: ^testing.T) {
 		components, _ := jsondoc.get(root.(jsondoc.Object), "Components")
 		component := components.(jsondoc.Array)[0].(jsondoc.Object)
 		type, _ := jsondoc.get(component, "__type")
-		testing.expect_value(t, type.(string), c.gun ? "Sandbox.BaseCombatWeapon" : "ToolgunMeleeWeapon")
+		testing.expect_value(t, type.(string), c.gun ? "ToolgunWeapon" : "ToolgunMeleeWeapon")
 		ballistics, _ := jsondoc.get(component, "Ballistics")
 		damage, _ := jsondoc.get(ballistics.(jsondoc.Object), "Damage")
 		testing.expect_value(t, string(damage.(jsondoc.Number)), "33")

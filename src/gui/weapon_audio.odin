@@ -153,21 +153,21 @@ weapon_audio_play :: proc(action: weapon.Sound_Action, muted: bool) {
 			pick -= 1
 			continue
 		}
-		audio_voice(clip.samples)
+		audio_voice(clip.samples, 1)
 		return
 	}
 }
 
 // Plays a sound of its own, such as an attachment's shot.
-weapon_audio_play_samples :: proc(samples: []f32, muted: bool) {
+weapon_audio_play_samples :: proc(samples: []f32, muted: bool, volume: f32 = 1) {
 	if !muted && len(samples) > 0 && audio_open() {
-		audio_voice(samples)
+		audio_voice(samples, volume)
 	}
 }
 
 // In a free voice, else the one that started first.
 @(private = "file")
-audio_voice :: proc(samples: []f32) {
+audio_voice :: proc(samples: []f32, volume: f32) {
 	at := wa.next
 	for k in 0 ..< VOICES {
 		if i := (wa.next + k) % VOICES; sdl.GetAudioStreamQueued(wa.voices[i]) <= 0 {
@@ -178,6 +178,8 @@ audio_voice :: proc(samples: []f32) {
 	wa.next = (at + 1) % VOICES
 	voice := wa.voices[at]
 	_ = sdl.ClearAudioStream(voice)
+	// Room for shots over one another.
+	_ = sdl.SetAudioStreamGain(voice, 0.6 * volume)
 	_ = sdl.PutAudioStreamData(voice, raw_data(samples), i32(len(samples) * size_of(f32)))
 	_ = sdl.FlushAudioStream(voice)
 }
@@ -205,8 +207,6 @@ audio_open :: proc() -> bool {
 			wa.failed = true
 			return false
 		}
-		// Room for shots over one another.
-		_ = sdl.SetAudioStreamGain(voice, 0.6)
 	}
 	wa.failed = false
 	return true

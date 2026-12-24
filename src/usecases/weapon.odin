@@ -1607,7 +1607,7 @@ weapon_bake :: proc(s: Services, session: ^Weapon_Session, request: Weapon_Bake_
 			append(&keep_bones, weapon.engine_bone(p.bone))
 		}
 	}
-	put_text(&b, model_path, vmdl.write_weapon_model({mesh_file = mesh_file, animations = anims, attachments = attachments[:], keep_bones = keep_bones[:], anim_graph = graph_path}))
+	put_text(&b, model_path, weapon_collision_add(&b, &rig, vmdl.write_weapon_model({mesh_file = mesh_file, animations = anims, attachments = attachments[:], keep_bones = keep_bones[:], anim_graph = graph_path})))
 	result.model = model_path
 	result.graph = graph_path
 	// The first-person viewmodel: the file's own arms, weapon and camera, or
@@ -2211,13 +2211,43 @@ using Sandbox;
 using Sandbox.Rendering;
 
 /// <summary>
+/// s&box's own weapon, thrown from before its holder's eyes when it is
+/// dropped. Written by toolgun for the weapons it bakes.
+/// </summary>
+public class ToolgunWeapon : BaseCombatWeapon
+{
+	// A held weapon is kept at its holder's feet: it would start half in the
+	// floor, against their legs.
+	protected override bool OnDrop()
+	{
+		if ( Holder is not { } holder )
+			return base.OnDrop();
+
+		var aim = AimRay;
+		var start = Scene.Trace.Ray( aim, 48f ).Radius( 6f ).IgnoreGameObjectHierarchy( holder.GameObject ).IgnoreGameObjectHierarchy( GameObject ).Run();
+		WorldPosition = start.EndPosition;
+		WorldRotation = Rotation.LookAt( aim.Forward );
+		if ( !start.Hit )
+			return base.OnDrop();
+
+		// A long weapon would stick in what is in the way: it falls along it.
+		WorldRotation = Rotation.FromYaw( WorldRotation.Yaw() + 90f );
+		var dropped = base.OnDrop();
+		if ( GetComponent<Rigidbody>() is { } body )
+			body.Velocity = Vector3.Zero;
+
+		return dropped;
+	}
+}
+
+/// <summary>
 /// A melee weapon: swings in turn, a heavy attack on a click of the right
 /// mouse button and a block while it is held down, and a look at the weapon
 /// on the reload key. Each surface's own marks where a swing lands, blood on
 /// flesh, with the surface's sound of a hard knock rather than of a bullet.
 /// Written by toolgun for the melee weapons it bakes.
 /// </summary>
-public sealed class ToolgunMeleeWeapon : BaseCombatWeapon, Component.IDamageable.IEvents
+public sealed class ToolgunMeleeWeapon : ToolgunWeapon, Component.IDamageable.IEvents
 {
 	/// <summary>
 	/// Seconds until the next attack after one that hit nothing.
@@ -2565,7 +2595,7 @@ public sealed class ToolgunAttachment
 /// The flashlight key turns its lights off and on, in a game that has one.
 /// Written by toolgun for the guns it bakes with attachments.
 /// </summary>
-public sealed class ToolgunGun : BaseCombatWeapon, PlayerController.IEvents
+public sealed class ToolgunGun : ToolgunWeapon, PlayerController.IEvents
 {
 	[Property] public List<ToolgunAttachment> Attachments { get; set; } = new();
 
@@ -3364,7 +3394,7 @@ weapon_item_prefab :: proc(session: ^Weapon_Session, result: ^Weapon_Bake_Result
 	gun := weapon.is_firearm(setup.type)
 	number :: proc(v: f32) -> jsondoc.Value {return jsondoc.Number(num(v))}
 	parts := gun ? weapon_attachments_json(session, attached, sounds, lenses, images) : nil
-	c := component(guid(prefab, "weapon"), len(parts) > 0 ? "ToolgunGun" : gun ? "Sandbox.BaseCombatWeapon" : "ToolgunMeleeWeapon")
+	c := component(guid(prefab, "weapon"), len(parts) > 0 ? "ToolgunGun" : gun ? "ToolgunWeapon" : "ToolgunMeleeWeapon")
 	if len(parts) > 0 {
 		// The gun as its view model rests before the eye, and what it is
 		// aimed over with no sight on it.
