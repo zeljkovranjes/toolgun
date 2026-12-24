@@ -628,7 +628,7 @@ left_out :: proc(m: Model, allocator := context.temp_allocator) -> []string {
 		}
 	}
 	if others > 0 {
-		append(&out, strings.concatenate({int_text(others), " morphs that change materials, UVs or bones or drive others: only those that move the mesh are kept."}, allocator))
+		append(&out, strings.concatenate({int_text(others), " morphs that change materials, UVs or bones, or only drive others."}, allocator))
 	}
 	return out[:]
 }

@@ -8,10 +8,10 @@ import "../presenters"
 import "../usecases"
 
 // toolgun convert FILE --to NEW.(fbx|glb|gltf|bvh) [--model MODEL.pmx]
-// [--clips NAME,...] [--overwrite] [--dry-run] [--json]: an FBX, BVH, glTF,
+// [--clips NAME,...] [--animation-only] [--overwrite] [--dry-run] [--json]: an FBX, BVH, glTF,
 // GLB or MikuMikuDance file as another of them.
 convert_command :: proc(s: usecases.Services, args: []string) -> int {
-	parsed, error, ok := parse_arguments(args, {"to", "model", "clips"}, 1, {"overwrite", "dry-run", "json"})
+	parsed, error, ok := parse_arguments(args, {"to", "model", "clips"}, 1, {"animation-only", "overwrite", "dry-run", "json"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -35,6 +35,7 @@ convert_command :: proc(s: usecases.Services, args: []string) -> int {
 		}
 		request.clips = names[:]
 	}
+	_, request.animation_only = parsed.flags["animation-only"]
 	_, request.overwrite = parsed.flags["overwrite"]
 	_, request.dry_run = parsed.flags["dry-run"]
 	session, open_error := usecases.convert_open(s, parsed.positional[0], parsed.flags["model"])

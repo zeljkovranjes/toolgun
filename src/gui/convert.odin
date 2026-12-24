@@ -20,7 +20,8 @@ import clay "../vendor/clay"
 Converter_Job :: struct {
 	model:   string,
 	session: usecases.Conversion,
-	left:    [domain.Convert_Format][]string,
+	// Whole, and with the animation only.
+	left:    [2][domain.Convert_Format][]string,
 	request: usecases.Conversion_Request,
 	written: usecases.Conversion_Written,
 }
@@ -35,6 +36,7 @@ Converter_State :: struct {
 	opened:     ^Job,
 	open_error: string,
 	format:     domain.Convert_Format,
+	animation_only: bool,
 	output:     Field,
 	// The output is the one made up for the file, not the user's.
 	suggested:  string,
@@ -148,8 +150,10 @@ converter_job_run :: proc(job: ^Job, s: usecases.Services) {
 	case .Converter_Open:
 		c.session, job.error = usecases.convert_open(s, job.path, c.model)
 		if job.error == "" {
-			for &left, format in c.left {
-				left = usecases.convert_left_out(&c.session, format)
+			for &lists, only in c.left {
+				for &left, format in lists {
+					left = usecases.convert_left_out(&c.session, format, only == 1)
+				}
 			}
 		}
 	case .Converter_Write:
@@ -213,6 +217,8 @@ converter_blocked :: proc() -> string {
 		return "Open a file first."
 	case s.format == .BVH && len(session.source.skeleton.bones) == 0:
 		return "The file has no skeleton, and a BVH holds nothing else."
+	case s.animation_only && len(session.source.skeleton.bones) == 0:
+		return "The file has no skeleton, so there is no animation to keep without its mesh."
 	}
 	out := strings.trim_space(field_text(&s.output))
 	if out == "" {
@@ -224,7 +230,7 @@ converter_blocked :: proc() -> string {
 	if out == s.path {
 		return "The new file is the one being converted. Choose another name."
 	}
-	if len(s.clips) > 0 && converter_clip_count() == 0 && len(session.source.meshes) == 0 {
+	if len(s.clips) > 0 && converter_clip_count() == 0 && (s.animation_only || len(session.source.meshes) == 0) {
 		return "Choose a clip."
 	}
 	return ""
@@ -265,6 +271,7 @@ converter_write_start :: proc(overwrite := false) {
 		to        = job_text(job, strings.trim_space(field_text(&s.output))),
 		clips     = converter_clip_names(job_allocator(job)),
 		no_clips  = len(s.clips) > 0 && converter_clip_count() == 0,
+		animation_only = s.animation_only,
 		overwrite = overwrite,
 	}
 	s.writing = job_go_reading(job, s.opened)
@@ -274,7 +281,7 @@ converter_write_start :: proc(overwrite := false) {
 @(private = "file")
 converter_command :: proc() -> string {
 	s := &app.converter
-	return presenters.convert_command(s.path, strings.trim_space(field_text(&s.output)), s.model, converter_clip_names())
+	return presenters.convert_command(s.path, strings.trim_space(field_text(&s.output)), s.model, converter_clip_names(), s.animation_only)
 }
 
 // ---- the window -------------------------------------------------------------------------------
@@ -462,6 +469,12 @@ converter_side :: proc() {
 			s.format = domain.Convert_Format(format)
 			converter_suggest()
 		}
+		if row() {
+			label("Animation only", s.format == .BVH ? t.text_muted : t.text, SIZE_SMALL, wrap = .None)
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+			toggle("converter-animation-only", &s.animation_only, enabled = s.format != .BVH)
+		}
+		muted(s.format == .BVH ? "A BVH never has a mesh." : "Keeps the skeleton and the clips, without the mesh.", SIZE_SMALL)
 		label("New file", t.text_muted, SIZE_SMALL, wrap = .None)
 		if row() {
 			_ = field("converter-output", &s.output, "file.fbx", path = true)
@@ -475,7 +488,7 @@ converter_side :: proc() {
 			muted("The buffer and the textures are files beside it. A GLB holds them all.", SIZE_SMALL)
 		}
 		section_label("Left out")
-		left := s.opened.converter.left[s.format]
+		left := s.opened.converter.left[s.animation_only ? 1 : 0][s.format]
 		if len(left) == 0 {
 			muted("Nothing: the new file holds all of it.", SIZE_SMALL)
 		}
@@ -540,10 +553,11 @@ converter_result_banner :: proc() {
 
 // ---- pictures (--screenshot --window convert) ---------------------------------------------------
 
-//   --convert-file PATH, --convert-model PATH, --convert-to PATH, --convert-write on
+//   --convert-file PATH, --convert-model PATH, --convert-to PATH, --convert-write on,
+//   --convert-animation-only on
 @(private = "file")
 converter_shot: struct {
-	file, model, to, write: string,
+	file, model, to, write, animation_only: string,
 	phase: int,
 }
 
@@ -555,6 +569,8 @@ converter_shot_flag :: proc(flag, value: string) {
 		converter_shot.model = value
 	case "--convert-to":
 		converter_shot.to = value
+	case "--convert-animation-only":
+		converter_shot.animation_only = value
 	case "--convert-write":
 		converter_shot.write = value
 	}
@@ -590,6 +606,7 @@ converter_shot_drive :: proc() {
 		if converter_shot.to != "" {
 			converter_dialog_answer(.Converter_Output, converter_shot.to)
 		}
+		s.animation_only = converter_shot.animation_only == "on"
 		if converter_shot.write == "on" {
 			converter_write_start()
 		}

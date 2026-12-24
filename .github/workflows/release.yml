@@ -180,7 +180,7 @@ jobs:
           flags=()
           if [ "$RUNNER_OS" = Windows ]; then flags+=(-linker:msvc); fi
           odin test tests -out:build/convert-tests -vet -strict-style "${flags[@]}" \
-            -define:ODIN_TEST_NAMES=tests.a_converted_scene_stands_and_moves_as_it_did,tests.a_bvh_puts_the_joints_where_they_were,tests.files_convert_to_every_format_and_back,tests.what_a_format_cannot_hold_is_said
+            -define:ODIN_TEST_NAMES=tests.a_converted_scene_stands_and_moves_as_it_did,tests.a_bvh_puts_the_joints_where_they_were,tests.files_convert_to_every_format_and_back,tests.what_a_format_cannot_hold_is_said,tests.an_animation_converts_without_its_mesh
 
       # Exercise HTTPS and repair on each OS without making every release
       # depend on Hugging Face availability or downloading 20 GB per runner.

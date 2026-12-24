@@ -12,6 +12,7 @@ import "../src/adapters"
 import "../src/domain"
 import "../src/formats/bvh"
 import "../src/formats/model"
+import "../src/presenters"
 import "../src/usecases"
 
 // The file converter: what a file has is there in the next one.
@@ -259,4 +260,59 @@ what_a_format_cannot_hold_is_said :: proc(t: ^testing.T) {
 	}
 	_, error = usecases.convert_open(s, fmt.aprintf("%s/scene.mmd", folder))
 	testing.expect(t, strings.contains(error, ".pmx"), error)
+}
+
+// Only the skeleton and the clips, where they were, and never an empty file.
+@(test)
+an_animation_converts_without_its_mesh :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	s := adapters.os_services()
+	skeleton, meshes, clips := limb()
+	session := usecases.Conversion {
+		source    = {path = fmt.aprintf("%s/limb.fbx", folder), skeleton = skeleton, meshes = meshes, clips = make([]usecases.Clip_Info, 2)},
+		clips     = clips,
+		materials = make([]model.Source_Material, 1),
+	}
+	session.materials[0] = model.SOURCE_MATERIAL_DEFAULT
+	session.materials[0].name = "skin"
+	session.materials[0].color_texture = "nowhere.png"
+	for name in ([]string{"only.fbx", "only.glb", "only.gltf"}) {
+		to := fmt.aprintf("%s/%s", folder, name)
+		written, error := usecases.convert_write(s, &session, {to = to, animation_only = true})
+		if !testing.expectf(t, error == "", "%s: %s", name, error) {
+			continue
+		}
+		left := strings.join(written.left, "\n")
+		testing.expectf(t, strings.contains(left, "mesh") && strings.contains(left, "morphs") && strings.contains(left, "textures") && !strings.contains(left, "nowhere"), "%s says it leaves out: %s", name, left)
+		testing.expect(t, written.meshes == 0 && written.materials == 0 && written.morphs == 0 && written.clips == 2)
+		testing.expectf(t, len(written.files) == (name == "only.gltf" ? 2 : 1), "%v", written.files)
+		back, back_error := usecases.convert_open(s, to)
+		if !testing.expectf(t, back_error == "" && len(back.clips) == 2, "%s does not read back: %s", name, back_error) {
+			continue
+		}
+		testing.expectf(t, len(back.source.meshes) == 0 && len(back.materials) == 0, "%s has a mesh or a material", name)
+		for clip in back.clips {
+			testing.expect_value(t, len(clip.morphs), 0)
+			if clip.name != "wave" {
+				continue
+			}
+			for f in 0 ..< clip.frames {
+				was, is := joints_at(skeleton, clips[0], f), joints_at(back.source.skeleton, clip, f)
+				for joint, p in was {
+					testing.expectf(t, joint in is && linalg.distance(p, is[joint]) < 0.02, "%s frame %d: %s is at %v, not %v", name, f, joint, is[joint], p)
+				}
+			}
+		}
+	}
+	testing.expect(t, strings.has_suffix(presenters.convert_command("a.fbx", "b.glb", "", nil, true), " --animation-only"))
+	testing.expect(t, !strings.contains(presenters.convert_command("a.fbx", "b.glb", "", nil, false), "animation"))
+	// Whole again without it: the session is as it was.
+	whole, _ := usecases.convert_write(s, &session, {to = fmt.aprintf("%s/whole.glb", folder)})
+	testing.expect(t, whole.meshes == 1 && whole.morphs == 1)
+	session.source.skeleton.bones, session.clips = nil, nil
+	to := fmt.aprintf("%s/empty.glb", folder)
+	_, error := usecases.convert_write(s, &session, {to = to, animation_only = true})
+	testing.expect(t, strings.contains(error, "has no skeleton") && !os.exists(to), error)
 }

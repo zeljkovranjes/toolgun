@@ -187,7 +187,7 @@ shot_parse :: proc(args: []string) {
 			sway_shot_flag(args[i], value)
 		case "--lod-model", "--lod-level", "--lod-distance", "--lod-hulls", "--lod-angle", "--lod-yaw", "--lod-collision", "--lod-levels", "--lod-to", "--lod-write", "--lod-select-shape":
 			lod_shot_flag(args[i], value)
-		case "--convert-file", "--convert-model", "--convert-to", "--convert-write":
+		case "--convert-file", "--convert-model", "--convert-to", "--convert-write", "--convert-animation-only":
 			converter_shot_flag(args[i], value)
 		case "--breakable-model", "--breakable-preset", "--breakable-set", "--breakable-show", "--breakable-explode", "--breakable-smash", "--breakable-yaw", "--breakable-pitch", "--breakable-select", "--breakable-fold", "--breakable-to", "--breakable-write":
 			breakable_shot_flag(args[i], value)

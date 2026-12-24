@@ -162,8 +162,8 @@ convert_materials :: proc(source: Retarget_Source, read: []model.Source_Material
 	return out
 }
 
-// What of the file format cannot hold, a line each.
-convert_left_out :: proc(session: ^Conversion, format: domain.Convert_Format, allocator := context.allocator) -> []string {
+// What of the file format cannot hold, or animation_only leaves, a line each.
+convert_left_out :: proc(session: ^Conversion, format: domain.Convert_Format, animation_only := false, allocator := context.allocator) -> []string {
 	context.allocator = allocator
 	out := make([dynamic]string)
 	source := &session.source
@@ -189,7 +189,11 @@ convert_left_out :: proc(session: ^Conversion, format: domain.Convert_Format, al
 		}
 		append(&out, strings.clone("The bones' own axes: in a BVH every joint is straight at rest."))
 	}
-	if format == .FBX {
+	if format != .BVH && animation_only {
+		if len(source.meshes) > 0 {
+			append(&out, fmt.aprintf("The mesh (%d triangles), its skin weights%s and %d material%s with their textures: only the skeleton and the clips are kept.", triangles, morphs > 0 ? ", morphs and their motion" : "", len(session.materials), len(session.materials) == 1 ? "" : "s"))
+		}
+	} else if format == .FBX {
 		for m in session.materials {
 			if m.unlit {
 				append(&out, strings.clone("That materials are unlit: an FBX cannot say so."))
@@ -210,6 +214,8 @@ Conversion_Request :: struct {
 	clips:     []string,
 	// None of them: the model alone.
 	no_clips:  bool,
+	// The skeleton and the clips, without the meshes and what is on them.
+	animation_only: bool,
 	overwrite: bool,
 	dry_run:   bool,
 }
@@ -240,6 +246,9 @@ convert_write :: proc(s: Services, session: ^Conversion, request: Conversion_Req
 	if format == .BVH && len(source.skeleton.bones) == 0 {
 		return {}, fmt.aprintf("%s has no skeleton, and a BVH holds nothing else.", filepath.base(source.path))
 	}
+	if request.animation_only && len(source.skeleton.bones) == 0 {
+		return {}, fmt.aprintf("%s has no skeleton, so there is no animation to keep without its mesh.", filepath.base(source.path))
+	}
 	clips := make([dynamic]model.Clip, context.temp_allocator)
 	for wanted in request.clips {
 		found := false
@@ -259,7 +268,7 @@ convert_write :: proc(s: Services, session: ^Conversion, request: Conversion_Req
 	}
 	notes := make([dynamic]string)
 	left := make([dynamic]string)
-	append(&left, ..convert_left_out(session, format))
+	append(&left, ..convert_left_out(session, format, request.animation_only))
 	for note in source.notes {
 		// Said with what is left out.
 		if note != MMD_PHYSICS_NOTE {
@@ -267,13 +276,25 @@ convert_write :: proc(s: Services, session: ^Conversion, request: Conversion_Req
 		}
 	}
 
-	converted, scene_error := domain.convert_scene(source.skeleton, source.meshes, clips[:], filepath.stem(source.path), context.temp_allocator)
+	meshes := source.meshes
+	if request.animation_only {
+		meshes = nil
+		for &clip in clips {
+			clip.morphs = nil
+		}
+		if len(clips) == 0 && format != .BVH {
+			append(&notes, strings.clone("No motion was taken: the new file holds only the skeleton."))
+		}
+	}
+	converted, scene_error := domain.convert_scene(source.skeleton, meshes, clips[:], filepath.stem(source.path), context.temp_allocator)
 	if scene_error != "" {
 		return {}, strings.clone(scene_error)
 	}
 	converted.character.source_path = session.textures_from
-	converted.character.materials = session.materials
-	converted.character.embedded_textures = session.embedded
+	if !request.animation_only {
+		converted.character.materials = session.materials
+		converted.character.embedded_textures = session.embedded
+	}
 	if converted.renamed > 0 {
 		append(&notes, fmt.aprintf("%d bone%s or clip%s had no name or one used twice, and got a number.", converted.renamed, converted.renamed == 1 ? "" : "s", converted.renamed == 1 ? "" : "s"))
 	}
@@ -283,7 +304,7 @@ convert_write :: proc(s: Services, session: ^Conversion, request: Conversion_Req
 		result.frames += clip.frames
 	}
 	if format != .BVH {
-		result.meshes, result.materials = len(converted.character.meshes), len(session.materials)
+		result.meshes, result.materials = len(converted.character.meshes), len(converted.character.materials)
 		for m in converted.character.meshes {
 			result.triangles += len(m.triangles) / 3
 			result.morphs += len(m.morphs)

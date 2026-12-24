@@ -169,7 +169,7 @@ Usage:
                           [--hull-vertices N] [--resolution VOXELS] [--surface NAME]
                           [--no-backup] [--dry-run] [--json] [--timing] [--engine DIR]
   toolgun convert FILE --to NEW.fbx|.glb|.gltf|.bvh [--model MODEL.pmx] [--clips NAME,...]
-                          [--overwrite] [--dry-run] [--json]
+                          [--animation-only] [--overwrite] [--dry-run] [--json]
   toolgun breakable MODEL [--to NEW.vmdl] [--reset]
                           [--preset window|crate|vase|brick-wall|metal-barrel|explosive-barrel]
                           [--style auto|glass|wood|stone|metal|parts] [--parts auto|on|off]
@@ -493,7 +493,8 @@ convert writes an FBX, BVH, glTF, GLB or MikuMikuDance file (.pmx, .pmd, .vmd) a
 glTF, GLB or BVH: skeleton, clips, meshes, skin weights, morphs, materials and textures,
 as far as the new format holds them, and lists what it leaves out. A .vmd motion has no
 skeleton: its .pmx or .pmd is the one beside it, or --model. A BVH holds one motion, so
-several clips are a file each; --clips takes only those named.
+several clips are a file each; --clips takes only those named. --animation-only leaves out
+the meshes and all that is on them, and keeps the skeleton and the clips.
 
 breakable cuts a model (a VMDL, FBX, glTF/GLB, OBJ or DMX) into closed pieces that
 s&box's Prop component drops when its health runs out: no code is needed. --style
