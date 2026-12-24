@@ -5,12 +5,13 @@ import "../jsondoc"
 // The tools toolgun offers besides its screens. Users turn on the ones they
 // use; a tool that is on shows where it is useful, such as the sidebar.
 Tool :: enum {
-	Retargeter,
 	Rigger,
-	Arm_Retargeter,
-	Weapon_Importer,
+	Face_Shapes,
 	Ragdoll,
 	Sway,
+	Retargeter,
+	Arm_Retargeter,
+	Weapon_Importer,
 	Lod,
 	Material,
 	Unity_Importer,
@@ -18,15 +19,34 @@ Tool :: enum {
 	Godot_Importer,
 	Asset_Check,
 	Shader_Quality,
-	Face_Shapes,
 	Publish,
 }
 
+// What a tool works on, in the order the tools are listed.
+Tool_Category :: enum {
+	Characters,
+	Animation,
+	Weapons,
+	Models,
+	Importers,
+	Project,
+}
+
+TOOL_CATEGORIES := [Tool_Category]string {
+	.Characters = "Characters",
+	.Animation = "Animation",
+	.Weapons = "Weapons",
+	.Models = "Models and materials",
+	.Importers = "Importers",
+	.Project = "Check and publish",
+}
+
 Tool_Info :: struct {
-	name:    string,
-	summary: string,
+	name:     string,
+	summary:  string,
 	// Its key in the GUI settings' "tools" object.
-	key:     string,
+	key:      string,
+	category: Tool_Category,
 }
 
 TOOLS := [Tool]Tool_Info {
@@ -34,76 +54,91 @@ TOOLS := [Tool]Tool_Info {
 		name = "Retargeter",
 		summary = "Moves animations from FBX, glTF, BVH or VMDL rigs onto an s&box armature, humans and animals alike.",
 		key = "retargeter",
+		category = .Animation,
 	},
 	.Rigger = {
 		name = "Rigger",
 		summary = "Rig an FBX, OBJ, glTF, GLB or Source MDL for s&box, or replace an existing rig.",
 		key = "rigger",
+		category = .Characters,
 	},
 	.Arm_Retargeter = {
 		name = "Arm Retargeter",
 		summary = "Retargets first-person hand and arm animations onto your FPS arms, weapons and their graphs included.",
 		key = "arm_retargeter",
+		category = .Animation,
 	},
 	.Weapon_Importer = {
 		name = "Weapon Importer",
 		summary = "Turns a weapon model (FBX, GLB or glTF) into an s&box weapon: model, action graph, first-person viewmodel and prefabs held by the Citizen or the Human.",
 		key = "weapon_importer",
+		category = .Weapons,
 	},
 	.Ragdoll = {
 		name = "Ragdoll and hitboxes",
 		summary = "Fits physics bodies, joints with limits and hitboxes to any rigged character, so it can ragdoll and take damage.",
 		key = "ragdoll",
+		category = .Characters,
 	},
 	.Sway = {
 		name = "Sway",
 		summary = "Makes tails, hair, skirts and other loose parts move on their own: finds their bones and gives them physics bodies and soft joints.",
 		key = "sway",
+		category = .Characters,
 	},
 	.Lod = {
 		name = "LODs and collision",
 		summary = "Makes levels of detail and convex collision for any model, from a quick prop to a million-triangle scan.",
 		key = "lod",
+		category = .Models,
 	},
 	.Material = {
 		name = "Material converter",
 		summary = "Turns glTF, FBX, OBJ, Unity and Unreal materials and loose texture sets into s&box materials, terrain and decals.",
 		key = "material",
+		category = .Models,
 	},
 	.Unity_Importer = {
 		name = "Unity importer",
 		summary = "Brings Unity packages, projects and built games into s&box: models, prefabs, scenes, materials and humanoid animations.",
 		key = "unity_importer",
+		category = .Importers,
 	},
 	.Unreal_Importer = {
 		name = "Unreal importer",
 		summary = "Brings Unreal projects and cooked games into s&box: meshes with LODs and collision, materials, animations, physics assets and levels with terrain.",
 		key = "unreal_importer",
+		category = .Importers,
 	},
 	.Godot_Importer = {
 		name = "Godot importer",
 		summary = "Brings Godot 3 and 4 projects and exported games into s&box: scenes, prefabs, models with clips, materials, lights and collision.",
 		key = "godot_importer",
+		category = .Importers,
 	},
 	.Asset_Check = {
 		name = "Asset check",
 		summary = "Finds missing, broken, stale, oversized, duplicate and unused assets in a project, and fixes them with an undo.",
 		key = "asset_check",
+		category = .Project,
 	},
 	.Shader_Quality = {
 		name = "Shader quality",
 		summary = "Finds what makes a shader expensive and gives it quality tiers that follow the video settings, measured in s&box.",
 		key = "shader_quality",
+		category = .Project,
 	},
 	.Face_Shapes = {
 		name = "Face shapes",
 		summary = "Copies a head's expressions, visemes and blend shapes onto another head, so s&box lipsync and morphs drive it.",
 		key = "face_shapes",
+		category = .Characters,
 	},
 	.Publish = {
 		name = "Publish",
 		summary = "Puts a model on sbox.game for everyone to use, without the editor open: log in with Steam, pick a team, press Publish.",
 		key = "publish",
+		category = .Project,
 	},
 }
 
