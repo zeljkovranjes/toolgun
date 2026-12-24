@@ -23,6 +23,7 @@ Test_Action :: enum {
 	Draw,
 	Attack,
 	Reload,
+	Inspect,
 }
 
 @(private = "file")
@@ -38,6 +39,12 @@ wt: struct {
 	reload_length: f32,
 	reload_heard:  bit_set[weapon.Sound_Action],
 	held:          bool,
+	// The right button: a click is a heavy attack, longer a block.
+	raised:        bool,
+	raised_from:   f32,
+	// Which of a melee weapon's swings plays.
+	swing:         int,
+	swung:         f32,
 	aim:           [3]f32,
 	muted:         bool,
 	last_tick:     u64,
@@ -98,7 +105,7 @@ test_restart :: proc(session: ^usecases.Weapon_Session) {
 	}
 	wt.run = weapon.range_start(weapon.setup_stats(&session.setup), wt.distance)
 	wt.run_for = app.weapon.shown
-	wt.action, wt.action_from, wt.held = .Draw, 0, false
+	wt.action, wt.action_from, wt.held, wt.raised, wt.swing = .Draw, 0, false, false, -1
 	wt.last_tick = sdl.GetTicks()
 }
 
@@ -118,7 +125,8 @@ weapon_test_step :: proc(c: Camera3, canvas: clay.ElementId, over: bool) {
 	delta := min(f32(now - wt.last_tick) / 1000, 0.1)
 	wt.last_tick = now
 	stats := weapon.setup_stats(&session.setup)
-	pressed, reload := false, false
+	pressed, reload, heavy, blocking := false, false, false, false
+	melee := session.setup.type == .Melee
 	if wt.scripted {
 		if wt.run.time >= wt.script_until {
 			return
@@ -137,17 +145,35 @@ weapon_test_step :: proc(c: Camera3, canvas: clay.ElementId, over: bool) {
 		}
 		wt.held &&= ui.down
 		reload = !ui.text_input && key_pressed(sdl.K_R)
+		if melee {
+			// As in the game: let go within a click's time it is a heavy
+			// attack, held for longer a block, and at once when it has only
+			// the one of them.
+			CLICK :: f32(0.2)
+			block, strong := stats[.Block] > 0, stats[.Heavy_Damage] > 0
+			if ui.right_down && !wt.raised && over {
+				wt.raised, wt.raised_from = true, wt.run.time
+				heavy = strong && !block
+			} else if !ui.right_down && wt.raised {
+				wt.raised = false
+				heavy = strong && block && wt.run.time - wt.raised_from <= CLICK
+			}
+			blocking = wt.raised && block && (!strong || wt.run.time - wt.raised_from > CLICK)
+			if reload && !blocking && wt.run.time >= wt.run.next {
+				wt.action, wt.action_from = .Inspect, wt.run.time
+			}
+		}
 	}
 	wt.run.distance = wt.distance
 	// Steps finer than any stat's rate, whatever the frames are.
 	for delta > 0 {
 		step := min(delta, 1.0 / 240)
 		delta -= step
-		events := weapon.range_step(&wt.run, session.setup.type, stats, step, wt.aim, wt.held, pressed, reload)
+		events := weapon.range_step(&wt.run, session.setup.type, stats, step, wt.aim, wt.held, pressed, reload, heavy, blocking)
 		if !wt.scripted {
 			pressed = false
 		}
-		reload = false
+		reload, heavy = false, false
 		test_react(session, stats, events)
 	}
 	windows[.Weapon].again = true
@@ -165,6 +191,9 @@ test_react :: proc(session: ^usecases.Weapon_Session, stats: weapon.Weapon_Stats
 	}
 	if .Attack in events {
 		wt.action, wt.action_from = .Attack, wt.run.time
+		// The swings in turn, from the first after a rest.
+		wt.swing = wt.run.time - wt.swung > 1.5 ? 0 : (wt.swing + 1) % weapon.MELEE_SWINGS
+		wt.swung = wt.run.time
 		weapon_audio_play(gun ? .Fire : .Swing, wt.muted)
 	}
 	if .Dry in events {
@@ -207,6 +236,11 @@ weapon_test_clip :: proc(session: ^usecases.Weapon_Session, asset: ^weapon.Weapo
 	}
 	since := wt.run.time - wt.action_from
 	length: f32
+	if wt.run.blocking {
+		if name, _ = find(animations, asset, .Block); name != "" {
+			return name, idle_time, false
+		}
+	}
 	switch wt.action {
 	case .None:
 	case .Draw:
@@ -214,9 +248,18 @@ weapon_test_clip :: proc(session: ^usecases.Weapon_Session, asset: ^weapon.Weapo
 	case .Attack:
 		if weapon.is_firearm(session.setup.type) {
 			name, length = find(animations, asset, .Fire)
+		} else if b, has := animations[wt.run.heavy ? .Attack2 : .Fire]; has && session.arms != nil {
+			// The added arms' clips: each swing, then each one's hit.
+			at := wt.run.heavy ? int(wt.run.met) : wt.swing + (wt.run.met ? weapon.MELEE_SWINGS : 0)
+			name = at == 0 ? b.clip : b.variants[at - 1]
+			if clip := weapon.find_clip(asset, name); clip != nil {
+				length = f32(weapon.frame_count(clip^)) / clip.fps
+			}
 		} else {
 			name, length = find(animations, asset, .Fire, .Melee)
 		}
+	case .Inspect:
+		name, length = find(animations, asset, .Inspect)
 	case .Reload:
 		if name, length = find(animations, asset, .Reload, .Tactical_Reload, .Empty_Reload); name != "" {
 			return name, since / wt.reload_length * length, true

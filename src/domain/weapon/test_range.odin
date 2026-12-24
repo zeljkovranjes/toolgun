@@ -51,6 +51,9 @@ Range_Test :: struct {
 	// The last take-down's time from first hit to down.
 	kill_seconds: f32,
 	attacks, landed, bullets: int,
+	// The last attack was a heavy one, and whether it met the board.
+	heavy, met:   bool,
+	blocking:     bool,
 	damage, last_damage: f32,
 	last_hit:     f32,
 	holes:        [48]Range_Hole,
@@ -91,8 +94,9 @@ random :: proc(r: ^Range_Test) -> f32 {
 }
 
 // One moment of the test. aim is where the eye looks (a direction);
-// held and pressed are the trigger, reload the reload key.
-range_step :: proc(r: ^Range_Test, t: Weapon_Type, s: Weapon_Stats, dt: f32, aim: Vec3, held, pressed, reload: bool) -> (events: bit_set[Range_Event]) {
+// held and pressed are the trigger, reload the reload key; heavy and
+// blocking are a melee weapon's right mouse button, clicked and held.
+range_step :: proc(r: ^Range_Test, t: Weapon_Type, s: Weapon_Stats, dt: f32, aim: Vec3, held, pressed, reload: bool, heavy := false, blocking := false) -> (events: bit_set[Range_Event]) {
 	r.time += dt
 	gun := is_firearm(t)
 	if r.down && r.time - r.down_at > 1 {
@@ -136,6 +140,9 @@ range_step :: proc(r: ^Range_Test, t: Weapon_Type, s: Weapon_Stats, dt: f32, aim
 		events += {.Reload_Start}
 	}
 	wants := s[.Automatic] > 0 ? held : pressed
+	r.blocking = t == .Melee && blocking && s[.Block] > 0 && r.time >= r.next
+	strong := t == .Melee && heavy && s[.Heavy_Damage] > 0
+	wants = (wants || strong) && !r.blocking
 	// Loading one at a time stops for a shot, as the stock shotgun's does.
 	if gun && wants && r.reloading && s[.One_By_One] > 0 && r.clip > 0 {
 		r.reloading = false
@@ -162,6 +169,8 @@ range_step :: proc(r: ^Range_Test, t: Weapon_Type, s: Weapon_Stats, dt: f32, aim
 	r.attacks += 1
 	events += {.Attack}
 	r.last_damage = 0
+	r.heavy, r.met = strong, false
+	damage := strong ? s[.Heavy_Damage] : s[.Damage]
 	count := gun ? int(s[.Pellets]) : 1
 	for _ in 0 ..< count {
 		r.bullets += 1
@@ -174,9 +183,13 @@ range_step :: proc(r: ^Range_Test, t: Weapon_Type, s: Weapon_Stats, dt: f32, aim
 			continue
 		}
 		r.landed += 1
-		r.last_damage += s[.Damage]
+		r.met = true
+		r.last_damage += damage
 		r.holes[r.hole_count % len(r.holes)] = {at, r.time}
 		r.hole_count += 1
+	}
+	if t == .Melee && (strong || !r.met) {
+		r.next = r.time + (strong ? s[.Heavy_Delay] : s[.Miss_Delay])
 	}
 	if r.last_damage > 0 && !r.down {
 		if !r.hit_yet {

@@ -51,6 +51,7 @@ Ui :: struct {
 
 	pointer:     [2]f32,
 	down:        bool,
+	right_down:  bool,
 	pressed:     bool,
 	// Whether the last press was the second of a double-click.
 	double:      bool,

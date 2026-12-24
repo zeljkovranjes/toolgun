@@ -431,7 +431,7 @@ weapon_canvas :: proc() {
 			}
 			switch {
 			case testing:
-				hint = weapon.is_firearm(session.setup.type) ? "Point to aim · hold to fire · R reloads" : "Point to aim · hold to swing"
+				hint = weapon.is_firearm(session.setup.type) ? "Point to aim · hold to fire · R reloads" : "Point to aim · hold to swing · right click for a heavy attack, held to block · R to look at it"
 			case wv.first == 0:
 				hint = wv.eye_mode == 0 ? "Drag turns the eye · Shift+drag moves it · wheel moves forward" : "Drag moves the eye · wheel moves forward"
 			case Weapon_Page(s.page) == .Grip:

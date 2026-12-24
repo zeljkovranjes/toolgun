@@ -65,7 +65,7 @@ Shot :: struct {
 	// Ticks until which a wait step holds; after it, busy jobs are not waited for.
 	waited_until: u64,
 	// Input given before the screenshot, one step a frame once jobs settle:
-	// "click X,Y", "move X,Y", "down", "up", "wheel DY", "type TEXT",
+	// "click X,Y", "move X,Y", "down", "up" ("down right" for that button), "wheel DY", "type TEXT",
 	// "key NAME", "drop PATH" or "wait MS", separated by ";". After a wait,
 	// busy jobs no longer hold steps back.
 	steps:  [dynamic]string,
@@ -367,7 +367,7 @@ shot_step :: proc(step: string) {
 		event.motion.y, _ = strconv.parse_f32(y)
 	case "down", "up":
 		event.type = verb == "down" ? .MOUSE_BUTTON_DOWN : .MOUSE_BUTTON_UP
-		event.button.button = 1
+		event.button.button = rest == "right" ? 3 : 1
 	case "wheel":
 		event.type = .MOUSE_WHEEL
 		event.wheel.y, _ = strconv.parse_f32(rest)

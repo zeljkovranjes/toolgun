@@ -8,7 +8,7 @@ import "core:strings"
 
 import "../../jsondoc"
 
-// First-person arms for a gun that comes without any: s&box's own Human
+// First-person arms for a weapon that comes without any: s&box's own Human
 // arms hold it as Facepunch's viewmodels do, both hands fitted to the gun by
 // the same solve as the third-person hold, with idle, fire and reload clips
 // made for the actions the file has none for. The viewmodel holds the arms'
@@ -42,13 +42,13 @@ First_Person_Arms :: struct {
 	reload:     string,
 }
 
-// Whether a gun gets the arms: a firearm whose file has none.
+// Whether a weapon gets the arms: a gun or a melee weapon whose file has none.
 first_person_arms_wanted :: proc(a: ^Weapon_Analysis, setup: ^Weapon_Setup) -> bool {
 	return setup.export_first_person && first_person_arms_missing(a, setup)
 }
 
 first_person_arms_missing :: proc(a: ^Weapon_Analysis, setup: ^Weapon_Setup) -> bool {
-	return a.arm_count == 0 && !a.hands_only && is_firearm(setup.type) && len(a.weapon_triangles) > 0
+	return a.arm_count == 0 && !a.hands_only && (is_firearm(setup.type) || setup.type == .Melee) && len(a.weapon_triangles) > 0
 }
 
 // The arms' skeleton and stock poses.
@@ -272,7 +272,7 @@ wrap_angle :: proc "contextless" (x: f32) -> f32 {
 }
 
 // The turn of a hand about its forearm, against rest, in radians.
-@(private = "file")
+@(private)
 forearm_twist :: proc(pose: ^Character_Pose, arm: ^Hand_Rig) -> f32 {
 	angle :: proc(q: Quat) -> f32 {
 		_, twist := swing_twist(q, UNIT_X)
@@ -308,7 +308,7 @@ arm_shift :: proc(pose: ^Character_Pose, arm: ^Hand_Rig, by: Vec3) {
 }
 
 // The hand on its target, the shoulder following where the arm is too short.
-@(private = "file")
+@(private)
 arm_reach :: proc(pose: ^Character_Pose, arm: ^Hand_Rig, target: XForm) {
 	world := pose_world_of(pose)
 	upper, lower, hand := world[arm.upper_arm].pos, world[arm.lower_arm].pos, world[arm.hand].pos
@@ -322,7 +322,7 @@ arm_reach :: proc(pose: ^Character_Pose, arm: ^Hand_Rig, target: XForm) {
 // An arm brought from the stock pose to its hand's target: moved with the
 // hand and its elbow swung round the arm until the wrist bends and twists
 // least, the forearm clears the gun and the shoulder stays off the screen.
-@(private = "file")
+@(private)
 arm_place :: proc(pose: ^Character_Pose, arm: ^Hand_Rig, target: XForm, bvh: ^Mesh_Bvh, gun: XForm) {
 	stock_twist := forearm_twist(pose, arm)
 	delta := target.pos - pose_world_of(pose)[arm.hand].pos
@@ -602,10 +602,10 @@ Hand_Key :: struct {
 }
 
 // The left wrist while it is below the screen, seen from the eye.
-@(private = "file")
+@(private)
 LOW :: Vec3{8, 3, -17}
 
-@(private = "file")
+@(private)
 Clip_Maker :: struct {
 	a:         ^Weapon_Analysis,
 	type:      Weapon_Type,
@@ -627,6 +627,8 @@ Clip_Maker :: struct {
 	// Which way the hand backs off each hold, on the weapon.
 	home_off:  Vec3,
 	mag_off:   Vec3,
+	// A melee weapon's tip and the side its knuckles face, on the weapon.
+	edge:      Vec3,
 }
 
 // How each type of gun kicks: inches back, degrees up, and the clip's length.
@@ -648,27 +650,27 @@ kick_of :: proc(t: Weapon_Type) -> Kick {
 	return {0.55, 1.8, 0.3}
 }
 
-@(private = "file")
+@(private)
 ease :: proc "contextless" (x, from, to: f32) -> f32 {
 	return smoothstep(clamp((x - from) / (to - from), 0, 1))
 }
 
 // 0 to 1 at peak and back, without a corner; 0 again at the clip's end.
-@(private = "file")
+@(private)
 pulse :: proc "contextless" (t, peak, seconds: f32) -> f32 {
 	x := t / peak
 	return x * math.exp(1 - x) * (1 - ease(t / seconds, 0.7, 1))
 }
 
 // Rises from a to b and falls from c to d, eased.
-@(private = "file")
+@(private)
 plateau :: proc "contextless" (u, a, b, c, d: f32) -> f32 {
 	return ease(u, a, b) * (1 - ease(u, c, d))
 }
 
 // The gun's own motion in a clip, about the firing wrist: position (inches)
 // and angles (pitch down, yaw left, roll, in degrees), seen from the eye.
-@(private = "file")
+@(private)
 gun_motion :: proc(m: ^Clip_Maker, role: Animation_Role, t, seconds: f32) -> (pos, angles: Vec3) {
 	// How a reload holds the gun: raised, its magazine turned to the left hand.
 	RAISED :: Vec3{-0.4, 0.3, 0.5}
@@ -831,15 +833,17 @@ wrist_eased :: proc(pose: ^Character_Pose, arm: ^Hand_Rig, target: XForm, most: 
 
 // One clip of the viewmodel: the gun's parts from the file's clip (own) or
 // made, the gun's motion, and both arms solved to it on every frame.
-@(private = "file")
-clip_make :: proc(m: ^Clip_Maker, name: string, role: Animation_Role, own: ^Clip) -> Clip {
+@(private)
+clip_make :: proc(m: ^Clip_Maker, name: string, role: Animation_Role, own: ^Clip, move: ^Melee_Move = nil) -> Clip {
 	g := m.gun_rig
 	arms := m.arms
 	c := &arms.character
 	n := len(m.skeleton.bones)
 	fps, seconds := f32(30), default_seconds(role)
 	mag, pump, slide, trigger := gun_part(g, .Magazine), gun_part(g, .Pump), gun_part(g, .Slide), gun_part(g, .Trigger)
-	if own != nil {
+	if move != nil {
+		fps, seconds = move.fps, move.seconds
+	} else if own != nil {
 		fps = own.fps > 0 ? own.fps : 30
 		seconds = f32(max(frame_count(own^) - 1, 1)) / fps
 	} else if role == .Idle {
@@ -879,7 +883,7 @@ clip_make :: proc(m: ^Clip_Maker, name: string, role: Animation_Role, own: ^Clip
 			world[i] = g.parent[i] < 0 ? locals[i] : compose(world[g.parent[i]], locals[i])
 		}
 		pull: f32
-		if own == nil && role == .Fire {
+		if own == nil && move == nil && role == .Fire {
 			pull = pulse(t, 0.03, seconds)
 			if slide != nil && m.type == .Pistol {
 				slid(g, world, locals, slide, plateau(t, 0.005, 0.035, 0.05, 0.12) * min(b_size(slide.bounds).x * 0.28, 2))
@@ -889,9 +893,15 @@ clip_make :: proc(m: ^Clip_Maker, name: string, role: Animation_Role, own: ^Clip
 			}
 			slid(g, world, locals, trigger, 0.1 * pull)
 		}
-		pos, angles := gun_motion(m, role, t, seconds)
-		turn := eye_rotation(angles)
-		gun := compose({pivot + pos - rotate(turn, pivot), turn}, arms.gun)
+		gun: XForm
+		shoulder: Maybe(XForm)
+		if move != nil {
+			gun, shoulder = melee_at(m, move, t)
+		} else {
+			pos, angles := gun_motion(m, role, t, seconds)
+			turn := eye_rotation(angles)
+			gun = compose({pivot + pos - rotate(turn, pivot), turn}, arms.gun)
+		}
 		left, left_hand, free := hand_along(m, keys, u, gun, moved(g, world, mag), moved(g, world, pump))
 		copy(pose.locals, m.idle.locals)
 		pose.dirty = true
@@ -910,6 +920,9 @@ clip_make :: proc(m: ^Clip_Maker, name: string, role: Animation_Role, own: ^Clip
 		// The arms, from the idle pose every frame so none drifts.
 		copy(pose.locals, m.idle.locals)
 		pose.dirty = true
+		if by, has := shoulder.?; has {
+			pose_set_world(&pose, c.right.clavicle, compose(by, pose_world_of(&pose)[c.right.clavicle]))
+		}
 		right_hand := arms.grip.right
 		right_hand.flex[.Index][1] += 0.1 * pull
 		arm_reach(&pose, &c.right, compose(gun, right_hand.wrist))
@@ -1083,17 +1096,30 @@ first_person_arms_build :: proc(a: ^Weapon_Analysis, setup: ^Weapon_Setup, prima
 	arms = new(First_Person_Arms)
 	c := &arms.character
 	c^, _ = character_rig_from(&data.skeleton)
-	key := arms_pose_key(setup.type, analysis_length(a))
+	melee := setup.type == .Melee
+	key := melee ? "Melee" : arms_pose_key(setup.type, analysis_length(a))
 	reference := character_pose(&data.skeleton, slice.clone(data.poses[key]))
+	primary, support := primary, support
+	if other, two := support.?; melee && two && setup.use_support_hand {
+		melee_left_up(&reference, data.poses["Smg"])
+		primary, support = melee_spread(a, setup, primary, other)
+	}
 	options := GRIP_OPTIONS_DEFAULT
 	options.wrist_preference = 0
 	options.use_support_hand = setup.use_support_hand
 	options.index_on_trigger = setup.index_on_trigger
 	options.backend = backend
+	options.keep_support = melee
 	arms.grip = grip_solve(a, primary, support, c, &reference, options)
 	grip := &arms.grip
 	stock := slice.clone(pose_world_of(&reference), context.temp_allocator)
-	arms.gun = gun_framed(a, compose(stock[c.hold_bone], grip.weapon_in_hold), grip.right.wrist.pos, stock_gun(key))
+	edge: Vec3
+	if melee {
+		edge = melee_edge(a, c, &grip.right)
+		arms.gun = melee_held(a, &grip.right, edge, stock[c.right.hand].pos, grip.left != nil)
+	} else {
+		arms.gun = gun_framed(a, compose(stock[c.hold_bone], grip.weapon_in_hold), grip.right.wrist.pos, stock_gun(key))
+	}
 	skin := hand_skin_load()
 	grip.right = hand_relieved(&grip.right_request, grip.right, skin[.Right])
 	grip.right_quality = grasp_evaluate(&grip.right_request, &grip.right)
@@ -1107,7 +1133,7 @@ first_person_arms_build :: proc(a: ^Weapon_Analysis, setup: ^Weapon_Setup, prima
 	}
 	// The idle pose: each arm moved and swung to its hand.
 	bvh := weapon_bvh(a)
-	m := Clip_Maker{a = a, type = setup.type, arms = arms, idle = reference}
+	m := Clip_Maker{a = a, type = setup.type, arms = arms, idle = reference, edge = edge}
 	idle := &m.idle
 	arm_place(idle, &c.right, compose(arms.gun, grip.right.wrist), &bvh, arms.gun)
 	arm_ik_apply_fingers(idle, &c.right, &grip.right)
@@ -1163,8 +1189,8 @@ first_person_arms_build :: proc(a: ^Weapon_Analysis, setup: ^Weapon_Setup, prima
 		held, _ := support.?
 		m.pump_held = b_dist_sq(pump.bounds, held.surface.contact) < 0.25
 	}
-	arms.reload = !m.has_mag ? "the left hand fetches ammunition from below" : mag != nil ? "the left hand changes the magazine" : "the left hand loads it from below"
-	clips := arms_clips(&m, setup)
+	arms.reload = melee ? "" : !m.has_mag ? "the left hand fetches ammunition from below" : mag != nil ? "the left hand changes the magazine" : "the left hand loads it from below"
+	clips := melee ? melee_clips(&m) : arms_clips(&m, setup)
 	for &b, v in g.mesh.vertex_bone {
 		b = i32(skeleton.index[g.defs[b].name])
 		g.mesh.joints[v], g.mesh.weights[v] = {b, 0, 0, 0}, {1, 0, 0, 0}

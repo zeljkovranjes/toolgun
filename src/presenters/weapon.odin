@@ -103,7 +103,7 @@ weapon_stats_summary :: proc(setup: ^weapon.Weapon_Setup) -> (rate, kill: string
 	return
 }
 
-// The first-person arms added to a gun without any; "" when none are.
+// The first-person arms added to a weapon without any; "" when none are.
 weapon_arms_text :: proc(session: ^usecases.Weapon_Session) -> string {
 	if session.arms_error != "" {
 		return fmt.tprintf("none added: %s", session.arms_error)
@@ -120,7 +120,7 @@ weapon_arms_text :: proc(session: ^usecases.Weapon_Session) -> string {
 	if len(arms.made) > 0 {
 		text = fmt.tprintf("%s; made %s", text, strings.join(arms.made[:], ", ", context.temp_allocator))
 	}
-	return fmt.tprintf("%s; reload: %s", text, arms.reload)
+	return arms.reload != "" ? fmt.tprintf("%s; reload: %s", text, arms.reload) : text
 }
 
 // The clips of a third-person file that play nothing, by reason.

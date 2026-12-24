@@ -1625,7 +1625,12 @@ weapon_bake :: proc(s: Services, session: ^Weapon_Session, request: Weapon_Bake_
 		result.fp_prefab = strings.concatenate({folder, "/", fp_name, ".prefab"})
 		fp_loop := fp_graph == "" && len(fp_sequences) > 0 ? fp_sequences[0] : ""
 		eye, fov, eye_source := weapon_eye(session)
-		put_text(&b, result.fp_prefab, viewmodel_prefab(result.fp_prefab, fp_name, fp_model, fp_loop, eye, session.arms != nil ? weapon.FIRST_PERSON_ARMS_MODEL : "", setup))
+		// The added arms have a hit for every swing, after them all.
+		swings := 0
+		if fire, has := fp_animations[.Fire]; setup.type == .Melee && has {
+			swings = session.arms != nil ? weapon.MELEE_SWINGS : 1 + len(fire.variants)
+		}
+		put_text(&b, result.fp_prefab, viewmodel_prefab(result.fp_prefab, fp_name, fp_model, fp_loop, eye, session.arms != nil ? weapon.FIRST_PERSON_ARMS_MODEL : "", setup, swings, .Attack2 in fp_animations))
 		append(&result.notes, fmt.aprintf("First-person viewmodel: %s, seen from %s, framed for a %.0f degree field of view. Parent %s under the camera.", fp_name, eye_source, fov, filepath.base(result.fp_prefab)))
 	}
 	tick(&result, "viewmodel", &start)
@@ -2029,7 +2034,7 @@ weapon_hold_local :: proc(session: ^Weapon_Session) -> weapon.XForm {
 // origin looking down +X; parent it under the first-person camera. hands is
 // an arms model that follows the viewmodel's bones, "" for none.
 @(private = "file")
-viewmodel_prefab :: proc(prefab, name, model_path, sequence: string, eye: weapon.XForm, hands: string, setup: ^weapon.Weapon_Setup) -> string {
+viewmodel_prefab :: proc(prefab, name, model_path, sequence: string, eye: weapon.XForm, hands: string, setup: ^weapon.Weapon_Setup, swings: int, heavy: bool) -> string {
 	components := make(jsondoc.Array)
 	view_go, view_component := guid(prefab, "viewmodel"), guid(prefab, "viewmodel renderer")
 	append(&components, renderer(view_component, model_path, {graph = sequence == "", overlay = true, sequence = sequence}))
@@ -2052,7 +2057,14 @@ viewmodel_prefab :: proc(prefab, name, model_path, sequence: string, eye: weapon
 	// Plays the graph's attack and reload, and the muzzle flash, when a
 	// weapon that has this as its view model does.
 	root_components := make(jsondoc.Array)
-	append(&root_components, weapon_model_component(prefab, view_go, view_component, setup))
+	model := weapon_model_component(prefab, view_go, view_component, setup)
+	if swings > 0 {
+		jsondoc.set(&model, "__type", string("ToolgunMeleeModel"))
+		jsondoc.set(&model, "Swings", jsondoc.Number(fmt.tprintf("%d", swings)))
+		jsondoc.set(&model, "HasHits", hands != "")
+		jsondoc.set(&model, "HasHeavy", heavy)
+	}
+	append(&root_components, model)
 	return prefab_document(game_object(guid(prefab, "root"), name, weapon.XFORM_IDENTITY, root_components, children))
 }
 
@@ -2156,18 +2168,130 @@ WEAPON_CODE :: `using System.Linq;
 using Sandbox;
 
 /// <summary>
-/// A melee weapon: each surface's own marks where a swing lands, blood on
+/// A melee weapon: swings in turn, a heavy attack on a click of the right
+/// mouse button and a block while it is held down, and a look at the weapon
+/// on the reload key. Each surface's own marks where a swing lands, blood on
 /// flesh, with the surface's sound of a hard knock rather than of a bullet.
 /// Written by toolgun for the melee weapons it bakes.
 /// </summary>
-public sealed class ToolgunMeleeWeapon : BaseCombatWeapon
+public sealed class ToolgunMeleeWeapon : BaseCombatWeapon, Component.IDamageable.IEvents
 {
+	/// <summary>
+	/// Seconds until the next attack after one that hit nothing.
+	/// </summary>
+	[Property] public float MissDelay { get; set; } = 0.4f;
+
+	/// <summary>
+	/// What a heavy attack does. 0 for no heavy attack.
+	/// </summary>
+	[Property] public float HeavyDamage { get; set; } = 30f;
+
+	/// <summary>
+	/// Seconds until the next attack after a heavy one.
+	/// </summary>
+	[Property] public float HeavyDelay { get; set; } = 1f;
+
+	/// <summary>
+	/// The share of a hit from the front that a block takes, 0 to 1. 0 for no
+	/// block. It counts for whatever announces its damage before it takes it,
+	/// as sandbox's players do.
+	/// </summary>
+	[Property, Range( 0, 1 )] public float BlockedShare { get; set; } = 0.6f;
+
+	/// <summary>
+	/// Held up against a hit.
+	/// </summary>
+	[Sync] public bool IsBlocking { get; set; }
+
+	// A right click no longer than this is a heavy attack, not a block.
+	const float ClickTime = 0.2f;
+
 	TimeSince _swung = 10;
+	TimeSince _raised = 10;
 
 	/// <summary>
 	/// The holder's arms are in a swing.
 	/// </summary>
 	public bool IsSwinging => _swung < 0.8f;
+
+	/// <summary>
+	/// Whether the attack being shown is a heavy one, for the view model.
+	/// </summary>
+	internal bool IsHeavy { get; private set; }
+
+	protected override void Think()
+	{
+		if ( Input.Pressed( "attack2" ) )
+			_raised = 0;
+
+		var ready = NextPrimaryFire <= 0;
+		var blocking = BlockedShare > 0 && ready && Input.Down( "attack2" ) && (HeavyDamage <= 0 || _raised > ClickTime);
+		if ( blocking != IsBlocking )
+		{
+			IsBlocking = blocking;
+			Model?.Block( blocking );
+		}
+
+		if ( ready && !blocking && Input.Pressed( "reload" ) )
+			Model?.Inspect();
+	}
+
+	ToolgunMeleeModel Model => ViewModel?.GetComponentInChildren<ToolgunMeleeModel>();
+
+	protected override void OnHolstered()
+	{
+		IsBlocking = false;
+		base.OnHolstered();
+	}
+
+	// Nothing to reload: the key looks at the weapon.
+	protected override bool WantsReload() => false;
+
+	protected override bool WantsSecondaryAttack()
+	{
+		if ( HeavyDamage <= 0 )
+			return false;
+
+		return BlockedShare > 0 ? Input.Released( "attack2" ) && _raised <= ClickTime : Input.Pressed( "attack2" );
+	}
+
+	public override bool CanPrimaryAttack() => !IsBlocking && base.CanPrimaryAttack();
+
+	public override bool CanSecondaryAttack() => !IsBlocking && NextPrimaryFire <= 0 && base.CanSecondaryAttack();
+
+	public override void PrimaryAttack() => Swing( false );
+
+	public override void SecondaryAttack() => Swing( true );
+
+	void Swing( bool heavy )
+	{
+		var reach = Ballistics;
+		var hits = ShootBullets( 1, Vector2.Zero, reach.Range, reach.Radius, heavy ? HeavyDamage : reach.Damage, heavy ? reach.Force * 2 : reach.Force );
+		var hit = hits.Length > 0 ? hits[0] : default;
+
+		SetNextFire( heavy ? HeavyDelay : hit.Hit ? PrimaryDelay : MissDelay );
+		TimeSinceShoot = 0;
+
+		IsHeavy = heavy;
+		ShootEffects( new ShotEffect( hit.EndPosition, hit.Hit, hit.Normal, hit.GameObject, hit.Surface ) );
+	}
+
+	void Component.IDamageable.IEvents.OnDamaging( Component.IDamageable.DamageEvent e )
+	{
+		if ( !IsBlocking || BlockedShare <= 0 || Holder?.GameObject is not { } holder || e.Victim != holder )
+			return;
+
+		// A fall has no attacker, and a hit from behind meets no block.
+		var from = e.DamageInfo?.Attacker;
+		if ( !from.IsValid() || from == holder )
+			return;
+
+		var facing = Owner.IsValid() ? Owner.EyeTransform.Rotation.Forward : holder.WorldRotation.Forward;
+		if ( facing.WithZ( 0 ).Normal.Dot( (from.WorldPosition - holder.WorldPosition).WithZ( 0 ).Normal ) < 0.3f )
+			return;
+
+		e.AcceptedDamage *= 1 - BlockedShare.Clamp( 0, 1 );
+	}
 
 	// Straight ahead first, on the hitboxes and not the capsule a character
 	// walks in, which has no flesh; the width of the swing finds the rest.
@@ -2180,6 +2304,7 @@ public sealed class ToolgunMeleeWeapon : BaseCombatWeapon
 	protected override void OnShootEffects( ShotEffect shot )
 	{
 		_swung = 0;
+		Model?.Met( shot.Hit && shot.HitObject.IsValid() );
 		base.OnShootEffects( shot );
 	}
 
@@ -2194,6 +2319,60 @@ public sealed class ToolgunMeleeWeapon : BaseCombatWeapon
 
 		ImpactPrefab( shot.HitObject, shot.Surface, shot.HitPosition, shot.Normal, GetShotDirection( shot ) );
 	}
+}
+
+/// <summary>
+/// A melee weapon in its player's hands: its swings in turn, another clip for
+/// one that meets something, the heavy attack, the block and the look at it.
+/// Written by toolgun for the melee weapons it bakes.
+/// </summary>
+public sealed class ToolgunMeleeModel : BaseWeaponModel
+{
+	/// <summary>
+	/// The swings of the view model's graph, first in its attack_variant.
+	/// </summary>
+	[Property] public int Swings { get; set; } = 1;
+
+	/// <summary>
+	/// Whether each swing has a clip for a hit, after the swings in attack_variant.
+	/// </summary>
+	[Property] public bool HasHits { get; set; }
+
+	/// <summary>
+	/// Whether the graph has a heavy attack.
+	/// </summary>
+	[Property] public bool HasHeavy { get; set; }
+
+	// The next attack within this time follows on from the last one.
+	const float ComboTime = 1.5f;
+
+	int _swing;
+	bool _hit;
+	TimeSince _last = 100;
+
+	public override void OnAttack( Vector3? hitPoint = null, Vector3? origin = null )
+	{
+		if ( !Renderer.IsValid() )
+			return;
+
+		var weapon = GetComponentInParent<ToolgunMeleeWeapon>();
+		var heavy = HasHeavy && weapon is { IsHeavy: true };
+		_swing = _last > ComboTime ? 0 : (_swing + 1) % int.Max( Swings, 1 );
+		_last = 0;
+
+		var hit = HasHits && _hit;
+		Renderer.Set( "attack_variant", heavy ? (hit ? 1 : 0) : hit ? Swings + _swing : _swing );
+		Renderer.Set( heavy ? "b_attack2" : "b_attack", true );
+	}
+
+	/// <summary>
+	/// Whether the attack about to be shown met something.
+	/// </summary>
+	public void Met( bool hit ) => _hit = hit;
+
+	public void Block( bool on ) => Renderer?.Set( "b_block", on );
+
+	public void Inspect() => Renderer?.Set( "b_inspect", true );
 }
 
 /// <summary>
@@ -2322,6 +2501,17 @@ weapon_item_prefab :: proc(session: ^Weapon_Session, result: ^Weapon_Bake_Result
 	jsondoc.set(&c, "Ballistics", b)
 	jsondoc.set(&c, "AttackDamageTags", string(gun ? "bullet" : "melee"))
 	jsondoc.set(&c, "UsesAmmo", gun)
+	if setup.type == .Melee {
+		jsondoc.set(&c, "MissDelay", number(s[.Miss_Delay]))
+		jsondoc.set(&c, "HeavyDamage", number(s[.Heavy_Damage]))
+		jsondoc.set(&c, "HeavyDelay", number(s[.Heavy_Delay]))
+		jsondoc.set(&c, "BlockedShare", number(s[.Block] / 100))
+	} else if !gun {
+		// Fists have the one attack.
+		jsondoc.set(&c, "MissDelay", number(s[.Delay]))
+		jsondoc.set(&c, "HeavyDamage", jsondoc.Number("0"))
+		jsondoc.set(&c, "BlockedShare", jsondoc.Number("0"))
+	}
 	if gun {
 		jsondoc.set(&c, "UsesClips", true)
 		jsondoc.set(&c, "ClipMaxSize", number(s[.Clip]))

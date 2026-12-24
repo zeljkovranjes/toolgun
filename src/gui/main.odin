@@ -285,7 +285,7 @@ window_close :: proc(kind: Window) {
 		windows[.Main].again = true
 		return
 	}
-	w.down, w.pressed, w.released, w.dragging, w.focus = false, false, false, false, 0
+	w.down, w.right_down, w.pressed, w.released, w.dragging, w.focus = false, false, false, false, false, 0
 	w.scrubbing, w.work.editing, w.work.dock_dragging = 0, 0, false
 	w.pointer, w.wheel = {-1, -1}, {}
 	clear(&w.keys)
@@ -364,10 +364,14 @@ handle_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
 	case .MOUSE_BUTTON_DOWN:
 		if event.button.button == 1 {
 			w.down, w.pressed, w.double = true, true, event.button.clicks >= 2
+		} else if event.button.button == 3 {
+			w.right_down = true
 		}
 	case .MOUSE_BUTTON_UP:
 		if event.button.button == 1 {
 			w.down, w.released = false, true
+		} else if event.button.button == 3 {
+			w.right_down = false
 		}
 	case .MOUSE_WHEEL:
 		w.wheel += {event.wheel.x, event.wheel.y}

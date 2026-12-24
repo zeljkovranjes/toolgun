@@ -26,6 +26,10 @@ Weapon_Stat :: enum u8 {
 	Spread_Tall,
 	Bloom,
 	Recovery,
+	Miss_Delay,
+	Heavy_Damage,
+	Heavy_Delay,
+	Block,
 }
 
 Weapon_Stats :: [Weapon_Stat]f32
@@ -36,31 +40,41 @@ Stat_Kind :: enum u8 {
 	Switch,
 }
 
+// Whose sheet a stat is on.
+Stat_For :: enum u8 {
+	Both,
+	Gun,
+	Melee,
+}
+
 Stat_Info :: struct {
 	key, label, unit: string,
 	kind:             Stat_Kind,
 	low, high:        f32,
-	// A melee weapon has it too; the rest are a gun's alone.
-	melee:            bool,
+	on:               Stat_For,
 }
 
 STATS := [Weapon_Stat]Stat_Info {
-	.Damage      = {"damage", "Damage", "", .Number, 0, 10000, true},
-	.Pellets     = {"pellets", "Bullets per shot", "", .Whole, 1, 64, false},
-	.Delay       = {"delay", "Time between attacks", "s", .Number, 0.01, 30, true},
-	.Automatic   = {"automatic", "Repeats while held", "", .Switch, 0, 1, true},
-	.Clip        = {"clip", "Magazine", "rounds", .Whole, 1, 1000, false},
-	.Reserve     = {"reserve", "Spare ammo", "rounds", .Whole, 0, 9999, false},
-	.Reload      = {"reload", "Reload time", "s", .Number, 0, 60, false},
-	.One_By_One  = {"one-by-one", "Loads one at a time", "", .Switch, 0, 1, false},
-	.Deploy      = {"deploy", "Draw time", "s", .Number, 0, 30, true},
-	.Range       = {"range", "Reach", "in", .Number, 1, 100000, true},
-	.Radius      = {"radius", "Hit thickness", "in", .Number, 0, 100, true},
-	.Force       = {"force", "Push", "", .Number, 0, 1000000, true},
-	.Spread_Wide = {"spread-wide", "Spread, sideways", "°", .Number, 0, 90, false},
-	.Spread_Tall = {"spread-tall", "Spread, up and down", "°", .Number, 0, 90, false},
-	.Bloom       = {"bloom", "Added spread while firing", "°", .Number, 0, 90, false},
-	.Recovery    = {"recovery", "Spread settles in", "s", .Number, 0, 30, false},
+	.Damage      = {"damage", "Damage", "", .Number, 0, 10000, .Both},
+	.Pellets     = {"pellets", "Bullets per shot", "", .Whole, 1, 64, .Gun},
+	.Delay       = {"delay", "Time between attacks", "s", .Number, 0.01, 30, .Both},
+	.Automatic   = {"automatic", "Repeats while held", "", .Switch, 0, 1, .Both},
+	.Clip        = {"clip", "Magazine", "rounds", .Whole, 1, 1000, .Gun},
+	.Reserve     = {"reserve", "Spare ammo", "rounds", .Whole, 0, 9999, .Gun},
+	.Reload      = {"reload", "Reload time", "s", .Number, 0, 60, .Gun},
+	.One_By_One  = {"one-by-one", "Loads one at a time", "", .Switch, 0, 1, .Gun},
+	.Deploy      = {"deploy", "Draw time", "s", .Number, 0, 30, .Both},
+	.Range       = {"range", "Reach", "in", .Number, 1, 100000, .Both},
+	.Radius      = {"radius", "Hit thickness", "in", .Number, 0, 100, .Both},
+	.Force       = {"force", "Push", "", .Number, 0, 1000000, .Both},
+	.Spread_Wide = {"spread-wide", "Spread, sideways", "°", .Number, 0, 90, .Gun},
+	.Spread_Tall = {"spread-tall", "Spread, up and down", "°", .Number, 0, 90, .Gun},
+	.Bloom       = {"bloom", "Added spread while firing", "°", .Number, 0, 90, .Gun},
+	.Recovery    = {"recovery", "Spread settles in", "s", .Number, 0, 30, .Gun},
+	.Miss_Delay  = {"miss-delay", "Time after a miss", "s", .Number, 0.01, 30, .Melee},
+	.Heavy_Damage = {"heavy-damage", "Heavy attack damage", "", .Number, 0, 10000, .Melee},
+	.Heavy_Delay = {"heavy-delay", "Time after a heavy attack", "s", .Number, 0.01, 30, .Melee},
+	.Block       = {"block", "Damage blocked", "%", .Number, 0, 100, .Melee},
 }
 
 // Whether a type has a stat sheet: guns and melee weapons. An item (a
@@ -70,7 +84,12 @@ stats_apply :: proc(t: Weapon_Type) -> bool {
 }
 
 stat_applies :: proc(t: Weapon_Type, stat: Weapon_Stat) -> bool {
-	return stats_apply(t) && (is_firearm(t) || STATS[stat].melee)
+	switch STATS[stat].on {
+	case .Both: return stats_apply(t)
+	case .Gun: return is_firearm(t)
+	case .Melee: return t == .Melee
+	}
+	return false
 }
 
 // The numbers s&box's own weapon of the type has: the UP-45, the Ironwood
@@ -94,6 +113,10 @@ stats_stock :: proc(t: Weapon_Type) -> Weapon_Stats {
 		.Spread_Tall = 0.2,
 		.Bloom       = 1.5,
 		.Recovery    = 0.2,
+		.Miss_Delay  = 0.4,
+		.Heavy_Damage = 0,
+		.Heavy_Delay = 1,
+		.Block       = 0,
 	}
 	switch t {
 	case .Pistol:
@@ -114,6 +137,9 @@ stats_stock :: proc(t: Weapon_Type) -> Weapon_Stats {
 		s[.Damage], s[.Delay], s[.Automatic], s[.Clip], s[.Reserve], s[.Reload], s[.Deploy], s[.Force] = 150, 0.5, 0, 1, 2, 2.2, 0.275, 3000
 	case .Melee:
 		s[.Damage], s[.Delay], s[.Range], s[.Radius], s[.Force] = 12, 0.4, 128, 10, 1000
+		// The crowbar has neither a heavy attack nor a block: a heavy one
+		// does two and a half times the damage and takes that much longer.
+		s[.Miss_Delay], s[.Heavy_Damage], s[.Heavy_Delay], s[.Block] = 0.4, 30, 1, 60
 	case .Unarmed:
 		s[.Damage], s[.Delay], s[.Automatic], s[.Range], s[.Radius], s[.Force], s[.Deploy] = 12, 0.4, 0, 64, 10, 500, 0.3
 	case .Rifle, .Item, .Custom:
@@ -145,6 +171,10 @@ setup_stats :: proc(s: ^Weapon_Setup) -> Weapon_Stats {
 	out := stats_stock(s.type)
 	for stat in s.stats_set {
 		out[stat] = s.stats[stat]
+	}
+	// A heavy attack grows with the damage until it is given its own.
+	if s.type == .Melee && .Heavy_Damage not_in s.stats_set {
+		out[.Heavy_Damage] = out[.Damage] * 2.5
 	}
 	return out
 }

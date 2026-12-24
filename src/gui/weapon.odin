@@ -1140,6 +1140,10 @@ weapon_page_stats :: proc() {
 // A stat set by hand; one put back at its type's number follows it again.
 weapon_stat_edit :: proc(setup: ^weapon.Weapon_Setup, stat: weapon.Weapon_Stat, value, stock: f32) {
 	weapon.stat_set(setup, stat, value)
+	if stat == .Damage && setup.type == .Melee && .Heavy_Damage not_in setup.stats_set {
+		// It follows the damage.
+		field_set(&app.weapon.stat_fields[.Heavy_Damage], presenters.stat_text(.Heavy_Damage, weapon.setup_stats(setup)[.Heavy_Damage]))
+	}
 	if abs(setup.stats[stat] - stock) < 1e-6 {
 		setup.stats_set -= {stat}
 	}
