@@ -462,6 +462,17 @@ LODGroupList, the shapes in its PhysicsShapeList, the model backed up first and
 nothing else in it changed, or with --to into a new VMDL that pulls the model
 in. A mesh file needs --to.
 
+weapon --attach fits attachments to a gun: red-dot, scope, silencer, muzzle-brake, foregrip,
+laser, flashlight, extended-mag, or model files, each with an optional place after a colon
+(sight, muzzle, underbarrel, side, magazine) and :off for one that is only swapped in later.
+--attach-set sets them, PART:NAME=VALUE,...;PART:...: x, y, z, pitch, yaw, roll, scale, aim,
+color, effect, zoom, damage, range, spread, bloom, delay, clip, reload, deploy (percent), and
+sound (a file heard for the gun's shots). A sight with scope=lens shows its picture in its own
+lens: lens (a model file for the glass), lens-x, lens-y, lens-z, lens-size, reticle (standard,
+dot, cross, mil-dots, circle, chevron or an image file), reticle-size, reticle-line, rim (0 to
+2), tint, night (off, green, white, amber, own or an image of a ramp from dark to bright),
+night-color, night-brightness, night-contrast and night-grain.
+
 breakable cuts a model (a VMDL, FBX, glTF/GLB, OBJ or DMX) into closed pieces that
 s&box's Prop component drops when its health runs out: no code is needed. --style
 glass cracks out from --impact, wood splits along --grain, stone breaks into chunks,
