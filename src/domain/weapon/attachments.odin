@@ -304,17 +304,28 @@ attach_sound_fits :: proc(path: string) -> bool {
 }
 
 // The sound of a shot with these attachments on: the muzzle's before the
-// others', "" for the gun's own.
-attach_shot_sound :: proc(list: []Attachment, on: Attach_On) -> string {
+// others', "" for the gun's own; and how loud it is.
+attach_shot_sound :: proc(list: []Attachment, on: Attach_On) -> (sound: string, volume: f32) {
 	if i := on[.Muzzle]; i >= 0 && i < len(list) && list[i].sound != "" {
-		return list[i].sound
+		volume, _ = attach_loudness(list[i].effect)
+		return list[i].sound, volume
 	}
 	for i in on {
 		if i >= 0 && i < len(list) && list[i].sound != "" {
-			return list[i].sound
+			volume, _ = attach_loudness(list[i].effect)
+			return list[i].sound, volume
 		}
 	}
-	return ""
+	return "", 1
+}
+
+// How loud a part's shot sound is and how far off it is heard (inches). A
+// silencer's is about a third of a loud gun's, and carries as much less far.
+attach_loudness :: proc(effect: Attach_Effect) -> (volume, distance: f32) {
+	if effect == .Silencer {
+		return 0.35, 1200
+	}
+	return 1, 4096
 }
 
 // A text's parts between separators, but for those inside double quotes.

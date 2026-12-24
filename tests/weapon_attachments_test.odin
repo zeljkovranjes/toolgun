@@ -9,6 +9,7 @@ import "core:testing"
 
 import "../src/adapters"
 import "../src/domain/weapon"
+import "../src/formats/vmdl"
 import "../src/jsondoc"
 import "../src/presenters"
 import "../src/usecases"
@@ -97,12 +98,19 @@ fitted_attachments_change_the_stats_and_the_shot :: proc(t: ^testing.T) {
 	testing.expect_value(t, stats[.Clip], math.round(own[.Clip] * 1.5))
 	testing.expect_value(t, weapon.attached_stats(own, list[:], weapon.ATTACH_NONE), weapon.attached_stats(own, nil, weapon.ATTACH_NONE))
 	// The muzzle's sound before the others', then the gun's own.
-	testing.expect_value(t, weapon.attach_shot_sound(list[:], on), "quiet.wav")
+	shot :: proc(list: []weapon.Attachment, on: weapon.Attach_On) -> string {
+		sound, _ := weapon.attach_shot_sound(list, on)
+		return sound
+	}
+	testing.expect_value(t, shot(list[:], on), "quiet.wav")
+	quiet, near := weapon.attach_loudness(.Silencer)
+	loud, far := weapon.attach_loudness(.None)
+	testing.expect(t, quiet < loud * 0.5 && near < far * 0.5)
 	weapon.attach_next(list[:], &on, .Muzzle)
 	testing.expect_value(t, on[.Muzzle], -1)
-	testing.expect_value(t, weapon.attach_shot_sound(list[:], on), "beep.wav")
+	testing.expect_value(t, shot(list[:], on), "beep.wav")
 	weapon.attach_next(list[:], &on, .Side)
-	testing.expect_value(t, weapon.attach_shot_sound(list[:], on), "")
+	testing.expect_value(t, shot(list[:], on), "")
 	// The sights in turn, then none, then the first again.
 	turns: [3]int
 	for &turn in turns {
@@ -248,7 +256,7 @@ baked_attachments :: proc(t: ^testing.T, project, prefab: string) -> (type: stri
 }
 
 // A gun baked with attachments brings its models, sounds, lenses and
-// reticles along, and says what it could not; one without is s&box's own.
+// reticles along, and says what it could not; one without needs none of it.
 @(test)
 a_bake_carries_the_attachments :: proc(t: ^testing.T) {
 	arena: virtual.Arena
@@ -324,9 +332,29 @@ a_bake_carries_the_attachments :: proc(t: ^testing.T) {
 		said[2] |= strings.contains(note, "one colour") && strings.contains(note, "gone.png")
 	}
 	testing.expectf(t, said == {true, true, true}, "the notes are %v", bake.notes)
-	// Without attachments the gun is s&box's own component.
+	event, _ := os.read_entire_file(fmt.tprintf("%s/Assets/%s", project, sound), context.allocator)
+	testing.expectf(t, strings.contains(string(event), `"Volume": "0.35"`) && strings.contains(string(event), `"Distance": 1200`), "a silencer's shot is %s", string(event))
+	// What it lies on when it is dropped, with the weight of a rifle.
+	world, _ := os.read_entire_file(fmt.tprintf("%s/Assets/%s", project, bake.model), context.allocator)
+	physics, physics_error := vmdl.read(string(world), {})
+	testing.expect_value(t, physics_error, "")
+	testing.expectf(t, len(physics.physics.shapes) > 0 && len(physics.physics.markups) == 1 && physics.physics.markups[0].mass == 3, "the dropped rifle has %v", physics.physics)
+	// Round the rifle as it is drawn, not turned as its root bone is.
+	low, high := physics.physics.shapes[0].points[0], physics.physics.shapes[0].points[0]
+	for shape in physics.physics.shapes {
+		for p in shape.points {
+			for k in 0 ..< 3 {
+				low[k], high[k] = min(low[k], p[k]), max(high[k], p[k])
+			}
+		}
+	}
+	box := session.analysis.weapon_bounds
+	for k in 0 ..< 3 {
+		testing.expectf(t, abs(low[k] - box.min[k]) < 1 && abs(high[k] - box.max[k]) < 1, "the hulls reach %v to %v, the rifle %v", low, high, box)
+	}
+	// Without attachments the gun is s&box's own component, but for its drop.
 	plain, _ := usecases.weapon_open(s, {path = file(project, "rifle.glb"), type = .Rifle, name = "plain"})
 	plain_bake, _ := usecases.weapon_bake(s, plain, {project = project})
 	plain_type, _ := baked_attachments(t, project, plain_bake.weapon_prefab)
-	testing.expect_value(t, plain_type, "Sandbox.BaseCombatWeapon")
+	testing.expect_value(t, plain_type, "ToolgunWeapon")
 }
