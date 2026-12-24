@@ -148,6 +148,7 @@ Usage:
                           [--eye X,Y,Z] [--eye-angles P,Y,R] [--fov DEG] [--eye-auto]
                           [--offset X,Y,Z] [--offset-angles P,Y,R] [--hand-r X,Y,Z] [--hand-l X,Y,Z] [--grip-auto]
                           [--arms on|off] [--stats NAME=N,...] [--stats-auto] [--category NAME]
+                          [--attach PART,...|none] [--attach-set PART:NAME=N,...;...]
                           [--thumbnail FILE|auto] [--thumbnail-menu NAME=N,...] [--thumbnail-icon NAME=N,...]
                           [--scale N | --length IN | --scale-auto] [--fit real|character]
                           [--stock-download] [--stock-style STYLE] [--third-person FILES|auto|off] [--engine DIR]
@@ -163,6 +164,21 @@ Usage:
                           [--max-error PERCENT] [--pixel-error PX] [--no-lods]
                           [--collision hulls|hull|box|sphere|capsule|none] [--hulls N]
                           [--hull-vertices N] [--resolution VOXELS] [--surface NAME]
+                          [--no-backup] [--dry-run] [--json] [--timing] [--engine DIR]
+  toolgun breakable MODEL [--to NEW.vmdl] [--reset]
+                          [--preset window|crate|vase|brick-wall|metal-barrel|explosive-barrel]
+                          [--style auto|glass|wood|stone|metal|parts] [--parts auto|on|off]
+                          [--pieces N] [--variation 0..1] [--smallest INCHES] [--seed N]
+                          [--impact X,Y,Z|centre] [--grain auto|x|y|z|X,Y,Z] [--rough 0..1] [--detail 0..4]
+                          [--openings auto|close|sheet] [--thickness INCHES] [--wall auto|solid|INCHES]
+                          [--inside auto|outside|PATH.vmat] [--inside-size INCHES]
+                          [--surface NAME] [--mass KG] [--hulls N] [--collision auto|keep|make]
+                          [--break-sound auto|none|PATH.sound] [--health N] [--impact-speed N]
+                          [--impact-damage N] [--flammable on|off] [--explosive on|off]
+                          [--blast-damage N] [--blast-radius INCHES] [--blast-force N]
+                          [--fade SECONDS] [--local-below INCHES]
+                          [--second N] [--second-share PERCENT] [--second-health N]
+                          [--prefab on|off] [--static on|off]
                           [--no-backup] [--dry-run] [--json] [--timing] [--engine DIR]
   toolgun face shapes FILE [--engine DIR]
   toolgun face transfer SOURCE TARGET --to NEW.vmdl [--markers FILE] [--save-markers FILE]
@@ -446,6 +462,39 @@ LODGroupList, the shapes in its PhysicsShapeList, the model backed up first and
 nothing else in it changed, or with --to into a new VMDL that pulls the model
 in. A mesh file needs --to.
 
+weapon --attach fits attachments to a gun: red-dot, scope, silencer, muzzle-brake, foregrip,
+laser, flashlight, extended-mag, or model files, each with an optional place after a colon
+(sight, muzzle, underbarrel, side, magazine) and :off for one that is only swapped in later.
+--attach-set sets them, PART:NAME=VALUE,...;PART:...: x, y, z, pitch, yaw, roll, scale, aim,
+color, effect, zoom, damage, range, spread, bloom, delay, clip, reload, deploy (percent), and
+sound (a file heard for the gun's shots). A sight with scope=lens shows its picture in its own
+lens: lens (a model file for the glass), lens-x, lens-y, lens-z, lens-size, reticle (standard,
+dot, cross, mil-dots, circle, chevron or an image file), reticle-size, reticle-line, rim (0 to
+2), tint, night (off, green, white, amber, own or an image of a ramp from dark to bright),
+night-color, night-brightness, night-contrast and night-grain.
+
+breakable cuts a model (a VMDL, FBX, glTF/GLB, OBJ or DMX) into closed pieces that
+s&box's Prop component drops when its health runs out: no code is needed. --style
+glass cracks out from --impact, wood splits along --grain, stone breaks into chunks,
+metal into a few plates, parts takes the model's own separate parts as they are, and
+auto picks one by the materials and says why. --parts on cuts each separate part by
+itself. --pieces is how many are aimed for, --variation how much their sizes differ;
+one shorter than --smallest is joined to a neighbour. --seed changes the cut. Lengths
+are inches in the model's space, Z up. The cuts get an --inside material (made for the
+style, the outside one, or a .vmat), --rough and --detail make them uneven. An open
+part is closed or, as a sheet, given --thickness (--openings); --wall cuts solid parts
+as hollow. Each piece gets up to --hulls convex hulls, a --surface and a mass by its
+volume, --mass for all together. --health, --impact-speed (inches a second) and
+--impact-damage say what breaks it; --explosive and --blast-* make it explode. Pieces
+fade after --fade seconds (0 for never); those under --local-below are made on each
+player's own machine and cost no network. --second N lets pieces over --second-share
+percent of the model break again into N. A --preset fills in these settings; flags
+after it change them. The pieces go into a gibs folder beside the model, its health and
+their list into the VMDL (backed up first, nothing else in it changed) or, with --to,
+a new one, and a prefab with the prop beside it. The settings are kept in
+NAME.breakable.json: run again, it starts from them (--reset does not) and replaces
+the pieces of the last time. A mesh file needs --to.
+
 face copies facial expressions, visemes and blend shapes from a head that has
 them (SOURCE: FBX, glTF/GLB, VRM, DMX, an s&box model, or citizen for the
 install's Citizen) onto one that has not (TARGET: a head, or a whole character,
@@ -718,6 +767,8 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return sway_command(s, args[1:])
 	case "lod":
 		return lod_command(s, args[1:])
+	case "breakable":
+		return breakable_command(s, args[1:])
 	case "check":
 		return check_command(s, args[1:])
 	case "face":

@@ -644,8 +644,17 @@ handguard :: proc(a: ^Weapon_Analysis) -> (Grip_Candidate, bool) {
 	return {surface = s, style = .Cradle, confidence = best_bin >= 0 ? 0.65 : 0.4, reason = "handguard under the barrel"}, true
 }
 
-@(private = "file")
-find_melee_grips :: proc(a: ^Weapon_Analysis) {
+// A melee weapon's handle: the longest slim stretch of it, an end's first.
+@(private)
+Melee_Handle :: struct {
+	butt, length: f32,
+	// Toward the head or blade.
+	toward:       Vec3,
+	found:        bool,
+}
+
+@(private)
+melee_handle :: proc(a: ^Weapon_Analysis) -> Melee_Handle {
 	p := a.profile
 	big :: proc(p: Shape_Profile, i: int) -> f32 {return max(p_height(p, i), p_width(p, i))}
 	small :: proc(p: Shape_Profile, i: int) -> f32 {return max(0.05, min(p_height(p, i), p_width(p, i)))}
@@ -701,44 +710,53 @@ find_melee_grips :: proc(a: ^Weapon_Analysis) {
 		if p_has(p, i) {after += 1}
 	}
 	toward := after >= before ? UNIT_X : -UNIT_X
-	// The butt: the handle's end away from the head or blade. The hands
-	// hold from there, never by the head (the Sledgehammer's right hand sat
-	// 1.8 in under its head): one hand on the middle of a short handle or a
-	// fist's width up a long one; two hands fist over fist from the butt, the
-	// left hand lowest and the right hand above it, as a right-handed swing
-	// holds a hammer, a bat or a sword.
+	// The butt: the handle's end away from the head or blade.
 	butt := toward.x > 0 ? x0 - p.bin_width * 0.5 : x1 + p.bin_width * 0.5
-	center_at :: proc(p: Shape_Profile, a: ^Weapon_Analysis, x: f32) -> Vec3 {
-		bin := p_bin(p, x)
-		return {x, p_has(p, bin) ? (p.left[bin] + p.right[bin]) * 0.5 : a.bore_start.y, p_has(p, bin) ? (p.top[bin] + p.bottom[bin]) * 0.5 : a.bore_start.z}
-	}
-	bvh := weapon_bvh(a)
+	return {butt, handle_length, toward, len(runs) > 0}
+}
+
+// A hold on the handle, this far up it from the butt.
+@(private)
+melee_grip_at :: proc(a: ^Weapon_Analysis, handle: Melee_Handle, up: f32, left: bool) -> (s: Grip_Surface, ok: bool) {
+	p := a.profile
+	x := handle.butt + handle.toward.x * up
+	bin := p_bin(p, x)
+	has := p_has(p, bin)
+	center := Vec3{x, has ? (p.left[bin] + p.right[bin]) * 0.5 : a.bore_start.y, has ? (p.top[bin] + p.bottom[bin]) * 0.5 : a.bore_start.z}
 	// The palms face each side of the handle as seen looking at the head:
 	// the right palm on its right. Fixed -Y/+Y sides put a head lying at -X
 	// (the Sledgehammer) in the other hand's palm, and the left wrist bent
 	// 115° round it (the Katana, its blade at +X: 34°).
-	right_side := -cross(UNIT_Z, toward)
-	two_handed := handle_length > MELEE_TWO_HAND_HANDLE
-	up := min(handle_length * 0.5, MELEE_FIST * 0.6)
-	if two_handed {
-		up = min(MELEE_FIST * 0.5 + MELEE_FIST, handle_length - MELEE_FIST * 0.3)
-	}
-	s, ok := probe_from_inside(bvh, center_at(p, a, butt + toward.x * up), right_side, toward)
-	if !ok {
-		return
-	}
+	side := -cross(UNIT_Z, handle.toward)
+	s = probe_from_inside(weapon_bvh(a), center, left ? -side : side, handle.toward) or_return
 	// The handle runs along the weapon, toward the head: the analysis turns
 	// a weapon whose handle axis points back end for end. (The patch's
 	// principal axis can come out across a thin round handle, which turned
 	// the hand across it and left the Sledgehammer's head behind.)
-	along :: proc(s: ^Grip_Surface, toward: Vec3) {
-		s.axis = safe_normalize(toward - s.normal * dot(toward, s.normal), toward)
-	}
-	along(&s, toward)
-	a.primary = Grip_Candidate{surface = s, style = .Handle, confidence = len(runs) > 0 && handle_length > 2.5 ? 0.75 : 0.4, reason = fmt.aprintf("handle (%s in)", num1(handle_length))}
+	s.axis = safe_normalize(handle.toward - s.normal * dot(handle.toward, s.normal), handle.toward)
+	return s, true
+}
+
+@(private = "file")
+find_melee_grips :: proc(a: ^Weapon_Analysis) {
+	handle := melee_handle(a)
+	// The hands hold from the butt, never by the head (the Sledgehammer's
+	// right hand sat 1.8 in under its head): one hand on the middle of a
+	// short handle or a fist's width up a long one; two hands fist over fist
+	// from the butt, the left hand lowest and the right hand above it, as a
+	// right-handed swing holds a hammer, a bat or a sword.
+	two_handed := handle.length > MELEE_TWO_HAND_HANDLE
+	up := min(handle.length * 0.5, MELEE_FIST * 0.6)
 	if two_handed {
-		if s2, ok2 := probe_from_inside(bvh, center_at(p, a, butt + toward.x * MELEE_FIST * 0.5), -right_side, toward); ok2 {
-			along(&s2, toward)
+		up = min(MELEE_FIST * 0.5 + MELEE_FIST, handle.length - MELEE_FIST * 0.3)
+	}
+	s, ok := melee_grip_at(a, handle, up, false)
+	if !ok {
+		return
+	}
+	a.primary = Grip_Candidate{surface = s, style = .Handle, confidence = handle.found && handle.length > 2.5 ? 0.75 : 0.4, reason = fmt.aprintf("handle (%s in)", num1(handle.length))}
+	if two_handed {
+		if s2, ok2 := melee_grip_at(a, handle, MELEE_FIST * 0.5, true); ok2 {
 			support := Grip_Candidate{surface = s2, style = .Handle, confidence = 0.55, reason = "long handle, two-handed"}
 			append(&a.support_areas, support)
 			a.support = support

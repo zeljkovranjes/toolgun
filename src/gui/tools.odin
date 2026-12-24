@@ -26,32 +26,44 @@ tools_screen :: proc() {
 			column_head("Pin", 28)
 			column_head("Tool", 0)
 		}
-		for info, tool in presenters.TOOLS {
-			if query != "" && !strings.contains(strings.to_lower(info.name, context.temp_allocator), query) && !strings.contains(strings.to_lower(info.summary, context.temp_allocator), query) {
-				continue
-			}
-			found = true
-			index := u32(tool)
-			on := tool in enabled
-			if clay.UI(clay.ID("tool-row", index))({
-				layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_1), childGap = pxu(SPACE_3), childAlignment = {y = .Center}},
-				border = {color = t.divider, width = {top = 1}},
-			}) {
-				if clay.UI()({layout = {sizing = {fixed(28), fit()}}}) {
-					if checkbox("tool-on", &on, index = index) {
-						tools_set(tool, on)
+		for group, category in presenters.TOOL_CATEGORIES {
+			headed := false
+			for info, tool in presenters.TOOLS {
+				if info.category != category || !tool_matches(info, group.name, query) {
+					continue
+				}
+				found = true
+				if !headed {
+					headed = true
+					if clay.UI(clay.ID("tool-category", u32(category)))({
+						layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_2)},
+						border = {color = t.divider, width = {top = 1}},
+					}) {
+						section_label(group.name)
 					}
 				}
-				if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2), childAlignment = {y = .Center}}}) {
-					if clay.UI()({layout = {sizing = {fixed(144), fit()}}}) {
-						label(info.name, t.text, font = .Semibold)
+				index := u32(tool)
+				on := tool in enabled
+				if clay.UI(clay.ID("tool-row", index))({
+					layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_1), childGap = pxu(SPACE_3), childAlignment = {y = .Center}},
+					border = {color = t.divider, width = {top = 1}},
+				}) {
+					if clay.UI()({layout = {sizing = {fixed(28), fit()}}}) {
+						if checkbox("tool-on", &on, index = index) {
+							tools_set(tool, on)
+						}
 					}
-					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-						muted(info.summary, SIZE_SMALL)
+					if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2), childAlignment = {y = .Center}}}) {
+						if clay.UI()({layout = {sizing = {fixed(144), fit()}}}) {
+							label(info.name, t.text, font = .Semibold)
+						}
+						if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+							muted(info.summary, SIZE_SMALL)
+						}
 					}
-				}
-				if button("tool-open", tool_is_open(tool) ? "Show" : "Open", index = index) {
-					tool_open(tool)
+					if button("tool-open", tool_is_open(tool) ? "Show" : "Open", index = index) {
+						tool_open(tool)
+					}
 				}
 			}
 		}
@@ -61,28 +73,86 @@ tools_screen :: proc() {
 	}
 }
 
-// The tools that are on, under the Tools entry of the sidebar: one click
-// opens one.
-tools_sidebar :: proc() {
-	enabled := presenters.tools_enabled(app.gui)
-	for info, tool in presenters.TOOLS {
-		if tool not_in enabled {
-			continue
+// Whether a search finds a tool: by its name, summary or category.
+@(private = "file")
+tool_matches :: proc(info: presenters.Tool_Info, category, query: string) -> bool {
+	if query == "" {
+		return true
+	}
+	for text in ([?]string{info.name, info.summary, category}) {
+		if strings.contains(strings.to_lower(text, context.temp_allocator), query) {
+			return true
 		}
-		id := clay.ID("sidebar-tool", u32(tool))
-		focused := focusable(id)
-		if clicked(id) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE)) {
-			focus_on(id)
-			tool_open(tool)
-		}
+	}
+	return false
+}
+
+// A category's header in the sidebar, which collapses or shows its tools.
+// Returns whether they show.
+@(private = "file")
+tools_sidebar_header :: proc(category: presenters.Tool_Category, open, first: bool) -> bool {
+	t := ui.theme
+	open := open
+	id := clay.ID("sidebar-category", u32(category))
+	focused := focusable(id)
+	if clicked(id) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE)) {
+		focus_on(id)
+		presenters.tools_set_collapsed(&app.gui, category, open, ui.ctx.allocator)
+		gui_settings_save()
+		open = !open
+		ui.again = true
+	}
+	// As much room above as below. The first is under the sidebar's own line.
+	if clay.UI()({
+		layout = {sizing = {grow(), fit()}, padding = pad(0, SPACE_1)},
+		border = {color = t.divider, width = {top = first ? 0 : 1}},
+	}) {
 		decl := list_row(id, false)
-		decl.layout.padding.left = pxu(SPACE_2)
 		decl.border = action_focus(focused)
 		if clay.UI(id)(decl) {
-			label(info.name, tool_is_open(tool) ? ui.theme.text : ui.theme.text_muted, wrap = .None)
+			section_label(presenters.TOOL_CATEGORIES[category].name)
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			if tool_is_open(tool) {
-				rail_icon(.Window, ui.theme.accent_text, 14)
+			rail_icon(open ? .Down : .Right, t.text_muted, 12)
+		}
+	}
+	return open
+}
+
+// The tools that are on, by category, under the Tools entry of the sidebar:
+// one click opens one.
+tools_sidebar :: proc() {
+	enabled := presenters.tools_enabled(app.gui)
+	collapsed := presenters.tools_collapsed(app.gui)
+	first := true
+	for _, category in presenters.TOOL_CATEGORIES {
+		headed := false
+		for info, tool in presenters.TOOLS {
+			if info.category != category || tool not_in enabled {
+				continue
+			}
+			if !headed {
+				headed = true
+				open := tools_sidebar_header(category, category not_in collapsed, first)
+				first = false
+				if !open {
+					break
+				}
+			}
+			id := clay.ID("sidebar-tool", u32(tool))
+			focused := focusable(id)
+			if clicked(id) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE)) {
+				focus_on(id)
+				tool_open(tool)
+			}
+			decl := list_row(id, false)
+			decl.layout.padding.left = pxu(SPACE_2)
+			decl.border = action_focus(focused)
+			if clay.UI(id)(decl) {
+				label(info.name, tool_is_open(tool) ? ui.theme.text : ui.theme.text_muted, wrap = .None)
+				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+				if tool_is_open(tool) {
+					rail_icon(.Window, ui.theme.accent_text, 14)
+				}
 			}
 		}
 	}
@@ -102,6 +172,7 @@ TOOL_WINDOW := [presenters.Tool]Window {
 	.Ragdoll = .Ragdoll,
 	.Sway = .Sway,
 	.Lod = .Lod,
+	.Breakable = .Breakable,
 	.Material = .Material,
 	.Unity_Importer = .Unity,
 	.Unreal_Importer = .Unreal,
@@ -133,6 +204,8 @@ tool_open :: proc(tool: presenters.Tool) {
 		sway_open_window()
 	case .Lod:
 		lod_open_window()
+	case .Breakable:
+		breakable_open_window()
 	case .Material:
 		material_open_window()
 	case .Unity_Importer:

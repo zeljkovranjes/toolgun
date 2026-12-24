@@ -65,7 +65,7 @@ Shot :: struct {
 	// Ticks until which a wait step holds; after it, busy jobs are not waited for.
 	waited_until: u64,
 	// Input given before the screenshot, one step a frame once jobs settle:
-	// "click X,Y", "move X,Y", "down", "up", "wheel DY", "type TEXT",
+	// "click X,Y", "move X,Y", "down", "up" ("down right" for that button), "wheel DY", "type TEXT",
 	// "key NAME", "drop PATH" or "wait MS", separated by ";". After a wait,
 	// busy jobs no longer hold steps back.
 	steps:  [dynamic]string,
@@ -114,6 +114,8 @@ shot_parse :: proc(args: []string) {
 				shot.window = .Sway
 			case "lod":
 				shot.window = .Lod
+			case "breakable":
+				shot.window = .Breakable
 			case "material":
 				shot.window = .Material
 			case "unity":
@@ -175,7 +177,7 @@ shot_parse :: proc(args: []string) {
 			rigger_shot_flag(args[i], value)
 		case "--arm-sources", "--arm-target", "--arm-project", "--arm-model", "--arm-existing", "--arm-fps", "--arm-off", "--arm-untick", "--arm-mapping", "--arm-preview", "--arm-view", "--arm-time", "--arm-ghost", "--arm-skeleton", "--arm-weapon", "--arm-convert", "--arm-snap-after":
 			arm_shot_flag(args[i], value)
-		case "--weapon-file", "--weapon-character", "--weapon-type", "--weapon-hold", "--weapon-page", "--weapon-view", "--weapon-yaw", "--weapon-pitch", "--weapon-clip", "--weapon-time", "--weapon-eye", "--weapon-angles", "--weapon-fov", "--weapon-project", "--weapon-grip", "--weapon-offset", "--weapon-offset-angles", "--weapon-drag", "--weapon-scale", "--weapon-fit", "--weapon-bake", "--weapon-stats", "--weapon-test", "--weapon-distance", "--weapon-sound":
+		case "--weapon-file", "--weapon-character", "--weapon-type", "--weapon-hold", "--weapon-page", "--weapon-view", "--weapon-yaw", "--weapon-pitch", "--weapon-clip", "--weapon-time", "--weapon-eye", "--weapon-angles", "--weapon-fov", "--weapon-project", "--weapon-grip", "--weapon-offset", "--weapon-offset-angles", "--weapon-drag", "--weapon-scale", "--weapon-fit", "--weapon-bake", "--weapon-stats", "--weapon-attach", "--weapon-attach-set", "--weapon-aim", "--weapon-test", "--weapon-distance", "--weapon-sound":
 			weapon_shot_flag(args[i], value)
 		case "--ragdoll-model", "--ragdoll-select", "--ragdoll-pose", "--ragdoll-show", "--ragdoll-angle", "--ragdoll-yaw", "--ragdoll-edit", "--ragdoll-mode", "--ragdoll-to", "--ragdoll-write":
 			ragdoll_shot_flag(args[i], value)
@@ -183,6 +185,8 @@ shot_parse :: proc(args: []string) {
 			sway_shot_flag(args[i], value)
 		case "--lod-model", "--lod-level", "--lod-distance", "--lod-hulls", "--lod-angle", "--lod-yaw", "--lod-collision", "--lod-levels", "--lod-to", "--lod-write", "--lod-select-shape":
 			lod_shot_flag(args[i], value)
+		case "--breakable-model", "--breakable-preset", "--breakable-set", "--breakable-show", "--breakable-explode", "--breakable-smash", "--breakable-yaw", "--breakable-pitch", "--breakable-select", "--breakable-fold", "--breakable-to", "--breakable-write":
+			breakable_shot_flag(args[i], value)
 		case "--material-sources", "--material-select", "--material-to", "--material-light", "--material-normal", "--material-size", "--material-target", "--material-override", "--material-models", "--material-convert":
 			material_shot_flag(args[i], value)
 		case "--unity-source", "--unity-kind", "--unity-search", "--unity-folder", "--unity-sort", "--unity-select", "--unity-cursor", "--unity-to", "--unity-import":
@@ -311,6 +315,7 @@ shot_start :: proc() {
 	ragdoll_shot_start()
 	sway_shot_start()
 	lod_shot_start()
+	breakable_shot_start()
 	material_shot_start()
 	unity_shot_start()
 	unreal_shot_start()
@@ -367,7 +372,7 @@ shot_step :: proc(step: string) {
 		event.motion.y, _ = strconv.parse_f32(y)
 	case "down", "up":
 		event.type = verb == "down" ? .MOUSE_BUTTON_DOWN : .MOUSE_BUTTON_UP
-		event.button.button = 1
+		event.button.button = rest == "right" ? 3 : 1
 	case "wheel":
 		event.type = .MOUSE_WHEEL
 		event.wheel.y, _ = strconv.parse_f32(rest)

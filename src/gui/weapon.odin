@@ -33,12 +33,18 @@ Weapon_Job :: struct {
 	sounds:  Weapon_Audio,
 	// The stock animations a download installed.
 	stock:   []string,
+	// Attach reads the models of the request's attachments for these places.
+	mounts:  weapon.Attach_Mounts,
+	parts:   usecases.Weapon_Parts,
+	// The attachments' own shot sounds, read by Open and Attach.
+	shots:   []Attach_Sound,
 }
 
 Weapon_Page :: enum {
 	Weapon,
 	Grip,
 	Stats,
+	Attach,
 	Icon,
 	Animations,
 	Materials,
@@ -49,6 +55,7 @@ WEAPON_PAGES := [Weapon_Page]string {
 	.Weapon     = "Weapon",
 	.Grip       = "Grip",
 	.Stats      = "Stats",
+	.Attach     = "Attachments",
 	.Icon       = "Icon",
 	.Animations = "Animations",
 	.Materials  = "Materials",
@@ -132,6 +139,7 @@ Weapon_State :: struct {
 	character_edits: int,
 	character_files_use: weapon.Character_Files,
 	character_files: [dynamic]string,
+	attach:      Attach_State,
 	last_tick:  u64,
 }
 
@@ -165,6 +173,7 @@ weapon_open_window :: proc() {
 weapon_window_closed :: proc() {
 	s := &app.weapon
 	weapon_view_release()
+	weapon_attach_drop()
 	job_drop(&s.opening)
 	job_drop(&s.shown)
 	job_drop(&s.baking)
@@ -175,7 +184,7 @@ weapon_window_closed :: proc() {
 
 weapon_busy :: proc() -> bool {
 	s := &app.weapon
-	return jobs_busy(s.opening, s.baking, s.stocking) || weapon_view_busy() || weapon_shot_pending()
+	return jobs_busy(s.opening, s.baking, s.stocking, s.attach.reading) || weapon_view_busy() || weapon_shot_pending()
 }
 
 // Opens a weapon file in the window, dropping what the last one set.
@@ -189,6 +198,7 @@ weapon_choose_file :: proc(path: string) {
 	s.listing_edited, s.thumbnail, s.category = false, {}, ""
 	s.character_edits, s.character_files_use = 0, .Auto
 	clear(&s.character_files)
+	weapon_attach_clear()
 	field_set(&s.name, "")
 	field_set(&s.clip_filter, "")
 	s.clip_selected = 0
@@ -206,6 +216,10 @@ weapon_dialog_answer :: proc(purpose: Dialog, paths: []string) {
 		weapon_choose_file(paths[0])
 	case .Weapon_Clips:
 		weapon_character_files_add(paths)
+	case .Weapon_Attach_Sound, .Weapon_Attach_Lens, .Weapon_Attach_Image, .Weapon_Attach_Ramp:
+		weapon_attach_take_file(purpose, paths[0])
+	case .Weapon_Attachment:
+		weapon_attach_add_files(paths)
 	case .Weapon_Picture:
 		weapon_picture_choose(paths[0])
 	case .Weapon_Project:
@@ -235,6 +249,7 @@ weapon_job_run :: proc(job: ^Job, s: usecases.Services) {
 		if job.error == "" {
 			w.preview = usecases.weapon_preview_load(s, w.session, engine.path)
 			w.sounds = weapon_audio_load(s, w.request.path, w.session.setup.type)
+			w.shots = weapon_attach_sounds_load(s, w.session.setup.attachments[:])
 		}
 		job.ok = job.error == ""
 	case .Weapon_Bake:
@@ -244,6 +259,11 @@ weapon_job_run :: proc(job: ^Job, s: usecases.Services) {
 			w.baked, job.error = usecases.weapon_bake(s, w.session, w.bake)
 		}
 		job.ok = job.error == ""
+	case .Weapon_Attach:
+		list := w.request.attachments.? or_else nil
+		w.parts = usecases.weapon_parts_load(s, list, w.mounts)
+		w.shots = weapon_attach_sounds_load(s, list)
+		job.ok = true
 	case .Weapon_Stock:
 		w.stock, job.error = usecases.weapon_stock_install(s, w.bake.project)
 		job.ok = job.error == ""
@@ -276,6 +296,7 @@ weapon_request :: proc(job: ^Job, for_bake: bool) -> usecases.Weapon_Open_Reques
 	if s.stats_edited {
 		r.stats_reset, r.stats, r.stats_set = true, s.stats, s.stats_set
 	}
+	r.attachments = weapon_attach_request(job)
 	if s.character_edits > 0 {
 		r.character_files_use = s.character_files_use
 		r.character_files = job_strings(job, s.character_files[:])
@@ -327,6 +348,7 @@ weapon_poll :: proc() {
 		s.opening_key.path = s.path
 		s.opening = job_go(job)
 	}
+	weapon_attach_poll()
 	// The automatic eye fills the fields until one is set by hand.
 	if session := weapon_session(); session != nil && s.eye_for != s.shown {
 		s.eye_for = s.shown
@@ -536,6 +558,7 @@ weapon_command :: proc() -> string {
 		c.arms_off = !setup.export_first_person && weapon.first_person_arms_missing(session.analysis, setup)
 		c.stats, c.stats_set = setup.stats, setup.stats_set
 		c.thumbnail, c.category = setup.thumbnail, setup.category
+		c.attachments, c.attachments_set = setup.attachments[:], s.attach.edited
 		c.character_files_use, c.character_files = setup.character_files_use, setup.character_files[:]
 		if setup.ik.weapon_offset.pos != {} {
 			c.offset = setup.ik.weapon_offset.pos
@@ -581,6 +604,17 @@ weapon_frame :: proc() {
 			weapon_character_files_add({ui.dropped})
 			s.page = int(Weapon_Page.Animations)
 		case:
+			if weapon.attach_sound_fits(ui.dropped) {
+				// A sound is no weapon: it is a part's shot, on its page.
+				if s.page == int(Weapon_Page.Attach) {
+					weapon_attach_take_file(.Weapon_Attach_Sound, ui.dropped)
+				}
+				break
+			}
+			if session := weapon_session(); session != nil && s.page == int(Weapon_Page.Attach) && weapon.is_firearm(session.setup.type) {
+				weapon_attach_add_files({ui.dropped})
+				break
+			}
 			weapon_choose_file(ui.dropped)
 		}
 		clear(&ui.drops)
@@ -712,7 +746,7 @@ weapon_pages :: proc() {
 		if clay.UI()({
 			layout = {sizing = {grow(), fixed(32)}, padding = {left = pxu(SPACE_1), right = pxu(SPACE_1)}},
 		}) {
-			names := [len(Weapon_Page)]string{"File", "Grip", "Stats", "Icon", "Clips", "Materials", "Export"}
+			names := [len(Weapon_Page)]string{"File", "Grip", "Stats", "Attach", "Icon", "Clips", "Materials", "Export"}
 			for name, i in names {
 				id := clay.ID("weapon-page", u32(i))
 				focused := focusable(id)
@@ -751,6 +785,8 @@ weapon_pages :: proc() {
 				weapon_page_grip()
 			case .Stats:
 				weapon_page_stats()
+			case .Attach:
+				weapon_page_attach()
 			case .Icon:
 				weapon_page_icon()
 			case .Animations:
@@ -920,7 +956,6 @@ weapon_scale_set :: proc(setup: ^weapon.Weapon_Setup, scale: f32) {
 }
 
 // Rows of choices, columns at a time, one of them chosen.
-@(private = "file")
 choice_grid :: proc(id: string, labels: []string, selected: ^int, columns: int) {
 	t := ui.theme
 	if column(SPACE_1) {
@@ -1140,6 +1175,10 @@ weapon_page_stats :: proc() {
 // A stat set by hand; one put back at its type's number follows it again.
 weapon_stat_edit :: proc(setup: ^weapon.Weapon_Setup, stat: weapon.Weapon_Stat, value, stock: f32) {
 	weapon.stat_set(setup, stat, value)
+	if stat == .Damage && setup.type == .Melee && .Heavy_Damage not_in setup.stats_set {
+		// It follows the damage.
+		field_set(&app.weapon.stat_fields[.Heavy_Damage], presenters.stat_text(.Heavy_Damage, weapon.setup_stats(setup)[.Heavy_Damage]))
+	}
 	if abs(setup.stats[stat] - stock) < 1e-6 {
 		setup.stats_set -= {stat}
 	}

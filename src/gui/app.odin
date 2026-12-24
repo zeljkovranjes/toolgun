@@ -47,6 +47,7 @@ App :: struct {
 	ragdoll:    Ragdoll_State,
 	sway:       Sway_State,
 	lod:        Lod_State,
+	breakable:  Breakable_State,
 	material:   Material_State,
 	unity:      Unity_State,
 	unreal:     Unreal_State,
@@ -106,6 +107,7 @@ app_busy :: proc() -> bool {
 	windows[.Ragdoll].busy = ragdoll_busy()
 	windows[.Sway].busy = sway_busy()
 	windows[.Lod].busy = lod_busy()
+	windows[.Breakable].busy = breakable_busy()
 	windows[.Material].busy = material_busy()
 	windows[.Unity].busy = unity_busy()
 	windows[.Unreal].busy = unreal_busy()
@@ -397,6 +399,11 @@ Dialog :: enum {
 	Weapon_Project,
 	Weapon_Picture,
 	Weapon_Clips,
+	Weapon_Attachment,
+	Weapon_Attach_Sound,
+	Weapon_Attach_Lens,
+	Weapon_Attach_Image,
+	Weapon_Attach_Ramp,
 	// Ragdoll and hitboxes: the model, and a new model to write.
 	Ragdoll_Model,
 	Ragdoll_Output,
@@ -406,6 +413,9 @@ Dialog :: enum {
 	// LODs and collision: the model, and a new model to write.
 	Lod_Model,
 	Lod_Output,
+	// Breakable Props: the model, and a new model to write.
+	Breakable_Model,
+	Breakable_Output,
 	// The Material converter: sources (files or a folder), where to write.
 	Material_Sources,
 	Material_Folder,
@@ -502,6 +512,8 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 	@(static) usmap := [2]sdl.DialogFileFilter{{name = "Unreal mappings (.usmap)", pattern = "usmap"}, {name = "All files", pattern = "*"}}
 	@(static) godot := [2]sdl.DialogFileFilter{{name = "Godot project or exported game (project.godot, .pck, executable)", pattern = "godot;pck;exe;x86_64;arm64"}, {name = "All files", pattern = "*"}}
 	@(static) shaders := [2]sdl.DialogFileFilter{{name = "Slang, VFX and Shader Graph", pattern = "shader;slang;slangh;hlsl;fxc;shdrgrph;shdrfunc"}, {name = "All files", pattern = "*"}}
+	@(static) weapon_part := [1]sdl.DialogFileFilter{{name = "Model (FBX, GLB, glTF or VMDL)", pattern = "fbx;glb;gltf;vmdl"}}
+	@(static) sound := [1]sdl.DialogFileFilter{{name = "Sound (WAV, MP3, OGG or FLAC)", pattern = "wav;mp3;ogg;flac"}}
 	@(static) picture := [1]sdl.DialogFileFilter{{name = "Picture (PNG or JPEG)", pattern = "png;jpg;jpeg"}}
 	filters: []sdl.DialogFileFilter
 	#partial switch purpose {
@@ -517,9 +529,11 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		filters = weapon[:]
 	case .Weapon_File:
 		filters = weapon_file[:]
+	case .Weapon_Attachment, .Weapon_Attach_Lens:
+		filters = weapon_part[:]
 	case .Ragdoll_Model, .Sway_Model:
 		filters = rigged[:]
-	case .Lod_Model:
+	case .Lod_Model, .Breakable_Model:
 		filters = lod_models[:]
 	case .Material_Sources:
 		filters = materials[:]
@@ -537,7 +551,9 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		filters = face_heads[:]
 	case .Publish_Model:
 		filters = model[:]
-	case .Publish_Picture, .Weapon_Picture:
+	case .Weapon_Attach_Sound:
+		filters = sound[:]
+	case .Publish_Picture, .Weapon_Picture, .Weapon_Attach_Image, .Weapon_Attach_Ramp:
 		filters = picture[:]
 	case .Weapon_Clips, .Retarget_Source, .Retarget_Target, .Retarget_Batch, .Smartport_Target:
 		filters = animation[:]
@@ -584,7 +600,7 @@ dialog_save_file :: proc(purpose: Dialog) {
 		filters = toyxyz_mapping_filter[:]
 	case .Ragdoll_Output, .Sway_Output:
 		filters = vmdl_filter[:]
-	case .Lod_Output, .Face_Output:
+	case .Lod_Output, .Breakable_Output, .Face_Output:
 		filters = vmdl_filter[:]
 	case .Rigger_Gmod_Output:
 		@(static) override := [1]sdl.DialogFileFilter{{name = "Garry's Mod override", pattern = "gma"}}
@@ -670,7 +686,7 @@ dialog_deliver :: proc(w: ^Ui, answer: ^Dialog_Request) {
 		actionmesh_dialog_answer(answer.purpose, path)
 	case .Arm_Sources, .Arm_Target_Model, .Arm_Target_Hands, .Arm_Output, .Arm_Project, .Arm_Weapon:
 		arm_dialog_answer(answer.purpose, answer.paths)
-	case .Weapon_File, .Weapon_Project, .Weapon_Picture, .Weapon_Clips:
+	case .Weapon_File, .Weapon_Project, .Weapon_Picture, .Weapon_Clips, .Weapon_Attachment, .Weapon_Attach_Sound, .Weapon_Attach_Lens, .Weapon_Attach_Image, .Weapon_Attach_Ramp:
 		weapon_dialog_answer(answer.purpose, answer.paths)
 	case .Ragdoll_Model, .Ragdoll_Output:
 		ragdoll_dialog_answer(answer.purpose, path)
@@ -678,6 +694,8 @@ dialog_deliver :: proc(w: ^Ui, answer: ^Dialog_Request) {
 		sway_dialog_answer(answer.purpose, path)
 	case .Lod_Model, .Lod_Output:
 		lod_dialog_answer(answer.purpose, path)
+	case .Breakable_Model, .Breakable_Output:
+		breakable_dialog_answer(answer.purpose, path)
 	case .Material_Sources, .Material_Folder, .Material_Output:
 		material_dialog_answer(answer.purpose, answer.paths)
 	case .Unity_Package, .Unity_Folder, .Unity_Output:

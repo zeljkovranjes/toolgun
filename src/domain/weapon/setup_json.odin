@@ -298,6 +298,46 @@ setup_to_json :: proc(s: ^Weapon_Setup, allocator := context.allocator) -> strin
 	}
 	put(&character, "Files", files)
 	put(&o, "ToolgunCharacterAnimations", character)
+	attached := make(jsondoc.Array)
+	for part in s.attachments {
+		p := make(jsondoc.Object)
+		put(&p, "Name", part.name)
+		put(&p, "Source", part.source)
+		put(&p, "Slot", ATTACH_SLOTS[part.slot].key)
+		put(&p, "Effect", ATTACH_EFFECTS[part.effect][0])
+		put(&p, "Fitted", part.fitted)
+		put(&p, "Offset", v3(part.offset))
+		put(&p, "Angles", v3(part.angles))
+		put(&p, "Scale", num(part.scale))
+		put(&p, "Color", v3(part.color))
+		put(&p, "Aim", num(part.aim))
+		put(&p, "ShotSound", part.sound)
+		put(&p, "ScopeView", SCOPE_VIEWS[part.view][0])
+		put(&p, "LensMove", v3(part.lens_move))
+		put(&p, "LensSize", num(part.lens_size))
+		put(&p, "LensModel", part.lens_file)
+		put(&p, "Reticle", RETICLES[part.look.reticle][0])
+		put(&p, "ReticleImage", part.look.image)
+		put(&p, "ReticleSize", num(part.look.size))
+		put(&p, "ReticleLine", num(part.look.line))
+		put(&p, "LensRim", num(part.look.rim))
+		put(&p, "LensTint", v3(part.look.tint))
+		put(&p, "Night", NIGHT_STYLES[part.night.style][0])
+		put(&p, "NightColor", v3(part.night.color))
+		put(&p, "NightBrightness", num(part.night.brightness))
+		put(&p, "NightContrast", num(part.night.contrast))
+		put(&p, "NightGrain", num(part.night.grain))
+		put(&p, "NightImage", part.night.image)
+		changes := make(jsondoc.Object)
+		for info, stat in ATTACH_STATS {
+			if part.stats[stat] != 0 {
+				put(&changes, info.key, num(part.stats[stat]))
+			}
+		}
+		put(&p, "Stats", changes)
+		append(&attached, p)
+	}
+	put(&o, "ToolgunAttachments", attached)
 	put(&o, "ArmsSource", s.arms_source)
 	splits := make(jsondoc.Object)
 	for k, v in s.take_splits {
@@ -712,6 +752,61 @@ setup_from_json :: proc(text: string, allocator := context.allocator) -> (s: Wea
 	if character, has := r_obj(o, "ToolgunCharacterAnimations"); has {
 		s.character_files_use = r_enum(character, "Use", Character_Files, .Auto)
 		s.character_files = r_strs(character, "Files")
+	}
+	s.attachments = make([dynamic]Attachment)
+	attached_value, _ := jsondoc.get(o, "ToolgunAttachments")
+	attached, _ := attached_value.(jsondoc.Array)
+	for item in attached {
+		p, is_object := item.(jsondoc.Object)
+		if !is_object {
+			continue
+		}
+		part := Attachment {
+			name   = r_str(p, "Name"),
+			source = r_str(p, "Source"),
+			fitted = r_bool(p, "Fitted", false),
+			offset = r_v3(p, "Offset", {}),
+			angles = r_v3(p, "Angles", {}),
+			scale  = clamp(r_f32(p, "Scale", 1), 0.01, 100),
+			color  = r_v3(p, "Color", {1, 1, 1}),
+			aim    = r_f32(p, "Aim", 0),
+			sound  = r_str(p, "ShotSound"),
+			view   = r_str(p, "ScopeView") == SCOPE_VIEWS[.Lens][0] ? .Lens : .Screen,
+			lens_move = r_v3(p, "LensMove", {}),
+			lens_size = clamp(r_f32(p, "LensSize", 0), 0, 20),
+			lens_file = r_str(p, "LensModel"),
+			look   = {
+				image = r_str(p, "ReticleImage"),
+				size  = clamp(r_f32(p, "ReticleSize", 1), 0.05, 20),
+				line  = clamp(r_f32(p, "ReticleLine", 1), 0.1, 20),
+				rim   = clamp(r_f32(p, "LensRim", 1), 0, 2),
+				tint  = r_v3(p, "LensTint", {1, 1, 1}),
+			},
+		}
+		part.slot = attach_slot_from_key(r_str(p, "Slot")) or_else .Sight
+		part.effect = attach_effect_from_key(r_str(p, "Effect")) or_else .None
+		part.night = night_style(.Off)
+		for names, style in NIGHT_STYLES {
+			if names[0] == r_str(p, "Night") {
+				part.night = night_style(style)
+			}
+		}
+		part.night.color = r_v3(p, "NightColor", part.night.color)
+		part.night.brightness = clamp(r_f32(p, "NightBrightness", part.night.brightness), 0, 1000)
+		part.night.contrast = clamp(r_f32(p, "NightContrast", part.night.contrast), 0, 5)
+		part.night.grain = clamp(r_f32(p, "NightGrain", part.night.grain), 0, 1)
+		part.night.image = r_str(p, "NightImage")
+		for names, style in RETICLES {
+			if names[0] == r_str(p, "Reticle") {
+				part.look.reticle = style
+			}
+		}
+		if changes, has := r_obj(p, "Stats"); has {
+			for info, stat in ATTACH_STATS {
+				part.stats[stat] = clamp(r_f32(changes, info.key, 0), stat == .Zoom ? 0 : info.low, info.high)
+			}
+		}
+		append(&s.attachments, part)
 	}
 	s.arms_source = r_str(o, "ArmsSource")
 	if splits, has := r_obj(o, "TakeSplits"); has {

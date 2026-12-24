@@ -103,7 +103,7 @@ weapon_stats_summary :: proc(setup: ^weapon.Weapon_Setup) -> (rate, kill: string
 	return
 }
 
-// The first-person arms added to a gun without any; "" when none are.
+// The first-person arms added to a weapon without any; "" when none are.
 weapon_arms_text :: proc(session: ^usecases.Weapon_Session) -> string {
 	if session.arms_error != "" {
 		return fmt.tprintf("none added: %s", session.arms_error)
@@ -120,7 +120,7 @@ weapon_arms_text :: proc(session: ^usecases.Weapon_Session) -> string {
 	if len(arms.made) > 0 {
 		text = fmt.tprintf("%s; made %s", text, strings.join(arms.made[:], ", ", context.temp_allocator))
 	}
-	return fmt.tprintf("%s; reload: %s", text, arms.reload)
+	return arms.reload != "" ? fmt.tprintf("%s; reload: %s", text, arms.reload) : text
 }
 
 // The clips of a third-person file that play nothing, by reason.
@@ -197,6 +197,18 @@ weapon_summary :: proc(session: ^usecases.Weapon_Session, allocator := context.a
 		fmt.sbprintfln(&b, "holds    %s", strings.join(parts[:], ", ", context.temp_allocator))
 	}
 	fmt.sbprintfln(&b, "hands    %s", weapon_grip_text(session))
+	for part, i in setup.attachments {
+		mount, read := session.mounts[part.slot], &session.attachments[i]
+		change := weapon_attach_text(part)
+		switch {
+		case read.error != "":
+			fmt.sbprintfln(&b, "attached %s left out: %s", part.name, read.error)
+		case !mount.found:
+			fmt.sbprintfln(&b, "attached %s left out: no place was found for it", part.name)
+		case:
+			fmt.sbprintfln(&b, "attached %s%s at %s (%s)%s%s", part.name, part.fitted ? "" : " (not fitted)", v3(mount.at + part.offset), mount.reason, change != "" ? ": " : "", change)
+		}
+	}
 	if text := weapon_arms_text(session); text != "" {
 		fmt.sbprintfln(&b, "arms     %s", text)
 	}
@@ -554,6 +566,9 @@ Weapon_Command :: struct {
 	// The stats set by hand.
 	stats:      weapon.Weapon_Stats,
 	stats_set:  bit_set[weapon.Weapon_Stat],
+	// Its attachments; an empty list set takes a setup's away.
+	attachments:     []weapon.Attachment,
+	attachments_set: bool,
 	// "" follows the type, as an automatic thumbnail's framing does.
 	category:   string,
 	thumbnail:  weapon.Thumbnail,
@@ -616,6 +631,15 @@ weapon_command :: proc(c: Weapon_Command) -> string {
 		}
 		append(&args, "--stats", strings.join(parts[:], ",", context.temp_allocator))
 	}
+	if len(c.attachments) > 0 {
+		attach, settings := weapon_attach_flags(c.attachments)
+		append(&args, "--attach", attach)
+		if settings != "" {
+			append(&args, "--attach-set", settings)
+		}
+	} else if c.attachments_set {
+		append(&args, "--attach", "none")
+	}
 	if c.character_files_use == .Off {
 		append(&args, "--third-person", "off")
 	} else if c.character_files_use == .Files && len(c.character_files) > 0 {
@@ -644,6 +668,131 @@ weapon_command :: proc(c: Weapon_Command) -> string {
 		append(&args, "--dry-run")
 	}
 	return toolgun_command(..args[:])
+}
+
+// A list of attachments as --attach and --attach-set take it, only what
+// differs from the part's own settings.
+weapon_attach_flags :: proc(list: []weapon.Attachment) -> (attach, settings: string) {
+	names := make([dynamic]string, context.temp_allocator)
+	changed := make([dynamic]string, context.temp_allocator)
+	on := weapon.attach_fitted(list)
+	for part, i in list {
+		stock, made := weapon.attach_made(part.source)
+		if !made {
+			stock = weapon.attach_from_file(part.source, context.temp_allocator)
+		}
+		text := part.source
+		if part.slot != stock.slot {
+			text = fmt.tprintf("%s:%s", text, weapon.ATTACH_SLOTS[part.slot].key)
+			if !weapon.attach_effect_fits(part.slot, stock.effect) {
+				stock.effect = .None
+			}
+		}
+		// The first of a place is on it unless it is said not to be.
+		first := true
+		for other in list[:i] {
+			first &&= other.slot != part.slot || !other.fitted
+		}
+		if first && on[part.slot] != i {
+			text = fmt.tprintf("%s:off", text)
+		}
+		append(&names, text)
+		put := make([dynamic]string, context.temp_allocator)
+		number :: proc(put: ^[dynamic]string, key: string, v, stock: f32) {
+			if abs(v - stock) > 1e-4 {
+				append(put, fmt.tprintf("%s=%s", key, short_number(v)))
+			}
+		}
+		for key, k in ([3]string{"x", "y", "z"}) {
+			number(&put, key, part.offset[k], 0)
+		}
+		for key, k in ([3]string{"pitch", "yaw", "roll"}) {
+			number(&put, key, part.angles[k], 0)
+		}
+		number(&put, "scale", part.scale, 1)
+		number(&put, "aim", part.aim, 0)
+		if part.view != stock.view {
+			append(&put, fmt.tprintf("scope=%s", weapon.SCOPE_VIEWS[part.view][0]))
+		}
+		for key, k in ([3]string{"lens-x", "lens-y", "lens-z"}) {
+			number(&put, key, part.lens_move[k], 0)
+		}
+		number(&put, "lens-size", part.lens_size, 0)
+		quoted :: proc(path: string) -> string {
+			return strings.contains_any(path, ",;") ? fmt.tprintf("\"%s\"", path) : path
+		}
+		if part.lens_file != "" {
+			append(&put, fmt.tprintf("lens=%s", quoted(part.lens_file)))
+		}
+		if part.look.reticle == .Image {
+			if part.look.image != "" {
+				append(&put, fmt.tprintf("reticle=%s", quoted(part.look.image)))
+			}
+		} else if part.look.reticle != stock.look.reticle {
+			append(&put, fmt.tprintf("reticle=%s", weapon.RETICLES[part.look.reticle][0]))
+		}
+		number(&put, "reticle-size", part.look.size, stock.look.size)
+		number(&put, "reticle-line", part.look.line, stock.look.line)
+		number(&put, "rim", part.look.rim, stock.look.rim)
+		if part.look.tint != stock.look.tint {
+			append(&put, fmt.tprintf("tint=%s %s %s", short_number(part.look.tint.x), short_number(part.look.tint.y), short_number(part.look.tint.z)))
+		}
+		if part.effect != stock.effect {
+			append(&put, fmt.tprintf("effect=%s", weapon.ATTACH_EFFECTS[part.effect][0]))
+		}
+		if part.night != stock.night {
+			style := weapon.night_style(part.night.style)
+			if part.night.style != .Image {
+				append(&put, fmt.tprintf("night=%s", weapon.NIGHT_STYLES[part.night.style][0]))
+			} else if part.night.image != "" {
+				append(&put, fmt.tprintf("night=%s", quoted(part.night.image)))
+			}
+			if part.night.color != style.color {
+				append(&put, fmt.tprintf("night-color=%s %s %s", short_number(part.night.color.x), short_number(part.night.color.y), short_number(part.night.color.z)))
+			}
+			number(&put, "night-brightness", part.night.brightness, style.brightness)
+			number(&put, "night-contrast", part.night.contrast, style.contrast)
+			number(&put, "night-grain", part.night.grain, style.grain)
+		}
+		if part.sound != "" {
+			append(&put, fmt.tprintf("sound=%s", quoted(part.sound)))
+		}
+		if part.color != stock.color {
+			append(&put, fmt.tprintf("color=%s %s %s", short_number(part.color.x), short_number(part.color.y), short_number(part.color.z)))
+		}
+		for info, stat in weapon.ATTACH_STATS {
+			number(&put, info.key, part.stats[stat], stock.stats[stat])
+		}
+		if len(put) > 0 {
+			append(&changed, fmt.tprintf("%s:%s", made ? part.source : weapon.file_name_of(part.source), strings.join(put[:], ",", context.temp_allocator)))
+		}
+	}
+	return strings.join(names[:], ",", context.temp_allocator), strings.join(changed[:], ";", context.temp_allocator)
+}
+
+// What an attachment changes, in a line: "+25% zoom" is "1.25x zoom".
+weapon_attach_text :: proc(part: weapon.Attachment) -> string {
+	parts := make([dynamic]string, context.temp_allocator)
+	for info, stat in weapon.ATTACH_STATS {
+		v := part.stats[stat]
+		if stat == .Zoom {
+			if part.slot == .Sight && v > 1 {
+				append(&parts, fmt.tprintf("%sx zoom", short_number(v)))
+			}
+		} else if v != 0 {
+			append(&parts, fmt.tprintf("%s%s%% %s", v > 0 ? "+" : "", short_number(v), strings.to_lower(info.label, context.temp_allocator)))
+		}
+	}
+	if weapon.attach_through_lens(part) {
+		append(&parts, "magnified in its own lens")
+		if part.night.style != .Off {
+			append(&parts, "night vision")
+		}
+	}
+	if part.sound != "" {
+		append(&parts, fmt.tprintf("shots sound like %s", weapon.file_name_of(part.sound)))
+	}
+	return strings.join(parts[:], ", ", context.temp_allocator)
 }
 
 // A number with at most two decimals and no trailing zeros: 12, 3.5, -0.25.

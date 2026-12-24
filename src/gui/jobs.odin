@@ -89,6 +89,7 @@ Job_Kind :: enum {
 	Weapon_Bake,
 	// The stock third-person animations downloaded into a project.
 	Weapon_Stock,
+	Weapon_Attach,
 	// Ragdoll and hitboxes: a model read and mapped; a ragdoll written.
 	Ragdoll_Open,
 	Ragdoll_Write,
@@ -102,6 +103,10 @@ Job_Kind :: enum {
 	Lod_Open,
 	Lod_Build,
 	Lod_Write,
+	// Breakable Props: a model read; cut into pieces; written.
+	Breakable_Open,
+	Breakable_Build,
+	Breakable_Write,
 	// The Material converter: sources read; thumbnails; a material's maps
 	// for the preview; a conversion.
 	Material_Scan,
@@ -238,6 +243,7 @@ Job :: struct {
 	ragdoll:           Ragdoll_Job,
 	sway:              Sway_Job,
 	lod:               Lod_Job,
+	breakable:         Breakable_Job,
 	material:          Material_Job,
 	unity:             Unity_Job,
 	unreal:            Unreal_Job,
@@ -522,7 +528,7 @@ job_run :: proc(job: ^Job) {
 		job.ok, job.error = usecases.setup_run(s, job.plan, job.options, job_log(job), &job.setup)
 	case .Arm_Stock, .Arm_Source, .Arm_Target, .Arm_Save_Mapping, .Arm_Preview, .Arm_Convert:
 		arm_job_run(job, s)
-	case .Weapon_Open, .Weapon_Bake, .Weapon_Stock:
+	case .Weapon_Open, .Weapon_Bake, .Weapon_Stock, .Weapon_Attach:
 		weapon_job_run(job, s)
 	case .Ragdoll_Open, .Ragdoll_Write:
 		ragdoll_job_run(job, s)
@@ -530,6 +536,8 @@ job_run :: proc(job: ^Job) {
 		sway_job_run(job, s)
 	case .Lod_Open, .Lod_Build, .Lod_Write:
 		lod_job_run(job, s)
+	case .Breakable_Open, .Breakable_Build, .Breakable_Write:
+		breakable_job_run(job, s)
 	case .Material_Scan, .Material_Thumbs, .Material_Preview, .Material_Convert:
 		material_job_run(job, s)
 	case .Unity_Open, .Unity_Thumbs, .Unity_Import:
