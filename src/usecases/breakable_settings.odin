@@ -1,0 +1,409 @@
+package usecases
+
+import "core:fmt"
+import "core:math"
+import "core:strconv"
+import "core:strings"
+
+import "../domain"
+
+// Breakable Props' settings under one set of names: the command line's flags,
+// the file kept beside a model and the command the window shows all read and
+// write them through breakable_set and breakable_get.
+
+Breakable_Collision :: enum u8 {
+	// The model's own, or one made when it has none.
+	Auto,
+	Keep,
+	// Made from the mesh, in place of the model's own.
+	Make,
+}
+
+BREAKABLE_COLLISION_NAMES := [Breakable_Collision]string {
+	.Auto = "auto",
+	.Keep = "keep",
+	.Make = "make",
+}
+
+Breakable_Settings :: struct {
+	cut:              domain.Fracture_Options,
+	// "auto", "outside" or a .vmat.
+	inside:           string,
+	// "" picks one from the material.
+	surface:          string,
+	// Kilograms of all pieces together; 0 from their volume.
+	mass:             f32,
+	// Convex hulls a piece may have.
+	hulls:            int,
+	collision:        Breakable_Collision,
+	// Played as it breaks: "auto", "none" or a .sound.
+	break_sound:      string,
+	health:           f32,
+	// Inches a second a hit must have to hurt it.
+	impact_speed:     f32,
+	// What a hit at that speed costs; 0 for a tenth of its mass.
+	impact_damage:    f32,
+	flammable:        bool,
+	explosive:        bool,
+	explosive_damage: f32,
+	explosive_radius: f32,
+	explosive_force:  f32,
+	fade:             f32,
+	// Pieces shorter than this are made on each player's own machine.
+	local_below:      f32,
+	second_health:    f32,
+	// The prefab beside the model, and whether its prop stays put until it
+	// breaks.
+	prefab:           bool,
+	fixed:            bool,
+}
+
+breakable_defaults :: proc() -> Breakable_Settings {
+	return {
+		cut = domain.FRACTURE_DEFAULTS,
+		inside = "auto",
+		hulls = 4,
+		break_sound = "auto",
+		health = 100,
+		impact_speed = 500,
+		explosive_damage = 100,
+		explosive_radius = 250,
+		explosive_force = 1,
+		fade = 20,
+		local_below = 12,
+		second_health = 25,
+		prefab = true,
+	}
+}
+
+Breakable_Preset :: enum u8 {
+	Window,
+	Crate,
+	Vase,
+	Brick_Wall,
+	Metal_Barrel,
+	Explosive_Barrel,
+}
+
+BREAKABLE_PRESET_NAMES := [Breakable_Preset]string {
+	.Window           = "window",
+	.Crate            = "crate",
+	.Vase             = "vase",
+	.Brick_Wall       = "brick-wall",
+	.Metal_Barrel     = "metal-barrel",
+	.Explosive_Barrel = "explosive-barrel",
+}
+
+// A preset is these settings over the defaults; the material, the impact
+// point and the grain, which are the model's, stay.
+@(private = "file")
+breakable_presets := [Breakable_Preset][][2]string {
+	.Window           = {{"style", "glass"}, {"pieces", "36"}, {"variation", "0.6"}, {"rough", "0"}, {"health", "10"}, {"impact-speed", "150"}, {"impact-damage", "20"}, {"fade", "12"}, {"local-below", "24"}, {"static", "on"}},
+	.Crate            = {{"style", "wood"}, {"parts", "auto"}, {"pieces", "16"}, {"rough", "0.5"}, {"health", "60"}, {"impact-speed", "400"}, {"impact-damage", "40"}, {"flammable", "on"}, {"fade", "20"}, {"local-below", "12"}},
+	.Vase             = {{"style", "stone"}, {"pieces", "18"}, {"variation", "0.7"}, {"rough", "0.2"}, {"detail", "1"}, {"wall", "0.3"}, {"health", "5"}, {"impact-speed", "150"}, {"impact-damage", "20"}, {"fade", "15"}, {"local-below", "24"}},
+	.Brick_Wall       = {{"style", "stone"}, {"pieces", "24"}, {"variation", "0.4"}, {"rough", "0.8"}, {"detail", "3"}, {"health", "300"}, {"impact-speed", "600"}, {"fade", "30"}, {"local-below", "10"}, {"second", "4"}, {"second-share", "4"}, {"second-health", "80"}, {"static", "on"}},
+	.Metal_Barrel     = {{"style", "metal"}, {"pieces", "8"}, {"variation", "0.4"}, {"rough", "0.2"}, {"detail", "1"}, {"health", "150"}, {"impact-speed", "800"}, {"fade", "20"}, {"local-below", "8"}},
+	.Explosive_Barrel = {{"style", "metal"}, {"pieces", "10"}, {"variation", "0.6"}, {"rough", "0.4"}, {"detail", "2"}, {"health", "50"}, {"impact-speed", "1000"}, {"flammable", "on"}, {"explosive", "on"}, {"blast-damage", "100"}, {"blast-radius", "250"}, {"blast-force", "1"}, {"fade", "15"}, {"local-below", "12"}},
+}
+
+breakable_preset :: proc(preset: Breakable_Preset, from: Breakable_Settings) -> Breakable_Settings {
+	out := breakable_defaults()
+	out.cut.seed, out.cut.impact, out.cut.grain = from.cut.seed, from.cut.impact, from.cut.grain
+	out.cut.surfaces, out.cut.name, out.cut.threads = from.cut.surfaces, from.cut.name, from.cut.threads
+	out.inside, out.surface, out.break_sound = from.inside, from.surface, from.break_sound
+	out.collision, out.prefab = from.collision, from.prefab
+	for pair in breakable_presets[preset] {
+		problem := breakable_set(&out, pair[0], pair[1])
+		assert(problem == "", problem)
+	}
+	return out
+}
+
+// Every setting's name, in the order they are listed.
+BREAKABLE_KEYS := [?]string {
+	"style",
+	"parts",
+	"pieces",
+	"variation",
+	"smallest",
+	"seed",
+	"impact",
+	"grain",
+	"rough",
+	"detail",
+	"openings",
+	"thickness",
+	"wall",
+	"inside",
+	"inside-size",
+	"surface",
+	"mass",
+	"hulls",
+	"collision",
+	"break-sound",
+	"health",
+	"impact-speed",
+	"impact-damage",
+	"flammable",
+	"explosive",
+	"blast-damage",
+	"blast-radius",
+	"blast-force",
+	"fade",
+	"local-below",
+	"second",
+	"second-share",
+	"second-health",
+	"prefab",
+	"static",
+}
+
+@(private = "file")
+number_slot :: proc(s: ^Breakable_Settings, key: string) -> (slot: ^f32, low, high: f32) {
+	switch key {
+	case "variation":
+		return &s.cut.variation, 0, 1
+	case "smallest":
+		return &s.cut.smallest, 0, 10000
+	case "rough":
+		return &s.cut.rough, 0, 1
+	case "thickness":
+		return &s.cut.thickness, 0, 1000
+	case "inside-size":
+		return &s.cut.inside_size, 0.1, 10000
+	case "mass":
+		return &s.mass, 0, 1_000_000
+	case "health":
+		return &s.health, 0.01, 1_000_000
+	case "impact-speed":
+		return &s.impact_speed, 1, 100_000
+	case "impact-damage":
+		return &s.impact_damage, 0, 1_000_000
+	case "blast-damage":
+		return &s.explosive_damage, 0.01, 1_000_000
+	case "blast-radius":
+		return &s.explosive_radius, 0.01, 100_000
+	case "blast-force":
+		return &s.explosive_force, 0.01, 100_000
+	case "fade":
+		return &s.fade, 0, 100_000
+	case "local-below":
+		return &s.local_below, 0, 100_000
+	case "second-health":
+		return &s.second_health, 0.01, 1_000_000
+	}
+	return nil, 0, 0
+}
+
+@(private = "file")
+count_slot :: proc(s: ^Breakable_Settings, key: string) -> (slot: ^int, low, high: int) {
+	switch key {
+	case "pieces":
+		return &s.cut.count, 0, domain.FRACTURE_MOST_PIECES
+	case "seed":
+		return &s.cut.seed, 0, 1_000_000_000
+	case "detail":
+		return &s.cut.detail, 0, 4
+	case "hulls":
+		return &s.hulls, 1, 16
+	case "second":
+		return &s.cut.second_count, 0, 50
+	}
+	return nil, 0, 0
+}
+
+@(private = "file")
+switch_slot :: proc(s: ^Breakable_Settings, key: string) -> ^bool {
+	switch key {
+	case "flammable":
+		return &s.flammable
+	case "explosive":
+		return &s.explosive
+	case "prefab":
+		return &s.prefab
+	case "static":
+		return &s.fixed
+	}
+	return nil
+}
+
+// Sets one setting from its text; "" or what is wrong with it.
+breakable_set :: proc(s: ^Breakable_Settings, key, text: string, allocator := context.allocator) -> (problem: string) {
+	value := strings.trim_space(text)
+	if slot, low, high := number_slot(s, key); slot != nil {
+		v, ok := strconv.parse_f32(value)
+		if !ok || !(v >= low && v <= high) {
+			return fmt.tprintf("%s takes a number from %g to %g", key, low, high)
+		}
+		slot^ = v
+		return ""
+	}
+	if slot, low, high := count_slot(s, key); slot != nil {
+		v, ok := strconv.parse_int(value, 10)
+		if !ok || v < low || v > high {
+			return fmt.tprintf("%s takes a whole number from %d to %d", key, low, high)
+		}
+		slot^ = v
+		return ""
+	}
+	if slot := switch_slot(s, key); slot != nil {
+		if value != "on" && value != "off" {
+			return fmt.tprintf("%s is on or off", key)
+		}
+		slot^ = value == "on"
+		return ""
+	}
+	choose :: proc(names: [$E]string, key, value: string, now: E) -> (choice: E, problem: string) {
+		names := names
+		for name, e in names {
+			if name == value {
+				return e, ""
+			}
+		}
+		list := make([dynamic]string, context.temp_allocator)
+		for name in names {
+			append(&list, name)
+		}
+		return now, fmt.tprintf("%s is one of %s", key, strings.join(list[:], ", ", context.temp_allocator))
+	}
+	switch key {
+	case "style":
+		s.cut.style, problem = choose(domain.FRACTURE_STYLE_NAMES, key, value, s.cut.style)
+	case "parts":
+		s.cut.parts, problem = choose(domain.FRACTURE_PARTS_NAMES, key, value, s.cut.parts)
+	case "openings":
+		s.cut.openings, problem = choose(domain.FRACTURE_OPENING_NAMES, key, value, s.cut.openings)
+	case "collision":
+		s.collision, problem = choose(BREAKABLE_COLLISION_NAMES, key, value, s.collision)
+	case "impact":
+		if value == "centre" || value == "center" {
+			s.cut.impact = nil
+			return ""
+		}
+		p, ok := breakable_point(value)
+		if !ok {
+			return "impact is a point X,Y,Z in the model's inches, or centre"
+		}
+		s.cut.impact = p
+	case "grain":
+		switch value {
+		case "auto":
+			s.cut.grain = nil
+		case "x":
+			s.cut.grain = [3]f32{1, 0, 0}
+		case "y":
+			s.cut.grain = [3]f32{0, 1, 0}
+		case "z":
+			s.cut.grain = [3]f32{0, 0, 1}
+		case:
+			p, ok := breakable_point(value)
+			if !ok || p == {} {
+				return "grain is auto, x, y, z or a direction X,Y,Z"
+			}
+			s.cut.grain = p
+		}
+	case "wall":
+		switch value {
+		case "auto":
+			s.cut.wall = -1
+		case "solid":
+			s.cut.wall = 0
+		case:
+			v, ok := strconv.parse_f32(value)
+			if !ok || !(v >= 0 && v <= 1000) {
+				return "wall is auto, solid or a thickness in inches"
+			}
+			s.cut.wall = v
+		}
+	case "second-share":
+		v, ok := strconv.parse_f32(strings.trim_suffix(value, "%"))
+		if !ok || !(v >= 0 && v <= 100) {
+			return "second-share takes a percent from 0 to 100"
+		}
+		s.cut.second_share = v / 100
+	case "inside":
+		if value != "auto" && value != "outside" && !strings.has_suffix(strings.to_lower(value, context.temp_allocator), ".vmat") {
+			return "inside is auto, outside or a material, a .vmat"
+		}
+		s.inside = strings.clone(value, allocator)
+	case "surface":
+		s.surface = value == "auto" ? "" : strings.clone(value, allocator)
+	case "break-sound":
+		if value != "auto" && value != "none" && !strings.has_suffix(strings.to_lower(value, context.temp_allocator), ".sound") {
+			return "break-sound is auto, none or a .sound"
+		}
+		s.break_sound = strings.clone(value, allocator)
+	case:
+		return fmt.tprintf("there is no setting named %s", key)
+	}
+	return
+}
+
+@(private = "file")
+breakable_point :: proc(text: string) -> (p: [3]f32, ok: bool) {
+	words := strings.split(text, ",", context.temp_allocator)
+	if len(words) != 3 {
+		return
+	}
+	for w, i in words {
+		p[i] = strconv.parse_f32(strings.trim_space(w)) or_return
+		if math.is_nan(p[i]) || math.is_inf(p[i]) {
+			return {}, false
+		}
+	}
+	return p, true
+}
+
+// One setting's text, as breakable_set takes it.
+breakable_get :: proc(settings: Breakable_Settings, key: string, allocator := context.temp_allocator) -> string {
+	s := settings
+	if slot, _, _ := number_slot(&s, key); slot != nil {
+		return fmt.aprintf("%g", slot^, allocator = allocator)
+	}
+	if slot, _, _ := count_slot(&s, key); slot != nil {
+		return fmt.aprintf("%d", slot^, allocator = allocator)
+	}
+	if slot := switch_slot(&s, key); slot != nil {
+		return slot^ ? "on" : "off"
+	}
+	point :: proc(p: [3]f32, allocator := context.temp_allocator) -> string {
+		return fmt.aprintf("%g,%g,%g", p.x, p.y, p.z, allocator = allocator)
+	}
+	switch key {
+	case "style":
+		return domain.FRACTURE_STYLE_NAMES[s.cut.style]
+	case "parts":
+		return domain.FRACTURE_PARTS_NAMES[s.cut.parts]
+	case "openings":
+		return domain.FRACTURE_OPENING_NAMES[s.cut.openings]
+	case "collision":
+		return BREAKABLE_COLLISION_NAMES[s.collision]
+	case "impact":
+		p, set := s.cut.impact.?
+		return set ? point(p, allocator) : "centre"
+	case "grain":
+		p, set := s.cut.grain.?
+		switch {
+		case !set:
+			return "auto"
+		case p == {1, 0, 0}:
+			return "x"
+		case p == {0, 1, 0}:
+			return "y"
+		case p == {0, 0, 1}:
+			return "z"
+		}
+		return point(p, allocator)
+	case "wall":
+		return s.cut.wall < 0 ? "auto" : s.cut.wall == 0 ? "solid" : fmt.aprintf("%g", s.cut.wall, allocator = allocator)
+	case "second-share":
+		return fmt.aprintf("%g", math.round(s.cut.second_share * 1e5) / 1e3, allocator = allocator)
+	case "inside":
+		return s.inside
+	case "surface":
+		return s.surface == "" ? "auto" : s.surface
+	case "break-sound":
+		return s.break_sound
+	}
+	return ""
+}

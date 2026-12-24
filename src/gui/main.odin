@@ -245,6 +245,8 @@ window_close :: proc(kind: Window) {
 		sway_window_closed()
 	case .Lod:
 		lod_window_closed()
+	case .Breakable:
+		breakable_window_closed()
 	case .Material:
 		material_window_closed()
 	case .Unity:
@@ -515,6 +517,8 @@ window_content :: proc() {
 		sway_frame()
 	case .Lod:
 		lod_frame()
+	case .Breakable:
+		breakable_frame()
 	case .Material:
 		material_frame()
 	case .Unity:

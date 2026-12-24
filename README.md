@@ -37,6 +37,7 @@ Toolgun is a desktop toolkit for [s&box](https://sbox.game/). Rig characters, re
 - **Importers:** Unity, Unreal and Godot.
 - **Weapon Importer:** turn a gun or melee model into a working s&box weapon with hands, animations, stats and icons.
 - **Assets:** LODs and collision, Material converter, Shader quality and Asset check.
+- **Breakable Props:** cut any model into glass, wood, stone or metal pieces that fall apart in s&box when it is hit.
 - **Publish:** put a model on sbox.game without opening the editor.
 - **Projects:** create and launch projects, switch branches, update the editor and fix setup issues with Doctor.
 - **Automation:** command line and s&box editor MCP tools.

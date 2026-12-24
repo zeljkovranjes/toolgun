@@ -102,6 +102,10 @@ Job_Kind :: enum {
 	Lod_Open,
 	Lod_Build,
 	Lod_Write,
+	// Breakable Props: a model read; cut into pieces; written.
+	Breakable_Open,
+	Breakable_Build,
+	Breakable_Write,
 	// The Material converter: sources read; thumbnails; a material's maps
 	// for the preview; a conversion.
 	Material_Scan,
@@ -238,6 +242,7 @@ Job :: struct {
 	ragdoll:           Ragdoll_Job,
 	sway:              Sway_Job,
 	lod:               Lod_Job,
+	breakable:         Breakable_Job,
 	material:          Material_Job,
 	unity:             Unity_Job,
 	unreal:            Unreal_Job,
@@ -530,6 +535,8 @@ job_run :: proc(job: ^Job) {
 		sway_job_run(job, s)
 	case .Lod_Open, .Lod_Build, .Lod_Write:
 		lod_job_run(job, s)
+	case .Breakable_Open, .Breakable_Build, .Breakable_Write:
+		breakable_job_run(job, s)
 	case .Material_Scan, .Material_Thumbs, .Material_Preview, .Material_Convert:
 		material_job_run(job, s)
 	case .Unity_Open, .Unity_Thumbs, .Unity_Import:

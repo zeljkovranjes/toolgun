@@ -561,11 +561,35 @@ SURFACE_WORDS := [?][2]string {
 surface_guess :: proc(material: string) -> string {
 	name := strings.to_lower(material, context.temp_allocator)
 	for w in SURFACE_WORDS {
-		if strings.contains(name, w[0]) {
+		if surface_word(name, w[0]) {
 			return w[1]
 		}
 	}
 	return "default"
+}
+
+// Whether a name has the word. One of three letters must stand by itself: an
+// office is not of ice, nor a painting of tin.
+@(private = "file")
+surface_word :: proc(name, word: string) -> bool {
+	if len(word) > 3 {
+		return strings.contains(name, word)
+	}
+	letter :: proc(s: string, i: int) -> bool {
+		return i >= 0 && i < len(s) && s[i] >= 'a' && s[i] <= 'z'
+	}
+	for from := 0; from < len(name); {
+		at := strings.index(name[from:], word)
+		if at < 0 {
+			return false
+		}
+		at += from
+		if !letter(name, at - 1) && !letter(name, at + len(word)) {
+			return true
+		}
+		from = at + 1
+	}
+	return false
 }
 
 // The surfaces s&box ships with: what a guess may name.

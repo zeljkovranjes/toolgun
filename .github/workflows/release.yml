@@ -161,6 +161,13 @@ jobs:
           odin test tests -out:build/weapon-tests -vet -strict-style "${flags[@]}" \
             -define:ODIN_TEST_NAMES=tests.stats_set_by_hand_survive_the_setup_and_a_new_type,tests.stats_on_the_command_line_are_checked,tests.the_test_range_fires_as_the_stats_say,tests.the_test_range_reloads_as_the_stats_say,tests.the_test_range_swings_within_reach,tests.weapon_sounds_go_to_their_action,tests.weapon_sounds_are_found_beside_the_weapon,tests.a_bare_gun_gets_hands_and_basic_animations,tests.a_bake_carries_the_stats,tests.character_clips_go_to_the_weapon_they_are_for,tests.third_person_files_picture_and_category_stay_in_the_setup,tests.a_baked_gun_is_pictured_and_held_straight,tests.coarser_copies_of_a_mesh_are_left_out
 
+      - name: Check that breakable props are cut, written and replaced
+        run: |
+          flags=()
+          if [ "$RUNNER_OS" = Windows ]; then flags+=(-linker:msvc); fi
+          odin test tests -out:build/breakable-tests -vet -strict-style "${flags[@]}" \
+            -define:ODIN_TEST_NAMES=tests.breakable_pieces_add_up_to_the_model,tests.breakable_seed_decides_the_pieces,tests.breakable_mends_open_thin_and_inverted_parts,tests.breakable_follows_the_impact_and_breaks_twice,tests.breakable_reads_what_a_model_is_made_of,tests.breakable_model_is_written_and_replaced,tests.breakable_leaves_the_rest_of_a_model_alone,tests.breakable_settings_read_back
+
       # Exercise HTTPS and repair on each OS without making every release
       # depend on Hugging Face availability or downloading 20 GB per runner.
       - name: Verify ActionMeshV2 downloads with a pinned upstream file
