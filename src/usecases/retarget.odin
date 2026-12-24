@@ -115,13 +115,14 @@ Retarget_Target :: struct {
 // for a VMDL outside it. images false leaves the textures undecoded (images
 // nil, material reports empty), for work that needs only the skeleton and clips.
 // static_meshes also opens models without bones (props): their meshes in
-// model space and an empty skeleton.
-retarget_open :: proc(s: Services, path: string, allocator := context.allocator, engine_path := "", images := true, static_meshes := false) -> (source: Retarget_Source, error: string) {
-	return retarget_open_nested(s, path, allocator, engine_path, images, static_meshes, nil)
+// model space and an empty skeleton. motion_model is the PMX or PMD an MMD
+// motion moves, in place of the one found beside it.
+retarget_open :: proc(s: Services, path: string, allocator := context.allocator, engine_path := "", images := true, static_meshes := false, motion_model := "") -> (source: Retarget_Source, error: string) {
+	return retarget_open_nested(s, path, allocator, engine_path, images, static_meshes, nil, motion_model)
 }
 
 @(private = "file")
-retarget_open_nested :: proc(s: Services, path: string, allocator: runtime.Allocator, engine_path: string, images, static_meshes: bool, ancestors: []string) -> (source: Retarget_Source, error: string) {
+retarget_open_nested :: proc(s: Services, path: string, allocator: runtime.Allocator, engine_path: string, images, static_meshes: bool, ancestors: []string, motion_model := "") -> (source: Retarget_Source, error: string) {
 	context.allocator = allocator
 	data, ok := s.files.read_file(path, allocator)
 	if !ok {
@@ -159,7 +160,7 @@ retarget_open_nested :: proc(s: Services, path: string, allocator: runtime.Alloc
 		scene, error = dmx.read(data)
 	case ".pmx", ".pmd", ".vmd", ".vpd":
 		source.kind = .MMD
-		source.companion = companion(s, path, data)
+		source.companion = motion_model != "" ? motion_model : companion(s, path, data)
 		scene, error = mmd.read(data, read_companion(s, source.companion))
 	case ".dff", ".anm", ".an5":
 		source.kind = .RenderWare
@@ -228,8 +229,9 @@ retarget_open_nested :: proc(s: Services, path: string, allocator: runtime.Alloc
 }
 
 // Decodes one clip of a source onto its skeleton: bones the clip does not move
-// hold their rest.
-retarget_load_clip :: proc(s: Services, source: Retarget_Source, index: int, allocator := context.allocator) -> (clip: domain.Clip, error: string) {
+// hold their rest. own_rate keeps the frame rate a glTF animation's keys are at
+// in place of the one glTF clips are read with.
+retarget_load_clip :: proc(s: Services, source: Retarget_Source, index: int, allocator := context.allocator, own_rate := false) -> (clip: domain.Clip, error: string) {
 	context.allocator = allocator
 	if index < 0 || index >= len(source.clip_sources) {
 		return {}, "no such clip"
@@ -271,7 +273,7 @@ retarget_load_clip :: proc(s: Services, source: Retarget_Source, index: int, all
 		}
 	case ".glb", ".gltf", ".vrm":
 		folder := Folder_Loader{s, filepath.dir(file)}
-		clip, own, error = gltf.read_clip(data, {load_relative, &folder}, from.take)
+		clip, own, error = gltf.read_clip(data, {load_relative, &folder}, from.take, own_rate = own_rate)
 	case ".bvh":
 		clip, own, error = bvh.read_clip(string(data))
 	case ".dmx":
@@ -1996,6 +1998,9 @@ read_companion :: proc(s: Services, file: string) -> []byte {
 	return data
 }
 
+@(private)
+MMD_PHYSICS_NOTE :: "MMD rigid-body physics (hair, skirts) is not simulated"
+
 // What a motion was read against, for review.
 @(private)
 note_companion :: proc(source: ^Retarget_Source, notes: ^[dynamic]string) {
@@ -2007,7 +2012,7 @@ note_companion :: proc(source: ^Retarget_Source, notes: ^[dynamic]string) {
 		} else if strings.equal_fold(format, ".vmd") || strings.equal_fold(format, ".vpd") {
 			append(notes, "motion on a standard MMD humanoid: no PMX/PMD beside it moves its bones")
 		}
-		append(notes, "MMD rigid-body physics (hair, skirts) is not simulated")
+		append(notes, MMD_PHYSICS_NOTE)
 	case .RenderWare:
 		if source.companion != "" {
 			append(notes, fmt.aprintf("animation on %s's skeleton", filepath.base(source.companion)))

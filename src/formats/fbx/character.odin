@@ -927,3 +927,32 @@ has_vertex_colors :: proc(geometry: Node) -> bool {
 	}
 	return false
 }
+
+// A file's materials with every map they name, in the order read lists them,
+// and the textures it embeds.
+read_scene_materials :: proc(data: []byte, allocator := context.allocator) -> (materials: []model.Source_Material, embedded: []model.Embedded_Texture, error: string) {
+	context.allocator = allocator
+	root: Node
+	if root, error = parse(data); error != "" {
+		return
+	}
+	s: Loaded
+	if error = load_objects(&s, root); error != "" {
+		return
+	}
+	all, material_of := read_source_materials(&s, root)
+	list := make([dynamic]model.Source_Material)
+	seen := make(map[int]bool, 16, context.temp_allocator)
+	for o, i in s.objects {
+		if o.class != "Model" || o.sub != "Mesh" {
+			continue
+		}
+		for c in s.connections {
+			if c.parent == i && s.objects[c.child].class == "Material" && !seen[c.child] {
+				seen[c.child] = true
+				append(&list, all[material_of[c.child]])
+			}
+		}
+	}
+	return list[:], read_embedded(root), ""
+}

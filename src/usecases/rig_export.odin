@@ -271,29 +271,7 @@ rig_export :: proc(s: Services, character: ^domain.Rig_Character, rig: ^domain.R
 	if !step(progress) {
 		return nil, "Cancelled."
 	}
-	// Portable formats link the textures through the materials folder.
-	portable := make([]domain.Rig_Source_Material, len(source_materials), context.temp_allocator)
-	prefix := plan.material_directory == "" ? "" : filepath.base(plan.material_directory)
-	for m, i in source_materials {
-		portable[i] = m
-		if prefix == "" {
-			continue
-		}
-		p := &portable[i]
-		for field in ([]^string{&p.color_texture, &p.normal_texture, &p.roughness_texture, &p.metallic_roughness_texture, &p.metalness_texture, &p.occlusion_texture, &p.emissive_texture, &p.opacity_texture}) {
-			if field^ != "" {
-				field^ = strings.concatenate({prefix, "/", field^}, context.temp_allocator)
-			}
-		}
-		if sg, ok := &p.specular_glossiness.?; ok {
-			if sg.diffuse_texture != "" {
-				sg.diffuse_texture = strings.concatenate({prefix, "/", sg.diffuse_texture}, context.temp_allocator)
-			}
-			if sg.specular_glossiness_texture != "" {
-				sg.specular_glossiness_texture = strings.concatenate({prefix, "/", sg.specular_glossiness_texture}, context.temp_allocator)
-			}
-		}
-	}
+	portable := linked_materials(source_materials, plan.material_directory == "" ? "" : filepath.base(plan.material_directory))
 	export_mesh, export_rig := character, rig
 	optimized: domain.Rig_Character
 	skin: domain.Rig_Generated
@@ -969,4 +947,100 @@ packed_opacity :: proc(c: ^Vmat_Context, v: ^domain.Rig_Vmat, factor: f32) {
 	stage(c.st, output, alpha)
 	v.opacity = relative_to(c.assets, output)
 	v.alpha_test, v.translucent = cutout, !cutout
+}
+
+// Portable formats link the textures through the folder they are in, "" for
+// the file's own.
+@(private = "file")
+linked_materials :: proc(materials: []domain.Rig_Source_Material, folder: string) -> []domain.Rig_Source_Material {
+	linked := make([]domain.Rig_Source_Material, len(materials), context.temp_allocator)
+	copy(linked, materials)
+	if folder == "" {
+		return linked
+	}
+	for &p in linked {
+		for field in ([]^string{&p.color_texture, &p.normal_texture, &p.roughness_texture, &p.metallic_roughness_texture, &p.metalness_texture, &p.occlusion_texture, &p.emissive_texture, &p.opacity_texture}) {
+			if field^ != "" {
+				field^ = strings.concatenate({folder, "/", field^}, context.temp_allocator)
+			}
+		}
+		if sg, ok := &p.specular_glossiness.?; ok {
+			if sg.diffuse_texture != "" {
+				sg.diffuse_texture = strings.concatenate({folder, "/", sg.diffuse_texture}, context.temp_allocator)
+			}
+			if sg.specular_glossiness_texture != "" {
+				sg.specular_glossiness_texture = strings.concatenate({folder, "/", sg.specular_glossiness_texture}, context.temp_allocator)
+			}
+		}
+	}
+	return linked
+}
+
+// The files a conversion writes at path: the model, and for a .gltf its buffer
+// and images, which the other formats hold themselves. missing gets the
+// textures that were not found.
+@(private)
+converted_files :: proc(s: Services, c: ^domain.Converted, path: string, format: domain.Convert_Format, missing: ^[dynamic]string, allocator := context.allocator) -> (outputs: []Arm_Output, error: string) {
+	st := Staged {
+		data = make(map[string][]byte, 16, context.temp_allocator),
+	}
+	folder := filepath.dir(path)
+	stem := filepath.stem(path)
+	directory := join2(folder, strings.concatenate({stem, "_files"}, context.temp_allocator))
+	copied, prepared: []domain.Rig_Source_Material
+	if copied, error = copy_textures(s, &st, &c.character, directory, missing); error != "" {
+		return
+	}
+	if prepared, error = prepare_formats(s, &st, copied, directory, format == .FBX ? {.Fbx, .Glb} : {.Glb}); error != "" {
+		return
+	}
+	materials := linked_materials(prepared, filepath.base(directory))
+	list := make([dynamic]Arm_Output, allocator)
+	#partial switch format {
+	case .FBX:
+		embedded := make([dynamic]model.Embedded_Texture, context.temp_allocator)
+		for staged in st.paths {
+			append(&embedded, model.Embedded_Texture{relative_to(folder, staged), st.data[staged]})
+		}
+		c.character.embedded_textures = embedded[:]
+		data: []byte
+		if data, error = domain.converted_fbx(c, materials, allocator); error != "" {
+			return
+		}
+		append(&list, Arm_Output{strings.clone(path, allocator), data})
+	case .GLB, .GLTF:
+		Reader :: struct {
+			s:      Services,
+			st:     ^Staged,
+			folder: string,
+		}
+		reader := Reader{s, &st, folder}
+		textures := domain.Rig_Texture_Reader {
+			read = proc(data: rawptr, path: string) -> ([]byte, bool) {
+				r := (^Reader)(data)
+				return read_staged(r.s, r.st, join2(r.folder, path))
+			},
+			data = &reader,
+		}
+		buffer_name := strings.concatenate({stem, ".bin"}, context.temp_allocator)
+		document, buffer: []byte
+		if document, buffer, error = domain.converted_gltf(c, buffer_name, materials, format == .GLB, textures, allocator); error != "" {
+			return
+		}
+		append(&list, Arm_Output{strings.clone(path, allocator), document})
+		if format == .GLTF {
+			append(&list, Arm_Output{strings.clone(join2(folder, buffer_name), allocator), buffer})
+			// Only the images the file links to, not what they were made from.
+			for staged in st.paths {
+				link := relative_to(folder, staged)
+				for m in materials {
+					if m.color_texture == link || m.metallic_roughness_texture == link || m.normal_texture == link || m.occlusion_texture == link || m.emissive_texture == link {
+						append(&list, Arm_Output{strings.clone(staged, allocator), slice.clone(st.data[staged], allocator)})
+						break
+					}
+				}
+			}
+		}
+	}
+	return list[:], ""
 }

@@ -14,6 +14,7 @@ Tool :: enum {
 	Weapon_Importer,
 	Lod,
 	Breakable,
+	Converter,
 	Material,
 	Unity_Importer,
 	Unreal_Importer,
@@ -103,6 +104,12 @@ TOOLS := [Tool]Tool_Info {
 		name = "Breakable Props",
 		summary = "Cuts any model into glass shards, wood splinters, stone chunks or metal plates that fall apart in s&box when it is shot or hit.",
 		key = "breakable",
+		category = .Models,
+	},
+	.Converter = {
+		name = "File converter",
+		summary = "Turns FBX, BVH, glTF, GLB and MikuMikuDance files into FBX, glTF, GLB or BVH, with skeleton, motion, mesh, weights and materials.",
+		key = "converter",
 		category = .Models,
 	},
 	.Material = {

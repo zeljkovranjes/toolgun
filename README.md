@@ -38,6 +38,7 @@ Toolgun is a desktop toolkit for [s&box](https://sbox.game/). Rig characters, re
 - **Weapon Attachments:** fit sights, silencers, grips, lights and magazines to a gun and swap them in the game.
 - **Models and materials:** LODs and collision, and the Material converter.
 - **Breakable Props:** cut any model into glass, wood, stone or metal pieces that fall apart in s&box when it is hit.
+- **File converter:** turn FBX, BVH, glTF, GLB and MikuMikuDance files into FBX, glTF, GLB or BVH.
 - **Importers:** Unity, Unreal and Godot.
 - **Check and publish:** Asset check, Shader quality, and Publish to put a model on sbox.game without opening the editor.
 - **Projects:** create and launch projects, switch branches, update the editor and fix setup issues with Doctor.

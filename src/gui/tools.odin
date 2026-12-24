@@ -173,6 +173,7 @@ TOOL_WINDOW := [presenters.Tool]Window {
 	.Sway = .Sway,
 	.Lod = .Lod,
 	.Breakable = .Breakable,
+	.Converter = .Converter,
 	.Material = .Material,
 	.Unity_Importer = .Unity,
 	.Unreal_Importer = .Unreal,
@@ -206,6 +207,8 @@ tool_open :: proc(tool: presenters.Tool) {
 		lod_open_window()
 	case .Breakable:
 		breakable_open_window()
+	case .Converter:
+		converter_open_window()
 	case .Material:
 		material_open_window()
 	case .Unity_Importer:

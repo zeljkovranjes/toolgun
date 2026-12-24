@@ -168,6 +168,8 @@ Usage:
                           [--collision hulls|hull|box|sphere|capsule|none] [--hulls N]
                           [--hull-vertices N] [--resolution VOXELS] [--surface NAME]
                           [--no-backup] [--dry-run] [--json] [--timing] [--engine DIR]
+  toolgun convert FILE --to NEW.fbx|.glb|.gltf|.bvh [--model MODEL.pmx] [--clips NAME,...]
+                          [--overwrite] [--dry-run] [--json]
   toolgun breakable MODEL [--to NEW.vmdl] [--reset]
                           [--preset window|crate|vase|brick-wall|metal-barrel|explosive-barrel]
                           [--style auto|glass|wood|stone|metal|parts] [--parts auto|on|off]
@@ -487,6 +489,12 @@ burn breaks and burns where it lands, stick stays in what it hits to be picked u
 folder of images named after its materials, with tint=R G B (0 to 1), material=NAME to change
 one alone, and first for the one it starts with.
 
+convert writes an FBX, BVH, glTF, GLB or MikuMikuDance file (.pmx, .pmd, .vmd) as an FBX,
+glTF, GLB or BVH: skeleton, clips, meshes, skin weights, morphs, materials and textures,
+as far as the new format holds them, and lists what it leaves out. A .vmd motion has no
+skeleton: its .pmx or .pmd is the one beside it, or --model. A BVH holds one motion, so
+several clips are a file each; --clips takes only those named.
+
 breakable cuts a model (a VMDL, FBX, glTF/GLB, OBJ or DMX) into closed pieces that
 s&box's Prop component drops when its health runs out: no code is needed. --style
 glass cracks out from --impact, wood splits along --grain, stone breaks into chunks,
@@ -781,6 +789,8 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return sway_command(s, args[1:])
 	case "lod":
 		return lod_command(s, args[1:])
+	case "convert":
+		return convert_command(s, args[1:])
 	case "breakable":
 		return breakable_command(s, args[1:])
 	case "check":
