@@ -2207,7 +2207,10 @@ public sealed class ToolgunMeleeWeapon : BaseCombatWeapon, Component.IDamageable
 	const float ClickTime = 0.2f;
 
 	TimeSince _swung = 10;
+
+	// The right mouse button, followed here: what it did since the last look.
 	TimeSince _raised = 10;
+	bool _down, _pressed, _released;
 
 	/// <summary>
 	/// The holder's arms are in a swing.
@@ -2221,11 +2224,15 @@ public sealed class ToolgunMeleeWeapon : BaseCombatWeapon, Component.IDamageable
 
 	protected override void Think()
 	{
-		if ( Input.Pressed( "attack2" ) )
+		var down = Input.Down( "attack2" );
+		_pressed = down && !_down;
+		_released = !down && _down;
+		_down = down;
+		if ( _pressed )
 			_raised = 0;
 
 		var ready = NextPrimaryFire <= 0;
-		var blocking = BlockedShare > 0 && ready && Input.Down( "attack2" ) && (HeavyDamage <= 0 || _raised > ClickTime);
+		var blocking = BlockedShare > 0 && ready && down && (HeavyDamage <= 0 || _raised > ClickTime);
 		if ( blocking != IsBlocking )
 		{
 			IsBlocking = blocking;
@@ -2240,7 +2247,7 @@ public sealed class ToolgunMeleeWeapon : BaseCombatWeapon, Component.IDamageable
 
 	protected override void OnHolstered()
 	{
-		IsBlocking = false;
+		IsBlocking = _down = false;
 		base.OnHolstered();
 	}
 
@@ -2252,7 +2259,7 @@ public sealed class ToolgunMeleeWeapon : BaseCombatWeapon, Component.IDamageable
 		if ( HeavyDamage <= 0 )
 			return false;
 
-		return BlockedShare > 0 ? Input.Released( "attack2" ) && _raised <= ClickTime : Input.Pressed( "attack2" );
+		return BlockedShare > 0 ? _released && _raised <= ClickTime : _pressed;
 	}
 
 	public override bool CanPrimaryAttack() => !IsBlocking && base.CanPrimaryAttack();
