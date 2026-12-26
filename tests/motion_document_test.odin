@@ -64,16 +64,24 @@ a_pose_with_its_back_to_a_wall_is_walked_to_from_the_open_side :: proc(t: ^testi
 	context.allocator = context.temp_allocator
 	value, _, _ := jsondoc.parse(LEAN)
 	document, _ := motion.document_read(value)
+	session, _, _ := jsondoc.parse(`{"objectBounds":{"min":[-0.635,-0.635,-1.016],"max":[0.635,0.635,1.016]},"floor":-1.016,"ghosts":[{"node":2,"parts":[
+{"effector":"left_hand","position":[0.3,0,0.9]},{"effector":"right_hand","position":[-0.3,0,0.9]},{"effector":"left_foot","position":[0.1,0,0]},{"effector":"right_foot","position":[-0.1,0,0]},{"effector":"hips","position":[0,0,1]}]}]}`)
+	motion.session_read(&document, session.(jsondoc.Object))
+	node := motion.node_find(document, 2)
+	node.world = motion.Place{{60, 0, 0}, -90}
+	// The wall is at 100, the pose at 60 looks away from it: from below 60, looking at the wall.
 	start, open := motion.open_start(document, document.sequences[0])
 	testing.expect(t, open)
-	// The wall is at 100, the pose at 60 looks away from it: from below 60, looking at the wall.
 	testing.expect(t, start.position.x < 60 && math.abs(start.position.y) < 0.01)
 	testing.expect(t, math.abs(start.yaw) < 0.01)
 	// Facing the wall, a character comes from the open side by itself.
-	node := motion.node_find(document, 2)
-	node.world = motion.Place{{60, 0, 0}, 0}
+	node.world = motion.Place{{60, 0, 0}, 90}
 	_, open = motion.open_start(document, document.sequences[0])
 	testing.expect(t, !open)
+	// The first pose of a new motion stands on the ground in front and looks at the object.
+	place, yaw := motion.first_place(document)
+	testing.expect(t, math.abs(place.x - 0.985) < 1e-4 && math.abs(place.y) < 1e-4 && math.abs(place.z + 1.016) < 1e-4)
+	testing.expect(t, math.abs(math.remainder(yaw + motion.CLIP_FACING - 180, 360)) < 1e-3)
 }
 
 @(test)
@@ -122,6 +130,8 @@ contacts_survive_reading_and_writing :: proc(t: ^testing.T) {
 	component: jsondoc.Object
 	jsondoc.set(&component, "type", string("target_pose"))
 	jsondoc.set(&component, "contacts", value)
+	moved, _, _ := jsondoc.parse(`[{"effector":"hips","position":[0,0,1]},{"effector":"right_hand","position":[0,0,1]}]`)
+	jsondoc.set(&component, "overrides", moved)
 	components: jsondoc.Array
 	append(&components, component)
 	root: jsondoc.Object
@@ -133,6 +143,7 @@ contacts_survive_reading_and_writing :: proc(t: ^testing.T) {
 	document, _ := motion.document_read(object)
 	pose := document.nodes[0].pose.? or_else {}
 	testing.expect_value(t, len(pose.contacts), 2)
+	testing.expect_value(t, pose.moved, bit_set[motion.Part]{.Hips, .Right_Hand})
 	for contact, i in pose.contacts {
 		testing.expect_value(t, contact, contacts[i])
 	}

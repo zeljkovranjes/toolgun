@@ -34,6 +34,8 @@ Pose :: struct {
 	hips:       bool,
 	pins:       bit_set[Pin],
 	contacts:   []Contact,
+	// The parts of the body moved away from where the clip has them.
+	moved:      bit_set[Part],
 }
 
 // A part of the body kept on a point of the object.
@@ -97,6 +99,8 @@ Node :: struct {
 	// In the scene, when the motion belongs to an object there.
 	world:    Maybe(Place),
 	pose:     Maybe(Pose),
+	// How far the pose's figure looks away from its node's +X, in degrees.
+	facing:   f32,
 	// An interaction box's width, depth and height in metres.
 	box:      Maybe([3]f32),
 	pivot:    bool,
@@ -118,7 +122,14 @@ Document :: struct {
 	// Every parent before its children.
 	nodes:     []Node,
 	sequences: []Sequence,
+	// The object as it is seen, its lowest and highest corner, and the ground
+	// in front of it, in its own frame. Known for an object in the scene.
+	bounds:    Maybe([2][3]f32),
+	floor:     Maybe(f32),
 }
+
+// The way clips look on a node that is not turned: along -Y.
+CLIP_FACING :: -90
 
 // A clip a pose can take, by its path under the project's Assets.
 Clip :: struct {
@@ -174,6 +185,62 @@ document_read :: proc(value: jsondoc.Value, allocator := context.allocator) -> (
 	return document, ""
 }
 
+// What a session says about its motion beside the document: which way each
+// pose's figure looks, and the object's size.
+session_read :: proc(document: ^Document, session: jsondoc.Object) {
+	for item in array(session, "ghosts") {
+		ghost, is_ghost := item.(jsondoc.Object)
+		node := is_ghost ? node_find(document^, int(number(ghost, "node"))) : nil
+		if node == nil {
+			continue
+		}
+		// From the right side of the body to its left, by hands and feet.
+		left: [2]f32
+		for part in array(ghost, "parts") {
+			p, is_part := part.(jsondoc.Object)
+			if !is_part {
+				continue
+			}
+			at := vector(p, "position").xy
+			of, known := part_of(domain.string_member(p, "effector"))
+			if !known {
+				continue
+			}
+			#partial switch of {
+			case .Left_Hand, .Left_Foot:
+				left += at
+			case .Right_Hand, .Right_Foot:
+				left -= at
+			}
+		}
+		if abs(left.x) + abs(left.y) > 0.05 {
+			node.facing = math.to_degrees(math.atan2(-left.x, left.y))
+		}
+	}
+	if found, _ := jsondoc.get(session, "objectBounds"); found != nil {
+		if bounds, is_object := found.(jsondoc.Object); is_object {
+			document.bounds = [2][3]f32{vector(bounds, "min"), vector(bounds, "max")}
+		}
+	}
+	if found, _ := jsondoc.get(session, "floor"); found != nil {
+		if _, is_number := found.(jsondoc.Number); is_number {
+			document.floor = number(session, "floor")
+		}
+	}
+}
+
+// Where the first pose of a motion goes: on the ground in front of the object,
+// looking at it.
+first_place :: proc(document: Document) -> (position: [3]f32, yaw: f32) {
+	ARM :: 0.35
+	yaw = 180 - CLIP_FACING
+	bounds, known := document.bounds.?
+	if !known {
+		return {0.6, 0, document.floor.? or_else 0}, math.remainder(yaw, 360)
+	}
+	return {bounds[1].x + ARM, (bounds[0].y + bounds[1].y) / 2, document.floor.? or_else bounds[0].z}, math.remainder(yaw, 360)
+}
+
 node_find :: proc(document: Document, id: int) -> ^Node {
 	for &node in document.nodes {
 		if node.id == id {
@@ -191,6 +258,7 @@ node_read :: proc(nodes: ^[dynamic]Node, object: jsondoc.Object, parent, depth: 
 		depth   = depth,
 		name    = strings.clone(domain.string_member(object, "name")),
 		visible = flag(object, "visible", true),
+		facing  = CLIP_FACING,
 	}
 	local := domain.object_member(object, "local_transform")
 	node.position = vector(local, "translation")
@@ -250,6 +318,13 @@ node_read :: proc(nodes: ^[dynamic]Node, object: jsondoc.Object, parent, depth: 
 				}
 			}
 			pose.contacts = contacts[:]
+			for moved in array(c, "overrides") {
+				if m, is_moved := moved.(jsondoc.Object); is_moved {
+					if part, known := part_of(domain.string_member(m, "effector")); known {
+						pose.moved += {part}
+					}
+				}
+			}
 			node.pose = pose
 		case "interaction_box":
 			node.box = [3]f32{number(c, "width"), number(c, "depth"), number(c, "height")}
@@ -267,6 +342,16 @@ node_read :: proc(nodes: ^[dynamic]Node, object: jsondoc.Object, parent, depth: 
 	}
 }
 
+// The part of the body MotionBricks names so.
+part_of :: proc(key: string) -> (part: Part, known: bool) {
+	for name, of in PART_KEYS {
+		if name == key {
+			return of, true
+		}
+	}
+	return
+}
+
 @(private)
 contact_read :: proc(object: jsondoc.Object) -> (contact: Contact) {
 	contact.point = int(number(object, "point"))
@@ -275,11 +360,7 @@ contact_read :: proc(object: jsondoc.Object) -> (contact: Contact) {
 	if _, given := jsondoc.get(object, "weight"); given {
 		contact.weight = number(object, "weight")
 	}
-	for key, part in PART_KEYS {
-		if domain.string_member(object, "effector") == key {
-			contact.part = part
-		}
-	}
+	contact.part, _ = part_of(domain.string_member(object, "effector"))
 	for key, hold in HOLD_KEYS {
 		if domain.string_member(object, "hold") == key {
 			contact.hold = hold
@@ -523,7 +604,7 @@ open_start :: proc(document: Document, sequence: Sequence) -> (start: Place, ok:
 	if distance < 1 {
 		return
 	}
-	turn := math.to_radians(pose.yaw)
+	turn := math.to_radians(pose.yaw + first.facing)
 	behind := pose.position.xy - [2]f32{math.cos(turn), math.sin(turn)} * BEHIND - object.position.xy
 	if math.sqrt(behind.x * behind.x + behind.y * behind.y) >= distance {
 		return

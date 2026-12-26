@@ -77,6 +77,12 @@ Motion_State :: struct {
 	// The editor has said it waits for the click.
 	placing_armed: bool,
 	points:     [dynamic]int,
+	// The figure's hands, feet and hips can be dragged in the scene: which one
+	// is chosen there, and how far those of the shown pose stay from where they
+	// were dragged, in centimetres.
+	movable:    bool,
+	part:       Maybe(motion.Part),
+	short:      [motion.Part]f32,
 	sequence:   int,
 	name:       Field,
 	// The project's clips, under its Assets, and what narrows their list. The
@@ -100,7 +106,7 @@ Motion_State :: struct {
 	// When connecting was last tried: it is tried again by itself.
 	tried:      u64,
 	closed:     struct {
-		place, held, touch: bool,
+		place, held, touch, moved: bool,
 	},
 }
 
@@ -411,6 +417,7 @@ motion_take :: proc(ask: ^Motion_Ask) {
 		} else if s.placing_armed && domain.string_member(object, "pick") == "" {
 			// The click missed the object, or Escape in the scene took it back.
 			s.placing, s.placing_armed = nil, false
+			motion_keep(&s.message, "No point was placed. Click on the object itself.")
 		}
 		// The selection is shared: a pose picked in the scene shows here. A
 		// contact point picked there keeps its pose's settings in view.
@@ -419,6 +426,7 @@ motion_take :: proc(ask: ^Motion_Ask) {
 				s.node = id
 			}
 		}
+		motion_parts_take(object)
 	case .Edit, .History:
 		if !about_shown {
 			return
@@ -587,6 +595,7 @@ motion_document :: proc(object: jsondoc.Object) {
 		motion_keep(&s.error, error)
 		return
 	}
+	motion.session_read(&document, object)
 	s.document = document
 	s.revision = motion_int(object, "revision")
 	read_only, _ := jsondoc.get(object, "readOnly")
@@ -709,8 +718,7 @@ motion_pick :: proc(node: int) {
 @(private = "file")
 motion_add_pose :: proc() {
 	s := &app.motion
-	place := [3]f32{-0.6, 0, 0}
-	yaw := f32(0)
+	place, yaw := motion.first_place(s.document)
 	count := 0
 	sequence := jsondoc.Value(motion_number(s.sequence))
 	ops := make([dynamic]jsondoc.Value, context.temp_allocator)
@@ -846,7 +854,17 @@ motion_clip_use :: proc(clip: string) {
 
 @(private = "file")
 motion_contacts_set :: proc(node: ^motion.Node, contacts: []motion.Contact, label: string, merge := "") {
-	motion_edit(label, {motion_op("set_field", {"nodeId", motion_number(node.id)}, {"type", string("target_pose")}, {"field", string("contacts")}, {"value", motion.contacts_write(contacts, context.temp_allocator)})}, merge)
+	ops := make([dynamic]jsondoc.Value, context.temp_allocator)
+	// A part is on a point or where it was dragged, not both.
+	if pose, has := node.pose.?; has {
+		for contact in contacts {
+			if contact.part in pose.moved {
+				append(&ops, motion_op("clear_pose_override", {"nodeId", motion_number(node.id)}, {"effector", motion.PART_KEYS[contact.part]}))
+			}
+		}
+	}
+	append(&ops, motion_op("set_field", {"nodeId", motion_number(node.id)}, {"type", string("target_pose")}, {"field", string("contacts")}, {"value", motion.contacts_write(contacts, context.temp_allocator)}))
+	motion_edit(label, ops[:], merge)
 }
 
 // Waits for a click on the object in the scene, where this part of the body
@@ -914,6 +932,61 @@ motion_placed :: proc() {
 		motion_contacts_set(pose, contacts[:], fmt.tprintf("Place %s", motion.PART_NAMES[part]))
 		motion_pick(pose.id)
 		return
+	}
+}
+
+// Which part of the figure is chosen in the scene, and what does not reach.
+@(private = "file")
+motion_parts_take :: proc(object: jsondoc.Object) {
+	s := &app.motion
+	errors: jsondoc.Array
+	found: jsondoc.Value
+	found, s.movable = jsondoc.get(object, "overrideErrors")
+	errors, _ = found.(jsondoc.Array)
+	s.part = nil
+	if part, known := motion.part_of(domain.string_member(object, "part")); known && motion_int(object, "selection") == s.node {
+		s.part = part
+	}
+	s.short = {}
+	for item in errors {
+		if e, is_object := item.(jsondoc.Object); is_object && motion_int(e, "node") == s.node {
+			if part, known := motion.part_of(domain.string_member(e, "effector")); known {
+				inches, _ := jsondoc.get(e, "inches")
+				number, _ := inches.(jsondoc.Number)
+				value, _ := strconv.parse_f64(string(number))
+				s.short[part] = f32(value * 2.54)
+			}
+		}
+	}
+}
+
+// The parts of the figure that were dragged away from the clip's pose.
+@(private = "file")
+motion_moved :: proc(node: ^motion.Node, pose: ^motion.Pose) {
+	s := &app.motion
+	t := ui.theme
+	if !s.read_only {
+		muted("Click a hand, a foot or the hips of the figure in s&box and drag it.", SIZE_SMALL)
+	}
+	for part in motion.Part {
+		chosen := false
+		if of, any := s.part.?; any {
+			chosen = of == part
+		}
+		if part not_in pose.moved && !chosen {
+			continue
+		}
+		if row(SPACE_2) {
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+				label(motion.PART_NAMES[part], chosen ? t.accent_text : t.text, SIZE_SMALL)
+			}
+			if part in pose.moved && button("motion-part-reset", "Reset", enabled = !s.read_only, index = u32(part)) {
+				motion_edit(fmt.tprintf("Reset %s", motion.PART_NAMES[part]), {motion_op("clear_pose_override", {"nodeId", motion_number(node.id)}, {"effector", motion.PART_KEYS[part]})})
+			}
+		}
+		if part in pose.moved && s.short[part] >= 1 {
+			muted(fmt.tprintf("It cannot reach that far: %.0f cm short.", s.short[part]), SIZE_SMALL)
+		}
 	}
 }
 
@@ -1319,6 +1392,9 @@ motion_order :: proc() {
 				}
 			}
 			for problem in s.problems {
+				if no_area && strings.contains(problem, "interaction box") {
+					continue
+				}
 				if row(SPACE_1) {
 					glyph(.Warning, SIZE_SMALL)
 					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
@@ -1513,6 +1589,9 @@ motion_side :: proc() {
 			if moved {
 				motion_edit("Move pose", {motion_op("set_transform", {"nodeId", motion_number(node.id)}, {"position", motion_vector(node.position)}, {"yaw", motion_number(node.yaw)}, {"space", string("object")})}, fmt.tprintf("place-%d", node.id))
 			}
+		}
+		if s.movable && disclosure("motion-moved-section", "Hands, feet and hips", &s.closed.moved) {
+			motion_moved(node, pose)
 		}
 		if disclosure("motion-touch-section", "Touches the object", &s.closed.touch) {
 			motion_touches(node, pose)
