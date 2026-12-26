@@ -63,7 +63,7 @@ Tool_Info :: struct {
 TOOLS := [Tool]Tool_Info {
 	.Motion = {
 		name = "Motion editor",
-		summary = "Makes motions for objects in the open s&box scene, such as sitting on a chair or leaning on a wall, and plays them on a character.",
+		summary = "Makes motions for objects in the open s&box scene, such as sitting on a chair or leaning on a wall, and hit reactions, and plays them on a character.",
 		key = "motionbricks",
 		category = .Motion,
 	},

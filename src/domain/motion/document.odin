@@ -605,6 +605,14 @@ problem_text :: proc(problem: string, allocator := context.allocator) -> string 
 			if length := strings.index(problem[open:], ") needs a SOMA"); length > 0 {
 				return fmt.aprintf("%s needs a clip.", problem[open + 1:open + length], allocator = allocator)
 			}
+			// Another of its sentences: the pose and the part by their names.
+			if end := strings.index(problem[open:], "): "); end > 0 {
+				said := problem[open + end + 3:]
+				for part in Part {
+					said, _ = strings.replace_all(said, PART_KEYS[part], fmt.tprintf("the %s", strings.to_lower(PART_NAMES[part], context.temp_allocator)), context.temp_allocator)
+				}
+				return strings.concatenate({problem[open + 1:open + end], ": ", said}, allocator)
+			}
 		}
 	}
 	EMPTY :: "Add a Target Pose step to sequence '"

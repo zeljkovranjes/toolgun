@@ -103,6 +103,7 @@ problems_are_said_in_plain_words :: proc(t: ^testing.T) {
 	testing.expect_value(t, motion.problem_text("Assets/motionbricks/motions/wall.smart_primitive.json is not covered by publishing rules. Save under Assets/motionbricks/motions/."), "s&box has not read the project's new settings yet. Restart it before you publish.")
 	testing.expect_value(t, motion.problem_text("Node 3 (Pose 1): left_hand contact is behind the body; turn the pose toward the point."), "Pose 1: the spot for the left hand is behind the body. Turn the pose toward it.")
 	testing.expect_value(t, motion.problem_text("Node 3 (Pose (2)): right_hand missed its pose override by 3.45 inches. Move it closer or adjust the hips."), "Pose (2): the right hand cannot get to where it was dragged.")
+	testing.expect_value(t, motion.problem_text("Node 3 (Start): right_hand cannot lie flat in this pose; move the pose closer so the elbow can bend."), "Start: the right hand cannot lie flat in this pose; move the pose closer so the elbow can bend.")
 	// Of poses 1 and 2, the first was removed.
 	left := motion.Document{nodes = {{id = 1, name = "Root"}, {id = 4, name = "Pose 2"}}}
 	testing.expect_value(t, motion.free_name(left, "Pose"), "Pose 1")
