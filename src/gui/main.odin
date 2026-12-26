@@ -247,6 +247,8 @@ window_close :: proc(kind: Window) {
 		lod_window_closed()
 	case .Breakable:
 		breakable_window_closed()
+	case .Motion:
+		motion_window_closed()
 	case .Converter:
 		converter_window_closed()
 	case .Material:
@@ -521,6 +523,8 @@ window_content :: proc() {
 		lod_frame()
 	case .Breakable:
 		breakable_frame()
+	case .Motion:
+		motion_frame()
 	case .Converter:
 		converter_frame()
 	case .Material:

@@ -1,0 +1,353 @@
+// The MotionBricks editor's model of a motion: a Smart Primitive document, as
+// MotionBricks' authoring session gives it (docs in the sbox-motionbricks
+// repository, SessionTools.cs). MotionBricks owns the document, checks every
+// change and keeps its undo history; toolgun reads it and asks for changes.
+package motion
+
+import "core:fmt"
+import "core:math"
+import "core:strconv"
+import "core:strings"
+
+import "../../domain"
+import "../../jsondoc"
+
+// Where a node is in the scene: inches, and degrees about the up axis.
+Place :: struct {
+	position: [3]f32,
+	yaw:      f32,
+}
+
+// A key pose: a moment of a clip the character reaches at the node.
+Pose :: struct {
+	// The clip's file, as the document names it; "" before one is chosen.
+	clip:       string,
+	// The moment, in seconds from the clip's start.
+	at:         f32,
+	// How long the way to it may take, in the model's tokens.
+	min_tokens: int,
+	max_tokens: int,
+	// How many frames before the pose the next motion may take over.
+	early:      int,
+	// How many of the pose's four samples count.
+	samples:    int,
+	hips:       bool,
+	pins:       bit_set[Pin],
+}
+
+// A hand or foot held where the clip's pose has it, in the order of the
+// document's mask.
+Pin :: enum {
+	Left_Hand,
+	Right_Hand,
+	Left_Foot,
+	Right_Foot,
+}
+
+Node :: struct {
+	id:       int,
+	// 0 for the root.
+	parent:   int,
+	depth:    int,
+	name:     string,
+	visible:  bool,
+	// In the object's own frame: metres, +X forward, +Y left, +Z up.
+	position: [3]f32,
+	yaw:      f32,
+	// In the scene, when the motion belongs to an object there.
+	world:    Maybe(Place),
+	pose:     Maybe(Pose),
+	// An interaction box's width, depth and height in metres.
+	box:      Maybe([3]f32),
+	pivot:    bool,
+}
+
+// Poses in the order the character reaches them.
+Sequence :: struct {
+	id:    int,
+	name:  string,
+	steps: []int,
+	// The node that turns the sequence toward the approach, 0 for none.
+	pivot: int,
+}
+
+Document :: struct {
+	name:      string,
+	// Every parent before its children.
+	nodes:     []Node,
+	sequences: []Sequence,
+}
+
+// A clip a pose can take, by its path under the project's Assets.
+Clip :: struct {
+	path:    string,
+	seconds: f32,
+	// Why it cannot be read, or "".
+	problem: string,
+}
+
+clips_read :: proc(object: jsondoc.Object, allocator := context.allocator) -> []Clip {
+	clips := make([dynamic]Clip, allocator)
+	for item in array(object, "clips") {
+		c, is_object := item.(jsondoc.Object)
+		if is_object {
+			append(&clips, Clip{strings.clone(domain.string_member(c, "path"), allocator), number(c, "duration"), strings.clone(domain.string_member(c, "problem"), allocator)})
+		}
+	}
+	return clips[:]
+}
+
+// Reads the document of a session's answer.
+document_read :: proc(value: jsondoc.Value, allocator := context.allocator) -> (document: Document, error: string) {
+	context.allocator = allocator
+	object, is_object := value.(jsondoc.Object)
+	if !is_object {
+		return {}, "MotionBricks gave no document."
+	}
+	if version := int(number(object, "schema_version")); version < 1 || version > 2 {
+		return {}, fmt.aprintf("This motion is of version %d, which this Toolgun does not know. Update Toolgun.", version)
+	}
+	document.name = strings.clone(domain.string_member(object, "name"))
+	root, has_root := jsondoc.get(object, "root")
+	if _, is_node := root.(jsondoc.Object); !has_root || !is_node {
+		return {}, "The motion has no root."
+	}
+	nodes := make([dynamic]Node)
+	node_read(&nodes, root.(jsondoc.Object), 0, 0)
+	document.nodes = nodes[:]
+	sequences := make([dynamic]Sequence)
+	for item in array(object, "sequences") {
+		s, is_sequence := item.(jsondoc.Object)
+		if !is_sequence {
+			continue
+		}
+		ids := array(s, "node_ids")
+		steps := make([]int, len(ids))
+		for id, i in ids {
+			steps[i] = int(as_number(id))
+		}
+		append(&sequences, Sequence{id = int(number(s, "id")), name = strings.clone(domain.string_member(s, "name")), steps = steps, pivot = int(number(s, "pivot_node_id"))})
+	}
+	document.sequences = sequences[:]
+	return document, ""
+}
+
+node_find :: proc(document: Document, id: int) -> ^Node {
+	for &node in document.nodes {
+		if node.id == id {
+			return &node
+		}
+	}
+	return nil
+}
+
+@(private)
+node_read :: proc(nodes: ^[dynamic]Node, object: jsondoc.Object, parent, depth: int) {
+	node := Node {
+		id      = int(number(object, "id")),
+		parent  = parent,
+		depth   = depth,
+		name    = strings.clone(domain.string_member(object, "name")),
+		visible = flag(object, "visible", true),
+	}
+	local := domain.object_member(object, "local_transform")
+	node.position = vector(local, "translation")
+	if euler := array(object, "euler_degrees"); len(euler) == 3 {
+		node.yaw = as_number(euler[2])
+	} else if q := array(local, "rotation_xyzw"); len(q) == 4 {
+		// A node placed in the scene has its turn in the rotation alone.
+		x, y, z, w := as_number(q[0]), as_number(q[1]), as_number(q[2]), as_number(q[3])
+		node.yaw = math.to_degrees(math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)))
+	}
+	if world, found := jsondoc.get(object, "worldTransform"); found {
+		if w, is_object := world.(jsondoc.Object); is_object {
+			node.world = Place{vector(w, "position"), number(w, "yaw")}
+		}
+	}
+	for item in array(object, "components") {
+		c, is_object := item.(jsondoc.Object)
+		if !is_object {
+			continue
+		}
+		switch domain.string_member(c, "type") {
+		case "target_pose":
+			pose := Pose {
+				clip       = strings.clone(domain.string_member(c, "clip")),
+				at         = number(c, "sample_time_seconds"),
+				min_tokens = int(number(c, "min_tokens")),
+				max_tokens = int(number(c, "max_tokens")),
+				early      = int(number(c, "transition_early_by_frames")),
+				samples    = int(number(c, "num_poses_to_use")),
+				hips       = flag(c, "hips_constrained", false),
+			}
+			mask := int(number(c, "ik_pin_mask"))
+			for pin in Pin {
+				if mask & (1 << uint(pin)) != 0 {
+					pose.pins += {pin}
+				}
+			}
+			node.pose = pose
+		case "interaction_box":
+			node.box = [3]f32{number(c, "width"), number(c, "depth"), number(c, "height")}
+		case "pivot":
+			node.pivot = true
+		}
+	}
+	append(nodes, node)
+	for child in array(object, "children") {
+		if c, is_object := child.(jsondoc.Object); is_object {
+			node_read(nodes, c, node.id, depth + 1)
+		}
+	}
+}
+
+// ---- timing -------------------------------------------------------------------------------------
+
+MIN_TOKENS :: 6
+MAX_TOKENS :: 16
+MAX_EARLY :: 20
+
+@(private)
+RATE :: 30
+
+// How long the motion to a pose plays, in seconds: a token is four frames, the
+// generation's overlap with its neighbours takes six, and the frames between
+// the first and the last count. The next motion taking over early ends it sooner.
+token_seconds :: proc(tokens: int, early := 0) -> f32 {
+	return f32(max(0, tokens * 4 - 7 - early)) / RATE
+}
+
+// The tokens whose motion plays closest to seconds long.
+seconds_tokens :: proc(seconds: f32, early := 0) -> int {
+	return clamp(int((seconds * RATE + 7 + f32(early)) / 4 + 0.5), MIN_TOKENS, MAX_TOKENS)
+}
+
+// ---- JSON ---------------------------------------------------------------------------------------
+
+@(private)
+as_number :: proc(value: jsondoc.Value) -> f32 {
+	n, _ := value.(jsondoc.Number)
+	v, _ := strconv.parse_f32(string(n))
+	return v
+}
+
+@(private)
+number :: proc(object: jsondoc.Object, key: string) -> f32 {
+	value, _ := jsondoc.get(object, key)
+	return as_number(value)
+}
+
+@(private)
+flag :: proc(object: jsondoc.Object, key: string, otherwise: bool) -> bool {
+	value, _ := jsondoc.get(object, key)
+	if b, is_bool := value.(bool); is_bool {
+		return b
+	}
+	return otherwise
+}
+
+@(private)
+array :: proc(object: jsondoc.Object, key: string) -> jsondoc.Array {
+	value, _ := jsondoc.get(object, key)
+	a, _ := value.(jsondoc.Array)
+	return a
+}
+
+@(private)
+vector :: proc(object: jsondoc.Object, key: string) -> (v: [3]f32) {
+	for item, i in array(object, key) {
+		if i < 3 {
+			v[i] = as_number(item)
+		}
+	}
+	return
+}
+
+// ---- names --------------------------------------------------------------------------------------
+
+PIN_NAMES := [Pin]string {
+	.Left_Hand  = "Left hand",
+	.Right_Hand = "Right hand",
+	.Left_Foot  = "Left foot",
+	.Right_Foot = "Right foot",
+}
+
+// Where a new motion of this name is saved, under the project's Assets.
+document_path :: proc(name: string, allocator := context.allocator) -> string {
+	b := strings.builder_make(allocator)
+	strings.write_string(&b, "motions/")
+	start := strings.builder_len(b)
+	for c in strings.trim_space(name) {
+		switch c {
+		case 'a' ..= 'z', '0' ..= '9':
+			strings.write_rune(&b, c)
+		case 'A' ..= 'Z':
+			strings.write_rune(&b, c + 32)
+		case:
+			if n := strings.builder_len(b); n > start && b.buf[n - 1] != '_' {
+				strings.write_byte(&b, '_')
+			}
+		}
+	}
+	for strings.builder_len(b) > start && b.buf[len(b.buf) - 1] == '_' {
+		pop(&b.buf)
+	}
+	if strings.builder_len(b) == start {
+		strings.write_string(&b, "motion")
+	}
+	strings.write_string(&b, ".smart_primitive.json")
+	return strings.to_string(b)
+}
+
+// A clip's name without its folders and endings.
+clip_name :: proc(path: string) -> string {
+	at := max(strings.last_index_byte(path, '/'), strings.last_index_byte(path, '\\'))
+	name := path[at + 1:]
+	for ending in ([]string{".clip.json", ".soma.bvh", ".bvh"}) {
+		if strings.has_suffix(name, ending) {
+			return name[:len(name) - len(ending)]
+		}
+	}
+	return name
+}
+
+// MotionBricks' own words for a problem, without the names of its tools.
+problem_text :: proc(problem: string, allocator := context.allocator) -> string {
+	if strings.has_prefix(problem, "Node ") {
+		if open := strings.index_byte(problem, '('); open > 0 {
+			if length := strings.index(problem[open:], ") needs a SOMA"); length > 0 {
+				return fmt.aprintf("%s needs a clip.", problem[open + 1:open + length], allocator = allocator)
+			}
+		}
+	}
+	return strings.clone(problem, allocator)
+}
+
+// How far a hand or foot ended from where the pose has it, from one of the
+// preview's endpoint errors; "" when it is close enough not to matter.
+miss_text :: proc(value: jsondoc.Value, document: Document, allocator := context.allocator) -> string {
+	CLOSE :: 1.0
+	object, _ := value.(jsondoc.Object)
+	inches := number(object, "inches")
+	if inches < CLOSE {
+		return ""
+	}
+	pose := ""
+	if node := node_find(document, int(number(object, "node"))); node != nil {
+		pose = node.name
+	}
+	part := domain.string_member(object, "effector")
+	switch part {
+	case "Hips":
+		part = "the hips"
+	case "LeftHand":
+		part = "the left hand"
+	case "RightHand":
+		part = "the right hand"
+	case "LeftFoot":
+		part = "the left foot"
+	case "RightFoot":
+		part = "the right foot"
+	}
+	return fmt.aprintf("%s: %s ended %.0f cm away.", pose, part, inches * 2.54, allocator = allocator)
+}

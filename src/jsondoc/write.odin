@@ -58,6 +58,48 @@ write :: proc(b: ^strings.Builder, value: Value, depth: int) {
 	}
 }
 
+// The value as JSON without any line break, for a protocol that takes one
+// message a line.
+to_line :: proc(value: Value, allocator := context.allocator) -> string {
+	b := strings.builder_make(allocator)
+	write_line(&b, value)
+	return strings.to_string(b)
+}
+
+@(private = "file")
+write_line :: proc(b: ^strings.Builder, value: Value) {
+	switch v in value {
+	case Object:
+		strings.write_byte(b, '{')
+		for member, i in v {
+			if i > 0 {
+				strings.write_byte(b, ',')
+			}
+			write_quoted(b, member.key)
+			strings.write_byte(b, ':')
+			write_line(b, member.value)
+		}
+		strings.write_byte(b, '}')
+	case Array:
+		strings.write_byte(b, '[')
+		for item, i in v {
+			if i > 0 {
+				strings.write_byte(b, ',')
+			}
+			write_line(b, item)
+		}
+		strings.write_byte(b, ']')
+	case string:
+		write_quoted(b, v)
+	case Number:
+		strings.write_string(b, string(v))
+	case bool:
+		strings.write_string(b, v ? "true" : "false")
+	case:
+		strings.write_string(b, "null")
+	}
+}
+
 @(private = "file")
 write_break :: proc(b: ^strings.Builder, depth: int) {
 	strings.write_byte(b, '\n')

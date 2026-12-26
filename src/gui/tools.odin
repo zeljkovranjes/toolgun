@@ -59,9 +59,12 @@ tools_screen :: proc() {
 						}
 						if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
 							muted(info.summary, SIZE_SMALL)
+							if blocked := tool_blocked(tool); blocked != "" {
+								label(blocked, t.text, SIZE_SMALL)
+							}
 						}
 					}
-					if button("tool-open", tool_is_open(tool) ? "Show" : "Open", index = index) {
+					if button("tool-open", tool_is_open(tool) ? "Show" : "Open", enabled = tool_blocked(tool) == "", index = index) {
 						tool_open(tool)
 					}
 				}
@@ -140,15 +143,21 @@ tools_sidebar :: proc() {
 			}
 			id := clay.ID("sidebar-tool", u32(tool))
 			focused := focusable(id)
+			blocked := tool_blocked(tool)
 			if clicked(id) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE)) {
 				focus_on(id)
-				tool_open(tool)
+				if blocked == "" {
+					tool_open(tool)
+				}
+			}
+			if blocked != "" && hovered(id) {
+				tooltip(blocked, .Regular)
 			}
 			decl := list_row(id, false)
 			decl.layout.padding.left = pxu(SPACE_2)
 			decl.border = action_focus(focused)
 			if clay.UI(id)(decl) {
-				label(info.name, tool_is_open(tool) ? ui.theme.text : ui.theme.text_muted, wrap = .None)
+				label(info.name, blocked != "" ? ui.theme.disabled : tool_is_open(tool) ? ui.theme.text : ui.theme.text_muted, wrap = .None)
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 				if tool_is_open(tool) {
 					rail_icon(.Window, ui.theme.accent_text, 14)
@@ -165,6 +174,7 @@ tools_set :: proc(tool: presenters.Tool, on: bool) {
 }
 
 TOOL_WINDOW := [presenters.Tool]Window {
+	.Motion = .Motion,
 	.Retargeter = .Retarget,
 	.Rigger = .Rigger,
 	.Arm_Retargeter = .Arm,
@@ -188,9 +198,19 @@ tool_is_open :: proc(tool: presenters.Tool) -> bool {
 	return windows[TOOL_WINDOW[tool]].window != nil
 }
 
+// Why a tool cannot be opened now, or "". One already open stays reachable.
+tool_blocked :: proc(tool: presenters.Tool) -> string {
+	if tool == .Motion && !tool_is_open(tool) {
+		return motion_blocked()
+	}
+	return ""
+}
+
 // Opens a tool's window, or brings it to the front when it is open.
 tool_open :: proc(tool: presenters.Tool) {
 	switch tool {
+	case .Motion:
+		motion_open_window()
 	case .Retargeter:
 		retarget_open_window()
 	case .Rigger:
