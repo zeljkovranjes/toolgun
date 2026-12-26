@@ -40,6 +40,8 @@ Motion_Ask_Kind :: enum {
 	Status,
 	// Opens MotionBricks' page that installs it, in the editor.
 	Install,
+	// Lets go of a motion that is no longer shown.
+	Close,
 }
 
 Motion_Ask :: struct {
@@ -158,6 +160,12 @@ motion_worker_run :: proc(w: ^Motion_Worker) {
 		sync.mutex_unlock(&w.lock)
 		free_all(context.temp_allocator)
 		wake()
+	}
+	// The motion shown last still gets closed in the editor.
+	for ask in w.asks {
+		if ask.kind == .Close {
+			_, _, _ = usecases.editor_call(&link, ask.tool, ask.arguments, motion_ask_allocator(ask))
+		}
 	}
 	usecases.editor_link_close(&link)
 	for ask in w.asks {

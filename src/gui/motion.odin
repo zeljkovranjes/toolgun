@@ -56,6 +56,8 @@ Motion_State :: struct {
 	// Motions started here that their object does not use yet, by object: the
 	// object says nothing about them.
 	kept:       map[string]Motion_Kept,
+	// The object has a motion, and another is chosen for it.
+	swapping:   bool,
 	// The motions the project has, under its Assets.
 	motions:    []string,
 	motions_arena: virtual.Arena,
@@ -189,6 +191,7 @@ motion_open_window :: proc() {
 motion_window_closed :: proc() {
 	s := &app.motion
 	if s.worker != nil {
+		motion_leave()
 		motion_worker_stop(s.worker)
 	}
 	motion_forget()
@@ -285,7 +288,7 @@ motion_forget :: proc() {
 	s.document, s.problems = {}, nil
 	s.revision, s.node, s.sequence = 0, 0, 0
 	s.dirty, s.read_only, s.copied, s.choosing = false, false, false, false
-	s.placing, s.naming = nil, false
+	s.placing, s.naming, s.swapping = nil, false, false
 	s.several, s.several_names = "", nil
 	motion_misses_clear()
 	for ask in s.pending {
@@ -448,8 +451,12 @@ motion_take :: proc(ask: ^Motion_Ask) {
 			return
 		}
 		session := domain.string_member(object, "session")
+		if session != s.session {
+			motion_leave()
+		}
 		motion_keep(&s.session, session)
 		motion_keep(&s.none, "")
+		s.swapping = false
 		mode := domain.string_member(ask.arguments, "mode")
 		s.copied = mode == "copy" || mode == "" && s.kept[s.object].document == ""
 		if mode == "copy" || mode == "new" {
@@ -519,7 +526,7 @@ motion_take :: proc(ask: ^Motion_Ask) {
 			clear(&s.pending)
 			motion_get()
 		}
-	case .Select:
+	case .Select, .Close:
 	case .Save:
 		motion_keep(&s.error, error)
 		if error != "" || !about_shown {
@@ -628,11 +635,24 @@ motion_selection :: proc(object: jsondoc.Object) {
 	if id == "" || id == s.object || s.installed != true {
 		return
 	}
+	motion_leave()
 	motion_forget()
 	motion_keep(&s.object, id)
 	motion_keep(&s.object_name, name)
 	field_set(&s.name, name)
 	motion_open("open")
+}
+
+// Closes the shown session, and with it the figures in the scene. MotionBricks
+// keeps one with unsaved changes open.
+@(private = "file")
+motion_leave :: proc() {
+	if app.motion.session == "" || app.motion.connection != .Connected {
+		return
+	}
+	ask := motion_ask_new(.Close, "motionbricks_session_close")
+	motion_about_session(ask)
+	motion_send(ask)
 }
 
 @(private = "file")
@@ -1278,6 +1298,8 @@ motion_frame :: proc() {
 		s.placing, s.placing_armed = nil, false
 	case s.choosing && key_pressed(sdl.K_ESCAPE):
 		s.choosing = false
+	case s.swapping && key_pressed(sdl.K_ESCAPE):
+		s.swapping = false
 	case !ui.text_field && key_pressed(sdl.K_SPACE, CTRL):
 		motion_play()
 	}
@@ -1304,7 +1326,7 @@ motion_frame :: proc() {
 				}
 			}
 		}
-		if s.session == "" {
+		if s.session == "" || s.swapping {
 			motion_empty()
 		} else if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
 			motion_order()
@@ -1387,15 +1409,18 @@ motion_empty :: proc() {
 		case s.waiting[.Open] > 0:
 			muted(fmt.tprintf("Opening %s…", s.object_name))
 		case:
-			heading(fmt.tprintf("%s has no motion yet", s.object_name))
+			heading(fmt.tprintf(s.swapping ? "Another motion for %s" : "%s has no motion yet", s.object_name))
 			if clay.UI()({layout = {sizing = {fit(), fit()}, childGap = pxu(SPACE_2), childAlignment = {y = .Center}}}) {
 				_ = field("motion-name", &s.name, "Name", width = 240)
 				if button("motion-new", "New motion", .Primary, enabled = strings.trim_space(field_text(&s.name)) != "") {
 					motion_open("new")
 				}
+				if s.swapping && button("motion-swap-cancel", "Cancel") {
+					s.swapping = false
+				}
 			}
 			// MotionBricks' answer for a bare object says how a tool makes one.
-			muted(strings.contains(s.none, "'new'") ? "Name it, then add the poses a character goes through." : s.none, SIZE_SMALL)
+			muted(s.swapping || strings.contains(s.none, "'new'") ? "Name it, then add the poses a character goes through." : s.none, SIZE_SMALL)
 			motion_choices()
 		}
 	}
@@ -1522,7 +1547,16 @@ motion_order :: proc() {
 		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 		backgroundColor = t.viewport,
 	}) {
-		heading(s.object_name)
+		if row(SPACE_2) {
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+				heading(s.object_name)
+			}
+			// Changes not saved would be left behind.
+			if !s.dirty && link("motion-swap", "Use another…", size = SIZE_SMALL) {
+				s.swapping = true
+				motion_send(motion_ask_new(.Motions, "motionbricks_list_primitives"))
+			}
+		}
 		if s.read_only {
 			muted("This motion came with MotionBricks. Make a copy for this object to change it.", SIZE_SMALL)
 			if button("motion-copy", "Make a copy", .Primary) {
@@ -1622,10 +1656,10 @@ motion_step :: proc(sequence: motion.Sequence, id, index: int) {
 		move :: proc(sequence: motion.Sequence, from, to: int) {
 			motion_edit("Change order", {motion_op("move_step", {"sequenceId", motion_number(sequence.id)}, {"from", motion_number(from)}, {"to", motion_number(to)})})
 		}
-		if link("motion-up", "Up", u32(index), SIZE_SMALL) && index > 0 {
+		if !s.read_only && index > 0 && link("motion-up", "Up", u32(index), SIZE_SMALL) {
 			move(sequence, index, index - 1)
 		}
-		if link("motion-down", "Down", u32(index), SIZE_SMALL) && index < len(sequence.steps) - 1 {
+		if !s.read_only && index < len(sequence.steps) - 1 && link("motion-down", "Down", u32(index), SIZE_SMALL) {
 			move(sequence, index, index + 1)
 		}
 	}
