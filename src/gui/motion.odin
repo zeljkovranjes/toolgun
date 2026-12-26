@@ -3,6 +3,7 @@ package main
 import "base:runtime"
 import "core:fmt"
 import "core:mem/virtual"
+import "core:path/filepath"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
@@ -17,10 +18,10 @@ import "../usecases"
 import clay "../vendor/clay"
 
 // The MotionBricks editor's window: the motion of the object selected in the
-// s&box scene, its poses in order, and how the character reaches each. The
-// scene view of s&box is the 3D view. The document, its checks and its undo
-// history belong to MotionBricks' session in the editor; the window shows them
-// and asks for changes, so what is not saved outlives it.
+// s&box scene, in 3D with a figure at every pose, and the poses on a timeline.
+// The document, its checks and its undo history belong to MotionBricks' session
+// in the editor; the window shows them and asks for changes, so what is not
+// saved outlives it.
 
 Motion_Connection :: enum {
 	None,
@@ -122,6 +123,16 @@ Motion_State :: struct {
 	closed:     struct {
 		place, held, touch, moved: bool,
 	},
+	view:       Motion_View,
+	timeline:   Motion_Timeline,
+	who_menu:   Choice_Menu,
+	who_open:   bool,
+	// A model just chosen from a file, until the list of characters has it.
+	wanted:     string,
+	// Downloads the motion model on a connection of its own: it takes minutes,
+	// and the editor answers one thing after another.
+	installer:  ^Motion_Worker,
+	installing: bool,
 }
 
 Motion_Kept :: struct {
@@ -143,6 +154,12 @@ STOCK_CHARACTERS := [2]Motion_Character {
 	{name = "Human", model = "models/citizen_human/human.vmdl"},
 }
 
+// Models chosen before, by project, each a path in the game.
+@(private = "file")
+MODELS_SETTING :: "motion.models."
+@(private = "file")
+MODEL_SETTING :: "motion.model."
+
 motion_clips := [2]sdl.DialogFileFilter {
 	{name = "Motion (FBX, BVH, glTF, GLB, VRM, MMD, .clip.json)", pattern = "fbx;bvh;gltf;glb;vrm;vmd;json;vmdl"},
 	{name = "All files", pattern = "*"},
@@ -152,6 +169,9 @@ motion_clips := [2]sdl.DialogFileFilter {
 POLL_MS :: 100
 @(private = "file")
 RETRY_MS :: 2000
+// How often the scene around the object is looked at for changes.
+@(private = "file")
+SCENE_MS :: 1500
 
 CLOSE_WAIT_MS :: 3000
 
@@ -176,11 +196,11 @@ motion_look :: proc() {
 
 motion_open_window :: proc() {
 	s := &app.motion
-	size := [2]i32{880, 640}
+	size := [2]i32{1200, 780}
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Motion, "toolgun · MotionBricks", size, {560, 420}) || s.started {
+	if !window_open(.Motion, "toolgun · MotionBricks", size, {760, 520}) || s.started {
 		return
 	}
 	s.started = true
@@ -191,6 +211,7 @@ motion_open_window :: proc() {
 	_ = virtual.arena_init_growing(&s.several_arena)
 	_ = virtual.arena_init_growing(&s.characters_arena)
 	s.characters = STOCK_CHARACTERS[:]
+	motion_view_open(&s.view)
 	motion_connect()
 }
 
@@ -200,7 +221,11 @@ motion_window_closed :: proc() {
 		motion_leave()
 		motion_worker_stop(s.worker)
 	}
+	if s.installer != nil {
+		motion_worker_stop(s.installer)
+	}
 	motion_forget()
+	motion_view_close(&s.view)
 	for ask in s.pending {
 		motion_ask_free(ask)
 	}
@@ -263,7 +288,6 @@ motion_connect :: proc() {
 }
 
 // Text kept in the state, in place of what was there.
-@(private = "file")
 motion_keep :: proc(at: ^string, text: string) {
 	if at^ == text {
 		return
@@ -296,6 +320,8 @@ motion_forget :: proc() {
 	s.dirty, s.read_only, s.copied, s.choosing = false, false, false, false
 	s.placing, s.naming, s.swapping, s.saving = nil, false, false, false
 	s.several, s.several_names = "", nil
+	motion_view_reset(&s.view)
+	s.timeline = {}
 	motion_misses_clear()
 	for ask in s.pending {
 		motion_ask_free(ask)
@@ -314,9 +340,12 @@ motion_poll :: proc() {
 	for ask := motion_answer(s.worker); ask != nil; ask = motion_answer(s.worker) {
 		s.waiting[ask.kind] -= 1
 		motion_take(ask)
-		motion_ask_free(ask)
+		if !ask.keep {
+			motion_ask_free(ask)
+		}
 		windows[.Motion].again = true
 	}
+	motion_install_poll()
 	now := sdl.GetTicks()
 	if s.closing != 0 && !motion_close_held() {
 		if s.connection == .Connected && !motion_unsettled() && s.error != "" {
@@ -348,6 +377,7 @@ motion_poll :: proc() {
 	if s.waiting[.Selection] == 0 {
 		motion_send(motion_ask_new(.Selection, "get_selection"))
 	}
+	motion_view_ask()
 	if s.session != "" && s.waiting[.Changes] == 0 && !motion_editing() {
 		ask := motion_ask_new(.Changes, "motionbricks_session_changes")
 		motion_about_session(ask)
@@ -391,7 +421,6 @@ motion_about_session :: proc(ask: ^Motion_Ask) {
 	motion_ask_set(ask, "session", app.motion.session)
 }
 
-@(private = "file")
 motion_number :: proc(value: $T) -> jsondoc.Value {
 	return jsondoc.Number(fmt.tprint(value))
 }
@@ -441,9 +470,7 @@ motion_take :: proc(ask: ^Motion_Ask) {
 		motion_send(list)
 		motion_clips_ask()
 		motion_send(motion_ask_new(.Status, "motionbricks_status"))
-		characters := motion_ask_new(.Characters, "find_game_objects")
-		motion_ask_set(characters, "component", string("MotionBricksSomaCharacter"))
-		motion_send(characters)
+		motion_characters_ask()
 	case .Motions:
 		s.installed = !strings.has_prefix(error, "Unknown tool")
 		virtual.arena_free_all(&s.motions_arena)
@@ -466,10 +493,41 @@ motion_take :: proc(ask: ^Motion_Ask) {
 		installed, said := jsondoc.get(model, "Installed")
 		is_installed, _ := installed.(bool)
 		s.no_model = said && !is_installed
+		if !s.no_model {
+			s.installing = false
+		}
 	case .Install:
-		motion_keep(&s.error, error)
-		if error == "" {
-			motion_keep(&s.message, "Install it in the window that opened in s&box.")
+	case .Figures:
+		switch {
+		case !about_shown:
+		case strings.has_prefix(error, "Unknown tool"):
+			s.view.outdated = true
+		case error != "":
+			motion_keep(&s.error, error)
+		case:
+			motion_view_figures_take(&s.view, object)
+		}
+	case .Frames:
+		if !about_shown || !s.view.making {
+			return
+		}
+		if error != "" {
+			motion_record_drop(&s.view)
+			motion_keep(&s.error, error)
+			return
+		}
+		motion_record_take(&s.view, object)
+		motion_keep(&s.play_error, s.view.record.refusal)
+		motion_misses_take(object)
+	case .Scene:
+		if about_shown && error == "" {
+			motion_view_scene_take(&s.view, object)
+		}
+	case .Rig:
+		// Without the mesh the figures are drawn as their bones.
+		if error == "" && ask.about == s.view.rig_model {
+			ask.keep = true
+			motion_view_rig_take(&s.view, ask)
 		}
 	case .Selection:
 		motion_selection(object)
@@ -522,6 +580,9 @@ motion_take :: proc(ask: ^Motion_Ask) {
 			return
 		}
 		motion_history(object)
+		if _, given := jsondoc.get(object, "objectTransform"); given {
+			s.view.place = motion.place_read(object, "objectTransform")
+		}
 		motion_preview(domain.object_member(object, "preview"))
 		dirty, _ := jsondoc.get(object, "dirty")
 		s.dirty, _ = dirty.(bool)
@@ -602,6 +663,9 @@ motion_take :: proc(ask: ^Motion_Ask) {
 	case .Play:
 		if about_shown {
 			motion_keep(&s.error, error)
+			if error == "" && !s.view.outdated && ask.tool == "motionbricks_preview_start" {
+				motion_record_start(&s.view)
+			}
 		}
 	case .Characters:
 		if error == "" {
@@ -650,6 +714,101 @@ motion_history :: proc(object: jsondoc.Object) {
 	if _, given := jsondoc.get(object, "undoLabel"); given {
 		motion_keep(&s.undo, domain.string_member(object, "undoLabel"))
 		motion_keep(&s.redo, domain.string_member(object, "redoLabel"))
+	}
+}
+
+// What the view lacks: the figures of a new revision or another character, that
+// character's mesh, and the scene around the object when it has changed.
+@(private = "file")
+motion_view_ask :: proc() {
+	s := &app.motion
+	v := &s.view
+	if s.session == "" || v.outdated || s.character >= len(s.characters) {
+		return
+	}
+	who := s.characters[s.character]
+	key := who.id != "" ? who.id : who.model
+	if v.record_of != s.revision || v.who != key {
+		if v.making || len(v.frames) > 0 {
+			motion_record_drop(v)
+		}
+	}
+	if v.making && s.waiting[.Frames] == 0 {
+		ask := motion_ask_new(.Frames, "motionbricks_preview_frames")
+		motion_about_session(ask)
+		motion_ask_set(ask, "from", motion_number(len(v.frames)))
+		motion_send(ask)
+	}
+	if s.waiting[.Figures] == 0 && (v.asked_revision != s.revision || v.who != key) {
+		v.asked_revision = s.revision
+		motion_keep(&v.who, key)
+		ask := motion_ask_new(.Figures, "motionbricks_session_pose")
+		motion_about_session(ask)
+		motion_ask_set(ask, who.id != "" ? "characterId" : "model", key)
+		motion_send(ask)
+	}
+	if model := v.figures.model; model != "" && model != v.rig_model && s.waiting[.Rig] == 0 {
+		if engine, chosen := app.engine.?; chosen {
+			motion_keep(&v.rig_model, model)
+			v.has_rig = false
+			ask := motion_ask_new(.Rig, "")
+			allocator := motion_ask_allocator(ask)
+			ask.about = strings.clone(model, allocator)
+			ask.engine = strings.clone(engine.path, allocator)
+			ask.to = strings.clone(motion_project(), allocator)
+			motion_send(ask)
+		}
+	}
+	if now := sdl.GetTicks(); !motion_editing() && s.waiting[.Scene] == 0 && (v.scene_at == 0 || now - v.scene_at > SCENE_MS) {
+		v.scene_at = max(now, 1)
+		ask := motion_ask_new(.Scene, "motionbricks_session_geometry")
+		motion_about_session(ask)
+		motion_ask_set(ask, "reach", motion_number(3))
+		if v.scene.hash != "" {
+			motion_ask_set(ask, "knownHash", v.scene.hash)
+		}
+		motion_send(ask)
+	}
+}
+
+// Downloads the motion model into the project.
+@(private = "file")
+motion_install :: proc() {
+	s := &app.motion
+	engine, chosen := app.engine.?
+	if !chosen || s.installer != nil {
+		return
+	}
+	s.installer, s.installing = motion_worker_start(), true
+	connect := motion_ask_new(.Connect, "")
+	connect.engine = strings.clone(engine.path, motion_ask_allocator(connect))
+	connect.about = strings.clone(motion_project(), motion_ask_allocator(connect))
+	motion_ask_send(s.installer, connect)
+	motion_ask_send(s.installer, motion_ask_new(.Install, "motionbricks_install_model"))
+}
+
+@(private = "file")
+motion_install_poll :: proc() {
+	s := &app.motion
+	if s.installer == nil {
+		return
+	}
+	for ask := motion_answer(s.installer); ask != nil; ask = motion_answer(s.installer) {
+		failed := ask.error != ""
+		over := failed || ask.kind == .Install
+		// A client may give up waiting while the download goes on: the model's
+		// state, asked for all the time, then says when it is there.
+		if failed && !strings.contains(strings.to_lower(ask.error, context.temp_allocator), "timed out") {
+			s.installing = false
+			motion_keep(&s.error, ask.error)
+		}
+		motion_ask_free(ask)
+		windows[.Motion].again = true
+		if over {
+			motion_worker_stop(s.installer)
+			s.installer = nil
+			return
+		}
 	}
 }
 
@@ -809,7 +968,6 @@ motion_document :: proc(object: jsondoc.Object) {
 // ---- edits --------------------------------------------------------------------------------------
 
 // One change of an edit, as MotionBricks' session names it.
-@(private = "file")
 motion_op :: proc(name: string, members: ..jsondoc.Member) -> jsondoc.Value {
 	op := make(jsondoc.Object, context.temp_allocator)
 	jsondoc.set(&op, "op", name)
@@ -821,7 +979,6 @@ motion_op :: proc(name: string, members: ..jsondoc.Member) -> jsondoc.Value {
 
 // Asks for a change. Edits with the same merge key in a row are one step to
 // undo, and of those still waiting only the last is sent.
-@(private = "file")
 motion_edit :: proc(label: string, ops: []jsondoc.Value, merge := "") {
 	s := &app.motion
 	if s.read_only {
@@ -890,14 +1047,32 @@ motion_save :: proc() {
 	motion_send(ask)
 }
 
-@(private = "file")
+// Chooses a pose here and in the scene, or none with 0.
 motion_pick :: proc(node: int) {
 	s := &app.motion
-	s.node = node
+	s.node, s.choosing = node, false
 	ask := motion_ask_new(.Select, "motionbricks_session_select")
 	motion_about_session(ask)
-	motion_ask_set(ask, "nodeId", motion_number(node))
+	if node != 0 {
+		motion_ask_set(ask, "nodeId", motion_number(node))
+	}
 	motion_send(ask)
+}
+
+// How long the way to a pose may take.
+motion_time_set :: proc(node: ^motion.Node, pose: ^motion.Pose, seconds: f32) {
+	tokens := clamp(motion.seconds_tokens(seconds, pose.early), motion.MIN_TOKENS, motion.MAX_TOKENS)
+	if tokens == pose.max_tokens {
+		return
+	}
+	pose.max_tokens = tokens
+	pose.min_tokens = min(pose.min_tokens, tokens)
+	type := string("TargetPose")
+	id := motion_number(node.id)
+	motion_edit("Change time", {
+		motion_op("set_field", {"nodeId", id}, {"type", type}, {"field", string("min_tokens")}, {"value", motion_number(pose.min_tokens)}),
+		motion_op("set_field", {"nodeId", id}, {"type", type}, {"field", string("max_tokens")}, {"value", motion_number(tokens)}),
+	}, fmt.tprintf("time-%d", node.id))
 }
 
 // A pose at the end of the shown order, a step back from the object or where
@@ -950,7 +1125,6 @@ motion_start_area_ops :: proc(ops: ^[dynamic]jsondoc.Value, pose: jsondoc.Value,
 	}
 }
 
-@(private = "file")
 motion_vector :: proc(v: [3]f32) -> jsondoc.Value {
 	list := make(jsondoc.Array, context.temp_allocator)
 	for x in v {
@@ -1157,7 +1331,7 @@ motion_moved :: proc(node: ^motion.Node, pose: ^motion.Pose) {
 	s := &app.motion
 	t := ui.theme
 	if !s.read_only {
-		muted("Click a hand, a foot or the hips of the figure in s&box and drag it.", SIZE_SMALL)
+		muted("Drag the dots on the figure. Let go of a hand or foot on the object to keep it there.", SIZE_SMALL)
 	}
 	for part in motion.Part {
 		chosen := false
@@ -1239,12 +1413,80 @@ motion_touches :: proc(node: ^motion.Node, pose: ^motion.Pose) {
 
 // ---- playing ------------------------------------------------------------------------------------
 
-// The MotionBricks characters of the scene, before s&box's own models.
+@(private = "file")
+motion_characters_ask :: proc() {
+	characters := motion_ask_new(.Characters, "find_game_objects")
+	motion_ask_set(characters, "component", string("MotionBricksSomaCharacter"))
+	motion_send(characters)
+}
+
+@(private = "file")
+motion_setting :: proc(prefix: string) -> string {
+	return strings.concatenate({prefix, filepath.base(motion_project())}, context.temp_allocator)
+}
+
+// A character model chosen from a file, by its path in the game.
+motion_model_use :: proc(path: string) {
+	s := &app.motion
+	file, _ := strings.replace_all(path, "\\", "/", context.temp_allocator)
+	file = strings.trim_suffix(file, "_c")
+	_, _, model := strings.partition(file, "/Assets/")
+	engine, _ := app.engine.?
+	root, _ := strings.replace_all(engine.path, "\\", "/", context.temp_allocator)
+	project, _ := strings.replace_all(motion_project(), "\\", "/", context.temp_allocator)
+	inside := strings.has_prefix(file, strings.concatenate({project, "/"}, context.temp_allocator)) || root != "" && strings.has_prefix(file, strings.concatenate({root, "/"}, context.temp_allocator))
+	if !strings.has_suffix(model, ".vmdl") || !inside {
+		motion_keep(&s.error, "Choose a .vmdl in this project's Assets folder or in the s&box install.")
+		return
+	}
+	known := gui_setting(motion_setting(MODELS_SETTING))
+	listed := false
+	for one in strings.split(known, ";", context.temp_allocator) {
+		listed ||= one == model
+	}
+	for stock in STOCK_CHARACTERS {
+		listed ||= stock.model == model
+	}
+	if !listed {
+		gui_set(motion_setting(MODELS_SETTING), known == "" ? model : strings.concatenate({known, ";", model}, context.temp_allocator))
+	}
+	motion_keep(&s.wanted, model)
+	motion_characters_ask()
+}
+
+// Which character the figures and the motion are shown on.
+motion_who :: proc() {
+	s := &app.motion
+	names := make([]string, len(s.characters) + 1, context.temp_allocator)
+	notes := make([]string, len(names), context.temp_allocator)
+	for who, i in s.characters {
+		names[i] = who.name
+		notes[i] = who.id != "" ? "in the scene" : i < len(s.characters) && who.model != "" ? filepath.base(who.model) : ""
+	}
+	names[len(s.characters)] = "Choose a model…"
+	at := s.character
+	if choice_menu(&s.who_menu, "motion-who", &s.who_open, names, &at, 220, notes) {
+		if at == len(s.characters) {
+			dialog_open_file(.Motion_Model)
+			return
+		}
+		s.character = at
+		gui_set(motion_setting(MODEL_SETTING), s.characters[at].model)
+	}
+}
+
+// The MotionBricks characters of the scene, before s&box's own models and those
+// chosen before.
 @(private = "file")
 motion_characters_take :: proc(object: jsondoc.Object) {
 	s := &app.motion
 	chosen := s.character < len(s.characters) ? strings.clone(s.characters[s.character].id, context.temp_allocator) : ""
-	model := s.character < len(s.characters) ? strings.clone(s.characters[s.character].model, context.temp_allocator) : ""
+	model := strings.clone(chosen == "" ? gui_setting(motion_setting(MODEL_SETTING)) : "", context.temp_allocator)
+	if s.wanted != "" {
+		chosen, model = "", strings.clone(s.wanted, context.temp_allocator)
+		gui_set(motion_setting(MODEL_SETTING), model)
+		motion_keep(&s.wanted, "")
+	}
 	virtual.arena_free_all(&s.characters_arena)
 	allocator := virtual.arena_allocator(&s.characters_arena)
 	list := make([dynamic]Motion_Character, allocator)
@@ -1256,6 +1498,11 @@ motion_characters_take :: proc(object: jsondoc.Object) {
 		}
 	}
 	append(&list, ..STOCK_CHARACTERS[:])
+	for one in strings.split(gui_setting(motion_setting(MODELS_SETTING)), ";", context.temp_allocator) {
+		if one != "" {
+			append(&list, Motion_Character{name = strings.clone(filepath.stem(one), allocator), model = strings.clone(one, allocator)})
+		}
+	}
 	s.characters = list[:]
 	s.character = len(results)
 	for c, i in s.characters {
@@ -1267,17 +1514,30 @@ motion_characters_take :: proc(object: jsondoc.Object) {
 
 @(private = "file")
 motion_playing :: proc() -> bool {
+	if !app.motion.view.outdated {
+		return app.motion.view.making && len(app.motion.view.frames) == 0 || app.motion.view.playing
+	}
 	return app.motion.playing == "loading" || app.motion.playing == "playing"
 }
 
-// Plays the shown order in the scene, or stops it.
+// Plays the shown order, or stops it. The motion is made once and then played
+// from the frames kept of it, until a pose changes.
 @(private = "file")
 motion_play :: proc() {
 	s := &app.motion
 	if s.session == "" || s.waiting[.Play] > 0 || motion_editing() {
 		return
 	}
+	if v := &s.view; !v.outdated && len(v.frames) > 0 {
+		v.playing = !v.playing
+		if v.playing && s.timeline.seconds >= motion_record_seconds(v) && !v.making {
+			s.timeline.seconds = 0
+		}
+		v.tick = sdl.GetTicks()
+		return
+	}
 	if motion_playing() {
+		motion_record_drop(&s.view)
 		ask := motion_ask_new(.Play, "motionbricks_preview_stop")
 		motion_about_session(ask)
 		motion_send(ask)
@@ -1288,6 +1548,9 @@ motion_play :: proc() {
 			ask := motion_ask_new(.Play, "motionbricks_preview_start")
 			motion_about_session(ask)
 			motion_ask_set(ask, "sequence", sequence.name)
+			if !s.view.outdated {
+				motion_ask_set(ask, "record", true)
+			}
 			who := s.characters[s.character]
 			if who.id != "" {
 				motion_ask_set(ask, "characterId", who.id)
@@ -1305,9 +1568,35 @@ motion_play :: proc() {
 	}
 }
 
+// How far a hand, foot or the hips ended from each pose, of the played motion.
+@(private = "file")
+motion_misses_take :: proc(recording: jsondoc.Object) {
+	s := &app.motion
+	motion_misses_clear()
+	if s.misses == nil {
+		s.misses = make([dynamic]string, ui_allocator())
+	}
+	found, _ := jsondoc.get(recording, "keys")
+	keys, _ := found.(jsondoc.Array)
+	for item in keys {
+		key, _ := item.(jsondoc.Object)
+		said, _ := jsondoc.get(key, "errors")
+		errors, _ := said.(jsondoc.Array)
+		for error in errors {
+			if text := motion.miss_text(error, s.document, context.temp_allocator); text != "" {
+				append(&s.misses, strings.clone(text, ui_allocator()))
+			}
+		}
+	}
+}
+
 @(private = "file")
 motion_preview :: proc(preview: jsondoc.Object) {
 	s := &app.motion
+	// A motion kept here says how it went with its frames.
+	if !s.view.outdated {
+		return
+	}
 	motion_keep(&s.playing, domain.string_member(preview, "state"))
 	motion_keep(&s.play_error, domain.string_member(preview, "refusal"))
 	time, _ := jsondoc.get(preview, "time")
@@ -1351,7 +1640,7 @@ motion_frame :: proc() {
 		s.choosing = false
 	case s.swapping && key_pressed(sdl.K_ESCAPE):
 		s.swapping = false
-	case !ui.text_field && key_pressed(sdl.K_SPACE, CTRL):
+	case !ui.text_field && (key_pressed(sdl.K_SPACE, CTRL) || key_pressed(sdl.K_SPACE)):
 		motion_play()
 	}
 	t := ui.theme
@@ -1369,19 +1658,20 @@ motion_frame :: proc() {
 		if s.no_model && s.connection == .Connected {
 			if banner(.Warning) {
 				glyph(.Warning)
-				banner_body("motion-no-model", "The motion model is not installed in this project yet (757 MB). Nothing plays without it.")
-				if button("motion-install", "Install in s&box", enabled = s.waiting[.Install] == 0) {
-					ask := motion_ask_new(.Install, "motionbricks_open_window")
-					motion_ask_set(ask, "page", string("Model"))
-					motion_send(ask)
+				banner_body("motion-no-model", s.installing ? "Downloading the motion model (757 MB). You can go on placing poses." : "Nothing plays until the motion model is installed in this project: 757 MB, by NVIDIA under its Open Model Agreement.")
+				if button("motion-install", s.installing ? "Downloading…" : "Download", enabled = !s.installing) {
+					motion_install()
 				}
 			}
 		}
 		if s.session == "" || s.swapping {
 			motion_empty()
-		} else if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
-			motion_order()
-			motion_side()
+		} else {
+			if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
+				motion_canvas()
+				motion_side()
+			}
+			motion_timeline()
 		}
 	}
 }
@@ -1407,7 +1697,7 @@ motion_header :: proc() {
 			motion_play()
 		}
 		if hovered(clay.ID("motion-play")) {
-			tooltip(fmt.tprintf("Play the poses on %s in the s&box scene · Ctrl+Space", s.characters[s.character].name), .Regular)
+			tooltip(fmt.tprintf("Play the poses on %s · Space", s.characters[s.character].name), .Regular)
 		}
 		if button("motion-save", s.waiting[.Save] > 0 ? "Saving…" : "Save to object", .Primary, enabled = open && !s.read_only && s.waiting[.Save] == 0) {
 			motion_save()
@@ -1422,10 +1712,10 @@ motion_header :: proc() {
 	}
 	if s.waiting[.Import] > 0 {
 		status = "Bringing the motion onto MotionBricks' skeleton…"
-	} else if s.playing == "loading" {
-		status = "Loading the motion model…"
+	} else if s.playing == "loading" || s.view.making && len(s.view.frames) == 0 {
+		status = "Making the motion… the first time takes a little longer."
 	} else if motion_playing() {
-		status = fmt.tprintf("Playing · %.1f s", s.play_time)
+		status = fmt.tprintf("Playing · %.1f s", s.view.outdated ? s.play_time : s.timeline.seconds)
 	}
 	work_status(status, s.connection == .Connected ? "Connected to the s&box editor" : "Not connected")
 }
@@ -1487,8 +1777,7 @@ motion_sequence_show :: proc(id: int) {
 	}
 }
 
-// The object's motions, such as sitting down and standing up, and who plays them.
-@(private = "file")
+// The object's motions, such as sitting down and standing up.
 motion_orders :: proc() {
 	s := &app.motion
 	if len(s.document.sequences) > 0 {
@@ -1527,14 +1816,6 @@ motion_orders :: proc() {
 				s.naming = false
 			}
 		}
-	}
-	if row() {
-		label("Played by", ui.theme.text_muted, SIZE_SMALL, wrap = .None)
-		names := make([]string, len(s.characters), context.temp_allocator)
-		for who, i in s.characters {
-			names[i] = who.name
-		}
-		_ = segmented("motion-character", names, &s.character)
 	}
 }
 
@@ -1588,16 +1869,12 @@ motion_choices :: proc() {
 	}
 }
 
-// The poses in the order the character reaches them.
+// The object and what is left to do, while no pose is chosen.
 @(private = "file")
-motion_order :: proc() {
+motion_overview :: proc() {
 	s := &app.motion
 	t := ui.theme
-	if clay.UI(clay.ID("motion-order"))({
-		layout = {sizing = {grow(), grow()}, padding = pad(SPACE_3, SPACE_3), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
-		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-		backgroundColor = t.viewport,
-	}) {
+	if column(SPACE_2) {
 		if row(SPACE_2) {
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
 				heading(s.object_name)
@@ -1612,15 +1889,6 @@ motion_order :: proc() {
 			muted("This motion came with MotionBricks. Make a copy for this object to change it.", SIZE_SMALL)
 			if button("motion-copy", "Make a copy", .Primary) {
 				motion_open("copy")
-			}
-		}
-		motion_orders()
-		section_label("Poses in order")
-		for sequence in s.document.sequences {
-			if sequence.id == s.sequence {
-				for step, i in sequence.steps {
-					motion_step(sequence, step, i)
-				}
 			}
 		}
 		if button("motion-add-pose", "Add pose", enabled = !s.read_only) {
@@ -1671,47 +1939,6 @@ motion_order :: proc() {
 					}
 				}
 			}
-		}
-	}
-}
-
-@(private = "file")
-motion_step :: proc(sequence: motion.Sequence, id, index: int) {
-	s := &app.motion
-	t := ui.theme
-	node := motion.node_find(s.document, id)
-	if node == nil {
-		return
-	}
-	eid := clay.ID("motion-step", u32(index))
-	focused := focusable(eid)
-	if clicked(eid) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE)) {
-		focus_on(eid)
-		motion_pick(id)
-	}
-	if focused && key_pressed(sdl.K_DELETE) {
-		motion_edit("Remove pose", {motion_op("remove_node", {"nodeId", motion_number(id)})})
-	}
-	decl := list_row(eid, s.node == id)
-	decl.border = action_focus(focused)
-	if clay.UI(eid)(decl) {
-		label(fmt.tprintf("%d", index + 1), t.text_muted, SIZE_SMALL, .Mono, .None)
-		if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
-			label(node.name, t.text, wrap = .None)
-			pose := node.pose.? or_else {}
-			label(pose.clip == "" ? "No clip yet" : motion.clip_name(pose.clip), t.text_muted, SIZE_SMALL, wrap = .None)
-		}
-		if pose, has := node.pose.?; has {
-			label(fmt.tprintf("%.1f s", motion.token_seconds(pose.max_tokens, pose.early)), t.text_muted, SIZE_SMALL, .Mono, .None)
-		}
-		move :: proc(sequence: motion.Sequence, from, to: int) {
-			motion_edit("Change order", {motion_op("move_step", {"sequenceId", motion_number(sequence.id)}, {"from", motion_number(from)}, {"to", motion_number(to)})})
-		}
-		if !s.read_only && index > 0 && link("motion-up", "Up", u32(index), SIZE_SMALL) {
-			move(sequence, index, index - 1)
-		}
-		if !s.read_only && index < len(sequence.steps) - 1 && link("motion-down", "Down", u32(index), SIZE_SMALL) {
-			move(sequence, index, index + 1)
 		}
 	}
 }
@@ -1799,8 +2026,11 @@ motion_side :: proc() {
 			pose = &node.pose.? or_else nil
 		}
 		if pose == nil {
-			section_label("Pose")
-			muted("Choose a pose to change it.", SIZE_SMALL)
+			motion_overview()
+			return
+		}
+		if link("motion-side-back", fmt.tprintf("Back to %s", s.object_name), size = SIZE_SMALL) {
+			motion_pick(0)
 			return
 		}
 		section_label(node.name)
@@ -1830,17 +2060,7 @@ motion_side :: proc() {
 		section_label("Getting there")
 		seconds := motion.token_seconds(pose.max_tokens, pose.early)
 		if scrub("motion-time", "Takes up to (s)", &seconds, 4.0 / 30, motion.token_seconds(motion.MIN_TOKENS, pose.early), motion.token_seconds(motion.MAX_TOKENS, pose.early)) {
-			tokens := motion.seconds_tokens(seconds, pose.early)
-			if tokens != pose.max_tokens {
-				pose.max_tokens = tokens
-				pose.min_tokens = min(pose.min_tokens, tokens)
-				type := string("TargetPose")
-				id := motion_number(node.id)
-				motion_edit("Change time", {
-					motion_op("set_field", {"nodeId", id}, {"type", type}, {"field", string("min_tokens")}, {"value", motion_number(pose.min_tokens)}),
-					motion_op("set_field", {"nodeId", id}, {"type", type}, {"field", string("max_tokens")}, {"value", motion_number(tokens)}),
-				}, fmt.tprintf("time-%d", node.id))
-			}
+			motion_time_set(node, pose, seconds)
 		}
 		exact := pose.early == 0 ? 0 : 1
 		if segmented("motion-arrival", {"Exact", "Soft"}, &exact, enabled = !s.read_only) {

@@ -435,6 +435,8 @@ Dialog :: enum {
 	Converter_Output,
 	// The MotionBricks editor: a pose's clip.
 	Motion_Clip,
+	// Another character for the motion editor's figures.
+	Motion_Model,
 	// The Material converter: sources (files or a folder), where to write.
 	Material_Sources,
 	Material_Folder,
@@ -561,6 +563,8 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		filters = converter_models[:]
 	case .Motion_Clip:
 		filters = motion_clips[:]
+	case .Motion_Model:
+		filters = any_model[:]
 	case .Material_Sources:
 		filters = materials[:]
 	case .Unity_Package:
@@ -730,6 +734,8 @@ dialog_deliver :: proc(w: ^Ui, answer: ^Dialog_Request) {
 		converter_dialog_answer(answer.purpose, path)
 	case .Motion_Clip:
 		motion_dialog_answer(answer.purpose, path)
+	case .Motion_Model:
+		motion_model_use(path)
 	case .Material_Sources, .Material_Folder, .Material_Output:
 		material_dialog_answer(answer.purpose, answer.paths)
 	case .Unity_Package, .Unity_Folder, .Unity_Output:

@@ -40,6 +40,7 @@ Custom_Draw :: union {
 	Arm_Preview_Draw,
 	Weapon_View_Draw,
 	Weapon_Picture_Draw,
+	Motion_View_Draw,
 	Ragdoll_Draw,
 	Sway_Draw,
 	Lod_Draw,
@@ -129,6 +130,8 @@ render :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
 					weapon_view_draw(box, d)
 				case Weapon_Picture_Draw:
 					weapon_picture_draw(box, d)
+				case Motion_View_Draw:
+					motion_view_draw(box)
 				case Ragdoll_Draw:
 					ragdoll_draw(box)
 				case Sway_Draw:

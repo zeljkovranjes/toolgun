@@ -38,8 +38,16 @@ Motion_Ask_Kind :: enum {
 	Clips,
 	// Whether the motion model is installed.
 	Status,
-	// Opens MotionBricks' page that installs it, in the editor.
+	// Downloads it into the project.
 	Install,
+	// The figures of the poses, on the chosen character.
+	Figures,
+	// The object and what stands around it.
+	Scene,
+	// The character's mesh, read without the editor.
+	Rig,
+	// The next frames of the motion being made.
+	Frames,
 	// Lets go of a motion that is no longer shown.
 	Close,
 }
@@ -57,6 +65,9 @@ Motion_Ask :: struct {
 	to:        string,
 	clip:      string,
 	names:     []string,
+	rig:       usecases.Retarget_Source,
+	// The window goes on using what the ask holds, and frees it later.
+	keep:      bool,
 	result:    jsondoc.Value,
 	error:     string,
 	lost:      bool,
@@ -124,6 +135,21 @@ motion_answer :: proc(w: ^Motion_Worker) -> ^Motion_Ask {
 	return len(w.answers) > 0 ? pop_front(&w.answers) : nil
 }
 
+// A model by its path in the game, from the project or the install.
+@(private = "file")
+motion_rig_read :: proc(services: usecases.Services, ask: ^Motion_Ask, allocator: runtime.Allocator) -> (rig: usecases.Retarget_Source, error: string) {
+	folders := [?][2]string{{ask.to, "Assets"}, {ask.engine, "addons/citizen/Assets"}, {ask.engine, "addons/base/Assets"}, {ask.engine, "core"}}
+	for folder in folders {
+		for ending in ([2]string{"", "_c"}) {
+			path := strings.concatenate({folder[0], "/", folder[1], "/", ask.about, ending}, allocator)
+			if services.files.kind(path) == .File {
+				return usecases.retarget_open(services, path, allocator, ask.engine, images = false)
+			}
+		}
+	}
+	return {}, "The character's model file was not found."
+}
+
 @(private = "file")
 motion_worker_run :: proc(w: ^Motion_Worker) {
 	context.allocator = runtime.heap_allocator()
@@ -149,6 +175,8 @@ motion_worker_run :: proc(w: ^Motion_Worker) {
 		} else if ask.kind == .Import {
 			made, error := usecases.motion_clip_import(services, {path = ask.about, clip = ask.clip, to = ask.to, engine = ask.engine}, allocator)
 			ask.error, ask.to = error, made.path
+		} else if ask.kind == .Rig {
+			ask.rig, ask.error = motion_rig_read(services, ask, allocator)
 		} else if ask.kind == .Look {
 			ask.names, ask.error = usecases.motion_clip_names(services, ask.about, ask.engine, allocator)
 		} else {
