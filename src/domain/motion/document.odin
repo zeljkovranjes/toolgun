@@ -68,12 +68,13 @@ Fingers :: enum {
 	Open,
 	Flat,
 	Grip,
+	Point,
 }
 
 // As the document writes them.
 PART_KEYS := [Part]string{.Left_Hand = "left_hand", .Right_Hand = "right_hand", .Left_Foot = "left_foot", .Right_Foot = "right_foot", .Hips = "hips"}
 HOLD_KEYS := [Hold]string{.At_Pose = "at_pose", .Until_Next = "until_next", .Until_Pose = "until_pose"}
-FINGERS_KEYS := [Fingers]string{.Open = "open", .Flat = "flat", .Grip = "grip"}
+FINGERS_KEYS := [Fingers]string{.Open = "open", .Flat = "flat", .Grip = "grip", .Point = "point"}
 
 // A hand or foot held where the clip's pose has it, in the order of the
 // document's mask.
@@ -107,9 +108,14 @@ Node :: struct {
 	// An interaction box's width, depth and height in metres.
 	box:      Maybe([3]f32),
 	pivot:    bool,
-	// A point on the object a hand or foot can be kept on.
+	// A point on the object a hand or foot can be kept on, and how thick what a
+	// hand grips there is: its radius in metres.
 	contact:  bool,
+	grip:     f32,
 }
+
+// A handle's radius where the document says none.
+GRIP_RADIUS :: f32(0.01)
 
 // Poses in the order the character reaches them.
 Sequence :: struct {
@@ -118,6 +124,8 @@ Sequence :: struct {
 	steps: []int,
 	// The node that turns the sequence toward the approach, 0 for none.
 	pivot: int,
+	// Its steps are marks of one clip, which plays as it was recorded.
+	recorded: bool,
 }
 
 Document :: struct {
@@ -182,7 +190,7 @@ document_read :: proc(value: jsondoc.Value, allocator := context.allocator) -> (
 		for id, i in ids {
 			steps[i] = int(as_number(id))
 		}
-		append(&sequences, Sequence{id = int(number(s, "id")), name = strings.clone(domain.string_member(s, "name")), steps = steps, pivot = int(number(s, "pivot_node_id"))})
+		append(&sequences, Sequence{id = int(number(s, "id")), name = strings.clone(domain.string_member(s, "name")), steps = steps, pivot = int(number(s, "pivot_node_id")), recorded = flag(s, "play_recording", false)})
 	}
 	document.sequences = sequences[:]
 	return document, ""
@@ -196,6 +204,12 @@ session_read :: proc(document: ^Document, session: jsondoc.Object) {
 		node := is_ghost ? node_find(document^, int(number(ghost, "node"))) : nil
 		if node == nil {
 			continue
+		}
+		// A pose may name its moment by a frame; the session has it in seconds.
+		if pose, has := &node.pose.?; has {
+			if _, given := jsondoc.get(ghost, "seconds"); given {
+				pose.at = number(ghost, "seconds")
+			}
 		}
 		// From the right side of the body to its left, by hands and feet.
 		left: [2]f32
@@ -336,6 +350,10 @@ node_read :: proc(nodes: ^[dynamic]Node, object: jsondoc.Object, parent, depth: 
 			node.pivot = true
 		case "contact_point":
 			node.contact = true
+			node.grip = GRIP_RADIUS
+			if _, given := jsondoc.get(c, "grip_radius"); given {
+				node.grip = number(c, "grip_radius")
+			}
 		}
 	}
 	append(nodes, node)
@@ -607,21 +625,32 @@ miss_text :: proc(value: jsondoc.Value, document: Document, allocator := context
 		return ""
 	}
 	pose := ""
-	if node := node_find(document, int(number(object, "node"))); node != nil {
-		pose = node.name
-	}
 	part := domain.string_member(object, "effector")
+	of: Maybe(Part)
 	switch part {
 	case "Hips":
-		part = "the hips"
+		part, of = "the hips", .Hips
 	case "LeftHand":
-		part = "the left hand"
+		part, of = "the left hand", .Left_Hand
 	case "RightHand":
-		part = "the right hand"
+		part, of = "the right hand", .Right_Hand
 	case "LeftFoot":
-		part = "the left foot"
+		part, of = "the left foot", .Left_Foot
 	case "RightFoot":
-		part = "the right foot"
+		part, of = "the right foot", .Right_Foot
+	}
+	if node := node_find(document, int(number(object, "node"))); node != nil {
+		pose = node.name
+		// In a recording only what is kept on the object has a place to be.
+		if _, recorded := recording_of(document, node.id); recorded {
+			kept := false
+			for contact in (node.pose.? or_else {}).contacts {
+				kept ||= contact.part == of
+			}
+			if !kept {
+				return ""
+			}
+		}
 	}
 	return fmt.aprintf("%s: %s ended %.0f cm away.", pose, part, inches * 2.54, allocator = allocator)
 }

@@ -65,8 +65,17 @@ Motion_State :: struct {
 	motions:    []string,
 	motions_arena: virtual.Arena,
 	node:       int,
-	// The pose a file being imported is for.
+	// The pose a file being imported is for, or RECORDING.
 	import_node: int,
+	// A clip is being chosen to play as it is, not for a pose.
+	recording:  bool,
+	// A clip taken before its length was known: it is used once the list of
+	// clips has it.
+	awaited:    string,
+	// The first mark of a new recording, until its figure is in front of the
+	// object, and how many were made: each is one step to undo.
+	settling:   int,
+	recordings: int,
 	// A file with several clips, and their names, while one is chosen.
 	several:    string,
 	several_names: []string,
@@ -167,6 +176,8 @@ motion_clips := [2]sdl.DialogFileFilter {
 	{name = "All files", pattern = "*"},
 }
 
+@(private = "file")
+RECORDING :: -1
 @(private = "file")
 POLL_MS :: 100
 @(private = "file")
@@ -313,13 +324,14 @@ motion_send :: proc(ask: ^Motion_Ask) {
 @(private = "file")
 motion_forget :: proc() {
 	s := &app.motion
-	for text in ([]^string{&s.session, &s.path, &s.undo, &s.redo, &s.none, &s.error, &s.message, &s.playing, &s.play_error}) {
+	for text in ([]^string{&s.session, &s.path, &s.undo, &s.redo, &s.none, &s.error, &s.message, &s.playing, &s.play_error, &s.awaited}) {
 		motion_keep(text, "")
 	}
 	virtual.arena_free_all(&s.arena)
 	s.document, s.problems = {}, nil
 	s.revision, s.node, s.sequence = 0, 0, 0
-	s.dirty, s.read_only, s.copied, s.choosing = false, false, false, false
+	s.dirty, s.read_only, s.copied, s.choosing, s.recording = false, false, false, false, false
+	s.settling = 0
 	s.placing, s.naming, s.swapping, s.saving = nil, false, false, false
 	s.several, s.several_names = "", nil
 	motion_view_reset(&s.view)
@@ -588,6 +600,7 @@ motion_take :: proc(ask: ^Motion_Ask) {
 		if about_shown && error == "" && !motion_editing() {
 			motion_document(object)
 			motion_placed()
+			motion_recording_settle()
 		}
 	case .Changes:
 		if !about_shown || motion_editing() {
@@ -641,6 +654,12 @@ motion_take :: proc(ask: ^Motion_Ask) {
 				motion_pick(node)
 				motion_choose()
 			}
+			if first := motion_int(created, "$first"); first != 0 {
+				s.settling = first
+			}
+			if mark := motion_int(created, "$mark"); mark != 0 {
+				motion_pick(mark)
+			}
 			s.dirty = true
 		}
 		if len(s.pending) == 0 || error != "" {
@@ -693,7 +712,7 @@ motion_take :: proc(ask: ^Motion_Ask) {
 		}
 	case .Look:
 		motion_keep(&s.error, error)
-		if error != "" || s.import_node == 0 || s.import_node != s.node {
+		if error != "" || s.import_node == 0 || s.import_node != motion_clip_target() {
 			return
 		}
 		if len(ask.names) <= 1 {
@@ -711,7 +730,7 @@ motion_take :: proc(ask: ^Motion_Ask) {
 		motion_keep(&s.error, error)
 		if error == "" {
 			motion_clips_ask()
-			if s.import_node != 0 && s.import_node == s.node {
+			if s.import_node != 0 && s.import_node == motion_clip_target() {
 				motion_clip_use(ask.to)
 			}
 		}
@@ -725,6 +744,15 @@ motion_take :: proc(ask: ^Motion_Ask) {
 		}
 		virtual.arena_free_all(&s.clips_arena)
 		s.clips = motion.clips_read(object, virtual.arena_allocator(&s.clips_arena))
+		if s.awaited != "" {
+			clip := strings.clone(s.awaited, context.temp_allocator)
+			motion_keep(&s.awaited, "")
+			if motion_clip_seconds(clip) > 0 {
+				motion_clip_use(clip)
+			} else {
+				motion_keep(&s.error, "MotionBricks cannot read that clip.")
+			}
+		}
 	}
 }
 
@@ -1071,7 +1099,7 @@ motion_save :: proc() {
 // Chooses a pose here and in the scene, or none with 0.
 motion_pick :: proc(node: int) {
 	s := &app.motion
-	s.node, s.choosing = node, false
+	s.node, s.choosing, s.recording = node, false, false
 	ask := motion_ask_new(.Select, "motionbricks_session_select")
 	motion_about_session(ask)
 	if node != 0 {
@@ -1137,6 +1165,142 @@ motion_add_pose :: proc() {
 	motion_edit("Add pose", ops[:])
 }
 
+// What the chosen clip is for: a pose, RECORDING, or 0 for nothing.
+@(private = "file")
+motion_clip_target :: proc() -> int {
+	return app.motion.recording ? RECORDING : app.motion.node
+}
+
+// How long a clip of the project is, 0 if it is not known.
+motion_clip_seconds :: proc(path: string) -> f32 {
+	// A document names a clip from its own folder.
+	name := path
+	for strings.has_prefix(name, "../") {
+		name = name[3:]
+	}
+	for clip in app.motion.clips {
+		if clip.problem == "" && strings.has_suffix(clip.path, name) {
+			return clip.seconds
+		}
+	}
+	return 0
+}
+
+// The shown sequence, if it plays a recording.
+motion_recorded :: proc() -> (sequence: motion.Sequence, recorded: bool) {
+	for q in app.motion.document.sequences {
+		if q.id == app.motion.sequence {
+			return q, q.recorded
+		}
+	}
+	return
+}
+
+// Changes that belong to a node's place. A recording goes with its marks.
+motion_moved_edit :: proc(node: ^motion.Node, from: [3]f32, from_yaw: f32, label, merge: string) {
+	s := &app.motion
+	moves := []motion.Moved{{node.id, node.position, node.yaw}}
+	sequence, recorded := motion.recording_of(s.document, node.id)
+	if recorded {
+		moves = motion.marks_moved(s.document, sequence, node^, from, from_yaw, context.temp_allocator)
+	}
+	ops := make([dynamic]jsondoc.Value, 0, len(moves), context.temp_allocator)
+	for move in moves {
+		if other := motion.node_find(s.document, move.node); other != nil {
+			other.position, other.yaw = move.position, move.yaw
+		}
+		append(&ops, motion_op("set_transform", {"nodeId", motion_number(move.node)}, {"position", motion_vector(move.position)}, {"yaw", motion_number(move.yaw)}, {"space", string("object")}))
+	}
+	motion_edit(recorded && label != "Use recording" ? "Move recording" : label, ops[:], merge)
+}
+
+// The shown order plays a clip as it was recorded, from its first frame to its
+// last.
+@(private = "file")
+motion_recording_make :: proc(clip: string, seconds: f32) {
+	s := &app.motion
+	s.recording = false
+	place, yaw := motion.first_place(s.document)
+	ops := make([dynamic]jsondoc.Value, context.temp_allocator)
+	sequence := jsondoc.Value(motion_number(s.sequence))
+	if s.sequence == 0 {
+		append(&ops, motion_op("add_sequence", {"name", s.document.name}, {"ref", string("$sequence")}))
+		sequence = string("$sequence")
+	}
+	names := [2]string{"Start", "End"}
+	refs := [2]string{"$first", "$last"}
+	for name, i in names {
+		motion_mark_ops(&ops, refs[i], motion.own_name(s.document, name, context.temp_allocator), clip, f32(i) * seconds, place, yaw)
+		append(&ops, motion_op("add_step", {"sequenceId", sequence}, {"nodeId", refs[i]}))
+	}
+	append(&ops, motion_op("set_play_recording", {"sequenceId", sequence}, {"enabled", true}))
+	if !motion.has_start_area(s.document) {
+		motion_start_area_ops(&ops, refs[0], place)
+	}
+	s.recordings += 1
+	motion_edit("Use recording", ops[:], fmt.tprintf("recording-%d", s.recordings))
+}
+
+@(private = "file")
+motion_mark_ops :: proc(ops: ^[dynamic]jsondoc.Value, ref, name, clip: string, at: f32, place: [3]f32, yaw: f32) {
+	id := jsondoc.Value(ref)
+	append(ops, motion_op("add_node", {"parentId", motion_number(app.motion.document.nodes[0].id)}, {"name", name}, {"ref", id}))
+	append(ops, motion_op("add_component", {"nodeId", id}, {"type", string("TargetPose")}))
+	append(ops, motion_op("set_transform", {"nodeId", id}, {"position", motion_vector(place)}, {"yaw", motion_number(yaw)}, {"space", string("object")}))
+	append(ops, motion_op("replace_clip", {"nodeId", id}, {"clip", clip}))
+	append(ops, motion_op("set_field", {"nodeId", id}, {"type", string("TargetPose")}, {"field", string("hips_constrained")}, {"value", false}))
+	append(ops, motion_op("set_mark", {"nodeId", id}, {"seconds", motion_number(at)}))
+}
+
+// Brings a new recording's first figure in front of the object, once the
+// editor has said where in its clip it is.
+@(private = "file")
+motion_recording_settle :: proc() {
+	s := &app.motion
+	if s.settling == 0 {
+		return
+	}
+	node := motion.node_find(s.document, s.settling)
+	s.settling = 0
+	if node == nil {
+		return
+	}
+	if position, yaw, ok := motion.recording_place(s.document, node^); ok {
+		from, from_yaw := node.position, node.yaw
+		node.position, node.yaw = position, yaw
+		motion_moved_edit(node, from, from_yaw, "Use recording", fmt.tprintf("recording-%d", s.recordings))
+	}
+}
+
+// Moves a mark to another moment of its clip.
+motion_mark_set :: proc(node: ^motion.Node, pose: ^motion.Pose, at: f32) {
+	if abs(at - pose.at) < 0.001 {
+		return
+	}
+	pose.at = at
+	motion_edit("Move mark", {motion_op("set_mark", {"nodeId", motion_number(node.id)}, {"seconds", motion_number(at)})}, fmt.tprintf("mark-%d", node.id))
+}
+
+// A mark in the shown recording, at the playhead where there is room.
+@(private = "file")
+motion_mark_add :: proc(sequence: motion.Sequence, index: int, at: f32) {
+	s := &app.motion
+	beside := motion.node_find(s.document, sequence.steps[index])
+	if beside == nil {
+		return
+	}
+	pose, has := beside.pose.?
+	if !has {
+		return
+	}
+	ops := make([dynamic]jsondoc.Value, context.temp_allocator)
+	id := motion_number(sequence.id)
+	motion_mark_ops(&ops, "$mark", motion.free_name(s.document, "Mark", context.temp_allocator), pose.clip, at, beside.position, beside.yaw)
+	append(&ops, motion_op("add_step", {"sequenceId", id}, {"nodeId", string("$mark")}))
+	append(&ops, motion_op("move_step", {"sequenceId", id}, {"from", motion_number(len(sequence.steps))}, {"to", motion_number(index)}))
+	motion_edit("Add mark", ops[:])
+}
+
 // The area a character can start the object's motions from, around a pose and
 // moving with it: without one the game starts none of them.
 @(private = "file")
@@ -1163,7 +1327,7 @@ motion_vector :: proc(v: [3]f32) -> jsondoc.Value {
 
 motion_dialog_answer :: proc(purpose: Dialog, path: string) {
 	s := &app.motion
-	if purpose != .Motion_Clip || s.node == 0 || path == "" {
+	if purpose != .Motion_Clip || motion_clip_target() == 0 || path == "" {
 		return
 	}
 	if usecases.motion_clip_ready(path) {
@@ -1175,7 +1339,7 @@ motion_dialog_answer :: proc(purpose: Dialog, path: string) {
 		if engine, chosen := app.engine.?; chosen {
 			ask.engine = strings.clone(engine.path, motion_ask_allocator(ask))
 		}
-		s.import_node = s.node
+		s.import_node = motion_clip_target()
 		motion_send(ask)
 	}
 }
@@ -1196,7 +1360,7 @@ motion_import :: proc(path, clip: string) {
 	if engine, chosen := app.engine.?; chosen {
 		ask.engine = strings.clone(engine.path, allocator)
 	}
-	s.import_node = s.node
+	s.import_node = motion_clip_target()
 	motion_send(ask)
 }
 
@@ -1240,7 +1404,41 @@ motion_clip_use :: proc(clip: string) {
 	path, _ := strings.replace_all(clip, "\\", "/", context.temp_allocator)
 	assets, _ := strings.replace_all(strings.concatenate({motion_project(), "/Assets/"}, context.temp_allocator), "\\", "/", context.temp_allocator)
 	path = strings.trim_prefix(path, assets)
-	motion_edit("Choose clip", {motion_op("replace_clip", {"nodeId", motion_number(s.node)}, {"clip", path})})
+	sequence, recorded := motion.recording_of(s.document, s.node)
+	if !recorded && !s.recording {
+		motion_edit("Choose clip", {motion_op("replace_clip", {"nodeId", motion_number(s.node)}, {"clip", path})})
+		return
+	}
+	// Its marks need its length, which a clip just imported does not have yet.
+	seconds := motion_clip_seconds(path)
+	switch {
+	case seconds <= 0:
+		motion_keep(&s.awaited, path)
+		motion_clips_ask()
+	case s.recording:
+		motion_recording_make(path, seconds)
+	case:
+		// The marks keep their places in the clip, by its length.
+		last := motion.node_find(s.document, sequence.steps[len(sequence.steps) - 1])
+		length: f32
+		if last != nil {
+			if pose, has := last.pose.?; has {
+				length = max(motion_clip_seconds(pose.clip), pose.at)
+			}
+		}
+		ops := make([dynamic]jsondoc.Value, context.temp_allocator)
+		for id in sequence.steps {
+			node := motion.node_find(s.document, id)
+			if node == nil {
+				continue
+			}
+			if pose, has := node.pose.?; has {
+				append(&ops, motion_op("replace_clip", {"nodeId", motion_number(id)}, {"clip", path}))
+				append(&ops, motion_op("set_mark", {"nodeId", motion_number(id)}, {"seconds", motion_number(length > 0 ? pose.at / length * seconds : 0)}))
+			}
+		}
+		motion_edit("Choose clip", ops[:])
+	}
 }
 
 // ---- contacts -----------------------------------------------------------------------------------
@@ -1425,15 +1623,23 @@ motion_touches :: proc(node: ^motion.Node, pose: ^motion.Pose) {
 		}
 		contact := &pose.contacts[at]
 		hold := contact.hold == .At_Pose ? 0 : 1
-		if segmented(fmt.tprintf("motion-hold-%d", index), {"At this pose", "Until the next"}, &hold, enabled = !s.read_only) {
+		_, recorded := motion.recording_of(s.document, node.id)
+		if segmented(fmt.tprintf("motion-hold-%d", index), {recorded ? "At this mark" : "At this pose", "Until the next"}, &hold, enabled = !s.read_only) {
 			contact.hold = hold == 0 ? .At_Pose : .Until_Next
 			motion_contacts_set(node, pose.contacts, "Change how long it touches")
 		}
 		if part == .Left_Hand || part == .Right_Hand {
 			fingers := int(contact.fingers)
-			if segmented(fmt.tprintf("motion-fingers-%d", index), {"Open", "Flat", "Grip"}, &fingers, enabled = !s.read_only) {
+			if segmented(fmt.tprintf("motion-fingers-%d", index), {"Open", "Flat", "Grip", "Point"}, &fingers, enabled = !s.read_only) {
 				contact.fingers = motion.Fingers(fingers)
 				motion_contacts_set(node, pose.contacts, "Change fingers")
+			}
+			if point := motion.node_find(s.document, contact.point); point != nil && contact.fingers == .Grip {
+				thickness := point.grip * 200
+				if scrub("motion-grip", "Handle thickness (cm)", &thickness, 0.1, 0.4, 20, index) {
+					point.grip = thickness / 200
+					motion_edit("Change handle", {motion_op("set_field", {"nodeId", motion_number(point.id)}, {"type", string("contact_point")}, {"field", string("grip_radius")}, {"value", motion_number(point.grip)})}, fmt.tprintf("grip-%d", point.id))
+				}
 			}
 		}
 	}
@@ -1687,9 +1893,11 @@ motion_frame :: proc() {
 	s := &app.motion
 	motion_poll()
 	if !ui.dragging && len(ui.drops) > 0 {
-		if s.node != 0 {
-			motion_dialog_answer(.Motion_Clip, ui.drops[0])
+		// Dropped on a motion with nothing in it, a clip is all of it.
+		if s.node == 0 && s.session != "" && !s.read_only && motion_sequence_empty() {
+			s.recording = true
 		}
+		motion_dialog_answer(.Motion_Clip, ui.drops[0])
 		clear(&ui.drops)
 		ui.dropped = ""
 	}
@@ -1708,7 +1916,7 @@ motion_frame :: proc() {
 	case s.placing != nil && key_pressed(sdl.K_ESCAPE):
 		s.placing, s.placing_armed = nil, false
 	case s.choosing && key_pressed(sdl.K_ESCAPE):
-		s.choosing = false
+		s.choosing, s.recording = false, false
 	case s.swapping && key_pressed(sdl.K_ESCAPE):
 		s.swapping = false
 	case !ui.text_field && (key_pressed(sdl.K_SPACE, CTRL) || key_pressed(sdl.K_SPACE)):
@@ -1842,7 +2050,7 @@ motion_empty :: proc() {
 				}
 			}
 			// MotionBricks' answer for a bare object says how a tool makes one.
-			muted(s.swapping || strings.contains(s.none, "'new'") ? "Name it, then add the poses a character goes through." : s.none, SIZE_SMALL)
+			muted(s.swapping || strings.contains(s.none, "'new'") ? "Name it, then add poses or a recording." : s.none, SIZE_SMALL)
 			motion_choices()
 		}
 	}
@@ -1854,8 +2062,19 @@ motion_sequence_show :: proc(id: int) {
 	s := &app.motion
 	if s.sequence != id {
 		s.sequence, s.node = id, 0
-		s.choosing = false
+		s.choosing, s.recording = false, false
 	}
+}
+
+// The shown motion has no poses yet.
+@(private = "file")
+motion_sequence_empty :: proc() -> bool {
+	for sequence in app.motion.document.sequences {
+		if sequence.id == app.motion.sequence {
+			return len(sequence.steps) == 0
+		}
+	}
+	return true
 }
 
 // The object's motions, such as sitting down and standing up.
@@ -1878,6 +2097,16 @@ motion_orders :: proc() {
 				if button("motion-order-new", "New motion") {
 					s.naming = true
 					field_set(&s.order_name, "")
+				}
+				if sequence, recorded := motion_recorded(); recorded {
+					blocks := motion.timeline_blocks(s.document, sequence, s.view.record.reached, context.temp_allocator)
+					index, moment, room := motion.mark_new(s.document, sequence, blocks, s.timeline.seconds)
+					if button("motion-mark-add", "Add mark", enabled = room) {
+						motion_mark_add(sequence, index, moment)
+					}
+					if hovered(clay.ID("motion-mark-add")) {
+						tooltip("A moment where a hand or foot touches or lets go. It goes where the playhead is.")
+					}
 				}
 				if len(names) > 1 && button("motion-order-remove", "Remove") {
 					motion_edit("Remove motion", {motion_op("remove_sequence", {"sequenceId", motion_number(s.sequence)})})
@@ -2184,13 +2413,37 @@ motion_overview :: proc() {
 				motion_send(motion_ask_new(.Motions, "motionbricks_list_primitives"))
 			}
 		}
+		if s.several != "" {
+			motion_several()
+			return
+		}
+		if s.choosing && s.recording {
+			section_label("A recording to play as it is")
+			motion_clip_list()
+			return
+		}
 		motion_copy_offer()
-		if button("motion-add-pose", "Add pose", enabled = !s.read_only) {
-			motion_add_pose()
+		if _, recorded := motion_recorded(); !recorded {
+			if row() {
+				if button("motion-add-pose", "Add pose", enabled = !s.read_only) {
+					motion_add_pose()
+				}
+				if motion_sequence_empty() && button("motion-add-recording", "Use a recording…", enabled = !s.read_only) {
+					s.recording = true
+					motion_choose()
+				}
+			}
+			if motion_sequence_empty() {
+				muted("Poses: MotionBricks makes the motion between them. Recording: a clip plays as it is.", SIZE_SMALL)
+			}
 		}
 		motion_object()
-		if s.play_error != "" || len(s.misses) > 0 {
+		stood := s.view.record.stood
+		if s.play_error != "" || len(s.misses) > 0 || stood >= 0.2 {
 			section_label("Last time it played")
+			if stood >= 0.2 {
+				label(fmt.tprintf("The character stood still for %.1f s.", stood), t.text_muted, SIZE_SMALL)
+			}
 			if s.play_error != "" {
 				label(s.play_error, t.text_muted, SIZE_SMALL)
 			}
@@ -2270,7 +2523,7 @@ motion_clip_list :: proc() {
 	if row() {
 		_ = field("motion-clip-search", &s.search, "Search clips")
 		if button("motion-clip-cancel", "Cancel") {
-			s.choosing = false
+			s.choosing, s.recording = false, false
 		}
 	}
 	if button("motion-clip-file", "Import a file…") {
@@ -2309,6 +2562,27 @@ motion_clip_list :: proc() {
 	}
 }
 
+motion_removable :: proc(node: int) -> bool {
+	sequence, recorded := motion.recording_of(app.motion.document, node)
+	return !recorded || len(sequence.steps) > 2
+}
+
+motion_remove :: proc(node: int) {
+	s := &app.motion
+	sequence, recorded := motion.recording_of(s.document, node)
+	ops := make([dynamic]jsondoc.Value, context.temp_allocator)
+	// The start area goes on with the mark after the one it stood at.
+	if recorded && sequence.steps[0] == node {
+		for area in s.document.nodes {
+			if area.parent == node {
+				append(&ops, motion_op("reparent_node", {"nodeId", motion_number(area.id)}, {"parentId", motion_number(sequence.steps[1])}))
+			}
+		}
+	}
+	append(&ops, motion_op("remove_node", {"nodeId", motion_number(node)}))
+	motion_edit(recorded ? "Remove mark" : "Remove pose", ops[:])
+}
+
 // How the character reaches the chosen pose.
 @(private = "file")
 motion_side :: proc() {
@@ -2342,46 +2616,63 @@ motion_side :: proc() {
 		if button("motion-clip", pose.clip == "" ? "Choose clip…" : "Change clip…", enabled = !s.read_only) {
 			motion_choose()
 		}
+		sequence, recorded := motion.recording_of(s.document, node.id)
+		first := recorded && sequence.steps[0] == node.id
 		if pose.clip != "" {
-			length := f32(600)
-			for clip in s.clips {
-				if clip.problem == "" && strings.has_suffix(pose.clip, clip.path) || motion.clip_name(clip.path) == motion.clip_name(pose.clip) {
-					length = clip.seconds
+			length := motion_clip_seconds(pose.clip)
+			if length <= 0 {
+				length = 600
+			}
+			at, lo := pose.at, f32(0)
+			for id, i in sequence.steps {
+				if id == node.id {
+					lo, length = motion.mark_range(s.document, sequence, i, length)
 				}
 			}
-			if scrub("motion-at", "Moment in the clip (s)", &pose.at, 1.0 / 30, 0, length) {
-				motion_field(node.id, "sample_time_seconds", motion_number(pose.at), "Choose moment")
+			if scrub("motion-at", "Moment in the clip (s)", &at, 1.0 / 30, lo, length) {
+				if recorded {
+					motion_mark_set(node, pose, at)
+				} else {
+					pose.at = at
+					motion_field(node.id, "sample_time_seconds", motion_number(at), "Choose moment")
+				}
 			}
 		}
-		section_label("Getting there")
-		seconds := motion.token_seconds(pose.max_tokens, pose.early)
-		if scrub("motion-time", "Takes up to (s)", &seconds, 4.0 / 30, motion.token_seconds(motion.MIN_TOKENS, pose.early), motion.token_seconds(motion.MAX_TOKENS, pose.early)) {
-			motion_time_set(node, pose, seconds)
+		// From mark to mark a recording takes as long as it was recorded.
+		if !recorded || first {
+			section_label("Getting there")
+			seconds := motion.token_seconds(pose.max_tokens, pose.early)
+			if scrub("motion-time", "Takes up to (s)", &seconds, 4.0 / 30, motion.token_seconds(motion.MIN_TOKENS, pose.early), motion.token_seconds(motion.MAX_TOKENS, pose.early)) {
+				motion_time_set(node, pose, seconds)
+			}
 		}
-		exact := pose.early == 0 ? 0 : 1
-		if segmented("motion-arrival", {"Exact", "Soft"}, &exact, enabled = !s.read_only) {
-			pose.early = exact == 0 ? 0 : 8
-			motion_field(node.id, "transition_early_by_frames", motion_number(pose.early), "Change arrival", false)
+		if !recorded {
+			exact := pose.early == 0 ? 0 : 1
+			if segmented("motion-arrival", {"Exact", "Soft"}, &exact, enabled = !s.read_only) {
+				pose.early = exact == 0 ? 0 : 8
+				motion_field(node.id, "transition_early_by_frames", motion_number(pose.early), "Change arrival", false)
+			}
+			muted(pose.early == 0 ? "The character reaches the pose before going on." : "The next motion may take over just before the pose.", SIZE_SMALL)
 		}
-		muted(pose.early == 0 ? "The character reaches the pose before going on." : "The next motion may take over just before the pose.", SIZE_SMALL)
-		if disclosure("motion-place-section", "Place", &s.closed.place) {
+		if disclosure("motion-place-section", recorded ? "Place of the recording" : "Place", &s.closed.place) {
 			moved := false
+			from, from_yaw := node.position, node.yaw
 			names := [3]string{"Forward (m)", "Left (m)", "Up (m)"}
 			for name, axis in names {
 				moved |= scrub("motion-place", name, &node.position[axis], 0.01, -20, 20, u32(axis))
 			}
 			moved |= scrub("motion-yaw", "Turn (°)", &node.yaw, 1, -360, 360)
 			if moved {
-				motion_edit("Move pose", {motion_op("set_transform", {"nodeId", motion_number(node.id)}, {"position", motion_vector(node.position)}, {"yaw", motion_number(node.yaw)}, {"space", string("object")})}, fmt.tprintf("place-%d", node.id))
+				motion_moved_edit(node, from, from_yaw, "Move pose", fmt.tprintf("place-%d", node.id))
 			}
 		}
-		if s.movable && disclosure("motion-moved-section", "Hands, feet and hips", &s.closed.moved) {
+		if !recorded && s.movable && disclosure("motion-moved-section", "Hands, feet and hips", &s.closed.moved) {
 			motion_moved(node, pose)
 		}
 		if disclosure("motion-touch-section", "Touches the object", &s.closed.touch) {
 			motion_touches(node, pose)
 		}
-		if disclosure("motion-held-section", "Held still", &s.closed.held) {
+		if !recorded && disclosure("motion-held-section", "Held still", &s.closed.held) {
 			for pin in motion.Pin {
 				on := pin in pose.pins
 				if row(SPACE_2) {
@@ -2397,8 +2688,9 @@ motion_side :: proc() {
 				}
 			}
 		}
-		if button("motion-remove", "Remove pose", enabled = !s.read_only) {
-			motion_edit("Remove pose", {motion_op("remove_node", {"nodeId", motion_number(node.id)})})
+		// A recording needs its two ends.
+		if button("motion-remove", recorded ? "Remove mark" : "Remove pose", enabled = !s.read_only && motion_removable(node.id)) {
+			motion_remove(node.id)
 		}
 	}
 }

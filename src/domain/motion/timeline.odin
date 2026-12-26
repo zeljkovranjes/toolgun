@@ -15,7 +15,8 @@ Reached :: struct {
 }
 
 // The blocks of a sequence, one per step. Before the motion was played a way
-// takes as long as it may; a played one ends where its pose was reached.
+// takes as long as it may, and a recording's as long as the clip between its
+// marks; a played one ends where its pose was reached.
 timeline_blocks :: proc(document: Document, sequence: Sequence, reached: []Reached = nil, allocator := context.allocator) -> []Block {
 	blocks := make([]Block, len(sequence.steps), allocator)
 	at: f32
@@ -23,6 +24,8 @@ timeline_blocks :: proc(document: Document, sequence: Sequence, reached: []Reach
 		end := at
 		if i < len(reached) && reached[i].node == id && reached[i].seconds >= at {
 			end = reached[i].seconds
+		} else if sequence.recorded && i > 0 {
+			end += max(0, mark_at(document, sequence, i) - mark_at(document, sequence, i - 1))
 		} else if node := node_find(document, id); node != nil {
 			if pose, has := node.pose.?; has {
 				end += token_seconds(pose.max_tokens, pose.early)

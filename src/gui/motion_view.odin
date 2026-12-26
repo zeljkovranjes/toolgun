@@ -507,6 +507,10 @@ motion_part_drag :: proc(v: ^Motion_View, c: Camera3, ray: motion.Ray, node: ^mo
 			return
 		}
 	}
+	// A recording keeps its motion: a part of it can only be put on the object.
+	if _, recorded := motion.recording_of(app.motion.document, node.id); recorded {
+		return
+	}
 	turn := v.place.rotation * linalg.quaternion_angle_axis_f32(math.to_radians(node.yaw), {0, 0, 1})
 	step := linalg.quaternion128_mul_vector3(conj(turn), at - v.grabbed) / (INCHES * v.figures.leg_ratio)
 	v.moved = true
@@ -678,6 +682,7 @@ motion_view_input :: proc(v: ^Motion_View, c: Camera3, over: bool) {
 		return
 	}
 	label := "Move pose"
+	before, before_yaw := node.position, node.yaw
 	#partial switch v.drag {
 	case .Move:
 		at, met := motion.ray_plane(ray, v.grabbed, {0, 0, 1})
@@ -701,7 +706,7 @@ motion_view_input :: proc(v: ^Motion_View, c: Camera3, over: bool) {
 		node.yaw = math.remainder(v.from_yaw + angle - v.from_angle, 360)
 		label = "Turn pose"
 	}
-	motion_edit(label, {motion_op("set_transform", {"nodeId", motion_number(node.id)}, {"position", motion_vector(node.position)}, {"yaw", motion_number(node.yaw)}, {"space", string("object")})}, fmt.tprintf("view-%d", v.drags))
+	motion_moved_edit(node, before, before_yaw, label, fmt.tprintf("view-%d", v.drags))
 }
 
 // ---- the panel ------------------------------------------------------------------------------------
