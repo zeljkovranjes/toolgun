@@ -32,8 +32,6 @@ Motion_Timeline :: struct {
 	// a mark changes how much fits.
 	at:      f32,
 	scale:   f32,
-	// The moment shown, in seconds from the start.
-	seconds: f32,
 }
 
 @(private = "file")
@@ -163,7 +161,7 @@ motion_timeline_input :: proc(id: clay.ElementId, box: clay.BoundingBox, sequenc
 	case .None:
 	case .Scrub:
 		s.view.playing = false
-		tl.seconds = clamp((x - side) / per_second, 0, max(timeline_end(blocks), motion_record_seconds(&s.view)))
+		s.view.seconds = clamp((x - side) / per_second, 0, max(timeline_end(blocks), motion_record_seconds(&s.view)))
 	case .End:
 		block := blocks[tl.index]
 		if node := motion.node_find(s.document, block.node); node != nil && tl.by != 0 {
@@ -257,7 +255,7 @@ motion_timeline_draw :: proc(width: f32, sequence: motion.Sequence, blocks: []mo
 		at := to < tl.index ? blocks[to].start : blocks[to].end
 		bar(side + at * per_second - line / 2, top - px(2), line, height + px(4), t.accent_text, 59)
 	}
-	head := side + tl.seconds * per_second
+	head := side + s.view.seconds * per_second
 	bar(math.round(head - line / 2), 0, line, px(RULER_HEIGHT + BLOCK_HEIGHT + 2 * HELD_HEIGHT + 4 * SPACE_1), t.accent_text, 63)
 }
 

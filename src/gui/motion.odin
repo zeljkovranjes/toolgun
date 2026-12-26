@@ -33,6 +33,8 @@ Motion_Connection :: enum {
 
 Motion_State :: struct {
 	started:    bool,
+	page:       Motion_Page,
+	hits:       Motion_Hits,
 	worker:     ^Motion_Worker,
 	connection: Motion_Connection,
 	// Why there is no connection.
@@ -65,7 +67,7 @@ Motion_State :: struct {
 	motions:    []string,
 	motions_arena: virtual.Arena,
 	node:       int,
-	// The pose a file being imported is for, or RECORDING.
+	// The pose a file being imported is for, RECORDING or HIT.
 	import_node: int,
 	// A clip is being chosen to play as it is, not for a pose.
 	recording:  bool,
@@ -179,6 +181,8 @@ motion_clips := [2]sdl.DialogFileFilter {
 @(private = "file")
 RECORDING :: -1
 @(private = "file")
+HIT :: -2
+@(private = "file")
 POLL_MS :: 100
 @(private = "file")
 RETRY_MS :: 2000
@@ -232,6 +236,7 @@ motion_window_closed :: proc() {
 	s := &app.motion
 	if s.worker != nil {
 		motion_leave()
+		motion_hits_leave()
 		motion_worker_stop(s.worker)
 	}
 	if s.installer != nil {
@@ -239,6 +244,7 @@ motion_window_closed :: proc() {
 	}
 	motion_forget()
 	motion_view_close(&s.view)
+	motion_hits_closed()
 	for ask in s.pending {
 		motion_ask_free(ask)
 	}
@@ -265,7 +271,6 @@ motion_busy :: proc() -> bool {
 	return app.motion.started
 }
 
-@(private = "file")
 motion_project :: proc() -> string {
 	if shown := app.project.shown; shown != nil {
 		return shown.project.project.directory
@@ -309,12 +314,10 @@ motion_keep :: proc(at: ^string, text: string) {
 	at^ = text == "" ? "" : strings.clone(text, ui_allocator())
 }
 
-@(private = "file")
 ui_allocator :: proc() -> runtime.Allocator {
 	return windows[.Motion].ctx.allocator
 }
 
-@(private = "file")
 motion_send :: proc(ask: ^Motion_Ask) {
 	app.motion.waiting[ask.kind] += 1
 	motion_ask_send(app.motion.worker, ask)
@@ -388,6 +391,10 @@ motion_poll :: proc() {
 		return
 	}
 	s.polled = now
+	if s.page == .Hits {
+		motion_hits_ask()
+		return
+	}
 	if s.waiting[.Selection] == 0 {
 		motion_send(motion_ask_new(.Selection, "get_selection"))
 	}
@@ -412,7 +419,7 @@ motion_editing :: proc() -> bool {
 @(private = "file")
 motion_unsettled :: proc() -> bool {
 	s := &app.motion
-	return motion_editing() || s.saving || s.waiting[.Save] + s.waiting[.Apply] > 0
+	return motion_editing() || s.saving || s.waiting[.Save] + s.waiting[.Apply] > 0 || motion_hits_unsettled()
 }
 
 // Whether the window stays open a moment longer for what is still on its way.
@@ -439,7 +446,6 @@ motion_number :: proc(value: $T) -> jsondoc.Value {
 	return jsondoc.Number(fmt.tprint(value))
 }
 
-@(private = "file")
 motion_int :: proc(object: jsondoc.Object, key: string) -> int {
 	value, _ := jsondoc.get(object, key)
 	n, _ := value.(jsondoc.Number)
@@ -557,10 +563,12 @@ motion_take :: proc(ask: ^Motion_Ask) {
 		s.view.scene.hash = error == "" ? s.view.scene.hash : ""
 	case .Rig:
 		// Without the mesh the figures are drawn as their bones.
-		if error == "" && ask.about == s.view.rig_model {
+		if v := ask.hits ? &s.hits.view : &s.view; error == "" && ask.about == v.rig_model {
 			ask.keep = true
-			motion_view_rig_take(&s.view, ask)
+			motion_view_rig_take(v, ask)
 		}
+	case .Hits, .Hits_Edit, .Hits_Save, .Hits_Play, .Hits_Play_Stop, .Hits_Frames, .Hits_Use:
+		motion_hits_take(ask, object, error)
 	case .Selection:
 		motion_selection(object)
 	case .Open:
@@ -795,17 +803,8 @@ motion_view_ask :: proc() {
 		motion_ask_set(ask, who.id != "" ? "characterId" : "model", key)
 		motion_send(ask)
 	}
-	if model := v.figures.model; model != "" && model != v.rig_model && s.waiting[.Rig] == 0 {
-		if engine, chosen := app.engine.?; chosen {
-			motion_keep(&v.rig_model, model)
-			v.has_rig = false
-			ask := motion_ask_new(.Rig, "")
-			allocator := motion_ask_allocator(ask)
-			ask.about = strings.clone(model, allocator)
-			ask.engine = strings.clone(engine.path, allocator)
-			ask.to = strings.clone(motion_project(), allocator)
-			motion_send(ask)
-		}
+	if model := v.figures.model; model != "" && model != v.rig_model {
+		motion_rig_ask(v, model, false)
 	}
 	if now := sdl.GetTicks(); !motion_editing() && s.waiting[.Scene] == 0 && (v.scene_at == 0 || now - v.scene_at > SCENE_MS) {
 		v.scene_at = max(now, 1)
@@ -817,6 +816,23 @@ motion_view_ask :: proc() {
 		}
 		motion_send(ask)
 	}
+}
+
+// Asks for a character's mesh to draw in a view.
+motion_rig_ask :: proc(v: ^Motion_View, model: string, hits: bool) {
+	engine, chosen := app.engine.?
+	if !chosen || app.motion.waiting[.Rig] > 0 {
+		return
+	}
+	motion_keep(&v.rig_model, model)
+	v.has_rig = false
+	ask := motion_ask_new(.Rig, "")
+	allocator := motion_ask_allocator(ask)
+	ask.about = strings.clone(model, allocator)
+	ask.engine = strings.clone(engine.path, allocator)
+	ask.to = strings.clone(motion_project(), allocator)
+	ask.hits = hits
+	motion_send(ask)
 }
 
 // Downloads the motion model into the project.
@@ -991,16 +1007,7 @@ motion_document :: proc(object: jsondoc.Object) {
 	read_only, _ := jsondoc.get(object, "readOnly")
 	s.read_only, _ = read_only.(bool)
 	motion_history(object)
-	said, _ := jsondoc.get(object, "problems")
-	if list, is_list := said.(jsondoc.Array); is_list {
-		problems := make([dynamic]string, allocator)
-		for item in list {
-			if text, is_text := item.(string); is_text {
-				append(&problems, strings.clone(text, allocator))
-			}
-		}
-		s.problems = problems[:]
-	}
+	s.problems = motion_problems_read(object, allocator)
 	if motion.node_find(document, s.node) == nil {
 		s.node = 0
 	}
@@ -1011,6 +1018,18 @@ motion_document :: proc(object: jsondoc.Object) {
 	if !found {
 		s.sequence = len(document.sequences) > 0 ? document.sequences[0].id : 0
 	}
+}
+
+motion_problems_read :: proc(object: jsondoc.Object, allocator: runtime.Allocator) -> []string {
+	said, _ := jsondoc.get(object, "problems")
+	list, _ := said.(jsondoc.Array)
+	problems := make([dynamic]string, allocator)
+	for item in list {
+		if text, is_text := item.(string); is_text {
+			append(&problems, strings.clone(text, allocator))
+		}
+	}
+	return problems[:]
 }
 
 // ---- edits --------------------------------------------------------------------------------------
@@ -1038,20 +1057,26 @@ motion_edit :: proc(label: string, ops: []jsondoc.Value, merge := "", replace :=
 	append(&list, ..ops)
 	motion_ask_set(ask, "label", label)
 	motion_ask_set(ask, "ops", list)
-	if merge != "" {
-		motion_ask_set(ask, "merge", merge)
-		if last := len(s.pending) - 1; replace && last >= 0 && domain.string_member(s.pending[last].arguments, "merge") == merge {
-			motion_ask_free(s.pending[last])
-			s.pending[last] = ask
-			return
-		}
-	}
 	if s.pending == nil {
 		s.pending = make([dynamic]^Motion_Ask, ui_allocator())
 	}
-	append(&s.pending, ask)
+	motion_queue(&s.pending, ask, merge, replace)
 	motion_keep(&s.message, "")
 	motion_edits_send()
+}
+
+// Puts an edit behind those that wait, or in place of the last of the same
+// merge key.
+motion_queue :: proc(pending: ^[dynamic]^Motion_Ask, ask: ^Motion_Ask, merge: string, replace: bool) {
+	if merge != "" {
+		motion_ask_set(ask, "merge", merge)
+		if last := len(pending) - 1; replace && last >= 0 && domain.string_member(pending[last].arguments, "merge") == merge {
+			motion_ask_free(pending[last])
+			pending[last] = ask
+			return
+		}
+	}
+	append(pending, ask)
 }
 
 // The next edit goes once the one before has given its revision.
@@ -1165,9 +1190,12 @@ motion_add_pose :: proc() {
 	motion_edit("Add pose", ops[:])
 }
 
-// What the chosen clip is for: a pose, RECORDING, or 0 for nothing.
+// What the chosen clip is for: a pose, RECORDING, HIT, or 0 for nothing.
 @(private = "file")
 motion_clip_target :: proc() -> int {
+	if app.motion.page == .Hits {
+		return motion_hits_clip_wanted() ? HIT : 0
+	}
 	return app.motion.recording ? RECORDING : app.motion.node
 }
 
@@ -1378,7 +1406,6 @@ motion_misses_clear :: proc() {
 }
 
 // Shows the project's clips to choose one for the pose.
-@(private = "file")
 motion_choose :: proc() {
 	s := &app.motion
 	s.choosing = true
@@ -1404,6 +1431,10 @@ motion_clip_use :: proc(clip: string) {
 	path, _ := strings.replace_all(clip, "\\", "/", context.temp_allocator)
 	assets, _ := strings.replace_all(strings.concatenate({motion_project(), "/Assets/"}, context.temp_allocator), "\\", "/", context.temp_allocator)
 	path = strings.trim_prefix(path, assets)
+	if s.page == .Hits {
+		motion_hits_clip_use(path)
+		return
+	}
 	sequence, recorded := motion.recording_of(s.document, s.node)
 	if !recorded && !s.recording {
 		motion_edit("Choose clip", {motion_op("replace_clip", {"nodeId", motion_number(s.node)}, {"clip", path})})
@@ -1654,7 +1685,6 @@ motion_characters_ask :: proc() {
 	motion_send(characters)
 }
 
-@(private = "file")
 motion_setting :: proc(prefix: string) -> string {
 	return strings.concatenate({prefix, filepath.base(motion_project())}, context.temp_allocator)
 }
@@ -1701,6 +1731,28 @@ motion_model_ready :: proc(model: string) {
 	if app.services.files.kind(file) == .File && app.services.files.kind(strings.concatenate({file, "_c"}, context.temp_allocator)) != .File {
 		motion_compile(model)
 	}
+}
+
+// Whether a model chosen before is still there.
+@(private = "file")
+motion_model_exists :: proc(model: string) -> bool {
+	folders := [2]string{motion_project(), ""}
+	if engine, chosen := app.engine.?; chosen {
+		folders[1] = engine.path
+	}
+	for folder, i in folders {
+		if folder == "" {
+			continue
+		}
+		for assets in (i == 0 ? []string{"Assets"} : []string{"addons/citizen/Assets", "addons/base/Assets", "core"}) {
+			for ending in ([2]string{"", "_c"}) {
+				if app.services.files.kind(strings.concatenate({folder, "/", assets, "/", model, ending}, context.temp_allocator)) == .File {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // A character model chosen from a file.
@@ -1771,7 +1823,7 @@ motion_characters_take :: proc(object: jsondoc.Object) {
 	}
 	append(&list, ..STOCK_CHARACTERS[:])
 	for one in strings.split(gui_setting(motion_setting(MODELS_SETTING)), ";", context.temp_allocator) {
-		if one != "" {
+		if one != "" && motion_model_exists(one) {
 			append(&list, Motion_Character{name = strings.clone(filepath.stem(one), allocator), model = strings.clone(one, allocator)})
 		}
 	}
@@ -1802,8 +1854,8 @@ motion_play :: proc() {
 	}
 	if v := &s.view; !v.outdated && len(v.frames) > 0 {
 		v.playing = !v.playing
-		if v.playing && s.timeline.seconds >= motion_record_seconds(v) && !v.making {
-			s.timeline.seconds = 0
+		if v.playing && v.seconds >= motion_record_seconds(v) && !v.making {
+			v.seconds = 0
 		}
 		v.tick = sdl.GetTicks()
 		return
@@ -1893,8 +1945,10 @@ motion_frame :: proc() {
 	s := &app.motion
 	motion_poll()
 	if !ui.dragging && len(ui.drops) > 0 {
-		// Dropped on a motion with nothing in it, a clip is all of it.
-		if s.node == 0 && s.session != "" && !s.read_only && motion_sequence_empty() {
+		if s.page == .Hits {
+			_ = motion_hits_drop()
+		} else if s.node == 0 && s.session != "" && !s.read_only && motion_sequence_empty() {
+			// Dropped on a motion with nothing in it, a clip is all of it.
 			s.recording = true
 		}
 		motion_dialog_answer(.Motion_Clip, ui.drops[0])
@@ -1902,6 +1956,8 @@ motion_frame :: proc() {
 		ui.dropped = ""
 	}
 	switch {
+	case s.page == .Hits:
+		motion_hits_keys()
 	case key_pressed(sdl.K_Z, CTRL + SHIFT), key_pressed(sdl.K_Y, CTRL):
 		if s.redo != "" {
 			motion_history_step("motionbricks_session_redo")
@@ -1924,7 +1980,11 @@ motion_frame :: proc() {
 	}
 	t := ui.theme
 	if clay.UI(clay.ID("motion-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.background}) {
-		motion_header()
+		if s.page == .Hits {
+			motion_hits_header()
+		} else {
+			motion_header()
+		}
 		if s.error != "" {
 			if banner(.Error) {
 				glyph(.Error)
@@ -1943,7 +2003,9 @@ motion_frame :: proc() {
 				}
 			}
 		}
-		if s.session == "" || s.swapping {
+		if s.page == .Hits {
+			motion_hits_body()
+		} else if s.session == "" || s.swapping {
 			motion_empty()
 		} else {
 			if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
@@ -1955,11 +2017,25 @@ motion_frame :: proc() {
 	}
 }
 
+// What the window is for: motions with an object, or how characters take hits.
+motion_pages :: proc() {
+	s := &app.motion
+	at := int(s.page)
+	if segmented("motion-page", {"Objects", "Hit reactions"}, &at) {
+		s.page = Motion_Page(at)
+		s.choosing, s.recording = false, false
+		s.several, s.several_names = "", nil
+		motion_keep(&s.error, "")
+	}
+	if clay.UI()({layout = {sizing = {fixed(SPACE_2), fit()}}}) {}
+}
+
 @(private = "file")
 motion_header :: proc() {
 	s := &app.motion
 	open := s.session != ""
 	if workbar(open ? (s.path != "" ? s.path : s.document.name) : "") {
+		motion_pages()
 		if button("motion-undo", "Undo", enabled = open && s.undo != "") {
 			motion_history_step("motionbricks_session_undo")
 		}
@@ -1996,7 +2072,7 @@ motion_header :: proc() {
 	} else if s.playing == "loading" || s.view.making && len(s.view.frames) == 0 {
 		status = "Making the motion… the first time takes a little longer."
 	} else if motion_playing() {
-		status = fmt.tprintf("Playing · %.1f s", s.view.outdated ? s.play_time : s.timeline.seconds)
+		status = fmt.tprintf("Playing · %.1f s", s.view.outdated ? s.play_time : s.view.seconds)
 	}
 	work_status(status, s.connection == .Connected ? "Connected to the s&box editor" : "Not connected")
 }
@@ -2100,7 +2176,7 @@ motion_orders :: proc() {
 				}
 				if sequence, recorded := motion_recorded(); recorded {
 					blocks := motion.timeline_blocks(s.document, sequence, s.view.record.reached, context.temp_allocator)
-					index, moment, room := motion.mark_new(s.document, sequence, blocks, s.timeline.seconds)
+					index, moment, room := motion.mark_new(s.document, sequence, blocks, s.view.seconds)
 					if button("motion-mark-add", "Add mark", enabled = room) {
 						motion_mark_add(sequence, index, moment)
 					}
@@ -2492,7 +2568,6 @@ motion_overview :: proc() {
 }
 
 // The clips of a file that has several, to take one.
-@(private = "file")
 motion_several :: proc() {
 	s := &app.motion
 	muted("The file has several motions. Choose one.", SIZE_SMALL)
@@ -2516,7 +2591,6 @@ motion_several :: proc() {
 }
 
 // The project's clips to choose from, in place of the pose's settings.
-@(private = "file")
 motion_clip_list :: proc() {
 	s := &app.motion
 	t := ui.theme

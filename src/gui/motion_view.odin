@@ -104,6 +104,10 @@ Motion_View :: struct {
 	record_of:    int,
 	making:       bool,
 	playing:      bool,
+	// The moment of it shown, in seconds from its start.
+	seconds:      f32,
+	// The view goes along with the played character.
+	followed:     bool,
 	tick:         u64,
 	texture:      ^sdl.Texture,
 	target:       raster.Target,
@@ -189,7 +193,7 @@ motion_record_drop :: proc(v: ^Motion_View) {
 	virtual.arena_free_all(&v.record_arena)
 	v.record, v.frames = {}, nil
 	v.making, v.playing = false, false
-	app.motion.timeline.seconds = 0
+	v.seconds = 0
 }
 
 motion_record_start :: proc(v: ^Motion_View) {
@@ -220,7 +224,6 @@ motion_record_seconds :: proc(v: ^Motion_View) -> f32 {
 	return v.record.fps > 0 ? f32(len(v.frames)) / v.record.fps : 0
 }
 
-@(private = "file")
 motion_record_step :: proc(v: ^Motion_View) {
 	now := sdl.GetTicks()
 	passed := f32(now - v.tick) / 1000
@@ -228,7 +231,7 @@ motion_record_step :: proc(v: ^Motion_View) {
 	if !v.playing {
 		return
 	}
-	at := &app.motion.timeline.seconds
+	at := &v.seconds
 	at^ += passed
 	if end := motion_record_seconds(v); at^ >= end {
 		at^ = end
@@ -302,7 +305,6 @@ motion_node_matrix :: proc(v: ^Motion_View, node: ^motion.Node) -> matrix[4, 4]f
 	return motion_matrix(v.place) * linalg.matrix4_from_trs_f32(node.position * INCHES, turn, {1, 1, 1})
 }
 
-@(private = "file")
 motion_point :: proc(m: matrix[4, 4]f32, p: [3]f32) -> [3]f32 {
 	return (m * [4]f32{p.x, p.y, p.z, 1}).xyz
 }
@@ -794,12 +796,11 @@ motion_tint :: proc(color: clay.Color) -> [4]f32 {
 MOTION_MATERIALS :: [2]raster.Material{{two_sided = true}, {blend = .Blend}}
 
 // The character of the played motion where the playhead is.
-@(private = "file")
 motion_played :: proc(v: ^Motion_View) -> (figure: Motion_Figure, m: matrix[4, 4]f32, shown: bool) {
-	if len(v.frames) == 0 || !v.playing && !v.making && app.motion.timeline.seconds <= 0 {
+	if len(v.frames) == 0 || !v.playing && !v.making && v.seconds <= 0 {
 		return
 	}
-	at := clamp(int(app.motion.timeline.seconds * v.record.fps), 0, len(v.frames) - 1)
+	at := clamp(int(v.seconds * v.record.fps), 0, len(v.frames) - 1)
 	bones := v.frames[at]
 	figure.joints = make([][3]f32, len(bones), context.temp_allocator)
 	for bone, i in bones {
@@ -878,7 +879,6 @@ motion_view_draw :: proc(box: clay.BoundingBox) {
 }
 
 // The figure's shadow straight under it: where it stands, or how high it is.
-@(private = "file")
 motion_draw_shadow :: proc(v: ^Motion_View, b: ^Batch, c: Camera3, rig: ^Rig_View, figure: Motion_Figure, m: matrix[4, 4]f32) {
 	ground := (v.scene.ground.? or_else v.place.translation.z) + 0.05
 	if len(figure.positions) == 0 || c.pos.z <= ground {
@@ -902,7 +902,6 @@ motion_draw_shadow :: proc(v: ^Motion_View, b: ^Batch, c: Camera3, rig: ^Rig_Vie
 	}
 }
 
-@(private = "file")
 motion_draw_figure :: proc(b: ^Batch, c: Camera3, rig: ^Rig_View, figure: Motion_Figure, m: matrix[4, 4]f32, tint: [4]f32, material: u16) {
 	first := i32(len(b.screen))
 	for position, i in figure.positions {
@@ -990,7 +989,6 @@ motion_draw_mesh :: proc(v: ^Motion_View, b: ^Batch, c: Camera3, mesh: ^motion.S
 	}
 }
 
-@(private = "file")
 motion_rasterize :: proc(v: ^Motion_View, box: clay.BoundingBox, b: ^Batch, materials: []raster.Material) {
 	width, height := int(math.ceil(box.width)), int(math.ceil(box.height))
 	if len(b.triangles) == 0 {
@@ -1016,7 +1014,6 @@ motion_rasterize :: proc(v: ^Motion_View, box: clay.BoundingBox, b: ^Batch, mate
 	_ = sdl.RenderTexture(ui.renderer, v.texture, nil, &destination)
 }
 
-@(private = "file")
 motion_line :: proc(c: Camera3, a, b: [3]f32, width: f32, color: sdl.FColor) {
 	a, b := a, b
 	near_a, near_b := linalg.dot(a - c.pos, c.fwd) - NEAR_PLANE, linalg.dot(b - c.pos, c.fwd) - NEAR_PLANE
@@ -1034,7 +1031,6 @@ motion_line :: proc(c: Camera3, a, b: [3]f32, width: f32, color: sdl.FColor) {
 }
 
 // A grid on the ground, half a metre a square.
-@(private = "file")
 motion_draw_floor :: proc(v: ^Motion_View, c: Camera3) {
 	LINES :: 12
 	step := INCHES / 2

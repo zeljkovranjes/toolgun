@@ -57,6 +57,15 @@ Motion_Ask_Kind :: enum {
 	Compile,
 	// Lets go of a motion that is no longer shown.
 	Close,
+	// The set of hit reactions: opening and reading it, a change, saving, a
+	// blow to try, stopping it and its frames, and giving it to a character.
+	Hits,
+	Hits_Edit,
+	Hits_Save,
+	Hits_Play,
+	Hits_Play_Stop,
+	Hits_Frames,
+	Hits_Use,
 }
 
 Motion_Ask :: struct {
@@ -73,6 +82,8 @@ Motion_Ask :: struct {
 	clip:      string,
 	names:     []string,
 	rig:       usecases.Retarget_Source,
+	// Rig: for the page of hit reactions.
+	hits:      bool,
 	// The window goes on using what the ask holds, and frees it later.
 	keep:      bool,
 	result:    jsondoc.Value,
