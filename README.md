@@ -31,19 +31,15 @@ Toolgun is a desktop toolkit for [s&box](https://sbox.game/). Rig characters, re
 
 ## Features
 
-- **Characters:** Rigger, Face shapes, Ragdoll and hitboxes, Sway for tails, hair and skirts.
-- **Animation:** Retargeter, ActionMeshV2, Arm Retargeter, Smart Port, Stock Animations, Clip Editor and Duo.
-- **Motion editor:** make characters sit on, lean on and reach for objects in the open s&box scene, with MotionBricks.
-- **Mocap:** capture body and finger motion from video, export FBX or send directly to a VMDL.
-- **Weapon Importer:** turn a gun, melee weapon, grenade or molotov model into a working s&box weapon with hands, animations, stats, sounds, effects, skins and icons.
-- **Weapon Attachments:** fit sights, silencers, grips, lights and magazines to a gun and swap them in the game.
-- **Models and materials:** LODs and collision, and the Material converter.
-- **Breakable Props:** cut any model into glass, wood, stone or metal pieces that fall apart in s&box when it is hit.
-- **File converter:** turn FBX, BVH, glTF, GLB and MikuMikuDance files into FBX, glTF, GLB or BVH.
-- **Importers:** Unity, Unreal and Godot.
-- **Check and publish:** Asset check, Shader quality, and Publish to put a model on sbox.game without opening the editor.
-- **Projects:** create and launch projects, switch branches, update the editor and fix setup issues with Doctor.
-- **Automation:** command line and s&box editor MCP tools.
+- **Characters:** rig models and add face shapes, ragdolls and sway.
+- **Animation:** retarget and edit animations, or capture them from video.
+- **Motion editor:** make characters sit, lean and reach for objects with MotionBricks.
+- **Weapons:** turn a model into a working s&box weapon with attachments.
+- **Models:** make LODs, collision, materials and breakable props.
+- **Import and publish:** convert files, bring in Unity, Unreal and Godot assets, and publish to sbox.game.
+- **Projects:** create, check and launch s&box projects.
+
+See the [docs](https://sbox.chomnr.com/toolgun) for every tool.
 
 ## Getting started
 
