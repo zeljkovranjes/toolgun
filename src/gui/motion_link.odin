@@ -147,7 +147,7 @@ motion_worker_run :: proc(w: ^Motion_Worker) {
 			link, problem = usecases.editor_link_open(services, ask.engine, ask.about)
 			ask.error = strings.clone(problem, allocator)
 		} else if ask.kind == .Import {
-			made, error := usecases.motion_clip_import(services, {path = ask.about, clip = ask.clip, to = ask.to, engine = ask.engine, overwrite = true}, allocator)
+			made, error := usecases.motion_clip_import(services, {path = ask.about, clip = ask.clip, to = ask.to, engine = ask.engine}, allocator)
 			ask.error, ask.to = error, made.path
 		} else if ask.kind == .Look {
 			ask.names, ask.error = usecases.motion_clip_names(services, ask.about, ask.engine, allocator)

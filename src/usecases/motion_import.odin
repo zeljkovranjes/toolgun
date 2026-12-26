@@ -31,6 +31,19 @@ motion_clip_ready :: proc(path: string) -> bool {
 	return strings.has_suffix(path, ".clip.json")
 }
 
+// Where a motion file's clip goes in folder: under its own name, or with a
+// number after it when another clip has that name. Two files called walk.bvh
+// are two clips, and poses may use the first.
+motion_clip_free_path :: proc(s: Services, folder, path, clip: string, allocator := context.allocator) -> string {
+	name := strings.trim_suffix(motion.clip_file(path, clip, context.temp_allocator), ".clip.json")
+	to := fmt.aprintf("%s/%s.clip.json", folder, name, allocator = allocator)
+	for i := 2; s.files.kind(to) != .Missing; i += 1 {
+		delete(to, allocator)
+		to = fmt.aprintf("%s/%s_%d.clip.json", folder, name, i, allocator = allocator)
+	}
+	return to
+}
+
 // The clips of a motion file, by name.
 motion_clip_names :: proc(s: Services, path, engine: string, allocator := context.allocator) -> (names: []string, error: string) {
 	source, open_error := retarget_open(s, path, allocator, engine, images = false)

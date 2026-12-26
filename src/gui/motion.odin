@@ -939,7 +939,7 @@ motion_import :: proc(path, clip: string) {
 	allocator := motion_ask_allocator(ask)
 	ask.about = strings.clone(path, allocator)
 	ask.clip = strings.clone(clip, allocator)
-	ask.to = fmt.aprintf("%s/Assets/motions/clips/%s", motion_project(), motion.clip_file(path, clip, context.temp_allocator), allocator = allocator)
+	ask.to = usecases.motion_clip_free_path(app.services, fmt.tprintf("%s/Assets/motions/clips", motion_project()), path, clip, allocator)
 	if engine, chosen := app.engine.?; chosen {
 		ask.engine = strings.clone(engine.path, allocator)
 	}

@@ -106,7 +106,8 @@ a_persons_motion_file_becomes_a_clip :: proc(t: ^testing.T) {
 	}
 	from := fmt.aprintf("%s/a person.bvh", folder)
 	testing.expect(t, os.write_entire_file(from, bvh.write(skeleton, clip)) == nil)
-	to := fmt.aprintf("%s/motions/clips/%s", folder, motion.clip_file(from))
+	clips := fmt.aprintf("%s/motions/clips", folder)
+	to := usecases.motion_clip_free_path(s, clips, from, "")
 	testing.expect(t, strings.has_suffix(to, "/a_person.clip.json"), to)
 	made, error := usecases.motion_clip_import(s, {path = from, to = to})
 	if !testing.expectf(t, error == "", "%s", error) {
@@ -127,4 +128,20 @@ a_persons_motion_file_becomes_a_clip :: proc(t: ^testing.T) {
 	testing.expect(t, moves)
 	_, again := usecases.motion_clip_import(s, {path = from, to = to})
 	testing.expect(t, strings.has_suffix(again, " already exists."), again)
+
+	// Another file of the same name is another clip; the first stays as it was.
+	clip.frames = 16
+	other := fmt.aprintf("%s/other", folder)
+	testing.expect(t, os.make_directory(other) == nil)
+	namesake := fmt.aprintf("%s/a person.bvh", other)
+	testing.expect(t, os.write_entire_file(namesake, bvh.write(skeleton, clip)) == nil)
+	second := usecases.motion_clip_free_path(s, clips, namesake, "")
+	testing.expect(t, strings.has_suffix(second, "/a_person_2.clip.json"), second)
+	made, error = usecases.motion_clip_import(s, {path = namesake, to = second})
+	testing.expect(t, error == "", error)
+	testing.expect(t, math.abs(made.seconds - 0.25) < 0.02)
+	kept, kept_error := os.read_entire_file(to, context.allocator)
+	testing.expect(t, kept_error == nil && string(kept) == string(data))
+	third := usecases.motion_clip_free_path(s, clips, namesake, "")
+	testing.expect(t, strings.has_suffix(third, "/a_person_3.clip.json"), third)
 }
