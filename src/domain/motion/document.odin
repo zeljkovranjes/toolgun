@@ -112,6 +112,9 @@ Node :: struct {
 	// hand grips there is: its radius in metres.
 	contact:  bool,
 	grip:     f32,
+	// The way the surface looks there, within the node; {} if it is not known
+	// in the object's frame, as under a node that leans.
+	normal:   [3]f32,
 }
 
 // A handle's radius where the document says none.
@@ -351,6 +354,10 @@ node_read :: proc(nodes: ^[dynamic]Node, object: jsondoc.Object, parent, depth: 
 		case "contact_point":
 			node.contact = true
 			node.grip = GRIP_RADIUS
+			q := array(local, "rotation_xyzw")
+			if len(q) != 4 || abs(as_number(q[0])) + abs(as_number(q[1])) < 1e-3 {
+				node.normal = vector(c, "normal")
+			}
 			if _, given := jsondoc.get(c, "grip_radius"); given {
 				node.grip = number(c, "grip_radius")
 			}
@@ -622,6 +629,48 @@ problem_text :: proc(problem: string, allocator := context.allocator) -> string 
 	return strings.clone(problem, allocator)
 }
 
+// Whether a part of the body is on a point of the object at a step: put there
+// by it, or by one before that holds on until it.
+@(private)
+kept_at :: proc(document: Document, sequence: Sequence, step: int, part: Part) -> bool {
+	at := -1
+	for id, i in sequence.steps {
+		if id == step {
+			at = i
+		}
+	}
+	for id, i in sequence.steps {
+		if i > at {
+			break
+		}
+		node := node_find(document, id)
+		if node == nil {
+			continue
+		}
+		for contact in (node.pose.? or_else {}).contacts {
+			if contact.part != part {
+				continue
+			}
+			until := i
+			switch contact.hold {
+			case .At_Pose:
+			case .Until_Next:
+				until = i + 1
+			case .Until_Pose:
+				for later, k in sequence.steps[i:] {
+					if later == contact.until {
+						until = i + k
+					}
+				}
+			}
+			if until >= at {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // How far a hand or foot ended from where the pose has it, from one of the
 // preview's endpoint errors; "" when it is close enough not to matter, or the
 // next motion was allowed to take over before it.
@@ -650,12 +699,9 @@ miss_text :: proc(value: jsondoc.Value, document: Document, allocator := context
 	if node := node_find(document, int(number(object, "node"))); node != nil {
 		pose = node.name
 		// In a recording only what is kept on the object has a place to be.
-		if _, recorded := recording_of(document, node.id); recorded {
-			kept := false
-			for contact in (node.pose.? or_else {}).contacts {
-				kept ||= contact.part == of
-			}
-			if !kept {
+		if sequence, recorded := recording_of(document, node.id); recorded {
+			part_kept, known := of.?
+			if !known || !kept_at(document, sequence, node.id, part_kept) {
 				return ""
 			}
 		}

@@ -56,6 +56,17 @@ motion_recording_misses_only_what_touches :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, miss(document, `{"node": 3, "effector": "RightHand", "inches": 4}`), "")
 	testing.expect_value(t, miss(document, `{"node": 3, "effector": "LeftHand", "inches": 4}`), "Mark 1: the left hand ended 10 cm away.")
+	// Held on to the mark after: what it misses there matters as well.
+	end := `{"node": 4, "effector": "LeftHand", "inches": 4}`
+	testing.expect_value(t, miss(document, end), "")
+	contact := &(&motion.node_find(document, 3).pose.?).contacts[0]
+	contact.hold = .Until_Next
+	testing.expect_value(t, miss(document, end), "End: the left hand ended 10 cm away.")
+	contact.hold, contact.until = .Until_Pose, 4
+	testing.expect_value(t, miss(document, end), "End: the left hand ended 10 cm away.")
+	testing.expect_value(t, miss(document, `{"node": 2, "effector": "LeftHand", "inches": 4}`), "")
+	testing.expect_value(t, miss(document, `{"node": 4, "effector": "RightHand", "inches": 4}`), "")
+	contact.hold = .At_Pose
 	document.sequences[0].recorded = false
 	testing.expect_value(t, miss(document, `{"node": 3, "effector": "RightHand", "inches": 4}`), "Mark 1: the right hand ended 10 cm away.")
 }

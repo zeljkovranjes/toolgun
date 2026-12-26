@@ -55,6 +55,8 @@ Motion_Ask_Kind :: enum {
 	Shape,
 	// Compiles a character's model the editor has not compiled yet.
 	Compile,
+	// The other objects of the scene with the same motion.
+	Users,
 	// Lets go of a motion that is no longer shown.
 	Close,
 	// The set of hit reactions: opening and reading it, a change, saving, a
@@ -153,6 +155,68 @@ motion_answer :: proc(w: ^Motion_Worker) -> ^Motion_Ask {
 	return len(w.answers) > 0 ? pop_front(&w.answers) : nil
 }
 
+// The motion an object of the scene has, "" without one.
+@(private = "file")
+motion_used_by :: proc(link: ^usecases.Editor_Link, id: string) -> (document, error: string, lost: bool) {
+	about := make(jsondoc.Object, context.temp_allocator)
+	jsondoc.set(&about, "id", id)
+	jsondoc.set(&about, "includeComponentProperties", true)
+	result: jsondoc.Value
+	result, error, lost = usecases.editor_call(link, "get_game_object", about, context.temp_allocator)
+	whole, _ := result.(jsondoc.Object)
+	components, _ := jsondoc.get(whole, "Components")
+	parts, _ := components.(jsondoc.Array)
+	for part in parts {
+		component, _ := part.(jsondoc.Object)
+		if domain.string_member(component, "Type") == "MotionBricksSmartObject" {
+			document = domain.string_member(domain.object_member(component, "Properties"), "Document")
+		}
+	}
+	return
+}
+
+// The names of the scene's other objects that use the motion ask.about has. A
+// scene with very many is not looked through to its end.
+@(private = "file")
+motion_users :: proc(link: ^usecases.Editor_Link, ask: ^Motion_Ask, allocator: runtime.Allocator) -> (names: []string, error: string, lost: bool) {
+	MOST :: 60
+	list := make([dynamic]string, allocator)
+	document: string
+	if document, error, lost = motion_used_by(link, ask.about); error != "" || document == "" {
+		return nil, strings.clone(error, allocator), lost
+	}
+	search := make(jsondoc.Object, context.temp_allocator)
+	jsondoc.set(&search, "component", string("MotionBricksSmartObject"))
+	result: jsondoc.Value
+	result, error, lost = usecases.editor_call(link, "find_game_objects", search, context.temp_allocator)
+	if error != "" {
+		return nil, strings.clone(error, allocator), lost
+	}
+	object, _ := result.(jsondoc.Object)
+	found, _ := jsondoc.get(object, "Results")
+	results, _ := found.(jsondoc.Array)
+	for item, i in results {
+		if i >= MOST {
+			break
+		}
+		one, _ := item.(jsondoc.Object)
+		id := domain.string_member(one, "Id")
+		if id == "" || id == ask.about {
+			continue
+		}
+		// One deleted meanwhile is none that uses it.
+		other: string
+		other, error, lost = motion_used_by(link, id)
+		if lost {
+			return nil, strings.clone(error, allocator), true
+		}
+		if strings.equal_fold(other, document) {
+			append(&list, strings.clone(domain.string_member(one, "Name"), allocator))
+		}
+	}
+	return list[:], "", false
+}
+
 // Makes what ask.arguments say: an object of a name at a place (or, with
 // parent, only its shape), under it a model of a scale. The object itself keeps
 // scale 1, as MotionBricks needs it. A new object is selected.
@@ -241,6 +305,8 @@ motion_worker_run :: proc(w: ^Motion_Worker) {
 			ask.error, ask.to = error, made.path
 		} else if ask.kind == .Make {
 			ask.error, ask.lost = motion_make(&link, ask, allocator)
+		} else if ask.kind == .Users {
+			ask.names, ask.error, ask.lost = motion_users(&link, ask, allocator)
 		} else if ask.kind == .Rig {
 			ask.rig, ask.error = motion_rig_read(services, ask, allocator)
 		} else if ask.kind == .Look {

@@ -61,6 +61,16 @@ Motion_State :: struct {
 	// Motions started here that their object does not use yet, by object: the
 	// object says nothing about them.
 	kept:       map[string]Motion_Kept,
+	// Other objects of the scene with the same motion: a change is theirs too.
+	users:      []string,
+	users_arena: virtual.Arena,
+	// Spots on the object that are off its surface, for the revision and scene
+	// they were looked for in; those of a copy just made are moved onto it.
+	off:        []motion.Moved,
+	off_arena:  virtual.Arena,
+	off_of:     int,
+	off_scene:  string,
+	fitting:    bool,
 	// The object has a motion, and another is chosen for it.
 	swapping:   bool,
 	// The motions the project has, under its Assets.
@@ -227,6 +237,8 @@ motion_open_window :: proc() {
 	_ = virtual.arena_init_growing(&s.motions_arena)
 	_ = virtual.arena_init_growing(&s.several_arena)
 	_ = virtual.arena_init_growing(&s.characters_arena)
+	_ = virtual.arena_init_growing(&s.users_arena)
+	_ = virtual.arena_init_growing(&s.off_arena)
 	s.characters = STOCK_CHARACTERS[:]
 	motion_view_open(&s.view)
 	motion_connect()
@@ -262,6 +274,9 @@ motion_window_closed :: proc() {
 	virtual.arena_destroy(&s.clips_arena)
 	virtual.arena_destroy(&s.several_arena)
 	virtual.arena_destroy(&s.characters_arena)
+	virtual.arena_destroy(&s.users_arena)
+	virtual.arena_destroy(&s.off_arena)
+	motion_keep(&s.off_scene, "")
 	virtual.arena_destroy(&s.arena)
 	s^ = {}
 }
@@ -335,6 +350,8 @@ motion_forget :: proc() {
 	s.revision, s.node, s.sequence = 0, 0, 0
 	s.dirty, s.read_only, s.copied, s.choosing, s.recording = false, false, false, false, false
 	s.settling = 0
+	s.users, s.off, s.off_of, s.fitting = nil, nil, 0, false
+	motion_keep(&s.off_scene, "")
 	s.placing, s.naming, s.swapping, s.saving = nil, false, false, false
 	s.several, s.several_names = "", nil
 	motion_view_reset(&s.view)
@@ -399,6 +416,7 @@ motion_poll :: proc() {
 		motion_send(motion_ask_new(.Selection, "get_selection"))
 	}
 	motion_view_ask()
+	motion_spots_look()
 	if s.session != "" && s.waiting[.Changes] == 0 && !motion_editing() {
 		ask := motion_ask_new(.Changes, "motionbricks_session_changes")
 		motion_about_session(ask)
@@ -601,8 +619,20 @@ motion_take :: proc(ask: ^Motion_Ask) {
 			s.kept[strings.clone(s.object, ui_allocator())] = {strings.clone(session, ui_allocator()), strings.clone(domain.string_member(ask.arguments, "document"), ui_allocator())}
 		}
 		motion_document(object)
+		s.users, s.off, s.off_of = nil, nil, -1
+		s.fitting = mode == "copy"
 		if ask.use {
 			motion_apply()
+		} else if mode == "open" {
+			motion_users_ask()
+		}
+	case .Users:
+		if ask.about == s.object && error == "" && !s.copied {
+			virtual.arena_free_all(&s.users_arena)
+			s.users = make([]string, len(ask.names), virtual.arena_allocator(&s.users_arena))
+			for name, i in ask.names {
+				s.users[i] = strings.clone(name, virtual.arena_allocator(&s.users_arena))
+			}
 		}
 	case .Get:
 		if about_shown && error == "" && !motion_editing() {
@@ -694,6 +724,7 @@ motion_take :: proc(ask: ^Motion_Ask) {
 		if error == "" {
 			// From now on the object says which motion it has.
 			motion_kept_drop(domain.string_member(ask.arguments, "objectId"))
+			motion_users_ask()
 		}
 		if error == "" && about_shown {
 			finished := motion_problems_shown() == 0 && motion.has_start_area(s.document)
@@ -816,6 +847,52 @@ motion_view_ask :: proc() {
 		}
 		motion_send(ask)
 	}
+}
+
+@(private = "file")
+motion_users_ask :: proc() {
+	ask := motion_ask_new(.Users, "")
+	ask.about = strings.clone(app.motion.object, motion_ask_allocator(ask))
+	motion_send(ask)
+}
+
+// Looks for spots off the object's surface once the motion or the scene is
+// another, and moves those of a copy onto it.
+@(private = "file")
+motion_spots_look :: proc() {
+	s := &app.motion
+	v := &s.view
+	if s.session == "" || !v.placed || v.scene.hash == "" || v.sizing || motion_editing() || s.waiting[.Get] + s.waiting[.Shape] > 0 {
+		return
+	}
+	if s.off_of == s.revision && s.off_scene == v.scene.hash {
+		return
+	}
+	s.off_of = s.revision
+	motion_keep(&s.off_scene, v.scene.hash)
+	virtual.arena_free_all(&s.off_arena)
+	surface := motion.surface_of(v.scene, linalg.matrix4_from_trs_f32(v.place.translation, v.place.rotation, {1, 1, 1}), INCHES, context.temp_allocator)
+	s.off = motion.spots_fit(s.document, surface, virtual.arena_allocator(&s.off_arena))
+	if s.fitting {
+		s.fitting = false
+		motion_spots_move()
+	}
+}
+
+@(private = "file")
+motion_spots_move :: proc() {
+	s := &app.motion
+	if len(s.off) == 0 || s.read_only {
+		return
+	}
+	ops := make([dynamic]jsondoc.Value, 0, len(s.off), context.temp_allocator)
+	for move in s.off {
+		append(&ops, motion_op("set_transform", {"nodeId", motion_number(move.node)}, {"position", motion_vector(move.position)}, {"yaw", motion_number(move.yaw)}, {"space", string("object")}))
+	}
+	count := len(s.off)
+	s.off = nil
+	motion_edit("Fit to object", ops[:])
+	motion_keep(&s.message, count == 1 ? fmt.tprintf("Moved the spot onto %s.", s.object_name) : fmt.tprintf("Moved %d spots onto %s.", count, s.object_name))
 }
 
 // Asks for a character's mesh to draw in a view.
@@ -2062,7 +2139,7 @@ motion_header :: proc() {
 		}
 	}
 	status := s.message
-	if open && s.dirty {
+	if open && s.dirty && status == "" {
 		status = "Not saved yet"
 	}
 	if s.waiting[.Import] > 0 {
@@ -2473,6 +2550,25 @@ motion_copy_offer :: proc() {
 	}
 }
 
+// Who else has this motion, and the way to one of the object's own.
+@(private = "file")
+motion_shared_offer :: proc() {
+	s := &app.motion
+	if len(s.users) == 0 || s.read_only {
+		return
+	}
+	if row(SPACE_1) {
+		glyph(.Warning, SIZE_SMALL)
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+			others := len(s.users) - 1
+			label(others == 0 ? fmt.tprintf("%s has this motion too. What you change here changes there.", s.users[0]) : fmt.tprintf("%s and %d more have this motion too. What you change here changes there.", s.users[0], others), ui.theme.text_muted, SIZE_SMALL)
+		}
+	}
+	if button("motion-copy-fit", "Copy and fit to this object", enabled = !s.dirty && !motion_unsettled()) {
+		motion_open("copy")
+	}
+}
+
 // The object and what is left to do, while no pose is chosen.
 @(private = "file")
 motion_overview :: proc() {
@@ -2499,6 +2595,7 @@ motion_overview :: proc() {
 			return
 		}
 		motion_copy_offer()
+		motion_shared_offer()
 		if _, recorded := motion_recorded(); !recorded {
 			if row() {
 				if button("motion-add-pose", "Add pose", enabled = !s.read_only) {
@@ -2534,8 +2631,20 @@ motion_overview :: proc() {
 			}
 		}
 		no_area := first != 0 && !motion.has_start_area(s.document)
-		if motion_problems_shown() > 0 || no_area {
+		off := !s.read_only && len(s.users) == 0 ? len(s.off) : 0
+		if motion_problems_shown() > 0 || no_area || off > 0 {
 			section_label("To do")
+			if off > 0 {
+				if row(SPACE_1) {
+					glyph(.Warning, SIZE_SMALL)
+					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+						label(off == 1 ? "A spot to touch is off the surface." : fmt.tprintf("%d spots to touch are off the surface.", off), t.text_muted, SIZE_SMALL)
+					}
+					if button("motion-spots-fit", "Fit") {
+						motion_spots_move()
+					}
+				}
+			}
 			if no_area {
 				if row(SPACE_1) {
 					glyph(.Warning, SIZE_SMALL)
