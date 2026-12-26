@@ -1695,9 +1695,14 @@ motion_frame :: proc() {
 	}
 	switch {
 	case key_pressed(sdl.K_Z, CTRL + SHIFT), key_pressed(sdl.K_Y, CTRL):
-		motion_history_step("motionbricks_session_redo")
+		if s.redo != "" {
+			motion_history_step("motionbricks_session_redo")
+		}
 	case key_pressed(sdl.K_Z, CTRL):
-		motion_history_step("motionbricks_session_undo")
+		// A change on its way is there to undo by the time this arrives.
+		if s.undo != "" || motion_unsettled() {
+			motion_history_step("motionbricks_session_undo")
+		}
 	case key_pressed(sdl.K_S, CTRL):
 		motion_save()
 	case s.placing != nil && key_pressed(sdl.K_ESCAPE):
@@ -2151,6 +2156,18 @@ motion_object :: proc() {
 	}
 }
 
+// Why nothing can be changed in a motion MotionBricks came with, and the way on.
+@(private = "file")
+motion_copy_offer :: proc() {
+	if !app.motion.read_only {
+		return
+	}
+	muted("This motion came with MotionBricks. Make a copy for this object to change it.", SIZE_SMALL)
+	if button("motion-copy", "Make a copy", .Primary) {
+		motion_open("copy")
+	}
+}
+
 // The object and what is left to do, while no pose is chosen.
 @(private = "file")
 motion_overview :: proc() {
@@ -2167,12 +2184,7 @@ motion_overview :: proc() {
 				motion_send(motion_ask_new(.Motions, "motionbricks_list_primitives"))
 			}
 		}
-		if s.read_only {
-			muted("This motion came with MotionBricks. Make a copy for this object to change it.", SIZE_SMALL)
-			if button("motion-copy", "Make a copy", .Primary) {
-				motion_open("copy")
-			}
-		}
+		motion_copy_offer()
 		if button("motion-add-pose", "Add pose", enabled = !s.read_only) {
 			motion_add_pose()
 		}
@@ -2316,6 +2328,7 @@ motion_side :: proc() {
 			motion_pick(0)
 			return
 		}
+		motion_copy_offer()
 		section_label(node.name)
 		label(pose.clip == "" ? "No clip yet" : motion.clip_name(pose.clip), pose.clip == "" ? t.warning : t.text, SIZE_SMALL)
 		if s.several != "" {

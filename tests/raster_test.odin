@@ -4,6 +4,31 @@ import "core:testing"
 
 import "../src/gui/raster"
 
+// A see-through surface over one of its own colour is that colour, not a
+// brighter one.
+@(test)
+raster_see_through_surfaces_do_not_brighten :: proc(t: ^testing.T) {
+	pool: raster.Pool
+	raster.pool_init(&pool)
+	defer raster.pool_destroy(&pool)
+	color_at: [16 * 16]u32
+	depth_at: [16 * 16]f32
+	target := raster.Target{width = 16, height = 16, color = color_at[:], depth = depth_at[:]}
+	screen := [][3]f32{{0, 16, 1}, {16, 16, 1}, {16, 0, 1}, {0, 0, 1}, {0, 16, 2}, {16, 16, 2}, {16, 0, 2}, {0, 0, 2}}
+	color := [][4]f32{{0.1, 0.2, 0.4, 1}, {0.1, 0.2, 0.4, 1}, {0.1, 0.2, 0.4, 1}, {0.1, 0.2, 0.4, 1}, {0.1, 0.2, 0.4, 0.3}, {0.1, 0.2, 0.4, 0.3}, {0.1, 0.2, 0.4, 0.3}, {0.1, 0.2, 0.4, 0.3}}
+	uv: [8][2]f32
+	triangles := [][3]i32{{0, 1, 2}, {0, 2, 3}, {4, 5, 6}, {4, 6, 7}}
+	materials := []raster.Material{{}, {blend = .Blend}}
+	raster.draw(&pool, target, {screen, uv[:], color, triangles[:2], []u16{0, 0}, materials})
+	alone := target.color[8 * 16 + 8]
+	raster.draw(&pool, target, {screen, uv[:], color, triangles, []u16{0, 0, 1, 1}, materials})
+	both := target.color[8 * 16 + 8]
+	for shift := u32(0); shift < 32; shift += 8 {
+		a, b := int((alone >> shift) & 0xff), int((both >> shift) & 0xff)
+		testing.expectf(t, abs(a - b) <= 2, "%x over %x is %x", both, alone, b)
+	}
+}
+
 // Two squares, the far one drawn last: the near one still covers it, and a
 // square facing away is not drawn unless its material is two-sided.
 @(test)
