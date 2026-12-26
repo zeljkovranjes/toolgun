@@ -474,14 +474,15 @@ pack_opaque :: #force_inline proc(c: [4]i32) -> u32 #no_bounds_check {
 	return u32(r) | u32(g) << 8 | u32(b) << 16 | 0xff000000
 }
 
-// Premultiplied by its alpha.
+// Premultiplied by its alpha, as sRGB: over mixes sRGB values, so light scaled
+// before the curve would come out too bright.
 @(private)
 pack_blended :: #force_inline proc(c: [4]i32) -> u32 #no_bounds_check {
-	a := clamp(c.a, 0, ONE)
-	r := TO_SRGB[clamp(c.r * a >> 12, 0, ONE)]
-	g := TO_SRGB[clamp(c.g * a >> 12, 0, ONE)]
-	b := TO_SRGB[clamp(c.b * a >> 12, 0, ONE)]
-	return u32(r) | u32(g) << 8 | u32(b) << 16 | u32(a * 255 / ONE) << 24
+	a := u32(clamp(c.a, 0, ONE))
+	r := u32(TO_SRGB[clamp(c.r, 0, ONE)]) * a / ONE
+	g := u32(TO_SRGB[clamp(c.g, 0, ONE)]) * a / ONE
+	b := u32(TO_SRGB[clamp(c.b, 0, ONE)]) * a / ONE
+	return r | g << 8 | b << 16 | (a * 255 / ONE) << 24
 }
 
 // Premultiplied source over destination.

@@ -101,6 +101,9 @@ Node :: struct {
 	pose:     Maybe(Pose),
 	// How far the pose's figure looks away from its node's +X, in degrees.
 	facing:   f32,
+	// Where the pose has the parts of the body, on MotionBricks' own skeleton:
+	// metres from the node. A part is moved to a place in this space.
+	parts:    [Part]Maybe([3]f32),
 	// An interaction box's width, depth and height in metres.
 	box:      Maybe([3]f32),
 	pivot:    bool,
@@ -206,6 +209,7 @@ session_read :: proc(document: ^Document, session: jsondoc.Object) {
 			if !known {
 				continue
 			}
+			node.parts[of] = vector(p, "position")
 			#partial switch of {
 			case .Left_Hand, .Left_Foot:
 				left += at

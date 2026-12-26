@@ -109,12 +109,14 @@ read_buffers :: proc(block: []byte, list: int) -> (buffers: []Buffer, error: str
 				continue
 			}
 			attribute := Attribute{int(le32(block, p + 36)), int(le32(block, p + 40)), true}
-			switch string(name[:length]) {
-			case "POSITION":
+			// Newer compilers write the names in lower case.
+			semantic := string(name[:length])
+			switch {
+			case equal_fold(semantic, "POSITION"):
 				b.position = attribute
-			case "BLENDINDICES":
+			case equal_fold(semantic, "BLENDINDICES"):
 				b.indices = attribute
-			case "BLENDWEIGHT", "BLENDWEIGHTS":
+			case equal_fold(semantic, "BLENDWEIGHT"), equal_fold(semantic, "BLENDWEIGHTS"):
 				b.weights = attribute
 			}
 		}
