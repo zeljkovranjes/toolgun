@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:strings"
 import "core:testing"
 
+import "../src/adapters"
 import "../src/jsondoc"
 import "../src/usecases"
 
@@ -101,4 +102,30 @@ editor_call_after_the_editor_closed :: proc(t: ^testing.T) {
 	_, error, lost = usecases.editor_call(&link, "editor_status", {})
 	testing.expect(t, error != "" && lost)
 	testing.expect_value(t, len(editor.asked), 1)
+}
+
+// The pipes the connection runs on, with a program every system has that gives
+// back each line it is given.
+@(test)
+a_program_kept_running_answers_line_by_line :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows {
+		echo := []string{"powershell", "-NoProfile", "-NonInteractive", "-Command", "while (($l = [Console]::In.ReadLine()) -ne $null) { [Console]::Out.WriteLine($l); [Console]::Out.Flush() }"}
+	} else {
+		echo := []string{"sh", "-c", `while IFS= read -r l; do printf '%s\n' "$l"; done`}
+	}
+	talk, error := adapters.converse(echo, ".")
+	testing.expect_value(t, error, "")
+	if error != "" {
+		return
+	}
+	// Longer than one read, so it comes in pieces.
+	long := strings.repeat("0123456789abcdef", 4096, context.temp_allocator)
+	for line in ([]string{`{"id":1}`, long, "", `{"id":2,"text":"door"}`}) {
+		testing.expect(t, talk.write(talk.data, line))
+		answer, ok := talk.read(talk.data, context.temp_allocator)
+		testing.expect(t, ok && answer == line)
+	}
+	talk.close(talk.data)
+	_, missing := adapters.converse({"toolgun-no-such-program"}, ".")
+	testing.expect(t, missing != "")
 }
