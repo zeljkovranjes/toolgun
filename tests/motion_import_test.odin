@@ -1,13 +1,19 @@
 package tests
 
+import "core:fmt"
 import "core:math"
 import "core:math/linalg"
+import "core:os"
 import "core:strconv"
+import "core:strings"
 import "core:testing"
 
+import "../src/adapters"
 import "../src/domain"
 import "../src/domain/motion"
+import "../src/formats/bvh"
 import "../src/jsondoc"
+import "../src/usecases"
 
 @(private = "file")
 value_at :: proc(object: jsondoc.Object, key: string, index: int) -> f32 {
@@ -72,4 +78,53 @@ every_role_has_its_soma_joint :: proc(t: ^testing.T) {
 		testing.expectf(t, !taken, "%v and %v share a joint", role, other)
 		used[bone] = role
 	}
+}
+
+// Through files on this system, as the window and the command line do it.
+@(test)
+a_persons_motion_file_becomes_a_clip :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	s := adapters.os_services()
+	skeleton := motion.soma_skeleton()
+	count := len(skeleton.bones)
+	FRAMES :: 31
+	clip := domain.Clip{name = "wave", fps = 60, frames = FRAMES, bone_count = count}
+	clip.translations = make([][3]f32, FRAMES * count)
+	clip.rotations = make([]quaternion128, FRAMES * count)
+	clip.scales = make([][3]f32, FRAMES * count)
+	for &scale in clip.scales {
+		scale = 1
+	}
+	arm := domain.find_bone(skeleton, "LeftForeArm")
+	for f in 0 ..< FRAMES {
+		for bone, i in skeleton.bones {
+			clip.translations[f * count + i], clip.rotations[f * count + i] = bone.rest.translation, bone.rest.rotation
+		}
+		clip.rotations[f * count + arm] = linalg.quaternion_angle_axis_f32(f32(f) / 30, {0, 0, 1}) * clip.rotations[f * count + arm]
+	}
+	from := fmt.aprintf("%s/a person.bvh", folder)
+	testing.expect(t, os.write_entire_file(from, bvh.write(skeleton, clip)) == nil)
+	to := fmt.aprintf("%s/motions/clips/%s", folder, motion.clip_file(from))
+	testing.expect(t, strings.has_suffix(to, "/a_person.clip.json"), to)
+	made, error := usecases.motion_clip_import(s, {path = from, to = to})
+	if !testing.expectf(t, error == "", "%s", error) {
+		return
+	}
+	testing.expect(t, math.abs(made.seconds - 0.5) < 0.02)
+	data, read_error := os.read_entire_file(to, context.allocator)
+	testing.expect(t, read_error == nil)
+	value, _, ok := jsondoc.parse(string(data))
+	testing.expect(t, ok)
+	object, _ := value.(jsondoc.Object)
+	joints, _ := jsondoc.get(object, "joints")
+	names, _ := joints.(jsondoc.Array)
+	moves := false
+	for name in names {
+		moves ||= (name.(string) or_else "") == "LeftForeArm"
+	}
+	testing.expect(t, moves)
+	_, again := usecases.motion_clip_import(s, {path = from, to = to})
+	testing.expect(t, strings.has_suffix(again, " already exists."), again)
 }
