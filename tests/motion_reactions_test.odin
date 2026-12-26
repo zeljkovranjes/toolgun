@@ -100,3 +100,18 @@ motion_reactions_keep_their_moments_in_order :: proc(t: ^testing.T) {
 	lo, hi = motion.moment_range(r, .End, 2)
 	testing.expect(t, lo > 0.8 && hi == 2)
 }
+
+// Undoing a removal puts the reaction back before the one whose settings show.
+@(test)
+motion_reactions_are_found_again :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	all := reactions()
+	testing.expect_value(t, motion.reaction_again(all, all[1], 0, 4), 1)
+	testing.expect_value(t, motion.reaction_again(all, all[2], 1, 4), 2)
+	renamed := all[3]
+	renamed.name = "elsewhere"
+	testing.expect_value(t, motion.reaction_again(all, renamed, 3, 5), 3)
+	testing.expect_value(t, motion.reaction_again(all[:3], all[4], 2, 4), nil)
+	// The next one with the same clip is not the one that went.
+	testing.expect_value(t, motion.reaction_again(all[1:], all[0], 0, 5), nil)
+}

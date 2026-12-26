@@ -59,6 +59,13 @@ Motion_Hits :: struct {
 	variant:   int,
 	// Characters take these alone, without MotionBricks' own.
 	alone:     bool,
+	// The hits each character of the scene has, looked at one after another.
+	users:     [dynamic]Hits_User,
+	looked:    int,
+	// Undo or redo: the chosen reaction may be at another place after it.
+	stepped:   bool,
+	stepping:  string,
+	discarding: bool,
 	message:   string,
 	pending:   [dynamic]^Motion_Ask,
 	// The moment of the clip being dragged on its strip.
@@ -72,9 +79,22 @@ Motion_Hits :: struct {
 }
 
 @(private = "file")
+Hits_User :: struct {
+	id, document: string,
+	alone:        bool,
+}
+
+@(private = "file")
 ADDED :: -1
 @(private = "file")
 SET_SETTING :: "motion.hits."
+// The session of a set with changes not saved, and the name it is to get: a
+// copy is in no file to find it by again.
+@(private = "file")
+OPEN_SETTING :: "motion.hits.open."
+// By project and set: characters take it alone.
+@(private = "file")
+ALONE_SETTING :: "motion.hits.alone."
 
 // ---- the set --------------------------------------------------------------------------------------
 
@@ -106,6 +126,11 @@ motion_hits_closed :: proc() {
 		motion_ask_free(ask)
 	}
 	delete(h.pending)
+	for &user in h.users {
+		motion_keep(&user.id, "")
+		motion_keep(&user.document, "")
+	}
+	delete(h.users)
 	motion_view_close(&h.view)
 	virtual.arena_destroy(&h.arena)
 	virtual.arena_destroy(&h.sets_arena)
@@ -121,6 +146,62 @@ motion_hits_leave :: proc() {
 	ask := motion_ask_new(.Close, "motionbricks_reaction_close")
 	motion_ask_set(ask, "session", h.session)
 	motion_send(ask)
+}
+
+// The connection is gone, and with it what was on its way. A set with changes
+// not saved is asked for again by its session.
+motion_hits_lost :: proc() {
+	h := &app.motion.hits
+	if !h.started {
+		return
+	}
+	hits_forget()
+	h.outdated = false
+	motion_keep(&app.motion.error, "")
+}
+
+@(private = "file")
+hits_forget :: proc() {
+	h := &app.motion.hits
+	for ask in h.pending {
+		motion_ask_free(ask)
+	}
+	clear(&h.pending)
+	h.saving, h.choose_last, h.discarding = false, false, false
+	h.stepping = ""
+	hits_select(nil)
+	motion_keep(&h.session, "")
+}
+
+// Remembers the session while it has changes not saved.
+@(private = "file")
+hits_session_keep :: proc() {
+	h := &app.motion.hits
+	key := motion_setting_here(OPEN_SETTING)
+	left := h.dirty ? fmt.tprintf("%s|%s", h.session, h.document == "" ? hits_set_name() : "") : ""
+	if gui_setting(key) != left {
+		gui_set(key, left)
+	}
+}
+
+// Throws away what is not saved, and opens the set as it was, or for one never
+// saved MotionBricks' own.
+@(private = "file")
+hits_discard :: proc() {
+	h := &app.motion.hits
+	ask := hits_ask(.Close, "motionbricks_reaction_close")
+	motion_ask_set(ask, "discard", true)
+	motion_send(ask)
+	h.dirty = false
+	hits_session_keep()
+	hits_forget()
+	// Why it could not be saved is no matter any more.
+	motion_keep(&app.motion.error, "")
+}
+
+@(private = "file")
+hits_alone_setting :: proc() -> string {
+	return strings.concatenate({motion_setting_here(ALONE_SETTING), "/", app.motion.hits.document}, context.temp_allocator)
 }
 
 @(private = "file")
@@ -215,7 +296,8 @@ hits_edit :: proc(label: string, ops: []jsondoc.Value, merge := "") {
 @(private = "file")
 hits_edits_send :: proc() {
 	h := &app.motion.hits
-	if len(h.pending) == 0 || app.motion.waiting[.Hits_Edit] > 0 {
+	// A save counts as a change in MotionBricks: the next one is based on it.
+	if s := &app.motion; len(h.pending) == 0 || s.waiting[.Hits_Edit] + s.waiting[.Hits_Save] + s.waiting[.Hits] > 0 {
 		return
 	}
 	ask := pop_front(&h.pending)
@@ -235,9 +317,15 @@ hits_change :: proc(index: int, label: string, members: ..jsondoc.Member, merge 
 
 @(private = "file")
 hits_history :: proc(tool: string) {
-	if !hits_editing() {
-		motion_send(hits_ask(.Hits_Edit, tool))
+	h := &app.motion.hits
+	if hits_editing() {
+		// It is for the change on its way.
+		h.stepping = tool
+		return
 	}
+	h.stepped = true
+	motion_keep(&h.message, "")
+	motion_send(hits_ask(.Hits_Edit, tool))
 }
 
 @(private = "file")
@@ -285,6 +373,16 @@ motion_hits_clip_use :: proc(clip: string) {
 	hits_edit("Add reaction", {motion_op("add", {"entry", entry})})
 }
 
+// The set and the reaction a clip is being chosen for.
+motion_hits_clip_key :: proc() -> string {
+	h := &app.motion.hits
+	of := h.clip_for.? or_else ADDED
+	if of < 0 || of >= len(h.reactions) {
+		return h.session
+	}
+	return fmt.tprintf("%s|%s|%d", h.session, h.reactions[of].name, h.reactions[of].variant)
+}
+
 // What the clip of a drop or a file is for.
 motion_hits_clip_wanted :: proc() -> bool {
 	return app.motion.hits.clip_for != nil
@@ -320,9 +418,26 @@ hits_select :: proc(index: Maybe(int)) {
 @(private = "file")
 hits_take_set :: proc(object: jsondoc.Object) {
 	h := &app.motion.hits
+	before: motion.Reaction
+	count := len(h.reactions)
+	at, had := h.chosen.?
+	if had && at < len(h.reactions) {
+		before = h.reactions[at]
+		before.name = strings.clone(before.name, context.temp_allocator)
+		before.clip = strings.clone(before.clip, context.temp_allocator)
+	}
 	virtual.arena_free_all(&h.arena)
 	allocator := virtual.arena_allocator(&h.arena)
 	h.reactions = motion.reactions_read(object, allocator)
+	if h.stepped && had {
+		h.chosen = motion.reaction_again(h.reactions, before, at, count)
+		if h.chosen == nil {
+			hits_select(nil)
+		} else if of, wanted := h.clip_for.?; wanted && of == at {
+			h.clip_for = h.chosen
+		}
+	}
+	h.stepped = false
 	h.problems = motion_problems_read(object, allocator)
 	h.revision = motion_int(object, "revision")
 	motion_keep(&h.document, domain.string_member(object, "document"))
@@ -330,15 +445,16 @@ hits_take_set :: proc(object: jsondoc.Object) {
 	h.read_only, _ = read_only.(bool)
 	dirty, _ := jsondoc.get(object, "dirty")
 	h.dirty, _ = dirty.(bool)
+	hits_session_keep()
 	if h.choose_last && len(h.reactions) > 0 {
 		h.choose_last = false
 		hits_select(len(h.reactions) - 1)
 	}
-	if at, has := h.chosen.?; has {
-		if at >= len(h.reactions) {
+	if now, has := h.chosen.?; has {
+		if now >= len(h.reactions) {
 			hits_select(nil)
 		} else if ui.focus != clay.ID("motion-hit-name").id {
-			field_set(&h.name, h.reactions[at].name)
+			field_set(&h.name, h.reactions[now].name)
 		}
 	}
 }
@@ -353,43 +469,63 @@ motion_hits_take :: proc(ask: ^Motion_Ask, object: jsondoc.Object, error: string
 			return
 		}
 		motion_keep(&s.error, error)
+		mode := domain.string_member(ask.arguments, "mode")
 		if error != "" {
+			// One that cannot be read is not tried again each time.
+			if h.session == "" && mode == "open" && gui_setting(motion_setting(SET_SETTING)) == domain.string_member(ask.arguments, "document") {
+				gui_set(motion_setting(SET_SETTING), "")
+			}
 			return
 		}
-		session := domain.string_member(object, "session")
-		if session != h.session {
-			motion_hits_leave()
-		}
-		motion_keep(&h.session, session)
-		hits_select(nil)
-		motion_keep(&h.played, "")
-		motion_keep(&h.undo, "")
-		motion_keep(&h.redo, "")
-		hits_take_set(object)
-		h.alone = domain.string_member(ask.arguments, "mode") == "copy"
+		hits_opened(object)
+		h.alone = mode == "copy" || gui_setting(hits_alone_setting()) != ""
 		if h.document != "" {
 			gui_set(motion_setting(SET_SETTING), h.document)
 		}
 		return
 	}
+	if ask.kind == .Hits && ask.use {
+		// The set left with changes not saved.
+		if error != "" {
+			gui_set(motion_setting_here(OPEN_SETTING), "")
+		} else {
+			hits_opened(object)
+			h.alone = h.document == "" || gui_setting(hits_alone_setting()) != ""
+			motion_keep(&h.message, "These are the changes you had not saved.")
+		}
+		return
+	}
+	if ask.kind == .Hits_Who {
+		hits_who_take(ask.about, object, error)
+		return
+	}
 	if ask.about != h.session {
+		return
+	}
+	if strings.has_prefix(error, "No such reaction session") {
+		// Someone closed it: the set is opened again.
+		hits_forget()
 		return
 	}
 	#partial switch ask.kind {
 	case .Hits:
 		if error == "" && !hits_editing() {
 			hits_take_set(object)
+		} else if error == "" && s.waiting[.Hits_Edit] == 0 {
+			h.revision = motion_int(object, "revision")
 		}
 	case .Hits_Edit:
 		motion_keep(&s.error, error)
 		if error == "" {
 			h.revision = motion_int(object, "revision")
 			h.dirty = true
+			hits_session_keep()
 			motion_keep(&h.undo, domain.string_member(object, "undoLabel"))
 			motion_keep(&h.redo, domain.string_member(object, "redoLabel"))
 			motion_record_drop(&h.view)
 		} else {
-			h.saving, h.choose_last = false, false
+			h.saving, h.choose_last, h.stepped = false, false, false
+			h.stepping = ""
 			for waiting in h.pending {
 				motion_ask_free(waiting)
 			}
@@ -404,6 +540,8 @@ motion_hits_take :: proc(ask: ^Motion_Ask, object: jsondoc.Object, error: string
 			motion_keep(&h.document, domain.string_member(object, "path"))
 			gui_set(motion_setting(SET_SETTING), h.document)
 			h.dirty = false
+			hits_session_keep()
+			gui_set(hits_alone_setting(), h.alone ? "alone" : "")
 			motion_keep(&h.message, "Saved. Choose who uses it under Characters.")
 			motion_send(hits_ask(.Hits, "motionbricks_reaction_get"))
 		}
@@ -424,6 +562,12 @@ motion_hits_take :: proc(ask: ^Motion_Ask, object: jsondoc.Object, error: string
 		}
 		motion_record_take(&h.view, object)
 		h.view.figures.bones = h.view.record.bones
+		if motion_record_stuck(&h.view) {
+			motion_record_drop(&h.view)
+			motion_send(hits_ask(.Hits_Play_Stop, "motionbricks_preview_stop"))
+			motion_keep(&s.error, MOTION_STUCK)
+			return
+		}
 		if entry := domain.string_member(object, "entry"); entry != "" {
 			motion_keep(&h.played, entry)
 			h.variant = motion_int(object, "variant")
@@ -435,9 +579,99 @@ motion_hits_take :: proc(ask: ^Motion_Ask, object: jsondoc.Object, error: string
 	case .Hits_Use:
 		motion_keep(&s.error, error)
 		if error == "" {
-			motion_keep(&h.message, "The character uses these reactions. Save the scene to keep it.")
+			motion_keep(&h.message, "Changed in the scene. Save the scene to keep it.")
+			// Shown at once: the next look at the scene finds the same.
+			properties := domain.object_member(ask.arguments, "properties")
+			alone, _ := jsondoc.get(properties, "ReplaceReactions")
+			hits_user_set(domain.string_member(ask.arguments, "id"), domain.string_member(properties, "ReactionDocument"), alone.(bool) or_else false)
 		}
 	}
+}
+
+@(private = "file")
+hits_opened :: proc(object: jsondoc.Object) {
+	h := &app.motion.hits
+	session := domain.string_member(object, "session")
+	if session != h.session {
+		motion_hits_leave()
+	}
+	motion_keep(&h.session, session)
+	h.discarding = false
+	hits_select(nil)
+	motion_keep(&h.played, "")
+	motion_keep(&h.message, "")
+	motion_keep(&h.undo, "")
+	motion_keep(&h.redo, "")
+	hits_take_set(object)
+}
+
+// ---- who takes hits this way ----------------------------------------------------------------------
+
+@(private = "file")
+hits_user_set :: proc(id, document: string, alone: bool) {
+	h := &app.motion.hits
+	// None named is MotionBricks' own.
+	named := document != "" ? document : motion.SHIPPED_REACTIONS
+	for &user in h.users {
+		if user.id == id {
+			motion_keep(&user.document, named)
+			user.alone = alone
+			return
+		}
+	}
+	if h.users == nil {
+		h.users = make([dynamic]Hits_User, ui_allocator())
+	}
+	user := Hits_User{alone = alone}
+	motion_keep(&user.id, id)
+	motion_keep(&user.document, named)
+	append(&h.users, user)
+}
+
+@(private = "file")
+hits_user :: proc(id: string) -> (user: Hits_User, known: bool) {
+	for one in app.motion.hits.users {
+		if one.id == id {
+			return one, true
+		}
+	}
+	return
+}
+
+@(private = "file")
+hits_who_take :: proc(id: string, object: jsondoc.Object, error: string) {
+	s := &app.motion
+	h := &s.hits
+	// One just changed is known better than by a look from before.
+	if error != "" || s.waiting[.Hits_Use] > 0 {
+		return
+	}
+	properties, has := motion_component(object, "MotionBricksSomaCharacter")
+	if !has {
+		return
+	}
+	alone, _ := jsondoc.get(properties, "ReplaceReactions")
+	hits_user_set(id, domain.string_member(properties, "ReactionDocument"), alone.(bool) or_else false)
+	for who in s.characters {
+		if user, known := hits_user(who.id); known && user.document == h.document && h.document != motion.SHIPPED_REACTIONS {
+			h.alone = user.alone
+			break
+		}
+	}
+}
+
+// Gives a character the hits of a set, "" for MotionBricks' own.
+@(private = "file")
+hits_give :: proc(id, document: string, alone: bool) {
+	properties := make(jsondoc.Object, context.temp_allocator)
+	jsondoc.set(&properties, "ReactionDocument", document)
+	jsondoc.set(&properties, "ReplaceReactions", alone)
+	ask := motion_ask_new(.Hits_Use, "set_component")
+	ask.about = strings.clone(app.motion.hits.session, motion_ask_allocator(ask))
+	motion_ask_set(ask, "id", id)
+	motion_ask_set(ask, "type", string("MotionBricksSomaCharacter"))
+	motion_ask_set(ask, "properties", properties)
+	motion_send(ask)
 }
 
 // ---- trying a blow --------------------------------------------------------------------------------
@@ -462,6 +696,15 @@ motion_hits_ask :: proc() {
 		return
 	}
 	if h.session == "" && s.waiting[.Hits] == 0 && s.error == "" {
+		if left := gui_setting(motion_setting_here(OPEN_SETTING)); left != "" {
+			ask := motion_ask_new(.Hits, "motionbricks_reaction_get")
+			ask.use = true
+			session, _, name := strings.partition(left, "|")
+			field_set(&h.set_name, name)
+			motion_ask_set(ask, "session", session)
+			motion_send(ask)
+			return
+		}
 		hits_sets_find()
 		document := string(motion.SHIPPED_REACTIONS)
 		last := gui_setting(motion_setting(SET_SETTING))
@@ -475,9 +718,15 @@ motion_hits_ask :: proc() {
 	if h.session == "" {
 		return
 	}
-	hits_edits_send()
-	if h.saving && !hits_editing() {
-		hits_save()
+	if s.waiting[.Hits_Who] == 0 && len(s.characters) > 0 {
+		h.looked = (h.looked + 1) % len(s.characters)
+		if id := s.characters[h.looked].id; id != "" {
+			ask := motion_ask_new(.Hits_Who, "get_game_object")
+			ask.about = strings.clone(id, motion_ask_allocator(ask))
+			motion_ask_set(ask, "id", id)
+			motion_ask_set(ask, "includeComponentProperties", true)
+			motion_send(ask)
+		}
 	}
 	v := &h.view
 	if v.making && s.waiting[.Hits_Frames] == 0 {
@@ -488,6 +737,23 @@ motion_hits_ask :: proc() {
 	if model := hits_model(); model != v.rig_model {
 		motion_record_drop(v)
 		motion_rig_ask(v, model, true)
+	}
+}
+
+// Changes, steps and the save that wait, whichever page is shown.
+motion_hits_send :: proc() {
+	h := &app.motion.hits
+	if h.session == "" {
+		return
+	}
+	hits_edits_send()
+	if h.stepping != "" && !hits_editing() {
+		tool := h.stepping
+		h.stepping = ""
+		hits_history(tool)
+	}
+	if h.saving && !hits_editing() {
+		hits_save()
 	}
 }
 
@@ -510,7 +776,7 @@ hits_play :: proc() {
 			motion_record_drop(v)
 			motion_send(hits_ask(.Hits_Play_Stop, "motionbricks_preview_stop"))
 		}
-		v.playing = false
+		v.playing, v.seconds = false, 0
 		return
 	}
 	motion_record_drop(v)
@@ -547,7 +813,7 @@ motion_hits_keys :: proc() {
 			hits_history("motionbricks_reaction_redo")
 		}
 	case key_pressed(sdl.K_Z, CTRL):
-		if h.undo != "" {
+		if h.undo != "" || hits_editing() {
 			hits_history("motionbricks_reaction_undo")
 		}
 	case key_pressed(sdl.K_S, CTRL):
@@ -639,6 +905,10 @@ hits_input :: proc(v: ^Motion_View, c: Camera3, over: bool) {
 		return
 	}
 	if !ui.down {
+		// A click on the played hit goes back to aiming.
+		if v.drag == .Orbit && !hits_aiming(v) && linalg.length(ui.pointer - v.press) < px(4) {
+			v.playing, v.seconds = false, 0
+		}
 		v.drag = .None
 		return
 	}
@@ -719,7 +989,13 @@ hits_canvas :: proc() {
 				backgroundColor = t.raised,
 				cornerRadius = clay.CornerRadiusAll(px(CORNER)),
 			}) {
-				hint := h.chosen != nil && !h.read_only ? "Click the spots this reaction is for · drag to look around" : "Click where the blow lands · drag to look around · wheel to zoom"
+				hint := "Click where the blow lands · drag to look around · wheel to zoom"
+				switch {
+				case !hits_aiming(v):
+					hint = "Click to aim again · drag to look around"
+				case h.chosen != nil && !h.read_only:
+					hint = "Click the spots this reaction is for · drag to look around"
+				}
 				label(hint, t.text_muted, SIZE_SMALL, wrap = .None)
 			}
 		}
@@ -775,9 +1051,12 @@ motion_hits_draw :: proc(box: clay.BoundingBox) {
 	marked := bit_set[motion.Region]{h.region}
 	side := h.side
 	at, editing := h.chosen.?
+	any_side := false
 	if editing && at < len(h.reactions) {
 		marked = h.reactions[at].regions
-		side = h.reactions[at].side.? or_else side
+		sided: bool
+		side, sided = h.reactions[at].side.?
+		any_side = !sided
 	}
 	under, on := hits_region_under(v, c, ui.pointer)
 	for place, region in places {
@@ -790,7 +1069,10 @@ motion_hits_draw :: proc(box: clay.BoundingBox) {
 		disc(p, r + px(1.5), to_fcolor(ui.theme.background))
 		disc(p, r, to_fcolor(lit ? ui.theme.warning : ui.theme.text_muted))
 	}
-	// The blow, coming in.
+	// The blow, coming in. One for any side has no way to show.
+	if any_side {
+		return
+	}
 	aim := h.region
 	if editing && marked != {} && aim not_in marked {
 		for one in marked {
@@ -835,7 +1117,7 @@ motion_hits_header :: proc() {
 			hits_play()
 		}
 		if hovered(clay.ID("motion-hits-play")) {
-			tooltip(h.chosen != nil ? "Try this reaction · Space" : "Hit the character as set, and see which reaction plays · Space", .Regular)
+			tooltip(hits_playing() ? "Stop · Space" : h.chosen != nil ? "Try this reaction · Space" : "Hit the character as set, and see which reaction plays · Space", .Regular)
 		}
 		if button("motion-hits-save", s.waiting[.Hits_Save] > 0 ? "Saving…" : "Save", .Primary, enabled = open && !h.read_only && h.dirty && s.waiting[.Hits_Save] == 0) {
 			hits_save()
@@ -843,7 +1125,7 @@ motion_hits_header :: proc() {
 	}
 	status := h.message
 	if open && h.dirty {
-		status = "Not saved yet"
+		status = status == "" ? "Not saved yet" : fmt.tprintf("%s Not saved yet.", status)
 	}
 	switch {
 	case s.waiting[.Import] > 0:
@@ -975,8 +1257,24 @@ hits_overview :: proc() {
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
 				heading(hits_set_name())
 			}
-			if !h.dirty && !motion_hits_unsettled() && link("motion-hits-swap", "Use another…", size = SIZE_SMALL) {
+			if h.dirty {
+				if link("motion-hits-discard", "Discard…", size = SIZE_SMALL) {
+					h.discarding = true
+				}
+			} else if !motion_hits_unsettled() && link("motion-hits-swap", "Use another…", size = SIZE_SMALL) {
 				hits_swap_open()
+			}
+		}
+		if h.discarding && h.dirty {
+			label("Throw away everything that is not saved? This cannot be undone.", t.text, SIZE_SMALL)
+			if row() {
+				if button("motion-hits-discard-yes", "Discard", enabled = !motion_hits_unsettled()) {
+					hits_discard()
+					return
+				}
+				if button("motion-hits-discard-no", "Keep") {
+					h.discarding = false
+				}
 			}
 		}
 		if h.read_only {
@@ -1105,9 +1403,17 @@ hits_characters :: proc() {
 		return
 	}
 	shipped := h.document == motion.SHIPPED_REACTIONS
+	ready := s.waiting[.Hits_Use] == 0
 	if !shipped {
 		if row(SPACE_2) {
-			_ = checkbox("motion-hits-alone", &h.alone)
+			if checkbox("motion-hits-alone", &h.alone, enabled = ready) {
+				gui_set(hits_alone_setting(), h.alone ? "alone" : "")
+				for who in s.characters {
+					if user, known := hits_user(who.id); known && user.document == h.document {
+						hits_give(who.id, h.document, h.alone)
+					}
+				}
+			}
 			label("Without MotionBricks' own hits", t.text, SIZE_SMALL)
 		}
 	}
@@ -1119,16 +1425,13 @@ hits_characters :: proc() {
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
 				label(who.name, t.text, SIZE_SMALL, wrap = .None)
 			}
-			if button("motion-hits-use", "Use", enabled = s.waiting[.Hits_Use] == 0, index = u32(i)) {
-				properties := make(jsondoc.Object, context.temp_allocator)
-				jsondoc.set(&properties, "ReactionDocument", shipped ? string("") : h.document)
-				jsondoc.set(&properties, "ReplaceReactions", !shipped && h.alone)
-				ask := motion_ask_new(.Hits_Use, "set_component")
-				ask.about = strings.clone(h.session, motion_ask_allocator(ask))
-				motion_ask_set(ask, "id", who.id)
-				motion_ask_set(ask, "type", string("MotionBricksSomaCharacter"))
-				motion_ask_set(ask, "properties", properties)
-				motion_send(ask)
+			if user, known := hits_user(who.id); known && user.document == h.document {
+				label("Uses it", t.success, SIZE_SMALL, wrap = .None)
+				if !shipped && link("motion-hits-stop", "Stop", u32(i), SIZE_SMALL) && ready {
+					hits_give(who.id, "", false)
+				}
+			} else if button("motion-hits-use", "Use", enabled = ready, index = u32(i)) {
+				hits_give(who.id, shipped ? "" : h.document, !shipped && h.alone)
 			}
 		}
 	}
@@ -1149,12 +1452,13 @@ hits_reaction :: proc(at: int) {
 			if name := strings.trim_space(field_text(&h.name)); name != "" && name != r.name {
 				variant := motion.variant_free(h.reactions, name, at)
 				hits_change(at, "Rename reaction", {"name", name}, {"variant", variant > 0 ? jsondoc.Value(motion_number(variant)) : nil}, merge = "name")
+				r.name, r.variant = strings.clone(name, virtual.arena_allocator(&h.arena)), variant
 			}
 		}
 	} else {
 		section_label(hits_label(r.name, r.variant))
 	}
-	label(motion.clip_name(r.clip), t.text_muted, SIZE_SMALL)
+	label(fmt.tprintf("Clip: %s", motion.clip_name(r.clip)), t.text_muted, SIZE_SMALL)
 	if button("motion-hit-clip", "Change clip…", enabled = editable) {
 		hits_choose_clip(at)
 		return
@@ -1203,15 +1507,15 @@ hits_reaction :: proc(at: int) {
 	}
 	section_label("When")
 	low, high := r.from * 100, r.to * 100
-	if scrub("motion-hit-from", "From strength (%)", &low, 1, 0, high) {
+	if scrub("motion-hit-from", "From strength (%)", &low, 1, 0, high, enabled = editable) {
 		r.from = low / 100
 		hits_change(at, "Change strength", {"minStrength", motion_number(r.from)}, merge = "from")
 	}
-	if scrub("motion-hit-to", "To strength (%)", &high, 1, low, 100) {
+	if scrub("motion-hit-to", "To strength (%)", &high, 1, low, 100, enabled = editable) {
 		r.to = high / 100
 		hits_change(at, "Change strength", {"maxStrength", motion_number(r.to)}, merge = "to")
 	}
-	if scrub("motion-hit-weight", "How often, beside others", &r.weight, 0.1, 0.1, 10) {
+	if scrub("motion-hit-weight", "How often (1 is normal)", &r.weight, 0.1, 0.1, 10, enabled = editable) {
 		hits_change(at, "Change how often", {"weight", motion_number(r.weight)}, merge = "weight")
 	}
 	section_label("Moments in the clip")
@@ -1222,7 +1526,8 @@ hits_reaction :: proc(at: int) {
 		}
 		seconds := motion.reaction_moment(r^, moment, length)
 		lo, hi := motion.moment_range(r^, moment, length)
-		if scrub("motion-hit-moment", MOMENT_TEXTS[moment], &seconds, 1.0 / 30, lo, hi, u32(moment)) {
+		// Without the clip's length there is nothing to measure in.
+		if scrub("motion-hit-moment", MOMENT_TEXTS[moment], &seconds, 1.0 / 30, lo, hi, u32(moment), editable && length > 0) {
 			hits_moment_set(at, moment, seconds)
 		}
 	}
@@ -1237,12 +1542,17 @@ hits_reaction :: proc(at: int) {
 	hits_problems()
 	if button("motion-hit-remove", "Remove reaction", enabled = editable) {
 		hits_edit("Remove reaction", {motion_op("remove", {"index", motion_number(at)})})
+		// Gone at once: a change of another before the answer counts without it.
+		left := make([]motion.Reaction, len(h.reactions) - 1, virtual.arena_allocator(&h.arena))
+		copy(left, h.reactions[:at])
+		copy(left[at:], h.reactions[at + 1:])
+		h.reactions = left
 		hits_select(nil)
 	}
 }
 
 @(private = "file", rodata)
-MOMENT_TEXTS := [motion.Moment]string{.Hit = "Blow lands (s)", .Walk_On = "Walks on, if moving (s)", .End = "Ends (s)"}
+MOMENT_TEXTS := [motion.Moment]string{.Hit = "Blow lands (s)", .Walk_On = "When moving, walks on (s)", .End = "Ends (s)"}
 @(private = "file", rodata)
 MOMENT_NAMES := [motion.Moment]string{.Hit = "Blow", .Walk_On = "Walks on", .End = "End"}
 @(private = "file", rodata)
@@ -1349,7 +1659,8 @@ hits_moments :: proc(at: int) {
 	if ui.pressed && hovered(id) && !h.read_only && length > 0 {
 		nearest := px(8)
 		for moment in motion.Moment {
-			if moment == .Walk_On && !r.hard {
+			// Walking on is at the end until it is set, and has no flag.
+			if moment == .Walk_On && (!r.hard || r.walk_on == nil) {
 				continue
 			}
 			if d := abs(ui.pointer.x - box.x - side - motion.reaction_moment(r, moment, length) * per_second); d < nearest {
@@ -1378,7 +1689,7 @@ hits_moments :: proc(at: int) {
 		bar(side, px(4), end * per_second, box.height - px(8), t.raised, 52)
 		colors := [motion.Moment]clay.Color{.Hit = t.error, .Walk_On = t.success, .End = t.text_muted}
 		for moment in motion.Moment {
-			if moment == .Walk_On && !r.hard {
+			if moment == .Walk_On && (!r.hard || r.walk_on == nil) {
 				continue
 			}
 			x := side + motion.reaction_moment(r, moment, length) * per_second

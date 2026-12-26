@@ -103,6 +103,9 @@ Motion_View :: struct {
 	record_arena: virtual.Arena,
 	record_of:    int,
 	making:       bool,
+	making_since: u64,
+	// Its first frames are yet to be shown.
+	arriving:     bool,
 	playing:      bool,
 	// The moment of it shown, in seconds from its start.
 	seconds:      f32,
@@ -196,10 +199,29 @@ motion_record_drop :: proc(v: ^Motion_View) {
 	v.seconds = 0
 }
 
+// Another motion of the same object: the scene stays, its figures do not.
+motion_view_motion_drop :: proc(v: ^Motion_View) {
+	motion_record_drop(v)
+	v.figures.list, v.shown = nil, nil
+	v.asked_revision, v.peopled = -1, false
+}
+
 motion_record_start :: proc(v: ^Motion_View) {
 	motion_record_drop(v)
 	v.making, v.record_of = true, app.motion.revision
+	v.making_since, v.arriving = sdl.GetTicks(), true
 }
+
+// A motion that does not begin: MotionBricks took it on but gives no picture of
+// it. The first one loads the model, which takes a while.
+motion_record_stuck :: proc(v: ^Motion_View) -> bool {
+	return v.making && len(v.frames) == 0 && sdl.GetTicks() - v.making_since > MAKING_MS
+}
+
+@(private = "file")
+MAKING_MS :: 60_000
+
+MOTION_STUCK :: "MotionBricks did not start the motion. Try again, or restart s&box if it stays this way."
 
 // The next frames of the motion being made. It plays as soon as it begins.
 motion_record_take :: proc(v: ^Motion_View, object: jsondoc.Object) {
@@ -364,7 +386,29 @@ motion_view_frame :: proc(v: ^Motion_View, box: clay.BoundingBox) {
 		lo = linalg.min(lo, [3]f32{v.place.translation.x - 40, v.place.translation.y - 40, foot})
 		hi = linalg.max(hi, [3]f32{v.place.translation.x + 40, v.place.translation.y + 40, foot + 72})
 	}
+	// Where the played character comes from.
+	if len(v.frames) > 0 && len(v.frames[0]) > 0 {
+		at := motion_point(motion_matrix(v.record.anchor), v.frames[0][0].translation)
+		lo, hi = linalg.min(lo, at - {12, 12, 36}), linalg.max(hi, at + {12, 12, 36})
+	}
 	motion.orbit_frame(&v.camera, lo, hi, {box.width, box.height})
+}
+
+// Whether the played character begins in view.
+@(private = "file")
+motion_start_seen :: proc(v: ^Motion_View, box: clay.BoundingBox) -> bool {
+	if len(v.frames) == 0 || len(v.frames[0]) == 0 {
+		return true
+	}
+	c := motion_camera(v, box)
+	at := motion_point(motion_matrix(v.record.anchor), v.frames[0][0].translation)
+	for corner in ([2][3]f32{at - {0, 0, 30}, at + {0, 0, 30}}) {
+		p, _, visible := project3(c, corner)
+		if !visible || p.x < box.x + px(30) || p.y < box.y || p.x > box.x + box.width - px(30) || p.y > box.y + box.height {
+			return false
+		}
+	}
+	return true
 }
 
 // ---- what is under the pointer --------------------------------------------------------------------
@@ -550,7 +594,9 @@ motion_part_drop :: proc(v: ^Motion_View, node: ^motion.Node, pose: ^motion.Pose
 		contacts := make([dynamic]motion.Contact, context.temp_allocator)
 		append(&contacts, ..pose.contacts)
 		hand := v.part == .Left_Hand || v.part == .Right_Hand
-		append(&contacts, motion.Contact{part = v.part, hold = .Until_Next, weight = 1, fingers = hand ? .Flat : .Open})
+		// To the next mark can be all of a recording: it touches and lets go.
+		_, recorded := motion.recording_of(app.motion.document, node.id)
+		append(&contacts, motion.Contact{part = v.part, hold = recorded ? .At_Pose : .Until_Next, weight = 1, fingers = hand ? .Flat : .Open})
 		value := motion.contacts_write(contacts[:], context.temp_allocator)
 		// The point is made in the same step, so it has no number yet.
 		if list, is_list := value.(jsondoc.Array); is_list {
@@ -726,6 +772,13 @@ motion_canvas :: proc() {
 			motion_view_frame(v, data.boundingBox)
 			v.framed, v.peopled = true, len(v.shown) > 0
 		}
+		// Played for the first time, it is seen from its first step.
+		if v.arriving && len(v.frames) > 0 {
+			v.arriving = false
+			if !motion_start_seen(v, data.boundingBox) {
+				motion_view_frame(v, data.boundingBox)
+			}
+		}
 		motion_view_input(v, motion_camera(v, data.boundingBox), hovered(id))
 		if !ui.text_field && key_pressed(sdl.K_F) {
 			motion_view_frame(v, data.boundingBox)
@@ -889,8 +942,10 @@ motion_draw_shadow :: proc(v: ^Motion_View, b: ^Batch, c: Camera3, rig: ^Rig_Vie
 	first := i32(len(b.screen))
 	for position in figure.positions {
 		at := motion_point(m, position)
-		screen, z, visible := project3(c, {at.x, at.y, ground})
-		append(&b.screen, [3]f32{screen.x - c.frame.x, screen.y - c.frame.y, visible ? 1 / z : -1})
+		screen, _, visible := project3(c, {at.x, at.y, ground})
+		// Behind all else: it lies on the ground, and a foot a little in it is
+		// not cut.
+		append(&b.screen, [3]f32{screen.x - c.frame.x, screen.y - c.frame.y, visible ? 1e-6 : -1})
 		append(&b.uv, [2]f32{})
 		append(&b.color, color)
 	}

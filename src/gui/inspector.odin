@@ -111,10 +111,26 @@ toggle :: proc(id: string, checked: ^bool, enabled := true, index: u32 = 0) -> b
 
 // Drag from the original value (not last frame's rounded display). A single
 // editor per window handles exact entry, including selection and paste.
-scrub :: proc(id, caption: string, value: ^f32, step, lo, hi: f32, index: u32 = 0) -> bool {
+@(private = "file")
+scrub_precision :: proc(step: f32) -> int {
+	return step >= 1 ? 0 : step >= 0.1 ? 1 : step >= 0.01 ? 2 : step >= 0.001 ? 3 : 4
+}
+
+scrub :: proc(id, caption: string, value: ^f32, step, lo, hi: f32, index: u32 = 0, enabled := true) -> bool {
 	eid := clay.ID(id, index)
 	t := ui.theme
 	w := &ui.work
+	if !enabled {
+		if clay.UI(eid)({
+			layout = {sizing = {grow(), fixed(CONTROL_HEIGHT)}, padding = pad(GAP, 0), childAlignment = {y = .Center}},
+			backgroundColor = t.background, cornerRadius = clay.CornerRadiusAll(px(CORNER)), clip = {horizontal = true},
+		}) {
+			label(caption, t.text_muted, SIZE_SMALL, .Regular, .None)
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+			label(fmt.tprintf("%.*f", scrub_precision(step), value^), t.text_muted, SIZE_MONO, .Mono, .None)
+		}
+		return false
+	}
 	focused := focusable(eid)
 	over := hovered(eid)
 	before := value^
@@ -190,7 +206,7 @@ scrub :: proc(id, caption: string, value: ^f32, step, lo, hi: f32, index: u32 = 
 				label(caption, ux_blend(ink, t.on_accent, v.y), SIZE_SMALL, .Semibold, .None)
 			}
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			precision := step >= 1 ? 0 : step >= 0.1 ? 1 : step >= 0.01 ? 2 : step >= 0.001 ? 3 : 4
+			precision := scrub_precision(step)
 			units := [5]f32{1, 0.1, 0.01, 0.001, 0.0001}
 			display := abs(value^) < units[precision] * 0.5 ? f32(0) : value^
 			label(fmt.tprintf("%.*f", precision, display), ux_blend(t.text, t.on_accent, v.y), SIZE_MONO, .Mono, .None)

@@ -21,7 +21,8 @@ Surface :: struct {
 }
 
 // The own meshes of a scene as the object has them. Which way a mesh's faces
-// look is told by its volume: how they are wound differs.
+// look is told by its volume: how they are wound differs. A sheet that encloses
+// nothing has a surface on both sides.
 surface_of :: proc(scene: Scene, place: matrix[4, 4]f32, inches: f32, allocator := context.allocator) -> Surface {
 	corners := make([dynamic][3][3]f32, allocator)
 	normals := make([dynamic][3]f32, allocator)
@@ -32,18 +33,29 @@ surface_of :: proc(scene: Scene, place: matrix[4, 4]f32, inches: f32, allocator 
 		}
 		m := into * linalg.matrix4_from_trs_f32(mesh.place.translation, mesh.place.rotation, mesh.place.scale)
 		first := len(corners)
-		volume: f32
+		volume, area: f32
 		for tri in mesh.triangles {
 			c: [3][3]f32
 			for corner, k in tri {
 				p := mesh.positions[corner]
 				c[k] = (m * [4]f32{p.x, p.y, p.z, 1}).xyz / inches
 			}
-			volume += linalg.dot(c[0], linalg.cross(c[1], c[2]))
+			// From a corner of its own: a flat sheet then encloses nothing.
+			from := first < len(corners) ? corners[first][0] : c[0]
+			across := linalg.cross(c[1] - c[0], c[2] - c[0])
+			volume += linalg.dot(c[0] - from, linalg.cross(c[1] - from, c[2] - from)) / 6
+			area += linalg.length(across) / 2
 			append(&corners, c)
-			append(&normals, linalg.normalize0(linalg.cross(c[1] - c[0], c[2] - c[0])))
+			append(&normals, linalg.normalize0(across))
 		}
-		if volume < 0 {
+		last := len(corners)
+		switch {
+		case abs(volume) < 1e-3 * math.pow(area, 1.5):
+			for i in first ..< last {
+				append(&corners, corners[i])
+				append(&normals, -normals[i])
+			}
+		case volume < 0:
 			for &n in normals[first:] {
 				n = -n
 			}
@@ -78,6 +90,64 @@ spots_fit :: proc(document: Document, surface: Surface, allocator := context.all
 		}
 		if nearest > SPOT_SLACK && nearest < SPOT_REACH {
 			append(&moves, Moved{node.id, best, node.yaw})
+		}
+	}
+	return moves[:]
+}
+
+// Where the poses go when their spots move: a figure keeps its distance to what
+// it touches, over the floor. A recording goes as a whole; a pose that touches
+// nothing goes with the others of its motion.
+poses_follow :: proc(document: Document, spots: []Moved, allocator := context.allocator) -> []Moved {
+	moves := make([dynamic]Moved, allocator)
+	step_of :: proc(document: Document, spots: []Moved, id: int) -> (step: [2]f32, count: int) {
+		node := node_find(document, id)
+		if node == nil {
+			return
+		}
+		pose := node.pose.? or_else {}
+		for contact in pose.contacts {
+			point := node_find(document, contact.point)
+			if point == nil || gripped(document, contact.point) {
+				continue
+			}
+			count += 1
+			for spot in spots {
+				if spot.node == contact.point {
+					step += spot.position.xy - point.position.xy
+				}
+			}
+		}
+		return
+	}
+	for sequence in document.sequences {
+		all: [2]f32
+		touching := 0
+		for id in sequence.steps {
+			step, count := step_of(document, spots, id)
+			all += step
+			touching += count
+		}
+		if touching == 0 {
+			continue
+		}
+		all /= f32(touching)
+		next: for id in sequence.steps {
+			node := node_find(document, id)
+			if node == nil {
+				continue
+			}
+			// One pose may be in several motions of the object.
+			for move in moves {
+				if move.node == id {
+					continue next
+				}
+			}
+			step, count := step_of(document, spots, id)
+			step = count > 0 && !sequence.recorded ? step / f32(count) : all
+			if linalg.length(step) > SPOT_SLACK {
+				append(&moves, Moved{id, node.position + {step.x, step.y, 0}, node.yaw})
+			}
 		}
 	}
 	return moves[:]

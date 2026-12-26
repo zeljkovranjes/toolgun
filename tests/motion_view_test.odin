@@ -28,7 +28,12 @@ motion_timeline_follows_the_played_motion :: proc(t: ^testing.T) {
 
 	// Refused after the first pose: the rest keeps its planned length.
 	played := motion.timeline_blocks(document, sequence, {{1, 0.5}})
+	testing.expect_value(t, played[0].start, 0)
 	testing.expect_value(t, played[0].end, 0.5)
+	// Walking up is no part of the way to the pose.
+	walked := motion.timeline_blocks(document, sequence, {{1, 5}})
+	testing.expect_value(t, walked[0].start, 5 - motion.token_seconds(10))
+	testing.expect_value(t, walked[1].start, 5)
 	testing.expect_value(t, played[1].start, 0.5)
 	testing.expect_value(t, played[1].end, 0.5 + motion.token_seconds(6))
 

@@ -589,6 +589,20 @@ clip_name :: proc(path: string) -> string {
 	return name
 }
 
+// The node a problem is about, if it names one.
+problem_node :: proc(problem: string) -> (id: int, about: bool) {
+	if !strings.has_prefix(problem, "Node ") {
+		return
+	}
+	for c in problem[5:] {
+		if c < '0' || c > '9' {
+			return id, about && c == ' '
+		}
+		id, about = id * 10 + int(c - '0'), true
+	}
+	return 0, false
+}
+
 // MotionBricks' own words for a problem, without the names of its tools.
 problem_text :: proc(problem: string, allocator := context.allocator) -> string {
 	// The rules MotionBricks adds to a project cover its folder, but an editor

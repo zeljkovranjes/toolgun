@@ -31,6 +31,14 @@ timeline_blocks :: proc(document: Document, sequence: Sequence, reached: []Reach
 				end += token_seconds(pose.max_tokens, pose.early)
 			}
 		}
+		// The walk to a motion that was played comes before its first pose.
+		if i == 0 && len(reached) > 0 && !sequence.recorded {
+			if node := node_find(document, id); node != nil {
+				if pose, has := node.pose.?; has {
+					at = max(at, end - token_seconds(pose.max_tokens, pose.early))
+				}
+			}
+		}
 		blocks[i] = {id, at, end}
 		at = end
 	}

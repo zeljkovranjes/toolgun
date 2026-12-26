@@ -36,6 +36,8 @@ Motion_State :: struct {
 	page:       Motion_Page,
 	hits:       Motion_Hits,
 	worker:     ^Motion_Worker,
+	// Reads files, which can take long, while the other talks to the editor.
+	reader:     ^Motion_Worker,
 	connection: Motion_Connection,
 	// Why there is no connection.
 	problem:    string,
@@ -59,11 +61,22 @@ Motion_State :: struct {
 	// The object has no motion yet, by MotionBricks' own words.
 	none:       string,
 	// Motions started here that their object does not use yet, by object: the
-	// object says nothing about them.
+	// object says nothing about them. They are in the settings too, so that
+	// one not saved is found again by the next window.
 	kept:       map[string]Motion_Kept,
+	// The project the connected editor has open.
+	project:    string,
+	// A step back or forth waits for a change on its way: its tool.
+	stepping:   string,
+	// Whether to throw away what is not saved is being asked.
+	discarding: bool,
+	// An object the scene does not have any more, though it is selected.
+	gone:       string,
+	characters_at: u64,
 	// Other objects of the scene with the same motion: a change is theirs too.
 	users:      []string,
 	users_arena: virtual.Arena,
+	sharing:    Motion_Sharing,
 	// Spots on the object that are off its surface, for the revision and scene
 	// they were looked for in; those of a copy just made are moved onto it.
 	off:        []motion.Moved,
@@ -77,8 +90,6 @@ Motion_State :: struct {
 	motions:    []string,
 	motions_arena: virtual.Arena,
 	node:       int,
-	// The pose a file being imported is for, RECORDING or HIT.
-	import_node: int,
 	// A clip is being chosen to play as it is, not for a pose.
 	recording:  bool,
 	// A clip taken before its length was known: it is used once the list of
@@ -158,6 +169,15 @@ Motion_State :: struct {
 	installing: bool,
 }
 
+// Whether a change to the motion is another object's too. Until that is known
+// it is not taken for the object's own.
+Motion_Sharing :: enum {
+	Looking,
+	Unknown,
+	Shared,
+	Own,
+}
+
 Motion_Kept :: struct {
 	session:  string,
 	// The file it is for, "" for a copy without one.
@@ -177,6 +197,12 @@ STOCK_CHARACTERS := [2]Motion_Character {
 	{name = "Human", model = "models/citizen_human/human.vmdl"},
 }
 
+// Motions not given to their object yet, by project: the object, the session
+// and the file of each.
+@(private = "file")
+KEPT_SETTING :: "motion.kept."
+@(private = "file")
+CHARACTERS_MS :: 3000
 // Models chosen before, by project, each a path in the game.
 @(private = "file")
 MODELS_SETTING :: "motion.models."
@@ -231,7 +257,7 @@ motion_open_window :: proc() {
 		return
 	}
 	s.started = true
-	s.worker = motion_worker_start()
+	s.worker, s.reader = motion_worker_start(), motion_worker_start()
 	_ = virtual.arena_init_growing(&s.arena)
 	_ = virtual.arena_init_growing(&s.clips_arena)
 	_ = virtual.arena_init_growing(&s.motions_arena)
@@ -250,6 +276,7 @@ motion_window_closed :: proc() {
 		motion_leave()
 		motion_hits_leave()
 		motion_worker_stop(s.worker)
+		motion_worker_stop(s.reader)
 	}
 	if s.installer != nil {
 		motion_worker_stop(s.installer)
@@ -262,12 +289,9 @@ motion_window_closed :: proc() {
 	}
 	delete(s.pending)
 	delete(s.points)
-	for object, kept in s.kept {
-		delete(object, ui_allocator())
-		delete(kept.session, ui_allocator())
-		delete(kept.document, ui_allocator())
-	}
-	delete(s.kept)
+	motion_kept_clear()
+	motion_keep(&s.project, "")
+	motion_keep(&s.gone, "")
 	virtual.arena_destroy(&s.motions_arena)
 	motion_misses_clear()
 	delete(s.misses)
@@ -286,17 +310,81 @@ motion_busy :: proc() -> bool {
 	return app.motion.started
 }
 
+// The project the window works in: once connected, that of the editor, though
+// another may be shown in Toolgun by now.
 motion_project :: proc() -> string {
+	return app.motion.project != "" ? app.motion.project : motion_project_shown()
+}
+
+@(private = "file")
+motion_project_shown :: proc() -> string {
 	if shown := app.project.shown; shown != nil {
 		return shown.project.project.directory
 	}
 	return ""
 }
 
+// Another project is shown in Toolgun: the window goes on with that one.
+@(private = "file")
+motion_project_follow :: proc() {
+	s := &app.motion
+	shown := motion_project_shown()
+	if s.connection != .Connected || shown == "" || shown == s.project || motion_unsettled() {
+		return
+	}
+	// An answer still on its way would be taken for the other project's.
+	for waiting in s.waiting {
+		if waiting > 0 {
+			return
+		}
+	}
+	motion_leave()
+	motion_hits_leave()
+	motion_hits_closed()
+	motion_forget()
+	motion_kept_clear()
+	motion_keep(&s.object, "")
+	motion_keep(&s.project, "")
+	s.connection, s.installed = .None, nil
+	motion_connect()
+}
+
+@(private = "file")
+motion_kept_clear :: proc() {
+	s := &app.motion
+	for object, kept in s.kept {
+		delete(object, ui_allocator())
+		delete(kept.session, ui_allocator())
+		delete(kept.document, ui_allocator())
+	}
+	delete(s.kept)
+	s.kept = nil
+}
+
+@(private = "file")
+motion_kept_save :: proc() {
+	b := strings.builder_make(context.temp_allocator)
+	for object, kept in app.motion.kept {
+		fmt.sbprintf(&b, "%s|%s|%s;", object, kept.session, kept.document)
+	}
+	gui_set(motion_setting_here(KEPT_SETTING), strings.to_string(b))
+}
+
+@(private = "file")
+motion_kept_load :: proc() {
+	s := &app.motion
+	for one in strings.split(gui_setting(motion_setting_here(KEPT_SETTING)), ";", context.temp_allocator) {
+		parts := strings.split(one, "|", context.temp_allocator)
+		if len(parts) == 3 && parts[0] not_in s.kept {
+			s.kept[strings.clone(parts[0], ui_allocator())] = {strings.clone(parts[1], ui_allocator()), strings.clone(parts[2], ui_allocator())}
+		}
+	}
+}
+
 motion_connect :: proc() {
 	s := &app.motion
 	s.tried = sdl.GetTicks()
-	project := motion_project()
+	project := motion_project_shown()
 	engine, chosen := app.engine.?
 	// What was missing before an attempt is no reason once there is one.
 	ready := chosen && project != ""
@@ -335,7 +423,12 @@ ui_allocator :: proc() -> runtime.Allocator {
 
 motion_send :: proc(ask: ^Motion_Ask) {
 	app.motion.waiting[ask.kind] += 1
-	motion_ask_send(app.motion.worker, ask)
+	#partial switch ask.kind {
+	case .Import, .Look, .Rig:
+		motion_ask_send(app.motion.reader, ask)
+	case:
+		motion_ask_send(app.motion.worker, ask)
+	}
 }
 
 // The object's motion is not shown any more.
@@ -350,7 +443,9 @@ motion_forget :: proc() {
 	s.revision, s.node, s.sequence = 0, 0, 0
 	s.dirty, s.read_only, s.copied, s.choosing, s.recording = false, false, false, false, false
 	s.settling = 0
+	s.stepping, s.discarding = "", false
 	s.users, s.off, s.off_of, s.fitting = nil, nil, 0, false
+	s.sharing = .Looking
 	motion_keep(&s.off_scene, "")
 	s.placing, s.naming, s.swapping, s.saving = nil, false, false, false
 	s.several, s.several_names = "", nil
@@ -371,13 +466,15 @@ motion_poll :: proc() {
 	if s.worker == nil {
 		return
 	}
-	for ask := motion_answer(s.worker); ask != nil; ask = motion_answer(s.worker) {
-		s.waiting[ask.kind] -= 1
-		motion_take(ask)
-		if !ask.keep {
-			motion_ask_free(ask)
+	for worker in ([2]^Motion_Worker{s.worker, s.reader}) {
+		for ask := motion_answer(worker); ask != nil; ask = motion_answer(worker) {
+			s.waiting[ask.kind] -= 1
+			motion_take(ask)
+			if !ask.keep {
+				motion_ask_free(ask)
+			}
+			windows[.Motion].again = true
 		}
-		windows[.Motion].again = true
 	}
 	motion_install_poll()
 	now := sdl.GetTicks()
@@ -396,7 +493,20 @@ motion_poll :: proc() {
 	if s.connection != .Connected {
 		return
 	}
+	motion_project_follow()
+	if s.connection != .Connected {
+		return
+	}
 	motion_edits_send()
+	motion_hits_send()
+	if s.stepping != "" && !motion_editing() {
+		tool := s.stepping
+		s.stepping = ""
+		motion_history_step(tool)
+	}
+	if s.waiting[.Characters] == 0 && now - s.characters_at > CHARACTERS_MS {
+		motion_characters_ask()
+	}
 	if s.saving && !motion_editing() && s.waiting[.Save] == 0 {
 		motion_save()
 	}
@@ -483,6 +593,7 @@ motion_take :: proc(ask: ^Motion_Ask) {
 	if ask.lost {
 		s.connection = .None
 		s.installed = nil
+		motion_hits_lost()
 		motion_keep(&s.problem, "The connection to the s&box editor was lost. Unsaved changes are still in the editor.")
 		return
 	}
@@ -504,6 +615,8 @@ motion_take :: proc(ask: ^Motion_Ask) {
 		}
 		s.connection = .Connected
 		motion_keep(&s.problem, "")
+		motion_keep(&s.project, ask.about)
+		motion_kept_load()
 		list := motion_ask_new(.Motions, "motionbricks_list_primitives")
 		motion_send(list)
 		motion_clips_ask()
@@ -566,6 +679,13 @@ motion_take :: proc(ask: ^Motion_Ask) {
 		motion_record_take(&s.view, object)
 		motion_keep(&s.play_error, s.view.record.refusal)
 		motion_misses_take(object)
+		if motion_record_stuck(&s.view) {
+			motion_record_drop(&s.view)
+			stop := motion_ask_new(.Play, "motionbricks_preview_stop")
+			motion_about_session(stop)
+			motion_send(stop)
+			motion_keep(&s.error, MOTION_STUCK)
+		}
 	case .Scene:
 		// While a size is being drawn, what is shown is newer.
 		if about_shown && error == "" && !s.view.sizing && s.waiting[.Shape] == 0 {
@@ -580,12 +700,16 @@ motion_take :: proc(ask: ^Motion_Ask) {
 		s.view.scene_at = 0
 		s.view.scene.hash = error == "" ? s.view.scene.hash : ""
 	case .Rig:
-		// Without the mesh the figures are drawn as their bones.
+		// Without the mesh the figures are drawn as their bones; a body to hit
+		// has none before it was.
+		if error != "" && ask.hits {
+			motion_keep(&s.error, "This character's model cannot be read. Choose another.")
+		}
 		if v := ask.hits ? &s.hits.view : &s.view; error == "" && ask.about == v.rig_model {
 			ask.keep = true
 			motion_view_rig_take(v, ask)
 		}
-	case .Hits, .Hits_Edit, .Hits_Save, .Hits_Play, .Hits_Play_Stop, .Hits_Frames, .Hits_Use:
+	case .Hits, .Hits_Edit, .Hits_Save, .Hits_Play, .Hits_Play_Stop, .Hits_Frames, .Hits_Use, .Hits_Who:
 		motion_hits_take(ask, object, error)
 	case .Selection:
 		motion_selection(object)
@@ -601,13 +725,27 @@ motion_take :: proc(ask: ^Motion_Ask) {
 				motion_open("open")
 				return
 			}
+			if s.session != "" {
+				// The motion that was to take its place did not open.
+				motion_keep(&s.error, error)
+				return
+			}
+			if strings.has_prefix(error, "No game object") {
+				motion_keep(&s.gone, s.object)
+				motion_keep(&s.object, "")
+				return
+			}
 			motion_keep(&s.none, error)
 			motion_send(motion_ask_new(.Motions, "motionbricks_list_primitives"))
 			return
 		}
 		session := domain.string_member(object, "session")
 		if session != s.session {
+			// Every session counts its changes from the start: what is shown of
+			// the last one is not this one's.
 			motion_leave()
+			motion_view_motion_drop(&s.view)
+			s.node, s.sequence = 0, 0
 		}
 		motion_keep(&s.session, session)
 		motion_keep(&s.none, "")
@@ -617,17 +755,21 @@ motion_take :: proc(ask: ^Motion_Ask) {
 		if mode == "copy" || mode == "new" {
 			motion_kept_drop(s.object)
 			s.kept[strings.clone(s.object, ui_allocator())] = {strings.clone(session, ui_allocator()), strings.clone(domain.string_member(ask.arguments, "document"), ui_allocator())}
+			motion_kept_save()
 		}
 		motion_document(object)
 		s.users, s.off, s.off_of = nil, nil, -1
 		s.fitting = mode == "copy"
+		// One just made is in no file another object could name.
+		s.sharing = s.object in s.kept && !ask.use ? .Own : .Looking
 		if ask.use {
 			motion_apply()
-		} else if mode == "open" {
+		} else if s.sharing == .Looking {
 			motion_users_ask()
 		}
 	case .Users:
-		if ask.about == s.object && error == "" && !s.copied {
+		if ask.about == s.object && !s.copied {
+			s.sharing = len(ask.names) > 0 ? .Shared : error == "" && ask.whole ? .Own : .Unknown
 			virtual.arena_free_all(&s.users_arena)
 			s.users = make([]string, len(ask.names), virtual.arena_allocator(&s.users_arena))
 			for name, i in ask.names {
@@ -678,8 +820,9 @@ motion_take :: proc(ask: ^Motion_Ask) {
 		}
 		motion_keep(&s.error, error)
 		if error != "" {
-			// What is saved then would not be what the window showed.
-			s.saving = false
+			// What is saved then would not be what the window showed, and what
+			// is undone not what was just done.
+			s.saving, s.stepping = false, ""
 		}
 		if error == "" {
 			s.revision = motion_int(object, "revision")
@@ -714,6 +857,9 @@ motion_take :: proc(ask: ^Motion_Ask) {
 			return
 		}
 		s.dirty, s.copied = false, false
+		if _, told := jsondoc.get(object, "revision"); told {
+			s.revision = motion_int(object, "revision")
+		}
 		motion_keep(&s.path, domain.string_member(object, "path"))
 		// Saved for the object: the object runs it from now on.
 		if s.object != "" {
@@ -751,7 +897,7 @@ motion_take :: proc(ask: ^Motion_Ask) {
 		}
 	case .Look:
 		motion_keep(&s.error, error)
-		if error != "" || s.import_node == 0 || s.import_node != motion_clip_target() {
+		if error != "" || !motion_import_wanted(ask) {
 			return
 		}
 		if len(ask.names) <= 1 {
@@ -769,7 +915,7 @@ motion_take :: proc(ask: ^Motion_Ask) {
 		motion_keep(&s.error, error)
 		if error == "" {
 			motion_clips_ask()
-			if s.import_node != 0 && s.import_node == motion_clip_target() {
+			if motion_import_wanted(ask) {
 				motion_clip_use(ask.to)
 			}
 		}
@@ -781,8 +927,22 @@ motion_take :: proc(ask: ^Motion_Ask) {
 			}
 			return
 		}
-		virtual.arena_free_all(&s.clips_arena)
-		s.clips = motion.clips_read(object, virtual.arena_allocator(&s.clips_arena))
+		// The editor gives them a page at a time.
+		allocator := virtual.arena_allocator(&s.clips_arena)
+		from := motion_int(ask.arguments, "offset")
+		if from == 0 {
+			virtual.arena_free_all(&s.clips_arena)
+			s.clips = nil
+		}
+		page := motion.clips_read(object, allocator)
+		all := make([]motion.Clip, len(s.clips) + len(page), allocator)
+		copy(all, s.clips)
+		copy(all[len(s.clips):], page)
+		s.clips = all
+		if len(page) > 0 && len(all) < motion_int(object, "total") {
+			motion_clips_ask(len(all))
+			return
+		}
 		if s.awaited != "" {
 			clip := strings.clone(s.awaited, context.temp_allocator)
 			motion_keep(&s.awaited, "")
@@ -851,6 +1011,9 @@ motion_view_ask :: proc() {
 
 @(private = "file")
 motion_users_ask :: proc() {
+	if app.motion.waiting[.Users] > 0 {
+		return
+	}
 	ask := motion_ask_new(.Users, "")
 	ask.about = strings.clone(app.motion.object, motion_ask_allocator(ask))
 	motion_send(ask)
@@ -875,24 +1038,31 @@ motion_spots_look :: proc() {
 	s.off = motion.spots_fit(s.document, surface, virtual.arena_allocator(&s.off_arena))
 	if s.fitting {
 		s.fitting = false
-		motion_spots_move()
+		motion_spots_move(true)
 	}
 }
 
+// Moves the spots onto the surface; with figures those that touch them keep
+// their distance. Without, they stay where they were put.
 @(private = "file")
-motion_spots_move :: proc() {
+motion_spots_move :: proc(figures: bool) {
 	s := &app.motion
 	if len(s.off) == 0 || s.read_only {
 		return
 	}
-	ops := make([dynamic]jsondoc.Value, 0, len(s.off), context.temp_allocator)
-	for move in s.off {
-		append(&ops, motion_op("set_transform", {"nodeId", motion_number(move.node)}, {"position", motion_vector(move.position)}, {"yaw", motion_number(move.yaw)}, {"space", string("object")}))
+	ops := make([dynamic]jsondoc.Value, context.temp_allocator)
+	// A spot may be under a pose: it has its place after the pose has its own.
+	poses := figures ? motion.poses_follow(s.document, s.off, context.temp_allocator) : nil
+	for moves in ([2][]motion.Moved{poses, s.off}) {
+		for move in moves {
+			append(&ops, motion_op("set_transform", {"nodeId", motion_number(move.node)}, {"position", motion_vector(move.position)}, {"yaw", motion_number(move.yaw)}, {"space", string("object")}))
+		}
 	}
 	count := len(s.off)
 	s.off = nil
 	motion_edit("Fit to object", ops[:])
-	motion_keep(&s.message, count == 1 ? fmt.tprintf("Moved the spot onto %s.", s.object_name) : fmt.tprintf("Moved %d spots onto %s.", count, s.object_name))
+	spots := count == 1 ? "the spot" : fmt.tprintf("%d spots", count)
+	motion_keep(&s.message, len(poses) > 0 ? fmt.tprintf("Moved %s onto %s, and the figures with it.", spots, s.object_name) : fmt.tprintf("Moved %s onto %s.", spots, s.object_name))
 }
 
 // Asks for a character's mesh to draw in a view.
@@ -970,9 +1140,20 @@ motion_selection :: proc(object: jsondoc.Object) {
 	list, _ := jsondoc.get(object, "GameObjects")
 	objects, _ := list.(jsondoc.Array)
 	id, name := "", ""
-	if len(objects) > 0 {
-		first, _ := objects[0].(jsondoc.Object)
-		id, name = domain.string_member(first, "Id"), domain.string_member(first, "Name")
+	gone := false
+	for one in objects {
+		first, _ := one.(jsondoc.Object)
+		found := domain.string_member(first, "Id")
+		// One deleted while it was selected stays in the list.
+		if found == s.gone {
+			gone = true
+		} else if id == "" {
+			id, name = found, domain.string_member(first, "Name")
+		}
+	}
+	if !gone && s.gone != "" {
+		// Brought back and selected again, it is there like any other.
+		motion_keep(&s.gone, "")
 	}
 	// Nothing selected keeps the last object, so clicking away loses nothing.
 	if id == "" || id == s.object || s.installed != true {
@@ -1004,10 +1185,27 @@ motion_leave :: proc() {
 
 @(private = "file")
 motion_kept_drop :: proc(object: string) {
+	if object not_in app.motion.kept {
+		return
+	}
 	key, kept := delete_key(&app.motion.kept, object)
 	delete(key, ui_allocator())
 	delete(kept.session, ui_allocator())
 	delete(kept.document, ui_allocator())
+	motion_kept_save()
+}
+
+// Throws away what is not saved and shows the object's motion as it was.
+@(private = "file")
+motion_discard :: proc() {
+	s := &app.motion
+	ask := motion_ask_new(.Close, "motionbricks_session_close")
+	motion_about_session(ask)
+	motion_ask_set(ask, "discard", true)
+	motion_send(ask)
+	motion_kept_drop(s.object)
+	motion_forget()
+	motion_open("open")
 }
 
 // The object uses the shown motion.
@@ -1160,7 +1358,8 @@ motion_queue :: proc(pending: ^[dynamic]^Motion_Ask, ask: ^Motion_Ask, merge: st
 @(private = "file")
 motion_edits_send :: proc() {
 	s := &app.motion
-	if len(s.pending) == 0 || s.waiting[.Edit] + s.waiting[.History] > 0 || s.session == "" {
+	// A save counts as a change in MotionBricks: the next one is based on it.
+	if len(s.pending) == 0 || s.waiting[.Edit] + s.waiting[.History] + s.waiting[.Save] > 0 || s.session == "" {
 		return
 	}
 	ask := pop_front(&s.pending)
@@ -1171,9 +1370,14 @@ motion_edits_send :: proc() {
 
 @(private = "file")
 motion_history_step :: proc(tool: string) {
-	if app.motion.session == "" || motion_editing() {
+	if app.motion.session == "" {
 		return
 	}
+	if motion_editing() {
+		app.motion.stepping = tool
+		return
+	}
+	motion_keep(&app.motion.message, "")
 	ask := motion_ask_new(.History, tool)
 	motion_about_session(ask)
 	motion_send(ask)
@@ -1444,9 +1648,27 @@ motion_dialog_answer :: proc(purpose: Dialog, path: string) {
 		if engine, chosen := app.engine.?; chosen {
 			ask.engine = strings.clone(engine.path, motion_ask_allocator(ask))
 		}
-		s.import_node = motion_clip_target()
+		motion_import_mark(ask)
 		motion_send(ask)
 	}
+}
+
+// What a file being read is for: the pose, recording or reaction, in the motion
+// or set shown now. Another may be by the time it is ready.
+@(private = "file")
+motion_import_mark :: proc(ask: ^Motion_Ask) {
+	ask.target = motion_clip_target()
+	ask.session = strings.clone(motion_clip_session(), motion_ask_allocator(ask))
+}
+
+@(private = "file")
+motion_import_wanted :: proc(ask: ^Motion_Ask) -> bool {
+	return ask.target != 0 && ask.target == motion_clip_target() && ask.session == motion_clip_session()
+}
+
+@(private = "file")
+motion_clip_session :: proc() -> string {
+	return app.motion.page == .Hits ? motion_hits_clip_key() : app.motion.session
 }
 
 // Brings a clip of a motion file onto the skeleton MotionBricks uses, beside
@@ -1465,7 +1687,7 @@ motion_import :: proc(path, clip: string) {
 	if engine, chosen := app.engine.?; chosen {
 		ask.engine = strings.clone(engine.path, allocator)
 	}
-	s.import_node = motion_clip_target()
+	motion_import_mark(ask)
 	motion_send(ask)
 }
 
@@ -1491,12 +1713,14 @@ motion_choose :: proc() {
 }
 
 @(private = "file")
-motion_clips_ask :: proc() {
+motion_clips_ask :: proc(from := 0) {
 	if app.motion.waiting[.Clips] > 0 {
 		return
 	}
 	ask := motion_ask_new(.Clips, "motionbricks_list_clips")
-	motion_ask_set(ask, "limit", motion_number(1000))
+	// The most it gives at once.
+	motion_ask_set(ask, "limit", motion_number(200))
+	motion_ask_set(ask, "offset", motion_number(from))
 	motion_send(ask)
 }
 
@@ -1627,7 +1851,8 @@ motion_placed :: proc() {
 			}
 		}
 		hand := part == .Left_Hand || part == .Right_Hand
-		append(&contacts, motion.Contact{part = part, point = node.id, hold = .Until_Next, weight = 1, fingers = hand ? .Flat : .Open})
+		_, recorded := motion.recording_of(s.document, pose.id)
+		append(&contacts, motion.Contact{part = part, point = node.id, hold = recorded ? .At_Pose : .Until_Next, weight = 1, fingers = hand ? .Flat : .Open})
 		motion_contacts_set(pose, contacts[:], fmt.tprintf("Place %s", motion.PART_NAMES[part]))
 		motion_pick(pose.id)
 		return
@@ -1744,7 +1969,7 @@ motion_touches :: proc(node: ^motion.Node, pose: ^motion.Pose) {
 			}
 			if point := motion.node_find(s.document, contact.point); point != nil && contact.fingers == .Grip {
 				thickness := point.grip * 200
-				if scrub("motion-grip", "Handle thickness (cm)", &thickness, 0.1, 0.4, 20, index) {
+				if scrub("motion-grip", "Handle thickness (cm)", &thickness, 0.1, 0.4, 20, index, !s.read_only) {
 					point.grip = thickness / 200
 					motion_edit("Change handle", {motion_op("set_field", {"nodeId", motion_number(point.id)}, {"type", string("contact_point")}, {"field", string("grip_radius")}, {"value", motion_number(point.grip)})}, fmt.tprintf("grip-%d", point.id))
 				}
@@ -1757,6 +1982,7 @@ motion_touches :: proc(node: ^motion.Node, pose: ^motion.Pose) {
 
 @(private = "file")
 motion_characters_ask :: proc() {
+	app.motion.characters_at = sdl.GetTicks()
 	characters := motion_ask_new(.Characters, "find_game_objects")
 	motion_ask_set(characters, "component", string("MotionBricksSomaCharacter"))
 	motion_send(characters)
@@ -1764,6 +1990,11 @@ motion_characters_ask :: proc() {
 
 motion_setting :: proc(prefix: string) -> string {
 	return strings.concatenate({prefix, filepath.base(motion_project())}, context.temp_allocator)
+}
+
+// One only for the project in this folder: another may have the same name.
+motion_setting_here :: proc(prefix: string) -> string {
+	return strings.concatenate({prefix, motion_project()}, context.temp_allocator)
 }
 
 // A model file by its path in the game, "" with the reason shown for one the
@@ -2041,7 +2272,7 @@ motion_frame :: proc() {
 		}
 	case key_pressed(sdl.K_Z, CTRL):
 		// A change on its way is there to undo by the time this arrives.
-		if s.undo != "" || motion_unsettled() {
+		if s.undo != "" || motion_editing() {
 			motion_history_step("motionbricks_session_undo")
 		}
 	case key_pressed(sdl.K_S, CTRL):
@@ -2111,7 +2342,7 @@ motion_pages :: proc() {
 motion_header :: proc() {
 	s := &app.motion
 	open := s.session != ""
-	if workbar(open ? (s.path != "" ? s.path : s.document.name) : "") {
+	if workbar(open ? (s.path != "" ? motion.clip_name(s.path) : s.document.name) : "") {
 		motion_pages()
 		if button("motion-undo", "Undo", enabled = open && s.undo != "") {
 			motion_history_step("motionbricks_session_undo")
@@ -2129,9 +2360,9 @@ motion_header :: proc() {
 			motion_play()
 		}
 		if hovered(clay.ID("motion-play")) {
-			tooltip(fmt.tprintf("Play the poses on %s · Space", s.characters[s.character].name), .Regular)
+			tooltip(motion_playing() ? "Stop · Space" : fmt.tprintf("Play it on %s · Space", s.characters[s.character].name), .Regular)
 		}
-		if button("motion-save", s.waiting[.Save] > 0 ? "Saving…" : "Save to object", .Primary, enabled = open && !s.read_only && s.waiting[.Save] == 0) {
+		if button("motion-save", s.waiting[.Save] > 0 ? "Saving…" : "Save to object", .Primary, enabled = open && !s.read_only && s.waiting[.Save] == 0 && (s.dirty || s.object in s.kept)) {
 			motion_save()
 		}
 		if hovered(clay.ID("motion-save")) {
@@ -2139,8 +2370,8 @@ motion_header :: proc() {
 		}
 	}
 	status := s.message
-	if open && s.dirty && status == "" {
-		status = "Not saved yet"
+	if open && s.dirty {
+		status = status == "" ? "Not saved yet" : fmt.tprintf("%s Not saved yet.", status)
 	}
 	if s.waiting[.Import] > 0 {
 		status = "Bringing the motion onto MotionBricks' skeleton…"
@@ -2554,14 +2785,19 @@ motion_copy_offer :: proc() {
 @(private = "file")
 motion_shared_offer :: proc() {
 	s := &app.motion
-	if len(s.users) == 0 || s.read_only {
+	if s.sharing != .Shared && s.sharing != .Unknown || s.read_only {
 		return
 	}
 	if row(SPACE_1) {
 		glyph(.Warning, SIZE_SMALL)
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-			others := len(s.users) - 1
-			label(others == 0 ? fmt.tprintf("%s has this motion too. What you change here changes there.", s.users[0]) : fmt.tprintf("%s and %d more have this motion too. What you change here changes there.", s.users[0], others), ui.theme.text_muted, SIZE_SMALL)
+			text := "Other objects may have this motion too. What you change here changes there."
+			if others := len(s.users) - 1; others == 0 {
+				text = fmt.tprintf("%s has this motion too. What you change here changes there.", s.users[0])
+			} else if others > 0 {
+				text = fmt.tprintf("%s and %d more have this motion too. What you change here changes there.", s.users[0], others)
+			}
+			label(text, ui.theme.text_muted, SIZE_SMALL)
 		}
 	}
 	if button("motion-copy-fit", "Copy and fit to this object", enabled = !s.dirty && !motion_unsettled()) {
@@ -2580,9 +2816,25 @@ motion_overview :: proc() {
 				heading(s.object_name)
 			}
 			// Changes not saved would be left behind.
-			if !s.dirty && !motion_unsettled() && link("motion-swap", "Use another…", size = SIZE_SMALL) {
+			if s.dirty || s.object in s.kept {
+				if link("motion-discard", "Discard…", size = SIZE_SMALL) {
+					s.discarding = true
+				}
+			} else if !motion_unsettled() && link("motion-swap", "Use another…", size = SIZE_SMALL) {
 				s.swapping = true
 				motion_send(motion_ask_new(.Motions, "motionbricks_list_primitives"))
+			}
+		}
+		if s.discarding {
+			label("Throw away everything that is not saved? This cannot be undone.", t.text, SIZE_SMALL)
+			if row() {
+				if button("motion-discard-yes", "Discard", enabled = !motion_unsettled()) {
+					motion_discard()
+					return
+				}
+				if button("motion-discard-no", "Keep") {
+					s.discarding = false
+				}
 			}
 		}
 		if s.several != "" {
@@ -2631,7 +2883,7 @@ motion_overview :: proc() {
 			}
 		}
 		no_area := first != 0 && !motion.has_start_area(s.document)
-		off := !s.read_only && len(s.users) == 0 ? len(s.off) : 0
+		off := !s.read_only && s.sharing == .Own ? len(s.off) : 0
 		if motion_problems_shown() > 0 || no_area || off > 0 {
 			section_label("To do")
 			if off > 0 {
@@ -2641,7 +2893,7 @@ motion_overview :: proc() {
 						label(off == 1 ? "A spot to touch is off the surface." : fmt.tprintf("%d spots to touch are off the surface.", off), t.text_muted, SIZE_SMALL)
 					}
 					if button("motion-spots-fit", "Fit") {
-						motion_spots_move()
+						motion_spots_move(false)
 					}
 				}
 			}
@@ -2787,7 +3039,7 @@ motion_side :: proc() {
 		}
 		motion_copy_offer()
 		section_label(node.name)
-		label(pose.clip == "" ? "No clip yet" : motion.clip_name(pose.clip), pose.clip == "" ? t.warning : t.text, SIZE_SMALL)
+		label(pose.clip == "" ? "No clip yet" : fmt.tprintf("Clip: %s", motion.clip_name(pose.clip)), pose.clip == "" ? t.warning : t.text, SIZE_SMALL)
 		if s.several != "" {
 			motion_several()
 			return
@@ -2812,7 +3064,7 @@ motion_side :: proc() {
 					lo, length = motion.mark_range(s.document, sequence, i, length)
 				}
 			}
-			if scrub("motion-at", "Moment in the clip (s)", &at, 1.0 / 30, lo, length) {
+			if scrub("motion-at", "Moment in the clip (s)", &at, 1.0 / 30, lo, length, enabled = !s.read_only) {
 				if recorded {
 					motion_mark_set(node, pose, at)
 				} else {
@@ -2825,7 +3077,7 @@ motion_side :: proc() {
 		if !recorded || first {
 			section_label("Getting there")
 			seconds := motion.token_seconds(pose.max_tokens, pose.early)
-			if scrub("motion-time", "Takes up to (s)", &seconds, 4.0 / 30, motion.token_seconds(motion.MIN_TOKENS, pose.early), motion.token_seconds(motion.MAX_TOKENS, pose.early)) {
+			if scrub("motion-time", "Takes up to (s)", &seconds, 4.0 / 30, motion.token_seconds(motion.MIN_TOKENS, pose.early), motion.token_seconds(motion.MAX_TOKENS, pose.early), enabled = !s.read_only) {
 				motion_time_set(node, pose, seconds)
 			}
 		}
@@ -2842,9 +3094,9 @@ motion_side :: proc() {
 			from, from_yaw := node.position, node.yaw
 			names := [3]string{"Forward (m)", "Left (m)", "Up (m)"}
 			for name, axis in names {
-				moved |= scrub("motion-place", name, &node.position[axis], 0.01, -20, 20, u32(axis))
+				moved |= scrub("motion-place", name, &node.position[axis], 0.01, -20, 20, u32(axis), !s.read_only)
 			}
-			moved |= scrub("motion-yaw", "Turn (°)", &node.yaw, 1, -360, 360)
+			moved |= scrub("motion-yaw", "Turn (°)", &node.yaw, 1, -360, 360, enabled = !s.read_only)
 			if moved {
 				motion_moved_edit(node, from, from_yaw, "Move pose", fmt.tprintf("place-%d", node.id))
 			}
@@ -2854,6 +3106,16 @@ motion_side :: proc() {
 		}
 		if disclosure("motion-touch-section", "Touches the object", &s.closed.touch) {
 			motion_touches(node, pose)
+			for problem in s.problems {
+				if id, about := motion.problem_node(problem); about && id == node.id {
+					if row(SPACE_1) {
+						glyph(.Warning, SIZE_SMALL)
+						if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+							label(motion.problem_text(problem, context.temp_allocator), t.text_muted, SIZE_SMALL)
+						}
+					}
+				}
+			}
 		}
 		if !recorded && disclosure("motion-held-section", "Held still", &s.closed.held) {
 			for pin in motion.Pin {
@@ -2874,6 +3136,9 @@ motion_side :: proc() {
 		// A recording needs its two ends.
 		if button("motion-remove", recorded ? "Remove mark" : "Remove pose", enabled = !s.read_only && motion_removable(node.id)) {
 			motion_remove(node.id)
+		}
+		if !s.read_only && !motion_removable(node.id) {
+			muted("A recording needs its start and its end.", SIZE_SMALL)
 		}
 	}
 }

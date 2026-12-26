@@ -70,6 +70,48 @@ motion_spots_go_onto_another_wall :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(motion.spots_fit(document, {})), 0)
 }
 
+// A picture on a wall is one sheet, and it may be wound either way.
+@(test)
+motion_spots_find_a_sheet :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	corners := [][3]f32{{0.3, -1, 0}, {0.3, 1, 0}, {0.3, 1, 2}, {0.3, -1, 2}}
+	for &c in corners {
+		c *= INCH
+	}
+	for triangles in ([][][3]u32{{{0, 1, 2}, {0, 2, 3}}, {{0, 2, 1}, {0, 3, 2}}}) {
+		meshes := []motion.Scene_Mesh{{own = true, positions = corners, triangles = triangles, place = {rotation = 1, scale = {1, 1, 1}}}}
+		moves := motion.spots_fit(leaning(0.1), motion.surface_of({meshes = meshes}, 1, INCH))
+		testing.expect(t, len(moves) == 1 && abs(moves[0].position.x - 0.3) < 1e-3)
+	}
+}
+
+@(test)
+motion_figures_keep_their_distance :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	document := leaning(0.1)
+	document.nodes[0].position = {0.6, 0, 0}
+	nodes := make([]motion.Node, 6)
+	copy(nodes, document.nodes)
+	// The same motion goes on without touching anything, and another of the
+	// object never does.
+	nodes[4] = {id = 5, position = {1.2, 0, 0}, pose = motion.Pose{}}
+	nodes[5] = {id = 6, position = {2, 0, 0}, pose = motion.Pose{}}
+	document.nodes = nodes
+	document.sequences = {{id = 7, steps = {1, 5}}, {id = 8, steps = {6}}}
+	spots := motion.spots_fit(document, wall({-0.3, -1, 0}, {0.3, 1, 2.5}))
+	for recorded in ([2]bool{false, true}) {
+		document.sequences[0].recorded = recorded
+		moves := motion.poses_follow(document, spots)
+		testing.expect_value(t, len(moves), 2)
+		testing.expect(t, moves[0].node == 1 && linalg.length(moves[0].position - [3]f32{0.8, 0, 0}) < 1e-3)
+		testing.expect(t, moves[1].node == 5 && linalg.length(moves[1].position - [3]f32{1.4, 0, 0}) < 1e-3)
+	}
+	// Only lower: the hand goes down, the feet stay.
+	low := motion.spots_fit(document, wall({-0.1, -1, 0}, {0.1, 1, 1.1}))
+	testing.expect_value(t, len(low), 1)
+	testing.expect_value(t, len(motion.poses_follow(document, low)), 0)
+}
+
 @(test)
 motion_spots_turn_with_their_node :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator

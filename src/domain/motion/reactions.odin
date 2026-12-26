@@ -290,6 +290,28 @@ side_direction :: proc(side: Side) -> [3]f32 {
 	return {}
 }
 
+// Where a reaction is after a step back or forth: at its place still, or at
+// another; nil once it is gone. count is how many there were.
+reaction_again :: proc(reactions: []Reaction, before: Reaction, at, count: int) -> Maybe(int) {
+	same :: proc(a, b: Reaction) -> bool {
+		return a.name == b.name && a.variant == b.variant
+	}
+	if at < len(reactions) && same(reactions[at], before) {
+		return at
+	}
+	for r, i in reactions {
+		if same(r, before) {
+			return i
+		}
+	}
+	// The step may have given it its old name: then none came or went, and it
+	// has its clip still.
+	if len(reactions) == count && at < count && reactions[at].clip == before.clip {
+		return at
+	}
+	return nil
+}
+
 // The moments of a reaction in order, each kept from passing the next: the
 // blow, walking on and the end.
 Moment :: enum {

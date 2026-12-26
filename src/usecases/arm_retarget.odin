@@ -8,6 +8,7 @@ import "core:crypto/sha2"
 import "core:encoding/json"
 import "core:fmt"
 import "core:math"
+import "core:math/linalg"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
@@ -922,7 +923,7 @@ arm_compiled_reading :: proc(m: resource.Model, allocator := context.allocator) 
 	meshes := make([dynamic]domain.Mesh, 0, len(compiled))
 	materials := make([dynamic]domain.Material)
 	for c in compiled {
-		if (c.groups & m.default_groups) == 0 {
+		if !resource.mesh_shown(c, m.default_groups) {
 			continue
 		}
 		parts := make([]model.Mesh_Part, len(c.parts))
@@ -942,9 +943,56 @@ arm_compiled_reading :: proc(m: resource.Model, allocator := context.allocator) 
 		}
 		append(&meshes, domain.Mesh{name = c.name, positions = c.positions, joints = c.joints, weights = c.weights, indices = c.indices, parts = parts})
 	}
+	joined_normals(meshes[:])
 	reading.meshes = meshes[:]
 	reading.materials = materials[:]
 	return reading, ""
+}
+
+// Gives meshes normals that go on over their seams: a compiled model has a
+// vertex once for every texture island and part it is on. Edges stay hard.
+joined_normals :: proc(meshes: []domain.Mesh, allocator := context.allocator) {
+	EDGE :: 0.5
+	Corner :: struct {
+		mesh, vertex: int,
+	}
+	corners := make(map[[3]f32][dynamic]Corner, context.temp_allocator)
+	split := make([][][3]f32, len(meshes), context.temp_allocator)
+	for &mesh, m in meshes {
+		split[m] = make([][3]f32, len(mesh.positions), context.temp_allocator)
+		for i := 0; i + 2 < len(mesh.indices); i += 3 {
+			a, b, c := mesh.indices[i], mesh.indices[i + 1], mesh.indices[i + 2]
+			if int(max(a, b, c)) >= len(mesh.positions) {
+				continue
+			}
+			n := linalg.cross(mesh.positions[b] - mesh.positions[a], mesh.positions[c] - mesh.positions[a])
+			split[m][a] += n
+			split[m][b] += n
+			split[m][c] += n
+		}
+		for position, v in mesh.positions {
+			list := corners[position]
+			if list == nil {
+				list = make([dynamic]Corner, context.temp_allocator)
+			}
+			append(&list, Corner{m, v})
+			corners[position] = list
+		}
+	}
+	for &mesh, m in meshes {
+		mesh.normals = make([][3]f32, len(mesh.positions), allocator)
+		for position, v in mesh.positions {
+			own := linalg.normalize0(split[m][v])
+			sum: [3]f32
+			for corner in corners[position] {
+				other := split[corner.mesh][corner.vertex]
+				if linalg.dot(linalg.normalize0(other), own) >= EDGE {
+					sum += other
+				}
+			}
+			mesh.normals[v] = linalg.normalize0(sum)
+		}
+	}
 }
 
 // A file's skeleton and meshes for the preview. A model's are its source's

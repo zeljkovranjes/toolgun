@@ -32,6 +32,8 @@ Motion_Timeline :: struct {
 	// a mark changes how much fits.
 	at:      f32,
 	scale:   f32,
+	// Where the first block began: after the walk that was played.
+	lead:    f32,
 }
 
 @(private = "file")
@@ -67,6 +69,12 @@ motion_timeline :: proc() {
 		// what was played.
 		reached := s.timeline.drag == .End || s.timeline.drag == .Mark ? nil : s.view.record.reached
 		blocks := motion.timeline_blocks(s.document, sequence, reached, context.temp_allocator)
+		if s.timeline.drag == .End {
+			for &block in blocks {
+				block.start += s.timeline.lead
+				block.end += s.timeline.lead
+			}
+		}
 		id := clay.ID("motion-timeline")
 		box: clay.BoundingBox
 		if data := clay.GetElementData(id); data.found {
@@ -136,7 +144,7 @@ motion_timeline_input :: proc(id: clay.ElementId, box: clay.BoundingBox, sequenc
 					if node := motion.node_find(s.document, block.node); node != nil {
 						tl.at = (node.pose.? or_else {}).at
 					}
-					tl.scale = per_second
+					tl.scale, tl.lead = per_second, blocks[0].start
 				} else if x >= a && x < b && !sequence.recorded {
 					tl.drag, tl.index = .Block, i
 				} else {
@@ -215,6 +223,12 @@ motion_timeline_draw :: proc(width: f32, sequence: motion.Sequence, blocks: []mo
 	if len(blocks) == 0 {
 		tag(side + px(SPACE_2), text_y, "Add a pose or a recording to start. You can drop a clip here.", t.text_muted, 52)
 	}
+	if len(blocks) > 0 {
+		// What the motion comes from and goes on to, on a line of its own.
+		start := sequence.recorded ? blocks[0].end : blocks[0].start
+		motion_way_draw("Walks up", side, side + start * per_second, top)
+		motion_way_draw("Goes on", side + timeline_end(blocks) * per_second, side + motion_record_seconds(&s.view) * per_second, top)
+	}
 	if sequence.recorded {
 		motion_marks_draw(blocks, side, per_second, top, width)
 	}
@@ -259,8 +273,22 @@ motion_timeline_draw :: proc(width: f32, sequence: motion.Sequence, blocks: []mo
 	bar(math.round(head - line / 2), 0, line, px(RULER_HEIGHT + BLOCK_HEIGHT + 2 * HELD_HEIGHT + 4 * SPACE_1), t.accent_text, 63)
 }
 
+// Time that belongs to no pose: the walk to the motion and what follows it.
+@(private = "file")
+motion_way_draw :: proc(name: string, from, to, top: f32) {
+	t := ui.theme
+	if to - from < px(4) {
+		return
+	}
+	middle := top + px(BLOCK_HEIGHT) / 2
+	bar(from + 1, middle - 1, to - from - 2, px(2), t.border_strong, 53)
+	if text_width(name, .Regular, pxu(SIZE_SMALL)) + px(SPACE_4) < to - from {
+		tag(from + px(SPACE_2), middle + px(2), name, t.text_muted, 54)
+	}
+}
+
 // A recording as one strip, with a flag at each of its marks in the colour of
-// its figure. Before it is the way to its first mark.
+// its figure.
 @(private = "file")
 motion_marks_draw :: proc(blocks: []motion.Block, side, per_second, top, width: f32) {
 	s := &app.motion
@@ -269,10 +297,6 @@ motion_marks_draw :: proc(blocks: []motion.Block, side, per_second, top, width: 
 	height, flag := px(BLOCK_HEIGHT), px(3)
 	text_y := top + (height - px(line_height(SIZE_SMALL))) / 2
 	start, end := side + blocks[0].end * per_second, side + timeline_end(blocks) * per_second
-	bar(side + 1, top + height / 2 - 1, start - side - 1, px(2), t.border_strong, 53)
-	if way := "Walks up"; text_width(way, .Regular, small) + px(SPACE_4) < start - side {
-		tag(side + px(SPACE_2), top + height / 2 + px(2), way, t.text_muted, 54)
-	}
 	bar(start, top, end - start, height, t.raised, 53)
 	for block, i in blocks {
 		node := motion.node_find(s.document, block.node)
@@ -288,9 +312,15 @@ motion_marks_draw :: proc(blocks: []motion.Block, side, per_second, top, width: 
 		if chosen {
 			bar(x - px(3), top - px(4), flag + px(7), px(4), color, 57)
 		}
-		room := (i + 1 < len(blocks) ? side + blocks[i + 1].end * per_second : width) - at - px(SPACE_3)
-		if text_width(node.name, .Regular, small) < room {
-			tag(at + flag + px(SPACE_1), text_y, node.name, chosen ? t.text : t.text_muted, 56)
+		// The last one's name is inside too, where nothing goes on.
+		size := text_width(node.name, .Regular, small)
+		ink := chosen ? t.text : t.text_muted
+		if i == len(blocks) - 1 {
+			if i > 0 && size + px(SPACE_4) < at - side - blocks[i - 1].end * per_second {
+				tag(x - size - px(SPACE_1), text_y, node.name, ink, 56)
+			}
+		} else if size < side + blocks[i + 1].end * per_second - at - px(SPACE_3) {
+			tag(at + flag + px(SPACE_1), text_y, node.name, ink, 56)
 		}
 		motion_held_draw(blocks, i, node, side, per_second, top + height + px(SPACE_1), width)
 	}
