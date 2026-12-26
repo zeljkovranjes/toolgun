@@ -101,6 +101,22 @@ Processes :: struct {
 	// The running programs of this user with their command lines (empty where
 	// the system does not give them).
 	list:        proc(allocator: runtime.Allocator) -> []Running_Program,
+	// Starts a program that is written to and read from line by line until it
+	// is closed. error is the system's reason.
+	converse:    proc(command: []string, working_directory: string) -> (conversation: Conversation, error: string),
+}
+
+// A running program that answers lines with lines.
+Conversation :: struct {
+	data:  rawptr,
+	// Writes a line; false once the program has stopped reading.
+	write: proc(data: rawptr, line: string) -> bool,
+	// Waits for the next line, without its line break; false once the program
+	// has stopped writing.
+	read:  proc(data: rawptr, allocator: runtime.Allocator) -> (line: string, ok: bool),
+	// Ends the program: its input closes, and it is stopped when it does not
+	// exit by itself. A read that waits returns.
+	close: proc(data: rawptr),
 }
 
 Running_Program :: struct {

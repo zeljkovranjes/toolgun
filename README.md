@@ -33,6 +33,7 @@ Toolgun is a desktop toolkit for [s&box](https://sbox.game/). Rig characters, re
 
 - **Characters:** Rigger, Face shapes, Ragdoll and hitboxes, Sway for tails, hair and skirts.
 - **Animation:** Retargeter, ActionMeshV2, Arm Retargeter, Smart Port, Stock Animations, Clip Editor and Duo.
+- **Motion editor:** make characters sit on, lean on and reach for objects in the open s&box scene, with MotionBricks.
 - **Mocap:** capture body and finger motion from video, export FBX or send directly to a VMDL.
 - **Weapon Importer:** turn a gun, melee weapon, grenade or molotov model into a working s&box weapon with hands, animations, stats, sounds, effects, skins and icons.
 - **Weapon Attachments:** fit sights, silencers, grips, lights and magazines to a gun and swap them in the game.
@@ -140,4 +141,4 @@ All 30 finger joints moved. The largest rotation difference between builds was u
 
 ## License
 
-Toolgun has no project-wide license yet. The motion capture worker is for noncommercial research and education. Model weights are not bundled. See the [third-party notices](mocap/Worker/THIRD_PARTY_NOTICES), [GVHMR terms](mocap/Inference/Gvhmr.LICENSE), and [SMPL-X license](https://smpl-x.is.tue.mpg.de/modellicense.html).
+Toolgun has no project-wide license yet. The motion capture worker is for noncommercial research and education. Model weights are not bundled. The SOMA skeleton for MotionBricks clips is adapted from [NVIDIA MotionBricks](src/domain/motion/soma.LICENSE). See the [third-party notices](mocap/Worker/THIRD_PARTY_NOTICES), [GVHMR terms](mocap/Inference/Gvhmr.LICENSE), and [SMPL-X license](https://smpl-x.is.tue.mpg.de/modellicense.html).

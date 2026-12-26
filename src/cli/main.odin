@@ -168,6 +168,7 @@ Usage:
                           [--collision hulls|hull|box|sphere|capsule|none] [--hulls N]
                           [--hull-vertices N] [--resolution VOXELS] [--surface NAME]
                           [--no-backup] [--dry-run] [--json] [--timing] [--engine DIR]
+  toolgun motionbricks clip FILE --to NEW.clip.json [--clip NAME] [--overwrite] [--engine DIR]
   toolgun convert FILE --to NEW.fbx|.glb|.gltf|.bvh [--model MODEL.pmx] [--clips NAME,...]
                           [--animation-only] [--overwrite] [--dry-run] [--json]
   toolgun breakable MODEL [--to NEW.vmdl] [--reset]
@@ -496,6 +497,10 @@ skeleton: its .pmx or .pmd is the one beside it, or --model. A BVH holds one mot
 several clips are a file each; --clips takes only those named. --animation-only leaves out
 the meshes and all that is on them, and keeps the skeleton and the clips.
 
+motionbricks clip writes a person's motion (FBX, BVH, glTF, GLB, VRM, MMD, VMDL) as a
+.clip.json on the skeleton MotionBricks uses, for a pose in the Motion editor. --clip
+takes one of several clips by its name; the first is taken without it.
+
 breakable cuts a model (a VMDL, FBX, glTF/GLB, OBJ or DMX) into closed pieces that
 s&box's Prop component drops when its health runs out: no code is needed. --style
 glass cracks out from --impact, wood splits along --grain, stone breaks into chunks,
@@ -790,6 +795,8 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return sway_command(s, args[1:])
 	case "lod":
 		return lod_command(s, args[1:])
+	case "motionbricks":
+		return motionbricks_command(s, args[1:])
 	case "convert":
 		return convert_command(s, args[1:])
 	case "breakable":

@@ -5,6 +5,7 @@ import "../jsondoc"
 // The tools toolgun offers besides its screens. Users turn on the ones they
 // use; a tool that is on shows where it is useful, such as the sidebar.
 Tool :: enum {
+	Motion,
 	Rigger,
 	Face_Shapes,
 	Ragdoll,
@@ -26,6 +27,7 @@ Tool :: enum {
 
 // What a tool works on, in the order the tools are listed.
 Tool_Category :: enum {
+	Motion,
 	Characters,
 	Animation,
 	Weapons,
@@ -41,6 +43,7 @@ Tool_Category_Info :: struct {
 }
 
 TOOL_CATEGORIES := [Tool_Category]Tool_Category_Info {
+	.Motion = {"MotionBricks", "motionbricks"},
 	.Characters = {"Characters", "characters"},
 	.Animation = {"Animation", "animation"},
 	.Weapons = {"Weapons", "weapons"},
@@ -58,6 +61,12 @@ Tool_Info :: struct {
 }
 
 TOOLS := [Tool]Tool_Info {
+	.Motion = {
+		name = "Motion editor",
+		summary = "Makes motions for objects in the open s&box scene, such as sitting on a chair or leaning on a wall, and plays them on a character.",
+		key = "motionbricks",
+		category = .Motion,
+	},
 	.Retargeter = {
 		name = "Retargeter",
 		summary = "Moves animations from FBX, glTF, BVH or VMDL rigs onto an s&box armature, humans and animals alike.",

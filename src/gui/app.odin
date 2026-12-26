@@ -49,6 +49,11 @@ App :: struct {
 	lod:        Lod_State,
 	breakable:  Breakable_State,
 	converter:  Converter_State,
+	motion:     Motion_State,
+	// An s&box editor is running, so the MotionBricks editor has something to
+	// connect to, and when that was last looked up.
+	motion_editor: bool,
+	motion_looked: u64,
 	material:   Material_State,
 	unity:      Unity_State,
 	unreal:     Unreal_State,
@@ -109,6 +114,7 @@ app_busy :: proc() -> bool {
 	windows[.Sway].busy = sway_busy()
 	windows[.Lod].busy = lod_busy()
 	windows[.Breakable].busy = breakable_busy()
+	windows[.Motion].busy = motion_busy()
 	windows[.Converter].busy = converter_busy()
 	windows[.Material].busy = material_busy()
 	windows[.Unity].busy = unity_busy()
@@ -137,6 +143,7 @@ app_poll :: proc() {
 	hook_poll()
 	setup_poll()
 	toolgun_update_poll()
+	motion_look()
 }
 
 app_frame :: proc() {
@@ -426,6 +433,8 @@ Dialog :: enum {
 	Converter_File,
 	Converter_Model,
 	Converter_Output,
+	// The MotionBricks editor: a pose's clip.
+	Motion_Clip,
 	// The Material converter: sources (files or a folder), where to write.
 	Material_Sources,
 	Material_Folder,
@@ -550,6 +559,8 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		filters = converter_files[:]
 	case .Converter_Model:
 		filters = converter_models[:]
+	case .Motion_Clip:
+		filters = motion_clips[:]
 	case .Material_Sources:
 		filters = materials[:]
 	case .Unity_Package:
@@ -717,6 +728,8 @@ dialog_deliver :: proc(w: ^Ui, answer: ^Dialog_Request) {
 		breakable_dialog_answer(answer.purpose, path)
 	case .Converter_File, .Converter_Model, .Converter_Output:
 		converter_dialog_answer(answer.purpose, path)
+	case .Motion_Clip:
+		motion_dialog_answer(answer.purpose, path)
 	case .Material_Sources, .Material_Folder, .Material_Output:
 		material_dialog_answer(answer.purpose, answer.paths)
 	case .Unity_Package, .Unity_Folder, .Unity_Output:

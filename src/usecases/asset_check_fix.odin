@@ -29,6 +29,39 @@ Compile_Outcome :: struct {
 	result: ac.Compile_Result,
 }
 
+// One of an install's own programs (sbox-cli, contentworker ...): the native
+// build's, else the Windows build's through a Wine.
+@(private)
+engine_program :: proc(s: Services, engine, name: string) -> (command: []string, wine: bool, problem: string) {
+	managed := join({engine, "bin", "managed"}, context.temp_allocator)
+	if ODIN_OS != .Windows && s.files.kind(join({engine, "sbox"}, context.temp_allocator)) == .File {
+		if native := join({managed, name}, context.temp_allocator); s.files.kind(native) == .File {
+			return slice.clone([]string{native}, context.temp_allocator), false, ""
+		}
+		assembly := join({managed, strings.concatenate({name, ".dll"}, context.temp_allocator)}, context.temp_allocator)
+		if s.files.kind(assembly) != .File {
+			return nil, false, fmt.tprintf("%s has no %s", engine, name)
+		}
+		dotnet := dotnet_muxer(s)
+		if dotnet == "" {
+			return nil, false, fmt.tprintf("%s.dll of %s runs with a dotnet, and there is none: install the .NET 10 runtime or SDK", name, engine)
+		}
+		return slice.clone([]string{dotnet, assembly}, context.temp_allocator), false, ""
+	}
+	exe := join({managed, strings.concatenate({name, ".exe"}, context.temp_allocator)}, context.temp_allocator)
+	if s.files.kind(exe) != .File {
+		return nil, false, fmt.tprintf("%s has no %s", engine, name)
+	}
+	if ODIN_OS == .Windows {
+		return slice.clone([]string{exe}, context.temp_allocator), false, ""
+	}
+	w, found, why := install_wine(s, engine)
+	if !found {
+		return nil, false, why
+	}
+	return domain.wine_program_command(w, exe, context.temp_allocator), true, ""
+}
+
 // Compiles assets (absolute files) with the engine: through the editor
 // when it has the project open (its MCP, through sbox-cli), else with the
 // install's content worker, several at once. Steam's native build ships them
@@ -40,38 +73,8 @@ asset_compile :: proc(s: Services, engine, project_dir: string, settings: domain
 	if engine == "" {
 		return "", nil, "no s&box install: nothing to compile with"
 	}
-	managed := join({engine, "bin", "managed"}, context.temp_allocator)
-	// The native build's programs, else the Windows build's through a Wine.
-	program :: proc(s: Services, engine, managed, name: string) -> (command: []string, wine: bool, problem: string) {
-		if ODIN_OS != .Windows && s.files.kind(join({engine, "sbox"}, context.temp_allocator)) == .File {
-			if native := join({managed, name}, context.temp_allocator); s.files.kind(native) == .File {
-				return slice.clone([]string{native}, context.temp_allocator), false, ""
-			}
-			assembly := join({managed, strings.concatenate({name, ".dll"}, context.temp_allocator)}, context.temp_allocator)
-			if s.files.kind(assembly) != .File {
-				return nil, false, fmt.tprintf("%s has no %s", engine, name)
-			}
-			dotnet := dotnet_muxer(s)
-			if dotnet == "" {
-				return nil, false, fmt.tprintf("%s.dll of %s runs with a dotnet, and there is none: install the .NET 10 runtime or SDK", name, engine)
-			}
-			return slice.clone([]string{dotnet, assembly}, context.temp_allocator), false, ""
-		}
-		exe := join({managed, strings.concatenate({name, ".exe"}, context.temp_allocator)}, context.temp_allocator)
-		if s.files.kind(exe) != .File {
-			return nil, false, fmt.tprintf("%s has no %s", engine, name)
-		}
-		if ODIN_OS == .Windows {
-			return slice.clone([]string{exe}, context.temp_allocator), false, ""
-		}
-		w, found, why := install_wine(s, engine)
-		if !found {
-			return nil, false, why
-		}
-		return domain.wine_program_command(w, exe, context.temp_allocator), true, ""
-	}
 	if pid := editor_with_project(s, project_dir); pid > 0 {
-		if cli, wine, problem := program(s, engine, managed, "sbox-cli"); problem == "" {
+		if cli, wine, problem := engine_program(s, engine, "sbox-cli"); problem == "" {
 			if out, ok := compile_in_editor(s, cli, wine, pid, project_dir, files, progress); ok {
 				return "editor", out, ""
 			}
@@ -86,7 +89,7 @@ asset_compile :: proc(s: Services, engine, project_dir: string, settings: domain
 			if !strings.equal_fold(filepath.ext(file), ".shader") {
 				continue
 			}
-			cmd, wine, problem := program(s, engine, managed, "ShaderCompiler")
+			cmd, wine, problem := engine_program(s, engine, "ShaderCompiler")
 			if problem != "" {
 				return "", nil, strings.clone(problem)
 			}
@@ -97,7 +100,7 @@ asset_compile :: proc(s: Services, engine, project_dir: string, settings: domain
 			break
 		}
 	}
-	worker, wine, problem := program(s, engine, managed, "contentworker")
+	worker, wine, problem := engine_program(s, engine, "contentworker")
 	if problem != "" {
 		return "", nil, strings.clone(problem)
 	}
@@ -245,25 +248,43 @@ dotnet_muxer :: proc(s: Services) -> string {
 
 // The editor (sbox-dev) that has this project open, by its command line
 // (under Wine or Proton, with the project's path in Windows form).
-@(private = "file")
+@(private)
 editor_with_project :: proc(s: Services, project_dir: string) -> int {
 	if s.processes.list == nil {
 		return 0
 	}
 	windows := strings.to_lower(forward(domain.wine_path(project_dir, context.temp_allocator)), context.temp_allocator)
 	for p in s.processes.list(context.temp_allocator) {
-		base := strings.to_lower(filepath.base(forward(p.executable)), context.temp_allocator)
-		line := forward(p.command_line)
-		lower := strings.to_lower(line, context.temp_allocator)
-		// Under Wine the program is wine's preloader; its command line names sbox-dev.exe.
-		if base != "sbox-dev" && base != "sbox-dev.exe" && !strings.contains(lower, "sbox-dev.exe") {
+		if !is_editor(p) {
 			continue
 		}
+		line := forward(p.command_line)
+		lower := strings.to_lower(line, context.temp_allocator)
 		if strings.contains(line, project_dir) || strings.contains(lower, windows) {
 			return p.pid
 		}
 	}
 	return 0
+}
+
+// Whether any s&box editor runs.
+editor_running :: proc(s: Services) -> bool {
+	if s.processes.list == nil {
+		return false
+	}
+	for p in s.processes.list(context.temp_allocator) {
+		if is_editor(p) {
+			return true
+		}
+	}
+	return false
+}
+
+// Under Wine the program is wine's preloader; its command line names sbox-dev.exe.
+@(private = "file")
+is_editor :: proc(p: Running_Program) -> bool {
+	base := strings.to_lower(filepath.base(forward(p.executable)), context.temp_allocator)
+	return base == "sbox-dev" || base == "sbox-dev.exe" || strings.contains(strings.to_lower(p.command_line, context.temp_allocator), "sbox-dev.exe")
 }
 
 @(private = "file")

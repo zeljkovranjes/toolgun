@@ -94,6 +94,7 @@ Key :: struct {
 // their own.
 Window :: enum {
 	Main,
+	Motion,
 	Retarget,
 	Rigger,
 	Arm,
