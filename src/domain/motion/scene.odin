@@ -242,10 +242,15 @@ held_at :: proc(list: []Held, part: Part, seconds: f32) -> bool {
 }
 
 place_read :: proc(object: jsondoc.Object, key: string) -> domain.Transform {
-	place := domain.Transform{rotation = 1, scale = {1, 1, 1}}
 	found, _ := jsondoc.get(object, key)
-	at, is_object := found.(jsondoc.Object)
-	if !is_object {
+	at, _ := found.(jsondoc.Object)
+	return transform_read(at)
+}
+
+@(private)
+transform_read :: proc(at: jsondoc.Object) -> domain.Transform {
+	place := domain.Transform{rotation = 1, scale = {1, 1, 1}}
+	if len(at) == 0 {
 		return place
 	}
 	place.translation = vector(at, "position")

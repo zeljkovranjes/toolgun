@@ -70,7 +70,6 @@ Motion_Hits :: struct {
 	pending:   [dynamic]^Motion_Ask,
 	// The moment of the clip being dragged on its strip.
 	dragging:  Maybe(motion.Moment),
-	scrubbing: bool,
 	saving:    bool,
 	view:      Motion_View,
 	// Where the shown body's parts are, once its mesh is there.
@@ -676,17 +675,6 @@ hits_give :: proc(id, document: string, alone: bool) {
 
 // ---- trying a blow --------------------------------------------------------------------------------
 
-// Characters in the scene are not needed to try a hit: their model is not known
-// here. s&box's Citizen stands in for them.
-@(private = "file")
-hits_model :: proc() -> string {
-	s := &app.motion
-	if s.character < len(s.characters) && s.characters[s.character].model != "" {
-		return s.characters[s.character].model
-	}
-	return "models/citizen/citizen.vmdl"
-}
-
 // What the page needs of the editor, asked for while it is shown.
 motion_hits_ask :: proc() {
 	s := &app.motion
@@ -734,9 +722,9 @@ motion_hits_ask :: proc() {
 		motion_ask_set(ask, "from", motion_number(len(v.frames)))
 		motion_send(ask)
 	}
-	if model := hits_model(); model != v.rig_model {
+	if model := motion_who_model(); model != v.rig_model {
 		motion_record_drop(v)
-		motion_rig_ask(v, model, true)
+		motion_rig_ask(v, model, .Hits)
 	}
 }
 
@@ -781,7 +769,7 @@ hits_play :: proc() {
 	}
 	motion_record_drop(v)
 	ask := hits_ask(.Hits_Play, "motionbricks_reaction_hit")
-	motion_ask_set(ask, "model", hits_model())
+	motion_ask_set(ask, "model", motion_who_model())
 	region, side := h.region, h.side
 	if at, has := h.chosen.?; has && at < len(h.reactions) {
 		r := h.reactions[at]
@@ -1583,7 +1571,7 @@ hits_strip :: proc() {
 	chosen &&= at < len(h.reactions)
 	played := len(h.view.frames) > 0
 	if !chosen && !played {
-		h.dragging, h.scrubbing = nil, false
+		h.dragging = nil
 		return
 	}
 	if clay.UI(clay.ID("motion-hits-panel"))({
@@ -1592,7 +1580,7 @@ hits_strip :: proc() {
 		border = {color = t.border, width = {top = 1}},
 	}) {
 		if played {
-			hits_playback()
+			motion_playback(&h.view, "Drag to look at the hit again")
 		}
 		if chosen {
 			hits_moments(at)
@@ -1600,8 +1588,7 @@ hits_strip :: proc() {
 	}
 }
 
-@(private = "file")
-hits_lane :: proc(id: clay.ElementId, height: f32) -> (box: clay.BoundingBox, decl: clay.ElementDeclaration) {
+motion_lane :: proc(id: clay.ElementId, height: f32) -> (box: clay.BoundingBox, decl: clay.ElementDeclaration) {
 	t := ui.theme
 	if data := clay.GetElementData(id); data.found {
 		box = data.boundingBox
@@ -1619,30 +1606,28 @@ hits_lane :: proc(id: clay.ElementId, height: f32) -> (box: clay.BoundingBox, de
 	}
 }
 
-@(private = "file")
-hits_playback :: proc() {
-	h := &app.motion.hits
-	v := &h.view
+// What was played as a bar, to look at any moment of it again.
+motion_playback :: proc(v: ^Motion_View, idle: string) {
 	t := ui.theme
-	id := clay.ID("motion-hits-playback")
-	box, decl := hits_lane(id, 20)
+	id := clay.ID("motion-playback")
+	box, decl := motion_lane(id, 20)
 	length := motion_record_seconds(v)
 	if ui.pressed && hovered(id) {
-		h.scrubbing = true
+		v.scrubbing = true
 	}
-	if h.scrubbing && box.width > 0 {
+	if v.scrubbing && box.width > 0 {
 		v.playing = false
 		// A little over nothing: the played character shows, not the one at rest.
 		v.seconds = clamp((ui.pointer.x - box.x) / box.width * length, 0.001, length)
 	}
 	if !ui.down {
-		h.scrubbing = false
+		v.scrubbing = false
 	}
 	if clay.UI(id)(decl) {
 		if box.width > 0 && length > 0 {
 			bar(0, 0, box.width * v.seconds / length, box.height, t.selection, 51)
 			bar(box.width * v.seconds / length - 1, 0, px(2), box.height, t.accent_text, 53)
-			tag(px(SPACE_2), (box.height - px(line_height(SIZE_SMALL))) / 2, hits_playing() ? "Playing" : "Drag to look at the hit again", t.text_muted, 52)
+			tag(px(SPACE_2), (box.height - px(line_height(SIZE_SMALL))) / 2, v.playing ? "Playing" : idle, t.text_muted, 52)
 		}
 	}
 }
@@ -1653,7 +1638,7 @@ hits_moments :: proc(at: int) {
 	t := ui.theme
 	r := h.reactions[at]
 	id := clay.ID("motion-hits-moments")
-	box, decl := hits_lane(id, 40)
+	box, decl := motion_lane(id, 40)
 	length := motion_clip_seconds(r.clip)
 	side := px(SPACE_3)
 	per_second := max(box.width - 2 * side, 1) / max(length, 0.1)

@@ -107,6 +107,8 @@ Motion_View :: struct {
 	// Its first frames are yet to be shown.
 	arriving:     bool,
 	playing:      bool,
+	// The bar of what was played is being dragged.
+	scrubbing:    bool,
 	// The moment of it shown, in seconds from its start.
 	seconds:      f32,
 	// The view goes along with the played character.
@@ -501,7 +503,6 @@ motion_part_hit :: proc(v: ^Motion_View, c: Camera3, p: [2]f32) -> (part: motion
 }
 
 // The object's surface under the pointer.
-@(private = "file")
 motion_surface_hit :: proc(v: ^Motion_View, ray: motion.Ray) -> (surface: Motion_Surface, hit: bool) {
 	nearest := max(f32)
 	for mesh in v.scene.meshes {

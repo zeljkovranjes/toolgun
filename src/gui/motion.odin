@@ -35,6 +35,7 @@ Motion_State :: struct {
 	started:    bool,
 	page:       Motion_Page,
 	hits:       Motion_Hits,
+	items:      Motion_Items,
 	worker:     ^Motion_Worker,
 	// Reads files, which can take long, while the other talks to the editor.
 	reader:     ^Motion_Worker,
@@ -284,6 +285,7 @@ motion_window_closed :: proc() {
 	motion_forget()
 	motion_view_close(&s.view)
 	motion_hits_closed()
+	motion_items_closed()
 	for ask in s.pending {
 		motion_ask_free(ask)
 	}
@@ -341,6 +343,7 @@ motion_project_follow :: proc() {
 	motion_leave()
 	motion_hits_leave()
 	motion_hits_closed()
+	motion_items_closed()
 	motion_forget()
 	motion_kept_clear()
 	motion_keep(&s.object, "")
@@ -525,6 +528,10 @@ motion_poll :: proc() {
 	if s.waiting[.Selection] == 0 {
 		motion_send(motion_ask_new(.Selection, "get_selection"))
 	}
+	if motion_items_shown() {
+		motion_items_ask()
+		return
+	}
 	motion_view_ask()
 	motion_spots_look()
 	if s.session != "" && s.waiting[.Changes] == 0 && !motion_editing() {
@@ -547,7 +554,7 @@ motion_editing :: proc() -> bool {
 @(private = "file")
 motion_unsettled :: proc() -> bool {
 	s := &app.motion
-	return motion_editing() || s.saving || s.waiting[.Save] + s.waiting[.Apply] > 0 || motion_hits_unsettled()
+	return motion_editing() || s.saving || s.waiting[.Save] + s.waiting[.Apply] > 0 || motion_hits_unsettled() || motion_items_unsettled()
 }
 
 // Whether the window stays open a moment longer for what is still on its way.
@@ -594,6 +601,7 @@ motion_take :: proc(ask: ^Motion_Ask) {
 		s.connection = .None
 		s.installed = nil
 		motion_hits_lost()
+		motion_items_lost()
 		motion_keep(&s.problem, "The connection to the s&box editor was lost. Unsaved changes are still in the editor.")
 		return
 	}
@@ -706,15 +714,27 @@ motion_take :: proc(ask: ^Motion_Ask) {
 	case .Rig:
 		// Without the mesh the figures are drawn as their bones; a body to hit
 		// has none before it was.
-		if error != "" && ask.hits {
+		if error != "" && ask.rig_of == .Hits {
 			motion_keep(&s.error, "This character's model cannot be read. Choose another.")
 		}
-		if v := ask.hits ? &s.hits.view : &s.view; error == "" && ask.about == v.rig_model {
+		views := [Motion_Rig_Of]^Motion_View{.Objects = &s.view, .Hits = &s.hits.view, .Items = &s.items.view}
+		if v := views[ask.rig_of]; error == "" && ask.about == v.rig_model {
 			ask.keep = true
 			motion_view_rig_take(v, ask)
 		}
 	case .Hits, .Hits_Edit, .Hits_Save, .Hits_Play, .Hits_Play_Stop, .Hits_Frames, .Hits_Use, .Hits_Who:
 		motion_hits_take(ask, object, error)
+	case .Item, .Item_Set, .Item_Scene, .Item_Play, .Item_Frames, .Item_Stop:
+		motion_items_take(ask, object, error)
+	case .Thing:
+		if ask.about != s.object || motion_items_shown() {
+			return
+		}
+		if _, item := motion_component(object, "MotionBricksHeldItem"); item {
+			motion_items_open(s.object, true)
+		} else {
+			motion_open("open")
+		}
 	case .Selection:
 		motion_selection(object)
 	case .Open:
@@ -999,7 +1019,7 @@ motion_view_ask :: proc() {
 		motion_send(ask)
 	}
 	if model := v.figures.model; model != "" && model != v.rig_model {
-		motion_rig_ask(v, model, false)
+		motion_rig_ask(v, model, .Objects)
 	}
 	if now := sdl.GetTicks(); !motion_editing() && s.waiting[.Scene] == 0 && (v.scene_at == 0 || now - v.scene_at > SCENE_MS) {
 		v.scene_at = max(now, 1)
@@ -1070,7 +1090,7 @@ motion_spots_move :: proc(figures: bool) {
 }
 
 // Asks for a character's mesh to draw in a view.
-motion_rig_ask :: proc(v: ^Motion_View, model: string, hits: bool) {
+motion_rig_ask :: proc(v: ^Motion_View, model: string, of: Motion_Rig_Of) {
 	engine, chosen := app.engine.?
 	if !chosen || app.motion.waiting[.Rig] > 0 {
 		return
@@ -1082,7 +1102,7 @@ motion_rig_ask :: proc(v: ^Motion_View, model: string, hits: bool) {
 	ask.about = strings.clone(model, allocator)
 	ask.engine = strings.clone(engine.path, allocator)
 	ask.to = strings.clone(motion_project(), allocator)
-	ask.hits = hits
+	ask.rig_of = of
 	motion_send(ask)
 }
 
@@ -1169,9 +1189,30 @@ motion_selection :: proc(object: jsondoc.Object) {
 	}
 	motion_leave()
 	motion_forget()
+	motion_items_leave()
 	motion_keep(&s.object, id)
 	motion_keep(&s.object_name, name)
 	field_set(&s.name, name)
+	ask := motion_ask_new(.Thing, "get_game_object")
+	ask.about = strings.clone(id, motion_ask_allocator(ask))
+	motion_ask_set(ask, "id", id)
+	motion_ask_set(ask, "includeComponentProperties", true)
+	motion_send(ask)
+}
+
+// The model of the chosen character. That of one in the scene is not known here:
+// s&box's Citizen stands in for it.
+motion_who_model :: proc() -> string {
+	s := &app.motion
+	if s.character < len(s.characters) && s.characters[s.character].model != "" {
+		return s.characters[s.character].model
+	}
+	return "models/citizen/citizen.vmdl"
+}
+
+// The object is nothing to pick up after all: its motion, or none.
+motion_items_away :: proc() {
+	motion_items_leave()
 	motion_open("open")
 }
 
@@ -2270,6 +2311,8 @@ motion_frame :: proc() {
 	switch {
 	case s.page == .Hits:
 		motion_hits_keys()
+	case motion_items_shown():
+		motion_items_keys()
 	case key_pressed(sdl.K_Z, CTRL + SHIFT), key_pressed(sdl.K_Y, CTRL):
 		if s.redo != "" {
 			motion_history_step("motionbricks_session_redo")
@@ -2294,6 +2337,8 @@ motion_frame :: proc() {
 	if clay.UI(clay.ID("motion-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.background}) {
 		if s.page == .Hits {
 			motion_hits_header()
+		} else if motion_items_shown() {
+			motion_items_header()
 		} else {
 			motion_header()
 		}
@@ -2317,6 +2362,8 @@ motion_frame :: proc() {
 		}
 		if s.page == .Hits {
 			motion_hits_body()
+		} else if motion_items_shown() {
+			motion_items_body()
 		} else if s.session == "" || s.swapping {
 			motion_empty()
 		} else {
@@ -2433,7 +2480,7 @@ motion_empty :: proc() {
 					dialog_open_file(.Motion_Prop)
 				}
 			}
-		case s.waiting[.Open] > 0:
+		case s.waiting[.Open] + s.waiting[.Thing] > 0:
 			muted(fmt.tprintf("Opening %s…", s.object_name))
 		case:
 			heading(fmt.tprintf(s.swapping ? "Another motion for %s" : "%s has no motion yet", s.object_name))
@@ -2444,6 +2491,9 @@ motion_empty :: proc() {
 				}
 				if s.swapping && button("motion-swap-cancel", "Cancel") {
 					s.swapping = false
+				}
+				if !s.swapping && button("motion-pick-up", "Something to pick up") {
+					motion_items_open(s.object, false)
 				}
 			}
 			// MotionBricks' answer for a bare object says how a tool makes one.

@@ -70,6 +70,23 @@ Motion_Ask_Kind :: enum {
 	Hits_Frames,
 	Hits_Use,
 	Hits_Who,
+	// What the selected object is: something to pick up, or one with a motion.
+	Thing,
+	// Something to pick up: reading and setting it, its shape in the scene,
+	// trying it, the frames of that and stopping it.
+	Item,
+	Item_Set,
+	Item_Scene,
+	Item_Play,
+	Item_Frames,
+	Item_Stop,
+}
+
+// The view a character's mesh is read for.
+Motion_Rig_Of :: enum {
+	Objects,
+	Hits,
+	Items,
 }
 
 Motion_Ask :: struct {
@@ -87,7 +104,7 @@ Motion_Ask :: struct {
 	names:     []string,
 	rig:       usecases.Retarget_Source,
 	// Rig: for the page of hit reactions.
-	hits:      bool,
+	rig_of:    Motion_Rig_Of,
 	// Users: every object was looked at.
 	whole:     bool,
 	// Look, Import: the motion or set the clip is for, and what of it.

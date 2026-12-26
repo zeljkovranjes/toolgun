@@ -135,6 +135,10 @@ render :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
 						motion_hits_draw(box)
 						break
 					}
+					if motion_items_shown() {
+						motion_items_draw(box)
+						break
+					}
 					motion_view_draw(box)
 				case Ragdoll_Draw:
 					ragdoll_draw(box)
