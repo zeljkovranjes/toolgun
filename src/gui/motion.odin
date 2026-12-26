@@ -679,6 +679,10 @@ motion_take :: proc(ask: ^Motion_Ask) {
 		motion_record_take(&s.view, object)
 		motion_keep(&s.play_error, s.view.record.refusal)
 		motion_misses_take(object)
+		if s.play_error != "" && len(s.view.frames) == 0 {
+			// Nothing to see at all: the reason must not wait to be looked for.
+			motion_keep(&s.error, s.play_error)
+		}
 		if motion_record_stuck(&s.view) {
 			motion_record_drop(&s.view)
 			stop := motion_ask_new(.Play, "motionbricks_preview_stop")
