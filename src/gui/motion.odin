@@ -74,6 +74,8 @@ Motion_State :: struct {
 	// places, for the pose placing_pose. The points before it say which is new.
 	placing:    Maybe(motion.Part),
 	placing_pose: int,
+	// The editor has said it waits for the click.
+	placing_armed: bool,
 	points:     [dynamic]int,
 	sequence:   int,
 	name:       Field,
@@ -406,6 +408,9 @@ motion_take :: proc(ask: ^Motion_Ask) {
 		s.dirty, _ = dirty.(bool)
 		if motion_int(object, "revision") != s.revision {
 			motion_get()
+		} else if s.placing_armed && domain.string_member(object, "pick") == "" {
+			// The click missed the object, or Escape in the scene took it back.
+			s.placing, s.placing_armed = nil, false
 		}
 		// The selection is shared: a pose picked in the scene shows here. A
 		// contact point picked there keeps its pose's settings in view.
@@ -457,12 +462,16 @@ motion_take :: proc(ask: ^Motion_Ask) {
 	case .Apply:
 		motion_keep(&s.error, error)
 		if error == "" && about_shown {
-			motion_keep(&s.message, fmt.tprintf("%s now uses this motion.", s.object_name))
+			finished := len(s.problems) == 0 && motion.has_start_area(s.document)
+			motion_keep(&s.message, finished ? fmt.tprintf("%s now uses this motion.", s.object_name) : "Saved. It works in the game once nothing is left to do.")
 		}
 	case .Place:
-		if about_shown && error != "" {
+		if about_shown {
 			motion_keep(&s.error, error)
-			s.placing = nil
+			s.placing_armed = error == ""
+			if error != "" {
+				s.placing = nil
+			}
 		}
 	case .Play:
 		if about_shown {
@@ -724,7 +733,26 @@ motion_add_pose :: proc() {
 	append(&ops, motion_op("add_component", {"nodeId", string("$pose")}, {"type", string("TargetPose")}))
 	append(&ops, motion_op("set_transform", {"nodeId", string("$pose")}, {"position", motion_vector(place)}, {"yaw", motion_number(yaw)}, {"space", string("object")}))
 	append(&ops, motion_op("add_step", {"sequenceId", sequence}, {"nodeId", string("$pose")}))
+	if !motion.has_start_area(s.document) {
+		motion_start_area_ops(&ops, string("$pose"), place)
+	}
 	motion_edit("Add pose", ops[:])
+}
+
+// The area a character can start the object's motions from, around a pose and
+// moving with it: without one the game starts none of them.
+@(private = "file")
+motion_start_area_ops :: proc(ops: ^[dynamic]jsondoc.Value, pose: jsondoc.Value, at: [3]f32) {
+	area := jsondoc.Value(string("$area"))
+	append(ops, motion_op("add_node", {"parentId", pose}, {"name", string("Start area")}, {"ref", area}))
+	append(ops, motion_op("add_component", {"nodeId", area}, {"type", string("InteractionBox")}))
+	for side in ([3]jsondoc.Member{{"width", motion_number(motion.START_AREA.x)}, {"depth", motion_number(motion.START_AREA.y)}, {"height", motion_number(motion.START_AREA.z)}}) {
+		append(ops, motion_op("set_field", {"nodeId", area}, {"type", string("InteractionBox")}, {"field", side.key}, side_value(side)))
+	}
+	append(ops, motion_op("set_transform", {"nodeId", area}, {"position", motion_vector(at + {0, 0, motion.START_AREA.z / 2})}, {"yaw", motion_number(0)}, {"space", string("object")}))
+	side_value :: proc(side: jsondoc.Member) -> jsondoc.Member {
+		return {"value", side.value}
+	}
 }
 
 @(private = "file")
@@ -838,9 +866,19 @@ motion_place :: proc(part: motion.Part) {
 			append(&s.points, node.id)
 		}
 	}
-	s.placing, s.placing_pose = part, s.node
+	s.placing, s.placing_pose, s.placing_armed = part, s.node, false
 	ask := motion_ask_new(.Place, "motionbricks_session_pick_point")
 	motion_about_session(ask)
+	// A part with a point already gets that one moved.
+	if node := motion.node_find(s.document, s.node); node != nil {
+		if pose, has := node.pose.?; has {
+			for contact in pose.contacts {
+				if contact.part == part {
+					motion_ask_set(ask, "nodeId", motion_number(contact.point))
+				}
+			}
+		}
+	}
 	motion_send(ask)
 }
 
@@ -856,7 +894,7 @@ motion_placed :: proc() {
 		if !node.contact || slice.contains(s.points[:], node.id) {
 			continue
 		}
-		s.placing = nil
+		s.placing, s.placing_armed = nil, false
 		pose := motion.node_find(s.document, s.placing_pose)
 		if pose == nil {
 			return
@@ -1044,7 +1082,7 @@ motion_frame :: proc() {
 	case key_pressed(sdl.K_S, CTRL):
 		motion_save()
 	case s.placing != nil && key_pressed(sdl.K_ESCAPE):
-		s.placing = nil
+		s.placing, s.placing_armed = nil, false
 	case s.choosing && key_pressed(sdl.K_ESCAPE):
 		s.choosing = false
 	case !ui.text_field && key_pressed(sdl.K_SPACE, CTRL):
@@ -1256,8 +1294,30 @@ motion_order :: proc() {
 				label(miss, t.text_muted, SIZE_SMALL)
 			}
 		}
-		if len(s.problems) > 0 {
+		first := 0
+		for sequence in s.document.sequences {
+			if first == 0 && len(sequence.steps) > 0 {
+				first = sequence.steps[0]
+			}
+		}
+		no_area := first != 0 && !motion.has_start_area(s.document)
+		if len(s.problems) > 0 || no_area {
 			section_label("To do")
+			if no_area {
+				if row(SPACE_1) {
+					glyph(.Warning, SIZE_SMALL)
+					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+						label("Characters cannot start it: it has no start area.", t.text_muted, SIZE_SMALL)
+					}
+					if button("motion-area-add", "Add it", enabled = !s.read_only) {
+						ops := make([dynamic]jsondoc.Value, context.temp_allocator)
+						if pose := motion.node_find(s.document, first); pose != nil {
+							motion_start_area_ops(&ops, motion_number(first), pose.position)
+						}
+						motion_edit("Add start area", ops[:])
+					}
+				}
+			}
 			for problem in s.problems {
 				if row(SPACE_1) {
 					glyph(.Warning, SIZE_SMALL)

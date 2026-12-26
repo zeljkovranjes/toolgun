@@ -92,3 +92,48 @@ problems_are_said_in_plain_words :: proc(t: ^testing.T) {
 	testing.expect_value(t, motion.problem_text("Add a Target Pose step to sequence 'Stand'."), "Stand has no poses yet.")
 	testing.expect_value(t, motion.problem_text("Something else."), "Something else.")
 }
+
+@(test)
+places_count_from_the_object_however_deep_a_node_is :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	value, _, ok := jsondoc.parse(`{"schema_version":2,"name":"n","sequences":[],"root":{"id":1,"name":"Root","local_transform":{"translation":[5,5,5],"rotation_xyzw":[0,0,0,1]},"euler_degrees":[0,0,30],"components":[],"children":[
+{"id":2,"name":"A","local_transform":{"translation":[1,0,0],"rotation_xyzw":[0,0,0,1]},"euler_degrees":[0,0,90],"components":[],"children":[
+{"id":3,"name":"B","local_transform":{"translation":[2,0,0.9],"rotation_xyzw":[0,0,0,1]},"euler_degrees":[0,0,180],"components":[{"type":"interaction_box","id":4,"width":1.2,"depth":1.2,"height":1.8}],"children":[]}]}]}}`)
+	testing.expect(t, ok)
+	document, error := motion.document_read(value)
+	testing.expect_value(t, error, "")
+	node := motion.node_find(document, 3)
+	for want, axis in ([3]f32{1, 2, 0.9}) {
+		testing.expect(t, math.abs(node.position[axis] - want) < 1e-5)
+	}
+	testing.expect(t, math.abs(node.yaw + 90) < 1e-3)
+	testing.expect(t, motion.has_start_area(document))
+}
+
+@(test)
+contacts_survive_reading_and_writing :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	contacts := []motion.Contact{
+		{part = .Left_Hand, point = 7, hold = .Until_Next, weight = 1, fingers = .Flat},
+		{part = .Right_Foot, point = 9, hold = .Until_Pose, until = 4, weight = 0.5},
+	}
+	value := motion.contacts_write(contacts)
+	testing.expect_value(t, jsondoc.to_line(value), `[{"effector":"left_hand","point":7,"hold":"until_next","weight":1,"fingers":"flat"},{"effector":"right_foot","point":9,"hold":"until_pose","pose":4,"weight":0.5,"fingers":"open"}]`)
+	component: jsondoc.Object
+	jsondoc.set(&component, "type", string("target_pose"))
+	jsondoc.set(&component, "contacts", value)
+	components: jsondoc.Array
+	append(&components, component)
+	root: jsondoc.Object
+	jsondoc.set(&root, "id", jsondoc.Number("1"))
+	jsondoc.set(&root, "components", components)
+	object: jsondoc.Object
+	jsondoc.set(&object, "schema_version", jsondoc.Number("2"))
+	jsondoc.set(&object, "root", root)
+	document, _ := motion.document_read(object)
+	pose := document.nodes[0].pose.? or_else {}
+	testing.expect_value(t, len(pose.contacts), 2)
+	for contact, i in pose.contacts {
+		testing.expect_value(t, contact, contacts[i])
+	}
+}

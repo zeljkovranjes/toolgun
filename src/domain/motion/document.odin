@@ -89,7 +89,9 @@ Node :: struct {
 	depth:    int,
 	name:     string,
 	visible:  bool,
-	// In the object's own frame: metres, +X forward, +Y left, +Z up.
+	// In the object's own frame, whatever the node is under: metres, +X
+	// forward, +Y left, +Z up. A session takes places in this frame too, as
+	// its space "object".
 	position: [3]f32,
 	yaw:      f32,
 	// In the scene, when the motion belongs to an object there.
@@ -199,6 +201,21 @@ node_read :: proc(nodes: ^[dynamic]Node, object: jsondoc.Object, parent, depth: 
 		x, y, z, w := as_number(q[0]), as_number(q[1]), as_number(q[2]), as_number(q[3])
 		node.yaw = math.to_degrees(math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)))
 	}
+	// The document has a node's place within its parent. The root is the object.
+	if parent == 0 {
+		node.position, node.yaw = 0, 0
+	} else {
+		for above in nodes {
+			if above.id == parent {
+				turn := math.to_radians(above.yaw)
+				c, s := math.cos(turn), math.sin(turn)
+				p := node.position
+				node.position = above.position + {p.x * c - p.y * s, p.x * s + p.y * c, p.z}
+				node.yaw += above.yaw
+			}
+		}
+		node.yaw = math.remainder(node.yaw, 360)
+	}
 	if world, found := jsondoc.get(object, "worldTransform"); found {
 		if w, is_object := world.(jsondoc.Object); is_object {
 			node.world = Place{vector(w, "position"), number(w, "yaw")}
@@ -293,6 +310,19 @@ contacts_write :: proc(contacts: []Contact, allocator := context.allocator) -> j
 		append(&list, object)
 	}
 	return list
+}
+
+// The size of a new start area in metres. A character may start from another
+// metre and a half around it.
+START_AREA :: [3]f32{1.2, 1.2, 1.8}
+
+has_start_area :: proc(document: Document) -> bool {
+	for node in document.nodes {
+		if node.box != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // ---- timing -------------------------------------------------------------------------------------
