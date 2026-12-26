@@ -924,7 +924,7 @@ motion_add_pose :: proc() {
 		sequence = string("$sequence")
 	}
 	root := len(s.document.nodes) > 0 ? s.document.nodes[0].id : 1
-	append(&ops, motion_op("add_node", {"parentId", motion_number(root)}, {"name", fmt.tprintf("Pose %d", count + 1)}, {"ref", string("$pose")}))
+	append(&ops, motion_op("add_node", {"parentId", motion_number(root)}, {"name", motion.free_name(s.document, "Pose", context.temp_allocator)}, {"ref", string("$pose")}))
 	append(&ops, motion_op("add_component", {"nodeId", string("$pose")}, {"type", string("TargetPose")}))
 	append(&ops, motion_op("set_transform", {"nodeId", string("$pose")}, {"position", motion_vector(place)}, {"yaw", motion_number(yaw)}, {"space", string("object")}))
 	append(&ops, motion_op("add_step", {"sequenceId", sequence}, {"nodeId", string("$pose")}))
@@ -939,7 +939,7 @@ motion_add_pose :: proc() {
 @(private = "file")
 motion_start_area_ops :: proc(ops: ^[dynamic]jsondoc.Value, pose: jsondoc.Value, at: [3]f32) {
 	area := jsondoc.Value(string("$area"))
-	append(ops, motion_op("add_node", {"parentId", pose}, {"name", string("Start area")}, {"ref", area}))
+	append(ops, motion_op("add_node", {"parentId", pose}, {"name", motion.free_name(app.motion.document, "Start area", context.temp_allocator)}, {"ref", area}))
 	append(ops, motion_op("add_component", {"nodeId", area}, {"type", string("InteractionBox")}))
 	for side in ([3]jsondoc.Member{{"width", motion_number(motion.START_AREA.x)}, {"depth", motion_number(motion.START_AREA.y)}, {"height", motion_number(motion.START_AREA.z)}}) {
 		append(ops, motion_op("set_field", {"nodeId", area}, {"type", string("InteractionBox")}, {"field", side.key}, side_value(side)))
@@ -1176,7 +1176,7 @@ motion_moved :: proc(node: ^motion.Node, pose: ^motion.Pose) {
 			}
 		}
 		if part in pose.moved && s.short[part] >= 1 {
-			muted(fmt.tprintf("It cannot reach that far: %.0f cm short.", s.short[part]), SIZE_SMALL)
+			muted(fmt.tprintf("It cannot get there: %.0f cm off.", s.short[part]), SIZE_SMALL)
 		}
 	}
 }

@@ -80,7 +80,7 @@ a_pose_with_its_back_to_a_wall_is_walked_to_from_the_open_side :: proc(t: ^testi
 	testing.expect(t, !open)
 	// The first pose of a new motion stands on the ground in front and looks at the object.
 	place, yaw := motion.first_place(document)
-	testing.expect(t, math.abs(place.x - 0.985) < 1e-4 && math.abs(place.y) < 1e-4 && math.abs(place.z + 1.016) < 1e-4)
+	testing.expect(t, math.abs(place.x - 1.135) < 1e-4 && math.abs(place.y) < 1e-4 && math.abs(place.z + 1.016) < 1e-4)
 	testing.expect(t, math.abs(math.remainder(yaw + motion.CLIP_FACING - 180, 360)) < 1e-3)
 }
 
@@ -100,6 +100,16 @@ problems_are_said_in_plain_words :: proc(t: ^testing.T) {
 	testing.expect_value(t, motion.problem_text("Node 2 (Lean (left)) needs a SOMA .bvh or .clip.json clip. Use replace_clip."), "Lean (left) needs a clip.")
 	testing.expect_value(t, motion.problem_text("Add a Target Pose step to sequence 'Stand'."), "Stand has no poses yet.")
 	testing.expect_value(t, motion.problem_text("Something else."), "Something else.")
+	testing.expect_value(t, motion.problem_text("Assets/motionbricks/motions/wall.smart_primitive.json is not covered by publishing rules. Save under Assets/motionbricks/motions/."), "s&box has not read the project's new settings yet. Restart it before you publish.")
+	testing.expect_value(t, motion.problem_text("Node 3 (Pose 1): left_hand contact is behind the body; turn the pose toward the point."), "Pose 1: the spot for the left hand is behind the body. Turn the pose toward it.")
+	testing.expect_value(t, motion.problem_text("Node 3 (Pose (2)): right_hand missed its pose override by 3.45 inches. Move it closer or adjust the hips."), "Pose (2): the right hand cannot get to where it was dragged.")
+	// Of poses 1 and 2, the first was removed.
+	left := motion.Document{nodes = {{id = 1, name = "Root"}, {id = 4, name = "Pose 2"}}}
+	testing.expect_value(t, motion.free_name(left, "Pose"), "Pose 1")
+	left.nodes[0].name = "Pose 1"
+	testing.expect_value(t, motion.free_name(left, "Pose"), "Pose 3")
+	elsewhere := "Assets/motions/wall.smart_primitive.json is not covered by publishing rules. Save under Assets/motionbricks/motions/."
+	testing.expect_value(t, motion.problem_text(elsewhere), elsewhere)
 }
 
 @(test)

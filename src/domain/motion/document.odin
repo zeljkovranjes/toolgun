@@ -230,9 +230,9 @@ session_read :: proc(document: ^Document, session: jsondoc.Object) {
 }
 
 // Where the first pose of a motion goes: on the ground in front of the object,
-// looking at it.
+// looking at it, with room for an arm to reach it.
 first_place :: proc(document: Document) -> (position: [3]f32, yaw: f32) {
-	ARM :: 0.35
+	ARM :: 0.5
 	yaw = 180 - CLIP_FACING
 	bounds, known := document.bounds.?
 	if !known {
@@ -485,6 +485,19 @@ PIN_NAMES := [Pin]string {
 	.Right_Foot = "Right foot",
 }
 
+// A name no node of the motion has: "Pose 1", "Pose 2".
+free_name :: proc(document: Document, kind: string, allocator := context.allocator) -> string {
+	next: for i := 1;; i += 1 {
+		name := fmt.tprintf("%s %d", kind, i)
+		for node in document.nodes {
+			if node.name == name {
+				continue next
+			}
+		}
+		return strings.clone(name, allocator)
+	}
+}
+
 // Where the project's own motions and clips are, under its Assets. A game is
 // published with MotionBricks' folder; motions elsewhere, which only their
 // objects name, would be left out of it. MotionBricks' updates replace just the
@@ -549,7 +562,23 @@ clip_name :: proc(path: string) -> string {
 
 // MotionBricks' own words for a problem, without the names of its tools.
 problem_text :: proc(problem: string, allocator := context.allocator) -> string {
+	// The rules MotionBricks adds to a project cover its folder, but an editor
+	// that was open then has not read them.
+	if strings.has_prefix(problem, "Assets/motionbricks/") && strings.contains(problem, "not covered by publishing rules") {
+		return strings.clone("s&box has not read the project's new settings yet. Restart it before you publish.", allocator)
+	}
 	if strings.has_prefix(problem, "Node ") {
+		for part in Part {
+			key := PART_KEYS[part]
+			name := strings.to_lower(PART_NAMES[part], context.temp_allocator)
+			for said in ([2][2]string{{" contact is behind the body", "the spot for the %s is behind the body. Turn the pose toward it."}, {" missed its pose override", "the %s cannot get to where it was dragged."}}) {
+				at := strings.index(problem, strings.concatenate({"): ", key, said[0]}, context.temp_allocator))
+				open := strings.index_byte(problem, '(')
+				if at > open && open > 0 {
+					return strings.concatenate({problem[open + 1:at], ": ", fmt.tprintf(said[1], name)}, allocator)
+				}
+			}
+		}
 		if open := strings.index_byte(problem, '('); open > 0 {
 			if length := strings.index(problem[open:], ") needs a SOMA"); length > 0 {
 				return fmt.aprintf("%s needs a clip.", problem[open + 1:open + length], allocator = allocator)
