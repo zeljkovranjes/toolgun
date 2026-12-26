@@ -33,7 +33,45 @@ Pose :: struct {
 	samples:    int,
 	hips:       bool,
 	pins:       bit_set[Pin],
+	contacts:   []Contact,
 }
+
+// A part of the body kept on a point of the object.
+Contact :: struct {
+	part:    Part,
+	// The node with the contact point.
+	point:   int,
+	hold:    Hold,
+	// The pose it is held until, with .Until_Pose.
+	until:   int,
+	weight:  f32,
+	fingers: Fingers,
+}
+
+Part :: enum {
+	Left_Hand,
+	Right_Hand,
+	Left_Foot,
+	Right_Foot,
+	Hips,
+}
+
+Hold :: enum {
+	At_Pose,
+	Until_Next,
+	Until_Pose,
+}
+
+Fingers :: enum {
+	Open,
+	Flat,
+	Grip,
+}
+
+// As the document writes them.
+PART_KEYS := [Part]string{.Left_Hand = "left_hand", .Right_Hand = "right_hand", .Left_Foot = "left_foot", .Right_Foot = "right_foot", .Hips = "hips"}
+HOLD_KEYS := [Hold]string{.At_Pose = "at_pose", .Until_Next = "until_next", .Until_Pose = "until_pose"}
+FINGERS_KEYS := [Fingers]string{.Open = "open", .Flat = "flat", .Grip = "grip"}
 
 // A hand or foot held where the clip's pose has it, in the order of the
 // document's mask.
@@ -60,6 +98,8 @@ Node :: struct {
 	// An interaction box's width, depth and height in metres.
 	box:      Maybe([3]f32),
 	pivot:    bool,
+	// A point on the object a hand or foot can be kept on.
+	contact:  bool,
 }
 
 // Poses in the order the character reaches them.
@@ -186,11 +226,20 @@ node_read :: proc(nodes: ^[dynamic]Node, object: jsondoc.Object, parent, depth: 
 					pose.pins += {pin}
 				}
 			}
+			contacts := make([dynamic]Contact)
+			for held in array(c, "contacts") {
+				if k, is_contact := held.(jsondoc.Object); is_contact {
+					append(&contacts, contact_read(k))
+				}
+			}
+			pose.contacts = contacts[:]
 			node.pose = pose
 		case "interaction_box":
 			node.box = [3]f32{number(c, "width"), number(c, "depth"), number(c, "height")}
 		case "pivot":
 			node.pivot = true
+		case "contact_point":
+			node.contact = true
 		}
 	}
 	append(nodes, node)
@@ -199,6 +248,51 @@ node_read :: proc(nodes: ^[dynamic]Node, object: jsondoc.Object, parent, depth: 
 			node_read(nodes, c, node.id, depth + 1)
 		}
 	}
+}
+
+@(private)
+contact_read :: proc(object: jsondoc.Object) -> (contact: Contact) {
+	contact.point = int(number(object, "point"))
+	contact.until = int(number(object, "pose"))
+	contact.weight = 1
+	if _, given := jsondoc.get(object, "weight"); given {
+		contact.weight = number(object, "weight")
+	}
+	for key, part in PART_KEYS {
+		if domain.string_member(object, "effector") == key {
+			contact.part = part
+		}
+	}
+	for key, hold in HOLD_KEYS {
+		if domain.string_member(object, "hold") == key {
+			contact.hold = hold
+		}
+	}
+	for key, fingers in FINGERS_KEYS {
+		if domain.string_member(object, "fingers") == key {
+			contact.fingers = fingers
+		}
+	}
+	return
+}
+
+// A pose's contacts as the document writes them.
+contacts_write :: proc(contacts: []Contact, allocator := context.allocator) -> jsondoc.Value {
+	context.allocator = allocator
+	list: jsondoc.Array
+	for contact in contacts {
+		object: jsondoc.Object
+		jsondoc.set(&object, "effector", PART_KEYS[contact.part])
+		jsondoc.set(&object, "point", jsondoc.Number(fmt.aprint(contact.point)))
+		jsondoc.set(&object, "hold", HOLD_KEYS[contact.hold])
+		if contact.hold == .Until_Pose {
+			jsondoc.set(&object, "pose", jsondoc.Number(fmt.aprint(contact.until)))
+		}
+		jsondoc.set(&object, "weight", jsondoc.Number(fmt.aprint(contact.weight)))
+		jsondoc.set(&object, "fingers", FINGERS_KEYS[contact.fingers])
+		append(&list, object)
+	}
+	return list
 }
 
 // ---- timing -------------------------------------------------------------------------------------
@@ -264,6 +358,14 @@ vector :: proc(object: jsondoc.Object, key: string) -> (v: [3]f32) {
 }
 
 // ---- names --------------------------------------------------------------------------------------
+
+PART_NAMES := [Part]string {
+	.Left_Hand  = "Left hand",
+	.Right_Hand = "Right hand",
+	.Left_Foot  = "Left foot",
+	.Right_Foot = "Right foot",
+	.Hips       = "Hips",
+}
 
 PIN_NAMES := [Pin]string {
 	.Left_Hand  = "Left hand",

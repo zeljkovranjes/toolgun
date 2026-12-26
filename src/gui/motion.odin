@@ -3,6 +3,7 @@ package main
 import "base:runtime"
 import "core:fmt"
 import "core:mem/virtual"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 
@@ -58,6 +59,11 @@ Motion_State :: struct {
 	node:       int,
 	// The pose a file being imported is for.
 	import_node: int,
+	// The part of the body whose contact point the next click in the scene
+	// places, for the pose placing_pose. The points before it say which is new.
+	placing:    Maybe(motion.Part),
+	placing_pose: int,
+	points:     [dynamic]int,
 	sequence:   int,
 	name:       Field,
 	// The project's clips, under its Assets, and what narrows their list. The
@@ -81,7 +87,7 @@ Motion_State :: struct {
 	// When connecting was last tried: it is tried again by itself.
 	tried:      u64,
 	closed:     struct {
-		place, held: bool,
+		place, held, touch: bool,
 	},
 }
 
@@ -140,6 +146,7 @@ motion_window_closed :: proc() {
 		motion_ask_free(ask)
 	}
 	delete(s.pending)
+	delete(s.points)
 	delete(s.sessions)
 	motion_misses_clear()
 	delete(s.misses)
@@ -214,6 +221,7 @@ motion_forget :: proc() {
 	s.document, s.problems = {}, nil
 	s.revision, s.node, s.sequence = 0, 0, 0
 	s.dirty, s.read_only, s.copied, s.choosing = false, false, false, false
+	s.placing = nil
 	motion_misses_clear()
 	for ask in s.pending {
 		motion_ask_free(ask)
@@ -347,6 +355,7 @@ motion_take :: proc(ask: ^Motion_Ask) {
 	case .Get:
 		if about_shown && error == "" && !motion_editing() {
 			motion_document(object)
+			motion_placed()
 		}
 	case .Changes:
 		if !about_shown || motion_editing() {
@@ -365,9 +374,12 @@ motion_take :: proc(ask: ^Motion_Ask) {
 		if motion_int(object, "revision") != s.revision {
 			motion_get()
 		}
-		// The selection is shared: a pose picked in the scene shows here.
-		if node := motion_int(object, "selection"); node != 0 && s.waiting[.Select] == 0 {
-			s.node = node
+		// The selection is shared: a pose picked in the scene shows here. A
+		// contact point picked there keeps its pose's settings in view.
+		if id := motion_int(object, "selection"); id != 0 && s.waiting[.Select] == 0 && s.placing == nil {
+			if node := motion.node_find(s.document, id); node != nil && node.pose != nil {
+				s.node = id
+			}
 		}
 	case .Edit, .History:
 		if !about_shown {
@@ -413,6 +425,11 @@ motion_take :: proc(ask: ^Motion_Ask) {
 		motion_keep(&s.error, error)
 		if error == "" && about_shown {
 			motion_keep(&s.message, fmt.tprintf("%s now uses this motion.", s.object_name))
+		}
+	case .Place:
+		if about_shown && error != "" {
+			motion_keep(&s.error, error)
+			s.placing = nil
 		}
 	case .Play:
 		if about_shown {
@@ -736,6 +753,127 @@ motion_clip_use :: proc(clip: string) {
 	motion_edit("Choose clip", {motion_op("replace_clip", {"nodeId", motion_number(s.node)}, {"clip", clip})})
 }
 
+// ---- contacts -----------------------------------------------------------------------------------
+
+@(private = "file")
+motion_contacts_set :: proc(node: ^motion.Node, contacts: []motion.Contact, label: string, merge := "") {
+	motion_edit(label, {motion_op("set_field", {"nodeId", motion_number(node.id)}, {"type", string("target_pose")}, {"field", string("contacts")}, {"value", motion.contacts_write(contacts, context.temp_allocator)})}, merge)
+}
+
+// Waits for a click on the object in the scene, where this part of the body
+// goes in the shown pose.
+@(private = "file")
+motion_place :: proc(part: motion.Part) {
+	s := &app.motion
+	if motion_editing() || s.waiting[.Place] > 0 {
+		return
+	}
+	if s.points == nil {
+		s.points = make([dynamic]int, ui_allocator())
+	}
+	clear(&s.points)
+	for node in s.document.nodes {
+		if node.contact {
+			append(&s.points, node.id)
+		}
+	}
+	s.placing, s.placing_pose = part, s.node
+	ask := motion_ask_new(.Place, "motionbricks_session_pick_point")
+	motion_about_session(ask)
+	motion_send(ask)
+}
+
+// The point the click placed, given to the part of the body it was for.
+@(private = "file")
+motion_placed :: proc() {
+	s := &app.motion
+	part, waiting := s.placing.?
+	if !waiting {
+		return
+	}
+	for node in s.document.nodes {
+		if !node.contact || slice.contains(s.points[:], node.id) {
+			continue
+		}
+		s.placing = nil
+		pose := motion.node_find(s.document, s.placing_pose)
+		if pose == nil {
+			return
+		}
+		settings, has := pose.pose.?
+		if !has {
+			return
+		}
+		contacts := make([dynamic]motion.Contact, context.temp_allocator)
+		for contact in settings.contacts {
+			if contact.part != part {
+				append(&contacts, contact)
+			}
+		}
+		hand := part == .Left_Hand || part == .Right_Hand
+		append(&contacts, motion.Contact{part = part, point = node.id, hold = .Until_Next, weight = 1, fingers = hand ? .Flat : .Open})
+		motion_contacts_set(pose, contacts[:], fmt.tprintf("Place %s", motion.PART_NAMES[part]))
+		motion_pick(pose.id)
+		return
+	}
+}
+
+// What the pose touches, a row for each part of the body.
+@(private = "file")
+motion_touches :: proc(node: ^motion.Node, pose: ^motion.Pose) {
+	s := &app.motion
+	t := ui.theme
+	for part in motion.Part {
+		// MotionBricks does not hold the hips on a point yet.
+		if part == .Hips {
+			continue
+		}
+		at := -1
+		for contact, i in pose.contacts {
+			if contact.part == part {
+				at = i
+			}
+		}
+		index := u32(part)
+		if row(SPACE_2) {
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+				label(motion.PART_NAMES[part], t.text, SIZE_SMALL)
+			}
+			if placing, waiting := s.placing.?; waiting && placing == part && s.placing_pose == node.id {
+				label("Click the object in s&box", t.accent_text, SIZE_SMALL)
+			} else if button("motion-touch", at < 0 ? "Place…" : "Move…", enabled = !s.read_only, index = index) {
+				motion_place(part)
+			}
+			if at >= 0 && button("motion-touch-remove", "Remove", enabled = !s.read_only, index = index) {
+				contacts := make([dynamic]motion.Contact, context.temp_allocator)
+				for contact, i in pose.contacts {
+					if i != at {
+						append(&contacts, contact)
+					}
+				}
+				motion_contacts_set(node, contacts[:], fmt.tprintf("Release %s", motion.PART_NAMES[part]))
+				return
+			}
+		}
+		if at < 0 {
+			continue
+		}
+		contact := &pose.contacts[at]
+		hold := contact.hold == .At_Pose ? 0 : 1
+		if segmented(fmt.tprintf("motion-hold-%d", index), {"At this pose", "Until the next"}, &hold, enabled = !s.read_only) {
+			contact.hold = hold == 0 ? .At_Pose : .Until_Next
+			motion_contacts_set(node, pose.contacts, "Change how long it touches")
+		}
+		if part == .Left_Hand || part == .Right_Hand {
+			fingers := int(contact.fingers)
+			if segmented(fmt.tprintf("motion-fingers-%d", index), {"Open", "Flat", "Grip"}, &fingers, enabled = !s.read_only) {
+				contact.fingers = motion.Fingers(fingers)
+				motion_contacts_set(node, pose.contacts, "Change fingers")
+			}
+		}
+	}
+}
+
 // ---- playing ------------------------------------------------------------------------------------
 
 // The character that plays the motion in the scene.
@@ -817,6 +955,8 @@ motion_frame :: proc() {
 		motion_history_step("motionbricks_session_undo")
 	case key_pressed(sdl.K_S, CTRL):
 		motion_save()
+	case s.placing != nil && key_pressed(sdl.K_ESCAPE):
+		s.placing = nil
 	case s.choosing && key_pressed(sdl.K_ESCAPE):
 		s.choosing = false
 	case !ui.text_field && key_pressed(sdl.K_SPACE, CTRL):
@@ -1147,6 +1287,9 @@ motion_side :: proc() {
 			if moved {
 				motion_edit("Move pose", {motion_op("set_transform", {"nodeId", motion_number(node.id)}, {"position", motion_vector(node.position)}, {"yaw", motion_number(node.yaw)}, {"space", string("object")})}, fmt.tprintf("place-%d", node.id))
 			}
+		}
+		if disclosure("motion-touch-section", "Touches the object", &s.closed.touch) {
+			motion_touches(node, pose)
 		}
 		if disclosure("motion-held-section", "Held still", &s.closed.held) {
 			for pin in motion.Pin {

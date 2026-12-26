@@ -27,6 +27,8 @@ Motion_Ask_Kind :: enum {
 	Save,
 	Apply,
 	Play,
+	// Arms one click on the object in the scene that places a contact point.
+	Place,
 	// A motion file made into a clip, without the editor.
 	Import,
 	Clips,
