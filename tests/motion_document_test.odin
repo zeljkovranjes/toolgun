@@ -84,3 +84,11 @@ motion_names_become_file_names :: proc(t: ^testing.T) {
 	testing.expect_value(t, motion.clip_file(`C:\\Mocap\\Lean Wall.v2.fbx`), "lean_wall_v2.clip.json")
 	testing.expect_value(t, motion.clip_name("clips/lean.clip.json"), "lean")
 }
+
+@(test)
+problems_are_said_in_plain_words :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	testing.expect_value(t, motion.problem_text("Node 2 (Lean (left)) needs a SOMA .bvh or .clip.json clip. Use replace_clip."), "Lean (left) needs a clip.")
+	testing.expect_value(t, motion.problem_text("Add a Target Pose step to sequence 'Stand'."), "Stand has no poses yet.")
+	testing.expect_value(t, motion.problem_text("Something else."), "Something else.")
+}

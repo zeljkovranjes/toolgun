@@ -31,6 +31,10 @@ Motion_Ask_Kind :: enum {
 	Place,
 	// A motion file made into a clip, without the editor.
 	Import,
+	// The clips in a motion file, to choose one of several.
+	Look,
+	// The MotionBricks characters in the scene.
+	Characters,
 	Clips,
 }
 
@@ -43,6 +47,8 @@ Motion_Ask :: struct {
 	about:     string,
 	// Import: the clip to write, then the one written.
 	to:        string,
+	clip:      string,
+	names:     []string,
 	result:    jsondoc.Value,
 	error:     string,
 	lost:      bool,
@@ -133,8 +139,10 @@ motion_worker_run :: proc(w: ^Motion_Worker) {
 			link, problem = usecases.editor_link_open(services, ask.engine, ask.about)
 			ask.error = strings.clone(problem, allocator)
 		} else if ask.kind == .Import {
-			made, error := usecases.motion_clip_import(services, {path = ask.about, to = ask.to, engine = ask.engine, overwrite = true}, allocator)
+			made, error := usecases.motion_clip_import(services, {path = ask.about, clip = ask.clip, to = ask.to, engine = ask.engine, overwrite = true}, allocator)
 			ask.error, ask.to = error, made.path
+		} else if ask.kind == .Look {
+			ask.names, ask.error = usecases.motion_clip_names(services, ask.about, ask.engine, allocator)
 		} else {
 			result, error, lost := usecases.editor_call(&link, ask.tool, ask.arguments, allocator)
 			ask.result, ask.error, ask.lost = result, strings.clone(error, allocator), lost

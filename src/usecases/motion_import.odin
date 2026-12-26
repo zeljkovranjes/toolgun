@@ -31,6 +31,19 @@ motion_clip_ready :: proc(path: string) -> bool {
 	return strings.has_suffix(path, ".clip.json")
 }
 
+// The clips of a motion file, by name.
+motion_clip_names :: proc(s: Services, path, engine: string, allocator := context.allocator) -> (names: []string, error: string) {
+	source, open_error := retarget_open(s, path, allocator, engine, images = false)
+	if open_error != "" {
+		return nil, open_error
+	}
+	names = make([]string, len(source.clips), allocator)
+	for clip, i in source.clips {
+		names[i] = clip.name
+	}
+	return names, ""
+}
+
 // Moves one clip of a motion file onto the SOMA skeleton and writes it as a
 // clip MotionBricks' poses can take.
 motion_clip_import :: proc(s: Services, request: Motion_Import_Request, allocator := context.allocator) -> (result: Motion_Import_Result, error: string) {

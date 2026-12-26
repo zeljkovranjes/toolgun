@@ -379,12 +379,15 @@ document_path :: proc(name: string, allocator := context.allocator) -> string {
 	return strings.concatenate({"motions/", plain_name(name, "motion"), ".smart_primitive.json"}, allocator)
 }
 
-// The clip file a motion file becomes.
-clip_file :: proc(path: string, allocator := context.allocator) -> string {
+// The clip file a motion file, or one of its several clips, becomes.
+clip_file :: proc(path: string, clip := "", allocator := context.allocator) -> string {
 	at := max(strings.last_index_byte(path, '/'), strings.last_index_byte(path, '\\'))
 	name := path[at + 1:]
 	if dot := strings.last_index_byte(name, '.'); dot > 0 {
 		name = name[:dot]
+	}
+	if clip != "" {
+		name = strings.concatenate({name, " ", clip}, context.temp_allocator)
 	}
 	return strings.concatenate({plain_name(name, "clip"), ".clip.json"}, allocator)
 }
@@ -429,6 +432,10 @@ problem_text :: proc(problem: string, allocator := context.allocator) -> string 
 				return fmt.aprintf("%s needs a clip.", problem[open + 1:open + length], allocator = allocator)
 			}
 		}
+	}
+	EMPTY :: "Add a Target Pose step to sequence '"
+	if strings.has_prefix(problem, EMPTY) {
+		return fmt.aprintf("%s has no poses yet.", strings.trim_suffix(problem[len(EMPTY):], "'."), allocator = allocator)
 	}
 	return strings.clone(problem, allocator)
 }

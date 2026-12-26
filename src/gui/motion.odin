@@ -59,6 +59,17 @@ Motion_State :: struct {
 	node:       int,
 	// The pose a file being imported is for.
 	import_node: int,
+	// A file with several clips, and their names, while one is chosen.
+	several:    string,
+	several_names: []string,
+	several_arena: virtual.Arena,
+	// Who plays the motion: a character in the scene, or one of s&box's models.
+	characters: []Motion_Character,
+	characters_arena: virtual.Arena,
+	character:  int,
+	// The name typed for a new order of poses, while one is made.
+	naming:     bool,
+	order_name: Field,
 	// The part of the body whose contact point the next click in the scene
 	// places, for the pose placing_pose. The points before it say which is new.
 	placing:    Maybe(motion.Part),
@@ -89,6 +100,19 @@ Motion_State :: struct {
 	closed:     struct {
 		place, held, touch: bool,
 	},
+}
+
+Motion_Character :: struct {
+	name: string,
+	// A character in the scene by its id, or a model.
+	id:    string,
+	model: string,
+}
+
+@(private = "file", rodata)
+STOCK_CHARACTERS := [2]Motion_Character {
+	{name = "Citizen", model = "models/citizen/citizen.vmdl"},
+	{name = "Human", model = "models/citizen_human/citizen_human_male.vmdl"},
 }
 
 motion_clips := [2]sdl.DialogFileFilter {
@@ -133,6 +157,9 @@ motion_open_window :: proc() {
 	s.worker = motion_worker_start()
 	_ = virtual.arena_init_growing(&s.arena)
 	_ = virtual.arena_init_growing(&s.clips_arena)
+	_ = virtual.arena_init_growing(&s.several_arena)
+	_ = virtual.arena_init_growing(&s.characters_arena)
+	s.characters = STOCK_CHARACTERS[:]
 	motion_connect()
 }
 
@@ -151,6 +178,8 @@ motion_window_closed :: proc() {
 	motion_misses_clear()
 	delete(s.misses)
 	virtual.arena_destroy(&s.clips_arena)
+	virtual.arena_destroy(&s.several_arena)
+	virtual.arena_destroy(&s.characters_arena)
 	virtual.arena_destroy(&s.arena)
 	s^ = {}
 }
@@ -221,7 +250,8 @@ motion_forget :: proc() {
 	s.document, s.problems = {}, nil
 	s.revision, s.node, s.sequence = 0, 0, 0
 	s.dirty, s.read_only, s.copied, s.choosing = false, false, false, false
-	s.placing = nil
+	s.placing, s.naming = nil, false
+	s.several, s.several_names = "", nil
 	motion_misses_clear()
 	for ask in s.pending {
 		motion_ask_free(ask)
@@ -329,6 +359,9 @@ motion_take :: proc(ask: ^Motion_Ask) {
 		list := motion_ask_new(.Motions, "motionbricks_list_primitives")
 		motion_send(list)
 		motion_clips_ask()
+		characters := motion_ask_new(.Characters, "find_game_objects")
+		motion_ask_set(characters, "component", string("MotionBricksSomaCharacter"))
+		motion_send(characters)
 	case .Motions:
 		s.installed = !strings.has_prefix(error, "Unknown tool")
 	case .Selection:
@@ -390,12 +423,12 @@ motion_take :: proc(ask: ^Motion_Ask) {
 			s.revision = motion_int(object, "revision")
 			motion_history(object)
 			created := domain.object_member(object, "created")
+			if sequence := motion_int(created, "$sequence"); sequence != 0 {
+				motion_sequence_show(sequence)
+			}
 			if node := motion_int(created, "$pose"); node != 0 {
 				motion_pick(node)
 				motion_choose()
-			}
-			if sequence := motion_int(created, "$sequence"); sequence != 0 {
-				s.sequence = sequence
 			}
 			s.dirty = true
 		}
@@ -434,6 +467,26 @@ motion_take :: proc(ask: ^Motion_Ask) {
 	case .Play:
 		if about_shown {
 			motion_keep(&s.error, error)
+		}
+	case .Characters:
+		if error == "" {
+			motion_characters_take(object)
+		}
+	case .Look:
+		motion_keep(&s.error, error)
+		if error != "" || s.import_node == 0 || s.import_node != s.node {
+			return
+		}
+		if len(ask.names) <= 1 {
+			motion_import(ask.about, "")
+			return
+		}
+		virtual.arena_free_all(&s.several_arena)
+		allocator := virtual.arena_allocator(&s.several_arena)
+		s.several = strings.clone(ask.about, allocator)
+		s.several_names = make([]string, len(ask.names), allocator)
+		for name, i in ask.names {
+			s.several_names[i] = strings.clone(name, allocator)
 		}
 	case .Import:
 		motion_keep(&s.error, error)
@@ -690,15 +743,22 @@ motion_dialog_answer :: proc(purpose: Dialog, path: string) {
 	}
 	if usecases.motion_clip_ready(path) {
 		motion_clip_use(path)
-	} else {
-		motion_import(path)
+	} else if s.waiting[.Look] == 0 {
+		s.choosing = false
+		ask := motion_ask_new(.Look, "")
+		ask.about = strings.clone(path, motion_ask_allocator(ask))
+		if engine, chosen := app.engine.?; chosen {
+			ask.engine = strings.clone(engine.path, motion_ask_allocator(ask))
+		}
+		s.import_node = s.node
+		motion_send(ask)
 	}
 }
 
-// Brings a motion file onto the skeleton MotionBricks uses, beside the
-// project's motions, and takes it for the pose.
+// Brings a clip of a motion file onto the skeleton MotionBricks uses, beside
+// the project's motions, and takes it for the pose.
 @(private = "file")
-motion_import :: proc(path: string) {
+motion_import :: proc(path, clip: string) {
 	s := &app.motion
 	if s.waiting[.Import] > 0 || motion_project() == "" {
 		return
@@ -706,7 +766,8 @@ motion_import :: proc(path: string) {
 	ask := motion_ask_new(.Import, "")
 	allocator := motion_ask_allocator(ask)
 	ask.about = strings.clone(path, allocator)
-	ask.to = fmt.aprintf("%s/Assets/motions/clips/%s", motion_project(), motion.clip_file(path, context.temp_allocator), allocator = allocator)
+	ask.clip = strings.clone(clip, allocator)
+	ask.to = fmt.aprintf("%s/Assets/motions/clips/%s", motion_project(), motion.clip_file(path, clip, context.temp_allocator), allocator = allocator)
 	if engine, chosen := app.engine.?; chosen {
 		ask.engine = strings.clone(engine.path, allocator)
 	}
@@ -876,9 +937,31 @@ motion_touches :: proc(node: ^motion.Node, pose: ^motion.Pose) {
 
 // ---- playing ------------------------------------------------------------------------------------
 
-// The character that plays the motion in the scene.
+// The MotionBricks characters of the scene, before s&box's own models.
 @(private = "file")
-MOTION_CHARACTER :: "models/citizen/citizen.vmdl"
+motion_characters_take :: proc(object: jsondoc.Object) {
+	s := &app.motion
+	chosen := s.character < len(s.characters) ? strings.clone(s.characters[s.character].id, context.temp_allocator) : ""
+	model := s.character < len(s.characters) ? strings.clone(s.characters[s.character].model, context.temp_allocator) : ""
+	virtual.arena_free_all(&s.characters_arena)
+	allocator := virtual.arena_allocator(&s.characters_arena)
+	list := make([dynamic]Motion_Character, allocator)
+	found, _ := jsondoc.get(object, "Results")
+	results, _ := found.(jsondoc.Array)
+	for item in results {
+		if c, is_object := item.(jsondoc.Object); is_object {
+			append(&list, Motion_Character{name = strings.clone(domain.string_member(c, "Name"), allocator), id = strings.clone(domain.string_member(c, "Id"), allocator)})
+		}
+	}
+	append(&list, ..STOCK_CHARACTERS[:])
+	s.characters = list[:]
+	s.character = len(results)
+	for c, i in s.characters {
+		if c.id == chosen && c.model == model {
+			s.character = i
+		}
+	}
+}
 
 @(private = "file")
 motion_playing :: proc() -> bool {
@@ -903,7 +986,12 @@ motion_play :: proc() {
 			ask := motion_ask_new(.Play, "motionbricks_preview_start")
 			motion_about_session(ask)
 			motion_ask_set(ask, "sequence", sequence.name)
-			motion_ask_set(ask, "model", string(MOTION_CHARACTER))
+			who := s.characters[s.character]
+			if who.id != "" {
+				motion_ask_set(ask, "characterId", who.id)
+			} else {
+				motion_ask_set(ask, "model", who.model)
+			}
 			if start, open := motion.open_start(s.document, sequence); open {
 				place := make(jsondoc.Object, context.temp_allocator)
 				jsondoc.set(&place, "position", motion_vector(start.position))
@@ -1004,7 +1092,7 @@ motion_header :: proc() {
 			motion_play()
 		}
 		if hovered(clay.ID("motion-play")) {
-			tooltip("Play the poses on the Citizen in the s&box scene · Ctrl+Space", .Regular)
+			tooltip(fmt.tprintf("Play the poses on %s in the s&box scene · Ctrl+Space", s.characters[s.character].name), .Regular)
 		}
 		if button("motion-save", s.waiting[.Save] > 0 ? "Saving…" : "Save to object", .Primary, enabled = open && !s.read_only && s.waiting[.Save] == 0) {
 			motion_save()
@@ -1069,6 +1157,67 @@ motion_empty :: proc() {
 	}
 }
 
+// Shows another of the object's motions, with none of its poses chosen yet.
+@(private = "file")
+motion_sequence_show :: proc(id: int) {
+	s := &app.motion
+	if s.sequence != id {
+		s.sequence, s.node = id, 0
+		s.choosing = false
+	}
+}
+
+// The object's motions, such as sitting down and standing up, and who plays them.
+@(private = "file")
+motion_orders :: proc() {
+	s := &app.motion
+	if len(s.document.sequences) > 0 {
+		names := make([]string, len(s.document.sequences), context.temp_allocator)
+		at := 0
+		for sequence, i in s.document.sequences {
+			names[i] = sequence.name
+			if sequence.id == s.sequence {
+				at = i
+			}
+		}
+		if row() {
+			if segmented("motion-sequence", names, &at) {
+				motion_sequence_show(s.document.sequences[at].id)
+			}
+			if !s.naming && !s.read_only {
+				if button("motion-order-new", "New motion") {
+					s.naming = true
+					field_set(&s.order_name, "")
+				}
+				if len(names) > 1 && button("motion-order-remove", "Remove") {
+					motion_edit("Remove motion", {motion_op("remove_sequence", {"sequenceId", motion_number(s.sequence)})})
+				}
+			}
+		}
+	}
+	if s.naming {
+		if row() {
+			_ = field("motion-order-name", &s.order_name, "Name, such as Stand", width = 240)
+			name := strings.trim_space(field_text(&s.order_name))
+			if button("motion-order-add", "Add", .Primary, enabled = name != "") {
+				motion_edit("Add motion", {motion_op("add_sequence", {"name", name}, {"ref", string("$sequence")})})
+				s.naming = false
+			}
+			if button("motion-order-cancel", "Cancel") {
+				s.naming = false
+			}
+		}
+	}
+	if row() {
+		label("Played by", ui.theme.text_muted, SIZE_SMALL, wrap = .None)
+		names := make([]string, len(s.characters), context.temp_allocator)
+		for who, i in s.characters {
+			names[i] = who.name
+		}
+		_ = segmented("motion-character", names, &s.character)
+	}
+}
+
 // The poses in the order the character reaches them.
 @(private = "file")
 motion_order :: proc() {
@@ -1086,19 +1235,7 @@ motion_order :: proc() {
 				motion_open("copy")
 			}
 		}
-		if len(s.document.sequences) > 1 {
-			names := make([]string, len(s.document.sequences), context.temp_allocator)
-			at := 0
-			for sequence, i in s.document.sequences {
-				names[i] = sequence.name
-				if sequence.id == s.sequence {
-					at = i
-				}
-			}
-			if segmented("motion-sequence", names, &at) {
-				s.sequence = s.document.sequences[at].id
-			}
-		}
+		motion_orders()
 		section_label("Poses in order")
 		for sequence in s.document.sequences {
 			if sequence.id == s.sequence {
@@ -1174,6 +1311,30 @@ motion_step :: proc(sequence: motion.Sequence, id, index: int) {
 	}
 }
 
+// The clips of a file that has several, to take one.
+@(private = "file")
+motion_several :: proc() {
+	s := &app.motion
+	muted("The file has several motions. Choose one.", SIZE_SMALL)
+	for name, i in s.several_names {
+		eid := clay.ID("motion-several", u32(i))
+		focused := focusable(eid)
+		if clicked(eid) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE)) {
+			motion_import(s.several, name)
+			s.several, s.several_names = "", nil
+			return
+		}
+		decl := list_row(eid, false)
+		decl.border = action_focus(focused)
+		if clay.UI(eid)(decl) {
+			label(name, ui.theme.text, SIZE_SMALL, wrap = .None)
+		}
+	}
+	if button("motion-several-cancel", "Cancel") {
+		s.several, s.several_names = "", nil
+	}
+}
+
 // The project's clips to choose from, in place of the pose's settings.
 @(private = "file")
 motion_clip_list :: proc() {
@@ -1185,6 +1346,10 @@ motion_clip_list :: proc() {
 			s.choosing = false
 		}
 	}
+	if button("motion-clip-file", "Import a file…") {
+		dialog_open_file(.Motion_Clip)
+	}
+	muted("FBX, BVH, glTF, GLB, VRM or MMD. You can also drop it here.", SIZE_SMALL)
 	query := strings.to_lower(strings.trim_space(field_text(&s.search)), context.temp_allocator)
 	found := 0
 	for clip, i in s.clips {
@@ -1215,9 +1380,6 @@ motion_clip_list :: proc() {
 	if found == 0 {
 		muted(s.waiting[.Clips] > 0 ? "Looking for clips…" : "No clips found.", SIZE_SMALL)
 	}
-	if button("motion-clip-file", "Choose a file…") {
-		dialog_open_file(.Motion_Clip)
-	}
 }
 
 // How the character reaches the chosen pose.
@@ -1238,6 +1400,10 @@ motion_side :: proc() {
 		}
 		section_label(node.name)
 		label(pose.clip == "" ? "No clip yet" : motion.clip_name(pose.clip), pose.clip == "" ? t.warning : t.text, SIZE_SMALL)
+		if s.several != "" {
+			motion_several()
+			return
+		}
 		if s.choosing {
 			motion_clip_list()
 			return
