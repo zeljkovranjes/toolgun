@@ -455,7 +455,7 @@ motion_figure_hit :: proc(v: ^Motion_View, c: Camera3, p: [2]f32) -> (node: int,
 @(private = "file")
 motion_handles :: proc(v: ^Motion_View) -> (center: [3]f32, shown: bool) {
 	node := motion.node_find(app.motion.document, app.motion.node)
-	if node == nil || app.motion.read_only || motion_view_step(node.id) < 0 {
+	if node == nil || app.motion.read_only || motion_view_step(node.id) < 0 || motion_shows_played(v) {
 		return
 	}
 	return motion_point(motion_node_matrix(v, node), {}), true
@@ -465,7 +465,7 @@ motion_handles :: proc(v: ^Motion_View) -> (center: [3]f32, shown: bool) {
 @(private = "file")
 motion_parts :: proc(v: ^Motion_View) -> (at: [motion.Part][3]f32, shown: bool) {
 	node := motion.node_find(app.motion.document, app.motion.node)
-	if node == nil || app.motion.read_only || motion_view_step(node.id) < 0 {
+	if node == nil || app.motion.read_only || motion_view_step(node.id) < 0 || motion_shows_played(v) {
 		return
 	}
 	for figure in v.shown {
@@ -651,7 +651,9 @@ motion_view_input :: proc(v: ^Motion_View, c: Camera3, over: bool) {
 		v.drag = .LSHIFT in sdl.GetModState() || .RSHIFT in sdl.GetModState() ? .Pan : .Orbit
 		held := motion_handle_hit(v, c, ui.pointer)
 		id, at, hit := motion_figure_hit(v, c, ui.pointer)
-		if part, on := motion_part_hit(v, c, ui.pointer); on {
+		if motion_shows_played(v) {
+			// Only looking around, or a click back to the poses.
+		} else if part, on := motion_part_hit(v, c, ui.pointer); on {
 			places, _ := motion_parts(v)
 			v.drag, v.part, v.moved, v.surface = .Part, part, false, nil
 			v.grabbed, v.part_at = places[part], places[part]
@@ -696,9 +698,16 @@ motion_view_input :: proc(v: ^Motion_View, c: Camera3, over: bool) {
 		return
 	}
 	if !ui.down {
-		// A click beside the figures chooses none.
-		if v.drag == .Orbit && s.node != 0 && linalg.length(ui.pointer - v.press) < px(4) {
-			motion_pick(0)
+		if v.drag == .Orbit && linalg.length(ui.pointer - v.press) < px(4) {
+			if motion_shows_played(v) {
+				motion_show_poses(v)
+				if id, _, hit := motion_figure_hit(v, c, ui.pointer); hit {
+					motion_pick(id)
+				}
+			} else if s.node != 0 {
+				// A click beside the figures chooses none.
+				motion_pick(0)
+			}
 		}
 		if node := motion.node_find(s.document, s.node); v.drag == .Part && node != nil && linalg.length(ui.pointer - v.press) >= px(4) {
 			if pose, has := &node.pose.?; has {
@@ -765,7 +774,11 @@ motion_canvas :: proc() {
 	t := ui.theme
 	id := clay.ID("motion-canvas")
 	data := clay.GetElementData(id)
+	before := v.playing
 	motion_record_step(v)
+	if before && !v.playing {
+		motion_show_poses(v)
+	}
 	if data.found && data.boundingBox.width > 1 && data.boundingBox.height > 1 {
 		// Everything is framed once it is all there.
 		if (!v.framed || !v.peopled && len(v.shown) > 0) && v.placed && v.scene.hash != "" && (len(v.shown) > 0 || len(s.document.nodes) < 2) {
@@ -821,6 +834,9 @@ motion_canvas :: proc() {
 				cornerRadius = clay.CornerRadiusAll(px(CORNER)),
 			}) {
 				hint := "Drag a figure to move it · drag elsewhere to look around · Shift+drag to slide · wheel to zoom"
+				if motion_shows_played(v) {
+					hint = "Click to go back to the poses · drag to look around"
+				}
 				#partial switch v.drag {
 				case .Turn:
 					hint = "Turning the figure"
@@ -848,9 +864,20 @@ motion_tint :: proc(color: clay.Color) -> [4]f32 {
 // Solid, and seen through: a figure that is not what is looked at.
 MOTION_MATERIALS :: [2]raster.Material{{two_sided = true}, {blend = .Blend}}
 
+// Whether the played character shows, not only the poses: a handle would seem
+// to be its own then.
+motion_shows_played :: proc(v: ^Motion_View) -> bool {
+	return len(v.frames) > 0 && (v.playing || v.making || v.seconds > 0)
+}
+
+// Back to the poses, to change them.
+motion_show_poses :: proc(v: ^Motion_View) {
+	v.playing, v.seconds = false, 0
+}
+
 // The character of the played motion where the playhead is.
 motion_played :: proc(v: ^Motion_View) -> (figure: Motion_Figure, m: matrix[4, 4]f32, shown: bool) {
-	if len(v.frames) == 0 || !v.playing && !v.making && v.seconds <= 0 {
+	if !motion_shows_played(v) {
 		return
 	}
 	at := clamp(int(v.seconds * v.record.fps), 0, len(v.frames) - 1)
@@ -900,7 +927,8 @@ motion_batch :: proc(v: ^Motion_View, c: Camera3) -> (b: Batch) {
 		case playing:
 			tint.a = 0.22
 		case app.motion.node != 0 && app.motion.node != figure.node:
-			tint.a = 0.3
+			// In front of the chosen one it must not hide its colour.
+			tint.a = 0.18
 		case:
 			motion_draw_shadow(v, &b, c, &v.rig, figure, m)
 		}

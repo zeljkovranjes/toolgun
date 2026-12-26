@@ -768,7 +768,7 @@ hits_play :: proc() {
 	s := &app.motion
 	h := &s.hits
 	v := &h.view
-	if h.session == "" || hits_editing() || s.waiting[.Hits_Play] > 0 {
+	if h.session == "" || h.swapping || hits_editing() || s.waiting[.Hits_Play] > 0 {
 		return
 	}
 	if hits_playing() {
@@ -1107,13 +1107,14 @@ motion_hits_header :: proc() {
 	open := h.session != ""
 	if workbar(open ? hits_set_name() : "") {
 		motion_pages()
+		motion_actions()
 		if button("motion-hits-undo", "Undo", enabled = h.undo != "") {
 			hits_history("motionbricks_reaction_undo")
 		}
 		if button("motion-hits-redo", "Redo", enabled = h.redo != "") {
 			hits_history("motionbricks_reaction_redo")
 		}
-		if button("motion-hits-play", hits_playing() ? "Stop" : "Hit", enabled = open && !s.no_model && len(h.reactions) > 0) {
+		if button("motion-hits-play", hits_playing() ? "Stop" : "Hit", enabled = open && !s.no_model && len(h.reactions) > 0 && !h.swapping) {
 			hits_play()
 		}
 		if hovered(clay.ID("motion-hits-play")) {

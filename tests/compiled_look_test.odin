@@ -27,14 +27,15 @@ compiled_seams_do_not_show :: proc(t: ^testing.T) {
 		indices[0], indices[1], indices[2] = 0, 1, 2
 		left, right := make([][3]f32, 3), make([][3]f32, 3)
 		left[0], left[1], left[2] = {0, 0, 0}, {0, 1, 0}, {-1, 0, 0}
-		right[0], right[1], right[2] = {0, 0, 0}, {1 - up, 0, up}, {0, 1, 0}
+		// The other part is cut at almost the same place.
+		right[0], right[1], right[2] = {-0.0001, 0, 0}, {1 - up, 0, up}, {0, 1, 0}
 		meshes[0] = {positions = left, indices = indices}
 		meshes[1] = {positions = right, indices = indices}
 		usecases.joined_normals(meshes)
 		return meshes
 	}
 	soft := bent(0.3)
-	testing.expect(t, linalg.distance(soft[0].normals[0], soft[1].normals[0]) < 1e-5)
+	testing.expect(t, linalg.distance(soft[0].normals[0], soft[1].normals[0]) < 1e-3)
 	hard := bent(1)
-	testing.expect(t, abs(linalg.dot(hard[0].normals[0], hard[1].normals[0])) < 1e-5)
+	testing.expect(t, abs(linalg.dot(hard[0].normals[0], hard[1].normals[0])) < 1e-3)
 }

@@ -953,10 +953,16 @@ arm_compiled_reading :: proc(m: resource.Model, allocator := context.allocator) 
 // vertex once for every texture island and part it is on. Edges stay hard.
 joined_normals :: proc(meshes: []domain.Mesh, allocator := context.allocator) {
 	EDGE :: 0.5
+	// Parts that meet are not cut at the very same numbers.
+	NEAR :: 0.001
+	CELL :: 0.05
 	Corner :: struct {
 		mesh, vertex: int,
 	}
-	corners := make(map[[3]f32][dynamic]Corner, context.temp_allocator)
+	cell_of :: proc(p: [3]f32) -> [3]i32 {
+		return {i32(math.floor(p.x / CELL)), i32(math.floor(p.y / CELL)), i32(math.floor(p.z / CELL))}
+	}
+	corners := make(map[[3]i32][dynamic]Corner, context.temp_allocator)
 	split := make([][][3]f32, len(meshes), context.temp_allocator)
 	for &mesh, m in meshes {
 		split[m] = make([][3]f32, len(mesh.positions), context.temp_allocator)
@@ -971,12 +977,13 @@ joined_normals :: proc(meshes: []domain.Mesh, allocator := context.allocator) {
 			split[m][c] += n
 		}
 		for position, v in mesh.positions {
-			list := corners[position]
+			cell := cell_of(position)
+			list := corners[cell]
 			if list == nil {
 				list = make([dynamic]Corner, context.temp_allocator)
 			}
 			append(&list, Corner{m, v})
-			corners[position] = list
+			corners[cell] = list
 		}
 	}
 	for &mesh, m in meshes {
@@ -984,10 +991,19 @@ joined_normals :: proc(meshes: []domain.Mesh, allocator := context.allocator) {
 		for position, v in mesh.positions {
 			own := linalg.normalize0(split[m][v])
 			sum: [3]f32
-			for corner in corners[position] {
-				other := split[corner.mesh][corner.vertex]
-				if linalg.dot(linalg.normalize0(other), own) >= EDGE {
-					sum += other
+			// Its own cell, and the ones it is right beside.
+			lo, hi := cell_of(position - NEAR), cell_of(position + NEAR)
+			for x in lo.x ..= hi.x {
+				for y in lo.y ..= hi.y {
+					for z in lo.z ..= hi.z {
+						for corner in corners[{x, y, z}] {
+							apart := meshes[corner.mesh].positions[corner.vertex] - position
+							other := split[corner.mesh][corner.vertex]
+							if linalg.length2(apart) <= NEAR * NEAR && linalg.dot(linalg.normalize0(other), own) >= EDGE {
+								sum += other
+							}
+						}
+					}
 				}
 			}
 			mesh.normals[v] = linalg.normalize0(sum)

@@ -150,6 +150,9 @@ motion_timeline_input :: proc(id: clay.ElementId, box: clay.BoundingBox, sequenc
 				} else {
 					continue
 				}
+				if motion_shows_played(&s.view) {
+					motion_show_poses(&s.view)
+				}
 				if s.node != block.node {
 					motion_pick(block.node)
 				}

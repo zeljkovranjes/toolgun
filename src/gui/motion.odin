@@ -2157,7 +2157,7 @@ motion_playing :: proc() -> bool {
 @(private = "file")
 motion_play :: proc() {
 	s := &app.motion
-	if s.session == "" || s.waiting[.Play] > 0 || motion_editing() {
+	if s.session == "" || s.swapping || s.waiting[.Play] > 0 || motion_editing() {
 		return
 	}
 	if v := &s.view; !v.outdated && len(v.frames) > 0 {
@@ -2335,15 +2335,24 @@ motion_pages :: proc() {
 		s.several, s.several_names = "", nil
 		motion_keep(&s.error, "")
 	}
-	if clay.UI()({layout = {sizing = {fixed(SPACE_2), fit()}}}) {}
+}
+
+// The buttons after the pages, in as much room on every page: the pages stay
+// where they are when one is chosen.
+@(deferred_none = clay._CloseElement)
+motion_actions :: proc() {
+	clay._OpenElement()
+	clay.ConfigureOpenElement({layout = {sizing = {clay.SizingFit({min = px(244)}), fit()}, childAlignment = {x = .Right, y = .Center}, childGap = pxu(SPACE_1)}})
 }
 
 @(private = "file")
 motion_header :: proc() {
 	s := &app.motion
 	open := s.session != ""
-	if workbar(open ? (s.path != "" ? motion.clip_name(s.path) : s.document.name) : "") {
+	title := s.path != "" ? motion.clip_name(s.path) : s.copied ? fmt.tprintf("Copy of %s", s.document.name) : s.document.name
+	if workbar(open ? title : "") {
 		motion_pages()
+		motion_actions()
 		if button("motion-undo", "Undo", enabled = open && s.undo != "") {
 			motion_history_step("motionbricks_session_undo")
 		}
@@ -2356,7 +2365,7 @@ motion_header :: proc() {
 		if hovered(clay.ID("motion-redo")) && s.redo != "" {
 			tooltip(fmt.tprintf("Redo %s · Ctrl+Y", s.redo), .Regular)
 		}
-		if button("motion-play", motion_playing() ? "Stop" : "Play", enabled = open && s.sequence != 0 && !s.no_model) {
+		if button("motion-play", motion_playing() ? "Stop" : "Play", enabled = open && s.sequence != 0 && !s.no_model && !s.swapping) {
 			motion_play()
 		}
 		if hovered(clay.ID("motion-play")) {
@@ -2492,7 +2501,7 @@ motion_orders :: proc() {
 						tooltip("A moment where a hand or foot touches or lets go. It goes where the playhead is.")
 					}
 				}
-				if len(names) > 1 && button("motion-order-remove", "Remove") {
+				if len(names) > 1 && button("motion-order-remove", "Remove motion") {
 					motion_edit("Remove motion", {motion_op("remove_sequence", {"sequenceId", motion_number(s.sequence)})})
 				}
 			}
