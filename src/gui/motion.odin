@@ -505,10 +505,19 @@ motion_take :: proc(ask: ^Motion_Ask) {
 		case strings.has_prefix(error, "Unknown tool"):
 			s.view.outdated = true
 		case error != "":
+			model := domain.string_member(ask.arguments, "model")
+			if model != "" && strings.contains(error, "not found") && s.view.compiled != model {
+				motion_keep(&s.view.compiled, model)
+				motion_compile(model)
+				return
+			}
 			motion_keep(&s.error, error)
 		case:
 			motion_view_figures_take(&s.view, object)
 		}
+	case .Compile:
+		// Asked for again: what is still wrong is said then.
+		s.view.asked_revision = -1
 	case .Frames:
 		if !about_shown || !s.view.making {
 			return
@@ -1463,6 +1472,31 @@ motion_asset :: proc(path: string) -> string {
 	return model
 }
 
+// Has the editor compile a model of the project. It only sees a new file once
+// its window comes to the front, so it is told of this one.
+@(private = "file")
+motion_compile :: proc(model: string) {
+	path, _ := strings.replace_all(strings.concatenate({motion_project(), "/Assets/", model}, context.temp_allocator), "\\", "/", context.temp_allocator)
+	if app.services.files.kind(path) == .File {
+		quoted, _ := strings.replace_all(path, "\"", "\"\"", context.temp_allocator)
+		register := motion_ask_new(.Compile, "run_csharp")
+		motion_ask_set(register, "code", fmt.tprintf("return Editor.AssetSystem.RegisterFile(@\"%s\")?.Path;", quoted))
+		motion_send(register)
+	}
+	compile := motion_ask_new(.Compile, "asset_compile")
+	motion_ask_set(compile, "path", model)
+	motion_send(compile)
+}
+
+// Compiles a model of the project that never was.
+@(private = "file")
+motion_model_ready :: proc(model: string) {
+	file := strings.concatenate({motion_project(), "/Assets/", model}, context.temp_allocator)
+	if app.services.files.kind(file) == .File && app.services.files.kind(strings.concatenate({file, "_c"}, context.temp_allocator)) != .File {
+		motion_compile(model)
+	}
+}
+
 // A character model chosen from a file.
 motion_model_use :: proc(path: string) {
 	s := &app.motion
@@ -1470,6 +1504,7 @@ motion_model_use :: proc(path: string) {
 	if model == "" {
 		return
 	}
+	motion_model_ready(model)
 	known := gui_setting(motion_setting(MODELS_SETTING))
 	listed := false
 	for one in strings.split(known, ";", context.temp_allocator) {
@@ -1743,6 +1778,8 @@ motion_header :: proc() {
 	}
 	if s.waiting[.Import] > 0 {
 		status = "Bringing the motion onto MotionBricks' skeleton…"
+	} else if s.waiting[.Compile] > 0 {
+		status = "Compiling the model…"
 	} else if s.playing == "loading" || s.view.making && len(s.view.frames) == 0 {
 		status = "Making the motion… the first time takes a little longer."
 	} else if motion_playing() {
@@ -1976,6 +2013,7 @@ motion_prop_use :: proc(path: string) {
 	if model == "" {
 		return
 	}
+	motion_model_ready(model)
 	shape, own := motion_shape()
 	switch {
 	case s.object == "" || s.session == "" || own > 0 && shape == nil:

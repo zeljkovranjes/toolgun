@@ -53,6 +53,8 @@ Motion_Ask_Kind :: enum {
 	Make,
 	// Changes the size or the model of an object's block or prop.
 	Shape,
+	// Compiles a character's model the editor has not compiled yet.
+	Compile,
 	// Lets go of a motion that is no longer shown.
 	Close,
 }
@@ -188,11 +190,14 @@ motion_make :: proc(link: ^usecases.Editor_Link, ask: ^Motion_Ask, allocator: ru
 motion_rig_read :: proc(services: usecases.Services, ask: ^Motion_Ask, allocator: runtime.Allocator) -> (rig: usecases.Retarget_Source, error: string) {
 	folders := [?][2]string{{ask.to, "Assets"}, {ask.engine, "addons/citizen/Assets"}, {ask.engine, "addons/base/Assets"}, {ask.engine, "core"}}
 	for folder in folders {
-		for ending in ([2]string{"", "_c"}) {
-			path := strings.concatenate({folder[0], "/", folder[1], "/", ask.about, ending}, allocator)
-			if services.files.kind(path) == .File {
-				return usecases.retarget_open(services, path, allocator, ask.engine, images = false)
-			}
+		// The poses are those of the compiled model's bones.
+		path := strings.concatenate({folder[0], "/", folder[1], "/", ask.about}, allocator)
+		reading, found, problem := usecases.compiled_model_reading(services, path, allocator)
+		if found && problem == "" {
+			return reading, ""
+		}
+		if services.files.kind(path) == .File {
+			return usecases.retarget_open(services, path, allocator, ask.engine, images = false)
 		}
 	}
 	return {}, "The character's model file was not found."

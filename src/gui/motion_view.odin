@@ -62,6 +62,8 @@ Motion_View :: struct {
 	// mesh was, and when the scene was looked at last.
 	asked_revision: int,
 	who:          string,
+	// The character's model was compiled because it was not found: once.
+	compiled:     string,
 	rig_model:    string,
 	scene_at:     u64,
 	scene:        motion.Scene,
@@ -142,6 +144,7 @@ motion_view_close :: proc(v: ^Motion_View) {
 	virtual.arena_destroy(&v.record_arena)
 	virtual.arena_destroy(&v.rig.arena)
 	motion_keep(&v.who, "")
+	motion_keep(&v.compiled, "")
 	motion_keep(&v.rig_model, "")
 	if v.rig_ask != nil {
 		motion_ask_free(v.rig_ask)

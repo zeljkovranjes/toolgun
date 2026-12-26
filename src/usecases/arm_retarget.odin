@@ -967,6 +967,17 @@ arm_model_reading :: proc(s: Services, path: string, engine_path := "", allocato
 	return arm_compiled_reading(m, allocator)
 }
 
+// A model as the engine has it: its bones as they are called and stand there,
+// which its source's need not. found is false when it is not compiled.
+compiled_model_reading :: proc(s: Services, path: string, allocator := context.allocator) -> (reading: Retarget_Source, found: bool, error: string) {
+	m: resource.Model
+	if m, found, error = arm_compiled_model(s, path, allocator); !found || error != "" {
+		return
+	}
+	reading, error = arm_compiled_reading(m, allocator)
+	return
+}
+
 // Opens the arms to retarget onto: a model (its compiled skeleton, else its
 // meshes' turned onto Z up) or an FBX of custom hands, read as its import will
 // compile it (Z up, centimetres, fitted to FPS proportions and facing).
