@@ -5,6 +5,7 @@ import "core:mem/virtual"
 import "core:strings"
 import "core:sync"
 import "core:thread"
+import "core:time"
 
 import "../adapters"
 import "../domain"
@@ -55,8 +56,20 @@ Motion_Ask_Kind :: enum {
 	Shape,
 	// Compiles a character's model the editor has not compiled yet.
 	Compile,
+	// The other objects of the scene with the same motion.
+	Users,
 	// Lets go of a motion that is no longer shown.
 	Close,
+	// The set of hit reactions: opening and reading it, a change, saving, a
+	// blow to try, stopping it and its frames, and giving it to a character.
+	Hits,
+	Hits_Edit,
+	Hits_Save,
+	Hits_Play,
+	Hits_Play_Stop,
+	Hits_Frames,
+	Hits_Use,
+	Hits_Who,
 }
 
 Motion_Ask :: struct {
@@ -73,6 +86,13 @@ Motion_Ask :: struct {
 	clip:      string,
 	names:     []string,
 	rig:       usecases.Retarget_Source,
+	// Rig: for the page of hit reactions.
+	hits:      bool,
+	// Users: every object was looked at.
+	whole:     bool,
+	// Look, Import: the motion or set the clip is for, and what of it.
+	session:   string,
+	target:    int,
 	// The window goes on using what the ask holds, and frees it later.
 	keep:      bool,
 	result:    jsondoc.Value,
@@ -140,6 +160,87 @@ motion_answer :: proc(w: ^Motion_Worker) -> ^Motion_Ask {
 	sync.mutex_lock(&w.lock)
 	defer sync.mutex_unlock(&w.lock)
 	return len(w.answers) > 0 ? pop_front(&w.answers) : nil
+}
+
+// The motion an object of the scene has, "" without one.
+@(private = "file")
+motion_used_by :: proc(link: ^usecases.Editor_Link, id: string) -> (document, error: string, lost: bool) {
+	about := make(jsondoc.Object, context.temp_allocator)
+	jsondoc.set(&about, "id", id)
+	jsondoc.set(&about, "includeComponentProperties", true)
+	result: jsondoc.Value
+	result, error, lost = usecases.editor_call(link, "get_game_object", about, context.temp_allocator)
+	whole, _ := result.(jsondoc.Object)
+	properties, _ := motion_component(whole, "MotionBricksSmartObject")
+	document = domain.string_member(properties, "Document")
+	return
+}
+
+// The properties of a component, of what the editor says about an object.
+motion_component :: proc(object: jsondoc.Object, type: string) -> (properties: jsondoc.Object, has: bool) {
+	components, _ := jsondoc.get(object, "Components")
+	parts, _ := components.(jsondoc.Array)
+	for part in parts {
+		component, _ := part.(jsondoc.Object)
+		if domain.string_member(component, "Type") == type {
+			return domain.object_member(component, "Properties"), true
+		}
+	}
+	return
+}
+
+// The names of the scene's other objects that use the motion ask.about has, of
+// very many only the first. whole says that none was left out.
+@(private = "file")
+motion_users :: proc(link: ^usecases.Editor_Link, ask: ^Motion_Ask, allocator: runtime.Allocator) -> (names: []string, whole: bool, error: string, lost: bool) {
+	// The most the editor lists at once, and enough names to say so.
+	MOST :: 500
+	ENOUGH :: 8
+	// Everything else asked for waits meanwhile.
+	LONGEST :: 1500 * time.Millisecond
+	began := time.tick_now()
+	list := make([dynamic]string, allocator)
+	whole = true
+	document: string
+	if document, error, lost = motion_used_by(link, ask.about); error != "" || document == "" {
+		return nil, error == "", strings.clone(error, allocator), lost
+	}
+	search := make(jsondoc.Object, context.temp_allocator)
+	jsondoc.set(&search, "component", string("MotionBricksSmartObject"))
+	jsondoc.set(&search, "limit", motion_number(MOST))
+	result: jsondoc.Value
+	result, error, lost = usecases.editor_call(link, "find_game_objects", search, context.temp_allocator)
+	if error != "" {
+		return nil, false, strings.clone(error, allocator), lost
+	}
+	object, _ := result.(jsondoc.Object)
+	found, _ := jsondoc.get(object, "Results")
+	results, _ := found.(jsondoc.Array)
+	whole = len(results) < MOST
+	for item in results {
+		if len(list) >= ENOUGH {
+			break
+		}
+		if time.tick_since(began) > LONGEST {
+			whole = false
+			break
+		}
+		one, _ := item.(jsondoc.Object)
+		id := domain.string_member(one, "Id")
+		if id == "" || id == ask.about {
+			continue
+		}
+		other: string
+		other, error, lost = motion_used_by(link, id)
+		if lost {
+			return nil, false, strings.clone(error, allocator), true
+		}
+		whole &&= error == ""
+		if strings.equal_fold(other, document) {
+			append(&list, strings.clone(domain.string_member(one, "Name"), allocator))
+		}
+	}
+	return list[:], whole, "", false
 }
 
 // Makes what ask.arguments say: an object of a name at a place (or, with
@@ -230,6 +331,8 @@ motion_worker_run :: proc(w: ^Motion_Worker) {
 			ask.error, ask.to = error, made.path
 		} else if ask.kind == .Make {
 			ask.error, ask.lost = motion_make(&link, ask, allocator)
+		} else if ask.kind == .Users {
+			ask.names, ask.whole, ask.error, ask.lost = motion_users(&link, ask, allocator)
 		} else if ask.kind == .Rig {
 			ask.rig, ask.error = motion_rig_read(services, ask, allocator)
 		} else if ask.kind == .Look {

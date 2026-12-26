@@ -79,6 +79,8 @@ Recording :: struct {
 	reached: []Reached,
 	held:    []Held,
 	feet:    []Held,
+	// How long the character stood still once it was on its way.
+	stood:   f32,
 }
 
 @(private = "file")
@@ -191,6 +193,7 @@ recording_read :: proc(object: jsondoc.Object, bones: []Bone = nil, allocator :=
 	r.reached = reached[:]
 	r.held = held_read(object, "held")
 	r.feet = held_read(object, "feet")
+	r.stood = number(object, "standSeconds")
 	return
 }
 

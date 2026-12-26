@@ -19,6 +19,7 @@ Timeline_Drag :: enum {
 	Scrub,
 	Block,
 	End,
+	Mark,
 }
 
 Motion_Timeline :: struct {
@@ -27,8 +28,12 @@ Motion_Timeline :: struct {
 	// Where the drag began, and how far it went.
 	from:    f32,
 	by:      f32,
-	// The moment shown, in seconds from the start.
-	seconds: f32,
+	// The mark's moment of the clip then, and the pixels a second had: moving
+	// a mark changes how much fits.
+	at:      f32,
+	scale:   f32,
+	// Where the first block began: after the walk that was played.
+	lead:    f32,
 }
 
 @(private = "file")
@@ -62,8 +67,14 @@ motion_timeline :: proc() {
 		sequence, _ := motion_shown_sequence()
 		// A block being drawn longer or shorter shows what is asked for, not
 		// what was played.
-		reached := s.timeline.drag == .End ? nil : s.view.record.reached
+		reached := s.timeline.drag == .End || s.timeline.drag == .Mark ? nil : s.view.record.reached
 		blocks := motion.timeline_blocks(s.document, sequence, reached, context.temp_allocator)
+		if s.timeline.drag == .End {
+			for &block in blocks {
+				block.start += s.timeline.lead
+				block.end += s.timeline.lead
+			}
+		}
 		id := clay.ID("motion-timeline")
 		box: clay.BoundingBox
 		if data := clay.GetElementData(id); data.found {
@@ -71,8 +82,8 @@ motion_timeline :: proc() {
 		}
 		focused := focusable(id)
 		motion_timeline_input(id, box, sequence, blocks)
-		if focused && key_pressed(sdl.K_DELETE) && s.node != 0 && !s.read_only {
-			motion_edit("Remove pose", {motion_op("remove_node", {"nodeId", motion_number(s.node)})})
+		if focused && key_pressed(sdl.K_DELETE) && s.node != 0 && !s.read_only && motion_removable(s.node) {
+			motion_remove(s.node)
 		}
 		edge := clay.BorderElementConfig{color = t.border, width = clay.BorderOutside(1)}
 		if focused {
@@ -89,7 +100,7 @@ motion_timeline :: proc() {
 				// Drawn once its width is known, next frame.
 				ui.again = true
 			} else {
-				motion_timeline_draw(box.width, blocks)
+				motion_timeline_draw(box.width, sequence, blocks)
 			}
 		}
 	}
@@ -100,6 +111,9 @@ motion_timeline :: proc() {
 @(private = "file")
 timeline_scale :: proc(width: f32, blocks: []motion.Block) -> (side, per_second: f32) {
 	side = px(SPACE_3)
+	if tl := &app.motion.timeline; tl.drag == .Mark && tl.scale > 0 {
+		return side, tl.scale
+	}
 	total := max(timeline_end(blocks), motion_record_seconds(&app.motion.view))
 	return side, max(width - 2 * side, 1) / max(total * 1.15, 2)
 }
@@ -126,11 +140,18 @@ motion_timeline_input :: proc(id: clay.ElementId, box: clay.BoundingBox, sequenc
 			for block, i in blocks {
 				a, b := side + block.start * per_second, side + block.end * per_second
 				if !s.read_only && abs(x - b) <= px(END_GRAB) {
-					tl.drag, tl.index = .End, i
-				} else if x >= a && x < b {
+					tl.drag, tl.index = sequence.recorded ? .Mark : .End, i
+					if node := motion.node_find(s.document, block.node); node != nil {
+						tl.at = (node.pose.? or_else {}).at
+					}
+					tl.scale, tl.lead = per_second, blocks[0].start
+				} else if x >= a && x < b && !sequence.recorded {
 					tl.drag, tl.index = .Block, i
 				} else {
 					continue
+				}
+				if motion_shows_played(&s.view) {
+					motion_show_poses(&s.view)
 				}
 				if s.node != block.node {
 					motion_pick(block.node)
@@ -151,12 +172,21 @@ motion_timeline_input :: proc(id: clay.ElementId, box: clay.BoundingBox, sequenc
 	case .None:
 	case .Scrub:
 		s.view.playing = false
-		tl.seconds = clamp((x - side) / per_second, 0, max(timeline_end(blocks), motion_record_seconds(&s.view)))
+		s.view.seconds = clamp((x - side) / per_second, 0, max(timeline_end(blocks), motion_record_seconds(&s.view)))
 	case .End:
 		block := blocks[tl.index]
 		if node := motion.node_find(s.document, block.node); node != nil && tl.by != 0 {
 			if pose, has := &node.pose.?; has {
 				motion_time_set(node, pose, (x - side) / per_second - block.start)
+			}
+		}
+	case .Mark:
+		block := blocks[tl.index]
+		if node := motion.node_find(s.document, block.node); node != nil && abs(tl.by) >= px(3) {
+			if pose, has := &node.pose.?; has {
+				length := motion_clip_seconds(pose.clip)
+				lo, hi := motion.mark_range(s.document, sequence, tl.index, length > 0 ? length : max(f32))
+				motion_mark_set(node, pose, clamp(tl.at + tl.by / tl.scale, lo, hi))
 			}
 		}
 	case .Block:
@@ -174,7 +204,7 @@ motion_timeline_input :: proc(id: clay.ElementId, box: clay.BoundingBox, sequenc
 }
 
 @(private = "file")
-motion_timeline_draw :: proc(width: f32, blocks: []motion.Block) {
+motion_timeline_draw :: proc(width: f32, sequence: motion.Sequence, blocks: []motion.Block) {
 	s := &app.motion
 	tl := &s.timeline
 	t := ui.theme
@@ -194,11 +224,20 @@ motion_timeline_draw :: proc(width: f32, blocks: []motion.Block) {
 	line := px(2)
 	text_y := top + (height - px(line_height(SIZE_SMALL))) / 2
 	if len(blocks) == 0 {
-		tag(side + px(SPACE_2), text_y, "Add a pose to start", t.text_muted, 52)
+		tag(side + px(SPACE_2), text_y, "Add a pose or a recording to start. You can drop a clip here.", t.text_muted, 52)
+	}
+	if len(blocks) > 0 {
+		// What the motion comes from and goes on to, on a line of its own.
+		start := sequence.recorded ? blocks[0].end : blocks[0].start
+		motion_way_draw("Walks up", side, side + start * per_second, top)
+		motion_way_draw("Goes on", side + timeline_end(blocks) * per_second, side + motion_record_seconds(&s.view) * per_second, top)
+	}
+	if sequence.recorded {
+		motion_marks_draw(blocks, side, per_second, top, width)
 	}
 	for block, i in blocks {
 		node := motion.node_find(s.document, block.node)
-		if node == nil {
+		if node == nil || sequence.recorded {
 			continue
 		}
 		color := motion_pose_color(i)
@@ -233,8 +272,61 @@ motion_timeline_draw :: proc(width: f32, blocks: []motion.Block) {
 		at := to < tl.index ? blocks[to].start : blocks[to].end
 		bar(side + at * per_second - line / 2, top - px(2), line, height + px(4), t.accent_text, 59)
 	}
-	head := side + tl.seconds * per_second
+	head := side + s.view.seconds * per_second
 	bar(math.round(head - line / 2), 0, line, px(RULER_HEIGHT + BLOCK_HEIGHT + 2 * HELD_HEIGHT + 4 * SPACE_1), t.accent_text, 63)
+}
+
+// Time that belongs to no pose: the walk to the motion and what follows it.
+@(private = "file")
+motion_way_draw :: proc(name: string, from, to, top: f32) {
+	t := ui.theme
+	if to - from < px(4) {
+		return
+	}
+	middle := top + px(BLOCK_HEIGHT) / 2
+	bar(from + 1, middle - 1, to - from - 2, px(2), t.border_strong, 53)
+	if text_width(name, .Regular, pxu(SIZE_SMALL)) + px(SPACE_4) < to - from {
+		tag(from + px(SPACE_2), middle + px(2), name, t.text_muted, 54)
+	}
+}
+
+// A recording as one strip, with a flag at each of its marks in the colour of
+// its figure.
+@(private = "file")
+motion_marks_draw :: proc(blocks: []motion.Block, side, per_second, top, width: f32) {
+	s := &app.motion
+	t := ui.theme
+	small := pxu(SIZE_SMALL)
+	height, flag := px(BLOCK_HEIGHT), px(3)
+	text_y := top + (height - px(line_height(SIZE_SMALL))) / 2
+	start, end := side + blocks[0].end * per_second, side + timeline_end(blocks) * per_second
+	bar(start, top, end - start, height, t.raised, 53)
+	for block, i in blocks {
+		node := motion.node_find(s.document, block.node)
+		if node == nil {
+			continue
+		}
+		color := motion_pose_color(i)
+		at := side + block.end * per_second
+		chosen := s.node == block.node
+		// The last flag stands inside the strip.
+		x := i == len(blocks) - 1 ? at - flag : at
+		bar(x, top - px(2), chosen ? flag + px(1) : flag, height + px(4), color, 56)
+		if chosen {
+			bar(x - px(3), top - px(4), flag + px(7), px(4), color, 57)
+		}
+		// The last one's name is inside too, where nothing goes on.
+		size := text_width(node.name, .Regular, small)
+		ink := chosen ? t.text : t.text_muted
+		if i == len(blocks) - 1 {
+			if i > 0 && size + px(SPACE_4) < at - side - blocks[i - 1].end * per_second {
+				tag(x - size - px(SPACE_1), text_y, node.name, ink, 56)
+			}
+		} else if size < side + blocks[i + 1].end * per_second - at - px(SPACE_3) {
+			tag(at + flag + px(SPACE_1), text_y, node.name, ink, 56)
+		}
+		motion_held_draw(blocks, i, node, side, per_second, top + height + px(SPACE_1), width)
+	}
 }
 
 // The hands and feet a pose keeps on the object, for as long as they stay.

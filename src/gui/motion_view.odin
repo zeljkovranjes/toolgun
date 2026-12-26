@@ -103,7 +103,14 @@ Motion_View :: struct {
 	record_arena: virtual.Arena,
 	record_of:    int,
 	making:       bool,
+	making_since: u64,
+	// Its first frames are yet to be shown.
+	arriving:     bool,
 	playing:      bool,
+	// The moment of it shown, in seconds from its start.
+	seconds:      f32,
+	// The view goes along with the played character.
+	followed:     bool,
 	tick:         u64,
 	texture:      ^sdl.Texture,
 	target:       raster.Target,
@@ -189,13 +196,32 @@ motion_record_drop :: proc(v: ^Motion_View) {
 	virtual.arena_free_all(&v.record_arena)
 	v.record, v.frames = {}, nil
 	v.making, v.playing = false, false
-	app.motion.timeline.seconds = 0
+	v.seconds = 0
+}
+
+// Another motion of the same object: the scene stays, its figures do not.
+motion_view_motion_drop :: proc(v: ^Motion_View) {
+	motion_record_drop(v)
+	v.figures.list, v.shown = nil, nil
+	v.asked_revision, v.peopled = -1, false
 }
 
 motion_record_start :: proc(v: ^Motion_View) {
 	motion_record_drop(v)
 	v.making, v.record_of = true, app.motion.revision
+	v.making_since, v.arriving = sdl.GetTicks(), true
 }
+
+// A motion that does not begin: MotionBricks took it on but gives no picture of
+// it. The first one loads the model, which takes a while.
+motion_record_stuck :: proc(v: ^Motion_View) -> bool {
+	return v.making && len(v.frames) == 0 && sdl.GetTicks() - v.making_since > MAKING_MS
+}
+
+@(private = "file")
+MAKING_MS :: 60_000
+
+MOTION_STUCK :: "MotionBricks did not start the motion. Try again, or restart s&box if it stays this way."
 
 // The next frames of the motion being made. It plays as soon as it begins.
 motion_record_take :: proc(v: ^Motion_View, object: jsondoc.Object) {
@@ -220,7 +246,6 @@ motion_record_seconds :: proc(v: ^Motion_View) -> f32 {
 	return v.record.fps > 0 ? f32(len(v.frames)) / v.record.fps : 0
 }
 
-@(private = "file")
 motion_record_step :: proc(v: ^Motion_View) {
 	now := sdl.GetTicks()
 	passed := f32(now - v.tick) / 1000
@@ -228,7 +253,7 @@ motion_record_step :: proc(v: ^Motion_View) {
 	if !v.playing {
 		return
 	}
-	at := &app.motion.timeline.seconds
+	at := &v.seconds
 	at^ += passed
 	if end := motion_record_seconds(v); at^ >= end {
 		at^ = end
@@ -302,7 +327,6 @@ motion_node_matrix :: proc(v: ^Motion_View, node: ^motion.Node) -> matrix[4, 4]f
 	return motion_matrix(v.place) * linalg.matrix4_from_trs_f32(node.position * INCHES, turn, {1, 1, 1})
 }
 
-@(private = "file")
 motion_point :: proc(m: matrix[4, 4]f32, p: [3]f32) -> [3]f32 {
 	return (m * [4]f32{p.x, p.y, p.z, 1}).xyz
 }
@@ -362,7 +386,29 @@ motion_view_frame :: proc(v: ^Motion_View, box: clay.BoundingBox) {
 		lo = linalg.min(lo, [3]f32{v.place.translation.x - 40, v.place.translation.y - 40, foot})
 		hi = linalg.max(hi, [3]f32{v.place.translation.x + 40, v.place.translation.y + 40, foot + 72})
 	}
+	// Where the played character comes from.
+	if len(v.frames) > 0 && len(v.frames[0]) > 0 {
+		at := motion_point(motion_matrix(v.record.anchor), v.frames[0][0].translation)
+		lo, hi = linalg.min(lo, at - {12, 12, 36}), linalg.max(hi, at + {12, 12, 36})
+	}
 	motion.orbit_frame(&v.camera, lo, hi, {box.width, box.height})
+}
+
+// Whether the played character begins in view.
+@(private = "file")
+motion_start_seen :: proc(v: ^Motion_View, box: clay.BoundingBox) -> bool {
+	if len(v.frames) == 0 || len(v.frames[0]) == 0 {
+		return true
+	}
+	c := motion_camera(v, box)
+	at := motion_point(motion_matrix(v.record.anchor), v.frames[0][0].translation)
+	for corner in ([2][3]f32{at - {0, 0, 30}, at + {0, 0, 30}}) {
+		p, _, visible := project3(c, corner)
+		if !visible || p.x < box.x + px(30) || p.y < box.y || p.x > box.x + box.width - px(30) || p.y > box.y + box.height {
+			return false
+		}
+	}
+	return true
 }
 
 // ---- what is under the pointer --------------------------------------------------------------------
@@ -409,7 +455,7 @@ motion_figure_hit :: proc(v: ^Motion_View, c: Camera3, p: [2]f32) -> (node: int,
 @(private = "file")
 motion_handles :: proc(v: ^Motion_View) -> (center: [3]f32, shown: bool) {
 	node := motion.node_find(app.motion.document, app.motion.node)
-	if node == nil || app.motion.read_only || motion_view_step(node.id) < 0 {
+	if node == nil || app.motion.read_only || motion_view_step(node.id) < 0 || motion_shows_played(v) {
 		return
 	}
 	return motion_point(motion_node_matrix(v, node), {}), true
@@ -419,7 +465,7 @@ motion_handles :: proc(v: ^Motion_View) -> (center: [3]f32, shown: bool) {
 @(private = "file")
 motion_parts :: proc(v: ^Motion_View) -> (at: [motion.Part][3]f32, shown: bool) {
 	node := motion.node_find(app.motion.document, app.motion.node)
-	if node == nil || app.motion.read_only || motion_view_step(node.id) < 0 {
+	if node == nil || app.motion.read_only || motion_view_step(node.id) < 0 || motion_shows_played(v) {
 		return
 	}
 	for figure in v.shown {
@@ -507,6 +553,10 @@ motion_part_drag :: proc(v: ^Motion_View, c: Camera3, ray: motion.Ray, node: ^mo
 			return
 		}
 	}
+	// A recording keeps its motion: a part of it can only be put on the object.
+	if _, recorded := motion.recording_of(app.motion.document, node.id); recorded {
+		return
+	}
 	turn := v.place.rotation * linalg.quaternion_angle_axis_f32(math.to_radians(node.yaw), {0, 0, 1})
 	step := linalg.quaternion128_mul_vector3(conj(turn), at - v.grabbed) / (INCHES * v.figures.leg_ratio)
 	v.moved = true
@@ -544,7 +594,9 @@ motion_part_drop :: proc(v: ^Motion_View, node: ^motion.Node, pose: ^motion.Pose
 		contacts := make([dynamic]motion.Contact, context.temp_allocator)
 		append(&contacts, ..pose.contacts)
 		hand := v.part == .Left_Hand || v.part == .Right_Hand
-		append(&contacts, motion.Contact{part = v.part, hold = .Until_Next, weight = 1, fingers = hand ? .Flat : .Open})
+		// To the next mark can be all of a recording: it touches and lets go.
+		_, recorded := motion.recording_of(app.motion.document, node.id)
+		append(&contacts, motion.Contact{part = v.part, hold = recorded ? .At_Pose : .Until_Next, weight = 1, fingers = hand ? .Flat : .Open})
 		value := motion.contacts_write(contacts[:], context.temp_allocator)
 		// The point is made in the same step, so it has no number yet.
 		if list, is_list := value.(jsondoc.Array); is_list {
@@ -599,7 +651,9 @@ motion_view_input :: proc(v: ^Motion_View, c: Camera3, over: bool) {
 		v.drag = .LSHIFT in sdl.GetModState() || .RSHIFT in sdl.GetModState() ? .Pan : .Orbit
 		held := motion_handle_hit(v, c, ui.pointer)
 		id, at, hit := motion_figure_hit(v, c, ui.pointer)
-		if part, on := motion_part_hit(v, c, ui.pointer); on {
+		if motion_shows_played(v) {
+			// Only looking around, or a click back to the poses.
+		} else if part, on := motion_part_hit(v, c, ui.pointer); on {
 			places, _ := motion_parts(v)
 			v.drag, v.part, v.moved, v.surface = .Part, part, false, nil
 			v.grabbed, v.part_at = places[part], places[part]
@@ -644,9 +698,16 @@ motion_view_input :: proc(v: ^Motion_View, c: Camera3, over: bool) {
 		return
 	}
 	if !ui.down {
-		// A click beside the figures chooses none.
-		if v.drag == .Orbit && s.node != 0 && linalg.length(ui.pointer - v.press) < px(4) {
-			motion_pick(0)
+		if v.drag == .Orbit && linalg.length(ui.pointer - v.press) < px(4) {
+			if motion_shows_played(v) {
+				motion_show_poses(v)
+				if id, _, hit := motion_figure_hit(v, c, ui.pointer); hit {
+					motion_pick(id)
+				}
+			} else if s.node != 0 {
+				// A click beside the figures chooses none.
+				motion_pick(0)
+			}
 		}
 		if node := motion.node_find(s.document, s.node); v.drag == .Part && node != nil && linalg.length(ui.pointer - v.press) >= px(4) {
 			if pose, has := &node.pose.?; has {
@@ -678,6 +739,7 @@ motion_view_input :: proc(v: ^Motion_View, c: Camera3, over: bool) {
 		return
 	}
 	label := "Move pose"
+	before, before_yaw := node.position, node.yaw
 	#partial switch v.drag {
 	case .Move:
 		at, met := motion.ray_plane(ray, v.grabbed, {0, 0, 1})
@@ -701,7 +763,7 @@ motion_view_input :: proc(v: ^Motion_View, c: Camera3, over: bool) {
 		node.yaw = math.remainder(v.from_yaw + angle - v.from_angle, 360)
 		label = "Turn pose"
 	}
-	motion_edit(label, {motion_op("set_transform", {"nodeId", motion_number(node.id)}, {"position", motion_vector(node.position)}, {"yaw", motion_number(node.yaw)}, {"space", string("object")})}, fmt.tprintf("view-%d", v.drags))
+	motion_moved_edit(node, before, before_yaw, label, fmt.tprintf("view-%d", v.drags))
 }
 
 // ---- the panel ------------------------------------------------------------------------------------
@@ -712,12 +774,23 @@ motion_canvas :: proc() {
 	t := ui.theme
 	id := clay.ID("motion-canvas")
 	data := clay.GetElementData(id)
+	before := v.playing
 	motion_record_step(v)
+	if before && !v.playing {
+		motion_show_poses(v)
+	}
 	if data.found && data.boundingBox.width > 1 && data.boundingBox.height > 1 {
 		// Everything is framed once it is all there.
 		if (!v.framed || !v.peopled && len(v.shown) > 0) && v.placed && v.scene.hash != "" && (len(v.shown) > 0 || len(s.document.nodes) < 2) {
 			motion_view_frame(v, data.boundingBox)
 			v.framed, v.peopled = true, len(v.shown) > 0
+		}
+		// Played for the first time, it is seen from its first step.
+		if v.arriving && len(v.frames) > 0 {
+			v.arriving = false
+			if !motion_start_seen(v, data.boundingBox) {
+				motion_view_frame(v, data.boundingBox)
+			}
 		}
 		motion_view_input(v, motion_camera(v, data.boundingBox), hovered(id))
 		if !ui.text_field && key_pressed(sdl.K_F) {
@@ -761,6 +834,9 @@ motion_canvas :: proc() {
 				cornerRadius = clay.CornerRadiusAll(px(CORNER)),
 			}) {
 				hint := "Drag a figure to move it · drag elsewhere to look around · Shift+drag to slide · wheel to zoom"
+				if motion_shows_played(v) {
+					hint = "Click to go back to the poses · drag to look around"
+				}
 				#partial switch v.drag {
 				case .Turn:
 					hint = "Turning the figure"
@@ -788,13 +864,23 @@ motion_tint :: proc(color: clay.Color) -> [4]f32 {
 // Solid, and seen through: a figure that is not what is looked at.
 MOTION_MATERIALS :: [2]raster.Material{{two_sided = true}, {blend = .Blend}}
 
+// Whether the played character shows, not only the poses: a handle would seem
+// to be its own then.
+motion_shows_played :: proc(v: ^Motion_View) -> bool {
+	return len(v.frames) > 0 && (v.playing || v.making || v.seconds > 0)
+}
+
+// Back to the poses, to change them.
+motion_show_poses :: proc(v: ^Motion_View) {
+	v.playing, v.seconds = false, 0
+}
+
 // The character of the played motion where the playhead is.
-@(private = "file")
 motion_played :: proc(v: ^Motion_View) -> (figure: Motion_Figure, m: matrix[4, 4]f32, shown: bool) {
-	if len(v.frames) == 0 || !v.playing && !v.making && app.motion.timeline.seconds <= 0 {
+	if !motion_shows_played(v) {
 		return
 	}
-	at := clamp(int(app.motion.timeline.seconds * v.record.fps), 0, len(v.frames) - 1)
+	at := clamp(int(v.seconds * v.record.fps), 0, len(v.frames) - 1)
 	bones := v.frames[at]
 	figure.joints = make([][3]f32, len(bones), context.temp_allocator)
 	for bone, i in bones {
@@ -841,7 +927,8 @@ motion_batch :: proc(v: ^Motion_View, c: Camera3) -> (b: Batch) {
 		case playing:
 			tint.a = 0.22
 		case app.motion.node != 0 && app.motion.node != figure.node:
-			tint.a = 0.3
+			// In front of the chosen one it must not hide its colour.
+			tint.a = 0.18
 		case:
 			motion_draw_shadow(v, &b, c, &v.rig, figure, m)
 		}
@@ -873,7 +960,6 @@ motion_view_draw :: proc(box: clay.BoundingBox) {
 }
 
 // The figure's shadow straight under it: where it stands, or how high it is.
-@(private = "file")
 motion_draw_shadow :: proc(v: ^Motion_View, b: ^Batch, c: Camera3, rig: ^Rig_View, figure: Motion_Figure, m: matrix[4, 4]f32) {
 	ground := (v.scene.ground.? or_else v.place.translation.z) + 0.05
 	if len(figure.positions) == 0 || c.pos.z <= ground {
@@ -884,8 +970,10 @@ motion_draw_shadow :: proc(v: ^Motion_View, b: ^Batch, c: Camera3, rig: ^Rig_Vie
 	first := i32(len(b.screen))
 	for position in figure.positions {
 		at := motion_point(m, position)
-		screen, z, visible := project3(c, {at.x, at.y, ground})
-		append(&b.screen, [3]f32{screen.x - c.frame.x, screen.y - c.frame.y, visible ? 1 / z : -1})
+		screen, _, visible := project3(c, {at.x, at.y, ground})
+		// Behind all else: it lies on the ground, and a foot a little in it is
+		// not cut.
+		append(&b.screen, [3]f32{screen.x - c.frame.x, screen.y - c.frame.y, visible ? 1e-6 : -1})
 		append(&b.uv, [2]f32{})
 		append(&b.color, color)
 	}
@@ -897,7 +985,6 @@ motion_draw_shadow :: proc(v: ^Motion_View, b: ^Batch, c: Camera3, rig: ^Rig_Vie
 	}
 }
 
-@(private = "file")
 motion_draw_figure :: proc(b: ^Batch, c: Camera3, rig: ^Rig_View, figure: Motion_Figure, m: matrix[4, 4]f32, tint: [4]f32, material: u16) {
 	first := i32(len(b.screen))
 	for position, i in figure.positions {
@@ -985,7 +1072,6 @@ motion_draw_mesh :: proc(v: ^Motion_View, b: ^Batch, c: Camera3, mesh: ^motion.S
 	}
 }
 
-@(private = "file")
 motion_rasterize :: proc(v: ^Motion_View, box: clay.BoundingBox, b: ^Batch, materials: []raster.Material) {
 	width, height := int(math.ceil(box.width)), int(math.ceil(box.height))
 	if len(b.triangles) == 0 {
@@ -1011,7 +1097,6 @@ motion_rasterize :: proc(v: ^Motion_View, box: clay.BoundingBox, b: ^Batch, mate
 	_ = sdl.RenderTexture(ui.renderer, v.texture, nil, &destination)
 }
 
-@(private = "file")
 motion_line :: proc(c: Camera3, a, b: [3]f32, width: f32, color: sdl.FColor) {
 	a, b := a, b
 	near_a, near_b := linalg.dot(a - c.pos, c.fwd) - NEAR_PLANE, linalg.dot(b - c.pos, c.fwd) - NEAR_PLANE
@@ -1029,7 +1114,6 @@ motion_line :: proc(c: Camera3, a, b: [3]f32, width: f32, color: sdl.FColor) {
 }
 
 // A grid on the ground, half a metre a square.
-@(private = "file")
 motion_draw_floor :: proc(v: ^Motion_View, c: Camera3) {
 	LINES :: 12
 	step := INCHES / 2

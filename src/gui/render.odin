@@ -131,6 +131,10 @@ render :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
 				case Weapon_Picture_Draw:
 					weapon_picture_draw(box, d)
 				case Motion_View_Draw:
+					if app.motion.page == .Hits {
+						motion_hits_draw(box)
+						break
+					}
 					motion_view_draw(box)
 				case Ragdoll_Draw:
 					ragdoll_draw(box)

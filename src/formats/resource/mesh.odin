@@ -23,8 +23,10 @@ Mesh_Part :: struct {
 // An embedded mesh at the model's bind pose, in model space and inches.
 Mesh :: struct {
 	name:      string,
-	// The body group choices it is drawn in (bits of the model's mesh groups).
+	// The body group choices it is drawn in (bits of the model's mesh groups),
+	// and the levels of detail, the closest the first bit.
 	groups:    u64,
+	levels:    u64,
 	positions: [][3]f32,
 	// Up to four of the model's bones per vertex and their weights; empty for
 	// a mesh that is not skinned.
@@ -32,6 +34,11 @@ Mesh :: struct {
 	weights:   [][4]f32,
 	indices:   []u32,
 	parts:     []Mesh_Part,
+}
+
+// Whether a mesh is part of the model as it is seen up close.
+mesh_shown :: proc(mesh: Mesh, groups: u64) -> bool {
+	return mesh.groups & groups != 0 && mesh.levels & 1 != 0
 }
 
 // DXGI formats the buffers use.
@@ -180,6 +187,7 @@ read_meshes :: proc(m: Model, allocator := context.allocator) -> (meshes: []Mesh
 	data := m.data
 	embedded := kv3.items_of(&ctrl, "embedded_meshes")
 	masks := kv3.items_of(&data, "m_refMeshGroupMasks")
+	levels := kv3.items_of(&data, "m_refLODGroupMasks")
 	out := make([dynamic]Mesh, 0, len(embedded))
 	for &e, order in embedded {
 		named := kv3.member(&e, "vbib_block") != nil
@@ -202,9 +210,12 @@ read_meshes :: proc(m: Model, allocator := context.allocator) -> (meshes: []Mesh
 		if index_error != "" {
 			return nil, index_error
 		}
-		mesh := Mesh{name = kv3.text_of(&e, named ? "name" : "m_Name"), groups = max(u64)}
+		mesh := Mesh{name = kv3.text_of(&e, named ? "name" : "m_Name"), groups = max(u64), levels = max(u64)}
 		if mesh_index >= 0 && mesh_index < len(masks) {
 			mesh.groups = u64(kv3.integer(&masks[mesh_index]))
+		}
+		if mesh_index >= 0 && mesh_index < len(levels) {
+			mesh.levels = u64(kv3.integer(&levels[mesh_index]))
 		}
 		// Every vertex buffer one after another; a draw call's indices are
 		// from its buffer's first vertex.
