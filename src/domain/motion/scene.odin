@@ -2,6 +2,7 @@ package motion
 
 import "core:encoding/base64"
 import "core:encoding/endian"
+import "core:math/linalg"
 import "core:strings"
 
 import "../../domain"
@@ -36,6 +37,8 @@ Figures :: struct {
 
 // A piece of the scene; positions are in its own space.
 Scene_Mesh :: struct {
+	// The game object it belongs to.
+	object:    string,
 	name:      string,
 	// Part of the motion's object, not of what stands around it.
 	own:       bool,
@@ -128,6 +131,7 @@ scene_read :: proc(object: jsondoc.Object, allocator := context.allocator) -> (s
 		}
 		values := floats(domain.string_member(m, "positions"))
 		mesh := Scene_Mesh {
+			object    = strings.clone(domain.string_member(m, "objectId")),
 			name      = strings.clone(domain.string_member(m, "name")),
 			own       = flag(m, "own", false),
 			place     = place_read(m, "transform"),
@@ -188,6 +192,40 @@ recording_read :: proc(object: jsondoc.Object, bones: []Bone = nil, allocator :=
 	r.held = held_read(object, "held")
 	r.feet = held_read(object, "feet")
 	return
+}
+
+// The size of a mesh, and whether it is a plain block: every point a corner.
+mesh_bounds :: proc(mesh: Scene_Mesh) -> (lo, hi: [3]f32, block: bool) {
+	if len(mesh.positions) == 0 {
+		return
+	}
+	lo, hi = mesh.positions[0], mesh.positions[0]
+	for p in mesh.positions {
+		lo, hi = linalg.min(lo, p), linalg.max(hi, p)
+	}
+	slack := max(hi.x - lo.x, hi.y - lo.y, hi.z - lo.z) * 1e-3
+	for p in mesh.positions {
+		for axis in 0 ..< 3 {
+			if min(p[axis] - lo[axis], hi[axis] - p[axis]) > slack {
+				return
+			}
+		}
+	}
+	return lo, hi, hi.x > lo.x && hi.y > lo.y && hi.z > lo.z
+}
+
+// Gives a mesh another size, in inches along its own sides, standing where it
+// stood: the middle of its underside stays.
+mesh_resize :: proc(mesh: ^Scene_Mesh, size: [3]f32) {
+	lo, hi, _ := mesh_bounds(mesh^)
+	foot := [3]f32{(lo.x + hi.x) / 2, (lo.y + hi.y) / 2, lo.z}
+	stands := mesh.place.translation + linalg.quaternion128_mul_vector3(mesh.place.rotation, foot * mesh.place.scale)
+	for axis in 0 ..< 3 {
+		if hi[axis] > lo[axis] {
+			mesh.place.scale[axis] = size[axis] / (hi[axis] - lo[axis])
+		}
+	}
+	mesh.place.translation = stands - linalg.quaternion128_mul_vector3(mesh.place.rotation, foot * mesh.place.scale)
 }
 
 // The part held at a moment, for the timeline and the marks in the view.

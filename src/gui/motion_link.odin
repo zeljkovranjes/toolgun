@@ -7,6 +7,7 @@ import "core:sync"
 import "core:thread"
 
 import "../adapters"
+import "../domain"
 import "../jsondoc"
 import "../usecases"
 
@@ -48,6 +49,10 @@ Motion_Ask_Kind :: enum {
 	Rig,
 	// The next frames of the motion being made.
 	Frames,
+	// Puts a new block or prop in the scene, or gives an object one.
+	Make,
+	// Changes the size or the model of an object's block or prop.
+	Shape,
 	// Lets go of a motion that is no longer shown.
 	Close,
 }
@@ -135,6 +140,49 @@ motion_answer :: proc(w: ^Motion_Worker) -> ^Motion_Ask {
 	return len(w.answers) > 0 ? pop_front(&w.answers) : nil
 }
 
+// Makes what ask.arguments say: an object of a name at a place (or, with
+// parent, only its shape), under it a model of a scale. The object itself keeps
+// scale 1, as MotionBricks needs it. A new object is selected.
+@(private = "file")
+motion_make :: proc(link: ^usecases.Editor_Link, ask: ^Motion_Ask, allocator: runtime.Allocator) -> (error: string, lost: bool) {
+	text :: proc(ask: ^Motion_Ask, key: string) -> string {
+		return domain.string_member(ask.arguments, key)
+	}
+	call :: proc(link: ^usecases.Editor_Link, tool: string, arguments: ..jsondoc.Member) -> (id, error: string, lost: bool) {
+		object := make(jsondoc.Object, context.temp_allocator)
+		for member in arguments {
+			jsondoc.set(&object, member.key, member.value)
+		}
+		result: jsondoc.Value
+		result, error, lost = usecases.editor_call(link, tool, object, context.temp_allocator)
+		made, _ := result.(jsondoc.Object)
+		return domain.string_member(made, "Id"), error, lost
+	}
+	parent := text(ask, "parent")
+	fresh := parent == ""
+	if fresh {
+		parent, error, lost = call(link, "create_game_object", {"name", text(ask, "name")}, {"position", text(ask, "position")})
+		if error != "" {
+			return strings.clone(error, allocator), lost
+		}
+	}
+	child: string
+	child, error, lost = call(link, "create_game_object", {"name", string("Shape")}, {"parent", parent}, {"position", text(ask, "shape_position")}, {"angles", text(ask, "angles")}, {"scale", text(ask, "scale")}, {"components", string("ModelRenderer,ModelCollider")})
+	properties := make(jsondoc.Object, context.temp_allocator)
+	jsondoc.set(&properties, "Model", text(ask, "model"))
+	for type in ([2]string{"ModelRenderer", "ModelCollider"}) {
+		if error == "" {
+			_, error, lost = call(link, "set_component", {"id", child}, {"type", type}, {"properties", properties})
+		}
+	}
+	if error == "" && fresh {
+		ids := make(jsondoc.Array, context.temp_allocator)
+		append(&ids, parent)
+		_, error, lost = call(link, "set_selection", {"ids", ids})
+	}
+	return strings.clone(error, allocator), lost
+}
+
 // A model by its path in the game, from the project or the install.
 @(private = "file")
 motion_rig_read :: proc(services: usecases.Services, ask: ^Motion_Ask, allocator: runtime.Allocator) -> (rig: usecases.Retarget_Source, error: string) {
@@ -175,6 +223,8 @@ motion_worker_run :: proc(w: ^Motion_Worker) {
 		} else if ask.kind == .Import {
 			made, error := usecases.motion_clip_import(services, {path = ask.about, clip = ask.clip, to = ask.to, engine = ask.engine}, allocator)
 			ask.error, ask.to = error, made.path
+		} else if ask.kind == .Make {
+			ask.error, ask.lost = motion_make(&link, ask, allocator)
 		} else if ask.kind == .Rig {
 			ask.rig, ask.error = motion_rig_read(services, ask, allocator)
 		} else if ask.kind == .Look {

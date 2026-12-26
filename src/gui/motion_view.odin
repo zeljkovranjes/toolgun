@@ -50,9 +50,12 @@ Motion_Figure :: struct {
 
 Motion_View :: struct {
 	camera:       motion.Orbit,
+	// Everything was brought into view, and with it the first figures.
 	framed:       bool,
-	// Where the object is in the scene.
+	peopled:      bool,
+	// Where the object is in the scene, once the editor has said so.
 	place:        domain.Transform,
+	placed:       bool,
 	// The project's MotionBricks cannot say what the view needs.
 	outdated:     bool,
 	// The revision and the character the figures were asked for, the model whose
@@ -86,6 +89,11 @@ Motion_View :: struct {
 	part_at:      [3]f32,
 	surface:      Maybe(Motion_Surface),
 	moved:        bool,
+	// The object's block or prop is being given another size: the size it had
+	// and the middle of its underside, in the scene.
+	sizing:       bool,
+	size_from:    [3]f32,
+	size_foot:    [3]f32,
 	// The motion as it was played last, for the revision and character it was
 	// made with; its frames as they come in.
 	record:       motion.Recording,
@@ -154,7 +162,7 @@ motion_view_reset :: proc(v: ^Motion_View) {
 	v.scene, v.figures, v.shown = {}, {}, nil
 	v.place = {rotation = 1, scale = {1, 1, 1}}
 	v.camera = {yaw = math.to_radians(f32(40)), pitch = math.to_radians(f32(18)), distance = 160}
-	v.framed, v.drag, v.outdated = false, .None, false
+	v.framed, v.peopled, v.drag, v.outdated, v.placed, v.sizing = false, false, .None, false, false, false
 	v.asked_revision, v.scene_at = -1, 0
 }
 
@@ -343,7 +351,13 @@ motion_view_frame :: proc(v: ^Motion_View, box: clay.BoundingBox) {
 		}
 	}
 	if lo.x > hi.x {
-		lo, hi = v.place.translation - 40, v.place.translation + 40
+		lo, hi = v.place.translation, v.place.translation
+	}
+	if len(v.shown) == 0 {
+		// Room for a person beside it.
+		foot := v.scene.ground.? or_else v.place.translation.z
+		lo = linalg.min(lo, [3]f32{v.place.translation.x - 40, v.place.translation.y - 40, foot})
+		hi = linalg.max(hi, [3]f32{v.place.translation.x + 40, v.place.translation.y + 40, foot + 72})
 	}
 	motion.orbit_frame(&v.camera, lo, hi, {box.width, box.height})
 }
@@ -537,7 +551,8 @@ motion_part_drop :: proc(v: ^Motion_View, node: ^motion.Node, pose: ^motion.Pose
 		}
 		append(&ops, motion_op("set_field", {"nodeId", motion_number(node.id)}, {"type", string("target_pose")}, {"field", string("contacts")}, {"value", value}))
 	}
-	motion_edit(fmt.tprintf("Place %s", motion.PART_NAMES[v.part]), ops[:])
+	// One step to undo with the drag before it, but after it.
+	motion_edit(fmt.tprintf("Place %s", motion.PART_NAMES[v.part]), ops[:], fmt.tprintf("view-%d", v.drags), false)
 }
 
 @(private = "file")
@@ -696,10 +711,10 @@ motion_canvas :: proc() {
 	data := clay.GetElementData(id)
 	motion_record_step(v)
 	if data.found && data.boundingBox.width > 1 && data.boundingBox.height > 1 {
-		// The object alone is framed at once, and again with its figures.
-		if !v.framed && v.scene.hash != "" && (len(v.shown) > 0 || len(s.document.nodes) < 2) {
+		// Everything is framed once it is all there.
+		if (!v.framed || !v.peopled && len(v.shown) > 0) && v.placed && v.scene.hash != "" && (len(v.shown) > 0 || len(s.document.nodes) < 2) {
 			motion_view_frame(v, data.boundingBox)
-			v.framed = true
+			v.framed, v.peopled = true, len(v.shown) > 0
 		}
 		motion_view_input(v, motion_camera(v, data.boundingBox), hovered(id))
 		if !ui.text_field && key_pressed(sdl.K_F) {
@@ -823,7 +838,7 @@ motion_batch :: proc(v: ^Motion_View, c: Camera3) -> (b: Batch) {
 		case playing:
 			tint.a = 0.22
 		case app.motion.node != 0 && app.motion.node != figure.node:
-			tint.a = 0.45
+			tint.a = 0.3
 		case:
 			motion_draw_shadow(v, &b, c, &v.rig, figure, m)
 		}
@@ -1084,15 +1099,9 @@ motion_draw_marks :: proc(v: ^Motion_View, c: Camera3) {
 			half := box * INCHES / 2
 			color := to_fcolor(ui.theme.success)
 			color.a = 0.6
-			for i in 0 ..< 8 {
-				corner := [3]f32{i & 1 == 0 ? -half.x : half.x, i & 2 == 0 ? -half.y : half.y, i & 4 == 0 ? -half.z : half.z}
-				for axis in 0 ..< 3 {
-					if corner[axis] < 0 {
-						other := corner
-						other[axis] = -other[axis]
-						motion_line(c, motion_point(m, corner), motion_point(m, other), max(1, px(1)), color)
-					}
-				}
+			corners := [4][3]f32{{-half.x, -half.y, -half.z}, {half.x, -half.y, -half.z}, {half.x, half.y, -half.z}, {-half.x, half.y, -half.z}}
+			for corner, i in corners {
+				motion_line(c, motion_point(m, corner), motion_point(m, corners[(i + 1) % 4]), max(1, px(1.5)), color)
 			}
 		}
 		if node.contact {

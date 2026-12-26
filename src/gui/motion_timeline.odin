@@ -194,7 +194,7 @@ motion_timeline_draw :: proc(width: f32, blocks: []motion.Block) {
 	line := px(2)
 	text_y := top + (height - px(line_height(SIZE_SMALL))) / 2
 	if len(blocks) == 0 {
-		tag(side, text_y, "Add a pose to start", t.text_muted, 52)
+		tag(side + px(SPACE_2), text_y, "Add a pose to start", t.text_muted, 52)
 	}
 	for block, i in blocks {
 		node := motion.node_find(s.document, block.node)

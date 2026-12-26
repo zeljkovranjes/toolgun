@@ -2,6 +2,8 @@ package main
 
 import "base:runtime"
 import "core:fmt"
+import "core:math"
+import "core:math/linalg"
 import "core:mem/virtual"
 import "core:path/filepath"
 import "core:slice"
@@ -520,9 +522,18 @@ motion_take :: proc(ask: ^Motion_Ask) {
 		motion_keep(&s.play_error, s.view.record.refusal)
 		motion_misses_take(object)
 	case .Scene:
-		if about_shown && error == "" {
+		// While a size is being drawn, what is shown is newer.
+		if about_shown && error == "" && !s.view.sizing && s.waiting[.Shape] == 0 {
 			motion_view_scene_take(&s.view, object)
 		}
+	case .Make, .Shape:
+		// A shape made in s&box may have no collider that follows its model.
+		if domain.string_member(ask.arguments, "type") == "ModelCollider" {
+			return
+		}
+		motion_keep(&s.error, error)
+		s.view.scene_at = 0
+		s.view.scene.hash = error == "" ? s.view.scene.hash : ""
 	case .Rig:
 		// Without the mesh the figures are drawn as their bones.
 		if error == "" && ask.about == s.view.rig_model {
@@ -581,7 +592,7 @@ motion_take :: proc(ask: ^Motion_Ask) {
 		}
 		motion_history(object)
 		if _, given := jsondoc.get(object, "objectTransform"); given {
-			s.view.place = motion.place_read(object, "objectTransform")
+			s.view.place, s.view.placed = motion.place_read(object, "objectTransform"), true
 		}
 		motion_preview(domain.object_member(object, "preview"))
 		dirty, _ := jsondoc.get(object, "dirty")
@@ -978,8 +989,9 @@ motion_op :: proc(name: string, members: ..jsondoc.Member) -> jsondoc.Value {
 }
 
 // Asks for a change. Edits with the same merge key in a row are one step to
-// undo, and of those still waiting only the last is sent.
-motion_edit :: proc(label: string, ops: []jsondoc.Value, merge := "") {
+// undo, and of those still waiting only the last is sent, unless this one
+// builds on the ones before.
+motion_edit :: proc(label: string, ops: []jsondoc.Value, merge := "", replace := true) {
 	s := &app.motion
 	if s.read_only {
 		return
@@ -991,7 +1003,7 @@ motion_edit :: proc(label: string, ops: []jsondoc.Value, merge := "") {
 	motion_ask_set(ask, "ops", list)
 	if merge != "" {
 		motion_ask_set(ask, "merge", merge)
-		if last := len(s.pending) - 1; last >= 0 && domain.string_member(s.pending[last].arguments, "merge") == merge {
+		if last := len(s.pending) - 1; replace && last >= 0 && domain.string_member(s.pending[last].arguments, "merge") == merge {
 			motion_ask_free(s.pending[last])
 			s.pending[last] = ask
 			return
@@ -1103,6 +1115,13 @@ motion_add_pose :: proc() {
 	append(&ops, motion_op("add_component", {"nodeId", string("$pose")}, {"type", string("TargetPose")}))
 	append(&ops, motion_op("set_transform", {"nodeId", string("$pose")}, {"position", motion_vector(place)}, {"yaw", motion_number(yaw)}, {"space", string("object")}))
 	append(&ops, motion_op("add_step", {"sequenceId", sequence}, {"nodeId", string("$pose")}))
+	// It stands there until another clip is chosen for it.
+	for clip in s.clips {
+		if clip.problem == "" && motion.clip_name(clip.path) == "idle" {
+			append(&ops, motion_op("replace_clip", {"nodeId", string("$pose")}, {"clip", clip.path}))
+			break
+		}
+	}
 	if !motion.has_start_area(s.document) {
 		motion_start_area_ops(&ops, string("$pose"), place)
 	}
@@ -1425,8 +1444,10 @@ motion_setting :: proc(prefix: string) -> string {
 	return strings.concatenate({prefix, filepath.base(motion_project())}, context.temp_allocator)
 }
 
-// A character model chosen from a file, by its path in the game.
-motion_model_use :: proc(path: string) {
+// A model file by its path in the game, "" with the reason shown for one the
+// game cannot reach.
+@(private = "file")
+motion_asset :: proc(path: string) -> string {
 	s := &app.motion
 	file, _ := strings.replace_all(path, "\\", "/", context.temp_allocator)
 	file = strings.trim_suffix(file, "_c")
@@ -1437,6 +1458,16 @@ motion_model_use :: proc(path: string) {
 	inside := strings.has_prefix(file, strings.concatenate({project, "/"}, context.temp_allocator)) || root != "" && strings.has_prefix(file, strings.concatenate({root, "/"}, context.temp_allocator))
 	if !strings.has_suffix(model, ".vmdl") || !inside {
 		motion_keep(&s.error, "Choose a .vmdl in this project's Assets folder or in the s&box install.")
+		return ""
+	}
+	return model
+}
+
+// A character model chosen from a file.
+motion_model_use :: proc(path: string) {
+	s := &app.motion
+	model := motion_asset(path)
+	if model == "" {
 		return
 	}
 	known := gui_setting(motion_setting(MODELS_SETTING))
@@ -1746,7 +1777,15 @@ motion_empty :: proc() {
 			}
 		case s.object == "":
 			heading("Select an object in the s&box scene")
-			muted("Its motion shows here: a chair to sit on, a wall to lean against.", SIZE_SMALL)
+			muted("Its motion shows here: a chair to sit on, a wall to lean against. Or start with a new one:", SIZE_SMALL)
+			if clay.UI()({layout = {sizing = {fit(), fit()}, childGap = pxu(SPACE_2)}}) {
+				if button("motion-new-block", "New block", .Primary, enabled = s.waiting[.Make] == 0) {
+					motion_new_block()
+				}
+				if button("motion-new-prop", "New prop…", enabled = s.waiting[.Make] == 0) {
+					dialog_open_file(.Motion_Prop)
+				}
+			}
 		case s.waiting[.Open] > 0:
 			muted(fmt.tprintf("Opening %s…", s.object_name))
 		case:
@@ -1869,6 +1908,211 @@ motion_choices :: proc() {
 	}
 }
 
+// ---- the object -----------------------------------------------------------------------------------
+
+@(private = "file")
+BLOCK_MODEL :: "models/dev/box.vmdl"
+// The model's side, in inches.
+@(private = "file")
+BLOCK_SIDE :: f32(50)
+// A new block: a seat, in metres.
+@(private = "file")
+BLOCK_SIZE :: [3]f32{0.5, 0.5, 0.45}
+
+@(private = "file")
+motion_triple :: proc(v: [3]f32) -> string {
+	return fmt.tprintf("%f,%f,%f", v.x, v.y, v.z)
+}
+
+// A block or a prop: a new object with it, or the shown object's shape.
+@(private = "file")
+motion_make_shape :: proc(name, model: string, scale: [3]f32, lift: f32, parent := "") {
+	s := &app.motion
+	if s.connection != .Connected || s.waiting[.Make] > 0 {
+		return
+	}
+	// A new one stands beside the last, or in the middle of the scene.
+	at := s.view.placed ? s.view.place.translation : {}
+	if parent == "" && s.view.placed {
+		at.y += 80
+	}
+	ask := motion_ask_new(.Make, "")
+	motion_ask_set(ask, "name", name)
+	motion_ask_set(ask, "model", model)
+	motion_ask_set(ask, "parent", parent)
+	motion_ask_set(ask, "position", motion_triple(at))
+	motion_ask_set(ask, "shape_position", motion_triple(at + {0, 0, lift}))
+	turn := parent != "" ? s.view.place.rotation : 1
+	motion_ask_set(ask, "angles", fmt.tprintf("0,%f,0", math.to_degrees(math.atan2(2 * (turn.w * turn.z + turn.x * turn.y), 1 - 2 * (turn.y * turn.y + turn.z * turn.z)))))
+	motion_ask_set(ask, "scale", motion_triple(scale))
+	motion_send(ask)
+}
+
+@(private = "file")
+motion_new_block :: proc(parent := "") {
+	motion_make_shape("Block", BLOCK_MODEL, BLOCK_SIZE * INCHES / BLOCK_SIDE, BLOCK_SIZE.z * INCHES / 2, parent)
+}
+
+// The one shape of the object that is a child of it: what can be changed here
+// without scaling the object itself.
+@(private = "file")
+motion_shape :: proc() -> (shape: ^motion.Scene_Mesh, own: int) {
+	for &mesh in app.motion.view.scene.meshes {
+		if mesh.own {
+			own += 1
+			shape = &mesh
+		}
+	}
+	if own != 1 || shape.object == app.motion.object {
+		shape = nil
+	}
+	return
+}
+
+// A model chosen for the object, or a new object with it.
+motion_prop_use :: proc(path: string) {
+	s := &app.motion
+	model := motion_asset(path)
+	if model == "" {
+		return
+	}
+	shape, own := motion_shape()
+	switch {
+	case s.object == "" || s.session == "" || own > 0 && shape == nil:
+		motion_make_shape(filepath.stem(model), model, 1, 0)
+	case shape == nil:
+		motion_make_shape("", model, 1, 0, s.object)
+	case:
+		motion_shape_model(shape, model, 1, 0)
+	}
+}
+
+@(private = "file")
+motion_shape_model :: proc(shape: ^motion.Scene_Mesh, model: string, scale: [3]f32, lift: f32) {
+	properties := make(jsondoc.Object, context.temp_allocator)
+	jsondoc.set(&properties, "Model", model)
+	for type in ([2]string{"ModelRenderer", "ModelCollider"}) {
+		ask := motion_ask_new(.Shape, "set_component")
+		motion_ask_set(ask, "id", shape.object)
+		motion_ask_set(ask, "type", type)
+		motion_ask_set(ask, "properties", properties)
+		motion_send(ask)
+	}
+	move := motion_ask_new(.Shape, "set_game_object")
+	motion_ask_set(move, "id", shape.object)
+	motion_ask_set(move, "position", motion_triple(app.motion.view.place.translation + {0, 0, lift}))
+	motion_ask_set(move, "scale", motion_triple(scale))
+	motion_send(move)
+}
+
+// A new size, shown at once; the scene gets it when the drag ends, as one step
+// to undo there. What is held on the object stays on the same spot of it.
+@(private = "file")
+motion_shape_size :: proc(shape: ^motion.Scene_Mesh, size: [3]f32) {
+	s := &app.motion
+	v := &s.view
+	if !v.sizing {
+		v.sizing = true
+		lo, hi, _ := motion.mesh_bounds(shape^)
+		v.size_from = (hi - lo) * shape.place.scale
+		v.size_foot = shape.place.translation + linalg.quaternion128_mul_vector3(shape.place.rotation, [3]f32{(lo.x + hi.x) / 2, (lo.y + hi.y) / 2, lo.z} * shape.place.scale)
+	}
+	motion.mesh_resize(shape, size)
+}
+
+@(private = "file")
+motion_shape_sized :: proc(shape: ^motion.Scene_Mesh) {
+	s := &app.motion
+	v := &s.view
+	v.sizing = false
+	ask := motion_ask_new(.Shape, "set_game_object")
+	motion_ask_set(ask, "id", shape.object)
+	motion_ask_set(ask, "position", motion_triple(shape.place.translation))
+	motion_ask_set(ask, "scale", motion_triple(shape.place.scale))
+	motion_send(ask)
+	lo, hi, _ := motion.mesh_bounds(shape^)
+	grown := (hi - lo) * shape.place.scale / linalg.max(v.size_from, [3]f32{1e-3, 1e-3, 1e-3})
+	ops := make([dynamic]jsondoc.Value, context.temp_allocator)
+	for &node in s.document.nodes {
+		if !node.contact {
+			continue
+		}
+		at := v.place.translation + linalg.quaternion128_mul_vector3(v.place.rotation, node.position * INCHES)
+		local := linalg.quaternion128_mul_vector3(conj(shape.place.rotation), at - v.size_foot) * grown
+		at = v.size_foot + linalg.quaternion128_mul_vector3(shape.place.rotation, local)
+		node.position = linalg.quaternion128_mul_vector3(conj(v.place.rotation), at - v.place.translation) / INCHES
+		append(&ops, motion_op("set_transform", {"nodeId", motion_number(node.id)}, {"position", motion_vector(node.position)}, {"yaw", motion_number(node.yaw)}, {"space", string("object")}))
+	}
+	if len(ops) > 0 {
+		motion_edit("Follow the new size", ops[:])
+	}
+}
+
+@(private = "file")
+motion_object :: proc() {
+	s := &app.motion
+	section_label("Object")
+	shape, own := motion_shape()
+	if shape == nil {
+		if own > 0 {
+			muted("Its shape is part of your scene. Change it in s&box, or make a new object here.", SIZE_SMALL)
+		} else {
+			muted("It has no shape yet.", SIZE_SMALL)
+		}
+		if row() {
+			if button("motion-object-block", own > 0 ? "New block" : "Add a block", enabled = s.waiting[.Make] == 0) {
+				motion_new_block(own > 0 ? "" : s.object)
+			}
+			if button("motion-object-prop", own > 0 ? "New prop…" : "Add a prop…", enabled = s.waiting[.Make] == 0) {
+				dialog_open_file(.Motion_Prop)
+			}
+		}
+		return
+	}
+	lo, hi, block := motion.mesh_bounds(shape^)
+	size := (hi - lo) * shape.place.scale / INCHES
+	changed := false
+	if block {
+		names := [3]string{"Width (m)", "Depth (m)", "Height (m)"}
+		// Width is across the way a character comes from, depth along it.
+		for axis, i in ([3]int{1, 0, 2}) {
+			changed |= scrub("motion-size", names[i], &size[axis], 0.01, 0.05, 10, u32(i))
+		}
+		heights := [4]struct {
+			name:   string,
+			height: f32,
+		}{{"Seat", 0.45}, {"Table", 0.75}, {"Fence", 1}, {"Wall", 2.2}}
+		if row(SPACE_3) {
+			for one, i in heights {
+				if link("motion-height", one.name, u32(i), SIZE_SMALL) {
+					size.z = one.height
+					changed = true
+				}
+			}
+		}
+	} else {
+		percent := shape.place.scale.z * 100
+		if scrub("motion-prop-size", "Size (%)", &percent, 1, 5, 1000) {
+			size *= percent / (shape.place.scale.z * 100)
+			changed = true
+		}
+	}
+	if changed {
+		motion_shape_size(shape, size * INCHES)
+	}
+	if s.view.sizing && !ui.down {
+		motion_shape_sized(shape)
+	}
+	if row() {
+		if button("motion-object-prop", block ? "Use a prop…" : "Another prop…", enabled = s.waiting[.Shape] == 0) {
+			dialog_open_file(.Motion_Prop)
+		}
+		if !block && button("motion-object-block", "Use a block", enabled = s.waiting[.Shape] == 0) {
+			motion_shape_model(shape, BLOCK_MODEL, BLOCK_SIZE * INCHES / BLOCK_SIDE, BLOCK_SIZE.z * INCHES / 2)
+		}
+	}
+}
+
 // The object and what is left to do, while no pose is chosen.
 @(private = "file")
 motion_overview :: proc() {
@@ -1894,6 +2138,7 @@ motion_overview :: proc() {
 		if button("motion-add-pose", "Add pose", enabled = !s.read_only) {
 			motion_add_pose()
 		}
+		motion_object()
 		if s.play_error != "" || len(s.misses) > 0 {
 			section_label("Last time it played")
 			if s.play_error != "" {

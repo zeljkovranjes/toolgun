@@ -2,6 +2,8 @@ package tests
 
 import "core:encoding/base64"
 import "core:fmt"
+import "core:math"
+import "core:math/linalg"
 import "core:slice"
 import "core:testing"
 
@@ -60,6 +62,30 @@ motion_scene_reads_the_object :: proc(t: ^testing.T) {
 	}
 	_, known := motion.scene_read(parsed(t, `{"ground":null}`)).ground.?
 	testing.expect(t, !known)
+}
+
+@(test)
+motion_scene_resizes_a_block_where_it_stands :: proc(t: ^testing.T) {
+	corners: [8][3]f32
+	for &p, i in corners {
+		p = {i & 1 == 0 ? -25 : 25, i & 2 == 0 ? -25 : 25, i & 4 == 0 ? -25 : 25}
+	}
+	// Turned a quarter, and standing on z = 4.
+	turn := linalg.quaternion_angle_axis_f32(math.PI / 2, {0, 0, 1})
+	mesh := motion.Scene_Mesh{positions = corners[:], place = {translation = {10, 20, 29}, rotation = turn, scale = {1, 1, 1}}}
+	_, _, block := motion.mesh_bounds(mesh)
+	testing.expect(t, block)
+	motion.mesh_resize(&mesh, {100, 25, 10})
+	testing.expect_value(t, mesh.place.scale, [3]f32{2, 0.5, 0.2})
+	testing.expect(t, linalg.length(mesh.place.translation - {10, 20, 9}) < 1e-3)
+
+	// A prop with its origin at its foot stays on it.
+	prop := [4][3]f32{{-1, -1, 0}, {1, 1, 0}, {0, 0, 5}, {1, 0, 8}}
+	mesh = {positions = prop[:], place = {translation = {1, 2, 3}, rotation = 1, scale = {1, 1, 1}}}
+	_, _, block = motion.mesh_bounds(mesh)
+	testing.expect(t, !block)
+	motion.mesh_resize(&mesh, {4, 4, 16})
+	testing.expect(t, linalg.length(mesh.place.translation - {1, 2, 3}) < 1e-3)
 }
 
 @(test)
