@@ -416,7 +416,7 @@ motion_take :: proc(ask: ^Motion_Ask) {
 		for shipped in ([2]bool{false, true}) {
 			for item in paths {
 				path, is_text := item.(string)
-				if is_text && strings.has_prefix(path, "motionbricks/") == shipped && !strings.contains(path, "/locomotion_") {
+				if is_text && motion.shipped(path) == shipped && !strings.contains(path, "/locomotion_") {
 					append(&list, strings.clone(path, allocator))
 				}
 			}
@@ -939,7 +939,7 @@ motion_import :: proc(path, clip: string) {
 	allocator := motion_ask_allocator(ask)
 	ask.about = strings.clone(path, allocator)
 	ask.clip = strings.clone(clip, allocator)
-	ask.to = usecases.motion_clip_free_path(app.services, fmt.tprintf("%s/Assets/motions/clips", motion_project()), path, clip, allocator)
+	ask.to = usecases.motion_clip_free_path(app.services, fmt.tprintf("%s/Assets/%s", motion_project(), motion.CLIPS_FOLDER), path, clip, allocator)
 	if engine, chosen := app.engine.?; chosen {
 		ask.engine = strings.clone(engine.path, allocator)
 	}
@@ -1526,7 +1526,7 @@ motion_choices :: proc() {
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
 					label(motion.clip_name(path), t.text, SIZE_SMALL, wrap = .None)
 				}
-				if strings.has_prefix(path, "motionbricks/") {
+				if motion.shipped(path) {
 					label("MotionBricks", t.text_muted, SIZE_SMALL, wrap = .None)
 				}
 			}

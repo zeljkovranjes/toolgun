@@ -87,8 +87,9 @@ a_pose_with_its_back_to_a_wall_is_walked_to_from_the_open_side :: proc(t: ^testi
 @(test)
 motion_names_become_file_names :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
-	testing.expect_value(t, motion.document_path("Old Chair (2)"), "motions/old_chair_2.smart_primitive.json")
-	testing.expect_value(t, motion.document_path("  "), "motions/motion.smart_primitive.json")
+	testing.expect_value(t, motion.document_path("Old Chair (2)"), "motionbricks/motions/old_chair_2.smart_primitive.json")
+	testing.expect(t, !motion.shipped(motion.document_path("Old Chair")) && motion.shipped("motionbricks/primitives/sit.smart_primitive.json"))
+	testing.expect_value(t, motion.document_path("  "), "motionbricks/motions/motion.smart_primitive.json")
 	testing.expect_value(t, motion.clip_file(`C:\\Mocap\\Lean Wall.v2.fbx`), "lean_wall_v2.clip.json")
 	testing.expect_value(t, motion.clip_name("clips/lean.clip.json"), "lean")
 }

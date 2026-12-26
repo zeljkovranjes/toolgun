@@ -485,9 +485,21 @@ PIN_NAMES := [Pin]string {
 	.Right_Foot = "Right foot",
 }
 
+// Where the project's own motions and clips are, under its Assets. A game is
+// published with MotionBricks' folder; motions elsewhere, which only their
+// objects name, would be left out of it. MotionBricks' updates replace just the
+// files that came with it.
+MOTIONS_FOLDER :: "motionbricks/motions/"
+CLIPS_FOLDER :: MOTIONS_FOLDER + "clips"
+
+// Whether a motion came with MotionBricks.
+shipped :: proc(path: string) -> bool {
+	return strings.has_prefix(path, "motionbricks/") && !strings.has_prefix(path, MOTIONS_FOLDER)
+}
+
 // Where a new motion of this name is saved, under the project's Assets.
 document_path :: proc(name: string, allocator := context.allocator) -> string {
-	return strings.concatenate({"motions/", plain_name(name, "motion"), ".smart_primitive.json"}, allocator)
+	return strings.concatenate({MOTIONS_FOLDER, plain_name(name, "motion"), ".smart_primitive.json"}, allocator)
 }
 
 // The clip file a motion file, or one of its several clips, becomes.
