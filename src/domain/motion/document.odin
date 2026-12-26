@@ -274,29 +274,37 @@ PIN_NAMES := [Pin]string {
 
 // Where a new motion of this name is saved, under the project's Assets.
 document_path :: proc(name: string, allocator := context.allocator) -> string {
-	b := strings.builder_make(allocator)
-	strings.write_string(&b, "motions/")
-	start := strings.builder_len(b)
-	for c in strings.trim_space(name) {
+	return strings.concatenate({"motions/", plain_name(name, "motion"), ".smart_primitive.json"}, allocator)
+}
+
+// The clip file a motion file becomes.
+clip_file :: proc(path: string, allocator := context.allocator) -> string {
+	at := max(strings.last_index_byte(path, '/'), strings.last_index_byte(path, '\\'))
+	name := path[at + 1:]
+	if dot := strings.last_index_byte(name, '.'); dot > 0 {
+		name = name[:dot]
+	}
+	return strings.concatenate({plain_name(name, "clip"), ".clip.json"}, allocator)
+}
+
+// A name as a file name: small letters, digits and single underscores.
+@(private)
+plain_name :: proc(name, otherwise: string) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	for c in name {
 		switch c {
 		case 'a' ..= 'z', '0' ..= '9':
 			strings.write_rune(&b, c)
 		case 'A' ..= 'Z':
 			strings.write_rune(&b, c + 32)
 		case:
-			if n := strings.builder_len(b); n > start && b.buf[n - 1] != '_' {
+			if n := len(b.buf); n > 0 && b.buf[n - 1] != '_' {
 				strings.write_byte(&b, '_')
 			}
 		}
 	}
-	for strings.builder_len(b) > start && b.buf[len(b.buf) - 1] == '_' {
-		pop(&b.buf)
-	}
-	if strings.builder_len(b) == start {
-		strings.write_string(&b, "motion")
-	}
-	strings.write_string(&b, ".smart_primitive.json")
-	return strings.to_string(b)
+	plain := strings.trim_right(strings.to_string(b), "_")
+	return plain != "" ? plain : otherwise
 }
 
 // A clip's name without its folders and endings.
@@ -324,12 +332,13 @@ problem_text :: proc(problem: string, allocator := context.allocator) -> string 
 }
 
 // How far a hand or foot ended from where the pose has it, from one of the
-// preview's endpoint errors; "" when it is close enough not to matter.
+// preview's endpoint errors; "" when it is close enough not to matter, or the
+// next motion was allowed to take over before it.
 miss_text :: proc(value: jsondoc.Value, document: Document, allocator := context.allocator) -> string {
 	CLOSE :: 1.0
 	object, _ := value.(jsondoc.Object)
 	inches := number(object, "inches")
-	if inches < CLOSE {
+	if inches < CLOSE || flag(object, "soft", false) {
 		return ""
 	}
 	pose := ""
@@ -350,4 +359,36 @@ miss_text :: proc(value: jsondoc.Value, document: Document, allocator := context
 		part = "the right foot"
 	}
 	return fmt.aprintf("%s: %s ended %.0f cm away.", pose, part, inches * 2.54, allocator = allocator)
+}
+
+// Where a character starts for the first pose of an order when the way
+// MotionBricks would take leads through the object: from the open side, facing
+// the pose. ok is false when its own way is as good.
+//
+// It starts a metre behind the pose. A pose with its back to a wall has the
+// wall there.
+open_start :: proc(document: Document, sequence: Sequence) -> (start: Place, ok: bool) {
+	BEHIND :: 39.37
+	AWAY :: 70
+	if len(sequence.steps) == 0 || len(document.nodes) == 0 {
+		return
+	}
+	first := node_find(document, sequence.steps[0])
+	if first == nil {
+		return
+	}
+	pose := first.world.? or_return
+	object := document.nodes[0].world.? or_return
+	out := pose.position.xy - object.position.xy
+	distance := math.sqrt(out.x * out.x + out.y * out.y)
+	if distance < 1 {
+		return
+	}
+	turn := math.to_radians(pose.yaw)
+	behind := pose.position.xy - [2]f32{math.cos(turn), math.sin(turn)} * BEHIND - object.position.xy
+	if math.sqrt(behind.x * behind.x + behind.y * behind.y) >= distance {
+		return
+	}
+	at := pose.position.xy + out / distance * AWAY
+	return {{at.x, at.y, pose.position.z}, math.to_degrees(math.atan2(-out.y, -out.x))}, true
 }

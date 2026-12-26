@@ -56,6 +56,8 @@ Motion_State :: struct {
 	// again by it alone.
 	sessions:   map[string]string,
 	node:       int,
+	// The pose a file being imported is for.
+	import_node: int,
 	sequence:   int,
 	name:       Field,
 	// The project's clips, under its Assets, and what narrows their list. The
@@ -83,7 +85,10 @@ Motion_State :: struct {
 	},
 }
 
-motion_clips := [1]sdl.DialogFileFilter{{name = "Clip (.clip.json or SOMA .bvh)", pattern = "json;bvh"}}
+motion_clips := [2]sdl.DialogFileFilter {
+	{name = "Motion (FBX, BVH, glTF, GLB, VRM, MMD, .clip.json)", pattern = "fbx;bvh;gltf;glb;vrm;vmd;json;vmdl"},
+	{name = "All files", pattern = "*"},
+}
 
 @(private = "file")
 POLL_MS :: 100
@@ -413,6 +418,14 @@ motion_take :: proc(ask: ^Motion_Ask) {
 		if about_shown {
 			motion_keep(&s.error, error)
 		}
+	case .Import:
+		motion_keep(&s.error, error)
+		if error == "" {
+			motion_clips_ask()
+			if s.import_node != 0 && s.import_node == s.node {
+				motion_clip_use(ask.to)
+			}
+		}
 	case .Clips:
 		if error != "" {
 			motion_keep(&s.error, error)
@@ -658,7 +671,30 @@ motion_dialog_answer :: proc(purpose: Dialog, path: string) {
 	if purpose != .Motion_Clip || s.node == 0 || path == "" {
 		return
 	}
-	motion_clip_use(path)
+	if usecases.motion_clip_ready(path) {
+		motion_clip_use(path)
+	} else {
+		motion_import(path)
+	}
+}
+
+// Brings a motion file onto the skeleton MotionBricks uses, beside the
+// project's motions, and takes it for the pose.
+@(private = "file")
+motion_import :: proc(path: string) {
+	s := &app.motion
+	if s.waiting[.Import] > 0 || motion_project() == "" {
+		return
+	}
+	ask := motion_ask_new(.Import, "")
+	allocator := motion_ask_allocator(ask)
+	ask.about = strings.clone(path, allocator)
+	ask.to = fmt.aprintf("%s/Assets/motions/clips/%s", motion_project(), motion.clip_file(path, context.temp_allocator), allocator = allocator)
+	if engine, chosen := app.engine.?; chosen {
+		ask.engine = strings.clone(engine.path, allocator)
+	}
+	s.import_node = s.node
+	motion_send(ask)
 }
 
 @(private = "file")
@@ -730,6 +766,12 @@ motion_play :: proc() {
 			motion_about_session(ask)
 			motion_ask_set(ask, "sequence", sequence.name)
 			motion_ask_set(ask, "model", string(MOTION_CHARACTER))
+			if start, open := motion.open_start(s.document, sequence); open {
+				place := make(jsondoc.Object, context.temp_allocator)
+				jsondoc.set(&place, "position", motion_vector(start.position))
+				jsondoc.set(&place, "yaw", motion_number(start.yaw))
+				motion_ask_set(ask, "start", place)
+			}
 			motion_send(ask)
 		}
 	}
@@ -761,6 +803,13 @@ motion_preview :: proc(preview: jsondoc.Object) {
 motion_frame :: proc() {
 	s := &app.motion
 	motion_poll()
+	if !ui.dragging && len(ui.drops) > 0 {
+		if s.node != 0 {
+			motion_dialog_answer(.Motion_Clip, ui.drops[0])
+		}
+		clear(&ui.drops)
+		ui.dropped = ""
+	}
 	switch {
 	case key_pressed(sdl.K_Z, CTRL + SHIFT), key_pressed(sdl.K_Y, CTRL):
 		motion_history_step("motionbricks_session_redo")
@@ -828,7 +877,9 @@ motion_header :: proc() {
 	if open && s.dirty {
 		status = "Not saved yet"
 	}
-	if s.playing == "loading" {
+	if s.waiting[.Import] > 0 {
+		status = "Bringing the motion onto MotionBricks' skeleton…"
+	} else if s.playing == "loading" {
 		status = "Loading the motion model…"
 	} else if motion_playing() {
 		status = fmt.tprintf("Playing · %.1f s", s.play_time)
