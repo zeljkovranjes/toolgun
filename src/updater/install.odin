@@ -22,7 +22,7 @@ when ODIN_OS == .Windows {
 
 // Only these release entries belong to Toolgun. Publish VERSION last.
 DIRECTORIES :: [?]string{"hook", "unreal", "mocap"}
-FILES :: [?]string{CLI, UPDATER, "toolgun-hook.dll", SDL, "README.md", "meshoptimizer.LICENSE", GUI, "VERSION"}
+FILES :: [?]string{CLI, UPDATER, "toolgun-hook.dll", SDL, "README.md", "meshoptimizer.LICENSE", "soma.LICENSE", GUI, "VERSION"}
 
 join :: proc(parent, name: string) -> string {
 	path, _ := os.join_path({parent, name}, context.temp_allocator)

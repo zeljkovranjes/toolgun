@@ -141,4 +141,4 @@ All 30 finger joints moved. The largest rotation difference between builds was u
 
 ## License
 
-Toolgun has no project-wide license yet. The motion capture worker is for noncommercial research and education. Model weights are not bundled. See the [third-party notices](mocap/Worker/THIRD_PARTY_NOTICES), [GVHMR terms](mocap/Inference/Gvhmr.LICENSE), and [SMPL-X license](https://smpl-x.is.tue.mpg.de/modellicense.html).
+Toolgun has no project-wide license yet. The motion capture worker is for noncommercial research and education. Model weights are not bundled. The SOMA skeleton for MotionBricks clips is adapted from [NVIDIA MotionBricks](src/domain/motion/soma.LICENSE). See the [third-party notices](mocap/Worker/THIRD_PARTY_NOTICES), [GVHMR terms](mocap/Inference/Gvhmr.LICENSE), and [SMPL-X license](https://smpl-x.is.tue.mpg.de/modellicense.html).

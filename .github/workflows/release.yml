@@ -220,7 +220,7 @@ jobs:
           [ "$RUNNER_OS" = Windows ] && exe=.exe
           pkg=dist/$PACKAGE
           mkdir -p "$pkg"
-          cp "build/toolgun$exe" "build/toolgun-gui$exe" "build/toolgun-update$exe" build/toolgun-hook.dll README.md src/domain/meshoptimizer.LICENSE "$pkg/"
+          cp "build/toolgun$exe" "build/toolgun-gui$exe" "build/toolgun-update$exe" build/toolgun-hook.dll README.md src/domain/meshoptimizer.LICENSE src/domain/motion/soma.LICENSE "$pkg/"
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             printf '%s\n' "${GITHUB_REF_NAME#v}" >"$pkg/VERSION"
           fi
@@ -277,6 +277,9 @@ jobs:
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             test "$(smoke/$PACKAGE/toolgun$exe --version | tr -d '\r')" = "toolgun ${GITHUB_REF_NAME#v}"
           fi
+          # The licenses of what is built in come with it.
+          grep -q "NVIDIA CORPORATION" "smoke/$PACKAGE/soma.LICENSE"
+          test -s "smoke/$PACKAGE/meshoptimizer.LICENSE"
           "smoke/$PACKAGE/toolgun$exe" --help
           "smoke/$PACKAGE/toolgun-gui$exe" --help
 
@@ -287,6 +290,8 @@ jobs:
           stage=$old/.toolgun-update-smoke
           cp -R "smoke/$PACKAGE" "$old"
           echo 0.0.1 >"$old/VERSION"
+          # Versions before the motion editor do not have this one.
+          rm "$old/soma.LICENSE"
           mkdir "$stage"
           cp -R "smoke/$PACKAGE" "$stage/$next"
           echo 0.0.2 >"$stage/$next/VERSION"
@@ -302,6 +307,7 @@ jobs:
             sleep 1
           done
           test "$(tr -d '\r\n' <"$old/VERSION")" = 0.0.2
+          cmp "$old/soma.LICENSE" "smoke/$PACKAGE/soma.LICENSE"
           test ! -e "$old/.toolgun-update.lock"
           test ! -e "$stage/$next"
           # The updater started the new launcher: end it.

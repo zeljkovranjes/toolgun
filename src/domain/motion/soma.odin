@@ -7,9 +7,10 @@ import "core:strings"
 import "../../domain"
 
 // The SOMA skeleton, which MotionBricks' clips and motions are on: 77 joints
-// in metres, Y up, facing +Z. Its rest pose comes from NVIDIA MotionBricks'
-// SOMA rest skeleton (Apache-2.0) through sbox-motionbricks'
-// SomaRestSkeleton.Generated.cs.
+// in metres, Y up, facing +Z. Its rest pose is adapted from NVIDIA
+// MotionBricks' SOMA rest skeleton, Copyright (c) 2026 NVIDIA CORPORATION &
+// AFFILIATES, through sbox-motionbricks' SomaRestSkeleton.Generated.cs: see
+// soma.LICENSE, which goes into every package.
 
 @(private = "file")
 Joint :: struct {
