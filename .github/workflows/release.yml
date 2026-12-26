@@ -168,6 +168,13 @@ jobs:
           odin test tests -out:build/attachment-tests -vet -strict-style "${flags[@]}" \
             -define:ODIN_TEST_NAMES=tests.attachment_settings_survive_the_setup_and_the_command,tests.attachments_without_the_newer_settings_keep_the_standard_look,tests.attachment_settings_that_make_no_sense_are_refused,tests.fitted_attachments_change_the_stats_and_the_shot,tests.a_scopes_lens_is_found_and_set_by_hand,tests.an_own_lens_faces_the_eye_with_the_picture_across_it,tests.the_lens_look_changes_what_is_drawn_in_it,tests.night_vision_raises_the_dark_in_its_own_colours,tests.a_bake_carries_the_attachments,tests.a_melee_weapon_gets_hands_and_every_move,tests.the_test_range_blocks_and_hits_hard,tests.collapsed_tool_categories_are_remembered
 
+      - name: Check the motion editor's connection, motions and clips
+        run: |
+          flags=()
+          if [ "$RUNNER_OS" = Windows ]; then flags+=(-linker:msvc); fi
+          odin test tests -out:build/motion-tests -vet -strict-style "${flags[@]}" \
+            -define:ODIN_TEST_NAMES=tests.editor_call_takes_its_own_answer,tests.editor_call_gives_the_tools_own_error,tests.editor_call_reads_json_given_as_text,tests.editor_call_after_the_editor_closed,tests.a_motion_document_reads,tests.a_motion_of_a_newer_version_is_refused,tests.token_times_match_the_model,tests.a_pose_with_its_back_to_a_wall_is_walked_to_from_the_open_side,tests.motion_names_become_file_names,tests.problems_are_said_in_plain_words,tests.places_count_from_the_object_however_deep_a_node_is,tests.contacts_survive_reading_and_writing,tests.a_soma_clip_is_written_as_motionbricks_reads_it,tests.every_role_has_its_soma_joint
+
       - name: Check that breakable props are cut, written and replaced
         run: |
           flags=()

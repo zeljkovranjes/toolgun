@@ -523,11 +523,11 @@ plain_name :: proc(name, otherwise: string) -> string {
 	return plain != "" ? plain : otherwise
 }
 
-// A clip's name without its folders and endings.
+// A clip's or motion's name without its folders and endings.
 clip_name :: proc(path: string) -> string {
 	at := max(strings.last_index_byte(path, '/'), strings.last_index_byte(path, '\\'))
 	name := path[at + 1:]
-	for ending in ([]string{".clip.json", ".soma.bvh", ".bvh"}) {
+	for ending in ([]string{".clip.json", ".smart_primitive.json", ".soma.bvh", ".bvh"}) {
 		if strings.has_suffix(name, ending) {
 			return name[:len(name) - len(ending)]
 		}

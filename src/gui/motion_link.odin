@@ -36,9 +36,15 @@ Motion_Ask_Kind :: enum {
 	// The MotionBricks characters in the scene.
 	Characters,
 	Clips,
+	// Whether the motion model is installed.
+	Status,
+	// Opens MotionBricks' page that installs it, in the editor.
+	Install,
 }
 
 Motion_Ask :: struct {
+	// An opened motion is for the object to use as it is.
+	use:       bool,
 	kind:      Motion_Ask_Kind,
 	tool:      string,
 	arguments: jsondoc.Object,
