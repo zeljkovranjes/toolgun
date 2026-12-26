@@ -109,6 +109,10 @@ Motion_State :: struct {
 	// What the last ask failed with.
 	error:      string,
 	message:    string,
+	// Saving was asked for while a change was on its way: it comes after it.
+	saving:     bool,
+	// When the window was told to close while something was on its way, or 0.
+	closing:    u64,
 	// Asks on their way, by kind, and edits that wait for the one before.
 	waiting:    [Motion_Ask_Kind]int,
 	pending:    [dynamic]^Motion_Ask,
@@ -148,6 +152,8 @@ motion_clips := [2]sdl.DialogFileFilter {
 POLL_MS :: 100
 @(private = "file")
 RETRY_MS :: 2000
+
+CLOSE_WAIT_MS :: 3000
 
 // Why the tool cannot be opened now, or "".
 motion_blocked :: proc() -> string {
@@ -288,7 +294,7 @@ motion_forget :: proc() {
 	s.document, s.problems = {}, nil
 	s.revision, s.node, s.sequence = 0, 0, 0
 	s.dirty, s.read_only, s.copied, s.choosing = false, false, false, false
-	s.placing, s.naming, s.swapping = nil, false, false
+	s.placing, s.naming, s.swapping, s.saving = nil, false, false, false
 	s.several, s.several_names = "", nil
 	motion_misses_clear()
 	for ask in s.pending {
@@ -312,6 +318,15 @@ motion_poll :: proc() {
 		windows[.Motion].again = true
 	}
 	now := sdl.GetTicks()
+	if s.closing != 0 && !motion_close_held() {
+		if s.connection == .Connected && !motion_unsettled() && s.error != "" {
+			// It did not go through: the window stays to say so.
+			s.closing = 0
+		} else {
+			event := sdl.Event{window = {type = .WINDOW_CLOSE_REQUESTED, windowID = windows[.Motion].id}}
+			_ = sdl.PushEvent(&event)
+		}
+	}
 	if now - s.tried > RETRY_MS && (s.connection == .None || s.connection == .Connected && s.installed == false) {
 		motion_connect()
 	}
@@ -319,6 +334,9 @@ motion_poll :: proc() {
 		return
 	}
 	motion_edits_send()
+	if s.saving && !motion_editing() && s.waiting[.Save] == 0 {
+		motion_save()
+	}
 	if s.no_model && s.waiting[.Status] == 0 && now - s.status_at > RETRY_MS {
 		s.status_at = now
 		motion_send(motion_ask_new(.Status, "motionbricks_status"))
@@ -344,6 +362,27 @@ motion_poll :: proc() {
 motion_editing :: proc() -> bool {
 	s := &app.motion
 	return len(s.pending) > 0 || s.waiting[.Edit] + s.waiting[.History] > 0
+}
+
+// A change, a save or giving the motion to its object is not through yet.
+@(private = "file")
+motion_unsettled :: proc() -> bool {
+	s := &app.motion
+	return motion_editing() || s.saving || s.waiting[.Save] + s.waiting[.Apply] > 0
+}
+
+// Whether the window stays open a moment longer for what is still on its way.
+// An editor that does not answer does not hold it long.
+motion_close_held :: proc() -> bool {
+	s := &app.motion
+	now := sdl.GetTicks()
+	if s.connection != .Connected || !motion_unsettled() || s.closing != 0 && now - s.closing > CLOSE_WAIT_MS {
+		return false
+	}
+	if s.closing == 0 {
+		s.closing = max(now, 1)
+	}
+	return true
 }
 
 @(private = "file")
@@ -506,6 +545,10 @@ motion_take :: proc(ask: ^Motion_Ask) {
 			return
 		}
 		motion_keep(&s.error, error)
+		if error != "" {
+			// What is saved then would not be what the window showed.
+			s.saving = false
+		}
 		if error == "" {
 			s.revision = motion_int(object, "revision")
 			motion_history(object)
@@ -633,6 +676,10 @@ motion_selection :: proc(object: jsondoc.Object) {
 	}
 	// Nothing selected keeps the last object, so clicking away loses nothing.
 	if id == "" || id == s.object || s.installed != true {
+		return
+	}
+	// The next look at the selection comes in a moment.
+	if motion_unsettled() {
 		return
 	}
 	motion_leave()
@@ -827,7 +874,11 @@ motion_history_step :: proc(tool: string) {
 @(private = "file")
 motion_save :: proc() {
 	s := &app.motion
-	if s.session == "" || motion_editing() || s.waiting[.Save] > 0 {
+	if s.session == "" {
+		return
+	}
+	s.saving = motion_editing() || s.waiting[.Save] > 0
+	if s.saving {
 		return
 	}
 	ask := motion_ask_new(.Save, "motionbricks_session_save")
@@ -1552,7 +1603,7 @@ motion_order :: proc() {
 				heading(s.object_name)
 			}
 			// Changes not saved would be left behind.
-			if !s.dirty && link("motion-swap", "Use another…", size = SIZE_SMALL) {
+			if !s.dirty && !motion_unsettled() && link("motion-swap", "Use another…", size = SIZE_SMALL) {
 				s.swapping = true
 				motion_send(motion_ask_new(.Motions, "motionbricks_list_primitives"))
 			}

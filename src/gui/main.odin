@@ -358,6 +358,9 @@ handle_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
 	w.dirty = true
 	#partial switch event.type {
 	case .WINDOW_CLOSE_REQUESTED:
+		if w.kind == .Motion && motion_close_held() {
+			return true
+		}
 		if w.kind != .Main || !toolgun_update_leave(false) {
 			window_close(w.kind)
 		}
@@ -383,6 +386,9 @@ handle_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
 		w.wheel += {event.wheel.x, event.wheel.y}
 	case .KEY_DOWN:
 		if w.kind != .Main && event.key.key == sdl.K_W && mods_match(event.key.mod, CTRL) {
+			if w.kind == .Motion && motion_close_held() {
+				return true
+			}
 			window_close(w.kind)
 			return true
 		}
