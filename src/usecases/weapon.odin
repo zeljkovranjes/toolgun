@@ -1019,6 +1019,23 @@ weapon_solve :: proc(session: ^Weapon_Session, fast := false) {
 	session.setup.baked = weapon_baked_grip(session)
 }
 
+// Both hands at a long handle, for a motion that brings the arms there: the
+// character's own melee pose does not.
+@(private)
+weapon_solve_both :: proc(session: ^Weapon_Session) {
+	if !session.has_grip || session.grip.left != nil {
+		return
+	}
+	primary, support, ok := grip_inputs(session)
+	if !ok || support == nil {
+		return
+	}
+	options := grip_options(session, false)
+	options.keep_support = true
+	session.grip = weapon.grip_solve(session.analysis, primary, support, &session.rig, &session.reference, options)
+	weapon_seat_in_hand(session)
+}
+
 // Whether the user moved or turned the weapon in the hand (Grip page,
 // --offset, --offset-angles).
 weapon_offset_moved :: proc(offset: weapon.XForm) -> bool {

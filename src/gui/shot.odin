@@ -108,6 +108,8 @@ shot_parse :: proc(args: []string) {
 				shot.window = .Arm
 			case "weapon":
 				shot.window = .Weapon
+			case "hold":
+				shot.window = .Hold
 			case "ragdoll":
 				shot.window = .Ragdoll
 			case "sway":
@@ -181,6 +183,8 @@ shot_parse :: proc(args: []string) {
 			arm_shot_flag(args[i], value)
 		case "--weapon-file", "--weapon-character", "--weapon-type", "--weapon-hold", "--weapon-page", "--weapon-view", "--weapon-yaw", "--weapon-pitch", "--weapon-clip", "--weapon-time", "--weapon-eye", "--weapon-angles", "--weapon-fov", "--weapon-project", "--weapon-grip", "--weapon-offset", "--weapon-offset-angles", "--weapon-drag", "--weapon-scale", "--weapon-fit", "--weapon-bake", "--weapon-stats", "--weapon-attach", "--weapon-attach-set", "--weapon-sounds", "--weapon-skins", "--weapon-skin", "--weapon-throw", "--weapon-aim", "--weapon-test", "--weapon-distance", "--weapon-sound":
 			weapon_shot_flag(args[i], value)
+		case "--hold", "--hold-time", "--hold-part", "--hold-mode", "--hold-yaw", "--hold-zoom":
+			hold_shot_flag(args[i], value)
 		case "--ragdoll-model", "--ragdoll-select", "--ragdoll-pose", "--ragdoll-show", "--ragdoll-angle", "--ragdoll-yaw", "--ragdoll-edit", "--ragdoll-mode", "--ragdoll-to", "--ragdoll-write":
 			ragdoll_shot_flag(args[i], value)
 		case "--sway-model", "--sway-angle", "--sway-yaw", "--sway-set", "--sway-select", "--sway-filter", "--sway-cut", "--sway-shake", "--sway-clip", "--sway-to", "--sway-write":
@@ -316,6 +320,7 @@ shot_start :: proc() {
 	rigger_shot_start()
 	arm_shot_start()
 	weapon_shot_start()
+	hold_shot_start()
 	ragdoll_shot_start()
 	sway_shot_start()
 	lod_shot_start()

@@ -90,6 +90,16 @@ Job_Kind :: enum {
 	// The stock third-person animations downloaded into a project.
 	Weapon_Stock,
 	Weapon_Attach,
+	// Hold item: a motion read with its character, the item fitted into it, the
+	// item's shape, and its hand places found again.
+	Hold_Open,
+	Hold_Fit,
+	Hold_Shape,
+	Hold_Prepare,
+	// Without Movie Maker: an animation opened, an item added, the result saved.
+	Hold_Start,
+	Hold_Add,
+	Hold_Save,
 	// Ragdoll and hitboxes: a model read and mapped; a ragdoll written.
 	Ragdoll_Open,
 	Ragdoll_Write,
@@ -243,6 +253,7 @@ Job :: struct {
 	arm:               Arm_Job,
 	// The Weapon Importer's inputs and results.
 	weapon:            Weapon_Job,
+	hold:              Hold_Job,
 	ragdoll:           Ragdoll_Job,
 	sway:              Sway_Job,
 	lod:               Lod_Job,
@@ -534,6 +545,8 @@ job_run :: proc(job: ^Job) {
 		arm_job_run(job, s)
 	case .Weapon_Open, .Weapon_Bake, .Weapon_Stock, .Weapon_Attach:
 		weapon_job_run(job, s)
+	case .Hold_Open, .Hold_Fit, .Hold_Shape, .Hold_Prepare, .Hold_Start, .Hold_Add, .Hold_Save:
+		hold_job_run(job, s)
 	case .Ragdoll_Open, .Ragdoll_Write:
 		ragdoll_job_run(job, s)
 	case .Sway_Open, .Sway_Write, .Sway_Stock, .Sway_Clip:

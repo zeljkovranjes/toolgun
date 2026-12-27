@@ -1,0 +1,427 @@
+package usecases
+
+import "base:runtime"
+import "core:fmt"
+import "core:hash"
+import "core:path/filepath"
+import "core:strings"
+import "core:time"
+
+import "../domain/hold"
+import "../domain/weapon"
+import "../formats/model"
+import "../formats/resource"
+
+// Hold item in a project: the button for Movie Maker, and the characters whose
+// holds it keeps in PROJECT/.toolgun/hold, one folder each. open.txt there
+// names the one that is shown, in the window and in Movie Maker alike.
+
+HOLD_LIBRARY_FILES := #load_directory("../../library/hold_item/Editor")
+HOLD_LIBRARY_PROJECT :: #load("../../library/hold_item/hold_item.sbproj")
+
+@(private = "file")
+HOLD_LIBRARY_FOLDER :: "Libraries/hold_item"
+
+Hold_Button :: enum u8 {
+	Missing,
+	// Another version's.
+	Old,
+	Installed,
+}
+
+// path is a project's folder or its .sbproj; "" when it is neither.
+hold_project :: proc(s: Services, path: string, allocator := context.allocator) -> string {
+	folder := strings.trim_space(path)
+	if folder == "" {
+		return ""
+	}
+	if strings.has_suffix(strings.to_lower(folder, context.temp_allocator), ".sbproj") {
+		return s.files.kind(folder) == .File ? strings.clone(filepath.dir(folder), allocator) : ""
+	}
+	entries, ok := s.files.list_directory(folder, context.temp_allocator)
+	if !ok {
+		return ""
+	}
+	for e in entries {
+		if e.kind == .File && strings.has_suffix(strings.to_lower(e.name, context.temp_allocator), ".sbproj") {
+			return strings.clone(folder, allocator)
+		}
+	}
+	return ""
+}
+
+hold_button :: proc(s: Services, project: string) -> Hold_Button {
+	folder := join({project, HOLD_LIBRARY_FOLDER}, context.temp_allocator)
+	if s.files.kind(join({folder, "hold_item.sbproj"}, context.temp_allocator)) != .File {
+		return .Missing
+	}
+	for file in HOLD_LIBRARY_FILES {
+		data, ok := s.files.read_file(join({folder, "Editor", file.name}, context.temp_allocator), context.temp_allocator)
+		if !ok || string(data) != string(file.data) {
+			return .Old
+		}
+	}
+	return .Installed
+}
+
+// Writes the button into the project, over an older one.
+hold_button_install :: proc(s: Services, project: string) -> (error: string) {
+	folder := join({project, HOLD_LIBRARY_FOLDER}, context.temp_allocator)
+	editor := join({folder, "Editor"}, context.temp_allocator)
+	failed := fmt.tprintf("Cannot write into %s.", folder)
+	if !s.files.make_directory(editor) {
+		return failed
+	}
+	for file in HOLD_LIBRARY_FILES {
+		if !s.files.write_file(join({editor, file.name}, context.temp_allocator), file.data) {
+			return failed
+		}
+	}
+	if !s.files.write_file(join({folder, "hold_item.sbproj"}, context.temp_allocator), HOLD_LIBRARY_PROJECT) {
+		return failed
+	}
+	return ""
+}
+
+// Takes the button out of the project, with nothing in its folder that is not
+// Toolgun's: what someone put beside it stays.
+hold_button_remove :: proc(s: Services, project: string) -> (error: string) {
+	folder := join({project, HOLD_LIBRARY_FOLDER}, context.temp_allocator)
+	editor := join({folder, "Editor"}, context.temp_allocator)
+	for file in HOLD_LIBRARY_FILES {
+		_ = s.files.remove_all(join({editor, file.name}, context.temp_allocator))
+	}
+	_ = s.files.remove_all(join({folder, "hold_item.sbproj"}, context.temp_allocator))
+	for path in ([2]string{editor, folder}) {
+		if s.files.kind(path) == .Missing {
+			continue
+		}
+		if entries, ok := s.files.list_directory(path, context.temp_allocator); !ok || len(entries) > 0 {
+			break
+		}
+		_ = s.files.remove_all(path)
+	}
+	if hold_button(s, project) != .Missing {
+		return fmt.tprintf("Cannot remove %s.", folder)
+	}
+	return ""
+}
+
+// Where this toolgun is, for the button in Movie Maker.
+hold_location_write :: proc(s: Services) {
+	config := s.env.config_directory(context.temp_allocator)
+	program := s.env.executable_path(context.temp_allocator)
+	if config == "" || program == "" {
+		return
+	}
+	path := join({config, "location.txt"}, context.temp_allocator)
+	folder := filepath.dir(program)
+	if data, ok := s.files.read_file(path, context.temp_allocator); ok && string(data) == folder {
+		return
+	}
+	if s.files.make_directory(config) {
+		_ = s.files.write_file(path, transmute([]byte)folder)
+	}
+}
+
+Hold_Entry :: struct {
+	folder: string,
+	title:  string,
+}
+
+hold_folder :: proc(project: string, allocator := context.allocator) -> string {
+	return join({project, ".toolgun/hold"}, allocator)
+}
+
+// Where a hold is kept that is not from Movie Maker: in the project, or beside
+// Toolgun's settings without one. Every clip has its own.
+hold_folder_for :: proc(s: Services, project, animation, clip: string, allocator := context.allocator) -> string {
+	root := project != "" ? hold_folder(project, context.temp_allocator) : join({s.env.config_directory(context.temp_allocator), "hold"}, context.temp_allocator)
+	return join({root, file_word(filepath.stem(animation), s.files.absolute_path(animation, context.temp_allocator), clip)}, allocator)
+}
+
+// A name for a file, told from others of that name by what it stands for.
+@(private = "file")
+file_word :: proc(name: string, of: ..string) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	for c in strings.to_lower(name, context.temp_allocator) {
+		strings.write_rune(&b, c >= 'a' && c <= 'z' || c >= '0' && c <= '9' ? c : '_')
+	}
+	id: u32 = 2166136261
+	for text in of {
+		id = hash.fnv32a(transmute([]byte)text, id)
+	}
+	fmt.sbprintf(&b, "_%06x", id & 0xffffff)
+	return strings.to_string(b)
+}
+
+// The item's file beside the holds, prepared from any model. An item that is
+// there already keeps what was set for it.
+hold_item_add :: proc(s: Services, folder, model: string, engine := "", allocator := context.allocator) -> (path, error: string) {
+	items := join({filepath.dir(folder), "items"}, context.temp_allocator)
+	source := s.files.absolute_path(model, context.temp_allocator)
+	path = join({items, strings.concatenate({file_word(filepath.stem(model), source), HOLD_ITEM_EXTENSION}, context.temp_allocator)}, allocator)
+	if s.files.kind(path) == .File {
+		if known, _ := hold_item_read(s, path, context.temp_allocator); known.source == source {
+			return path, ""
+		}
+	}
+	if !s.files.make_directory(items) {
+		return "", fmt.aprintf("Cannot write into %s.", items, allocator = allocator)
+	}
+	item: Hold_Item
+	if item, error = hold_item_prepare(s, source, path, nil, nil, allocator, engine); error != "" {
+		return
+	}
+	if !s.files.write_file(path, transmute([]byte)hold_item_text(&item, context.temp_allocator)) {
+		error = fmt.aprintf("Cannot write %s.", path, allocator = allocator)
+	}
+	return
+}
+
+// Gives a character that is not shown any more the item prepared for it.
+hold_item_give :: proc(s: Services, folder, item: string) -> (error: string) {
+	session: Hold_Session
+	if session, error = hold_session_read(s, folder, context.temp_allocator); error != "" {
+		return
+	}
+	session.item_path = item
+	return hold_document_save(s, &session)
+}
+
+// The bone s&box hangs things a character holds from.
+hold_carrier :: proc(session: ^Hold_Session, main: hold.Side) -> string {
+	for name in (main == .Left ? [?]string{"hold_L", "hold_R"} : [?]string{"hold_R", "hold_L"}) {
+		if weapon.index_of(session.motion.skeleton^, name) >= 0 {
+			return name
+		}
+	}
+	return "hold_item"
+}
+
+// Where an animation is saved in a folder, beside what is there already.
+hold_save_path :: proc(s: Services, session: ^Hold_Session, folder: string, allocator := context.allocator) -> string {
+	name := convert_file_name(session.title)
+	for i := 1; ; i += 1 {
+		path := join({folder, i == 1 ? fmt.tprintf("%s_held.fbx", name) : fmt.tprintf("%s_held_%d.fbx", name, i)}, context.temp_allocator)
+		if s.files.kind(path) == .Missing {
+			return strings.clone(path, allocator)
+		}
+	}
+}
+
+// Whether it is an animation opened here; Movie Maker's scene says what the
+// item is for one of its own.
+hold_from_file :: proc(session: ^Hold_Session) -> bool {
+	return len(session.models) > 0 && filepath.is_abs(session.models[0])
+}
+
+// The result as an animation of its own, FBX, glTF or GLB, for a project
+// without Movie Maker's button: what the character holds is where the bone of
+// hold_carrier is, added when the character has none.
+hold_animation_write :: proc(s: Services, session: ^Hold_Session, r: ^hold.Result, to: string, overwrite := false) -> (error: string) {
+	keep := context.allocator
+	context.allocator = context.temp_allocator
+	from := session.motion.skeleton.bones
+	n := len(from)
+	carrier := hold_carrier(session, r.main)
+	at := weapon.index_of(session.motion.skeleton^, carrier)
+	count := at < 0 ? n + 1 : n
+	bones := make([]model.Bone, count)
+	place :: proc(x: weapon.XForm) -> model.Transform {
+		return {translation = x.pos, rotation = x.rot, scale = {1, 1, 1}}
+	}
+	for b, i in from {
+		bones[i] = {name = b.name, parent = b.parent, rest = place(b.rest)}
+	}
+	if at < 0 {
+		at = n
+		bones[n] = {name = carrier, parent = -1, rest = place(weapon.XFORM_IDENTITY)}
+	}
+	frames := r.motion.frames
+	clip := model.Clip{name = session.title, fps = r.motion.fps, frames = frames, bone_count = count}
+	clip.translations = make([][3]f32, frames * count)
+	clip.rotations = make([]quaternion128, frames * count)
+	clip.scales = make([][3]f32, frames * count)
+	for &scale in clip.scales {
+		scale = {1, 1, 1}
+	}
+	for f in 0 ..< frames {
+		locals := r.motion.locals[f * n:][:n]
+		for x, i in locals {
+			clip.translations[f * count + i], clip.rotations[f * count + i] = x.pos, x.rot
+		}
+		x := hold_model_at(&session.item, r.item[f])
+		if parent := bones[at].parent; parent >= 0 {
+			world := weapon.pose_world_alloc(session.motion.skeleton^, locals)
+			x = weapon.compose(weapon.inverse(world[parent]), x)
+		}
+		clip.translations[f * count + at], clip.rotations[f * count + at] = x.pos, x.rot
+	}
+	conversion := Conversion {
+		source = {path = strings.concatenate({session.title, ".hold"}), skeleton = {bones = bones, up_axis = .Z, unit_meters = .0254, unit_stated = true}},
+		clips = {clip},
+	}
+	_, error = convert_write(s, &conversion, {to = to, animation_only = true, overwrite = overwrite})
+	return strings.clone(error, keep)
+}
+
+// The characters with a hold in a project.
+hold_entries :: proc(s: Services, project: string, allocator := context.allocator) -> []Hold_Entry {
+	folder := hold_folder(project, context.temp_allocator)
+	entries, ok := s.files.list_directory(folder, context.temp_allocator)
+	if !ok {
+		return nil
+	}
+	out := make([dynamic]Hold_Entry, allocator)
+	for e in entries {
+		if e.kind != .Directory {
+			continue
+		}
+		path := join({folder, e.name}, context.temp_allocator)
+		if o, error := read_object(s, join({path, "motion.json"}, context.temp_allocator)); error == "" {
+			append(&out, Hold_Entry{strings.clone(path, allocator), strings.clone(text_of(o, "Title"), allocator)})
+		}
+	}
+	return out[:]
+}
+
+// The folder of the character shown last, there or here; "" for none.
+hold_shown :: proc(s: Services, project: string, allocator := context.allocator) -> string {
+	folder := hold_folder(project, context.temp_allocator)
+	data, ok := s.files.read_file(join({folder, "open.txt"}, context.temp_allocator), context.temp_allocator)
+	name := strings.trim_space(string(data))
+	if !ok || name == "" || strings.contains_any(name, "/\\:") || name == ".." {
+		return ""
+	}
+	path := join({folder, name}, allocator)
+	return s.files.kind(join({path, "motion.json"}, context.temp_allocator)) == .File ? path : ""
+}
+
+hold_show :: proc(s: Services, folder: string) {
+	_ = s.files.write_file(join({filepath.dir(folder), "open.txt"}, context.temp_allocator), transmute([]byte)filepath.base(folder))
+}
+
+// Raises the revision and writes hold.json whole: beside it first, so that
+// Movie Maker never reads half of it.
+hold_document_save :: proc(s: Services, session: ^Hold_Session) -> (error: string) {
+	session.revision += 1
+	path := join({session.folder, "hold.json"}, context.temp_allocator)
+	next := strings.concatenate({path, ".toolgun"}, context.temp_allocator)
+	if s.files.write_file(next, transmute([]byte)hold_document_text(session, context.temp_allocator)) {
+		// On Windows it cannot be replaced in the moment Movie Maker reads it.
+		for _ in 0 ..< 20 {
+			if s.files.rename(next, path) {
+				return ""
+			}
+			time.sleep(5 * time.Millisecond)
+		}
+	}
+	return fmt.aprintf("Cannot write %s.", path)
+}
+
+@(private = "file")
+HOLD_WORN_COLORS := [5][4]f32{{.42, .44, .47, 1}, {.10, .16, .28, 1}, {.07, .09, .16, 1}, {.30, .28, .25, 1}, {.22, .09, .08, 1}}
+
+// s&box's characters have their pictures compiled only.
+@(private = "file")
+body_color :: proc(material: string) -> (color: [4]f32, ok: bool) {
+	name := strings.to_lower(filepath.base(material), context.temp_allocator)
+	for known in ([?]struct {word: string, color: [4]f32}{{"eye", {.75, .75, .75, 1}}, {"mouth", {.25, .07, .06, 1}}, {"body", {.36, .21, .14, 1}}, {"head", {.36, .21, .14, 1}}, {"skin", {.36, .21, .14, 1}}}) {
+		if strings.contains(name, known.word) {
+			return known.color, true
+		}
+	}
+	return
+}
+
+// The body without what the clothes hide. One without pictures is drawn as it
+// compiled, with the head it has; else the parts hidden there are left out.
+@(private = "file")
+hold_body_shown :: proc(s: Services, path: string, groups: u64, source: ^Retarget_Source, allocator: runtime.Allocator) {
+	compiled, found, compiled_error := arm_compiled_model(s, path, allocator)
+	if !found || compiled_error != "" {
+		return
+	}
+	if len(source.textures) == 0 {
+		compiled.default_groups = groups
+		if body, error := arm_compiled_reading(compiled, allocator); error == "" && len(body.meshes) > 0 {
+			source^ = body
+		}
+		return
+	}
+	parts, error := resource.read_meshes(compiled, context.temp_allocator)
+	if error != "" {
+		return
+	}
+	kept := 0
+	for m in source.meshes {
+		hidden := false
+		for p in parts {
+			hidden |= p.levels & 1 != 0 && p.groups & groups == 0 && (m.name == p.name || strings.has_suffix(m.name, strings.concatenate({"_", p.name}, context.temp_allocator)))
+		}
+		if !hidden {
+			source.meshes[kept] = m
+			kept += 1
+		}
+	}
+	source.meshes = source.meshes[:kept]
+}
+
+// The meshes of the character and what it wears, those that can be read here.
+hold_models_read :: proc(s: Services, session: ^Hold_Session, engine: string, progress: ^Progress = nil, allocator := context.allocator) -> []Retarget_Source {
+	roots := make([dynamic]string, context.temp_allocator)
+	// PROJECT/.toolgun/hold/CHARACTER
+	project := filepath.dir(filepath.dir(filepath.dir(session.folder)))
+	append(&roots, join({project, "Assets"}, context.temp_allocator))
+	if libraries, ok := s.files.list_directory(join({project, "Libraries"}, context.temp_allocator), context.temp_allocator); ok {
+		for e in libraries {
+			append(&roots, join({project, "Libraries", e.name, "Assets"}, context.temp_allocator))
+		}
+	}
+	if engine != "" {
+		addon_roots(s, engine, &roots)
+	}
+	out := make([dynamic]Retarget_Source, allocator)
+	for name, i in session.models {
+		if progress_cancelled(progress) {
+			break
+		}
+		if filepath.is_abs(name) {
+			// The animation's own file; one without a mesh has a stand-in.
+			if source, error := retarget_open(s, name, allocator, engine); error == "" {
+				append(&out, source)
+			}
+			continue
+		}
+		if path := resolve(s, roots[:], name); path != "" {
+			if source, error := retarget_open(s, path, allocator, engine); error == "" && len(source.meshes) > 0 {
+				if i == 0 && session.groups != 0 {
+					hold_body_shown(s, path, session.groups, &source, allocator)
+				}
+				if len(source.textures) == 0 {
+					for &m in source.materials {
+						m.base_color = body_color(m.name) or_else m.base_color
+					}
+				}
+				append(&out, source)
+			}
+			continue
+		}
+		// s&box's own clothes come compiled only, without a picture that is
+		// read here: each has a colour of its own.
+		compiled := resolve(s, roots[:], strings.concatenate({name, "_c"}, context.temp_allocator))
+		if compiled == "" {
+			continue
+		}
+		if source, error := arm_model_reading(s, strings.trim_suffix(compiled, "_c"), engine, allocator); error == "" && len(source.meshes) > 0 {
+			for &m in source.materials {
+				if m.texture < 0 {
+					m.base_color = body_color(m.name) or_else HOLD_WORN_COLORS[len(out) % len(HOLD_WORN_COLORS)]
+				}
+			}
+			append(&out, source)
+		}
+	}
+	return out[:]
+}

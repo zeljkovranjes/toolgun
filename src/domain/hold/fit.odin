@@ -1,0 +1,488 @@
+package hold
+
+import "core:math"
+import "core:slice"
+
+import "../weapon"
+
+@(private)
+Hands_At :: struct {
+	// Each hand's wrist on the item and its fingers, adjusted.
+	pose:   [Side]weapon.Hand_Pose,
+	adjust: Adjust,
+}
+
+// Fits the item into the motion. fallback is the main hand when the motion
+// does not tell (the hand it hangs from now).
+fit :: proc(m: Motion, rig: ^weapon.Character_Rig, item: ^Item, document: Document, fallback := Side.Right, allocator := context.allocator) -> (r: Result, error: string) {
+	m := m
+	if m.frames < 1 || m.fps <= 0 || len(m.locals) != m.frames * len(m.skeleton.bones) {
+		return r, "The motion has no frames."
+	}
+	if !rig.has_left {
+		return r, "The character has no left hand."
+	}
+	if !item.has[.Main] {
+		return r, "The item has no place for a hand yet."
+	}
+	body: Body
+	if body, error = body_read(&m, rig); error != "" {
+		return
+	}
+	r.main = document.main.? or_else main_hand(item, &body, fallback)
+	r.blocks = len(document.blocks) > 0 ? slice.clone(document.blocks, allocator) : detect(item, &body, r.main, m.fps, allocator)
+	if !item.has[.Support] {
+		for &b in r.blocks {
+			if b.kind == .Both || b.kind == .Use && item.use == .Shoulder {
+				b.kind = r.main == .Left ? .Left : .Right
+			}
+		}
+	}
+	weights := block_weights(r.blocks, m.frames, m.fps)
+	hands := hands_at(item, &body, r.main, r.blocks, weights, document, m.fps)
+	slide_hands(item, &body, &r, hands, weights)
+	move_front(item, &body, r.main, hands, document.front)
+	r.item = make([]XForm, m.frames, allocator)
+	place_item(item, &body, &r, hands, weights, document, m.fps)
+	r.motion = m
+	r.motion.locals = slice.clone(m.locals, allocator)
+	r.changed = make([]bool, len(m.skeleton.bones), allocator)
+	reach_item(item, &body, &r, hands, weights, document)
+	r.marks = check(&m, &body, &r, hands, weights, allocator)
+	return r, ""
+}
+
+@(private)
+hands_at :: proc(item: ^Item, body: ^Body, main: Side, blocks: []Block, weights: [][]f32, d: Document, fps: f32) -> []Hands_At {
+	out := make([]Hands_At, len(body.frames), context.temp_allocator)
+	for &h, i in out {
+		h.adjust = d.adjust
+		for b, k in blocks {
+			adjust_add(&h.adjust, b.adjust, weights[k][i])
+		}
+		t := (f32(i) + .5) / fps
+		for moment in d.moments {
+			if width := max(moment.width, 1 / fps); abs(t - moment.at) < width {
+				adjust_add(&h.adjust, moment.adjust, 1 - smoother(abs(t - moment.at) / width))
+			}
+		}
+		for side in Side {
+			pose := item.hands[spot_of(item, side, main)][side]
+			a := h.adjust.hands[side]
+			// About the palm, so a turn does not carry the hand off its place.
+			palm := weapon.transform_point(pose.wrist, body.rig[side].palm_center)
+			turn := turn_of(a.turn)
+			pose.wrist.pos = palm + a.move + weapon.rotate(turn, pose.wrist.pos - palm)
+			pose.wrist.rot = weapon.q_normalize(weapon.q_mul(turn, pose.wrist.rot))
+			for &finger in pose.flex {
+				for &joint in finger {
+					joint *= 1 + a.close
+				}
+			}
+			h.pose[side] = pose
+		}
+	}
+	return out
+}
+
+@(private)
+palm_on :: proc "contextless" (body: ^Body, h: ^Hands_At, side: Side) -> Vec3 {
+	return weapon.transform_point(h.pose[side].wrist, body.rig[side].palm_center)
+}
+
+// The support hand keeps one place through a block, the one that suits the
+// distance the hands have in it, and slides to the next while it changes.
+@(private)
+slide_hands :: proc(item: ^Item, body: ^Body, r: ^Result, hands: []Hands_At, weights: [][]f32) {
+	if !item.has[.Support] || item.slide[0] == item.slide[1] {
+		return
+	}
+	support := other(r.main)
+	slides := make([]f32, len(r.blocks), context.temp_allocator)
+	known := make([]bool, len(r.blocks), context.temp_allocator)
+	for b, k in r.blocks {
+		if b.kind != .Both && b.kind != .Use {
+			continue
+		}
+		wanted := make([dynamic]f32, context.temp_allocator)
+		for &f, i in body.frames {
+			if weights[k][i] < .99 {
+				continue
+			}
+			a, c := palm_on(body, &hands[i], r.main), palm_on(body, &hands[i], support)
+			// What was moved by hand is not moved back.
+			a -= hands[i].adjust.hands[r.main].move
+			c -= hands[i].adjust.hands[support].move
+			across := a - c
+			across.x = 0
+			d := weapon.distance(f.palm[.Left], f.palm[.Right])
+			along := math.sqrt(max(d * d - weapon.length_sq(across), 0))
+			append(&wanted, clamp(a.x + (c.x < a.x ? -along : along) - c.x, item.slide[0], item.slide[1]))
+		}
+		if len(wanted) > 0 {
+			slice.sort(wanted[:])
+			slides[k], known[k] = wanted[len(wanted) / 2], true
+		}
+	}
+	for k in 0 ..< len(slides) {
+		if known[k] {
+			continue
+		}
+		// A hand on its way takes the place it goes to, or leaves from.
+		for step in 1 ..< len(slides) {
+			if k + step < len(slides) && known[k + step] {
+				slides[k] = slides[k + step]
+				break
+			}
+			if k - step >= 0 && known[k - step] {
+				slides[k] = slides[k - step]
+				break
+			}
+		}
+	}
+	for &h, i in hands {
+		s: f32
+		for k in 0 ..< len(slides) {
+			s += slides[k] * weights[k][i]
+		}
+		h.pose[support].wrist.pos.x += s
+	}
+}
+
+// By one distance all the time, so it holds as still as before; it stays on
+// the item and off the other hand.
+@(private)
+move_front :: proc(item: ^Item, body: ^Body, main: Side, hands: []Hands_At, front: f32) {
+	if !item.has[.Support] || item.heavy || front == 0 {
+		return
+	}
+	support := other(main)
+	width := body.rig[support].palm_width
+	low, high := min(f32), max(f32)
+	for &h in hands {
+		a, c := palm_on(body, &h, main).x, palm_on(body, &h, support).x
+		low = max(low, c > a ? a + width - c : item.low.x + width / 2 - c)
+		high = min(high, c > a ? item.high.x - width / 2 - c : a - width - c)
+	}
+	by := clamp(front, min(low, 0), max(high, 0))
+	for &h in hands {
+		h.pose[support].wrist.pos.x += by
+	}
+}
+
+@(private)
+place_item :: proc(item: ^Item, body: ^Body, r: ^Result, hands: []Hands_At, weights: [][]f32, d: Document, fps: f32) {
+	n := len(body.frames)
+	sigma := make([]f32, n, context.temp_allocator)
+	calm := .015 + .1 * clamp(d.calm, 0, 1) + .06 * clamp(d.weight, 0, 1)
+	paths := make([][]XForm, len(r.blocks), context.temp_allocator)
+	for b, k in r.blocks {
+		path := make([]XForm, n, context.temp_allocator)
+		paths[k] = path
+		for &f, i in body.frames {
+			if weights[k][i] <= 0 {
+				continue
+			}
+			h := &hands[i]
+			switch b.kind {
+			case .Left, .Right:
+				side: Side = b.kind == .Left ? .Left : .Right
+				path[i] = weapon.compose(f.hand[side], weapon.inverse(h.pose[side].wrist))
+			case .Both:
+				path[i] = between_hands(body, &f, h, r.main, .3)
+			case .Use:
+				path[i] = in_use(item, body, &f, h, r.main)
+			case .Free:
+			}
+			w := weights[k][i]
+			if b.kind == .Both || b.kind == .Use {
+				sigma[i] += calm * w
+			}
+		}
+	}
+	for b, k in r.blocks {
+		if b.kind == .Both || b.kind == .Use {
+			settle(body, r.main, paths[k], weights[k])
+		}
+	}
+	for b, k in r.blocks {
+		if b.kind == .Free {
+			fall(item, r.blocks, paths, k, body.floor, fps)
+		}
+	}
+	for i in 0 ..< n {
+		total: f32
+		for k in 0 ..< len(paths) {
+			w := weights[k][i]
+			if w <= 0 {
+				continue
+			}
+			p := paths[k][i]
+			total += w
+			r.item[i] = total == w ? p : {weapon.lerp3(r.item[i].pos, p.pos, w / total), weapon.slerp(r.item[i].rot, p.rot, w / total)}
+		}
+	}
+	smooth_path(r.item, sigma, fps)
+	keep_off_arm(item, body, r, hands, weights, fps)
+	keep_clear(item, body, r, weights, fps)
+	for &x, i in r.item {
+		a := hands[i].adjust
+		x = weapon.compose(x, {a.move, turn_of(a.turn)})
+	}
+}
+
+// A hand still on its way says nothing about where the item points: until a
+// hold is reached, and once it is left, the item stays in the main hand as it
+// is there in it.
+@(private)
+settle :: proc(body: ^Body, main: Side, path: []XForm, weights: []f32) {
+	first, last := -1, -1
+	most: f32
+	for w in weights {
+		most = max(most, w)
+	}
+	if most <= 0 {
+		return
+	}
+	for w, i in weights {
+		if w >= most * .98 {
+			first = first < 0 ? i : first
+			last = i
+		}
+	}
+	for edge in ([2]int{first, last}) {
+		in_hand := weapon.compose(weapon.inverse(body.frames[edge].hand[main]), path[edge])
+		if edge == first {
+			for i in 0 ..< first {
+				path[i] = weapon.compose(body.frames[i].hand[main], in_hand)
+			}
+		}
+		if edge == last {
+			for i in last + 1 ..< len(path) {
+				path[i] = weapon.compose(body.frames[i].hand[main], in_hand)
+			}
+		}
+	}
+}
+
+// Between the middle of a forearm and that of a stock beside it (inches), and
+// how far up and down a stock goes from its middle.
+@(private)
+ARM_CLEAR :: f32(2.4)
+@(private)
+STOCK_HALF :: f32(1.4)
+
+// Carried in one hand, a stock lies along the forearm: the item is turned
+// about the palm until it is beside it. The turn comes and goes smoothly.
+@(private)
+keep_off_arm :: proc(item: ^Item, body: ^Body, r: ^Result, hands: []Hands_At, weights: [][]f32, fps: f32) {
+	if item.use != .Shoulder {
+		return
+	}
+	STEPS :: 12
+	n := len(r.item)
+	reach := int(math.ceil(.18 * fps))
+	for side in Side {
+		turns := make([]f32, n, context.temp_allocator)
+		any_inside := false
+		for b, k in r.blocks {
+			if b.kind != (side == .Left ? .Left : .Right) {
+				continue
+			}
+			for x, i in r.item {
+				w := weights[k][i]
+				if w <= 0 {
+					continue
+				}
+				palm := palm_on(body, &hands[i], side)
+				// The arm stays on the side of the item its palm is on.
+				out: f32 = palm.y < 0 ? -1 : 1
+				inv := weapon.inverse(x)
+				elbow, wrist := weapon.transform_point(inv, body.frames[i].elbow[side]), weapon.transform_point(inv, body.frames[i].hand[side].pos)
+				most: f32
+				for step in 0 ..= STEPS {
+					p := weapon.lerp3(wrist, elbow, f32(step) / STEPS)
+					behind := p.x - palm.x
+					if behind > -2 || p.x < item.low.x - 1 {
+						continue
+					}
+					above := max(abs(p.z - item.use_at.z) - STOCK_HALF, 0)
+					if above >= ARM_CLEAR {
+						continue
+					}
+					clear := math.sqrt(ARM_CLEAR * ARM_CLEAR - above * above)
+					if p.y * out < clear {
+						turn := (p.y - out * clear) / behind
+						if abs(turn) > abs(most) {
+							most = turn
+						}
+					}
+				}
+				if most != 0 {
+					turns[i] += clamp(most, -.45, .45) * w
+					any_inside = true
+				}
+			}
+		}
+		if !any_inside {
+			continue
+		}
+		most := make([]f32, n, context.temp_allocator)
+		for i in 0 ..< n {
+			for k in max(0, i - reach) ..= min(n - 1, i + reach) {
+				if abs(turns[k]) > abs(most[i]) {
+					most[i] = turns[k]
+				}
+			}
+		}
+		smooth_values(most, .09, fps)
+		for &x, i in r.item {
+			if most[i] == 0 {
+				continue
+			}
+			palm := palm_on(body, &hands[i], side)
+			rot := weapon.axis_angle(weapon.UNIT_Z, most[i])
+			x = weapon.compose(x, {palm - weapon.rotate(rot, palm), rot})
+		}
+	}
+}
+
+// The head as a ball and the trunk as a rounded post (inches).
+HEAD_RADIUS :: f32(4.4)
+TRUNK_RADIUS :: f32(5)
+
+// Moves the item out of the head and the trunk, ahead of the body, except
+// where it is used against them. What it moves comes and goes smoothly.
+@(private)
+keep_clear :: proc(item: ^Item, body: ^Body, r: ^Result, weights: [][]f32, fps: f32) {
+	STEPS :: 24
+	n := len(r.item)
+	out := make([]Vec3, n, context.temp_allocator)
+	thick := min(item.high.y - item.low.y, item.high.z - item.low.z) / 2
+	any_inside := false
+	for x, i in r.item {
+		w: f32
+		for b, k in r.blocks {
+			if b.kind != .Free && b.kind != .Use {
+				w += weights[k][i]
+			}
+		}
+		if w <= 0 {
+			continue
+		}
+		f := &body.frames[i]
+		head := (f.eye[.Left] + f.eye[.Right]) / 2 - f.look * 3
+		deepest: f32
+		for step in 0 ..= STEPS {
+			p := weapon.transform_point(x, {item.low.x + (item.high.x - item.low.x) * f32(step) / STEPS, (item.low.y + item.high.y) / 2, 0})
+			deepest = max(deepest, way_out(p - head, f.forward, HEAD_RADIUS + thick))
+			// The trunk, from the hips to the shoulders.
+			up := weapon.dot(p - f.hips, f.up)
+			if top := weapon.dot(f.shoulder[.Left] + f.shoulder[.Right] - f.hips * 2, f.up) / 2; up > 0 && up < top {
+				deepest = max(deepest, way_out(p - f.hips - f.up * up, f.forward, TRUNK_RADIUS + thick))
+			}
+		}
+		if deepest > 0 {
+			out[i] = f.forward * deepest * w
+			any_inside = true
+		}
+	}
+	if !any_inside {
+		return
+	}
+	// The most of what is needed around each moment, so that smoothing it
+	// leaves nothing inside.
+	reach := int(math.ceil(.18 * fps))
+	most := make([]Vec3, n, context.temp_allocator)
+	for i in 0 ..< n {
+		for k in max(0, i - reach) ..= min(n - 1, i + reach) {
+			if weapon.length_sq(out[k]) > weapon.length_sq(most[i]) {
+				most[i] = out[k]
+			}
+		}
+	}
+	smooth_values(most, .09, fps)
+	for &x, i in r.item {
+		x.pos += most[i]
+	}
+}
+
+// How far a point must go along dir to leave a ball around the origin.
+@(private)
+way_out :: proc "contextless" (p, dir: Vec3, radius: f32) -> f32 {
+	along := weapon.dot(p, dir)
+	across := weapon.length_sq(p) - along * along
+	if across >= radius * radius {
+		return 0
+	}
+	return max(math.sqrt(radius * radius - across) - along, 0) if along > -radius * .6 else 0
+}
+
+// Both hands steer: the line between the palms is the line between their
+// spots. It rolls with the main hand, and is held upright by upright.
+@(private)
+between_hands :: proc(body: ^Body, f: ^Body_Frame, h: ^Hands_At, main: Side, upright: f32) -> XForm {
+	a, b := palm_on(body, h, main), palm_on(body, h, other(main))
+	x := weapon.compose(f.hand[main], weapon.inverse(h.pose[main].wrist))
+	line := f.palm[other(main)] - f.palm[main]
+	if weapon.length(line) < 2 {
+		return x
+	}
+	x.rot = weapon.q_normalize(weapon.q_mul(weapon.from_to(weapon.rotate(x.rot, b - a), line), x.rot))
+	x.rot = stand(x.rot, line, f.up, upright)
+	// What the hands are too far apart or too close is shared, most of it by
+	// the support hand.
+	x.pos = weapon.lerp3(f.palm[main] - weapon.rotate(x.rot, a), f.palm[other(main)] - weapon.rotate(x.rot, b), .25)
+	return x
+}
+
+// Rolled about a line towards standing upright.
+@(private)
+stand :: proc "contextless" (rot: Quat, line, up: Vec3, share: f32) -> Quat {
+	axis := weapon.safe_normalize(line, weapon.UNIT_X)
+	is := weapon.rotate(rot, weapon.UNIT_Z)
+	is -= axis * weapon.dot(is, axis)
+	want := up - axis * weapon.dot(up, axis)
+	if weapon.length(is) < .1 || weapon.length(want) < .1 {
+		return rot
+	}
+	angle := math.atan2(weapon.dot(weapon.cross(is, want), axis), weapon.dot(is, want))
+	return weapon.q_normalize(weapon.q_mul(weapon.axis_angle_raw(axis, angle * share), rot))
+}
+
+@(private)
+in_use :: proc(item: ^Item, body: ^Body, f: ^Body_Frame, h: ^Hands_At, main: Side) -> XForm {
+	place := use_place(f, item.use, main)
+	x: XForm
+	#partial switch item.use {
+	case .Shoulder:
+		// From the shoulder to the support hand is where it points; the
+		// sights then come as close to the eye as the shoulder allows.
+		b := palm_on(body, h, other(main))
+		line := f.palm[other(main)] - place
+		x.rot = weapon.from_axes(f.forward, weapon.cross(f.up, f.forward))
+		x.rot = weapon.q_normalize(weapon.q_mul(weapon.from_to(weapon.rotate(x.rot, b - item.use_at), line), x.rot))
+		x.rot = stand(x.rot, weapon.rotate(x.rot, weapon.UNIT_X), weapon.UNIT_Z, .9)
+		x.pos = place - weapon.rotate(x.rot, item.use_at)
+		off := sight_off(item, f, x, main)
+		if l := weapon.length(off); l > 1e-3 {
+			x.pos += off * min(1, 2.5 / l)
+		}
+	case .Chest:
+		x = between_hands(body, f, h, main, .8)
+		x.pos = weapon.lerp3(x.pos, place - weapon.rotate(x.rot, item.use_at), .5)
+	case:
+		// The hand carries it there; it only comes the last inches.
+		x = weapon.compose(f.hand[main], weapon.inverse(h.pose[main].wrist))
+		x.pos += place - weapon.transform_point(x, item.use_at)
+	}
+	return x
+}
+
+// From the line of sight to the eye, across the line.
+@(private)
+sight_off :: proc "contextless" (item: ^Item, f: ^Body_Frame, x: XForm, main: Side) -> Vec3 {
+	along := weapon.rotate(x.rot, weapon.UNIT_X)
+	off := f.eye[main] - weapon.transform_point(x, item.sight)
+	return off - along * weapon.dot(off, along)
+}

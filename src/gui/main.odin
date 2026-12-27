@@ -86,6 +86,7 @@ main :: proc() {
 	if shot.path == "" {
 		usecases.ensure_desktop_entry(services)
 		usecases.ensure_project_routing(services)
+		usecases.hold_location_write(services)
 	}
 	app_start(services)
 	follow_theme()
@@ -239,6 +240,8 @@ window_close :: proc(kind: Window) {
 		arm_window_closed()
 	case .Weapon:
 		weapon_window_closed()
+	case .Hold:
+		hold_window_closed()
 	case .Ragdoll:
 		ragdoll_window_closed()
 	case .Sway:
@@ -521,6 +524,8 @@ window_content :: proc() {
 		arm_frame()
 	case .Weapon:
 		weapon_frame()
+	case .Hold:
+		hold_frame()
 	case .Ragdoll:
 		ragdoll_frame()
 	case .Sway:
