@@ -853,3 +853,37 @@ sway_old_and_new_folders_become_one :: proc(t: ^testing.T) {
 	left, _ := vmdl.read_sway(cleared, context.temp_allocator)
 	testing.expect(t, vmdl.sway_empty(left))
 }
+
+// A model whose lists are on one line, as a hand or another tool may write it:
+// what stands beside the tool's folders stays.
+@(test)
+sway_one_line_lists_keep_what_is_beside :: proc(t: ^testing.T) {
+	skeleton := sway_skeleton()
+	chains := sway_test_chains(skeleton)
+	sway := domain.sway_modeldoc(chains[:], skeleton, 70, 1, {"pelvis", "head"}, context.temp_allocator)
+	own :: `{ _class = "PhysicsJointConical" parent_body = "pelvis" child_body = "spine" swing_limit = 20.0 }`
+	for order in ([?]string{"$own, $new", "$new, $own", "$old, $own, $new", "$new, $old, $own", "$own, $new, $old"}) {
+		joints, _ := strings.replace_all(order, "$own", own, context.temp_allocator)
+		joints, _ = strings.replace_all(joints, "$new", strings.concatenate({`{ _class = "Folder" name = "Loose_bones" children = [ { _class = "Folder" name = "tail_0" children = [ { _class = "PhysicsJointWeld" parent_body = "pelvis" child_body = "tail_0" angular_frequency = 5.0 } ] } ] }`}, context.temp_allocator), context.temp_allocator)
+		joints, _ = strings.replace_all(joints, "$old", `{ _class = "Folder" name = "Loose bones" children = [ ] }`, context.temp_allocator)
+		text, _ := strings.replace(SWAY_MODEL, "\t\t]\n\t\tmodel_archetype", strings.concatenate({"\t\t\t{ _class = \"PhysicsJointList\" children = [ ", joints, " ] },\n\t\t]\n\t\tmodel_archetype"}, context.temp_allocator), 1, context.temp_allocator)
+		testing.expect(t, strings.contains(text, "PhysicsJointList"), order)
+		free := sway
+		free.groups = make([]vmdl.Sway_Group, len(sway.groups), context.temp_allocator)
+		for g, i in sway.groups {
+			free.groups[i] = g
+			free.groups[i].joints = nil
+		}
+		// Swayed, with nothing held (every chain Null), and with none at all.
+		for want in ([?]vmdl.Sway{sway, free, {}}) {
+			written, error := vmdl.splice_sway(text, want, context.temp_allocator)
+			testing.expect_value(t, error, "")
+			testing.expect_value(t, strings.count(written, own), 1)
+			testing.expect(t, strings.contains(written, RAGDOLL_SHAPE), order)
+			read, read_error := vmdl.read_sway(written, context.temp_allocator)
+			testing.expect_value(t, read_error, "")
+			testing.expect_value(t, len(read.groups), len(want.groups))
+			testing.expect(t, !strings.contains(written, "Loose bones"), order)
+		}
+	}
+}
