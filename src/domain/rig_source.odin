@@ -7,6 +7,7 @@ import "base:runtime"
 import "core:c/libc"
 import "core:fmt"
 import "core:math"
+import "core:strings"
 
 RIG_SOURCE_UNVERIFIED_WARNING :: "Could not verify the imported armature. Landmarks were fitted from mesh geometry; review them before continuing."
 
@@ -69,6 +70,9 @@ rig_source_mapping :: proc(c: ^Rig_Character, presets: []Preset) -> (mapping: Bo
 			m = source_named_mapping(skeleton)
 		} else {
 			break
+		}
+		if m.bones[.Hips] < 0 || m.bones[.Spine_1] < 0 || m.bones[.Spine_3] < 0 || m.bones[.Head] < 0 {
+			trunk_from_limbs(&m, bones, skeleton)
 		}
 		// Only interpolate internal markers between known joints. Never
 		// substitute a hair bone for a head or a control for a missing limb.
@@ -134,6 +138,91 @@ rig_source_mapping :: proc(c: ^Rig_Character, presets: []Preset) -> (mapping: Bo
 		}
 	}
 	return mapping, skeleton, true
+}
+
+// A skeleton can name its limbs one way and its trunk another, or not at all
+// (spine.006 for the head). Named limbs say what the trunk is: both thighs
+// hang from the hips and both arms from the chest. The head is what stands
+// over the chest, in the middle, numbered on from it: a bone with a name of
+// its own (an ear, hair) is no head. Anything ambiguous is left as it was.
+@(private = "file")
+trunk_from_limbs :: proc(m: ^Bone_Mapping, bones: []Rig_Source_Bone, skeleton: Skeleton) {
+	for role in ([?]Role{.Upper_Arm_L, .Forearm_L, .Hand_L, .Upper_Arm_R, .Forearm_R, .Hand_R, .Thigh_L, .Calf_L, .Foot_L, .Thigh_R, .Calf_R, .Foot_R}) {
+		if m.bones[role] < 0 {
+			return
+		}
+	}
+	clavicles := m.bones[.Clavicle_L] >= 0 && m.bones[.Clavicle_R] >= 0
+	arm_l, arm_r := m.bones[clavicles ? .Clavicle_L : .Upper_Arm_L], m.bones[clavicles ? .Clavicle_R : .Upper_Arm_R]
+	hips, chest := bones[m.bones[.Thigh_L]].parent, bones[arm_l].parent
+	if hips < 0 || chest < 0 || hips == chest || bones[m.bones[.Thigh_R]].parent != hips || bones[arm_r].parent != chest || !is_ancestor(skeleton, hips, chest) {
+		return
+	}
+	spine := make([dynamic]int, context.temp_allocator)
+	for b := chest; b != hips; b = bones[b].parent {
+		inject_at(&spine, 0, b)
+	}
+	if len(spine) < 2 {
+		return
+	}
+	across := bones[m.bones[.Upper_Arm_L]].position - bones[m.bones[.Upper_Arm_R]].position
+	width := rig_length(across)
+	along := bones[chest].position - bones[hips].position
+	if width < 1e-6 || rig_length(along) < 1e-6 {
+		return
+	}
+	across /= width
+	only_child :: proc(bones: []Rig_Source_Bone, parent: int) -> (child, count: int) {
+		child = -1
+		for b, i in bones {
+			if b.parent == parent {
+				child = i
+				count += 1
+			}
+		}
+		return
+	}
+	stem :: proc(name: string) -> string {
+		return strings.trim_right(name, "0123456789._- ")
+	}
+	neck := -1
+	for b, i in bones {
+		from := b.position - bones[chest].position
+		if b.parent != chest || i == arm_l || i == arm_r || abs(rig_dot(from, across)) > width * .1 || rig_dot(from, along) < 0 {
+			continue
+		}
+		if neck >= 0 {
+			return
+		}
+		neck = i
+	}
+	if neck < 0 {
+		return
+	}
+	// A head carries ears, eyes, a jaw or hair. Without them the chain could
+	// run on into a pony tail.
+	head, joints := neck, 1
+	for {
+		child, count := only_child(bones, head)
+		if count >= 2 {
+			break
+		}
+		if count == 0 {
+			if joints > 3 {
+				return
+			}
+			break
+		}
+		head = child
+		joints += 1
+	}
+	if joints > 4 || stem(bones[head].name) != stem(bones[chest].name) {
+		return
+	}
+	m.bones[.Hips], m.bones[.Head] = hips, head
+	m.bones[.Neck] = head != neck ? neck : -1
+	m.bones[.Spine_1], m.bones[.Spine_3] = spine[0], chest
+	m.bones[.Spine_2] = len(spine) >= 3 ? spine[len(spine) / 2] : -1
 }
 
 // No transforms need reconstructing: the joints are already in the mesh's

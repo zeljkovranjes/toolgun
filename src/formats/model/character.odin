@@ -23,6 +23,9 @@ Imported_Character :: struct {
 	variants:          Source_Variants,
 	// The file's up axis: 0 X, 1 Y, 2 Z.
 	source_up_axis:    int,
+	// Where the file's X, Y and Z point after the character was turned; all
+	// zero when it was not.
+	file_axes:         [3][3]f32,
 	// Centimetres per file unit.
 	source_unit_cm:    f32,
 }

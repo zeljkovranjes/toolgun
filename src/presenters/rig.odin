@@ -82,6 +82,38 @@ rig_facing_label :: proc(facing: domain.Creature_Facing) -> string {
 	return "Auto"
 }
 
+rig_up_label :: proc(up: domain.Rig_Up) -> string {
+	switch up {
+	case .Auto:
+		return "Detect automatically"
+	case .Keep:
+		return "Leave as it is (+Y is up)"
+	case .Neg_Y:
+		return "-Y is up"
+	case .Pos_Z:
+		return "+Z is up"
+	case .Neg_Z:
+		return "-Z is up"
+	case .Pos_X:
+		return "+X is up"
+	case .Neg_X:
+		return "-X is up"
+	}
+	return ""
+}
+
+rig_up_from_cli :: proc(name: string) -> (up: domain.Rig_Up, ok: bool) {
+	if strings.equal_fold(strings.trim_space(name), "+y") {
+		return .Keep, true
+	}
+	for id, one in domain.RIG_UP_IDS {
+		if strings.equal_fold(id, strings.trim_space(name)) {
+			return one, true
+		}
+	}
+	return
+}
+
 rig_facing_from_cli :: proc(name: string) -> (facing: domain.Creature_Facing, ok: bool) {
 	trimmed := strings.trim_space(name)
 	for id, f in domain.CREATURE_FACING_IDS {
@@ -470,6 +502,7 @@ Rig_Command :: struct {
 	profile:    domain.Rig_Profile_Kind,
 	creature:   domain.Creature_Kind,
 	facing:     domain.Creature_Facing,
+	up:         domain.Rig_Up,
 	template_path: string,
 	bone_edits: []domain.Rig_Bone_Edit,
 	fingers:    [domain.Rig_Side]int,
@@ -484,7 +517,7 @@ Rig_Command :: struct {
 	sway:       bool,
 	allow_deformation_errors: bool,
 	strip_rig, drop_extras, new_skin, joint_volume: bool,
-	meshopt, match_height: bool,
+	meshopt, match_height, z_up: bool,
 }
 
 // Centimetres to two places, never "-0.00".
@@ -509,6 +542,12 @@ rig_command :: proc(c: Rig_Command) -> string {
 		}
 	} else {
 		append(&args, "rig", c.path, "--profile", RIG_PROFILES[c.profile].cli)
+		if c.up != .Auto {
+			append(&args, "--up", domain.RIG_UP_IDS[c.up])
+		}
+		if c.facing != .Auto {
+			append(&args, "--facing", domain.CREATURE_FACING_IDS[c.facing])
+		}
 		if c.fingers != {.L = -1, .R = -1} {
 			count :: proc(n: int) -> string {
 				return n < 0 ? "auto" : fmt.tprintf("%d", n)
@@ -551,6 +590,9 @@ rig_command :: proc(c: Rig_Command) -> string {
 	}
 	if c.creature == .None && c.match_height {
 		append(&args, "--match-height")
+	}
+	if c.z_up {
+		append(&args, "--z-up")
 	}
 	if c.creature == .None && c.strip_rig {
 		append(&args, "--strip-rig")

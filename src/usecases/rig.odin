@@ -42,6 +42,8 @@ Rig_Request :: struct {
 	exact:       bool,
 	// Ignore all source bones and weights before orientation and detection.
 	strip_rig:   bool,
+	// Which way of a humanoid's file is up.
+	up:          domain.Rig_Up,
 	// Leaves out the file's own tail, hair and other extra bones.
 	drop_extras: bool,
 	// Solves new weights for a file that has its own.
@@ -70,7 +72,7 @@ Rig_Result :: struct {
 // and indexes it for the detectors (release with rig_close_character). Off
 // the library's exact path, a recognised pelvis anchors the horizontal
 // origin and a dense character gets the proxy it is rigged through.
-rig_open_character :: proc(s: Services, path: string, exact := false, allocator := context.allocator, strip_rig := false, creature: domain.Creature_Kind = .None, facing: domain.Creature_Facing = .Auto) -> (character: ^domain.Rig_Character, error: string) {
+rig_open_character :: proc(s: Services, path: string, exact := false, allocator := context.allocator, strip_rig := false, creature: domain.Creature_Kind = .None, facing: domain.Creature_Facing = .Auto, up := domain.Rig_Up.Auto) -> (character: ^domain.Rig_Character, error: string) {
 	context.allocator = allocator
 	strip := creature == .None ? strip_rig : creature != .Existing
 	services := s
@@ -135,7 +137,7 @@ rig_open_character :: proc(s: Services, path: string, exact := false, allocator 
 	if !exact && len(character.existing_bones) >= domain.PRESET_MIN_CORE {
 		presets = retarget_presets(s, context.temp_allocator)
 	}
-	domain.rig_humanoid_normalize(character, presets, exact)
+	domain.rig_humanoid_normalize(character, presets, exact, up, facing)
 	if !exact {
 		domain.rig_proxy_prepare(character)
 	}
@@ -284,7 +286,7 @@ rig_run :: proc(s: Services, request: Rig_Request, progress: ^domain.Rig_Progres
 	stage := time.tick_now()
 	domain.rig_progress_stage(.Import)
 	character: ^domain.Rig_Character
-	if character, error = rig_open_character(s, request.path, request.exact, strip_rig = request.strip_rig, creature = request.creature, facing = request.facing); error != "" {
+	if character, error = rig_open_character(s, request.path, request.exact, strip_rig = request.strip_rig, creature = request.creature, facing = request.facing, up = request.up); error != "" {
 		return
 	}
 	defer if error != "" {

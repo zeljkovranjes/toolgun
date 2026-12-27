@@ -2,6 +2,7 @@ package tests
 
 import "base:runtime"
 import "core:fmt"
+import "core:math/linalg"
 import "core:mem/virtual"
 import "core:os"
 import "core:strings"
@@ -639,6 +640,162 @@ rig_long_tail_does_not_move_an_unskinned_body_off_origin :: proc(t: ^testing.T) 
 		}
 		domain.rig_humanoid_normalize(c, nil, false)
 		testing.expect(t, abs(c.meshes[0].vertices[0].z + 7) < .01, "the torso moved away from the origin")
+	}
+}
+
+// A character that lies in its file is stood up, unless it is said to be right
+// as it is, or which way is up.
+@(test)
+rig_up_direction_can_be_chosen :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	presets := usecases.retarget_presets(source_services())
+	// The way from the hips to the head after the file was read.
+	spine :: proc(up: domain.Rig_Up, presets: []domain.Preset) -> ([3]f32, int) {
+		c := long_eared_character()
+		lay :: proc(p: [3]f32) -> [3]f32 {
+			return {p.x, -p.z, p.y}
+		}
+		for part in c.meshes {
+			for &p in part.vertices {
+				p = lay(p)
+			}
+		}
+		for &bone in c.existing_bones {
+			bone.position = lay(bone.position)
+		}
+		domain.rig_humanoid_normalize(c, presets, false, up)
+		HIPS, HEAD :: 0, 5
+		return linalg.normalize(c.existing_bones[HEAD].position - c.existing_bones[HIPS].position), len(c.import_warnings)
+	}
+	found, said := spine(.Auto, presets)
+	testing.expect(t, found.y > .9 && said > 0, "a lying character was not stood up")
+	kept, _ := spine(.Keep, presets)
+	testing.expect(t, abs(kept.y) < .2, "a character to leave alone was turned")
+	chosen, _ := spine(.Pos_Z, presets)
+	testing.expect(t, chosen.y > .9)
+	// The body alone, without a skeleton that is known, says the same.
+	bare, _ := spine(.Keep, nil)
+	testing.expect(t, abs(bare.y) < .2)
+	over, _ := spine(.Neg_Z, presets)
+	testing.expect(t, over.y < -.9)
+	// The origin of a lying file is not where the feet are.
+	c := long_eared_character()
+	for part in c.meshes {
+		for &p in part.vertices {
+			p = {p.x, -p.z, p.y - 80}
+		}
+	}
+	for &bone in c.existing_bones {
+		p := bone.position
+		bone.position = {p.x, -p.z, p.y - 80}
+	}
+	domain.rig_humanoid_normalize(c, presets, false, .Pos_Z)
+	testing.expect(t, abs(domain.rig_character_minimum(c).y) < .01)
+	testing.expect(t, domain.rig_distance(c.existing_bones[5].position, {0, 117, 2}) < .01)
+}
+
+// Source names on the limbs, Blender's on the trunk, and a tail as long as the
+// body is tall: the hips and the head are those the limbs and ears hang from.
+@(test)
+rig_trunk_without_names_is_found_from_the_limbs :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	mixed :: proc() -> ^domain.Rig_Character {
+		c := long_eared_character()
+		for name, i in ([6]string{"ValveBiped.Bip01_Spine", "spine.001", "spine.002", "spine.003", "spine.004", "spine.006"}) {
+			c.existing_bones[i].name = name
+		}
+		parts := make([dynamic]domain.Rig_Mesh_Part)
+		append(&parts, ..c.meshes)
+		append(&parts, box_mesh({0, 80, -80}, {8, 8, 72}))
+		c.meshes = parts[:]
+		return c
+	}
+	presets := usecases.retarget_presets(source_services())
+	c := mixed()
+	domain.rig_humanoid_normalize(c, presets, false)
+	testing.expect_value(t, c.existing_bones[5].position, [3]f32{0, 117, 2})
+	testing.expect_value(t, len(c.import_warnings), 0)
+	w := domain.rig_wizard_make(nil)
+	if e := usecases.rig_load_landmarks(source_services(), w, mixed()); testing.expectf(t, e == "", "%s", e) {
+		testing.expect_value(t, domain.rig_anatomy_get(w.anatomy, "Head"), [3]f32{0, 117, 2})
+		testing.expect_value(t, domain.rig_anatomy_get(w.anatomy, "Neck"), [3]f32{0, 111, 1})
+	}
+	// A pony tail alone on the last bone is no head: the names stay unknown.
+	c = mixed()
+	c.existing_bones[5].name = "hair"
+	for &b in c.existing_bones {
+		if b.parent == 5 {
+			b.parent = 3
+		}
+	}
+	w = domain.rig_wizard_make(nil)
+	_ = usecases.rig_load_landmarks(source_services(), w, c)
+	testing.expect(t, w.anatomy.source == nil)
+}
+
+// Whichever way a character lies in its file, a click on its head and one on
+// its front stand it up and turn it round.
+@(test)
+rig_clicks_on_head_and_front_turn_any_character_right :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	lying :: proc(m: matrix[3, 3]f32, up: domain.Rig_Up, front: domain.Creature_Facing) -> ^domain.Rig_Character {
+		c := long_eared_character()
+		for part in c.meshes {
+			for &p in part.vertices {
+				p = m * p
+			}
+		}
+		for &b in c.existing_bones {
+			b.position = m * b.position
+		}
+		// Two bones no skeleton has say where the face is and looks.
+		bones := make([dynamic]domain.Rig_Source_Bone)
+		append(&bones, ..c.existing_bones)
+		append(&bones, domain.Rig_Source_Bone{"face", 5, m * [3]f32{0, 122, 9}}, domain.Rig_Source_Bone{"looks", 5, m * [3]f32{0, 122, 19}})
+		c.existing_bones = bones[:]
+		domain.rig_humanoid_normalize(c, nil, false, up, front)
+		return c
+	}
+	face :: proc(c: ^domain.Rig_Character) -> (at, toward: [3]f32) {
+		n := len(c.existing_bones)
+		at = c.existing_bones[n - 2].position
+		return at, linalg.normalize(c.existing_bones[n - 1].position - at)
+	}
+	axes := [6][3]f32{{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}}
+	for u in axes {
+		for f in axes {
+			if linalg.dot(u, f) != 0 {
+				continue
+			}
+			x := linalg.cross(u, f)
+			m := matrix[3, 3]f32{
+				x.x, u.x, f.x,
+				x.y, u.y, f.y,
+				x.z, u.z, f.z,
+			}
+			c := lying(m, .Keep, .Pos_Z)
+			at, _ := face(c)
+			up := domain.rig_up_with_head_at(c, at)
+			c = lying(m, up, .Pos_Z)
+			testing.expect_value(t, domain.rig_up_now(c), up)
+			toward: [3]f32
+			at, toward = face(c)
+			front := domain.rig_front_with_face_at(c, at, toward)
+			c = lying(m, up, front)
+			testing.expect_value(t, domain.rig_front_now(c), front)
+			_, toward = face(c)
+			spine := linalg.normalize(c.existing_bones[5].position - c.existing_bones[0].position)
+			testing.expectf(t, spine.y > .9 && toward.z > .9, "up %v front %v: %v %v, spine %v, looks %v", u, f, up, front, spine, toward)
+		}
 	}
 }
 
