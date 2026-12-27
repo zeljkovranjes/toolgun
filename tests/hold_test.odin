@@ -731,6 +731,23 @@ the_trigger_finger_goes_where_it_is_set :: proc(t: ^testing.T) {
 	testing.expect(t, bent(&session, &moment, 15) > bent(&session, &own, 15) + 35 && abs(bent(&session, &moment, 30) - bent(&session, &own, 30)) < 1)
 }
 
+// What a part is called says which way is up: a carry handle is on top, a
+// pistol grip below.
+@(test)
+a_carry_handle_is_on_top :: proc(t: ^testing.T) {
+	asset: weapon.Weapon_Asset
+	asset.mesh.positions = {{0, 0, 4}, {1, 0, 4}, {0, 1, 4}, {0, 0, -4}, {1, 0, -4}, {0, 1, -4}}
+	asset.mesh.indices = {0, 1, 2, 3, 4, 5}
+	asset.mesh.vertex_bone = {-1, -1, -1, -1, -1, -1}
+	asset.mesh.triangle_part = {0, 1}
+	asset.mesh.part_names = {"carry_handle", "pistol_grip"}
+	hints := weapon.orientation_hints(&asset, {0, 1})
+	if testing.expect_value(t, len(hints), 2) {
+		testing.expect_value(t, hints[0].side, 1)
+		testing.expect_value(t, hints[1].side, -1)
+	}
+}
+
 // Where the palm of a hand is, in the character's space.
 @(private = "file")
 palm_at :: proc(session: ^usecases.Hold_Session, r: ^usecases.Hold_Result, side: hold.Side, f: int) -> weapon.Vec3 {

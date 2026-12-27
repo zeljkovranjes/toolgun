@@ -289,13 +289,18 @@ public sealed class HoldCharacter
 			Fail( "The other hand has this one already. Select another object." );
 			return;
 		}
+		var main = Frames?.Info.Main;
 		if ( item != Item )
 		{
 			TakeBack();
 			PhysicsBack( _bodies );
 		}
 		if ( Which == 1 )
+		{
+			// The first stays in the hand it is in.
+			Document.Main ??= main;
 			Document.Other ??= new();
+		}
 		_items[Which] = item;
 		_prepared[Which] = null;
 		Settings.Lies = _capture.LiesOf( _movie, Renderer, item );
@@ -636,11 +641,27 @@ public sealed class HoldCharacter
 		Changes++;
 	}
 
+	/// <summary>
+	/// A ragdoll that is off can leave its marks on the bones' objects. They then stay where they
+	/// are while the character moves, with everything that hangs from them.
+	/// </summary>
+	private void FreeBones()
+	{
+		if ( Renderer.GameObject.GetComponents<ModelPhysics>( true ).Any( p => p.Enabled ) )
+			return;
+		foreach ( var bone in Renderer.Model.Bones.AllBones )
+		{
+			if ( Renderer.GetBoneObject( bone ) is { } o && o.Flags.Contains( GameObjectFlags.PhysicsBone ) )
+				o.Flags &= ~(GameObjectFlags.PhysicsBone | GameObjectFlags.Absolute);
+		}
+	}
+
 	/// <summary>The result as Movie Maker's pending change.</summary>
 	public void Show()
 	{
 		if ( Frames is null )
 			return;
+		FreeBones();
 		_shown.UnionWith( Frames.Bones );
 		for ( var i = 0; i < 2; i++ )
 		{

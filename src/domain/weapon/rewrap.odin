@@ -22,21 +22,49 @@ rewrap :: proc(r: ^Grasp_Request, a: ^Weapon_Analysis, pose: ^Hand_Pose) -> (alo
 		trigger, has_trigger = trigger_face(r, a)
 	}
 	down := dot(r.surface.axis, r.index_toward) > 0 ? -r.surface.axis : r.surface.axis
+	// The guard under the trigger: the other fingers are below it.
+	guard: Mesh_Hit
+	has_guard: bool
+	if has_trigger {
+		guard, has_guard = bvh_raycast(r.weapon^, trigger + UNIT_X * .3, -UNIT_Z, 1.6)
+	}
 	best := pose^
 	best_cost := F32_MAX
-	// A little lower, a finger under the guard has its room.
-	for lower: f32 = 0; lower <= .61; lower += .1 {
-		trial := pose^
-		trial.wrist.pos += down * lower
-		cost := lower * .8
-		for &finger in r.hand.fingers {
-			if finger.kind == .Thumb || finger.kind == .Index && has_trigger {
-				continue
+	// Lower, a finger has its room under the guard; further around, it gets
+	// past the side of the handle and closes over its front.
+	for lower: f32 = 0; lower <= 1.21; lower += .15 {
+		for around: f32 = 0; around <= .81; around += .2 {
+			trial := pose^
+			trial.wrist.pos += down * lower + UNIT_X * (is_firearm(a.type.type) ? around : 0)
+			cost := lower * .5 + around * .5
+			shape := hand_shape_of(r.hand, &trial)
+			for p in shape.palm_points {
+				if gap, _, near := gap_at(r, p, 2); near {
+					cost += max(-gap - .05, 0) * 3 + max(gap - .35, 0) * .5
+				}
 			}
-			cost += wrap_finger(r, &trial, &finger)
-		}
-		if cost < best_cost {
-			best, best_cost = trial, cost
+			for &finger in r.hand.fingers {
+				if finger.kind == .Thumb || finger.kind == .Index && has_trigger || cost >= best_cost {
+					continue
+				}
+				cost += wrap_finger(r, &trial, &finger)
+				bent: f32
+				for f in flex_of(&trial, finger.kind) {
+					bent += f
+				}
+				cost += max(1.7 - bent, 0) * .8
+				if has_guard {
+					for s in finger_segments(r.hand, &trial, &finger) {
+						cost += max(s.b.z + s.radius * .7 - guard.point.z, 0) * 2
+					}
+				}
+			}
+			if cost < best_cost {
+				best, best_cost = trial, cost
+			}
+			if !is_firearm(a.type.type) {
+				break
+			}
 		}
 	}
 	pose^ = best
@@ -52,7 +80,6 @@ rewrap :: proc(r: ^Grasp_Request, a: ^Weapon_Analysis, pose: ^Hand_Pose) -> (alo
 
 // The middle of the trigger's front. Without a part of its own it is what
 // stands in the hole of the guard, ahead of the grip.
-@(private = "file")
 trigger_face :: proc(r: ^Grasp_Request, a: ^Weapon_Analysis) -> (face: Vec3, ok: bool) {
 	if part := analysis_part(a, .Trigger); part != nil {
 		if front, hit := bvh_raycast(r.weapon^, part.center + UNIT_X * .7, -UNIT_X, 1.2); hit {
@@ -68,6 +95,12 @@ trigger_face :: proc(r: ^Grasp_Request, a: ^Weapon_Analysis) -> (face: Vec3, ok:
 		c, near := bvh_closest(r.weapon^, p, 3)
 		return near && c.inside
 	}
+	// A hole a finger goes through, not the room inside a hollow grip.
+	open_across :: proc(r: ^Grasp_Request, p: Vec3) -> bool {
+		_, left := bvh_raycast(r.weapon^, p, UNIT_Y, 2)
+		_, right := bvh_raycast(r.weapon^, p, -UNIT_Y, 2)
+		return !left && !right
+	}
 	// In each column the empty stretch with the thin guard under it and the
 	// frame over it.
 	low, high: [COLUMNS]f32
@@ -78,7 +111,7 @@ trigger_face :: proc(r: ^Grasp_Request, a: ^Weapon_Analysis) -> (face: Vec3, ok:
 			if solid(r, p) {
 				if start >= 0 && under >= 0 {
 					height := f32(z - start) * CELL
-					if height > .35 && height < 2 && height > high[x] - low[x] {
+					if height > .35 && height < 2 && height > high[x] - low[x] && open_across(r, from + Vec3{f32(x), 0, f32(z + start) / 2} * CELL) {
 						low[x], high[x] = from.z + f32(start) * CELL, p.z
 					}
 				}
@@ -248,19 +281,24 @@ index_on_trigger :: proc(r: ^Grasp_Request, pose: ^Hand_Pose, index: ^Finger_Rig
 @(private = "file")
 index_along :: proc(r: ^Grasp_Request, pose: ^Hand_Pose, index: ^Finger_Rig, trigger: Vec3) {
 	flex := flex_of(pose, .Index)
+	out: f32 = r.hand.side == .Right ? -1 : 1
 	best: [3]f32
 	best_spread: f32
 	best_cost := F32_MAX
-	for spread: f32 = -.6; spread <= .61; spread += .06 {
+	for spread: f32 = -.84; spread <= .85; spread += .06 {
 		pose.spread[.Index] = spread
-		for a: f32 = -.15; a <= .7; a += .06 {
+		for a: f32 = -.35; a <= .7; a += .06 {
 			for b: f32 = 0; b <= .5; b += .08 {
 				flex[0], flex[1], flex[2] = a, b, b * .5
 				s := finger_segments(r.hand, pose, index)
 				tip := s[2].b
-				cost := (1 - dot(safe_normalize(tip - s[0].a, UNIT_X), UNIT_X)) * 2 + max(trigger.z + .55 - tip.z, 0) * 1.5 + b * .3
+				cost := (1 - dot(safe_normalize(tip - s[0].a, UNIT_X), UNIT_X)) * 2 + max(trigger.z + .55 - tip.z, tip.z - trigger.z - 1.1, 0) * 1.5 + b * .3
 				gap, _, near := gap_at(r, tip, 2)
 				cost += abs((near ? gap : 2) - s[2].radius)
+				// Outside, not through the guard.
+				for g in s {
+					cost += max(.3 - g.b.y * out, 0) * 3
+				}
 				if cost < best_cost {
 					if cost += depth(r, s, .06) * 3; cost < best_cost {
 						best, best_spread, best_cost = {a, b, b * .5}, spread, cost

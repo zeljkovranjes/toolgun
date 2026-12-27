@@ -510,6 +510,9 @@ orientation_hints :: proc(asset: ^Weapon_Asset, tris: []int, allocator := contex
 		tokens := split_tokens(name)
 		if has_token(tokens, "trigger", "trig", "triggerguard") {
 			append(hints, Orientation_Hint{centroid(mesh, group), -1, 2})
+		} else if has_token(tokens, "carry", "carrying", "carryhandle") {
+			// On top, to carry it by; not the grip.
+			append(hints, Orientation_Hint{centroid(mesh, group), 1, 1})
 		} else if has_token(tokens, "grip", "handle", "pistolgrip") && !has_token(tokens, "charging", "cocking") {
 			append(hints, Orientation_Hint{centroid(mesh, group), -1, 1})
 		} else if has_token(tokens, "scope", "optic", "sight", "reddot", "holo", "acog", "rail") {

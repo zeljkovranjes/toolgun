@@ -329,6 +329,11 @@ find_pistol_grip :: proc(a: ^Weapon_Analysis) -> (Grip_Candidate, bool) {
 	ok: bool
 	if bvh_inside(frame, center, 60) {
 		surface, ok = probe_from_inside(frame, center, dir, axis)
+		// With a magazine and springs in it the first wall met is one of
+		// theirs: the hand is on the last one, just outside of it.
+		if h, hit := bvh_raycast(frame, center + dir * 1.6, -dir, 1.6); ok && hit && distance(h.point, center) > distance(surface.contact, center) + .08 {
+			surface = surface_measure(frame, h.point, dot(h.normal, dir) < 0 ? -h.normal : h.normal, h.triangle, axis)
+		}
 	} else if h, hit := bvh_raycast(frame, center + dir * 3, -dir, 3); hit {
 		// From outside: in a hollow one the first wall met is its inner side.
 		surface, ok = surface_measure(frame, h.point, dot(h.normal, dir) < 0 ? -h.normal : h.normal, h.triangle, axis), true
