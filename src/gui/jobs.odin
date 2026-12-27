@@ -100,6 +100,9 @@ Job_Kind :: enum {
 	Hold_Start,
 	Hold_Add,
 	Hold_Save,
+	// Send to Movie Maker: an animation read; a clip of it carried onto a character.
+	Send_Open,
+	Send_Clip,
 	// Ragdoll and hitboxes: a model read and mapped; a ragdoll written.
 	Ragdoll_Open,
 	Ragdoll_Write,
@@ -254,6 +257,7 @@ Job :: struct {
 	// The Weapon Importer's inputs and results.
 	weapon:            Weapon_Job,
 	hold:              Hold_Job,
+	send:              Send_Job,
 	ragdoll:           Ragdoll_Job,
 	sway:              Sway_Job,
 	lod:               Lod_Job,
@@ -547,6 +551,8 @@ job_run :: proc(job: ^Job) {
 		weapon_job_run(job, s)
 	case .Hold_Open, .Hold_Fit, .Hold_Shape, .Hold_Prepare, .Hold_Start, .Hold_Add, .Hold_Save:
 		hold_job_run(job, s)
+	case .Send_Open, .Send_Clip:
+		send_job_run(job, s)
 	case .Ragdoll_Open, .Ragdoll_Write:
 		ragdoll_job_run(job, s)
 	case .Sway_Open, .Sway_Write, .Sway_Stock, .Sway_Clip:

@@ -52,7 +52,7 @@ public static class HoldToolgun
 			if ( process.ExitCode == 0 )
 				return null;
 			var line = text.Split( '\n' ).FirstOrDefault()?.Trim() ?? "";
-			if ( line.Contains( "unknown command" ) )
+			if ( line.Contains( "unknown command" ) || line.Contains( "unknown option" ) || line.Contains( "hold needs item" ) )
 				return "This Toolgun is too old for Hold item. Update Toolgun.";
 			return line.StartsWith( "toolgun: " ) ? line["toolgun: ".Length..] : line.Length > 0 ? line : "Toolgun stopped without saying why.";
 		}

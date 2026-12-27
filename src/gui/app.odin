@@ -45,6 +45,7 @@ App :: struct {
 	arm:        Arm_State,
 	weapon:     Weapon_State,
 	hold:       Hold_State,
+	send:       Send_State,
 	ragdoll:    Ragdoll_State,
 	sway:       Sway_State,
 	lod:        Lod_State,
@@ -112,6 +113,7 @@ app_busy :: proc() -> bool {
 	windows[.Arm].busy = arm_busy()
 	windows[.Weapon].busy = weapon_busy()
 	windows[.Hold].busy = hold_busy()
+	windows[.Send].busy = send_busy()
 	windows[.Ragdoll].busy = ragdoll_busy()
 	windows[.Sway].busy = sway_busy()
 	windows[.Lod].busy = lod_busy()
@@ -411,6 +413,8 @@ Dialog :: enum {
 	Hold_Animation,
 	Hold_Model,
 	Hold_Save,
+	Send_Project,
+	Send_Animation,
 	Weapon_Project,
 	Weapon_Picture,
 	Weapon_Clips,
@@ -518,6 +522,10 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		{name = "Rigs and animations (FBX, glTF/GLB/VRM, BVH, VMDL/.skel, DMX, MDL, MMD PMX/PMD/VMD/VPD, RenderWare DFF/ANM/AN5, EA ANT CBA)", pattern = "fbx;glb;gltf;vrm;bvh;vmdl;skel;mdl;dmx;pmx;pmd;vmd;vpd;dff;anm;an5;cba"},
 		{name = "All files", pattern = "*"},
 	}
+	@(static) sendable := [2]sdl.DialogFileFilter {
+		{name = "Animations (FBX, glTF/GLB/VRM, BVH, VMDL, DMX, MDL, MMD, RenderWare, EA ANT) and captures (HMOTION)", pattern = "fbx;glb;gltf;vrm;bvh;hmotion;vmdl;skel;mdl;dmx;pmx;pmd;vmd;vpd;dff;anm;an5;cba"},
+		{name = "All files", pattern = "*"},
+	}
 	@(static) model := [1]sdl.DialogFileFilter{{name = "s&box model", pattern = "vmdl"}}
 	@(static) recording := [1]sdl.DialogFileFilter{{name = "Motion capture (MP4, MOV, HMOTION)", pattern = "mp4;mov;hmotion"}}
 	@(static) actionmesh_input := [2]sdl.DialogFileFilter{{name = "Video or animated GLB (MP4, MOV, MKV, WEBM, AVI, GIF, GLB)", pattern = "mp4;mov;mkv;avi;webm;gif;m4v;glb"}, {name = "All files", pattern = "*"}}
@@ -565,6 +573,8 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		filters = rigged[:]
 	case .Hold_Animation:
 		filters = animation[:]
+	case .Send_Animation:
+		filters = sendable[:]
 	case .Hold_Model:
 		filters = lod_models[:]
 	case .Lod_Model, .Breakable_Model:
@@ -736,6 +746,10 @@ dialog_deliver :: proc(w: ^Ui, answer: ^Dialog_Request) {
 		weapon_dialog_answer(answer.purpose, answer.paths)
 	case .Hold_Project, .Hold_Animation, .Hold_Model, .Hold_Save:
 		hold_dialog_answer(answer.purpose, path)
+	case .Send_Project:
+		send_project_set(path)
+	case .Send_Animation:
+		send_open_file(path)
 	case .Ragdoll_Model, .Ragdoll_Output:
 		ragdoll_dialog_answer(answer.purpose, path)
 	case .Sway_Model, .Sway_Output:

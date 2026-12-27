@@ -13,7 +13,7 @@ namespace HoldItem;
 /// <summary>Movie Maker is not as this was made for.</summary>
 public sealed class MovieMakerChanged : Exception
 {
-	public MovieMakerChanged( Exception inner ) : base( "Hold item does not work with this version of Movie Maker yet. Everything works in Toolgun.", inner ) { }
+	public MovieMakerChanged( Exception inner ) : base( "This does not work with your version of Movie Maker yet. Update Toolgun, then Hold item in this project.", inner ) { }
 }
 
 /// <summary>
@@ -27,15 +27,15 @@ public sealed class HoldMovie
 
 	private readonly dynamic _session;
 	private readonly dynamic _mode;
-	private readonly object _selection;
+	private object _selection;
 	private dynamic _change;
 	private readonly HashSet<Guid> _made = new();
 
 	/// <summary>The time that is worked on.</summary>
-	public MovieTimeRange Range { get; }
+	public MovieTimeRange Range { get; private set; }
 
 	/// <summary>The part of it that is not faded.</summary>
-	public MovieTimeRange Full { get; }
+	public MovieTimeRange Full { get; private set; }
 
 	/// <summary>Nobody waits for it any more: what is still being fitted is not shown.</summary>
 	public bool Closed { get; set; }
@@ -65,7 +65,7 @@ public sealed class HoldMovie
 	/// The movie that is open with the selected time, or all of it. Null with a reason when there
 	/// is nothing to work on yet.
 	/// </summary>
-	public static HoldMovie Begin( out ITrack selected, out string missing, bool switchMode = false, MovieTimeRange? usual = null )
+	public static HoldMovie Begin( out ITrack selected, out string missing, bool switchMode = false, MovieTimeRange? usual = null, float? seconds = null )
 	{
 		ITrack track = null;
 		string why = null;
@@ -90,7 +90,7 @@ public sealed class HoldMovie
 				why = "Apply or cancel the change that is pending in Movie Maker first.";
 				return null;
 			}
-			return new HoldMovie( session, mode, usual );
+			return new HoldMovie( session, mode, usual, seconds );
 		} );
 		(selected, missing) = (track, why);
 		return movie;
@@ -112,24 +112,23 @@ public sealed class HoldMovie
 		return null;
 	} );
 
-	private HoldMovie( dynamic session, dynamic mode, MovieTimeRange? usual )
+	private HoldMovie( dynamic session, dynamic mode, MovieTimeRange? usual, float? seconds )
 	{
 		(_session, _mode) = ((object)session, (object)mode);
 		Rate = Math.Clamp( (int)session.Project.SampleRate, 1, 120 );
-		object selection = mode.TimeSelection;
+		// Something that has a length of its own begins at the playhead.
+		object selection = seconds is null ? mode.TimeSelection : null;
 		if ( selection is null )
 		{
 			// Without a selected time it is the one it was before, or the whole movie.
 			MovieTimeRange all = (MovieTime.Zero, (MovieTime)session.Project.Duration);
 			if ( usual is { } before && before.End <= all.End )
 				all = before;
-			var type = Nullable.GetUnderlyingType( ((object)mode).GetType().GetProperty( "TimeSelection" ).PropertyType );
-			var make = type.GetConstructors().First( c => c.GetParameters() is { Length: 2 } p && p[0].ParameterType == typeof( MovieTimeRange ) );
-			selection = make.Invoke( new[] { all, Activator.CreateInstance( make.GetParameters()[1].ParameterType ) } );
+			if ( seconds is { } length )
+				all = ((MovieTime)session.PlayheadTime, (MovieTime)session.PlayheadTime + MovieTime.FromSeconds( length ));
+			selection = Selection( (object)mode, all );
 		}
-		_selection = selection;
-		Range = ((dynamic)selection).TotalTimeRange;
-		Full = ((dynamic)selection).PeakTimeRange;
+		Take( selection );
 	}
 
 	/// <summary>Whether the result is still Movie Maker's pending change, or can become it.</summary>
@@ -140,6 +139,9 @@ public sealed class HoldMovie
 	public bool Pending => _change is not null && Alive;
 
 	public Scene Scene => Try( () => (Scene)_session.Player.Scene );
+
+	/// <summary>How long the movie is.</summary>
+	public MovieTime Length => Try( () => (MovieTime)_session.Project.Duration );
 
 	public MovieTime Playhead
 	{
@@ -201,6 +203,63 @@ public sealed class HoldMovie
 	private static CompiledReferenceTrack<GameObject> Reference( IReferenceTrack track ) =>
 		track.Parent is IReferenceTrack parent ? Reference( parent ).GameObject( track.Name, track.Id ) : MovieClip.RootGameObject( track.Name, track.Id );
 
+	/// <summary>
+	/// The part of its time in which the movie moves a character's bones without a pause: around the
+	/// playhead, else the longest. Null when it moves none: then an AnimGraph does, or nothing.
+	/// </summary>
+	public MovieTimeRange? Moving( Guid component ) => Try( () =>
+	{
+		var ranges = new List<MovieTimeRange>();
+		foreach ( var found in ((IEnumerable)_session.Project.Tracks).Cast<object>().Where( t => t is IPropertyTrack<Transform> { Parent: { Name: "Bones", Parent: IReferenceTrack of } } && of.Id == component ) )
+		{
+			dynamic track = found;
+			foreach ( dynamic block in track.Blocks )
+			{
+				MovieTimeRange range = block.TimeRange;
+				var (start, end) = (MovieTime.Max( range.Start, Range.Start ), MovieTime.Min( range.End, Range.End ));
+				if ( end > start )
+					ranges.Add( (start, end) );
+			}
+		}
+		var joined = new List<MovieTimeRange>();
+		foreach ( var range in ranges.OrderBy( r => r.Start ) )
+		{
+			if ( joined.Count > 0 && range.Start <= joined[^1].End )
+				joined[^1] = (joined[^1].Start, MovieTime.Max( joined[^1].End, range.End ));
+			else
+				joined.Add( range );
+		}
+		if ( joined.Count == 0 )
+			return (MovieTimeRange?)null;
+		MovieTime at = _session.PlayheadTime;
+		return joined.OrderByDescending( r => at >= r.Start && at <= r.End ).ThenByDescending( r => (r.End - r.Start).TotalSeconds ).First();
+	} );
+
+	/// <summary>Works on a part of its time only.</summary>
+	public void Narrow( MovieTimeRange range )
+	{
+		if ( range != Range )
+			// What is left of the fades at its ends stays.
+			Try( () =>
+			{
+				Take( _selection.GetType().GetMethod( "Clamp", new[] { typeof( MovieTimeRange ) } )?.Invoke( _selection, new object[] { range } ) ?? Selection( (object)_mode, range ) );
+			} );
+	}
+
+	private static object Selection( object mode, MovieTimeRange range )
+	{
+		var type = Nullable.GetUnderlyingType( mode.GetType().GetProperty( "TimeSelection" ).PropertyType );
+		var make = type.GetConstructors().First( c => c.GetParameters() is { Length: 2 } p && p[0].ParameterType == typeof( MovieTimeRange ) );
+		return make.Invoke( new[] { range, Activator.CreateInstance( make.GetParameters()[1].ParameterType ) } );
+	}
+
+	private void Take( object selection )
+	{
+		_selection = selection;
+		Range = ((dynamic)selection).TotalTimeRange;
+		Full = ((dynamic)selection).PeakTimeRange;
+	}
+
 	/// <summary>Shows tracks as Movie Maker's pending change, which Apply puts into the movie.</summary>
 	public void Show( IReadOnlyList<ICompiledPropertyTrack> tracks )
 	{
@@ -261,8 +320,8 @@ public sealed class HoldMovie
 		}
 	} );
 
-	/// <summary>Keeps a button in Movie Maker's bar. Without the bar there is still the menu.</summary>
-	public static void KeepButton( ref Widget button, Action clicked )
+	/// <summary>Keeps the buttons in Movie Maker's bar. Without the bar there is still the menu.</summary>
+	public static void KeepButton( ref Widget button, Action clicked, Action look, Action clean )
 	{
 		var made = button;
 		Try( () =>
@@ -271,6 +330,8 @@ public sealed class HoldMovie
 				return;
 			Widget group = bar.AddGroup( true );
 			made = group.Layout.Add( new IconButton( "back_hand" ) { ToolTip = "<h3>Hold item</h3>The character of the selected track holds an item in the selected time.", IconSize = 16, OnClick = clicked } );
+			group.Layout.Add( new IconButton( "visibility" ) { ToolTip = "<h3>Look at</h3>The head and eyes of the selected track's character follow the camera, someone or something.", IconSize = 16, OnClick = look } );
+			group.Layout.Add( new IconButton( "cleaning_services" ) { ToolTip = "<h3>Clean up motion</h3>Sliding feet and shaking out of how the selected track's character moves.", IconSize = 16, OnClick = clean } );
 		} );
 		button = made;
 	}

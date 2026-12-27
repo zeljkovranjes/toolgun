@@ -297,6 +297,10 @@ mocap_frame :: proc() {
 							mocap_close()
 							app.retarget.tab = .Files
 						}
+						if button("mocap-movie", "Send to Movie Maker") {
+							send_open_window()
+							send_open_file(p.job.mocap.output)
+						}
 					}
 					mocap_export()
 				}

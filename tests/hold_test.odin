@@ -933,6 +933,247 @@ a_hand_takes_a_part_away_and_brings_it_back :: proc(t: ^testing.T) {
 
 // What s&box writes of its movie: a character to click has a folder inside the
 // project, and one that is asked for is named by it.
+// What s&box writes of a character and its movement for clean_motion: the
+// standing Human of hold_motion, moved on by change.
+@(private = "file")
+Moved :: struct {
+	names:  []string,
+	frames: int,
+	data:   []byte,
+}
+
+@(private = "file")
+moved_at :: proc(m: ^Moved, f, bone: int) -> (x: weapon.XForm) {
+	v: [7]f32
+	for &value, k in v {
+		value = transmute(f32)endian.unchecked_get_u32le(m.data[(f * len(m.names) + bone) * 28 + k * 4:])
+	}
+	return {{v[0], v[1], v[2]}, weapon.quat(v[3], v[4], v[5], v[6])}
+}
+
+@(private = "file")
+moved_put :: proc(m: ^Moved, f, bone: int, x: weapon.XForm) {
+	for value, k in ([7]f32{x.pos.x, x.pos.y, x.pos.z, x.rot.x, x.rot.y, x.rot.z, x.rot.w}) {
+		endian.unchecked_put_u32le(m.data[(f * len(m.names) + bone) * 28 + k * 4:], transmute(u32)value)
+	}
+}
+
+@(private = "file")
+moved_world :: proc(m: ^Moved, skeleton: ^weapon.Skeleton, f: int, name: string) -> (x: weapon.XForm) {
+	x = weapon.XFORM_IDENTITY
+	for i := weapon.index_of(skeleton^, name); i >= 0; i = skeleton.bones[i].parent {
+		x = weapon.compose(moved_at(m, f, i), x)
+	}
+	return
+}
+
+@(private = "file")
+moved_write :: proc(folder: string, m: ^Moved) -> bool {
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, `{{"Version": 1, "Fps": 30, "Frames": %d, "Name": "", "Bones": [`, m.frames)
+	for name, i in m.names {
+		fmt.sbprintf(&b, `%s"%s"`, i > 0 ? ", " : "", name)
+	}
+	strings.write_string(&b, "]}")
+	return os.write_entire_file(fmt.tprintf("%s/moves.f32", folder), m.data) == nil && os.write_entire_file(fmt.tprintf("%s/moves.json", folder), transmute([]byte)strings.to_string(b)) == nil
+}
+
+// The Human standing for so many frames, and its skeleton.json in folder.
+@(private = "file")
+standing_moves :: proc(t: ^testing.T, folder: string, frames: int) -> (m: Moved, skeleton: ^weapon.Skeleton) {
+	testing.expect(t, hold_motion(t, folder))
+	text, _ := os.read_entire_file(fmt.tprintf("%s/motion.json", folder), context.temp_allocator)
+	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/skeleton.json", folder), text) == nil)
+	human, _ := weapon.character_load(.Human, context.temp_allocator)
+	skeleton = new_clone(human.skeleton, context.temp_allocator)
+	m = {make([]string, len(skeleton.bones), context.temp_allocator), frames, make([]byte, frames * len(skeleton.bones) * 28, context.temp_allocator)}
+	for bone, i in skeleton.bones {
+		m.names[i] = bone.name
+		for f in 0 ..< frames {
+			moved_put(&m, f, i, bone.rest)
+		}
+	}
+	return
+}
+
+@(private = "file")
+cleaned :: proc(t: ^testing.T, s: usecases.Services, folder: string, m: ^Moved, feet, calm: f32) -> (out: Moved, r: usecases.Clean_Result) {
+	testing.expect(t, moved_write(folder, m))
+	error: string
+	r, error = usecases.clean_motion(s, folder, feet, calm, allocator = context.temp_allocator)
+	testing.expect_value(t, error, "")
+	data, _ := os.read_entire_file(fmt.tprintf("%s/clean.f32", folder), context.temp_allocator)
+	testing.expect_value(t, len(data), len(m.data))
+	return {m.names, m.frames, data}, r
+}
+
+@(test)
+shaking_goes_and_a_fast_move_stays :: proc(t: ^testing.T) {
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	s := adapters.os_services()
+	m, skeleton := standing_moves(t, folder, 90)
+	arm := weapon.index_of(skeleton^, "arm_upper_R")
+	for bone, i in skeleton.bones {
+		for f in 0 ..< m.frames {
+			x := bone.rest
+			// Trembles by a degree and a half, another way in every bone.
+			shake := math.to_radians(f32(1.5)) * math.sin(f32(f * 97 + i * 31))
+			x.rot = weapon.q_mul(x.rot, weapon.quat(0, math.sin(shake / 2), 0, math.cos(shake / 2)))
+			if i == arm {
+				// Up by 70 degrees and back within a third of a second.
+				a := math.to_radians(f32(70)) * max(0, 1 - abs(f32(f) - 45) / 5)
+				x.rot = weapon.q_mul(bone.rest.rot, weapon.quat(0, math.sin(a / 2), 0, math.cos(a / 2)))
+			}
+			moved_put(&m, f, i, x)
+		}
+	}
+	out, _ := cleaned(t, s, folder, &m, 0, .5)
+	shaking :: proc(m: ^Moved, skeleton: ^weapon.Skeleton) -> (sum: f32) {
+		for f in 1 ..< m.frames - 1 {
+			a, b, c := moved_world(m, skeleton, f - 1, "head").pos, moved_world(m, skeleton, f, "head").pos, moved_world(m, skeleton, f + 1, "head").pos
+			sum += weapon.length(a + c - b * 2)
+		}
+		return
+	}
+	before, after := shaking(&m, skeleton), shaking(&out, skeleton)
+	testing.expectf(t, after < before / 8, "the head shakes %v, before %v", after, before)
+	was, is := moved_at(&m, 45, arm).rot, moved_at(&out, 45, arm).rot
+	testing.expectf(t, weapon.deg(weapon.q_angle_between(was, is)) < 4, "the arm is %v degrees short", weapon.deg(weapon.q_angle_between(was, is)))
+}
+
+@(test)
+sliding_feet_stand_still :: proc(t: ^testing.T) {
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	s := adapters.os_services()
+	m, skeleton := standing_moves(t, folder, 90)
+	pelvis := weapon.index_of(skeleton^, "pelvis")
+	for f in 0 ..< m.frames {
+		x := skeleton.bones[pelvis].rest
+		x.pos.x += 1.5 * math.sin(f32(f) / 30 * 2)
+		moved_put(&m, f, pelvis, x)
+	}
+	path :: proc(m: ^Moved, skeleton: ^weapon.Skeleton) -> (sum: f32) {
+		for f in 1 ..< m.frames {
+			sum += weapon.distance(moved_world(m, skeleton, f, "ankle_L").pos, moved_world(m, skeleton, f - 1, "ankle_L").pos)
+		}
+		return
+	}
+	out, r := cleaned(t, s, folder, &m, .5, 0)
+	testing.expectf(t, path(&m, skeleton) > 2, "slides %v", path(&m, skeleton))
+	testing.expectf(t, path(&out, skeleton) < .3, "still slides %v", path(&out, skeleton))
+	testing.expect(t, r.steps > 0 && r.slides < r.slid)
+	// The body keeps its sway.
+	was, is := moved_world(&m, skeleton, 24, "head").pos, moved_world(&out, skeleton, 24, "head").pos
+	testing.expectf(t, weapon.distance(was, is) < .6, "the head is %v away", weapon.distance(was, is))
+	// Nothing asked, nothing changed.
+	same, _ := cleaned(t, s, folder, &m, 0, 0)
+	for f in 0 ..< m.frames {
+		testing.expect(t, weapon.distance(moved_world(&m, skeleton, f, "head").pos, moved_world(&same, skeleton, f, "head").pos) < 1e-3)
+	}
+	// One that fails does not leave the last result to be shown.
+	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/moves.f32", folder), m.data[:100]) == nil)
+	_, error := usecases.clean_motion(s, folder, .5, .5, allocator = context.temp_allocator)
+	testing.expect(t, error != "" && !os.exists(fmt.tprintf("%s/clean.json", folder)))
+}
+
+@(test)
+stairs_and_jumps_keep_their_height :: proc(t: ^testing.T) {
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	s := adapters.os_services()
+	m, skeleton := standing_moves(t, folder, 120)
+	pelvis := weapon.index_of(skeleton^, "pelvis")
+	for f in 0 ..< m.frames {
+		x := skeleton.bones[pelvis].rest
+		// Slides, stands on a step 8 inches up from frame 30 to 60, and jumps 20 inches from frame 80 to 100.
+		x.pos.x += .8 * math.sin(f32(f) / 30 * 2)
+		x.pos.z += 8 * clamp(min(f32(f - 24), f32(66 - f)) / 6, 0, 1)
+		if air := (f32(f) - 90) / 10; abs(air) < 1 {
+			x.pos.z += 20 * (1 - air * air)
+		}
+		moved_put(&m, f, pelvis, x)
+	}
+	for feet in ([]f32{.5, 1}) {
+		out, _ := cleaned(t, s, folder, &m, feet, 0)
+		for f in ([]int{10, 45, 90, 115}) {
+			was, is := moved_world(&m, skeleton, f, "ankle_L").pos, moved_world(&out, skeleton, f, "ankle_L").pos
+			testing.expectf(t, abs(was.z - is.z) < .5, "feet %v: the foot is %v high in frame %d, not %v", feet, is.z, f, was.z)
+		}
+		a, b := moved_world(&out, skeleton, 34, "ankle_L").pos, moved_world(&out, skeleton, 56, "ankle_L").pos
+		testing.expectf(t, weapon.distance(a, b) < .1, "feet %v: it slides %v on the step", feet, weapon.distance(a, b))
+	}
+}
+
+@(test)
+a_foot_lifted_slowly_is_not_held_down :: proc(t: ^testing.T) {
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	s := adapters.os_services()
+	m, skeleton := standing_moves(t, folder, 120)
+	thigh, knee := weapon.index_of(skeleton^, "leg_upper_L"), weapon.index_of(skeleton^, "leg_lower_L")
+	for f in 0 ..< m.frames {
+		// Up within 1.5 seconds, and held there.
+		w := clamp((f32(f) - 30) / 45, 0, 1)
+		w = w * w * (3 - 2 * w)
+		a := math.to_radians(f32(50)) * w
+		moved_put(&m, f, thigh, {skeleton.bones[thigh].rest.pos, weapon.q_mul(skeleton.bones[thigh].rest.rot, weapon.quat(0, 0, math.sin(a / 2), math.cos(a / 2)))})
+		moved_put(&m, f, knee, {skeleton.bones[knee].rest.pos, weapon.q_mul(skeleton.bones[knee].rest.rot, weapon.quat(0, 0, -math.sin(a), math.cos(a)))})
+	}
+	lifted := moved_world(&m, skeleton, 110, "ankle_L").pos.z - moved_world(&m, skeleton, 10, "ankle_L").pos.z
+	testing.expectf(t, lifted > 4, "it is lifted by %v", lifted)
+	for feet in ([]f32{.5, 1}) {
+		out, _ := cleaned(t, s, folder, &m, feet, 0)
+		for f in ([]int{10, 40, 52, 65, 110}) {
+			was, is := moved_world(&m, skeleton, f, "ankle_L").pos, moved_world(&out, skeleton, f, "ankle_L").pos
+			testing.expectf(t, weapon.distance(was, is) < .7, "feet %v: the foot is %v away in frame %d", feet, weapon.distance(was, is), f)
+		}
+	}
+}
+
+@(test)
+an_animation_is_sent_to_a_character :: proc(t: ^testing.T) {
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	s := adapters.os_services()
+	_, skeleton := standing_moves(t, folder, 1)
+	item, _ := prepared(t, s, folder, "rifle", RIFLE)
+	session, result, ok := fitted(t, s, folder, item)
+	if !ok {
+		return
+	}
+	file := fmt.tprintf("%s/saved.glb", folder)
+	testing.expect_value(t, usecases.hold_animation_write(s, &session, &result, file, true), "")
+	r, error := usecases.send_clip(s, file, "", folder, allocator = context.temp_allocator)
+	if !testing.expect_value(t, error, "") {
+		return
+	}
+	testing.expect(t, r.as_is)
+	testing.expect_value(t, r.frames, session.motion.frames)
+	data, _ := os.read_entire_file(fmt.tprintf("%s/send.f32", folder), context.temp_allocator)
+	names := make([]string, len(skeleton.bones), context.temp_allocator)
+	for bone, i in skeleton.bones {
+		names[i] = bone.name
+	}
+	if !testing.expect_value(t, len(data), r.frames * len(names) * 28) {
+		return
+	}
+	sent := Moved{names, r.frames, data}
+	motion, _ := os.read_entire_file(fmt.tprintf("%s/motion.f32", folder), context.temp_allocator)
+	was := Moved{names, r.frames, motion}
+	for name in ([]string{"pelvis", "head", "ankle_L"}) {
+		a, b := moved_world(&was, skeleton, r.frames - 1, name).pos, moved_world(&sent, skeleton, r.frames - 1, name).pos
+		testing.expectf(t, weapon.distance(a, b) < .05, "%s is %v away", name, weapon.distance(a, b))
+	}
+	// A part of it.
+	part, part_error := usecases.send_clip(s, file, "", folder, 1, 2, allocator = context.temp_allocator)
+	testing.expect_value(t, part_error, "")
+	testing.expect_value(t, part.frames, 31)
+	_, missing := usecases.send_clip(s, file, "nothing", folder, allocator = context.temp_allocator)
+	testing.expect(t, strings.contains(missing, "nothing") && !os.exists(fmt.tprintf("%s/send.json", folder)))
+}
+
 @(test)
 the_characters_of_the_open_movie_are_listed :: proc(t: ^testing.T) {
 	folder := temp_folder(t)
@@ -959,7 +1200,9 @@ the_characters_of_the_open_movie_are_listed :: proc(t: ^testing.T) {
 	testing.expect(t, sent && strings.has_prefix(request, "0af351dfbaf1 "))
 	asked, _ := os.read_entire_file(fmt.tprintf("%s/ask.txt", root), context.temp_allocator)
 	testing.expect_value(t, string(asked), request)
-	usecases.hold_ask_back(s, folder)
+	usecases.hold_ask_back(s, folder, "of another window")
+	testing.expect(t, os.exists(fmt.tprintf("%s/ask.txt", root)))
+	usecases.hold_ask_back(s, folder, request)
 	testing.expect(t, !os.exists(fmt.tprintf("%s/ask.txt", root)))
 	// s&box was closed: its list is old.
 	long_ago := time.time_add(time.now(), -time.Minute)

@@ -76,23 +76,8 @@ Hold_Section :: enum {
 
 Hold_State :: struct {
 	started:   bool,
-	project:   Field,
-	// The project of the field once it is one, and the button in it.
-	root:      string,
-	button:    usecases.Hold_Button,
-	note:      string,
+	using link: Movie_Link,
 	entries:   []usecases.Hold_Entry,
-	// What s&box has open now, the text it was read from, and when it was
-	// looked at. asked is the character it was asked for, since asked_at.
-	live:      usecases.Hold_Live,
-	live_text: string,
-	live_at:   u64,
-	asked:     string,
-	request:   string,
-	search:    Field,
-	// Whether the ones that are not in the movie are listed.
-	outside:   bool,
-	asked_at:  u64,
 	folder:    string,
 	// A motion read with its character; the last result; the item's shape.
 	opening:   ^Job,
@@ -117,7 +102,6 @@ Hold_State :: struct {
 	looked:    u64,
 	// Whether the motion was read with an s&box install known.
 	engine:    bool,
-	timer:     sdl.TimerID,
 	undo:      [dynamic]Hold_Step,
 	redo:      [dynamic]Hold_Step,
 	changed:   u64,
@@ -145,7 +129,6 @@ Hold_State :: struct {
 	closed:    [Hold_Section]bool,
 }
 
-HOLD_PROJECT_SETTING :: "hold_project"
 HOLD_KINDS := [5]hold.Block_Kind{.Left, .Right, .Both, .Use, .Free}
 HOLD_KIND_NAMES := [hold.Block_Kind]string{.Free = "Let go", .Left = "Left hand", .Right = "Right hand", .Both = "Both hands", .Use = "Use"}
 HOLD_REST_NAMES := [hold.Rest]string{.Fall = "Falls", .Stay = "Stays", .Back = "Put back", .Hip = "On the hip", .Shoulders = "On the back"}
@@ -167,23 +150,13 @@ hold_open_window :: proc() {
 	s.closed[.More] = true
 	hold_view_reset()
 	hold_strip_open()
-	project := gui_setting(HOLD_PROJECT_SETTING)
-	if project == "" && app.project.shown != nil {
-		project = app.project.shown.project.project.directory
-	}
-	hold_project_set(project)
-	// Movie Maker writes at any time.
-	s.timer = sdl.AddTimer(300, proc "c" (data: rawptr, id: sdl.TimerID, interval: u32) -> u32 {
-		wake()
-		return interval
-	}, nil)
+	movie_open(&s.link, .Hold)
+	hold_project_set(movie_project_known())
 }
 
 hold_window_closed :: proc() {
 	s := &app.hold
-	if s.timer != 0 {
-		_ = sdl.RemoveTimer(s.timer)
-	}
+	movie_close(&s.link)
 	hold_strip_close()
 	hold_view_release()
 	for job in ([13]^^Job{&s.opening, &s.shown, &s.fitting, &s.fitted, &s.shaping[0], &s.shaping[1], &s.shape[0], &s.shape[1], &s.preparing, &s.starting, &s.started_from, &s.adding, &s.saving}) {
@@ -343,22 +316,17 @@ hold_start :: proc(path: string, clip := "", dropped := false) {
 	s.starting = job_go(job)
 }
 
-hold_put_text :: proc(to: ^string, text: string) {
-	delete(to^, windows[.Hold].ctx.allocator)
-	to^ = strings.clone(text, windows[.Hold].ctx.allocator)
+hold_put_text :: proc(to: ^string, text: string, window := Window.Hold) {
+	delete(to^, windows[window].ctx.allocator)
+	to^ = strings.clone(text, windows[window].ctx.allocator)
 }
 
 hold_project_set :: proc(path: string) {
 	s := &app.hold
-	field_set(&s.project, path)
-	hold_put_text(&s.root, usecases.hold_project(app.services, path, context.temp_allocator))
-	hold_put_text(&s.note, "")
 	s.closed[.Project] = false
-	if s.root == "" {
+	if !movie_project_set(&s.link, path) {
 		return
 	}
-	gui_set(HOLD_PROJECT_SETTING, s.root)
-	s.button = usecases.hold_button(app.services, s.root)
 	s.closed[.Project] = s.button == .Installed
 	hold_entries_read()
 	folder := usecases.hold_shown(app.services, s.root, context.temp_allocator)
@@ -864,7 +832,9 @@ hold_poll :: proc() {
 		return
 	}
 	s.looked = now
-	hold_live_look(now)
+	if movie_look(&s.link, 15000) == .Silent {
+		hold_put_text(&s.error, "s&box did not answer. Look whether it is busy or closed.")
+	}
 	// What Movie Maker did meanwhile: another character, another motion,
 	// something set there.
 	if folder := usecases.hold_shown(app.services, s.root, context.temp_allocator); folder != "" && folder != s.folder && s.opening == nil {
@@ -1240,180 +1210,21 @@ hold_frame :: proc() {
 	hold_strip_menu()
 }
 
-@(private = "file")
-hold_live_look :: proc(now: u64) {
-	s := &app.hold
-	if now - s.live_at < 700 {
-		return
-	}
-	s.live_at = now
-	allocator := windows[.Hold].ctx.allocator
-	if text := usecases.hold_live_text(app.services, s.root, context.temp_allocator); text != s.live_text {
-		hold_put_text(&s.live_text, text)
-		usecases.hold_live_delete(&s.live, allocator)
-		s.live = usecases.hold_live_parse(s.root, text, allocator)
-		ui.again = true
-	}
-	switch {
-	case s.asked == "":
-	case s.live.request == s.request:
-		hold_put_text(&s.asked, "")
-		ui.again = true
-	case now - s.asked_at > 15000:
-		usecases.hold_ask_back(app.services, s.root)
-		hold_put_text(&s.asked, "")
-		hold_put_text(&s.error, "s&box did not answer. Look whether it is busy or closed.")
-		ui.again = true
-	}
-}
-
-// Whether s&box has a character that can be loaded.
-hold_live_ready :: proc() -> bool {
-	for c in app.hold.live.characters {
-		if c.folder != "" {
-			return true
-		}
-	}
-	return false
-}
-
 // Loads a character from the movie that is open in s&box.
 @(private = "file")
 hold_ask :: proc(folder: string) {
 	s := &app.hold
-	request, ok := usecases.hold_ask(app.services, folder, context.temp_allocator)
-	hold_put_text(&s.request, request)
-	hold_put_text(&s.error, "")
-	if !ok {
-		hold_put_text(&s.error, "Cannot write into the project folder.")
-		return
-	}
-	hold_put_text(&s.asked, folder)
-	s.asked_at = sdl.GetTicks()
-}
-
-// A list longer than this scrolls and can be searched.
-@(private = "file")
-HOLD_LIST_ROWS :: 8
-
-// As high as its rows; a longer one shows half a row, so it is seen to scroll.
-hold_list_box :: proc(rows: int) -> clay.ElementDeclaration {
-	height := rows > HOLD_LIST_ROWS ? HOLD_LIST_ROWS + .5 : f32(rows)
-	return {layout = {sizing = {grow(), clay.SizingFixed(px(height * ROW_HEIGHT))}, layoutDirection = .TopToBottom}, clip = {vertical = true, childOffset = clay.GetScrollOffset()}}
+	hold_put_text(&s.error, movie_ask(&s.link, folder) ? "" : "Cannot write into the project folder.")
 }
 
 // The characters of the movie in s&box, then the ones that are only here.
 hold_characters_panel :: proc() {
 	s := &app.hold
-	live := s.live_text != ""
-	Row :: struct {
-		name, holds, folder: string,
-		live:                bool,
-	}
-	rows := make([dynamic]Row, context.temp_allocator)
-	outside := make([dynamic]string, context.temp_allocator)
-	why := ""
-	for c in s.live.characters {
-		if c.folder != "" {
-			append(&rows, Row{c.name, c.holds, c.folder, true})
-		} else {
-			append(&outside, c.name)
-			why = c.why
-		}
-	}
-	// Characters opened before that are not in what is open now.
-	for e in s.entries {
-		listed := false
-		for r in rows[:len(rows)] {
-			listed ||= r.folder == e.folder
-		}
-		if !listed {
-			append(&rows, Row{name = e.title, folder = e.folder})
-		}
-	}
-	section_label(live ? "Characters in s&box" : "Characters")
-	if len(rows) + len(outside) > HOLD_LIST_ROWS {
-		field("hold-search", &s.search, fmt.tprintf("Search %d characters", len(rows) + len(outside)))
-	}
-	search := strings.to_lower(strings.trim_space(field_text(&s.search)), context.temp_allocator)
-	if len(rows) + len(outside) <= HOLD_LIST_ROWS {
-		search = ""
-	}
-	matches :: proc(search: string, names: ..string) -> bool {
-		for n in names {
-			if strings.contains(strings.to_lower(n, context.temp_allocator), search) {
-				return true
-			}
-		}
-		return search == ""
-	}
-	found := 0
-	for r in rows {
-		found += matches(search, r.name, r.holds) ? 1 : 0
-	}
-	open_folder := ""
-	if found > 0 {
-		if clay.UI(clay.ID("hold-list"))(hold_list_box(found)) {
-			for r, i in rows {
-				if !matches(search, r.name, r.holds) {
-					continue
-				}
-				row_id := clay.ID("hold-character", u32(i))
-				// Rows scrolled out of the panel are not under the pointer.
-				if clicked(row_id) && hovered(clay.ID("hold-panel")) && s.asked == "" && (r.live || r.folder != s.folder) {
-					if r.live {
-						hold_ask(r.folder)
-					} else {
-						open_folder = r.folder
-					}
-				}
-				if clay.UI(row_id)(list_row(row_id, r.folder == s.folder)) {
-					label(r.name, ui.theme.text, wrap = .None)
-					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-					note := r.folder == s.asked ? "Loading…" : r.live ? r.holds : live ? "Not open" : ""
-					if note != "" {
-						label(note, ui.theme.text_muted, SIZE_SMALL, wrap = .None)
-					}
-				}
-			}
-		}
-	}
-	missing := 0
-	for name in outside {
-		missing += matches(search, name) ? 1 : 0
-	}
-	if missing > 0 {
-		if button("hold-outside", fmt.tprintf(s.outside ? "Hide the %d not in the movie" : "%d not in the movie", missing)) {
-			s.outside = !s.outside
-		}
-		if s.outside || search != "" {
-			muted(why, SIZE_SMALL)
-			if clay.UI(clay.ID("hold-outside-list"))(hold_list_box(missing)) {
-				for name in outside {
-					if !matches(search, name) {
-						continue
-					}
-					if clay.UI()({layout = {sizing = {grow(), clay.SizingFixed(px(ROW_HEIGHT))}, padding = pad(SPACE_2, 2), childAlignment = {y = .Center}}}) {
-						label(name, ui.theme.text_muted, wrap = .None)
-					}
-				}
-			}
-		}
-	}
-	switch {
-	case search != "" && found + missing == 0:
-		muted("No character matches.", SIZE_SMALL)
-	case s.live.message != "":
-		muted(s.live.message, SIZE_SMALL)
-	case live && len(rows) + len(outside) == 0:
-		muted("No character with two arms in this scene.", SIZE_SMALL)
-	case !live && len(rows) == 0 && s.button != .Installed:
-		muted("The characters of your movie show here once Hold item is in Movie Maker.", SIZE_SMALL)
-	case !live && s.button == .Installed:
-		muted("Open this project in s&box to see the characters of your movie here.", SIZE_SMALL)
-	}
-	if open_folder != "" {
-		usecases.hold_show(app.services, open_folder)
-		hold_open(open_folder)
+	folder, in_movie := movie_characters_panel(&s.link, s.entries, s.folder, "Loading…")
+	if in_movie {
+		hold_ask(folder)
+	} else if folder != "" {
+		usecases.hold_show(app.services, folder)
+		hold_open(folder)
 	}
 }

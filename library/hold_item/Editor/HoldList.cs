@@ -27,6 +27,8 @@ public static class HoldList
 
 	/// <summary>What was asked for last, and why it is not open, or null.</summary>
 	private static string _request, _answer;
+	/// <summary>A clip was asked for last: what is wrong with a hold is no answer to that.</summary>
+	private static bool _sent;
 
 	[EditorEvent.Frame]
 	private static void Tick()
@@ -62,7 +64,9 @@ public static class HoldList
 		File.Delete( AskPath );
 		if ( old || request.Length == 0 )
 			return;
-		_answer = HoldItemTool.OpenFor( request.Split( ' ' )[0] );
+		var words = request.Split( ' ' );
+		_sent = words.Length > 2 && words[2] == "send";
+		_answer = _sent ? HoldSend.Show( words[0] ) : HoldItemTool.OpenFor( words[0] );
 		_request = request;
 		_answered = 0f;
 		_listed = 10f;
@@ -78,7 +82,10 @@ public static class HoldList
 			message = HoldMovie.List( ( renderer, objectTrack ) =>
 			{
 				if ( renderer is { BoneMergeTarget: null, Model: { } model } && CanHold( model ) && shown.Add( renderer ) )
+				{
 					found.Add( (renderer, HoldCharacter.FolderName( objectTrack )) );
+					HoldSend.WriteSkeleton( renderer, HoldCharacter.FolderName( objectTrack ) );
+				}
 			} );
 		}
 		catch ( MovieMakerChanged e )
@@ -99,7 +106,7 @@ public static class HoldList
 			var name = string.IsNullOrWhiteSpace( renderer.GameObject.Name ) ? "Character" : renderer.GameObject.Name;
 			names[name] = names.GetValueOrDefault( name ) + 1;
 			rows.Add( new( names[name] == 1 ? name : $"{name} {names[name]}", id, string.Join( ", ", HoldCharacter.HeldBy( renderer ).Select( o => o.Name ) ),
-				id == "" ? "Drag one into Movie Maker's track list to use it here." : null ) );
+				id == "" ? "Drag one into Movie Maker's track list, then right-click its track and add SkinnedModelRenderer." : null ) );
 		}
 		rows = rows.OrderBy( r => Digits.Replace( r.Name, m => m.Value.PadLeft( 9, '0' ) ), StringComparer.OrdinalIgnoreCase ).ToList();
 		Rows = rows;
@@ -107,7 +114,7 @@ public static class HoldList
 		// Its cause may be gone meanwhile.
 		if ( _answered > 8f )
 			_answer = null;
-		var list = new { Version = 1, Request = _request, Message = _answer ?? message ?? HoldItemTool.Problem, Characters = rows };
+		var list = new { Version = 1, Request = _request, Message = _answer ?? message ?? (_sent && _answered <= 8f ? null : HoldItemTool.Problem), Characters = rows };
 		var text = System.Text.Json.JsonSerializer.Serialize( list );
 		if ( text != _written )
 		{

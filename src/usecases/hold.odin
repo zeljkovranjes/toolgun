@@ -240,8 +240,8 @@ put :: proc(b: ^strings.Builder, values: ..f32) {
 	strings.write_byte(b, ']')
 }
 
-@(private = "file")
-put_text :: proc(b: ^strings.Builder, text: string) {
+@(private)
+put_json_text :: proc(b: ^strings.Builder, text: string) {
 	strings.write_string(b, jsondoc.to_string(text, context.temp_allocator))
 }
 
@@ -253,13 +253,13 @@ put_xform :: proc(b: ^strings.Builder, x: weapon.XForm) {
 hold_item_text :: proc(item: ^Hold_Item, allocator := context.allocator) -> string {
 	b := strings.builder_make(allocator)
 	fmt.sbprintf(&b, "{{\n  \"Version\": %d,\n  \"Grip\": %d,\n  \"Kept\": %d,\n  \"Name\": ", HOLD_VERSION, item.grip, item.kept ? 1 : 0)
-	put_text(&b, item.name)
+	put_json_text(&b, item.name)
 	strings.write_string(&b, ",\n  \"Source\": ")
-	put_text(&b, item.source)
+	put_json_text(&b, item.source)
 	strings.write_string(&b, ",\n  \"Mesh\": ")
-	put_text(&b, item.mesh)
+	put_json_text(&b, item.mesh)
 	strings.write_string(&b, ",\n  \"Kind\": ")
-	put_text(&b, item.kind)
+	put_json_text(&b, item.kind)
 	strings.write_string(&b, ",\n  \"Placed\": ")
 	put_xform(&b, item.placed)
 	strings.write_string(&b, ",\n  \"Held\": {")
@@ -361,7 +361,7 @@ floats_of :: proc(v: jsondoc.Value, out: []f32) -> bool {
 	return true
 }
 
-@(private = "file")
+@(private)
 number :: proc(o: jsondoc.Object, key: string, fallback: f32) -> f32 {
 	v, _ := jsondoc.get(o, key)
 	n, ok := v.(jsondoc.Number)
@@ -378,7 +378,7 @@ text_of :: proc(o: jsondoc.Object, key: string) -> string {
 	return v.(string) or_else ""
 }
 
-@(private = "file")
+@(private)
 xform_of :: proc(o: jsondoc.Object, key: string) -> (x: weapon.XForm, ok: bool) {
 	f: [7]f32
 	floats(o, key, f[:]) or_return
@@ -618,7 +618,7 @@ hold_session_read :: proc(s: Services, folder: string, allocator := context.allo
 	return
 }
 
-@(private = "file")
+@(private)
 xform_from :: proc(data: []byte) -> weapon.XForm {
 	f: [7]f32
 	for &v, i in f {
@@ -837,16 +837,16 @@ hold_document_text :: proc(session: ^Hold_Session, allocator := context.allocato
 			put_xform(b, x)
 		}
 	}
-	put_text(&b, session.item_path)
+	put_json_text(&b, session.item_path)
 	lies_put(&b, session.lies[0])
 	if session.with != "" {
 		strings.write_string(&b, ",\n  \"With\": ")
-		put_text(&b, session.with)
+		put_json_text(&b, session.with)
 	}
 	document_put(&b, &session.document)
 	if session.other.item_path != "" {
 		strings.write_string(&b, ",\n  \"Other\": {\n  \"Item\": ")
-		put_text(&b, session.other.item_path)
+		put_json_text(&b, session.other.item_path)
 		lies_put(&b, session.lies[1])
 		document_put(&b, &session.other.document)
 		strings.write_string(&b, "\n  }")
@@ -902,7 +902,7 @@ document_put :: proc(b: ^strings.Builder, d: ^hold.Document) {
 	for m, i in d.parts {
 		row(b, i)
 		strings.write_string(b, "{\"Part\": ")
-		put_text(b, m.part)
+		put_json_text(b, m.part)
 		fmt.sbprintf(b, ", \"At\": %v, \"Stay\": %v, \"Ease\": %v", m.at, m.stay, m.ease)
 		if m.group > 0 {
 			fmt.sbprintf(b, ", \"Group\": %d", m.group)
@@ -1207,7 +1207,7 @@ result_write :: proc(s: Services, session: ^Hold_Session, r: ^Hold_Result) -> (e
 		if i > 0 {
 			strings.write_string(&b, ", ")
 		}
-		put_text(&b, session.motion.skeleton.bones[k].name)
+		put_json_text(&b, session.motion.skeleton.bones[k].name)
 	}
 	strings.write_string(&b, "],")
 	result_put(&b, &session.item, session.character, &r.first)
@@ -1239,7 +1239,7 @@ result_put :: proc(b: ^strings.Builder, item: ^Hold_Item, character: weapon.Char
 		if i > 0 {
 			strings.write_string(b, ", ")
 		}
-		put_text(b, part)
+		put_json_text(b, part)
 	}
 	strings.write_string(b, "],\n  \"Blocks\": [")
 	for block, i in r.blocks {
@@ -1306,17 +1306,17 @@ hold_session_start :: proc(s: Services, path, clip_name, folder: string, from: f
 	}
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, "{{\n  \"Version\": %d,\n  \"Title\": ", HOLD_VERSION)
-	put_text(&b, source.clips[index].name)
+	put_json_text(&b, source.clips[index].name)
 	// The character is drawn from the file itself.
 	strings.write_string(&b, ",\n  \"Models\": [")
-	put_text(&b, s.files.absolute_path(path, context.temp_allocator))
+	put_json_text(&b, s.files.absolute_path(path, context.temp_allocator))
 	strings.write_string(&b, "]")
 	fmt.sbprintf(&b, ",\n  \"Fps\": %v,\n  \"Frames\": %d,\n  \"Bones\": [", clip.fps, last - first)
 	for bone, i in bones {
 		fmt.sbprintf(&b, "%s\n    {{\"Name\": ", i > 0 ? "," : "")
-		put_text(&b, bone.name)
+		put_json_text(&b, bone.name)
 		strings.write_string(&b, ", \"Parent\": ")
-		put_text(&b, bone.parent >= 0 ? bones[bone.parent].name : "")
+		put_json_text(&b, bone.parent >= 0 ? bones[bone.parent].name : "")
 		strings.write_string(&b, ", \"Rest\": ")
 		put_xform(&b, stand(defs[i].rest, bone.parent < 0, turn))
 		strings.write_string(&b, "}")

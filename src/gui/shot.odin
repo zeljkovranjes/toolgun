@@ -11,10 +11,10 @@ import "../domain"
 import "../presenters"
 
 // toolgun-gui --screenshot FILE.bmp|FILE.png [--screen NAME] [--folder DIR]
-// [--project PATH] [--window main|retarget|rigger|arm|weapon] [--file PATH] [--rig-… see rigger_shot.odin] [--source PATH] [--target PATH]
+// [--project PATH] [--window main|retarget|rigger|arm|weapon|hold|send] [--file PATH] [--rig-… see rigger_shot.odin] [--source PATH] [--target PATH]
 // [--output VMDL] [--side source|target] [--clip NAME] [--mirror on] [--time SECONDS] [--focus BONE] [--zoom N] [--passes LIST]
 // [--editor on] [--editor-side source|target] (the clip editor open on the clip)
-// [--arm-… (arm_shot.odin)] [--weapon-… (weapon_shot.odin)] [--ragdoll-… (ragdoll_shot.odin)] [--publish-… (publish_shot.odin)] [--input STEPS] [--scale N] [--theme dark|light] [--size WxH] [--setup-os OS] draws a screen,
+// [--arm-… (arm_shot.odin)] [--weapon-… (weapon_shot.odin)] [--hold-… (hold_view.odin)] [--send-… (send.odin)] [--ragdoll-… (ragdoll_shot.odin)] [--publish-… (publish_shot.odin)] [--input STEPS] [--scale N] [--theme dark|light] [--size WxH] [--setup-os OS] draws a screen,
 // gives it the input, waits for its jobs, saves the frame and exits: how a
 // screen is checked at each scale and theme without anyone at the window.
 Shot :: struct {
@@ -110,6 +110,8 @@ shot_parse :: proc(args: []string) {
 				shot.window = .Weapon
 			case "hold":
 				shot.window = .Hold
+			case "send":
+				shot.window = .Send
 			case "ragdoll":
 				shot.window = .Ragdoll
 			case "sway":
@@ -185,6 +187,8 @@ shot_parse :: proc(args: []string) {
 			weapon_shot_flag(args[i], value)
 		case "--hold", "--hold-time", "--hold-part", "--hold-mode", "--hold-yaw", "--hold-zoom":
 			hold_shot_flag(args[i], value)
+		case "--send", "--send-project", "--send-clip", "--send-time":
+			send_shot_flag(args[i], value)
 		case "--ragdoll-model", "--ragdoll-select", "--ragdoll-pose", "--ragdoll-show", "--ragdoll-angle", "--ragdoll-yaw", "--ragdoll-edit", "--ragdoll-mode", "--ragdoll-to", "--ragdoll-write":
 			ragdoll_shot_flag(args[i], value)
 		case "--sway-model", "--sway-angle", "--sway-yaw", "--sway-set", "--sway-select", "--sway-filter", "--sway-cut", "--sway-shake", "--sway-clip", "--sway-to", "--sway-write":
@@ -321,6 +325,7 @@ shot_start :: proc() {
 	arm_shot_start()
 	weapon_shot_start()
 	hold_shot_start()
+	send_shot_start()
 	ragdoll_shot_start()
 	sway_shot_start()
 	lod_shot_start()

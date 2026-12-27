@@ -2,7 +2,6 @@ package main
 
 import "core:fmt"
 import "core:path/filepath"
-import "core:strings"
 
 import sdl "vendor:sdl3"
 
@@ -15,57 +14,27 @@ import clay "../vendor/clay"
 // is worked on to the details.
 
 @(private = "file")
-PANEL_WIDTH :: 312
+PANEL_WIDTH :: MOVIE_PANEL_WIDTH
 
-// Sliders and short lists take the wheel for themselves; over them it scrolls
-// the panel too. at is where the panel was in the frame before. What was just
-// chosen on the strip is scrolled to.
+// What was just chosen on the strip is scrolled to.
 @(private = "file")
-hold_panel_scroll :: proc() {
-	@(static) at: f32
+hold_reveal :: proc() {
 	s := &app.hold
 	id := clay.ID("hold-panel")
 	data := clay.GetScrollContainerData(id)
-	if !data.found {
+	if !data.found || s.reveal <= 0 {
 		return
 	}
-	if ui.wheel.y != 0 && data.scrollPosition.y == at && hovered(id) {
-		inner := false
-		for name in ([4]string{"hold-list", "hold-clips", "hold-outside-list", "hold-moves"}) {
-			list := clay.GetScrollContainerData(clay.ID(name))
-			inner ||= list.found && hovered(clay.ID(name)) && list.contentDimensions.height > list.scrollContainerDimensions.height + 1
+	s.reveal -= 1
+	ui.again = true
+	panel, settings := clay.GetElementData(id), clay.GetElementData(clay.ID("hold-move-settings"))
+	if panel.found && settings.found {
+		p, b := panel.boundingBox, settings.boundingBox
+		if below := b.y + b.height + px(SPACE_2) - p.y - p.height; below > 0 {
+			data.scrollPosition.y -= below
+		} else if b.y < p.y {
+			data.scrollPosition.y += p.y - b.y
 		}
-		if !inner {
-			room := max(data.contentDimensions.height - data.scrollContainerDimensions.height, 0)
-			data.scrollPosition.y = clamp(at + ui.wheel.y * px(60), -room, 0)
-			ui.again = true
-		}
-	}
-	if s.reveal > 0 {
-		s.reveal -= 1
-		ui.again = true
-		panel, settings := clay.GetElementData(id), clay.GetElementData(clay.ID("hold-move-settings"))
-		if panel.found && settings.found {
-			p, b := panel.boundingBox, settings.boundingBox
-			if below := b.y + b.height + px(SPACE_2) - p.y - p.height; below > 0 {
-				data.scrollPosition.y -= below
-			} else if b.y < p.y {
-				data.scrollPosition.y += p.y - b.y
-			}
-		}
-	}
-	at = data.scrollPosition.y
-	// How much of the panel is seen, and where that is.
-	panel := clay.GetElementData(id).boundingBox
-	if tall := data.contentDimensions.height; tall > panel.height + 1 && panel.height > 0 {
-		size := max(panel.height * panel.height / tall, px(24))
-		down := clamp(-at / (tall - panel.height), 0, 1) * (panel.height - size)
-		if clay.UI()({
-			layout = {sizing = {fixed(4), clay.SizingFixed(size)}},
-			floating = {attachTo = .Root, offset = {panel.x + panel.width - px(6), panel.y + down}, zIndex = 5, pointerCaptureMode = .Passthrough},
-			backgroundColor = ui.theme.border_strong,
-			cornerRadius = clay.CornerRadiusAll(px(2)),
-		}) {}
 	}
 }
 
@@ -132,7 +101,8 @@ hold_panel :: proc() {
 		border = {color = t.window_border, width = {left = 1}},
 	}) {
 		hold_step_panel()
-		hold_panel_scroll()
+		hold_reveal()
+		movie_panel_scroll(&s.link)
 		if clay.UI(clay.ID("hold-panel"))({
 			layout = {sizing = {grow(), grow()}, padding = {pxu(SPACE_3), pxu(SPACE_3), pxu(SPACE_1), pxu(SPACE_3)}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
 			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
@@ -193,7 +163,7 @@ hold_step_text :: proc() -> (text: string, level: Glyph, marks: int) {
 			text = "Press Add to Movie Maker. Or open an animation."
 		case s.button == .Old:
 			text = "Press Update in Movie Maker."
-		case hold_live_ready() || len(s.entries) > 0:
+		case movie_ready(&s.link) || len(s.entries) > 0:
 			text = "Click a character to load it."
 		case s.live_text != "":
 			text = "Put a character into the movie in s&box, then click it here. Or open an animation."
@@ -231,39 +201,9 @@ hold_step_text :: proc() -> (text: string, level: Glyph, marks: int) {
 
 @(private = "file")
 hold_step_panel :: proc() {
-	s := &app.hold
-	t := ui.theme
 	text, level, marks := hold_step_text()
-	id := clay.ID("hold-step")
-	if marks > 0 && clicked(id) {
+	if movie_step_panel(text, level, app.hold.note, marks) {
 		hold_next_mark()
-	}
-	fill := t.header
-	#partial switch level {
-	case .Error:
-		fill = t.error_surface
-	case .Warning:
-		fill = t.warning_surface
-	case .Success:
-		fill = t.success_surface
-	case .Info:
-		fill = t.info_surface
-	}
-	inside := px(PANEL_WIDTH - 2 * SPACE_3 - 2 * SPACE_2)
-	if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
-		if clay.UI(id)({
-			layout = {sizing = {grow(), fit()}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(2), layoutDirection = .TopToBottom},
-			backgroundColor = marks > 0 && hovered(id) ? t.hover : fill,
-			cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-		}) {
-			label(break_long_words(text, .Semibold, pxu(SIZE_BODY), inside), level == .Error ? t.error : t.text, SIZE_BODY, .Semibold)
-			if marks > 0 {
-				label("Click here to go to the next one.", t.text_muted, SIZE_SMALL)
-			}
-		}
-		if s.note != "" {
-			label(break_long_words(s.note, .Regular, pxu(SIZE_SMALL), inside), t.text_muted, SIZE_SMALL)
-		}
 	}
 }
 
@@ -302,33 +242,12 @@ hold_next_mark :: proc() {
 @(private = "file")
 hold_project_panel :: proc() {
 	s := &app.hold
-	if row() {
-		if field("hold-project", &s.project, "Project folder", path = true) {
-			hold_project_set(strings.clone(field_text(&s.project), context.temp_allocator))
-		}
-		if button("hold-browse", "Browse…") {
-			dialog_open_folder(.Hold_Project, s.root)
-		}
-	}
-	if s.root == "" {
-		muted("The folder of your s&box project. An animation from a file works without one.", SIZE_SMALL)
-		return
-	}
-	switch s.button {
-	case .Installed:
-		label("Hold item is in this project's Movie Maker.", ui.theme.success, SIZE_SMALL)
-		if button("hold-uninstall", "Remove from Movie Maker") {
-			error := usecases.hold_button_remove(app.services, s.root)
-			s.button = usecases.hold_button(app.services, s.root)
-			hold_put_text(&s.note, error != "" ? error : "Removed. Your holds are kept.")
-		}
-	case .Missing, .Old:
-		if button("hold-install", s.button == .Old ? "Update in Movie Maker" : "Add to Movie Maker", .Primary) {
-			error := usecases.hold_button_install(app.services, s.root)
-			s.button = usecases.hold_button(app.services, s.root)
-			s.closed[.Project] = s.button == .Installed
-			hold_put_text(&s.note, error != "" ? error : "Added. Restart s&box if the project is open.")
-		}
+	was := s.button
+	path, changed := movie_project_panel(&s.link, .Hold_Project, "The folder of your s&box project. An animation from a file works without one.")
+	if changed {
+		hold_project_set(path)
+	} else if s.button != was {
+		s.closed[.Project] = s.button == .Installed
 	}
 }
 
@@ -338,21 +257,14 @@ hold_character_panel :: proc() {
 	if job := s.started_from; job != nil && s.folder == job.hold.folder {
 		label(elide(filepath.base(job.hold.path), .Regular, pxu(SIZE_BODY), px(PANEL_WIDTH - 2 * SPACE_3)), ui.theme.text, wrap = .None)
 		if len(job.hold.clips) > 1 {
-			section_label("Clips")
-			chosen := ""
-			if clay.UI(clay.ID("hold-clips"))(hold_list_box(len(job.hold.clips))) {
-				for name, i in job.hold.clips {
-					row_id := clay.ID("hold-clip", u32(i))
-					if clicked(row_id) && hovered(clay.ID("hold-panel")) && name != job.hold.clip && s.starting == nil {
-						chosen = name
-					}
-					if clay.UI(row_id)(list_row(row_id, name == job.hold.clip)) {
-						label(name, ui.theme.text, wrap = .None)
-					}
+			chosen := 0
+			for name, i in job.hold.clips {
+				if name == job.hold.clip {
+					chosen = i
 				}
 			}
-			if chosen != "" {
-				hold_start(job.hold.path, chosen)
+			if picked := movie_clip_list(job.hold.clips, chosen); picked >= 0 && s.starting == nil {
+				hold_start(job.hold.path, job.hold.clips[picked])
 			}
 		}
 	}

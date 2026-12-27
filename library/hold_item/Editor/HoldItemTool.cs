@@ -39,7 +39,7 @@ public sealed class HoldItemTool
 		_looked = 0f;
 		try
 		{
-			HoldMovie.KeepButton( ref _button, Open );
+			HoldMovie.KeepButton( ref _button, Open, LookWindow.Open, CleanWindow.Open );
 		}
 		catch ( MovieMakerChanged e )
 		{
