@@ -731,6 +731,40 @@ the_trigger_finger_goes_where_it_is_set :: proc(t: ^testing.T) {
 	testing.expect(t, bent(&session, &moment, 15) > bent(&session, &own, 15) + 35 && abs(bent(&session, &moment, 30) - bent(&session, &own, 30)) < 1)
 }
 
+// A motion recorded without the gun has it on its side: it is turned about where
+// it points, in the same palm.
+@(test)
+a_gun_in_one_hand_is_turned_upright :: proc(t: ^testing.T) {
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	s := adapters.os_services()
+	session_folder := fmt.tprintf("%s/session", folder)
+	path, _ := prepared(t, s, folder, "rifle", RIFLE)
+	if !hold_motion(t, session_folder) {
+		return
+	}
+	// Turned over in the hand, as a wrong roll of the mocap does.
+	over := `"Main": "right", "Blocks": [{"To": 2.5, "Kind": "right"}], "Adjust": {"Right": {"Turn": [150, 0, 0]}}`
+	_, as_is, ok := fitted(t, s, session_folder, path, fmt.tprintf(`{{%s, "Upright": 0}}`, over))
+	session, up, up_ok := fitted(t, s, session_folder, path, fmt.tprintf(`{{%s, "Upright": 1}}`, over))
+	if !ok || !up_ok {
+		return
+	}
+	top :: proc(x: weapon.XForm) -> f32 {return weapon.rotate(x.rot, {0, 0, 1}).z}
+	ahead :: proc(x: weapon.XForm) -> weapon.Vec3 {return weapon.rotate(x.rot, {1, 0, 0})}
+	last := len(up.item) - 1
+	testing.expectf(t, top(as_is.item[last]) < .3, "it was not turned over (%v)", top(as_is.item[last]))
+	testing.expectf(t, top(up.item[last]) > .85, "its top is not up (%v)", top(up.item[last]))
+	// Kept off the forearm it may turn a little.
+	testing.expect(t, weapon.distance(ahead(up.item[last]), ahead(as_is.item[last])) < .5)
+	testing.expect(t, weapon.distance(palm_at(&session, &up, .Right, last), palm_at(&session, &as_is, .Right, last)) < 1)
+	testing.expect_value(t, usecases.hold_document_save(s, &session), "")
+	again: usecases.Hold_Session
+	again.folder = session_folder
+	testing.expect_value(t, usecases.hold_document_load(s, &again, context.temp_allocator), "")
+	testing.expect_value(t, again.document.upright, 1)
+}
+
 // What a part is called says which way is up: a carry handle is on top, a
 // pistol grip below.
 @(test)

@@ -238,6 +238,7 @@ public sealed class HoldWindow : Widget
 
 		_side = Section( all, "More", open: false );
 		Slider( "Front hand", "Moves the hand on the barrel or handle forward or back, inches.", -12, 12, "in", () => Character?.Settings.Front ?? 0, v => Character.Settings.Front = v );
+		Slider( "Upright", "In one hand, turns the item until its top is up. For motions that were recorded without it.", 0, 1, "", () => Character?.Settings.Upright ?? Character?.Info?.Upright ?? 0, v => Character.Settings.Upright = v );
 		Slider( "Calm", "How steady the item is.", 0, 1, "", () => Character?.Settings.Calm ?? 0, v => Character.Settings.Calm = v );
 		Slider( "Weight", "How heavy the item is.", 0, 1, "", () => Character?.Settings.Weight ?? 0, v => Character.Settings.Weight = v );
 		Slider( "Head", "How far the head comes to the item when it is used.", 0, 1, "", () => Character?.Settings.Head ?? 0, v => Character.Settings.Head = v );

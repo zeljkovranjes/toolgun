@@ -587,6 +587,11 @@ hold_more_panel :: proc() {
 			changed |= scrub("hold-front", "Front hand (in)", &d.front, .05, -12, 12)
 		}
 	}
+	upright := d.upright.? or_else (c.result != nil ? c.result.upright : 0)
+	if scrub("hold-upright", "Upright", &upright, .01, 0, 1) {
+		d.upright = upright
+		changed = true
+	}
 	changed |= scrub("hold-calm", "Calm", &d.calm, .01, 0, 1)
 	changed |= scrub("hold-weight", "Weight", &d.weight, .01, 0, 1)
 	changed |= scrub("hold-head", "Head", &d.head, .01, 0, 1)

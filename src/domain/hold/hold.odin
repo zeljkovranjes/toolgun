@@ -128,6 +128,10 @@ Document :: struct {
 	head:    f32,
 	// The hand further out on the item, moved along it from its place, inches.
 	front:   f32,
+	// How far an item in one hand is rolled so that its top is up, 0 to 1. nil
+	// does it for a weapon that points somewhere and is far from upright, as
+	// in a motion that was recorded without one.
+	upright: Maybe(f32),
 	// The hands it may have; another item has the other.
 	hands:   bit_set[Side],
 	// By their time.
@@ -205,6 +209,7 @@ Result :: struct {
 	// The item in each frame.
 	item:    []XForm,
 	main:    Side,
+	upright: f32,
 	blocks:  []Block,
 	marks:   []Mark,
 	// The bones that were changed.

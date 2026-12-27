@@ -729,6 +729,9 @@ document_read :: proc(o: jsondoc.Object) -> (d: hold.Document, error: string) {
 	d.main = side_of(o, "Main")
 	d.calm, d.weight, d.head = clamp(number(o, "Calm", d.calm), 0, 1), clamp(number(o, "Weight", d.weight), 0, 1), clamp(number(o, "Head", d.head), 0, 1)
 	d.front = clamp(number(o, "Front", 0), -20, 20)
+	if upright := number(o, "Upright", -1); upright >= 0 {
+		d.upright = min(upright, 1)
+	}
 	adjust, _ := jsondoc.get(o, "Adjust")
 	d.adjust = adjust_read(adjust)
 	blocks := make([dynamic]hold.Block)
@@ -808,6 +811,9 @@ document_put :: proc(b: ^strings.Builder, d: ^hold.Document) {
 	row :: proc(b: ^strings.Builder, i: int) {strings.write_string(b, i > 0 ? ",\n    " : "\n    ")}
 	if main, set := d.main.?; set {
 		fmt.sbprintf(b, ",\n  \"Main\": \"%s\"", hand(main))
+	}
+	if upright, set := d.upright.?; set {
+		fmt.sbprintf(b, ",\n  \"Upright\": %v", upright)
 	}
 	fmt.sbprintf(b, ",\n  \"Calm\": %v,\n  \"Weight\": %v,\n  \"Head\": %v,\n  \"Front\": %v,\n  \"Adjust\": ", d.calm, d.weight, d.head, d.front)
 	adjust_put(b, d.adjust)
@@ -1158,7 +1164,7 @@ part_in_model :: proc(item: ^Hold_Item, moved: weapon.XForm) -> weapon.XForm {
 
 @(private = "file")
 result_put :: proc(b: ^strings.Builder, item: ^Hold_Item, character: weapon.Character_Kind, r: ^hold.Result) {
-	fmt.sbprintf(b, "\n  \"Main\": \"%s\",\n  \"WorstGap\": %v,\n  \"HasTrigger\": %v,\n  \"Placed\": ", r.main == .Left ? "left" : "right", r.worst_gap, item.held[character].has_trigger)
+	fmt.sbprintf(b, "\n  \"Main\": \"%s\",\n  \"WorstGap\": %v,\n  \"HasTrigger\": %v,\n  \"Upright\": %v,\n  \"Placed\": ", r.main == .Left ? "left" : "right", r.worst_gap, item.held[character].has_trigger, r.upright)
 	put_xform(b, item.placed)
 	strings.write_string(b, ",\n  \"Parts\": [")
 	for part, i in r.parts {

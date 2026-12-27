@@ -36,6 +36,10 @@ public class HoldSettings
 	public float Weight { get; set; } = .3f;
 	public float Head { get; set; } = .7f;
 
+	/// <summary>How far an item in one hand is rolled until its top is up, 0 to 1; null lets Toolgun decide.</summary>
+	[JsonIgnore( Condition = JsonIgnoreCondition.WhenWritingNull )]
+	public float? Upright { get; set; }
+
 	/// <summary>Inches the hand further out on the item is moved along it.</summary>
 	public float Front { get; set; }
 	public HoldAdjust Adjust { get; set; } = new();
@@ -149,6 +153,7 @@ public class HoldItemResult
 	public string Main { get; set; }
 	public float WorstGap { get; set; }
 	public bool HasTrigger { get; set; }
+	public float Upright { get; set; }
 
 	/// <summary>The item's model in the item's own axes: position, then rotation.</summary>
 	public float[] Placed { get; set; } = { 0, 0, 0, 0, 0, 0, 1 };

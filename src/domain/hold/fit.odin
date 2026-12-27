@@ -268,6 +268,9 @@ place_item :: proc(item: ^Item, body: ^Body, r: ^Result, hands: []Hands_At, weig
 			}
 		}
 	}
+	if partner == nil {
+		roll_upright(item, body, r, hands, weights, paths, d.upright)
+	}
 	for b, k in r.blocks {
 		if partner == nil && (b.kind == .Both || b.kind == .Use) {
 			settle(body, r.main, paths[k], weights[k])
@@ -306,6 +309,60 @@ place_item :: proc(item: ^Item, body: ^Body, r: ^Result, hands: []Hands_At, weig
 			}
 		}
 		x = weapon.compose(x, {a.move, turn_of(a.turn)})
+	}
+}
+
+// In one hand, an item turns about where it points until its top is up. One
+// that points up or down has no top; there it stays as the hand has it.
+@(private)
+roll_upright :: proc(item: ^Item, body: ^Body, r: ^Result, hands: []Hands_At, weights: [][]f32, paths: [][]XForm, wanted: Maybe(f32)) {
+	points :: proc(x: XForm) -> f32 {
+		ahead := weapon.rotate(x.rot, weapon.UNIT_X)
+		return smoother((math.sqrt(max(1 - ahead.z * ahead.z, 0)) - .4) / .35)
+	}
+	side_of :: proc(b: Block, main: Side, use: Use_Kind) -> (Side, bool) {
+		if b.kind == .Left || b.kind == .Right {
+			return b.kind == .Left ? .Left : .Right, true
+		}
+		return main, b.kind == .Use && use != .Shoulder && use != .Chest
+	}
+	share, set := wanted.?
+	if !set {
+		if item.use != .Shoulder && item.use != .Eyes || !item.has_trigger {
+			return
+		}
+		off, total: f32
+		for b, k in r.blocks {
+			if _, one := side_of(b, r.main, item.use); !one {
+				continue
+			}
+			for x, i in paths[k] {
+				w := weights[k][i] > .9 ? points(x) : 0
+				off += w * (weapon.rotate(x.rot, weapon.UNIT_Z).z < .4 ? 1 : 0)
+				total += w
+			}
+		}
+		// Most of the time it points somewhere.
+		share = total > .3 * f32(len(body.frames)) && off > .5 * total ? 1 : 0
+	}
+	r.upright = share
+	if share <= 0 {
+		return
+	}
+	for b, k in r.blocks {
+		side, one := side_of(b, r.main, item.use)
+		if !one {
+			continue
+		}
+		for &x, i in paths[k] {
+			if weights[k][i] <= 0 {
+				continue
+			}
+			palm := palm_on(body, &hands[i], side)
+			at := weapon.transform_point(x, palm)
+			x.rot = stand(x.rot, weapon.rotate(x.rot, weapon.UNIT_X), weapon.UNIT_Z, share * points(x))
+			x.pos = at - weapon.rotate(x.rot, palm)
+		}
 	}
 }
 
