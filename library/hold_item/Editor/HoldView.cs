@@ -11,7 +11,7 @@ namespace HoldItem;
 public sealed class HoldView : SceneRenderingWidget
 {
 	private readonly HoldWindow _window;
-	private float _yaw = 160f, _pitch = 8f, _distance = 70f;
+	private float _yaw = 160f, _pitch = 8f, _distance = 84f;
 	private Vector2 _mouse;
 	private bool _overHandle;
 
@@ -30,23 +30,29 @@ public sealed class HoldView : SceneRenderingWidget
 		base.OnDestroyed();
 	}
 
-	protected override void PreFrame()
+	/// <summary>Looks into the character's scene. Nothing is drawn before it has one.</summary>
+	public void Follow()
 	{
 		if ( _window.Character is not { } character || !character.Renderer.IsValid() )
 			return;
+		if ( Scene == character.Renderer.Scene && Camera.IsValid() )
+			return;
+		if ( Camera.IsValid() )
+			Camera.GameObject.Destroy();
+		Scene = character.Renderer.Scene;
+		Camera = CreateSceneEditorCamera();
+		Camera.FieldOfView = 45f;
+		Camera.ZNear = 1f;
+	}
+
+	protected override void PreFrame()
+	{
+		if ( _window.Character is not { } character || !character.Renderer.IsValid() || !Camera.IsValid() )
+			return;
 		var renderer = character.Renderer;
-		if ( Scene != renderer.Scene || !Camera.IsValid() )
-		{
-			if ( Camera.IsValid() )
-				Camera.GameObject.Destroy();
-			Scene = renderer.Scene;
-			Camera = CreateSceneEditorCamera();
-			Camera.FieldOfView = 45f;
-			Camera.ZNear = 1f;
-		}
 		var scale = renderer.WorldScale.z;
-		var chest = Hand( renderer, true ) is { } l && Hand( renderer, false ) is { } r ? (l + r) * .5f : renderer.Bounds.Center;
-		var target = Vector3.Lerp( renderer.Bounds.Center, chest, .6f );
+		// The upper body, and more of the rest the further out.
+		var target = renderer.TryGetBoneTransform( "head", out var head ) ? Vector3.Lerp( renderer.Bounds.Center, head.Position, .45f ) : renderer.Bounds.Center;
 		var rotation = renderer.WorldRotation * Rotation.From( _pitch, _yaw, 0 );
 		Camera.WorldPosition = target - rotation.Forward * _distance * scale;
 		Camera.WorldRotation = rotation;
@@ -59,7 +65,7 @@ public sealed class HoldView : SceneRenderingWidget
 	/// <summary>The middle of a hand.</summary>
 	public static Vector3? Hand( SkinnedModelRenderer renderer, bool left )
 	{
-		var name = HoldItemModification.HandBone( renderer.Model, left );
+		var name = HoldItemTool.HandBone( renderer.Model, left );
 		if ( name is null || !renderer.TryGetBoneTransform( name, out var hand ) )
 			return null;
 		return renderer.TryGetBoneTransform( left ? "finger_middle_0_L" : "finger_middle_0_R", out var finger ) ? (hand.Position + finger.Position) * .5f : hand.Position;

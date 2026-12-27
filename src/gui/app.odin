@@ -408,6 +408,9 @@ Dialog :: enum {
 	// The Weapon Importer's weapon file and project.
 	Weapon_File,
 	Hold_Project,
+	Hold_Animation,
+	Hold_Model,
+	Hold_Save,
 	Weapon_Project,
 	Weapon_Picture,
 	Weapon_Clips,
@@ -560,6 +563,10 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		filters = weapon_part[:]
 	case .Ragdoll_Model, .Sway_Model:
 		filters = rigged[:]
+	case .Hold_Animation:
+		filters = animation[:]
+	case .Hold_Model:
+		filters = lod_models[:]
 	case .Lod_Model, .Breakable_Model:
 		filters = lod_models[:]
 	case .Converter_File:
@@ -727,7 +734,7 @@ dialog_deliver :: proc(w: ^Ui, answer: ^Dialog_Request) {
 		arm_dialog_answer(answer.purpose, answer.paths)
 	case .Weapon_File, .Weapon_Project, .Weapon_Picture, .Weapon_Clips, .Weapon_Attachment, .Weapon_Attach_Sound, .Weapon_Attach_Lens, .Weapon_Attach_Image, .Weapon_Attach_Ramp, .Weapon_Sound, .Weapon_Effect, .Weapon_Skin_Image, .Weapon_Skin_Folder:
 		weapon_dialog_answer(answer.purpose, answer.paths)
-	case .Hold_Project:
+	case .Hold_Project, .Hold_Animation, .Hold_Model, .Hold_Save:
 		hold_dialog_answer(answer.purpose, path)
 	case .Ragdoll_Model, .Ragdoll_Output:
 		ragdoll_dialog_answer(answer.purpose, path)

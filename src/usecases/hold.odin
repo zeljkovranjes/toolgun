@@ -85,7 +85,7 @@ hold_item_prepare :: proc(s: Services, path, to: string, use: Maybe(hold.Use_Kin
 		if !firearm && t != .Melee && min(size.x, size.y, size.z) > BOX_THICKNESS {
 			item.kind = "Box"
 			between_palms(out, right, left)
-			out.use = .Chest
+			out.use, out.heavy = .Chest, true
 			out.use_at = {out.low.x, 0, (out.low.z + out.high.z) / 2}
 		} else if session.has_grip {
 			main := session.grip.right
@@ -236,7 +236,7 @@ hold_item_text :: proc(item: ^Hold_Item, allocator := context.allocator) -> stri
 		fmt.sbprintf(&b, "%s\n    \"%s\": {{\n      \"Slide\": ", first ? "" : ",", weapon.CHARACTER_NAMES[kind])
 		first = false
 		put(&b, h.slide[0], h.slide[1])
-		fmt.sbprintf(&b, ",\n      \"Use\": \"%s\",\n      \"UseAt\": ", hold.USE_IDS[h.use])
+		fmt.sbprintf(&b, ",\n      \"Hands\": %d,\n      \"Use\": \"%s\",\n      \"UseAt\": ", h.heavy ? 2 : 1, hold.USE_IDS[h.use])
 		put(&b, h.use_at.x, h.use_at.y, h.use_at.z)
 		strings.write_string(&b, ",\n      \"Sight\": ")
 		put(&b, h.sight.x, h.sight.y, h.sight.z)
@@ -343,6 +343,12 @@ hold_item_read :: proc(s: Services, path: string, allocator := context.allocator
 	broken := fmt.tprintf("%s is damaged. Prepare the item again.", filepath.base(path))
 	item.name, item.source, item.kind = strings.clone(text_of(o, "Name")), strings.clone(text_of(o, "Source")), strings.clone(text_of(o, "Kind"))
 	item.mesh = strings.clone(text_of(o, "Mesh"))
+	// Moved with its project.
+	if s.files.kind(item.mesh) != .File {
+		if beside := join({filepath.dir(path), filepath.base(item.mesh)}, context.temp_allocator); s.files.kind(beside) == .File {
+			item.mesh = strings.clone(beside)
+		}
+	}
 	ok: bool
 	if item.placed, ok = xform_of(o, "Placed"); !ok {
 		return item, broken
@@ -356,6 +362,7 @@ hold_item_read :: proc(s: Services, path: string, allocator := context.allocator
 		}
 		out := &item.held[kind]
 		v: [3]f32
+		out.heavy = number(h, "Hands", 1) >= 2
 		if !floats(h, "Slide", out.slide[:]) {
 			return item, broken
 		}
@@ -429,6 +436,8 @@ Hold_Session :: struct {
 	order:     []int,
 	// What the character wears and is, as the engine names the models.
 	models:    []string,
+	// The character's body groups that show, 0 for its own.
+	groups:    u64,
 	item_path: string,
 	item:      Hold_Item,
 	document:  hold.Document,
@@ -503,6 +512,7 @@ hold_session_read :: proc(s: Services, folder: string, allocator := context.allo
 		}
 	}
 	session.models = models[:]
+	session.groups, _ = strconv.parse_u64(text_of(o, "BodyGroups"))
 	session.item_path = strings.clone(text_of(o, "Item"))
 	session.document = hold.DOCUMENT_DEFAULT
 	error = hold_document_load(s, &session)
@@ -575,6 +585,7 @@ hold_document_load :: proc(s: Services, session: ^Hold_Session, allocator := con
 		d.main = .Right
 	}
 	d.calm, d.weight, d.head = clamp(number(o, "Calm", d.calm), 0, 1), clamp(number(o, "Weight", d.weight), 0, 1), clamp(number(o, "Head", d.head), 0, 1)
+	d.front = clamp(number(o, "Front", 0), -20, 20)
 	adjust, _ := jsondoc.get(o, "Adjust")
 	d.adjust = adjust_read(adjust)
 	blocks_value, _ := jsondoc.get(o, "Blocks")
@@ -610,6 +621,12 @@ hold_document_load :: proc(s: Services, session: ^Hold_Session, allocator := con
 	session.revision = int(number(o, "Revision", 0))
 	if item := text_of(o, "Item"); item != "" {
 		session.item_path = strings.clone(item)
+		// Moved with its project.
+		if s.files.kind(item) != .File {
+			if beside := join({filepath.dir(session.folder), "items", filepath.base(item)}, context.temp_allocator); s.files.kind(beside) == .File {
+				session.item_path = strings.clone(beside)
+			}
+		}
 	}
 	return ""
 }
@@ -622,7 +639,7 @@ hold_document_text :: proc(session: ^Hold_Session, allocator := context.allocato
 	if main, set := d.main.?; set {
 		fmt.sbprintf(&b, ",\n  \"Main\": \"%s\"", main == .Left ? "left" : "right")
 	}
-	fmt.sbprintf(&b, ",\n  \"Calm\": %v,\n  \"Weight\": %v,\n  \"Head\": %v,\n  \"Adjust\": ", d.calm, d.weight, d.head)
+	fmt.sbprintf(&b, ",\n  \"Calm\": %v,\n  \"Weight\": %v,\n  \"Head\": %v,\n  \"Front\": %v,\n  \"Adjust\": ", d.calm, d.weight, d.head, d.front)
 	adjust_put(&b, d.adjust)
 	strings.write_string(&b, ",\n  \"Blocks\": [")
 	for block, i in d.blocks {
@@ -658,7 +675,36 @@ hold_session_fit :: proc(s: Services, session: ^Hold_Session, allocator := conte
 	if kind not_in session.item.has {
 		return r, fmt.aprintf("The item has no hold for the %s yet. Prepare it again.", weapon.CHARACTER_NAMES[kind], allocator = allocator)
 	}
-	return hold.fit(session.motion, &session.rig, &session.item.held[kind], session.document, session.fallback, allocator)
+	item := session.item.held[kind]
+	if character, load_error := weapon.character_load(kind, context.temp_allocator); load_error == "" {
+		if rig, ok := weapon.character_rig_from(&character.skeleton, kind == .Citizen, context.temp_allocator); ok && rig.has_left {
+			hands_for(&item, &rig, &session.rig)
+		}
+	}
+	return hold.fit(session.motion, &session.rig, &item, session.document, session.fallback, allocator)
+}
+
+// The item's hands are the s&box character's. Another skeleton's hand bones
+// point elsewhere and have another size: its palm goes to the same place, its
+// fingers the same way.
+@(private = "file")
+hands_for :: proc(item: ^hold.Item, from, to: ^weapon.Character_Rig) {
+	hands :: proc(rig: ^weapon.Character_Rig, side: weapon.Side) -> ^weapon.Hand_Rig {
+		return side == .Left ? &rig.left : &rig.right
+	}
+	for side in weapon.Side {
+		a, b := hands(from, side), hands(to, side)
+		turn := weapon.q_mul(weapon.palm_frame(a), weapon.conj(weapon.palm_frame(b)))
+		if abs(turn.w) > .9999 && weapon.distance(a.palm_center, b.palm_center) < .1 {
+			continue
+		}
+		for spot in hold.Spot {
+			wrist := &item.hands[spot][side].wrist
+			palm := weapon.transform_point(wrist^, a.palm_center)
+			wrist.rot = weapon.q_normalize(weapon.q_mul(wrist.rot, turn))
+			wrist.pos = palm - weapon.rotate(wrist.rot, b.palm_center)
+		}
+	}
 }
 
 // result.json and result.f32: the item's model and the changed bones in every
@@ -764,6 +810,10 @@ hold_session_start :: proc(s: Services, path, clip_name, folder: string, from: f
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, "{{\n  \"Version\": %d,\n  \"Title\": ", HOLD_VERSION)
 	put_text(&b, source.clips[index].name)
+	// The character is drawn from the file itself.
+	strings.write_string(&b, ",\n  \"Models\": [")
+	put_text(&b, s.files.absolute_path(path, context.temp_allocator))
+	strings.write_string(&b, "]")
 	fmt.sbprintf(&b, ",\n  \"Fps\": %v,\n  \"Frames\": %d,\n  \"Bones\": [", clip.fps, last - first)
 	for bone, i in bones {
 		fmt.sbprintf(&b, "%s\n    {{\"Name\": ", i > 0 ? "," : "")

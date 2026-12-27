@@ -5,7 +5,6 @@ using System.Linq;
 using System.Text;
 using System.Text.Json;
 using Editor;
-using Editor.MovieMaker;
 using Sandbox;
 using Sandbox.MovieMaker;
 using Sandbox.MovieMaker.Compiled;
@@ -30,11 +29,11 @@ public sealed class HoldCapture
 	private Transform[] _character;
 	private Transform[] _hanger;
 
-	public static HoldCapture Read( Session session, SkinnedModelRenderer renderer, GameObject item, MovieTimeRange range )
+	public static HoldCapture Read( HoldMovie movie, SkinnedModelRenderer renderer, GameObject item )
 	{
 		var bones = renderer.Model.Bones.AllBones.ToArray();
 		var index = bones.Select( ( b, i ) => (b, i) ).ToDictionary( x => x.b, x => x.i );
-		var rate = Math.Clamp( session.Project.SampleRate, 1, 120 );
+		var (range, rate) = (movie.Range, movie.Rate);
 		var capture = new HoldCapture
 		{
 			Range = range,
@@ -47,13 +46,13 @@ public sealed class HoldCapture
 		capture._locals = new Transform[capture.Frames * bones.Length];
 		capture._character = new Transform[capture.Frames];
 		capture._hanger = new Transform[capture.Frames];
-		var back = session.PlayheadTime;
+		var back = movie.Playhead;
 		var animator = renderer.Scene.GetSystem<MovieBoneAnimatorSystem>();
 		try
 		{
 			for ( var f = 0; f < capture.Frames; f++ )
 			{
-				session.ApplyFrame( range.Start + MovieTime.FromFrames( f, rate ) );
+				movie.ApplyFrame( range.Start + MovieTime.FromFrames( f, rate ) );
 				capture._character[f] = renderer.WorldTransform;
 				capture._hanger[f] = item?.Parent?.WorldTransform ?? Transform.Zero;
 				for ( var b = 0; b < bones.Length; b++ )
@@ -62,26 +61,26 @@ public sealed class HoldCapture
 		}
 		finally
 		{
-			session.ApplyFrame( back );
+			movie.ApplyFrame( back );
 		}
 		return capture;
 	}
 
 	/// <summary>Reads again where the item hangs, for another item.</summary>
-	public void ReadHanger( Session session, GameObject item )
+	public void ReadHanger( HoldMovie movie, GameObject item )
 	{
-		var back = session.PlayheadTime;
+		var back = movie.Playhead;
 		try
 		{
 			for ( var f = 0; f < Frames; f++ )
 			{
-				session.ApplyFrame( Range.Start + MovieTime.FromFrames( f, Rate ) );
+				movie.ApplyFrame( Range.Start + MovieTime.FromFrames( f, Rate ) );
 				_hanger[f] = item.Parent?.WorldTransform ?? Transform.Zero;
 			}
 		}
 		finally
 		{
-			session.ApplyFrame( back );
+			movie.ApplyFrame( back );
 		}
 	}
 
@@ -114,6 +113,8 @@ public sealed class HoldCapture
 			Title = title,
 			Character = model.Contains( "citizen_human", StringComparison.OrdinalIgnoreCase ) || !model.Contains( "citizen", StringComparison.OrdinalIgnoreCase ) ? "human" : "citizen",
 			Models = Worn( renderer ).Select( r => r.Model.ResourcePath ).Prepend( model ).ToArray(),
+			// Clothes hide the parts of the body under them. As text: it has 64 bits.
+			BodyGroups = $"{renderer.BodyGroups}",
 			HangsFrom = hangsFrom,
 			Fps = (float)Rate,
 			Frames,

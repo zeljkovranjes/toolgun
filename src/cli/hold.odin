@@ -13,16 +13,17 @@ import "../usecases"
 // toolgun hold start FILE --to FOLDER [--clip NAME] [--from S] [--until S]
 // toolgun hold fit FOLDER [--item FILE.hold_item.json]: an item a character
 // holds in a motion. Movie Maker's Hold item runs the last one.
+// toolgun hold save FOLDER --to NEW.fbx|.glb: the result as an animation.
 hold_command :: proc(s: usecases.Services, args: []string) -> int {
 	if len(args) == 0 {
-		return usage_error("hold needs item, start or fit")
+		return usage_error("hold needs item, start, fit or save")
 	}
 	parsed, error, ok := parse_arguments(args[1:], {"to", "use", "type", "clip", "from", "until", "item", "engine"}, 1, {"overwrite"})
 	if !ok {
 		return usage_error(error)
 	}
 	if len(parsed.positional) == 0 {
-		return usage_error(fmt.tprintf("hold %s needs a %s", args[0], args[0] == "fit" ? "FOLDER" : "FILE"))
+		return usage_error(fmt.tprintf("hold %s needs a %s", args[0], args[0] == "fit" || args[0] == "save" ? "FOLDER" : "FILE"))
 	}
 	path := parsed.positional[0]
 	to := parsed.flags["to"]
@@ -115,6 +116,28 @@ hold_command :: proc(s: usecases.Services, args: []string) -> int {
 			fmt.printfln("check    %6.2f to %6.2f  %s, %s %.1f", m.from, m.to, hold.MARK_IDS[m.kind], m.side == .Left ? "left" : "right", m.value)
 		}
 		return EXIT_OK
+	case "save":
+		if to == "" {
+			return usage_error("hold save needs --to NEW.fbx or .glb")
+		}
+		_, overwrite := parsed.flags["overwrite"]
+		session, problem := usecases.hold_session_read(s, path)
+		if problem == "" && parsed.flags["item"] != "" {
+			session.item_path = parsed.flags["item"]
+		}
+		result: hold.Result
+		if problem == "" {
+			result, problem = usecases.hold_session_fit(s, &session)
+		}
+		if problem == "" {
+			problem = usecases.hold_animation_write(s, &session, &result, to, overwrite)
+		}
+		if problem != "" {
+			return failure(problem)
+		}
+		fmt.printfln("wrote    %s", to)
+		fmt.printfln("item     put it on the bone %s", usecases.hold_carrier(&session, result.main))
+		return EXIT_OK
 	}
-	return usage_error("hold needs item, start or fit")
+	return usage_error("hold needs item, start, fit or save")
 }

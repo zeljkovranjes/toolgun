@@ -175,6 +175,14 @@ jobs:
           odin test tests -out:build/motion-tests -vet -strict-style "${flags[@]}" \
             -define:ODIN_TEST_NAMES=tests.editor_call_takes_its_own_answer,tests.a_program_kept_running_answers_line_by_line,tests.editor_call_gives_the_tools_own_error,tests.editor_call_reads_json_given_as_text,tests.editor_call_after_the_editor_closed,tests.a_motion_document_reads,tests.a_motion_of_a_newer_version_is_refused,tests.token_times_match_the_model,tests.a_pose_with_its_back_to_a_wall_is_walked_to_from_the_open_side,tests.motion_names_become_file_names,tests.problems_are_said_in_plain_words,tests.places_count_from_the_object_however_deep_a_node_is,tests.contacts_survive_reading_and_writing,tests.motion_spots_go_onto_another_wall,tests.motion_spots_find_a_sheet,tests.motion_figures_keep_their_distance,tests.motion_spots_turn_with_their_node,tests.motion_reactions_are_found_again,tests.compiled_models_show_one_level,tests.compiled_seams_do_not_show,tests.a_soma_clip_is_written_as_motionbricks_reads_it,tests.every_role_has_its_soma_joint,tests.a_persons_motion_file_becomes_a_clip,tests.motion_timeline_follows_the_played_motion,tests.motion_timeline_drops_a_block_between_others,tests.motion_view_pointer_and_scene_agree,tests.motion_view_frames_a_whole_box,tests.motion_view_picks_the_surface_under_the_pointer,tests.motion_scene_reads_figures,tests.motion_scene_reads_the_object,tests.motion_scene_resizes_a_block_where_it_stands,tests.motion_scene_reads_a_recording_in_parts,tests.raster_see_through_surfaces_do_not_brighten,tests.motion_recording_marks_are_read,tests.motion_recording_misses_only_what_touches,tests.motion_recording_marks_keep_their_order,tests.motion_recording_moves_as_a_whole,tests.motion_recording_starts_in_front_of_the_object,tests.motion_reactions_are_read,tests.motion_reactions_fit_a_blow,tests.motion_reactions_find_the_body,tests.motion_reactions_keep_their_moments_in_order
 
+      - name: Check that characters hold items
+        shell: bash
+        run: |
+          flags=()
+          if [ "$RUNNER_OS" = Windows ]; then flags+=(-linker:msvc); fi
+          odin test tests -out:build/hold-tests -vet -strict-style "${flags[@]}" \
+            -define:ODIN_TEST_NAMES=tests.a_rifle_goes_from_one_hand_to_two,tests.the_hand_goes_to_the_grip_behind_the_magazine,tests.every_kind_of_item_finds_its_hands,tests.what_is_let_go_falls_and_lies_still,tests.adjustments_count_where_they_are_set,tests.the_front_hand_moves_along_the_barrel_without_jitter,tests.a_hold_is_saved_as_an_animation,tests.what_is_set_for_a_hold_survives_the_file,tests.the_movie_maker_button_is_added_and_updated
+
       - name: Check that breakable props are cut, written and replaced
         run: |
           flags=()

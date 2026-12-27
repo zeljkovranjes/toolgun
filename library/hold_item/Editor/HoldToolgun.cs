@@ -29,9 +29,8 @@ public static class HoldToolgun
 			.FirstOrDefault( File.Exists );
 	}
 
-	/// <summary>The models come from the s&amp;box that is running.</summary>
-	private static void UseThisEngine( ProcessStartInfo start ) =>
-		start.Environment["FACEPUNCH_ENGINE"] = Editor.FileSystem.Root.GetFullPath( "/" ).TrimEnd( '/', '\\' );
+	/// <summary>The s&amp;box that is running, where the models come from.</summary>
+	private static string Engine => Editor.FileSystem.Root.GetFullPath( "/" ).TrimEnd( '/', '\\' );
 
 	/// <summary>Runs toolgun and returns why it failed, or null.</summary>
 	public static async Task<string> Run( params string[] arguments )
@@ -41,7 +40,7 @@ public static class HoldToolgun
 		var start = new ProcessStartInfo( program ) { RedirectStandardError = true, RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true };
 		foreach ( var a in arguments )
 			start.ArgumentList.Add( a );
-		UseThisEngine( start );
+		start.Environment["FACEPUNCH_ENGINE"] = Engine;
 		try
 		{
 			using var process = Process.Start( start );
@@ -76,7 +75,8 @@ public static class HoldToolgun
 		start.ArgumentList.Add( "hold" );
 		start.ArgumentList.Add( "--hold" );
 		start.ArgumentList.Add( folder );
-		UseThisEngine( start );
+		start.ArgumentList.Add( "--engine" );
+		start.ArgumentList.Add( Engine );
 		try
 		{
 			Process.Start( start )?.Dispose();

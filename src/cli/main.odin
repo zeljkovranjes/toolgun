@@ -159,6 +159,7 @@ Usage:
   toolgun hold item FILE --to NEW.hold_item.json [--use none|shoulder|eyes|mouth|ear|chest] [--type TYPE] [--overwrite]
   toolgun hold start FILE --to FOLDER [--clip NAME] [--from SECONDS] [--until SECONDS] [--engine DIR]
   toolgun hold fit FOLDER [--item FILE.hold_item.json]
+  toolgun hold save FOLDER --to NEW.fbx|.glb|.gltf [--item FILE.hold_item.json] [--overwrite]
   toolgun ragdoll MODEL [--to NEW.vmdl] [--mode auto|humanoid|chain] [--reference human|citizen]
                           [--density KG_M3] [--mass KG] [--percentile P] [--capsules]
                           [--no-hitboxes] [--lists shapes,joints,masses,hitboxes]

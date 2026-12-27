@@ -41,6 +41,7 @@ fit :: proc(m: Motion, rig: ^weapon.Character_Rig, item: ^Item, document: Docume
 	weights := block_weights(r.blocks, m.frames, m.fps)
 	hands := hands_at(item, &body, r.main, r.blocks, weights, document, m.fps)
 	slide_hands(item, &body, &r, hands, weights)
+	move_front(item, &body, r.main, hands, document.front)
 	r.item = make([]XForm, m.frames, allocator)
 	place_item(item, &body, &r, hands, weights, document, m.fps)
 	r.motion = m
@@ -109,6 +110,9 @@ slide_hands :: proc(item: ^Item, body: ^Body, r: ^Result, hands: []Hands_At, wei
 				continue
 			}
 			a, c := palm_on(body, &hands[i], r.main), palm_on(body, &hands[i], support)
+			// What was moved by hand is not moved back.
+			a -= hands[i].adjust.hands[r.main].move
+			c -= hands[i].adjust.hands[support].move
 			across := a - c
 			across.x = 0
 			d := weapon.distance(f.palm[.Left], f.palm[.Right])
@@ -142,6 +146,27 @@ slide_hands :: proc(item: ^Item, body: ^Body, r: ^Result, hands: []Hands_At, wei
 			s += slides[k] * weights[k][i]
 		}
 		h.pose[support].wrist.pos.x += s
+	}
+}
+
+// By one distance all the time, so it holds as still as before; it stays on
+// the item and off the other hand.
+@(private)
+move_front :: proc(item: ^Item, body: ^Body, main: Side, hands: []Hands_At, front: f32) {
+	if !item.has[.Support] || item.heavy || front == 0 {
+		return
+	}
+	support := other(main)
+	width := body.rig[support].palm_width
+	low, high := min(f32), max(f32)
+	for &h in hands {
+		a, c := palm_on(body, &h, main).x, palm_on(body, &h, support).x
+		low = max(low, c > a ? a + width - c : item.low.x + width / 2 - c)
+		high = min(high, c > a ? item.high.x - width / 2 - c : a - width - c)
+	}
+	by := clamp(front, min(low, 0), max(high, 0))
+	for &h in hands {
+		h.pose[support].wrist.pos.x += by
 	}
 }
 

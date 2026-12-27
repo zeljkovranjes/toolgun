@@ -39,15 +39,15 @@ public sealed class HoldCharacter
 	/// <summary>Seconds from the start of the hold.</summary>
 	public float Playhead
 	{
-		get => Math.Clamp( (float)(_owner.Session.PlayheadTime - _capture.Range.Start).TotalSeconds, 0f, Seconds );
-		set => _owner.Session.PlayheadTime = _capture.Range.Start + MovieTime.FromSeconds( Math.Clamp( value, 0f, Seconds ) );
+		get => Math.Clamp( (float)(_movie.Playhead - _capture.Range.Start).TotalSeconds, 0f, Seconds );
+		set => _movie.Playhead = _capture.Range.Start + MovieTime.FromSeconds( Math.Clamp( value, 0f, Seconds ) );
 	}
 
-	public bool Playing => _owner.Session.IsPlaying;
+	public bool Playing => _movie.Playing;
 
 	public int Frame => Math.Clamp( (int)MathF.Round( Playhead * _capture.Rate ), 0, _capture.Frames - 1 );
 
-	private readonly HoldItemModification _owner;
+	private readonly HoldMovie _movie;
 	private readonly HoldCapture _capture;
 	private readonly Guid _object, _component;
 	private readonly HashSet<string> _shown = new();
@@ -62,16 +62,16 @@ public sealed class HoldCharacter
 	public static string Root => Path.Combine( Project.Current.GetRootPath(), ".toolgun", "hold" );
 	public static string FolderName( Guid objectTrack ) => $"{objectTrack:N}"[..12];
 
-	public HoldCharacter( HoldItemModification owner, SkinnedModelRenderer renderer, Guid objectTrack, Guid componentTrack, MovieTimeRange range )
+	public HoldCharacter( HoldMovie movie, SkinnedModelRenderer renderer, Guid objectTrack, Guid componentTrack )
 	{
-		_owner = owner;
+		_movie = movie;
 		(_object, _component) = (objectTrack, componentTrack);
 		Renderer = renderer;
 		Folder = Path.Combine( Root, FolderName( objectTrack ) );
 		Directory.CreateDirectory( Folder );
 		Document = HoldJson.Read<HoldDocument>( DocumentPath ) ?? new();
 		Item = HeldBy( renderer );
-		_capture = HoldCapture.Read( owner.Session, renderer, Item, range );
+		_capture = HoldCapture.Read( movie, renderer, Item );
 		_saved = JsonSerializer.Serialize( Document );
 		if ( !_capture.Moves )
 		{
@@ -113,7 +113,7 @@ public sealed class HoldCharacter
 			return;
 		}
 		Item = item;
-		_capture.ReadHanger( _owner.Session, item );
+		_capture.ReadHanger( _movie, item );
 		_ = Prepare();
 	}
 
@@ -142,7 +142,7 @@ public sealed class HoldCharacter
 				problem = e.Message;
 			}
 			Busy = false;
-			if ( !_owner.Alive )
+			if ( !_movie.Alive )
 				return;
 			if ( problem is not null )
 			{
@@ -245,8 +245,20 @@ public sealed class HoldCharacter
 		_ = Fit();
 	}
 
-	/// <summary>One at a time; what changes meanwhile is fitted after it.</summary>
 	private async Task Fit()
+	{
+		try
+		{
+			await FitAll();
+		}
+		catch ( MovieMakerChanged e )
+		{
+			Fail( e.Message );
+		}
+	}
+
+	/// <summary>One at a time; what changes meanwhile is fitted after it.</summary>
+	private async Task FitAll()
 	{
 		_again = true;
 		if ( Busy )
@@ -258,7 +270,7 @@ public sealed class HoldCharacter
 		{
 			_again = false;
 			var problem = await HoldToolgun.Run( "hold", "fit", Folder );
-			if ( !_owner.Alive )
+			if ( !_movie.Alive )
 			{
 				Busy = false;
 				return;
@@ -266,7 +278,7 @@ public sealed class HoldCharacter
 			if ( problem is null && HoldFrames.Read( Folder ) is { } frames )
 			{
 				Frames = frames;
-				_owner.Show( this );
+				Show();
 				Changes++;
 			}
 			else if ( !_again )
@@ -279,10 +291,12 @@ public sealed class HoldCharacter
 		Changes++;
 	}
 
-	public IReadOnlyList<ICompiledPropertyTrack> Tracks( CompiledReferenceTrack<GameObject> itemTrack )
+	/// <summary>The result as Movie Maker's pending change.</summary>
+	private void Show()
 	{
 		_shown.UnionWith( Frames.Bones );
-		return _capture.Tracks( Frames, _shown, Renderer, _object, _component, itemTrack, Item );
+		var item = Item.IsValid() ? _movie.TrackOf( Item ) : null;
+		_movie.Show( _capture.Tracks( Frames, _shown, Renderer, _object, _component, item, Item ) );
 	}
 
 	/// <summary>The item's own axes in the scene, which adjustments are along: forward, left, up.</summary>

@@ -1,8 +1,14 @@
 package usecases
 
+import "base:runtime"
 import "core:fmt"
 import "core:path/filepath"
 import "core:strings"
+
+import "../domain/hold"
+import "../domain/weapon"
+import "../formats/model"
+import "../formats/resource"
 
 // Hold item in a project: the button for Movie Maker, and the characters whose
 // holds it keeps in PROJECT/.toolgun/hold, one folder each. open.txt there
@@ -116,6 +122,106 @@ hold_folder :: proc(project: string, allocator := context.allocator) -> string {
 	return join({project, ".toolgun/hold"}, allocator)
 }
 
+// Where a hold is kept that is not from Movie Maker: in the project, or beside
+// Toolgun's settings without one.
+hold_folder_for :: proc(s: Services, project, animation: string, allocator := context.allocator) -> string {
+	root := project != "" ? hold_folder(project, context.temp_allocator) : join({s.env.config_directory(context.temp_allocator), "hold"}, context.temp_allocator)
+	return join({root, file_word(filepath.stem(animation))}, allocator)
+}
+
+@(private = "file")
+file_word :: proc(name: string) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	for c in strings.to_lower(name, context.temp_allocator) {
+		strings.write_rune(&b, c >= 'a' && c <= 'z' || c >= '0' && c <= '9' ? c : '_')
+	}
+	return strings.to_string(b)
+}
+
+// The item's file beside the holds, prepared from any model. An item that is
+// there already keeps what was set for it.
+hold_item_add :: proc(s: Services, folder, model: string, engine := "", allocator := context.allocator) -> (path, error: string) {
+	items := join({filepath.dir(folder), "items"}, context.temp_allocator)
+	path = join({items, strings.concatenate({file_word(filepath.stem(model)), HOLD_ITEM_EXTENSION}, context.temp_allocator)}, allocator)
+	source := s.files.absolute_path(model, context.temp_allocator)
+	if s.files.kind(path) == .File {
+		if known, _ := hold_item_read(s, path, context.temp_allocator); known.source == source {
+			return path, ""
+		}
+	}
+	if !s.files.make_directory(items) {
+		return "", fmt.aprintf("Cannot write into %s.", items, allocator = allocator)
+	}
+	item: Hold_Item
+	if item, error = hold_item_prepare(s, source, path, nil, nil, allocator, engine); error != "" {
+		return
+	}
+	if !s.files.write_file(path, transmute([]byte)hold_item_text(&item, context.temp_allocator)) {
+		error = fmt.aprintf("Cannot write %s.", path, allocator = allocator)
+	}
+	return
+}
+
+// The bone s&box hangs things a character holds from.
+hold_carrier :: proc(session: ^Hold_Session, main: hold.Side) -> string {
+	for name in (main == .Left ? [?]string{"hold_L", "hold_R"} : [?]string{"hold_R", "hold_L"}) {
+		if weapon.index_of(session.motion.skeleton^, name) >= 0 {
+			return name
+		}
+	}
+	return "hold_item"
+}
+
+// The result as an animation of its own, FBX, glTF or GLB, for a project
+// without Movie Maker's button: what the character holds is where the bone of
+// hold_carrier is, added when the character has none.
+hold_animation_write :: proc(s: Services, session: ^Hold_Session, r: ^hold.Result, to: string, overwrite := false) -> (error: string) {
+	keep := context.allocator
+	context.allocator = context.temp_allocator
+	from := session.motion.skeleton.bones
+	n := len(from)
+	carrier := hold_carrier(session, r.main)
+	at := weapon.index_of(session.motion.skeleton^, carrier)
+	count := at < 0 ? n + 1 : n
+	bones := make([]model.Bone, count)
+	place :: proc(x: weapon.XForm) -> model.Transform {
+		return {translation = x.pos, rotation = x.rot, scale = {1, 1, 1}}
+	}
+	for b, i in from {
+		bones[i] = {name = b.name, parent = b.parent, rest = place(b.rest)}
+	}
+	if at < 0 {
+		at = n
+		bones[n] = {name = carrier, parent = -1, rest = place(weapon.XFORM_IDENTITY)}
+	}
+	frames := r.motion.frames
+	clip := model.Clip{name = session.title, fps = r.motion.fps, frames = frames, bone_count = count}
+	clip.translations = make([][3]f32, frames * count)
+	clip.rotations = make([]quaternion128, frames * count)
+	clip.scales = make([][3]f32, frames * count)
+	for &scale in clip.scales {
+		scale = {1, 1, 1}
+	}
+	for f in 0 ..< frames {
+		locals := r.motion.locals[f * n:][:n]
+		for x, i in locals {
+			clip.translations[f * count + i], clip.rotations[f * count + i] = x.pos, x.rot
+		}
+		x := hold_model_at(&session.item, r.item[f])
+		if parent := bones[at].parent; parent >= 0 {
+			world := weapon.pose_world_alloc(session.motion.skeleton^, locals)
+			x = weapon.compose(weapon.inverse(world[parent]), x)
+		}
+		clip.translations[f * count + at], clip.rotations[f * count + at] = x.pos, x.rot
+	}
+	conversion := Conversion {
+		source = {path = strings.concatenate({session.title, ".hold"}), skeleton = {bones = bones, up_axis = .Z, unit_meters = .0254, unit_stated = true}},
+		clips = {clip},
+	}
+	_, error = convert_write(s, &conversion, {to = to, animation_only = true, overwrite = overwrite})
+	return strings.clone(error, keep)
+}
+
 // The characters with a hold in a project.
 hold_entries :: proc(s: Services, project: string, allocator := context.allocator) -> []Hold_Entry {
 	folder := hold_folder(project, context.temp_allocator)
@@ -164,6 +270,54 @@ hold_document_save :: proc(s: Services, session: ^Hold_Session) -> (error: strin
 	return ""
 }
 
+@(private = "file")
+HOLD_WORN_COLORS := [5][4]f32{{.42, .44, .47, 1}, {.10, .16, .28, 1}, {.07, .09, .16, 1}, {.30, .28, .25, 1}, {.22, .09, .08, 1}}
+
+// s&box's characters have their pictures compiled only.
+@(private = "file")
+body_color :: proc(material: string) -> (color: [4]f32, ok: bool) {
+	name := strings.to_lower(filepath.base(material), context.temp_allocator)
+	for known in ([?]struct {word: string, color: [4]f32}{{"eye", {.75, .75, .75, 1}}, {"mouth", {.25, .07, .06, 1}}, {"body", {.36, .21, .14, 1}}, {"head", {.36, .21, .14, 1}}, {"skin", {.36, .21, .14, 1}}}) {
+		if strings.contains(name, known.word) {
+			return known.color, true
+		}
+	}
+	return
+}
+
+// The body without what the clothes hide. One without pictures is drawn as it
+// compiled, with the head it has; else the parts hidden there are left out.
+@(private = "file")
+hold_body_shown :: proc(s: Services, path: string, groups: u64, source: ^Retarget_Source, allocator: runtime.Allocator) {
+	compiled, found, compiled_error := arm_compiled_model(s, path, allocator)
+	if !found || compiled_error != "" {
+		return
+	}
+	if len(source.textures) == 0 {
+		compiled.default_groups = groups
+		if body, error := arm_compiled_reading(compiled, allocator); error == "" && len(body.meshes) > 0 {
+			source^ = body
+		}
+		return
+	}
+	parts, error := resource.read_meshes(compiled, context.temp_allocator)
+	if error != "" {
+		return
+	}
+	kept := 0
+	for m in source.meshes {
+		hidden := false
+		for p in parts {
+			hidden |= p.levels & 1 != 0 && p.groups & groups == 0 && (m.name == p.name || strings.has_suffix(m.name, strings.concatenate({"_", p.name}, context.temp_allocator)))
+		}
+		if !hidden {
+			source.meshes[kept] = m
+			kept += 1
+		}
+	}
+	source.meshes = source.meshes[:kept]
+}
+
 // The meshes of the character and what it wears, those that can be read here.
 hold_models_read :: proc(s: Services, session: ^Hold_Session, engine: string, progress: ^Progress = nil, allocator := context.allocator) -> []Retarget_Source {
 	roots := make([dynamic]string, context.temp_allocator)
@@ -179,15 +333,43 @@ hold_models_read :: proc(s: Services, session: ^Hold_Session, engine: string, pr
 		addon_roots(s, engine, &roots)
 	}
 	out := make([dynamic]Retarget_Source, allocator)
-	for name in session.models {
+	for name, i in session.models {
 		if progress_cancelled(progress) {
 			break
 		}
-		path := resolve(s, roots[:], name)
-		if path == "" {
+		if filepath.is_abs(name) {
+			// The animation's own file; one without a mesh has a stand-in.
+			if source, error := retarget_open(s, name, allocator, engine); error == "" {
+				append(&out, source)
+			}
 			continue
 		}
-		if source, error := retarget_open(s, path, allocator, engine); error == "" && len(source.meshes) > 0 {
+		if path := resolve(s, roots[:], name); path != "" {
+			if source, error := retarget_open(s, path, allocator, engine); error == "" && len(source.meshes) > 0 {
+				if i == 0 && session.groups != 0 {
+					hold_body_shown(s, path, session.groups, &source, allocator)
+				}
+				if len(source.textures) == 0 {
+					for &m in source.materials {
+						m.base_color = body_color(m.name) or_else m.base_color
+					}
+				}
+				append(&out, source)
+			}
+			continue
+		}
+		// s&box's own clothes come compiled only, without a picture that is
+		// read here: each has a colour of its own.
+		compiled := resolve(s, roots[:], strings.concatenate({name, "_c"}, context.temp_allocator))
+		if compiled == "" {
+			continue
+		}
+		if source, error := arm_model_reading(s, strings.trim_suffix(compiled, "_c"), engine, allocator); error == "" && len(source.meshes) > 0 {
+			for &m in source.materials {
+				if m.texture < 0 {
+					m.base_color = body_color(m.name) or_else HOLD_WORN_COLORS[len(out) % len(HOLD_WORN_COLORS)]
+				}
+			}
 			append(&out, source)
 		}
 	}

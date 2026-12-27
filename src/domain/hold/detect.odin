@@ -55,11 +55,11 @@ detect :: proc(item: ^Item, body: ^Body, main: Side, fps: f32, allocator := cont
 	n := len(body.frames)
 	kinds := make([]Block_Kind, n, context.temp_allocator)
 	sure := make([]f32, n, context.temp_allocator)
-	alone := main == .Left ? Block_Kind.Left : Block_Kind.Right
+	alone := item.heavy ? Block_Kind.Both : main == .Left ? Block_Kind.Left : Block_Kind.Right
 	for &k, i in kinds {
 		k, sure[i] = alone, 1
 	}
-	if item.has[.Support] {
+	if item.has[.Support] && !item.heavy {
 		low, high := span_of(item, body, main)
 		apart := make([]Vec3, n, context.temp_allocator)
 		for &f, i in body.frames {

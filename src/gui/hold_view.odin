@@ -289,12 +289,12 @@ hold_view_panel :: proc() {
 		if clay.UI(canvas)({layout = {sizing = {grow(), grow()}}, custom = {customData = draw}}) {
 			text := ""
 			switch {
-			case s.root == "":
-				text = "Choose your s&box project to start."
-			case s.opening != nil && s.shown == nil:
+			case s.shown == nil && s.opening == nil && s.root == "":
+				text = "Choose your s&box project, or open an animation."
+			case s.shown == nil && (s.opening != nil || s.starting != nil):
 				text = "Reading the motion…"
 			case s.shown == nil:
-				text = "Nothing from Movie Maker yet."
+				text = "Nothing from Movie Maker yet. You can also open an animation."
 			case !s.shown.ok:
 				text = s.shown.error
 			case len(s.shown.hold.models) == 0:
@@ -333,7 +333,9 @@ hold_view_draw :: proc(box: clay.BoundingBox) {
 	b.material.allocator = context.temp_allocator
 	materials := make([dynamic]raster.Material, context.temp_allocator)
 	for &view, k in hv.models {
-		add_rig_view(&b, &materials, c, &view, hv.bones_of[k], world, t)
+		// A file's own mesh is in its own unit; the motion is in inches.
+		unit := view.source.skeleton.unit_meters
+		add_rig_view(&b, &materials, c, &view, hv.bones_of[k], world, t, unit > 0 ? unit / .0254 : 1)
 	}
 	if result != nil && len(hv.materials) > 0 {
 		x := result.item[hold_frame_shown()]
@@ -390,8 +392,8 @@ hold_view_draw :: proc(box: clay.BoundingBox) {
 
 // ---- in shot mode -----------------------------------------------------------------------------
 
-//   --hold FOLDER          a character's folder, or a project; also how Movie
-//                          Maker opens this window
+//   --hold PATH            a character's folder, a project or an animation; also
+//                          how Movie Maker opens this window
 //   --hold-time SECONDS    the moment shown
 //   --hold-part item|left|right, --hold-mode move|turn
 //   --hold-yaw DEGREES, --hold-zoom N
@@ -441,7 +443,7 @@ hold_shot_start :: proc() {
 
 hold_shot_pending :: proc() -> bool {
 	s := &app.hold
-	return hold_shot.started && shot.path != "" && (s.opening != nil || s.fitting != nil || s.shaping != nil || s.shown != nil && s.shown.ok && s.fitted == nil && s.error == "")
+	return hold_shot.started && shot.path != "" && (s.starting != nil || s.opening != nil || s.fitting != nil || s.shaping != nil || s.shown != nil && s.shown.ok && s.shown.hold.session.item_path != "" && s.fitted == nil && s.error == "")
 }
 
 hold_shot_drive :: proc() {

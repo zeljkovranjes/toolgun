@@ -1,0 +1,113 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using Editor;
+using Sandbox;
+using Sandbox.MovieMaker;
+
+namespace HoldItem;
+
+/// <summary>
+/// Hold item in the editor: its button in Movie Maker, its entry in the menu, and the characters
+/// that are worked on.
+/// </summary>
+public sealed class HoldItemTool
+{
+	private static Widget _button;
+	private static RealTimeSince _looked;
+	private static bool _off;
+
+	private readonly Dictionary<SkinnedModelRenderer, HoldCharacter> _characters = new();
+
+	public HoldMovie Movie { get; }
+
+	/// <summary>The character the window shows. Others keep what was set for them.</summary>
+	public HoldCharacter Shown { get; private set; }
+
+	/// <summary>Names the folder of the character shown, for Toolgun's window and from it.</summary>
+	private static string OpenPath => Path.Combine( HoldCharacter.Root, "open.txt" );
+	private string _open;
+
+	[EditorEvent.Frame]
+	private static void KeepButton()
+	{
+		if ( _off || _looked < 1f )
+			return;
+		_looked = 0f;
+		try
+		{
+			HoldMovie.KeepButton( ref _button, Open );
+		}
+		catch ( MovieMakerChanged e )
+		{
+			_off = true;
+			Log.Info( $"{e.Message} ({e.InnerException?.Message})" );
+		}
+	}
+
+	[Menu( "Editor", "Toolgun/Hold item", "back_hand" )]
+	public static void Open()
+	{
+		try
+		{
+			if ( HoldWindow.Back() )
+				return;
+			var movie = HoldMovie.Begin( out var selected, out var missing );
+			if ( movie is null )
+			{
+				HoldWindow.Say( missing );
+				return;
+			}
+			var track = movie.CharacterOf( selected ) ?? (movie.Characters is { Count: 1 } only ? only[0] : null);
+			if ( track is null || movie.Target( track ) is not SkinnedModelRenderer { Model: { } model } renderer || !CanHold( model ) )
+			{
+				HoldWindow.Say( "Click the track of a character with two arms in Movie Maker first." );
+				return;
+			}
+			var tool = new HoldItemTool( movie );
+			tool.Load( renderer, track );
+			HoldWindow.Open( tool );
+		}
+		catch ( MovieMakerChanged e )
+		{
+			HoldWindow.Say( e.Message );
+			Log.Info( $"{e.Message} ({e.InnerException?.Message})" );
+		}
+	}
+
+	private HoldItemTool( HoldMovie movie ) => Movie = movie;
+
+	/// <summary>A character with two arms.</summary>
+	public static bool CanHold( Model model ) => HandBone( model, left: true ) is not null && HandBone( model, left: false ) is not null;
+
+	public static string HandBone( Model model, bool left ) =>
+		model.Bones.AllBones.Select( b => b.Name ).FirstOrDefault( n => n.Contains( "hand", StringComparison.OrdinalIgnoreCase ) && !n.Contains( "ik", StringComparison.OrdinalIgnoreCase )
+			&& (n.EndsWith( left ? "_l" : "_r", StringComparison.OrdinalIgnoreCase ) || n.Contains( left ? "left" : "right", StringComparison.OrdinalIgnoreCase )) );
+
+	/// <summary>Shows another character of the movie, with what it holds.</summary>
+	public void Load( SkinnedModelRenderer renderer )
+	{
+		if ( renderer != Shown?.Renderer && Movie.Characters.FirstOrDefault( t => Movie.Target( t ) == (object)renderer ) is { } track )
+			Load( renderer, track );
+	}
+
+	private void Load( SkinnedModelRenderer renderer, IReferenceTrack<SkinnedModelRenderer> track )
+	{
+		if ( !_characters.TryGetValue( renderer, out var character ) )
+			_characters[renderer] = character = new HoldCharacter( Movie, renderer, ((IReferenceTrack)track.Parent).Id, track.Id );
+		Shown = character;
+		_open = Path.GetFileName( character.Folder );
+		File.WriteAllText( OpenPath, _open );
+	}
+
+	/// <summary>Shows the character chosen in Toolgun's window.</summary>
+	public void Follow()
+	{
+		if ( !File.Exists( OpenPath ) || File.ReadAllText( OpenPath ).Trim() is not { Length: > 0 } open || open == _open )
+			return;
+		_open = open;
+		if ( Movie.Characters.FirstOrDefault( t => t.Parent is IReferenceTrack parent && HoldCharacter.FolderName( parent.Id ) == open ) is { } track && Movie.Target( track ) is SkinnedModelRenderer renderer )
+			Load( renderer, track );
+	}
+}

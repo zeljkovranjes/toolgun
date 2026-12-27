@@ -21,9 +21,9 @@ public sealed class HoldWindow : Widget
 {
 	private static HoldWindow _open;
 
-	private HoldItemModification _modification;
+	private HoldItemTool _tool;
 
-	public HoldCharacter Character => _modification is { Alive: true } m ? m.Shown : null;
+	public HoldCharacter Character => _tool?.Shown;
 
 	public HoldPart Part { get; private set; }
 	public bool Turning { get; private set; }
@@ -33,6 +33,8 @@ public sealed class HoldWindow : Widget
 
 	private readonly Label _title, _status;
 	private readonly HoldStrip _strip;
+	private readonly HoldView _view;
+	private readonly Layout _side;
 	private readonly SegmentedControl _kind;
 	private readonly List<(FloatSlider Slider, Label Value, Func<float> Read, string Unit)> _sliders = new();
 	private readonly Widget[] _handOnly;
@@ -43,17 +45,41 @@ public sealed class HoldWindow : Widget
 	private GameObject _clicked;
 	private RealTimeSince _looked;
 
-	public static void Open( HoldItemModification modification )
+	/// <summary>Says why there is nothing to show. Toolgun can always be opened from here.</summary>
+	public static void Say( string why )
+	{
+		Raised();
+		_open._tool = null;
+		_open._title.Text = "Hold item";
+		_open._status.Text = why;
+		_open._strip.Update();
+	}
+
+	private static void Raised()
 	{
 		if ( !_open.IsValid() )
 		{
 			_open = new HoldWindow();
 			_open.Show();
 		}
-		_open._modification = modification;
+		_open.Raise();
+	}
+
+	/// <summary>Brings the window back while its change is pending, instead of starting again.</summary>
+	public static bool Back()
+	{
+		if ( !_open.IsValid() || _open._tool is not { Movie.Pending: true } )
+			return false;
+		_open.Raise();
+		return true;
+	}
+
+	public static void Open( HoldItemTool tool )
+	{
+		Raised();
+		_open._tool = tool;
 		_open._clicked = Selected;
 		_open._changes = -1;
-		_open.Raise();
 	}
 
 	private HoldWindow() : base( null )
@@ -62,8 +88,8 @@ public sealed class HoldWindow : Widget
 		WindowTitle = "Hold item";
 		SetWindowIcon( "back_hand" );
 		DeleteOnClose = true;
-		Size = new Vector2( 620, 760 );
-		MinimumSize = new Vector2( 460, 560 );
+		Size = new Vector2( 1120, 700 );
+		MinimumSize = new Vector2( 860, 640 );
 		Layout = Layout.Column();
 		Layout.Margin = 10;
 		Layout.Spacing = 8;
@@ -76,20 +102,27 @@ public sealed class HoldWindow : Widget
 		Press( head, "Use selected", "ads_click", "The object selected in the scene becomes the item.", () => Character?.UseItem( Selected ) );
 		Press( head, "Open in Toolgun", "open_in_new", "Set up the item's hand places, or adjust there. Changes show in both.", OpenToolgun );
 
-		Layout.Add( new HoldView( this ), 1 );
-
-		var time = Layout.AddRow();
+		var body = Layout.AddRow( 1 );
+		body.Spacing = 12;
+		var left = body.AddColumn( 1 );
+		left.Spacing = 8;
+		_view = left.Add( new HoldView( this ), 1 );
+		var time = left.AddRow();
 		time.Spacing = 6;
 		Press( time, "", "play_arrow", "Play or stop", () =>
 		{
-			if ( _modification is { Alive: true } m )
-				m.Session.IsPlaying = !m.Session.IsPlaying;
+			if ( _tool is { } tool )
+				tool.Movie.Playing = !tool.Movie.Playing;
 		} );
 		_strip = time.Add( new HoldStrip( this ), 1 );
 
-		_kind = Layout.Add( new SegmentedControl( this ) );
-		foreach ( var (_, name, icon) in HoldStrip.Kinds )
-			_kind.AddOption( name, icon );
+		// Wide enough for the names of five choices in a row.
+		var side = body.Add( new Widget( this ) { FixedWidth = 430 } );
+		_side = side.Layout = Layout.Column();
+		_side.Spacing = 6;
+		_kind = _side.Add( new SegmentedControl( this ) );
+		foreach ( var (_, name, _) in HoldStrip.Kinds )
+			_kind.AddOption( name );
 		_kind.OnSelectedChanged = name => SetKind( HoldStrip.Kinds.First( k => k.Name == name ).Kind );
 		Slider( "Change over", "Seconds the hands take to get into this hold.", 0, 1.5f, "s", () => Block?.Ease ?? 0, v =>
 		{
@@ -98,10 +131,11 @@ public sealed class HoldWindow : Widget
 				block.Ease = v;
 		} );
 
-		Layout.AddSeparator();
-		var choose = Layout.AddRow();
-		choose.Spacing = 8;
+		_side.AddSeparator();
+		var choose = _side.AddRow();
 		Choice( choose, "What is adjusted", i => Part = (HoldPart)i, "Item", "Left hand", "Right hand" );
+		choose = _side.AddRow();
+		choose.Spacing = 8;
 		Choice( choose, "What the handle does", i => Turning = i == 1, "Move", "Turn" );
 		Choice( choose, "Where the adjustment counts", i => _scope = i, Scopes );
 		string[] moves = { "Forward", "Left", "Up" }, turns = { "Roll", "Pitch", "Yaw" };
@@ -121,10 +155,13 @@ public sealed class HoldWindow : Widget
 			Slider( "Elbow", "Turn the elbow out or in.", -60, 60, "°", () => Hand( Adjust() )?.Elbow ?? 0, v => Hand( Adjust( true ) ).Elbow = v ),
 		};
 
-		Layout.AddSeparator();
+		_side.AddSeparator();
+		Slider( "Front hand", "Moves the hand on the barrel or handle forward or back, inches.", -12, 12, "in", () => Character?.Document.Front ?? 0, v => Character.Document.Front = v );
 		Slider( "Calm", "How steady the item is.", 0, 1, "", () => Character?.Document.Calm ?? 0, v => Character.Document.Calm = v );
 		Slider( "Weight", "How heavy the item is.", 0, 1, "", () => Character?.Document.Weight ?? 0, v => Character.Document.Weight = v );
 		Slider( "Head", "How far the head comes to the item when it is used.", 0, 1, "", () => Character?.Document.Head ?? 0, v => Character.Document.Head = v );
+
+		_side.AddStretchCell();
 
 		_status = Layout.Add( new Label( this ) { WordWrap = true } );
 	}
@@ -150,7 +187,7 @@ public sealed class HoldWindow : Widget
 
 	private Widget Slider( string name, string tip, float low, float high, string unit, Func<float> read, Action<float> write )
 	{
-		var line = Layout.Add( new Widget( this ) { ToolTip = tip } );
+		var line = _side.Add( new Widget( this ) { ToolTip = tip } );
 		line.Layout = Layout.Row();
 		line.Layout.Spacing = 8;
 		line.Layout.Add( new Label( name, line ) { FixedWidth = 84 } );
@@ -171,7 +208,7 @@ public sealed class HoldWindow : Widget
 
 	private void OpenToolgun()
 	{
-		if ( Character is { } character && HoldToolgun.OpenWindow( character.Folder ) is { } problem )
+		if ( HoldToolgun.OpenWindow( Character?.Folder ?? Project.Current.GetRootPath() ) is { } problem )
 			_status.Text = problem;
 	}
 
@@ -247,11 +284,25 @@ public sealed class HoldWindow : Widget
 	[EditorEvent.Frame]
 	private void Tick()
 	{
-		if ( _modification is null )
+		if ( _tool is null )
 			return;
-		if ( !_modification.Alive )
+		try
+		{
+			Refresh();
+		}
+		catch ( MovieMakerChanged e )
+		{
+			Say( e.Message );
+			Log.Info( $"{e.Message} ({e.InnerException?.Message})" );
+		}
+	}
+
+	private void Refresh()
+	{
+		if ( !_tool.Movie.Alive )
 		{
 			// Applied or cancelled.
+			_tool.Movie.End();
 			Close();
 			return;
 		}
@@ -260,10 +311,11 @@ public sealed class HoldWindow : Widget
 		{
 			// What was done in Toolgun's window meanwhile.
 			_looked = 0f;
-			_modification.Follow();
+			_tool.Follow();
 			Character.Watch();
 		}
 		var character = Character;
+		_view.Follow();
 		_strip.Tick();
 		if ( character == _showing && character.Changes == _changes && character.Playhead == _playhead )
 			return;
@@ -302,7 +354,7 @@ public sealed class HoldWindow : Widget
 		var renderer = selected?.GetComponent<SkinnedModelRenderer>() ?? selected?.GetComponentInChildren<SkinnedModelRenderer>();
 		if ( renderer?.BoneMergeTarget is { } wearer )
 			renderer = wearer;
-		if ( renderer?.Model is { } model && HoldItemModification.CanHold( model ) )
-			_modification.Load( renderer );
+		if ( renderer?.Model is { } model && HoldItemTool.CanHold( model ) )
+			_tool.Load( renderer );
 	}
 }

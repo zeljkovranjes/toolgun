@@ -27,6 +27,10 @@ Hold_Job :: struct {
 	item:    ^usecases.Weapon_Session,
 	images:  []model.Image,
 	use:     hold.Use_Kind,
+	// The clip taken of an animation, and all it has.
+	clip:    string,
+	clips:   []string,
+	to:      string,
 }
 
 Hold_Part :: enum {
@@ -59,6 +63,11 @@ Hold_State :: struct {
 	shaping:   ^Job,
 	shape:     ^Job,
 	preparing: ^Job,
+	// An animation opened here, an item added to it, and the result saved.
+	starting:  ^Job,
+	started_from: ^Job,
+	adding:    ^Job,
+	saving:    ^Job,
 	error:     string,
 	// hold.json as last read or written, and the motion's time.
 	text:      string,
@@ -117,7 +126,7 @@ hold_window_closed :: proc() {
 		_ = sdl.RemoveTimer(s.timer)
 	}
 	hold_view_release()
-	for job in ([7]^^Job{&s.opening, &s.shown, &s.fitting, &s.fitted, &s.shaping, &s.shape, &s.preparing}) {
+	for job in ([11]^^Job{&s.opening, &s.shown, &s.fitting, &s.fitted, &s.shaping, &s.shape, &s.preparing, &s.starting, &s.started_from, &s.adding, &s.saving}) {
 		job_drop(job)
 	}
 	s^ = {}
@@ -125,7 +134,7 @@ hold_window_closed :: proc() {
 
 hold_busy :: proc() -> bool {
 	s := &app.hold
-	return jobs_busy(s.opening, s.fitting, s.shaping, s.preparing) || s.playing || hold_shot_pending()
+	return jobs_busy(s.opening, s.fitting, s.shaping, s.preparing, s.starting, s.adding, s.saving) || s.playing || hold_shot_pending()
 }
 
 hold_session :: proc() -> ^usecases.Hold_Session {
@@ -149,8 +158,38 @@ hold_frame_shown :: proc() -> int {
 }
 
 hold_dialog_answer :: proc(purpose: Dialog, path: string) {
-	hold_project_set(path)
+	s := &app.hold
+	#partial switch purpose {
+	case .Hold_Project:
+		hold_project_set(path)
+	case .Hold_Animation:
+		hold_start(path)
+	case .Hold_Model:
+		if session := hold_session(); session != nil && s.adding == nil {
+			job := job_new(.Hold_Add)
+			job.engine = app.engine
+			job.hold.folder, job.hold.path = job_text(job, session.folder), job_text(job, path)
+			s.adding = job_go(job)
+		}
+	case .Hold_Save:
+		if session := hold_session(); session != nil && hold_result() != nil && s.saving == nil {
+			job := job_new(.Hold_Save)
+			job.hold.to = job_text(job, fmt.tprintf("%s/%s_held.fbx", path, filepath.base(session.folder)))
+			s.saving = job_go_reading(job, s.fitted)
+		}
+	}
 	windows[.Hold].again = true
+}
+
+// Opens an animation file without Movie Maker, one clip of it.
+hold_start :: proc(path: string, clip := "") {
+	s := &app.hold
+	job_drop(&s.starting)
+	job := job_new(.Hold_Start)
+	job.engine = app.engine
+	job.hold.path, job.hold.clip = job_text(job, path), job_text(job, clip)
+	job.hold.folder = job_text(job, usecases.hold_folder_for(app.services, s.root, path, context.temp_allocator))
+	s.starting = job_go(job)
 }
 
 @(private = "file")
@@ -179,9 +218,13 @@ hold_project_set :: proc(path: string) {
 	}
 }
 
-// A character's folder, as Movie Maker asks for it, or a project.
+// A character's folder, as Movie Maker asks for it, a project or an animation.
 hold_open_from :: proc(given: string) {
 	path := filepath.clean(given, context.temp_allocator) or_else given
+	if app.services.files.kind(path) == .File && !strings.has_suffix(strings.to_lower(path, context.temp_allocator), ".sbproj") {
+		hold_start(path)
+		return
+	}
 	if _, ok := app.services.files.stat(filepath.join({path, "motion.json"}, context.temp_allocator) or_else path, context.temp_allocator); !ok {
 		hold_project_set(path)
 		return
@@ -266,6 +309,28 @@ hold_job_run :: proc(job: ^Job, s: usecases.Services) {
 				h.images = usecases.weapon_images(s, h.item, allocator)
 			}
 		}
+	case .Hold_Start:
+		source, error := usecases.retarget_open(s, h.path, allocator, engine.path, images = false)
+		job.error = error
+		if error == "" && len(source.clips) == 0 {
+			job.error = fmt.aprintf("%s has no motion.", filepath.base(h.path), allocator = allocator)
+		}
+		if job.error == "" {
+			h.clips = make([]string, len(source.clips), allocator)
+			for c, i in source.clips {
+				h.clips[i] = c.name
+			}
+			if h.clip == "" {
+				h.clip = h.clips[0]
+			}
+			job.error = usecases.hold_session_start(s, h.path, h.clip, h.folder, engine = engine.path)
+		}
+	case .Hold_Add:
+		h.path, job.error = usecases.hold_item_add(s, h.folder, h.path, engine.path, allocator)
+	case .Hold_Save:
+		fitted := &job.reads[0].hold
+		context.allocator = allocator
+		job.error = usecases.hold_animation_write(s, &fitted.session, &fitted.result, h.to, overwrite = true)
 	case .Hold_Prepare:
 		item, error := usecases.hold_item_read(s, h.path, allocator)
 		if error == "" {
@@ -392,6 +457,33 @@ hold_poll :: proc() {
 			hold_changed()
 		}
 		job_drop(&s.preparing)
+	}
+	if s.starting != nil && job_done(s.starting) {
+		replace_text(&s.error, s.starting.error)
+		if s.starting.ok {
+			job_drop(&s.started_from)
+			s.started_from, s.starting = s.starting, nil
+			usecases.hold_show(app.services, s.started_from.hold.folder)
+			hold_entries_read()
+			hold_open(s.started_from.hold.folder)
+		} else {
+			job_drop(&s.starting)
+		}
+	}
+	if s.adding != nil && job_done(s.adding) {
+		replace_text(&s.error, s.adding.error)
+		if session := hold_session(); s.adding.ok && session != nil {
+			session.item_path = strings.clone(s.adding.hold.path, job_allocator(s.shown))
+			hold_changed()
+		}
+		job_drop(&s.adding)
+	}
+	if s.saving != nil && job_done(s.saving) {
+		replace_text(&s.error, s.saving.error)
+		if s.saving.ok {
+			replace_text(&s.note, fmt.tprintf("Saved %s. Put the item on the bone %s in s&box.", s.saving.hold.to, usecases.hold_carrier(&s.fitted.hold.session, s.fitted.hold.result.main)))
+		}
+		job_drop(&s.saving)
 	}
 	if s.shaping != nil && job_done(s.shaping) {
 		job_drop(&s.shape)
@@ -615,7 +707,15 @@ hold_frame :: proc() {
 		}
 	}
 	if !ui.dragging && ui.dropped != "" {
-		hold_project_set(ui.dropped)
+		lower := strings.to_lower(ui.dropped, context.temp_allocator)
+		switch {
+		case strings.has_suffix(lower, ".sbproj") || usecases.hold_project(app.services, ui.dropped, context.temp_allocator) != "":
+			hold_project_set(ui.dropped)
+		case hold_session() == nil:
+			hold_start(ui.dropped)
+		case:
+			hold_dialog_answer(.Hold_Model, ui.dropped)
+		}
 		clear(&ui.drops)
 		ui.dropped = ""
 	}
@@ -652,8 +752,12 @@ hold_header :: proc() {
 	switch {
 	case s.opening != nil:
 		work_status("Reading the motion…")
-	case s.preparing != nil:
+	case s.preparing != nil || s.adding != nil:
 		work_status("Finding the hand places…")
+	case s.starting != nil:
+		work_status("Reading the animation…")
+	case s.saving != nil:
+		work_status("Saving…")
 	case job_slow(s.fitting, 300):
 		work_status("Working…")
 	case s.error != "":
@@ -667,6 +771,15 @@ hold_header :: proc() {
 		title = fmt.tprintf("%s holds %s", session.title, strings.trim_suffix(filepath.base(session.item_path), usecases.HOLD_ITEM_EXTENSION))
 	}
 	if workbar(title) {
+		if button("hold-animation", "Open animation…") {
+			dialog_open_file(.Hold_Animation)
+		}
+		if button("hold-model", "Item…", enabled = session != nil) {
+			dialog_open_file(.Hold_Model)
+		}
+		if button("hold-save", "Save animation…", enabled = hold_result() != nil) {
+			dialog_open_folder(.Hold_Save, s.root)
+		}
 		if button("hold-undo", "Undo", enabled = len(s.undo) > 0) {
 			hold_back(&s.undo, &s.redo)
 		}
@@ -701,7 +814,8 @@ hold_panel :: proc() {
 		}
 		if disclosure("hold-feel-fold", "Feel", &s.closed[3]) {
 			d := &hold_session().document
-			changed := scrub("hold-calm", "Calm", &d.calm, .01, 0, 1)
+			changed := hold_front_hand(d)
+			changed |= scrub("hold-calm", "Calm", &d.calm, .01, 0, 1)
 			changed |= scrub("hold-weight", "Weight", &d.weight, .01, 0, 1)
 			changed |= scrub("hold-head", "Head to the item in use", &d.head, .01, 0, 1)
 			if changed {
@@ -714,6 +828,17 @@ hold_panel :: proc() {
 	}
 }
 
+// The hand out on a barrel or a handle, whichever it is.
+@(private = "file")
+hold_front_hand :: proc(d: ^hold.Document) -> bool {
+	result := hold_result()
+	if result == nil {
+		return false
+	}
+	item := &app.hold.fitted.hold.session.item.held[hold_session().character]
+	return item.has[.Support] && !item.heavy && scrub("hold-front", "Front hand forward (in)", &d.front, .05, -12, 12)
+}
+
 @(private = "file")
 hold_project_panel :: proc() {
 	s := &app.hold
@@ -723,8 +848,23 @@ hold_project_panel :: proc() {
 	if button("hold-browse", "Browse…") {
 		dialog_open_folder(.Hold_Project, s.root)
 	}
+	if job := s.started_from; job != nil && len(job.hold.clips) > 1 && s.folder == job.hold.folder {
+		section_label("Clips")
+		for name, i in job.hold.clips {
+			row_id := clay.ID("hold-clip", u32(i))
+			if clicked(row_id) && name != job.hold.clip && s.starting == nil {
+				hold_start(job.hold.path, name)
+			}
+			if clay.UI(row_id)(list_row(row_id, name == job.hold.clip)) {
+				label(name, ui.theme.text, wrap = .None)
+			}
+		}
+	}
 	if s.root == "" {
-		muted("Choose your s&box project.", SIZE_SMALL)
+		muted("Choose your s&box project, or work on an animation file: open it, then choose the item.", SIZE_SMALL)
+		if s.note != "" {
+			muted(s.note, SIZE_SMALL)
+		}
 		return
 	}
 	switch s.button {
@@ -741,7 +881,7 @@ hold_project_panel :: proc() {
 		muted(s.note, SIZE_SMALL)
 	}
 	if len(s.entries) == 0 {
-		muted("In Movie Maker, select the character's track and a time, right-click the time and choose Hold item.", SIZE_SMALL)
+		muted("In Movie Maker, select the character's track and a time, then click Hold item in the toolbar.", SIZE_SMALL)
 		return
 	}
 	section_label("Characters")
@@ -832,7 +972,7 @@ hold_item_panel :: proc() {
 	s := &app.hold
 	session, result := hold_session(), hold_result()
 	if session.item_path == "" || result == nil {
-		muted("Choose the item in Movie Maker: select it in the scene and press Use selected.", SIZE_SMALL)
+		muted("Click Item… to choose a model, or select it in Movie Maker's scene and press Use selected.", SIZE_SMALL)
 		return
 	}
 	main := result.main == .Left ? 1 : 2

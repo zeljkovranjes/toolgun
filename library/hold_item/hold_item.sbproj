@@ -12,7 +12,7 @@
   "IsStandaloneOnly": false,
   "Metadata": {
     "Summary": "Characters hold items properly in Movie Maker. Made by Toolgun, which does the work.",
-    "Description": "Adds Hold item to Movie Maker's selection menu. Toolgun installs and updates this library.",
+    "Description": "Adds Hold item to Movie Maker's toolbar. Toolgun installs and updates this library.",
     "WebsiteUrl": "https://sbox.chomnr.com/toolgun/hold-item"
   }
 }

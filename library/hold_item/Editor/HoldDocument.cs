@@ -18,6 +18,9 @@ public sealed class HoldDocument
 	public float Calm { get; set; } = .4f;
 	public float Weight { get; set; } = .3f;
 	public float Head { get; set; } = .7f;
+
+	/// <summary>Inches the hand further out on the item is moved along it.</summary>
+	public float Front { get; set; }
 	public HoldAdjust Adjust { get; set; } = new();
 	public List<HoldBlock> Blocks { get; set; } = new();
 	public List<HoldMoment> Moments { get; set; } = new();

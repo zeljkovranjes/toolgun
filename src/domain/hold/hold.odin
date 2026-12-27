@@ -67,6 +67,8 @@ Document :: struct {
 	weight:  f32,
 	// How far the head comes to the item where it is used, 0 to 1.
 	head:    f32,
+	// The hand further out on the item, moved along it from its place, inches.
+	front:   f32,
 }
 DOCUMENT_DEFAULT :: Document{calm = .4, weight = .3, head = .7}
 
@@ -92,6 +94,8 @@ Item :: struct {
 	// How far the support hand may slide along X from its spot.
 	slide:   [2]f32,
 	use:     Use_Kind,
+	// Too big for one hand.
+	heavy:   bool,
 	// What of it goes to the body (a stock's end, a cup's rim), and the line
 	// one looks along.
 	use_at:  Vec3,
