@@ -142,7 +142,7 @@ hold_folder_for :: proc(s: Services, project, animation, clip: string, allocator
 }
 
 // A name for a file, told from others of that name by what it stands for.
-@(private = "file")
+@(private)
 file_word :: proc(name: string, of: ..string) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	for c in strings.to_lower(name, context.temp_allocator) {
@@ -371,11 +371,12 @@ hold_live_delete :: proc(live: ^Hold_Live, allocator := context.allocator) {
 }
 
 // Asks the editor for a character: it writes its motion and shows it. The
-// request comes back in its list when that is done.
-hold_ask :: proc(s: Services, folder: string, allocator := context.allocator) -> (request: string, ok: bool) {
+// request comes back in its list when that is done. With send it shows the clip
+// of send_clip instead.
+hold_ask :: proc(s: Services, folder: string, allocator := context.allocator, send := false) -> (request: string, ok: bool) {
 	path := join({filepath.dir(folder), "ask.txt"}, context.temp_allocator)
 	next := strings.concatenate({path, ".toolgun"}, context.temp_allocator)
-	request = fmt.aprintf("%s %d", filepath.base(folder), time.to_unix_nanoseconds(time.now()), allocator = allocator)
+	request = fmt.aprintf("%s %d%s", filepath.base(folder), time.to_unix_nanoseconds(time.now()), send ? " send" : "", allocator = allocator)
 	return request, s.files.write_file(next, transmute([]byte)request) && s.files.rename(next, path)
 }
 

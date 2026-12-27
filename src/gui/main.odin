@@ -242,6 +242,8 @@ window_close :: proc(kind: Window) {
 		weapon_window_closed()
 	case .Hold:
 		hold_window_closed()
+	case .Send:
+		send_window_closed()
 	case .Ragdoll:
 		ragdoll_window_closed()
 	case .Sway:
@@ -526,6 +528,8 @@ window_content :: proc() {
 		weapon_frame()
 	case .Hold:
 		hold_frame()
+	case .Send:
+		send_frame()
 	case .Ragdoll:
 		ragdoll_frame()
 	case .Sway:

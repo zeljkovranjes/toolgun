@@ -100,6 +100,7 @@ Window :: enum {
 	Arm,
 	Weapon,
 	Hold,
+	Send,
 	Ragdoll,
 	Sway,
 	Lod,

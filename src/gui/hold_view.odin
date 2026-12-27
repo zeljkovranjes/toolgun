@@ -620,7 +620,7 @@ hold_view_panel :: proc() {
 				text = "Press Add to Movie Maker on the right. Or open an animation, or drop it here."
 			case s.shown == nil && s.root != "" && s.button == .Old:
 				text = "Press Update in Movie Maker on the right."
-			case s.shown == nil && hold_live_ready():
+			case s.shown == nil && movie_ready(&s.link):
 				text = "Click a character on the right to load it from your movie."
 			case s.shown == nil:
 				text = "Nothing from Movie Maker yet. Open an animation, or drop it here."

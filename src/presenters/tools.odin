@@ -14,6 +14,7 @@ Tool :: enum {
 	Arm_Retargeter,
 	Weapon_Importer,
 	Hold_Item,
+	Send_Movie,
 	Lod,
 	Breakable,
 	Converter,
@@ -98,6 +99,12 @@ TOOLS := [Tool]Tool_Info {
 		name = "Hold item",
 		summary = "Makes a character hold any item properly in a Movie Maker animation: one hand, both hands or in use.",
 		key = "hold_item",
+		category = .Movie_Maker,
+	},
+	.Send_Movie = {
+		name = "Send to Movie Maker",
+		summary = "Put a mocap or animation file onto a character in your movie.",
+		key = "send_movie",
 		category = .Movie_Maker,
 	},
 	.Ragdoll = {

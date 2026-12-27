@@ -5,6 +5,7 @@ import "core:math"
 import "core:math/linalg"
 import "core:mem/virtual"
 import "core:slice"
+import "core:strings"
 
 import sdl "vendor:sdl3"
 
@@ -165,7 +166,7 @@ view_build :: proc(view: ^Rig_View, source: ^usecases.Retarget_Source) {
 		vertex_count += len(mesh.positions)
 	}
 	if vertex_count == 0 && n > 1 {
-		view.meshes, view.stand_in = stand_in_body(source.skeleton, view.rest_joints), true
+		view.meshes, view.stand_in = stand_in_body(source.skeleton, view.rest_joints, stand_in_bones(source^)), true
 	}
 	view.weighted = make([]bool, n)
 	skinned := false
@@ -307,11 +308,62 @@ wound_inside_out :: proc(mesh: domain.Mesh) -> bool {
 	return agree < 0
 }
 
+// The bones a stand-in body shows, each by the line from its parent. A
+// humanoid's are those that lead to a role or hang from one (finger tips, a held
+// weapon), below the bone they all hang from: the line down to a root on the
+// floor and the targets of hand and foot IK are no part of a body, not those that
+// hang from a hand either. Of any other creature it is every bone.
+@(private = "file")
+stand_in_bones :: proc(source: usecases.Retarget_Source) -> []bool {
+	bones := source.skeleton.bones
+	body := make([]bool, len(bones), context.temp_allocator)
+	mapping, _ := domain.detect_mapping(source.skeleton, nil)
+	if usecases.retarget_profile(source, mapping, context.temp_allocator).kind != .Humanoid {
+		slice.fill(body, true)
+		return body
+	}
+	// How many of the roles' bones each bone has at or under it, and whether it
+	// is at or under one. Parents come before their children.
+	roles := make([]int, len(bones), context.temp_allocator)
+	under := make([]bool, len(bones), context.temp_allocator)
+	total := 0
+	for bone in mapping.bones {
+		if bone >= 0 && !under[bone] {
+			roles[bone], under[bone] = 1, true
+			total += 1
+		}
+	}
+	#reverse for bone, i in bones {
+		if bone.parent >= 0 {
+			roles[bone.parent] += roles[i]
+		}
+	}
+	for bone, i in bones {
+		hangs := bone.parent >= 0 && under[bone.parent] && (roles[i] > 0 || !ik_named(bone.name))
+		under[i] ||= hangs
+		body[i] = hangs || roles[i] > 0 && roles[i] < total
+	}
+	return body
+}
+
+// Whether a word of a bone's name says it is for IK: hand_R_to_L_ikrule.
+@(private = "file")
+ik_named :: proc(name: string) -> bool {
+	rest := strings.to_lower(name, context.temp_allocator)
+	for word in strings.split_multi_iterate(&rest, {"_", "-", ".", ":", " "}) {
+		if word == "ik" || word == "ikrule" {
+			return true
+		}
+	}
+	return false
+}
+
 // A body for a file with a skeleton and no mesh (a BVH, a clip exported
 // without its skin): a capsule along each bone, moving rigidly with it, as
-// thick as the bone is long within limits set by the skeleton's size.
+// thick as the bone is long within limits set by the skeleton's size. Bones
+// that are not in body get none.
 @(private = "file")
-stand_in_body :: proc(skeleton: domain.Skeleton, joints: [][3]f32) -> []domain.Mesh {
+stand_in_body :: proc(skeleton: domain.Skeleton, joints: [][3]f32, body: []bool) -> []domain.Mesh {
 	SIDES :: 8
 	lo, hi := joints[0], joints[0]
 	for p in joints {
@@ -320,7 +372,7 @@ stand_in_body :: proc(skeleton: domain.Skeleton, joints: [][3]f32) -> []domain.M
 	size := max(linalg.length(hi - lo), 1e-3)
 	segments := 0
 	for bone, i in skeleton.bones {
-		if bone.parent >= 0 && linalg.length(joints[i] - joints[bone.parent]) > size * 0.004 {
+		if bone.parent >= 0 && body[i] && linalg.length(joints[i] - joints[bone.parent]) > size * 0.004 {
 			segments += 1
 		}
 	}
@@ -334,7 +386,7 @@ stand_in_body :: proc(skeleton: domain.Skeleton, joints: [][3]f32) -> []domain.M
 	}
 	v, k := 0, 0
 	for bone, i in skeleton.bones {
-		if bone.parent < 0 {
+		if bone.parent < 0 || !body[i] {
 			continue
 		}
 		a, b := joints[bone.parent], joints[i]
@@ -1175,7 +1227,6 @@ hit_runs :: proc(hit: []bool, width: f32, color: clay.Color, height: f32) {
 // A bar that sets a fraction by clicking or dragging on it; marks (fractions)
 // tick it; hit_before and hit_after (a flag per frame) light the frames that
 // penetrate before steps 3-5 (faint) and after them (strong).
-@(private = "file")
 scrubber :: proc(id: string, fraction: f32, marks: []f32 = nil, hit_before: []bool = nil, hit_after: []bool = nil) -> (value: f32, changed: bool) {
 	t := ui.theme
 	eid := clay.ID(id)
