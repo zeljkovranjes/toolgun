@@ -372,7 +372,9 @@ hold_fit :: proc() {
 
 @(private = "file")
 document_path :: proc() -> string {
-	path, _ := filepath.join({app.hold.folder, "hold.json"}, context.temp_allocator)
+	// While another one is read, the one shown is still worked on.
+	session := hold_session()
+	path, _ := filepath.join({session != nil ? session.folder : app.hold.folder, "hold.json"}, context.temp_allocator)
 	return path
 }
 
