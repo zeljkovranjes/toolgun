@@ -240,7 +240,10 @@ public sealed class HoldMovie
 	{
 		if ( range != Range )
 			// What is left of the fades at its ends stays.
-			Try( () => Take( _selection.GetType().GetMethod( "Clamp", new[] { typeof( MovieTimeRange ) } )?.Invoke( _selection, new object[] { range } ) ?? Selection( _mode, range ) ) );
+			Try( () =>
+			{
+				Take( _selection.GetType().GetMethod( "Clamp", new[] { typeof( MovieTimeRange ) } )?.Invoke( _selection, new object[] { range } ) ?? Selection( (object)_mode, range ) );
+			} );
 	}
 
 	private static object Selection( object mode, MovieTimeRange range )
