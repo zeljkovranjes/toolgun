@@ -264,8 +264,8 @@ public sealed class HoldMovie
 		}
 	} );
 
-	/// <summary>Keeps a button in Movie Maker's bar. Without the bar there is still the menu.</summary>
-	public static void KeepButton( ref Widget button, Action clicked )
+	/// <summary>Keeps the buttons in Movie Maker's bar. Without the bar there is still the menu.</summary>
+	public static void KeepButton( ref Widget button, Action clicked, Action look )
 	{
 		var made = button;
 		Try( () =>
@@ -274,6 +274,7 @@ public sealed class HoldMovie
 				return;
 			Widget group = bar.AddGroup( true );
 			made = group.Layout.Add( new IconButton( "back_hand" ) { ToolTip = "<h3>Hold item</h3>The character of the selected track holds an item in the selected time.", IconSize = 16, OnClick = clicked } );
+			group.Layout.Add( new IconButton( "visibility" ) { ToolTip = "<h3>Look at</h3>The head and eyes of the selected track's character follow the camera, someone or something.", IconSize = 16, OnClick = look } );
 		} );
 		button = made;
 	}
