@@ -762,7 +762,9 @@ hold_poll :: proc() {
 		hold_put_text(&s.error, s.preparing.error)
 		if h := &s.preparing.hold; s.preparing.ok && hold_session() != nil && hold_session().folder == h.folder {
 			if h.keep {
-				hold_item_of(h.which).document.adjust.hands = {}
+				// How far along a barrel the front hand is stays set.
+				hold_item_of(h.which).document.adjust.hands = (h.which == 0 ? h.session.document : h.session.other.document).adjust.hands
+				hold_session().kept = h.session.kept
 			}
 			// The change is in the item's file too.
 			steps := len(s.undo)
@@ -874,8 +876,15 @@ hold_poll :: proc() {
 		return
 	}
 	if text := document_text(); text != "" && text != s.text {
+		kept := session.kept
 		if hold_reload(session) == "" {
-			hold_step(&s.undo)
+			if session.kept != kept {
+				// Kept in s&box: what was set before is in the item's file.
+				hold_steps_clear(&s.undo)
+				hold_steps_clear(&s.redo)
+			} else {
+				hold_step(&s.undo)
+			}
 			hold_put_text(&s.text, text)
 			s.changed = 0
 			hold_fit()

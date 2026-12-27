@@ -19,6 +19,9 @@ import "../jsondoc"
 
 HOLD_ITEM_EXTENSION :: ".hold_item.json"
 HOLD_VERSION :: 1
+// Written once something is set that Toolgun before 0.1.49 would leave out.
+@(private = "file")
+HOLD_VERSION_MORE :: 2
 // Raised when the hands on an item are found in a better way: one prepared
 // before is prepared again when it is used.
 HOLD_GRIP :: 2
@@ -139,7 +142,7 @@ hold_item_prepare :: proc(s: Services, path, to: string, use: Maybe(hold.Use_Kin
 				out.use_at = {out.low.x, 0, a.bore_start.z - 1.5}
 			}
 		}
-		if k, chosen := use.?; chosen {
+		if k, chosen := use.?; chosen && k != out.use {
 			out.use = k
 			if k != .Shoulder && k != .Chest {
 				// A rim, a mouthpiece, an earpiece: its top, on the near side.
@@ -396,7 +399,7 @@ read_object :: proc(s: Services, path: string) -> (o: jsondoc.Object, error: str
 	if !is {
 		return nil, fmt.tprintf("%s is not a Hold item file.", filepath.base(path))
 	}
-	if number(object, "Version", 0) > HOLD_VERSION {
+	if number(object, "Version", 0) > HOLD_VERSION_MORE {
 		return nil, fmt.tprintf("%s was made by a newer Toolgun. Update Toolgun.", filepath.base(path))
 	}
 	return object, ""
@@ -523,6 +526,8 @@ Hold_Session :: struct {
 	with:      string,
 	// Raised with every change, by whoever makes it.
 	revision:  int,
+	// How often hands were kept with an item.
+	kept:      int,
 }
 
 Hold_Other :: struct {
@@ -684,7 +689,7 @@ hold_document_load :: proc(s: Services, session: ^Hold_Session, allocator := con
 	if session.document, error = document_read(o); error != "" {
 		return
 	}
-	session.revision = int(number(o, "Revision", 0))
+	session.revision, session.kept = int(number(o, "Revision", 0)), int(number(o, "Kept", 0))
 	if item := text_of(o, "Item"); item != "" {
 		session.item_path = item_beside(s, session.folder, item)
 	}
@@ -805,9 +810,27 @@ document_read :: proc(o: jsondoc.Object) -> (d: hold.Document, error: string) {
 	return d, ""
 }
 
+@(private = "file")
+is_new :: proc(d: ^hold.Document) -> bool {
+	fingers :: proc(a: ^hold.Adjust) -> bool {
+		return a.trigger != .Auto || a.hands[.Left].fingers != {} || a.hands[.Right].fingers != {}
+	}
+	for &b in d.blocks {
+		if b.rest != .Fall || fingers(&b.adjust) {
+			return true
+		}
+	}
+	for &m in d.moments {
+		if fingers(&m.adjust) {
+			return true
+		}
+	}
+	return len(d.actions) + len(d.parts) > 0 || d.upright != nil || fingers(&d.adjust)
+}
+
 hold_document_text :: proc(session: ^Hold_Session, allocator := context.allocator) -> string {
 	b := strings.builder_make(allocator)
-	fmt.sbprintf(&b, "{{\n  \"Version\": %d,\n  \"Revision\": %d,\n  \"Item\": ", HOLD_VERSION, session.revision)
+	fmt.sbprintf(&b, "{{\n  \"Version\": %d,\n  \"Revision\": %d,\n  \"Kept\": %d,\n  \"Item\": ", session.with != "" || session.other.item_path != "" || is_new(&session.document) ? HOLD_VERSION_MORE : HOLD_VERSION, session.revision, session.kept)
 	lies_put :: proc(b: ^strings.Builder, lies: Maybe(weapon.XForm)) {
 		if x, known := lies.?; known {
 			strings.write_string(b, ",\n  \"Lies\": ")
@@ -941,6 +964,9 @@ hold_session_fit :: proc(s: Services, session: ^Hold_Session, allocator := conte
 // Saves the hands as they are set for the whole motion with the item, for every
 // character that holds it, and takes the setting back out of this one's document.
 hold_item_keep :: proc(s: Services, session: ^Hold_Session, which: int, allocator := context.allocator) -> (error: string) {
+	if session.with != "" {
+		return strings.clone("Two carry it by its ends, not by its grips. Choose Nobody beside it first.", allocator)
+	}
 	path := which == 0 ? session.item_path : session.other.item_path
 	document := which == 0 ? &session.document : &session.other.document
 	item, read_error := hold_item_read(s, path, context.temp_allocator)
@@ -983,8 +1009,11 @@ hold_item_keep :: proc(s: Services, session: ^Hold_Session, which: int, allocato
 					continue
 				}
 				spot[side] = hold.hand_adjusted(spot[side], own, adjust)
-				// The other hand holds it the same way.
-				spot[across.side] = mirrored(&spot[side], own, across)
+				// The other hand holds it the same way, unless both are at
+				// this place and it is set by itself.
+				if held.has[.Support] || document.adjust.hands[across.side] == {} {
+					spot[across.side] = mirrored(&spot[side], own, across)
+				}
 			}
 		}
 	}
@@ -992,6 +1021,7 @@ hold_item_keep :: proc(s: Services, session: ^Hold_Session, which: int, allocato
 	if !s.files.write_file(path, transmute([]byte)hold_item_text(&item, context.temp_allocator)) {
 		return fmt.aprintf("Cannot write %s.", path, allocator = allocator)
 	}
+	session.kept += 1
 	document.adjust.hands = {}
 	for x, side in along {
 		document.adjust.hands[side].move.x = x

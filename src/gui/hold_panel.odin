@@ -539,7 +539,7 @@ hold_adjust_panel :: proc() {
 		if button("hold-reset", "Reset", enabled = now != {}) {
 			now, changed, apart = {}, true, true
 		}
-		keep = button("hold-keep", "Keep for this item", enabled = c.result != nil && s.preparing == nil && c.document.adjust.hands != {})
+		keep = button("hold-keep", "Keep for this item", enabled = c.result != nil && s.preparing == nil && hold_session().with == "" && c.document.adjust.hands != {})
 		if hovered(clay.ID("hold-keep")) {
 			tooltip("Saves the hands as they are set under Always with the item, for every character.", .Regular)
 		}

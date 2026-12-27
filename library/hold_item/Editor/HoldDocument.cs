@@ -10,8 +10,12 @@ namespace HoldItem;
 /// <summary>What is set for one character's hold: hold.json, which Toolgun reads and writes too.</summary>
 public sealed class HoldDocument : HoldSettings
 {
-	public int Version { get; set; } = 1;
+	/// <summary>2 for what a Toolgun before 0.1.49 would leave out.</summary>
+	public int Version => Other is not null || With is not null || New || Other is { New: true } ? 2 : 1;
 	public int Revision { get; set; }
+
+	/// <summary>Counts how often hands were kept with an item: what was set before is in the item's file since.</summary>
+	public int Kept { get; set; }
 
 	/// <summary>A second item, for the hand the first one leaves free, or null.</summary>
 	[JsonIgnore( Condition = JsonIgnoreCondition.WhenWritingNull )]
@@ -47,6 +51,8 @@ public class HoldSettings
 	public List<HoldMoment> Moments { get; set; } = new();
 	public List<HoldAction> Actions { get; set; } = new();
 	public List<HoldPartMove> Parts { get; set; } = new();
+
+	protected internal bool New => Actions.Count + Parts.Count > 0 || Upright is not null || Adjust.New || Blocks.Any( b => b.Adjust is { New: true } || b.Rest is not (null or "" or "fall") ) || Moments.Any( m => m.Adjust is { New: true } );
 
 	/// <summary>The block at a time, or null while Toolgun chooses the blocks.</summary>
 	public HoldBlock BlockAt( float seconds ) => Blocks.FirstOrDefault( b => seconds < b.To ) ?? Blocks.LastOrDefault();
@@ -116,6 +122,10 @@ public class HoldAdjust
 
 	/// <summary>The index finger at the trigger: auto, on or along.</summary>
 	public string Trigger { get; set; } = "auto";
+
+	/// <summary>Whether a Toolgun before 0.1.49 would leave out some of it.</summary>
+	[JsonIgnore]
+	public bool New => Trigger is not (null or "" or "auto") || Left.Fingers.Concat( Right.Fingers ).Any( v => v != 0 );
 }
 
 public sealed class HoldHand

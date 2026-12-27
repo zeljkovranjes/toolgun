@@ -122,6 +122,9 @@ public sealed class HoldStrip : Widget
 		Paint.DrawLine( new Vector2( X( _drawn ), 0 ), new Vector2( X( _drawn ), Height ) );
 	}
 
+	/// <summary>Whether a hand move or a part was clicked last, which Delete removes then.</summary>
+	private bool _onMove;
+
 	private const float MovesAt = Top + Tall + 14;
 
 	private int NearestOf( int count, Func<int, float> at, Vector2 point )
@@ -159,7 +162,8 @@ public sealed class HoldStrip : Widget
 			_window.ChooseAction( _action );
 		else if ( _part >= 0 )
 			_window.ChoosePart( _part );
-		if ( _action >= 0 || _part >= 0 )
+		_onMove = _action >= 0 || _part >= 0;
+		if ( _onMove )
 			return;
 		_border = e.LeftMouseButton ? BorderAt( e.LocalPosition.x ) : -1;
 		if ( e.IsDoubleClick && e.LeftMouseButton )
@@ -215,7 +219,7 @@ public sealed class HoldStrip : Widget
 	{
 		if ( e.Key is KeyCode.Delete or KeyCode.Backspace )
 		{
-			_window.RemoveBlock();
+			_window.RemoveChosen( _onMove );
 			e.Accepted = true;
 			return;
 		}

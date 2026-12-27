@@ -334,7 +334,7 @@ public sealed class HoldWindow : Widget
 
 	private void ChooseWith()
 	{
-		if ( Character is not { Frames: not null } character )
+		if ( Character is not { } character )
 			return;
 		var own = System.IO.Path.GetFileName( character.Folder );
 		var rows = HoldList.Rows.Where( r => r.Id != "" && r.Id != own ).ToArray();
@@ -508,6 +508,30 @@ public sealed class HoldWindow : Widget
 		Character.Save();
 	}
 
+	public void RemoveChosen( bool move )
+	{
+		if ( move && (Action is not null || PartMove is not null) )
+			RemoveMove();
+		else
+			RemoveBlock();
+	}
+
+	/// <summary>The lists are sorted and read anew: what was chosen stays chosen, and nothing in another list.</summary>
+	private void KeepChosen( bool same )
+	{
+		string Text( object o ) => System.Text.Json.JsonSerializer.Serialize( o );
+		if ( !same )
+			_action = _partMove = -1;
+		else if ( _chosen is not null && _action >= 0 && Character.Settings.Actions.FindIndex( a => Text( a ) == _chosen ) is >= 0 and var action )
+			_action = action;
+		else if ( _chosen is not null && _partMove >= 0 && Character.Settings.Parts.FindIndex( p => Text( p ) == _chosen ) is >= 0 and var part )
+			_partMove = part;
+		_chosen = Action is { } a ? Text( a ) : PartMove is { } p ? Text( p ) : null;
+	}
+
+	private string _chosen;
+	private object _chosenOf;
+
 	private void RemoveMove()
 	{
 		if ( Action is not null )
@@ -673,13 +697,16 @@ public sealed class HoldWindow : Widget
 		if ( character == _showing && character.Changes == _changes && character.Playhead == _playhead )
 			return;
 		(_showing, _changes, _playhead) = (character, character.Changes, character.Playhead);
+		var of = (character, character.Which, character.Item);
+		KeepChosen( of.Equals( _chosenOf ) );
+		_chosenOf = of;
 		_character.Text = character.Renderer.GameObject.Name;
 		_undo.Enabled = character.CanUndo;
 		_redo.Enabled = character.CanRedo;
 		foreach ( var slot in _slots )
 			slot.Update();
 		_removeOther.Visible = character.Document.Other is not null;
-		_with.Text = character.With is { } with ? $"Carried with {with.Renderer.GameObject.Name}" : "Carried by one";
+		_with.Text = character.With is { } with ? $"Carried with {with.Renderer.GameObject.Name}" : character.Document.With is null ? "Carried by one" : "Carried with";
 		_with.Visible = character.Document.Other is null;
 		_slots[1].Visible = character.Document.With is null;
 		var ready = character.Frames is not null;
@@ -696,7 +723,7 @@ public sealed class HoldWindow : Widget
 		_trigger.Visible = character.Info is { HasTrigger: true } info && Part == (info.Main == "left" ? HoldPart.Left : HoldPart.Right);
 		_trigger.Selected = TriggerNames[Math.Max( Array.IndexOf( Triggers, Adjust().Trigger ), 0 )];
 		_each.Visible = Part != HoldPart.Item;
-		_keep.Enabled = ready && (character.Settings.Adjust.Left.Changed || character.Settings.Adjust.Right.Changed);
+		_keep.Enabled = ready && character.Document.With is null && (character.Settings.Adjust.Left.Changed || character.Settings.Adjust.Right.Changed);
 		ShowMoves( character.Settings );
 		_moveSettings.Visible = Action is not null || PartMove is not null;
 		_place.Visible = Action is not null;

@@ -85,7 +85,7 @@ between_two :: proc(item: ^Item, body: ^Body, other_body: ^Body, place: XForm, h
 	length := max(weapon.length(line), 1)
 	line = line / length
 	line.z = clamp((far.z - near.z) / length, -.35, .35)
-	line = weapon.normalize(line)
+	line = weapon.safe_normalize(line, f.forward)
 	middle, half, turn := turned(item)
 	x: XForm
 	x.rot = weapon.q_normalize(weapon.q_mul(weapon.from_axes(line, weapon.cross(weapon.UNIT_Z, line)), weapon.axis_angle(weapon.UNIT_Z, -turn)))

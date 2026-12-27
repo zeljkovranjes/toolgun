@@ -11,6 +11,7 @@ using Editor;
 using Sandbox;
 using Sandbox.MovieMaker;
 using Sandbox.MovieMaker.Compiled;
+using Sandbox.MovieMaker.Properties;
 
 namespace HoldItem;
 
@@ -34,10 +35,13 @@ public sealed class HoldCharacter
 	public HoldItemResult Info => Frames?.Of( Which );
 
 	/// <summary>Finds another character of the movie by its folder's name.</summary>
-	public Func<string, HoldCharacter> Others { get; set; }
+	public Func<string, HoldCharacter> Others { get; init; }
 
 	/// <summary>Whose item this one carries too, or null. Everything is set there.</summary>
 	public HoldCharacter CarriesFor { get; private set; }
+
+	/// <summary>Its own document says who carries with it.</summary>
+	private bool _leads;
 
 	/// <summary>Who carries the item too, or null.</summary>
 	public HoldCharacter With => Document.With is { } id ? Others?.Invoke( id ) : null;
@@ -88,7 +92,7 @@ public sealed class HoldCharacter
 	private readonly HashSet<string>[] _shownParts = { new(), new() };
 
 	/// <summary>Turned off for the item, and on again when the change is cancelled.</summary>
-	private readonly List<Rigidbody> _bodies = new();
+	private readonly List<Rigidbody>[] _bodies = { new(), new() };
 	private readonly List<ModelPhysics> _ragdolls = new();
 
 	private string DocumentPath => Path.Combine( Folder, "hold.json" );
@@ -118,11 +122,18 @@ public sealed class HoldCharacter
 			// What is set for a time counts only for the motion it was set for.
 			if ( !_capture.Is( Folder ) )
 			{
-				if ( Document.Blocks.Count + Document.Moments.Count > 0 )
+				foreach ( var settings in new[] { Document, Document.Other } )
+				{
+					settings?.Blocks.Clear();
+					settings?.Moments.Clear();
+					settings?.Actions.Clear();
+					settings?.Parts.Clear();
+				}
+				if ( JsonSerializer.Serialize( Document ) is var cleared && cleared != _saved )
+				{
 					_undo.Push( _saved );
-				Document.Blocks.Clear();
-				Document.Moments.Clear();
-				_saved = JsonSerializer.Serialize( Document );
+					_saved = cleared;
+				}
 			}
 			_capture.Write( Folder, renderer, renderer.GameObject.Name, OnLeft( _items[0] ) ? "left" : "right" );
 			_fresh = true;
@@ -133,7 +144,13 @@ public sealed class HoldCharacter
 			Fail( ChooseFirst );
 			return;
 		}
-		_ = Prepare();
+	}
+
+	/// <summary>Fits what was read, once others can be found.</summary>
+	public void Start()
+	{
+		if ( Problem is null )
+			_ = Prepare();
 	}
 
 	public const string ChooseFirst = "Click the item in the scene, then press Use selected.";
@@ -197,18 +214,21 @@ public sealed class HoldCharacter
 	{
 		if ( With is not { } other || other.CarriesFor != this )
 			return;
+		_leads = false;
 		other.CarriesFor = null;
 		other.Frames = null;
 		_movie.Restart();
 		Restarted?.Invoke();
-		_ = other.Fit();
+		if ( other._items[0] is null )
+			other.Fail( ChooseFirst );
+		else
+			_ = other.Fit();
 	}
 
 	private void ShowWith()
 	{
-		if ( With is not { } other )
+		if ( With is not { } other || other.CarriesFor != this )
 			return;
-		other.CarriesFor = this;
 		other.Problem = null;
 		other.Frames = HoldFrames.Read( other.Folder );
 		other.Show();
@@ -224,13 +244,19 @@ public sealed class HoldCharacter
 		Which = 0;
 		if ( Document.Other is null )
 			return;
-		TakeBack();
-		_away = (_items[1], _prepared[1]);
+		TakeOther();
 		Document.Other = null;
+		Save();
+	}
+
+	private void TakeOther()
+	{
+		TakeBack();
+		PhysicsBack( 1 );
+		_away = (_items[1], _prepared[1]);
 		_items[1] = null;
 		_prepared[1] = null;
 		KeepItems();
-		Save();
 	}
 
 	/// <summary>The items before keep their own motion.</summary>
@@ -291,17 +317,18 @@ public sealed class HoldCharacter
 			Fail( Still );
 			return;
 		}
+		if ( CarriesFor is not null )
+			return;
 		if ( item == _items[1 - Which] )
 		{
 			Fail( "The other hand has this one already. Select another object." );
 			return;
 		}
 		var main = Frames?.Info.Main;
+		// Where it lies is read without the hands around it.
+		TakeBack();
 		if ( item != Item )
-		{
-			TakeBack();
-			PhysicsBack( _bodies );
-		}
+			PhysicsBack( Which );
 		if ( Which == 1 )
 		{
 			// The first stays in the hand it is in.
@@ -310,14 +337,17 @@ public sealed class HoldCharacter
 		}
 		_items[Which] = item;
 		_prepared[Which] = null;
-		Settings.Lies = _capture.LiesOf( _movie, Renderer, item );
+		Settings.Lies = _lies[Which] = _capture.LiesOf( _movie, Renderer, item );
 		KeepItems();
 		_capture.ReadHanger( _movie, item, Which );
 		_ = Prepare();
 	}
 
+	/// <summary>Where each item is before anyone takes it. The scene says it, as it says what they are.</summary>
+	private readonly float[][] _lies = new float[2][];
+
 	/// <summary>The pending change was taken back: others have to show theirs again.</summary>
-	public Action Restarted { get; set; }
+	public Action Restarted { get; init; }
 
 	/// <summary>Finds the hand spots of the item the first time it is used.</summary>
 	private async Task Prepare()
@@ -392,30 +422,37 @@ public sealed class HoldCharacter
 		HoldJson.Write( Path.Combine( items, file + ".parts.json" ), new ItemParts { Parts = PartsOf( item ).Select( b => new ItemPart { Name = b.Name, At = HoldJson.Three( b.LocalTransform.Position * scale ) } ).ToArray() } );
 		// Physics would pull it out of the hands while the movie plays, and a ragdoll the bones
 		// it hangs from.
-		foreach ( var body in item.GetComponents<Rigidbody>().Where( b => b.MotionEnabled ).ToArray() )
-		{
-			body.MotionEnabled = false;
-			_bodies.Add( body );
-		}
+		PhysicsOff( item, which );
 		foreach ( var ragdoll in Renderer.GameObject.GetComponents<ModelPhysics>().Where( p => p.Enabled ).ToArray() )
 		{
 			ragdoll.Enabled = false;
 			_ragdolls.Add( ragdoll );
 		}
-		var off = _ragdolls.Select( _ => $"the ragdoll of {Renderer.GameObject.Name}" ).Concat( _bodies.Select( b => $"the physics of {b.GameObject.Name}" ) ).Distinct().ToArray();
+		var off = _ragdolls.Select( _ => $"the ragdoll of {Renderer.GameObject.Name}" ).Concat( _bodies.SelectMany( b => b ).Select( b => $"the physics of {b.GameObject.Name}" ) ).Distinct().ToArray();
 		Note = off.Length == 0 ? null : $"Turned off, because it pulls the item away: {string.Join( ", ", off )}. Cancel turns it on again.";
 		var settings = which == 1 ? Document.Other : Document;
 		settings.Item = _prepared[which] = prepared;
-		if ( _fresh )
-			settings.Lies ??= _capture.LiesOf( _movie, Renderer, item );
+		// It or the character can have been moved in the scene since.
+		if ( _fresh && Frames is null )
+			settings.Lies = _capture.LiesOf( _movie, Renderer, item );
+		_lies[which] = settings.Lies;
 		return true;
 	}
 
-	private static void PhysicsBack( List<Rigidbody> bodies )
+	private void PhysicsOff( GameObject item, int which )
 	{
-		foreach ( var body in bodies.Where( b => b.IsValid() ) )
+		foreach ( var body in item.GetComponents<Rigidbody>().Where( b => b.MotionEnabled ).ToArray() )
+		{
+			body.MotionEnabled = false;
+			_bodies[which].Add( body );
+		}
+	}
+
+	private void PhysicsBack( int which )
+	{
+		foreach ( var body in _bodies[which].Where( b => b.IsValid() ) )
 			body.MotionEnabled = true;
-		bodies.Clear();
+		_bodies[which].Clear();
 	}
 
 	/// <summary>
@@ -424,10 +461,11 @@ public sealed class HoldCharacter
 	/// </summary>
 	public void End()
 	{
-		if ( _bodies.Count + _ragdolls.Count == 0 && _place.All( p => p is null ) || Applied() )
+		if ( _bodies.Sum( b => b.Count ) + _ragdolls.Count == 0 && _place.All( p => p is null ) || Applied() )
 			return;
 		PutBack();
-		PhysicsBack( _bodies );
+		PhysicsBack( 0 );
+		PhysicsBack( 1 );
 		foreach ( var ragdoll in _ragdolls.Where( r => r.IsValid() ) )
 			ragdoll.Enabled = true;
 		_ragdolls.Clear();
@@ -440,6 +478,10 @@ public sealed class HoldCharacter
 			if ( _place[i] is { } place && _items[i].IsValid() )
 				_items[i].LocalTransform = place;
 			_place[i] = null;
+			// Its parts have no track any more that would say where they are.
+			if ( _shownParts[i].Count > 0 && _items[i].IsValid() && _items[i].GetComponent<SkinnedModelRenderer>() is { } parts )
+				Renderer.Scene.GetSystem<MovieBoneAnimatorSystem>()?.ClearBones( parts );
+			_shownParts[i].Clear();
 		}
 		try
 		{
@@ -474,18 +516,21 @@ public sealed class HoldCharacter
 	/// <summary>Saves the hands as they are set with the item, for every character that holds it.</summary>
 	public async Task Keep()
 	{
-		if ( Busy || Frames is null )
+		if ( Busy || Frames is null || Document.With is not null || CarriesFor is not null )
 			return;
-		Busy = true;
+		Busy = _keeping = true;
 		Changes++;
-		_undo.Clear();
-		_redo.Clear();
 		var problem = await HoldToolgun.Run( "hold", "keep", Folder, "--item", Which == 1 ? "2" : "1" );
-		Busy = false;
+		Busy = _keeping = false;
 		if ( problem is not null )
 			Fail( problem );
+		else
+			// The hands are in the item's file now and not in the document.
+			Watch();
 		Changes++;
 	}
+
+	private bool _keeping;
 
 	private void Fail( string problem )
 	{
@@ -512,6 +557,9 @@ public sealed class HoldCharacter
 	/// </summary>
 	public void Save()
 	{
+		// Everything is read again in a moment, or set at the other end.
+		if ( _keeping || CarriesFor is not null )
+			return;
 		if ( _changed > .6f )
 		{
 			_undo.Push( _saved );
@@ -540,18 +588,20 @@ public sealed class HoldCharacter
 		if ( from.Count == 0 )
 			return;
 		to.Push( _saved );
-		var (revision, with) = (Document.Revision, Document.With);
-		Document = JsonSerializer.Deserialize<HoldDocument>( from.Pop() );
-		Document.Revision = revision;
-		if ( Document.With != with )
-		{
-			(Document.With, with) = (with, Document.With);
-			LetGo();
-			Document.With = with;
-		}
+		var next = JsonSerializer.Deserialize<HoldDocument>( from.Pop() );
+		next.Revision = Document.Revision;
+		Take( next );
 		KeepPrepared();
 		_changed = 10f;
 		Write();
+	}
+
+	/// <summary>Another document from now on; who does not carry with it any more is let go.</summary>
+	private void Take( HoldDocument next )
+	{
+		if ( next.With != Document.With )
+			LetGo();
+		Document = next;
 	}
 
 	/// <summary>Takes over what was changed in Toolgun's window.</summary>
@@ -568,10 +618,14 @@ public sealed class HoldCharacter
 		_seen = time;
 		if ( document.Revision == Document.Revision )
 			return;
-		_undo.Push( _saved );
+		// With the hands kept in the item's file, going back would add them once more.
+		if ( document.Kept != Document.Kept )
+			_undo.Clear();
+		else
+			_undo.Push( _saved );
 		_redo.Clear();
 		_changed = 10f;
-		Document = document;
+		Take( document );
 		if ( KeepPrepared() )
 		{
 			Write();
@@ -588,12 +642,8 @@ public sealed class HoldCharacter
 		if ( _prepared[1] is not null && Document.Other is null )
 		{
 			// Taken away in Toolgun or by undo: it is not shown in the hand any more.
-			TakeBack();
-			_away = (_items[1], _prepared[1]);
-			_items[1] = null;
-			_prepared[1] = null;
+			TakeOther();
 			Which = 0;
-			KeepItems();
 		}
 		else if ( _items[1] is null && Document.Other is not null )
 		{
@@ -603,6 +653,11 @@ public sealed class HoldCharacter
 				(_items[1], _prepared[1]) = _away;
 				_capture.ReadHanger( _movie, _items[1], 1 );
 				KeepItems();
+				// Taken away before it was ready, it is made ready now.
+				if ( _prepared[1] is null )
+					_ = Prepare();
+				else
+					PhysicsOff( _items[1], 1 );
 			}
 			else
 			{
@@ -610,11 +665,13 @@ public sealed class HoldCharacter
 				changed = true;
 			}
 		}
-		foreach ( var (settings, prepared) in new[] { (Document, _prepared[0]), (Document.Other, _prepared[1]) } )
+		for ( var i = 0; i < 2; i++ )
 		{
-			if ( settings is null || prepared is null || settings.Item == prepared )
+			if ( (i == 0 ? Document : Document.Other) is not { } settings || _prepared[i] is not { } prepared )
 				continue;
-			settings.Item = prepared;
+			if ( settings.Item == prepared && (settings.Lies ?? Array.Empty<float>()).SequenceEqual( _lies[i] ?? Array.Empty<float>() ) )
+				continue;
+			(settings.Item, settings.Lies) = (prepared, _lies[i]);
 			changed = true;
 		}
 		return changed;
@@ -635,6 +692,14 @@ public sealed class HoldCharacter
 	/// <summary>One at a time; what changes meanwhile is fitted after it.</summary>
 	private async Task FitAll()
 	{
+		_leads = Document.With is not null && CarriesFor is null;
+		if ( _leads && With is { _leads: true } first && first.Document.With == Path.GetFileName( Folder ) )
+		{
+			// Each says the other: who was opened first has the item.
+			_leads = false;
+			CarriesFor = first;
+			Changes++;
+		}
 		if ( CarriesFor is not null || _items[0] is null )
 			return;
 		_again = true;
@@ -646,8 +711,24 @@ public sealed class HoldCharacter
 		while ( _again )
 		{
 			_again = false;
+			if ( Document.With is not null )
+			{
+				if ( With is not { } other || other == this )
+				{
+					Fail( "Who carries it too is not in this movie any more. Press Carried with and choose Nobody or someone else." );
+					return;
+				}
+				if ( other.CarriesFor != this )
+				{
+					// What it did for itself is over.
+					other.CarriesFor = this;
+					while ( other.Busy )
+						await Task.Delay( 30 );
+					other.TakeBack();
+				}
+			}
 			var problem = await HoldToolgun.Run( "hold", "fit", Folder );
-			if ( Over )
+			if ( Over || CarriesFor is not null )
 			{
 				Busy = false;
 				return;
@@ -691,12 +772,14 @@ public sealed class HoldCharacter
 			return;
 		FreeBones();
 		_shown.UnionWith( Frames.Bones );
+		// With the end of someone else's item in its hands, what it has itself stays as it is.
+		var items = CarriesFor is null ? _items : new GameObject[2];
 		for ( var i = 0; i < 2; i++ )
 		{
-			if ( _items[i].IsValid() && Frames.Of( i ) is not null )
-				_place[i] ??= _items[i].LocalTransform;
+			if ( items[i].IsValid() && Frames.Of( i ) is not null )
+				_place[i] ??= items[i].LocalTransform;
 		}
-		_movie.Show( _capture.Tracks( Frames, _shown, Renderer, _object, _component, _movie, _items, _shownParts ) );
+		_movie.Show( _capture.Tracks( Frames, _shown, Renderer, _object, _component, _movie, items, _shownParts ) );
 	}
 
 	/// <summary>The item's own axes in the scene, which adjustments are along: forward, left, up.</summary>

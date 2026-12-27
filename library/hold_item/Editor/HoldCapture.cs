@@ -362,7 +362,12 @@ public sealed class HoldCapture
 	public static Vector3 SizeOf( SkinnedModelRenderer renderer, GameObject item ) => item.WorldScale / Math.Max( renderer.WorldScale.x, .001f );
 
 	/// <summary>A move in inches as the bones of a model of that size have it.</summary>
-	private static Transform Unscaled( Transform moved, Vector3 size ) => moved.WithPosition( moved.Position / Vector3.Max( size.Abs(), .001f ) );
+	private static Transform Unscaled( Transform moved, Vector3 size ) => 
+		new( new Vector3( moved.Position.x / Sure( size.x ), moved.Position.y / Sure( size.y ), moved.Position.z / Sure( size.z ) ),
+			// Turned the other way round about the axes a mirrored model has turned over.
+			new Rotation( moved.Rotation.x * MathF.Sign( Sure( size.y ) * Sure( size.z ) ), moved.Rotation.y * MathF.Sign( Sure( size.x ) * Sure( size.z ) ), moved.Rotation.z * MathF.Sign( Sure( size.x ) * Sure( size.y ) ), moved.Rotation.w ) );
+
+	private static float Sure( float v ) => MathF.Abs( v ) < .001f ? .001f : v;
 
 	/// <summary>The shape of any model, also one that is mounted from another game, as a GLB.</summary>
 	public static void WriteShape( Model model, Vector3 scale, string path )

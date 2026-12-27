@@ -202,13 +202,16 @@ public sealed class HoldItemTool
 	{
 		if ( !_characters.TryGetValue( renderer, out var character ) )
 		{
-			_characters[renderer] = character = new HoldCharacter( Movie, renderer, ((IReferenceTrack)track.Parent).Id, track.Id );
-			character.Others = id => Find( id ) is { } found ? Get( found.Renderer, found.Track ) : null;
-			character.Restarted = () =>
+			_characters[renderer] = character = new HoldCharacter( Movie, renderer, ((IReferenceTrack)track.Parent).Id, track.Id )
 			{
-				foreach ( var other in _characters.Values )
-					other.Show();
+				Others = id => Find( id ) is { } found ? Get( found.Renderer, found.Track ) : null,
+				Restarted = () =>
+				{
+					foreach ( var other in _characters.Values )
+						other.Show();
+				},
 			};
+			character.Start();
 		}
 		return character;
 	}
