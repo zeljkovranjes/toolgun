@@ -85,9 +85,10 @@ Rigger_Job :: struct {
 	creature:  domain.Creature_Kind,
 	facing:    domain.Creature_Facing,
 	up:        domain.Rig_Up,
-	// Where this load stands in the turns made, and whether it is another file.
+	// Where this load stands in the turns made, and whether it starts them
+	// anew: another file, or another anatomy.
 	turn_at:   int,
-	new_file:  bool,
+	new_turns: bool,
 	extract: bool,
 	addon: usecases.Gmod_Extract_Result,
 	// A load's preview buffers.
@@ -353,7 +354,7 @@ rigger_open_file :: proc(path: string) {
 	}
 	s.aim, s.turn_at = .None, 0
 	rigger_read_file(path)
-	s.loading.rigger.new_file = true
+	s.loading.rigger.new_turns = true
 }
 
 @(private = "file")
@@ -407,7 +408,11 @@ rigger_choose_creature :: proc(kind: domain.Creature_Kind) {
 	s.bone_edit_error = ""
 	s.template_message = ""
 	s.template_error = ""
+	s.turn_at = 0
 	rigger_reload_current()
+	if s.loading != nil {
+		s.loading.rigger.new_turns = true
+	}
 }
 
 @(private = "file")
@@ -436,11 +441,14 @@ rigger_turn :: proc(up: domain.Rig_Up, facing: domain.Creature_Facing) {
 	rigger_reload_current()
 }
 
-// Turns are undone once the edits made since are, and redone only while
-// there are none that this would lose.
+// Turns are undone once the points moved since are back. Reading the file
+// again would lose a rig, bones and attachments, so not while there are any.
 rigger_can_turn_back :: proc(redo: bool) -> bool {
 	s := &app.rigger
 	if s.wizard == nil || s.loading != nil || s.working != nil || s.saving != nil || s.open != .File && s.open != .Body {
+		return false
+	}
+	if s.wizard.rig != nil || len(s.bone_edits) > 0 || s.loaded_template != "" || len(s.fixes.bindings) > 0 {
 		return false
 	}
 	return len(s.undo) == 0 && (redo ? len(s.redo) == 0 && s.turn_at + 1 < len(s.turns) : s.turn_at > 0)
@@ -684,7 +692,7 @@ rigger_session_start :: proc(job: ^Job) {
 	s := &app.rigger
 	rigger_session_end()
 	append(&s.kept, job)
-	if job.rigger.new_file {
+	if job.rigger.new_turns {
 		clear(&s.turns)
 	}
 	s.wizard = job.rigger.wizard
@@ -1903,7 +1911,7 @@ file_step :: proc() {
 	}
 	if s.load_error != "" {
 		if failure_banner("rigger-load", fmt.tprintf("%s: %s", filepath.base(s.path), s.load_error)) {
-			if s.wizard != nil {
+			if s.wizard != nil && s.path != s.kept[0].path {
 				rigger_open_file(s.path)
 			} else {
 				rigger_read_file(s.path)

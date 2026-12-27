@@ -855,7 +855,7 @@ rigger_input :: proc(canvas: clay.ElementId, drag_release: bool) {
 	camera := &s.camera
 	over := hovered(canvas) && !hovered(clay.ID(RIGGER_AIM_BAR))
 	posing := showing_pose()
-	if posing {
+	if posing || s.working != nil {
 		s.aim = .None
 	}
 	editable := !posing && s.working == nil && s.saving == nil
