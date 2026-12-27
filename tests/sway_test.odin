@@ -797,7 +797,21 @@ sway_halves_find_each_other_by_bone :: proc(t: ^testing.T) {
 // and a hinge about the same line the other way round means the same.
 @(test)
 sway_hinge_limits_keep_their_side :: proc(t: ^testing.T) {
+	// Whichever way a chain points, its two hinges are well across each other.
+	{
+		rig := domain.Rig{up = {0, 0, 1}, forward = {1, 0, 0}, left = {0, 1, 0}}
+		for turn in 0 ..< 72 {
+			for lean in -17 ..= 17 {
+				yaw, pitch := f32(turn) * 5 * linalg.RAD_PER_DEG, f32(lean) * 5 * linalg.RAD_PER_DEG
+				along := [3]f32{linalg.cos(yaw) * linalg.cos(pitch), linalg.sin(yaw) * linalg.cos(pitch), linalg.sin(pitch)}
+				a := domain.sway_joint_line(rig, {joint = .Revolute, axis = .Side}, along, along)
+				b := domain.sway_joint_line(rig, {joint = .Revolute, axis = .Front}, along, along)
+				testing.expectf(t, abs(linalg.dot(a, b)) < 0.75, "yaw %d, pitch %d: %v", turn * 5, lean * 5, linalg.dot(a, b))
+			}
+		}
+	}
 	skeleton := sway_skeleton()
+	skeleton.up_axis = .Z
 	skeleton.bones[3].rest.translation, skeleton.bones[4].rest.translation = {-3, 3, 0}, {-4, 4, 0}
 	for axis in domain.Sway_Axis {
 		chains := sway_test_chains(skeleton)

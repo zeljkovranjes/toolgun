@@ -1185,7 +1185,7 @@ sway_joint_editor :: proc(c: domain.Sway_Chain) {
 		}
 	}
 	h := c.hold
-	changed := false
+	changed, chosen := false, false
 	names: [len(domain.Sway_Joint)]string
 	for name, joint in presenters.SWAY_JOINT_NAMES {
 		names[int(joint)] = name
@@ -1193,7 +1193,7 @@ sway_joint_editor :: proc(c: domain.Sway_Chain) {
 	joint := shared ? int(h.joint) : -1
 	if sway_choice("Joint", "sway-joint", names[:], &joint, "Mixed") && (!shared || joint != int(h.joint)) {
 		h = domain.SWAY_HOLDS[domain.Sway_Joint(joint)]
-		changed = true
+		changed, chosen = true, true
 	}
 	if !shared && !changed {
 		muted("These chains have different joints. Choose one to give it to all of them.", SIZE_SMALL)
@@ -1264,11 +1264,15 @@ sway_joint_editor :: proc(c: domain.Sway_Chain) {
 			continue
 		}
 		x := &s.chains[i]
-		x.edited = true
 		if x.hold.joint != h.joint {
-			x.hold = h
+			x.hold, x.edited = h, true
 			continue
 		}
+		if chosen {
+			// It has that joint already, set as it is.
+			continue
+		}
+		x.edited = true
 		// Only what was changed: the rest stays each chain's own.
 		if h.loose != c.hold.loose {
 			x.hold.loose = h.loose

@@ -409,6 +409,9 @@ sway_step :: proc(local, posed, rest: []domain.Transform, chain, place: []int, w
 				push := view.left
 				if line := ways[chain[i]].line; line != {} {
 					push = linalg.cross(line, linalg.normalize(goal - target.translation))
+					if -c.hold.low > c.hold.high {
+						push = -push
+					}
 				}
 				tip.speed = push * length * SHAKE_SPEED
 			}

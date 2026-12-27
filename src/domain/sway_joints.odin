@@ -109,13 +109,14 @@ sway_way :: proc(rig: Rig, along: [3]f32, axis: Sway_Axis) -> (way: Sway_Way, di
 	if axis == .Bone {
 		return .Bone, along
 	}
-	// A level chain has up and down for its other way, whichever way it points:
-	// only then are the two across each other.
+	// The two the chain points along least, so they stay across each other
+	// however it lies.
 	side, front := Sway_Way.Side_To_Side, Sway_Way.Forward_And_Back
-	if abs(linalg.dot(along, rig.left)) > 0.8 {
+	sideways := abs(linalg.dot(along, rig.left)) > 0.7
+	if sideways {
 		side = .Forward_And_Back
 	}
-	if abs(linalg.dot(along, rig.up)) < 0.7 {
+	if sideways || abs(linalg.dot(along, rig.up)) < abs(linalg.dot(along, rig.forward)) {
 		front = .Up_And_Down
 	}
 	way = axis == .Side ? side : front
