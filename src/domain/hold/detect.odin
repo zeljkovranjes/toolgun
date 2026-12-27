@@ -32,12 +32,16 @@ span_of :: proc(item: ^Item, body: ^Body, main: Side) -> (low, high: f32) {
 }
 
 // The main hand is the one closer to the body when both are at an item that
-// points away from it: the other reaches out along it.
+// points away from it: the other reaches out along it. On a sword or a bat it
+// is the other way round: the second hand is at the end.
 @(private)
 main_hand :: proc(item: ^Item, body: ^Body, fallback: Side) -> Side {
 	if !item.has[.Support] {
 		return fallback
 	}
+	main := weapon.transform_point(item.hands[.Main][.Right].wrist, body.rig[.Right].palm_center)
+	support := weapon.transform_point(item.hands[.Support][.Left].wrist, body.rig[.Left].palm_center)
+	way: f32 = support.x < main.x - .5 ? -1 : 1
 	score: f32
 	for &f in body.frames {
 		d := f.palm[.Left] - f.palm[.Right]
@@ -46,7 +50,7 @@ main_hand :: proc(item: ^Item, body: ^Body, fallback: Side) -> Side {
 			score += weapon.dot(d / l, f.forward)
 		}
 	}
-	mean := score / f32(max(len(body.frames), 1))
+	mean := way * score / f32(max(len(body.frames), 1))
 	return abs(mean) < .03 ? fallback : mean > 0 ? .Right : .Left
 }
 

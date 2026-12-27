@@ -33,6 +33,12 @@ public sealed class HoldMovie
 
 	/// <summary>The time that is worked on.</summary>
 	public MovieTimeRange Range { get; }
+
+	/// <summary>The part of it that is not faded.</summary>
+	public MovieTimeRange Full { get; }
+
+	/// <summary>Nobody waits for it any more: what is still being fitted is not shown.</summary>
+	public bool Closed { get; set; }
 	public int Rate { get; }
 
 	private static T Try<T>( Func<T> call )
@@ -97,16 +103,18 @@ public sealed class HoldMovie
 		{
 			// Without a selected time it is the whole movie.
 			MovieTimeRange all = (MovieTime.Zero, (MovieTime)session.Project.Duration);
-			var type = Find( "TimeSelection" );
+			var type = Nullable.GetUnderlyingType( ((object)mode).GetType().GetProperty( "TimeSelection" ).PropertyType );
 			var make = type.GetConstructors().First( c => c.GetParameters() is { Length: 2 } p && p[0].ParameterType == typeof( MovieTimeRange ) );
 			selection = make.Invoke( new[] { all, Activator.CreateInstance( make.GetParameters()[1].ParameterType ) } );
 		}
 		_selection = selection;
 		Range = ((dynamic)selection).TotalTimeRange;
+		Full = ((dynamic)selection).PeakTimeRange;
 	}
 
 	/// <summary>Whether the result is still Movie Maker's pending change, or can become it.</summary>
-	public bool Alive => Try( () => _change is null ? !(bool)_mode.HasChanges : ReferenceEquals( (object)_mode.Modification, (object)_change ) );
+	public bool Alive => Try( () => ReferenceEquals( (object)Open(), (object)_session ) && ReferenceEquals( (object)_session.EditMode, (object)_mode )
+		&& (_change is null ? !(bool)_mode.HasChanges : ReferenceEquals( (object)_mode.Modification, (object)_change )) );
 
 	/// <summary>Its change waits to be applied or cancelled in Movie Maker.</summary>
 	public bool Pending => _change is not null && Alive;
@@ -174,10 +182,30 @@ public sealed class HoldMovie
 		catch ( MovieMakerChanged )
 		{
 			// Half a change is not left pending, where that can still be undone.
-			((object)_mode).GetType().GetMethod( "CancelChanges", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, Type.EmptyTypes )?.Invoke( (object)_mode, null );
-			_change = null;
+			try
+			{
+				Restart();
+			}
+			catch ( MovieMakerChanged )
+			{
+			}
 			throw;
 		}
+	}
+
+	/// <summary>Takes back what was shown, to show something else.</summary>
+	public void Restart()
+	{
+		Try( () => Call( (object)_mode, "CancelChanges" ) );
+		_change = null;
+		End();
+	}
+
+	/// <summary>Calls what Movie Maker keeps to itself.</summary>
+	private static void Call( object on, string method )
+	{
+		var found = on.GetType().GetMethod( method, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, Type.EmptyTypes );
+		(found ?? throw new MissingMemberException( method )).Invoke( on, null );
 	}
 
 	/// <summary>Removes the tracks made for it that nothing was put into, once it is cancelled.</summary>
@@ -195,7 +223,7 @@ public sealed class HoldMovie
 		if ( removed )
 		{
 			_session.TrackList.Update();
-			_session.ClipModified();
+			Call( (object)_session, "ClipModified" );
 		}
 	} );
 

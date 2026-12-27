@@ -30,7 +30,9 @@ Hold_Job :: struct {
 	// The clip taken of an animation, and all it has.
 	clip:    string,
 	clips:   []string,
+	root:    string,
 	to:      string,
+	carrier: string,
 }
 
 Hold_Part :: enum {
@@ -68,6 +70,8 @@ Hold_State :: struct {
 	started_from: ^Job,
 	adding:    ^Job,
 	saving:    ^Job,
+	// The item of the clip before, for the next one of the same file.
+	carry:     string,
 	error:     string,
 	// hold.json as last read or written, and the motion's time.
 	text:      string,
@@ -174,8 +178,9 @@ hold_dialog_answer :: proc(purpose: Dialog, path: string) {
 	case .Hold_Save:
 		if session := hold_session(); session != nil && hold_result() != nil && s.saving == nil {
 			job := job_new(.Hold_Save)
-			job.hold.to = job_text(job, fmt.tprintf("%s/%s_held.fbx", path, filepath.base(session.folder)))
-			s.saving = job_go_reading(job, s.fitted)
+			job.hold.folder = job_text(job, path)
+			// The motion and its names are the shown one's.
+			s.saving = job_go_reading(job, s.fitted, s.shown)
 		}
 	}
 	windows[.Hold].again = true
@@ -188,7 +193,7 @@ hold_start :: proc(path: string, clip := "") {
 	job := job_new(.Hold_Start)
 	job.engine = app.engine
 	job.hold.path, job.hold.clip = job_text(job, path), job_text(job, clip)
-	job.hold.folder = job_text(job, usecases.hold_folder_for(app.services, s.root, path, context.temp_allocator))
+	job.hold.root = job_text(job, s.root)
 	s.starting = job_go(job)
 }
 
@@ -259,12 +264,7 @@ hold_open :: proc(folder: string) {
 	s.folder = own
 	job_drop(&s.opening)
 	job_drop(&s.fitting)
-	for list in ([2]^[dynamic]string{&s.undo, &s.redo}) {
-		for text in list {
-			delete(text)
-		}
-		clear(list)
-	}
+	hold_forget_steps()
 	job := job_new(.Hold_Open)
 	job.engine = app.engine
 	s.engine = app.engine != nil
@@ -272,6 +272,17 @@ hold_open :: proc(folder: string) {
 	s.stamp = motion_stamp(own)
 	s.opening = job_go(job)
 	windows[.Hold].again = true
+}
+
+@(private = "file")
+hold_forget_steps :: proc() {
+	s := &app.hold
+	for list in ([2]^[dynamic]string{&s.undo, &s.redo}) {
+		for text in list {
+			delete(text, windows[.Hold].ctx.allocator)
+		}
+		clear(list)
+	}
 }
 
 @(private = "file")
@@ -323,6 +334,7 @@ hold_job_run :: proc(job: ^Job, s: usecases.Services) {
 			if h.clip == "" {
 				h.clip = h.clips[0]
 			}
+			h.folder = usecases.hold_folder_for(s, h.root, h.path, h.clip, allocator)
 			job.error = usecases.hold_session_start(s, h.path, h.clip, h.folder, engine = engine.path)
 		}
 	case .Hold_Add:
@@ -330,11 +342,15 @@ hold_job_run :: proc(job: ^Job, s: usecases.Services) {
 	case .Hold_Save:
 		fitted := &job.reads[0].hold
 		context.allocator = allocator
-		job.error = usecases.hold_animation_write(s, &fitted.session, &fitted.result, h.to, overwrite = true)
+		h.to = usecases.hold_save_path(s, &fitted.session, h.folder, allocator)
+		h.carrier = usecases.hold_carrier(&fitted.session, fitted.result.main)
+		job.error = usecases.hold_animation_write(s, &fitted.session, &fitted.result, h.to)
 	case .Hold_Prepare:
 		item, error := usecases.hold_item_read(s, h.path, allocator)
 		if error == "" {
+			name := item.name
 			item, error = usecases.hold_item_prepare(s, item.source, h.path, h.use, nil, allocator, engine.path)
+			item.name = name
 		}
 		if error == "" && !s.files.write_file(h.path, transmute([]byte)usecases.hold_item_text(&item, allocator)) {
 			error = fmt.aprintf("Cannot write %s.", h.path, allocator = allocator)
@@ -426,12 +442,22 @@ hold_back :: proc(from, to: ^[dynamic]string) {
 hold_poll :: proc() {
 	s := &app.hold
 	if s.opening != nil && job_done(s.opening) {
+		// What was changed on the old one meanwhile went into its own file.
+		job_drop(&s.fitting)
 		job_drop(&s.fitted)
 		job_drop(&s.shown)
+		s.again = false
+		hold_forget_steps()
 		s.shown, s.opening = s.opening, nil
 		replace_text(&s.error, s.shown.ok ? "" : s.shown.error)
 		replace_text(&s.text, document_text())
 		s.time = min(s.time, hold_seconds())
+		if s.shown.ok && s.shown.hold.session.item_path == "" && s.carry != "" && s.started_from != nil && s.started_from.hold.folder == s.folder {
+			// Another clip of the same file: with the same item.
+			s.shown.hold.session.item_path = strings.clone(s.carry, job_allocator(s.shown))
+			_ = usecases.hold_document_save(app.services, &s.shown.hold.session)
+			replace_text(&s.text, document_text())
+		}
 		if s.shown.ok && s.shown.hold.session.item_path != "" {
 			hold_fit()
 		}
@@ -461,6 +487,9 @@ hold_poll :: proc() {
 	if s.starting != nil && job_done(s.starting) {
 		replace_text(&s.error, s.starting.error)
 		if s.starting.ok {
+			same := s.started_from != nil && s.started_from.hold.path == s.starting.hold.path && s.folder == s.started_from.hold.folder
+			session := hold_session()
+			replace_text(&s.carry, same && session != nil ? session.item_path : "")
 			job_drop(&s.started_from)
 			s.started_from, s.starting = s.starting, nil
 			usecases.hold_show(app.services, s.started_from.hold.folder)
@@ -472,16 +501,18 @@ hold_poll :: proc() {
 	}
 	if s.adding != nil && job_done(s.adding) {
 		replace_text(&s.error, s.adding.error)
-		if session := hold_session(); s.adding.ok && session != nil {
+		if session := hold_session(); s.adding.ok && session != nil && session.folder == s.adding.hold.folder {
 			session.item_path = strings.clone(s.adding.hold.path, job_allocator(s.shown))
 			hold_changed()
+		} else if s.adding.ok {
+			replace_text(&s.error, usecases.hold_item_give(app.services, s.adding.hold.folder, s.adding.hold.path))
 		}
 		job_drop(&s.adding)
 	}
 	if s.saving != nil && job_done(s.saving) {
 		replace_text(&s.error, s.saving.error)
 		if s.saving.ok {
-			replace_text(&s.note, fmt.tprintf("Saved %s. Put the item on the bone %s in s&box.", s.saving.hold.to, usecases.hold_carrier(&s.fitted.hold.session, s.fitted.hold.result.main)))
+			replace_text(&s.note, fmt.tprintf("Saved %s. Put the item on the bone %s in s&box.", s.saving.hold.to, s.saving.hold.carrier))
 		}
 		job_drop(&s.saving)
 	}
@@ -711,7 +742,7 @@ hold_frame :: proc() {
 		switch {
 		case strings.has_suffix(lower, ".sbproj") || usecases.hold_project(app.services, ui.dropped, context.temp_allocator) != "":
 			hold_project_set(ui.dropped)
-		case hold_session() == nil:
+		case hold_session() == nil || !usecases.hold_from_file(hold_session()):
 			hold_start(ui.dropped)
 		case:
 			hold_dialog_answer(.Hold_Model, ui.dropped)
@@ -774,7 +805,7 @@ hold_header :: proc() {
 		if button("hold-animation", "Open animation…") {
 			dialog_open_file(.Hold_Animation)
 		}
-		if button("hold-model", "Item…", enabled = session != nil) {
+		if button("hold-model", "Item…", enabled = session != nil && usecases.hold_from_file(session)) {
 			dialog_open_file(.Hold_Model)
 		}
 		if button("hold-save", "Save animation…", enabled = hold_result() != nil) {
@@ -817,7 +848,7 @@ hold_panel :: proc() {
 			changed := hold_front_hand(d)
 			changed |= scrub("hold-calm", "Calm", &d.calm, .01, 0, 1)
 			changed |= scrub("hold-weight", "Weight", &d.weight, .01, 0, 1)
-			changed |= scrub("hold-head", "Head to the item in use", &d.head, .01, 0, 1)
+			changed |= scrub("hold-head", "Head", &d.head, .01, 0, 1)
 			if changed {
 				hold_changed()
 			}
@@ -836,7 +867,7 @@ hold_front_hand :: proc(d: ^hold.Document) -> bool {
 		return false
 	}
 	item := &app.hold.fitted.hold.session.item.held[hold_session().character]
-	return item.has[.Support] && !item.heavy && scrub("hold-front", "Front hand forward (in)", &d.front, .05, -12, 12)
+	return item.has[.Support] && !item.heavy && scrub("hold-front", "Front hand (in)", &d.front, .05, -12, 12)
 }
 
 @(private = "file")
@@ -870,6 +901,11 @@ hold_project_panel :: proc() {
 	switch s.button {
 	case .Installed:
 		label("Hold item is in this project's Movie Maker.", ui.theme.success, SIZE_SMALL)
+		if button("hold-uninstall", "Remove from Movie Maker") {
+			error := usecases.hold_button_remove(app.services, s.root)
+			s.button = usecases.hold_button(app.services, s.root)
+			replace_text(&s.note, error != "" ? error : "Removed. Your holds are kept.")
+		}
 	case .Missing, .Old:
 		if button("hold-install", s.button == .Old ? "Update in Movie Maker" : "Add to Movie Maker", .Primary) {
 			error := usecases.hold_button_install(app.services, s.root)
@@ -972,7 +1008,7 @@ hold_item_panel :: proc() {
 	s := &app.hold
 	session, result := hold_session(), hold_result()
 	if session.item_path == "" || result == nil {
-		muted("Click Item… to choose a model, or select it in Movie Maker's scene and press Use selected.", SIZE_SMALL)
+		muted(usecases.hold_from_file(session) ? "Click Item… to choose a model." : "In Movie Maker, select the item in the scene and press Use selected.", SIZE_SMALL)
 		return
 	}
 	main := result.main == .Left ? 1 : 2

@@ -360,7 +360,7 @@ convert_write :: proc(s: Services, session: ^Conversion, request: Conversion_Req
 	return
 }
 
-@(private = "file")
+@(private)
 convert_file_name :: proc(name: string) -> string {
 	out := strings.builder_make(context.temp_allocator)
 	for r in name {

@@ -65,13 +65,27 @@ public sealed class HoldWindow : Widget
 		_open.Raise();
 	}
 
-	/// <summary>Brings the window back while its change is pending, instead of starting again.</summary>
+	/// <summary>Brings the window back while it works or its change is pending, instead of starting again.</summary>
 	public static bool Back()
 	{
-		if ( !_open.IsValid() || _open._tool is not { Movie.Pending: true } )
+		if ( !_open.IsValid() || _open._tool is not { Movie: { } movie } || !(movie.Pending || _open.Character is { Busy: true } && movie.Alive) )
 			return false;
 		_open.Raise();
 		return true;
+	}
+
+	/// <summary>Its change was applied or cancelled.</summary>
+	public static void Done( HoldItemTool tool )
+	{
+		if ( _open.IsValid() && _open._tool == tool )
+			_open.Close();
+	}
+
+	protected override void OnClosed()
+	{
+		base.OnClosed();
+		if ( _tool is { } tool )
+			tool.Movie.Closed = true;
 	}
 
 	public static void Open( HoldItemTool tool )
@@ -299,13 +313,8 @@ public sealed class HoldWindow : Widget
 
 	private void Refresh()
 	{
-		if ( !_tool.Movie.Alive )
-		{
-			// Applied or cancelled.
-			_tool.Movie.End();
-			Close();
+		if ( !_tool.Movie.Alive || !Character.Renderer.IsValid() )
 			return;
-		}
 		FollowSelection();
 		if ( _looked > .3f )
 		{

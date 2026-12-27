@@ -117,7 +117,7 @@ slide_hands :: proc(item: ^Item, body: ^Body, r: ^Result, hands: []Hands_At, wei
 			across.x = 0
 			d := weapon.distance(f.palm[.Left], f.palm[.Right])
 			along := math.sqrt(max(d * d - weapon.length_sq(across), 0))
-			append(&wanted, clamp(a.x + along - c.x, item.slide[0], item.slide[1]))
+			append(&wanted, clamp(a.x + (c.x < a.x ? -along : along) - c.x, item.slide[0], item.slide[1]))
 		}
 		if len(wanted) > 0 {
 			slice.sort(wanted[:])
@@ -223,6 +223,7 @@ place_item :: proc(item: ^Item, body: ^Body, r: ^Result, hands: []Hands_At, weig
 		}
 	}
 	smooth_path(r.item, sigma, fps)
+	keep_off_arm(item, body, r, hands, weights, fps)
 	keep_clear(item, body, r, weights, fps)
 	for &x, i in r.item {
 		a := hands[i].adjust
@@ -261,6 +262,87 @@ settle :: proc(body: ^Body, main: Side, path: []XForm, weights: []f32) {
 				path[i] = weapon.compose(body.frames[i].hand[main], in_hand)
 			}
 		}
+	}
+}
+
+// Between the middle of a forearm and that of a stock beside it (inches), and
+// how far up and down a stock goes from its middle.
+@(private)
+ARM_CLEAR :: f32(2.4)
+@(private)
+STOCK_HALF :: f32(1.4)
+
+// Carried in one hand, a stock lies along the forearm: the item is turned
+// about the palm until it is beside it. The turn comes and goes smoothly.
+@(private)
+keep_off_arm :: proc(item: ^Item, body: ^Body, r: ^Result, hands: []Hands_At, weights: [][]f32, fps: f32) {
+	if item.use != .Shoulder {
+		return
+	}
+	STEPS :: 12
+	n := len(r.item)
+	turns := make([]f32, n, context.temp_allocator)
+	any_inside := false
+	for b, k in r.blocks {
+		if b.kind != .Left && b.kind != .Right {
+			continue
+		}
+		side: Side = b.kind == .Left ? .Left : .Right
+		for x, i in r.item {
+			w := weights[k][i]
+			if w <= 0 {
+				continue
+			}
+			palm := palm_on(body, &hands[i], side)
+			// The arm stays on the side of the item its palm is on.
+			out: f32 = palm.y < 0 ? -1 : 1
+			inv := weapon.inverse(x)
+			elbow, wrist := weapon.transform_point(inv, body.frames[i].elbow[side]), weapon.transform_point(inv, body.frames[i].hand[side].pos)
+			most: f32
+			for step in 0 ..= STEPS {
+				p := weapon.lerp3(wrist, elbow, f32(step) / STEPS)
+				behind := p.x - palm.x
+				if behind > -2 || p.x < item.low.x - 1 {
+					continue
+				}
+				above := max(abs(p.z - item.use_at.z) - STOCK_HALF, 0)
+				if above >= ARM_CLEAR {
+					continue
+				}
+				clear := math.sqrt(ARM_CLEAR * ARM_CLEAR - above * above)
+				if p.y * out < clear {
+					turn := (p.y - out * clear) / behind
+					if abs(turn) > abs(most) {
+						most = turn
+					}
+				}
+			}
+			if most != 0 {
+				turns[i] += clamp(most, -.45, .45) * w
+				any_inside = true
+			}
+		}
+	}
+	if !any_inside {
+		return
+	}
+	reach := int(math.ceil(.18 * fps))
+	most := make([]f32, n, context.temp_allocator)
+	for i in 0 ..< n {
+		for k in max(0, i - reach) ..= min(n - 1, i + reach) {
+			if abs(turns[k]) > abs(most[i]) {
+				most[i] = turns[k]
+			}
+		}
+	}
+	smooth_values(most, .09, fps)
+	for &x, i in r.item {
+		if most[i] == 0 {
+			continue
+		}
+		palm := palm_on(body, &hands[i], r.main)
+		rot := weapon.axis_angle(weapon.UNIT_Z, most[i])
+		x = weapon.compose(x, {palm - weapon.rotate(rot, palm), rot})
 	}
 }
 

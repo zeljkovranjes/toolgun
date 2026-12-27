@@ -18,6 +18,8 @@ public sealed class HoldItemTool
 	private static RealTimeSince _looked;
 	private static bool _off;
 
+	private static HoldItemTool _current;
+
 	private readonly Dictionary<SkinnedModelRenderer, HoldCharacter> _characters = new();
 
 	public HoldMovie Movie { get; }
@@ -46,6 +48,44 @@ public sealed class HoldItemTool
 		}
 	}
 
+	/// <summary>
+	/// Whether the change is still there, also when the window was closed: once it is applied or
+	/// cancelled, what was only made for it is put back.
+	/// </summary>
+	[EditorEvent.Frame]
+	private static void Watch()
+	{
+		if ( _current is not { } tool )
+			return;
+		try
+		{
+			if ( tool.Movie.Closed ? tool.Movie.Pending : tool.Movie.Alive && tool.Shown.Renderer.IsValid() )
+				return;
+		}
+		catch ( MovieMakerChanged )
+		{
+		}
+		tool.End();
+		HoldWindow.Done( tool );
+	}
+
+	private void End()
+	{
+		if ( _current == this )
+			_current = null;
+		Movie.Closed = true;
+		try
+		{
+			foreach ( var character in _characters.Values )
+				character.End();
+			Movie.End();
+		}
+		catch ( MovieMakerChanged e )
+		{
+			Log.Info( $"{e.Message} ({e.InnerException?.Message})" );
+		}
+	}
+
 	[Menu( "Editor", "Toolgun/Hold item", "back_hand" )]
 	public static void Open()
 	{
@@ -53,6 +93,13 @@ public sealed class HoldItemTool
 		{
 			if ( HoldWindow.Back() )
 				return;
+			if ( _current is { Movie.Pending: true } waiting )
+			{
+				// The window was closed before the change was applied.
+				waiting.Movie.Closed = false;
+				HoldWindow.Open( waiting );
+				return;
+			}
 			var movie = HoldMovie.Begin( out var selected, out var missing );
 			if ( movie is null )
 			{
@@ -65,7 +112,8 @@ public sealed class HoldItemTool
 				HoldWindow.Say( "Click the track of a character with two arms in Movie Maker first." );
 				return;
 			}
-			var tool = new HoldItemTool( movie );
+			_current?.End();
+			var tool = _current = new HoldItemTool( movie );
 			tool.Load( renderer, track );
 			HoldWindow.Open( tool );
 		}
@@ -95,7 +143,14 @@ public sealed class HoldItemTool
 	private void Load( SkinnedModelRenderer renderer, IReferenceTrack<SkinnedModelRenderer> track )
 	{
 		if ( !_characters.TryGetValue( renderer, out var character ) )
+		{
 			_characters[renderer] = character = new HoldCharacter( Movie, renderer, ((IReferenceTrack)track.Parent).Id, track.Id );
+			character.Restarted = () =>
+			{
+				foreach ( var other in _characters.Values )
+					other.Show();
+			};
+		}
 		Shown = character;
 		_open = Path.GetFileName( character.Folder );
 		File.WriteAllText( OpenPath, _open );

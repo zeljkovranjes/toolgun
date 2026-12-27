@@ -105,7 +105,11 @@ public static class HoldJson
 	{
 		try
 		{
-			return File.Exists( path ) ? JsonSerializer.Deserialize<T>( File.ReadAllText( path ), Options ) : null;
+			if ( !File.Exists( path ) )
+				return null;
+			// Toolgun may put a new one in its place meanwhile.
+			using var file = new FileStream( path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete );
+			return JsonSerializer.Deserialize<T>( file, Options );
 		}
 		catch ( Exception e ) when ( e is IOException or JsonException or UnauthorizedAccessException )
 		{
@@ -118,6 +122,18 @@ public static class HoldJson
 	{
 		var next = path + ".new";
 		File.WriteAllText( next, JsonSerializer.Serialize( value, Options ) );
-		File.Move( next, path, true );
+		for ( var tries = 0; ; tries++ )
+		{
+			try
+			{
+				File.Move( next, path, true );
+				return;
+			}
+			catch ( Exception e ) when ( tries < 20 && (e is IOException or UnauthorizedAccessException) )
+			{
+				// On Windows it cannot be replaced in the moment Toolgun reads it.
+				System.Threading.Thread.Sleep( 5 );
+			}
+		}
 	}
 }

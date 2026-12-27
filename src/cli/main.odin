@@ -156,7 +156,7 @@ Usage:
                           [--scale N | --length IN | --scale-auto] [--fit real|character]
                           [--stock-download] [--stock-style STYLE] [--third-person FILES|auto|off] [--engine DIR]
                           [--dry-run] [--json] [--timing]
-  toolgun hold item FILE --to NEW.hold_item.json [--use none|shoulder|eyes|mouth|ear|chest] [--type TYPE] [--overwrite]
+  toolgun hold item FILE --to NEW.hold_item.json [--name NAME] [--use none|shoulder|eyes|mouth|ear|chest] [--type TYPE] [--overwrite]
   toolgun hold start FILE --to FOLDER [--clip NAME] [--from SECONDS] [--until SECONDS] [--engine DIR]
   toolgun hold fit FOLDER [--item FILE.hold_item.json]
   toolgun hold save FOLDER --to NEW.fbx|.glb|.gltf [--item FILE.hold_item.json] [--overwrite]

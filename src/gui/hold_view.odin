@@ -334,8 +334,13 @@ hold_view_draw :: proc(box: clay.BoundingBox) {
 	materials := make([dynamic]raster.Material, context.temp_allocator)
 	for &view, k in hv.models {
 		// A file's own mesh is in its own unit; the motion is in inches.
-		unit := view.source.skeleton.unit_meters
-		add_rig_view(&b, &materials, c, &view, hv.bones_of[k], world, t, unit > 0 ? unit / .0254 : 1)
+		skeleton := &view.source.skeleton
+		unit := skeleton.unit_meters > 0 ? skeleton.unit_meters / .0254 : 1
+		scales := make([][3]f32, len(skeleton.bones), context.temp_allocator)
+		for bone, i in skeleton.bones {
+			scales[i] = bone.rest.scale * (bone.parent >= 0 ? scales[bone.parent] : unit)
+		}
+		add_rig_view(&b, &materials, c, &view, hv.bones_of[k], world, t, scales)
 	}
 	if result != nil && len(hv.materials) > 0 {
 		x := result.item[hold_frame_shown()]

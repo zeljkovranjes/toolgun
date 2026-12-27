@@ -254,9 +254,12 @@ find_pistol_grip :: proc(a: ^Weapon_Analysis) -> (Grip_Candidate, bool) {
 	chosen, best_score, depth, best_reason := best_handle(a, p, runs)
 	// A shallow bump and no trigger to say it is the grip: the M4A1's stock
 	// was taken for it, its real one lost in the drop of its receiver.
+	handles := runs
 	if !pistol_like && trigger == nil && depth < 1.5 {
-		if run, score, deeper, why := best_handle(a, p, handles_under(p, runs, receiver_bottom, drop)); run.start >= 0 && deeper > max(depth, 1.5) {
+		under := handles_under(p, runs, receiver_bottom, drop)
+		if run, score, deeper, why := best_handle(a, p, under); run.start >= 0 && deeper > max(depth, 1.5) {
 			chosen, best_score, best_reason = run, score, why
+			handles = under
 		}
 	}
 	if !pistol_like && trigger == nil && analysis_part(a, .Magazine) == nil && chosen.start >= 0 {
@@ -264,7 +267,6 @@ find_pistol_grip :: proc(a: ^Weapon_Analysis) -> (Grip_Candidate, bool) {
 		// when another handle hangs right behind it, across a trigger guard. A
 		// bullpup's magazine is further from its grip. Where the guard joins
 		// them into one drop they are told apart lower down.
-		handles := runs
 		if p_x(p, chosen.end) - p_x(p, chosen.start) > HANDLE_MAX_WIDTH + 1 && p_x(p, chosen.start) >= p.min_x + length * 0.12 {
 			handles = handles_under(p, {chosen}, receiver_bottom, drop)
 			if run, score, _, why := best_handle(a, p, handles); run.start >= 0 {
@@ -323,7 +325,14 @@ find_pistol_grip :: proc(a: ^Weapon_Analysis) -> (Grip_Candidate, bool) {
 	}
 	r := rad(PALM_WRAP_DEGREES)
 	dir := normalize(back * math.cos(r) + right * math.sin(r))
-	surface, ok := probe_from_inside(frame, center, dir, axis)
+	surface: Grip_Surface
+	ok: bool
+	if bvh_inside(frame, center, 60) {
+		surface, ok = probe_from_inside(frame, center, dir, axis)
+	} else if h, hit := bvh_raycast(frame, center + dir * 3, -dir, 3); hit {
+		// From outside: in a hollow one the first wall met is its inner side.
+		surface, ok = surface_measure(frame, h.point, dot(h.normal, dir) < 0 ? -h.normal : h.normal, h.triangle, axis), true
+	}
 	if !ok {
 		surface, ok = surface_from_point(frame, center + dir * 3, axis)
 	}
@@ -388,7 +397,8 @@ inside_center :: proc(bvh: Mesh_Bvh, x0, x1, y, z: f32) -> (Vec3, bool) {
 	N :: 24
 	best_start, best_len, start := -1, 0, -1
 	for i in 0 ..= N {
-		inside := i < N && bvh_inside(bvh, {x0 + (x1 - x0) * (f32(i) + 0.5) / N, y, z}, 60)
+		at := Vec3{x0 + (x1 - x0) * (f32(i) + 0.5) / N, y, z}
+		inside := i < N && (bvh_inside(bvh, at, 60) || between_walls(bvh, at))
 		if inside && start < 0 {
 			start = i
 		}
@@ -405,6 +415,15 @@ inside_center :: proc(bvh: Mesh_Bvh, x0, x1, y, z: f32) -> (Vec3, bool) {
 	}
 	mid := f32(best_start) + f32(best_len) * 0.5
 	return {x0 + (x1 - x0) * mid / N, y, z}, true
+}
+
+// In a hollow grip: a wall on either side of the point. Beside a trigger, in
+// its guard, there is none.
+@(private = "file")
+between_walls :: proc(bvh: Mesh_Bvh, at: Vec3) -> bool {
+	_, left := bvh_raycast(bvh, at, UNIT_Y, 1.2)
+	_, right := bvh_raycast(bvh, at, -UNIT_Y, 1.2)
+	return left && right
 }
 
 @(private = "file")
@@ -610,6 +629,12 @@ vertical_foregrip :: proc(a: ^Weapon_Analysis) -> (Grip_Candidate, bool) {
 	slice.sort(guard[:])
 	floor := guard[len(guard) / 2]
 	best_start, best_end, best_depth := -1, -1, f32(0)
+	// Nothing says which part the magazine is: a post across a trigger guard
+	// from the grip is it, not a foregrip.
+	magazine_x := -F32_MAX
+	if primary, has := a.primary.?; has && analysis_part(a, .Magazine) == nil {
+		magazine_x = primary.surface.center.x + HANDLE_MAX_WIDTH / 2 + TRIGGER_GUARD
+	}
 	start := -1
 	for i in lo ..= hi + 1 {
 		deep := i <= hi && p_has(p, i) && floor - p.bottom[i] >= 2
@@ -622,7 +647,7 @@ vertical_foregrip :: proc(a: ^Weapon_Analysis) -> (Grip_Candidate, bool) {
 			for k in start ..< i {
 				depth = max(depth, floor - p.bottom[k])
 			}
-			if width >= 0.6 && width <= 3 && depth > best_depth {
+			if width >= 0.6 && width <= 3 && depth > best_depth && p_x(p, start) > magazine_x {
 				best_start, best_end, best_depth = start, i - 1, depth
 			}
 			start = -1

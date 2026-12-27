@@ -74,6 +74,9 @@ hold_item_prepare :: proc(s: Services, path, to: string, use: Maybe(hold.Use_Kin
 		if !session.has_rig || !session.rig.has_left {
 			return item, "The character has no hands to hold with."
 		}
+		if session.setup.type == .Melee {
+			weapon_solve_both(session)
+		}
 		item.placed = {a.canonical_offset, a.model_to_canonical}
 		out := &item.held[kind]
 		out.low, out.high = a.weapon_bounds.min, a.weapon_bounds.max
@@ -146,6 +149,10 @@ mirrored :: proc(pose: ^weapon.Hand_Pose, from, to: ^weapon.Hand_Rig) -> weapon.
 	for &s in out.spread {
 		s = -s
 	}
+	// The thumb's twist towards the palm turns the same way on both hands in a
+	// pose; mirrored it turns the other way, and its spread makes up for that.
+	out.thumb_opposition = -pose.thumb_opposition
+	out.spread[.Thumb] += from.side == .Right ? pose.thumb_opposition : -pose.thumb_opposition
 	return out
 }
 
@@ -340,7 +347,7 @@ hold_item_read :: proc(s: Services, path: string, allocator := context.allocator
 		return item, strings.clone(read_error, allocator)
 	}
 	context.allocator = allocator
-	broken := fmt.tprintf("%s is damaged. Prepare the item again.", filepath.base(path))
+	broken := fmt.aprintf("%s is damaged. Prepare the item again.", filepath.base(path))
 	item.name, item.source, item.kind = strings.clone(text_of(o, "Name")), strings.clone(text_of(o, "Source")), strings.clone(text_of(o, "Kind"))
 	item.mesh = strings.clone(text_of(o, "Mesh"))
 	// Moved with its project.
@@ -786,7 +793,12 @@ hold_session_start :: proc(s: Services, path, clip_name, folder: string, from: f
 	if clip_error != "" {
 		return strings.clone(clip_error)
 	}
+	if clip.frames < 1 {
+		return fmt.aprintf("%s has no motion.", filepath.base(path))
+	}
 	bones := source.skeleton.bones
+	// Blender's armature is 100 times as large as its bones, for one.
+	scales := parent_scales(source.skeleton)
 	unit := source.skeleton.unit_meters > 0 ? source.skeleton.unit_meters / .0254 : 1
 	first := clamp(int(from * clip.fps), 0, clip.frames - 1)
 	last := to > from ? clamp(int(to * clip.fps), first + 1, clip.frames) : clip.frames
@@ -796,7 +808,7 @@ hold_session_start :: proc(s: Services, path, clip_name, folder: string, from: f
 	// Files differ in which way is up; the character says how it stands.
 	defs := make([]weapon.Bone_Def, len(bones), context.temp_allocator)
 	for bone, i in bones {
-		defs[i] = {bone.name, bone.parent >= 0 ? bones[bone.parent].name : "", x(bone.rest.translation, bone.rest.rotation, unit)}
+		defs[i] = {bone.name, bone.parent >= 0 ? bones[bone.parent].name : "", x(bone.rest.translation * scales[i], bone.rest.rotation, unit)}
 	}
 	turn := weapon.QUAT_IDENTITY
 	if skeleton, skeleton_error := weapon.skeleton_create(defs, context.temp_allocator); skeleton_error == "" {
@@ -828,7 +840,7 @@ hold_session_start :: proc(s: Services, path, clip_name, folder: string, from: f
 	data := make([]byte, (last - first) * len(bones) * 28, context.temp_allocator)
 	for f in first ..< last {
 		for bone, i in bones {
-			p := stand(x(clip.translations[f * clip.bone_count + i], clip.rotations[f * clip.bone_count + i], unit), bone.parent < 0, turn)
+			p := stand(x(clip.translations[f * clip.bone_count + i] * scales[i], clip.rotations[f * clip.bone_count + i], unit), bone.parent < 0, turn)
 			for v, k in ([7]f32{p.pos.x, p.pos.y, p.pos.z, p.rot.x, p.rot.y, p.rot.z, p.rot.w}) {
 				endian.unchecked_put_u32le(data[((f - first) * len(bones) + i) * 28 + k * 4:], transmute(u32)v)
 			}

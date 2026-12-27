@@ -2,8 +2,10 @@ package usecases
 
 import "base:runtime"
 import "core:fmt"
+import "core:hash"
 import "core:path/filepath"
 import "core:strings"
+import "core:time"
 
 import "../domain/hold"
 import "../domain/weapon"
@@ -70,21 +72,6 @@ hold_button_install :: proc(s: Services, project: string) -> (error: string) {
 	if !s.files.make_directory(editor) {
 		return failed
 	}
-	// What an older version had and this one does not would not compile with it.
-	if entries, ok := s.files.list_directory(editor, context.temp_allocator); ok {
-		for e in entries {
-			if e.kind != .File || !strings.has_suffix(e.name, ".cs") {
-				continue
-			}
-			known := false
-			for file in HOLD_LIBRARY_FILES {
-				known ||= file.name == e.name
-			}
-			if !known {
-				_ = s.files.remove_all(join({editor, e.name}, context.temp_allocator))
-			}
-		}
-	}
 	for file in HOLD_LIBRARY_FILES {
 		if !s.files.write_file(join({editor, file.name}, context.temp_allocator), file.data) {
 			return failed
@@ -92,6 +79,27 @@ hold_button_install :: proc(s: Services, project: string) -> (error: string) {
 	}
 	if !s.files.write_file(join({folder, "hold_item.sbproj"}, context.temp_allocator), HOLD_LIBRARY_PROJECT) {
 		return failed
+	}
+	return ""
+}
+
+// Takes the button out of the project, with nothing in its folder that is not
+// Toolgun's: what someone put beside it stays.
+hold_button_remove :: proc(s: Services, project: string) -> (error: string) {
+	folder := join({project, HOLD_LIBRARY_FOLDER}, context.temp_allocator)
+	editor := join({folder, "Editor"}, context.temp_allocator)
+	for file in HOLD_LIBRARY_FILES {
+		_ = s.files.remove_all(join({editor, file.name}, context.temp_allocator))
+	}
+	_ = s.files.remove_all(join({folder, "hold_item.sbproj"}, context.temp_allocator))
+	entries, _ := s.files.list_directory(editor, context.temp_allocator)
+	for e in entries {
+		if e.kind != .File || strings.has_suffix(e.name, ".cs") {
+			return ""
+		}
+	}
+	if !s.files.remove_all(folder) {
+		return fmt.tprintf("Cannot remove %s.", folder)
 	}
 	return ""
 }
@@ -123,18 +131,24 @@ hold_folder :: proc(project: string, allocator := context.allocator) -> string {
 }
 
 // Where a hold is kept that is not from Movie Maker: in the project, or beside
-// Toolgun's settings without one.
-hold_folder_for :: proc(s: Services, project, animation: string, allocator := context.allocator) -> string {
+// Toolgun's settings without one. Every clip has its own.
+hold_folder_for :: proc(s: Services, project, animation, clip: string, allocator := context.allocator) -> string {
 	root := project != "" ? hold_folder(project, context.temp_allocator) : join({s.env.config_directory(context.temp_allocator), "hold"}, context.temp_allocator)
-	return join({root, file_word(filepath.stem(animation))}, allocator)
+	return join({root, file_word(filepath.stem(animation), s.files.absolute_path(animation, context.temp_allocator), clip)}, allocator)
 }
 
+// A name for a file, told from others of that name by what it stands for.
 @(private = "file")
-file_word :: proc(name: string) -> string {
+file_word :: proc(name: string, of: ..string) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	for c in strings.to_lower(name, context.temp_allocator) {
 		strings.write_rune(&b, c >= 'a' && c <= 'z' || c >= '0' && c <= '9' ? c : '_')
 	}
+	id: u32 = 2166136261
+	for text in of {
+		id = hash.fnv32a(transmute([]byte)text, id)
+	}
+	fmt.sbprintf(&b, "_%06x", id & 0xffffff)
 	return strings.to_string(b)
 }
 
@@ -142,8 +156,8 @@ file_word :: proc(name: string) -> string {
 // there already keeps what was set for it.
 hold_item_add :: proc(s: Services, folder, model: string, engine := "", allocator := context.allocator) -> (path, error: string) {
 	items := join({filepath.dir(folder), "items"}, context.temp_allocator)
-	path = join({items, strings.concatenate({file_word(filepath.stem(model)), HOLD_ITEM_EXTENSION}, context.temp_allocator)}, allocator)
 	source := s.files.absolute_path(model, context.temp_allocator)
+	path = join({items, strings.concatenate({file_word(filepath.stem(model), source), HOLD_ITEM_EXTENSION}, context.temp_allocator)}, allocator)
 	if s.files.kind(path) == .File {
 		if known, _ := hold_item_read(s, path, context.temp_allocator); known.source == source {
 			return path, ""
@@ -162,6 +176,16 @@ hold_item_add :: proc(s: Services, folder, model: string, engine := "", allocato
 	return
 }
 
+// Gives a character that is not shown any more the item prepared for it.
+hold_item_give :: proc(s: Services, folder, item: string) -> (error: string) {
+	session: Hold_Session
+	if session, error = hold_session_read(s, folder, context.temp_allocator); error != "" {
+		return
+	}
+	session.item_path = item
+	return hold_document_save(s, &session)
+}
+
 // The bone s&box hangs things a character holds from.
 hold_carrier :: proc(session: ^Hold_Session, main: hold.Side) -> string {
 	for name in (main == .Left ? [?]string{"hold_L", "hold_R"} : [?]string{"hold_R", "hold_L"}) {
@@ -170,6 +194,23 @@ hold_carrier :: proc(session: ^Hold_Session, main: hold.Side) -> string {
 		}
 	}
 	return "hold_item"
+}
+
+// Where an animation is saved in a folder, beside what is there already.
+hold_save_path :: proc(s: Services, session: ^Hold_Session, folder: string, allocator := context.allocator) -> string {
+	name := convert_file_name(session.title)
+	for i := 1; ; i += 1 {
+		path := join({folder, i == 1 ? fmt.tprintf("%s_held.fbx", name) : fmt.tprintf("%s_held_%d.fbx", name, i)}, context.temp_allocator)
+		if s.files.kind(path) == .Missing {
+			return strings.clone(path, allocator)
+		}
+	}
+}
+
+// Whether it is an animation opened here; Movie Maker's scene says what the
+// item is for one of its own.
+hold_from_file :: proc(session: ^Hold_Session) -> bool {
+	return len(session.models) > 0 && filepath.is_abs(session.models[0])
 }
 
 // The result as an animation of its own, FBX, glTF or GLB, for a project
@@ -264,10 +305,16 @@ hold_document_save :: proc(s: Services, session: ^Hold_Session) -> (error: strin
 	session.revision += 1
 	path := join({session.folder, "hold.json"}, context.temp_allocator)
 	next := strings.concatenate({path, ".toolgun"}, context.temp_allocator)
-	if !s.files.write_file(next, transmute([]byte)hold_document_text(session, context.temp_allocator)) || !s.files.rename(next, path) {
-		return fmt.aprintf("Cannot write %s.", path)
+	if s.files.write_file(next, transmute([]byte)hold_document_text(session, context.temp_allocator)) {
+		// On Windows it cannot be replaced in the moment Movie Maker reads it.
+		for _ in 0 ..< 20 {
+			if s.files.rename(next, path) {
+				return ""
+			}
+			time.sleep(5 * time.Millisecond)
+		}
 	}
-	return ""
+	return fmt.aprintf("Cannot write %s.", path)
 }
 
 @(private = "file")

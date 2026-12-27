@@ -130,7 +130,7 @@ public sealed class HoldCapture
 	/// Whether the motion read is a result put into the movie before, so that the one it was made
 	/// from is used again and nothing is fitted twice.
 	/// </summary>
-	public bool Is( HoldFrames result )
+	public bool Is( HoldFrames result, MovieTimeRange full )
 	{
 		if ( result is null || result.Frames != Frames || result.Bones.Length == 0 )
 			return false;
@@ -139,6 +139,10 @@ public sealed class HoldCapture
 			return false;
 		for ( var f = 0; f < Frames; f += Math.Max( 1, Frames / 24 ) )
 		{
+			// Where it fades in or out it is partly the motion before.
+			var time = Range.Start + MovieTime.FromFrames( f, Rate );
+			if ( time < full.Start || time > full.End )
+				continue;
 			for ( var b = 0; b < at.Length; b++ )
 			{
 				var is_ = _locals[f * Names.Length + at[b]].Rotation;
@@ -147,6 +151,55 @@ public sealed class HoldCapture
 			}
 		}
 		return true;
+	}
+
+	/// <summary>Whether a folder has this very motion.</summary>
+	public bool Is( string folder )
+	{
+		var path = Path.Combine( folder, "motion.f32" );
+		if ( !File.Exists( path ) || new FileInfo( path ).Length != _locals.Length * 28L )
+			return false;
+		using var file = new BinaryReader( File.OpenRead( path ) );
+		var step = Math.Max( 1, _locals.Length / 2000 );
+		for ( var i = 0; i < _locals.Length; i += step )
+		{
+			file.BaseStream.Position = i * 28L;
+			foreach ( var v in Floats( _locals[i] ) )
+			{
+				if ( MathF.Abs( file.ReadSingle() - v ) > .001f )
+					return false;
+			}
+		}
+		return true;
+	}
+
+	/// <summary>Whether the movie now has the result in it, rather than the motion it was made from.</summary>
+	public bool Applied( HoldMovie movie, SkinnedModelRenderer renderer, HoldFrames result )
+	{
+		var back = movie.Playhead;
+		var animator = renderer.Scene.GetSystem<MovieBoneAnimatorSystem>();
+		var at = result.Bones.Select( n => Array.IndexOf( Names, n ) ).ToArray();
+		float toResult = 0f, toOwn = 0f;
+		try
+		{
+			for ( var f = 0; f < Math.Min( Frames, result.Frames ); f += Math.Max( 1, Frames / 12 ) )
+			{
+				movie.ApplyFrame( Range.Start + MovieTime.FromFrames( f, Rate ) );
+				for ( var b = 0; b < at.Length; b++ )
+				{
+					if ( at[b] < 0 )
+						continue;
+					var now = animator.GetParentSpaceBone( renderer, _bones[at[b]].Index ).Rotation;
+					toResult += now.Distance( result.Bone( f, b ).Rotation );
+					toOwn += now.Distance( _locals[f * Names.Length + at[b]].Rotation );
+				}
+			}
+		}
+		finally
+		{
+			movie.ApplyFrame( back );
+		}
+		return toResult < toOwn;
 	}
 
 	/// <summary>

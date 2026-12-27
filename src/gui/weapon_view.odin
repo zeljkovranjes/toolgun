@@ -874,13 +874,13 @@ weapon_view_build :: proc() {
 
 // A character's model skinned to a pose: of maps its bones to world's, those
 // without one staying at rest on their parents.
-add_rig_view :: proc(b: ^Batch, materials: ^[dynamic]raster.Material, c: Camera3, view: ^Rig_View, of: []int, world: []weapon.XForm, t: Palette, unit := f32(1)) {
+add_rig_view :: proc(b: ^Batch, materials: ^[dynamic]raster.Material, c: Camera3, view: ^Rig_View, of: []int, world: []weapon.XForm, t: Palette, scales: [][3]f32 = nil) {
 	base := u16(len(materials))
 	append(materials, ..view.materials)
 	for bone, i in view.source.skeleton.bones {
 		if j := of[i]; j >= 0 && j < len(world) {
 			x := world[j]
-			view.world[i] = linalg.matrix4_from_trs_f32(x.pos, x.rot, {unit, unit, unit})
+			view.world[i] = linalg.matrix4_from_trs_f32(x.pos, x.rot, scales == nil ? {1, 1, 1} : scales[i])
 		} else {
 			r := bone.rest
 			m := linalg.matrix4_from_trs_f32(r.translation, r.rotation, r.scale)

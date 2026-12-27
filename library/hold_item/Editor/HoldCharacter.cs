@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -57,6 +59,13 @@ public sealed class HoldCharacter
 	private DateTime _seen;
 	private bool _again;
 
+	/// <summary>The item's file for Toolgun. The scene says what the item is, not the document.</summary>
+	private string _prepared;
+
+	/// <summary>Turned off for the item, and on again when the change is cancelled.</summary>
+	private readonly List<Rigidbody> _bodies = new();
+	private readonly List<ModelPhysics> _ragdolls = new();
+
 	private string DocumentPath => Path.Combine( Folder, "hold.json" );
 
 	public static string Root => Path.Combine( Project.Current.GetRootPath(), ".toolgun", "hold" );
@@ -75,15 +84,19 @@ public sealed class HoldCharacter
 		_saved = JsonSerializer.Serialize( Document );
 		if ( !_capture.Moves )
 		{
-			Fail( "Nothing moves in this time. If an AnimGraph moves the character, use \"AnimGraph Parameters to Bones\" first." );
+			Fail( Still );
 			return;
 		}
 		// A result put into the movie before is not fitted again: the motion it came from is still here.
-		if ( !_capture.Is( HoldFrames.Read( Folder ) ) )
+		if ( !_capture.Is( HoldFrames.Read( Folder ), movie.Full ) )
 		{
-			Document.Blocks.Clear();
-			Document.Moments.Clear();
-			_saved = JsonSerializer.Serialize( Document );
+			// What is set for a time counts only for the motion it was set for.
+			if ( !_capture.Is( Folder ) )
+			{
+				Document.Blocks.Clear();
+				Document.Moments.Clear();
+				_saved = JsonSerializer.Serialize( Document );
+			}
 			var hanger = Item?.Parent?.Name ?? "";
 			var left = hanger.EndsWith( "_l", StringComparison.OrdinalIgnoreCase ) || hanger.Contains( "left", StringComparison.OrdinalIgnoreCase );
 			_capture.Write( Folder, renderer, renderer.GameObject.Name, left ? "left" : "right" );
@@ -95,6 +108,8 @@ public sealed class HoldCharacter
 		}
 		_ = Prepare();
 	}
+
+	private const string Still = "Nothing moves in this time. If an AnimGraph moves the character, use \"AnimGraph Parameters to Bones\" and Apply first.";
 
 	/// <summary>What hangs from a hand or a hold bone and is not worn.</summary>
 	private static GameObject HeldBy( SkinnedModelRenderer renderer ) =>
@@ -112,37 +127,80 @@ public sealed class HoldCharacter
 			Fail( "Select an object with a model, then press Use selected." );
 			return;
 		}
+		if ( !_capture.Moves )
+		{
+			Fail( Still );
+			return;
+		}
+		if ( item != Item && Frames is not null )
+		{
+			// The item before keeps its own motion.
+			Frames = null;
+			_movie.Restart();
+			PhysicsBack( _bodies );
+			Restarted?.Invoke();
+		}
 		Item = item;
 		_capture.ReadHanger( _movie, item );
 		_ = Prepare();
 	}
 
+	/// <summary>The pending change was taken back: others have to show theirs again.</summary>
+	public Action Restarted { get; set; }
+
 	/// <summary>Finds the hand spots of the item the first time it is used.</summary>
 	private async Task Prepare()
 	{
-		var renderer = Item.GetComponent<ModelRenderer>();
-		var name = Regex.Replace( Path.GetFileNameWithoutExtension( renderer.Model.ResourcePath ?? Item.Name ).ToLowerInvariant(), "[^a-z0-9_]+", "_" );
+		try
+		{
+			await PrepareItem( Item );
+		}
+		catch ( Exception e )
+		{
+			Broken( e );
+		}
+	}
+
+	private async Task PrepareItem( GameObject item )
+	{
+		var renderer = item.GetComponent<ModelRenderer>();
+		var scale = item.WorldScale.x / Math.Max( Renderer.WorldScale.x, .001f );
+		var path = renderer.Model.ResourcePath ?? item.Name;
+		var name = Path.GetFileNameWithoutExtension( path );
+		// Models in two folders can have one name, and one model two sizes.
+		var id = Convert.ToHexString( SHA256.HashData( Encoding.UTF8.GetBytes( FormattableString.Invariant( $"{path}|{scale:0.###}" ) ) ) )[..6].ToLowerInvariant();
+		var file = $"{Regex.Replace( name.ToLowerInvariant(), "[^a-z0-9_]+", "_" )}_{id}";
 		var items = Path.Combine( Root, "items" );
-		var prepared = Path.Combine( items, name + ".hold_item.json" );
+		var prepared = Path.Combine( items, file + ".hold_item.json" );
 		if ( !File.Exists( prepared ) )
 		{
 			Busy = true;
 			Problem = null;
 			Changes++;
 			Directory.CreateDirectory( items );
-			var shape = Path.Combine( items, name + ".glb" );
+			var shape = Path.Combine( items, file + ".glb" );
 			string problem;
 			try
 			{
-				HoldCapture.WriteShape( renderer.Model, Item.WorldScale.x / Math.Max( Renderer.WorldScale.x, .001f ), shape );
-				problem = await HoldToolgun.Run( "hold", "item", shape, "--to", prepared );
+				HoldCapture.WriteShape( renderer.Model, scale, shape );
+				problem = await HoldToolgun.Run( "hold", "item", shape, "--to", prepared, "--name", name );
 			}
 			catch ( Exception e ) when ( e is InvalidOperationException or IOException )
 			{
 				problem = e.Message;
 			}
+			if ( Item != item )
+			{
+				// Another one was chosen meanwhile, and may wait for this.
+				if ( _again )
+				{
+					Busy = false;
+					_ = Fit();
+				}
+				return;
+			}
 			Busy = false;
-			if ( !_movie.Alive )
+			if ( _movie.Closed || !_movie.Alive )
 				return;
 			if ( problem is not null )
 			{
@@ -152,15 +210,61 @@ public sealed class HoldCharacter
 		}
 		// Physics would pull it out of the hands while the movie plays, and a ragdoll the bones
 		// it hangs from.
-		foreach ( var body in Item.GetComponents<Rigidbody>() )
+		foreach ( var body in item.GetComponents<Rigidbody>().Where( b => b.MotionEnabled ).ToArray() )
+		{
 			body.MotionEnabled = false;
+			_bodies.Add( body );
+		}
 		foreach ( var ragdoll in Renderer.GameObject.GetComponents<ModelPhysics>().Where( p => p.Enabled ).ToArray() )
 		{
 			ragdoll.Enabled = false;
-			Note = $"The ragdoll of {Renderer.GameObject.Name} was turned off, because it pulls the item away.";
+			_ragdolls.Add( ragdoll );
 		}
-		Document.Item = prepared;
+		var off = _ragdolls.Select( _ => $"the ragdoll of {Renderer.GameObject.Name}" ).Concat( _bodies.Select( _ => $"the physics of {item.Name}" ) ).Distinct().ToArray();
+		Note = off.Length == 0 ? null : $"Turned off, because it pulls the item away: {string.Join( ", ", off )}. Cancel turns it on again.";
+		Document.Item = _prepared = prepared;
 		Write();
+	}
+
+	private static void PhysicsBack( List<Rigidbody> bodies )
+	{
+		foreach ( var body in bodies.Where( b => b.IsValid() ) )
+			body.MotionEnabled = true;
+		bodies.Clear();
+	}
+
+	/// <summary>
+	/// The change was applied, cancelled or left behind. Unless it is in the movie now, the scene
+	/// gets its physics back.
+	/// </summary>
+	public void End()
+	{
+		if ( _bodies.Count + _ragdolls.Count == 0 || Applied() )
+			return;
+		PhysicsBack( _bodies );
+		foreach ( var ragdoll in _ragdolls.Where( r => r.IsValid() ) )
+			ragdoll.Enabled = true;
+		_ragdolls.Clear();
+	}
+
+	private bool Applied()
+	{
+		try
+		{
+			return Frames is not null && Renderer.IsValid() && _capture.Applied( _movie, Renderer, Frames );
+		}
+		catch ( MovieMakerChanged )
+		{
+			return false;
+		}
+	}
+
+	/// <summary>Such as an object that was deleted meanwhile.</summary>
+	private void Broken( Exception e )
+	{
+		if ( e is not MovieMakerChanged )
+			Log.Warning( $"Hold item: {e}" );
+		Fail( e is MovieMakerChanged ? e.Message : $"This did not work: {e.Message}" );
 	}
 
 	private void Fail( string problem )
@@ -219,6 +323,7 @@ public sealed class HoldCharacter
 		var revision = Document.Revision;
 		Document = JsonSerializer.Deserialize<HoldDocument>( from.Pop() );
 		Document.Revision = revision;
+		Document.Item = _prepared ?? Document.Item;
 		_changed = 10f;
 		Write();
 	}
@@ -241,6 +346,12 @@ public sealed class HoldCharacter
 		_redo.Clear();
 		_changed = 10f;
 		Document = document;
+		if ( _prepared is not null && Document.Item != _prepared )
+		{
+			Document.Item = _prepared;
+			Write();
+			return;
+		}
 		_saved = JsonSerializer.Serialize( Document );
 		_ = Fit();
 	}
@@ -251,9 +362,9 @@ public sealed class HoldCharacter
 		{
 			await FitAll();
 		}
-		catch ( MovieMakerChanged e )
+		catch ( Exception e )
 		{
-			Fail( e.Message );
+			Broken( e );
 		}
 	}
 
@@ -270,7 +381,7 @@ public sealed class HoldCharacter
 		{
 			_again = false;
 			var problem = await HoldToolgun.Run( "hold", "fit", Folder );
-			if ( !_movie.Alive )
+			if ( _movie.Closed || !_movie.Alive )
 			{
 				Busy = false;
 				return;
@@ -292,8 +403,10 @@ public sealed class HoldCharacter
 	}
 
 	/// <summary>The result as Movie Maker's pending change.</summary>
-	private void Show()
+	public void Show()
 	{
+		if ( Frames is null )
+			return;
 		_shown.UnionWith( Frames.Bones );
 		var item = Item.IsValid() ? _movie.TrackOf( Item ) : null;
 		_movie.Show( _capture.Tracks( Frames, _shown, Renderer, _object, _component, item, Item ) );

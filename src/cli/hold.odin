@@ -9,7 +9,7 @@ import "../domain/hold"
 import "../domain/weapon"
 import "../usecases"
 
-// toolgun hold item FILE --to NEW.hold_item.json [--use KIND] [--type TYPE]
+// toolgun hold item FILE --to NEW.hold_item.json [--name NAME] [--use KIND] [--type TYPE]
 // toolgun hold start FILE --to FOLDER [--clip NAME] [--from S] [--until S]
 // toolgun hold fit FOLDER [--item FILE.hold_item.json]: an item a character
 // holds in a motion. Movie Maker's Hold item runs the last one.
@@ -18,7 +18,7 @@ hold_command :: proc(s: usecases.Services, args: []string) -> int {
 	if len(args) == 0 {
 		return usage_error("hold needs item, start, fit or save")
 	}
-	parsed, error, ok := parse_arguments(args[1:], {"to", "use", "type", "clip", "from", "until", "item", "engine"}, 1, {"overwrite"})
+	parsed, error, ok := parse_arguments(args[1:], {"to", "name", "use", "type", "clip", "from", "until", "item", "engine"}, 1, {"overwrite"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -60,6 +60,9 @@ hold_command :: proc(s: usecases.Services, args: []string) -> int {
 		item, problem := usecases.hold_item_prepare(s, path, to, use, type, engine = engine_for(s, parsed))
 		if problem != "" {
 			return failure(problem)
+		}
+		if name := parsed.flags["name"]; name != "" {
+			item.name = name
 		}
 		if !s.files.write_file(to, transmute([]byte)usecases.hold_item_text(&item)) {
 			return failure(fmt.tprintf("Cannot write %s.", to))

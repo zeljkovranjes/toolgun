@@ -10,6 +10,7 @@ import "core:testing"
 import "../src/adapters"
 import "../src/domain/hold"
 import "../src/domain/weapon"
+import "../src/formats/model"
 import "../src/usecases"
 
 @(private = "file")
@@ -196,16 +197,115 @@ the_hand_goes_to_the_grip_behind_the_magazine :: proc(t: ^testing.T) {
 	folder := temp_folder(t)
 	defer os.remove_all(folder)
 	s := adapters.os_services()
-	mesh := fmt.tprintf("%s/rifle.glb", folder)
-	if !testing.expect(t, boxes_glb(mesh, RIFLE)) {
-		return
+	// An M4: its short stock has a bump, and its receiver, grip and magazine
+	// hang below the handguard as one.
+	carbine := []Block3 {
+		{{-15.5, -.7, -1.9}, {-13.5, .7, 3}},
+		{{-13.5, -.7, -.4}, {-11.6, .7, 3}},
+		{{-11.6, -.6, .3}, {-9, .6, 3}},
+		{{-11, -.3, 0}, {-10.6, .3, .4}},
+		// The grip is hollow, its front wall the thickest.
+		{{-9, -.5, -3.4}, {-8.8, .5, 3}},
+		{{-6.8, -.5, -3.4}, {-6.2, .5, 3}},
+		{{-9, -.5, -3.4}, {-6.2, -.35, 3}},
+		{{-9, .35, -3.4}, {-6.2, .5, 3}},
+		{{-6.2, -.7, -.83}, {.3, .7, 4.8}},
+		{{-3, -.45, -5.1}, {.3, .45, 0}},
+		{{.3, -1.1, 1.04}, {7, 1.1, 3.6}},
+		{{7, -.35, 1.85}, {15.5, .35, 2.65}},
 	}
-	session, error := usecases.weapon_open(s, {path = mesh, character = .Human, scale = 1}, context.temp_allocator)
+	for c in ([]struct {
+		name:     string,
+		boxes:    []Block3,
+		from, to: f32,
+	}{{"rifle", RIFLE, -11, -7}, {"carbine", carbine, -8.4, -6.9}}) {
+		mesh := fmt.tprintf("%s/%s.glb", folder, c.name)
+		if !testing.expect(t, boxes_glb(mesh, c.boxes)) {
+			return
+		}
+		session, error := usecases.weapon_open(s, {path = mesh, character = .Human, scale = 1}, context.temp_allocator)
+		if !testing.expect_value(t, error, "") {
+			return
+		}
+		x := session.setup.primary.contact.x
+		testing.expectf(t, x > c.from && x < c.to, "%s: the hand is at %v, the grip is from %v to %v", c.name, x, c.from, c.to)
+		// The other one is ahead of the magazine, not round it.
+		if support, has := session.setup.support.?; testing.expectf(t, has, "%s: no place for the other hand", c.name) {
+			testing.expectf(t, support.contact.x > 1, "%s: the other hand is at %v", c.name, support.contact.x)
+		}
+	}
+}
+
+// An item is held the same by either hand: every fingertip of one is across
+// the item from the other's, the thumb's too.
+@(test)
+the_other_hand_holds_as_the_first :: proc(t: ^testing.T) {
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	s := adapters.os_services()
+	_, item := prepared(t, s, folder, "rifle", RIFLE)
+	human, error := weapon.character_load(.Human, context.temp_allocator)
 	if !testing.expect_value(t, error, "") {
 		return
 	}
-	x := session.setup.primary.contact.x
-	testing.expectf(t, x > -11 && x < -7, "the hand is at %v, the grip at -10 to -8", x)
+	rig, ok := weapon.character_rig_from(&human.skeleton, allocator = context.temp_allocator)
+	if !testing.expect(t, ok) {
+		return
+	}
+	tips :: proc(rig: ^weapon.Hand_Rig, pose: ^weapon.Hand_Pose) -> (out: [weapon.Finger_Kind]weapon.Vec3) {
+		bones := rig.skeleton.bones
+		for &f in rig.fingers {
+			// A finger's first joint may hang from a bone of the palm.
+			x := weapon.XFORM_IDENTITY
+			for b := bones[f.joints[0]].parent; b != rig.hand; b = bones[b].parent {
+				x = weapon.compose(bones[b].rest, x)
+			}
+			x = weapon.compose(pose.wrist, x)
+			for b, j in f.joints {
+				x = weapon.compose(x, {bones[b].rest.pos, weapon.pose_local_rotation(pose, rig, &f, j)})
+			}
+			out[f.kind] = weapon.transform_point(x, f.along[len(f.along) - 1] * f.lengths[len(f.lengths) - 1])
+		}
+		return
+	}
+	held := &item.held[.Human]
+	for spot in hold.Spot {
+		right, left := tips(&rig.right, &held.hands[spot][.Right]), tips(&rig.left, &held.hands[spot][.Left])
+		for finger in weapon.Finger_Kind {
+			across := weapon.Vec3{right[finger].x, -right[finger].y, right[finger].z}
+			testing.expectf(t, weapon.distance(across, left[finger]) < .02, "%v %v: %v in off", spot, finger, weapon.distance(across, left[finger]))
+		}
+	}
+}
+
+// The second hand is at the end of a sword and ahead on a rifle, so the hand
+// at the guard is the one further from the body.
+@(test)
+a_sword_points_away_from_who_holds_it :: proc(t: ^testing.T) {
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	s := adapters.os_services()
+	session_folder := fmt.tprintf("%s/session", folder)
+	if !hold_motion(t, session_folder) {
+		return
+	}
+	path, item := prepared(t, s, folder, "sword", {{{-8, -.5, -.6}, {4, .5, .6}}, {{4, -.4, -3}, {5, .4, 3}}, {{5, -.15, -1}, {42, .15, 1}}}, nil, .Melee)
+	if !testing.expect(t, item.held[.Human].has[.Support], "a long sword is for two hands") {
+		return
+	}
+	session, r, ok := fitted(t, s, session_folder, path)
+	if !ok {
+		return
+	}
+	testing.expect_value(t, r.main, hold.Side.Left)
+	f := 60
+	n := len(r.motion.skeleton.bones)
+	world := weapon.pose_world_alloc(r.motion.skeleton^, r.motion.locals[f * n:][:n])
+	palms := [hold.Side]weapon.Vec3{}
+	palms[.Left] = weapon.transform_point(world[session.rig.left.hand], session.rig.left.palm_center)
+	palms[.Right] = weapon.transform_point(world[session.rig.right.hand], session.rig.right.palm_center)
+	blade := weapon.rotate(r.item[f].rot, weapon.UNIT_X)
+	testing.expectf(t, weapon.dot(blade, palms[.Left] - palms[.Right]) > 0, "the blade points at the character: %v", blade)
 }
 
 @(test)
@@ -396,6 +496,52 @@ a_hold_is_saved_as_an_animation :: proc(t: ^testing.T) {
 	}
 }
 
+// Blender's armature is 100 times as large as what is in it.
+@(test)
+a_scaled_armature_keeps_its_size :: proc(t: ^testing.T) {
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	s := adapters.os_services()
+	first := fmt.tprintf("%s/first", folder)
+	if !hold_motion(t, first) {
+		return
+	}
+	own, own_error := usecases.hold_session_read(s, first, context.temp_allocator)
+	if !testing.expect_value(t, own_error, "") {
+		return
+	}
+	n := len(own.motion.skeleton.bones)
+	bones := make([]model.Bone, n + 1, context.temp_allocator)
+	bones[0] = {name = "Armature", parent = -1, rest = {rotation = 1, scale = 100}}
+	clip := model.Clip{name = "guard", fps = 30, frames = own.motion.frames, bone_count = n + 1}
+	clip.translations = make([][3]f32, clip.frames * (n + 1), context.temp_allocator)
+	clip.rotations = make([]quaternion128, clip.frames * (n + 1), context.temp_allocator)
+	clip.scales = make([][3]f32, clip.frames * (n + 1), context.temp_allocator)
+	for b, i in own.motion.skeleton.bones {
+		bones[i + 1] = {name = b.name, parent = b.parent + 1, rest = {b.rest.pos / 100, b.rest.rot, 1}}
+	}
+	for f in 0 ..< clip.frames {
+		clip.rotations[f * (n + 1)], clip.scales[f * (n + 1)] = 1, 100
+		for x, i in own.motion.locals[f * n:][:n] {
+			at := f * (n + 1) + i + 1
+			clip.translations[at], clip.rotations[at], clip.scales[at] = x.pos / 100, x.rot, 1
+		}
+	}
+	conversion := usecases.Conversion{source = {path = "guard.test", skeleton = {bones = bones, up_axis = .Z, unit_meters = .0254, unit_stated = true}}, clips = {clip}}
+	to, again := fmt.tprintf("%s/scaled.glb", folder), fmt.tprintf("%s/again", folder)
+	_, error := usecases.convert_write(s, &conversion, {to = to, animation_only = true})
+	testing.expect_value(t, error, "")
+	testing.expect_value(t, usecases.hold_session_start(s, to, "", again), "")
+	read, read_error := usecases.hold_session_read(s, again, context.temp_allocator)
+	if !testing.expect_value(t, read_error, "") {
+		return
+	}
+	m := len(read.motion.skeleton.bones)
+	a := weapon.pose_world_alloc(own.motion.skeleton^, own.motion.locals[60 * n:][:n])[own.rig.right.hand].pos
+	b := weapon.pose_world_alloc(read.motion.skeleton^, read.motion.locals[60 * m:][:m])[read.rig.right.hand].pos
+	testing.expectf(t, weapon.distance(a, b) < .05, "the hand is at %v, not %v", b, a)
+}
+
 @(test)
 what_is_set_for_a_hold_survives_the_file :: proc(t: ^testing.T) {
 	folder := temp_folder(t)
@@ -441,14 +587,20 @@ the_movie_maker_button_is_added_and_updated :: proc(t: ^testing.T) {
 	testing.expect_value(t, usecases.hold_button(s, folder), usecases.Hold_Button.Missing)
 	testing.expect_value(t, usecases.hold_button_install(s, folder), "")
 	testing.expect_value(t, usecases.hold_button(s, folder), usecases.Hold_Button.Installed)
-	// Another version: one file differs, one is gone since.
+	// Another version: one file differs. What someone put there stays.
 	editor := fmt.tprintf("%s/Libraries/hold_item/Editor", folder)
 	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/HoldWindow.cs", editor), transmute([]byte)string("// old")) == nil)
-	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/HoldGone.cs", editor), transmute([]byte)string("// old")) == nil)
+	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/Mine.cs", editor), transmute([]byte)string("// mine")) == nil)
 	testing.expect_value(t, usecases.hold_button(s, folder), usecases.Hold_Button.Old)
 	testing.expect_value(t, usecases.hold_button_install(s, folder), "")
 	testing.expect_value(t, usecases.hold_button(s, folder), usecases.Hold_Button.Installed)
-	testing.expect(t, !os.exists(fmt.tprintf("%s/HoldGone.cs", editor)))
+	testing.expect(t, os.exists(fmt.tprintf("%s/Mine.cs", editor)))
+	testing.expect_value(t, usecases.hold_button_remove(s, folder), "")
+	testing.expect_value(t, usecases.hold_button(s, folder), usecases.Hold_Button.Missing)
+	testing.expect(t, os.exists(fmt.tprintf("%s/Mine.cs", editor)) && !os.exists(fmt.tprintf("%s/HoldWindow.cs", editor)))
+	testing.expect(t, os.remove(fmt.tprintf("%s/Mine.cs", editor)) == nil)
+	testing.expect_value(t, usecases.hold_button_remove(s, folder), "")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/Libraries/hold_item", folder)))
 }
 
 @(private = "file")

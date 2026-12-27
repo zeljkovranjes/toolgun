@@ -47,6 +47,42 @@ find :: proc(s: ^weapon.Skeleton, names: ..string) -> int {
 	return -1
 }
 
+// The head and the hips by their names in any file: "mixamorig1:Head",
+// "Bip01 Head", "DEF-head", "J_Bip_C_Head".
+@(private)
+find_head :: proc(s: ^weapon.Skeleton) -> int {
+	return find_word(s, "head")
+}
+
+@(private)
+find_hips :: proc(s: ^weapon.Skeleton) -> int {
+	return find_word(s, "pelvis", "hips", "hip")
+}
+
+@(private = "file")
+find_word :: proc(s: ^weapon.Skeleton, words: ..string) -> int {
+	for word in words {
+		if i := find(s, word); i >= 0 {
+			return i
+		}
+	}
+	for word in words {
+		for b, i in s.bones {
+			name := strings.trim_right(b.name, "0123456789")
+			if len(name) <= len(word) || !strings.equal_fold(name[len(name) - len(word):], word) {
+				continue
+			}
+			// A word of its own: after a sign, or after a small letter in "RigHead".
+			before, first := name[len(name) - len(word) - 1], name[len(name) - len(word)]
+			small := before >= 'a' && before <= 'z'
+			if !small && !(before >= 'A' && before <= 'Z') || small && first >= 'A' && first <= 'Z' {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
 // The chest faces across its shoulders, whatever axes its bone has.
 @(private)
 chest_axes :: proc "contextless" (left, right, neck, hips: Vec3) -> (forward, up: Vec3) {
@@ -59,8 +95,7 @@ chest_axes :: proc "contextless" (left, right, neck, hips: Vec3) -> (forward, up
 
 // The turn that stands a skeleton of any file up, facing +X, in quarters.
 upright :: proc(s: ^weapon.Skeleton, rig: ^weapon.Character_Rig) -> Quat {
-	head := find(s, "head", "Bip01_Head1", "ValveBiped.Bip01_Head1", "mixamorig:Head")
-	hips := find(s, "pelvis", "hips", "ValveBiped.Bip01_Pelvis", "mixamorig:Hips")
+	head, hips := find_head(s), find_hips(s)
 	if head < 0 || hips < 0 || !rig.has_left {
 		return weapon.QUAT_IDENTITY
 	}
@@ -84,12 +119,12 @@ upright :: proc(s: ^weapon.Skeleton, rig: ^weapon.Character_Rig) -> Quat {
 body_read :: proc(m: ^Motion, rig: ^weapon.Character_Rig, allocator := context.temp_allocator) -> (b: Body, error: string) {
 	s := m.skeleton
 	b.rig = {.Left = &rig.left, .Right = &rig.right}
-	b.head = find(s, "head", "Bip01_Head1", "ValveBiped.Bip01_Head1", "mixamorig:Head")
+	b.head = find_head(s)
 	if b.head < 0 {
 		return b, "The character has no head bone."
 	}
 	b.neck = s.bones[b.head].parent
-	b.hips = find(s, "pelvis", "hips", "ValveBiped.Bip01_Pelvis", "mixamorig:Hips")
+	b.hips = find_hips(s)
 	if b.hips < 0 {
 		b.hips = 0
 	}
