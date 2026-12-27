@@ -27,7 +27,7 @@ Partner_Result :: struct {
 SIDES :: f32(24)
 // Between someone's hips and the end of what they carry.
 @(private = "file")
-STAND :: f32(13)
+STAND :: f32(11)
 
 // The item as two carry it: its length along the line between them.
 @(private = "file")

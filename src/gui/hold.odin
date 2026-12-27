@@ -964,8 +964,15 @@ hold_set_kind :: proc(kind: hold.Block_Kind) {
 		// Each hand has one: they change hands together.
 		side: hold.Side = kind == .Left ? .Left : .Right
 		c := hold_chosen()
-		if c.result != nil && c.result.main != side {
-			session := hold_session()
+		session := hold_session()
+		// What is set counts before what the last fit says.
+		main, known := session.document.main.?
+		if known && c.which == 1 {
+			main = main == .Left ? .Right : .Left
+		} else if !known && c.result != nil {
+			main, known = c.result.main, true
+		}
+		if known && main != side {
 			hold_swap_hands(&session.document)
 			hold_swap_hands(&session.other.document)
 			session.document.main = c.which == 0 ? side : side == .Left ? .Right : .Left
@@ -975,6 +982,11 @@ hold_set_kind :: proc(kind: hold.Block_Kind) {
 				}
 			}
 			hold_changed(apart = true)
+			return
+		}
+		// Clicked again before the swap is fitted: the holds shown are still
+		// the ones before it.
+		if app.hold.fitting != nil && len(c.document.blocks) == 0 {
 			return
 		}
 	}
@@ -993,6 +1005,10 @@ hold_swap_hands :: proc(d: ^hold.Document) {
 	turn :: proc(a: ^hold.Adjust) {
 		a.hands[.Left], a.hands[.Right] = a.hands[.Right], a.hands[.Left]
 		a.elbows[.Left], a.elbows[.Right] = a.elbows[.Right], a.elbows[.Left]
+		for &hand in a.hands {
+			// Outwards stays outwards.
+			hand.move.y, hand.turn.x, hand.turn.z = -hand.move.y, -hand.turn.x, -hand.turn.z
+		}
 	}
 	turn(&d.adjust)
 	for &b in d.blocks {
@@ -1004,6 +1020,7 @@ hold_swap_hands :: proc(d: ^hold.Document) {
 	}
 	for &a in d.actions {
 		a.side = a.side == .Left ? .Right : .Left
+		a.spot.y, a.out.y, a.turn.x, a.turn.z = -a.spot.y, -a.out.y, -a.turn.x, -a.turn.z
 	}
 	for &p in d.parts {
 		if hand, set := p.hand.?; set {

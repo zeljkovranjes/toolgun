@@ -194,7 +194,7 @@ meetings :: proc(goals: []Hand_Goal) -> []int {
 // Where a hand is that has gone share of the way. From beside the hip to over
 // the shoulder it swings round the shoulder; straight on it would fold the arm.
 @(private = "file")
-on_the_way :: proc(pose: ^weapon.Character_Pose, rig: ^weapon.Hand_Rig, f: ^Body_Frame, target: XForm, share: f32, side: Side, turned: ^Quat) -> (x: XForm) {
+on_the_way :: proc(pose: ^weapon.Character_Pose, rig: ^weapon.Hand_Rig, f: ^Body_Frame, target: XForm, share: f32, side: Side, turned: ^Quat) -> XForm {
 	w := weapon.pose_world_of(pose)
 	hand, shoulder := w[rig.hand], w[rig.upper_arm].pos
 	// Close to half a turn the shorter way changes sides from one frame to the
@@ -208,11 +208,11 @@ on_the_way :: proc(pose: ^weapon.Character_Pose, rig: ^weapon.Hand_Rig, f: ^Body
 		return target
 	}
 	angle := 2 * math.acos(clamp(turn.w, -1, 1))
-	x = XForm{weapon.lerp3(hand.pos, target.pos, share), weapon.q_normalize(weapon.q_mul(hand.rot, weapon.axis_angle({turn.x, turn.y, turn.z}, angle * share)))}
-	defer x.pos += round_trunk(f, hand.pos, target.pos, x.pos, share)
+	x := XForm{weapon.lerp3(hand.pos, target.pos, share), weapon.q_normalize(weapon.q_mul(hand.rot, weapon.axis_angle({turn.x, turn.y, turn.z}, angle * share)))}
 	from, to := hand.pos - shoulder, target.pos - shoulder
 	round := smoother((weapon.deg(weapon.v_angle_between(from, to)) - 60) / 60)
 	if round <= 0 {
+		x.pos += round_trunk(f, hand.pos, target.pos, x.pos, share)
 		return x
 	}
 	out := weapon.safe_normalize(f.shoulder[side] - f.shoulder[other(side)], {})
@@ -222,6 +222,7 @@ on_the_way :: proc(pose: ^weapon.Character_Pose, rig: ^weapon.Hand_Rig, f: ^Body
 	dir := arc(arc(a, middle, share), arc(middle, b, share), share)
 	far := weapon.length(from) + (weapon.length(to) - weapon.length(from)) * share
 	x.pos = weapon.lerp3(x.pos, shoulder + dir * far, round)
+	x.pos += round_trunk(f, hand.pos, target.pos, x.pos, share)
 	return x
 }
 

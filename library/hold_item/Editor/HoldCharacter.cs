@@ -236,6 +236,9 @@ public sealed class HoldCharacter
 		var named = Document.With == Path.GetFileName( from.Folder );
 		if ( named )
 			Document.With = null;
+		// Who carries already, or with someone else, is not taken away from there.
+		if ( With is { } next && (next._leads || next.CarriesFor is not null) )
+			(Document.With, named) = (null, true);
 		if ( _items[0] is null )
 			Fail( ChooseFirst );
 		else if ( named )

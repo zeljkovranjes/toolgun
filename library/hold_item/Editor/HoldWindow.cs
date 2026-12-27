@@ -460,7 +460,7 @@ public sealed class HoldWindow : Widget
 	}
 
 	/// <summary>The hand that is not on the item at this time, or not at the main grip while both are.</summary>
-	private static string FreeHand( HoldCharacter character, float time ) => character.Blocks.FirstOrDefault( b => time < b.To )?.Kind switch
+	private static string FreeHand( HoldCharacter character, float time ) => (character.Blocks.FirstOrDefault( b => time < b.To ) ?? character.Blocks.LastOrDefault())?.Kind switch
 	{
 		"left" => "right",
 		"right" => "left",
@@ -469,12 +469,16 @@ public sealed class HoldWindow : Widget
 
 	private const float ReloadSeconds = 2.3f;
 
+	/// <summary>Near the end it starts early enough to be over in time.</summary>
+	private static float ReloadFrom( HoldCharacter character ) => Math.Clamp( character.Playhead, 0f, Math.Max( character.Seconds - ReloadSeconds, 0f ) );
+
 	/// <summary>The entry of a menu that adds a reload, or says why it cannot be here.</summary>
 	public void AddReload( Editor.Menu menu )
 	{
 		if ( Character is not { Frames: not null } character || Magazine( character ) is not { } magazine )
 			return;
-		var why = Block?.Kind == "free" ? "nobody holds it here" : character.Seconds < ReloadSeconds ? $"needs {ReloadSeconds} s" : null;
+		var from = ReloadFrom( character );
+		var why = (character.Blocks.FirstOrDefault( b => from < b.To ) ?? character.Blocks.LastOrDefault())?.Kind == "free" ? "nobody holds it here" : character.Seconds < ReloadSeconds ? $"needs {ReloadSeconds} s" : null;
 		var option = menu.AddOption( why is null ? "Reload here" : $"Reload ({why})", "autorenew", () => Reload( character, magazine ) );
 		option.Enabled = why is null;
 	}
@@ -485,8 +489,7 @@ public sealed class HoldWindow : Widget
 	/// <summary>The free hand takes the magazine to the hip and brings a new one. All of it can be changed in the list.</summary>
 	public void Reload( HoldCharacter character, string magazine )
 	{
-		// Near the end it starts early enough to be over in time.
-		var from = Math.Clamp( character.Playhead, 0f, Math.Max( character.Seconds - ReloadSeconds, 0f ) );
+		var from = ReloadFrom( character );
 		var (hand, settings, spot) = (FreeHand( character, from ), character.Settings, character.SpotOf( magazine ));
 		var group = settings.Actions.Select( a => a.Group ).Concat( settings.Parts.Select( p => p.Group ) ).DefaultIfEmpty().Max() + 1;
 		settings.Actions.Add( new HoldAction { At = from + .4f, Stay = .1f, Ease = .35f, Side = hand, Spot = spot, Group = group } );
@@ -704,11 +707,15 @@ public sealed class HoldWindow : Widget
 		}
 	}
 
+	/// <summary>The hand the chosen item is in: what is set counts before what the last fit says.</summary>
+	private static string MainOf( HoldCharacter character ) =>
+		character.Document.Main is not { } main ? character.Info?.Main : character.Which == 0 ? main : main == "left" ? "right" : "left";
+
 	public void SetKind( string kind )
 	{
 		if ( Character is not { Frames: not null } character )
 			return;
-		if ( kind is "left" or "right" && character.Document.Other is { } other && character.Info?.Main != kind )
+		if ( kind is "left" or "right" && character.Document.Other is { } other && MainOf( character ) != kind )
 		{
 			// Each hand has one: they change hands together. Holds that are found are found anew.
 			character.Document.SwapHands();
@@ -719,6 +726,9 @@ public sealed class HoldWindow : Widget
 			character.Save();
 			return;
 		}
+		// Clicked again before the swap is fitted: the holds shown are still the ones before it.
+		if ( character.Document.Other is not null && character.Busy && character.Settings.Blocks.Count == 0 )
+			return;
 		character.OwnBlocks();
 		if ( character.Settings.BlockAt( character.Playhead ) is not { } block || block.Kind == kind )
 			return;

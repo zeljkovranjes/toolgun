@@ -58,7 +58,16 @@ public class HoldSettings
 	public void SwapHands()
 	{
 		static string Swap( string hand ) => hand switch { "left" => "right", "right" => "left", _ => hand };
-		static void Turn( HoldAdjust a ) => (a.Left, a.Right) = (a.Right, a.Left);
+		static void Turn( HoldAdjust a )
+		{
+			(a.Left, a.Right) = (a.Right, a.Left);
+			foreach ( var hand in new[] { a.Left, a.Right } )
+			{
+				// Outwards stays outwards.
+				hand.Move[1] = -hand.Move[1];
+				(hand.Turn[0], hand.Turn[2]) = (-hand.Turn[0], -hand.Turn[2]);
+			}
+		}
 		Turn( Adjust );
 		foreach ( var b in Blocks )
 		{
@@ -68,7 +77,11 @@ public class HoldSettings
 		foreach ( var m in Moments )
 			Turn( m.Adjust );
 		foreach ( var a in Actions )
+		{
 			a.Side = Swap( a.Side );
+			(a.Spot[1], a.Out[1]) = (-a.Spot[1], -a.Out[1]);
+			(a.Turn[0], a.Turn[2]) = (-a.Turn[0], -a.Turn[2]);
+		}
 		foreach ( var p in Parts )
 			p.Hand = Swap( p.Hand );
 	}
