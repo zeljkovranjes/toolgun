@@ -112,15 +112,69 @@ hold_move_find :: proc(k: Hold_Kept_Move) {
 @(private = "file")
 hold_actions_order :: proc() {
 	actions := hold_chosen().document.actions
-	i := &app.hold.move.index
-	for i^ > 0 && actions[i^].at < actions[i^ - 1].at {
-		slice.swap(actions, i^, i^ - 1)
-		i^ -= 1
+	m := &app.hold.move
+	for i in 1 ..< len(actions) {
+		for k := i; k > 0 && actions[k].at < actions[k - 1].at; k -= 1 {
+			slice.swap(actions, k, k - 1)
+			if m.kind == .Hand && (m.index == k || m.index == k - 1) {
+				m.index = m.index == k ? k - 1 : k
+			}
+		}
 	}
-	for i^ + 1 < len(actions) && actions[i^].at > actions[i^ + 1].at {
-		slice.swap(actions, i^, i^ + 1)
-		i^ += 1
+}
+
+// The number the chosen move shares with those made together with it, and how
+// many they are.
+hold_move_group :: proc() -> (group, count: int) {
+	action, part := hold_move_chosen()
+	group = action != nil ? action.group : part != nil ? part.group : 0
+	if group <= 0 {
+		return 0, 1
 	}
+	d := hold_chosen().document
+	for a in d.actions {
+		count += a.group == group ? 1 : 0
+	}
+	for p in d.parts {
+		count += p.group == group ? 1 : 0
+	}
+	return
+}
+
+// Brings the chosen move to a time, and all that were made with it by as much,
+// as far as they stay inside the motion.
+hold_move_drag :: proc(at: f32) {
+	group, _ := hold_move_group()
+	if group == 0 {
+		hold_move_time(at)
+		return
+	}
+	action, part := hold_move_chosen()
+	by := at - (action != nil ? action.at : part.at)
+	d := hold_chosen().document
+	low, high := max(f32), min(f32)
+	for a in d.actions {
+		if a.group == group {
+			low, high = min(low, a.at - a.ease), max(high, a.at + a.stay + a.ease)
+		}
+	}
+	for p in d.parts {
+		if p.group == group {
+			low, high = min(low, p.at), max(high, p.at + p.stay + p.ease)
+		}
+	}
+	by = clamp(by, min(-low, 0), max(hold_seconds() - high, 0))
+	if by == 0 {
+		return
+	}
+	for &a in d.actions {
+		a.at += a.group == group ? by : 0
+	}
+	for &p in d.parts {
+		p.at += p.group == group ? by : 0
+	}
+	hold_actions_order()
+	hold_changed()
 }
 
 hold_move_time :: proc(at: f32) {
@@ -159,8 +213,7 @@ hold_add_hand :: proc() {
 	if c.result == nil {
 		return
 	}
-	// The hand that is not at the grip has the time for it.
-	side: hold.Side = c.result.main == .Left ? .Right : .Left
+	side, _ := hold_free_side(s.time)
 	spot, out := hold_side_spot(c.which, side)
 	s.move = {.Hand, c.which, len(c.document.actions)}
 	c.document.actions = grown(c.document.actions, hold.Action{at = s.time, stay = .3, ease = .3, side = side, place = .Item, spot = spot, out = out})
@@ -193,6 +246,34 @@ hold_move_remove :: proc() {
 		return
 	}
 	s.move = {}
+	hold_changed(apart = true)
+}
+
+// Removes the chosen move and all that were made with it.
+hold_group_remove :: proc() {
+	group, _ := hold_move_group()
+	if group == 0 {
+		hold_move_remove()
+		return
+	}
+	d := hold_chosen().document
+	count := 0
+	for a in d.actions {
+		if a.group != group {
+			d.actions[count] = a
+			count += 1
+		}
+	}
+	d.actions = d.actions[:count]
+	count = 0
+	for p in d.parts {
+		if p.group != group {
+			d.parts[count] = p
+			count += 1
+		}
+	}
+	d.parts = d.parts[:count]
+	app.hold.move = {}
 	hold_changed(apart = true)
 }
 
@@ -288,8 +369,13 @@ hold_moves_panel :: proc() {
 			} else {
 				hold_part_panel(part)
 			}
-			if button("hold-move-remove", "Remove this move") {
-				hold_move_remove()
+			if row() {
+				_, together := hold_move_group()
+				if button("hold-move-remove", "Remove this move") {
+					hold_move_remove()
+				} else if together > 1 && button("hold-group-remove", "Remove whole reload") {
+					hold_group_remove()
+				}
 			}
 		}
 	}
@@ -301,8 +387,12 @@ hold_moves_panel :: proc() {
 		if len(parts) > 0 && button("hold-add-part", "+ Part") {
 			hold_add_part(parts)
 		}
-		if button("hold-add-reload", "Reload", enabled = hold_can_reload()) {
+		why := hold_reload_why()
+		if button("hold-add-reload", "Reload", enabled = why == "") {
 			hold_add_reload()
+		}
+		if why != "" {
+			hold_tip("hold-add-reload", why)
 		}
 	}
 }
@@ -332,9 +422,10 @@ hold_when :: proc(at, stay, ease: ^f32) {
 		hold_move_show()
 		return
 	}
-	if scrub("hold-move-stay", "Stays (s)", stay, .01, 0, 10) | scrub("hold-move-ease", "Way (s)", ease, .01, 0, 1.5) {
+	if scrub("hold-move-stay", "Stays (s)", stay, .01, 0, 10) | scrub("hold-move-ease", "Travel time (s)", ease, .01, 0, 1.5) {
 		hold_changed()
 	}
+	hold_tip("hold-move-ease", "How long the way there takes, and the way back.", slider = true)
 }
 
 @(private = "file")
@@ -455,7 +546,6 @@ hold_part_spot :: proc(which: int, name: string) -> (spot: weapon.Vec3) {
 	return low.x <= high.x ? (low + high) / 2 : {}
 }
 
-@(private = "file")
 hold_magazine :: proc() -> string {
 	for name in hold_parts(hold_which()) {
 		low := strings.to_lower(name, context.temp_allocator)
@@ -466,24 +556,58 @@ hold_magazine :: proc() -> string {
 	return ""
 }
 
-hold_can_reload :: proc() -> bool {
-	return hold_chosen().result != nil && hold_magazine() != ""
+// From the hand leaving until it is back.
+@(private = "file")
+RELOAD_SECONDS :: 2.3
+
+// Where a reload added now starts: at the playhead, or earlier to fit.
+@(private = "file")
+hold_reload_from :: proc() -> f32 {
+	return min(app.hold.time, hold_seconds() - RELOAD_SECONDS)
+}
+
+// Why no reload can be added here; "" when one can.
+hold_reload_why :: proc() -> string {
+	if hold_chosen().result == nil {
+		return "The item has to fit first."
+	}
+	if hold_magazine() == "" {
+		return "This item has no separate magazine."
+	}
+	from := hold_reload_from()
+	if from < 0 {
+		return fmt.tprintf("A reload takes %.1f s, and this motion is shorter.", f32(RELOAD_SECONDS))
+	}
+	_, held := hold_free_side(app.hold.time)
+	_, held_from := hold_free_side(from)
+	if !held || !held_from {
+		return "The item is let go here. Go to a time where a hand holds it."
+	}
+	return ""
 }
 
 // The free hand takes the magazine to the hip and brings a new one, as in
-// s&box. All of it can be changed in the list.
+// s&box. They stay together on the strip; each can be changed in the list.
 hold_add_reload :: proc() {
 	s := &app.hold
 	c := hold_chosen()
 	d := c.document
-	name, from := hold_magazine(), s.time
-	side: hold.Side = c.result.main == .Left ? .Right : .Left
+	name, from := hold_magazine(), hold_reload_from()
+	side, _ := hold_free_side(from)
 	at := hold_part_spot(c.which, name)
+	group := 0
+	for a in d.actions {
+		group = max(group, a.group)
+	}
+	for p in d.parts {
+		group = max(group, p.group)
+	}
+	group += 1
 	s.move = {.Hand, c.which, len(d.actions)}
-	d.actions = grown(d.actions, hold.Action{at = from + .4, stay = .1, ease = .35, side = side, place = .Item, spot = at})
-	d.actions = grown(d.actions, hold.Action{at = from + 1.05, stay = .15, ease = .35, side = side, place = .Hip})
-	d.actions = grown(d.actions, hold.Action{at = from + 1.75, stay = .15, ease = .35, side = side, place = .Item, spot = at})
-	d.parts = grown(d.parts, hold.Part_Move{part = strings.clone(name, job_allocator(s.shown)), at = from + .45, stay = 1.35, hand = side})
+	d.actions = grown(d.actions, hold.Action{at = from + .4, stay = .1, ease = .35, side = side, place = .Item, spot = at, group = group})
+	d.actions = grown(d.actions, hold.Action{at = from + 1.05, stay = .15, ease = .35, side = side, place = .Hip, group = group})
+	d.actions = grown(d.actions, hold.Action{at = from + 1.75, stay = .15, ease = .35, side = side, place = .Item, spot = at, group = group})
+	d.parts = grown(d.parts, hold.Part_Move{part = strings.clone(name, job_allocator(s.shown)), at = from + .45, stay = 1.35, hand = side, group = group})
 	hold_actions_order()
 	hold_move_show()
 	hold_changed(apart = true)

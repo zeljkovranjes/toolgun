@@ -39,7 +39,7 @@ public sealed class HoldStrip : Widget
 	public HoldStrip( HoldWindow window ) : base( window )
 	{
 		_window = window;
-		FixedHeight = 60;
+		FixedHeight = 68;
 		MouseTracking = true;
 		FocusMode = FocusMode.Click;
 		ToolTip = Help;
@@ -97,7 +97,7 @@ public sealed class HoldStrip : Widget
 		foreach ( var mark in character.Info?.Marks ?? new() )
 		{
 			Paint.SetBrush( Theme.Yellow );
-			Paint.DrawRect( new Rect( X( mark.From ), Top + Tall + 4, Math.Max( X( mark.To ) - X( mark.From ), 3 ), 4 ), 2 );
+			Paint.DrawRect( new Rect( X( mark.From ), Top + Tall + 4, Math.Max( X( mark.To ) - X( mark.From ), 7 ), 5 ), 2 );
 		}
 		foreach ( var moment in character.Settings.Moments )
 		{
@@ -116,7 +116,7 @@ public sealed class HoldStrip : Widget
 		{
 			var move = character.Settings.Parts[i];
 			Paint.SetBrush( move == _window.PartMove ? Color.White : Theme.TextLight );
-			Paint.DrawRect( new Rect( X( move.At ) - 4, MovesAt + 1, 8, 8 ), 1 );
+			Paint.DrawRect( new Rect( X( move.At ) - 4, PartsAt + 1, 8, 8 ), 1 );
 		}
 		Paint.SetPen( Color.White, 1 );
 		Paint.DrawLine( new Vector2( X( _drawn ), 0 ), new Vector2( X( _drawn ), Height ) );
@@ -125,11 +125,12 @@ public sealed class HoldStrip : Widget
 	/// <summary>Whether a hand move or a part was clicked last, which Delete removes then.</summary>
 	private bool _onMove;
 
-	private const float MovesAt = Top + Tall + 14;
+	/// <summary>Hands and parts have a row each, so that marks of one time do not hide each other.</summary>
+	private const float MovesAt = Top + Tall + 13, PartsAt = MovesAt + 11;
 
-	private int NearestOf( int count, Func<int, float> at, Vector2 point )
+	private int NearestOf( int count, Func<int, float> at, Vector2 point, float from )
 	{
-		if ( point.y < MovesAt - 3 )
+		if ( point.y < from || point.y > from + 13 )
 			return -1;
 		for ( var i = count - 1; i >= 0; i-- )
 		{
@@ -156,15 +157,22 @@ public sealed class HoldStrip : Widget
 			return;
 		e.Accepted = true;
 		var settings = Character.Settings;
-		_action = NearestOf( settings.Actions.Count, i => settings.Actions[i].At, e.LocalPosition );
-		_part = _action >= 0 ? -1 : NearestOf( settings.Parts.Count, i => settings.Parts[i].At, e.LocalPosition );
+		_action = NearestOf( settings.Actions.Count, i => settings.Actions[i].At, e.LocalPosition, MovesAt - 2 );
+		_part = _action >= 0 ? -1 : NearestOf( settings.Parts.Count, i => settings.Parts[i].At, e.LocalPosition, PartsAt - 2 );
 		if ( _action >= 0 )
 			_window.ChooseAction( _action );
 		else if ( _part >= 0 )
 			_window.ChoosePart( _part );
 		_onMove = _action >= 0 || _part >= 0;
 		if ( _onMove )
+		{
+			if ( e.RightMouseButton )
+			{
+				_action = _part = -1;
+				_window.OpenMoveMenu();
+			}
 			return;
+		}
 		_border = e.LeftMouseButton ? BorderAt( e.LocalPosition.x ) : -1;
 		if ( e.IsDoubleClick && e.LeftMouseButton )
 		{
@@ -188,16 +196,9 @@ public sealed class HoldStrip : Widget
 			ToolTip = MarkAt( Time( e.LocalPosition.x ) ) ?? Help;
 			return;
 		}
-		if ( _action >= 0 && _window.Action is { } action )
+		if ( _action >= 0 || _part >= 0 )
 		{
-			action.At = character.Playhead = Time( e.LocalPosition.x );
-			character.Save();
-			return;
-		}
-		if ( _part >= 0 && _window.PartMove is { } move )
-		{
-			move.At = character.Playhead = Time( e.LocalPosition.x );
-			character.Save();
+			_window.DragTo( Time( e.LocalPosition.x ) );
 			return;
 		}
 		if ( _border < 0 )
@@ -209,6 +210,9 @@ public sealed class HoldStrip : Widget
 		var blocks = character.Settings.Blocks;
 		var low = _border > 0 ? blocks[_border - 1].To : 0f;
 		blocks[_border].To = Math.Clamp( Time( e.LocalPosition.x ), low + .05f, Math.Max( blocks[_border + 1].To - .05f, low + .05f ) );
+		// The view shows the moment it is moved to.
+		character.Playhead = blocks[_border].To;
+		ToolTip = $"{blocks[_border].To:0.00} s";
 		character.Save();
 		Update();
 	}
@@ -234,6 +238,7 @@ public sealed class HoldStrip : Widget
 			"reach" => $"The {mark.Side} hand does not reach the item here.",
 			"jerk" => "The item moves in a jerk here.",
 			"wrist" => $"The {mark.Side} wrist bends far here.",
+			"away" => $"The {mark.Side} hand leaves here while only it holds the item.",
 			"unsure" => "Toolgun is not sure what the hands do here.",
 			_ => null,
 		};
@@ -254,7 +259,8 @@ public sealed class HoldStrip : Widget
 			menu.AddSeparator();
 		}
 		menu.AddOption( "Split here", "content_cut", () => _window.Split( time ) );
-		menu.AddOption( "Remove", "delete", _window.RemoveBlock );
+		menu.AddOption( "Remove this hold", "delete", _window.RemoveBlock );
+		_window.AddReload( menu );
 		if ( _window.MomentAt( time ) is { } moment )
 		{
 			menu.AddOption( "Remove adjusted moment", "timer_off", () =>

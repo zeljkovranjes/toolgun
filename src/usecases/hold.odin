@@ -795,7 +795,7 @@ document_read :: proc(o: jsondoc.Object) -> (d: hold.Document, error: string) {
 	d.moments = moments[:]
 	actions := make([dynamic]hold.Action)
 	for a in objects(o, "Actions") {
-		action := hold.Action{at = number(a, "At", 0), stay = clamp(number(a, "Stay", .2), 0, 60), ease = clamp(number(a, "Ease", .3), 0, 5), spot = three(a, "Spot"), out = three(a, "Out"), turn = three(a, "Turn"), close = number(a, "Close", 0)}
+		action := hold.Action{at = number(a, "At", 0), stay = clamp(number(a, "Stay", .2), 0, 60), ease = clamp(number(a, "Ease", .3), 0, 5), spot = three(a, "Spot"), out = three(a, "Out"), turn = three(a, "Turn"), close = number(a, "Close", 0), group = int(number(a, "Group", 0))}
 		action.side = side_of(a, "Side").? or_else .Left
 		action.place, _ = id_of(hold.PLACE_IDS, text_of(a, "Place"))
 		append(&actions, action)
@@ -804,7 +804,7 @@ document_read :: proc(o: jsondoc.Object) -> (d: hold.Document, error: string) {
 	d.actions = actions[:]
 	parts := make([dynamic]hold.Part_Move)
 	for m in objects(o, "Parts") {
-		append(&parts, hold.Part_Move{strings.clone(text_of(m, "Part")), number(m, "At", 0), clamp(number(m, "Stay", .1), 0, 600), clamp(number(m, "Ease", .08), 0, 5), three(m, "Move"), three(m, "Turn"), side_of(m, "Hand")})
+		append(&parts, hold.Part_Move{strings.clone(text_of(m, "Part")), number(m, "At", 0), clamp(number(m, "Stay", .1), 0, 600), clamp(number(m, "Ease", .08), 0, 5), three(m, "Move"), three(m, "Turn"), side_of(m, "Hand"), int(number(m, "Group", 0))})
 	}
 	d.parts = parts[:]
 	return d, ""
@@ -890,6 +890,9 @@ document_put :: proc(b: ^strings.Builder, d: ^hold.Document) {
 	for a, i in d.actions {
 		row(b, i)
 		fmt.sbprintf(b, "{{\"At\": %v, \"Stay\": %v, \"Ease\": %v, \"Side\": \"%s\", \"Place\": \"%s\", \"Close\": %v", a.at, a.stay, a.ease, hand(a.side), hold.PLACE_IDS[a.place], a.close)
+		if a.group > 0 {
+			fmt.sbprintf(b, ", \"Group\": %d", a.group)
+		}
 		three(b, "Spot", a.spot)
 		three(b, "Out", a.out)
 		three(b, "Turn", a.turn)
@@ -901,6 +904,9 @@ document_put :: proc(b: ^strings.Builder, d: ^hold.Document) {
 		strings.write_string(b, "{\"Part\": ")
 		put_text(b, m.part)
 		fmt.sbprintf(b, ", \"At\": %v, \"Stay\": %v, \"Ease\": %v", m.at, m.stay, m.ease)
+		if m.group > 0 {
+			fmt.sbprintf(b, ", \"Group\": %d", m.group)
+		}
 		if side, set := m.hand.?; set {
 			fmt.sbprintf(b, ", \"Hand\": \"%s\"", hand(side))
 		}

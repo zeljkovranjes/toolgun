@@ -70,6 +70,8 @@ Action :: struct {
 	spot, out:      Vec3,
 	turn:           Vec3,
 	close:          f32,
+	// Moves with one number above 0 were made together, such as a reload.
+	group:          int,
 }
 
 // A part of the item away from its place from at for stay seconds: by move and
@@ -79,6 +81,7 @@ Part_Move :: struct {
 	at, stay, ease: f32,
 	move, turn:     Vec3,
 	hand:           Maybe(Side),
+	group:          int,
 }
 
 // Moves in the item's own space (inches), turns as degrees about its axes.
@@ -196,8 +199,10 @@ Mark_Kind :: enum u8 {
 	Wrist,
 	// The detection was not sure of a block.
 	Unsure,
+	// The only hand that holds the item goes elsewhere.
+	Away,
 }
-MARK_IDS := [Mark_Kind]string{.Reach = "reach", .Jerk = "jerk", .Wrist = "wrist", .Unsure = "unsure"}
+MARK_IDS := [Mark_Kind]string{.Reach = "reach", .Jerk = "jerk", .Wrist = "wrist", .Unsure = "unsure", .Away = "away"}
 
 Mark :: struct {
 	from, to: f32,

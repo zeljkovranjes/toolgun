@@ -21,6 +21,7 @@ Hold_View_Draw :: struct {}
 Hold_Drag :: enum {
 	None,
 	Orbit,
+	Pan,
 	Move,
 	Turn,
 }
@@ -37,9 +38,16 @@ Item_View :: struct {
 @(private = "file")
 hv: struct {
 	yaw, pitch, zoom: f32,
+	// The camera's middle from where it is by itself.
+	pan:        weapon.Vec3,
 	drag:       Hold_Drag,
+	// Whether the middle button drags.
+	middle:     bool,
+	// The handle's axis that was taken, the point on its ring, and the way the
+	// handle stood then: it keeps that until it is let go.
 	axis:       int,
 	point:      weapon.Vec3,
+	rot:        weapon.Quat,
 	last:       [2]f32,
 	// Where the button went down, and whether the pointer left there since.
 	press:      [2]f32,
@@ -60,9 +68,16 @@ HANDLE :: f32(5)
 RING :: f32(3.5)
 @(private = "file")
 STEPS :: 40
+@(private = "file")
+YAW :: -30 * math.RAD_PER_DEG
+@(private = "file")
+PITCH :: 8 * math.RAD_PER_DEG
+// From the camera to its middle, at zoom 1.
+@(private = "file")
+AWAY :: f32(125)
 
 hold_view_reset :: proc() {
-	hv.yaw, hv.pitch, hv.zoom = math.to_radians(f32(-30)), math.to_radians(f32(8)), 1
+	hv.yaw, hv.pitch, hv.zoom, hv.pan = YAW, PITCH, 1, {}
 }
 
 hold_view_release :: proc() {
@@ -144,17 +159,46 @@ hold_world :: proc() -> []weapon.XForm {
 	return weapon.pose_world_alloc(motion.skeleton^, motion.locals[i * n:][:n])
 }
 
+// The middle of what the camera shows.
 @(private = "file")
-hold_camera :: proc(box: clay.BoundingBox, world: []weapon.XForm) -> (c: Camera3, ok: bool) {
+hold_target :: proc(world: []weapon.XForm) -> weapon.Vec3 {
 	session := hold_session()
-	if session == nil || len(world) == 0 || box.width <= 1 || box.height <= 1 {
+	chest := (world[session.rig.right.upper_arm].pos + world[session.rig.left.upper_arm].pos) / 2
+	return chest + {0, 0, -9 / hv.zoom} + hv.pan
+}
+
+// Closer to the chosen hand or item, and back to the whole character.
+@(private = "file")
+hold_zoom :: proc(world: []weapon.XForm, by: f32) {
+	old := hv.zoom
+	if len(world) == 0 {
 		return
 	}
-	right, left := &session.rig.right, &session.rig.left
-	chest := (world[right.upper_arm].pos + world[left.upper_arm].pos) / 2
-	target := chest + {0, 0, -9 / hv.zoom}
+	before := hold_target(world)
+	hv.zoom = clamp(old * by, .4, 8)
+	from, to := max(old, 1), max(hv.zoom, 1)
+	if to < from {
+		hv.pan *= (to - 1) / (from - 1)
+		return
+	}
+	focus, found := hold_part_at(world)
+	if action := hold_spot_action(); found && action != nil {
+		focus.pos = weapon.transform_point(hold_chosen().result.item[hold_frame_shown()], action.spot)
+	}
+	if found && to > from {
+		// It would stay where it is on screen with 1, and comes to the middle.
+		hv.pan += focus.pos + (before - focus.pos) * math.pow(from / to, 1.6) - hold_target(world)
+	}
+}
+
+@(private = "file")
+hold_camera :: proc(box: clay.BoundingBox, world: []weapon.XForm) -> (c: Camera3, ok: bool) {
+	if len(world) == 0 || box.width <= 1 || box.height <= 1 {
+		return
+	}
+	target := hold_target(world)
 	dir := [3]f32{math.cos(hv.pitch) * math.cos(hv.yaw), math.cos(hv.pitch) * math.sin(hv.yaw), math.sin(hv.pitch)}
-	c.pos = target + dir * 125 / hv.zoom
+	c.pos = target + dir * AWAY / hv.zoom
 	c.fwd = linalg.normalize(target - c.pos)
 	c.left = linalg.normalize(linalg.cross([3]f32{0, 0, 1}, c.fwd))
 	c.up = linalg.cross(c.fwd, c.left)
@@ -175,8 +219,21 @@ hold_spot_action :: proc() -> ^hold.Action {
 // spot on the item.
 @(private = "file")
 hold_handle :: proc(world: []weapon.XForm) -> (x: weapon.XForm, ok: bool) {
+	if hold_spot_action() != nil {
+		return
+	}
+	x, ok = hold_part_at(world)
+	if hv.drag == .Move || hv.drag == .Turn {
+		x.rot = hv.rot
+	}
+	return
+}
+
+// The chosen hand or item, along the item's axes.
+@(private = "file")
+hold_part_at :: proc(world: []weapon.XForm) -> (x: weapon.XForm, ok: bool) {
 	session, result := hold_session(), hold_chosen().result
-	if session == nil || result == nil || len(world) == 0 || hold_spot_action() != nil {
+	if session == nil || result == nil || len(world) == 0 {
 		return
 	}
 	x = result.item[hold_frame_shown()]
@@ -462,15 +519,20 @@ hold_view_panel :: proc() {
 	}
 	handle, has_handle := hold_handle(world)
 	if over && ui.wheel.y != 0 {
-		hv.zoom = clamp(hv.zoom * math.pow(1.15, ui.wheel.y), .4, 8)
+		hold_zoom(world, math.pow(1.15, ui.wheel.y))
 		ui.wheel = {}
 	}
 	on_handle := false
-	if ui.pressed && over {
+	middle := hold_buttons.middle
+	hold_buttons.middle = false
+	if over && (ui.pressed && !hv.middle || middle && hv.drag == .None) {
 		hv.drag, hv.last, hv.press, hv.moved = .Orbit, ui.pointer, ui.pointer, false
-		if has_camera && has_handle {
+		hv.middle = middle
+		if middle || sdl.GetModState() & sdl.KMOD_SHIFT != {} {
+			hv.drag = .Pan
+		} else if has_camera && has_handle {
 			if axis, point, hit := handle_hit(camera, handle, ui.pointer); hit {
-				hv.drag, hv.axis, hv.point = s.turn == 0 ? .Move : .Turn, axis, point
+				hv.drag, hv.axis, hv.point, hv.rot = s.turn == 0 ? .Move : .Turn, axis, point, handle.rot
 				s.playing = false
 			}
 		}
@@ -484,14 +546,17 @@ hold_view_panel :: proc() {
 			pick, found := hold_pick(camera, world, ui.pointer)
 			if clicking {
 				hold_view_click(pick, found)
+				if !found && ui.double {
+					hold_view_reset()
+				}
 				ui.again = true
 			} else if found {
 				tooltip(hold_pick_name(pick), .Regular)
 			}
 		}
 	}
-	if !ui.down {
-		hv.drag = .None
+	if hv.middle ? .MIDDLE not_in sdl.GetMouseState(nil, nil) : !ui.down {
+		hv.drag, hv.middle = .None, false
 	}
 	move := ui.pointer - hv.last
 	if hv.drag != .None && move != {} {
@@ -501,6 +566,14 @@ hold_view_panel :: proc() {
 		case .Orbit:
 			hv.yaw -= move.x * .01
 			hv.pitch = clamp(hv.pitch + move.y * .01, -1.45, 1.45)
+		case .Pan:
+			if has_camera {
+				hv.pan += (camera.left * move.x + camera.up * move.y) * AWAY / hv.zoom / camera.focal
+				// Never out of sight.
+				if far := weapon.length(hv.pan); far > 60 {
+					hv.pan *= 60 / far
+				}
+			}
 		case .Move:
 			if from, to, ok := handle_arrow(camera, handle, hv.axis); ok && has_handle {
 				d := to - from
@@ -519,7 +592,9 @@ hold_view_panel :: proc() {
 				b, _, ok_b := project3(camera, weapon.transform_point(handle, (hv.point + weapon.cross(unit, hv.point) * .1) * radius))
 				if d := b - a; ok_a && ok_b && linalg.dot(d, d) > 1e-3 {
 					_, turn := hold_move_turn(hold_adjust(true))
-					turn[hv.axis] += math.to_degrees(linalg.dot(move, d) / linalg.dot(d, d) * .1)
+					by := linalg.dot(move, d) / linalg.dot(d, d) * .1
+					turn[hv.axis] += math.to_degrees(by)
+					hv.point = weapon.rotate(weapon.axis_angle(unit, by), hv.point)
 					hold_changed()
 				}
 			}
@@ -541,6 +616,10 @@ hold_view_panel :: proc() {
 				text = "Reading the motion…"
 			case s.shown == nil && s.asked != "":
 				text = "Loading the character from s&box…"
+			case s.shown == nil && s.root != "" && s.button == .Missing:
+				text = "Press Add to Movie Maker on the right. Or open an animation, or drop it here."
+			case s.shown == nil && s.root != "" && s.button == .Old:
+				text = "Press Update in Movie Maker on the right."
 			case s.shown == nil && hold_live_ready():
 				text = "Click a character on the right to load it from your movie."
 			case s.shown == nil:
@@ -554,11 +633,53 @@ hold_view_panel :: proc() {
 				if clay.UI()({layout = {sizing = {clay.SizingFit({max = px(420)}), fit()}}, floating = {attachTo = .Parent, attachment = {element = .CenterCenter, parent = .CenterCenter}}}) {
 					muted(text)
 				}
-				return
 			}
-			if clay.UI()({layout = {sizing = {fit(), fit()}, padding = pad(SPACE_2, SPACE_1)}, floating = {attachTo = .Parent, attachment = {element = .RightBottom, parent = .RightBottom}, offset = {-px(SPACE_2), -px(SPACE_2)}}, backgroundColor = t.raised, cornerRadius = clay.CornerRadiusAll(px(CORNER))}) {
-				label(hold_spot_action() != nil ? "Click the item where the hand goes · drag to turn · wheel to zoom" : "Click a hand or the item to choose it · drag its handle to adjust · drag elsewhere to turn · wheel to zoom", t.text_muted, SIZE_SMALL, wrap = .None)
+		}
+	}
+	if hold_session() != nil {
+		hold_view_hint()
+	}
+}
+
+// What the mouse does, under the view so that it is never before anything; as
+// much of it as there is room for.
+@(private = "file")
+hold_view_hint :: proc() {
+	t := ui.theme
+	choose := [3]string{
+		"Click a hand or the item to choose it · drag its handle to adjust · drag elsewhere to turn · wheel to zoom · Shift-drag to move the view · double-click empty space to reset",
+		"Click to choose · drag a handle to adjust · drag to turn · wheel to zoom · Shift-drag to move · double-click to reset",
+		"Click to choose · drag to turn · wheel to zoom · Shift-drag to move",
+	}
+	spot := [3]string{
+		"Click the item where the hand goes · drag to turn · wheel to zoom · Shift-drag to move the view · double-click empty space to reset",
+		"Click where the hand goes · drag to turn · wheel to zoom · Shift-drag to move",
+		"Click where the hand goes · drag to turn · wheel to zoom",
+	}
+	texts := hold_spot_action() != nil ? spot : choose
+	if clay.UI()({
+		layout = {sizing = {grow(), fit()}, padding = pad(SPACE_2, SPACE_1), childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
+		backgroundColor = t.surface,
+	}) {
+		id := clay.ID("hold-hint")
+		room := element_width(id)
+		text := texts[2]
+		for longer in texts {
+			if text_width(longer, .Regular, pxu(SIZE_SMALL)) <= room {
+				text = longer
+				break
 			}
+		}
+		if clay.UI(id)({layout = {sizing = {grow(), fit()}}, clip = {horizontal = true}}) {
+			label(elide(text, .Regular, pxu(SIZE_SMALL), room), t.text_muted, SIZE_SMALL, wrap = .None)
+		}
+		if text != texts[0] && hovered(id) {
+			tooltip(texts[0], .Regular)
+		}
+		if button("hold-view-reset", "Reset view", enabled = hv.yaw != YAW || hv.pitch != PITCH || hv.zoom != 1 || hv.pan != {}) {
+			hold_view_reset()
+			// Space plays again.
+			ui.focus = 0
 		}
 	}
 }
@@ -651,7 +772,7 @@ hold_view_draw :: proc(box: clay.BoundingBox) {
 	}
 	colors := [3]clay.Color{t.error, t.success, t.info}
 	for k in 0 ..< 3 {
-		width := max(2, px(2.5)) * (hv.drag != .None && hv.drag != .Orbit && hv.axis == k ? 1.6 : 1)
+		width := max(2, px(2.5)) * ((hv.drag == .Move || hv.drag == .Turn) && hv.axis == k ? 1.6 : 1)
 		if app.hold.turn == 0 {
 			if from, to, seen := handle_arrow(c, handle, k); seen {
 				stroke(from, to, width, to_fcolor(colors[k]))

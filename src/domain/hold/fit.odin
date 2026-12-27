@@ -91,7 +91,7 @@ fit :: proc(m: Motion, rig: ^weapon.Character_Rig, item: ^Item, document: Docume
 	goals := hand_goals(item, &body, &r, hands, weights, document)
 	reach_item(item, &body, &r, hands, goals, weights, document)
 	move_parts(&r, goals, document.parts, allocator)
-	r.marks = check(&m, &body, &r, goals, allocator)
+	r.marks = check(&m, &body, &r, goals, document.actions, allocator)
 	if partner != nil {
 		r.partner = fit_partner(item, &other_body, &body, partner, &r, weights, document, allocator)
 	}
@@ -394,12 +394,14 @@ roll_upright :: proc(item: ^Item, body: ^Body, r: ^Result, hands: []Hands_At, we
 		ahead := weapon.rotate(x.rot, weapon.UNIT_X)
 		return smoother((math.sqrt(max(1 - ahead.z * ahead.z, 0)) - .4) / .35)
 	}
-	side_of :: proc(b: Block, main: Side, use: Use_Kind) -> (Side, bool) {
+	side_of :: proc(b: Block, main: Side, use: Use_Kind, around: bool) -> (Side, bool) {
 		if b.kind == .Left || b.kind == .Right {
 			return b.kind == .Left ? .Left : .Right, true
 		}
-		return main, b.kind == .Use && use != .Shoulder && use != .Chest
+		return main, b.kind == .Use && use != .Shoulder && use != .Chest || b.kind == .Both && around
 	}
+	// Both hands around one grip hold it as one does.
+	around := item.has[.Support] && !item.heavy && grips_apart(body, &hands[0]) < 3.5
 	share, set := wanted.?
 	if !set {
 		if item.use != .Shoulder && item.use != .Eyes || !item.has_trigger {
@@ -407,7 +409,7 @@ roll_upright :: proc(item: ^Item, body: ^Body, r: ^Result, hands: []Hands_At, we
 		}
 		off, total: f32
 		for b, k in r.blocks {
-			if _, one := side_of(b, r.main, item.use); !one {
+			if _, one := side_of(b, r.main, item.use, around); !one {
 				continue
 			}
 			for x, i in paths[k] {
@@ -424,7 +426,7 @@ roll_upright :: proc(item: ^Item, body: ^Body, r: ^Result, hands: []Hands_At, we
 		return
 	}
 	for b, k in r.blocks {
-		side, one := side_of(b, r.main, item.use)
+		side, one := side_of(b, r.main, item.use, around)
 		if !one {
 			continue
 		}
@@ -669,6 +671,13 @@ way_out :: proc "contextless" (p, dir: Vec3, radius: f32) -> f32 {
 	return max(math.sqrt(radius * radius - across) - along, 0) if along > -radius * .6 else 0
 }
 
+// Between the item's own two places for hands: moving a hand by hand does not
+// make one grip two.
+@(private = "file")
+grips_apart :: proc(body: ^Body, h: ^Hands_At) -> f32 {
+	return weapon.distance(palm_on(body, h, .Left) - h.adjust.hands[.Left].move, palm_on(body, h, .Right) - h.adjust.hands[.Right].move)
+}
+
 // Both hands steer: the line between the palms is the line between their
 // spots. It rolls with the main hand, and is held upright by upright.
 @(private)
@@ -679,11 +688,14 @@ between_hands :: proc(body: ^Body, f: ^Body_Frame, h: ^Hands_At, main: Side, upr
 	if weapon.length(line) < 2 {
 		return x
 	}
-	x.rot = weapon.q_normalize(weapon.q_mul(weapon.from_to(weapon.rotate(x.rot, b - a), line), x.rot))
-	x.rot = stand(x.rot, line, f.up, upright)
+	// Two hands around one grip say nothing about where it points: there the
+	// main hand has it, and the other comes to it.
+	apart := smoother((grips_apart(body, h) - 3.5) / 4)
+	x.rot = weapon.slerp(x.rot, weapon.q_normalize(weapon.q_mul(weapon.from_to(weapon.rotate(x.rot, b - a), line), x.rot)), apart)
+	x.rot = stand(x.rot, weapon.lerp3(weapon.rotate(x.rot, weapon.UNIT_X), weapon.normalize(line), apart), f.up, upright)
 	// What the hands are too far apart or too close is shared, most of it by
 	// the support hand.
-	x.pos = weapon.lerp3(f.palm[main] - weapon.rotate(x.rot, a), f.palm[other(main)] - weapon.rotate(x.rot, b), .25)
+	x.pos = weapon.lerp3(f.palm[main] - weapon.rotate(x.rot, a), f.palm[other(main)] - weapon.rotate(x.rot, b), .25 * apart)
 	return x
 }
 

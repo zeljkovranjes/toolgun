@@ -44,7 +44,7 @@ public sealed class HoldWindow : Widget
 	private readonly Layout _moves;
 	private readonly Widget _moveSettings;
 	private readonly SegmentedControl _place, _carrier, _trigger;
-	private readonly Button _each, _keep;
+	private readonly Button _each, _keep, _reset, _removeGroup;
 	private bool _eachFinger;
 	private string _movesShown;
 	private int _changes = -1;
@@ -167,7 +167,7 @@ public sealed class HoldWindow : Widget
 		_side = Section( all, "This hold" );
 		_kind = Choice( _side.AddRow(), "What the hands do at this time", name => SetKind( HoldStrip.Kinds.First( k => k.Name == name ).Kind ), HoldStrip.Kinds.Select( k => k.Name ).ToArray() );
 		_rest = Choice( _side.AddRow(), "Where the item is while nothing holds it", name => SetRest( HoldStrip.Rests.First( r => r.Name == name ).Id ), HoldStrip.Rests.Select( r => r.Name ).ToArray() );
-		Slider( "Change over", "Seconds the hands take to get into this hold.", 0, 1.5f, "s", () => Block?.Ease ?? 0, v =>
+		Slider( "Blend time", "Seconds the hands take to get into this hold.", 0, 1.5f, "s", () => Block?.Ease ?? 0, v =>
 		{
 			Character.OwnBlocks();
 			if ( Character.Settings.BlockAt( Character.Playhead ) is { } block )
@@ -176,7 +176,7 @@ public sealed class HoldWindow : Widget
 		row = _side.AddRow();
 		row.Spacing = 6;
 		_split = Press( row, "Split here", "content_cut", "Two holds from here on. A double-click on the strip does it too.", () => Split( Character?.Playhead ?? 0 ) );
-		_remove = Press( row, "Remove", "delete", "The hold before it takes its time.", RemoveBlock );
+		_remove = Press( row, "Remove this hold", "delete", "The hold before it takes its time.", RemoveBlock );
 		Press( row, "Find again", "auto_fix_high", "Toolgun finds the holds from the motion again.", FindAgain );
 		row.AddStretchCell();
 
@@ -187,7 +187,7 @@ public sealed class HoldWindow : Widget
 		Choice( row, "What the handle in the view does", name => Turning = name == "Turn", "Move", "Turn" );
 		Choice( _side.AddRow(), "Where the adjustment counts", name => _scope = Array.IndexOf( Scopes, name ), Scopes );
 		Axes( "Inches along the item.", "Degrees about the item.", 8, () => Moves( Adjust() ), () => Moves( Adjust( true ) ), () => Turns( Adjust() ), () => Turns( Adjust( true ) ), () => !Turning, () => Turning );
-		Slider( "Fingers", "Open or close the fingers.", -1, 1, "", () => Hand( Adjust() )?.Close ?? 0, v => Hand( Adjust( true ) ).Close = v, () => Part != HoldPart.Item );
+		Slider( "Fingers", "Left opens the fingers, right closes them.", -1, 1, "", () => Hand( Adjust() )?.Close ?? 0, v => Hand( Adjust( true ) ).Close = v, () => Part != HoldPart.Item );
 		Slider( "Elbow", "Turn the elbow out or in.", -60, 60, "°", () => Hand( Adjust() )?.Elbow ?? 0, v => Hand( Adjust( true ) ).Elbow = v, () => Part != HoldPart.Item );
 
 		_trigger = Choice( _side.AddRow(), "The index finger of the hand at the trigger", name =>
@@ -200,7 +200,7 @@ public sealed class HoldWindow : Widget
 		for ( var i = 0; i < 5; i++ )
 		{
 			var finger = i;
-			Slider( FingerNames[i], "Open or close this finger.", -1, 1, "", () => Hand( Adjust() )?.Fingers[finger] ?? 0, v => Hand( Adjust( true ) ).Fingers[finger] = v, () => _eachFinger && Part != HoldPart.Item );
+			Slider( FingerNames[i], "Left opens this finger, right closes it.", -1, 1, "", () => Hand( Adjust() )?.Fingers[finger] ?? 0, v => Hand( Adjust( true ) ).Fingers[finger] = v, () => _eachFinger && Part != HoldPart.Item );
 		}
 		row = _side.AddRow();
 		row.Spacing = 6;
@@ -209,7 +209,8 @@ public sealed class HoldWindow : Widget
 			_eachFinger = !_eachFinger;
 			_changes = -1;
 		} );
-		_keep = Press( row, "Keep for this item", "push_pin", "Saves the hands as they are set under Always with the item, for every character that holds it.", () => _ = Character?.Keep() );
+		_keep = Press( row, "Keep for this item", "push_pin", "Saves the hands as they are set under Always with the item, for every character that holds it.", () => _ = KeepHands() );
+		_reset = Press( row, "Reset", "restart_alt", "Takes back what is adjusted here: always, in this hold or at this moment.", ResetAdjust );
 		row.AddStretchCell();
 
 		_side = Section( all, "Moves" );
@@ -228,20 +229,21 @@ public sealed class HoldWindow : Widget
 		_carrier = Choice( _side.AddRow(), "What moves the part", name => EditPart( m => m.Hand = name == Carriers[0] ? null : name == Carriers[1] ? "left" : "right" ), Carriers );
 		Slider( "At", "Seconds from the start.", 0, 10, "s", () => Action?.At ?? PartMove?.At ?? 0, v => { if ( Action is { } a ) a.At = v; else if ( PartMove is { } m ) m.At = v; } );
 		Slider( "Stays", "Seconds it stays there.", 0, 5, "s", () => Action?.Stay ?? PartMove?.Stay ?? 0, v => { if ( Action is { } a ) a.Stay = v; else if ( PartMove is { } m ) m.Stay = v; } );
-		Slider( "Way", "Seconds the way there and back takes.", 0, 1.5f, "s", () => Action?.Ease ?? PartMove?.Ease ?? 0, v => { if ( Action is { } a ) a.Ease = v; else if ( PartMove is { } m ) m.Ease = v; } );
+		Slider( "Travel time", "Seconds the way there takes, and the way back.", 0, 1.5f, "s", () => Action?.Ease ?? PartMove?.Ease ?? 0, v => { if ( Action is { } a ) a.Ease = v; else if ( PartMove is { } m ) m.Ease = v; } );
 		Axes( "Inches along the item. Click the item in the view to set the spot.", "", 40, () => Action?.Spot ?? NoAxes, () => Action.Spot, () => NoAxes, () => NoAxes, () => Action is { Place: "item" }, () => false );
 		Axes( "Inches along the item.", "Degrees about the item.", 12, () => PartMove?.Move ?? NoAxes, () => PartMove.Move, () => PartMove?.Turn ?? NoAxes, () => PartMove.Turn, () => PartMove is { Hand: null }, () => PartMove is { Hand: null } );
 		row = _side.AddRow();
 		Press( row, "Remove this move", "delete", "", RemoveMove );
+		_removeGroup = Press( row, "Remove whole reload", "delete_sweep", "All moves that were made with it.", RemoveGroup );
 		row.AddStretchCell();
 		_side = outside;
 
 		_side = Section( all, "More", open: false );
 		Slider( "Front hand", "Moves the hand on the barrel or handle forward or back, inches.", -12, 12, "in", () => Character?.Settings.Front ?? 0, v => Character.Settings.Front = v );
-		Slider( "Upright", "In one hand, turns the item until its top is up. For motions that were recorded without it.", 0, 1, "", () => Character?.Settings.Upright ?? Character?.Info?.Upright ?? 0, v => Character.Settings.Upright = v );
-		Slider( "Calm", "How steady the item is.", 0, 1, "", () => Character?.Settings.Calm ?? 0, v => Character.Settings.Calm = v );
+		Slider( "Keep upright", "In one hand, turns the item until its top is up. For motions that were recorded without it.", 0, 1, "", () => Character?.Settings.Upright ?? Character?.Info?.Upright ?? 0, v => Character.Settings.Upright = v );
+		Slider( "Smooth", "How steady the item is: more takes out shaking.", 0, 1, "", () => Character?.Settings.Calm ?? 0, v => Character.Settings.Calm = v );
 		Slider( "Weight", "How heavy the item is.", 0, 1, "", () => Character?.Settings.Weight ?? 0, v => Character.Settings.Weight = v );
-		Slider( "Head", "How far the head comes to the item when it is used.", 0, 1, "", () => Character?.Settings.Head ?? 0, v => Character.Settings.Head = v );
+		Slider( "Head to sights", "How far the head comes to the item when it is used.", 0, 1, "", () => Character?.Settings.Head ?? 0, v => Character.Settings.Head = v );
 		all.AddStretchCell();
 	}
 
@@ -449,16 +451,33 @@ public sealed class HoldWindow : Widget
 				ChooseAction( actions.Count - 1 );
 			} );
 		}
-		if ( Magazine( character ) is { } magazine )
+		if ( Magazine( character ) is not null )
 		{
 			menu.AddSeparator();
-			menu.AddOption( "Reload", "autorenew", () => Reload( character, magazine ) );
+			AddReload( menu );
 		}
 		menu.OpenAtCursor();
 	}
 
-	/// <summary>The hand that is not at the main grip.</summary>
-	private static string FreeHand( HoldCharacter character ) => character.Info?.Main == "left" ? "right" : "left";
+	/// <summary>The hand that is not on the item at this time, or not at the main grip while both are.</summary>
+	private string FreeHand( HoldCharacter character ) => Block?.Kind switch
+	{
+		"left" => "right",
+		"right" => "left",
+		_ => character.Info?.Main == "left" ? "right" : "left",
+	};
+
+	private const float ReloadSeconds = 2.3f;
+
+	/// <summary>The entry of a menu that adds a reload, or says why it cannot be here.</summary>
+	public void AddReload( Editor.Menu menu )
+	{
+		if ( Character is not { Frames: not null } character || Magazine( character ) is not { } magazine )
+			return;
+		var why = Block?.Kind == "free" ? "nobody holds it here" : character.Seconds < ReloadSeconds ? $"needs {ReloadSeconds} s" : null;
+		var option = menu.AddOption( why is null ? "Reload here" : $"Reload ({why})", "autorenew", () => Reload( character, magazine ) );
+		option.Enabled = why is null;
+	}
 
 	private static string Magazine( HoldCharacter character ) =>
 		character.Parts.FirstOrDefault( p => p.Contains( "mag", StringComparison.OrdinalIgnoreCase ) || p.Contains( "clip", StringComparison.OrdinalIgnoreCase ) );
@@ -466,11 +485,14 @@ public sealed class HoldWindow : Widget
 	/// <summary>The free hand takes the magazine to the hip and brings a new one. All of it can be changed in the list.</summary>
 	public void Reload( HoldCharacter character, string magazine )
 	{
-		var (from, hand, settings, spot) = (character.Playhead, FreeHand( character ), character.Settings, character.SpotOf( magazine ));
-		settings.Actions.Add( new HoldAction { At = from + .4f, Stay = .1f, Ease = .35f, Side = hand, Spot = spot } );
-		settings.Actions.Add( new HoldAction { At = from + 1.05f, Stay = .15f, Ease = .35f, Side = hand, Place = "hip" } );
-		settings.Actions.Add( new HoldAction { At = from + 1.75f, Stay = .15f, Ease = .35f, Side = hand, Spot = spot } );
-		settings.Parts.Add( new HoldPartMove { Part = magazine, At = from + .45f, Stay = 1.35f, Hand = hand } );
+		// Near the end it starts early enough to be over in time.
+		var from = Math.Clamp( character.Playhead, 0f, Math.Max( character.Seconds - ReloadSeconds, 0f ) );
+		var (hand, settings, spot) = (FreeHand( character ), character.Settings, character.SpotOf( magazine ));
+		var group = settings.Actions.Select( a => a.Group ).Concat( settings.Parts.Select( p => p.Group ) ).DefaultIfEmpty().Max() + 1;
+		settings.Actions.Add( new HoldAction { At = from + .4f, Stay = .1f, Ease = .35f, Side = hand, Spot = spot, Group = group } );
+		settings.Actions.Add( new HoldAction { At = from + 1.05f, Stay = .15f, Ease = .35f, Side = hand, Place = "hip", Group = group } );
+		settings.Actions.Add( new HoldAction { At = from + 1.75f, Stay = .15f, Ease = .35f, Side = hand, Spot = spot, Group = group } );
+		settings.Parts.Add( new HoldPartMove { Part = magazine, At = from + .45f, Stay = 1.35f, Hand = hand, Group = group } );
 		character.Save();
 		ChooseAction( settings.Actions.Count - 3 );
 	}
@@ -508,12 +530,82 @@ public sealed class HoldWindow : Widget
 		Character.Save();
 	}
 
+	/// <summary>Delete on the strip: what was clicked last there, and nothing else.</summary>
 	public void RemoveChosen( bool move )
 	{
-		if ( move && (Action is not null || PartMove is not null) )
-			RemoveMove();
+		if ( move )
+			RemoveGroup();
 		else
 			RemoveBlock();
+	}
+
+	private int Group => Action?.Group ?? PartMove?.Group ?? 0;
+
+	public void RemoveGroup()
+	{
+		if ( Group is not (> 0 and var group) )
+		{
+			RemoveMove();
+			return;
+		}
+		Character.Settings.Actions.RemoveAll( a => a.Group == group );
+		Character.Settings.Parts.RemoveAll( p => p.Group == group );
+		_action = _partMove = -1;
+		Character.Save();
+	}
+
+	/// <summary>What can be done with the chosen move, for a right click on its mark.</summary>
+	public void OpenMoveMenu()
+	{
+		var menu = new Editor.Menu( this );
+		menu.AddOption( "Remove this move", "delete", RemoveMove );
+		if ( Group > 0 )
+			menu.AddOption( "Remove whole reload", "delete_sweep", RemoveGroup );
+		menu.OpenAtCursor();
+	}
+
+	/// <summary>The chosen move to another time, with all that were made with it.</summary>
+	public void DragTo( float time )
+	{
+		if ( Character is not { } character || (Action?.At ?? PartMove?.At) is not { } was )
+			return;
+		var (actions, parts) = (character.Settings.Actions.Where( a => a == Action || Group > 0 && a.Group == Group ).ToArray(), character.Settings.Parts.Where( p => p == PartMove || Group > 0 && p.Group == Group ).ToArray());
+		var times = actions.Select( a => a.At ).Concat( parts.Select( p => p.At ) ).ToArray();
+		var by = Math.Clamp( time - was, -times.Min(), Math.Max( character.Seconds - times.Max(), 0f ) );
+		foreach ( var a in actions )
+			a.At += by;
+		foreach ( var p in parts )
+			p.At += by;
+		character.Playhead = was + by;
+		character.Save();
+	}
+
+	private async System.Threading.Tasks.Task KeepHands()
+	{
+		if ( Character is not { } character )
+			return;
+		await character.Keep();
+		if ( character.Problem is null && this.IsValid() )
+			(_said, _saidAt) = ($"Kept for {character.Item?.Name}.", 0f);
+		_changes = -1;
+	}
+
+	private string _said;
+	private RealTimeSince _saidAt;
+
+	private void ResetAdjust()
+	{
+		if ( Character is not { Frames: not null } character )
+			return;
+		if ( _scope == 0 )
+			character.Settings.Adjust = new();
+		else if ( _scope == 1 && character.Settings.BlockAt( character.Playhead ) is { } block )
+			block.Adjust = new();
+		else if ( _scope == 2 && MomentAt( character.Playhead ) is { } moment )
+			character.Settings.Moments.Remove( moment );
+		else
+			return;
+		character.Save();
 	}
 
 	/// <summary>The lists are sorted and read anew: what was chosen stays chosen, and nothing in another list.</summary>
@@ -724,6 +816,8 @@ public sealed class HoldWindow : Widget
 		_trigger.Selected = TriggerNames[Math.Max( Array.IndexOf( Triggers, Adjust().Trigger ), 0 )];
 		_each.Visible = Part != HoldPart.Item;
 		_keep.Enabled = ready && character.Document.With is null && (character.Settings.Adjust.Left.Changed || character.Settings.Adjust.Right.Changed);
+		_reset.Enabled = ready && (_scope == 2 ? MomentAt( character.Playhead ) is not null : Adjust().Any);
+		_removeGroup.Visible = Group > 0;
 		ShowMoves( character.Settings );
 		_moveSettings.Visible = Action is not null || PartMove is not null;
 		_place.Visible = Action is not null;
@@ -739,7 +833,7 @@ public sealed class HoldWindow : Widget
 			line.Slider.Value = v;
 			line.Value.Text = line.Unit == "" ? $"{v:0.00}" : $"{v:0.##} {line.Unit}";
 		}
-		_next.Text = Next( character );
+		_next.Text = _said is not null && _saidAt < 4f && character.Problem is null ? _said : Next( character );
 		_note.Text = character.Note ?? "";
 		_note.Visible = character.Note is not null;
 		_strip.Update();

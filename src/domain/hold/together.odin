@@ -129,7 +129,7 @@ fit_partner :: proc(item: ^Item, body, own_body: ^Body, partner: ^Partner, own: 
 	goals := hand_goals(item, body, &r, hands, weights, other)
 	reach_item(item, body, &r, hands, goals, weights, other)
 	before := partner.motion
-	p = {motion = r.motion, changed = r.changed, marks = check(&before, body, &r, goals, allocator)}
+	p = {motion = r.motion, changed = r.changed, marks = check(&before, body, &r, goals, nil, allocator)}
 	_, half, _ := turned(item)
 	apart := make([dynamic]f32, context.temp_allocator)
 	for &f, i in body.frames {

@@ -276,7 +276,7 @@ look_along :: proc(item: ^Item, body: ^Body, f: ^Body_Frame, r: ^Result, pose: ^
 
 // Where the result is not good, compared with the motion as it came.
 @(private)
-check :: proc(before: ^Motion, body: ^Body, r: ^Result, goals: [Side][]Hand_Goal, allocator := context.allocator) -> []Mark {
+check :: proc(before: ^Motion, body: ^Body, r: ^Result, goals: [Side][]Hand_Goal, actions: []Action, allocator := context.allocator) -> []Mark {
 	marks := make([dynamic]Mark, allocator)
 	n := len(before.skeleton.bones)
 	fps := before.fps
@@ -329,6 +329,13 @@ check :: proc(before: ^Motion, body: ^Body, r: ^Result, goals: [Side][]Hand_Goal
 	for b in r.blocks {
 		if b.sure < .55 {
 			append(&marks, Mark{b.from, b.to, .Unsure, r.main, b.sure})
+		}
+	}
+	for a in actions {
+		for b in r.blocks {
+			if one := b.kind == .Left ? Side.Left : .Right; a.at >= b.from && a.at < b.to && (b.kind == .Left || b.kind == .Right) && one == a.side {
+				append(&marks, Mark{a.at, a.at + max(a.stay, .1), .Away, a.side, 1})
+			}
 		}
 	}
 	slice.sort_by(marks[:], proc(a, b: Mark) -> bool {return a.from < b.from})

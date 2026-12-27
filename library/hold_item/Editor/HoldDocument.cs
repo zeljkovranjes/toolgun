@@ -90,6 +90,10 @@ public sealed class HoldAction
 	public float[] Out { get; set; } = new float[3];
 	public float[] Turn { get; set; } = new float[3];
 	public float Close { get; set; }
+
+	/// <summary>Moves with one number above 0 were made together, such as a reload.</summary>
+	[JsonIgnore( Condition = JsonIgnoreCondition.WhenWritingDefault )]
+	public int Group { get; set; }
 }
 
 /// <summary>A part of the item leaves its place for a while: by itself, or in a hand.</summary>
@@ -103,6 +107,8 @@ public sealed class HoldPartMove
 	public string Hand { get; set; }
 	public float[] Move { get; set; } = new float[3];
 	public float[] Turn { get; set; } = new float[3];
+	[JsonIgnore( Condition = JsonIgnoreCondition.WhenWritingDefault )]
+	public int Group { get; set; }
 }
 
 public sealed class HoldMoment
@@ -122,6 +128,9 @@ public class HoldAdjust
 
 	/// <summary>The index finger at the trigger: auto, on or along.</summary>
 	public string Trigger { get; set; } = "auto";
+
+	[JsonIgnore]
+	public bool Any => Move.Concat( Turn ).Any( v => v != 0 ) || Left.Changed || Right.Changed || Left.Elbow != 0 || Right.Elbow != 0 || Trigger is not (null or "" or "auto");
 
 	/// <summary>Whether a Toolgun before 0.1.49 would leave out some of it.</summary>
 	[JsonIgnore]

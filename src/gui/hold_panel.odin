@@ -4,6 +4,8 @@ import "core:fmt"
 import "core:path/filepath"
 import "core:strings"
 
+import sdl "vendor:sdl3"
+
 import "../domain/hold"
 import "../domain/weapon"
 import "../usecases"
@@ -53,6 +55,28 @@ hold_panel_scroll :: proc() {
 		}
 	}
 	at = data.scrollPosition.y
+	// How much of the panel is seen, and where that is.
+	panel := clay.GetElementData(id).boundingBox
+	if tall := data.contentDimensions.height; tall > panel.height + 1 && panel.height > 0 {
+		size := max(panel.height * panel.height / tall, px(24))
+		down := clamp(-at / (tall - panel.height), 0, 1) * (panel.height - size)
+		if clay.UI()({
+			layout = {sizing = {fixed(4), clay.SizingFixed(size)}},
+			floating = {attachTo = .Root, offset = {panel.x + panel.width - px(6), panel.y + down}, zIndex = 5, pointerCaptureMode = .Passthrough},
+			backgroundColor = ui.theme.border_strong,
+			cornerRadius = clay.CornerRadiusAll(px(2)),
+		}) {}
+	}
+}
+
+// What a control of the panel is for, or why it is grey. A slider says itself
+// how it is used, so that is said here again: this covers it.
+hold_tip :: proc(id, text: string, index: u32 = 0, slider := false) {
+	eid := clay.ID(id, index)
+	if ui.down || ui.work.editing == eid.id || !hovered(eid) || !hovered(clay.ID("hold-panel")) {
+		return
+	}
+	tooltip(slider ? fmt.tprintf("%s Drag or use arrows to adjust. Double-click for exact entry.", text) : text, .Regular)
 }
 
 hold_header :: proc() {
@@ -83,6 +107,9 @@ hold_header :: proc() {
 		}
 		if button("hold-model", "Item…", enabled = session != nil && usecases.hold_from_file(session)) {
 			hold_pick_item(hold_which())
+		}
+		if hovered(clay.ID("hold-model")) && (session == nil || !usecases.hold_from_file(session)) {
+			tooltip(session == nil ? "Open an animation first, then choose its item." : "The items of this character are chosen in s&box.", .Regular)
 		}
 		if button("hold-save", "Save animation…", enabled = hold_result() != nil) {
 			dialog_open_folder(.Hold_Save, s.root)
@@ -160,10 +187,12 @@ hold_step_text :: proc() -> (text: string, level: Glyph, marks: int) {
 	}
 	if session == nil {
 		switch {
-		case s.root == "" || s.button == .Missing:
+		case s.root == "":
 			text = "Choose your project, then add Hold item to Movie Maker. Or open an animation."
+		case s.button == .Missing:
+			text = "Press Add to Movie Maker. Or open an animation."
 		case s.button == .Old:
-			text = "Update Hold item in Movie Maker."
+			text = "Press Update in Movie Maker."
 		case hold_live_ready() || len(s.entries) > 0:
 			text = "Click a character to load it."
 		case s.live_text != "":
@@ -188,6 +217,8 @@ hold_step_text :: proc() -> (text: string, level: Glyph, marks: int) {
 		}
 	}
 	switch {
+	case sdl.GetTicks() < s.kept_till:
+		return fmt.tprintf("Kept for %s.", hold_item_name(s.kept)), .Success, marks
 	case marks == 1:
 		return "1 place is worth a look, marked yellow.", .Warning, marks
 	case marks > 1:
@@ -329,6 +360,8 @@ hold_character_panel :: proc() {
 		hold_characters_panel()
 	} else if hold_session() == nil {
 		muted("The characters of your movie show here once a project is chosen.", SIZE_SMALL)
+	} else if s.started_from == nil {
+		muted("This character was opened by itself. Choose its project to see the others here.", SIZE_SMALL)
 	}
 }
 
@@ -418,7 +451,7 @@ hold_item_panel :: proc() {
 		}
 		if row(SPACE_2) {
 			section_label("Main hand")
-			if segmented("hold-main", {"Found", "Left", "Right"}, &main) {
+			if segmented("hold-main", {"Automatic", "Left", "Right"}, &main) {
 				c.document.main = main == 0 ? nil : main == 1 ? hold.Side.Left : hold.Side.Right
 				hold_changed(apart = true)
 			}
@@ -476,15 +509,16 @@ hold_block_panel :: proc() {
 		}
 	}
 	ease := blocks[i].ease
-	if scrub("hold-ease", "Change over (s)", &ease, .01, 0, 1.5) && hold_own_blocks() {
+	if scrub("hold-ease", "Blend time (s)", &ease, .01, 0, 1.5) && hold_own_blocks() {
 		hold_chosen().document.blocks[i].ease = ease
 		hold_changed()
 	}
+	hold_tip("hold-ease", "How long the change from the hold before into this one takes.", slider = true)
 	if row() {
 		if button("hold-split", "Split here", enabled = hold_can_split()) {
 			hold_split()
 		}
-		if button("hold-remove", "Remove", enabled = len(blocks) > 1) {
+		if button("hold-remove", "Remove this hold", enabled = len(blocks) > 1) {
 			hold_remove()
 		}
 		if button("hold-find", "Find again", enabled = hold_can_find()) {
@@ -519,19 +553,22 @@ hold_adjust_panel :: proc() {
 		side := hold_side()
 		hand := &now.hands[side]
 		changed |= scrub("hold-close", "Fingers", &hand.close, .01, -1, 1)
+		hold_tip("hold-close", "-1 is open, 1 is closed.", slider = true)
 		if hold_fold("hold-each", "Each finger", &s.each) {
 			for name, finger in ([weapon.Finger_Kind]string{.Thumb = "Thumb", .Index = "Index", .Middle = "Middle", .Ring = "Ring", .Pinky = "Little"}) {
 				changed |= scrub("hold-finger", name, &hand.fingers[finger], .01, -1, 1, u32(finger))
+				hold_tip("hold-finger", "-1 is open, 1 is closed.", u32(finger), true)
 			}
 		}
 		changed |= scrub("hold-elbow", "Elbow (°)", &now.elbows[side], .5, -90, 90)
-		if c.item != nil && c.result.main == side && c.item.held[hold_session().character].has_trigger {
-			section_label("Trigger finger")
-			trigger := int(now.trigger)
-			if segmented("hold-trigger", {"Automatic", "On the trigger", "Along the side"}, &trigger) {
-				now.trigger = hold.Trigger(trigger)
-				changed, apart = true, true
-			}
+	}
+	// With the item it is about the hand at its main grip.
+	if c.item != nil && (Hold_Part(s.part) == .Item || c.result.main == hold_side()) && c.item.held[hold_session().character].has_trigger {
+		section_label("Trigger finger")
+		trigger := int(now.trigger)
+		if segmented("hold-trigger", {"Automatic", "On the trigger", "Along the side"}, &trigger) {
+			now.trigger = hold.Trigger(trigger)
+			changed, apart = true, true
 		}
 	}
 	keep := false
@@ -539,13 +576,28 @@ hold_adjust_panel :: proc() {
 		if button("hold-reset", "Reset", enabled = now != {}) {
 			now, changed, apart = {}, true, true
 		}
-		keep = button("hold-keep", "Keep for this item", enabled = c.result != nil && s.preparing == nil && hold_session().with == "" && c.document.adjust.hands != {})
-		if hovered(clay.ID("hold-keep")) {
-			tooltip("Saves the hands as they are set under Always with the item, for every character.", .Regular)
+		tip := "Saves the hands as they are set under Always with the item, for every character."
+		can := false
+		switch {
+		case c.result == nil:
+			tip = "The item has to fit first."
+		case s.preparing != nil:
+			tip = "The hands are being saved."
+		case hold_session().with != "":
+			tip = "Two characters carry this item by its ends, so it keeps no hands."
+		case c.document.adjust.hands == {}:
+			tip = "Move a hand or its fingers under Always first. It saves the hands, not the item's place or the trigger finger."
+		case:
+			can = true
 		}
+		keep = button("hold-keep", "Keep for this item", enabled = can)
+		hold_tip("hold-keep", tip)
 	}
 	if changed {
 		hold_adjust(true)^ = now
+		if !ui.down {
+			hold_moments_tidy()
+		}
 		hold_changed(apart)
 	} else if keep {
 		hold_prepare(c.which, keep = true)
@@ -588,13 +640,17 @@ hold_more_panel :: proc() {
 		}
 	}
 	upright := d.upright.? or_else (c.result != nil ? c.result.upright : 0)
-	if scrub("hold-upright", "Upright", &upright, .01, 0, 1) {
+	if scrub("hold-upright", "Keep upright", &upright, .01, 0, 1) {
 		d.upright = upright
 		changed = true
 	}
-	changed |= scrub("hold-calm", "Calm", &d.calm, .01, 0, 1)
+	hold_tip("hold-upright", "How far the item is rolled so that its top is up.", slider = true)
+	changed |= scrub("hold-calm", "Smooth", &d.calm, .01, 0, 1)
+	hold_tip("hold-calm", "How much of the shaking is taken out of the item.", slider = true)
 	changed |= scrub("hold-weight", "Weight", &d.weight, .01, 0, 1)
-	changed |= scrub("hold-head", "Head", &d.head, .01, 0, 1)
+	hold_tip("hold-weight", "How heavy the item moves in the hands.", slider = true)
+	changed |= scrub("hold-head", "Head to sights", &d.head, .01, 0, 1)
+	hold_tip("hold-head", "How far the head comes to the item where it is used.", slider = true)
 	if changed {
 		hold_changed()
 	}

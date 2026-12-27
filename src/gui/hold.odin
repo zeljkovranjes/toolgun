@@ -121,6 +121,9 @@ Hold_State :: struct {
 	undo:      [dynamic]Hold_Step,
 	redo:      [dynamic]Hold_Step,
 	changed:   u64,
+	// The item the hands were just kept for, and until when that is said.
+	kept:      int,
+	kept_till: u64,
 	// The item that is worked on, and the one a file is being chosen for.
 	which:     int,
 	picking:   int,
@@ -631,7 +634,7 @@ hold_changed :: proc(apart := false) {
 		hold_step(&s.undo)
 		hold_steps_clear(&s.redo)
 	}
-	s.changed = apart ? 0 : now
+	s.changed, s.kept_till = apart ? 0 : now, 0
 	hold_put_text(&s.note, "")
 	if error := usecases.hold_document_save(app.services, session); error != "" {
 		hold_put_text(&s.error, error)
@@ -673,6 +676,7 @@ hold_back :: proc(from, to: ^[dynamic]Hold_Step) {
 	}
 	step := pop(from)
 	defer hold_step_delete(step)
+	s.kept_till = 0
 	text := step.text
 	if step.path != "" {
 		item, _ := app.services.files.read_file(step.path, context.temp_allocator)
@@ -773,6 +777,9 @@ hold_poll :: proc() {
 				last := &s.undo[steps]
 				hold_put_text(&last.path, h.path)
 				hold_put_text(&last.item, h.before)
+			}
+			if h.keep {
+				s.kept, s.kept_till = h.which, sdl.GetTicks() + 5000
 			}
 		}
 		job_drop(&s.preparing)
@@ -912,6 +919,19 @@ hold_block_at :: proc(time: f32) -> int {
 	return len(blocks) - 1
 }
 
+// The hand that has the time for something else then, and whether the item is
+// held at all.
+hold_free_side :: proc(time: f32) -> (side: hold.Side, held: bool) {
+	if blocks := hold_blocks(); len(blocks) > 0 {
+		kind := blocks[hold_block_at(time)].kind
+		if kind == .Left || kind == .Right {
+			return kind == .Left ? .Right : .Left, true
+		}
+		held = kind != .Free
+	}
+	return hold_chosen().result.main == .Left ? .Right : .Left, held
+}
+
 // The found blocks become the character's own once one of them is changed.
 hold_own_blocks :: proc() -> bool {
 	c := hold_chosen()
@@ -1012,7 +1032,6 @@ hold_remove :: proc() {
 	hold_blocks_set(next[:])
 }
 
-@(private = "file")
 hold_moment_at :: proc(time: f32) -> int {
 	document := hold_chosen().document
 	best, near := -1, max(f32)
@@ -1024,6 +1043,31 @@ hold_moment_at :: proc(time: f32) -> int {
 		}
 	}
 	return best
+}
+
+// Moments in which nothing is set go. Reports whether there were any.
+hold_moments_tidy :: proc() -> bool {
+	d := hold_chosen().document
+	if d == nil {
+		return false
+	}
+	count := 0
+	for m in d.moments {
+		if m.adjust != {} {
+			d.moments[count] = m
+			count += 1
+		}
+	}
+	gone := count < len(d.moments)
+	d.moments = d.moments[:count]
+	return gone
+}
+
+hold_moment_remove :: proc(index: int) {
+	d := hold_chosen().document
+	copy(d.moments[index:], d.moments[index + 1:])
+	d.moments = d.moments[:len(d.moments) - 1]
+	hold_changed(apart = true)
 }
 
 // The adjustment the fields show; with make it is there to be changed.
@@ -1098,6 +1142,15 @@ hold_frame :: proc() {
 		}
 		clear(&ui.drops)
 		ui.dropped = ""
+	}
+	// Delete is the strip's only while it was used last.
+	if ui.pressed && ui.focus == clay.ID("hold-strip").id && !hovered(clay.ID("hold-strip")) && !hovered(clay.ID("hold-menu")) {
+		ui.focus = 0
+	}
+	if ui.released && hold_moments_tidy() {
+		// A drag ended at nothing: still the same step.
+		s.changed = now
+		hold_changed()
 	}
 	if session := hold_session(); session != nil && ui.work.editing == 0 && !ui.text_input {
 		step := 1 / session.motion.fps
