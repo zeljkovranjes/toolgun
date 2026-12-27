@@ -866,6 +866,21 @@ each_hand_holds_an_item_of_its_own :: proc(t: ^testing.T) {
 			testing.expect_value(t, old.other.main, side == "left" ? hold.Side.Right : hold.Side.Left)
 		}
 	}
+	// Automatic is the same hand for the fit and for who swaps them, whatever is set.
+	for kind in ([3]string{"both", "use", "left"}) {
+		for hangs in ([2]hold.Side{.Left, .Right}) {
+			os.remove(fmt.tprintf("%s/hold.json", session_folder))
+			document := fmt.tprintf(`{{"Item": %q, "Blocks": [{{"To": 2.5, "Kind": %q}}], "Other": {{"Item": %q}}}}`, sword, kind, cup)
+			testing.expect(t, os.write_entire_file(fmt.tprintf("%s/hold.json", session_folder), transmute([]byte)document) == nil)
+			both, problem := usecases.hold_session_read(s, session_folder, context.temp_allocator)
+			testing.expect_value(t, problem, "")
+			both.fallback = hangs
+			made, fit_problem := usecases.hold_session_fit(s, &both, context.temp_allocator)
+			testing.expect_value(t, fit_problem, "")
+			testing.expect_value(t, made.main, usecases.hold_main(&both))
+			testing.expect_value(t, made.other.main, made.main == .Left ? hold.Side.Right : hold.Side.Left)
+		}
+	}
 	// The file keeps the second item, and both come out for s&box.
 	testing.expect_value(t, usecases.hold_document_save(s, &session), "")
 	again: usecases.Hold_Session

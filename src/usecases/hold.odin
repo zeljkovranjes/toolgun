@@ -999,15 +999,12 @@ hold_session_fit :: proc(s: Services, session: ^Hold_Session, allocator := conte
 	motion.lies = lying(session, 0, &session.item)
 	r.has_other = session.other.item_path != ""
 	if r.has_other {
+		main := hold_main(session)
 		if session.with == "" {
-			document.main = hold_main_said(&document)
+			document.main = main
 		}
 		if len(document.blocks) == 0 {
 			// The other hand has the other item.
-			main := hold_main(session)
-			if session.with == "" {
-				document.main = main
-			}
 			document.hands = {main}
 		}
 	}
