@@ -11,6 +11,7 @@ import "../domain/hold"
 import "../domain/weapon"
 import "../formats/model"
 import "../formats/resource"
+import "../jsondoc"
 
 // Hold item in a project: the button for Movie Maker, and the characters whose
 // holds it keeps in PROJECT/.toolgun/hold, one folder each. open.txt there
@@ -284,6 +285,75 @@ hold_entries :: proc(s: Services, project: string, allocator := context.allocato
 		}
 	}
 	return out[:]
+}
+
+// A character of what the editor has open, as Hold item there lists it.
+Hold_Live_Character :: struct {
+	name:   string,
+	// Its folder; "" for one that is not in the movie, with what to do.
+	folder: string,
+	holds:  string,
+	why:    string,
+}
+
+Hold_Live :: struct {
+	message:    string,
+	characters: []Hold_Live_Character,
+}
+
+// The editor touches its list every few seconds.
+@(private = "file")
+HOLD_LIVE_SECONDS :: 12
+
+// The editor's list as it is written, "" when no editor keeps one now.
+hold_live_text :: proc(s: Services, project: string, allocator := context.allocator) -> string {
+	path := join({hold_folder(project, context.temp_allocator), "characters.json"}, context.temp_allocator)
+	if at, ok := s.files.modified(path); !ok || time.to_unix_seconds(time.now()) - at > HOLD_LIVE_SECONDS {
+		return ""
+	}
+	data, _ := s.files.read_file(path, allocator)
+	return string(data)
+}
+
+hold_live_parse :: proc(project, text: string, allocator := context.allocator) -> (live: Hold_Live) {
+	value, _, parsed := jsondoc.parse(text, context.temp_allocator)
+	o, is_object := value.(jsondoc.Object)
+	if !parsed || !is_object {
+		return
+	}
+	live.message = strings.clone(text_of(o, "Message"), allocator)
+	rows, _ := jsondoc.get(o, "Characters")
+	list := make([dynamic]Hold_Live_Character, allocator)
+	for v in rows.(jsondoc.Array) or_else nil {
+		row, is := v.(jsondoc.Object)
+		if !is {
+			continue
+		}
+		c := Hold_Live_Character{name = strings.clone(text_of(row, "Name"), allocator), holds = strings.clone(text_of(row, "Holds"), allocator), why = strings.clone(text_of(row, "Why"), allocator)}
+		if id := text_of(row, "Id"); id != "" && !strings.contains_any(id, "/\\:") && id != ".." {
+			c.folder = join({hold_folder(project, context.temp_allocator), id}, allocator)
+		}
+		append(&list, c)
+	}
+	live.characters = list[:]
+	return
+}
+
+hold_live_delete :: proc(live: ^Hold_Live, allocator := context.allocator) {
+	for c in live.characters {
+		delete(c.name, allocator)
+		delete(c.folder, allocator)
+		delete(c.holds, allocator)
+		delete(c.why, allocator)
+	}
+	delete(live.characters, allocator)
+	delete(live.message, allocator)
+	live^ = {}
+}
+
+// Asks the editor for a character: it writes its motion and shows it.
+hold_ask :: proc(s: Services, folder: string) -> bool {
+	return s.files.write_file(join({filepath.dir(folder), "ask.txt"}, context.temp_allocator), transmute([]byte)filepath.base(folder))
 }
 
 // The folder of the character shown last, there or here; "" for none.

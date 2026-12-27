@@ -3,6 +3,8 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Runtime.InteropServices;
 using HumanoidMocap.EditorTools;
 using HumanoidMocap.EditorTools.Inference;
 
@@ -19,7 +21,11 @@ public static class BodyCapture
     {
         public double Time { get; set; }
         public float[]? Observations { get; set; }
-        public float[]? ImageFeatures { get; set; }
+        /// <summary>1,024 values. They are most of a checkpoint's size, so they have a file of their own that only grows.</summary>
+        [JsonIgnore] public float[]? ImageFeatures { get; set; }
+        /// <summary>Checkpoints of earlier versions have them inline.</summary>
+        [JsonPropertyName("ImageFeatures"),JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+        public float[]? InlineFeatures { get=>null; set=>ImageFeatures=value; }
         public PersonDetector.Detection[]? Detections { get; set; }
         public PersonCropTrack.Sample? Person { get; set; }
         /// <summary>Left then right finger sample; null entries are hands that were not reconstructed.</summary>
@@ -110,6 +116,25 @@ public static class BodyCapture
         var both=pose.RunBatch(new[]{crop,VideoCrop.FlipImage(crop)},cancellation);
         return VideoCrop.AverageFlippedHeatmaps(both[0],both[1]);
     }
+    const int FeatureWidth=1024;
+    /// <summary>One row for each frame from the first; a row cut short by a crash is made again.</summary>
+    static void ReadFeatures(string path,List<FrameState> frames)
+    {
+        if(!File.Exists(path))return;
+        using var file=File.OpenRead(path);
+        for(var i=0;i<frames.Count&&file.Length-file.Position>=FeatureWidth*sizeof(float);i++)
+        {
+            var row=new float[FeatureWidth];file.ReadExactly(MemoryMarshal.AsBytes(row.AsSpan()));
+            frames[i].ImageFeatures??=row;
+        }
+    }
+    static void AppendFeatures(string path,List<FrameState> frames)
+    {
+        if(frames.Count==0||frames[0].ImageFeatures is null)return;
+        using var file=new FileStream(path,FileMode.OpenOrCreate,FileAccess.Write,FileShare.Read,1<<20);
+        var rows=(int)(file.Length/(FeatureWidth*sizeof(float)));file.Position=(long)rows*FeatureWidth*sizeof(float);
+        for(var i=rows;i<frames.Count&&frames[i].ImageFeatures is { } row;i++)file.Write(MemoryMarshal.AsBytes(row.AsSpan()));
+    }
     static double? FirstSubjectTime(BodyCaptureRequest request,double after,CancellationToken cancellation)
     {
         using var detector=new PersonDetector(Path.Combine(request.Models,"person/person_detection_mediapipe_2023mar.onnx"));
@@ -164,7 +189,7 @@ public static class BodyCapture
         if(!double.IsFinite(request.Start+request.End)||request.Start<0||request.End<=request.Start)throw new ArgumentException("Select a finite non-empty video range.");
         var metadata=PrefetchedFrames.Metadata(request.Video);var captureTimes=metadata.CaptureTimesAt(request.Phase);
         var stride=metadata.CaptureStride;
-        if(captureTimes.Count(t=>t>=request.Start&&t<request.End) is <1 or >1800)throw new ArgumentException("Select between one and 1,800 frames.");
+        if(captureTimes.Count(t=>t>=request.Start&&t<request.End) is <1 or >GvhmrTemporalNetwork.MaximumFrames)throw new ArgumentException($"Select between one and {GvhmrTemporalNetwork.MaximumFrames:N0} frames.");
         // Edited footage: capture the first shot of at least half a second, not a subject followed across a cut.
         string? shotNote=null;string? shotsNote=null;
         if(request.PersonCrop is null)
@@ -223,21 +248,29 @@ public static class BodyCapture
         // A checkpoint that is unreadable (interrupted write) or does not follow this video's sample
         // table is started again rather than failing every later attempt.
         var expected=captureTimes.Where(t=>t>=request.Start&&t<request.End).ToArray();
-        State? state=null;
-        try{if(File.Exists(statePath))state=JsonSerializer.Deserialize<State>(File.ReadAllText(statePath));}
+        State? state=null;var featuresPath=Path.Combine(folder,"image-features.f32");
+        try{if(File.Exists(statePath)){using var saved=File.OpenRead(statePath);state=JsonSerializer.Deserialize<State>(saved);}}
         catch(JsonException){}
         if(state is null||state.Key!=key||state.Frames.Count>count||state.Frames.Where((f,i)=>Math.Abs(f.Time-expected[i])>.0005).Any())
         {
             if(state is not null)progress?.Invoke("Earlier progress for this video could not be reused; starting again");
             state=new State{Key=key};
+            File.Delete(featuresPath);
         }
+        ReadFeatures(featuresPath,state.Frames);
         if(state.Frames.Count==0&&seed is not null&&seed.Count<=count&&!seed.Where((f,i)=>Math.Abs(f.Time-expected[i])>.0005).Any())
             state.Frames.AddRange(seed.Select(f=>new FrameState{Time=f.Time,Observations=f.Observations,Detections=f.Detections,Person=f.Person}));
-        var lastWrite=Stopwatch.StartNew();
+        var lastWrite=Stopwatch.StartNew();var interval=5d;
         void Save(string status)
         {
             state.Status=status;state.PeakRamBytes=Math.Max(state.PeakRamBytes,Process.GetCurrentProcess().PeakWorkingSet64);
-            File.WriteAllText(statePath+".partial",JsonSerializer.Serialize(state));File.Move(statePath+".partial",statePath,true);lastWrite.Restart();progress?.Invoke(status);
+            var writing=Stopwatch.StartNew();
+            AppendFeatures(featuresPath,state.Frames);
+            // To the file at once: as one text a long clip's checkpoint could pass what a string holds.
+            using(var file=File.Create(statePath+".partial"))JsonSerializer.Serialize(file,state);
+            File.Move(statePath+".partial",statePath,true);
+            // At most a twentieth of the time goes into saving, however long the clip.
+            interval=Math.Max(5,writing.Elapsed.TotalSeconds*20);lastWrite.Restart();progress?.Invoke(status);
         }
         // Per-frame progress. The checkpoint holds every frame so far (megabytes by the end of a long clip),
         // and rewriting it for each frame made saving grow with the square of the clip length: on a
@@ -245,7 +278,7 @@ public static class BodyCapture
         // seconds instead; a stage end, cancellation or failure always writes it.
         void Progress(string status)
         {
-            if(lastWrite.Elapsed.TotalSeconds>=5)Save(status);else{state.Status=status;progress?.Invoke(status);}
+            if(lastWrite.Elapsed.TotalSeconds>=interval)Save(status);else{state.Status=status;progress?.Invoke(status);}
         }
         void Visit(Action<DecodedVideoFrame,int> process)
         {
@@ -453,7 +486,8 @@ public static class BodyCapture
             var conditions=GvhmrDecoder.Prepare(state.Frames.SelectMany(f=>f.Observations!).ToArray(),boxes,cameras,followedRotation??identityCondition);
             var network=new GvhmrTemporalNetwork(Path.Combine(request.Models,"gvhmr/gvhmr_siga24_release.ckpt"),cancellation);
             var prediction=network.Run(count,conditions.Observations,conditions.CliffCamera,conditions.NormalizedAngularVelocity,state.Frames.SelectMany(f=>f.ImageFeatures!).ToArray(),cancellation);
-            File.WriteAllText(Path.Combine(folder,"raw-predictions.json"),JsonSerializer.Serialize(prediction));
+            // Without the network's inner state, which nothing reads again.
+            using(var file=File.Create(Path.Combine(folder,"raw-predictions.json")))JsonSerializer.Serialize(file,prediction with{Context=Array.Empty<float>()});
             var rotationPath=Path.Combine(folder,BodyRefinement.CameraRotationFile);
             if(followedRotation is null)File.Delete(rotationPath);
             else File.WriteAllText(rotationPath,JsonSerializer.Serialize(new BodyRefinement.CameraRotation(followedRotation,state.CameraRotation!.RotationOnly)));
@@ -539,7 +573,7 @@ public static class BodyCapture
             // A phone that recorded its own path (Record3D .r3d) and moved: the body goes into the world along it, last,
             // after everything above that works in the camera's frame.
             if(pathTrack is not null)DepthCorrection.ToWorld(motion,pathTrack,out _);
-            var result=Path.Combine(folder,"raw-body.hmotion");File.WriteAllText(result+".partial",motion.ToJson());File.Move(result+".partial",result,true);
+            var result=Path.Combine(folder,"raw-body.hmotion");motion.Write(result+".partial");File.Move(result+".partial",result,true);
             state.Seconds["temporalAndDecodeThisRun"]=watch.Elapsed.TotalSeconds;Save("complete");return result;
         }
         catch(OperationCanceledException){Save("cancelled-resumable");throw;}

@@ -118,7 +118,7 @@ public sealed class HoldCharacter
 	private const string Still = "Nothing moves in this time. If an AnimGraph moves the character, use \"AnimGraph Parameters to Bones\" and Apply first.";
 
 	/// <summary>What hangs from a hand or a hold bone and is not worn.</summary>
-	private static GameObject HeldBy( SkinnedModelRenderer renderer ) =>
+	public static GameObject HeldBy( SkinnedModelRenderer renderer ) =>
 		renderer.GameObject.GetComponentsInChildren<ModelRenderer>()
 			.Where( r => r != renderer && r.Model is not null && r is not SkinnedModelRenderer { BoneMergeTarget: not null } )
 			.Select( r => r.GameObject )

@@ -65,7 +65,7 @@ public sealed class HoldMovie
 	/// The movie that is open with the selected time, or all of it. Null with a reason when there
 	/// is nothing to work on yet.
 	/// </summary>
-	public static HoldMovie Begin( out ITrack selected, out string missing )
+	public static HoldMovie Begin( out ITrack selected, out string missing, bool switchMode = false )
 	{
 		ITrack track = null;
 		string why = null;
@@ -76,6 +76,8 @@ public sealed class HoldMovie
 				why = "Open your movie in Movie Maker first.";
 				return null;
 			}
+			if ( switchMode && session.EditMode?.GetType().Name != "MotionEditMode" )
+				((object)session).GetType().GetMethod( "SetEditMode", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, new[] { typeof( Type ) } ).Invoke( (object)session, new object[] { Find( "MotionEditMode" ) } );
 			dynamic mode = session.EditMode;
 			if ( mode?.GetType().Name != "MotionEditMode" )
 			{
@@ -93,6 +95,22 @@ public sealed class HoldMovie
 		(selected, missing) = (track, why);
 		return movie;
 	}
+
+	/// <summary>
+	/// The characters of the movie that is open, each with its object's track. Says what is
+	/// missing when there is none.
+	/// </summary>
+	public static string List( Action<SkinnedModelRenderer, Guid> each ) => Try( () =>
+	{
+		if ( Open() is not { } session )
+			return "Open your movie in Movie Maker.";
+		foreach ( var track in ((IEnumerable)session.Project.Tracks).OfType<IReferenceTrack<SkinnedModelRenderer>>().ToArray() )
+		{
+			if ( track.Parent is IReferenceTrack parent )
+				each( ((TrackBinder)session.Binder).Get( track ).Value, parent.Id );
+		}
+		return null;
+	} );
 
 	private HoldMovie( dynamic session, dynamic mode )
 	{

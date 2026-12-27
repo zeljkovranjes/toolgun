@@ -55,14 +55,15 @@ public sealed class HoldWindow : Widget
 		_open._strip.Update();
 	}
 
-	private static void Raised()
+	private static void Raised( bool raise = true )
 	{
 		if ( !_open.IsValid() )
 		{
 			_open = new HoldWindow();
 			_open.Show();
 		}
-		_open.Raise();
+		if ( raise )
+			_open.Raise();
 	}
 
 	/// <summary>Brings the window back while it works or its change is pending, instead of starting again.</summary>
@@ -88,9 +89,9 @@ public sealed class HoldWindow : Widget
 			tool.Movie.Closed = true;
 	}
 
-	public static void Open( HoldItemTool tool )
+	public static void Open( HoldItemTool tool, bool raise = true )
 	{
-		Raised();
+		Raised( raise );
 		_open._tool = tool;
 		_open._clicked = Selected;
 		_open._changes = -1;

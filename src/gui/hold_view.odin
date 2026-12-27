@@ -293,6 +293,10 @@ hold_view_panel :: proc() {
 				text = "Choose your s&box project, or open an animation."
 			case s.shown == nil && (s.opening != nil || s.starting != nil):
 				text = "Reading the motion…"
+			case s.shown == nil && s.asked != "":
+				text = "Loading the character from s&box…"
+			case s.shown == nil && hold_live_ready():
+				text = "Click a character on the right to load it from your movie."
 			case s.shown == nil:
 				text = "Nothing from Movie Maker yet. You can also open an animation."
 			case !s.shown.ok:

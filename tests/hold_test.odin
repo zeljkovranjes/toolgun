@@ -6,6 +6,7 @@ import "core:math"
 import "core:os"
 import "core:strings"
 import "core:testing"
+import "core:time"
 
 import "../src/adapters"
 import "../src/domain/hold"
@@ -607,6 +608,41 @@ the_movie_maker_button_is_added_and_updated :: proc(t: ^testing.T) {
 	testing.expect(t, os.remove(note) == nil)
 	testing.expect_value(t, usecases.hold_button_remove(s, folder), "")
 	testing.expect(t, !os.exists(fmt.tprintf("%s/Libraries/hold_item", folder)))
+}
+
+// What s&box writes of its movie: a character to click has a folder inside the
+// project, and one that is asked for is named by it.
+@(test)
+the_characters_of_the_open_movie_are_listed :: proc(t: ^testing.T) {
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	s := adapters.os_services()
+	testing.expect_value(t, usecases.hold_live_text(s, folder, context.temp_allocator), "")
+	root := fmt.tprintf("%s/.toolgun/hold", folder)
+	testing.expect(t, os.make_directory_all(root) == nil)
+	list := fmt.tprintf("%s/characters.json", root)
+	text := `{"Version":1,"Message":null,"Characters":[{"Name":"Soldier","Id":"0af351dfbaf1","Holds":"crate","Why":null},{"Name":"human","Id":"","Holds":null,"Why":"Not yet."},{"Name":"outside","Id":"../../x","Holds":null,"Why":null}]}`
+	testing.expect(t, os.write_entire_file(list, transmute([]byte)text) == nil)
+	read := usecases.hold_live_text(s, folder, context.temp_allocator)
+	testing.expect_value(t, read, text)
+	live := usecases.hold_live_parse(folder, read)
+	defer usecases.hold_live_delete(&live)
+	if !testing.expect_value(t, len(live.characters), 3) {
+		return
+	}
+	testing.expect_value(t, live.characters[0].holds, "crate")
+	testing.expect_value(t, live.characters[1].folder, "")
+	testing.expect_value(t, live.characters[1].why, "Not yet.")
+	testing.expect_value(t, live.characters[2].folder, "")
+	testing.expect(t, usecases.hold_ask(s, live.characters[0].folder))
+	asked, _ := os.read_entire_file(fmt.tprintf("%s/ask.txt", root), context.temp_allocator)
+	testing.expect_value(t, string(asked), "0af351dfbaf1")
+	// s&box was closed: its list is old.
+	long_ago := time.time_add(time.now(), -time.Minute)
+	testing.expect(t, os.change_times(list, long_ago, long_ago) == nil)
+	testing.expect_value(t, usecases.hold_live_text(s, folder, context.temp_allocator), "")
+	// Half a file is no list.
+	testing.expect_value(t, len(usecases.hold_live_parse(folder, text[:60], context.temp_allocator).characters), 0)
 }
 
 @(private = "file")

@@ -21,7 +21,7 @@ internal sealed record Mp4Metadata(double Duration,int Width,int Height,double F
     public float? HorizontalFov=>FocalLengthPixels is float f?(float)(2*Math.Atan(Width/2d/f)*180/Math.PI):null;
     /// <summary>Capture keeps every frame up to this rate. Faster footage (60 fps phones, slow motion) is
     /// sampled down to about 30 per second: the body network was trained at 30, game animation needs no
-    /// more, and the work and the 1,800-frame limit then cover the same seconds as ordinary footage.</summary>
+    /// more, and the work and the frame limit then cover the same seconds as ordinary footage.</summary>
     public const double MaximumCaptureRate=40;
     /// <summary>Every how many frames capture reads one, from the median frame interval so gaps do not skew it.</summary>
     public int CaptureStride

@@ -6,6 +6,7 @@ using System.Text;
 using HumanoidMocap.Core.Maths;
 using HumanoidMocap.Core.Motion;
 using HumanoidMocap.EditorTools;
+using HumanoidMocap.EditorTools.Inference;
 
 namespace HumanoidMocap.Worker;
 
@@ -13,7 +14,7 @@ namespace HumanoidMocap.Worker;
 // decoder frames. An exclusive end also represents the last frame unambiguously.
 internal static class CaptureClip
 {
-    internal const int VideoLimit = 1800;
+    internal const int VideoLimit = GvhmrTemporalNetwork.MaximumFrames;
 
     internal static void CheckRange((int First, int After) range, int count, int limit = 0)
     {

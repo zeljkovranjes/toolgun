@@ -2,10 +2,24 @@ package main
 
 import "core:fmt"
 import "core:math"
+import "core:strconv"
 import "core:sync"
 
 import sdl "vendor:sdl3"
 import clay "../vendor/clay"
+
+// The longest clip taken, in seconds, as set in Settings. The capture itself
+// takes MOCAP_LONGEST at most.
+MOCAP_LIMIT_SETTING :: "mocap_clip_seconds"
+// A clip longer than this asks before it is captured, until that is turned off.
+MOCAP_LONG_SETTING :: "mocap_long_warning"
+MOCAP_LONG :: f64(60)
+MOCAP_LONGEST :: f32(1800)
+
+mocap_limit_seconds :: proc() -> f32 {
+	seconds, ok := strconv.parse_f32(gui_setting(MOCAP_LIMIT_SETTING))
+	return ok ? clamp(seconds, 1, MOCAP_LONGEST) : f32(MOCAP_LONG)
+}
 
 Mocap_Clip :: struct {
 	job: ^Job,
@@ -35,6 +49,15 @@ mocap_time :: proc(seconds: f64) -> string {
 	return fmt.tprintf("%02d:%02d.%03d", ms / 60000, ms / 1000 % 60, ms % 1000)
 }
 
+// "45 seconds", "2:30 minutes".
+mocap_length :: proc(seconds: f64) -> string {
+	s := int(math.round(seconds))
+	if s < 60 {
+		return fmt.tprintf("%d seconds", s)
+	}
+	return s % 60 == 0 ? fmt.tprintf("%d minute%s", s / 60, s == 60 ? "" : "s") : fmt.tprintf("%d:%02d minutes", s / 60, s % 60)
+}
+
 // Presentation timestamps, including variable-rate footage. Scrubbing and
 // playback use the displayed frame; handle edits snap to the closest boundary.
 @(private = "file")
@@ -49,6 +72,16 @@ mocap_sample :: proc(c: ^Mocap_Clip, time: f64, boundary := false) -> int {
 		}
 	}
 	return boundary && time - c.times[lo] >= c.times[hi] - time ? hi : lo
+}
+
+// How many frames a take has at most. A saved capture has no limit.
+@(private = "file")
+mocap_limit_frames :: proc(c: ^Mocap_Clip, most: int) -> int {
+	if most <= 0 {
+		return c.count
+	}
+	frames := int(math.round(f64(mocap_limit_seconds()) * f64(c.count) / c.times[c.count]))
+	return clamp(frames, 1, min(most, c.count))
 }
 
 @(private = "file")
@@ -129,8 +162,13 @@ mocap_clip_panel :: proc() {
 	if c.count == 0 {
 		c.times = stream.times
 		c.count = len(c.times) - 1
-		c.limit = stream.limit > 0 ? min(stream.limit, c.count) : c.count
+		c.limit = mocap_limit_frames(c, stream.limit)
 		mocap_clip_reset(c)
+	} else if limit := mocap_limit_frames(c, stream.limit); limit != c.limit {
+		// Changed in Settings: a take that was cut to the old one grows.
+		whole := c.first == 0 && c.after == c.limit
+		c.limit = limit
+		c.after = whole ? limit : min(c.after, c.first + limit)
 	}
 	if c.playing {
 		now := sdl.GetTicks()
@@ -197,7 +235,7 @@ mocap_clip_panel :: proc() {
 		}
 	}
 	if c.limit < c.count {
-		label(fmt.tprintf("1,800-frame limit · using frames %d–%d. Drag the strip to move the take.", c.first, c.after - 1), t.warning, SIZE_SMALL)
+		label(fmt.tprintf("Clip limit %s · using frames %d–%d. Drag the strip to move the take, or raise the limit in Toolgun's Settings.", mocap_length(f64(mocap_limit_seconds())), c.first, c.after - 1), t.warning, SIZE_SMALL)
 	}
 	muted("Drag the brackets to trim or the ruler to scrub. Space loops the take · ←/→ step · I/O set in/out.", SIZE_SMALL)
 }

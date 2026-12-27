@@ -55,6 +55,16 @@ Hold_State :: struct {
 	button:    usecases.Hold_Button,
 	note:      string,
 	entries:   []usecases.Hold_Entry,
+	// What s&box has open now, the text it was read from, and when it was
+	// looked at. asked is the character it was asked for, since asked_at.
+	live:      usecases.Hold_Live,
+	live_text: string,
+	live_at:   u64,
+	asked:     string,
+	search:    Field,
+	// Whether the ones that are not in the movie are listed.
+	outside:   bool,
+	asked_at:  u64,
 	folder:    string,
 	// A motion read with its character; the last result; the item's shape.
 	opening:   ^Job,
@@ -541,6 +551,7 @@ hold_poll :: proc() {
 		return
 	}
 	s.looked = now
+	hold_live_look(now)
 	// What Movie Maker did meanwhile: another character, another motion,
 	// something set there.
 	if folder := usecases.hold_shown(app.services, s.root, context.temp_allocator); folder != "" && folder != s.folder && s.opening == nil {
@@ -922,21 +933,174 @@ hold_project_panel :: proc() {
 	if s.note != "" {
 		muted(s.note, SIZE_SMALL)
 	}
-	if len(s.entries) == 0 {
-		muted("In Movie Maker, select the character's track and a time, then click Hold item in the toolbar.", SIZE_SMALL)
+	hold_characters_panel()
+}
+
+@(private = "file")
+hold_live_look :: proc(now: u64) {
+	s := &app.hold
+	if now - s.live_at < 700 {
 		return
 	}
-	section_label("Characters")
-	for e, i in s.entries {
-		row_id := clay.ID("hold-character", u32(i))
-		if clicked(row_id) && e.folder != s.folder {
-			usecases.hold_show(app.services, e.folder)
-			hold_open(e.folder)
-			return
+	s.live_at = now
+	allocator := windows[.Hold].ctx.allocator
+	if text := usecases.hold_live_text(app.services, s.root, context.temp_allocator); text != s.live_text {
+		replace_text(&s.live_text, text)
+		usecases.hold_live_delete(&s.live, allocator)
+		s.live = usecases.hold_live_parse(s.root, text, allocator)
+		ui.again = true
+	}
+	// Loaded, or refused with a message.
+	if s.asked != "" && (now - s.asked_at > 1500 && (s.folder == s.asked && s.opening == nil || s.live.message != "") || now - s.asked_at > 15000) {
+		replace_text(&s.asked, "")
+		ui.again = true
+	}
+}
+
+// Whether s&box has a character that can be loaded.
+hold_live_ready :: proc() -> bool {
+	for c in app.hold.live.characters {
+		if c.folder != "" {
+			return true
 		}
-		if clay.UI(row_id)(list_row(row_id, e.folder == s.folder)) {
-			label(e.title, ui.theme.text, wrap = .None)
+	}
+	return false
+}
+
+// Loads a character from the movie that is open in s&box.
+@(private = "file")
+hold_ask :: proc(folder: string) {
+	s := &app.hold
+	if !usecases.hold_ask(app.services, folder) {
+		replace_text(&s.error, "Cannot write into the project folder.")
+		return
+	}
+	replace_text(&s.asked, folder)
+	s.asked_at = sdl.GetTicks()
+}
+
+// A list longer than this scrolls and can be searched.
+@(private = "file")
+HOLD_LIST_ROWS :: 8
+
+// As high as its rows; a longer one shows half a row, so it is seen to scroll.
+@(private = "file")
+hold_list_box :: proc(rows: int) -> clay.ElementDeclaration {
+	height := rows > HOLD_LIST_ROWS ? HOLD_LIST_ROWS + .5 : f32(rows)
+	return {layout = {sizing = {grow(), clay.SizingFixed(px(height * ROW_HEIGHT))}, layoutDirection = .TopToBottom}, clip = {vertical = true, childOffset = clay.GetScrollOffset()}}
+}
+
+// The characters of the movie in s&box, then the ones that are only here.
+@(private = "file")
+hold_characters_panel :: proc() {
+	s := &app.hold
+	live := s.live_text != ""
+	Row :: struct {
+		name, holds, folder: string,
+		live:                bool,
+	}
+	rows := make([dynamic]Row, context.temp_allocator)
+	outside := make([dynamic]string, context.temp_allocator)
+	why := ""
+	for c in s.live.characters {
+		if c.folder != "" {
+			append(&rows, Row{c.name, c.holds, c.folder, true})
+		} else {
+			append(&outside, c.name)
+			why = c.why
 		}
+	}
+	// Characters opened before that are not in what is open now.
+	for e in s.entries {
+		listed := false
+		for r in rows[:len(rows)] {
+			listed ||= r.folder == e.folder
+		}
+		if !listed {
+			append(&rows, Row{name = e.title, folder = e.folder})
+		}
+	}
+	section_label(live ? "Characters in s&box" : "Characters")
+	if len(rows) + len(outside) > HOLD_LIST_ROWS {
+		field("hold-search", &s.search, fmt.tprintf("Search %d characters", len(rows) + len(outside)))
+	}
+	search := strings.to_lower(strings.trim_space(field_text(&s.search)), context.temp_allocator)
+	if len(rows) + len(outside) <= HOLD_LIST_ROWS {
+		search = ""
+	}
+	matches :: proc(search: string, names: ..string) -> bool {
+		for n in names {
+			if strings.contains(strings.to_lower(n, context.temp_allocator), search) {
+				return true
+			}
+		}
+		return search == ""
+	}
+	found := 0
+	for r in rows {
+		found += matches(search, r.name, r.holds) ? 1 : 0
+	}
+	open_folder := ""
+	if found > 0 {
+		if clay.UI(clay.ID("hold-list"))(hold_list_box(found)) {
+			for r, i in rows {
+				if !matches(search, r.name, r.holds) {
+					continue
+				}
+				row_id := clay.ID("hold-character", u32(i))
+				if clicked(row_id) && s.asked == "" && (r.live || r.folder != s.folder) {
+					if r.live {
+						hold_ask(r.folder)
+					} else {
+						open_folder = r.folder
+					}
+				}
+				if clay.UI(row_id)(list_row(row_id, r.folder == s.folder)) {
+					label(r.name, ui.theme.text, wrap = .None)
+					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+					note := r.folder == s.asked ? "Loading…" : r.live ? r.holds : live ? "Not open" : ""
+					if note != "" {
+						label(note, ui.theme.text_muted, SIZE_SMALL, wrap = .None)
+					}
+				}
+			}
+		}
+	}
+	missing := 0
+	for name in outside {
+		missing += matches(search, name) ? 1 : 0
+	}
+	if missing > 0 {
+		if button("hold-outside", fmt.tprintf(s.outside ? "Hide the %d not in the movie" : "%d not in the movie", missing)) {
+			s.outside = !s.outside
+		}
+		if s.outside || search != "" {
+			muted(why, SIZE_SMALL)
+			if clay.UI(clay.ID("hold-outside-list"))(hold_list_box(missing)) {
+				for name in outside {
+					if !matches(search, name) {
+						continue
+					}
+					if clay.UI()({layout = {sizing = {grow(), clay.SizingFixed(px(ROW_HEIGHT))}, padding = pad(SPACE_2, 2), childAlignment = {y = .Center}}}) {
+						label(name, ui.theme.text_muted, wrap = .None)
+					}
+				}
+			}
+		}
+	}
+	switch {
+	case search != "" && found + missing == 0:
+		muted("No character matches.", SIZE_SMALL)
+	case s.live.message != "":
+		muted(s.live.message, SIZE_SMALL)
+	case live && len(rows) + len(outside) == 0:
+		muted("No character with two arms in this scene.", SIZE_SMALL)
+	case !live && s.button == .Installed:
+		muted("Open this project in s&box to see the characters of your movie here.", SIZE_SMALL)
+	}
+	if open_folder != "" {
+		usecases.hold_show(app.services, open_folder)
+		hold_open(open_folder)
 	}
 }
 
