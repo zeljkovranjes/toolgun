@@ -37,7 +37,7 @@ public sealed class LookWindow : MovieWindow
 	{
 		_gaze = null;
 		_what.Text = "";
-		if ( HoldGaze.HeadOf( Character.Model ) is not { Parent: not null } )
+		if ( HoldBones.Head( Character.Model ) is not { Parent: not null } )
 		{
 			Say( "This character has no head that can turn. Click the track of another one." );
 			return;

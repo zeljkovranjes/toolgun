@@ -599,7 +599,7 @@ hold_session_read :: proc(s: Services, folder: string, allocator := context.allo
 	}
 	ok: bool
 	if session.rig, ok = weapon.character_rig_from(session.motion.skeleton, session.character == .Citizen); !ok || !session.rig.has_left {
-		return session, "This character has no two arms with hands that Toolgun recognises."
+		return session, "Toolgun finds no two hands with fingers on this character, so it cannot hold an item."
 	}
 	session.motion.wide = session.character == .Citizen ? 1.45 : 1
 	session.fallback = text_of(o, "HangsFrom") == "left" ? .Left : .Right
@@ -922,6 +922,71 @@ hold_model_at :: proc(item: ^Hold_Item, x: weapon.XForm) -> weapon.XForm {
 	return weapon.compose(x, item.placed)
 }
 
+// The hand the first of two items is in. Unless one is chosen it is the hand the
+// item hangs from, so nothing else that is set moves the two.
+hold_main :: proc(session: ^Hold_Session) -> hold.Side {
+	return hold_main_said(&session.document).? or_else session.fallback
+}
+
+// The main hand as it is chosen, or as the holds that were set have it; nil when
+// neither says.
+hold_main_said :: proc(d: ^hold.Document) -> Maybe(hold.Side) {
+	if d.main != nil {
+		return d.main
+	}
+	for b in d.blocks {
+		if b.kind == .Left || b.kind == .Right {
+			return b.kind == .Left ? hold.Side.Left : hold.Side.Right
+		}
+	}
+	return nil
+}
+
+// Chooses the main hand, nil for automatic. Two items change hands together,
+// with all that is set for them. False when it is chosen already.
+hold_main_set :: proc(session: ^Hold_Session, main: Maybe(hold.Side)) -> (changed: bool) {
+	if session.document.main == main {
+		return false
+	}
+	before := hold_main(session)
+	session.document.main = main
+	if session.other.item_path != "" && session.with == "" && hold_main(session) != before {
+		swap_hands(&session.document)
+		swap_hands(&session.other.document)
+	}
+	return true
+}
+
+// All that is set for one hand is for the other from now on.
+@(private = "file")
+swap_hands :: proc(d: ^hold.Document) {
+	turn :: proc(a: ^hold.Adjust) {
+		a.hands[.Left], a.hands[.Right] = a.hands[.Right], a.hands[.Left]
+		a.elbows[.Left], a.elbows[.Right] = a.elbows[.Right], a.elbows[.Left]
+		for &hand in a.hands {
+			// Outwards stays outwards.
+			hand.move.y, hand.turn.x, hand.turn.z = -hand.move.y, -hand.turn.x, -hand.turn.z
+		}
+	}
+	turn(&d.adjust)
+	for &b in d.blocks {
+		b.kind = b.kind == .Left ? .Right : b.kind == .Right ? .Left : b.kind
+		turn(&b.adjust)
+	}
+	for &m in d.moments {
+		turn(&m.adjust)
+	}
+	for &a in d.actions {
+		a.side = a.side == .Left ? .Right : .Left
+		a.spot.y, a.out.y, a.turn.x, a.turn.z = -a.spot.y, -a.out.y, -a.turn.x, -a.turn.z
+	}
+	for &p in d.parts {
+		if hand, set := p.hand.?; set {
+			p.hand = hand == .Left ? .Right : .Left
+		}
+	}
+}
+
 hold_session_fit :: proc(s: Services, session: ^Hold_Session, allocator := context.allocator) -> (r: Hold_Result, error: string) {
 	if session.item_path == "" {
 		return r, "Choose an item first."
@@ -933,9 +998,15 @@ hold_session_fit :: proc(s: Services, session: ^Hold_Session, allocator := conte
 	motion, document := session.motion, session.document
 	motion.lies = lying(session, 0, &session.item)
 	r.has_other = session.other.item_path != ""
-	if r.has_other && len(document.blocks) == 0 {
-		// The other hand has the other item.
-		document.hands = {document.main.? or_else session.fallback}
+	if r.has_other {
+		main := hold_main(session)
+		if session.with == "" {
+			document.main = main
+		}
+		if len(document.blocks) == 0 {
+			// The other hand has the other item.
+			document.hands = {main}
+		}
 	}
 	partner: hold.Partner
 	if session.with != "" {

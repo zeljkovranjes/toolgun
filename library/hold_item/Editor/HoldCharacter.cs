@@ -185,11 +185,7 @@ public sealed class HoldCharacter
 			Document.Other = null;
 	}
 
-	private static bool OnLeft( GameObject item )
-	{
-		var hanger = item?.Parent?.Name ?? "";
-		return hanger.EndsWith( "_l", StringComparison.OrdinalIgnoreCase ) || hanger.Contains( "left", StringComparison.OrdinalIgnoreCase );
-	}
+	private static bool OnLeft( GameObject item ) => HoldBones.OnLeft( item?.Parent?.Name ?? "" );
 
 	/// <summary>Works on the first or the second item. Without a second one the next chosen object becomes it.</summary>
 	public void Choose( int which )
@@ -303,7 +299,7 @@ public sealed class HoldCharacter
 			? model.Bones.AllBones.Where( b => b.Parent is not null && !NoPart.IsMatch( b.Name ) ) : Array.Empty<BoneCollection.Bone>();
 
 	/// <summary>A weapon for the first person has the arms' bones too, and points that only mark a place.</summary>
-	private static readonly Regex NoPart = new( "root|clavicle|arm_|hand|finger|hold_|muzzle|eject|camera|_ik|ik_|attach|twist", RegexOptions.IgnoreCase );
+	private static readonly Regex NoPart = new( "root|bip01|clavicle|arm_|hand|finger|hold_|muzzle|eject|camera|_ik|ik_|attach|twist", RegexOptions.IgnoreCase );
 
 	/// <summary>Where a part is on the item, along the item's own axes, a little down from where it is fixed.</summary>
 	public float[] SpotOf( string part )
@@ -324,7 +320,7 @@ public sealed class HoldCharacter
 			.Where( r => r != renderer && r.Model is not null && r is not SkinnedModelRenderer { BoneMergeTarget: not null } )
 			.Select( r => r.GameObject )
 			.Where( o => o.Parent is { } p && p != renderer.GameObject
-				&& (p.Name.StartsWith( "hold", StringComparison.OrdinalIgnoreCase ) || p.Name.Contains( "hand", StringComparison.OrdinalIgnoreCase )) );
+				&& HoldBones.Holds( p.Name ) );
 
 	/// <summary>Takes another object of the scene as the item.</summary>
 	public void UseItem( GameObject item )
@@ -354,7 +350,7 @@ public sealed class HoldCharacter
 		if ( Which == 1 )
 		{
 			// The first stays in the hand it is in.
-			Document.Main ??= main;
+			Document.Main ??= Document.Blocks.FirstOrDefault( b => b.Kind is "left" or "right" )?.Kind ?? main;
 			Document.Other ??= new();
 		}
 		_items[Which] = item;

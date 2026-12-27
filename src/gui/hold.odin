@@ -786,6 +786,10 @@ hold_poll :: proc() {
 			if s.adding.hold.which == 0 {
 				session.item_path = path
 			} else {
+				if session.document.main == nil && session.other.item_path == "" && hold_item_of(0).result != nil {
+					// The first stays in the hand it is in.
+					session.document.main = usecases.hold_main_said(&session.document).? or_else hold_item_of(0).result.main
+				}
 				session.other.item_path = path
 			}
 			hold_choose(s.adding.hold.which)
@@ -932,20 +936,11 @@ hold_blocks_set :: proc(blocks: []hold.Block) {
 hold_set_kind :: proc(kind: hold.Block_Kind) {
 	if (kind == .Left || kind == .Right) && hold_has_other() {
 		// Each hand has one: they change hands together.
-		side: hold.Side = kind == .Left ? .Left : .Right
 		c := hold_chosen()
+		side: hold.Side = (kind == .Left) == (c.which == 0) ? .Left : .Right
 		session := hold_session()
-		// What is set counts before what the last fit says.
-		main, known := session.document.main.?
-		if known && c.which == 1 {
-			main = main == .Left ? .Right : .Left
-		} else if !known && c.result != nil {
-			main, known = c.result.main, true
-		}
-		if known && main != side {
-			hold_swap_hands(&session.document)
-			hold_swap_hands(&session.other.document)
-			session.document.main = c.which == 0 ? side : side == .Left ? .Right : .Left
+		if side != usecases.hold_main(session) {
+			_ = usecases.hold_main_set(session, side)
 			if len(c.document.blocks) > 0 {
 				if b := &c.document.blocks[hold_block_at(app.hold.time)]; b.kind == .Free {
 					b.kind = kind
@@ -967,35 +962,6 @@ hold_set_kind :: proc(kind: hold.Block_Kind) {
 	if b.kind != kind {
 		b.kind, b.sure = kind, 1
 		hold_changed(apart = true)
-	}
-}
-
-// All that is set for one hand is for the other from now on.
-hold_swap_hands :: proc(d: ^hold.Document) {
-	turn :: proc(a: ^hold.Adjust) {
-		a.hands[.Left], a.hands[.Right] = a.hands[.Right], a.hands[.Left]
-		a.elbows[.Left], a.elbows[.Right] = a.elbows[.Right], a.elbows[.Left]
-		for &hand in a.hands {
-			// Outwards stays outwards.
-			hand.move.y, hand.turn.x, hand.turn.z = -hand.move.y, -hand.turn.x, -hand.turn.z
-		}
-	}
-	turn(&d.adjust)
-	for &b in d.blocks {
-		b.kind = b.kind == .Left ? .Right : b.kind == .Right ? .Left : b.kind
-		turn(&b.adjust)
-	}
-	for &m in d.moments {
-		turn(&m.adjust)
-	}
-	for &a in d.actions {
-		a.side = a.side == .Left ? .Right : .Left
-		a.spot.y, a.out.y, a.turn.x, a.turn.z = -a.spot.y, -a.out.y, -a.turn.x, -a.turn.z
-	}
-	for &p in d.parts {
-		if hand, set := p.hand.?; set {
-			p.hand = hand == .Left ? .Right : .Left
-		}
 	}
 }
 

@@ -131,6 +131,7 @@ send_clip :: proc(s: Services, path, clip_name, folder: string, from: f32 = 0, t
 			return r, fail(plan_error, keep)
 		}
 		out, _ = retarget_clip(carried, onto, clip, options, context.allocator)
+		spine_kept_on(target.skeleton, onto.mapping, &out)
 	}
 	if progress_cancelled(progress) {
 		return r, fail("Cancelled", keep)
@@ -237,11 +238,81 @@ send_target :: proc(s: Services, folder, engine: string, meshes := true) -> (tar
 				continue
 			}
 			if turn, same := same_body(found.skeleton, skeleton); same && linalg.angle_between(turn, quaternion128(1)) < math.to_radians(f32(1)) {
+				if up := stood_up(found.skeleton); len(up.bones) > 0 {
+					found.standing = up
+				}
 				return found, ""
 			}
 		}
 	}
-	return {path = "character", skeleton = skeleton, model_scale = 1}, ""
+	return {path = "character", skeleton = skeleton, standing = stood_up(skeleton), model_scale = 1}, ""
+}
+
+// A character that lies in the pose it was built in, as many of Left 4 Dead 2
+// do: the same standing on the ground, looking along X as s&box has it. Without
+// bones for one that stands.
+@(private = "file")
+stood_up :: proc(skeleton: domain.Skeleton) -> (standing: domain.Skeleton) {
+	mapping, _ := domain.detect_mapping(skeleton, nil)
+	profile := domain.build_profile(skeleton, mapping, context.temp_allocator)
+	up, left := linalg.normalize0(profile.up), linalg.normalize0(profile.left)
+	ahead := linalg.cross(left, up)
+	if profile.kind != .Humanoid || up.z > .7 || linalg.length(ahead) < .9 {
+		return
+	}
+	turn := linalg.normalize(conj(linalg.quaternion_from_matrix3(matrix[3, 3]f32{
+		ahead.x, left.x, up.x,
+		ahead.y, left.y, up.y,
+		ahead.z, left.z, up.z,
+	})))
+	standing = skeleton
+	standing.bones = make([]model.Bone, len(skeleton.bones))
+	copy(standing.bones, skeleton.bones)
+	for &bone in standing.bones {
+		if bone.parent < 0 {
+			bone.rest.translation = linalg.quaternion_mul_vector3(turn, bone.rest.translation)
+			bone.rest.rotation = linalg.normalize(turn * bone.rest.rotation)
+		}
+	}
+	// On the ground.
+	world := make([]model.Transform, len(standing.bones), context.temp_allocator)
+	model.rest_world(standing, world)
+	low := max(f32)
+	for x in world {
+		low = min(low, x.translation.z)
+	}
+	for &bone in standing.bones {
+		if bone.parent < 0 {
+			bone.rest.translation.z -= low
+		}
+	}
+	// One that bends far over was no lying one.
+	if !domain.rest_stands(standing, mapping) {
+		return {}
+	}
+	return
+}
+
+// Older Source characters have the spine beside the hips instead of on them. It
+// goes where they go.
+@(private = "file")
+spine_kept_on :: proc(skeleton: domain.Skeleton, mapping: domain.Bone_Mapping, clip: ^domain.Clip) {
+	hips, spine := mapping.bones[.Hips], mapping.bones[.Head]
+	if hips < 0 {
+		return
+	}
+	for spine >= 0 && skeleton.bones[spine].parent != skeleton.bones[hips].parent {
+		spine = skeleton.bones[spine].parent
+	}
+	if spine < 0 || spine == hips {
+		return
+	}
+	rest := skeleton.bones[hips].rest
+	off := linalg.quaternion_mul_vector3(conj(rest.rotation), skeleton.bones[spine].rest.translation - rest.translation)
+	for f in 0 ..< clip.frames {
+		at := f * clip.bone_count
+		clip.translations[at + spine] = clip.translations[at + hips] + linalg.quaternion_mul_vector3(clip.rotations[at + hips], off)
+	}
 }
 
 // What the editor wrote of the character's movement, on the skeleton's bones.

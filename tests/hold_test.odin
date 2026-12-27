@@ -857,6 +857,30 @@ each_hand_holds_an_item_of_its_own :: proc(t: ^testing.T) {
 			testing.expectf(t, gap < .6, "the %v palm is %v in off its item in frame %d", pair.side, gap, f)
 		}
 	}
+	// A hold that says its hand and no main hand, as older ones do: the other
+	// item is in the other one.
+	for side in ([2]string{"left", "right"}) {
+		_, old, old_ok := fitted(t, s, session_folder, sword, fmt.tprintf(`{{"Item": %q, "Blocks": [{{"To": 1.2, "Kind": %q}}, {{"To": 2.5, "Kind": %q}}], "Other": {{"Item": %q}}}}`, sword, side, side, cup))
+		if old_ok {
+			testing.expect_value(t, old.main, side == "left" ? hold.Side.Left : hold.Side.Right)
+			testing.expect_value(t, old.other.main, side == "left" ? hold.Side.Right : hold.Side.Left)
+		}
+	}
+	// Automatic is the same hand for the fit and for who swaps them, whatever is set.
+	for kind in ([3]string{"both", "use", "left"}) {
+		for hangs in ([2]hold.Side{.Left, .Right}) {
+			os.remove(fmt.tprintf("%s/hold.json", session_folder))
+			document := fmt.tprintf(`{{"Item": %q, "Blocks": [{{"To": 2.5, "Kind": %q}}], "Other": {{"Item": %q}}}}`, sword, kind, cup)
+			testing.expect(t, os.write_entire_file(fmt.tprintf("%s/hold.json", session_folder), transmute([]byte)document) == nil)
+			both, problem := usecases.hold_session_read(s, session_folder, context.temp_allocator)
+			testing.expect_value(t, problem, "")
+			both.fallback = hangs
+			made, fit_problem := usecases.hold_session_fit(s, &both, context.temp_allocator)
+			testing.expect_value(t, fit_problem, "")
+			testing.expect_value(t, made.main, usecases.hold_main(&both))
+			testing.expect_value(t, made.other.main, made.main == .Left ? hold.Side.Right : hold.Side.Left)
+		}
+	}
 	// The file keeps the second item, and both come out for s&box.
 	testing.expect_value(t, usecases.hold_document_save(s, &session), "")
 	again: usecases.Hold_Session
@@ -876,6 +900,53 @@ each_hand_holds_an_item_of_its_own :: proc(t: ^testing.T) {
 	world := weapon.pose_world_alloc(read.motion.skeleton^, read.motion.locals[40 * m:][:m])
 	left := world[weapon.index_of(read.motion.skeleton^, usecases.hold_carrier(&read, .Left))]
 	testing.expect(t, weapon.distance(left.pos, usecases.hold_model_at(&session.other.item, r.other.item[40]).pos) < .05)
+}
+
+// The main hand of two items is chosen: they change hands with what is set for
+// each, once.
+@(test)
+two_items_change_hands_with_what_is_set :: proc(t: ^testing.T) {
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	s := adapters.os_services()
+	rifle, _ := prepared(t, s, folder, "rifle", RIFLE)
+	cup, _ := prepared(t, s, folder, "cup", {{{-1.6, -1.6, 0}, {1.6, 1.6, 4}}}, .Mouth)
+	if !hold_motion(t, folder) {
+		return
+	}
+	session, r, ok := fitted(t, s, folder, rifle, fmt.tprintf(`{{"Main": "right", "Item": %q, "Adjust": {{"Right": {{"Move": [1, 2, 3], "Turn": [4, 5, 6]}}}}, "Other": {{"Item": %q, "Adjust": {{"Left": {{"Move": [0, 1, 0]}}}}}}}}`, rifle, cup))
+	if !ok {
+		return
+	}
+	testing.expect_value(t, r.main, hold.Side.Right)
+	first, second := &session.document.adjust.hands, &session.other.document.adjust.hands
+	set := first[.Right]
+	testing.expect_value(t, set.move, weapon.Vec3{1, 2, 3})
+	// The hand it is in already.
+	testing.expect(t, !usecases.hold_main_set(&session, .Right))
+	testing.expect_value(t, first[.Right], set)
+	testing.expect(t, usecases.hold_main_set(&session, .Left))
+	testing.expect_value(t, first[.Left].move, weapon.Vec3{1, -2, 3})
+	testing.expect_value(t, first[.Left].turn, weapon.Vec3{-4, 5, -6})
+	testing.expect_value(t, first[.Right].move, weapon.Vec3{})
+	testing.expect_value(t, second[.Right].move, weapon.Vec3{0, -1, 0})
+	testing.expect_value(t, second[.Left].move, weapon.Vec3{})
+	// Automatic is the hand it hangs from, here the right one again.
+	testing.expect(t, usecases.hold_main_set(&session, nil))
+	testing.expect_value(t, first[.Right], set)
+	testing.expect_value(t, second[.Left].move, weapon.Vec3{0, 1, 0})
+	// It stays there when holds are set by hand, whatever the motion looks like.
+	for side in hold.Side {
+		session.fallback = side
+		session.document.blocks = {}
+		found, error := usecases.hold_session_fit(s, &session, context.temp_allocator)
+		testing.expect_value(t, error, "")
+		testing.expect_value(t, found.main, side)
+		session.document.blocks = found.blocks
+		again, again_error := usecases.hold_session_fit(s, &session, context.temp_allocator)
+		testing.expect_value(t, again_error, "")
+		testing.expect_value(t, again.main, side)
+	}
 }
 
 // A reload: the left hand takes the magazine to the hip and brings it back.
@@ -1172,6 +1243,109 @@ an_animation_is_sent_to_a_character :: proc(t: ^testing.T) {
 	testing.expect_value(t, part.frames, 31)
 	_, missing := usecases.send_clip(s, file, "nothing", folder, allocator = context.temp_allocator)
 	testing.expect(t, strings.contains(missing, "nothing") && !os.exists(fmt.tprintf("%s/send.json", folder)))
+}
+
+// Characters of Source games: some are built lying on their back, and some have
+// the spine beside the hips.
+@(test)
+an_animation_is_sent_to_a_source_character :: proc(t: ^testing.T) {
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	s := adapters.os_services()
+	_, human := standing_moves(t, folder, 1)
+	// The human walks off along X.
+	path := fmt.tprintf("%s/motion.f32", folder)
+	motion, _ := os.read_entire_file(path, context.temp_allocator)
+	n := len(human.bones)
+	hips := weapon.index_of(human^, "pelvis")
+	for f in 0 ..< len(motion) / (n * 28) {
+		x, _ := endian.get_f32(motion[(f * n + hips) * 28:], .Little)
+		endian.unchecked_put_u32le(motion[(f * n + hips) * 28:], transmute(u32)(x + f32(f)))
+	}
+	testing.expect(t, os.write_entire_file(path, motion) == nil)
+	item, _ := prepared(t, s, folder, "rifle", RIFLE)
+	session, result, ok := fitted(t, s, folder, item)
+	if !ok {
+		return
+	}
+	file := fmt.tprintf("%s/saved.glb", folder)
+	testing.expect_value(t, usecases.hold_animation_write(s, &session, &result, file, true), "")
+	names := [?][3]string {
+		{"pelvis", "Pelvis", ""},
+		{"spine_0", "Spine", "Pelvis"},
+		{"spine_1", "Spine1", "Spine"},
+		{"spine_2", "Spine2", "Spine1"},
+		{"neck_0", "Neck1", "Spine2"},
+		{"head", "Head1", "Neck1"},
+		{"clavicle_L", "L_Clavicle", "Spine2"},
+		{"arm_upper_L", "L_UpperArm", "L_Clavicle"},
+		{"arm_lower_L", "L_Forearm", "L_UpperArm"},
+		{"hand_L", "L_Hand", "L_Forearm"},
+		{"clavicle_R", "R_Clavicle", "Spine2"},
+		{"arm_upper_R", "R_UpperArm", "R_Clavicle"},
+		{"arm_lower_R", "R_Forearm", "R_UpperArm"},
+		{"hand_R", "R_Hand", "R_Forearm"},
+		{"leg_upper_L", "L_Thigh", "Pelvis"},
+		{"leg_lower_L", "L_Calf", "L_Thigh"},
+		{"ankle_L", "L_Foot", "L_Calf"},
+		{"ball_L", "L_Toe0", "L_Foot"},
+		{"leg_upper_R", "R_Thigh", "Pelvis"},
+		{"leg_lower_R", "R_Calf", "R_Thigh"},
+		{"ankle_R", "R_Foot", "R_Calf"},
+		{"ball_R", "R_Toe0", "R_Foot"},
+	}
+	for lying in ([2]bool{true, false}) {
+		// The other one has both on a bone of their own.
+		defs := make([dynamic]weapon.Bone_Def, context.temp_allocator)
+		if !lying {
+			append(&defs, weapon.Bone_Def{"ValveBiped.Bip01", "", weapon.XFORM_IDENTITY})
+		}
+		built := weapon.XForm{{}, lying ? weapon.quat(0, -.70710678, 0, .70710678) : weapon.QUAT_IDENTITY}
+		world_of :: proc(human: ^weapon.Skeleton, names: [][3]string, name: string) -> weapon.XForm {
+			for row in names {
+				if row[1] == name {
+					return human.rest_world[weapon.index_of(human^, row[0])]
+				}
+			}
+			return weapon.XFORM_IDENTITY
+		}
+		for row in names {
+			world := weapon.compose(built, world_of(human, names[:], row[1]))
+			above := row[2]
+			if !lying && (above == "" || row[1] == "Spine") {
+				append(&defs, weapon.Bone_Def{fmt.tprintf("ValveBiped.Bip01_%s", row[1]), "ValveBiped.Bip01", world})
+				continue
+			}
+			rest := above == "" ? world : weapon.compose(weapon.inverse(weapon.compose(built, world_of(human, names[:], above))), world)
+			append(&defs, weapon.Bone_Def{fmt.tprintf("ValveBiped.Bip01_%s", row[1]), above == "" ? "" : fmt.tprintf("ValveBiped.Bip01_%s", above), rest})
+		}
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_string(&b, `{"Version": 1, "Model": "", "Bones": [`)
+		moved_names := make([]string, len(defs), context.temp_allocator)
+		for d, i in defs {
+			moved_names[i] = d.name
+			r := d.rest
+			fmt.sbprintf(&b, `%s{{"Name": "%s", "Parent": "%s", "Rest": [%v, %v, %v, %v, %v, %v, %v]}}`, i > 0 ? ", " : "", d.name, d.parent, r.pos.x, r.pos.y, r.pos.z, r.rot.x, r.rot.y, r.rot.z, r.rot.w)
+		}
+		strings.write_string(&b, "]}")
+		testing.expect(t, os.write_entire_file(fmt.tprintf("%s/skeleton.json", folder), transmute([]byte)strings.to_string(b)) == nil)
+		r, error := usecases.send_clip(s, file, "", folder, allocator = context.temp_allocator)
+		if !testing.expect_value(t, error, "") {
+			return
+		}
+		skeleton, skeleton_error := weapon.skeleton_create(defs[:], context.temp_allocator)
+		testing.expect_value(t, skeleton_error, "")
+		data, _ := os.read_entire_file(fmt.tprintf("%s/send.f32", folder), context.temp_allocator)
+		sent := Moved{moved_names, r.frames, data}
+		first, last := moved_world(&sent, &skeleton, 0, "ValveBiped.Bip01_Pelvis").pos, moved_world(&sent, &skeleton, r.frames - 1, "ValveBiped.Bip01_Pelvis").pos
+		testing.expectf(t, last.x - first.x > 40 && abs(last.z - first.z) < 4, "lying %v: it goes from %v to %v", lying, first, last)
+		for f in ([2]int{0, r.frames - 1}) {
+			pelvis := moved_world(&sent, &skeleton, f, "ValveBiped.Bip01_Pelvis").pos
+			head := moved_world(&sent, &skeleton, f, "ValveBiped.Bip01_Head1").pos
+			foot := moved_world(&sent, &skeleton, f, "ValveBiped.Bip01_L_Foot").pos
+			testing.expectf(t, head.z - pelvis.z > 20 && weapon.distance(head, pelvis) < 32 && foot.z > 0 && foot.z < 12, "lying %v frame %d: head %v, hips %v, foot %v", lying, f, head, pelvis, foot)
+		}
+	}
 }
 
 @(test)

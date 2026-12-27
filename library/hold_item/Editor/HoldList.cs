@@ -18,7 +18,6 @@ public static class HoldList
 	private static string ListPath => Path.Combine( HoldCharacter.Root, "characters.json" );
 	private static string AskPath => Path.Combine( HoldCharacter.Root, "ask.txt" );
 
-	private static readonly Dictionary<Model, bool> _canHold = new();
 	private static RealTimeSince _listed, _touched, _asked, _answered;
 	private static string _written;
 
@@ -81,7 +80,7 @@ public static class HoldList
 		{
 			message = HoldMovie.List( ( renderer, objectTrack ) =>
 			{
-				if ( renderer is { BoneMergeTarget: null, Model: { } model } && CanHold( model ) && shown.Add( renderer ) )
+				if ( renderer is { BoneMergeTarget: null, Model: { } model } && HoldItemTool.CanHold( model ) && shown.Add( renderer ) )
 				{
 					found.Add( (renderer, HoldCharacter.FolderName( objectTrack )) );
 					HoldSend.WriteSkeleton( renderer, HoldCharacter.FolderName( objectTrack ) );
@@ -94,7 +93,7 @@ public static class HoldList
 		}
 		foreach ( var renderer in SceneEditorSession.Active?.Scene?.GetAllComponents<SkinnedModelRenderer>() ?? Array.Empty<SkinnedModelRenderer>() )
 		{
-			if ( renderer.BoneMergeTarget is null && renderer.Model is { } model && CanHold( model ) && shown.Add( renderer ) )
+			if ( renderer.BoneMergeTarget is null && renderer.Model is { } model && HoldItemTool.CanHold( model ) && shown.Add( renderer ) )
 				found.Add( (renderer, "") );
 		}
 
@@ -138,11 +137,4 @@ public static class HoldList
 	/// <summary>Where it is in the scene tree, in a form that sorts from top to bottom.</summary>
 	private static string Place( GameObject o ) =>
 		o.Parent is { } parent ? $"{Place( parent )}{parent.Children.IndexOf( o ):D6}/" : "";
-
-	private static bool CanHold( Model model )
-	{
-		if ( !_canHold.TryGetValue( model, out var can ) )
-			_canHold[model] = can = HoldItemTool.CanHold( model );
-		return can;
-	}
 }
