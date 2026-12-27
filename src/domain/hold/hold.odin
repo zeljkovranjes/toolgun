@@ -184,6 +184,8 @@ Motion :: struct {
 	locals:   []XForm,
 	// Where the item is in the scene when nobody has it yet.
 	lies:     Maybe(XForm),
+	// How wide the character's trunk and head are, 1 or 0 for a human.
+	wide:     f32,
 }
 
 Mark_Kind :: enum u8 {

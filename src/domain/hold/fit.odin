@@ -82,6 +82,9 @@ fit :: proc(m: Motion, rig: ^weapon.Character_Rig, item: ^Item, document: Docume
 	move_front(item, &body, r.main, hands, document.front)
 	r.item = make([]XForm, m.frames, allocator)
 	place_item(item, &body, &r, hands, carried, document, m.fps, m.lies, partner, &other_body)
+	if partner == nil {
+		front_in_reach(item, &body, &r, hands, weights)
+	}
 	r.motion = m
 	r.motion.locals = slice.clone(m.locals, allocator)
 	r.changed = make([]bool, len(m.skeleton.bones), allocator)
@@ -212,6 +215,50 @@ slide_hands :: proc(item: ^Item, body: ^Body, r: ^Result, hands: []Hands_At, wei
 	}
 }
 
+// A front hand whose arm is too short for its place holds the item further
+// back, at one place all through a block.
+@(private)
+front_in_reach :: proc(item: ^Item, body: ^Body, r: ^Result, hands: []Hands_At, weights: [][]f32) {
+	if !item.has[.Support] || item.heavy || item.slide[0] == item.slide[1] {
+		return
+	}
+	support := other(r.main)
+	backs := make([]f32, len(r.blocks), context.temp_allocator)
+	any_short := false
+	for b, k in r.blocks {
+		if b.kind != .Both && b.kind != .Use {
+			continue
+		}
+		for &f, i in body.frames {
+			if weights[k][i] < .99 {
+				continue
+			}
+			wrist := hands[i].pose[support].wrist.pos
+			a, c := palm_on(body, &hands[i], r.main).x, palm_on(body, &hands[i], support).x
+			reach := (weapon.distance(f.shoulder[support], f.elbow[support]) + weapon.distance(f.elbow[support], f.hand[support].pos)) * .97
+			line := weapon.transform_point(r.item[i], wrist) - f.shoulder[support]
+			if c <= a || weapon.length(line) <= reach {
+				continue
+			}
+			// Along the item to where a ball of that size round the shoulder
+			// begins, or to its nearest.
+			along := weapon.dot(line, weapon.rotate(r.item[i].rot, weapon.UNIT_X))
+			across := weapon.length_sq(line) - along * along
+			back := max(along - math.sqrt(max(reach * reach - across, 0)), 0)
+			backs[k] = max(backs[k], min(back, max(c - a - body.rig[support].palm_width * 1.3, 0)))
+		}
+		any_short |= backs[k] > .05
+	}
+	if !any_short {
+		return
+	}
+	for &h, i in hands {
+		for back, k in backs {
+			h.pose[support].wrist.pos.x -= back * weights[k][i]
+		}
+	}
+}
+
 // By one distance all the time, so it holds as still as before; it stays on
 // the item and off the other hand.
 @(private)
@@ -323,6 +370,7 @@ place_item :: proc(item: ^Item, body: ^Body, r: ^Result, hands: []Hands_At, weig
 	if partner == nil {
 		keep_off_arm(item, body, r, hands, weights, fps)
 		keep_clear(item, body, r, weights, free, fps)
+		keep_in_reach(body, r, hands, weights, fps)
 	}
 	for &x, i in r.item {
 		a := hands[i].adjust
@@ -508,9 +556,49 @@ keep_off_arm :: proc(item: ^Item, body: ^Body, r: ^Result, hands: []Hands_At, we
 	}
 }
 
-// The head as a ball and the trunk as a rounded post (inches).
+// The head as a ball and the trunk as a rounded post (inches), of a human.
+@(private)
 HEAD_RADIUS :: f32(4.4)
+@(private)
 TRUNK_RADIUS :: f32(5)
+
+// Brings an item in both hands as close as both arms are long.
+@(private)
+keep_in_reach :: proc(body: ^Body, r: ^Result, hands: []Hands_At, weights: [][]f32, fps: f32) {
+	n := len(r.item)
+	nearer := make([]Vec3, n, context.temp_allocator)
+	any_short := false
+	for x, i in r.item {
+		w: f32
+		for b, k in r.blocks {
+			w += b.kind == .Both ? weights[k][i] : 0
+		}
+		if w <= 0 {
+			continue
+		}
+		f := &body.frames[i]
+		at := x
+		for _ in 0 ..< 6 {
+			for side in Side {
+				// Not quite straight.
+				reach := (weapon.distance(f.shoulder[side], f.elbow[side]) + weapon.distance(f.elbow[side], f.hand[side].pos)) * .96
+				line := weapon.transform_point(at, hands[i].pose[side].wrist.pos) - f.shoulder[side]
+				if long := weapon.length(line); long > reach {
+					at.pos -= line * ((long - reach) / long)
+				}
+			}
+		}
+		nearer[i] = (at.pos - x.pos) * w
+		any_short |= weapon.length(nearer[i]) > .01
+	}
+	if !any_short {
+		return
+	}
+	smooth_values(nearer, .06, fps)
+	for &x, i in r.item {
+		x.pos += nearer[i]
+	}
+}
 
 // Moves the item out of the head and the trunk, ahead of the body, except
 // where it is used against them. What it moves comes and goes smoothly.
@@ -538,11 +626,11 @@ keep_clear :: proc(item: ^Item, body: ^Body, r: ^Result, weights: [][]f32, free:
 		deepest: f32
 		for step in 0 ..= STEPS {
 			p := weapon.transform_point(x, {item.low.x + (item.high.x - item.low.x) * f32(step) / STEPS, (item.low.y + item.high.y) / 2, 0})
-			deepest = max(deepest, way_out(p - head, f.forward, HEAD_RADIUS + thick))
+			deepest = max(deepest, way_out(p - head, f.forward, HEAD_RADIUS * f.wide + thick))
 			// The trunk, from the hips to the shoulders.
 			up := weapon.dot(p - f.hips, f.up)
 			if top := weapon.dot(f.shoulder[.Left] + f.shoulder[.Right] - f.hips * 2, f.up) / 2; up > 0 && up < top {
-				deepest = max(deepest, way_out(p - f.hips - f.up * up, f.forward, TRUNK_RADIUS + thick))
+				deepest = max(deepest, way_out(p - f.hips - f.up * up, f.forward, TRUNK_RADIUS * f.wide + thick))
 			}
 		}
 		if deepest > 0 {
@@ -622,7 +710,7 @@ in_use :: proc(item: ^Item, body: ^Body, f: ^Body_Frame, h: ^Hands_At, main: Sid
 		// From the shoulder to the support hand is where it points; the
 		// sights then come as close to the eye as the shoulder allows.
 		b := palm_on(body, h, other(main))
-		line := f.palm[other(main)] - place
+		line := toward(f.palm[other(main)] - place, f.look)
 		x.rot = weapon.from_axes(f.forward, weapon.cross(f.up, f.forward))
 		x.rot = weapon.q_normalize(weapon.q_mul(weapon.from_to(weapon.rotate(x.rot, b - item.use_at), line), x.rot))
 		x.rot = stand(x.rot, weapon.rotate(x.rot, weapon.UNIT_X), weapon.UNIT_Z, .9)
@@ -640,6 +728,18 @@ in_use :: proc(item: ^Item, body: ^Body, f: ^Body_Frame, h: ^Hands_At, main: Sid
 		x.pos += place - weapon.transform_point(x, item.use_at)
 	}
 	return x
+}
+
+// Aimed, it points where the head looks: hands that hang down turn it no
+// further from there than a stance does.
+@(private = "file")
+toward :: proc(line, look: Vec3) -> Vec3 {
+	AIM :: f32(35)
+	angle := weapon.deg(weapon.v_angle_between(line, look))
+	if angle <= AIM || weapon.length(line) < .1 {
+		return line
+	}
+	return weapon.rotate(weapon.slerp(weapon.QUAT_IDENTITY, weapon.from_to(look, line), AIM / angle), look)
 }
 
 // From the line of sight to the eye, across the line.

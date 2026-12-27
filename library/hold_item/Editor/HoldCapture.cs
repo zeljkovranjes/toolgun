@@ -89,7 +89,7 @@ public sealed class HoldCapture
 	/// <summary>Where an item is from the character at the start; null when it hangs from the character.</summary>
 	public float[] LiesOf( HoldMovie movie, SkinnedModelRenderer renderer, GameObject item )
 	{
-		if ( renderer.GameObject.IsAncestor( item ) )
+		if ( item.IsAncestor( renderer.GameObject ) )
 			return null;
 		var back = movie.Playhead;
 		try

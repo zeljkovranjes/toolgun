@@ -171,7 +171,7 @@ worn :: proc(item: ^Item, f: ^Body_Frame, pose: ^weapon.Hand_Pose, rest: Rest, s
 	case rest == .Shoulders:
 		ahead := weapon.normalize(-f.up - out * .6)
 		x.rot = weapon.from_axes(ahead, -f.forward)
-		at = (f.shoulder[.Left] + f.shoulder[.Right]) / 2 - f.forward * (6 + thick) - f.up * 5
+		at = (f.shoulder[.Left] + f.shoulder[.Right]) / 2 - f.forward * (TRUNK_RADIUS * f.wide + 1 + thick) - f.up * 5
 		// The handle no higher than an arm comes over the shoulder.
 		grip := at + weapon.rotate(x.rot, pose.wrist.pos - middle)
 		if high := weapon.dot(grip - f.shoulder[side], f.up) - 8; high > 0 {
@@ -180,10 +180,10 @@ worn :: proc(item: ^Item, f: ^Body_Frame, pose: ^weapon.Hand_Pose, rest: Rest, s
 	case drawn_across(item):
 		x.rot = weapon.from_axes(weapon.normalize(-f.up * .75 - f.forward * .65), -out)
 		middle = {pose.wrist.pos.x, middle.y, middle.z}
-		at = f.hips - out * (6.5 + thick) + f.forward * 4 + f.up * 3
+		at = f.hips - out * (TRUNK_RADIUS * f.wide + 1.5 + thick) + f.forward * 4 + f.up * 3
 	case:
 		x.rot = weapon.from_axes(weapon.normalize(-f.up - f.forward * .15), weapon.cross(f.forward, -f.up))
-		at = f.hips + out * (6.5 + thick) - f.up * 2
+		at = f.hips + out * (TRUNK_RADIUS * f.wide + 1.5 + thick) - f.up * 2
 		middle.x = item.low.x + (item.high.x - item.low.x) * .3
 	}
 	x.rot = weapon.q_normalize(weapon.q_mul(x.rot, weapon.axis_angle(weapon.UNIT_X, weapon.rad(roll))))

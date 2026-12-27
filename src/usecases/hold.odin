@@ -565,6 +565,7 @@ hold_session_read :: proc(s: Services, folder: string, allocator := context.allo
 	if session.rig, ok = weapon.character_rig_from(session.motion.skeleton, session.character == .Citizen); !ok || !session.rig.has_left {
 		return session, "This character has no two arms with hands that Toolgun recognises."
 	}
+	session.motion.wide = session.character == .Citizen ? 1.45 : 1
 	session.fallback = text_of(o, "HangsFrom") == "left" ? .Left : .Right
 	models_value, _ := jsondoc.get(o, "Models")
 	models := make([dynamic]string)

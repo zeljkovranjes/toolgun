@@ -88,7 +88,7 @@ public sealed class HoldView : SceneRenderingWidget
 			return null;
 		for ( var i = 0; i < 2; i++ )
 		{
-			if ( character.Items[i] is { } item && item.IsValid() && (found == item || item.IsAncestor( found )) )
+			if ( character.Items[i] is { } item && item.IsValid() && (found == item || found.IsAncestor( item )) )
 				return new( spot && i == character.Which ? "Put the hand here" : item.Name, HoldPart.Item, i, hit.HitPosition, hit.Normal );
 		}
 		return null;
