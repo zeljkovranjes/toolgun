@@ -5,6 +5,7 @@ package domain
 
 import "base:runtime"
 import "core:math"
+import "core:math/linalg"
 import "core:slice"
 import "core:sync"
 
@@ -349,6 +350,42 @@ rig_character_anatomical_height :: proc(c: ^Rig_Character) -> f32 {
 		}
 	}
 	return lo <= hi ? hi - lo : rig_character_height(c)
+}
+
+// The character and its rig with Z up and its front to -Y, for programs that
+// take a file's numbers as they are. Only what is turned is copied.
+rig_z_up :: proc(character: ^Rig_Character, rig: ^Rig_Generated, allocator := context.temp_allocator) -> (out: Rig_Character, skin: Rig_Generated) {
+	context.allocator = allocator
+	turn :: proc(list: [][3]f32) -> [][3]f32 {
+		turned := make([][3]f32, len(list))
+		for p, i in list {
+			turned[i] = {p.x, -p.z, p.y}
+		}
+		return turned
+	}
+	out = character^
+	out.meshes = slice.clone(character.meshes)
+	for &mesh in out.meshes {
+		mesh.vertices = turn(mesh.vertices)
+		mesh.corner_normals = turn(mesh.corner_normals)
+		mesh.morphs = slice.clone(mesh.morphs)
+		for &morph in mesh.morphs {
+			morph.deltas = turn(morph.deltas)
+			morph.normal_deltas = turn(morph.normal_deltas)
+		}
+	}
+	if rig == nil {
+		return
+	}
+	skin = rig^
+	skin.bones = slice.clone(rig.bones)
+	quarter := linalg.quaternion_angle_axis_f32(math.PI / 2, {1, 0, 0})
+	for &bone in skin.bones {
+		p := bone.position
+		bone.position = {p.x, -p.z, p.y}
+		bone.rotation = quarter * bone.rotation
+	}
+	return
 }
 
 // Export only. Scale the full bind pose about the model origin so grounded

@@ -84,6 +84,11 @@ Rigger_Job :: struct {
 	strip_rig: bool,
 	creature:  domain.Creature_Kind,
 	facing:    domain.Creature_Facing,
+	up:        domain.Rig_Up,
+	// Where this load stands in the turns made, and whether it starts them
+	// anew: another file, or another anatomy.
+	turn_at:   int,
+	new_turns: bool,
 	extract: bool,
 	addon: usecases.Gmod_Extract_Result,
 	// A load's preview buffers.
@@ -107,9 +112,14 @@ Rigger_Job :: struct {
 	sway:         bool,
 	sway_text:    string,
 	allow_deformation_errors: bool,
-	meshopt, match_height: bool,
+	meshopt, match_height, z_up: bool,
 	// Where the session's step reports its stage, and is cancelled.
 	progress: domain.Rig_Progress,
+}
+
+Rigger_Turn :: struct {
+	up:     domain.Rig_Up,
+	facing: domain.Creature_Facing,
 }
 
 Rigger_State :: struct {
@@ -135,6 +145,17 @@ Rigger_State :: struct {
 	facing:      domain.Creature_Facing,
 	creature_menu: Choice_Menu,
 	creature_open: bool,
+	up:          domain.Rig_Up,
+	up_menu:     Choice_Menu,
+	up_open:     bool,
+	// What the next click in the preview says of the character, and whether
+	// the last one was beside it.
+	aim:         enum u8 {None, Head, Front},
+	aim_missed:  bool,
+	// The ways the character shown was turned, for undo: each reads the file
+	// again, so the edits to a session cannot hold them.
+	turns:       [dynamic]Rigger_Turn,
+	turn_at:     int,
 	// The session and the jobs whose arenas it points into, the load's first.
 	wizard:      ^domain.Rig_Wizard,
 	kept:        [dynamic]^Job,
@@ -194,7 +215,7 @@ Rigger_State :: struct {
 	// Leaves the file's own tail, hair and other extra bones out of the
 	// rig; solves new weights for a file that has its own.
 	drop_extras, new_skin, joint_volume: bool,
-	meshopt, match_height: bool,
+	meshopt, match_height, z_up: bool,
 	name:        Field,
 	folder:      Field,
 	checking:    ^Job,
@@ -231,6 +252,7 @@ rigger_open_window :: proc() {
 		s.prior_on = gui_setting(RIGGER_PRIOR_SETTING) != "off"
 		s.ragdoll_on = gui_setting(RIGGER_RAGDOLL_SETTING) != "off"
 		s.sway_on = gui_setting(RIGGER_SWAY_SETTING) == "on"
+		s.z_up = gui_setting(RIGGER_Z_UP_SETTING) == "on"
 		if kind, ok := presenters.rig_profile_from_cli(gui_setting(RIGGER_PROFILE_SETTING)); ok {
 			s.profile = kind
 		}
@@ -247,6 +269,8 @@ rigger_open_window :: proc() {
 RIGGER_PRIOR_SETTING :: "rigger_hand_model"
 RIGGER_PROFILE_SETTING :: "rigger_profile"
 RIGGER_RAGDOLL_SETTING :: "rigger_ragdoll"
+@(private = "file")
+RIGGER_Z_UP_SETTING :: "rigger_z_up"
 RIGGER_SWAY_SETTING :: "rigger_sway"
 
 // A continuation can borrow data from the entire chain, not just the load
@@ -326,9 +350,11 @@ rigger_open_file :: proc(path: string) {
 	}
 	s.gmod_source = ""
 	if s.wizard != nil {
-		s.strip_rig = false
+		s.strip_rig, s.up, s.facing = false, .Auto, .Auto
 	}
+	s.aim, s.turn_at = .None, 0
 	rigger_read_file(path)
+	s.loading.rigger.new_turns = true
 }
 
 @(private = "file")
@@ -341,6 +367,8 @@ rigger_read_file :: proc(path: string) {
 	job.path = job_text(job, path)
 	job.rigger.creature = s.creature
 	job.rigger.facing = s.facing
+	job.rigger.up = s.up
+	job.rigger.turn_at = s.turn_at
 	job.rigger.strip_rig = s.creature == .None ? s.strip_rig : false
 	job.engine = app.engine
 	if s.creature == .None && s.prior_on {
@@ -352,13 +380,11 @@ rigger_read_file :: proc(path: string) {
 	windows[.Rigger].again = true
 }
 
-@(private = "file")
 rigger_is_creature :: proc() -> bool {
 	s := &app.rigger
 	return s.wizard != nil ? s.wizard.creature != .None : s.creature != .None
 }
 
-@(private = "file")
 rigger_reload_current :: proc() {
 	s := &app.rigger
 	path := ""
@@ -382,7 +408,11 @@ rigger_choose_creature :: proc(kind: domain.Creature_Kind) {
 	s.bone_edit_error = ""
 	s.template_message = ""
 	s.template_error = ""
+	s.turn_at = 0
 	rigger_reload_current()
+	if s.loading != nil {
+		s.loading.rigger.new_turns = true
+	}
 }
 
 @(private = "file")
@@ -391,10 +421,48 @@ rigger_choose_facing :: proc(facing: domain.Creature_Facing) {
 	if s.facing == facing {
 		return
 	}
-	s.facing = facing
-	if s.creature != .None {
-		rigger_reload_current()
+	s.aim = .None
+	rigger_turn(s.up, facing)
+}
+
+// Reads the character again turned another way, and keeps the way back.
+rigger_turn :: proc(up: domain.Rig_Up, facing: domain.Creature_Facing) {
+	s := &app.rigger
+	if s.wizard != nil {
+		if len(s.turns) == 0 {
+			s.turns.allocator = ui.ctx.allocator
+			append(&s.turns, Rigger_Turn{s.up, s.facing})
+		}
+		resize(&s.turns, s.turn_at + 1)
+		append(&s.turns, Rigger_Turn{up, facing})
+		s.turn_at += 1
 	}
+	s.up, s.facing = up, facing
+	rigger_reload_current()
+}
+
+// Turns are undone once the points moved since are back. Reading the file
+// again would lose a rig, bones and attachments, so not while there are any.
+rigger_can_turn_back :: proc(redo: bool) -> bool {
+	s := &app.rigger
+	if s.wizard == nil || s.loading != nil || s.working != nil || s.saving != nil || s.open != .File && s.open != .Body {
+		return false
+	}
+	if s.wizard.rig != nil || len(s.bone_edits) > 0 || s.loaded_template != "" || len(s.fixes.bindings) > 0 {
+		return false
+	}
+	return len(s.undo) == 0 && (redo ? len(s.redo) == 0 && s.turn_at + 1 < len(s.turns) : s.turn_at > 0)
+}
+
+rigger_turn_back :: proc(redo: bool) {
+	s := &app.rigger
+	if !rigger_can_turn_back(redo) {
+		return
+	}
+	s.turn_at += redo ? 1 : -1
+	turn := s.turns[s.turn_at]
+	s.up, s.facing, s.aim = turn.up, turn.facing, .None
+	rigger_reload_current()
 }
 
 @(private = "file")
@@ -460,7 +528,7 @@ rigger_job_run :: proc(job: ^Job, s: usecases.Services) {
 		r.plan, job.error = usecases.rig_export_check(s, r.request, r.wizard.character)
 		job.ok = job.error == ""
 	case .Rig_Save:
-		r.files, job.error = usecases.rig_export(s, r.wizard.character, r.wizard.rig, r.request, &job.progress, allow_deformation_errors = r.allow_deformation_errors, meshopt = r.meshopt, match_height = r.match_height, missing_textures = &r.missing_textures, engine_path = engine.path)
+		r.files, job.error = usecases.rig_export(s, r.wizard.character, r.wizard.rig, r.request, &job.progress, allow_deformation_errors = r.allow_deformation_errors, meshopt = r.meshopt, match_height = r.match_height, z_up = r.z_up, missing_textures = &r.missing_textures, engine_path = engine.path)
 		if job.error == "" && r.ragdoll {
 			for f in r.files {
 				if !strings.has_suffix(strings.to_lower(f, context.temp_allocator), ".vmdl") {
@@ -521,6 +589,7 @@ rigger_poll :: proc() {
 			rigger_session_start(job)
 		} else {
 			s.load_error = keep_text(job.error)
+			rigger_restore_choices()
 			rigger_show_result(.File)
 			job_drop(&job)
 		}
@@ -623,6 +692,9 @@ rigger_session_start :: proc(job: ^Job) {
 	s := &app.rigger
 	rigger_session_end()
 	append(&s.kept, job)
+	if job.rigger.new_turns {
+		clear(&s.turns)
+	}
 	s.wizard = job.rigger.wizard
 	if s.fixes.loaded_counts {
 		s.fingers = {.L = -1, .R = -1}
@@ -665,7 +737,7 @@ rigger_session_end :: proc() {
 	s.fixes = {loaded_counts = s.fixes.loaded_counts}
 	s.typing_centerline = false
 	field_set(&s.new_bone_name, "")
-	s.creature_open = false
+	s.creature_open, s.up_open = false, false
 	clear(&s.bends)
 	rigger_forget_save()
 	s.wizard, s.goal = nil, .None
@@ -867,9 +939,7 @@ rigger_cancel :: proc() {
 	switch {
 	case s.loading != nil:
 		rigger_cancel_load()
-		if s.wizard != nil {
-			s.strip_rig = s.kept[0].rigger.strip_rig
-		}
+		rigger_restore_choices()
 	case s.working != nil:
 		usecases.progress_cancel(&s.working.progress)
 		domain.rig_progress_cancel(&s.working.rigger.progress)
@@ -879,6 +949,17 @@ rigger_cancel :: proc() {
 		usecases.progress_cancel(&s.saving.progress)
 		append(&s.abandoned, s.saving)
 		s.saving = nil
+	}
+}
+
+// The File tab's choices are those of the character shown.
+@(private = "file")
+rigger_restore_choices :: proc() {
+	s := &app.rigger
+	s.aim = .None
+	if s.wizard != nil {
+		read := &s.kept[0].rigger
+		s.strip_rig, s.up, s.facing, s.turn_at = read.strip_rig, read.up, read.facing, read.turn_at
 	}
 }
 
@@ -1018,7 +1099,11 @@ rigger_undo :: proc(redo: bool) {
 	if redo {
 		from, to = to, from
 	}
-	if s.wizard == nil || len(from) == 0 || s.working != nil || s.saving != nil || ui.scrubbing != 0 {
+	if s.wizard == nil || s.working != nil || s.saving != nil || ui.scrubbing != 0 {
+		return
+	}
+	if len(from) == 0 {
+		rigger_turn_back(redo)
 		return
 	}
 	w := s.wizard
@@ -1193,6 +1278,7 @@ rigger_save :: proc() {
 	job.rigger.allow_deformation_errors = s.allow_deformation_errors
 	job.rigger.meshopt = s.meshopt
 	job.rigger.match_height = !creature && s.match_height
+	job.rigger.z_up = s.z_up
 	job.engine = app.engine
 	s.save_error = ""
 	if s.saved != nil {
@@ -1216,7 +1302,7 @@ rigger_command :: proc() -> string {
 		return presenters.toolgun_command("rig", s.gmod_source, "--gmod-compat", "--to", s.gmod_output != "" ? s.gmod_output : "00_sbox.gma")
 	}
 	if s.wizard == nil {
-		return presenters.rig_command({path = "FILE", profile = s.profile, creature = s.creature, facing = s.facing, fingers = s.fingers, strip_rig = s.creature == .None && s.strip_rig})
+		return presenters.rig_command({path = "FILE", profile = s.profile, creature = s.creature, facing = s.facing, up = s.up, fingers = s.fingers, strip_rig = s.creature == .None && s.strip_rig})
 	}
 	creature := s.wizard.creature != .None
 	c := presenters.Rig_Command {
@@ -1225,6 +1311,7 @@ rigger_command :: proc() -> string {
 		profile   = s.profile,
 		creature  = s.kept[0].rigger.creature,
 		facing    = s.kept[0].rigger.facing,
+		up        = s.kept[0].rigger.up,
 		template_path = s.loaded_template,
 		bone_edits = s.bone_edits[:],
 		fingers   = s.fingers,
@@ -1245,6 +1332,7 @@ rigger_command :: proc() -> string {
 	c.joint_volume = !creature && s.joint_volume
 	c.meshopt = s.meshopt
 	c.match_height = !creature && s.match_height
+	c.z_up = s.z_up && s.formats & {.Fbx, .Obj} != {}
 	outputs := make([dynamic]string, 0, len(files), context.temp_allocator)
 	for f in files {
 		ext := filepath.ext(f)
@@ -1305,7 +1393,7 @@ rigger_frame :: proc() {
 		s.fixes.picking = false
 	case ui.work.editing == 0 && key_pressed(sdl.K_Z, CTRL):
 		rigger_undo(false)
-	case ui.work.editing == 0 && (key_pressed(sdl.K_Z, CTRL + SHIFT) || key_pressed(sdl.K_Y, CTRL)):
+	case ui.work.editing == 0 && (key_pressed(sdl.K_Z, CTRL + SHIFT) || key_pressed(sdl.K_Y, CTRL) || key_pressed(sdl.K_R, CTRL)):
 		rigger_undo(true)
 	case key_pressed(sdl.K_C, CTRL + SHIFT):
 		copy_text(rigger_command())
@@ -1317,6 +1405,8 @@ rigger_frame :: proc() {
 		focus_on(clay.ID("rigger-view-button"))
 	case s.camera.dragging && key_pressed(sdl.K_ESCAPE):
 		rigger_cancel_drag()
+	case s.aim != .None && s.loading == nil && key_pressed(sdl.K_ESCAPE):
+		s.aim = .None
 	case s.dock.point_scrub != 0 && s.dock.point_scrub == ui.scrubbing && key_pressed(sdl.K_ESCAPE):
 		// Undo restores the detected/adjusted state as well as the coordinates.
 		ui.scrubbing, s.dock.point_scrub = 0, 0
@@ -1431,7 +1521,7 @@ rigger_header :: proc(narrow: bool) {
 	case s.open == .Test:
 		work_status("Preview only · Ctrl+Left / Right to bend", detail)
 	case s.open == .Body || s.open == .Hands:
-		work_status("Ctrl+arrows to move · Shift for 10 cm · Ctrl+Z to undo", detail)
+		work_status("Ctrl+arrows to move · Shift for 10 cm · Ctrl+Z to undo · Ctrl+R to redo", detail)
 	case:
 		work_status("", detail)
 	}
@@ -1821,7 +1911,11 @@ file_step :: proc() {
 	}
 	if s.load_error != "" {
 		if failure_banner("rigger-load", fmt.tprintf("%s: %s", filepath.base(s.path), s.load_error)) {
-			rigger_read_file(s.path)
+			if s.wizard != nil && s.path != s.kept[0].path {
+				rigger_open_file(s.path)
+			} else {
+				rigger_read_file(s.path)
+			}
 		}
 		if s.wizard == nil {
 			if row() {
@@ -1897,13 +1991,34 @@ rigger_creature_picker :: proc() {
 			muted("Creature skeleton fit. Change anatomy or front direction to reload.", SIZE_SMALL)
 		}
 	}
-	if s.creature != .None {
+	if s.creature == .None {
 		if column(SPACE_1) {
-			label("Front direction", t.text, SIZE_SMALL, .Semibold, .None)
-			@(static) facing_labels := [?]string{"Auto", "+Z", "-Z", "+X", "-X"}
-			facing_i := int(s.facing)
-			if segmented("rigger-facing", facing_labels[:], &facing_i, enabled = idle) {
-				rigger_choose_facing(domain.Creature_Facing(facing_i))
+			label("Up direction", t.text, SIZE_SMALL, .Semibold, .None)
+			choices: [len(domain.Rig_Up)]string
+			for up, i in domain.Rig_Up {
+				choices[i] = presenters.rig_up_label(up)
+			}
+			selected := int(s.up)
+			inert := ui.inert
+			ui.inert ||= !idle
+			if choice_menu(&s.up_menu, "rigger-up", &s.up_open, choices[:], &selected, rigger_field_width()) && int(s.up) != selected {
+				s.aim = .None
+				rigger_turn(domain.Rig_Up(selected), s.facing)
+			}
+			ui.inert = inert
+			muted(s.up == .Auto ? "Turns a character that lies down upright." : "The axis that pointed up in the file is on top now.", SIZE_SMALL)
+		}
+	}
+	if column(SPACE_1) {
+		label("Front direction", t.text, SIZE_SMALL, .Semibold, .None)
+		@(static) facing_labels := [?]string{"Auto", "+Z", "-Z", "+X", "-X"}
+		facing_i := int(s.facing)
+		if segmented("rigger-facing", facing_labels[:], &facing_i, enabled = idle) {
+			rigger_choose_facing(domain.Creature_Facing(facing_i))
+		}
+		if s.wizard != nil {
+			if button("rigger-aim-start", rigger_is_creature() ? "Click the front in the 3D view" : "Click the head in the 3D view", enabled = idle) {
+				rigger_aim_start()
 			}
 		}
 	}
@@ -2203,10 +2318,10 @@ edit_row :: proc() {
 	s := &app.rigger
 	busy := s.working != nil || s.saving != nil
 	if row(SPACE_1) {
-		if button("rigger-undo", "Undo", enabled = len(s.undo) > 0 && !busy) {
+		if button("rigger-undo", "Undo", enabled = (len(s.undo) > 0 || rigger_can_turn_back(false)) && !busy) {
 			rigger_undo(false)
 		}
-		if button("rigger-redo", "Redo", enabled = len(s.redo) > 0 && !busy) {
+		if button("rigger-redo", "Redo", enabled = (len(s.redo) > 0 || rigger_can_turn_back(true)) && !busy) {
 			rigger_undo(true)
 		}
 		if button("rigger-detect-again", "Detect again", enabled = !busy) {
@@ -2719,6 +2834,19 @@ save_step :: proc() {
 			if s.wizard != nil && s.wizard.rig != nil && s.wizard.rig.profile != nil && s.wizard.rig.profile.reference != nil {
 				muted(fmt.tprintf("Scale mesh and skeleton to %.1f cm on export. Keeps proportions.", s.wizard.rig.profile.reference.height_cm), SIZE_SMALL)
 			}
+		}
+	}
+	if s.formats & {.Fbx, .Obj} != {} {
+		if column(SPACE_1) {
+			label("Up axis of FBX and OBJ", t.text, SIZE_SMALL, .Semibold, .None)
+			@(static) axis_labels := [?]string{"Y", "Z"}
+			axis := int(s.z_up)
+			if segmented("rigger-up-axis", axis_labels[:], &axis, enabled = !busy) {
+				s.z_up = axis == 1
+				gui_set(RIGGER_Z_UP_SETTING, s.z_up ? "on" : "off")
+				rigger_forget_save()
+			}
+			muted("Choose Z if the model lies down in the program you open it in.", SIZE_SMALL)
 		}
 	}
 	if .Vmdl in s.formats || !rigger_is_creature() {

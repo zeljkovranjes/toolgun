@@ -134,21 +134,7 @@ rigger_choose_part :: proc(part: domain.Rig_Part) {
 rigger_pick_part :: proc() {
 	s := &app.rigger
 	v := &s.view
-	p := (ui.pointer - v.center_screen + [2]f32{v.canvas.key.width, v.canvas.key.height} * .5) * f32(v.canvas.supersample)
-	best, front := -1, -max(f32)
-	for tri, i in v.mesh.triangles {
-		a, b, c := v.projected[tri[0]], v.projected[tri[1]], v.projected[tri[2]]
-		ab, ac, d := b.xy - a.xy, c.xy - a.xy, p - a.xy
-		det := ab.x * ac.y - ab.y * ac.x
-		if abs(det) < 1e-7 {
-			continue
-		}
-		u, t := (d.x * ac.y - d.y * ac.x) / det, (ab.x * d.y - ab.y * d.x) / det
-		z := a.z + u * (b.z - a.z) + t * (c.z - a.z)
-		if u >= 0 && t >= 0 && u + t <= 1 && z > front {
-			best, front = i, z
-		}
-	}
+	best := rigger_triangle_under()
 	if best < 0 {
 		return
 	}
@@ -164,6 +150,28 @@ rigger_pick_part :: proc() {
 		}
 		vertex -= len(mesh.vertices)
 	}
+}
+
+// The triangle of the preview seen under the pointer, or -1.
+rigger_triangle_under :: proc() -> int {
+	s := &app.rigger
+	v := &s.view
+	p := (ui.pointer - v.center_screen + [2]f32{v.canvas.key.width, v.canvas.key.height} * .5) * f32(v.canvas.supersample)
+	best, front := -1, -max(f32)
+	for tri, i in v.mesh.triangles {
+		a, b, c := v.projected[tri[0]], v.projected[tri[1]], v.projected[tri[2]]
+		ab, ac, d := b.xy - a.xy, c.xy - a.xy, p - a.xy
+		det := ab.x * ac.y - ab.y * ac.x
+		if abs(det) < 1e-7 {
+			continue
+		}
+		u, t := (d.x * ac.y - d.y * ac.x) / det, (ab.x * d.y - ab.y * d.x) / det
+		z := a.z + u * (b.z - a.z) + t * (c.z - a.z)
+		if u >= 0 && t >= 0 && u + t <= 1 && z > front {
+			best, front = i, z
+		}
+	}
+	return best
 }
 
 // Only keep two sets of edited vertices and row tables, even after many

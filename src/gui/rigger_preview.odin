@@ -605,6 +605,9 @@ rigger_show_points := true
 // under the pointer.
 @(private = "file")
 rigger_overlay :: proc() {
+	if app.rigger.wizard != nil && !showing_pose() {
+		rigger_aim_bar()
+	}
 	s := &app.rigger
 	t := ui.theme
 	v := &s.view
@@ -629,6 +632,9 @@ rigger_overlay :: proc() {
 		return
 	}
 	name, detail := "", ""
+	if s.aim != .None && s.loading == nil && !s.camera.dragging && hovered(clay.ID("rigger-canvas")) && !hovered(clay.ID(RIGGER_AIM_BAR)) {
+		tooltip(s.aim == .Head ? "Head" : "Front", .Regular)
+	}
 	switch {
 	case v.hover_role != "":
 		name = presenters.rig_role_label(v.hover_role)
@@ -642,6 +648,119 @@ rigger_overlay :: proc() {
 	if name != "" && !ui.down {
 		tooltip(fmt.tprintf("%s · %s", name, detail), .Regular)
 	}
+}
+
+@(private = "file")
+RIGGER_AIM_BAR :: "rigger-aim-bar"
+
+// Over the preview: starts, explains and ends saying by clicks where the
+// head and the front of the character are.
+@(private = "file")
+rigger_aim_bar :: proc() {
+	s := &app.rigger
+	t := ui.theme
+	if clay.UI(clay.ID(RIGGER_AIM_BAR))({
+		layout = {sizing = {fit(), fit()}, padding = pad(SPACE_2, SPACE_1), childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
+		floating = {attachTo = .Parent, attachment = {element = .LeftTop, parent = .LeftTop}, offset = {px(SPACE_2), px(SPACE_2)}},
+		backgroundColor = t.raised,
+		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+	}) {
+		switch {
+		case s.loading != nil:
+			label("Reading the model…", t.text, SIZE_SMALL, wrap = .None)
+		case s.aim == .None:
+			if link("rigger-aim", rigger_is_creature() ? "Wrong way round? Click its front" : "Wrong way round? Click its head, then its front", size = SIZE_SMALL) {
+				rigger_aim_start()
+			}
+			if rigger_can_turn_back(false) && link("rigger-turn-undo", "Undo turn", size = SIZE_SMALL) {
+				rigger_turn_back(false)
+			}
+			if rigger_can_turn_back(true) && link("rigger-turn-redo", "Redo turn", size = SIZE_SMALL) {
+				rigger_turn_back(true)
+			}
+		case s.aim == .Head:
+			label("Click the head", t.text, SIZE_SMALL, .Semibold, .None)
+			label("Drag to turn the view", t.text_muted, SIZE_SMALL, wrap = .None)
+			if link("rigger-aim-cancel", "Cancel", size = SIZE_SMALL) {
+				s.aim = .None
+			}
+		case s.aim == .Front:
+			label("Click the front, like the face or chest", t.text, SIZE_SMALL, .Semibold, .None)
+			if link("rigger-aim-done", "It is right", size = SIZE_SMALL) {
+				s.aim = .None
+			}
+			if !rigger_is_creature() && link("rigger-aim-head", "Head again", size = SIZE_SMALL) {
+				rigger_aim_start()
+			}
+		}
+		if s.aim != .None && s.loading == nil {
+			if s.aim_missed {
+				label("That click missed the model", t.warning, SIZE_SMALL, wrap = .None)
+			} else if s.wizard.rig != nil || len(s.undo) > 0 {
+				label("Moved points and the rig start over", t.warning, SIZE_SMALL, wrap = .None)
+			}
+		}
+	}
+}
+
+rigger_aim_start :: proc() {
+	s := &app.rigger
+	if s.wizard == nil || showing_pose() || s.loading != nil || s.working != nil || s.saving != nil {
+		return
+	}
+	s.aim, s.aim_missed = rigger_is_creature() ? .Front : .Head, false
+	s.camera.show_mesh = true
+	s.look_role = ""
+	s.dock.picker, s.dock.menu = false, false
+	if workspace_width() < 540 {
+		s.dock.properties = false
+	}
+}
+
+// A click on the head turns the character so the head is on top, one on the
+// front so it faces the front. Both read the file again.
+@(private = "file")
+rigger_aim_at :: proc() {
+	s := &app.rigger
+	v := &s.view
+	if s.loading != nil || s.working != nil || s.saving != nil {
+		return
+	}
+	hit := rigger_triangle_under()
+	s.aim_missed = hit < 0
+	if s.aim_missed {
+		return
+	}
+	point: [3]f32
+	for corner in v.mesh.corners[hit] {
+		vertex := int(corner)
+		for mesh in s.wizard.character.meshes {
+			if vertex < len(mesh.vertices) {
+				point += mesh.vertices[vertex] / 3
+				break
+			}
+			vertex -= len(mesh.vertices)
+		}
+	}
+	character := s.wizard.character
+	up, facing := s.up, s.facing
+	if s.aim == .Head {
+		s.aim = .Front
+		up, facing = domain.rig_up_with_head_at(character, point), .Auto
+		if up == domain.rig_up_now(character) {
+			return
+		}
+	} else {
+		s.aim = .None
+		facing = domain.rig_front_with_face_at(character, point, v.rows[2])
+		if facing == domain.rig_front_now(character) {
+			return
+		}
+		if !rigger_is_creature() {
+			up = domain.rig_up_now(character)
+		}
+	}
+	rigger_turn(up, facing)
 }
 
 // The colours and shapes, and what a drag does in this step.
@@ -671,7 +790,9 @@ rigger_legend :: proc(width: f32) {
 		}
 	}
 	hint := "Drag to orbit"
-	if showing_pose() && s.camera.show_bones {
+	if s.aim != .None {
+		hint = "Click the model"
+	} else if showing_pose() && s.camera.show_bones {
 		hint = "Drag joints to pose"
 	} else if !showing_pose() && s.working == nil && s.saving == nil {
 		if s.wizard.creature == .None && s.wizard.step == .Centerline && s.camera.angle == .Front && !s.view.hide_line {
@@ -732,8 +853,11 @@ rigger_input :: proc(canvas: clay.ElementId, drag_release: bool) {
 	v := &s.view
 	w := s.wizard
 	camera := &s.camera
-	over := hovered(canvas)
+	over := hovered(canvas) && !hovered(clay.ID(RIGGER_AIM_BAR))
 	posing := showing_pose()
+	if posing || s.working != nil {
+		s.aim = .None
+	}
 	editable := !posing && s.working == nil && s.saving == nil
 	if camera.dragging && (v.drag_bone >= 0 && (!posing || v.drag_bone >= len(w.rig.bones)) ||
 	   (v.drag_role != "" || v.drag_line) && !editable || !ui.down && !drag_release) {
@@ -756,7 +880,7 @@ rigger_input :: proc(canvas: clay.ElementId, drag_release: bool) {
 					best, v.hover_bone = linalg.length2(p - ui.pointer), i
 				}
 			}
-		} else if editable && rigger_show_points {
+		} else if editable && rigger_show_points && s.aim == .None {
 			skip_root := w.creature == .None
 			n := 0
 			for p in w.anatomy.points {
@@ -783,6 +907,7 @@ rigger_input :: proc(canvas: clay.ElementId, drag_release: bool) {
 		switch {
 		case sdl.GetModState() & sdl.KMOD_SHIFT != {}:
 			v.panning = true
+		case s.aim != .None:
 		case rigger_can_move_part() && !rigger_busy() && linalg.length2(ui.pointer - rigger_part_handle()) <= px(12) * px(12):
 			s.fixes.dragging = true
 		case v.hover_bone >= 0:
@@ -855,6 +980,8 @@ rigger_input :: proc(canvas: clay.ElementId, drag_release: bool) {
 	}
 	if (drag_release || ui.released) && camera.dragging {
 		switch {
+		case s.aim != .None && !camera.moved && !v.panning && !v.dirty:
+			rigger_aim_at()
 		case s.fixes.dragging && camera.moved && rigger_can_move_part() && !rigger_busy():
 			fix := rigger_selected_fix()
 			rigger_bind(fix.part, fix.role, fix.offset + s.fixes.delta)

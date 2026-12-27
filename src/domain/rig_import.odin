@@ -81,7 +81,10 @@ up_supports :: proc(character: ^Rig_Character, points: [][3]f32, up: [3]f32, cen
 
 // HumanoidUp.Find: the declared up unless a unique other axis is supported
 // by a head, torso and paired lower limbs.
-rig_humanoid_up :: proc(character: ^Rig_Character) -> [3]f32 {
+//
+// Off the library's exact path a character is not stood on its body with a
+// long tail for its head: its arms, chest and head are up there.
+rig_humanoid_up :: proc(character: ^Rig_Character, exact := true) -> [3]f32 {
 	points := rig_body_vertices(character, context.temp_allocator)
 	if len(points) < 100 {
 		return {0, 1, 0}
@@ -98,7 +101,7 @@ rig_humanoid_up :: proc(character: ^Rig_Character) -> [3]f32 {
 	}
 	candidate: Maybe([3]f32)
 	for up in ([5][3]f32{{1, 0, 0}, {-1, 0, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}}) {
-		if !up_supports(character, points, up, center, reach) {
+		if !up_supports(character, points, up, center, reach) || !exact && upper_share(character, up) < RIG_UPPER_SHARE {
 			continue
 		}
 		if _, found := candidate.?; found {
@@ -108,6 +111,51 @@ rig_humanoid_up :: proc(character: ^Rig_Character) -> [3]f32 {
 	}
 	return candidate.? or_else [3]f32{0, 1, 0}
 }
+
+// The least share of a standing body's surface that is in its upper half.
+RIG_UPPER_SHARE :: f32(.2)
+
+@(private = "file")
+upper_share :: proc(character: ^Rig_Character, up: [3]f32) -> f32 {
+	bottom, top := math.INF_F32, math.NEG_INF_F32
+	for m in character.meshes {
+		if m.kind == .Body {
+			for p in m.vertices {
+				d := rig_dot(p, up)
+				bottom, top = min(bottom, d), max(top, d)
+			}
+		}
+	}
+	middle := (bottom + top) / 2
+	total, upper: f64
+	for m in character.meshes {
+		if m.kind != .Body {
+			continue
+		}
+		for t := 0; t + 2 < len(m.triangles); t += 3 {
+			a, b, c := m.vertices[m.triangles[t]], m.vertices[m.triangles[t + 1]], m.vertices[m.triangles[t + 2]]
+			area := f64(rig_length(rig_cross(b - a, c - a)))
+			total += area
+			if rig_dot(a + b + c, up) / 3 > middle {
+				upper += area
+			}
+		}
+	}
+	return total > 0 ? f32(upper / total) : 0
+}
+
+// Which way of the file is up: found from its skeleton or body, left as the
+// file has it (Y once it is read), or said by hand.
+Rig_Up :: enum u8 {
+	Auto,
+	Keep,
+	Neg_Y,
+	Pos_Z,
+	Neg_Z,
+	Pos_X,
+	Neg_X,
+}
+RIG_UP_IDS := [Rig_Up]string{.Auto = "auto", .Keep = "keep", .Neg_Y = "-y", .Pos_Z = "+z", .Neg_Z = "-z", .Pos_X = "+x", .Neg_X = "-x"}
 
 @(private = "file")
 Turn :: enum {
@@ -205,14 +253,32 @@ standing_torso :: proc(character: ^Rig_Character, bottom, height: f32) -> Maybe(
 	center := (lo + hi) * .5
 	reach := rig_length(hi - lo)
 	up := [3]f32{0, 1, 0}
+	knees := [2][]Rig_Section{sections_at(character, center, up, bottom, height, .25, reach), sections_at(character, center, up, bottom, height, .35, reach)}
+	// Thighs can touch where the calves below them do not.
+	calves := [1][]Rig_Section{sections_at(character, center, up, bottom, height, .15, reach)}
+	// A tail held level is cut lengthwise, larger than the chest beside it.
 	torsos := sections_at(character, center, up, bottom, height, .6, reach)
-	if len(torsos) == 0 {
-		return nil
+	for section in torsos {
+		if section.area < torsos[0].area * .2 {
+			break
+		}
+		beside, known := over_legs(section.center, knees[:], height)
+		if !known {
+			beside, _ = over_legs(section.center, calves[:], height)
+		}
+		if beside {
+			return section.center
+		}
+		if known {
+			return nil
+		}
 	}
-	torso := torsos[0].center
-	found := false
-	for fraction in ([2]f32{.25, .35}) {
-		limbs := sections_at(character, center, up, bottom, height, fraction, reach)
+	return nil
+}
+
+@(private = "file")
+over_legs :: proc(torso: [3]f32, limbs_at: [][]Rig_Section, height: f32) -> (beside, known: bool) {
+	for limbs in limbs_at {
 		best := height * .08
 		across := false
 		paired := false
@@ -231,14 +297,11 @@ standing_torso :: proc(character: ^Rig_Character, bottom, height: f32) -> Maybe(
 			}
 		}
 		if paired && !across {
-			return nil
+			return false, true
 		}
-		found ||= paired
+		known ||= paired
 	}
-	if found {
-		return torso
-	}
-	return nil
+	return known, known
 }
 
 @(private = "file")
@@ -269,6 +332,11 @@ turn_point :: proc(turn: Turn, p: [3]f32) -> [3]f32 {
 // added; the character is changed in place (its arrays are its own).
 @(private = "file")
 reorient :: proc(character: ^Rig_Character, turn: Turn, warning: string) {
+	axes := file_axes(character)
+	for &axis in axes {
+		axis = turn_point(turn, axis)
+	}
+	character.file_axes = axes
 	for &b in character.existing_bones {
 		b.position = turn_point(turn, b.position)
 	}
@@ -288,17 +356,192 @@ reorient :: proc(character: ^Rig_Character, turn: Turn, warning: string) {
 			}
 		}
 	}
+	if warning == "" {
+		return
+	}
 	warnings := make([]string, len(character.import_warnings) + 1)
 	copy(warnings, character.import_warnings)
 	warnings[len(warnings) - 1] = warning
 	character.import_warnings = warnings
 }
 
+@(private = "file")
+file_axes :: proc(character: ^Rig_Character) -> [3][3]f32 {
+	return character.file_axes == {} ? {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}} : character.file_axes
+}
+
+// The direction of the file that now points along this axis.
+@(private = "file")
+file_direction :: proc(character: ^Rig_Character, axis: [3]f32) -> (d: [3]f32) {
+	for a, i in file_axes(character) {
+		d[i] = math.round(rig_dot(a, axis))
+	}
+	return
+}
+
+@(private = "file")
+main_axis :: proc(v: [3]f32) -> (axis: [3]f32) {
+	best := 0
+	for i in 1 ..< 3 {
+		if abs(v[i]) > abs(v[best]) {
+			best = i
+		}
+	}
+	axis[best] = v[best] < 0 ? -1 : 1
+	return
+}
+
+@(private = "file")
+up_axis :: proc(up: Rig_Up) -> [3]f32 {
+	switch up {
+	case .Auto, .Keep:
+	case .Neg_Y:
+		return {0, -1, 0}
+	case .Pos_Z:
+		return {0, 0, 1}
+	case .Neg_Z:
+		return {0, 0, -1}
+	case .Pos_X:
+		return {1, 0, 0}
+	case .Neg_X:
+		return {-1, 0, 0}
+	}
+	return {0, 1, 0}
+}
+
+@(private = "file")
+up_turn :: proc(up: [3]f32) -> (turn: Turn, needed: bool) {
+	switch up {
+	case {1, 0, 0}:
+		return .Upright_X, true
+	case {-1, 0, 0}:
+		return .Upright_Neg_X, true
+	case {0, -1, 0}:
+		return .Upright_Neg_Y, true
+	case {0, 0, 1}:
+		return .Upright_Z, true
+	case {0, 0, -1}:
+		return .Upright_Neg_Z, true
+	}
+	return
+}
+
+@(private = "file")
+up_named :: proc(axis: [3]f32) -> Rig_Up {
+	for up in Rig_Up {
+		if up != .Auto && up_axis(up) == axis {
+			return up
+		}
+	}
+	return .Keep
+}
+
+// Which way of its file a character stands on now, however that was found.
+rig_up_now :: proc(character: ^Rig_Character) -> Rig_Up {
+	return up_named(file_direction(character, {0, 1, 0}))
+}
+
+// The up direction that puts this point of the character, its head, on top.
+rig_up_with_head_at :: proc(character: ^Rig_Character, head: [3]f32) -> Rig_Up {
+	middle: [3]f64
+	total: f64
+	for &m in character.meshes {
+		if m.kind != .Body || m.hidden {
+			continue
+		}
+		for t := 0; t + 2 < len(m.triangles); t += 3 {
+			a, b, c := m.vertices[m.triangles[t]], m.vertices[m.triangles[t + 1]], m.vertices[m.triangles[t + 2]]
+			area := f64(rig_length(rig_cross(b - a, c - a)))
+			sum := a + b + c
+			middle += {f64(sum.x), f64(sum.y), f64(sum.z)} * area / 3
+			total += area
+		}
+	}
+	if total <= 0 {
+		return rig_up_now(character)
+	}
+	middle /= total
+	return up_named(file_direction(character, main_axis(head - {f32(middle.x), f32(middle.y), f32(middle.z)})))
+}
+
+// The front direction that turns this place on the surface to the front.
+// toward points from the surface to who looks at it: only what faces them
+// counts, over an area large enough for a nose or a fold not to decide.
+rig_front_with_face_at :: proc(character: ^Rig_Character, point, toward: [3]f32) -> Creature_Facing {
+	size := rig_character_maximum(character) - rig_character_minimum(character)
+	radius := max(size.x, size.y, size.z) * .06
+	normal: [3]f32
+	for &m in character.meshes {
+		if m.hidden {
+			continue
+		}
+		for t := 0; t + 2 < len(m.triangles); t += 3 {
+			a, b, c := m.vertices[m.triangles[t]], m.vertices[m.triangles[t + 1]], m.vertices[m.triangles[t + 2]]
+			if rig_distance((a + b + c) / 3, point) > radius {
+				continue
+			}
+			if n := rig_cross(b - a, c - a); rig_dot(n, toward) > 0 {
+				normal += n
+			}
+		}
+	}
+	normal.y = 0
+	if rig_length(normal) == 0 {
+		normal = {toward.x, 0, toward.z}
+	}
+	return front_named(character, main_axis(normal))
+}
+
+// Which way of its file a character faces now, however that was found.
+rig_front_now :: proc(character: ^Rig_Character) -> Creature_Facing {
+	return front_named(character, {0, 0, 1})
+}
+
+// The front direction that turns this axis of the character as it stands now
+// to the front.
+@(private = "file")
+front_named :: proc(character: ^Rig_Character, axis: [3]f32) -> Creature_Facing {
+	front := file_direction(character, axis)
+	if turn, needed := up_turn(file_direction(character, {0, 1, 0})); needed {
+		front = turn_point(turn, front)
+	}
+	switch front {
+	case {0, 0, -1}:
+		return .Neg_Z
+	case {1, 0, 0}:
+		return .Pos_X
+	case {-1, 0, 0}:
+		return .Neg_X
+	}
+	return .Pos_Z
+}
+
 // Move the mesh and all rest joints together before proxying and fitting.
 // Normals and blend shape deltas are vectors, not positions.
 @(private = "file")
 center_character :: proc(character: ^Rig_Character, center: [3]f32) {
-	offset := [3]f32{center.x, 0, center.z}
+	move_character(character, {center.x, 0, center.z})
+}
+
+// The origin of a file whose character lies can be anywhere along the body
+// once it stands.
+@(private = "file")
+ground_character :: proc(character: ^Rig_Character) {
+	low, high := math.INF_F32, math.NEG_INF_F32
+	for m in character.meshes {
+		if m.kind == .Body {
+			for p in m.vertices {
+				low, high = min(low, p.y), max(high, p.y)
+			}
+		}
+	}
+	if high > low && abs(low) > (high - low) * .05 {
+		move_character(character, {0, low, 0})
+	}
+}
+
+@(private = "file")
+move_character :: proc(character: ^Rig_Character, offset: [3]f32) {
 	if offset == {} {
 		return
 	}
@@ -412,8 +655,9 @@ rig_creature_orient :: proc(c: ^Rig_Character, kind: Creature_Kind, facing: Crea
 // HumanoidFacing.Normalize: up from the body geometry, then an unambiguous
 // quarter turn so the feet point at +Z. Off the library's exact path, a
 // named skeleton decides up, facing and horizontal origin. Legs standing
-// side by side are never turned.
-rig_humanoid_normalize :: proc(character: ^Rig_Character, presets: []Preset = nil, exact := true) {
+// side by side are never turned. A chosen up or front is taken as it is; the
+// front is that of the character once it stands.
+rig_humanoid_normalize :: proc(character: ^Rig_Character, presets: []Preset = nil, exact := true, chosen := Rig_Up.Auto, front := Creature_Facing.Auto) {
 	// Unrecognised mesh names default to Body. An alternate outfit or a
 	// prop parked offstage must not become part of the silhouette. Leave
 	// the mesh and its skin in place for body groups. Some files hide the
@@ -433,34 +677,34 @@ rig_humanoid_normalize :: proc(character: ^Rig_Character, presets: []Preset = ni
 			}
 		}
 	}
-	up: [3]f32
-	named := false
-	if !exact {
-		up, named = skeleton_up(character, presets)
-	}
-	if !named {
-		up = rig_humanoid_up(character)
-	}
-	if up != {0, 1, 0} {
-		turn: Turn
-		switch {
-		case up == {1, 0, 0}:
-			turn = .Upright_X
-		case up == {-1, 0, 0}:
-			turn = .Upright_Neg_X
-		case up == {0, -1, 0}:
-			turn = .Upright_Neg_Y
-		case up == {0, 0, 1}:
-			turn = .Upright_Z
-		case:
-			turn = .Upright_Neg_Z
+	up := up_axis(chosen)
+	if chosen == .Auto {
+		named := false
+		if !exact {
+			up, named = skeleton_up(character, presets)
 		}
-		reorient(character, turn, "The character's up direction was corrected from its body geometry.")
+		if !named {
+			up = rig_humanoid_up(character, exact)
+		}
+	}
+	if turn, needed := up_turn(up); needed {
+		reorient(character, turn, chosen == .Auto ? "The character was turned upright. If that is wrong, choose another up direction." : "")
+		if !exact {
+			ground_character(character)
+		}
+	}
+	#partial switch front {
+	case .Neg_Z:
+		reorient(character, .Face_Back, "")
+	case .Pos_X:
+		reorient(character, .Face_Right, "")
+	case .Neg_X:
+		reorient(character, .Face_Left, "")
 	}
 	if !exact && len(presets) > 0 {
 		turn, pelvis := skeleton_facing(character, presets, rig_character_minimum(character), rig_character_maximum(character))
 		if i, known := pelvis.?; known {
-			if t, turned := turn.?; turned {
+			if t, turned := turn.?; turned && front == .Auto {
 				reorient(character, t, FACING_WARNING)
 			}
 			center_character(character, character.existing_bones[i].position)
@@ -469,6 +713,9 @@ rig_humanoid_normalize :: proc(character: ^Rig_Character, presets: []Preset = ni
 	}
 	defer if !exact {
 		center_distant_character(character)
+	}
+	if front != .Auto {
+		return
 	}
 	body := rig_body_vertices(character, context.temp_allocator)
 	if len(body) < 100 {

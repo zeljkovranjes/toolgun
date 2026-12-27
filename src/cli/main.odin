@@ -35,9 +35,9 @@ Usage:
   toolgun rig FILE --profile citizen|human-male|human-female|CREATURE [--fingers L,R]
                           [--facing auto|+x|-x|+z|-z] [--add-bone PARENT=NAME ...] [--remove-bone LEAF ...]
                           [--template FILE.json] [--save-template FILE.json]
-                          [--centerline X] [--point ROLE=X,Y,Z ...] [--pose auto|t|a1|a2|relaxed]
+                          [--up auto|keep|-y|+z|-z|+x|-x] [--centerline X] [--point ROLE=X,Y,Z ...] [--pose auto|t|a1|a2|relaxed]
                           [--hand-prior] [--to FILE.vmdl|.fbx|.gltf|.glb|.obj ...] [--engine DIR]
-                          [--json] [--timing] [--exact] [--ragdoll|--no-ragdoll] [--sway] [--allow-deformation-errors] [--meshopt] [--match-height]
+                          [--json] [--timing] [--exact] [--ragdoll|--no-ragdoll] [--sway] [--allow-deformation-errors] [--meshopt] [--match-height] [--z-up]
                           [--strip-rig] [--new-skin] [--drop-extra-bones] [--joint-volume]
                           [--attach MESH[:MATERIAL][@X,Y,Z]=ROLE ...] (one-based indices, offsets in cm)
   toolgun actionmesh install [--models DIR] [--python FILE]   Download / verify local models (19.86 GB)
@@ -233,7 +233,10 @@ For rig, CREATURE is auto, quadruped, winged-humanoid, bird (includes bats),
 dragon, spider, insect, snake (includes worms), generic or existing. Creature
 detection starts from mesh geometry without using the old skeleton. Existing
 instead edits the source hierarchy and joint locations. Both solve new weights.
-Use --facing for the file's front direction, --add-bone head=horn then --point
+A humanoid is stood up and turned to the front. If that goes wrong, --up keep
+leaves it as other programs show it, with +Y up, and --up AXIS stands it on
+another of those axes. --facing says which axis it then faces (+z leaves it).
+--z-up writes FBX and OBJ with Z up. Use --add-bone head=horn then --point
 horn=X,Y,Z in centimetres after orientation. Templates save the editable tree
 relative to mesh bounds for reuse on similar bodies.
 

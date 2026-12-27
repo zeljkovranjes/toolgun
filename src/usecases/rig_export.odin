@@ -186,7 +186,7 @@ relative_to :: proc(root, path: string) -> string {
 
 // files are the primary files written (one per format). Missing texture
 // references are borrowed from the character, not removed from the session.
-rig_export :: proc(s: Services, character: ^domain.Rig_Character, rig: ^domain.Rig_Generated, request: domain.Rig_Export_Request, progress: ^Progress = nil, allocator := context.allocator, allow_deformation_errors := false, meshopt := false, match_height := false, missing_textures: ^[dynamic]string = nil, engine_path := "") -> (files: []string, error: string) {
+rig_export :: proc(s: Services, character: ^domain.Rig_Character, rig: ^domain.Rig_Generated, request: domain.Rig_Export_Request, progress: ^Progress = nil, allocator := context.allocator, allow_deformation_errors := false, meshopt := false, match_height := false, z_up := false, missing_textures: ^[dynamic]string = nil, engine_path := "") -> (files: []string, error: string) {
 	character := character
 	if rig != nil && rig.adjusted != nil {
 		character = rig.adjusted
@@ -298,8 +298,16 @@ rig_export :: proc(s: Services, character: ^domain.Rig_Character, rig: ^domain.R
 		shown, shown_skin = domain.rig_without_hidden(export_mesh, export_rig, context.temp_allocator)
 		shown_mesh, shown_rig = &shown, &shown_skin
 	}
+	// glTF is Y up by its standard, and a VMDL is right as it is.
+	turned_mesh, turned_rig := shown_mesh, shown_rig
+	turned: domain.Rig_Character
+	turned_skin: domain.Rig_Generated
+	if z_up && plan.formats & {.Fbx, .Obj} != {} {
+		turned, turned_skin = domain.rig_z_up(shown_mesh, shown_rig)
+		turned_mesh, turned_rig = &turned, shown_rig != nil ? &turned_skin : nil
+	}
 	if .Fbx in plan.formats {
-		data, fbx_error := domain.rig_export_fbx(shown_mesh, shown_rig, portable, context.temp_allocator)
+		data, fbx_error := domain.rig_export_fbx(turned_mesh, turned_rig, portable, context.temp_allocator, z_up)
 		if fbx_error != "" {
 			return nil, fbx_error
 		}
@@ -343,7 +351,7 @@ rig_export :: proc(s: Services, character: ^domain.Rig_Character, rig: ^domain.R
 		}
 	}
 	if .Obj in plan.formats {
-		mesh, mtl, obj_error := domain.rig_export_obj(shown_mesh, strings.concatenate({plan.file_name, ".mtl"}, context.temp_allocator), portable, context.temp_allocator)
+		mesh, mtl, obj_error := domain.rig_export_obj(turned_mesh, strings.concatenate({plan.file_name, ".mtl"}, context.temp_allocator), portable, context.temp_allocator, z_up)
 		if obj_error != "" {
 			return nil, obj_error
 		}

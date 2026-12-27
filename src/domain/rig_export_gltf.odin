@@ -1014,7 +1014,7 @@ uri_path :: proc(path: string) -> string {
 
 // ObjExporter.Write: the mesh in centimetres, Y up, with an MTL of its
 // materials; no armature or weights.
-rig_export_obj :: proc(character: ^Rig_Character, material_file: string, materials: []Rig_Source_Material, allocator := context.allocator) -> (mesh, mtl: string, error: string) {
+rig_export_obj :: proc(character: ^Rig_Character, material_file: string, materials: []Rig_Source_Material, allocator := context.allocator, z_up := false) -> (mesh, mtl: string, error: string) {
 	if message := rig_character_validate(character); message != "" {
 		return "", "", message
 	}
@@ -1035,7 +1035,9 @@ rig_export_obj :: proc(character: ^Rig_Character, material_file: string, materia
 		names[i] = strings.concatenate({"material_", itoa(buffer[:], i), "_", safe(m.name != "" ? m.name : "unnamed")}, context.temp_allocator)
 	}
 	b := strings.builder_make(allocator)
-	strings.write_string(&b, "# Units: centimeters\n# Y-up; mesh only (OBJ does not store an armature or skin weights).\n")
+	strings.write_string(&b, "# Units: centimeters\n# ")
+	strings.write_string(&b, z_up ? "Z-up" : "Y-up")
+	strings.write_string(&b, "; mesh only (OBJ does not store an armature or skin weights).\n")
 	if len(materials) > 0 {
 		strings.write_string(&b, "mtllib ")
 		strings.write_string(&b, material_file)

@@ -704,6 +704,46 @@ rig_fbx_reads_back_bones_weights_and_mesh :: proc(t: ^testing.T) {
 	}
 }
 
+// Z up is the same character once a program has read the file's axes.
+@(test)
+rig_z_up_files_read_back_as_the_same_character :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	character, rig := tube()
+	first := character.meshes[0].vertices[0]
+	turned, turned_rig := domain.rig_z_up(character, rig)
+	testing.expect_value(t, turned.meshes[0].vertices[0], [3]f32{first.x, -first.z, first.y})
+	testing.expect_value(t, character.meshes[0].vertices[0], first)
+	data, error := domain.rig_export_fbx(&turned, &turned_rig, character.materials, z_up = true)
+	testing.expect_value(t, error, "")
+	plain_data, _ := domain.rig_export_fbx(character, rig, character.materials)
+	back, back_error := fbx.read_character(data, "tube", "")
+	plain, plain_error := fbx.read_character(plain_data, "tube", "")
+	testing.expect_value(t, back_error, "")
+	testing.expect_value(t, plain_error, "")
+	testing.expect_value(t, back.source_up_axis, 2)
+	testing.expect_value(t, plain.source_up_axis, 1)
+	if testing.expect_value(t, len(back.existing_bones), len(plain.existing_bones)) {
+		for b, i in back.existing_bones {
+			testing.expect_value(t, b.name, plain.existing_bones[i].name)
+			testing.expectf(t, domain.rig_distance(b.position, plain.existing_bones[i].position) < 1e-3, "%s at %v, want %v", b.name, b.position, plain.existing_bones[i].position)
+		}
+	}
+	if testing.expect_value(t, len(back.meshes[0].vertices), len(plain.meshes[0].vertices)) {
+		for p, i in back.meshes[0].vertices {
+			testing.expect(t, domain.rig_distance(p, plain.meshes[0].vertices[i]) < 1e-3)
+		}
+		for n, i in back.meshes[0].corner_normals {
+			testing.expect(t, domain.rig_distance(n, plain.meshes[0].corner_normals[i]) < 1e-3)
+		}
+	}
+	text, _, obj_error := domain.rig_export_obj(&turned, "tube.mtl", character.materials, z_up = true)
+	testing.expect_value(t, obj_error, "")
+	testing.expect(t, strings.contains(text, "# Z-up"))
+}
+
 @(test)
 rig_gltf_and_glb_read_back_bones_weights_and_mesh :: proc(t: ^testing.T) {
 	arena: virtual.Arena

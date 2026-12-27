@@ -13,7 +13,7 @@ import "../usecases"
 
 // toolgun rig FILE --profile citizen|human-male|human-female [--fingers L,R]
 // [--centerline X] [--point ROLE=X,Y,Z ...] [--pose auto|t|a1|a2|relaxed]
-// [--hand-prior] [--to FILE.vmdl|.fbx|.gltf|.glb|.obj ...] [--no-ragdoll] [--sway] [--allow-deformation-errors] [--meshopt] [--match-height]
+// [--hand-prior] [--to FILE.vmdl|.fbx|.gltf|.glb|.obj ...] [--no-ragdoll] [--sway] [--allow-deformation-errors] [--meshopt] [--match-height] [--z-up]
 // [--engine DIR] [--json] [--timing] [--exact] [--strip-rig]: rigs a humanoid as
 // the Rigger window does, prints its landmarks, bones and validation, and
 // saves it. A saved .vmdl gets a ragdoll and hitboxes (as toolgun ragdoll
@@ -21,6 +21,7 @@ import "../usecases"
 // the loose bones it kept (a tail, hair, a skirt) get bodies and soft joints
 // there too (as toolgun sway finds them).
 // --strip-rig detects joints and solves weights from the mesh alone.
+// --up says which way of the file is up: auto finds it, keep turns nothing.
 // --joint-volume fits the elbow and knee helpers on a newly solved skin.
 // --exact takes the library's own solvers, bit for bit (slower).
 rig_command :: proc(s: usecases.Services, args: []string) -> int {
@@ -79,7 +80,7 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 		}
 		append(&points, p)
 	}
-	parsed, error, ok := parse_arguments(rest[:], {"profile", "facing", "template", "save-template", "fingers", "centerline", "pose", "engine", "model"}, 1, {"json", "timing", "hand-prior", "exact", "ragdoll", "no-ragdoll", "sway", "allow-deformation-errors", "meshopt", "match-height", "strip-rig", "drop-extra-bones", "new-skin", "joint-volume", "gmod-compat", "extract", "fbx", "glb", "vmdl"})
+	parsed, error, ok := parse_arguments(rest[:], {"profile", "facing", "up", "template", "save-template", "fingers", "centerline", "pose", "engine", "model"}, 1, {"json", "timing", "hand-prior", "exact", "ragdoll", "no-ragdoll", "sway", "allow-deformation-errors", "meshopt", "match-height", "z-up", "strip-rig", "drop-extra-bones", "new-skin", "joint-volume", "gmod-compat", "extract", "fbx", "glb", "vmdl"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -87,6 +88,7 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 	_, sway_on := parsed.flags["sway"]
 	_, meshopt := parsed.flags["meshopt"]
 	_, match_height := parsed.flags["match-height"]
+	_, z_up := parsed.flags["z-up"]
 	_, allow_deformation_errors := parsed.flags["allow-deformation-errors"]
 	if _, ragdoll_on := parsed.flags["ragdoll"]; ragdoll_on && no_ragdoll {
 		return usage_error("choose --ragdoll or --no-ragdoll, not both")
@@ -148,10 +150,24 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 	if !has_profile {
 		return usage_error("rig needs --profile (e.g. citizen or auto for a creature)")
 	}
+	if word, has := parsed.flags["facing"]; has {
+		facing, known_facing := presenters.rig_facing_from_cli(word)
+		if !known_facing {
+			return usage_error("--facing needs auto, +x, -x, +z or -z")
+		}
+		request.facing = facing
+	}
 	kind, known := presenters.rig_profile_from_cli(profile_word)
 	if known {
 		request.profile = kind
-		if len(bone_edits) > 0 || "facing" in parsed.flags || "template" in parsed.flags || "save-template" in parsed.flags {
+		if word, has := parsed.flags["up"]; has {
+			up, known_up := presenters.rig_up_from_cli(word)
+			if !known_up {
+				return usage_error("--up needs auto, keep, -y, +z, -z, +x or -x")
+			}
+			request.up = up
+		}
+		if len(bone_edits) > 0 || "template" in parsed.flags || "save-template" in parsed.flags {
 			return usage_error("Armature edits need a creature profile or --profile existing.")
 		}
 	} else {
@@ -166,19 +182,9 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 		if request.creature == .Existing && request.strip_rig {
 			return usage_error("Cannot edit a skeleton and strip it in the same run.")
 		}
-		for option in ([]string{"pose", "fingers", "centerline", "hand-prior", "joint-volume", "match-height", "drop-extra-bones", "exact"}) {
+		for option in ([]string{"up", "pose", "fingers", "centerline", "hand-prior", "joint-volume", "match-height", "drop-extra-bones", "exact"}) {
 			if option in parsed.flags {
 				return usage_error(fmt.tprintf("--%s is for humanoid reference rigs only", option))
-			}
-		}
-		if word, has := parsed.flags["facing"]; has {
-			for f in domain.Creature_Facing {
-				if strings.equal_fold(domain.CREATURE_FACING_IDS[f], word) {
-					request.facing = f
-				}
-			}
-			if request.facing == .Auto && !strings.equal_fold(word, "auto") {
-				return usage_error("--facing needs auto, +x, -x, +z or -z")
 			}
 		}
 		request.template_path, request.save_template = parsed.flags["template"], parsed.flags["save-template"]
@@ -261,6 +267,15 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 			append(&exports, domain.Rig_Export_Request{stem, directory, {format}})
 		}
 	}
+	if z_up {
+		turned := false
+		for e in exports {
+			turned ||= e.formats & {.Fbx, .Obj} != {}
+		}
+		if !turned {
+			return usage_error("--z-up is for --to FILE.fbx or FILE.obj")
+		}
+	}
 	// The rig and its texture resolver both read from this directory.
 	temp := ""
 	defer if temp != "" {os.remove_all(temp)}
@@ -304,7 +319,7 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 	engine_path := request.engine_path
 	export: for e in exports {
 		// All destinations read the same source maps. Report missing paths once.
-		files, e_error := usecases.rig_export(s, w.character, rig, e, allow_deformation_errors = allow_deformation_errors, meshopt = meshopt, match_height = match_height, missing_textures = len(saved) == 0 ? &missing : nil, engine_path = engine_path)
+		files, e_error := usecases.rig_export(s, w.character, rig, e, allow_deformation_errors = allow_deformation_errors, meshopt = meshopt, match_height = match_height, z_up = z_up, missing_textures = len(saved) == 0 ? &missing : nil, engine_path = engine_path)
 		if e_error != "" {
 			export_error = e_error
 			break

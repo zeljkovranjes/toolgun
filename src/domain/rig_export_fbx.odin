@@ -259,14 +259,14 @@ Fbx_Document :: struct {
 }
 
 @(private = "file")
-fbx_document_new :: proc() -> (doc: Fbx_Document) {
+fbx_document_new :: proc(z_up := false) -> (doc: Fbx_Document) {
 	doc.root = node("")
 	header := node("FBXHeaderExtension")
 	add(header, node("FBXHeaderVersion", i32(1003)), node("FBXVersion", i32(7400)), node("Creator", "Humanoid Rigger"))
 	add(doc.root, header)
 	settings := node("GlobalSettings")
 	doc.settings_properties = node("Properties70")
-	add(doc.settings_properties, p70("UpAxis", "int", i32(1)), p70("UpAxisSign", "int", i32(1)), p70("FrontAxis", "int", i32(2)), p70("FrontAxisSign", "int", i32(1)), p70("CoordAxis", "int", i32(0)), p70("CoordAxisSign", "int", i32(1)), p70("UnitScaleFactor", "double", f64(1)))
+	add(doc.settings_properties, p70("UpAxis", "int", i32(z_up ? 2 : 1)), p70("UpAxisSign", "int", i32(1)), p70("FrontAxis", "int", i32(z_up ? 1 : 2)), p70("FrontAxisSign", "int", i32(z_up ? -1 : 1)), p70("CoordAxis", "int", i32(0)), p70("CoordAxisSign", "int", i32(1)), p70("UnitScaleFactor", "double", f64(1)))
 	add(settings, doc.settings_properties)
 	add(doc.root, settings)
 	doc.objects = node("Objects")
@@ -318,8 +318,9 @@ fbx_add_limb_node :: proc(doc: ^Fbx_Document, bone_id, parent_id: i64, name: str
 }
 
 // FbxExporter.Write: rig nil writes the mesh alone. materials must keep the
-// character's slot order (portable paths for the texture links).
-rig_export_fbx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials: []Rig_Source_Material, allocator := context.allocator) -> (data: []byte, error: string) {
+// character's slot order (portable paths for the texture links). z_up says that
+// they were turned by rig_z_up.
+rig_export_fbx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials: []Rig_Source_Material, allocator := context.allocator, z_up := false) -> (data: []byte, error: string) {
 	if message := rig_character_validate(character); message != "" {
 		return nil, message
 	}
@@ -331,7 +332,7 @@ rig_export_fbx :: proc(character: ^Rig_Character, rig: ^Rig_Generated, materials
 	context.allocator = runtime.arena_allocator(&arena)
 	context.temp_allocator = context.allocator
 
-	doc := fbx_document_new()
+	doc := fbx_document_new(z_up)
 	fbx_add_mesh(&doc, character, rig, materials, nil)
 	return fbx.write(finish(doc.root), allocator)
 }
