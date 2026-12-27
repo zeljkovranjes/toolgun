@@ -53,7 +53,7 @@ public sealed class HoldView : SceneRenderingWidget
 		var renderer = character.Renderer;
 		var scale = renderer.WorldScale.z;
 		// The upper body, and more of the rest the further out.
-		var target = renderer.TryGetBoneTransform( "head", out var head ) ? Vector3.Lerp( renderer.Bounds.Center, head.Position, .45f ) : renderer.Bounds.Center;
+		var target = HoldBones.Head( renderer.Model ) is { } top && renderer.TryGetBoneTransform( top, out var head ) ? Vector3.Lerp( renderer.Bounds.Center, head.Position, .45f ) : renderer.Bounds.Center;
 		var rotation = renderer.WorldRotation * Rotation.From( _pitch, _yaw, 0 );
 		Camera.WorldPosition = target - rotation.Forward * _distance * scale;
 		Camera.WorldRotation = rotation;
@@ -80,7 +80,7 @@ public sealed class HoldView : SceneRenderingWidget
 		{
 			foreach ( var left in new[] { true, false } )
 			{
-				if ( Hand( character.Renderer, left ) is { } hand && new Line( ray.Position, ray.Position + ray.Forward * 5000f ).Distance( hand ) < 2.6f * character.Renderer.WorldScale.x )
+				if ( HoldBones.Palm( character.Renderer, left ) is { } hand && new Line( ray.Position, ray.Position + ray.Forward * 5000f ).Distance( hand ) < 2.6f * character.Renderer.WorldScale.x )
 					return new( left ? "Left hand" : "Right hand", left ? HoldPart.Left : HoldPart.Right, character.Which, hand, Vector3.Zero );
 			}
 		}
@@ -94,22 +94,13 @@ public sealed class HoldView : SceneRenderingWidget
 		return null;
 	}
 
-	/// <summary>The middle of a hand.</summary>
-	public static Vector3? Hand( SkinnedModelRenderer renderer, bool left )
-	{
-		var name = HoldItemTool.HandBone( renderer.Model, left );
-		if ( name is null || !renderer.TryGetBoneTransform( name, out var hand ) )
-			return null;
-		return renderer.TryGetBoneTransform( left ? "finger_middle_0_L" : "finger_middle_0_R", out var finger ) ? (hand.Position + finger.Position) * .5f : hand.Position;
-	}
-
 	private void DrawHandle( HoldCharacter character )
 	{
 		var axes = character.ItemAxes;
 		var at = _window.Part switch
 		{
-			HoldPart.Left => Hand( character.Renderer, true ),
-			HoldPart.Right => Hand( character.Renderer, false ),
+			HoldPart.Left => HoldBones.Palm( character.Renderer, true ),
+			HoldPart.Right => HoldBones.Palm( character.Renderer, false ),
 			_ => axes.Position,
 		};
 		if ( at is not { } position )

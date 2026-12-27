@@ -41,15 +41,13 @@ public sealed class HoldGaze
 	private readonly Dictionary<string, Transform>[] _pose;
 	private readonly Transform[] _stands;
 	private readonly Vector3[] _aim;
-
-	public static BoneCollection.Bone HeadOf( Model model ) =>
-		model.Bones.AllBones.FirstOrDefault( b => b.Name.Equals( "head", StringComparison.OrdinalIgnoreCase ) )
-		?? model.Bones.AllBones.FirstOrDefault( b => b.Name.Contains( "head", StringComparison.OrdinalIgnoreCase ) && b.Parent is not null );
+	private readonly Rotation _built;
 
 	public HoldGaze( HoldMovie movie, SkinnedModelRenderer renderer, Guid objectTrack, Guid componentTrack )
 	{
 		(_movie, _renderer, _object, _component) = (movie, renderer, objectTrack, componentTrack);
-		_head = HeadOf( renderer.Model );
+		_head = HoldBones.Head( renderer.Model );
+		_built = HoldBones.Built( renderer.Model );
 		_neck = _head.Parent;
 		_chest = _neck.Parent ?? _neck;
 		_eyes = renderer.Model.Bones.AllBones.Where( b => b.Parent == _head && b.Name.StartsWith( "eye_", StringComparison.OrdinalIgnoreCase ) && b.Name.Length == 5 ).ToArray();
@@ -86,7 +84,7 @@ public sealed class HoldGaze
 	/// <summary>The body of someone: of the object itself, of what lies in it, or of who wears it.</summary>
 	public static SkinnedModelRenderer BodyOf( GameObject target )
 	{
-		bool Has( SkinnedModelRenderer r ) => r.Model is { } model && HeadOf( model ) is not null;
+		bool Has( SkinnedModelRenderer r ) => r.Model is { } model && HoldBones.Head( model ) is not null;
 		var own = target.GetComponent<SkinnedModelRenderer>();
 		if ( own?.BoneMergeTarget is { } wearer )
 			return wearer;
@@ -117,7 +115,7 @@ public sealed class HoldGaze
 	{
 		Target = target;
 		var other = target is null ? null : BodyOf( target );
-		var head = other is null ? null : HeadOf( other.Model );
+		var head = other is null ? null : HoldBones.Head( other.Model );
 		var shape = target?.GetComponent<ModelRenderer>()?.Model;
 		var animator = _renderer.Scene.GetSystem<MovieBoneAnimatorSystem>();
 		Each( f =>
@@ -140,8 +138,8 @@ public sealed class HoldGaze
 
 	private static Transform Up( BoneCollection.Bone bone, Func<BoneCollection.Bone, Transform> local ) => bone.Parent is { } p ? Up( p, local ).ToWorld( local( bone ) ) : local( bone );
 
-	/// <summary>Where a bone faces when the character stands as it was built, in the bone's space.</summary>
-	private static Vector3 Ahead( BoneCollection.Bone bone ) => bone.LocalTransform.Rotation.Inverse * Vector3.Forward;
+	/// <summary>Where a bone faces when the character is as it was built, in the bone's space.</summary>
+	private Vector3 Ahead( BoneCollection.Bone bone ) => bone.LocalTransform.Rotation.Inverse * _built.Forward;
 
 	private static float Smooth( float u )
 	{
@@ -171,7 +169,7 @@ public sealed class HoldGaze
 			head[f] = Up( _head, b => _pose[f][b.Name] );
 			straight[f] = (_stands[f].PointToLocal( _aim[f] ) - head[f].PointToWorld( eye )).Normal;
 			// As far as a neck goes from where the chest is; what is behind is let go.
-			var front = Rotation.LookAt( chest[f].Rotation * Ahead( _chest ), chest[f].Rotation * (_chest.LocalTransform.Rotation.Inverse * Vector3.Up) );
+			var front = Rotation.LookAt( chest[f].Rotation * Ahead( _chest ), chest[f].Rotation * (_chest.LocalTransform.Rotation.Inverse * _built.Up) );
 			var v = front.Inverse * straight[f];
 			var (yaw, pitch) = (MathF.Atan2( v.y, v.x ).RadianToDegree(), MathF.Atan2( v.z, MathF.Sqrt( v.x * v.x + v.y * v.y ) ).RadianToDegree());
 			// Straight up or down there is no side to it, and none that it could change.

@@ -178,11 +178,7 @@ public sealed class HoldItemTool
 	private HoldItemTool( HoldMovie movie ) => Movie = movie;
 
 	/// <summary>A character with two arms.</summary>
-	public static bool CanHold( Model model ) => HandBone( model, left: true ) is not null && HandBone( model, left: false ) is not null;
-
-	public static string HandBone( Model model, bool left ) =>
-		model.Bones.AllBones.Select( b => b.Name ).FirstOrDefault( n => n.Contains( "hand", StringComparison.OrdinalIgnoreCase ) && !n.Contains( "ik", StringComparison.OrdinalIgnoreCase )
-			&& (n.EndsWith( left ? "_l" : "_r", StringComparison.OrdinalIgnoreCase ) || n.Contains( left ? "left" : "right", StringComparison.OrdinalIgnoreCase )) );
+	public static bool CanHold( Model model ) => HoldBones.Hand( model, left: true ) is not null && HoldBones.Hand( model, left: false ) is not null;
 
 	/// <summary>Shows a character by its folder's name.</summary>
 	public void Load( string id )

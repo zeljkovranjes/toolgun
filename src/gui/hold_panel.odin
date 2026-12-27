@@ -364,8 +364,9 @@ hold_item_panel :: proc() {
 		if row(SPACE_2) {
 			section_label("Main hand")
 			if segmented("hold-main", {"Automatic", "Left", "Right"}, &main) {
-				c.document.main = main == 0 ? nil : main == 1 ? hold.Side.Left : hold.Side.Right
-				hold_changed(apart = true)
+				if usecases.hold_main_set(session, main == 0 ? nil : main == 1 ? hold.Side.Left : hold.Side.Right) {
+					hold_changed(apart = true)
+				}
 			}
 		}
 	}

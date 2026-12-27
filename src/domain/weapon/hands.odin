@@ -231,12 +231,13 @@ CONTROL_TOKENS := []string{"ik", "ctrl", "cntrl", "control", "mch", "org", "drv"
 @(private = "file")
 is_side_token :: proc(tokens: []string, side: Side) -> bool {
 	for t in tokens {
-		if side == .Right && (t == "r" || t == "right" || t == "rt") {return true}
-		if side == .Left && (t == "l" || t == "left" || t == "lt") {return true}
+		if side == .Right && (t == "r" || t == "right" || t == "rt" || t == "righthand") {return true}
+		if side == .Left && (t == "l" || t == "left" || t == "lt" || t == "lefthand") {return true}
 	}
 	return false
 }
 
+// The s&box editor lists characters by the same words (HoldBones.cs).
 @(private = "file")
 find_hand_by_tokens :: proc(s: ^Skeleton, side: Side) -> int {
 	best, best_score := -1, 0
@@ -245,7 +246,7 @@ find_hand_by_tokens :: proc(s: ^Skeleton, side: Side) -> int {
 		named := false
 		control := false
 		for t in tokens {
-			if t == "hand" || t == "wrist" {
+			if t == "hand" || t == "wrist" || t == "lefthand" || t == "righthand" {
 				named = true
 			}
 			for c in CONTROL_TOKENS {
