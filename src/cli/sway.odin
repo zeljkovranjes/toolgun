@@ -11,7 +11,7 @@ import "../usecases"
 // toolgun sway MODEL [--to NEW.vmdl] [--set BONE:PRESET[,KEY=VALUE...]]...
 // [--clear] [--no-backup] [--dry-run] [--json] [--timing] [--engine DIR]:
 // finds a rigged model's chains of loose bones (a tail, hair, a skirt), gives
-// each a physics body per bone held by soft welds and writes that into its
+// each a physics body per bone held by joints and writes that into its
 // VMDL (backed up first) or, for a mesh file, into a new one. --set names a
 // chain by its first bone, or any bone to set that bone alone (BONE:off
 // takes one bone out of the sway); --clear switches every chain off first,
@@ -94,6 +94,9 @@ sway_command :: proc(s: usecases.Services, args: []string) -> int {
 		}
 		for n in session.notes {
 			fmt.printfln("note: %s", n)
+		}
+		if usecases.sway_unscaled(session) && !written.written {
+			fmt.printfln("note: %s", usecases.SWAY_UNSCALED_NOTE)
 		}
 		for n in written.notes {
 			// The export repeats the open's notes on the mesh's units.

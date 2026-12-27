@@ -43,6 +43,46 @@ SWAY_PRESET_HELP := [domain.Sway_Preset]string {
 	.Tentacle = "A long, slow bend with little rebound.",
 }
 
+SWAY_JOINT_NAMES := [domain.Sway_Joint]string {
+	.Weld      = "Weld",
+	.Conical   = "Conical",
+	.Revolute  = "Revolute",
+	.Spherical = "Spherical",
+	.Prismatic = "Prismatic",
+	.Null      = "Null",
+}
+
+SWAY_JOINT_HELP := [domain.Sway_Joint]string {
+	.Weld      = "Bends any way and springs back to its pose.",
+	.Conical   = "Bends any way, but never further than a cone you set.",
+	.Revolute  = "A hinge: swings one way only, between two angles.",
+	.Spherical = "A ball joint: hangs loose and swings any way with no limit.",
+	.Prismatic = "Slides along a line. Only shows in a ragdoll: s&box does not slide the bones of worn parts.",
+	.Null      = "Nothing holds it: it drops off in a ragdoll, and on a worn part it does not turn with the body.",
+}
+
+SWAY_WAY_NAMES := [domain.Sway_Way]string {
+	.Side_To_Side     = "Side to side",
+	.Forward_And_Back = "Forward and back",
+	.Up_And_Down      = "Up and down",
+	.Bone             = "Twist",
+}
+
+// What a joint does, in a few words: "revolute -45 to 45 side, loose".
+sway_hold_text :: proc(h: domain.Sway_Hold, allocator := context.temp_allocator) -> string {
+	word := domain.SWAY_JOINT_WORDS[h.joint]
+	loose := h.loose ? ", loose" : ""
+	#partial switch h.joint {
+	case .Conical:
+		return fmt.aprintf("%s %g, twist %g%s", word, h.swing, h.twist, loose, allocator = allocator)
+	case .Revolute:
+		return fmt.aprintf("%s %g to %g %s%s", word, h.low, h.high, domain.SWAY_AXIS_WORDS[h.axis], loose, allocator = allocator)
+	case .Prismatic:
+		return fmt.aprintf("%s %g to %g cm %s%s", word, h.low, h.high, domain.SWAY_AXIS_WORDS[h.axis], loose, allocator = allocator)
+	}
+	return word
+}
+
 // What a chain does, in a word or two: its preset, "Custom" once its
 // settings are its own, or Off.
 sway_state_text :: proc(c: domain.Sway_Chain) -> string {
@@ -65,10 +105,10 @@ sway_settings_text :: proc(s: domain.Sway_Settings, allocator := context.temp_al
 sway_rows :: proc(chains: []domain.Sway_Chain, unit_meters: f32, allocator := context.temp_allocator) -> [][]string {
 	context.allocator = allocator
 	rows := make([dynamic][]string)
-	append(&rows, row("chain", "bones", "length", "sways as", "settings", "because of"))
+	append(&rows, row("chain", "bones", "length", "sways as", "settings", "joint", "because of"))
 	for c in chains {
 		name := c.label != "" ? fmt.aprintf("%s (%s)", c.name, c.label) : c.name
-		append(&rows, row(name, fmt.aprintf("%d", len(c.bones)), fmt.aprintf("%.0f cm", c.length * unit_meters * 100), sway_state_text(c), sway_settings_text(c.settings, allocator), c.reason != "" ? c.reason : "-"))
+		append(&rows, row(name, fmt.aprintf("%d", len(c.bones)), fmt.aprintf("%.0f cm", c.length * unit_meters * 100), sway_state_text(c), sway_settings_text(c.settings, allocator), c.settings.on ? sway_hold_text(c.hold, allocator) : "-", c.reason != "" ? c.reason : "-"))
 	}
 	return rows[:]
 }
@@ -96,10 +136,10 @@ parse_hex_color :: proc(text: string) -> (color: [3]u8, ok: bool) {
 
 // --set BONE:PRESET[,KEY=VALUE...] or BONE:KEY=VALUE,...: a chain by its
 // first bone, a preset, settings
-// (stiffness in swings a second, damping as a ratio), a name and a colour
-// (#RRGGBB, or auto for its preset's).
+// (stiffness in swings a second, damping as a ratio), a joint with its own
+// settings, a name and a colour (#RRGGBB, or auto for its preset's).
 parse_sway_edit :: proc(text: string) -> (edit: usecases.Sway_Chain_Edit, error: string) {
-	usage :: "write BONE:PRESET[,KEY=VALUE...] (keys stiffness, damping, name, color)"
+	usage :: "write BONE:PRESET[,KEY=VALUE...] (keys stiffness, damping, joint, spring, axis, swing, twist, min, max, name, color)"
 	// The bone's own name may hold a colon, and so may a name given it.
 	head := text
 	if eq := strings.index_byte(text, '='); eq >= 0 {
@@ -147,18 +187,65 @@ parse_sway_edit :: proc(text: string) -> (edit: usecases.Sway_Chain_Edit, error:
 				edit.tinted = true
 			}
 			continue
-		case "stiffness", "damping":
+		case "joint":
+			found := false
+			for word, joint in domain.SWAY_JOINT_WORDS {
+				if strings.equal_fold(word, value) {
+					edit.joint, edit.has_joint, found = joint, true, true
+				}
+			}
+			if !found {
+				return {}, fmt.tprintf("--set %s: unknown joint %s (weld, conical, revolute, spherical, prismatic, null)", text, value)
+			}
+			continue
+		case "spring":
+			switch value {
+			case "on":
+				edit.spring = true
+			case "off":
+				edit.spring = false
+			case:
+				return {}, fmt.tprintf("--set %s: spring needs on or off", text)
+			}
+			continue
+		case "axis":
+			for word, axis in domain.SWAY_AXIS_WORDS {
+				if strings.equal_fold(word, value) {
+					edit.axis = axis
+				}
+			}
+			if edit.axis == nil {
+				return {}, fmt.tprintf("--set %s: axis needs side, front or bone", text)
+			}
+			continue
+		case "stiffness", "damping", "swing", "twist", "min", "max":
 		case:
-			return {}, fmt.tprintf("--set %s: unknown key %s (stiffness, damping, name or color)", text, key)
+			return {}, fmt.tprintf("--set %s: unknown key %s (stiffness, damping, joint, spring, axis, swing, twist, min, max, name or color)", text, key)
 		}
 		v, ok := strconv.parse_f32(value)
+		if key == "min" || key == "max" {
+			if !ok || key == "min" && v > 0 || key == "max" && v < 0 {
+				return {}, fmt.tprintf("--set %s: %s needs a number of 0 or %s", text, key, key == "min" ? "less" : "more")
+			}
+			if key == "min" {
+				edit.low = v
+			} else {
+				edit.high = v
+			}
+			continue
+		}
 		if !ok || v < 0 {
 			return {}, fmt.tprintf("--set %s: %s needs a number of 0 or more", text, key)
 		}
-		if key == "stiffness" {
+		switch key {
+		case "stiffness":
 			edit.stiffness = v
-		} else {
+		case "damping":
 			edit.damping = v
+		case "swing":
+			edit.swing = v
+		case "twist":
+			edit.twist = v
 		}
 	}
 	return edit, ""
@@ -175,6 +262,14 @@ sway_edit_text :: proc(c: domain.Sway_Chain, allocator := context.temp_allocator
 	strings.write_string(&b, domain.SWAY_PRESET_WORDS[c.preset != .Off ? c.preset : .Hair])
 	if c.custom {
 		fmt.sbprintf(&b, ",stiffness=%g,damping=%g", c.settings.stiffness, c.settings.damping)
+	}
+	h := c.hold
+	fmt.sbprintf(&b, ",joint=%s", domain.SWAY_JOINT_WORDS[h.joint])
+	#partial switch h.joint {
+	case .Conical:
+		fmt.sbprintf(&b, ",swing=%g,twist=%g,spring=%s", h.swing, h.twist, h.loose ? "off" : "on")
+	case .Revolute, .Prismatic:
+		fmt.sbprintf(&b, ",axis=%s,min=%g,max=%g,spring=%s", domain.SWAY_AXIS_WORDS[h.axis], h.low, h.high, h.loose ? "off" : "on")
 	}
 	// Empty/auto are edits too: they clear the model's saved name or tint.
 	fmt.sbprintf(&b, ",name=%s", c.label)
@@ -236,6 +331,17 @@ sway_json :: proc(session: usecases.Sway_Session, chains: []domain.Sway_Chain, w
 		if c.settings.on {
 			jsondoc.set(&o, "stiffness", num(c.settings.stiffness))
 			jsondoc.set(&o, "damping", num(c.settings.damping))
+			jsondoc.set(&o, "joint", domain.SWAY_JOINT_WORDS[c.hold.joint])
+			jsondoc.set(&o, "springs_back", !c.hold.loose)
+			#partial switch c.hold.joint {
+			case .Conical:
+				jsondoc.set(&o, "swing", num(c.hold.swing))
+				jsondoc.set(&o, "twist", num(c.hold.twist))
+			case .Revolute, .Prismatic:
+				jsondoc.set(&o, "axis", domain.SWAY_AXIS_WORDS[c.hold.axis])
+				jsondoc.set(&o, "min", num(c.hold.low))
+				jsondoc.set(&o, "max", num(c.hold.high))
+			}
 		}
 		append(&list, o)
 	}
@@ -249,6 +355,9 @@ sway_json :: proc(session: usecases.Sway_Session, chains: []domain.Sway_Chain, w
 	notes := make(jsondoc.Array)
 	for n in session.notes {
 		append(&notes, n)
+	}
+	if usecases.sway_unscaled(session) && !written.written {
+		append(&notes, string(usecases.SWAY_UNSCALED_NOTE))
 	}
 	for n in written.notes {
 		append(&notes, n)

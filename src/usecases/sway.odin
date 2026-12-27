@@ -1,5 +1,5 @@
 // Sway opens a rigged model, finds loose chains and writes their physics
-// bodies and soft welds to its VMDL (backed up first) or a new model.
+// bodies and joints to its VMDL (backed up first) or a new model.
 package usecases
 
 import "core:fmt"
@@ -98,6 +98,13 @@ sway_open :: proc(s: Services, path: string, engine_path: string, images := fals
 	return session, ""
 }
 
+SWAY_UNSCALED_NOTE :: "An older Toolgun wrote this model's sway at the wrong size, so it moves wrongly in s&box. Write it again to fix it."
+
+// Whether SWAY_UNSCALED_NOTE is to be said of a model, until it is written.
+sway_unscaled :: proc(session: Sway_Session) -> bool {
+	return session.existing.unscaled && session.node_scale != 1
+}
+
 // The model's chains: what its own nodes say when it has any, else what
 // detection suggests. height is the body's, in model units.
 sway_chains :: proc(session: Sway_Session, allocator := context.allocator) -> (chains: [dynamic]domain.Sway_Chain, height: f32) {
@@ -123,6 +130,15 @@ Sway_Chain_Edit :: struct {
 	has_tint:   bool,
 	tinted:     bool,
 	tint:       [3]u8,
+	// The joint that holds it, and that joint's own settings.
+	has_joint:  bool,
+	joint:      domain.Sway_Joint,
+	spring:     Maybe(bool),
+	axis:       Maybe(domain.Sway_Axis),
+	swing:      Maybe(f32),
+	twist:      Maybe(f32),
+	low:        Maybe(f32),
+	high:       Maybe(f32),
 }
 
 SWAY_EDIT_UNSET :: Sway_Chain_Edit{stiffness = -1, damping = -1}
@@ -190,6 +206,57 @@ sway_edit :: proc(session: Sway_Session, chains: ^[dynamic]domain.Sway_Chain, he
 				c.custom = true
 			}
 		}
+		if problem := sway_edit_hold(&c.hold, e); problem != "" {
+			return fmt.aprintf("%s: %s", e.bone, problem, allocator = allocator)
+		}
+	}
+	return ""
+}
+
+// The joint's part of an edit; says which joint a setting belongs to when the
+// chain has another.
+@(private = "file")
+sway_edit_hold :: proc(h: ^domain.Sway_Hold, e: Sway_Chain_Edit) -> string {
+	if e.has_joint && e.joint != h.joint {
+		h^ = domain.SWAY_HOLDS[e.joint]
+	}
+	moves := h.joint == .Revolute || h.joint == .Prismatic
+	if spring, set := e.spring.?; set {
+		if h.joint != .Conical && !moves {
+			return "spring needs joint=conical, revolute or prismatic"
+		}
+		h.loose = !spring
+	}
+	if axis, set := e.axis.?; set {
+		if !moves {
+			return "axis needs joint=revolute or prismatic"
+		}
+		h.axis = axis
+	}
+	if swing, set := e.swing.?; set {
+		if h.joint != .Conical {
+			return "swing needs joint=conical"
+		}
+		h.swing = clamp(swing, domain.SWAY_SWING_RANGE[0], domain.SWAY_SWING_RANGE[1])
+	}
+	if twist, set := e.twist.?; set {
+		if h.joint != .Conical {
+			return "twist needs joint=conical"
+		}
+		h.twist = clamp(twist, domain.SWAY_TWIST_RANGE[0], domain.SWAY_TWIST_RANGE[1])
+	}
+	reach := domain.sway_reach(h.joint)
+	if low, set := e.low.?; set {
+		if !moves {
+			return "min needs joint=revolute or prismatic"
+		}
+		h.low = clamp(low, -reach, 0)
+	}
+	if high, set := e.high.?; set {
+		if !moves {
+			return "max needs joint=revolute or prismatic"
+		}
+		h.high = clamp(high, 0, reach)
 	}
 	return ""
 }

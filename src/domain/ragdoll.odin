@@ -178,7 +178,7 @@ ragdoll_reference_read :: proc(physics: vmdl.Physics, source: string) -> (r: Rag
 					l.flex_min, l.flex_max = j.min_angle, j.max_angle
 				}
 			}
-		case .Weld, .Other:
+		case .Spherical, .Prismatic, .Weld, .Other:
 			continue
 		}
 		r.limits[part] = l

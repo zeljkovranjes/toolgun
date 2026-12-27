@@ -63,6 +63,9 @@ Sway_State :: struct {
 	// The shake and the clips; posed says the view is to be posed again.
 	play:       Sway_Play,
 	posed:      bool,
+	// The drop-down that is open, by its button (0 for none), and its list.
+	choice_open: u32,
+	choice_list: Choice_Menu,
 	// The install the shown model was read with.
 	engine_for: string,
 }
@@ -309,6 +312,9 @@ sway_poll :: proc() {
 	if s.writing != nil && job_done(s.writing) {
 		job_drop(&s.written)
 		s.written, s.writing = s.writing, nil
+		if session := sway_session(); session != nil && s.written.ok {
+			session.existing.unscaled = false
+		}
 	}
 	session := sway_session()
 	if session == nil {
@@ -1036,37 +1042,35 @@ sway_chain_editor :: proc() {
 				shared &&= !s.chains[i].custom && preset_of(s.chains[i]) == preset_of(c)
 			}
 		}
-		for line in 0 ..< (len(domain.Sway_Preset) + 2) / 3 {
-			if row(SPACE_1) {
-				for preset in domain.Sway_Preset {
-					if int(preset) / 3 != line {
-						continue
-					}
-					on := shared && preset_of(c) == preset
-					if button("sway-preset", presenters.SWAY_PRESET_NAMES[preset], on ? .Primary : .Normal, index = u32(preset)) {
-						for p, i in s.picked {
-							if p {
-								domain.sway_set_preset(&s.chains[i], preset, s.height)
-								s.chains[i].edited = true
-							}
-						}
-						if s.play.motion == .None {
-							sway_shake()
-						}
-					}
-					if hovered(clay.ID("sway-preset", u32(preset))) {
-						tooltip(presenters.SWAY_PRESET_HELP[preset], .Regular)
-					}
+		names: [len(domain.Sway_Preset)]string
+		for name, preset in presenters.SWAY_PRESET_NAMES {
+			names[int(preset)] = name
+		}
+		preset := shared ? int(preset_of(c)) : -1
+		// Choosing the preset it has takes its own settings back.
+		if sway_choice("Moves like", "sway-preset", names[:], &preset, count > 1 ? "Mixed" : fmt.tprintf("%s, changed", names[int(c.preset)])) {
+			for p, i in s.picked {
+				if p {
+					domain.sway_set_preset(&s.chains[i], domain.Sway_Preset(preset), s.height)
+					s.chains[i].edited = true
 				}
 			}
+			if s.play.motion == .None {
+				sway_shake()
+			}
+			return
 		}
+		muted(presenters.SWAY_PRESET_HELP[preset_of(c)], SIZE_SMALL)
 		if c.settings.on {
+			sway_joint_editor(c)
 			stiffness, damping := c.settings.stiffness, c.settings.damping
 			changed := false
-			if scrub("sway-stiffness", "Stiffness (swings a second)", &stiffness, 0.5, domain.SWAY_STIFFNESS_RANGE[0], domain.SWAY_STIFFNESS_RANGE[1]) {
+			// The joint may have changed just now.
+			hold := s.chains[first].hold
+			if hold.joint != .Null && !hold.loose && scrub("sway-stiffness", "Stiffness (swings a second)", &stiffness, 0.5, domain.SWAY_STIFFNESS_RANGE[0], domain.SWAY_STIFFNESS_RANGE[1]) {
 				changed = true
 			}
-			if scrub("sway-damping", "Damping", &damping, 0.05, domain.SWAY_DAMPING_RANGE[0], domain.SWAY_DAMPING_RANGE[1]) {
+			if hold.joint != .Null && scrub("sway-damping", "Damping", &damping, 0.05, domain.SWAY_DAMPING_RANGE[0], domain.SWAY_DAMPING_RANGE[1]) {
 				changed = true
 			}
 			if changed {
@@ -1078,9 +1082,13 @@ sway_chain_editor :: proc() {
 					}
 				}
 			}
-			muted("Stiffness is how fast it swings back to its pose. Damping 1 settles without swinging past; less overshoots and wobbles.", SIZE_SMALL)
-		} else {
-			muted(presenters.SWAY_PRESET_HELP[.Off], SIZE_SMALL)
+			switch {
+			case hold.joint == .Null:
+			case hold.loose:
+				muted("It hangs loose. More damping settles it sooner.", SIZE_SMALL)
+			case:
+				muted("Stiffness is how fast it swings back to its pose; raise it if the chain sags in s&box. Damping 1 settles without swinging past; less overshoots and wobbles.", SIZE_SMALL)
+			}
 		}
 		if count != 1 {
 			return
@@ -1135,14 +1143,172 @@ sway_chain_editor :: proc() {
 	}
 }
 
+// A drop-down with what it chooses said before it; face shows while the picked
+// chains have no one choice. The arrow keys go through an open list. Reports a
+// choice, the same one again as well.
+@(private = "file")
+sway_choice :: proc(caption, id: string, choices: []string, selected: ^int, face: string) -> (changed: bool) {
+	s := &app.sway
+	opener := clay.ID(id)
+	open := s.choice_open == opener.id
+	if open && ui.focus == opener.id {
+		step := key_pressed(sdl.K_DOWN) ? 1 : (key_pressed(sdl.K_UP) ? -1 : 0)
+		if at := clamp(selected^ + step, 0, len(choices) - 1); step != 0 && at != selected^ {
+			selected^ = at
+			s.choice_list.menu_reveal = true
+			changed = true
+		}
+	}
+	was := open
+	if row(SPACE_2) {
+		if clay.UI()({layout = {sizing = {fixed(72), fit()}}}) {
+			label(caption, ui.theme.text_muted, SIZE_SMALL, wrap = .None)
+		}
+		changed |= choice_menu(&s.choice_list, id, &open, choices, selected, 176, face = face)
+	}
+	if open != was {
+		s.choice_open = open ? opener.id : 0
+	}
+	return
+}
+
+// What holds the picked chains' bones: the joint, when they all have the same,
+// then what that joint can be set to. c is the first of them.
+@(private = "file")
+sway_joint_editor :: proc(c: domain.Sway_Chain) {
+	s := &app.sway
+	t := ui.theme
+	shared := true
+	for p, i in s.picked {
+		if p && s.chains[i].settings.on {
+			shared &&= s.chains[i].hold.joint == c.hold.joint
+		}
+	}
+	h := c.hold
+	changed, chosen := false, false
+	names: [len(domain.Sway_Joint)]string
+	for name, joint in presenters.SWAY_JOINT_NAMES {
+		names[int(joint)] = name
+	}
+	joint := shared ? int(h.joint) : -1
+	if sway_choice("Joint", "sway-joint", names[:], &joint, "Mixed") && (!shared || joint != int(h.joint)) {
+		h = domain.SWAY_HOLDS[domain.Sway_Joint(joint)]
+		changed, chosen = true, true
+	}
+	if !shared && !changed {
+		muted("These chains have different joints. Choose one to give it to all of them.", SIZE_SMALL)
+		return
+	}
+	muted(presenters.SWAY_JOINT_HELP[h.joint], SIZE_SMALL)
+	#partial switch h.joint {
+	case .Conical:
+		changed |= scrub("sway-swing", "Furthest lean (degrees)", &h.swing, 1, domain.SWAY_SWING_RANGE[0], domain.SWAY_SWING_RANGE[1])
+		changed |= scrub("sway-twist", "Furthest twist (degrees)", &h.twist, 1, domain.SWAY_TWIST_RANGE[0], domain.SWAY_TWIST_RANGE[1])
+	case .Revolute, .Prismatic:
+		// The way each axis moves this chain, in words.
+		rig := domain.analyze(sway_session().source.skeleton, context.temp_allocator)
+		along := domain.sway_along(c, rig.position)
+		axes: [domain.Sway_Axis]string
+		for &name, axis in axes {
+			way, _ := domain.sway_way(rig, along, axis)
+			name = way == .Bone && h.joint == .Prismatic ? "In and out" : presenters.SWAY_WAY_NAMES[way]
+		}
+		if row(SPACE_1) {
+			for name, axis in axes {
+				if button("sway-axis", name, h.axis == axis ? .Primary : .Normal, index = u32(axis)) && h.axis != axis {
+					h.axis = axis
+					changed = true
+				}
+			}
+		}
+		way, _ := domain.sway_way(rig, along, h.axis)
+		low, high := "Furthest one way", "Furthest the other"
+		#partial switch way {
+		case .Side_To_Side:
+			low, high = "Furthest right", "Furthest left"
+		case .Forward_And_Back:
+			low, high = "Furthest back", "Furthest forward"
+		case .Up_And_Down:
+			low, high = "Furthest down", "Furthest up"
+		case .Bone:
+			if h.joint == .Prismatic {
+				low, high = "Furthest in", "Furthest out"
+			}
+		}
+		unit := h.joint == .Prismatic ? "cm" : "degrees"
+		step: f32 = h.joint == .Prismatic ? 0.5 : 1
+		reach := domain.sway_reach(h.joint)
+		// Shown as distances, so neither needs a minus sign.
+		back := -h.low
+		if scrub("sway-low", fmt.tprintf("%s (%s)", low, unit), &back, step, 0, reach) {
+			h.low = -back
+			changed = true
+		}
+		changed |= scrub("sway-high", fmt.tprintf("%s (%s)", high, unit), &h.high, step, 0, reach)
+	}
+	if h.joint == .Conical || h.joint == .Revolute || h.joint == .Prismatic {
+		if row() {
+			springs := !h.loose
+			if checkbox("sway-springs", &springs) {
+				h.loose = !springs
+				changed = true
+			}
+			label("Springs back to its pose", t.text, SIZE_SMALL, wrap = .None)
+		}
+	}
+	if !changed {
+		return
+	}
+	for p, i in s.picked {
+		if !p || !s.chains[i].settings.on {
+			continue
+		}
+		x := &s.chains[i]
+		if x.hold.joint != h.joint {
+			x.hold, x.edited = h, true
+			continue
+		}
+		if chosen {
+			// It has that joint already, set as it is.
+			continue
+		}
+		x.edited = true
+		// Only what was changed: the rest stays each chain's own.
+		if h.loose != c.hold.loose {
+			x.hold.loose = h.loose
+		}
+		if h.axis != c.hold.axis {
+			x.hold.axis = h.axis
+		}
+		if h.swing != c.hold.swing {
+			x.hold.swing = h.swing
+		}
+		if h.twist != c.hold.twist {
+			x.hold.twist = h.twist
+		}
+		if h.low != c.hold.low {
+			x.hold.low = h.low
+		}
+		if h.high != c.hold.high {
+			x.hold.high = h.high
+		}
+	}
+	if s.play.motion == .None {
+		sway_shake()
+	}
+}
+
 @(private = "file")
 sway_output_panel :: proc() {
 	s := &app.sway
 	t := ui.theme
 	session := sway_session()
 	if column(SPACE_2) {
+		if session != nil && usecases.sway_unscaled(session^) {
+			label(usecases.SWAY_UNSCALED_NOTE, t.warning, SIZE_SMALL)
+		}
 		if session == nil || session.source.kind == .VMDL {
-			muted("Backs up the model, then writes a body and a soft joint for each swayed bone into a \"Loose bones\" folder of its physics lists. A ragdoll beside them stays as it is.", SIZE_SMALL)
+			muted("Backs up the model, then writes a body and a joint for each swayed bone into a \"Loose_bones\" folder of its physics lists. A ragdoll beside them stays as it is.", SIZE_SMALL)
 			return
 		}
 		label("New model", t.text_muted, SIZE_SMALL, wrap = .None)

@@ -67,6 +67,10 @@ Physics_Joint_Class :: enum u8 {
 	Conical,
 	// A hinge about the frame's Z axis.
 	Revolute,
+	// A ball joint with no limits.
+	Spherical,
+	// A slider along the frame's Z axis.
+	Prismatic,
 	Weld,
 	Other,
 }
@@ -90,6 +94,9 @@ Physics_Joint :: struct {
 	limited:       bool,
 	min_angle:     f32,
 	max_angle:     f32,
+	// A prismatic joint's range, in inches: the model's scale leaves it alone.
+	min_offset:    f32,
+	max_offset:    f32,
 	// A weld that gives: springs hold the child in its place and its pose,
 	// by their frequency (Hz) and damping ratio (1 settles without swinging
 	// past). What s&box sways loose bones with.
@@ -229,9 +236,20 @@ read_physics_node :: proc(r: ^Physics_Reading, node: kv3.Value, class: string) -
 			s.points = points[:]
 		}
 		append(&r.shapes, s)
-	case "PhysicsJointConical", "PhysicsJointRevolute", "PhysicsJointWeld", "PhysicsJointFixed":
+	case "PhysicsJointConical", "PhysicsJointRevolute", "PhysicsJointSpherical", "PhysicsJointPrismatic", "PhysicsJointWeld", "PhysicsJointFixed":
+		joint: Physics_Joint_Class = .Weld
+		switch class {
+		case "PhysicsJointConical":
+			joint = .Conical
+		case "PhysicsJointRevolute":
+			joint = .Revolute
+		case "PhysicsJointSpherical":
+			joint = .Spherical
+		case "PhysicsJointPrismatic":
+			joint = .Prismatic
+		}
 		j := Physics_Joint {
-			class         = class == "PhysicsJointConical" ? .Conical : class == "PhysicsJointRevolute" ? .Revolute : .Weld,
+			class         = joint,
 			parent        = kv3.get_string(node, "parent_body"),
 			child         = kv3.get_string(node, "child_body"),
 			origin        = vec3_of(node, "anchor_origin"),
@@ -246,6 +264,8 @@ read_physics_node :: proc(r: ^Physics_Reading, node: kv3.Value, class: string) -
 			limited       = kv3.get_bool(node, "enable_limit"),
 			min_angle     = number(node, "min_angle"),
 			max_angle     = number(node, "max_angle"),
+			min_offset    = number(node, "min_offset"),
+			max_offset    = number(node, "max_offset"),
 			folder        = r.folder,
 		}
 		if j.class == .Weld {
@@ -517,10 +537,13 @@ physics_list :: proc(w: ^Writer, p: Physics, list: Physics_List, last_comma := t
 }
 
 @(private)
-open_folder :: proc(w: ^Writer, name: string) {
+open_folder :: proc(w: ^Writer, name: string, note := "") {
 	open_object(w, "")
 	str_member(w, "_class", "Folder")
 	str_member(w, "name", name)
+	if note != "" {
+		str_member(w, "note", note)
+	}
 	open_array(w, "children")
 }
 
@@ -581,6 +604,10 @@ physics_joint :: proc(w: ^Writer, j: Physics_Joint) {
 		str_member(w, "_class", "PhysicsJointConical")
 	case .Revolute:
 		str_member(w, "_class", "PhysicsJointRevolute")
+	case .Spherical:
+		str_member(w, "_class", "PhysicsJointSpherical")
+	case .Prismatic:
+		str_member(w, "_class", "PhysicsJointPrismatic")
 	case .Weld, .Other:
 		str_member(w, "_class", "PhysicsJointWeld")
 	}
@@ -617,7 +644,11 @@ physics_joint :: proc(w: ^Writer, j: Physics_Joint) {
 		boolean(w, "enable_limit", j.limited)
 		float_member(w, "min_angle", j.min_angle)
 		float_member(w, "max_angle", j.max_angle)
-	case .Weld, .Other:
+	case .Prismatic:
+		boolean(w, "enable_limit", j.limited)
+		float_member(w, "min_offset", j.min_offset)
+		float_member(w, "max_offset", j.max_offset)
+	case .Spherical, .Weld, .Other:
 	}
 	close_object(w, true)
 }

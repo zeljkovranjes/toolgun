@@ -244,7 +244,7 @@ sway_title :: proc(c: Sway_Chain) -> string {
 	return c.label != "" ? c.label : c.name
 }
 
-// The name of a chain's folder in the model: its title, and its colour when
+// The note of a chain's folder in the model: its title, and its colour when
 // the user gave it one ("Left ear [#E0943A]").
 sway_folder_name :: proc(c: Sway_Chain, allocator := context.allocator) -> string {
 	if c.tinted {
@@ -253,7 +253,7 @@ sway_folder_name :: proc(c: Sway_Chain, allocator := context.allocator) -> strin
 	return strings.clone(sway_title(c), allocator)
 }
 
-// A folder's name taken apart again.
+// A folder's note taken apart again.
 sway_folder_parse :: proc(name: string) -> (title: string, tint: [3]u8, tinted: bool) {
 	title = name
 	open := strings.last_index(name, " [#")
@@ -281,9 +281,17 @@ sway_apply_existing :: proc(chains: ^[dynamic]Sway_Chain, sway: vmdl.Sway, skele
 	for w, i in world {
 		position[i] = w.translation
 	}
+	rig := analyze(skeleton, context.temp_allocator)
 	covered := make([]bool, n, context.temp_allocator)
 	radius := make([]f32, n, context.temp_allocator)
 	tip := make([][3]f32, n, context.temp_allocator)
+	// The bones some joint holds, whichever folder it is in.
+	jointed := make(map[string]bool, context.temp_allocator)
+	for g in sway.groups {
+		for j in g.joints {
+			jointed[strings.to_lower(j.child, context.temp_allocator)] = true
+		}
+	}
 	out := make([dynamic]Sway_Chain, 0, len(sway.groups))
 	for g in sway.groups {
 		for s in g.shapes {
@@ -292,20 +300,44 @@ sway_apply_existing :: proc(chains: ^[dynamic]Sway_Chain, sway: vmdl.Sway, skele
 				tip[i] = model.rotate(world[i].rotation, s.point1 * scale)
 			}
 		}
-		bones := make([dynamic]int, 0, len(g.joints))
+		bones := make([dynamic]int, 0, len(g.shapes))
 		c := Sway_Chain{edited = true, reason = "the model's loose-bone folder"}
-		for j in g.joints {
-			i, ok := names[strings.to_lower(j.child, context.temp_allocator)]
-			if !ok || !j.soft || covered[i] || skeleton.bones[i].parent < 0 {
-				continue
-			}
+		// Bodies no joint holds are a chain set to Null. A bone's own joints
+		// stand together: the one that limits it, then its weld.
+		first := g.joints
+		take :: proc(c: ^Sway_Chain, bones: ^[dynamic]int, covered: []bool, skeleton: Skeleton, i: int) {
 			if len(bones) == 0 {
 				c.name = skeleton.bones[i].name
 				c.attach = skeleton.bones[i].parent
-				c.settings = {on = true, stiffness = j.angular_frequency, damping = j.angular_damping}
 			}
 			covered[i] = true
-			append(&bones, i)
+			append(bones, i)
+		}
+		held := false
+		for s in g.shapes {
+			held ||= strings.to_lower(s.bone, context.temp_allocator) in jointed
+		}
+		if len(g.joints) == 0 && !held {
+			c.hold = SWAY_HOLDS[.Null]
+			for s in g.shapes {
+				if i, ok := names[strings.to_lower(s.bone, context.temp_allocator)]; ok && !covered[i] && skeleton.bones[i].parent >= 0 {
+					take(&c, &bones, covered, skeleton, i)
+				}
+			}
+		}
+		for j, at in g.joints {
+			i, ok := names[strings.to_lower(j.child, context.temp_allocator)]
+			if !ok || j.class == .Weld && !j.soft || covered[i] || skeleton.bones[i].parent < 0 {
+				continue
+			}
+			if len(bones) == 0 {
+				end := at + 1
+				for end < len(g.joints) && g.joints[end].child == j.child {
+					end += 1
+				}
+				first = g.joints[at:end]
+			}
+			take(&c, &bones, covered, skeleton, i)
 		}
 		if len(bones) == 0 {
 			continue
@@ -321,6 +353,16 @@ sway_apply_existing :: proc(chains: ^[dynamic]Sway_Chain, sway: vmdl.Sway, skele
 		for b, k in bones {
 			c.radii[k] = radius[b] > 0 ? radius[b] : sway_default_radius(c.length / f32(len(bones)))
 		}
+		springs := false
+		if len(g.joints) > 0 {
+			// Its frame is the body's it hangs from.
+			body := c.attach
+			if i, ok := names[strings.to_lower(first[0].parent, context.temp_allocator)]; ok {
+				body = i
+			}
+			along := sway_along(c, position)
+			c.hold, c.settings, springs = sway_read_hold(rig, first, world[body], along, along)
+		}
 		// Legacy folders have no preset word. Recognise unmodified
 		// settings, otherwise use the bone's own suggestion as the base.
 		for word, preset in SWAY_PRESET_WORDS {
@@ -333,6 +375,14 @@ sway_apply_existing :: proc(chains: ^[dynamic]Sway_Chain, sway: vmdl.Sway, skele
 			c.preset = sway_hint(c.name, .None, false).preset
 			if c.preset == .Off {
 				c.preset = .Hair
+			}
+		}
+		// A loose chain's model says nothing of the stiffness it had, one
+		// with no joint nothing of the damping either.
+		if base := sway_preset_settings(c.preset, c.length, height); !springs {
+			c.settings.on, c.settings.stiffness = true, base.stiffness
+			if c.settings.damping <= 0 {
+				c.settings.damping = base.damping
 			}
 		}
 		c.custom = !sway_same(c.settings, sway_preset_settings(c.preset, c.length, height))
@@ -373,9 +423,9 @@ sway_apply_existing :: proc(chains: ^[dynamic]Sway_Chain, sway: vmdl.Sway, skele
 }
 
 // The chains as ModelDoc's nodes, in the mesh file's units (model units
-// divided by node_scale): a capsule on each bone of a swayed chain and a soft
-// weld to the body before it, softer towards the chain's end, in a folder
-// under the chain's name. A chain's first bone is held to the bone it hangs
+// divided by node_scale): a capsule on each bone of a swayed chain and what
+// holds it to the body before it, a soft weld softer towards the chain's end
+// with the chain's joint beside it, in a folder under the chain's name. A chain's first bone is held to the bone it hangs
 // from; bodies names the bones with a body besides (a ragdoll's). A bone it
 // hangs from without one gets a small body of the tool's own: it follows the
 // animation, and a stiff weld to the nearest body above it (the stiffest
@@ -387,6 +437,7 @@ sway_modeldoc :: proc(chains: []Sway_Chain, skeleton: Skeleton, height, node_sca
 	world := make([]Transform, n, context.temp_allocator)
 	model.rest_world(skeleton, world)
 	k := node_scale > 0 ? 1 / node_scale : 1
+	rig := analyze(skeleton, context.temp_allocator)
 	has_body := make([]bool, n, context.temp_allocator)
 	if len(bodies) > 0 {
 		names := sway_bone_index(skeleton)
@@ -413,7 +464,8 @@ sway_modeldoc :: proc(chains: []Sway_Chain, skeleton: Skeleton, height, node_sca
 			continue
 		}
 		shapes := make([dynamic]vmdl.Physics_Shape, 0, len(c.bones))
-		joints := make([dynamic]vmdl.Physics_Joint, 0, len(c.bones))
+		joints := make([dynamic]vmdl.Physics_Joint, 0, len(c.bones) * (c.hold.joint == .Weld ? 1 : 2))
+		along := sway_along(c, rig.position)
 		above := c.attach
 		if !has_body[above] {
 			held := -1
@@ -457,17 +509,13 @@ sway_modeldoc :: proc(chains: []Sway_Chain, skeleton: Skeleton, height, node_sca
 				shape.class = .Sphere
 			}
 			append(&shapes, shape)
-			append(&joints, vmdl.Physics_Joint {
-				class             = .Weld,
-				parent            = vmdl.bone_name(skeleton.bones[above].name),
-				child             = name,
-				origin            = bone_local(world[above], frame.translation) * k,
-				soft              = true,
-				linear_frequency  = vmdl.SWAY_LINEAR_FREQUENCY,
-				linear_damping    = vmdl.SWAY_LINEAR_DAMPING,
-				angular_frequency = c.settings.stiffness * sway_taper(i, count),
-				angular_damping   = c.settings.damping,
-			})
+			base := vmdl.Physics_Joint {
+				parent = vmdl.bone_name(skeleton.bones[above].name),
+				child  = name,
+				origin = bone_local(world[above], frame.translation) * k,
+			}
+			way := far - frame.translation
+			sway_bone_joints(&joints, rig, c, base, world[above], along, linalg.length(way) > 1e-6 ? linalg.normalize(way) : along, sway_taper(i, count))
 			above = b
 		}
 		append(&groups, vmdl.Sway_Group{sway_folder_name(c), SWAY_PRESET_WORDS[c.preset], shapes[:], joints[:]})
