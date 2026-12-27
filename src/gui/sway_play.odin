@@ -16,8 +16,9 @@ import clay "../vendor/clay"
 // Sway's moving preview: the model shaken, or playing a clip (its own, or one
 // of the s&box Human's when it has that skeleton), with every swayed bone
 // worked out here as a spring of the chain's stiffness and damping that
-// follows the bone it hangs from. It shows what the two numbers do; s&box
-// runs its own physics on the bodies written.
+// follows the bone it hangs from, kept to what its joint allows; a loose one
+// hangs by its weight. It shows what the settings do; s&box runs its own
+// physics on the bodies written.
 
 Sway_Motion :: enum {
 	None,
@@ -357,7 +358,7 @@ sway_local :: proc(local: []domain.Transform, time: f32) {
 // The bones in the world for one pose, the swayed ones as their springs leave
 // them; step > 0 moves the springs on by that long first.
 @(private = "file")
-sway_step :: proc(local, posed, rest: []domain.Transform, chain, place: []int, step: f32) {
+sway_step :: proc(local, posed, rest: []domain.Transform, chain, place: []int, ways: []Sway_Limit, step: f32) {
 	s := &app.sway
 	p := &s.play
 	view := &s.view
@@ -383,6 +384,10 @@ sway_step :: proc(local, posed, rest: []domain.Transform, chain, place: []int, s
 			continue
 		}
 		c := s.chains[chain[i]]
+		// A worn part's bones do not slide, and nothing moves a free one.
+		if c.hold.joint == .Prismatic || c.hold.joint == .Null {
+			continue
+		}
 		k := place[i]
 		far := rest[i].translation + c.tip_way * c.tip
 		if k + 1 < len(c.bones) {
@@ -407,7 +412,11 @@ sway_step :: proc(local, posed, rest: []domain.Transform, chain, place: []int, s
 			w := 2 * math.PI * c.settings.stiffness * taper
 			// Damped against the animation's own motion, so a steady walk
 			// leaves the chain where it hangs.
-			pull := w * w * (goal - tip.at) - 2 * c.settings.damping * w * (tip.speed - (goal - tip.goal) / step)
+			drift := tip.speed - (goal - tip.goal) / step
+			pull := w * w * (goal - tip.at) - 2 * c.settings.damping * w * drift
+			if c.hold.loose {
+				pull = view.up * (-9.81 / max(sway_session().unit_meters, 1e-6)) - SWAY_LOOSE_DRAG * c.settings.damping * drift
+			}
 			tip.speed += pull * step
 			tip.at += tip.speed * step
 			tip.goal = goal
@@ -417,10 +426,59 @@ sway_step :: proc(local, posed, rest: []domain.Transform, chain, place: []int, s
 			way = goal - target.translation
 		}
 		way = linalg.normalize(way)
+		home := linalg.normalize(goal - target.translation)
+		if held := sway_held(c.hold, ways[chain[i]], target.rotation * linalg.quaternion_inverse(rest[i].rotation), home, way); held != way {
+			// What runs into the limit stops there.
+			away := way - held
+			if out := linalg.length(away); out > 1e-6 {
+				away /= out
+				tip.speed -= away * max(linalg.dot(tip.speed, away), 0)
+			}
+			way = held
+		}
 		tip.at = target.translation + way * length
-		turn := linalg.quaternion_between_two_vector3_f32(linalg.normalize(goal - target.translation), way)
+		turn := linalg.quaternion_between_two_vector3_f32(home, way)
 		posed[i].rotation = turn * target.rotation
 	}
+}
+
+// The line a hinge turns about, in the model at rest; none for one about the
+// bone itself, which does not swing.
+@(private = "file")
+Sway_Limit :: struct {
+	line: [3]f32,
+}
+
+// How strongly the air slows a loose chain in the preview, at damping 1.
+@(private = "file")
+SWAY_LOOSE_DRAG :: 4
+
+// Where a joint lets a bone point: way itself, or the nearest it allows. home
+// is where the animation has it, turned how the bone's parent stands now.
+@(private = "file")
+sway_held :: proc(h: domain.Sway_Hold, limit: Sway_Limit, turned: quaternion128, home, way: [3]f32) -> [3]f32 {
+	#partial switch h.joint {
+	case .Conical:
+		angle := math.acos(clamp(linalg.dot(home, way), -1, 1))
+		most := h.swing * math.RAD_PER_DEG
+		if angle <= most {
+			return way
+		}
+		about := linalg.cross(home, way)
+		if linalg.length(about) < 1e-6 {
+			return home
+		}
+		return model.rotate(linalg.quaternion_angle_axis_f32(most, linalg.normalize(about)), home)
+	case .Revolute:
+		if limit.line == {} {
+			return home
+		}
+		line := model.rotate(turned, limit.line)
+		angle := math.atan2(linalg.dot(linalg.cross(home, way), line), linalg.dot(home, way) - linalg.dot(home, line) * linalg.dot(way, line))
+		angle = clamp(angle, h.low * math.RAD_PER_DEG, h.high * math.RAD_PER_DEG)
+		return model.rotate(linalg.quaternion_angle_axis_f32(angle, line), home)
+	}
+	return way
 }
 
 // Poses the model: at rest, or as the shake or the clip has it now.
@@ -473,6 +531,18 @@ sway_view_pose :: proc() {
 			chain[b], place[b] = i, k
 		}
 	}
+	ways := make([]Sway_Limit, len(s.chains), context.temp_allocator)
+	rig: domain.Rig
+	for c, i in s.chains {
+		if !c.settings.on || c.hold.joint != .Revolute || c.hold.axis == .Bone {
+			continue
+		}
+		if len(rig.world) == 0 {
+			rig = domain.analyze(skeleton, context.temp_allocator)
+		}
+		along := domain.sway_along(c, rig.position)
+		ways[i].line = domain.sway_joint_line(rig, c.hold, along, along)
+	}
 	if len(p.tips) != n {
 		resize(&p.tips, n)
 		for &t in p.tips {
@@ -489,10 +559,10 @@ sway_view_pose :: proc() {
 	for p.clock + SWAY_STEP <= time {
 		p.clock += SWAY_STEP
 		sway_local(local, p.clock)
-		sway_step(local, posed, rest, chain, place, SWAY_STEP)
+		sway_step(local, posed, rest, chain, place, ways, SWAY_STEP)
 	}
 	sway_local(local, time)
-	sway_step(local, posed, rest, chain, place, 0)
+	sway_step(local, posed, rest, chain, place, ways, 0)
 	for t, i in posed {
 		view.world[i] = linalg.matrix4_from_trs_f32(t.translation, t.rotation, t.scale)
 		view.joints[i] = t.translation
@@ -581,6 +651,6 @@ sway_play_panel :: proc() {
 		if more > 0 {
 			muted(fmt.tprintf("%s more: filter to find them", presenters.plural(more, "animation", "animations")), SIZE_SMALL)
 		}
-		muted("The preview works the sway out itself from the same two numbers. s&box runs its own physics on them, so expect small differences.", SIZE_SMALL)
+		muted("The preview works the sway out itself from the same settings. s&box runs its own physics on them, so expect small differences.", SIZE_SMALL)
 	}
 }

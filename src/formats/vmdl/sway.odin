@@ -15,10 +15,17 @@ import "../kv3"
 //
 // The bodies and joints live in a folder of their own inside the model's
 // PhysicsShapeList and PhysicsJointList, one folder inside it for each chain
-// under the chain's name, so a ragdoll's nodes beside them stay byte for byte
-// as they were and ModelDoc shows the chains as the tool does.
+// under its first bone's name, so a ragdoll's nodes beside them stay byte for
+// byte as they were and ModelDoc shows the chains as the tool does. What the
+// user called a chain is the folder's note: s&box leaves the model's scale
+// (ModelModifier_ScaleAndMirror) out of everything in a folder whose name has
+// a space, a colon, a bracket or any other character a bone's name may not
+// have. Toolgun once wrote such names; those folders are still read, and
+// replaced when written.
 
-SWAY_FOLDER :: "Loose bones"
+SWAY_FOLDER :: "Loose_bones"
+@(private)
+SWAY_FOLDER_OLD :: "Loose bones"
 
 // The values ModelDoc's own soft welds carry besides the angular spring.
 SWAY_LINEAR_FREQUENCY :: 2500
@@ -29,8 +36,8 @@ SWAY_LINEAR_DAMPING :: 1.098
 SWAY_STIFF_FREQUENCY :: 30
 SWAY_STIFF_DAMPING :: 1
 
-// One chain's nodes, under its folder's name (which holds what the user
-// called the chain, and its colour).
+// One chain's nodes, and its folder's note (what the user called the chain,
+// and its colour).
 Sway_Group :: struct {
 	name:   string,
 	preset: string,
@@ -45,6 +52,14 @@ Sway :: struct {
 	anchors:       []Physics_Shape,
 	anchor_joints: []Physics_Joint,
 	groups:        []Sway_Group,
+	// Read from folders whose names have s&box leave the model's scale out.
+	unscaled:      bool,
+}
+
+@(private)
+sway_is_folder :: proc(node: kv3.Value) -> bool {
+	name := kv3.get_string(node, "name")
+	return kv3.get_string(node, "_class") == "Folder" && (name == SWAY_FOLDER || name == SWAY_FOLDER_OLD)
 }
 
 sway_empty :: proc(sway: Sway) -> bool {
@@ -77,16 +92,22 @@ read_sway :: proc(text: string, allocator := context.allocator) -> (sway: Sway, 
 			continue
 		}
 		for folder in kv3.get_array(list, "children") {
-			if kv3.get_string(folder, "_class") != "Folder" || kv3.get_string(folder, "name") != SWAY_FOLDER {
+			if !sway_is_folder(folder) {
 				continue
 			}
+			sway.unscaled ||= kv3.get_string(folder, "name") == SWAY_FOLDER_OLD
 			for node in kv3.get_array(folder, "children") {
 				if kv3.get_string(node, "_class") != "Folder" {
 					read_physics_node(&anchors, node, kv3.get_string(node, "_class"))
 					continue
 				}
+				name := kv3.get_string(node, "name")
+				sway.unscaled ||= name != bone_name(name, context.temp_allocator)
+				if note := kv3.get_string(node, "note"); note != "" {
+					name = note
+				}
 				half := Reading {
-					name   = kv3.get_string(node, "name"),
+					name   = name,
 					joints = class == PHYSICS_LIST_CLASS[.Joints],
 				}
 				half.r.shapes = make([dynamic]Physics_Shape)
@@ -215,7 +236,7 @@ splice_sway :: proc(text: string, sway: Sway, allocator := context.allocator) ->
 		}
 		folder := -1
 		for item, i in inner_items {
-			if kv3.get_string(item, "_class") == "Folder" && kv3.get_string(item, "name") == SWAY_FOLDER {
+			if sway_is_folder(item) {
 				folder = i
 			}
 		}
@@ -315,7 +336,7 @@ sway_folder :: proc(w: ^Writer, sway: Sway, list: Physics_List, last_comma: bool
 		if g.preset != "" {
 			name = strings.concatenate({name, " [sway:", g.preset, "]"}, context.temp_allocator)
 		}
-		open_folder(w, name)
+		open_folder(w, len(g.shapes) > 0 ? g.shapes[0].bone : bone_name(g.name, context.temp_allocator), name)
 		if list == .Shapes {
 			for s in g.shapes {
 				physics_shape(w, s)

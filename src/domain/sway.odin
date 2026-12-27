@@ -1,5 +1,6 @@
 // Sway finds loose chains on any skeleton and gives each bone a physics body,
-// held to the body before it by a soft weld that springs back to its pose.
+// held to the body before it by a joint, most often a soft weld that springs
+// back to its pose.
 package domain
 
 import "core:math"
@@ -87,6 +88,8 @@ Sway_Chain :: struct {
 	attach:   int,
 	preset:   Sway_Preset,
 	settings: Sway_Settings,
+	// The joint that holds its bones; a preset leaves it as it is.
+	hold:     Sway_Hold,
 	// The settings are no longer the preset's own.
 	custom:   bool,
 	// Set by hand or read from the model: detection leaves it as it is.

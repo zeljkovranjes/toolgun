@@ -451,9 +451,13 @@ body of its own on the bone it hangs from. --set changes a chain by its first bo
 name: a preset (off, tail, hair, ears, bounce, skirt, fluff, ribbon, charm,
 whisker, antenna, wingtip, tentacle), stiffness (swings a second)
 and damping (1 settles without swinging past); a bone no chain starts with becomes a
-chain of its own. The nodes go into a "Loose bones" folder in the model's
-PhysicsShapeList and PhysicsJointList, the model backed up first and nothing else in
-it changed; run again, it starts from what the model has. A mesh file needs --to: a
+chain of its own. joint= says what holds its bones: weld (the default), conical
+(swing=, twist= in degrees), revolute (a hinge: min=, max= in degrees), spherical
+(hangs loose), prismatic (slides: min=, max= in centimetres, seen only in a
+ragdoll) or null (nothing holds it). axis=side, front or bone is the way a revolute
+or prismatic moves; spring=off lets a conical, revolute or prismatic hang loose. The
+nodes go into a "Loose_bones" folder in the model's PhysicsShapeList and
+PhysicsJointList, the model backed up first and nothing else in it changed; run again, it starts from what the model has. A mesh file needs --to: a
 new model is made of it with its materials and textures. s&box simulates these
 bones when the model is worn on another (hair, clothing) and when it ragdolls.
 
