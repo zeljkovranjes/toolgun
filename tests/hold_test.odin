@@ -619,7 +619,15 @@ the_movie_maker_button_moves_out_of_libraries :: proc(t: ^testing.T) {
 			testing.expect(t, os.write_entire_file(fmt.tprintf("%s/%s", library, name), transmute([]byte)string("{}")) == nil)
 		}
 	}
+	// The same folder without Toolgun's project in it is the user's own.
 	put(t, library)
+	mark := fmt.tprintf("%s/hold_item.sbproj", library)
+	testing.expect(t, os.remove(mark) == nil)
+	testing.expect_value(t, usecases.hold_button(s, folder), usecases.Hold_Button.Missing)
+	testing.expect_value(t, usecases.hold_button_install(s, folder), "")
+	testing.expect_value(t, usecases.hold_button_remove(s, folder), "")
+	testing.expect(t, os.exists(fmt.tprintf("%s/Editor/HoldWindow.cs", library)))
+	testing.expect(t, os.write_entire_file(mark, transmute([]byte)string("{}")) == nil)
 	testing.expect_value(t, usecases.hold_button(s, folder), usecases.Hold_Button.Old)
 	testing.expect_value(t, usecases.hold_button_install(s, folder), "")
 	testing.expect_value(t, usecases.hold_button(s, folder), usecases.Hold_Button.Installed)

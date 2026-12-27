@@ -63,7 +63,7 @@ hold_button :: proc(s: Services, project: string) -> Hold_Button {
 			same += int(string(data) == string(file.data))
 		}
 	}
-	if s.files.kind(join({project, HOLD_BUTTON_FOLDER_OLD, "hold_item.sbproj"}, context.temp_allocator)) == .File {
+	if s.files.kind(hold_button_old_mark(project)) == .File {
 		return .Old
 	}
 	return found == 0 ? .Missing : same == len(HOLD_LIBRARY_FILES) ? .Installed : .Old
@@ -95,18 +95,30 @@ hold_button_remove :: proc(s: Services, project: string) -> (error: string) {
 	return ""
 }
 
+// The old folder is Toolgun's only with this in it.
+@(private = "file")
+hold_button_old_mark :: proc(project: string) -> string {
+	return join({project, HOLD_BUTTON_FOLDER_OLD, "hold_item.sbproj"}, context.temp_allocator)
+}
+
 @(private = "file")
 hold_button_remove_old :: proc(s: Services, project: string) {
+	mark := hold_button_old_mark(project)
+	if s.files.kind(mark) != .File {
+		return
+	}
 	folder := join({project, HOLD_BUTTON_FOLDER_OLD}, context.temp_allocator)
 	hold_button_remove_files(s, join({folder, "Editor"}, context.temp_allocator))
-	_ = s.files.remove_all(join({folder, "hold_item.sbproj"}, context.temp_allocator))
+	_ = s.files.remove_all(mark)
 	hold_remove_empty(s, folder)
 }
 
 @(private = "file")
 hold_button_remove_files :: proc(s: Services, folder: string) {
 	for file in HOLD_LIBRARY_FILES {
-		_ = s.files.remove_all(join({folder, file.name}, context.temp_allocator))
+		if path := join({folder, file.name}, context.temp_allocator); s.files.kind(path) == .File {
+			_ = s.files.remove_all(path)
+		}
 	}
 	hold_remove_empty(s, folder)
 }
