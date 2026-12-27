@@ -358,7 +358,7 @@ public sealed class HoldCapture
 	private static float[] Floats( Transform x ) => new[] { x.Position.x, x.Position.y, x.Position.z, x.Rotation.x, x.Rotation.y, x.Rotation.z, x.Rotation.w };
 
 	/// <summary>The shape of any model, also one that is mounted from another game, as a GLB.</summary>
-	public static void WriteShape( Model model, float scale, string path )
+	public static void WriteShape( Model model, Vector3 scale, string path )
 	{
 		var vertices = model.GetVertices();
 		var indices = model.GetIndices();

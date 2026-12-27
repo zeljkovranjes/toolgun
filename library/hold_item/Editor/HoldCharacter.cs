@@ -334,11 +334,14 @@ public sealed class HoldCharacter
 	private async Task<bool> PrepareItem( GameObject item, int which )
 	{
 		var renderer = item.GetComponent<ModelRenderer>();
-		var scale = item.WorldScale.x / Math.Max( Renderer.WorldScale.x, .001f );
+		var scale = item.WorldScale / Math.Max( Renderer.WorldScale.x, .001f );
 		var path = renderer.Model.ResourcePath ?? item.Name;
 		var name = Path.GetFileNameWithoutExtension( path );
+		// An object can be stretched one way only.
+		var even = scale.x.AlmostEqual( scale.y, .0005f ) && scale.x.AlmostEqual( scale.z, .0005f );
+		var size = even ? FormattableString.Invariant( $"{scale.x:0.###}" ) : FormattableString.Invariant( $"{scale.x:0.###},{scale.y:0.###},{scale.z:0.###}" );
 		// Models in two folders can have one name, and one model two sizes.
-		var id = Convert.ToHexString( SHA256.HashData( Encoding.UTF8.GetBytes( FormattableString.Invariant( $"{path}|{scale:0.###}" ) ) ) )[..6].ToLowerInvariant();
+		var id = Convert.ToHexString( SHA256.HashData( Encoding.UTF8.GetBytes( $"{path}|{size}" ) ) )[..6].ToLowerInvariant();
 		var file = $"{Regex.Replace( name.ToLowerInvariant(), "[^a-z0-9_]+", "_" )}_{id}";
 		var items = Path.Combine( Root, "items" );
 		var prepared = Path.Combine( items, file + ".hold_item.json" );
