@@ -608,7 +608,7 @@ sway_play_panel :: proc() {
 		}
 		// The usual ones, a click away.
 		if row(SPACE_1) {
-			for word, i in ([?]string{"Idle", "Walk", "Run", "Jump", "Crouch"}) {
+			for word, i in ([?]string{"Idle", "Walk", "Run"}) {
 				if button("sway-quick", word, index = u32(i)) {
 					sway_play_named(word)
 				}

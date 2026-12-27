@@ -63,6 +63,9 @@ Sway_State :: struct {
 	// The shake and the clips; posed says the view is to be posed again.
 	play:       Sway_Play,
 	posed:      bool,
+	// The drop-down that is open, by its button (0 for none), and its list.
+	choice_open: u32,
+	choice_list: Choice_Menu,
 	// The install the shown model was read with.
 	engine_for: string,
 }
@@ -1036,30 +1039,25 @@ sway_chain_editor :: proc() {
 				shared &&= !s.chains[i].custom && preset_of(s.chains[i]) == preset_of(c)
 			}
 		}
-		for line in 0 ..< (len(domain.Sway_Preset) + 2) / 3 {
-			if row(SPACE_1) {
-				for preset in domain.Sway_Preset {
-					if int(preset) / 3 != line {
-						continue
-					}
-					on := shared && preset_of(c) == preset
-					if button("sway-preset", presenters.SWAY_PRESET_NAMES[preset], on ? .Primary : .Normal, index = u32(preset)) {
-						for p, i in s.picked {
-							if p {
-								domain.sway_set_preset(&s.chains[i], preset, s.height)
-								s.chains[i].edited = true
-							}
-						}
-						if s.play.motion == .None {
-							sway_shake()
-						}
-					}
-					if hovered(clay.ID("sway-preset", u32(preset))) {
-						tooltip(presenters.SWAY_PRESET_HELP[preset], .Regular)
-					}
+		names: [len(domain.Sway_Preset)]string
+		for name, preset in presenters.SWAY_PRESET_NAMES {
+			names[int(preset)] = name
+		}
+		preset := shared ? int(preset_of(c)) : -1
+		// Choosing the preset it has takes its own settings back.
+		if sway_choice("Moves like", "sway-preset", names[:], &preset, count > 1 ? "Mixed" : fmt.tprintf("%s, changed", names[int(c.preset)])) {
+			for p, i in s.picked {
+				if p {
+					domain.sway_set_preset(&s.chains[i], domain.Sway_Preset(preset), s.height)
+					s.chains[i].edited = true
 				}
 			}
+			if s.play.motion == .None {
+				sway_shake()
+			}
+			return
 		}
+		muted(presenters.SWAY_PRESET_HELP[preset_of(c)], SIZE_SMALL)
 		if c.settings.on {
 			sway_joint_editor(c)
 			stiffness, damping := c.settings.stiffness, c.settings.damping
@@ -1088,8 +1086,6 @@ sway_chain_editor :: proc() {
 			case:
 				muted("Stiffness is how fast it swings back to its pose; raise it if the chain sags in s&box. Damping 1 settles without swinging past; less overshoots and wobbles.", SIZE_SMALL)
 			}
-		} else {
-			muted(presenters.SWAY_PRESET_HELP[.Off], SIZE_SMALL)
 		}
 		if count != 1 {
 			return
@@ -1144,7 +1140,36 @@ sway_chain_editor :: proc() {
 	}
 }
 
-// What holds the picked chains' bones: the joint, lit when they all have it,
+// A drop-down with what it chooses said before it; face shows while the picked
+// chains have no one choice. The arrow keys go through an open list. Reports a
+// choice, the same one again as well.
+@(private = "file")
+sway_choice :: proc(caption, id: string, choices: []string, selected: ^int, face: string) -> (changed: bool) {
+	s := &app.sway
+	opener := clay.ID(id)
+	open := s.choice_open == opener.id
+	if open && ui.focus == opener.id {
+		step := key_pressed(sdl.K_DOWN) ? 1 : (key_pressed(sdl.K_UP) ? -1 : 0)
+		if at := clamp(selected^ + step, 0, len(choices) - 1); step != 0 && at != selected^ {
+			selected^ = at
+			s.choice_list.menu_reveal = true
+			changed = true
+		}
+	}
+	was := open
+	if row(SPACE_2) {
+		if clay.UI()({layout = {sizing = {fixed(72), fit()}}}) {
+			label(caption, ui.theme.text_muted, SIZE_SMALL, wrap = .None)
+		}
+		changed |= choice_menu(&s.choice_list, id, &open, choices, selected, 176, face = face)
+	}
+	if open != was {
+		s.choice_open = open ? opener.id : 0
+	}
+	return
+}
+
+// What holds the picked chains' bones: the joint, when they all have the same,
 // then what that joint can be set to. c is the first of them.
 @(private = "file")
 sway_joint_editor :: proc(c: domain.Sway_Chain) {
@@ -1158,22 +1183,14 @@ sway_joint_editor :: proc(c: domain.Sway_Chain) {
 	}
 	h := c.hold
 	changed := false
-	label("Joint", t.text_muted, SIZE_SMALL, wrap = .None)
-	for line in 0 ..< (len(domain.Sway_Joint) + 2) / 3 {
-		if row(SPACE_1) {
-			for joint in domain.Sway_Joint {
-				if int(joint) / 3 != line {
-					continue
-				}
-				if button("sway-joint", presenters.SWAY_JOINT_NAMES[joint], shared && h.joint == joint ? .Primary : .Normal, index = u32(joint)) && (!shared || h.joint != joint) {
-					h = domain.SWAY_HOLDS[joint]
-					changed = true
-				}
-				if hovered(clay.ID("sway-joint", u32(joint))) {
-					tooltip(presenters.SWAY_JOINT_HELP[joint], .Regular)
-				}
-			}
-		}
+	names: [len(domain.Sway_Joint)]string
+	for name, joint in presenters.SWAY_JOINT_NAMES {
+		names[int(joint)] = name
+	}
+	joint := shared ? int(h.joint) : -1
+	if sway_choice("Joint", "sway-joint", names[:], &joint, "Mixed") && (!shared || joint != int(h.joint)) {
+		h = domain.SWAY_HOLDS[domain.Sway_Joint(joint)]
+		changed = true
 	}
 	muted(presenters.SWAY_JOINT_HELP[h.joint], SIZE_SMALL)
 	#partial switch h.joint {
@@ -1184,13 +1201,13 @@ sway_joint_editor :: proc(c: domain.Sway_Chain) {
 		// The way each axis moves this chain, in words.
 		rig := domain.analyze(sway_session().source.skeleton, context.temp_allocator)
 		along := domain.sway_along(c, rig.position)
-		names: [domain.Sway_Axis]string
-		for &name, axis in names {
+		axes: [domain.Sway_Axis]string
+		for &name, axis in axes {
 			way, _ := domain.sway_way(rig, along, axis)
 			name = way == .Bone && h.joint == .Prismatic ? "In and out" : presenters.SWAY_WAY_NAMES[way]
 		}
 		if row(SPACE_1) {
-			for name, axis in names {
+			for name, axis in axes {
 				if button("sway-axis", name, h.axis == axis ? .Primary : .Normal, index = u32(axis)) && h.axis != axis {
 					h.axis = axis
 					changed = true
