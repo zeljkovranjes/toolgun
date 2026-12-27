@@ -36,11 +36,15 @@ reach_item :: proc(item: ^Item, body: ^Body, r: ^Result, hands: []Hands_At, goal
 			}
 			target := goals[side][i].wrist
 			best := max(f32)
-			for k in -5 ..= 5 {
-				angle := f32(k) * 12
+			// Further round only when nothing near the motion's own is good.
+			for k in 0 ..= 20 {
+				if k > 10 && best < 60 {
+					break
+				}
+				angle := f32((k + 1) / 2) * (k % 2 == 0 ? 12 : -12)
 				copy(trial, at)
 				pose.locals, pose.dirty = trial, true
-				arm_to(&pose, body.rig[side], target, 1, angle)
+				arm_to(&pose, body.rig[side], &body.frames[i], target, side, angle)
 				w := weapon.pose_world_of(&pose)
 				bend := wrist_bend(w, body.rig[side])
 				cost := math.pow(max(bend - WRIST_EASY, 0), 1.5) + angle * angle * .012
@@ -63,6 +67,8 @@ reach_item :: proc(item: ^Item, body: ^Body, r: ^Result, hands: []Hands_At, goal
 	}
 	gap_total: f32
 	gaps := 0
+	turned: [Side]Quat
+	met := [Side][]int{.Left = meetings(goals[.Left]), .Right = meetings(goals[.Right])}
 	for i in 0 ..< m.frames {
 		pose.locals, pose.dirty = m.locals[i * n:(i + 1) * n], true
 		use: f32
@@ -78,13 +84,22 @@ reach_item :: proc(item: ^Item, body: ^Body, r: ^Result, hands: []Hands_At, goal
 			goal := &goals[side][i]
 			w := goal.weight
 			if w <= 1e-3 {
+				turned[side] = {}
 				continue
 			}
 			rig := body.rig[side]
 			target := goal.wrist
+			if at := met[side][i]; w <= .999 && at != i {
+				// It goes for where the item will be when they meet, not after
+				// it all the way.
+				then := goals[side][at].wrist
+				then.pos += body.frames[i].shoulder[side] - body.frames[at].shoulder[side]
+				target = {weapon.lerp3(then.pos, target.pos, w), weapon.slerp(then.rot, target.rot, w)}
+			}
 			shrug(&pose, rig, target, w)
 			out: f32 = side == .Left ? 1 : -1
-			arm_to(&pose, rig, target, w, swivel[side][i] + hands[i].adjust.elbows[side] * out * w)
+			way := on_the_way(&pose, rig, &body.frames[i], target, w, side, &turned[side])
+			arm_to(&pose, rig, &body.frames[i], way, side, swivel[side][i] + hands[i].adjust.elbows[side] * out * w)
 			weapon.arm_ik_apply_fingers(&pose, rig, &goal.pose, w)
 			for b in ([?]int{rig.clavicle, rig.upper_arm, rig.lower_arm, rig.hand}) {
 				if b >= 0 {
@@ -124,22 +139,84 @@ hold_weights :: proc(r: ^Result, side: Side, weights: [][]f32) -> []f32 {
 	return out
 }
 
-// The arm onto its target, then its elbow turned about the line from the
-// shoulder to the wrist, which moves neither.
-@(private)
-arm_to :: proc(pose: ^weapon.Character_Pose, rig: ^weapon.Hand_Rig, target: XForm, weight, swivel: f32) {
-	weapon.arm_ik_solve(pose, rig, target, weight)
-	if abs(swivel) < .01 {
-		return
+// For each frame the nearest at which the hand is all the way there.
+@(private = "file")
+meetings :: proc(goals: []Hand_Goal) -> []int {
+	out := make([]int, len(goals), context.temp_allocator)
+	for &o, i in out {
+		o = goals[i].weight > .999 ? i : i > 0 && goals[i].weight <= goals[i - 1].weight && goals[i].weight > 0 ? out[i - 1] : i
 	}
+	for i := len(goals) - 2; i >= 0; i -= 1 {
+		if goals[i].weight <= .999 && goals[i].weight > 0 && goals[i].weight < goals[i + 1].weight {
+			out[i] = out[i + 1]
+		}
+	}
+	return out
+}
+
+// Where a hand is that has gone share of the way. From beside the hip to over
+// the shoulder it swings round the shoulder; straight on it would fold the arm.
+@(private = "file")
+on_the_way :: proc(pose: ^weapon.Character_Pose, rig: ^weapon.Hand_Rig, f: ^Body_Frame, target: XForm, share: f32, side: Side, turned: ^Quat) -> XForm {
 	w := weapon.pose_world_of(pose)
-	shoulder, hand := w[rig.upper_arm], w[rig.hand]
-	axis := hand.pos - shoulder.pos
-	if weapon.length(axis) < 1 {
+	hand, shoulder := w[rig.hand], w[rig.upper_arm].pos
+	// Close to half a turn the shorter way changes sides from one frame to the
+	// next. It goes on the way it began.
+	turn := weapon.q_normalize(weapon.q_mul(weapon.conj(hand.rot), target.rot))
+	if turned^ == {} ? turn.w < 0 : weapon.q_dot(turn, turned^) < 0 {
+		turn = weapon.q_neg(turn)
+	}
+	turned^ = turn
+	if share > .999 {
+		return target
+	}
+	angle := 2 * math.acos(clamp(turn.w, -1, 1))
+	x := XForm{weapon.lerp3(hand.pos, target.pos, share), weapon.q_normalize(weapon.q_mul(hand.rot, weapon.axis_angle({turn.x, turn.y, turn.z}, angle * share)))}
+	from, to := hand.pos - shoulder, target.pos - shoulder
+	round := smoother((weapon.deg(weapon.v_angle_between(from, to)) - 60) / 60)
+	if round <= 0 {
+		return x
+	}
+	out := weapon.safe_normalize(f.shoulder[side] - f.shoulder[other(side)], {})
+	a, b := weapon.safe_normalize(from, f.forward), weapon.safe_normalize(to, f.forward)
+	// Even steps along an arc that bows out ahead and to its own side.
+	middle := weapon.safe_normalize(a + b + (f.forward + out * .6) * .7, f.forward)
+	dir := arc(arc(a, middle, share), arc(middle, b, share), share)
+	far := weapon.length(from) + (weapon.length(to) - weapon.length(from)) * share
+	x.pos = weapon.lerp3(x.pos, shoulder + dir * far, round)
+	return x
+}
+
+@(private = "file")
+arc :: proc(a, b: Vec3, share: f32) -> Vec3 {
+	return weapon.rotate(weapon.slerp(weapon.QUAT_IDENTITY, weapon.from_to(a, b), share), a)
+}
+
+// The arm onto its target, its elbow on the side the motion has it, then turned
+// about the line from the shoulder to the wrist, which moves neither.
+@(private)
+arm_to :: proc(pose: ^weapon.Character_Pose, rig: ^weapon.Hand_Rig, f: ^Body_Frame, target: XForm, side: Side, swivel: f32) {
+	w := weapon.pose_world_of(pose)
+	shoulder := w[rig.upper_arm].pos
+	was, wrist := w[rig.lower_arm].pos - shoulder, w[rig.hand].pos - shoulder
+	weapon.arm_ik_solve(pose, rig, target)
+	w = weapon.pose_world_of(pose)
+	upper, hand := w[rig.upper_arm], w[rig.hand]
+	axis := hand.pos - shoulder
+	if weapon.length(axis) < 1 || weapon.length(wrist) < 1 {
 		return
 	}
-	turn := weapon.axis_angle(axis, weapon.rad(swivel))
-	weapon.pose_set_world_rotation(pose, rig.upper_arm, weapon.q_normalize(weapon.q_mul(turn, shoulder.rot)))
+	along := weapon.normalize(axis)
+	// The side is carried over by way of an arm held out ahead, so that it
+	// turns steadily wherever the hand goes but straight behind.
+	bent := was - wrist * (weapon.dot(was, wrist) / weapon.length_sq(wrist))
+	sure := clamp(weapon.length(bent) / 2, 0, 1)
+	out := weapon.safe_normalize(f.shoulder[side] - f.shoulder[other(side)], {})
+	elbow := weapon.rotate(weapon.from_to(wrist, f.forward), weapon.safe_normalize(bent, {})) * sure + (out * .3 - f.up) * (1 - sure)
+	elbow = weapon.rotate(weapon.from_to(f.forward, along), elbow)
+	is := w[rig.lower_arm].pos - shoulder
+	turn := math.atan2(weapon.dot(weapon.cross(is, elbow), along), weapon.dot(is, elbow) - weapon.dot(is, along) * weapon.dot(elbow, along))
+	weapon.pose_set_world_rotation(pose, rig.upper_arm, weapon.q_normalize(weapon.q_mul(weapon.axis_angle(axis, turn + weapon.rad(swivel)), upper.rot)))
 	weapon.pose_set_world_rotation(pose, rig.hand, hand.rot)
 }
 

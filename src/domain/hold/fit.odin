@@ -54,7 +54,7 @@ fit :: proc(m: Motion, rig: ^weapon.Character_Rig, item: ^Item, document: Docume
 	case len(document.blocks) > 0:
 		r.blocks = slice.clone(document.blocks, allocator)
 	case partner != nil:
-		r.blocks = slice.clone([]Block{{to = f32(m.frames) / m.fps, kind = .Both, ease = .35, sure = 1}}, allocator)
+		r.blocks = slice.clone([]Block{{to = f32(m.frames) / m.fps, kind = .Both, ease = EASE_DEFAULT, sure = 1}}, allocator)
 	case:
 		r.blocks = detect(item, &body, r.main, m.fps, allocator)
 	}
@@ -278,7 +278,7 @@ place_item :: proc(item: ^Item, body: ^Body, r: ^Result, hands: []Hands_At, weig
 	}
 	for b, k in r.blocks {
 		if b.kind == .Free {
-			fall(item, body, r.main, lies, r.blocks, paths, k, fps)
+			fall(item, body, r.main, hands, lies, r.blocks, paths, k, fps)
 		}
 	}
 	for i in 0 ..< n {
@@ -294,16 +294,42 @@ place_item :: proc(item: ^Item, body: ^Body, r: ^Result, hands: []Hands_At, weig
 		}
 	}
 	smooth_path(r.item, sigma, fps)
+	// How far each moment is from any at which it leaves the body or comes to it.
+	free := make([]f32, n, context.temp_allocator)
+	slice.fill(free, 1)
+	for b, k in r.blocks {
+		if !on_body(b) {
+			continue
+		}
+		side := drawn_by(r.blocks, k, r.main)
+		for near in ([?]int{k - 1, k + 1}) {
+			if near < 0 || near >= len(r.blocks) || r.blocks[near].kind == .Free {
+				continue
+			}
+			for i in 0 ..< n {
+				if w := weights[near][i]; w > 0 && weights[k][i] > 0 {
+					r.item[i] = drawn(&body.frames[i], &hands[i].pose[side], b.rest, side, paths[k][i], paths[near][i], w)
+					free[i] = 0
+				}
+			}
+		}
+	}
+	for i in 1 ..< n {
+		free[i] = min(free[i], free[i - 1] + 1 / (.3 * fps))
+	}
+	for i := n - 2; i >= 0; i -= 1 {
+		free[i] = min(free[i], free[i + 1] + 1 / (.3 * fps))
+	}
 	if partner == nil {
 		keep_off_arm(item, body, r, hands, weights, fps)
-		keep_clear(item, body, r, weights, fps)
+		keep_clear(item, body, r, weights, free, fps)
 	}
 	for &x, i in r.item {
 		a := hands[i].adjust
 		// Where it lies or is worn it is not held yet: only what is set for
 		// that time counts.
 		for b, k in r.blocks {
-			if b.kind == .Free && (b.rest == .Back || b.rest == .Hip || b.rest == .Shoulders || k == 0 && lies != nil) {
+			if b.kind == .Free && (b.rest == .Back || on_body(b) || k == 0 && lies != nil) {
 				a.move -= d.adjust.move * weights[k][i]
 				a.turn -= d.adjust.turn * weights[k][i]
 			}
@@ -489,7 +515,7 @@ TRUNK_RADIUS :: f32(5)
 // Moves the item out of the head and the trunk, ahead of the body, except
 // where it is used against them. What it moves comes and goes smoothly.
 @(private)
-keep_clear :: proc(item: ^Item, body: ^Body, r: ^Result, weights: [][]f32, fps: f32) {
+keep_clear :: proc(item: ^Item, body: ^Body, r: ^Result, weights: [][]f32, free: []f32, fps: f32) {
 	STEPS :: 24
 	n := len(r.item)
 	out := make([]Vec3, n, context.temp_allocator)
@@ -502,6 +528,8 @@ keep_clear :: proc(item: ^Item, body: ^Body, r: ^Result, weights: [][]f32, fps: 
 				w += weights[k][i]
 			}
 		}
+		// Drawn from the body it goes its own way round it.
+		w *= smoother(free[i])
 		if w <= 0 {
 			continue
 		}

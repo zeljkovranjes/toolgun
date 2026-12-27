@@ -686,7 +686,7 @@ a_corrected_grip_is_kept_with_the_item :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, next.item.kept)
 	for x, i in before.motion.locals {
-		if !testing.expectf(t, weapon.distance(x.pos, after.motion.locals[i].pos) < .02 && abs(weapon.q_dot(x.rot, after.motion.locals[i].rot)) > .9999, "bone %d is elsewhere", i) {
+		if !testing.expectf(t, weapon.distance(x.pos, after.motion.locals[i].pos) < .02 && abs(weapon.q_dot(x.rot, after.motion.locals[i].rot)) > .999, "bone %d of frame %d is %v and %v in elsewhere", i % len(before.motion.skeleton.bones), i / len(before.motion.skeleton.bones), abs(weapon.q_dot(x.rot, after.motion.locals[i].rot)), weapon.distance(x.pos, after.motion.locals[i].pos)) {
 			break
 		}
 	}

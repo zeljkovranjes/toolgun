@@ -737,7 +737,7 @@ document_read :: proc(o: jsondoc.Object) -> (d: hold.Document, error: string) {
 	blocks := make([dynamic]hold.Block)
 	end: f32
 	for b in objects(o, "Blocks") {
-		block := hold.Block{from = end, to = number(b, "To", 0), ease = clamp(number(b, "Ease", .35), 0, 5), sure = number(b, "Sure", 1)}
+		block := hold.Block{from = end, to = number(b, "To", 0), ease = clamp(number(b, "Ease", hold.EASE_DEFAULT), 0, 5), sure = number(b, "Sure", 1)}
 		known: bool
 		block.kind, known = id_of(hold.BLOCK_KIND_IDS, text_of(b, "Kind"))
 		if !known || block.to <= end {

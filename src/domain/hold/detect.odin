@@ -15,8 +15,7 @@ HOLD_SPEED :: f32(40)
 SHORTEST_BLOCK :: f32(.4)
 @(private)
 SHORTEST_USE :: f32(.7)
-@(private)
-EASE_DEFAULT :: f32(.35)
+EASE_DEFAULT :: f32(.5)
 
 // Whether the item can be used with both hands on it.
 @(private)
@@ -267,9 +266,18 @@ block_weights :: proc(blocks: []Block, frames: int, fps: f32, of_item := false, 
 }
 
 @(private)
+on_body :: proc "contextless" (b: Block) -> bool {
+	return b.kind == .Free && (b.rest == .Hip || b.rest == .Shoulders)
+}
+
+@(private)
 ease_window :: proc(a, b: Block, of_item: bool) -> (from, to: f32) {
 	// Never past the middle of either block.
 	ease := max(b.ease, 1e-3)
+	if a.kind != b.kind && (on_body(a) || on_body(b)) {
+		// All the way over a shoulder takes its time.
+		ease = max(ease, a.rest == .Shoulders && on_body(a) || b.rest == .Shoulders && on_body(b) ? .7 : .5)
+	}
 	before := min(ease, (b.from - a.from) / 2)
 	after := min(ease, (b.to - b.from) / 2)
 	hands :: proc(k: Block_Kind) -> int {
@@ -278,7 +286,7 @@ ease_window :: proc(a, b: Block, of_item: bool) -> (from, to: f32) {
 	switch {
 	case of_item && a.kind == .Free && b.kind != .Free:
 		return b.from, b.from + after
-	case of_item && b.kind == .Free && a.kind != .Free && (b.rest == .Back || b.rest == .Hip || b.rest == .Shoulders):
+	case of_item && b.kind == .Free && a.kind != .Free && (b.rest == .Back || on_body(b)):
 		return b.from - before, b.from
 	case hands(b.kind) > hands(a.kind):
 		return b.from - before, b.from

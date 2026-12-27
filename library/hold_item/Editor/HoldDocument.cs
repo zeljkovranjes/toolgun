@@ -62,7 +62,7 @@ public sealed class HoldBlock
 {
 	public float To { get; set; }
 	public string Kind { get; set; } = "both";
-	public float Ease { get; set; } = .35f;
+	public float Ease { get; set; } = .5f;
 	public float Sure { get; set; } = 1f;
 	public HoldAdjust Adjust { get; set; } = new();
 
