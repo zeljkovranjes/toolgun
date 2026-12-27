@@ -126,6 +126,8 @@ static async Task Capture(string models, string input, string output, double sta
         if (start >= metadata.Duration || end > metadata.Duration + 0.00001)
             throw new ArgumentException($"Clip range exceeds the recording ({metadata.Duration:0.###} seconds). Use End 0 for the remaining video.");
         if (end == 0) end = metadata.Duration;
+        if (end - start > 60)
+            Console.WriteLine($"Long clip: {TimeSpan.FromSeconds(end - start):m\\:ss} minutes. It takes more time, memory and disk space.");
         Console.WriteLine("Checking third-person models…");
         await BodyModelDownloads.CheckInstalled(models, token);
         var cache = Path.Combine(models, "captures");
@@ -152,7 +154,7 @@ static async Task Capture(string models, string input, string output, double sta
     try
     {
         await File.WriteAllBytesAsync(temp, fbx, token);
-        await File.WriteAllTextAsync(temp + ".hmotion", result.ToJson(), token);
+        result.Write(temp + ".hmotion");
         token.ThrowIfCancellationRequested();
         File.Move(temp + ".hmotion", cleaned);
         try { File.Move(temp, output); }

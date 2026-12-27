@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Numerics;
 using System.Text.Json;
@@ -49,6 +50,15 @@ public sealed class MotionDocument
         WriteIndented = true, Converters = { new JsonStringEnumConverter() }
     };
     public string ToJson() => JsonSerializer.Serialize(this, JsonOptions);
+    /// <summary>To a file at once: as one text a long capture could pass what a string holds. Only short ones are
+    /// laid out to be read, which triples their size.</summary>
+    public void Write(string path)
+    {
+        var options = JsonOptions;
+        options.WriteIndented = Frames.Count <= 9000;
+        using var file = File.Create(path);
+        JsonSerializer.Serialize(file, this, options);
+    }
     public static MotionDocument Parse(byte[] bytes)
     {
         var document = JsonSerializer.Deserialize<MotionDocument>(bytes, JsonOptions)

@@ -21,6 +21,8 @@ Mocap_Panel :: struct {
 	send_error: string,
 	cuda_probe: ^Job,
 	cuda_later: bool,
+	// Asks before a long clip, and whether it is the last time.
+	long_ask, long_quiet: bool,
 }
 
 mocap_panel := Mocap_Panel{smooth = 0.8}
@@ -275,6 +277,9 @@ mocap_frame :: proc() {
 				mocap_clip_input()
 			}
 			divider()
+			if !running {
+				mocap_long_warning()
+			}
 			if row() {
 				if running {
 					if p.sending == nil && button("mocap-cancel", "Cancel", enabled = !usecases.progress_cancelled(&p.job.progress)) {
@@ -355,7 +360,7 @@ mocap_controls :: proc() {
 		}
 	}
 	if !strings.equal_fold(filepath.ext(field_text(&p.input)), ".hmotion") {
-		muted("One person in full view. Up to 1,800 frames per take. Missing FFmpeg installs automatically on first video use (up to 30 MB).", SIZE_SMALL)
+		muted("One person in full view. Missing FFmpeg installs automatically on first video use (up to 30 MB).", SIZE_SMALL)
 		section_label("Camera")
 		_ = segmented("mocap-camera", {"Auto", "Stationary", "Moving", "Raw"}, &p.camera)
 		notes := [?]string{
@@ -414,7 +419,7 @@ mocap_controls :: proc() {
 }
 
 @(private = "file")
-mocap_export :: proc() {
+mocap_request :: proc() -> usecases.Mocap_Request {
 	p := &mocap_panel
 	name := strings.trim_space(field_text(&p.name))
 	folder := field_text(&p.folder)
@@ -427,15 +432,81 @@ mocap_export :: proc() {
 		modes := [?]string{"auto", "still", "moving", "raw"}
 		r.camera = modes[p.camera]
 	}
+	return r
+}
+
+@(private = "file")
+mocap_export :: proc() {
+	p := &mocap_panel
+	r := mocap_request()
+	name, folder := strings.trim_space(field_text(&p.name)), field_text(&p.folder)
 	valid := p.clip.after > 0 && p.clip.shown >= 0 && p.clip.error == "" &&
 	         name != "" && folder != "" && name == filepath.base(name) && usecases.mocap_problem(r) == ""
-	if button("mocap-run", "Export FBX", .Primary, enabled = valid && !mocap_busy()) {
-		if mocap_can_send() && p.job.mocap.output == out {
-			base := fmt.tprintf("%s_capture", filepath.stem(r.input))
-			next := mocap_free_name(folder, base)
-			field_set(&p.name, next)
-			r.output, _ = filepath.join({folder, fmt.tprintf("%s.fbx", next)}, context.temp_allocator)
+	if p.long_ask {
+		if !valid || !mocap_long(r.input) {
+			p.long_ask = false
+			ui.again = true
 		}
-		mocap_start(r)
+		return
 	}
+	if button("mocap-run", "Export FBX", .Primary, enabled = valid && !mocap_busy()) {
+		if mocap_long(r.input) && gui_setting(MOCAP_LONG_SETTING) != "off" {
+			p.long_ask, p.long_quiet = true, false
+			ui.again = true
+			return
+		}
+		mocap_export_go(r)
+	}
+}
+
+// Whether a video's take is longer than what is captured without asking. A
+// saved capture is only cleaned up again, which is quick.
+@(private = "file")
+mocap_long :: proc(input: string) -> bool {
+	c := &mocap_panel.clip
+	return c.after > 0 && !strings.equal_fold(filepath.ext(input), ".hmotion") && c.times[c.after] - c.times[c.first] > MOCAP_LONG + .05
+}
+
+// The question before a long clip, above the buttons.
+@(private = "file")
+mocap_long_warning :: proc() {
+	p := &mocap_panel
+	c := &p.clip
+	if !p.long_ask || c.after <= 0 {
+		return
+	}
+	if banner(.Warning) {
+		if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
+			banner_body("mocap-long", fmt.tprintf("This clip is %s long. Capturing it takes much longer than a short clip and needs more memory and disk space. You can cancel at any time: what is done is kept for the next try.", mocap_length(c.times[c.after] - c.times[c.first])))
+			if row() {
+				_ = checkbox("mocap-long-quiet", &p.long_quiet)
+				label("Do not show again", ui.theme.text, SIZE_SMALL)
+				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+				if button("mocap-long-back", "Back") {
+					p.long_ask = false
+				}
+				if button("mocap-long-go", "Capture", .Primary) {
+					p.long_ask = false
+					if p.long_quiet {
+						gui_set(MOCAP_LONG_SETTING, "off")
+					}
+					mocap_export_go(mocap_request())
+				}
+			}
+		}
+	}
+}
+
+@(private = "file")
+mocap_export_go :: proc(request: usecases.Mocap_Request) {
+	p := &mocap_panel
+	r := request
+	folder := field_text(&p.folder)
+	if mocap_can_send() && p.job.mocap.output == r.output {
+		base := fmt.tprintf("%s_capture", filepath.stem(r.input))
+		next := mocap_free_name(folder, base)
+		field_set(&p.name, next)
+		r.output, _ = filepath.join({folder, fmt.tprintf("%s.fbx", next)}, context.temp_allocator)
+	}
+	mocap_start(r)
 }

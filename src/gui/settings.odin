@@ -1,5 +1,6 @@
 package main
 
+import "core:fmt"
 import clay "../vendor/clay"
 
 colorblind: bool
@@ -80,6 +81,13 @@ settings_screen :: proc() {
 		preference("footfall_pulses", "Pulse at foot contact", show_footfalls)
 		preference("selection_emission", "Highlight selected bones with light", show_emission)
 		preference("viewport_stats", "Show viewport statistics and playback FPS", show_stats)
+		settings_header("Motion capture")
+		seconds := mocap_limit_seconds()
+		if scrub("mocap-limit", "Longest clip (seconds)", &seconds, 5, 10, MOCAP_LONGEST) {
+			gui_set(MOCAP_LIMIT_SETTING, fmt.tprintf("%.0f", seconds))
+		}
+		muted(fmt.tprintf("Up to %s of a video in one capture. %s is the most Toolgun can do at once.", mocap_length(f64(seconds)), mocap_length(f64(MOCAP_LONGEST))), SIZE_SMALL)
+		preference(MOCAP_LONG_SETTING, "Warn before capturing more than a minute", gui_setting(MOCAP_LONG_SETTING) != "off")
 		settings_header("Workspace")
 		preference(CHIME_SETTING, "Play a sound when a model is published", gui_setting(CHIME_SETTING) != "off")
 		if app.self_update.version != "" {

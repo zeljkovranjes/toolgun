@@ -36,7 +36,7 @@ public static class BodyRefinement
         var down=Enumerable.Range(0,pose.Frames).Aggregate(Vector3.Zero,(sum,t)=>sum+Vector3.Transform(Vector3.UnitY,Quaternion.Normalize(pose.CameraOrientation[t]*Quaternion.Conjugate(pose.GravityOrientation[t]))));
         var reconstruction=Path.Combine(Path.GetDirectoryName(Path.GetFullPath(motionPath))!,"reconstruction.json");
         if(!File.Exists(reconstruction)||source.Cameras.FirstOrDefault(c=>c.Id=="video")?.Intrinsics is not {Length:9} k)return (null,StillCameraDepth.InPlace(cameraTranslation,down,Rate(source)));
-        using var saved=JsonDocument.Parse(File.ReadAllText(reconstruction));
+        using var file=File.OpenRead(reconstruction);using var saved=JsonDocument.Parse(file);
         var observations=saved.RootElement.GetProperty("Frames").EnumerateArray().Select(f=>f.TryGetProperty("Observations",out var o)&&o.ValueKind==JsonValueKind.Array?o.EnumerateArray().Select(v=>v.GetSingle()).ToArray():Array.Empty<float>()).ToArray();
         int Role(HumanoidMocap.Core.Mapping.BoneRole role)=>source.Bones.FindIndex(b=>b.Role==role);
         var feet=new[]{Role(HumanoidMocap.Core.Mapping.BoneRole.FootL),Role(HumanoidMocap.Core.Mapping.BoneRole.FootR)};
@@ -104,7 +104,7 @@ public static class BodyRefinement
             throw new ArgumentException("Open the original camera-relative GVHMR reconstruction before refining it.");
         var predictions=Path.Combine(Path.GetDirectoryName(Path.GetFullPath(request.Motion))!,"raw-predictions.json");
         if(!File.Exists(predictions))throw new FileNotFoundException("Saved GVHMR predictions are missing. Open raw-body.hmotion from its original reconstruction folder.",predictions);
-        if(new FileInfo(predictions).Length>128*1024*1024)throw new InvalidDataException("Saved GVHMR predictions exceed the processing budget.");
+        if(new FileInfo(predictions).Length>1024L*1024*1024)throw new InvalidDataException("Saved GVHMR predictions exceed the processing budget.");
         var predictionBytes=File.ReadAllBytes(predictions);
         var rawHash=Convert.ToHexString(SHA256.HashData(sourceBytes));var predictionHash=Convert.ToHexString(SHA256.HashData(predictionBytes));
         var moving=request.UseCameraRotation;byte[]? rotationBytes=null;
@@ -218,11 +218,12 @@ public static class BodyRefinement
             {var carried=new float?[refined.Bones.Count];carried[refinedRoot]=value;refined.Frames[f].Confidence=carried;}
         cancellation.ThrowIfCancellationRequested();
         void Write(string path,string json){File.WriteAllText(path+".partial",json);File.Move(path+".partial",path,true);}
-        var refinedJson=refined.ToJson();
-        Write(Path.Combine(folder,"raw-world.hmotion"),raw.ToJson());Write(destination,refinedJson);
+        void WriteMotion(string path,MotionDocument motion){motion.Write(path+".partial");File.Move(path+".partial",path,true);}
+        WriteMotion(Path.Combine(folder,"raw-world.hmotion"),raw);WriteMotion(destination,refined);
+        string outputHash;using(var written=File.OpenRead(destination))outputHash=Convert.ToHexString(SHA256.HashData(written));
         Write(Path.Combine(folder,"complete.json"),JsonSerializer.Serialize(new{version=moving?MovingVersion:Version,source=Path.GetFullPath(request.Motion),rawHash,predictionHash,
             stationaryCameraAssumption=!moving,frames=pose.Frames,seconds=watch.Elapsed.TotalSeconds,peakWorkerRamBytes=Process.GetCurrentProcess().PeakWorkingSet64,
-            neuralInference=false,metricScaleCalibrated=false,outputSha256=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(refinedJson)))},MotionDocument.JsonOptions));
+            neuralInference=false,metricScaleCalibrated=false,outputSha256=outputHash},MotionDocument.JsonOptions));
         progress?.Invoke((moving?"Moving-camera":"Stationary-camera")+" refinement complete; review contacts before export");return destination;
     }
 }

@@ -1,0 +1,137 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using Editor;
+using Sandbox;
+
+namespace HoldItem;
+
+/// <summary>
+/// Tells Toolgun's window which characters there are, in characters.json, and opens the one it
+/// asks for in ask.txt. The file is touched while the editor runs, so Toolgun knows it does.
+/// </summary>
+public static class HoldList
+{
+	public sealed record Row( string Name, string Id, string Holds, string Why );
+
+	private static string ListPath => Path.Combine( HoldCharacter.Root, "characters.json" );
+	private static string AskPath => Path.Combine( HoldCharacter.Root, "ask.txt" );
+
+	private static readonly Dictionary<Model, bool> _canHold = new();
+	private static RealTimeSince _listed, _touched, _asked, _answered;
+	private static string _written;
+
+	/// <summary>What was asked for last, and why it is not open, or null.</summary>
+	private static string _request, _answer;
+
+	[EditorEvent.Frame]
+	private static void Tick()
+	{
+		if ( Project.Current is null )
+			return;
+		try
+		{
+			if ( _asked > .25f )
+			{
+				_asked = 0f;
+				Answer();
+			}
+			if ( _listed > 1f )
+			{
+				_listed = 0f;
+				Write();
+			}
+		}
+		catch ( Exception e ) when ( e is IOException or UnauthorizedAccessException )
+		{
+			// Toolgun has it open; the next time is soon.
+		}
+	}
+
+	private static void Answer()
+	{
+		if ( !File.Exists( AskPath ) )
+			return;
+		// One from before the editor was started is not wanted any more.
+		var old = DateTime.UtcNow - File.GetLastWriteTimeUtc( AskPath ) > TimeSpan.FromSeconds( 15 );
+		var request = File.ReadAllText( AskPath ).Trim();
+		File.Delete( AskPath );
+		if ( old || request.Length == 0 )
+			return;
+		_answer = HoldItemTool.OpenFor( request.Split( ' ' )[0] );
+		_request = request;
+		_answered = 0f;
+		_listed = 10f;
+	}
+
+	private static void Write()
+	{
+		var found = new List<(SkinnedModelRenderer Renderer, string Id)>();
+		var shown = new HashSet<object>();
+		string message;
+		try
+		{
+			message = HoldMovie.List( ( renderer, objectTrack ) =>
+			{
+				if ( renderer is { BoneMergeTarget: null, Model: { } model } && CanHold( model ) && shown.Add( renderer ) )
+					found.Add( (renderer, HoldCharacter.FolderName( objectTrack )) );
+			} );
+		}
+		catch ( MovieMakerChanged e )
+		{
+			message = e.Message;
+		}
+		foreach ( var renderer in SceneEditorSession.Active?.Scene?.GetAllComponents<SkinnedModelRenderer>() ?? Array.Empty<SkinnedModelRenderer>() )
+		{
+			if ( renderer.BoneMergeTarget is null && renderer.Model is { } model && CanHold( model ) && shown.Add( renderer ) )
+				found.Add( (renderer, "") );
+		}
+
+		// Several with one name are numbered from the top of the scene tree, so each keeps its number.
+		var names = new Dictionary<string, int>();
+		var rows = new List<Row>();
+		foreach ( var (renderer, id) in found.OrderBy( f => Place( f.Renderer.GameObject ), StringComparer.Ordinal ) )
+		{
+			var name = string.IsNullOrWhiteSpace( renderer.GameObject.Name ) ? "Character" : renderer.GameObject.Name;
+			names[name] = names.GetValueOrDefault( name ) + 1;
+			rows.Add( new( names[name] == 1 ? name : $"{name} {names[name]}", id, HoldCharacter.HeldBy( renderer )?.Name,
+				id == "" ? "Drag one into Movie Maker's track list to use it here." : null ) );
+		}
+		rows = rows.OrderBy( r => Digits.Replace( r.Name, m => m.Value.PadLeft( 9, '0' ) ), StringComparer.OrdinalIgnoreCase ).ToList();
+
+		// Its cause may be gone meanwhile.
+		if ( _answered > 8f )
+			_answer = null;
+		var list = new { Version = 1, Request = _request, Message = _answer ?? message ?? HoldItemTool.Problem, Characters = rows };
+		var text = System.Text.Json.JsonSerializer.Serialize( list );
+		if ( text != _written )
+		{
+			Directory.CreateDirectory( HoldCharacter.Root );
+			HoldJson.Write( ListPath, list );
+			_written = text;
+			_touched = 0f;
+		}
+		else if ( _touched > 3f )
+		{
+			_touched = 0f;
+			if ( File.Exists( ListPath ) )
+				File.SetLastWriteTimeUtc( ListPath, DateTime.UtcNow );
+			else
+				_written = null;
+		}
+	}
+
+	private static readonly System.Text.RegularExpressions.Regex Digits = new( @"\d+" );
+
+	/// <summary>Where it is in the scene tree, in a form that sorts from top to bottom.</summary>
+	private static string Place( GameObject o ) =>
+		o.Parent is { } parent ? $"{Place( parent )}{parent.Children.IndexOf( o ):D6}/" : "";
+
+	private static bool CanHold( Model model )
+	{
+		if ( !_canHold.TryGetValue( model, out var can ) )
+			_canHold[model] = can = HoldItemTool.CanHold( model );
+		return can;
+	}
+}

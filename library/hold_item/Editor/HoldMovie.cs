@@ -65,7 +65,7 @@ public sealed class HoldMovie
 	/// The movie that is open with the selected time, or all of it. Null with a reason when there
 	/// is nothing to work on yet.
 	/// </summary>
-	public static HoldMovie Begin( out ITrack selected, out string missing )
+	public static HoldMovie Begin( out ITrack selected, out string missing, bool switchMode = false, MovieTimeRange? usual = null )
 	{
 		ITrack track = null;
 		string why = null;
@@ -76,6 +76,8 @@ public sealed class HoldMovie
 				why = "Open your movie in Movie Maker first.";
 				return null;
 			}
+			if ( switchMode && session.EditMode?.GetType().Name != "MotionEditMode" )
+				((object)session).GetType().GetMethod( "SetEditMode", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, new[] { typeof( Type ) } ).Invoke( (object)session, new object[] { Find( "MotionEditMode" ) } );
 			dynamic mode = session.EditMode;
 			if ( mode?.GetType().Name != "MotionEditMode" )
 			{
@@ -88,21 +90,39 @@ public sealed class HoldMovie
 				why = "Apply or cancel the change that is pending in Movie Maker first.";
 				return null;
 			}
-			return new HoldMovie( session, mode );
+			return new HoldMovie( session, mode, usual );
 		} );
 		(selected, missing) = (track, why);
 		return movie;
 	}
 
-	private HoldMovie( dynamic session, dynamic mode )
+	/// <summary>
+	/// The characters of the movie that is open, each with its object's track. Says what is
+	/// missing when there is none.
+	/// </summary>
+	public static string List( Action<SkinnedModelRenderer, Guid> each ) => Try( () =>
+	{
+		if ( Open() is not { } session )
+			return "Open your movie in Movie Maker.";
+		foreach ( var track in ((IEnumerable)session.Project.Tracks).OfType<IReferenceTrack<SkinnedModelRenderer>>().ToArray() )
+		{
+			if ( track.Parent is IReferenceTrack parent )
+				each( ((TrackBinder)session.Binder).Get( track ).Value, parent.Id );
+		}
+		return null;
+	} );
+
+	private HoldMovie( dynamic session, dynamic mode, MovieTimeRange? usual )
 	{
 		(_session, _mode) = ((object)session, (object)mode);
 		Rate = Math.Clamp( (int)session.Project.SampleRate, 1, 120 );
 		object selection = mode.TimeSelection;
 		if ( selection is null )
 		{
-			// Without a selected time it is the whole movie.
+			// Without a selected time it is the one it was before, or the whole movie.
 			MovieTimeRange all = (MovieTime.Zero, (MovieTime)session.Project.Duration);
+			if ( usual is { } before && before.End <= all.End )
+				all = before;
 			var type = Nullable.GetUnderlyingType( ((object)mode).GetType().GetProperty( "TimeSelection" ).PropertyType );
 			var make = type.GetConstructors().First( c => c.GetParameters() is { Length: 2 } p && p[0].ParameterType == typeof( MovieTimeRange ) );
 			selection = make.Invoke( new[] { all, Activator.CreateInstance( make.GetParameters()[1].ParameterType ) } );

@@ -118,8 +118,31 @@ public sealed class HoldCapture
 			HangsFrom = hangsFrom,
 			Fps = (float)Rate,
 			Frames,
+			From = Range.Start.Ticks,
+			To = Range.End.Ticks,
 			Bones = _bones.Select( ( b, i ) => new { b.Name, Parent = b.Parent?.Name ?? "", Rest = Floats( rest[i] ) } ).ToArray(),
 		} );
+	}
+
+	private sealed class Times
+	{
+		public int From { get; set; }
+		public int To { get; set; }
+	}
+
+	/// <summary>The time in the movie a folder's motion was read from; null when it does not say.</summary>
+	public static MovieTimeRange? RangeOf( string folder ) =>
+		HoldJson.Read<Times>( Path.Combine( folder, "motion.json" ) ) is { } t && t.To > t.From ? (MovieTime.FromTicks( t.From ), MovieTime.FromTicks( t.To )) : null;
+
+	/// <summary>The same motion can have been moved in the movie since, or not say its time.</summary>
+	public void KeepRange( string folder )
+	{
+		var path = Path.Combine( folder, "motion.json" );
+		if ( RangeOf( folder ) == Range || HoldJson.Read<System.Text.Json.Nodes.JsonObject>( path ) is not { } motion )
+			return;
+		motion["From"] = Range.Start.Ticks;
+		motion["To"] = Range.End.Ticks;
+		HoldJson.Write( path, motion );
 	}
 
 	/// <summary>Clothes and hair: what is merged onto the character's bones.</summary>

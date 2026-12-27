@@ -18,7 +18,9 @@ using FloatVector=System.Numerics.Vector<float>;
 public sealed class GvhmrTemporalNetwork
 {
     public const string CheckpointSha256="4fae7da2de388d5da3514cb27a2d003f364dacb280e9cf88972b710e589c6b91";
-    public const int MaximumFrames=1800;
+    /// <summary>Half an hour at the fastest capture rate. A frame only attends to the 120 around it, so time and memory
+    /// grow evenly with the clip; what sets this is the FBX writer's budget for a body with fingers.</summary>
+    public const int MaximumFrames=72000;
     const int Width=512,Heads=8,HeadWidth=64,AttentionLength=120,Layers=12;
     const string Prefix="pipeline.denoiser3d.";
     sealed record Weight(int[] Shape,float[] Values);
@@ -153,7 +155,7 @@ public sealed class GvhmrTemporalNetwork
         var value=Linear(input,frames,Width,Width,name+".value",options);
         for(var t=0;t<frames;t++)for(var channel=0;channel<HeadWidth;channel+=2)
         {
-            var angle=t/MathF.Pow(10000,channel/(float)HeadWidth);var cos=MathF.Cos(angle);var sin=MathF.Sin(angle);
+            var angle=t/Math.Pow(10000,channel/(double)HeadWidth);var cos=(float)Math.Cos(angle);var sin=(float)Math.Sin(angle);
             for(var head=0;head<Heads;head++)
             {var at=t*Width+head*HeadWidth+channel;Rotate(query,at,cos,sin);Rotate(key,at,cos,sin);}
         }

@@ -124,6 +124,57 @@ public sealed class HoldItemTool
 		}
 	}
 
+	/// <summary>
+	/// Opens the character Toolgun's window asks for, by its folder's name, and says why when it
+	/// cannot. The window here stays behind what is in front.
+	/// </summary>
+	public static string OpenFor( string id )
+	{
+		try
+		{
+			if ( _current is { Shown: { } working } open && (open.Movie.Pending || working.Busy && open.Movie.Alive) )
+			{
+				if ( open.Find( id ) is not { } known )
+					return Gone;
+				open.Movie.Closed = false;
+				open.Load( known.Renderer, known.Track );
+				HoldWindow.Open( open, raise: false );
+				return null;
+			}
+			var movie = HoldMovie.Begin( out _, out var missing, switchMode: true, usual: HoldCapture.RangeOf( Path.Combine( HoldCharacter.Root, id ) ) );
+			if ( movie is null )
+				return missing;
+			var tool = new HoldItemTool( movie );
+			if ( tool.Find( id ) is not { } found )
+				return Gone;
+			_current?.End();
+			_current = tool;
+			tool.Load( found.Renderer, found.Track );
+			HoldWindow.Open( tool, raise: false );
+			return null;
+		}
+		catch ( MovieMakerChanged e )
+		{
+			Log.Info( $"{e.Message} ({e.InnerException?.Message})" );
+			return e.Message;
+		}
+	}
+
+	/// <summary>Why the character that is open has no result, or null.</summary>
+	public static string Problem => _current is { Movie.Closed: false, Shown: { } shown } ? shown.Problem : null;
+
+	private const string Gone = "This character is not in the movie any more.";
+
+	private (SkinnedModelRenderer Renderer, IReferenceTrack<SkinnedModelRenderer> Track)? Find( string id )
+	{
+		foreach ( var track in Movie.Characters )
+		{
+			if ( track.Parent is IReferenceTrack parent && HoldCharacter.FolderName( parent.Id ) == id && Movie.Target( track ) is SkinnedModelRenderer { BoneMergeTarget: null, Model: { } model } renderer && CanHold( model ) )
+				return (renderer, track);
+		}
+		return null;
+	}
+
 	private HoldItemTool( HoldMovie movie ) => Movie = movie;
 
 	/// <summary>A character with two arms.</summary>

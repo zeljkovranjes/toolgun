@@ -99,6 +99,8 @@ public sealed class HoldCharacter
 			// What is set for a time counts only for the motion it was set for.
 			if ( !_capture.Is( Folder ) )
 			{
+				if ( Document.Blocks.Count + Document.Moments.Count > 0 )
+					_undo.Push( _saved );
 				Document.Blocks.Clear();
 				Document.Moments.Clear();
 				_saved = JsonSerializer.Serialize( Document );
@@ -107,6 +109,8 @@ public sealed class HoldCharacter
 			var left = hanger.EndsWith( "_l", StringComparison.OrdinalIgnoreCase ) || hanger.Contains( "left", StringComparison.OrdinalIgnoreCase );
 			_capture.Write( Folder, renderer, renderer.GameObject.Name, left ? "left" : "right" );
 		}
+		else
+			_capture.KeepRange( Folder );
 		if ( Item is null )
 		{
 			Fail( "Click the item in the scene, then press Use selected." );
@@ -118,7 +122,7 @@ public sealed class HoldCharacter
 	private const string Still = "Nothing moves in this time. If an AnimGraph moves the character, use \"AnimGraph Parameters to Bones\" and Apply first.";
 
 	/// <summary>What hangs from a hand or a hold bone and is not worn.</summary>
-	private static GameObject HeldBy( SkinnedModelRenderer renderer ) =>
+	public static GameObject HeldBy( SkinnedModelRenderer renderer ) =>
 		renderer.GameObject.GetComponentsInChildren<ModelRenderer>()
 			.Where( r => r != renderer && r.Model is not null && r is not SkinnedModelRenderer { BoneMergeTarget: not null } )
 			.Select( r => r.GameObject )
