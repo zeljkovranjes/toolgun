@@ -121,10 +121,12 @@ public static class BodyCapture
     static void ReadFeatures(string path,List<FrameState> frames)
     {
         if(!File.Exists(path))return;
-        using var file=File.OpenRead(path);
+        using var file=new FileStream(path,FileMode.Open,FileAccess.ReadWrite,FileShare.Read,1<<20);
         for(var i=0;i<frames.Count&&file.Length-file.Position>=FeatureWidth*sizeof(float);i++)
         {
             var row=new float[FeatureWidth];file.ReadExactly(MemoryMarshal.AsBytes(row.AsSpan()));
+            // A power cut can leave a file its length but not its content: from there on it is made again.
+            if(!row.All(float.IsFinite)||row.All(v=>v==0)){file.SetLength((long)i*FeatureWidth*sizeof(float));return;}
             frames[i].ImageFeatures??=row;
         }
     }
@@ -134,6 +136,7 @@ public static class BodyCapture
         using var file=new FileStream(path,FileMode.OpenOrCreate,FileAccess.Write,FileShare.Read,1<<20);
         var rows=(int)(file.Length/(FeatureWidth*sizeof(float)));file.Position=(long)rows*FeatureWidth*sizeof(float);
         for(var i=rows;i<frames.Count&&frames[i].ImageFeatures is { } row;i++)file.Write(MemoryMarshal.AsBytes(row.AsSpan()));
+        file.Flush(true);
     }
     static double? FirstSubjectTime(BodyCaptureRequest request,double after,CancellationToken cancellation)
     {

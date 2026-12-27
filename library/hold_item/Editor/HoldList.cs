@@ -19,11 +19,11 @@ public static class HoldList
 	private static string AskPath => Path.Combine( HoldCharacter.Root, "ask.txt" );
 
 	private static readonly Dictionary<Model, bool> _canHold = new();
-	private static RealTimeSince _listed, _touched, _asked;
+	private static RealTimeSince _listed, _touched, _asked, _answered;
 	private static string _written;
 
-	/// <summary>Why the character asked for last is not open, or null.</summary>
-	private static string _answer;
+	/// <summary>What was asked for last, and why it is not open, or null.</summary>
+	private static string _request, _answer;
 
 	[EditorEvent.Frame]
 	private static void Tick()
@@ -53,9 +53,15 @@ public static class HoldList
 	{
 		if ( !File.Exists( AskPath ) )
 			return;
-		var id = File.ReadAllText( AskPath ).Trim();
+		// One from before the editor was started is not wanted any more.
+		var old = DateTime.UtcNow - File.GetLastWriteTimeUtc( AskPath ) > TimeSpan.FromSeconds( 15 );
+		var request = File.ReadAllText( AskPath ).Trim();
 		File.Delete( AskPath );
-		_answer = HoldItemTool.OpenFor( id );
+		if ( old || request.Length == 0 )
+			return;
+		_answer = HoldItemTool.OpenFor( request.Split( ' ' )[0] );
+		_request = request;
+		_answered = 0f;
 		_listed = 10f;
 	}
 
@@ -68,7 +74,7 @@ public static class HoldList
 		{
 			message = HoldMovie.List( ( renderer, objectTrack ) =>
 			{
-				if ( renderer?.Model is { } model && CanHold( model ) && shown.Add( renderer ) )
+				if ( renderer is { BoneMergeTarget: null, Model: { } model } && CanHold( model ) && shown.Add( renderer ) )
 					found.Add( (renderer, HoldCharacter.FolderName( objectTrack )) );
 			} );
 		}
@@ -94,7 +100,10 @@ public static class HoldList
 		}
 		rows = rows.OrderBy( r => Digits.Replace( r.Name, m => m.Value.PadLeft( 9, '0' ) ), StringComparer.OrdinalIgnoreCase ).ToList();
 
-		var list = new { Version = 1, Message = _answer ?? message, Characters = rows };
+		// Its cause may be gone meanwhile.
+		if ( _answered > 8f )
+			_answer = null;
+		var list = new { Version = 1, Request = _request, Message = _answer ?? message ?? HoldItemTool.Problem, Characters = rows };
 		var text = System.Text.Json.JsonSerializer.Serialize( list );
 		if ( text != _written )
 		{

@@ -442,8 +442,10 @@ detect_foot_contacts :: proc(skeleton: Skeleton, clip: Clip, profile: Body_Profi
 	}
 	still, _ := near(low[:], {}, radius)
 	best, best_sum := 0, [3]f32{}
-	for v in low {
-		if count, sum := near(low[:], v, radius); count > best {
+	// Some of them stand for all in a long clip, whose time would grow with its
+	// square; each still counts all the others.
+	for i := 0; i < len(low); i += max(1, len(low) / 2048) {
+		if count, sum := near(low[:], low[i], radius); count > best {
 			best, best_sum = count, sum
 		}
 	}

@@ -297,6 +297,8 @@ Hold_Live_Character :: struct {
 }
 
 Hold_Live :: struct {
+	// What was asked for last and is done, or refused in the message.
+	request:    string,
 	message:    string,
 	characters: []Hold_Live_Character,
 }
@@ -322,6 +324,7 @@ hold_live_parse :: proc(project, text: string, allocator := context.allocator) -
 		return
 	}
 	live.message = strings.clone(text_of(o, "Message"), allocator)
+	live.request = strings.clone(text_of(o, "Request"), allocator)
 	rows, _ := jsondoc.get(o, "Characters")
 	list := make([dynamic]Hold_Live_Character, allocator)
 	for v in rows.(jsondoc.Array) or_else nil {
@@ -348,12 +351,22 @@ hold_live_delete :: proc(live: ^Hold_Live, allocator := context.allocator) {
 	}
 	delete(live.characters, allocator)
 	delete(live.message, allocator)
+	delete(live.request, allocator)
 	live^ = {}
 }
 
-// Asks the editor for a character: it writes its motion and shows it.
-hold_ask :: proc(s: Services, folder: string) -> bool {
-	return s.files.write_file(join({filepath.dir(folder), "ask.txt"}, context.temp_allocator), transmute([]byte)filepath.base(folder))
+// Asks the editor for a character: it writes its motion and shows it. The
+// request comes back in its list when that is done.
+hold_ask :: proc(s: Services, folder: string, allocator := context.allocator) -> (request: string, ok: bool) {
+	path := join({filepath.dir(folder), "ask.txt"}, context.temp_allocator)
+	next := strings.concatenate({path, ".toolgun"}, context.temp_allocator)
+	request = fmt.aprintf("%s %d", filepath.base(folder), time.to_unix_nanoseconds(time.now()), allocator = allocator)
+	return request, s.files.write_file(next, transmute([]byte)request) && s.files.rename(next, path)
+}
+
+// It was not answered, and is not to be later.
+hold_ask_back :: proc(s: Services, project: string) {
+	s.files.remove_all(join({hold_folder(project, context.temp_allocator), "ask.txt"}, context.temp_allocator))
 }
 
 // The folder of the character shown last, there or here; "" for none.

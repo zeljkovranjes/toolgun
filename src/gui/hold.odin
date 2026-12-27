@@ -61,6 +61,7 @@ Hold_State :: struct {
 	live_text: string,
 	live_at:   u64,
 	asked:     string,
+	request:   string,
 	search:    Field,
 	// Whether the ones that are not in the movie are listed.
 	outside:   bool,
@@ -950,9 +951,15 @@ hold_live_look :: proc(now: u64) {
 		s.live = usecases.hold_live_parse(s.root, text, allocator)
 		ui.again = true
 	}
-	// Loaded, or refused with a message.
-	if s.asked != "" && (now - s.asked_at > 1500 && (s.folder == s.asked && s.opening == nil || s.live.message != "") || now - s.asked_at > 15000) {
+	switch {
+	case s.asked == "":
+	case s.live.request == s.request:
 		replace_text(&s.asked, "")
+		ui.again = true
+	case now - s.asked_at > 15000:
+		usecases.hold_ask_back(app.services, s.root)
+		replace_text(&s.asked, "")
+		replace_text(&s.error, "s&box did not answer. Look whether it is busy or closed.")
 		ui.again = true
 	}
 }
@@ -971,7 +978,10 @@ hold_live_ready :: proc() -> bool {
 @(private = "file")
 hold_ask :: proc(folder: string) {
 	s := &app.hold
-	if !usecases.hold_ask(app.services, folder) {
+	request, ok := usecases.hold_ask(app.services, folder, context.temp_allocator)
+	replace_text(&s.request, request)
+	replace_text(&s.error, "")
+	if !ok {
 		replace_text(&s.error, "Cannot write into the project folder.")
 		return
 	}
@@ -1048,7 +1058,8 @@ hold_characters_panel :: proc() {
 					continue
 				}
 				row_id := clay.ID("hold-character", u32(i))
-				if clicked(row_id) && s.asked == "" && (r.live || r.folder != s.folder) {
+				// Rows scrolled out of the panel are not under the pointer.
+				if clicked(row_id) && hovered(clay.ID("hold-panel")) && s.asked == "" && (r.live || r.folder != s.folder) {
 					if r.live {
 						hold_ask(r.folder)
 					} else {

@@ -132,16 +132,16 @@ public sealed class HoldItemTool
 	{
 		try
 		{
-			if ( _current is { Shown: not null } open && (open.Movie.Closed ? open.Movie.Pending : open.Movie.Alive) )
+			if ( _current is { Shown: { } working } open && (open.Movie.Pending || working.Busy && open.Movie.Alive) )
 			{
-				open.Movie.Closed = false;
 				if ( open.Find( id ) is not { } known )
 					return Gone;
+				open.Movie.Closed = false;
 				open.Load( known.Renderer, known.Track );
 				HoldWindow.Open( open, raise: false );
-				return open.Shown.Problem;
+				return null;
 			}
-			var movie = HoldMovie.Begin( out _, out var missing, switchMode: true );
+			var movie = HoldMovie.Begin( out _, out var missing, switchMode: true, usual: HoldCapture.RangeOf( Path.Combine( HoldCharacter.Root, id ) ) );
 			if ( movie is null )
 				return missing;
 			var tool = new HoldItemTool( movie );
@@ -151,7 +151,7 @@ public sealed class HoldItemTool
 			_current = tool;
 			tool.Load( found.Renderer, found.Track );
 			HoldWindow.Open( tool, raise: false );
-			return tool.Shown.Problem;
+			return null;
 		}
 		catch ( MovieMakerChanged e )
 		{
@@ -160,13 +160,16 @@ public sealed class HoldItemTool
 		}
 	}
 
+	/// <summary>Why the character that is open has no result, or null.</summary>
+	public static string Problem => _current is { Movie.Closed: false, Shown: { } shown } ? shown.Problem : null;
+
 	private const string Gone = "This character is not in the movie any more.";
 
 	private (SkinnedModelRenderer Renderer, IReferenceTrack<SkinnedModelRenderer> Track)? Find( string id )
 	{
 		foreach ( var track in Movie.Characters )
 		{
-			if ( track.Parent is IReferenceTrack parent && HoldCharacter.FolderName( parent.Id ) == id && Movie.Target( track ) is SkinnedModelRenderer { Model: { } model } renderer && CanHold( model ) )
+			if ( track.Parent is IReferenceTrack parent && HoldCharacter.FolderName( parent.Id ) == id && Movie.Target( track ) is SkinnedModelRenderer { BoneMergeTarget: null, Model: { } model } renderer && CanHold( model ) )
 				return (renderer, track);
 		}
 		return null;
