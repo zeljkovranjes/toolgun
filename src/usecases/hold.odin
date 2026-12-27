@@ -925,7 +925,21 @@ hold_model_at :: proc(item: ^Hold_Item, x: weapon.XForm) -> weapon.XForm {
 // The hand the first of two items is in. Unless one is chosen it is the hand the
 // item hangs from, so nothing else that is set moves the two.
 hold_main :: proc(session: ^Hold_Session) -> hold.Side {
-	return session.document.main.? or_else session.fallback
+	return hold_main_said(&session.document).? or_else session.fallback
+}
+
+// The main hand as it is chosen, or as the holds that were set have it; nil when
+// neither says.
+hold_main_said :: proc(d: ^hold.Document) -> Maybe(hold.Side) {
+	if d.main != nil {
+		return d.main
+	}
+	for b in d.blocks {
+		if b.kind == .Left || b.kind == .Right {
+			return b.kind == .Left ? hold.Side.Left : hold.Side.Right
+		}
+	}
+	return nil
 }
 
 // Chooses the main hand, nil for automatic. Two items change hands together,
@@ -985,12 +999,15 @@ hold_session_fit :: proc(s: Services, session: ^Hold_Session, allocator := conte
 	motion.lies = lying(session, 0, &session.item)
 	r.has_other = session.other.item_path != ""
 	if r.has_other {
-		main := hold_main(session)
 		if session.with == "" {
-			document.main = main
+			document.main = hold_main_said(&document)
 		}
 		if len(document.blocks) == 0 {
 			// The other hand has the other item.
+			main := hold_main(session)
+			if session.with == "" {
+				document.main = main
+			}
 			document.hands = {main}
 		}
 	}

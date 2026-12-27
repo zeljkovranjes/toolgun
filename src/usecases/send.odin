@@ -238,7 +238,9 @@ send_target :: proc(s: Services, folder, engine: string, meshes := true) -> (tar
 				continue
 			}
 			if turn, same := same_body(found.skeleton, skeleton); same && linalg.angle_between(turn, quaternion128(1)) < math.to_radians(f32(1)) {
-				found.standing = stood_up(found.skeleton)
+				if up := stood_up(found.skeleton); len(up.bones) > 0 {
+					found.standing = up
+				}
 				return found, ""
 			}
 		}
@@ -283,6 +285,10 @@ stood_up :: proc(skeleton: domain.Skeleton) -> (standing: domain.Skeleton) {
 		if bone.parent < 0 {
 			bone.rest.translation.z -= low
 		}
+	}
+	// One that bends far over was no lying one.
+	if !domain.rest_stands(standing, mapping) {
+		return {}
 	}
 	return
 }

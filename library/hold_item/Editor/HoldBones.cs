@@ -91,6 +91,10 @@ public static class HoldBones
 			return Rotation.Identity;
 		static Vector3 At( BoneCollection.Bone bone ) => bone.LocalTransform.Position;
 		var up = Quarter( At( head ) - At( hips ) );
+		// One that bends over or goes on all fours stands: its feet are not opposite its head.
+		var feet = model.Bones.AllBones.Where( b => Words( b.Name ).Any( w => w is "foot" or "ankle" ) && !Words( b.Name ).Any( Helper.Contains ) ).Select( At ).ToArray();
+		if ( up == Vector3.Up || feet.Length == 0 || (At( hips ) - feet.Aggregate( Vector3.Zero, ( a, b ) => a + b ) / feet.Length).Normal.Dot( up ) < .7f )
+			return Rotation.Identity;
 		var forward = Quarter( Vector3.Cross( At( left ) - At( right ), up ) );
 		return forward.Dot( up ) == 0f ? Rotation.LookAt( forward, up ) : Rotation.Identity;
 	}

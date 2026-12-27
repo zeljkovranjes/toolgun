@@ -788,7 +788,7 @@ hold_poll :: proc() {
 			} else {
 				if session.document.main == nil && session.other.item_path == "" && hold_item_of(0).result != nil {
 					// The first stays in the hand it is in.
-					session.document.main = hold_item_of(0).result.main
+					session.document.main = usecases.hold_main_said(&session.document).? or_else hold_item_of(0).result.main
 				}
 				session.other.item_path = path
 			}

@@ -350,7 +350,7 @@ public sealed class HoldCharacter
 		if ( Which == 1 )
 		{
 			// The first stays in the hand it is in.
-			Document.Main ??= main;
+			Document.Main ??= Document.Blocks.FirstOrDefault( b => b.Kind is "left" or "right" )?.Kind ?? main;
 			Document.Other ??= new();
 		}
 		_items[Which] = item;

@@ -857,6 +857,15 @@ each_hand_holds_an_item_of_its_own :: proc(t: ^testing.T) {
 			testing.expectf(t, gap < .6, "the %v palm is %v in off its item in frame %d", pair.side, gap, f)
 		}
 	}
+	// A hold that says its hand and no main hand, as older ones do: the other
+	// item is in the other one.
+	for side in ([2]string{"left", "right"}) {
+		_, old, old_ok := fitted(t, s, session_folder, sword, fmt.tprintf(`{{"Item": %q, "Blocks": [{{"To": 1.2, "Kind": %q}}, {{"To": 2.5, "Kind": %q}}], "Other": {{"Item": %q}}}}`, sword, side, side, cup))
+		if old_ok {
+			testing.expect_value(t, old.main, side == "left" ? hold.Side.Left : hold.Side.Right)
+			testing.expect_value(t, old.other.main, side == "left" ? hold.Side.Right : hold.Side.Left)
+		}
+	}
 	// The file keeps the second item, and both come out for s&box.
 	testing.expect_value(t, usecases.hold_document_save(s, &session), "")
 	again: usecases.Hold_Session
