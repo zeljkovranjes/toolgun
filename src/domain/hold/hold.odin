@@ -32,6 +32,56 @@ Block :: struct {
 	// How sure the detection is, 0 to 1; 1 for one set by hand.
 	sure:     f32,
 	adjust:   Adjust,
+	// Where it is while nothing holds it.
+	rest:     Rest,
+}
+
+Rest :: enum u8 {
+	// It drops to the floor. Before anyone takes it, it lies there, or where
+	// it is in the scene.
+	Fall,
+	// In the air, where it was let go.
+	Stay,
+	// Put back to where it was taken from.
+	Back,
+	// Carried on the body, by the hip or across the back.
+	Hip,
+	Shoulders,
+}
+REST_IDS := [Rest]string{.Fall = "fall", .Stay = "stay", .Back = "back", .Hip = "hip", .Shoulders = "shoulders"}
+
+// Where a hand goes for a moment, before it comes back to what it did.
+Place :: enum u8 {
+	// A spot on the item.
+	Item,
+	Hip,
+	Chest,
+	Back,
+}
+PLACE_IDS := [Place]string{.Item = "item", .Hip = "hip", .Chest = "chest", .Back = "back"}
+
+// The hand is there at at for stay seconds; ease is how long the way takes.
+Action :: struct {
+	at, stay, ease: f32,
+	side:           Side,
+	place:          Place,
+	// On the item's surface, and the way out of it there; without one it is
+	// taken from the side.
+	spot, out:      Vec3,
+	turn:           Vec3,
+	close:          f32,
+	// Moves with one number above 0 were made together, such as a reload.
+	group:          int,
+}
+
+// A part of the item away from its place from at for stay seconds: by move and
+// turn, or with the hand that takes it.
+Part_Move :: struct {
+	part:           string,
+	at, stay, ease: f32,
+	move, turn:     Vec3,
+	hand:           Maybe(Side),
+	group:          int,
 }
 
 // Moves in the item's own space (inches), turns as degrees about its axes.
@@ -39,13 +89,25 @@ Hand_Adjust :: struct {
 	move, turn: Vec3,
 	// Above 0 closes the fingers further, below opens them.
 	close:      f32,
+	// The same for each by itself.
+	fingers:    [weapon.Finger_Kind]f32,
 }
+
+// The index finger of the hand at the trigger.
+Trigger :: enum u8 {
+	// Set elsewhere, or on it only while it is used.
+	Auto,
+	On,
+	Along,
+}
+TRIGGER_IDS := [Trigger]string{.Auto = "auto", .On = "on", .Along = "along"}
 
 Adjust :: struct {
 	move, turn: Vec3,
 	hands:      [Side]Hand_Adjust,
 	// Degrees the elbow is turned outwards.
 	elbows:     [Side]f32,
+	trigger:    Trigger,
 }
 
 // An adjustment around one moment, faded in and out over width seconds.
@@ -69,8 +131,17 @@ Document :: struct {
 	head:    f32,
 	// The hand further out on the item, moved along it from its place, inches.
 	front:   f32,
+	// How far an item in one hand is rolled so that its top is up, 0 to 1. nil
+	// does it for a weapon that points somewhere and is far from upright, as
+	// in a motion that was recorded without one.
+	upright: Maybe(f32),
+	// The hands it may have; another item has the other.
+	hands:   bit_set[Side],
+	// By their time.
+	actions: []Action,
+	parts:   []Part_Move,
 }
-DOCUMENT_DEFAULT :: Document{calm = .4, weight = .3, head = .7}
+DOCUMENT_DEFAULT :: Document{calm = .4, weight = .3, head = .7, hands = {.Left, .Right}}
 
 Spot :: enum u8 {
 	Main,
@@ -90,6 +161,10 @@ USE_IDS := [Use_Kind]string{.None = "none", .Shoulder = "shoulder", .Eyes = "eye
 // How an item is held, in its own space (+X where it points, +Z its top).
 Item :: struct {
 	hands:   [Spot][Side]weapon.Hand_Pose,
+	// The hand at the main grip with its index finger beside the trigger
+	// instead of on it, for an item with one.
+	along:   [Side]weapon.Hand_Pose,
+	has_trigger: bool,
 	has:     [Spot]bool,
 	// How far the support hand may slide along X from its spot.
 	slide:   [2]f32,
@@ -110,6 +185,10 @@ Motion :: struct {
 	skeleton: ^weapon.Skeleton,
 	// Local to the parent, bones of frame 0 first.
 	locals:   []XForm,
+	// Where the item is in the scene when nobody has it yet.
+	lies:     Maybe(XForm),
+	// How wide the character's trunk and head are, 1 or 0 for a human.
+	wide:     f32,
 }
 
 Mark_Kind :: enum u8 {
@@ -120,8 +199,10 @@ Mark_Kind :: enum u8 {
 	Wrist,
 	// The detection was not sure of a block.
 	Unsure,
+	// The only hand that holds the item goes elsewhere.
+	Away,
 }
-MARK_IDS := [Mark_Kind]string{.Reach = "reach", .Jerk = "jerk", .Wrist = "wrist", .Unsure = "unsure"}
+MARK_IDS := [Mark_Kind]string{.Reach = "reach", .Jerk = "jerk", .Wrist = "wrist", .Unsure = "unsure", .Away = "away"}
 
 Mark :: struct {
 	from, to: f32,
@@ -135,10 +216,17 @@ Result :: struct {
 	// The item in each frame.
 	item:    []XForm,
 	main:    Side,
+	upright: f32,
 	blocks:  []Block,
 	marks:   []Mark,
 	// The bones that were changed.
 	changed: []bool,
+	// The parts that move: how each is moved from its place, in the item's
+	// space, frames of the first part first.
+	parts:   []string,
+	moved:   []XForm,
+	// Who carries it too.
+	partner: Partner_Result,
 	// Palm to its spot while it holds, inches.
 	worst_gap, mean_gap: f32,
 }
@@ -172,6 +260,9 @@ adjust_add :: proc "contextless" (to: ^Adjust, a: Adjust, w: f32) {
 		to.hands[side].turn += a.hands[side].turn * w
 		to.hands[side].close += a.hands[side].close * w
 		to.elbows[side] += a.elbows[side] * w
+		for kind in weapon.Finger_Kind {
+			to.hands[side].fingers[kind] += a.hands[side].fingers[kind] * w
+		}
 	}
 }
 

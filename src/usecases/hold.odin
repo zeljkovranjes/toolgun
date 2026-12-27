@@ -4,6 +4,7 @@ import "core:encoding/endian"
 import "core:fmt"
 import "core:math"
 import "core:path/filepath"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 
@@ -18,6 +19,12 @@ import "../jsondoc"
 
 HOLD_ITEM_EXTENSION :: ".hold_item.json"
 HOLD_VERSION :: 1
+// Written once something is set that Toolgun before 0.1.49 would leave out.
+@(private = "file")
+HOLD_VERSION_MORE :: 2
+// Raised when the hands on an item are found in a better way: one prepared
+// before is prepared again when it is used.
+HOLD_GRIP :: 2
 
 Hold_Item :: struct {
 	name:    string,
@@ -26,11 +33,22 @@ Hold_Item :: struct {
 	source:  string,
 	mesh:    string,
 	kind:    string,
+	grip:    int,
+	// Its hands were corrected by someone.
+	kept:    bool,
 	// From the model's own space to the space the hands are in.
 	placed:  weapon.XForm,
 	held:    [weapon.Character_Kind]hold.Item,
 	has:     bit_set[weapon.Character_Kind],
 	notes:   []string,
+	// What s&box says of it can move by itself.
+	parts:   []Hold_Part,
+}
+
+Hold_Part :: struct {
+	name: string,
+	// Where it is fixed, in the space the hands are in.
+	at:   weapon.Vec3,
 }
 
 // ---- preparing an item ----
@@ -43,6 +61,7 @@ BOX_THICKNESS :: f32(6.5)
 hold_item_prepare :: proc(s: Services, path, to: string, use: Maybe(hold.Use_Kind) = nil, type: Maybe(weapon.Weapon_Type) = nil, allocator := context.allocator, engine := "") -> (item: Hold_Item, error: string) {
 	context.allocator = allocator
 	item.name = strings.clone(filepath.stem(path))
+	item.grip = HOLD_GRIP
 	item.source = s.files.absolute_path(path, allocator)
 	item.mesh = item.source
 	switch strings.to_lower(filepath.ext(path), context.temp_allocator) {
@@ -92,6 +111,13 @@ hold_item_prepare :: proc(s: Services, path, to: string, use: Maybe(hold.Use_Kin
 			out.use_at = {out.low.x, 0, (out.low.z + out.high.z) / 2}
 		} else if session.has_grip {
 			main := session.grip.right
+			if session.grip.right_request.weapon != nil && (firearm || t == .Melee) {
+				along, known := weapon.rewrap(&session.grip.right_request, session.analysis, &main)
+				if known {
+					out.has_trigger = true
+					out.along = {.Right = along, .Left = mirrored(&along, right, left)}
+				}
+			}
 			out.hands[.Main][.Right] = main
 			out.hands[.Main][.Left] = mirrored(&main, right, left)
 			out.has[.Main] = true
@@ -116,7 +142,7 @@ hold_item_prepare :: proc(s: Services, path, to: string, use: Maybe(hold.Use_Kin
 				out.use_at = {out.low.x, 0, a.bore_start.z - 1.5}
 			}
 		}
-		if k, chosen := use.?; chosen {
+		if k, chosen := use.?; chosen && k != out.use {
 			out.use = k
 			if k != .Shoulder && k != .Chest {
 				// A rim, a mouthpiece, an earpiece: its top, on the near side.
@@ -226,7 +252,7 @@ put_xform :: proc(b: ^strings.Builder, x: weapon.XForm) {
 
 hold_item_text :: proc(item: ^Hold_Item, allocator := context.allocator) -> string {
 	b := strings.builder_make(allocator)
-	fmt.sbprintf(&b, "{{\n  \"Version\": %d,\n  \"Name\": ", HOLD_VERSION)
+	fmt.sbprintf(&b, "{{\n  \"Version\": %d,\n  \"Grip\": %d,\n  \"Kept\": %d,\n  \"Name\": ", HOLD_VERSION, item.grip, item.kept ? 1 : 0)
 	put_text(&b, item.name)
 	strings.write_string(&b, ",\n  \"Source\": ")
 	put_text(&b, item.source)
@@ -251,28 +277,66 @@ hold_item_text :: proc(item: ^Hold_Item, allocator := context.allocator) -> stri
 		put(&b, h.low.x, h.low.y, h.low.z)
 		strings.write_string(&b, ",\n      \"High\": ")
 		put(&b, h.high.x, h.high.y, h.high.z)
-		for spot in hold.Spot {
-			if !h.has[spot] {
-				continue
+		for side in weapon.Side {
+			name := side == .Left ? "Left" : "Right"
+			if h.has[.Main] {
+				hand_put(&b, "Main", name, &h.hands[.Main][side])
 			}
-			for side in weapon.Side {
-				p := &h.hands[spot][side]
-				fmt.sbprintf(&b, ",\n      \"%s%s\": {{\"Wrist\": ", spot == .Main ? "Main" : "Support", side == .Left ? "Left" : "Right")
-				put_xform(&b, p.wrist)
-				strings.write_string(&b, ", \"Fingers\": [")
-				for kind, i in weapon.Finger_Kind {
-					if i > 0 {
-						strings.write_string(&b, ", ")
-					}
-					put(&b, kind in p.has ? f32(p.flex_count[kind]) : 0, p.flex[kind][0], p.flex[kind][1], p.flex[kind][2], p.spread[kind])
-				}
-				fmt.sbprintf(&b, "], \"Thumb\": %v}}", p.thumb_opposition)
+			if h.has[.Support] {
+				hand_put(&b, "Support", name, &h.hands[.Support][side])
+			}
+			if h.has_trigger {
+				hand_put(&b, "Along", name, &h.along[side])
 			}
 		}
 		strings.write_string(&b, "\n    }")
 	}
 	strings.write_string(&b, "\n  }\n}\n")
 	return strings.to_string(b)
+}
+
+@(private = "file")
+hand_put :: proc(b: ^strings.Builder, spot, side: string, p: ^weapon.Hand_Pose) {
+	fmt.sbprintf(b, ",\n      \"%s%s\": {{\"Wrist\": ", spot, side)
+	put_xform(b, p.wrist)
+	strings.write_string(b, ", \"Fingers\": [")
+	for kind, i in weapon.Finger_Kind {
+		if i > 0 {
+			strings.write_string(b, ", ")
+		}
+		put(b, kind in p.has ? f32(p.flex_count[kind]) : 0, p.flex[kind][0], p.flex[kind][1], p.flex[kind][2], p.spread[kind])
+	}
+	fmt.sbprintf(b, "], \"Thumb\": %v}}", p.thumb_opposition)
+}
+
+// Whether it is there, and whether it can be read.
+@(private = "file")
+hand_read :: proc(h: jsondoc.Object, spot: string, side: weapon.Side) -> (pose: weapon.Hand_Pose, has, ok: bool) {
+	p_value, _ := jsondoc.get(h, fmt.tprintf("%s%s", spot, side == .Left ? "Left" : "Right"))
+	p, is := p_value.(jsondoc.Object)
+	if !is {
+		return pose, false, true
+	}
+	pose.wrist = xform_of(p, "Wrist") or_return
+	fingers_value, _ := jsondoc.get(p, "Fingers")
+	fingers, _ := fingers_value.(jsondoc.Array)
+	if len(fingers) != len(weapon.Finger_Kind) {
+		return
+	}
+	for finger, i in weapon.Finger_Kind {
+		f: [5]f32
+		if !floats_of(fingers[i], f[:]) {
+			return
+		}
+		if count := int(f[0]); count >= 1 && count <= 3 {
+			pose.has += {finger}
+			pose.flex_count[finger] = count
+			pose.flex[finger] = {f[1], f[2], f[3]}
+			pose.spread[finger] = f[4]
+		}
+	}
+	pose.thumb_opposition = number(p, "Thumb", 0)
+	return pose, true, true
 }
 
 @(private = "file")
@@ -335,10 +399,32 @@ read_object :: proc(s: Services, path: string) -> (o: jsondoc.Object, error: str
 	if !is {
 		return nil, fmt.tprintf("%s is not a Hold item file.", filepath.base(path))
 	}
-	if number(object, "Version", 0) > HOLD_VERSION {
+	if number(object, "Version", 0) > HOLD_VERSION_MORE {
 		return nil, fmt.tprintf("%s was made by a newer Toolgun. Update Toolgun.", filepath.base(path))
 	}
 	return object, ""
+}
+
+// Written by s&box beside the item. Nothing is wrong without it.
+@(private = "file")
+hold_parts_read :: proc(s: Services, path: string, placed: weapon.XForm) -> []Hold_Part {
+	beside := fmt.tprintf("%s.parts.json", strings.trim_suffix(path, ".hold_item.json"))
+	if s.files.kind(beside) != .File {
+		return nil
+	}
+	o, error := read_object(s, beside)
+	list, _ := jsondoc.get(o, "Parts")
+	if error != "" {
+		return nil
+	}
+	parts := make([dynamic]Hold_Part)
+	for value in list.(jsondoc.Array) or_else nil {
+		at: [3]f32
+		if part, is := value.(jsondoc.Object); is && text_of(part, "Name") != "" && floats(part, "At", at[:]) {
+			append(&parts, Hold_Part{strings.clone(text_of(part, "Name")), weapon.transform_point(placed, at)})
+		}
+	}
+	return parts[:]
 }
 
 hold_item_read :: proc(s: Services, path: string, allocator := context.allocator) -> (item: Hold_Item, error: string) {
@@ -350,6 +436,8 @@ hold_item_read :: proc(s: Services, path: string, allocator := context.allocator
 	broken := fmt.aprintf("%s is damaged. Prepare the item again.", filepath.base(path))
 	item.name, item.source, item.kind = strings.clone(text_of(o, "Name")), strings.clone(text_of(o, "Source")), strings.clone(text_of(o, "Kind"))
 	item.mesh = strings.clone(text_of(o, "Mesh"))
+	item.grip = int(number(o, "Grip", 1))
+	item.kept = number(o, "Kept", 0) > 0
 	// Moved with its project.
 	if s.files.kind(item.mesh) != .File {
 		if beside := join({filepath.dir(path), filepath.base(item.mesh)}, context.temp_allocator); s.files.kind(beside) == .File {
@@ -360,6 +448,7 @@ hold_item_read :: proc(s: Services, path: string, allocator := context.allocator
 	if item.placed, ok = xform_of(o, "Placed"); !ok {
 		return item, broken
 	}
+	item.parts = hold_parts_read(s, path, item.placed)
 	held_value, _ := jsondoc.get(o, "Held")
 	for m in held_value.(jsondoc.Object) or_else nil {
 		kind, known := weapon.character_kind_from(m.key)
@@ -387,39 +476,18 @@ hold_item_read :: proc(s: Services, path: string, allocator := context.allocator
 				out.use = use
 			}
 		}
-		for spot in hold.Spot {
-			got := 0
-			for side in weapon.Side {
-				p_value, _ := jsondoc.get(h, fmt.tprintf("%s%s", spot == .Main ? "Main" : "Support", side == .Left ? "Left" : "Right"))
-				p, has := p_value.(jsondoc.Object)
-				if !has {
-					continue
-				}
-				pose := &out.hands[spot][side]
-				if pose.wrist, ok = xform_of(p, "Wrist"); !ok {
-					return item, broken
-				}
-				fingers_value, _ := jsondoc.get(p, "Fingers")
-				fingers, _ := fingers_value.(jsondoc.Array)
-				if len(fingers) != len(weapon.Finger_Kind) {
-					return item, broken
-				}
-				for finger, i in weapon.Finger_Kind {
-					f: [5]f32
-					if !floats_of(fingers[i], f[:]) {
-						return item, broken
-					}
-					if count := int(f[0]); count >= 1 && count <= 3 {
-						pose.has += {finger}
-						pose.flex_count[finger] = count
-						pose.flex[finger] = {f[1], f[2], f[3]}
-						pose.spread[finger] = f[4]
-					}
-				}
-				pose.thumb_opposition = number(p, "Thumb", 0)
-				got += 1
+		for side in weapon.Side {
+			main, has_main, main_ok := hand_read(h, "Main", side)
+			support, has_support, support_ok := hand_read(h, "Support", side)
+			along, has_along, along_ok := hand_read(h, "Along", side)
+			if !main_ok || !support_ok || !along_ok {
+				return item, broken
 			}
-			out.has[spot] = got == 2
+			out.hands[.Main][side], out.hands[.Support][side], out.along[side] = main, support, along
+			// Both hands or none.
+			out.has[.Main] = has_main && (side == .Right || out.has[.Main])
+			out.has[.Support] = has_support && (side == .Right || out.has[.Support])
+			out.has_trigger = has_along && (side == .Right || out.has_trigger)
 		}
 		if out.has[.Main] {
 			item.has += {kind}
@@ -448,10 +516,33 @@ Hold_Session :: struct {
 	item_path: string,
 	item:      Hold_Item,
 	document:  hold.Document,
+	// A second item, for the hand the first one leaves free; no path is none.
+	other:     Hold_Other,
+	// Where the two are in the scene when nothing carries them, as models.
+	lies:      [2]Maybe(weapon.XForm),
 	// The hand the item hangs from in the scene.
 	fallback:  hold.Side,
+	// The name of the folder of who carries the item too, "" for nobody.
+	with:      string,
 	// Raised with every change, by whoever makes it.
 	revision:  int,
+	// How often hands were kept with an item.
+	kept:      int,
+}
+
+Hold_Other :: struct {
+	item_path: string,
+	item:      Hold_Item,
+	document:  hold.Document,
+}
+
+// Both items in one motion: motion and changed are of the two together.
+Hold_Result :: struct {
+	using first: hold.Result,
+	other:       hold.Result,
+	has_other:   bool,
+	// The motion of who carries it too, for their folder.
+	with:        Hold_Session,
 }
 
 hold_session_read :: proc(s: Services, folder: string, allocator := context.allocator) -> (session: Hold_Session, error: string) {
@@ -510,6 +601,7 @@ hold_session_read :: proc(s: Services, folder: string, allocator := context.allo
 	if session.rig, ok = weapon.character_rig_from(session.motion.skeleton, session.character == .Citizen); !ok || !session.rig.has_left {
 		return session, "This character has no two arms with hands that Toolgun recognises."
 	}
+	session.motion.wide = session.character == .Citizen ? 1.45 : 1
 	session.fallback = text_of(o, "HangsFrom") == "left" ? .Left : .Right
 	models_value, _ := jsondoc.get(o, "Models")
 	models := make([dynamic]string)
@@ -521,7 +613,7 @@ hold_session_read :: proc(s: Services, folder: string, allocator := context.allo
 	session.models = models[:]
 	session.groups, _ = strconv.parse_u64(text_of(o, "BodyGroups"))
 	session.item_path = strings.clone(text_of(o, "Item"))
-	session.document = hold.DOCUMENT_DEFAULT
+	session.document, session.other.document = hold.DOCUMENT_DEFAULT, hold.DOCUMENT_DEFAULT
 	error = hold_document_load(s, &session)
 	return
 }
@@ -546,11 +638,18 @@ adjust_read :: proc(v: jsondoc.Value) -> (a: hold.Adjust) {
 		return floats(o, key, f[:]) ? f : {}
 	}
 	a.move, a.turn = three(o, "Move"), three(o, "Turn")
+	a.trigger, _ = id_of(hold.TRIGGER_IDS, text_of(o, "Trigger"))
 	for side in hold.Side {
 		name := side == .Left ? "Left" : "Right"
 		h_value, _ := jsondoc.get(o, name)
 		h, _ := h_value.(jsondoc.Object)
-		a.hands[side] = {three(h, "Move"), three(h, "Turn"), number(h, "Close", 0)}
+		a.hands[side] = {move = three(h, "Move"), turn = three(h, "Turn"), close = number(h, "Close", 0)}
+		each: [len(weapon.Finger_Kind)]f32
+		if floats(h, "Fingers", each[:]) {
+			for kind, i in weapon.Finger_Kind {
+				a.hands[side].fingers[kind] = each[i]
+			}
+		}
 		a.elbows[side] = number(h, "Elbow", 0)
 	}
 	return
@@ -568,8 +667,11 @@ adjust_put :: proc(b: ^strings.Builder, a: hold.Adjust) {
 		put(b, h.move.x, h.move.y, h.move.z)
 		strings.write_string(b, ", \"Turn\": ")
 		put(b, h.turn.x, h.turn.y, h.turn.z)
-		fmt.sbprintf(b, ", \"Close\": %v, \"Elbow\": %v}}", h.close, a.elbows[side])
+		fmt.sbprintf(b, ", \"Close\": %v, \"Elbow\": %v, \"Fingers\": ", h.close, a.elbows[side])
+		put(b, h.fingers[.Thumb], h.fingers[.Index], h.fingers[.Middle], h.fingers[.Ring], h.fingers[.Pinky])
+		strings.write_string(b, "}")
 	}
+	fmt.sbprintf(b, ", \"Trigger\": \"%s\"", hold.TRIGGER_IDS[a.trigger])
 	strings.write_string(b, "}")
 }
 
@@ -584,84 +686,235 @@ hold_document_load :: proc(s: Services, session: ^Hold_Session, allocator := con
 		return strings.clone(read_error, allocator)
 	}
 	context.allocator = allocator
-	d := hold.DOCUMENT_DEFAULT
-	switch text_of(o, "Main") {
-	case "left":
-		d.main = .Left
-	case "right":
-		d.main = .Right
+	if session.document, error = document_read(o); error != "" {
+		return
 	}
+	session.revision, session.kept = int(number(o, "Revision", 0)), int(number(o, "Kept", 0))
+	if item := text_of(o, "Item"); item != "" {
+		session.item_path = item_beside(s, session.folder, item)
+	}
+	session.with = strings.clone(text_of(o, "With"))
+	session.lies = {}
+	if x, known := xform_of(o, "Lies"); known {
+		session.lies[0] = x
+	}
+	session.other.item_path = ""
+	other_value, _ := jsondoc.get(o, "Other")
+	if other, is := other_value.(jsondoc.Object); is {
+		if session.other.document, error = document_read(other); error != "" {
+			return
+		}
+		session.other.item_path = item_beside(s, session.folder, text_of(other, "Item"))
+		if x, known := xform_of(other, "Lies"); known {
+			session.lies[1] = x
+		}
+	}
+	return ""
+}
+
+// Where it was, or beside the motion when it moved with its project.
+@(private = "file")
+item_beside :: proc(s: Services, folder, item: string) -> string {
+	if item != "" && s.files.kind(item) != .File {
+		if beside := join({filepath.dir(folder), "items", filepath.base(item)}, context.temp_allocator); s.files.kind(beside) == .File {
+			return strings.clone(beside)
+		}
+	}
+	return strings.clone(item)
+}
+
+@(private = "file")
+side_of :: proc(o: jsondoc.Object, key: string) -> Maybe(hold.Side) {
+	switch text_of(o, key) {
+	case "left":
+		return .Left
+	case "right":
+		return .Right
+	}
+	return nil
+}
+
+@(private = "file")
+id_of :: proc(ids: [$E]string, id: string) -> (value: E, ok: bool) {
+	for name, v in ids {
+		if name == id {
+			return v, true
+		}
+	}
+	return
+}
+
+@(private = "file")
+objects :: proc(o: jsondoc.Object, key: string) -> []jsondoc.Object {
+	value, _ := jsondoc.get(o, key)
+	out := make([dynamic]jsondoc.Object, context.temp_allocator)
+	for v in value.(jsondoc.Array) or_else nil {
+		if row, is := v.(jsondoc.Object); is {
+			append(&out, row)
+		}
+	}
+	return out[:]
+}
+
+@(private = "file")
+document_read :: proc(o: jsondoc.Object) -> (d: hold.Document, error: string) {
+	three :: proc(o: jsondoc.Object, key: string) -> weapon.Vec3 {
+		f: [3]f32
+		return floats(o, key, f[:]) ? f : {}
+	}
+	d = hold.DOCUMENT_DEFAULT
+	d.main = side_of(o, "Main")
 	d.calm, d.weight, d.head = clamp(number(o, "Calm", d.calm), 0, 1), clamp(number(o, "Weight", d.weight), 0, 1), clamp(number(o, "Head", d.head), 0, 1)
 	d.front = clamp(number(o, "Front", 0), -20, 20)
+	if upright := number(o, "Upright", -1); upright >= 0 {
+		d.upright = min(upright, 1)
+	}
 	adjust, _ := jsondoc.get(o, "Adjust")
 	d.adjust = adjust_read(adjust)
-	blocks_value, _ := jsondoc.get(o, "Blocks")
 	blocks := make([dynamic]hold.Block)
 	end: f32
-	for v in blocks_value.(jsondoc.Array) or_else nil {
-		b, _ := v.(jsondoc.Object)
-		block := hold.Block{from = end, to = number(b, "To", 0), ease = clamp(number(b, "Ease", .35), 0, 5), sure = number(b, "Sure", 1)}
-		known := false
-		for id, kind in hold.BLOCK_KIND_IDS {
-			if id == text_of(b, "Kind") {
-				block.kind, known = kind, true
-			}
-		}
+	for b in objects(o, "Blocks") {
+		block := hold.Block{from = end, to = number(b, "To", 0), ease = clamp(number(b, "Ease", hold.EASE_DEFAULT), 0, 5), sure = number(b, "Sure", 1)}
+		known: bool
+		block.kind, known = id_of(hold.BLOCK_KIND_IDS, text_of(b, "Kind"))
 		if !known || block.to <= end {
-			return "hold.json has a block that makes no sense."
+			return d, "hold.json has a block that makes no sense."
 		}
+		block.rest, _ = id_of(hold.REST_IDS, text_of(b, "Rest"))
 		own, _ := jsondoc.get(b, "Adjust")
 		block.adjust = adjust_read(own)
 		append(&blocks, block)
 		end = block.to
 	}
 	d.blocks = blocks[:]
-	moments_value, _ := jsondoc.get(o, "Moments")
 	moments := make([dynamic]hold.Moment)
-	for v in moments_value.(jsondoc.Array) or_else nil {
-		m, _ := v.(jsondoc.Object)
+	for m in objects(o, "Moments") {
 		own, _ := jsondoc.get(m, "Adjust")
 		append(&moments, hold.Moment{number(m, "At", 0), max(number(m, "Width", .3), 0), adjust_read(own)})
 	}
 	d.moments = moments[:]
-	session.document = d
-	session.revision = int(number(o, "Revision", 0))
-	if item := text_of(o, "Item"); item != "" {
-		session.item_path = strings.clone(item)
-		// Moved with its project.
-		if s.files.kind(item) != .File {
-			if beside := join({filepath.dir(session.folder), "items", filepath.base(item)}, context.temp_allocator); s.files.kind(beside) == .File {
-				session.item_path = strings.clone(beside)
-			}
+	actions := make([dynamic]hold.Action)
+	for a in objects(o, "Actions") {
+		action := hold.Action{at = number(a, "At", 0), stay = clamp(number(a, "Stay", .2), 0, 60), ease = clamp(number(a, "Ease", .3), 0, 5), spot = three(a, "Spot"), out = three(a, "Out"), turn = three(a, "Turn"), close = number(a, "Close", 0), group = int(number(a, "Group", 0))}
+		action.side = side_of(a, "Side").? or_else .Left
+		action.place, _ = id_of(hold.PLACE_IDS, text_of(a, "Place"))
+		append(&actions, action)
+	}
+	slice.stable_sort_by(actions[:], proc(a, b: hold.Action) -> bool {return a.at < b.at})
+	d.actions = actions[:]
+	parts := make([dynamic]hold.Part_Move)
+	for m in objects(o, "Parts") {
+		append(&parts, hold.Part_Move{strings.clone(text_of(m, "Part")), number(m, "At", 0), clamp(number(m, "Stay", .1), 0, 600), clamp(number(m, "Ease", .08), 0, 5), three(m, "Move"), three(m, "Turn"), side_of(m, "Hand"), int(number(m, "Group", 0))})
+	}
+	d.parts = parts[:]
+	return d, ""
+}
+
+@(private = "file")
+is_new :: proc(d: ^hold.Document) -> bool {
+	fingers :: proc(a: ^hold.Adjust) -> bool {
+		return a.trigger != .Auto || a.hands[.Left].fingers != {} || a.hands[.Right].fingers != {}
+	}
+	for &b in d.blocks {
+		if b.rest != .Fall || fingers(&b.adjust) {
+			return true
 		}
 	}
-	return ""
+	for &m in d.moments {
+		if fingers(&m.adjust) {
+			return true
+		}
+	}
+	return len(d.actions) + len(d.parts) > 0 || d.upright != nil || fingers(&d.adjust)
 }
 
 hold_document_text :: proc(session: ^Hold_Session, allocator := context.allocator) -> string {
-	d := &session.document
 	b := strings.builder_make(allocator)
-	fmt.sbprintf(&b, "{{\n  \"Version\": %d,\n  \"Revision\": %d,\n  \"Item\": ", HOLD_VERSION, session.revision)
+	fmt.sbprintf(&b, "{{\n  \"Version\": %d,\n  \"Revision\": %d,\n  \"Kept\": %d,\n  \"Item\": ", session.with != "" || session.other.item_path != "" || is_new(&session.document) ? HOLD_VERSION_MORE : HOLD_VERSION, session.revision, session.kept)
+	lies_put :: proc(b: ^strings.Builder, lies: Maybe(weapon.XForm)) {
+		if x, known := lies.?; known {
+			strings.write_string(b, ",\n  \"Lies\": ")
+			put_xform(b, x)
+		}
+	}
 	put_text(&b, session.item_path)
-	if main, set := d.main.?; set {
-		fmt.sbprintf(&b, ",\n  \"Main\": \"%s\"", main == .Left ? "left" : "right")
+	lies_put(&b, session.lies[0])
+	if session.with != "" {
+		strings.write_string(&b, ",\n  \"With\": ")
+		put_text(&b, session.with)
 	}
-	fmt.sbprintf(&b, ",\n  \"Calm\": %v,\n  \"Weight\": %v,\n  \"Head\": %v,\n  \"Front\": %v,\n  \"Adjust\": ", d.calm, d.weight, d.head, d.front)
-	adjust_put(&b, d.adjust)
-	strings.write_string(&b, ",\n  \"Blocks\": [")
-	for block, i in d.blocks {
-		fmt.sbprintf(&b, "%s\n    {{\"To\": %v, \"Kind\": \"%s\", \"Ease\": %v, \"Sure\": %v, \"Adjust\": ", i > 0 ? "," : "", block.to, hold.BLOCK_KIND_IDS[block.kind], block.ease, block.sure)
-		adjust_put(&b, block.adjust)
-		strings.write_string(&b, "}")
+	document_put(&b, &session.document)
+	if session.other.item_path != "" {
+		strings.write_string(&b, ",\n  \"Other\": {\n  \"Item\": ")
+		put_text(&b, session.other.item_path)
+		lies_put(&b, session.lies[1])
+		document_put(&b, &session.other.document)
+		strings.write_string(&b, "\n  }")
 	}
-	strings.write_string(&b, len(d.blocks) > 0 ? "\n  ],\n  \"Moments\": [" : "],\n  \"Moments\": [")
-	for m, i in d.moments {
-		fmt.sbprintf(&b, "%s\n    {{\"At\": %v, \"Width\": %v, \"Adjust\": ", i > 0 ? "," : "", m.at, m.width)
-		adjust_put(&b, m.adjust)
-		strings.write_string(&b, "}")
-	}
-	strings.write_string(&b, len(d.moments) > 0 ? "\n  ]\n}\n" : "]\n}\n")
+	strings.write_string(&b, "\n}\n")
 	return strings.to_string(b)
+}
+
+@(private = "file")
+document_put :: proc(b: ^strings.Builder, d: ^hold.Document) {
+	hand :: proc(side: hold.Side) -> string {return side == .Left ? "left" : "right"}
+	three :: proc(b: ^strings.Builder, key: string, v: weapon.Vec3) {
+		fmt.sbprintf(b, ", \"%s\": ", key)
+		put(b, v.x, v.y, v.z)
+	}
+	// One row a line.
+	row :: proc(b: ^strings.Builder, i: int) {strings.write_string(b, i > 0 ? ",\n    " : "\n    ")}
+	if main, set := d.main.?; set {
+		fmt.sbprintf(b, ",\n  \"Main\": \"%s\"", hand(main))
+	}
+	if upright, set := d.upright.?; set {
+		fmt.sbprintf(b, ",\n  \"Upright\": %v", upright)
+	}
+	fmt.sbprintf(b, ",\n  \"Calm\": %v,\n  \"Weight\": %v,\n  \"Head\": %v,\n  \"Front\": %v,\n  \"Adjust\": ", d.calm, d.weight, d.head, d.front)
+	adjust_put(b, d.adjust)
+	strings.write_string(b, ",\n  \"Blocks\": [")
+	for block, i in d.blocks {
+		row(b, i)
+		fmt.sbprintf(b, "{{\"To\": %v, \"Kind\": \"%s\", \"Rest\": \"%s\", \"Ease\": %v, \"Sure\": %v, \"Adjust\": ", block.to, hold.BLOCK_KIND_IDS[block.kind], hold.REST_IDS[block.rest], block.ease, block.sure)
+		adjust_put(b, block.adjust)
+		strings.write_string(b, "}")
+	}
+	strings.write_string(b, "],\n  \"Moments\": [")
+	for m, i in d.moments {
+		row(b, i)
+		fmt.sbprintf(b, "{{\"At\": %v, \"Width\": %v, \"Adjust\": ", m.at, m.width)
+		adjust_put(b, m.adjust)
+		strings.write_string(b, "}")
+	}
+	strings.write_string(b, "],\n  \"Actions\": [")
+	for a, i in d.actions {
+		row(b, i)
+		fmt.sbprintf(b, "{{\"At\": %v, \"Stay\": %v, \"Ease\": %v, \"Side\": \"%s\", \"Place\": \"%s\", \"Close\": %v", a.at, a.stay, a.ease, hand(a.side), hold.PLACE_IDS[a.place], a.close)
+		if a.group > 0 {
+			fmt.sbprintf(b, ", \"Group\": %d", a.group)
+		}
+		three(b, "Spot", a.spot)
+		three(b, "Out", a.out)
+		three(b, "Turn", a.turn)
+		strings.write_string(b, "}")
+	}
+	strings.write_string(b, "],\n  \"Parts\": [")
+	for m, i in d.parts {
+		row(b, i)
+		strings.write_string(b, "{\"Part\": ")
+		put_text(b, m.part)
+		fmt.sbprintf(b, ", \"At\": %v, \"Stay\": %v, \"Ease\": %v", m.at, m.stay, m.ease)
+		if m.group > 0 {
+			fmt.sbprintf(b, ", \"Group\": %d", m.group)
+		}
+		if side, set := m.hand.?; set {
+			fmt.sbprintf(b, ", \"Hand\": \"%s\"", hand(side))
+		}
+		three(b, "Move", m.move)
+		three(b, "Turn", m.turn)
+		strings.write_string(b, "}")
+	}
+	strings.write_string(b, "]")
 }
 
 // The item where its model stands, for the scene.
@@ -669,26 +922,196 @@ hold_model_at :: proc(item: ^Hold_Item, x: weapon.XForm) -> weapon.XForm {
 	return weapon.compose(x, item.placed)
 }
 
-hold_session_fit :: proc(s: Services, session: ^Hold_Session, allocator := context.allocator) -> (r: hold.Result, error: string) {
+hold_session_fit :: proc(s: Services, session: ^Hold_Session, allocator := context.allocator) -> (r: Hold_Result, error: string) {
 	if session.item_path == "" {
 		return r, "Choose an item first."
 	}
-	if session.item.has == {} {
-		if session.item, error = hold_item_read(s, session.item_path, allocator); error != "" {
+	item: hold.Item
+	if item, error = item_held(s, session, session.item_path, &session.item, allocator); error != "" {
+		return
+	}
+	motion, document := session.motion, session.document
+	motion.lies = lying(session, 0, &session.item)
+	r.has_other = session.other.item_path != ""
+	if r.has_other && len(document.blocks) == 0 {
+		// The other hand has the other item.
+		document.hands = {document.main.? or_else session.fallback}
+	}
+	partner: hold.Partner
+	if session.with != "" {
+		if partner, r.with, error = partner_read(s, session, allocator); error != "" {
 			return
+		}
+		partner.rig = &r.with.rig
+		// Both hands are taken.
+		r.has_other = false
+	}
+	if r.first, error = hold.fit(motion, &session.rig, &item, document, session.fallback, session.with != "" ? &partner : nil, allocator); error != "" || !r.has_other {
+		return
+	}
+	if item, error = item_held(s, session, session.other.item_path, &session.other.item, allocator); error != "" {
+		return
+	}
+	// Onto what the first one made of the motion.
+	motion.locals = r.motion.locals
+	motion.lies = lying(session, 1, &session.other.item)
+	document = session.other.document
+	document.hands = {r.main == .Left ? .Right : .Left}
+	if r.other, error = hold.fit(motion, &session.rig, &item, document, allocator = allocator); error != "" {
+		return
+	}
+	r.motion = r.other.motion
+	for changed, i in r.other.changed {
+		r.changed[i] ||= changed
+	}
+	return
+}
+
+// Saves the hands as they are set for the whole motion with the item, for every
+// character that holds it, and takes the setting back out of this one's document.
+hold_item_keep :: proc(s: Services, session: ^Hold_Session, which: int, allocator := context.allocator) -> (error: string) {
+	if session.with != "" {
+		return strings.clone("Two carry it by its ends, not by its grips. Choose Nobody beside it first.", allocator)
+	}
+	path := which == 0 ? session.item_path : session.other.item_path
+	document := which == 0 ? &session.document : &session.other.document
+	item, read_error := hold_item_read(s, path, context.temp_allocator)
+	if read_error != "" {
+		return strings.clone(read_error, allocator)
+	}
+	// Which hand has the main grip is what the fit found.
+	fitted, fit_error := hold_session_fit(s, session, context.temp_allocator)
+	if fit_error != "" {
+		return strings.clone(fit_error, allocator)
+	}
+	main := which == 0 ? fitted.main : fitted.other.main
+	// How far along a barrel the hand further out holds suits the motion, and
+	// stays with it.
+	along: [weapon.Side]f32
+	if held := &item.held[session.character]; held.has[.Support] && held.slide[0] != held.slide[1] {
+		support: weapon.Side = main == .Left ? .Right : .Left
+		along[support] = document.adjust.hands[support].move.x
+		document.adjust.hands[support].move.x = 0
+	}
+	for kind in item.has {
+		character, load_error := weapon.character_load(kind, context.temp_allocator)
+		if load_error != "" {
+			continue
+		}
+		rig, ok := weapon.character_rig_from(&character.skeleton, kind == .Citizen, context.temp_allocator)
+		if !ok || !rig.has_left {
+			continue
+		}
+		held := &item.held[kind]
+		for side in weapon.Side {
+			adjust := document.adjust.hands[side]
+			if adjust == {} {
+				continue
+			}
+			own, across := side == .Left ? &rig.left : &rig.right, side == .Left ? &rig.right : &rig.left
+			spots := side == main || !held.has[.Support] ? [2]^[weapon.Side]weapon.Hand_Pose{&held.hands[.Main], held.has_trigger ? &held.along : nil} : {&held.hands[.Support], nil}
+			for spot in spots {
+				if spot == nil {
+					continue
+				}
+				spot[side] = hold.hand_adjusted(spot[side], own, adjust)
+				// The other hand holds it the same way, unless both are at
+				// this place and it is set by itself.
+				if held.has[.Support] || document.adjust.hands[across.side] == {} {
+					spot[across.side] = mirrored(&spot[side], own, across)
+				}
+			}
+		}
+	}
+	item.kept = true
+	if !s.files.write_file(path, transmute([]byte)hold_item_text(&item, context.temp_allocator)) {
+		return fmt.aprintf("Cannot write %s.", path, allocator = allocator)
+	}
+	session.kept += 1
+	document.adjust.hands = {}
+	for x, side in along {
+		document.adjust.hands[side].move.x = x
+	}
+	if which == 0 {
+		session.item = {}
+	} else {
+		session.other.item = {}
+	}
+	return hold_document_save(s, session)
+}
+
+// Who carries the item too: read from the folder beside this one, and where
+// the two stand to each other.
+@(private = "file")
+partner_read :: proc(s: Services, session: ^Hold_Session, allocator := context.allocator) -> (partner: hold.Partner, with: Hold_Session, error: string) {
+	if strings.contains_any(session.with, "/\\:") || session.with == ".." {
+		return partner, with, "hold.json names a character that makes no sense."
+	}
+	folder := join({filepath.dir(session.folder), session.with}, context.temp_allocator)
+	if with, error = hold_session_read(s, folder, allocator); error != "" {
+		return
+	}
+	own, own_ok := places_read(s, session.folder, session.motion.frames)
+	theirs, theirs_ok := places_read(s, folder, with.motion.frames)
+	if !own_ok || !theirs_ok || with.motion.frames != session.motion.frames {
+		return partner, with, strings.clone("The two are not from the same time of the movie. Load both again.", allocator)
+	}
+	partner.place = make([]weapon.XForm, len(own), allocator)
+	for &x, i in partner.place {
+		x = weapon.compose(weapon.inverse(own[i]), theirs[i])
+	}
+	partner.motion = with.motion
+	return
+}
+
+// Where a character stands in the scene in every frame.
+@(private = "file")
+places_read :: proc(s: Services, folder: string, frames: int) -> (places: []weapon.XForm, ok: bool) {
+	data := s.files.read_file(join({folder, "place.f32"}, context.temp_allocator), context.temp_allocator) or_return
+	if len(data) != frames * 28 {
+		return
+	}
+	places = make([]weapon.XForm, frames, context.temp_allocator)
+	for &x, i in places {
+		x = xform_from(data[i * 28:])
+	}
+	return places, true
+}
+
+@(private = "file")
+lying :: proc(session: ^Hold_Session, which: int, item: ^Hold_Item) -> Maybe(weapon.XForm) {
+	x, known := session.lies[which].?
+	return known ? weapon.compose(x, weapon.inverse(item.placed)) : nil
+}
+
+@(private = "file")
+item_held :: proc(s: Services, session: ^Hold_Session, path: string, item: ^Hold_Item, allocator := context.allocator) -> (held: hold.Item, error: string) {
+	if item.has == {} {
+		if item^, error = hold_item_read(s, path, allocator); error != "" {
+			return
+		}
+		if item.grip < HOLD_GRIP && !item.kept && s.files.kind(item.mesh) == .File {
+			// Prepared by an older Toolgun: the same item again, used as it was.
+			// Without its model what is there goes on.
+			fresh, again := hold_item_prepare(s, item.mesh, path, item.held[session.character].use, allocator = allocator)
+			if again == "" && item.has <= fresh.has {
+				fresh.name, fresh.source, fresh.parts = item.name, item.source, item.parts
+				item^ = fresh
+				_ = s.files.write_file(path, transmute([]byte)hold_item_text(item, context.temp_allocator))
+			}
 		}
 	}
 	kind := session.character
-	if kind not_in session.item.has {
-		return r, fmt.aprintf("The item has no hold for the %s yet. Prepare it again.", weapon.CHARACTER_NAMES[kind], allocator = allocator)
+	if kind not_in item.has {
+		return held, fmt.aprintf("The item has no hold for the %s yet. Prepare it again.", weapon.CHARACTER_NAMES[kind], allocator = allocator)
 	}
-	item := session.item.held[kind]
+	held = item.held[kind]
 	if character, load_error := weapon.character_load(kind, context.temp_allocator); load_error == "" {
 		if rig, ok := weapon.character_rig_from(&character.skeleton, kind == .Citizen, context.temp_allocator); ok && rig.has_left {
-			hands_for(&item, &rig, &session.rig)
+			hands_for(&held, &rig, &session.rig)
 		}
 	}
-	return hold.fit(session.motion, &session.rig, &item, session.document, session.fallback, allocator)
+	return
 }
 
 // The item's hands are the s&box character's. Another skeleton's hand bones
@@ -705,8 +1128,7 @@ hands_for :: proc(item: ^hold.Item, from, to: ^weapon.Character_Rig) {
 		if abs(turn.w) > .9999 && weapon.distance(a.palm_center, b.palm_center) < .1 {
 			continue
 		}
-		for spot in hold.Spot {
-			wrist := &item.hands[spot][side].wrist
+		for wrist in ([3]^weapon.XForm{&item.hands[.Main][side].wrist, &item.hands[.Support][side].wrist, &item.along[side].wrist}) {
 			palm := weapon.transform_point(wrist^, a.palm_center)
 			wrist.rot = weapon.q_normalize(weapon.q_mul(wrist.rot, turn))
 			wrist.pos = palm - weapon.rotate(wrist.rot, b.palm_center)
@@ -714,9 +1136,30 @@ hands_for :: proc(item: ^hold.Item, from, to: ^weapon.Character_Rig) {
 	}
 }
 
-// result.json and result.f32: the item's model and the changed bones in every
-// frame, in the order named.
-hold_result_write :: proc(s: Services, session: ^Hold_Session, r: ^hold.Result) -> (error: string) {
+// result.json, and result.f32 with the item's model and the changed bones in
+// every frame, in the order named. more.f32 has the other item's model, then
+// how each moving part of the two is moved from its place in its model.
+hold_result_write :: proc(s: Services, session: ^Hold_Session, r: ^Hold_Result) -> (error: string) {
+	if session.with != "" {
+		// Theirs first: whoever watches this one's finds it there.
+		theirs: Hold_Result
+		theirs.motion, theirs.changed, theirs.marks = r.partner.motion, r.partner.changed, r.partner.marks
+		theirs.main, theirs.blocks = .Right, r.blocks
+		theirs.item = make([]weapon.XForm, r.motion.frames, context.temp_allocator)
+		for &x in theirs.item {
+			x = weapon.XFORM_IDENTITY
+		}
+		with := r.with
+		with.with, with.item, with.document, with.other = "", session.item, session.document, {}
+		if error = result_write(s, &with, &theirs); error != "" {
+			return
+		}
+	}
+	return result_write(s, session, r)
+}
+
+@(private = "file")
+result_write :: proc(s: Services, session: ^Hold_Session, r: ^Hold_Result) -> (error: string) {
 	bones := make([dynamic]int, context.temp_allocator)
 	for changed, i in r.changed {
 		if changed {
@@ -724,47 +1167,89 @@ hold_result_write :: proc(s: Services, session: ^Hold_Session, r: ^hold.Result) 
 		}
 	}
 	n := len(session.motion.skeleton.bones)
+	frames := r.motion.frames
 	row := (1 + len(bones)) * 28
-	data := make([]byte, r.motion.frames * row, context.temp_allocator)
+	data := make([]byte, frames * row, context.temp_allocator)
 	store :: proc(to: []byte, x: weapon.XForm) {
 		for v, i in ([7]f32{x.pos.x, x.pos.y, x.pos.z, x.rot.x, x.rot.y, x.rot.z, x.rot.w}) {
 			endian.unchecked_put_u32le(to[i * 4:], transmute(u32)v)
 		}
 	}
-	for i in 0 ..< r.motion.frames {
+	for i in 0 ..< frames {
 		at := data[i * row:]
 		store(at, hold_model_at(&session.item, r.item[i]))
 		for b, k in bones {
 			store(at[(k + 1) * 28:], r.motion.locals[i * n + b])
 		}
 	}
-	if !s.files.write_file(join({session.folder, "result.f32"}, context.temp_allocator), data) {
+	others := r.has_other ? 1 : 0
+	more_row := (others + len(r.parts) + len(r.other.parts)) * 28
+	more := make([]byte, frames * more_row, context.temp_allocator)
+	for i in 0 ..< frames {
+		at := more[i * more_row:]
+		if r.has_other {
+			store(at, hold_model_at(&session.other.item, r.other.item[i]))
+			at = at[28:]
+		}
+		for fitted, which in ([2]^hold.Result{&r.first, &r.other}) {
+			for _, k in fitted.parts {
+				store(at, part_in_model(which == 0 ? &session.item : &session.other.item, fitted.moved[k * frames + i]))
+				at = at[28:]
+			}
+		}
+	}
+	if !s.files.write_file(join({session.folder, "result.f32"}, context.temp_allocator), data) || !s.files.write_file(join({session.folder, "more.f32"}, context.temp_allocator), more) {
 		return fmt.aprintf("Cannot write into %s.", session.folder)
 	}
 	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, "{{\n  \"Version\": %d,\n  \"Revision\": %d,\n  \"Frames\": %d,\n  \"Fps\": %v,\n  \"Main\": \"%s\",\n  \"WorstGap\": %v,\n  \"Bones\": [", HOLD_VERSION, session.revision, r.motion.frames, r.motion.fps, r.main == .Left ? "left" : "right", r.worst_gap)
+	fmt.sbprintf(&b, "{{\n  \"Version\": %d,\n  \"Revision\": %d,\n  \"Frames\": %d,\n  \"Fps\": %v,\n  \"Apart\": %v,\n  \"Bones\": [", HOLD_VERSION, session.revision, frames, r.motion.fps, r.partner.apart)
 	for k, i in bones {
 		if i > 0 {
 			strings.write_string(&b, ", ")
 		}
 		put_text(&b, session.motion.skeleton.bones[k].name)
 	}
-	strings.write_string(&b, "],\n  \"Placed\": ")
-	put_xform(&b, session.item.placed)
-	strings.write_string(&b, ",\n  \"Blocks\": [")
-	for block, i in r.blocks {
-		fmt.sbprintf(&b, "%s\n    {{\"From\": %v, \"To\": %v, \"Kind\": \"%s\", \"Ease\": %v, \"Sure\": %v}}", i > 0 ? "," : "", block.from, block.to, hold.BLOCK_KIND_IDS[block.kind], block.ease, block.sure)
+	strings.write_string(&b, "],")
+	result_put(&b, &session.item, session.character, &r.first)
+	if r.has_other {
+		strings.write_string(&b, ",\n  \"Other\": {")
+		result_put(&b, &session.other.item, session.character, &r.other)
+		strings.write_string(&b, "\n  }")
 	}
-	strings.write_string(&b, "\n  ],\n  \"Marks\": [")
-	for m, i in r.marks {
-		fmt.sbprintf(&b, "%s\n    {{\"From\": %v, \"To\": %v, \"Kind\": \"%s\", \"Side\": \"%s\", \"Value\": %v}}", i > 0 ? "," : "", m.from, m.to, hold.MARK_IDS[m.kind], m.side == .Left ? "left" : "right", m.value)
-	}
-	strings.write_string(&b, len(r.marks) > 0 ? "\n  ]\n}\n" : "]\n}\n")
+	strings.write_string(&b, "\n}\n")
 	// Last, so that whoever watches it finds the frames complete.
 	if !s.files.write_file(join({session.folder, "result.json"}, context.temp_allocator), transmute([]byte)strings.to_string(b)) {
 		return fmt.aprintf("Cannot write into %s.", session.folder)
 	}
 	return ""
+}
+
+// From the space the hands are in to the model's own.
+@(private = "file")
+part_in_model :: proc(item: ^Hold_Item, moved: weapon.XForm) -> weapon.XForm {
+	return weapon.compose(weapon.inverse(item.placed), weapon.compose(moved, item.placed))
+}
+
+@(private = "file")
+result_put :: proc(b: ^strings.Builder, item: ^Hold_Item, character: weapon.Character_Kind, r: ^hold.Result) {
+	fmt.sbprintf(b, "\n  \"Main\": \"%s\",\n  \"WorstGap\": %v,\n  \"HasTrigger\": %v,\n  \"Upright\": %v,\n  \"Placed\": ", r.main == .Left ? "left" : "right", r.worst_gap, item.held[character].has_trigger, r.upright)
+	put_xform(b, item.placed)
+	strings.write_string(b, ",\n  \"Parts\": [")
+	for part, i in r.parts {
+		if i > 0 {
+			strings.write_string(b, ", ")
+		}
+		put_text(b, part)
+	}
+	strings.write_string(b, "],\n  \"Blocks\": [")
+	for block, i in r.blocks {
+		fmt.sbprintf(b, "%s\n    {{\"From\": %v, \"To\": %v, \"Kind\": \"%s\", \"Rest\": \"%s\", \"Ease\": %v, \"Sure\": %v}}", i > 0 ? "," : "", block.from, block.to, hold.BLOCK_KIND_IDS[block.kind], hold.REST_IDS[block.rest], block.ease, block.sure)
+	}
+	strings.write_string(b, "],\n  \"Marks\": [")
+	for m, i in r.marks {
+		fmt.sbprintf(b, "%s\n    {{\"From\": %v, \"To\": %v, \"Kind\": \"%s\", \"Side\": \"%s\", \"Value\": %v}}", i > 0 ? "," : "", m.from, m.to, hold.MARK_IDS[m.kind], m.side == .Left ? "left" : "right", m.value)
+	}
+	strings.write_string(b, "]")
 }
 
 // A clip of a file as Movie Maker would hand it over, for a motion that is not

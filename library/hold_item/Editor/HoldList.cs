@@ -22,6 +22,9 @@ public static class HoldList
 	private static RealTimeSince _listed, _touched, _asked, _answered;
 	private static string _written;
 
+	/// <summary>The characters as they were listed last.</summary>
+	public static IReadOnlyList<Row> Rows { get; private set; } = Array.Empty<Row>();
+
 	/// <summary>What was asked for last, and why it is not open, or null.</summary>
 	private static string _request, _answer;
 
@@ -95,10 +98,11 @@ public static class HoldList
 		{
 			var name = string.IsNullOrWhiteSpace( renderer.GameObject.Name ) ? "Character" : renderer.GameObject.Name;
 			names[name] = names.GetValueOrDefault( name ) + 1;
-			rows.Add( new( names[name] == 1 ? name : $"{name} {names[name]}", id, HoldCharacter.HeldBy( renderer )?.Name,
+			rows.Add( new( names[name] == 1 ? name : $"{name} {names[name]}", id, string.Join( ", ", HoldCharacter.HeldBy( renderer ).Select( o => o.Name ) ),
 				id == "" ? "Drag one into Movie Maker's track list to use it here." : null ) );
 		}
 		rows = rows.OrderBy( r => Digits.Replace( r.Name, m => m.Value.PadLeft( 9, '0' ) ), StringComparer.OrdinalIgnoreCase ).ToList();
+		Rows = rows;
 
 		// Its cause may be gone meanwhile.
 		if ( _answered > 8f )

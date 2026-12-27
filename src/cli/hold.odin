@@ -100,7 +100,7 @@ hold_command :: proc(s: usecases.Services, args: []string) -> int {
 		if problem == "" && parsed.flags["item"] != "" {
 			session.item_path = parsed.flags["item"]
 		}
-		result: hold.Result
+		result: usecases.Hold_Result
 		if problem == "" {
 			result, problem = usecases.hold_session_fit(s, &session)
 		}
@@ -119,6 +119,16 @@ hold_command :: proc(s: usecases.Services, args: []string) -> int {
 			fmt.printfln("check    %6.2f to %6.2f  %s, %s %.1f", m.from, m.to, hold.MARK_IDS[m.kind], m.side == .Left ? "left" : "right", m.value)
 		}
 		return EXIT_OK
+	case "keep":
+		session, problem := usecases.hold_session_read(s, path)
+		if problem == "" {
+			problem = usecases.hold_item_keep(s, &session, parsed.flags["item"] == "2" ? 1 : 0)
+		}
+		if problem != "" {
+			return failure(problem)
+		}
+		fmt.println("kept     the hands are saved with the item")
+		return EXIT_OK
 	case "save":
 		if to == "" {
 			return usage_error("hold save needs --to NEW.fbx or .glb")
@@ -128,7 +138,7 @@ hold_command :: proc(s: usecases.Services, args: []string) -> int {
 		if problem == "" && parsed.flags["item"] != "" {
 			session.item_path = parsed.flags["item"]
 		}
-		result: hold.Result
+		result: usecases.Hold_Result
 		if problem == "" {
 			result, problem = usecases.hold_session_fit(s, &session)
 		}

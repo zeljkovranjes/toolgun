@@ -33,6 +33,8 @@ Body_Frame :: struct {
 	hips:     Vec3,
 	// The chest's axes.
 	forward, up: Vec3,
+	// How wide the trunk and head are, 1 for a human.
+	wide:     f32,
 }
 
 @(private)
@@ -151,6 +153,7 @@ body_read :: proc(m: ^Motion, rig: ^weapon.Character_Rig, allocator := context.t
 	world := make([]XForm, n, context.temp_allocator)
 	for &f, i in b.frames {
 		weapon.pose_world(s^, m.locals[i * n:(i + 1) * n], world)
+		f.wide = m.wide > 0 ? m.wide : 1
 		for side in Side {
 			r := b.rig[side]
 			f.hand[side] = world[r.hand]
@@ -180,7 +183,7 @@ use_place :: proc "contextless" (f: ^Body_Frame, use: Use_Kind, main: Side) -> V
 	case .Shoulder:
 		// The pocket inside the shoulder joint, where a stock sits.
 		inward := weapon.safe_normalize(f.shoulder[other(main)] - f.shoulder[main], weapon.UNIT_Y)
-		return f.shoulder[main] + f.forward * 2.5 + inward * 1.5 - f.up * .5
+		return f.shoulder[main] + f.forward * 2.5 * f.wide + inward * 1.5 - f.up * .5
 	case .Eyes:
 		return (f.eye[.Left] + f.eye[.Right]) / 2 + f.look * 10
 	case .Mouth:
@@ -189,7 +192,7 @@ use_place :: proc "contextless" (f: ^Body_Frame, use: Use_Kind, main: Side) -> V
 		side := weapon.safe_normalize(f.eye[main] - f.eye[other(main)], weapon.UNIT_Y)
 		return (f.eye[.Left] + f.eye[.Right]) / 2 - f.look * 3 + side * 3.5
 	case .Chest:
-		return (f.shoulder[.Left] + f.shoulder[.Right]) / 2 + f.forward * 9 - f.up * 7
+		return (f.shoulder[.Left] + f.shoulder[.Right]) / 2 + f.forward * (TRUNK_RADIUS * f.wide + 4) - f.up * 7
 	case .None:
 	}
 	return f.palm[main]

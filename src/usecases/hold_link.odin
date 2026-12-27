@@ -220,25 +220,38 @@ hold_from_file :: proc(session: ^Hold_Session) -> bool {
 // The result as an animation of its own, FBX, glTF or GLB, for a project
 // without Movie Maker's button: what the character holds is where the bone of
 // hold_carrier is, added when the character has none.
-hold_animation_write :: proc(s: Services, session: ^Hold_Session, r: ^hold.Result, to: string, overwrite := false) -> (error: string) {
+hold_animation_write :: proc(s: Services, session: ^Hold_Session, r: ^Hold_Result, to: string, overwrite := false) -> (error: string) {
 	keep := context.allocator
 	context.allocator = context.temp_allocator
 	from := session.motion.skeleton.bones
 	n := len(from)
-	carrier := hold_carrier(session, r.main)
-	at := weapon.index_of(session.motion.skeleton^, carrier)
-	count := at < 0 ? n + 1 : n
-	bones := make([]model.Bone, count)
+	// Each item with its bone; two never share one.
+	Carried :: struct {
+		at:     int,
+		item:   ^Hold_Item,
+		result: ^hold.Result,
+	}
+	carried := make([dynamic]Carried)
+	bones := make([dynamic]model.Bone, n)
 	place :: proc(x: weapon.XForm) -> model.Transform {
 		return {translation = x.pos, rotation = x.rot, scale = {1, 1, 1}}
 	}
 	for b, i in from {
 		bones[i] = {name = b.name, parent = b.parent, rest = place(b.rest)}
 	}
-	if at < 0 {
-		at = n
-		bones[n] = {name = carrier, parent = -1, rest = place(weapon.XFORM_IDENTITY)}
+	for fitted, which in ([2]^hold.Result{&r.first, &r.other}) {
+		if which == 1 && !r.has_other {
+			break
+		}
+		name := hold_carrier(session, fitted.main)
+		at := weapon.index_of(session.motion.skeleton^, name)
+		if at < 0 || which == 1 && at == carried[0].at {
+			at = len(bones)
+			append(&bones, model.Bone{name = which == 0 ? name : "hold_item_2", parent = -1, rest = place(weapon.XFORM_IDENTITY)})
+		}
+		append(&carried, Carried{at, which == 0 ? &session.item : &session.other.item, fitted})
 	}
+	count := len(bones)
 	frames := r.motion.frames
 	clip := model.Clip{name = session.title, fps = r.motion.fps, frames = frames, bone_count = count}
 	clip.translations = make([][3]f32, frames * count)
@@ -252,15 +265,17 @@ hold_animation_write :: proc(s: Services, session: ^Hold_Session, r: ^hold.Resul
 		for x, i in locals {
 			clip.translations[f * count + i], clip.rotations[f * count + i] = x.pos, x.rot
 		}
-		x := hold_model_at(&session.item, r.item[f])
-		if parent := bones[at].parent; parent >= 0 {
-			world := weapon.pose_world_alloc(session.motion.skeleton^, locals)
-			x = weapon.compose(weapon.inverse(world[parent]), x)
+		world := weapon.pose_world_alloc(session.motion.skeleton^, locals)
+		for c in carried {
+			x := hold_model_at(c.item, c.result.item[f])
+			if parent := bones[c.at].parent; parent >= 0 {
+				x = weapon.compose(weapon.inverse(world[parent]), x)
+			}
+			clip.translations[f * count + c.at], clip.rotations[f * count + c.at] = x.pos, x.rot
 		}
-		clip.translations[f * count + at], clip.rotations[f * count + at] = x.pos, x.rot
 	}
 	conversion := Conversion {
-		source = {path = strings.concatenate({session.title, ".hold"}), skeleton = {bones = bones, up_axis = .Z, unit_meters = .0254, unit_stated = true}},
+		source = {path = strings.concatenate({session.title, ".hold"}), skeleton = {bones = bones[:], up_axis = .Z, unit_meters = .0254, unit_stated = true}},
 		clips = {clip},
 	}
 	_, error = convert_write(s, &conversion, {to = to, animation_only = true, overwrite = overwrite})
