@@ -29,7 +29,7 @@ public sealed class LookWindow : MovieWindow
 		_head = Slider( "Head", "How far the head turns to it.", 1f, .8f, _ => Refresh() );
 		_eyes = Slider( "Eyes", "How far the eyes turn to it.", 1f, 1f, _ => Refresh() );
 		_blend = Slider( "Blend time", "Seconds it takes to look there, and away again at the end.", 2f, .5f, _ => Refresh() );
-		_follow = Slider( "Follow", "Seconds the head takes to follow what moves. The eyes are there at once.", .5f, .12f, _ => Refresh() );
+		_follow = Slider( "Follow", "How softly the head follows what moves, in seconds. The eyes stay on it.", .5f, .12f, _ => Refresh() );
 		Layout.AddStretchCell();
 	}
 
@@ -48,9 +48,9 @@ public sealed class LookWindow : MovieWindow
 
 	private void LookAt( GameObject target, bool chosen = false )
 	{
-		if ( _gaze is null )
+		if ( _gaze is null || !Ours() )
 			return;
-		if ( chosen && (target is null || target == Character.GameObject) )
+		if ( chosen && (!target.IsValid() || HoldGaze.BodyOf( target ) == Character) )
 		{
 			Say( "Click someone or something else in the scene, then Use selected.", true );
 			return;

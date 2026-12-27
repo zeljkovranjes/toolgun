@@ -380,9 +380,12 @@ hold_ask :: proc(s: Services, folder: string, allocator := context.allocator, se
 	return request, s.files.write_file(next, transmute([]byte)request) && s.files.rename(next, path)
 }
 
-// It was not answered, and is not to be later.
-hold_ask_back :: proc(s: Services, project: string) {
-	s.files.remove_all(join({hold_folder(project, context.temp_allocator), "ask.txt"}, context.temp_allocator))
+// It was not answered, and is not to be later. One asked since stays.
+hold_ask_back :: proc(s: Services, project, request: string) {
+	path := join({hold_folder(project, context.temp_allocator), "ask.txt"}, context.temp_allocator)
+	if data, ok := s.files.read_file(path, context.temp_allocator); ok && string(data) == request {
+		s.files.remove_all(path)
+	}
 }
 
 // The folder of the character shown last, there or here; "" for none.
@@ -467,11 +470,13 @@ hold_body_shown :: proc(s: Services, path: string, groups: u64, source: ^Retarge
 	source.meshes = source.meshes[:kept]
 }
 
-// The meshes of the character and what it wears, those that can be read here.
-hold_models_read :: proc(s: Services, session: ^Hold_Session, engine: string, progress: ^Progress = nil, allocator := context.allocator) -> []Retarget_Source {
+// Where the models of a character's folder are: its project, that one's
+// libraries and s&box itself.
+@(private)
+hold_model_roots :: proc(s: Services, folder, engine: string) -> []string {
 	roots := make([dynamic]string, context.temp_allocator)
 	// PROJECT/.toolgun/hold/CHARACTER
-	project := filepath.dir(filepath.dir(filepath.dir(session.folder)))
+	project := filepath.dir(filepath.dir(filepath.dir(folder)))
 	append(&roots, join({project, "Assets"}, context.temp_allocator))
 	if libraries, ok := s.files.list_directory(join({project, "Libraries"}, context.temp_allocator), context.temp_allocator); ok {
 		for e in libraries {
@@ -481,6 +486,12 @@ hold_models_read :: proc(s: Services, session: ^Hold_Session, engine: string, pr
 	if engine != "" {
 		addon_roots(s, engine, &roots)
 	}
+	return roots[:]
+}
+
+// The meshes of the character and what it wears, those that can be read here.
+hold_models_read :: proc(s: Services, session: ^Hold_Session, engine: string, progress: ^Progress = nil, allocator := context.allocator) -> []Retarget_Source {
+	roots := hold_model_roots(s, session.folder, engine)
 	out := make([dynamic]Retarget_Source, allocator)
 	for name, i in session.models {
 		if progress_cancelled(progress) {
@@ -493,7 +504,7 @@ hold_models_read :: proc(s: Services, session: ^Hold_Session, engine: string, pr
 			}
 			continue
 		}
-		if path := resolve(s, roots[:], name); path != "" {
+		if path := resolve(s, roots, name); path != "" {
 			if source, error := retarget_open(s, path, allocator, engine); error == "" && len(source.meshes) > 0 {
 				if i == 0 && session.groups != 0 {
 					hold_body_shown(s, path, session.groups, &source, allocator)
@@ -509,7 +520,7 @@ hold_models_read :: proc(s: Services, session: ^Hold_Session, engine: string, pr
 		}
 		// s&box's own clothes come compiled only, without a picture that is
 		// read here: each has a colour of its own.
-		compiled := resolve(s, roots[:], strings.concatenate({name, "_c"}, context.temp_allocator))
+		compiled := resolve(s, roots, strings.concatenate({name, "_c"}, context.temp_allocator))
 		if compiled == "" {
 			continue
 		}

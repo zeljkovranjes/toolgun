@@ -73,7 +73,7 @@ public sealed class HoldGaze
 		{
 			for ( var f = 0; f < _pose.Length; f++ )
 			{
-				_movie.ApplyFrame( _movie.Range.Start + MovieTime.FromFrames( f, _movie.Rate ) );
+				_movie.ApplyFrame( MovieTime.Min( _movie.Range.Start + MovieTime.FromFrames( f, _movie.Rate ), _movie.Range.End ) );
 				read( f );
 			}
 		}
@@ -83,21 +83,51 @@ public sealed class HoldGaze
 		}
 	}
 
+	/// <summary>The body of someone: of the object itself, of what lies in it, or of who wears it.</summary>
+	public static SkinnedModelRenderer BodyOf( GameObject target )
+	{
+		bool Has( SkinnedModelRenderer r ) => r.Model is { } model && HeadOf( model ) is not null;
+		var own = target.GetComponent<SkinnedModelRenderer>();
+		if ( own?.BoneMergeTarget is { } wearer )
+			return wearer;
+		return own is not null && Has( own ) ? own : target.GetComponentsInChildren<SkinnedModelRenderer>().FirstOrDefault( r => r.BoneMergeTarget is null && Has( r ) );
+	}
+
+	/// <summary>
+	/// What is under a character's bone goes with it. Bone objects only follow the bones when the
+	/// scene updates, so the place comes from the movie's bones.
+	/// </summary>
+	private static Transform PlaceOf( GameObject item, MovieBoneAnimatorSystem animator )
+	{
+		var offset = Transform.Zero;
+		for ( var above = item; above is not null; above = above.Parent )
+		{
+			for ( var holder = above.Parent; holder is not null; holder = holder.Parent )
+			{
+				if ( holder.GetComponent<SkinnedModelRenderer>() is { Model: { } model } body && model.Bones.AllBones.FirstOrDefault( b => b.Name.Equals( above.Name, StringComparison.OrdinalIgnoreCase ) ) is { } bone )
+					return body.WorldTransform.ToWorld( Up( bone, b => animator.GetParentSpaceBone( body, b.Index ) ) ).ToWorld( offset );
+			}
+			offset = above.LocalTransform.ToWorld( offset );
+		}
+		return offset;
+	}
+
 	/// <summary>Another character is looked in the eyes, an object at its middle.</summary>
 	public void LookAt( GameObject target )
 	{
 		Target = target;
-		var other = target?.GetComponent<SkinnedModelRenderer>();
-		var head = other?.Model is { } model ? HeadOf( model ) : null;
+		var other = target is null ? null : BodyOf( target );
+		var head = other is null ? null : HeadOf( other.Model );
+		var shape = target?.GetComponent<ModelRenderer>()?.Model;
 		var animator = _renderer.Scene.GetSystem<MovieBoneAnimatorSystem>();
 		Each( f =>
 		{
 			if ( target is null )
-				_aim[f] = _movie.Scene.Camera?.WorldPosition ?? _stands[f].PointToWorld( new Vector3( 200, 0, 60 ) );
+				_aim[f] = _movie.Scene.Camera is { } camera ? PlaceOf( camera.GameObject, animator ).Position : _stands[f].PointToWorld( new Vector3( 200, 0, 60 ) );
 			else if ( head is not null )
 				_aim[f] = other.WorldTransform.PointToWorld( Up( head, b => animator.GetParentSpaceBone( other, b.Index ) ).PointToWorld( Eye( other.Model, head ) ) );
 			else
-				_aim[f] = target.GetComponent<ModelRenderer>() is { Model: { } shape } ? target.WorldTransform.PointToWorld( shape.Bounds.Center ) : target.WorldPosition;
+				_aim[f] = PlaceOf( target, animator ).PointToWorld( shape?.Bounds.Center ?? Vector3.Zero );
 		} );
 	}
 
@@ -144,8 +174,10 @@ public sealed class HoldGaze
 			var front = Rotation.LookAt( chest[f].Rotation * Ahead( _chest ), chest[f].Rotation * (_chest.LocalTransform.Rotation.Inverse * Vector3.Up) );
 			var v = front.Inverse * straight[f];
 			var (yaw, pitch) = (MathF.Atan2( v.y, v.x ).RadianToDegree(), MathF.Atan2( v.z, MathF.Sqrt( v.x * v.x + v.y * v.y ) ).RadianToDegree());
-			reach[f] = 1f - Smooth( (MathF.Abs( yaw ) - Lost) / (Gone - Lost) );
+			// Straight up or down there is no side to it.
+			reach[f] = 1f - Smooth( (Vector3.GetAngle( front.Forward, straight[f] ) - Lost) / (Gone - Lost) );
 			Behind |= reach[f] < .5f;
+			yaw *= Smooth( (88f - MathF.Abs( pitch )) / 20f );
 			(yaw, pitch) = (Math.Clamp( yaw, -YawLimit, YawLimit ).DegreeToRadian(), Math.Clamp( pitch, -DownLimit, UpLimit ).DegreeToRadian());
 			wanted[f] = front * new Vector3( MathF.Cos( yaw ) * MathF.Cos( pitch ), MathF.Sin( yaw ) * MathF.Cos( pitch ), MathF.Sin( pitch ) );
 		}

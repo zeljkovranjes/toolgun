@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
+import "core:time"
 
 import "../domain/hold"
 import "../domain/weapon"
@@ -11,8 +12,8 @@ import "../usecases"
 
 // toolgun hold item FILE --to NEW.hold_item.json [--name NAME] [--use KIND] [--type TYPE]
 // toolgun hold start FILE --to FOLDER [--clip NAME] [--from S] [--until S]
-// toolgun hold send FILE --to FOLDER [--clip NAME] [--from S] [--until S]: a
-// clip onto a character of the movie open in s&box.
+// toolgun hold send FILE --to PROJECT [--character NAME] [--clip NAME] [--from S]
+// [--until S]: a clip onto a character of the movie open in s&box.
 // toolgun hold clean FOLDER [--feet 0-1] [--calm 0-1]: sliding feet and shaking
 // out of the movement of a character in Movie Maker.
 // toolgun hold fit FOLDER [--item FILE.hold_item.json]: an item a character
@@ -22,7 +23,7 @@ hold_command :: proc(s: usecases.Services, args: []string) -> int {
 	if len(args) == 0 {
 		return usage_error("hold needs item, start, send, clean, fit or save")
 	}
-	parsed, error, ok := parse_arguments(args[1:], {"to", "name", "use", "type", "clip", "from", "until", "item", "feet", "calm", "engine"}, 1, {"overwrite"})
+	parsed, error, ok := parse_arguments(args[1:], {"to", "name", "use", "type", "clip", "from", "until", "item", "character", "feet", "calm", "engine"}, 1, {"overwrite"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -82,7 +83,7 @@ hold_command :: proc(s: usecases.Services, args: []string) -> int {
 		return EXIT_OK
 	case "start", "send":
 		if to == "" {
-			return usage_error(fmt.tprintf("hold %s needs --to FOLDER", args[0]))
+			return usage_error(args[0] == "send" ? "hold send needs --to PROJECT" : "hold start needs --to FOLDER")
 		}
 		span: [2]f32
 		for name, i in ([2]string{"from", "until"}) {
@@ -95,11 +96,19 @@ hold_command :: proc(s: usecases.Services, args: []string) -> int {
 			}
 		}
 		if args[0] == "send" {
-			sent, problem := usecases.send_clip(s, path, parsed.flags["clip"], to, span[0], span[1], engine_for(s, parsed))
+			folder, character_problem := movie_character(s, to, parsed.flags["character"])
+			if character_problem != "" {
+				return failure(character_problem)
+			}
+			sent, problem := usecases.send_clip(s, path, parsed.flags["clip"], folder, span[0], span[1], engine_for(s, parsed))
+			if problem == "" {
+				problem = movie_answer(s, to, folder)
+			}
 			if problem != "" {
 				return failure(problem)
 			}
 			fmt.printfln("sent     %s, %d frames at %v fps%s", sent.name, sent.frames, sent.fps, sent.as_is ? ", on the same bones" : sent.preset != "" ? fmt.tprintf(", from %s", sent.preset) : "")
+			fmt.println("shown    at the playhead, press Apply in Movie Maker")
 			return EXIT_OK
 		}
 		if problem := usecases.hold_session_start(s, path, parsed.flags["clip"], to, span[0], span[1], engine_for(s, parsed)); problem != "" {
@@ -182,4 +191,52 @@ hold_command :: proc(s: usecases.Services, args: []string) -> int {
 		return EXIT_OK
 	}
 	return usage_error("hold needs item, start, send, clean, fit or save")
+}
+
+// The folder of a character of the movie that is open in s&box; without a name
+// the only one there is.
+@(private = "file")
+movie_character :: proc(s: usecases.Services, project, name: string) -> (folder, problem: string) {
+	text := usecases.hold_live_text(s, project, context.temp_allocator)
+	if text == "" {
+		return "", "Open the project in s&box with its movie first."
+	}
+	live := usecases.hold_live_parse(project, text, context.temp_allocator)
+	names := make([dynamic]string, context.temp_allocator)
+	for c in live.characters {
+		if c.folder == "" {
+			continue
+		}
+		append(&names, c.name)
+		if name == "" || strings.equal_fold(c.name, name) {
+			folder = c.folder
+		}
+	}
+	switch {
+	case len(names) == 0:
+		return "", live.message != "" ? live.message : "There is no character in the open movie."
+	case folder == "":
+		return "", fmt.tprintf("There is no %s in the open movie. It has: %s", name, strings.join(names[:], ", ", context.temp_allocator))
+	case name == "" && len(names) > 1:
+		return "", fmt.tprintf("Say which one with --character: %s", strings.join(names[:], ", ", context.temp_allocator))
+	}
+	return folder, ""
+}
+
+// Has s&box show what was sent, and waits for what it says.
+@(private = "file")
+movie_answer :: proc(s: usecases.Services, project, folder: string) -> string {
+	request, asked := usecases.hold_ask(s, folder, context.temp_allocator, send = true)
+	if !asked {
+		return "The project cannot be written to."
+	}
+	for _ in 0 ..< 50 {
+		time.sleep(200 * time.Millisecond)
+		live := usecases.hold_live_parse(project, usecases.hold_live_text(s, project, context.temp_allocator), context.temp_allocator)
+		if live.request == request {
+			return live.message
+		}
+	}
+	usecases.hold_ask_back(s, project, request)
+	return "s&box did not answer. Open the movie there, and update Hold item in the project if it is an older one."
 }

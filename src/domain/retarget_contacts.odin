@@ -60,6 +60,11 @@ Foot_Contact_Options :: struct {
 	plant:            bool,
 	// No heel or toe below its rest clearance on any frame.
 	keep_above:       bool,
+	// The ground is not level, as on stairs: what stands still is held at the
+	// height it stands at, on whatever that is. Goes with neither of the two
+	// above. In the air only what stays there for this many seconds counts.
+	uneven:           bool,
+	uneven_held:      f32,
 	// The hips drop when a leg cannot reach its pin, and move across for
 	// what dropping cannot reach.
 	lower_hips:       bool,
@@ -472,12 +477,28 @@ detect_foot_contacts :: proc(skeleton: Skeleton, clip: Clip, profile: Body_Profi
 				speed := linalg.length(velocity(path, np, frames, i, f, fps) - contacts.ground)
 				if p.toe_rule {
 					low := linalg.dot(path[f * np + i], up) - floors[i] < rule.height * options.toe_height_scale * h
-					mask[f] = low && speed < max(rule.speed * options.toe_speed_scale * slack * h, share)
+					mask[f] = (low || options.uneven) && speed < max(rule.speed * options.toe_speed_scale * slack * h, share)
 				} else {
 					mask[f] = speed < options.heel_speed * slack * h
 				}
 			}
 			intervals := mask_intervals(mask, fill, shortest, allocator)
+			if options.uneven {
+				// The top of a jump is slow for a moment, too.
+				kept := 0
+				for run in intervals {
+					height: f32
+					for f in run.first ..= run.last {
+						height += linalg.dot(path[f * np + i], up) - floors[i]
+					}
+					height /= f32(run.last - run.first + 1)
+					if height < rule.height * options.toe_height_scale * h || f32(run.last - run.first + 1) >= options.uneven_held * fps {
+						intervals[kept] = run
+						kept += 1
+					}
+				}
+				intervals = intervals[:kept]
+			}
 			if p.ball {
 				leg.ball = intervals
 			} else {
@@ -486,6 +507,18 @@ detect_foot_contacts :: proc(skeleton: Skeleton, clip: Clip, profile: Body_Profi
 		}
 	}
 	return
+}
+
+// The height a foot's point stands at over a contact: the middle one, so
+// that how it lands and lifts does not count.
+@(private = "file")
+standing_height :: proc(before: [][2][3]f32, legs, leg, point: int, run: Contact_Interval, up: [3]f32) -> f32 {
+	heights := make([]f32, run.last - run.first + 1, context.temp_allocator)
+	for &height, k in heights {
+		height = linalg.dot(before[(run.first + k) * legs + leg][point], up)
+	}
+	slice.sort(heights)
+	return heights[len(heights) / 2]
 }
 
 // The runs of a mask, gaps up to fill frames filled and runs under shortest dropped.
@@ -718,7 +751,9 @@ foot_contacts :: proc(target: Skeleton, profile: Body_Profile, contacts: Foot_Co
 				f := leg.heel.intervals[h].first
 				heel, ball := before[f * len(legs) + i][0], before[f * len(legs) + i][1]
 				pin := heel
-				if leg.has_ball && leg.ball.weight[f] >= 1 && int(leg.ball.nearest[f]) < b {
+				if options.uneven {
+					pin += up * (standing_height(before, len(legs), i, 0, leg.heel.intervals[h], up) - linalg.dot(pin, up))
+				} else if leg.has_ball && leg.ball.weight[f] >= 1 && int(leg.ball.nearest[f]) < b {
 					on := pin_at(leg.ball, f, ground_velocity, fps)
 					pin = pivot_above(on, heel - ball, ground + leg.heel.clearance, up)
 				} else if options.plant {
@@ -734,7 +769,9 @@ foot_contacts :: proc(target: Skeleton, profile: Body_Profile, contacts: Foot_Co
 				f := leg.ball.intervals[b].first
 				heel, ball := before[f * len(legs) + i][0], before[f * len(legs) + i][1]
 				pin := ball
-				if leg.heel.weight[f] >= 1 && int(leg.heel.nearest[f]) < h {
+				if options.uneven {
+					pin += up * (standing_height(before, len(legs), i, 1, leg.ball.intervals[b], up) - linalg.dot(pin, up))
+				} else if leg.heel.weight[f] >= 1 && int(leg.heel.nearest[f]) < h {
 					on := pin_at(leg.heel, f, ground_velocity, fps)
 					pin = pivot_above(on, ball - heel, ground + leg.ball.clearance, up)
 				} else if options.plant {

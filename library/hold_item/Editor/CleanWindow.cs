@@ -53,7 +53,7 @@ public sealed class CleanWindow : MovieWindow
 		{
 			for ( var f = 0; f < frames; f++ )
 			{
-				Movie.ApplyFrame( Movie.Range.Start + MovieTime.FromFrames( f, Movie.Rate ) );
+				Movie.ApplyFrame( MovieTime.Min( Movie.Range.Start + MovieTime.FromFrames( f, Movie.Rate ), Movie.Range.End ) );
 				_stands[f] = Character.WorldTransform;
 				_was[f] = _bones.Select( b => (Transform)animator.GetParentSpaceBone( Character, b.Index ) ).ToArray();
 			}
@@ -93,6 +93,8 @@ public sealed class CleanWindow : MovieWindow
 					_again = Movie is not null;
 					continue;
 				}
+				if ( !Ours() )
+					return;
 				if ( why is null && HoldClip.Read( _id, "clean" ) is { } clip && clip.Frames == _was.Length )
 					Try( () => Show( clip ) );
 				else

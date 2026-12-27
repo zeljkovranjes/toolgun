@@ -103,12 +103,12 @@ public static class HoldSend
 	}
 
 	/// <summary>
-	/// From where the character stands at the playhead, and the way it faces there, when the movie
-	/// moves it already; otherwise the clip is where it was made.
+	/// From where the character is at the playhead, and the way it faces there, also when it only
+	/// stands in the scene yet. In the movie it comes out of the pose it had.
 	/// </summary>
 	private static (Transform On, Func<BoneCollection.Bone, Transform> Before) Continue( HoldMovie movie, SkinnedModelRenderer renderer, HoldClip clip, Dictionary<string, BoneCollection.Bone> bones, Func<int, int, Transform> sample )
 	{
-		if ( movie.Range.Start <= MovieTime.Zero || !bones.TryGetValue( "pelvis", out var pelvis ) || Array.IndexOf( clip.Bones, "pelvis" ) < 0 )
+		if ( !bones.TryGetValue( clip.Hips ?? "", out var pelvis ) )
 			return (Transform.Zero, null);
 		var animator = renderer.Scene.GetSystem<MovieBoneAnimatorSystem>();
 		Transform Up( BoneCollection.Bone bone, Func<BoneCollection.Bone, Transform> local ) => bone.Parent is { } p ? Up( p, local ).ToWorld( local( bone ) ) : local( bone );
@@ -121,6 +121,6 @@ public static class HoldSend
 		var turn = now.Rotation * first.Rotation.Inverse;
 		var yaw = 2f * MathF.Atan2( turn.z, turn.w );
 		var rotation = new Rotation( 0, 0, MathF.Sin( yaw / 2f ), MathF.Cos( yaw / 2f ) );
-		return (new Transform( (now.Position - rotation * first.Position).WithZ( 0 ), rotation ), b => pose[b.Name]);
+		return (new Transform( (now.Position - rotation * first.Position).WithZ( 0 ), rotation ), movie.Range.Start > MovieTime.Zero ? b => pose[b.Name] : null);
 	}
 }

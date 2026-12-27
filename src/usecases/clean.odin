@@ -57,14 +57,16 @@ clean_motion :: proc(s: Services, folder: string, feet, calm: f32, engine := "",
 		more := math.pow(f32(3), (min(feet, 1) - .5) * 2)
 		job.options.contacts.toe_speed_scale *= more
 		job.options.contacts.heel_speed *= more
-		// The ground of a movie stands still.
+		// The ground of a movie stands still, and may have stairs.
 		job.options.contacts.treadmill = max(f32)
+		job.options.contacts.uneven, job.options.contacts.uneven_held = true, .25
+		job.options.contacts.plant, job.options.contacts.keep_above = false, false
 		report: domain.Retarget_Report
 		domain.foot_contacts_pass(&job, &clip, &report)
 		// It is measured in millimetres.
 		r = {report.foot_contacts.contacts, report.foot_contacts.slide_before / 25.4, report.foot_contacts.slide_after / 25.4}
 	}
-	return r, strings.clone(send_write(s, folder, "clean", feet > 0 ? clean_line(r) : "", target.skeleton, target.skeleton, clip), keep)
+	return r, strings.clone(send_write(s, folder, "clean", feet > 0 ? clean_line(r) : "", target.skeleton, clip), keep)
 }
 
 // Every bone smoothed over time, where it only trembles: a movement that goes
@@ -93,16 +95,21 @@ calm_clip :: proc(clip: ^domain.Clip, amount: f32, skeleton: domain.Skeleton) {
 			p: [3]f32
 			total: f32
 			for k in f - reach ..= f + reach {
-				// Mirrored in time at the ends, so it comes to rest there on its own way.
+				// Past an end it goes on as it came, so the ends stay where they are.
+				end := k < 0 ? 0 : frames - 1
 				i := k < 0 ? -k : k >= frames ? 2 * (frames - 1) - k : k
 				i = clamp(i, 0, frames - 1)
+				turn, place := at[i], pos[i]
+				if k < 0 || k >= frames {
+					turn, place = at[end] * conj(turn) * at[end], 2 * pos[end] - place
+				}
 				w := math.exp(-.5 * f32((k - f) * (k - f)) / (sigma * sigma))
-				v := [4]f32{at[i].x, at[i].y, at[i].z, at[i].w}
+				v := [4]f32{turn.x, turn.y, turn.z, turn.w}
 				if linalg.dot(v, [4]f32{at[f].x, at[f].y, at[f].z, at[f].w}) < 0 {
 					v = -v
 				}
 				q += v * w
-				p += pos[i] * w
+				p += place * w
 				total += w
 			}
 			q = linalg.normalize(q)

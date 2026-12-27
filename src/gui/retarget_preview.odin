@@ -333,6 +333,10 @@ stand_in_bones :: proc(source: usecases.Retarget_Source) -> []bool {
 			total += 1
 		}
 	}
+	if total == 0 {
+		slice.fill(body, true)
+		return body
+	}
 	#reverse for bone, i in bones {
 		if bone.parent >= 0 {
 			roles[bone.parent] += roles[i]

@@ -195,6 +195,9 @@ public sealed class HoldCapture
 			compared++;
 			for ( var b = 0; b < at.Length; b++ )
 			{
+				// Look at turns these on top of it.
+				if ( result.Bones[b].Contains( "head", StringComparison.OrdinalIgnoreCase ) || result.Bones[b].Contains( "neck", StringComparison.OrdinalIgnoreCase ) )
+					continue;
 				var is_ = _locals[f * Names.Length + at[b]].Rotation;
 				if ( is_.Distance( result.Bone( f, b ).Rotation ) > 1.5f )
 					return false;

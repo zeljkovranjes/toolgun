@@ -89,10 +89,29 @@ public abstract class MovieWindow : Widget
 				Say( "Click the track of a character in Movie Maker first." );
 				return;
 			}
+			if ( movie.Moving( track.Id ) is not { } moves )
+			{
+				Say( "Nothing moves this character in this time. If an AnimGraph does, use \"AnimGraph Parameters to Bones\" and Apply first." );
+				return;
+			}
+			movie.Narrow( moves );
 			(Movie, Character, Tracks) = (movie, renderer, (parent.Id, track.Id));
 			_who.Text = $"{renderer.GameObject.Name}, {movie.Range.Start.TotalSeconds:0.0} to {movie.Range.End.TotalSeconds:0.0} s";
 			Started();
 		} );
+	}
+
+	/// <summary>Whether the character is still there, and Movie Maker has no other change to be applied.</summary>
+	protected bool Ours()
+	{
+		var ours = false;
+		Try( () => ours = Character.IsValid() && Movie?.Alive == true );
+		if ( !ours && Movie is not null )
+		{
+			Movie = null;
+			Say( "The movie was changed meanwhile. Apply or cancel what is pending there, then open this again." );
+		}
+		return ours;
 	}
 
 	/// <summary>There is a character.</summary>
@@ -128,7 +147,7 @@ public abstract class MovieWindow : Widget
 		slider.OnValueEdited = () =>
 		{
 			text.Text = $"{slider.Value:0.00}";
-			if ( Character.IsValid() )
+			if ( Ours() )
 				write( slider.Value );
 		};
 		return slider;

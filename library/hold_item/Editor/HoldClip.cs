@@ -17,6 +17,8 @@ public sealed class HoldClip
 
 	/// <summary>The clip's name, or what Toolgun did.</summary>
 	public string Name { get; set; } = "";
+	/// <summary>The bone the character moves about by.</summary>
+	public string Hips { get; set; } = "";
 	public string[] Bones { get; set; } = Array.Empty<string>();
 
 	private float[] _values;

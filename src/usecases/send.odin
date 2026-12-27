@@ -2,6 +2,8 @@ package usecases
 
 import "core:encoding/endian"
 import "core:fmt"
+import "core:math"
+import "core:math/linalg"
 import "core:path/filepath"
 import "core:strings"
 
@@ -86,30 +88,36 @@ send_clip :: proc(s: Services, path, clip_name, folder: string, from: f32 = 0, t
 		return r, fail(clip_error, keep)
 	}
 	if from > 0 || to > 0 {
-		last := to > from ? int(to * clip.fps) : clip.frames - 1
-		cut, ok := domain.trim_clip(clip, {first = int(from * clip.fps), last = min(last, clip.frames - 1)}, context.temp_allocator)
+		last := to > from ? int(math.round(to * clip.fps)) : clip.frames - 1
+		cut, ok := domain.trim_clip(clip, {first = int(math.round(from * clip.fps)), last = min(last, clip.frames - 1)}, context.temp_allocator)
 		if !ok {
 			return r, fail("Nothing of the clip is left in that time.", keep)
 		}
 		clip = cut
 	}
 	r.name = strings.clone(source.clips[index].name, keep)
-	if same_bones(source.skeleton, target.skeleton) {
-		r.as_is = true
+	if clip.frames < 2 {
+		return r, fail(fmt.tprintf("%s is one pose without a length. Choose an animation that moves.", r.name), keep)
 	}
 	presets := retarget_presets(s, context.temp_allocator)
 	onto, onto_error := retarget_rig(target, presets)
 	if onto_error != "" {
 		return r, fail(onto_error, keep)
 	}
-	carried, carried_error := retarget_rig(source, presets)
-	if carried_error != "" {
-		return r, fail(carried_error, keep)
-	}
-	r.preset = strings.clone(carried.preset, keep)
-	out := clip
-	if !r.as_is {
+	out: domain.Clip
+	if turn, same := same_body(source.skeleton, target.skeleton); same {
+		r.as_is = true
+		out = carried_over(source.skeleton, target.skeleton, clip, turn)
+	} else {
+		carried, carried_error := retarget_rig(source, presets)
+		if carried_error != "" {
+			return r, fail(carried_error, keep)
+		}
+		r.preset = strings.clone(carried.preset, keep)
 		fit := retarget_compatibility(carried.profile, onto.profile, carried.mapping, onto.mapping)
+		if fit.verdict == .Incompatible {
+			return r, fail(fmt.tprintf("The animation does not fit this character: %s", strings.join(fit.reasons, " ", context.temp_allocator)), keep)
+		}
 		options := domain.DEFAULT_RETARGET_OPTIONS
 		if plan_error := retarget_plan_passes(s, fit, &onto, source.skeleton, {}, &options); plan_error != "" {
 			return r, fail(plan_error, keep)
@@ -120,7 +128,76 @@ send_clip :: proc(s: Services, path, clip_name, folder: string, from: f32 = 0, t
 		return r, fail("Cancelled", keep)
 	}
 	r.frames, r.fps = out.frames, out.fps
-	return r, fail(send_write(s, folder, "send", r.name, r.as_is ? source.skeleton : target.skeleton, target.skeleton, out), keep)
+	hips := onto.mapping.bones[.Hips]
+	return r, fail(send_write(s, folder, "send", r.name, target.skeleton, out, hips >= 0 ? target.skeleton.bones[hips].name : ""), keep)
+}
+
+// Whether a file has every bone of the character, built the same way, and what
+// turns it: a file may stand up along another axis, and have more bones.
+@(private = "file")
+same_body :: proc(source, target: domain.Skeleton) -> (turn: quaternion128, same: bool) {
+	from := make([]model.Transform, len(source.bones), context.temp_allocator)
+	to := make([]model.Transform, len(target.bones), context.temp_allocator)
+	model.rest_world(source, from)
+	model.rest_world(target, to)
+	unit := units_between(source, target)
+	low, high: [3]f32 = max(f32), min(f32)
+	for x in to {
+		for k in 0 ..< 3 {
+			low[k], high[k] = min(low[k], x.translation[k]), max(high[k], x.translation[k])
+		}
+	}
+	near := .01 * linalg.length(high - low)
+	first := -1
+	for bone, i in target.bones {
+		at := domain.find_bone(source, bone.name)
+		if at < 0 {
+			return
+		}
+		if first < 0 {
+			first, turn = at, linalg.normalize(to[i].rotation * conj(from[at].rotation))
+		}
+		if linalg.length(linalg.quaternion_mul_vector3(turn, from[at].translation * unit) - to[i].translation) > near || linalg.angle_between(linalg.normalize(turn * from[at].rotation), to[i].rotation) > math.to_radians(f32(2)) {
+			return
+		}
+	}
+	return turn, first >= 0
+}
+
+@(private = "file")
+units_between :: proc(from, to: domain.Skeleton) -> f32 {
+	return from.unit_meters > 0 && to.unit_meters > 0 ? from.unit_meters / to.unit_meters : 1
+}
+
+// A clip of the same body on the character's own bones.
+@(private = "file")
+carried_over :: proc(source, target: domain.Skeleton, clip: domain.Clip, turn: quaternion128) -> (out: domain.Clip) {
+	n := len(target.bones)
+	out = {name = clip.name, fps = clip.fps, frames = clip.frames, bone_count = n}
+	out.translations = make([][3]f32, clip.frames * n, context.temp_allocator)
+	out.rotations = make([]quaternion128, clip.frames * n, context.temp_allocator)
+	out.scales = make([][3]f32, clip.frames * n, context.temp_allocator)
+	at := make([]int, n, context.temp_allocator)
+	for bone, i in target.bones {
+		at[i] = domain.find_bone(source, bone.name)
+	}
+	unit := units_between(source, target)
+	scales := parent_scales(target)
+	world := make([]model.Transform, len(source.bones), context.temp_allocator)
+	for f in 0 ..< clip.frames {
+		domain.global_pose(source, clip, f, world)
+		for bone, i in target.bones {
+			p, q := linalg.quaternion_mul_vector3(turn, world[at[i]].translation * unit), linalg.normalize(turn * world[at[i]].rotation)
+			if bone.parent >= 0 {
+				above := world[at[bone.parent]]
+				back := conj(linalg.normalize(turn * above.rotation))
+				p = linalg.quaternion_mul_vector3(back, p - linalg.quaternion_mul_vector3(turn, above.translation * unit))
+				q = linalg.normalize(back * q)
+			}
+			out.translations[f * n + i], out.rotations[f * n + i], out.scales[f * n + i] = p / scales[i], q, bone.rest.scale
+		}
+	}
+	return
 }
 
 // The character of a folder to put motion onto. Its mesh, when it is found,
@@ -132,8 +209,18 @@ send_target :: proc(s: Services, folder, engine: string) -> (target: Retarget_So
 		return target, read_error
 	}
 	if model_path != "" {
-		if found, problem := retarget_open(s, model_path, context.temp_allocator, engine, images = false); problem == "" && same_bones(found.skeleton, skeleton) {
-			return found, ""
+		roots := hold_model_roots(s, folder, engine)
+		found: Retarget_Source
+		problem := "none"
+		if path := resolve(s, roots, model_path); path != "" {
+			found, problem = retarget_open(s, path, context.temp_allocator, engine, images = false)
+		} else if compiled := resolve(s, roots, strings.concatenate({model_path, "_c"}, context.temp_allocator)); compiled != "" {
+			found, problem = arm_model_reading(s, strings.trim_suffix(compiled, "_c"), engine, context.temp_allocator)
+		}
+		if problem == "" && same_bones(found.skeleton, skeleton) {
+			if turn, same := same_body(found.skeleton, skeleton); same && linalg.angle_between(turn, quaternion128(1)) < math.to_radians(f32(1)) {
+				return found, ""
+			}
 		}
 	}
 	return {path = "character", skeleton = skeleton, model_scale = 1}, ""
@@ -215,29 +302,22 @@ send_skeleton_read :: proc(s: Services, folder: string) -> (skeleton: domain.Ske
 // Every bone in every frame, from its parent, in inches: FILE.f32, and what it
 // is in FILE.json, which is written last.
 @(private)
-send_write :: proc(s: Services, folder, file, name: string, from, onto: domain.Skeleton, clip: domain.Clip) -> string {
-	scales := parent_scales(from)
-	unit := from.unit_meters > 0 ? from.unit_meters / .0254 : 1
-	at := make([]int, len(onto.bones))
-	for bone, i in onto.bones {
-		at[i] = domain.find_bone(from, bone.name)
-	}
-	data := make([]byte, clip.frames * len(at) * 28)
-	for f in 0 ..< clip.frames {
-		for b, i in at {
-			p, q := onto.bones[i].rest.translation, onto.bones[i].rest.rotation
-			if b >= 0 {
-				k := f * clip.bone_count + b
-				p, q = clip.translations[k] * scales[b] * unit, clip.rotations[k]
-			}
-			for v, k in ([7]f32{p.x, p.y, p.z, q.x, q.y, q.z, q.w}) {
-				endian.unchecked_put_u32le(data[(f * len(at) + i) * 28 + k * 4:], transmute(u32)v)
-			}
+send_write :: proc(s: Services, folder, file, name: string, onto: domain.Skeleton, clip: domain.Clip, hips := "") -> string {
+	scales := parent_scales(onto)
+	unit := onto.unit_meters > 0 ? onto.unit_meters / .0254 : 1
+	n := len(onto.bones)
+	data := make([]byte, clip.frames * n * 28)
+	for at in 0 ..< clip.frames * n {
+		p, q := clip.translations[at] * scales[at % n] * unit, clip.rotations[at]
+		for v, k in ([7]f32{p.x, p.y, p.z, q.x, q.y, q.z, q.w}) {
+			endian.unchecked_put_u32le(data[at * 28 + k * 4:], transmute(u32)v)
 		}
 	}
 	b := strings.builder_make()
 	fmt.sbprintf(&b, "{{\n  \"Version\": 1,\n  \"Fps\": %v,\n  \"Frames\": %d,\n  \"Name\": ", clip.fps, clip.frames)
 	put_json_text(&b, name)
+	strings.write_string(&b, ",\n  \"Hips\": ")
+	put_json_text(&b, hips)
 	strings.write_string(&b, ",\n  \"Bones\": [")
 	for bone, i in onto.bones {
 		strings.write_string(&b, i > 0 ? ", " : "")

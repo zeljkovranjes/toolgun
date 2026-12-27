@@ -27,15 +27,15 @@ public sealed class HoldMovie
 
 	private readonly dynamic _session;
 	private readonly dynamic _mode;
-	private readonly object _selection;
+	private object _selection;
 	private dynamic _change;
 	private readonly HashSet<Guid> _made = new();
 
 	/// <summary>The time that is worked on.</summary>
-	public MovieTimeRange Range { get; }
+	public MovieTimeRange Range { get; private set; }
 
 	/// <summary>The part of it that is not faded.</summary>
-	public MovieTimeRange Full { get; }
+	public MovieTimeRange Full { get; private set; }
 
 	/// <summary>Nobody waits for it any more: what is still being fitted is not shown.</summary>
 	public bool Closed { get; set; }
@@ -126,13 +126,9 @@ public sealed class HoldMovie
 				all = before;
 			if ( seconds is { } length )
 				all = ((MovieTime)session.PlayheadTime, (MovieTime)session.PlayheadTime + MovieTime.FromSeconds( length ));
-			var type = Nullable.GetUnderlyingType( ((object)mode).GetType().GetProperty( "TimeSelection" ).PropertyType );
-			var make = type.GetConstructors().First( c => c.GetParameters() is { Length: 2 } p && p[0].ParameterType == typeof( MovieTimeRange ) );
-			selection = make.Invoke( new[] { all, Activator.CreateInstance( make.GetParameters()[1].ParameterType ) } );
+			selection = Selection( (object)mode, all );
 		}
-		_selection = selection;
-		Range = ((dynamic)selection).TotalTimeRange;
-		Full = ((dynamic)selection).PeakTimeRange;
+		Take( selection );
 	}
 
 	/// <summary>Whether the result is still Movie Maker's pending change, or can become it.</summary>
@@ -206,6 +202,49 @@ public sealed class HoldMovie
 
 	private static CompiledReferenceTrack<GameObject> Reference( IReferenceTrack track ) =>
 		track.Parent is IReferenceTrack parent ? Reference( parent ).GameObject( track.Name, track.Id ) : MovieClip.RootGameObject( track.Name, track.Id );
+
+	/// <summary>
+	/// The part of its time in which the movie moves a character's bones, all of it from first to last.
+	/// Null when it moves none: then an AnimGraph does, or nothing.
+	/// </summary>
+	public MovieTimeRange? Moving( Guid component ) => Try( () =>
+	{
+		MovieTimeRange? all = null;
+		foreach ( var found in ((IEnumerable)_session.Project.Tracks).Cast<object>().Where( t => t is IPropertyTrack<Transform> { Parent: { Name: "Bones", Parent: IReferenceTrack of } } && of.Id == component ) )
+		{
+			dynamic track = found;
+			foreach ( dynamic block in track.Blocks )
+			{
+				MovieTimeRange range = block.TimeRange;
+				all = all is { } sofar ? (MovieTime.Min( sofar.Start, range.Start ), MovieTime.Max( sofar.End, range.End )) : range;
+			}
+		}
+		if ( all is not { } moves )
+			return (MovieTimeRange?)null;
+		var (start, end) = (MovieTime.Max( moves.Start, Range.Start ), MovieTime.Min( moves.End, Range.End ));
+		return end > start ? (start, end) : null;
+	} );
+
+	/// <summary>Works on a part of its time only.</summary>
+	public void Narrow( MovieTimeRange range )
+	{
+		if ( range != Range )
+			Try( () => Take( Selection( _mode, range ) ) );
+	}
+
+	private static object Selection( object mode, MovieTimeRange range )
+	{
+		var type = Nullable.GetUnderlyingType( mode.GetType().GetProperty( "TimeSelection" ).PropertyType );
+		var make = type.GetConstructors().First( c => c.GetParameters() is { Length: 2 } p && p[0].ParameterType == typeof( MovieTimeRange ) );
+		return make.Invoke( new[] { range, Activator.CreateInstance( make.GetParameters()[1].ParameterType ) } );
+	}
+
+	private void Take( object selection )
+	{
+		_selection = selection;
+		Range = ((dynamic)selection).TotalTimeRange;
+		Full = ((dynamic)selection).PeakTimeRange;
+	}
 
 	/// <summary>Shows tracks as Movie Maker's pending change, which Apply puts into the movie.</summary>
 	public void Show( IReadOnlyList<ICompiledPropertyTrack> tracks )
