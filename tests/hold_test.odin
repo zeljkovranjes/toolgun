@@ -132,7 +132,7 @@ prepared :: proc(t: ^testing.T, s: usecases.Services, folder, name: string, boxe
 }
 
 @(private = "file")
-fitted :: proc(t: ^testing.T, s: usecases.Services, folder, item: string, document := "") -> (session: usecases.Hold_Session, result: hold.Result, ok: bool) {
+fitted :: proc(t: ^testing.T, s: usecases.Services, folder, item: string, document := "") -> (session: usecases.Hold_Session, result: usecases.Hold_Result, ok: bool) {
 	os.remove(fmt.tprintf("%s/hold.json", folder))
 	if document != "" {
 		testing.expect(t, os.write_entire_file(fmt.tprintf("%s/hold.json", folder), transmute([]byte)document) == nil)
@@ -180,7 +180,7 @@ a_rifle_goes_from_one_hand_to_two :: proc(t: ^testing.T) {
 	testing.expectf(t, r.blocks[0].to > .8 && r.blocks[0].to < 1.7, "the change is at %v s", r.blocks[0].to)
 	testing.expectf(t, r.worst_gap < .3, "a palm is %v in off", r.worst_gap)
 	_, one, one_ok := fitted(t, s, session_folder, path, ONE_HAND)
-	step, own := largest_step(&r), largest_step(&one)
+	step, own := largest_step(&r.first), largest_step(&one.first)
 	testing.expectf(t, one_ok && step < own * SMOOTH, "the rifle moves %v in from one frame to the next, the hand alone moves it %v", step, own)
 }
 
@@ -343,7 +343,7 @@ every_kind_of_item_finds_its_hands :: proc(t: ^testing.T) {
 			}
 			testing.expectf(t, r.mean_gap < .5, "%s, %s: palms are %v in off", c.name, side, r.mean_gap)
 			_, one, _ := fitted(t, s, session_folder, path, fmt.tprintf(`{{"Main": "%s", "Blocks": [{{"To": 2.5, "Kind": "%s"}}]}}`, side, side))
-			step, own := largest_step(&r), largest_step(&one)
+			step, own := largest_step(&r.first), largest_step(&one.first)
 			testing.expectf(t, step < own * SMOOTH, "%s, %s: it moves %v in from one frame to the next, one hand alone moves it %v", c.name, side, step, own)
 		}
 	}
@@ -418,7 +418,7 @@ the_front_hand_moves_along_the_barrel_without_jitter :: proc(t: ^testing.T) {
 		return
 	}
 	// The left palm on the rifle in the frames both hands hold it.
-	front :: proc(session: ^usecases.Hold_Session, r: ^hold.Result) -> (at: [dynamic]weapon.Vec3) {
+	front :: proc(session: ^usecases.Hold_Session, r: ^usecases.Hold_Result) -> (at: [dynamic]weapon.Vec3) {
 		at.allocator = context.temp_allocator
 		n := len(r.motion.skeleton.bones)
 		for f in 58 ..< r.motion.frames {
@@ -608,6 +608,276 @@ the_movie_maker_button_is_added_and_updated :: proc(t: ^testing.T) {
 	testing.expect(t, os.remove(note) == nil)
 	testing.expect_value(t, usecases.hold_button_remove(s, folder), "")
 	testing.expect(t, !os.exists(fmt.tprintf("%s/Libraries/hold_item", folder)))
+}
+
+// Two carry a long crate: each has both hands on their end of it all the time.
+@(test)
+two_carry_one_item :: proc(t: ^testing.T) {
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	s := adapters.os_services()
+	one, two := fmt.tprintf("%s/hold/one", folder), fmt.tprintf("%s/hold/two", folder)
+	path, _ := prepared(t, s, folder, "crate", {{{-24, -8, 0}, {24, 8, 14}}})
+	if !hold_motion(t, one) || !hold_motion(t, two) {
+		return
+	}
+	// The second stands before the first, looks at it, and both walk sideways.
+	stand :: proc(folder: string, x, yaw: f32) -> bool {
+		data := make([]byte, 75 * 28, context.temp_allocator)
+		q := weapon.axis_angle(weapon.UNIT_Z, yaw)
+		for i in 0 ..< 75 {
+			for v, k in ([7]f32{x, f32(i) * .8, 0, q.x, q.y, q.z, q.w}) {
+				endian.unchecked_put_u32le(data[i * 28 + k * 4:], transmute(u32)v)
+			}
+		}
+		return os.write_entire_file(fmt.tprintf("%s/place.f32", folder), data) == nil
+	}
+	testing.expect(t, stand(one, 0, 0) && stand(two, 74, math.PI))
+	session, r, ok := fitted(t, s, one, path, `{"With": "two", "Blocks": [{"To": 0.4, "Kind": "free"}, {"To": 2.5, "Kind": "both", "Ease": 0.3}]}`)
+	if !ok {
+		return
+	}
+	low, high := max(f32), min(f32)
+	for f in 14 ..< len(r.item) {
+		for side in hold.Side {
+			// Each palm is on the crate's skin, on the own half of it.
+			own := weapon.transform_point(weapon.inverse(r.item[f]), palm_at(&session, &r, side, f))
+			n := len(r.partner.motion.skeleton.bones)
+			rig := side == .Left ? &r.with.rig.left : &r.with.rig.right
+			world := weapon.pose_world_alloc(r.partner.motion.skeleton^, r.partner.motion.locals[f * n:][:n])
+			palm := weapon.transform_point(world[rig.hand], rig.palm_center)
+			palm = weapon.transform_point(weapon.compose({{74, f32(f) * .8, 0}, weapon.axis_angle(weapon.UNIT_Z, math.PI)}, {palm, weapon.QUAT_IDENTITY}), {}) - {0, f32(f) * .8, 0}
+			theirs := weapon.transform_point(weapon.inverse(r.item[f]), palm)
+			for at, who in ([2]weapon.Vec3{own, theirs}) {
+				off := abs(abs(at.y) - 8)
+				testing.expectf(t, off < 1.2, "%s, %v hand: %v in from the side of the crate in frame %d", who == 0 ? "first" : "second", side, off, f)
+				testing.expectf(t, who == 0 ? at.x < -10 : at.x > 10, "%s holds the wrong end (%v)", who == 0 ? "first" : "second", at.x)
+			}
+		}
+		low, high = min(low, r.item[f].pos.z), max(high, r.item[f].pos.z)
+	}
+	testing.expect(t, abs(r.partner.apart) < 8)
+	testing.expect_value(t, usecases.hold_result_write(s, &session, &r), "")
+	testing.expect(t, os.exists(fmt.tprintf("%s/result.json", two)))
+}
+
+// A grip that is put right once is right for the next character too.
+@(test)
+a_corrected_grip_is_kept_with_the_item :: proc(t: ^testing.T) {
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	s := adapters.os_services()
+	session_folder := fmt.tprintf("%s/session", folder)
+	path, _ := prepared(t, s, folder, "rifle", RIFLE)
+	if !hold_motion(t, session_folder) {
+		return
+	}
+	document := `{"Main": "right", "Adjust": {"Right": {"Move": [0, 0, -0.5], "Fingers": [0, 0, 0.3, 0, 0]}, "Left": {"Move": [1, 0, 0]}}}`
+	session, before, ok := fitted(t, s, session_folder, path, document)
+	if !ok {
+		return
+	}
+	testing.expect_value(t, usecases.hold_item_keep(s, &session, 0), "")
+	// Along the barrel it stays with the motion.
+	testing.expect_value(t, session.document.adjust.hands, [hold.Side]hold.Hand_Adjust{.Left = {move = {1, 0, 0}}, .Right = {}})
+	next, after, again := fitted(t, s, session_folder, path, `{"Main": "right", "Adjust": {"Left": {"Move": [1, 0, 0]}}}`)
+	if !again {
+		return
+	}
+	testing.expect(t, next.item.kept)
+	for x, i in before.motion.locals {
+		if !testing.expectf(t, weapon.distance(x.pos, after.motion.locals[i].pos) < .02 && abs(weapon.q_dot(x.rot, after.motion.locals[i].rot)) > .9999, "bone %d is elsewhere", i) {
+			break
+		}
+	}
+	// And in the other hand, mirrored.
+	left, right := next.item.held[.Human].hands[.Main][.Left], next.item.held[.Human].hands[.Main][.Right]
+	testing.expect(t, abs(left.wrist.pos.y + right.wrist.pos.y) < .05 && abs(left.wrist.pos.z - right.wrist.pos.z) < .05)
+}
+
+// The index finger is beside the trigger until the rifle is used, or as it is set.
+@(test)
+the_trigger_finger_goes_where_it_is_set :: proc(t: ^testing.T) {
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	s := adapters.os_services()
+	session_folder := fmt.tprintf("%s/session", folder)
+	rifle := [?]Block3{RIFLE[0], RIFLE[1], RIFLE[2], RIFLE[3], RIFLE[4], RIFLE[5], RIFLE[6], {{-6.6, -.1, -.4}, {-6.35, .1, .5}}}
+	path, item := prepared(t, s, folder, "rifle", rifle[:])
+	if !testing.expect(t, item.held[.Human].has_trigger) || !hold_motion(t, session_folder) {
+		return
+	}
+	bent :: proc(session: ^usecases.Hold_Session, r: ^usecases.Hold_Result, f: int) -> f32 {
+		n := len(r.motion.skeleton.bones)
+		sum: f32
+		for finger in session.rig.right.fingers {
+			if finger.kind == .Index {
+				for b in finger.joints {
+					sum += weapon.deg(weapon.q_angle_between(r.motion.skeleton.bones[b].rest.rot, r.motion.locals[f * n + b].rot))
+				}
+			}
+		}
+		return sum
+	}
+	blocks := `"Main": "right", "Blocks": [{"To": 1.2, "Kind": "right"}, {"To": 2.5, "Kind": "use"}]`
+	session, own, ok := fitted(t, s, session_folder, path, fmt.tprintf(`{{%s}}`, blocks))
+	_, on, on_ok := fitted(t, s, session_folder, path, fmt.tprintf(`{{%s, "Adjust": {{"Trigger": "on"}}}}`, blocks))
+	_, moment, moment_ok := fitted(t, s, session_folder, path, fmt.tprintf(`{{%s, "Moments": [{{"At": 0.5, "Width": 0.3, "Adjust": {{"Trigger": "on"}}}}]}}`, blocks))
+	if !ok || !on_ok || !moment_ok {
+		return
+	}
+	testing.expectf(t, bent(&session, &own, 60) > bent(&session, &own, 5) + 40, "it is bent %v while carried and %v while used", bent(&session, &own, 5), bent(&session, &own, 60))
+	testing.expect(t, abs(bent(&session, &on, 5) - bent(&session, &on, 60)) < 3)
+	testing.expect(t, bent(&session, &moment, 15) > bent(&session, &own, 15) + 35 && abs(bent(&session, &moment, 30) - bent(&session, &own, 30)) < 1)
+}
+
+// Where the palm of a hand is, in the character's space.
+@(private = "file")
+palm_at :: proc(session: ^usecases.Hold_Session, r: ^usecases.Hold_Result, side: hold.Side, f: int) -> weapon.Vec3 {
+	n := len(r.motion.skeleton.bones)
+	rig := side == .Left ? &session.rig.left : &session.rig.right
+	return weapon.transform_point(weapon.pose_world_alloc(r.motion.skeleton^, r.motion.locals[f * n:][:n])[rig.hand], rig.palm_center)
+}
+
+// It lies in the scene; the hand is on it before it moves, and it is put back
+// before the hand goes.
+@(test)
+a_hand_reaches_for_an_item_and_puts_it_back :: proc(t: ^testing.T) {
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	s := adapters.os_services()
+	session_folder := fmt.tprintf("%s/session", folder)
+	path, _ := prepared(t, s, folder, "cup", {{{-1.6, -1.6, 0}, {1.6, 1.6, 4}}}, .Mouth)
+	if !hold_motion(t, session_folder) {
+		return
+	}
+	// On a table before the right hand.
+	session, r, ok := fitted(t, s, session_folder, path, `{"Main": "right", "Lies": [11, -8, 38, 0, 0, 0, 1], "Blocks": [{"To": 0.6, "Kind": "free"}, {"To": 1.8, "Kind": "right", "Ease": 0.3}, {"To": 2.5, "Kind": "free", "Rest": "back", "Ease": 0.3}]}`)
+	if !ok {
+		return
+	}
+	lies := weapon.compose({{11, -8, 38}, weapon.QUAT_IDENTITY}, weapon.inverse(session.item.placed))
+	n := len(r.item)
+	for i in 0 ..< 18 {
+		testing.expectf(t, weapon.distance(r.item[i].pos, lies.pos) < .02, "it moves %v in before the hand has it, in frame %d", weapon.distance(r.item[i].pos, lies.pos), i)
+	}
+	grip := session.item.held[.Human].hands[.Main][.Right].wrist
+	on := weapon.transform_point(weapon.compose(r.item[18], grip), session.rig.right.palm_center)
+	testing.expectf(t, weapon.distance(palm_at(&session, &r, .Right, 18), on) < .5, "the palm is %v in from it when it is taken", weapon.distance(palm_at(&session, &r, .Right, 18), on))
+	testing.expect(t, weapon.distance(r.item[36].pos, lies.pos) > 3)
+	for i in 54 ..< n {
+		testing.expectf(t, weapon.distance(r.item[i].pos, lies.pos) < .02, "it is %v in from its place after it was put back, in frame %d", weapon.distance(r.item[i].pos, lies.pos), i)
+	}
+	for x, i in r.item[1:] {
+		step := weapon.distance(x.pos, r.item[i].pos)
+		testing.expectf(t, step < 5, "it moves %v in into frame %d", step, i + 1)
+	}
+	// Without a word about the time, it is taken when the hand comes to it.
+	_, found, found_ok := fitted(t, s, session_folder, path, `{"Main": "right", "Lies": [11, -8, 38, 0, 0, 0, 1]}`)
+	testing.expect(t, found_ok && found.blocks[0].kind == .Free && found.blocks[0].to > .5 && len(found.blocks) > 1)
+}
+
+@(test)
+each_hand_holds_an_item_of_its_own :: proc(t: ^testing.T) {
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	s := adapters.os_services()
+	session_folder := fmt.tprintf("%s/session", folder)
+	sword, _ := prepared(t, s, folder, "sword", {{{-4, -.5, -.6}, {4, .5, .6}}, {{4, -.4, -3}, {5, .4, 3}}, {{5, -.15, -1}, {38, .15, 1}}}, nil, .Melee)
+	cup, _ := prepared(t, s, folder, "cup", {{{-1.6, -1.6, 0}, {1.6, 1.6, 4}}}, .Mouth)
+	if !hold_motion(t, session_folder) {
+		return
+	}
+	session, r, ok := fitted(t, s, session_folder, sword, fmt.tprintf(`{{"Main": "right", "Item": %q, "Other": {{"Item": %q, "Adjust": {{"Move": [0, 0, 1]}}}}}}`, sword, cup))
+	if !ok || !testing.expect(t, r.has_other) {
+		return
+	}
+	testing.expect_value(t, r.main, hold.Side.Right)
+	testing.expect_value(t, r.other.main, hold.Side.Left)
+	for pair in ([2]struct {
+			fitted: ^hold.Result,
+			item:   ^usecases.Hold_Item,
+			side:   hold.Side,
+			rig:    ^weapon.Hand_Rig,
+		}{{&r.first, &session.item, .Right, &session.rig.right}, {&r.other, &session.other.item, .Left, &session.rig.left}}) {
+		grip := pair.item.held[.Human].hands[.Main][pair.side].wrist
+		for f in 0 ..< len(r.item) {
+			gap := weapon.distance(palm_at(&session, &r, pair.side, f), weapon.transform_point(weapon.compose(pair.fitted.item[f], grip), pair.rig.palm_center))
+			testing.expectf(t, gap < .6, "the %v palm is %v in off its item in frame %d", pair.side, gap, f)
+		}
+	}
+	// The file keeps the second item, and both come out for s&box.
+	testing.expect_value(t, usecases.hold_document_save(s, &session), "")
+	again: usecases.Hold_Session
+	again.folder = session_folder
+	testing.expect_value(t, usecases.hold_document_load(s, &again, context.temp_allocator), "")
+	testing.expect_value(t, again.other.item_path, cup)
+	testing.expect_value(t, again.other.document.adjust.move, weapon.Vec3{0, 0, 1})
+	testing.expect_value(t, usecases.hold_result_write(s, &session, &r), "")
+	more, _ := os.read_entire_file(fmt.tprintf("%s/more.f32", session_folder), context.temp_allocator)
+	testing.expect_value(t, len(more), len(r.item) * 28)
+	to := fmt.tprintf("%s/two.glb", folder)
+	testing.expect_value(t, usecases.hold_animation_write(s, &session, &r, to), "")
+	testing.expect_value(t, usecases.hold_session_start(s, to, "", fmt.tprintf("%s/two", folder)), "")
+	read, error := usecases.hold_session_read(s, fmt.tprintf("%s/two", folder), context.temp_allocator)
+	testing.expect_value(t, error, "")
+	m := len(read.motion.skeleton.bones)
+	world := weapon.pose_world_alloc(read.motion.skeleton^, read.motion.locals[40 * m:][:m])
+	left := world[weapon.index_of(read.motion.skeleton^, usecases.hold_carrier(&read, .Left))]
+	testing.expect(t, weapon.distance(left.pos, usecases.hold_model_at(&session.other.item, r.other.item[40]).pos) < .05)
+}
+
+// A reload: the left hand takes the magazine to the hip and brings it back.
+@(test)
+a_hand_takes_a_part_away_and_brings_it_back :: proc(t: ^testing.T) {
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	s := adapters.os_services()
+	session_folder := fmt.tprintf("%s/session", folder)
+	path, _ := prepared(t, s, folder, "rifle", RIFLE)
+	if !hold_motion(t, session_folder) {
+		return
+	}
+	document := `{"Main": "right", "Blocks": [{"To": 2.5, "Kind": "right"}],
+		"Actions": [{"At": 1.55, "Stay": 0.05, "Ease": 0.3, "Side": "left", "Place": "item", "Spot": [-2.7, 0.5, -4]}, {"At": 1.9, "Stay": 0.05, "Ease": 0.3, "Side": "left", "Place": "hip"}, {"At": 2.25, "Stay": 0.1, "Ease": 0.3, "Side": "left", "Place": "item", "Spot": [-2.7, 0.5, -4]}],
+		"Parts": [{"Part": "magazine", "At": 1.6, "Stay": 0.7, "Hand": "left"}, {"Part": "bolt", "At": 0.5, "Stay": 0.1, "Ease": 0.05, "Move": [-2, 0, 0]}]}`
+	session, r, ok := fitted(t, s, session_folder, path, document)
+	if !ok || !testing.expect_value(t, len(r.parts), 2) {
+		return
+	}
+	n := len(r.item)
+	for f in ([2]int{47, 68}) {
+		at := weapon.transform_point(r.item[f], {-2.7, .5, -4})
+		testing.expectf(t, weapon.distance(palm_at(&session, &r, .Left, f), at) < 1.2, "the hand is %v in from the magazine in frame %d", weapon.distance(palm_at(&session, &r, .Left, f), at), f)
+	}
+	magazine, bolt := r.moved[:n], r.moved[n:]
+	testing.expect_value(t, magazine[10], weapon.XFORM_IDENTITY)
+	testing.expect_value(t, magazine[n - 1], weapon.XFORM_IDENTITY)
+	// While it is away it stays in the hand as it was taken.
+	in_hand :: proc(session: ^usecases.Hold_Session, r: ^usecases.Hold_Result, moved: weapon.XForm, f: int) -> f32 {
+		return weapon.distance(palm_at(session, r, .Left, f), weapon.transform_point(weapon.compose(r.item[f], moved), {-2.7, 0, -3}))
+	}
+	start := in_hand(&session, &r, magazine[48], 48)
+	for f in 48 ..= 68 {
+		testing.expectf(t, abs(in_hand(&session, &r, magazine[f], f) - start) < .25, "the magazine slips %v in in the hand in frame %d", abs(in_hand(&session, &r, magazine[f], f) - start), f)
+	}
+	testing.expect(t, weapon.length(magazine[57].pos) > 5)
+	testing.expect(t, abs(bolt[17].pos.x + 2) < .01)
+	testing.expect_value(t, bolt[30], weapon.XFORM_IDENTITY)
+	for f in 1 ..< n {
+		step := weapon.distance(palm_at(&session, &r, .Left, f), palm_at(&session, &r, .Left, f - 1))
+		testing.expectf(t, step < 6, "the hand jumps %v in into frame %d", step, f)
+	}
+	// All of it survives the file.
+	testing.expect_value(t, usecases.hold_document_save(s, &session), "")
+	again: usecases.Hold_Session
+	again.folder = session_folder
+	testing.expect_value(t, usecases.hold_document_load(s, &again, context.temp_allocator), "")
+	testing.expect_value(t, len(again.document.actions), 3)
+	testing.expect_value(t, again.document.actions[1], session.document.actions[1])
+	testing.expect_value(t, again.document.parts[0].part, "magazine")
+	testing.expect_value(t, again.document.parts[0].hand, session.document.parts[0].hand)
+	testing.expect_value(t, again.document.parts[1].move, weapon.Vec3{-2, 0, 0})
 }
 
 // What s&box writes of its movie: a character to click has a folder inside the

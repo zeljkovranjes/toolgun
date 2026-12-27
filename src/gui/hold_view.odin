@@ -12,8 +12,8 @@ import "../domain/weapon"
 import clay "../vendor/clay"
 import "raster"
 
-// Hold item's 3D view: the character in its clothes with the item, turned by
-// dragging, and a handle on what is adjusted.
+// Hold item's 3D view: the character in its clothes with its items, turned by
+// dragging, and a handle on what is adjusted. A click chooses a hand or an item.
 
 Hold_View_Draw :: struct {}
 
@@ -25,24 +25,31 @@ Hold_Drag :: enum {
 	Turn,
 }
 
+// An item's look, made for the shape it was read as.
+@(private = "file")
+Item_View :: struct {
+	arena:     virtual.Arena,
+	made_for:  ^Job,
+	textures:  []raster.Texture,
+	materials: []raster.Material,
+}
+
 @(private = "file")
 hv: struct {
 	yaw, pitch, zoom: f32,
-	// 0 moves, 1 turns.
-	mode:       int,
 	drag:       Hold_Drag,
 	axis:       int,
 	point:      weapon.Vec3,
 	last:       [2]f32,
+	// Where the button went down, and whether the pointer left there since.
+	press:      [2]f32,
+	moved:      bool,
 	arena:      virtual.Arena,
-	// The motion and the shape the meshes below are made for.
+	// The motion the meshes below are made for.
 	built_for:  ^Job,
 	models:     []Rig_View,
 	bones_of:   [][]int,
-	shape_arena: virtual.Arena,
-	shape_for:  ^Job,
-	textures:   []raster.Texture,
-	materials:  []raster.Material,
+	items:      [2]Item_View,
 	texture:    ^sdl.Texture,
 	target:     raster.Target,
 }
@@ -66,7 +73,9 @@ hold_view_release :: proc() {
 		virtual.arena_destroy(&view.arena)
 	}
 	virtual.arena_destroy(&hv.arena)
-	virtual.arena_destroy(&hv.shape_arena)
+	for &view in hv.items {
+		virtual.arena_destroy(&view.arena)
+	}
 	hv = {}
 }
 
@@ -94,26 +103,31 @@ hold_view_build :: proc() {
 			}
 		}
 	}
-	if hv.shape_for != s.shape {
-		hv.shape_for = s.shape
-		hv.textures, hv.materials = nil, nil
-		virtual.arena_free_all(&hv.shape_arena)
-		if s.shape != nil && s.shape.ok {
-			allocator := virtual.arena_allocator(&hv.shape_arena)
-			images := s.shape.hold.images
-			hv.textures = make([]raster.Texture, len(images), allocator)
-			hv.materials = make([]raster.Material, len(images) + 1, allocator)
-			for image, k in images {
-				hv.materials[k].two_sided = true
-				if image.width > 0 {
-					hv.textures[k] = raster.texture_make(image.pixels, image.width, image.height, allocator)
-					if len(hv.textures[k].levels) > 0 {
-						hv.materials[k].texture = &hv.textures[k]
-					}
+	for &view, which in hv.items {
+		shape := s.shape[which]
+		if view.made_for == shape {
+			continue
+		}
+		view.made_for = shape
+		view.textures, view.materials = nil, nil
+		virtual.arena_free_all(&view.arena)
+		if shape == nil || !shape.ok {
+			continue
+		}
+		allocator := virtual.arena_allocator(&view.arena)
+		images := shape.hold.images
+		view.textures = make([]raster.Texture, len(images), allocator)
+		view.materials = make([]raster.Material, len(images) + 1, allocator)
+		for image, k in images {
+			view.materials[k].two_sided = true
+			if image.width > 0 {
+				view.textures[k] = raster.texture_make(image.pixels, image.width, image.height, allocator)
+				if len(view.textures[k].levels) > 0 {
+					view.materials[k].texture = &view.textures[k]
 				}
 			}
-			hv.materials[len(images)].two_sided = true
 		}
+		view.materials[len(images)].two_sided = true
 	}
 }
 
@@ -150,11 +164,19 @@ hold_camera :: proc(box: clay.BoundingBox, world: []weapon.XForm) -> (c: Camera3
 	return c, true
 }
 
-// Where the handle stands, along the item's axes.
+// A hand's move whose spot on the item a click sets.
+@(private = "file")
+hold_spot_action :: proc() -> ^hold.Action {
+	action, _ := hold_move_chosen()
+	return action != nil && action.place == .Item ? action : nil
+}
+
+// Where the handle stands, along the item's axes. It would be in the way of a
+// spot on the item.
 @(private = "file")
 hold_handle :: proc(world: []weapon.XForm) -> (x: weapon.XForm, ok: bool) {
-	session, result := hold_session(), hold_result()
-	if session == nil || result == nil || len(world) == 0 {
+	session, result := hold_session(), hold_chosen().result
+	if session == nil || result == nil || len(world) == 0 || hold_spot_action() != nil {
 		return
 	}
 	x = result.item[hold_frame_shown()]
@@ -188,18 +210,22 @@ ring_point :: proc(axis, step: int) -> (p: weapon.Vec3) {
 	return
 }
 
+// How far p is from a line on screen, and how far along it that is.
+@(private = "file")
+line_near :: proc(p, from, to: [2]f32, low: f32 = 0) -> (far, along: f32) {
+	d := to - from
+	l2 := linalg.dot(d, d)
+	along = l2 > 0 ? clamp(linalg.dot(p - from, d) / l2, low, 1) : 0
+	return linalg.length(p - (from + d * along)), along
+}
+
 @(private = "file")
 handle_hit :: proc(c: Camera3, x: weapon.XForm, p: [2]f32) -> (axis: int, point: weapon.Vec3, hit: bool) {
-	near :: proc(p, from, to: [2]f32, low: f32) -> f32 {
-		d := to - from
-		l2 := linalg.dot(d, d)
-		return linalg.length(p - (from + d * (l2 > 0 ? clamp(linalg.dot(p - from, d) / l2, low, 1) : 0)))
-	}
 	best := px(9)
 	for k in 0 ..< 3 {
-		if hv.mode == 0 {
+		if app.hold.turn == 0 {
 			if from, to, ok := handle_arrow(c, x, k); ok {
-				if d := near(p, from, to, .15); d < best {
+				if d, _ := line_near(p, from, to, .15); d < best {
 					best, axis, hit = d, k, true
 				}
 			}
@@ -209,7 +235,7 @@ handle_hit :: proc(c: Camera3, x: weapon.XForm, p: [2]f32) -> (axis: int, point:
 			a, _, ok_a := project3(c, weapon.transform_point(x, ring_point(k, i) * RING / hv.zoom))
 			b, _, ok_b := project3(c, weapon.transform_point(x, ring_point(k, i + 1) * RING / hv.zoom))
 			if ok_a && ok_b {
-				if d := near(p, a, b, 0); d < best {
+				if d, _ := line_near(p, a, b); d < best {
 					best, axis, point, hit = d, k, ring_point(k, i), true
 				}
 			}
@@ -217,6 +243,210 @@ handle_hit :: proc(c: Camera3, x: weapon.XForm, p: [2]f32) -> (axis: int, point:
 	}
 	return
 }
+
+// ---- what is under the pointer ----------------------------------------------------------------
+
+@(private = "file")
+Hold_Pick :: struct {
+	what:       Hold_Part,
+	// The item, and the point on it with the way out of it, in its own space.
+	which:      int,
+	point, out: weapon.Vec3,
+	// From the camera along its middle.
+	depth:      f32,
+}
+
+// Through a point on screen, one unit deep for each unit of its length.
+@(private = "file")
+screen_ray :: proc(c: Camera3, p: [2]f32) -> [3]f32 {
+	return c.fwd + c.left * (c.center.x - p.x) / c.focal + c.up * (c.center.y - p.y) / c.focal
+}
+
+// Where a ray in an item's own space meets it as it is drawn, parts moved.
+@(private = "file")
+item_ray :: proc(which: int, from, dir: weapon.Vec3) -> (depth: f32, point, out: weapon.Vec3, hit: bool) {
+	job := app.hold.shape[which]
+	if job == nil || !job.ok {
+		return
+	}
+	analysis := job.hold.item.analysis
+	mesh, of := &analysis.asset.mesh, job.hold.shape.of
+	moved := hold_shape_moved(which)
+	if moved == nil {
+		if weapon.b_intersect(analysis.weapon_bounds, from, 1 / dir, max(f32)) < 0 {
+			return
+		}
+	}
+	// The ray as each group sees it, instead of every corner moved.
+	froms := make([]weapon.Vec3, len(moved), context.temp_allocator)
+	dirs := make([]weapon.Vec3, len(moved), context.temp_allocator)
+	for x, g in moved {
+		back := weapon.inverse(x)
+		froms[g], dirs[g] = weapon.transform_point(back, from), weapon.rotate(back.rot, dir)
+	}
+	depth = max(f32)
+	best, best_group := -1, -1
+	for t in analysis.weapon_triangles {
+		o, d, group := from, dir, -1
+		if moved != nil {
+			if g := int(of[mesh.indices[t * 3]]); g >= 0 && g < len(moved) {
+				o, d, group = froms[g], dirs[g], g
+			}
+		}
+		x, y, z := weapon.triangle(mesh^, t)
+		if at, ok := weapon.ray_triangle(o, d, x, y, z); ok && at < depth {
+			depth, best, best_group = at, t, group
+		}
+	}
+	if best < 0 {
+		return
+	}
+	point, out = from + dir * depth, weapon.face_normal(mesh^, best)
+	if best_group >= 0 {
+		out = weapon.rotate(moved[best_group].rot, out)
+	}
+	if weapon.dot(out, dir) > 0 {
+		out = -out
+	}
+	return depth, point, out, true
+}
+
+// The spot at the side of an item nearest to a hand of that side, before one is
+// clicked.
+hold_side_spot :: proc(which: int, side: hold.Side) -> (spot, out: weapon.Vec3) {
+	job := app.hold.shape[which]
+	if job == nil || !job.ok {
+		return
+	}
+	analysis := job.hold.item.analysis
+	bounds := analysis.weapon_bounds
+	out = {0, side == .Left ? 1 : -1, 0}
+	from := (bounds.min + bounds.max) / 2 + out * (bounds.max.y - bounds.min.y + 1)
+	best := max(f32)
+	for t in analysis.weapon_triangles {
+		x, y, z := weapon.triangle(analysis.asset.mesh, t)
+		at := weapon.closest_on_triangle(from, x, y, z)
+		if far := weapon.length_sq(at - from); far < best {
+			best, spot = far, at
+		}
+	}
+	return
+}
+
+// The nearest hand or item at a point of the view, unless the body is before it.
+@(private = "file")
+hold_pick :: proc(c: Camera3, world: []weapon.XForm, p: [2]f32) -> (pick: Hold_Pick, found: bool) {
+	session := hold_session()
+	if session == nil || len(world) == 0 {
+		return
+	}
+	pick.depth = max(f32)
+	frame := hold_frame_shown()
+	// A thin barrel can be missed by a little.
+	reach := px(4)
+	for near in ([5][2]f32{{}, {reach, 0}, {-reach, 0}, {0, reach}, {0, -reach}}) {
+		dir := screen_ray(c, p + near)
+		for which in 0 ..< 2 {
+			result := hold_item_of(which).result
+			if result == nil {
+				continue
+			}
+			back := weapon.inverse(result.item[frame])
+			depth, point, out, hit := item_ray(which, weapon.transform_point(back, c.pos), weapon.rotate(back.rot, dir))
+			if hit && depth < pick.depth {
+				pick, found = {.Item, which, point, out, depth}, true
+			}
+		}
+		if found {
+			break
+		}
+	}
+	for rig, side in ([hold.Side]^weapon.Hand_Rig{.Left = &session.rig.left, .Right = &session.rig.right}) {
+		consider :: proc(pick: ^Hold_Pick, found: ^bool, c: Camera3, p: [2]f32, a, b: weapon.Vec3, thick: f32, side: hold.Side) {
+			from, za, ok_a := project3(c, a)
+			to, zb, ok_b := project3(c, b)
+			if !ok_a || !ok_b {
+				return
+			}
+			far, along := line_near(p, from, to)
+			depth := za + (zb - za) * along
+			if far <= thick * c.focal / depth && depth - thick < pick.depth {
+				pick^, found^ = {what = side == .Left ? .Left : .Right, depth = depth - thick}, true
+			}
+		}
+		// Its thickness by its size: a finger, then the palm.
+		finger := rig.hand_length * .055
+		wrist, palm := world[rig.hand].pos, weapon.transform_point(world[rig.hand], rig.palm_center)
+		consider(&pick, &found, c, p, wrist, palm, finger * 3, side)
+		for f in rig.fingers {
+			for joint, k in f.joints {
+				at := world[joint]
+				tip := k + 1 < len(f.joints) ? world[f.joints[k + 1]].pos : at.pos
+				if k + 1 == len(f.joints) && k < len(f.along) && k < len(f.lengths) {
+					tip = at.pos + weapon.rotate(at.rot, f.along[k]) * f.lengths[k]
+				}
+				consider(&pick, &found, c, p, at.pos, tip, finger, side)
+			}
+		}
+	}
+	if !found {
+		return
+	}
+	// The skin of a hand is before its bones, and a sleeve before that.
+	dir := screen_ray(c, p)
+	for &view in hv.models {
+		for t in view.triangles {
+			at, hit := weapon.ray_triangle(c.pos, dir, view.positions[t[0]], view.positions[t[1]], view.positions[t[2]])
+			if hit && at < pick.depth - 2 {
+				return {}, false
+			}
+		}
+	}
+	return
+}
+
+@(private = "file")
+hold_pick_name :: proc(pick: Hold_Pick) -> string {
+	switch pick.what {
+	case .Item:
+		if action := hold_spot_action(); action != nil && pick.which == hold_which() {
+			return action.side == .Left ? "Left hand goes here" : "Right hand goes here"
+		}
+		return hold_item_name(pick.which)
+	case .Left:
+		return "Left hand"
+	case .Right:
+		return "Right hand"
+	}
+	return ""
+}
+
+@(private = "file")
+hold_view_click :: proc(pick: Hold_Pick, found: bool) {
+	s := &app.hold
+	if !found {
+		s.move = {}
+		return
+	}
+	if pick.what == .Item {
+		if action := hold_spot_action(); action != nil && pick.which == hold_which() {
+			action.spot, action.out = pick.point, pick.out
+			hold_changed(apart = true)
+			return
+		}
+		hold_choose(pick.which)
+	} else {
+		// Of two items each hand has its own.
+		if result := hold_result(); result != nil && result.has_other {
+			hold_choose((result.first.main == .Left) == (pick.what == .Left) ? 0 : 1)
+		}
+	}
+	s.move = {}
+	s.part = int(pick.what)
+	s.closed[.Adjust] = false
+}
+
+// ---- the panel --------------------------------------------------------------------------------
 
 // The view's input, and its place in the layout.
 hold_view_panel :: proc() {
@@ -235,12 +465,28 @@ hold_view_panel :: proc() {
 		hv.zoom = clamp(hv.zoom * math.pow(1.15, ui.wheel.y), .4, 8)
 		ui.wheel = {}
 	}
+	on_handle := false
 	if ui.pressed && over {
-		hv.drag, hv.last = .Orbit, ui.pointer
+		hv.drag, hv.last, hv.press, hv.moved = .Orbit, ui.pointer, ui.pointer, false
 		if has_camera && has_handle {
 			if axis, point, hit := handle_hit(camera, handle, ui.pointer); hit {
-				hv.drag, hv.axis, hv.point = hv.mode == 0 ? .Move : .Turn, axis, point
+				hv.drag, hv.axis, hv.point = s.turn == 0 ? .Move : .Turn, axis, point
 				s.playing = false
+			}
+		}
+	}
+	hv.moved ||= linalg.length(ui.pointer - hv.press) > px(3)
+	if has_camera && over && (!ui.down || ui.released) {
+		if has_handle {
+			_, _, on_handle = handle_hit(camera, handle, ui.pointer)
+		}
+		if clicking := ui.released && hv.drag == .Orbit && !hv.moved; clicking || !on_handle && hv.drag == .None {
+			pick, found := hold_pick(camera, world, ui.pointer)
+			if clicking {
+				hold_view_click(pick, found)
+				ui.again = true
+			} else if found {
+				tooltip(hold_pick_name(pick), .Regular)
 			}
 		}
 	}
@@ -298,7 +544,7 @@ hold_view_panel :: proc() {
 			case s.shown == nil && hold_live_ready():
 				text = "Click a character on the right to load it from your movie."
 			case s.shown == nil:
-				text = "Nothing from Movie Maker yet. You can also open an animation."
+				text = "Nothing from Movie Maker yet. Open an animation, or drop it here."
 			case !s.shown.ok:
 				text = s.shown.error
 			case len(s.shown.hold.models) == 0:
@@ -310,18 +556,15 @@ hold_view_panel :: proc() {
 				}
 				return
 			}
-			if clay.UI()({floating = {attachTo = .Parent, attachment = {element = .LeftTop, parent = .LeftTop}, offset = {px(SPACE_2), px(SPACE_2)}}}) {
-				_ = segmented("hold-handle", {"Move", "Turn"}, &hv.mode)
-			}
 			if clay.UI()({layout = {sizing = {fit(), fit()}, padding = pad(SPACE_2, SPACE_1)}, floating = {attachTo = .Parent, attachment = {element = .RightBottom, parent = .RightBottom}, offset = {-px(SPACE_2), -px(SPACE_2)}}, backgroundColor = t.raised, cornerRadius = clay.CornerRadiusAll(px(CORNER))}) {
-				label("Drag a handle to adjust · drag elsewhere to turn · wheel to zoom", t.text_muted, SIZE_SMALL, wrap = .None)
+				label(hold_spot_action() != nil ? "Click the item where the hand goes · drag to turn · wheel to zoom" : "Click a hand or the item to choose it · drag its handle to adjust · drag elsewhere to turn · wheel to zoom", t.text_muted, SIZE_SMALL, wrap = .None)
 			}
 		}
 	}
 }
 
 hold_view_draw :: proc(box: clay.BoundingBox) {
-	session, result := hold_session(), hold_result()
+	session := hold_session()
 	world := hold_world()
 	c, ok := hold_camera(box, world)
 	if !ok {
@@ -346,33 +589,60 @@ hold_view_draw :: proc(box: clay.BoundingBox) {
 		}
 		add_rig_view(&b, &materials, c, &view, hv.bones_of[k], world, t, scales)
 	}
-	if result != nil && len(hv.materials) > 0 {
+	for &view, which in hv.items {
+		result := hold_item_of(which).result
+		if result == nil || len(view.materials) == 0 {
+			continue
+		}
 		x := result.item[hold_frame_shown()]
-		analysis := app.hold.shape.hold.item.analysis
+		shown := &app.hold.shape[which].hold
+		analysis := shown.item.analysis
 		mesh := &analysis.asset.mesh
+		moved := hold_shape_moved(which)
+		for &m in moved {
+			m = weapon.compose(x, m)
+		}
 		positions := make([][3]f32, len(mesh.positions), context.temp_allocator)
 		for p, i in mesh.positions {
-			positions[i] = weapon.transform_point(x, p)
+			at := x
+			if moved != nil {
+				if g := int(shown.shape.of[i]); g >= 0 && g < len(moved) {
+					at = moved[g]
+				}
+			}
+			positions[i] = weapon.transform_point(at, p)
 		}
 		base := u16(len(materials))
-		append(&materials, ..hv.materials)
-		count := len(hv.materials) - 1
+		append(&materials, ..view.materials)
+		count := len(view.materials) - 1
 		// Without a picture of its own it is one clear colour.
 		clear := [4]f32{.62, .32, .08, 1}
 		tints := make([][4]f32, count, context.temp_allocator)
 		for &tint in tints {
 			tint = clear
 		}
-		look := Tri_Look{base = base, plain = base + u16(count), count = count, materials = hv.materials, tints = tints, bare = clear}
+		look := Tri_Look{base = base, plain = base + u16(count), count = count, materials = view.materials, tints = tints, bare = clear}
 		add_tri_mesh(&b, c, mesh, analysis.weapon_triangles, positions, look, t)
 	}
 	rasterize(&hv.texture, &hv.target, c.frame, &b, materials[:])
-	if result == nil {
+	if hold_result() == nil {
 		return
 	}
 	for rig, side in ([hold.Side]^weapon.Hand_Rig{.Left = &session.rig.left, .Right = &session.rig.right}) {
 		if p, _, seen := project3(c, weapon.transform_point(world[rig.hand], rig.palm_center)); seen {
 			disc(p, max(3, px(4)), to_fcolor(side == .Left ? HOLD_LEFT : HOLD_RIGHT))
+		}
+	}
+	if action, result := hold_spot_action(), hold_chosen().result; action != nil && result != nil {
+		// The spot the hand goes to, and the way it comes from.
+		x := result.item[hold_frame_shown()]
+		at, _, ok_at := project3(c, weapon.transform_point(x, action.spot))
+		to, _, ok_to := project3(c, weapon.transform_point(x, action.spot + action.out * 2))
+		if ok_at && ok_to {
+			color := to_fcolor(action.side == .Left ? HOLD_LEFT : HOLD_RIGHT)
+			stroke(at, to, max(2, px(2)), color)
+			disc(at, px(5), color)
+			ring(at, px(8), max(2, px(2)), to_fcolor(t.focus))
 		}
 	}
 	handle, has_handle := hold_handle(world)
@@ -382,7 +652,7 @@ hold_view_draw :: proc(box: clay.BoundingBox) {
 	colors := [3]clay.Color{t.error, t.success, t.info}
 	for k in 0 ..< 3 {
 		width := max(2, px(2.5)) * (hv.drag != .None && hv.drag != .Orbit && hv.axis == k ? 1.6 : 1)
-		if hv.mode == 0 {
+		if app.hold.turn == 0 {
 			if from, to, seen := handle_arrow(c, handle, k); seen {
 				stroke(from, to, width, to_fcolor(colors[k]))
 				disc(to, width * 1.8, to_fcolor(colors[k]))
@@ -440,7 +710,7 @@ hold_shot_start :: proc() {
 	}
 	s := &app.hold
 	s.part = hold_shot.part == "left" ? 1 : hold_shot.part == "right" ? 2 : 0
-	hv.mode = hold_shot.mode == "turn" ? 1 : 0
+	s.turn = hold_shot.mode == "turn" ? 1 : 0
 	if hold_shot.yaw != 0 {
 		hv.yaw = math.to_radians(hold_shot.yaw)
 	}
@@ -452,7 +722,7 @@ hold_shot_start :: proc() {
 
 hold_shot_pending :: proc() -> bool {
 	s := &app.hold
-	return hold_shot.started && shot.path != "" && (s.starting != nil || s.opening != nil || s.fitting != nil || s.shaping != nil || s.shown != nil && s.shown.ok && s.shown.hold.session.item_path != "" && s.fitted == nil && s.error == "")
+	return hold_shot.started && shot.path != "" && (s.starting != nil || s.opening != nil || s.fitting != nil || s.shaping != {} || s.shown != nil && s.shown.ok && s.shown.hold.session.item_path != "" && s.fitted == nil && s.error == "")
 }
 
 hold_shot_drive :: proc() {

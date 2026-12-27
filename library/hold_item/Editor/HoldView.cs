@@ -14,13 +14,14 @@ public sealed class HoldView : SceneRenderingWidget
 	private float _yaw = 160f, _pitch = 8f, _distance = 84f;
 	private Vector2 _mouse;
 	private bool _overHandle;
+	private Vector2 _pressed;
 
 	public HoldView( HoldWindow window ) : base( window )
 	{
 		_window = window;
 		MinimumSize = new Vector2( 280, 240 );
 		MouseTracking = true;
-		ToolTip = "Drag to turn, scroll to zoom. Drag the handle to adjust.";
+		ToolTip = "Drag to turn, scroll to zoom. Click a hand or the item to adjust it.";
 	}
 
 	public override void OnDestroyed()
@@ -58,8 +59,39 @@ public sealed class HoldView : SceneRenderingWidget
 		Camera.WorldRotation = rotation;
 		UpdateGizmoInputs( IsUnderMouse );
 		if ( character.Frames is not null && !character.Playing )
+		{
 			DrawHandle( character );
+			if ( IsUnderMouse && !_overHandle && Pick( character, _mouse ) is { } pick )
+				Gizmo.Draw.ScreenText( pick.Name, _mouse + new Vector2( 14, 14 ), "Inter", 13 );
+		}
 		_overHandle = Gizmo.HasHovered || Gizmo.Pressed.Any;
+	}
+
+	private readonly record struct Picked( string Name, HoldPart Part, int Item, Vector3 At, Vector3 Normal );
+
+	/// <summary>The hand or item under the pointer.</summary>
+	private Picked? Pick( HoldCharacter character, Vector2 at )
+	{
+		var ray = Camera.ScreenPixelToRay( at * DpiScale );
+		var hit = Scene.Trace.Ray( ray, 5000f ).UseRenderMeshes( true ).Run();
+		// A spot for a hand is on the item, also where a hand covers it.
+		var spot = _window.Action is { Place: "item" };
+		if ( !spot )
+		{
+			foreach ( var left in new[] { true, false } )
+			{
+				if ( Hand( character.Renderer, left ) is { } hand && new Line( ray.Position, ray.Position + ray.Forward * 5000f ).Distance( hand ) < 2.6f * character.Renderer.WorldScale.x )
+					return new( left ? "Left hand" : "Right hand", left ? HoldPart.Left : HoldPart.Right, character.Which, hand, Vector3.Zero );
+			}
+		}
+		if ( !hit.Hit || hit.GameObject is not { } found )
+			return null;
+		for ( var i = 0; i < 2; i++ )
+		{
+			if ( character.Items[i] is { } item && item.IsValid() && (found == item || item.IsAncestor( found )) )
+				return new( spot && i == character.Which ? "Put the hand here" : item.Name, HoldPart.Item, i, hit.HitPosition, hit.Normal );
+		}
+		return null;
 	}
 
 	/// <summary>The middle of a hand.</summary>
@@ -123,7 +155,18 @@ public sealed class HoldView : SceneRenderingWidget
 	protected override void OnMousePress( MouseEvent e )
 	{
 		base.OnMousePress( e );
-		_mouse = e.LocalPosition;
+		_mouse = _pressed = e.LocalPosition;
+	}
+
+	protected override void OnMouseReleased( MouseEvent e )
+	{
+		base.OnMouseReleased( e );
+		if ( e.LeftMouseButton && !_overHandle && e.LocalPosition.Distance( _pressed ) < 4f && _window.Character is { Frames: not null } character && Pick( character, e.LocalPosition ) is { } pick )
+		{
+			var axes = character.ItemAxes;
+			if ( pick.Part != HoldPart.Item || pick.Item != character.Which || !_window.SetSpot( axes.PointToLocal( pick.At ), axes.Rotation.Inverse * pick.Normal ) )
+				_window.Choose( pick.Part, pick.Item );
+		}
 	}
 
 	protected override void OnWheel( WheelEvent e )

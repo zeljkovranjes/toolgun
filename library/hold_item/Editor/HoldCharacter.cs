@@ -21,8 +21,26 @@ namespace HoldItem;
 public sealed class HoldCharacter
 {
 	public SkinnedModelRenderer Renderer { get; }
-	public GameObject Item { get; private set; }
 	public HoldDocument Document { get; private set; }
+
+	/// <summary>What it holds. The second one is for the hand the first leaves free.</summary>
+	public IReadOnlyList<GameObject> Items => _items;
+	private readonly GameObject[] _items = new GameObject[2];
+
+	/// <summary>The item that is worked on, 0 or 1.</summary>
+	public int Which { get; private set; }
+	public GameObject Item => _items[Which];
+	public HoldSettings Settings => Which == 1 && Document.Other is { } other ? other : Document;
+	public HoldItemResult Info => Frames?.Of( Which );
+
+	/// <summary>Finds another character of the movie by its folder's name.</summary>
+	public Func<string, HoldCharacter> Others { get; set; }
+
+	/// <summary>Whose item this one carries too, or null. Everything is set there.</summary>
+	public HoldCharacter CarriesFor { get; private set; }
+
+	/// <summary>Who carries the item too, or null.</summary>
+	public HoldCharacter With => Document.With is { } id ? Others?.Invoke( id ) : null;
 	public HoldFrames Frames { get; private set; }
 	public string Folder { get; }
 
@@ -60,13 +78,14 @@ public sealed class HoldCharacter
 	private bool _again;
 
 	/// <summary>The item's file for Toolgun. The scene says what the item is, not the document.</summary>
-	private string _prepared;
+	private readonly string[] _prepared = new string[2];
 
 	/// <summary>Whether nothing more is to be shown: a change that is pending is, also without the window.</summary>
 	private bool Over => _movie.Closed ? !_movie.Pending : !_movie.Alive;
 
 	/// <summary>Where the item was before it was shown in the hands. Movie Maker only puts back what has a track.</summary>
-	private Transform? _place;
+	private readonly Transform?[] _place = new Transform?[2];
+	private readonly HashSet<string>[] _shownParts = { new(), new() };
 
 	/// <summary>Turned off for the item, and on again when the change is cancelled.</summary>
 	private readonly List<Rigidbody> _bodies = new();
@@ -85,8 +104,8 @@ public sealed class HoldCharacter
 		Folder = Path.Combine( Root, FolderName( objectTrack ) );
 		Directory.CreateDirectory( Folder );
 		Document = HoldJson.Read<HoldDocument>( DocumentPath ) ?? new();
-		Item = HeldBy( renderer );
-		_capture = HoldCapture.Read( movie, renderer, Item );
+		FindItems();
+		_capture = HoldCapture.Read( movie, renderer, _items );
 		_saved = JsonSerializer.Serialize( Document );
 		if ( !_capture.Moves )
 		{
@@ -105,28 +124,151 @@ public sealed class HoldCharacter
 				Document.Moments.Clear();
 				_saved = JsonSerializer.Serialize( Document );
 			}
-			var hanger = Item?.Parent?.Name ?? "";
-			var left = hanger.EndsWith( "_l", StringComparison.OrdinalIgnoreCase ) || hanger.Contains( "left", StringComparison.OrdinalIgnoreCase );
-			_capture.Write( Folder, renderer, renderer.GameObject.Name, left ? "left" : "right" );
+			_capture.Write( Folder, renderer, renderer.GameObject.Name, OnLeft( _items[0] ) ? "left" : "right" );
+			_fresh = true;
 		}
-		else
-			_capture.KeepRange( Folder );
-		if ( Item is null )
+		_capture.KeepRange( Folder );
+		if ( _items[0] is null )
 		{
-			Fail( "Click the item in the scene, then press Use selected." );
+			Fail( ChooseFirst );
 			return;
 		}
 		_ = Prepare();
 	}
 
+	public const string ChooseFirst = "Click the item in the scene, then press Use selected.";
+
+	/// <summary>The motion was read anew, not a result put into the movie before.</summary>
+	private readonly bool _fresh;
+
+	private sealed class SceneItems
+	{
+		public Guid[] Items { get; set; } = Array.Empty<Guid>();
+	}
+
+	private string ScenePath => Path.Combine( Folder, "scene.json" );
+
+	/// <summary>The items chosen before, or what hangs from its hands.</summary>
+	private void FindItems()
+	{
+		var known = HoldJson.Read<SceneItems>( ScenePath )?.Items ?? Array.Empty<Guid>();
+		var hanging = HeldBy( Renderer ).Take( 2 ).ToArray();
+		for ( var i = 0; i < known.Length && i < 2; i++ )
+			_items[i] = Renderer.Scene.Directory.FindByGuid( known[i] );
+		_items[0] ??= hanging.FirstOrDefault( o => o != _items[1] );
+		if ( Document.Other is not null )
+			_items[1] ??= hanging.FirstOrDefault( o => o != _items[0] );
+		// One in each hand is two items, unless something else was set before.
+		else if ( known.Length == 0 && Document.Revision == 0 && hanging.Length == 2 && OnLeft( hanging[0] ) != OnLeft( hanging[1] ) )
+		{
+			_items[1] = hanging[1];
+			Document.Other = new();
+		}
+		if ( _items[1] is null )
+			Document.Other = null;
+	}
+
+	private static bool OnLeft( GameObject item )
+	{
+		var hanger = item?.Parent?.Name ?? "";
+		return hanger.EndsWith( "_l", StringComparison.OrdinalIgnoreCase ) || hanger.Contains( "left", StringComparison.OrdinalIgnoreCase );
+	}
+
+	/// <summary>Works on the first or the second item. Without a second one the next chosen object becomes it.</summary>
+	public void Choose( int which )
+	{
+		Which = which;
+		Changes++;
+	}
+
+	/// <summary>Someone else takes the other end of the item; null for nobody.</summary>
+	public void CarryWith( string id )
+	{
+		if ( Document.With == id || id is not null && (Others?.Invoke( id ) is not { } other || other == this) )
+			return;
+		LetGo();
+		Document.With = id;
+		Which = 0;
+		Save();
+	}
+
+	/// <summary>The one at the other end has its own motion back.</summary>
+	private void LetGo()
+	{
+		if ( With is not { } other || other.CarriesFor != this )
+			return;
+		other.CarriesFor = null;
+		other.Frames = null;
+		_movie.Restart();
+		Restarted?.Invoke();
+		_ = other.Fit();
+	}
+
+	private void ShowWith()
+	{
+		if ( With is not { } other )
+			return;
+		other.CarriesFor = this;
+		other.Problem = null;
+		other.Frames = HoldFrames.Read( other.Folder );
+		other.Show();
+		other.Changes++;
+	}
+
+	/// <summary>Holds only one item again.</summary>
+	public void RemoveOther()
+	{
+		Which = 0;
+		if ( Document.Other is null )
+			return;
+		TakeBack();
+		Document.Other = null;
+		_items[1] = null;
+		_prepared[1] = null;
+		KeepItems();
+		Save();
+	}
+
+	/// <summary>The items before keep their own motion.</summary>
+	private void TakeBack()
+	{
+		if ( Frames is null )
+			return;
+		Frames = null;
+		_movie.Restart();
+		PutBack();
+		Restarted?.Invoke();
+	}
+
+	private void KeepItems() =>
+		HoldJson.Write( ScenePath, new SceneItems { Items = _items.Where( i => i.IsValid() ).Select( i => i.Id ).ToArray() } );
+
+	/// <summary>The parts of the item that can move by themselves.</summary>
+	public IReadOnlyList<string> Parts => Item.IsValid() && Item.GetComponent<SkinnedModelRenderer>() is { Model: { } model }
+		? model.Bones.AllBones.Where( b => b.Parent is not null && !NoPart.IsMatch( b.Name ) ).Select( b => b.Name ).ToArray() : Array.Empty<string>();
+
+	/// <summary>A weapon for the first person has the arms' bones too, and points that only mark a place.</summary>
+	private static readonly Regex NoPart = new( "root|clavicle|arm_|hand|finger|hold_|muzzle|eject|camera|_ik|ik_|attach|twist", RegexOptions.IgnoreCase );
+
+	/// <summary>Where a part is on the item, along the item's own axes, a little down from where it is fixed.</summary>
+	public float[] SpotOf( string part )
+	{
+		if ( Info is not { } info || Item.GetComponent<SkinnedModelRenderer>()?.Model?.Bones.AllBones.FirstOrDefault( b => b.Name == part ) is not { } bone )
+			return new float[3];
+		var p = info.Placed;
+		var placed = new Transform( new Vector3( p[0], p[1], p[2] ), new Rotation( p[3], p[4], p[5], p[6] ) );
+		var at = placed.PointToWorld( bone.LocalTransform.Position ) + Vector3.Down * 2.5f;
+		return new[] { at.x, at.y, at.z };
+	}
+
 	private const string Still = "Nothing moves in this time. If an AnimGraph moves the character, use \"AnimGraph Parameters to Bones\" and Apply first.";
 
 	/// <summary>What hangs from a hand or a hold bone and is not worn.</summary>
-	public static GameObject HeldBy( SkinnedModelRenderer renderer ) =>
+	public static IEnumerable<GameObject> HeldBy( SkinnedModelRenderer renderer ) =>
 		renderer.GameObject.GetComponentsInChildren<ModelRenderer>()
 			.Where( r => r != renderer && r.Model is not null && r is not SkinnedModelRenderer { BoneMergeTarget: not null } )
 			.Select( r => r.GameObject )
-			.FirstOrDefault( o => o.Parent is { } p && p != renderer.GameObject
+			.Where( o => o.Parent is { } p && p != renderer.GameObject
 				&& (p.Name.StartsWith( "hold", StringComparison.OrdinalIgnoreCase ) || p.Name.Contains( "hand", StringComparison.OrdinalIgnoreCase )) );
 
 	/// <summary>Takes another object of the scene as the item.</summary>
@@ -142,18 +284,23 @@ public sealed class HoldCharacter
 			Fail( Still );
 			return;
 		}
-		if ( item != Item && Frames is not null )
+		if ( item == _items[1 - Which] )
 		{
-			// The item before keeps its own motion.
-			Frames = null;
-			_movie.Restart();
-			PutBack();
-			Restarted?.Invoke();
+			Fail( "The other hand has this one already. Select another object." );
+			return;
 		}
 		if ( item != Item )
+		{
+			TakeBack();
 			PhysicsBack( _bodies );
-		Item = item;
-		_capture.ReadHanger( _movie, item );
+		}
+		if ( Which == 1 )
+			Document.Other ??= new();
+		_items[Which] = item;
+		_prepared[Which] = null;
+		Settings.Lies = _capture.LiesOf( _movie, Renderer, item );
+		KeepItems();
+		_capture.ReadHanger( _movie, item, Which );
 		_ = Prepare();
 	}
 
@@ -165,7 +312,12 @@ public sealed class HoldCharacter
 	{
 		try
 		{
-			await PrepareItem( Item );
+			for ( var which = 0; which < 2; which++ )
+			{
+				if ( _items[which].IsValid() && _prepared[which] is null && !await PrepareItem( _items[which], which ) )
+					return;
+			}
+			Write();
 		}
 		catch ( Exception e )
 		{
@@ -173,7 +325,8 @@ public sealed class HoldCharacter
 		}
 	}
 
-	private async Task PrepareItem( GameObject item )
+	/// <summary>False when there is nothing to go on with.</summary>
+	private async Task<bool> PrepareItem( GameObject item, int which )
 	{
 		var renderer = item.GetComponent<ModelRenderer>();
 		var scale = item.WorldScale.x / Math.Max( Renderer.WorldScale.x, .001f );
@@ -201,7 +354,7 @@ public sealed class HoldCharacter
 			{
 				problem = e.Message;
 			}
-			if ( Item != item )
+			if ( _items[which] != item )
 			{
 				// Another one was chosen meanwhile, and may wait for this.
 				if ( _again )
@@ -209,15 +362,15 @@ public sealed class HoldCharacter
 					Busy = false;
 					_ = Fit();
 				}
-				return;
+				return false;
 			}
 			Busy = false;
 			if ( Over )
-				return;
+				return false;
 			if ( problem is not null )
 			{
 				Fail( problem );
-				return;
+				return false;
 			}
 		}
 		// Physics would pull it out of the hands while the movie plays, and a ragdoll the bones
@@ -232,10 +385,13 @@ public sealed class HoldCharacter
 			ragdoll.Enabled = false;
 			_ragdolls.Add( ragdoll );
 		}
-		var off = _ragdolls.Select( _ => $"the ragdoll of {Renderer.GameObject.Name}" ).Concat( _bodies.Select( _ => $"the physics of {item.Name}" ) ).Distinct().ToArray();
+		var off = _ragdolls.Select( _ => $"the ragdoll of {Renderer.GameObject.Name}" ).Concat( _bodies.Select( b => $"the physics of {b.GameObject.Name}" ) ).Distinct().ToArray();
 		Note = off.Length == 0 ? null : $"Turned off, because it pulls the item away: {string.Join( ", ", off )}. Cancel turns it on again.";
-		Document.Item = _prepared = prepared;
-		Write();
+		var settings = which == 1 ? Document.Other : Document;
+		settings.Item = _prepared[which] = prepared;
+		if ( _fresh )
+			settings.Lies ??= _capture.LiesOf( _movie, Renderer, item );
+		return true;
 	}
 
 	private static void PhysicsBack( List<Rigidbody> bodies )
@@ -251,7 +407,7 @@ public sealed class HoldCharacter
 	/// </summary>
 	public void End()
 	{
-		if ( _bodies.Count + _ragdolls.Count == 0 && _place is null || Applied() )
+		if ( _bodies.Count + _ragdolls.Count == 0 && _place.All( p => p is null ) || Applied() )
 			return;
 		PutBack();
 		PhysicsBack( _bodies );
@@ -262,9 +418,12 @@ public sealed class HoldCharacter
 
 	private void PutBack()
 	{
-		if ( _place is { } place && Item.IsValid() )
-			Item.LocalTransform = place;
-		_place = null;
+		for ( var i = 0; i < 2; i++ )
+		{
+			if ( _place[i] is { } place && _items[i].IsValid() )
+				_items[i].LocalTransform = place;
+			_place[i] = null;
+		}
 		try
 		{
 			// Where it has a track of its own, that says where it is.
@@ -295,6 +454,22 @@ public sealed class HoldCharacter
 		Fail( e is MovieMakerChanged ? e.Message : $"This did not work: {e.Message}" );
 	}
 
+	/// <summary>Saves the hands as they are set with the item, for every character that holds it.</summary>
+	public async Task Keep()
+	{
+		if ( Busy || Frames is null )
+			return;
+		Busy = true;
+		Changes++;
+		_undo.Clear();
+		_redo.Clear();
+		var problem = await HoldToolgun.Run( "hold", "keep", Folder, "--item", Which == 1 ? "2" : "1" );
+		Busy = false;
+		if ( problem is not null )
+			Fail( problem );
+		Changes++;
+	}
+
 	private void Fail( string problem )
 	{
 		Busy = false;
@@ -303,16 +478,16 @@ public sealed class HoldCharacter
 	}
 
 	/// <summary>The blocks shown: the ones set, or the ones Toolgun found.</summary>
-	public IReadOnlyList<HoldBlock> Blocks => Document.Blocks.Count > 0 ? Document.Blocks : Found();
+	public IReadOnlyList<HoldBlock> Blocks => Settings.Blocks.Count > 0 ? Settings.Blocks : Found();
 
 	private List<HoldBlock> Found() =>
-		Frames?.Info.Blocks.Select( b => new HoldBlock { To = b.To, Kind = b.Kind, Ease = b.Ease, Sure = b.Sure } ).ToList() ?? new();
+		Info?.Blocks.Select( b => new HoldBlock { To = b.To, Kind = b.Kind, Rest = b.Rest, Ease = b.Ease, Sure = b.Sure } ).ToList() ?? new();
 
 	/// <summary>The found blocks become the document's own once one of them is changed.</summary>
 	public void OwnBlocks()
 	{
-		if ( Document.Blocks.Count == 0 )
-			Document.Blocks = Found();
+		if ( Settings.Blocks.Count == 0 )
+			Settings.Blocks = Found();
 	}
 
 	/// <summary>
@@ -348,10 +523,16 @@ public sealed class HoldCharacter
 		if ( from.Count == 0 )
 			return;
 		to.Push( _saved );
-		var revision = Document.Revision;
+		var (revision, with) = (Document.Revision, Document.With);
 		Document = JsonSerializer.Deserialize<HoldDocument>( from.Pop() );
 		Document.Revision = revision;
-		Document.Item = _prepared ?? Document.Item;
+		if ( Document.With != with )
+		{
+			(Document.With, with) = (with, Document.With);
+			LetGo();
+			Document.With = with;
+		}
+		KeepPrepared();
 		_changed = 10f;
 		Write();
 	}
@@ -374,14 +555,36 @@ public sealed class HoldCharacter
 		_redo.Clear();
 		_changed = 10f;
 		Document = document;
-		if ( _prepared is not null && Document.Item != _prepared )
+		if ( KeepPrepared() )
 		{
-			Document.Item = _prepared;
 			Write();
 			return;
 		}
 		_saved = JsonSerializer.Serialize( Document );
 		_ = Fit();
+	}
+
+	/// <summary>The scene says what the items are, whatever a document says. Whether that changed it.</summary>
+	private bool KeepPrepared()
+	{
+		var changed = false;
+		if ( _prepared[1] is not null && Document.Other is null )
+		{
+			// Taken away in Toolgun or by undo: it is not shown in the hand any more.
+			TakeBack();
+			_items[1] = null;
+			_prepared[1] = null;
+			Which = 0;
+			KeepItems();
+		}
+		foreach ( var (settings, prepared) in new[] { (Document, _prepared[0]), (Document.Other, _prepared[1]) } )
+		{
+			if ( settings is null || prepared is null || settings.Item == prepared )
+				continue;
+			settings.Item = prepared;
+			changed = true;
+		}
+		return changed;
 	}
 
 	private async Task Fit()
@@ -399,6 +602,8 @@ public sealed class HoldCharacter
 	/// <summary>One at a time; what changes meanwhile is fitted after it.</summary>
 	private async Task FitAll()
 	{
+		if ( CarriesFor is not null || _items[0] is null )
+			return;
 		_again = true;
 		if ( Busy )
 			return;
@@ -418,6 +623,7 @@ public sealed class HoldCharacter
 			{
 				Frames = frames;
 				Show();
+				ShowWith();
 				Changes++;
 			}
 			else if ( !_again )
@@ -436,12 +642,14 @@ public sealed class HoldCharacter
 		if ( Frames is null )
 			return;
 		_shown.UnionWith( Frames.Bones );
-		if ( Item.IsValid() )
-			_place ??= Item.LocalTransform;
-		var item = Item.IsValid() ? _movie.TrackOf( Item ) : null;
-		_movie.Show( _capture.Tracks( Frames, _shown, Renderer, _object, _component, item, Item ) );
+		for ( var i = 0; i < 2; i++ )
+		{
+			if ( _items[i].IsValid() && Frames.Of( i ) is not null )
+				_place[i] ??= _items[i].LocalTransform;
+		}
+		_movie.Show( _capture.Tracks( Frames, _shown, Renderer, _object, _component, _movie, _items, _shownParts ) );
 	}
 
 	/// <summary>The item's own axes in the scene, which adjustments are along: forward, left, up.</summary>
-	public Transform ItemAxes => Renderer.WorldTransform.ToWorld( Frames.Axes( Math.Min( Frame, Frames.Frames - 1 ) ) );
+	public Transform ItemAxes => Renderer.WorldTransform.ToWorld( Frames.Axes( Math.Min( Frame, Frames.Frames - 1 ), Info is null ? 0 : Which ) );
 }

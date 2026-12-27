@@ -21,19 +21,31 @@ public sealed class HoldStrip : Widget
 		("free", "Let go", "do_not_touch"),
 	};
 
+	public static readonly (string Id, string Name, string Icon)[] Rests =
+	{
+		("fall", "Falls", "arrow_downward"),
+		("stay", "Stays", "pause"),
+		("back", "Put back", "undo"),
+		("hip", "On the hip", "straighten"),
+		("shoulders", "On the back", "backpack"),
+	};
+
 	private const float Pad = 6f, Top = 4f, Tall = 26f;
 
 	private readonly HoldWindow _window;
-	private int _border = -1;
+	private int _border = -1, _action = -1, _part = -1;
 	private float _drawn = -1f;
 
 	public HoldStrip( HoldWindow window ) : base( window )
 	{
 		_window = window;
-		FixedHeight = 48;
+		FixedHeight = 60;
 		MouseTracking = true;
-		ToolTip = "Click to go there. Drag a border to move it. Right-click to change it.";
+		FocusMode = FocusMode.Click;
+		ToolTip = Help;
 	}
+
+	private const string Help = "Click to go there. Drag a border to move it. Double-click to split, right-click to change it.";
 
 	private HoldCharacter Character => _window.Character;
 	private float X( float seconds ) => Pad + seconds / Math.Max( Character.Seconds, .01f ) * (Width - Pad * 2);
@@ -82,18 +94,46 @@ public sealed class HoldStrip : Widget
 		}
 		// Places worth a look, and the adjusted moments.
 		Paint.ClearPen();
-		foreach ( var mark in character.Frames?.Info.Marks ?? new() )
+		foreach ( var mark in character.Info?.Marks ?? new() )
 		{
 			Paint.SetBrush( Theme.Yellow );
 			Paint.DrawRect( new Rect( X( mark.From ), Top + Tall + 4, Math.Max( X( mark.To ) - X( mark.From ), 3 ), 4 ), 2 );
 		}
-		foreach ( var moment in character.Document.Moments )
+		foreach ( var moment in character.Settings.Moments )
 		{
 			Paint.SetBrush( Color.White );
 			Paint.DrawCircle( new Vector2( X( moment.At ), Top + Tall + 6 ), 7 );
 		}
+		// What hands and parts do for a moment.
+		for ( var i = 0; i < character.Settings.Actions.Count; i++ )
+		{
+			var action = character.Settings.Actions[i];
+			var x = X( action.At );
+			Paint.SetBrush( action == _window.Action ? Color.White : ColorOf( action.Side ) );
+			Paint.DrawPolygon( new Vector2( x - 5, MovesAt + 9 ), new Vector2( x + 5, MovesAt + 9 ), new Vector2( x, MovesAt ) );
+		}
+		for ( var i = 0; i < character.Settings.Parts.Count; i++ )
+		{
+			var move = character.Settings.Parts[i];
+			Paint.SetBrush( move == _window.PartMove ? Color.White : Theme.TextLight );
+			Paint.DrawRect( new Rect( X( move.At ) - 4, MovesAt + 1, 8, 8 ), 1 );
+		}
 		Paint.SetPen( Color.White, 1 );
 		Paint.DrawLine( new Vector2( X( _drawn ), 0 ), new Vector2( X( _drawn ), Height ) );
+	}
+
+	private const float MovesAt = Top + Tall + 14;
+
+	private int NearestOf( int count, Func<int, float> at, Vector2 point )
+	{
+		if ( point.y < MovesAt - 3 )
+			return -1;
+		for ( var i = count - 1; i >= 0; i-- )
+		{
+			if ( MathF.Abs( X( at( i ) ) - point.x ) < 6 )
+				return i;
+		}
+		return -1;
 	}
 
 	private int BorderAt( float x )
@@ -112,7 +152,22 @@ public sealed class HoldStrip : Widget
 		if ( Character is null )
 			return;
 		e.Accepted = true;
+		var settings = Character.Settings;
+		_action = NearestOf( settings.Actions.Count, i => settings.Actions[i].At, e.LocalPosition );
+		_part = _action >= 0 ? -1 : NearestOf( settings.Parts.Count, i => settings.Parts[i].At, e.LocalPosition );
+		if ( _action >= 0 )
+			_window.ChooseAction( _action );
+		else if ( _part >= 0 )
+			_window.ChoosePart( _part );
+		if ( _action >= 0 || _part >= 0 )
+			return;
 		_border = e.LeftMouseButton ? BorderAt( e.LocalPosition.x ) : -1;
+		if ( e.IsDoubleClick && e.LeftMouseButton )
+		{
+			_border = -1;
+			_window.Split( Time( e.LocalPosition.x ) );
+			return;
+		}
 		if ( _border < 0 )
 			Character.Playhead = Time( e.LocalPosition.x );
 		if ( e.RightMouseButton )
@@ -126,7 +181,19 @@ public sealed class HoldStrip : Widget
 		if ( (e.ButtonState & MouseButtons.Left) == 0 )
 		{
 			Cursor = BorderAt( e.LocalPosition.x ) >= 0 ? CursorShape.SizeH : CursorShape.Arrow;
-			ToolTip = MarkAt( Time( e.LocalPosition.x ) ) ?? "Click to go there. Drag a border to move it. Right-click to change it.";
+			ToolTip = MarkAt( Time( e.LocalPosition.x ) ) ?? Help;
+			return;
+		}
+		if ( _action >= 0 && _window.Action is { } action )
+		{
+			action.At = character.Playhead = Time( e.LocalPosition.x );
+			character.Save();
+			return;
+		}
+		if ( _part >= 0 && _window.PartMove is { } move )
+		{
+			move.At = character.Playhead = Time( e.LocalPosition.x );
+			character.Save();
 			return;
 		}
 		if ( _border < 0 )
@@ -135,18 +202,29 @@ public sealed class HoldStrip : Widget
 			return;
 		}
 		character.OwnBlocks();
-		var blocks = character.Document.Blocks;
+		var blocks = character.Settings.Blocks;
 		var low = _border > 0 ? blocks[_border - 1].To : 0f;
 		blocks[_border].To = Math.Clamp( Time( e.LocalPosition.x ), low + .05f, Math.Max( blocks[_border + 1].To - .05f, low + .05f ) );
 		character.Save();
 		Update();
 	}
 
-	protected override void OnMouseReleased( MouseEvent e ) => _border = -1;
+	protected override void OnMouseReleased( MouseEvent e ) => _border = _action = _part = -1;
+
+	protected override void OnKeyPress( KeyEvent e )
+	{
+		if ( e.Key is KeyCode.Delete or KeyCode.Backspace )
+		{
+			_window.RemoveBlock();
+			e.Accepted = true;
+			return;
+		}
+		base.OnKeyPress( e );
+	}
 
 	private string MarkAt( float seconds )
 	{
-		var mark = Character.Frames?.Info.Marks.FirstOrDefault( m => seconds >= m.From - .05f && seconds <= m.To + .05f );
+		var mark = Character.Info?.Marks.FirstOrDefault( m => seconds >= m.From - .05f && seconds <= m.To + .05f );
 		return mark?.Kind switch
 		{
 			"reach" => $"The {mark.Side} hand does not reach the item here.",
@@ -165,41 +243,24 @@ public sealed class HoldStrip : Widget
 		foreach ( var (kind, name, icon) in Kinds )
 			menu.AddOption( name, icon, () => _window.SetKind( kind ) );
 		menu.AddSeparator();
-		menu.AddOption( "Split here", "content_cut", () =>
+		if ( _window.Character.Settings.BlockAt( time ) is { Kind: "free" } || character.Blocks.FirstOrDefault( b => time < b.To )?.Kind == "free" )
 		{
-			character.OwnBlocks();
-			if ( character.Document.BlockAt( time ) is not { } block || time - character.Document.StartOf( block ) < .05f || block.To - time < .05f )
-				return;
-			character.Document.Blocks.Insert( character.Document.Blocks.IndexOf( block ), new HoldBlock { To = time, Kind = block.Kind, Ease = block.Ease } );
-			character.Save();
-		} );
-		menu.AddOption( "Remove", "delete", () =>
-		{
-			character.OwnBlocks();
-			var blocks = character.Document.Blocks;
-			if ( blocks.Count < 2 || character.Document.BlockAt( time ) is not { } block )
-				return;
-			// The one before it takes its time, or the next when it is the first.
-			var i = blocks.IndexOf( block );
-			if ( i > 0 )
-				blocks[i - 1].To = block.To;
-			blocks.RemoveAt( i );
-			character.Save();
-		} );
+			foreach ( var (rest, name, icon) in Rests )
+				menu.AddOption( name, icon, () => _window.SetRest( rest ) );
+			menu.AddSeparator();
+		}
+		menu.AddOption( "Split here", "content_cut", () => _window.Split( time ) );
+		menu.AddOption( "Remove", "delete", _window.RemoveBlock );
 		if ( _window.MomentAt( time ) is { } moment )
 		{
 			menu.AddOption( "Remove adjusted moment", "timer_off", () =>
 			{
-				character.Document.Moments.Remove( moment );
+				character.Settings.Moments.Remove( moment );
 				character.Save();
 			} );
 		}
 		menu.AddSeparator();
-		menu.AddOption( "Find the holds again", "auto_fix_high", () =>
-		{
-			character.Document.Blocks.Clear();
-			character.Save();
-		} );
+		menu.AddOption( "Find the holds again", "auto_fix_high", _window.FindAgain );
 		menu.OpenAtCursor();
 	}
 }

@@ -184,6 +184,20 @@ public sealed class HoldMovie
 		return Reference( track );
 	} );
 
+	/// <summary>The same for what draws an item, whose bones are its parts.</summary>
+	public CompiledReferenceTrack<SkinnedModelRenderer> TrackOf( SkinnedModelRenderer item )
+	{
+		var parent = TrackOf( item.GameObject );
+		return Try( () =>
+		{
+			var before = ((IEnumerable)_session.Project.Tracks).OfType<IReferenceTrack>().Select( t => t.Id ).ToHashSet();
+			var track = (IReferenceTrack)_session.GetOrCreateTrack( item );
+			if ( !before.Contains( track.Id ) )
+				_made.Add( track.Id );
+			return parent.Component<SkinnedModelRenderer>( track.Id );
+		} );
+	}
+
 	private static CompiledReferenceTrack<GameObject> Reference( IReferenceTrack track ) =>
 		track.Parent is IReferenceTrack parent ? Reference( parent ).GameObject( track.Name, track.Id ) : MovieClip.RootGameObject( track.Name, track.Id );
 

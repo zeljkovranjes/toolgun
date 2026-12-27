@@ -184,6 +184,13 @@ public sealed class HoldItemTool
 		model.Bones.AllBones.Select( b => b.Name ).FirstOrDefault( n => n.Contains( "hand", StringComparison.OrdinalIgnoreCase ) && !n.Contains( "ik", StringComparison.OrdinalIgnoreCase )
 			&& (n.EndsWith( left ? "_l" : "_r", StringComparison.OrdinalIgnoreCase ) || n.Contains( left ? "left" : "right", StringComparison.OrdinalIgnoreCase )) );
 
+	/// <summary>Shows a character by its folder's name.</summary>
+	public void Load( string id )
+	{
+		if ( Find( id ) is { } found )
+			Load( found.Renderer, found.Track );
+	}
+
 	/// <summary>Shows another character of the movie, with what it holds.</summary>
 	public void Load( SkinnedModelRenderer renderer )
 	{
@@ -191,18 +198,24 @@ public sealed class HoldItemTool
 			Load( renderer, track );
 	}
 
-	private void Load( SkinnedModelRenderer renderer, IReferenceTrack<SkinnedModelRenderer> track )
+	private HoldCharacter Get( SkinnedModelRenderer renderer, IReferenceTrack<SkinnedModelRenderer> track )
 	{
 		if ( !_characters.TryGetValue( renderer, out var character ) )
 		{
 			_characters[renderer] = character = new HoldCharacter( Movie, renderer, ((IReferenceTrack)track.Parent).Id, track.Id );
+			character.Others = id => Find( id ) is { } found ? Get( found.Renderer, found.Track ) : null;
 			character.Restarted = () =>
 			{
 				foreach ( var other in _characters.Values )
 					other.Show();
 			};
 		}
-		Shown = character;
+		return character;
+	}
+
+	private void Load( SkinnedModelRenderer renderer, IReferenceTrack<SkinnedModelRenderer> track )
+	{
+		var character = Shown = Get( renderer, track );
 		_open = Path.GetFileName( character.Folder );
 		File.WriteAllText( OpenPath, _open );
 	}

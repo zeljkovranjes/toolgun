@@ -132,6 +132,39 @@ detect :: proc(item: ^Item, body: ^Body, main: Side, fps: f32, allocator := cont
 	return blocks[:]
 }
 
+// An item that lies there is taken when the hand comes to it first, if it does.
+@(private)
+taken_when :: proc(item: ^Item, body: ^Body, main: Side, lies: XForm, blocks: []Block, fps: f32, allocator := context.allocator) -> []Block {
+	NEAR :: 7
+	place := weapon.transform_point(weapon.compose(lies, item.hands[.Main][main].wrist), body.rig[main].palm_center)
+	taken, closest := -1, f32(NEAR)
+	for f, i in body.frames {
+		if d := weapon.distance(f.palm[main], place); d < closest {
+			taken, closest = i, d
+		} else if taken >= 0 && d > closest + 2 {
+			// It leaves again: this was the time.
+			break
+		}
+	}
+	at := f32(taken) / fps
+	if at < SHORTEST_BLOCK {
+		return blocks
+	}
+	out := make([dynamic]Block, allocator)
+	append(&out, Block{to = at, kind = .Free, ease = EASE_DEFAULT, sure = 1})
+	for b in blocks {
+		if b.to > at + SHORTEST_BLOCK {
+			b := b
+			b.from = max(b.from, at)
+			append(&out, b)
+		}
+	}
+	if len(out) == 1 {
+		out[0].to = blocks[len(blocks) - 1].to
+	}
+	return out[:]
+}
+
 // How much a frame looks like the item is being used, 0 to 1.
 @(private)
 used_share :: proc(item: ^Item, f: ^Body_Frame, main: Side, both: bool) -> f32 {
@@ -200,9 +233,10 @@ merge_short :: proc(kinds: []Block_Kind, shortest: int) {
 }
 
 // The weight of each block in every frame. A hand that joins arrives by the
-// block's start; one that lets go leaves after it.
+// block's start; one that lets go leaves after it. For the item itself, a hand
+// that takes it from its place is there first, and puts it down before it goes.
 @(private)
-block_weights :: proc(blocks: []Block, frames: int, fps: f32, allocator := context.temp_allocator) -> [][]f32 {
+block_weights :: proc(blocks: []Block, frames: int, fps: f32, of_item := false, allocator := context.temp_allocator) -> [][]f32 {
 	w := make([][]f32, len(blocks), allocator)
 	for &row in w {
 		row = make([]f32, frames, allocator)
@@ -218,7 +252,7 @@ block_weights :: proc(blocks: []Block, frames: int, fps: f32, allocator := conte
 		}
 		w[at][i] = 1
 		for k in 1 ..< len(blocks) {
-			from, to := ease_window(blocks[k - 1], blocks[k])
+			from, to := ease_window(blocks[k - 1], blocks[k], of_item)
 			if t > from && t < to {
 				u := smoother((t - from) / (to - from))
 				for &row in w {
@@ -233,7 +267,7 @@ block_weights :: proc(blocks: []Block, frames: int, fps: f32, allocator := conte
 }
 
 @(private)
-ease_window :: proc(a, b: Block) -> (from, to: f32) {
+ease_window :: proc(a, b: Block, of_item: bool) -> (from, to: f32) {
 	// Never past the middle of either block.
 	ease := max(b.ease, 1e-3)
 	before := min(ease, (b.from - a.from) / 2)
@@ -242,6 +276,10 @@ ease_window :: proc(a, b: Block) -> (from, to: f32) {
 		return k == .Free ? 0 : k == .Left || k == .Right ? 1 : 2
 	}
 	switch {
+	case of_item && a.kind == .Free && b.kind != .Free:
+		return b.from, b.from + after
+	case of_item && b.kind == .Free && a.kind != .Free && (b.rest == .Back || b.rest == .Hip || b.rest == .Shoulders):
+		return b.from - before, b.from
 	case hands(b.kind) > hands(a.kind):
 		return b.from - before, b.from
 	case hands(b.kind) < hands(a.kind):

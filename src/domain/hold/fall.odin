@@ -16,13 +16,38 @@ SUBSTEPS :: 16
 // What nothing holds: it leaves the hand as it moved in it, falls and comes to
 // lie on the floor, a box of its size. Before anyone takes it, it lies there.
 @(private)
-fall :: proc(item: ^Item, blocks: []Block, paths: [][]XForm, k: int, floor, fps: f32) {
+fall :: proc(item: ^Item, body: ^Body, main: Side, lies: Maybe(XForm), blocks: []Block, paths: [][]XForm, k: int, fps: f32) {
 	path := paths[k]
 	n := len(path)
+	floor := body.floor
 	if n == 0 {
 		return
 	}
 	start := frame_at(blocks[k].from, fps, n)
+	rest := blocks[k].rest
+	if rest == .Hip || rest == .Shoulders {
+		for &p, i in path {
+			p = worn(item, &body.frames[i], rest, main)
+		}
+		return
+	}
+	if at, known := lies.?; known && (k == 0 || rest == .Back) {
+		for &p in path {
+			p = at
+		}
+		return
+	}
+	if rest == .Back && k > 0 && blocks[0].kind == .Free {
+		copy(path, paths[0])
+		return
+	}
+	if rest != .Fall && k > 0 {
+		x := paths[k - 1][max(start - 1, 0)]
+		for &p in path {
+			p = x
+		}
+		return
+	}
 	if k == 0 {
 		x := weapon.XFORM_IDENTITY
 		if len(blocks) > 1 {
@@ -110,6 +135,30 @@ fall :: proc(item: ^Item, blocks: []Block, paths: [][]XForm, k: int, floor, fps:
 	for i in 0 ..< start {
 		path[i] = path[start]
 	}
+}
+
+// On the body: pointing down beside the hip, or down across the back.
+@(private = "file")
+worn :: proc(item: ^Item, f: ^Body_Frame, rest: Rest, main: Side) -> XForm {
+	left := weapon.normalize(weapon.cross(f.up, f.forward))
+	out := main == .Left ? left : -left
+	middle := (item.low + item.high) / 2
+	thick := (item.high.y - item.low.y) / 2
+	x: XForm
+	at: Vec3
+	if rest == .Hip {
+		// On the side of the hand that draws it, its top forward.
+		x.rot = weapon.from_axes(weapon.normalize(-f.up - f.forward * .15), weapon.cross(f.forward, -f.up))
+		at = f.hips + out * (6.5 + thick) - f.up * 2
+		middle.x = item.low.x + (item.high.x - item.low.x) * .3
+	} else {
+		// The end that is held is over the shoulder.
+		ahead := weapon.normalize(-f.up - out * .6)
+		x.rot = weapon.from_axes(ahead, -f.forward)
+		at = (f.shoulder[.Left] + f.shoulder[.Right]) / 2 - f.forward * (6 + thick) - f.up * 5
+	}
+	x.pos = at - weapon.rotate(x.rot, middle)
+	return x
 }
 
 // Changes the speed of the point at arm along dir by change, with at most

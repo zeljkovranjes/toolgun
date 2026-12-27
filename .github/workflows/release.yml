@@ -181,7 +181,7 @@ jobs:
           flags=()
           if [ "$RUNNER_OS" = Windows ]; then flags+=(-linker:msvc); fi
           odin test tests -out:build/hold-tests -vet -strict-style "${flags[@]}" \
-            -define:ODIN_TEST_NAMES=tests.a_rifle_goes_from_one_hand_to_two,tests.the_hand_goes_to_the_grip_behind_the_magazine,tests.the_other_hand_holds_as_the_first,tests.a_sword_points_away_from_who_holds_it,tests.a_scaled_armature_keeps_its_size,tests.every_kind_of_item_finds_its_hands,tests.what_is_let_go_falls_and_lies_still,tests.adjustments_count_where_they_are_set,tests.the_front_hand_moves_along_the_barrel_without_jitter,tests.a_hold_is_saved_as_an_animation,tests.what_is_set_for_a_hold_survives_the_file,tests.the_movie_maker_button_is_added_and_updated,tests.the_characters_of_the_open_movie_are_listed
+            -define:ODIN_TEST_NAMES=tests.a_rifle_goes_from_one_hand_to_two,tests.the_hand_goes_to_the_grip_behind_the_magazine,tests.the_other_hand_holds_as_the_first,tests.a_sword_points_away_from_who_holds_it,tests.a_scaled_armature_keeps_its_size,tests.every_kind_of_item_finds_its_hands,tests.what_is_let_go_falls_and_lies_still,tests.adjustments_count_where_they_are_set,tests.the_front_hand_moves_along_the_barrel_without_jitter,tests.a_hold_is_saved_as_an_animation,tests.what_is_set_for_a_hold_survives_the_file,tests.the_movie_maker_button_is_added_and_updated,tests.the_characters_of_the_open_movie_are_listed,tests.a_hand_reaches_for_an_item_and_puts_it_back,tests.each_hand_holds_an_item_of_its_own,tests.a_hand_takes_a_part_away_and_brings_it_back,tests.a_corrected_grip_is_kept_with_the_item,tests.the_trigger_finger_goes_where_it_is_set,tests.two_carry_one_item
 
       - name: Check that breakable props are cut, written and replaced
         run: |

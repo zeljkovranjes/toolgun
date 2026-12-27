@@ -27,9 +27,9 @@ public sealed class HoldCapture
 	private int[] _parents;
 	private Transform[] _locals;
 	private Transform[] _character;
-	private Transform[] _hanger;
+	private readonly Transform[][] _hanger = new Transform[2][];
 
-	public static HoldCapture Read( HoldMovie movie, SkinnedModelRenderer renderer, GameObject item )
+	public static HoldCapture Read( HoldMovie movie, SkinnedModelRenderer renderer, GameObject[] items )
 	{
 		var bones = renderer.Model.Bones.AllBones.ToArray();
 		var index = bones.Select( ( b, i ) => (b, i) ).ToDictionary( x => x.b, x => x.i );
@@ -45,7 +45,8 @@ public sealed class HoldCapture
 		};
 		capture._locals = new Transform[capture.Frames * bones.Length];
 		capture._character = new Transform[capture.Frames];
-		capture._hanger = new Transform[capture.Frames];
+		for ( var i = 0; i < items.Length; i++ )
+			capture._hanger[i] = new Transform[capture.Frames];
 		var back = movie.Playhead;
 		var animator = renderer.Scene.GetSystem<MovieBoneAnimatorSystem>();
 		try
@@ -54,7 +55,8 @@ public sealed class HoldCapture
 			{
 				movie.ApplyFrame( range.Start + MovieTime.FromFrames( f, rate ) );
 				capture._character[f] = renderer.WorldTransform;
-				capture._hanger[f] = item?.Parent?.WorldTransform ?? Transform.Zero;
+				for ( var i = 0; i < items.Length; i++ )
+					capture._hanger[i][f] = items[i]?.Parent?.WorldTransform ?? Transform.Zero;
 				for ( var b = 0; b < bones.Length; b++ )
 					capture._locals[f * bones.Length + b] = animator.GetParentSpaceBone( renderer, bones[b].Index );
 			}
@@ -67,7 +69,7 @@ public sealed class HoldCapture
 	}
 
 	/// <summary>Reads again where the item hangs, for another item.</summary>
-	public void ReadHanger( HoldMovie movie, GameObject item )
+	public void ReadHanger( HoldMovie movie, GameObject item, int which )
 	{
 		var back = movie.Playhead;
 		try
@@ -75,8 +77,25 @@ public sealed class HoldCapture
 			for ( var f = 0; f < Frames; f++ )
 			{
 				movie.ApplyFrame( Range.Start + MovieTime.FromFrames( f, Rate ) );
-				_hanger[f] = item.Parent?.WorldTransform ?? Transform.Zero;
+				_hanger[which][f] = item.Parent?.WorldTransform ?? Transform.Zero;
 			}
+		}
+		finally
+		{
+			movie.ApplyFrame( back );
+		}
+	}
+
+	/// <summary>Where an item is from the character at the start; null when it hangs from the character.</summary>
+	public float[] LiesOf( HoldMovie movie, SkinnedModelRenderer renderer, GameObject item )
+	{
+		if ( renderer.GameObject.IsAncestor( item ) )
+			return null;
+		var back = movie.Playhead;
+		try
+		{
+			movie.ApplyFrame( Range.Start );
+			return Floats( _character[0].ToLocal( item.WorldTransform ) );
 		}
 		finally
 		{
@@ -137,6 +156,12 @@ public sealed class HoldCapture
 	/// <summary>The same motion can have been moved in the movie since, or not say its time.</summary>
 	public void KeepRange( string folder )
 	{
+		using ( var file = new BinaryWriter( File.Create( Path.Combine( folder, "place.f32" ) ) ) )
+		{
+			// In the character's own inches.
+			foreach ( var x in _character )
+				Put( file, x.WithPosition( x.Position / Math.Max( x.Scale.x, .001f ) ) );
+		}
 		var path = Path.Combine( folder, "motion.json" );
 		if ( RangeOf( folder ) == Range || HoldJson.Read<System.Text.Json.Nodes.JsonObject>( path ) is not { } motion )
 			return;
@@ -228,10 +253,10 @@ public sealed class HoldCapture
 	}
 
 	/// <summary>
-	/// The result as tracks: the changed bones, and the item where its parent is at each moment.
+	/// The result as tracks: the changed bones, and each item where its parent is at each moment.
 	/// Bones in shown that the result leaves alone get their own motion back.
 	/// </summary>
-	public IReadOnlyList<ICompiledPropertyTrack> Tracks( HoldFrames result, IEnumerable<string> shown, SkinnedModelRenderer renderer, Guid character, Guid component, CompiledReferenceTrack<GameObject> itemTrack, GameObject item )
+	public IReadOnlyList<ICompiledPropertyTrack> Tracks( HoldFrames result, IEnumerable<string> shown, SkinnedModelRenderer renderer, Guid character, Guid component, HoldMovie movie, IReadOnlyList<GameObject> items, IReadOnlyList<HashSet<string>> shownParts )
 	{
 		var tracks = new List<ICompiledPropertyTrack>();
 		var bonesTrack = MovieClip.RootGameObject( renderer.GameObject.Name, character ).Component<SkinnedModelRenderer>( component ).Property<BoneAccessor>( "Bones" );
@@ -251,23 +276,48 @@ public sealed class HoldCapture
 			}
 			tracks.Add( bonesTrack.Property<Transform>( Names[i] ).WithSamples( Range, Rate, values ) );
 		}
-		if ( itemTrack is null || item is null )
-			return tracks;
+		for ( var which = 0; which < items.Count; which++ )
+		{
+			if ( items[which].IsValid() && result.Of( which ) is not null )
+				AddItem( tracks, result, changed, renderer, movie, items[which], which, shownParts[which] );
+		}
+		return tracks;
+	}
 
+	private void AddItem( List<ICompiledPropertyTrack> tracks, HoldFrames result, Dictionary<int, int> changed, SkinnedModelRenderer renderer, HoldMovie movie, GameObject item, int which, HashSet<string> shownParts )
+	{
+		var itemTrack = movie.TrackOf( item );
 		var hanger = HangingBone( renderer, item, out var offset );
 		var positions = new Vector3[Frames];
 		var rotations = new Rotation[Frames];
 		for ( var f = 0; f < Frames; f++ )
 		{
-			var world = _character[f].ToWorld( result.Item( f ) );
-			var parent = hanger < 0 ? _hanger[f] : _character[f].ToWorld( Model( f, hanger, changed, result ) ).ToWorld( offset );
+			var world = _character[f].ToWorld( result.Item( f, which ) );
+			var parent = hanger < 0 ? _hanger[which][f] : _character[f].ToWorld( Model( f, hanger, changed, result ) ).ToWorld( offset );
 			var local = parent.ToLocal( world );
 			positions[f] = local.Position;
 			rotations[f] = local.Rotation;
 		}
 		tracks.Add( itemTrack.Property<Vector3>( nameof( GameObject.LocalPosition ) ).WithSamples( Range, Rate, positions ) );
 		tracks.Add( itemTrack.Property<Rotation>( nameof( GameObject.LocalRotation ) ).WithSamples( Range, Rate, rotations ) );
-		return tracks;
+
+		shownParts.UnionWith( result.Of( which ).Parts );
+		if ( shownParts.Count == 0 || item.GetComponent<SkinnedModelRenderer>() is not { Model: { } model } moving )
+			return;
+		var bonesTrack = movie.TrackOf( moving ).Property<BoneAccessor>( "Bones" );
+		foreach ( var name in shownParts )
+		{
+			if ( model.Bones.AllBones.FirstOrDefault( b => b.Name == name ) is not { } bone )
+				continue;
+			var part = Array.IndexOf( result.Of( which ).Parts, name );
+			var values = new Transform[Frames];
+			for ( var f = 0; f < Frames; f++ )
+			{
+				var at = part < 0 ? bone.LocalTransform : result.Moved( f, which, part ).ToWorld( bone.LocalTransform );
+				values[f] = bone.Parent is { } parent ? parent.LocalTransform.ToLocal( at ) : at;
+			}
+			tracks.Add( bonesTrack.Property<Transform>( name ).WithSamples( Range, Rate, values ) );
+		}
 	}
 
 	/// <summary>
@@ -422,7 +472,11 @@ public sealed class HoldFrames
 	public int Frames => Info.Frames;
 	public string[] Bones => Info.Bones;
 
-	private float[] _data;
+	private float[] _data, _more;
+	private int _moreRow;
+
+	/// <summary>What was made of the first or the second item, or null.</summary>
+	public HoldItemResult Of( int which ) => which == 0 ? Info : Info.Other;
 
 	public static HoldFrames Read( string folder )
 	{
@@ -435,7 +489,16 @@ public sealed class HoldFrames
 				return null;
 			var data = new float[bytes.Length / 4];
 			Buffer.BlockCopy( bytes, 0, data, 0, bytes.Length );
-			return new HoldFrames { Info = info, _data = data };
+			var row = (info.Other is null ? 0 : 1) + info.Parts.Length + (info.Other?.Parts.Length ?? 0);
+			var more = new float[info.Frames * row * 7];
+			if ( row > 0 )
+			{
+				bytes = File.ReadAllBytes( Path.Combine( folder, "more.f32" ) );
+				if ( bytes.Length != more.Length * 4 )
+					return null;
+				Buffer.BlockCopy( bytes, 0, more, 0, bytes.Length );
+			}
+			return new HoldFrames { Info = info, _data = data, _more = more, _moreRow = row };
 		}
 		catch ( IOException )
 		{
@@ -444,20 +507,24 @@ public sealed class HoldFrames
 	}
 
 	/// <summary>The item in the character's space.</summary>
-	public Transform Item( int frame ) => At( frame * (Bones.Length + 1) );
+	public Transform Item( int frame, int which = 0 ) => which == 0 ? At( _data, frame * (Bones.Length + 1) ) : At( _more, frame * _moreRow );
+
+	/// <summary>How a part is moved from its place, in the space of the item's model.</summary>
+	public Transform Moved( int frame, int which, int part ) =>
+		At( _more, frame * _moreRow + (Info.Other is null ? 0 : 1) + (which == 0 ? 0 : Info.Parts.Length) + part );
 
 	/// <summary>The axes adjustments are along, in the character's space.</summary>
-	public Transform Axes( int frame )
+	public Transform Axes( int frame, int which = 0 )
 	{
-		var p = Info.Placed;
+		var p = Of( which ).Placed;
 		var placed = new Transform( new Vector3( p[0], p[1], p[2] ), new Rotation( p[3], p[4], p[5], p[6] ) );
-		return Item( frame ).ToWorld( placed.ToLocal( Transform.Zero ) );
+		return Item( frame, which ).ToWorld( placed.ToLocal( Transform.Zero ) );
 	}
-	public Transform Bone( int frame, int bone ) => At( frame * (Bones.Length + 1) + 1 + bone );
+	public Transform Bone( int frame, int bone ) => At( _data, frame * (Bones.Length + 1) + 1 + bone );
 
-	private Transform At( int row )
+	private static Transform At( float[] data, int row )
 	{
 		var o = row * 7;
-		return new Transform( new Vector3( _data[o], _data[o + 1], _data[o + 2] ), new Rotation( _data[o + 3], _data[o + 4], _data[o + 5], _data[o + 6] ) );
+		return new Transform( new Vector3( data[o], data[o + 1], data[o + 2] ), new Rotation( data[o + 3], data[o + 4], data[o + 5], data[o + 6] ) );
 	}
 }

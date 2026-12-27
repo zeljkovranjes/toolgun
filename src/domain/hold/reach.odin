@@ -16,14 +16,12 @@ WRIST_EASY :: f32(40)
 
 // Brings the arms, fingers and head of every frame to the item.
 @(private)
-reach_item :: proc(item: ^Item, body: ^Body, r: ^Result, hands: []Hands_At, weights: [][]f32, d: Document) {
+reach_item :: proc(item: ^Item, body: ^Body, r: ^Result, hands: []Hands_At, goals: [Side][]Hand_Goal, weights: [][]f32, d: Document) {
 	m := &r.motion
 	n := len(m.skeleton.bones)
 	fps := m.fps
-	hold: [Side][]f32
 	swivel: [Side][]f32
 	for side in Side {
-		hold[side] = hold_weights(r, side, weights)
 		swivel[side] = make([]f32, m.frames, context.temp_allocator)
 	}
 	world := make([]XForm, n, context.temp_allocator)
@@ -33,10 +31,10 @@ reach_item :: proc(item: ^Item, body: ^Body, r: ^Result, hands: []Hands_At, weig
 	for i in 0 ..< m.frames {
 		at := m.locals[i * n:(i + 1) * n]
 		for side in Side {
-			if hold[side][i] < .02 {
+			if goals[side][i].weight < .02 {
 				continue
 			}
-			target := weapon.compose(r.item[i], hands[i].pose[side].wrist)
+			target := goals[side][i].wrist
 			best := max(f32)
 			for k in -5 ..= 5 {
 				angle := f32(k) * 12
@@ -59,7 +57,7 @@ reach_item :: proc(item: ^Item, body: ^Body, r: ^Result, hands: []Hands_At, weig
 	for side in Side {
 		// Outside a hold the elbow is the motion's own.
 		for &a, i in swivel[side] {
-			a *= hold[side][i]
+			a *= goals[side][i].weight
 		}
 		smooth_values(swivel[side], .16, fps)
 	}
@@ -77,17 +75,17 @@ reach_item :: proc(item: ^Item, body: ^Body, r: ^Result, hands: []Hands_At, weig
 			look_along(item, body, &body.frames[i], r, &pose, i, use * d.head)
 		}
 		for side in Side {
-			w := hold[side][i]
+			goal := &goals[side][i]
+			w := goal.weight
 			if w <= 1e-3 {
 				continue
 			}
 			rig := body.rig[side]
-			hand := &hands[i].pose[side]
-			target := weapon.compose(r.item[i], hand.wrist)
+			target := goal.wrist
 			shrug(&pose, rig, target, w)
 			out: f32 = side == .Left ? 1 : -1
 			arm_to(&pose, rig, target, w, swivel[side][i] + hands[i].adjust.elbows[side] * out * w)
-			weapon.arm_ik_apply_fingers(&pose, rig, hand, w)
+			weapon.arm_ik_apply_fingers(&pose, rig, &goal.pose, w)
 			for b in ([?]int{rig.clavicle, rig.upper_arm, rig.lower_arm, rig.hand}) {
 				if b >= 0 {
 					r.changed[b] = true
@@ -104,6 +102,10 @@ reach_item :: proc(item: ^Item, body: ^Body, r: ^Result, hands: []Hands_At, weig
 				gap_total += gap
 				gaps += 1
 			}
+		}
+		at := weapon.pose_world_of(&pose)
+		for side in Side {
+			goals[side][i].is = at[body.rig[side].hand]
 		}
 	}
 	r.mean_gap = gaps > 0 ? gap_total / f32(gaps) : 0
@@ -197,7 +199,7 @@ look_along :: proc(item: ^Item, body: ^Body, f: ^Body_Frame, r: ^Result, pose: ^
 
 // Where the result is not good, compared with the motion as it came.
 @(private)
-check :: proc(before: ^Motion, body: ^Body, r: ^Result, hands: []Hands_At, weights: [][]f32, allocator := context.allocator) -> []Mark {
+check :: proc(before: ^Motion, body: ^Body, r: ^Result, goals: [Side][]Hand_Goal, allocator := context.allocator) -> []Mark {
 	marks := make([dynamic]Mark, allocator)
 	n := len(before.skeleton.bones)
 	fps := before.fps
@@ -216,21 +218,21 @@ check :: proc(before: ^Motion, body: ^Body, r: ^Result, hands: []Hands_At, weigh
 			a := &after[side]
 			a.palm[i] = weapon.transform_point(world[rig.hand], rig.palm_center)
 			a.elbow[i] = world[rig.lower_arm].pos
-			target := weapon.compose(r.item[i], hands[i].pose[side].wrist)
+			target := goals[side][i].wrist
 			a.short[i] = weapon.distance(a.palm[i], weapon.transform_point(target, rig.palm_center))
 			a.bend[i] = wrist_bend(world, rig)
 		}
 	}
 	for side in Side {
-		held := hold_weights(r, side, weights)
+		held := goals[side]
 		a := &after[side]
 		bad := make([]f32, before.frames, context.temp_allocator)
-		for w, i in held {
-			bad[i] = w > .999 && a.short[i] > .4 ? a.short[i] : 0
+		for g, i in held {
+			bad[i] = g.weight > .999 && a.short[i] > .4 ? a.short[i] : 0
 		}
 		mark_runs(&marks, bad, .Reach, side, fps)
-		for w, i in held {
-			bad[i] = w > .999 && a.bend[i] > 80 ? a.bend[i] : 0
+		for g, i in held {
+			bad[i] = g.weight > .999 && a.bend[i] > 80 ? a.bend[i] : 0
 		}
 		mark_runs(&marks, bad, .Wrist, side, fps)
 		palm, elbow := make([]Vec3, before.frames, context.temp_allocator), make([]Vec3, before.frames, context.temp_allocator)
