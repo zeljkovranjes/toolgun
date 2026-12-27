@@ -299,12 +299,18 @@ Sway_Missing :: struct {
 	lists: Physics_Lists,
 }
 
-// The whole line of an array's item, with the comma after it.
+// An array's item with the comma after it: its whole lines, or only itself
+// where something else stands on them.
 @(private)
 removal :: proc(text: string, span: [2]int) -> Edit {
 	start := span[0]
-	for start > 0 && text[start - 1] != '\n' {
+	for start > 0 && (text[start - 1] == ' ' || text[start - 1] == '\t') {
 		start -= 1
+	}
+	alone := start == 0 || text[start - 1] == '\n'
+	if !alone {
+		// The space before it may be the end of the item before, taken out too.
+		start = span[0]
 	}
 	end := span[1]
 	for end < len(text) && (text[end] == ' ' || text[end] == '\t') {
@@ -316,7 +322,7 @@ removal :: proc(text: string, span: [2]int) -> Edit {
 	for end < len(text) && (text[end] == ' ' || text[end] == '\t' || text[end] == '\r') {
 		end += 1
 	}
-	if end < len(text) && text[end] == '\n' {
+	if alone && end < len(text) && text[end] == '\n' {
 		end += 1
 	}
 	return {start, end, ""}
