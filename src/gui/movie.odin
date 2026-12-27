@@ -231,7 +231,7 @@ movie_project_panel :: proc(m: ^Movie_Link, browse: Dialog, hint: string) -> (ty
 		if button("hold-install", m.button == .Old ? "Update in Movie Maker" : "Add to Movie Maker", .Primary) {
 			error := usecases.hold_button_install(app.services, m.root)
 			m.button = usecases.hold_button(app.services, m.root)
-			hold_put_text(&m.note, error != "" ? error : "Added. Restart s&box if the project is open.", m.window)
+			hold_put_text(&m.note, error != "" ? error : "Added. s&box now has a Toolgun menu. Restart s&box if you do not see it.", m.window)
 		}
 	}
 	return

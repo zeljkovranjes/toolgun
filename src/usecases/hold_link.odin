@@ -18,10 +18,13 @@ import "../jsondoc"
 // names the one that is shown, in the window and in Movie Maker alike.
 
 HOLD_LIBRARY_FILES := #load_directory("../../library/hold_item/Editor")
-HOLD_LIBRARY_PROJECT :: #load("../../library/hold_item/hold_item.sbproj")
 
+// s&box compiles a project's Editor folder. It once loaded projects in
+// Libraries too, where Toolgun up to 0.1.52 put the button.
 @(private = "file")
-HOLD_LIBRARY_FOLDER :: "Libraries/hold_item"
+HOLD_BUTTON_FOLDER :: "Editor/hold_item"
+@(private = "file")
+HOLD_BUTTON_FOLDER_OLD :: "Libraries/hold_item"
 
 Hold_Button :: enum u8 {
 	Missing,
@@ -52,60 +55,82 @@ hold_project :: proc(s: Services, path: string, allocator := context.allocator) 
 }
 
 hold_button :: proc(s: Services, project: string) -> Hold_Button {
-	folder := join({project, HOLD_LIBRARY_FOLDER}, context.temp_allocator)
-	if s.files.kind(join({folder, "hold_item.sbproj"}, context.temp_allocator)) != .File {
-		return .Missing
-	}
+	folder := join({project, HOLD_BUTTON_FOLDER}, context.temp_allocator)
+	found, same := 0, 0
 	for file in HOLD_LIBRARY_FILES {
-		data, ok := s.files.read_file(join({folder, "Editor", file.name}, context.temp_allocator), context.temp_allocator)
-		if !ok || string(data) != string(file.data) {
-			return .Old
+		if data, ok := s.files.read_file(join({folder, file.name}, context.temp_allocator), context.temp_allocator); ok {
+			found += 1
+			same += int(string(data) == string(file.data))
 		}
 	}
-	return .Installed
+	if s.files.kind(hold_button_old_mark(project)) == .File {
+		return .Old
+	}
+	return found == 0 ? .Missing : same == len(HOLD_LIBRARY_FILES) ? .Installed : .Old
 }
 
 // Writes the button into the project, over an older one.
 hold_button_install :: proc(s: Services, project: string) -> (error: string) {
-	folder := join({project, HOLD_LIBRARY_FOLDER}, context.temp_allocator)
-	editor := join({folder, "Editor"}, context.temp_allocator)
-	failed := fmt.tprintf("Cannot write into %s.", folder)
-	if !s.files.make_directory(editor) {
-		return failed
+	folder := join({project, HOLD_BUTTON_FOLDER}, context.temp_allocator)
+	if !s.files.make_directory(folder) {
+		return fmt.tprintf("Cannot write into %s.", folder)
 	}
 	for file in HOLD_LIBRARY_FILES {
-		if !s.files.write_file(join({editor, file.name}, context.temp_allocator), file.data) {
-			return failed
+		if !s.files.write_file(join({folder, file.name}, context.temp_allocator), file.data) {
+			return fmt.tprintf("Cannot write into %s.", folder)
 		}
 	}
-	if !s.files.write_file(join({folder, "hold_item.sbproj"}, context.temp_allocator), HOLD_LIBRARY_PROJECT) {
-		return failed
-	}
-	return ""
+	hold_button_remove_old(s, project)
+	return hold_button(s, project) == .Installed ? "" : fmt.tprintf("Cannot remove %s.", join({project, HOLD_BUTTON_FOLDER_OLD}, context.temp_allocator))
 }
 
 // Takes the button out of the project, with nothing in its folder that is not
 // Toolgun's: what someone put beside it stays.
 hold_button_remove :: proc(s: Services, project: string) -> (error: string) {
-	folder := join({project, HOLD_LIBRARY_FOLDER}, context.temp_allocator)
-	editor := join({folder, "Editor"}, context.temp_allocator)
-	for file in HOLD_LIBRARY_FILES {
-		_ = s.files.remove_all(join({editor, file.name}, context.temp_allocator))
-	}
-	_ = s.files.remove_all(join({folder, "hold_item.sbproj"}, context.temp_allocator))
-	for path in ([2]string{editor, folder}) {
-		if s.files.kind(path) == .Missing {
-			continue
-		}
-		if entries, ok := s.files.list_directory(path, context.temp_allocator); !ok || len(entries) > 0 {
-			break
-		}
-		_ = s.files.remove_all(path)
-	}
+	hold_button_remove_files(s, join({project, HOLD_BUTTON_FOLDER}, context.temp_allocator))
+	hold_button_remove_old(s, project)
 	if hold_button(s, project) != .Missing {
-		return fmt.tprintf("Cannot remove %s.", folder)
+		return fmt.tprintf("Cannot remove %s.", join({project, HOLD_BUTTON_FOLDER}, context.temp_allocator))
 	}
 	return ""
+}
+
+// The old folder is Toolgun's only with this in it.
+@(private = "file")
+hold_button_old_mark :: proc(project: string) -> string {
+	return join({project, HOLD_BUTTON_FOLDER_OLD, "hold_item.sbproj"}, context.temp_allocator)
+}
+
+@(private = "file")
+hold_button_remove_old :: proc(s: Services, project: string) {
+	mark := hold_button_old_mark(project)
+	if s.files.kind(mark) != .File {
+		return
+	}
+	folder := join({project, HOLD_BUTTON_FOLDER_OLD}, context.temp_allocator)
+	hold_button_remove_files(s, join({folder, "Editor"}, context.temp_allocator))
+	_ = s.files.remove_all(mark)
+	hold_remove_empty(s, folder)
+}
+
+@(private = "file")
+hold_button_remove_files :: proc(s: Services, folder: string) {
+	for file in HOLD_LIBRARY_FILES {
+		if path := join({folder, file.name}, context.temp_allocator); s.files.kind(path) == .File {
+			_ = s.files.remove_all(path)
+		}
+	}
+	hold_remove_empty(s, folder)
+}
+
+@(private = "file")
+hold_remove_empty :: proc(s: Services, folder: string) {
+	if s.files.kind(folder) == .Missing {
+		return
+	}
+	if entries, ok := s.files.list_directory(folder, context.temp_allocator); ok && len(entries) == 0 {
+		_ = s.files.remove_all(folder)
+	}
 }
 
 // Where this toolgun is, for the button in Movie Maker.

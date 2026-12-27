@@ -588,8 +588,10 @@ the_movie_maker_button_is_added_and_updated :: proc(t: ^testing.T) {
 	testing.expect_value(t, usecases.hold_button(s, folder), usecases.Hold_Button.Missing)
 	testing.expect_value(t, usecases.hold_button_install(s, folder), "")
 	testing.expect_value(t, usecases.hold_button(s, folder), usecases.Hold_Button.Installed)
+	// Where s&box compiles it.
+	editor := fmt.tprintf("%s/Editor/hold_item", folder)
+	testing.expect(t, os.exists(fmt.tprintf("%s/HoldWindow.cs", editor)))
 	// Another version: one file differs. What someone put there stays.
-	editor := fmt.tprintf("%s/Libraries/hold_item/Editor", folder)
 	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/HoldWindow.cs", editor), transmute([]byte)string("// old")) == nil)
 	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/Mine.cs", editor), transmute([]byte)string("// mine")) == nil)
 	testing.expect_value(t, usecases.hold_button(s, folder), usecases.Hold_Button.Old)
@@ -600,14 +602,44 @@ the_movie_maker_button_is_added_and_updated :: proc(t: ^testing.T) {
 	testing.expect_value(t, usecases.hold_button(s, folder), usecases.Hold_Button.Missing)
 	testing.expect(t, os.exists(fmt.tprintf("%s/Mine.cs", editor)) && !os.exists(fmt.tprintf("%s/HoldWindow.cs", editor)))
 	testing.expect(t, os.remove(fmt.tprintf("%s/Mine.cs", editor)) == nil)
-	// Beside Toolgun's folder of code too.
-	note := fmt.tprintf("%s/Libraries/hold_item/readme.txt", folder)
+	testing.expect_value(t, usecases.hold_button_remove(s, folder), "")
+	testing.expect(t, !os.exists(editor))
+}
+
+// Toolgun up to 0.1.52 made a library of it, which s&box no longer loads.
+@(test)
+the_movie_maker_button_moves_out_of_libraries :: proc(t: ^testing.T) {
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	s := adapters.os_services()
+	library := fmt.tprintf("%s/Libraries/hold_item", folder)
+	put :: proc(t: ^testing.T, library: string) {
+		testing.expect(t, os.make_directory_all(fmt.tprintf("%s/Editor", library)) == nil)
+		for name in ([?]string{"hold_item.sbproj", "Editor/HoldWindow.cs", "Editor/HoldItemTool.cs"}) {
+			testing.expect(t, os.write_entire_file(fmt.tprintf("%s/%s", library, name), transmute([]byte)string("{}")) == nil)
+		}
+	}
+	// The same folder without Toolgun's project in it is the user's own.
+	put(t, library)
+	mark := fmt.tprintf("%s/hold_item.sbproj", library)
+	testing.expect(t, os.remove(mark) == nil)
+	testing.expect_value(t, usecases.hold_button(s, folder), usecases.Hold_Button.Missing)
+	testing.expect_value(t, usecases.hold_button_install(s, folder), "")
+	testing.expect_value(t, usecases.hold_button_remove(s, folder), "")
+	testing.expect(t, os.exists(fmt.tprintf("%s/Editor/HoldWindow.cs", library)))
+	testing.expect(t, os.write_entire_file(mark, transmute([]byte)string("{}")) == nil)
+	testing.expect_value(t, usecases.hold_button(s, folder), usecases.Hold_Button.Old)
+	testing.expect_value(t, usecases.hold_button_install(s, folder), "")
+	testing.expect_value(t, usecases.hold_button(s, folder), usecases.Hold_Button.Installed)
+	testing.expect(t, !os.exists(library))
+	// Removed without an update first, and beside a file of the user's.
+	testing.expect_value(t, usecases.hold_button_remove(s, folder), "")
+	put(t, library)
+	note := fmt.tprintf("%s/readme.txt", library)
 	testing.expect(t, os.write_entire_file(note, transmute([]byte)string("mine")) == nil)
 	testing.expect_value(t, usecases.hold_button_remove(s, folder), "")
-	testing.expect(t, os.exists(note))
-	testing.expect(t, os.remove(note) == nil)
-	testing.expect_value(t, usecases.hold_button_remove(s, folder), "")
-	testing.expect(t, !os.exists(fmt.tprintf("%s/Libraries/hold_item", folder)))
+	testing.expect_value(t, usecases.hold_button(s, folder), usecases.Hold_Button.Missing)
+	testing.expect(t, os.exists(note) && !os.exists(fmt.tprintf("%s/Editor", library)))
 }
 
 // Two carry a long crate: each has both hands on their end of it all the time.
