@@ -65,7 +65,7 @@ public sealed class HoldMovie
 	/// The movie that is open with the selected time, or all of it. Null with a reason when there
 	/// is nothing to work on yet.
 	/// </summary>
-	public static HoldMovie Begin( out ITrack selected, out string missing, bool switchMode = false, MovieTimeRange? usual = null )
+	public static HoldMovie Begin( out ITrack selected, out string missing, bool switchMode = false, MovieTimeRange? usual = null, float? seconds = null )
 	{
 		ITrack track = null;
 		string why = null;
@@ -90,7 +90,7 @@ public sealed class HoldMovie
 				why = "Apply or cancel the change that is pending in Movie Maker first.";
 				return null;
 			}
-			return new HoldMovie( session, mode, usual );
+			return new HoldMovie( session, mode, usual, seconds );
 		} );
 		(selected, missing) = (track, why);
 		return movie;
@@ -112,17 +112,20 @@ public sealed class HoldMovie
 		return null;
 	} );
 
-	private HoldMovie( dynamic session, dynamic mode, MovieTimeRange? usual )
+	private HoldMovie( dynamic session, dynamic mode, MovieTimeRange? usual, float? seconds )
 	{
 		(_session, _mode) = ((object)session, (object)mode);
 		Rate = Math.Clamp( (int)session.Project.SampleRate, 1, 120 );
-		object selection = mode.TimeSelection;
+		// Something that has a length of its own begins at the playhead.
+		object selection = seconds is null ? mode.TimeSelection : null;
 		if ( selection is null )
 		{
 			// Without a selected time it is the one it was before, or the whole movie.
 			MovieTimeRange all = (MovieTime.Zero, (MovieTime)session.Project.Duration);
 			if ( usual is { } before && before.End <= all.End )
 				all = before;
+			if ( seconds is { } length )
+				all = ((MovieTime)session.PlayheadTime, (MovieTime)session.PlayheadTime + MovieTime.FromSeconds( length ));
 			var type = Nullable.GetUnderlyingType( ((object)mode).GetType().GetProperty( "TimeSelection" ).PropertyType );
 			var make = type.GetConstructors().First( c => c.GetParameters() is { Length: 2 } p && p[0].ParameterType == typeof( MovieTimeRange ) );
 			selection = make.Invoke( new[] { all, Activator.CreateInstance( make.GetParameters()[1].ParameterType ) } );

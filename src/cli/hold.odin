@@ -11,6 +11,8 @@ import "../usecases"
 
 // toolgun hold item FILE --to NEW.hold_item.json [--name NAME] [--use KIND] [--type TYPE]
 // toolgun hold start FILE --to FOLDER [--clip NAME] [--from S] [--until S]
+// toolgun hold send FILE --to FOLDER [--clip NAME] [--from S] [--until S]: a
+// clip onto a character of the movie open in s&box.
 // toolgun hold fit FOLDER [--item FILE.hold_item.json]: an item a character
 // holds in a motion. Movie Maker's Hold item runs the last one.
 // toolgun hold save FOLDER --to NEW.fbx|.glb: the result as an animation.
@@ -76,9 +78,9 @@ hold_command :: proc(s: usecases.Services, args: []string) -> int {
 			fmt.printfln("note     %s", note)
 		}
 		return EXIT_OK
-	case "start":
+	case "start", "send":
 		if to == "" {
-			return usage_error("hold start needs --to FOLDER")
+			return usage_error(fmt.tprintf("hold %s needs --to FOLDER", args[0]))
 		}
 		span: [2]f32
 		for name, i in ([2]string{"from", "until"}) {
@@ -89,6 +91,14 @@ hold_command :: proc(s: usecases.Services, args: []string) -> int {
 				}
 				span[i] = v
 			}
+		}
+		if args[0] == "send" {
+			sent, problem := usecases.send_clip(s, path, parsed.flags["clip"], to, span[0], span[1], engine_for(s, parsed))
+			if problem != "" {
+				return failure(problem)
+			}
+			fmt.printfln("sent     %s, %d frames at %v fps%s", sent.name, sent.frames, sent.fps, sent.as_is ? ", on the same bones" : sent.preset != "" ? fmt.tprintf(", from %s", sent.preset) : "")
+			return EXIT_OK
 		}
 		if problem := usecases.hold_session_start(s, path, parsed.flags["clip"], to, span[0], span[1], engine_for(s, parsed)); problem != "" {
 			return failure(problem)

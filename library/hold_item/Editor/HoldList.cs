@@ -62,7 +62,8 @@ public static class HoldList
 		File.Delete( AskPath );
 		if ( old || request.Length == 0 )
 			return;
-		_answer = HoldItemTool.OpenFor( request.Split( ' ' )[0] );
+		var words = request.Split( ' ' );
+		_answer = words.Length > 2 && words[2] == "send" ? HoldSend.Show( words[0] ) : HoldItemTool.OpenFor( words[0] );
 		_request = request;
 		_answered = 0f;
 		_listed = 10f;
@@ -78,7 +79,10 @@ public static class HoldList
 			message = HoldMovie.List( ( renderer, objectTrack ) =>
 			{
 				if ( renderer is { BoneMergeTarget: null, Model: { } model } && CanHold( model ) && shown.Add( renderer ) )
+				{
 					found.Add( (renderer, HoldCharacter.FolderName( objectTrack )) );
+					HoldSend.WriteSkeleton( renderer, HoldCharacter.FolderName( objectTrack ) );
+				}
 			} );
 		}
 		catch ( MovieMakerChanged e )
