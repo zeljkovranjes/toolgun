@@ -215,6 +215,9 @@ public sealed class HoldCharacter
 		other.Changes++;
 	}
 
+	/// <summary>The second item that was taken away last, for undo.</summary>
+	private (GameObject Item, string Prepared) _away;
+
 	/// <summary>Holds only one item again.</summary>
 	public void RemoveOther()
 	{
@@ -222,6 +225,7 @@ public sealed class HoldCharacter
 		if ( Document.Other is null )
 			return;
 		TakeBack();
+		_away = (_items[1], _prepared[1]);
 		Document.Other = null;
 		_items[1] = null;
 		_prepared[1] = null;
@@ -244,8 +248,11 @@ public sealed class HoldCharacter
 		HoldJson.Write( ScenePath, new SceneItems { Items = _items.Where( i => i.IsValid() ).Select( i => i.Id ).ToArray() } );
 
 	/// <summary>The parts of the item that can move by themselves.</summary>
-	public IReadOnlyList<string> Parts => Item.IsValid() && Item.GetComponent<SkinnedModelRenderer>() is { Model: { } model }
-		? model.Bones.AllBones.Where( b => b.Parent is not null && !NoPart.IsMatch( b.Name ) ).Select( b => b.Name ).ToArray() : Array.Empty<string>();
+	public IReadOnlyList<string> Parts => Item.IsValid() ? PartsOf( Item ).Select( b => b.Name ).ToArray() : Array.Empty<string>();
+
+	private static IEnumerable<BoneCollection.Bone> PartsOf( GameObject item ) =>
+		item.GetComponent<SkinnedModelRenderer>() is { Model: { } model }
+			? model.Bones.AllBones.Where( b => b.Parent is not null && !NoPart.IsMatch( b.Name ) ) : Array.Empty<BoneCollection.Bone>();
 
 	/// <summary>A weapon for the first person has the arms' bones too, and points that only mark a place.</summary>
 	private static readonly Regex NoPart = new( "root|clavicle|arm_|hand|finger|hold_|muzzle|eject|camera|_ik|ik_|attach|twist", RegexOptions.IgnoreCase );
@@ -257,7 +264,7 @@ public sealed class HoldCharacter
 			return new float[3];
 		var p = info.Placed;
 		var placed = new Transform( new Vector3( p[0], p[1], p[2] ), new Rotation( p[3], p[4], p[5], p[6] ) );
-		var at = placed.PointToWorld( bone.LocalTransform.Position ) + Vector3.Down * 2.5f;
+		var at = placed.PointToWorld( bone.LocalTransform.Position * HoldCapture.SizeOf( Renderer, Item ) ) + Vector3.Down * 2.5f;
 		return new[] { at.x, at.y, at.z };
 	}
 
@@ -334,7 +341,7 @@ public sealed class HoldCharacter
 	private async Task<bool> PrepareItem( GameObject item, int which )
 	{
 		var renderer = item.GetComponent<ModelRenderer>();
-		var scale = item.WorldScale / Math.Max( Renderer.WorldScale.x, .001f );
+		var scale = HoldCapture.SizeOf( Renderer, item );
 		var path = renderer.Model.ResourcePath ?? item.Name;
 		var name = Path.GetFileNameWithoutExtension( path );
 		// An object can be stretched one way only.
@@ -381,6 +388,8 @@ public sealed class HoldCharacter
 				return false;
 			}
 		}
+		// Toolgun shows the item whole and learns here what of it can move.
+		HoldJson.Write( Path.Combine( items, file + ".parts.json" ), new ItemParts { Parts = PartsOf( item ).Select( b => new ItemPart { Name = b.Name, At = HoldJson.Three( b.LocalTransform.Position * scale ) } ).ToArray() } );
 		// Physics would pull it out of the hands while the movie plays, and a ragdoll the bones
 		// it hangs from.
 		foreach ( var body in item.GetComponents<Rigidbody>().Where( b => b.MotionEnabled ).ToArray() )
@@ -580,10 +589,26 @@ public sealed class HoldCharacter
 		{
 			// Taken away in Toolgun or by undo: it is not shown in the hand any more.
 			TakeBack();
+			_away = (_items[1], _prepared[1]);
 			_items[1] = null;
 			_prepared[1] = null;
 			Which = 0;
 			KeepItems();
+		}
+		else if ( _items[1] is null && Document.Other is not null )
+		{
+			// Back again by undo, if the scene still has it.
+			if ( _away.Item.IsValid() && _away.Item != _items[0] )
+			{
+				(_items[1], _prepared[1]) = _away;
+				_capture.ReadHanger( _movie, _items[1], 1 );
+				KeepItems();
+			}
+			else
+			{
+				Document.Other = null;
+				changed = true;
+			}
 		}
 		foreach ( var (settings, prepared) in new[] { (Document, _prepared[0]), (Document.Other, _prepared[1]) } )
 		{

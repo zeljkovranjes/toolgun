@@ -305,6 +305,7 @@ public sealed class HoldCapture
 		if ( shownParts.Count == 0 || item.GetComponent<SkinnedModelRenderer>() is not { Model: { } model } moving )
 			return;
 		var bonesTrack = movie.TrackOf( moving ).Property<BoneAccessor>( "Bones" );
+		var size = SizeOf( renderer, item );
 		foreach ( var name in shownParts )
 		{
 			if ( model.Bones.AllBones.FirstOrDefault( b => b.Name == name ) is not { } bone )
@@ -313,7 +314,7 @@ public sealed class HoldCapture
 			var values = new Transform[Frames];
 			for ( var f = 0; f < Frames; f++ )
 			{
-				var at = part < 0 ? bone.LocalTransform : result.Moved( f, which, part ).ToWorld( bone.LocalTransform );
+				var at = part < 0 ? bone.LocalTransform : Unscaled( result.Moved( f, which, part ), size ).ToWorld( bone.LocalTransform );
 				values[f] = bone.Parent is { } parent ? parent.LocalTransform.ToLocal( at ) : at;
 			}
 			tracks.Add( bonesTrack.Property<Transform>( name ).WithSamples( Range, Rate, values ) );
@@ -356,6 +357,12 @@ public sealed class HoldCapture
 	}
 
 	private static float[] Floats( Transform x ) => new[] { x.Position.x, x.Position.y, x.Position.z, x.Rotation.x, x.Rotation.y, x.Rotation.z, x.Rotation.w };
+
+	/// <summary>How large an item is next to the character that holds it.</summary>
+	public static Vector3 SizeOf( SkinnedModelRenderer renderer, GameObject item ) => item.WorldScale / Math.Max( renderer.WorldScale.x, .001f );
+
+	/// <summary>A move in inches as the bones of a model of that size have it.</summary>
+	private static Transform Unscaled( Transform moved, Vector3 size ) => moved.WithPosition( moved.Position / Vector3.Max( size.Abs(), .001f ) );
 
 	/// <summary>The shape of any model, also one that is mounted from another game, as a GLB.</summary>
 	public static void WriteShape( Model model, Vector3 scale, string path )

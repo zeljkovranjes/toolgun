@@ -351,7 +351,7 @@ hold_strip_menu :: proc() {
 	}
 	block := blocks[hold_block_at(app.hold.time)]
 	// Let go adds its rows below, so nothing moves away from the pointer.
-	width, room := px(180), px(13 * ROW_HEIGHT + 4 * SPACE_1 + 4)
+	width, room := px(180), px(14 * ROW_HEIGHT + 4 * SPACE_1 + 4)
 	at := [2]f32{clamp(strip.menu_at.x, px(SPACE_1), ui.width - width - px(SPACE_1)), max(px(SPACE_1), min(strip.menu_at.y, ui.height - px(STATUS_HEIGHT) - room))}
 	if clay.UI(id)({
 		layout = {sizing = {clay.SizingFixed(width), fit()}, padding = pad(0, SPACE_1), layoutDirection = .TopToBottom},
@@ -382,6 +382,10 @@ hold_strip_menu :: proc() {
 		}
 		if menu_row(21, "Remove", enabled = len(blocks) > 1) {
 			hold_remove()
+			strip.menu = false
+		}
+		if hold_can_reload() && menu_row(23, "Reload here") {
+			hold_add_reload()
 			strip.menu = false
 		}
 		if menu_row(22, "Find again", enabled = hold_can_find()) {

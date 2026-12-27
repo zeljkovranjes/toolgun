@@ -9,6 +9,7 @@ import sdl "vendor:sdl3"
 
 import "../domain/hold"
 import "../domain/weapon"
+import "../usecases"
 import clay "../vendor/clay"
 
 // What happens at a moment: a hand goes somewhere and comes back, or a part of
@@ -300,6 +301,9 @@ hold_moves_panel :: proc() {
 		if len(parts) > 0 && button("hold-add-part", "+ Part") {
 			hold_add_part(parts)
 		}
+		if button("hold-add-reload", "Reload", enabled = hold_can_reload()) {
+			hold_add_reload()
+		}
 	}
 }
 
@@ -406,8 +410,83 @@ Hold_Shape :: struct {
 }
 
 hold_parts :: proc(which: int) -> []string {
-	shape := app.hold.shape[which]
-	return shape != nil && shape.ok ? shape.hold.shape.parts : nil
+	if shape := app.hold.shape[which]; shape != nil && shape.ok && len(shape.hold.shape.parts) > 0 {
+		return shape.hold.shape.parts
+	}
+	named := hold_named(which)
+	names := make([]string, len(named), context.temp_allocator)
+	for part, i in named {
+		names[i] = part.name
+	}
+	return names
+}
+
+// The parts s&box knows of an item Toolgun has only the whole shape of.
+@(private = "file")
+hold_named :: proc(which: int) -> []usecases.Hold_Part {
+	item := hold_item_of(which).item
+	return item != nil ? item.parts : nil
+}
+
+// Where a hand takes a part: its middle, or a little down from where it is fixed.
+@(private = "file")
+hold_part_spot :: proc(which: int, name: string) -> (spot: weapon.Vec3) {
+	for part in hold_named(which) {
+		if part.name == name {
+			return part.at - {0, 0, 2.5}
+		}
+	}
+	job := app.hold.shape[which]
+	if job == nil || !job.ok {
+		return
+	}
+	shape := &job.hold.shape
+	low, high := weapon.Vec3(max(f32)), weapon.Vec3(min(f32))
+	for g, v in shape.of {
+		on := false
+		for above := g; above >= 0 && !on; above = shape.above[above] {
+			on = shape.names[above] == name
+		}
+		if on {
+			p := job.hold.item.analysis.asset.mesh.positions[v]
+			low, high = {min(low.x, p.x), min(low.y, p.y), min(low.z, p.z)}, {max(high.x, p.x), max(high.y, p.y), max(high.z, p.z)}
+		}
+	}
+	return low.x <= high.x ? (low + high) / 2 : {}
+}
+
+@(private = "file")
+hold_magazine :: proc() -> string {
+	for name in hold_parts(hold_which()) {
+		low := strings.to_lower(name, context.temp_allocator)
+		if strings.contains(low, "mag") || strings.contains(low, "clip") {
+			return name
+		}
+	}
+	return ""
+}
+
+hold_can_reload :: proc() -> bool {
+	return hold_chosen().result != nil && hold_magazine() != ""
+}
+
+// The free hand takes the magazine to the hip and brings a new one, as in
+// s&box. All of it can be changed in the list.
+hold_add_reload :: proc() {
+	s := &app.hold
+	c := hold_chosen()
+	d := c.document
+	name, from := hold_magazine(), s.time
+	side: hold.Side = c.result.main == .Left ? .Right : .Left
+	at := hold_part_spot(c.which, name)
+	s.move = {.Hand, c.which, len(d.actions)}
+	d.actions = grown(d.actions, hold.Action{at = from + .4, stay = .1, ease = .35, side = side, place = .Item, spot = at})
+	d.actions = grown(d.actions, hold.Action{at = from + 1.05, stay = .15, ease = .35, side = side, place = .Hip})
+	d.actions = grown(d.actions, hold.Action{at = from + 1.75, stay = .15, ease = .35, side = side, place = .Item, spot = at})
+	d.parts = grown(d.parts, hold.Part_Move{part = strings.clone(name, job_allocator(s.shown)), at = from + .45, stay = 1.35, hand = side})
+	hold_actions_order()
+	hold_move_show()
+	hold_changed(apart = true)
 }
 
 // A file's bones or nodes are its parts; without more than one its meshes are.

@@ -174,8 +174,24 @@ public class HoldItemResult
 	}
 }
 
+/// <summary>What of an item can move by itself, for Toolgun.</summary>
+public sealed class ItemParts
+{
+	public ItemPart[] Parts { get; set; }
+}
+
+public sealed class ItemPart
+{
+	public string Name { get; set; }
+
+	/// <summary>Where it is fixed, inches in the space of the model as large as it is in the scene.</summary>
+	public float[] At { get; set; }
+}
+
 public static class HoldJson
 {
+	public static float[] Three( Vector3 v ) => new[] { v.x, v.y, v.z };
+
 	private static readonly JsonSerializerOptions Options = new() { WriteIndented = true, PropertyNameCaseInsensitive = true };
 
 	/// <summary>Null when the file is missing or half written.</summary>

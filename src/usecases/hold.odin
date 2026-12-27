@@ -38,6 +38,14 @@ Hold_Item :: struct {
 	held:    [weapon.Character_Kind]hold.Item,
 	has:     bit_set[weapon.Character_Kind],
 	notes:   []string,
+	// What s&box says of it can move by itself.
+	parts:   []Hold_Part,
+}
+
+Hold_Part :: struct {
+	name: string,
+	// Where it is fixed, in the space the hands are in.
+	at:   weapon.Vec3,
 }
 
 // ---- preparing an item ----
@@ -394,6 +402,28 @@ read_object :: proc(s: Services, path: string) -> (o: jsondoc.Object, error: str
 	return object, ""
 }
 
+// Written by s&box beside the item. Nothing is wrong without it.
+@(private = "file")
+hold_parts_read :: proc(s: Services, path: string, placed: weapon.XForm) -> []Hold_Part {
+	beside := fmt.tprintf("%s.parts.json", strings.trim_suffix(path, ".hold_item.json"))
+	if s.files.kind(beside) != .File {
+		return nil
+	}
+	o, error := read_object(s, beside)
+	list, _ := jsondoc.get(o, "Parts")
+	if error != "" {
+		return nil
+	}
+	parts := make([dynamic]Hold_Part)
+	for value in list.(jsondoc.Array) or_else nil {
+		at: [3]f32
+		if part, is := value.(jsondoc.Object); is && text_of(part, "Name") != "" && floats(part, "At", at[:]) {
+			append(&parts, Hold_Part{strings.clone(text_of(part, "Name")), weapon.transform_point(placed, at)})
+		}
+	}
+	return parts[:]
+}
+
 hold_item_read :: proc(s: Services, path: string, allocator := context.allocator) -> (item: Hold_Item, error: string) {
 	o, read_error := read_object(s, path)
 	if read_error != "" {
@@ -415,6 +445,7 @@ hold_item_read :: proc(s: Services, path: string, allocator := context.allocator
 	if item.placed, ok = xform_of(o, "Placed"); !ok {
 		return item, broken
 	}
+	item.parts = hold_parts_read(s, path, item.placed)
 	held_value, _ := jsondoc.get(o, "Held")
 	for m in held_value.(jsondoc.Object) or_else nil {
 		kind, known := weapon.character_kind_from(m.key)
@@ -1028,7 +1059,7 @@ item_held :: proc(s: Services, session: ^Hold_Session, path: string, item: ^Hold
 			// Without its model what is there goes on.
 			fresh, again := hold_item_prepare(s, item.mesh, path, item.held[session.character].use, allocator = allocator)
 			if again == "" && item.has <= fresh.has {
-				fresh.name, fresh.source = item.name, item.source
+				fresh.name, fresh.source, fresh.parts = item.name, item.source, item.parts
 				item^ = fresh
 				_ = s.files.write_file(path, transmute([]byte)hold_item_text(item, context.temp_allocator))
 			}
