@@ -76,9 +76,6 @@ sway_open :: proc(s: Services, path: string, engine_path: string, images := fals
 			return {}, read_error
 		}
 	}
-	if session.existing.unscaled && session.node_scale != 1 {
-		append(&notes, "An older Toolgun wrote this model's sway at the wrong size, so it moves wrongly in s&box. Write it again to fix it.")
-	}
 	// Every other shape's bone has a body a chain can hang from.
 	swayed := make(map[string]bool, context.temp_allocator)
 	for a in session.existing.anchors {
@@ -99,6 +96,13 @@ sway_open :: proc(s: Services, path: string, engine_path: string, images := fals
 	session.notes = notes[:]
 	session.open_seconds = time.duration_seconds(time.tick_since(start))
 	return session, ""
+}
+
+SWAY_UNSCALED_NOTE :: "An older Toolgun wrote this model's sway at the wrong size, so it moves wrongly in s&box. Write it again to fix it."
+
+// Whether SWAY_UNSCALED_NOTE is to be said of a model, until it is written.
+sway_unscaled :: proc(session: Sway_Session) -> bool {
+	return session.existing.unscaled && session.node_scale != 1
 }
 
 // The model's chains: what its own nodes say when it has any, else what

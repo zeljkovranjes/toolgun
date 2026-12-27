@@ -285,6 +285,13 @@ sway_apply_existing :: proc(chains: ^[dynamic]Sway_Chain, sway: vmdl.Sway, skele
 	covered := make([]bool, n, context.temp_allocator)
 	radius := make([]f32, n, context.temp_allocator)
 	tip := make([][3]f32, n, context.temp_allocator)
+	// The bones some joint holds, whichever folder it is in.
+	jointed := make(map[string]bool, context.temp_allocator)
+	for g in sway.groups {
+		for j in g.joints {
+			jointed[strings.to_lower(j.child, context.temp_allocator)] = true
+		}
+	}
 	out := make([dynamic]Sway_Chain, 0, len(sway.groups))
 	for g in sway.groups {
 		for s in g.shapes {
@@ -306,7 +313,11 @@ sway_apply_existing :: proc(chains: ^[dynamic]Sway_Chain, sway: vmdl.Sway, skele
 			covered[i] = true
 			append(bones, i)
 		}
-		if len(g.joints) == 0 {
+		held := false
+		for s in g.shapes {
+			held ||= strings.to_lower(s.bone, context.temp_allocator) in jointed
+		}
+		if len(g.joints) == 0 && !held {
 			c.hold = SWAY_HOLDS[.Null]
 			for s in g.shapes {
 				if i, ok := names[strings.to_lower(s.bone, context.temp_allocator)]; ok && !covered[i] && skeleton.bones[i].parent >= 0 {

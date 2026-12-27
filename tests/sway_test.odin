@@ -757,3 +757,85 @@ sway_joint_set_values :: proc(t: ^testing.T) {
 		testing.expect(t, set(session, &fresh, wrong) != "", wrong)
 	}
 }
+
+// Two chains the user calls the same, one with no joint: each keeps its own.
+// Nor does a folder renamed in one list only turn its chain into a free one.
+@(test)
+sway_halves_find_each_other_by_bone :: proc(t: ^testing.T) {
+	skeleton := sway_skeleton()
+	chains := sway_test_chains(skeleton)
+	chains[0].label, chains[1].label = "Fur", "Fur"
+	chains[0].hold = domain.SWAY_HOLDS[.Null]
+	again :: proc(skeleton: domain.Skeleton, text: string) -> [dynamic]domain.Sway_Chain {
+		read, _ := vmdl.read_sway(text, context.temp_allocator)
+		fresh := sway_test_chains(skeleton)
+		domain.sway_apply_existing(&fresh, read, skeleton, 70, 1, context.temp_allocator)
+		return fresh
+	}
+	text, _ := vmdl.splice_sway(SWAY_MODEL, domain.sway_modeldoc(chains[:], skeleton, 70, 1, {"pelvis"}, context.temp_allocator), context.temp_allocator)
+	got := again(skeleton, text)
+	testing.expect_value(t, len(got), 2)
+	for c, i in got {
+		testing.expect(t, c.settings.on, c.name)
+		testing.expect_value(t, c.label, "Fur")
+		testing.expect_value(t, c.hold.joint, i == 0 ? domain.Sway_Joint.Null : .Weld)
+	}
+
+	chains = sway_test_chains(skeleton)
+	text, _ = vmdl.splice_sway(SWAY_MODEL, domain.sway_modeldoc(chains[:], skeleton, 70, 1, {"pelvis"}, context.temp_allocator), context.temp_allocator)
+	for change in ([2][2]string{{`note = "tail_0 [sway:tail]"`, `note = "My tail"`}, {`name = "tail_0"`, `name = "my_tail"`}}) {
+		renamed, _ := strings.replace(text, change[0], change[1], 1, context.temp_allocator)
+		testing.expect(t, renamed != text)
+		for c in again(skeleton, renamed) {
+			testing.expect_value(t, c.hold.joint, domain.Sway_Joint.Weld)
+			testing.expect(t, c.settings.on, c.name)
+		}
+	}
+}
+
+// A level chain that points between two ways has two hinges across each other,
+// and a hinge about the same line the other way round means the same.
+@(test)
+sway_hinge_limits_keep_their_side :: proc(t: ^testing.T) {
+	skeleton := sway_skeleton()
+	skeleton.bones[3].rest.translation, skeleton.bones[4].rest.translation = {-3, 3, 0}, {-4, 4, 0}
+	for axis in domain.Sway_Axis {
+		chains := sway_test_chains(skeleton)
+		chains[0].hold = {joint = .Revolute, axis = axis, low = -80, high = 10}
+		sway := domain.sway_modeldoc(chains[:], skeleton, 70, 1, {"pelvis"}, context.temp_allocator)
+		fresh := sway_test_chains(skeleton)
+		domain.sway_apply_existing(&fresh, sway, skeleton, 70, 1, context.temp_allocator)
+		testing.expect_value(t, fresh[0].hold.axis, axis)
+		testing.expect(t, abs(fresh[0].hold.low + 80) < 0.01 && abs(fresh[0].hold.high - 10) < 0.01)
+	}
+	// The up-and-down hinge's frame turned over by hand.
+	chains := sway_test_chains(skeleton)
+	chains[0].hold = {joint = .Revolute, axis = .Front, low = -80, high = 10}
+	sway := domain.sway_modeldoc(chains[:], skeleton, 70, 1, {"pelvis"}, context.temp_allocator)
+	j := &sway.groups[0].joints[0]
+	j.angles = domain.qangle(linalg.quaternion_angle_axis_f32(linalg.PI, linalg.normalize([3]f32{-1, 1, 0})) * linalg.quaternion_between_two_vector3_f32({0, 0, 1}, linalg.normalize(linalg.cross([3]f32{-1, 1, 0}, [3]f32{0, 0, 1}))))
+	fresh := sway_test_chains(skeleton)
+	domain.sway_apply_existing(&fresh, sway, skeleton, 70, 1, context.temp_allocator)
+	testing.expect_value(t, fresh[0].hold.axis, domain.Sway_Axis.Front)
+	testing.expect(t, abs(fresh[0].hold.low + 10) < 0.01 && abs(fresh[0].hold.high - 80) < 0.01)
+}
+
+// An older Toolgun adds its folder beside the new one: one write leaves one.
+@(test)
+sway_old_and_new_folders_become_one :: proc(t: ^testing.T) {
+	skeleton := sway_skeleton()
+	sway := domain.sway_modeldoc(sway_test_chains(skeleton)[:], skeleton, 70, 1, {"pelvis"}, context.temp_allocator)
+	newer, _ := vmdl.splice_sway(SWAY_MODEL, sway, context.temp_allocator)
+	both, _ := strings.replace_all(newer, `name = "Loose_bones"`, `name = "Something"`, context.temp_allocator)
+	both, _ = vmdl.splice_sway(both, sway, context.temp_allocator)
+	both, _ = strings.replace_all(both, `name = "Loose_bones"`, `name = "Loose bones"`, context.temp_allocator)
+	both, _ = strings.replace_all(both, `name = "Something"`, `name = "Loose_bones"`, context.temp_allocator)
+	testing.expect_value(t, strings.count(both, `name = "Loose`), 4)
+	written, error := vmdl.splice_sway(both, sway, context.temp_allocator)
+	testing.expect_value(t, error, "")
+	testing.expect_value(t, written, newer)
+	cleared, _ := vmdl.splice_sway(both, {}, context.temp_allocator)
+	testing.expect(t, !strings.contains(cleared, "Loose"))
+	left, _ := vmdl.read_sway(cleared, context.temp_allocator)
+	testing.expect(t, vmdl.sway_empty(left))
+}

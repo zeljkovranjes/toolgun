@@ -312,6 +312,9 @@ sway_poll :: proc() {
 	if s.writing != nil && job_done(s.writing) {
 		job_drop(&s.written)
 		s.written, s.writing = s.writing, nil
+		if session := sway_session(); session != nil && s.written.ok {
+			session.existing.unscaled = false
+		}
 	}
 	session := sway_session()
 	if session == nil {
@@ -1192,6 +1195,10 @@ sway_joint_editor :: proc(c: domain.Sway_Chain) {
 		h = domain.SWAY_HOLDS[domain.Sway_Joint(joint)]
 		changed = true
 	}
+	if !shared && !changed {
+		muted("These chains have different joints. Choose one to give it to all of them.", SIZE_SMALL)
+		return
+	}
 	muted(presenters.SWAY_JOINT_HELP[h.joint], SIZE_SMALL)
 	#partial switch h.joint {
 	case .Conical:
@@ -1253,8 +1260,33 @@ sway_joint_editor :: proc(c: domain.Sway_Chain) {
 		return
 	}
 	for p, i in s.picked {
-		if p && s.chains[i].settings.on {
-			s.chains[i].hold, s.chains[i].edited = h, true
+		if !p || !s.chains[i].settings.on {
+			continue
+		}
+		x := &s.chains[i]
+		x.edited = true
+		if x.hold.joint != h.joint {
+			x.hold = h
+			continue
+		}
+		// Only what was changed: the rest stays each chain's own.
+		if h.loose != c.hold.loose {
+			x.hold.loose = h.loose
+		}
+		if h.axis != c.hold.axis {
+			x.hold.axis = h.axis
+		}
+		if h.swing != c.hold.swing {
+			x.hold.swing = h.swing
+		}
+		if h.twist != c.hold.twist {
+			x.hold.twist = h.twist
+		}
+		if h.low != c.hold.low {
+			x.hold.low = h.low
+		}
+		if h.high != c.hold.high {
+			x.hold.high = h.high
 		}
 	}
 	if s.play.motion == .None {
@@ -1268,6 +1300,9 @@ sway_output_panel :: proc() {
 	t := ui.theme
 	session := sway_session()
 	if column(SPACE_2) {
+		if session != nil && usecases.sway_unscaled(session^) {
+			label(usecases.SWAY_UNSCALED_NOTE, t.warning, SIZE_SMALL)
+		}
 		if session == nil || session.source.kind == .VMDL {
 			muted("Backs up the model, then writes a body and a joint for each swayed bone into a \"Loose_bones\" folder of its physics lists. A ragdoll beside them stays as it is.", SIZE_SMALL)
 			return

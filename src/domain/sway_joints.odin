@@ -109,11 +109,13 @@ sway_way :: proc(rig: Rig, along: [3]f32, axis: Sway_Axis) -> (way: Sway_Way, di
 	if axis == .Bone {
 		return .Bone, along
 	}
+	// A level chain has up and down for its other way, whichever way it points:
+	// only then are the two across each other.
 	side, front := Sway_Way.Side_To_Side, Sway_Way.Forward_And_Back
-	switch {
-	case abs(linalg.dot(along, rig.left)) > 0.8:
-		side, front = .Forward_And_Back, .Up_And_Down
-	case abs(linalg.dot(along, rig.forward)) > 0.8:
+	if abs(linalg.dot(along, rig.left)) > 0.8 {
+		side = .Forward_And_Back
+	}
+	if abs(linalg.dot(along, rig.up)) < 0.7 {
 		front = .Up_And_Down
 	}
 	way = axis == .Side ? side : front
@@ -232,14 +234,18 @@ sway_read_hold :: proc(rig: Rig, joints: []vmdl.Physics_Joint, parent: Transform
 		}
 	}
 	if h.joint == .Revolute || h.joint == .Prismatic {
-		best := f32(-1)
+		best, flipped := f32(-1), false
 		for axis in Sway_Axis {
 			try := h
 			try.axis = axis
 			if near := linalg.dot(line, sway_joint_line(rig, try, chain_along, bone_along)); abs(near) > best {
-				best = abs(near)
+				best, flipped = abs(near), near < 0
 				h.axis = axis
 			}
+		}
+		// The same line the other way round: what is back there is forth here.
+		if flipped {
+			h.low, h.high = -h.high, -h.low
 		}
 	}
 	settings.on = true

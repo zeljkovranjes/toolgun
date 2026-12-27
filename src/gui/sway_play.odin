@@ -30,6 +30,8 @@ Sway_Motion :: enum {
 // animation alone would have it.
 Sway_Tip :: struct {
 	at, speed, goal: [3]f32,
+	// Where the bone itself was.
+	root:            [3]f32,
 	live:            bool,
 }
 
@@ -401,9 +403,14 @@ sway_step :: proc(local, posed, rest: []domain.Transform, chain, place: []int, w
 		goal := target.translation + model.rotate(target.rotation, arm)
 		tip := &p.tips[i]
 		if !tip.live {
-			tip^ = {at = goal, goal = goal, live = true}
+			tip^ = {at = goal, goal = goal, root = target.translation, live = true}
 			if p.motion == .Shake {
-				tip.speed = view.left * length * SHAKE_SPEED
+				// A hinge is pushed the way it swings.
+				push := view.left
+				if line := ways[chain[i]].line; line != {} {
+					push = linalg.cross(line, linalg.normalize(goal - target.translation))
+				}
+				tip.speed = push * length * SHAKE_SPEED
 			}
 		}
 		if step > 0 {
@@ -437,6 +444,13 @@ sway_step :: proc(local, posed, rest: []domain.Transform, chain, place: []int, w
 			way = held
 		}
 		tip.at = target.translation + way * length
+		if step > 0 {
+			// The bone keeps its length: a fall along it is no swing.
+			if c.hold.loose {
+				tip.speed -= way * linalg.dot(tip.speed - (target.translation - tip.root) / step, way)
+			}
+			tip.root = target.translation
+		}
 		turn := linalg.quaternion_between_two_vector3_f32(home, way)
 		posed[i].rotation = turn * target.rotation
 	}

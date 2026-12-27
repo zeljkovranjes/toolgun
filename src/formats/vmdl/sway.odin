@@ -73,10 +73,11 @@ read_sway :: proc(text: string, allocator := context.allocator) -> (sway: Sway, 
 	if parse_error != "" {
 		return {}, parse_error
 	}
-	// A chain's folder in one of the two lists; its other half is the folder
-	// of that name at the same place in the other list (two chains may share
-	// a name).
+	// A chain's folder in one of the two lists. Its other half is the folder
+	// with its bone's name in the other list; one an older Toolgun wrote has
+	// the user's name for the chain there, which two chains may share.
 	Reading :: struct {
+		bone:   string,
 		name:   string,
 		joints: bool,
 		paired: bool,
@@ -101,12 +102,14 @@ read_sway :: proc(text: string, allocator := context.allocator) -> (sway: Sway, 
 					read_physics_node(&anchors, node, kv3.get_string(node, "_class"))
 					continue
 				}
-				name := kv3.get_string(node, "name")
+				bone := kv3.get_string(node, "name")
+				name := bone
 				sway.unscaled ||= name != bone_name(name, context.temp_allocator)
 				if note := kv3.get_string(node, "note"); note != "" {
 					name = note
 				}
 				half := Reading {
+					bone   = bone,
 					name   = name,
 					joints = class == PHYSICS_LIST_CLASS[.Joints],
 				}
@@ -133,7 +136,7 @@ read_sway :: proc(text: string, allocator := context.allocator) -> (sway: Sway, 
 		// The first folder of that name in the other list not taken yet:
 		// both lists are written in the chains' order.
 		for &other in halves {
-			if !other.paired && other.joints != half.joints && other.name == half.name {
+			if !other.paired && other.joints != half.joints && other.bone == half.bone {
 				other.paired = true
 				append(&g.r.shapes, ..other.r.shapes[:])
 				append(&g.r.joints, ..other.r.joints[:])
@@ -236,8 +239,14 @@ splice_sway :: proc(text: string, sway: Sway, allocator := context.allocator) ->
 		}
 		folder := -1
 		for item, i in inner_items {
-			if sway_is_folder(item) {
+			if !sway_is_folder(item) {
+				continue
+			}
+			// An older Toolgun adds its own folder beside the new one.
+			if folder < 0 {
 				folder = i
+			} else {
+				append(&edits, removal(text, inner_spans[i]))
 			}
 		}
 		switch {

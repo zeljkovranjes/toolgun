@@ -356,6 +356,9 @@ sway_json :: proc(session: usecases.Sway_Session, chains: []domain.Sway_Chain, w
 	for n in session.notes {
 		append(&notes, n)
 	}
+	if usecases.sway_unscaled(session) && !written.written {
+		append(&notes, string(usecases.SWAY_UNSCALED_NOTE))
+	}
 	for n in written.notes {
 		append(&notes, n)
 	}
