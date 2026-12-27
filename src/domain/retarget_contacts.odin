@@ -131,6 +131,11 @@ DEFAULT_FOOT_CONTACTS :: Foot_Contact_Options {
 	footstep_volume  = 0.75,
 }
 
+// Off level ground, what rises or sinks faster than this share of the height
+// in a second does not stand.
+@(private = "file")
+UNEVEN_RISE :: f32(.03)
+
 Leg_Solver :: enum u8 {
 	PBIK,
 	FABRIK,
@@ -464,6 +469,7 @@ detect_foot_contacts :: proc(skeleton: Skeleton, clip: Clip, profile: Body_Profi
 	share := linalg.length(contacts.ground) * options.treadmill_share
 	fill := int(math.round(options.fill_gap * fps))
 	shortest := max(int(math.round(options.min_contact * fps)), 1)
+	around := max(int(math.round(.05 * fps)), 1)
 	mask := make([]bool, frames, context.temp_allocator)
 	for &leg, li in contacts.legs {
 		limb := profile.limbs[legs[li]]
@@ -480,6 +486,13 @@ detect_foot_contacts :: proc(skeleton: Skeleton, clip: Clip, profile: Body_Profi
 					mask[f] = (low || options.uneven) && speed < max(rule.speed * options.toe_speed_scale * slack * h, share)
 				} else {
 					mask[f] = speed < options.heel_speed * slack * h
+				}
+				if options.uneven && mask[f] {
+					// A foot that is lifted slowly does not stand. Over a
+					// moment, so that trembling does not count.
+					a, b := max(f - around, 0), min(f + around, frames - 1)
+					rise := linalg.dot(path[b * np + i] - path[a * np + i], up)
+					mask[f] = abs(rise) * fps < UNEVEN_RISE * h * f32(max(b - a, 1))
 				}
 			}
 			intervals := mask_intervals(mask, fill, shortest, allocator)
@@ -752,6 +765,10 @@ foot_contacts :: proc(target: Skeleton, profile: Body_Profile, contacts: Foot_Co
 				heel, ball := before[f * len(legs) + i][0], before[f * len(legs) + i][1]
 				pin := heel
 				if options.uneven {
+					// Beside the other point as the foot has it, at its own height.
+					if leg.has_ball && leg.ball.weight[f] >= 1 && int(leg.ball.nearest[f]) < b {
+						pin = pin_at(leg.ball, f, ground_velocity, fps) + heel - ball
+					}
 					pin += up * (standing_height(before, len(legs), i, 0, leg.heel.intervals[h], up) - linalg.dot(pin, up))
 				} else if leg.has_ball && leg.ball.weight[f] >= 1 && int(leg.ball.nearest[f]) < b {
 					on := pin_at(leg.ball, f, ground_velocity, fps)
@@ -770,6 +787,9 @@ foot_contacts :: proc(target: Skeleton, profile: Body_Profile, contacts: Foot_Co
 				heel, ball := before[f * len(legs) + i][0], before[f * len(legs) + i][1]
 				pin := ball
 				if options.uneven {
+					if leg.heel.weight[f] >= 1 && int(leg.heel.nearest[f]) < h {
+						pin = pin_at(leg.heel, f, ground_velocity, fps) + ball - heel
+					}
 					pin += up * (standing_height(before, len(legs), i, 1, leg.ball.intervals[b], up) - linalg.dot(pin, up))
 				} else if leg.heel.weight[f] >= 1 && int(leg.heel.nearest[f]) < h {
 					on := pin_at(leg.heel, f, ground_velocity, fps)

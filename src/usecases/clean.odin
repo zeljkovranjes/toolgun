@@ -3,6 +3,7 @@ package usecases
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
+import "core:mem/virtual"
 import "core:slice"
 import "core:strings"
 
@@ -22,13 +23,20 @@ Clean_Result :: struct {
 // feet and calm: 0 (left as they are) to 1.
 clean_motion :: proc(s: Services, folder: string, feet, calm: f32, engine := "", allocator := context.allocator) -> (r: Clean_Result, error: string) {
 	keep := allocator
-	context.allocator = context.temp_allocator
+	// The passes keep what they find out about a body until the last of them is
+	// done; the temporary allocator is emptied between them.
+	arena: virtual.Arena
+	if virtual.arena_init_growing(&arena) != nil {
+		return r, "There is not enough memory."
+	}
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
 	_ = s.files.remove_all(join({folder, "clean.json"}, context.temp_allocator))
-	target, target_error := send_target(s, folder, engine)
+	target, target_error := send_target(s, folder, engine, meshes = false)
 	if target_error != "" {
 		return r, strings.clone(target_error, keep)
 	}
-	onto, onto_error := retarget_rig(target, retarget_presets(s, context.temp_allocator))
+	onto, onto_error := retarget_rig(target, retarget_presets(s, context.allocator))
 	if onto_error != "" {
 		return r, strings.clone(onto_error, keep)
 	}

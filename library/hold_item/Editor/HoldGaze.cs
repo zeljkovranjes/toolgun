@@ -174,10 +174,11 @@ public sealed class HoldGaze
 			var front = Rotation.LookAt( chest[f].Rotation * Ahead( _chest ), chest[f].Rotation * (_chest.LocalTransform.Rotation.Inverse * Vector3.Up) );
 			var v = front.Inverse * straight[f];
 			var (yaw, pitch) = (MathF.Atan2( v.y, v.x ).RadianToDegree(), MathF.Atan2( v.z, MathF.Sqrt( v.x * v.x + v.y * v.y ) ).RadianToDegree());
-			// Straight up or down there is no side to it.
-			reach[f] = 1f - Smooth( (Vector3.GetAngle( front.Forward, straight[f] ) - Lost) / (Gone - Lost) );
+			// Straight up or down there is no side to it, and none that it could change.
+			var steep = MathF.Abs( pitch );
+			reach[f] = 1f - Smooth( (MathF.Abs( yaw ) - Lost) / (Gone - Lost) ) * (1f - Smooth( (steep - 70f) / 10f ));
 			Behind |= reach[f] < .5f;
-			yaw *= Smooth( (88f - MathF.Abs( pitch )) / 20f );
+			yaw *= Smooth( (70f - steep) / 20f );
 			(yaw, pitch) = (Math.Clamp( yaw, -YawLimit, YawLimit ).DegreeToRadian(), Math.Clamp( pitch, -DownLimit, UpLimit ).DegreeToRadian());
 			wanted[f] = front * new Vector3( MathF.Cos( yaw ) * MathF.Cos( pitch ), MathF.Sin( yaw ) * MathF.Cos( pitch ), MathF.Sin( pitch ) );
 		}

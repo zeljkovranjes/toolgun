@@ -1107,6 +1107,32 @@ stairs_and_jumps_keep_their_height :: proc(t: ^testing.T) {
 }
 
 @(test)
+a_foot_lifted_slowly_is_not_held_down :: proc(t: ^testing.T) {
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	s := adapters.os_services()
+	m, skeleton := standing_moves(t, folder, 120)
+	thigh, knee := weapon.index_of(skeleton^, "leg_upper_L"), weapon.index_of(skeleton^, "leg_lower_L")
+	for f in 0 ..< m.frames {
+		// Up within 1.5 seconds, and held there.
+		w := clamp((f32(f) - 30) / 45, 0, 1)
+		w = w * w * (3 - 2 * w)
+		a := math.to_radians(f32(50)) * w
+		moved_put(&m, f, thigh, {skeleton.bones[thigh].rest.pos, weapon.q_mul(skeleton.bones[thigh].rest.rot, weapon.quat(0, 0, math.sin(a / 2), math.cos(a / 2)))})
+		moved_put(&m, f, knee, {skeleton.bones[knee].rest.pos, weapon.q_mul(skeleton.bones[knee].rest.rot, weapon.quat(0, 0, -math.sin(a), math.cos(a)))})
+	}
+	lifted := moved_world(&m, skeleton, 110, "ankle_L").pos.z - moved_world(&m, skeleton, 10, "ankle_L").pos.z
+	testing.expectf(t, lifted > 4, "it is lifted by %v", lifted)
+	for feet in ([]f32{.5, 1}) {
+		out, _ := cleaned(t, s, folder, &m, feet, 0)
+		for f in ([]int{10, 40, 52, 65, 110}) {
+			was, is := moved_world(&m, skeleton, f, "ankle_L").pos, moved_world(&out, skeleton, f, "ankle_L").pos
+			testing.expectf(t, weapon.distance(was, is) < .7, "feet %v: the foot is %v away in frame %d", feet, weapon.distance(was, is), f)
+		}
+	}
+}
+
+@(test)
 an_animation_is_sent_to_a_character :: proc(t: ^testing.T) {
 	folder := temp_folder(t)
 	defer os.remove_all(folder)

@@ -4,6 +4,7 @@ import "core:encoding/endian"
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
+import "core:mem/virtual"
 import "core:path/filepath"
 import "core:strings"
 
@@ -57,7 +58,14 @@ send_animation :: proc(s: Services, path: string, progress: ^Progress = nil, all
 // the clip's place in the file, for names that are there twice.
 send_clip :: proc(s: Services, path, clip_name, folder: string, from: f32 = 0, to: f32 = 0, engine := "", allocator := context.allocator, take := -1, progress: ^Progress = nil) -> (r: Send_Result, error: string) {
 	keep := allocator
-	context.allocator = context.temp_allocator
+	// The passes keep what they find out about a body until the last of them is
+	// done; the temporary allocator is emptied between them.
+	arena: virtual.Arena
+	if virtual.arena_init_growing(&arena) != nil {
+		return r, "There is not enough memory."
+	}
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
 	fail :: proc(text: string, keep: type_of(context.allocator)) -> string {return strings.clone(text, keep)}
 	// One that fails leaves nothing of the last one to be shown instead.
 	_ = s.files.remove_all(join({folder, "send.json"}, context.temp_allocator))
@@ -65,7 +73,7 @@ send_clip :: proc(s: Services, path, clip_name, folder: string, from: f32 = 0, t
 	if target_error != "" {
 		return r, fail(target_error, keep)
 	}
-	source, open_error := retarget_open(s, path, context.temp_allocator, engine, images = false)
+	source, open_error := retarget_open(s, path, context.allocator, engine, images = false)
 	if open_error != "" {
 		return r, fail(open_error, keep)
 	}
@@ -83,13 +91,13 @@ send_clip :: proc(s: Services, path, clip_name, folder: string, from: f32 = 0, t
 	if index < 0 {
 		return r, fail(clip_name == "" ? fmt.tprintf("%s has no motion.", filepath.base(path)) : fmt.tprintf("%s has no clip named %s.", filepath.base(path), clip_name), keep)
 	}
-	clip, clip_error := retarget_load_clip(s, source, index, context.temp_allocator)
+	clip, clip_error := retarget_load_clip(s, source, index, context.allocator)
 	if clip_error != "" {
 		return r, fail(clip_error, keep)
 	}
 	if from > 0 || to > 0 {
 		last := to > from ? int(math.round(to * clip.fps)) : clip.frames - 1
-		cut, ok := domain.trim_clip(clip, {first = int(math.round(from * clip.fps)), last = min(last, clip.frames - 1)}, context.temp_allocator)
+		cut, ok := domain.trim_clip(clip, {first = int(math.round(from * clip.fps)), last = min(last, clip.frames - 1)}, context.allocator)
 		if !ok {
 			return r, fail("Nothing of the clip is left in that time.", keep)
 		}
@@ -99,7 +107,7 @@ send_clip :: proc(s: Services, path, clip_name, folder: string, from: f32 = 0, t
 	if clip.frames < 2 {
 		return r, fail(fmt.tprintf("%s is one pose without a length. Choose an animation that moves.", r.name), keep)
 	}
-	presets := retarget_presets(s, context.temp_allocator)
+	presets := retarget_presets(s, context.allocator)
 	onto, onto_error := retarget_rig(target, presets)
 	if onto_error != "" {
 		return r, fail(onto_error, keep)
@@ -116,13 +124,13 @@ send_clip :: proc(s: Services, path, clip_name, folder: string, from: f32 = 0, t
 		r.preset = strings.clone(carried.preset, keep)
 		fit := retarget_compatibility(carried.profile, onto.profile, carried.mapping, onto.mapping)
 		if fit.verdict == .Incompatible {
-			return r, fail(fmt.tprintf("The animation does not fit this character: %s", strings.join(fit.reasons, " ", context.temp_allocator)), keep)
+			return r, fail("This animation is made for another kind of body, so it does not fit this character.", keep)
 		}
 		options := domain.DEFAULT_RETARGET_OPTIONS
 		if plan_error := retarget_plan_passes(s, fit, &onto, source.skeleton, {}, &options); plan_error != "" {
 			return r, fail(plan_error, keep)
 		}
-		out, _ = retarget_clip(carried, onto, clip, options, context.temp_allocator)
+		out, _ = retarget_clip(carried, onto, clip, options, context.allocator)
 	}
 	if progress_cancelled(progress) {
 		return r, fail("Cancelled", keep)
@@ -174,9 +182,9 @@ units_between :: proc(from, to: domain.Skeleton) -> f32 {
 carried_over :: proc(source, target: domain.Skeleton, clip: domain.Clip, turn: quaternion128) -> (out: domain.Clip) {
 	n := len(target.bones)
 	out = {name = clip.name, fps = clip.fps, frames = clip.frames, bone_count = n}
-	out.translations = make([][3]f32, clip.frames * n, context.temp_allocator)
-	out.rotations = make([]quaternion128, clip.frames * n, context.temp_allocator)
-	out.scales = make([][3]f32, clip.frames * n, context.temp_allocator)
+	out.translations = make([][3]f32, clip.frames * n)
+	out.rotations = make([]quaternion128, clip.frames * n)
+	out.scales = make([][3]f32, clip.frames * n)
 	at := make([]int, n, context.temp_allocator)
 	for bone, i in target.bones {
 		at[i] = domain.find_bone(source, bone.name)
@@ -203,21 +211,31 @@ carried_over :: proc(source, target: domain.Skeleton, clip: domain.Clip, turn: q
 // The character of a folder to put motion onto. Its mesh, when it is found,
 // says how wide it is, for hands and feet.
 @(private)
-send_target :: proc(s: Services, folder, engine: string) -> (target: Retarget_Source, error: string) {
+send_target :: proc(s: Services, folder, engine: string, meshes := true) -> (target: Retarget_Source, error: string) {
 	skeleton, model_path, read_error := send_skeleton_read(s, folder)
 	if read_error != "" {
 		return target, read_error
 	}
-	if model_path != "" {
+	if meshes && model_path != "" {
 		roots := hold_model_roots(s, folder, engine)
-		found: Retarget_Source
-		problem := "none"
-		if path := resolve(s, roots, model_path); path != "" {
-			found, problem = retarget_open(s, path, context.temp_allocator, engine, images = false)
-		} else if compiled := resolve(s, roots, strings.concatenate({model_path, "_c"}, context.temp_allocator)); compiled != "" {
-			found, problem = arm_model_reading(s, strings.trim_suffix(compiled, "_c"), engine, context.temp_allocator)
-		}
-		if problem == "" && same_bones(found.skeleton, skeleton) {
+		// As s&box has it, else what it is made of.
+		for compiled in ([2]bool{true, false}) {
+			found: Retarget_Source
+			problem := "none"
+			path := resolve(s, roots, compiled ? strings.concatenate({model_path, "_c"}, context.temp_allocator) : model_path)
+			switch {
+			case path == "":
+			case compiled:
+				there: bool
+				if found, there, problem = compiled_model_reading(s, strings.trim_suffix(path, "_c"), context.allocator); !there {
+					continue
+				}
+			case:
+				found, problem = retarget_open(s, path, context.allocator, engine, images = false)
+			}
+			if problem != "" || !same_bones(found.skeleton, skeleton) {
+				continue
+			}
 			if turn, same := same_body(found.skeleton, skeleton); same && linalg.angle_between(turn, quaternion128(1)) < math.to_radians(f32(1)) {
 				return found, ""
 			}
@@ -243,9 +261,9 @@ moves_read :: proc(s: Services, folder: string, onto: domain.Skeleton) -> (clip:
 	}
 	n := len(onto.bones)
 	clip = {name = "Movie", fps = number(o, "Fps", 0), frames = frames, bone_count = n}
-	clip.translations = make([][3]f32, frames * n, context.temp_allocator)
-	clip.rotations = make([]quaternion128, frames * n, context.temp_allocator)
-	clip.scales = make([][3]f32, frames * n, context.temp_allocator)
+	clip.translations = make([][3]f32, frames * n)
+	clip.rotations = make([]quaternion128, frames * n)
+	clip.scales = make([][3]f32, frames * n)
 	scales := parent_scales(onto)
 	unit := onto.unit_meters > 0 ? .0254 / onto.unit_meters : 1
 	for bone, b in onto.bones {

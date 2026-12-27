@@ -204,32 +204,43 @@ public sealed class HoldMovie
 		track.Parent is IReferenceTrack parent ? Reference( parent ).GameObject( track.Name, track.Id ) : MovieClip.RootGameObject( track.Name, track.Id );
 
 	/// <summary>
-	/// The part of its time in which the movie moves a character's bones, all of it from first to last.
-	/// Null when it moves none: then an AnimGraph does, or nothing.
+	/// The part of its time in which the movie moves a character's bones without a pause: around the
+	/// playhead, else the longest. Null when it moves none: then an AnimGraph does, or nothing.
 	/// </summary>
 	public MovieTimeRange? Moving( Guid component ) => Try( () =>
 	{
-		MovieTimeRange? all = null;
+		var ranges = new List<MovieTimeRange>();
 		foreach ( var found in ((IEnumerable)_session.Project.Tracks).Cast<object>().Where( t => t is IPropertyTrack<Transform> { Parent: { Name: "Bones", Parent: IReferenceTrack of } } && of.Id == component ) )
 		{
 			dynamic track = found;
 			foreach ( dynamic block in track.Blocks )
 			{
 				MovieTimeRange range = block.TimeRange;
-				all = all is { } sofar ? (MovieTime.Min( sofar.Start, range.Start ), MovieTime.Max( sofar.End, range.End )) : range;
+				var (start, end) = (MovieTime.Max( range.Start, Range.Start ), MovieTime.Min( range.End, Range.End ));
+				if ( end > start )
+					ranges.Add( (start, end) );
 			}
 		}
-		if ( all is not { } moves )
+		var joined = new List<MovieTimeRange>();
+		foreach ( var range in ranges.OrderBy( r => r.Start ) )
+		{
+			if ( joined.Count > 0 && range.Start <= joined[^1].End )
+				joined[^1] = (joined[^1].Start, MovieTime.Max( joined[^1].End, range.End ));
+			else
+				joined.Add( range );
+		}
+		if ( joined.Count == 0 )
 			return (MovieTimeRange?)null;
-		var (start, end) = (MovieTime.Max( moves.Start, Range.Start ), MovieTime.Min( moves.End, Range.End ));
-		return end > start ? (start, end) : null;
+		MovieTime at = _session.PlayheadTime;
+		return joined.OrderByDescending( r => at >= r.Start && at <= r.End ).ThenByDescending( r => (r.End - r.Start).TotalSeconds ).First();
 	} );
 
 	/// <summary>Works on a part of its time only.</summary>
 	public void Narrow( MovieTimeRange range )
 	{
 		if ( range != Range )
-			Try( () => Take( Selection( _mode, range ) ) );
+			// What is left of the fades at its ends stays.
+			Try( () => Take( _selection.GetType().GetMethod( "Clamp", new[] { typeof( MovieTimeRange ) } )?.Invoke( _selection, new object[] { range } ) ?? Selection( _mode, range ) ) );
 	}
 
 	private static object Selection( object mode, MovieTimeRange range )
