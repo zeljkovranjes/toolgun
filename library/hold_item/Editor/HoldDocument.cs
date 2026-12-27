@@ -54,6 +54,25 @@ public class HoldSettings
 
 	protected internal bool New => Actions.Count + Parts.Count > 0 || Upright is not null || Adjust.New || Blocks.Any( b => b.Adjust is { New: true } || b.Rest is not (null or "" or "fall") ) || Moments.Any( m => m.Adjust is { New: true } );
 
+	/// <summary>All that is set for one hand is for the other from now on.</summary>
+	public void SwapHands()
+	{
+		static string Swap( string hand ) => hand switch { "left" => "right", "right" => "left", _ => hand };
+		static void Turn( HoldAdjust a ) => (a.Left, a.Right) = (a.Right, a.Left);
+		Turn( Adjust );
+		foreach ( var b in Blocks )
+		{
+			b.Kind = Swap( b.Kind );
+			Turn( b.Adjust );
+		}
+		foreach ( var m in Moments )
+			Turn( m.Adjust );
+		foreach ( var a in Actions )
+			a.Side = Swap( a.Side );
+		foreach ( var p in Parts )
+			p.Hand = Swap( p.Hand );
+	}
+
 	/// <summary>The block at a time, or null while Toolgun chooses the blocks.</summary>
 	public HoldBlock BlockAt( float seconds ) => Blocks.FirstOrDefault( b => seconds < b.To ) ?? Blocks.LastOrDefault();
 

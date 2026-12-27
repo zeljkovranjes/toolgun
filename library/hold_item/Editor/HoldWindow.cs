@@ -248,7 +248,7 @@ public sealed class HoldWindow : Widget
 	}
 
 	private static readonly string[] Triggers = { "auto", "on", "along" };
-	private static readonly string[] TriggerNames = { "Finger automatic", "On the trigger", "Along the side" };
+	private static readonly string[] TriggerNames = { "Automatic", "On the trigger", "Along the side" };
 	private static readonly string[] FingerNames = { "Thumb", "Index", "Middle", "Ring", "Little" };
 	private static readonly string[] PartNames = { "Item", "Left hand", "Right hand" };
 	private static readonly string[] Places = { "item", "hip", "chest", "back" };
@@ -421,7 +421,7 @@ public sealed class HoldWindow : Widget
 
 	public void ChooseAction( int i )
 	{
-		(_action, _partMove) = (i, -1);
+		(_action, _partMove, _chosen) = (i, -1, null);
 		if ( Action is { } action )
 			Character.Playhead = action.At;
 		_changes = -1;
@@ -429,7 +429,7 @@ public sealed class HoldWindow : Widget
 
 	public void ChoosePart( int i )
 	{
-		(_action, _partMove) = (-1, i);
+		(_action, _partMove, _chosen) = (-1, i, null);
 		if ( PartMove is { } move )
 			Character.Playhead = move.At;
 		_changes = -1;
@@ -446,7 +446,7 @@ public sealed class HoldWindow : Widget
 			menu.AddOption( $"To the {place}", "back_hand", () =>
 			{
 				var actions = character.Settings.Actions;
-				actions.Add( new HoldAction { At = character.Playhead, Side = FreeHand( character ), Place = place } );
+				actions.Add( new HoldAction { At = character.Playhead, Side = FreeHand( character, character.Playhead ), Place = place } );
 				character.Save();
 				ChooseAction( actions.Count - 1 );
 			} );
@@ -460,7 +460,7 @@ public sealed class HoldWindow : Widget
 	}
 
 	/// <summary>The hand that is not on the item at this time, or not at the main grip while both are.</summary>
-	private string FreeHand( HoldCharacter character ) => Block?.Kind switch
+	private static string FreeHand( HoldCharacter character, float time ) => character.Blocks.FirstOrDefault( b => time < b.To )?.Kind switch
 	{
 		"left" => "right",
 		"right" => "left",
@@ -487,7 +487,7 @@ public sealed class HoldWindow : Widget
 	{
 		// Near the end it starts early enough to be over in time.
 		var from = Math.Clamp( character.Playhead, 0f, Math.Max( character.Seconds - ReloadSeconds, 0f ) );
-		var (hand, settings, spot) = (FreeHand( character ), character.Settings, character.SpotOf( magazine ));
+		var (hand, settings, spot) = (FreeHand( character, from ), character.Settings, character.SpotOf( magazine ));
 		var group = settings.Actions.Select( a => a.Group ).Concat( settings.Parts.Select( p => p.Group ) ).DefaultIfEmpty().Max() + 1;
 		settings.Actions.Add( new HoldAction { At = from + .4f, Stay = .1f, Ease = .35f, Side = hand, Spot = spot, Group = group } );
 		settings.Actions.Add( new HoldAction { At = from + 1.05f, Stay = .15f, Ease = .35f, Side = hand, Place = "hip", Group = group } );
@@ -584,8 +584,7 @@ public sealed class HoldWindow : Widget
 	{
 		if ( Character is not { } character )
 			return;
-		await character.Keep();
-		if ( character.Problem is null && this.IsValid() )
+		if ( await character.Keep() && this.IsValid() )
 			(_said, _saidAt) = ($"Kept for {character.Item?.Name}.", 0f);
 		_changes = -1;
 	}
@@ -612,16 +611,24 @@ public sealed class HoldWindow : Widget
 	private void KeepChosen( bool same )
 	{
 		string Text( object o ) => System.Text.Json.JsonSerializer.Serialize( o );
+		var settings = Character.Settings;
 		if ( !same )
 			_action = _partMove = -1;
-		else if ( _chosen is not null && _action >= 0 && Character.Settings.Actions.FindIndex( a => Text( a ) == _chosen ) is >= 0 and var action )
-			_action = action;
-		else if ( _chosen is not null && _partMove >= 0 && Character.Settings.Parts.FindIndex( p => Text( p ) == _chosen ) is >= 0 and var part )
-			_partMove = part;
+		else if ( settings != _chosenIn && _chosen is not null )
+		{
+			// Read anew. A changed one is where it was, unless there are more or fewer.
+			if ( _action >= 0 )
+				_action = settings.Actions.FindIndex( a => Text( a ) == _chosen ) is >= 0 and var action ? action : settings.Actions.Count == _count ? _action : -1;
+			else if ( _partMove >= 0 )
+				_partMove = settings.Parts.FindIndex( p => Text( p ) == _chosen ) is >= 0 and var part ? part : settings.Parts.Count == _count ? _partMove : -1;
+		}
+		(_chosenIn, _count) = (settings, _action >= 0 ? settings.Actions.Count : settings.Parts.Count);
 		_chosen = Action is { } a ? Text( a ) : PartMove is { } p ? Text( p ) : null;
 	}
 
 	private string _chosen;
+	private HoldSettings _chosenIn;
+	private int _count;
 	private object _chosenOf;
 
 	private void RemoveMove()
@@ -701,6 +708,17 @@ public sealed class HoldWindow : Widget
 	{
 		if ( Character is not { Frames: not null } character )
 			return;
+		if ( kind is "left" or "right" && character.Document.Other is { } other && character.Info?.Main != kind )
+		{
+			// Each hand has one: they change hands together. Holds that are found are found anew.
+			character.Document.SwapHands();
+			other.SwapHands();
+			character.Document.Main = character.Which == 0 ? kind : kind == "left" ? "right" : "left";
+			if ( character.Settings.BlockAt( character.Playhead ) is { Kind: "free" } let )
+				let.Kind = kind;
+			character.Save();
+			return;
+		}
 		character.OwnBlocks();
 		if ( character.Settings.BlockAt( character.Playhead ) is not { } block || block.Kind == kind )
 			return;
@@ -783,6 +801,8 @@ public sealed class HoldWindow : Widget
 			_tool.Follow();
 			Character.Watch();
 		}
+		if ( _said is not null && _saidAt > 4f )
+			(_said, _changes) = (null, -1);
 		var character = Character;
 		_view.Follow();
 		_strip.Tick();
@@ -815,7 +835,7 @@ public sealed class HoldWindow : Widget
 		_trigger.Visible = character.Info is { HasTrigger: true } info && Part == (info.Main == "left" ? HoldPart.Left : HoldPart.Right);
 		_trigger.Selected = TriggerNames[Math.Max( Array.IndexOf( Triggers, Adjust().Trigger ), 0 )];
 		_each.Visible = Part != HoldPart.Item;
-		_keep.Enabled = ready && character.Document.With is null && (character.Settings.Adjust.Left.Changed || character.Settings.Adjust.Right.Changed);
+		_keep.Enabled = ready && !character.Busy && character.CarriesFor is null && character.Document.With is null && (character.Settings.Adjust.Left.Changed || character.Settings.Adjust.Right.Changed);
 		_reset.Enabled = ready && (_scope == 2 ? MomentAt( character.Playhead ) is not null : Adjust().Any);
 		_removeGroup.Visible = Group > 0;
 		ShowMoves( character.Settings );
@@ -833,7 +853,7 @@ public sealed class HoldWindow : Widget
 			line.Slider.Value = v;
 			line.Value.Text = line.Unit == "" ? $"{v:0.00}" : $"{v:0.##} {line.Unit}";
 		}
-		_next.Text = _said is not null && _saidAt < 4f && character.Problem is null ? _said : Next( character );
+		_next.Text = _said is not null && character.Problem is null ? _said : Next( character );
 		_note.Text = character.Note ?? "";
 		_note.Visible = character.Note is not null;
 		_strip.Update();

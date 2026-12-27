@@ -178,9 +178,9 @@ worn :: proc(item: ^Item, f: ^Body_Frame, pose: ^weapon.Hand_Pose, rest: Rest, s
 			at -= ahead * (high / weapon.dot(ahead, f.up))
 		}
 	case drawn_across(item):
-		x.rot = weapon.from_axes(weapon.normalize(-f.up * .75 - f.forward * .65), -out)
+		x.rot = weapon.from_axes(weapon.normalize(-f.up * .75 - f.forward * .6 - out * .35), -out)
 		middle = {pose.wrist.pos.x, middle.y, middle.z}
-		at = f.hips - out * (TRUNK_RADIUS * f.wide + 1.5 + thick) + f.forward * 4 + f.up * 3
+		at = f.hips - out * (TRUNK_RADIUS * f.wide * .7 + 1.5 + thick) + f.forward * (TRUNK_RADIUS * f.wide + 1) + f.up * 3
 	case:
 		x.rot = weapon.from_axes(weapon.normalize(-f.up - f.forward * .15), weapon.cross(f.forward, -f.up))
 		at = f.hips + out * (TRUNK_RADIUS * f.wide + 1.5 + thick) - f.up * 2
@@ -233,7 +233,7 @@ drawn :: proc(f: ^Body_Frame, pose: ^weapon.Hand_Pose, rest: Rest, side: Side, o
 		tip := weapon.rotate(on.rot, weapon.UNIT_X)
 		middle = weapon.q_mul(weapon.from_to(tip, weapon.normalize(f.up * .5 - f.forward * .7 + out * .5)), on.rot)
 	} else {
-		over = (from + to) / 2 + f.forward * 7 + f.up * 4
+		over = (from + to) / 2 + f.forward * 9 + f.up * 4
 		middle = weapon.slerp(on.rot, held.rot, .5)
 	}
 	at := weapon.lerp3(weapon.lerp3(from, over, share), weapon.lerp3(over, to, share), share)

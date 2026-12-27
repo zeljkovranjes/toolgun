@@ -42,7 +42,9 @@ hand_goals :: proc(item: ^Item, body: ^Body, r: ^Result, hands: []Hands_At, weig
 				// Around the item, not through it.
 				out: Vec3 = {0, side == .Left ? 1 : -1, 0}
 				around := weapon.rotate(r.item[i].rot, out) * math.sin(share * math.PI) * 1.5
-				g.wrist = {weapon.lerp3(g.wrist.pos, to.pos, share) + around, weapon.slerp(g.wrist.rot, to.rot, share)}
+				between := weapon.lerp3(g.wrist.pos, to.pos, share)
+				around += round_trunk(&body.frames[i], g.wrist.pos, to.pos, between + around, share)
+				g.wrist = {between + around, weapon.slerp(g.wrist.rot, to.rot, share)}
 				g.pose = weapon.hand_pose_lerp(g.pose, shape, share)
 				g.weight = 1 - (1 - g.weight) * (1 - share)
 			}

@@ -381,10 +381,10 @@ hold_moves_panel :: proc() {
 	}
 	parts := hold_parts(c.which)
 	if row() {
-		if button("hold-add-hand", "+ Hand", enabled = c.result != nil) {
+		if button("hold-add-hand", "+ Hand move", enabled = c.result != nil) {
 			hold_add_hand()
 		}
-		if len(parts) > 0 && button("hold-add-part", "+ Part") {
+		if len(parts) > 0 && button("hold-add-part", "+ Part move") {
 			hold_add_part(parts)
 		}
 		why := hold_reload_why()

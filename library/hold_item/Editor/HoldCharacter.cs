@@ -201,7 +201,7 @@ public sealed class HoldCharacter
 	/// <summary>Someone else takes the other end of the item; null for nobody.</summary>
 	public void CarryWith( string id )
 	{
-		if ( Document.With == id || id is not null && (Others?.Invoke( id ) is not { } other || other == this) )
+		if ( CarriesFor is not null || Document.With == id || id is not null && (Others?.Invoke( id ) is not { } other || other == this) )
 			return;
 		LetGo();
 		Document.With = id;
@@ -219,10 +219,29 @@ public sealed class HoldCharacter
 		other.Frames = null;
 		_movie.Restart();
 		Restarted?.Invoke();
-		if ( other._items[0] is null )
-			other.Fail( ChooseFirst );
+		_ = other.Alone( this );
+	}
+
+	/// <summary>By itself again: what it has set is as it was, and does not name who let it go.</summary>
+	private async Task Alone( HoldCharacter from )
+	{
+		// What is being made for both is written into its folder too.
+		while ( from.Busy )
+			await Task.Delay( 30 );
+		if ( CarriesFor is not null || Over )
+			return;
+		if ( HoldJson.Read<HoldDocument>( DocumentPath ) is { } own )
+			Document = own;
+		KeepPrepared();
+		var named = Document.With == Path.GetFileName( from.Folder );
+		if ( named )
+			Document.With = null;
+		if ( _items[0] is null )
+			Fail( ChooseFirst );
+		else if ( named )
+			Write();
 		else
-			_ = other.Fit();
+			await Fit();
 	}
 
 	private void ShowWith()
@@ -241,9 +260,9 @@ public sealed class HoldCharacter
 	/// <summary>Holds only one item again.</summary>
 	public void RemoveOther()
 	{
-		Which = 0;
-		if ( Document.Other is null )
+		if ( CarriesFor is not null || Document.Other is null )
 			return;
+		Which = 0;
 		TakeOther();
 		Document.Other = null;
 		Save();
@@ -433,10 +452,23 @@ public sealed class HoldCharacter
 		var settings = which == 1 ? Document.Other : Document;
 		settings.Item = _prepared[which] = prepared;
 		// It or the character can have been moved in the scene since.
-		if ( _fresh && Frames is null )
-			settings.Lies = _capture.LiesOf( _movie, Renderer, item );
+		if ( _fresh && Frames is null && _capture.LiesOf( _movie, Renderer, item ) is var lies && !IsHeld( lies, settings, which ) )
+			settings.Lies = lies;
 		_lies[which] = settings.Lies;
 		return true;
+	}
+
+	/// <summary>Where a result that was applied before puts it says nothing about where it lies.</summary>
+	private bool IsHeld( float[] lies, HoldSettings settings, int which ) =>
+		lies is not null && settings.Lies is not null && HoldFrames.Read( Folder ) is { Frames: > 0 } old && old.Of( which ) is not null && Same( lies, HoldCapture.Floats( old.Item( 0, which ) ) );
+
+	/// <summary>Toolgun rounds what it reads, and a turn has two ways to be written.</summary>
+	private static bool Same( float[] a, float[] b )
+	{
+		if ( a is not { Length: 7 } || b is not { Length: 7 } )
+			return a is null && b is null;
+		var (x, y) = (new Rotation( a[3], a[4], a[5], a[6] ), new Rotation( b[3], b[4], b[5], b[6] ));
+		return new Vector3( a[0], a[1], a[2] ).Distance( new Vector3( b[0], b[1], b[2] ) ) < .01f && MathF.Abs( x.x * y.x + x.y * y.y + x.z * y.z + x.w * y.w ) > .99999f;
 	}
 
 	private void PhysicsOff( GameObject item, int which )
@@ -514,10 +546,10 @@ public sealed class HoldCharacter
 	}
 
 	/// <summary>Saves the hands as they are set with the item, for every character that holds it.</summary>
-	public async Task Keep()
+	public async Task<bool> Keep()
 	{
 		if ( Busy || Frames is null || Document.With is not null || CarriesFor is not null )
-			return;
+			return false;
 		Busy = _keeping = true;
 		Changes++;
 		var problem = await HoldToolgun.Run( "hold", "keep", Folder, "--item", Which == 1 ? "2" : "1" );
@@ -527,7 +559,10 @@ public sealed class HoldCharacter
 		else
 			// The hands are in the item's file now and not in the document.
 			Watch();
+		if ( _again && !Busy )
+			_ = Fit();
 		Changes++;
+		return problem is null;
 	}
 
 	private bool _keeping;
@@ -585,7 +620,7 @@ public sealed class HoldCharacter
 
 	private void Back( Stack<string> from, Stack<string> to )
 	{
-		if ( from.Count == 0 )
+		if ( from.Count == 0 || _keeping || CarriesFor is not null )
 			return;
 		to.Push( _saved );
 		var next = JsonSerializer.Deserialize<HoldDocument>( from.Pop() );
@@ -639,7 +674,7 @@ public sealed class HoldCharacter
 	private bool KeepPrepared()
 	{
 		var changed = false;
-		if ( _prepared[1] is not null && Document.Other is null )
+		if ( _items[1] is not null && Document.Other is null )
 		{
 			// Taken away in Toolgun or by undo: it is not shown in the hand any more.
 			TakeOther();
@@ -669,7 +704,7 @@ public sealed class HoldCharacter
 		{
 			if ( (i == 0 ? Document : Document.Other) is not { } settings || _prepared[i] is not { } prepared )
 				continue;
-			if ( settings.Item == prepared && (settings.Lies ?? Array.Empty<float>()).SequenceEqual( _lies[i] ?? Array.Empty<float>() ) )
+			if ( settings.Item == prepared && Same( settings.Lies, _lies[i] ) )
 				continue;
 			(settings.Item, settings.Lies) = (prepared, _lies[i]);
 			changed = true;
@@ -720,10 +755,13 @@ public sealed class HoldCharacter
 				}
 				if ( other.CarriesFor != this )
 				{
-					// What it did for itself is over.
+					// What it did for itself, or with a third one, is over.
+					other.LetGo();
 					other.CarriesFor = this;
 					while ( other.Busy )
 						await Task.Delay( 30 );
+					if ( other.CarriesFor != this )
+						continue;
 					other.TakeBack();
 				}
 			}

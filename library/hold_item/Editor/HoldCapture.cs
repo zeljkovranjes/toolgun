@@ -356,7 +356,7 @@ public sealed class HoldCapture
 			file.Write( v );
 	}
 
-	private static float[] Floats( Transform x ) => new[] { x.Position.x, x.Position.y, x.Position.z, x.Rotation.x, x.Rotation.y, x.Rotation.z, x.Rotation.w };
+	public static float[] Floats( Transform x ) => new[] { x.Position.x, x.Position.y, x.Position.z, x.Rotation.x, x.Rotation.y, x.Rotation.z, x.Rotation.w };
 
 	/// <summary>How large an item is next to the character that holds it.</summary>
 	public static Vector3 SizeOf( SkinnedModelRenderer renderer, GameObject item ) => item.WorldScale / Math.Max( renderer.WorldScale.x, .001f );

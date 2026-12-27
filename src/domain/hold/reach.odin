@@ -52,6 +52,11 @@ reach_item :: proc(item: ^Item, body: ^Body, r: ^Result, hands: []Hands_At, goal
 				elbow := w[body.rig[side].lower_arm].pos - body.frames[i].shoulder[side]
 				inward := weapon.safe_normalize(body.frames[i].shoulder[other(side)] - body.frames[i].shoulder[side], {})
 				cost += max(weapon.dot(elbow, inward) - 2, 0) * 12
+				// The forearm goes round the trunk, not through it.
+				for share in ([?]f32{.35, .65, 1}) {
+					at := weapon.lerp3(w[body.rig[side].lower_arm].pos, w[body.rig[side].hand].pos, share)
+					cost += weapon.length(out_of_trunk(&body.frames[i], at, ARM_RADIUS)) * 25
+				}
 				if cost < best {
 					best, swivel[side][i] = cost, angle
 				}
@@ -99,7 +104,7 @@ reach_item :: proc(item: ^Item, body: ^Body, r: ^Result, hands: []Hands_At, goal
 			shrug(&pose, rig, target, w)
 			out: f32 = side == .Left ? 1 : -1
 			way := on_the_way(&pose, rig, &body.frames[i], target, w, side, &turned[side])
-			arm_to(&pose, rig, &body.frames[i], way, side, swivel[side][i] + hands[i].adjust.elbows[side] * out * w)
+			arm_to(&pose, rig, &body.frames[i], way, side, swivel[side][i] * smoother(w * 1.4) + hands[i].adjust.elbows[side] * out * w)
 			weapon.arm_ik_apply_fingers(&pose, rig, &goal.pose, w)
 			for b in ([?]int{rig.clavicle, rig.upper_arm, rig.lower_arm, rig.hand}) {
 				if b >= 0 {
@@ -139,6 +144,38 @@ hold_weights :: proc(r: ^Result, side: Side, weights: [][]f32) -> []f32 {
 	return out
 }
 
+// Half as thick as a forearm, in.
+@(private)
+ARM_RADIUS :: f32(1.6)
+
+// How a point has to move to leave the trunk by the nearest way round it.
+@(private)
+out_of_trunk :: proc(f: ^Body_Frame, p: Vec3, radius: f32) -> Vec3 {
+	top := (f.shoulder[.Left] + f.shoulder[.Right]) / 2
+	axis := top - f.hips
+	along := weapon.dot(p - f.hips, axis) / max(weapon.length_sq(axis), 1)
+	if along < -.15 || along > .95 {
+		return {}
+	}
+	from := p - f.hips - axis * along
+	far := weapon.length(from)
+	// It ends softly above and below.
+	need := (TRUNK_RADIUS * f.wide + radius) * smoother((along + .15) / .15) * smoother((.95 - along) / .15) - far
+	return need > 0 ? (far > .5 ? from / far : f.forward) * need : {}
+}
+
+// The same for a point on its way, as far as it is deeper in than both ends.
+@(private)
+round_trunk :: proc(f: ^Body_Frame, from, to, at: Vec3, share: f32) -> Vec3 {
+	out := out_of_trunk(f, at, ARM_RADIUS)
+	deep := weapon.length(out)
+	if deep <= 0 {
+		return {}
+	}
+	ends := weapon.length(out_of_trunk(f, from, ARM_RADIUS)) * (1 - share) + weapon.length(out_of_trunk(f, to, ARM_RADIUS)) * share
+	return out * (max(deep - ends, 0) / deep)
+}
+
 // For each frame the nearest at which the hand is all the way there.
 @(private = "file")
 meetings :: proc(goals: []Hand_Goal) -> []int {
@@ -157,7 +194,7 @@ meetings :: proc(goals: []Hand_Goal) -> []int {
 // Where a hand is that has gone share of the way. From beside the hip to over
 // the shoulder it swings round the shoulder; straight on it would fold the arm.
 @(private = "file")
-on_the_way :: proc(pose: ^weapon.Character_Pose, rig: ^weapon.Hand_Rig, f: ^Body_Frame, target: XForm, share: f32, side: Side, turned: ^Quat) -> XForm {
+on_the_way :: proc(pose: ^weapon.Character_Pose, rig: ^weapon.Hand_Rig, f: ^Body_Frame, target: XForm, share: f32, side: Side, turned: ^Quat) -> (x: XForm) {
 	w := weapon.pose_world_of(pose)
 	hand, shoulder := w[rig.hand], w[rig.upper_arm].pos
 	// Close to half a turn the shorter way changes sides from one frame to the
@@ -171,7 +208,8 @@ on_the_way :: proc(pose: ^weapon.Character_Pose, rig: ^weapon.Hand_Rig, f: ^Body
 		return target
 	}
 	angle := 2 * math.acos(clamp(turn.w, -1, 1))
-	x := XForm{weapon.lerp3(hand.pos, target.pos, share), weapon.q_normalize(weapon.q_mul(hand.rot, weapon.axis_angle({turn.x, turn.y, turn.z}, angle * share)))}
+	x = XForm{weapon.lerp3(hand.pos, target.pos, share), weapon.q_normalize(weapon.q_mul(hand.rot, weapon.axis_angle({turn.x, turn.y, turn.z}, angle * share)))}
+	defer x.pos += round_trunk(f, hand.pos, target.pos, x.pos, share)
 	from, to := hand.pos - shoulder, target.pos - shoulder
 	round := smoother((weapon.deg(weapon.v_angle_between(from, to)) - 60) / 60)
 	if round <= 0 {

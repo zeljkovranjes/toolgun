@@ -960,6 +960,24 @@ hold_blocks_set :: proc(blocks: []hold.Block) {
 }
 
 hold_set_kind :: proc(kind: hold.Block_Kind) {
+	if (kind == .Left || kind == .Right) && hold_has_other() {
+		// Each hand has one: they change hands together.
+		side: hold.Side = kind == .Left ? .Left : .Right
+		c := hold_chosen()
+		if c.result != nil && c.result.main != side {
+			session := hold_session()
+			hold_swap_hands(&session.document)
+			hold_swap_hands(&session.other.document)
+			session.document.main = c.which == 0 ? side : side == .Left ? .Right : .Left
+			if len(c.document.blocks) > 0 {
+				if b := &c.document.blocks[hold_block_at(app.hold.time)]; b.kind == .Free {
+					b.kind = kind
+				}
+			}
+			hold_changed(apart = true)
+			return
+		}
+	}
 	if !hold_own_blocks() {
 		return
 	}
@@ -967,6 +985,30 @@ hold_set_kind :: proc(kind: hold.Block_Kind) {
 	if b.kind != kind {
 		b.kind, b.sure = kind, 1
 		hold_changed(apart = true)
+	}
+}
+
+// All that is set for one hand is for the other from now on.
+hold_swap_hands :: proc(d: ^hold.Document) {
+	turn :: proc(a: ^hold.Adjust) {
+		a.hands[.Left], a.hands[.Right] = a.hands[.Right], a.hands[.Left]
+		a.elbows[.Left], a.elbows[.Right] = a.elbows[.Right], a.elbows[.Left]
+	}
+	turn(&d.adjust)
+	for &b in d.blocks {
+		b.kind = b.kind == .Left ? .Right : b.kind == .Right ? .Left : b.kind
+		turn(&b.adjust)
+	}
+	for &m in d.moments {
+		turn(&m.adjust)
+	}
+	for &a in d.actions {
+		a.side = a.side == .Left ? .Right : .Left
+	}
+	for &p in d.parts {
+		if hand, set := p.hand.?; set {
+			p.hand = hand == .Left ? .Right : .Left
+		}
 	}
 }
 

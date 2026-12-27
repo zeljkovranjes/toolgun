@@ -249,15 +249,17 @@ public sealed class HoldStrip : Widget
 		var character = Character;
 		var time = character.Playhead;
 		var menu = new Menu( this );
-		foreach ( var (kind, name, icon) in Kinds )
+		foreach ( var (kind, name, icon) in Kinds.Where( k => k.Kind != "free" ) )
 			menu.AddOption( name, icon, () => _window.SetKind( kind ) );
+		// And where it is then.
+		var free = menu.AddMenu( "Let go", "do_not_touch" );
+		foreach ( var (rest, name, icon) in Rests )
+			free.AddOption( name, icon, () =>
+			{
+				_window.SetKind( "free" );
+				_window.SetRest( rest );
+			} );
 		menu.AddSeparator();
-		if ( _window.Character.Settings.BlockAt( time ) is { Kind: "free" } || character.Blocks.FirstOrDefault( b => time < b.To )?.Kind == "free" )
-		{
-			foreach ( var (rest, name, icon) in Rests )
-				menu.AddOption( name, icon, () => _window.SetRest( rest ) );
-			menu.AddSeparator();
-		}
 		menu.AddOption( "Split here", "content_cut", () => _window.Split( time ) );
 		menu.AddOption( "Remove this hold", "delete", _window.RemoveBlock );
 		_window.AddReload( menu );
