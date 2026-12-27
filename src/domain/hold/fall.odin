@@ -26,12 +26,16 @@ fall :: proc(item: ^Item, blocks: []Block, paths: [][]XForm, k: int, floor, fps:
 	if k == 0 {
 		x := weapon.XFORM_IDENTITY
 		if len(blocks) > 1 {
-			// Its first frame may only begin in the next one.
-			at := frame_at(blocks[1].from, fps, n)
-			for at < n - 1 && paths[1][at] == {} {
+			// Where it is taken first, whose frame may only begin in the next.
+			next := 1
+			for next < len(blocks) - 1 && blocks[next].kind == .Free {
+				next += 1
+			}
+			at := frame_at(blocks[next].from, fps, n)
+			for at < n - 1 && paths[next][at] == {} {
 				at += 1
 			}
-			x = paths[1][at]
+			x = paths[next][at]
 			ahead := weapon.rotate(x.rot, weapon.UNIT_X)
 			x.rot = weapon.axis_angle(weapon.UNIT_Z, math.atan2(ahead.y, ahead.x))
 		}

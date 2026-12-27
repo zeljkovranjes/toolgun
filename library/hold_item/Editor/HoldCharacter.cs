@@ -62,6 +62,12 @@ public sealed class HoldCharacter
 	/// <summary>The item's file for Toolgun. The scene says what the item is, not the document.</summary>
 	private string _prepared;
 
+	/// <summary>Whether nothing more is to be shown: a change that is pending is, also without the window.</summary>
+	private bool Over => _movie.Closed ? !_movie.Pending : !_movie.Alive;
+
+	/// <summary>Where the item was before it was shown in the hands. Movie Maker only puts back what has a track.</summary>
+	private Transform? _place;
+
 	/// <summary>Turned off for the item, and on again when the change is cancelled.</summary>
 	private readonly List<Rigidbody> _bodies = new();
 	private readonly List<ModelPhysics> _ragdolls = new();
@@ -137,9 +143,11 @@ public sealed class HoldCharacter
 			// The item before keeps its own motion.
 			Frames = null;
 			_movie.Restart();
-			PhysicsBack( _bodies );
+			PutBack();
 			Restarted?.Invoke();
 		}
+		if ( item != Item )
+			PhysicsBack( _bodies );
 		Item = item;
 		_capture.ReadHanger( _movie, item );
 		_ = Prepare();
@@ -200,7 +208,7 @@ public sealed class HoldCharacter
 				return;
 			}
 			Busy = false;
-			if ( _movie.Closed || !_movie.Alive )
+			if ( Over )
 				return;
 			if ( problem is not null )
 			{
@@ -239,12 +247,28 @@ public sealed class HoldCharacter
 	/// </summary>
 	public void End()
 	{
-		if ( _bodies.Count + _ragdolls.Count == 0 || Applied() )
+		if ( _bodies.Count + _ragdolls.Count == 0 && _place is null || Applied() )
 			return;
+		PutBack();
 		PhysicsBack( _bodies );
 		foreach ( var ragdoll in _ragdolls.Where( r => r.IsValid() ) )
 			ragdoll.Enabled = true;
 		_ragdolls.Clear();
+	}
+
+	private void PutBack()
+	{
+		if ( _place is { } place && Item.IsValid() )
+			Item.LocalTransform = place;
+		_place = null;
+		try
+		{
+			// Where it has a track of its own, that says where it is.
+			_movie.ApplyFrame( _movie.Playhead );
+		}
+		catch ( MovieMakerChanged )
+		{
+		}
 	}
 
 	private bool Applied()
@@ -331,7 +355,7 @@ public sealed class HoldCharacter
 	/// <summary>Takes over what was changed in Toolgun's window.</summary>
 	public void Watch()
 	{
-		if ( Busy || !File.Exists( DocumentPath ) )
+		if ( Busy || !_capture.Moves || !File.Exists( DocumentPath ) )
 			return;
 		var time = File.GetLastWriteTimeUtc( DocumentPath );
 		if ( time == _seen )
@@ -381,7 +405,7 @@ public sealed class HoldCharacter
 		{
 			_again = false;
 			var problem = await HoldToolgun.Run( "hold", "fit", Folder );
-			if ( _movie.Closed || !_movie.Alive )
+			if ( Over )
 			{
 				Busy = false;
 				return;
@@ -408,6 +432,8 @@ public sealed class HoldCharacter
 		if ( Frames is null )
 			return;
 		_shown.UnionWith( Frames.Bones );
+		if ( Item.IsValid() )
+			_place ??= Item.LocalTransform;
 		var item = Item.IsValid() ? _movie.TrackOf( Item ) : null;
 		_movie.Show( _capture.Tracks( Frames, _shown, Renderer, _object, _component, item, Item ) );
 	}

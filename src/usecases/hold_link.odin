@@ -92,13 +92,16 @@ hold_button_remove :: proc(s: Services, project: string) -> (error: string) {
 		_ = s.files.remove_all(join({editor, file.name}, context.temp_allocator))
 	}
 	_ = s.files.remove_all(join({folder, "hold_item.sbproj"}, context.temp_allocator))
-	entries, _ := s.files.list_directory(editor, context.temp_allocator)
-	for e in entries {
-		if e.kind != .File || strings.has_suffix(e.name, ".cs") {
-			return ""
+	for path in ([2]string{editor, folder}) {
+		if s.files.kind(path) == .Missing {
+			continue
 		}
+		if entries, ok := s.files.list_directory(path, context.temp_allocator); !ok || len(entries) > 0 {
+			break
+		}
+		_ = s.files.remove_all(path)
 	}
-	if !s.files.remove_all(folder) {
+	if hold_button(s, project) != .Missing {
 		return fmt.tprintf("Cannot remove %s.", folder)
 	}
 	return ""

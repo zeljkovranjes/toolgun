@@ -630,10 +630,16 @@ vertical_foregrip :: proc(a: ^Weapon_Analysis) -> (Grip_Candidate, bool) {
 	floor := guard[len(guard) / 2]
 	best_start, best_end, best_depth := -1, -1, f32(0)
 	// Nothing says which part the magazine is: a post across a trigger guard
-	// from the grip is it, not a foregrip.
-	magazine_x := -F32_MAX
+	// from the grip that goes lower than it is, not a foregrip.
+	magazine_x, grip_bottom := -F32_MAX, F32_MAX
 	if primary, has := a.primary.?; has && analysis_part(a, .Magazine) == nil {
-		magazine_x = primary.surface.center.x + HANDLE_MAX_WIDTH / 2 + TRIGGER_GUARD
+		x := primary.surface.center.x
+		magazine_x = x + HANDLE_MAX_WIDTH / 2 + TRIGGER_GUARD
+		for i in p_bin(p, x - 1) ..= p_bin(p, x + 1) {
+			if p_has(p, i) {
+				grip_bottom = min(grip_bottom, p.bottom[i])
+			}
+		}
 	}
 	start := -1
 	for i in lo ..= hi + 1 {
@@ -647,7 +653,7 @@ vertical_foregrip :: proc(a: ^Weapon_Analysis) -> (Grip_Candidate, bool) {
 			for k in start ..< i {
 				depth = max(depth, floor - p.bottom[k])
 			}
-			if width >= 0.6 && width <= 3 && depth > best_depth && p_x(p, start) > magazine_x {
+			if width >= 0.6 && width <= 3 && depth > best_depth && (p_x(p, start) > magazine_x || floor - depth > grip_bottom - .3) {
 				best_start, best_end, best_depth = start, i - 1, depth
 			}
 			start = -1

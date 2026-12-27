@@ -59,7 +59,7 @@ public sealed class HoldItemTool
 			return;
 		try
 		{
-			if ( tool.Movie.Closed ? tool.Movie.Pending : tool.Movie.Alive && tool.Shown.Renderer.IsValid() )
+			if ( tool.Movie.Closed ? tool.Movie.Pending : tool.Movie.Alive && tool.Shown is { } shown && shown.Renderer.IsValid() )
 				return;
 		}
 		catch ( MovieMakerChanged )

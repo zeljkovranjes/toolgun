@@ -51,7 +51,17 @@ find :: proc(s: ^weapon.Skeleton, names: ..string) -> int {
 // "Bip01 Head", "DEF-head", "J_Bip_C_Head".
 @(private)
 find_head :: proc(s: ^weapon.Skeleton) -> int {
-	return find_word(s, "head")
+	if head := find_word(s, "head"); head >= 0 {
+		return head
+	}
+	// Rigify's is the end of its spine: DEF-spine.006.
+	last := -1
+	for b, i in s.bones {
+		if strings.has_prefix(b.name, "DEF-spine") && (last < 0 || b.name > s.bones[last].name) {
+			last = i
+		}
+	}
+	return last
 }
 
 @(private)

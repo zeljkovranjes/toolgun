@@ -599,6 +599,12 @@ the_movie_maker_button_is_added_and_updated :: proc(t: ^testing.T) {
 	testing.expect_value(t, usecases.hold_button(s, folder), usecases.Hold_Button.Missing)
 	testing.expect(t, os.exists(fmt.tprintf("%s/Mine.cs", editor)) && !os.exists(fmt.tprintf("%s/HoldWindow.cs", editor)))
 	testing.expect(t, os.remove(fmt.tprintf("%s/Mine.cs", editor)) == nil)
+	// Beside Toolgun's folder of code too.
+	note := fmt.tprintf("%s/Libraries/hold_item/readme.txt", folder)
+	testing.expect(t, os.write_entire_file(note, transmute([]byte)string("mine")) == nil)
+	testing.expect_value(t, usecases.hold_button_remove(s, folder), "")
+	testing.expect(t, os.exists(note))
+	testing.expect(t, os.remove(note) == nil)
 	testing.expect_value(t, usecases.hold_button_remove(s, folder), "")
 	testing.expect(t, !os.exists(fmt.tprintf("%s/Libraries/hold_item", folder)))
 }

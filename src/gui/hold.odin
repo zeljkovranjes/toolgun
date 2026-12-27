@@ -450,6 +450,10 @@ hold_poll :: proc() {
 		hold_forget_steps()
 		s.shown, s.opening = s.opening, nil
 		replace_text(&s.error, s.shown.ok ? "" : s.shown.error)
+		if s.shown.ok {
+			// It may have been read before the last change was written.
+			_ = usecases.hold_document_load(app.services, &s.shown.hold.session, job_allocator(s.shown))
+		}
 		replace_text(&s.text, document_text())
 		s.time = min(s.time, hold_seconds())
 		if s.shown.ok && s.shown.hold.session.item_path == "" && s.carry != "" && s.started_from != nil && s.started_from.hold.folder == s.folder {

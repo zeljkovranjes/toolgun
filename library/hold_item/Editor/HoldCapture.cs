@@ -137,12 +137,14 @@ public sealed class HoldCapture
 		var at = result.Bones.Select( n => Array.IndexOf( Names, n ) ).ToArray();
 		if ( at.Any( i => i < 0 ) )
 			return false;
+		var compared = 0;
 		for ( var f = 0; f < Frames; f += Math.Max( 1, Frames / 24 ) )
 		{
 			// Where it fades in or out it is partly the motion before.
 			var time = Range.Start + MovieTime.FromFrames( f, Rate );
 			if ( time < full.Start || time > full.End )
 				continue;
+			compared++;
 			for ( var b = 0; b < at.Length; b++ )
 			{
 				var is_ = _locals[f * Names.Length + at[b]].Rotation;
@@ -150,7 +152,7 @@ public sealed class HoldCapture
 					return false;
 			}
 		}
-		return true;
+		return compared > 0;
 	}
 
 	/// <summary>Whether a folder has this very motion.</summary>
