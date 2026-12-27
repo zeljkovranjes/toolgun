@@ -361,7 +361,7 @@ floats_of :: proc(v: jsondoc.Value, out: []f32) -> bool {
 	return true
 }
 
-@(private = "file")
+@(private)
 number :: proc(o: jsondoc.Object, key: string, fallback: f32) -> f32 {
 	v, _ := jsondoc.get(o, key)
 	n, ok := v.(jsondoc.Number)
@@ -618,7 +618,7 @@ hold_session_read :: proc(s: Services, folder: string, allocator := context.allo
 	return
 }
 
-@(private = "file")
+@(private)
 xform_from :: proc(data: []byte) -> weapon.XForm {
 	f: [7]f32
 	for &v, i in f {

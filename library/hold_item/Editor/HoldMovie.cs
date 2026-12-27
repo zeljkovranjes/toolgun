@@ -13,7 +13,7 @@ namespace HoldItem;
 /// <summary>Movie Maker is not as this was made for.</summary>
 public sealed class MovieMakerChanged : Exception
 {
-	public MovieMakerChanged( Exception inner ) : base( "Hold item does not work with this version of Movie Maker yet. Everything works in Toolgun.", inner ) { }
+	public MovieMakerChanged( Exception inner ) : base( "This does not work with your version of Movie Maker yet. Update Toolgun, then Hold item in this project.", inner ) { }
 }
 
 /// <summary>
@@ -144,6 +144,9 @@ public sealed class HoldMovie
 
 	public Scene Scene => Try( () => (Scene)_session.Player.Scene );
 
+	/// <summary>How long the movie is.</summary>
+	public MovieTime Length => Try( () => (MovieTime)_session.Project.Duration );
+
 	public MovieTime Playhead
 	{
 		get => Try( () => (MovieTime)_session.PlayheadTime );
@@ -265,7 +268,7 @@ public sealed class HoldMovie
 	} );
 
 	/// <summary>Keeps the buttons in Movie Maker's bar. Without the bar there is still the menu.</summary>
-	public static void KeepButton( ref Widget button, Action clicked, Action look )
+	public static void KeepButton( ref Widget button, Action clicked, Action look, Action clean )
 	{
 		var made = button;
 		Try( () =>
@@ -275,6 +278,7 @@ public sealed class HoldMovie
 			Widget group = bar.AddGroup( true );
 			made = group.Layout.Add( new IconButton( "back_hand" ) { ToolTip = "<h3>Hold item</h3>The character of the selected track holds an item in the selected time.", IconSize = 16, OnClick = clicked } );
 			group.Layout.Add( new IconButton( "visibility" ) { ToolTip = "<h3>Look at</h3>The head and eyes of the selected track's character follow the camera, someone or something.", IconSize = 16, OnClick = look } );
+			group.Layout.Add( new IconButton( "cleaning_services" ) { ToolTip = "<h3>Clean up motion</h3>Sliding feet and shaking out of how the selected track's character moves.", IconSize = 16, OnClick = clean } );
 		} );
 		button = made;
 	}

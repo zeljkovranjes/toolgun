@@ -6,6 +6,7 @@ import "core:path/filepath"
 import "core:strings"
 
 import "../domain"
+import "../domain/weapon"
 import "../formats/model"
 import "../jsondoc"
 
@@ -24,23 +25,52 @@ Send_Result :: struct {
 	as_is:   bool,
 }
 
-// clip_name "" is the file's first clip; from and to are seconds of it.
-send_clip :: proc(s: Services, path, clip_name, folder: string, from: f32 = 0, to: f32 = 0, engine := "", allocator := context.allocator) -> (r: Send_Result, error: string) {
+// The file an animation is read from: itself, or for a saved capture
+// (.hmotion) the FBX beside it, else one made of it beside Toolgun's settings.
+send_animation :: proc(s: Services, path: string, progress: ^Progress = nil, allocator := context.allocator) -> (file, error: string) {
+	if !strings.equal_fold(filepath.ext(path), ".hmotion") {
+		return strings.clone(path, allocator), ""
+	}
+	name := path[:len(path) - len(".hmotion")]
+	if beside := strings.concatenate({name, ".fbx"}, context.temp_allocator); s.files.kind(beside) == .File {
+		return strings.clone(beside, allocator), ""
+	}
+	folder := join({s.env.config_directory(context.temp_allocator), "send"}, context.temp_allocator)
+	made := join({folder, file_word(filepath.base(name), s.files.absolute_path(path, context.temp_allocator))}, context.temp_allocator)
+	file = strings.concatenate({made, ".fbx"}, allocator)
+	saved, _ := s.files.modified(path)
+	if at, ok := s.files.modified(file); ok && at >= saved {
+		return file, ""
+	}
+	// The capture never writes over one.
+	_ = s.files.remove_all(file)
+	_ = s.files.remove_all(strings.concatenate({made, ".hmotion"}, context.temp_allocator))
+	if !s.files.make_directory(folder) {
+		return "", fmt.aprintf("Cannot write into %s.", folder, allocator = allocator)
+	}
+	return file, mocap_run(s, {input = path, output = file, smooth = .8, camera = "auto"}, {}, progress, allocator)
+}
+
+// clip_name "" is the file's first clip; from and to are seconds of it. take is
+// the clip's place in the file, for names that are there twice.
+send_clip :: proc(s: Services, path, clip_name, folder: string, from: f32 = 0, to: f32 = 0, engine := "", allocator := context.allocator, take := -1, progress: ^Progress = nil) -> (r: Send_Result, error: string) {
 	keep := allocator
 	context.allocator = context.temp_allocator
 	fail :: proc(text: string, keep: type_of(context.allocator)) -> string {return strings.clone(text, keep)}
 	// One that fails leaves nothing of the last one to be shown instead.
 	_ = s.files.remove_all(join({folder, "send.json"}, context.temp_allocator))
-	skeleton, model_path, skeleton_error := send_skeleton_read(s, folder)
-	if skeleton_error != "" {
-		return r, fail(skeleton_error, keep)
+	target, target_error := send_target(s, folder, engine)
+	if target_error != "" {
+		return r, fail(target_error, keep)
 	}
 	source, open_error := retarget_open(s, path, context.temp_allocator, engine, images = false)
 	if open_error != "" {
 		return r, fail(open_error, keep)
 	}
 	index := len(source.clips) > 0 ? 0 : -1
-	if clip_name != "" {
+	if take >= 0 && take < len(source.clips) {
+		index = take
+	} else if clip_name != "" {
 		index = -1
 		for c, i in source.clips {
 			if strings.equal_fold(c.name, clip_name) {
@@ -64,15 +94,8 @@ send_clip :: proc(s: Services, path, clip_name, folder: string, from: f32 = 0, t
 		clip = cut
 	}
 	r.name = strings.clone(source.clips[index].name, keep)
-	if same_bones(source.skeleton, skeleton) {
+	if same_bones(source.skeleton, target.skeleton) {
 		r.as_is = true
-	}
-	// Its mesh says how wide the character is, for hands and feet.
-	target := Retarget_Source{path = "character", skeleton = skeleton, model_scale = 1}
-	if model_path != "" {
-		if found, problem := retarget_open(s, model_path, context.temp_allocator, engine, images = false); problem == "" && same_bones(found.skeleton, skeleton) {
-			target = found
-		}
 	}
 	presets := retarget_presets(s, context.temp_allocator)
 	onto, onto_error := retarget_rig(target, presets)
@@ -93,8 +116,71 @@ send_clip :: proc(s: Services, path, clip_name, folder: string, from: f32 = 0, t
 		}
 		out, _ = retarget_clip(carried, onto, clip, options, context.temp_allocator)
 	}
+	if progress_cancelled(progress) {
+		return r, fail("Cancelled", keep)
+	}
 	r.frames, r.fps = out.frames, out.fps
-	return r, fail(send_write(s, folder, r.name, target.skeleton, skeleton, out), keep)
+	return r, fail(send_write(s, folder, "send", r.name, r.as_is ? source.skeleton : target.skeleton, target.skeleton, out), keep)
+}
+
+// The character of a folder to put motion onto. Its mesh, when it is found,
+// says how wide it is, for hands and feet.
+@(private)
+send_target :: proc(s: Services, folder, engine: string) -> (target: Retarget_Source, error: string) {
+	skeleton, model_path, read_error := send_skeleton_read(s, folder)
+	if read_error != "" {
+		return target, read_error
+	}
+	if model_path != "" {
+		if found, problem := retarget_open(s, model_path, context.temp_allocator, engine, images = false); problem == "" && same_bones(found.skeleton, skeleton) {
+			return found, ""
+		}
+	}
+	return {path = "character", skeleton = skeleton, model_scale = 1}, ""
+}
+
+// What the editor wrote of the character's movement, on the skeleton's bones.
+@(private)
+moves_read :: proc(s: Services, folder: string, onto: domain.Skeleton) -> (clip: domain.Clip, error: string) {
+	damaged := "The movement from Movie Maker is damaged. Try it again."
+	o, problem := read_object(s, join({folder, "moves.json"}, context.temp_allocator))
+	if problem != "" {
+		return clip, damaged
+	}
+	value, _ := jsondoc.get(o, "Bones")
+	names, _ := value.(jsondoc.Array)
+	frames := int(number(o, "Frames", 0))
+	data, read := s.files.read_file(join({folder, "moves.f32"}, context.temp_allocator), context.temp_allocator)
+	if !read || frames < 1 || len(names) == 0 || len(data) != frames * len(names) * 28 || number(o, "Fps", 0) < 1 {
+		return clip, damaged
+	}
+	n := len(onto.bones)
+	clip = {name = "Movie", fps = number(o, "Fps", 0), frames = frames, bone_count = n}
+	clip.translations = make([][3]f32, frames * n, context.temp_allocator)
+	clip.rotations = make([]quaternion128, frames * n, context.temp_allocator)
+	clip.scales = make([][3]f32, frames * n, context.temp_allocator)
+	scales := parent_scales(onto)
+	unit := onto.unit_meters > 0 ? .0254 / onto.unit_meters : 1
+	for bone, b in onto.bones {
+		at := -1
+		for v, i in names {
+			if name, is := v.(string); is && name == bone.name {
+				at = i
+			}
+		}
+		for f in 0 ..< frames {
+			t, q := bone.rest.translation, bone.rest.rotation
+			if at >= 0 {
+				x := xform_from(data[(f * len(names) + at) * 28:])
+				if !weapon.finite3(x.pos) {
+					return clip, damaged
+				}
+				t, q = x.pos * unit / scales[b], x.rot
+			}
+			clip.translations[f * n + b], clip.rotations[f * n + b], clip.scales[f * n + b] = t, q, bone.rest.scale
+		}
+	}
+	return
 }
 
 @(private = "file")
@@ -126,10 +212,10 @@ send_skeleton_read :: proc(s: Services, folder: string) -> (skeleton: domain.Ske
 	return {bones = bones, up_axis = .Z, unit_meters = .0254, unit_stated = true}, strings.clone(text_of(o, "Model")), ""
 }
 
-// Every bone in every frame, from its parent, in inches: send.f32, and what it
-// is in send.json, which is written last.
-@(private = "file")
-send_write :: proc(s: Services, folder, name: string, from, onto: domain.Skeleton, clip: domain.Clip) -> string {
+// Every bone in every frame, from its parent, in inches: FILE.f32, and what it
+// is in FILE.json, which is written last.
+@(private)
+send_write :: proc(s: Services, folder, file, name: string, from, onto: domain.Skeleton, clip: domain.Clip) -> string {
 	scales := parent_scales(from)
 	unit := from.unit_meters > 0 ? from.unit_meters / .0254 : 1
 	at := make([]int, len(onto.bones))
@@ -158,7 +244,7 @@ send_write :: proc(s: Services, folder, name: string, from, onto: domain.Skeleto
 		put_json_text(&b, bone.name)
 	}
 	strings.write_string(&b, "]\n}\n")
-	if !s.files.write_file(join({folder, "send.f32"}, context.temp_allocator), data) || !s.files.write_file(join({folder, "send.json"}, context.temp_allocator), transmute([]byte)strings.to_string(b)) {
+	if !s.files.write_file(join({folder, strings.concatenate({file, ".f32"}, context.temp_allocator)}, context.temp_allocator), data) || !s.files.write_file(join({folder, strings.concatenate({file, ".json"}, context.temp_allocator)}, context.temp_allocator), transmute([]byte)strings.to_string(b)) {
 		return fmt.tprintf("Cannot write into %s.", folder)
 	}
 	return ""

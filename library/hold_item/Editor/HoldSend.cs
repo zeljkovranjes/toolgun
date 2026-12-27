@@ -16,14 +16,6 @@ namespace HoldItem;
 /// </summary>
 public static class HoldSend
 {
-	private sealed class Clip
-	{
-		public float Fps { get; set; }
-		public int Frames { get; set; }
-		public string Name { get; set; } = "";
-		public string[] Bones { get; set; } = Array.Empty<string>();
-	}
-
 	/// <summary>Seconds a clip takes to come out of the pose before it.</summary>
 	private const float Blend = .3f;
 
@@ -54,14 +46,8 @@ public static class HoldSend
 	/// <summary>Shows the clip in a character's folder. Null, or why it cannot be shown.</summary>
 	public static string Show( string id )
 	{
-		var folder = Path.Combine( HoldCharacter.Root, id );
-		if ( HoldJson.Read<Clip>( Path.Combine( folder, "send.json" ) ) is not { Frames: > 0, Fps: > 0 } clip )
+		if ( HoldClip.Read( id, "send" ) is not { } clip )
 			return "The clip from Toolgun could not be read. Send it again.";
-		var data = File.ReadAllBytes( Path.Combine( folder, "send.f32" ) );
-		if ( data.Length != clip.Frames * clip.Bones.Length * 28 )
-			return "The clip from Toolgun could not be read. Send it again.";
-		var values = new float[data.Length / 4];
-		Buffer.BlockCopy( data, 0, values, 0, data.Length );
 		try
 		{
 			var movie = HoldMovie.Begin( out _, out var missing, switchMode: true, seconds: (clip.Frames - 1) / clip.Fps );
@@ -70,7 +56,7 @@ public static class HoldSend
 			var track = movie.Characters.FirstOrDefault( t => t.Parent is IReferenceTrack parent && HoldCharacter.FolderName( parent.Id ) == id );
 			if ( track is null || movie.Target( track ) is not SkinnedModelRenderer { Model: { } model } renderer )
 				return "This character is not in the movie any more.";
-			movie.Show( Tracks( movie, renderer, ((IReferenceTrack)track.Parent).Id, track.Id, clip, values ) );
+			movie.Show( Tracks( movie, renderer, ((IReferenceTrack)track.Parent).Id, track.Id, clip ) );
 			return null;
 		}
 		catch ( MovieMakerChanged e )
@@ -80,9 +66,7 @@ public static class HoldSend
 		}
 	}
 
-	private static Transform At( float[] v, int i ) => new( new Vector3( v[i], v[i + 1], v[i + 2] ), new Rotation( v[i + 3], v[i + 4], v[i + 5], v[i + 6] ) );
-
-	private static List<ICompiledPropertyTrack> Tracks( HoldMovie movie, SkinnedModelRenderer renderer, Guid character, Guid component, Clip clip, float[] values )
+	private static List<ICompiledPropertyTrack> Tracks( HoldMovie movie, SkinnedModelRenderer renderer, Guid character, Guid component, HoldClip clip )
 	{
 		var bones = renderer.Model.Bones.AllBones.ToDictionary( b => b.Name );
 		var frames = movie.Range.Duration.GetFrameCount( movie.Rate ) + 1;
@@ -91,7 +75,7 @@ public static class HoldSend
 		{
 			var at = Math.Clamp( f / (float)movie.Rate * clip.Fps, 0f, clip.Frames - 1 );
 			var (a, b) = ((int)at, Math.Min( (int)at + 1, clip.Frames - 1 ));
-			var (x, y) = (At( values, (a * clip.Bones.Length + bone) * 7 ), At( values, (b * clip.Bones.Length + bone) * 7 ));
+			var (x, y) = (clip.At( a, bone ), clip.At( b, bone ));
 			return new Transform( Vector3.Lerp( x.Position, y.Position, at - a ), Rotation.Slerp( x.Rotation, y.Rotation, at - a ) );
 		}
 		var (on, before) = Continue( movie, renderer, clip, bones, Sample );
@@ -122,7 +106,7 @@ public static class HoldSend
 	/// From where the character stands at the playhead, and the way it faces there, when the movie
 	/// moves it already; otherwise the clip is where it was made.
 	/// </summary>
-	private static (Transform On, Func<BoneCollection.Bone, Transform> Before) Continue( HoldMovie movie, SkinnedModelRenderer renderer, Clip clip, Dictionary<string, BoneCollection.Bone> bones, Func<int, int, Transform> sample )
+	private static (Transform On, Func<BoneCollection.Bone, Transform> Before) Continue( HoldMovie movie, SkinnedModelRenderer renderer, HoldClip clip, Dictionary<string, BoneCollection.Bone> bones, Func<int, int, Transform> sample )
 	{
 		if ( movie.Range.Start <= MovieTime.Zero || !bones.TryGetValue( "pelvis", out var pelvis ) || Array.IndexOf( clip.Bones, "pelvis" ) < 0 )
 			return (Transform.Zero, null);

@@ -13,14 +13,16 @@ import "../usecases"
 // toolgun hold start FILE --to FOLDER [--clip NAME] [--from S] [--until S]
 // toolgun hold send FILE --to FOLDER [--clip NAME] [--from S] [--until S]: a
 // clip onto a character of the movie open in s&box.
+// toolgun hold clean FOLDER [--feet 0-1] [--calm 0-1]: sliding feet and shaking
+// out of the movement of a character in Movie Maker.
 // toolgun hold fit FOLDER [--item FILE.hold_item.json]: an item a character
 // holds in a motion. Movie Maker's Hold item runs the last one.
 // toolgun hold save FOLDER --to NEW.fbx|.glb: the result as an animation.
 hold_command :: proc(s: usecases.Services, args: []string) -> int {
 	if len(args) == 0 {
-		return usage_error("hold needs item, start, fit or save")
+		return usage_error("hold needs item, start, send, clean, fit or save")
 	}
-	parsed, error, ok := parse_arguments(args[1:], {"to", "name", "use", "type", "clip", "from", "until", "item", "engine"}, 1, {"overwrite"})
+	parsed, error, ok := parse_arguments(args[1:], {"to", "name", "use", "type", "clip", "from", "until", "item", "feet", "calm", "engine"}, 1, {"overwrite"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -129,6 +131,23 @@ hold_command :: proc(s: usecases.Services, args: []string) -> int {
 			fmt.printfln("check    %6.2f to %6.2f  %s, %s %.1f", m.from, m.to, hold.MARK_IDS[m.kind], m.side == .Left ? "left" : "right", m.value)
 		}
 		return EXIT_OK
+	case "clean":
+		strength := [2]f32{.5, .5}
+		for name, i in ([2]string{"feet", "calm"}) {
+			if word, has := parsed.flags[name]; has {
+				v, number := strconv.parse_f32(word)
+				if !number || !(v >= 0 && v <= 1) {
+					return usage_error(fmt.tprintf("--%s needs 0 to 1", name))
+				}
+				strength[i] = v
+			}
+		}
+		result, problem := usecases.clean_motion(s, path, strength[0], strength[1], engine_for(s, parsed))
+		if problem != "" {
+			return failure(problem)
+		}
+		fmt.printfln("clean    %s", strength[0] > 0 ? usecases.clean_line(result) : "feet left as they are")
+		return EXIT_OK
 	case "keep":
 		session, problem := usecases.hold_session_read(s, path)
 		if problem == "" {
@@ -162,5 +181,5 @@ hold_command :: proc(s: usecases.Services, args: []string) -> int {
 		fmt.printfln("item     put it on the bone %s", usecases.hold_carrier(&session, result.main))
 		return EXIT_OK
 	}
-	return usage_error("hold needs item, start, fit or save")
+	return usage_error("hold needs item, start, send, clean, fit or save")
 }
