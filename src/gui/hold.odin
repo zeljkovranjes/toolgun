@@ -1,0 +1,1003 @@
+package main
+
+import "core:fmt"
+import "core:math"
+import "core:path/filepath"
+import "core:strings"
+
+import sdl "vendor:sdl3"
+
+import "../domain/hold"
+import "../domain/weapon"
+import "../formats/model"
+import "../usecases"
+import clay "../vendor/clay"
+
+// Hold item: a character's motion from Movie Maker with the item in its hands,
+// in 3D and over time. What is set here is written into the project, where
+// Movie Maker's window sees it, and what is set there shows here.
+
+Hold_Job :: struct {
+	folder:  string,
+	session: usecases.Hold_Session,
+	result:  hold.Result,
+	models:  []usecases.Retarget_Source,
+	// The item's shape.
+	path:    string,
+	item:    ^usecases.Weapon_Session,
+	images:  []model.Image,
+	use:     hold.Use_Kind,
+}
+
+Hold_Part :: enum {
+	Item,
+	Left,
+	Right,
+}
+
+Hold_Scope :: enum {
+	Always,
+	Block,
+	Moment,
+}
+
+Hold_State :: struct {
+	started:   bool,
+	project:   Field,
+	// The project of the field once it is one, and the button in it.
+	root:      string,
+	button:    usecases.Hold_Button,
+	note:      string,
+	entries:   []usecases.Hold_Entry,
+	folder:    string,
+	// A motion read with its character; the last result; the item's shape.
+	opening:   ^Job,
+	shown:     ^Job,
+	fitting:   ^Job,
+	fitted:    ^Job,
+	again:     bool,
+	shaping:   ^Job,
+	shape:     ^Job,
+	preparing: ^Job,
+	error:     string,
+	// hold.json as last read or written, and the motion's time.
+	text:      string,
+	stamp:     i64,
+	looked:    u64,
+	// Whether the motion was read with an s&box install known.
+	engine:    bool,
+	timer:     sdl.TimerID,
+	undo:      [dynamic]string,
+	redo:      [dynamic]string,
+	changed:   u64,
+	part:      int,
+	scope:     int,
+	time:      f32,
+	playing:   bool,
+	last_tick: u64,
+	border:    int,
+	closed:    [5]bool,
+}
+
+HOLD_PROJECT_SETTING :: "hold_project"
+HOLD_KINDS := [5]hold.Block_Kind{.Left, .Right, .Both, .Use, .Free}
+HOLD_KIND_NAMES := [hold.Block_Kind]string{.Free = "Let go", .Left = "Left hand", .Right = "Right hand", .Both = "Both hands", .Use = "Use"}
+
+hold_open_window :: proc() {
+	s := &app.hold
+	size := [2]i32{1240, 800}
+	if shot.sized {
+		size = {shot.width, shot.height}
+	}
+	if !window_open(.Hold, "toolgun · Hold item", size, {760, 560}) {
+		return
+	}
+	if s.started {
+		return
+	}
+	context.allocator = windows[.Hold].ctx.allocator
+	s.started = true
+	s.border = -1
+	hold_view_reset()
+	project := gui_setting(HOLD_PROJECT_SETTING)
+	if project == "" && app.project.shown != nil {
+		project = app.project.shown.project.project.directory
+	}
+	hold_project_set(project)
+	// Movie Maker writes at any time.
+	s.timer = sdl.AddTimer(300, proc "c" (data: rawptr, id: sdl.TimerID, interval: u32) -> u32 {
+		wake()
+		return interval
+	}, nil)
+}
+
+hold_window_closed :: proc() {
+	s := &app.hold
+	if s.timer != 0 {
+		_ = sdl.RemoveTimer(s.timer)
+	}
+	hold_view_release()
+	for job in ([7]^^Job{&s.opening, &s.shown, &s.fitting, &s.fitted, &s.shaping, &s.shape, &s.preparing}) {
+		job_drop(job)
+	}
+	s^ = {}
+}
+
+hold_busy :: proc() -> bool {
+	s := &app.hold
+	return jobs_busy(s.opening, s.fitting, s.shaping, s.preparing) || s.playing || hold_shot_pending()
+}
+
+hold_session :: proc() -> ^usecases.Hold_Session {
+	s := &app.hold
+	return s.shown != nil && s.shown.ok ? &s.shown.hold.session : nil
+}
+
+hold_result :: proc() -> ^hold.Result {
+	s := &app.hold
+	return hold_session() != nil && s.fitted != nil && s.fitted.ok ? &s.fitted.hold.result : nil
+}
+
+hold_seconds :: proc() -> f32 {
+	session := hold_session()
+	return session == nil ? 0 : f32(session.motion.frames) / session.motion.fps
+}
+
+hold_frame_shown :: proc() -> int {
+	session := hold_session()
+	return session == nil ? 0 : clamp(int(app.hold.time * session.motion.fps + .5), 0, session.motion.frames - 1)
+}
+
+hold_dialog_answer :: proc(purpose: Dialog, path: string) {
+	hold_project_set(path)
+	windows[.Hold].again = true
+}
+
+@(private = "file")
+replace_text :: proc(to: ^string, text: string) {
+	delete(to^, windows[.Hold].ctx.allocator)
+	to^ = strings.clone(text, windows[.Hold].ctx.allocator)
+}
+
+hold_project_set :: proc(path: string) {
+	s := &app.hold
+	field_set(&s.project, path)
+	replace_text(&s.root, usecases.hold_project(app.services, path, context.temp_allocator))
+	replace_text(&s.note, "")
+	if s.root == "" {
+		return
+	}
+	gui_set(HOLD_PROJECT_SETTING, s.root)
+	s.button = usecases.hold_button(app.services, s.root)
+	hold_entries_read()
+	folder := usecases.hold_shown(app.services, s.root, context.temp_allocator)
+	if folder == "" && len(s.entries) > 0 {
+		folder = s.entries[0].folder
+	}
+	if folder != "" {
+		hold_open(folder)
+	}
+}
+
+// A character's folder, as Movie Maker asks for it, or a project.
+hold_open_from :: proc(given: string) {
+	path := filepath.clean(given, context.temp_allocator) or_else given
+	if _, ok := app.services.files.stat(filepath.join({path, "motion.json"}, context.temp_allocator) or_else path, context.temp_allocator); !ok {
+		hold_project_set(path)
+		return
+	}
+	usecases.hold_show(app.services, path)
+	// PROJECT/.toolgun/hold/CHARACTER; one outside a project opens alone.
+	hold_project_set(filepath.dir(filepath.dir(filepath.dir(path))))
+	if app.hold.folder != path {
+		hold_open(path)
+	}
+}
+
+@(private = "file")
+hold_entries_read :: proc() {
+	s := &app.hold
+	allocator := windows[.Hold].ctx.allocator
+	for e in s.entries {
+		delete(e.folder, allocator)
+		delete(e.title, allocator)
+	}
+	delete(s.entries, allocator)
+	s.entries = usecases.hold_entries(app.services, s.root, allocator)
+}
+
+// Reads a character's motion, as Movie Maker wrote it into a folder.
+hold_open :: proc(folder: string) {
+	s := &app.hold
+	context.allocator = windows[.Hold].ctx.allocator
+	// Cloned first: it may be the one it replaces.
+	own := strings.clone(folder)
+	delete(s.folder)
+	s.folder = own
+	job_drop(&s.opening)
+	job_drop(&s.fitting)
+	for list in ([2]^[dynamic]string{&s.undo, &s.redo}) {
+		for text in list {
+			delete(text)
+		}
+		clear(list)
+	}
+	job := job_new(.Hold_Open)
+	job.engine = app.engine
+	s.engine = app.engine != nil
+	job.hold.folder = job_text(job, own)
+	s.stamp = motion_stamp(own)
+	s.opening = job_go(job)
+	windows[.Hold].again = true
+}
+
+@(private = "file")
+motion_stamp :: proc(folder: string) -> i64 {
+	path, _ := filepath.join({folder, "motion.json"}, context.temp_allocator)
+	at, _ := app.services.files.modified(path)
+	return at
+}
+
+hold_job_run :: proc(job: ^Job, s: usecases.Services) {
+	h := &job.hold
+	allocator := job_allocator(job)
+	engine := job.engine.? or_else {}
+	#partial switch job.kind {
+	case .Hold_Open:
+		h.session, job.error = usecases.hold_session_read(s, h.folder, allocator)
+		if job.error == "" {
+			h.models = usecases.hold_models_read(s, &h.session, engine.path, &job.progress, allocator)
+		}
+	case .Hold_Fit:
+		// Its own copy of what is set; the motion is read where it is.
+		h.session = job.reads[0].hold.session
+		h.session.item = {}
+		job.error = usecases.hold_document_load(s, &h.session, allocator)
+		if job.error == "" {
+			h.result, job.error = usecases.hold_session_fit(s, &h.session, allocator)
+		}
+	case .Hold_Shape:
+		item, error := usecases.hold_item_read(s, h.path, allocator)
+		job.error = error
+		if error == "" {
+			context.allocator = allocator
+			h.item, job.error = usecases.weapon_open(s, {path = item.mesh, scale = 1}, allocator)
+			if job.error == "" {
+				h.images = usecases.weapon_images(s, h.item, allocator)
+			}
+		}
+	case .Hold_Prepare:
+		item, error := usecases.hold_item_read(s, h.path, allocator)
+		if error == "" {
+			item, error = usecases.hold_item_prepare(s, item.source, h.path, h.use, nil, allocator, engine.path)
+		}
+		if error == "" && !s.files.write_file(h.path, transmute([]byte)usecases.hold_item_text(&item, allocator)) {
+			error = fmt.aprintf("Cannot write %s.", h.path, allocator = allocator)
+		}
+		job.error = error
+	}
+	job.ok = job.error == ""
+}
+
+hold_fit :: proc() {
+	s := &app.hold
+	if s.fitting != nil {
+		s.again = true
+		return
+	}
+	job := job_new(.Hold_Fit)
+	s.fitting = job_go_reading(job, s.shown)
+}
+
+@(private = "file")
+document_path :: proc() -> string {
+	path, _ := filepath.join({app.hold.folder, "hold.json"}, context.temp_allocator)
+	return path
+}
+
+@(private = "file")
+document_text :: proc() -> string {
+	data, _ := app.services.files.read_file(document_path(), context.temp_allocator)
+	return string(data)
+}
+
+// Writes a change for Movie Maker and fits again. Changes in quick
+// succession, like a drag, are one step to undo.
+hold_changed :: proc() {
+	s := &app.hold
+	session := hold_session()
+	if session == nil {
+		return
+	}
+	now := sdl.GetTicks()
+	if now - s.changed > 600 {
+		hold_step(&s.undo)
+		for text in s.redo {
+			delete(text, windows[.Hold].ctx.allocator)
+		}
+		clear(&s.redo)
+	}
+	s.changed = now
+	if error := usecases.hold_document_save(app.services, session); error != "" {
+		replace_text(&s.error, error)
+		return
+	}
+	replace_text(&s.text, document_text())
+	hold_fit()
+}
+
+@(private = "file")
+hold_step :: proc(to: ^[dynamic]string) {
+	if to.allocator.procedure == nil {
+		to.allocator = windows[.Hold].ctx.allocator
+	}
+	append(to, strings.clone(app.hold.text, windows[.Hold].ctx.allocator))
+}
+
+hold_back :: proc(from, to: ^[dynamic]string) {
+	s := &app.hold
+	session := hold_session()
+	if len(from) == 0 || session == nil {
+		return
+	}
+	hold_step(to)
+	text := pop(from)
+	defer delete(text, windows[.Hold].ctx.allocator)
+	revision := session.revision
+	if text == "" {
+		// Before anything was set.
+		session.document = hold.DOCUMENT_DEFAULT
+	} else if app.services.files.write_file(document_path(), transmute([]byte)text) {
+		_ = usecases.hold_document_load(app.services, session, job_allocator(s.shown))
+	}
+	session.revision = revision
+	_ = usecases.hold_document_save(app.services, session)
+	replace_text(&s.text, document_text())
+	s.changed = 0
+	hold_fit()
+}
+
+@(private = "file")
+hold_poll :: proc() {
+	s := &app.hold
+	if s.opening != nil && job_done(s.opening) {
+		job_drop(&s.fitted)
+		job_drop(&s.shown)
+		s.shown, s.opening = s.opening, nil
+		replace_text(&s.error, s.shown.ok ? "" : s.shown.error)
+		replace_text(&s.text, document_text())
+		s.time = min(s.time, hold_seconds())
+		if s.shown.ok && s.shown.hold.session.item_path != "" {
+			hold_fit()
+		}
+	}
+	if s.fitting != nil && job_done(s.fitting) {
+		if s.fitting.ok {
+			job_drop(&s.fitted)
+			s.fitted, s.fitting = s.fitting, nil
+			replace_text(&s.error, "")
+		} else {
+			replace_text(&s.error, s.fitting.error)
+			job_drop(&s.fitting)
+		}
+		if s.again {
+			s.again = false
+			hold_fit()
+		}
+	}
+	if s.preparing != nil && job_done(s.preparing) {
+		replace_text(&s.error, s.preparing.error)
+		if s.preparing.ok {
+			job_drop(&s.shape)
+			hold_changed()
+		}
+		job_drop(&s.preparing)
+	}
+	if s.shaping != nil && job_done(s.shaping) {
+		job_drop(&s.shape)
+		s.shape, s.shaping = s.shaping, nil
+	}
+	if s.shown != nil && s.opening == nil && !s.engine && app.engine != nil {
+		// The install was still being looked for: the character's model is in it.
+		hold_open(s.folder)
+	}
+	session := hold_session()
+	if session != nil && session.item_path != "" && s.shaping == nil && s.preparing == nil && (s.shape == nil || s.shape.hold.path != session.item_path) {
+		job := job_new(.Hold_Shape)
+		job.hold.path = job_text(job, session.item_path)
+		s.shaping = job_go(job)
+	}
+	now := sdl.GetTicks()
+	if s.root == "" || now - s.looked < 250 {
+		return
+	}
+	s.looked = now
+	// What Movie Maker did meanwhile: another character, another motion,
+	// something set there.
+	if folder := usecases.hold_shown(app.services, s.root, context.temp_allocator); folder != "" && folder != s.folder && s.opening == nil {
+		hold_entries_read()
+		hold_open(folder)
+		return
+	}
+	if s.folder == "" || s.opening != nil {
+		return
+	}
+	if stamp := motion_stamp(s.folder); stamp != 0 && stamp != s.stamp {
+		hold_open(s.folder)
+		return
+	}
+	if session == nil {
+		return
+	}
+	if text := document_text(); text != "" && text != s.text {
+		if usecases.hold_document_load(app.services, session, job_allocator(s.shown)) == "" {
+			hold_step(&s.undo)
+			replace_text(&s.text, text)
+			s.changed = 0
+			hold_fit()
+		}
+	}
+}
+
+// ---- what is set ------------------------------------------------------------------------------
+
+hold_blocks :: proc() -> []hold.Block {
+	session, result := hold_session(), hold_result()
+	if session != nil && len(session.document.blocks) > 0 {
+		return session.document.blocks
+	}
+	return result == nil ? nil : result.blocks
+}
+
+hold_block_at :: proc(time: f32) -> int {
+	blocks := hold_blocks()
+	for b, i in blocks {
+		if time < b.to {
+			return i
+		}
+	}
+	return len(blocks) - 1
+}
+
+// The found blocks become the character's own once one of them is changed.
+hold_own_blocks :: proc() -> bool {
+	session, result := hold_session(), hold_result()
+	if session == nil || result == nil {
+		return false
+	}
+	if len(session.document.blocks) == 0 {
+		own := make([]hold.Block, len(result.blocks), job_allocator(app.hold.shown))
+		copy(own, result.blocks)
+		session.document.blocks = own
+	}
+	return len(session.document.blocks) > 0
+}
+
+@(private = "file")
+hold_blocks_set :: proc(blocks: []hold.Block) {
+	session := hold_session()
+	own := make([]hold.Block, len(blocks), job_allocator(app.hold.shown))
+	copy(own, blocks)
+	from: f32
+	for &b in own {
+		b.from = from
+		from = b.to
+	}
+	session.document.blocks = own
+	hold_changed()
+}
+
+hold_set_kind :: proc(kind: hold.Block_Kind) {
+	if !hold_own_blocks() {
+		return
+	}
+	b := &hold_session().document.blocks[hold_block_at(app.hold.time)]
+	if b.kind != kind {
+		b.kind, b.sure = kind, 1
+		hold_changed()
+	}
+}
+
+@(private = "file")
+hold_split :: proc() {
+	s := &app.hold
+	if !hold_own_blocks() {
+		return
+	}
+	blocks := hold_session().document.blocks
+	i := hold_block_at(s.time)
+	if s.time - blocks[i].from < .05 || blocks[i].to - s.time < .05 {
+		return
+	}
+	next := make([dynamic]hold.Block, context.temp_allocator)
+	append(&next, ..blocks[:i + 1])
+	next[i].to = s.time
+	append(&next, ..blocks[i:])
+	hold_blocks_set(next[:])
+}
+
+@(private = "file")
+hold_remove :: proc() {
+	if !hold_own_blocks() {
+		return
+	}
+	blocks := hold_session().document.blocks
+	if len(blocks) < 2 {
+		return
+	}
+	i := hold_block_at(app.hold.time)
+	next := make([dynamic]hold.Block, context.temp_allocator)
+	append(&next, ..blocks)
+	// The one before it takes its time, or the next when it is the first.
+	if i > 0 {
+		next[i - 1].to = next[i].to
+	}
+	ordered_remove(&next, i)
+	hold_blocks_set(next[:])
+}
+
+@(private = "file")
+hold_moment_at :: proc(time: f32) -> int {
+	session := hold_session()
+	best, near := -1, max(f32)
+	if session != nil {
+		for m, i in session.document.moments {
+			if d := abs(m.at - time); d < m.width / 2 && d < near {
+				best, near = i, d
+			}
+		}
+	}
+	return best
+}
+
+// The adjustment the fields show; with make it is there to be changed.
+hold_adjust :: proc(make_it := false) -> ^hold.Adjust {
+	@(static) none: hold.Adjust
+	none = {}
+	s := &app.hold
+	session := hold_session()
+	if session == nil {
+		return &none
+	}
+	d := &session.document
+	switch Hold_Scope(s.scope) {
+	case .Always:
+		return &d.adjust
+	case .Block:
+		if len(d.blocks) == 0 && (!make_it || !hold_own_blocks()) {
+			return &none
+		}
+		return &d.blocks[hold_block_at(s.time)].adjust
+	case .Moment:
+		i := hold_moment_at(s.time)
+		if i < 0 {
+			if !make_it {
+				return &none
+			}
+			own := make([]hold.Moment, len(d.moments) + 1, job_allocator(s.shown))
+			copy(own, d.moments)
+			i = len(d.moments)
+			own[i] = {at = s.time, width = .3}
+			d.moments = own
+		}
+		return &d.moments[i].adjust
+	}
+	return &none
+}
+
+@(private = "file")
+hold_side :: proc() -> hold.Side {
+	return Hold_Part(app.hold.part) == .Left ? .Left : .Right
+}
+
+// Where the shown part of an adjustment is moved and turned.
+hold_move_turn :: proc(a: ^hold.Adjust) -> (move, turn: ^weapon.Vec3) {
+	if Hold_Part(app.hold.part) == .Item {
+		return &a.move, &a.turn
+	}
+	h := &a.hands[hold_side()]
+	return &h.move, &h.turn
+}
+
+// ---- the window -------------------------------------------------------------------------------
+
+hold_frame :: proc() {
+	s := &app.hold
+	hold_poll()
+	hold_shot_drive()
+	now := sdl.GetTicks()
+	delta := s.last_tick == 0 ? 0 : f32(now - s.last_tick) / 1000
+	s.last_tick = now
+	if s.playing {
+		s.time += min(delta, .1)
+		if length := hold_seconds(); s.time >= length {
+			s.time = 0
+		}
+	}
+	if !ui.dragging && ui.dropped != "" {
+		hold_project_set(ui.dropped)
+		clear(&ui.drops)
+		ui.dropped = ""
+	}
+	if session := hold_session(); session != nil && ui.work.editing == 0 && !ui.text_input {
+		step := 1 / session.motion.fps
+		switch {
+		case key_pressed(sdl.K_Z, CTRL):
+			hold_back(&s.undo, &s.redo)
+		case key_pressed(sdl.K_Z, CTRL + SHIFT), key_pressed(sdl.K_Y, CTRL):
+			hold_back(&s.redo, &s.undo)
+		case key_pressed(sdl.K_COMMA):
+			s.playing, s.time = false, max(s.time - step, 0)
+		case key_pressed(sdl.K_PERIOD):
+			s.playing, s.time = false, min(s.time + step, hold_seconds())
+		}
+	}
+	t := ui.theme
+	if clay.UI(clay.ID("hold-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.background}) {
+		hold_header()
+		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
+			if clay.UI()({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}}) {
+				hold_view_panel()
+				hold_strip()
+			}
+			hold_panel()
+		}
+	}
+}
+
+@(private = "file")
+hold_header :: proc() {
+	s := &app.hold
+	session := hold_session()
+	switch {
+	case s.opening != nil:
+		work_status("Reading the motion…")
+	case s.preparing != nil:
+		work_status("Finding the hand places…")
+	case job_slow(s.fitting, 300):
+		work_status("Working…")
+	case s.error != "":
+		work_status(s.error, level = .Error)
+	case hold_result() != nil:
+		marks := len(hold_result().marks)
+		work_status(marks == 0 ? "" : marks == 1 ? "One place is worth a look, marked yellow." : fmt.tprintf("%d places are worth a look, marked yellow.", marks))
+	}
+	title := session == nil ? "" : session.title
+	if session != nil && session.item_path != "" {
+		title = fmt.tprintf("%s holds %s", session.title, strings.trim_suffix(filepath.base(session.item_path), usecases.HOLD_ITEM_EXTENSION))
+	}
+	if workbar(title) {
+		if button("hold-undo", "Undo", enabled = len(s.undo) > 0) {
+			hold_back(&s.undo, &s.redo)
+		}
+		if button("hold-redo", "Redo", enabled = len(s.redo) > 0) {
+			hold_back(&s.redo, &s.undo)
+		}
+	}
+}
+
+@(private = "file")
+hold_panel :: proc() {
+	s := &app.hold
+	t := ui.theme
+	id := clay.ID("hold-panel")
+	if clay.UI(id)({
+		layout = {sizing = {fixed(312), grow()}, padding = pad(SPACE_3, SPACE_3), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
+		backgroundColor = t.surface,
+		border = {color = t.window_border, width = {left = 1}},
+		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+	}) {
+		if disclosure("hold-project-fold", "Project", &s.closed[0]) {
+			hold_project_panel()
+		}
+		if hold_session() == nil {
+			return
+		}
+		if disclosure("hold-block-fold", "This hold", &s.closed[1]) {
+			hold_block_panel()
+		}
+		if disclosure("hold-adjust-fold", "Adjust", &s.closed[2]) {
+			hold_adjust_panel()
+		}
+		if disclosure("hold-feel-fold", "Feel", &s.closed[3]) {
+			d := &hold_session().document
+			changed := scrub("hold-calm", "Calm", &d.calm, .01, 0, 1)
+			changed |= scrub("hold-weight", "Weight", &d.weight, .01, 0, 1)
+			changed |= scrub("hold-head", "Head to the item in use", &d.head, .01, 0, 1)
+			if changed {
+				hold_changed()
+			}
+		}
+		if disclosure("hold-item-fold", "Item", &s.closed[4]) {
+			hold_item_panel()
+		}
+	}
+}
+
+@(private = "file")
+hold_project_panel :: proc() {
+	s := &app.hold
+	if field("hold-project", &s.project, "Project folder", path = true) {
+		hold_project_set(strings.clone(field_text(&s.project), context.temp_allocator))
+	}
+	if button("hold-browse", "Browse…") {
+		dialog_open_folder(.Hold_Project, s.root)
+	}
+	if s.root == "" {
+		muted("Choose your s&box project.", SIZE_SMALL)
+		return
+	}
+	switch s.button {
+	case .Installed:
+		label("Hold item is in this project's Movie Maker.", ui.theme.success, SIZE_SMALL)
+	case .Missing, .Old:
+		if button("hold-install", s.button == .Old ? "Update in Movie Maker" : "Add to Movie Maker", .Primary) {
+			error := usecases.hold_button_install(app.services, s.root)
+			s.button = usecases.hold_button(app.services, s.root)
+			replace_text(&s.note, error != "" ? error : "Restart s&box if the project is open.")
+		}
+	}
+	if s.note != "" {
+		muted(s.note, SIZE_SMALL)
+	}
+	if len(s.entries) == 0 {
+		muted("In Movie Maker, select the character's track and a time, right-click the time and choose Hold item.", SIZE_SMALL)
+		return
+	}
+	section_label("Characters")
+	for e, i in s.entries {
+		row_id := clay.ID("hold-character", u32(i))
+		if clicked(row_id) && e.folder != s.folder {
+			usecases.hold_show(app.services, e.folder)
+			hold_open(e.folder)
+			return
+		}
+		if clay.UI(row_id)(list_row(row_id, e.folder == s.folder)) {
+			label(e.title, ui.theme.text, wrap = .None)
+		}
+	}
+}
+
+@(private = "file")
+hold_block_panel :: proc() {
+	s := &app.hold
+	blocks := hold_blocks()
+	if len(blocks) == 0 {
+		return
+	}
+	i := hold_block_at(s.time)
+	chosen := 0
+	names: [5]string
+	for kind, k in HOLD_KINDS {
+		names[k] = HOLD_KIND_NAMES[kind]
+		if kind == blocks[i].kind {
+			chosen = k
+		}
+	}
+	was := chosen
+	choice_grid("hold-kind", names[:], &chosen, 3)
+	if chosen != was {
+		hold_set_kind(HOLD_KINDS[chosen])
+		return
+	}
+	ease := blocks[i].ease
+	if scrub("hold-ease", "Change over (s)", &ease, .01, 0, 1.5) && hold_own_blocks() {
+		hold_session().document.blocks[i].ease = ease
+		hold_changed()
+	}
+	if row() {
+		if button("hold-split", "Split here") {
+			hold_split()
+		}
+		if button("hold-remove", "Remove", enabled = len(blocks) > 1) {
+			hold_remove()
+		}
+		if button("hold-find", "Find again", enabled = len(hold_session().document.blocks) > 0) {
+			hold_session().document.blocks = nil
+			hold_changed()
+		}
+	}
+}
+
+@(private = "file")
+hold_adjust_panel :: proc() {
+	s := &app.hold
+	_ = segmented("hold-part", {"Item", "Left hand", "Right hand"}, &s.part)
+	_ = segmented("hold-scope", {"Always", "This hold", "This moment"}, &s.scope)
+	now := hold_adjust()^
+	move, turn := hold_move_turn(&now)
+	changed := false
+	for name, k in ([3]string{"Forward (in)", "Left (in)", "Up (in)"}) {
+		changed |= scrub("hold-move", name, &move[k], .05, -20, 20, u32(k))
+	}
+	for name, k in ([3]string{"Roll (°)", "Pitch (°)", "Yaw (°)"}) {
+		changed |= scrub("hold-turn", name, &turn[k], .5, -180, 180, u32(k))
+	}
+	if Hold_Part(s.part) != .Item {
+		side := hold_side()
+		changed |= scrub("hold-close", "Fingers", &now.hands[side].close, .01, -1, 1)
+		changed |= scrub("hold-elbow", "Elbow (°)", &now.elbows[side], .5, -90, 90)
+	}
+	if button("hold-reset", "Reset", enabled = now != {}) {
+		now, changed = {}, true
+	}
+	if changed {
+		hold_adjust(true)^ = now
+		hold_changed()
+	}
+}
+
+@(private = "file")
+hold_item_panel :: proc() {
+	s := &app.hold
+	session, result := hold_session(), hold_result()
+	if session.item_path == "" || result == nil {
+		muted("Choose the item in Movie Maker: select it in the scene and press Use selected.", SIZE_SMALL)
+		return
+	}
+	main := result.main == .Left ? 1 : 2
+	if session.document.main == nil {
+		main = 0
+	}
+	section_label("Main hand")
+	if segmented("hold-main", {"Found", "Left", "Right"}, &main) {
+		session.document.main = main == 0 ? nil : main == 1 ? hold.Side.Left : hold.Side.Right
+		hold_changed()
+	}
+	section_label("Used at")
+	item := &s.fitted.hold.session.item.held[session.character]
+	use := int(item.use)
+	names := [hold.Use_Kind]string{.None = "Nowhere", .Shoulder = "Shoulder", .Eyes = "Eyes", .Mouth = "Mouth", .Ear = "Ear", .Chest = "Chest"}
+	list: [len(hold.Use_Kind)]string
+	for name, k in names {
+		list[int(k)] = name
+	}
+	choice_grid("hold-use", list[:], &use, 3)
+	if use != int(item.use) && s.preparing == nil {
+		job := job_new(.Hold_Prepare)
+		job.engine = app.engine
+		job.hold.path = job_text(job, session.item_path)
+		job.hold.use = hold.Use_Kind(use)
+		s.preparing = job_go(job)
+	}
+}
+
+// The holds over time: click to go there, drag a border to move it.
+@(private = "file")
+hold_strip :: proc() {
+	s := &app.hold
+	t := ui.theme
+	if clay.UI()({
+		layout = {sizing = {grow(), fit()}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
+		backgroundColor = t.surface,
+		border = {color = t.window_border, width = {top = 1}},
+	}) {
+		length := hold_seconds()
+		if button("hold-play", s.playing ? "Pause" : "Play", enabled = length > 0) || length > 0 && ui.focus != clay.ID("hold-play").id && !ui.text_input && key_pressed(sdl.K_SPACE) {
+			s.playing = !s.playing
+			ui.again = true
+		}
+		id := clay.ID("hold-strip")
+		focused := focusable(id)
+		box := clay.GetElementData(id).boundingBox
+		if clay.UI(id)({
+			layout = {sizing = {grow(), fixed(58)}},
+			backgroundColor = t.field,
+			border = list_frame(focused),
+			cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+			clip = {horizontal = true, vertical = true},
+		}) {
+			side := px(8)
+			width := box.width - 2 * side
+			if width <= 0 {
+				ui.again = true
+				return
+			}
+			blocks := hold_blocks()
+			if length <= 0 {
+				return
+			}
+			pps := width / length
+			at := clamp((ui.pointer.x - box.x - side) / pps, 0, length)
+			near := -1
+			if hovered(id) {
+				for i in 0 ..< len(blocks) - 1 {
+					if abs(ui.pointer.x - box.x - side - blocks[i].to * pps) < px(6) {
+						near = i
+					}
+				}
+			}
+			if ui.pressed && hovered(id) {
+				focus_on(id)
+				ui.scrubbing = id.id
+				s.border, s.playing = near, false
+			}
+			if ui.scrubbing == id.id && ui.down {
+				if s.border < 0 {
+					s.time = at
+				} else if hold_own_blocks() {
+					own := hold_session().document.blocks
+					low, high := own[s.border].from + .05, own[s.border + 1].to - .05
+					if to := clamp(at, low, max(low, high)); to != own[s.border].to {
+						own[s.border].to, own[s.border + 1].from = to, to
+						hold_changed()
+						blocks = own
+					}
+				}
+			} else {
+				s.border = -1
+			}
+			top, tall := px(6), px(28)
+			for b, i in blocks {
+				x := side + b.from * pps
+				w := (min(b.to, length) - b.from) * pps
+				here := i == hold_block_at(s.time)
+				color := hold_color(b.kind)
+				color.a = here ? 210 : 120
+				bar(x, top, max(w - 1, 1), tall, color, 51)
+				if w > text_width(HOLD_KIND_NAMES[b.kind], .Regular, pxu(SIZE_SMALL)) + px(10) {
+					tag(x + px(5), top + (tall - px(SIZE_SMALL) * 1.3) / 2, HOLD_KIND_NAMES[b.kind], t.text, 52)
+				}
+			}
+			if near >= 0 || s.border >= 0 {
+				bar(side + blocks[max(near, s.border)].to * pps - px(1.5), top - px(2), px(3), tall + px(4), t.focus, 53)
+			}
+			if result := hold_result(); result != nil {
+				for m in result.marks {
+					bar(side + m.from * pps, top + tall + px(5), max((m.to - m.from) * pps, px(3)), px(4), t.warning, 52)
+				}
+			}
+			for m in hold_session().document.moments {
+				bar(side + m.at * pps - px(3), top + tall + px(4), px(6), px(6), t.text, 53)
+			}
+			bar(side + s.time * pps - px(1), 0, px(2), box.height, t.active, 54)
+			if hovered(id) {
+				if result := hold_result(); result != nil {
+					for m in result.marks {
+						if at >= m.from - .05 && at <= m.to + .05 {
+							side_name := m.side == .Left ? "left" : "right"
+							switch m.kind {
+							case .Reach:
+								tooltip(fmt.tprintf("The %s hand does not reach the item here.", side_name), .Regular)
+							case .Jerk:
+								tooltip("The item moves in a jerk here.", .Regular)
+							case .Wrist:
+								tooltip(fmt.tprintf("The %s wrist bends far here.", side_name), .Regular)
+							case .Unsure:
+								tooltip("Not sure what the hands do here.", .Regular)
+							}
+							break
+						}
+					}
+				}
+			}
+		}
+		label(fmt.tprintf("%.2f s", s.time), t.text_muted, SIZE_SMALL, .Mono, .None)
+	}
+	if !ui.down {
+		ui.scrubbing = 0
+	}
+}
+
+hold_color :: proc(kind: hold.Block_Kind) -> clay.Color {
+	t := ui.theme
+	switch kind {
+	case .Left:
+		return HOLD_LEFT
+	case .Right:
+		return HOLD_RIGHT
+	case .Both:
+		return t.success
+	case .Use:
+		return t.error
+	case .Free:
+	}
+	return t.disabled
+}
+
+// Each hand's own colour, here and in the view.
+HOLD_LEFT :: clay.Color{0x4D, 0x9D, 0xF0, 255}
+HOLD_RIGHT :: clay.Color{0xE0, 0x6C, 0xC0, 255}
+
+@(private = "file")
+_ :: math.PI

@@ -117,15 +117,15 @@ convert_open :: proc(s: Services, path: string, motion_model := "", allocator :=
 	if len(session.materials) != len(source.materials) {
 		session.materials = nil
 	}
-	session.materials = convert_materials(source^, session.materials, &session.embedded)
+	session.materials = convert_source_materials(source^, session.materials, &session.embedded)
 	session.left = left[:]
 	return
 }
 
 // The file's materials with all their maps, or made from what the scene knows
 // of them, each drawn as its texture's alpha asks where the file does not say.
-@(private = "file")
-convert_materials :: proc(source: Retarget_Source, read: []model.Source_Material, embedded: ^[]model.Embedded_Texture) -> []model.Source_Material {
+@(private)
+convert_source_materials :: proc(source: Retarget_Source, read: []model.Source_Material, embedded: ^[]model.Embedded_Texture) -> []model.Source_Material {
 	out := make([]model.Source_Material, len(source.materials))
 	carried := make([dynamic]model.Embedded_Texture)
 	append(&carried, ..embedded^)

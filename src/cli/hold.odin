@@ -1,0 +1,120 @@
+package main
+
+import "core:fmt"
+import "core:path/filepath"
+import "core:strconv"
+import "core:strings"
+
+import "../domain/hold"
+import "../domain/weapon"
+import "../usecases"
+
+// toolgun hold item FILE --to NEW.hold_item.json [--use KIND] [--type TYPE]
+// toolgun hold start FILE --to FOLDER [--clip NAME] [--from S] [--until S]
+// toolgun hold fit FOLDER [--item FILE.hold_item.json]: an item a character
+// holds in a motion. Movie Maker's Hold item runs the last one.
+hold_command :: proc(s: usecases.Services, args: []string) -> int {
+	if len(args) == 0 {
+		return usage_error("hold needs item, start or fit")
+	}
+	parsed, error, ok := parse_arguments(args[1:], {"to", "use", "type", "clip", "from", "until", "item", "engine"}, 1, {"overwrite"})
+	if !ok {
+		return usage_error(error)
+	}
+	if len(parsed.positional) == 0 {
+		return usage_error(fmt.tprintf("hold %s needs a %s", args[0], args[0] == "fit" ? "FOLDER" : "FILE"))
+	}
+	path := parsed.positional[0]
+	to := parsed.flags["to"]
+	switch args[0] {
+	case "item":
+		if !strings.has_suffix(to, usecases.HOLD_ITEM_EXTENSION) {
+			return usage_error("hold item needs --to NEW.hold_item.json")
+		}
+		if _, overwrite := parsed.flags["overwrite"]; !overwrite && s.files.kind(to) != .Missing {
+			return failure(fmt.tprintf("%s exists. Use --overwrite to replace it.", to))
+		}
+		use: Maybe(hold.Use_Kind)
+		if word, has := parsed.flags["use"]; has {
+			for id, k in hold.USE_IDS {
+				if strings.equal_fold(id, word) {
+					use = k
+				}
+			}
+			if use == nil {
+				return usage_error("--use needs none, shoulder, eyes, mouth, ear or chest")
+			}
+		}
+		type: Maybe(weapon.Weapon_Type)
+		if word, has := parsed.flags["type"]; has {
+			for t in weapon.Weapon_Type {
+				if strings.equal_fold(weapon.weapon_type_name(t), word) {
+					type = t
+				}
+			}
+			if type == nil {
+				return usage_error(fmt.tprintf("unknown type '%s'", word))
+			}
+		}
+		item, problem := usecases.hold_item_prepare(s, path, to, use, type, engine = engine_for(s, parsed))
+		if problem != "" {
+			return failure(problem)
+		}
+		if !s.files.write_file(to, transmute([]byte)usecases.hold_item_text(&item)) {
+			return failure(fmt.tprintf("Cannot write %s.", to))
+		}
+		fmt.printfln("wrote    %s (%s)", to, item.kind)
+		for kind in item.has {
+			h := &item.held[kind]
+			fmt.printfln("%-8s %s, used at %s", weapon.CHARACTER_NAMES[kind], h.has[.Support] ? "one or two hands" : "one hand", hold.USE_IDS[h.use])
+		}
+		for note in item.notes {
+			fmt.printfln("note     %s", note)
+		}
+		return EXIT_OK
+	case "start":
+		if to == "" {
+			return usage_error("hold start needs --to FOLDER")
+		}
+		span: [2]f32
+		for name, i in ([2]string{"from", "until"}) {
+			if word, has := parsed.flags[name]; has {
+				v, number := strconv.parse_f32(word)
+				if !number || v < 0 {
+					return usage_error(fmt.tprintf("--%s needs seconds", name))
+				}
+				span[i] = v
+			}
+		}
+		if problem := usecases.hold_session_start(s, path, parsed.flags["clip"], to, span[0], span[1], engine_for(s, parsed)); problem != "" {
+			return failure(problem)
+		}
+		fmt.printfln("wrote    %s", filepath.join({to, "motion.json"}, context.temp_allocator) or_else to)
+		return EXIT_OK
+	case "fit":
+		session, problem := usecases.hold_session_read(s, path)
+		if problem == "" && parsed.flags["item"] != "" {
+			session.item_path = parsed.flags["item"]
+		}
+		result: hold.Result
+		if problem == "" {
+			result, problem = usecases.hold_session_fit(s, &session)
+		}
+		if problem == "" {
+			problem = usecases.hold_result_write(s, &session, &result)
+		}
+		if problem != "" {
+			return failure(problem)
+		}
+		fmt.printfln("main     %s hand", result.main == .Left ? "left" : "right")
+		for b in result.blocks {
+			fmt.printfln("%6.2f to %6.2f  %-5s  sure %.2f", b.from, b.to, hold.BLOCK_KIND_IDS[b.kind], b.sure)
+		}
+		fmt.printfln("palms    %.2f in from their place at worst, %.2f on average", result.worst_gap, result.mean_gap)
+		for m in result.marks {
+			fmt.printfln("check    %6.2f to %6.2f  %s, %s %.1f", m.from, m.to, hold.MARK_IDS[m.kind], m.side == .Left ? "left" : "right", m.value)
+		}
+		return EXIT_OK
+	}
+	return usage_error("hold needs item, start or fit")
+}

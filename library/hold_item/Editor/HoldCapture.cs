@@ -1,0 +1,384 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using Editor;
+using Editor.MovieMaker;
+using Sandbox;
+using Sandbox.MovieMaker;
+using Sandbox.MovieMaker.Compiled;
+using Sandbox.MovieMaker.Properties;
+
+namespace HoldItem;
+
+/// <summary>
+/// A character's motion in a stretch of a movie, as Toolgun reads it: every bone in every frame,
+/// and where the character and what the item hangs from stand.
+/// </summary>
+public sealed class HoldCapture
+{
+	public MovieTimeRange Range { get; private set; }
+	public int Rate { get; private set; }
+	public int Frames { get; private set; }
+	public string[] Names { get; private set; }
+
+	private BoneCollection.Bone[] _bones;
+	private int[] _parents;
+	private Transform[] _locals;
+	private Transform[] _character;
+	private Transform[] _hanger;
+
+	public static HoldCapture Read( Session session, SkinnedModelRenderer renderer, GameObject item, MovieTimeRange range )
+	{
+		var bones = renderer.Model.Bones.AllBones.ToArray();
+		var index = bones.Select( ( b, i ) => (b, i) ).ToDictionary( x => x.b, x => x.i );
+		var rate = Math.Clamp( session.Project.SampleRate, 1, 120 );
+		var capture = new HoldCapture
+		{
+			Range = range,
+			Rate = rate,
+			Frames = range.Duration.GetFrameCount( rate ) + 1,
+			_bones = bones,
+			Names = bones.Select( b => b.Name ).ToArray(),
+			_parents = bones.Select( b => b.Parent is { } p ? index[p] : -1 ).ToArray(),
+		};
+		capture._locals = new Transform[capture.Frames * bones.Length];
+		capture._character = new Transform[capture.Frames];
+		capture._hanger = new Transform[capture.Frames];
+		var back = session.PlayheadTime;
+		var animator = renderer.Scene.GetSystem<MovieBoneAnimatorSystem>();
+		try
+		{
+			for ( var f = 0; f < capture.Frames; f++ )
+			{
+				session.ApplyFrame( range.Start + MovieTime.FromFrames( f, rate ) );
+				capture._character[f] = renderer.WorldTransform;
+				capture._hanger[f] = item?.Parent?.WorldTransform ?? Transform.Zero;
+				for ( var b = 0; b < bones.Length; b++ )
+					capture._locals[f * bones.Length + b] = animator.GetParentSpaceBone( renderer, bones[b].Index );
+			}
+		}
+		finally
+		{
+			session.ApplyFrame( back );
+		}
+		return capture;
+	}
+
+	/// <summary>Reads again where the item hangs, for another item.</summary>
+	public void ReadHanger( Session session, GameObject item )
+	{
+		var back = session.PlayheadTime;
+		try
+		{
+			for ( var f = 0; f < Frames; f++ )
+			{
+				session.ApplyFrame( Range.Start + MovieTime.FromFrames( f, Rate ) );
+				_hanger[f] = item.Parent?.WorldTransform ?? Transform.Zero;
+			}
+		}
+		finally
+		{
+			session.ApplyFrame( back );
+		}
+	}
+
+	/// <summary>Whether anything moves: without bone tracks every frame is the same.</summary>
+	public bool Moves
+	{
+		get
+		{
+			for ( var i = _parents.Length; i < _locals.Length; i++ )
+			{
+				if ( !_locals[i].AlmostEqual( _locals[i % _parents.Length] ) )
+					return true;
+			}
+			return false;
+		}
+	}
+
+	public void Write( string folder, SkinnedModelRenderer renderer, string title, string hangsFrom )
+	{
+		var rest = _bones.Select( b => b.Parent is { } p ? p.LocalTransform.ToLocal( b.LocalTransform ) : b.LocalTransform ).ToArray();
+		using ( var file = new BinaryWriter( File.Create( Path.Combine( folder, "motion.f32" ) ) ) )
+		{
+			foreach ( var x in _locals )
+				Put( file, x );
+		}
+		var model = renderer.Model.ResourcePath ?? "";
+		HoldJson.Write( Path.Combine( folder, "motion.json" ), new
+		{
+			Version = 1,
+			Title = title,
+			Character = model.Contains( "citizen_human", StringComparison.OrdinalIgnoreCase ) || !model.Contains( "citizen", StringComparison.OrdinalIgnoreCase ) ? "human" : "citizen",
+			Models = Worn( renderer ).Select( r => r.Model.ResourcePath ).Prepend( model ).ToArray(),
+			HangsFrom = hangsFrom,
+			Fps = (float)Rate,
+			Frames,
+			Bones = _bones.Select( ( b, i ) => new { b.Name, Parent = b.Parent?.Name ?? "", Rest = Floats( rest[i] ) } ).ToArray(),
+		} );
+	}
+
+	/// <summary>Clothes and hair: what is merged onto the character's bones.</summary>
+	public static IEnumerable<SkinnedModelRenderer> Worn( SkinnedModelRenderer renderer ) =>
+		renderer.GameObject.GetComponentsInChildren<SkinnedModelRenderer>().Where( r => r != renderer && r.BoneMergeTarget == renderer && r.Model is not null );
+
+	/// <summary>
+	/// Whether the motion read is a result put into the movie before, so that the one it was made
+	/// from is used again and nothing is fitted twice.
+	/// </summary>
+	public bool Is( HoldFrames result )
+	{
+		if ( result is null || result.Frames != Frames || result.Bones.Length == 0 )
+			return false;
+		var at = result.Bones.Select( n => Array.IndexOf( Names, n ) ).ToArray();
+		if ( at.Any( i => i < 0 ) )
+			return false;
+		for ( var f = 0; f < Frames; f += Math.Max( 1, Frames / 24 ) )
+		{
+			for ( var b = 0; b < at.Length; b++ )
+			{
+				var is_ = _locals[f * Names.Length + at[b]].Rotation;
+				if ( is_.Distance( result.Bone( f, b ).Rotation ) > 1.5f )
+					return false;
+			}
+		}
+		return true;
+	}
+
+	/// <summary>
+	/// The result as tracks: the changed bones, and the item where its parent is at each moment.
+	/// Bones in shown that the result leaves alone get their own motion back.
+	/// </summary>
+	public IReadOnlyList<ICompiledPropertyTrack> Tracks( HoldFrames result, IEnumerable<string> shown, SkinnedModelRenderer renderer, Guid character, Guid component, CompiledReferenceTrack<GameObject> itemTrack, GameObject item )
+	{
+		var tracks = new List<ICompiledPropertyTrack>();
+		var bonesTrack = MovieClip.RootGameObject( renderer.GameObject.Name, character ).Component<SkinnedModelRenderer>( component ).Property<BoneAccessor>( "Bones" );
+		var changed = new Dictionary<int, int>();
+		for ( var b = 0; b < result.Bones.Length; b++ )
+		{
+			if ( Array.IndexOf( Names, result.Bones[b] ) is >= 0 and var i )
+				changed[i] = b;
+		}
+		foreach ( var i in shown.Select( n => Array.IndexOf( Names, n ) ).Where( i => i >= 0 ) )
+		{
+			var values = new Transform[Frames];
+			for ( var f = 0; f < Frames; f++ )
+			{
+				var own = _locals[f * Names.Length + i];
+				values[f] = changed.TryGetValue( i, out var b ) ? result.Bone( f, b ).WithScale( own.Scale ) : own;
+			}
+			tracks.Add( bonesTrack.Property<Transform>( Names[i] ).WithSamples( Range, Rate, values ) );
+		}
+		if ( itemTrack is null || item is null )
+			return tracks;
+
+		var hanger = HangingBone( renderer, item, out var offset );
+		var positions = new Vector3[Frames];
+		var rotations = new Rotation[Frames];
+		for ( var f = 0; f < Frames; f++ )
+		{
+			var world = _character[f].ToWorld( result.Item( f ) );
+			var parent = hanger < 0 ? _hanger[f] : _character[f].ToWorld( Model( f, hanger, changed, result ) ).ToWorld( offset );
+			var local = parent.ToLocal( world );
+			positions[f] = local.Position;
+			rotations[f] = local.Rotation;
+		}
+		tracks.Add( itemTrack.Property<Vector3>( nameof( GameObject.LocalPosition ) ).WithSamples( Range, Rate, positions ) );
+		tracks.Add( itemTrack.Property<Rotation>( nameof( GameObject.LocalRotation ) ).WithSamples( Range, Rate, rotations ) );
+		return tracks;
+	}
+
+	/// <summary>
+	/// The bone whose object the item is somewhere under, or -1, and where the item's parent is
+	/// from it. Bone objects only follow the bones when the scene updates, so they are not read.
+	/// </summary>
+	private int HangingBone( SkinnedModelRenderer renderer, GameObject item, out Transform offset )
+	{
+		offset = Transform.Zero;
+		for ( var above = item.Parent; above is not null && above != renderer.GameObject && above.IsAncestor( renderer.GameObject ); above = above.Parent )
+		{
+			if ( Array.FindIndex( Names, n => string.Equals( n, above.Name, StringComparison.OrdinalIgnoreCase ) ) is >= 0 and var bone )
+				return bone;
+			offset = above.LocalTransform.ToWorld( offset );
+		}
+		return -1;
+	}
+
+	private Transform Model( int frame, int bone, Dictionary<int, int> changed, HoldFrames result )
+	{
+		var x = Transform.Zero;
+		for ( var b = bone; b >= 0; b = _parents[b] )
+		{
+			var local = _locals[frame * Names.Length + b];
+			if ( changed.TryGetValue( b, out var k ) )
+				local = result.Bone( frame, k ).WithScale( local.Scale );
+			x = local.ToWorld( x );
+		}
+		return x;
+	}
+
+	private static void Put( BinaryWriter file, Transform x )
+	{
+		foreach ( var v in Floats( x ) )
+			file.Write( v );
+	}
+
+	private static float[] Floats( Transform x ) => new[] { x.Position.x, x.Position.y, x.Position.z, x.Rotation.x, x.Rotation.y, x.Rotation.z, x.Rotation.w };
+
+	/// <summary>The shape of any model, also one that is mounted from another game, as a GLB.</summary>
+	public static void WriteShape( Model model, float scale, string path )
+	{
+		var vertices = model.GetVertices();
+		var indices = model.GetIndices();
+		if ( vertices is null || indices is null || indices.Length < 3 )
+			throw new InvalidOperationException( "This model has no mesh to hold." );
+		using var data = new MemoryStream();
+		var bytes = new BinaryWriter( data );
+		Vector3 low = float.MaxValue, high = float.MinValue;
+		foreach ( var vertex in vertices )
+		{
+			// Metres, Y up; the reader turns it back.
+			var p = vertex.Position * scale * .0254f;
+			var v = new Vector3( p.x, p.z, -p.y );
+			bytes.Write( v.x );
+			bytes.Write( v.y );
+			bytes.Write( v.z );
+			low = Vector3.Min( low, v );
+			high = Vector3.Max( high, v );
+		}
+		var uvs = (int)data.Length;
+		foreach ( var vertex in vertices )
+		{
+			bytes.Write( vertex.TexCoord0.x );
+			bytes.Write( vertex.TexCoord0.y );
+		}
+		var triangles = (int)data.Length;
+		foreach ( var i in indices )
+			bytes.Write( i );
+		var end = (int)data.Length;
+		var picture = Picture( model );
+		if ( picture is not null )
+			bytes.Write( picture );
+		var length = (int)data.Length;
+		while ( data.Length % 4 != 0 )
+			bytes.Write( (byte)0 );
+
+		var views = new List<object>
+		{
+			new { buffer = 0, byteOffset = 0, byteLength = uvs },
+			new { buffer = 0, byteOffset = uvs, byteLength = triangles - uvs },
+			new { buffer = 0, byteOffset = triangles, byteLength = end - triangles },
+		};
+		var gltf = new Dictionary<string, object>
+		{
+			["asset"] = new { version = "2.0", generator = "Hold item" },
+			["scene"] = 0,
+			["scenes"] = new[] { new { nodes = new[] { 0 } } },
+			["nodes"] = new[] { new { mesh = 0, name = Path.GetFileNameWithoutExtension( path ) } },
+			["meshes"] = new[] { new { primitives = new[] { new { attributes = new { POSITION = 0, TEXCOORD_0 = 1 }, indices = 2, material = 0 } } } },
+			["materials"] = new object[] { picture is null ? new { name = "item" } : new { name = "item", pbrMetallicRoughness = new { baseColorTexture = new { index = 0 } } } },
+			["accessors"] = new object[]
+			{
+				new { bufferView = 0, componentType = 5126, count = vertices.Length, type = "VEC3", min = new[] { low.x, low.y, low.z }, max = new[] { high.x, high.y, high.z } },
+				new { bufferView = 1, componentType = 5126, count = vertices.Length, type = "VEC2" },
+				new { bufferView = 2, componentType = 5125, count = indices.Length, type = "SCALAR" },
+			},
+			["bufferViews"] = views,
+			["buffers"] = new[] { new { byteLength = data.Length } },
+		};
+		if ( picture is not null )
+		{
+			views.Add( new { buffer = 0, byteOffset = end, byteLength = length - end } );
+			gltf["images"] = new[] { new { bufferView = 3, mimeType = "image/png" } };
+			gltf["textures"] = new[] { new { source = 0 } };
+		}
+		var text = Encoding.UTF8.GetBytes( JsonSerializer.Serialize( gltf ) );
+		var padded = (text.Length + 3) / 4 * 4;
+		using var file = new BinaryWriter( File.Create( path ) );
+		file.Write( 0x46546C67u );
+		file.Write( 2u );
+		file.Write( (uint)(12 + 8 + padded + 8 + data.Length) );
+		file.Write( (uint)padded );
+		file.Write( 0x4E4F534Au );
+		file.Write( text );
+		for ( var i = text.Length; i < padded; i++ )
+			file.Write( (byte)' ' );
+		file.Write( (uint)data.Length );
+		file.Write( 0x004E4942u );
+		file.Write( data.ToArray() );
+	}
+
+	/// <summary>
+	/// The colour texture of a model with one material, for Toolgun's window; null for others and
+	/// where it cannot be read, which only leaves the item in one colour there.
+	/// </summary>
+	private static byte[] Picture( Model model )
+	{
+		if ( model.Materials.Length != 1 || model.Materials[0]?.GetTexture( "g_tColor" ) is not { IsValid: true } texture )
+			return null;
+		try
+		{
+			// A smaller level is enough there.
+			var level = 0;
+			while ( texture.Width >> level > 1024 && level < texture.Mips - 1 )
+				level++;
+			using var bitmap = texture.GetBitmap( level );
+			return bitmap?.ToPng();
+		}
+		catch ( Exception e )
+		{
+			Log.Info( $"Hold item: the texture of {model.ResourcePath} could not be read ({e.Message})." );
+			return null;
+		}
+	}
+}
+
+/// <summary>result.json and result.f32 together.</summary>
+public sealed class HoldFrames
+{
+	public HoldResult Info { get; private set; }
+	public int Frames => Info.Frames;
+	public string[] Bones => Info.Bones;
+
+	private float[] _data;
+
+	public static HoldFrames Read( string folder )
+	{
+		if ( HoldJson.Read<HoldResult>( Path.Combine( folder, "result.json" ) ) is not { Frames: > 0 } info )
+			return null;
+		try
+		{
+			var bytes = File.ReadAllBytes( Path.Combine( folder, "result.f32" ) );
+			if ( bytes.Length != info.Frames * (info.Bones.Length + 1) * 28 )
+				return null;
+			var data = new float[bytes.Length / 4];
+			Buffer.BlockCopy( bytes, 0, data, 0, bytes.Length );
+			return new HoldFrames { Info = info, _data = data };
+		}
+		catch ( IOException )
+		{
+			return null;
+		}
+	}
+
+	/// <summary>The item in the character's space.</summary>
+	public Transform Item( int frame ) => At( frame * (Bones.Length + 1) );
+
+	/// <summary>The axes adjustments are along, in the character's space.</summary>
+	public Transform Axes( int frame )
+	{
+		var p = Info.Placed;
+		var placed = new Transform( new Vector3( p[0], p[1], p[2] ), new Rotation( p[3], p[4], p[5], p[6] ) );
+		return Item( frame ).ToWorld( placed.ToLocal( Transform.Zero ) );
+	}
+	public Transform Bone( int frame, int bone ) => At( frame * (Bones.Length + 1) + 1 + bone );
+
+	private Transform At( int row )
+	{
+		var o = row * 7;
+		return new Transform( new Vector3( _data[o], _data[o + 1], _data[o + 2] ), new Rotation( _data[o + 3], _data[o + 4], _data[o + 5], _data[o + 6] ) );
+	}
+}

@@ -156,6 +156,9 @@ Usage:
                           [--scale N | --length IN | --scale-auto] [--fit real|character]
                           [--stock-download] [--stock-style STYLE] [--third-person FILES|auto|off] [--engine DIR]
                           [--dry-run] [--json] [--timing]
+  toolgun hold item FILE --to NEW.hold_item.json [--use none|shoulder|eyes|mouth|ear|chest] [--type TYPE] [--overwrite]
+  toolgun hold start FILE --to FOLDER [--clip NAME] [--from SECONDS] [--until SECONDS] [--engine DIR]
+  toolgun hold fit FOLDER [--item FILE.hold_item.json]
   toolgun ragdoll MODEL [--to NEW.vmdl] [--mode auto|humanoid|chain] [--reference human|citizen]
                           [--density KG_M3] [--mass KG] [--percentile P] [--capsules]
                           [--no-hitboxes] [--lists shapes,joints,masses,hitboxes]
@@ -786,6 +789,8 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return rig_command(s, args[1:])
 	case "arm":
 		return arm_command(s, args[1:])
+	case "hold":
+		return hold_command(s, args[1:])
 	case "weapon":
 		return weapon_command(s, args[1:])
 	case "shader":

@@ -874,7 +874,6 @@ weapon_view_build :: proc() {
 
 // A character's model skinned to a pose: of maps its bones to world's, those
 // without one staying at rest on their parents.
-@(private = "file")
 add_rig_view :: proc(b: ^Batch, materials: ^[dynamic]raster.Material, c: Camera3, view: ^Rig_View, of: []int, world: []weapon.XForm, t: Palette) {
 	base := u16(len(materials))
 	append(materials, ..view.materials)
@@ -1102,6 +1101,8 @@ Tri_Look :: struct {
 	count:       int,
 	materials:   []raster.Material,
 	tints:       [][4]f32,
+	// For triangles with no material; grey when not set.
+	bare:        [4]f32,
 }
 
 weapon_plain_material :: proc() -> u16 {
@@ -1428,7 +1429,7 @@ add_tri_mesh :: proc(b: ^Batch, c: Camera3, mesh: ^weapon.Tri_Mesh, triangles: [
 		}
 		n := linalg.normalize0(linalg.cross(corners[1] - corners[0], corners[2] - corners[0]))
 		material := look.plain
-		tint := grey
+		tint := look.bare.a > 0 ? look.bare : grey
 		if mesh.triangle_material != nil {
 			if m := int(mesh.triangle_material[tri]); m >= 0 && m < look.count {
 				material = look.base + u16(m)
@@ -1457,29 +1458,35 @@ add_tri_mesh :: proc(b: ^Batch, c: Camera3, mesh: ^weapon.Tri_Mesh, triangles: [
 
 @(private = "file")
 weapon_rasterize :: proc(frame: clay.BoundingBox, b: ^Batch, materials: []raster.Material) {
+	rasterize(&wv.texture, &wv.target, frame, b, materials)
+}
+
+// Draws a batch into a view's own texture, made again when the view's size
+// changes, and that onto the window.
+rasterize :: proc(texture: ^^sdl.Texture, target: ^raster.Target, frame: clay.BoundingBox, b: ^Batch, materials: []raster.Material) {
 	width, height := int(math.ceil(frame.width)), int(math.ceil(frame.height))
 	if width <= 0 || height <= 0 || len(b.triangles) == 0 {
 		return
 	}
-	if wv.texture == nil || wv.target.width != width || wv.target.height != height {
-		if wv.texture != nil {
-			sdl.DestroyTexture(wv.texture)
+	if texture^ == nil || target.width != width || target.height != height {
+		if texture^ != nil {
+			sdl.DestroyTexture(texture^)
 		}
-		wv.texture = sdl.CreateTexture(ui.renderer, .RGBA32, .STREAMING, i32(width), i32(height))
-		if wv.texture == nil {
+		texture^ = sdl.CreateTexture(ui.renderer, .RGBA32, .STREAMING, i32(width), i32(height))
+		if texture^ == nil {
 			return
 		}
-		_ = sdl.SetTextureBlendMode(wv.texture, sdl.BLENDMODE_BLEND_PREMULTIPLIED)
-		delete(wv.target.color, ui.ctx.allocator)
-		delete(wv.target.depth, ui.ctx.allocator)
-		wv.target = {width = width, height = height, color = make([]u32, width * height, ui.ctx.allocator), depth = make([]f32, width * height, ui.ctx.allocator)}
+		_ = sdl.SetTextureBlendMode(texture^, sdl.BLENDMODE_BLEND_PREMULTIPLIED)
+		delete(target.color, ui.ctx.allocator)
+		delete(target.depth, ui.ctx.allocator)
+		target^ = {width = width, height = height, color = make([]u32, width * height, ui.ctx.allocator), depth = make([]f32, width * height, ui.ctx.allocator)}
 	}
 	shared_raster_start()
-	wv.target.wire = ui.wireframe ? 0.6 * ui.scale : 0
-	raster.draw(&raster_pool.pool, wv.target, {screen = b.screen[:], uv = b.uv[:], color = b.color[:], triangles = b.triangles[:], material = b.material[:], materials = materials})
-	_ = sdl.UpdateTexture(wv.texture, nil, raw_data(wv.target.color), i32(width * 4))
+	target.wire = ui.wireframe ? 0.6 * ui.scale : 0
+	raster.draw(&raster_pool.pool, target^, {screen = b.screen[:], uv = b.uv[:], color = b.color[:], triangles = b.triangles[:], material = b.material[:], materials = materials})
+	_ = sdl.UpdateTexture(texture^, nil, raw_data(target.color), i32(width * 4))
 	destination := sdl.FRect{frame.x, frame.y, f32(width), f32(height)}
-	_ = sdl.RenderTexture(ui.renderer, wv.texture, nil, &destination)
+	_ = sdl.RenderTexture(ui.renderer, texture^, nil, &destination)
 }
 
 // The grips' arrows: forward (red), side (green) and up (blue) on the

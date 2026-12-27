@@ -44,6 +44,7 @@ App :: struct {
 	rigger:     Rigger_State,
 	arm:        Arm_State,
 	weapon:     Weapon_State,
+	hold:       Hold_State,
 	ragdoll:    Ragdoll_State,
 	sway:       Sway_State,
 	lod:        Lod_State,
@@ -110,6 +111,7 @@ app_busy :: proc() -> bool {
 	windows[.Rigger].busy = rigger_busy()
 	windows[.Arm].busy = arm_busy()
 	windows[.Weapon].busy = weapon_busy()
+	windows[.Hold].busy = hold_busy()
 	windows[.Ragdoll].busy = ragdoll_busy()
 	windows[.Sway].busy = sway_busy()
 	windows[.Lod].busy = lod_busy()
@@ -405,6 +407,7 @@ Dialog :: enum {
 	Arm_Weapon,
 	// The Weapon Importer's weapon file and project.
 	Weapon_File,
+	Hold_Project,
 	Weapon_Project,
 	Weapon_Picture,
 	Weapon_Clips,
@@ -724,6 +727,8 @@ dialog_deliver :: proc(w: ^Ui, answer: ^Dialog_Request) {
 		arm_dialog_answer(answer.purpose, answer.paths)
 	case .Weapon_File, .Weapon_Project, .Weapon_Picture, .Weapon_Clips, .Weapon_Attachment, .Weapon_Attach_Sound, .Weapon_Attach_Lens, .Weapon_Attach_Image, .Weapon_Attach_Ramp, .Weapon_Sound, .Weapon_Effect, .Weapon_Skin_Image, .Weapon_Skin_Folder:
 		weapon_dialog_answer(answer.purpose, answer.paths)
+	case .Hold_Project:
+		hold_dialog_answer(answer.purpose, path)
 	case .Ragdoll_Model, .Ragdoll_Output:
 		ragdoll_dialog_answer(answer.purpose, path)
 	case .Sway_Model, .Sway_Output:

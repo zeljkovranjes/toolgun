@@ -179,6 +179,7 @@ TOOL_WINDOW := [presenters.Tool]Window {
 	.Rigger = .Rigger,
 	.Arm_Retargeter = .Arm,
 	.Weapon_Importer = .Weapon,
+	.Hold_Item = .Hold,
 	.Ragdoll = .Ragdoll,
 	.Sway = .Sway,
 	.Lod = .Lod,
@@ -219,6 +220,8 @@ tool_open :: proc(tool: presenters.Tool) {
 		arm_open_window()
 	case .Weapon_Importer:
 		weapon_open_window()
+	case .Hold_Item:
+		hold_open_window()
 	case .Ragdoll:
 		ragdoll_open_window()
 	case .Sway:

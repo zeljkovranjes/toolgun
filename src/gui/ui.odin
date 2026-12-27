@@ -99,6 +99,7 @@ Window :: enum {
 	Rigger,
 	Arm,
 	Weapon,
+	Hold,
 	Ragdoll,
 	Sway,
 	Lod,

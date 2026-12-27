@@ -135,6 +135,9 @@ runs_below :: proc(p: Shape_Profile, level: f32, min_len: int) -> []Run {
 // handle, or a stock.
 @(private = "file")
 HANDLE_MAX_WIDTH :: f32(4)
+// The most between a pistol grip and the magazine ahead of it (inches).
+@(private = "file")
+TRIGGER_GUARD :: f32(4.6)
 
 // The handles under drops wider than one, looked for lower down, where each
 // stands alone: a rifle's lower receiver hangs below its handguard, and the
@@ -254,6 +257,37 @@ find_pistol_grip :: proc(a: ^Weapon_Analysis) -> (Grip_Candidate, bool) {
 	if !pistol_like && trigger == nil && depth < 1.5 {
 		if run, score, deeper, why := best_handle(a, p, handles_under(p, runs, receiver_bottom, drop)); run.start >= 0 && deeper > max(depth, 1.5) {
 			chosen, best_score, best_reason = run, score, why
+		}
+	}
+	if !pistol_like && trigger == nil && analysis_part(a, .Magazine) == nil && chosen.start >= 0 {
+		// Nothing says which part is which: the deepest drop is the magazine
+		// when another handle hangs right behind it, across a trigger guard. A
+		// bullpup's magazine is further from its grip. Where the guard joins
+		// them into one drop they are told apart lower down.
+		handles := runs
+		if p_x(p, chosen.end) - p_x(p, chosen.start) > HANDLE_MAX_WIDTH + 1 && p_x(p, chosen.start) >= p.min_x + length * 0.12 {
+			handles = handles_under(p, {chosen}, receiver_bottom, drop)
+			if run, score, _, why := best_handle(a, p, handles); run.start >= 0 {
+				chosen, best_score, best_reason = run, score, why
+			}
+		}
+		for run in handles {
+			gap := p_x(p, chosen.start) - p_x(p, run.end)
+			width := p_x(p, run.end) - p_x(p, run.start) + p.bin_width
+			if run.end >= chosen.start || gap > TRIGGER_GUARD || width < 0.8 || width > HANDLE_MAX_WIDTH || p_x(p, run.start) < p.min_x + length * 0.12 {
+				continue
+			}
+			deepest := F32_MAX
+			for i in run.start ..= run.end {
+				if p_has(p, i) {
+					deepest = min(deepest, p.bottom[i])
+				}
+			}
+			if run.top - deepest >= 1.8 {
+				chosen = run
+				best_reason = fmt.tprintf("handle below the receiver (%s in), behind the magazine", num1(run.top - deepest))
+				break
+			}
 		}
 	}
 	if !pistol_like && p_x(p, chosen.start) < p.min_x + length * 0.12 && p_x(p, chosen.end) - p_x(p, chosen.start) > 5 {

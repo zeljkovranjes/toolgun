@@ -1,0 +1,18 @@
+{
+  "Title": "Hold item",
+  "Type": "library",
+  "Org": "local",
+  "Ident": "hold_item",
+  "Schema": 1,
+  "IncludeSourceFiles": false,
+  "Resources": null,
+  "PackageReferences": [],
+  "EditorReferences": null,
+  "Mounts": null,
+  "IsStandaloneOnly": false,
+  "Metadata": {
+    "Summary": "Characters hold items properly in Movie Maker. Made by Toolgun, which does the work.",
+    "Description": "Adds Hold item to Movie Maker's selection menu. Toolgun installs and updates this library.",
+    "WebsiteUrl": "https://sbox.chomnr.com/toolgun/hold-item"
+  }
+}
