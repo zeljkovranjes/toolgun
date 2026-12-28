@@ -3,6 +3,7 @@ package main
 import "core:fmt"
 import "core:path/filepath"
 import "core:strings"
+import "core:sync"
 
 import sdl "vendor:sdl3"
 
@@ -23,8 +24,8 @@ Project_State :: struct {
 	// Counts the projects opened, so that a tool's window sees that another
 	// one was (project_follow).
 	opened:  int,
-	// Of the last one counted.
-	directory, title: string,
+	// Of the last one counted: its folder, .sbproj and title.
+	directory, file, title: string,
 	// The list of the bar at the top, and whether the project comes from it.
 	switching: Choice_Menu,
 	switch_open, switched: bool,
@@ -67,9 +68,14 @@ project_poll :: proc() {
 		s.shown, s.loading = s.loading, nil
 		if s.shown.ok {
 			s.path = strings.clone(s.shown.project.path, ui.ctx.allocator)
-			if directory := project_directory(); directory != s.directory {
-				project_move_editor()
-				s.directory = strings.clone(directory, ui.ctx.allocator)
+			// One that cannot be read is no other project: s&box and the tools stay.
+			if directory := s.shown.project.project.directory; s.shown.project.error != "" {
+				if s.switched {
+					go(.Project)
+				}
+			} else if directory != s.directory && !app.services.files.same(directory, s.directory) {
+				project_move_editor(directory)
+				s.directory, s.file = strings.clone(directory, ui.ctx.allocator), strings.clone(s.path, ui.ctx.allocator)
 				s.title = strings.clone(project_title(s.shown.project), ui.ctx.allocator)
 				s.opened += 1
 				for &w in windows {
@@ -101,10 +107,10 @@ project_poll :: proc() {
 	model_index_poll()
 }
 
-// The folder of the project open in Toolgun; "" when none is.
+// The folder of the project open in Toolgun; "" when none is. One that cannot
+// be read leaves the one before.
 project_directory :: proc() -> string {
-	shown := app.project.shown
-	return shown != nil && shown.ok ? shown.project.project.directory : ""
+	return app.project.directory
 }
 
 // The project a tool starts with: the one open in Toolgun, else the one it
@@ -127,22 +133,24 @@ project_follow :: proc(seen: ^int) -> (directory: string, changed: bool) {
 // The s&box editor follows: the one with the last project closes and this one
 // opens. s.directory is still the last one's.
 @(private = "file")
-project_move_editor :: proc() {
+project_move_editor :: proc(directory: string) {
 	s := &app.project
-	from, title := s.directory, s.title
+	from, title, asked := s.directory, s.title, false
 	if s.moving != nil {
-		// Still on its way out of the one before.
+		// Still on its way out of the one before, which may have been asked to close.
 		from, title = strings.clone(s.moving.folder, context.temp_allocator), strings.clone(s.moving.title, context.temp_allocator)
+		asked = usecases.progress_count(&s.moving.switching) > 0
 	}
 	job_drop(&s.moving)
 	s.unmoved = ""
-	if from == "" || from == project_directory() || app.engine == nil {
+	if from == "" || from == directory && !asked || app.engine == nil {
 		return
 	}
 	job := job_new(.Switch_Editor)
 	job.path = job_text(job, s.path)
 	job.folder = job_text(job, from)
 	job.title = job_text(job, title)
+	job.on = asked
 	job.engine = app.engine
 	s.moving = job_go(job)
 }
@@ -154,7 +162,7 @@ project_close :: proc() {
 	job_drop(&s.loading)
 	job_drop(&s.opening)
 	job_drop(&s.moving)
-	s.path, s.directory, s.title, s.message, s.command, s.unmoved = "", "", "", "", "", ""
+	s.path, s.directory, s.file, s.title, s.message, s.command, s.unmoved = "", "", "", "", "", "", ""
 	if app.screen == .Project {
 		go(.Home)
 	}
@@ -173,6 +181,21 @@ project_bar :: proc() {
 	}
 	name := s.shown != nil && s.shown.ok ? project_title(s.shown.project) : filepath.stem(s.path)
 	menu := min(f32(240), ui.width / ui.scale * 0.4)
+	failed := s.shown != nil && (!s.shown.ok || s.shown.project.error != "")
+	note, action := "", ""
+	held := s.moving != nil && sync.atomic_load(&s.moving.switching.held)
+	switch {
+	case held:
+		note, action = "Movie Maker has a change that is not applied.", "Close anyway"
+	case s.moving != nil && job_slow(s.moving, 500):
+		note, action = fmt_tprint("Closing ", s.moving.title, " in s&box…"), "Leave it open"
+		if s.moving.folder == project_directory() {
+			note, action = fmt_tprint("Opening ", s.moving.title, " again once s&box has closed…"), "Do not open"
+		}
+	case s.moving == nil:
+		note = s.unmoved
+	}
+	room := max(ui.width / ui.scale - menu - 150, 0)
 	if clay.UI(clay.ID("project-bar"))({
 		layout = {sizing = {grow(), fixed(PROJECT_BAR_HEIGHT)}, padding = {pxu(SPACE_3), pxu(SPACE_2), 0, 0}, childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
 		backgroundColor = t.accent,
@@ -190,20 +213,27 @@ project_bar :: proc() {
 			border = action_focus(focused),
 			clip = {horizontal = true},
 		}) {
-			label("Current project:", t.on_accent, SIZE_BODY, wrap = .None)
-			room := ui.width / ui.scale - menu - 150
-			label(elide(name, .Semibold, pxu(SIZE_BODY), px(room)), t.on_accent, SIZE_BODY, .Semibold, .None)
+			label(failed ? "Could not open:" : "Current project:", t.on_accent, SIZE_BODY, wrap = .None)
+			label(elide(name, .Semibold, pxu(SIZE_BODY), px(note != "" ? room * 0.4 : room)), t.on_accent, SIZE_BODY, .Semibold, .None)
 			if hovered(id) {
 				tooltip(s.path)
 			}
 		}
-		if s.moving != nil && job_slow(s.moving, 500) {
-			label(fmt_tprint("Closing ", s.moving.title, " in s&box…"), t.on_accent, SIZE_SMALL, wrap = .None)
-			if button("project-bar-stay", "Leave it open") {
-				job_drop(&s.moving)
+		if note != "" {
+			note_id := clay.ID("project-bar-note")
+			if clay.UI(note_id)({}) {
+				label(elide(note, .Regular, pxu(SIZE_SMALL), px(max(room * 0.6 - (action != "" ? 110 : 0), 60))), t.on_accent, SIZE_SMALL, wrap = .None)
+				if hovered(note_id) {
+					tooltip(note, .Regular)
+				}
 			}
-		} else if s.unmoved != "" {
-			label(s.unmoved, t.on_accent, SIZE_SMALL, wrap = .None)
+			if action != "" && button("project-bar-stay", action) {
+				if held {
+					sync.atomic_store(&s.moving.switching.anyway, true)
+				} else {
+					job_drop(&s.moving)
+				}
+			}
 		}
 		project_switcher(menu)
 	}
@@ -243,7 +273,7 @@ project_switcher :: proc(width: f32) {
 
 // The .sbproj open in Toolgun; "" when none is.
 project_file :: proc() -> string {
-	return project_directory() != "" ? app.project.shown.project.path : ""
+	return app.project.file
 }
 
 // Puts a text Toolgun works out into a field. What the user typed there stays,
@@ -518,5 +548,5 @@ project_start_editor :: proc(path: string) {
 	job.path = job_text(job, path)
 	job.engine = app.engine
 	s.opening = job_go(job)
-	s.message = ""
+	s.message, s.unmoved = "", ""
 }

@@ -2,6 +2,9 @@ package adapters
 
 import "core:c"
 import "core:dynlib"
+import "core:fmt"
+import "core:os"
+import "core:strconv"
 import "core:strings"
 
 @(private = "file")
@@ -56,6 +59,17 @@ close_windows :: proc(pids: []int, title: string) -> (asked, able: bool) {
 		x.XCloseDisplay(display)
 		x.XSetErrorHandler(before)
 	}
+	// Under Flatpak a window names its program by the number it has in there.
+	known := make([dynamic]int, context.temp_allocator)
+	for pid in pids {
+		append(&known, pid)
+		status, _ := os.read_entire_file(fmt.tprintf("/proc/%d/status", pid), context.temp_allocator)
+		_, _, inside := strings.partition(string(status), "NSpid:")
+		inside, _, _ = strings.partition(inside, "\n")
+		if numbers := strings.fields(inside, context.temp_allocator); len(numbers) > 1 {
+			append(&known, strconv.parse_int(numbers[len(numbers) - 1]) or_else pid)
+		}
+	}
 	root := x.XDefaultRootWindow(display)
 	read :: proc(x: ^X, display: rawptr, window: XID, name: cstring) -> (value: rawptr, count: int) {
 		type: Atom
@@ -79,7 +93,7 @@ close_windows :: proc(pids: []int, title: string) -> (asked, able: bool) {
 			x.XFree(value)
 		}
 		ours := false
-		for p in pids {
+		for p in known {
 			ours ||= p == pid
 		}
 		if !ours {

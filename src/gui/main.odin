@@ -72,6 +72,10 @@ main :: proc() {
 		os.exit(1)
 	}
 	defer sdl.Quit()
+	when ODIN_OS == .Linux {
+		sdl.SetX11EventHook(clicks_hook, nil)
+		sdl.SetEventFilter(clicks_filter, nil)
+	}
 
 	wake_event = sdl.RegisterEvents(1)
 	follow_theme()
@@ -141,6 +145,27 @@ main :: proc() {
 		if shot.path != "" && shot_taken(busy) {
 			running = false
 		}
+	}
+}
+
+when ODIN_OS == .Linux {
+	@(private = "file")
+	clicks: adapters.X11_Clicks
+
+	@(private = "file")
+	clicks_hook :: proc "c" (data, event: rawptr) -> bool {
+		adapters.x11_clicks_event(&clicks, event)
+		return true
+	}
+
+	// SDL calls it as it handles the X event the hook saw.
+	@(private = "file")
+	clicks_filter :: proc "c" (data: rawptr, event: ^sdl.Event) -> bool {
+		#partial switch event.type {
+		case .MOUSE_BUTTON_DOWN, .MOUSE_BUTTON_UP:
+			return !adapters.x11_click_copied(&clicks, event.type == .MOUSE_BUTTON_DOWN, event.button.button)
+		}
+		return true
 	}
 }
 

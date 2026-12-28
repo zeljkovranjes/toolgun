@@ -247,7 +247,11 @@ absolute_path :: proc(path: string, allocator: runtime.Allocator) -> string {
 same :: proc(a, b: string) -> bool {
 	info_a, err_a := os.stat(a, context.temp_allocator)
 	info_b, err_b := os.stat(b, context.temp_allocator)
-	return err_a == nil && err_b == nil && os.same_file(info_a, info_b)
+	if err_a != nil || err_b != nil {
+		return false
+	}
+	// Windows compares their paths, and takes no notice of upper and lower case.
+	return os.same_file(info_a, info_b) || ODIN_OS == .Windows && strings.equal_fold(info_a.fullpath, info_b.fullpath)
 }
 
 @(private = "file")

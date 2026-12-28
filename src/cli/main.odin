@@ -8,6 +8,7 @@ import "core:os"
 import "core:strings"
 
 import "../adapters"
+import "../presenters"
 import "../usecases"
 
 EXIT_OK :: 0
@@ -171,8 +172,9 @@ Usage:
                           [--max-error PERCENT] [--pixel-error PX] [--no-lods]
                           [--collision hulls|hull|box|sphere|capsule|none] [--hulls N]
                           [--hull-vertices N] [--resolution VOXELS] [--surface NAME]
-                          [--no-backup] [--dry-run] [--json] [--timing] [--engine DIR]
-  toolgun motionbricks clip FILE --to NEW.clip.json [--clip NAME] [--overwrite] [--engine DIR]
+                          [--replace-ragdoll] [--no-backup] [--dry-run] [--json]
+                          [--timing] [--engine DIR]
+  toolgun motionbricks clip FILE --to NEW.clip.json [--clip NAME] [--overwrite] [--engine DIR] (disabled)
   toolgun convert FILE --to NEW.fbx|.glb|.gltf|.bvh [--model MODEL.pmx] [--clips NAME,...]
                           [--animation-only] [--overwrite] [--dry-run] [--json]
   toolgun breakable MODEL [--to NEW.vmdl] [--reset]
@@ -447,18 +449,24 @@ says nothing is listed switched off. Each bone of a swayed chain gets a physics 
 weld, a spring that returns it to its pose, softer towards the chain's end and
 slower for a longer chain: what s&box's own hair is made of. The chain's first bone
 is held to the nearest bone above it that has a body (a ragdoll's), or to a small
-body of its own on the bone it hangs from. --set changes a chain by its first bone's
-name: a preset (off, tail, hair, ears, bounce, skirt, fluff, ribbon, charm,
-whisker, antenna, wingtip, tentacle), stiffness (swings a second)
-and damping (1 settles without swinging past); a bone no chain starts with becomes a
-chain of its own. joint= says what holds its bones: weld (the default), conical
-(swing=, twist= in degrees), revolute (a hinge: min=, max= in degrees), spherical
-(hangs loose), prismatic (slides: min=, max= in centimetres, seen only in a
-ragdoll) or null (nothing holds it). axis=side, front or bone is the way a revolute
-or prismatic moves; spring=off lets a conical, revolute or prismatic hang loose. The
-nodes go into a "Loose_bones" folder in the model's PhysicsShapeList and
-PhysicsJointList, the model backed up first and nothing else in it changed; run again, it starts from what the model has. A mesh file needs --to: a
-new model is made of it with its materials and textures. s&box simulates these
+body of its own on the bone it hangs from. A flap or a skirt beside legs without
+bodies gets small, weightless ones to lie on. --set changes a chain by its first
+bone's name: a preset (off, tail, hair, ears, bounce, skirt, fluff, ribbon, charm,
+whisker, antenna, wingtip, tentacle, flap, wire), stiffness (swings a second)
+and damping (1 settles without swinging past). flap brings a hinge that opens away
+from the body and wire a loose conical, unless the chain's joint was set before; a
+bone no chain starts with becomes a chain of its own. joint= says what holds its
+bones: weld (the default), conical (swing=, twist= in degrees), revolute (a hinge:
+min=, max= in degrees), spherical (hangs loose), prismatic (slides: min=, max= in
+centimetres, seen only in a ragdoll) or null (nothing holds it). axis=side, front,
+bone or width (across a flat chain's own width, where that is neither of the
+body's) is the way a revolute or prismatic moves; spring=off lets a conical,
+revolute or prismatic hang loose. end=BONE fastens the chain's far end to a second
+bone, a hose's or a strap's (end=off lets it go). The nodes go into a "Loose_bones"
+folder in the model's PhysicsShapeList, PhysicsJointList and PhysicsBodyMarkupList,
+the model backed up first and nothing else in it changed; run again, it starts from
+what the model has. A mesh file needs --to: a new model is made of it with its
+materials and textures. s&box simulates these
 bones when the model is worn on another (hair, clothing) and when it ragdolls.
 
 lod makes levels of detail and collision for any model (a VMDL, FBX, glTF/GLB, OBJ
@@ -472,7 +480,9 @@ model's size (2; 0 for no limit), and a level that saves under a tenth of the
 triangles of the one before is left out. Collision (--collision) is convex hulls
 split by V-HACD 4 (at most --hulls, 16, of --hull-vertices, 32, each; a model that
 fills its convex hull to within 10% gets that one hull, or a box), one hull,
-a box, a sphere or a capsule; a skinned model gets none unless asked. Each
+a box, a sphere or a capsule. A model that has collision keeps it unless one is
+asked for; one with a ragdoll, joints or a skin keeps it even then, unless
+--replace-ragdoll says to write over it. Each
 shape's surface is guessed from the materials it covers (--surface sets one for
 all). The levels are written as DMX files beside the model and listed in its
 LODGroupList, the shapes in its PhysicsShapeList, the model backed up first and
@@ -508,7 +518,7 @@ skeleton: its .pmx or .pmd is the one beside it, or --model. A BVH holds one mot
 several clips are a file each; --clips takes only those named. --animation-only leaves out
 the meshes and all that is on them, and keeps the skeleton and the clips.
 
-motionbricks clip writes a person's motion (FBX, BVH, glTF, GLB, VRM, MMD, VMDL) as a
+motionbricks clip (disabled) writes a person's motion (FBX, BVH, glTF, GLB, VRM, MMD, VMDL) as a
 .clip.json on the skeleton MotionBricks uses, for a pose in the Motion editor. --clip
 takes one of several clips by its name; the first is taken without it.
 
@@ -537,7 +547,8 @@ the pieces of the last time. A mesh file needs --to.
 face copies facial expressions, visemes and blend shapes from a head that has
 them (SOURCE: FBX, glTF/GLB, VRM, DMX, an s&box model, or citizen for the
 install's Citizen) onto one that has not (TARGET: a head, or a whole character,
-as FBX, glTF/GLB, VRM or DMX), by deformation transfer (Sumner and Popovic 2004).
+as FBX, glTF/GLB, VRM or DMX, or an s&box model made of one such file, which is
+read instead), by deformation transfer (Sumner and Popovic 2004).
 The heads are matched by markers found on their geometry (eye corners, nose tip,
 mouth corners, lips, chin, ears), or placed by hand in a --markers file
 (--save-markers writes the ones used, to edit), then the source is fitted onto
@@ -809,7 +820,7 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 	case "lod":
 		return lod_command(s, args[1:])
 	case "motionbricks":
-		return motionbricks_command(s, args[1:])
+		return presenters.MOTIONBRICKS ? motionbricks_command(s, args[1:]) : usage_error(presenters.MOTIONBRICKS_DISABLED)
 	case "convert":
 		return convert_command(s, args[1:])
 	case "breakable":

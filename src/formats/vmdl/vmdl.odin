@@ -115,6 +115,7 @@ read :: proc(text: string, loader: Loader, allocator := context.allocator) -> (r
 			body_groups = r.body_groups,
 			physics = {
 				shapes = r.physics.shapes[:],
+				meshes = r.physics.meshes[:],
 				joints = r.physics.joints[:],
 				hitboxes = r.physics.hitboxes[:],
 				markups = r.physics.markups[:],
@@ -169,15 +170,22 @@ read_document :: proc(r: ^Reading, text: string, depth: int) -> (error: string) 
 
 @(private)
 visit :: proc(r: ^Reading, node: kv3.Value, depth: int) {
-	// ModelDoc compiles nothing of a disabled node.
-	if kv3.get_bool(node, "disabled") {
+	if is_disabled(node) {
 		return
 	}
 	class := kv3.get_string(node, "_class")
-	if read_physics_node(&r.physics, node, class) {
+	if !r.physics.piece && read_physics_node(&r.physics, node, class) {
 		return
 	}
 	switch class {
+	case "BreakPieceList":
+		saved := r.physics.piece
+		r.physics.piece = true
+		for c in kv3.get_array(node, "children") {
+			visit(r, c, depth)
+		}
+		r.physics.piece = saved
+		return
 	case "Folder", "HitboxSet":
 		// Folders name the shapes and joints in them; a set names its hitboxes.
 		saved_folder, saved_set := r.physics.folder, r.physics.set

@@ -221,7 +221,9 @@ duo_write_start :: proc() {
 	if d.append {
 		job.duo_request.append = true
 	} else {
-		job.duo_request.to = job_text(job, project_folder(strings.trim_space(field_text(&d.folder))))
+		if folder := strings.trim_space(field_text(&d.folder)); folder != "" {
+			job.duo_request.to = job_text(job, project_folder(folder))
+		}
 	}
 	job.on = true
 	job.engine = app.engine

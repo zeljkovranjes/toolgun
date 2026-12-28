@@ -248,7 +248,7 @@ ragdoll_write :: proc(s: Services, session: Ragdoll_Session, ragdoll: domain.Rag
 			append(&files, Output_File{path = backup, kind = .Backup, note = filepath.base(path)})
 		}
 		append(&files, Output_File{path = path, kind = .Model, note = "physics and hitboxes"})
-		inherited := len(source.physics.shapes) > 0 && .Shapes not_in own
+		inherited := vmdl.physics_shape_count(source.physics) > 0 && .Shapes not_in own
 		if inherited {
 			append(&notes, "the model's prefabs bring a ragdoll of their own: ModelDoc then lists both; remove the prefab's lists in ModelDoc if it is not wanted")
 		}
@@ -259,7 +259,7 @@ ragdoll_write :: proc(s: Services, session: Ragdoll_Session, ragdoll: domain.Rag
 		}
 		// Loose-bone bodies and joints (sway) live in the lists just
 		// replaced: they go back in as they were.
-		if kept, _ := vmdl.read_sway(text, context.temp_allocator); !vmdl.sway_empty(kept) && lists >= {.Shapes, .Joints} {
+		if kept, _ := vmdl.read_sway(text, context.temp_allocator); !vmdl.sway_empty(kept) && lists & {.Shapes, .Joints, .Markups} != {} {
 			if spliced, splice_error = vmdl.splice_sway(spliced, kept); splice_error != "" {
 				return result, splice_error
 			}

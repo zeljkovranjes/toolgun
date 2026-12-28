@@ -1,7 +1,9 @@
 package domain
 
 import "core:fmt"
+import "core:math"
 import "core:math/linalg"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 
@@ -53,10 +55,520 @@ sway_bone_index :: proc(skeleton: Skeleton) -> map[string]int {
 	return names
 }
 
+// What the skin says of each bone: whether it or a bone below it carries any,
+// and, of the skin it carries most, how far that reaches and where its middle is.
+@(private)
+Sway_Skin :: struct {
+	skinned:   bool,
+	low, high: [3]f32,
+	carries:   []bool,
+	reach:     []f32,
+	middle:    [][3]f32,
+}
+
+// The bone a vertex follows most, -1 for none.
+@(private = "file")
+sway_strongest :: proc(m: Mesh, v, bone_count: int) -> int {
+	strongest, most := -1, f32(0)
+	for joint, k in m.joints[v] {
+		if j := int(joint); j < bone_count && m.weights[v][k] > max(most, 0.01) {
+			strongest, most = j, m.weights[v][k]
+		}
+	}
+	return strongest
+}
+
+@(private)
+sway_skin :: proc(skeleton: Skeleton, meshes: []Mesh, position: [][3]f32) -> (skin: Sway_Skin) {
+	n := len(skeleton.bones)
+	skin.carries = make([]bool, n, context.temp_allocator)
+	skin.reach = make([]f32, n, context.temp_allocator)
+	skin.middle = make([][3]f32, n, context.temp_allocator)
+	held := make([]f32, n, context.temp_allocator)
+	skin.low, skin.high = position[0], position[0]
+	for m in meshes {
+		skin.skinned ||= len(m.joints) > 0
+		for v in 0 ..< min(len(m.joints), len(m.weights), len(m.positions)) {
+			for joint, k in m.joints[v] {
+				if int(joint) < n && m.weights[v][k] > 0.01 {
+					skin.carries[joint] = true
+				}
+			}
+			if b := sway_strongest(m, v, n); b >= 0 {
+				at := m.positions[v]
+				skin.low, skin.high = linalg.min(skin.low, at), linalg.max(skin.high, at)
+				skin.reach[b] = max(skin.reach[b], linalg.length(at - position[b]))
+				skin.middle[b] += at
+				held[b] += 1
+			}
+		}
+	}
+	for &c, i in skin.middle {
+		c = held[i] > 0 ? c / held[i] : position[i]
+	}
+	for i := n - 1; i >= 0; i -= 1 {
+		if p := skeleton.bones[i].parent; p >= 0 && skin.carries[i] {
+			skin.carries[p] = true
+		}
+	}
+	return
+}
+
+// A chain's last stretch: it points at the middle of the skin its last bone
+// carries (else on the way the chain came), as far as that skin reaches.
+@(private)
+sway_set_tip :: proc(chain: ^Sway_Chain, skin: Sway_Skin, position: [][3]f32, up: [3]f32, height: f32) {
+	end := chain.bones[len(chain.bones) - 1]
+	middle := skin.middle[end] - position[end]
+	way := middle
+	if linalg.length(way) < height * 0.005 {
+		way = position[end] - position[len(chain.bones) > 1 ? chain.bones[len(chain.bones) - 2] : chain.attach]
+	}
+	chain.tip_way = linalg.length(way) > 1e-6 ? linalg.normalize(way) : -up
+	// Twice as far as the middle of that skin, and no further than it reaches.
+	chain.tip = skin.reach[end] > 0 ? min(skin.reach[end], max(linalg.length(middle) * 2, height * 0.01)) : height * 0.03
+}
+
+// How thick each strand is: how far, on average, the skin a bone carries
+// most lies from the bone's own stretch (unless thick is false: the model has
+// said it already). And, for a flap, which way it opens.
+@(private)
+sway_fit :: proc(chains: []Sway_Chain, meshes: []Mesh, rig: Rig, height: f32, thick := true) {
+	n := len(rig.position)
+	owner := make([]int, n, context.temp_allocator)
+	place := make([]int, n, context.temp_allocator)
+	away := make([]f32, n, context.temp_allocator)
+	held := make([]f32, n, context.temp_allocator)
+	// How the skin of each chain spreads across it (the sums of a matrix).
+	spread := make([]matrix[3, 3]f32, len(chains), context.temp_allocator)
+	for &o in owner {
+		o = -1
+	}
+	for c, ci in chains {
+		for b, k in c.bones {
+			owner[b], place[b] = ci, k
+		}
+	}
+	for m in meshes {
+		for v in 0 ..< min(len(m.joints), len(m.weights), len(m.positions)) {
+			bone := sway_strongest(m, v, n)
+			if bone < 0 || owner[bone] < 0 {
+				continue
+			}
+			c := chains[owner[bone]]
+			k := place[bone]
+			a := rig.position[bone]
+			b := k + 1 < len(c.bones) ? rig.position[c.bones[k + 1]] : a + c.tip_way * c.tip
+			ab := b - a
+			along := linalg.dot(ab, ab) > 0 ? clamp(linalg.dot(m.positions[v] - a, ab) / linalg.dot(ab, ab), 0, 1) : 0
+			off := m.positions[v] - (a + ab * along)
+			away[bone] += linalg.length(off)
+			held[bone] += 1
+			spread[owner[bone]] += linalg.outer_product(off, off)
+		}
+	}
+	for &c, ci in chains {
+		for b, k in c.bones {
+			if thick {
+				radius := held[b] > 0 ? away[b] / held[b] : sway_default_radius(c.length / f32(len(c.bones)))
+				c.radii[k] = clamp(radius, height * 0.004, height * 0.05)
+			}
+		}
+		// Only bodies that share a joint pass through each other. The two on
+		// either side of a bone are no thicker than leaves its stretch between
+		// them, or they push the chain crooked. Where that would leave them too
+		// thin to hold a hinge straight, sway_body draws them back instead.
+		for k in 1 ..< len(c.bones) - 1 {
+			stretch := linalg.length(rig.position[c.bones[k + 1]] - rig.position[c.bones[k]])
+			if sway_short(stretch, height) {
+				continue
+			}
+			c.radii[k - 1], c.radii[k + 1] = min(c.radii[k - 1], stretch * 0.45), min(c.radii[k + 1], stretch * 0.45)
+		}
+		sway_face(&c, spread[ci], rig)
+	}
+}
+
+// What a chain's body weighs beside the one before it; a longer chain's a little
+// more, for its last to weigh this much of its first.
+@(private = "file")
+SWAY_LIGHTER :: 0.35
+@(private = "file")
+SWAY_LIGHTEST :: 0.0001
+
+// The highest frequency a weld's spring is given: past it s&box's solver adds
+// speed to a long chain, first in a ragdoll, and it never comes to rest.
+@(private = "file")
+SWAY_FIRMEST :: 70
+
+// What a leg's body weighs, there only for a flap to lie on (kilograms; 0
+// would leave it its shape's weight).
+@(private = "file")
+SWAY_WEIGHTLESS :: 0.05
+
+// Whether a stretch between two bones is too short to keep the bodies on
+// either side of it apart by their thickness alone.
+@(private = "file")
+sway_short :: proc(stretch, height: f32) -> bool {
+	return stretch * 0.45 < height * 0.004
+}
+
+// The body of a chain's bone at place k: from one end to the other in the
+// model, from the bone to the next or to the end of what the last one carries.
+// Beside a stretch of no length to speak of it starts or stops its own
+// thickness short of it.
+@(private)
+sway_body :: proc(c: Sway_Chain, k: int, position: [][3]f32, height: f32) -> (from, to: [3]f32) {
+	from = position[c.bones[k]]
+	last := k + 1 == len(c.bones)
+	to = last ? from + c.tip_way * c.tip : position[c.bones[k + 1]]
+	length := linalg.length(to - from)
+	if length < 1e-6 {
+		return
+	}
+	back := (to - from) / length * min(c.radii[k], length * 0.4)
+	if k >= 2 && sway_short(linalg.length(position[c.bones[k]] - position[c.bones[k - 1]]), height) {
+		from += back
+	}
+	if k + 2 < len(c.bones) && sway_short(linalg.length(position[c.bones[k + 2]] - position[c.bones[k + 1]]), height) {
+		to -= back
+	}
+	return
+}
+
+// How much stronger than one bone alone needs it each swayed bone's spring is
+// to be. s&box gives a weld's spring the strength that swings the one body it
+// holds about its own middle; a chain's first bone carries all the others, on a
+// long arm. The square root of what hangs from the bone (as it turns about the
+// bone) over that body's own share: times the frequency and the damping, and the
+// chain swings as often as they say. 1 for a bone no chain sways.
+//
+// mass is what each body is to weigh (kilograms): SWAY_LIGHTER of the one before
+// it. Bodies alike would have a chain's first spring outdo its last a hundred
+// times over, more than the solver can hold; this way a chain of twelve is as
+// steady as one of three. A loose chain's bodies weigh alike, for it to swing as
+// one. No spring is set above SWAY_FIRMEST (scale is what brings a chain's down
+// to it): one stronger throws the chain about, and none could be seen to give.
+@(private)
+sway_strength :: proc(chains: []Sway_Chain, skeleton: Skeleton, position: [][3]f32, height: f32) -> (strength, mass, scale: []f32) {
+	n := len(skeleton.bones)
+	strength = make([]f32, n, context.temp_allocator)
+	mass = make([]f32, n, context.temp_allocator)
+	scale = make([]f32, len(chains), context.temp_allocator)
+	turn := make([]f32, n, context.temp_allocator)
+	carried := make([]f32, n, context.temp_allocator)
+	middle := make([][3]f32, n, context.temp_allocator)
+	for c in chains {
+		if !c.settings.on || c.attach < 0 {
+			continue
+		}
+		for b, k in c.bones {
+			// A capsule of one density: a cylinder and the ball of its two ends.
+			from, to := sway_body(c, k, position, height)
+			l, r := linalg.length(to - from), max(c.radii[k], 1e-4)
+			tube, ball := r * r * l, r * r * r * 4 / 3
+			mass[b] = tube + ball
+			turn[b] = (tube * (l * l / 12 + r * r / 4) + ball * (r * r * 2 / 5 + l * l / 4 + l * r * 3 / 8)) / mass[b]
+			middle[b] = (from + to) / 2
+		}
+	}
+	// A chain hung from the body weighs what its bodies would of water, on a
+	// body as tall as a person; one hung from another goes on where that is.
+	for c in chains {
+		if !c.settings.on || c.attach < 0 {
+			continue
+		}
+		lighter: f32 = c.hold.loose ? 1 : max(SWAY_LIGHTER, math.pow(SWAY_LIGHTEST, 1 / f32(max(len(c.bones) - 1, 1))))
+		whole, shares, share := f32(0), f32(0), f32(1)
+		for b in c.bones {
+			whole += mass[b]
+			shares += share
+			share *= lighter
+		}
+		share = 1
+		for b in c.bones {
+			mass[b] = whole * math.PI / (height * height * height) * 6100 * share / shares
+			share *= lighter
+		}
+	}
+	above :: proc(skeleton: Skeleton, mass: []f32, bone: int) -> int {
+		p := skeleton.bones[bone].parent
+		for p >= 0 && mass[p] == 0 {
+			p = skeleton.bones[p].parent
+		}
+		return p
+	}
+	for b in 0 ..< n {
+		if mass[b] == 0 {
+			continue
+		}
+		if p := above(skeleton, mass, b); p >= 0 {
+			mass[b] = min(mass[b], mass[p])
+		}
+		turn[b] *= mass[b]
+		for at := b; at >= 0; at = above(skeleton, mass, at) {
+			arm := middle[b] - position[at]
+			carried[at] += turn[b] + mass[b] * linalg.dot(arm, arm)
+		}
+	}
+	for b in 0 ..< n {
+		strength[b] = 1
+		if mass[b] > 0 {
+			own := turn[b]
+			if p := above(skeleton, mass, b); p >= 0 {
+				own = own * turn[p] / (own + turn[p])
+			}
+			strength[b] = math.sqrt(carried[b] / own)
+		}
+	}
+	// Each bone now swings as often as the setting on the one before it. As
+	// their bends add up the whole chain swings slower: how much slower is its
+	// lowest mode, found by bending it under its own swing a few times over.
+	Bend :: struct {
+		off, turned: f32,
+	}
+	for c in chains {
+		count := len(c.bones)
+		if !c.settings.on || c.attach < 0 || count < 2 {
+			continue
+		}
+		bend := make([]Bend, count, context.temp_allocator)
+		next := make([]Bend, count, context.temp_allocator)
+		for b, k in c.bones {
+			bend[k] = {linalg.length(middle[b] - position[c.bones[0]]), 1}
+		}
+		pace: f32 = 1
+		for _ in 0 ..< 4 {
+			slice.zero(next)
+			for hinge, i in c.bones {
+				load: f32
+				for b, k in c.bones[i:] {
+					load += mass[b] * bend[i + k].off * linalg.length(middle[b] - position[hinge]) + turn[b] * bend[i + k].turned
+				}
+				taper := sway_taper(i, count)
+				angle := load / (carried[hinge] * taper * taper)
+				for b, k in c.bones[i:] {
+					next[i + k].off += angle * linalg.length(middle[b] - position[hinge])
+					next[i + k].turned += angle
+				}
+			}
+			given, taken, most: f32
+			for b, k in c.bones {
+				given += mass[b] * bend[k].off * next[k].off + turn[b] * bend[k].turned * next[k].turned
+				taken += mass[b] * next[k].off * next[k].off + turn[b] * next[k].turned * next[k].turned
+				most = max(most, next[k].turned)
+			}
+			pace = math.sqrt(given / taken)
+			for &b, k in bend {
+				b = {next[k].off / most, next[k].turned / most}
+			}
+		}
+		for b in c.bones {
+			strength[b] /= pace
+		}
+	}
+	for c, ci in chains {
+		firmest: f32
+		for b, k in c.bones {
+			firmest = max(firmest, c.settings.stiffness * strength[b] * sway_taper(k, len(c.bones)))
+		}
+		scale[ci] = firmest > SWAY_FIRMEST ? SWAY_FIRMEST / firmest : 1
+	}
+	return
+}
+
+// The most swings a second a chain can be given, where that is fewer than its
+// stiffness asks for; 0 where it is not.
+sway_most_swings :: proc(chains: []Sway_Chain, skeleton: Skeleton, height: f32, allocator := context.allocator) -> []f32 {
+	_, _, scale := sway_strength(chains, skeleton, sway_rest_positions(skeleton), height)
+	most := make([]f32, len(chains), allocator)
+	for c, i in chains {
+		if c.settings.on && !c.hold.loose && c.hold.joint != .Prismatic && scale[i] < 1 {
+			most[i] = c.settings.stiffness * scale[i]
+		}
+	}
+	return most
+}
+
+// How near a point is to the line between two others.
+@(private = "file")
+sway_off_line :: proc(p, a, b: [3]f32) -> f32 {
+	ab := b - a
+	l2 := linalg.dot(ab, ab)
+	return linalg.length(p - (a + ab * (l2 > 0 ? clamp(linalg.dot(p - a, ab) / l2, 0, 1) : 0)))
+}
+
+// How near two stretches come to each other: exact where an end of one is the
+// nearest, near enough where they cross.
+@(private = "file")
+sway_apart :: proc(a, b, c, d: [3]f32) -> (near: f32) {
+	near = max(f32)
+	for i in 0 ..= 8 {
+		u := f32(i) / 8
+		near = min(near, sway_off_line(a + (b - a) * u, c, d), sway_off_line(c + (d - c) * u, a, b))
+	}
+	return
+}
+
+// How far from the bone it is fastened to a chain's end may lie, of the body's
+// height.
+@(private = "file")
+SWAY_END_REACH :: 0.15
+
+// Fastens a chain's far end to a bone as well, bone -1 to let it go again. Says
+// why where it cannot be: the end stays as it was then.
+sway_fasten :: proc(chain: ^Sway_Chain, skeleton: Skeleton, bone: int, height, unit_meters: f32) -> string {
+	if bone < 0 {
+		chain.end = {}
+		return ""
+	}
+	name := skeleton.bones[bone].name
+	for at := bone; at >= 0; at = skeleton.bones[at].parent {
+		if at == chain.bones[0] {
+			return fmt.tprintf("%s is part of the chain or hangs from it. Choose a bone of the body.", name)
+		}
+	}
+	if bone == chain.attach && len(chain.bones) < 3 {
+		return fmt.tprintf("%s hangs from %s already, and is too short to be fastened there at both ends.", chain.name, name)
+	}
+	// The end is held where it is at rest: the bone, or a stretch from it to
+	// a bone below, has to pass near there.
+	position := sway_rest_positions(skeleton)
+	last := chain.bones[len(chain.bones) - 1]
+	end := position[last] + chain.tip_way * chain.tip
+	near := linalg.length(end - position[bone])
+	for b, i in skeleton.bones {
+		if b.parent == bone && i != chain.bones[0] {
+			near = min(near, sway_off_line(end, position[bone], position[i]))
+		}
+	}
+	if near > height * SWAY_END_REACH {
+		return fmt.tprintf("The end of %s is %.0f cm from %s, too far to fasten there. Move the end of the chain to it in the model first.", chain.name, near * unit_meters * 100, name)
+	}
+	chain.end = {bone, name}
+	return ""
+}
+
+// One of the body's leg bones, for flaps and skirts to lie on: where it runs
+// to and how thick it is.
+Sway_Leg :: struct {
+	bone:   int,
+	to:     [3]f32,
+	radius: f32,
+}
+
+// The body's thighs and shins, by the mapping or by their own names. Their
+// thickness is the s&box Human's for a leg this long, as a skirt's own skin
+// says nothing of the leg in it.
+sway_legs :: proc(skeleton: Skeleton, mapping: Bone_Mapping, allocator := context.allocator) -> []Sway_Leg {
+	rig := analyze(skeleton, context.temp_allocator)
+	legs := make([dynamic]Sway_Leg, 0, 4, allocator)
+	kinds := [3]Role_Kind{.Thigh, .Calf, .Foot}
+	for roles, side in ([2][3]Role{{.Thigh_L, .Calf_L, .Foot_L}, {.Thigh_R, .Calf_R, .Foot_R}}) {
+		bones := [3]int{-1, -1, -1}
+		for role, k in roles {
+			bones[k] = mapping.bones[role]
+			for name, i in rig.names {
+				if bones[k] < 0 && !name.helper && name.kind == kinds[k] && name.side == (side == 0 ? Side.Left : .Right) {
+					bones[k] = i
+				}
+			}
+		}
+		for share, k in ([2]f32{0.215, 0.145}) {
+			if bones[k] >= 0 && bones[k + 1] >= 0 {
+				from, to := rig.position[bones[k]], rig.position[bones[k + 1]]
+				append(&legs, Sway_Leg{bones[k], to, linalg.length(to - from) * share})
+			}
+		}
+	}
+	return legs[:]
+}
+
+// The body a leg gets for the flaps and skirts that hang beside it: from a bit
+// below the joint, and so thick that they lie on the leg, less their own
+// thickness; none (radius 0) where no such chain comes near, where one hangs
+// from the leg itself only, or where one would start out inside it.
+@(private = "file")
+sway_leg_body :: proc(leg: Sway_Leg, chains: []Sway_Chain, skeleton: Skeleton, position: [][3]f32, height: f32) -> (from: [3]f32, radius: f32) {
+	from = position[leg.bone]
+	from += (leg.to - from) * 0.2
+	thick, free := f32(0), max(f32)
+	for c in chains {
+		if !c.settings.on || c.attach < 0 || c.preset != .Flap && c.preset != .Skirt {
+			continue
+		}
+		own := false
+		for at := c.attach; at >= 0; at = skeleton.bones[at].parent {
+			own ||= at == leg.bone
+		}
+		if own {
+			continue
+		}
+		for _, k in c.bones {
+			a, b := sway_body(c, k, position, height)
+			if near := sway_apart(a, b, from, leg.to); near < leg.radius * 2.5 {
+				thick, free = max(thick, c.radii[k]), min(free, near - c.radii[k])
+			}
+		}
+	}
+	if thick == 0 {
+		return
+	}
+	radius = min(leg.radius - thick * 0.6 + height * 0.012, free * 0.95)
+	if least := leg.radius * 0.25; radius < least {
+		radius = free > least ? least : 0
+	}
+	return
+}
+
+// Which way a chain opens if it is a flap: across its width where its skin is
+// wide and thin, and away from the bone it hangs from.
+@(private = "file")
+sway_face :: proc(c: ^Sway_Chain, spread: matrix[3, 3]f32, rig: Rig) {
+	along := sway_along(c^, rig.position)
+	from := c.attach >= 0 ? rig.position[c.bones[0]] - rig.position[c.attach] : [3]f32{}
+	from -= along * linalg.dot(from, along)
+	out := from
+	u := linalg.normalize(linalg.orthogonal(along))
+	v := linalg.cross(along, u)
+	uu, uv, vv := linalg.dot(u, spread * u), linalg.dot(u, spread * v), linalg.dot(v, spread * v)
+	half := math.sqrt((uu - vv) * (uu - vv) / 4 + uv * uv)
+	// Its width is more than twice its thickness.
+	if wide, thin := (uu + vv) / 2 + half, (uu + vv) / 2 - half; wide > 4 * max(thin, 0) && wide > 0 {
+		turn := 0.5 * math.atan2(2 * uv, uu - vv)
+		out = linalg.cross(along, u * math.cos(turn) + v * math.sin(turn))
+	}
+	c.out, c.face, c.side = {}, .Side, 0
+	wide_way := linalg.length(out) > 1e-6 ? linalg.normalize(out) : {}
+	best: f32
+	for axis in ([2]Sway_Axis{.Side, .Front}) {
+		_, direction := sway_way(rig, along, axis)
+		if near := linalg.dot(out, direction); abs(near) > best {
+			best, c.face = abs(near), axis
+			// Which of the two ways is out: none where the bone it hangs
+			// from lies in the flap's own plane.
+			lies := linalg.dot(from, out) * near
+			c.side = abs(lies) < 0.1 * linalg.length(from) * linalg.length(out) * abs(near) ? 0 : lies > 0 ? 1 : -1
+		}
+	}
+	if out == from {
+		return
+	}
+	// A flap that faces between the body's own ways has a hinge of its own.
+	c.out = linalg.dot(from, wide_way) < 0 ? -wide_way : wide_way
+	line := linalg.cross(along, c.out)
+	for axis in ([2]Sway_Axis{.Side, .Front}) {
+		if abs(linalg.dot(line, sway_joint_line(rig, {joint = .Revolute, axis = axis}, along, along))) >= SWAY_NEAR_AXIS {
+			return
+		}
+	}
+	c.face, c.side = .Width, abs(c.side)
+}
+
 // A chain made by hand: bone and the bones in a line below it, up to a fork
 // or a bone a chain already has. A root has no anchor. Never include
 // controls in the physics chain, even on a hand-picked branch.
-sway_chain_from :: proc(skeleton: Skeleton, chains: []Sway_Chain, bone: int, allocator := context.allocator) -> (chain: Sway_Chain, ok: bool) {
+sway_chain_from :: proc(skeleton: Skeleton, meshes: []Mesh, chains: []Sway_Chain, bone: int, height: f32, allocator := context.allocator) -> (chain: Sway_Chain, ok: bool) {
 	context.allocator = allocator
 	n := len(skeleton.bones)
 	if bone < 0 || bone >= n || skeleton.bones[bone].parent < 0 || sway_is_helper(skeleton.bones[bone].name) {
@@ -90,21 +602,24 @@ sway_chain_from :: proc(skeleton: Skeleton, chains: []Sway_Chain, bone: int, all
 		edited = true,
 		reason = "added by hand",
 	}
-	// Its last stretch runs on the way the chain came, as long as the bone
-	// before it (its own bone, for a lone one).
-	end := bones[len(bones) - 1]
-	before := len(bones) > 1 ? bones[len(bones) - 2] : chain.attach
-	way := before >= 0 ? position[end] - position[before] : [3]f32{}
-	chain.tip = linalg.length(way)
-	if chain.tip < 1e-4 {
-		chain.tip, way = 1, {0, 0, -1}
-	}
-	chain.tip_way = linalg.normalize(way)
-	sway_measure(&chain, position)
+	rig := analyze(skeleton, context.temp_allocator)
+	skin := sway_skin(skeleton, meshes, position)
 	chain.radii = make([]f32, len(bones))
-	for &r in chain.radii {
-		r = sway_default_radius(chain.length / f32(len(bones)))
+	if skin.carries[bones[len(bones) - 1]] {
+		sway_set_tip(&chain, skin, position, rig.up, height)
+	} else {
+		// Without skin it runs on the way the chain came, as long as the bone
+		// before it (its own bone, for a lone one).
+		end := bones[len(bones) - 1]
+		way := position[end] - position[len(bones) > 1 ? bones[len(bones) - 2] : chain.attach]
+		chain.tip = linalg.length(way)
+		if chain.tip < 1e-4 {
+			chain.tip, way = 1, {0, 0, -1}
+		}
+		chain.tip_way = linalg.normalize(way)
 	}
+	sway_measure(&chain, position)
+	sway_fit(slice.from_ptr(&chain, 1), meshes, rig, height)
 	return chain, true
 }
 
@@ -131,6 +646,10 @@ sway_split :: proc(chains: ^[dynamic]Sway_Chain, skeleton: Skeleton, index, at: 
 	sway_measure(&head, position)
 	sway_measure(&rest, position)
 	head.edited, rest.edited = true, true
+	head.end = {}
+	if sway_same_hold(whole.hold, sway_preset_hold(whole, whole.preset)) {
+		head.hold, rest.hold = sway_preset_hold(head, head.preset), sway_preset_hold(rest, rest.preset)
+	}
 	chains[index] = head
 	inject_at(chains, index + 1, rest)
 	return true
@@ -166,10 +685,15 @@ sway_merge :: proc(chains: ^[dynamic]Sway_Chain, skeleton: Skeleton, index: int,
 	copy(radii, head.radii)
 	copy(radii[len(head.radii):], tail.radii)
 	joined := &chains[index]
+	own := sway_same_hold(joined.hold, sway_preset_hold(joined^, joined.preset))
 	joined.bones, joined.radii = bones, radii
 	joined.tip, joined.tip_way = tail.tip, tail.tip_way
+	joined.end = tail.end
 	sway_measure(joined, sway_rest_positions(skeleton))
 	joined.edited = true
+	if own {
+		joined.hold = sway_preset_hold(joined^, joined.preset)
+	}
 	ordered_remove(chains, other)
 	return true
 }
@@ -215,6 +739,51 @@ sway_close :: proc(a, b: f32) -> bool {
 @(private)
 sway_same :: proc(a, b: Sway_Settings) -> bool {
 	return a.on == b.on && sway_close(a.stiffness, b.stiffness) && sway_close(a.damping, b.damping)
+}
+
+@(private)
+sway_same_hold :: proc(a, b: Sway_Hold) -> bool {
+	return a.joint == b.joint && a.loose == b.loose && a.axis == b.axis &&
+	       sway_close(a.swing, b.swing) && sway_close(a.twist, b.twist) && sway_close(a.low, b.low) && sway_close(a.high, b.high) && linalg.length(a.way - b.way) < 0.05
+}
+
+// What was typed, out of what a model's six decimals make of it.
+@(private = "file")
+sway_rounded :: proc(v: f32) -> f32 {
+	return math.round(v * 1000) / 1000
+}
+
+// Whether an older Toolgun wrote a chain: its welds hold the bones by a spring
+// that never lets them rest, and swing them slower than they say.
+@(private = "file")
+sway_older :: proc(g: vmdl.Sway_Group) -> bool {
+	for j in g.joints {
+		if j.class == .Weld && j.linear_frequency > 1000 {
+			return true
+		}
+	}
+	return false
+}
+
+// Whether a chain's strongest spring is the strongest there is, as it is where
+// more was asked for.
+@(private = "file")
+sway_at_firmest :: proc(g: vmdl.Sway_Group) -> bool {
+	most: f32
+	for j in g.joints {
+		most = max(most, j.angular_frequency)
+	}
+	return sway_close(most, SWAY_FIRMEST)
+}
+
+// Whether an older Toolgun wrote any of a model's sway.
+sway_outdated :: proc(sway: vmdl.Sway) -> bool {
+	for g in sway.groups {
+		if sway_older(g) {
+			return true
+		}
+	}
+	return false
 }
 
 // How much softer the bone at place of count is than the chain's first.
@@ -270,7 +839,7 @@ sway_folder_parse :: proc(name: string) -> (title: string, tint: [3]u8, tinted: 
 // The model's own folders, not detection, determine the enabled chains.
 // This preserves a hand-made chain even when it crosses a detection
 // boundary (e.g. a whole wing joined to its tip). Only the gaps are off.
-sway_apply_existing :: proc(chains: ^[dynamic]Sway_Chain, sway: vmdl.Sway, skeleton: Skeleton, height, node_scale: f32, allocator := context.allocator) {
+sway_apply_existing :: proc(chains: ^[dynamic]Sway_Chain, sway: vmdl.Sway, skeleton: Skeleton, meshes: []Mesh, height, node_scale: f32, allocator := context.allocator) {
 	context.allocator = allocator
 	n := len(skeleton.bones)
 	scale := node_scale > 0 ? node_scale : 1
@@ -293,7 +862,12 @@ sway_apply_existing :: proc(chains: ^[dynamic]Sway_Chain, sway: vmdl.Sway, skele
 		}
 	}
 	out := make([dynamic]Sway_Chain, 0, len(sway.groups))
-	for g in sway.groups {
+	stated := make([dynamic]f32, 0, len(sway.groups), context.temp_allocator)
+	springs_of := make([dynamic]bool, 0, len(sway.groups), context.temp_allocator)
+	older := make([dynamic]bool, 0, len(sway.groups), context.temp_allocator)
+	presets := make([dynamic]string, 0, len(sway.groups), context.temp_allocator)
+	for group in sway.groups {
+		g := group
 		for s in g.shapes {
 			if i, ok := names[strings.to_lower(s.bone, context.temp_allocator)]; ok {
 				radius[i] = s.radius * scale
@@ -302,6 +876,20 @@ sway_apply_existing :: proc(chains: ^[dynamic]Sway_Chain, sway: vmdl.Sway, skele
 		}
 		bones := make([dynamic]int, 0, len(g.shapes))
 		c := Sway_Chain{edited = true, reason = "the model's loose-bone folder"}
+		// A joint that holds a bone to another than the one it hangs from
+		// fastens the chain's end there.
+		for j, at in g.joints {
+			i, known := names[strings.to_lower(j.child, context.temp_allocator)]
+			to, held := names[strings.to_lower(j.parent, context.temp_allocator)]
+			if known && held && j.class == .Spherical && skeleton.bones[i].parent != to {
+				c.end = {to, skeleton.bones[to].name}
+				rest := make([dynamic]vmdl.Physics_Joint, 0, len(g.joints), context.temp_allocator)
+				append(&rest, ..g.joints[:at])
+				append(&rest, ..g.joints[at + 1:])
+				g.joints = rest[:]
+				break
+			}
+		}
 		// Bodies no joint holds are a chain set to Null. A bone's own joints
 		// stand together: the one that limits it, then its weld.
 		first := g.joints
@@ -363,10 +951,32 @@ sway_apply_existing :: proc(chains: ^[dynamic]Sway_Chain, sway: vmdl.Sway, skele
 			along := sway_along(c, position)
 			c.hold, c.settings, springs = sway_read_hold(rig, first, world[body], along, along)
 		}
+		append(&springs_of, springs)
+		append(&presets, g.preset)
+		append(&stated, sway_at_firmest(g) ? g.stated : 0)
+		// A weld by an older Toolgun has the setting itself as its frequency.
+		append(&older, sway_older(g))
+		title, tint, tinted := sway_folder_parse(g.name)
+		c.label = strings.equal_fold(title, c.name) ? "" : strings.clone(title)
+		c.tint, c.tinted = tint, tinted
+		append(&out, c)
+	}
+	sway_fit(out[:], meshes, rig, height, thick = false)
+	for &c in out {
+		c.settings.on = true
+	}
+	strength, _, _ := sway_strength(out[:], skeleton, position, height)
+	for &c, i in out {
+		if s := strength[c.bones[0]]; springs_of[i] && !older[i] && c.hold.joint != .Prismatic {
+			c.settings.stiffness, c.settings.damping = sway_rounded(c.settings.stiffness / s), sway_rounded(c.settings.damping / s)
+			if stated[i] > 0 {
+				c.settings.stiffness = stated[i]
+			}
+		}
 		// Legacy folders have no preset word. Recognise unmodified
 		// settings, otherwise use the bone's own suggestion as the base.
 		for word, preset in SWAY_PRESET_WORDS {
-			if word == g.preset || g.preset == "" && sway_same(c.settings, sway_preset_settings(preset, c.length, height)) {
+			if word == presets[i] || presets[i] == "" && sway_same(c.settings, sway_preset_settings(preset, c.length, height)) {
 				c.preset = preset
 				break
 			}
@@ -379,17 +989,13 @@ sway_apply_existing :: proc(chains: ^[dynamic]Sway_Chain, sway: vmdl.Sway, skele
 		}
 		// A loose chain's model says nothing of the stiffness it had, one
 		// with no joint nothing of the damping either.
-		if base := sway_preset_settings(c.preset, c.length, height); !springs {
+		if base := sway_preset_settings(c.preset, c.length, height); !springs_of[i] {
 			c.settings.on, c.settings.stiffness = true, base.stiffness
 			if c.settings.damping <= 0 {
 				c.settings.damping = base.damping
 			}
 		}
 		c.custom = !sway_same(c.settings, sway_preset_settings(c.preset, c.length, height))
-		title, tint, tinted := sway_folder_parse(g.name)
-		c.label = strings.equal_fold(title, c.name) ? "" : strings.clone(title)
-		c.tint, c.tinted = tint, tinted
-		append(&out, c)
 	}
 	// Keep each contiguous run omitted from the saved folders available
 	// for editing. An off bone between two enabled runs remains their anchor.
@@ -430,8 +1036,9 @@ sway_apply_existing :: proc(chains: ^[dynamic]Sway_Chain, sway: vmdl.Sway, skele
 // hangs from without one gets a small body of the tool's own: it follows the
 // animation, and a stiff weld to the nearest body above it (the stiffest
 // spring s&box's own hair uses) has a ragdoll carry it. A bone switched off
-// inside a chain is held that way too.
-sway_modeldoc :: proc(chains: []Sway_Chain, skeleton: Skeleton, height, node_scale: f32, bodies: []string, allocator := context.allocator) -> (out: vmdl.Sway) {
+// inside a chain is held that way too. legs are the body's, for the flaps and
+// skirts beside them to lie on (sway_leg_body); they weigh next to nothing.
+sway_modeldoc :: proc(chains: []Sway_Chain, skeleton: Skeleton, height, node_scale: f32, bodies: []string, allocator := context.allocator, legs: []Sway_Leg = nil) -> (out: vmdl.Sway) {
 	context.allocator = allocator
 	n := len(skeleton.bones)
 	world := make([]Transform, n, context.temp_allocator)
@@ -447,80 +1054,141 @@ sway_modeldoc :: proc(chains: []Sway_Chain, skeleton: Skeleton, height, node_sca
 			}
 		}
 	}
+	model_has := slice.clone(has_body, context.temp_allocator)
 	// A swayed bone has a body too: a chain cut in two hangs its second part
 	// from the first's last bone.
+	swayed := make([]bool, n, context.temp_allocator)
 	for c in chains {
 		if c.settings.on && c.attach >= 0 {
 			for b in c.bones {
-				has_body[b] = true
+				has_body[b], swayed[b] = true, true
 			}
 		}
 	}
+	strength, mass, scale := sway_strength(chains, skeleton, rig.position, height)
 	anchors := make([dynamic]vmdl.Physics_Shape)
 	anchor_joints := make([dynamic]vmdl.Physics_Joint)
+	leg_markups := make([dynamic]vmdl.Body_Markup)
 	groups := make([dynamic]vmdl.Sway_Group)
-	for c in chains {
+	// The first of the tool's own bodies with none above it: the others such
+	// are held to it, or a ragdoll would let them fall.
+	base := -1
+	nearest :: proc(skeleton: Skeleton, has_body: []bool, bone: int) -> int {
+		p := skeleton.bones[bone].parent
+		for p >= 0 && !has_body[p] {
+			p = skeleton.bones[p].parent
+		}
+		return p
+	}
+	// A stiff hold of one body to another, at the bone it is for.
+	hold :: proc(skeleton: Skeleton, world: []Transform, held, bone: int, k: f32) -> vmdl.Physics_Joint {
+		return {
+			class  = .Weld,
+			parent = vmdl.bone_name(skeleton.bones[held].name),
+			child  = vmdl.bone_name(skeleton.bones[bone].name),
+			origin = bone_local(world[held], world[bone].translation) * k,
+		}
+	}
+	for c, ci in chains {
 		if !c.settings.on || c.attach < 0 {
 			continue
 		}
 		shapes := make([dynamic]vmdl.Physics_Shape, 0, len(c.bones))
-		joints := make([dynamic]vmdl.Physics_Joint, 0, len(c.bones) * (c.hold.joint == .Weld ? 1 : 2))
+		markups := make([dynamic]vmdl.Body_Markup, 0, len(c.bones))
+		joints := make([dynamic]vmdl.Physics_Joint, 0, len(c.bones) * (c.hold.joint == .Weld ? 1 : 2) + 1)
 		along := sway_along(c, rig.position)
-		above := c.attach
-		if !has_body[above] {
-			held := -1
-			for p := skeleton.bones[above].parent; p >= 0 && held < 0; p = skeleton.bones[p].parent {
-				if has_body[p] {
-					held = p
-				}
+		count := len(c.bones)
+		fastened := c.end.name != "" && c.hold.joint != .Null
+		for above, end in ([2]int{c.attach, fastened ? c.end.bone : c.attach}) {
+			if has_body[above] {
+				continue
 			}
+			held := nearest(skeleton, has_body, above)
 			has_body[above] = true
-			append(&anchors, vmdl.Physics_Shape {
-				class  = .Sphere,
-				bone   = vmdl.bone_name(skeleton.bones[above].name),
-				radius = height * 0.03 * k,
-			})
+			if held < 0 {
+				held = base
+				base = base < 0 ? above : base
+			}
+			radius := height * (end == 0 ? 0.03 : 0.01)
+			if held >= 0 && swayed[held] {
+				// A bone switched off inside a chain is as thick as the chain.
+				radius = min(radius, c.radii[0])
+			}
+			append(&anchors, vmdl.Physics_Shape{class = .Sphere, bone = vmdl.bone_name(skeleton.bones[above].name), radius = radius * k})
 			if held >= 0 {
-				append(&anchor_joints, vmdl.Physics_Joint {
-					class             = .Weld,
-					parent            = vmdl.bone_name(skeleton.bones[held].name),
-					child             = vmdl.bone_name(skeleton.bones[above].name),
-					origin            = bone_local(world[held], world[above].translation) * k,
-					soft              = true,
-					linear_frequency  = vmdl.SWAY_LINEAR_FREQUENCY,
-					linear_damping    = vmdl.SWAY_LINEAR_DAMPING,
-					angular_frequency = vmdl.SWAY_STIFF_FREQUENCY,
-					angular_damping   = vmdl.SWAY_STIFF_DAMPING,
-				})
+				append(&anchor_joints, hold(skeleton, world, held, above, k))
 			}
 		}
-		count := len(c.bones)
+		above := c.attach
 		for b, i in c.bones {
 			frame := world[b]
-			far := i + 1 < count ? world[c.bones[i + 1]].translation : frame.translation + c.tip_way * c.tip
+			from, to := sway_body(c, i, rig.position, height)
 			name := vmdl.bone_name(skeleton.bones[b].name)
 			shape := vmdl.Physics_Shape {
 				class  = .Capsule,
 				bone   = name,
-				radius = max(c.radii[i], height * 0.004) * k,
-				point1 = bone_local(frame, far) * k,
+				radius = c.radii[i] * k,
+				point0 = bone_local(frame, from) * k,
+				point1 = bone_local(frame, to) * k,
 			}
-			if linalg.length(shape.point1) < 1e-4 {
+			if linalg.length(to - from) * k < 1e-4 {
 				shape.class = .Sphere
 			}
 			append(&shapes, shape)
+			append(&markups, vmdl.Body_Markup{body = name, mass = max(mass[b], 2e-6), drag = c.settings.damping * SWAY_DRAG})
 			base := vmdl.Physics_Joint {
 				parent = vmdl.bone_name(skeleton.bones[above].name),
 				child  = name,
 				origin = bone_local(world[above], frame.translation) * k,
 			}
-			way := far - frame.translation
-			sway_bone_joints(&joints, rig, c, base, world[above], along, linalg.length(way) > 1e-6 ? linalg.normalize(way) : along, sway_taper(i, count))
+			way := to - from
+			sway_bone_joints(&joints, rig, c, base, world[above], along, linalg.length(way) > 1e-6 ? linalg.normalize(way) : along, sway_taper(i, count), strength[b], scale[ci])
 			above = b
 		}
-		append(&groups, vmdl.Sway_Group{sway_folder_name(c), SWAY_PRESET_WORDS[c.preset], shapes[:], joints[:]})
+		if fastened {
+			_, tip := sway_body(c, count - 1, rig.position, height)
+			append(&joints, vmdl.Physics_Joint {
+				class  = .Spherical,
+				parent = vmdl.bone_name(c.end.name),
+				child  = vmdl.bone_name(skeleton.bones[c.bones[count - 1]].name),
+				origin = bone_local(world[c.end.bone], tip) * k,
+			})
+		}
+		springs := !c.hold.loose && c.hold.joint != .Prismatic
+		append(&groups, vmdl.Sway_Group{sway_folder_name(c), SWAY_PRESET_WORDS[c.preset], shapes[:], joints[:], markups[:], springs && scale[ci] < 1 ? c.settings.stiffness : 0})
 	}
-	return {anchors = anchors[:], anchor_joints = anchor_joints[:], groups = groups[:]}
+	// The legs under flaps and skirts, where the model has no body on them.
+	for leg in legs {
+		if model_has[leg.bone] || swayed[leg.bone] {
+			continue
+		}
+		from, radius := sway_leg_body(leg, chains, skeleton, rig.position, height)
+		if radius <= 0 {
+			continue
+		}
+		name := vmdl.bone_name(skeleton.bones[leg.bone].name)
+		append(&anchors, vmdl.Physics_Shape {
+			class  = .Capsule,
+			bone   = name,
+			radius = radius * k,
+			point0 = bone_local(world[leg.bone], from) * k,
+			point1 = bone_local(world[leg.bone], leg.to) * k,
+		})
+		append(&leg_markups, vmdl.Body_Markup{body = name, mass = SWAY_WEIGHTLESS})
+		if has_body[leg.bone] {
+			// A pocket's flap hangs from it: it is held already.
+			continue
+		}
+		held := nearest(skeleton, has_body, leg.bone)
+		if held < 0 {
+			held = base
+		}
+		if held >= 0 {
+			append(&anchor_joints, hold(skeleton, world, held, leg.bone, k))
+		}
+		has_body[leg.bone] = true
+	}
+	return {anchors = anchors[:], anchor_joints = anchor_joints[:], groups = groups[:], anchor_markups = leg_markups[:]}
 }
 
 // How many chains sway, and how many bones that is.

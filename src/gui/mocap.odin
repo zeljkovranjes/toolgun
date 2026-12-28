@@ -102,7 +102,7 @@ mocap_dialog_answer :: proc(purpose: Dialog, path: string) {
 mocap_output_fill :: proc(input: string, anew := false) {
 	p := &mocap_panel
 	folder := filepath.dir(input)
-	if project := project_directory(); project != "" && !usecases.project_holds(app.services, project, input) {
+	if project := project_directory(); project != "" && !usecases.project_assets_hold(app.services, project, input) {
 		folder = project_folder("animations/captures")
 	}
 	if project_fill(&p.folder, &p.folder_filled, folder, anew) || anew {

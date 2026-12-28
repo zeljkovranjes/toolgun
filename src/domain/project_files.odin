@@ -26,11 +26,27 @@ plain_path :: proc(path: string) -> string {
 	return slashpath.clean(slashed, context.temp_allocator)
 }
 
-// Where a tool puts a new file made of source. One from outside the open
-// project gets a folder of its own among the project's models; everything
-// else stays beside its source.
+// Whether a path lies where s&box looks for a project's assets: in its Assets
+// or a library's. The rest of the project's folder (.sbox, old copies) is
+// never loaded.
+path_in_assets :: proc(path, project: string, any_case := ODIN_OS != .Linux) -> bool {
+	if !path_inside(path, project, any_case) {
+		return false
+	}
+	outer := strings.trim_right(plain_path(project), "/")
+	first, _, rest := strings.partition(plain_path(path)[len(outer) + 1:], "/")
+	if strings.equal_fold(first, "Libraries") {
+		_, _, rest = strings.partition(rest, "/")
+		first, _, rest = strings.partition(rest, "/")
+	}
+	return strings.equal_fold(first, "Assets") && rest != ""
+}
+
+// Where a tool puts a new file made of source. One that is not among the open
+// project's assets gets a folder of its own among its models; everything else
+// stays beside its source.
 project_output :: proc(project, source, name, extension: string, any_case := ODIN_OS != .Linux, allocator := context.allocator) -> string {
-	if project == "" || path_inside(source, project, any_case) {
+	if project == "" || path_in_assets(source, project, any_case) {
 		return strings.concatenate({folder_of(source), "/", name, extension}, allocator)
 	}
 	return strings.concatenate({strings.trim_right(project, "/\\"), "/Assets/models/", name, "/", name, extension}, allocator)

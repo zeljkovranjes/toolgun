@@ -49,6 +49,15 @@ a_new_model_goes_into_the_project_or_stays_beside_its_file :: proc(t: ^testing.T
 		{"/games/my_game/", "/downloads/Crate.fbx", "crate", "/games/my_game/Assets/models/crate/crate.vmdl", false},
 		{"/games/my_game", "/games/my_game/Assets/props/crate.fbx", "crate_lod", "/games/my_game/Assets/props/crate_lod.vmdl", false},
 		{"/games/my_game", "/games/my_game2/Assets/props/crate.fbx", "crate", "/games/my_game/Assets/models/crate/crate.vmdl", false},
+		// In the project's folder, where s&box loads nothing from.
+		{"/games/my_game", "/games/my_game/old/crate.fbx", "crate", "/games/my_game/Assets/models/crate/crate.vmdl", false},
+		{"/games/my_game", "/games/my_game/crate.fbx", "crate", "/games/my_game/Assets/models/crate/crate.vmdl", false},
+		{"/games/my_game", "/games/my_game/.sbox/cloud/models/crate.fbx", "crate", "/games/my_game/Assets/models/crate/crate.vmdl", false},
+		{"/games/my_game", "/games/my_game/old/Assets/crate.fbx", "crate", "/games/my_game/Assets/models/crate/crate.vmdl", false},
+		{"/games/my_game", "/games/my_game/AssetsOld/crate.fbx", "crate", "/games/my_game/Assets/models/crate/crate.vmdl", false},
+		{"/games/my_game", "/games/my_game/Libraries/props/crate.fbx", "crate", "/games/my_game/Assets/models/crate/crate.vmdl", false},
+		{"/games/my_game", "/games/my_game/Assets/crate.fbx", "crate_lod", "/games/my_game/Assets/crate_lod.vmdl", false},
+		{"/games/my_game", "/games/my_game/Libraries/props/Assets/crate.fbx", "crate_lod", "/games/my_game/Libraries/props/Assets/crate_lod.vmdl", false},
 		{"", "/downloads/Crate.fbx", "crate_sway", "/downloads/crate_sway.vmdl", false},
 		{`C:\Games\my_game`, `D:\Downloads\Crate.fbx`, "crate", `C:\Games\my_game/Assets/models/crate/crate.vmdl`, true},
 		{`C:\Games\my_game`, `c:\games\My_Game\Assets\props\Crate.fbx`, "crate_face", `c:\games\My_Game\Assets\props/crate_face.vmdl`, true},
@@ -104,6 +113,8 @@ a_file_behind_a_link_is_in_its_project :: proc(t: ^testing.T) {
 		testing.expect_value(t, os.symlink(project, join(root, "link")), nil)
 		testing.expect(t, usecases.project_holds(s, project, join(root, "link", "Assets", "crate.fbx")))
 		testing.expect(t, !usecases.project_holds(s, project, join(root, "crate.fbx")))
+		linked := join(root, "link", "Assets", "crate.fbx")
+		testing.expect_value(t, usecases.project_output_path(s, project, linked, "crate_lod", ".vmdl"), join(root, "link", "Assets", "crate_lod.vmdl"))
 	}
 }
 
@@ -153,6 +164,9 @@ the_rigger_saves_into_the_open_project :: proc(t: ^testing.T) {
 
 	r = usecases.rig_export_request_for(s, &character, inside, project)
 	testing.expect_value(t, r.directory, join(project, "Assets", domain.RIG_EXPORT_FOLDER))
+	put_file(t, join(project, "old", "hero.obj"), "obj")
+	r = usecases.rig_export_request_for(s, &character, join(project, "old", "hero.obj"), project)
+	testing.expect_value(t, r.directory, join(project, "Assets/models/hero"))
 	r = usecases.rig_export_request_for(s, &character, outside, "")
 	testing.expect_value(t, r.directory, root)
 	testing.expect_value(t, r.file_name, "hero_rigged")

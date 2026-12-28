@@ -79,6 +79,9 @@ Ui :: struct {
 	dragging:    bool,
 	dropped:     string,
 	drops:       [dynamic]string,
+	// When the file picker still open over the window was asked for, in SDL's
+	// milliseconds; 0 without one.
+	picking:     u64,
 	// Set while the screen under a window is drawn: it shows, but takes no
 	// keys, clicks or focus, which go to the window (rule KM9).
 	inert:       bool,

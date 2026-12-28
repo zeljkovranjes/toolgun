@@ -334,14 +334,22 @@ Hold_Live_Character :: struct {
 	folder: string,
 	holds:  string,
 	why:    string,
+	// What it is in the scene, to be added to the movie by.
+	object: string,
 }
 
 Hold_Live :: struct {
-	// What was asked for last and is done, or refused in the message.
-	request:    string,
+	// What was asked for lately and is done, or refused in its message.
+	answers:    []Hold_Live_Answer,
 	message:    string,
+	// A change waits in Movie Maker to be applied.
+	pending:    bool,
 	characters: []Hold_Live_Character,
 	movies:     []Hold_Live_Movie,
+}
+
+Hold_Live_Answer :: struct {
+	request, message: string,
 }
 
 // A movie of the project: one player in one scene. current is the one that
@@ -372,7 +380,20 @@ hold_live_parse :: proc(project, text: string, allocator := context.allocator) -
 		return
 	}
 	live.message = strings.clone(text_of(o, "Message"), allocator)
-	live.request = strings.clone(text_of(o, "Request"), allocator)
+	waits, _ := jsondoc.get(o, "Pending")
+	live.pending = waits.(bool) or_else false
+	answers := make([dynamic]Hold_Live_Answer, allocator)
+	told, _ := jsondoc.get(o, "Answers")
+	for v in told.(jsondoc.Array) or_else nil {
+		if row, is := v.(jsondoc.Object); is {
+			append(&answers, Hold_Live_Answer{strings.clone(text_of(row, "Request"), allocator), strings.clone(text_of(row, "Message"), allocator)})
+		}
+	}
+	if request := text_of(o, "Request"); request != "" {
+		// A project whose button is not updated yet names the last one only.
+		append(&answers, Hold_Live_Answer{strings.clone(request, allocator), strings.clone(live.message, allocator)})
+	}
+	live.answers = answers[:]
 	rows, _ := jsondoc.get(o, "Characters")
 	list := make([dynamic]Hold_Live_Character, allocator)
 	for v in rows.(jsondoc.Array) or_else nil {
@@ -381,6 +402,7 @@ hold_live_parse :: proc(project, text: string, allocator := context.allocator) -
 			continue
 		}
 		c := Hold_Live_Character{name = strings.clone(text_of(row, "Name"), allocator), holds = strings.clone(text_of(row, "Holds"), allocator), why = strings.clone(text_of(row, "Why"), allocator)}
+		c.object = strings.clone(text_of(row, "Object"), allocator)
 		if id := text_of(row, "Id"); id != "" && !strings.contains_any(id, "/\\:") && id != ".." {
 			c.folder = join({hold_folder(project, context.temp_allocator), id}, allocator)
 		}
@@ -405,6 +427,7 @@ hold_live_delete :: proc(live: ^Hold_Live, allocator := context.allocator) {
 		delete(c.folder, allocator)
 		delete(c.holds, allocator)
 		delete(c.why, allocator)
+		delete(c.object, allocator)
 	}
 	delete(live.characters, allocator)
 	for m in live.movies {
@@ -414,8 +437,32 @@ hold_live_delete :: proc(live: ^Hold_Live, allocator := context.allocator) {
 	}
 	delete(live.movies, allocator)
 	delete(live.message, allocator)
-	delete(live.request, allocator)
+	for a in live.answers {
+		delete(a.request, allocator)
+		delete(a.message, allocator)
+	}
+	delete(live.answers, allocator)
 	live^ = {}
+}
+
+// Whether a request was answered, and why it was refused, or "".
+hold_live_answer :: proc(live: ^Hold_Live, request: string) -> (message: string, answered: bool) {
+	if request != "" {
+		for a in live.answers {
+			if a.request == request {
+				return a.message, true
+			}
+		}
+	}
+	return "", false
+}
+
+// Whether a change waits in Movie Maker of the editor that has the project
+// open, by what it said last: one that is busy says nothing new for a while.
+@(private)
+hold_pending :: proc(s: Services, project: string) -> bool {
+	text, _ := s.files.read_file(join({hold_folder(project, context.temp_allocator), "characters.json"}, context.temp_allocator), context.temp_allocator)
+	return hold_live_parse(project, string(text), context.temp_allocator).pending
 }
 
 // Asks the editor for a character: it writes its motion and shows it. The
@@ -429,6 +476,12 @@ hold_ask :: proc(s: Services, folder: string, allocator := context.allocator, se
 // back when it is open.
 hold_ask_movie :: proc(s: Services, project, id: string, allocator := context.allocator) -> (request: string, ok: bool) {
 	return hold_ask_write(s, hold_folder(project, context.temp_allocator), id, " movie", allocator)
+}
+
+// Asks the editor to add a character of the scene (Hold_Live_Character.object)
+// to the movie that is open.
+hold_ask_add :: proc(s: Services, project, object: string, allocator := context.allocator) -> (request: string, ok: bool) {
+	return hold_ask_write(s, hold_folder(project, context.temp_allocator), object, " add", allocator)
 }
 
 @(private = "file")
@@ -457,6 +510,12 @@ hold_shown :: proc(s: Services, project: string, allocator := context.allocator)
 	}
 	path := join({folder, name}, allocator)
 	return s.files.kind(join({path, "motion.json"}, context.temp_allocator)) == .File ? path : ""
+}
+
+// When that was, in Unix seconds; 0 for never.
+hold_shown_at :: proc(s: Services, project: string) -> i64 {
+	at, _ := s.files.modified(join({hold_folder(project, context.temp_allocator), "open.txt"}, context.temp_allocator))
+	return at
 }
 
 hold_show :: proc(s: Services, folder: string) {

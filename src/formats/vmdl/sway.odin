@@ -1,5 +1,7 @@
 package vmdl
 
+import "core:fmt"
+import "core:strconv"
 import "core:strings"
 
 import "../kv3"
@@ -21,15 +23,19 @@ import "../kv3"
 // (ModelModifier_ScaleAndMirror) out of everything in a folder whose name has
 // a space, a colon, a bracket or any other character a bone's name may not
 // have. Toolgun once wrote such names; those folders are still read, and
-// replaced when written.
+// replaced when written. A folder in the PhysicsBodyMarkupList has the air slow
+// the bodies.
 
 SWAY_FOLDER :: "Loose_bones"
 @(private)
 SWAY_FOLDER_OLD :: "Loose bones"
 
-// The values ModelDoc's own soft welds carry besides the angular spring.
-SWAY_LINEAR_FREQUENCY :: 2500
-SWAY_LINEAR_DAMPING :: 1.098
+// A bone never leaves the end of the one before it: at 0 the solver holds the
+// two together. The 2500 of s&box's own hair (three stiff bones) is a spring too
+// stiff for its steps: it feeds a longer or softer chain speed, which then never
+// comes to rest and flies apart in a quick turn.
+SWAY_LINEAR_FREQUENCY :: 0
+SWAY_LINEAR_DAMPING :: 1
 
 // The angular spring of a weld meant to hold: the stiffest s&box's own hair
 // uses, settling without a swing.
@@ -43,15 +49,23 @@ Sway_Group :: struct {
 	preset: string,
 	shapes: []Physics_Shape,
 	joints: []Physics_Joint,
+	// What its bodies weigh and how strongly the air slows them: that brings a
+	// loose chain to rest, as springs only slow each bone about the next.
+	markups: []Body_Markup,
+	// The stiffness asked for, where the springs are weaker than it (0 where
+	// they say it themselves).
+	stated: f32,
 }
 
 Sway :: struct {
 	// Bodies of the tool's own on the bones chains hang from, where the model
 	// has none there: they follow the animation. Each is welded stiff to the
-	// nearest body above it, so a ragdoll carries it along.
+	// nearest body above it, so a ragdoll carries it along. Legs under flaps
+	// and skirts are among them.
 	anchors:       []Physics_Shape,
 	anchor_joints: []Physics_Joint,
 	groups:        []Sway_Group,
+	anchor_markups: []Body_Markup,
 	// Read from folders whose names have s&box leave the model's scale out.
 	unscaled:      bool,
 }
@@ -72,6 +86,8 @@ read_sway :: proc(text: string, allocator := context.allocator) -> (sway: Sway, 
 	if parse_error != "" {
 		return {}, parse_error
 	}
+	// What each body weighs and what slows it.
+	air := Physics_Reading{markups = make([dynamic]Body_Markup, context.temp_allocator)}
 	// A chain's folder in one of the two lists. Its other half is the folder
 	// with its bone's name in the other list; one an older Toolgun wrote has
 	// the user's name for the chain there, which two chains may share.
@@ -88,15 +104,22 @@ read_sway :: proc(text: string, allocator := context.allocator) -> (sway: Sway, 
 	anchors.joints = make([dynamic]Physics_Joint)
 	for list in kv3.get_array(kv3.get(root, "rootNode"), "children") {
 		class := kv3.get_string(list, "_class")
-		if class != PHYSICS_LIST_CLASS[.Shapes] && class != PHYSICS_LIST_CLASS[.Joints] {
+		if class != PHYSICS_LIST_CLASS[.Shapes] && class != PHYSICS_LIST_CLASS[.Joints] && class != PHYSICS_LIST_CLASS[.Markups] || is_disabled(list) {
 			continue
 		}
 		for folder in kv3.get_array(list, "children") {
-			if !sway_is_folder(folder) {
+			if !sway_is_folder(folder) || is_disabled(folder) {
 				continue
 			}
 			sway.unscaled ||= kv3.get_string(folder, "name") == SWAY_FOLDER_OLD
 			for node in kv3.get_array(folder, "children") {
+				if is_disabled(node) {
+					continue
+				}
+				if class == PHYSICS_LIST_CLASS[.Markups] {
+					read_physics_node(&air, node, kv3.get_string(node, "_class"))
+					continue
+				}
 				if kv3.get_string(node, "_class") != "Folder" {
 					read_physics_node(&anchors, node, kv3.get_string(node, "_class"))
 					continue
@@ -115,7 +138,9 @@ read_sway :: proc(text: string, allocator := context.allocator) -> (sway: Sway, 
 				half.r.shapes = make([dynamic]Physics_Shape)
 				half.r.joints = make([dynamic]Physics_Joint)
 				for inner in kv3.get_array(node, "children") {
-					read_physics_node(&half.r, inner, kv3.get_string(inner, "_class"))
+					if !is_disabled(inner) {
+						read_physics_node(&half.r, inner, kv3.get_string(inner, "_class"))
+					}
 				}
 				append(&halves, half)
 			}
@@ -163,17 +188,52 @@ read_sway :: proc(text: string, allocator := context.allocator) -> (sway: Sway, 
 		if at := strings.last_index(name, " [sway:"); at >= 0 && strings.has_suffix(name, "]") {
 			name, preset = name[:at], name[at + len(" [sway:"):len(name) - 1]
 		}
-		out[i] = {name, preset, g.r.shapes[:], g.r.joints[:]}
+		stated: f32
+		if at := strings.index_byte(preset, ' '); at >= 0 {
+			stated, _ = strconv.parse_f32(preset[at + 1:])
+			preset = preset[:at]
+		}
+		markups := make([dynamic]Body_Markup, 0, len(g.r.shapes))
+		for s in g.r.shapes {
+			for &m in air.markups {
+				if m.body == s.bone {
+					append(&markups, Body_Markup{s.bone, m.mass, m.drag})
+					m.body = ""
+				}
+			}
+		}
+		out[i] = {name, preset, g.r.shapes[:], g.r.joints[:], markups[:], stated}
 	}
 	sway.groups = out
+	left := make([dynamic]Body_Markup)
+	for m in air.markups {
+		if m.body != "" {
+			append(&left, Body_Markup{strings.clone(m.body), m.mass, m.drag})
+		}
+	}
+	sway.anchor_markups = left[:]
 	return sway, ""
 }
 
 @(private)
 sway_count :: proc(sway: Sway, list: Physics_List) -> (count: int) {
-	count = list == .Shapes ? len(sway.anchors) : len(sway.anchor_joints)
+	#partial switch list {
+	case .Shapes:
+		count = len(sway.anchors)
+	case .Joints:
+		count = len(sway.anchor_joints)
+	case .Markups:
+		count = len(sway.anchor_markups)
+	}
 	for g in sway.groups {
-		count += list == .Shapes ? len(g.shapes) : len(g.joints)
+		#partial switch list {
+		case .Shapes:
+			count += len(g.shapes)
+		case .Joints:
+			count += len(g.joints)
+		case .Markups:
+			count += len(g.markups)
+		}
 	}
 	return
 }
@@ -207,15 +267,15 @@ splice_sway :: proc(text: string, sway: Sway, allocator := context.allocator) ->
 	if !items_ok || len(items) != len(list_items) {
 		return "", "VMDL: its root's children cannot be located"
 	}
-	folders := make([]Sway_Folder, 2, context.temp_allocator)
+	folders := make([]Sway_Folder, 3, context.temp_allocator)
 	edits := make([dynamic]Edit, context.temp_allocator)
 	missing := Sway_Missing{sway = sway}
-	for list, n in ([2]Physics_List{.Shapes, .Joints}) {
+	for list, n in ([3]Physics_List{.Shapes, .Joints, .Markups}) {
 		count := sway_count(sway, list)
 		folders[n] = {sway, list}
 		at := -1
 		for item, i in list_items {
-			if kv3.get_string(item, "_class") == PHYSICS_LIST_CLASS[list] {
+			if kv3.get_string(item, "_class") == PHYSICS_LIST_CLASS[list] && !is_disabled(item) {
 				at = i
 				break
 			}
@@ -333,6 +393,27 @@ removal :: proc(text: string, span: [2]int) -> Edit {
 @(private)
 sway_folder :: proc(w: ^Writer, sway: Sway, list: Physics_List, last_comma: bool) {
 	open_folder(w, SWAY_FOLDER)
+	defer {
+		close_array(w)
+		if last_comma {
+			close_object(w, true)
+		} else {
+			w.depth -= 1
+			start_line(w)
+			strings.write_byte(&w.b, '}')
+		}
+	}
+	if list == .Markups {
+		for m in sway.anchor_markups {
+			body_markup(w, m)
+		}
+		for g in sway.groups {
+			for m in g.markups {
+				body_markup(w, m)
+			}
+		}
+		return
+	}
 	if list == .Shapes {
 		for s in sway.anchors {
 			physics_shape(w, s)
@@ -348,7 +429,7 @@ sway_folder :: proc(w: ^Writer, sway: Sway, list: Physics_List, last_comma: bool
 		}
 		name := g.name
 		if g.preset != "" {
-			name = strings.concatenate({name, " [sway:", g.preset, "]"}, context.temp_allocator)
+			name = g.stated > 0 ? fmt.tprintf("%s [sway:%s %g]", name, g.preset, g.stated) : strings.concatenate({name, " [sway:", g.preset, "]"}, context.temp_allocator)
 		}
 		open_folder(w, len(g.shapes) > 0 ? g.shapes[0].bone : bone_name(g.name, context.temp_allocator), name)
 		if list == .Shapes {
@@ -363,12 +444,4 @@ sway_folder :: proc(w: ^Writer, sway: Sway, list: Physics_List, last_comma: bool
 		close_array(w)
 		close_object(w, true)
 	}
-	close_array(w)
-	if last_comma {
-		close_object(w, true)
-		return
-	}
-	w.depth -= 1
-	start_line(w)
-	strings.write_byte(&w.b, '}')
 }

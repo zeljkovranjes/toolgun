@@ -92,17 +92,28 @@ sway_open :: proc(s: Services, path: string, engine_path: string, images := fals
 			append(&bodies, shape.bone)
 		}
 	}
+	for mesh in source.physics.meshes {
+		if !swayed[mesh.bone] {
+			append(&bodies, mesh.bone)
+		}
+	}
 	session.bodies = bodies[:]
 	session.notes = notes[:]
 	session.open_seconds = time.duration_seconds(time.tick_since(start))
 	return session, ""
 }
 
+SWAY_OLD_NOTE :: "An older Toolgun wrote this model's sway: in s&box its chains sag more than the preview shows and hardly come to rest. Its stiffness numbers now mean what they say, so choose each chain's preset again, then write it."
+
 SWAY_UNSCALED_NOTE :: "An older Toolgun wrote this model's sway at the wrong size, so it moves wrongly in s&box. Write it again to fix it."
 
-// Whether SWAY_UNSCALED_NOTE is to be said of a model, until it is written.
-sway_unscaled :: proc(session: Sway_Session) -> bool {
-	return session.existing.unscaled && session.node_scale != 1
+// What is to be said of the sway a model has, until it is written again; "" for
+// nothing.
+sway_outdated :: proc(session: Sway_Session) -> string {
+	if session.existing.unscaled && session.node_scale != 1 {
+		return SWAY_UNSCALED_NOTE
+	}
+	return domain.sway_outdated(session.existing) ? SWAY_OLD_NOTE : ""
 }
 
 // The model's chains: what its own nodes say when it has any, else what
@@ -110,7 +121,7 @@ sway_unscaled :: proc(session: Sway_Session) -> bool {
 sway_chains :: proc(session: Sway_Session, allocator := context.allocator) -> (chains: [dynamic]domain.Sway_Chain, height: f32) {
 	chains, height = domain.sway_detect(session.source.skeleton, session.source.meshes, session.mapping, allocator)
 	if len(session.existing.groups) > 0 {
-		domain.sway_apply_existing(&chains, session.existing, session.source.skeleton, height, session.node_scale, allocator)
+		domain.sway_apply_existing(&chains, session.existing, session.source.skeleton, session.source.meshes, height, session.node_scale, allocator)
 	}
 	return
 }
@@ -139,6 +150,9 @@ Sway_Chain_Edit :: struct {
 	twist:      Maybe(f32),
 	low:        Maybe(f32),
 	high:       Maybe(f32),
+	// The bone its far end is fastened to, "" to let it go.
+	has_end:    bool,
+	end:        string,
 }
 
 SWAY_EDIT_UNSET :: Sway_Chain_Edit{stiffness = -1, damping = -1}
@@ -174,7 +188,7 @@ sway_edit :: proc(session: Sway_Session, chains: ^[dynamic]domain.Sway_Chain, he
 				}
 			}
 			if at < 0 {
-				chain, ok := domain.sway_chain_from(skeleton, chains[:], bone, allocator)
+				chain, ok := domain.sway_chain_from(skeleton, session.source.meshes, chains[:], bone, height, allocator)
 				if !ok {
 					return fmt.aprintf("%s cannot start a chain: choose a non-control bone with a parent to hang from", e.bone, allocator = allocator)
 				}
@@ -206,8 +220,22 @@ sway_edit :: proc(session: Sway_Session, chains: ^[dynamic]domain.Sway_Chain, he
 				c.custom = true
 			}
 		}
-		if problem := sway_edit_hold(&c.hold, e); problem != "" {
+		if problem := sway_edit_hold(c, e); problem != "" {
 			return fmt.aprintf("%s: %s", e.bone, problem, allocator = allocator)
+		}
+		if e.has_end {
+			bone := -1
+			for b, i in skeleton.bones {
+				if e.end != "" && strings.equal_fold(b.name, e.end) {
+					bone = i
+				}
+			}
+			if e.end != "" && bone < 0 {
+				return fmt.aprintf("%s has no bone named %s", filepath.base(session.source.path), e.end, allocator = allocator)
+			}
+			if problem := domain.sway_fasten(c, skeleton, bone, height, session.unit_meters); problem != "" {
+				return strings.clone(problem, allocator)
+			}
 		}
 	}
 	return ""
@@ -216,9 +244,10 @@ sway_edit :: proc(session: Sway_Session, chains: ^[dynamic]domain.Sway_Chain, he
 // The joint's part of an edit; says which joint a setting belongs to when the
 // chain has another.
 @(private = "file")
-sway_edit_hold :: proc(h: ^domain.Sway_Hold, e: Sway_Chain_Edit) -> string {
+sway_edit_hold :: proc(c: ^domain.Sway_Chain, e: Sway_Chain_Edit) -> string {
+	h := &c.hold
 	if e.has_joint && e.joint != h.joint {
-		h^ = domain.SWAY_HOLDS[e.joint]
+		h^ = domain.sway_joint_hold(c^, e.joint)
 	}
 	moves := h.joint == .Revolute || h.joint == .Prismatic
 	if spring, set := e.spring.?; set {
@@ -231,7 +260,13 @@ sway_edit_hold :: proc(h: ^domain.Sway_Hold, e: Sway_Chain_Edit) -> string {
 		if !moves {
 			return "axis needs joint=revolute or prismatic"
 		}
-		h.axis = axis
+		h.axis, h.way = axis, {}
+		if axis == .Width {
+			if c.out == {} {
+				return "axis=width needs a chain that is wide and flat"
+			}
+			h.way = c.out
+		}
 	}
 	if swing, set := e.swing.?; set {
 		if h.joint != .Conical {
@@ -289,11 +324,16 @@ sway_write :: proc(s: Services, session: Sway_Session, chains: []domain.Sway_Cha
 	start := time.tick_now()
 	source := session.source
 	result.swayed, result.bones = domain.sway_counts(chains)
-	nodes := domain.sway_modeldoc(chains, source.skeleton, height, session.node_scale, session.bodies)
+	nodes := domain.sway_modeldoc(chains, source.skeleton, height, session.node_scale, session.bodies, legs = domain.sway_legs(source.skeleton, session.mapping, context.temp_allocator))
 	files := make([dynamic]Output_File)
 	notes := make([dynamic]string)
 	if result.bones > 0 {
 		append(&notes, SWAY_RUNTIME_NOTE)
+	}
+	for most, i in domain.sway_most_swings(chains, source.skeleton, height, context.temp_allocator) {
+		if most > 0 {
+			append(&notes, fmt.aprintf("%s swings %.1f times a second at most in s&box, not %g: more would shake it.", domain.sway_title(chains[i]), most, chains[i].settings.stiffness))
+		}
 	}
 
 	if source.kind != .VMDL {

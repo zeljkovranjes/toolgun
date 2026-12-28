@@ -233,8 +233,8 @@ movie_answer :: proc(s: usecases.Services, project, folder: string) -> string {
 	for _ in 0 ..< 50 {
 		time.sleep(200 * time.Millisecond)
 		live := usecases.hold_live_parse(project, usecases.hold_live_text(s, project, context.temp_allocator), context.temp_allocator)
-		if live.request == request {
-			return live.message
+		if message, answered := usecases.hold_live_answer(&live, request); answered {
+			return message
 		}
 	}
 	usecases.hold_ask_back(s, project, request)

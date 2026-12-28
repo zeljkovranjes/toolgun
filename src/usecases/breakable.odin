@@ -476,6 +476,12 @@ breakable_write_files :: proc(s: Services, session: Breakable_Session, settings:
 	if read_error != "" {
 		return {}, read_error
 	}
+	bodies: Model_Bodies
+	if source.kind == .VMDL && text != "" {
+		if bodies, read_error = model_bodies(s, source.roots, text, context.temp_allocator); read_error != "" {
+			return {}, read_error
+		}
+	}
 	if !ours && len(before.pieces) + before.embedded > 0 {
 		append(&notes, fmt.aprintf("the model's own %d break piece%s replaced; their files stay", len(before.pieces) + before.embedded, len(before.pieces) + before.embedded == 1 ? " is" : "s are"))
 	}
@@ -663,7 +669,8 @@ breakable_write_files :: proc(s: Services, session: Breakable_Session, settings:
 
 	// The prop's collision, when it is this tool's to make, with a surface
 	// that sounds as it breaks.
-	collide := settings.collision == .Make || settings.collision == .Auto && (!before.has_shapes || ours && record.collision)
+	// Its last collision may be a ragdoll by now.
+	collide := settings.collision == .Make || settings.collision == .Auto && before.joints + bodies.joints == 0 && (!before.has_shapes && bodies.shapes == 0 || ours && record.collision)
 	silent := false
 	shapes: []domain.Collision_Shape
 	if collide {

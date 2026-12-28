@@ -2,6 +2,7 @@ package main
 
 import "core:fmt"
 import "core:os"
+import "core:path/filepath"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
@@ -14,11 +15,11 @@ import "../usecases"
 // toolgun lod MODEL [--to NEW.vmdl] [--levels R,...] [--thresholds T,...]
 // [--max-error PERCENT] [--pixel-error PX] [--no-lods] [--collision MODE]
 // [--hulls N] [--hull-vertices N] [--resolution VOXELS] [--surface NAME]
-// [--no-backup] [--dry-run] [--json] [--timing] [--engine DIR]: makes levels
-// of detail and collision for a model and writes them into its VMDL (backed
-// up first) or a new one.
+// [--replace-ragdoll] [--no-backup] [--dry-run] [--json] [--timing]
+// [--engine DIR]: makes levels of detail and collision for a model and writes
+// them into its VMDL (backed up first) or a new one.
 lod_command :: proc(s: usecases.Services, args: []string) -> int {
-	parsed, error, ok := parse_arguments(args, {"to", "levels", "thresholds", "max-error", "pixel-error", "collision", "hulls", "hull-vertices", "resolution", "surface", "engine"}, 1, {"no-lods", "no-backup", "dry-run", "json", "timing"})
+	parsed, error, ok := parse_arguments(args, {"to", "levels", "thresholds", "max-error", "pixel-error", "collision", "hulls", "hull-vertices", "resolution", "surface", "engine"}, 1, {"no-lods", "replace-ragdoll", "no-backup", "dry-run", "json", "timing"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -147,6 +148,7 @@ lod_command :: proc(s: usecases.Services, args: []string) -> int {
 	request.to = parsed.flags["to"]
 	_, request.dry_run = parsed.flags["dry-run"]
 	_, request.no_backup = parsed.flags["no-backup"]
+	_, request.replace_bodies = parsed.flags["replace-ragdoll"]
 	_, as_json := parsed.flags["json"]
 	_, timing := parsed.flags["timing"]
 	engine_path := engine_for(s, parsed)
@@ -157,13 +159,24 @@ lod_command :: proc(s: usecases.Services, args: []string) -> int {
 	if open_error != "" {
 		return failure(open_error)
 	}
-	if session.skinned && !mode_given {
-		// A character's collision is its ragdoll.
-		collision.mode = .None
+	if !mode_given {
+		collision.mode = usecases.lod_default_collision(session)
+	}
+	problem := usecases.lod_collision_problem(session)
+	if collision.mode != .None && problem != "" && !request.replace_bodies {
+		return failure(fmt.tprintf("%s. --replace-ragdoll writes it all the same", problem))
 	}
 	options.collision = collision
+	kept := ""
+	switch {
+	case mode_given || collision.mode != .None:
+	case problem != "":
+		kept = problem
+	case session.bodies.shapes > 0:
+		kept = fmt.tprintf("%s keeps its own collision (%s): --collision hulls replaces it", filepath.base(session.source.path), presenters.plural(session.bodies.shapes, "shape", "shapes"))
+	}
 	if options.no_lods && collision.mode == .None {
-		return usage_error("--no-lods with no collision leaves nothing to make")
+		return kept != "" ? failure(kept) : usage_error("--no-lods with no collision leaves nothing to make")
 	}
 	result := usecases.lod_build(session, options)
 	written, write_error := usecases.lod_write(s, session, result, request, engine_path)
@@ -183,7 +196,7 @@ lod_command :: proc(s: usecases.Services, args: []string) -> int {
 			fmt.print(presenters.format_table(presenters.lod_shape_rows(session, result), "  "))
 		} else if collision.mode == .None {
 			fmt.println()
-			fmt.println(session.skinned && !mode_given ? "No collision: a skinned model's is its ragdoll (toolgun ragdoll); --collision hulls makes hulls anyway." : "No collision written.")
+			fmt.println(kept != "" ? fmt.tprintf("No collision written: %s.", kept) : "No collision written.")
 		}
 		for n in session.notes {
 			fmt.printfln("note: %s", n)
@@ -200,11 +213,8 @@ lod_command :: proc(s: usecases.Services, args: []string) -> int {
 			for f in written.files {
 				fmt.printfln("  %s", f.path)
 			}
-			if written.replaced_levels > 0 {
-				fmt.printfln("%s the model's %d levels of detail.", written.written ? "Replaced" : "Would replace", written.replaced_levels)
-			}
-			if written.replaced_shapes {
-				fmt.printfln("%s the model's PhysicsShapeList.", written.written ? "Replaced" : "Would replace")
+			if replaced := presenters.lod_replaced_text(written); replaced != "" {
+				fmt.println(replaced)
 			}
 		}
 		if timing {
