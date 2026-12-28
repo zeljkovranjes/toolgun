@@ -884,9 +884,11 @@ material_destination :: proc(s: Services, session: ^Material_Session, to: string
 // apart; with several sources each root's name comes first.
 @(private = "file")
 material_subfolder :: proc(session: ^Material_Session, m: mat.Material) -> string {
-	source := m.source
-	for root in session.roots {
-		if !strings.has_prefix(source, root) || len(source) > len(root) && source[len(root)] != '/' && source[len(root)] != '\\' {
+	// Windows writes either slash.
+	source := forward_slashes(m.source)
+	for given in session.roots {
+		root := forward_slashes(given)
+		if !strings.has_prefix(source, root) || len(source) > len(root) && source[len(root)] != '/' {
 			continue
 		}
 		out := make([dynamic]string, 0, 8, context.temp_allocator)

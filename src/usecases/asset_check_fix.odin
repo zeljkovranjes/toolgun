@@ -902,7 +902,8 @@ asset_check_fix :: proc(s: Services, report: ^Asset_Check_Report, request: Asset
 		// generated from images, anywhere in the project) removed.
 		compiled_before := compiled_files(s, report.project_dir)
 		for file in compile_files {
-			out := strings.concatenate({file, "_c"}, context.temp_allocator)
+			// Written as the list has it, for Windows.
+			out := join({strings.concatenate({file, "_c"}, context.temp_allocator)}, context.temp_allocator)
 			if compiled_before[out] && !journal_backup(&j, out) {
 				return result, fmt.aprintf("cannot back up %s; compilation was skipped", out)
 			}

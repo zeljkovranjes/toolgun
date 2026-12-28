@@ -533,7 +533,7 @@ breakable_write_files :: proc(s: Services, session: Breakable_Session, settings:
 		if !on {
 			continue
 		}
-		target := settings.inside
+		target := forward(settings.inside)
 		kind := result.insides[style]
 		switch settings.inside {
 		case "outside":
@@ -585,7 +585,9 @@ breakable_write_files :: proc(s: Services, session: Breakable_Session, settings:
 				for candidate in ([3]string{join({near, file}, context.temp_allocator), join({near, "materials", file}, context.temp_allocator), file}) {
 					if !named && resolve(s, source.roots, candidate) != "" {
 						named = true
-						append(&remaps, vmdl.Material_Remap{from = file, to = candidate})
+						// As s&box writes it, on Windows too.
+						to, _ := strings.replace_all(candidate, "\\", "/")
+						append(&remaps, vmdl.Material_Remap{from = file, to = to})
 					}
 				}
 			}

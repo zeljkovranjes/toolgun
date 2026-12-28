@@ -243,8 +243,8 @@ asset_index_walk :: proc(s: Services, request: Asset_Check_Request, report: ^Ass
 		}
 		// The project's settings name its startup scene; ProjectSettings' files
 		// name what the game loads by its settings.
-		add_code(&scan, sbproj)
-		if settings_dir := join({report.project_dir, "ProjectSettings"}); s.files.kind(settings_dir) == .Directory {
+		add_code(&scan, forward(sbproj))
+		if settings_dir := forward(join({report.project_dir, "ProjectSettings"})); s.files.kind(settings_dir) == .Directory {
 			walk_code(&scan, settings_dir)
 			append(&scan.walked, settings_dir)
 		}

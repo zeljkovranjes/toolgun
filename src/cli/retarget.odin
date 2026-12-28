@@ -231,7 +231,8 @@ retarget_check_command :: proc(s: usecases.Services, args: []string) -> int {
 
 @(private = "file")
 short_path :: proc(path: string) -> string {
-	if i := strings.index(path, "/models/"); i >= 0 {
+	slashed, _ := strings.replace_all(path, "\\", "/", context.temp_allocator)
+	if i := strings.index(slashed, "/models/"); i >= 0 {
 		return path[i + 1:]
 	}
 	return path

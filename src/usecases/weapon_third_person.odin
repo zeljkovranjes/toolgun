@@ -16,6 +16,7 @@ import "core:archive/zip"
 import "core:fmt"
 import "core:mem/virtual"
 import "core:path/filepath"
+import "core:path/slashpath"
 import "core:slice"
 import "core:strings"
 
@@ -110,7 +111,8 @@ weapon_stock_unpack :: proc(s: Services, assets: string, archive: []byte, alloca
 		if fi.type != .Regular {
 			continue
 		}
-		clean, _ := filepath.clean(fi.path, context.temp_allocator)
+		// A zip has forward slashes, on Windows too.
+		clean := slashpath.clean(fi.path, context.temp_allocator)
 		if !strings.has_prefix(clean, WEAPON_STOCK_FOLDER + "/") || strings.contains(clean, "..") {
 			continue
 		}

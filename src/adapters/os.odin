@@ -240,6 +240,10 @@ absolute_path :: proc(path: string, allocator: runtime.Allocator) -> string {
 	if err != nil {
 		return strings.clone(path, allocator)
 	}
+	if ODIN_OS == .Windows && len(absolute) > len(`C:\`) {
+		// Windows keeps a slash at the end, the others drop it.
+		return strings.trim_right(absolute, `\/`)
+	}
 	return absolute
 }
 

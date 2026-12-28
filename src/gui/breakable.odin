@@ -653,7 +653,7 @@ breakable_banner :: proc() {
 			if job.ok {
 				pieces := 0
 				for f in written.files {
-					pieces += f.kind == .Mesh && strings.contains(f.path, "/gibs/") ? 1 : 0
+					pieces += f.kind == .Mesh && filepath.base(filepath.dir(f.path)) == "gibs" ? 1 : 0
 				}
 				body(fmt.tprintf("Wrote %s and %s", filepath.base(written.model_file), presenters.plural(pieces, "piece", "pieces")))
 				label(elide(written.model_file, .Mono, pxu(SIZE_SMALL), max(px(120), element_width(clay.ID("breakable-main")) - px(64)), from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
