@@ -1,5 +1,6 @@
 package tests
 
+import "base:runtime"
 import "core:fmt"
 import "core:mem/virtual"
 import "core:os"
@@ -521,4 +522,141 @@ a_list_puts_what_needs_work_first :: proc(t: ^testing.T) {
 	testing.expect_value(t, hidden[.Compiled_Only], 1)
 	testing.expect_value(t, total, 5)
 	testing.expect_value(t, working, 5)
+}
+
+// A project whose folder has two .sbproj files is listed by the one that is
+// open; its folder alone does not say which.
+@(test)
+a_project_beside_another_is_listed_by_its_file :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	dir := temp_folder(t)
+	defer os.remove_all(dir)
+	engine := put_project(t, dir)
+	s := adapters.os_services()
+	s.env.config_directory = proc(allocator := context.allocator) -> string {return ""}
+	put_file(t, join(dir, "game", "other.sbproj"), `{"Title": "Other", "Type": "game", "Org": "local", "Ident": "other"}`)
+	_, by_folder := usecases.project_models(s, join(dir, "game"), engine)
+	testing.expect(t, by_folder != "")
+	models, error := usecases.project_models(s, join(dir, "game", "game.sbproj"), engine)
+	testing.expect_value(t, error, "")
+	_, found := row_of(models.rows, "props/crate.vmdl")
+	testing.expect(t, found)
+}
+
+@(private = "file")
+locked: bool
+
+@(private = "file")
+read_unlocked: proc(path: string, allocator: runtime.Allocator) -> (data: []byte, ok: bool)
+
+// A file another program holds for a moment says nothing lasting: neither
+// its reading nor the list is kept.
+@(test)
+a_file_that_was_locked_is_read_again :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	dir := temp_folder(t)
+	defer os.remove_all(dir)
+	engine := put_project(t, dir)
+	s := adapters.os_services()
+	locked_settings = join(dir, "settings")
+	s.env.config_directory = proc(allocator := context.allocator) -> string {return strings.clone(locked_settings, allocator)}
+	read_unlocked, locked = s.files.read_file, true
+	s.files.read_file = proc(path: string, allocator: runtime.Allocator) -> (data: []byte, ok: bool) {
+		if locked && strings.has_suffix(path, "barrel.vmdl") {
+			return nil, false
+		}
+		return read_unlocked(path, allocator)
+	}
+	project := join(dir, "game")
+	first, _ := usecases.project_models(s, project, engine)
+	barrel, _ := row_of(first.rows, "props/barrel.vmdl")
+	testing.expect(t, .Collision not_in barrel.marks)
+	locked = false
+	// The file is the same as before, and so is every other.
+	second, _ := usecases.project_models(s, project, engine, first.signature)
+	testing.expect_value(t, second.read, 1)
+	barrel, _ = row_of(second.rows, "props/barrel.vmdl")
+	testing.expect(t, .Collision in barrel.marks)
+	third, _ := usecases.project_models(s, project, engine, second.signature)
+	testing.expect(t, third.same)
+}
+
+@(private = "file")
+locked_settings: string
+
+@(test)
+only_props_are_wanted_breakable :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	rows := []domain.Project_Model_Row {
+		{name = "gun", kind = .Weapon, bones = .No, uses = 9},
+		{name = "door", kind = .Other_Rig, bones = .Yes, uses = 9},
+		{name = "crate", kind = .Prop, bones = .No},
+		{name = "vase", kind = .Prop, bones = .No, marks = {.Breakable}},
+	}
+	spec := domain.Model_List_Spec{kinds = {.Prop, .Weapon, .Other_Rig}, missing = {.Breakable}}
+	shown, _, total, working := domain.model_list(rows, spec, {needs_work = true})
+	testing.expect_value(t, fmt.tprint(shown), "[2]")
+	testing.expect_value(t, total, 4)
+	testing.expect_value(t, working, 1)
+}
+
+@(test)
+a_small_list_tells_the_same_names_apart :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	rows := []domain.Project_Model_Row {
+		{name = "hero", folder = "models/characters/red"},
+		{name = "Hero", folder = "models/characters/blue"},
+		{name = "crate", folder = "models/props"},
+		{name = "gun", folder = "weapons/gun"},
+		{name = "gun", folder = "weapons/gun/old"},
+	}
+	notes, twice := domain.model_folder_notes(rows, {4, 0, 2, 1, 3})
+	testing.expect_value(t, fmt.tprint(notes), `["gun/old", "red", "models/props", "blue", "gun"]`)
+	testing.expect_value(t, fmt.tprint(twice), "[true, true, false, true, true]")
+	// One that is not shown makes no other the same.
+	notes, twice = domain.model_folder_notes(rows, {0})
+	testing.expect_value(t, notes[0], "models/characters/red")
+	testing.expect(t, !twice[0])
+}
+
+// What is changed by hand is asked about until it is in a file.
+@(test)
+changes_by_hand_are_kept_until_they_are_written :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	Step :: struct {
+		at:      domain.Hand_Edits_At,
+		now:     string,
+		changed: bool,
+	}
+	Case :: struct {
+		name:  string,
+		steps: []Step,
+	}
+	for c in ([]Case {
+		{"nothing is open", {{{}, "", false}, {{}, "a", false}}},
+		{"opened, changed and put back", {{{1, 0, 0}, "", false}, {{1, 0, 0}, "a", true}, {{1, 0, 0}, "", false}}},
+		{"a write that went well", {{{1, 0, 0}, "", false}, {{1, 0, 0}, "a", true}, {{1, 2, 0}, "a", true}, {{1, 0, 2}, "a", false}}},
+		// A failed one is no number.
+		{"a write that failed", {{{1, 0, 0}, "", false}, {{1, 2, 0}, "a", true}, {{1, 0, 0}, "a", true}}},
+		{"changed after a write", {{{1, 0, 0}, "", false}, {{1, 2, 0}, "a", true}, {{1, 0, 2}, "a", false}, {{1, 0, 2}, "b", true}}},
+		{"the banner closed after that", {{{1, 0, 0}, "", false}, {{1, 2, 0}, "a", true}, {{1, 0, 2}, "a", false}, {{1, 0, 2}, "b", true}, {{1, 0, 0}, "b", true}}},
+		{"changed while it was written", {{{1, 0, 0}, "", false}, {{1, 2, 0}, "a", true}, {{1, 2, 0}, "b", true}, {{1, 0, 2}, "b", true}, {{1, 0, 2}, "a", false}}},
+		{"a failed write after a good one", {{{1, 0, 0}, "", false}, {{1, 2, 0}, "a", true}, {{1, 0, 2}, "a", false}, {{1, 3, 0}, "b", true}, {{1, 0, 0}, "b", true}}},
+		{"another model", {{{1, 0, 0}, "", false}, {{1, 0, 0}, "a", true}, {{4, 0, 0}, "", false}}},
+		{"another with settings of its own", {{{1, 0, 0}, "", false}, {{1, 0, 0}, "a", true}, {{4, 0, 0}, "own", false}, {{4, 0, 0}, "", true}}},
+		{"the same one read again, its changes kept", {{{1, 0, 0}, "", false}, {{1, 0, 0}, "a", true}, {{4, 0, 0}, "a", true}}},
+		{"opened during a write of the one before", {{{1, 0, 0}, "", false}, {{1, 2, 0}, "a", true}, {{4, 2, 0}, "", false}, {{4, 2, 0}, "b", true}, {{4, 0, 2}, "b", true}}},
+	}) {
+		edits: domain.Hand_Edits
+		for step, i in c.steps {
+			domain.hand_edits_watch(&edits, step.at, step.now)
+			testing.expectf(t, domain.hand_edits_changed(edits, step.now) == step.changed, "%s: step %d says %v", c.name, i, !step.changed)
+		}
+	}
 }

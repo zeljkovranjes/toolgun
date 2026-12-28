@@ -1379,8 +1379,8 @@ retarget_list_changes :: proc() -> string {
 	return app.retarget.rigs[.Target].edited ? "edited" : ""
 }
 
-retarget_list_jobs :: proc() -> [2]rawptr {
-	return {app.retarget.rigs[.Target].shown, nil}
+retarget_list_jobs :: proc() -> domain.Hand_Edits_At {
+	return model_list_at(app.retarget.rigs[.Target].shown, nil, nil)
 }
 
 target_panel :: proc() {

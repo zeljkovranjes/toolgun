@@ -296,7 +296,7 @@ asset_index_read :: proc(s: Services, scan: ^Scan_State, files: []^Scanned_File,
 		return false
 	}
 	for job in jobs {
-		job.file.known = true
+		job.file.known = !job.file.unread
 	}
 	return true
 }
@@ -471,6 +471,8 @@ Scanned_File :: struct {
 	role:     Scan_Role,
 	// Its facts are read, or were in the cache.
 	known:    bool,
+	// It could not be opened: tried again next time, not kept.
+	unread:   bool,
 }
 
 @(private)
@@ -788,6 +790,7 @@ read_one :: proc(s: Services, f: ^Scanned_File, extensions: map[string]bool, pre
 	case .Text:
 		data, ok := s.files.read_file(f.file, context.temp_allocator)
 		if !ok {
+			f.unread = true
 			facts.parse_error = strings.clone("cannot be read", allocator)
 			return
 		}
@@ -803,14 +806,18 @@ read_one :: proc(s: Services, f: ^Scanned_File, extensions: map[string]bool, pre
 			return
 		}
 		data, _, ok := s.files.read_from(f.file, 0, 1 << 16, context.temp_allocator)
+		f.unread = !ok
 		if ok {
 			facts.width, facts.height, _ = texture.image_size(data)
 		}
 	case .Mesh:
-		facts.materials = mesh_materials(s, f.file, f.ext, allocator)
+		read: bool
+		facts.materials, read = mesh_materials(s, f.file, f.ext, allocator)
+		f.unread = !read
 	case .Compiled:
 		data, ok := s.files.read_file(f.file, context.temp_allocator)
 		if !ok {
+			f.unread = true
 			facts.compiled_error = strings.clone("cannot be read", allocator)
 			return
 		}
@@ -823,6 +830,7 @@ read_one :: proc(s: Services, f: ^Scanned_File, extensions: map[string]bool, pre
 	case .Map:
 		data, ok := s.files.read_file(f.file, context.temp_allocator)
 		if !ok {
+			f.unread = true
 			facts.parse_error = strings.clone("cannot be read", allocator)
 			return
 		}
@@ -853,10 +861,10 @@ looks_like_text :: proc(data: []byte) -> bool {
 // The material names a mesh file gives its parts: ModelDoc finds a .vmat
 // by them when the model does not remap them.
 @(private = "file")
-mesh_materials :: proc(s: Services, file, ext: string, allocator: runtime.Allocator) -> []string {
+mesh_materials :: proc(s: Services, file, ext: string, allocator: runtime.Allocator) -> (materials: []string, read: bool) {
 	data, ok := s.files.read_file(file, context.temp_allocator)
 	if !ok {
-		return nil
+		return nil, false
 	}
 	out := make([dynamic]string, allocator)
 	switch ext {
@@ -891,7 +899,7 @@ mesh_materials :: proc(s: Services, file, ext: string, allocator: runtime.Alloca
 			at = end
 		}
 	}
-	return out[:]
+	return out[:], true
 }
 
 // The compiled files a compile wrote, read again.
@@ -1149,7 +1157,7 @@ Fact_Cache :: struct {
 	size, modified:  i64,
 }
 
-CACHE_VERSION :: 11
+CACHE_VERSION :: 12
 
 @(private = "file")
 asset_check_cache_path :: proc(s: Services, project_dir: string) -> string {

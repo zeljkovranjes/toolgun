@@ -82,10 +82,9 @@ Model_List_Spec :: struct {
 	// Marks a row shows, and those a model needs work without.
 	shows:    bit_set[Model_Mark],
 	missing:  bit_set[Model_Mark],
-	// Needs bones; opens one that is only compiled; opens the mesh file.
+	// Needs bones; opens one that is only compiled.
 	bones:    bool,
 	compiled: bool,
-	mesh:     bool,
 	// Says how many triangles each has and can put the most first.
 	triangles: bool,
 	// Files it reads, all when empty.
@@ -120,6 +119,9 @@ model_needs :: proc(row: Project_Model_Row, spec: Model_List_Spec) -> (needs: bi
 			// A model with bones has a ragdoll instead, and nothing is hit by
 			// what is worn or held.
 			wanted = row.kind == .Prop && row.bones == .No
+		case .Breakable:
+			// Guns and doors stay whole unless one is opened on purpose.
+			wanted = row.kind == .Prop
 		case .Ragdoll, .Hitboxes, .Morphs:
 			wanted = row.kind == .Character
 		}
@@ -232,7 +234,7 @@ model_list :: proc(rows: []Project_Model_Row, spec: Model_List_Spec, view: Model
 		if spec.first != {} && row.kind not_in spec.first {
 			e.group += 2
 		}
-		if row.missing || spec.bones && row.bones == .Unknown || spec.mesh && row.mesh == "" {
+		if row.missing || spec.bones && row.bones == .Unknown {
 			e.group += 4
 		}
 		append(&entries, e)
@@ -251,6 +253,41 @@ model_list :: proc(rows: []Project_Model_Row, spec: Model_List_Spec, view: Model
 	shown = make([]int, len(entries), allocator)
 	for e, i in entries {
 		shown[i] = e.index
+	}
+	return
+}
+
+// The folder to show beside each name in a small list. Where names are the
+// same, what all their folders start with is left out: the start of a note is
+// what there is room for. twice says which those are.
+model_folder_notes :: proc(rows: []Project_Model_Row, shown: []int, allocator := context.allocator) -> (notes: []string, twice: []bool) {
+	notes, twice = make([]string, len(shown), allocator), make([]bool, len(shown), allocator)
+	groups := make(map[string][dynamic]int, context.temp_allocator)
+	for index, i in shown {
+		notes[i] = rows[index].folder
+		name := strings.to_lower(rows[index].name, context.temp_allocator)
+		if name not_in groups {
+			groups[name] = make([dynamic]int, context.temp_allocator)
+		}
+		append(&groups[name], i)
+	}
+	for _, same in groups {
+		if len(same) < 2 {
+			continue
+		}
+		start := notes[same[0]]
+		for i in same[1:] {
+			at := 0
+			for at < min(len(start), len(notes[i])) && start[at] == notes[i][at] {
+				at += 1
+			}
+			start = start[:at]
+		}
+		// Whole folders only.
+		cut := strings.last_index_byte(start, '/') + 1
+		for i in same {
+			notes[i], twice[i] = notes[i][cut:], true
+		}
 	}
 	return
 }

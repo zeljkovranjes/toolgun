@@ -471,6 +471,12 @@ breakable_main :: proc() {
 	t := ui.theme
 	if clay.UI(clay.ID("breakable-main"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.viewport}) {
 		breakable_banner()
+		// Asked under the banner that has Next prop, unless the list asks.
+		if !model_lists[.Breakable].open {
+			if row := model_list_waiting(.Breakable, s.path); row != nil {
+				breakable_open_file(row.path)
+			}
+		}
 		if s.open_error != "" {
 			if banner(.Error) {
 				glyph(.Error)
@@ -690,7 +696,9 @@ breakable_next :: proc(written: string) {
 	}
 	if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 	if link("breakable-next", fmt.tprintf("Next prop: %s", next.name)) {
-		breakable_open_file(next.path)
+		if row := model_list_pick(.Breakable, next); row != nil {
+			breakable_open_file(row.path)
+		}
 	}
 }
 
@@ -701,8 +709,8 @@ breakable_list_changes :: proc() -> string {
 	return presenters.breakable_command("", "", s.settings, usecases.breakable_defaults(), false)
 }
 
-breakable_list_jobs :: proc() -> [2]rawptr {
-	return {app.breakable.opened, app.breakable.written}
+breakable_list_jobs :: proc() -> domain.Hand_Edits_At {
+	return model_list_at(app.breakable.opened, app.breakable.writing, app.breakable.written)
 }
 
 // Only a Prop breaks: a model drawn by a ModelRenderer does not.

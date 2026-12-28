@@ -72,6 +72,21 @@ project_models :: proc(s: Services, project, engine: string, last: u64 = 0, earl
 	listing.known = true
 	result.rows = listing_rows(&listing)
 	result.read = report.read
+	// A file that could not be opened is tried again the next time, though
+	// nothing changed.
+	unread := false
+	for f in scan.files {
+		unread ||= f.unread
+	}
+	for l in listing.loose {
+		unread ||= l.file.unread
+	}
+	for _, f in listing.outside {
+		unread ||= f.unread
+	}
+	if unread {
+		result.signature = 0
+	}
 	if report.read > 0 {
 		for l in listing.loose {
 			append(&scan.files, l.file)

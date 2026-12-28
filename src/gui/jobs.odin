@@ -181,6 +181,8 @@ Job_Kind :: enum {
 
 Job :: struct {
 	kind:      Job_Kind,
+	// Its number: a later job can lie where this one was.
+	serial:    u64,
 	thread:    ^thread.Thread,
 	arena:     virtual.Arena,
 	progress:  usecases.Progress,
@@ -355,6 +357,8 @@ job_new :: proc(kind: Job_Kind) -> ^Job {
 	// Control blocks and threads can outlive the tool that started them.
 	job := new(Job, runtime.heap_allocator())
 	job.kind = kind
+	@(static) made: u64
+	job.serial = sync.atomic_add(&made, 1) + 1
 	_ = virtual.arena_init_growing(&job.arena)
 	return job
 }

@@ -126,6 +126,12 @@ Weapon_State :: struct {
 	// The first-person eye: placed by hand, or the automatic pick shown.
 	eye:        [Weapon_Eye_Field]Field,
 	eye_manual: bool,
+	// The eye and its width as they were read, to know what is changed by
+	// hand; "" for none yet.
+	eye_read:   string,
+	fov_read:   string,
+	// Counts the weapons chosen.
+	chosen:     u64,
 	fov_manual: bool,
 	// The session the automatic eye was last filled from.
 	eye_for:    ^Job,
@@ -199,8 +205,15 @@ weapon_busy :: proc() -> bool {
 // Opens a weapon file in the window, dropping what the last one set.
 weapon_choose_file :: proc(path: string) {
 	s := &app.weapon
+	if s.path != "" {
+		// They were for the weapon before. Set in an empty window, they are
+		// for this one.
+		s.type, s.hold = 0, 0
+	}
 	s.path = strings.clone(path, ui.ctx.allocator)
+	s.chosen += 1
 	s.reopened = ""
+	s.eye_read, s.fov_read = "", ""
 	s.setup_text, s.setup_edits = "", 0
 	s.eye_manual, s.fov_manual = false, false
 	s.eye_for = nil
@@ -256,6 +269,8 @@ weapon_reopen :: proc(row: ^domain.Project_Model_Row) {
 		return
 	}
 	weapon_choose_file(row.path)
+	// It has its own.
+	s.type, s.hold = 0, 0
 	field_set(&s.name, row.name)
 	field_set(&s.folder, row.folder)
 	field_set(&s.project, project_directory())
@@ -266,11 +281,40 @@ weapon_reopen :: proc(row: ^domain.Project_Model_Row) {
 // hand that was not baked.
 weapon_list_changes :: proc() -> string {
 	s := &app.weapon
-	return fmt.tprint(s.setup_edits, s.character_edits, s.stats_set, s.stats, s.listing_edited, s.eye_manual, s.fov_manual, s.type, s.hold, s.attach.edited)
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprint(&b, s.setup_edits, s.character_edits, s.stats_set, s.stats, s.type, s.hold)
+	if s.listing_edited {
+		fmt.sbprint(&b, "", s.category, s.thumbnail)
+	}
+	if s.attach.edited {
+		fmt.sbprint(&b, "", s.attach.list)
+	}
+	// An eye that an earlier bake placed by hand is no change.
+	eye := s.eye_manual ? weapon_eye_text() : ""
+	if eye != s.eye_read {
+		fmt.sbprint(&b, " eye", eye)
+	}
+	if fov := field_text(&s.eye[.Fov]); s.fov_read != "" && fov != s.fov_read {
+		fmt.sbprint(&b, " fov", fov)
+	}
+	return strings.to_string(b)
 }
 
-weapon_list_jobs :: proc() -> [2]rawptr {
-	return {raw_data(app.weapon.path), app.weapon.baked}
+@(private = "file")
+weapon_eye_text :: proc() -> string {
+	b := strings.builder_make(context.temp_allocator)
+	for k in Weapon_Eye_Field.X ..= Weapon_Eye_Field.Roll {
+		fmt.sbprint(&b, field_text(&app.weapon.eye[k]), "")
+	}
+	return strings.to_string(b)
+}
+
+weapon_list_jobs :: proc() -> domain.Hand_Edits_At {
+	s := &app.weapon
+	at := model_list_at(nil, s.baking, s.baked)
+	// The file is read again for many a setting: what counts is the choice.
+	at.opened = s.chosen
+	return at
 }
 
 // The session shown, or nil.
@@ -394,19 +438,22 @@ weapon_poll :: proc() {
 		s.opening = job_go(job)
 	}
 	weapon_attach_poll()
-	// The automatic eye fills the fields until one is set by hand.
-	if session := weapon_session(); session != nil && s.eye_for != s.shown {
+	// The automatic eye fills the fields until one is set by hand. While the
+	// weapon just chosen is read, the one shown is still the one before.
+	if session := weapon_session(); session != nil && s.eye_for != s.shown && s.shown_key.path == s.path {
 		s.eye_for = s.shown
 		switch {
 		case s.eye_manual:
 		case session.setup.eye_manual:
 			// An earlier bake's setup placed it by hand: it stays so.
 			weapon_eye_set(session.setup.eye_position, session.setup.eye_angles)
+			s.eye_read = strings.clone(weapon_eye_text(), ui.ctx.allocator)
 		case:
 			weapon_eye_fill_auto()
 		}
 		if !s.fov_manual {
 			field_set(&s.eye[.Fov], presenters.short_number(session.setup.eye_fov > 1 ? session.setup.eye_fov : weapon.EYE_DEFAULT_FOV))
+			s.fov_read = strings.clone(field_text(&s.eye[.Fov]), ui.ctx.allocator)
 		}
 		if strings.trim_space(field_text(&s.name)) == "" {
 			field_set(&s.name, session.setup.name)
