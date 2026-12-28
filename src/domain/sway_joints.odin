@@ -38,12 +38,16 @@ Sway_Axis :: enum u8 {
 	Side,
 	Front,
 	Bone,
+	// A way of its own (Sway_Hold's way): across a flap's width where that is
+	// neither of the body's.
+	Width,
 }
 
 SWAY_AXIS_WORDS := [Sway_Axis]string {
 	.Side  = "side",
 	.Front = "front",
 	.Bone  = "bone",
+	.Width = "width",
 }
 
 Sway_Hold :: struct {
@@ -57,6 +61,8 @@ Sway_Hold :: struct {
 	// Revolute (degrees) and prismatic (centimetres): how far either way.
 	low:   f32,
 	high:  f32,
+	// The way it opens on the axis Width, in the model.
+	way:   [3]f32,
 }
 
 SWAY_HOLDS := [Sway_Joint]Sway_Hold {
@@ -80,6 +86,23 @@ SWAY_LOOSE_FREQUENCY :: 0.25
 @(private = "file")
 SWAY_LOOSE_DAMPING :: 40
 
+// The linear spring of the weld beside another joint, which already holds the
+// bone in its place: next to nothing. Two joints holding the same point work
+// against each other, and a chain of 20 bones flies apart.
+@(private = "file")
+SWAY_BESIDE_FREQUENCY :: 1
+
+// A line closer than this to one of the body's own (the cosine of 5 degrees)
+// is that one.
+@(private)
+SWAY_NEAR_AXIS :: 0.9962
+
+// How strongly the air slows a chain's bodies at damping 1. Without it nothing
+// slows a chain's swing as a whole and it never comes to rest; much more has
+// it stream out flat behind a runner.
+@(private)
+SWAY_DRAG :: 2.5
+
 @(private = "file")
 SWAY_CM_PER_INCH :: 2.54
 
@@ -100,14 +123,19 @@ Sway_Way :: enum u8 {
 	Forward_And_Back,
 	Up_And_Down,
 	Bone,
+	Width,
 }
 
 // The way a chain moves for an axis, and its direction in the model (towards
 // the left, the front, up, or the chain's end). A tail that points back swings
-// up and down where hair that hangs swings forward and back.
-sway_way :: proc(rig: Rig, along: [3]f32, axis: Sway_Axis) -> (way: Sway_Way, direction: [3]f32) {
+// up and down where hair that hangs swings forward and back. width is the way
+// of the axis Width.
+sway_way :: proc(rig: Rig, along: [3]f32, axis: Sway_Axis, width: [3]f32 = {}) -> (way: Sway_Way, direction: [3]f32) {
 	if axis == .Bone {
 		return .Bone, along
+	}
+	if axis == .Width {
+		return .Width, width
 	}
 	// The two the chain points along least, so they stay across each other
 	// however it lies.
@@ -148,7 +176,7 @@ sway_joint_line :: proc(rig: Rig, h: Sway_Hold, chain_along, bone_along: [3]f32)
 	if h.joint == .Conical || h.axis == .Bone {
 		return bone_along
 	}
-	_, direction := sway_way(rig, chain_along, h.axis)
+	_, direction := sway_way(rig, chain_along, h.axis, h.way)
 	if h.joint == .Prismatic {
 		return direction
 	}
@@ -157,9 +185,10 @@ sway_joint_line :: proc(rig: Rig, h: Sway_Hold, chain_along, bone_along: [3]f32)
 }
 
 // A bone's joints: the one that limits it, if any, and the weld beside it.
-// parent is the body it hangs from, bone_along the bone's own way.
+// parent is the body it hangs from, bone_along the bone's own way, strength
+// what sway_strength says of it.
 @(private)
-sway_bone_joints :: proc(out: ^[dynamic]vmdl.Physics_Joint, rig: Rig, c: Sway_Chain, base: vmdl.Physics_Joint, parent: Transform, chain_along, bone_along: [3]f32, taper: f32) {
+sway_bone_joints :: proc(out: ^[dynamic]vmdl.Physics_Joint, rig: Rig, c: Sway_Chain, base: vmdl.Physics_Joint, parent: Transform, chain_along, bone_along: [3]f32, taper, strength, scale: f32) {
 	h := c.hold
 	if h.joint == .Null {
 		return
@@ -185,14 +214,20 @@ sway_bone_joints :: proc(out: ^[dynamic]vmdl.Physics_Joint, rig: Rig, c: Sway_Ch
 		}
 		append(out, j)
 	}
-	frequency, damping := c.settings.stiffness * taper, c.settings.damping
+	frequency, damping := c.settings.stiffness * taper * strength * scale, c.settings.damping * taper * strength
+	if h.joint == .Prismatic {
+		frequency, damping = c.settings.stiffness * taper, c.settings.damping
+	}
 	if h.loose {
-		frequency, damping = SWAY_LOOSE_FREQUENCY, damping * SWAY_LOOSE_DAMPING
+		frequency, damping = SWAY_LOOSE_FREQUENCY, c.settings.damping * SWAY_LOOSE_DAMPING
 	}
 	w := base
 	w.class, w.soft = .Weld, true
 	w.linear_frequency, w.linear_damping = vmdl.SWAY_LINEAR_FREQUENCY, vmdl.SWAY_LINEAR_DAMPING
 	w.angular_frequency, w.angular_damping = frequency, damping
+	if h.joint != .Weld {
+		w.linear_frequency = SWAY_BESIDE_FREQUENCY
+	}
 	if h.joint == .Prismatic {
 		// The spring is along the slide; the bone keeps its pose otherwise.
 		w.linear_frequency, w.linear_damping = frequency, damping
@@ -236,7 +271,7 @@ sway_read_hold :: proc(rig: Rig, joints: []vmdl.Physics_Joint, parent: Transform
 	}
 	if h.joint == .Revolute || h.joint == .Prismatic {
 		best, flipped := f32(-1), false
-		for axis in Sway_Axis {
+		for axis in ([3]Sway_Axis{.Side, .Front, .Bone}) {
 			try := h
 			try.axis = axis
 			if near := linalg.dot(line, sway_joint_line(rig, try, chain_along, bone_along)); abs(near) > best {
@@ -244,8 +279,11 @@ sway_read_hold :: proc(rig: Rig, joints: []vmdl.Physics_Joint, parent: Transform
 				h.axis = axis
 			}
 		}
-		// The same line the other way round: what is back there is forth here.
-		if flipped {
+		if best < SWAY_NEAR_AXIS {
+			h.axis = .Width
+			h.way = h.joint == .Prismatic ? line : linalg.normalize(linalg.cross(line, chain_along))
+		} else if flipped {
+			// The same line the other way round: what is back there is forth here.
 			h.low, h.high = -h.high, -h.low
 		}
 	}

@@ -153,10 +153,12 @@ Hitbox :: struct {
 }
 
 // A body's mass in kilograms (PhysicsBodyMarkup's mass_override; 0 leaves
-// it to the shapes' volume and surface).
+// it to the shapes' volume and surface), and how strongly the air slows it (the
+// share of its speed it loses a second).
 Body_Markup :: struct {
 	body: string,
 	mass: f32,
+	drag: f32,
 }
 
 Physics :: struct {
@@ -367,7 +369,7 @@ read_physics_node :: proc(r: ^Physics_Reading, node: kv3.Value, class: string) -
 			set     = r.set,
 		})
 	case "PhysicsBodyMarkup":
-		append(&r.markups, Body_Markup{body = kv3.get_string(node, "target_body"), mass = number(node, "mass_override")})
+		append(&r.markups, Body_Markup{body = kv3.get_string(node, "target_body"), mass = number(node, "mass_override"), drag = number(node, "linear_damping")})
 	case:
 		return false
 	}
@@ -561,16 +563,7 @@ physics_list :: proc(w: ^Writer, p: Physics, list: Physics_List, last_comma := t
 		}
 	case .Markups:
 		for m in p.markups {
-			open_object(w, "")
-			str_member(w, "_class", "PhysicsBodyMarkup")
-			str_member(w, "target_body", m.body)
-			float_member(w, "mass_override", m.mass)
-			float_member(w, "inertia_scale", 1)
-			float_member(w, "linear_damping", 0)
-			float_member(w, "angular_damping", 0)
-			boolean(w, "use_mass_center_override", false)
-			vector_member(w, "mass_center_override", {})
-			close_object(w, true)
+			body_markup(w, m)
 		}
 	case .Hitboxes:
 		set := ""
@@ -614,6 +607,20 @@ physics_list :: proc(w: ^Writer, p: Physics, list: Physics_List, last_comma := t
 	w.depth -= 1
 	start_line(w)
 	strings.write_byte(&w.b, '}')
+}
+
+@(private)
+body_markup :: proc(w: ^Writer, m: Body_Markup) {
+	open_object(w, "")
+	str_member(w, "_class", "PhysicsBodyMarkup")
+	str_member(w, "target_body", m.body)
+	float_member(w, "mass_override", m.mass)
+	float_member(w, "inertia_scale", 1)
+	float_member(w, "linear_damping", m.drag)
+	float_member(w, "angular_damping", 0)
+	boolean(w, "use_mass_center_override", false)
+	vector_member(w, "mass_center_override", {})
+	close_object(w, true)
 }
 
 @(private)
@@ -697,9 +704,10 @@ physics_joint :: proc(w: ^Writer, j: Physics_Joint) {
 	vector_member(w, "anchor_angles", j.angles)
 	boolean(w, "collision_enabled", j.collision)
 	if j.class == .Weld && j.soft {
-		// The keys and values of s&box's own soft welds (hair_pigtails).
-		float_member(w, "linear_strength", 10)
-		float_member(w, "angular_strength", 10)
+		// The keys of s&box's own soft welds (hair_pigtails). Their strengths
+		// are 10, which a ragdoll breaks at the first jerk; 0 never breaks.
+		float_member(w, "linear_strength", 0)
+		float_member(w, "angular_strength", 0)
 		float_member(w, "linear_freqeuncy", j.linear_frequency)
 		float_member(w, "linear_damping_ratio", j.linear_damping)
 		float_member(w, "max_force", 0.02)

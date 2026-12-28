@@ -259,7 +259,7 @@ ragdoll_write :: proc(s: Services, session: Ragdoll_Session, ragdoll: domain.Rag
 		}
 		// Loose-bone bodies and joints (sway) live in the lists just
 		// replaced: they go back in as they were.
-		if kept, _ := vmdl.read_sway(text, context.temp_allocator); !vmdl.sway_empty(kept) && lists & {.Shapes, .Joints} != {} {
+		if kept, _ := vmdl.read_sway(text, context.temp_allocator); !vmdl.sway_empty(kept) && lists & {.Shapes, .Joints, .Markups} != {} {
 			if spliced, splice_error = vmdl.splice_sway(spliced, kept); splice_error != "" {
 				return result, splice_error
 			}

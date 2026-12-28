@@ -448,18 +448,24 @@ says nothing is listed switched off. Each bone of a swayed chain gets a physics 
 weld, a spring that returns it to its pose, softer towards the chain's end and
 slower for a longer chain: what s&box's own hair is made of. The chain's first bone
 is held to the nearest bone above it that has a body (a ragdoll's), or to a small
-body of its own on the bone it hangs from. --set changes a chain by its first bone's
-name: a preset (off, tail, hair, ears, bounce, skirt, fluff, ribbon, charm,
-whisker, antenna, wingtip, tentacle), stiffness (swings a second)
-and damping (1 settles without swinging past); a bone no chain starts with becomes a
-chain of its own. joint= says what holds its bones: weld (the default), conical
-(swing=, twist= in degrees), revolute (a hinge: min=, max= in degrees), spherical
-(hangs loose), prismatic (slides: min=, max= in centimetres, seen only in a
-ragdoll) or null (nothing holds it). axis=side, front or bone is the way a revolute
-or prismatic moves; spring=off lets a conical, revolute or prismatic hang loose. The
-nodes go into a "Loose_bones" folder in the model's PhysicsShapeList and
-PhysicsJointList, the model backed up first and nothing else in it changed; run again, it starts from what the model has. A mesh file needs --to: a
-new model is made of it with its materials and textures. s&box simulates these
+body of its own on the bone it hangs from. A flap or a skirt beside legs without
+bodies gets small, weightless ones to lie on. --set changes a chain by its first
+bone's name: a preset (off, tail, hair, ears, bounce, skirt, fluff, ribbon, charm,
+whisker, antenna, wingtip, tentacle, flap, wire), stiffness (swings a second)
+and damping (1 settles without swinging past). flap brings a hinge that opens away
+from the body and wire a loose conical, unless the chain's joint was set before; a
+bone no chain starts with becomes a chain of its own. joint= says what holds its
+bones: weld (the default), conical (swing=, twist= in degrees), revolute (a hinge:
+min=, max= in degrees), spherical (hangs loose), prismatic (slides: min=, max= in
+centimetres, seen only in a ragdoll) or null (nothing holds it). axis=side, front,
+bone or width (across a flat chain's own width, where that is neither of the
+body's) is the way a revolute or prismatic moves; spring=off lets a conical,
+revolute or prismatic hang loose. end=BONE fastens the chain's far end to a second
+bone, a hose's or a strap's (end=off lets it go). The nodes go into a "Loose_bones"
+folder in the model's PhysicsShapeList, PhysicsJointList and PhysicsBodyMarkupList,
+the model backed up first and nothing else in it changed; run again, it starts from
+what the model has. A mesh file needs --to: a new model is made of it with its
+materials and textures. s&box simulates these
 bones when the model is worn on another (hair, clothing) and when it ragdolls.
 
 lod makes levels of detail and collision for any model (a VMDL, FBX, glTF/GLB, OBJ
