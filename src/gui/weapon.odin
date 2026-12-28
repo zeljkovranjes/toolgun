@@ -512,7 +512,10 @@ weapon_poll :: proc() {
 		job_drop(&s.baked)
 		s.baked, s.baking = s.baking, nil
 		if w := &s.baked.weapon; s.baked.ok {
-			weapon_name_fill(w.session)
+			// Another weapon can have been opened meanwhile.
+			if w.request.path == s.path {
+				weapon_name_fill(w.session)
+			}
 			project := w.bake.project
 			if strings.equal_fold(filepath.ext(project), ".sbproj") {
 				project = filepath.dir(project)
