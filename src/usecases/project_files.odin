@@ -12,6 +12,13 @@ project_holds :: proc(s: Services, project, path: string) -> bool {
 	       project != "" && path != "" && domain.path_inside(s.files.absolute_path(path, context.temp_allocator), s.files.absolute_path(project, context.temp_allocator))
 }
 
+// Whether a file is among a project's assets (domain.path_in_assets), also
+// through a link on the way to it: what is made of it can stay beside it.
+project_assets_hold :: proc(s: Services, project, path: string) -> bool {
+	return domain.path_in_assets(path, project) ||
+	       project != "" && path != "" && domain.path_in_assets(s.files.absolute_path(path, context.temp_allocator), s.files.absolute_path(project, context.temp_allocator))
+}
+
 // Whether a file that exists is a tool's own, to be written again.
 Own_Output :: proc(s: Services, path, source: string) -> bool
 
@@ -23,7 +30,7 @@ project_output_path :: proc(s: Services, project, source, name, extension: strin
 	if project == "" {
 		return domain.project_output("", source, name, extension, allocator = allocator)
 	}
-	into := beside || project_holds(s, project, source) ? "" : project
+	into := beside || project_assets_hold(s, project, source) ? "" : project
 	for i := 1;; i += 1 {
 		numbered := i == 1 ? name : fmt.tprintf("%s_%d", name, i)
 		path := domain.project_output(into, source, numbered, extension, allocator = context.temp_allocator)
@@ -65,13 +72,13 @@ breakable_own_output :: proc(s: Services, path, source: string) -> bool {
 	return found && record.source == s.files.absolute_path(source, context.temp_allocator)
 }
 
-// What the Rigger saves by default. A file from outside the open project goes
-// into the project, in a folder of its own among its models.
+// What the Rigger saves by default. A file that is not among the open
+// project's assets goes there, in a folder of its own among its models.
 rig_export_request_for :: proc(s: Services, character: ^domain.Rig_Character, source, project: string, allocator := context.allocator) -> domain.Rig_Export_Request {
 	context.allocator = allocator
 	folder := filepath.dir(source)
 	name := domain.rig_export_default_name(character.name)
-	if project != "" && !project_holds(s, project, source) {
+	if project != "" && !project_assets_hold(s, project, source) {
 		assets := join({project, "Assets"})
 		return rig_export_default(s, character, assets, join({assets, "models", name}))
 	}

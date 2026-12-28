@@ -1154,11 +1154,16 @@ make_lods :: proc(j: ^Journal, model_file: string, levels, collision: bool, engi
 	options.no_lods = !levels
 	options.max_error = LOD_MAX_ERROR
 	options.collision = domain.COLLISION_DEFAULTS
-	if !collision || session.skinned {
+	problem := collision ? lod_collision_problem(session) : ""
+	if collision && problem == "" && session.bodies.shapes > 0 {
+		// The compiled model is older than the collision in it.
+		problem = fmt.aprintf("%s already has collision: compile it", filepath.base(model_file))
+	}
+	if !collision || problem != "" {
 		options.collision.mode = .None
 	}
 	if options.no_lods && options.collision.mode == .None {
-		append(&result.errors, fmt.aprintf("%s: a skinned model's collision is its ragdoll (toolgun ragdoll)", filepath.base(model_file)))
+		append(&result.errors, problem)
 		return
 	}
 	built := lod_build(session, options, context.temp_allocator)
@@ -1278,9 +1283,8 @@ asset_check_undo :: proc(s: Services, path: string) -> (result: Asset_Undo_Resul
 	return result, ""
 }
 
-// The thumbnail of a finding's asset: the editor's render of a model (its
-// compiled file's .png) or the model drawn, a material's colour texture,
-// the image itself.
+// The thumbnail of a finding's asset: the editor's picture of a model or the
+// model drawn, a material's colour texture, the image itself.
 asset_check_preview :: proc(s: Services, report: ^Asset_Check_Report, file: string, size: int, allocator := context.allocator) -> (img: model.Image, kind: Preview_Kind, p: Preview_Model, ok: bool) {
 	session: Material_Session
 	ext := ac.extension_of(file)
@@ -1290,11 +1294,18 @@ asset_check_preview :: proc(s: Services, report: ^Asset_Check_Report, file: stri
 		img, ok = material_preview_image(s, &session, file, size, allocator)
 		return img, .Image, {}, ok
 	case .Model:
-		editor := strings.concatenate({file, "_c.png"}, context.temp_allocator)
-		if s.files.kind(editor) == .File {
-			img, ok = material_preview_image(s, &session, editor, size, allocator)
-			if ok {
-				return img, .Image, {}, true
+		if report.index != nil {
+			for r in report.index.roots {
+				if !domain.path_inside(file, r.folder) {
+					continue
+				}
+				asset := strings.trim_suffix(forward(file)[len(r.folder) + 1:], "_c")
+				if editor := editor_thumbnail(s, report.project_dir, asset, file); editor != "" {
+					if img, ok = material_preview_image(s, &session, editor, size, allocator); ok {
+						return img, .Image, {}, true
+					}
+				}
+				break
 			}
 		}
 		source, error := retarget_open(s, file, allocator, report.index != nil ? engine_of(report.index) : "", true, static_meshes = true)

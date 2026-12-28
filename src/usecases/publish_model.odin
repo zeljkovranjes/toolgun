@@ -13,7 +13,6 @@ import ac "../domain/assetcheck"
 import "../formats/model"
 import "../formats/resource"
 import "../formats/texture"
-import "../formats/vmdl"
 
 // ---- the check ----------------------------------------------------------------------------
 
@@ -77,10 +76,9 @@ publish_check_model :: proc(s: Services, model_path, engine_path: string, alloca
 		append(&notes, "The model is not compiled yet: publishing compiles it first.")
 	}
 	if text, ok := s.files.read_file(check.model, context.temp_allocator); ok {
-		content := Content{s, content_roots(s, check.model, engine_path)}
-		if doc, read_error := vmdl.read(string(text), {load_prefab, &content}, context.temp_allocator); read_error == "" {
-			check.has_ragdoll = len(doc.physics.shapes) > 0 && len(doc.physics.joints) > 0
-			check.has_collision = len(doc.physics.shapes) > 0
+		if bodies, read_error := model_bodies(s, content_roots(s, check.model, engine_path), string(text), context.temp_allocator); read_error == "" {
+			check.has_ragdoll = bodies.shapes > 0 && bodies.joints > 0
+			check.has_collision = bodies.shapes > 0
 		} else {
 			append(&problems, fmt.aprintf("The model could not be read: %s", read_error))
 		}
@@ -90,7 +88,7 @@ publish_check_model :: proc(s: Services, model_path, engine_path: string, alloca
 	if !check.has_collision {
 		if session, open_error := lod_open(s, check.model, engine_path, false, context.temp_allocator); open_error == "" {
 			skinned = session.skinned
-			check.can_add_collision = !session.skinned
+			check.can_add_collision = !session.skinned && lod_collision_problem(session) == ""
 		}
 	}
 	if !check.has_ragdoll && (check.has_collision || skinned || !check.can_add_collision) {
@@ -133,7 +131,7 @@ publish_fit_collision :: proc(s: Services, model_path, engine_path: string, allo
 	if write_error != "" {
 		return "", strings.clone(write_error)
 	}
-	return fmt.aprintf("Added collision: %d %s fitted to the mesh%s.", len(result.shapes), len(result.shapes) == 1 ? "shape" : "shapes", written.replaced_shapes ? ", replacing the old" : ""), ""
+	return fmt.aprintf("Added collision: %d %s fitted to the mesh%s.", len(result.shapes), len(result.shapes) == 1 ? "shape" : "shapes", written.replaced_shapes > 0 ? ", replacing the old" : ""), ""
 }
 
 // A ragdoll fitted as the Ragdoll tool does by default, the model backed up.
@@ -265,7 +263,7 @@ publish_plan_model :: proc(s: Services, request: Publish_Model_Request, engine_p
 	// the model, as FromAsset takes it.
 	full := strings.to_lower(strings.concatenate({request.org, ".", request.ident}, context.temp_allocator))
 	thumb_name := strings.concatenate({full, "/thumb.png"})
-	cached := publish_cached_thumbnail(s, project.directory, relative)
+	cached := editor_thumbnail(s, project.directory, relative, check.model)
 	switch {
 	case request.thumbnail != "":
 		png, thumb_error := publish_thumbnail(s, request.thumbnail)
@@ -393,7 +391,7 @@ plan_add :: proc(w: ^Plan_Walk, reference: string) {
 		}
 		// A model's picture goes with it (TryAddThumbnail).
 		if ext == "vmdl" {
-			if thumb := publish_cached_thumbnail(s, w.project, path); thumb != "" {
+			if thumb := editor_thumbnail(s, w.project, path, compiled); thumb != "" {
 				append(&w.files, Publish_File{name = strings.to_lower(strings.concatenate({path, "_c.t.png"}, context.temp_allocator)), path = thumb})
 			}
 		}
@@ -464,11 +462,16 @@ plan_stale :: proc(w: ^Plan_Walk, source, compiled: string, data: []byte, ext: s
 }
 
 // The editor's picture of an asset (AssetThumbnail.GetThumbnailFile):
-// <project>/.sbox/thumbnails/<asset path>.png, "" when it has drawn none.
+// <project>/.sbox/thumbnails/<asset path>.png, in .cloud there for an asset
+// from .sbox/cloud, "" when it has drawn none. The editor writes the path in
+// lowercase whatever the asset's own case. file is where the asset is.
 @(private)
-publish_cached_thumbnail :: proc(s: Services, project_dir, asset_path: string) -> string {
-	file := join({project_dir, ".sbox", "thumbnails", strings.concatenate({asset_path, ".png"}, context.temp_allocator)})
-	return s.files.kind(file) == .File ? file : ""
+editor_thumbnail :: proc(s: Services, project_dir, asset_path, file: string) -> string {
+	folder := join({project_dir, ".sbox", "thumbnails"}, context.temp_allocator)
+	if strings.contains(forward(file), "/.sbox/cloud/") {
+		folder = join({folder, ".cloud"}, context.temp_allocator)
+	}
+	return resolve(s, {folder}, strings.concatenate({asset_path, ".png"}, context.temp_allocator))
 }
 
 // A chosen image as the package's thumbnail: its middle cut square, at most

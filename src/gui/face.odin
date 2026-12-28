@@ -198,7 +198,11 @@ face_job_run :: proc(job: ^Job, s: usecases.Services) {
 	engine := job.engine.? or_else {}
 	#partial switch job.kind {
 	case .Face_Open:
-		f.file, job.error = usecases.face_open(s, job.path, engine.path)
+		if f.side == FACE_TARGET {
+			f.file, job.error = usecases.face_open_target(s, job.path, engine.path)
+		} else {
+			f.file, job.error = usecases.face_open(s, job.path, engine.path)
+		}
 	case .Face_Run:
 		f.result, job.error = usecases.face_run(&job.reads[0].face.file, &job.reads[1].face.file, f.options)
 	case .Face_Write:
@@ -257,9 +261,11 @@ face_poll :: proc() {
 			// The head with the shapes is only copied from: it is the target
 			// that is worked on.
 			if side == FACE_TARGET {
+				// The model's mesh file, when a model was chosen.
+				s.paths[side] = strings.clone(job.face.file.path, ui.ctx.allocator)
 				project_fill(&s.output, &s.filled, face_default_output(s.paths[side]), anew = s.output_for != s.paths[side])
 				s.output_for = s.paths[side]
-				project_model_opened(s.paths[side], bones = len(job.face.file.source.skeleton.bones) > 0)
+				project_model_opened(job.path, bones = len(job.face.file.source.skeleton.bones) > 0)
 			}
 			s.stale = true
 			face_preview_reset()
@@ -267,7 +273,7 @@ face_poll :: proc() {
 			project_model_failed(s.paths[side])
 			s.open_error[side] = strings.clone(job.error, ui.ctx.allocator)
 			if s.opened[side] != nil {
-				s.paths[side] = strings.clone(s.opened[side].path, ui.ctx.allocator)
+				s.paths[side] = strings.clone(side == FACE_TARGET ? face_file(side).path : s.opened[side].path, ui.ctx.allocator)
 			}
 			job_drop(&s.opening[side])
 		}
@@ -303,9 +309,9 @@ face_default_output :: proc(path: string) -> string {
 	return project_output(path, fmt.tprintf("%s_face", strings.to_lower(filepath.stem(path), context.temp_allocator)), ".vmdl")
 }
 
-// The targets a model can be written of: an s&box model is not one.
+// The targets a model can be written of: of an s&box model its mesh file.
 @(private = "file")
-FACE_TARGETS := [?]string{".fbx", ".glb", ".gltf", ".vrm", ".obj", ".dmx"}
+FACE_TARGETS := [?]string{".vmdl", ".fbx", ".glb", ".gltf", ".vrm", ".obj", ".dmx"}
 
 // Another project was opened in Toolgun.
 @(private = "file")
@@ -376,9 +382,6 @@ face_blocked :: proc() -> string {
 		return "Fitting the heads…"
 	case face_result() == nil:
 		return "The heads could not be fitted: see the message above the heads."
-	}
-	if target := face_file(FACE_TARGET); target.source.kind == .VMDL {
-		return "The target is an s&box model: open its mesh file (.fbx, .dmx, .glb) instead."
 	}
 	out := strings.trim_space(field_text(&s.output))
 	if out == "" {
@@ -979,7 +982,7 @@ face_head_panel :: proc(side: int) {
 	source := side == FACE_SOURCE
 	if column(SPACE_2) {
 		if s.paths[side] == "" {
-			muted(source ? "Ctrl+O · A head with blend shapes, morphs or expressions. FBX, glTF, GLB, VRM, DMX or VMDL." : "Ctrl+Shift+O · The mesh to receive the shapes. FBX, glTF, GLB, VRM, DMX or OBJ.", SIZE_SMALL)
+			muted(source ? "Ctrl+O · A head with blend shapes, morphs or expressions. FBX, glTF, GLB, VRM, DMX or VMDL." : "Ctrl+Shift+O · The mesh to receive the shapes. FBX, glTF, GLB, VRM, DMX, OBJ, or a VMDL made of one of them.", SIZE_SMALL)
 			return
 		}
 		path_line(source ? "face-path-source" : "face-path-target", s.paths[side], t.text)

@@ -200,7 +200,7 @@ actionmesh_default_output :: proc(input: string) -> string {
 		return ""
 	}
 	dir := filepath.dir(clean)
-	if project := project_directory(); project != "" && !usecases.project_holds(app.services, project, clean) {
+	if project := project_directory(); project != "" && !usecases.project_assets_hold(app.services, project, clean) {
 		dir = project_folder("models")
 	}
 	stem := ""
