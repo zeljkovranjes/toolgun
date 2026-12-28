@@ -44,7 +44,7 @@ engine_program :: proc(s: Services, engine, name: string) -> (command: []string,
 		}
 		dotnet := dotnet_muxer(s)
 		if dotnet == "" {
-			return nil, false, fmt.tprintf("%s.dll of %s runs with a dotnet, and there is none: install the .NET 10 runtime or SDK", name, engine)
+			return nil, false, fmt.tprintf("%s.dll of %s runs with a dotnet, and there is none: install the .NET runtime or SDK", name, engine)
 		}
 		return slice.clone([]string{dotnet, assembly}, context.temp_allocator), false, ""
 	}
@@ -141,6 +141,20 @@ asset_compile :: proc(s: Services, engine, project_dir: string, settings: domain
 		worker = cmd[:]
 		break
 	}
+	// The textures a scene's own resources generate go to the project's
+	// transient folder, which the editor makes when it first opens it.
+	roots := roots
+	transient := forward(join({project_dir, ".sbox", "transient"}, context.temp_allocator))
+	mounted := false
+	for r in roots {
+		mounted ||= r.folder == transient
+	}
+	if !mounted && s.files.make_directory(transient) {
+		all := make([]ac.Root, len(roots) + 1, context.temp_allocator)
+		copy(all, roots)
+		all[len(roots)] = {.Cloud, "transient", transient}
+		roots = all
+	}
 	pending, materials, issue := compile_library_materials(s, worker, wine, engine, project_dir, settings, roots, regular, progress)
 	if issue != "" {
 		return "", nil, issue
@@ -227,7 +241,7 @@ install_wine :: proc(s: Services, engine: string) -> (wine: domain.Wine, found: 
 }
 
 // A dotnet to run .NET assemblies with: on the PATH, else in DOTNET_ROOT or
-// ~/.dotnet. Any .NET 10 runtime runs Steam's native build's tools.
+// ~/.dotnet.
 @(private = "file")
 dotnet_muxer :: proc(s: Services) -> string {
 	if found := find_program(s, "dotnet", context.temp_allocator); found != "" {
@@ -250,21 +264,87 @@ dotnet_muxer :: proc(s: Services) -> string {
 // (under Wine or Proton, with the project's path in Windows form).
 @(private)
 editor_with_project :: proc(s: Services, project_dir: string) -> int {
+	pids := editors_with_project(s, project_dir)
+	return len(pids) > 0 ? pids[0] : 0
+}
+
+// The same with everything that started it (Proton names the editor in its own
+// command lines).
+@(private)
+editors_with_project :: proc(s: Services, project_dir: string) -> []int {
 	if s.processes.list == nil {
-		return 0
+		return nil
 	}
-	windows := strings.to_lower(forward(domain.wine_path(project_dir, context.temp_allocator)), context.temp_allocator)
+	context.allocator = context.temp_allocator
+	folder := strings.trim_right(forward(project_dir), "/")
+	windows := strings.to_lower(forward(domain.wine_path(folder, context.temp_allocator)), context.temp_allocator)
+	pids := make([dynamic]int, context.temp_allocator)
 	for p in s.processes.list(context.temp_allocator) {
 		if !is_editor(p) {
 			continue
 		}
 		line := forward(p.command_line)
 		lower := strings.to_lower(line, context.temp_allocator)
-		if strings.contains(line, project_dir) || strings.contains(lower, windows) {
-			return p.pid
+		ours := false
+		if named, wine := project_named(line); named != "" {
+			// Not one in a folder inside.
+			ours = named == folder || (wine || ODIN_OS == .Windows) && strings.equal_fold(named, folder) || s.files.same != nil && s.files.same(named, folder)
+		} else {
+			ours = names_folder(line, folder) || names_folder(lower, windows) || ODIN_OS == .Windows && names_folder(lower, strings.to_lower(folder, context.temp_allocator))
+		}
+		if ours {
+			append(&pids, p.pid)
 		}
 	}
-	return 0
+	return pids[:]
+}
+
+// The folder of the .sbproj a command line names, which may be written through a
+// link, and whether that is Wine's path to it; "" without one.
+@(private = "file")
+project_named :: proc(line: string) -> (folder: string, wine: bool) {
+	FLAG :: " -project"
+	at := strings.index(line, FLAG)
+	if at < 0 {
+		return
+	}
+	path := strings.trim_left(line[at + len(FLAG):], " =\"")
+	if ODIN_OS != .Windows {
+		// Wine's name for the whole disk.
+		whole := len(path)
+		path = strings.trim_prefix(strings.trim_prefix(path, "Z:"), "z:")
+		wine = len(path) < whole
+	}
+	end := strings.index(path, domain.PROJECT_EXTENSION)
+	return end < 0 ? "" : forward(filepath.dir(path[:end])), wine
+}
+
+// Whether a command line has a path to folder or into it: my_game is not in
+// my_game2, "my game 2" or backup/my_game.
+@(private = "file")
+names_folder :: proc(line, folder: string) -> bool {
+	for from := 0; folder != ""; {
+		at := strings.index(line[from:], folder)
+		if at < 0 {
+			return false
+		}
+		at += from
+		from = at + len(folder)
+		if at > 0 && !strings.contains_rune(" \"'=", rune(line[at - 1])) {
+			continue
+		}
+		rest := line[from:]
+		if rest == "" || rest[0] == '/' || rest[0] == '"' {
+			return true
+		}
+		// A space ends it only before the next option.
+		next := strings.trim_left(rest, " ")
+		option := len(next) > 1 && (next[0] == '-' || next[0] == '+') && next[1] != ' '
+		if len(next) < len(rest) && (next == "" || option) {
+			return true
+		}
+	}
+	return false
 }
 
 // Whether any s&box editor runs.
@@ -390,6 +470,13 @@ worker_result :: proc(s: Services, job: Worker_Job, roots: []ac.Root) -> ac.Comp
 			continue
 		}
 		message := strip_log_prefix(line)
+		// .NET's own words when the worker's runtime is not installed: the
+		// version it names says what to do, the link after it does not.
+		framework :: "Framework: "
+		if strings.has_prefix(message, framework) {
+			r.message = fmt.aprintf("the install's compiler needs %s, which .NET does not have here: install that .NET runtime", message[len(framework):])
+			return r
+		}
 		lower := strings.to_lower(message, context.temp_allocator)
 		// The Windows worker can print this at startup, even on a successful
 		// compile. Keep it as a note, not an asset error or a substitute for
@@ -786,13 +873,14 @@ asset_check_fix :: proc(s: Services, report: ^Asset_Check_Report, request: Asset
 		}
 	}
 
-	// Compiles last: what was asked, and every edited file that compiles.
+	// Compiles last: what was asked and is still there (another fix may have
+	// moved it to the quarantine), and every edited file that compiles.
 	compile_files := make([dynamic]string, context.temp_allocator)
 	seen := make(map[string]bool, 16, context.temp_allocator)
 	for f in fixes {
 		if f.kind == .Compile {
 			for file in f.files {
-				if !seen[file] {
+				if !seen[file] && s.files.kind(file) == .File {
 					seen[file] = true
 					append(&compile_files, file)
 				}
@@ -1126,11 +1214,16 @@ make_lods :: proc(j: ^Journal, model_file: string, levels, collision: bool, engi
 	options.no_lods = !levels
 	options.max_error = LOD_MAX_ERROR
 	options.collision = domain.COLLISION_DEFAULTS
-	if !collision || session.skinned {
+	problem := collision ? lod_collision_problem(session) : ""
+	if collision && problem == "" && session.bodies.shapes > 0 {
+		// The compiled model is older than the collision in it.
+		problem = fmt.aprintf("%s already has collision: compile it", filepath.base(model_file))
+	}
+	if !collision || problem != "" {
 		options.collision.mode = .None
 	}
 	if options.no_lods && options.collision.mode == .None {
-		append(&result.errors, fmt.aprintf("%s: a skinned model's collision is its ragdoll (toolgun ragdoll)", filepath.base(model_file)))
+		append(&result.errors, problem)
 		return
 	}
 	built := lod_build(session, options, context.temp_allocator)
@@ -1250,9 +1343,8 @@ asset_check_undo :: proc(s: Services, path: string) -> (result: Asset_Undo_Resul
 	return result, ""
 }
 
-// The thumbnail of a finding's asset: the editor's render of a model (its
-// compiled file's .png) or the model drawn, a material's colour texture,
-// the image itself.
+// The thumbnail of a finding's asset: the editor's picture of a model or the
+// model drawn, a material's colour texture, the image itself.
 asset_check_preview :: proc(s: Services, report: ^Asset_Check_Report, file: string, size: int, allocator := context.allocator) -> (img: model.Image, kind: Preview_Kind, p: Preview_Model, ok: bool) {
 	session: Material_Session
 	ext := ac.extension_of(file)
@@ -1262,11 +1354,18 @@ asset_check_preview :: proc(s: Services, report: ^Asset_Check_Report, file: stri
 		img, ok = material_preview_image(s, &session, file, size, allocator)
 		return img, .Image, {}, ok
 	case .Model:
-		editor := strings.concatenate({file, "_c.png"}, context.temp_allocator)
-		if s.files.kind(editor) == .File {
-			img, ok = material_preview_image(s, &session, editor, size, allocator)
-			if ok {
-				return img, .Image, {}, true
+		if report.index != nil {
+			for r in report.index.roots {
+				if !domain.path_inside(file, r.folder) {
+					continue
+				}
+				asset := strings.trim_suffix(forward(file)[len(r.folder) + 1:], "_c")
+				if editor := editor_thumbnail(s, report.project_dir, asset, file); editor != "" {
+					if img, ok = material_preview_image(s, &session, editor, size, allocator); ok {
+						return img, .Image, {}, true
+					}
+				}
+				break
 			}
 		}
 		source, error := retarget_open(s, file, allocator, report.index != nil ? engine_of(report.index) : "", true, static_meshes = true)
@@ -1329,7 +1428,7 @@ engine_of :: proc(index: ^ac.Index) -> string {
 
 // A model read by the retargeter's reader, as the importers' thumbnails
 // draw one: its meshes and each material's colour texture.
-@(private = "file")
+@(private)
 preview_of_source :: proc(source: Retarget_Source, allocator: runtime.Allocator) -> Preview_Model {
 	context.allocator = allocator
 	material_image := make([]int, len(source.materials))

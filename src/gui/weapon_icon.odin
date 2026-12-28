@@ -32,12 +32,12 @@ wp: struct {
 	own_error: string,
 	// The picture drawn, and what it was drawn from.
 	texture:   ^sdl.Texture,
-	drawn_for: ^Job,
+	drawn_for: int,
 	drawn:     weapon.Thumbnail_View,
 	drawn_own: string,
 	drawn_kind: weapon.Thumbnail_Kind,
 	category:  Field,
-	category_for: ^Job,
+	category_for: int,
 }
 
 weapon_picture_release :: proc() {
@@ -118,11 +118,11 @@ weapon_page_icon :: proc() {
 	}
 	if segmented("weapon-category", names[:], &chosen) {
 		setup.category = chosen == 0 ? "" : weapon.CATEGORIES[chosen - 1]
-		wp.category_for = nil
+		wp.category_for = 0
 		listing_edited(setup)
 	}
-	if wp.category_for != app.weapon.shown {
-		wp.category_for = app.weapon.shown
+	if wp.category_for != app.weapon.read_count {
+		wp.category_for = app.weapon.read_count
 		field_set(&wp.category, setup.category)
 	}
 	if row(SPACE_2) {
@@ -215,7 +215,7 @@ weapon_picture_draw :: proc(box: clay.BoundingBox, d: Weapon_Picture_Draw) {
 	}
 	size := weapon.THUMBNAIL_SIZES[d.kind]
 	view := session.setup.thumbnail.views[d.kind]
-	if wp.texture == nil || wp.drawn_for != app.weapon.shown || wp.drawn != view || wp.drawn_kind != d.kind || wp.drawn_own != wp.own_path {
+	if wp.texture == nil || wp.drawn_for != app.weapon.read_count || wp.drawn != view || wp.drawn_kind != d.kind || wp.drawn_own != wp.own_path {
 		image := usecases.weapon_thumbnail_draw(session, app.weapon.shown.weapon.preview.images, wp.own, d.kind, context.temp_allocator)
 		if wp.texture != nil {
 			sdl.DestroyTexture(wp.texture)
@@ -227,7 +227,7 @@ weapon_picture_draw :: proc(box: clay.BoundingBox, d: Weapon_Picture_Draw) {
 		_ = sdl.SetTextureScaleMode(wp.texture, .LINEAR)
 		_ = sdl.SetTextureBlendMode(wp.texture, sdl.BLENDMODE_BLEND)
 		_ = sdl.UpdateTexture(wp.texture, nil, raw_data(image.pixels), i32(size.x * 4))
-		wp.drawn_for, wp.drawn, wp.drawn_kind, wp.drawn_own = app.weapon.shown, view, d.kind, wp.own_path
+		wp.drawn_for, wp.drawn, wp.drawn_kind, wp.drawn_own = app.weapon.read_count, view, d.kind, wp.own_path
 	}
 	scale := min(box.width / f32(size.x), box.height / f32(size.y))
 	w, h := f32(size.x) * scale, f32(size.y) * scale

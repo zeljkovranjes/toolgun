@@ -100,6 +100,10 @@ workspace_frame :: proc(delta: f32) {
 	         ui.kind == .Retarget && (clip_editor_shown() || smartport_shown() || mocap_panel.open || actionmesh_panel.open) ||
 	         ui.kind == .Arm && (arm_mapping_shown() || arm_preview_shown())
 	if clay.UI(clay.ID("workstation"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}}) {
+		if ui.kind == .Main {
+			ui.inert = modal || app.self_update.open
+			project_bar()
+		}
 		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
 			ui.inert = modal
 			mode_rail()

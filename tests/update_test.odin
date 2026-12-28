@@ -54,7 +54,14 @@ running_s_and_box_programs_block_an_update :: proc(t: ^testing.T) {
 		"/steam/steamapps/common/sboxes/other.exe",
 		"/usr/bin/bash",
 	}
-	blockers := domain.update_blockers(running, "/steam/steamapps/common/sbox")
+	folder := "/steam/steamapps/common/sbox"
+	if ODIN_OS == .Windows {
+		for &path in running {
+			path, _ = strings.replace_all(path, "/", "\\")
+		}
+		folder, _ = strings.replace_all(folder, "/", "\\")
+	}
+	blockers := domain.update_blockers(running, folder)
 	testing.expect_value(t, len(blockers), 2)
 }
 

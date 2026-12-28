@@ -28,11 +28,21 @@ Movie_Link :: struct {
 	// looked at. asked is the character it was asked for, since asked_at.
 	live:      usecases.Hold_Live,
 	live_text: string,
+	// Why the last request was refused, or "".
+	answer:    string,
 	live_at:   u64,
 	asked:     string,
 	asked_at:  u64,
 	// Kept when nothing came in time: a late answer still counts.
 	request:   string,
+	// The movie s&box was asked to open, or with joining the character it was
+	// asked to add to the one that is open; and the list of the project's movies.
+	movie:      string,
+	joining:    bool,
+	movie_open: bool,
+	movie_list: Choice_Menu,
+	// The projects opened in Toolgun that were seen.
+	followed:  int,
 	search:    Field,
 	// Whether the ones that are not in the movie are listed.
 	outside:   bool,
@@ -46,10 +56,15 @@ Movie_Answer :: enum {
 	// Done, or refused in live.message.
 	Answered,
 	Silent,
+	// The movie asked for is open: its characters are listed now.
+	Switched,
+	// The character is in the movie now.
+	Added,
 }
 
 movie_open :: proc(m: ^Movie_Link, window: Window) {
 	m.window = window
+	m.followed = app.project.opened
 	// Movie Maker writes at any time.
 	m.timer = sdl.AddTimer(300, proc "c" (data: rawptr, id: sdl.TimerID, interval: u32) -> u32 {
 		wake()
@@ -63,19 +78,34 @@ movie_close :: proc(m: ^Movie_Link) {
 	}
 }
 
-// The project worked on last, or the one shown in the main window.
+// The project open in Toolgun, else the one worked on last.
 movie_project_known :: proc() -> string {
-	project := gui_setting(HOLD_PROJECT_SETTING)
-	if project == "" && app.project.shown != nil {
-		project = app.project.shown.project.project.directory
+	return project_for_tool(HOLD_PROJECT_SETTING)
+}
+
+// Another project was opened in Toolgun while the window was open and idle.
+movie_project_follow :: proc(m: ^Movie_Link, busy: bool) -> (directory: string, changed: bool) {
+	if busy || m.asked != "" || m.movie != "" {
+		return "", false
 	}
-	return project
+	directory, changed = project_follow(&m.followed)
+	return directory, changed && directory != "" && usecases.hold_project(app.services, directory, context.temp_allocator) != m.root
 }
 
 // Reports whether it is a project.
 movie_project_set :: proc(m: ^Movie_Link, path: string) -> bool {
 	field_set(&m.project, path)
-	hold_put_text(&m.root, usecases.hold_project(app.services, path, context.temp_allocator), m.window)
+	root := usecases.hold_project(app.services, path, context.temp_allocator)
+	if root != m.root {
+		// What was asked for was in the other project.
+		if m.request != "" {
+			usecases.hold_ask_back(app.services, m.root, m.request)
+		}
+		for text in ([]^string{&m.request, &m.asked, &m.movie}) {
+			hold_put_text(text, "", m.window)
+		}
+	}
+	hold_put_text(&m.root, root, m.window)
 	hold_put_text(&m.note, "", m.window)
 	if m.root == "" {
 		return false
@@ -91,8 +121,27 @@ movie_ask :: proc(m: ^Movie_Link, folder: string, send := false) -> bool {
 	hold_put_text(&m.request, ok ? request : "", m.window)
 	hold_put_text(&m.asked, ok ? folder : "", m.window)
 	m.asked_at = sdl.GetTicks()
+	hold_put_text(&m.movie, "", m.window)
 	return ok
 }
+
+// Asks s&box to open another movie of the project, or with adding to add a
+// character of the scene to the one that is open.
+@(private = "file")
+movie_switch :: proc(m: ^Movie_Link, id: string, adding := false) {
+	ask := adding ? usecases.hold_ask_add : usecases.hold_ask_movie
+	request, ok := ask(app.services, m.root, id, context.temp_allocator)
+	m.joining = adding
+	hold_put_text(&m.request, ok ? request : "", m.window)
+	hold_put_text(&m.movie, ok ? id : "", m.window)
+	hold_put_text(&m.asked, "", m.window)
+	m.asked_at = sdl.GetTicks()
+	hold_put_text(&m.note, ok ? "" : "Cannot write into the project folder.", m.window)
+}
+
+// A scene can take a while to load.
+@(private = "file")
+MOVIE_SWITCH_PATIENCE :: 90_000
 
 // Reads what s&box says, and whether it answered; Silent is said once, when it
 // has not for patience milliseconds.
@@ -109,8 +158,29 @@ movie_look :: proc(m: ^Movie_Link, patience: u64) -> Movie_Answer {
 		m.live = usecases.hold_live_parse(m.root, text, allocator)
 		ui.again = true
 	}
+	message, answered := usecases.hold_live_answer(&m.live, m.request)
+	if answered {
+		hold_put_text(&m.answer, message, m.window)
+		if message != "" {
+			// Another window may have been answered after this one.
+			hold_put_text(&m.live.message, message, m.window)
+		}
+	}
 	switch {
-	case m.request != "" && m.live.request == m.request:
+	case m.movie != "" && answered:
+		hold_put_text(&m.movie, "", m.window)
+		hold_put_text(&m.request, "", m.window)
+		ui.again = true
+		return m.answer != "" ? .None : m.joining ? .Added : .Switched
+	case m.movie != "":
+		if now - m.asked_at > MOVIE_SWITCH_PATIENCE {
+			usecases.hold_ask_back(app.services, m.root, m.request)
+			hold_put_text(&m.movie, "", m.window)
+			hold_put_text(&m.request, "", m.window)
+			hold_put_text(&m.note, "s&box did not answer. Look whether it is busy or closed.", m.window)
+			ui.again = true
+		}
+	case answered:
 		hold_put_text(&m.asked, "", m.window)
 		hold_put_text(&m.request, "", m.window)
 		ui.again = true
@@ -132,6 +202,14 @@ movie_ready :: proc(m: ^Movie_Link) -> bool {
 		}
 	}
 	return false
+}
+
+// What to do while no character is in the movie.
+movie_first_step :: proc(m: ^Movie_Link) -> string {
+	if m.live.message != "" {
+		return m.live.message
+	}
+	return len(m.live.characters) > 0 ? "Click a character to add it to the movie." : "Drag a character into the scene in s&box."
 }
 
 // ---- the panel --------------------------------------------------------------------------------
@@ -180,9 +258,9 @@ movie_panel_scroll :: proc(m: ^Movie_Link) {
 	}
 	if ui.wheel.y != 0 && data.scrollPosition.y == m.scrolled && hovered(id) {
 		inner := false
-		for name in ([4]string{"hold-list", "hold-clips", "hold-outside-list", "hold-moves"}) {
-			list := clay.GetScrollContainerData(clay.ID(name))
-			inner ||= list.found && hovered(clay.ID(name)) && list.contentDimensions.height > list.scrollContainerDimensions.height + 1
+		for inside in ([5]clay.ElementId{clay.ID("hold-list"), clay.ID("hold-clips"), clay.ID("hold-outside-list"), clay.ID("hold-moves"), clay.ID("hold-movies", 1)}) {
+			list := clay.GetScrollContainerData(inside)
+			inner ||= list.found && hovered(inside) && list.contentDimensions.height > list.scrollContainerDimensions.height + 1
 		}
 		if !inner {
 			room := max(data.contentDimensions.height - data.scrollContainerDimensions.height, 0)
@@ -290,6 +368,36 @@ movie_clip_list :: proc(names: []string, chosen: int, search: ^Field = nil) -> (
 	return
 }
 
+// The movie s&box shows, on a drop-down of all movies of the project with their
+// scenes; choosing one opens it there. Nothing is shown while there is only one.
+// Every Movie Maker tool has it above its characters.
+movie_picker :: proc(m: ^Movie_Link) {
+	movies := m.live.movies
+	if len(movies) == 0 || len(movies) == 1 && movies[0].current {
+		return
+	}
+	names := make([]string, len(movies), context.temp_allocator)
+	scenes := make([]string, len(movies), context.temp_allocator)
+	at := -1
+	for movie, i in movies {
+		names[i], scenes[i] = movie.name, movie.scene
+		if m.movie != "" && !m.joining ? movie.id == m.movie : movie.current {
+			at = i
+		}
+	}
+	section_label("Movie")
+	before := at
+	if choice_menu(&m.movie_list, "hold-movies", &m.movie_open, names, &at, MOVIE_PANEL_WIDTH - 2 * SPACE_3, scenes, "Choose a movie") && at != before && m.movie == "" && m.asked == "" {
+		movie_switch(m, movies[at].id)
+	}
+	switch {
+	case m.movie != "" && !m.joining:
+		muted("Opening it in s&box…", SIZE_SMALL)
+	case at >= 0:
+		muted(fmt.tprintf("In the scene %s. %d movies in this project.", scenes[at], len(movies)), SIZE_SMALL)
+	}
+}
+
 // The characters of the movie in s&box, then the entries that are only here.
 // chosen is marked, and the asked one says waiting. Gives the folder that was
 // clicked and whether it is in the movie. said is not said here again.
@@ -300,13 +408,13 @@ movie_characters_panel :: proc(m: ^Movie_Link, entries: []usecases.Hold_Entry, c
 		live:                bool,
 	}
 	rows := make([dynamic]Row, context.temp_allocator)
-	outside := make([dynamic]string, context.temp_allocator)
+	outside := make([dynamic]usecases.Hold_Live_Character, context.temp_allocator)
 	why := ""
 	for c in m.live.characters {
 		if c.folder != "" {
 			append(&rows, Row{c.name, c.holds, c.folder, true})
 		} else {
-			append(&outside, c.name)
+			append(&outside, c)
 			why = c.why
 		}
 	}
@@ -338,7 +446,7 @@ movie_characters_panel :: proc(m: ^Movie_Link, entries: []usecases.Hold_Entry, c
 				}
 				row_id := clay.ID("hold-character", u32(i))
 				// Rows scrolled out of the panel are not under the pointer.
-				if clicked(row_id) && hovered(clay.ID("hold-panel")) && m.asked == "" && (r.live || r.folder != chosen) {
+				if clicked(row_id) && hovered(clay.ID("hold-panel")) && m.asked == "" && m.movie == "" && !m.movie_open && (r.live || r.folder != chosen) {
 					picked, in_movie = r.folder, r.live
 				}
 				if clay.UI(row_id)(list_row(row_id, r.folder == chosen)) {
@@ -353,22 +461,32 @@ movie_characters_panel :: proc(m: ^Movie_Link, entries: []usecases.Hold_Entry, c
 		}
 	}
 	missing := 0
-	for name in outside {
-		missing += movie_matches(search, name) ? 1 : 0
+	for c in outside {
+		missing += movie_matches(search, c.name) ? 1 : 0
 	}
 	if missing > 0 {
-		if button("hold-outside", fmt.tprintf(m.outside ? "Hide the %d not in the movie" : "%d not in the movie", missing)) {
+		// Without one in the movie yet, the others are what there is to click.
+		first := len(rows) == 0
+		if !first && button("hold-outside", fmt.tprintf(m.outside ? "Hide the %d not in the movie" : "%d not in the movie", missing)) {
 			m.outside = !m.outside
 		}
-		if m.outside || search != "" {
+		if m.outside || first || search != "" {
 			muted(why, SIZE_SMALL)
 			if clay.UI(clay.ID("hold-outside-list"))(hold_list_box(missing)) {
-				for name in outside {
-					if !movie_matches(search, name) {
+				for c, i in outside {
+					if !movie_matches(search, c.name) {
 						continue
 					}
-					if clay.UI()({layout = {sizing = {grow(), clay.SizingFixed(px(ROW_HEIGHT))}, padding = pad(SPACE_2, 2), childAlignment = {y = .Center}}}) {
-						label(name, ui.theme.text_muted, wrap = .None)
+					row_id := clay.ID("hold-outside-character", u32(i))
+					if clicked(row_id) && hovered(clay.ID("hold-panel")) && c.object != "" && m.movie == "" && m.asked == "" && !m.movie_open {
+						movie_switch(m, c.object, adding = true)
+					}
+					if clay.UI(row_id)(list_row(row_id, false)) {
+						label(c.name, ui.theme.text_muted, wrap = .None)
+						if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+						if m.joining && m.movie == c.object && c.object != "" {
+							label("Adding…", ui.theme.text_muted, SIZE_SMALL, wrap = .None)
+						}
 					}
 				}
 			}

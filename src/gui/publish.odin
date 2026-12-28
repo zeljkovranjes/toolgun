@@ -84,6 +84,8 @@ Publish_State :: struct {
 	// The model the name and address were filled in for.
 	filled_for:   string,
 	engine_for:   string,
+	// The last project taken in (project_follow).
+	seen:         int,
 	// The last login (kept when the window closes while logged in), a login
 	// under way, and a look at whether Steam runs.
 	account:      ^Job,
@@ -250,12 +252,18 @@ publish_open_file :: proc(path: string) {
 		s.error = publish_text(fmt.tprintf("%s is not a model: choose a .vmdl.", filepath.base(path)))
 		return
 	}
+	// The same model keeps what was typed for it.
+	again := s.filled_for == path
+	if !again && model_open_waits(.Publish, path, s.filled_for, publish_open_file) {
+		return
+	}
 	job_drop(&s.opening)
 	s.path = publish_text(path)
 	s.error = ""
 	s.asking = .None
 	job := job_new(.Publish_Open)
 	job.path = job_text(job, path)
+	job.again = again
 	job.engine = app.engine
 	engine, _ := app.engine.?
 	s.engine_for = publish_text(engine.path)
@@ -585,7 +593,9 @@ publish_poll :: proc() {
 				field_set(&s.note, "")
 				job_drop(&s.sent)
 			}
+			project_model_opened(s.path, bones = !s.opened.publish.viewable || len(s.opened.publish.source.skeleton.bones) > 0)
 		} else {
+			project_model_failed(s.path)
 			s.error = publish_text(s.opening.error)
 			if s.opened != nil {
 				s.path = publish_text(s.opened.path)
@@ -623,7 +633,24 @@ publish_poll :: proc() {
 		// The address now holds this model.
 		s.lookup_key = ""
 	}
+	publish_follow()
 	publish_lookup_poll()
+}
+
+// Another project was opened in Toolgun: an empty window starts with the
+// model last worked on there.
+@(private = "file")
+publish_follow :: proc() {
+	s := &app.publish
+	if publish_busy() || !project_model_ready() {
+		return
+	}
+	if _, changed := project_follow(&s.seen); !changed || s.opened != nil {
+		return
+	}
+	if model := project_model({".vmdl"}, bones = false); model != "" {
+		publish_open_file(model)
+	}
 }
 
 // Looks up what the address holds once the team and the ident settle.
@@ -952,12 +979,18 @@ Choice_Menu :: struct {
 	},
 }
 
+// Over the dialogs, which are at 50: some have a drop-down in them.
+@(private = "file")
+MENU_LAYER :: 60
+
 // A drop-down: the choice on a button, the choices in a list under it while
 // open, each with a note beside it (a team's ident) when notes has one. A
 // long list scrolls with the wheel or by dragging it. Reports a new choice.
-choice_menu :: proc(s: ^Choice_Menu, id: string, open: ^bool, choices: []string, selected: ^int, width: f32, notes: []string = nil, face := "") -> (changed: bool) {
+// The list is as wide as the button, or at_least when that is more.
+choice_menu :: proc(s: ^Choice_Menu, id: string, open: ^bool, choices: []string, selected: ^int, width: f32, notes: []string = nil, face := "", at_least: f32 = 0) -> (changed: bool) {
 	t := ui.theme
 	opener := clay.ID(id)
+	list_width := max(width, at_least)
 	shown := selected^ >= 0 && selected^ < len(choices) ? choices[selected^] : face
 	if dropdown_button(opener, elide(shown, .Regular, pxu(SIZE_SMALL), px(width - 36)), width) {
 		open^ = !open^
@@ -1000,9 +1033,14 @@ choice_menu :: proc(s: ^Choice_Menu, id: string, open: ^bool, choices: []string,
 	if !ui.down {
 		drag^ = {}
 	}
+	// Under the button's other end where it would leave the window.
+	attachment := clay.FloatingAttachPoints{element = .LeftTop, parent = .LeftBottom}
+	if clay.GetElementData(opener).boundingBox.x + px(list_width) > ui.width {
+		attachment = {element = .RightTop, parent = .RightBottom}
+	}
 	if clay.UI()({
-		layout = {sizing = {fixed(width), fit()}, padding = pad(0, SPACE_1)},
-		floating = {attachTo = .ElementWithId, parentId = opener.id, attachment = {element = .LeftTop, parent = .LeftBottom}, offset = {0, px(2)}, zIndex = 20},
+		layout = {sizing = {fixed(list_width), fit()}, padding = pad(0, SPACE_1)},
+		floating = {attachTo = .ElementWithId, parentId = opener.id, attachment = attachment, offset = {0, px(2)}, zIndex = MENU_LAYER},
 		backgroundColor = t.raised,
 		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
 		border = {color = t.border_strong, width = clay.BorderOutside(1)},
@@ -1020,11 +1058,21 @@ choice_menu :: proc(s: ^Choice_Menu, id: string, open: ^bool, choices: []string,
 				}
 				note := i < len(notes) ? notes[i] : ""
 				if clay.UI(item)(list_row(item, i == selected^)) {
-					if clay.UI()({layout = {sizing = {grow(), fit()}}, clip = {horizontal = true}}) {
-						label(choice, t.text, SIZE_SMALL, wrap = .None)
+					// Shortened, not clipped: a clipped part takes the wheel from the
+					// list.
+					room := px(list_width - 2 * SPACE_2 - 12)
+					if note == choice {
+						note = ""
 					}
-					if note != "" && note != choice {
-						label(elide(note, .Mono, pxu(SIZE_SMALL), px(width * 0.4)), t.text_muted, SIZE_SMALL, .Mono, .None)
+					if note != "" {
+						note = elide(note, .Mono, pxu(SIZE_SMALL), px(list_width * 0.4))
+						room -= text_width(note, .Mono, pxu(SIZE_SMALL)) + px(GAP)
+					}
+					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+						label(elide(choice, .Regular, pxu(SIZE_SMALL), room), t.text, SIZE_SMALL, wrap = .None)
+					}
+					if note != "" {
+						label(note, t.text_muted, SIZE_SMALL, .Mono, .None)
 					}
 				}
 			}
@@ -1047,6 +1095,17 @@ choice_menu :: proc(s: ^Choice_Menu, id: string, open: ^bool, choices: []string,
 	return
 }
 
+// What another model would lose, for the project's list: what was typed for
+// this one. The licence and the picture stay as they are chosen.
+publish_list_changes :: proc() -> string {
+	s := &app.publish
+	return fmt.tprintf("%q %q %q", field_text(&s.title), field_text(&s.ident), field_text(&s.note))
+}
+
+publish_list_jobs :: proc() -> domain.Hand_Edits_At {
+	return model_list_at(app.publish.opened, app.publish.sending, app.publish.sent)
+}
+
 @(private = "file")
 publish_model_section :: proc() {
 	s := &app.publish
@@ -1064,6 +1123,9 @@ publish_model_section :: proc() {
 				dialog_open_file(.Publish_Model)
 			}
 		}
+		if row := model_list_box(.Publish, s.path); row != nil {
+			publish_open_file(row.path)
+		}
 		if s.error != "" {
 			publish_problem(s.error)
 		}
@@ -1074,11 +1136,18 @@ publish_model_section :: proc() {
 			if clay.UI()({layout = {sizing = {grow(), fit()}}, clip = {horizontal = true}}) {
 				label(filepath.base(s.path), t.text, SIZE_TITLE, .Semibold, .None)
 			}
+			model_list_button(.Publish)
 			if link("publish-change", "Change…", size = SIZE_SMALL) {
 				dialog_open_file(.Publish_Model)
 			}
 		}
 		label(elide(filepath.dir(s.path), .Mono, pxu(SIZE_SMALL), max(px(80), element_width(clay.ID("publish-column"))), from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
+		if model_lists[.Publish].open {
+			if row := model_list_box(.Publish, s.path); row != nil {
+				publish_open_file(row.path)
+				model_lists[.Publish].open = false
+			}
+		}
 		if s.opening != nil && job_slow(s.opening, 300) {
 			publish_working("Reading the model…")
 		}

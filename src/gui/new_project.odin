@@ -1,6 +1,7 @@
 package main
 
 import "core:fmt"
+import "core:path/filepath"
 import "core:strings"
 
 import sdl "vendor:sdl3"
@@ -33,6 +34,9 @@ new_project_enter :: proc() {
 		folder := gui_setting("new_project_folder")
 		if folder == "" {
 			folder = app.projects.folder
+		}
+		if project := project_directory(); folder == "" && project != "" {
+			folder = filepath.dir(project)
 		}
 		field_set(&s.folder, folder)
 	}

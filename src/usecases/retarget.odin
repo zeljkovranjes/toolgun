@@ -1262,7 +1262,7 @@ vmdl_material :: proc(s: Services, roots: []string, doc: vmdl.Model, mesh_folder
 		if material_error != "" {
 			continue
 		}
-		report.file, report.shader = file, strings.clone(vmat.shader)
+		report.file, report.asset, report.shader = file, strings.clone(candidate), strings.clone(vmat.shader)
 		result.base_color = vmat.tint
 		result.double_sided = vmat.double_sided
 		result.alpha, result.alpha_cutoff = .Opaque, 0.5
@@ -1349,15 +1349,22 @@ user_presets_folder :: proc(s: Services, allocator := context.allocator) -> stri
 	return join({folder, "retarget", "presets"}, allocator)
 }
 
+@(private)
+shipped_presets :: proc(allocator := context.allocator) -> []domain.Preset {
+	presets := make([dynamic]domain.Preset, 0, len(SHIPPED_PRESETS), allocator)
+	for file in SHIPPED_PRESETS {
+		if preset, ok := parse_preset(string(file.data), allocator); ok {
+			append(&presets, preset)
+		}
+	}
+	return presets[:]
+}
+
 // The shipped presets, then the user's (which replace a shipped one of the same name).
 retarget_presets :: proc(s: Services, allocator := context.allocator) -> []domain.Preset {
 	context.allocator = allocator
 	presets := make([dynamic]domain.Preset, 0, len(SHIPPED_PRESETS) + 4)
-	for file in SHIPPED_PRESETS {
-		if preset, ok := parse_preset(string(file.data)); ok {
-			append(&presets, preset)
-		}
-	}
+	append(&presets, ..shipped_presets())
 	folder := user_presets_folder(s, context.temp_allocator)
 	if folder == "" {
 		return presets[:]

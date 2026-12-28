@@ -211,9 +211,12 @@ banner_body :: proc(id: string, text: string) {
 	eid := clay.ID(id)
 	room := element_width(eid)
 	// Clipped, so the unbroken first frame does not widen the banner and
-	// make that width the room.
+	// make that width the room. What is clipped does not wrap by itself: the
+	// text gets the room as its width.
 	if clay.UI(eid)({layout = {sizing = {grow(), fit()}}, clip = {horizontal = true}}) {
-		body(break_long_words(text, .Regular, pxu(SIZE_BODY), room))
+		if clay.UI()({layout = {sizing = {room > 0 ? clay.SizingFixed(room) : grow(), fit()}}}) {
+			body(break_long_words(text, .Regular, pxu(SIZE_BODY), room))
+		}
 	}
 }
 

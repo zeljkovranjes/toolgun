@@ -7,6 +7,7 @@ import "core:strings"
 
 import sdl "vendor:sdl3"
 
+import "../domain"
 import sq "../domain/shaderq"
 import "../presenters"
 import "../usecases"
@@ -32,12 +33,18 @@ Shader_Value :: struct {
 	id:     string,
 	kind:   sq.Part_Kind,
 	fields: [sq.Tier]Field,
+	// The fields as last read, or as they were when the write under way began.
+	before: [sq.Tier]string,
 }
 
 Shader_State :: struct {
 	started:   bool,
 	path:      Field,
 	project:   Field,
+	// The project as Toolgun filled it in, and the last one taken in
+	// (project_follow).
+	filled:    string,
+	seen:      int,
 	name:      Field,
 	output:    Field,
 	mode:      int,
@@ -133,11 +140,10 @@ shader_dialog_answer :: proc(purpose: Dialog, paths: []string) {
 	}
 	#partial switch purpose {
 	case .Shader_File:
-		field_set(&s.path, paths[0])
-		shader_read()
+		shader_open(paths[0])
 	case .Shader_Project:
 		field_set(&s.project, paths[0])
-		shader_read()
+		shader_read(again = true)
 	}
 	windows[.Shader].again = true
 }
@@ -162,15 +168,14 @@ shader_request :: proc(allocator := context.temp_allocator) -> usecases.Shader_Q
 	if engine, ok := app.engine.?; ok {
 		r.engine = engine.path
 	}
-	r.sets = shader_sets(allocator)
+	r.sets = shader_sets(shader_result(), allocator)
 	return r
 }
 
 // The parts whose values differ from what was read.
 @(private = "file")
-shader_sets :: proc(allocator := context.temp_allocator) -> []usecases.Shader_Quality_Set {
+shader_sets :: proc(q: ^usecases.Shader_Quality, allocator := context.temp_allocator) -> []usecases.Shader_Quality_Set {
 	s := &app.shader
-	q := shader_result()
 	out := make([dynamic]usecases.Shader_Quality_Set, allocator)
 	if q == nil {
 		return out[:]
@@ -203,8 +208,37 @@ shader_values :: proc(v: ^Shader_Value) -> (values: [sq.Tier]int, ok: bool) {
 	return values, true
 }
 
-shader_read :: proc() {
+// The project of a shader is the one its file is in, else the one open in
+// Toolgun.
+@(private = "file")
+shader_project_fill :: proc() {
 	s := &app.shader
+	project := ""
+	if path := strings.trim_space(field_text(&s.path)); path != "" {
+		project = usecases.project_above(app.services, app.services.files.absolute_path(path, context.temp_allocator))
+	}
+	project_fill(&s.project, &s.filled, project != "" ? project : project_directory())
+}
+
+// Opens a shader, once the tiers set for the one before may go.
+shader_open :: proc(path: string) {
+	s := &app.shader
+	// It can be the field's own text.
+	file := strings.clone(strings.trim_space(path), context.temp_allocator)
+	shown := s.read != nil ? s.read.shader.request.path : ""
+	if model_open_waits(.Shader, file, shown, shader_open) {
+		// The one before stays, also where another path was typed.
+		field_set(&s.path, shown)
+		return
+	}
+	field_set(&s.path, file)
+	shader_read()
+}
+
+// again: the shader shown is read once more, and keeps the tiers set by hand.
+shader_read :: proc(again := false) {
+	s := &app.shader
+	fresh := s.reading != nil && !s.reading.again
 	job_drop(&s.reading)
 	delete(s.error)
 	s.error = ""
@@ -212,7 +246,15 @@ shader_read :: proc() {
 	if path == "" {
 		return
 	}
+	// A name, mode, setting and output chosen for the shader before are not
+	// this one's: writing it would replace that one's files.
+	if s.read != nil && s.read.shader.request.path != path {
+		s.chosen = false
+	}
+	shader_project_fill()
 	job := job_new(.Shader_Read)
+	job.path = job_text(job, path)
+	job.again = again && !fresh
 	r := shader_request()
 	r.write, r.bench, r.materials, r.sets = false, false, false, nil
 	shader_copy_request(job, &r)
@@ -229,9 +271,16 @@ shader_write :: proc(tune := false) {
 	job := job_new(.Shader_Write)
 	r := shader_request()
 	r.tune = tune
+	job.path = job_text(job, r.path)
 	shader_copy_request(job, &r)
 	job.shader.request = r
 	job_drop(&s.wrote)
+	for &v in s.values {
+		for &f, t in v.fields {
+			delete(v.before[t])
+			v.before[t] = strings.clone(field_text(&f))
+		}
+	}
 	s.writing = job_go(job)
 	windows[.Shader].again = true
 }
@@ -313,9 +362,25 @@ shader_poll :: proc() {
 	s := &app.shader
 	if s.reading != nil && job_done(s.reading) {
 		if s.reading.ok {
+			sets: []usecases.Shader_Quality_Set
+			if job_again(s.reading, s.read) {
+				sets = shader_sets(&s.read.shader.result)
+				for &set in sets {
+					set.id = strings.clone(set.id, context.temp_allocator)
+				}
+			}
 			job_drop(&s.read)
 			s.read, s.reading = s.reading, nil
 			shader_take(&s.read.shader.result)
+			for set in sets {
+				for &v in s.values {
+					if v.id == set.id {
+						for value, tier in set.values {
+							field_set(&v.fields[tier], fmt.tprintf("%d", value))
+						}
+					}
+				}
+			}
 		} else {
 			s.error = strings.clone(s.reading.error, ui.ctx.allocator)
 			job_drop(&s.reading)
@@ -324,42 +389,68 @@ shader_poll :: proc() {
 	if s.writing != nil && job_done(s.writing) {
 		job_drop(&s.wrote)
 		s.wrote, s.writing = s.writing, nil
-		// What was written is what is shown now.
-		if s.wrote.ok {
-			job_drop(&s.read)
+		// What was written is what is shown now, but for what was changed
+		// since the write began and for another shader opened meanwhile.
+		if s.wrote.ok && s.wrote.shader.request.path != strings.trim_space(field_text(&s.path)) {
+			job_drop(&s.wrote)
+		} else if s.wrote.ok {
+			before := s.read
 			s.read = s.wrote
 			s.wrote = nil
-			shader_take(&s.read.shader.result)
+			// Tiers changed since the write began are not in it.
+			s.read.again = true
+			shader_take(&s.read.shader.result, keep_edits = true)
+			job_drop(&before)
 			s.wrote_ok = true
+		}
+	}
+	// Another project was opened in Toolgun.
+	if !shader_busy() {
+		if _, changed := project_follow(&s.seen); changed {
+			shader_project_fill()
 		}
 	}
 }
 
 // The window's fields from a result: the plan's values and settings.
+// keep_edits leaves the values that differ from Shader_Value.before.
 @(private = "file")
-shader_take :: proc(q: ^usecases.Shader_Quality) {
+shader_take :: proc(q: ^usecases.Shader_Quality, keep_edits := false) {
 	s := &app.shader
-	for &old in s.values {
-		for &f in old.fields {
-			delete(f.text)
-		}
-	}
-	clear(&s.values)
+	old := s.values
+	s.values = make([dynamic]Shader_Value, 0, len(q.plan.parts))
 	for p in q.plan.parts {
 		v := Shader_Value{id = p.id, kind = p.kind}
 		for value, t in p.values {
 			field_set(&v.fields[t], fmt.tprintf("%d", value))
+			v.before[t] = strings.clone(field_text(&v.fields[t]))
+		}
+		if keep_edits {
+			for &o in old {
+				if o.id != v.id {
+					continue
+				}
+				for &f, t in o.fields {
+					if field_text(&f) != o.before[t] {
+						f, v.fields[t] = v.fields[t], f
+					}
+				}
+			}
 		}
 		append(&s.values, v)
 	}
+	for &o in old {
+		for &f, t in o.fields {
+			delete(f.text)
+			delete(o.before[t])
+		}
+	}
+	delete(old)
 	if !s.chosen {
 		field_set(&s.name, q.plan.name)
 		field_set(&s.output, q.plan.output)
 		s.mode = int(q.plan.mode)
 		s.follow = int(q.plan.follow)
-	}
-	if strings.trim_space(field_text(&s.project)) == "" && q.project != "" {
-		field_set(&s.project, q.project)
 	}
 	shader_textures_free()
 	s.shown = 0
@@ -369,6 +460,21 @@ shader_take :: proc(q: ^usecases.Shader_Quality) {
 shader_command :: proc() -> string {
 	r := shader_request()
 	return presenters.shader_quality_command(r)
+}
+
+// What another shader would lose, for the project's list: tiers set by hand,
+// also while another path is typed.
+shader_list_changes :: proc() -> string {
+	s := &app.shader
+	if s.read == nil || !s.read.ok || s.error != "" {
+		return ""
+	}
+	sets := shader_sets(&s.read.shader.result)
+	return len(sets) > 0 ? fmt.tprint(sets) : ""
+}
+
+shader_list_jobs :: proc() -> domain.Hand_Edits_At {
+	return model_list_at(app.shader.read, nil, nil)
 }
 
 @(private = "file")
@@ -420,10 +526,9 @@ shader_frame :: proc() {
 	shader_shot_drive()
 	s := &app.shader
 	if !ui.dragging && len(ui.drops) > 0 {
-		field_set(&s.path, ui.drops[0])
+		shader_open(ui.drops[0])
 		clear(&ui.drops)
 		ui.dropped = ""
-		shader_read()
 	}
 	switch {
 	case key_pressed(sdl.K_O, CTRL):
@@ -433,7 +538,7 @@ shader_frame :: proc() {
 	case key_pressed(sdl.K_RETURN, CTRL):
 		shader_write()
 	case key_pressed(sdl.K_F5):
-		shader_read()
+		shader_open(field_text(&s.path))
 	}
 	t := ui.theme
 	if clay.UI(clay.ID("shader-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.background}) {
@@ -489,6 +594,12 @@ shader_main :: proc() {
 	}) {
 		shader_result_banner()
 		if strings.trim_space(field_text(&s.path)) == "" {
+			if row, shown := model_list_main(.Shader, "", true); shown {
+				if row != nil {
+					shader_open(row.path)
+				}
+				return
+			}
 			heading("Drop a shader or Shader Graph here")
 			muted("Compare texture reads and loop counts across four quality tiers.", SIZE_SMALL)
 			return
@@ -544,8 +655,13 @@ shader_source :: proc() {
 		if button("shader-choose", "Open…") {
 			dialog_open_file(.Shader_File)
 		}
+		if strings.trim_space(field_text(&s.path)) != "" {
+			if row := model_list_menu(.Shader, "shader-project-list", "Shaders of this project", 208); row != nil {
+				shader_open(row.path)
+			}
+		}
 		if button("shader-reread", shader_result() != nil ? "Reload" : "Read", enabled = strings.trim_space(field_text(&s.path)) != "" && s.reading == nil) || ui.focus == clay.ID("shader-path").id && key_pressed(sdl.K_RETURN) {
-			shader_read()
+			shader_open(field_text(&s.path))
 		}
 	}
 }

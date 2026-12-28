@@ -178,7 +178,6 @@ quaternion_of :: proc(n: ^kv3.Node) -> (q: quaternion128) {
 	return
 }
 
-@(private)
 read_skeleton :: proc(s: ^kv3.Node) -> []Bone {
 	if s == nil {
 		return nil

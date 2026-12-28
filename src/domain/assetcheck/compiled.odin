@@ -33,8 +33,9 @@ slang_archive :: proc(data: []byte) -> (recognized: bool, problem: string) {
 // Reads what a compiled file (.vmat_c, .vtex_c, .vmdl_c...) says of
 // itself: the files and CRCs it was made from (its RED2 block), a
 // texture's size, format and mips, a model's triangles, levels, collision
-// and bounds. ext is its source's extension.
-read_compiled :: proc(data: []byte, ext: string, facts: ^File_Facts, allocator: runtime.Allocator) {
+// and bounds. ext is its source's extension. skeleton takes a model's bones,
+// in the temporary allocator.
+read_compiled :: proc(data: []byte, ext: string, facts: ^File_Facts, allocator: runtime.Allocator, skeleton: ^Compiled_Skeleton = nil) {
 	context.allocator = context.temp_allocator
 	if ext == "shader" {
 		if recognized, problem := slang_archive(data); recognized {
@@ -73,7 +74,7 @@ read_compiled :: proc(data: []byte, ext: string, facts: ^File_Facts, allocator: 
 	case "vtex":
 		read_texture_header(r, facts)
 	case "vmdl":
-		read_model_facts(r, facts)
+		read_model_facts(r, facts, skeleton)
 	}
 }
 
@@ -99,8 +100,14 @@ read_texture_header :: proc(r: resource.Resource, facts: ^File_Facts) {
 	}
 }
 
+// A compiled model's bones, and which of them its meshes hang on.
+Compiled_Skeleton :: struct {
+	bones: []resource.Bone,
+	drawn: []bool,
+}
+
 @(private = "file")
-read_model_facts :: proc(r: resource.Resource, facts: ^File_Facts) {
+read_model_facts :: proc(r: resource.Resource, facts: ^File_Facts, bones: ^Compiled_Skeleton) {
 	i := resource.block_index(r, "DATA")
 	if i < 0 {
 		return
@@ -122,8 +129,19 @@ read_model_facts :: proc(r: resource.Resource, facts: ^File_Facts) {
 	m.lods = max(m.lods, len(kv3.items_of(data, "m_lodGroupSwitchDistances")), 1)
 	m.collision = len(kv3.items_of(data, "m_refPhysicsData")) > 0 || resource.block_index(r, "PHYS") >= 0
 	if skeleton := kv3.member(data, "m_modelSkeleton"); skeleton != nil {
-		m.skinned = len(kv3.items_of(skeleton, "m_boneName")) > 1
+		m.bones = len(kv3.items_of(skeleton, "m_boneName"))
+		m.skinned = m.bones > 1
+		if bones != nil {
+			bones.bones = resource.read_skeleton(skeleton)
+			bones.drawn = make([]bool, m.bones)
+			for &index in kv3.items_of(data, "m_remappingTable") {
+				if bone := int(kv3.integer(&index, -1)); bone >= 0 && bone < m.bones {
+					bones.drawn[bone] = true
+				}
+			}
+		}
 	}
+	m.morphs = resource.block_index(r, "MRPH") >= 0
 	ctrl: kv3.Node
 	if c := resource.block_index(r, "CTRL"); c >= 0 {
 		if ctrl_doc, ctrl_failed := resource.decode_block(r, c); ctrl_failed == "" {
@@ -131,6 +149,7 @@ read_model_facts :: proc(r: resource.Resource, facts: ^File_Facts) {
 			if kv3.member(&ctrl, "embedded_physics") != nil {
 				m.collision = true
 			}
+			m.animations = kv3.member(&ctrl, "embedded_animation") != nil
 		}
 	}
 	// The meshes the first level draws: each embedded mesh's data block,
@@ -172,6 +191,7 @@ read_model_facts :: proc(r: resource.Resource, facts: ^File_Facts) {
 		}
 	}
 	if !read_any {
+		facts.model = {bones = m.bones, morphs = m.morphs, animations = m.animations}
 		return
 	}
 	if lo.x <= hi.x {

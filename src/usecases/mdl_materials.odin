@@ -8,6 +8,7 @@ import "core:strings"
 
 import "../formats/model"
 import "../formats/texture"
+import "../formats/vmdl"
 import "../keyvalues"
 
 @(private = "file")
@@ -226,7 +227,8 @@ mdl_materials :: proc(s: Services, path: string, folders: []string, scene: ^mode
 			if len(fields) == 3 {
 				for field, k in fields {
 					if x, ok := strconv.parse_f32(field); ok && x - x == 0 {
-						mat.base_color[k] *= clamp(text[0] == '{' ? x / 255 : x, 0, 1)
+						// Source writes colours as they are seen, not linear.
+						mat.base_color[k] *= vmdl.srgb_to_linear(clamp(text[0] == '{' ? x / 255 : x, 0, 1))
 					}
 				}
 				source.color_factor = mat.base_color.rgb

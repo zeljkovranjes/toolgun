@@ -218,6 +218,10 @@ Rigger_State :: struct {
 	meshopt, match_height, z_up: bool,
 	name:        Field,
 	folder:      Field,
+	// Both as Toolgun filled them in, and the last project taken in
+	// (project_follow).
+	name_filled, folder_filled: string,
+	seen:        int,
 	checking:    ^Job,
 	checked:     ^Job,
 	saving:      ^Job,
@@ -348,6 +352,9 @@ rigger_open_file :: proc(path: string) {
 		rigger_gmod_select(path)
 		return
 	}
+	if model_open_waits(.Rigger, path, rigger_current(), rigger_open_file) {
+		return
+	}
 	s.gmod_source = ""
 	if s.wizard != nil {
 		s.strip_rig, s.up, s.facing = false, .Auto, .Auto
@@ -355,6 +362,12 @@ rigger_open_file :: proc(path: string) {
 	s.aim, s.turn_at = .None, 0
 	rigger_read_file(path)
 	s.loading.rigger.new_turns = true
+}
+
+// The character the changes made by hand are of.
+rigger_current :: proc() -> string {
+	s := &app.rigger
+	return len(s.kept) > 0 ? s.kept[0].path : ""
 }
 
 @(private = "file")
@@ -365,6 +378,7 @@ rigger_read_file :: proc(path: string) {
 	s.path = strings.clone(path, ui.ctx.allocator)
 	job := job_new(.Rig_Load)
 	job.path = job_text(job, path)
+	job.folder = job_text(job, project_directory())
 	job.rigger.creature = s.creature
 	job.rigger.facing = s.facing
 	job.rigger.up = s.up
@@ -621,6 +635,14 @@ rigger_poll :: proc() {
 			rigger_show_result(.Save)
 			s.saved = job
 			s.save_error = ""
+			// The s&box model, or the first other one when that was not asked for.
+			written := ""
+			for file in job.rigger.files {
+				if strings.equal_fold(filepath.ext(file), ".vmdl") || written == "" && domain.project_model_fits({path = file}, domain.MODEL_FILES[:], false) {
+					written = file
+				}
+			}
+			project_model_wrote(written, bones = !strings.equal_fold(filepath.ext(written), ".obj"))
 		} else {
 			s.save_error = keep_text(job.error)
 			rigger_show_result(.Save)
@@ -639,6 +661,27 @@ rigger_poll :: proc() {
 			job_drop(&s.closing[i])
 			unordered_remove(&s.closing, i)
 		}
+	}
+	rigger_follow()
+}
+
+// Another project was opened in Toolgun.
+@(private = "file")
+rigger_follow :: proc() {
+	s := &app.rigger
+	if rigger_busy() {
+		return
+	}
+	project, changed := project_follow(&s.seen)
+	if !changed || s.wizard == nil {
+		return
+	}
+	request := usecases.rig_export_request_for(app.services, s.wizard.character, s.kept[0].path, project, context.temp_allocator)
+	if project_fill(&s.folder, &s.folder_filled, request.directory) {
+		// The name was only free in the other folder.
+		project_fill(&s.name, &s.name_filled, request.file_name)
+		rigger_forget_save()
+		rigger_check_start()
 	}
 }
 
@@ -710,8 +753,9 @@ rigger_session_start :: proc(job: ^Job) {
 	}
 	rigger_view_start(&job.rigger.mesh, s.wizard)
 	field_set(&s.centerline_field, centerline_text(s.wizard.anatomy.symmetry_plane_x))
-	field_set(&s.name, job.rigger.request.file_name)
-	field_set(&s.folder, job.rigger.request.directory)
+	project_fill(&s.name, &s.name_filled, job.rigger.request.file_name, anew = true)
+	project_fill(&s.folder, &s.folder_filled, job.rigger.request.directory, anew = true)
+	project_model_opened(job.path, bones = len(s.wizard.character.existing_bones) > 0)
 	if s.wizard.creature != .None {
 		default_template, _ := filepath.join({filepath.dir(job.path), fmt.tprintf("%s_template.json", filepath.stem(job.path))}, context.temp_allocator)
 		field_set(&s.template_path, default_template)
@@ -764,6 +808,7 @@ rigger_work_done :: proc(done: ^Job) {
 			return
 		}
 	case job.kind == .Rig_Continue && job.ok && domain.rig_wizard_can_accept(w, job.rigger.wizard):
+		changed := model_list_changed(.Rigger)
 		append(&s.kept, job)
 		_ = domain.rig_wizard_accept_continuation(w, job.rigger.wizard)
 		rigger_fixes_continue(job.rigger.reset)
@@ -780,6 +825,10 @@ rigger_work_done :: proc(done: ^Job) {
 			rigger_reset_camera()
 			clear(&s.undo)
 			clear(&s.redo)
+		}
+		if !changed {
+			// Finger joints saved before came back.
+			model_list_saved(.Rigger)
 		}
 		rigger_view_changed()
 	case usecases.progress_cancelled(&job.progress):
@@ -1433,6 +1482,9 @@ rigger_frame :: proc() {
 		work_viewport()
 		rigger_header(narrow)
 		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
+			if row, _ := model_list_dock(.Rigger, rigger_shown_path(), rigger_none()); row != nil {
+				rigger_open_file(row.path)
+			}
 			if !narrow || !d.properties {
 				rigger_center(drag_release)
 			} else {
@@ -1461,6 +1513,47 @@ rigger_frame :: proc() {
 	}
 }
 
+// No character is open or being read.
+rigger_none :: proc() -> bool {
+	s := &app.rigger
+	return s.wizard == nil && s.loading == nil && s.gmod_source == ""
+}
+
+rigger_shown_path :: proc() -> string {
+	s := &app.rigger
+	return s.loading == nil && s.wizard != nil ? s.kept[0].path : s.path
+}
+
+// What another character would lose, for the project's list: every point,
+// bone and binding changed by hand.
+rigger_list_changes :: proc() -> string {
+	s := &app.rigger
+	if s.wizard == nil {
+		return ""
+	}
+	// As the command has them: the undo list is emptied by steps that keep
+	// the points where they were put.
+	anatomy := s.wizard.anatomy
+	c := presenters.Rig_Command {
+		path          = "FILE",
+		creature      = s.wizard.creature,
+		template_path = s.loaded_template,
+		bone_edits    = s.bone_edits[:],
+		fingers       = s.fingers,
+		points        = anatomy.points[:],
+		attachments   = s.fixes.bindings,
+	}
+	if anatomy.centerline_corrected {
+		c.centerline = anatomy.symmetry_plane_x
+	}
+	return presenters.rig_command(c)
+}
+
+rigger_list_jobs :: proc() -> domain.Hand_Edits_At {
+	s := &app.rigger
+	return model_list_at(len(s.kept) > 0 ? s.kept[0] : nil, s.saving, s.saved)
+}
+
 @(private = "file")
 rigger_header :: proc(narrow: bool) {
 	s := &app.rigger
@@ -1472,6 +1565,7 @@ rigger_header :: proc(narrow: bool) {
 	}
 	if s.open == .File && s.gmod_source != "" {path = s.gmod_source}
 	if workbar(path) {
+		model_list_button(.Rigger)
 		if !narrow {
 			rigger_actions(action, primary, blocked, busy)
 		}

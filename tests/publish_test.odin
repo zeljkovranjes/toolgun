@@ -11,6 +11,7 @@ import "core:testing"
 
 import "../src/adapters"
 import "../src/domain"
+import "../src/formats/vmdl"
 import "../src/formats/dotnet"
 import "../src/usecases"
 
@@ -299,6 +300,39 @@ a_prop_gets_collision_once :: proc(t: ^testing.T) {
 	_, add_error = usecases.publish_add_collision(s, model, "")
 	testing.expect_value(t, add_error, "")
 	testing.expect_value(t, strings.count(read_text(model), `_class = "PhysicsShapeList"`), 1)
+}
+
+// Sway's bodies and joints are no ragdoll and no collision.
+@(test)
+a_model_that_only_sways_has_no_ragdoll :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	root := temp_folder(t)
+	defer os.remove_all(root)
+	put_file(t, join(root, "prop.sbproj"), `{"Title":"Prop","Type":"game","Org":"local","Ident":"prop"}`)
+	put_file(t, join(root, "Assets", "models", "box", "box.obj"), PROP_OBJ)
+	model := join(root, "Assets", "models", "box", "box.vmdl")
+	s := adapters.os_services()
+	shape := vmdl.Physics_Shape{class = .Sphere, bone = "tail_0", radius = 1}
+	joint := vmdl.Physics_Joint{class = .Weld, parent = "root", child = "tail_0"}
+	sway := vmdl.Sway{anchors = {{class = .Sphere, bone = "root", radius = 1}}, groups = {{name = "tail_0", shapes = {shape}, joints = {joint}}}}
+	// A collision shape of its own beside Sway is no ragdoll either.
+	collision, _ := vmdl.splice_physics(PROP_VMDL, {shapes = {{class = .Sphere, bone = "root", radius = 2}}}, {.Shapes})
+	collision, _ = vmdl.splice_sway(collision, sway)
+	put_file(t, model, collision)
+	beside, _ := usecases.publish_model_check(s, model, "")
+	testing.expect(t, beside.has_collision && !beside.has_ragdoll)
+
+	for own in ([?]bool{false, true}) {
+		text := string(PROP_VMDL)
+		if own {
+			text, _ = vmdl.splice_physics(text, {shapes = {{class = .Sphere, bone = "root", radius = 2}, {class = .Sphere, bone = "head", radius = 2}}, joints = {{class = .Conical, parent = "root", child = "head"}}}, {.Shapes, .Joints})
+		}
+		text, _ = vmdl.splice_sway(text, sway)
+		put_file(t, model, text)
+		check, error := usecases.publish_model_check(s, model, "")
+		testing.expect_value(t, error, "")
+		testing.expect(t, check.has_ragdoll == own && check.has_collision == own)
+	}
 }
 
 // s&box writes a compiled file's name in lowercase: Hero.vmdl compiles to

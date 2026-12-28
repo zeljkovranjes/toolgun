@@ -7,6 +7,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using CUE4Parse.FileProvider.Objects;
 using CUE4Parse.UE4.AssetRegistry;
+using CUE4Parse.UE4.Assets;
 using CUE4Parse.UE4.Objects.UObject;
 using CUE4Parse.UE4.Readers;
 using CUE4Parse.UE4.Versions;
@@ -139,12 +140,44 @@ public static class Catalog
                     if (Environment.GetEnvironmentVariable("TOOLGUN_UNREAL_TRACE") != null)
                         Console.Error.WriteLine($"{f.Path}: {x}");
                 }
+                if (e.Class == "" && source.Cooked)
+                    e.Class = CookedClass(provider, f, e.Path);
             }
             results.Add(e);
         });
         var list = results.ToList();
         list.Sort((a, b) => string.CompareOrdinal(a.Path, b.Path));
         return list;
+    }
+
+    // The class of a cooked package's asset by its export map, for a game
+    // without an AssetRegistry.bin; the asset is the one MainExport takes.
+    static string CookedClass(CUE4Parse.FileProvider.Vfs.AbstractVfsFileProvider provider, GameFile f, string path)
+    {
+        try
+        {
+            var package = provider.LoadPackage(f);
+            var stem = path[(path.LastIndexOf('/') + 1)..];
+            var first = "";
+            for (var i = 1; i <= package.ExportMapLength; i++)
+            {
+                var e = package.ResolvePackageIndex(new FPackageIndex(package, i));
+                var cls = e?.Class?.Name.Text;
+                if (e == null || cls is null or "MetaData" or "LevelScriptBlueprint" or "ObjectRedirector")
+                    continue;
+                if (e.Name.Text.Equals(stem, StringComparison.OrdinalIgnoreCase))
+                    return cls;
+                if (first == "" && e.Outer is ResolvedPackageObject)
+                    first = cls;
+            }
+            return first;
+        }
+        catch (Exception x)
+        {
+            if (Environment.GetEnvironmentVariable("TOOLGUN_UNREAL_TRACE") != null)
+                Console.Error.WriteLine($"{f.Path}: {x}");
+            return "";
+        }
     }
 
     static long SizeOf(CUE4Parse.FileProvider.Vfs.AbstractVfsFileProvider provider, GameFile f)

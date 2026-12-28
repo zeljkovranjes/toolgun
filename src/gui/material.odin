@@ -57,6 +57,10 @@ Material_State :: struct {
 	overrides: [dynamic]mat.Override,
 	models:    bool,
 	output:    Field,
+	// The output as Toolgun filled it in, and the last project taken in
+	// (project_follow).
+	filled:    string,
+	seen:      int,
 	converting: ^Job,
 	converted: ^Job,
 	// The ball: where the light comes from, and the image drawn.
@@ -93,11 +97,7 @@ material_open_window :: proc() {
 	}
 	s.started = true
 	s.selected = -1
-	context.allocator = windows[.Material].ctx.allocator
 	s.light = {-0.55, 0.6}
-	if project := app.project.path; project != "" {
-		field_set(&s.output, project)
-	}
 }
 
 material_window_closed :: proc() {
@@ -286,6 +286,12 @@ material_poll :: proc() {
 	if s.converting != nil && job_done(s.converting) {
 		job_drop(&s.converted)
 		s.converted, s.converting = s.converting, nil
+	}
+	// Another project was opened in Toolgun.
+	if !material_busy() {
+		if _, changed := project_follow(&s.seen); changed {
+			project_fill(&s.output, &s.filled, project_file())
+		}
 	}
 	session := material_session()
 	if session == nil || s.selected < 0 {

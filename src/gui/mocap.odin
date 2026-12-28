@@ -13,11 +13,15 @@ import clay "../vendor/clay"
 Mocap_Panel :: struct {
 	open: bool,
 	input, folder, name, models: Field,
+	// The folder and the name as Toolgun filled them in.
+	folder_filled, name_filled: string,
 	camera: int,
 	smooth: f32,
 	clip: Mocap_Clip,
 	job: ^Job,
 	sending: ^Job,
+	// Whether the outcome of the last send was taken note of.
+	send_noted: bool,
 	send_error: string,
 	cuda_probe: ^Job,
 	cuda_later: bool,
@@ -79,8 +83,7 @@ mocap_dialog_answer :: proc(purpose: Dialog, path: string) {
 		if path != field_text(&p.input) {
 			field_set(&p.input, path)
 		}
-		field_set(&p.folder, filepath.dir(path))
-		field_set(&p.name, mocap_free_name(filepath.dir(path), fmt.tprintf("%s_capture", filepath.stem(path))))
+		mocap_output_fill(path, anew = true)
 		if p.job != nil && !p.job.mocap.install {
 			job_drop(&p.job)
 		}
@@ -91,6 +94,27 @@ mocap_dialog_answer :: proc(purpose: Dialog, path: string) {
 		field_set(&p.models, path)
 	}
 	ui.again = true
+}
+
+// A capture goes beside its recording. One from outside the open project goes
+// among the project's animations.
+@(private = "file")
+mocap_output_fill :: proc(input: string, anew := false) {
+	p := &mocap_panel
+	folder := filepath.dir(input)
+	if project := project_directory(); project != "" && !usecases.project_assets_hold(app.services, project, input) {
+		folder = project_folder("animations/captures")
+	}
+	if project_fill(&p.folder, &p.folder_filled, folder, anew) || anew {
+		project_fill(&p.name, &p.name_filled, mocap_free_name(folder, fmt.tprintf("%s_capture", filepath.stem(input))), anew)
+	}
+}
+
+// Another project was opened in Toolgun.
+mocap_follow :: proc() {
+	if input := field_text(&mocap_panel.input); input != "" {
+		mocap_output_fill(input)
+	}
 }
 
 // Reserve neither file here: the worker still refuses to replace either
@@ -151,7 +175,7 @@ mocap_send :: proc(path: string) {
 		// no separate motion root for ModelDoc's ExtractMotion to operate on.
 		convert = {append_to = job.folder, options = domain.DEFAULT_RETARGET_OPTIONS, finish = domain.DEFAULT_FINISH, no_motion_extraction = true},
 	}
-	p.sending = job_go(job)
+	p.sending, p.send_noted = job_go(job), false
 }
 
 @(private = "file")
@@ -222,6 +246,12 @@ mocap_frame :: proc() {
 		}
 		clear(&ui.drops)
 		ui.dropped = ""
+	}
+	if job_done(p.sending) && !p.send_noted {
+		p.send_noted = true
+		if p.sending.ok {
+			project_model_wrote(p.sending.written.vmdl, bones = true)
+		}
 	}
 	running := mocap_busy()
 	editing := field_text(&p.input) != "" && !running
@@ -337,6 +367,9 @@ mocap_controls :: proc() {
 				}
 				if button("mocap-send", "Send to VMDL…", .Primary) {
 					dialog_open_file(.Mocap_Target)
+				}
+				if model := model_list_menu(.Retarget_Model, "mocap-models", "In this project", 128); model != nil {
+					mocap_dialog_answer(.Mocap_Target, model.path)
 				}
 			}
 			muted("Choose or drop a project VMDL. Toolgun backs it up and adds the exported clip.", SIZE_SMALL)

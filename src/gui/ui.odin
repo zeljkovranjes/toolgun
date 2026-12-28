@@ -24,7 +24,7 @@ Ui :: struct {
 	height:           f32,
 	// A tool's layout, controls and preview buffers share its lifetime.
 	arena:            virtual.Arena,
-	slider_drag:      clay.ElementId,
+	slider_drag:      u32,
 	clay:             ^clay.Context,
 	// The glyph atlas as this window's renderer holds it: a texture belongs to
 	// one renderer, so each window uploads the shared atlas when it changed.
@@ -79,6 +79,9 @@ Ui :: struct {
 	dragging:    bool,
 	dropped:     string,
 	drops:       [dynamic]string,
+	// When the file picker still open over the window was asked for, in SDL's
+	// milliseconds; 0 without one.
+	picking:     u64,
 	// Set while the screen under a window is drawn: it shows, but takes no
 	// keys, clicks or focus, which go to the window (rule KM9).
 	inert:       bool,

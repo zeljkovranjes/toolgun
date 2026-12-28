@@ -45,7 +45,7 @@ dotnet_variables_are_found_and_kept_from_proton :: proc(t: ^testing.T) {
 	hooked := domain.hooked_launch_options("", toolgun)
 	testing.expect(t, domain.launch_options_clear_dotnet(hooked))
 	testing.expect(t, !domain.launch_options_clear_dotnet("env -u DOTNET_ROOT %command%"))
-	testing.expect_value(t, domain.toolgun_cli_path("/opt/tg/toolgun-gui", .Linux), "/opt/tg/toolgun")
+	testing.expect_value(t, slashed(domain.toolgun_cli_path("/opt/tg/toolgun-gui", .Linux)), "/opt/tg/toolgun")
 }
 
 // Only a Proton from 9 on runs s&box; a Proton-CachyOS installed is preferred.
@@ -234,6 +234,9 @@ setup_and_project_open_use_the_selected_steam_client :: proc(t: ^testing.T) {
 	second := join(root, ".var", "app", "com.valvesoftware.Steam", "Steam")
 	for client in ([]string{first, second}) {
 		put_file(t, join(client, "steamapps", "common", "sbox", "sbox.exe"), "")
+		for name in ([]string{"engine2.dll", "tier0.dll", "SDL3.dll", "sentry.dll", "steam_api64.dll"}) {
+			put_file(t, join(client, "steamapps", "common", "sbox", "bin", "win64", name), "")
+		}
 	}
 	s := adapters.os_services()
 	s.env.config_directory = proc(allocator: runtime.Allocator) -> string {return ""}

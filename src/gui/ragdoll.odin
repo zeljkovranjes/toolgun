@@ -65,6 +65,11 @@ Ragdoll_State :: struct {
 	},
 	output_mode: Ragdoll_Output_Mode,
 	output:      Field,
+	// The output as Toolgun filled it in, and the file it was for.
+	filled:      string,
+	output_for:  string,
+	// The last project taken in (project_follow).
+	seen:        int,
 	writing:     ^Job,
 	written:     ^Job,
 	camera:      Camera,
@@ -131,21 +136,35 @@ ragdoll_session :: proc() -> ^usecases.Ragdoll_Session {
 	return &s.opened.ragdoll.session
 }
 
+@(private = "file")
+RAGDOLL_READS := [?]string{".vmdl", ".fbx", ".glb", ".gltf", ".vrm", ".dmx"}
+
 ragdoll_open_file :: proc(path: string) {
 	s := &app.ragdoll
 	lower := strings.to_lower(path, context.temp_allocator)
 	known := false
-	for e in ([?]string{".vmdl", ".fbx", ".glb", ".gltf", ".vrm", ".dmx"}) {
+	for e in RAGDOLL_READS {
 		known ||= strings.has_suffix(lower, e)
 	}
 	if !known {
 		s.fit_error = fmt.aprintf("%s is not a model this tool reads: choose a .vmdl, .fbx, .glb, .gltf or .dmx.", filepath.base(path), allocator = ui.ctx.allocator)
 		return
 	}
-	job_drop(&s.opening)
-	s.path = strings.clone(path, ui.ctx.allocator)
+	if model_open_waits(.Ragdoll, path, s.opened != nil ? s.opened.path : "", ragdoll_open_file) {
+		return
+	}
+	ragdoll_read(path)
+}
+
+// again: the model shown is read once more, and keeps the bodies changed.
+@(private = "file")
+ragdoll_read :: proc(path: string, again := false) {
+	s := &app.ragdoll
 	job := job_new(.Ragdoll_Open)
 	job.path = job_text(job, path)
+	job.again = again && (s.opening == nil || s.opening.again)
+	job_drop(&s.opening)
+	s.path = strings.clone(path, ui.ctx.allocator)
 	job.engine = app.engine
 	s.engine_for = ragdoll_engine_path()
 	job.ragdoll.reference = s.reference
@@ -197,26 +216,30 @@ ragdoll_poll :: proc() {
 	// again with it: its s&box paths and the Human's limits come from it.
 	if s.path != "" && s.opening == nil && s.writing == nil {
 		if engine, ok := app.engine.?; ok && engine.path != s.engine_for {
-			ragdoll_open_file(s.path)
+			ragdoll_read(s.path, again = true)
 		}
 	}
 	if s.opening != nil && job_done(s.opening) {
 		if s.opening.ok {
+			again := job_again(s.opening, s.opened)
 			s.view_of = nil
 			job_drop(&s.opened)
 			s.opened, s.opening = s.opening, nil
 			s.ragdoll, s.fitted = {}, false
-			clear(&s.edits)
-			field_set(&s.filter, "")
-			field_set(&s.mass_bone, "")
-			s.selected = -1
 			s.stale = true
 			job_drop(&s.written)
-			if field_text(&s.output) == "" || s.opened.ragdoll.session.source.kind != .VMDL {
-				field_set(&s.output, ragdoll_default_output(s.path))
+			project_fill(&s.output, &s.filled, ragdoll_default_output(s.path), anew = s.output_for != s.path)
+			s.output_for = s.path
+			if !again {
+				clear(&s.edits)
+				field_set(&s.filter, "")
+				field_set(&s.mass_bone, "")
+				s.selected = -1
+				s.output_mode = s.opened.ragdoll.session.source.kind == .VMDL ? .Into_Model : .New_Model
 			}
-			s.output_mode = s.opened.ragdoll.session.source.kind == .VMDL ? .Into_Model : .New_Model
+			project_model_opened(s.path, bones = true)
 		} else {
+			project_model_failed(s.path)
 			s.fit_error = strings.clone(s.opening.error, ui.ctx.allocator)
 			if s.opened != nil {
 				s.path = strings.clone(s.opened.path, ui.ctx.allocator)
@@ -228,7 +251,11 @@ ragdoll_poll :: proc() {
 	if s.writing != nil && job_done(s.writing) {
 		job_drop(&s.written)
 		s.written, s.writing = s.writing, nil
+		if s.written.ok {
+			project_model_wrote(s.written.ragdoll.result.model_file, bones = true)
+		}
 	}
+	ragdoll_follow()
 	session := ragdoll_session()
 	if session == nil {
 		return
@@ -249,11 +276,29 @@ ragdoll_poll :: proc() {
 	}
 }
 
-// A new model's default path: beside the file, named after it.
+// A new model's default path, named after the file. One of an s&box model
+// pulls that in, so it stays in its project.
 @(private = "file")
 ragdoll_default_output :: proc(path: string) -> string {
-	stem := filepath.stem(path)
-	return fmt.aprintf("%s/%s_ragdoll.vmdl", filepath.dir(path), strings.to_lower(stem, context.temp_allocator), allocator = ui.ctx.allocator)
+	name := fmt.tprintf("%s_ragdoll", strings.to_lower(filepath.stem(path), context.temp_allocator))
+	return project_output(path, name, ".vmdl", beside = ragdoll_session().source.kind == .VMDL)
+}
+
+// Another project was opened in Toolgun.
+@(private = "file")
+ragdoll_follow :: proc() {
+	s := &app.ragdoll
+	if ragdoll_busy() || !project_model_ready() {
+		return
+	}
+	if _, changed := project_follow(&s.seen); !changed {
+		return
+	}
+	if ragdoll_session() != nil {
+		project_fill(&s.output, &s.filled, ragdoll_default_output(s.path))
+	} else if model := project_model(RAGDOLL_READS[:], bones = true); model != "" {
+		ragdoll_open_file(model)
+	}
 }
 
 // The fit's options as the fields give them, and what is wrong with a field.
@@ -324,6 +369,16 @@ ragdoll_edit_for :: proc(bone: string) -> ^domain.Ragdoll_Edit {
 	return &s.edits[len(s.edits) - 1].edit
 }
 
+// What another model would lose, for the project's list: the bodies changed
+// by hand.
+ragdoll_list_changes :: proc() -> string {
+	return presenters.ragdoll_command({edits = app.ragdoll.edits[:]})
+}
+
+ragdoll_list_jobs :: proc() -> domain.Hand_Edits_At {
+	return model_list_at(app.ragdoll.opened, app.ragdoll.writing, app.ragdoll.written)
+}
+
 @(private = "file")
 ragdoll_blocked :: proc() -> string {
 	s := &app.ragdoll
@@ -359,6 +414,12 @@ ragdoll_write_start :: proc() {
 	s := &app.ragdoll
 	if s.writing != nil || ragdoll_blocked() != "" {
 		return
+	}
+	if usecases.ragdoll_read_swayed(app.services, ragdoll_session(), job_allocator(s.opened)) {
+		ragdoll_refit()
+		if ragdoll_blocked() != "" {
+			return
+		}
 	}
 	job := job_new(.Ragdoll_Write)
 	allocator := job_allocator(job)
@@ -553,6 +614,12 @@ ragdoll_frame :: proc() {
 		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
 			s := &app.ragdoll
 			docked := s.fitted && workspace_width() >= 944
+			if row, shown := model_list_dock(.Ragdoll, s.path, s.opened == nil && s.opening == nil); shown {
+				docked = false
+				if row != nil {
+					ragdoll_open_file(row.path)
+				}
+			}
 			if docked {
 				work_tree_toggle()
 				if !ui.hide_tree {
@@ -586,6 +653,7 @@ ragdoll_header :: proc() {
 		if button("ragdoll-open", "Open…") {
 			dialog_open_file(.Ragdoll_Model)
 		}
+		model_list_button(.Ragdoll)
 		if button("ragdoll-write", busy ? "Writing…" : "Write ragdoll", .Primary, enabled = blocked == "" && !busy) {
 			ragdoll_write_start()
 		}
@@ -610,7 +678,17 @@ ragdoll_main :: proc() {
 			}
 		}
 		if s.opened == nil && s.opening == nil {
-			ragdoll_empty()
+			if row, shown := model_list_main(.Ragdoll, s.path, true); !shown {
+				ragdoll_empty()
+			} else if row != nil {
+				ragdoll_open_file(row.path)
+			}
+			return
+		}
+		if row, shown := model_list_main(.Ragdoll, s.path, false); shown {
+			if row != nil {
+				ragdoll_open_file(row.path)
+			}
 			return
 		}
 		wide := element_width(clay.ID("ragdoll-main")) >= px(592)
@@ -796,8 +874,17 @@ ragdoll_result :: proc() {
 		glyph(.Success)
 		if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
 			body(fmt.tprintf("Wrote the ragdoll into %s", filepath.base(result.model_file)))
+			// A new model's meshes, clips and textures lie in a folder of its own.
+			inside := 0
 			for f in result.files {
+				if filepath.dir(f.path) != filepath.dir(result.model_file) {
+					inside += 1
+					continue
+				}
 				label(elide(f.path, .Mono, pxu(SIZE_SMALL), max(px(120), element_width(clay.ID("ragdoll-main")) - px(64)), from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
+			}
+			if inside > 0 {
+				muted(fmt.tprintf("and %s beside it: its mesh, clips, materials and textures", presenters.plural(inside, "file", "files")), SIZE_SMALL)
 			}
 			for n in result.notes {
 				label(n, t.text_muted, SIZE_SMALL)
@@ -916,7 +1003,7 @@ ragdoll_fit_panel :: proc() {
 			if segmented("ragdoll-reference", RAGDOLL_REFERENCES[:], &reference) {
 				s.reference = usecases.Ragdoll_Reference_Choice(reference)
 				if s.path != "" {
-					ragdoll_open_file(s.path)
+					ragdoll_read(s.path, again = true)
 				}
 			}
 		}
@@ -1118,17 +1205,18 @@ ragdoll_output_panel :: proc() {
 // while it has the focus. Reports a changed value.
 slider :: proc(id: string, fraction: f32) -> (value: f32, changed: bool) {
 	t := ui.theme
-	eid := clay.ID(id)
+	eid, knob := clay.ID(id), clay.ID(id, 1)
 	focused := focusable(eid)
-	if ui.pressed && hovered(eid) {
-		ui.slider_drag = eid
+	// At an end half of the knob is outside the slider.
+	if ui.pressed && (hovered(eid) || hovered(knob)) {
+		ui.slider_drag = eid.id
 		focus_on(eid)
 	}
 	if !ui.down {
-		ui.slider_drag = {}
+		ui.slider_drag = 0
 	}
 	value = clamp(fraction, 0, 1)
-	if ui.slider_drag == eid {
+	if ui.slider_drag == eid.id {
 		if data := clay.GetElementData(eid); data.found && data.boundingBox.width > 0 {
 			value = clamp((ui.pointer.x - data.boundingBox.x) / data.boundingBox.width, 0, 1)
 			changed = true
@@ -1149,7 +1237,7 @@ slider :: proc(id: string, fraction: f32) -> (value: f32, changed: bool) {
 	}) {
 		if clay.UI()({layout = {sizing = {grow(), fixed(4)}}, backgroundColor = t.border, cornerRadius = clay.CornerRadiusAll(px(2))}) {
 			if clay.UI()({layout = {sizing = {clay.SizingPercent(value), grow()}}, backgroundColor = t.accent, cornerRadius = clay.CornerRadiusAll(px(2))}) {
-				if clay.UI()({
+				if clay.UI(knob)({
 					layout = {sizing = {fixed(12), fixed(12)}},
 					floating = {attachTo = .Parent, attachment = {element = .CenterCenter, parent = .RightCenter}, clipTo = .AttachedParent},
 					backgroundColor = t.accent,

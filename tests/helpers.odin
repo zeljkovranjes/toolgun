@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:mem"
 import "core:os"
 import "core:path/filepath"
+import "core:strings"
 import "core:testing"
 
 import "../src/formats/gltf"
@@ -17,6 +18,12 @@ temp_folder :: proc(t: ^testing.T) -> string {
 	testing.expect_value(t, err, nil)
 	absolute, _ := os.get_absolute_path(path, context.allocator)
 	return absolute
+}
+
+// A path as it is written on every system but Windows, to compare by.
+slashed :: proc(path: string) -> string {
+	out, _ := strings.replace_all(path, "\\", "/", context.temp_allocator)
+	return out
 }
 
 // Writes a file, making its folder first.

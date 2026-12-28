@@ -95,8 +95,8 @@ sway_command :: proc(s: usecases.Services, args: []string) -> int {
 		for n in session.notes {
 			fmt.printfln("note: %s", n)
 		}
-		if usecases.sway_unscaled(session) && !written.written {
-			fmt.printfln("note: %s", usecases.SWAY_UNSCALED_NOTE)
+		if note := usecases.sway_outdated(session, dry = true); note != "" && !written.written {
+			fmt.printfln("note: %s", note)
 		}
 		for n in written.notes {
 			// The export repeats the open's notes on the mesh's units.

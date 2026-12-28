@@ -50,6 +50,8 @@ Duo_Ui :: struct {
 	folder:  Field,
 	append:  bool,
 	writing: ^Job,
+	// Whether the last write's outcome was taken note of.
+	noted:   bool,
 	written: ^Job,
 	// The field a file dialog answers.
 	asking:  ^Field,
@@ -205,6 +207,7 @@ duo_run_start :: proc() {
 	job_drop(&d.run)
 	job := job_new(.Retarget_Duo)
 	job.duo_request = duo_request(job)
+	job.duo_request.images = true
 	job.engine = app.engine
 	d.run = job_go(job)
 	windows[.Retarget].again = true
@@ -219,11 +222,13 @@ duo_write_start :: proc() {
 	if d.append {
 		job.duo_request.append = true
 	} else {
-		job.duo_request.to = job_text(job, strings.trim_space(field_text(&d.folder)))
+		if folder := strings.trim_space(field_text(&d.folder)); folder != "" {
+			job.duo_request.to = job_text(job, project_folder(folder))
+		}
 	}
 	job.on = true
 	job.engine = app.engine
-	d.writing = job_go(job)
+	d.writing, d.noted = job_go(job), false
 }
 
 // The job's work: retarget both (on: and write them).
@@ -235,6 +240,18 @@ duo_job_run :: proc(job: ^Job, s: usecases.Services) {
 		job.duo_setup, _, job.duo_result, job.error = usecases.retarget_duo_solve(s, job.duo_request, engine.path)
 	}
 	job.ok = job.error == ""
+}
+
+// Another project was opened: the characters of the one left stay there. The
+// pair shown stays, as the clips it was made from do.
+duo_follow :: proc(left: string) {
+	d := &app.retarget.duo
+	job_drop(&d.writing)
+	for &slot in d.slots {
+		if usecases.project_holds(app.services, left, strings.trim_space(field_text(&slot.target))) {
+			field_set(&slot.target, "")
+		}
+	}
 }
 
 // A file chosen in the dialog goes into the field that asked.
@@ -258,6 +275,14 @@ duo_poll :: proc() {
 		job_drop(&d.shown)
 		d.shown, d.run = d.run, nil
 		d.time = shot.time
+	}
+	if job_done(d.writing) && !d.noted {
+		d.noted = true
+		for slot in d.writing.duo_result.slots {
+			if d.writing.ok {
+				project_model_wrote(slot.model, bones = true)
+			}
+		}
 	}
 	// Each source is read once it is typed or chosen, for its characters.
 	for side in domain.Duo_Side {
@@ -389,6 +414,9 @@ duo_slot_panel :: proc(side: domain.Duo_Side) {
 					dialog_open_file(.Retarget_Duo_File)
 				}
 			}
+			if model := model_list_menu(.Retarget_Model, fmt.tprintf("duo-models-%s", name), "In this project", 208); model != nil {
+				field_set(&slot.target, model.path)
+			}
 			if targets := app.retarget.targets; targets != nil && job_done(targets) && len(targets.armatures) > 0 {
 				if column(SPACE_1) {
 					for a, i in targets.armatures {
@@ -415,6 +443,9 @@ duo_output_panel :: proc() {
 		if !d.append {
 			label("Output folder", t.text_muted, SIZE_SMALL, wrap = .None)
 			_ = field("duo-folder", &d.folder, "animations/duo", path = true)
+			if folder := strings.trim_space(field_text(&d.folder)); folder != "" && project_folder(folder) != folder {
+				path_line("duo-output-path", project_folder(folder), t.text_muted)
+			}
 		} else {
 			muted("Each clip is added to its target's VMDL (backed up first), under one name free in both.", SIZE_SMALL)
 		}
@@ -424,7 +455,7 @@ duo_output_panel :: proc() {
 		}
 		if w := d.writing; w != nil && job_done(w) {
 			if !w.ok {
-				label(w.error, t.error, SIZE_SMALL)
+				label(break_long_words(w.error, .Regular, pxu(SIZE_SMALL), px(224)), t.error, SIZE_SMALL)
 			} else {
 				for side in domain.Duo_Side {
 					r := w.duo_result.slots[side]
@@ -517,6 +548,9 @@ duo_report :: proc() {
 	}
 	job := d.shown
 	if job == nil {
+		if d.run != nil {
+			return
+		}
 		muted("Choose both slots and press Retarget both.", SIZE_SMALL)
 		return
 	}

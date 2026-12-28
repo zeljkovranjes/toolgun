@@ -160,7 +160,7 @@ public sealed class HoldView : SceneRenderingWidget
 		}
 	}
 
-	protected override void OnWheel( WheelEvent e )
+	protected override void OnMouseWheel( WheelEvent e )
 	{
 		_distance = Math.Clamp( _distance * (e.Delta > 0 ? .88f : 1.14f), 12f, 300f );
 		e.Accept();

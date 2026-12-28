@@ -6,6 +6,17 @@ import "core:path/filepath"
 import "../domain"
 import "../presenters"
 
+// A model out of an addon: a humanoid to give a rig of its own.
+@(private = "file")
+rigger_open_extracted :: proc(path: string) {
+	s := &app.rigger
+	if model_open_waits(.Rigger, path, rigger_current(), rigger_open_extracted) {
+		return
+	}
+	s.creature, s.strip_rig, s.formats = .None, false, {.Vmdl}
+	rigger_open_file(path)
+}
+
 rigger_gmod_panel :: proc() {
 	s := &app.rigger
 	heading("GMod addon")
@@ -29,9 +40,7 @@ rigger_gmod_panel :: proc() {
 			choice_menu(&s.gmod_menu, "gmod-model", &s.gmod_open, s.gmod_choices, &s.gmod_selected, rigger_field_width())
 			muted("Review the joints, choose a Toolgun armature in Rig, then save as VMDL.", SIZE_SMALL)
 			if button("gmod-rig", "Re-rig selected model", .Primary) {
-				path := s.gmod_models[s.gmod_selected]
-				s.creature, s.strip_rig, s.formats = .None, false, {.Vmdl}
-				rigger_open_file(path)
+				rigger_open_extracted(s.gmod_models[s.gmod_selected])
 				return
 			}
 		}

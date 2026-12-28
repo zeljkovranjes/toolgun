@@ -62,6 +62,36 @@ Physics_Shape :: struct {
 	folder:     string,
 }
 
+Physics_Mesh_Class :: enum u8 {
+	// A hull or a triangle mesh of a mesh file (PhysicsHullFile, PhysicsMeshFile).
+	Hull_File,
+	Mesh_File,
+	// The same of what the model draws (PhysicsHullFromRender, PhysicsMeshFromRender).
+	Hull_From_Render,
+	Mesh_From_Render,
+	// A triangle mesh in the model itself (PhysicsShapeMesh).
+	Mesh,
+}
+
+PHYSICS_MESH_CLASS := [Physics_Mesh_Class]string {
+	.Hull_File        = "PhysicsHullFile",
+	.Mesh_File        = "PhysicsMeshFile",
+	.Hull_From_Render = "PhysicsHullFromRender",
+	.Mesh_From_Render = "PhysicsMeshFromRender",
+	.Mesh             = "PhysicsShapeMesh",
+}
+
+// A shape ModelDoc makes of a mesh as it compiles: its size is not in the
+// model's text.
+Physics_Mesh :: struct {
+	class:    Physics_Mesh_Class,
+	bone:     string,
+	surface:  string,
+	name:     string,
+	// The mesh file, an s&box path ("" for one of the render mesh).
+	filename: string,
+}
+
 Physics_Joint_Class :: enum u8 {
 	// A ball joint: a swing cone around the frame's Z axis and a twist about it.
 	Conical,
@@ -123,17 +153,26 @@ Hitbox :: struct {
 }
 
 // A body's mass in kilograms (PhysicsBodyMarkup's mass_override; 0 leaves
-// it to the shapes' volume and surface).
+// it to the shapes' volume and surface), and how strongly the air slows it (the
+// share of its speed it loses a second).
 Body_Markup :: struct {
 	body: string,
 	mass: f32,
+	drag: f32,
 }
 
 Physics :: struct {
 	shapes:   []Physics_Shape,
+	// Only read, never written.
+	meshes:   []Physics_Mesh,
 	joints:   []Physics_Joint,
 	hitboxes: []Hitbox,
 	markups:  []Body_Markup,
+}
+
+// How many shapes a model collides with, of every kind.
+physics_shape_count :: proc(p: Physics) -> int {
+	return len(p.shapes) + len(p.meshes)
 }
 
 // The four ModelDoc lists a ragdoll lives in.
@@ -153,6 +192,30 @@ PHYSICS_LIST_CLASS := [Physics_List]string {
 	.Hitboxes = "HitboxSetList",
 }
 
+// ModelDoc compiles nothing of a disabled node.
+is_disabled :: proc(node: kv3.Value) -> bool {
+	return kv3.get_bool(node, "disabled")
+}
+
+// A list's nodes ModelDoc compiles, those in its folders among them.
+@(private)
+list_nodes :: proc(list: kv3.Value, allocator := context.temp_allocator) -> []kv3.Value {
+	out := make([dynamic]kv3.Value, allocator)
+	add :: proc(node: kv3.Value, out: ^[dynamic]kv3.Value) {
+		for child in kv3.get_array(node, "children") {
+			switch {
+			case is_disabled(child):
+			case kv3.get_string(child, "_class") == "Folder":
+				add(child, out)
+			case:
+				append(out, child)
+			}
+		}
+	}
+	add(list, &out)
+	return out[:]
+}
+
 // The lists a model's own text has at its root (not those its prefabs bring).
 own_physics_lists :: proc(text: string) -> (lists: Physics_Lists, error: string) {
 	root, parse_error := kv3.parse(text, context.temp_allocator)
@@ -160,6 +223,9 @@ own_physics_lists :: proc(text: string) -> (lists: Physics_Lists, error: string)
 		return {}, parse_error
 	}
 	for child in kv3.get_array(kv3.get(root, "rootNode"), "children") {
+		if is_disabled(child) {
+			continue
+		}
 		class := kv3.get_string(child, "_class")
 		for name, list in PHYSICS_LIST_CLASS {
 			if class == name {
@@ -172,14 +238,32 @@ own_physics_lists :: proc(text: string) -> (lists: Physics_Lists, error: string)
 
 // ---- reading -------------------------------------------------------------------
 
+// The physics and hitboxes under a node, those its prefabs bring left out.
+physics_of :: proc(node: kv3.Value, allocator := context.allocator) -> Physics {
+	context.allocator = allocator
+	r := Reading {
+		scale = 1,
+	}
+	visit(&r, node, 0)
+	return reading_physics(r)
+}
+
+@(private)
+reading_physics :: proc(r: Reading) -> Physics {
+	return {shapes = r.physics.shapes[:], meshes = r.physics.meshes[:], joints = r.physics.joints[:], hitboxes = r.physics.hitboxes[:], markups = r.physics.markups[:]}
+}
+
 @(private)
 Physics_Reading :: struct {
 	shapes:   [dynamic]Physics_Shape,
+	meshes:   [dynamic]Physics_Mesh,
 	joints:   [dynamic]Physics_Joint,
 	hitboxes: [dynamic]Hitbox,
 	markups:  [dynamic]Body_Markup,
 	folder:   string,
 	set:      string,
+	// In a break piece: its physics is the piece's, not the model's.
+	piece:    bool,
 }
 
 @(private)
@@ -198,6 +282,18 @@ vec3_of :: proc(node: kv3.Value, key: string) -> (v: [3]f32) {
 read_physics_node :: proc(r: ^Physics_Reading, node: kv3.Value, class: string) -> bool {
 	number :: proc(node: kv3.Value, key: string) -> f32 {
 		return f32(kv3.get_number(node, key, 0))
+	}
+	for name, mesh in PHYSICS_MESH_CLASS {
+		if class == name {
+			append(&r.meshes, Physics_Mesh {
+				class    = mesh,
+				bone     = kv3.get_string(node, "parent_bone"),
+				surface  = kv3.get_string(node, "surface_prop"),
+				name     = kv3.get_string(node, "name"),
+				filename = kv3.get_string(node, "filename"),
+			})
+			return true
+		}
 	}
 	switch class {
 	case "PhysicsShapeCapsule", "PhysicsShapeCylinder", "PhysicsShapeSphere", "PhysicsShapeBox", "PhysicsShapeHull":
@@ -287,7 +383,7 @@ read_physics_node :: proc(r: ^Physics_Reading, node: kv3.Value, class: string) -
 			set     = r.set,
 		})
 	case "PhysicsBodyMarkup":
-		append(&r.markups, Body_Markup{body = kv3.get_string(node, "target_body"), mass = number(node, "mass_override")})
+		append(&r.markups, Body_Markup{body = kv3.get_string(node, "target_body"), mass = number(node, "mass_override"), drag = number(node, "linear_damping")})
 	case:
 		return false
 	}
@@ -335,7 +431,7 @@ splice_physics :: proc(text: string, physics: Physics, lists: Physics_Lists, all
 	for list in lists {
 		at := -1
 		for item, i in list_items {
-			if kv3.get_string(item, "_class") == PHYSICS_LIST_CLASS[list] {
+			if kv3.get_string(item, "_class") == PHYSICS_LIST_CLASS[list] && !is_disabled(item) {
 				at = i
 				break
 			}
@@ -481,16 +577,7 @@ physics_list :: proc(w: ^Writer, p: Physics, list: Physics_List, last_comma := t
 		}
 	case .Markups:
 		for m in p.markups {
-			open_object(w, "")
-			str_member(w, "_class", "PhysicsBodyMarkup")
-			str_member(w, "target_body", m.body)
-			float_member(w, "mass_override", m.mass)
-			float_member(w, "inertia_scale", 1)
-			float_member(w, "linear_damping", 0)
-			float_member(w, "angular_damping", 0)
-			boolean(w, "use_mass_center_override", false)
-			vector_member(w, "mass_center_override", {})
-			close_object(w, true)
+			body_markup(w, m)
 		}
 	case .Hitboxes:
 		set := ""
@@ -534,6 +621,20 @@ physics_list :: proc(w: ^Writer, p: Physics, list: Physics_List, last_comma := t
 	w.depth -= 1
 	start_line(w)
 	strings.write_byte(&w.b, '}')
+}
+
+@(private)
+body_markup :: proc(w: ^Writer, m: Body_Markup) {
+	open_object(w, "")
+	str_member(w, "_class", "PhysicsBodyMarkup")
+	str_member(w, "target_body", m.body)
+	float_member(w, "mass_override", m.mass)
+	float_member(w, "inertia_scale", 1)
+	float_member(w, "linear_damping", m.drag)
+	float_member(w, "angular_damping", 0)
+	boolean(w, "use_mass_center_override", false)
+	vector_member(w, "mass_center_override", {})
+	close_object(w, true)
 }
 
 @(private)
@@ -617,9 +718,10 @@ physics_joint :: proc(w: ^Writer, j: Physics_Joint) {
 	vector_member(w, "anchor_angles", j.angles)
 	boolean(w, "collision_enabled", j.collision)
 	if j.class == .Weld && j.soft {
-		// The keys and values of s&box's own soft welds (hair_pigtails).
-		float_member(w, "linear_strength", 10)
-		float_member(w, "angular_strength", 10)
+		// The keys of s&box's own soft welds (hair_pigtails). Their strengths
+		// are 10, which a ragdoll breaks at the first jerk; 0 never breaks.
+		float_member(w, "linear_strength", 0)
+		float_member(w, "angular_strength", 0)
 		float_member(w, "linear_freqeuncy", j.linear_frequency)
 		float_member(w, "linear_damping_ratio", j.linear_damping)
 		float_member(w, "max_force", 0.02)

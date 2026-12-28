@@ -196,6 +196,48 @@ a_mixamo_walk_on_the_sbox_human_keeps_its_feet_planted :: proc(t: ^testing.T) {
 	testing.expectf(t, r.slide_after < r.slide_before, "slide %.2f mm, was %.2f", r.slide_after, r.slide_before)
 }
 
+// A walk that loops still loops: a foot planted across the clip's ends was
+// pinned at each on its own, and the legs came out 60 degrees apart.
+@(test)
+a_looping_walk_still_loops_with_its_feet_pinned :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+
+	source_path := "/tmp/toolgun-fixtures/quaternius/ual/UAL1_Standard.fbx"
+	target_path := "/tmp/toolgun-fixtures/threejs/gltf/Soldier.glb"
+	if !os.exists(source_path) || !os.exists(target_path) {
+		return
+	}
+	s := adapters.os_services()
+	source, error := usecases.retarget_open(s, source_path, images = false)
+	testing.expect_value(t, error, "")
+	target, target_error := usecases.retarget_open(s, target_path, images = false)
+	testing.expect_value(t, target_error, "")
+	index := -1
+	for c, i in source.clips {
+		if c.name == "Armature|Walk_Loop" {
+			index = i
+		}
+	}
+	if !testing.expect(t, index >= 0, "no Walk_Loop") {
+		return
+	}
+	clip, clip_error := usecases.retarget_load_clip(s, source, index)
+	testing.expect_value(t, clip_error, "")
+	presets := usecases.retarget_presets(s)
+	from, _ := usecases.retarget_rig(source, presets)
+	onto, _ := usecases.retarget_rig(target, presets)
+	options := domain.DEFAULT_RETARGET_OPTIONS
+	options.passes = {.Baseline, .Foot_Contacts}
+	out, report := usecases.retarget_clip(from, onto, clip, options)
+	testing.expect_value(t, report.foot_contacts.legs_with_contact, 2)
+	testing.expectf(t, report.foot_contacts.pin_error < 5, "a planted foot is %.2f mm from its pin", report.foot_contacts.pin_error)
+	apart, _ := domain.loop_seam(target.skeleton, out, -1, {}, true)
+	testing.expectf(t, apart < 3, "the ends are %.1f degrees apart", apart)
+}
+
 // A rig whose rest is off the clip's floor (a CMU BVH: hips at the origin,
 // the clip standing on y = 0) retargeted onto itself keeps its height: the
 // ground is where its planted feet stand, not its rest's feet. Skipped

@@ -1,10 +1,12 @@
 package tests
 
+import "base:runtime"
 import "core:hash"
 import "core:math"
 import "core:math/linalg"
 import "core:mem/virtual"
 import "core:os"
+import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
 import "core:testing"
@@ -15,6 +17,7 @@ import "../src/domain/importer"
 import mat "../src/domain/material"
 import ue "../src/domain/unrealimport"
 import "../src/formats/model"
+import "../src/formats/texture"
 import "../src/formats/unreal"
 import "../src/jsondoc"
 import "../src/usecases"
@@ -67,6 +70,46 @@ unreal_import_requires_project_or_asset_folder :: proc(t: ^testing.T) {
 	_, rel, sub_error := usecases.unreal_destination(s, &src, new_folder)
 	testing.expect_value(t, sub_error, "")
 	testing.expect_value(t, rel, "levels/block")
+}
+
+// A texture chosen by itself becomes a material named and placed after its
+// file, which the reader wrote before the materials were built.
+@(test)
+unreal_import_writes_a_chosen_texture :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	@(static) dir: string
+	dir = temp_folder(t)
+	defer os.remove_all(dir)
+	project := join(dir, "game", "game.sbproj")
+	put_file(t, project, "{}")
+	put_file(t, join(dir, "bin", "unreal", usecases.UNREAL_HELPER_FILE), "")
+	put_file(t, join(dir, "bin", ODIN_OS == .Windows ? "dotnet.exe" : "dotnet"), "")
+	put_file(t, join(dir, "cache", "export", "Game", "Walls", "T_Tile.png"), string(texture.encode_png(texture.white(4, 4))))
+	s := adapters.os_services()
+	s.env.executable_path = proc(allocator: runtime.Allocator) -> string {
+		path, _ := filepath.join({dir, "bin", "toolgun"}, allocator)
+		return path
+	}
+	s.env.get = proc(key: string, allocator: runtime.Allocator) -> (value: string, found: bool) {
+		if key != "PATH" {
+			return "", false
+		}
+		path, _ := filepath.join({dir, "bin"}, allocator)
+		return path, true
+	}
+	s.processes.run = proc(command: []string, working_directory: string, on_line: usecases.Line_Handler, progress: ^usecases.Progress) -> (exit_code: int, error: string) {
+		on_line.procedure(on_line.data, `{"path":"/Game/Walls/T_Tile","asked":true,"class":"Texture2D","files":["Game/Walls/T_Tile.png"]}`)
+		return 0, ""
+	}
+	src := usecases.Unreal_Source{name = "Block", cache = join(dir, "cache")}
+	append(&src.catalog.assets, importer.Asset{id = "/Game/Walls/T_Tile", name = "T_Tile", kind = .Texture})
+	result, error := usecases.unreal_import(s, &src, {to = project})
+	testing.expect_value(t, error, "")
+	testing.expect_value(t, len(result.errors), 0)
+	testing.expect(t, os.exists(join(dir, "game", "Assets", "unreal", "block", "walls", "t_tile.vmat")))
 }
 
 @(private = "file")

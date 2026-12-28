@@ -67,11 +67,20 @@ main :: proc() {
 	// Count our own windows, including minimized ones. A window-manager
 	// close is not a process-wide Quit command.
 	_ = sdl.SetHint(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0")
+	// A click that brings a window forward also counts in it: going from a
+	// tool to the project bar takes one. On macOS no program counts it.
+	when ODIN_OS != .Darwin {
+		_ = sdl.SetHint(sdl.HINT_MOUSE_FOCUS_CLICKTHROUGH, "1")
+	}
 	if !sdl.Init({.VIDEO, .EVENTS}) {
 		fmt.eprintfln("toolgun: SDL could not start: %s", sdl.GetError())
 		os.exit(1)
 	}
 	defer sdl.Quit()
+	when ODIN_OS == .Linux {
+		sdl.SetX11EventHook(clicks_hook, nil)
+		sdl.SetEventFilter(clicks_filter, nil)
+	}
 
 	wake_event = sdl.RegisterEvents(1)
 	follow_theme()
@@ -141,6 +150,27 @@ main :: proc() {
 		if shot.path != "" && shot_taken(busy) {
 			running = false
 		}
+	}
+}
+
+when ODIN_OS == .Linux {
+	@(private = "file")
+	clicks: adapters.X11_Clicks
+
+	@(private = "file")
+	clicks_hook :: proc "c" (data, event: rawptr) -> bool {
+		adapters.x11_clicks_event(&clicks, event)
+		return true
+	}
+
+	// SDL calls it as it handles the X event the hook saw.
+	@(private = "file")
+	clicks_filter :: proc "c" (data: rawptr, event: ^sdl.Event) -> bool {
+		#partial switch event.type {
+		case .MOUSE_BUTTON_DOWN, .MOUSE_BUTTON_UP:
+			return !adapters.x11_click_copied(&clicks, event.type == .MOUSE_BUTTON_DOWN, event.button.button)
+		}
+		return true
 	}
 }
 
@@ -273,6 +303,7 @@ window_close :: proc(kind: Window) {
 	case .Publish:
 		publish_window_closed()
 	}
+	model_lists_release(kind)
 	if w.text_input {
 		_ = sdl.StopTextInput(w.window)
 		w.text_input = false
@@ -412,8 +443,13 @@ handle_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
 		append(&w.drops, w.dropped)
 	case .DROP_COMPLETE:
 		w.dragging = false
+	case .WINDOW_FOCUS_GAINED:
+		// Files may have changed meanwhile, in s&box or by hand.
+		model_index_focus()
 	case .WINDOW_RESIZED, .WINDOW_PIXEL_SIZE_CHANGED, .WINDOW_DISPLAY_SCALE_CHANGED:
 		measure_window(w)
+		// What depends on an element's width has the old one in the next frame.
+		w.again = true
 	}
 	return true
 }
@@ -515,6 +551,8 @@ window_frame :: proc(w: ^Ui) {
 }
 
 window_content :: proc() {
+	model_lists_watch()
+	model_lists_ask()
 	switch ui.kind {
 	case .Main:
 		app_frame()

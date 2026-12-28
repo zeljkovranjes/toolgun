@@ -45,8 +45,13 @@ Tool_Category_Info :: struct {
 	key:  string,
 }
 
+// Whether the MotionBricks editor can be opened. It is listed as disabled
+// without.
+MOTIONBRICKS :: false
+MOTIONBRICKS_DISABLED :: "MotionBricks is disabled in this version."
+
 TOOL_CATEGORIES := [Tool_Category]Tool_Category_Info {
-	.Motion = {"MotionBricks", "motionbricks"},
+	.Motion = {MOTIONBRICKS ? "MotionBricks" : "MotionBricks (disabled)", "motionbricks"},
 	.Characters = {"Characters", "characters"},
 	.Animation = {"Animation", "animation"},
 	.Weapons = {"Weapons", "weapons"},
@@ -66,7 +71,7 @@ Tool_Info :: struct {
 
 TOOLS := [Tool]Tool_Info {
 	.Motion = {
-		name = "Motion editor",
+		name = MOTIONBRICKS ? "Motion editor" : "Motion editor (disabled)",
 		summary = "Makes motions for objects in the open s&box scene, such as sitting on a chair or leaning on a wall, and hit reactions, and plays them on a character.",
 		key = "motionbricks",
 		category = .Motion,

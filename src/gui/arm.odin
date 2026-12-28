@@ -88,9 +88,15 @@ Arm_State :: struct {
 	custom:       [presenters.Arm_Target_Choice]string,
 	target:       ^Job,
 	target_path:  string,
+	// The target read last whose outcome was taken note of.
+	target_noted: ^Job,
 	target_edit:  Arm_Edit,
 	output_mode:  Arm_Output_Mode,
 	project:      Field,
+	// The project as Toolgun filled it in, and the last one taken in
+	// (project_follow).
+	filled:       string,
+	seen:         int,
 	model:        Field,
 	existing:     string,
 	options:      usecases.Arm_Convert_Request,
@@ -128,11 +134,7 @@ arm_open_window :: proc() {
 	field_set(&s.fps, "30")
 	model := gui_setting(ARM_MODEL_SETTING)
 	field_set(&s.model, model != "" ? model : usecases.ARM_DEFAULT_OUTPUT)
-	project := gui_setting(ARM_PROJECT_SETTING)
-	if project == "" && app.project.shown != nil {
-		project = app.project.shown.project.project.directory
-	}
-	field_set(&s.project, project)
+	project_fill(&s.project, &s.filled, project_for_tool(ARM_PROJECT_SETTING))
 	arm_stock_start()
 }
 
@@ -382,12 +384,58 @@ arm_target_reopen :: proc() {
 	s.target = job_go(job)
 }
 
+// What another target would lose, for the project's list: its mapping.
+arm_list_changes :: proc() -> string {
+	return arm_edit_unsaved(app.arm.target_edit) ? "edited" : ""
+}
+
+arm_list_jobs :: proc() -> domain.Hand_Edits_At {
+	return model_list_at(app.arm.target, nil, nil)
+}
+
 arm_choose_target :: proc(choice: presenters.Arm_Target_Choice) {
 	s := &app.arm
+	if choice != s.target_choice && model_open_waits(.Arm_Target, presenters.ARM_TARGETS[choice].name, s.target_path, arm_choose_named) {
+		return
+	}
 	s.target_choice = choice
-	if (choice == .Custom_Model || choice == .Custom_Hands) && s.custom[choice] == "" {
+	if choice == .Custom_Model && s.custom[choice] == "" {
+		s.custom[choice] = strings.clone(project_model({".vmdl"}, bones = true), ui.ctx.allocator)
+	}
+	if (choice == .Custom_Model && !model_list_any(.Arm_Target) || choice == .Custom_Hands) && s.custom[choice] == "" {
 		dialog_open_file(choice == .Custom_Model ? .Arm_Target_Model : .Arm_Target_Hands)
 	}
+	arm_target_reopen()
+}
+
+// A target by its name on the list of the four.
+@(private = "file")
+arm_choose_named :: proc(name: string) {
+	for info, choice in presenters.ARM_TARGETS {
+		if info.name == name {
+			arm_choose_target(choice)
+		}
+	}
+}
+
+@(private = "file")
+arm_open_model :: proc(path: string) {
+	arm_open_custom(.Custom_Model, path, arm_open_model)
+}
+
+@(private = "file")
+arm_open_hands :: proc(path: string) {
+	arm_open_custom(.Custom_Hands, path, arm_open_hands)
+}
+
+@(private = "file")
+arm_open_custom :: proc(choice: presenters.Arm_Target_Choice, path: string, open: proc(path: string)) {
+	s := &app.arm
+	if path != s.target_path && model_open_waits(.Arm_Target, path, s.target_path, open) {
+		return
+	}
+	s.custom[choice] = strings.clone(path, ui.ctx.allocator)
+	s.target_choice = choice
 	arm_target_reopen()
 }
 
@@ -401,13 +449,9 @@ arm_dialog_answer :: proc(purpose: Dialog, paths: []string) {
 	case .Arm_Sources:
 		arm_add_files(paths)
 	case .Arm_Target_Model:
-		s.custom[.Custom_Model] = path
-		s.target_choice = .Custom_Model
-		arm_target_reopen()
+		arm_open_model(path)
 	case .Arm_Target_Hands:
-		s.custom[.Custom_Hands] = path
-		s.target_choice = .Custom_Hands
-		arm_target_reopen()
+		arm_open_hands(path)
 	case .Arm_Output:
 		s.existing = path
 		s.output_mode = .Existing
@@ -455,12 +499,25 @@ arm_poll :: proc() {
 	if s.stock != nil && job_done(s.stock) {
 		arm_target_reopen()
 	}
+	if s.target != s.target_noted && (s.target == nil || job_done(s.target)) {
+		s.target_noted = s.target
+		switch {
+		case s.target == nil:
+		case s.target.ok:
+			project_model_opened(s.target_path, bones = true)
+		case:
+			project_model_failed(s.target_path)
+		}
+	}
 	for &f, i in s.files {
 		if f.removed || s.rows_of[i] || f.job == nil || !job_done(f.job) {
 			continue
 		}
 		s.rows_of[i] = true
 		if f.job.ok {
+			if f.job.arm.source.is_model {
+				project_model_opened(f.path, bones = true)
+			}
 			// In the order the files were added, whichever is read first.
 			at := len(s.rows)
 			for row, r in s.rows {
@@ -478,6 +535,19 @@ arm_poll :: proc() {
 	if s.converting != nil && job_done(s.converting) {
 		job_drop(&s.converted)
 		s.converted, s.converting = s.converting, nil
+		if a := &s.converted.arm; s.converted.ok {
+			project_model_wrote(fmt.tprintf("%s/%s", a.request.assets, a.result.output_model), bones = true)
+		}
+	}
+	// Another project was opened in Toolgun.
+	if !arm_busy() {
+		if directory, changed := project_follow(&s.seen); changed {
+			project_fill(&s.project, &s.filled, project_for_tool(ARM_PROJECT_SETTING))
+			// The model added to is another project's.
+			if directory != "" && !usecases.project_holds(app.services, directory, s.existing) {
+				s.existing = ""
+			}
+		}
 	}
 }
 
@@ -583,8 +653,24 @@ arm_blocked :: proc(only := -1) -> string {
 	case arm_target_mapping().needs_review:
 		return "Review the target's mapping (Mapping…)."
 	}
+	if s.options.weapon_compatible {
+		for &f, i in s.files {
+			if f.removed || (only >= 0 ? s.rows[only].file != i : !arm_file_ticked(i)) {
+				continue
+			}
+			if refused := usecases.arm_weapon_problem(arm_source_of(i)^, arm_target_of().rig, arm_target_mapping(), context.temp_allocator); refused != "" {
+				return refused
+			}
+		}
+	}
 	if arm_project() == "" {
-		return s.output_mode == .Existing ? fmt.tprintf("%s is not in a project's Assets folder.", filepath.base(s.existing)) : "Choose the project the arms go in."
+		switch {
+		case s.output_mode == .New:
+			return "Choose the project the arms go in."
+		case s.existing == "":
+			return "Choose the model the clips are added to."
+		}
+		return fmt.tprintf("%s is not in a project's Assets folder.", filepath.base(s.existing))
 	}
 	return usecases.arm_check_request(request)
 }
@@ -856,12 +942,16 @@ arm_reveal :: proc(list, item: clay.ElementId) {
 }
 
 @(private = "file")
+arm_side_width :: proc() -> f32 {
+	return workspace_width() >= 1040 ? 320 : 280
+}
+
+@(private = "file")
 arm_side :: proc(api: bool) {
 	s := &app.arm
 	t := ui.theme
-	width: f32 = workspace_width() >= 1040 ? 320 : 280
 	if clay.UI(clay.ID("arm-side"))({
-		layout = {sizing = {fixed(width), grow()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
+		layout = {sizing = {fixed(arm_side_width()), grow()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
 		backgroundColor = t.surface,
 		border = {color = t.divider, width = {left = 1}},
 		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
@@ -1082,14 +1172,20 @@ arm_row :: proc(item: ^Arm_Row, r, visible: int) -> (remove: bool) {
 				arm_preview_open(r)
 			}
 		}
-		if clay.UI(cell)({layout = {sizing = {grow(), grow()}, childAlignment = {y = .Center}}, clip = {horizontal = true}}) {
-			shown := elide(clip.name, .Mono, pxu(SIZE_SMALL), element_width(cell))
+		length := clip.fps > 0 ? fmt.tprintf("%df · %g fps", clip.frames, clip.fps) : fmt.tprintf("%df", clip.frames)
+		if clay.UI(cell)({layout = {sizing = {grow(), grow()}, childAlignment = {y = .Center}}}) {
+			// Shortened, not clipped: Clay clips 100 elements at most, and a
+			// file can have more clips.
+			room := px(workspace_width() - arm_side_width() - 32 - 16 - SPACE_3 - 4 * SPACE_2) - text_width(length, .Mono, pxu(SIZE_SMALL))
+			for word in ([?]string{"Preview", "Remove"}) {
+				room -= text_width(word, .Regular, pxu(SIZE_SMALL))
+			}
+			shown := elide(clip.name, .Mono, pxu(SIZE_SMALL), room)
 			label(shown, item.on ? t.text : t.text_muted, SIZE_SMALL, .Mono, .None)
 			if shown != clip.name && hovered(cell) {
 				tooltip(clip.name)
 			}
 		}
-		length := clip.fps > 0 ? fmt.tprintf("%df · %g fps", clip.frames, clip.fps) : fmt.tprintf("%df", clip.frames)
 		label(length, t.text_muted, SIZE_SMALL, .Mono, .None)
 		if link("arm-row-preview", "Preview", u32(r), size = SIZE_SMALL) {
 			arm_preview_open(r)
@@ -1145,6 +1241,11 @@ arm_target_panel :: proc() {
 		if s.target_choice == .Custom_Model || s.target_choice == .Custom_Hands {
 			if button("arm-target-choose", s.target_choice == .Custom_Model ? "Choose model…" : "Choose FBX…") {
 				dialog_open_file(s.target_choice == .Custom_Model ? .Arm_Target_Model : .Arm_Target_Hands)
+			}
+		}
+		if s.target_choice == .Custom_Model {
+			if row := model_list_box(.Arm_Target, s.custom[.Custom_Model]); row != nil {
+				arm_dialog_answer(.Arm_Target_Model, {row.path})
 			}
 		}
 		_, problem := arm_target_file()
@@ -1236,6 +1337,9 @@ arm_output_panel :: proc() {
 		case .Existing:
 			if button("arm-output-choose", s.existing == "" ? "Choose VMDL…" : "Choose another VMDL…") {
 				dialog_open_file(.Arm_Output)
+			}
+			if row := model_list_menu(.Arm_Output, "arm-output-models", "Models of this project", 232); row != nil {
+				arm_dialog_answer(.Arm_Output, {row.path})
 			}
 			if s.existing != "" {
 				arm_path_line("arm-output-path", s.existing)

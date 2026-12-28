@@ -358,3 +358,52 @@ a_bake_carries_the_attachments :: proc(t: ^testing.T) {
 	plain_type, _ := baked_attachments(t, project, plain_bake.weapon_prefab)
 	testing.expect_value(t, plain_type, "ToolgunWeapon")
 }
+
+// Two packs with a pistol.glb each give two weapons, and each one comes back
+// with its own when its file is opened again.
+@(test)
+two_weapons_with_one_file_name_keep_apart :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	project := temp_folder(t)
+	defer os.remove_all(project)
+	_ = os.make_directory_all(join(project, "Assets"))
+	s := adapters.os_services()
+	files: [2]string
+	for &file, i in files {
+		file = join(project, i == 0 ? "a/pistol.glb" : "b/pistol.glb")
+		long := f32(0.2) * f32(i + 1)
+		put_file(t, file, string(boxes_glb({{{-0.02, 0, -0.1}, {0.02, 0.07, long}}, {{-0.014, -0.1, -0.08}, {0.014, 0, -0.04}}})))
+	}
+	bake :: proc(t: ^testing.T, s: usecases.Services, project, file: string, folder := "") -> (name, source: string) {
+		session, error := usecases.weapon_open(s, {path = file, project = project, folder = folder, type = .Pistol})
+		if !testing.expectf(t, error == "", "%s", error) {
+			return
+		}
+		_, error = usecases.weapon_bake(s, session, {project = project, folder = folder})
+		testing.expectf(t, error == "", "%s", error)
+		return session.setup.name, session.setup.source
+	}
+	// The second time each file finds its own.
+	for _ in 0 ..< 2 {
+		for file, i in files {
+			name, source := bake(t, s, project, file)
+			testing.expect_value(t, name, i == 0 ? "pistol" : "pistol_2")
+			testing.expect_value(t, slashed(source), slashed(file))
+		}
+	}
+	for name in ([]string{"pistol", "pistol_2"}) {
+		testing.expect(t, os.exists(fmt.tprintf("%s/Assets/weapons/%s/%s.weapon.json", project, name, name)))
+	}
+	// Baked into one folder the second gets its own inside, and finds it again.
+	for _ in 0 ..< 2 {
+		for file in files {
+			_, source := bake(t, s, project, file, "guns")
+			testing.expect_value(t, slashed(source), slashed(file))
+		}
+	}
+	testing.expect(t, os.exists(join(project, "Assets/guns/pistol.weapon.json")) && os.exists(join(project, "Assets/guns/pistol/pistol.weapon.json")))
+	testing.expect(t, !os.exists(join(project, "Assets/guns/pistol_2.weapon.json")) && !os.exists(join(project, "Assets/guns/pistol/pistol")))
+}

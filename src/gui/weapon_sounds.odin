@@ -18,9 +18,9 @@ Sounds_State :: struct {
 	action:    weapon.Sound_Action,
 	effect:    weapon.Effect_Kind,
 	eject:     [3]Field,
-	eject_for: ^Job,
+	eject_for: int,
 	prefabs:   [weapon.Effect_Kind]Field,
-	fields_for: ^Job,
+	fields_for: int,
 }
 
 weapon_page_sounds :: proc() {
@@ -62,7 +62,7 @@ weapon_page_sounds :: proc() {
 	if weapon.is_firearm(setup.type) && setup.effects[.Shell].use != .Off {
 		eject_rows(session)
 	}
-	s.fields_for = app.weapon.shown
+	s.fields_for = app.weapon.read_count
 }
 
 @(private = "file")
@@ -180,7 +180,7 @@ effect_row :: proc(setup: ^weapon.Weapon_Setup, kind: weapon.Effect_Kind) {
 		return
 	}
 	f := &app.weapon.sounds.prefabs[kind]
-	if app.weapon.sounds.fields_for != app.weapon.shown && ui.focus != clay.ID(fmt.tprintf("weapon-prefab-%s", names[0])).id {
+	if app.weapon.sounds.fields_for != app.weapon.read_count && ui.focus != clay.ID(fmt.tprintf("weapon-prefab-%s", names[0])).id {
 		field_set(f, effect.prefab)
 	}
 	if row(SPACE_2) {
@@ -208,7 +208,7 @@ weapon_effect_choose :: proc(kind: weapon.Effect_Kind, path: string) {
 		return
 	}
 	session.setup.effects[kind] = {.Own, strings.clone(path, ui.ctx.allocator)}
-	app.weapon.sounds.fields_for = nil
+	app.weapon.sounds.fields_for = 0
 	weapon_setup_changed()
 }
 
@@ -219,8 +219,8 @@ eject_rows :: proc(session: ^usecases.Weapon_Session) {
 	t := ui.theme
 	setup := &session.setup
 	e, has := setup.eject.?
-	if s.eject_for != app.weapon.shown {
-		s.eject_for = app.weapon.shown
+	if s.eject_for != app.weapon.read_count {
+		s.eject_for = app.weapon.read_count
 		for &f, k in s.eject {
 			field_set(&f, has ? presenters.short_number(e.canonical[k]) : "")
 		}

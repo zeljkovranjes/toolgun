@@ -54,11 +54,7 @@ godot_open_window :: proc() {
 	s.started = true
 	s.browser.name = "godot"
 	s.presets = true
-	context.allocator = windows[.Godot].ctx.allocator
 	s.cursor = -1
-	if project := app.project.path; project != "" {
-		field_set(&s.output, project)
-	}
 }
 
 godot_window_closed :: proc() {

@@ -36,6 +36,10 @@ FACE_TARGET :: 1
 Face_State :: struct {
 	started:    bool,
 	paths:      [2]string,
+	// What was chosen for each: a model, of which paths has the mesh file.
+	chosen:     [2]string,
+	// The target is the project's last model, which nobody asked for here.
+	offered:    bool,
 	opening:    [2]^Job,
 	opened:     [2]^Job,
 	open_error: [2]string,
@@ -65,6 +69,12 @@ Face_State :: struct {
 	dragging:    bool,
 	output:     Field,
 	output_for: string,
+	// The output as Toolgun filled it in, and the last project taken in
+	// (project_follow).
+	filled:     string,
+	seen:       int,
+	// Which head the list of the project's models is for.
+	listed:     int,
 	writing:    ^Job,
 	written:    ^Job,
 	camera:     Camera,
@@ -146,7 +156,10 @@ face_result :: proc() -> ^usecases.Face_Result {
 face_open_file :: proc(side: int, path: string) {
 	s := &app.face
 	lower := strings.to_lower(path, context.temp_allocator)
-	known := strings.equal_fold(path, "citizen")
+	known := false
+	for stock in usecases.FACE_STOCK_HEADS {
+		known ||= strings.equal_fold(path, stock[0])
+	}
 	for e in ([?]string{".vmdl", ".fbx", ".glb", ".gltf", ".vrm", ".obj", ".dmx"}) {
 		known ||= strings.has_suffix(lower, e)
 	}
@@ -154,20 +167,46 @@ face_open_file :: proc(side: int, path: string) {
 		s.open_error[side] = fmt.aprintf("%s is not a head this tool reads: choose a .fbx, .glb, .gltf, .vrm, .dmx, .obj or .vmdl.", filepath.base(path), allocator = ui.ctx.allocator)
 		return
 	}
+	if model_open_waits(face_list(side), path, s.chosen[side], side == FACE_SOURCE ? face_open_source : face_open_target) {
+		return
+	}
+	if side == FACE_TARGET {
+		s.offered = false
+	}
+	face_read(side, path)
+}
+
+@(private = "file")
+face_open_source :: proc(path: string) {
+	face_open_file(FACE_SOURCE, path)
+}
+
+@(private = "file")
+face_open_target :: proc(path: string) {
+	face_open_file(FACE_TARGET, path)
+}
+
+// again: the head shown is read once more, and keeps the markers placed.
+@(private = "file")
+face_read :: proc(side: int, path: string, again := false) {
+	s := &app.face
 	job_drop(&s.opening[side])
 	s.paths[side] = strings.clone(path, ui.ctx.allocator)
 	job := job_new(.Face_Open)
 	job.path = job_text(job, path)
+	job.again = again
 	job.engine = app.engine
 	job.face.side = side
 	s.engine_for = face_engine_path()
 	s.opening[side] = job_go(job)
 	s.open_error[side] = ""
-	// A new head has parts of its own.
-	for key in s.hidden[side] {
-		delete(key, ui.ctx.allocator)
+	if !again {
+		// A new head has parts of its own.
+		for key in s.hidden[side] {
+			delete(key, ui.ctx.allocator)
+		}
+		clear(&s.hidden[side])
 	}
-	clear(&s.hidden[side])
 	face_preview_invalidate(side)
 	windows[.Face].again = true
 }
@@ -194,7 +233,11 @@ face_job_run :: proc(job: ^Job, s: usecases.Services) {
 	engine := job.engine.? or_else {}
 	#partial switch job.kind {
 	case .Face_Open:
-		f.file, job.error = usecases.face_open(s, job.path, engine.path)
+		if f.side == FACE_TARGET {
+			f.file, job.error = usecases.face_open_target(s, job.path, engine.path)
+		} else {
+			f.file, job.error = usecases.face_open(s, job.path, engine.path)
+		}
 	case .Face_Run:
 		f.result, job.error = usecases.face_run(&job.reads[0].face.file, &job.reads[1].face.file, f.options)
 	case .Face_Write:
@@ -225,7 +268,7 @@ face_poll :: proc() {
 	if engine, ok := app.engine.?; ok && engine.path != s.engine_for && s.writing == nil {
 		for side in 0 ..< 2 {
 			if s.paths[side] != "" && s.opening[side] == nil {
-				face_open_file(side, s.paths[side])
+				face_read(side, s.chosen[side] != "" ? s.chosen[side] : s.paths[side], again = true)
 			}
 		}
 		s.engine_for = strings.clone(engine.path, ui.ctx.allocator)
@@ -241,25 +284,40 @@ face_poll :: proc() {
 			job_drop(&s.running)
 			job_drop(&s.ran)
 			job_drop(&s.written)
+			again := job_again(job, s.opened[side])
 			job_drop(&s.opened[side])
 			s.opened[side], s.opening[side] = job, nil
+			s.chosen[side] = strings.clone(job.path, ui.ctx.allocator)
 			// Markers by hand belong to the head they were placed on.
-			s.markers[side] = {}
-			if side == FACE_SOURCE {
+			if !again {
+				s.markers[side] = {}
+			}
+			if side == FACE_SOURCE && !again {
 				clear(&s.weights)
 				s.selected = -1
 				field_set(&s.filter, "")
 			}
-			if side == FACE_TARGET && s.output_for != s.paths[side] {
-				s.output_for = strings.clone(s.paths[side], ui.ctx.allocator)
-				field_set(&s.output, face_default_output(s.paths[side]))
+			// The head with the shapes is only copied from: it is the target
+			// that is worked on.
+			if side == FACE_TARGET {
+				// The model's mesh file, when a model was chosen.
+				s.paths[side] = strings.clone(job.face.file.path, ui.ctx.allocator)
+				named := face_named_after()
+				project_fill(&s.output, &s.filled, face_default_output(named), anew = s.output_for != named)
+				s.output_for = strings.clone(named, ui.ctx.allocator)
+				project_model_opened(job.path, bones = len(job.face.file.source.skeleton.bones) > 0)
 			}
 			s.stale = true
 			face_preview_reset()
 		} else {
-			s.open_error[side] = strings.clone(job.error, ui.ctx.allocator)
+			project_model_failed(s.paths[side])
+			if side == FACE_TARGET && s.offered {
+				s.paths[side] = ""
+			} else {
+				s.open_error[side] = strings.clone(job.error, ui.ctx.allocator)
+			}
 			if s.opened[side] != nil {
-				s.paths[side] = strings.clone(s.opened[side].path, ui.ctx.allocator)
+				s.paths[side] = strings.clone(side == FACE_TARGET ? face_file(side).path : s.opened[side].path, ui.ctx.allocator)
 			}
 			job_drop(&s.opening[side])
 		}
@@ -278,18 +336,52 @@ face_poll :: proc() {
 	if s.writing != nil && job_done(s.writing) {
 		job_drop(&s.written)
 		s.written, s.writing = s.writing, nil
+		if s.written.ok {
+			project_model_wrote(s.written.face.written.vmdl, bones = len(face_file(FACE_TARGET).source.skeleton.bones) > 0)
+		}
 	}
+	face_follow()
 	// Fitted again once a head or a marker changed and the last finished.
 	if s.stale && s.running == nil && s.opening[0] == nil && s.opening[1] == nil && face_file(FACE_SOURCE) != nil && face_file(FACE_TARGET) != nil {
 		face_run_start()
 	}
 }
 
-// A new model's default path: beside the target, named after it.
+// What the new model is named after: the model chosen, as several can be made
+// of one mesh file, else the target's file.
+@(private = "file")
+face_named_after :: proc() -> string {
+	s := &app.face
+	chosen := s.chosen[FACE_TARGET]
+	return strings.equal_fold(filepath.ext(chosen), ".vmdl") ? chosen : s.paths[FACE_TARGET]
+}
+
+// A new model's default path, named after the target.
 @(private = "file")
 face_default_output :: proc(path: string) -> string {
-	stem := strings.to_lower(filepath.stem(path), context.temp_allocator)
-	return fmt.aprintf("%s/%s_face.vmdl", filepath.dir(path), stem, allocator = ui.ctx.allocator)
+	return project_output(path, fmt.tprintf("%s_face", strings.to_lower(filepath.stem(path), context.temp_allocator)), ".vmdl")
+}
+
+// The targets a model can be written of: of an s&box model its mesh file.
+@(private = "file")
+FACE_TARGETS := [?]string{".vmdl", ".fbx", ".glb", ".gltf", ".vrm", ".obj", ".dmx"}
+
+// Another project was opened in Toolgun.
+@(private = "file")
+face_follow :: proc() {
+	s := &app.face
+	if face_busy() || !project_model_ready() {
+		return
+	}
+	if _, changed := project_follow(&s.seen); !changed {
+		return
+	}
+	if face_file(FACE_TARGET) != nil {
+		project_fill(&s.output, &s.filled, face_default_output(face_named_after()))
+	} else if model := project_model(FACE_TARGETS[:], bones = false); model != "" {
+		face_open_file(FACE_TARGET, model)
+		s.offered = true
+	}
 }
 
 @(private = "file")
@@ -345,9 +437,6 @@ face_blocked :: proc() -> string {
 	case face_result() == nil:
 		return "The heads could not be fitted: see the message above the heads."
 	}
-	if target := face_file(FACE_TARGET); target.source.kind == .VMDL {
-		return "The target is an s&box model: open its mesh file (.fbx, .dmx, .glb) instead."
-	}
 	out := strings.trim_space(field_text(&s.output))
 	if out == "" {
 		return "Name the new .vmdl."
@@ -374,7 +463,7 @@ face_write_start :: proc() {
 @(private = "file")
 face_command :: proc() -> string {
 	s := &app.face
-	return presenters.face_command({source = s.paths[FACE_SOURCE], target = s.paths[FACE_TARGET], to = strings.trim_space(field_text(&s.output)), markers = face_markers_path()})
+	return presenters.face_command({source = s.paths[FACE_SOURCE], target = s.chosen[FACE_TARGET], to = strings.trim_space(field_text(&s.output)), markers = face_markers_path()})
 }
 
 // Places a marker by hand and fits the heads again.
@@ -409,9 +498,12 @@ face_frame :: proc() {
 	face_poll()
 	face_shot_drive()
 	if !ui.dragging && len(ui.drops) > 0 {
-		// A drop opens the source first, then the target.
-		side := face_file(FACE_SOURCE) == nil && s.opening[FACE_SOURCE] == nil ? FACE_SOURCE : FACE_TARGET
+		// A drop opens the source first, then the target; two at once are both.
+		side := len(ui.drops) > 1 || face_file(FACE_SOURCE) == nil && s.opening[FACE_SOURCE] == nil ? FACE_SOURCE : FACE_TARGET
 		face_open_file(side, ui.drops[0])
+		if len(ui.drops) > 1 {
+			face_open_file(FACE_TARGET, ui.drops[1])
+		}
 		clear(&ui.drops)
 		ui.dropped = ""
 	}
@@ -435,6 +527,10 @@ face_frame :: proc() {
 		face_header()
 		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
 			docked := face_result() != nil && workspace_width() >= 1040
+			if row, shown := model_list_dock(face_list(s.listed), face_shown_path(s.listed), face_none()); shown {
+				docked = false
+				face_pick(s.listed, row)
+			}
 			if docked {
 				work_tree_toggle()
 				if !ui.hide_tree {
@@ -487,6 +583,9 @@ face_header :: proc() {
 		if button("face-open-target", compact ? "Target" : "Open target…") {
 			dialog_open_file(.Face_Target)
 		}
+		if !face_none() {
+			model_list_button(face_list(s.listed))
+		}
 		if button("face-write", busy ? "Writing…" : compact ? "Write" : "Write model", .Primary, enabled = blocked == "" && !busy) {
 			face_write_start()
 		}
@@ -522,8 +621,14 @@ face_main :: proc() {
 				}
 			}
 		}
-		if s.opened[0] == nil && s.opened[1] == nil && s.opening[0] == nil && s.opening[1] == nil {
-			face_empty()
+		if face_none() {
+			if !face_lists() {
+				face_empty()
+			}
+			return
+		}
+		if row, shown := model_list_main(face_list(s.listed), face_shown_path(s.listed), false); shown {
+			face_pick(s.listed, row)
 			return
 		}
 		if clay.UI()(mesh_strip()) {
@@ -570,6 +675,14 @@ face_main :: proc() {
 face_view :: proc(side: int) {
 	s := &app.face
 	t := ui.theme
+	if s.opened[side] == nil && s.opening[side] == nil && !(side == s.listed && model_list_docked(face_list(side))) {
+		// The other head is chosen from the project where it will be, unless
+		// the list for it is in the dock.
+		if row, shown := model_list_main(face_list(side), "", true); shown {
+			face_pick(side, row)
+			return
+		}
+	}
 	canvas := clay.ID("face-canvas", u32(side))
 	over := hovered(canvas)
 	face_marker_input(side, canvas, over)
@@ -663,6 +776,110 @@ face_drag_to :: proc(side: int, l: domain.Face_Landmark, position: [3]f32) {
 }
 
 @(private = "file")
+face_none :: proc() -> bool {
+	s := &app.face
+	return s.opened[0] == nil && s.opened[1] == nil && s.opening[0] == nil && s.opening[1] == nil
+}
+
+@(private = "file")
+face_list :: proc(side: int) -> Model_List_Id {
+	return side == FACE_SOURCE ? .Face_Source : .Face_Target
+}
+
+// What a head was opened by: of a model that is not its mesh file, which the
+// window shows.
+@(private = "file")
+face_shown_path :: proc(side: int) -> string {
+	s := &app.face
+	return s.opening[side] == nil && s.chosen[side] != "" ? s.chosen[side] : s.paths[side]
+}
+
+@(private = "file")
+face_pick :: proc(side: int, row: ^domain.Project_Model_Row) {
+	if row != nil {
+		face_open_file(side, row.path)
+		app.face.listed = side == FACE_SOURCE && face_file(FACE_TARGET) == nil ? FACE_TARGET : side
+	}
+}
+
+// With no head open: the project's for both sides.
+@(private = "file")
+face_lists :: proc() -> bool {
+	if project_directory() == "" || !model_list_any(.Face_Source) && !model_list_any(.Face_Target) {
+		return false
+	}
+	t := ui.theme
+	if clay.UI(clay.ID("face-lists"))({
+		layout = {sizing = {grow(), grow()}, childGap = 1},
+		backgroundColor = t.border,
+	}) {
+		for side in 0 ..< 2 {
+			if clay.UI(clay.ID("face-list", u32(side)))({layout = {sizing = {clay.SizingPercent(0.5), grow()}, layoutDirection = .TopToBottom}, backgroundColor = ui.dragging ? t.selection : t.background}) {
+				row, shown := model_list_main(face_list(side), "", true)
+				if shown {
+					face_pick(side, row)
+				} else {
+					if clay.UI()({layout = {sizing = {grow(), grow()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
+						section_label(MODEL_LISTS[face_list(side)].title)
+						face_list_head(side)
+						muted("None in this project.", SIZE_SMALL)
+					}
+				}
+			}
+		}
+	}
+	if clay.UI()({
+		layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
+		backgroundColor = t.surface,
+		border = {color = t.border, width = {top = 1}},
+	}) {
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+			muted("Or drop the head with the shapes here first, then the target.", SIZE_SMALL)
+		}
+		if button("face-drop-source", "Open source…") {
+			dialog_open_file(.Face_Source)
+		}
+		if button("face-drop-target", "Open target…") {
+			dialog_open_file(.Face_Target)
+		}
+	}
+	return true
+}
+
+// Over a list: which head it is for, once one is open, and the install's own
+// heads with shapes.
+face_list_head :: proc(side: int) {
+	s := &app.face
+	if !face_none() && model_lists[face_list(s.listed)].open {
+		at := s.listed
+		if segmented("face-listed", {"Source", "Target"}, &at) {
+			model_lists[face_list(s.listed)].open = false
+			s.listed = at
+			model_lists[face_list(at)].open = true
+		}
+	}
+	if side == FACE_SOURCE && app.engine != nil {
+		if row() {
+			for stock, i in usecases.FACE_STOCK_HEADS {
+				if button("face-stock", i == 0 ? "Citizen" : "Human", index = u32(i)) {
+					face_open_file(FACE_SOURCE, stock[0])
+				}
+			}
+		}
+	}
+}
+
+// What another head would lose, for the project's lists: the markers placed
+// by hand on it. Those on the other head stay.
+face_list_changes :: proc(side: int) -> string {
+	return fmt.tprint(app.face.markers[side])
+}
+
+face_list_jobs :: proc(side: int) -> domain.Hand_Edits_At {
+	return model_list_at(app.face.opened[side], app.face.writing, app.face.written)
+}
+
+@(private = "file")
 face_empty :: proc() {
 	t := ui.theme
 	if clay.UI(clay.ID("face-drop"))({
@@ -713,8 +930,9 @@ face_result_banner :: proc() {
 		glyph(.Success)
 		if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
 			body(fmt.tprintf("Wrote %s with its shapes and visemes", filepath.base(written.vmdl)))
-			for f in written.files {
-				label(elide(f.path, .Mono, pxu(SIZE_SMALL), max(px(120), element_width(clay.ID("face-main")) - px(64)), from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
+			label(elide(written.vmdl, .Mono, pxu(SIZE_SMALL), max(px(120), element_width(clay.ID("face-main")) - px(64)), from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
+			if beside := len(written.files) - 1; beside > 0 {
+				muted(fmt.tprintf("and %s beside it: its mesh, materials and textures", presenters.plural(beside, "file", "files")), SIZE_SMALL)
 			}
 			if job.face.markers != "" {
 				label(elide(job.face.markers, .Mono, pxu(SIZE_SMALL), max(px(120), element_width(clay.ID("face-main")) - px(64)), from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
@@ -947,7 +1165,7 @@ face_head_panel :: proc(side: int) {
 	source := side == FACE_SOURCE
 	if column(SPACE_2) {
 		if s.paths[side] == "" {
-			muted(source ? "Ctrl+O · A head with blend shapes, morphs or expressions. FBX, glTF, GLB, VRM, DMX or VMDL." : "Ctrl+Shift+O · The mesh to receive the shapes. FBX, glTF, GLB, VRM, DMX or OBJ.", SIZE_SMALL)
+			muted(source ? "Ctrl+O · A head with blend shapes, morphs or expressions. FBX, glTF, GLB, VRM, DMX or VMDL." : "Ctrl+Shift+O · The mesh to receive the shapes. FBX, glTF, GLB, VRM, DMX, OBJ, or a VMDL made of one of them.", SIZE_SMALL)
 			return
 		}
 		path_line(source ? "face-path-source" : "face-path-target", s.paths[side], t.text)

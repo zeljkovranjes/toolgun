@@ -25,9 +25,14 @@ Job_Kind :: enum {
 	Doctor,
 	List_Projects,
 	Load_Project,
+	// The open project's models for every tool's list; pictures of some.
+	Project_Models,
+	Model_Thumbs,
 	Recent_Projects,
 	Create_Project,
 	Open_In_Editor,
+	// Closes the editor with the project in folder, then opens path in one.
+	Switch_Editor,
 	Templates,
 	Toolgun_Check,
 	Toolgun_Download,
@@ -176,11 +181,16 @@ Job_Kind :: enum {
 
 Job :: struct {
 	kind:      Job_Kind,
+	// Its number: a later job can lie where this one was.
+	serial:    u64,
 	thread:    ^thread.Thread,
 	arena:     virtual.Arena,
 	progress:  usecases.Progress,
+	switching: usecases.Switch_Progress,
 	done:      bool,
 	started:   u64,
+	// Reads what is shown once more, without being asked to (job_again).
+	again:     bool,
 
 	// Inputs, copied into the arena.
 	path:      string,
@@ -191,7 +201,6 @@ Job :: struct {
 	use_saved: bool,
 	search:    bool,
 	offline:   bool,
-	remember:  bool,
 	looked:        []domain.Engine_Candidate,
 	release:       domain.Toolgun_Release,
 	targets:       []usecases.Update_Target,
@@ -271,6 +280,7 @@ Job :: struct {
 	shader:            Shader_Job,
 	face:              Face_Job,
 	publish:           Publish_Job,
+	models:            Model_Job,
 	move:      usecases.Move_Options,
 	move_plan: usecases.Move_Plan,
 
@@ -330,6 +340,15 @@ Project_Row :: struct {
 	warnings: int,
 }
 
+// Jobs that can change the open project's models or what names them: it is read
+// again for the tools' lists.
+@(private = "file")
+JOBS_THAT_WRITE :: bit_set[Job_Kind] {
+	.Retarget_Export, .Retarget_Append, .Retarget_Convert, .Retarget_Duo, .Rig_Save, .Rig_Gmod, .Smart_Port, .Mocap, .Actionmesh, .Arm_Convert, .Weapon_Bake, .Weapon_Stock,
+	.Hold_Save, .Ragdoll_Write, .Sway_Write, .Lod_Write, .Breakable_Write, .Converter_Write, .Material_Convert, .Unity_Import, .Unreal_Import, .Godot_Import,
+	.Asset_Check_Fix, .Asset_Check_Undo, .Shader_Write, .Face_Write, .Publish_Send,
+}
+
 @(private = "file")
 retired: [dynamic]^Job
 
@@ -339,8 +358,17 @@ job_new :: proc(kind: Job_Kind) -> ^Job {
 	// Control blocks and threads can outlive the tool that started them.
 	job := new(Job, runtime.heap_allocator())
 	job.kind = kind
+	@(static) made: u64
+	job.serial = sync.atomic_add(&made, 1) + 1
 	_ = virtual.arena_init_growing(&job.arena)
 	return job
+}
+
+// Whether a job read the file that is shown once more: what was changed by
+// hand stays then.
+job_again :: proc(job, shown: ^Job) -> bool {
+	job.again &&= shown != nil && shown.path == job.path
+	return job.again
 }
 
 // A copy of s in the job's arena, so the job does not share the window's memory.
@@ -395,6 +423,7 @@ job_drop :: proc(job: ^^Job) {
 	}
 	usecases.progress_cancel(&job^.progress)
 	usecases.progress_cancel(&job^.update.base)
+	usecases.progress_cancel(&job^.switching.base)
 	usecases.progress_cancel(&job^.setup.base)
 	sync.atomic_store(&job^.smartport.cancelled, true)
 	usecases.arm_progress_cancel(&job^.arm.progress)
@@ -452,6 +481,9 @@ job_run :: proc(job: ^Job) {
 				sync.atomic_sub(&r.readers, 1)
 			}
 		}
+		if job.kind in JOBS_THAT_WRITE {
+			sync.atomic_store(&app.project.index.wrote, true)
+		}
 		sync.atomic_store(&job.done, true)
 		wake()
 	}
@@ -492,9 +524,11 @@ job_run :: proc(job: ^Job) {
 		project, load_error, _ := usecases.load_project(s, sbproj)
 		job.project = project_row(s, sbproj, project, load_error)
 		job.ok = true
-		if job.remember && load_error == "" {
+		if load_error == "" {
 			usecases.remember_project(s, sbproj)
 		}
+	case .Project_Models, .Model_Thumbs:
+		model_job_run(job, s)
 	case .Recent_Projects:
 		recent := usecases.recent_projects(s)
 		rows := make([dynamic]Project_Row, 0, len(recent))
@@ -509,6 +543,9 @@ job_run :: proc(job: ^Job) {
 	case .Open_In_Editor:
 		engine := job.engine.? or_else {}
 		job.command, job.error, job.ok = usecases.open_in_editor(s, engine, job.path)
+	case .Switch_Editor:
+		engine := job.engine.? or_else {}
+		job.command, job.error, job.ok = usecases.switch_editor(s, engine, job.folder, job.path, &job.switching, job.on)
 	case .Templates:
 		engine := job.engine.? or_else {}
 		job.templates = usecases.list_templates(s, engine.path)

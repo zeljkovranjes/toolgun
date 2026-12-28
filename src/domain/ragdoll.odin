@@ -335,6 +335,10 @@ Ragdoll_Options :: struct {
 	percentile:    f32,
 	capsules_only: bool,
 	no_hitboxes:   bool,
+	// Bones that sway (their chains' bodies are Sway's): no humanoid's body is
+	// on one, and the bodies of another rig leave them and what hangs from
+	// them out.
+	swayed:        []int,
 }
 
 Ragdoll :: struct {
@@ -456,6 +460,63 @@ ragdoll_build :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping,
 	case .Chain:
 	case .Auto:
 		humanoid = humanoid_missing(mapping) == "" && upright(rig, mapping)
+	}
+
+	// What sways keeps its hitboxes: its skin, and the bones they are on.
+	swaying := Swaying_Skin {
+		bones     = make([dynamic]int, context.temp_allocator),
+		parts     = make([dynamic]Ragdoll_Part, context.temp_allocator),
+		sides     = make([dynamic]Side, context.temp_allocator),
+		points    = make([dynamic][3]f32, context.temp_allocator),
+		strongest = make([dynamic]i32, context.temp_allocator),
+		areas     = make([dynamic]f32, context.temp_allocator),
+	}
+	if !humanoid && len(options.swayed) > 0 {
+		chain_bodies(skeleton, rig, points[:], strongest[:], &swaying.bones, &swaying.parts, &swaying.sides)
+		loose := make([]bool, n, context.temp_allocator)
+		for bone in options.swayed {
+			loose[bone] = true
+		}
+		for b, i in skeleton.bones {
+			loose[i] ||= b.parent >= 0 && loose[b.parent]
+		}
+		for i := len(swaying.bones) - 1; i >= 0; i -= 1 {
+			if !loose[swaying.bones[i]] {
+				ordered_remove(&swaying.bones, i)
+				ordered_remove(&swaying.parts, i)
+				ordered_remove(&swaying.sides, i)
+			}
+		}
+		kept := 0
+		for v in 0 ..< len(points) {
+			if !loose[strongest[v]] {
+				points[kept], strongest[kept], rigid[kept], influences[kept], weights[kept], areas[kept] = points[v], strongest[v], rigid[v], influences[v], weights[v], areas[v]
+				kept += 1
+				continue
+			}
+			// To the nearest bone with a hitbox above it, or all of a small
+			// chain to its first bone.
+			bone := int(strongest[v])
+			for !slice.contains(swaying.bones[:], bone) {
+				if parent := skeleton.bones[bone].parent; parent >= 0 && loose[parent] {
+					bone = parent
+					continue
+				}
+				append(&swaying.bones, bone)
+				append(&swaying.parts, Ragdoll_Part.Other)
+				append(&swaying.sides, side_of(rig, bone))
+			}
+			append(&swaying.points, points[v])
+			append(&swaying.strongest, i32(bone))
+			append(&swaying.areas, areas[v])
+		}
+		resize(&points, kept)
+		resize(&strongest, kept)
+		resize(&rigid, kept)
+		resize(&influences, kept)
+		resize(&weights, kept)
+		resize(&areas, kept)
+		append(&notes, fmt.aprintf("%d bones that sway get hitboxes and no bodies: Sway has those", len(options.swayed)))
 	}
 
 	// The bodies, parents first.
@@ -774,7 +835,7 @@ ragdoll_build :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping,
 
 	hitboxes: []Ragdoll_Hitbox
 	if !options.no_hitboxes {
-		hitboxes = make_hitboxes(skeleton, mapping, humanoid, bodies, reference, world, points[:], areas[:], strongest[:], height, allocator)
+		hitboxes = make_hitboxes(skeleton, mapping, humanoid, bodies, reference, world, points[:], areas[:], strongest[:], swaying, height, allocator)
 	}
 
 	result = {
@@ -1571,12 +1632,23 @@ make_joint :: proc(bodies: []Ragdoll_Body, child, next: int, world: []Transform,
 	return j
 }
 
+// The skin of the bones that sway, each vertex by the bone its hitbox is on.
+@(private = "file")
+Swaying_Skin :: struct {
+	bones:     [dynamic]int,
+	parts:     [dynamic]Ragdoll_Part,
+	sides:     [dynamic]Side,
+	points:    [dynamic][3]f32,
+	strongest: [dynamic]i32,
+	areas:     [dynamic]f32,
+}
+
 // Hitboxes: a humanoid's on every role the Human has one (pelvis, each
 // spine bone, neck, head, clavicles, arms, hands, legs, feet), a body's own
 // shape where the bone is a body and a capsule fitted to the bone's skin
-// otherwise; another rig's on each body.
-@(private)
-make_hitboxes :: proc(skeleton: Skeleton, mapping: Bone_Mapping, humanoid: bool, bodies: []Ragdoll_Body, reference: Ragdoll_Reference, world: []Transform, points: [][3]f32, areas: []f32, strongest: []i32, height: f32, allocator := context.allocator) -> []Ragdoll_Hitbox {
+// otherwise; another rig's on each body, and on what sways of it.
+@(private = "file")
+make_hitboxes :: proc(skeleton: Skeleton, mapping: Bone_Mapping, humanoid: bool, bodies: []Ragdoll_Body, reference: Ragdoll_Reference, world: []Transform, points: [][3]f32, areas: []f32, strongest: []i32, swaying: Swaying_Skin, height: f32, allocator := context.allocator) -> []Ragdoll_Hitbox {
 	out := make([dynamic]Ragdoll_Hitbox, allocator)
 	add :: proc(out: ^[dynamic]Ragdoll_Hitbox, skeleton: Skeleton, bodies: []Ragdoll_Body, reference: Ragdoll_Reference, world: []Transform, points: [][3]f32, areas: []f32, strongest: []i32, height: f32, bone: int, part: Ragdoll_Part, side: Side, allocator := context.allocator) {
 		if bone < 0 {
@@ -1660,6 +1732,9 @@ make_hitboxes :: proc(skeleton: Skeleton, mapping: Bone_Mapping, humanoid: bool,
 	} else {
 		for body in bodies {
 			add(&out, skeleton, bodies, reference, world, points, areas, strongest, height, body.bone, body.part, body.side, allocator)
+		}
+		for bone, i in swaying.bones {
+			add(&out, skeleton, bodies, reference, world, swaying.points[:], swaying.areas[:], swaying.strongest[:], height, bone, swaying.parts[i], swaying.sides[i], allocator)
 		}
 	}
 	return out[:]

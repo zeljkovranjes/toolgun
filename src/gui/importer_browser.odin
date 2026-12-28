@@ -71,6 +71,10 @@ Import_Workspace :: struct {
 	error:         string,
 	using browser: Browser,
 	output:        Field,
+	// The output as Toolgun filled it in, and the last project taken in
+	// (project_follow).
+	filled:        string,
+	seen:          int,
 
 	hide_asset, hide_destination, hide_source, hide_options, hide_engine, hide_notes: bool,
 }
@@ -310,6 +314,12 @@ import_blocked :: proc(w: ^Import_Workspace) -> string {
 import_frame :: proc(w: ^Import_Workspace, view: Import_View) {
 	b := &w.browser
 	loaded := view.catalog != nil
+	// Another project was opened in Toolgun.
+	if !jobs_busy(w.opening, w.thumbing, w.importing) {
+		if _, changed := project_follow(&w.seen); changed {
+			project_fill(&w.output, &w.filled, project_file())
+		}
+	}
 	if !ui.dragging && len(ui.drops) > 0 {
 		view.open(ui.drops[0])
 		clear(&ui.drops)
@@ -700,9 +710,8 @@ browser_tree_rows :: proc(b: ^Browser, catalog: ^importer.Catalog, query: string
 	b.tree_dirty = false
 }
 
-// Both lists virtualize fixed-height rows. Leave out-of-view space in
+// Long lists virtualize fixed-height rows. Leave out-of-view space in
 // device pixels so a fractional display scale cannot drift as we scroll.
-@(private = "file")
 browser_visible :: proc(id: clay.ElementId, count: int, height: f32) -> (first, last: int) {
 	tall := ui.height
 	if data := clay.GetElementData(id); data.found {
@@ -713,14 +722,12 @@ browser_visible :: proc(id: clay.ElementId, count: int, height: f32) -> (first, 
 	return
 }
 
-@(private = "file")
 browser_skip_rows :: proc(count: int, height: f32) {
 	if count > 0 {
 		if clay.UI()({layout = {sizing = {grow(), clay.SizingFixed(f32(count) * height)}}}) {}
 	}
 }
 
-@(private = "file")
 browser_reveal :: proc(id: clay.ElementId, index: int, height: f32) {
 	if data := clay.GetScrollContainerData(id); data.found {
 		top := f32(index) * px(height)
@@ -733,7 +740,6 @@ browser_reveal :: proc(id: clay.ElementId, index: int, height: f32) {
 	}
 }
 
-@(private = "file")
 browser_search :: proc(id: string, f: ^Field, placeholder: string) -> bool {
 	changed := field(id, f, placeholder, path = true)
 	if ui.focus == clay.ID(id).id && key_pressed(sdl.K_ESCAPE) {
@@ -1138,7 +1144,11 @@ browser_draw :: proc(box: clay.BoundingBox, d: Browser_Draw) {
 	if d.asset < 0 || d.asset >= len(b.textures) || b.textures[d.asset] == nil {
 		return
 	}
-	texture := b.textures[d.asset]
+	draw_fitted(box, b.textures[d.asset])
+}
+
+// A picture as large as its box allows, in the middle of it.
+draw_fitted :: proc(box: clay.BoundingBox, texture: ^sdl.Texture) {
 	w, h: f32
 	_ = sdl.GetTextureSize(texture, &w, &h)
 	room := min(box.width, box.height) - 2

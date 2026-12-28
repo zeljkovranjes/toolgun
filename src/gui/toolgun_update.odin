@@ -70,7 +70,7 @@ toolgun_update_block :: proc() -> string {
 			return "Close the other Toolgun windows before updating: restarting would lose their work."
 		}
 	}
-	if jobs_busy(app.update.running, app.setup.running, app.hook.job, app.doctor.moving, app.project.opening, app.new.creating) {
+	if jobs_busy(app.update.running, app.setup.running, app.hook.job, app.doctor.moving, app.project.opening, app.project.moving, app.new.creating) {
 		return "Wait for the running task to finish before updating Toolgun."
 	}
 	return ""

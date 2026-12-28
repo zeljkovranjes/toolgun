@@ -1,5 +1,6 @@
 package tests
 
+import "core:fmt"
 import "core:mem/virtual"
 import "core:os"
 import "core:strings"
@@ -280,6 +281,102 @@ asset_check_png_repoints_the_ui_and_undo_restores_the_bitmap :: proc(t: ^testing
 	testing.expect_value(t, read_text(original), string(bmp))
 	testing.expect_value(t, read_text(style), `.a { background-image: url("ui/icon.bmp"); }`)
 	testing.expect(t, !os.exists(out), "undo removed the generated PNG")
+}
+
+// Materials name shaders as the engine reads them: by bare name, by the old
+// .vfx extension, and by the names standard.shader had before.
+@(test)
+asset_check_knows_the_shaders_materials_name :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	dir := temp_folder(t)
+	defer os.remove_all(dir)
+	engine, game := join(dir, "sbox"), join(dir, "game")
+	put_file(t, join(engine, "core", "shaders", "standard.shader"), "")
+	put_file(t, join(engine, "core", "shaders", "glass.shader"), "")
+	put_file(t, join(game, "game.sbproj"), `{"Title": "Game", "Type": "game", "Org": "local", "Ident": "game"}`)
+	names := [?]struct {
+		shader: string,
+		found:  bool,
+	}{{"shaders/complex.shader", true}, {"shaders/complex.shader_c", true}, {"complex.vfx", true}, {"standard.vfx", true}, {"glass.shader", true}, {"Shaders/Glass.shader", true}, {"shaders/gone.shader", false}, {"mine/complex.shader", false}}
+	for n, i in names {
+		put_file(t, join(game, "Assets", "materials", fmt.tprintf("m%d.vmat", i)), fmt.tprintf("Layer0\n{{\n\tshader \"%s\"\n}}\n", n.shader))
+	}
+	report, error := usecases.asset_check(adapters.os_services(), {path = game, engine = engine, no_cache = true})
+	testing.expect_value(t, error, "")
+	defer usecases.asset_check_free(&report)
+	for n, i in names {
+		missing := find(&report, .Missing_Shader, fmt.tprintf("Assets/materials/m%d.vmat", i))
+		testing.expectf(t, (missing < 0) == n.found, "%s", n.shader)
+	}
+}
+
+// A glTF's own files are named from its folder, as URIs: found there, and one
+// that moved is not repointed to an asset path, which no glTF reader takes.
+@(test)
+asset_check_reads_gltf_uris_from_its_folder :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	dir := temp_folder(t)
+	defer os.remove_all(dir)
+	put_file(t, join(dir, "game.sbproj"), `{"Title": "Game", "Type": "game", "Org": "local", "Ident": "game"}`)
+	raw := join(dir, "Assets", "models", "raw")
+	put_file(t, join(raw, "fox.gltf"), `{"asset": {"version": "2.0"}, "images": [{"uri": "../tex/red%20fur.png"}, {"uri": "moved.png"}]}`)
+	put_file(t, join(dir, "Assets", "models", "tex", "red fur.png"), "")
+	put_file(t, join(dir, "Assets", "moved.png"), "")
+	report, error := usecases.asset_check(adapters.os_services(), {path = dir, no_cache = true, options = {only = {.Missing_Reference}}})
+	testing.expect_value(t, error, "")
+	defer usecases.asset_check_free(&report)
+	if testing.expect_value(t, len(report.findings), 1) {
+		testing.expect_value(t, report.findings[0].ref, "moved.png")
+		testing.expect_value(t, report.findings[0].fix.kind, ac.Fix_Kind.None)
+	}
+}
+
+// Fixing everything at once moves unused assets away: what went to the
+// quarantine is not compiled after.
+@(test)
+asset_check_compiles_only_what_stays :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	dir := broken_project(t)
+	defer os.remove_all(dir)
+	engine := join(dir, "sbox")
+	when ODIN_OS == .Windows {
+		put_file(t, join(engine, "bin", "managed", "contentworker.exe"), "")
+	} else {
+		put_file(t, join(engine, "sbox"), "")
+		put_file(t, join(engine, "bin", "managed", "contentworker"), "")
+	}
+	put_file(t, join(engine, "core", "shaders", "standard.shader"), "")
+	s := adapters.os_services()
+	s.processes.list = nil
+	s.processes.run = proc(command: []string, working_directory: string, on_line: usecases.Line_Handler, progress: ^usecases.Progress) -> (int, string) {
+		file := command[len(command) - 1]
+		return os.exists(file) && os.write_entire_file(strings.concatenate({file, "_c"}, context.temp_allocator), "compiled") == nil ? 0 : 1, ""
+	}
+	report, error := usecases.asset_check(s, {path = dir, engine = engine, no_cache = true})
+	testing.expect_value(t, error, "")
+	defer usecases.asset_check_free(&report)
+	all := make([dynamic]int)
+	for f, i in report.findings {
+		if f.fix.kind != .None {
+			append(&all, i)
+		}
+	}
+	fixed, fix_error := usecases.asset_check_fix(s, &report, {findings = all[:], engine = engine})
+	testing.expect_value(t, fix_error, "")
+	testing.expect(t, fixed.moved > 0, "the unused material went to the quarantine")
+	testing.expect(t, len(fixed.compiled) > 0, "what stayed was compiled")
+	for e in fixed.errors {
+		testing.expect_value(t, e, "")
+	}
 }
 
 // An addon with no parent game is mounted by others: its unused files are

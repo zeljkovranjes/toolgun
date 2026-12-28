@@ -493,6 +493,40 @@ weapon_grip_library :: proc(a: ^weapon.Weapon_Analysis, allocator := context.all
 	return out[:]
 }
 
+// Whether a bake's setup is of another file than path, which is still there.
+@(private = "file")
+weapon_of_another_file :: proc(s: Services, setup, path: string) -> bool {
+	text, ok := s.files.read_file(setup, context.temp_allocator)
+	if !ok {
+		return false
+	}
+	p, _, parsed := weapon.setup_from_json(string(text), context.temp_allocator)
+	return parsed && p.source != "" && s.files.kind(p.source) == .File && !s.files.same(p.source, path)
+}
+
+// The folder under Assets a weapon is baked into: weapons/<name>, or the one
+// typed. Where that holds another weapon it gets one of its own inside, as
+// the names of their animations, materials and skins can be the same.
+@(private = "file")
+weapon_bake_folder :: proc(s: Services, assets, typed, name, source: string) -> string {
+	if typed == "" {
+		return asset_output_folder(s, assets, strings.concatenate({"weapons/", name}, context.temp_allocator))
+	}
+	folder := asset_output_folder(s, assets, typed)
+	path := join({assets, folder}, context.temp_allocator)
+	own := join({path, strings.concatenate({name, ".weapon.json"}, context.temp_allocator)}, context.temp_allocator)
+	if s.files.kind(own) == .File && !weapon_of_another_file(s, own, source) {
+		return folder
+	}
+	entries, _ := s.files.list_directory(path, context.temp_allocator)
+	for e in entries {
+		if e.kind == .File && strings.has_suffix(e.name, ".weapon.json") {
+			return asset_output_folder(s, assets, strings.concatenate({folder, "/", name}, context.temp_allocator))
+		}
+	}
+	return folder
+}
+
 // Reads, analyses, sets up and fits a weapon to the character's hands
 // (ImportSession.Load, PrepareCharacter and ResolveGrip). The session is on
 // the heap: its analysis and rig point into it.
@@ -517,16 +551,27 @@ weapon_open :: proc(s: Services, request: Weapon_Open_Request, allocator := cont
 	// An earlier bake's setup in the project: read when setup is "", so a
 	// re-import keeps its choices.
 	earlier := ""
+	numbered := request.name
 	if request.project != "" {
-		name := weapon.engine_sequence(request.name != "" ? request.name : weapon.safe_name(request.path, context.temp_allocator))
-		folder := request.folder != "" ? strings.trim(request.folder, "/") : strings.concatenate({"weapons/", name}, context.temp_allocator)
 		project := s.files.absolute_path(request.project, context.temp_allocator)
 		if strings.has_suffix(strings.to_lower(project, context.temp_allocator), ".sbproj") {
 			project = filepath.dir(project)
 		}
-		earlier = join({project, "Assets", folder, strings.concatenate({name, ".weapon.json"}, context.temp_allocator)}, context.temp_allocator)
-		if s.files.kind(earlier) != .File {
-			earlier = ""
+		assets := join({project, "Assets"}, context.temp_allocator)
+		own := weapon.safe_name(request.path, context.temp_allocator)
+		for i := 1;; i += 1 {
+			name := weapon.engine_sequence(numbered != "" ? numbered : own)
+			folder := weapon_bake_folder(s, assets, request.folder, name, session.asset.source_path)
+			earlier = join({assets, folder, strings.concatenate({name, ".weapon.json"}, context.temp_allocator)}, context.temp_allocator)
+			if s.files.kind(earlier) != .File {
+				earlier = ""
+				break
+			}
+			// Another weapon whose file has the same name keeps its own.
+			if request.name != "" || setup_path != "" || !weapon_of_another_file(s, earlier, session.asset.source_path) {
+				break
+			}
+			numbered = fmt.tprintf("%s_%d", own, i + 1)
 		}
 		if setup_path == "" {
 			setup_path = earlier
@@ -611,9 +656,9 @@ weapon_open :: proc(s: Services, request: Weapon_Open_Request, allocator := cont
 		p.stock_style, p.stock_style_manual = st, true
 		previous = p
 	}
-	if request.name != "" {
+	if numbered != "" {
 		p := previous.? or_else weapon.setup_default()
-		p.name = request.name
+		p.name = strings.clone(numbered)
 		previous = p
 	}
 	if kind, ok := request.throw_kind.?; ok {
@@ -1585,8 +1630,10 @@ weapon_bake :: proc(s: Services, session: ^Weapon_Session, request: Weapon_Bake_
 	setup := &session.setup
 	a := session.analysis
 	name := weapon.engine_sequence(setup.name)
-	folder := request.folder != "" ? strings.trim(request.folder, "/") : strings.concatenate({"weapons/", name})
+	folder := weapon_bake_folder(s, assets, request.folder, name, a.asset.source_path)
 	setup.output_folder = folder
+	// The file it is made of now, also when it takes an older one's place.
+	setup.source = a.asset.source_path
 	b := Bake{s = s, session = session, assets = assets, folder = folder, name = name, result = &result}
 	result.folder = folder
 	// Materials. A VMDL source keeps its own (they are s&box's already).
@@ -1606,13 +1653,25 @@ weapon_bake :: proc(s: Services, session: ^Weapon_Session, request: Weapon_Bake_
 			append(&result.notes, fmt.aprintf("%s Matched by name instead.", m))
 		}
 		generated := make([dynamic]string, context.temp_allocator)
-		for _, v in materials.vmats {
-			append(&generated, v)
-		}
 		for o in materials.outputs {
-			// A source's own .vmat files copied with its textures name paths
-			// that are not this project's: only the generated ones are kept.
-			if strings.has_suffix(strings.to_lower(o.path, context.temp_allocator), ".vmat") && !slice.contains(generated[:], strings.to_lower(relative_to_assets(assets, o.path), context.temp_allocator)) {
+			for _, v in materials.vmats {
+				if strings.equal_fold(relative_to_assets(assets, o.path), v) {
+					append(&generated, strings.to_lower(string(o.data), context.temp_allocator))
+					arm_put(&b.files, o.path, o.data)
+					break
+				}
+			}
+		}
+		// A source's own .vmat files come copied with their textures, and name
+		// paths that are not this project's: only what the generated ones use
+		// is kept.
+		for o in materials.outputs {
+			file := strings.to_lower(relative_to_assets(assets, o.path), context.temp_allocator)
+			used := false
+			for text in generated {
+				used ||= strings.contains(text, file)
+			}
+			if !used {
 				continue
 			}
 			arm_put(&b.files, o.path, o.data)

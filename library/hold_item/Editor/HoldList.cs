@@ -8,12 +8,13 @@ using Sandbox;
 namespace HoldItem;
 
 /// <summary>
-/// Tells Toolgun's window which characters there are, in characters.json, and opens the one it
-/// asks for in ask.txt. The file is touched while the editor runs, so Toolgun knows it does.
+/// Tells Toolgun's window which movies and characters there are, in characters.json, and opens the
+/// one it asks for in ask.txt. The file is touched while the editor runs, so Toolgun knows it does.
 /// </summary>
 public static class HoldList
 {
-	public sealed record Row( string Name, string Id, string Holds, string Why );
+	/// <summary>Id is "" for a character of the scene that is not in the movie; Object is what it is in the scene.</summary>
+	public sealed record Row( string Name, string Id, string Holds, string Why, string Object );
 
 	private static string ListPath => Path.Combine( HoldCharacter.Root, "characters.json" );
 	private static string AskPath => Path.Combine( HoldCharacter.Root, "ask.txt" );
@@ -24,8 +25,12 @@ public static class HoldList
 	/// <summary>The characters as they were listed last.</summary>
 	public static IReadOnlyList<Row> Rows { get; private set; } = Array.Empty<Row>();
 
-	/// <summary>What was asked for last, and why it is not open, or null.</summary>
-	private static string _request, _answer;
+	private sealed record Answered( string Request, string Message );
+
+	/// <summary>What was asked for lately, by one window or another, and why it is not open, or null.</summary>
+	private static readonly List<Answered> _answers = new();
+	/// <summary>Why the last one is not, for a while.</summary>
+	private static string _answer;
 	/// <summary>A clip was asked for last: what is wrong with a hold is no answer to that.</summary>
 	private static bool _sent;
 
@@ -57,16 +62,34 @@ public static class HoldList
 	{
 		if ( !File.Exists( AskPath ) )
 			return;
-		// One from before the editor was started is not wanted any more.
-		var old = DateTime.UtcNow - File.GetLastWriteTimeUtc( AskPath ) > TimeSpan.FromSeconds( 15 );
+		var age = DateTime.UtcNow - File.GetLastWriteTimeUtc( AskPath );
 		var request = File.ReadAllText( AskPath ).Trim();
 		File.Delete( AskPath );
-		if ( old || request.Length == 0 )
-			return;
 		var words = request.Split( ' ' );
-		_sent = words.Length > 2 && words[2] == "send";
-		_answer = _sent ? HoldSend.Show( words[0] ) : HoldItemTool.OpenFor( words[0] );
-		_request = request;
+		// One from before the editor was started is not wanted any more. Toolgun waits longer for a movie.
+		if ( request.Length == 0 || age > TimeSpan.FromSeconds( words.Length > 2 && words[2] is ("movie" or "add") ? 90 : 15 ) )
+			return;
+		if ( words.Length > 2 && words[2] == "movie" )
+		{
+			// Its scene may take a while to load: it is answered once the movie is open.
+			HoldMovies.Open( words[0], why => Said( request, why, sent: false ) );
+			return;
+		}
+		if ( words.Length > 2 && words[2] == "add" )
+		{
+			Said( request, HoldMovies.Add( words[0] ), sent: false );
+			return;
+		}
+		var sent = words.Length > 2 && words[2] == "send";
+		Said( request, sent ? HoldSend.Show( words[0] ) : HoldItemTool.OpenFor( words[0] ), sent );
+	}
+
+	private static void Said( string request, string answer, bool sent )
+	{
+		_answers.Add( new( request, answer ) );
+		if ( _answers.Count > 8 )
+			_answers.RemoveAt( 0 );
+		(_answer, _sent) = (answer, sent);
 		_answered = 0f;
 		_listed = 10f;
 	}
@@ -105,7 +128,7 @@ public static class HoldList
 			var name = string.IsNullOrWhiteSpace( renderer.GameObject.Name ) ? "Character" : renderer.GameObject.Name;
 			names[name] = names.GetValueOrDefault( name ) + 1;
 			rows.Add( new( names[name] == 1 ? name : $"{name} {names[name]}", id, string.Join( ", ", HoldCharacter.HeldBy( renderer ).Select( o => o.Name ) ),
-				id == "" ? "Drag one into Movie Maker's track list, then right-click its track and add SkinnedModelRenderer." : null ) );
+				id == "" ? "Click one to add it to the movie." : null, $"{renderer.Id:N}" ) );
 		}
 		rows = rows.OrderBy( r => Digits.Replace( r.Name, m => m.Value.PadLeft( 9, '0' ) ), StringComparer.OrdinalIgnoreCase ).ToList();
 		Rows = rows;
@@ -113,7 +136,7 @@ public static class HoldList
 		// Its cause may be gone meanwhile.
 		if ( _answered > 8f )
 			_answer = null;
-		var list = new { Version = 1, Request = _request, Message = _answer ?? message ?? (_sent && _answered <= 8f ? null : HoldItemTool.Problem), Characters = rows };
+		var list = new { Version = 1, Answers = _answers, Pending = HoldMovies.Pending, Message = _answer ?? message ?? (_sent && _answered <= 8f ? null : HoldItemTool.Problem), Characters = rows, Movies = HoldMovies.List() };
 		var text = System.Text.Json.JsonSerializer.Serialize( list );
 		if ( text != _written )
 		{

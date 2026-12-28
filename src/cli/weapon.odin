@@ -46,7 +46,8 @@ weapon_command :: proc(s: usecases.Services, args: []string) -> int {
 		return usage_error("weapon needs a FILE (FBX, GLB, glTF or VMDL)")
 	}
 	request := usecases.Weapon_Open_Request {
-		path  = parsed.positional[0],
+		// The setup keeps it for the next time, from wherever that is run.
+		path  = s.files.absolute_path(parsed.positional[0], context.temp_allocator),
 		setup = parsed.flags["setup"] or_else "",
 		name  = parsed.flags["name"] or_else "",
 		project = parsed.flags["project"] or_else "",

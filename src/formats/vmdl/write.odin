@@ -1,5 +1,6 @@
 package vmdl
 
+import "core:math"
 import "core:strconv"
 import "core:strings"
 
@@ -668,6 +669,7 @@ Material_Spec :: struct {
 	color:        string,
 	translucency: string,
 	opacity:      Maybe(f32),
+	// Linear, as a model file states it.
 	tint:         [3]f32,
 	metal_rough:  Maybe([2]f32),
 	alpha_test:   bool,
@@ -676,6 +678,15 @@ Material_Spec :: struct {
 	double_sided: bool,
 	// Where it came from, for the comment on top.
 	note:         string,
+}
+
+linear_to_srgb :: proc(c: f32) -> f32 {
+	v := clamp(c, 0, 1)
+	return v <= 0.0031308 ? v * 12.92 : 1.055 * math.pow(v, 1 / 2.4) - 0.055
+}
+
+srgb_to_linear :: proc(c: f32) -> f32 {
+	return c <= 0.04045 ? c / 12.92 : math.pow((c + 0.055) / 1.055, 2.4)
 }
 
 write_material :: proc(m: Material_Spec, allocator := context.allocator) -> string {
@@ -703,19 +714,20 @@ write_material :: proc(m: Material_Spec, allocator := context.allocator) -> stri
 	if m.double_sided {
 		strings.write_string(&b, "\tF_RENDER_BACKFACES 1\n")
 	}
-	// Without a texture the shader's own white is tinted.
 	if m.color != "" {
 		strings.write_string(&b, "\tTextureColor \"")
 		strings.write_string(&b, m.color)
 		strings.write_string(&b, "\"\n")
 	}
-	if m.tint != {1, 1, 1} {
-		strings.write_string(&b, "\tg_vColorTint \"[")
+	// Both are gamma encoded. Without a texture the colour takes its place:
+	// the one the shader has of its own is grey.
+	if m.color == "" || m.tint != {1, 1, 1} {
+		strings.write_string(&b, m.color == "" ? "\tTextureColor \"[" : "\tg_vColorTint \"[")
 		for c, i in m.tint {
 			if i > 0 {
 				strings.write_byte(&b, ' ')
 			}
-			strings.write_string(&b, format_number(buffer[:], c))
+			strings.write_string(&b, format_number(buffer[:], linear_to_srgb(c)))
 		}
 		strings.write_string(&b, " 1.000000]\"\n")
 	}

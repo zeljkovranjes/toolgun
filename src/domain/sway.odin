@@ -22,6 +22,8 @@ Sway_Preset :: enum u8 {
 	Antenna,
 	Wingtip,
 	Tentacle,
+	Flap,
+	Wire,
 }
 
 // Stable words shared by --set, JSON and the model's chain folders.
@@ -39,6 +41,8 @@ SWAY_PRESET_WORDS := [Sway_Preset]string {
 	.Antenna  = "antenna",
 	.Wingtip  = "wingtip",
 	.Tentacle = "tentacle",
+	.Flap     = "flap",
+	.Wire     = "wire",
 }
 
 Sway_Settings :: struct {
@@ -52,6 +56,26 @@ Sway_Settings :: struct {
 
 SWAY_PRESETS := [Sway_Preset]Sway_Settings {
 	.Off      = {},
+	.Tail     = {on = true, stiffness = 5, damping = 0.6},
+	.Hair     = {on = true, stiffness = 3, damping = 0.6},
+	.Ears     = {on = true, stiffness = 4, damping = 0.5},
+	.Bounce   = {on = true, stiffness = 3, damping = 0.3},
+	.Skirt    = {on = true, stiffness = 1.5, damping = 0.9},
+	.Fluff    = {on = true, stiffness = 5, damping = 0.5},
+	.Ribbon   = {on = true, stiffness = 1.2, damping = 0.75},
+	.Charm    = {on = true, stiffness = 0.7, damping = 0.45},
+	.Whisker  = {on = true, stiffness = 5, damping = 0.7},
+	.Antenna  = {on = true, stiffness = 4, damping = 0.3},
+	.Wingtip  = {on = true, stiffness = 5, damping = 0.8},
+	.Tentacle = {on = true, stiffness = 4, damping = 0.85},
+	.Flap     = {on = true, stiffness = 1.2, damping = 0.8},
+	.Wire     = {on = true, stiffness = 2, damping = 1},
+}
+
+// What the presets were up to 0.1.53, whose chains swung far slower than their
+// stiffness said: how an old model's settings are told apart and brought over.
+@(private)
+SWAY_OLD_PRESETS := #partial [Sway_Preset]Sway_Settings {
 	.Tail     = {on = true, stiffness = 5, damping = 0.6},
 	.Hair     = {on = true, stiffness = 8, damping = 0.8},
 	.Ears     = {on = true, stiffness = 18, damping = 1},
@@ -88,7 +112,8 @@ Sway_Chain :: struct {
 	attach:   int,
 	preset:   Sway_Preset,
 	settings: Sway_Settings,
-	// The joint that holds its bones; a preset leaves it as it is.
+	// The joint that holds its bones: the preset's own, or one set by hand,
+	// which a preset leaves as it is.
 	hold:     Sway_Hold,
 	// The settings are no longer the preset's own.
 	custom:   bool,
@@ -99,21 +124,79 @@ Sway_Chain :: struct {
 	length:   f32,
 	tip:      f32,
 	tip_way:  [3]f32,
+	// The way it opens if it is a flap: across its width (out, in the model),
+	// the axis that is, and whether it is that way's side (1) or the other
+	// (-1) that leads away from the bone it hangs from; 0 where neither does.
+	out:      [3]f32,
+	face:     Sway_Axis,
+	side:     int,
+	// The bone its far end is fastened to as well, by name; "" for none.
+	end:      Sway_End,
 	// Why it was taken for its preset.
 	reason:   string,
+}
+
+Sway_End :: struct {
+	bone: int,
+	name: string,
 }
 
 // A preset's settings for a chain of this length on a body this tall: a long
 // chain sways slower than a short one, as a pendulum does.
 sway_preset_settings :: proc(preset: Sway_Preset, length, height: f32) -> Sway_Settings {
-	s := SWAY_PRESETS[preset]
+	return sway_sized(SWAY_PRESETS[preset], length, height)
+}
+
+@(private)
+sway_sized :: proc(settings: Sway_Settings, length, height: f32) -> Sway_Settings {
+	s := settings
 	if s.on && length > 0 && height > 0 {
 		s.stiffness = math.round(s.stiffness * clamp(math.sqrt(height * 0.15 / length), 0.6, 1.5) * 2) / 2
 	}
 	return s
 }
 
+// How far a flap's hinge opens: a single cover as far as a door, each bone of
+// a longer one less, as their turns add up. And how far it gives inwards.
+@(private = "file")
+SWAY_FLAP_OUT :: 90
+@(private = "file")
+SWAY_FLAP_BONE_OUT :: 45
+@(private = "file")
+SWAY_FLAP_IN :: 5
+
+// The joint a preset brings: a flap turns on a hinge across its width and
+// opens away from the body, a wire bends any way but hardly twists, or its skin
+// wrings; everything else springs back from any side.
+sway_preset_hold :: proc(chain: Sway_Chain, preset: Sway_Preset) -> Sway_Hold {
+	#partial switch preset {
+	case .Flap:
+		out: f32 = len(chain.bones) > 1 ? SWAY_FLAP_BONE_OUT : SWAY_FLAP_OUT
+		return {
+			joint = .Revolute,
+			axis  = chain.face,
+			way   = chain.face == .Width ? chain.out : {},
+			low   = chain.side > 0 ? -SWAY_FLAP_IN : -out,
+			high  = chain.side < 0 ? SWAY_FLAP_IN : out,
+		}
+	case .Wire:
+		return {joint = .Conical, loose = true, swing = 45, twist = 10}
+	}
+	return SWAY_HOLDS[.Weld]
+}
+
+// A joint as it starts out on a chain: the way its preset has it, if that is
+// the preset's joint.
+sway_joint_hold :: proc(chain: Sway_Chain, joint: Sway_Joint) -> Sway_Hold {
+	own := sway_preset_hold(chain, chain.preset)
+	return own.joint == joint ? own : SWAY_HOLDS[joint]
+}
+
+// A joint set by hand stays; one the last preset brought goes with it.
 sway_set_preset :: proc(chain: ^Sway_Chain, preset: Sway_Preset, height: f32) {
+	if sway_same_hold(chain.hold, sway_preset_hold(chain^, chain.preset)) {
+		chain.hold = sway_preset_hold(chain^, preset)
+	}
 	chain.preset = preset
 	chain.settings = sway_preset_settings(preset, chain.length, height)
 	chain.custom = false
@@ -168,6 +251,8 @@ Sway_Hint :: struct {
 	// A control or socket, a structural part of the body, or a wing
 	// (only its tip is loose without an explicit edit).
 	helper, body, wing: bool,
+	// Loose where it hangs down, which its place says and not its name.
+	strap:              bool,
 }
 
 @(private)
@@ -184,12 +269,17 @@ sway_hint :: proc(name: string, kind: Role_Kind, on_wing: bool) -> (hint: Sway_H
 		}
 		return {body = true, wing = true}
 	}
+	// An aircraft's, not cloth.
+	if on_wing && has_word(words, "flap", "flaps") {
+		return {body = true}
+	}
 	// Even a named strand must not pull a locomotion chain or mechanism.
 	if has_word(words, "leg", "legs", "foreleg", "hindleg", "arm", "elbow", "knee", "paw", "paws", "hoof", "hooves", "hock",
 	            "foot", "toe", "ankle", "thigh", "shin", "calf", "coxa", "femur", "tibia", "tarsus", "claw", "talon", "fin",
 	            "wheel", "axle", "rotor", "rudder", "gear", "gate", "light") {
 		return {body = true}
 	}
+	hint.strap = has_word(words, "strap", "straps", "sling")
 	switch {
 	case has_word(words, "fluff", "fluffy", "tuft", "tufts"):
 		hint.preset = .Fluff
@@ -209,6 +299,10 @@ sway_hint :: proc(name: string, kind: Role_Kind, on_wing: bool) -> (hint: Sway_H
 		hint.preset = .Tail
 	case has_word(words, "ear", "ears", "eartip"):
 		hint.preset = .Ears
+	case has_word(words, "flap", "flaps", "mudflap", "mudflaps"):
+		hint.preset = .Flap
+	case has_word(words, "wire", "wires", "cable", "cables", "cord", "cords", "hose", "hoses", "rope", "ropes", "tether", "lanyard", "drawstring", "drawstrings", "shoelace", "shoelaces"):
+		hint.preset = .Wire
 	case has_word(words, "skirt", "dress", "cloak", "coat", "scarf", "sleeve", "tassel", "apron", "tabard", "poncho", "kilt", "veil", "cape", "robe", "cloth", "hood", "loin"):
 		hint.preset = .Skirt
 	case has_word(words, "breast", "boob", "belly", "tummy", "jiggle", "bounce", "bust", "butt"):
@@ -306,10 +400,10 @@ sway_detect :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping, a
 	}
 	human := sway_humanoid(rig, mapping, hints)
 	role_of: []int
-	place_of_bone: []Body_Place
+	// Where on the body each bone is; none on a rig that is not a human's.
+	place_of_bone := make([]Body_Place, n, context.temp_allocator)
 	if human {
 		role_of = make([]int, n, context.temp_allocator)
-		place_of_bone = make([]Body_Place, n, context.temp_allocator)
 		for &r in role_of {
 			r = -1
 		}
@@ -329,48 +423,9 @@ sway_detect :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping, a
 			body[p] = true
 		}
 	}
-	// The skin each bone carries, how far from the bone it reaches and where
-	// its middle is.
-	carries := make([]bool, n, context.temp_allocator)
-	reach := make([]f32, n, context.temp_allocator)
-	middle := make([][3]f32, n, context.temp_allocator)
-	held := make([]f32, n, context.temp_allocator)
-	skinned := false
-	for m in meshes {
-		skinned ||= len(m.joints) > 0
-		for joints, v in m.joints {
-			if v >= len(m.weights) || v >= len(m.positions) {
-				break
-			}
-			weights := m.weights[v]
-			strongest, most := -1, f32(0)
-			for k in 0 ..< 4 {
-				j := int(joints[k])
-				if j >= n || weights[k] <= 0.01 {
-					continue
-				}
-				carries[j] = true
-				if weights[k] > most {
-					strongest, most = j, weights[k]
-				}
-			}
-			if strongest >= 0 {
-				if !human {
-					low, high = linalg.min(low, m.positions[v]), linalg.max(high, m.positions[v])
-				}
-				reach[strongest] = max(reach[strongest], linalg.length(m.positions[v] - rig.position[strongest]))
-				middle[strongest] += m.positions[v]
-				held[strongest] += 1
-			}
-		}
-	}
-	for &c, i in middle {
-		c = held[i] > 0 ? c / held[i] : rig.position[i]
-	}
-	for i := n - 1; i >= 0; i -= 1 {
-		if p := skeleton.bones[i].parent; p >= 0 && carries[i] {
-			carries[p] = true
-		}
+	skin := sway_skin(skeleton, meshes, rig.position)
+	if !human {
+		low, high = linalg.min(low, skin.low), linalg.max(high, skin.high)
 	}
 	// A horizontal rig (rope, serpent, spread wings) may have no height.
 	extent := high - low
@@ -388,13 +443,13 @@ sway_detect :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping, a
 				place_of_bone[i] = place_of_bone[p]
 			}
 		}
-		if body[i] || hints[i].helper || skinned && !carries[i] {
+		if body[i] || hints[i].helper || skin.skinned && !skin.carries[i] {
 			continue
 		}
 		if hints[i].preset == .Off {
 			if extra[p] {
 				hints[i].preset = hints[p].preset
-			} else if !human || !body[p] || place_of_bone[p] == .Limb {
+			} else if (!human || !body[p] || place_of_bone[p] == .Limb) && !hints[i].strap {
 				continue
 			}
 		}
@@ -430,22 +485,14 @@ sway_detect :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping, a
 			attach = b.parent,
 			preset = hints[i].preset,
 		}
-		// Its last stretch points at the middle of the skin its last bone
-		// carries (else on the way the chain came), as far as that skin reaches.
-		end := bones[len(bones) - 1]
-		way := middle[end] - rig.position[end]
-		if linalg.length(way) < height * 0.005 {
-			way = rig.position[end] - rig.position[len(bones) > 1 ? bones[len(bones) - 2] : b.parent]
-		}
-		chain.tip_way = linalg.length(way) > 1e-6 ? linalg.normalize(way) : -rig.up
-		// Twice as far as the middle of that skin, and no further than it reaches.
-		chain.tip = reach[end] > 0 ? min(reach[end], max(linalg.length(middle[end] - rig.position[end]) * 2, height * 0.01)) : height * 0.03
+		sway_set_tip(&chain, skin, rig.position, rig.up, height)
 		sway_measure(&chain, rig.position)
 		if chain.preset != .Off {
 			chain.reason = "the strand's name"
 		}
 		append(&chains, chain)
 	}
+	sway_fit(chains[:], meshes, rig, height)
 	// A ring of unnamed chains around the hips is a skirt.
 	around_hips := 0
 	for c in chains {
@@ -457,8 +504,14 @@ sway_detect :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping, a
 		if c.preset == .Off {
 			first, last := rig.position[c.bones[0]], rig.position[c.bones[len(c.bones) - 1]]
 			run := last - first
+			// A strap hangs loose only where it hangs down: one round the chin
+			// or over a shoulder is held at both ends, and stays off.
+			strap := hints[c.bones[0]].strap
+			if strap && place_of_bone[c.attach] != .Head && rig.names[c.attach].kind != .Head && len(c.bones) >= 2 && linalg.dot(linalg.normalize(run), rig.up) < -0.8 {
+				c.preset, c.reason = .Wire, "the strand's name, as it hangs down"
+			}
 			back := linalg.length(run) > 0 && linalg.dot(linalg.normalize(run), rig.forward) < -0.3
-			switch place_of_bone[c.attach] {
+			switch strap ? .None : place_of_bone[c.attach] {
 			case .Head:
 				if len(c.bones) >= 2 {
 					c.preset, c.reason = .Hair, "it hangs from the head"
@@ -484,59 +537,9 @@ sway_detect :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping, a
 			case .Limb, .None:
 			}
 		}
-		sway_set_preset(&c, c.preset, height)
-	}
-	// How thick each strand is: how far, on average, the skin a bone carries
-	// most lies from the bone's own stretch.
-	owner := make([]int, n, context.temp_allocator)
-	place := make([]int, n, context.temp_allocator)
-	for &o in owner {
-		o = -1
-	}
-	for c, ci in chains {
-		for b, k in c.bones {
-			owner[b], place[b] = ci, k
-		}
-	}
-	away := make([]f32, n, context.temp_allocator)
-	slice_fill(held, 0)
-	for m in meshes {
-		for joints, v in m.joints {
-			if v >= len(m.weights) || v >= len(m.positions) {
-				break
-			}
-			weights := m.weights[v]
-			strongest, most := -1, f32(0)
-			for k in 0 ..< 4 {
-				if j := int(joints[k]); j < n && weights[k] > most {
-					strongest, most = j, weights[k]
-				}
-			}
-			if strongest < 0 || owner[strongest] < 0 {
-				continue
-			}
-			c := chains[owner[strongest]]
-			k := place[strongest]
-			a := rig.position[strongest]
-			b := k + 1 < len(c.bones) ? rig.position[c.bones[k + 1]] : a + c.tip_way * c.tip
-			ab := b - a
-			along := linalg.dot(ab, ab) > 0 ? clamp(linalg.dot(m.positions[v] - a, ab) / linalg.dot(ab, ab), 0, 1) : 0
-			away[strongest] += linalg.length(m.positions[v] - (a + ab * along))
-			held[strongest] += 1
-		}
-	}
-	for &c in chains {
-		for b, k in c.bones {
-			radius := held[b] > 0 ? away[b] / held[b] : sway_default_radius(c.length / f32(len(c.bones)))
-			c.radii[k] = clamp(radius, height * 0.004, height * 0.05)
-		}
+		preset := c.preset
+		c.preset = .Off
+		sway_set_preset(&c, preset, height)
 	}
 	return
-}
-
-@(private = "file")
-slice_fill :: proc(values: []f32, value: f32) {
-	for &v in values {
-		v = value
-	}
 }

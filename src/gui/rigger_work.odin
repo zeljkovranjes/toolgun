@@ -1,8 +1,6 @@
 package main
 
 import "core:math/linalg"
-import "core:path/filepath"
-import "core:strings"
 
 import "../domain"
 import "../presenters"
@@ -46,12 +44,7 @@ rigger_load_run :: proc(s: usecases.Services, job: ^Job) {
 	images := usecases.rig_preview_images(s, character, engine_path = engine.path)
 	r.mesh = rigger_mesh_build(character, images)
 	rigger_prepare_fixes(&r.fixes, s, w)
-	folder := filepath.dir(job.path)
-	if assets := usecases.rig_export_assets_root(s, folder); assets != "" {
-		r.request = usecases.rig_export_default(s, character, assets)
-	} else {
-		r.request = {strings.concatenate({domain.rig_export_default_name(character.name), "_rigged"}), folder, domain.RIG_EXPORT_DEFAULT_FORMATS}
-	}
+	r.request = usecases.rig_export_request_for(s, character, job.path, job.folder)
 	r.wizard = w
 	job.ok = true
 }

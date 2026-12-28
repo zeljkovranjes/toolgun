@@ -243,7 +243,7 @@ read_materials :: proc(data: []byte, loader: Loader, allocator := context.alloca
 	return {materials = out, images = images[:], used = used}, ""
 }
 
-@(private = "file")
+// A URI's %20 and the like as the characters they stand for.
 unescape_uri :: proc(s: string) -> string {
 	if !strings.contains_rune(s, '%') {
 		return s

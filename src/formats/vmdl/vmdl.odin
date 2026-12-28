@@ -113,12 +113,7 @@ read :: proc(text: string, loader: Loader, allocator := context.allocator) -> (r
 			attachments = r.attachments[:],
 			missing = r.missing[:],
 			body_groups = r.body_groups,
-			physics = {
-				shapes = r.physics.shapes[:],
-				joints = r.physics.joints[:],
-				hitboxes = r.physics.hitboxes[:],
-				markups = r.physics.markups[:],
-			},
+			physics = reading_physics(r),
 		},
 		""
 }
@@ -169,15 +164,22 @@ read_document :: proc(r: ^Reading, text: string, depth: int) -> (error: string) 
 
 @(private)
 visit :: proc(r: ^Reading, node: kv3.Value, depth: int) {
-	// ModelDoc compiles nothing of a disabled node.
-	if kv3.get_bool(node, "disabled") {
+	if is_disabled(node) {
 		return
 	}
 	class := kv3.get_string(node, "_class")
-	if read_physics_node(&r.physics, node, class) {
+	if !r.physics.piece && read_physics_node(&r.physics, node, class) {
 		return
 	}
 	switch class {
+	case "BreakPieceList":
+		saved := r.physics.piece
+		r.physics.piece = true
+		for c in kv3.get_array(node, "children") {
+			visit(r, c, depth)
+		}
+		r.physics.piece = saved
+		return
 	case "Folder", "HitboxSet":
 		// Folders name the shapes and joints in them; a set names its hitboxes.
 		saved_folder, saved_set := r.physics.folder, r.physics.set
@@ -566,12 +568,12 @@ read_material :: proc(text: string, allocator := context.allocator) -> (result: 
 	result.shader = values["shader"]
 	result.tint = {1, 1, 1, 1}
 	if tint, found := values["g_vColorTint"]; found {
-		result.tint = parse_vector(tint)
+		result.tint = parse_color(tint)
 	}
 	result.color_texture = values["TextureColor"]
 	// A texture written as a constant colour, "[r g b a]", is a tint too.
 	if strings.has_prefix(result.color_texture, "[") {
-		result.tint *= parse_vector(result.color_texture)
+		result.tint *= parse_color(result.color_texture)
 		result.color_texture = ""
 	}
 	result.tint.a = 1
@@ -606,6 +608,13 @@ read_material :: proc(text: string, allocator := context.allocator) -> (result: 
 }
 
 // "[0.8 0.6 0.5 1.0]" as RGBA; missing components stay 1.
+// A colour of a .vmat, which is gamma encoded, as linear.
+@(private = "file")
+parse_color :: proc(text: string) -> [4]f32 {
+	c := parse_vector(text)
+	return {srgb_to_linear(c.r), srgb_to_linear(c.g), srgb_to_linear(c.b), c.a}
+}
+
 @(private)
 parse_vector :: proc(text: string) -> (v: [4]f32) {
 	v = {1, 1, 1, 1}

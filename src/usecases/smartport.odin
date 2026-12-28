@@ -376,8 +376,11 @@ smartport_output :: proc(s: Services, request: Smartport_Request, allocator := c
 			return {}, "The output folder must stay inside Assets."
 		}
 	}
+	o.folder = asset_output_folder(s, o.assets, o.folder)
 	o.model_path = fmt.aprintf("%s/%s.vmdl", o.folder, o.name)
-	o.data_folder = fmt.aprintf("%s/%s_smart_port", o.folder, o.name)
+	// In lower case: an imported character's materials are in it
+	// (asset_output_folder).
+	o.data_folder = fmt.aprintf("%s/%s_smart_port", o.folder, strings.to_lower(o.name, context.temp_allocator))
 	o.graph_path = fmt.aprintf("%s/graphs/%s.vanmgrph", o.data_folder, o.name)
 	o.graph2_path = fmt.aprintf("%s/graphs/%s.ag", o.data_folder, o.name)
 	o.model_file = join({o.assets, o.model_path})

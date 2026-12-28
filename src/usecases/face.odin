@@ -33,25 +33,16 @@ Face_File :: struct {
 }
 
 // Words for s&box's own heads, read from the install.
-FACE_STOCK_HEADS := [?][2]string{{"citizen", "models/citizen/citizen.vmdl"}}
+FACE_STOCK_HEADS := [?][2]string{{"citizen", "models/citizen/citizen.vmdl"}, {"human", "models/citizen_human/human.vmdl"}}
 
 // Reads a head: FBX, glTF/GLB, VRM, DMX or OBJ, or an s&box model (.vmdl,
-// or "citizen" for the install's Citizen), its first level of detail.
+// or "citizen" or "human" for the install's), its first level of detail.
 face_open :: proc(s: Services, path: string, engine_path: string, images := true, allocator := context.allocator) -> (head: Face_File, error: string) {
 	context.allocator = allocator
 	start := time.tick_now()
-	file := path
-	for stock in FACE_STOCK_HEADS {
-		if strings.equal_fold(path, stock[0]) {
-			if engine_path == "" {
-				return {}, fmt.aprintf("%s is read from the s&box install, and none was found", path)
-			}
-			roots := content_roots(s, join({engine_path, "addons", "citizen", "Assets", "models"}, context.temp_allocator), engine_path)
-			file = resolve(s, roots, stock[1])
-			if file == "" {
-				return {}, fmt.aprintf("the install has no %s", stock[1])
-			}
-		}
+	file: string
+	if file, error = face_stock_file(s, path, engine_path); error != "" {
+		return
 	}
 	switch strings.to_lower(filepath.ext(file), context.temp_allocator) {
 	case ".vmdl", ".fbx", ".glb", ".gltf", ".vrm", ".obj", ".dmx":
@@ -92,6 +83,127 @@ face_open :: proc(s: Services, path: string, engine_path: string, images := true
 	return head, ""
 }
 
+// The file of a word for one of s&box's own heads; any other path as it is.
+@(private = "file")
+face_stock_file :: proc(s: Services, path, engine_path: string) -> (file: string, error: string) {
+	for stock in FACE_STOCK_HEADS {
+		if !strings.equal_fold(path, stock[0]) {
+			continue
+		}
+		if engine_path == "" {
+			return "", fmt.aprintf("%s is read from the s&box install, and none was found", path)
+		}
+		roots := content_roots(s, join({engine_path, "addons", "citizen", "Assets", "models"}, context.temp_allocator), engine_path)
+		if file = resolve(s, roots, stock[1]); file == "" {
+			return "", fmt.aprintf("the install has no %s", stock[1])
+		}
+		return file, ""
+	}
+	return path, ""
+}
+
+// Reads the head that gets the shapes. They are written with its mesh, so of
+// an s&box model its mesh file is read, when it is made of one.
+face_open_target :: proc(s: Services, path: string, engine_path: string, images := true, allocator := context.allocator) -> (head: Face_File, error: string) {
+	context.allocator = allocator
+	file: string
+	if file, error = face_stock_file(s, path, engine_path); error != "" {
+		return
+	}
+	if !strings.equal_fold(filepath.ext(file), ".vmdl") {
+		return face_open(s, file, engine_path, images)
+	}
+	name := filepath.base(file)
+	data, ok := s.files.read_file(file, context.temp_allocator)
+	if !ok {
+		return {}, fmt.aprintf("cannot read %s", file)
+	}
+	roots := content_roots(s, s.files.absolute_path(file, context.temp_allocator), engine_path)
+	content := Content{s, roots}
+	doc, read_error := vmdl.read(string(data), {load_prefab, &content}, context.temp_allocator)
+	if read_error != "" {
+		return {}, read_error
+	}
+	lods, lod_error := vmdl.lod_read(string(data), context.temp_allocator)
+	if lod_error != "" {
+		return {}, lod_error
+	}
+	renders := make([dynamic]vmdl.Render_Mesh, context.temp_allocator)
+	names := make([dynamic]string, context.temp_allocator)
+	each: for render in doc.meshes {
+		for piece in lods.pieces {
+			if piece.filename == render.filename && piece.name == render.name {
+				continue each
+			}
+		}
+		append(&renders, render)
+		for known in names {
+			if strings.equal_fold(known, render.filename) {
+				continue each
+			}
+		}
+		append(&names, render.filename)
+	}
+	switch len(names) {
+	case 0:
+		return {}, fmt.aprintf("%s names no mesh file of its own: open the head's mesh file (.fbx, .dmx, .glb) instead", name)
+	case 1:
+	case:
+		return {}, fmt.aprintf("%s is made of %d mesh files: open the one with the face instead (%s)", name, len(names), strings.join(names[:], ", ", context.temp_allocator))
+	}
+	mesh_file := resolve(s, roots, names[0])
+	if mesh_file == "" {
+		return {}, fmt.aprintf("%s is made of %s, which was not found", name, names[0])
+	}
+	if head, error = face_open(s, mesh_file, engine_path, images); error != "" {
+		return
+	}
+	// The model's materials, not the mesh file's.
+	source := &head.source
+	materials := make([]model.Material, len(source.materials))
+	reports := make([]Material_Report, len(source.materials))
+	textures := make([dynamic]model.Texture_Source)
+	for m, i in source.materials {
+		materials[i], reports[i] = vmdl_material(s, roots, doc, filepath.dir(renders[0].filename), m, source.textures, &textures)
+	}
+	source.materials, source.textures, source.material_reports = materials, textures[:], reports
+	if images {
+		notes := make([dynamic]string)
+		append(&notes, ..source.notes)
+		source.images, source.material_reports = load_textures(s, source.textures, materials, reports, {filepath.dir(mesh_file)}, &notes, roots)
+		source.notes = notes[:]
+	}
+	// As large as the model makes it, whatever unit the file states.
+	if scale := doc.scale * renders[0].scale; scale > 0 {
+		head.unit_meters = domain.INCH_METERS * scale
+	}
+	if len(head.source.expressions) > 0 {
+		// They name the file's meshes by number.
+		return
+	}
+	// Only the meshes the model takes from the file: levels of detail often
+	// lie in the same one.
+	kept := make([dynamic]domain.Mesh)
+	for mesh in head.source.meshes {
+		for render in renders {
+			if keeps(render, mesh.name) {
+				append(&kept, mesh)
+				break
+			}
+		}
+	}
+	if len(kept) > 0 && len(kept) < len(head.source.meshes) {
+		head.source.meshes = kept[:]
+		head.shapes = domain.face_source_shapes(head.source.meshes, nil)
+		head.vertices, head.triangles = 0, 0
+		for m in head.source.meshes {
+			head.vertices += len(m.positions)
+			head.triangles += len(m.indices) / 3
+		}
+	}
+	return
+}
+
 // The MorphFrames of an s&box model, its prefabs' included: the Citizen's
 // visemes (viseme_AA ...) with their morphs and weights.
 @(private = "file")
@@ -104,6 +216,9 @@ morph_frames :: proc(s: Services, roots: []string, text: string) -> []domain.Fac
 				visit(s, roots, item, out, depth)
 			}
 		case kv3.Object:
+			if kv3.get_bool(v, "disabled") {
+				return
+			}
 			class := kv3.get_string(v, "_class")
 			switch class {
 			case "MorphFrame":
@@ -249,7 +364,15 @@ face_write :: proc(s: Services, target: ^Face_File, result: ^Face_Result, to: st
 	folder := join({filepath.dir(out), stem})
 	prefix := sbox_path({layout.prefix, stem})
 	files := make([dynamic]Output_File)
-	materials := plan_materials(s, source, folder, prefix)
+	// Materials an s&box model has are used again where the new one finds them.
+	roots := content_roots(s, out, engine_path)
+	kept := make([]string, len(source.materials), context.temp_allocator)
+	for r, i in source.material_reports {
+		if resolve(s, roots, r.asset) != "" {
+			kept[i] = strings.to_lower(r.asset, context.temp_allocator)
+		}
+	}
+	materials := plan_materials(s, source, folder, prefix, overrides = kept)
 	for m in materials.files {
 		append(&files, m)
 	}

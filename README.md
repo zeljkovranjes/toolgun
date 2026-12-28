@@ -33,12 +33,12 @@ Toolgun is a desktop toolkit for [s&box](https://sbox.game/). Rig characters, re
 
 - **Characters:** rig models and add face shapes, ragdolls and sway.
 - **Animation:** retarget and edit animations, or capture them from video.
-- **Motion editor:** make characters sit, reach, do recorded moves and take hits with MotionBricks.
+- **Motion editor (disabled):** make characters sit, reach, do recorded moves and take hits with MotionBricks.
 - **Movie Maker:** send any animation to a character, make it hold items and look at things, and clean up its motion.
 - **Weapons:** turn a model into a working s&box weapon with attachments.
 - **Models:** make LODs, collision, materials and breakable props.
 - **Import and publish:** convert files, bring in Unity, Unreal and Godot assets, and publish to sbox.game.
-- **Projects:** create, check and launch s&box projects.
+- **Projects:** create, check and switch s&box projects, with their models listed in every tool.
 
 See the [docs](https://sbox.chomnr.com/toolgun) for every tool.
 

@@ -40,6 +40,8 @@ Converter_State :: struct {
 	output:     Field,
 	// The output is the one made up for the file, not the user's.
 	suggested:  string,
+	// The last project taken in (project_follow).
+	seen:       int,
 	clips:      [dynamic]bool,
 	writing:    ^Job,
 	written:    ^Job,
@@ -180,7 +182,11 @@ converter_poll :: proc() {
 				s.format = own == .FBX ? .GLB : .FBX
 			}
 			converter_suggest()
+			if len(session.source.meshes) > 0 {
+				project_model_opened(s.path, bones = len(session.source.skeleton.bones) > 0)
+			}
 		} else {
+			project_model_failed(s.path)
 			s.open_error = strings.clone(s.opening.error, ui.ctx.allocator)
 			job_drop(&s.opened)
 			job_drop(&s.opening)
@@ -189,18 +195,48 @@ converter_poll :: proc() {
 	if s.writing != nil && job_done(s.writing) {
 		job_drop(&s.written)
 		s.written, s.writing = s.writing, nil
+		if session := converter_session(); s.written.ok && session != nil && s.written.converter.written.meshes > 0 {
+			project_model_wrote(s.written.converter.written.files[0], bones = len(session.source.skeleton.bones) > 0)
+		}
+	}
+	converter_follow()
+}
+
+// Files with a mesh the converter reads.
+@(private = "file")
+CONVERTER_MODELS := [?]string{".fbx", ".glb", ".gltf", ".vrm", ".pmx", ".pmd"}
+
+// Another project was opened in Toolgun.
+@(private = "file")
+converter_follow :: proc() {
+	s := &app.converter
+	if converter_busy() || !project_model_ready() {
+		return
+	}
+	if _, changed := project_follow(&s.seen); !changed {
+		return
+	}
+	if converter_session() != nil {
+		project_fill(&s.output, &s.suggested, converter_default_output())
+	} else if model := project_model(CONVERTER_MODELS[:], bones = false); model != "" {
+		converter_open_file(model)
 	}
 }
 
-// The new file beside the old one, unless the user named another.
+@(private = "file")
+converter_default_output :: proc() -> string {
+	s := &app.converter
+	return project_output(s.path, filepath.stem(s.path), domain.CONVERT_EXTENSIONS[s.format])
+}
+
+// The new file's path for the format, unless the user named another.
 @(private = "file")
 converter_suggest :: proc() {
 	s := &app.converter
 	current := strings.trim_space(field_text(&s.output))
 	extension := domain.CONVERT_EXTENSIONS[s.format]
 	if current == "" || current == s.suggested {
-		s.suggested = fmt.aprintf("%s/%s%s", filepath.dir(s.path), filepath.stem(s.path), extension, allocator = ui.ctx.allocator)
-		field_set(&s.output, s.suggested)
+		project_fill(&s.output, &s.suggested, converter_default_output())
 	} else if _, known := domain.convert_format_of(current); known {
 		field_set(&s.output, strings.concatenate({current[:len(current) - len(filepath.ext(current))], extension}, context.temp_allocator))
 	}
@@ -306,6 +342,10 @@ converter_frame :: proc() {
 	if clay.UI(clay.ID("converter-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.background}) {
 		converter_header()
 		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
+			s := &app.converter
+			if row, _ := model_list_dock(.Converter, s.path, converter_session() == nil && s.opening == nil); row != nil {
+				converter_open_file(row.path)
+			}
 			converter_main()
 			if converter_session() != nil {
 				converter_side()
@@ -323,6 +363,7 @@ converter_header :: proc() {
 		if button("converter-open", "Open…") {
 			dialog_open_file(.Converter_File)
 		}
+		model_list_button(.Converter)
 		if button("converter-write", busy ? "Converting…" : "Convert", .Primary, enabled = blocked == "" && !busy) {
 			converter_write_start()
 		}
@@ -355,6 +396,12 @@ converter_main :: proc() {
 			}
 		}
 		session := converter_session()
+		if row, shown := model_list_main(.Converter, s.path, session == nil && s.opening == nil); shown {
+			if row != nil {
+				converter_open_file(row.path)
+			}
+			return
+		}
 		if session == nil {
 			if clay.UI(clay.ID("converter-drop"))({
 				layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom, childAlignment = {x = .Center, y = .Center}},

@@ -111,11 +111,11 @@ plan_available :: proc(s: Services, plan: domain.Rig_Export_Plan) -> (error: str
 	return "", .None
 }
 
-// ExportRequest.Default: the character's name made safe, in
-// <Assets>/humanoid_rigger, numbered until nothing it writes exists.
-rig_export_default :: proc(s: Services, character: ^domain.Rig_Character, assets_root: string, allocator := context.allocator) -> domain.Rig_Export_Request {
+// ExportRequest.Default: the character's name made safe, in a folder of the
+// project's Assets, numbered until nothing it writes exists.
+@(private)
+rig_export_default :: proc(s: Services, character: ^domain.Rig_Character, assets_root, folder: string, allocator := context.allocator) -> domain.Rig_Export_Request {
 	name := domain.rig_export_default_name(character.name, allocator)
-	folder, _ := filepath.join({assets_root, domain.RIG_EXPORT_FOLDER}, allocator)
 	if s.files.kind(folder) == .File {
 		return {name, folder, domain.RIG_EXPORT_DEFAULT_FORMATS}
 	}
@@ -862,7 +862,8 @@ generate_vmats :: proc(s: Services, st: ^Staged, materials: []domain.Rig_Source_
 			// Inspect the source, not the maps baked from constant factors.
 			// An empty destination is bound to white by model_material_slots.
 			src := &rig_sources[index]
-			if src.normal_texture == "" && src.roughness_texture == "" && src.metalness_texture == "" &&
+			if domain.material_blank(src.color_factor.? or_else 1) &&
+			   src.normal_texture == "" && src.roughness_texture == "" && src.metalness_texture == "" &&
 			   src.metallic_roughness_texture == "" && src.occlusion_texture == "" && src.emissive_texture == "" && src.opacity_texture == "" {
 				continue
 			}
@@ -883,15 +884,17 @@ generate_vmats :: proc(s: Services, st: ^Staged, materials: []domain.Rig_Source_
 	}
 }
 
-// The texture compiler rejects .jpeg and WebP: such an image becomes
+// The texture compiler rejects .jpeg and WebP, and takes red for blue in a
+// JPEG of few pixels: such an image becomes
 // "<file>_hr.png" beside it.
 @(private = "file")
 prepare_texture :: proc(c: ^Vmat_Context, relative: string) -> string {
 	if relative == "" {
 		return ""
 	}
-	switch strings.to_lower(filepath.ext(relative), context.temp_allocator) {
-	case ".jpeg", ".webp":
+	extension := strings.to_lower(filepath.ext(relative), context.temp_allocator)
+	switch extension {
+	case ".jpg", ".jpeg", ".webp":
 	case:
 		return relative
 	}
@@ -899,6 +902,11 @@ prepare_texture :: proc(c: ^Vmat_Context, relative: string) -> string {
 	bytes, ok := read_staged(c.s, c.st, source)
 	if !ok {
 		return relative
+	}
+	if extension == ".jpg" {
+		if width, height, sized := texture.image_size(bytes); !sized || min(width, height) >= JPEG_SMALLEST {
+			return relative
+		}
 	}
 	img, decoded := texture.decode(bytes, relative, max(int), context.temp_allocator)
 	if !decoded {

@@ -31,7 +31,7 @@ wt: struct {
 	on:            bool,
 	run:           weapon.Range_Test,
 	// The read and type the run started with: another starts it again.
-	run_for:       ^Job,
+	run_for:       int,
 	distance:      f32,
 	action:        Test_Action,
 	action_from:   f32,
@@ -69,7 +69,7 @@ weapon_testing :: proc() -> bool {
 
 weapon_test_open :: proc() {
 	wt.on = true
-	wt.run_for = nil
+	wt.run_for = 0
 	weapon_view_first()
 	windows[.Weapon].again = true
 }
@@ -99,7 +99,7 @@ weapon_test_running :: proc() -> bool {
 }
 
 weapon_test_shooting :: proc() -> bool {
-	return wt.on && wt.scripted && (wt.run_for == nil || wt.run.time < wt.script_until)
+	return wt.on && wt.scripted && (wt.run_for == 0 || wt.run.time < wt.script_until)
 }
 
 // What is on the gun in the test.
@@ -145,7 +145,7 @@ test_restart :: proc(session: ^usecases.Weapon_Session) {
 	}
 	wt.parts, wt.sighted = weapon.attach_fitted(session.setup.attachments[:]), 0
 	wt.run = weapon.range_start(weapon_test_stats(session), wt.distance)
-	wt.run_for = app.weapon.shown
+	wt.run_for = app.weapon.read_count
 	wt.action, wt.action_from, wt.held, wt.raised, wt.swing = .Draw, 0, false, false, -1
 	wt.last_tick = sdl.GetTicks()
 	if !wt.scripted {
@@ -158,9 +158,9 @@ weapon_test_step :: proc(c: Camera3, canvas: clay.ElementId, over: bool) {
 	if session == nil || !weapon.stats_apply(session.setup.type) || session.setup.type == .Throwable {
 		return
 	}
-	if wt.run_for != app.weapon.shown {
+	if wt.run_for != app.weapon.read_count {
 		// Another weapon or type: its own distance, unless one was set.
-		if wt.run_for != nil && !wt.scripted {
+		if wt.run_for != 0 && !wt.scripted {
 			wt.distance = 0
 		}
 		test_restart(session)
@@ -518,7 +518,7 @@ weapon_range_scene :: proc(c: Camera3, distance: f32) {
 // the weapon.
 weapon_test_board :: proc(view: Camera3, session: ^usecases.Weapon_Session) {
 	c := test_turned(view)
-	if !weapon.stats_apply(session.setup.type) || wt.run_for == nil {
+	if !weapon.stats_apply(session.setup.type) || wt.run_for == 0 {
 		return
 	}
 	t := ui.theme
@@ -563,7 +563,7 @@ weapon_test_board :: proc(view: Camera3, session: ^usecases.Weapon_Session) {
 // The sight at the pointer: its bars stand where the spread now ends.
 weapon_test_sight :: proc(c: Camera3) {
 	session := weapon_session()
-	if session == nil || !weapon.stats_apply(session.setup.type) || wt.run_for == nil || wt.aim.x <= 0 {
+	if session == nil || !weapon.stats_apply(session.setup.type) || wt.run_for == 0 || wt.aim.x <= 0 {
 		return
 	}
 	if wt.sighted > 0.5 {
@@ -590,7 +590,7 @@ weapon_test_sight :: proc(c: Camera3) {
 
 // The magazine, what the attacks came to, and the last hit's damage.
 weapon_test_hud :: proc(session: ^usecases.Weapon_Session, c: Camera3, box: clay.BoundingBox) {
-	if !weapon.stats_apply(session.setup.type) || wt.run_for == nil {
+	if !weapon.stats_apply(session.setup.type) || wt.run_for == 0 {
 		return
 	}
 	t := ui.theme

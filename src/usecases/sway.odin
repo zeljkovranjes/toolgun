@@ -22,10 +22,8 @@ Sway_Session :: struct {
 	// ModelDoc's nodes are divided by.
 	unit_meters:  f32,
 	node_scale:   f32,
-	// The model's own loose-bone nodes, and the bones its other physics
-	// shapes sit on (a ragdoll's bodies).
+	// The model's own loose-bone nodes.
 	existing:     vmdl.Sway,
-	bodies:       []string,
 	notes:        []string,
 	open_seconds: f64,
 }
@@ -76,33 +74,71 @@ sway_open :: proc(s: Services, path: string, engine_path: string, images := fals
 			return {}, read_error
 		}
 	}
-	// Every other shape's bone has a body a chain can hang from.
-	swayed := make(map[string]bool, context.temp_allocator)
-	for a in session.existing.anchors {
-		swayed[a.bone] = true
-	}
-	for g in session.existing.groups {
-		for shape in g.shapes {
-			swayed[shape.bone] = true
-		}
-	}
-	bodies := make([dynamic]string)
-	for shape in source.physics.shapes {
-		if !swayed[shape.bone] {
-			append(&bodies, shape.bone)
-		}
-	}
-	session.bodies = bodies[:]
 	session.notes = notes[:]
 	session.open_seconds = time.duration_seconds(time.tick_since(start))
 	return session, ""
 }
 
+// The bones with a body of the model's own, which chains can hang from and lie
+// on: those with a shape besides the ones in the loose-bone folders.
+@(private = "file")
+sway_own_bodies :: proc(physics: vmdl.Physics, existing: vmdl.Sway, allocator := context.allocator) -> []string {
+	tools := make(map[string]int, context.temp_allocator)
+	for a in existing.anchors {
+		tools[a.bone] += 1
+	}
+	for g in existing.groups {
+		for shape in g.shapes {
+			tools[shape.bone] += 1
+		}
+	}
+	bodies := make([dynamic]string, allocator)
+	for shape in physics.shapes {
+		if tools[shape.bone] > 0 {
+			tools[shape.bone] -= 1
+			continue
+		}
+		append(&bodies, shape.bone)
+	}
+	for mesh in physics.meshes {
+		append(&bodies, mesh.bone)
+	}
+	return bodies[:]
+}
+
+// The chains as nodes for a model with this text: beside the bodies it has.
+@(private)
+sway_nodes :: proc(s: Services, source: Retarget_Source, mapping: domain.Bone_Mapping, node_scale, unit_meters: f32, text: string, chains: []domain.Sway_Chain, height: f32, allocator := context.allocator) -> (nodes: vmdl.Sway, error: string) {
+	content := Content{s, source.roots}
+	doc: vmdl.Model
+	if doc, error = vmdl.read(text, {load_prefab, &content}, context.temp_allocator); error != "" {
+		return
+	}
+	existing: vmdl.Sway
+	if existing, error = vmdl.read_sway(text, context.temp_allocator); error != "" {
+		return
+	}
+	parts := domain.sway_parts(source.skeleton, source.meshes, chains, mapping, context.temp_allocator)
+	return domain.sway_modeldoc(chains, source.skeleton, height, node_scale, sway_own_bodies(doc.physics, existing, context.temp_allocator), allocator, parts, unit_meters), ""
+}
+
+SWAY_OLD_NOTE :: "An older Toolgun wrote this model's sway. Click Write sway once to repair it."
+
+// The same for the command line, which says it when it has not written.
+SWAY_OLD_NOTE_DRY :: "An older Toolgun wrote this model's sway. Run it without --dry-run to repair it."
+
 SWAY_UNSCALED_NOTE :: "An older Toolgun wrote this model's sway at the wrong size, so it moves wrongly in s&box. Write it again to fix it."
 
-// Whether SWAY_UNSCALED_NOTE is to be said of a model, until it is written.
-sway_unscaled :: proc(session: Sway_Session) -> bool {
-	return session.existing.unscaled && session.node_scale != 1
+// What is to be said of the sway a model has, until it is written again; "" for
+// nothing. dry is the command line's, which has no button to click.
+sway_outdated :: proc(session: Sway_Session, dry := false) -> string {
+	if session.existing.unscaled && session.node_scale != 1 {
+		return SWAY_UNSCALED_NOTE
+	}
+	if !domain.sway_outdated(session.existing) {
+		return ""
+	}
+	return dry ? SWAY_OLD_NOTE_DRY : SWAY_OLD_NOTE
 }
 
 // The model's chains: what its own nodes say when it has any, else what
@@ -110,7 +146,7 @@ sway_unscaled :: proc(session: Sway_Session) -> bool {
 sway_chains :: proc(session: Sway_Session, allocator := context.allocator) -> (chains: [dynamic]domain.Sway_Chain, height: f32) {
 	chains, height = domain.sway_detect(session.source.skeleton, session.source.meshes, session.mapping, allocator)
 	if len(session.existing.groups) > 0 {
-		domain.sway_apply_existing(&chains, session.existing, session.source.skeleton, height, session.node_scale, allocator)
+		domain.sway_apply_existing(&chains, session.existing, session.source.skeleton, session.source.meshes, height, session.node_scale, allocator)
 	}
 	return
 }
@@ -139,6 +175,9 @@ Sway_Chain_Edit :: struct {
 	twist:      Maybe(f32),
 	low:        Maybe(f32),
 	high:       Maybe(f32),
+	// The bone its far end is fastened to, "" to let it go.
+	has_end:    bool,
+	end:        string,
 }
 
 SWAY_EDIT_UNSET :: Sway_Chain_Edit{stiffness = -1, damping = -1}
@@ -174,7 +213,7 @@ sway_edit :: proc(session: Sway_Session, chains: ^[dynamic]domain.Sway_Chain, he
 				}
 			}
 			if at < 0 {
-				chain, ok := domain.sway_chain_from(skeleton, chains[:], bone, allocator)
+				chain, ok := domain.sway_chain_from(skeleton, session.source.meshes, chains[:], bone, height, allocator)
 				if !ok {
 					return fmt.aprintf("%s cannot start a chain: choose a non-control bone with a parent to hang from", e.bone, allocator = allocator)
 				}
@@ -206,8 +245,25 @@ sway_edit :: proc(session: Sway_Session, chains: ^[dynamic]domain.Sway_Chain, he
 				c.custom = true
 			}
 		}
-		if problem := sway_edit_hold(&c.hold, e); problem != "" {
+		if problem := sway_edit_hold(c, skeleton, e); problem != "" {
 			return fmt.aprintf("%s: %s", e.bone, problem, allocator = allocator)
+		}
+		if e.has_end {
+			if e.end != "" && c.hold.joint == .Null {
+				return fmt.aprintf("%s: end needs a joint: with joint=null nothing holds the chain", e.bone, allocator = allocator)
+			}
+			bone := -1
+			for b, i in skeleton.bones {
+				if e.end != "" && strings.equal_fold(b.name, e.end) {
+					bone = i
+				}
+			}
+			if e.end != "" && bone < 0 {
+				return fmt.aprintf("%s has no bone named %s", filepath.base(session.source.path), e.end, allocator = allocator)
+			}
+			if problem := domain.sway_fasten(c, skeleton, bone, height, session.unit_meters); problem != "" {
+				return strings.clone(problem, allocator)
+			}
 		}
 	}
 	return ""
@@ -216,9 +272,10 @@ sway_edit :: proc(session: Sway_Session, chains: ^[dynamic]domain.Sway_Chain, he
 // The joint's part of an edit; says which joint a setting belongs to when the
 // chain has another.
 @(private = "file")
-sway_edit_hold :: proc(h: ^domain.Sway_Hold, e: Sway_Chain_Edit) -> string {
+sway_edit_hold :: proc(c: ^domain.Sway_Chain, skeleton: domain.Skeleton, e: Sway_Chain_Edit) -> string {
+	h := &c.hold
 	if e.has_joint && e.joint != h.joint {
-		h^ = domain.SWAY_HOLDS[e.joint]
+		h^ = domain.sway_joint_hold(c^, e.joint)
 	}
 	moves := h.joint == .Revolute || h.joint == .Prismatic
 	if spring, set := e.spring.?; set {
@@ -231,7 +288,10 @@ sway_edit_hold :: proc(h: ^domain.Sway_Hold, e: Sway_Chain_Edit) -> string {
 		if !moves {
 			return "axis needs joint=revolute or prismatic"
 		}
-		h.axis = axis
+		if axis == .Width && c.out == {} {
+			return "axis=width needs a chain that is wide and flat"
+		}
+		domain.sway_turn_axis(c, skeleton, axis)
 	}
 	if swing, set := e.swing.?; set {
 		if h.joint != .Conical {
@@ -289,11 +349,20 @@ sway_write :: proc(s: Services, session: Sway_Session, chains: []domain.Sway_Cha
 	start := time.tick_now()
 	source := session.source
 	result.swayed, result.bones = domain.sway_counts(chains)
-	nodes := domain.sway_modeldoc(chains, source.skeleton, height, session.node_scale, session.bodies)
 	files := make([dynamic]Output_File)
 	notes := make([dynamic]string)
 	if result.bones > 0 {
 		append(&notes, SWAY_RUNTIME_NOTE)
+	}
+	for most, i in domain.sway_most_swings(chains, source.skeleton, height, context.temp_allocator) {
+		if most > 0 {
+			append(&notes, fmt.aprintf("%s swings %.1f times a second at most in s&box, not %g: more would shake it.", domain.sway_title(chains[i]), most, chains[i].settings.stiffness))
+		}
+	}
+	for c in chains {
+		if c.settings.on && domain.sway_end_name(c) != "" && !c.hold.loose {
+			append(&notes, fmt.aprintf("%s is fastened at both ends and springs back to its pose as well, which can fold it over at its end. Wire hangs between the two.", domain.sway_title(c)))
+		}
 	}
 
 	if source.kind != .VMDL {
@@ -320,6 +389,10 @@ sway_write :: proc(s: Services, session: Sway_Session, chains: []domain.Sway_Cha
 		text, ok := s.files.read_file(export.vmdl, context.temp_allocator)
 		if !ok {
 			return result, fmt.aprintf("cannot read %s", export.vmdl)
+		}
+		nodes, nodes_error := sway_nodes(s, source, session.mapping, session.node_scale, session.unit_meters, string(text), chains, height)
+		if nodes_error != "" {
+			return result, nodes_error
 		}
 		spliced, splice_error := vmdl.splice_sway(string(text), nodes)
 		if splice_error != "" {
@@ -361,7 +434,30 @@ sway_write :: proc(s: Services, session: Sway_Session, chains: []domain.Sway_Cha
 	}
 	append(&files, Output_File{path = path, kind = .Model, note = "loose-bone bodies and joints"})
 	result.files, result.notes = files[:], notes[:]
-	spliced, splice_error := vmdl.splice_sway(text, nodes)
+	// A bone sways or is part of a ragdoll: its other body makes way.
+	names := make([dynamic]string, context.temp_allocator)
+	for c in chains {
+		if c.settings.on && c.attach >= 0 {
+			for b in c.bones {
+				append(&names, vmdl.bone_name(source.skeleton.bones[b].name, context.temp_allocator))
+			}
+		}
+	}
+	cleared, dropped, drop_error := vmdl.drop_bodies(text, names[:])
+	if drop_error != "" {
+		return result, drop_error
+	}
+	if len(dropped) > 0 {
+		append(&notes, fmt.aprintf("The ragdoll's bodies on %s made way for Sway's. To have them back, clear Sway and write the ragdoll again.", strings.join(dropped, ", ", context.temp_allocator)))
+		result.notes = notes[:]
+	}
+	// What has a body is what the file says now: another window may have
+	// written a ragdoll since the model was opened.
+	nodes, nodes_error := sway_nodes(s, source, session.mapping, session.node_scale, session.unit_meters, cleared, chains, height)
+	if nodes_error != "" {
+		return result, nodes_error
+	}
+	spliced, splice_error := vmdl.splice_sway(cleared, nodes)
 	if splice_error != "" {
 		return result, splice_error
 	}

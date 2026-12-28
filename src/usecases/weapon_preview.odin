@@ -7,6 +7,7 @@ import "core:strings"
 import weapon "../domain/weapon"
 import "../formats/model"
 import "../formats/texture"
+import "../formats/vmdl"
 
 // What the Weapon Importer's preview draws besides the session: the file's
 // own arms with the weapon as the viewmodel bakes them (first person), the
@@ -151,7 +152,7 @@ weapon_thumbnail_draw :: proc(session: ^Weapon_Session, images: []model.Image, o
 			if tint, has := session.materials.materials[src].color_factor.?; has {
 				pixels := make([]u8, 4, context.temp_allocator)
 				for c, i in tint {
-					pixels[i] = u8(clamp(c, 0, 1) * 255 + 0.5)
+					pixels[i] = u8(vmdl.linear_to_srgb(clamp(c, 0, 1)) * 255 + 0.5)
 				}
 				pixels[3] = 255
 				sources[k] = {1, 1, pixels}

@@ -203,13 +203,16 @@ tool_is_open :: proc(tool: presenters.Tool) -> bool {
 // Why a tool cannot be opened now, or "". One already open stays reachable.
 tool_blocked :: proc(tool: presenters.Tool) -> string {
 	if tool == .Motion && !tool_is_open(tool) {
-		return motion_blocked()
+		return presenters.MOTIONBRICKS ? motion_blocked() : presenters.MOTIONBRICKS_DISABLED
 	}
 	return ""
 }
 
 // Opens a tool's window, or brings it to the front when it is open.
 tool_open :: proc(tool: presenters.Tool) {
+	if tool == .Motion && !presenters.MOTIONBRICKS {
+		return
+	}
 	switch tool {
 	case .Motion:
 		motion_open_window()

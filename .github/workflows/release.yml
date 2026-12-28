@@ -131,7 +131,7 @@ jobs:
           flags=()
           if [ "$RUNNER_OS" = Windows ]; then flags+=(-linker:msvc); fi
           odin test tests -out:build/publish-tests -vet -strict-style "${flags[@]}" \
-            -define:ODIN_TEST_NAMES=tests.publish_worker_distinguishes_startup_warnings_from_asset_errors,tests.a_compiled_model_is_found_under_its_lowercase_name,tests.a_prop_gets_collision_once
+            -define:ODIN_TEST_NAMES=tests.publish_worker_distinguishes_startup_warnings_from_asset_errors,tests.a_compiled_model_is_found_under_its_lowercase_name,tests.a_prop_gets_collision_once,tests.publish_sees_every_kind_of_collision
 
       - name: Check Source character imports and chibi landmarks
         run: |
@@ -183,12 +183,19 @@ jobs:
           odin test tests -out:build/hold-tests -vet -strict-style "${flags[@]}" \
             -define:ODIN_TEST_NAMES=tests.a_rifle_goes_from_one_hand_to_two,tests.the_hand_goes_to_the_grip_behind_the_magazine,tests.the_other_hand_holds_as_the_first,tests.a_sword_points_away_from_who_holds_it,tests.a_scaled_armature_keeps_its_size,tests.every_kind_of_item_finds_its_hands,tests.what_is_let_go_falls_and_lies_still,tests.adjustments_count_where_they_are_set,tests.the_front_hand_moves_along_the_barrel_without_jitter,tests.a_hold_is_saved_as_an_animation,tests.what_is_set_for_a_hold_survives_the_file,tests.the_movie_maker_button_is_added_and_updated,tests.the_characters_of_the_open_movie_are_listed,tests.a_hand_reaches_for_an_item_and_puts_it_back,tests.each_hand_holds_an_item_of_its_own,tests.a_hand_takes_a_part_away_and_brings_it_back,tests.a_corrected_grip_is_kept_with_the_item,tests.the_trigger_finger_goes_where_it_is_set,tests.two_carry_one_item,tests.a_carry_handle_is_on_top,tests.a_gun_in_one_hand_is_turned_upright
 
+      - name: Check that loose bones sway, hold together and leave ragdolls whole
+        run: |
+          flags=()
+          if [ "$RUNNER_OS" = Windows ]; then flags+=(-linker:msvc); fi
+          odin test tests -out:build/sway-tests -vet -strict-style "${flags[@]}" \
+            -define:ODIN_TEST_NAMES=tests.sway_nodes_hang_from_the_nearest_body,tests.sway_one_bone_switched_off_is_bridged,tests.sway_name_and_colour_survive_the_model,tests.sway_cut_chains_come_back_whole,tests.sway_folder_names,tests.sway_set_values,tests.sway_unmapped_strands_follow_the_tree,tests.sway_locomotion_and_controls_are_not_strands,tests.sway_only_trusts_an_upright_human,tests.sway_skin_filters_unweighted_branches,tests.sway_manual_chain_without_detections,tests.sway_explicit_wing_and_tip_round_trip,tests.spine_roles_avoid_joints_that_coincide,tests.sway_folder_names_keep_the_scale,tests.sway_joints_come_back_from_the_model,tests.sway_joint_frames,tests.sway_joint_set_values,tests.sway_halves_find_each_other_by_bone,tests.sway_hinge_limits_keep_their_side,tests.sway_old_and_new_folders_become_one,tests.sway_one_line_lists_keep_what_is_beside,tests.sway_flap_opens_away_from_the_body,tests.sway_presets_keep_a_joint_set_by_hand,tests.sway_names_flaps_and_wires,tests.sway_flap_and_wire_come_back_from_the_model,tests.sway_chains_hold_and_come_to_rest,tests.sway_stiffness_is_swings_a_second,tests.sway_stiffness_comes_back,tests.sway_old_models_are_repaired_by_a_write,tests.sway_flaps_lie_on_legs,tests.sway_wires_lie_on_the_back,tests.sway_other_flaps_need_no_torso,tests.sway_makes_way_for_a_ragdoll,tests.sway_holds_on_to_the_ragdoll_above,tests.sway_leaves_the_ragdolls_joints_free,tests.sway_chains_weigh_by_real_size,tests.sway_straps_hang_only_down,tests.sway_backs_and_legs_of_other_rigs,tests.sway_tail_has_one_body,tests.sway_leftover_masses_are_cleared,tests.sway_limits_turn_with_the_axis,tests.sway_legs_hang_together,tests.sway_off_bone_takes_a_preset,tests.sway_preview_spring_is_steady,tests.sway_ends_are_fastened,tests.sway_slanted_flap_has_its_own_hinge,tests.sway_bones_in_one_place_keep_clear,tests.two_weapons_with_one_file_name_keep_apart
+
       - name: Check that breakable props are cut, written and replaced
         run: |
           flags=()
           if [ "$RUNNER_OS" = Windows ]; then flags+=(-linker:msvc); fi
           odin test tests -out:build/breakable-tests -vet -strict-style "${flags[@]}" \
-            -define:ODIN_TEST_NAMES=tests.breakable_pieces_add_up_to_the_model,tests.breakable_seed_decides_the_pieces,tests.breakable_mends_open_thin_and_inverted_parts,tests.breakable_follows_the_impact_and_breaks_twice,tests.breakable_reads_what_a_model_is_made_of,tests.breakable_model_is_written_and_replaced,tests.breakable_leaves_the_rest_of_a_model_alone,tests.breakable_settings_read_back
+            -define:ODIN_TEST_NAMES=tests.breakable_pieces_add_up_to_the_model,tests.breakable_seed_decides_the_pieces,tests.breakable_mends_open_thin_and_inverted_parts,tests.breakable_follows_the_impact_and_breaks_twice,tests.breakable_reads_what_a_model_is_made_of,tests.breakable_model_is_written_and_replaced,tests.breakable_leaves_the_rest_of_a_model_alone,tests.breakable_settings_read_back,tests.breakable_cuts_a_cube,tests.breakable_keeps_the_collision_a_model_has
 
       - name: Check that files convert to every format and back
         run: |
@@ -196,6 +203,20 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then flags+=(-linker:msvc); fi
           odin test tests -out:build/convert-tests -vet -strict-style "${flags[@]}" \
             -define:ODIN_TEST_NAMES=tests.a_converted_scene_stands_and_moves_as_it_did,tests.a_bvh_puts_the_joints_where_they_were,tests.files_convert_to_every_format_and_back,tests.what_a_format_cannot_hold_is_said,tests.an_animation_converts_without_its_mesh
+
+      - name: Check that tools leave ragdolls alone and read models as s&box does
+        run: |
+          flags=()
+          if [ "$RUNNER_OS" = Windows ]; then flags+=(-linker:msvc); fi
+          odin test tests -out:build/bodies-tests -vet -strict-style "${flags[@]}" \
+            -define:ODIN_TEST_NAMES=tests.lods_leave_a_ragdoll_alone,tests.collision_on_moving_bones_is_not_replaced,tests.lod_model_round_trips_through_its_vmdl,tests.asset_check_makes_no_collision_over_a_ragdoll,tests.asset_check_shows_the_editors_pictures,tests.ragdoll_shapes_alone_leave_sway_its_bodies,tests.disabled_nodes_are_not_in_the_model,tests.face_target_model_opens_its_mesh_file,tests.one_click_is_one_click_on_x11
+
+      - name: Check where tools write in a project and which model they start with
+        run: |
+          flags=()
+          if [ "$RUNNER_OS" = Windows ]; then flags+=(-linker:msvc); fi
+          odin test tests -out:build/project-tests -vet -strict-style "${flags[@]}" \
+            -define:ODIN_TEST_NAMES=tests.sway_set_by_hand_outlives_the_model_it_was_set_on,tests.a_project_beside_another_is_listed_by_its_file,tests.a_file_that_was_locked_is_read_again,tests.only_props_are_wanted_breakable,tests.a_small_list_tells_the_same_names_apart,tests.changes_by_hand_are_kept_until_they_are_written,tests.two_paths_can_name_one_file,tests.marks_count_what_a_model_has,tests.bones_tell_a_person_from_arms_and_clothes,tests.a_project_lists_what_its_models_are,tests.the_cache_keeps_what_a_list_did_not_read,tests.a_project_is_listed_again_only_when_it_changed,tests.a_list_puts_what_needs_work_first,tests.a_path_is_inside_its_own_project_only,tests.a_new_model_goes_into_the_project_or_stays_beside_its_file,tests.a_new_model_is_never_put_on_a_file_that_is_there,tests.a_file_behind_a_link_is_in_its_project,tests.a_tool_starts_with_a_model_it_can_read,tests.the_rigger_saves_into_the_open_project,tests.the_editor_follows_the_project,tests.an_incomplete_install_is_said_before_it_starts,tests.the_characters_of_the_open_movie_are_listed,tests.the_movie_maker_button_is_added_and_updated,tests.the_movie_maker_button_moves_out_of_libraries
 
       # Exercise HTTPS and repair on each OS without making every release
       # depend on Hugging Face availability or downloading 20 GB per runner.

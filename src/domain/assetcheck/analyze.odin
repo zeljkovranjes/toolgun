@@ -2,8 +2,11 @@ package assetcheck
 
 import "core:fmt"
 import "core:math"
+import "core:path/slashpath"
 import "core:slice"
 import "core:strings"
+
+import "../../formats/gltf"
 
 // Where assets are mounted from, in the engine's order: the project's own
 // Assets and its libraries' (checked, fixed), then what it reads but does
@@ -435,7 +438,24 @@ check_reference :: proc(a: ^Analysis, from: int, shown, file: string, facts: ^Fi
 	if extension_of(key) == "" {
 		return
 	}
+	// A glTF names its buffer and images as URIs from its own folder. An asset
+	// path in their place would break it, so none is offered.
+	beside := !code && index.assets[from].ext == "gltf"
+	if beside {
+		path = slashpath.join({folder_of(index.assets[from].path), gltf.unescape_uri(path)}, context.temp_allocator)
+		key = strings.to_lower(path, context.temp_allocator)
+	}
+	shader := strings.has_suffix(key, ".shader") || strings.has_suffix(key, ".shader_c") || strings.equal_fold(ref.key, "shader")
 	r := resolve(index, path, key)
+	if !r.found && shader && !code {
+		for name in shader_files(path) {
+			if r = resolve(index, name, strings.to_lower(name, context.temp_allocator)); r.found {
+				// The engine finds it by this name: there is nothing to correct.
+				r.exact_case = true
+				break
+			}
+		}
+	}
 	if r.found {
 		if r.asset >= 0 {
 			append(&a.incoming[r.asset], Incoming{from, ref, file})
@@ -461,7 +481,9 @@ check_reference :: proc(a: ^Analysis, from: int, shown, file: string, facts: ^Fi
 				f.reason = fmt.aprintf("%s names %s with other capitals: it loads (s&box's compiler and resource system ignore case), but the path breaks anything that reads the file itself on Linux", ref.text, r.actual)
 			}
 			fixed := case_fixed(path, r.actual)
-			f.fix = repoint_fix(file, ref, fixed)
+			if !beside {
+				f.fix = repoint_fix(file, ref, fixed)
+			}
 			f.candidates = slice.clone([]string{fixed})
 			if r.asset >= 0 {
 				f.preview = index.assets[r.asset].file
@@ -470,7 +492,6 @@ check_reference :: proc(a: ^Analysis, from: int, shown, file: string, facts: ^Fi
 		}
 		return
 	}
-	shader := strings.has_suffix(key, ".shader") || strings.has_suffix(key, ".shader_c") || strings.equal_fold(ref.key, "shader")
 	f := Finding {
 		kind     = shader ? .Missing_Shader : .Missing_Reference,
 		severity = .Error,
@@ -501,7 +522,9 @@ check_reference :: proc(a: ^Analysis, from: int, shown, file: string, facts: ^Fi
 		if len(candidates) > 1 {
 			f.reason = fmt.aprintf("%s %s, which is not there; %d files have its name, the likeliest %s", where_text, path, len(candidates), candidates[0])
 		}
-		f.fix = repoint_fix(file, ref, candidates[0])
+		if !beside {
+			f.fix = repoint_fix(file, ref, candidates[0])
+		}
 		if target := resolve_candidate(index, candidates[0]); target >= 0 {
 			append(&a.incoming[target], Incoming{from, ref, file})
 		}

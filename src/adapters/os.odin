@@ -42,7 +42,7 @@ os_services :: proc() -> usecases.Services {
 			search_roots = search_roots,
 			executable_path = executable_path,
 		},
-		processes = {executables = running_executables, start = start_process, exec = exec_process, run = run_process, environment = program_environment, holders = holders, list = running_programs, converse = converse},
+		processes = {executables = running_executables, start = start_process, exec = exec_process, run = run_process, environment = program_environment, holders = holders, list = running_programs, close_windows = close_windows, converse = converse},
 		system = {read = read_system, threads = system_threads, available_memory = available_memory},
 		http = {get_all = http_get_all, request = http_request},
 		steam = {begin_login = steam_begin_login, end_login = steam_end_login},
@@ -247,7 +247,11 @@ absolute_path :: proc(path: string, allocator: runtime.Allocator) -> string {
 same :: proc(a, b: string) -> bool {
 	info_a, err_a := os.stat(a, context.temp_allocator)
 	info_b, err_b := os.stat(b, context.temp_allocator)
-	return err_a == nil && err_b == nil && os.same_file(info_a, info_b)
+	if err_a != nil || err_b != nil {
+		return false
+	}
+	// Windows compares their paths, and takes no notice of upper and lower case.
+	return os.same_file(info_a, info_b) || ODIN_OS == .Windows && strings.equal_fold(info_a.fullpath, info_b.fullpath)
 }
 
 @(private = "file")

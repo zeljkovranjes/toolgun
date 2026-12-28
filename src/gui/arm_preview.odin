@@ -493,9 +493,14 @@ arm_preview_popup :: proc(delta: f32) {
 			preview_canvas()
 			preview_legend()
 			preview_transport(frames, fps, duration)
-			if d := preview_data(); d != nil {
-				for note in d.notes {
-					label(note, t.text_muted, SIZE_SMALL)
+			if d := preview_data(); d != nil && len(d.notes) > 0 {
+				if clay.UI(clay.ID("arm-preview-notes"))({
+					layout = {sizing = {grow(), clay.SizingFit({max = px(72)})}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
+					clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+				}) {
+					for note in d.notes {
+						label(note, t.text_muted, SIZE_SMALL)
+					}
 				}
 			}
 			blocked := arm_blocked(preview.row)
@@ -547,6 +552,9 @@ preview_toolbar :: proc() {
 		}
 		if button("arm-preview-weapon-model", "Weapon model…") {
 			dialog_open_file(.Arm_Weapon)
+		}
+		if row := model_list_menu(.Arm_Weapon, "arm-preview-weapons", "Weapons of this project", 176); row != nil {
+			arm_preview_weapon(row.path)
 		}
 		_ = checkbox("arm-preview-ghost", &preview.ghost)
 		label("Show source", t.text, SIZE_SMALL, wrap = .None)
@@ -781,7 +789,9 @@ arm_preview_draw :: proc(box: clay.BoundingBox, _: Arm_Preview_Draw) {
 		q := basis_of(-dir)
 		v.fwd, v.left, v.up = domain.arm_rotate(q, {1, 0, 0}), domain.arm_rotate(q, {0, 1, 0}), domain.arm_rotate(q, {0, 0, 1})
 	}
-	v.focal = box.width / 2 / math.tan(math.to_radians(fov) / 2)
+	// Across a 16:9 screen: a wider preview shows more beside it, not less
+	// above and below.
+	v.focal = min(box.width, box.height * 16 / 9) / 2 / math.tan(math.to_radians(fov) / 2)
 
 	if !preview.skeleton || preview.weapon {
 		draw_meshes(box, v, d, target, moved, t)

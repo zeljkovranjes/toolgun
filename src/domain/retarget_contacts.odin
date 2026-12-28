@@ -233,6 +233,79 @@ foot_contacts_pass :: proc(job: ^Retarget_Job, clip: ^Clip, report: ^Retarget_Re
 	}
 }
 
+// The pass on a clip that ends on its first pose, with the round before and the one
+// after: a foot planted across the clip's ends is pinned once, so the last
+// frame stays the first. On the clip alone each end had a pin of its own, and
+// a walk that looped came out open. Any other clip is taken as it is.
+foot_contacts_round_pass :: proc(job: ^Retarget_Job, clip: ^Clip, report: ^Retarget_Report) {
+	// The last frame must be the first again, not one short of it.
+	SAME_DEGREES :: 2
+	from, _ := loop_seam(job.source, job.source_clip, -1, {}, true)
+	onto, _ := loop_seam(job.target, clip^, -1, {}, true)
+	if min(clip.frames, job.source_clip.frames) < 3 || max(from, onto) > SAME_DEGREES {
+		foot_contacts_pass(job, clip, report)
+		return
+	}
+	rounds := job^
+	rounds.source_clip, _ = three_rounds(job.source, job.source_clip, job.source_profile)
+	three, travel := three_rounds(job.target, clip^, job.target_profile)
+	foot_contacts_pass(&rounds, &three, report)
+	report.foot_contacts.contacts = (report.foot_contacts.contacts + 2) / 3
+
+	n := clip.bone_count
+	first := (clip.frames - 1) * n
+	copy(clip.rotations, three.rotations[first:])
+	copy(clip.translations, three.translations[first:])
+	for bone, b in job.target.bones[:min(n, len(job.target.bones))] {
+		if bone.parent < 0 {
+			for f in 0 ..< clip.frames {
+				clip.translations[f * n + b] -= travel
+			}
+		}
+	}
+	if legs := len(rounds.planted_feet.slots); legs > 0 {
+		weight := rounds.planted_feet.weight[(clip.frames - 1) * legs:]
+		job.planted_feet = {rounds.planted_feet.slots, weight[:clip.frames * legs]}
+	}
+}
+
+// A clip that ends on its first pose, three times on end, and how far it goes along the
+// ground in one. The last frame of a round is the first of the next.
+@(private = "file")
+three_rounds :: proc(skeleton: Skeleton, clip: Clip, profile: Body_Profile) -> (three: Clip, travel: [3]f32) {
+	temp := context.temp_allocator
+	n, round := clip.bone_count, clip.frames - 1
+	if len(profile.trunk) > 0 && len(profile.trunk[0].bones) > 0 {
+		hips := profile.trunk[0].bones[0]
+		world := make([]Transform, len(skeleton.bones), temp)
+		global_pose(skeleton, clip, 0, world)
+		start := world[hips].translation
+		global_pose(skeleton, clip, round, world)
+		travel = horizontal(world[hips].translation - start, profile.up)
+	}
+	three = clip
+	three.frames = 3 * round + 1
+	three.translations = make([][3]f32, three.frames * n, temp)
+	three.rotations = make([]quaternion128, three.frames * n, temp)
+	scaled := len(clip.scales) == len(clip.translations)
+	three.scales = scaled ? make([][3]f32, three.frames * n, temp) : nil
+	for f in 0 ..< three.frames {
+		k := min(f / round, 2)
+		from := (f - k * round) * n
+		copy(three.rotations[f * n:][:n], clip.rotations[from:][:n])
+		copy(three.translations[f * n:][:n], clip.translations[from:][:n])
+		if scaled {
+			copy(three.scales[f * n:][:n], clip.scales[from:][:n])
+		}
+		for bone, b in skeleton.bones[:min(n, len(skeleton.bones))] {
+			if bone.parent < 0 {
+				three.translations[f * n + b] += travel * f32(k)
+			}
+		}
+	}
+	return
+}
+
 // The union of two sets of intervals on frames frames, and whether b adds a frame to a.
 @(private = "file")
 merge_intervals :: proc(a, b: []Contact_Interval, frames: int) -> (merged: []Contact_Interval, grew: bool) {
