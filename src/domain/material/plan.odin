@@ -52,6 +52,8 @@ Job_Result :: struct {
 	confidence: f32,
 	flipped:    bool,
 	error:      string,
+	// The error is a source image that cannot be read, not a failed write.
+	unreadable: bool,
 	seconds:    f64,
 }
 

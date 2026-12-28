@@ -90,6 +90,9 @@ Material :: struct {
 	alpha_cutoff: f32,
 	// Both faces are seen; a single-sided material hides its back faces.
 	double_sided: bool,
+	// Its place in the file, from 1: names need not be there or be the only
+	// one. 0 where the reader says none.
+	id:           int,
 }
 
 // A run of a mesh's triangles drawn with one material.

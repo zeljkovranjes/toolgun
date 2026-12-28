@@ -129,7 +129,8 @@ vmat_text :: proc(m: Material, r: Resolved, allocator := context.allocator) -> s
 	// The colour factor is the tint a texture is multiplied by (linear in the
 	// shader, sRGB in the file); without a texture it is the colour itself.
 	tint := [4]f32{1, 1, 1, 0}
-	if s[.Color] != "" {
+	// Specular-glossiness has it in its made colour already.
+	if s[.Color] != "" && !m.spec_gloss {
 		f := m.color_factor.rgb
 		tint = {linear_to_srgb(f.r), linear_to_srgb(f.g), linear_to_srgb(f.b), 0}
 	}

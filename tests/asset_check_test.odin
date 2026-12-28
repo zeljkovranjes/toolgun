@@ -379,6 +379,53 @@ asset_check_compiles_only_what_stays :: proc(t: ^testing.T) {
 	}
 }
 
+// A compiled file the compiler replaced is put back by undo, and one it made
+// is removed.
+@(test)
+asset_check_undo_puts_compiled_files_back :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	dir := broken_project(t)
+	defer os.remove_all(dir)
+	engine := join(dir, "sbox")
+	when ODIN_OS == .Windows {
+		put_file(t, join(engine, "bin", "managed", "contentworker.exe"), "")
+	} else {
+		put_file(t, join(engine, "sbox"), "")
+		put_file(t, join(engine, "bin", "managed", "contentworker"), "")
+	}
+	put_file(t, join(engine, "core", "shaders", "standard.shader"), "")
+	scene := join(dir, "Assets", "scenes", "main.scene_c")
+	floor := join(dir, "Assets", "materials", "floor.vmat_c")
+	put_file(t, scene, "compiled before")
+	s := adapters.os_services()
+	s.processes.list = nil
+	s.processes.run = proc(command: []string, working_directory: string, on_line: usecases.Line_Handler, progress: ^usecases.Progress) -> (int, string) {
+		file := command[len(command) - 1]
+		return os.exists(file) && os.write_entire_file(strings.concatenate({file, "_c"}, context.temp_allocator), "compiled now") == nil ? 0 : 1, ""
+	}
+	report, error := usecases.asset_check(s, {path = dir, engine = engine, no_cache = true})
+	testing.expect_value(t, error, "")
+	defer usecases.asset_check_free(&report)
+	all := make([dynamic]int)
+	for f, i in report.findings {
+		if f.fix.kind != .None {
+			append(&all, i)
+		}
+	}
+	_, fix_error := usecases.asset_check_fix(s, &report, {findings = all[:], engine = engine})
+	testing.expect_value(t, fix_error, "")
+	testing.expect_value(t, read_text(scene), "compiled now")
+	testing.expect(t, os.exists(floor))
+	undone, undo_error := usecases.asset_check_undo(s, dir)
+	testing.expect_value(t, undo_error, "")
+	testing.expect_value(t, len(undone.errors), 0)
+	testing.expect_value(t, read_text(scene), "compiled before")
+	testing.expect(t, !os.exists(floor))
+}
+
 // An addon with no parent game is mounted by others: its unused files are
 // listed, but go to the quarantine only when asked.
 @(test)

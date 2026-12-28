@@ -603,7 +603,7 @@ lod_write_new :: proc(s: Services, session: Lod_Session, result: Lod_Result, req
 	}
 	layout := output_layout(out)
 	prefix := sbox_path({layout.prefix, stem})
-	materials := plan_materials(s, source, folder, prefix, keep_colors = true)
+	materials := plan_materials(s, source, folder, prefix, keep_colors = true, names_only = true)
 	skeleton := source.skeleton
 	if domain.skeleton_scaled(skeleton) {
 		skeleton = domain.rigid_skeleton(skeleton)

@@ -458,7 +458,7 @@ face_write :: proc(s: Services, target: ^Face_File, result: ^Face_Result, to: st
 	} else if domain.skeleton_scaled(skeleton) {
 		skeleton = domain.rigid_skeleton(skeleton, context.temp_allocator)
 	}
-	if write_error := write_materials(s, source, materials); write_error != "" {
+	if write_error := write_materials(s, source, materials, &written.files); write_error != "" {
 		return written, write_error
 	}
 	frames := make([dynamic]vmdl.Morph_Frame, 0, len(result.visemes), context.temp_allocator)

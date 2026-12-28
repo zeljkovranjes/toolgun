@@ -1610,6 +1610,7 @@ read_material :: proc(s: ^Loaded, material: int, textures: ^[dynamic]model.Textu
 	// TransparencyFactor means): the texture's own alpha decides.
 	result := model.Material {
 		name         = o.name,
+		id           = material + 1,
 		base_color   = {clamp(color.x, 0, 1), clamp(color.y, 0, 1), clamp(color.z, 0, 1), 1},
 		texture      = -1,
 		alpha        = .Auto,
