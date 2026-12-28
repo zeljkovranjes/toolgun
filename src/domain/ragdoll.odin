@@ -335,6 +335,10 @@ Ragdoll_Options :: struct {
 	percentile:    f32,
 	capsules_only: bool,
 	no_hitboxes:   bool,
+	// Bones that sway (their chains' bodies are Sway's): no humanoid's body is
+	// on one, and the bodies of another rig leave them and what hangs from
+	// them out.
+	swayed:        []int,
 }
 
 Ragdoll :: struct {
@@ -456,6 +460,30 @@ ragdoll_build :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping,
 	case .Chain:
 	case .Auto:
 		humanoid = humanoid_missing(mapping) == "" && upright(rig, mapping)
+	}
+
+	if !humanoid && len(options.swayed) > 0 {
+		loose := make([]bool, n, context.temp_allocator)
+		for bone in options.swayed {
+			loose[bone] = true
+		}
+		for b, i in skeleton.bones {
+			loose[i] ||= b.parent >= 0 && loose[b.parent]
+		}
+		kept := 0
+		for v in 0 ..< len(points) {
+			if !loose[strongest[v]] {
+				points[kept], strongest[kept], rigid[kept], influences[kept], weights[kept], areas[kept] = points[v], strongest[v], rigid[v], influences[v], weights[v], areas[v]
+				kept += 1
+			}
+		}
+		resize(&points, kept)
+		resize(&strongest, kept)
+		resize(&rigid, kept)
+		resize(&influences, kept)
+		resize(&weights, kept)
+		resize(&areas, kept)
+		append(&notes, fmt.aprintf("%d bones that sway are left out: Sway has bodies on them", len(options.swayed)))
 	}
 
 	// The bodies, parents first.

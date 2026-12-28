@@ -77,8 +77,10 @@ publish_check_model :: proc(s: Services, model_path, engine_path: string, alloca
 	}
 	if text, ok := s.files.read_file(check.model, context.temp_allocator); ok {
 		if bodies, read_error := model_bodies(s, content_roots(s, check.model, engine_path), string(text), context.temp_allocator); read_error == "" {
-			check.has_ragdoll = bodies.shapes > 0 && bodies.joints > 0
-			check.has_collision = bodies.shapes > 0
+			// Sway's bodies are neither.
+			own := bodies.shapes - bodies.swayed_shapes
+			check.has_ragdoll = own > 0 && bodies.joints > bodies.swayed_joints
+			check.has_collision = own > 0
 		} else {
 			append(&problems, fmt.aprintf("The model could not be read: %s", read_error))
 		}

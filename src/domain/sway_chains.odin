@@ -201,6 +201,12 @@ SWAY_LIGHTEST :: 0.0001
 @(private = "file")
 SWAY_FIRMEST :: 70
 
+// How many times what the chains weigh the tool's own bodies do together where
+// they hang on no ragdoll. Eight skirt strips on one body fly apart at 2, and
+// hold at 4.
+@(private = "file")
+SWAY_OUTWEIGHS :: 6
+
 // What a body weighs that is there only for a chain to lie on (kilograms; 0
 // would leave it its shape's weight).
 @(private = "file")
@@ -527,32 +533,50 @@ SWAY_TORSO_SIDE :: 0.12
 // has there, or as the Human's where it has none (clothing).
 @(private = "file")
 sway_torso :: proc(parts: ^[dynamic]Sway_Part, rig: Rig, meshes: []Mesh, mapping: Bone_Mapping) {
-	hips, top := mapping.bones[.Hips], mapping.bones[.Neck]
+	hips, neck, head := mapping.bones[.Hips], mapping.bones[.Neck], mapping.bones[.Head]
 	for name, i in rig.names {
-		if hips < 0 && !name.helper && name.kind == .Hips {
-			hips = i
+		if name.helper {
+			continue
 		}
-		if top < 0 && !name.helper && name.kind == .Neck {
-			top = i
-		}
-	}
-	spine := make([dynamic]int, 0, 8, context.temp_allocator)
-	at := top
-	for at >= 0 && at != hips {
-		at = rig.skeleton.bones[at].parent
-		if at >= 0 {
-			inject_at(&spine, 0, at)
+		#partial switch name.kind {
+		case .Hips:
+			hips = hips < 0 ? i : hips
+		case .Neck:
+			neck = neck < 0 ? i : neck
+		case .Head:
+			head = head < 0 ? i : head
 		}
 	}
-	if at < 0 || len(spine) < 2 {
+	top := neck >= 0 ? neck : head
+	if top < 0 {
 		return
 	}
-	base := rig.position[hips]
-	length := linalg.length(rig.position[top] - base)
+	line := make([dynamic]int, 0, 8, context.temp_allocator)
+	for at := rig.skeleton.bones[top].parent; at >= 0; at = rig.skeleton.bones[at].parent {
+		inject_at(&line, 0, at)
+	}
+	first, found_hips := slice.linear_search(line[:], hips)
+	if !found_hips {
+		// The hips stand beside the spine: it starts with its own first bone.
+		for first = 0; first < len(line) && line[first] != mapping.bones[.Spine_1] && rig.names[line[first]].kind != .Spine; {
+			first += 1
+		}
+	}
+	spine := line[first:]
+	if len(spine) < 2 {
+		return
+	}
+	base := rig.position[spine[0]]
+	crown := rig.position[top]
+	if neck < 0 {
+		// Where the Human's neck is on the way to its head.
+		crown = base + (crown - base) * 0.86
+	}
+	length := linalg.length(crown - base)
 	if length <= 0 {
 		return
 	}
-	along := (rig.position[top] - base) / length
+	along := (crown - base) / length
 	left := linalg.normalize(rig.left - along * linalg.dot(rig.left, along))
 	front := linalg.cross(left, along)
 
@@ -566,12 +590,12 @@ sway_torso :: proc(parts: ^[dynamic]Sway_Part, rig: Rig, meshes: []Mesh, mapping
 	depths := make([]Depth, len(spine), context.temp_allocator)
 	for m in meshes {
 		for v in 0 ..< min(len(m.joints), len(m.weights), len(m.positions)) {
-			k, found := slice.linear_search(spine[:], sway_strongest(m, v, len(rig.position)))
+			k, found := slice.linear_search(spine, sway_strongest(m, v, len(rig.position)))
 			if !found {
 				continue
 			}
 			off := m.positions[v] - rig.position[spine[k]]
-			next := k + 1 < len(spine) ? rig.position[spine[k + 1]] : rig.position[top]
+			next := k + 1 < len(spine) ? rig.position[spine[k + 1]] : crown
 			way := next - rig.position[spine[k]]
 			share := linalg.dot(off, along) / max(linalg.dot(way, along), length * 0.01)
 			if k == len(spine) - 1 && share > 0.5 {
@@ -589,7 +613,7 @@ sway_torso :: proc(parts: ^[dynamic]Sway_Part, rig: Rig, meshes: []Mesh, mapping
 		}
 	}
 	for bone, k in spine {
-		from, to := rig.position[bone], k + 1 < len(spine) ? rig.position[spine[k + 1]] : rig.position[top]
+		from, to := rig.position[bone], k + 1 < len(spine) ? rig.position[spine[k + 1]] : crown
 		place := linalg.dot((from + to) / 2 - base, along) / length
 		human := SWAY_TORSO[0]
 		for step in 1 ..< len(SWAY_TORSO) {
@@ -658,6 +682,26 @@ sway_lies_on :: proc(c: Sway_Chain, part: Sway_Part, parts: []Sway_Part, skeleto
 	return c.preset == .Wire || c.preset == .Ribbon || c.preset == .Charm || c.preset == .Hair
 }
 
+// Whether a chain's bone at place k is jointed to a bone's body: the two do not
+// collide then.
+sway_shares_joint :: proc(c: Sway_Chain, k, bone: int) -> bool {
+	return k == 0 && c.attach == bone || k == len(c.bones) - 1 && sway_end_name(c) != "" && c.end.bone == bone
+}
+
+// The parts of the body that chains lie on, as thick as their bodies are.
+sway_rests :: proc(parts: []Sway_Part, chains: []Sway_Chain, skeleton: Skeleton, height: f32, allocator := context.allocator) -> []Sway_Part {
+	position := sway_rest_positions(skeleton)
+	out := make([dynamic]Sway_Part, allocator)
+	for part in parts {
+		if radius := sway_part_radius(part, parts, chains, skeleton, position, height); radius > 0 {
+			thick := part
+			thick.radius = radius
+			append(&out, thick)
+		}
+	}
+	return out[:]
+}
+
 // How thick a part's body is: so that chains lie on the skin, less a flat
 // chain's own thickness; 0 where none that is to lie there comes near, or where
 // one would start out inside it.
@@ -676,12 +720,8 @@ sway_part_radius :: proc(part: Sway_Part, parts: []Sway_Part, chains: []Sway_Cha
 			continue
 		}
 		lies := sway_lies_on(c, part, parts, skeleton, hips)
-		if !lies && !part.torso {
-			continue
-		}
 		for _, k in c.bones {
-			// Bodies that share a joint do not collide.
-			if part.torso && (k == 0 && c.attach == part.bone || k == len(c.bones) - 1 && c.end.name != "" && c.end.bone == part.bone) {
+			if sway_shares_joint(c, k, part.bone) {
 				continue
 			}
 			a, b := sway_body(c, k, position, height)
@@ -1159,7 +1199,7 @@ sway_apply_existing :: proc(chains: ^[dynamic]Sway_Chain, sway: vmdl.Sway, skele
 		// Legacy folders have no preset word. Recognise unmodified
 		// settings, otherwise use the bone's own suggestion as the base.
 		for word, preset in SWAY_PRESET_WORDS {
-			if word == presets[i] || presets[i] == "" && sway_same(c.settings, sway_preset_settings(preset, c.length, height)) {
+			if word == presets[i] || presets[i] == "" && sway_same(c.settings, sway_sized((older[i] ? SWAY_OLD_PRESETS : SWAY_PRESETS)[preset], c.length, height)) {
 				c.preset = preset
 				break
 			}
@@ -1168,6 +1208,16 @@ sway_apply_existing :: proc(chains: ^[dynamic]Sway_Chain, sway: vmdl.Sway, skele
 			c.preset = sway_hint(c.name, .None, false).preset
 			if c.preset == .Off {
 				c.preset = .Hair
+			}
+		}
+		if was := SWAY_OLD_PRESETS[c.preset]; older[i] && springs_of[i] && was.on {
+			// An old preset becomes today's; one tuned by hand is as much
+			// stiffer or softer than today's as it was than the old one.
+			if sway_same(c.settings, sway_sized(was, c.length, height)) {
+				c.settings = sway_preset_settings(c.preset, c.length, height)
+			} else {
+				stiffness := c.settings.stiffness * SWAY_PRESETS[c.preset].stiffness / was.stiffness
+				c.settings.stiffness = clamp(math.round(stiffness * 100) / 100, SWAY_STIFFNESS_RANGE[0], SWAY_STIFFNESS_RANGE[1])
 			}
 		}
 		// A loose chain's model says nothing of the stiffness it had, one
@@ -1215,14 +1265,13 @@ sway_apply_existing :: proc(chains: ^[dynamic]Sway_Chain, sway: vmdl.Sway, skele
 // The chains as ModelDoc's nodes, in the mesh file's units (model units
 // divided by node_scale): a capsule on each bone of a swayed chain and what
 // holds it to the body before it, a soft weld softer towards the chain's end
-// with the chain's joint beside it, in a folder under the chain's name. A chain's first bone is held to the bone it hangs
-// from; bodies names the bones with a body besides (a ragdoll's). A bone it
+// with the chain's joint beside it, in a folder under the chain's name. A
+// chain's first bone is held to the bone it hangs from; bodies names the bones with a body besides (a ragdoll's). A bone it
 // hangs from without one gets a small body of the tool's own: it follows the
 // animation, and a stiff weld to the nearest body above it (the stiffest
 // spring s&box's own hair uses) has a ragdoll carry it. A bone switched off
 // inside a chain is held that way too. parts are the body's own, for
-// the chains beside them to lie on (sway_part_radius); they weigh next to
-// nothing.
+// the chains beside them to lie on (sway_part_radius).
 sway_modeldoc :: proc(chains: []Sway_Chain, skeleton: Skeleton, height, node_scale: f32, bodies: []string, allocator := context.allocator, parts: []Sway_Part = nil) -> (out: vmdl.Sway) {
 	context.allocator = allocator
 	n := len(skeleton.bones)
@@ -1260,12 +1309,25 @@ sway_modeldoc :: proc(chains: []Sway_Chain, skeleton: Skeleton, height, node_sca
 	base := -1
 	// What the tool's own bodies fill.
 	solid := make([dynamic]Sway_Part, context.temp_allocator)
-	nearest :: proc(skeleton: Skeleton, has_body: []bool, bone: int) -> int {
-		p := skeleton.bones[bone].parent
-		for p >= 0 && !has_body[p] {
-			p = skeleton.bones[p].parent
+	// The body each of them moves with: the model's or a chain's it is held
+	// to, -1 for none.
+	rides := make([]int, n, context.temp_allocator)
+	slice.fill(rides, -1)
+	// The nearest body above a bone, else the model's first below it.
+	nearest :: proc(skeleton: Skeleton, has_body, model_has: []bool, bone: int) -> int {
+		for p := skeleton.bones[bone].parent; p >= 0; p = skeleton.bones[p].parent {
+			if has_body[p] {
+				return p
+			}
 		}
-		return p
+		for has, i in model_has {
+			for p := skeleton.bones[i].parent; has && p >= 0; p = skeleton.bones[p].parent {
+				if p == bone {
+					return i
+				}
+			}
+		}
+		return -1
 	}
 	// A stiff hold of one body to another, at the bone it is for.
 	hold :: proc(skeleton: Skeleton, world: []Transform, held, bone: int, k: f32) -> vmdl.Physics_Joint {
@@ -1290,11 +1352,14 @@ sway_modeldoc :: proc(chains: []Sway_Chain, skeleton: Skeleton, height, node_sca
 			if has_body[above] {
 				continue
 			}
-			held := nearest(skeleton, has_body, above)
+			held := nearest(skeleton, has_body, model_has, above)
 			has_body[above] = true
 			if held < 0 {
 				held = base
 				base = base < 0 ? above : base
+			}
+			if held >= 0 {
+				rides[above] = model_has[held] || swayed[held] ? held : rides[held]
 			}
 			radius := height * (end == 0 ? 0.03 : 0.01)
 			if held >= 0 && swayed[held] {
@@ -1368,27 +1433,34 @@ sway_modeldoc :: proc(chains: []Sway_Chain, skeleton: Skeleton, height, node_sca
 			point1 = bone_local(world[part.bone], part.to) * k,
 		})
 		append(&solid, Sway_Part{part.bone, part.from, part.to, radius, part.torso})
-		if len(part_markups) == 0 || part_markups[len(part_markups) - 1].body != name {
-			append(&part_markups, vmdl.Body_Markup{body = name, mass = SWAY_WEIGHTLESS})
-		}
 		if has_body[part.bone] {
 			// A chain hangs from it: it is held already.
 			continue
 		}
-		held := nearest(skeleton, has_body, part.bone)
+		held := nearest(skeleton, has_body, model_has, part.bone)
 		if held < 0 {
 			held = base
 		}
 		if held >= 0 {
+			rides[part.bone] = model_has[held] || swayed[held] ? held : rides[held]
 			append(&anchor_joints, hold(skeleton, world, held, part.bone, k))
 		}
 		has_body[part.bone] = true
 	}
-	// Two of them that overlap are held to each other as well: only bodies that
-	// share a joint do not push each other away.
-	for a, i in solid {
-		others: for b in solid[i + 1:] {
-			if a.bone == b.bone || sway_apart(a.from, a.to, b.from, b.to) >= a.radius + b.radius {
+	// Only bodies that share a joint do not push each other away. Two that
+	// overlap are held to each other as well where they move together; two that
+	// ride on different bodies are made thin enough not to touch, as a hold
+	// would lock the joint between those.
+	for &a, i in solid {
+		others: for &b, o in solid[i + 1:] {
+			apart := sway_apart(a.from, a.to, b.from, b.to)
+			if a.bone == b.bone || apart >= a.radius + b.radius {
+				continue
+			}
+			if rides[a.bone] != rides[b.bone] {
+				less := max(0.95 * apart / (a.radius + b.radius), 0.01)
+				a.radius, b.radius = a.radius * less, b.radius * less
+				anchors[i].radius, anchors[i + 1 + o].radius = a.radius * k, b.radius * k
 				continue
 			}
 			joint := hold(skeleton, world, a.bone, b.bone, k)
@@ -1398,6 +1470,32 @@ sway_modeldoc :: proc(chains: []Sway_Chain, skeleton: Skeleton, height, node_sca
 				}
 			}
 			append(&anchor_joints, joint)
+		}
+	}
+	// Beside a ragdoll a body a chain lies on weighs nothing to speak of. With
+	// none, these bodies are all of the model there is to fall: together they
+	// outweigh its chains, or those throw them about.
+	whole: f32
+	for m in mass {
+		whole += m
+	}
+	alone := make([dynamic]string, context.temp_allocator)
+	for part, i in solid {
+		name := anchors[i].bone
+		switch {
+		case rides[part.bone] < 0:
+			if !slice.contains(alone[:], name) {
+				append(&alone, name)
+			}
+		case anchors[i].class == .Capsule && (len(part_markups) == 0 || part_markups[len(part_markups) - 1].body != name):
+			append(&part_markups, vmdl.Body_Markup{body = name, mass = SWAY_WEIGHTLESS})
+		}
+	}
+	if each := whole * SWAY_OUTWEIGHS / f32(max(len(alone), 1)); each > 0 {
+		// In two figures: the chains' weights come back from a file a hair off.
+		step := math.pow(10, math.floor(math.log10(each)) - 1)
+		for name in alone {
+			append(&part_markups, vmdl.Body_Markup{body = name, mass = math.ceil(each / step) * step})
 		}
 	}
 	return {anchors = anchors[:], anchor_joints = anchor_joints[:], groups = groups[:], anchor_markups = part_markups[:]}

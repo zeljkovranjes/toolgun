@@ -44,7 +44,7 @@ SWAY_PRESET_HELP := [domain.Sway_Preset]string {
 	.Wingtip  = "A small flick at the end of a wing. Add a whole wing by name.",
 	.Tentacle = "A long, slow bend with little rebound.",
 	.Flap     = "A pocket, holster or coat flap on a hinge: it opens away from the body. Raise the stiffness to 8 for one that stands up.",
-	.Wire     = "A wire, cable or hose that hangs from one end.",
+	.Wire     = "A wire, hose or strap that hangs loose. Fasten its end to hold it at both.",
 }
 
 SWAY_JOINT_NAMES := [domain.Sway_Joint]string {
