@@ -461,8 +461,12 @@ hold_live_answer :: proc(live: ^Hold_Live, request: string) -> (message: string,
 // open, by what it said last: one that is busy says nothing new for a while.
 @(private)
 hold_pending :: proc(s: Services, project: string) -> bool {
-	text, _ := s.files.read_file(join({hold_folder(project, context.temp_allocator), "characters.json"}, context.temp_allocator), context.temp_allocator)
-	return hold_live_parse(project, string(text), context.temp_allocator).pending
+	path := join({hold_folder(project, context.temp_allocator), "characters.json"}, context.temp_allocator)
+	text, read := s.files.read_file(path, context.temp_allocator)
+	// One that cannot be read is just being written.
+	pending := read ? hold_live_parse(project, string(text), context.temp_allocator).pending : s.files.kind(path) == .File
+	// Without the button nobody writes it any more.
+	return pending && hold_button(s, project) != .Missing
 }
 
 // Asks the editor for a character: it writes its motion and shows it. The

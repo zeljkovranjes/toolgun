@@ -1,7 +1,7 @@
 package usecases
 
-import "base:runtime"
 import "core:fmt"
+import "core:mem/virtual"
 import "core:path/filepath"
 import "core:strings"
 import "core:sync"
@@ -87,12 +87,12 @@ engine_missing :: proc(s: Services, engine: domain.Engine) -> string {
 @(private = "file")
 EDITOR_TITLE :: "s&box editor"
 
-// How long an editor that starts may take to show its window, and the user to
-// answer what it asks.
+// How long an editor may take from its start to its process, and from there to
+// its window, and the user to answer what it asks.
 Editor_Patience :: struct {
-	window, answer: time.Duration,
+	start, window, answer: time.Duration,
 }
-EDITOR_PATIENCE :: Editor_Patience{time.Minute, 10 * time.Minute}
+EDITOR_PATIENCE :: Editor_Patience{30 * time.Second, time.Minute, 10 * time.Minute}
 
 Switch_Progress :: struct {
 	// Counts once the editor was asked to close.
@@ -101,6 +101,10 @@ Switch_Progress :: struct {
 	// closes until it is applied or cancelled, or anyway is set.
 	held:       bool,
 	anyway:     bool,
+	// The new one was started, which can take a while to be seen.
+	started:    bool,
+	// Set for one that an earlier switch started and that may not be seen yet.
+	starting:   bool,
 }
 
 // The editor that has the project in folder open closes, which asks about
@@ -115,9 +119,16 @@ switch_editor :: proc(s: Services, engine: domain.Engine, folder, sbproj: string
 	if asked {
 		sync.atomic_store(&progress.count, 1)
 	}
+	// It may go on for as long as a change waits: each look has its own memory.
+	look: virtual.Arena
+	defer virtual.arena_destroy(&look)
+	if progress.starting {
+		editor_seen(s, folder, progress, patience.start, &look)
+	}
 	since := time.tick_now()
 	for first := !again;; first = false {
-		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+		virtual.arena_free_all(&look)
+		context.temp_allocator = virtual.arena_allocator(&look)
 		pids := editors_with_project(s, folder)
 		if len(pids) == 0 {
 			if first {
@@ -130,6 +141,9 @@ switch_editor :: proc(s: Services, engine: domain.Engine, folder, sbproj: string
 		if held {
 			since = time.tick_now()
 		} else if !asked {
+			if progress_cancelled(progress) {
+				return nil, "", true
+			}
 			// One that is still starting has no window yet.
 			able := false
 			if s.processes.close_windows != nil {
@@ -151,8 +165,27 @@ switch_editor :: proc(s: Services, engine: domain.Engine, folder, sbproj: string
 			return nil, "", true
 		}
 	}
-	if len(editors_with_project(s, filepath.dir(sbproj))) > 0 {
+	if len(editors_with_project(s, filepath.dir(sbproj))) > 0 || progress_cancelled(progress) {
 		return nil, "", true
 	}
-	return open_in_editor(s, engine, sbproj, allocator = allocator)
+	command, error, ok = open_in_editor(s, engine, sbproj, allocator = allocator)
+	if ok {
+		sync.atomic_store(&progress.held, false)
+		sync.atomic_store(&progress.started, true)
+		editor_seen(s, filepath.dir(sbproj), progress, patience.start, &look)
+	}
+	return
+}
+
+// Waits until an editor with the project runs, for as long as patience.
+@(private = "file")
+editor_seen :: proc(s: Services, folder: string, progress: ^Switch_Progress, patience: time.Duration, look: ^virtual.Arena) {
+	for since := time.tick_now(); time.tick_since(since) < patience && !progress_cancelled(progress); {
+		virtual.arena_free_all(look)
+		context.temp_allocator = virtual.arena_allocator(look)
+		if len(editors_with_project(s, folder)) > 0 {
+			return
+		}
+		time.sleep(300 * time.Millisecond)
+	}
 }

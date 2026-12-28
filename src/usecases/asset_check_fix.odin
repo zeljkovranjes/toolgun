@@ -271,29 +271,38 @@ editors_with_project :: proc(s: Services, project_dir: string) -> []int {
 		}
 		line := forward(p.command_line)
 		lower := strings.to_lower(line, context.temp_allocator)
-		if names_folder(line, folder) || names_folder(lower, windows) || ODIN_OS == .Windows && names_folder(lower, strings.to_lower(folder, context.temp_allocator)) || s.files.same != nil && s.files.same(project_named(line), folder) {
+		ours := false
+		if named, wine := project_named(line); named != "" {
+			// Not one in a folder inside.
+			ours = named == folder || (wine || ODIN_OS == .Windows) && strings.equal_fold(named, folder) || s.files.same != nil && s.files.same(named, folder)
+		} else {
+			ours = names_folder(line, folder) || names_folder(lower, windows) || ODIN_OS == .Windows && names_folder(lower, strings.to_lower(folder, context.temp_allocator))
+		}
+		if ours {
 			append(&pids, p.pid)
 		}
 	}
 	return pids[:]
 }
 
-// The folder of the project a command line names, which may be written through a
-// link; "" without one.
+// The folder of the .sbproj a command line names, which may be written through a
+// link, and whether that is Wine's path to it; "" without one.
 @(private = "file")
-project_named :: proc(line: string) -> string {
-	FLAG :: "-project"
+project_named :: proc(line: string) -> (folder: string, wine: bool) {
+	FLAG :: " -project"
 	at := strings.index(line, FLAG)
 	if at < 0 {
-		return ""
+		return
 	}
 	path := strings.trim_left(line[at + len(FLAG):], " =\"")
 	if ODIN_OS != .Windows {
 		// Wine's name for the whole disk.
+		whole := len(path)
 		path = strings.trim_prefix(strings.trim_prefix(path, "Z:"), "z:")
+		wine = len(path) < whole
 	}
 	end := strings.index(path, domain.PROJECT_EXTENSION)
-	return end < 0 ? "" : filepath.dir(path[:end])
+	return end < 0 ? "" : filepath.dir(path[:end]), wine
 }
 
 // Whether a command line has a path to folder or into it: my_game is not in

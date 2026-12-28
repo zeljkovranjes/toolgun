@@ -61,6 +61,11 @@ project_load :: proc(path: string, remember := false) {
 
 project_poll :: proc() {
 	s := &app.project
+	if job_done(s.moving) {
+		s.unmoved = strings.clone(s.moving.error, ui.ctx.allocator)
+		job_drop(&s.moving)
+		ui.again = true
+	}
 	if job_done(s.loading) {
 		job_drop(&s.shown)
 		s.shown, s.loading = s.loading, nil
@@ -71,14 +76,18 @@ project_poll :: proc() {
 				if s.switched {
 					go(.Project)
 				}
-			} else if directory != s.directory && !app.services.files.same(directory, s.directory) {
-				project_move_editor(directory)
-				s.directory, s.file = strings.clone(directory, ui.ctx.allocator), strings.clone(s.path, ui.ctx.allocator)
-				s.title = strings.clone(project_title(s.shown.project), ui.ctx.allocator)
-				s.opened += 1
-				for &w in windows {
-					w.again = true
+			} else {
+				if directory != s.directory && !app.services.files.same(directory, s.directory) {
+					project_move_editor(directory)
+					s.directory = strings.clone(directory, ui.ctx.allocator)
+					s.opened += 1
+					for &w in windows {
+						w.again = true
+					}
 				}
+				// The file and its title can be new in the same folder.
+				s.file = strings.clone(s.path, ui.ctx.allocator)
+				s.title = strings.clone(project_title(s.shown.project), ui.ctx.allocator)
 			}
 			projects_recent()
 		} else if s.switched {
@@ -86,11 +95,6 @@ project_poll :: proc() {
 			go(.Project)
 		}
 		s.switched = false
-		ui.again = true
-	}
-	if job_done(s.moving) {
-		s.unmoved = strings.clone(s.moving.error, ui.ctx.allocator)
-		job_drop(&s.moving)
 		ui.again = true
 	}
 	if job_done(s.opening) {
@@ -132,8 +136,11 @@ project_follow :: proc(seen: ^int) -> (directory: string, changed: bool) {
 @(private = "file")
 project_move_editor :: proc(directory: string) {
 	s := &app.project
-	from, title, asked := s.directory, s.title, false
-	if s.moving != nil {
+	from, title, asked, starting := s.directory, s.title, false, false
+	if s.moving != nil && sync.atomic_load(&s.moving.switching.started) {
+		// The one before is on its way in: it is waited for, then closed.
+		asked, starting = true, true
+	} else if s.moving != nil {
 		// Still on its way out of the one before, which may have been asked to close.
 		from, title = strings.clone(s.moving.folder, context.temp_allocator), strings.clone(s.moving.title, context.temp_allocator)
 		asked = usecases.progress_count(&s.moving.switching) > 0
@@ -148,6 +155,7 @@ project_move_editor :: proc(directory: string) {
 	job.folder = job_text(job, from)
 	job.title = job_text(job, title)
 	job.on = asked
+	job.switching.starting = starting
 	job.engine = app.engine
 	s.moving = job_go(job)
 }
@@ -184,6 +192,8 @@ project_bar :: proc() {
 	switch {
 	case held:
 		note, action = "Movie Maker has a change that is not applied.", "Close anyway"
+	case s.moving != nil && sync.atomic_load(&s.moving.switching.started):
+		note = "Starting s&box…"
 	case s.moving != nil && job_slow(s.moving, 500):
 		note, action = fmt_tprint("Closing ", s.moving.title, " in s&box…"), "Leave it open"
 		if s.moving.folder == project_directory() {
