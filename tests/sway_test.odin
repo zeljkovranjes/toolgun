@@ -1319,6 +1319,8 @@ sway_old_models_are_repaired_by_a_write :: proc(t: ^testing.T) {
 				for pass in 0 ..< 2 {
 					read, _ := vmdl.read_sway(text)
 					testing.expect(t, domain.sway_outdated(read) == (pass == 0))
+					testing.expect(t, strings.contains(usecases.sway_outdated({existing = read, node_scale = 1}), "Click") == (pass == 0))
+					testing.expect(t, !strings.contains(usecases.sway_outdated({existing = read, node_scale = 1}, dry = true), "Click"))
 					again := sway_test_chains(skeleton)
 					domain.sway_apply_existing(&again, read, skeleton, nil, 70, 1)
 					c := again[0]
@@ -1732,6 +1734,12 @@ sway_leaves_the_ragdolls_joints_free :: proc(t: ^testing.T) {
 	for j in sway.anchor_joints {
 		testing.expect(t, j.child == "pouch" && j.parent == "pelvis" || j.child == "holster" && j.parent == "thigh_L")
 	}
+	// However thin, each weighs what hangs from it.
+	testing.expect_value(t, len(sway.anchor_markups), 2)
+	for m in sway.anchor_markups {
+		hangs := sway.groups[m.body == "pouch" ? 0 : 1].markups[0].mass
+		testing.expectf(t, m.mass >= hangs * 0.99 && m.mass < hangs * 1.2, "%s: %v under %v", m.body, m.mass, hangs)
+	}
 	apart := linalg.length([3]f32{0, 8, -2} - {0, 7, 0})
 	testing.expect(t, sway.anchors[0].radius > 0 && sway.anchors[0].radius + sway.anchors[1].radius < apart)
 	// Without a ragdoll the two move as one, and are held together.
@@ -1741,6 +1749,32 @@ sway_leaves_the_ragdolls_joints_free :: proc(t: ^testing.T) {
 		linked ||= (j.child == "pouch" || j.parent == "pouch") && (j.child == "holster" || j.parent == "holster")
 	}
 	testing.expect(t, linked)
+}
+
+// Beside a ragdoll chains weigh what they do at the model's real size, by its
+// cube, as the ragdoll does; the springs stay as they are.
+@(test)
+sway_chains_weigh_by_real_size :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	skeleton := sway_skeleton()
+	chains := sway_test_chains(skeleton)
+	weight :: proc(sway: vmdl.Sway) -> (whole: f32) {
+		for m in sway.groups[0].markups {
+			whole += m.mass
+		}
+		return
+	}
+	person := domain.sway_modeldoc(chains[:], skeleton, 72, 1, {"pelvis"}, unit_meters = 0.0254)
+	free := domain.sway_modeldoc(chains[:], skeleton, 72, 1, nil, unit_meters = 0.0254)
+	testing.expect(t, abs(weight(person) / weight(free) - 1) < 0.01)
+	for inches in ([?]f32{18, 150}) {
+		sized := domain.sway_modeldoc(chains[:], skeleton, 72, 1, {"pelvis"}, unit_meters = 0.0254 * inches / 72)
+		want := math.pow(inches / 72, 3)
+		testing.expectf(t, abs(weight(sized) / weight(person) / want - 1) < 0.02, "%v in: %v of a person's, not %v", inches, weight(sized) / weight(person), want)
+		for j, i in sized.groups[0].joints {
+			testing.expect_value(t, j.angular_frequency, person.groups[0].joints[i].angular_frequency)
+		}
+	}
 }
 
 // A strap is a wire only where it hangs down from the body; one round the chin or
@@ -1772,6 +1806,15 @@ sway_straps_hang_only_down :: proc(t: ^testing.T) {
 		chains, _ := domain.sway_detect(skeleton, nil, m)
 		if testing.expectf(t, len(chains) == 1 && len(chains[0].bones) == c.bones, "%s: %d chains", c.name, len(chains)) {
 			testing.expectf(t, chains[0].preset == (c.wire ? domain.Sway_Preset.Wire : .Off), "%s of %d: %v", c.name, c.bones, chains[0].preset)
+		}
+	}
+	// On a rig of its own too: a backpack's hanging strap, and one that lies.
+	for way in ([?][3]f32{{0, -4, 0}, {4, 0, 0}}) {
+		pack := sway_tree({"pack", "lid", "strap", "end"}, {-1, 0, 0, 2})
+		pack.bones[2].rest.translation, pack.bones[3].rest.translation = way, way
+		straps, _ := domain.sway_detect(pack, nil, domain.mapping_empty())
+		if testing.expect_value(t, len(straps), 1) {
+			testing.expect_value(t, straps[0].preset, way.y < 0 ? domain.Sway_Preset.Wire : .Off)
 		}
 	}
 	weapon, _ := domain.sway_detect(sway_tree({"root", "barrel", "sling_swivel"}, {-1, 0, 0}), nil, domain.mapping_empty())
@@ -1848,7 +1891,13 @@ sway_tail_has_one_body :: proc(t: ^testing.T) {
 		p = {-6.5 + 2 * math.cos(turn), 2 * math.sin(turn), 52.6 - 4 * f32(place) - f32(v % 60) / 15}
 		thick.joints[v][0], thick.weights[v][0], thick.indices[v] = u16(6 + place), 1, u32(v)
 	}
-	skinned := []domain.Mesh{thick}
+	body_skin := domain.Mesh{positions = make([][3]f32, 60), joints = make([][4]u16, 60), weights = make([][4]f32, 60), indices = make([]u32, 60)}
+	for &at, v in body_skin.positions {
+		turn := f32(v % 12) * math.TAU / 12
+		at = {5 * math.cos(turn), 5 * math.sin(turn), 38 + f32(v) / 4}
+		body_skin.weights[v][0], body_skin.indices[v] = 1, u32(v)
+	}
+	skinned := []domain.Mesh{thick, body_skin}
 	whole, build_error := domain.ragdoll_build(skeleton, skinned, domain.mapping_empty(), reference, {mode = .Chain}, 0.0254)
 	testing.expect_value(t, build_error, "")
 	on_chain := 0
@@ -1860,21 +1909,42 @@ sway_tail_has_one_body :: proc(t: ^testing.T) {
 	for b in less.bodies {
 		testing.expectf(t, !slice.contains(chains[0].bones, b.bone), "%s", b.name)
 	}
+	// Shots still hit it: the same hitboxes as without Sway, over the same skin.
+	testing.expect_value(t, len(less.hitboxes), len(whole.hitboxes))
+	for bone in chains[0].bones {
+		found := false
+		for h in less.hitboxes {
+			found ||= h.bone == bone && h.radius > 1 && h.radius < 3
+		}
+		testing.expectf(t, found, "%s has no hitbox", skeleton.bones[bone].name)
+	}
+	// Skin too small for bodies keeps one as well, on the chain's first bone.
+	for &at in thick.positions {
+		at = {-6.5, 0, 50} + (at - {-6.5, 0, 50}) * 0.05
+	}
+	tiny, _ := domain.ragdoll_build(skeleton, skinned, domain.mapping_empty(), reference, {mode = .Chain, swayed = chains[0].bones}, 0.0254)
+	on_first := 0
+	for h in tiny.hitboxes {
+		on_first += int(h.bone == chains[0].bones[0])
+	}
+	testing.expect_value(t, on_first, 1)
 
 	body :: proc(skeleton: domain.Skeleton, bone: int) -> domain.Ragdoll_Body {
 		return {bone = bone, name = skeleton.bones[bone].name, shape = .Sphere, radius = 2, mass = 5}
 	}
 	ragdoll := domain.Ragdoll{bodies = {body(skeleton, 3), body(skeleton, 6), body(skeleton, 7)}, joints = {{parent = 0, child = 1}, {parent = 1, child = 2}}}
+	ragdoll.hitboxes = {{bone = 6, name = "HB_strand_0", radius = 2}, {bone = 7, name = "HB_strand_1", radius = 2}}
+	weights: [2]f32
 	for sway_first in ([?]bool{true, false}) {
 		path := join(root, "Assets", "models", sway_first ? "first.vmdl" : "last.vmdl")
 		put_file(t, path, empty)
 		source := usecases.Retarget_Source{kind = .VMDL, path = path, skeleton = skeleton, meshes = meshes}
 		for step in 0 ..< 2 {
 			if (step == 0) == sway_first {
-				_, error := usecases.sway_write(s, {source = source, mapping = domain.mapping_empty(), node_scale = 1, unit_meters = 0.0254}, chains[:], 72, {no_backup = true}, "")
+				_, error := usecases.sway_write(s, {source = source, mapping = domain.mapping_empty(), node_scale = 1, unit_meters = 0.0254 / 3}, chains[:], 72, {no_backup = true}, "")
 				testing.expect_value(t, error, "")
 			} else {
-				_, error := usecases.ragdoll_write(s, {source = source, mapping = domain.mapping_empty(), node_scale = 1}, ragdoll, {no_backup = true}, "")
+				_, error := usecases.ragdoll_write(s, {source = source, mapping = domain.mapping_empty(), node_scale = 1, unit_meters = 0.0254 / 3}, ragdoll, {no_backup = true}, "")
 				testing.expect_value(t, error, "")
 			}
 		}
@@ -1892,9 +1962,30 @@ sway_tail_has_one_body :: proc(t: ^testing.T) {
 			}
 			testing.expectf(t, shapes == 1 && held == (bone == "spine_2" ? 0 : 1) && masses == 1, "sway first %v, %s: %d shapes, %d joints, %d masses", sway_first, bone, shapes, held, masses)
 		}
+		hit := 0
+		for h in doc.physics.hitboxes {
+			hit += int(h.bone == "strand_0" || h.bone == "strand_1")
+		}
+		testing.expectf(t, hit == 2, "sway first %v: %d hitboxes on the tail", sway_first, hit)
+		written, _ := vmdl.read_sway(read_text(path))
+		for m in written.groups[0].markups {
+			weights[int(sway_first)] += m.mass
+		}
+		// A ragdoll window open all along reads again what sways, and once
+		// Sway is cleared nothing does.
+		session := usecases.Ragdoll_Session{source = source, node_scale = 1}
+		testing.expect(t, usecases.ragdoll_read_swayed(s, &session) && len(session.swayed) == 4)
+		testing.expect(t, !usecases.ragdoll_read_swayed(s, &session))
+		swaying := read_text(path)
+		without, _ := vmdl.splice_sway(swaying, {})
+		put_file(t, path, without)
+		testing.expect(t, usecases.ragdoll_read_swayed(s, &session) && len(session.swayed) == 0)
+		put_file(t, path, swaying)
 		_, dropped, _ := vmdl.drop_bodies(read_text(path), {"strand_0", "strand_1"})
 		testing.expect_value(t, len(dropped), 0)
 	}
+	// A third as tall as a person, it weighs a twenty-seventh, either way.
+	testing.expectf(t, abs(weights[0] / weights[1] - 1) < 0.01, "%v and %v", weights[0], weights[1])
 }
 
 // A mass left over without its body is Sway's too, for --clear to take out.

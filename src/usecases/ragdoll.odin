@@ -88,19 +88,7 @@ ragdoll_open :: proc(s: Services, path: string, engine_path: string, reference :
 	if session.node_scale <= 0 {
 		session.node_scale = 1
 	}
-	if source.kind == .VMDL {
-		if data, ok := s.files.read_file(source.path, context.temp_allocator); ok {
-			sway, _ := vmdl.read_sway(string(data), context.temp_allocator)
-			names := vmdl.sway_bones(sway, context.temp_allocator)
-			swayed := make([dynamic]int)
-			for b, i in source.skeleton.bones {
-				if slice.contains(names, vmdl.bone_name(b.name, context.temp_allocator)) {
-					append(&swayed, i)
-				}
-			}
-			session.swayed = swayed[:]
-		}
-	}
+	ragdoll_read_swayed(s, &session)
 	reference_note: string
 	session.reference, reference_note = ragdoll_reference(s, engine_path, reference)
 	if reference_note != "" {
@@ -108,6 +96,32 @@ ragdoll_open :: proc(s: Services, path: string, engine_path: string, reference :
 	}
 	session.notes = notes[:]
 	return session, ""
+}
+
+// Reads again which bones Sway has bodies on: another window may have written or
+// cleared it since the model was opened. changed says that a ragdoll fitted
+// before is to be fitted again.
+ragdoll_read_swayed :: proc(s: Services, session: ^Ragdoll_Session, allocator := context.allocator) -> (changed: bool) {
+	if session.source.kind != .VMDL {
+		return false
+	}
+	data, ok := s.files.read_file(session.source.path, context.temp_allocator)
+	if !ok {
+		return false
+	}
+	sway, _ := vmdl.read_sway(string(data), context.temp_allocator)
+	names := vmdl.sway_bones(sway, context.temp_allocator)
+	swayed := make([dynamic]int, context.temp_allocator)
+	for b, i in session.source.skeleton.bones {
+		if slice.contains(names, vmdl.bone_name(b.name, context.temp_allocator)) {
+			append(&swayed, i)
+		}
+	}
+	if slice.equal(swayed[:], session.swayed) {
+		return false
+	}
+	session.swayed = slice.clone(swayed[:], allocator)
+	return true
 }
 
 // The reference ragdoll: the stock model's joints and hitboxes from the
@@ -276,15 +290,15 @@ ragdoll_write :: proc(s: Services, session: Ragdoll_Session, ragdoll: domain.Rag
 			return result, splice_error
 		}
 		// Loose-bone bodies and joints (sway) live in the lists just
-		// replaced: the chains go back in as they were, and the bones they
-		// hang from get what holds them to the ragdoll there is now.
+		// replaced: the chains go back in with their joints as they were, and
+		// the bones they hang from get what holds them to the ragdoll there is now.
 		if kept, _ := vmdl.read_sway(text, context.temp_allocator); !vmdl.sway_empty(kept) && lists & {.Shapes, .Joints, .Markups} != {} {
 			if spliced, _, splice_error = vmdl.drop_bodies(spliced, vmdl.sway_bones(kept, context.temp_allocator)); splice_error != "" {
 				return result, splice_error
 			}
 			chains, height := sway_chains({source = source, mapping = session.mapping, node_scale = session.node_scale, existing = kept}, context.temp_allocator)
 			nodes: vmdl.Sway
-			if nodes, splice_error = sway_nodes(s, source, session.mapping, session.node_scale, spliced, chains[:], height); splice_error != "" {
+			if nodes, splice_error = sway_nodes(s, source, session.mapping, session.node_scale, session.unit_meters, spliced, chains[:], height); splice_error != "" {
 				return result, splice_error
 			}
 			if domain.sway_outdated(kept) {
@@ -294,6 +308,18 @@ ragdoll_write :: proc(s: Services, session: Ragdoll_Session, ragdoll: domain.Rag
 				result.notes = notes[:]
 			}
 			kept.anchors, kept.anchor_joints, kept.anchor_markups = nodes.anchors, nodes.anchor_joints, nodes.anchor_markups
+			// What the chains weigh goes by the ragdoll as well.
+			for g in kept.groups {
+				for &m in g.markups {
+					for other in nodes.groups {
+						for n in other.markups {
+							if n.body == m.body {
+								m.mass = n.mass
+							}
+						}
+					}
+				}
+			}
 			if spliced, splice_error = vmdl.splice_sway(spliced, kept); splice_error != "" {
 				return result, splice_error
 			}

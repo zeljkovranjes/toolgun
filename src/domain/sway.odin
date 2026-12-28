@@ -251,6 +251,8 @@ Sway_Hint :: struct {
 	// A control or socket, a structural part of the body, or a wing
 	// (only its tip is loose without an explicit edit).
 	helper, body, wing: bool,
+	// Loose where it hangs down, which its place says and not its name.
+	strap:              bool,
 }
 
 @(private)
@@ -277,6 +279,7 @@ sway_hint :: proc(name: string, kind: Role_Kind, on_wing: bool) -> (hint: Sway_H
 	            "wheel", "axle", "rotor", "rudder", "gear", "gate", "light") {
 		return {body = true}
 	}
+	hint.strap = has_word(words, "strap", "straps", "sling")
 	switch {
 	case has_word(words, "fluff", "fluffy", "tuft", "tufts"):
 		hint.preset = .Fluff
@@ -397,10 +400,10 @@ sway_detect :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping, a
 	}
 	human := sway_humanoid(rig, mapping, hints)
 	role_of: []int
-	place_of_bone: []Body_Place
+	// Where on the body each bone is; none on a rig that is not a human's.
+	place_of_bone := make([]Body_Place, n, context.temp_allocator)
 	if human {
 		role_of = make([]int, n, context.temp_allocator)
-		place_of_bone = make([]Body_Place, n, context.temp_allocator)
 		for &r in role_of {
 			r = -1
 		}
@@ -446,7 +449,7 @@ sway_detect :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping, a
 		if hints[i].preset == .Off {
 			if extra[p] {
 				hints[i].preset = hints[p].preset
-			} else if !human || !body[p] || place_of_bone[p] == .Limb {
+			} else if (!human || !body[p] || place_of_bone[p] == .Limb) && !hints[i].strap {
 				continue
 			}
 		}
@@ -501,11 +504,10 @@ sway_detect :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping, a
 		if c.preset == .Off {
 			first, last := rig.position[c.bones[0]], rig.position[c.bones[len(c.bones) - 1]]
 			run := last - first
-			storage: [16]string
 			// A strap hangs loose only where it hangs down: one round the chin
 			// or over a shoulder is held at both ends, and stays off.
-			strap := has_word(sway_words(c.name, storage[:]), "strap", "straps", "sling")
-			if strap && place_of_bone[c.attach] != .Head && len(c.bones) >= 2 && linalg.dot(linalg.normalize(run), rig.up) < -0.8 {
+			strap := hints[c.bones[0]].strap
+			if strap && place_of_bone[c.attach] != .Head && rig.names[c.attach].kind != .Head && len(c.bones) >= 2 && linalg.dot(linalg.normalize(run), rig.up) < -0.8 {
 				c.preset, c.reason = .Wire, "the strand's name, as it hangs down"
 			}
 			back := linalg.length(run) > 0 && linalg.dot(linalg.normalize(run), rig.forward) < -0.3

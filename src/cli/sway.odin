@@ -95,7 +95,7 @@ sway_command :: proc(s: usecases.Services, args: []string) -> int {
 		for n in session.notes {
 			fmt.printfln("note: %s", n)
 		}
-		if note := usecases.sway_outdated(session); note != "" && !written.written {
+		if note := usecases.sway_outdated(session, dry = true); note != "" && !written.written {
 			fmt.printfln("note: %s", note)
 		}
 		for n in written.notes {

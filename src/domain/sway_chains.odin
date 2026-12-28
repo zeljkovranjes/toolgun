@@ -201,6 +201,14 @@ SWAY_LIGHTEST :: 0.0001
 @(private = "file")
 SWAY_FIRMEST :: 70
 
+// How tall a body is (metres) whose chains weigh what they would of water.
+@(private = "file")
+SWAY_PERSON :: 1.83
+
+// The least a chain's body weighs (kilograms).
+@(private = "file")
+SWAY_LEAST_MASS :: 2e-6
+
 // How many times what the chains weigh the tool's own bodies do together where
 // they hang on no ragdoll. Eight skirt strips on one body fly apart at 2, and
 // hold at 4.
@@ -1272,7 +1280,7 @@ sway_apply_existing :: proc(chains: ^[dynamic]Sway_Chain, sway: vmdl.Sway, skele
 // spring s&box's own hair uses) has a ragdoll carry it. A bone switched off
 // inside a chain is held that way too. parts are the body's own, for
 // the chains beside them to lie on (sway_part_radius).
-sway_modeldoc :: proc(chains: []Sway_Chain, skeleton: Skeleton, height, node_scale: f32, bodies: []string, allocator := context.allocator, parts: []Sway_Part = nil) -> (out: vmdl.Sway) {
+sway_modeldoc :: proc(chains: []Sway_Chain, skeleton: Skeleton, height, node_scale: f32, bodies: []string, allocator := context.allocator, parts: []Sway_Part = nil, unit_meters: f32 = 0) -> (out: vmdl.Sway) {
 	context.allocator = allocator
 	n := len(skeleton.bones)
 	world := make([]Transform, n, context.temp_allocator)
@@ -1300,6 +1308,14 @@ sway_modeldoc :: proc(chains: []Sway_Chain, skeleton: Skeleton, height, node_sca
 		}
 	}
 	strength, mass, scale := sway_strength(chains, skeleton, rig.position, height)
+	if meters := height * unit_meters; meters > 0 && len(bodies) > 0 {
+		// A ragdoll weighs what a body of its size does, by the cube of it: so
+		// do the chains on it, or a small one's throw it about.
+		real := math.pow(meters / SWAY_PERSON, 3)
+		for &m in mass {
+			m *= real
+		}
+	}
 	anchors := make([dynamic]vmdl.Physics_Shape)
 	anchor_joints := make([dynamic]vmdl.Physics_Joint)
 	part_markups := make([dynamic]vmdl.Body_Markup)
@@ -1388,7 +1404,7 @@ sway_modeldoc :: proc(chains: []Sway_Chain, skeleton: Skeleton, height, node_sca
 				shape.class = .Sphere
 			}
 			append(&shapes, shape)
-			append(&markups, vmdl.Body_Markup{body = name, mass = max(mass[b], 2e-6), drag = c.settings.damping * SWAY_DRAG})
+			append(&markups, vmdl.Body_Markup{body = name, mass = max(mass[b], SWAY_LEAST_MASS), drag = c.settings.damping * SWAY_DRAG})
 			base := vmdl.Physics_Joint {
 				parent = vmdl.bone_name(skeleton.bones[above].name),
 				child  = name,
@@ -1472,14 +1488,31 @@ sway_modeldoc :: proc(chains: []Sway_Chain, skeleton: Skeleton, height, node_sca
 			append(&anchor_joints, joint)
 		}
 	}
-	// Beside a ragdoll a body a chain lies on weighs nothing to speak of. With
-	// none, these bodies are all of the model there is to fall: together they
+	// Beside a ragdoll one of these weighs what hangs from it, and one a chain
+	// only lies on nothing to speak of. With none, these bodies are all of the model there is to fall: together they
 	// outweigh its chains, or those throw them about.
 	whole: f32
 	for m in mass {
 		whole += m
 	}
+	hanging := make([]f32, n, context.temp_allocator)
+	for c in chains {
+		if c.settings.on && c.attach >= 0 {
+			for b in c.bones {
+				hanging[c.attach] += mass[b]
+				if sway_end_name(c) != "" {
+					hanging[c.end.bone] += mass[b]
+				}
+			}
+		}
+	}
+	// In two figures: the chains' weights come back from a file a hair off.
+	rough :: proc(mass: f32) -> f32 {
+		step := math.pow(10, math.floor(math.log10(mass)) - 1)
+		return math.ceil(mass / step) * step
+	}
 	alone := make([dynamic]string, context.temp_allocator)
+	beside := make([dynamic]string, context.temp_allocator)
 	for part, i in solid {
 		name := anchors[i].bone
 		switch {
@@ -1487,15 +1520,14 @@ sway_modeldoc :: proc(chains: []Sway_Chain, skeleton: Skeleton, height, node_sca
 			if !slice.contains(alone[:], name) {
 				append(&alone, name)
 			}
-		case anchors[i].class == .Capsule && (len(part_markups) == 0 || part_markups[len(part_markups) - 1].body != name):
-			append(&part_markups, vmdl.Body_Markup{body = name, mass = SWAY_WEIGHTLESS})
+		case !slice.contains(beside[:], name) && !swayed[rides[part.bone]]:
+			append(&beside, name)
+			append(&part_markups, vmdl.Body_Markup{body = name, mass = hanging[part.bone] > 0 ? rough(max(hanging[part.bone], SWAY_LEAST_MASS)) : SWAY_WEIGHTLESS})
 		}
 	}
 	if each := whole * SWAY_OUTWEIGHS / f32(max(len(alone), 1)); each > 0 {
-		// In two figures: the chains' weights come back from a file a hair off.
-		step := math.pow(10, math.floor(math.log10(each)) - 1)
 		for name in alone {
-			append(&part_markups, vmdl.Body_Markup{body = name, mass = math.ceil(each / step) * step})
+			append(&part_markups, vmdl.Body_Markup{body = name, mass = rough(each)})
 		}
 	}
 	return {anchors = anchors[:], anchor_joints = anchor_joints[:], groups = groups[:], anchor_markups = part_markups[:]}

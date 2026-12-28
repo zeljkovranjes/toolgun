@@ -401,6 +401,12 @@ ragdoll_write_start :: proc() {
 	if s.writing != nil || ragdoll_blocked() != "" {
 		return
 	}
+	if usecases.ragdoll_read_swayed(app.services, ragdoll_session(), job_allocator(s.opened)) {
+		ragdoll_refit()
+		if ragdoll_blocked() != "" {
+			return
+		}
+	}
 	job := job_new(.Ragdoll_Write)
 	allocator := job_allocator(job)
 	job.engine = app.engine

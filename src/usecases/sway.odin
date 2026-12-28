@@ -108,7 +108,7 @@ sway_own_bodies :: proc(physics: vmdl.Physics, existing: vmdl.Sway, allocator :=
 
 // The chains as nodes for a model with this text: beside the bodies it has.
 @(private)
-sway_nodes :: proc(s: Services, source: Retarget_Source, mapping: domain.Bone_Mapping, node_scale: f32, text: string, chains: []domain.Sway_Chain, height: f32, allocator := context.allocator) -> (nodes: vmdl.Sway, error: string) {
+sway_nodes :: proc(s: Services, source: Retarget_Source, mapping: domain.Bone_Mapping, node_scale, unit_meters: f32, text: string, chains: []domain.Sway_Chain, height: f32, allocator := context.allocator) -> (nodes: vmdl.Sway, error: string) {
 	content := Content{s, source.roots}
 	doc: vmdl.Model
 	if doc, error = vmdl.read(text, {load_prefab, &content}, context.temp_allocator); error != "" {
@@ -119,20 +119,26 @@ sway_nodes :: proc(s: Services, source: Retarget_Source, mapping: domain.Bone_Ma
 		return
 	}
 	parts := domain.sway_parts(source.skeleton, source.meshes, chains, mapping, context.temp_allocator)
-	return domain.sway_modeldoc(chains, source.skeleton, height, node_scale, sway_own_bodies(doc.physics, existing, context.temp_allocator), allocator, parts), ""
+	return domain.sway_modeldoc(chains, source.skeleton, height, node_scale, sway_own_bodies(doc.physics, existing, context.temp_allocator), allocator, parts, unit_meters), ""
 }
 
 SWAY_OLD_NOTE :: "An older Toolgun wrote this model's sway. Click Write sway once to repair it."
 
+// The same for the command line, which says it when it has not written.
+SWAY_OLD_NOTE_DRY :: "An older Toolgun wrote this model's sway. Run it without --dry-run to repair it."
+
 SWAY_UNSCALED_NOTE :: "An older Toolgun wrote this model's sway at the wrong size, so it moves wrongly in s&box. Write it again to fix it."
 
 // What is to be said of the sway a model has, until it is written again; "" for
-// nothing.
-sway_outdated :: proc(session: Sway_Session) -> string {
+// nothing. dry is the command line's, which has no button to click.
+sway_outdated :: proc(session: Sway_Session, dry := false) -> string {
 	if session.existing.unscaled && session.node_scale != 1 {
 		return SWAY_UNSCALED_NOTE
 	}
-	return domain.sway_outdated(session.existing) ? SWAY_OLD_NOTE : ""
+	if !domain.sway_outdated(session.existing) {
+		return ""
+	}
+	return dry ? SWAY_OLD_NOTE_DRY : SWAY_OLD_NOTE
 }
 
 // The model's chains: what its own nodes say when it has any, else what
@@ -384,7 +390,7 @@ sway_write :: proc(s: Services, session: Sway_Session, chains: []domain.Sway_Cha
 		if !ok {
 			return result, fmt.aprintf("cannot read %s", export.vmdl)
 		}
-		nodes, nodes_error := sway_nodes(s, source, session.mapping, session.node_scale, string(text), chains, height)
+		nodes, nodes_error := sway_nodes(s, source, session.mapping, session.node_scale, session.unit_meters, string(text), chains, height)
 		if nodes_error != "" {
 			return result, nodes_error
 		}
@@ -447,7 +453,7 @@ sway_write :: proc(s: Services, session: Sway_Session, chains: []domain.Sway_Cha
 	}
 	// What has a body is what the file says now: another window may have
 	// written a ragdoll since the model was opened.
-	nodes, nodes_error := sway_nodes(s, source, session.mapping, session.node_scale, cleared, chains, height)
+	nodes, nodes_error := sway_nodes(s, source, session.mapping, session.node_scale, session.unit_meters, cleared, chains, height)
 	if nodes_error != "" {
 		return result, nodes_error
 	}
