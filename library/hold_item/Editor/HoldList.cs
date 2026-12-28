@@ -13,7 +13,8 @@ namespace HoldItem;
 /// </summary>
 public static class HoldList
 {
-	public sealed record Row( string Name, string Id, string Holds, string Why );
+	/// <summary>Id is "" for a character of the scene that is not in the movie; Object is what it is in the scene.</summary>
+	public sealed record Row( string Name, string Id, string Holds, string Why, string Object );
 
 	private static string ListPath => Path.Combine( HoldCharacter.Root, "characters.json" );
 	private static string AskPath => Path.Combine( HoldCharacter.Root, "ask.txt" );
@@ -70,6 +71,11 @@ public static class HoldList
 			HoldMovies.Open( words[0], why => Said( request, why, sent: false ) );
 			return;
 		}
+		if ( words.Length > 2 && words[2] == "add" )
+		{
+			Said( request, HoldMovies.Add( words[0] ), sent: false );
+			return;
+		}
 		var sent = words.Length > 2 && words[2] == "send";
 		Said( request, sent ? HoldSend.Show( words[0] ) : HoldItemTool.OpenFor( words[0] ), sent );
 	}
@@ -115,7 +121,7 @@ public static class HoldList
 			var name = string.IsNullOrWhiteSpace( renderer.GameObject.Name ) ? "Character" : renderer.GameObject.Name;
 			names[name] = names.GetValueOrDefault( name ) + 1;
 			rows.Add( new( names[name] == 1 ? name : $"{name} {names[name]}", id, string.Join( ", ", HoldCharacter.HeldBy( renderer ).Select( o => o.Name ) ),
-				id == "" ? "Drag one into Movie Maker's track list, then right-click its track and add SkinnedModelRenderer." : null ) );
+				id == "" ? "Click one to add it to the movie." : null, $"{renderer.Id:N}" ) );
 		}
 		rows = rows.OrderBy( r => Digits.Replace( r.Name, m => m.Value.PadLeft( 9, '0' ) ), StringComparer.OrdinalIgnoreCase ).ToList();
 		Rows = rows;

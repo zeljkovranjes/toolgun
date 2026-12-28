@@ -865,7 +865,7 @@ hold_poll :: proc() {
 		if folder != "" {
 			hold_ask(folder)
 		}
-	case .None, .Answered:
+	case .None, .Answered, .Added:
 	}
 	// What Movie Maker did meanwhile: another character, another motion,
 	// something set there.

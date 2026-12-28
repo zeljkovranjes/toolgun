@@ -115,6 +115,16 @@ public sealed class HoldMovie
 	/// <summary>The player whose movie Movie Maker shows, or null.</summary>
 	public static MoviePlayer Player => Try( () => (MoviePlayer)Open()?.Player );
 
+	/// <summary>Gives a character its tracks in the movie that is open; false when none is.</summary>
+	public static bool Add( SkinnedModelRenderer renderer ) => Try( () =>
+	{
+		if ( Open() is not { } session )
+			return false;
+		session.GetOrCreateTrack( renderer );
+		session.TrackList.Update();
+		return true;
+	} );
+
 	/// <summary>Whether a change waits in Movie Maker to be applied or cancelled.</summary>
 	public static bool Unapplied => Try( () =>
 	{

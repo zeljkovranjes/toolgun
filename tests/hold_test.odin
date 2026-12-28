@@ -1389,7 +1389,7 @@ the_characters_of_the_open_movie_are_listed :: proc(t: ^testing.T) {
 	root := fmt.tprintf("%s/.toolgun/hold", folder)
 	testing.expect(t, os.make_directory_all(root) == nil)
 	list := fmt.tprintf("%s/characters.json", root)
-	text := `{"Version":1,"Message":null,"Characters":[{"Name":"Soldier","Id":"0af351dfbaf1","Holds":"crate","Why":null},{"Name":"human","Id":"","Holds":null,"Why":"Not yet."},{"Name":"outside","Id":"../../x","Holds":null,"Why":null}],"Movies":[{"Id":"51","Name":"intro","Scene":"town","Current":true},{"Id":"52","Name":"outro","Scene":"beach","Current":false},{"Name":"no id"}]}`
+	text := `{"Version":1,"Message":null,"Characters":[{"Name":"Soldier","Id":"0af351dfbaf1","Holds":"crate","Why":null},{"Name":"human","Id":"","Holds":null,"Why":"Not yet.","Object":"77aa"},{"Name":"outside","Id":"../../x","Holds":null,"Why":null}],"Movies":[{"Id":"51","Name":"intro","Scene":"town","Current":true},{"Id":"52","Name":"outro","Scene":"beach","Current":false},{"Name":"no id"}]}`
 	testing.expect(t, os.write_entire_file(list, transmute([]byte)text) == nil)
 	read := usecases.hold_live_text(s, folder, context.temp_allocator)
 	testing.expect_value(t, read, text)
@@ -1401,6 +1401,10 @@ the_characters_of_the_open_movie_are_listed :: proc(t: ^testing.T) {
 	testing.expect_value(t, live.characters[0].holds, "crate")
 	testing.expect_value(t, live.characters[1].folder, "")
 	testing.expect_value(t, live.characters[1].why, "Not yet.")
+	{
+		request, sent := usecases.hold_ask_add(s, folder, live.characters[1].object, context.temp_allocator)
+		testing.expect(t, sent && strings.has_prefix(request, "77aa ") && strings.has_suffix(request, " add"))
+	}
 	testing.expect_value(t, live.characters[2].folder, "")
 	if testing.expect_value(t, len(live.movies), 2) {
 		testing.expect_value(t, live.movies[0], usecases.Hold_Live_Movie{"51", "intro", "town", true})

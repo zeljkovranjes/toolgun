@@ -166,7 +166,7 @@ hold_step_text :: proc() -> (text: string, level: Glyph, marks: int) {
 		case movie_ready(&s.link) || len(s.entries) > 0:
 			text = "Click a character to load it."
 		case s.live_text != "":
-			text = "Put a character into the movie in s&box, then click it here. Or open an animation."
+			text = movie_first_step(&s.link)
 		case:
 			text = "Open this project in s&box to see its characters. Or open an animation."
 		}

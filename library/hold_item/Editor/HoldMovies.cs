@@ -94,6 +94,21 @@ public static class HoldMovies
 		}
 	}
 
+	/// <summary>Adds a character of the scene to the movie that is open. Null, or why it cannot.</summary>
+	public static string Add( string id )
+	{
+		if ( !Guid.TryParse( id, out var guid ) || SceneEditorSession.Active?.Scene?.GetAllComponents<SkinnedModelRenderer>().FirstOrDefault( r => r.Id == guid ) is not { } renderer )
+			return "This character is not in the scene any more.";
+		try
+		{
+			return HoldMovie.Add( renderer ) ? null : "Open your movie in Movie Maker first.";
+		}
+		catch ( MovieMakerChanged e )
+		{
+			return e.Message;
+		}
+	}
+
 	private static SceneEditorSession OpenScene( string scene )
 	{
 		// One that was only just put there is not known to the editor yet.

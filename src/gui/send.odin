@@ -266,7 +266,7 @@ send_poll :: proc() {
 		job_drop(&s.sending)
 	}
 	switch movie_look(&s.link, SEND_PATIENCE) {
-	case .None:
+	case .None, .Added:
 	case .Switched:
 		s.sent = false
 	case .Answered:
@@ -448,7 +448,7 @@ send_step :: proc() -> (text: string, level: Glyph, ready: bool) {
 	case s.live_text == "":
 		text = "Open this project in s&box."
 	case !movie_ready(&s.link):
-		text = s.live.message != "" ? s.live.message : "Put a character into the movie in s&box."
+		text = movie_first_step(&s.link)
 	case name == "":
 		text = "Click the character that gets the motion."
 	case:
