@@ -504,17 +504,27 @@ weapon_of_another_file :: proc(s: Services, setup, path: string) -> bool {
 	return parsed && p.source != "" && s.files.kind(p.source) == .File && !s.files.same(p.source, path)
 }
 
-// Where a weapon's materials go in its folder: apart from another weapon's
-// that was baked into the same one, as their names can be the same.
+// The folder under Assets a weapon is baked into: weapons/<name>, or the one
+// typed. Where that holds another weapon it gets one of its own inside, as
+// the names of their animations, materials and skins can be the same.
 @(private = "file")
-weapon_materials_folder :: proc(s: Services, folder, name: string) -> string {
-	entries, _ := s.files.list_directory(folder, context.temp_allocator)
+weapon_bake_folder :: proc(s: Services, assets, typed, name, source: string) -> string {
+	if typed == "" {
+		return asset_output_folder(s, assets, strings.concatenate({"weapons/", name}, context.temp_allocator))
+	}
+	folder := asset_output_folder(s, assets, typed)
+	path := join({assets, folder}, context.temp_allocator)
+	own := join({path, strings.concatenate({name, ".weapon.json"}, context.temp_allocator)}, context.temp_allocator)
+	if s.files.kind(own) == .File && !weapon_of_another_file(s, own, source) {
+		return folder
+	}
+	entries, _ := s.files.list_directory(path, context.temp_allocator)
 	for e in entries {
-		if strings.has_suffix(e.name, ".weapon.json") && !strings.equal_fold(strings.trim_suffix(e.name, ".weapon.json"), name) {
-			return strings.concatenate({"materials/", name}, context.temp_allocator)
+		if e.kind == .File && strings.has_suffix(e.name, ".weapon.json") {
+			return asset_output_folder(s, assets, strings.concatenate({folder, "/", name}, context.temp_allocator))
 		}
 	}
-	return "materials"
+	return folder
 }
 
 // Reads, analyses, sets up and fits a weapon to the character's hands
@@ -551,14 +561,14 @@ weapon_open :: proc(s: Services, request: Weapon_Open_Request, allocator := cont
 		own := weapon.safe_name(request.path, context.temp_allocator)
 		for i := 1;; i += 1 {
 			name := weapon.engine_sequence(numbered != "" ? numbered : own)
-			folder := asset_output_folder(s, assets, request.folder != "" ? request.folder : strings.concatenate({"weapons/", name}, context.temp_allocator), context.temp_allocator)
+			folder := weapon_bake_folder(s, assets, request.folder, name, session.asset.source_path)
 			earlier = join({assets, folder, strings.concatenate({name, ".weapon.json"}, context.temp_allocator)}, context.temp_allocator)
 			if s.files.kind(earlier) != .File {
 				earlier = ""
 				break
 			}
 			// Another weapon whose file has the same name keeps its own.
-			if request.name != "" || setup_path != "" || request.setup_text != "" || !weapon_of_another_file(s, earlier, request.path) {
+			if request.name != "" || setup_path != "" || !weapon_of_another_file(s, earlier, session.asset.source_path) {
 				break
 			}
 			numbered = fmt.tprintf("%s_%d", own, i + 1)
@@ -1620,8 +1630,10 @@ weapon_bake :: proc(s: Services, session: ^Weapon_Session, request: Weapon_Bake_
 	setup := &session.setup
 	a := session.analysis
 	name := weapon.engine_sequence(setup.name)
-	folder := asset_output_folder(s, assets, request.folder != "" ? request.folder : strings.concatenate({"weapons/", name}, context.temp_allocator))
+	folder := weapon_bake_folder(s, assets, request.folder, name, a.asset.source_path)
 	setup.output_folder = folder
+	// The file it is made of now, also when it takes an older one's place.
+	setup.source = a.asset.source_path
 	b := Bake{s = s, session = session, assets = assets, folder = folder, name = name, result = &result}
 	result.folder = folder
 	// Materials. A VMDL source keeps its own (they are s&box's already).
@@ -1633,7 +1645,7 @@ weapon_bake :: proc(s: Services, session: ^Weapon_Session, request: Weapon_Bake_
 				}
 			}
 		}
-	} else if materials, material_error := export_materials(s, &session.materials, join({assets, folder, weapon_materials_folder(s, join({assets, folder}, context.temp_allocator), name)}), assets); material_error != "" {
+	} else if materials, material_error := export_materials(s, &session.materials, join({assets, folder, "materials"}), assets); material_error != "" {
 		append(&result.notes, fmt.aprintf("Materials: %s", material_error))
 	} else {
 		b.vmats = materials.vmats

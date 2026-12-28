@@ -397,9 +397,13 @@ two_weapons_with_one_file_name_keep_apart :: proc(t: ^testing.T) {
 	for name in ([]string{"pistol", "pistol_2"}) {
 		testing.expect(t, os.exists(fmt.tprintf("%s/Assets/weapons/%s/%s.weapon.json", project, name, name)))
 	}
-	// Also in one folder.
-	for file in files {
-		bake(t, s, project, file, "guns")
+	// Baked into one folder the second gets its own inside, and finds it again.
+	for _ in 0 ..< 2 {
+		for file in files {
+			_, source := bake(t, s, project, file, "guns")
+			testing.expect_value(t, slashed(source), slashed(file))
+		}
 	}
-	testing.expect(t, os.exists(join(project, "Assets/guns/pistol.weapon.json")) && os.exists(join(project, "Assets/guns/pistol_2.weapon.json")))
+	testing.expect(t, os.exists(join(project, "Assets/guns/pistol.weapon.json")) && os.exists(join(project, "Assets/guns/pistol/pistol.weapon.json")))
+	testing.expect(t, !os.exists(join(project, "Assets/guns/pistol_2.weapon.json")) && !os.exists(join(project, "Assets/guns/pistol/pistol")))
 }

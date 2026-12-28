@@ -101,6 +101,8 @@ Weapon_State :: struct {
 	type:       int,
 	hold:       int,
 	name:       Field,
+	// The name as Toolgun filled it in; "" for one that was typed.
+	name_read:  string,
 	project:    Field,
 	// The project as Toolgun filled it in, and the last one taken in
 	// (project_follow).
@@ -227,11 +229,10 @@ weapon_choose_file :: proc(path: string) {
 		// They were for the weapon before. Set in an empty window, they are
 		// for this one.
 		s.type, s.hold = 0, 0
+		field_set(&s.folder, "")
 	}
 	s.path = strings.clone(path, ui.ctx.allocator)
 	s.chosen += 1
-	// The folder was the last weapon's own.
-	field_set(&s.folder, "")
 	s.reopened = ""
 	s.eye_read, s.fov_read = "", ""
 	// The last one shown would give this one its name, and so its files.
@@ -248,6 +249,7 @@ weapon_choose_file :: proc(path: string) {
 	s.sounds.eject_for, s.sounds.fields_for = 0, 0
 	s.skins.shown, s.skins.fields_for = 0, 0
 	field_set(&s.name, "")
+	s.name_read = ""
 	field_set(&s.clip_filter, "")
 	s.clip_selected = 0
 	job_drop(&s.baked)
@@ -392,6 +394,16 @@ weapon_job_run :: proc(job: ^Job, s: usecases.Services) {
 	}
 }
 
+// Shows the name a weapon got, unless one was typed.
+@(private = "file")
+weapon_name_fill :: proc(session: ^usecases.Weapon_Session) {
+	s := &app.weapon
+	if name := strings.trim_space(field_text(&s.name)); name == "" || name == s.name_read {
+		field_set(&s.name, session.setup.name)
+		s.name_read = strings.clone(session.setup.name, ui.ctx.allocator)
+	}
+}
+
 @(private = "file")
 weapon_key :: proc() -> Weapon_Key {
 	s := &app.weapon
@@ -403,10 +415,13 @@ weapon_key :: proc() -> Weapon_Key {
 // first read also looks for an earlier bake's setup in the project.
 weapon_request :: proc(job: ^Job, for_bake: bool) -> usecases.Weapon_Open_Request {
 	s := &app.weapon
+	// A name nobody typed can still be numbered, for a project or folder chosen
+	// since that has another weapon of that name.
+	name := strings.trim_space(field_text(&s.name))
 	r := usecases.Weapon_Open_Request {
 		path      = job_text(job, s.path),
 		character = weapon.Character_Kind(s.character),
-		name      = job_text(job, strings.trim_space(field_text(&s.name))),
+		name      = job_text(job, name == s.name_read ? "" : name),
 		setup_text = job_text(job, s.setup_text),
 	}
 	if s.type > 0 {
@@ -491,14 +506,13 @@ weapon_poll :: proc() {
 			field_set(&s.eye[.Fov], presenters.short_number(session.setup.eye_fov > 1 ? session.setup.eye_fov : weapon.EYE_DEFAULT_FOV))
 			s.fov_read = strings.clone(field_text(&s.eye[.Fov]), ui.ctx.allocator)
 		}
-		if strings.trim_space(field_text(&s.name)) == "" {
-			field_set(&s.name, session.setup.name)
-		}
+		weapon_name_fill(session)
 	}
 	if s.baking != nil && job_done(s.baking) {
 		job_drop(&s.baked)
 		s.baked, s.baking = s.baking, nil
 		if w := &s.baked.weapon; s.baked.ok {
+			weapon_name_fill(w.session)
 			project := w.bake.project
 			if strings.equal_fold(filepath.ext(project), ".sbproj") {
 				project = filepath.dir(project)
