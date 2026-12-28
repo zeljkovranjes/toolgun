@@ -284,6 +284,36 @@ a_map_that_cannot_be_read_leaves_the_rest :: proc(t: ^testing.T) {
 	}
 }
 
+// A glow whose picture is gone is no glow over the whole model; one that never
+// had a picture stays.
+@(test)
+a_missing_glow_picture_does_not_light_the_model :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	dir, assets := project(t)
+	defer os.remove_all(dir)
+	_ = os.remove(join(dir, "in", "m4.png"))
+	file := join(dir, "in", "plate.glb")
+	put_file(t, file, plate(strings.concatenate({FULL, `,{"name":"lamp","pbrMetallicRoughness":{"baseColorTexture":{"index":0}},"emissiveFactor":[1,0.5,0]}`}), 2, len(IMAGES)))
+	s := adapters.os_services()
+	result, error := usecases.retarget_export(s, file, join(assets, "plate.vmdl"), {static_meshes = true})
+	testing.expect_value(t, error, "")
+	hull := read_text(join(assets, "plate", "materials", "hull.vmat"))
+	testing.expectf(t, strings.contains(hull, "hull_normal") || strings.contains(hull, "m1_normal"), "%s", hull)
+	testing.expectf(t, !strings.contains(hull, "F_SELF_ILLUM") && !strings.contains(hull, "SelfIllum"), "%s", hull)
+	testing.expect(t, slice.contains(result.notes, "texture m4.png was not found"))
+	lamp := read_text(join(assets, "plate", "materials", "lamp.vmat"))
+	testing.expectf(t, strings.contains(lamp, "F_SELF_ILLUM 1") && strings.contains(lamp, `TextureSelfIllumMask "[1 1 1 0]"`), "%s", lamp)
+	// The Material converter reads it by the same rule.
+	session, scan_error := usecases.material_scan(s, {file})
+	testing.expect_value(t, scan_error, "")
+	for m in session.materials {
+		testing.expect_value(t, m.emissive_color != {}, m.name == "lamp")
+	}
+}
+
 // Dead links take nothing from other models' pictures around them.
 @(test)
 dead_links_take_no_other_models_maps :: proc(t: ^testing.T) {
