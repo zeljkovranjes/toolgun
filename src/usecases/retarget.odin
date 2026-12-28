@@ -732,7 +732,7 @@ content_roots :: proc(s: Services, path, engine_path: string) -> []string {
 	if engine_path != "" {
 		append(&engines, engine_path)
 	}
-	if i := strings.index(path, "/addons/"); i >= 0 {
+	if i := strings.index(forward(path), "/addons/"); i >= 0 {
 		append(&engines, path[:i])
 	}
 	for engine in engines {
@@ -1262,7 +1262,9 @@ vmdl_material :: proc(s: Services, roots: []string, doc: vmdl.Model, mesh_folder
 		if material_error != "" {
 			continue
 		}
-		report.file, report.asset, report.shader = file, strings.clone(candidate), strings.clone(vmat.shader)
+		// s&box's own way to write it, on Windows too: it goes into models.
+		asset, _ := strings.replace_all(candidate, "\\", "/", context.temp_allocator)
+		report.file, report.asset, report.shader = file, strings.clone(asset), strings.clone(vmat.shader)
 		result.base_color = vmat.tint
 		result.double_sided = vmat.double_sided
 		result.alpha, result.alpha_cutoff = .Opaque, 0.5

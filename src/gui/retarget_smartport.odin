@@ -436,7 +436,7 @@ smartport_models :: proc(running: bool) {
 				// tile keeps its share of the row.
 				shown := system
 				if at := strings.index(system, " · "); at >= 0 {
-					path := system[at + len(" · "):]
+					path, _ := strings.replace_all(system[at + len(" · "):], "\\", "/", context.temp_allocator)
 					if assets := strings.last_index(path, "/Assets/"); assets >= 0 {
 						path = path[assets + len("/Assets/"):]
 					} else if filepath.is_abs(path) {

@@ -13,6 +13,7 @@ import "core:time"
 
 import ac "../domain/assetcheck"
 import sq "../domain/shaderq"
+import "../domain"
 import "../formats/hlsl"
 import "../formats/shadergraph"
 import "../formats/texture"
@@ -344,8 +345,8 @@ read_program :: proc(s: Services, q: ^Shader_Quality, engine: string) -> string 
 	// The shader's own includes take tiers: the project's (or, outside a
 	// project, those beside the shader), never the install's.
 	for u, i in q.program.units {
-		inside := q.project != "" ? strings.has_prefix(u.path, q.project) : strings.has_prefix(u.path, filepath.dir(q.shader))
-		if engine != "" && strings.has_prefix(u.path, engine) {
+		inside := q.project != "" ? domain.path_inside(u.path, q.project) : domain.path_inside(u.path, filepath.dir(q.shader))
+		if engine != "" && domain.path_inside(u.path, engine) {
 			inside = false
 		}
 		append(&q.program.own, i == 0 || inside)

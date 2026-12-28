@@ -512,7 +512,7 @@ weapon_bake_folder :: proc(s: Services, assets, typed, name, source: string) -> 
 	if typed == "" {
 		return asset_output_folder(s, assets, strings.concatenate({"weapons/", name}, context.temp_allocator))
 	}
-	folder := asset_output_folder(s, assets, typed)
+	folder := asset_output_folder(s, assets, forward(typed))
 	path := join({assets, folder}, context.temp_allocator)
 	own := join({path, strings.concatenate({name, ".weapon.json"}, context.temp_allocator)}, context.temp_allocator)
 	if s.files.kind(own) == .File && !weapon_of_another_file(s, own, source) {
