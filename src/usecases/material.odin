@@ -77,6 +77,8 @@ Scan :: struct {
 	nearby:     bool,
 	around:     map[string]bool,
 	given:      map[string]bool,
+	// Only what the files themselves name or hold.
+	linked_only: bool,
 }
 
 @(private = "file")
@@ -145,6 +147,7 @@ material_scan :: proc(s: Services, paths: []string, allocator := context.allocat
 		gamma   = make(map[string]bool),
 		around  = make(map[string]bool),
 		given   = make(map[string]bool),
+		linked_only = linked_only,
 	}
 	for p in paths {
 		absolute := s.files.absolute_path(p, context.allocator)
@@ -610,7 +613,7 @@ embed :: proc(session: ^Material_Session, path, name: string, data: []byte) -> s
 	key := fmt.aprintf("embedded:%s#%s", path, name)
 	for n := 2;; n += 1 {
 		kept, taken := session.embedded[key]
-		if !taken || raw_data(kept) == raw_data(data) {
+		if !taken || slice.equal(kept, data) {
 			session.embedded[key] = data
 			return key
 		}
@@ -709,15 +712,19 @@ scan_fbx :: proc(sc: ^Scan, path: string) {
 		}
 		m := mat.from_fbx(entry, doc.creator, path, proc(data: rawptr, t: fbx.Material_Texture) -> string {
 			r := (^Resolve)(data)
-			// Its own image before one that only has the same name.
+			// The Material converter takes the file on disk, which it can copy;
+			// a new model the image its file holds, never one that only has
+			// the same name.
+			if !r.sc.linked_only || len(t.content) == 0 {
+				folder := filepath.dir(r.path)
+				for ref in ([]string{t.relative, t.absolute}) {
+					if found := find_image(r.sc, folder, ref); found != "" {
+						return found
+					}
+				}
+			}
 			if len(t.content) > 0 {
 				return embed(r.sc.session, r.path, base_name(t.relative != "" ? t.relative : t.absolute), t.content)
-			}
-			folder := filepath.dir(r.path)
-			for ref in ([]string{t.relative, t.absolute}) {
-				if found := find_image(r.sc, folder, ref); found != "" {
-					return found
-				}
 			}
 			append(&r.notes, t.relative != "" ? t.relative : t.absolute)
 			return ""

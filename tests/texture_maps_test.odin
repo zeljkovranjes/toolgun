@@ -230,7 +230,7 @@ maps_that_are_not_there_are_not_made_up :: proc(t: ^testing.T) {
 	s := adapters.os_services()
 	file := join(dir, "in", "plate.glb")
 	put_file(t, file, plate(`{"name":"plain","pbrMetallicRoughness":{"baseColorTexture":{"index":0},"metallicFactor":0}},{"name":"bumpy","pbrMetallicRoughness":{"baseColorTexture":{"index":0},"metallicFactor":0.25,"roughnessFactor":0.5},"normalTexture":{"index":1}},{"name":"gone","pbrMetallicRoughness":{"baseColorTexture":{"index":0},"metallicFactor":0},"normalTexture":{"index":5}}`, 3, 6))
-	_, error := usecases.retarget_export(s, file, join(assets, "plate.vmdl"), {static_meshes = true})
+	result, error := usecases.retarget_export(s, file, join(assets, "plate.vmdl"), {static_meshes = true})
 	if !testing.expect_value(t, error, "") {
 		return
 	}
@@ -240,6 +240,7 @@ maps_that_are_not_there_are_not_made_up :: proc(t: ^testing.T) {
 	bumpy := read_text(join(materials, "bumpy.vmat"))
 	testing.expect_value(t, pixel_of(t, assets, bumpy, "TextureNormal").rgb, IMAGES[1].rgb)
 	testing.expect(t, strings.contains(bumpy, `TextureRoughness "[0.5 0.5 0.5 0]"`) && strings.contains(bumpy, `g_flMetalness "0.25"`) && !strings.contains(bumpy, "F_METALNESS_TEXTURE") && !strings.contains(bumpy, "F_SELF_ILLUM"))
+	testing.expect(t, slice.contains(result.notes, "texture m5.png was not found"))
 	gone := read_text(join(materials, "gone.vmat"))
 	testing.expect(t, strings.contains(gone, `TextureNormal "materials/default/default_normal.tga"`))
 }

@@ -1096,9 +1096,10 @@ Planned_Materials :: struct {
 }
 
 // The model file's own materials with all their maps, one per material of
-// source: nil where the file's reader has the whole of it.
+// source: nil where the file's reader has the whole of it. notes names the maps
+// that are nowhere.
 @(private = "file")
-materials_with_maps :: proc(s: Services, source: Retarget_Source) -> (session: Material_Session, found: []^mat.Material) {
+materials_with_maps :: proc(s: Services, source: Retarget_Source) -> (session: Material_Session, found: []^mat.Material, notes: []string) {
 	found = make([]^mat.Material, len(source.materials), context.temp_allocator)
 	#partial switch source.kind {
 	case .FBX, .GLTF, .OBJ:
@@ -1114,6 +1115,7 @@ materials_with_maps :: proc(s: Services, source: Retarget_Source) -> (session: M
 		return
 	}
 	scanned := session.models[0]
+	said := make([dynamic]string)
 	for m, i in source.materials {
 		at := -1
 		for name, k in scanned.names {
@@ -1126,11 +1128,24 @@ materials_with_maps :: proc(s: Services, source: Retarget_Source) -> (session: M
 			continue
 		}
 		full := &session.materials[scanned.materials[at]]
+		links: for link in full.missing_links {
+			name := base_name(link)
+			for note in source.notes {
+				if strings.contains(note, name) {
+					continue links
+				}
+			}
+			note := fmt.aprintf("texture %s was not found", name)
+			if !slice.contains(said[:], note) {
+				append(&said, note)
+			}
+		}
 		glows := mat.has(full.emissive) || full.format == .Gltf && full.emissive_color != {} && full.emissive_strength > 0
 		if mat.has(full.normal) || mat.has(full.roughness) || mat.has(full.metalness) || mat.has(full.occlusion) || glows || full.spec_gloss {
 			found[i] = full
 		}
 	}
+	notes = said[:]
 	return
 }
 
@@ -1159,26 +1174,7 @@ plan_materials :: proc(s: Services, source: Retarget_Source, folder, prefix: str
 		}
 	}
 	if !names_only {
-		p.session, full = materials_with_maps(s, source)
-		notes := make([dynamic]string)
-		for m in full {
-			if m == nil {
-				continue
-			}
-			links: for link in m.missing_links {
-				name := base_name(link)
-				for said in source.notes {
-					if strings.contains(said, name) {
-						continue links
-					}
-				}
-				note := fmt.aprintf("texture %s was not found", name)
-				if !slice.contains(notes[:], note) {
-					append(&notes, note)
-				}
-			}
-		}
-		p.notes = notes[:]
+		p.session, full, p.notes = materials_with_maps(s, source)
 	}
 	for m, i in source.materials {
 		bindings[i].from = m.name
