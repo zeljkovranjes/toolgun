@@ -150,10 +150,21 @@ ragdoll_open_file :: proc(path: string) {
 		s.fit_error = fmt.aprintf("%s is not a model this tool reads: choose a .vmdl, .fbx, .glb, .gltf or .dmx.", filepath.base(path), allocator = ui.ctx.allocator)
 		return
 	}
-	job_drop(&s.opening)
-	s.path = strings.clone(path, ui.ctx.allocator)
+	if model_open_waits(.Ragdoll, path, s.opened != nil ? s.opened.path : "", ragdoll_open_file) {
+		return
+	}
+	ragdoll_read(path)
+}
+
+// again: the model shown is read once more, and keeps the bodies changed.
+@(private = "file")
+ragdoll_read :: proc(path: string, again := false) {
+	s := &app.ragdoll
 	job := job_new(.Ragdoll_Open)
 	job.path = job_text(job, path)
+	job.again = again && (s.opening == nil || s.opening.again)
+	job_drop(&s.opening)
+	s.path = strings.clone(path, ui.ctx.allocator)
 	job.engine = app.engine
 	s.engine_for = ragdoll_engine_path()
 	job.ragdoll.reference = s.reference
@@ -205,24 +216,27 @@ ragdoll_poll :: proc() {
 	// again with it: its s&box paths and the Human's limits come from it.
 	if s.path != "" && s.opening == nil && s.writing == nil {
 		if engine, ok := app.engine.?; ok && engine.path != s.engine_for {
-			ragdoll_open_file(s.path)
+			ragdoll_read(s.path, again = true)
 		}
 	}
 	if s.opening != nil && job_done(s.opening) {
 		if s.opening.ok {
+			again := job_again(s.opening, s.opened)
 			s.view_of = nil
 			job_drop(&s.opened)
 			s.opened, s.opening = s.opening, nil
 			s.ragdoll, s.fitted = {}, false
-			clear(&s.edits)
-			field_set(&s.filter, "")
-			field_set(&s.mass_bone, "")
-			s.selected = -1
 			s.stale = true
 			job_drop(&s.written)
 			project_fill(&s.output, &s.filled, ragdoll_default_output(s.path), anew = s.output_for != s.path)
 			s.output_for = s.path
-			s.output_mode = s.opened.ragdoll.session.source.kind == .VMDL ? .Into_Model : .New_Model
+			if !again {
+				clear(&s.edits)
+				field_set(&s.filter, "")
+				field_set(&s.mass_bone, "")
+				s.selected = -1
+				s.output_mode = s.opened.ragdoll.session.source.kind == .VMDL ? .Into_Model : .New_Model
+			}
 			project_model_opened(s.path, bones = true)
 		} else {
 			project_model_failed(s.path)
@@ -974,7 +988,7 @@ ragdoll_fit_panel :: proc() {
 			if segmented("ragdoll-reference", RAGDOLL_REFERENCES[:], &reference) {
 				s.reference = usecases.Ragdoll_Reference_Choice(reference)
 				if s.path != "" {
-					ragdoll_open_file(s.path)
+					ragdoll_read(s.path, again = true)
 				}
 			}
 		}

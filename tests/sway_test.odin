@@ -414,12 +414,45 @@ sway_manual_chain_without_detections :: proc(t: ^testing.T) {
 	testing.expect_value(t, chains[0].bones[1], 2)
 	testing.expect_value(t, chains[0].preset, domain.Sway_Preset.Ribbon)
 	fresh, _ := usecases.sway_chains(session)
-	kept := domain.sway_redetect(chains[:], fresh, len(session.source.skeleton.bones))
+	kept := domain.sway_redetect(chains[:], fresh, session.source.skeleton)
 	testing.expect_value(t, kept[0].label, "Streamers")
 	testing.expect(t, kept[0].tinted)
 	e, _ = presenters.parse_sway_edit("End:off")
 	testing.expect_value(t, usecases.sway_edit(session, &kept, size, {e}), "")
 	testing.expect(t, kept[0].settings.on && !kept[1].settings.on)
+}
+
+// A model read again for another install: what was set by hand stays, and
+// nothing of it is left in the memory of the model read before.
+@(test)
+sway_set_by_hand_outlives_the_model_it_was_set_on :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	names := [?]string{"Root", "Boom", "End", "Hook"}
+	parents := [?]int{-1, 0, 1, 0}
+	before, after: usecases.Sway_Session
+	before.source.skeleton = sway_tree(names[:], parents[:])
+	after.source.skeleton = sway_tree(names[:], parents[:])
+	for &bone in before.source.skeleton.bones {
+		bone.name = strings.clone(bone.name)
+	}
+	chains, size := usecases.sway_chains(before)
+	e, _ := presenters.parse_sway_edit("Boom:ribbon,name=Streamers")
+	testing.expect_value(t, usecases.sway_edit(before, &chains, size, {e}), "")
+	chains[0].end = {3, before.source.skeleton.bones[3].name}
+	testing.expect(t, domain.same_bones(before.source.skeleton, after.source.skeleton))
+	testing.expect(t, !domain.same_bones(before.source.skeleton, sway_tree(names[:], {-1, 0, 0, 0})))
+	fresh, _ := usecases.sway_chains(after)
+	for bone in before.source.skeleton.bones {
+		bytes := transmute([]u8)bone.name
+		for &b in bytes {
+			b = '?'
+		}
+	}
+	kept := domain.sway_redetect(chains[:], fresh, after.source.skeleton)
+	testing.expect_value(t, len(kept), 1)
+	testing.expect_value(t, kept[0].name, "Boom")
+	testing.expect_value(t, kept[0].end.name, "Hook")
+	testing.expect_value(t, kept[0].label, "Streamers")
 }
 
 @(test)

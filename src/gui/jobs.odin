@@ -189,6 +189,8 @@ Job :: struct {
 	switching: usecases.Switch_Progress,
 	done:      bool,
 	started:   u64,
+	// Reads what is shown once more, without being asked to (job_again).
+	again:     bool,
 
 	// Inputs, copied into the arena.
 	path:      string,
@@ -361,6 +363,13 @@ job_new :: proc(kind: Job_Kind) -> ^Job {
 	job.serial = sync.atomic_add(&made, 1) + 1
 	_ = virtual.arena_init_growing(&job.arena)
 	return job
+}
+
+// Whether a job read the file that is shown once more: what was changed by
+// hand stays then.
+job_again :: proc(job, shown: ^Job) -> bool {
+	job.again &&= shown != nil && shown.path == job.path
+	return job.again
 }
 
 // A copy of s in the job's arena, so the job does not share the window's memory.

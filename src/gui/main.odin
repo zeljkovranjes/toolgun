@@ -547,6 +547,7 @@ window_frame :: proc(w: ^Ui) {
 
 window_content :: proc() {
 	model_lists_watch()
+	model_lists_ask()
 	switch ui.kind {
 	case .Main:
 		app_frame()

@@ -922,10 +922,11 @@ sway_merge :: proc(chains: ^[dynamic]Sway_Chain, skeleton: Skeleton, index: int,
 }
 
 // Detection's chains again, keeping those set by hand: a fresh chain sharing
-// a bone with one of them gives way.
-sway_redetect :: proc(kept: []Sway_Chain, fresh: [dynamic]Sway_Chain, bone_count: int) -> [dynamic]Sway_Chain {
+// a bone with one of them gives way. The skeleton is the one the kept ones
+// were made of, or that model's read again.
+sway_redetect :: proc(kept: []Sway_Chain, fresh: [dynamic]Sway_Chain, skeleton: Skeleton) -> [dynamic]Sway_Chain {
 	out := fresh
-	taken := make([]bool, bone_count, context.temp_allocator)
+	taken := make([]bool, len(skeleton.bones), context.temp_allocator)
 	any := false
 	for c in kept {
 		if c.edited {
@@ -949,9 +950,28 @@ sway_redetect :: proc(kept: []Sway_Chain, fresh: [dynamic]Sway_Chain, bone_count
 	for c in kept {
 		if c.edited {
 			append(&out, c)
+			// The names are the skeleton's own.
+			k := &out[len(out) - 1]
+			k.name = skeleton.bones[k.bones[0]].name
+			if k.end.name != "" {
+				k.end.name = skeleton.bones[k.end.bone].name
+			}
 		}
 	}
 	return out
+}
+
+// Whether two skeletons have the same bones in the same places.
+same_bones :: proc(a, b: Skeleton) -> bool {
+	if len(a.bones) != len(b.bones) {
+		return false
+	}
+	for bone, i in a.bones {
+		if bone.name != b.bones[i].name || bone.parent != b.bones[i].parent {
+			return false
+		}
+	}
+	return true
 }
 
 @(private)

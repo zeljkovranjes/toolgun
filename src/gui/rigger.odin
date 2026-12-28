@@ -352,6 +352,9 @@ rigger_open_file :: proc(path: string) {
 		rigger_gmod_select(path)
 		return
 	}
+	if model_open_waits(.Rigger, path, rigger_current(), rigger_open_file) {
+		return
+	}
 	s.gmod_source = ""
 	if s.wizard != nil {
 		s.strip_rig, s.up, s.facing = false, .Auto, .Auto
@@ -359,6 +362,12 @@ rigger_open_file :: proc(path: string) {
 	s.aim, s.turn_at = .None, 0
 	rigger_read_file(path)
 	s.loading.rigger.new_turns = true
+}
+
+// The character the changes made by hand are of.
+rigger_current :: proc() -> string {
+	s := &app.rigger
+	return len(s.kept) > 0 ? s.kept[0].path : ""
 }
 
 @(private = "file")
@@ -799,6 +808,7 @@ rigger_work_done :: proc(done: ^Job) {
 			return
 		}
 	case job.kind == .Rig_Continue && job.ok && domain.rig_wizard_can_accept(w, job.rigger.wizard):
+		changed := model_list_changed(.Rigger)
 		append(&s.kept, job)
 		_ = domain.rig_wizard_accept_continuation(w, job.rigger.wizard)
 		rigger_fixes_continue(job.rigger.reset)
@@ -815,6 +825,10 @@ rigger_work_done :: proc(done: ^Job) {
 			rigger_reset_camera()
 			clear(&s.undo)
 			clear(&s.redo)
+		}
+		if !changed {
+			// Finger joints saved before came back.
+			model_list_saved(.Rigger)
 		}
 		rigger_view_changed()
 	case usecases.progress_cancelled(&job.progress):

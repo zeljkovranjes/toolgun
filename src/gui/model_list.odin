@@ -160,16 +160,25 @@ Model_List :: struct {
 	total:        int,
 	working:      int,
 	version:      int,
-	// The row the keyboard is at, the one the pointer went down on and the one
-	// that waits for the user's word, by row_key.
+	// The row the keyboard is at and the one the pointer went down on, by
+	// row_key.
 	cursor:       string,
 	pressed:      string,
-	asking:       string,
 	reveal:       bool,
 	// Its drop-down, and the one of several that is open.
 	menu:         Choice_Menu,
 	menu_of:      string,
 	edits:        domain.Hand_Edits,
+	// The file that waits for the user's word, and whether it was given.
+	waiting:      Model_Waiting,
+	agreed:       bool,
+}
+
+Model_Waiting :: struct {
+	path:    string,
+	// What it would take the place of.
+	current: string,
+	open:    proc(path: string),
 }
 
 model_lists: [Model_List_Id]Model_List
@@ -327,6 +336,17 @@ model_row_of :: proc(path: string) -> ^domain.Project_Model_Row {
 	}
 	for &row in rows {
 		if row.kind != .Weapon_Setup && domain.same_path(row.path, path) {
+			return &row
+		}
+	}
+	return nil
+}
+
+// The row of a weapon made before.
+model_setup_row :: proc(asset: string) -> ^domain.Project_Model_Row {
+	rows, _ := model_index_rows()
+	for &row in rows {
+		if row.kind == .Weapon_Setup && row.asset == asset {
 			return &row
 		}
 	}
@@ -597,17 +617,94 @@ model_lists_watch :: proc() {
 	}
 }
 
-@(private = "file")
 model_list_changed :: proc(id: Model_List_Id) -> bool {
 	info := &MODEL_LISTS[id]
 	return info.of != nil && domain.hand_edits_changed(model_lists[id].edits, info.changes())
+}
+
+// What is changed by hand is in a file of its own, or came from one.
+model_list_saved :: proc(id: Model_List_Id) {
+	domain.hand_edits_saved(&model_lists[id].edits, MODEL_LISTS[id].changes())
+}
+
+// Whether a file has to wait, as the changes made by hand to current would
+// be lost. Every way to open one asks this first: a list, a dialog, a drop.
+// open gets the path once more when the user says so, and is not held up then.
+model_open_waits :: proc(id: Model_List_Id, path, current: string, open: proc(path: string)) -> bool {
+	l := &model_lists[id]
+	if l.agreed || !model_list_changed(id) {
+		l.waiting = {}
+		return false
+	}
+	w := &windows[MODEL_LISTS[id].window]
+	l.waiting = {strings.clone(path, w.ctx.allocator), strings.clone(current, w.ctx.allocator), open}
+	w.again = true
+	return true
+}
+
+// Asks about the file that waits, over whatever the tool shows.
+model_lists_ask :: proc() {
+	for &info, id in MODEL_LISTS {
+		l := &model_lists[id]
+		if info.window != ui.kind || l.waiting.open == nil {
+			continue
+		}
+		if !model_list_changed(id) {
+			// Written meanwhile: nothing is asked, and nothing opens by itself.
+			l.waiting = {}
+			continue
+		}
+		agreed := false
+		if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_2, SPACE_2)}, backgroundColor = ui.theme.surface}) {
+			if banner(.Warning) {
+				glyph(.Warning)
+				banner_body(fmt.tprintf("model-ask-%d", int(id)), model_question(l.waiting))
+				agreed = button("model-ask-open", "Open it", .Primary, index = u32(id))
+				if button("model-ask-stay", "Keep working", index = u32(id)) {
+					l.waiting = {}
+					ui.again = true
+				}
+			}
+		}
+		if agreed {
+			waiting := l.waiting
+			l.waiting = {}
+			l.agreed = true
+			waiting.open(waiting.path)
+			l.agreed = false
+			ui.again = true
+		}
+	}
+}
+
+@(private = "file")
+model_question :: proc(w: Model_Waiting) -> string {
+	// As the lists have it, else the file's.
+	name_of :: proc(path: string) -> string {
+		rows, _ := model_index_rows()
+		for row in rows {
+			if domain.same_path(row_key(row), path) {
+				return row.name
+			}
+		}
+		return strings.equal_fold(filepath.ext(path), ".vmdl") ? filepath.stem(path) : filepath.base(path)
+	}
+	name, current := name_of(w.path), name_of(w.current)
+	if domain.same_path(w.path, w.current) {
+		return fmt.tprintf("Open %s again? Your changes to it are lost.", name)
+	}
+	if name == current {
+		name = fmt.tprintf("%s in %s", name, filepath.base(filepath.dir(w.path)))
+		current = fmt.tprintf("the one in %s", filepath.base(filepath.dir(w.current)))
+	}
+	return fmt.tprintf("Open %s? Your changes to %s are lost.", name, current)
 }
 
 // What a tool opened, writes and wrote, by its jobs. One that failed wrote
 // nothing.
 model_list_at :: proc(opened, writing, written: ^Job) -> (at: domain.Hand_Edits_At) {
 	if opened != nil {
-		at.opened = opened.serial
+		at.opened, at.again = opened.serial, opened.again
 	}
 	if writing != nil {
 		at.writing = writing.serial
@@ -797,22 +894,12 @@ model_list_menu :: proc(id: Model_List_Id, element, face: string, width: f32) ->
 		}
 	}
 	if choice_menu(&l.menu, element, &open, names, &at, width, notes, face, MODEL_MENU_WIDTH) && at >= 0 {
-		picked = model_list_pick(id, &rows[l.shown[at]])
+		picked = model_list_pick(&rows[l.shown[at]])
 	}
 	if open != (l.menu_of == element) {
 		l.menu_of = open ? strings.clone(element) : ""
 	}
 	return
-}
-
-// Where a drop-down's tool asks before hand edits are lost.
-model_list_waiting :: proc(id: Model_List_Id, current: string) -> ^domain.Project_Model_Row {
-	if model_lists[id].asking == "" {
-		return nil
-	}
-	rows, _ := model_index_rows()
-	_, row := model_list_ask(id, rows, current, 0)
-	return row
 }
 
 // The next model a tool has work on, after the ones it is done with.
@@ -1028,11 +1115,6 @@ model_list_draw :: proc(id: Model_List_Id, current: string, boxed := false) -> (
 				}
 			}
 		}
-		if l.asking != "" {
-			if answer, row := model_list_ask(id, rows, current, width); answer {
-				picked = row
-			}
-		}
 		if refresh {
 			l.version = -1
 			model_list_refresh(id)
@@ -1056,7 +1138,7 @@ model_list_draw :: proc(id: Model_List_Id, current: string, boxed := false) -> (
 				focus_on(list)
 				model_list_cursor(l, rows, at)
 			} else if key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER) {
-				picked = model_list_pick(id, &rows[l.shown[max(at, 0)]])
+				picked = model_list_pick(&rows[l.shown[max(at, 0)]])
 			}
 		}
 		focused, moved := list_keys(list, &at, len(l.shown))
@@ -1068,7 +1150,7 @@ model_list_draw :: proc(id: Model_List_Id, current: string, boxed := false) -> (
 				at, moved = max(at - page, 0), true
 			}
 			if at >= 0 && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER)) {
-				picked = model_list_pick(id, &rows[l.shown[at]])
+				picked = model_list_pick(&rows[l.shown[at]])
 			}
 		}
 		if moved {
@@ -1109,7 +1191,7 @@ model_list_draw :: proc(id: Model_List_Id, current: string, boxed := false) -> (
 				if model_list_row(id, item, slot << 24 | u32(index), width, domain.same_path(row_key(item^), current) || domain.same_path(item.mesh, current), focused && first + i == at) {
 					focus_on(list)
 					model_list_cursor(l, rows, first + i, reveal = false)
-					picked = model_list_pick(id, item)
+					picked = model_list_pick(item)
 				}
 			}
 			browser_skip_rows(len(l.shown) - last, tall)
@@ -1300,56 +1382,8 @@ model_list_row :: proc(id: Model_List_Id, row: ^domain.Project_Model_Row, index:
 	return activated && able
 }
 
-// A row chosen: nil while the user is asked about hand edits first.
-model_list_pick :: proc(id: Model_List_Id, row: ^domain.Project_Model_Row) -> ^domain.Project_Model_Row {
-	l := &model_lists[id]
-	if !model_can_open(row^) {
-		return nil
-	}
-	if model_list_changed(id) {
-		l.asking = strings.clone(row_key(row^))
-		ui.again = true
-		return nil
-	}
-	l.asking = ""
-	return row
-}
-
-// Before hand edits are lost. width is the list's, whose clipped insides do
-// not wrap by themselves; 0 for the room there is.
+// A row chosen: nil for one that cannot be opened.
 @(private = "file")
-model_list_ask :: proc(id: Model_List_Id, rows: []domain.Project_Model_Row, current: string, width: f32) -> (answered: bool, row: ^domain.Project_Model_Row) {
-	l := &model_lists[id]
-	name := filepath.stem(current)
-	for &r in rows {
-		if row == nil && row_key(r) == l.asking {
-			row = &r
-		}
-		if domain.same_path(row_key(r), current) {
-			name = r.name
-		}
-	}
-	if row == nil || !model_list_changed(id) {
-		// Written meanwhile: nothing is asked, and nothing opens by itself.
-		l.asking = ""
-		return false, nil
-	}
-	if clay.UI()({layout = {sizing = {width > 0 ? fixed(width) : grow(), fit()}, padding = pad(SPACE_2, SPACE_2)}}) {
-		if banner(.Warning) {
-			if column(SPACE_2) {
-				body(fmt.tprintf("Open %s? Your changes to %s are lost.", row.name, name))
-				if clay.UI()({layout = {childGap = pxu(SPACE_2)}}) {
-					if button("model-ask-open", "Open it", .Primary, index = u32(id)) {
-						l.asking = ""
-						answered = true
-					}
-					if button("model-ask-stay", "Keep working", index = u32(id)) {
-						l.asking = ""
-						ui.again = true
-					}
-				}
-			}
-		}
-	}
-	return answered, answered ? row : nil
+model_list_pick :: proc(row: ^domain.Project_Model_Row) -> ^domain.Project_Model_Row {
+	return model_can_open(row^) ? row : nil
 }
