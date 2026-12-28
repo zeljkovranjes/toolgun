@@ -27,6 +27,8 @@ Material_Value :: struct {
 
 Material_Entry :: struct {
 	name:      string,
+	// The model.Material.id of the same material.
+	id:        int,
 	// ShadingModel: lambert, phong, or what the exporter wrote (unknown for
 	// Stingray PBS and Arnold materials, which keep their inputs in Maya| or
 	// 3dsMax| properties).
@@ -77,6 +79,7 @@ read_materials :: proc(data: []byte, allocator := context.allocator) -> (doc: Ma
 		}
 		m := Material_Entry {
 			name = strings.clone(o.name),
+			id   = i + 1,
 		}
 		if shading, ok := child(o.node, "ShadingModel"); ok {
 			m.shading = strings.to_lower(prop_string(shading, 0))

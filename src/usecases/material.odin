@@ -30,6 +30,8 @@ Material_Model :: struct {
 	// Into Material_Session.materials, and the material's name in the file.
 	materials: []int,
 	names:     []string,
+	// Per material its model.Material.id; nil where the names tell.
+	ids:       []int,
 	// Per material, other names ModelDoc gives it: an FBX material with a
 	// colour texture is named after that texture's path, .vmat for its
 	// extension (C:/Users/aser/.../SCARL_..._AlbedoTransp.vmat), so its
@@ -121,7 +123,8 @@ extension :: proc(path: string) -> string {
 // with its MTL, Unity .mat (with the pack's .meta guids), Unreal JSON and
 // UModel .mat, and the images no material names, grouped into texture sets
 // by their suffixes.
-material_scan :: proc(s: Services, paths: []string, allocator := context.allocator) -> (session: Material_Session, error: string) {
+// linked_only leaves out guesses: the images no material names.
+material_scan :: proc(s: Services, paths: []string, allocator := context.allocator, linked_only := false) -> (session: Material_Session, error: string) {
 	context.allocator = allocator
 	start := time.tick_now()
 	session.materials = make([dynamic]mat.Material)
@@ -244,6 +247,10 @@ material_scan :: proc(s: Services, paths: []string, allocator := context.allocat
 		case ".obj":
 			scan_obj(&sc, f)
 		}
+	}
+	if linked_only {
+		session.seconds = time.duration_seconds(time.tick_since(start))
+		return session, ""
 	}
 	// Images no material names: texture sets of their own, when the scan
 	// found no other materials, or when they make a set of several maps.
@@ -596,13 +603,28 @@ scan_json :: proc(sc: ^Scan, path: string) {
 	}
 }
 
+// Keeps an image a model holds, under a key of its own: images of one file can
+// share a name.
 @(private = "file")
-add_model :: proc(sc: ^Scan, path: string, first: int, names: []string, aliases: [][]string = nil) {
+embed :: proc(session: ^Material_Session, path, name: string, data: []byte) -> string {
+	key := fmt.aprintf("embedded:%s#%s", path, name)
+	for n := 2;; n += 1 {
+		kept, taken := session.embedded[key]
+		if !taken || raw_data(kept) == raw_data(data) {
+			session.embedded[key] = data
+			return key
+		}
+		key = fmt.aprintf("embedded:%s#%d_%s", path, n, name)
+	}
+}
+
+@(private = "file")
+add_model :: proc(sc: ^Scan, path: string, first: int, names: []string, aliases: [][]string = nil, ids: []int = nil) {
 	indices := make([]int, len(names))
 	for i in 0 ..< len(names) {
 		indices[i] = first + i
 	}
-	append(&sc.session.models, Material_Model{path = path, materials = indices, names = names, aliases = aliases})
+	append(&sc.session.models, Material_Model{path = path, materials = indices, names = names, aliases = aliases, ids = ids})
 }
 
 @(private = "file")
@@ -636,14 +658,12 @@ scan_gltf :: proc(sc: ^Scan, path: string) {
 	}
 	r := Resolve{sc, path, &file, make([dynamic]string, context.temp_allocator)}
 	first := len(sc.session.materials)
-	names := make([]string, len(file.materials))
+	names, ids := make([]string, len(file.materials)), make([]int, len(file.materials))
 	for info, i in file.materials {
 		m := mat.from_gltf(info, path, proc(data: rawptr, t: gltf.Texture_Info) -> string {
 			r := (^Resolve)(data)
 			if t.embedded >= 0 {
-				key := fmt.aprintf("embedded:%s#%s", r.path, r.file.images[t.embedded].name)
-				r.sc.session.embedded[key] = r.file.images[t.embedded].data
-				return key
+				return embed(r.sc.session, r.path, r.file.images[t.embedded].name, r.file.images[t.embedded].data)
 			}
 			found := find_image(r.sc, filepath.dir(r.path), t.uri)
 			if found == "" {
@@ -655,11 +675,11 @@ scan_gltf :: proc(sc: ^Scan, path: string) {
 			missing_note(&m, n)
 		}
 		clear(&r.notes)
-		names[i] = info.name
+		names[i], ids[i] = info.name, i + 1
 		append(&sc.session.materials, m)
 		sc.session.counts[.Gltf] += 1
 	}
-	add_model(sc, path, first, names)
+	add_model(sc, path, first, names, ids = ids)
 }
 
 @(private = "file")
@@ -682,23 +702,22 @@ scan_fbx :: proc(sc: ^Scan, path: string) {
 	first := len(sc.session.materials)
 	names := make([dynamic]string)
 	aliases := make([dynamic][]string)
+	ids := make([dynamic]int)
 	for entry in doc.materials {
 		if !entry.used && len(doc.materials) > 1 {
 			continue
 		}
 		m := mat.from_fbx(entry, doc.creator, path, proc(data: rawptr, t: fbx.Material_Texture) -> string {
 			r := (^Resolve)(data)
+			// Its own image before one that only has the same name.
+			if len(t.content) > 0 {
+				return embed(r.sc.session, r.path, base_name(t.relative != "" ? t.relative : t.absolute), t.content)
+			}
 			folder := filepath.dir(r.path)
 			for ref in ([]string{t.relative, t.absolute}) {
 				if found := find_image(r.sc, folder, ref); found != "" {
 					return found
 				}
-			}
-			if t.content != nil {
-				name := base_name(t.relative != "" ? t.relative : t.absolute)
-				key := fmt.aprintf("embedded:%s#%s", r.path, name)
-				r.sc.session.embedded[key] = t.content
-				return key
 			}
 			append(&r.notes, t.relative != "" ? t.relative : t.absolute)
 			return ""
@@ -708,6 +727,7 @@ scan_fbx :: proc(sc: ^Scan, path: string) {
 		}
 		clear(&r.notes)
 		append(&names, entry.name)
+		append(&ids, entry.id)
 		own := make([dynamic]string)
 		for t in entry.textures {
 			if role := mat.role_from_property(t.property); role != .Color && role != .Color_Alpha {
@@ -725,7 +745,7 @@ scan_fbx :: proc(sc: ^Scan, path: string) {
 		append(&sc.session.materials, m)
 		sc.session.counts[.Fbx] += 1
 	}
-	add_model(sc, path, first, names[:], aliases[:])
+	add_model(sc, path, first, names[:], aliases[:], ids[:])
 }
 
 @(private = "file")
@@ -1065,6 +1085,7 @@ run_job :: proc(r: ^Run, index: int) {
 		data, ok := r.s.files.read_file(j.inputs[0], runtime.heap_allocator())
 		if !ok {
 			j.result.error = fmt.aprintf("cannot read %s", j.inputs[0], allocator = runtime.heap_allocator())
+			j.result.unreadable = true
 		} else {
 			if !r.dry_run && !write_bytes(r.s, j.file, data) {
 				j.result.error = fmt.aprintf("cannot write %s", j.file, allocator = runtime.heap_allocator())
@@ -1085,6 +1106,7 @@ run_job :: proc(r: ^Run, index: int) {
 		img, ok := decoded(r, j.inputs[k])
 		if !ok && j.result.error == "" {
 			j.result.error = fmt.aprintf("cannot decode %s", j.inputs[k], allocator = runtime.heap_allocator())
+			j.result.unreadable = true
 		}
 		inputs[k] = img
 	}

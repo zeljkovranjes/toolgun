@@ -8,6 +8,7 @@ import "core:mem"
 import "core:mem/virtual"
 import "core:os"
 import "core:path/filepath"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 
@@ -241,4 +242,122 @@ maps_that_are_not_there_are_not_made_up :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(bumpy, `TextureRoughness "[0.5 0.5 0.5 0]"`) && strings.contains(bumpy, `g_flMetalness "0.25"`) && !strings.contains(bumpy, "F_METALNESS_TEXTURE") && !strings.contains(bumpy, "F_SELF_ILLUM"))
 	gone := read_text(join(materials, "gone.vmat"))
 	testing.expect(t, strings.contains(gone, `TextureNormal "materials/default/default_normal.tga"`))
+}
+
+// A map that is damaged or of a kind that cannot be read costs that map, not
+// the model; one whose file is gone is said, and its numbers are not used.
+@(test)
+a_map_that_cannot_be_read_leaves_the_rest :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	dir, assets := project(t)
+	defer os.remove_all(dir)
+	s := adapters.os_services()
+	for i in ([]int{1, 2, 4}) {
+		put_file(t, join(dir, "in", fmt.tprintf("m%d.png", i)), "not a picture")
+	}
+	file := join(dir, "in", "plate.glb")
+	put_file(t, file, plate(strings.concatenate({FULL, `,{"name":"gone","pbrMetallicRoughness":{"baseColorTexture":{"index":0},"metallicRoughnessTexture":{"index":5}},"occlusionTexture":{"index":3}}`}), 2, 6))
+	result, error := usecases.retarget_export(s, file, join(assets, "plate.vmdl"), {static_meshes = true})
+	if !testing.expect_value(t, error, "") {
+		return
+	}
+	testing.expect(t, os.exists(join(assets, "plate.vmdl")))
+	for f in result.files {
+		testing.expectf(t, os.exists(f.path), "%s was said and is not there", f.path)
+	}
+	hull := read_text(join(assets, "plate", "materials", "hull.vmat"))
+	testing.expect_value(t, pixel_of(t, assets, hull, "TextureColor").rgb, IMAGES[0].rgb)
+	testing.expect_value(t, pixel_of(t, assets, hull, "TextureAmbientOcclusion").r, IMAGES[3].r)
+	testing.expectf(t, strings.contains(hull, `TextureNormal "materials/default/default_normal.tga"`) && strings.contains(hull, `TextureRoughness "materials/default/default_rough.tga"`), "%s", hull)
+	for line in ([]string{"F_SELF_ILLUM", "TextureMetalness", "g_flMetalness"}) {
+		testing.expectf(t, !strings.contains(hull, line), "%s is in %s", line, hull)
+	}
+	gone := read_text(join(assets, "plate", "materials", "gone.vmat"))
+	testing.expectf(t, !strings.contains(gone, "Metalness"), "%s", gone)
+	notes := strings.join(result.notes, "\n")
+	for said in ([]string{"normal map is left out", "roughness map is left out", "self illum map is left out", "texture m5.png was not found"}) {
+		testing.expectf(t, strings.contains(notes, said), "%q is not said in: %s", said, notes)
+	}
+}
+
+// Dead links take nothing from other models' pictures around them.
+@(test)
+dead_links_take_no_other_models_maps :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	dir := temp_folder(t)
+	defer os.remove_all(dir)
+	put_file(t, join(dir, "game.sbproj"), `{"Title": "Game", "Type": "game", "Org": "local", "Ident": "game"}`)
+	file := join(dir, "in", "gun.glb")
+	put_file(t, file, plate(FULL, 1, len(IMAGES)))
+	put_file(t, join(dir, "in", "brick_color.png"), flat_png(IMAGES[0]))
+	put_file(t, join(dir, "in", "brick_normal.png"), flat_png(IMAGES[1]))
+	_, error := usecases.retarget_export(adapters.os_services(), file, join(dir, "Assets", "gun.vmdl"), {static_meshes = true})
+	testing.expect_value(t, error, "")
+	text := read_text(join(dir, "Assets", "gun", "materials", "hull.vmat"))
+	testing.expectf(t, text != "" && !strings.contains(text, "brick") && !strings.contains(text, "textures/"), "%s", text)
+}
+
+// Materials with no name, or the same one, keep their own maps, and so do
+// embedded pictures that share a name.
+@(test)
+materials_without_names_keep_their_own_maps :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	dir, assets := project(t)
+	defer os.remove_all(dir)
+	s := adapters.os_services()
+	inside := make([]string, len(IMAGES))
+	for image, i in IMAGES {
+		inside[i] = flat_png(image)
+	}
+	for name, k in ([]string{"", `"name":"same",`}) {
+		material :: proc(name: string, normal: int) -> string {
+			return fmt.aprintf(`{{%s"pbrMetallicRoughness":{{"baseColorFactor":[0.5,0.2,0.1,1],"metallicFactor":0}},"occlusionTexture":{{"index":%d}}}}`, name, normal)
+		}
+		text := plate(strings.concatenate({material(name, 0), ",", material(name, 2), ",", material(name, 3)}), 3, len(IMAGES), inside)
+		file := join(dir, "in", fmt.tprintf("n%d.glb", k))
+		put_file(t, file, text)
+		_, error := usecases.retarget_export(s, file, join(assets, fmt.tprintf("n%d.vmdl", k)), {static_meshes = true})
+		testing.expect_value(t, error, "")
+		folder := join(assets, fmt.tprintf("n%d", k), "materials")
+		base := k == 0 ? "material" : "same"
+		for image, i in ([]int{0, 2, 3}) {
+			vmats, _ := filepath.glob(join(folder, fmt.tprintf("%s*.vmat", base)), context.allocator)
+			if !testing.expect_value(t, len(vmats), 3) {
+				return
+			}
+			slice.sort(vmats)
+			testing.expect_value(t, pixel_of(t, assets, read_text(vmats[i]), "TextureAmbientOcclusion").r, IMAGES[image].r)
+		}
+	}
+}
+
+// The specular-glossiness of older files: its factors count once.
+@(test)
+specular_glossiness_is_tinted_once :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	dir, assets := project(t)
+	defer os.remove_all(dir)
+	file := join(dir, "in", "old.glb")
+	put_file(t, join(dir, "in", "m0.png"), flat_png({255, 255, 255, 255}))
+	put_file(t, file, plate(`{"name":"old","extensions":{"KHR_materials_pbrSpecularGlossiness":{"diffuseFactor":[0.5,0.5,0.5,1],"diffuseTexture":{"index":0},"specularFactor":[0,0,0],"glossinessFactor":0.4}}}`, 1, 1))
+	_, error := usecases.retarget_export(adapters.os_services(), file, join(assets, "old.vmdl"), {static_meshes = true})
+	testing.expect_value(t, error, "")
+	text := read_text(join(assets, "old", "materials", "old.vmat"))
+	// 0.5 in linear over the 0.96 that does not shine: 191 of 255 in the
+	// picture, and 137 if it counted twice.
+	color := pixel_of(t, assets, text, "TextureColor")
+	testing.expectf(t, color.r >= 189 && color.r <= 193, "%v", color)
+	testing.expectf(t, !strings.contains(text, "g_vColorTint") && strings.contains(text, `TextureRoughness "[0.6`), "%s", text)
 }
