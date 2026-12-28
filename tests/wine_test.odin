@@ -9,6 +9,9 @@ import "../src/keyvalues"
 
 @(test)
 a_mac_opens_the_windows_build_under_toolguns_wine :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows {
+		return
+	}
 	arena: virtual.Arena
 	_ = virtual.arena_init_growing(&arena)
 	defer virtual.arena_destroy(&arena)

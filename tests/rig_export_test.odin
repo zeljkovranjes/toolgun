@@ -1589,7 +1589,7 @@ rig_export_plan_names_every_file :: proc(t: ^testing.T) {
 	testing.expect_value(t, error, "")
 	testing.expect_value(t, plan.file_name, "hero")
 	testing.expect_value(t, len(plan.files), 7)
-	testing.expect_value(t, plan.material_directory, "/p/Assets/humanoid_rigger/hero_materials")
+	testing.expect_value(t, slashed(plan.material_directory), "/p/Assets/humanoid_rigger/hero_materials")
 	_, outside := domain.rig_export_plan({"hero", "/elsewhere", {.Vmdl}}, assets, false)
 	testing.expect(t, outside != "", "Vmdl outside Assets is refused")
 	_, reserved := domain.rig_export_plan({"con", "/elsewhere", {.Fbx}}, "", false)

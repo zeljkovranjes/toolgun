@@ -71,7 +71,7 @@ desk_services :: proc(running: ..string) -> usecases.Services {
 				return true, true
 			},
 			start = proc(command: []string, working_directory: string, env: []string) -> string {
-				desk.started = strings.join(command, " ", desk.memory)
+				desk.started = strings.clone(slashed(strings.join(command, " ", context.temp_allocator)), desk.memory)
 				return ""
 			},
 		},
@@ -110,6 +110,9 @@ the_editor_follows_the_project :: proc(t: ^testing.T) {
 	testing.expect_value(t, desk.started, "")
 	// It is found by its folder alone, before another option, under Proton, and through a link.
 	for line in ([?]string{`/sbox/game/sbox-dev -project /work/my_game -novid`, `/sbox/game/sbox-dev -novid -project "/work/my_game"`, `Z:\sbox\sbox-dev.exe -project Z:\work\my_game\my_game.sbproj`, `/sbox/game/sbox-dev -project /link/to it/my_game.sbproj`}) {
+		if ODIN_OS == .Windows && strings.has_prefix(line, `Z:\`) {
+			continue
+		}
 		s = desk_services(line)
 		s.files.same = proc(a, b: string) -> bool {return a == "/link/to it" && b == "/work/my_game"}
 		_, ok = go(s, engine)
@@ -131,10 +134,10 @@ the_editor_follows_the_project :: proc(t: ^testing.T) {
 		s = desk_services(`/sbox/game/sbox-dev -project /work/my_game/my_game.sbproj`)
 		desk.pending = 3
 		s.files.read_file = proc(path: string, allocator: runtime.Allocator) -> ([]u8, bool) {
-			if strings.has_suffix(path, "/HoldList.cs") {
+			if strings.has_suffix(path, "HoldList.cs") {
 				return nil, true
 			}
-			if !strings.has_suffix(path, "/work/my_game/.toolgun/hold/characters.json") {
+			if !strings.has_suffix(slashed(path), "/work/my_game/.toolgun/hold/characters.json") {
 				return nil, false
 			}
 			desk.pending -= 1

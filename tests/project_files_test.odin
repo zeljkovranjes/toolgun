@@ -96,7 +96,7 @@ a_new_model_is_never_put_on_a_file_that_is_there :: proc(t: ^testing.T) {
 	testing.expect_value(t, usecases.project_output_path(s, project, outside, "crate_lod", ".vmdl", beside = true), join(root, "crate_lod.vmdl"))
 
 	// Without a project a tool says itself that the file is there.
-	testing.expect_value(t, usecases.project_output_path(s, "", inside, "crate_lod", ".vmdl"), join(project, "Assets/props/crate_lod.vmdl"))
+	testing.expect_value(t, slashed(usecases.project_output_path(s, "", inside, "crate_lod", ".vmdl")), slashed(join(project, "Assets/props/crate_lod.vmdl")))
 	testing.expect_value(t, usecases.project_free_name(s, join(project, "Assets/props"), "crate_lod", ".vmdl"), "crate_lod_2")
 	testing.expect_value(t, usecases.project_free_name(s, join(project, "Assets/none"), "crate_lod", ".vmdl"), "crate_lod")
 }

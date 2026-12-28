@@ -35,6 +35,9 @@ project_output_path :: proc(s: Services, project, source, name, extension: strin
 		numbered := i == 1 ? name : fmt.tprintf("%s_%d", name, i)
 		path := domain.project_output(into, source, numbered, extension, allocator = context.temp_allocator)
 		if !project_output_taken(s, path) || own != nil && own(s, path, source) {
+			if ODIN_OS == .Windows {
+				path, _ = strings.replace_all(path, "/", "\\", context.temp_allocator)
+			}
 			return strings.clone(path, allocator)
 		}
 	}

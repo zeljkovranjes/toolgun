@@ -45,7 +45,7 @@ dotnet_variables_are_found_and_kept_from_proton :: proc(t: ^testing.T) {
 	hooked := domain.hooked_launch_options("", toolgun)
 	testing.expect(t, domain.launch_options_clear_dotnet(hooked))
 	testing.expect(t, !domain.launch_options_clear_dotnet("env -u DOTNET_ROOT %command%"))
-	testing.expect_value(t, domain.toolgun_cli_path("/opt/tg/toolgun-gui", .Linux), "/opt/tg/toolgun")
+	testing.expect_value(t, slashed(domain.toolgun_cli_path("/opt/tg/toolgun-gui", .Linux)), "/opt/tg/toolgun")
 }
 
 // Only a Proton from 9 on runs s&box; a Proton-CachyOS installed is preferred.

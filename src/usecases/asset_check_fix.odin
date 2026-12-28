@@ -302,7 +302,7 @@ project_named :: proc(line: string) -> (folder: string, wine: bool) {
 		wine = len(path) < whole
 	}
 	end := strings.index(path, domain.PROJECT_EXTENSION)
-	return end < 0 ? "" : filepath.dir(path[:end]), wine
+	return end < 0 ? "" : forward(filepath.dir(path[:end])), wine
 }
 
 // Whether a command line has a path to folder or into it: my_game is not in
