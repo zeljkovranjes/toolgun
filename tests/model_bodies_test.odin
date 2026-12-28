@@ -541,6 +541,14 @@ one_click_is_one_click_on_x11 :: proc(t: ^testing.T) {
 		send(&double, false, time)
 	}
 	testing.expect_value(t, double.seen, 2)
+	// The copies of both come after both. Another click comes later, also when the
+	// server's time starts over, and one of another button at any time.
+	late: Button
+	for time in ([?]c.ulong{5000, 5060, 5000, 5060, 5200, 4294967290, 10}) {
+		send(&late, true, time)
+		send(&late, false, time)
+	}
+	testing.expect_value(t, late.seen, 5)
 
 	// Without XInput, and with no X at all.
 	plain: Button

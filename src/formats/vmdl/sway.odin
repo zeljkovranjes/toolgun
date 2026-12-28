@@ -276,7 +276,7 @@ splice_sway :: proc(text: string, sway: Sway, allocator := context.allocator) ->
 		folders[n] = {sway, list}
 		at := -1
 		for item, i in list_items {
-			if kv3.get_string(item, "_class") == PHYSICS_LIST_CLASS[list] {
+			if kv3.get_string(item, "_class") == PHYSICS_LIST_CLASS[list] && !is_disabled(item) {
 				at = i
 				break
 			}

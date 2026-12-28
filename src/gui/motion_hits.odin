@@ -90,6 +90,7 @@ ADDED :: -1
 SET_SETTING :: "motion.hits."
 // The session of a set with changes not saved, and the name it is to get: a
 // copy is in no file to find it by again.
+@(private = "file")
 OPEN_SETTING :: "motion.hits.open."
 // By project and set: characters take it alone.
 @(private = "file")

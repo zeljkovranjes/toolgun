@@ -94,18 +94,26 @@ Editor_Patience :: struct {
 }
 EDITOR_PATIENCE :: Editor_Patience{time.Minute, 10 * time.Minute}
 
+Switch_Progress :: struct {
+	// Counts once the editor was asked to close.
+	using base: Progress,
+	// A change waits in Movie Maker, which s&box does not ask about: nothing
+	// closes until it is applied or cancelled, or anyway is set.
+	held:       bool,
+	anyway:     bool,
+}
+
 // The editor that has the project in folder open closes, which asks about
 // unsaved work itself, and the project sbproj opens in its place. Without such
 // an editor nothing happens. Waits for the user to answer, until progress is
-// cancelled; it counts once the editor was asked. again is for one that an
-// earlier switch asked: it may be gone already, and when it had this very
-// project it is only waited for.
-switch_editor :: proc(s: Services, engine: domain.Engine, folder, sbproj: string, progress: ^Progress, again := false, patience := EDITOR_PATIENCE, allocator := context.allocator) -> (command: []string, error: string, ok: bool) {
+// cancelled. again is for one that an earlier switch asked: it may be gone
+// already, and when it had this very project it is only waited for.
+switch_editor :: proc(s: Services, engine: domain.Engine, folder, sbproj: string, progress: ^Switch_Progress, again := false, patience := EDITOR_PATIENCE, allocator := context.allocator) -> (command: []string, error: string, ok: bool) {
 	CLOSE_IT :: "Close s&box yourself, then click Open in s&box."
 	back := again && folder == filepath.dir(sbproj)
 	asked := back
-	if asked && progress != nil {
-		sync.atomic_add(&progress.count, 1)
+	if asked {
+		sync.atomic_store(&progress.count, 1)
 	}
 	since := time.tick_now()
 	for first := !again;; first = false {
@@ -117,7 +125,11 @@ switch_editor :: proc(s: Services, engine: domain.Engine, folder, sbproj: string
 			}
 			break
 		}
-		if !asked {
+		held := !asked && !sync.atomic_load(&progress.anyway) && hold_pending(s, folder)
+		sync.atomic_store(&progress.held, held)
+		if held {
+			since = time.tick_now()
+		} else if !asked {
 			// One that is still starting has no window yet.
 			able := false
 			if s.processes.close_windows != nil {
@@ -128,9 +140,7 @@ switch_editor :: proc(s: Services, engine: domain.Engine, folder, sbproj: string
 			}
 			if asked {
 				since = time.tick_now()
-				if progress != nil {
-					sync.atomic_add(&progress.count, 1)
-				}
+				sync.atomic_store(&progress.count, 1)
 			}
 		} else if time.tick_since(since) > patience.answer {
 			// The user kept it open, or a question that was open there took the request.

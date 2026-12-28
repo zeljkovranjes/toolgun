@@ -270,8 +270,8 @@ send_poll :: proc() {
 	case .Switched:
 		s.sent = false
 	case .Answered:
-		s.sent = s.live.message == ""
-		hold_put_text(&s.error, s.live.message, .Send)
+		s.sent = s.answer == ""
+		hold_put_text(&s.error, s.answer, .Send)
 	case .Silent:
 		hold_put_text(&s.error, "s&box did not answer. Check that this project is open there and that s&box is not busy. If you just added or updated Hold item, restart s&box.", .Send)
 	}

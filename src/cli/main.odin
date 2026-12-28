@@ -8,6 +8,7 @@ import "core:os"
 import "core:strings"
 
 import "../adapters"
+import "../presenters"
 import "../usecases"
 
 EXIT_OK :: 0
@@ -173,7 +174,7 @@ Usage:
                           [--hull-vertices N] [--resolution VOXELS] [--surface NAME]
                           [--replace-ragdoll] [--no-backup] [--dry-run] [--json]
                           [--timing] [--engine DIR]
-  toolgun motionbricks clip FILE --to NEW.clip.json [--clip NAME] [--overwrite] [--engine DIR]
+  toolgun motionbricks clip FILE --to NEW.clip.json [--clip NAME] [--overwrite] [--engine DIR] (disabled)
   toolgun convert FILE --to NEW.fbx|.glb|.gltf|.bvh [--model MODEL.pmx] [--clips NAME,...]
                           [--animation-only] [--overwrite] [--dry-run] [--json]
   toolgun breakable MODEL [--to NEW.vmdl] [--reset]
@@ -517,7 +518,7 @@ skeleton: its .pmx or .pmd is the one beside it, or --model. A BVH holds one mot
 several clips are a file each; --clips takes only those named. --animation-only leaves out
 the meshes and all that is on them, and keeps the skeleton and the clips.
 
-motionbricks clip writes a person's motion (FBX, BVH, glTF, GLB, VRM, MMD, VMDL) as a
+motionbricks clip (disabled) writes a person's motion (FBX, BVH, glTF, GLB, VRM, MMD, VMDL) as a
 .clip.json on the skeleton MotionBricks uses, for a pose in the Motion editor. --clip
 takes one of several clips by its name; the first is taken without it.
 
@@ -819,7 +820,7 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 	case "lod":
 		return lod_command(s, args[1:])
 	case "motionbricks":
-		return motionbricks_command(s, args[1:])
+		return presenters.MOTIONBRICKS ? motionbricks_command(s, args[1:]) : usage_error(presenters.MOTIONBRICKS_DISABLED)
 	case "convert":
 		return convert_command(s, args[1:])
 	case "breakable":

@@ -170,10 +170,10 @@ public static class HoldMovies
 				else
 					why = "Open Movie Maker in s&box: View, then Movie Maker.";
 			}
-			else if ( _since < 60f )
+			else if ( _since < (_ready ? 10f : 85f) )
 				return;
 			else
-				why = "This movie is not in its scene any more.";
+				why = _ready ? "This movie is not in its scene any more." : "Its scene takes too long to load.";
 		}
 		catch ( MovieMakerChanged e )
 		{

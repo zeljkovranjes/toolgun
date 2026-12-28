@@ -109,7 +109,7 @@ app_busy :: proc() -> bool {
 		app.setup.running,
 		app.doctor.move_plan,
 		app.doctor.moving,
-	) || app.project.held != ""
+	)
 	windows[.Retarget].busy = retarget_busy()
 	windows[.Rigger].busy = rigger_busy()
 	windows[.Arm].busy = arm_busy()
@@ -149,7 +149,9 @@ app_poll :: proc() {
 	hook_poll()
 	setup_poll()
 	toolgun_update_poll()
-	motion_look()
+	if presenters.MOTIONBRICKS {
+		motion_look()
+	}
 }
 
 app_frame :: proc() {

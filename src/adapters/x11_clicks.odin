@@ -14,13 +14,8 @@ import "core:c"
 X11_Clicks :: struct {
 	// The server's time of the button event SDL is handling, 0 for any other.
 	now:  c.ulong,
-	// The last press and the last release SDL reported.
-	last: [2]X11_Click,
-}
-
-X11_Click :: struct {
-	time:   c.ulong,
-	button: u8,
+	// When SDL last reported a press and a release of each button.
+	last: [2][16]c.ulong,
 }
 
 // The first members of Xlib's XEvent, XButtonEvent, XGenericEventCookie and
@@ -75,11 +70,14 @@ x11_clicks_event :: proc "contextless" (clicks: ^X11_Clicks, event: rawptr) {
 
 // Whether a press or release SDL reports is the copy of one it reported.
 x11_click_copied :: proc "contextless" (clicks: ^X11_Clicks, down: bool, button: u8) -> bool {
-	click := X11_Click{clicks.now, button}
-	last := &clicks.last[down ? 0 : 1]
-	if click.time != 0 && last^ == click {
+	// The copies of two clicks can come after both.
+	LATE_MS :: 5000
+	last := &clicks.last[down ? 0 : 1][button % 16]
+	// The server's milliseconds start over after 32 bits.
+	since := i32(u32(clicks.now) - u32(last^))
+	if clicks.now != 0 && last^ != 0 && since <= 0 && since > -LATE_MS {
 		return true
 	}
-	last^ = click
+	last^ = clicks.now
 	return false
 }

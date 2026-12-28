@@ -288,6 +288,10 @@ project_named :: proc(line: string) -> string {
 		return ""
 	}
 	path := strings.trim_left(line[at + len(FLAG):], " =\"")
+	if ODIN_OS != .Windows {
+		// Wine's name for the whole disk.
+		path = strings.trim_prefix(strings.trim_prefix(path, "Z:"), "z:")
+	}
 	end := strings.index(path, domain.PROJECT_EXTENSION)
 	return end < 0 ? "" : filepath.dir(path[:end])
 }
@@ -311,7 +315,9 @@ names_folder :: proc(line, folder: string) -> bool {
 			return true
 		}
 		// A space ends it only before the next option.
-		if next := strings.trim_left(rest, " "); len(next) < len(rest) && (next == "" || next[0] == '-' || next[0] == '+') {
+		next := strings.trim_left(rest, " ")
+		option := len(next) > 1 && (next[0] == '-' || next[0] == '+') && next[1] != ' '
+		if len(next) < len(rest) && (next == "" || option) {
 			return true
 		}
 	}

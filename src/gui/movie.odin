@@ -28,6 +28,8 @@ Movie_Link :: struct {
 	// looked at. asked is the character it was asked for, since asked_at.
 	live:      usecases.Hold_Live,
 	live_text: string,
+	// Why the last request was refused, or "".
+	answer:    string,
 	live_at:   u64,
 	asked:     string,
 	asked_at:  u64,
@@ -157,16 +159,19 @@ movie_look :: proc(m: ^Movie_Link, patience: u64) -> Movie_Answer {
 		ui.again = true
 	}
 	message, answered := usecases.hold_live_answer(&m.live, m.request)
-	if answered && message != m.live.message {
-		// Another window was answered after this one.
-		hold_put_text(&m.live.message, message, m.window)
+	if answered {
+		hold_put_text(&m.answer, message, m.window)
+		if message != "" {
+			// Another window may have been answered after this one.
+			hold_put_text(&m.live.message, message, m.window)
+		}
 	}
 	switch {
 	case m.movie != "" && answered:
 		hold_put_text(&m.movie, "", m.window)
 		hold_put_text(&m.request, "", m.window)
 		ui.again = true
-		return m.live.message != "" ? .None : m.joining ? .Added : .Switched
+		return m.answer != "" ? .None : m.joining ? .Added : .Switched
 	case m.movie != "":
 		if now - m.asked_at > MOVIE_SWITCH_PATIENCE {
 			usecases.hold_ask_back(app.services, m.root, m.request)

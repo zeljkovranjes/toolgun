@@ -457,9 +457,12 @@ hold_live_answer :: proc(live: ^Hold_Live, request: string) -> (message: string,
 	return "", false
 }
 
-// Whether a change waits in Movie Maker of the editor that has the project open.
+// Whether a change waits in Movie Maker of the editor that has the project
+// open, by what it said last: one that is busy says nothing new for a while.
+@(private)
 hold_pending :: proc(s: Services, project: string) -> bool {
-	return hold_live_parse(project, hold_live_text(s, project, context.temp_allocator), context.temp_allocator).pending
+	text, _ := s.files.read_file(join({hold_folder(project, context.temp_allocator), "characters.json"}, context.temp_allocator), context.temp_allocator)
+	return hold_live_parse(project, string(text), context.temp_allocator).pending
 }
 
 // Asks the editor for a character: it writes its motion and shows it. The

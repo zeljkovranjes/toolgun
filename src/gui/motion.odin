@@ -201,9 +201,6 @@ STOCK_CHARACTERS := [2]Motion_Character {
 // and the file of each.
 @(private = "file")
 KEPT_SETTING :: "motion.kept."
-// Whether the motion open last was left with changes that are not saved.
-@(private = "file")
-LEFT_SETTING :: "motion.left."
 @(private = "file")
 CHARACTERS_MS :: 3000
 // Models chosen before, by project, each a path in the game.
@@ -276,7 +273,6 @@ motion_open_window :: proc() {
 motion_window_closed :: proc() {
 	s := &app.motion
 	if s.worker != nil {
-		motion_left()
 		motion_leave()
 		motion_hits_leave()
 		motion_worker_stop(s.worker)
@@ -320,36 +316,12 @@ motion_project :: proc() -> string {
 	return app.motion.project != "" ? app.motion.project : project_directory()
 }
 
-// Whether the editor has motions or reactions of a project that are not saved:
-// they are gone when it closes, which it does not ask about.
-motion_unsaved :: proc(project: string) -> bool {
-	s := &app.motion
-	if s.started && s.connection == .Connected && s.project == project {
-		return s.dirty || s.hits.dirty || motion_unsettled() || len(s.kept) > 0
-	}
-	for prefix in ([3]string{KEPT_SETTING, LEFT_SETTING, OPEN_SETTING}) {
-		if gui_setting(strings.concatenate({prefix, project}, context.temp_allocator)) != "" {
-			return true
-		}
-	}
-	return false
-}
-
-// Remembers for motion_unsaved how the motion is left.
-@(private = "file")
-motion_left :: proc() {
-	s := &app.motion
-	if key := motion_setting_here(LEFT_SETTING); s.connection == .Connected && (gui_setting(key) != "") != s.dirty {
-		gui_set(key, s.dirty ? "yes" : "")
-	}
-}
-
 // Another project is shown in Toolgun: the window goes on with that one.
 @(private = "file")
 motion_project_follow :: proc() {
 	s := &app.motion
 	shown := project_directory()
-	if s.connection != .Connected || shown == "" || shown == s.project || motion_unsettled() || app.project.held != "" {
+	if s.connection != .Connected || shown == "" || shown == s.project || motion_unsettled() {
 		return
 	}
 	// An answer still on its way would be taken for the other project's.
@@ -358,7 +330,6 @@ motion_project_follow :: proc() {
 			return
 		}
 	}
-	motion_left()
 	motion_leave()
 	motion_hits_leave()
 	motion_hits_closed()

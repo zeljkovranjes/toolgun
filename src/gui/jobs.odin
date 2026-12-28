@@ -181,6 +181,7 @@ Job :: struct {
 	thread:    ^thread.Thread,
 	arena:     virtual.Arena,
 	progress:  usecases.Progress,
+	switching: usecases.Switch_Progress,
 	done:      bool,
 	started:   u64,
 
@@ -397,6 +398,7 @@ job_drop :: proc(job: ^^Job) {
 	}
 	usecases.progress_cancel(&job^.progress)
 	usecases.progress_cancel(&job^.update.base)
+	usecases.progress_cancel(&job^.switching.base)
 	usecases.progress_cancel(&job^.setup.base)
 	sync.atomic_store(&job^.smartport.cancelled, true)
 	usecases.arm_progress_cancel(&job^.arm.progress)
@@ -513,7 +515,7 @@ job_run :: proc(job: ^Job) {
 		job.command, job.error, job.ok = usecases.open_in_editor(s, engine, job.path)
 	case .Switch_Editor:
 		engine := job.engine.? or_else {}
-		job.command, job.error, job.ok = usecases.switch_editor(s, engine, job.folder, job.path, &job.progress, job.on)
+		job.command, job.error, job.ok = usecases.switch_editor(s, engine, job.folder, job.path, &job.switching, job.on)
 	case .Templates:
 		engine := job.engine.? or_else {}
 		job.templates = usecases.list_templates(s, engine.path)
