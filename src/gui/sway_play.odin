@@ -45,6 +45,8 @@ Sway_Play :: struct {
 	// The seconds worked out so far, and every bone's far end.
 	clock:       f32,
 	tips:        [dynamic]Sway_Tip,
+	// The body's own parts a chain can lie on, as they are when it begins.
+	parts:       [dynamic]domain.Sway_Part,
 	// The s&box Human read for its clips, and the install it came from.
 	stock:       ^Job,
 	stock_for:   string,
@@ -90,6 +92,7 @@ sway_play_closed :: proc() {
 	job_drop(&p.loading)
 	job_drop(&p.clip)
 	delete(p.tips)
+	delete(p.parts)
 	delete(p.bones)
 }
 
@@ -238,6 +241,10 @@ sway_motion_begin :: proc(motion: Sway_Motion) {
 	for &t in p.tips {
 		t.live = false
 	}
+	clear(&p.parts)
+	if session := sway_session(); session != nil {
+		append(&p.parts, ..domain.sway_parts(session.source.skeleton, session.source.meshes, app.sway.chains[:], session.mapping, context.temp_allocator))
+	}
 	app.sway.posed = true
 	windows[.Sway].again = true
 }
@@ -361,19 +368,24 @@ sway_local :: proc(local: []domain.Transform, time: f32) {
 // The bones in the world for one pose, the swayed ones as their springs leave
 // them; step > 0 moves the springs on by that long first.
 @(private = "file")
-sway_step :: proc(local, posed, rest: []domain.Transform, chain, place: []int, ways: []Sway_Limit, step: f32) {
+sway_step :: proc(local, posed, rest: []domain.Transform, chain, place: []int, ways: []Sway_Limit, rests: []domain.Sway_Part, step: f32) {
 	s := &app.sway
 	p := &s.play
 	view := &s.view
 	skeleton := sway_session().source.skeleton
+	for b, i in skeleton.bones {
+		posed[i] = b.parent < 0 ? local[i] : model.transform_mul(posed[b.parent], local[i])
+	}
 	// A clip plays in place: the body's travel over the floor is taken out.
 	shift: [3]f32
 	if p.motion == .Clip && p.anchor < len(skeleton.bones) {
-		for b, i in skeleton.bones {
-			posed[i] = b.parent < 0 ? local[i] : model.transform_mul(posed[b.parent], local[i])
-		}
 		shift = posed[p.anchor].translation - rest[p.anchor].translation
 		shift -= view.up * linalg.dot(shift, view.up)
+	}
+	stops := make([]Sway_Stop, len(rests), context.temp_allocator)
+	for part, i in rests {
+		to_body := model.transform_mul(posed[part.bone], model.transform_inverse(rest[part.bone]))
+		stops[i] = {model.transform_point(to_body, part.from) - shift, model.transform_point(to_body, part.to) - shift, part.radius}
 	}
 	for b, i in skeleton.bones {
 		target := local[i]
@@ -447,6 +459,22 @@ sway_step :: proc(local, posed, rest: []domain.Transform, chain, place: []int, w
 				tip.speed -= away * max(linalg.dot(tip.speed, away), 0)
 			}
 			way = held
+		}
+		for stop, part in stops {
+			if domain.sway_shares_joint(c, k, rests[part].bone) {
+				continue
+			}
+			// What runs into the body lies on it.
+			at := target.translation + way * length
+			line := stop.to - stop.from
+			along := linalg.dot(line, line) > 0 ? clamp(linalg.dot(at - stop.from, line) / linalg.dot(line, line), 0, 1) : 0
+			off := at - (stop.from + line * along)
+			far_off, room := linalg.length(off), stop.radius + c.radii[k]
+			if far_off < room && far_off > 1e-6 {
+				off /= far_off
+				way = linalg.normalize(at + off * (room - far_off) - target.translation)
+				tip.speed -= off * min(linalg.dot(tip.speed, off), 0)
+			}
 		}
 		tip.at = target.translation + way * length
 		if step > 0 {
@@ -535,6 +563,13 @@ sway_reach_end :: proc(c: domain.Sway_Chain, posed, rest: []domain.Transform, st
 		tip.at = at[k + 1]
 		tip.root = at[k]
 	}
+}
+
+// A part of the body as it stands now.
+@(private = "file")
+Sway_Stop :: struct {
+	from, to: [3]f32,
+	radius:   f32,
 }
 
 // The line a hinge turns about, in the model at rest; none for one about the
@@ -651,13 +686,14 @@ sway_view_pose :: proc() {
 	}
 	local := make([]domain.Transform, n, context.temp_allocator)
 	posed := make([]domain.Transform, n, context.temp_allocator)
+	rests := domain.sway_rests(p.parts[:], s.chains[:], skeleton, s.height, context.temp_allocator)
 	for p.clock + SWAY_STEP <= time {
 		p.clock += SWAY_STEP
 		sway_local(local, p.clock)
-		sway_step(local, posed, rest, chain, place, ways, SWAY_STEP)
+		sway_step(local, posed, rest, chain, place, ways, rests, SWAY_STEP)
 	}
 	sway_local(local, time)
-	sway_step(local, posed, rest, chain, place, ways, 0)
+	sway_step(local, posed, rest, chain, place, ways, rests, 0)
 	for t, i in posed {
 		view.world[i] = linalg.matrix4_from_trs_f32(t.translation, t.rotation, t.scale)
 		view.joints[i] = t.translation
@@ -746,6 +782,6 @@ sway_play_panel :: proc() {
 		if more > 0 {
 			muted(fmt.tprintf("%s more: filter to find them", presenters.plural(more, "animation", "animations")), SIZE_SMALL)
 		}
-		muted("The preview works the sway out itself from the same settings. s&box runs its own physics on them, so expect small differences.", SIZE_SMALL)
+		muted("The preview works the sway out itself from the same settings, and stops chains only at the back, chest and legs. s&box runs its own physics on them, so expect small differences.", SIZE_SMALL)
 	}
 }

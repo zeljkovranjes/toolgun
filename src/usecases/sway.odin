@@ -106,7 +106,23 @@ sway_own_bodies :: proc(physics: vmdl.Physics, existing: vmdl.Sway, allocator :=
 	return bodies[:]
 }
 
-SWAY_OLD_NOTE :: "An older Toolgun wrote this model's sway: in s&box its chains sag more than the preview shows and hardly come to rest. Its stiffness numbers now mean what they say, so choose each chain's preset again, then write it."
+// The chains as nodes for a model with this text: beside the bodies it has.
+@(private)
+sway_nodes :: proc(s: Services, source: Retarget_Source, mapping: domain.Bone_Mapping, node_scale: f32, text: string, chains: []domain.Sway_Chain, height: f32, allocator := context.allocator) -> (nodes: vmdl.Sway, error: string) {
+	content := Content{s, source.roots}
+	doc: vmdl.Model
+	if doc, error = vmdl.read(text, {load_prefab, &content}, context.temp_allocator); error != "" {
+		return
+	}
+	existing: vmdl.Sway
+	if existing, error = vmdl.read_sway(text, context.temp_allocator); error != "" {
+		return
+	}
+	parts := domain.sway_parts(source.skeleton, source.meshes, chains, mapping, context.temp_allocator)
+	return domain.sway_modeldoc(chains, source.skeleton, height, node_scale, sway_own_bodies(doc.physics, existing, context.temp_allocator), allocator, parts), ""
+}
+
+SWAY_OLD_NOTE :: "An older Toolgun wrote this model's sway. Click Write sway once to repair it."
 
 SWAY_UNSCALED_NOTE :: "An older Toolgun wrote this model's sway at the wrong size, so it moves wrongly in s&box. Write it again to fix it."
 
@@ -327,7 +343,6 @@ sway_write :: proc(s: Services, session: Sway_Session, chains: []domain.Sway_Cha
 	start := time.tick_now()
 	source := session.source
 	result.swayed, result.bones = domain.sway_counts(chains)
-	parts := domain.sway_parts(source.skeleton, source.meshes, chains, session.mapping, context.temp_allocator)
 	files := make([dynamic]Output_File)
 	notes := make([dynamic]string)
 	if result.bones > 0 {
@@ -369,7 +384,10 @@ sway_write :: proc(s: Services, session: Sway_Session, chains: []domain.Sway_Cha
 		if !ok {
 			return result, fmt.aprintf("cannot read %s", export.vmdl)
 		}
-		nodes := domain.sway_modeldoc(chains, source.skeleton, height, session.node_scale, nil, parts = parts)
+		nodes, nodes_error := sway_nodes(s, source, session.mapping, session.node_scale, string(text), chains, height)
+		if nodes_error != "" {
+			return result, nodes_error
+		}
 		spliced, splice_error := vmdl.splice_sway(string(text), nodes)
 		if splice_error != "" {
 			return result, splice_error
@@ -410,15 +428,30 @@ sway_write :: proc(s: Services, session: Sway_Session, chains: []domain.Sway_Cha
 	}
 	append(&files, Output_File{path = path, kind = .Model, note = "loose-bone bodies and joints"})
 	result.files, result.notes = files[:], notes[:]
+	// A bone sways or is part of a ragdoll: its other body makes way.
+	names := make([dynamic]string, context.temp_allocator)
+	for c in chains {
+		if c.settings.on && c.attach >= 0 {
+			for b in c.bones {
+				append(&names, vmdl.bone_name(source.skeleton.bones[b].name, context.temp_allocator))
+			}
+		}
+	}
+	cleared, dropped, drop_error := vmdl.drop_bodies(text, names[:])
+	if drop_error != "" {
+		return result, drop_error
+	}
+	if len(dropped) > 0 {
+		append(&notes, fmt.aprintf("The ragdoll's bodies on %s made way for Sway's. To have them back, clear Sway and write the ragdoll again.", strings.join(dropped, ", ", context.temp_allocator)))
+		result.notes = notes[:]
+	}
 	// What has a body is what the file says now: another window may have
 	// written a ragdoll since the model was opened.
-	content := Content{s, source.roots}
-	doc, doc_error := vmdl.read(text, {load_prefab, &content}, context.temp_allocator)
-	if doc_error != "" {
-		return result, doc_error
+	nodes, nodes_error := sway_nodes(s, source, session.mapping, session.node_scale, cleared, chains, height)
+	if nodes_error != "" {
+		return result, nodes_error
 	}
-	nodes := domain.sway_modeldoc(chains, source.skeleton, height, session.node_scale, sway_own_bodies(doc.physics, own, context.temp_allocator), parts = parts)
-	spliced, splice_error := vmdl.splice_sway(text, nodes)
+	spliced, splice_error := vmdl.splice_sway(cleared, nodes)
 	if splice_error != "" {
 		return result, splice_error
 	}

@@ -87,6 +87,9 @@ Model_Bodies :: struct {
 	joints: int,
 	// The bones the shapes are on, each once ("" for none).
 	bones:  []string,
+	// How many of them are Sway's.
+	swayed_shapes: int,
+	swayed_joints: int,
 }
 
 @(private)
@@ -108,6 +111,14 @@ model_bodies :: proc(s: Services, roots: []string, text: string, allocator := co
 		}
 		bodies.shapes += vmdl.physics_shape_count(doc.physics)
 		bodies.joints += len(doc.physics.joints)
+		if sway, sway_error := vmdl.read_sway(next); sway_error == "" {
+			bodies.swayed_shapes += len(sway.anchors)
+			bodies.swayed_joints += len(sway.anchor_joints)
+			for g in sway.groups {
+				bodies.swayed_shapes += len(g.shapes)
+				bodies.swayed_joints += len(g.joints)
+			}
+		}
 		for shape in doc.physics.shapes {
 			add(&bones, shape.bone, allocator)
 		}

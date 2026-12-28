@@ -1,6 +1,7 @@
 package vmdl
 
 import "core:fmt"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 
@@ -77,67 +78,6 @@ sway_is_folder :: proc(node: kv3.Value) -> bool {
 
 sway_empty :: proc(sway: Sway) -> bool {
 	return len(sway.anchors) == 0 && len(sway.anchor_joints) == 0 && len(sway.groups) == 0 && len(sway.anchor_markups) == 0
-}
-
-// The nodes beside a ragdoll that has bodies on these bones: the chains as they
-// are, and of the tool's own bodies those on other bones. Each of these hangs
-// from one body of the ragdoll; one a chain lies on that touched more of them
-// goes too, as it would come between them.
-sway_beside :: proc(sway: Sway, bodies: []string, allocator := context.allocator) -> (out: Sway) {
-	context.allocator = allocator
-	has := make(map[string]bool, context.temp_allocator)
-	for bone in bodies {
-		has[bone] = true
-	}
-	held := make(map[string]string, context.temp_allocator)
-	crowded := make(map[string]bool, context.temp_allocator)
-	for j in sway.anchor_joints {
-		own, body := j.child, j.parent
-		if has[own] {
-			own, body = body, own
-		}
-		if has[own] || !has[body] {
-			continue
-		}
-		if at, already := held[own]; already && at != body {
-			crowded[own] = true
-		} else {
-			held[own] = body
-		}
-	}
-	out = sway
-	anchors := make([dynamic]Physics_Shape)
-	stays := make(map[string]bool, context.temp_allocator)
-	for s in sway.anchors {
-		if !has[s.bone] && !(crowded[s.bone] && s.class == .Capsule) {
-			append(&anchors, s)
-			stays[s.bone] = true
-		}
-	}
-	joints := make([dynamic]Physics_Joint)
-	linked := make(map[string]bool, context.temp_allocator)
-	for j in sway.anchor_joints {
-		if stays[j.parent] && stays[j.child] {
-			a, b := held[j.parent], held[j.child]
-			if a == "" || b == "" || a == b {
-				append(&joints, j)
-			}
-			continue
-		}
-		own := stays[j.child] ? j.child : j.parent
-		if stays[own] && (has[j.child] || has[j.parent]) && !linked[own] {
-			linked[own] = true
-			append(&joints, j)
-		}
-	}
-	markups := make([dynamic]Body_Markup)
-	for m in sway.anchor_markups {
-		if stays[m.body] && !crowded[m.body] {
-			append(&markups, m)
-		}
-	}
-	out.anchors, out.anchor_joints, out.anchor_markups = anchors[:], joints[:], markups[:]
-	return
 }
 
 // The loose-bone nodes a model's own text has (not those its prefabs bring).
@@ -405,6 +345,85 @@ splice_sway :: proc(text: string, sway: Sway, allocator := context.allocator) ->
 		return strings.clone(text), ""
 	}
 	return apply(text, edits[:]), ""
+}
+
+// text without the bodies that are not Sway's on these bones: their shapes and
+// masses, and the joints that hold them. dropped names the bones that had one.
+drop_bodies :: proc(text: string, bones: []string, allocator := context.allocator) -> (result: string, dropped: []string, error: string) {
+	context.allocator = allocator
+	root, parse_error := kv3.parse(text, context.temp_allocator)
+	if parse_error != "" {
+		return "", nil, parse_error
+	}
+	Walk :: struct {
+		text:    string,
+		bones:   []string,
+		edits:   [dynamic]Edit,
+		dropped: [dynamic]string,
+	}
+	walk :: proc(w: ^Walk, list: kv3.Value) -> bool {
+		children, member, has := member_of(list, "children")
+		if !has {
+			return true
+		}
+		start, _, found := kv3.member_span(w.text, member)
+		if !found {
+			return false
+		}
+		spans, _, ok := kv3.item_spans(w.text, start, context.temp_allocator)
+		items, _ := children.(kv3.Array)
+		if !ok || len(spans) != len(items) {
+			return false
+		}
+		for item, i in items {
+			if is_disabled(item) || sway_is_folder(item) {
+				continue
+			}
+			if kv3.get_string(item, "_class") == "Folder" {
+				walk(w, item) or_return
+				continue
+			}
+			r := Physics_Reading {
+				shapes  = make([dynamic]Physics_Shape, context.temp_allocator),
+				meshes  = make([dynamic]Physics_Mesh, context.temp_allocator),
+				joints  = make([dynamic]Physics_Joint, context.temp_allocator),
+				markups = make([dynamic]Body_Markup, context.temp_allocator),
+			}
+			read_physics_node(&r, item, kv3.get_string(item, "_class"))
+			shape := len(r.shapes) > 0 ? r.shapes[0].bone : len(r.meshes) > 0 ? r.meshes[0].bone : ""
+			body := shape != "" ? shape : len(r.joints) > 0 ? r.joints[0].child : len(r.markups) > 0 ? r.markups[0].body : ""
+			if body == "" || !slice.contains(w.bones, body) {
+				continue
+			}
+			append(&w.edits, removal(w.text, spans[i]))
+			if shape != "" && !slice.contains(w.dropped[:], shape) {
+				append(&w.dropped, strings.clone(shape))
+			}
+		}
+		return true
+	}
+	w := Walk{text, bones, make([dynamic]Edit, context.temp_allocator), make([dynamic]string)}
+	for list in kv3.get_array(kv3.get(root, "rootNode"), "children") {
+		class := kv3.get_string(list, "_class")
+		if class != PHYSICS_LIST_CLASS[.Shapes] && class != PHYSICS_LIST_CLASS[.Joints] && class != PHYSICS_LIST_CLASS[.Markups] || is_disabled(list) {
+			continue
+		}
+		if !walk(&w, list) {
+			return "", nil, "VMDL: a physics list's children cannot be located"
+		}
+	}
+	return len(w.edits) > 0 ? apply(text, w.edits[:]) : strings.clone(text), w.dropped[:], ""
+}
+
+// The bones Sway's chains have bodies on.
+sway_bones :: proc(sway: Sway, allocator := context.allocator) -> []string {
+	bones := make([dynamic]string, allocator)
+	for g in sway.groups {
+		for s in g.shapes {
+			append(&bones, s.bone)
+		}
+	}
+	return bones[:]
 }
 
 @(private)

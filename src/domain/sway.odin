@@ -72,6 +72,24 @@ SWAY_PRESETS := [Sway_Preset]Sway_Settings {
 	.Wire     = {on = true, stiffness = 2, damping = 1},
 }
 
+// What the presets were up to 0.1.53, whose chains swung far slower than their
+// stiffness said: how an old model's settings are told apart and brought over.
+@(private)
+SWAY_OLD_PRESETS := #partial [Sway_Preset]Sway_Settings {
+	.Tail     = {on = true, stiffness = 5, damping = 0.6},
+	.Hair     = {on = true, stiffness = 8, damping = 0.8},
+	.Ears     = {on = true, stiffness = 18, damping = 1},
+	.Bounce   = {on = true, stiffness = 12, damping = 0.5},
+	.Skirt    = {on = true, stiffness = 4, damping = 0.9},
+	.Fluff    = {on = true, stiffness = 14, damping = 0.7},
+	.Ribbon   = {on = true, stiffness = 6, damping = 0.75},
+	.Charm    = {on = true, stiffness = 7, damping = 0.45},
+	.Whisker  = {on = true, stiffness = 24, damping = 0.95},
+	.Antenna  = {on = true, stiffness = 10, damping = 0.55},
+	.Wingtip  = {on = true, stiffness = 16, damping = 0.9},
+	.Tentacle = {on = true, stiffness = 3, damping = 0.85},
+}
+
 SWAY_STIFFNESS_RANGE :: [2]f32{0.5, 40}
 SWAY_DAMPING_RANGE :: [2]f32{0.05, 2}
 
@@ -126,7 +144,12 @@ Sway_End :: struct {
 // A preset's settings for a chain of this length on a body this tall: a long
 // chain sways slower than a short one, as a pendulum does.
 sway_preset_settings :: proc(preset: Sway_Preset, length, height: f32) -> Sway_Settings {
-	s := SWAY_PRESETS[preset]
+	return sway_sized(SWAY_PRESETS[preset], length, height)
+}
+
+@(private)
+sway_sized :: proc(settings: Sway_Settings, length, height: f32) -> Sway_Settings {
+	s := settings
 	if s.on && length > 0 && height > 0 {
 		s.stiffness = math.round(s.stiffness * clamp(math.sqrt(height * 0.15 / length), 0.6, 1.5) * 2) / 2
 	}
@@ -275,7 +298,7 @@ sway_hint :: proc(name: string, kind: Role_Kind, on_wing: bool) -> (hint: Sway_H
 		hint.preset = .Ears
 	case has_word(words, "flap", "flaps", "mudflap", "mudflaps"):
 		hint.preset = .Flap
-	case has_word(words, "wire", "wires", "cable", "cables", "cord", "cords", "hose", "hoses", "rope", "ropes", "tether", "lanyard", "strap", "straps", "sling", "drawstring", "drawstrings", "shoelace", "shoelaces"):
+	case has_word(words, "wire", "wires", "cable", "cables", "cord", "cords", "hose", "hoses", "rope", "ropes", "tether", "lanyard", "drawstring", "drawstrings", "shoelace", "shoelaces"):
 		hint.preset = .Wire
 	case has_word(words, "skirt", "dress", "cloak", "coat", "scarf", "sleeve", "tassel", "apron", "tabard", "poncho", "kilt", "veil", "cape", "robe", "cloth", "hood", "loin"):
 		hint.preset = .Skirt
@@ -478,8 +501,15 @@ sway_detect :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping, a
 		if c.preset == .Off {
 			first, last := rig.position[c.bones[0]], rig.position[c.bones[len(c.bones) - 1]]
 			run := last - first
+			storage: [16]string
+			// A strap hangs loose only where it hangs down: one round the chin
+			// or over a shoulder is held at both ends, and stays off.
+			strap := has_word(sway_words(c.name, storage[:]), "strap", "straps", "sling")
+			if strap && place_of_bone[c.attach] != .Head && len(c.bones) >= 2 && linalg.dot(linalg.normalize(run), rig.up) < -0.8 {
+				c.preset, c.reason = .Wire, "the strand's name, as it hangs down"
+			}
 			back := linalg.length(run) > 0 && linalg.dot(linalg.normalize(run), rig.forward) < -0.3
-			switch place_of_bone[c.attach] {
+			switch strap ? .None : place_of_bone[c.attach] {
 			case .Head:
 				if len(c.bones) >= 2 {
 					c.preset, c.reason = .Hair, "it hangs from the head"

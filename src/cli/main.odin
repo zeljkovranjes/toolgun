@@ -448,8 +448,8 @@ says nothing is listed switched off. Each bone of a swayed chain gets a physics 
 (a capsule as thick as the skin around it) held to the body before it by a soft
 weld, a spring that returns it to its pose, softer towards the chain's end and
 slower for a longer chain: what s&box's own hair is made of. The chain's first bone
-is held to the nearest bone above it that has a body (a ragdoll's), or to a small
-body of its own on the bone it hangs from. A flap or a skirt beside legs without
+is held to the bone it hangs from, which gets a small body of its own if a ragdoll
+has none there. A flap or a skirt beside legs without
 bodies gets small, weightless ones to lie on, and so does a wire, hair, a ribbon, a
 charm or a flap on a back or chest without. --set changes a chain by its first
 bone's name: a preset (off, tail, hair, ears, bounce, skirt, fluff, ribbon, charm,
@@ -465,8 +465,9 @@ body's) is the way a revolute or prismatic moves; spring=off lets a conical,
 revolute or prismatic hang loose. end=BONE fastens the chain's far end to a second
 bone, a hose's or a strap's (end=off lets it go). The nodes go into a "Loose_bones"
 folder in the model's PhysicsShapeList, PhysicsJointList and PhysicsBodyMarkupList,
-the model backed up first and nothing else in it changed; run again, it starts from
-what the model has. A mesh file needs --to: a new model is made of it with its
+the model backed up first; a ragdoll's body on a swayed bone makes way, and nothing
+else in it changes. Run again, it starts from
+what the model has. --clear takes them all out again. A mesh file needs --to: a new model is made of it with its
 materials and textures. s&box simulates these
 bones when the model is worn on another (hair, clothing) and when it ragdolls.
 
