@@ -230,10 +230,8 @@ weapon_choose_file :: proc(path: string) {
 	}
 	s.path = strings.clone(path, ui.ctx.allocator)
 	s.chosen += 1
-	if s.reopened != "" {
-		// The folder was that weapon's own.
-		field_set(&s.folder, "")
-	}
+	// The folder was the last weapon's own.
+	field_set(&s.folder, "")
 	s.reopened = ""
 	s.eye_read, s.fov_read = "", ""
 	// The last one shown would give this one its name, and so its files.

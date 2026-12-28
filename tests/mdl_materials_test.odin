@@ -61,7 +61,8 @@ mdl_vmt_maps_and_alpha_survive_import :: proc(t: ^testing.T) {
 	testing.expect(t, strings.has_suffix(src[0].color_texture, "/Glasses.png"))
 	testing.expect(t, strings.has_suffix(src[0].normal_texture, "/normal.png") && src[0].normal_texture == src[1].normal_texture)
 	testing.expect(t, f.alpha == .Blend && src[1].translucent && src[1].opacity_factor == 0.5)
-	testing.expect_value(t, f.base_color, [4]f32{1, 0.5, 0, 0.5})
+	// Half as bright as it is seen is less than a quarter of the light.
+	testing.expectf(t, f.base_color.r == 1 && abs(f.base_color.g - 0.21404) < 0.001 && f.base_color.b == 0 && f.base_color.a == 0.5, "%v", f.base_color)
 	testing.expect(t, f.texture == scene.materials[2].texture && g.texture != f.texture)
 	testing.expect(t, strings.has_suffix(src[1].color_texture, "/FaceLine.png") && src[1].color_texture == src[2].color_texture)
 	for mat, i in scene.materials[:2] {

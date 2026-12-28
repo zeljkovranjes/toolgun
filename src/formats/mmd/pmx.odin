@@ -10,6 +10,7 @@
 // right-handed Y-up frame and keep MMD's unit, 8 cm.
 package mmd
 
+import "core:math"
 import "core:strings"
 
 import "../model"
@@ -381,7 +382,7 @@ read_pmx :: proc(r: ^Reader, m: ^Model, skin: ^Raw_Skin) -> (error: string) {
 	for i in 0 ..< material_count {
 		name := read_text(r)
 		english := read_text(r)
-		diffuse := read_vec4(r)
+		diffuse := linear_color(read_vec4(r))
 		take(r, 12 + 4 + 12) // specular, power, ambient
 		flags := read_u8(r)
 		take(r, 16 + 4) // edge colour, size
@@ -570,7 +571,7 @@ read_pmd :: proc(r: ^Reader, m: ^Model, skin: ^Raw_Skin) -> (error: string) {
 	textures := make([dynamic]model.Texture_Source)
 	first := 0
 	for i in 0 ..< material_count {
-		diffuse := read_vec4(r)
+		diffuse := linear_color(read_vec4(r))
 		take(r, 4 + 12 + 12 + 1 + 1) // power, specular, ambient, toon, edge
 		count := read_i32(r)
 		// "colour.bmp*sphere.sph": the sphere map is not the colour.
@@ -905,4 +906,15 @@ order_parents_first :: proc(m: ^Model, skin: Raw_Skin) -> string {
 		}
 	}
 	return ""
+}
+
+// MMD writes and mixes colours as they are seen; a material's are linear.
+@(private = "file")
+linear_color :: proc(c: [4]f32) -> [4]f32 {
+	out := c
+	for k in 0 ..< 3 {
+		v := c[k]
+		out[k] = v <= 0.04045 ? max(v, 0) / 12.92 : math.pow((v + 0.055) / 1.055, 2.4)
+	}
+	return out
 }

@@ -189,10 +189,14 @@ weapon_skin_read :: proc(s: Services, session: ^Weapon_Session, skin: weapon.Ski
 		m := &out.materials[i]
 		link := color_link(m)
 		if link^ == "" {
+			// Worked on as the pixels of an image are, which are not linear.
 			color := m.color_factor.? or_else [3]f32{1, 1, 1}
+			for &v in color {
+				v = vmdl.linear_to_srgb(clamp(v, 0, 1))
+			}
 			lift := skin_lift(max(color.r, color.g, color.b))
 			for v, k in color {
-				color[k] = min(v * lift, 1) * skin.tint[k]
+				color[k] = vmdl.srgb_to_linear(min(v * lift, 1) * skin.tint[k])
 			}
 			m.color_factor = color
 			continue
@@ -334,7 +338,7 @@ weapon_skin_images :: proc(s: Services, session: ^Weapon_Session, skin: ^Weapon_
 			color := m.color_factor.? or_else [3]f32{1, 1, 1}
 			pixels := make([]u8, 4, allocator)
 			for v, i in color {
-				pixels[i] = u8(clamp(v, 0, 1) * 255 + 0.5)
+				pixels[i] = u8(vmdl.linear_to_srgb(clamp(v, 0, 1)) * 255 + 0.5)
 			}
 			pixels[3] = 255
 			images[k] = {width = 1, height = 1, pixels = pixels}

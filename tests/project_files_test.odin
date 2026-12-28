@@ -199,7 +199,7 @@ two_paths_can_name_one_file :: proc(t: ^testing.T) {
 // s&box asks for a model's materials in lower case, and Linux keeps the two
 // apart.
 @(test)
-an_output_folder_is_the_one_on_disk_or_a_new_one_in_lower_case :: proc(t: ^testing.T) {
+an_output_folder_is_the_one_typed_or_one_in_lower_case :: proc(t: ^testing.T) {
 	when ODIN_OS == .Linux {
 		context.allocator = context.temp_allocator
 		s := adapters.os_services()
@@ -207,7 +207,7 @@ an_output_folder_is_the_one_on_disk_or_a_new_one_in_lower_case :: proc(t: ^testi
 		defer os.remove_all(assets)
 		put_file(t, join(assets, "models/Heroes/knight.vmdl"), "")
 		for c in ([][2]string {
-			{"models/heroes", "models/Heroes"},
+			{"models/heroes", "models/heroes"},
 			{"Models/Heroes", "models/Heroes"},
 			{"models/Heroes/Knight", "models/Heroes/knight"},
 			{"/Weapons/Scar/", "weapons/scar"},

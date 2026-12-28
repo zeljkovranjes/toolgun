@@ -197,7 +197,9 @@ add_material :: proc(batch: ^Batch, m: Material, options: Options, o: Override, 
 		ext := strings.to_lower(filepath.ext(j.inputs[0]), context.temp_allocator)
 		if plain && (ext == ".png" || ext == ".tga" || ext == ".jpg" || ext == ".jpeg") && !strings.has_prefix(j.inputs[0], "embedded:") {
 			w, h := info(info_data, j.inputs[0])
-			if w > 0 && (j.size <= 0 || max(w, h) <= j.size) {
+			// s&box swaps red and blue in a JPEG with a side under 32 pixels.
+			small := (ext == ".jpg" || ext == ".jpeg") && min(w, h) < 32
+			if w > 0 && !small && (j.size <= 0 || max(w, h) <= j.size) {
 				j.copy = true
 			}
 		}

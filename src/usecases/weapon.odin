@@ -493,6 +493,30 @@ weapon_grip_library :: proc(a: ^weapon.Weapon_Analysis, allocator := context.all
 	return out[:]
 }
 
+// Whether a bake's setup is of another file than path, which is still there.
+@(private = "file")
+weapon_of_another_file :: proc(s: Services, setup, path: string) -> bool {
+	text, ok := s.files.read_file(setup, context.temp_allocator)
+	if !ok {
+		return false
+	}
+	p, _, parsed := weapon.setup_from_json(string(text), context.temp_allocator)
+	return parsed && p.source != "" && s.files.kind(p.source) == .File && !s.files.same(p.source, path)
+}
+
+// Where a weapon's materials go in its folder: apart from another weapon's
+// that was baked into the same one, as their names can be the same.
+@(private = "file")
+weapon_materials_folder :: proc(s: Services, folder, name: string) -> string {
+	entries, _ := s.files.list_directory(folder, context.temp_allocator)
+	for e in entries {
+		if strings.has_suffix(e.name, ".weapon.json") && !strings.equal_fold(strings.trim_suffix(e.name, ".weapon.json"), name) {
+			return strings.concatenate({"materials/", name}, context.temp_allocator)
+		}
+	}
+	return "materials"
+}
+
 // Reads, analyses, sets up and fits a weapon to the character's hands
 // (ImportSession.Load, PrepareCharacter and ResolveGrip). The session is on
 // the heap: its analysis and rig point into it.
@@ -517,17 +541,27 @@ weapon_open :: proc(s: Services, request: Weapon_Open_Request, allocator := cont
 	// An earlier bake's setup in the project: read when setup is "", so a
 	// re-import keeps its choices.
 	earlier := ""
+	numbered := request.name
 	if request.project != "" {
-		name := weapon.engine_sequence(request.name != "" ? request.name : weapon.safe_name(request.path, context.temp_allocator))
 		project := s.files.absolute_path(request.project, context.temp_allocator)
 		if strings.has_suffix(strings.to_lower(project, context.temp_allocator), ".sbproj") {
 			project = filepath.dir(project)
 		}
 		assets := join({project, "Assets"}, context.temp_allocator)
-		folder := asset_output_folder(s, assets, request.folder != "" ? request.folder : strings.concatenate({"weapons/", name}, context.temp_allocator), context.temp_allocator)
-		earlier = join({assets, folder, strings.concatenate({name, ".weapon.json"}, context.temp_allocator)}, context.temp_allocator)
-		if s.files.kind(earlier) != .File {
-			earlier = ""
+		own := weapon.safe_name(request.path, context.temp_allocator)
+		for i := 1;; i += 1 {
+			name := weapon.engine_sequence(numbered != "" ? numbered : own)
+			folder := asset_output_folder(s, assets, request.folder != "" ? request.folder : strings.concatenate({"weapons/", name}, context.temp_allocator), context.temp_allocator)
+			earlier = join({assets, folder, strings.concatenate({name, ".weapon.json"}, context.temp_allocator)}, context.temp_allocator)
+			if s.files.kind(earlier) != .File {
+				earlier = ""
+				break
+			}
+			// Another weapon whose file has the same name keeps its own.
+			if request.name != "" || setup_path != "" || request.setup_text != "" || !weapon_of_another_file(s, earlier, request.path) {
+				break
+			}
+			numbered = fmt.tprintf("%s_%d", own, i + 1)
 		}
 		if setup_path == "" {
 			setup_path = earlier
@@ -612,9 +646,9 @@ weapon_open :: proc(s: Services, request: Weapon_Open_Request, allocator := cont
 		p.stock_style, p.stock_style_manual = st, true
 		previous = p
 	}
-	if request.name != "" {
+	if numbered != "" {
 		p := previous.? or_else weapon.setup_default()
-		p.name = request.name
+		p.name = strings.clone(numbered)
 		previous = p
 	}
 	if kind, ok := request.throw_kind.?; ok {
@@ -1599,7 +1633,7 @@ weapon_bake :: proc(s: Services, session: ^Weapon_Session, request: Weapon_Bake_
 				}
 			}
 		}
-	} else if materials, material_error := export_materials(s, &session.materials, join({assets, folder, "materials"}), assets); material_error != "" {
+	} else if materials, material_error := export_materials(s, &session.materials, join({assets, folder, weapon_materials_folder(s, join({assets, folder}, context.temp_allocator), name)}), assets); material_error != "" {
 		append(&result.notes, fmt.aprintf("Materials: %s", material_error))
 	} else {
 		b.vmats = materials.vmats

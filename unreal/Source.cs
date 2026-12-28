@@ -356,7 +356,7 @@ public sealed class Source : IDisposable
             provider.MappingsContainer = new FileUsmapTypeMappingsProvider(mappings);
             notes.Add($"Mappings from {mappings}.");
         }
-        var keys = new List<KeyValuePair<FGuid, FAesKey>> { new(new FGuid(), new FAesKey(new byte[32])) };
+        var keys = new List<KeyValuePair<FGuid, FAesKey>>();
         foreach (var k in o.Keys)
         {
             var colon = k.IndexOf(':');
@@ -373,6 +373,10 @@ public sealed class Source : IDisposable
                 throw new UserError("invalid AES key: give 64 hex digits, optionally after GUID:");
             }
         }
+        // The empty one, for what is not encrypted, comes last: it also opens a
+        // container whose files are encrypted and its list is not, and then the
+        // user's key would never be tried.
+        keys.Add(new(new FGuid(), new FAesKey(new byte[32])));
         // In turn: given together, two keys without a GUID (the empty one and
         // the user's) mount the same container at once, and it ends up empty
         // or listed twice.
