@@ -259,8 +259,7 @@ project_table :: proc(rows: []Project_Row, folder: string) {
 					status_cell(r)
 				}
 				if clay.UI()(cell(title_w)) {
-					text := r.error != "" ? r.error : project_title(r)
-					label(elide(text, .Regular, size, title_w), t.text, wrap = .None)
+					label(elide(project_title(r), .Regular, size, title_w), t.text, wrap = .None)
 				}
 				if full {
 					if clay.UI()(cell(ident_w)) {
@@ -276,7 +275,7 @@ project_table :: proc(rows: []Project_Row, folder: string) {
 					relative, err := filepath.rel(folder, r.path, context.temp_allocator)
 					label(elide(err == nil ? relative : r.path, .Mono, small, path_w, from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
 					if hovered(id) {
-						tooltip(r.path)
+						tooltip(r.error != "" ? r.error : r.path)
 					}
 				}
 			}

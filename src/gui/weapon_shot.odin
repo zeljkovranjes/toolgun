@@ -120,6 +120,9 @@ weapon_shot_start :: proc() {
 		return
 	}
 	weapon_open_window()
+	if weapon_shot.file != "" {
+		weapon_choose_file(weapon_shot.file)
+	}
 	s := &app.weapon
 	if weapon_shot.project != "" {
 		field_set(&s.project, weapon_shot.project)
@@ -147,9 +150,6 @@ weapon_shot_start :: proc() {
 		weapon_view_grip_mode(1)
 	case "turn":
 		weapon_view_grip_mode(2)
-	}
-	if weapon_shot.file != "" {
-		weapon_choose_file(weapon_shot.file)
 	}
 }
 
@@ -215,7 +215,7 @@ weapon_shot_drive :: proc() {
 					offset.rot = weapon.eye_rotation(v)
 				}
 				session.setup.ik.weapon_offset = offset
-				s.offset_for = nil
+				s.offset_for = 0
 				weapon_setup_changed()
 			}
 		}
@@ -236,7 +236,7 @@ weapon_shot_drive :: proc() {
 			for stat in set {
 				weapon_stat_edit(&session.setup, stat, values[stat], stock[stat])
 			}
-			s.stats_for = nil
+			s.stats_for = 0
 		}
 		if weapon_shot.attach != "" || weapon_shot.aim != "" {
 			weapon_attach_shot(weapon_shot.attach, weapon_shot.attach_set, weapon_shot.aim == "on")

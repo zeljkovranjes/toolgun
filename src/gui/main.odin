@@ -67,6 +67,11 @@ main :: proc() {
 	// Count our own windows, including minimized ones. A window-manager
 	// close is not a process-wide Quit command.
 	_ = sdl.SetHint(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0")
+	// A click that brings a window forward also counts in it: going from a
+	// tool to the project bar takes one. On macOS no program counts it.
+	when ODIN_OS != .Darwin {
+		_ = sdl.SetHint(sdl.HINT_MOUSE_FOCUS_CLICKTHROUGH, "1")
+	}
 	if !sdl.Init({.VIDEO, .EVENTS}) {
 		fmt.eprintfln("toolgun: SDL could not start: %s", sdl.GetError())
 		os.exit(1)

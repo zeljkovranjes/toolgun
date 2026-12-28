@@ -50,6 +50,36 @@ project_free_name :: proc(s: Services, folder, name, extension: string, allocato
 	}
 }
 
+// A folder in a project's Assets as an output is written to it: one that is
+// there in other capitals is that one, and a new one is in lower case. s&box
+// asks for a model's materials so, and on Linux finds them in no other folder.
+asset_output_folder :: proc(s: Services, assets, folder: string, allocator := context.allocator) -> string {
+	b := strings.builder_make(allocator)
+	at, rest := assets, folder
+	for part in strings.split_iterator(&rest, "/") {
+		if part == "" {
+			continue
+		}
+		name := part
+		if s.files.kind(join({at, part}, context.temp_allocator)) == .Missing {
+			name = strings.to_lower(part, context.temp_allocator)
+			entries, _ := s.files.list_directory(at, context.temp_allocator)
+			for e in entries {
+				if e.kind == .Directory && strings.equal_fold(e.name, part) {
+					name = e.name
+					break
+				}
+			}
+		}
+		if strings.builder_len(b) > 0 {
+			strings.write_byte(&b, '/')
+		}
+		strings.write_string(&b, name)
+		at = join({at, name}, context.temp_allocator)
+	}
+	return strings.to_string(b)
+}
+
 // A model can also be there only as compiled.
 @(private = "file")
 project_output_taken :: proc(s: Services, path: string) -> bool {

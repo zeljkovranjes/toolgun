@@ -60,7 +60,8 @@ EXTENSIONS := [?]Extension_Info {
 	{"vsubgrph", .Include, .Kv3, false},
 	{"vmap", .Map, .None, false},
 	{"shader", .Shader, .None, true},
-	{"shdrgrph", .Shader, .Json, true},
+	// The editor saves a .shader from it, and that is what compiles.
+	{"shdrgrph", .Shader, .Json, false},
 	{"hlsl", .Shader, .None, false},
 	{"ttf", .Font, .None, false},
 	{"otf", .Font, .None, false},
@@ -137,6 +138,33 @@ normalize_reference :: proc(text: string, allocator := context.temp_allocator) -
 		p, _ = strings.replace_all(p, "//", "/", allocator)
 	}
 	return p, strings.to_lower(p, allocator)
+}
+
+// The files a material's shader name can stand for, as the engine reads it
+// (Borealis's MaterialCompile.ShaderName and ShaderAliases): a bare name is in
+// shaders/ whatever its extension, and the older general shaders are standard.
+shader_files :: proc(name: string, allocator := context.temp_allocator) -> [2]string {
+	path, _ := normalize_reference(name, allocator)
+	if is_compiled_name(path) {
+		path = path[:len(path) - 2]
+	}
+	slash := strings.last_index_byte(path, '/')
+	folder, stem := path[:slash + 1], path[slash + 1:]
+	if dot := strings.last_index_byte(stem, '.'); dot > 0 {
+		stem = stem[:dot]
+	}
+	if folder == "" {
+		folder = "shaders/"
+	}
+	aliased := stem
+	if strings.equal_fold(base_of(folder[:len(folder) - 1]), "shaders") {
+		for old in ([?]string{"complex", "simple", "generic"}) {
+			if strings.equal_fold(stem, old) {
+				aliased = "standard"
+			}
+		}
+	}
+	return {strings.concatenate({folder, stem, ".shader"}, allocator), strings.concatenate({folder, aliased, ".shader"}, allocator)}
 }
 
 // A path that only one machine has: a drive letter (C:\Users\...), a UNC

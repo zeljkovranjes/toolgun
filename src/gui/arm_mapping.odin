@@ -357,8 +357,11 @@ hand_column :: proc(rig: domain.Arm_Skeleton, side: domain.Hand_Side) {
 	t := ui.theme
 	e := &popup.hands[side]
 	base := u32(side) * 10000
-	if clay.UI(clay.ID("arm-hand-column", u32(side)))({
-		layout = {sizing = {grow(), grow()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
+	column_id := clay.ID("arm-hand-column", u32(side))
+	width := element_width(column_id) - px(2 * SPACE_3)
+	if clay.UI(column_id)({
+		// Half, whatever is in it: what it shows is shortened to its width.
+		layout = {sizing = {clay.SizingPercent(0.5), grow()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
 		border = {color = t.divider, width = {left = int(side) == 0 ? 0 : 1}},
 		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 	}) {
@@ -376,10 +379,10 @@ hand_column :: proc(rig: domain.Arm_Skeleton, side: domain.Hand_Side) {
 			muted("This hand keeps its original pose.", SIZE_SMALL)
 			return
 		}
-		bone_row("Wrist", &e.wrist, false, base + 1)
-		bone_row("Clavicle", &e.clavicle, true, base + 2)
-		bone_row("Upper arm", &e.upper_arm, true, base + 3)
-		bone_row("Forearm", &e.forearm, true, base + 4)
+		bone_row(width, "Wrist", &e.wrist, false, base + 1)
+		bone_row(width, "Clavicle", &e.clavicle, true, base + 2)
+		bone_row(width, "Upper arm", &e.upper_arm, true, base + 3)
+		bone_row(width, "Forearm", &e.forearm, true, base + 4)
 		if len(e.helpers) > 0 {
 			label(fmt.tprintf("Helpers: %s", strings.join(e.helpers, ", ", context.temp_allocator)), t.text_muted, SIZE_SMALL, .Mono)
 		}
@@ -399,10 +402,10 @@ hand_column :: proc(rig: domain.Arm_Skeleton, side: domain.Hand_Side) {
 						}
 					}
 				}
-				bone_row("Metacarpal", &d.metacarpal, true, id + 1)
+				bone_row(width, "Metacarpal", &d.metacarpal, true, id + 1)
 				drop := -1
 				for &joint, j in d.segments {
-					if bone_row(fmt.tprintf("Joint %d", j + 1), &joint, false, id + 10 + u32(j), removable = true) {
+					if bone_row(width, fmt.tprintf("Joint %d", j + 1), &joint, false, id + 10 + u32(j), removable = true) {
 						drop = j
 					}
 				}
@@ -410,7 +413,7 @@ hand_column :: proc(rig: domain.Arm_Skeleton, side: domain.Hand_Side) {
 					ordered_remove(&d.segments, drop)
 					popup.dirty = true
 				}
-				bone_row("Tip", &d.tip, true, id + 2)
+				bone_row(width, "Tip", &d.tip, true, id + 2)
 				if row() {
 					if button("arm-digit-joint", "Add joint", index = id) {
 						last := len(d.segments) > 0 ? d.segments[len(d.segments) - 1] : e.wrist
@@ -496,15 +499,19 @@ next_child :: proc(rig: domain.Arm_Skeleton, name: string) -> string {
 	return name
 }
 
-// A labelled bone picker; reports Remove when removable.
+// A labelled bone picker in a row this wide; reports Remove when removable.
 @(private = "file")
-bone_row :: proc(text: string, value: ^string, optional: bool, key: u32, removable := false) -> (remove: bool) {
+bone_row :: proc(width: f32, text: string, value: ^string, optional: bool, key: u32, removable := false) -> (remove: bool) {
 	t := ui.theme
 	if row() {
 		if clay.UI()({layout = {sizing = {fixed(84), fit()}}}) {
 			label(text, t.text_muted, SIZE_SMALL, wrap = .None)
 		}
-		bone_picker(value, optional, key)
+		room := width - px(84 + GAP)
+		if removable {
+			room -= text_width("Remove", .Regular, pxu(SIZE_SMALL)) + px(GAP)
+		}
+		bone_picker(room, value, optional, key)
 		if removable {
 			remove = link("arm-joint-remove", "Remove", index = key, size = SIZE_SMALL)
 		}
@@ -514,7 +521,7 @@ bone_row :: proc(text: string, value: ^string, optional: bool, key: u32, removab
 
 // A button naming a bone; activating it opens the list of the rig's bones.
 @(private = "file")
-bone_picker :: proc(value: ^string, optional: bool, key: u32) {
+bone_picker :: proc(width: f32, value: ^string, optional: bool, key: u32) {
 	t := ui.theme
 	eid := clay.ID("arm-bone", key)
 	focused := focusable(eid)
@@ -529,13 +536,14 @@ bone_picker :: proc(value: ^string, optional: bool, key: u32) {
 		backgroundColor = hovered(eid) ? t.hover : t.raised,
 		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
 		border = action_focus(focused || popup.picker == key),
-		clip = {horizontal = true},
 	}) {
-		if clay.UI()({layout = {sizing = {grow(), fit()}}, clip = {horizontal = true}}) {
+		// Shortened, not clipped: Clay clips 100 elements at most, and a hand's
+		// joints are more.
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
 			if value^ == "" {
 				label(optional ? "None" : "Choose bone…", t.text_muted, SIZE_SMALL, wrap = .None)
 			} else {
-				label(elide(value^, .Mono, pxu(SIZE_SMALL), element_width(eid) - px(40), from_start = true), t.text, SIZE_SMALL, .Mono, .None)
+				label(elide(value^, .Mono, pxu(SIZE_SMALL), width - px(40), from_start = true), t.text, SIZE_SMALL, .Mono, .None)
 			}
 		}
 		glyph_colored(.Chevron, t.text_muted, SIZE_SMALL)

@@ -14,6 +14,7 @@ import "core:unicode"
 
 import "../formats/kv3"
 import "../formats/model"
+import "../formats/vmdl"
 
 // TextureNames.Tokens: lower-case tokens split at separators and camelCase
 // boundaries, without the generic prefixes mi, m, t and tex.
@@ -214,6 +215,14 @@ r_text :: proc(b: ^strings.Builder, v: f32) {
 	strings.write_string(b, kv3.dotnet_number(buffer[:], f64(v), 32))
 }
 
+// Whether a flat colour (linear) is one exporters write when none was set,
+// a light grey or white: such a slot stays white, to be given a material in
+// ModelDoc.
+material_blank :: proc(color: [3]f32) -> bool {
+	low, high := min(color.r, color.g, color.b), max(color.r, color.g, color.b)
+	return high - low < 0.02 && low > 0.48
+}
+
 // The .vmat text for a material (MaterialAssets.GenerateVmats' body).
 rig_vmat_text :: proc(m: Rig_Source_Material, v: Rig_Vmat, allocator := context.allocator) -> string {
 	b := strings.builder_make(allocator)
@@ -262,17 +271,21 @@ rig_vmat_text :: proc(m: Rig_Source_Material, v: Rig_Vmat, allocator := context.
 	if m.double_sided {
 		strings.write_string(&b, "\tF_RENDER_BACKFACES 1\n")
 	}
-	strings.write_string(&b, "\tTextureColor \"")
-	strings.write_string(&b, v.color != "" ? v.color : "materials/default/default_color.tga")
-	strings.write_string(&b, "\"\n")
-	if tint, ok := m.color_factor.?; ok && (v.color == "" || m.authored_pbr) {
-		strings.write_string(&b, "\tg_vColorTint \"[")
-		r_text(&b, tint.x)
-		strings.write_byte(&b, ' ')
-		r_text(&b, tint.y)
-		strings.write_byte(&b, ' ')
-		r_text(&b, tint.z)
-		strings.write_string(&b, " 1]\"\n")
+	// The colour is linear, and gamma encoded in the file. Without a texture
+	// it takes its place: tinting the default one, a grey, is too dark.
+	color, colored := m.color_factor.?
+	if v.color != "" || !colored {
+		strings.write_string(&b, "\tTextureColor \"")
+		strings.write_string(&b, v.color != "" ? v.color : "materials/default/default_color.tga")
+		strings.write_string(&b, "\"\n")
+	}
+	if colored && (v.color == "" || m.authored_pbr) {
+		strings.write_string(&b, v.color == "" ? "\tTextureColor \"[" : "\tg_vColorTint \"[")
+		for c in color {
+			r_text(&b, vmdl.linear_to_srgb(c))
+			strings.write_byte(&b, ' ')
+		}
+		strings.write_string(&b, "1]\"\n")
 	}
 	if v.opacity != "" {
 		strings.write_string(&b, "\tTextureTranslucency \"")

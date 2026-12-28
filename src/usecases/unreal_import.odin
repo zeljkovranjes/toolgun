@@ -96,6 +96,8 @@ Unreal_Import :: struct {
 	// Materials a mesh's slot uses: a decal material among them (a mesh
 	// decal, drawn on the mesh's own faces) is written as a .vmat.
 	on_mesh:        map[string]bool,
+	// A step for each asset read, material built and model written.
+	progress:       ^Progress,
 	allocator:      runtime.Allocator,
 }
 
@@ -133,6 +135,7 @@ unreal_import :: proc(s: Services, src: ^Unreal_Source, request: Unreal_Import_R
 		levels        = make([dynamic]string),
 		terrain       = make(map[string]bool),
 		on_mesh       = make(map[string]bool),
+		progress      = progress,
 		allocator     = allocator,
 	}
 	chosen := make([dynamic]string, context.temp_allocator)
@@ -182,6 +185,7 @@ unreal_import :: proc(s: Services, src: ^Unreal_Source, request: Unreal_Import_R
 			l := (^Lines)(data)
 			if r, ok := unreal.read_report_line(line, l.im.allocator); ok {
 				l.im.written[r.path] = r
+				progress_step(l.im.progress)
 				return
 			}
 			if l.forward.procedure != nil {
@@ -274,7 +278,7 @@ unreal_import :: proc(s: Services, src: ^Unreal_Source, request: Unreal_Import_R
 	}
 
 	stage = time.tick_now()
-	unreal_convert_materials(&im, progress)
+	unreal_convert_materials(&im)
 	append(&result.timings, Unity_Timing{"materials", time.duration_seconds(time.tick_since(stage))})
 	if progress_cancelled(progress) {
 		return result, "Cancelled"
@@ -447,7 +451,7 @@ unreal_material_index :: proc(im: ^Unreal_Import, key: string) -> int {
 // ---- materials --------------------------------------------------------------------------------
 
 @(private)
-unreal_convert_materials :: proc(im: ^Unreal_Import, progress: ^Progress) {
+unreal_convert_materials :: proc(im: ^Unreal_Import) {
 	n := len(im.material_keys)
 	im.material_asset = make([]string, n, im.allocator)
 	im.material_clear = make([]bool, n, im.allocator)
@@ -488,6 +492,9 @@ unreal_convert_materials :: proc(im: ^Unreal_Import, progress: ^Progress) {
 	threads := min(unreal_threads(im, UNREAL_BAKE_BYTES), UNREAL_BAKES)
 	domain.parallel_for(n, clamp(min(threads, n) - 1, 0, UNREAL_BAKES - 1), &work, proc(data: rawptr, worker, item: int) {
 		w := (^Work)(data)
+		if !progress_step(w.im.progress) {
+			return
+		}
 		b := &w.builds[item]
 		if virtual.arena_init_growing(&b.arena) != nil {
 			return
@@ -510,6 +517,9 @@ unreal_convert_materials :: proc(im: ^Unreal_Import, progress: ^Progress) {
 			append(&b.m.notes, "a decal material on a mesh (a mesh decal): written as a translucent material on the mesh's faces")
 		}
 	})
+	if progress_cancelled(im.progress) {
+		return
+	}
 	for &b, i in work.builds {
 		built[i] = -1
 		if !b.ok {
@@ -534,7 +544,7 @@ unreal_convert_materials :: proc(im: ^Unreal_Import, progress: ^Progress) {
 		threads = im.request.threads,
 		dry_run = im.request.dry_run,
 	}
-	converted, error := material_convert(im.s, &session, request, progress)
+	converted, error := material_convert(im.s, &session, request, im.progress)
 	if error != "" {
 		append(&im.result.errors, fmt.aprintf("materials: %s", error))
 		return
@@ -615,7 +625,8 @@ unreal_material_chain :: proc(im: ^Unreal_Import, path: string) -> (chain: [dyna
 @(private)
 unreal_build_material :: proc(im: ^Unreal_Import, key: string, embedded: ^map[string][]byte, terrain := false) -> (m: mat.Material, ok: bool) {
 	if strings.has_prefix(key, "tex:") {
-		file := unreal_texture_png(im, key[4:])
+		// The material keeps the path as its source.
+		file := strings.clone(unreal_texture_png(im, key[4:]))
 		if file == "" {
 			return
 		}
@@ -806,6 +817,9 @@ unreal_write_models :: proc(im: ^Unreal_Import) {
 	workers := clamp(min(unreal_threads(im, UNREAL_MODEL_BYTES), len(im.jobs)) - 1, 0, 15)
 	domain.parallel_for(len(im.jobs), workers, im, proc(data: rawptr, worker, item: int) {
 		im := (^Unreal_Import)(data)
+		if !progress_step(im.progress) {
+			return
+		}
 		job := &im.jobs[item]
 		unreal_write_model(im, job)
 		if job.error != "" {

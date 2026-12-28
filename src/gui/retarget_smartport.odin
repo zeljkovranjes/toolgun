@@ -56,6 +56,11 @@ SMARTPORT_FIELD_IDS := [Smartport_Field]string {
 }
 
 @(private = "file")
+SMARTPORT_WIDTH :: 464
+@(private = "file")
+SMARTPORT_LABELS :: 80
+
+@(private = "file")
 SMARTPORT_MODES := [?]string{"Use source setup", "Add clips to target setup"}
 
 @(private = "file")
@@ -114,6 +119,20 @@ smartport_start :: proc() {
 	}
 	p.refresh = true
 	focus_on(clay.ID(SMARTPORT_FIELD_IDS[.Target]))
+}
+
+// Another project was opened: a character of the one left stays there, with
+// what was made of it.
+smartport_follow :: proc(left: string) {
+	p := &smart_port
+	job_drop(&p.job)
+	p.refresh = true
+	if !usecases.project_holds(app.services, left, strings.trim_space(field_text(&p.fields[.Target]))) {
+		return
+	}
+	target := project_model(domain.MODEL_FILES[:], bones = true)
+	field_set(&p.fields[.Target], target)
+	field_set(&p.fields[.Name], target != "" ? fmt.tprintf("%s_ported", filepath.stem(target)) : "ported_character")
 }
 
 @(private = "file")
@@ -245,7 +264,7 @@ smartport_frame :: proc() {
 		floating = {attachTo = .Root, zIndex = 50},
 	}) {
 		if clay.UI(clay.ID("smart-port"))({
-			layout = {sizing = {fixed(464), grow()}, padding = pad(SPACE_3, SPACE_3), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
+			layout = {sizing = {fixed(SMARTPORT_WIDTH), grow()}, padding = pad(SPACE_3, SPACE_3), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
 			backgroundColor = t.surface,
 			border = {color = t.border, width = {left = 1}},
 		}) {
@@ -300,14 +319,14 @@ smartport_outcome :: proc() {
 	if job.error != "" {
 		if banner(.Error) {
 			glyph(.Error)
-			body(fmt.tprintf("Smart Port did not finish: %s", job.error))
+			banner_body("smart-port-error", fmt.tprintf("Smart Port did not finish: %s", job.error))
 		}
 		return
 	}
 	r := &job.smartport_result
 	if banner(.Success) {
 		glyph(.Success)
-		body(fmt.tprintf("Created %s", r.model_path))
+		banner_body("smart-port-created", fmt.tprintf("Created %s", r.model_path))
 	}
 	if button("smart-port-open", "Open VMDL") {
 		retarget_open_source(r.model_file)
@@ -343,11 +362,15 @@ smartport_outcome :: proc() {
 	if job.smartport_request.mode == .Add {
 		append(&rows, []string{"Added clips", fmt.tprintf("%s, chosen with %s (0 plays the target's own)", presenters.plural(len(r.clips), "clip", "clips"), r.parameter)})
 	}
-	key_values(rows[:], mono_values = false)
-	for w in r.warnings {
+	// A path is one word: whole, it would widen the panel past the window.
+	for &pair in rows {
+		pair[1] = break_long_words(pair[1], .Regular, pxu(SIZE_BODY), px(SMARTPORT_WIDTH - 2 * SPACE_3 - SMARTPORT_LABELS - SPACE_4))
+	}
+	key_values(rows[:], mono_values = false, label_width = SMARTPORT_LABELS)
+	for w, i in r.warnings {
 		if banner(.Warning) {
 			glyph(.Warning)
-			body(w)
+			banner_body(fmt.tprintf("smart-port-warning-%d", i), w)
 		}
 	}
 	if len(r.duplicates) > 0 {
@@ -392,7 +415,7 @@ smartport_models :: proc(running: bool) {
 				dialog_open_file(dialog)
 			}
 			if which == .Target && !running {
-				if model := model_list_menu(.Retarget_Model, "smartport-models", "In this project", 128); model != nil {
+				if model := model_list_menu(.Retarget_Model, "smartport-models", "In this project", 168); model != nil {
 					smartport_dialog_answer(.Smartport_Target, model.path)
 				}
 			}
@@ -471,7 +494,7 @@ smartport_output :: proc(running: bool) {
 		folder, _ = filepath.join({assets, folder})
 	}
 	if filepath.is_abs(folder) && r.name != "" {
-		muted(fmt.tprintf("Creates %s/%s.vmdl with its data in %s_smart_port beside it. Originals are never overwritten.", folder, r.name, r.name), SIZE_SMALL)
+		muted(break_long_words(fmt.tprintf("Creates %s/%s.vmdl with its data in %s_smart_port beside it. Originals are never overwritten.", folder, r.name, strings.to_lower(r.name)), .Regular, pxu(SIZE_SMALL), px(SMARTPORT_WIDTH - 2 * SPACE_3)), SIZE_SMALL)
 	} else {
 		muted("Choose a folder inside your project's Assets. Smart Port imports the character automatically.", SIZE_SMALL)
 	}

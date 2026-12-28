@@ -93,6 +93,15 @@ arm_source_key :: proc(path: string, allocator := context.allocator) -> string {
 	return strings.concatenate({arm_safe_name(filepath.stem(filepath.base(path)), context.temp_allocator), "_", key[:8]}, allocator)
 }
 
+// Where a source's weapon goes beside the hands model. In lower case: s&box
+// asks for a model's materials so, and on Linux finds them in no other folder.
+@(private)
+arm_weapon_folder :: proc(output_model, source, identity: string, allocator := context.allocator) -> string {
+	name := strings.last_index_byte(output_model, '/') + 1
+	own := strings.concatenate({output_model[name:len(output_model) - 5], "_weapons/", arm_source_key(source, context.temp_allocator), "/", identity}, context.temp_allocator)
+	return strings.concatenate({output_model[:name], strings.to_lower(own, context.temp_allocator)}, allocator)
+}
+
 // A .NET Guid's text of the first 16 bytes of SHA-256(text), as the library
 // makes its stable identifiers.
 arm_guid :: proc(text: string, allocator := context.allocator) -> string {
@@ -405,6 +414,11 @@ arm_convert :: proc(s: Services, request: Arm_Convert_Request, progress: ^Arm_Pr
 		if source.mapping.needs_review {
 			return {}, {"mapping_required", strings.concatenate({"Mapping requires review: ", input.path}), input.path, source.rig, source.mapping}
 		}
+		if request.weapon_compatible {
+			if e = arm_weapon_problem(source, target.rig, target.mapping); e != "" {
+				return {}, fail("operation_failed", e)
+			}
+		}
 		selected := make([dynamic]int)
 		if len(input.clips) == 0 {
 			for _, i in source.clips {
@@ -536,6 +550,31 @@ arm_cancelled :: proc(p: ^Arm_Progress) -> bool {
 
 // ---- the hands model ------------------------------------------------------------------------------
 
+// Why arms cannot be made for a source's own graph to drive through bonemerge
+// (weapon_compatible); "" when they can.
+arm_weapon_problem :: proc(source: Arm_Source, target: domain.Arm_Skeleton, hands: domain.Hand_Mapping, allocator := context.allocator) -> string {
+	if !source.is_model {
+		return fmt.aprintf("Weapon-compatible arms need a weapon model (.vmdl) as the source, and %s is not one.", filepath.base(source.path), allocator = allocator)
+	}
+	missing := make([dynamic]string, context.temp_allocator)
+	for h in hands.hands {
+		bones := make([dynamic]int, context.temp_allocator)
+		append(&bones, h.wrist)
+		for d in h.digits {
+			append(&bones, ..domain.digit_bones(d))
+		}
+		for bone in bones {
+			if name := target.bones[bone].name; domain.arm_bone_index(source.rig, name) < 0 {
+				append(&missing, name)
+			}
+		}
+	}
+	if len(missing) == 0 {
+		return ""
+	}
+	return strings.concatenate({"These target bones cannot bonemerge onto the selected weapon: ", strings.join(missing[:], ", ", context.temp_allocator), ". Use standalone export for this custom rig, or choose a weapon whose skeleton contains those bones."}, allocator)
+}
+
 @(private)
 arm_export :: proc(s: Services, request: Arm_Convert_Request, target: ^Arm_Target, sources: []Arm_Source, profiles: []domain.Hand_Profile, baked: []Arm_Baked, partial: Arm_Convert_Result) -> (result: Arm_Convert_Result, failure: Arm_Failure) {
 	result = partial
@@ -545,30 +584,6 @@ arm_export :: proc(s: Services, request: Arm_Convert_Request, target: ^Arm_Targe
 	assets := request.assets
 	if p := protected(s, assets, request.engine_path); p != "" {
 		return {}, fail("operation_failed", p)
-	}
-	if request.weapon_compatible {
-		for b in baked {
-			source := sources[b.source_index]
-			if !source.is_model {
-				return {}, fail("operation_failed", "Weapon-compatible mode requires a weapon VMDL source so its animation owner can be verified.")
-			}
-			missing := make([dynamic]string, context.temp_allocator)
-			for h in target.mapping.hands {
-				names := make([dynamic]int, context.temp_allocator)
-				append(&names, h.wrist)
-				for d in h.digits {
-					append(&names, ..domain.digit_bones(d))
-				}
-				for bone in names {
-					if domain.arm_bone_index(source.rig, target.rig.bones[bone].name) < 0 {
-						append(&missing, target.rig.bones[bone].name)
-					}
-				}
-			}
-			if len(missing) > 0 {
-				return {}, fail("operation_failed", strings.concatenate({"These target bones cannot bonemerge onto the selected weapon: ", strings.join(missing[:], ", ", context.temp_allocator), ". Use standalone export for this custom rig, or choose a weapon whose skeleton contains those bones."}))
-			}
-		}
 	}
 	files: Arm_Files
 	files.outputs = make([dynamic]Arm_Output)
@@ -582,6 +597,10 @@ arm_export :: proc(s: Services, request: Arm_Convert_Request, target: ^Arm_Targe
 	if path_error != "" {
 		return {}, fail("invalid_request", path_error)
 	}
+	if slash := strings.last_index_byte(output_model, '/'); slash >= 0 {
+		output_model = strings.concatenate({asset_output_folder(s, assets, output_model[:slash], context.temp_allocator), output_model[slash:]})
+	}
+	result.output_model = output_model
 	absolute := join({assets, output_model})
 	existing_bytes, existing := s.files.read_file(absolute, context.allocator)
 	if existing {
@@ -1386,7 +1405,7 @@ arm_copied_graph_bundle :: proc(job: ^Weapon_Job, output_model: string) -> (bund
 	}
 	graph2 := source.graph == .Anim_Graph_2
 	identity := arm_content_key(transmute([]byte)fmt.tprintf("live-graph-baked-v2|%s|%s|%s|%v|%v", source.asset, job.target.asset, source.graph_file, job.options, job.combined.skeleton.bones), context.temp_allocator)
-	job.folder = strings.concatenate({output_model[:len(output_model) - 5], "_weapons/", arm_source_key(source.path, context.temp_allocator), "/", identity})
+	job.folder = arm_weapon_folder(output_model, source.path, identity)
 	owner_path := strings.concatenate({job.folder, "/animation.vmdl"})
 	doc, parse_error := kv3.parse_document(string(text))
 	if parse_error != "" {
@@ -2185,7 +2204,7 @@ arm_generated_bundle :: proc(job: ^Weapon_Job, baked: []Arm_Baked, source_index:
 		return {}, graph_error
 	}
 	identity := arm_content_key(transmute([]byte)strings.concatenate({string(bind), strings.join(contents[:], "\n", context.temp_allocator), graph_text, graph2 ? "animgraph2" : "", "weapon-mesh-owner"}, context.temp_allocator), context.temp_allocator)
-	job.folder = strings.concatenate({output_model[:len(output_model) - 5], "_weapons/", arm_source_key(source.path, context.temp_allocator), "/", identity})
+	job.folder = arm_weapon_folder(output_model, source.path, identity)
 	folder := job.folder
 	model_path := strings.concatenate({folder, "/animation.vmdl"})
 	graph_path := strings.concatenate({folder, graph2 ? "/weapon.ag" : "/weapon.vanmgrph"})

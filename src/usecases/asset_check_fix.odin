@@ -44,7 +44,7 @@ engine_program :: proc(s: Services, engine, name: string) -> (command: []string,
 		}
 		dotnet := dotnet_muxer(s)
 		if dotnet == "" {
-			return nil, false, fmt.tprintf("%s.dll of %s runs with a dotnet, and there is none: install the .NET 10 runtime or SDK", name, engine)
+			return nil, false, fmt.tprintf("%s.dll of %s runs with a dotnet, and there is none: install the .NET runtime or SDK", name, engine)
 		}
 		return slice.clone([]string{dotnet, assembly}, context.temp_allocator), false, ""
 	}
@@ -141,6 +141,20 @@ asset_compile :: proc(s: Services, engine, project_dir: string, settings: domain
 		worker = cmd[:]
 		break
 	}
+	// The textures a scene's own resources generate go to the project's
+	// transient folder, which the editor makes when it first opens it.
+	roots := roots
+	transient := forward(join({project_dir, ".sbox", "transient"}, context.temp_allocator))
+	mounted := false
+	for r in roots {
+		mounted ||= r.folder == transient
+	}
+	if !mounted && s.files.make_directory(transient) {
+		all := make([]ac.Root, len(roots) + 1, context.temp_allocator)
+		copy(all, roots)
+		all[len(roots)] = {.Cloud, "transient", transient}
+		roots = all
+	}
 	pending, materials, issue := compile_library_materials(s, worker, wine, engine, project_dir, settings, roots, regular, progress)
 	if issue != "" {
 		return "", nil, issue
@@ -227,7 +241,7 @@ install_wine :: proc(s: Services, engine: string) -> (wine: domain.Wine, found: 
 }
 
 // A dotnet to run .NET assemblies with: on the PATH, else in DOTNET_ROOT or
-// ~/.dotnet. Any .NET 10 runtime runs Steam's native build's tools.
+// ~/.dotnet.
 @(private = "file")
 dotnet_muxer :: proc(s: Services) -> string {
 	if found := find_program(s, "dotnet", context.temp_allocator); found != "" {
@@ -456,6 +470,13 @@ worker_result :: proc(s: Services, job: Worker_Job, roots: []ac.Root) -> ac.Comp
 			continue
 		}
 		message := strip_log_prefix(line)
+		// .NET's own words when the worker's runtime is not installed: the
+		// version it names says what to do, the link after it does not.
+		framework :: "Framework: "
+		if strings.has_prefix(message, framework) {
+			r.message = fmt.aprintf("the install's compiler needs %s, which .NET does not have here: install that .NET runtime", message[len(framework):])
+			return r
+		}
 		lower := strings.to_lower(message, context.temp_allocator)
 		// The Windows worker can print this at startup, even on a successful
 		// compile. Keep it as a note, not an asset error or a substitute for
@@ -852,13 +873,14 @@ asset_check_fix :: proc(s: Services, report: ^Asset_Check_Report, request: Asset
 		}
 	}
 
-	// Compiles last: what was asked, and every edited file that compiles.
+	// Compiles last: what was asked and is still there (another fix may have
+	// moved it to the quarantine), and every edited file that compiles.
 	compile_files := make([dynamic]string, context.temp_allocator)
 	seen := make(map[string]bool, 16, context.temp_allocator)
 	for f in fixes {
 		if f.kind == .Compile {
 			for file in f.files {
-				if !seen[file] {
+				if !seen[file] && s.files.kind(file) == .File {
 					seen[file] = true
 					append(&compile_files, file)
 				}

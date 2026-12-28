@@ -422,6 +422,8 @@ overlay_character_graph1 :: proc(graph: string, overlay: Character_Overlay, allo
 	if nodes == nil {
 		return "", "the graph has no nodes"
 	}
+	// The clothes its editor's preview wears: some are not in the install.
+	kv3.set(&doc.root, "m_boneMergeModels", kv3.make_array())
 	// By index: nodes added below move the list.
 	root_index := -1
 	for &n, i in nodes.items {

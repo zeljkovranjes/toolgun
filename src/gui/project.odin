@@ -41,11 +41,11 @@ Project_State :: struct {
 // Shows a project and checks it at once (rule PC1). A project opened from a
 // file picker goes first among the recent projects.
 project_open :: proc(path: string) {
-	project_load(path, remember = true)
+	project_load(path)
 	go(.Project)
 }
 
-project_load :: proc(path: string, remember := false) {
+project_load :: proc(path: string) {
 	s := &app.project
 	if s.path != path {
 		// The last project's findings never show under the new title.
@@ -54,10 +54,11 @@ project_load :: proc(path: string, remember := false) {
 		s.message, s.command = "", ""
 	}
 	s.path = strings.clone(path, ui.ctx.allocator)
+	// Its models are looked at again with it.
+	s.index.again = true
 	job_drop(&s.loading)
 	job := job_new(.Load_Project)
 	job.path = job_text(job, path)
-	job.remember = remember
 	s.loading = job_go(job)
 }
 
@@ -277,7 +278,7 @@ project_switcher :: proc(width: f32) {
 		project_close()
 	case:
 		s.switched = true
-		project_load(paths[picked], remember = true)
+		project_load(paths[picked])
 	}
 }
 

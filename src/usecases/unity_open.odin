@@ -472,8 +472,11 @@ unity_asset_kind :: proc(s: Services, path: string) -> (kind: importer.Asset_Kin
 		return .Scene, "Scene"
 	case ".mat":
 		return .Material, "Material"
-	case ".png", ".jpg", ".jpeg", ".tga", ".psd", ".tif", ".tiff", ".bmp", ".exr", ".hdr", ".dds", ".gif":
+	case ".png", ".jpg", ".jpeg", ".tga", ".psd", ".tif", ".tiff", ".bmp", ".dds":
 		return .Texture, strings.to_upper(ext[1:])
+	case ".exr", ".hdr", ".gif":
+		// Baked light, skies and animated images: toolgun decodes none of them.
+		return .Other, strings.to_upper(ext[1:])
 	case ".anim":
 		return .Animation, "Clip"
 	case ".controller":
@@ -493,7 +496,8 @@ unity_asset_kind :: proc(s: Services, path: string) -> (kind: importer.Asset_Kin
 			case strings.contains(string(head), "!u!90 "):
 				return .Other, "Avatar"
 			case strings.contains(string(head), "!u!28 "):
-				return .Texture, "Texture"
+				// A texture kept as an asset (a font's atlas), no image file.
+				return .Other, "Texture"
 			}
 		}
 		return .Other, "Asset"

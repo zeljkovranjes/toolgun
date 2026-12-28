@@ -162,7 +162,8 @@ public sealed class Source : IDisposable
                     engineDir = e;
             }
         }
-        engineDir ??= InstalledEngine(projectRoot);
+        var association = EngineAssociation(projectRoot);
+        engineDir ??= InstalledEngine(association);
         if (engineDir != null)
         {
             mounts.Add((Path.Combine(engineDir, "Content"), "Engine/Content/"));
@@ -179,6 +180,10 @@ public sealed class Source : IDisposable
             {
                 (game, engine) = GameOfPackage(v.ue4, v.ue5);
             }
+            // Packages keep the version that saved them last; the project
+            // names its own (a source build's is a GUID).
+            if (Version.TryParse(association, out _))
+                engine = association!;
         }
         var provider = new LooseProvider(mounts, new VersionContainer(game), projectName);
         provider.Initialize();
@@ -198,26 +203,30 @@ public sealed class Source : IDisposable
         return source;
     }
 
-    // The Engine folder of the launcher's install of the version a .uproject
-    // names in EngineAssociation ("5.4"): UE_5.4 under Epic Games in Program
-    // Files (Windows) or /Users/Shared (macOS), or ~/UnrealEngine (Linux,
-    // where Epic ships no launcher).
-    static string? InstalledEngine(string? projectRoot)
+    // The version a project's .uproject names in EngineAssociation ("5.4").
+    static string? EngineAssociation(string? projectRoot)
     {
         var uproject = projectRoot != null ? Directory.GetFiles(projectRoot, "*.uproject").FirstOrDefault() : null;
-        string? version = null;
         if (uproject != null)
         {
             try
             {
                 using var doc = JsonDocument.Parse(File.ReadAllText(uproject));
                 if (doc.RootElement.TryGetProperty("EngineAssociation", out var a) && a.ValueKind == JsonValueKind.String)
-                    version = a.GetString();
+                    return a.GetString();
             }
             catch (JsonException)
             {
             }
         }
+        return null;
+    }
+
+    // The Engine folder of the launcher's install of a version: UE_5.4 under
+    // Epic Games in Program Files (Windows) or /Users/Shared (macOS), or
+    // ~/UnrealEngine (Linux, where Epic ships no launcher).
+    static string? InstalledEngine(string? version)
+    {
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var candidates = new List<string>();
         if (!string.IsNullOrEmpty(version))
@@ -364,7 +373,11 @@ public sealed class Source : IDisposable
                 throw new UserError("invalid AES key: give 64 hex digits, optionally after GUID:");
             }
         }
-        provider.SubmitKeys(keys);
+        // In turn: given together, two keys without a GUID (the empty one and
+        // the user's) mount the same container at once, and it ends up empty
+        // or listed twice.
+        foreach (var (guid, key) in keys)
+            provider.SubmitKey(guid, key);
         provider.PostMount();
         provider.LoadVirtualPaths();
         var ioStore = provider.MountedVfs.Any(v => v.Path.EndsWith(".utoc", StringComparison.OrdinalIgnoreCase));

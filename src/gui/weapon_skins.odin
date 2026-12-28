@@ -18,7 +18,7 @@ Skins_State :: struct {
 	shown:      int,
 	name:       Field,
 	tint:       [3]Field,
-	fields_for: ^Job,
+	fields_for: int,
 	fields_at:  int,
 }
 
@@ -67,7 +67,7 @@ weapon_page_skins :: proc() {
 			id := clay.ID("weapon-skin-row", u32(i))
 			focused := focusable(id)
 			if clicked(id) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE)) {
-				s.shown, s.fields_for = i, nil
+				s.shown, s.fields_for = i, 0
 				focus_on(id)
 			}
 			chosen := i == s.shown
@@ -105,7 +105,7 @@ weapon_page_skins :: proc() {
 	}
 	if remove >= 0 {
 		ordered_remove(&setup.skins, remove)
-		s.shown, s.fields_for = 0, nil
+		s.shown, s.fields_for = 0, 0
 		weapon_setup_changed()
 	} else if s.shown > 0 && s.shown <= len(setup.skins) {
 		divider()
@@ -132,7 +132,7 @@ weapon_skin_add :: proc(skin: weapon.Skin) {
 		skin := skin
 		skin.name, skin.source = strings.clone(skin.name, ui.ctx.allocator), strings.clone(skin.source, ui.ctx.allocator)
 		append(&session.setup.skins, skin)
-		app.weapon.skins.shown, app.weapon.skins.fields_for = len(session.setup.skins), nil
+		app.weapon.skins.shown, app.weapon.skins.fields_for = len(session.setup.skins), 0
 		weapon_setup_changed()
 	}
 }
@@ -150,10 +150,10 @@ skin_details :: proc(setup: ^weapon.Weapon_Setup, index: int) {
 	s := &app.weapon.skins
 	t := ui.theme
 	skin := &setup.skins[index]
-	if s.fields_for != app.weapon.shown || s.fields_at != index {
+	if s.fields_for != app.weapon.read_count || s.fields_at != index {
 		// Not under the cursor of one who is typing.
-		typing := s.fields_at == index && s.fields_for != nil
-		s.fields_for, s.fields_at = app.weapon.shown, index
+		typing := s.fields_at == index && s.fields_for != 0
+		s.fields_for, s.fields_at = app.weapon.read_count, index
 		if !typing {
 			field_set(&s.name, skin.name)
 			for &f, k in s.tint {
@@ -203,7 +203,7 @@ skin_details :: proc(setup: ^weapon.Weapon_Setup, index: int) {
 			if clicked(id) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE)) {
 				focus_on(id)
 				tint_set(skin, swatch.color)
-				s.fields_for = nil
+				s.fields_for = 0
 			}
 			if hovered(id) {
 				tooltip(swatch.name)

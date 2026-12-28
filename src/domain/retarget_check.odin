@@ -30,8 +30,10 @@ Texture_Use :: struct {
 
 // A material's file and the textures it wants.
 Material_Report :: struct {
-	// The .vmat it was read from; "" for a material inside the model file.
+	// The .vmat it was read from, and the asset path that led to it; "" for a
+	// material inside the model file.
 	file:   string,
+	asset:  string,
 	shader: string,
 	color:  Texture_Use,
 	alpha:  Texture_Use,

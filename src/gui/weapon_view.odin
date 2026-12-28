@@ -68,7 +68,7 @@ wv: struct {
 	// What the preview keeps for the shown read: textures, materials and
 	// the character's mesh, made again for another read.
 	arena:        virtual.Arena,
-	built_for:    ^Job,
+	built_for:    int,
 	// The look its materials are of, -1 for the weapon's own.
 	built_skin:   int,
 	textures:     []raster.Texture,
@@ -336,7 +336,7 @@ weapon_canvas :: proc() {
 				// fields follow; a click without a move leaves it.
 				if session := weapon_session(); session != nil {
 					if abs(wv.grip_amount) > 1e-3 {
-						s.offset_for = nil
+						s.offset_for = 0
 						weapon_setup_changed()
 					} else {
 						usecases.weapon_reseat(session, wv.drag_offset)
@@ -831,10 +831,10 @@ Batch :: struct {
 weapon_view_build :: proc() {
 	s := &app.weapon
 	skin := weapon_skin_shown()
-	if wv.built_for == s.shown && wv.built_skin == skin {
+	if wv.built_for == s.read_count && wv.built_skin == skin {
 		return
 	}
-	wv.built_for, wv.built_skin = s.shown, skin
+	wv.built_for, wv.built_skin = s.read_count, skin
 	virtual.arena_free_all(&wv.arena)
 	allocator := virtual.arena_allocator(&wv.arena)
 	p := &s.shown.weapon.preview

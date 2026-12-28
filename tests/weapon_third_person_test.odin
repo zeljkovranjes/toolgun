@@ -53,6 +53,8 @@ the_character_graph_plays_the_layer_only_for_the_weapons_holdtype :: proc(t: ^te
 	testing.expect_value(t, parse_error, "")
 	params :: proc(d: ^kv3.Document) -> int {return len(kv3.member(kv3.member(&d.root, "m_pParameterList"), "m_Parameters").items)}
 	testing.expect_value(t, params(&doc), params(&original))
+	// Its preview wears clothes that are not all in the install.
+	testing.expect(t, !strings.contains(text, "citizen_clothes"), "the graph keeps the preview's clothes")
 	root: ^kv3.Node
 	pose: i64 = -1
 	for &n in kv3.member(kv3.member(&original.root, "m_nodeManager"), "m_nodes").items {

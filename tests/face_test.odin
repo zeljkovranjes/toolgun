@@ -354,6 +354,7 @@ face_target_model_opens_its_mesh_file :: proc(t: ^testing.T) {
 	models := join(root, "Assets", "models", "hero")
 	head, far := face_sphere(1, {}, 8, 12), face_sphere(1, {}, 4, 6)
 	head.name, far.name = "head", "head_far"
+	head.parts[0].material, far.parts[0].material = 0, 0
 	skeleton := model.Skeleton{bones = {{name = "root", parent = -1, rest = model.TRANSFORM_IDENTITY}}, up_axis = .Y, unit_meters = 1}
 	put_file(t, join(models, "hero.dmx"), string(dmx.write_model(skeleton, {head, far}, {"skin"}, "hero")))
 	path := join(models, "hero.vmdl")
@@ -376,8 +377,22 @@ face_target_model_opens_its_mesh_file :: proc(t: ^testing.T) {
 		` ] }, { _class = "LODGroupList" children = [ { _class = "LODGroup" switch_threshold = 0.0 meshes = [ "near" ] }, { _class = "LODGroup" switch_threshold = 9.0 meshes = [ "far" ] } ] },`,
 		` { _class = "BreakPieceList" children = [ { _class = "BreakPieceEmbedded" children = [ `, file("gib", "models/hero/gib.dmx", ""), ` ] } ] }`,
 	})))
+	put_file(t, join(models, "materials", "skin.vmat"), vmdl.write_material({tint = {.2, .5, .1}}))
 	target, error := usecases.face_open_target(s, path, "", images = false)
 	if testing.expect_value(t, error, "") {
+		// Its materials come along, and the written model uses the same.
+		if testing.expect_value(t, len(target.source.materials), 1) {
+			testing.expect(t, linalg.length(target.source.materials[0].base_color.rgb - {.2, .5, .1}) < .001)
+		}
+		result := usecases.Face_Result{}
+		result.transfer.shapes = {{name = "smile", deltas = make([][][3]f32, 1), normal_deltas = make([][][3]f32, 1)}}
+		_, write_error := usecases.face_write(s, &target, &result, join(root, "Assets", "faces", "hero_face.vmdl"), "")
+		testing.expect_value(t, write_error, "")
+		written, read_error := vmdl.read(read_text(join(root, "Assets", "faces", "hero_face.vmdl")), {})
+		testing.expect_value(t, read_error, "")
+		if testing.expect_value(t, len(written.material_remaps), 1) {
+			testing.expect_value(t, written.material_remaps[0].to, "models/hero/materials/skin.vmat")
+		}
 		testing.expect_value(t, target.path, join(models, "hero.dmx"))
 		testing.expect(t, target.source.kind != .VMDL)
 		if testing.expect_value(t, len(target.source.meshes), 1) {
