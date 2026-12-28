@@ -3,6 +3,7 @@ package main
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
+import "core:slice"
 import "core:strings"
 
 import sdl "vendor:sdl3"
@@ -422,12 +423,13 @@ sway_step :: proc(local, posed, rest: []domain.Transform, chain, place: []int, w
 			w := 2 * math.PI * c.settings.stiffness * taper
 			// Damped against the animation's own motion, so a steady walk
 			// leaves the chain where it hangs.
-			drift := tip.speed - (goal - tip.goal) / step
-			pull := w * w * (goal - tip.at) - 2 * c.settings.damping * w * drift
+			carried := (goal - tip.goal) / step
 			if c.hold.loose {
-				pull = view.up * (-9.81 / max(sway_session().unit_meters, 1e-6)) - SWAY_LOOSE_DRAG * c.settings.damping * drift
+				pull := view.up * (-9.81 / max(sway_session().unit_meters, 1e-6)) - SWAY_LOOSE_DRAG * c.settings.damping * (tip.speed - carried)
+				tip.speed += pull * step
+			} else {
+				tip.speed = domain.sway_spring_speed(tip.at, tip.speed, goal, carried, w, c.settings.damping, step)
 			}
-			tip.speed += pull * step
 			tip.at += tip.speed * step
 			tip.goal = goal
 		}
@@ -458,9 +460,32 @@ sway_step :: proc(local, posed, rest: []domain.Transform, chain, place: []int, w
 		posed[i].rotation = turn * target.rotation
 	}
 	for c in s.chains {
-		if c.settings.on && c.end.name != "" && c.hold.joint != .Null && c.hold.joint != .Prismatic {
+		if c.settings.on && domain.sway_end_name(c) != "" && c.hold.joint != .Prismatic {
+			before := slice.clone(posed, context.temp_allocator)
 			sway_reach_end(c, posed, rest, step)
+			sway_follow_chain(c, before, posed)
 		}
+	}
+}
+
+// Takes what hangs from a chain along with where its end being held has moved
+// its bones since before.
+@(private = "file")
+sway_follow_chain :: proc(c: domain.Sway_Chain, before, posed: []domain.Transform) {
+	p := &app.sway.play
+	moved := make([]bool, len(posed), context.temp_allocator)
+	for b in c.bones {
+		moved[b] = true
+	}
+	for bone, i in sway_session().source.skeleton.bones {
+		if moved[i] || bone.parent < 0 || !moved[bone.parent] {
+			continue
+		}
+		moved[i] = true
+		by := model.transform_mul(posed[bone.parent], model.transform_inverse(before[bone.parent]))
+		posed[i] = model.transform_mul(by, before[i])
+		tip := &p.tips[i]
+		tip.at, tip.root = model.transform_point(by, tip.at), model.transform_point(by, tip.root)
 	}
 }
 

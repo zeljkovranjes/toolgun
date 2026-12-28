@@ -275,7 +275,7 @@ sway_hint :: proc(name: string, kind: Role_Kind, on_wing: bool) -> (hint: Sway_H
 		hint.preset = .Ears
 	case has_word(words, "flap", "flaps", "mudflap", "mudflaps"):
 		hint.preset = .Flap
-	case has_word(words, "wire", "wires", "cable", "cables", "cord", "cords", "hose", "hoses", "rope", "ropes", "tether", "lanyard", "drawstring", "drawstrings", "shoelace", "shoelaces"):
+	case has_word(words, "wire", "wires", "cable", "cables", "cord", "cords", "hose", "hoses", "rope", "ropes", "tether", "lanyard", "strap", "straps", "sling", "drawstring", "drawstrings", "shoelace", "shoelaces"):
 		hint.preset = .Wire
 	case has_word(words, "skirt", "dress", "cloak", "coat", "scarf", "sleeve", "tassel", "apron", "tabard", "poncho", "kilt", "veil", "cape", "robe", "cloth", "hood", "loin"):
 		hint.preset = .Skirt

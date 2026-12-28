@@ -91,7 +91,8 @@ sway_hold_text :: proc(h: domain.Sway_Hold, allocator := context.temp_allocator)
 // A chain's joint, and the bone its end is fastened to as well.
 sway_joint_text :: proc(c: domain.Sway_Chain, allocator := context.temp_allocator) -> string {
 	text := sway_hold_text(c.hold, allocator)
-	return c.end.name != "" ? fmt.aprintf("%s, end on %s", text, c.end.name, allocator = allocator) : text
+	end := domain.sway_end_name(c)
+	return end != "" ? fmt.aprintf("%s, end on %s", text, end, allocator = allocator) : text
 }
 
 // What a chain does, in a word or two: its preset, "Custom" once its
@@ -288,7 +289,8 @@ sway_edit_text :: proc(c: domain.Sway_Chain, allocator := context.temp_allocator
 	case .Revolute, .Prismatic:
 		fmt.sbprintf(&b, ",axis=%s,min=%g,max=%g,spring=%s", domain.SWAY_AXIS_WORDS[h.axis], h.low, h.high, h.loose ? "off" : "on")
 	}
-	fmt.sbprintf(&b, ",end=%s", c.end.name != "" ? c.end.name : "off")
+	end := domain.sway_end_name(c)
+	fmt.sbprintf(&b, ",end=%s", end != "" ? end : "off")
 	// Empty/auto are edits too: they clear the model's saved name or tint.
 	fmt.sbprintf(&b, ",name=%s", c.label)
 	if c.tinted {
@@ -351,7 +353,7 @@ sway_json :: proc(session: usecases.Sway_Session, chains: []domain.Sway_Chain, w
 			jsondoc.set(&o, "damping", num(c.settings.damping))
 			jsondoc.set(&o, "joint", domain.SWAY_JOINT_WORDS[c.hold.joint])
 			jsondoc.set(&o, "springs_back", !c.hold.loose)
-			jsondoc.set(&o, "end_fastened_to", c.end.name)
+			jsondoc.set(&o, "end_fastened_to", domain.sway_end_name(c))
 			#partial switch c.hold.joint {
 			case .Conical:
 				jsondoc.set(&o, "swing", num(c.hold.swing))
